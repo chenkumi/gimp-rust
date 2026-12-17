@@ -237,3 +237,36 @@ fn undo_pressed_while_the_wand_is_still_computing_undoes_the_wand() {
     assert_eq!(s.model().undo_label, at_start);
     assert!(s.model().can_redo);
 }
+
+#[test]
+fn dragging_the_wand_changes_the_threshold_previews_and_selects_on_release() {
+    let s = session();
+    use_tool(&s, select::FUZZY_SELECT);
+    let threshold = |s: &app_core::Session| s.host().region_preview().map(|r| r.options.threshold);
+    let before = s.model().undo_label.clone();
+    s.pointer_down(&at(100.0, 100.0, 0, Mods::default()), Button::Primary);
+    assert_eq!(threshold(&s), Some(15.0));
+    // One step per two pixels along the longer axis.
+    s.pointer_moved(&at(140.0, 110.0, 20, Mods::default()));
+    assert_eq!(threshold(&s), Some(35.0));
+    s.pointer_moved(&at(95.0, 60.0, 40, Mods::default()));
+    assert_eq!(threshold(&s), Some(0.0), "up and left lower it, clamped");
+    let t = std::time::Instant::now();
+    while s.region_preview().is_none() {
+        assert!(t.elapsed().as_secs() < 5, "no preview outline");
+        std::thread::sleep(std::time::Duration::from_millis(2));
+    }
+    assert_eq!(s.model().undo_label, before, "previewing selects nothing");
+    s.pointer_up(&at(95.0, 60.0, 60, Mods::default()), Button::Primary);
+    settle(&s);
+    assert_eq!(s.model().undo_label.as_deref(), Some("Fuzzy Select"));
+    let t = std::time::Instant::now();
+    while s.region_preview().is_some() {
+        s.pump();
+        assert!(t.elapsed().as_secs() < 5, "the preview never handed over");
+        std::thread::sleep(std::time::Duration::from_millis(2));
+    }
+    // The option keeps its value.
+    let option = s.model().tool_options.iter().find(|o| o.name == "threshold").unwrap().value.clone();
+    assert!(matches!(option, app_core::OptionValue::Float { value, .. } if value == 15.0));
+}

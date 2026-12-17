@@ -36,6 +36,8 @@ use gimp_engine::{
 use gimp_engine::event::MessageLevel;
 use gimp_engine::ids::{ProfileId, RecoveryId};
 
+use gimp_engine::Point;
+use gimp_engine::command::WandOptions;
 use apply::{apply, label_of, Env, Work};
 use composite::{composite_l0, CompositeCache};
 use state::{Layer, State, STORE_TILE};
@@ -926,6 +928,40 @@ impl Engine for MemEngine {
             (core.state().selection.clone(), core.revision)
         };
         Ok(gimp_engine::SelectionOutline { revision, loops: sel.map(|s| s.outline()).unwrap_or_default() })
+    }
+
+    fn wand_outline(&self, doc: DocId, layer: LayerId, at: Point, options: &WandOptions, level: u8) -> Result<gimp_engine::SelectionOutline> {
+        let slot = self.inner.slot(doc)?;
+        let (state, revision) = {
+            let core = slot.core.lock().unwrap();
+            (core.state().clone(), core.revision)
+        };
+        let options = WandOptions { feather_radius: 0.0, ..options.clone() };
+        let step = 1i32 << level.min(6);
+        let size = Size { w: state.size.w.div_ceil(step as u32), h: state.size.h.div_ceil(step as u32) };
+        let flat;
+        let (mut merged, mut single);
+        let (src, origin): (&mut dyn selection::PixelSource, Point) = if options.sample_merged {
+            flat = flatten(&state);
+            merged = selection::FlatPixels { w: flat.size.w as i32, h: flat.size.h as i32, data: &flat.data };
+            (&mut merged, Point { x: 0, y: 0 })
+        } else {
+            let layer = state.layer(layer).ok_or(EngineError::LayerNotFound(doc, layer))?;
+            single = selection::LayerPixels::new(layer);
+            (&mut single, layer.offset)
+        };
+        let found = if step == 1 {
+            selection::Selection::wand(state.size, src, origin, at, &options)
+        } else {
+            let seed = Point { x: at.x.div_euclid(step), y: at.y.div_euclid(step) };
+            let mut sampled = selection::Sampled { inner: src, origin, at, seed, step, size };
+            selection::Selection::wand(size, &mut sampled, Point { x: 0, y: 0 }, seed, &options)
+        };
+        let mut loops = found.map(|s| s.outline()).unwrap_or_default();
+        for p in loops.iter_mut().flatten() {
+            *p = Point { x: (p.x * step).min(state.size.w as i32), y: (p.y * step).min(state.size.h as i32) };
+        }
+        Ok(gimp_engine::SelectionOutline { revision, loops })
     }
 
     fn render_tiles(&self, request: &RenderRequest, known: &[TileVersion]) -> Result<RenderBatch> {

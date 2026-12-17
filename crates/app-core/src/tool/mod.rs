@@ -117,6 +117,16 @@ pub struct ToolTraits {
     pub preserve: bool,
 }
 
+/// A region the front end should show without selecting it: the magic wand at `at` with these options.
+#[derive(Clone, Debug, PartialEq)]
+pub struct RegionRequest {
+    pub layer: gimp_engine::LayerId,
+    pub at: gimp_engine::Point,
+    pub options: gimp_engine::command::WandOptions,
+    /// Sample every 2^level image pixels: the resolution the view shows.
+    pub level: u8,
+}
+
 /// A tool's answer to one event: all of it plain data.
 #[derive(Clone, Debug, Default)]
 pub struct ToolOutput {
@@ -124,6 +134,8 @@ pub struct ToolOutput {
     /// `Some` replaces the overlay, `None` leaves it unchanged. An empty `Overlay` clears it.
     pub overlay: Option<Overlay>,
     pub cursor: Option<CursorHint>,
+    /// `Some` replaces the region preview (`Some(None)` removes it), `None` leaves it unchanged.
+    pub region: Option<Option<RegionRequest>>,
     /// Key / modifier events: `true` = handled, do not route further.
     pub consumed: bool,
 }

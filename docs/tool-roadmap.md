@@ -17,8 +17,8 @@
 | 矩形選取 | `gimprectangleselecttool.c` | ◐ | 引擎與拖曳已有。缺工具選項:羽化、圓角、固定大小/比例/從中心、拖曳後可調整的控制點 | S–M |
 | 橢圓選取 | `gimpellipseselecttool.c` | ◐ | 同上(抗鋸齒已有,預設開) | S |
 | 自由選取 | `gimpfreeselecttool.c`、`gimppolygonselecttool.c` | ✗ | 多邊形 / 手繪輪廓的抗鋸齒點陣化(GIMP 對應 `gimp_channel_select_polygon`,需讀),以及多邊形編輯 UI。**不需要路徑模型** | M |
-| 模糊選取(魔術棒) | `gimpfuzzyselecttool.c`、`gimpregionselecttool.c` | ◐ | 引擎有 Composite 準則。缺:選項 UI(門檻、抗鋸齒、八鄰接、取樣合併、選透明)、按住拖曳調門檻、HSV/LCH/單通道準則、洪水填充優化(最壞 0.9 s)、可取消 | M |
-| 依顏色選取 | `gimpbycolorselecttool.c` | ◐ | 工具與四個選項已有。缺:拖曳調門檻、其他比較準則 | S |
+| 模糊選取(魔術棒) | `gimpfuzzyselecttool.c`、`gimpregionselecttool.c` | ◐ | 引擎有 Composite 準則。按住拖曳調門檻已有(預覽在顯示解析度取樣,比一個螢幕像素細的線可能在預覽漏掉;縮小時距離以螢幕像素計)。缺:HSV/LCH/單通道準則、洪水填充優化(最壞 0.9 s)、可取消 | M |
+| 依顏色選取 | `gimpbycolorselecttool.c` | ◐ | 工具、選項與拖曳調門檻已有。缺:其他比較準則 | S |
 | 智慧剪刀 | `gimpiscissorstool.c` | ✗ | 邊緣偵測成本圖 + 最短路徑 + 可編輯曲線,需路徑/曲線模型 | L |
 | 前景選取 | `gimpforegroundselecttool.c`、`gimpdrawable-foreground-extract.c` | ✗ | 影像摳圖演算法(SIOX / matting)+ 標記筆刷 UI | L |
 | 繪畫選取 | `gimppaintselecttool.c` | ✗ | GIMP 3 的新工具,需先讀其演算法 | L |

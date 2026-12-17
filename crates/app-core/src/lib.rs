@@ -262,6 +262,9 @@ struct Shared {
     metrics: Mutex<Metrics>,
     /// Outline of the selection, cached per `Model::selection_gen`.
     outline: Mutex<Option<(u64, Arc<gimp_engine::SelectionOutline>)>>,
+    /// The outline of the region the active tool is previewing, with the request it was computed for.
+    region: Mutex<Option<(tool::RegionRequest, Arc<gimp_engine::SelectionOutline>)>>,
+    region_job: std::sync::atomic::AtomicBool,
     /// The `selection_gen` a background outline computation is running for.
     outline_job: Mutex<Option<u64>>,
     /// The selection changed and the tool has not been told yet (it is told once the new outline is ready).
@@ -358,6 +361,8 @@ impl Session {
             metrics: Mutex::new(Metrics::default()),
             outline: Mutex::new(None),
             outline_job: Mutex::new(None),
+            region: Mutex::new(None),
+            region_job: Default::default(),
             selection_unannounced: std::sync::atomic::AtomicBool::new(false),
             host: Mutex::new(host),
             before_eraser: Mutex::new(None),
@@ -803,6 +808,40 @@ impl Session {
                     *job = None;
                 }
                 drop(job);
+                for f in sh.wakers.lock().unwrap().iter() {
+                    f();
+                }
+            });
+        }
+        stale
+    }
+
+    /// The outline of the region the active tool is previewing (the wand's threshold drag), `None` without one. Never
+    /// computes on the calling thread: one background computation runs at a time, always for the newest request, and
+    /// until it finishes the previous threshold's outline is returned.
+    pub fn region_preview(&self) -> Option<Arc<gimp_engine::SelectionOutline>> {
+        use std::sync::atomic::Ordering;
+        let want = self.host().region_preview().cloned();
+        let s = &self.0;
+        let mut cache = s.region.lock().unwrap();
+        let Some(want) = want else {
+            *cache = None;
+            return None;
+        };
+        if let Some((r, o)) = cache.as_ref()
+            && *r == want
+        {
+            return Some(o.clone());
+        }
+        let stale = cache.as_ref().filter(|(r, _)| r.layer == want.layer && r.at == want.at).map(|(_, o)| o.clone());
+        drop(cache);
+        if !s.region_job.swap(true, Ordering::AcqRel) {
+            let sh = self.0.clone();
+            std::thread::spawn(move || {
+                if let Ok(o) = sh.engine.wand_outline(sh.doc, want.layer, want.at, &want.options, want.level) {
+                    *sh.region.lock().unwrap() = Some((want, Arc::new(o)));
+                }
+                sh.region_job.store(false, Ordering::Release);
                 for f in sh.wakers.lock().unwrap().iter() {
                     f();
                 }

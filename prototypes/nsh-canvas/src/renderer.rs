@@ -276,6 +276,7 @@ impl GpuRenderer for CanvasRenderer {
             || crate::session().model().selection_bounds.is_some()
             || self.animate_until.is_some_and(|t| Instant::now() < t)
             || crate::session().model().task.is_some()
+            || crate::session().host().region_preview().is_some()
     }
 
     fn render(&mut self, frame: &mut GpuFrame<'_>) {
@@ -362,6 +363,13 @@ impl GpuRenderer for CanvasRenderer {
         let half = 0.5 * scale.max(1.0);
         if session.model().selection_bounds.is_some() {
             let outline = session.selection_outline_ready();
+            for l in &outline.loops {
+                let pts: Vec<(f32, f32)> = l.iter().map(|p| to_px(p.x as f32, p.y as f32)).collect();
+                push_dashes(&mut lines, &pts, phase, half, (vw, vh), MAX_LINE_VERTICES);
+            }
+        }
+        // The region a wand drag would select.
+        if let Some(outline) = session.region_preview() {
             for l in &outline.loops {
                 let pts: Vec<(f32, f32)> = l.iter().map(|p| to_px(p.x as f32, p.y as f32)).collect();
                 push_dashes(&mut lines, &pts, phase, half, (vw, vh), MAX_LINE_VERTICES);

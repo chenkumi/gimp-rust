@@ -9,6 +9,7 @@
 //!
 //! The host is driven by one thread (the front end's engine thread). It never waits for the document executor.
 
+use super::RegionRequest;
 use std::collections::HashMap;
 use std::sync::Arc;
 
@@ -99,6 +100,7 @@ pub struct ToolHost {
     bg: Rgba,
     overlay: Overlay,
     overlay_gen: u64,
+    region: Option<RegionRequest>,
     cursor: CursorHint,
     view_actions: Vec<ViewAction>,
     messages: Vec<String>,
@@ -123,6 +125,7 @@ impl ToolHost {
             bg: Rgba { r: 1.0, g: 1.0, b: 1.0, a: 1.0 },
             overlay: Overlay::empty(),
             overlay_gen: 0,
+            region: None,
             cursor: CursorHint::Default,
             view_actions: Vec::new(),
             messages: Vec::new(),
@@ -160,11 +163,17 @@ impl ToolHost {
         self.end_interaction();
         self.active = None;
         self.overlay = Overlay::empty();
+        self.region = None;
         self.overlay_gen += 1;
     }
 
     pub fn overlay(&self) -> &Overlay {
         &self.overlay
+    }
+
+    /// The region the active tool wants outlined.
+    pub fn region_preview(&self) -> Option<&RegionRequest> {
+        self.region.as_ref()
     }
 
     /// Bumps whenever the overlay was replaced, so the renderer re-reads it only when needed.
@@ -312,6 +321,9 @@ impl ToolHost {
         if let Some(c) = out.cursor {
             self.cursor = c;
         }
+        if let Some(r) = out.region {
+            self.region = r;
+        }
         for a in out.actions {
             match a {
                 Action::Execute(c) => {
@@ -405,6 +417,7 @@ impl ToolHost {
             self.call(|t, env| t.control(ControlAction::Halt, ControlReason::ToolChanged, env));
             self.end_interaction();
             self.overlay = Overlay::empty();
+            self.region = None;
             self.overlay_gen += 1;
         }
         let info = new.info().clone();
@@ -990,6 +1003,7 @@ mod tests {
                     return ToolOutput::none();
                 }
                 ToolOutput {
+                    region: None,
                     actions: vec![
                         Action::SetForeground(Rgba { r: 1.0, g: 0.0, b: 0.0, a: 1.0 }),
                         Action::View(ViewAction::FitImage),

@@ -21,6 +21,7 @@
 //! - Fixed size / aspect / expand from centre / rounded corners options, feather for the shape tools, and the wand's threshold drag
 //!   (dragging up and down changes the threshold in GIMP).
 
+use crate::tool::RegionRequest;
 use gimp_engine::command::{SelectionOp, SelectionShape};
 use gimp_engine::{Command, Point, Rect};
 
@@ -265,21 +266,56 @@ pub fn by_color_select_info() -> ToolInfo {
     i
 }
 
-/// Fuzzy select: the release selects the region around the press position. Select by Color is the same tool without
+/// A wand press being dragged: GIMP changes the threshold with the distance from the press.
+struct WandDrag {
+    start: (f32, f32),
+    op: SelectionOp,
+    threshold: f32,
+    /// Preview sampling level, from the zoom at the press.
+    level: u8,
+}
+
+/// Fuzzy select: the release selects the region around the press position; dragging right or down raises the threshold,
+/// left or up lowers it, and the region is outlined while dragging. Select by Color is the same tool without
 /// connectivity: every similar pixel is selected.
+///
+/// Ported behaviour (GPL-3.0-or-later): `app/tools/gimpregionselecttool.c` `gimp_region_select_tool_motion` (one
+/// threshold step per two pixels along the longer axis, clamped to 0..255; the option itself is left unchanged). When
+/// zoomed out the distance is counted in screen pixels (GIMP: always image pixels, which jumps on a large canvas).
 pub struct FuzzySelectTool {
     info: ToolInfo,
-    drag: Option<Drag>,
+    drag: Option<WandDrag>,
     by_color: bool,
+    /// The selection was requested; the preview stays until the new marching ants are ready.
+    pending: bool,
 }
 
 impl FuzzySelectTool {
     pub fn new() -> Self {
-        Self { info: fuzzy_select_info(), drag: None, by_color: false }
+        Self { info: fuzzy_select_info(), drag: None, by_color: false, pending: false }
     }
 
     pub fn by_color() -> Self {
-        Self { info: by_color_select_info(), drag: None, by_color: true }
+        Self { info: by_color_select_info(), drag: None, by_color: true, pending: false }
+    }
+
+    /// The pixel under the press (`floor`, not rounded to a border) with the dragged threshold.
+    fn request(&self, d: &WandDrag, env: &ToolEnv) -> Option<RegionRequest> {
+        let mut options = wand_options(env.options, !self.by_color);
+        options.threshold = d.threshold;
+        let at = Point { x: d.start.0.floor() as i32, y: d.start.1.floor() as i32 };
+        env.active_layer.map(|layer| RegionRequest { layer, at, options, level: d.level })
+    }
+
+    fn show(&self, env: &ToolEnv) -> ToolOutput {
+        let region = self.drag.as_ref().and_then(|d| self.request(d, env));
+        ToolOutput { region: Some(region), cursor: Some(CursorHint::Wand), ..Default::default() }
+    }
+
+    fn clear(&mut self) -> ToolOutput {
+        self.drag = None;
+        self.pending = false;
+        ToolOutput { region: Some(None), ..Default::default() }
     }
 }
 
@@ -295,43 +331,59 @@ impl Tool for FuzzySelectTool {
     }
 
     fn control(&mut self, _: ControlAction, _: ControlReason, _: &ToolEnv) -> ToolOutput {
-        self.drag = None;
-        ToolOutput::none()
+        self.clear()
     }
 
     fn pointer(&mut self, e: &PointerEvent, env: &ToolEnv) -> ToolOutput {
         match e.phase {
             PointerPhase::Down => {
-                self.drag = Some(Drag { start: e.pos, op: op_from_mods(e.mods) });
-                ToolOutput { cursor: Some(CursorHint::Wand), ..Default::default() }
+                let threshold = wand_options(env.options, !self.by_color).threshold;
+                let level = e.image_per_screen.max(1.0).log2().floor().min(6.0) as u8;
+                self.drag = Some(WandDrag { start: e.pos, op: op_from_mods(e.mods), threshold, level });
+                self.pending = false;
+                self.show(env)
+            }
+            PointerPhase::Move => {
+                let saved = wand_options(env.options, !self.by_color).threshold;
+                let Some(d) = &mut self.drag else { return ToolOutput::none() };
+                let (dx, dy) = ((e.pos.0 - d.start.0).trunc(), (e.pos.1 - d.start.1).trunc());
+                let distance = if dx.abs() > dy.abs() { dx } else { dy } / e.image_per_screen.max(1.0);
+                let threshold = (saved + distance / 2.0).clamp(0.0, 255.0);
+                if threshold == d.threshold {
+                    return ToolOutput::none();
+                }
+                d.threshold = threshold;
+                self.show(env)
             }
             PointerPhase::Up => {
                 let Some(d) = self.drag.take() else { return ToolOutput::none() };
                 if e.release == Some(ReleaseKind::Cancel) {
-                    return ToolOutput::none();
+                    return self.clear();
                 }
-                let Some(layer) = env.active_layer else {
+                let Some(RegionRequest { layer, at, options, .. }) = self.request(&d, env) else {
                     return ToolOutput::action(Action::Message("No active layer".into()));
                 };
-                // The pixel under the press, as in the old wand path (`floor`, not rounded to a border).
-                let at = Point { x: d.start.0.floor() as i32, y: d.start.1.floor() as i32 };
-                let options = wand_options(env.options, !self.by_color);
+                self.pending = true;
                 ToolOutput::action(Action::Task {
                     label: if self.by_color { "Select by Color" } else { "Magic wand" }.into(),
                     command: Command::Select { doc: env.doc, op: d.op, shape: SelectionShape::Wand { layer, at, options } },
                 })
             }
-            PointerPhase::Cancel => {
-                self.drag = None;
-                ToolOutput::none()
-            }
-            PointerPhase::Move | PointerPhase::Hover => ToolOutput::none(),
+            PointerPhase::Cancel => self.clear(),
+            PointerPhase::Hover => ToolOutput::none(),
+        }
+    }
+
+    fn event(&mut self, e: &ToolEvent, _: &ToolEnv) -> ToolOutput {
+        match e {
+            ToolEvent::ActionFailed { .. } if self.pending => self.clear(),
+            _ => ToolOutput::none(),
         }
     }
 
     fn key(&mut self, e: &KeyEvent, _: &ToolEnv) -> ToolOutput {
-        if e.pressed && e.key == Key::Escape && self.drag.take().is_some() {
-            return ToolOutput { consumed: true, ..Default::default() };
+        if e.pressed && e.key == Key::Escape && self.drag.is_some() {
+            return ToolOutput { consumed: true, ..self.clear() };
         }
         ToolOutput::none()
     }
@@ -544,14 +596,14 @@ mod tests {
         with_env(&specs, None, Some(LayerId(4)), |env| {
             let mut t = FuzzySelectTool::new();
             t.pointer(&ev(PointerPhase::Down, (12.7, 3.2), SHIFT, None), env);
-            // a drag away from the press does not move the seed
+            // a drag away from the press does not move the seed, it raises the threshold (36 px on the longer axis)
             t.pointer(&ev(PointerPhase::Move, (40.0, 40.0), SHIFT, None), env);
             let out = t.pointer(&ev(PointerPhase::Up, (40.0, 40.0), SHIFT, Some(ReleaseKind::Normal)), env);
             let (op, shape) = select_cmd(&out);
             assert_eq!(op, SelectionOp::Add);
             let SelectionShape::Wand { layer, at, options } = shape else { panic!() };
             assert_eq!((layer, at), (LayerId(4), Point { x: 12, y: 3 }));
-            assert_eq!(options, gimp_engine::command::WandOptions::default());
+            assert_eq!(options, gimp_engine::command::WandOptions { threshold: 33.0, ..Default::default() });
         });
     }
 

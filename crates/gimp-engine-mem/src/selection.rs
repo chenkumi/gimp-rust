@@ -866,6 +866,36 @@ pub trait PixelSource {
 }
 
 /// 以圖層座標讀像素,快取最近一個分塊(掃描線演算法的存取有很好的區域性)。
+pub struct Sampled<'a> {
+    pub inner: &'a mut dyn PixelSource,
+    /// `inner` 左上角的文件座標。
+    pub origin: Point,
+    /// 起點(文件座標)與它所在的取樣格:那一格取起點本身的像素,種子顏色才會是使用者點到的。
+    pub at: Point,
+    pub seed: Point,
+    pub step: i32,
+    pub size: Size,
+}
+
+/// 每 `step`×`step` 個文件像素取格子中央的一個,給低解析度預覽用。
+impl PixelSource for Sampled<'_> {
+    fn size(&self) -> (i32, i32) {
+        (self.size.w as i32, self.size.h as i32)
+    }
+
+    fn get(&mut self, x: i32, y: i32) -> Option<[u8; 4]> {
+        if x < 0 || y < 0 || x >= self.size.w as i32 || y >= self.size.h as i32 {
+            return None;
+        }
+        let at = if (x, y) == (self.seed.x, self.seed.y) {
+            self.at
+        } else {
+            Point { x: x * self.step + self.step / 2, y: y * self.step + self.step / 2 }
+        };
+        self.inner.get(at.x - self.origin.x, at.y - self.origin.y)
+    }
+}
+
 pub struct LayerPixels<'a> {
     layer: &'a Layer,
     cached: Option<(TileCoord, Option<&'a [u8]>)>,

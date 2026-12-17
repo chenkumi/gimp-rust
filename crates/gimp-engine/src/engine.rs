@@ -6,6 +6,9 @@
 //! 一致性模型(細節見 [`crate::transaction`]):**每份文件單一寫入者、多個快照讀取者**。
 //! 讀取(`document`、`render_tiles`、`undo_state`)永遠看到最後一次提交的狀態,不會看到交易中間態。
 
+use crate::LayerId;
+use crate::Point;
+use crate::command::WandOptions;
 use std::sync::mpsc::Receiver;
 
 use crate::command::{Command, CommandOutcome, ProcedureCall};
@@ -82,6 +85,11 @@ pub trait Engine: Send + Sync {
     /// 目前選取的輪廓(虛線框)。成本與邊界長度成正比,不是與文件面積成正比;
     /// 呼叫端應在 `SelectionChanged` 之後才重取,並快取到下一次變動。
     fn selection_outline(&self, doc: DocId) -> Result<SelectionOutline>;
+
+    /// 魔術棒在 `at` 會選到的區域的輪廓(不含羽化),**不改變選取**;拖曳調門檻時的預覽用。
+    /// `level` > 0 時每 2^level 個像素取一個樣(頂點仍是文件座標),供預覽顯示用:比 2^level 還細的線可能漏掉。
+    /// 成本與取樣數成正比,呼叫端不可在 UI 執行緒呼叫。
+    fn wand_outline(&self, doc: DocId, layer: LayerId, at: Point, options: &WandOptions, level: u8) -> Result<SelectionOutline>;
 
     // ── 顯示 ──────────────────────────────────────────────
 
