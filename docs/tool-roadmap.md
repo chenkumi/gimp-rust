@@ -45,7 +45,7 @@
 | 移動 | `gimpmovetool.c`、`gimpeditselectiontool.c` | ◐ | 移動**圖層**已有(預設移動作用中圖層,GIMP 預設是點選指標下的圖層;`Ctrl` 45°;方向鍵以螢幕像素計,按住到放開是一步 Undo;一次一層)。拖曳中的預覽直接在顯示層級合成(`gimp-engine-mem/src/preview.rs`),是近似值,放開後以原解析度重算;GIMP 沒有低解析度路徑。缺:移動**選取內容**(需要浮動選取)、移動選取範圍本身(需要遮罩位移)、路徑、參考線 | S(圖層)/ M(選取內容) |
 | 對齊 | `gimpaligntool.c` | ✗ | 多圖層位移運算,依賴移動 | S–M |
 | 裁切 | `gimpcroptool.c` | ✗ | `ResizeCanvas`(介面有、切片未實作)+ 裁切 UI;「裁切圖層」選項 | M |
-| 旋轉 / 縮放 | `gimprotatetool.c`、`gimpscaletool.c`、`gimptransformgridtool.c`、`gimpdrawable-transform.c` | ◐ | 畫布上拖曳,Enter 套用、Esc 取消、切換工具套用;內插無 / 線性(預設)/ 立方;只變形作用中圖層(有選取時變形選取的像素並直接定案,GIMP 是浮動選取);裁切方式只有「調整」。缺:數值對話框、移動旋轉軸、從軸心縮放、其他裁切方式、NoHalo / LoHalo。拖曳中的預覽在顯示解析度計算,是近似值 | M |
+| 旋轉 / 縮放 | `gimprotatetool.c`、`gimpscaletool.c`、`gimptransformgridtool.c`、`gimpdrawable-transform.c` | ◐ | 畫布上拖曳,Enter 套用、Esc 取消、切換工具套用;內插無 / 線性(預設)/ 立方;只變形作用中圖層(有選取時變形選取的像素並直接定案,選取範圍跟著移動;GIMP 是浮動選取);切到工具就顯示控制點(GIMP 要先點畫布);裁切方式只有「調整」。旋轉軸可拖曳;角度 / 中心 / 寬高可在屬性列輸入(GIMP 是對話框,另有單位、百分比、軸心選擇器)。缺:從軸心縮放、其他裁切方式、NoHalo / LoHalo、旋轉軸吸附。拖曳中的預覽在顯示解析度計算,是近似值 | M |
 | 統一變形 / 傾斜 / 手把變形 / 透視 | `gimpunifiedtransformtool.c`、`gimpsheartool.c`、`gimphandletransformtool.c`、`gimpperspectivetool.c` | ✗ | 仿射的(傾斜、統一的一部分)只缺控制點 UI;透視需要引擎支援 3×3 矩陣 | S–M |
 | 3D 變形 | `gimptransform3dtool.c` | ✗ | 同上,另需 3D 取景 | M(變形之後) |
 | 翻轉 | `gimpfliptool.c` | ✓ | 只翻作用中圖層(選取時翻選取的像素並直接定案,GIMP 是浮動選取);沒有 path / image 類型與參考線軸 | S |

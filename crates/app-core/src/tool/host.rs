@@ -437,6 +437,7 @@ impl ToolHost {
         self.active = Some(Active { tool: new, id: id.clone(), specs: info.options.clone() });
         self.cursor = CursorHint::Default;
         self.call(|t, env| t.activate(env));
+        self.refresh_tool();
         Ok(())
     }
 
@@ -562,6 +563,28 @@ impl ToolHost {
     }
 
     /// Undo / Redo: the tool gets the first chance (e.g. remove the last polygon vertex).
+    /// Lets the tool show what it has for the current document (see [`Tool::refresh`]).
+    pub fn refresh_tool(&mut self) {
+        if self.executor.in_flight() > 0 || self.synth.is_pressed() {
+            return;
+        }
+        if let Some(out) = self.with_tool(|t, env| t.refresh(env)) {
+            self.apply(out);
+        }
+    }
+
+    /// The active tool's typed values.
+    pub fn fields(&self) -> Vec<super::ToolField> {
+        self.active.as_ref().map(|a| a.tool.fields()).unwrap_or_default()
+    }
+
+    pub fn set_field(&mut self, name: &str, value: f64) {
+        if let Some(out) = self.with_tool(|t, env| t.set_field(name, value, env)) {
+            self.apply(out);
+            self.settle();
+        }
+    }
+
     pub fn undo(&mut self) {
         if let Some(Some(out)) = self.with_tool(|t, env| t.undo(env)) {
             self.apply(out);

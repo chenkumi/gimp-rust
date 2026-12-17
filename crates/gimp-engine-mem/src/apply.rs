@@ -282,7 +282,8 @@ pub fn apply(work: &mut Work, cmd: Command, env: &Env<'_>) -> Result<CommandOutc
                 // 圖層大小與位置可能改變。
                 work.structure_changed = true;
                 work.mark_dirty(changed);
-                if work.state.selection.take().is_some() {
+                if let Some(s) = selection.as_deref() {
+                    work.state.selection = crate::transform::transform_selection(s, &m, interpolation).map(Arc::new);
                     work.selection_changed = true;
                 }
             }

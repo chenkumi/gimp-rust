@@ -17,7 +17,7 @@ use app_core::tool::action::clamp_pan;
 use app_core::tool::builtin::magnify::MAGNIFY;
 use app_core::tool::{ToolId, ViewAction};
 use app_core::{Intent, LayerRow, Model, Scenario, Session, StabilizerKind, Viewport, image_size_from_env};
-use nsh_base::{ColorChannel, ColorPickerEvent, ColorSpace, button, color_area, color_field, color_picker, color_slider, popover};
+use nsh_base::{ColorChannel, ColorPickerEvent, ColorSpace, button, color_area, color_field, color_picker, color_slider, number_input, popover};
 use nsh_core::geometry::{Bounds, Points};
 use nsh_core::{JsonValue, element::desktop::window as app_window, prelude::*};
 use nsh_gpu::GpuViewExt;
@@ -62,6 +62,10 @@ struct Guides {
     lines: Vec<Vec<[f32; 2]>>,
     handles: Vec<[f32; 2]>,
 }
+
+/// The typed values of the active tool's pending operation.
+#[derive(Clone, Default, PartialEq)]
+struct Fields(Vec<app_core::tool::ToolField>);
 
 /// A colour chooser is open: letters typed into its field are not tool shortcuts.
 #[derive(Clone, Default, PartialEq)]
@@ -389,9 +393,69 @@ fn publish_rubber() {
     if global::<Rubber>().get().0 != band {
         global::<Rubber>().set(Rubber(band));
     }
+    let fields = s.tool_fields();
+    if global::<Fields>().get().0 != fields {
+        // A field that disappears never reports its blur.
+        if fields.is_empty() {
+            global::<ChooserOpen>().set(ChooserOpen(false));
+        }
+        global::<Fields>().set(Fields(fields));
+    }
     if global::<Guides>().get() != guides {
         global::<Guides>().set(guides);
     }
+}
+
+/// One typed value of the pending operation: a label and a number field.
+fn field_widget(item: ReadSignal<app_core::tool::ToolField>, _index: ReadSignal<usize>) -> impl IntoElement {
+    let now = item.get_untracked();
+    view()
+        .flex_row()
+        .items_center()
+        .gap_1()
+        .child(text(move || item.get().label.to_owned()).text_color(rgb(TEXT)))
+        .child(
+            number_input()
+                .value(move || Some(item.get().value))
+                .min(Some(now.min))
+                .max(Some(now.max))
+                .input_style(|s| s.w(px(72.0)).text_color(rgb(TEXT)).bg(rgb(BTN)))
+                .on_change(move |v: &Option<f64>| {
+                    if let Some(v) = *v {
+                        session().set_tool_field(item.get_untracked().name, v);
+                        refresh_model();
+                    }
+                })
+                // Keys typed here are not tool shortcuts.
+                .on_focus(|| global::<ChooserOpen>().set(ChooserOpen(true)))
+                .on_blur(|| global::<ChooserOpen>().set(ChooserOpen(false))),
+        )
+}
+
+/// The pending operation's values with its Apply / Cancel buttons.
+fn pending_fields() -> impl IntoElement {
+    let send = |key| {
+        use app_core::tool::{KeyEvent, Mods};
+        global::<ChooserOpen>().set(ChooserOpen(false));
+        session().tool_key(&KeyEvent { key, mods: Mods::default(), pressed: true });
+        refresh_model();
+    };
+    let action = move |label: &'static str, key: app_core::tool::Key| {
+        button()
+            .px(px(8.0))
+            .py(px(4.0))
+            .rounded(px(4.0))
+            .bg(rgb(BTN))
+            .on_press(move || send(key))
+            .child(text(move || label.to_string()).text_color(rgb(TEXT)))
+    };
+    view()
+        .flex_row()
+        .items_center()
+        .gap_2()
+        .child(each(|| global::<Fields>().get().0, |f: &app_core::tool::ToolField| f.name, field_widget))
+        .child(action("Apply", app_core::tool::Key::Enter))
+        .child(action("Cancel", app_core::tool::Key::Escape))
 }
 
 /// One option of the active tool in the property bar: a toggle, or a number with - / + buttons.
@@ -744,6 +808,7 @@ pub fn App() -> impl IntoElement {
             .child(when(move || model().has_brush, brush_controls))
             .child(each(move || model().tool_options, |o: &app_core::OptionRow| o.name.clone(), option_widget))
             .child(when(move || model().tool_id.as_ref().is_some_and(|t| t.0 == MAGNIFY), zoom_controls))
+            .child(when(|| !global::<Fields>().get().0.is_empty(), pending_fields))
             .child(
                 view()
                     .flex_row()

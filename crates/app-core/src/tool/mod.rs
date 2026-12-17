@@ -117,6 +117,16 @@ pub struct ToolTraits {
     pub preserve: bool,
 }
 
+/// One typed value of a pending operation.
+#[derive(Clone, Debug, PartialEq)]
+pub struct ToolField {
+    pub name: &'static str,
+    pub label: &'static str,
+    pub value: f64,
+    pub min: f64,
+    pub max: f64,
+}
+
 /// A region the front end should show without selecting it: the magic wand at `at` with these options.
 #[derive(Clone, Debug, PartialEq)]
 pub struct RegionRequest {
@@ -202,6 +212,22 @@ pub trait Tool: Send {
     }
 
     /// Tool-internal undo (e.g. remove the last polygon vertex). `Some` = handled, the document is not undone.
+    /// Called when the tool was just selected and whenever no command is queued, so a tool can show handles for the
+    /// current document before any click. Return an overlay only when it changed.
+    fn refresh(&mut self, _env: &ToolEnv) -> ToolOutput {
+        ToolOutput::none()
+    }
+
+    /// Numbers of a pending operation that can also be typed (GIMP's on-canvas tool dialog). Empty = none.
+    fn fields(&self) -> Vec<ToolField> {
+        Vec::new()
+    }
+
+    /// A value typed into one of [`fields`](Self::fields).
+    fn set_field(&mut self, _name: &str, _value: f64, _env: &ToolEnv) -> ToolOutput {
+        ToolOutput::none()
+    }
+
     fn undo(&mut self, _env: &ToolEnv) -> Option<ToolOutput> {
         None
     }

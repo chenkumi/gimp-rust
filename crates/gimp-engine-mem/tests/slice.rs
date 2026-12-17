@@ -976,7 +976,7 @@ fn transform_moves_pixels_and_adjusts_the_layer() {
     transform(&e, doc, layer, [1.0, 0.0, 0.0, 1.0, 20.0, 0.0], Interpolation::Linear);
     assert_eq!((alpha(10, 20), alpha(12, 20), alpha(30, 20), alpha(32, 20)), (0, 255, 255, 0));
     assert_eq!(info(), (0, 0, 64, 64));
-    assert!(e.document(doc).unwrap().selection_bounds.is_none());
+    assert_eq!(e.document(doc).unwrap().selection_bounds, Some(Rect::new(30, 20, 2, 2)), "the selection moves along");
 }
 
 /// A transform preview is display only; the next commit removes it.

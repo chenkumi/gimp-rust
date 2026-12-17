@@ -224,3 +224,60 @@ fn a_transform_drag_is_applied_by_enter() {
     s.set_tool(&ToolId::new(transform_tool::SCALE));
     assert_eq!((size(), steps()), ((25, -25, 150, 200), initial + 2));
 }
+
+/// The typed values, the draggable pivot, and the corner a scale drag takes when it is not on a handle.
+#[test]
+fn transform_values_can_be_typed() {
+    let s = Session::new(400, 300);
+    let field = |name: &str| s.tool_fields().into_iter().find(|f| f.name == name).map(|f| f.value);
+    let drag = |from: (f32, f32), to: (f32, f32)| {
+        s.pointer_down(&RawPointer::mouse(from.0, from.1, 0), Button::Primary);
+        s.pointer_moved(&RawPointer::mouse(to.0, to.1, 10_000));
+        s.pointer_up(&RawPointer::mouse(to.0, to.1, 20_000), Button::Primary);
+    };
+    s.set_tool(&ToolId::new(transform_tool::SCALE));
+    assert_eq!((field("width"), field("height")), (Some(400.0), Some(300.0)), "the frame shows before any click");
+    // Inside the frame, away from every handle: the bottom right corner is the nearest one.
+    drag((300.0, 200.0), (100.0, 50.0));
+    assert_eq!((field("width"), field("height")), (Some(200.0), Some(150.0)));
+    s.set_tool_field("width", 100.0);
+    assert_eq!((field("width"), field("height")), (Some(100.0), Some(75.0)), "keep aspect");
+    assert!(s.tool_key(&KeyEvent { key: Key::Escape, mods: Mods::default(), pressed: true }));
+    assert_eq!(field("width"), Some(400.0), "back to the untransformed frame");
+
+    s.set_tool(&ToolId::new(transform_tool::ROTATE));
+    drag((390.0, 150.0), (390.0, 150.0));
+    s.set_tool_field("angle", 30.0);
+    assert_eq!((field("angle"), field("center-x"), field("center-y")), (Some(30.0), Some(200.0), Some(150.0)));
+    // Dragging the centre moves the pivot and keeps the angle.
+    drag((200.0, 150.0), (0.0, 0.0));
+    assert_eq!((field("angle"), field("center-x"), field("center-y")), (Some(30.0), Some(0.0), Some(0.0)));
+    // Zoomed out to 1/8: the reach is in screen pixels, so 40 image pixels off the centre still grabs it.
+    let zoomed = |x: f32, y: f32, at| RawPointer { image_per_screen: 8.0, ..RawPointer::mouse(x, y, at) };
+    s.pointer_down(&zoomed(40.0, 0.0, 0), Button::Primary);
+    s.pointer_moved(&zoomed(140.0, 0.0, 10_000));
+    s.pointer_up(&zoomed(140.0, 0.0, 20_000), Button::Primary);
+    assert_eq!((field("angle"), field("center-x"), field("center-y")), (Some(30.0), Some(100.0), Some(0.0)));
+}
+
+/// The selection follows what was transformed, so the next transform tool works on the same content.
+#[test]
+fn switching_transform_tools_keeps_the_selection() {
+    let s = Session::new(400, 300);
+    let doc = s.engine().documents()[0];
+    let settle = || {
+        s.host().executor().flush();
+        s.pump();
+    };
+    s.dispatch(app_core::Intent::SelectAll);
+    s.dispatch(app_core::Intent::SetSelectRadius(100));
+    s.dispatch(app_core::Intent::ShrinkSelection);
+    settle();
+    s.set_tool(&ToolId::new(transform_tool::SCALE));
+    s.set_tool_field("width", 100.0);
+    s.set_tool(&ToolId::new(transform_tool::ROTATE));
+    settle();
+    let bounds = s.engine().document(doc).unwrap().selection_bounds.unwrap();
+    assert_eq!((bounds.x, bounds.y, bounds.w, bounds.h), (100, 100, 100, 50));
+    assert!(s.tool_fields().iter().any(|f| f.name == "center-x" && f.value == 150.0), "framed on the new selection");
+}

@@ -366,7 +366,7 @@ impl Session {
             doc,
             size: (w, h),
             events: Mutex::new(events),
-            model: Mutex::new(Model { brush_size: 24.0, brush_opacity: 1.0, brush_hardness: 0.5, brush_spacing: 0.1, blur_radius: 12.0, ..Default::default() }), // stabilizer: StabilizerKind::default() = Smooth
+            model: Mutex::new(Model { brush_size: 24.0, brush_opacity: 1.0, brush_hardness: 0.5, brush_spacing: 0.1, blur_radius: 12.0, select_radius: 5, ..Default::default() }), // stabilizer: StabilizerKind::default() = Smooth
             task: Mutex::new(None),
             task_label: Mutex::new(String::new()),
             wakers: Mutex::new(Vec::new()),
@@ -461,7 +461,7 @@ impl Session {
             brush_lock_to_view: m.brush_lock_to_view,
             stabilizer: m.stabilizer,
             blur_radius: m.blur_radius,
-            select_radius: 5,
+            select_radius: m.select_radius,
             message: m.message.clone(),
             stroking: m.stroking,
             preview_ticks: m.preview_ticks,
@@ -560,6 +560,7 @@ impl Session {
         let (routed, messages) = {
             let mut h = self.0.host.lock().unwrap();
             let routed = h.pump();
+            h.refresh_tool();
             (routed, h.take_messages())
         };
         // Every frame: the executor's running label appears and disappears without any pointer event.
@@ -776,6 +777,15 @@ impl Session {
 
     /// Keyboard input for the active framework tool; `true` = consumed.
     /// Image pixels per screen pixel of the view (the arrow keys of the move tool step in screen pixels).
+    /// The active tool's typed values (empty unless something is pending).
+    pub fn tool_fields(&self) -> Vec<tool::ToolField> {
+        self.host().fields()
+    }
+
+    pub fn set_tool_field(&self, name: &str, value: f64) {
+        self.host().set_field(name, value);
+    }
+
     pub fn set_view_scale(&self, image_per_screen: f32) {
         self.host().set_view_scale(image_per_screen);
     }
