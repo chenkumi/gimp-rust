@@ -59,7 +59,7 @@ impl FileFormat for PngFormat {
             format: PixelFormat::RGBA8,
             color_space: ColorSpace::SRGB,
             icc_profile: None,
-            blend_space: BlendSpace::Perceptual,
+            blend_space: BlendSpace::Linear,
             layers: vec![LoadedLayer {
                 name: "Background".into(),
                 visible: true,

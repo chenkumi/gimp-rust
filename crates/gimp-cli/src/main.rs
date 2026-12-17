@@ -89,7 +89,7 @@ fn bench(args: &[String]) -> gimp_engine::Result<()> {
             size: Size { w, h },
             format: PixelFormat::RGBA8,
             color_space: ColorSpace::SRGB,
-            blend_space: BlendSpace::Perceptual,
+            blend_space: BlendSpace::Linear,
             background: Some(col(0.9, 0.9, 0.9)),
         })?
         .created_docs[0];

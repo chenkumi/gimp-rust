@@ -1,5 +1,7 @@
 //! 把 `Command` 套用到工作副本(`Work`)。交易提交前,所有修改都只發生在這裡。
 
+use gimp_engine::BlendSpace;
+use crate::linear;
 use std::collections::BTreeMap;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::Arc;
@@ -484,18 +486,20 @@ fn stroke_segment(work: &mut Work, samples: &[StrokeSample], doc: DocId) -> Resu
         return Err(EngineError::NotAllowed("no stroke in progress".into()));
     };
     let sel = work.state.selection.clone();
+    let linear_light_doc = work.state.blend_space == BlendSpace::Linear;
     let result = (|| -> Result<()> {
         let layer = work.state.layer_mut(stroke.layer).ok_or(EngineError::LayerNotFound(doc, stroke.layer))?;
         let off = layer.offset;
         let mut dirty: Option<Rect> = None;
         let rgba = color_u8(stroke.brush.color);
+        let linear_light = linear_light_doc;
         for s in samples {
             let (x, y) = (s.pos.0 - off.x as f32, s.pos.1 - off.y as f32);
             let radius = (stroke.brush.size * 0.5 * (0.25 + 0.75 * s.pressure.clamp(0.0, 1.0))).max(0.5);
             let step = (stroke.brush.spacing.max(0.02) * stroke.brush.size).max(1.0);
             match stroke.last {
                 None => {
-                    dirty = union(dirty, stamp(layer, x, y, radius, &stroke.brush, rgba, sel.as_deref()));
+                    dirty = union(dirty, stamp(layer, x, y, radius, &stroke.brush, rgba, sel.as_deref(), linear_light));
                     stroke.carry = step;
                 }
                 Some((lx, ly)) => {
@@ -504,7 +508,7 @@ fn stroke_segment(work: &mut Work, samples: &[StrokeSample], doc: DocId) -> Resu
                     let mut d = stroke.carry;
                     while d <= dist {
                         let t = if dist > 0.0 { d / dist } else { 1.0 };
-                        dirty = union(dirty, stamp(layer, lx + dx * t, ly + dy * t, radius, &stroke.brush, rgba, sel.as_deref()));
+                        dirty = union(dirty, stamp(layer, lx + dx * t, ly + dy * t, radius, &stroke.brush, rgba, sel.as_deref(), linear_light));
                         d += step;
                     }
                     stroke.carry = d - dist;
@@ -522,7 +526,17 @@ fn stroke_segment(work: &mut Work, samples: &[StrokeSample], doc: DocId) -> Resu
 }
 
 /// 蓋一個圓形印章(圖層座標),回傳受影響的矩形(圖層座標)。
-fn stamp(layer: &mut Layer, cx: f32, cy: f32, radius: f32, brush: &BrushSettings, rgba: [u8; 4], sel: Option<&Selection>) -> Option<Rect> {
+#[allow(clippy::too_many_arguments)]
+fn stamp(
+    layer: &mut Layer,
+    cx: f32,
+    cy: f32,
+    radius: f32,
+    brush: &BrushSettings,
+    rgba: [u8; 4],
+    sel: Option<&Selection>,
+    linear_light: bool,
+) -> Option<Rect> {
     let off = layer.offset;
     let bounds = intersect(
         Rect::new((cx - radius).floor() as i32 - 1, (cy - radius).floor() as i32 - 1, (radius * 2.0).ceil() as u32 + 3, (radius * 2.0).ceil() as u32 + 3),
@@ -566,7 +580,11 @@ fn stamp(layer: &mut Layer, cx: f32, cy: f32, radius: f32, brush: &BrushSettings
                     for c in 0..3 {
                         let dc = tile[i + c] as f32;
                         let sc = rgba[c] as f32;
-                        tile[i + c] = ((sc * a + dc * da * (1.0 - a)) / oa.max(1e-6) + 0.5) as u8;
+                        tile[i + c] = if linear_light {
+                            linear::over_straight(tile[i + c], rgba[c], a, da, oa)
+                        } else {
+                            ((sc * a + dc * da * (1.0 - a)) / oa.max(1e-6) + 0.5) as u8
+                        };
                     }
                     tile[i + 3] = (oa * 255.0 + 0.5) as u8;
                 }

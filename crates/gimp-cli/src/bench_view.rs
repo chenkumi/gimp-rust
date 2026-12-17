@@ -96,7 +96,7 @@ pub fn run(args: &[String]) -> gimp_engine::Result<()> {
             size: Size { w, h },
             format: PixelFormat::RGBA8,
             color_space: ColorSpace::SRGB,
-            blend_space: BlendSpace::Perceptual,
+            blend_space: BlendSpace::Linear,
             background: Some(Rgba { r: 0.9, g: 0.9, b: 0.9, a: 1.0 }),
         })?
         .created_docs[0];

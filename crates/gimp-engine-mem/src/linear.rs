@@ -1,0 +1,213 @@
+//! 線性光合成(文件的 `BlendSpace::Linear`,GIMP 3 的預設行為)。
+//!
+//! 依據(GPL-3.0-or-later):`app/operations/layer-modes/gimp-layer-modes.c` 的模式表。
+//! - 合成(composite)空間:這裡支援的模式全部是線性光。
+//! - 混合函式(blend)空間:Multiply 線性;Screen、Overlay、Difference 感知(sRGB 編碼值);
+//!   Darken、Lighten 是逐通道取極值,兩個空間結果相同。
+//!
+//! 未對齊:GIMP 非 Normal 模式的合成模式預設是 clip-to-backdrop,這裡仍是聯集(與 `Perceptual` 路徑相同)。
+//!
+//! 累加器是**預乘的線性 RGBA16**(每像素 8 位元組,小端):8 位元線性值在暗部精度不夠。
+
+use std::sync::OnceLock;
+
+use gimp_engine::BlendMode;
+
+/// 累加器每像素位元組數。
+pub(crate) const BPP: usize = 8;
+
+const MAX: u32 = 65535;
+
+struct Tables {
+    /// sRGB 8 位元 → 線性 16 位元。
+    dec: [u16; 256],
+    /// 線性 16 位元 → sRGB 8 位元。
+    enc8: Vec<u8>,
+    /// 線性 ↔ sRGB 的 0..=1 浮點對照(索引是輸入值 × 65535),只給需要感知空間的混合函式用。
+    encf: Vec<f32>,
+    decf: Vec<f32>,
+}
+
+fn tables() -> &'static Tables {
+    static T: OnceLock<Tables> = OnceLock::new();
+    T.get_or_init(|| {
+        let to_linear = |v: f64| if v <= 0.040_45 { v / 12.92 } else { ((v + 0.055) / 1.055).powf(2.4) };
+        let to_srgb = |v: f64| if v <= 0.003_130_8 { v * 12.92 } else { 1.055 * v.powf(1.0 / 2.4) - 0.055 };
+        let unit = |i: u32| i as f64 / MAX as f64;
+        Tables {
+            dec: std::array::from_fn(|i| (to_linear(i as f64 / 255.0) * MAX as f64 + 0.5) as u16),
+            enc8: (0..=MAX).map(|i| (to_srgb(unit(i)) * 255.0 + 0.5) as u8).collect(),
+            encf: (0..=MAX).map(|i| to_srgb(unit(i)) as f32).collect(),
+            decf: (0..=MAX).map(|i| to_linear(unit(i)) as f32).collect(),
+        }
+    })
+}
+
+fn index(v: f32) -> usize {
+    (v.clamp(0.0, 1.0) * MAX as f32 + 0.5) as usize
+}
+
+#[inline(always)]
+fn load(d: &[u8]) -> [u32; 4] {
+    std::array::from_fn(|c| u16::from_le_bytes([d[c * 2], d[c * 2 + 1]]) as u32)
+}
+
+#[inline(always)]
+fn save(d: &mut [u8], v: [u32; 4]) {
+    for c in 0..4 {
+        d[c * 2..c * 2 + 2].copy_from_slice(&(v[c] as u16).to_le_bytes());
+    }
+}
+
+/// 四捨五入的 x / 65535(x ≤ 65535·65535)。
+#[inline(always)]
+fn d65535(x: u32) -> u32 {
+    let t = x + 32768;
+    (t + (t >> 16)) >> 16
+}
+
+/// Normal 混合(預乘 source-over)。`src` 是圖層的 RGBA8(非預乘),`opacity` 為 0..=65535。
+pub(crate) fn normal_row(dst: &mut [u8], src: &[u8], opacity: u32) {
+    let dec = &tables().dec;
+    for (d, s) in dst.chunks_exact_mut(BPP).zip(src.chunks_exact(4)) {
+        let sa = (s[3] as u32 * opacity + 127) / 255;
+        if sa == 0 {
+            continue;
+        }
+        let lin = [dec[s[0] as usize] as u32, dec[s[1] as usize] as u32, dec[s[2] as usize] as u32, MAX];
+        if sa >= MAX {
+            save(d, lin);
+            continue;
+        }
+        let (p, inv) = (load(d), MAX - sa);
+        save(d, std::array::from_fn(|c| d65535(lin[c] * sa + p[c] * inv)));
+    }
+}
+
+/// 非 Normal 混合:co = cs·as·(1−ab) + as·ab·B(cb,cs) + p·(1−as);ao = as + ab·(1−as),全部在線性光。
+pub(crate) fn mode_row(dst: &mut [u8], src: &[u8], opacity: u32, mode: BlendMode) {
+    let t = tables();
+    const K: f32 = 1.0 / MAX as f32;
+    let op = opacity as f32 * K;
+    for (d, s) in dst.chunks_exact_mut(BPP).zip(src.chunks_exact(4)) {
+        let sa = s[3] as f32 / 255.0 * op;
+        if sa <= 0.0 {
+            continue;
+        }
+        let v = load(d);
+        let ab = v[3] as f32 * K;
+        let mut out = [0u32; 4];
+        for c in 0..3 {
+            let p = v[c] as f32 * K;
+            let cs = t.dec[s[c] as usize] as f32 * K;
+            let cb = if ab > 0.0 { (p / ab).min(1.0) } else { 0.0 };
+            let b = match mode {
+                BlendMode::Multiply => cb * cs,
+                BlendMode::Darken => cb.min(cs),
+                BlendMode::Lighten => cb.max(cs),
+                _ => {
+                    let (eb, es) = (t.encf[index(cb)], s[c] as f32 / 255.0);
+                    let r = match mode {
+                        BlendMode::Screen => eb + es - eb * es,
+                        BlendMode::Difference => (eb - es).abs(),
+                        BlendMode::Overlay => {
+                            if eb <= 0.5 {
+                                2.0 * eb * es
+                            } else {
+                                1.0 - 2.0 * (1.0 - eb) * (1.0 - es)
+                            }
+                        }
+                        _ => es,
+                    };
+                    t.decf[index(r)]
+                }
+            };
+            out[c] = index(cs * sa * (1.0 - ab) + sa * ab * b + p * (1.0 - sa)) as u32;
+        }
+        out[3] = index(sa + ab * (1.0 - sa)) as u32;
+        save(d, out);
+    }
+}
+
+/// 線性預乘累加器 → sRGB 編碼的 BGRA8 預乘(顯示分塊的格式)。
+pub(crate) fn to_bgra(out: &mut [u8], acc: &[u8]) {
+    let enc = &tables().enc8;
+    for (o, a) in out.chunks_exact_mut(4).zip(acc.chunks_exact(BPP)) {
+        let v = load(a);
+        let alpha = v[3];
+        if alpha >= MAX {
+            o.copy_from_slice(&[enc[v[2] as usize], enc[v[1] as usize], enc[v[0] as usize], 255]);
+            continue;
+        }
+        let a8 = (alpha + 128) / 257;
+        if a8 == 0 {
+            o.copy_from_slice(&[0; 4]);
+            continue;
+        }
+        let c = |i: usize| {
+            let straight = ((v[i] * MAX + alpha / 2) / alpha).min(MAX);
+            ((enc[straight as usize] as u32 * a8 + 127) / 255) as u8
+        };
+        o.copy_from_slice(&[c(2), c(1), c(0), a8 as u8]);
+    }
+}
+
+/// 筆刷印章用:非預乘的 `src`(覆蓋率 `a`)在線性光下疊到非預乘的 `dst`(alpha `da`)上,`oa` 是結果 alpha。
+pub(crate) fn over_straight(dst: u8, src: u8, a: f32, da: f32, oa: f32) -> u8 {
+    let t = tables();
+    let lin = |v: u8| t.dec[v as usize] as f32 / MAX as f32;
+    t.enc8[index((lin(src) * a + lin(dst) * da * (1.0 - a)) / oa.max(1e-6))]
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn acc_of(rgb: [u8; 3]) -> [u8; BPP] {
+        let mut acc = [0; BPP];
+        normal_row(&mut acc, &[rgb[0], rgb[1], rgb[2], 255], MAX);
+        acc
+    }
+
+    fn shown(acc: &[u8]) -> [u8; 4] {
+        let mut out = [0; 4];
+        to_bgra(&mut out, acc);
+        [out[2], out[1], out[0], out[3]]
+    }
+
+    #[test]
+    fn every_opaque_value_survives_the_round_trip() {
+        for v in 0..=255 {
+            assert_eq!(shown(&acc_of([v, v, v])), [v, v, v, 255]);
+        }
+    }
+
+    #[test]
+    fn normal_composites_in_linear_light() {
+        let mut acc = acc_of([235, 235, 235]);
+        normal_row(&mut acc, &[26, 77, 230, 255], (0.35f32 * 65535.0 + 0.5) as u32);
+        // Blending the encoded values would give [162, 180, 233].
+        assert_eq!(shown(&acc), [195, 198, 233, 255]);
+    }
+
+    /// GIMP's mode table: Multiply blends in linear light, Screen in the perceptual space.
+    #[test]
+    fn blend_functions_use_gimps_spaces() {
+        let over = |mode| {
+            let mut acc = acc_of([128, 128, 128]);
+            mode_row(&mut acc, &[128, 128, 128, 255], MAX, mode);
+            shown(&acc)[0]
+        };
+        // lin(128) = 0.2159; squared = 0.0466 -> 61 (encoded values multiplied would give 64).
+        assert_eq!(over(BlendMode::Multiply), 61);
+        // screen(0.502, 0.502) = 0.752 -> 192.
+        assert_eq!(over(BlendMode::Screen), 192);
+    }
+
+    #[test]
+    fn a_translucent_result_keeps_its_colour() {
+        let mut acc = [0; BPP];
+        normal_row(&mut acc, &[200, 100, 50, 255], (MAX + 1) / 2);
+        assert_eq!(shown(&acc), [100, 50, 25, 128]); // premultiplied sRGB
+    }
+}

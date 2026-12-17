@@ -1,6 +1,7 @@
 //! 圖層合成與顯示分塊快取。
 //!
-//! - 顯示分塊 512px,輸出 **BGRA8、預乘 alpha、sRGB 編碼**(文件的 `BlendSpace::Perceptual`:直接在編碼值上混合)。
+//! - 顯示分塊 512px,輸出 **BGRA8、預乘 alpha、sRGB 編碼**。文件的 `BlendSpace::Linear` 在線性光下合成(見
+//!   `linear.rs`),`Perceptual` 直接在編碼值上混合。
 //! - mip 層級 ≥1 由下一層的 4 個分塊 2×2 平均而來,**不會重新讀圖層**。
 //! - 快取以髒區域失效;分塊版本在每次重算時遞增。第 0 層的缺漏分塊會以多執行緒平行合成。
 
@@ -10,9 +11,10 @@ use std::sync::Arc;
 use rayon::prelude::*;
 
 use gimp_engine::render::{DisplayTileKey, RenderBatch, RenderRequest, RenderedTile, TilePixels, TileVersion};
-use gimp_engine::{BlendMode, DisplayFormat, EngineError, LayerId, Rect, Result, Revision, TileCoord};
+use gimp_engine::{BlendMode, BlendSpace, DisplayFormat, EngineError, LayerId, Rect, Result, Revision, TileCoord};
 
 use crate::apply::intersect;
+use crate::linear;
 use crate::state::{Layer, State, STORE_TILE};
 
 pub const DISPLAY_TILE: u32 = 512;
@@ -66,7 +68,7 @@ pub struct CachedTile {
     pub used: u64,
 }
 
-/// 一個第 0 層分塊的「前綴快取」:疊完由下往上前 `k` 層之後的累加狀態(RGBA8 預乘)。
+/// 一個第 0 層分塊的「前綴快取」:疊完由下往上前 `k` 層之後的累加狀態(格式見 `Composed::snapshot`)。
 ///
 /// 為什麼是前綴而不是「上方快取」:上方圖層的混合結果取決於背景,獨立合成會算錯;
 /// 前綴只是同一個迴圈做到一半的狀態,對任何混合模式都精確。有效性靠圖層世代號判斷,不靠髒區域,
@@ -85,8 +87,8 @@ struct Prefix {
 /// 顯示分塊快取的預設上限(約 512 MiB = 2048 個 512×512 BGRA 分塊)。
 pub const DEFAULT_TILE_BUDGET: usize = 512 << 20;
 
-/// 前綴快取的預設上限。6000×4000 的 fit 檢視約需 96 MiB,留一倍餘裕。
-pub const DEFAULT_PREFIX_BUDGET: usize = 256 << 20;
+/// 前綴快取的預設上限。線性合成的累加器每像素 8 位元組:8000×6000 的 fit 檢視約需 384 MiB。
+pub const DEFAULT_PREFIX_BUDGET: usize = 512 << 20;
 
 #[derive(Clone)]
 pub struct CompositeCache {
@@ -517,7 +519,7 @@ pub(crate) struct Composed {
     pub h: u32,
     /// BGRA8 預乘。直接配置成 `Arc<[u8]>`,快取存放時不必再複製一次。
     pub bgra: Arc<[u8]>,
-    /// 疊到 `snapshot_at` 層之前的累加狀態(RGBA8 預乘),要求時才有。
+    /// 疊到 `snapshot_at` 層之前的累加狀態(預乘;`Perceptual` 是 RGBA8,`Linear` 是線性 RGBA16),要求時才有。
     pub snapshot: Option<Vec<u8>>,
     /// 實際混合了幾個圖層(統計用)。
     pub blends: u32,
@@ -540,10 +542,12 @@ pub(crate) fn compose_tile(
     let (x0, y0) = ((tx * DISPLAY_TILE) as i32, (ty * DISPLAY_TILE) as i32);
     let (w, h) = (DISPLAY_TILE.min(st.size.w - x0 as u32), DISPLAY_TILE.min(st.size.h - y0 as u32));
     let region = Rect::new(x0, y0, w, h);
-    // 預乘 RGBA8 累加器。
+    // 預乘累加器。
+    let linear_light = st.blend_space == BlendSpace::Linear;
+    let bpp = if linear_light { linear::BPP } else { 4 };
     let t_init = std::time::Instant::now();
     // 累加器取用本執行緒的暫存緩衝(用完放回),避免每個分塊都新配置 1 MiB 而吃分頁錯誤。
-    let n = (w * h * 4) as usize;
+    let n = (w * h) as usize * bpp;
     let mut acc = SCRATCH.with(|s| std::mem::take(&mut *s.borrow_mut()));
     acc.clear();
     let first = match start {
@@ -583,7 +587,7 @@ pub(crate) fn compose_tile(
         let local = Rect::new(part.x - layer.offset.x, part.y - layer.offset.y, part.w, part.h);
         for coord in Layer::coords_in(local) {
             let Some(tile) = layer.tiles.get(&coord) else { continue };
-            blend_tile(&mut acc, region, layer, coord, tile, local, force_general);
+            blend_tile(&mut acc, region, layer, coord, tile, local, force_general, linear_light);
         }
     }
     if snapshot_at == Some(st.layers.len()) {
@@ -594,9 +598,14 @@ pub(crate) fn compose_tile(
     profile::CPU_BLEND.fetch_add((t_blend.elapsed().as_nanos() as u64).saturating_sub(snap_ns), std::sync::atomic::Ordering::Relaxed);
     // RGBA -> BGRA(仍是預乘),同一趟直接寫進最終的 `Arc<[u8]>`(交換與複製合併成一次走訪)。
     let t_swap = std::time::Instant::now();
-    let mut bgra = zeroed_arc(acc.len());
-    for (d, s) in Arc::get_mut(&mut bgra).expect("unique").chunks_exact_mut(4).zip(acc.chunks_exact(4)) {
-        d.copy_from_slice(&[s[2], s[1], s[0], s[3]]);
+    let mut bgra = zeroed_arc(acc.len() / bpp * 4);
+    let out = Arc::get_mut(&mut bgra).expect("unique");
+    if linear_light {
+        linear::to_bgra(out, &acc);
+    } else {
+        for (d, s) in out.chunks_exact_mut(4).zip(acc.chunks_exact(4)) {
+            d.copy_from_slice(&[s[2], s[1], s[0], s[3]]);
+        }
     }
     profile::add(&profile::CPU_SWAP, t_swap);
     SCRATCH.with(|s| *s.borrow_mut() = acc);
@@ -615,7 +624,17 @@ fn d255(x: u32) -> u32 {
     (t + (t >> 8)) >> 8
 }
 
-fn blend_tile(acc: &mut [u8], region: Rect, layer: &Layer, coord: TileCoord, tile: &[u8], local: Rect, force_general: bool) {
+#[allow(clippy::too_many_arguments)]
+fn blend_tile(
+    acc: &mut [u8],
+    region: Rect,
+    layer: &Layer,
+    coord: TileCoord,
+    tile: &[u8],
+    local: Rect,
+    force_general: bool,
+    linear_light: bool,
+) {
     let tr = Layer::tile_rect(coord);
     let part = intersect(local, tr);
     let opacity = (layer.opacity.clamp(0.0, 1.0) * 65535.0 + 0.5) as u32;
@@ -624,8 +643,18 @@ fn blend_tile(acc: &mut [u8], region: Rect, layer: &Layer, coord: TileCoord, til
     for y in part.y..part.y + part.h as i32 {
         let ti = (((y - tr.y) * STORE_TILE as i32 + (part.x - tr.x)) * 4) as usize;
         let (dx, dy) = (part.x + layer.offset.x - region.x, y + layer.offset.y - region.y);
-        let ai = ((dy as u32 * region.w + dx as u32) * 4) as usize;
-        let (src, dst) = (&tile[ti..ti + n], &mut acc[ai..ai + n]);
+        let pixel = (dy as u32 * region.w + dx as u32) as usize;
+        let src = &tile[ti..ti + n];
+        if linear_light {
+            let dst = &mut acc[pixel * linear::BPP..][..part.w as usize * linear::BPP];
+            // `Kernel::Normal` 也涵蓋未知模式。
+            match kernel {
+                Kernel::Normal => linear::normal_row(dst, src, opacity),
+                _ => linear::mode_row(dst, src, opacity, layer.blend),
+            }
+            continue;
+        }
+        let dst = &mut acc[pixel * 4..][..n];
         match kernel {
             Kernel::Normal => normal_row(dst, src, opacity),
             Kernel::Mode(m) => mode_row(dst, src, opacity, m),
@@ -936,6 +965,20 @@ mod tests {
             }
         }
     }
+    /// The prefix cache holds the 16-bit linear accumulator.
+    #[test]
+    fn resuming_a_linear_composite_from_a_snapshot_is_exact() {
+        let size = Size { w: 300, h: 200 };
+        let mut seed = 13;
+        let modes = [BlendMode::Normal, BlendMode::Screen, BlendMode::Normal];
+        let layers: Vec<Layer> = modes.iter().enumerate().map(|(i, &m)| random_layer(i as u64 + 1, size, &mut seed, 0.6, m)).collect();
+        let mut st = doc(layers, size);
+        st.blend_space = BlendSpace::Linear;
+        let full = compose_tile(&st, 0, 0, false, None, Some(2));
+        let resumed = compose_tile(&st, 0, 0, false, Some((2, full.snapshot.as_deref().expect("snapshot"))), None);
+        assert_eq!(full.bgra, resumed.bgra);
+    }
+
     #[test]
     fn opaque_normal_layer_is_a_plain_copy() {
         let size = Size { w: 64, h: 64 };

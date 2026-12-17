@@ -7,6 +7,7 @@
 mod apply;
 mod selection;
 mod composite;
+mod linear;
 mod png_format;
 mod procs;
 mod state;

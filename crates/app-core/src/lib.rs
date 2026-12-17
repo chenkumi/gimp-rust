@@ -300,7 +300,7 @@ impl Session {
                 size: Size { w, h },
                 format: PixelFormat::RGBA8,
                 color_space: ColorSpace::SRGB,
-                blend_space: BlendSpace::Perceptual,
+                blend_space: BlendSpace::Linear,
                 background: Some(Rgba { r: 0.92, g: 0.92, b: 0.92, a: 1.0 }),
             })
             .expect("new document")

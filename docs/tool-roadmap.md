@@ -103,12 +103,16 @@
 | **直方圖與統計** | 色階、曲線、臨界值、自動色階 | S–M | `gimpdrawable-histogram.c` |
 | **資源庫**(筆刷、圖樣、漸層、調色盤) | 畫筆、油漆桶(圖樣)、漸層 | M | GIMP 的資源有檔案格式(`.gbr`、`.pat`、`.ggr`),匯入要對齊 |
 
-### 待處理:合成色彩空間與 GIMP 不一致
+### 合成色彩空間(已處理)與剩下的差異
 
-- GIMP 的 Normal 圖層模式在**線性光**下合成(`app/operations/layer-modes/gimp-layer-modes.c`,`composite_space = GIMP_LAYER_COLOR_SPACE_RGB_LINEAR`)。
-- 我們直接在 sRGB 編碼值上混合(`gimp-engine-mem/src/composite.rs`,`BlendSpace::Perceptual`);引擎目前忽略 `BlendSpace`,`Linear` 沒有實作。
-- 影響:半透明圖層的結果比 GIMP 深。例:灰底 235 上疊 `(26,77,230)`、不透明度 0.35,我們是 `162,180,233`(已量測畫面),GIMP 依公式約 `195,198,233`(未開 GIMP 實測)。
-- 做法要動合成核心,會影響既有的整數 / SIMD 快速路徑與效能基準;其他圖層模式各自的混合 / 合成色彩空間也要逐一從原始碼對齊。獨立排一個工作。
+文件的 `BlendSpace::Linear`(新文件與 PNG 載入的預設)依 GIMP 的圖層模式表合成:合成在線性光;Multiply 在線性光混合,Screen、Overlay、Difference 在感知空間混合(`gimp-engine-mem/src/linear.rs`)。筆刷印章的顏色混合同樣在線性光。`Perceptual` 保留原本直接混合編碼值的做法。
+
+尚未對齊 GIMP:
+- 非 Normal 模式的合成模式,GIMP 預設是 clip-to-backdrop,我們是聯集。
+- 部分選取時依遮罩內插寫入(`selection.rs` 的 `blend_px`)仍在 sRGB 值上。
+- mip 縮圖與濾鏡(模糊等)直接平均 sRGB 值。
+
+代價(8000×6000 基準,單次量測):冷合成 185 → 277 ms,Undo 後重合成 2.6 → 5.3 ms;前綴快取每像素 4 → 8 位元組,上限 256 → 512 MiB。
 
 ## 三、建議順序(待你決定)
 

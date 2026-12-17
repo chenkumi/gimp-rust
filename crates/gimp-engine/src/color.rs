@@ -105,7 +105,9 @@ impl ColorSpace {
 /// 屬於文件的屬性(GIMP 2.10+ 也是),所以 XCF 往返時必須保留。
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
 pub enum BlendSpace {
-    #[default]
+    /// 直接在 sRGB 編碼值上混合與合成。
     Perceptual,
+    /// GIMP 3 的預設:在線性光下合成,各圖層模式的混合函式空間依 GIMP 的模式表。
+    #[default]
     Linear,
 }
