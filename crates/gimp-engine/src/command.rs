@@ -225,6 +225,8 @@ pub enum Command {
     /// 受選取範圍限制;`region` 再限縮處理範圍。
     ApplyFilter { doc: DocId, layer: LayerId, filter: ProcedureCall, region: Option<Rect> },
     Transform { doc: DocId, layer: LayerId, matrix: Affine },
+    /// 水平(左右)或垂直(上下)翻轉,軸是圖層(或選取與圖層交集)的中心;不重採樣。
+    Flip { doc: DocId, layer: LayerId, horizontal: bool },
     Fill { doc: DocId, layer: LayerId, color: Rgba },
 
     // ── 筆刷:一筆劃 = StrokeBegin + 多個 StrokeSegment + StrokeEnd,在同一個交易內 ──

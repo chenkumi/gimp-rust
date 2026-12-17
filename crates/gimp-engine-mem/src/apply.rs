@@ -125,6 +125,8 @@ pub fn label_of(cmd: &Command) -> String {
         Command::SetLayer { .. } => "Layer Attributes",
         Command::SetActiveLayer { .. } => "Select Layer",
         Command::Fill { .. } => "Fill",
+        Command::Flip { horizontal: true, .. } => "Flip horizontally",
+        Command::Flip { horizontal: false, .. } => "Flip vertically",
         Command::ApplyFilter { filter, .. } => return format!("Filter {}", filter.name),
         Command::StrokeBegin { .. } | Command::StrokeSegment { .. } | Command::StrokeEnd { .. } => "Paint Stroke",
         Command::Call(c) => return c.name.clone(),
@@ -250,6 +252,16 @@ pub fn apply(work: &mut Work, cmd: Command, env: &Env<'_>) -> Result<CommandOutc
             }
             work.state.selection = result.map(Arc::new);
             work.selection_changed = true;
+        }
+        Command::Flip { layer, horizontal, .. } => {
+            let selection = work.state.selection.clone();
+            let linear_light = work.state.blend_space == BlendSpace::Linear;
+            let l = work.state.layer_mut(layer).ok_or(EngineError::LayerNotFound(env.doc, layer))?;
+            let changed = crate::flip::flip_layer(l, selection.as_deref(), horizontal, linear_light)?;
+            work.mark_dirty(changed);
+            if work.state.selection.take().is_some() {
+                work.selection_changed = true;
+            }
         }
         Command::Fill { layer, color, .. } => {
             let rect = {

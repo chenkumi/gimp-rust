@@ -33,6 +33,16 @@ pub fn move_options() -> Vec<ToolOptionSpec> {
     vec![spec("move-current", "Move the active layer", ParamType::Bool, Value::Bool(true), None, OptionWidget::Checkbox, "Move")]
 }
 
+/// Flip: GIMP `gimpflipoptions.c` `flip-type`, default horizontal.
+pub fn flip_options() -> Vec<ToolOptionSpec> {
+    let choices = [("horizontal", "Horizontal"), ("vertical", "Vertical")]
+        .into_iter()
+        .map(|(value, label)| OptionChoice { value: Value::String(value.into()), label: label.into() })
+        .collect();
+    let default = Value::String("horizontal".into());
+    vec![spec("flip-type", "Direction", ParamType::String, default, None, OptionWidget::Choice(choices), "Flip")]
+}
+
 /// Brush and eraser.
 pub fn paint_options() -> Vec<ToolOptionSpec> {
     let choices = StabilizerKind::ALL

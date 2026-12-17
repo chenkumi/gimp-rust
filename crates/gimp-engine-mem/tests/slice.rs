@@ -6,6 +6,7 @@ use std::time::Duration;
 
 use gimp_engine::command::{BrushSettings, LayerPatch, LayerPosition, StrokeSample};
 use gimp_engine::render::{RenderRequest, TileVersion};
+use gimp_engine::command::{SelectionOp, SelectionShape};
 use gimp_engine::{
     BlendMode, BlendSpace, ColorSpace, Command, DisplayFormat, DocId, Engine, EngineError, EngineEvent, LayerKind,
     PixelFormat, ProcedureCall, Rect, Rgba, Size, SubscribeOptions, TaskState, Value,
@@ -404,6 +405,35 @@ fn a_move_preview_matches_the_committed_rendering() {
     assert_eq!(px(&preview, 150, 125), px(&exact, 150, 125));
     let differing = preview.iter().zip(exact.iter()).filter(|(a, b)| a.abs_diff(**b) > 8).count();
     assert!(differing < 2_000, "only anti-aliased edges may differ: {differing}");
+}
+
+/// Flip mirrors about the layer's centre; with a selection only the selected pixels move (cut, flip, paste) and the
+/// selection is cleared.
+#[test]
+fn flip_mirrors_the_layer_or_the_selected_pixels() {
+    let e = MemEngine::new();
+    let doc = new_doc(&e, 600, 300, Some(Rgba { r: 1.0, g: 1.0, b: 1.0, a: 1.0 }));
+    let layer = e.document(doc).unwrap().layers[0].id;
+    let select = |r: Rect| Command::Select { doc, op: SelectionOp::Replace, shape: SelectionShape::Rect(r) };
+    let red_at = |e: &MemEngine| {
+        let flat = e.flatten(doc).unwrap();
+        (0..600).filter(|x| flat.data[(20 * 600 + x) * 4..][..4] == [255, 0, 0, 255]).collect::<Vec<usize>>()
+    };
+    e.execute(select(Rect::new(10, 0, 5, 300))).unwrap();
+    e.execute(Command::Fill { doc, layer, color: RED }).unwrap();
+    e.execute(Command::Select { doc, op: SelectionOp::Replace, shape: SelectionShape::None }).unwrap();
+    assert_eq!(red_at(&e), (10..15).collect::<Vec<_>>());
+
+    e.execute(Command::Flip { doc, layer, horizontal: true }).unwrap();
+    assert_eq!(red_at(&e), (585..590).collect::<Vec<_>>());
+    e.execute(Command::Flip { doc, layer, horizontal: false }).unwrap();
+    assert_eq!(red_at(&e), (585..590).collect::<Vec<_>>(), "vertical flip keeps the columns");
+
+    // The selection 580..600 mirrors about its own centre (590): 585..590 moves to 590..595.
+    e.execute(select(Rect::new(580, 0, 20, 300))).unwrap();
+    e.execute(Command::Flip { doc, layer, horizontal: true }).unwrap();
+    assert_eq!(red_at(&e), (590..595).collect::<Vec<_>>());
+    assert!(e.document(doc).unwrap().selection_bounds.is_none());
 }
 
 #[test]

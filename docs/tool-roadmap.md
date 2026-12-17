@@ -47,7 +47,7 @@
 | 裁切 | `gimpcroptool.c` | ✗ | `ResizeCanvas`(介面有、切片未實作)+ 裁切 UI;「裁切圖層」選項 | M |
 | 統一變形 / 旋轉 / 縮放 / 傾斜 / 手把變形 / 透視 | `gimpunifiedtransformtool.c`、`gimprotatetool.c`、`gimpscaletool.c`、`gimpsheartool.c`、`gimphandletransformtool.c`、`gimpperspectivetool.c`、`gimptransformgridtool.c` | ✗ | **`Transform` 命令與重採樣**(內插方式、邊緣、對選取與圖層邊界的處理,GIMP 對應 `gimpdrawable-transform.c`)、變形格線 UI、預覽。引擎部分是這一組的共同前置 | L(引擎)+ 每個工具 S–M |
 | 3D 變形 | `gimptransform3dtool.c` | ✗ | 同上,另需 3D 取景 | M(變形之後) |
-| 翻轉 | `gimpfliptool.c` | ✗ | 只要像素搬移,**不需要重採樣** | S |
+| 翻轉 | `gimpfliptool.c` | ✓ | 只翻作用中圖層(選取時翻選取的像素並直接定案,GIMP 是浮動選取);沒有 path / image 類型與參考線軸 | S |
 | 籠形變形 | `gimpcagetool.c` | ✗ | GEGL 籠形操作的移植 + 籠形編輯 UI | XL |
 | 彎曲(Warp) | `gimpwarptool.c` | ✗ | 位移場的累積與套用 | L |
 | N 點變形 | `gimpnpointdeformationtool.c` | ✗ | 變形演算法移植 | L |

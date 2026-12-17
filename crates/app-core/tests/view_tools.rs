@@ -1,6 +1,6 @@
 //! Colour picker and zoom through `Session` and the tool framework.
 
-use app_core::tool::builtin::{color_picker, magnify, move_tool, paint};
+use app_core::tool::builtin::{color_picker, flip_tool, magnify, move_tool, paint};
 use app_core::tool::{Button, Dir, Key, KeyEvent, Mods, PointerSource, RawPointer, ToolId, ViewAction};
 use app_core::{Session, TileWorker, Viewport};
 use gimp_engine::Engine;
@@ -153,4 +153,23 @@ fn the_move_tool_moves_the_active_or_the_picked_layer_in_one_undo_step_each() {
     drag((0.0, 0.0), (5.0, 0.0));
     let m = settle();
     assert_eq!((active(&m).as_str(), offset(&m, "Overlay")), ("Overlay", (5, 0)));
+}
+
+#[test]
+fn the_flip_tool_flips_on_a_click_or_an_arrow_key() {
+    let s = Session::new(400, 300);
+    let settle = || {
+        std::thread::sleep(Duration::from_millis(200));
+        s.pump();
+        s.model()
+    };
+    s.set_tool(&ToolId::new(flip_tool::FLIP));
+    click(&s, (10.0, 10.0));
+    assert_eq!(settle().undo_label.as_deref(), Some("Flip horizontally"));
+    s.set_tool_option("flip-type", gimp_engine::Value::String("vertical".into()));
+    click(&s, (10.0, 10.0));
+    assert_eq!(settle().undo_label.as_deref(), Some("Flip vertically"));
+    // An arrow picks its own direction and leaves the option alone.
+    s.tool_key(&KeyEvent { key: Key::Arrow(Dir::Left), mods: Mods::default(), pressed: true });
+    assert_eq!(settle().undo_label.as_deref(), Some("Flip horizontally"));
 }
