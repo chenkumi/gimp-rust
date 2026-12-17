@@ -168,6 +168,8 @@ pub struct BrushSettings {
     pub spacing: f32,
     pub color: Rgba,
     pub erase: bool,
+    /// 整筆的不透明度 0..=1(GIMP 的 `Opacity`):同一筆內重疊處不會超過它,分開的兩筆才會疊加。
+    pub opacity: f32,
 }
 
 #[derive(Clone, Debug, PartialEq)]

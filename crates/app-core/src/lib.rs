@@ -79,6 +79,8 @@ pub struct Model {
     /// The active tool paints with a brush: `brush_size` and `stabilizer` are its options.
     pub has_brush: bool,
     pub brush_size: f32,
+    /// 0..=1.
+    pub brush_opacity: f32,
     /// How pointer samples are turned into stroke points (applies to the next stroke).
     pub stabilizer: StabilizerKind,
     pub blur_radius: f64,
@@ -269,7 +271,7 @@ pub struct Session(Arc<Shared>);
 const INK: Rgba = Rgba { r: 0.85, g: 0.25, b: 0.1, a: 1.0 };
 
 fn brush(size: f32, erase: bool) -> BrushSettings {
-    BrushSettings { brush: "round".into(), size, hardness: 0.8, spacing: 0.1, color: INK, erase }
+    BrushSettings { brush: "round".into(), size, hardness: 0.8, spacing: 0.1, opacity: 1.0, color: INK, erase }
 }
 
 fn samples(points: &[(f32, f32)]) -> Vec<StrokeSample> {
@@ -341,7 +343,7 @@ impl Session {
             doc,
             size: (w, h),
             events: Mutex::new(events),
-            model: Mutex::new(Model { brush_size: 24.0, blur_radius: 12.0, ..Default::default() }), // stabilizer: StabilizerKind::default() = Smooth
+            model: Mutex::new(Model { brush_size: 24.0, brush_opacity: 1.0, blur_radius: 12.0, ..Default::default() }), // stabilizer: StabilizerKind::default() = Smooth
             task: Mutex::new(None),
             task_label: Mutex::new(String::new()),
             wakers: Mutex::new(Vec::new()),
@@ -423,6 +425,7 @@ impl Session {
             tool_id: m.tool_id.clone(),
             has_brush: m.has_brush,
             brush_size: m.brush_size,
+            brush_opacity: m.brush_opacity,
             stabilizer: m.stabilizer,
             blur_radius: m.blur_radius,
             message: m.message.clone(),
@@ -563,7 +566,7 @@ impl Session {
 
     /// Mirrors the host's state into the model (a stroke is open, the active tool's size and stabilizer).
     fn sync_tool_state(&self) {
-        let (busy, size, stab, rows, running, colors) = {
+        let (busy, size, opacity, stab, rows, running, colors) = {
             let h = self.0.host.lock().unwrap();
             let opts = h.option_values().map(|(_, o)| o);
             let rows: Vec<OptionRow> = h
@@ -602,6 +605,7 @@ impl Session {
                 .unwrap_or_default();
             let running = if h.busy() { None } else { h.executor().running().map(|r| r.label) };
             let size = opts.as_ref().and_then(|o| o.float("size")).map(|f| f as f32);
+            let opacity = opts.as_ref().and_then(|o| o.float("opacity")).map(|f| f as f32);
             let stab = opts
                 .as_ref()
                 .and_then(|o| match o.get("stabilizer") {
@@ -609,7 +613,7 @@ impl Session {
                     _ => None,
                 });
             let rgb = |c: Rgba| [c.r, c.g, c.b].map(|v| (v.clamp(0.0, 1.0) * 255.0).round() as u8);
-            (h.busy(), size, stab, rows, running, (rgb(h.foreground()), rgb(h.background())))
+            (h.busy(), size, opacity, stab, rows, running, (rgb(h.foreground()), rgb(h.background())))
         };
         // A running executor command shows its label like the engine tasks do (no progress is reported).
         let engine_task = self.0.task.lock().unwrap().is_some();
@@ -623,6 +627,9 @@ impl Session {
             }
             if let Some(v) = size {
                 m.brush_size = v;
+            }
+            if let Some(v) = opacity {
+                m.brush_opacity = v;
             }
             if let Some(k) = stab {
                 m.stabilizer = k;

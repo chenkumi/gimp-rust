@@ -13,8 +13,9 @@ use gimp_engine::{
     ProcedureRegistry, Rect, Result, Rgba, Size, TileCoord, Value,
 };
 
+use std::collections::HashMap;
 use crate::selection::{blend_px, blend_tile, FlatPixels, LayerPixels, Selection};
-use crate::state::{tile_mut, Layer, State, STORE_TILE};
+use crate::state::{tile_mut, Layer, State, TileData, STORE_TILE};
 
 /// 一筆進行中的筆劃。
 struct Stroke {
@@ -23,6 +24,17 @@ struct Stroke {
     last: Option<(f32, f32)>,
     /// 距離下一個印章還差多少像素(跨 segment 保持間距連續)。
     carry: f32,
+    /// 這一筆碰過的儲存分塊。
+    tiles: HashMap<TileCoord, StrokeTile>,
+}
+
+/// 一筆進行中、一個儲存分塊的狀態(GIMP `GIMP_PAINT_CONSTANT`:`gimppaintcore.c` 的 `gimp_paint_core_paste`)。
+struct StrokeTile {
+    /// 下筆前的像素(`None` = 全透明)。
+    original: Option<TileData>,
+    /// 累積的覆蓋率(0..=65535),`m += (1 − m) × 印章覆蓋率`(`gimp-gegl-loops.cc` 的
+    /// `gimp_gegl_combine_mask_weird`,沒有筆刷動態時 `paint_opacity` = 1)。
+    mask: Vec<u16>,
 }
 
 /// 交易的工作副本。`state` 是可變的整份狀態(分塊以 `Arc` 共享,所以複製很便宜)。
@@ -266,7 +278,7 @@ pub fn apply(work: &mut Work, cmd: Command, env: &Env<'_>) -> Result<CommandOutc
             if l.locked {
                 return Err(EngineError::NotAllowed("layer is locked".into()));
             }
-            work.stroke = Some(Stroke { layer, brush, last: None, carry: 0.0 });
+            work.stroke = Some(Stroke { layer, brush, last: None, carry: 0.0, tiles: HashMap::new() });
         }
         Command::StrokeSegment { samples, .. } => stroke_segment(work, &samples, env.doc)?,
         Command::StrokeEnd { .. } => {
@@ -503,7 +515,7 @@ fn stroke_segment(work: &mut Work, samples: &[StrokeSample], doc: DocId) -> Resu
             let step = (stroke.brush.spacing.max(0.02) * stroke.brush.size).max(1.0);
             match stroke.last {
                 None => {
-                    dirty = union(dirty, stamp(layer, x, y, radius, &stroke.brush, rgba, sel.as_deref(), linear_light));
+                    dirty = union(dirty, stamp(layer, &mut stroke.tiles, x, y, radius, &stroke.brush, rgba, sel.as_deref(), linear_light));
                     stroke.carry = step;
                 }
                 Some((lx, ly)) => {
@@ -512,7 +524,8 @@ fn stroke_segment(work: &mut Work, samples: &[StrokeSample], doc: DocId) -> Resu
                     let mut d = stroke.carry;
                     while d <= dist {
                         let t = if dist > 0.0 { d / dist } else { 1.0 };
-                        dirty = union(dirty, stamp(layer, lx + dx * t, ly + dy * t, radius, &stroke.brush, rgba, sel.as_deref(), linear_light));
+                        let tiles = &mut stroke.tiles;
+                        dirty = union(dirty, stamp(layer, tiles, lx + dx * t, ly + dy * t, radius, &stroke.brush, rgba, sel.as_deref(), linear_light));
                         d += step;
                     }
                     stroke.carry = d - dist;
@@ -533,6 +546,7 @@ fn stroke_segment(work: &mut Work, samples: &[StrokeSample], doc: DocId) -> Resu
 #[allow(clippy::too_many_arguments)]
 fn stamp(
     layer: &mut Layer,
+    tiles: &mut HashMap<TileCoord, StrokeTile>,
     cx: f32,
     cy: f32,
     radius: f32,
@@ -550,10 +564,16 @@ fn stamp(
         return None;
     }
     let hard = brush.hardness.clamp(0.0, 1.0);
-    let flow = rgba[3] as f32 / 255.0;
+    // 整筆的不透明度(顏色本身的 alpha 也算在內)。
+    let opacity = brush.opacity.clamp(0.0, 1.0) * (rgba[3] as f32 / 255.0);
     for coord in Layer::coords_in(bounds) {
         let tr = Layer::tile_rect(coord);
         let part = intersect(bounds, tr);
+        // 第一次碰到這個分塊時,在寫入前留下原始內容。
+        let stroke_tile = tiles.entry(coord).or_insert_with(|| StrokeTile {
+            original: layer.tiles.get(&coord).cloned(),
+            mask: vec![0; (STORE_TILE * STORE_TILE) as usize],
+        });
         let tile = layer.tile_for_write(coord);
         for y in part.y..part.y + part.h as i32 {
             for x in part.x..part.x + part.w as i32 {
@@ -569,23 +589,28 @@ fn stamp(
                 if cov <= 0.0 {
                     continue;
                 }
-                // 選取遮罩把印章的覆蓋率按比例縮小(0 = 完全不畫)。
+                // 選取遮罩限制整筆的結果(0 = 完全不畫),不是每個印章的覆蓋率。
                 let m = sel.map_or(255, |s| s.get(x + off.x, y + off.y));
                 if m == 0 {
                     continue;
                 }
-                let a = cov * flow * (m as f32 / 255.0);
-                let i = (((y - tr.y) * STORE_TILE as i32 + (x - tr.x)) * 4) as usize;
-                let da = tile[i + 3] as f32 / 255.0;
+                let k = ((y - tr.y) * STORE_TILE as i32 + (x - tr.x)) as usize;
+                let before = stroke_tile.mask[k] as f32 / 65535.0;
+                let covered = before + (1.0 - before) * cov;
+                stroke_tile.mask[k] = (covered * 65535.0 + 0.5) as u16;
+                let a = covered * opacity * (m as f32 / 255.0);
+                let i = k * 4;
+                let old: [u8; 4] = stroke_tile.original.as_ref().map_or([0; 4], |t| [t[i], t[i + 1], t[i + 2], t[i + 3]]);
+                let da = old[3] as f32 / 255.0;
                 if brush.erase {
                     tile[i + 3] = (da * (1.0 - a) * 255.0 + 0.5) as u8;
-                } else {
+                } else if a > 0.0 {
                     let oa = a + da * (1.0 - a);
                     for c in 0..3 {
-                        let dc = tile[i + c] as f32;
+                        let dc = old[c] as f32;
                         let sc = rgba[c] as f32;
                         tile[i + c] = if linear_light {
-                            linear::over_straight(tile[i + c], rgba[c], a, da, oa)
+                            linear::over_straight(old[c], rgba[c], a, da, oa)
                         } else {
                             ((sc * a + dc * da * (1.0 - a)) / oa.max(1e-6) + 0.5) as u8
                         };

@@ -155,7 +155,7 @@ fn storage_is_sparse_and_cow_shares_tiles_between_history_steps() {
     assert_eq!(e.stats(doc).unwrap().allocated_storage_tiles, 0);
     let layer = e.document(doc).unwrap().layers[0].id;
     // 只畫一筆:應該只配置筆劃經過的少數分塊。
-    let brush = BrushSettings { brush: "round".into(), size: 20.0, hardness: 1.0, spacing: 0.1, color: RED, erase: false };
+    let brush = BrushSettings { brush: "round".into(), size: 20.0, hardness: 1.0, spacing: 0.1, opacity: 1.0, color: RED, erase: false };
     let mut tx = e.transaction(doc, "Stroke").unwrap();
     tx.execute(Command::StrokeBegin { doc, layer, brush }).unwrap();
     let samples: Vec<_> = (0..50)
@@ -174,7 +174,7 @@ fn blur_has_no_seams_at_tile_borders() {
     let e = MemEngine::new();
     let doc = new_doc(&e, 600, 300, Some(Rgba { r: 1.0, g: 1.0, b: 1.0, a: 1.0 }));
     let layer = e.document(doc).unwrap().layers[0].id;
-    let brush = BrushSettings { brush: "round".into(), size: 80.0, hardness: 1.0, spacing: 0.05, color: Rgba { r: 0.0, g: 0.0, b: 0.0, a: 1.0 }, erase: false };
+    let brush = BrushSettings { brush: "round".into(), size: 80.0, hardness: 1.0, spacing: 0.05, opacity: 1.0, color: Rgba { r: 0.0, g: 0.0, b: 0.0, a: 1.0 }, erase: false };
     let mut tx = e.transaction(doc, "Black blob").unwrap();
     tx.execute(Command::StrokeBegin { doc, layer, brush }).unwrap();
     let samples: Vec<_> = (0..20)
@@ -278,7 +278,7 @@ fn render_tiles_versions_and_unchanged() {
     assert!(b2.tiles.is_empty(), "nothing changed, so no tile should be resent");
     assert_eq!(b2.unchanged.len(), 6);
     // 只改左上角一小塊 → 只有受影響的顯示分塊版本改變。
-    let brush = BrushSettings { brush: "round".into(), size: 10.0, hardness: 1.0, spacing: 0.1, color: BLUE, erase: false };
+    let brush = BrushSettings { brush: "round".into(), size: 10.0, hardness: 1.0, spacing: 0.1, opacity: 1.0, color: BLUE, erase: false };
     let mut tx = e.transaction(doc, "Dot").unwrap();
     tx.execute(Command::StrokeBegin { doc, layer, brush }).unwrap();
     tx.execute(Command::StrokeSegment { doc, samples: vec![StrokeSample { pos: (20.0, 20.0), pressure: 1.0, tilt: (0.0, 0.0), time_ms: 0 }] }).unwrap();
@@ -337,6 +337,26 @@ fn png_roundtrip_is_lossless_and_layer_ops_composite_correctly() {
     assert!(!w.is_empty());
 }
 
+/// GIMP's constant paint mode: one stroke never exceeds its opacity, however often it crosses itself.
+#[test]
+fn stroke_opacity_does_not_build_up_within_a_stroke() {
+    let e = MemEngine::new();
+    let doc = new_doc(&e, 64, 64, None);
+    let layer = e.document(doc).unwrap().layers[0].id;
+    let paint = || {
+        let brush = BrushSettings { brush: "round".into(), size: 20.0, hardness: 1.0, spacing: 0.05, color: RED, erase: false, opacity: 0.5 };
+        let at = |x: f32| StrokeSample { pos: (x, 32.0), pressure: 1.0, tilt: (0.0, 0.0), time_ms: 0 };
+        let mut tx = e.transaction(doc, "Stroke").unwrap();
+        tx.execute(Command::StrokeBegin { doc, layer, brush }).unwrap();
+        tx.execute(Command::StrokeSegment { doc, samples: vec![at(16.0), at(48.0), at(16.0), at(48.0)] }).unwrap();
+        tx.execute(Command::StrokeEnd { doc }).unwrap();
+        tx.commit().unwrap();
+        e.flatten(doc).unwrap().data[(32 * 64 + 32) * 4 + 3]
+    };
+    assert_eq!(paint(), 128);
+    assert_eq!(paint(), 192, "a second stroke builds on the first");
+}
+
 #[test]
 fn locked_layer_rejects_edits_atomically() {
     let e = MemEngine::new();
@@ -360,7 +380,7 @@ fn blur_matches_analytic_reference_on_a_blob() {
     let doc = new_doc(&e, 300, 300, Some(Rgba { r: 0.0, g: 0.0, b: 0.0, a: 1.0 }));
     let layer = e.document(doc).unwrap().layers[0].id;
     let white = Rgba { r: 1.0, g: 1.0, b: 1.0, a: 1.0 };
-    let brush = BrushSettings { brush: "round".into(), size: 9.0, hardness: 1.0, spacing: 0.1, color: white, erase: false };
+    let brush = BrushSettings { brush: "round".into(), size: 9.0, hardness: 1.0, spacing: 0.1, opacity: 1.0, color: white, erase: false };
     let mut tx = e.transaction(doc, "Blob").unwrap();
     tx.execute(Command::StrokeBegin { doc, layer, brush }).unwrap();
     tx.execute(Command::StrokeSegment { doc, samples: vec![StrokeSample { pos: (255.0, 150.0), pressure: 1.0, tilt: (0.0, 0.0), time_ms: 0 }] }).unwrap();
@@ -454,7 +474,7 @@ fn prefix_cache_is_bit_identical_to_full_recompute() {
 
     // 筆劃(只改一小塊像素)。
     for (e, d) in [(&with, da), (&without, db)] {
-        let brush = BrushSettings { brush: "round".into(), size: 60.0, hardness: 1.0, spacing: 0.1, color: BLUE, erase: false };
+        let brush = BrushSettings { brush: "round".into(), size: 60.0, hardness: 1.0, spacing: 0.1, opacity: 1.0, color: BLUE, erase: false };
         let mut tx = e.transaction(d, "Stroke").unwrap();
         tx.execute(Command::StrokeBegin { doc: d, layer: ids[3], brush }).unwrap();
         let samples: Vec<_> = (0..40)
@@ -661,7 +681,7 @@ fn stroke_samples(x0: f32, n: u32) -> Vec<StrokeSample> {
 }
 
 fn brush() -> BrushSettings {
-    BrushSettings { brush: "round".into(), size: 30.0, hardness: 1.0, spacing: 0.1, color: RED, erase: false }
+    BrushSettings { brush: "round".into(), size: 30.0, hardness: 1.0, spacing: 0.1, opacity: 1.0, color: RED, erase: false }
 }
 
 #[test]

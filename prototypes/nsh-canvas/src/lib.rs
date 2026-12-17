@@ -497,6 +497,9 @@ fn brush_controls() -> impl IntoElement {
     let size = |delta: f32| {
         move || set_option("size", gimp_engine::Value::Float((model().brush_size + delta) as f64))
     };
+    let opacity = |delta: f32| {
+        move || set_option("opacity", gimp_engine::Value::Float(((model().brush_opacity * 100.0 + delta).round() / 100.0).clamp(0.0, 1.0) as f64))
+    };
     let stabilizer = |label: &'static str, k: StabilizerKind| {
         button()
             .px(px(8.0))
@@ -522,6 +525,9 @@ fn brush_controls() -> impl IntoElement {
         .child(text(move || format!("Brush size {:.0}", model().brush_size)).text_color(rgb(TEXT)))
         .child(step("-", Box::new(size(-4.0))))
         .child(step("+", Box::new(size(4.0))))
+        .child(text(move || format!("Opacity {:.0}%", model().brush_opacity * 100.0)).text_color(rgb(TEXT)))
+        .child(step("-", Box::new(opacity(-10.0))))
+        .child(step("+", Box::new(opacity(10.0))))
         .child(text(|| "Stroke").text_color(rgb(TEXT)))
         .child(stabilizer("Raw", StabilizerKind::Raw))
         .child(stabilizer("Curve", StabilizerKind::Curve))

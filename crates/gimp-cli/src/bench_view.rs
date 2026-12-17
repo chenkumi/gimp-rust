@@ -211,7 +211,7 @@ pub fn run(args: &[String]) -> gimp_engine::Result<()> {
                 size: 40.0,
                 hardness: 0.8,
                 spacing: 0.1,
-                color: Rgba { r: 1.0, g: 0.0, b: 0.0, a: 1.0 },
+                opacity: 1.0, color: Rgba { r: 1.0, g: 0.0, b: 0.0, a: 1.0 },
                 erase: false,
             };
             let samples: Vec<StrokeSample> = (0..20)
@@ -237,7 +237,7 @@ pub fn run(args: &[String]) -> gimp_engine::Result<()> {
                 size: 40.0,
                 hardness: 0.8,
                 spacing: 0.1,
-                color: Rgba { r: 0.0, g: 0.0, b: 1.0, a: 1.0 },
+                opacity: 1.0, color: Rgba { r: 0.0, g: 0.0, b: 1.0, a: 1.0 },
                 erase: false,
             };
             let mut tx = e.transaction(doc, "Live stroke")?;

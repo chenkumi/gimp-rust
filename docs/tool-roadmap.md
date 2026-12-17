@@ -61,7 +61,7 @@
 | 油漆桶 | `gimpbucketfilltool.c`、`gimpdrawable-bucket-fill.c` | ✗ | 填色(`Fill` 已有)+ 魔術棒的區域邏輯(已有)+ 前景/背景色 + 圖樣。需讀其「相似色填滿 / 填滿選取」兩種模式 | S–M |
 | 漸層 | `gimpgradienttool.c`、`gimpdrawable-gradient.c` | ✗ | 漸層定義(資源)、形狀(線性、徑向、圓錐…)、重複與抖色、拖曳 UI、預覽 | M |
 | 鉛筆 | `gimppenciltool.c` | ✗ | 硬邊(無抗鋸齒)的筆刷模式。筆刷引擎已有 | S |
-| 畫筆 | `gimppaintbrushtool.c`、`gimpbrushtool.c` | ◐ | 圓形筆刷、大小、串流筆劃、穩定器已有。缺:**前景色**、不透明度、硬度與間距的 UI、筆刷形狀、動態(壓感)、繪圖模式、平滑選項 | M |
+| 畫筆 | `gimppaintbrushtool.c`、`gimpbrushtool.c` | ◐ | 圓形筆刷、大小、串流筆劃、穩定器已有。前景色、不透明度(GIMP 的 constant 模式:同一筆不超過設定值)已有。缺:Incremental 模式、硬度與間距的 UI、筆刷形狀、動態(壓感)、繪圖模式、平滑選項 | M |
 | 橡皮擦 | `gimperasertool.c` | ◐ | 擦除已有(`erase` 旗標)。同畫筆缺選項;「抗鋸齒擦除 / 還原為背景色」 | S |
 | 噴槍 | `gimpairbrushtool.c` | ✗ | 流量與累積速率 | S–M |
 | 墨水 | `gimpinktool.c` | ✗ | 依速度與傾斜改變筆寬的專用筆刷 | M |
