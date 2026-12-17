@@ -47,6 +47,8 @@ cargo run --release -p app-core --example queue_probe   # 經執行緒佇列(草
 | 魔術棒(透明背景) | 0.90 s | 0.21 s |
 | 魔術棒(筆劃上) | 0.43 s | 0.21 s |
 
+> 階段 8 已移除舊的 `Intent` 路徑:`live_stroke --legacy` 與 `queue_probe` 不再存在,要重現本文件的舊數字需檢出 commit `89b2de7`。
+
 ## 階段 5:畫筆遷移後(2026-12-17,同機器,`live_stroke` 8 次對 8 次)
 
 `cargo run --release -p app-core --example live_stroke [-- --legacy]`;預設走工具框架(`Session::pointer_*` → `ToolHost` → 文件執行者執行緒),`--legacy` 走舊的 `Intent` 路徑。兩者筆刷大小與顏色不同(框架用 GIMP 預設 20、前景黑;舊路徑 24、橘紅),負載差異很小。

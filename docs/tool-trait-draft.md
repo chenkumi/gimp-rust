@@ -371,6 +371,10 @@ pub enum ControlReason { Escape, PointerLost, FocusLost, ToolChanged, DocumentSa
 - `Scenario` 的筆劃改用指標事件(畫筆、大小 24、穩定器 `Raw`,與舊腳本的取樣相同;顏色改為前景色)。
 - Undo / Redo(`ToolHost::undo / redo`,工具有先處理權)與選取按鈕 All / None / Invert(`ToolHost::edit`)已排進執行者佇列。圖層面板與濾鏡按鈕仍直接呼叫引擎。
 
+**階段 8 實作補充**
+- 移除 `Tool` 列舉、`Model::tool`,以及 `Intent` 的 `Stroke*`、`SelectRect / Ellipse / Wand`、`SetTool`、`SetBrushSize`、`SetStabilizer`。保留的 `Intent` 只剩與工具無關的(圖層、濾鏡、Undo / Redo、All / None / Invert)。
+- 範例 `queue_probe` 刪除、`live_stroke` 拿掉 `--legacy`;`CLAUDE.md` 的 NSH 點擊規則改為「工具輸入一律走觸控事件」。
+
 ### 為什麼不依成本分流(已否決的做法)
 
 | 做法 | 否決原因 |

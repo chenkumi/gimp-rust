@@ -3,9 +3,6 @@
 //! A tool is a stateful event handler that lives in `app-core`, independent of the UI framework: the front end only
 //! forwards pointer and keyboard events and draws the overlay a tool returns. Everything crossing the boundary is plain
 //! data (events in, [`Action`]s and an [`Overlay`] out).
-//!
-//! Phase 2 scope: the types, the [`ToolRegistry`] and [`PointerSynth`]. Executing actions (the per-document queue,
-//! transaction ownership, failure rules) is phase 3, so `Session` does not run tools yet.
 
 pub mod action;
 pub mod builtin;

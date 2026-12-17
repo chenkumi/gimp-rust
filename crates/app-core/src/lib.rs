@@ -11,11 +11,11 @@ use std::sync::mpsc::Receiver;
 use std::sync::{Arc, Mutex};
 use std::time::Instant;
 
-use gimp_engine::command::{BrushSettings, LayerPatch, LayerPosition, SelectionShape, StrokeSample, WandOptions};
+use gimp_engine::command::{BrushSettings, LayerPatch, LayerPosition, SelectionShape, StrokeSample};
 use gimp_engine::render::{DisplayTileKey, RenderRequest, TilePixels, TileVersion};
 use gimp_engine::{
     BlendSpace, ColorSpace, Command, DisplayFormat, DocId, Engine, EngineEvent, LayerId, LayerKind, PixelFormat,
-    Point, ProcedureCall, Rect, Rgba, Size, SubscribeOptions, TaskId, TaskState, Transaction, Value,
+    ProcedureCall, Rect, Rgba, Size, SubscribeOptions, TaskId, TaskState, Value,
 };
 use gimp_engine_mem::MemEngine;
 pub use proto_common::Viewport;
@@ -24,26 +24,8 @@ pub mod ants;
 pub mod stabilizer;
 pub mod tool;
 pub use stabilizer::{StabilizerKind, StrokeStabilizer};
-use stabilizer::{RawSample, StrokeContext};
 
 pub const TILE: u32 = gimp_engine_mem::DISPLAY_TILE;
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Default)]
-pub enum Tool {
-    #[default]
-    Brush,
-    Eraser,
-    RectSelect,
-    EllipseSelect,
-    /// Fuzzy select (magic wand).
-    Wand,
-}
-
-impl Tool {
-    pub fn is_selection(self) -> bool {
-        matches!(self, Tool::RectSelect | Tool::EllipseSelect | Tool::Wand)
-    }
-}
 
 /// How a new selection combines with the existing one (Shift = Add, Alt = Subtract, both = Intersect in GIMP).
 pub use gimp_engine::command::SelectionOp;
@@ -89,7 +71,6 @@ pub struct Model {
     pub can_redo: bool,
     pub undo_label: Option<String>,
     pub task: Option<TaskView>,
-    pub tool: Tool,
     /// The active framework tool.
     pub tool_id: Option<tool::ToolId>,
     /// The active tool paints with a brush: `brush_size` and `stabilizer` are its options.
@@ -125,29 +106,9 @@ pub enum Intent {
     CancelTask,
     Undo,
     Redo,
-    /// A complete stroke in image coordinates, committed as one undo step.
-    Stroke(Vec<(f32, f32)>),
-    /// Pointer down at an image position: opens a transaction on the active layer and paints the first dab (live
-    /// preview). The second value is image pixels per screen pixel (1 / zoom), so smoothing can tell real motion
-    /// from the pointer's one-pixel quantisation.
-    StrokeStart((f32, f32), f32),
-    /// Pointer moved: appends points to the open stroke.
-    StrokeMove(Vec<(f32, f32)>),
-    /// Pointer up: commits the open stroke as one undo step.
-    StrokeEnd,
-    /// Escape / pointer lost: throws the open stroke away; the document is untouched.
-    StrokeCancel,
-    /// Rectangle / ellipse select from two image-space corners (any order).
-    SelectRect { from: (f32, f32), to: (f32, f32), op: SelectionOp },
-    SelectEllipse { from: (f32, f32), to: (f32, f32), op: SelectionOp },
-    /// Magic wand at an image position, sampling the active layer, with GIMP's default options.
-    SelectWand { at: (f32, f32), op: SelectionOp },
     SelectAll,
     SelectNone,
     SelectInvert,
-    SetTool(Tool),
-    SetBrushSize(f32),
-    SetStabilizer(StabilizerKind),
     SetBlurRadius(f64),
 }
 
@@ -164,20 +125,9 @@ impl Intent {
             Intent::CancelTask => "cancel-task",
             Intent::Undo => "undo",
             Intent::Redo => "redo",
-            Intent::Stroke(_) => "paint-stroke",
-            Intent::StrokeStart(..) => "stroke-start",
-            Intent::StrokeMove(_) => "stroke-move",
-            Intent::StrokeEnd => "stroke-end",
-            Intent::StrokeCancel => "stroke-cancel",
-            Intent::SelectRect { .. } => "select-rect",
-            Intent::SelectEllipse { .. } => "select-ellipse",
-            Intent::SelectWand { .. } => "select-wand",
             Intent::SelectAll => "select-all",
             Intent::SelectNone => "select-none",
             Intent::SelectInvert => "select-invert",
-            Intent::SetTool(_) => "set-tool",
-            Intent::SetBrushSize(_) => "set-brush-size",
-            Intent::SetStabilizer(_) => "set-stabilizer",
             Intent::SetBlurRadius(_) => "set-blur-radius",
         }
     }
@@ -292,8 +242,6 @@ struct Shared {
     task: Mutex<Option<TaskId>>,
     /// Name of the running task: engine progress events carry no label of their own for state changes.
     task_label: Mutex<String>,
-    /// The open stroke (pointer is down). While it lives, other edits get `DocumentBusy`.
-    stroke: Mutex<Option<OpenStroke>>,
     /// Called after intents that make new engine content available, so a waiting `TileWorker` pulls right away
     /// instead of at its next poll tick.
     wakers: Mutex<Vec<Box<dyn Fn() + Send + Sync>>>,
@@ -318,42 +266,13 @@ impl tool::ToolQuery for NoPixels {
     }
 }
 
-/// The tool a [`Tool`] enum value stands for.
-fn framework_tool(t: Tool) -> tool::ToolId {
-    use tool::builtin::{paint, select};
-    tool::ToolId::new(match t {
-        Tool::Brush => paint::PAINTBRUSH,
-        Tool::Eraser => paint::ERASER,
-        Tool::RectSelect => select::RECT_SELECT,
-        Tool::EllipseSelect => select::ELLIPSE_SELECT,
-        Tool::Wand => select::FUZZY_SELECT,
-    })
-}
-
 #[derive(Clone)]
 pub struct Session(Arc<Shared>);
-
-/// A stroke in progress: its transaction, the stabilizer that turns raw pointer samples into engine points, and timing.
-struct OpenStroke {
-    tx: Box<dyn Transaction>,
-    stabilizer: Box<dyn StrokeStabilizer>,
-    ctx: StrokeContext,
-    started: Instant,
-    /// Seconds since `started` of the newest sample, so a batch of points can be spread over the time since.
-    last_time: f32,
-}
 
 const INK: Rgba = Rgba { r: 0.85, g: 0.25, b: 0.1, a: 1.0 };
 
 fn brush(size: f32, erase: bool) -> BrushSettings {
     BrushSettings { brush: "round".into(), size, hardness: 0.8, spacing: 0.1, color: INK, erase }
-}
-
-/// Rectangle spanned by two image-space corners, snapped outwards to whole pixels.
-fn corner_rect(a: (f32, f32), b: (f32, f32)) -> Rect {
-    let (x0, y0) = (a.0.min(b.0).floor() as i32, a.1.min(b.1).floor() as i32);
-    let (x1, y1) = (a.0.max(b.0).ceil() as i32, a.1.max(b.1).ceil() as i32);
-    Rect::new(x0, y0, (x1 - x0).max(0) as u32, (y1 - y0).max(0) as u32)
 }
 
 fn samples(points: &[(f32, f32)]) -> Vec<StrokeSample> {
@@ -427,7 +346,6 @@ impl Session {
             model: Mutex::new(Model { brush_size: 24.0, blur_radius: 12.0, ..Default::default() }), // stabilizer: StabilizerKind::default() = Smooth
             task: Mutex::new(None),
             task_label: Mutex::new(String::new()),
-            stroke: Mutex::new(None),
             wakers: Mutex::new(Vec::new()),
             metrics: Mutex::new(Metrics::default()),
             outline: Mutex::new(None),
@@ -446,7 +364,7 @@ impl Session {
                 }
             });
         }
-        s.select_framework_tool(Tool::Brush);
+        s.set_tool(&tool::ToolId::new(tool::builtin::paint::PAINTBRUSH));
         s.refresh();
         s
     }
@@ -504,7 +422,6 @@ impl Session {
             can_redo: us.current < us.steps.len(),
             undo_label: (us.current > 0).then(|| us.steps[us.current - 1].label.clone()),
             task: m.task.clone(),
-            tool: m.tool,
             tool_id: m.tool_id.clone(),
             has_brush: m.has_brush,
             brush_size: m.brush_size,
@@ -697,14 +614,6 @@ impl Session {
         self.notify();
     }
 
-    fn select_framework_tool(&self, t: Tool) {
-        let id = framework_tool(t);
-        self.set_tool(&id);
-        if self.model().tool_id == Some(id) {
-            self.edit_model(|m| m.tool = t);
-        }
-    }
-
     fn queue_select(&self, label: &str, shape: SelectionShape) {
         let command = Command::Select { doc: self.0.doc, op: SelectionOp::Replace, shape };
         self.host().edit(label, command);
@@ -882,89 +791,6 @@ impl Session {
             // Queued behind whatever is still running, so they apply to what the user saw them follow.
             Intent::Undo => self.measure_commit(name, || self.host().undo()),
             Intent::Redo => self.measure_commit(name, || self.host().redo()),
-            Intent::Stroke(points) => {
-                let Some(layer) = active else { return };
-                let b = brush(m.brush_size, m.tool == Tool::Eraser);
-                let result = (|| -> gimp_engine::Result<()> {
-                    let mut tx = s.engine.transaction(doc, "Paint Stroke")?;
-                    tx.execute(Command::StrokeBegin { doc, layer, brush: b })?;
-                    tx.execute(Command::StrokeSegment { doc, samples: samples(&points) })?;
-                    tx.execute(Command::StrokeEnd { doc })?;
-                    tx.commit()?;
-                    Ok(())
-                })();
-                match result {
-                    Ok(()) => self.sync_done(name, t0),
-                    Err(e) => self.fail(e),
-                }
-            }
-            Intent::StrokeStart(p, image_per_screen) => {
-                let Some(layer) = active else { return };
-                if s.stroke.lock().unwrap().is_some() {
-                    return;
-                }
-                let b = brush(m.brush_size, m.tool == Tool::Eraser);
-                let opened = (|| -> gimp_engine::Result<Box<dyn Transaction>> {
-                    let mut tx = s.engine.transaction(doc, "Paint Stroke")?;
-                    tx.execute(Command::StrokeBegin { doc, layer, brush: b })?;
-                    tx.execute(Command::StrokeSegment { doc, samples: samples(&[p]) })?;
-                    Ok(tx)
-                })();
-                match opened {
-                    Ok(tx) => {
-                        let ctx = StrokeContext { image_per_screen: image_per_screen.max(1e-3), step: (m.brush_size * 0.25).max(1.0) };
-                        let mut stabilizer = m.stabilizer.create();
-                        stabilizer.begin(RawSample { pos: p, time: 0.0 }, &ctx);
-                        *s.stroke.lock().unwrap() = Some(OpenStroke { tx, stabilizer, ctx, started: Instant::now(), last_time: 0.0 });
-                        self.edit_model(|m| m.stroking = true);
-                        self.notify();
-                    }
-                    Err(e) => self.fail(e),
-                }
-            }
-            Intent::StrokeMove(points) => {
-                let failed = match s.stroke.lock().unwrap().as_mut() {
-                    Some(st) => {
-                        // Spread a batch over the time since the previous one, so the filter sees realistic intervals.
-                        let now = st.started.elapsed().as_secs_f32();
-                        let (t0, n) = (st.last_time, points.len().max(1) as f32);
-                        let mut out = Vec::new();
-                        for (i, p) in points.into_iter().enumerate() {
-                            let time = t0 + (now - t0) * (i + 1) as f32 / n;
-                            out.extend(st.stabilizer.push(RawSample { pos: p, time }, &st.ctx));
-                        }
-                        st.last_time = now;
-                        if out.is_empty() { None } else { st.tx.execute(Command::StrokeSegment { doc, samples: samples(&out) }).err() }
-                    }
-                    None => None,
-                };
-                if let Some(e) = failed {
-                    self.fail(e);
-                }
-                self.notify();
-            }            Intent::StrokeEnd => {
-                let Some(mut st) = s.stroke.lock().unwrap().take() else { return };
-                self.edit_model(|m| m.stroking = false);
-                let tail = st.stabilizer.finish(&st.ctx);
-                let result = (|| {
-                    if !tail.is_empty() {
-                        st.tx.execute(Command::StrokeSegment { doc, samples: samples(&tail) })?;
-                    }
-                    st.tx.execute(Command::StrokeEnd { doc })?;
-                    st.tx.commit()
-                })();
-                match result {
-                    Ok(_) => self.sync_done(name, t0),
-                    Err(e) => self.fail(e),
-                }
-                self.notify();
-            }
-            Intent::StrokeCancel => {
-                // Dropping the transaction rolls it back and tells the front end which area to redraw.
-                drop(s.stroke.lock().unwrap().take());
-                self.edit_model(|m| m.stroking = false);
-                self.notify();
-            }
             Intent::Blur | Intent::Invert => {
                 let Some(layer) = active else { return };
                 if s.task.lock().unwrap().is_some() {
@@ -986,40 +812,9 @@ impl Session {
                     s.engine.cancel(id);
                 }
             }
-            Intent::SelectRect { from, to, op } => sync(Command::Select { doc, op, shape: SelectionShape::Rect(corner_rect(from, to)) }),
-            Intent::SelectEllipse { from, to, op } => {
-                sync(Command::Select { doc, op, shape: SelectionShape::Ellipse { rect: corner_rect(from, to), antialias: true } })
-            }
-            Intent::SelectWand { at, op } => {
-                let Some(layer) = active else { return };
-                let at = Point { x: at.0.floor() as i32, y: at.1.floor() as i32 };
-                self.start_task(
-                    "Magic wand",
-                    Command::Select { doc, op, shape: SelectionShape::Wand { layer, at, options: WandOptions::default() } },
-                    name,
-                    t0,
-                );
-            }
             Intent::SelectAll => self.queue_select("Select All", SelectionShape::All),
             Intent::SelectNone => self.queue_select("Select None", SelectionShape::None),
             Intent::SelectInvert => self.queue_select("Invert Selection", SelectionShape::Invert),
-            Intent::SetTool(t) => self.select_framework_tool(t),
-            Intent::SetBrushSize(v) => {
-                let v = v.clamp(2.0, 400.0);
-                self.edit_model(|m| m.brush_size = v);
-                // The active framework tool keeps its own size.
-                let mut h = s.host.lock().unwrap();
-                if h.active_tool().is_some() {
-                    let _ = h.set_option("size", Value::Float(v as f64));
-                }
-            }
-            Intent::SetStabilizer(k) => {
-                self.edit_model(|m| m.stabilizer = k);
-                let mut h = s.host.lock().unwrap();
-                if h.active_tool().is_some() {
-                    let _ = h.set_option("stabilizer", Value::String(tool::builtin::options::stabilizer_name(k).into()));
-                }
-            }
             Intent::SetBlurRadius(v) => self.edit_model(|m| m.blur_radius = v.clamp(1.0, 100.0)),
         }
         self.refresh();

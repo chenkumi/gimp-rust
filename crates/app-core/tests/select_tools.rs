@@ -1,7 +1,9 @@
 //! The selection tools through `Session` and the tool framework: pointer events in, selection and undo history out.
 
 use app_core::tool::{Button, Mods, RawPointer};
-use app_core::{Intent, Tool};
+use app_core::tool::builtin::select;
+use app_core::tool::ToolId;
+use app_core::Intent;
 
 fn session() -> app_core::Session {
     app_core::Session::new(400, 300)
@@ -9,6 +11,10 @@ fn session() -> app_core::Session {
 
 fn at(x: f32, y: f32, t_ms: u64, mods: Mods) -> RawPointer {
     RawPointer { mods, ..RawPointer::mouse(x, y, t_ms * 1000) }
+}
+
+fn use_tool(s: &app_core::Session, id: &str) {
+    s.set_tool(&ToolId::new(id));
 }
 
 /// Press, move, release, then wait for the executor and drain the engine events.
@@ -41,11 +47,12 @@ fn settle(s: &app_core::Session) {
 }
 
 const SHIFT: Mods = Mods { shift: true, ctrl: false, alt: false };
+const CTRL: Mods = Mods { shift: false, ctrl: true, alt: false };
 
 #[test]
 fn a_rect_drag_selects_with_one_undo_step() {
     let s = session();
-    s.dispatch(Intent::SetTool(Tool::RectSelect));
+    use_tool(&s, select::RECT_SELECT);
     drag(&s, (50.2, 40.4), (150.6, 100.0), Mods::default());
     wait_for_handover(&s);
     let b = s.model().selection_bounds.expect("selection");
@@ -61,7 +68,7 @@ fn a_rect_drag_selects_with_one_undo_step() {
 #[test]
 fn shift_adds_and_a_click_outside_clears() {
     let s = session();
-    s.dispatch(Intent::SetTool(Tool::RectSelect));
+    use_tool(&s, select::RECT_SELECT);
     drag(&s, (10.0, 10.0), (50.0, 50.0), Mods::default());
     drag(&s, (100.0, 100.0), (140.0, 140.0), SHIFT);
     s.pump();
@@ -72,9 +79,19 @@ fn shift_adds_and_a_click_outside_clears() {
 }
 
 #[test]
+fn ctrl_subtracts_from_the_selection() {
+    let s = session();
+    use_tool(&s, select::RECT_SELECT);
+    drag(&s, (10.0, 10.0), (50.0, 50.0), Mods::default());
+    drag(&s, (100.0, 100.0), (140.0, 140.0), SHIFT);
+    drag(&s, (10.0, 10.0), (50.0, 50.0), CTRL);
+    assert_eq!(s.selection_outline().loops.len(), 1);
+}
+
+#[test]
 fn a_shift_click_outside_keeps_the_selection() {
     let s = session();
-    s.dispatch(Intent::SetTool(Tool::RectSelect));
+    use_tool(&s, select::RECT_SELECT);
     drag(&s, (10.0, 10.0), (50.0, 50.0), Mods::default());
     let before = s.model().undo_label.clone();
     click(&s, (300.0, 250.0), SHIFT);
@@ -85,7 +102,7 @@ fn a_shift_click_outside_keeps_the_selection() {
 #[test]
 fn the_wand_selects_the_uniform_layer_and_its_options_reach_the_command() {
     let s = session();
-    s.dispatch(Intent::SetTool(Tool::Wand));
+    use_tool(&s, select::FUZZY_SELECT);
     let names: Vec<_> = s.model().tool_options.iter().map(|o| o.name.clone()).collect();
     assert_eq!(names, ["threshold", "antialias", "select_transparent", "sample_merged", "diagonal", "contiguous"]);
     click(&s, (200.0, 150.0), Mods::default());
@@ -97,7 +114,7 @@ fn the_wand_selects_the_uniform_layer_and_its_options_reach_the_command() {
 #[test]
 fn escape_during_a_drag_selects_nothing() {
     let s = session();
-    s.dispatch(Intent::SetTool(Tool::RectSelect));
+    use_tool(&s, select::RECT_SELECT);
     s.pointer_down(&at(10.0, 10.0, 0, Mods::default()), Button::Primary);
     s.pointer_moved(&at(60.0, 60.0, 20, Mods::default()));
     assert!(s.model().stroking, "a drag is in progress");
@@ -113,7 +130,7 @@ fn escape_during_a_drag_selects_nothing() {
 #[test]
 fn the_outline_is_prepared_in_the_background() {
     let s = session();
-    s.dispatch(Intent::SetTool(Tool::RectSelect));
+    use_tool(&s, select::RECT_SELECT);
     drag(&s, (10.0, 10.0), (50.0, 50.0), Mods::default());
     // The first call may return the previous (empty) outline while the computation runs; it must arrive soon.
     let t = std::time::Instant::now();
@@ -127,7 +144,7 @@ fn the_outline_is_prepared_in_the_background() {
 #[test]
 fn the_rubber_band_stays_until_the_new_selection_can_be_drawn() {
     let s = session();
-    s.dispatch(Intent::SetTool(Tool::RectSelect));
+    use_tool(&s, select::RECT_SELECT);
     s.pointer_down(&at(10.0, 10.0, 0, Mods::default()), Button::Primary);
     s.pointer_moved(&at(60.0, 60.0, 20, Mods::default()));
     s.pointer_up(&at(60.0, 60.0, 40, Mods::default()), Button::Primary);
@@ -146,7 +163,7 @@ fn the_rubber_band_stays_until_the_new_selection_can_be_drawn() {
 #[test]
 fn a_cleared_selection_leaves_no_old_outline_for_the_next_one() {
     let s = session();
-    s.dispatch(Intent::SetTool(Tool::RectSelect));
+    use_tool(&s, select::RECT_SELECT);
     drag(&s, (10.0, 10.0), (50.0, 50.0), Mods::default());
     wait_for_handover(&s);
     while s.selection_outline_ready().loops.is_empty() {
@@ -175,7 +192,7 @@ fn a_cleared_selection_leaves_no_old_outline_for_the_next_one() {
 #[test]
 fn the_wand_after_a_clear_does_not_show_the_cleared_outline_either() {
     let s = session();
-    s.dispatch(Intent::SetTool(Tool::RectSelect));
+    use_tool(&s, select::RECT_SELECT);
     drag(&s, (10.0, 10.0), (50.0, 50.0), Mods::default());
     wait_for_handover(&s);
     while s.selection_outline_ready().loops.is_empty() {
@@ -184,7 +201,7 @@ fn the_wand_after_a_clear_does_not_show_the_cleared_outline_either() {
     click(&s, (300.0, 250.0), Mods::default()); // clears
     wait_for_handover(&s);
     assert_eq!(s.model().selection_bounds, None);
-    s.dispatch(Intent::SetTool(Tool::Wand));
+    use_tool(&s, select::FUZZY_SELECT);
     click(&s, (200.0, 150.0), Mods::default());
     for _ in 0..200 {
         let o = s.selection_outline_ready();
@@ -199,7 +216,7 @@ fn the_wand_after_a_clear_does_not_show_the_cleared_outline_either() {
 #[test]
 fn undo_pressed_while_the_wand_is_still_computing_undoes_the_wand() {
     let s = app_core::Session::new(4000, 3000);
-    s.dispatch(Intent::SetTool(Tool::Wand));
+    use_tool(&s, select::FUZZY_SELECT);
     let at_start = s.model().undo_label;
     s.pointer_down(&at(2.0, 2.0, 0, Mods::default()), Button::Primary);
     s.pointer_up(&at(2.0, 2.0, 30, Mods::default()), Button::Primary);

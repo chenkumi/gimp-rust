@@ -3,15 +3,14 @@
 //! For every pointer move it measures how long until a frame that contains that move is available to the front end
 //! (dispatch -> frame handed over; GPU upload and presentation are not included).
 //!
-//!   cargo run --release -p app-core --example live_stroke [-- WxH] [--legacy]   (default 8000x6000; CANVAS_SIZE also works)
+//!   cargo run --release -p app-core --example live_stroke [-- WxH]   (default 8000x6000; CANVAS_SIZE also works)
 //!
-//! By default the stroke goes through the tool framework (`Session::pointer_*` -> `ToolHost` -> document executor
-//! thread). `--legacy` uses the old `Intent::Stroke*` path that executes on the calling thread, for comparison.
+//! The stroke goes through the tool framework (`Session::pointer_*` -> `ToolHost` -> document executor thread).
 
 use std::time::{Duration, Instant};
 
 use app_core::tool::{Button, RawPointer};
-use app_core::{Intent, Session, TileWorker, Viewport};
+use app_core::{Session, TileWorker, Viewport};
 
 fn percentile(v: &mut [f32], p: f32) -> f32 {
     v.sort_by(|a, b| a.total_cmp(b));
@@ -19,7 +18,6 @@ fn percentile(v: &mut [f32], p: f32) -> f32 {
 }
 
 fn main() {
-    let legacy = std::env::args().any(|a| a == "--legacy");
     let (w, h) = std::env::args()
         .nth(1)
         .filter(|a| !a.starts_with("--"))
@@ -51,21 +49,13 @@ fn main() {
         let (x, y) = point(i);
         RawPointer::mouse(x, y, epoch.elapsed().as_micros() as u64)
     };
-    if legacy {
-        session.dispatch(Intent::StrokeStart(point(0), 1.0));
-    } else {
-        session.pointer_down(&raw(0), Button::Primary);
-    }
+    session.pointer_down(&raw(0), Button::Primary);
     let mut latency = Vec::new();
     let mut exec = Vec::new();
     let mut tiles = 0usize;
     for i in 1..=moves {
         let t0 = Instant::now();
-        if legacy {
-            session.dispatch(Intent::StrokeMove(vec![point(i)]));
-        } else {
-            session.pointer_moved(&raw(i));
-        }
+        session.pointer_moved(&raw(i));
         exec.push(t0.elapsed().as_secs_f32() * 1e3);
         // A frame whose pull started after the dispatch returned contains this move.
         let seen = loop {
@@ -83,17 +73,12 @@ fn main() {
         std::thread::sleep(Duration::from_millis(8)); // ~120 Hz pointer
     }
     let t_end = Instant::now();
-    if legacy {
-        session.dispatch(Intent::StrokeEnd);
-    } else {
-        session.pointer_up(&raw(moves), Button::Primary);
-        session.host().executor().flush();
-    }
+    session.pointer_up(&raw(moves), Button::Primary);
+    session.host().executor().flush();
     let commit_ms = t_end.elapsed().as_secs_f32() * 1e3;
     session.pump();
     let m = session.model();
 
-    println!("path: {}", if legacy { "legacy (Intent, calling thread)" } else { "tool framework (executor thread)" });
     println!("image {w}x{h}, view {}x{}, {moves} pointer moves", view.0, view.1);
     println!("UI thread per move       : p50 {:.2} ms, p99 {:.2} ms", percentile(&mut exec.clone(), 0.5), percentile(&mut exec, 0.99));
     println!(
