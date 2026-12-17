@@ -4,7 +4,7 @@ This file provides guidance to Claude Code (claude.ai/code) when working with co
 
 ## 專案目標
 
-用 Rust 完整替代 GIMP(參考原始碼在 `D:\GitHub\gimp-master`,僅作行為與格式參考)。UI 框架已定案為 NSH(`D:\GitHub\nsh-main`)。GPUI(`D:\GitHub\gpui-main`)的原型**已凍結**(見下),比較結果見 `docs/prototype-results.md`。目前處於「介面草案 v2.1 + 記憶體內參考引擎(垂直切片)+ 畫布原型」階段;引擎只有 `gimp-engine-mem` 這個切片,不支援群組/文字圖層、遮罩、效果堆疊、選取、XCF。
+用 Rust 完整替代 GIMP(參考原始碼在 `D:\GitHub\gimp-master`,僅作行為與格式參考;GIMP 交給 GEGL 函式庫做的部分,例如濾鏡運算與縮圖,看 `D:\GitHub\gegl`(0.4,GNOME 官方),不要用舊版的 `D:\GitHub\GEGL-OpenCL`)。UI 框架已定案為 NSH(`D:\GitHub\nsh-main`)。GPUI(`D:\GitHub\gpui-main`)的原型**已凍結**(見下),比較結果見 `docs/prototype-results.md`。目前處於「介面草案 v2.1 + 記憶體內參考引擎(垂直切片)+ 畫布原型」階段;引擎只有 `gimp-engine-mem` 這個切片,不支援群組/文字圖層、遮罩、效果堆疊、選取、XCF。
 
 ## 工作區結構(兩層 workspace)
 
