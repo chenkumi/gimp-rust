@@ -18,7 +18,7 @@
 | 橢圓選取 | `gimpellipseselecttool.c` | ◐ | 同上(抗鋸齒已有,預設開) | S |
 | 自由選取 | `gimpfreeselecttool.c`、`gimppolygonselecttool.c` | ✗ | 多邊形 / 手繪輪廓的抗鋸齒點陣化(GIMP 對應 `gimp_channel_select_polygon`,需讀),以及多邊形編輯 UI。**不需要路徑模型** | M |
 | 模糊選取(魔術棒) | `gimpfuzzyselecttool.c`、`gimpregionselecttool.c` | ◐ | 引擎有 Composite 準則。缺:選項 UI(門檻、抗鋸齒、八鄰接、取樣合併、選透明)、按住拖曳調門檻、HSV/LCH/單通道準則、洪水填充優化(最壞 0.9 s)、可取消 | M |
-| 依顏色選取 | `gimpbycolorselecttool.c` | ✗ | 引擎已支援(`contiguous: false`),只缺工具與選項 UI | S |
+| 依顏色選取 | `gimpbycolorselecttool.c` | ◐ | 工具與四個選項已有。缺:拖曳調門檻、其他比較準則 | S |
 | 智慧剪刀 | `gimpiscissorstool.c` | ✗ | 邊緣偵測成本圖 + 最短路徑 + 可編輯曲線,需路徑/曲線模型 | L |
 | 前景選取 | `gimpforegroundselecttool.c`、`gimpdrawable-foreground-extract.c` | ✗ | 影像摳圖演算法(SIOX / matting)+ 標記筆刷 UI | L |
 | 繪畫選取 | `gimppaintselecttool.c` | ✗ | GIMP 3 的新工具,需先讀其演算法 | L |
@@ -34,8 +34,8 @@
 
 | 工具 | GIMP 原始檔 | 狀態 | 缺什麼 | 規模 |
 |---|---|---|---|---|
-| 檢色 | `gimpcolorpickertool.c`、`gimpcolortool.c` | ✗ | 讀像素(`flatten` 已有)、**前景/背景色狀態**(目前筆刷色是寫死的 `INK`)、取樣平均、資訊視窗 | S(色彩狀態另計) |
-| 放大鏡 | `gimpmagnifytool.c` | ✗ | 純 UI,`Viewport` 已有縮放數學 | S |
+| 檢色 | `gimpcolorpickertool.c`、`gimpcolortool.c` | ◐ | 取色、取樣合併、取樣平均已有。缺:資訊視窗、加入調色盤 | S |
+| 放大鏡 | `gimpmagnifytool.c` | ✔ | 點擊分級縮放、拖曳框選已有;「自動調整視窗」只適用多視窗模式 | — |
 | 測量 | `gimpmeasuretool.c` | ✗ | 純 UI(距離與角度,可拉參考線) | S |
 
 ### 變形工具
@@ -102,6 +102,13 @@
 | **文字圖層** | 文字工具 | L–XL | 字型、排版、重新編輯 |
 | **直方圖與統計** | 色階、曲線、臨界值、自動色階 | S–M | `gimpdrawable-histogram.c` |
 | **資源庫**(筆刷、圖樣、漸層、調色盤) | 畫筆、油漆桶(圖樣)、漸層 | M | GIMP 的資源有檔案格式(`.gbr`、`.pat`、`.ggr`),匯入要對齊 |
+
+### 待處理:合成色彩空間與 GIMP 不一致
+
+- GIMP 的 Normal 圖層模式在**線性光**下合成(`app/operations/layer-modes/gimp-layer-modes.c`,`composite_space = GIMP_LAYER_COLOR_SPACE_RGB_LINEAR`)。
+- 我們直接在 sRGB 編碼值上混合(`gimp-engine-mem/src/composite.rs`,`BlendSpace::Perceptual`);引擎目前忽略 `BlendSpace`,`Linear` 沒有實作。
+- 影響:半透明圖層的結果比 GIMP 深。例:灰底 235 上疊 `(26,77,230)`、不透明度 0.35,我們是 `162,180,233`(已量測畫面),GIMP 依公式約 `195,198,233`(未開 GIMP 實測)。
+- 做法要動合成核心,會影響既有的整數 / SIMD 快速路徑與效能基準;其他圖層模式各自的混合 / 合成色彩空間也要逐一從原始碼對齊。獨立排一個工作。
 
 ## 三、建議順序(待你決定)
 

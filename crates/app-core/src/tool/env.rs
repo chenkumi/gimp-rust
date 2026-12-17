@@ -9,8 +9,8 @@ use crate::LayerRow;
 /// cheap: one pixel, from cached tiles, never a whole-canvas composite.
 pub trait ToolQuery {
     /// `at` in document coordinates; `merged` samples the composite, otherwise the active layer. `None` outside the
-    /// image. Reads committed content only (no pending preview), un-premultiplied, in the document's colour space.
-    fn sample_pixel(&self, at: (i32, i32), merged: bool) -> Option<Rgba>;
+    /// image (or layer). With `radius > 0` the result is the average of the square of side `2 * radius + 1`. Reads committed content only (no pending preview), un-premultiplied, in the document's colour space.
+    fn sample_pixel(&self, at: (i32, i32), merged: bool, radius: u32) -> Option<Rgba>;
 }
 
 pub struct ToolEnv<'a> {

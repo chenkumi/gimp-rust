@@ -222,6 +222,30 @@ impl MemEngine {
         })
     }
 
+    /// 單一圖層在 `region`(文件座標)內的像素(RGBA8 非預乘,圖層外為全透明)與圖層在文件中的範圍。成本只與
+    /// `region` 成正比,給檢色用。讀的是已提交的內容。
+    pub fn read_layer(&self, doc: DocId, layer: LayerId, region: Rect) -> Result<(PixelBuffer, Rect)> {
+        let slot = self.inner.slot(doc)?;
+        let st = slot.core.lock().unwrap().state().clone();
+        let l = st.layers.iter().find(|l| l.id == layer).ok_or(EngineError::LayerNotFound(doc, layer))?;
+        let bounds = Rect::new(l.offset.x, l.offset.y, l.size.w, l.size.h);
+        let mut data = vec![0u8; (region.w * region.h * 4) as usize];
+        let s = STORE_TILE as i32;
+        for y in 0..region.h as i32 {
+            for x in 0..region.w as i32 {
+                let (lx, ly) = (region.x + x - l.offset.x, region.y + y - l.offset.y);
+                if lx < 0 || ly < 0 || lx >= l.size.w as i32 || ly >= l.size.h as i32 {
+                    continue;
+                }
+                let Some(tile) = l.tiles.get(&TileCoord { tx: (lx / s) as _, ty: (ly / s) as _ }) else { continue };
+                let src = (((ly % s) * s + lx % s) * 4) as usize;
+                let dst = ((y * region.w as i32 + x) * 4) as usize;
+                data[dst..dst + 4].copy_from_slice(&tile[src..src + 4]);
+            }
+        }
+        Ok((PixelBuffer { size: Size { w: region.w, h: region.h }, format: gimp_engine::PixelFormat::RGBA8, data }, bounds))
+    }
+
     /// 合成後的整張圖(RGBA8 非預乘),給匯出與測試用。
     pub fn flatten(&self, doc: DocId) -> Result<PixelBuffer> {
         let slot = self.inner.slot(doc)?;

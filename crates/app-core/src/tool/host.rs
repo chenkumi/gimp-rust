@@ -614,7 +614,7 @@ mod tests {
 
     struct NoQuery;
     impl ToolQuery for NoQuery {
-        fn sample_pixel(&self, _: (i32, i32), _: bool) -> Option<Rgba> {
+        fn sample_pixel(&self, _: (i32, i32), _: bool, _: u32) -> Option<Rgba> {
             None
         }
     }

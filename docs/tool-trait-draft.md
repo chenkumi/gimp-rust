@@ -375,6 +375,11 @@ pub enum ControlReason { Escape, PointerLost, FocusLost, ToolChanged, DocumentSa
 - 移除 `Tool` 列舉、`Model::tool`,以及 `Intent` 的 `Stroke*`、`SelectRect / Ellipse / Wand`、`SetTool`、`SetBrushSize`、`SetStabilizer`。保留的 `Intent` 只剩與工具無關的(圖層、濾鏡、Undo / Redo、All / None / Invert)。
 - 範例 `queue_probe` 刪除、`live_stroke` 拿掉 `--legacy`;`CLAUDE.md` 的 NSH 點擊規則改為「工具輸入一律走觸控事件」。
 
+**階段 9 實作補充**(`tool/builtin/color_picker.rs`、`magnify.rs`、`select.rs`、`sample.rs`)
+- 新增 `gimp:by-color-select`(Shift+O)、`gimp:color-picker`(O)、`gimp:zoom`(Z)。工具箱與快捷鍵**沒有改任何前端程式**就出現(登錄表產生);執行者、`PointerSynth`、`ToolHost` 的分派也沒改。
+- **驗收「不修改核心分派」:分派本身沒改,但以下共用介面是第一次有工具用到,必須補齊**:`ToolQuery::sample_pixel` 加 `radius` 並實作(原本是空的);`ViewAction` 改用影像座標並加 `apply`,前端接上;選項列支援 `Choice`;前景 / 背景色顯示;引擎加 `MemEngine::read_layer`,非連續的魔術棒 Undo 標籤改為 `Select by Color`。
+- 未對齊:檢色的資訊視窗與「加入調色盤」;放大鏡的自動調整視窗,且縮放上下限沿用檢視的 0.02–64;合成取樣來自 8 位元預乘分塊,近乎透明處精度較低。
+
 ### 為什麼不依成本分流(已否決的做法)
 
 | 做法 | 否決原因 |

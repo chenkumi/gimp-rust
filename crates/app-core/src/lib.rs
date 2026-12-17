@@ -21,6 +21,7 @@ use gimp_engine_mem::MemEngine;
 pub use proto_common::Viewport;
 
 pub mod ants;
+mod sample;
 pub mod stabilizer;
 pub mod tool;
 pub use stabilizer::{StabilizerKind, StrokeStabilizer};
@@ -47,8 +48,10 @@ pub struct OptionRow {
     pub value: OptionValue,
 }
 
-#[derive(Clone, Copy, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq)]
 pub enum OptionValue {
+    /// The current value and the `(value, label)` pairs to choose from.
+    Choice { current: String, choices: Vec<(String, String)> },
     Bool(bool),
     Float { value: f64, min: f64, max: f64 },
 }
@@ -90,6 +93,9 @@ pub struct Model {
     pub selection_gen: u64,
     /// The active tool's options for the option bar.
     pub tool_options: Vec<OptionRow>,
+    /// Foreground and background colour (8-bit RGB).
+    pub foreground: [u8; 3],
+    pub background: [u8; 3],
 }
 
 #[derive(Clone, Debug)]
@@ -257,15 +263,6 @@ struct Shared {
     host: Mutex<tool::ToolHost>,
 }
 
-/// Tools cannot read pixels yet (the colour picker is phase 9).
-struct NoPixels;
-
-impl tool::ToolQuery for NoPixels {
-    fn sample_pixel(&self, _: (i32, i32), _: bool) -> Option<Rgba> {
-        None
-    }
-}
-
 #[derive(Clone)]
 pub struct Session(Arc<Shared>);
 
@@ -336,7 +333,8 @@ impl Session {
             let mut registry = tool::ToolRegistry::new();
             tool::builtin::register_all(&mut registry);
             let env = tool::EngineEnvSource { engine: e.clone(), doc, selection_gen: Arc::new(std::sync::atomic::AtomicU64::new(0)) };
-            tool::ToolHost::new(registry, tool::Executor::threaded(e, doc), Arc::new(env), Arc::new(NoPixels))
+            let pixels = sample::EnginePixels { engine: engine.clone(), doc };
+            tool::ToolHost::new(registry, tool::Executor::threaded(e, doc), Arc::new(env), Arc::new(pixels))
         };
         let s = Session(Arc::new(Shared {
             engine,
@@ -433,6 +431,8 @@ impl Session {
             selection_bounds: info.selection_bounds,
             selection_gen: m.selection_gen,
             tool_options: m.tool_options.clone(),
+            foreground: m.foreground,
+            background: m.background,
         };
         if next != *m {
             *m = Model { serial: m.serial + 1, ..next };
@@ -542,7 +542,7 @@ impl Session {
 
     /// Mirrors the host's state into the model (a stroke is open, the active tool's size and stabilizer).
     fn sync_tool_state(&self) {
-        let (busy, size, stab, rows, running) = {
+        let (busy, size, stab, rows, running, colors) = {
             let h = self.0.host.lock().unwrap();
             let opts = h.option_values().map(|(_, o)| o);
             let rows: Vec<OptionRow> = h
@@ -562,6 +562,16 @@ impl Session {
                                     let d = match &p.default { Some(Value::Float(f)) => Some(*f), _ => None };
                                     OptionValue::Float { value: vals.float(&p.name).or(d)?, min, max }
                                 }
+                                gimp_engine::extension::ParamType::String => {
+                                    let tool::OptionWidget::Choice(choices) = &sp.widget else { return None };
+                                    let text = |v: &Value| match v {
+                                        Value::String(s) => Some(s.clone()),
+                                        _ => None,
+                                    };
+                                    let current = vals.get(&p.name).and_then(text)?;
+                                    let choices = choices.iter().filter_map(|c| Some((text(&c.value)?, c.label.clone()))).collect();
+                                    OptionValue::Choice { current, choices }
+                                }
                                 _ => return None,
                             };
                             Some(OptionRow { name: p.name.clone(), label: p.label.clone(), value })
@@ -577,13 +587,15 @@ impl Session {
                     Some(Value::String(n)) => tool::builtin::options::stabilizer_kind(n),
                     _ => None,
                 });
-            (h.busy(), size, stab, rows, running)
+            let rgb = |c: Rgba| [c.r, c.g, c.b].map(|v| (v.clamp(0.0, 1.0) * 255.0).round() as u8);
+            (h.busy(), size, stab, rows, running, (rgb(h.foreground()), rgb(h.background())))
         };
         // A running executor command shows its label like the engine tasks do (no progress is reported).
         let engine_task = self.0.task.lock().unwrap().is_some();
         self.edit_model(|m| {
             m.stroking = busy;
             m.tool_options = rows;
+            (m.foreground, m.background) = colors;
             m.has_brush = size.is_some();
             if !engine_task {
                 m.task = running.map(|label| TaskView { fraction: -1.0, label });
@@ -595,6 +607,11 @@ impl Session {
                 m.stabilizer = k;
             }
         });
+    }
+
+    /// View changes the active tool asked for; the front end applies them with [`tool::ViewAction::apply`].
+    pub fn take_view_actions(&self) -> Vec<tool::ViewAction> {
+        self.host().take_view_actions()
     }
 
     /// Every registered tool, in toolbox order.

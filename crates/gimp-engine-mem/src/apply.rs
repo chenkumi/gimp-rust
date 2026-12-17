@@ -119,6 +119,7 @@ pub fn label_of(cmd: &Command) -> String {
             SelectionShape::Rect(_) => "Rectangle Select",
             SelectionShape::Ellipse { .. } => "Ellipse Select",
             SelectionShape::FromLayerAlpha(_) => "Alpha to Selection",
+            SelectionShape::Wand { options, .. } if !options.contiguous => "Select by Color",
             SelectionShape::Wand { .. } => "Fuzzy Select",
         },
         _ => "Edit",

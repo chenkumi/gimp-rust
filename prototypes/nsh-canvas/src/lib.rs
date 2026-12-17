@@ -81,6 +81,14 @@ fn store_vp(v: Viewport) {
 fn refresh_model() {
     let s = session();
     s.pump();
+    // Zoom requests of the active tool.
+    for action in s.take_view_actions() {
+        let mut v = effective_vp();
+        let size = global::<ViewSize>().get();
+        let (iw, ih) = s.image_size();
+        action.apply(&mut v, (size.0, size.1), (iw as f32, ih as f32));
+        store_vp(v);
+    }
     // The tool clears its band when a result arrives, which happens without any pointer event.
     publish_rubber();
     let m = s.model();
@@ -343,9 +351,47 @@ fn option_widget(item: ReadSignal<app_core::OptionRow>, _index: ReadSignal<usize
         .text_color(rgb(TEXT)))
         .child(button().px(px(8.0)).py(px(4.0)).rounded(px(4.0)).bg(rgb(BTN)).on_press(move || step(-1.0)).child(text(|| "-").text_color(rgb(TEXT))))
         .child(button().px(px(8.0)).py(px(4.0)).rounded(px(4.0)).bg(rgb(BTN)).on_press(move || step(1.0)).child(text(|| "+").text_color(rgb(TEXT))));
+    let choices = move || {
+        let row = item.get();
+        match row.value {
+            OptionValue::Choice { current, choices } => choices
+                .into_iter()
+                .map(|(value, label)| {
+                    let on = value == current;
+                    (row.name.clone(), value, label, on)
+                })
+                .collect::<Vec<_>>(),
+            _ => Vec::new(),
+        }
+    };
     view()
+        .flex_row()
+        .gap_1()
+        .child(each(choices, |c: &(String, String, String, bool)| c.1.clone(), choice_button))
         .child(when(move || matches!(item.get().value, OptionValue::Bool(_)), move || toggle.clone()))
         .child(when(move || matches!(item.get().value, OptionValue::Float { .. }), move || number.clone()))
+}
+
+/// One value of a choice option: `(option, value, label, selected)`.
+fn choice_button(item: ReadSignal<(String, String, String, bool)>, _index: ReadSignal<usize>) -> impl IntoElement {
+    button()
+        .px(px(8.0))
+        .py(px(4.0))
+        .rounded(px(4.0))
+        .bg(move || rgb(if item.get().3 { BTN_ON } else { BTN }))
+        .on_press(move || set_option(&item.get().0, gimp_engine::Value::String(item.get().1)))
+        .child(text(move || item.get().2).text_color(rgb(TEXT)))
+}
+
+/// The foreground and background colours.
+fn color_swatches() -> impl IntoElement {
+    let swatch = |color: fn(&Model) -> [u8; 3]| {
+        view().w(px(32.0)).h(px(32.0)).rounded(px(4.0)).bg(move || {
+            let [r, g, b] = color(&model());
+            rgb(u32::from_be_bytes([0, r, g, b]))
+        })
+    };
+    view().flex_row().gap_1().p_1().child(swatch(|m| m.foreground)).child(swatch(|m| m.background))
 }
 
 fn model() -> Model {
@@ -520,6 +566,7 @@ pub fn App() -> impl IntoElement {
             toolbox = toolbox.child(toolbox_entry(t.id, t.label));
         }
         let toolbox = toolbox
+            .child(color_swatches())
             .child(simple_button("All", || false, || Intent::SelectAll))
             .child(simple_button("None", || false, || Intent::SelectNone))
             .child(simple_button("Invert sel.", || false, || Intent::SelectInvert))

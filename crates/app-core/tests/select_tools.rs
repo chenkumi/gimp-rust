@@ -89,6 +89,17 @@ fn ctrl_subtracts_from_the_selection() {
 }
 
 #[test]
+fn select_by_color_uses_its_own_undo_label() {
+    let s = session();
+    use_tool(&s, select::BY_COLOR_SELECT);
+    let names: Vec<_> = s.model().tool_options.iter().map(|o| o.name.clone()).collect();
+    assert_eq!(names, ["threshold", "antialias", "select_transparent", "sample_merged"]);
+    click(&s, (200.0, 150.0), Mods::default());
+    assert!(s.model().selection_bounds.is_some());
+    assert_eq!(s.model().undo_label.as_deref(), Some("Select by Color"));
+}
+
+#[test]
 fn a_shift_click_outside_keeps_the_selection() {
     let s = session();
     use_tool(&s, select::RECT_SELECT);

@@ -1,8 +1,9 @@
-//! Rectangle, ellipse and fuzzy (wand) selection.
+//! Rectangle, ellipse, fuzzy (wand) and by-color selection.
 //!
 //! Sources (GPL-3.0-or-later): `app/tools/gimprectangleselecttool.c` (`button_release`, `commit`, `real_select`),
 //! `gimpellipseselecttool.c`, `gimpselectiontool.c` (modifier -> operation), `gimpregionselecttool.c` and
-//! `gimpfuzzyselecttool.c`.
+//! `gimpfuzzyselecttool.c`, `gimpbycolorselecttool.c`
+//! (shortcut Shift+O, no connectivity options).
 //!
 //! What is aligned:
 //! - Shift adds, Ctrl subtracts, both intersect; the modifiers held at press choose the operation.
@@ -23,7 +24,7 @@
 use gimp_engine::command::{SelectionOp, SelectionShape};
 use gimp_engine::{Command, Point, Rect};
 
-use super::options::{fuzzy_select_options, wand_options};
+use super::options::{by_color_select_options, fuzzy_select_options, wand_options};
 use crate::tool::{
     Action, ActiveModifiers, ControlAction, ControlReason, CoordPrecision, CursorHint, Key, KeyEvent, Mods, Overlay,
     OverlayShape, OverlayStyle, PointerEvent, PointerPhase, ReleaseKind, Shortcut, Tool, ToolEnv, ToolId, ToolInfo,
@@ -33,6 +34,7 @@ use crate::tool::{
 pub const RECT_SELECT: &str = "gimp:rect-select";
 pub const ELLIPSE_SELECT: &str = "gimp:ellipse-select";
 pub const FUZZY_SELECT: &str = "gimp:fuzzy-select";
+pub const BY_COLOR_SELECT: &str = "gimp:by-color-select";
 
 /// GIMP `gimp_selection_tool_get_operation` for the modifiers held at press.
 pub fn op_from_mods(m: Mods) -> SelectionOp {
@@ -257,15 +259,27 @@ impl Tool for ShapeSelectTool {
     }
 }
 
-/// Fuzzy select: the release selects the region around the press position.
+pub fn by_color_select_info() -> ToolInfo {
+    let mut i = info(BY_COLOR_SELECT, "Select by Color", "by-color-select", 'o', by_color_select_options(), false);
+    i.shortcut = Some(Shortcut { key: Key::Char('o'), mods: Mods { shift: true, ..Mods::default() } });
+    i
+}
+
+/// Fuzzy select: the release selects the region around the press position. Select by Color is the same tool without
+/// connectivity: every similar pixel is selected.
 pub struct FuzzySelectTool {
     info: ToolInfo,
     drag: Option<Drag>,
+    by_color: bool,
 }
 
 impl FuzzySelectTool {
     pub fn new() -> Self {
-        Self { info: fuzzy_select_info(), drag: None }
+        Self { info: fuzzy_select_info(), drag: None, by_color: false }
+    }
+
+    pub fn by_color() -> Self {
+        Self { info: by_color_select_info(), drag: None, by_color: true }
     }
 }
 
@@ -301,9 +315,9 @@ impl Tool for FuzzySelectTool {
                 };
                 // The pixel under the press, as in the old wand path (`floor`, not rounded to a border).
                 let at = Point { x: d.start.0.floor() as i32, y: d.start.1.floor() as i32 };
-                let options = wand_options(env.options, true);
+                let options = wand_options(env.options, !self.by_color);
                 ToolOutput::action(Action::Task {
-                    label: "Magic wand".into(),
+                    label: if self.by_color { "Select by Color" } else { "Magic wand" }.into(),
                     command: Command::Select { doc: env.doc, op: d.op, shape: SelectionShape::Wand { layer, at, options } },
                 })
             }
@@ -335,7 +349,7 @@ mod tests {
 
     struct NoQuery;
     impl ToolQuery for NoQuery {
-        fn sample_pixel(&self, _: (i32, i32), _: bool) -> Option<Rgba> {
+        fn sample_pixel(&self, _: (i32, i32), _: bool, _: u32) -> Option<Rgba> {
             None
         }
     }
