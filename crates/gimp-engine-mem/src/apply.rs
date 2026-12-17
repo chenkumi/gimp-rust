@@ -125,6 +125,7 @@ pub fn label_of(cmd: &Command) -> String {
         Command::SetLayer { .. } => "Layer Attributes",
         Command::SetActiveLayer { .. } => "Select Layer",
         Command::Fill { .. } => "Fill",
+        Command::BucketFill { .. } => "Bucket Fill",
         Command::Flip { horizontal: true, .. } => "Flip horizontally",
         Command::Flip { horizontal: false, .. } => "Flip vertically",
         Command::ApplyFilter { filter, .. } => return format!("Filter {}", filter.name),
@@ -261,6 +262,14 @@ pub fn apply(work: &mut Work, cmd: Command, env: &Env<'_>) -> Result<CommandOutc
             work.mark_dirty(changed);
             if work.state.selection.take().is_some() {
                 work.selection_changed = true;
+            }
+        }
+        Command::BucketFill { layer, at, color, opacity, options, .. } => {
+            work.layer(layer, env.doc)?;
+            let mut rgba = color_u8(color);
+            rgba[3] = (rgba[3] as f32 * opacity.clamp(0.0, 1.0) + 0.5) as u8;
+            if let Some(changed) = crate::bucket::bucket_fill(&mut work.state, layer, at, rgba, &options)? {
+                work.mark_dirty(changed);
             }
         }
         Command::Fill { layer, color, .. } => {

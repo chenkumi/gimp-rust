@@ -125,7 +125,7 @@ fn as_pixels(bytes: &mut [u8]) -> &mut [[u8; 4]] {
 }
 
 /// `dst` 先被剪掉 `to_mask` 的部分,再把浮動像素(`float` 乘上 `from_mask`)以 Normal 疊上去(非預乘 RGBA8)。
-fn paste(dst: &mut [u8], float: &[u8], from_mask: u8, to_mask: u8, linear_light: bool) {
+pub(crate) fn paste(dst: &mut [u8], float: &[u8], from_mask: u8, to_mask: u8, linear_light: bool) {
     let part = |a: u8, m: u8| ((a as u32 * m as u32 + 127) / 255) as u8;
     let (fa, ba) = (part(float[3], from_mask), part(dst[3], 255 - to_mask));
     if fa == 0 {

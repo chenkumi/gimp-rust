@@ -93,7 +93,7 @@ fn select_by_color_uses_its_own_undo_label() {
     let s = session();
     use_tool(&s, select::BY_COLOR_SELECT);
     let names: Vec<_> = s.model().tool_options.iter().map(|o| o.name.clone()).collect();
-    assert_eq!(names, ["threshold", "antialias", "select_transparent", "sample_merged"]);
+    assert_eq!(names, ["threshold", "antialias", "select_transparent", "sample_merged", "feather", "feather-radius"]);
     click(&s, (200.0, 150.0), Mods::default());
     assert!(s.model().selection_bounds.is_some());
     assert_eq!(s.model().undo_label.as_deref(), Some("Select by Color"));
@@ -115,7 +115,7 @@ fn the_wand_selects_the_uniform_layer_and_its_options_reach_the_command() {
     let s = session();
     use_tool(&s, select::FUZZY_SELECT);
     let names: Vec<_> = s.model().tool_options.iter().map(|o| o.name.clone()).collect();
-    assert_eq!(names, ["threshold", "antialias", "select_transparent", "sample_merged", "diagonal", "contiguous"]);
+    assert_eq!(names, ["threshold", "antialias", "select_transparent", "sample_merged", "feather", "feather-radius", "diagonal", "contiguous"]);
     click(&s, (200.0, 150.0), Mods::default());
     let b = s.model().selection_bounds.expect("the wand selected something");
     assert!(b.w > 0 && b.h > 0);

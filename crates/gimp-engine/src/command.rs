@@ -125,11 +125,13 @@ pub struct WandOptions {
     pub contiguous: bool,
     /// 取樣整張合成影像而不是單一圖層。預設關。
     pub sample_merged: bool,
+    /// 邊緣羽化半徑(像素;GIMP「Feather edges」的半徑,0–100),0 = 不羽化。預設 0。
+    pub feather_radius: f32,
 }
 
 impl Default for WandOptions {
     fn default() -> Self {
-        Self { threshold: 15.0, antialias: true, select_transparent: true, diagonal: false, contiguous: true, sample_merged: false }
+        Self { threshold: 15.0, antialias: true, select_transparent: true, diagonal: false, contiguous: true, sample_merged: false, feather_radius: 0.0 }
     }
 }
 
@@ -228,6 +230,9 @@ pub enum Command {
     /// 水平(左右)或垂直(上下)翻轉,軸是圖層(或選取與圖層交集)的中心;不重採樣。
     Flip { doc: DocId, layer: LayerId, horizontal: bool },
     Fill { doc: DocId, layer: LayerId, color: Rgba },
+    /// 油漆桶:填入與 `at`(文件座標)相連、顏色相近的區域(判定同 [`WandOptions`]),受選取範圍限制;
+    /// `at = None` 填整個選取範圍。`opacity` 為 0–1,以 Normal 模式疊上。
+    BucketFill { doc: DocId, layer: LayerId, at: Option<Point>, color: Rgba, opacity: f32, options: WandOptions },
 
     // ── 筆刷:一筆劃 = StrokeBegin + 多個 StrokeSegment + StrokeEnd,在同一個交易內 ──
     StrokeBegin { doc: DocId, layer: LayerId, brush: BrushSettings },

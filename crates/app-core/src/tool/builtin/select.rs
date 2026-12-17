@@ -18,7 +18,7 @@
 //! - A click *inside* the selection makes GIMP create an editable rectangle from the selection bounds; the selection
 //!   itself is unchanged, and so it is here. "Inside" is approximated by the selection's bounding box (GIMP samples the
 //!   mask's opacity at the point).
-//! - Fixed size / aspect / expand from centre / rounded corners / feather options, and the wand's threshold drag
+//! - Fixed size / aspect / expand from centre / rounded corners options, feather for the shape tools, and the wand's threshold drag
 //!   (dragging up and down changes the threshold in GIMP).
 
 use gimp_engine::command::{SelectionOp, SelectionShape};

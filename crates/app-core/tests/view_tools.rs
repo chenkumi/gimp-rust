@@ -1,6 +1,6 @@
 //! Colour picker and zoom through `Session` and the tool framework.
 
-use app_core::tool::builtin::{color_picker, flip_tool, magnify, move_tool, paint};
+use app_core::tool::builtin::{bucket_fill, color_picker, flip_tool, magnify, move_tool, paint};
 use app_core::tool::{Button, Dir, Key, KeyEvent, Mods, PointerSource, RawPointer, ToolId, ViewAction};
 use app_core::{Session, TileWorker, Viewport};
 use gimp_engine::Engine;
@@ -172,4 +172,14 @@ fn the_flip_tool_flips_on_a_click_or_an_arrow_key() {
     // An arrow picks its own direction and leaves the option alone.
     s.tool_key(&KeyEvent { key: Key::Arrow(Dir::Left), mods: Mods::default(), pressed: true });
     assert_eq!(settle().undo_label.as_deref(), Some("Flip horizontally"));
+}
+
+#[test]
+fn the_bucket_fill_tool_fills_on_release_in_one_undo_step() {
+    let s = Session::new(400, 300);
+    s.set_tool(&ToolId::new(bucket_fill::BUCKET_FILL));
+    click(&s, (390.0, 10.0));
+    std::thread::sleep(Duration::from_millis(500));
+    s.pump();
+    assert_eq!(s.model().undo_label.as_deref(), Some("Bucket Fill"));
 }

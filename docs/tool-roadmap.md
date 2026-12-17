@@ -58,7 +58,7 @@
 |---|---|---|---|---|
 | 無縫仿製 | `gimpseamlessclonetool.c` | ✗ | 泊松融合 + 浮動選取 | XL |
 | 文字 | `gimptexttool.c` | ✗ | **文字圖層**(`LayerKind::Text` 介面有、切片沒有)、字型載入與排版、編輯 UI、文字轉路徑 | L–XL |
-| 油漆桶 | `gimpbucketfilltool.c`、`gimpdrawable-bucket-fill.c` | ✗ | 填色(`Fill` 已有)+ 魔術棒的區域邏輯(已有)+ 前景/背景色 + 圖樣。需讀其「相似色填滿 / 填滿選取」兩種模式 | S–M |
+| 油漆桶 | `gimpbucketfilltool.c`、`gimpdrawable-bucket-fill.c` | ✓ | 前景 / 背景色、相似色 / 選取、不透明度、門檻等判定選項;放開才填(沒有即時預覽與拖曳累加),沒有圖樣、線稿、混合模式、Ctrl 取色;羽化半徑和模糊選取 / 依顏色選取共用(GIMP 的油漆桶只給線稿填充) | S–M |
 | 漸層 | `gimpgradienttool.c`、`gimpdrawable-gradient.c` | ✗ | 漸層定義(資源)、形狀(線性、徑向、圓錐…)、重複與抖色、拖曳 UI、預覽 | M |
 | 鉛筆 | `gimppenciltool.c` | ✗ | 硬邊(無抗鋸齒)的筆刷模式。筆刷引擎已有 | S |
 | 畫筆 | `gimppaintbrushtool.c`、`gimpbrushtool.c` | ◐ | 圓形筆刷、大小、串流筆劃、穩定器已有。前景色、不透明度(GIMP 的 constant 模式:同一筆不超過設定值)已有。Incremental 模式、硬度(GIMP 的產生式圓形筆刷剖面)與間距、`Lock brush to view` 也已有。筆尾橡皮擦端會切到橡皮擦(簡化版:沒有各裝置獨立的工具記憶與 `devices-share-tool`)。缺:筆刷形狀、動態(壓感)、繪圖模式、平滑選項 | M |

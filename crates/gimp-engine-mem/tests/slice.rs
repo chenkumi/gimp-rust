@@ -878,3 +878,33 @@ fn each_preview_segment_only_recomputes_the_tiles_it_touched() {
     assert_eq!(r.e.stats(r.doc).unwrap().display_tiles_recomputed - base, 1);
     drop(tx);
 }
+/// Bucket fill: the connected area of similar colour, limited by the selection; `at: None` fills the selection.
+#[test]
+fn bucket_fill_fills_the_similar_area_inside_the_selection() {
+    let e = MemEngine::new();
+    let doc = new_doc(&e, 100, 40, Some(Rgba { r: 1.0, g: 1.0, b: 1.0, a: 1.0 }));
+    let layer = e.document(doc).unwrap().layers[0].id;
+    let select = |shape| Command::Select { doc, op: SelectionOp::Replace, shape };
+    // A blue wall at x 40..45 splits the white layer in two.
+    e.execute(select(SelectionShape::Rect(Rect::new(40, 0, 5, 40)))).unwrap();
+    e.execute(Command::Fill { doc, layer, color: BLUE }).unwrap();
+    e.execute(select(SelectionShape::None)).unwrap();
+    let fill = |at, color, opacity| Command::BucketFill { doc, layer, at, color, opacity, options: Default::default() };
+    let px = |x: usize| e.flatten(doc).unwrap().data[(10 * 100 + x) * 4..][..4].to_vec();
+
+    e.execute(fill(Some(gimp_engine::Point { x: 5, y: 10 }), RED, 1.0)).unwrap();
+    assert_eq!((px(5), px(39), px(42), px(60)), (vec![255, 0, 0, 255], vec![255, 0, 0, 255], vec![0, 0, 255, 255], vec![255; 4]));
+
+    e.execute(select(SelectionShape::Rect(Rect::new(50, 0, 10, 40)))).unwrap();
+    e.execute(fill(Some(gimp_engine::Point { x: 70, y: 10 }), RED, 1.0)).unwrap();
+    assert_eq!((px(49), px(50), px(59), px(60)), (vec![255; 4], vec![255, 0, 0, 255], vec![255, 0, 0, 255], vec![255; 4]));
+
+    // Half opacity over the whole selection, whatever its colours.
+    e.execute(fill(None, BLUE, 0.5)).unwrap();
+    assert_eq!(px(55), vec![127, 0, 128, 255]);
+
+    // Nothing to fill (the seed is outside the layer): no undo step.
+    let before = e.document(doc).unwrap().history;
+    e.execute(fill(Some(gimp_engine::Point { x: 500, y: 10 }), BLUE, 1.0)).unwrap();
+    assert_eq!(e.document(doc).unwrap().history, before);
+}

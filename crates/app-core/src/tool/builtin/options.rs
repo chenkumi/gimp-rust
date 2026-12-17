@@ -43,6 +43,24 @@ pub fn flip_options() -> Vec<ToolOptionSpec> {
     vec![spec("flip-type", "Direction", ParamType::String, default, None, OptionWidget::Choice(choices), "Flip")]
 }
 
+/// Bucket fill: GIMP `gimpbucketfilloptions.c` (fill foreground, similar colours, threshold 15, antialiasing and
+/// transparent areas on, sample merged and diagonal neighbours off). Opacity is in percent for the option bar.
+pub fn bucket_fill_options() -> Vec<ToolOptionSpec> {
+    let choice = |values: [(&str, &str); 2]| {
+        let choices = values.iter().map(|(v, l)| OptionChoice { value: Value::String((*v).into()), label: (*l).into() });
+        OptionWidget::Choice(choices.collect())
+    };
+    let text = |v: &str| Value::String(v.into());
+    let mut v = vec![
+        spec("fill-mode", "Fill", ParamType::String, text("fg"), None, choice([("fg", "FG color"), ("bg", "BG color")]), "Fill"),
+        spec("fill-area", "Area", ParamType::String, text("similar"), None, choice([("similar", "Similar colors"), ("selection", "Selection")]), "Fill"),
+        spec("opacity", "Opacity", ParamType::Float, Value::Float(100.0), Some((0.0, 100.0)), OptionWidget::Slider, "Fill"),
+    ];
+    v.extend(region_options());
+    v.push(spec("diagonal", "Diagonal neighbors", ParamType::Bool, Value::Bool(false), None, OptionWidget::Checkbox, "Region"));
+    v
+}
+
 /// Brush and eraser.
 pub fn paint_options() -> Vec<ToolOptionSpec> {
     let choices = StabilizerKind::ALL
@@ -96,6 +114,9 @@ fn region_options() -> Vec<ToolOptionSpec> {
         spec("antialias", "Antialiasing", ParamType::Bool, Value::Bool(true), None, OptionWidget::Checkbox, g),
         spec("select_transparent", "Select transparent areas", ParamType::Bool, Value::Bool(true), None, OptionWidget::Checkbox, g),
         spec("sample_merged", "Sample merged", ParamType::Bool, Value::Bool(false), None, OptionWidget::Checkbox, g),
+        // GIMP `gimpselectionoptions.c`:預設關,半徑 0–100、預設 10。
+        spec("feather", "Feather edges", ParamType::Bool, Value::Bool(false), None, OptionWidget::Checkbox, g),
+        spec("feather-radius", "Radius", ParamType::Float, Value::Float(10.0), Some((0.0, 100.0)), OptionWidget::Slider, g),
     ]
 }
 
@@ -123,6 +144,10 @@ pub fn wand_options(o: &ToolOptions, contiguous_when_unset: bool) -> WandOptions
         diagonal: o.bool("diagonal").unwrap_or(d.diagonal),
         contiguous: o.bool("contiguous").unwrap_or(contiguous_when_unset),
         sample_merged: o.bool("sample_merged").unwrap_or(d.sample_merged),
+        feather_radius: match o.bool("feather") {
+            Some(true) => o.float("feather-radius").map_or(10.0, |r| r as f32),
+            _ => d.feather_radius,
+        },
     }
 }
 

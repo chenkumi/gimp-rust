@@ -1,5 +1,6 @@
 //! Built-in tools.
 
+pub mod bucket_fill;
 pub mod color_picker;
 pub mod flip_tool;
 pub mod magnify;
@@ -20,6 +21,7 @@ pub fn register_all(reg: &mut ToolRegistry) {
     reg.register(magnify::magnify_info(), Box::new(|| Box::new(magnify::MagnifyTool::new()))).expect("unique id");
     reg.register(move_tool::move_info(), Box::new(|| Box::new(move_tool::MoveTool::new()))).expect("unique id");
     reg.register(flip_tool::flip_info(), Box::new(|| Box::new(flip_tool::FlipTool::new()))).expect("unique id");
+    reg.register(bucket_fill::bucket_fill_info(), Box::new(|| Box::new(bucket_fill::BucketFillTool::new()))).expect("unique id");
     reg.register(paint::paintbrush_info(), Box::new(|| Box::new(paint::PaintTool::paintbrush()))).expect("unique id");
     reg.register(paint::eraser_info(), Box::new(|| Box::new(paint::PaintTool::eraser()))).expect("unique id");
 }

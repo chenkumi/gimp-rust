@@ -17,6 +17,7 @@
 //! - 選取的組合:`gimp_gegl_mask_combine_buffer`:加 = 相加截斷、減 = 相減截斷、交集 = 取小,見 [`Selection::combine`]。
 
 use crate::linear;
+use rayon::prelude::*;
 use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 
@@ -490,6 +491,39 @@ impl Selection {
     /// `src` 是被取樣的像素(圖層,或 `sample_merged` 時的整張合成影像),`origin` 是 `src` 左上角在文件中的位置,
     /// `at` 是文件座標的起點。選項見 [`WandOptions`]。
     pub fn wand(size: Size, src: &mut dyn PixelSource, origin: Point, at: Point, o: &WandOptions) -> Option<Selection> {
+        let found = Self::region(size, src, origin, at, o)?;
+        if o.feather_radius > 0.0 { found.feather(o.feather_radius) } else { Some(found) }
+    }
+
+    /// 羽化:高斯模糊,σ = 半徑 / 3.5,畫布邊緣以邊緣值延伸。依 GIMP(GPL-3.0-or-later)
+    /// `app/gegl/gimp-gegl-apply-operation.c` 的 `gimp_gegl_apply_feather`(`edge_lock`)。
+    /// 未對齊:GEGL 較大的 σ 用 IIR 近似,這裡一律是截在 3σ 的卷積。
+    pub fn feather(&self, radius: f32) -> Option<Selection> {
+        let sigma = radius / 3.5;
+        let k = (3.0 * sigma).ceil() as i32;
+        let b = self.bounds;
+        let grown = Rect::new(b.x - k, b.y - k, b.w + 2 * k as u32, b.h + 2 * k as u32);
+        let area = intersect(grown, Rect::new(0, 0, self.size.w, self.size.h));
+        let weights: Vec<f32> = (-k..=k).map(|i| (-((i * i) as f32) / (2.0 * sigma * sigma)).exp()).collect();
+        let total: f32 = weights.iter().sum();
+        let (w, h) = (area.w as usize, area.h as usize);
+        let mut mask = vec![0u8; w * h];
+        self.fill_mask(area, &mut mask);
+        // 兩次一維:先橫向,轉置後再「橫向」一次。中間值用 16 位元,避免兩次取整。
+        let wide: Vec<u16> = mask.iter().map(|&v| v as u16 * 257).collect();
+        drop(mask);
+        let across = blur_rows(&wide, w, &weights, total);
+        let turned = transpose(&across, w);
+        let done = blur_rows(&turned, h, &weights, total);
+        Self::from_rows(self.size, area, |y, x0, out| {
+            let (x, y) = ((x0 - area.x) as usize, (y - area.y) as usize);
+            for (i, o) in out.iter_mut().enumerate() {
+                *o = ((done[(x + i) * h + y] as u32 + 128) / 257) as u8;
+            }
+        })
+    }
+
+    fn region(size: Size, src: &mut dyn PixelSource, origin: Point, at: Point, o: &WandOptions) -> Option<Selection> {
         let (sx, sy) = (at.x - origin.x, at.y - origin.y);
         let start = src.get(sx, sy)?; // 起點在範圍外 = 空遮罩
         // 起點不是完全透明時,不選透明區域(GIMP:`select_transparent` 只在起點 alpha 為 0 時有效)。
@@ -566,6 +600,48 @@ impl Selection {
             }
         })
     }
+}
+
+/// 每一列各自做一維卷積,兩端以端點值延伸。遮罩大多是整片 0 或 255:視窗內全部相同時直接照抄,只有邊緣要算。
+fn blur_rows(src: &[u16], len: usize, weights: &[f32], total: f32) -> Vec<u16> {
+    let k = weights.len() / 2;
+    let mut out = vec![0u16; src.len()];
+    out.par_chunks_mut(len).zip(src.par_chunks(len)).for_each(|(dst, row)| {
+        // `same_until` = 從 `i - k` 起與它同值的最後位置之後一格。
+        let mut same_until = 0;
+        for (i, d) in dst.iter_mut().enumerate() {
+            let (lo, hi) = (i.saturating_sub(k), (i + k).min(len - 1));
+            if same_until <= lo || row[same_until - 1] != row[lo] {
+                same_until = lo + 1;
+            }
+            while same_until <= hi && row[same_until] == row[lo] {
+                same_until += 1;
+            }
+            if same_until > hi {
+                *d = row[lo];
+                continue;
+            }
+            let sum: f32 = weights
+                .iter()
+                .enumerate()
+                .map(|(j, w)| w * row[(i + j).saturating_sub(k).min(len - 1)] as f32)
+                .sum();
+            *d = (sum / total + 0.5) as u16;
+        }
+    });
+    out
+}
+
+/// 列優先、每列 `w` 個值的影像轉置。
+fn transpose(src: &[u16], w: usize) -> Vec<u16> {
+    let h = src.len() / w;
+    let mut out = vec![0u16; src.len()];
+    out.par_chunks_mut(h).enumerate().for_each(|(x, column)| {
+        for (y, v) in column.iter_mut().enumerate() {
+            *v = src[y * w + x];
+        }
+    });
+    out
 }
 
 /// 把有向邊串成封閉迴圈(對應 `gimp_boundary_sort`),並合併共線的頂點。
@@ -1304,6 +1380,18 @@ mod tests {
     fn outline_is_deterministic() {
         let s = Selection::ellipse(SZ, Rect::new(10, 10, 300, 200), true).unwrap();
         assert_eq!(s.outline(), s.outline());
+    }
+
+    #[test]
+    fn feathering_softens_the_edge_and_keeps_the_canvas_edge() {
+        let size = Size { w: 100, h: 60 };
+        // Touches the left, top and bottom canvas edges; only the right side is an edge of the selection.
+        let s = Selection::rect(size, Rect::new(0, 0, 50, 60)).unwrap().feather(10.0).unwrap();
+        assert_eq!((s.get(0, 0), s.get(20, 59), s.get(70, 30)), (255, 255, 0), "canvas edges stay solid");
+        let edge: Vec<u8> = (44..56).map(|x| s.get(x, 30)).collect();
+        assert!(edge.windows(2).all(|p| p[0] >= p[1]), "{edge:?}");
+        assert!((i32::from(s.get(49, 30)) + i32::from(s.get(50, 30)) - 255).abs() <= 1, "symmetric around the edge: {edge:?}");
+        assert!(s.get(45, 30) < 255 && s.get(54, 30) > 0);
     }
 
     // ── 寫入混合 ──
