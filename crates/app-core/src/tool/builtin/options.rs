@@ -40,6 +40,8 @@ pub fn paint_options() -> Vec<ToolOptionSpec> {
         spec("hardness", "Hardness", ParamType::Float, Value::Float(0.5), Some((0.0, 1.0)), OptionWidget::Slider, "Brush"),
         // GIMP `application-mode`,預設 constant。
         spec("incremental", "Incremental", ParamType::Bool, Value::Bool(false), None, OptionWidget::Checkbox, "Brush"),
+        // GIMP `brush-lock-to-view`,預設關閉。
+        spec("lock-to-view", "Lock brush to view", ParamType::Bool, Value::Bool(false), None, OptionWidget::Checkbox, "Brush"),
         spec("size", "Size", ParamType::Float, Value::Float(20.0), Some((1.0, 10_000.0)), OptionWidget::Slider, "Brush"),
         spec("spacing", "Spacing", ParamType::Float, Value::Float(0.1), Some((0.01, 50.0)), OptionWidget::Slider, "Brush"),
         // Read when the stroke starts: changing it mid-stroke must not swap the filter under the pen.
@@ -121,6 +123,7 @@ mod tests {
         let o = defaults(&paint_options());
         assert_eq!(o.float("opacity"), Some(1.0));
         assert_eq!(o.float("hardness"), Some(0.5));
+        assert_eq!(o.get("lock-to-view"), Some(&Value::Bool(false)));
         assert_eq!(o.float("size"), Some(20.0)); // DEFAULT_BRUSH_SIZE
         assert_eq!(o.float("spacing"), Some(0.1)); // DEFAULT_BRUSH_SPACING
         let size = paint_options().into_iter().find(|s| s.param.name == "size").unwrap();

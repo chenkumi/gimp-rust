@@ -527,11 +527,21 @@ fn brush_controls() -> impl IntoElement {
     };
     view()
         .flex_row()
+        .flex_wrap()
         .items_center()
         .gap_2()
         .child(text(move || format!("Brush size {:.0}", model().brush_size)).text_color(rgb(TEXT)))
         .child(step("-", Box::new(size(-4.0))))
         .child(step("+", Box::new(size(4.0))))
+        .child(
+            button()
+                .px(px(8.0))
+                .py(px(4.0))
+                .rounded(px(4.0))
+                .bg(|| rgb(if model().brush_lock_to_view { BTN_ON } else { BTN }))
+                .on_press(|| set_option("lock-to-view", gimp_engine::Value::Bool(!model().brush_lock_to_view)))
+                .child(text(|| "Lock to view").text_color(rgb(TEXT))),
+        )
         .child(text(move || format!("Opacity {:.0}%", model().brush_opacity * 100.0)).text_color(rgb(TEXT)))
         .child(step("-", Box::new(opacity(-10.0))))
         .child(step("+", Box::new(opacity(10.0))))

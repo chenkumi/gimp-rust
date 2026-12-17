@@ -84,6 +84,7 @@ pub struct Model {
     pub brush_hardness: f32,
     pub brush_spacing: f32,
     pub brush_incremental: bool,
+    pub brush_lock_to_view: bool,
     /// How pointer samples are turned into stroke points (applies to the next stroke).
     pub stabilizer: StabilizerKind,
     pub blur_radius: f64,
@@ -435,6 +436,7 @@ impl Session {
             brush_hardness: m.brush_hardness,
             brush_spacing: m.brush_spacing,
             brush_incremental: m.brush_incremental,
+            brush_lock_to_view: m.brush_lock_to_view,
             stabilizer: m.stabilizer,
             blur_radius: m.blur_radius,
             message: m.message.clone(),
@@ -615,7 +617,7 @@ impl Session {
             let running = if h.busy() { None } else { h.executor().running().map(|r| r.label) };
             let size = opts.as_ref().and_then(|o| o.float("size")).map(|f| f as f32);
             let opacity = opts.as_ref().and_then(|o| o.float("opacity")).map(|f| f as f32);
-            let tip = opts.as_ref().and_then(|o| Some((o.float("hardness")? as f32, o.float("spacing")? as f32, matches!(o.get("incremental"), Some(Value::Bool(true))))));
+            let tip = opts.as_ref().and_then(|o| Some((o.float("hardness")? as f32, o.float("spacing")? as f32, matches!(o.get("incremental"), Some(Value::Bool(true))), matches!(o.get("lock-to-view"), Some(Value::Bool(true))))));
             let stab = opts
                 .as_ref()
                 .and_then(|o| match o.get("stabilizer") {
@@ -642,7 +644,7 @@ impl Session {
                 m.brush_opacity = v;
             }
             if let Some(v) = tip {
-                (m.brush_hardness, m.brush_spacing, m.brush_incremental) = v;
+                (m.brush_hardness, m.brush_spacing, m.brush_incremental, m.brush_lock_to_view) = v;
             }
             if let Some(k) = stab {
                 m.stabilizer = k;

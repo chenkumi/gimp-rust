@@ -165,7 +165,12 @@ impl Tool for PaintTool {
                 let Some(layer) = env.active_layer else {
                     return ToolOutput::action(Action::Message("No active layer".into()));
                 };
-                let size = env.options.float("size").unwrap_or(20.0) as f32;
+                // GIMP `brush-lock-to-view`(`gimpbrushcore.c`):大小除以目前縮放比例,上限 `GIMP_BRUSH_MAX_SIZE`。
+                // 落筆時決定,同一筆中途不變。
+                let mut size = env.options.float("size").unwrap_or(20.0) as f32;
+                if matches!(env.options.get("lock-to-view"), Some(gimp_engine::Value::Bool(true))) {
+                    size = (size * e.image_per_screen).min(10_000.0);
+                }
                 let spacing = env.options.float("spacing").unwrap_or(0.1) as f32;
                 let opacity = env.options.float("opacity").unwrap_or(1.0) as f32;
                 let hardness = env.options.float("hardness").unwrap_or(0.5) as f32;
@@ -235,6 +240,27 @@ mod tests {
     #[test]
     fn no_points_means_no_samples() {
         assert!(engine_samples(pen(1.0, 0.0, 0.0), pen(1.0, 0.0, 8.0), &[]).is_empty());
+    }
+
+    #[test]
+    fn lock_to_view_divides_the_size_by_the_zoom() {
+        let size_at = |lock: bool, image_per_screen: f32| {
+            let mut options = ToolOptions::defaults(&paint_options());
+            options.set("lock-to-view", Value::Bool(lock));
+            with_env(Some(LayerId(1)), "raw", |env| {
+                let env = ToolEnv { options: &options, ..*env };
+                let down = PointerEvent { image_per_screen, ..ev(PointerPhase::Down, 1.0, 0) };
+                let out = PaintTool::paintbrush().pointer(&down, &env);
+                out.actions.iter().find_map(|a| match a {
+                    Action::TxExecute(Command::StrokeBegin { brush, .. }) => Some(brush.size),
+                    _ => None,
+                })
+            })
+        };
+        assert_eq!(size_at(false, 2.0), Some(20.0));
+        assert_eq!(size_at(true, 2.0), Some(40.0), "50% zoom");
+        assert_eq!(size_at(true, 0.5), Some(10.0), "200% zoom");
+        assert_eq!(size_at(true, 1000.0), Some(10_000.0));
     }
 
     #[test]
