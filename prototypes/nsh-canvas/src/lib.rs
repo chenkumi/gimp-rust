@@ -715,6 +715,18 @@ pub fn App() -> impl IntoElement {
             .child(when(move || model().has_brush, brush_controls))
             .child(each(move || model().tool_options, |o: &app_core::OptionRow| o.name.clone(), option_widget))
             .child(when(move || model().tool_id.as_ref().is_some_and(|t| t.0 == MAGNIFY), zoom_controls))
+            .child(
+                view()
+                    .flex_row()
+                    .items_center()
+                    .gap_2()
+                    .child(text(move || format!("Selection radius {}", model().select_radius)).text_color(rgb(TEXT)))
+                    .child(simple_button("-", || false, || Intent::SetSelectRadius(model().select_radius.saturating_sub(5))))
+                    .child(simple_button("+", || false, || Intent::SetSelectRadius(model().select_radius + 5)))
+                    .child(simple_button("Feather", || false, || Intent::FeatherSelection))
+                    .child(simple_button("Grow", || false, || Intent::GrowSelection))
+                    .child(simple_button("Shrink", || false, || Intent::ShrinkSelection)),
+            )
             // 三個一組,換行時不拆開。
             .child(
                 view()

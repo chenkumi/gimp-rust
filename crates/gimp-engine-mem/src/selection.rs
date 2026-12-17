@@ -523,6 +523,45 @@ impl Selection {
         })
     }
 
+    /// 向外擴張:每個像素取圓形視窗內的最大值。依 GIMP(GPL-3.0-or-later)
+    /// `app/operations/gimpoperationgrow.c`(視窗形狀為其中的 `compute_border`)。
+    pub fn grow(&self, radius: u32) -> Option<Selection> {
+        self.morph(radius, false, false)
+    }
+
+    /// 向內收縮:每個像素取圓形視窗內的最小值。`edge_lock` = 畫布外視為與邊緣相同,否則視為未選取。
+    /// 依 `app/operations/gimpoperationshrink.c`。
+    pub fn shrink(&self, radius: u32, edge_lock: bool) -> Option<Selection> {
+        self.morph(radius, true, edge_lock)
+    }
+
+    fn morph(&self, radius: u32, shrink: bool, edge_lock: bool) -> Option<Selection> {
+        let r = radius.min(self.size.w.max(self.size.h)) as i32;
+        if r == 0 {
+            return Some(self.clone());
+        }
+        let b = self.bounds;
+        let grown = Rect::new(b.x - r - 1, b.y - r - 1, b.w + 2 * r as u32 + 2, b.h + 2 * r as u32 + 2);
+        let area = intersect(grown, Rect::new(0, 0, self.size.w, self.size.h));
+        let (w, h) = (area.w as usize, area.h as usize);
+        let mut mask = vec![0u8; w * h];
+        self.fill_mask(area, &mut mask);
+        // 收縮 = 反相後取最大值再反相。
+        if shrink {
+            mask.par_iter_mut().for_each(|v| *v = 255 - *v);
+        }
+        // 範圍外的值(反相後):收縮且畫布外算未選取 = 255。範圍邊緣若不是畫布邊緣,值本來就是未選取,兩種延伸相同。
+        let outside = (shrink && !edge_lock).then_some(255);
+        let mut out = max_in_disc(&mask, w, h, r as usize, outside);
+        if shrink {
+            out.par_iter_mut().for_each(|v| *v = 255 - *v);
+        }
+        Self::from_rows(self.size, area, |y, x0, row| {
+            let at = (y - area.y) as usize * w + (x0 - area.x) as usize;
+            row.copy_from_slice(&out[at..at + row.len()]);
+        })
+    }
+
     fn region(size: Size, src: &mut dyn PixelSource, origin: Point, at: Point, o: &WandOptions) -> Option<Selection> {
         let (sx, sy) = (at.x - origin.x, at.y - origin.y);
         let start = src.get(sx, sy)?; // 起點在範圍外 = 空遮罩
@@ -627,6 +666,57 @@ fn blur_rows(src: &[u16], len: usize, weights: &[f32], total: f32) -> Vec<u16> {
                 .map(|(j, w)| w * row[(i + j).saturating_sub(k).min(len - 1)] as f32)
                 .sum();
             *d = (sum / total + 0.5) as u16;
+        }
+    });
+    out
+}
+
+/// GIMP `compute_border`:水平距離 `dx`(0..=r)處,視窗往上下各延伸幾列。
+fn disc_heights(r: usize) -> Vec<usize> {
+    (0..=r)
+        .map(|dx| {
+            let t = if dx == 0 { 0.0 } else { dx as f64 - 0.5 };
+            ((r * r) as f64 - t * t).sqrt().round_ties_even() as usize
+        })
+        .collect()
+}
+
+/// 每個像素取圓形視窗內的最大值。`outside` = 影像外的值,`None` 表示沿用邊緣值。
+fn max_in_disc(src: &[u8], w: usize, h: usize, r: usize, outside: Option<u8>) -> Vec<u8> {
+    let heights = disc_heights(r);
+    let beyond = outside.map(|v| vec![v; w]);
+    let line = |y: isize| -> &[u8] {
+        match &beyond {
+            Some(b) if y < 0 || y >= h as isize => b,
+            _ => {
+                let y = y.clamp(0, h as isize - 1) as usize;
+                &src[y * w..(y + 1) * w]
+            }
+        }
+    };
+    let mut out = vec![0u8; src.len()];
+    out.par_chunks_mut(w).enumerate().for_each(|(y, dst)| {
+        // `column[c]` = 本列上下各 `c` 列內的直向最大值,左右各補 `r` 格。
+        let pad = |row: &[u8]| {
+            let mut v = Vec::with_capacity(w + 2 * r);
+            v.extend(std::iter::repeat_n(outside.unwrap_or(row[0]), r));
+            v.extend_from_slice(row);
+            v.extend(std::iter::repeat_n(outside.unwrap_or(row[w - 1]), r));
+            v
+        };
+        let mut column = vec![pad(line(y as isize))];
+        for c in 1..=heights[0] {
+            let mut next = column[c - 1].clone();
+            for row in [pad(line(y as isize - c as isize)), pad(line((y + c) as isize))] {
+                next.iter_mut().zip(&row).for_each(|(n, v)| *n = (*n).max(*v));
+            }
+            column.push(next);
+        }
+        for dx in 0..=r {
+            let from = &column[heights[dx]];
+            for start in [r - dx, r + dx] {
+                dst.iter_mut().zip(&from[start..start + w]).for_each(|(d, v)| *d = (*d).max(*v));
+            }
         }
     });
     out
@@ -1422,6 +1512,22 @@ mod tests {
         assert!(edge.windows(2).all(|p| p[0] >= p[1]), "{edge:?}");
         assert!((i32::from(s.get(49, 30)) + i32::from(s.get(50, 30)) - 255).abs() <= 1, "symmetric around the edge: {edge:?}");
         assert!(s.get(45, 30) < 255 && s.get(54, 30) > 0);
+    }
+
+    /// GIMP's grow and shrink: a disc window (radius 1 is the 3x3 square), outside the canvas unselected.
+    #[test]
+    fn grow_and_shrink_use_gimps_disc() {
+        assert_eq!(disc_heights(1), [1, 1]);
+        assert_eq!(disc_heights(5), [5, 5, 5, 4, 4, 2]);
+        let size = Size { w: 100, h: 60 };
+        let s = Selection::rect(size, Rect::new(0, 20, 30, 20)).unwrap();
+        let grown = s.grow(5).unwrap();
+        assert_eq!(grown.bounds(), Rect::new(0, 15, 35, 30));
+        // The corner is rounded: straight out 5 pixels, diagonally less.
+        assert_eq!((grown.get(34, 30), grown.get(34, 15), grown.get(31, 16)), (255, 0, 255));
+        assert_eq!(s.shrink(5, false).unwrap().bounds(), Rect::new(5, 25, 20, 10), "the canvas edge shrinks too");
+        assert_eq!(s.shrink(5, true).unwrap().bounds(), Rect::new(0, 25, 25, 10), "edge lock keeps it");
+        assert!(s.shrink(10, false).is_none());
     }
 
     // ── 寫入混合 ──

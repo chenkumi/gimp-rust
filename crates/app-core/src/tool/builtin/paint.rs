@@ -25,10 +25,16 @@ use crate::StabilizerKind;
 
 pub const PAINTBRUSH: &str = "gimp:paintbrush";
 pub const ERASER: &str = "gimp:eraser";
+pub const PENCIL: &str = "gimp:pencil";
 
 /// Shortcuts from `gimppaintbrushtool.c` ("P") and `gimperasertool.c` ("<shift>E").
 pub fn paintbrush_info() -> ToolInfo {
     info(PAINTBRUSH, "Paintbrush", "paintbrush", Shortcut { key: Key::Char('p'), mods: Mods::default() })
+}
+
+/// `gimppenciltool.c` ("N"): the paintbrush with a hard-edged mask.
+pub fn pencil_info() -> ToolInfo {
+    info(PENCIL, "Pencil", "pencil", Shortcut { key: Key::Char('n'), mods: Mods::default() })
 }
 
 pub fn eraser_info() -> ToolInfo {
@@ -85,20 +91,29 @@ struct Stroke {
 pub struct PaintTool {
     info: ToolInfo,
     erase: bool,
+    hard: bool,
     stroke: Option<Stroke>,
 }
 
 impl PaintTool {
     pub fn paintbrush() -> Self {
-        Self { info: paintbrush_info(), erase: false, stroke: None }
+        Self { info: paintbrush_info(), erase: false, hard: false, stroke: None }
     }
 
     pub fn eraser() -> Self {
-        Self { info: eraser_info(), erase: true, stroke: None }
+        Self { info: eraser_info(), erase: true, hard: false, stroke: None }
+    }
+
+    pub fn pencil() -> Self {
+        Self { info: pencil_info(), erase: false, hard: true, stroke: None }
     }
 
     fn label(&self) -> &'static str {
-        if self.erase { "Erase Stroke" } else { "Paint Stroke" }
+        match (self.erase, self.hard) {
+            (true, _) => "Erase Stroke",
+            (false, true) => "Pencil",
+            (false, false) => "Paint Stroke",
+        }
     }
 
     fn segment(doc: DocId, samples: Vec<StrokeSample>) -> Vec<Action> {
@@ -184,7 +199,7 @@ impl Tool for PaintTool {
                 stabilizer.begin(RawSample { pos: e.pos, time: 0.0 }, &ctx);
                 let first = Pen { pressure: e.pressure, tilt: e.tilt, time_ms: 0.0 };
                 self.stroke = Some(Stroke { doc: env.doc, stabilizer, ctx, start_us: e.time_us, last: first });
-                let brush = BrushSettings { brush: "round".into(), size, hardness, spacing, opacity, incremental, color: env.fg, erase: self.erase };
+                let brush = BrushSettings { brush: "round".into(), size, hardness, spacing, opacity, incremental, hard: self.hard, color: env.fg, erase: self.erase };
                 let mut a = vec![
                     Action::BeginTransaction { label: self.label().into() },
                     Action::TxExecute(Command::StrokeBegin { doc: env.doc, layer: layer, brush }),

@@ -135,6 +135,9 @@ pub fn label_of(cmd: &Command) -> String {
             SelectionShape::All => "Select All",
             SelectionShape::None => "Select None",
             SelectionShape::Invert => "Invert Selection",
+            SelectionShape::Feather { .. } => "Feather Selection",
+            SelectionShape::Grow { .. } => "Grow Selection",
+            SelectionShape::Shrink { .. } => "Shrink Selection",
             SelectionShape::Rect(_) => "Rectangle Select",
             SelectionShape::Ellipse { .. } => "Ellipse Select",
             SelectionShape::FromLayerAlpha(_) => "Alpha to Selection",
@@ -228,6 +231,10 @@ pub fn apply(work: &mut Work, cmd: Command, env: &Env<'_>) -> Result<CommandOutc
                     Some(s) => s.invert(),
                     None => Some(Selection::all(size)),
                 },
+                SelectionShape::Feather { radius } if radius > 0.0 => old.as_deref().and_then(|s| s.feather(radius)),
+                SelectionShape::Feather { .. } => return Ok(out),
+                SelectionShape::Grow { radius } => old.as_deref().and_then(|s| s.grow(radius)),
+                SelectionShape::Shrink { radius } => old.as_deref().and_then(|s| s.shrink(radius, false)),
                 shape => {
                     let new = match shape {
                         SelectionShape::All => Some(Selection::all(size)),
@@ -243,7 +250,11 @@ pub fn apply(work: &mut Work, cmd: Command, env: &Env<'_>) -> Result<CommandOutc
                             let l = work.layer(layer, env.doc)?;
                             Selection::wand(size, &mut LayerPixels::new(l), l.offset, at, &options)
                         }
-                        SelectionShape::None | SelectionShape::Invert => unreachable!("handled above"),
+                        SelectionShape::None
+                        | SelectionShape::Invert
+                        | SelectionShape::Feather { .. }
+                        | SelectionShape::Grow { .. }
+                        | SelectionShape::Shrink { .. } => unreachable!("handled above"),
                     };
                     Selection::combine(old.as_deref(), op, new)
                 }
@@ -632,6 +643,12 @@ fn stamp(
                     profile.get((d * OVERSAMPLING as f32).round_ties_even() as usize).copied().unwrap_or(0.0)
                 } else {
                     0.0
+                };
+                // GIMP `gimp_brush_core_solidify_mask`:8 位元遮罩非零就是 1。
+                let cov = match brush.hard {
+                    true if cov * 255.0 >= 0.5 => 1.0,
+                    true => 0.0,
+                    false => cov,
                 };
                 if cov <= 0.0 {
                     continue;

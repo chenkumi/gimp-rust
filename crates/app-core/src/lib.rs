@@ -90,6 +90,8 @@ pub struct Model {
     /// How pointer samples are turned into stroke points (applies to the next stroke).
     pub stabilizer: StabilizerKind,
     pub blur_radius: f64,
+    /// Pixels for Feather / Grow / Shrink (GIMP asks in a dialog; its default for feathering is 5).
+    pub select_radius: u32,
     pub message: Option<String>,
     /// A stroke is open (pointer down): its uncommitted result is visible through the live preview.
     pub stroking: bool,
@@ -123,6 +125,11 @@ pub enum Intent {
     SelectAll,
     SelectNone,
     SelectInvert,
+    /// Modify the selection by `Model::select_radius` pixels.
+    FeatherSelection,
+    GrowSelection,
+    ShrinkSelection,
+    SetSelectRadius(u32),
     SetBlurRadius(f64),
 }
 
@@ -142,6 +149,10 @@ impl Intent {
             Intent::SelectAll => "select-all",
             Intent::SelectNone => "select-none",
             Intent::SelectInvert => "select-invert",
+            Intent::FeatherSelection => "select-feather",
+            Intent::GrowSelection => "select-grow",
+            Intent::ShrinkSelection => "select-shrink",
+            Intent::SetSelectRadius(_) => "set-select-radius",
             Intent::SetBlurRadius(_) => "set-blur-radius",
         }
     }
@@ -282,7 +293,7 @@ pub struct Session(Arc<Shared>);
 const INK: Rgba = Rgba { r: 0.85, g: 0.25, b: 0.1, a: 1.0 };
 
 fn brush(size: f32, erase: bool) -> BrushSettings {
-    BrushSettings { brush: "round".into(), size, hardness: 0.8, spacing: 0.1, opacity: 1.0, incremental: false, color: INK, erase }
+    BrushSettings { brush: "round".into(), size, hardness: 0.8, spacing: 0.1, opacity: 1.0, incremental: false, hard: false, color: INK, erase }
 }
 
 fn samples(points: &[(f32, f32)]) -> Vec<StrokeSample> {
@@ -448,6 +459,7 @@ impl Session {
             brush_lock_to_view: m.brush_lock_to_view,
             stabilizer: m.stabilizer,
             blur_radius: m.blur_radius,
+            select_radius: 5,
             message: m.message.clone(),
             stroking: m.stroking,
             preview_ticks: m.preview_ticks,
@@ -956,6 +968,19 @@ impl Session {
             Intent::SelectAll => self.queue_select("Select All", SelectionShape::All),
             Intent::SelectNone => self.queue_select("Select None", SelectionShape::None),
             Intent::SelectInvert => self.queue_select("Invert Selection", SelectionShape::Invert),
+            Intent::FeatherSelection => {
+                let radius = self.model().select_radius as f32;
+                self.queue_select("Feather Selection", SelectionShape::Feather { radius });
+            }
+            Intent::GrowSelection => {
+                let radius = self.model().select_radius;
+                self.queue_select("Grow Selection", SelectionShape::Grow { radius });
+            }
+            Intent::ShrinkSelection => {
+                let radius = self.model().select_radius;
+                self.queue_select("Shrink Selection", SelectionShape::Shrink { radius });
+            }
+            Intent::SetSelectRadius(v) => self.edit_model(|m| m.select_radius = v.clamp(1, 500)),
             Intent::SetBlurRadius(v) => self.edit_model(|m| m.blur_radius = v.clamp(1.0, 100.0)),
         }
         self.refresh();

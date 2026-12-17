@@ -41,7 +41,7 @@ fn px(e: &MemEngine, doc: DocId, x: u32, y: u32) -> [u8; 4] {
 }
 
 fn brush(erase: bool) -> BrushSettings {
-    BrushSettings { brush: "round".into(), size: 30.0, hardness: 1.0, spacing: 0.1, opacity: 1.0, incremental: false, color: BLUE, erase }
+    BrushSettings { brush: "round".into(), size: 30.0, hardness: 1.0, spacing: 0.1, opacity: 1.0, incremental: false, hard: false, color: BLUE, erase }
 }
 
 fn sample(x: f32, y: f32) -> StrokeSample {

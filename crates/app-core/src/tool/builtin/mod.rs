@@ -23,5 +23,6 @@ pub fn register_all(reg: &mut ToolRegistry) {
     reg.register(flip_tool::flip_info(), Box::new(|| Box::new(flip_tool::FlipTool::new()))).expect("unique id");
     reg.register(bucket_fill::bucket_fill_info(), Box::new(|| Box::new(bucket_fill::BucketFillTool::new()))).expect("unique id");
     reg.register(paint::paintbrush_info(), Box::new(|| Box::new(paint::PaintTool::paintbrush()))).expect("unique id");
+    reg.register(paint::pencil_info(), Box::new(|| Box::new(paint::PaintTool::pencil()))).expect("unique id");
     reg.register(paint::eraser_info(), Box::new(|| Box::new(paint::PaintTool::eraser()))).expect("unique id");
 }

@@ -143,6 +143,12 @@ pub enum SelectionShape {
     Rect(Rect),
     /// 內切於 `rect` 的橢圓。`antialias` 為真時邊緣有 0..255 的漸層(GIMP 的預設),否則是硬邊。
     Ellipse { rect: Rect, antialias: bool },
+    /// 修改現有選取(沒有選取時不做事,`op` 不使用):高斯羽化,畫布邊緣以邊緣值延伸。
+    Feather { radius: f32 },
+    /// 修改現有選取:向外擴張 `radius` 像素(圓形)。
+    Grow { radius: u32 },
+    /// 修改現有選取:向內收縮 `radius` 像素(圓形);畫布外視為未選取。
+    Shrink { radius: u32 },
     /// 由圖層 alpha 產生。
     FromLayerAlpha(LayerId),
     /// 魔術棒(GIMP 的「模糊選取」/「依顏色選取」):取文件座標 `at` 的像素當種子,行為與選項見 [`WandOptions`]。
@@ -174,6 +180,8 @@ pub struct BrushSettings {
     pub opacity: f32,
     /// GIMP 的 `Incremental` 繪圖模式:每個印章各自疊加(同一筆重疊處會變深)。`false` = constant。
     pub incremental: bool,
+    /// 硬邊(鉛筆):筆刷遮罩非零的像素一律全滿,不抗鋸齒。
+    pub hard: bool,
 }
 
 #[derive(Clone, Debug, PartialEq)]

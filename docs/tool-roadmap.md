@@ -60,7 +60,7 @@
 | 文字 | `gimptexttool.c` | ✗ | **文字圖層**(`LayerKind::Text` 介面有、切片沒有)、字型載入與排版、編輯 UI、文字轉路徑 | L–XL |
 | 油漆桶 | `gimpbucketfilltool.c`、`gimpdrawable-bucket-fill.c` | ✓ | 前景 / 背景色、相似色 / 選取、不透明度、門檻等判定選項;放開才填(沒有即時預覽與拖曳累加),沒有圖樣、線稿、混合模式、Ctrl 取色;羽化半徑和模糊選取 / 依顏色選取共用(GIMP 的油漆桶只給線稿填充) | S–M |
 | 漸層 | `gimpgradienttool.c`、`gimpdrawable-gradient.c` | ✗ | 漸層定義(資源)、形狀(線性、徑向、圓錐…)、重複與抖色、拖曳 UI、預覽 | M |
-| 鉛筆 | `gimppenciltool.c` | ✗ | 硬邊(無抗鋸齒)的筆刷模式。筆刷引擎已有 | S |
+| 鉛筆 | `gimppenciltool.c` | ✓ | 畫筆的遮罩非零即全滿(`gimp_brush_core_solidify_mask`);壓感與選項同畫筆 | S |
 | 畫筆 | `gimppaintbrushtool.c`、`gimpbrushtool.c` | ◐ | 圓形筆刷、大小、串流筆劃、穩定器已有。前景色、不透明度(GIMP 的 constant 模式:同一筆不超過設定值)已有。Incremental 模式、硬度(GIMP 的產生式圓形筆刷剖面)與間距、`Lock brush to view` 也已有。筆尾橡皮擦端會切到橡皮擦(簡化版:沒有各裝置獨立的工具記憶與 `devices-share-tool`)。缺:筆刷形狀、動態(壓感)、繪圖模式、平滑選項 | M |
 | 橡皮擦 | `gimperasertool.c` | ◐ | 擦除已有(`erase` 旗標)。同畫筆缺選項;「抗鋸齒擦除 / 還原為背景色」 | S |
 | 噴槍 | `gimpairbrushtool.c` | ✗ | 流量與累積速率 | S–M |
@@ -95,7 +95,7 @@
 | **筆刷選項**(不透明度、硬度、間距、動態、模式、筆刷形狀) | 畫筆、鉛筆、橡皮擦、噴槍、墨水、仿製、修復、塗抹、加深加亮、模糊 | M | `BrushSettings` 已有部分欄位;動態需壓感輸入(NSH 觸控 / 手寫筆事件) |
 | **`Transform` + 重採樣** | 旋轉、縮放、傾斜、統一、手把、透視、3D 變形、翻轉(翻轉不需重採樣)、裁切(縮放時)、透視仿製、選取轉換 | L | 介面有 `Transform { matrix: Affine }`,切片未實作。要對齊 `gimpdrawable-transform.c` 的內插、邊界與選取處理 |
 | **浮動選取 / 貼上** | 移動選取內容、貼上、無縫仿製、拖放 | M | 對應 `gimpdrawable-floating-selection.c`。引擎需有「浮動層」狀態與錨定 |
-| **選取修改**(羽化、擴張、收縮、邊界、銳利化、儲存到通道) | 矩形 / 橢圓選取的羽化選項、所有選取工具 | M | 都是遮罩上的運算,模型已就緒;要讀 `gimpchannel.c` 對應函式與 `gimp-gegl-apply-operation` 的 grow/shrink |
+| **選取修改**(邊界、銳利化、儲存到通道) | 所有選取工具 | S–M | 羽化、擴張、收縮已有(屬性列的半徑 + 按鈕,半徑共用、預設 5;GIMP 是對話框且各自記憶,擴張 / 收縮預設 1;羽化固定視選取延伸到畫布外、收縮固定不延伸,同 GIMP 預設) |
 | **圖層遮罩** | 快速遮罩、選取轉遮罩、所有「在遮罩上繪圖」的工具 | M | 介面有 `SetLayerMask`,未實作;遮罩是 `MaskTile` 同型資料,可重用 |
 | **濾鏡即時預覽**(`GimpDrawableFilter` 式非破壞性) | 亮度對比、臨界值、色階、曲線、所有 GEGL 濾鏡 | L | 需要效果堆疊(介面有、未實作)與預覽層;與筆劃預覽是不同機制 |
 | **向量路徑模型** | 路徑、形狀、智慧剪刀、描邊路徑、文字轉路徑、自由選取的可編輯版 | L | 全新的資料型別與 Undo 整合 |
