@@ -13,7 +13,8 @@ use std::rc::Rc;
 use std::sync::{Mutex, OnceLock};
 use std::time::{Duration, Instant};
 
-use app_core::{Intent, LayerRow, Model, Scenario, Session, StabilizerKind, Tool, Viewport, image_size_from_env};
+use app_core::tool::ToolId;
+use app_core::{Intent, LayerRow, Model, Scenario, Session, StabilizerKind, Viewport, image_size_from_env};
 use nsh_base::button;
 use nsh_core::geometry::{Bounds, Points};
 use nsh_core::{JsonValue, element::desktop::window as app_window, prelude::*};
@@ -241,9 +242,8 @@ fn tool_touch(e: &nsh_core::TouchEvent) {
     refresh_model();
 }
 
-/// Keyboard: the active tool gets the key first (Escape cancels a stroke); otherwise GIMP's default shortcuts
-/// (`gimp*tool.c` registrations, `context-actions.c`): P paintbrush, Shift+E eraser, R rectangle select, E ellipse
-/// select, U fuzzy select, X swap colours, D default colours.
+/// Keyboard: the active tool gets the key first (Escape cancels a stroke); otherwise GIMP's default shortcuts: each
+/// tool's own (from the registry), X swap colours, D default colours (`context-actions.c`).
 fn handle_key(e: &nsh_core::KeyEvent) {
     use app_core::tool::{Key, KeyEvent, Mods};
     thread_local! {
@@ -265,21 +265,33 @@ fn handle_key(e: &nsh_core::KeyEvent) {
     if m.ctrl || m.alt || m.cmd {
         return;
     }
-    let tool = match (&*e.code, m.shift) {
-        ("KeyP", false) => Some(Tool::Brush),
-        ("KeyE", true) => Some(Tool::Eraser),
-        ("KeyR", false) => Some(Tool::RectSelect),
-        ("KeyE", false) => Some(Tool::EllipseSelect),
-        ("KeyU", false) => Some(Tool::Wand),
-        _ => None,
-    };
+    // By physical key, so the shortcuts do not depend on the keyboard layout.
+    let letter = e.code.strip_prefix("Key").and_then(|c| c.chars().next()).map(|c| c.to_ascii_lowercase());
+    let tool = s.tools().into_iter().find(|t| {
+        t.shortcut.is_some_and(|k| matches!(k.key, Key::Char(c) if Some(c) == letter) && k.mods.shift == m.shift)
+    });
     if let Some(t) = tool {
-        dispatch(Intent::SetTool(t));
+        set_tool(&t.id);
     } else if !m.shift && &*e.code == "KeyX" {
         s.host().swap_colors();
     } else if !m.shift && &*e.code == "KeyD" {
         s.host().reset_colors();
     }
+}
+
+fn set_tool(id: &ToolId) {
+    session().set_tool(id);
+    refresh_model();
+}
+
+/// Changes an option of the active tool.
+fn set_option(name: &str, value: gimp_engine::Value) {
+    session().set_tool_option(name, value);
+    refresh_model();
+}
+
+fn set_stabilizer(k: StabilizerKind) {
+    set_option("stabilizer", gimp_engine::Value::String(app_core::tool::builtin::options::stabilizer_name(k).into()));
 }
 
 /// Hands the active tool's rubber band to the renderer (`[kind, x0, y0, x1, y1]`, kind 0 rectangle, 1 ellipse).
@@ -353,6 +365,55 @@ fn tool_button(
         .bg(move || rgb(if active() { BTN_ON } else { BTN }))
         .on_press(move || dispatch(intent()))
         .child(text(move || label()).text_color(rgb(TEXT)))
+}
+
+/// A toolbox entry, built from the registry.
+fn toolbox_entry(id: ToolId, label: String) -> impl IntoElement {
+    let active = id.clone();
+    button()
+        .px(px(8.0))
+        .py(px(4.0))
+        .rounded(px(4.0))
+        .bg(move || rgb(if model().tool_id.as_ref() == Some(&active) { BTN_ON } else { BTN }))
+        .on_press(move || set_tool(&id))
+        .child(text(move || label.clone()).text_color(rgb(TEXT)))
+}
+
+/// The paintbrush controls of the property bar (shown only for tools that have them).
+fn brush_controls() -> impl IntoElement {
+    let size = |delta: f32| {
+        move || set_option("size", gimp_engine::Value::Float((model().brush_size + delta) as f64))
+    };
+    let stabilizer = |label: &'static str, k: StabilizerKind| {
+        button()
+            .px(px(8.0))
+            .py(px(4.0))
+            .rounded(px(4.0))
+            .bg(move || rgb(if model().stabilizer == k { BTN_ON } else { BTN }))
+            .on_press(move || set_stabilizer(k))
+            .child(text(move || label.to_string()).text_color(rgb(TEXT)))
+    };
+    let step = |label: &'static str, on_press: Box<dyn Fn()>| {
+        button()
+            .px(px(8.0))
+            .py(px(4.0))
+            .rounded(px(4.0))
+            .bg(rgb(BTN))
+            .on_press(move || on_press())
+            .child(text(move || label.to_string()).text_color(rgb(TEXT)))
+    };
+    view()
+        .flex_row()
+        .items_center()
+        .gap_2()
+        .child(text(move || format!("Brush size {:.0}", model().brush_size)).text_color(rgb(TEXT)))
+        .child(step("-", Box::new(size(-4.0))))
+        .child(step("+", Box::new(size(4.0))))
+        .child(text(|| "Stroke").text_color(rgb(TEXT)))
+        .child(stabilizer("Raw", StabilizerKind::Raw))
+        .child(stabilizer("Curve", StabilizerKind::Curve))
+        .child(stabilizer("Smooth", StabilizerKind::Smooth))
+        .child(stabilizer("Smooth+Curve", StabilizerKind::SmoothCurve))
 }
 
 fn simple_button(label: &'static str, active: impl Fn() -> bool + 'static, intent: impl Fn() -> Intent + 'static) -> impl IntoElement {
@@ -433,14 +494,7 @@ pub fn App() -> impl IntoElement {
             .px_2()
             .h(px(38.0))
             .bg(rgb(PANEL))
-            .child(text(move || format!("Brush size {:.0}", model().brush_size)).text_color(rgb(TEXT)))
-            .child(simple_button("-", || false, || Intent::SetBrushSize(model().brush_size - 4.0)))
-            .child(simple_button("+", || false, || Intent::SetBrushSize(model().brush_size + 4.0)))
-            .child(text(|| "Stroke").text_color(rgb(TEXT)))
-            .child(simple_button("Raw", || model().stabilizer == StabilizerKind::Raw, || Intent::SetStabilizer(StabilizerKind::Raw)))
-            .child(simple_button("Curve", || model().stabilizer == StabilizerKind::Curve, || Intent::SetStabilizer(StabilizerKind::Curve)))
-            .child(simple_button("Smooth", || model().stabilizer == StabilizerKind::Smooth, || Intent::SetStabilizer(StabilizerKind::Smooth)))
-            .child(simple_button("Smooth+Curve", || model().stabilizer == StabilizerKind::SmoothCurve, || Intent::SetStabilizer(StabilizerKind::SmoothCurve)))
+            .child(when(move || model().has_brush, brush_controls))
             .child(each(move || model().tool_options, |o: &app_core::OptionRow| o.name.clone(), option_widget))
             .child(text(move || format!("Blur radius {:.0}", model().blur_radius)).text_color(rgb(TEXT)))
             .child(simple_button("-", || false, || Intent::SetBlurRadius(model().blur_radius - 2.0)))
@@ -456,17 +510,16 @@ pub fn App() -> impl IntoElement {
             )
             .child(when(move || model().task.is_some(), || simple_button("Cancel", || false, || Intent::CancelTask)));
 
-        let toolbox = view()
+        let mut toolbox = view()
             .flex_col()
             .gap_1()
             .p_1()
-            .w(px(96.0))
-            .bg(rgb(PANEL))
-            .child(simple_button("Brush", || model().tool == Tool::Brush, || Intent::SetTool(Tool::Brush)))
-            .child(simple_button("Eraser", || model().tool == Tool::Eraser, || Intent::SetTool(Tool::Eraser)))
-            .child(simple_button("Rect", || model().tool == Tool::RectSelect, || Intent::SetTool(Tool::RectSelect)))
-            .child(simple_button("Ellipse", || model().tool == Tool::EllipseSelect, || Intent::SetTool(Tool::EllipseSelect)))
-            .child(simple_button("Wand", || model().tool == Tool::Wand, || Intent::SetTool(Tool::Wand)))
+            .w(px(136.0))
+            .bg(rgb(PANEL));
+        for t in session().tools() {
+            toolbox = toolbox.child(toolbox_entry(t.id, t.label));
+        }
+        let toolbox = toolbox
             .child(simple_button("All", || false, || Intent::SelectAll))
             .child(simple_button("None", || false, || Intent::SelectNone))
             .child(simple_button("Invert sel.", || false, || Intent::SelectInvert))

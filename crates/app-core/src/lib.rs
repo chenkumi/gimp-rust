@@ -90,6 +90,10 @@ pub struct Model {
     pub undo_label: Option<String>,
     pub task: Option<TaskView>,
     pub tool: Tool,
+    /// The active framework tool.
+    pub tool_id: Option<tool::ToolId>,
+    /// The active tool paints with a brush: `brush_size` and `stabilizer` are its options.
+    pub has_brush: bool,
     pub brush_size: f32,
     /// How pointer samples are turned into stroke points (applies to the next stroke).
     pub stabilizer: StabilizerKind,
@@ -501,6 +505,8 @@ impl Session {
             undo_label: (us.current > 0).then(|| us.steps[us.current - 1].label.clone()),
             task: m.task.clone(),
             tool: m.tool,
+            tool_id: m.tool_id.clone(),
+            has_brush: m.has_brush,
             brush_size: m.brush_size,
             stabilizer: m.stabilizer,
             blur_radius: m.blur_radius,
@@ -661,6 +667,7 @@ impl Session {
         self.edit_model(|m| {
             m.stroking = busy;
             m.tool_options = rows;
+            m.has_brush = size.is_some();
             if !engine_task {
                 m.task = running.map(|label| TaskView { fraction: -1.0, label });
             }
@@ -673,19 +680,38 @@ impl Session {
         });
     }
 
-    /// Makes `t` the active tool (the host sends the old one Commit then Halt).
-    fn select_framework_tool(&self, t: Tool) {
-        {
-            let mut h = self.0.host.lock().unwrap();
-            if let Err(e) = h.set_tool(&framework_tool(t)) {
-                drop(h);
-                self.fail(e);
-                return;
-            }
+    /// Every registered tool, in toolbox order.
+    pub fn tools(&self) -> Vec<tool::ToolInfo> {
+        self.0.host.lock().unwrap().registry().infos().cloned().collect()
+    }
+
+    /// Makes `id` the active tool (the host sends the old one Commit then Halt).
+    pub fn set_tool(&self, id: &tool::ToolId) {
+        let r = self.0.host.lock().unwrap().set_tool(id);
+        if let Err(e) = r {
+            self.fail(e);
+            return;
         }
-        self.edit_model(|m| m.tool = t);
+        self.edit_model(|m| m.tool_id = Some(id.clone()));
         self.sync_tool_state();
         self.notify();
+    }
+
+    fn select_framework_tool(&self, t: Tool) {
+        let id = framework_tool(t);
+        self.set_tool(&id);
+        if self.model().tool_id == Some(id) {
+            self.edit_model(|m| m.tool = t);
+        }
+    }
+
+    /// Runs `input`, which ends in one commit on the executor, and records its latency under `name`.
+    fn measure_commit(&self, name: &'static str, input: impl FnOnce()) {
+        let t0 = Instant::now();
+        let base_rev = self.model().revision;
+        self.0.metrics.lock().unwrap().pending.push(Pending { name, t0, is_async: true, base_rev, committed: None });
+        input();
+        self.0.metrics.lock().unwrap().ui_blocking_ms.push((name, t0.elapsed().as_secs_f32() * 1000.0));
     }
 
     /// Sets an option of the active tool (checkbox / number in the option bar).
@@ -1220,10 +1246,33 @@ impl Drop for TileWorker {
 
 /// Deterministic scripted interaction. Times are seconds since the scenario started.
 pub struct Scenario {
-    steps: Vec<(f32, Intent)>,
+    steps: Vec<(f32, Step)>,
     next: usize,
     pub duration: f32,
     pan: (f32, f32),
+}
+
+#[derive(Clone)]
+enum Step {
+    Do(Intent),
+    /// A paint stroke through the active tool framework, as pointer events in image coordinates.
+    Stroke(Vec<(f32, f32)>),
+}
+
+/// Press, move through every point, release: the raw points with a 24 px brush, one undo step.
+fn paint_stroke(s: &Session, points: &[(f32, f32)]) {
+    let (Some(first), Some(last)) = (points.first(), points.last()) else { return };
+    s.set_tool(&tool::ToolId::new(tool::builtin::paint::PAINTBRUSH));
+    s.set_tool_option("size", Value::Float(24.0));
+    s.set_tool_option("stabilizer", Value::String(tool::builtin::options::stabilizer_name(StabilizerKind::Raw).into()));
+    let at = |p: &(f32, f32), i: usize| tool::RawPointer::mouse(p.0, p.1, i as u64 * 8000);
+    s.measure_commit("paint-stroke", || {
+        s.pointer_down(&at(first, 0), tool::Button::Primary);
+        for (i, p) in points.iter().enumerate().skip(1) {
+            s.pointer_moved(&at(p, i));
+        }
+        s.pointer_up(&at(last, points.len()), tool::Button::Primary);
+    });
 }
 
 impl Scenario {
@@ -1240,15 +1289,15 @@ impl Scenario {
             })
             .collect();
         let steps = vec![
-            (0.5, Intent::SelectLayer(sketch)),
-            (1.0, Intent::ToggleVisible(overlay)),
-            (1.5, Intent::ToggleVisible(overlay)),
-            (2.0, Intent::SetOpacity(overlay, 0.8)),
-            (2.5, Intent::Stroke(zigzag)),
-            (3.5, Intent::Blur),
-            (7.0, Intent::Undo),
-            (7.5, Intent::Redo),
-            (8.0, Intent::AddLayer),
+            (0.5, Step::Do(Intent::SelectLayer(sketch))),
+            (1.0, Step::Do(Intent::ToggleVisible(overlay))),
+            (1.5, Step::Do(Intent::ToggleVisible(overlay))),
+            (2.0, Step::Do(Intent::SetOpacity(overlay, 0.8))),
+            (2.5, Step::Stroke(zigzag)),
+            (3.5, Step::Do(Intent::Blur)),
+            (7.0, Step::Do(Intent::Undo)),
+            (7.5, Step::Do(Intent::Redo)),
+            (8.0, Step::Do(Intent::AddLayer)),
         ];
         Self { steps, next: 0, duration: 9.5, pan: (0.0, 0.0) }
     }
@@ -1256,9 +1305,12 @@ impl Scenario {
     /// Dispatches every step that is due at time `t`.
     pub fn run_due(&mut self, t: f32, s: &Session) {
         while self.next < self.steps.len() && self.steps[self.next].0 <= t {
-            let intent = self.steps[self.next].1.clone();
+            let step = self.steps[self.next].1.clone();
             self.next += 1;
-            s.dispatch(intent);
+            match step {
+                Step::Do(intent) => s.dispatch(intent),
+                Step::Stroke(points) => paint_stroke(s, &points),
+            }
         }
     }
 
