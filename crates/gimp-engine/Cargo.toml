@@ -1,0 +1,8 @@
+[package]
+name = "gimp-engine"
+version = "0.0.0"
+description = "介面草案:命令層(對應 GIMP 的 PDB)。只有型別與 trait,尚無實作。"
+edition.workspace = true
+publish.workspace = true
+
+[dependencies]

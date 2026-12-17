@@ -1,0 +1,179 @@
+//! 文件狀態:圖層 + 稀疏分塊儲存。
+//!
+//! `State` 的 `clone()` 很便宜:分塊以 `Arc<[u8]>` 共享,只有被寫入的分塊才會複製(Copy-on-Write)。
+//! Undo 因此只需要保留每一步之後的 `Arc<State>`,共享沒變動的分塊。
+
+use std::collections::HashMap;
+use std::sync::Arc;
+
+use crate::selection::Selection;
+use gimp_engine::model::DocumentInfo;
+use gimp_engine::{
+    BlendMode, BlendSpace, ColorSpace, DocId, EffectInfo, HistoryId, LayerId, LayerInfo, LayerKind, PixelFormat,
+    Point, Rect, Revision, Size, TileCoord,
+};
+
+/// 儲存分塊邊長。**實作細節**:公開 API 只透過 `ImageAccess::tile_size()` 回報它。
+pub const STORE_TILE: u32 = 256;
+const TILE_BYTES: usize = (STORE_TILE * STORE_TILE * 4) as usize;
+
+/// RGBA8(非預乘),`STORE_TILE`² 像素,邊緣分塊也是滿格(超出圖層範圍的部分保持全 0)。
+pub type TileData = Arc<[u8]>;
+
+/// 圖層內容的世代號(generation)。每次可變存取(`State::layer_mut`)都換一個全域唯一的新值;
+/// 複製圖層(歷史狀態共享)保留原值,所以「同一個 (id, generation)」永遠代表同樣的內容。合成前綴快取靠它判斷有效性。
+static GEN: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
+
+pub fn next_gen() -> u64 {
+    GEN.fetch_add(1, std::sync::atomic::Ordering::Relaxed)
+}
+
+#[derive(Clone)]
+pub struct Layer {
+    pub id: LayerId,
+    pub generation: u64,
+    pub name: String,
+    pub kind: LayerKind,
+    pub visible: bool,
+    pub locked: bool,
+    pub opacity: f32,
+    pub blend: BlendMode,
+    pub offset: Point,
+    pub size: Size,
+    /// 稀疏:沒寫過的分塊不存在,視為全透明。
+    pub tiles: HashMap<TileCoord, TileData>,
+    pub effects: Vec<EffectInfo>,
+}
+
+#[derive(Clone)]
+pub struct State {
+    pub name: String,
+    pub size: Size,
+    pub format: PixelFormat,
+    pub color_space: ColorSpace,
+    pub blend_space: BlendSpace,
+    /// 由上到下。
+    pub layers: Vec<Layer>,
+    pub active: Option<LayerId>,
+    /// `None` = 沒有選取(寫入不受限)。Undo 快照以 `Arc` 共享遮罩。
+    pub selection: Option<Arc<Selection>>,
+}
+
+/// 取得分塊的可寫切片;分塊被別的歷史狀態共享時才會複製。
+pub fn tile_mut(tile: &mut TileData) -> &mut [u8] {
+    if Arc::get_mut(tile).is_none() {
+        *tile = Arc::from(&tile[..]);
+    }
+    Arc::get_mut(tile).expect("unique after copy")
+}
+
+pub fn zero_tile() -> TileData {
+    Arc::from(vec![0u8; TILE_BYTES])
+}
+
+impl Layer {
+    pub fn new(id: LayerId, name: String, size: Size) -> Self {
+        Self {
+            id,
+            generation: next_gen(),
+            name,
+            kind: LayerKind::Raster,
+            visible: true,
+            locked: false,
+            opacity: 1.0,
+            blend: BlendMode::Normal,
+            offset: Point { x: 0, y: 0 },
+            size,
+            tiles: HashMap::new(),
+            effects: Vec::new(),
+        }
+    }
+
+    /// 圖層在**圖層座標**下的範圍(左上為原點)。
+    pub fn local_rect(&self) -> Rect {
+        Rect::new(0, 0, self.size.w, self.size.h)
+    }
+
+    /// 圖層在**文件座標**下的範圍。
+    pub fn doc_rect(&self) -> Rect {
+        Rect::new(self.offset.x, self.offset.y, self.size.w, self.size.h)
+    }
+
+    pub fn tile_rect(coord: TileCoord) -> Rect {
+        Rect::new(coord.tx * STORE_TILE as i32, coord.ty * STORE_TILE as i32, STORE_TILE, STORE_TILE)
+    }
+
+    /// 與 `rect`(圖層座標)相交的所有分塊座標。
+    pub fn coords_in(rect: Rect) -> impl Iterator<Item = TileCoord> {
+        let t = STORE_TILE as i32;
+        let (x1, y1) = (rect.x + rect.w as i32, rect.y + rect.h as i32);
+        let (tx0, ty0) = (rect.x.div_euclid(t), rect.y.div_euclid(t));
+        let (tx1, ty1) = ((x1 - 1).div_euclid(t), (y1 - 1).div_euclid(t));
+        let empty = rect.is_empty();
+        (ty0..=ty1)
+            .flat_map(move |ty| (tx0..=tx1).map(move |tx| TileCoord { tx, ty }))
+            .filter(move |_| !empty)
+    }
+
+    /// 取得(必要時建立)可寫的分塊。
+    pub fn tile_for_write(&mut self, coord: TileCoord) -> &mut [u8] {
+        let t = self.tiles.entry(coord).or_insert_with(zero_tile);
+        tile_mut(t)
+    }
+
+    pub fn info(&self) -> LayerInfo {
+        LayerInfo {
+            id: self.id,
+            name: self.name.clone(),
+            kind: self.kind.clone(),
+            visible: self.visible,
+            locked: self.locked,
+            opacity: self.opacity,
+            blend: self.blend,
+            offset: self.offset,
+            size: self.size,
+            has_mask: false,
+            effects: self.effects.clone(),
+            children: Vec::new(),
+        }
+    }
+}
+
+impl State {
+    pub fn layer(&self, id: LayerId) -> Option<&Layer> {
+        self.layers.iter().find(|l| l.id == id)
+    }
+
+    /// 可變存取視為內容可能改變,所以換新世代號。
+    pub fn layer_mut(&mut self, id: LayerId) -> Option<&mut Layer> {
+        let l = self.layers.iter_mut().find(|l| l.id == id)?;
+        l.generation = next_gen();
+        Some(l)
+    }
+
+    pub fn index_of(&self, id: LayerId) -> Option<usize> {
+        self.layers.iter().position(|l| l.id == id)
+    }
+
+    pub fn info(&self, id: DocId, revision: Revision, history: HistoryId, saved: Option<HistoryId>) -> DocumentInfo {
+        DocumentInfo {
+            id,
+            name: self.name.clone(),
+            size: self.size,
+            format: self.format,
+            color_space: self.color_space,
+            blend_space: self.blend_space,
+            layers: self.layers.iter().map(Layer::info).collect(),
+            active_layer: self.active,
+            selection_bounds: self.selection.as_ref().map(|s| s.bounds()),
+            revision,
+            history,
+            saved_history: saved,
+        }
+    }
+
+    /// 已配置的分塊總數(測試與基準用,證明稀疏儲存確實只配置寫過的部分)。
+    pub fn allocated_tiles(&self) -> usize {
+        self.layers.iter().map(|l| l.tiles.len()).sum()
+    }
+}

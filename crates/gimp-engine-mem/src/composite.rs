@@ -1,0 +1,957 @@
+//! 圖層合成與顯示分塊快取。
+//!
+//! - 顯示分塊 512px,輸出 **BGRA8、預乘 alpha、sRGB 編碼**(文件的 `BlendSpace::Perceptual`:直接在編碼值上混合)。
+//! - mip 層級 ≥1 由下一層的 4 個分塊 2×2 平均而來,**不會重新讀圖層**。
+//! - 快取以髒區域失效;分塊版本在每次重算時遞增。第 0 層的缺漏分塊會以多執行緒平行合成。
+
+use std::collections::{HashMap, HashSet};
+use std::sync::Arc;
+
+use rayon::prelude::*;
+
+use gimp_engine::render::{DisplayTileKey, RenderBatch, RenderRequest, RenderedTile, TilePixels, TileVersion};
+use gimp_engine::{BlendMode, DisplayFormat, EngineError, LayerId, Rect, Result, Revision, TileCoord};
+
+use crate::apply::intersect;
+use crate::state::{Layer, State, STORE_TILE};
+
+pub const DISPLAY_TILE: u32 = 512;
+
+static NEXT_VERSION: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+
+/// 合成專用的常駐執行緒池。不用 rayon 的全域池,避免和呼叫端(UI 框架)互搶;
+/// 執行緒常駐,所以每個執行緒的暫存緩衝(`SCRATCH`)能跨次渲染重用,省掉新配置記憶體的分頁錯誤。
+fn pool() -> &'static rayon::ThreadPool {
+    static POOL: std::sync::OnceLock<rayon::ThreadPool> = std::sync::OnceLock::new();
+    POOL.get_or_init(|| {
+        rayon::ThreadPoolBuilder::new()
+            .thread_name(|i| format!("gimp-composite-{i}"))
+            .build()
+            .expect("composite thread pool")
+    })
+}
+
+thread_local! {
+    /// 累加器用的暫存緩衝(每個執行緒一份)。
+    static SCRATCH: std::cell::RefCell<Vec<u8>> = const { std::cell::RefCell::new(Vec::new()) };
+}
+
+/// 各階段累計耗時(奈秒),基準分析用。`cpu_*` 是各執行緒耗時加總,`wall_*` 是呼叫端實際等待的時間。
+pub mod profile {
+    use std::sync::atomic::{AtomicU64, Ordering::Relaxed};
+    use std::time::Instant;
+
+    macro_rules! counters { ($($name:ident),*) => {
+        $(pub static $name: AtomicU64 = AtomicU64::new(0);)*
+        #[derive(Clone, Copy, Debug, Default)]
+        #[allow(non_snake_case)]
+        pub struct Profile { $(pub $name: u64,)* }
+        pub fn snapshot() -> Profile { Profile { $($name: $name.load(Relaxed),)* } }
+    } }
+    counters!(WALL_L0, WALL_L0_STORE, WALL_MIP, CPU_INIT, CPU_BLEND, CPU_SNAPSHOT, CPU_SWAP, CPU_MIP_GATHER, CPU_MIP_AVG, CPU_MIP_INSERT);
+
+    pub fn add(c: &AtomicU64, t: Instant) {
+        c.fetch_add(t.elapsed().as_nanos() as u64, Relaxed);
+    }
+}
+
+#[derive(Clone)]
+pub struct CachedTile {
+    pub version: u64,
+    pub width: u32,
+    pub height: u32,
+    /// BGRA8 預乘。
+    pub data: Arc<[u8]>,
+    /// 最近一次使用的序號(LRU 逐出用)。
+    pub used: u64,
+}
+
+/// 一個第 0 層分塊的「前綴快取」:疊完由下往上前 `k` 層之後的累加狀態(RGBA8 預乘)。
+///
+/// 為什麼是前綴而不是「上方快取」:上方圖層的混合結果取決於背景,獨立合成會算錯;
+/// 前綴只是同一個迴圈做到一半的狀態,對任何混合模式都精確。有效性靠圖層世代號判斷,不靠髒區域,
+/// 所以 Undo/Redo 回到舊狀態也能命中,也不會把別的圖層的修改誤判成有效。
+#[derive(Clone)]
+struct Prefix {
+    size: (u32, u32),
+    /// 上次合成時,由下往上每個圖層的 (id, 世代號)。
+    sig: Vec<(LayerId, u64)>,
+    k: usize,
+    data: Arc<[u8]>,
+    /// 最近一次使用的序號(LRU 逐出用)。
+    used: u64,
+}
+
+/// 顯示分塊快取的預設上限(約 512 MiB = 2048 個 512×512 BGRA 分塊)。
+pub const DEFAULT_TILE_BUDGET: usize = 512 << 20;
+
+/// 前綴快取的預設上限。6000×4000 的 fit 檢視約需 96 MiB,留一倍餘裕。
+pub const DEFAULT_PREFIX_BUDGET: usize = 256 << 20;
+
+#[derive(Clone)]
+pub struct CompositeCache {
+    map: HashMap<DisplayTileKey, CachedTile>,
+    prefixes: HashMap<(u32, u32), Prefix>,
+    /// 前綴快取的位元組上限;超過時逐出最久沒用的分塊前綴(那些分塊下次編輯會從第 0 層重疊一次)。
+    pub prefix_budget: usize,
+    prefix_bytes: usize,
+    use_clock: u64,
+    /// 顯示分塊快取的位元組上限;每次 `render` 結束時逐出最久沒用、且不屬於本次請求的分塊。
+    pub tile_budget: usize,
+    tile_bytes: usize,
+    /// 統計:累計重算的分塊數(基準與測試用)。
+    pub recomputed: u64,
+    /// 統計:累計實際混合的圖層次數(分塊 × 圖層)。
+    pub layer_blends: u64,
+    /// 關閉時每個分塊都從第 0 層重算(基準對照與測試用)。
+    pub no_prefix: bool,
+}
+
+impl Default for CompositeCache {
+    fn default() -> Self {
+        Self {
+            map: HashMap::new(),
+            prefixes: HashMap::new(),
+            prefix_budget: DEFAULT_PREFIX_BUDGET,
+            prefix_bytes: 0,
+            use_clock: 0,
+            tile_budget: DEFAULT_TILE_BUDGET,
+            tile_bytes: 0,
+            recomputed: 0,
+            layer_blends: 0,
+            no_prefix: false,
+        }
+    }
+}
+
+pub fn level_dim(n: u32, level: u8) -> u32 {
+    (n + (1u32 << level) - 1) >> level
+}
+
+impl CompositeCache {
+    /// 套用一個髒區域(文件座標):與它相交的分塊失效。
+    pub fn apply_dirty(&mut self, region: Rect) {
+        self.invalidate(region);
+    }
+
+    pub fn clear(&mut self) {
+        self.map.clear();
+        self.tile_bytes = 0;
+        self.prefixes.clear();
+        self.prefix_bytes = 0;
+    }
+
+    pub fn tile_bytes(&self) -> usize {
+        self.tile_bytes
+    }
+
+    /// 改變顯示分塊的上限並立刻逐出到符合。
+    pub fn set_tile_budget(&mut self, bytes: usize) {
+        self.tile_budget = bytes;
+        self.evict_tiles(&HashSet::new());
+    }
+
+    /// 逐出最久沒用的顯示分塊,直到符合上限;`keep` 內的分塊(本次請求要回傳的)不逐出,
+    /// 所以單次請求比上限大時,快取會暫時超過上限,但回傳的內容一定完整。
+    /// 被逐出的分塊下次被要求時會重算並得到新版本號,前端因此會重新取得像素,不會拿到過期資料。
+    fn evict_tiles(&mut self, keep: &HashSet<DisplayTileKey>) {
+        if self.tile_bytes <= self.tile_budget {
+            return;
+        }
+        let mut order: Vec<(DisplayTileKey, u64)> =
+            self.map.iter().filter(|(k, _)| !keep.contains(k)).map(|(k, t)| (*k, t.used)).collect();
+        order.sort_by_key(|(_, used)| *used);
+        for (key, _) in order {
+            if self.tile_bytes <= self.tile_budget {
+                break;
+            }
+            if let Some(t) = self.map.remove(&key) {
+                self.tile_bytes -= t.data.len();
+            }
+        }
+    }
+
+    pub fn prefix_bytes(&self) -> usize {
+        self.prefix_bytes
+    }
+
+    /// 改變上限並立刻逐出到符合。
+    pub fn set_prefix_budget(&mut self, bytes: usize) {
+        self.prefix_budget = bytes;
+        self.evict_prefixes();
+    }
+
+    fn evict_prefixes(&mut self) {
+        if self.prefix_bytes <= self.prefix_budget {
+            return;
+        }
+        let mut order: Vec<((u32, u32), u64)> = self.prefixes.iter().map(|(k, p)| (*k, p.used)).collect();
+        order.sort_by_key(|(_, used)| *used);
+        for (key, _) in order {
+            if self.prefix_bytes <= self.prefix_budget {
+                break;
+            }
+            if let Some(p) = self.prefixes.remove(&key) {
+                self.prefix_bytes -= p.data.len();
+            }
+        }
+    }
+
+    pub fn len(&self) -> usize {
+        self.map.len()
+    }
+
+    /// 讓與 `dirty`(文件座標)相交的分塊失效。
+    pub fn invalidate(&mut self, dirty: Rect) {
+        self.map.retain(|k, _| {
+            let span = (DISPLAY_TILE as i64) << k.level;
+            let (x0, y0) = (k.tx as i64 * span, k.ty as i64 * span);
+            let (x1, y1) = (x0 + span, y0 + span);
+            let (dx1, dy1) = (dirty.x as i64 + dirty.w as i64, dirty.y as i64 + dirty.h as i64);
+            let intersects = (dirty.x as i64) < x1 && (dirty.y as i64) < y1 && dx1 > x0 && dy1 > y0;
+            !intersects
+        });
+        self.tile_bytes = self.map.values().map(|t| t.data.len()).sum();
+    }
+
+    pub fn render(&mut self, st: &State, revision: Revision, req: &RenderRequest, known: &[TileVersion]) -> Result<RenderBatch> {
+        if req.format != DisplayFormat::Bgra8 {
+            return Err(EngineError::UnsupportedFormat("the in-memory engine only renders Bgra8".into()));
+        }
+        let level = req.level;
+        let (lw, lh) = (level_dim(st.size.w, level), level_dim(st.size.h, level));
+        // 請求範圍(文件座標)→ 該層像素範圍 → 分塊格範圍。
+        let r = intersect(req.region, Rect::new(0, 0, st.size.w, st.size.h));
+        if r.is_empty() {
+            return Ok(RenderBatch { revision, format: DisplayFormat::Bgra8, tiles: vec![], unchanged: vec![], pending: false });
+        }
+        let lx0 = (r.x as u32) >> level;
+        let ly0 = (r.y as u32) >> level;
+        let lx1 = level_dim((r.x as u32) + r.w, level).min(lw);
+        let ly1 = level_dim((r.y as u32) + r.h, level).min(lh);
+        let (tx0, ty0) = (lx0 / DISPLAY_TILE, ly0 / DISPLAY_TILE);
+        let (tx1, ty1) = ((lx1 - 1) / DISPLAY_TILE, (ly1 - 1) / DISPLAY_TILE);
+
+        let wanted: Vec<DisplayTileKey> = (ty0..=ty1)
+            .flat_map(|ty| (tx0..=tx1).map(move |tx| DisplayTileKey { level, tx, ty }))
+            .collect();
+
+        self.ensure_level0(st, &wanted);
+        self.ensure_mips(st, &wanted);
+        let known: HashMap<DisplayTileKey, u64> = known.iter().map(|k| (k.key, k.version)).collect();
+
+        let mut tiles = Vec::new();
+        let mut unchanged = Vec::new();
+        let keep: HashSet<DisplayTileKey> = wanted.iter().copied().collect();
+        let t_mip = std::time::Instant::now();
+        for key in wanted {
+            let t = self.get_or_compute(st, key);
+            if known.get(&key) == Some(&t.version) {
+                unchanged.push(key);
+            } else {
+                tiles.push(RenderedTile {
+                    key,
+                    tile_size: DISPLAY_TILE,
+                    width: t.width,
+                    height: t.height,
+                    version: t.version,
+                    pixels: TilePixels::Cpu(t.data.clone()),
+                });
+            }
+        }
+        profile::add(&profile::WALL_MIP, t_mip);
+        self.evict_tiles(&keep);
+        Ok(RenderBatch { revision, format: DisplayFormat::Bgra8, tiles, unchanged, pending: false })
+    }
+
+    /// 找出所有需要的第 0 層分塊,缺的以多執行緒平行合成。
+    fn ensure_level0(&mut self, st: &State, wanted: &[DisplayTileKey]) {
+        let mut need: HashSet<DisplayTileKey> = HashSet::new();
+        for k in wanted {
+            let span = 1u32 << k.level;
+            let (w0, h0) = (level_dim(st.size.w, 0), level_dim(st.size.h, 0));
+            for ty in (k.ty * span)..((k.ty + 1) * span) {
+                for tx in (k.tx * span)..((k.tx + 1) * span) {
+                    if tx * DISPLAY_TILE < w0 && ty * DISPLAY_TILE < h0 {
+                        let key0 = DisplayTileKey { level: 0, tx, ty };
+                        if !self.map.contains_key(&key0) && (k.level == 0 || !self.map.contains_key(k)) {
+                            need.insert(key0);
+                        }
+                    }
+                }
+            }
+        }
+        let need: Vec<DisplayTileKey> = need.into_iter().collect();
+        if need.is_empty() {
+            return;
+        }
+        let t_l0 = std::time::Instant::now();
+        let prefixes = &self.prefixes;
+        let use_prefix = !self.no_prefix;
+        let results: Vec<(DisplayTileKey, Composed, Option<Prefix>)> = pool().install(|| {
+            need.par_iter()
+                .map(|k| {
+                    let prev = prefixes.get(&(k.tx, k.ty));
+                    let (c, p) = compose_with_prefix(st, k.tx, k.ty, if use_prefix { prev } else { None });
+                    (*k, c, p)
+                })
+                .collect()
+        });        profile::add(&profile::WALL_L0, t_l0);
+        let t_store = std::time::Instant::now();
+        for (key, c, prefix) in results {
+            self.store_l0(key, c, prefix);
+        }
+        profile::add(&profile::WALL_L0_STORE, t_store);
+    }
+
+    fn store_l0(&mut self, key: DisplayTileKey, c: Composed, prefix: Option<Prefix>) -> CachedTile {
+        self.layer_blends += c.blends as u64;
+        if let Some(old) = self.prefixes.remove(&(key.tx, key.ty)) {
+            self.prefix_bytes -= old.data.len();
+        }
+        if let Some(mut p) = prefix.filter(|p| !self.no_prefix && p.data.len() <= self.prefix_budget) {
+            self.use_clock += 1;
+            p.used = self.use_clock;
+            self.prefix_bytes += p.data.len();
+            self.prefixes.insert((key.tx, key.ty), p);
+            self.evict_prefixes();
+        }
+        self.insert(key, c.w, c.h, c.bgra)
+    }
+
+    fn insert(&mut self, key: DisplayTileKey, width: u32, height: u32, data: Arc<[u8]>) -> CachedTile {
+        // 版本號全域遞增:預覽快取是已提交快取的複本,兩邊各自重算的分塊不可能撞號。
+        let version = NEXT_VERSION.fetch_add(1, std::sync::atomic::Ordering::Relaxed) + 1;
+        self.recomputed += 1;
+        self.use_clock += 1;
+        let t = CachedTile { version, width, height, data, used: self.use_clock };
+        self.tile_bytes += t.data.len();
+        if let Some(old) = self.map.insert(key, t.clone()) {
+            self.tile_bytes -= old.data.len();
+        }
+        t
+    }
+
+    fn get_or_compute(&mut self, st: &State, key: DisplayTileKey) -> CachedTile {
+        self.use_clock += 1;
+        let now = self.use_clock;
+        if let Some(t) = self.map.get_mut(&key) {
+            t.used = now;
+            return t.clone();
+        }
+        if key.level == 0 {
+            let prev = if self.no_prefix { None } else { self.prefixes.get(&(key.tx, key.ty)) };
+            let (c, p) = compose_with_prefix(st, key.tx, key.ty, prev);
+            return self.store_l0(key, c, p);
+        }
+        // 第 n 層 = 第 n-1 層 4 個分塊的 2×2 平均。
+        let (w, h) = mip_tile_size(st, key);
+        let children = self.mip_children(st, key);
+        let t_avg = std::time::Instant::now();
+        let out = downsample(&children, w, h);
+        profile::add(&profile::CPU_MIP_AVG, t_avg);
+        self.insert(key, w, h, out)
+    }
+
+    /// 第 n 層分塊的 4 個子分塊(第 n-1 層);超出影像範圍的為 `None`。呼叫前子分塊必須已在快取內,否則遞迴合成。
+    fn mip_children(&mut self, st: &State, key: DisplayTileKey) -> [Option<CachedTile>; 4] {
+        let lvl = key.level;
+        let (plw, plh) = (level_dim(st.size.w, lvl - 1), level_dim(st.size.h, lvl - 1));
+        let mut out: [Option<CachedTile>; 4] = [None, None, None, None];
+        for cy in 0..2 {
+            for cx in 0..2 {
+                let (ctx, cty) = (key.tx * 2 + cx, key.ty * 2 + cy);
+                if ctx * DISPLAY_TILE >= plw || cty * DISPLAY_TILE >= plh {
+                    continue;
+                }
+                out[(cy * 2 + cx) as usize] = Some(self.get_or_compute(st, DisplayTileKey { level: lvl - 1, tx: ctx, ty: cty }));
+            }
+        }
+        out
+    }
+
+    /// 列出 `key` 之下所有還沒快取的分塊,子分塊在前(後序)。第 0 層不列(由 `ensure_level0` 負責)。
+    fn plan_mips(&self, st: &State, key: DisplayTileKey, seen: &mut HashSet<DisplayTileKey>, out: &mut Vec<DisplayTileKey>) {
+        if key.level == 0 || self.map.contains_key(&key) || !seen.insert(key) {
+            return;
+        }
+        let lvl = key.level;
+        let (plw, plh) = (level_dim(st.size.w, lvl - 1), level_dim(st.size.h, lvl - 1));
+        for cy in 0..2 {
+            for cx in 0..2 {
+                let (ctx, cty) = (key.tx * 2 + cx, key.ty * 2 + cy);
+                if ctx * DISPLAY_TILE < plw && cty * DISPLAY_TILE < plh {
+                    self.plan_mips(st, DisplayTileKey { level: lvl - 1, tx: ctx, ty: cty }, seen, out);
+                }
+            }
+        }
+        out.push(key);
+    }
+
+    /// 以多執行緒算出所有缺的 mip 分塊:同一層級的分塊互相獨立,層級之間由低到高。
+    fn ensure_mips(&mut self, st: &State, wanted: &[DisplayTileKey]) {
+        let (mut seen, mut order) = (HashSet::new(), Vec::new());
+        for k in wanted {
+            self.plan_mips(st, *k, &mut seen, &mut order);
+        }
+        let mut by_level: std::collections::BTreeMap<u8, Vec<DisplayTileKey>> = Default::default();
+        for k in order {
+            by_level.entry(k.level).or_default().push(k);
+        }
+        for (_, keys) in by_level {
+            let jobs: Vec<(DisplayTileKey, (u32, u32), [Option<CachedTile>; 4])> =
+                keys.into_iter().map(|k| (k, mip_tile_size(st, k), self.mip_children(st, k))).collect();
+            let t = std::time::Instant::now();
+            let done: Vec<(DisplayTileKey, u32, u32, Arc<[u8]>)> = pool().install(|| {
+                jobs.par_iter().map(|(k, (w, h), ch)| (*k, *w, *h, downsample(ch, *w, *h))).collect()
+            });            profile::add(&profile::CPU_MIP_AVG, t);
+            for (k, w, h, data) in done {
+                self.insert(k, w, h, data);
+            }
+        }
+    }
+}
+
+fn mip_tile_size(st: &State, key: DisplayTileKey) -> (u32, u32) {
+    let (lw, lh) = (level_dim(st.size.w, key.level), level_dim(st.size.h, key.level));
+    let (x0, y0) = (key.tx * DISPLAY_TILE, key.ty * DISPLAY_TILE);
+    (DISPLAY_TILE.min(lw - x0), DISPLAY_TILE.min(lh - y0))
+}
+
+/// 4 個子分塊(左上、右上、左下、右下)做 2×2 平均,輸出 `w`×`h`。
+/// 子分塊在奇數邊緣缺的那一列/行視為 0(與先前的畫布補零實作相同)。
+fn downsample(children: &[Option<CachedTile>; 4], w: u32, h: u32) -> Arc<[u8]> {
+    let mut out = zeroed_arc((w * h * 4) as usize);
+    let o = Arc::get_mut(&mut out).expect("unique");
+    let half = DISPLAY_TILE / 2;
+    for oy in 0..h {
+        let (cy, ry) = ((oy * 2) / DISPLAY_TILE, (oy * 2) % DISPLAY_TILE);
+        for cx in 0..2u32 {
+            let Some(child) = &children[(cy * 2 + cx) as usize] else { continue };
+            let (ox0, ox1) = (cx * half, w.min(cx * half + half));
+            if ox0 >= ox1 || ry >= child.height {
+                continue;
+            }
+            let row = |r: u32| &child.data[(r * child.width * 4) as usize..((r + 1) * child.width * 4) as usize];
+            let r0 = row(ry);
+            let r1 = (ry + 1 < child.height).then(|| row(ry + 1));
+            let dst = &mut o[((oy * w + ox0) * 4) as usize..((oy * w + ox1) * 4) as usize];
+            let full = ((ox1 - ox0) as usize).min(child.width as usize / 2);
+            for (i, d) in dst.chunks_exact_mut(4).take(full).enumerate() {
+                let (a, b) = (&r0[i * 8..i * 8 + 8], r1.map(|r| &r[i * 8..i * 8 + 8]));
+                for c in 0..4 {
+                    let below = b.map_or(0, |b| b[c] as u16 + b[c + 4] as u16);
+                    d[c] = ((a[c] as u16 + a[c + 4] as u16 + below + 2) / 4) as u8;
+                }
+            }
+            // 奇數寬度的最後一個輸出像素:右半邊視為 0。
+            if (full as u32) < ox1 - ox0 {
+                let i = full;
+                let d = &mut dst[i * 4..i * 4 + 4];
+                for c in 0..4 {
+                    let below = r1.map_or(0, |r| r[i * 8 + c] as u16);
+                    d[c] = ((r0[i * 8 + c] as u16 + below + 2) / 4) as u8;
+                }
+            }
+        }
+    }
+    out
+}
+fn signature(st: &State) -> Vec<(LayerId, u64)> {
+    st.layers.iter().rev().map(|l| (l.id, l.generation)).collect()
+}
+
+/// 合成一個第 0 層分塊,盡量從前綴快取接續,並回傳更新後的前綴。
+///
+/// 設 `j` = 目前狀態與上次合成的第一個差異位置(由下往上):
+/// - `j >= k`:快取的前 `k` 層沒變,從 `k` 接著疊;若 `j > k`,順便把快照移到剛被改過的第 `j` 層之前,
+///   下次再改同一層就只需要重疊它和它上面的層。
+/// - `j < k`:被改的層在快照之下,快照作廢,從頭疊並把新快照放在 `j`。
+/// - 沒有快取:快照放在作用中圖層之前(最常被編輯的那一層)。
+fn compose_with_prefix(st: &State, tx: u32, ty: u32, prev: Option<&Prefix>) -> (Composed, Option<Prefix>) {
+    let sig = signature(st);
+    let n = sig.len();
+    let size = (st.size.w, st.size.h);
+    let prev = prev.filter(|p| p.size == size);
+
+    let Some(p) = prev else {
+        let active = st.active.and_then(|id| sig.iter().position(|(l, _)| *l == id));
+        let k = active.unwrap_or(n.saturating_sub(1));
+        return full_with_snapshot(st, tx, ty, sig, k);
+    };
+    let j = sig.iter().zip(&p.sig).take_while(|(a, b)| a == b).count();
+    if j < p.k {
+        return full_with_snapshot(st, tx, ty, sig, j);
+    }
+    // 快取的前綴仍有效:從 k 接著疊。
+    let snap = (j > p.k).then_some(j);
+    let c = compose_tile(st, tx, ty, false, Some((p.k, &p.data)), snap);
+    let prefix = match &c.snapshot {
+        Some(data) => Prefix { size, sig, k: j, data: Arc::from(data.as_slice()), used: 0 },
+        None => Prefix { size, sig, k: p.k, data: p.data.clone(), used: 0 },
+    };
+    (Composed { snapshot: None, ..c }, Some(prefix))
+}
+
+fn full_with_snapshot(st: &State, tx: u32, ty: u32, sig: Vec<(LayerId, u64)>, k: usize) -> (Composed, Option<Prefix>) {
+    // k = 0 的快照等於空白畫布,沒有意義。
+    let want = (k > 0).then_some(k);
+    let c = compose_tile(st, tx, ty, false, None, want);
+    let size = (st.size.w, st.size.h);
+    let prefix = c.snapshot.as_ref().map(|d| Prefix { size, sig, k, data: Arc::from(d.as_slice()), used: 0 });
+    (Composed { snapshot: None, ..c }, prefix)
+}
+/// 合成第 0 層的一個顯示分塊:由下往上混合所有可見圖層,輸出 BGRA8 預乘。
+pub fn composite_l0(st: &State, tx: u32, ty: u32) -> (u32, u32, Vec<u8>) {
+    composite_l0_with(st, tx, ty, false)
+}
+
+/// `force_general = true` 時所有混合模式都走 f32 一般公式(測試用的對照基準)。
+pub(crate) fn composite_l0_with(st: &State, tx: u32, ty: u32, force_general: bool) -> (u32, u32, Vec<u8>) {
+    let c = compose_tile(st, tx, ty, force_general, None, None);
+    (c.w, c.h, c.bgra.to_vec())
+}
+
+pub(crate) struct Composed {
+    pub w: u32,
+    pub h: u32,
+    /// BGRA8 預乘。直接配置成 `Arc<[u8]>`,快取存放時不必再複製一次。
+    pub bgra: Arc<[u8]>,
+    /// 疊到 `snapshot_at` 層之前的累加狀態(RGBA8 預乘),要求時才有。
+    pub snapshot: Option<Vec<u8>>,
+    /// 實際混合了幾個圖層(統計用)。
+    pub blends: u32,
+}
+
+/// 合成一個第 0 層顯示分塊。
+///
+/// - `start = Some((p, acc))`:`acc` 是疊完由下往上前 `p` 層的累加狀態,從第 `p` 層接著疊。
+/// - `snapshot_at = Some(k)`:在疊第 `k` 層之前(k = 層數時為最後)複製一份累加狀態,供日後當前綴。
+///
+/// 圖層索引一律由下往上(`State.layers` 是由上往下存)。
+pub(crate) fn compose_tile(
+    st: &State,
+    tx: u32,
+    ty: u32,
+    force_general: bool,
+    start: Option<(usize, &[u8])>,
+    snapshot_at: Option<usize>,
+) -> Composed {
+    let (x0, y0) = ((tx * DISPLAY_TILE) as i32, (ty * DISPLAY_TILE) as i32);
+    let (w, h) = (DISPLAY_TILE.min(st.size.w - x0 as u32), DISPLAY_TILE.min(st.size.h - y0 as u32));
+    let region = Rect::new(x0, y0, w, h);
+    // 預乘 RGBA8 累加器。
+    let t_init = std::time::Instant::now();
+    // 累加器取用本執行緒的暫存緩衝(用完放回),避免每個分塊都新配置 1 MiB 而吃分頁錯誤。
+    let n = (w * h * 4) as usize;
+    let mut acc = SCRATCH.with(|s| std::mem::take(&mut *s.borrow_mut()));
+    acc.clear();
+    let first = match start {
+        Some((p, data)) => {
+            acc.extend_from_slice(data);
+            p
+        }
+        None => {
+            acc.resize(n, 0);
+            0
+        }
+    };
+    profile::add(&profile::CPU_INIT, t_init);
+    let t_blend = std::time::Instant::now();
+    let mut snap_ns = 0u64;
+    let mut snapshot = None;
+    let mut blends = 0;
+
+    for (i, layer) in st.layers.iter().rev().enumerate() {
+        if i < first {
+            continue;
+        }
+        if snapshot_at == Some(i) {
+            let t = std::time::Instant::now();
+            snapshot = Some(acc.clone());
+            snap_ns += t.elapsed().as_nanos() as u64;
+        }
+        if !layer.visible || layer.opacity <= 0.0 {
+            continue;
+        }
+        let part = intersect(region, layer.doc_rect());
+        if part.is_empty() {
+            continue;
+        }
+        blends += 1;
+        // 只走這個圖層確實有配置的分塊(稀疏圖層幾乎免費)。
+        let local = Rect::new(part.x - layer.offset.x, part.y - layer.offset.y, part.w, part.h);
+        for coord in Layer::coords_in(local) {
+            let Some(tile) = layer.tiles.get(&coord) else { continue };
+            blend_tile(&mut acc, region, layer, coord, tile, local, force_general);
+        }
+    }
+    if snapshot_at == Some(st.layers.len()) {
+        snapshot = Some(acc.clone());
+    }
+
+    profile::CPU_SNAPSHOT.fetch_add(snap_ns, std::sync::atomic::Ordering::Relaxed);
+    profile::CPU_BLEND.fetch_add((t_blend.elapsed().as_nanos() as u64).saturating_sub(snap_ns), std::sync::atomic::Ordering::Relaxed);
+    // RGBA -> BGRA(仍是預乘),同一趟直接寫進最終的 `Arc<[u8]>`(交換與複製合併成一次走訪)。
+    let t_swap = std::time::Instant::now();
+    let mut bgra = zeroed_arc(acc.len());
+    for (d, s) in Arc::get_mut(&mut bgra).expect("unique").chunks_exact_mut(4).zip(acc.chunks_exact(4)) {
+        d.copy_from_slice(&[s[2], s[1], s[0], s[3]]);
+    }
+    profile::add(&profile::CPU_SWAP, t_swap);
+    SCRATCH.with(|s| *s.borrow_mut() = acc);
+    Composed { w, h, bgra, snapshot, blends }
+}
+/// 配置 `n` 個零位元組的 `Arc<[u8]>`(唯一擁有者,可用 `Arc::get_mut` 寫入),不經過 `Vec` 的額外複製。
+fn zeroed_arc(n: usize) -> Arc<[u8]> {
+    // SAFETY: 全零位元組是 `u8` 的有效值。
+    unsafe { Arc::<[u8]>::new_zeroed_slice(n).assume_init() }
+}
+
+/// 四捨五入的 x / 255(x ≤ 255·255)。
+#[inline(always)]
+fn d255(x: u32) -> u32 {
+    let t = x + 128;
+    (t + (t >> 8)) >> 8
+}
+
+fn blend_tile(acc: &mut [u8], region: Rect, layer: &Layer, coord: TileCoord, tile: &[u8], local: Rect, force_general: bool) {
+    let tr = Layer::tile_rect(coord);
+    let part = intersect(local, tr);
+    let opacity = (layer.opacity.clamp(0.0, 1.0) * 65535.0 + 0.5) as u32;
+    let kernel = if force_general { Kernel::Reference } else { Kernel::of(layer.blend) };
+    let n = part.w as usize * 4;
+    for y in part.y..part.y + part.h as i32 {
+        let ti = (((y - tr.y) * STORE_TILE as i32 + (part.x - tr.x)) * 4) as usize;
+        let (dx, dy) = (part.x + layer.offset.x - region.x, y + layer.offset.y - region.y);
+        let ai = ((dy as u32 * region.w + dx as u32) * 4) as usize;
+        let (src, dst) = (&tile[ti..ti + n], &mut acc[ai..ai + n]);
+        match kernel {
+            Kernel::Normal => normal_row(dst, src, opacity),
+            Kernel::Mode(m) => mode_row(dst, src, opacity, m),
+            Kernel::Reference => reference_row(dst, src, opacity, layer.blend),
+        }
+    }
+}
+
+/// 每層選一次的混合核心。
+#[derive(Clone, Copy)]
+enum Kernel {
+    /// 整數 source-over。
+    Normal,
+    /// 無除法、可向量化的 f32 核心(模式為編譯期常數)。
+    Mode(u8),
+    /// 逐像素的 f32 一般公式,只當測試的對照基準。
+    Reference,
+}
+
+const M_MULTIPLY: u8 = 0;
+const M_SCREEN: u8 = 1;
+const M_DARKEN: u8 = 2;
+const M_LIGHTEN: u8 = 3;
+const M_DIFFERENCE: u8 = 4;
+const M_OVERLAY: u8 = 5;
+
+impl Kernel {
+    fn of(mode: BlendMode) -> Self {
+        match mode {
+            BlendMode::Multiply => Kernel::Mode(M_MULTIPLY),
+            BlendMode::Screen => Kernel::Mode(M_SCREEN),
+            BlendMode::Darken => Kernel::Mode(M_DARKEN),
+            BlendMode::Lighten => Kernel::Mode(M_LIGHTEN),
+            BlendMode::Difference => Kernel::Mode(M_DIFFERENCE),
+            BlendMode::Overlay => Kernel::Mode(M_OVERLAY),
+            // `blend_fn` 對 Normal 與未知模式都是 B = cs,數學上就是 Normal。
+            _ => Kernel::Normal,
+        }
+    }
+}
+/// Normal 混合的整數快速路徑(預乘 source-over)。`opacity` 為 0..=65535 的定點數。
+///
+/// 無分支:`out = d255(src·sa) + d255(dst·(255−sa))` 在 sa=0(= dst)與 sa=255(= src)時天然正確,
+/// alpha 通道視為來源值 255,所以四個通道用同一條算式,編譯器才能向量化。
+fn normal_row(dst: &mut [u8], src: &[u8], opacity: u32) {
+    #[cfg(target_arch = "x86_64")]
+    if std::is_x86_feature_detected!("avx2") {
+        // SAFETY: 已偵測到 AVX2。
+        return unsafe { normal_row_avx2(dst, src, opacity) };
+    }
+    normal_row_dispatch(dst, src, opacity);
+}
+
+#[cfg(target_arch = "x86_64")]
+#[target_feature(enable = "avx2")]
+unsafe fn normal_row_avx2(dst: &mut [u8], src: &[u8], opacity: u32) {
+    normal_row_dispatch(dst, src, opacity);
+}
+
+#[inline(always)]
+fn normal_row_dispatch(dst: &mut [u8], src: &[u8], opacity: u32) {
+    if opacity >= 65535 {
+        normal_row_impl::<true>(dst, src, opacity);
+    } else {
+        normal_row_impl::<false>(dst, src, opacity);
+    }
+}
+
+#[inline(always)]
+fn normal_row_impl<const FULL: bool>(dst: &mut [u8], src: &[u8], opacity: u32) {
+    for (d, s) in dst.chunks_exact_mut(4).zip(src.chunks_exact(4)) {
+        let a = s[3] as u32;
+        let sa = if FULL { a } else { (a * opacity + 32767) / 65535 };
+        let inv = 255 - sa;
+        let sv = [s[0] as u32, s[1] as u32, s[2] as u32, 255];
+        for c in 0..4 {
+            d[c] = (d255(sv[c] * sa) + d255(d[c] as u32 * inv)).min(255) as u8;
+        }
+    }
+}
+/// 非 Normal 混合:預乘域、無除法的 f32 核心。
+///
+/// 令 p = 背景預乘值(= cb·ab),則 ab·B(cb,cs) 都能直接用 p 表示(見 `x` 的各分支),不必還原未預乘背景色。
+/// 輸出:co = cs·as·(1−ab) + as·x + p·(1−as);ao = as + ab·(1−as)。
+fn mode_row(dst: &mut [u8], src: &[u8], opacity: u32, mode: u8) {
+    #[cfg(target_arch = "x86_64")]
+    if std::is_x86_feature_detected!("avx2") {
+        // SAFETY: 已偵測到 AVX2。
+        return unsafe {
+            match mode {
+                M_MULTIPLY => mode_row_avx2::<M_MULTIPLY>(dst, src, opacity),
+                M_SCREEN => mode_row_avx2::<M_SCREEN>(dst, src, opacity),
+                M_DARKEN => mode_row_avx2::<M_DARKEN>(dst, src, opacity),
+                M_LIGHTEN => mode_row_avx2::<M_LIGHTEN>(dst, src, opacity),
+                M_DIFFERENCE => mode_row_avx2::<M_DIFFERENCE>(dst, src, opacity),
+                _ => mode_row_avx2::<M_OVERLAY>(dst, src, opacity),
+            }
+        };
+    }
+    match mode {
+        M_MULTIPLY => mode_row_impl::<M_MULTIPLY>(dst, src, opacity),
+        M_SCREEN => mode_row_impl::<M_SCREEN>(dst, src, opacity),
+        M_DARKEN => mode_row_impl::<M_DARKEN>(dst, src, opacity),
+        M_LIGHTEN => mode_row_impl::<M_LIGHTEN>(dst, src, opacity),
+        M_DIFFERENCE => mode_row_impl::<M_DIFFERENCE>(dst, src, opacity),
+        _ => mode_row_impl::<M_OVERLAY>(dst, src, opacity),
+    }
+}
+
+#[cfg(target_arch = "x86_64")]
+#[target_feature(enable = "avx2")]
+unsafe fn mode_row_avx2<const M: u8>(dst: &mut [u8], src: &[u8], opacity: u32) {
+    mode_row_impl::<M>(dst, src, opacity);
+}
+
+#[inline(always)]
+fn mode_row_impl<const M: u8>(dst: &mut [u8], src: &[u8], opacity: u32) {
+    const K: f32 = 1.0 / 255.0;
+    let op = opacity as f32 / 65535.0;
+    for (d, s) in dst.chunks_exact_mut(4).zip(src.chunks_exact(4)) {
+        let sa = s[3] as f32 * K * op;
+        let ab = d[3] as f32 * K;
+        let inv = 1.0 - sa;
+        for c in 0..3 {
+            let cs = s[c] as f32 * K;
+            let p = d[c] as f32 * K;
+            let x = match M {
+                M_MULTIPLY => p * cs,
+                M_SCREEN => p + cs * ab - p * cs,
+                M_DARKEN => p.min(cs * ab),
+                M_LIGHTEN => p.max(cs * ab),
+                M_DIFFERENCE => (p - cs * ab).abs(),
+                _ => {
+                    let lo = 2.0 * p * cs;
+                    let hi = ab - 2.0 * (ab - p) * (1.0 - cs);
+                    if 2.0 * p <= ab { lo } else { hi }
+                }
+            };
+            let v = cs * sa * (1.0 - ab) + sa * x + p * inv;
+            d[c] = (v * 255.0 + 0.5).clamp(0.0, 255.0) as u8;
+        }
+        d[3] = ((sa + ab * inv) * 255.0 + 0.5).clamp(0.0, 255.0) as u8;
+    }
+}
+/// 一般公式(所有混合模式,f32,逐像素、有除法與分支)。只當對照基準。累加器以 u8 預乘儲存,每個圖層後量化一次。
+fn reference_row(dst: &mut [u8], src: &[u8], opacity: u32, blend: BlendMode) {
+    let op = opacity as f32 / 65535.0;
+    let q = |v: f32| (v.clamp(0.0, 1.0) * 255.0 + 0.5) as u8;
+    for (d, s) in dst.chunks_exact_mut(4).zip(src.chunks_exact(4)) {
+        let sa = s[3] as f32 / 255.0 * op;
+        if sa <= 0.0 {
+            continue;
+        }
+        let srgb = [s[0] as f32 / 255.0, s[1] as f32 / 255.0, s[2] as f32 / 255.0];
+        let ba = d[3] as f32 / 255.0;
+        let backdrop = if ba > 1e-6 {
+            [d[0] as f32 / 255.0 / ba, d[1] as f32 / 255.0 / ba, d[2] as f32 / 255.0 / ba]
+        } else {
+            [0.0; 3]
+        };
+        // 一般化的 W3C 合成公式:co = cs·as·(1−ab) + as·ab·B(cb,cs) + cb·ab·(1−as)(預乘)
+        for c in 0..3 {
+            let b = blend_fn(blend, backdrop[c], srgb[c]);
+            let cb_premul = d[c] as f32 / 255.0;
+            d[c] = q(srgb[c] * sa * (1.0 - ba) + sa * ba * b + cb_premul * (1.0 - sa));
+        }
+        d[3] = q(sa + ba * (1.0 - sa));
+    }
+}
+fn blend_fn(mode: BlendMode, cb: f32, cs: f32) -> f32 {
+    match mode {
+        BlendMode::Multiply => cb * cs,
+        BlendMode::Screen => cb + cs - cb * cs,
+        BlendMode::Darken => cb.min(cs),
+        BlendMode::Lighten => cb.max(cs),
+        BlendMode::Difference => (cb - cs).abs(),
+        BlendMode::Overlay => {
+            if cb <= 0.5 {
+                2.0 * cb * cs
+            } else {
+                1.0 - 2.0 * (1.0 - cb) * (1.0 - cs)
+            }
+        }
+        _ => cs,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::state::STORE_TILE;
+    use gimp_engine::{BlendSpace, ColorSpace, LayerId, PixelFormat, Size};
+
+    /// Deterministic pseudo-random bytes.
+    fn lcg(seed: &mut u64) -> u8 {
+        *seed = seed.wrapping_mul(6364136223846793005).wrapping_add(1442695040888963407);
+        (*seed >> 33) as u8
+    }
+
+    fn random_layer(id: u64, size: Size, seed: &mut u64, opacity: f32, mode: BlendMode) -> Layer {
+        let mut l = Layer::new(LayerId(id), format!("L{id}"), size);
+        l.opacity = opacity;
+        l.blend = mode;
+        for coord in Layer::coords_in(l.local_rect()) {
+            let t = l.tile_for_write(coord);
+            for p in t.chunks_exact_mut(4) {
+                // A mix of fully transparent, fully opaque and partial alpha pixels.
+                let a = match lcg(seed) % 4 {
+                    0 => 0,
+                    1 => 255,
+                    _ => lcg(seed),
+                };
+                p.copy_from_slice(&[lcg(seed), lcg(seed), lcg(seed), a]);
+            }
+        }
+        l
+    }
+
+    fn doc(layers: Vec<Layer>, size: Size) -> State {
+        State {
+            name: "t".into(),
+            size,
+            format: PixelFormat::RGBA8,
+            color_space: ColorSpace::SRGB,
+            blend_space: BlendSpace::Perceptual,
+            layers,
+            active: None,
+            selection: None,
+        }
+    }
+
+    #[test]
+    fn normal_fast_path_matches_the_f32_reference() {
+        let size = Size { w: 300, h: 200 };
+        let mut seed = 7;
+        let ops = [1.0, 0.5, 0.37, 1.0, 0.8, 0.2];
+        let layers: Vec<Layer> =
+            ops.iter().enumerate().map(|(i, &o)| random_layer(i as u64 + 1, size, &mut seed, o, BlendMode::Normal)).collect();
+        let st = doc(layers, size);
+        let (_, _, fast) = composite_l0_with(&st, 0, 0, false);
+        let (_, _, slow) = composite_l0_with(&st, 0, 0, true);
+        let worst = fast.iter().zip(&slow).map(|(a, b)| (*a as i32 - *b as i32).abs()).max().unwrap();
+        // Both quantise to 8 bits after every layer, but with different rounding: a few levels at most over 6 layers.
+        assert!(worst <= 4, "fast path deviates from the reference by {worst} levels");
+        let exact = fast.iter().zip(&slow).filter(|(a, b)| a == b).count() as f64 / fast.len() as f64;
+        assert!(exact > 0.5, "only {:.0}% of channel values are identical", exact * 100.0);
+    }
+
+    #[test]
+    fn every_blend_mode_kernel_matches_the_reference() {
+        let size = Size { w: 300, h: 200 };
+        let modes = [
+            BlendMode::Normal,
+            BlendMode::Multiply,
+            BlendMode::Screen,
+            BlendMode::Overlay,
+            BlendMode::Darken,
+            BlendMode::Lighten,
+            BlendMode::Difference,
+        ];
+        for mode in modes {
+            // Same random backdrop (two Normal layers), then one layer in the mode under test on top.
+            let mut seed = 11;
+            let mut layers: Vec<Layer> = (0..2).map(|i| random_layer(i + 1, size, &mut seed, 0.9, BlendMode::Normal)).collect();
+            layers.push(random_layer(3, size, &mut seed, 0.7, mode));
+            layers.reverse(); // the state stores layers top first
+            let st = doc(layers, size);
+            let (_, _, fast) = composite_l0_with(&st, 0, 0, false);
+            let (_, _, slow) = composite_l0_with(&st, 0, 0, true);
+            let worst = fast.iter().zip(&slow).map(|(a, b)| (*a as i32 - *b as i32).abs()).max().unwrap();
+            // Whole pipeline: `force_general` also routes the two Normal backdrop layers through the reference, whose
+            // different 8-bit rounding shifts the backdrop by 1-2 levels, and Overlay amplifies that. The strict
+            // per-kernel bound is in `each_kernel_matches_the_reference_on_a_single_row`.
+            assert!(worst <= 6, "{mode:?}: pipeline deviates from the reference by {worst} levels");
+        }
+    }
+
+    #[test]
+    fn each_kernel_matches_the_reference_on_a_single_row() {
+        // Valid premultiplied backdrops (colour <= alpha), random sources and opacities.
+        let cases: [(&str, BlendMode, Option<u8>); 7] = [
+            ("Normal", BlendMode::Normal, None),
+            ("Multiply", BlendMode::Multiply, Some(M_MULTIPLY)),
+            ("Screen", BlendMode::Screen, Some(M_SCREEN)),
+            ("Overlay", BlendMode::Overlay, Some(M_OVERLAY)),
+            ("Darken", BlendMode::Darken, Some(M_DARKEN)),
+            ("Lighten", BlendMode::Lighten, Some(M_LIGHTEN)),
+            ("Difference", BlendMode::Difference, Some(M_DIFFERENCE)),
+        ];
+        for (name, mode, m) in cases {
+            for opacity in [65535u32, 45875, 20000] {
+                let mut seed = 5;
+                let mut worst = 0;
+                for _ in 0..50_000 {
+                    let s = [lcg(&mut seed), lcg(&mut seed), lcg(&mut seed), lcg(&mut seed)];
+                    let ab = lcg(&mut seed);
+                    let mut p = || ((lcg(&mut seed) as u32 * ab as u32) / 255) as u8;
+                    let d0 = [p(), p(), p(), ab];
+                    let (mut a, mut b) = (d0, d0);
+                    match m {
+                        Some(m) => mode_row(&mut a, &s, opacity, m),
+                        None => normal_row(&mut a, &s, opacity),
+                    }
+                    reference_row(&mut b, &s, opacity, mode);
+                    worst = worst.max((0..4).map(|c| (a[c] as i32 - b[c] as i32).abs()).max().unwrap());
+                }
+                assert!(worst <= 1, "{name} at opacity {opacity}: kernel deviates from the reference by {worst} levels");
+            }
+        }
+    }
+    #[test]
+    fn opaque_normal_layer_is_a_plain_copy() {
+        let size = Size { w: 64, h: 64 };
+        let mut seed = 3;
+        let mut top = random_layer(2, size, &mut seed, 1.0, BlendMode::Normal);
+        for coord in Layer::coords_in(top.local_rect()) {
+            for p in top.tile_for_write(coord).chunks_exact_mut(4) {
+                p[3] = 255;
+            }
+        }
+        let bottom = random_layer(1, size, &mut seed, 0.6, BlendMode::Normal);
+        let st = doc(vec![top.clone(), bottom], size);
+        let (_, _, out) = composite_l0(&st, 0, 0);
+        let t = top.tiles.values().next().unwrap();
+        // BGRA of the top layer's first pixel.
+        assert_eq!(&out[0..4], &[t[2], t[1], t[0], 255]);
+        let _ = STORE_TILE;
+    }
+}

@@ -1,0 +1,10 @@
+[package]
+name = "gimp-cli"
+version = "0.0.0"
+edition.workspace = true
+publish.workspace = true
+
+[dependencies]
+gimp-engine = { path = "../gimp-engine" }
+gimp-engine-mem = { path = "../gimp-engine-mem" }
+proto-common = { path = "../proto-common" }

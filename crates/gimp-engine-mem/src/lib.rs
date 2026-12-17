@@ -1,0 +1,974 @@
+//! # gimp-engine-mem:`gimp-engine` 介面的記憶體內參考實作(垂直切片)
+//!
+//! 目的是**驗證介面**,不是成品:稀疏分塊 + Copy-on-Write、以 `Arc<State>` 為單位的 Undo、
+//! 每文件單一寫入者的交易、背景任務與取消、有界事件佇列、顯示分塊合成快取。
+//! 尚未實作:群組 / 文字圖層、效果堆疊、圖層遮罩、羽化/縮放等選取修改、XCF、色彩轉換、GPU。
+
+mod apply;
+mod selection;
+mod composite;
+mod png_format;
+mod procs;
+mod state;
+
+use std::collections::HashMap;
+use std::io::Read;
+use std::path::Path;
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::mpsc::{sync_channel, Receiver, SyncSender, TrySendError};
+use std::sync::{Arc, Condvar, Mutex, RwLock};
+
+use gimp_engine::command::{CommandOutcome, ProcedureCall};
+use gimp_engine::engine::{FormatInfo, RecoverableDocument};
+use gimp_engine::extension::{LoadedContent, LoadedImage, LossKind, LossWarning, PixelBuffer, SaveInput};
+use gimp_engine::model::DocumentSnapshot;
+use gimp_engine::render::{RenderBatch, RenderRequest, TileVersion};
+use gimp_engine::undo::HistoryStep;
+use gimp_engine::{
+    BlendMode, Command, DocId, Engine, EngineError, EngineEvent, FileFormat, HistoryId, LayerId, ProcedureInfo,
+    ProcedureRegistry, Rect, Result, Revision, Size, SubscribeOptions, TaskHandle, TaskId, TaskState, TileCoord,
+    Transaction, TransactionId, UndoState, Value,
+};
+use gimp_engine::event::MessageLevel;
+use gimp_engine::ids::{ProfileId, RecoveryId};
+
+use apply::{apply, label_of, Env, Work};
+use composite::{composite_l0, CompositeCache};
+use state::{Layer, State, STORE_TILE};
+
+pub use composite::{profile, DISPLAY_TILE};
+
+// ───────────────────────── 內部結構 ─────────────────────────
+
+struct Step {
+    id: HistoryId,
+    label: String,
+    after: Arc<State>,
+}
+
+struct Core {
+    initial: Arc<State>,
+    initial_id: HistoryId,
+    steps: Vec<Step>,
+    /// 已套用的步驟數。
+    current: usize,
+    revision: Revision,
+    saved: Option<HistoryId>,
+}
+
+impl Core {
+    fn state(&self) -> &Arc<State> {
+        if self.current == 0 { &self.initial } else { &self.steps[self.current - 1].after }
+    }
+
+    fn history_id(&self) -> HistoryId {
+        if self.current == 0 { self.initial_id } else { self.steps[self.current - 1].id }
+    }
+}
+
+/// 開啟中的交易發布出來的即時預覽。
+///
+/// 鎖的順序一律是 `preview` → `cache` → `core`(提交與預覽渲染都遵守),所以不會死結。
+struct Preview {
+    /// 交易最近一次 `execute` 之後的工作狀態(`Arc` 快照,與工作副本共享分塊,COW)。
+    state: Arc<State>,
+    /// 預覽專用的顯示快取:第一次需要時才從已提交的快取複製(分塊以 `Arc` 共享,很便宜),之後只失效被改的區域。
+    /// 提交時直接取代已提交的快取,所以使用者剛看過的分塊不必再算一次。
+    cache: Option<CompositeCache>,
+    /// 快取還沒建立前累積的髒區域,建立時補套。
+    backlog: Vec<Rect>,
+    /// 交易動過的全部區域(放棄交易時通知前端重拉)。
+    touched: Option<Rect>,
+}
+
+struct DocSlot {
+    id: DocId,
+    core: Mutex<Core>,
+    cache: Mutex<CompositeCache>,
+    preview: Mutex<Option<Preview>>,
+    /// 每份文件單一寫入者。
+    busy: AtomicBool,
+    next_layer_id: Arc<AtomicU64>,
+    next_history: AtomicU64,
+    snapshot: RwLock<DocumentSnapshot>,
+}
+
+struct Subscriber {
+    tx: SyncSender<EngineEvent>,
+    lagged: AtomicBool,
+}
+
+struct TaskInner {
+    id: TaskId,
+    state: Mutex<TaskState>,
+    cancel: Arc<AtomicBool>,
+    done: Condvar,
+    result: Mutex<Option<Result<CommandOutcome>>>,
+}
+
+struct Inner {
+    docs: Mutex<HashMap<DocId, Arc<DocSlot>>>,
+    tasks: Mutex<HashMap<TaskId, Arc<TaskInner>>>,
+    subs: Mutex<Vec<Subscriber>>,
+    registry: ProcedureRegistry,
+    formats: Vec<Arc<dyn FileFormat>>,
+    next_doc: AtomicU64,
+    next_tx: AtomicU64,
+    next_task: AtomicU64,
+}
+
+/// 命令執行的控制資訊(取消旗標與所屬任務)。
+struct Ctl {
+    cancel: Arc<AtomicBool>,
+    task: Option<TaskId>,
+}
+
+#[derive(Clone)]
+pub struct MemEngine {
+    inner: Arc<Inner>,
+}
+
+/// 測試與基準用的內部統計。
+#[derive(Clone, Copy, Debug)]
+pub struct Stats {
+    pub allocated_storage_tiles: usize,
+    pub cached_display_tiles: usize,
+    pub display_tiles_recomputed: u64,
+    /// 累計實際混合的圖層次數(分塊 × 圖層)。前綴快取命中時會明顯變少。
+    pub layer_blends: u64,
+    /// 前綴快取目前佔用的位元組數。
+    pub prefix_bytes: usize,
+    /// 顯示分塊快取目前佔用的位元組數。
+    pub display_bytes: usize,
+    pub history_steps: usize,
+}
+
+impl Default for MemEngine {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+impl MemEngine {
+    pub fn new() -> Self {
+        Self {
+            inner: Arc::new(Inner {
+                docs: Mutex::default(),
+                tasks: Mutex::default(),
+                subs: Mutex::default(),
+                registry: procs::builtin_registry(),
+                formats: vec![Arc::new(png_format::PngFormat)],
+                next_doc: AtomicU64::new(1),
+                next_tx: AtomicU64::new(1),
+                next_task: AtomicU64::new(1),
+            }),
+        }
+    }
+
+    /// 即時預覽:有開啟中的交易發布過狀態時,用預覽快取渲染;否則回 `None`,由呼叫端改走已提交的路徑。
+    fn render_preview(&self, slot: &DocSlot, request: &RenderRequest, known: &[TileVersion]) -> Result<Option<RenderBatch>> {
+        let mut guard = slot.preview.lock().unwrap();
+        let Some(p) = guard.as_mut() else { return Ok(None) };
+        if p.cache.is_none() {
+            let mut c = slot.cache.lock().unwrap().clone();
+            for d in p.backlog.drain(..) {
+                c.apply_dirty(d);
+            }
+            p.cache = Some(c);
+        }
+        let revision = slot.core.lock().unwrap().revision;
+        let state = p.state.clone();
+        let mut batch = p.cache.as_mut().expect("just created").render(&state, revision, request, known)?;
+        batch.pending = true;
+        Ok(Some(batch))
+    }
+
+    /// 開關合成的前綴快取(預設開)。關閉時每個分塊都從第 0 層重算,供基準對照與差異測試使用。
+    pub fn set_prefix_cache(&self, doc: DocId, enabled: bool) -> Result<()> {
+        let slot = self.inner.slot(doc)?;
+        let mut cache = slot.cache.lock().unwrap();
+        cache.no_prefix = !enabled;
+        cache.clear();
+        Ok(())
+    }
+
+    /// 設定前綴快取的記憶體上限(位元組)。超過時逐出最久沒用的分塊前綴。
+    pub fn set_prefix_budget(&self, doc: DocId, bytes: usize) -> Result<()> {
+        self.inner.slot(doc)?.cache.lock().unwrap().set_prefix_budget(bytes);
+        Ok(())
+    }
+
+    /// 設定顯示分塊快取的記憶體上限(位元組)。每次 `render_tiles` 結束時逐出最久沒用的分塊。
+    pub fn set_tile_budget(&self, doc: DocId, bytes: usize) -> Result<()> {
+        self.inner.slot(doc)?.cache.lock().unwrap().set_tile_budget(bytes);
+        Ok(())
+    }
+
+    pub fn stats(&self, doc: DocId) -> Result<Stats> {
+        let slot = self.inner.slot(doc)?;
+        let preview = slot.preview.lock().unwrap();
+        let committed = slot.cache.lock().unwrap();
+        let core = slot.core.lock().unwrap();
+        // 有預覽快取時它是複本的延伸(計數器接續已提交快取),所以回報它,數字才包含預覽期間的重算。
+        let cache = preview.as_ref().and_then(|p| p.cache.as_ref()).unwrap_or(&committed);
+        Ok(Stats {
+            allocated_storage_tiles: core.state().allocated_tiles(),
+            cached_display_tiles: cache.len(),
+            display_tiles_recomputed: cache.recomputed,
+            layer_blends: cache.layer_blends,
+            prefix_bytes: cache.prefix_bytes(),
+            display_bytes: cache.tile_bytes(),
+            history_steps: core.steps.len(),
+        })
+    }
+
+    /// 合成後的整張圖(RGBA8 非預乘),給匯出與測試用。
+    pub fn flatten(&self, doc: DocId) -> Result<PixelBuffer> {
+        let slot = self.inner.slot(doc)?;
+        let st = slot.core.lock().unwrap().state().clone();
+        Ok(flatten(&st))
+    }
+}
+
+// ───────────────────────── Inner:核心邏輯 ─────────────────────────
+
+impl Inner {
+    fn slot(&self, doc: DocId) -> Result<Arc<DocSlot>> {
+        self.docs.lock().unwrap().get(&doc).cloned().ok_or(EngineError::DocumentNotFound(doc))
+    }
+
+    fn emit(&self, ev: EngineEvent) {
+        let mut subs = self.subs.lock().unwrap();
+        subs.retain(|s| {
+            if s.lagged.load(Ordering::Relaxed) {
+                match s.tx.try_send(EngineEvent::Resync { doc: None }) {
+                    Ok(()) => s.lagged.store(false, Ordering::Relaxed),
+                    Err(TrySendError::Full(_)) => return true,
+                    Err(TrySendError::Disconnected(_)) => return false,
+                }
+            }
+            match s.tx.try_send(ev.clone()) {
+                Ok(()) => true,
+                Err(TrySendError::Full(_)) => {
+                    s.lagged.store(true, Ordering::Relaxed);
+                    true
+                }
+                Err(TrySendError::Disconnected(_)) => false,
+            }
+        });
+    }
+
+    fn make_slot(&self, st: State, saved: bool) -> Arc<DocSlot> {
+        let id = DocId(self.next_doc.fetch_add(1, Ordering::Relaxed));
+        let max_layer = st.layers.iter().map(|l| l.id.0).max().unwrap_or(0);
+        let initial_id = HistoryId(0);
+        let st = Arc::new(st);
+        let snapshot = Arc::new(st.info(id, Revision(0), initial_id, saved.then_some(initial_id)));
+        let slot = Arc::new(DocSlot {
+            id,
+            core: Mutex::new(Core {
+                initial: st,
+                initial_id,
+                steps: vec![],
+                current: 0,
+                revision: Revision(0),
+                saved: saved.then_some(initial_id),
+            }),
+            cache: Mutex::default(),
+            preview: Mutex::new(None),
+            busy: AtomicBool::new(false),
+            next_layer_id: Arc::new(AtomicU64::new(max_layer + 1)),
+            next_history: AtomicU64::new(1),
+            snapshot: RwLock::new(snapshot),
+        });
+        self.docs.lock().unwrap().insert(id, slot.clone());
+        self.emit(EngineEvent::DocumentOpened(id));
+        slot
+    }
+
+    fn refresh_snapshot(&self, slot: &DocSlot, core: &Core) {
+        let info = core.state().info(slot.id, core.revision, core.history_id(), core.saved);
+        *slot.snapshot.write().unwrap() = Arc::new(info);
+    }
+
+    fn begin(self: &Arc<Self>, doc: DocId, label: &str, ctl: Ctl) -> Result<MemTx> {
+        let slot = self.slot(doc)?;
+        if slot.busy.compare_exchange(false, true, Ordering::AcqRel, Ordering::Acquire).is_err() {
+            return Err(EngineError::DocumentBusy(doc));
+        }
+        let base = slot.core.lock().unwrap().state().clone();
+        let work = Work::new((*base).clone(), slot.next_layer_id.clone());
+        Ok(MemTx {
+            eng: self.clone(),
+            slot,
+            work: Some(work),
+            label: label.to_owned(),
+            id: TransactionId(self.next_tx.fetch_add(1, Ordering::Relaxed)),
+            ctl,
+        })
+    }
+
+    /// 提交交易:新增歷史步驟、失效快取、發事件。
+    fn commit(&self, slot: &DocSlot, work: Work, label: &str) -> Revision {
+        let Work { state, dirty, structure_changed, selection_changed, .. } = work;
+        if dirty.is_none() && !structure_changed && !selection_changed {
+            return slot.core.lock().unwrap().revision;
+        }
+        let mut preview = slot.preview.lock().unwrap();
+        let mut cache = slot.cache.lock().unwrap();
+        let mut core = slot.core.lock().unwrap();
+        let keep = core.current;
+        core.steps.truncate(keep);
+        let id = HistoryId(slot.next_history.fetch_add(1, Ordering::Relaxed));
+        core.steps.push(Step { id, label: label.to_owned(), after: Arc::new(state) });
+        core.current = core.steps.len();
+        core.revision = Revision(core.revision.0 + 1);
+        // 預覽快取在每次 `execute` 後都已套用髒區域,內容就是最終狀態:直接接手,剛看過的分塊不必重算,版本號也不變。
+        match preview.take() {
+            Some(Preview { cache: Some(pc), .. }) => *cache = pc,
+            _ => {
+                if let Some(d) = dirty {
+                    cache.invalidate(d);
+                }
+            }
+        }
+        self.refresh_snapshot(slot, &core);
+        let (rev, hist) = (core.revision, core.history_id());
+        drop((core, cache, preview));
+        if structure_changed {
+            self.emit(EngineEvent::StructureChanged { doc: slot.id, revision: rev });
+        }
+        if let Some(region) = dirty {
+            self.emit(EngineEvent::PixelsChanged { doc: slot.id, revision: rev, region });
+        }
+        if selection_changed {
+            self.emit(EngineEvent::SelectionChanged { doc: slot.id, revision: rev });
+        }
+        self.emit(EngineEvent::HistoryChanged { doc: slot.id, history: hist });
+        rev
+    }
+
+    fn move_in_history(&self, doc: DocId, target: usize) -> Result<()> {
+        let slot = self.slot(doc)?;
+        if slot.busy.compare_exchange(false, true, Ordering::AcqRel, Ordering::Acquire).is_err() {
+            return Err(EngineError::DocumentBusy(doc));
+        }
+        let result = (|| {
+            let mut cache = slot.cache.lock().unwrap();
+            let mut core = slot.core.lock().unwrap();
+            let target = target.min(core.steps.len());
+            if target == core.current {
+                return None;
+            }
+            let old = core.state().clone();
+            core.current = target;
+            core.revision = Revision(core.revision.0 + 1);
+            let new = core.state().clone();
+            let dirty = diff_dirty(&old, &new);
+            let selection_changed = match (&old.selection, &new.selection) {
+                (None, None) => false,
+                (Some(a), Some(b)) => !Arc::ptr_eq(a, b),
+                _ => true,
+            };
+            match dirty {
+                Some(d) => cache.invalidate(d),
+                None => cache.clear(),
+            }
+            self.refresh_snapshot(&slot, &core);
+            Some((core.revision, core.history_id(), dirty, selection_changed))
+        })();
+        slot.busy.store(false, Ordering::Release);
+        if let Some((rev, hist, dirty, selection_changed)) = result {
+            self.emit(EngineEvent::StructureChanged { doc: doc, revision: rev });
+            let region = dirty.unwrap_or_else(|| {
+                let s = slot.snapshot.read().unwrap().size;
+                Rect::new(0, 0, s.w, s.h)
+            });
+            self.emit(EngineEvent::PixelsChanged { doc, revision: rev, region });
+            if selection_changed {
+                self.emit(EngineEvent::SelectionChanged { doc, revision: rev });
+            }
+            self.emit(EngineEvent::HistoryChanged { doc, history: hist });
+        }
+        Ok(())
+    }
+
+    fn find_format(&self, name: Option<&str>, path: &Path, header: Option<&[u8]>) -> Option<Arc<dyn FileFormat>> {
+        let ext = path.extension().and_then(|e| e.to_str()).map(str::to_lowercase);
+        self.formats
+            .iter()
+            .find(|f| {
+                name.is_some_and(|n| f.name() == n)
+                    || header.is_some_and(|h| f.probe(h))
+                    || ext.as_deref().is_some_and(|e| f.extensions().contains(&e))
+            })
+            .cloned()
+    }
+
+    /// 執行任何命令(文件層級命令在這裡處理,其餘走隱含的單命令交易)。
+    fn run(self: &Arc<Self>, cmd: Command, ctl: Ctl) -> Result<CommandOutcome> {
+        match cmd {
+            Command::NewDocument { size, format, color_space, blend_space, background } => {
+                let mut st = State {
+                    name: "Untitled".into(),
+                    size,
+                    format,
+                    color_space,
+                    blend_space,
+                    layers: vec![],
+                    active: None,
+                    selection: None,
+                };
+                let mut bg = Layer::new(LayerId(1), "Background".into(), size);
+                if let Some(c) = background {
+                    let rgba = apply::color_u8(c);
+                    for coord in Layer::coords_in(bg.local_rect()) {
+                        let t = bg.tile_for_write(coord);
+                        for p in t.chunks_exact_mut(4) {
+                            p.copy_from_slice(&rgba);
+                        }
+                    }
+                }
+                st.active = Some(bg.id);
+                st.layers.push(bg);
+                let slot = self.make_slot(st, false);
+                Ok(CommandOutcome { created_docs: vec![slot.id], ..Default::default() })
+            }
+            Command::OpenDocument { path } => {
+                let mut file = std::fs::File::open(&path)?;
+                let mut header = [0u8; 16];
+                let n = file.read(&mut header)?;
+                let fmt = self
+                    .find_format(None, &path, Some(&header[..n]))
+                    .ok_or_else(|| EngineError::UnsupportedFormat(path.display().to_string()))?;
+                let mut file = std::fs::File::open(&path)?;
+                let loaded = fmt.load(&mut file, Some(&path))?;
+                let mut st = state_from_loaded(loaded)?;
+                st.name = path.file_stem().and_then(|s| s.to_str()).unwrap_or("Untitled").to_owned();
+                let slot = self.make_slot(st, true);
+                Ok(CommandOutcome { created_docs: vec![slot.id], ..Default::default() })
+            }
+            Command::ExportImage { doc, path, format, options } => {
+                let slot = self.slot(doc)?;
+                let fmt = self
+                    .find_format(format.as_deref(), &path, None)
+                    .ok_or_else(|| EngineError::UnsupportedFormat(format.unwrap_or_else(|| path.display().to_string())))?;
+                if !fmt.can_write() {
+                    return Err(EngineError::UnsupportedFormat(fmt.name().into()));
+                }
+                let st = slot.core.lock().unwrap().state().clone();
+                let info = slot.snapshot.read().unwrap().clone();
+                let read_layer = |layer: Option<LayerId>| -> Result<PixelBuffer> {
+                    match layer {
+                        None => Ok(flatten(&st)),
+                        Some(id) => {
+                            let l = st.layer(id).ok_or(EngineError::LayerNotFound(doc, id))?;
+                            Ok(layer_pixels(l))
+                        }
+                    }
+                };
+                let mut out = std::fs::File::create(&path)?;
+                let args = options.into_iter().collect();
+                fmt.save(&SaveInput { info: &info, read_layer: &read_layer, extra: &[] }, &mut out, &args)?;
+                Ok(CommandOutcome { revision: info.revision, ..Default::default() })
+            }
+            Command::SaveDocument { .. } => Err(EngineError::UnsupportedFormat("the in-memory engine has no native format; use ExportImage".into())),
+            Command::CloseDocument { doc } => {
+                self.docs.lock().unwrap().remove(&doc).ok_or(EngineError::DocumentNotFound(doc))?;
+                self.emit(EngineEvent::DocumentClosed(doc));
+                Ok(CommandOutcome::default())
+            }
+            other => {
+                let doc = doc_of(&other).ok_or_else(|| EngineError::InvalidArgument { name: "doc".into(), reason: "command does not name a document".into() })?;
+                let label = label_of(&other);
+                let mut tx = self.begin(doc, &label, ctl)?;
+                let out = tx.execute_inner(other)?;
+                tx.commit_inner(out)
+            }
+        }
+    }
+}
+
+fn doc_of(cmd: &Command) -> Option<DocId> {
+    use Command::*;
+    match cmd {
+        AddLayer { doc, .. } | RemoveLayer { doc, .. } | DuplicateLayer { doc, .. } | MoveLayer { doc, .. }
+        | MergeDown { doc, .. } | SetLayer { doc, .. } | SetActiveLayer { doc, .. } | SetLayerMask { doc, .. }
+        | AddEffect { doc, .. } | SetEffect { doc, .. } | RemoveEffect { doc, .. } | MoveEffect { doc, .. }
+        | MergeEffects { doc, .. } | Select { doc, .. } | ApplyFilter { doc, .. } | Transform { doc, .. }
+        | Fill { doc, .. } | StrokeBegin { doc, .. } | StrokeSegment { doc, .. } | StrokeEnd { doc, .. }
+        | ResizeCanvas { doc, .. } | ImportLayers { doc, .. } => Some(*doc),
+        Call(ProcedureCall { args, .. }) => args.iter().find_map(|(k, v)| match (k.as_str(), v) {
+            ("doc", Value::Doc(d)) => Some(*d),
+            _ => None,
+        }),
+        _ => None,
+    }
+}
+
+/// 兩個狀態之間變動的文件範圍;結構性差異(圖層增減、屬性)回傳 `None` = 全部。
+fn diff_dirty(old: &State, new: &State) -> Option<Rect> {
+    if old.layers.len() != new.layers.len() || old.size != new.size {
+        return None;
+    }
+    let mut dirty: Option<Rect> = None;
+    for (a, b) in old.layers.iter().zip(&new.layers) {
+        if a.id != b.id || a.visible != b.visible || a.opacity != b.opacity || a.blend != b.blend || a.offset != b.offset {
+            return None;
+        }
+        let mut coords: Vec<TileCoord> = a.tiles.keys().chain(b.tiles.keys()).copied().collect();
+        coords.sort();
+        coords.dedup();
+        for c in coords {
+            let same = match (a.tiles.get(&c), b.tiles.get(&c)) {
+                (Some(x), Some(y)) => Arc::ptr_eq(x, y),
+                (None, None) => true,
+                _ => false,
+            };
+            if !same {
+                let r = Layer::tile_rect(c);
+                let d = Rect::new(r.x + a.offset.x, r.y + a.offset.y, r.w, r.h);
+                dirty = Some(match dirty {
+                    None => d,
+                    Some(u) => {
+                        let (x0, y0) = (u.x.min(d.x), u.y.min(d.y));
+                        let (x1, y1) = ((u.x + u.w as i32).max(d.x + d.w as i32), (u.y + u.h as i32).max(d.y + d.h as i32));
+                        Rect::new(x0, y0, (x1 - x0) as u32, (y1 - y0) as u32)
+                    }
+                });
+            }
+        }
+    }
+    Some(dirty.unwrap_or(Rect::new(0, 0, 0, 0)))
+}
+
+fn layer_pixels(l: &Layer) -> PixelBuffer {
+    let (w, h) = (l.size.w, l.size.h);
+    let mut data = vec![0u8; (w * h * 4) as usize];
+    for coord in Layer::coords_in(l.local_rect()) {
+        let Some(tile) = l.tiles.get(&coord) else { continue };
+        let tr = Layer::tile_rect(coord);
+        let (x1, y1) = ((tr.x + tr.w as i32).min(w as i32), (tr.y + tr.h as i32).min(h as i32));
+        for y in tr.y..y1 {
+            let src = (((y - tr.y) * STORE_TILE as i32) * 4) as usize;
+            let dst = ((y as u32 * w + tr.x as u32) * 4) as usize;
+            let n = ((x1 - tr.x) * 4) as usize;
+            data[dst..dst + n].copy_from_slice(&tile[src..src + n]);
+        }
+    }
+    PixelBuffer { size: Size { w, h }, format: gimp_engine::PixelFormat::RGBA8, data }
+}
+
+/// 合成整張圖 → RGBA8 非預乘。
+fn flatten(st: &State) -> PixelBuffer {
+    let (w, h) = (st.size.w, st.size.h);
+    let mut data = vec![0u8; (w * h * 4) as usize];
+    for ty in 0..h.div_ceil(DISPLAY_TILE) {
+        for tx in 0..w.div_ceil(DISPLAY_TILE) {
+            let (tw, th, bgra) = composite_l0(st, tx, ty);
+            for y in 0..th {
+                for x in 0..tw {
+                    let s = ((y * tw + x) * 4) as usize;
+                    let d = (((ty * DISPLAY_TILE + y) * w + tx * DISPLAY_TILE + x) * 4) as usize;
+                    let a = bgra[s + 3] as f32 / 255.0;
+                    let un = |v: u8| if a > 0.0 { ((v as f32 / a).min(255.0) + 0.5) as u8 } else { 0 };
+                    data[d] = un(bgra[s + 2]);
+                    data[d + 1] = un(bgra[s + 1]);
+                    data[d + 2] = un(bgra[s]);
+                    data[d + 3] = bgra[s + 3];
+                }
+            }
+        }
+    }
+    PixelBuffer { size: Size { w, h }, format: gimp_engine::PixelFormat::RGBA8, data }
+}
+
+fn state_from_loaded(img: LoadedImage) -> Result<State> {
+    let mut st = State {
+        name: String::new(),
+        size: img.size,
+        format: img.format,
+        color_space: img.color_space,
+        blend_space: img.blend_space,
+        layers: vec![],
+        active: None,
+        selection: None,
+    };
+    for (i, l) in img.layers.into_iter().enumerate() {
+        let LoadedContent::Raster(buf) = l.content else {
+            return Err(EngineError::NotAllowed("the in-memory engine only supports raster layers".into()));
+        };
+        let mut layer = Layer::new(LayerId(i as u64 + 1), l.name, buf.size);
+        layer.visible = l.visible;
+        layer.locked = l.locked;
+        layer.opacity = l.opacity;
+        layer.blend = l.blend as BlendMode;
+        layer.offset = l.offset;
+        let (w, h) = (buf.size.w as i32, buf.size.h as i32);
+        for coord in Layer::coords_in(layer.local_rect()) {
+            let tr = Layer::tile_rect(coord);
+            let (x1, y1) = ((tr.x + tr.w as i32).min(w), (tr.y + tr.h as i32).min(h));
+            // 全透明的分塊不配置(稀疏)。
+            let mut any = false;
+            'scan: for y in tr.y..y1 {
+                let row = ((y * w + tr.x) * 4) as usize;
+                for x in 0..(x1 - tr.x) as usize {
+                    if buf.data[row + x * 4 + 3] != 0 {
+                        any = true;
+                        break 'scan;
+                    }
+                }
+            }
+            if !any {
+                continue;
+            }
+            let t = layer.tile_for_write(coord);
+            for y in tr.y..y1 {
+                let src = ((y * w + tr.x) * 4) as usize;
+                let dst = (((y - tr.y) * STORE_TILE as i32) * 4) as usize;
+                let n = ((x1 - tr.x) * 4) as usize;
+                t[dst..dst + n].copy_from_slice(&buf.data[src..src + n]);
+            }
+        }
+        st.layers.push(layer);
+    }
+    st.active = st.layers.first().map(|l| l.id);
+    Ok(st)
+}
+
+// ───────────────────────── 交易 ─────────────────────────
+
+struct MemTx {
+    eng: Arc<Inner>,
+    slot: Arc<DocSlot>,
+    work: Option<Work>,
+    label: String,
+    id: TransactionId,
+    ctl: Ctl,
+}
+
+impl MemTx {
+    fn execute_inner(&mut self, cmd: Command) -> Result<CommandOutcome> {
+        let work = self.work.as_mut().ok_or(EngineError::TransactionClosed)?;
+        if doc_of(&cmd).is_some_and(|d| d != self.slot.id) {
+            return Err(EngineError::InvalidArgument { name: "doc".into(), reason: "command targets a different document than the transaction".into() });
+        }
+        let cancel = self.ctl.cancel.clone();
+        let is_cancelled = move || cancel.load(Ordering::Relaxed);
+        let (eng, task, doc) = (self.eng.clone(), self.ctl.task, self.slot.id);
+        let progress = move |fraction: f32, label: &str| {
+            if let Some(task) = task {
+                eng.emit(EngineEvent::TaskChanged { task, doc: Some(doc), state: TaskState::Running, fraction, label: label.to_owned() });
+            }
+        };
+        let env = Env { doc, registry: &self.eng.registry, is_cancelled: &is_cancelled, progress: &progress };
+        let result = apply(work, cmd, &env);
+        // 失敗的命令也可能已改了一部分(沒有自動回復),所以不論成敗都發布。
+        self.publish_preview();
+        result
+    }
+
+    /// 把工作副本目前的狀態發布成即時預覽,並通知前端。沒有新的變動時什麼都不做。
+    fn publish_preview(&mut self) {
+        let Some(work) = self.work.as_mut() else { return };
+        if work.delta.is_none() && !work.structure_delta {
+            return;
+        }
+        // 結構變動(沒有像素髒區域)時,預覽事件的範圍是整張圖;快取失效則與提交路徑一致,只看像素髒區域。
+        let delta = work.delta.take();
+        work.structure_delta = false;
+        let snapshot = Arc::new(work.state.clone());
+        let region = delta.unwrap_or_else(|| Rect::new(0, 0, work.state.size.w, work.state.size.h));
+        {
+            let mut guard = self.slot.preview.lock().unwrap();
+            let p = guard.get_or_insert_with(|| Preview { state: snapshot.clone(), cache: None, backlog: vec![], touched: None });
+            p.state = snapshot;
+            if let Some(d) = delta {
+                match p.cache.as_mut() {
+                    Some(c) => c.apply_dirty(d),
+                    None => p.backlog.push(d),
+                }
+            }
+            p.touched = apply::union(p.touched, region);
+        }
+        self.eng.emit(EngineEvent::PreviewChanged { doc: self.slot.id, region });
+    }
+
+    fn commit_inner(mut self, mut out: CommandOutcome) -> Result<CommandOutcome> {
+        let work = self.work.take().ok_or(EngineError::TransactionClosed)?;
+        if self.ctl.cancel.load(Ordering::Relaxed) {
+            return Err(EngineError::Cancelled);
+        }
+        out.revision = self.eng.commit(&self.slot, work, &self.label);
+        Ok(out)
+    }
+}
+
+impl Drop for MemTx {
+    fn drop(&mut self) {
+        // 未提交就丟棄 = 回復:工作副本直接丟掉,文件從未被碰過。
+        // 先清掉預覽再放開寫入權;提交時預覽已被 `commit` 取走,這裡就是空的。
+        let leftover = self.slot.preview.lock().unwrap().take();
+        self.slot.busy.store(false, Ordering::Release);
+        if let Some(Preview { touched: Some(region), .. }) = leftover {
+            self.eng.emit(EngineEvent::PreviewChanged { doc: self.slot.id, region });
+        }
+    }
+}
+
+impl Transaction for MemTx {
+    fn id(&self) -> TransactionId {
+        self.id
+    }
+
+    fn doc(&self) -> DocId {
+        self.slot.id
+    }
+
+    fn execute(&mut self, command: Command) -> Result<CommandOutcome> {
+        self.execute_inner(command)
+    }
+
+    fn commit(self: Box<Self>) -> Result<CommandOutcome> {
+        (*self).commit_inner(CommandOutcome::default())
+    }
+
+    fn rollback(self: Box<Self>) -> Result<()> {
+        Ok(())
+    }
+}
+
+// ───────────────────────── 任務 ─────────────────────────
+
+struct MemTask(Arc<TaskInner>);
+
+impl TaskHandle for MemTask {
+    fn id(&self) -> TaskId {
+        self.0.id
+    }
+
+    fn state(&self) -> TaskState {
+        *self.0.state.lock().unwrap()
+    }
+
+    fn cancel(&self) {
+        let mut s = self.0.state.lock().unwrap();
+        if matches!(*s, TaskState::Queued | TaskState::Running) {
+            *s = TaskState::Cancelling;
+            self.0.cancel.store(true, Ordering::Relaxed);
+        }
+    }
+
+    fn wait(self: Box<Self>) -> Result<CommandOutcome> {
+        let mut r = self.0.result.lock().unwrap();
+        while r.is_none() {
+            r = self.0.done.wait(r).unwrap();
+        }
+        r.take().expect("result present")
+    }
+}
+
+// ───────────────────────── Engine ─────────────────────────
+
+impl Engine for MemEngine {
+    fn execute(&self, command: Command) -> Result<CommandOutcome> {
+        self.inner.run(command, Ctl { cancel: Arc::new(AtomicBool::new(false)), task: None })
+    }
+
+    fn submit(&self, command: Command) -> Result<Box<dyn TaskHandle>> {
+        let id = TaskId(self.inner.next_task.fetch_add(1, Ordering::Relaxed));
+        let task = Arc::new(TaskInner {
+            id,
+            state: Mutex::new(TaskState::Queued),
+            cancel: Arc::new(AtomicBool::new(false)),
+            done: Condvar::new(),
+            result: Mutex::new(None),
+        });
+        self.inner.tasks.lock().unwrap().insert(id, task.clone());
+        let doc = doc_of(&command);
+        let (inner, t) = (self.inner.clone(), task.clone());
+        std::thread::spawn(move || {
+            let notify = |state: TaskState, fraction: f32| {
+                inner.emit(EngineEvent::TaskChanged { task: id, doc, state, fraction, label: String::new() });
+            };
+            {
+                let mut s = t.state.lock().unwrap();
+                if *s == TaskState::Cancelling {
+                    drop(s);
+                    *t.result.lock().unwrap() = Some(Err(EngineError::Cancelled));
+                    *t.state.lock().unwrap() = TaskState::Cancelled;
+                    notify(TaskState::Cancelled, 0.0);
+                    t.done.notify_all();
+                    return;
+                }
+                *s = TaskState::Running;
+            }
+            notify(TaskState::Running, 0.0);
+            let result = inner.run(command, Ctl { cancel: t.cancel.clone(), task: Some(id) });
+            let final_state = match &result {
+                Ok(_) => TaskState::Completed,
+                Err(EngineError::Cancelled) => TaskState::Cancelled,
+                Err(e) => {
+                    inner.emit(EngineEvent::Message { level: MessageLevel::Error, text: format!("{e}") });
+                    TaskState::Failed
+                }
+            };
+            *t.state.lock().unwrap() = final_state;
+            *t.result.lock().unwrap() = Some(result);
+            notify(final_state, 1.0);
+            t.done.notify_all();
+            inner.tasks.lock().unwrap().remove(&id);
+        });
+        Ok(Box::new(MemTask(task)))
+    }
+
+    fn cancel(&self, task: TaskId) {
+        if let Some(t) = self.inner.tasks.lock().unwrap().get(&task) {
+            MemTask(t.clone()).cancel();
+        }
+    }
+
+    fn transaction(&self, doc: DocId, label: &str) -> Result<Box<dyn Transaction>> {
+        let tx = self.inner.begin(doc, label, Ctl { cancel: Arc::new(AtomicBool::new(false)), task: None })?;
+        Ok(Box::new(tx))
+    }
+
+    fn undo(&self, doc: DocId) -> Result<()> {
+        let cur = self.inner.slot(doc)?.core.lock().unwrap().current;
+        if cur == 0 {
+            return Ok(());
+        }
+        self.inner.move_in_history(doc, cur - 1)
+    }
+
+    fn redo(&self, doc: DocId) -> Result<()> {
+        let cur = self.inner.slot(doc)?.core.lock().unwrap().current;
+        self.inner.move_in_history(doc, cur + 1)
+    }
+
+    fn goto_history(&self, doc: DocId, state: HistoryId) -> Result<()> {
+        let target = {
+            let slot = self.inner.slot(doc)?;
+            let core = slot.core.lock().unwrap();
+            if state == core.initial_id { Some(0) } else { core.steps.iter().position(|s| s.id == state).map(|i| i + 1) }
+        };
+        match target {
+            Some(t) => self.inner.move_in_history(doc, t),
+            None => Err(EngineError::InvalidArgument { name: "state".into(), reason: "history state does not exist".into() }),
+        }
+    }
+
+    fn undo_state(&self, doc: DocId) -> Result<UndoState> {
+        let slot = self.inner.slot(doc)?;
+        let core = slot.core.lock().unwrap();
+        Ok(UndoState {
+            steps: core.steps.iter().map(|s| HistoryStep { id: s.id, label: s.label.clone() }).collect(),
+            current: core.current,
+            current_id: core.history_id(),
+        })
+    }
+
+    fn documents(&self) -> Vec<DocId> {
+        let mut v: Vec<DocId> = self.inner.docs.lock().unwrap().keys().copied().collect();
+        v.sort();
+        v
+    }
+
+    fn document(&self, doc: DocId) -> Result<DocumentSnapshot> {
+        Ok(self.inner.slot(doc)?.snapshot.read().unwrap().clone())
+    }
+
+    fn selection_outline(&self, doc: DocId) -> Result<gimp_engine::SelectionOutline> {
+        let slot = self.inner.slot(doc)?;
+        let (sel, revision) = {
+            let core = slot.core.lock().unwrap();
+            (core.state().selection.clone(), core.revision)
+        };
+        Ok(gimp_engine::SelectionOutline { revision, loops: sel.map(|s| s.outline()).unwrap_or_default() })
+    }
+
+    fn render_tiles(&self, request: &RenderRequest, known: &[TileVersion]) -> Result<RenderBatch> {
+        let slot = self.inner.slot(request.doc)?;
+        if request.include_pending {
+            if let Some(batch) = self.render_preview(&slot, request, known)? {
+                return Ok(batch);
+            }
+        }
+        // 先鎖快取再讀狀態:與 commit 的順序一致,所以看到的狀態與快取內容永遠相符。
+        let mut cache = slot.cache.lock().unwrap();
+        let (st, revision) = {
+            let core = slot.core.lock().unwrap();
+            (core.state().clone(), core.revision)
+        };
+        cache.render(&st, revision, request, known)
+    }
+
+    fn subscribe(&self, options: SubscribeOptions) -> Receiver<EngineEvent> {
+        let (tx, rx) = sync_channel(options.capacity.max(1));
+        self.inner.subs.lock().unwrap().push(Subscriber { tx, lagged: AtomicBool::new(false) });
+        rx
+    }
+
+    fn procedures(&self) -> Vec<ProcedureInfo> {
+        self.inner.registry.list().cloned().collect()
+    }
+
+    fn formats(&self) -> Vec<FormatInfo> {
+        self.inner
+            .formats
+            .iter()
+            .map(|f| FormatInfo {
+                name: f.name().into(),
+                extensions: f.extensions().iter().map(|e| e.to_string()).collect(),
+                can_read: f.can_read(),
+                can_write: f.can_write(),
+                is_native: f.is_native(),
+                capabilities: f.capabilities(),
+            })
+            .collect()
+    }
+
+    fn check_export(&self, doc: DocId, format: &str) -> Result<Vec<LossWarning>> {
+        let fmt = self
+            .inner
+            .formats
+            .iter()
+            .find(|f| f.name() == format)
+            .ok_or_else(|| EngineError::UnsupportedFormat(format.into()))?;
+        let caps = fmt.capabilities();
+        let info = self.document(doc)?;
+        let mut w = Vec::new();
+        let mut warn = |kind, detail: &str| w.push(LossWarning { kind, detail: detail.into() });
+        if info.layers.len() > 1 && !caps.layers {
+            warn(LossKind::LayersFlattened, "multiple layers will be flattened into one image");
+        }
+        if info.layers.iter().any(|l| l.blend != BlendMode::Normal) && !caps.blend_modes {
+            warn(LossKind::BlendModesLost, "blend modes will be baked into the composite");
+        }
+        if info.layers.iter().any(|l| !l.effects.is_empty()) && !caps.effects {
+            warn(LossKind::EffectsMerged, "non-destructive filters will be merged into pixels");
+        }
+        Ok(w)
+    }
+
+    fn register_icc_profile(&self, _name: &str, data: &[u8]) -> Result<ProfileId> {
+        // 以內容雜湊當 ID,同內容重複註冊得到同一個 ID。
+        let mut h: u64 = 0xcbf29ce484222325;
+        for b in data {
+            h = (h ^ *b as u64).wrapping_mul(0x100000001b3);
+        }
+        Ok(ProfileId(h))
+    }
+
+    fn recoverable_documents(&self) -> Vec<RecoverableDocument> {
+        Vec::new()
+    }
+
+    fn recover(&self, _id: RecoveryId) -> Result<DocId> {
+        Err(EngineError::NotAllowed("the in-memory engine has no crash recovery".into()))
+    }
+
+    fn discard_recovery(&self, _id: RecoveryId) -> Result<()> {
+        Ok(())
+    }
+}

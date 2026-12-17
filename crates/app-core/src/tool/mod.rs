@@ -1,0 +1,208 @@
+//! Tool framework (see `docs/tool-trait-draft.md`).
+//!
+//! A tool is a stateful event handler that lives in `app-core`, independent of the UI framework: the front end only
+//! forwards pointer and keyboard events and draws the overlay a tool returns. Everything crossing the boundary is plain
+//! data (events in, [`Action`]s and an [`Overlay`] out).
+//!
+//! Phase 2 scope: the types, the [`ToolRegistry`] and [`PointerSynth`]. Executing actions (the per-document queue,
+//! transaction ownership, failure rules) is phase 3, so `Session` does not run tools yet.
+
+pub mod action;
+pub mod builtin;
+pub mod env;
+pub mod executor;
+pub mod host;
+pub mod event;
+pub mod options;
+pub mod overlay;
+pub mod pointer_synth;
+pub mod registry;
+
+pub use action::{Action, ViewAction};
+pub use env::{ToolEnv, ToolQuery};
+pub use host::{EngineEnvSource, EnvData, EnvSource, ToolHost};
+pub use executor::{BACKLOG_LIMIT, Completion, CommandId, Executor, InteractionId, Running};
+pub use event::{
+    Button, Dir, Key, KeyEvent, ModKey, ModifierChange, Mods, PointerEvent, PointerPhase, PointerSample, PointerSource,
+    ReleaseKind, Shortcut, ToolEvent,
+};
+pub use options::{OptionChoice, OptionScope, OptionWidget, ToolOptionSpec, ToolOptions};
+pub use overlay::{HandleKind, Overlay, OverlayShape, OverlayStyle};
+pub use pointer_synth::{ClickRule, PointerSynth, RawPointer};
+pub use registry::{ToolFactory, ToolRegistry};
+
+/// Stable identity, `namespace:name` like procedures (e.g. `gimp:rect-select`). Replaces the closed `Tool` enum.
+#[derive(Clone, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
+pub struct ToolId(pub String);
+
+impl ToolId {
+    pub fn new(id: &str) -> Self {
+        Self(id.to_string())
+    }
+}
+
+/// What the front end needs to build a toolbox entry and the option bar.
+#[derive(Clone, Debug)]
+pub struct ToolInfo {
+    pub id: ToolId,
+    pub label: String,
+    /// GIMP's toolbox group ("Select", "Paint", ...).
+    pub group: String,
+    /// Symbolic icon name, resolved by the front end.
+    pub icon: String,
+    pub shortcut: Option<Shortcut>,
+    pub options: Vec<ToolOptionSpec>,
+    pub traits: ToolTraits,
+}
+
+/// How modifier keys pressed *during* a drag are interpreted (GIMP `GimpToolActiveModifiers`).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum ActiveModifiers {
+    /// Modifiers mean the same thing at press time and during the drag.
+    #[default]
+    Same,
+    /// The modifiers held at press time choose the mode (add / subtract / intersect); later changes mean something else.
+    Separate,
+}
+
+/// Coordinate rounding the tool wants (GIMP `GimpCursorPrecision`).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum CoordPrecision {
+    Pixel,
+    PixelBorder,
+    #[default]
+    Subpixel,
+}
+
+/// Parts of the document a tool can ask to hear about (GIMP `GimpDirtyMask`, the subset we have).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum DirtyKind {
+    ImageSize,
+    ImageStructure,
+    Selection,
+    ActiveLayer,
+    LayerPixels,
+    Path,
+}
+
+/// GIMP `GimpToolAction` without PAUSE / RESUME (we have no tool-driven redraw to pause).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ControlAction {
+    /// Apply the operation in progress.
+    Commit,
+    /// Abandon it and return to the initial state.
+    Halt,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ControlReason {
+    Escape,
+    PointerLost,
+    FocusLost,
+    ToolChanged,
+    DocumentSaving,
+    DocumentClosed,
+    Dirty(DirtyKind),
+    ExecutionFailed,
+}
+
+/// Declarative behaviour, GIMP's `gimp_tool_control_set_*`: the session decides from this so a tool does not repeat the
+/// same checks in every handler.
+#[derive(Clone, Debug, Default)]
+pub struct ToolTraits {
+    /// The session classifies a release as a click (see [`ClickRule`]). Rect and polygon select want it.
+    pub wants_click: bool,
+    pub active_modifiers: ActiveModifiers,
+    pub precision: CoordPrecision,
+    /// Document changes the tool wants to be told about and the action the session performs for it.
+    pub on_dirty: Vec<(DirtyKind, ControlAction)>,
+    /// Leave the tool alone on `on_dirty` and layer switches (colour picker, magnify).
+    pub preserve: bool,
+}
+
+/// A tool's answer to one event: all of it plain data.
+#[derive(Clone, Debug, Default)]
+pub struct ToolOutput {
+    pub actions: Vec<Action>,
+    /// `Some` replaces the overlay, `None` leaves it unchanged. An empty `Overlay` clears it.
+    pub overlay: Option<Overlay>,
+    pub cursor: Option<CursorHint>,
+    /// Key / modifier events: `true` = handled, do not route further.
+    pub consumed: bool,
+}
+
+impl ToolOutput {
+    pub fn none() -> Self {
+        Self::default()
+    }
+
+    pub fn action(a: Action) -> Self {
+        Self { actions: vec![a], ..Self::default() }
+    }
+
+    pub fn with_overlay(mut self, overlay: Overlay) -> Self {
+        self.overlay = Some(overlay);
+        self
+    }
+
+    pub fn consumed(mut self) -> Self {
+        self.consumed = true;
+        self
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum CursorHint {
+    Default,
+    Crosshair,
+    Brush,
+    Wand,
+    Move,
+    Busy,
+}
+
+/// A tool. The methods run on the engine thread of the front end (NSH), so they must be quick: change the tool's own
+/// state and return actions; never do image work here.
+pub trait Tool: Send {
+    fn info(&self) -> &ToolInfo;
+
+    fn activate(&mut self, _env: &ToolEnv) -> ToolOutput {
+        ToolOutput::none()
+    }
+
+    /// GIMP `control(action)`. Afterwards the tool has no interaction in progress. Cannot be refused.
+    fn control(&mut self, action: ControlAction, reason: ControlReason, env: &ToolEnv) -> ToolOutput;
+
+    fn pointer(&mut self, e: &PointerEvent, env: &ToolEnv) -> ToolOutput;
+
+    fn modifiers_changed(&mut self, _c: &ModifierChange, _env: &ToolEnv) -> ToolOutput {
+        ToolOutput::none()
+    }
+
+    fn key(&mut self, _e: &KeyEvent, _env: &ToolEnv) -> ToolOutput {
+        ToolOutput::none()
+    }
+
+    fn option_changed(&mut self, _name: &str, _value: &gimp_engine::Value, _env: &ToolEnv) -> ToolOutput {
+        ToolOutput::none()
+    }
+
+    /// Notifications from the session (results, failures, document changes).
+    fn event(&mut self, _e: &ToolEvent, _env: &ToolEnv) -> ToolOutput {
+        ToolOutput::none()
+    }
+
+    /// Tool-internal undo (e.g. remove the last polygon vertex). `Some` = handled, the document is not undone.
+    fn undo(&mut self, _env: &ToolEnv) -> Option<ToolOutput> {
+        None
+    }
+
+    fn redo(&mut self, _env: &ToolEnv) -> Option<ToolOutput> {
+        None
+    }
+
+    /// Whether an interaction is in progress. For display and tests only; it never blocks switching tools.
+    fn busy(&self) -> bool {
+        false
+    }
+}

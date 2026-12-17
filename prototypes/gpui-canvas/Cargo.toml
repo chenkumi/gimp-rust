@@ -1,0 +1,15 @@
+[package]
+name = "gpui-canvas"
+version = "0.0.0"
+edition = "2024"
+publish = false
+
+# 獨立 workspace:GPUI 有自己的依賴與工具鏈需求,不與其他原型共用 lockfile。
+[workspace]
+
+[dependencies]
+gpui = { path = "D:/GitHub/gpui-main/crates/gpui" }
+gpui_platform = { path = "D:/GitHub/gpui-main/crates/gpui_platform" }
+proto-common = { path = "../../crates/proto-common" }
+app-core = { path = "../../crates/app-core" }
+gimp-engine = { path = "../../crates/gimp-engine" }

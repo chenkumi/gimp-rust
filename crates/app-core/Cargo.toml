@@ -1,0 +1,11 @@
+﻿[package]
+name = "app-core"
+version = "0.0.0"
+description = "UI-framework-independent application layer: session over the engine, view model, tile puller, scripted scenario and latency metrics."
+edition.workspace = true
+publish.workspace = true
+
+[dependencies]
+gimp-engine = { path = "../gimp-engine" }
+gimp-engine-mem = { path = "../gimp-engine-mem" }
+proto-common = { path = "../proto-common" }

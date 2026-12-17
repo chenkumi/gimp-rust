@@ -1,0 +1,24 @@
+//! 直接以本機原生後端執行(`cargo run`)。
+
+#[cfg(target_os = "linux")]
+use nsh_platform_linux as platform;
+#[cfg(target_os = "macos")]
+use nsh_platform_macos as platform;
+#[cfg(target_os = "windows")]
+use nsh_platform_windows as platform;
+
+fn main() -> impl std::process::Termination {
+    env_logger::init();
+    // Build the engine session up front so the window does not wait for it.
+    nsh_canvas::session();
+    platform::run_app(
+        platform::AppSource::Rust(platform::Root::of::<nsh_canvas::App>()),
+        platform::AppOptions {
+            title: "NSH canvas prototype".to_owned(),
+            #[cfg(any(target_os = "linux", target_os = "windows"))]
+            app_id: "dev.gimp-rust.nsh-canvas".to_owned(),
+            size: (1280, 800),
+            ..Default::default()
+        },
+    )
+}

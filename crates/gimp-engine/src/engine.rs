@@ -1,0 +1,120 @@
+//! 引擎的對外入口。前端(UI、CLI、MCP…)只認這個 trait。
+//!
+//! 所有方法取 `&self` 並要求 `Send + Sync`:引擎內部用鎖或獨立執行緒保護狀態,
+//! 所以 UI 執行緒、外掛宿主執行緒、腳本可以同時呼叫。
+//!
+//! 一致性模型(細節見 [`crate::transaction`]):**每份文件單一寫入者、多個快照讀取者**。
+//! 讀取(`document`、`render_tiles`、`undo_state`)永遠看到最後一次提交的狀態,不會看到交易中間態。
+
+use std::sync::mpsc::Receiver;
+
+use crate::command::{Command, CommandOutcome, ProcedureCall};
+use crate::error::Result;
+use crate::event::{EngineEvent, SubscribeOptions};
+use crate::extension::{FormatCapabilities, LossWarning, ProcedureInfo};
+use crate::ids::{DocId, HistoryId, ProfileId, RecoveryId, TaskId};
+use crate::model::{DocumentSnapshot, SelectionOutline};
+use crate::render::{RenderBatch, RenderRequest, TileVersion};
+use crate::task::TaskHandle;
+use crate::transaction::Transaction;
+use crate::undo::UndoState;
+
+/// 檔案格式的摘要(開啟 / 儲存對話框的篩選器用)。
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct FormatInfo {
+    pub name: String,
+    pub extensions: Vec<String>,
+    pub can_read: bool,
+    pub can_write: bool,
+    pub is_native: bool,
+    pub capabilities: FormatCapabilities,
+}
+
+/// 崩潰後可復原的一份文件。
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct RecoverableDocument {
+    pub id: RecoveryId,
+    pub name: String,
+    /// 最後一次自動儲存的時間(自 Unix epoch 的秒數)。
+    pub saved_at_unix: u64,
+}
+
+pub trait Engine: Send + Sync {
+    // ── 執行 ──────────────────────────────────────────────
+
+    /// 把 `command` 當作**單一命令交易**同步執行,成功時已記入 Undo、已發出事件。
+    /// 適合 CLI 與腳本;UI 請用 [`Engine::submit`],以免阻塞介面執行緒。
+    /// 文件已有開啟中的交易時回傳 `EngineError::DocumentBusy`。
+    fn execute(&self, command: Command) -> Result<CommandOutcome>;
+
+    /// 以名稱呼叫程序(等同 `Command::Call`)。給選單與腳本用的捷徑。
+    fn call(&self, call: ProcedureCall) -> Result<CommandOutcome> {
+        self.execute(Command::Call(call))
+    }
+
+    /// 非阻塞提交。回傳時 `TaskHandle::id()` 已可用,所以可以立刻取消;
+    /// 進度與結果也會以 `EngineEvent::TaskChanged` 通知。
+    fn submit(&self, command: Command) -> Result<Box<dyn TaskHandle>>;
+
+    /// 依 ID 取消任務(UI 的取消按鈕只有 ID 時用)。
+    fn cancel(&self, task: TaskId);
+
+    // ── 交易 ──────────────────────────────────────────────
+
+    /// 開始一個交易,之後的命令合併成**一個** Undo 步驟。
+    /// 文件已有開啟中的交易時回傳 `DocumentBusy`。Drop 未提交的交易 = 回復。
+    fn transaction(&self, doc: DocId, label: &str) -> Result<Box<dyn Transaction>>;
+
+    // ── Undo ──────────────────────────────────────────────
+
+    fn undo(&self, doc: DocId) -> Result<()>;
+    fn redo(&self, doc: DocId) -> Result<()>;
+    /// 跳到歷史面板中的任一狀態。
+    fn goto_history(&self, doc: DocId, state: HistoryId) -> Result<()>;
+    fn undo_state(&self, doc: DocId) -> Result<UndoState>;
+
+    // ── 查詢(唯讀快照)────────────────────────────────────
+
+    fn documents(&self) -> Vec<DocId>;
+    /// O(1):取最後一次提交的快照,見 [`crate::model`] 的效能契約。
+    fn document(&self, doc: DocId) -> Result<DocumentSnapshot>;
+
+    /// 目前選取的輪廓(虛線框)。成本與邊界長度成正比,不是與文件面積成正比;
+    /// 呼叫端應在 `SelectionChanged` 之後才重取,並快取到下一次變動。
+    fn selection_outline(&self, doc: DocId) -> Result<SelectionOutline>;
+
+    // ── 顯示 ──────────────────────────────────────────────
+
+    /// 取得涵蓋 `request.region` 的已合成分塊。`known` 是呼叫端已持有的分塊版本:
+    /// 版本相同的分塊不會重複回傳(列在 `RenderBatch::unchanged`)。
+    /// 整個批次來自同一個一致的快照,`RenderBatch::revision` 標明版本。可平行呼叫。
+    /// `request.include_pending` 為 `true` 時,畫面包含開啟中交易的未提交修改(即時預覽)。
+    fn render_tiles(&self, request: &RenderRequest, known: &[TileVersion]) -> Result<RenderBatch>;
+
+    // ── 事件 ──────────────────────────────────────────────
+
+    /// 訂閱事件。每個訂閱者有自己的**有界**佇列與背壓規則,見 [`crate::event`];
+    /// 接收端被丟棄就自動取消訂閱。
+    fn subscribe(&self, options: SubscribeOptions) -> Receiver<EngineEvent>;
+
+    // ── 能力探索(選單、命令面板、腳本用)────────────────
+
+    /// 所有已註冊的程序(內建 + 外掛),含參數規格與選單路徑。
+    fn procedures(&self) -> Vec<ProcedureInfo>;
+    fn formats(&self) -> Vec<FormatInfo>;
+
+    /// 匯出前預覽:以指定格式輸出這份文件會遺失哪些內容。空 = 無損。
+    fn check_export(&self, doc: DocId, format: &str) -> Result<Vec<LossWarning>>;
+
+    // ── 色彩描述檔 ────────────────────────────────────────
+
+    /// 註冊一個 ICC 描述檔(同內容重複註冊回傳同一個 ID),之後可用於 `Primaries::Icc`。
+    fn register_icc_profile(&self, name: &str, data: &[u8]) -> Result<ProfileId>;
+
+    // ── 崩潰復原 ──────────────────────────────────────────
+
+    fn recoverable_documents(&self) -> Vec<RecoverableDocument>;
+    fn recover(&self, id: RecoveryId) -> Result<DocId>;
+    /// 放棄復原資料(使用者選擇不復原)。
+    fn discard_recovery(&self, id: RecoveryId) -> Result<()>;
+}

@@ -1,0 +1,33 @@
+image 6000x4000, 10 dense layers (Multiply every 3), viewport 3840x2160, median of 15
+
+setup 459 ms, storage tiles 3840 (~960 MiB)
+
+zoom   level scenario                      edit ms   ready ms    tiles recomputed
+fit    0     cold (first view)                 0.0      113.6       96         96
+fit    0     warm (no change)                  0.0        0.0       96          0
+fit    0     toggle top layer                  6.6       10.1       96         96
+fit    0     opacity of middle layer           6.3       66.6       96         96
+fit    0     small brush stroke                1.0        2.0       96          2
+fit    0     live stroke: first segment        0.2        5.1       96          1
+fit    0     live stroke: later segments        0.4        2.0       96          1
+fit    0     live stroke: commit, then view        0.4        0.0       96          0
+
+50%    1     cold (first view)                 0.0       85.5       24        120
+50%    1     warm (no change)                  0.0        0.0       24          0
+50%    1     toggle top layer                  7.8       16.5       24        120
+50%    1     opacity of middle layer           7.2       75.2       24        120
+50%    1     small brush stroke                1.7        4.5       24          4
+50%    1     live stroke: first segment        0.3        6.9       24          2
+50%    1     live stroke: later segments        0.5        3.7       24          2
+50%    1     live stroke: commit, then view        0.6        0.0       24          0
+
+100%   0     cold (first view)                 0.0       43.3       48         48
+100%   0     warm (no change)                  0.0        0.0       48          0
+100%   0     toggle top layer                  4.1        5.8       48         48
+100%   0     opacity of middle layer           4.2       33.1       48         48
+100%   0     small brush stroke                0.9        1.8       48          2
+100%   0     live stroke: first segment        0.1        4.8       48          1
+100%   0     live stroke: later segments        0.4        1.7       48          1
+100%   0     live stroke: commit, then view        0.3        0.0       48          0
+
+history steps 168, cached display tiles 48

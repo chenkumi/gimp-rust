@@ -1,0 +1,11 @@
+[package]
+name = "gimp-engine-mem"
+version = "0.0.0"
+description = "gimp-engine 的記憶體內參考實作(垂直切片):稀疏分塊、COW、Undo、合成快取。"
+edition.workspace = true
+publish.workspace = true
+
+[dependencies]
+gimp-engine = { path = "../gimp-engine" }
+png = "0.17"
+rayon = "1"

@@ -1,0 +1,13 @@
+[package]
+name = "gpu-composite"
+version = "0.0.0"
+edition = "2024"
+publish = false
+
+# 獨立 workspace:wgpu 版本跟 NSH 走(nsh-gpu 重新匯出的 wgpu),與根 workspace 的 lockfile 分開。
+[workspace]
+
+[dependencies]
+nsh-gpu = { path = "D:/GitHub/nsh-main/crates/nsh-gpu" }
+gimp-engine = { path = "../../crates/gimp-engine" }
+gimp-engine-mem = { path = "../../crates/gimp-engine-mem" }

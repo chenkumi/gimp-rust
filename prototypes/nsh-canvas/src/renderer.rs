@@ -1,0 +1,474 @@
+//! NSH GPU view renderer, running on NSH's render thread.
+//!
+//! The engine session is shared with the UI thread (process-global, see `crate::session`). This thread owns a
+//! `TileWorker` that pulls display tiles from the engine in the background, uploads changed tiles as wgpu
+//! textures and draws the visible ones with a textured-quad pipeline. The UI thread only sends the viewport and
+//! a model serial as props.
+
+use std::collections::HashMap;
+use std::time::{Duration, Instant};
+
+use app_core::ants::{AntVertex, push_dashes};
+use app_core::{TILE, TileWorker, Viewport};
+use gimp_engine::render::DisplayTileKey;
+use nsh_core::JsonValue;
+use nsh_gpu::{GpuContext, GpuFrame, GpuRenderer, wgpu};
+
+const WGSL: &str = r#"
+struct U { rect: vec4<f32>, view: vec2<f32>, pad: vec2<f32> };
+@group(0) @binding(0) var<uniform> u: U;
+@group(0) @binding(1) var tex: texture_2d<f32>;
+@group(0) @binding(2) var samp: sampler;
+struct VOut { @builtin(position) pos: vec4<f32>, @location(0) uv: vec2<f32> };
+
+@vertex
+fn vs(@builtin(vertex_index) i: u32) -> VOut {
+    var c = array<vec2<f32>, 6>(
+        vec2<f32>(0.0, 0.0), vec2<f32>(1.0, 0.0), vec2<f32>(0.0, 1.0),
+        vec2<f32>(0.0, 1.0), vec2<f32>(1.0, 0.0), vec2<f32>(1.0, 1.0));
+    let uv = c[i];
+    let p = u.rect.xy + uv * u.rect.zw;
+    var o: VOut;
+    o.pos = vec4<f32>(p.x / u.view.x * 2.0 - 1.0, 1.0 - p.y / u.view.y * 2.0, 0.0, 1.0);
+    o.uv = uv;
+    return o;
+}
+
+@fragment
+fn fs(i: VOut) -> @location(0) vec4<f32> {
+    return textureSample(tex, samp, i.uv);
+}
+"#;
+
+/// Marching ants and rubber bands: thin quads, already in clip space, shaded black or white.
+const LINE_WGSL: &str = r#"
+struct VOut { @builtin(position) pos: vec4<f32>, @location(0) shade: f32 };
+@vertex
+fn vs(@location(0) p: vec2<f32>, @location(1) s: f32) -> VOut {
+    var o: VOut;
+    o.pos = vec4<f32>(p, 0.0, 1.0);
+    o.shade = s;
+    return o;
+}
+@fragment
+fn fs(i: VOut) -> @location(0) vec4<f32> {
+    return vec4<f32>(i.shade, i.shade, i.shade, 1.0);
+}
+"#;
+
+/// Marching speed, physical pixels per second.
+const ANTS_SPEED: f32 = 14.0;
+/// Upper bound on dash vertices per frame, so a pathological outline cannot stall the frame.
+const MAX_LINE_VERTICES: usize = 300_000;
+struct Gpu {
+    format: wgpu::TextureFormat,
+    line_pipeline: wgpu::RenderPipeline,
+    pipeline: wgpu::RenderPipeline,
+    layout: wgpu::BindGroupLayout,
+    linear: wgpu::Sampler,
+    nearest: wgpu::Sampler,
+}
+
+struct Tile {
+    w: u32,
+    h: u32,
+    texture: wgpu::Texture,
+    uniform: wgpu::Buffer,
+    bind_linear: wgpu::BindGroup,
+    bind_nearest: wgpu::BindGroup,
+    last_used: u64,
+}
+
+#[derive(Default)]
+pub struct CanvasRenderer {
+    worker: Option<TileWorker>,
+    gpu: Option<Gpu>,
+    tiles: HashMap<DisplayTileKey, Tile>,
+    visible: Vec<DisplayTileKey>,
+    level: u8,
+    frame_no: u64,
+
+    /// Viewport from the UI thread: zoom and pan in points. `None` = fit the window.
+    ui_vp: Option<[f32; 3]>,
+    /// Rubber band of a selection drag: `[kind (0 rect, 1 ellipse), x0, y0, x1, y1]` in image coordinates.
+    rubber: Option<[f32; 5]>,
+    line_buffer: Option<(wgpu::Buffer, usize)>,
+    started: Option<Instant>,
+    scenario: bool,
+    announced_ready: bool,
+    animate_until: Option<Instant>,
+
+    last_render: Option<Instant>,
+    last_work_ms: f32,
+    fps_ema: f32,
+    hud_at: u64,
+}
+
+impl CanvasRenderer {
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    fn touch(&mut self) {
+        self.animate_until = Some(Instant::now() + Duration::from_millis(1500));
+    }
+
+    fn build_gpu(device: &wgpu::Device, format: wgpu::TextureFormat) -> Gpu {
+        let module = device.create_shader_module(wgpu::ShaderModuleDescriptor {
+            label: Some("canvas tiles"),
+            source: wgpu::ShaderSource::Wgsl(WGSL.into()),
+        });
+        let entry = |binding, visibility, ty| wgpu::BindGroupLayoutEntry { binding, visibility, ty, count: None };
+        let layout = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
+            label: Some("canvas tiles"),
+            entries: &[
+                entry(
+                    0,
+                    wgpu::ShaderStages::VERTEX,
+                    wgpu::BindingType::Buffer {
+                        ty: wgpu::BufferBindingType::Uniform,
+                        has_dynamic_offset: false,
+                        min_binding_size: None,
+                    },
+                ),
+                entry(
+                    1,
+                    wgpu::ShaderStages::FRAGMENT,
+                    wgpu::BindingType::Texture {
+                        sample_type: wgpu::TextureSampleType::Float { filterable: true },
+                        view_dimension: wgpu::TextureViewDimension::D2,
+                        multisampled: false,
+                    },
+                ),
+                entry(2, wgpu::ShaderStages::FRAGMENT, wgpu::BindingType::Sampler(wgpu::SamplerBindingType::Filtering)),
+            ],
+        });
+        let pipeline_layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
+            label: None,
+            bind_group_layouts: &[Some(&layout)],
+            immediate_size: 0,
+        });
+        let pipeline = device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+            label: Some("canvas tiles"),
+            layout: Some(&pipeline_layout),
+            vertex: wgpu::VertexState {
+                module: &module,
+                entry_point: Some("vs"),
+                compilation_options: Default::default(),
+                buffers: &[],
+            },
+            primitive: wgpu::PrimitiveState::default(),
+            depth_stencil: None,
+            multisample: wgpu::MultisampleState::default(),
+            fragment: Some(wgpu::FragmentState {
+                module: &module,
+                entry_point: Some("fs"),
+                compilation_options: Default::default(),
+                // Engine tiles are premultiplied BGRA; the canvas is opaque so blending is not needed.
+                targets: &[Some(wgpu::ColorTargetState { format, blend: None, write_mask: wgpu::ColorWrites::ALL })],
+            }),
+            multiview_mask: None,
+            cache: None,
+        });
+        let sampler = |filter| {
+            device.create_sampler(&wgpu::SamplerDescriptor { mag_filter: filter, min_filter: filter, ..Default::default() })
+        };
+        let line_module = device.create_shader_module(wgpu::ShaderModuleDescriptor {
+            label: Some("selection lines"),
+            source: wgpu::ShaderSource::Wgsl(LINE_WGSL.into()),
+        });
+        let line_layout =
+            device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor { label: None, bind_group_layouts: &[], immediate_size: 0 });
+        let line_pipeline = device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+            label: Some("selection lines"),
+            layout: Some(&line_layout),
+            vertex: wgpu::VertexState {
+                module: &line_module,
+                entry_point: Some("vs"),
+                compilation_options: Default::default(),
+                buffers: &[Some(wgpu::VertexBufferLayout {
+                    array_stride: std::mem::size_of::<AntVertex>() as u64,
+                    step_mode: wgpu::VertexStepMode::Vertex,
+                    attributes: &wgpu::vertex_attr_array![0 => Float32x2, 1 => Float32],
+                })],
+            },
+            primitive: wgpu::PrimitiveState::default(),
+            depth_stencil: None,
+            multisample: wgpu::MultisampleState::default(),
+            fragment: Some(wgpu::FragmentState {
+                module: &line_module,
+                entry_point: Some("fs"),
+                compilation_options: Default::default(),
+                targets: &[Some(wgpu::ColorTargetState { format, blend: None, write_mask: wgpu::ColorWrites::ALL })],
+            }),
+            multiview_mask: None,
+            cache: None,
+        });
+        Gpu { format, line_pipeline, pipeline, layout, linear: sampler(wgpu::FilterMode::Linear), nearest: sampler(wgpu::FilterMode::Nearest) }
+    }
+
+    fn make_tile(device: &wgpu::Device, gpu: &Gpu, w: u32, h: u32) -> Tile {
+        let texture = device.create_texture(&wgpu::TextureDescriptor {
+            label: Some("tile"),
+            size: wgpu::Extent3d { width: w, height: h, depth_or_array_layers: 1 },
+            mip_level_count: 1,
+            sample_count: 1,
+            dimension: wgpu::TextureDimension::D2,
+            format: wgpu::TextureFormat::Bgra8Unorm,
+            usage: wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_DST,
+            view_formats: &[],
+        });
+        let uniform = device.create_buffer(&wgpu::BufferDescriptor {
+            label: Some("tile uniform"),
+            size: 32,
+            usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
+            mapped_at_creation: false,
+        });
+        let view = texture.create_view(&Default::default());
+        let bind = |sampler: &wgpu::Sampler| {
+            device.create_bind_group(&wgpu::BindGroupDescriptor {
+                label: Some("tile"),
+                layout: &gpu.layout,
+                entries: &[
+                    wgpu::BindGroupEntry { binding: 0, resource: uniform.as_entire_binding() },
+                    wgpu::BindGroupEntry { binding: 1, resource: wgpu::BindingResource::TextureView(&view) },
+                    wgpu::BindGroupEntry { binding: 2, resource: wgpu::BindingResource::Sampler(sampler) },
+                ],
+            })
+        };
+        let (bind_linear, bind_nearest) = (bind(&gpu.linear), bind(&gpu.nearest));
+        Tile { w, h, texture, uniform, bind_linear, bind_nearest, last_used: 0 }
+    }
+}
+
+impl GpuRenderer for CanvasRenderer {
+    fn prepare(&mut self, _cx: &GpuContext<'_>) {
+        self.worker = Some(TileWorker::spawn(crate::session().clone()));
+    }
+
+    fn set_prop(&mut self, name: &str, value: Option<&JsonValue>) {
+        match name {
+            "vp" => {
+                self.ui_vp = value.and_then(|v| {
+                    let a = v.as_array()?;
+                    Some([a.first()?.as_f64()? as f32, a.get(1)?.as_f64()? as f32, a.get(2)?.as_f64()? as f32])
+                });
+                self.touch();
+            }
+            // Any model change (layer toggled, task progress, ...) must produce a frame.
+            "serial" => self.touch(),
+            "rubber" => {
+                self.rubber = value.and_then(|v| {
+                    let a = v.as_array()?;
+                    let f = |i: usize| a.get(i).and_then(JsonValue::as_f64).map(|x| x as f32);
+                    Some([f(0)?, f(1)?, f(2)?, f(3)?, f(4)?])
+                });
+                self.touch();
+            }
+            "scenario" => self.scenario = value.and_then(JsonValue::as_bool).unwrap_or(false),
+            _ => {}
+        }
+    }
+
+    fn animating(&self) -> bool {
+        self.scenario
+            || self.rubber.is_some()
+            || crate::session().model().selection_bounds.is_some()
+            || self.animate_until.is_some_and(|t| Instant::now() < t)
+            || crate::session().model().task.is_some()
+    }
+
+    fn render(&mut self, frame: &mut GpuFrame<'_>) {
+        let started = Instant::now();
+        let session = crate::session();
+        let (device, queue) = (frame.device().clone(), frame.queue().clone());
+        let format = frame.format();
+        let (vw, vh) = (frame.width() as f32, frame.height() as f32);
+        let scale = frame.scale();
+
+        if let Some(prev) = self.last_render {
+            let dt = started.duration_since(prev).as_secs_f32() * 1000.0;
+            self.fps_ema = if self.fps_ema == 0.0 { 1000.0 / dt } else { self.fps_ema * 0.9 + 100.0 / dt };
+        }
+        self.last_render = Some(started);
+        session.frame_tick();
+
+        if self.gpu.as_ref().is_none_or(|g| g.format != format) {
+            self.gpu = Some(Self::build_gpu(&device, format));
+            self.tiles.clear();
+        }
+
+        let (iw, ih) = session.image_size();
+        let vp = match self.ui_vp {
+            Some([z, px, py]) => Viewport { zoom: z * scale, pan_x: px * scale, pan_y: py * scale },
+            None => Viewport::fit(iw as f32, ih as f32, vw, vh),
+        };
+        let worker = self.worker.as_ref().expect("prepared");
+        worker.set_view(vp, (vw, vh));
+
+        self.frame_no += 1;
+        let frame_no = self.frame_no;
+        let gpu = self.gpu.as_ref().expect("gpu");
+
+        // Upload tiles the worker finished.
+        let mut uploads = 0;
+        for f in worker.poll() {
+            for t in &f.changed {
+                let tile = match self.tiles.get_mut(&t.key) {
+                    Some(tile) if (tile.w, tile.h) == (t.width, t.height) => tile,
+                    _ => self.tiles.entry(t.key).insert_entry(Self::make_tile(&device, gpu, t.width, t.height)).into_mut(),
+                };
+                queue.write_texture(
+                    tile.texture.as_image_copy(),
+                    &t.data,
+                    wgpu::TexelCopyBufferLayout { offset: 0, bytes_per_row: Some(t.width * 4), rows_per_image: Some(t.height) },
+                    wgpu::Extent3d { width: t.width, height: t.height, depth_or_array_layers: 1 },
+                );
+                uploads += 1;
+            }
+            self.level = f.level;
+            self.visible = f.visible.clone();
+            session.presented(f.revision, f.pulled_at);
+            if !self.announced_ready {
+                self.announced_ready = true;
+                frame.emit("ready", serde_json::json!({}));
+            }
+        }
+
+        if uploads > 0 {
+            crate::note_upload();
+        }
+
+        // Position and draw the visible tiles.
+        let step = (1u32 << self.level) as f32;
+        let mut drawn = Vec::with_capacity(self.visible.len());
+        for key in &self.visible {
+            let Some(tile) = self.tiles.get_mut(key) else { continue };
+            tile.last_used = frame_no;
+            let (ox, oy) = ((key.tx * TILE) as f32, (key.ty * TILE) as f32);
+            let to_screen = |lx: f32, ly: f32| ((lx * step) * vp.zoom + vp.pan_x, (ly * step) * vp.zoom + vp.pan_y);
+            let (sx, sy) = to_screen(ox, oy);
+            let (ex, ey) = to_screen(ox + tile.w as f32, oy + tile.h as f32);
+            let data: [f32; 8] = [sx, sy, ex - sx, ey - sy, vw, vh, 0.0, 0.0];
+            queue.write_buffer(&tile.uniform, 0, f32s_as_bytes(&data));
+            drawn.push(*key);
+        }
+
+        // Marching ants for the selection, plus the rubber band of a drag in progress.
+        let started_at = *self.started.get_or_insert(started);
+        let phase = started.duration_since(started_at).as_secs_f32() * ANTS_SPEED * scale;
+        let mut lines: Vec<AntVertex> = Vec::new();
+        let to_px = |x: f32, y: f32| (x * vp.zoom + vp.pan_x, y * vp.zoom + vp.pan_y);
+        let half = 0.5 * scale.max(1.0);
+        if session.model().selection_bounds.is_some() {
+            let outline = session.selection_outline_ready();
+            for l in &outline.loops {
+                let pts: Vec<(f32, f32)> = l.iter().map(|p| to_px(p.x as f32, p.y as f32)).collect();
+                push_dashes(&mut lines, &pts, phase, half, (vw, vh), MAX_LINE_VERTICES);
+            }
+        }
+        if let Some([kind, x0, y0, x1, y1]) = self.rubber {
+            let pts: Vec<(f32, f32)> = if kind < 0.5 {
+                // Same corner order and direction as the selection outline (left edge down first), so the dashes
+                // of the band and of the ants that replace it line up.
+                let (lx, rx, ty, by) = (x0.min(x1), x0.max(x1), y0.min(y1), y0.max(y1));
+                vec![to_px(lx, ty), to_px(lx, by), to_px(rx, by), to_px(rx, ty)]
+            } else {
+                let (cx, cy, rx, ry) = ((x0 + x1) / 2.0, (y0 + y1) / 2.0, (x1 - x0).abs() / 2.0, (y1 - y0).abs() / 2.0);
+                (0..128)
+                    .map(|i| {
+                        let a = i as f32 / 128.0 * std::f32::consts::TAU;
+                        to_px(cx + rx * a.cos(), cy + ry * a.sin())
+                    })
+                    .collect()
+            };
+            // Marching like the ants (same phase), so the hand-over is not a jump in the dash pattern.
+            push_dashes(&mut lines, &pts, phase, half, (vw, vh), MAX_LINE_VERTICES);
+        }
+        lines.truncate(lines.len() / 6 * 6);
+        let line_count = lines.len();
+        if line_count > 0 {
+            let bytes = line_count * std::mem::size_of::<AntVertex>();
+            if self.line_buffer.as_ref().is_none_or(|(_, cap)| *cap < bytes) {
+                let cap = bytes.next_power_of_two().max(64 * 1024);
+                let buffer = device.create_buffer(&wgpu::BufferDescriptor {
+                    label: Some("selection lines"),
+                    size: cap as u64,
+                    usage: wgpu::BufferUsages::VERTEX | wgpu::BufferUsages::COPY_DST,
+                    mapped_at_creation: false,
+                });
+                self.line_buffer = Some((buffer, cap));
+            }
+            let (buf, _) = self.line_buffer.as_ref().expect("buffer");
+            // SAFETY: `AntVertex` is `repr(C)` with only f32 fields.
+            let raw = unsafe { std::slice::from_raw_parts(lines.as_ptr().cast::<u8>(), bytes) };
+            queue.write_buffer(buf, 0, raw);
+        }
+
+        {
+            let target = frame.target().clone();
+            let mut pass = frame.encoder().begin_render_pass(&wgpu::RenderPassDescriptor {
+                label: Some("canvas"),
+                color_attachments: &[Some(wgpu::RenderPassColorAttachment {
+                    view: &target,
+                    depth_slice: None,
+                    resolve_target: None,
+                    ops: wgpu::Operations {
+                        load: wgpu::LoadOp::Clear(wgpu::Color { r: 0.17, g: 0.17, b: 0.17, a: 1.0 }),
+                        store: wgpu::StoreOp::Store,
+                    },
+                })],
+                depth_stencil_attachment: None,
+                timestamp_writes: None,
+                occlusion_query_set: None,
+                multiview_mask: None,
+            });
+            pass.set_pipeline(&gpu.pipeline);
+            let nearest = vp.zoom >= 1.0;
+            for key in &drawn {
+                let tile = &self.tiles[key];
+                pass.set_bind_group(0, if nearest { &tile.bind_nearest } else { &tile.bind_linear }, &[]);
+                pass.draw(0..6, 0..1);
+            }
+            if line_count > 0 {
+                if let Some((buf, _)) = &self.line_buffer {
+                    pass.set_pipeline(&gpu.line_pipeline);
+                    pass.set_vertex_buffer(0, buf.slice(..));
+                    pass.draw(0..line_count as u32, 0..1);
+                }
+            }
+        }
+
+        // Evict textures unused for ~4 s and tell the worker to resend them if they are needed again.
+        let stale: Vec<DisplayTileKey> =
+            self.tiles.iter().filter(|(_, t)| frame_no.saturating_sub(t.last_used) > 240).map(|(k, _)| *k).collect();
+        for k in &stale {
+            self.tiles.remove(k);
+        }
+        worker.forget(stale);
+
+        self.last_work_ms = started.elapsed().as_secs_f32() * 1000.0;
+        if frame_no >= self.hud_at {
+            self.hud_at = frame_no + 20;
+            frame.emit(
+                "hud",
+                serde_json::json!({
+                    "text": format!(
+                        "{:.0}%  level {}  tiles {}  uploads {uploads}  render {:.2} ms  {:.0} fps  rev {}",
+                        vp.zoom / scale * 100.0,
+                        self.level,
+                        self.tiles.len(),
+                        self.last_work_ms,
+                        self.fps_ema,
+                        session.model().revision,
+                    )
+                }),
+            );
+        }
+    }
+}
+
+fn f32s_as_bytes(v: &[f32; 8]) -> &[u8] {
+    // SAFETY: f32 has no padding and every bit pattern is a valid u8.
+    unsafe { std::slice::from_raw_parts(v.as_ptr().cast::<u8>(), std::mem::size_of_val(v)) }
+}

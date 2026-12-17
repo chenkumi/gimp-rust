@@ -1,0 +1,45 @@
+//! Overlays are drawn by the front end on top of the image; they are not document content, and changing them never
+//! invalidates an image tile.
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum OverlayStyle {
+    /// Black / white dashes (selection rubber band).
+    Rubber,
+    Guide,
+    Handle,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum HandleKind {
+    Square,
+    Circle,
+}
+
+/// Coordinates are image coordinates.
+#[derive(Clone, Debug, PartialEq)]
+pub enum OverlayShape {
+    Polyline { points: Vec<(f32, f32)>, closed: bool },
+    Rect { from: (f32, f32), to: (f32, f32) },
+    Ellipse { from: (f32, f32), to: (f32, f32) },
+    Handle { at: (f32, f32), kind: HandleKind },
+    Crosshair { at: (f32, f32) },
+}
+
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Overlay {
+    pub shapes: Vec<(OverlayStyle, OverlayShape)>,
+}
+
+impl Overlay {
+    pub fn empty() -> Self {
+        Self::default()
+    }
+
+    pub fn single(style: OverlayStyle, shape: OverlayShape) -> Self {
+        Self { shapes: vec![(style, shape)] }
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.shapes.is_empty()
+    }
+}

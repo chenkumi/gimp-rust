@@ -1,0 +1,27 @@
+image 6000x4000, 10 dense layers (Multiply every 3), viewport 3840x2160, median of 5
+
+setup 471 ms, storage tiles 3840 (~960 MiB)
+
+zoom   level scenario                      edit ms   ready ms    tiles recomputed
+fit    0     cold (first view)                 0.0      167.1       96         96
+fit    0     warm (no change)                  0.0        0.0       96          0
+fit    0     toggle top layer                  5.8       51.9       96         96
+       per render, ms:  wall[l0 23.4 | store 36.5 | mip-loop 0.0]  cpu(sum over threads)[init 71.9 blend 95.8 snapshot 0.0 swap 31.8 | mip gather 0.0 avg 0.0 insert 0.0]
+fit    0     opacity of middle layer           6.2      114.0       96         96
+fit    0     small brush stroke                1.0        3.2       96          2
+
+50%    1     cold (first view)                 0.0      184.3       24        120
+50%    1     warm (no change)                  0.0        0.0       24          0
+50%    1     toggle top layer                  7.5      127.6       24        120
+       per render, ms:  wall[l0 22.5 | store 37.0 | mip-loop 71.9]  cpu(sum over threads)[init 61.3 blend 89.0 snapshot 0.0 swap 24.7 | mip gather 29.9 avg 28.7 insert 6.9]
+50%    1     opacity of middle layer           7.4      172.2       24        120
+50%    1     small brush stroke                1.1        8.7       24          4
+
+100%   0     cold (first view)                 0.0       72.8       48         48
+100%   0     warm (no change)                  0.0        0.0       48          0
+100%   0     toggle top layer                  3.7       27.9       48         48
+       per render, ms:  wall[l0 11.7 | store 20.0 | mip-loop 0.1]  cpu(sum over threads)[init 34.9 blend 46.7 snapshot 0.0 swap 13.7 | mip gather 0.0 avg 0.0 insert 0.0]
+100%   0     opacity of middle layer           3.9       66.1       48         48
+100%   0     small brush stroke                1.0        3.2       48          2
+
+history steps 75, cached display tiles 48

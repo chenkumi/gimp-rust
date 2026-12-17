@@ -1,0 +1,29 @@
+[package]
+name = "nsh-canvas"
+version = "0.0.0"
+edition = "2024"
+publish = false
+
+# 獨立 workspace:NSH 依賴很多,不與其他原型共用 lockfile。
+[workspace]
+
+[dependencies]
+nsh-core = { path = "D:/GitHub/nsh-main/crates/nsh-core" }
+nsh-gpu = { path = "D:/GitHub/nsh-main/crates/nsh-gpu" }
+app-core = { path = "../../crates/app-core" }
+gimp-engine = { path = "../../crates/gimp-engine" }
+nsh-base = { path = "D:/GitHub/nsh-main/crates/nsh-base" }
+serde_json = "1"
+env_logger = "0.11"
+
+[target.'cfg(target_os = "windows")'.dependencies]
+nsh-platform-windows = { path = "D:/GitHub/nsh-main/crates/nsh-platform-windows" }
+
+[target.'cfg(target_os = "macos")'.dependencies]
+nsh-platform-macos = { path = "D:/GitHub/nsh-main/crates/nsh-platform-macos" }
+
+[target.'cfg(target_os = "linux")'.dependencies]
+nsh-platform-linux = { path = "D:/GitHub/nsh-main/crates/nsh-platform-linux" }
+
+[profile.dev.package."*"]
+opt-level = 3

@@ -1,0 +1,7 @@
+﻿target/
+bench-*.txt
+*.log
+out.txt
+err.txt
+!docs/bench-*.txt
+stroke-trace.txt

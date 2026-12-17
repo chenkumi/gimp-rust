@@ -1,0 +1,24 @@
+image 6000x4000, 10 dense layers, viewport 3840x2160, median of 5
+
+setup 457 ms, storage tiles 3840 (~960 MiB)
+
+zoom   level scenario                      edit ms   ready ms    tiles recomputed
+fit    0     cold (first view)                 0.0      399.0       96         96
+fit    0     warm (no change)                  0.0        0.0       96          0
+fit    0     toggle top layer                  6.5      403.0       96         96
+fit    0     opacity of middle layer           6.2      384.4       96         96
+fit    0     small brush stroke                1.1       22.3       96          2
+
+50%    1     cold (first view)                 0.0      396.0       24        120
+50%    1     warm (no change)                  0.0        0.0       24          0
+50%    1     toggle top layer                  7.7      420.0       24        120
+50%    1     opacity of middle layer           7.2      424.0       24        120
+50%    1     small brush stroke                1.2       27.9       24          4
+
+100%   0     cold (first view)                 0.0      195.4       48         48
+100%   0     warm (no change)                  0.0        0.0       48          0
+100%   0     toggle top layer                  3.8      171.6       48         48
+100%   0     opacity of middle layer           3.7      188.2       48         48
+100%   0     small brush stroke                1.0       21.9       48          2
+
+history steps 75, cached display tiles 48

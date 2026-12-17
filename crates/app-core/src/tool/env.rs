@@ -1,0 +1,33 @@
+//! The read-only snapshot a tool gets with every event.
+
+use gimp_engine::{DocId, LayerId, Rect, Rgba, Size};
+
+use super::ToolOptions;
+use crate::LayerRow;
+
+/// Synchronous pixel reads (colour picker, hover readout). Runs on the engine thread of the front end, so it must be
+/// cheap: one pixel, from cached tiles, never a whole-canvas composite.
+pub trait ToolQuery {
+    /// `at` in document coordinates; `merged` samples the composite, otherwise the active layer. `None` outside the
+    /// image. Reads committed content only (no pending preview), un-premultiplied, in the document's colour space.
+    fn sample_pixel(&self, at: (i32, i32), merged: bool) -> Option<Rgba>;
+}
+
+pub struct ToolEnv<'a> {
+    pub doc: DocId,
+    /// If it changes during an interaction the tool must re-validate its state.
+    pub revision: u64,
+    pub doc_size: Size,
+    pub active_layer: Option<LayerId>,
+    pub layers: &'a [LayerRow],
+    pub selection_bounds: Option<Rect>,
+    pub selection_gen: u64,
+    /// Commands of this document that have not finished yet. The environment may be older than the commands the tool
+    /// just sent.
+    pub in_flight: usize,
+    pub fg: Rgba,
+    pub bg: Rgba,
+    /// This tool's current option values.
+    pub options: &'a ToolOptions,
+    pub query: &'a dyn ToolQuery,
+}

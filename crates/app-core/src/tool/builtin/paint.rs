@@ -1,0 +1,413 @@
+//! Brush and eraser: one transaction from press to release.
+//!
+//! The stroke is `BeginTransaction`, `StrokeBegin`, one `StrokeSegment` per pointer event (merged by the executor if the
+//! engine falls behind), `StrokeEnd`, `CommitTransaction`: one undo step. Escape, a lost pointer or a failed command
+//! aborts it and leaves the document untouched.
+//!
+//! The stabilizer (`crate::stabilizer`) only knows positions. Pressure, tilt and time of the engine samples are
+//! interpolated between the raw samples that produced them: points a stabilizer emits for one raw sample (smoothing
+//! lags, curve filling adds points) get values stepped linearly from the previous raw sample to this one.
+//!
+//! GIMP alignment (`app/paint/gimppaintoptions.c`, `app/tools/gimppaintoptions-gui.c` defaults): size 20, spacing 0.1,
+//! colour = the foreground. Not aligned: hardness is fixed at 0.8 (engine brush has no GIMP brush set), no dynamics,
+//! opacity or paint mode; "Smooth stroke" defaults to our `Smooth` stabilizer instead of GIMP's "off".
+
+use gimp_engine::command::{BrushSettings, StrokeSample};
+use gimp_engine::{Command, DocId};
+
+use super::options::{paint_options, stabilizer_kind};
+use crate::stabilizer::{Pt, RawSample, StrokeContext, StrokeStabilizer};
+use crate::tool::{
+    Action, ControlAction, ControlReason, Key, KeyEvent, Mods, PointerEvent, PointerPhase, Shortcut, Tool, ToolEnv, ToolId,
+    ToolInfo, ToolOutput, ToolTraits,
+};
+use crate::StabilizerKind;
+
+pub const PAINTBRUSH: &str = "gimp:paintbrush";
+pub const ERASER: &str = "gimp:eraser";
+
+/// Shortcuts from `gimppaintbrushtool.c` ("P") and `gimperasertool.c` ("<shift>E").
+pub fn paintbrush_info() -> ToolInfo {
+    info(PAINTBRUSH, "Paintbrush", "paintbrush", Shortcut { key: Key::Char('p'), mods: Mods::default() })
+}
+
+pub fn eraser_info() -> ToolInfo {
+    info(ERASER, "Eraser", "eraser", Shortcut { key: Key::Char('e'), mods: Mods { shift: true, ..Mods::default() } })
+}
+
+fn info(id: &str, label: &str, icon: &str, shortcut: Shortcut) -> ToolInfo {
+    ToolInfo {
+        id: ToolId::new(id),
+        label: label.into(),
+        group: "Paint".into(),
+        icon: icon.into(),
+        shortcut: Some(shortcut),
+        options: paint_options(),
+        traits: ToolTraits::default(),
+    }
+}
+
+/// One raw sample's pen state.
+#[derive(Clone, Copy, Debug, PartialEq)]
+struct Pen {
+    pressure: f32,
+    tilt: (f32, f32),
+    time_ms: f32,
+}
+
+/// Engine samples for the points a stabilizer emitted for one raw sample: pressure, tilt and time step linearly from
+/// `prev` to `cur`, so the last point carries `cur`'s values.
+fn engine_samples(prev: Pen, cur: Pen, pts: &[Pt]) -> Vec<StrokeSample> {
+    let n = pts.len() as f32;
+    pts.iter()
+        .enumerate()
+        .map(|(i, &pos)| {
+            let t = (i + 1) as f32 / n;
+            let l = |a: f32, b: f32| a + (b - a) * t;
+            StrokeSample {
+                pos,
+                pressure: l(prev.pressure, cur.pressure),
+                tilt: (l(prev.tilt.0, cur.tilt.0), l(prev.tilt.1, cur.tilt.1)),
+                time_ms: l(prev.time_ms, cur.time_ms).max(0.0) as u32,
+            }
+        })
+        .collect()
+}
+
+struct Stroke {
+    doc: DocId,
+    stabilizer: Box<dyn StrokeStabilizer>,
+    ctx: StrokeContext,
+    start_us: u64,
+    last: Pen,
+}
+
+pub struct PaintTool {
+    info: ToolInfo,
+    erase: bool,
+    stroke: Option<Stroke>,
+}
+
+impl PaintTool {
+    pub fn paintbrush() -> Self {
+        Self { info: paintbrush_info(), erase: false, stroke: None }
+    }
+
+    pub fn eraser() -> Self {
+        Self { info: eraser_info(), erase: true, stroke: None }
+    }
+
+    fn label(&self) -> &'static str {
+        if self.erase { "Erase Stroke" } else { "Paint Stroke" }
+    }
+
+    fn segment(doc: DocId, samples: Vec<StrokeSample>) -> Vec<Action> {
+        if samples.is_empty() { vec![] } else { vec![Action::TxExecute(Command::StrokeSegment { doc, samples })] }
+    }
+
+    /// Feeds raw samples through the stabilizer and returns the actions for the engine points that came out.
+    fn feed(&mut self, e: &PointerEvent) -> Vec<Action> {
+        let Some(s) = &mut self.stroke else { return vec![] };
+        let mut out = Vec::new();
+        let raws = e
+            .coalesced
+            .iter()
+            .map(|c| (c.pos, c.pressure, c.tilt, c.time_us))
+            .chain(std::iter::once((e.pos, e.pressure, e.tilt, e.time_us)));
+        for (pos, pressure, tilt, time_us) in raws {
+            let time = time_us.saturating_sub(s.start_us) as f32 / 1e6;
+            let cur = Pen { pressure, tilt, time_ms: time * 1000.0 };
+            let pts = s.stabilizer.push(RawSample { pos, time }, &s.ctx);
+            out.extend(engine_samples(s.last, cur, &pts));
+            s.last = cur;
+        }
+        Self::segment(s.doc, out)
+    }
+
+    /// Normal end: the tail of the stabilizer, `StrokeEnd`, commit.
+    fn finish(&mut self) -> Vec<Action> {
+        let Some(mut s) = self.stroke.take() else { return vec![] };
+        let tail = s.stabilizer.finish(&s.ctx);
+        let mut actions = Self::segment(s.doc, engine_samples(s.last, s.last, &tail));
+        actions.push(Action::TxExecute(Command::StrokeEnd { doc: s.doc }));
+        actions.push(Action::CommitTransaction);
+        actions
+    }
+
+    fn abort(&mut self) -> Vec<Action> {
+        if self.stroke.take().is_some() { vec![Action::AbortTransaction] } else { vec![] }
+    }
+}
+
+impl Tool for PaintTool {
+    fn info(&self) -> &ToolInfo {
+        &self.info
+    }
+
+    fn busy(&self) -> bool {
+        self.stroke.is_some()
+    }
+
+    fn control(&mut self, action: ControlAction, _: ControlReason, _: &ToolEnv) -> ToolOutput {
+        let actions = match action {
+            ControlAction::Commit => self.finish(),
+            ControlAction::Halt => self.abort(),
+        };
+        ToolOutput { actions, ..Default::default() }
+    }
+
+    fn pointer(&mut self, e: &PointerEvent, env: &ToolEnv) -> ToolOutput {
+        let actions = match e.phase {
+            PointerPhase::Down => {
+                if self.stroke.is_some() {
+                    return ToolOutput::none();
+                }
+                let Some(layer) = env.active_layer else {
+                    return ToolOutput::action(Action::Message("No active layer".into()));
+                };
+                let size = env.options.float("size").unwrap_or(20.0) as f32;
+                let spacing = env.options.float("spacing").unwrap_or(0.1) as f32;
+                let kind = match env.options.get("stabilizer") {
+                    Some(gimp_engine::Value::String(n)) => stabilizer_kind(n).unwrap_or_default(),
+                    _ => StabilizerKind::default(),
+                };
+                let ctx = StrokeContext { image_per_screen: e.image_per_screen.max(1e-3), step: (size * 0.25).max(1.0) };
+                let mut stabilizer = kind.create();
+                stabilizer.begin(RawSample { pos: e.pos, time: 0.0 }, &ctx);
+                let first = Pen { pressure: e.pressure, tilt: e.tilt, time_ms: 0.0 };
+                self.stroke = Some(Stroke { doc: env.doc, stabilizer, ctx, start_us: e.time_us, last: first });
+                let brush = BrushSettings { brush: "round".into(), size, hardness: 0.8, spacing, color: env.fg, erase: self.erase };
+                let mut a = vec![
+                    Action::BeginTransaction { label: self.label().into() },
+                    Action::TxExecute(Command::StrokeBegin { doc: env.doc, layer: layer, brush }),
+                ];
+                a.extend(Self::segment(
+                    env.doc,
+                    vec![StrokeSample { pos: e.pos, pressure: e.pressure, tilt: e.tilt, time_ms: 0 }],
+                ));
+                a
+            }
+            PointerPhase::Move => self.feed(e),
+            // The release repeats the last move's position; it is not a new sample (the stabilizer's `finish` ends the
+            // stroke at the last position), otherwise a click would paint two dabs.
+            PointerPhase::Up => self.finish(),
+            PointerPhase::Cancel => self.abort(),
+            PointerPhase::Hover => vec![],
+        };
+        ToolOutput { actions, ..Default::default() }
+    }
+
+    fn key(&mut self, e: &KeyEvent, _: &ToolEnv) -> ToolOutput {
+        if e.pressed && e.key == Key::Escape && self.stroke.is_some() {
+            return ToolOutput { actions: self.abort(), consumed: true, ..Default::default() };
+        }
+        ToolOutput::none()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn pen(p: f32, tx: f32, t: f32) -> Pen {
+        Pen { pressure: p, tilt: (tx, 0.0), time_ms: t }
+    }
+
+    #[test]
+    fn engine_points_step_from_the_previous_raw_sample_to_this_one() {
+        let out = engine_samples(pen(0.2, 0.0, 0.0), pen(0.8, 30.0, 40.0), &[(1.0, 0.0), (2.0, 0.0), (3.0, 0.0)]);
+        let p: Vec<f32> = out.iter().map(|s| s.pressure).collect();
+        assert!((p[0] - 0.4).abs() < 1e-6 && (p[1] - 0.6).abs() < 1e-6 && (p[2] - 0.8).abs() < 1e-6, "{p:?}");
+        assert_eq!(out[2].tilt.0, 30.0); // the last point carries the current sample's values exactly
+        assert_eq!(out.iter().map(|s| s.time_ms).collect::<Vec<_>>(), [13, 26, 40]);
+    }
+
+    #[test]
+    fn the_shortcuts_are_gimps() {
+        assert_eq!(paintbrush_info().shortcut, Some(Shortcut { key: Key::Char('p'), mods: Mods::default() }));
+        let e = eraser_info().shortcut.unwrap();
+        assert_eq!((e.key, e.mods.shift, e.mods.ctrl, e.mods.alt), (Key::Char('e'), true, false, false));
+    }
+
+    #[test]
+    fn no_points_means_no_samples() {
+        assert!(engine_samples(pen(1.0, 0.0, 0.0), pen(1.0, 0.0, 8.0), &[]).is_empty());
+    }
+
+    #[test]
+    fn a_single_point_takes_the_current_values() {
+        let out = engine_samples(pen(0.2, 0.0, 0.0), pen(0.9, 0.0, 8.0), &[(5.0, 5.0)]);
+        assert_eq!(out.len(), 1);
+        assert_eq!(out[0].pressure, 0.9);
+        assert_eq!(out[0].time_ms, 8);
+    }
+
+    // ───────────── tool behaviour (no engine needed: the tool only produces actions) ─────────────
+
+    use gimp_engine::{LayerId, Rgba, Size, Value};
+
+    use crate::tool::{Button, PointerSample, PointerSource, ToolOptions, ToolQuery};
+
+    struct NoQuery;
+    impl ToolQuery for NoQuery {
+        fn sample_pixel(&self, _: (i32, i32), _: bool) -> Option<Rgba> {
+            None
+        }
+    }
+
+    fn with_env<R>(layer: Option<LayerId>, stabilizer: &str, f: impl FnOnce(&ToolEnv) -> R) -> R {
+        let mut options = ToolOptions::defaults(&paint_options());
+        options.set("stabilizer", Value::String(stabilizer.into()));
+        let env = ToolEnv {
+            doc: DocId(1),
+            revision: 0,
+            doc_size: Size { w: 100, h: 100 },
+            active_layer: layer,
+            layers: &[],
+            selection_bounds: None,
+            selection_gen: 0,
+            in_flight: 0,
+            fg: Rgba { r: 0.2, g: 0.4, b: 0.6, a: 1.0 },
+            bg: Rgba { r: 1.0, g: 1.0, b: 1.0, a: 1.0 },
+            options: &options,
+            query: &NoQuery,
+        };
+        f(&env)
+    }
+
+    fn ev(phase: PointerPhase, x: f32, t_ms: u64) -> PointerEvent {
+        PointerEvent {
+            phase,
+            pos: (x, 5.0),
+            screen_pos: (x, 5.0),
+            button: Some(Button::Primary),
+            click_count: 1,
+            release: None,
+            mods: Mods::default(),
+            source: PointerSource::Pen,
+            pressure: 0.5,
+            tilt: (0.0, 0.0),
+            time_us: t_ms * 1000,
+            image_per_screen: 1.0,
+            coalesced: vec![],
+        }
+    }
+
+    fn segments(out: &ToolOutput) -> Vec<&Vec<StrokeSample>> {
+        out.actions
+            .iter()
+            .filter_map(|a| match a {
+                Action::TxExecute(Command::StrokeSegment { samples, .. }) => Some(samples),
+                _ => None,
+            })
+            .collect()
+    }
+
+    #[test]
+    fn a_press_opens_the_transaction_and_paints_the_first_dab_with_the_foreground() {
+        with_env(Some(LayerId(7)), "raw", |env| {
+            let mut t = PaintTool::paintbrush();
+            let out = t.pointer(&ev(PointerPhase::Down, 10.0, 0), env);
+            assert!(t.busy());
+            assert!(matches!(&out.actions[0], Action::BeginTransaction { label } if label == "Paint Stroke"));
+            let Action::TxExecute(Command::StrokeBegin { layer, brush, .. }) = &out.actions[1] else { panic!("{:?}", out.actions) };
+            assert_eq!(*layer, LayerId(7));
+            assert_eq!((brush.size, brush.spacing, brush.erase), (20.0, 0.1, false));
+            assert_eq!(brush.color, env.fg);
+            let first = segments(&out);
+            assert_eq!(first.len(), 1);
+            assert_eq!((first[0][0].pos, first[0][0].pressure), ((10.0, 5.0), 0.5));
+        });
+    }
+
+    #[test]
+    fn the_eraser_erases_and_labels_the_undo_step() {
+        with_env(Some(LayerId(1)), "raw", |env| {
+            let mut t = PaintTool::eraser();
+            let out = t.pointer(&ev(PointerPhase::Down, 10.0, 0), env);
+            assert!(matches!(&out.actions[0], Action::BeginTransaction { label } if label == "Erase Stroke"));
+            assert!(matches!(&out.actions[1], Action::TxExecute(Command::StrokeBegin { brush, .. }) if brush.erase));
+        });
+    }
+
+    #[test]
+    fn coalesced_samples_all_reach_the_engine_in_order() {
+        with_env(Some(LayerId(1)), "raw", |env| {
+            let mut t = PaintTool::paintbrush();
+            t.pointer(&ev(PointerPhase::Down, 0.0, 0), env);
+            let mut m = ev(PointerPhase::Move, 30.0, 24);
+            m.coalesced = vec![
+                PointerSample { pos: (10.0, 5.0), pressure: 0.3, tilt: (0.0, 0.0), time_us: 8_000 },
+                PointerSample { pos: (20.0, 5.0), pressure: 0.4, tilt: (0.0, 0.0), time_us: 16_000 },
+            ];
+            let out = t.pointer(&m, env);
+            let seg = segments(&out);
+            assert_eq!(seg.len(), 1, "one action for the event");
+            let xs: Vec<f32> = seg[0].iter().map(|s| s.pos.0).collect();
+            assert_eq!(xs, [10.0, 20.0, 30.0]);
+            let ps: Vec<f32> = seg[0].iter().map(|s| s.pressure).collect();
+            assert_eq!(ps, [0.3, 0.4, 0.5]);
+            assert_eq!(seg[0].iter().map(|s| s.time_ms).collect::<Vec<_>>(), [8, 16, 24]);
+        });
+    }
+
+    #[test]
+    fn a_release_ends_and_commits_and_cancel_or_escape_abort() {
+        with_env(Some(LayerId(1)), "raw", |env| {
+            let mut t = PaintTool::paintbrush();
+            t.pointer(&ev(PointerPhase::Down, 0.0, 0), env);
+            let out = t.pointer(&ev(PointerPhase::Up, 10.0, 8), env);
+            assert!(!t.busy());
+            let n = out.actions.len();
+            assert!(matches!(out.actions[n - 2], Action::TxExecute(Command::StrokeEnd { .. })));
+            assert!(matches!(out.actions[n - 1], Action::CommitTransaction));
+
+            t.pointer(&ev(PointerPhase::Down, 0.0, 100), env);
+            let out = t.pointer(&ev(PointerPhase::Cancel, 0.0, 108), env);
+            assert!(matches!(out.actions[..], [Action::AbortTransaction]));
+            assert!(!t.busy());
+
+            t.pointer(&ev(PointerPhase::Down, 0.0, 200), env);
+            let esc = KeyEvent { key: Key::Escape, mods: Mods::default(), pressed: true };
+            let out = t.key(&esc, env);
+            assert!(out.consumed && matches!(out.actions[..], [Action::AbortTransaction]));
+            assert!(!t.key(&esc, env).consumed, "nothing to cancel any more");
+        });
+    }
+
+    #[test]
+    fn a_click_is_one_dab_and_an_up_without_a_press_does_nothing() {
+        with_env(Some(LayerId(1)), "raw", |env| {
+            let mut t = PaintTool::paintbrush();
+            assert!(t.pointer(&ev(PointerPhase::Up, 0.0, 0), env).actions.is_empty());
+            let down = t.pointer(&ev(PointerPhase::Down, 5.0, 0), env);
+            let up = t.pointer(&ev(PointerPhase::Up, 5.0, 8), env);
+            let dabs = segments(&down).len() + segments(&up).len();
+            assert_eq!(dabs, 1, "the press paints the dab; the unmoved release adds none");
+        });
+    }
+
+    #[test]
+    fn without_an_active_layer_nothing_starts() {
+        with_env(None, "raw", |env| {
+            let mut t = PaintTool::paintbrush();
+            let out = t.pointer(&ev(PointerPhase::Down, 0.0, 0), env);
+            assert!(!t.busy());
+            assert_eq!(out.actions, vec![Action::Message("No active layer".into())]);
+        });
+    }
+
+    #[test]
+    fn a_commit_control_finishes_the_stroke_and_a_halt_abandons_it() {
+        with_env(Some(LayerId(1)), "raw", |env| {
+            let mut t = PaintTool::paintbrush();
+            t.pointer(&ev(PointerPhase::Down, 0.0, 0), env);
+            let out = t.control(ControlAction::Commit, ControlReason::DocumentSaving, env);
+            assert!(matches!(out.actions.last(), Some(Action::CommitTransaction)));
+            t.pointer(&ev(PointerPhase::Down, 0.0, 100), env);
+            let out = t.control(ControlAction::Halt, ControlReason::ToolChanged, env);
+            assert!(matches!(out.actions[..], [Action::AbortTransaction]));
+            assert!(t.control(ControlAction::Halt, ControlReason::ToolChanged, env).actions.is_empty());
+        });
+    }
+}
