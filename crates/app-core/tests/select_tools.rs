@@ -54,7 +54,7 @@ fn a_rect_drag_selects_with_one_undo_step() {
     assert!(s.host().overlay().is_empty(), "the rubber band is gone after the release");
     assert_eq!(s.model().undo_label.as_deref(), Some("Rectangle Select"));
     s.dispatch(Intent::Undo);
-    s.pump();
+    settle(&s);
     assert_eq!(s.model().selection_bounds, None);
 }
 
@@ -194,4 +194,18 @@ fn the_wand_after_a_clear_does_not_show_the_cleared_outline_either() {
         std::thread::sleep(std::time::Duration::from_millis(1));
     }
     assert!(s.model().selection_bounds.is_some());
+}
+
+#[test]
+fn undo_pressed_while_the_wand_is_still_computing_undoes_the_wand() {
+    let s = app_core::Session::new(4000, 3000);
+    s.dispatch(Intent::SetTool(Tool::Wand));
+    let at_start = s.model().undo_label;
+    s.pointer_down(&at(2.0, 2.0, 0, Mods::default()), Button::Primary);
+    s.pointer_up(&at(2.0, 2.0, 30, Mods::default()), Button::Primary);
+    s.dispatch(Intent::Undo); // no waiting: queued behind the wand
+    settle(&s);
+    assert_eq!(s.model().selection_bounds, None);
+    assert_eq!(s.model().undo_label, at_start);
+    assert!(s.model().can_redo);
 }

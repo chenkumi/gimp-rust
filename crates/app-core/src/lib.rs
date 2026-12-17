@@ -705,6 +705,11 @@ impl Session {
         }
     }
 
+    fn queue_select(&self, label: &str, shape: SelectionShape) {
+        let command = Command::Select { doc: self.0.doc, op: SelectionOp::Replace, shape };
+        self.host().edit(label, command);
+    }
+
     /// Runs `input`, which ends in one commit on the executor, and records its latency under `name`.
     fn measure_commit(&self, name: &'static str, input: impl FnOnce()) {
         let t0 = Instant::now();
@@ -874,14 +879,9 @@ impl Session {
                 at: LayerPosition::Top,
             }),
             Intent::RemoveLayer(layer) => sync(Command::RemoveLayer { doc, layer }),
-            Intent::Undo => match s.engine.undo(doc) {
-                Ok(()) => self.sync_done(name, t0),
-                Err(e) => self.fail(e),
-            },
-            Intent::Redo => match s.engine.redo(doc) {
-                Ok(()) => self.sync_done(name, t0),
-                Err(e) => self.fail(e),
-            },
+            // Queued behind whatever is still running, so they apply to what the user saw them follow.
+            Intent::Undo => self.measure_commit(name, || self.host().undo()),
+            Intent::Redo => self.measure_commit(name, || self.host().redo()),
             Intent::Stroke(points) => {
                 let Some(layer) = active else { return };
                 let b = brush(m.brush_size, m.tool == Tool::Eraser);
@@ -1000,9 +1000,9 @@ impl Session {
                     t0,
                 );
             }
-            Intent::SelectAll => sync(Command::Select { doc, op: SelectionOp::Replace, shape: SelectionShape::All }),
-            Intent::SelectNone => sync(Command::Select { doc, op: SelectionOp::Replace, shape: SelectionShape::None }),
-            Intent::SelectInvert => sync(Command::Select { doc, op: SelectionOp::Replace, shape: SelectionShape::Invert }),
+            Intent::SelectAll => self.queue_select("Select All", SelectionShape::All),
+            Intent::SelectNone => self.queue_select("Select None", SelectionShape::None),
+            Intent::SelectInvert => self.queue_select("Invert Selection", SelectionShape::Invert),
             Intent::SetTool(t) => self.select_framework_tool(t),
             Intent::SetBrushSize(v) => {
                 let v = v.clamp(2.0, 400.0);

@@ -12,7 +12,7 @@
 use std::collections::HashMap;
 use std::sync::Arc;
 
-use gimp_engine::{DocId, Engine, LayerId, Rect, Rgba, Size, Value};
+use gimp_engine::{Command, DocId, Engine, LayerId, Rect, Rgba, Size, Value};
 
 use super::executor::{Completion, Executor, InteractionId};
 use super::{
@@ -552,6 +552,14 @@ impl ToolHost {
         }
         let i = self.executor.new_interaction();
         self.executor.redo(i);
+        self.executor.end_interaction(i);
+    }
+
+    /// A document edit that does not come from a tool (menu / button): one command on the same queue, so it runs in
+    /// the order it was asked for.
+    pub fn edit(&mut self, label: &str, command: Command) {
+        let i = self.executor.new_interaction();
+        self.executor.execute(i, label, command);
         self.executor.end_interaction(i);
     }
 

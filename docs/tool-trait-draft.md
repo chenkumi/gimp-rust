@@ -369,7 +369,7 @@ pub enum ControlReason { Escape, PointerLost, FocusLost, ToolChanged, DocumentSa
 **階段 7 實作補充**(`Session`、`Scenario`、NSH)
 - `Session::tools()` / `set_tool(&ToolId)`;`Model` 多了 `tool_id` 與 `has_brush`。NSH 的工具箱與快捷鍵由登錄表產生(順序與名稱照 `ToolInfo`),筆刷控制項只在作用中工具有筆刷時顯示,改值走 `set_tool_option`,大小範圍改為選項規格的 1–10000(舊介面夾在 2–400)。
 - `Scenario` 的筆劃改用指標事件(畫筆、大小 24、穩定器 `Raw`,與舊腳本的取樣相同;顏色改為前景色)。
-- 尚未做:`Intent::Undo / Redo / Select*` 仍直接呼叫引擎,沒有進執行者佇列。
+- Undo / Redo(`ToolHost::undo / redo`,工具有先處理權)與選取按鈕 All / None / Invert(`ToolHost::edit`)已排進執行者佇列。圖層面板與濾鏡按鈕仍直接呼叫引擎。
 
 ### 為什麼不依成本分流(已否決的做法)
 
