@@ -1,4 +1,4 @@
-//! 只有圖層位移改變時的低解析度即時預覽(移動圖層的拖曳)。
+//! 低解析度即時預覽:移動圖層的拖曳,以及尚未套用的變形(旋轉、縮放)。
 //!
 //! 一般路徑是「第 0 層合成 → 逐層縮小」:移動一個大圖層時整張圖失效,8000×6000 每幀約 150 ms。這裡改成先把各圖層
 //! 縮到要求的顯示層級(每次交易每層級一次),再直接在該層級合成,工作量約為原本的 4^level 分之一。
@@ -12,13 +12,14 @@ use std::sync::Arc;
 
 
 use gimp_engine::render::{DisplayTileKey, RenderBatch, RenderRequest, RenderedTile, TilePixels, TileVersion};
-use gimp_engine::{BlendSpace, DisplayFormat, LayerId, Point, Rect, Revision, Size, TileCoord};
+use gimp_engine::{BlendSpace, DisplayFormat, Interpolation, LayerId, Point, Rect, Revision, Size, TileCoord};
 use rayon::prelude::*;
 
 use crate::apply::intersect;
 use crate::composite::{compose_tile, level_dim, next_version, pool, CachedTile, DISPLAY_TILE};
 use crate::linear;
 use crate::state::{Layer, State, TileData, STORE_TILE};
+use crate::transform::{transform_layer, Mask};
 
 /// 超過這個層級就不走快速路徑(一個縮小後的像素要能完整落在一個儲存分塊內)。
 const MAX_LEVEL: u8 = 6;
@@ -30,6 +31,10 @@ pub struct MovePreview {
     layers: HashMap<(LayerId, u8), Arc<HashMap<TileCoord, TileData>>>,
     /// 目前位置下合成好的顯示分塊;位置一變就清掉。
     tiles: HashMap<DisplayTileKey, CachedTile>,
+    /// 尚未套用的變形(只用於變形預覽);有值時第 0 層也走這條路徑。
+    transform: Option<(LayerId, [f64; 6], Interpolation)>,
+    /// 目前 `tiles` 涵蓋的請求範圍:變形只算看得到的部分,範圍變了要重算。
+    viewed: Option<(Rect, u8)>,
 }
 
 /// `pending` 和 `committed` 是否只差在圖層位移(且確實有移動)。
@@ -54,6 +59,14 @@ impl MovePreview {
         (1..=MAX_LEVEL).contains(&level)
     }
 
+    /// 設定要預覽的變形(文件座標,正向矩陣)。
+    pub fn set_transform(&mut self, transform: (LayerId, [f64; 6], Interpolation)) {
+        if self.transform != Some(transform) {
+            self.transform = Some(transform);
+            self.tiles.clear();
+        }
+    }
+
     /// 位置改變了:合成好的分塊作廢,縮小過的圖層保留。
     pub fn moved(&mut self) {
         self.tiles.clear();
@@ -66,7 +79,14 @@ impl MovePreview {
         if r.is_empty() {
             return batch;
         }
-        let shadow = self.shadow(st, level);
+        let mut shadow = self.shadow(st, level);
+        if let Some((layer, m, interpolation)) = self.transform {
+            if self.viewed != Some((r, level)) {
+                self.viewed = Some((r, level));
+                self.tiles.clear();
+            }
+            apply_transform(st, &mut shadow, layer, m, interpolation, level, r);
+        }
         let (tx0, ty0) = (((r.x as u32) >> level) / DISPLAY_TILE, ((r.y as u32) >> level) / DISPLAY_TILE);
         let tx1 = (level_dim(r.x as u32 + r.w, level).min(shadow.size.w) - 1) / DISPLAY_TILE;
         let ty1 = (level_dim(r.y as u32 + r.h, level).min(shadow.size.h) - 1) / DISPLAY_TILE;
@@ -115,7 +135,13 @@ impl MovePreview {
                 let tiles = self
                     .layers
                     .entry((l.id, level))
-                    .or_insert_with(|| Arc::new(if l.visible { shrink(l, factor, linear_light) } else { HashMap::new() }))
+                    .or_insert_with(|| {
+                        Arc::new(match factor {
+                            _ if !l.visible => HashMap::new(),
+                            1 => l.tiles.clone(),
+                            _ => shrink(l, factor, linear_light),
+                        })
+                    })
                     .clone();
                 let round = |v: i32| (v + factor as i32 / 2).div_euclid(factor as i32);
                 Layer {
@@ -133,6 +159,41 @@ impl MovePreview {
             ..st.clone()
         }
     }
+}
+
+/// 把縮小後狀態裡的一個圖層換成變形後的樣子,只算 `region`(文件座標)涵蓋的部分。
+fn apply_transform(
+    full: &State,
+    shadow: &mut State,
+    layer: LayerId,
+    m: [f64; 6],
+    interpolation: Interpolation,
+    level: u8,
+    region: Rect,
+) {
+    let f = (1u32 << level) as f64;
+    let factor = 1i32 << level;
+    let (size, linear_light) = (shadow.size, full.blend_space == BlendSpace::Linear);
+    let clip = Rect::new(region.x / factor, region.y / factor, level_dim(region.w, level) + 1, level_dim(region.h, level) + 1);
+    let clip = intersect(clip, Rect::new(0, 0, size.w, size.h));
+    let Some(l) = shadow.layers.iter_mut().find(|l| l.id == layer) else { return };
+    // 縮小層級的座標 = 文件座標 / f,所以線性部分不變、平移除以 f。
+    let m = [m[0], m[1], m[2], m[3], m[4] / f, m[5] / f];
+    let selection = full.selection.as_deref();
+    let row = |x: i32, y: i32, out: &mut [u8]| {
+        let Some(s) = selection else { return };
+        let half = factor / 2;
+        out.iter_mut().enumerate().for_each(|(i, v)| *v = s.get((x + i as i32) * factor + half, y * factor + half));
+    };
+    let mask = selection.map(|s| {
+        let b = s.bounds();
+        let (x0, y0) = (b.x.div_euclid(factor), b.y.div_euclid(factor));
+        let w = (b.x + b.w as i32 + factor - 1).div_euclid(factor) - x0;
+        let h = (b.y + b.h as i32 + factor - 1).div_euclid(factor) - y0;
+        Mask { bounds: Rect::new(x0, y0, w as u32, h as u32), row: &row }
+    });
+    // 失敗(鎖定、退化…)就照原樣顯示;套用時引擎會回報原因。
+    let _ = transform_layer(l, mask, &m, interpolation, linear_light, Some(clip));
 }
 
 /// 圖層的分塊以 `factor`×`factor` 平均縮小(非預乘 RGBA8;顏色依 alpha 加權,線性光文件在線性值上平均)。

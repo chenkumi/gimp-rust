@@ -1,6 +1,6 @@
 //! 垂直切片測試:用**真實實作**驗證介面草案 v2 的契約。
 
-use gimp_engine::Point;
+use gimp_engine::{Interpolation, LayerId, Point};
 use gimp_engine::render::TilePixels;
 use std::time::Duration;
 
@@ -933,4 +933,74 @@ fn a_hard_brush_leaves_no_antialiased_pixels() {
     assert!(soft_partial > 0);
     assert_eq!(hard_partial, 0);
     assert_eq!(hard, soft, "the same pixels are covered");
+}
+
+fn transform(e: &MemEngine, doc: DocId, layer: LayerId, matrix: [f32; 6], interpolation: Interpolation) {
+    e.execute(Command::Transform { doc, layer, matrix, interpolation }).unwrap();
+}
+
+/// GIMP's affine transform with "adjust" clipping: the layer takes the transformed bounds, a quarter turn moves
+/// pixels exactly, and linear interpolation samples at pixel centres with transparency outside.
+#[test]
+fn transform_moves_pixels_and_adjusts_the_layer() {
+    let e = MemEngine::new();
+    let doc = new_doc(&e, 64, 64, None);
+    let layer = e.document(doc).unwrap().layers[0].id;
+    let select = |rect| e.execute(Command::Select { doc, op: SelectionOp::Replace, shape: SelectionShape::Rect(rect) }).unwrap();
+    select(Rect::new(10, 20, 4, 2));
+    e.execute(Command::Fill { doc, layer, color: RED }).unwrap();
+    e.execute(Command::Select { doc, op: SelectionOp::Replace, shape: SelectionShape::None }).unwrap();
+    let alpha = |x: u32, y: u32| e.flatten(doc).unwrap().data[((y * 64 + x) * 4 + 3) as usize];
+    let info = || {
+        let l = e.document(doc).unwrap().layers[0].clone();
+        (l.offset.x, l.offset.y, l.size.w, l.size.h)
+    };
+
+    // 90° clockwise around (32, 32): (x, y) -> (64 - y, x).
+    transform(&e, doc, layer, [0.0, 1.0, -1.0, 0.0, 64.0, 0.0], Interpolation::Linear);
+    assert_eq!(info(), (0, 0, 64, 64));
+    assert_eq!((alpha(42, 10), alpha(43, 13), alpha(41, 10), alpha(42, 14)), (255, 255, 0, 0));
+    e.undo(doc).unwrap();
+
+    // Twice as wide: the layer grows with it; the half covered edge pixel is half transparent.
+    transform(&e, doc, layer, [2.0, 0.0, 0.0, 1.0, 0.0, 0.0], Interpolation::Linear);
+    assert_eq!(info(), (0, 0, 128, 64));
+    assert_eq!((alpha(21, 20), alpha(20, 20), alpha(19, 20), alpha(19, 19)), (255, 191, 64, 0));
+    e.undo(doc).unwrap();
+    transform(&e, doc, layer, [2.0, 0.0, 0.0, 1.0, 0.0, 0.0], Interpolation::None);
+    assert_eq!((alpha(20, 20), alpha(19, 20), alpha(27, 20), alpha(28, 20)), (255, 0, 255, 0));
+    e.undo(doc).unwrap();
+
+    // With a selection only its pixels move; they stay on the layer and the selection is dropped.
+    select(Rect::new(10, 20, 2, 2));
+    transform(&e, doc, layer, [1.0, 0.0, 0.0, 1.0, 20.0, 0.0], Interpolation::Linear);
+    assert_eq!((alpha(10, 20), alpha(12, 20), alpha(30, 20), alpha(32, 20)), (0, 255, 255, 0));
+    assert_eq!(info(), (0, 0, 64, 64));
+    assert!(e.document(doc).unwrap().selection_bounds.is_none());
+}
+
+/// A transform preview is display only; the next commit removes it.
+#[test]
+fn a_transform_preview_does_not_change_the_document() {
+    let e = MemEngine::new();
+    let doc = new_doc(&e, 64, 64, None);
+    let layer = e.document(doc).unwrap().layers[0].id;
+    e.execute(Command::Select { doc, op: SelectionOp::Replace, shape: SelectionShape::Rect(Rect::new(0, 0, 8, 8)) }).unwrap();
+    e.execute(Command::Fill { doc, layer, color: RED }).unwrap();
+    e.execute(Command::Select { doc, op: SelectionOp::Replace, shape: SelectionShape::None }).unwrap();
+    let shown = |pending| {
+        let request = RenderRequest { doc, level: 0, region: Rect::new(0, 0, 64, 64), format: DisplayFormat::Bgra8, output: ColorSpace::SRGB, include_pending: pending, prefer_gpu: false };
+        let batch = e.render_tiles(&request, &[]).unwrap();
+        let TilePixels::Cpu(data) = &batch.tiles[0].pixels else { panic!("cpu tiles") };
+        (data[3], data[(40 * batch.tiles[0].width as usize + 40) * 4 + 3])
+    };
+    let before = e.flatten(doc).unwrap().data;
+    let moved = [1.0, 0.0, 0.0, 1.0, 40.0, 40.0];
+    e.preview_transform(doc, Some((layer, moved, Interpolation::Linear))).unwrap();
+    assert_eq!(shown(true), (0, 255));
+    assert_eq!(shown(false), (255, 0));
+    assert_eq!(e.flatten(doc).unwrap().data, before);
+    e.undo(doc).unwrap();
+    e.redo(doc).unwrap();
+    assert_eq!(shown(true), (255, 0), "history changes drop the preview");
 }

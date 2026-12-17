@@ -12,6 +12,15 @@ use crate::geometry::{Affine, Point, Rect, Rgba, Size};
 use crate::ids::{DocId, EffectId, LayerId, Revision};
 use crate::model::{BlendMode, LayerKind};
 
+/// 重新取樣的內插方式(GIMP 的變形工具預設 `Linear`)。
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum Interpolation {
+    None,
+    #[default]
+    Linear,
+    Cubic,
+}
+
 /// 動態參數值(給 [`ProcedureCall`] 與外掛用)。
 #[derive(Clone, Debug, PartialEq)]
 #[non_exhaustive]
@@ -234,7 +243,8 @@ pub enum Command {
     /// 破壞性套用濾鏡(等於 `AddEffect` + `MergeEffects`,但只留下一個 Undo 步驟)。
     /// 受選取範圍限制;`region` 再限縮處理範圍。
     ApplyFilter { doc: DocId, layer: LayerId, filter: ProcedureCall, region: Option<Rect> },
-    Transform { doc: DocId, layer: LayerId, matrix: Affine },
+    /// 仿射變形並重新取樣(文件座標,正向矩陣)。沒有選取時圖層換成變形後的外框。
+    Transform { doc: DocId, layer: LayerId, matrix: Affine, interpolation: Interpolation },
     /// 水平(左右)或垂直(上下)翻轉,軸是圖層(或選取與圖層交集)的中心;不重採樣。
     Flip { doc: DocId, layer: LayerId, horizontal: bool },
     Fill { doc: DocId, layer: LayerId, color: Rgba },

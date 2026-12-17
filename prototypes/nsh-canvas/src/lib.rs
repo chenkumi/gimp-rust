@@ -56,6 +56,13 @@ struct ModelSig(Model);
 #[derive(Clone, Default, PartialEq)]
 struct Rubber(Option<[f32; 5]>);
 
+/// Lines and handles of the active tool in image coordinates (the transform tools' outline).
+#[derive(Clone, Default, PartialEq)]
+struct Guides {
+    lines: Vec<Vec<[f32; 2]>>,
+    handles: Vec<[f32; 2]>,
+}
+
 /// A colour chooser is open: letters typed into its field are not tool shortcuts.
 #[derive(Clone, Default, PartialEq)]
 struct ChooserOpen(bool);
@@ -315,6 +322,13 @@ fn handle_key(e: &nsh_core::KeyEvent) {
     if m.ctrl || m.alt || m.cmd || global::<ChooserOpen>().get().0 {
         return;
     }
+    // Applies what the active tool holds (rotate, scale).
+    if &*e.key == "Enter" {
+        let ev = KeyEvent { key: Key::Enter, mods: Mods { shift: m.shift, ctrl: false, alt: false }, pressed: true };
+        s.tool_key(&ev);
+        refresh_model();
+        return;
+    }
     // Arrow keys go to the active tool (the move tool nudges the layer).
     if let Some(dir) = arrow_dir(&e.code) {
         send_arrow(dir, m.shift, true);
@@ -360,8 +374,23 @@ fn publish_rubber() {
         OverlayShape::Ellipse { from, to } => Some([1.0, from.0, from.1, to.0, to.1]),
         _ => None,
     });
+    let mut guides = Guides::default();
+    for (_, shape) in &s.host().overlay().shapes {
+        match shape {
+            OverlayShape::Polyline { points, closed } => {
+                let mut line: Vec<[f32; 2]> = points.iter().map(|p| [p.0, p.1]).collect();
+                line.extend(closed.then(|| line.first().copied()).flatten());
+                guides.lines.push(line);
+            }
+            OverlayShape::Handle { at, .. } | OverlayShape::Crosshair { at } => guides.handles.push([at.0, at.1]),
+            _ => {}
+        }
+    }
     if global::<Rubber>().get().0 != band {
         global::<Rubber>().set(Rubber(band));
+    }
+    if global::<Guides>().get() != guides {
+        global::<Guides>().set(guides);
     }
 }
 
@@ -794,6 +823,10 @@ pub fn App() -> impl IntoElement {
                     .prop("rubber", move || match global::<Rubber>().get().0 {
                         Some(r) => serde_json::json!(r),
                         None => JsonValue::Null,
+                    })
+                    .prop("guides", move || {
+                        let g = global::<Guides>().get();
+                        serde_json::json!([g.lines, g.handles])
                     })
                     .on_layout(|bounds: &Bounds<Points>| global::<ViewSize>().set(ViewSize(bounds.size.width.0, bounds.size.height.0)))
                     .on_native_event(move |e: &NativeEvent| match &*e.name {

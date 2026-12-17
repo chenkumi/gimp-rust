@@ -7,6 +7,8 @@
 //! 讀取(`document`、`render_tiles`、`undo_state`)永遠看到最後一次提交的狀態,不會看到交易中間態。
 
 use crate::LayerId;
+use crate::command::Interpolation;
+use crate::geometry::Affine;
 use crate::Point;
 use crate::command::WandOptions;
 use std::sync::mpsc::Receiver;
@@ -90,6 +92,10 @@ pub trait Engine: Send + Sync {
     /// `level` > 0 時每 2^level 個像素取一個樣(頂點仍是文件座標),供預覽顯示用:比 2^level 還細的線可能漏掉。
     /// 成本與取樣數成正比,呼叫端不可在 UI 執行緒呼叫。
     fn wand_outline(&self, doc: DocId, layer: LayerId, at: Point, options: &WandOptions, level: u8) -> Result<SelectionOutline>;
+
+    /// 只影響顯示的變形預覽(`include_pending` 的渲染看得到):不改文件、不占寫入權;任何提交或 Undo / Redo
+    /// 都會清掉它。`None` 取消。畫面是顯示解析度的近似值。
+    fn preview_transform(&self, doc: DocId, transform: Option<(LayerId, Affine, Interpolation)>) -> Result<()>;
 
     // ── 顯示 ──────────────────────────────────────────────
 

@@ -1,6 +1,6 @@
 //! Colour picker and zoom through `Session` and the tool framework.
 
-use app_core::tool::builtin::{bucket_fill, color_picker, flip_tool, magnify, move_tool, paint};
+use app_core::tool::builtin::{bucket_fill, color_picker, flip_tool, magnify, move_tool, paint, transform_tool};
 use app_core::tool::{Button, Dir, Key, KeyEvent, Mods, PointerSource, RawPointer, ToolId, ViewAction};
 use app_core::{Session, TileWorker, Viewport};
 use gimp_engine::Engine;
@@ -182,4 +182,45 @@ fn the_bucket_fill_tool_fills_on_release_in_one_undo_step() {
     std::thread::sleep(Duration::from_millis(500));
     s.pump();
     assert_eq!(s.model().undo_label.as_deref(), Some("Bucket Fill"));
+}
+
+/// Rotate / Scale: dragging only previews; Enter applies one undo step, Escape and Undo drop what is pending.
+#[test]
+fn a_transform_drag_is_applied_by_enter() {
+    let s = Session::new(400, 300);
+    let doc = s.engine().documents()[0];
+    let size = || {
+        s.host().executor().flush();
+        s.pump();
+        let l = s.engine().document(doc).unwrap().layers.clone();
+        let row = s.model().layers.iter().find(|l| l.active).unwrap().id;
+        let l = l.into_iter().find(|l| l.id == row).unwrap();
+        (l.offset.x, l.offset.y, l.size.w, l.size.h)
+    };
+    let steps = || s.engine().undo_state(doc).unwrap().steps.len();
+    let key = |key| s.tool_key(&KeyEvent { key, mods: Mods::default(), pressed: true });
+    let drag = |from: (f32, f32), to: (f32, f32)| {
+        s.pointer_down(&RawPointer::mouse(from.0, from.1, 0), Button::Primary);
+        s.pointer_moved(&RawPointer::mouse(to.0, to.1, 10_000));
+        s.pointer_up(&RawPointer::mouse(to.0, to.1, 20_000), Button::Primary);
+    };
+    s.set_tool(&ToolId::new(transform_tool::SCALE));
+    let (before, initial) = (size(), steps());
+    // The bottom-right corner to half way: keep aspect is on.
+    drag((400.0, 300.0), (200.0, 150.0));
+    assert_eq!((size(), steps()), (before, initial), "nothing is applied yet");
+    assert!(key(Key::Escape));
+    assert!(!key(Key::Enter), "nothing left to apply");
+    drag((400.0, 300.0), (200.0, 150.0));
+    s.dispatch(app_core::Intent::Undo);
+    assert_eq!((size(), steps()), (before, initial), "undo only dropped the pending scale");
+    drag((400.0, 300.0), (200.0, 150.0));
+    assert!(key(Key::Enter));
+    assert_eq!((size(), steps()), ((0, 0, 200, 150), initial + 1));
+
+    // A quarter turn; switching tools applies it.
+    s.set_tool(&ToolId::new(transform_tool::ROTATE));
+    drag((200.0, 75.0), (100.0, 175.0));
+    s.set_tool(&ToolId::new(transform_tool::SCALE));
+    assert_eq!((size(), steps()), ((25, -25, 150, 200), initial + 2));
 }

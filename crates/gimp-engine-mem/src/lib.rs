@@ -12,6 +12,7 @@ mod composite;
 mod linear;
 mod png_format;
 mod preview;
+mod transform;
 mod procs;
 mod state;
 
@@ -36,7 +37,7 @@ use gimp_engine::{
 use gimp_engine::event::MessageLevel;
 use gimp_engine::ids::{ProfileId, RecoveryId};
 
-use gimp_engine::Point;
+use gimp_engine::{Affine, Interpolation, Point};
 use gimp_engine::command::WandOptions;
 use apply::{apply, label_of, Env, Work};
 use composite::{composite_l0, CompositeCache};
@@ -94,6 +95,8 @@ struct DocSlot {
     core: Mutex<Core>,
     cache: Mutex<CompositeCache>,
     preview: Mutex<Option<Preview>>,
+    /// 尚未套用的變形預覽(不屬於任何交易);鎖的順序在 `core` 之前。
+    transforming: Mutex<Option<preview::MovePreview>>,
     /// 每份文件單一寫入者。
     busy: AtomicBool,
     next_layer_id: Arc<AtomicU64>,
@@ -318,6 +321,7 @@ impl Inner {
             }),
             cache: Mutex::default(),
             preview: Mutex::new(None),
+            transforming: Mutex::new(None),
             busy: AtomicBool::new(false),
             next_layer_id: Arc::new(AtomicU64::new(max_layer + 1)),
             next_history: AtomicU64::new(1),
@@ -356,6 +360,7 @@ impl Inner {
         if dirty.is_none() && !structure_changed && !selection_changed {
             return slot.core.lock().unwrap().revision;
         }
+        slot.transforming.lock().unwrap().take();
         let mut preview = slot.preview.lock().unwrap();
         let mut cache = slot.cache.lock().unwrap();
         let mut core = slot.core.lock().unwrap();
@@ -392,6 +397,7 @@ impl Inner {
 
     fn move_in_history(&self, doc: DocId, target: usize) -> Result<()> {
         let slot = self.slot(doc)?;
+        slot.transforming.lock().unwrap().take();
         if slot.busy.compare_exchange(false, true, Ordering::AcqRel, Ordering::Acquire).is_err() {
             return Err(EngineError::DocumentBusy(doc));
         }
@@ -921,6 +927,23 @@ impl Engine for MemEngine {
         Ok(self.inner.slot(doc)?.snapshot.read().unwrap().clone())
     }
 
+    fn preview_transform(&self, doc: DocId, transform: Option<(LayerId, Affine, Interpolation)>) -> Result<()> {
+        let slot = self.inner.slot(doc)?;
+        let size = {
+            let mut guard = slot.transforming.lock().unwrap();
+            match transform {
+                Some((layer, matrix, interpolation)) => {
+                    guard.get_or_insert_default().set_transform((layer, transform::widen(matrix), interpolation));
+                }
+                None if guard.take().is_none() => return Ok(()),
+                None => {}
+            }
+            slot.core.lock().unwrap().state().size
+        };
+        self.inner.emit(EngineEvent::PreviewChanged { doc, region: Rect::new(0, 0, size.w, size.h) });
+        Ok(())
+    }
+
     fn selection_outline(&self, doc: DocId) -> Result<gimp_engine::SelectionOutline> {
         let slot = self.inner.slot(doc)?;
         let (sel, revision) = {
@@ -966,6 +989,17 @@ impl Engine for MemEngine {
 
     fn render_tiles(&self, request: &RenderRequest, known: &[TileVersion]) -> Result<RenderBatch> {
         let slot = self.inner.slot(request.doc)?;
+        if request.include_pending && request.format == DisplayFormat::Bgra8 {
+            if let Some(t) = slot.transforming.lock().unwrap().as_mut() {
+                if request.level == 0 || preview::MovePreview::supports(request.level) {
+                    let (committed, revision) = {
+                        let core = slot.core.lock().unwrap();
+                        (core.state().clone(), core.revision)
+                    };
+                    return Ok(t.render(&committed, revision, request, known));
+                }
+            }
+        }
         if request.include_pending {
             if let Some(batch) = self.render_preview(&slot, request, known)? {
                 return Ok(batch);

@@ -33,6 +33,21 @@ pub fn move_options() -> Vec<ToolOptionSpec> {
     vec![spec("move-current", "Move the active layer", ParamType::Bool, Value::Bool(true), None, OptionWidget::Checkbox, "Move")]
 }
 
+/// Rotate / Scale: GIMP `gimptransformoptions.c` `interpolation` (linear) and `gimptransformgridoptions.c`
+/// `constrain-rotate` (off) / `constrain-scale` (on).
+pub fn transform_options(rotate: bool) -> Vec<ToolOptionSpec> {
+    let choices = [("none", "None"), ("linear", "Linear"), ("cubic", "Cubic")]
+        .into_iter()
+        .map(|(value, label)| OptionChoice { value: Value::String(value.into()), label: label.into() })
+        .collect();
+    let label = if rotate { "15 degree steps" } else { "Keep aspect" };
+    let default = Value::String("linear".into());
+    vec![
+        spec("interpolation", "Interpolation", ParamType::String, default, None, OptionWidget::Choice(choices), "Transform"),
+        spec("constrain", label, ParamType::Bool, Value::Bool(!rotate), None, OptionWidget::Checkbox, "Transform"),
+    ]
+}
+
 /// Flip: GIMP `gimpflipoptions.c` `flip-type`, default horizontal.
 pub fn flip_options() -> Vec<ToolOptionSpec> {
     let choices = [("horizontal", "Horizontal"), ("vertical", "Vertical")]

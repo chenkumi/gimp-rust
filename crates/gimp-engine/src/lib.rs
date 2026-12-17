@@ -41,7 +41,7 @@ pub mod transaction;
 pub mod undo;
 
 pub use color::{AlphaMode, BlendSpace, ColorModel, ColorSpace, PixelFormat, Precision, Primaries, TransferFunction};
-pub use command::{Command, CommandOutcome, ProcedureCall, Value};
+pub use command::{Command, CommandOutcome, Interpolation, ProcedureCall, Value};
 pub use config::EngineConfig;
 pub use engine::{Engine, FormatInfo};
 pub use error::{EngineError, Result};
@@ -50,7 +50,7 @@ pub use extension::{
     FileFormat, FormatCapabilities, ImageAccess, LossWarning, PixelTile, Procedure, ProcedureInfo,
     ProcedureRegistry,
 };
-pub use geometry::{Point, Rect, Rgba, Size, TileCoord};
+pub use geometry::{Affine, Point, Rect, Rgba, Size, TileCoord};
 pub use ids::{DocId, EffectId, HistoryId, LayerId, Revision, TaskId, TransactionId};
 pub use model::{BlendMode, DocumentInfo, EffectInfo, LayerInfo, LayerKind, SelectionOutline};
 pub use render::{DisplayFormat, RenderBatch, RenderRequest, RenderedTile, TilePixels};

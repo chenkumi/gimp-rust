@@ -126,6 +126,9 @@ pub fn label_of(cmd: &Command) -> String {
         Command::SetActiveLayer { .. } => "Select Layer",
         Command::Fill { .. } => "Fill",
         Command::BucketFill { .. } => "Bucket Fill",
+        // 只有縮放與平移時沒有非對角項。
+        Command::Transform { matrix, .. } if matrix[1] == 0.0 && matrix[2] == 0.0 => "Scale",
+        Command::Transform { .. } => "Rotate",
         Command::Flip { horizontal: true, .. } => "Flip horizontally",
         Command::Flip { horizontal: false, .. } => "Flip vertically",
         Command::ApplyFilter { filter, .. } => return format!("Filter {}", filter.name),
@@ -264,6 +267,25 @@ pub fn apply(work: &mut Work, cmd: Command, env: &Env<'_>) -> Result<CommandOutc
             }
             work.state.selection = result.map(Arc::new);
             work.selection_changed = true;
+        }
+        Command::Transform { layer, matrix, interpolation, .. } => {
+            let selection = work.state.selection.clone();
+            let linear_light = work.state.blend_space == BlendSpace::Linear;
+            let row = |x: i32, y: i32, out: &mut [u8]| {
+                selection.as_deref().expect("only used with a selection").fill_mask(Rect::new(x, y, out.len() as u32, 1), out);
+            };
+            let mask = selection.as_deref().map(|s| crate::transform::Mask { bounds: s.bounds(), row: &row });
+            let l = work.state.layer_mut(layer).ok_or(EngineError::LayerNotFound(env.doc, layer))?;
+            let m = crate::transform::widen(matrix);
+            let changed = crate::transform::transform_layer(l, mask, &m, interpolation, linear_light, None)?;
+            if !changed.is_empty() {
+                // 圖層大小與位置可能改變。
+                work.structure_changed = true;
+                work.mark_dirty(changed);
+                if work.state.selection.take().is_some() {
+                    work.selection_changed = true;
+                }
+            }
         }
         Command::Flip { layer, horizontal, .. } => {
             let selection = work.state.selection.clone();

@@ -40,6 +40,7 @@ pub struct LayerRow {
     pub active: bool,
     pub locked: bool,
     pub offset: Point,
+    pub size: Size,
 }
 
 /// One tool option the option bar shows (booleans and numbers; the brush's own controls are separate).
@@ -442,6 +443,7 @@ impl Session {
                     active: info.active_layer == Some(l.id),
                     locked: l.locked,
                     offset: l.offset,
+                    size: l.size,
                 })
                 .collect(),
             revision: info.revision.0,

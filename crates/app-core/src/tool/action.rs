@@ -1,6 +1,6 @@
 //! What a tool asks the session to do. Plain data, executed by the session (phase 3).
 
-use gimp_engine::{Command, Rgba};
+use gimp_engine::{Affine, Command, Interpolation, LayerId, Rgba};
 use proto_common::Viewport;
 
 use super::builtin::magnify::zoom_step;
@@ -19,6 +19,9 @@ pub enum Action {
     TxExecute(Command),
     CommitTransaction,
     AbortTransaction,
+
+    /// Shows a transformation that is not applied yet (`None` removes it). The document does not change.
+    PreviewTransform(Option<(LayerId, Affine, Interpolation)>),
 
     SetForeground(Rgba),
     SetBackground(Rgba),

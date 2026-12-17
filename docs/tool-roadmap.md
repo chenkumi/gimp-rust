@@ -6,7 +6,7 @@
 - 狀態:✔ 已有(可能有未對齊的選項,見備註)、◐ 部分、✗ 未做。
 - 「規模」是**我的判斷**,不是量測:S = 數小時、M = 一到數天、L = 數天到一週以上、XL = 需要大塊新基礎。它假設前置能力已經存在。
 - 「GIMP 原始檔」只列了檔名(來自 `ls app/tools`),**每個工具動工前仍要依 `CLAUDE.md` 的規則讀其原始碼**並與預設選項對齊;這份清單沒有讀完它們的內容。
-- 引擎現況:切片實作了圖層(新增、刪除、複製、移動、`SetLayer` 含混合模式與位移)、`Fill`、串流筆劃、`ApplyFilter`(只有高斯模糊與反相)、選取、PNG 開啟與匯出。介面上有但切片**未實作**:`Transform`、`MergeDown`、`ResizeCanvas`、`SetLayerMask`、效果堆疊四個命令、`SaveDocument`(無原生格式)。
+- 引擎現況:切片實作了圖層(新增、刪除、複製、移動、`SetLayer` 含混合模式與位移)、`Fill`、串流筆劃、`ApplyFilter`(只有高斯模糊與反相)、選取、仿射變形、PNG 開啟與匯出。介面上有但切片**未實作**:`MergeDown`、`ResizeCanvas`、`SetLayerMask`、效果堆疊四個命令、`SaveDocument`(無原生格式)。
 
 ## 一、工具
 
@@ -45,7 +45,8 @@
 | 移動 | `gimpmovetool.c`、`gimpeditselectiontool.c` | ◐ | 移動**圖層**已有(預設移動作用中圖層,GIMP 預設是點選指標下的圖層;`Ctrl` 45°;方向鍵以螢幕像素計,按住到放開是一步 Undo;一次一層)。拖曳中的預覽直接在顯示層級合成(`gimp-engine-mem/src/preview.rs`),是近似值,放開後以原解析度重算;GIMP 沒有低解析度路徑。缺:移動**選取內容**(需要浮動選取)、移動選取範圍本身(需要遮罩位移)、路徑、參考線 | S(圖層)/ M(選取內容) |
 | 對齊 | `gimpaligntool.c` | ✗ | 多圖層位移運算,依賴移動 | S–M |
 | 裁切 | `gimpcroptool.c` | ✗ | `ResizeCanvas`(介面有、切片未實作)+ 裁切 UI;「裁切圖層」選項 | M |
-| 統一變形 / 旋轉 / 縮放 / 傾斜 / 手把變形 / 透視 | `gimpunifiedtransformtool.c`、`gimprotatetool.c`、`gimpscaletool.c`、`gimpsheartool.c`、`gimphandletransformtool.c`、`gimpperspectivetool.c`、`gimptransformgridtool.c` | ✗ | **`Transform` 命令與重採樣**(內插方式、邊緣、對選取與圖層邊界的處理,GIMP 對應 `gimpdrawable-transform.c`)、變形格線 UI、預覽。引擎部分是這一組的共同前置 | L(引擎)+ 每個工具 S–M |
+| 旋轉 / 縮放 | `gimprotatetool.c`、`gimpscaletool.c`、`gimptransformgridtool.c`、`gimpdrawable-transform.c` | ◐ | 畫布上拖曳,Enter 套用、Esc 取消、切換工具套用;內插無 / 線性(預設)/ 立方;只變形作用中圖層(有選取時變形選取的像素並直接定案,GIMP 是浮動選取);裁切方式只有「調整」。缺:數值對話框、移動旋轉軸、從軸心縮放、其他裁切方式、NoHalo / LoHalo。拖曳中的預覽在顯示解析度計算,是近似值 | M |
+| 統一變形 / 傾斜 / 手把變形 / 透視 | `gimpunifiedtransformtool.c`、`gimpsheartool.c`、`gimphandletransformtool.c`、`gimpperspectivetool.c` | ✗ | 仿射的(傾斜、統一的一部分)只缺控制點 UI;透視需要引擎支援 3×3 矩陣 | S–M |
 | 3D 變形 | `gimptransform3dtool.c` | ✗ | 同上,另需 3D 取景 | M(變形之後) |
 | 翻轉 | `gimpfliptool.c` | ✓ | 只翻作用中圖層(選取時翻選取的像素並直接定案,GIMP 是浮動選取);沒有 path / image 類型與參考線軸 | S |
 | 籠形變形 | `gimpcagetool.c` | ✗ | GEGL 籠形操作的移植 + 籠形編輯 UI | XL |
@@ -93,7 +94,7 @@
 |---|---|---|---|
 | **前景 / 背景色 + 色彩選擇 UI** | 畫筆、鉛筆、噴槍、墨水、橡皮擦(背景色)、油漆桶、漸層、文字、檢色 | S–M | 已有:色塊點擊開啟彈出框(彩度 / 明度、色相、十六進位)、X / D、檢色。缺:RGB 滑桿、顏色歷史、GIMP 式對話框;用到背景色前要先讀 GIMP 的 `Fill` 型態與背景色語意 |
 | **筆刷選項**(不透明度、硬度、間距、動態、模式、筆刷形狀) | 畫筆、鉛筆、橡皮擦、噴槍、墨水、仿製、修復、塗抹、加深加亮、模糊 | M | `BrushSettings` 已有部分欄位;動態需壓感輸入(NSH 觸控 / 手寫筆事件) |
-| **`Transform` + 重採樣** | 旋轉、縮放、傾斜、統一、手把、透視、3D 變形、翻轉(翻轉不需重採樣)、裁切(縮放時)、透視仿製、選取轉換 | L | 介面有 `Transform { matrix: Affine }`,切片未實作。要對齊 `gimpdrawable-transform.c` 的內插、邊界與選取處理 |
+| **透視重採樣** | 透視、手把、3D 變形、透視仿製 | M | 仿射的 `Transform` 已有(`gimp-engine-mem/src/transform.rs`) |
 | **浮動選取 / 貼上** | 移動選取內容、貼上、無縫仿製、拖放 | M | 對應 `gimpdrawable-floating-selection.c`。引擎需有「浮動層」狀態與錨定 |
 | **選取修改**(邊界、銳利化、儲存到通道) | 所有選取工具 | S–M | 羽化、擴張、收縮已有(屬性列的半徑 + 按鈕,半徑共用、預設 5;GIMP 是對話框且各自記憶,擴張 / 收縮預設 1;羽化固定視選取延伸到畫布外、收縮固定不延伸,同 GIMP 預設) |
 | **圖層遮罩** | 快速遮罩、選取轉遮罩、所有「在遮罩上繪圖」的工具 | M | 介面有 `SetLayerMask`,未實作;遮罩是 `MaskTile` 同型資料,可重用 |

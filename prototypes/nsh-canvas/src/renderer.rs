@@ -92,6 +92,8 @@ pub struct CanvasRenderer {
     ui_vp: Option<[f32; 3]>,
     /// Rubber band of a selection drag: `[kind (0 rect, 1 ellipse), x0, y0, x1, y1]` in image coordinates.
     rubber: Option<[f32; 5]>,
+    /// Outline and handle positions of the active tool, image coordinates.
+    guides: (Vec<Vec<(f32, f32)>>, Vec<(f32, f32)>),
     line_buffer: Option<(wgpu::Buffer, usize)>,
     started: Option<Instant>,
     scenario: bool,
@@ -265,6 +267,16 @@ impl GpuRenderer for CanvasRenderer {
                 });
                 self.touch();
             }
+            "guides" => {
+                let point = |p: &JsonValue| Some((p.get(0)?.as_f64()? as f32, p.get(1)?.as_f64()? as f32));
+                let points = |v: &JsonValue| v.as_array().map(|a| a.iter().filter_map(point).collect::<Vec<_>>()).unwrap_or_default();
+                let lines = value.as_ref().and_then(|v| v.get(0)).and_then(JsonValue::as_array);
+                self.guides = (
+                    lines.map(|a| a.iter().map(points).collect()).unwrap_or_default(),
+                    value.as_ref().and_then(|v| v.get(1)).map(points).unwrap_or_default(),
+                );
+                self.touch();
+            }
             "scenario" => self.scenario = value.and_then(JsonValue::as_bool).unwrap_or(false),
             _ => {}
         }
@@ -273,6 +285,7 @@ impl GpuRenderer for CanvasRenderer {
     fn animating(&self) -> bool {
         self.scenario
             || self.rubber.is_some()
+            || !self.guides.0.is_empty()
             || crate::session().model().selection_bounds.is_some()
             || self.animate_until.is_some_and(|t| Instant::now() < t)
             || crate::session().model().task.is_some()
@@ -391,6 +404,17 @@ impl GpuRenderer for CanvasRenderer {
                     .collect()
             };
             // Marching like the ants (same phase), so the hand-over is not a jump in the dash pattern.
+            push_dashes(&mut lines, &pts, phase, half, (vw, vh), MAX_LINE_VERTICES);
+        }
+        for line in &self.guides.0 {
+            let pts: Vec<(f32, f32)> = line.iter().map(|p| to_px(p.0, p.1)).collect();
+            push_dashes(&mut lines, &pts, phase, half, (vw, vh), MAX_LINE_VERTICES);
+        }
+        // Handles keep their size on screen.
+        for at in &self.guides.1 {
+            let (x, y) = to_px(at.0, at.1);
+            let r = 5.0 * scale.max(1.0);
+            let pts = [(x - r, y - r), (x - r, y + r), (x + r, y + r), (x + r, y - r), (x - r, y - r)];
             push_dashes(&mut lines, &pts, phase, half, (vw, vh), MAX_LINE_VERTICES);
         }
         lines.truncate(lines.len() / 6 * 6);

@@ -21,7 +21,7 @@ use std::thread::JoinHandle;
 use std::time::Instant;
 
 use gimp_engine::command::LayerPatch;
-use gimp_engine::{Command, DocId, Engine, Transaction};
+use gimp_engine::{Affine, Interpolation, LayerId, Command, DocId, Engine, Transaction};
 
 /// One gesture of a tool, from the press to the last command it caused.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
@@ -46,6 +46,7 @@ enum Kind {
     Abort,
     Undo,
     Redo,
+    Preview(Option<(LayerId, Affine, Interpolation)>),
     /// The interaction is over: roll back a transaction it left open, forget its failure mark, run what it blocked.
     End,
 }
@@ -220,6 +221,7 @@ impl Worker {
                     Err("no transaction open".to_string())
                 }
             },
+            Kind::Preview(t) => self.engine.preview_transform(doc, t).map_err(|e| e.to_string()),
             Kind::End => unreachable!(),
         };
         *self.shared.running.lock().unwrap() = None;
@@ -337,6 +339,10 @@ impl Executor {
 
     pub fn abort_transaction(&self, interaction: InteractionId) -> CommandId {
         self.submit(interaction, "Abort", Kind::Abort)
+    }
+
+    pub fn preview_transform(&self, interaction: InteractionId, transform: Option<(LayerId, Affine, Interpolation)>) -> CommandId {
+        self.submit(interaction, "Preview", Kind::Preview(transform))
     }
 
     pub fn undo(&self, interaction: InteractionId) -> CommandId {

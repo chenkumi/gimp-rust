@@ -66,6 +66,7 @@ impl EnvSource for EngineEnvSource {
                     active: Some(l.id) == info.active_layer,
                     locked: l.locked,
                     offset: l.offset,
+                    size: l.size,
                 })
                 .collect(),
             selection_bounds: info.selection_bounds,
@@ -349,6 +350,10 @@ impl ToolHost {
                 Action::AbortTransaction => {
                     let i = self.ensure_interaction();
                     self.executor.abort_transaction(i);
+                }
+                Action::PreviewTransform(t) => {
+                    let i = self.ensure_interaction();
+                    self.executor.preview_transform(i, t);
                 }
                 Action::SetForeground(c) => self.fg = c,
                 Action::SetBackground(c) => self.bg = c,

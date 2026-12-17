@@ -43,6 +43,16 @@ fn tables() -> &'static Tables {
     })
 }
 
+/// sRGB 8 位元 → 線性 0..=1。
+pub(crate) fn decode(v: u8) -> f32 {
+    tables().dec[v as usize] as f32 / MAX as f32
+}
+
+/// 線性 0..=1 → sRGB 8 位元。
+pub(crate) fn encode(v: f32) -> u8 {
+    tables().enc8[index(v)]
+}
+
 pub(crate) fn index(v: f32) -> usize {
     (v.clamp(0.0, 1.0) * MAX as f32 + 0.5) as usize
 }
