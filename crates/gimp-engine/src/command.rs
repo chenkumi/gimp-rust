@@ -170,6 +170,8 @@ pub struct BrushSettings {
     pub erase: bool,
     /// 整筆的不透明度 0..=1(GIMP 的 `Opacity`):同一筆內重疊處不會超過它,分開的兩筆才會疊加。
     pub opacity: f32,
+    /// GIMP 的 `Incremental` 繪圖模式:每個印章各自疊加(同一筆重疊處會變深)。`false` = constant。
+    pub incremental: bool,
 }
 
 #[derive(Clone, Debug, PartialEq)]

@@ -26,6 +26,8 @@ struct Stroke {
     carry: f32,
     /// 這一筆碰過的儲存分塊。
     tiles: HashMap<TileCoord, StrokeTile>,
+    /// 目前半徑的印章剖面(半徑隨壓力變,變了才重算)。
+    profile: (f32, Vec<f32>),
 }
 
 /// 一筆進行中、一個儲存分塊的狀態(GIMP `GIMP_PAINT_CONSTANT`:`gimppaintcore.c` 的 `gimp_paint_core_paste`)。
@@ -278,7 +280,7 @@ pub fn apply(work: &mut Work, cmd: Command, env: &Env<'_>) -> Result<CommandOutc
             if l.locked {
                 return Err(EngineError::NotAllowed("layer is locked".into()));
             }
-            work.stroke = Some(Stroke { layer, brush, last: None, carry: 0.0, tiles: HashMap::new() });
+            work.stroke = Some(Stroke { layer, brush, last: None, carry: 0.0, tiles: HashMap::new(), profile: (0.0, Vec::new()) });
         }
         Command::StrokeSegment { samples, .. } => stroke_segment(work, &samples, env.doc)?,
         Command::StrokeEnd { .. } => {
@@ -513,9 +515,13 @@ fn stroke_segment(work: &mut Work, samples: &[StrokeSample], doc: DocId) -> Resu
             let (x, y) = (s.pos.0 - off.x as f32, s.pos.1 - off.y as f32);
             let radius = (stroke.brush.size * 0.5 * (0.25 + 0.75 * s.pressure.clamp(0.0, 1.0))).max(0.5);
             let step = (stroke.brush.spacing.max(0.02) * stroke.brush.size).max(1.0);
+            if stroke.profile.0 != radius {
+                stroke.profile = (radius, brush_profile(radius, stroke.brush.hardness));
+            }
+            let profile = &stroke.profile.1;
             match stroke.last {
                 None => {
-                    dirty = union(dirty, stamp(layer, &mut stroke.tiles, x, y, radius, &stroke.brush, rgba, sel.as_deref(), linear_light));
+                    dirty = union(dirty, stamp(layer, &mut stroke.tiles, x, y, radius, profile, &stroke.brush, rgba, sel.as_deref(), linear_light));
                     stroke.carry = step;
                 }
                 Some((lx, ly)) => {
@@ -525,7 +531,7 @@ fn stroke_segment(work: &mut Work, samples: &[StrokeSample], doc: DocId) -> Resu
                     while d <= dist {
                         let t = if dist > 0.0 { d / dist } else { 1.0 };
                         let tiles = &mut stroke.tiles;
-                        dirty = union(dirty, stamp(layer, tiles, lx + dx * t, ly + dy * t, radius, &stroke.brush, rgba, sel.as_deref(), linear_light));
+                        dirty = union(dirty, stamp(layer, tiles, lx + dx * t, ly + dy * t, radius, profile, &stroke.brush, rgba, sel.as_deref(), linear_light));
                         d += step;
                     }
                     stroke.carry = d - dist;
@@ -542,6 +548,28 @@ fn stroke_segment(work: &mut Work, samples: &[StrokeSample], doc: DocId) -> Resu
     result
 }
 
+/// 圓形筆刷由中心往外的覆蓋率,索引是 `距離 × OVERSAMPLING`。
+///
+/// 移植自 GIMP `app/core/gimpbrushgenerated.c` 的 `gauss` 與 `gimp_brush_generated_calc_lut`
+/// (GPL-3.0-or-later):剖面是 `gauss((d / r) ^ (0.4 / (1 − hardness)))`,再以 1 px 寬的窗平均(抗鋸齒)。
+fn brush_profile(radius: f32, hardness: f32) -> Vec<f32> {
+    let (radius, hardness) = (radius as f64, hardness.clamp(0.0, 1.0) as f64);
+    let exponent = if 1.0 - hardness < 4e-7 { 1e6 } else { 0.4 / (1.0 - hardness) };
+    let gauss = |f: f64| if f < 0.5 { 1.0 - 2.0 * f * f } else { 2.0 * (1.0 - f) * (1.0 - f) };
+    let at = |d: f64| if d > radius { 0.0 } else { gauss((d / radius).powf(exponent)) };
+    let n = OVERSAMPLING;
+    let length = n * (1.0 + (2.0 * (radius + 1.0).ceil().powi(2)).sqrt()).ceil() as usize;
+    (0..length)
+        .map(|x| {
+            let d = x as f64 / n as f64;
+            let sum: f64 = (0..n).map(|k| at((d + (k as f64 + 0.5) / n as f64 - 0.5).abs())).sum();
+            (sum / n as f64) as f32
+        })
+        .collect()
+}
+
+const OVERSAMPLING: usize = 4;
+
 /// 蓋一個圓形印章(圖層座標),回傳受影響的矩形(圖層座標)。
 #[allow(clippy::too_many_arguments)]
 fn stamp(
@@ -550,6 +578,7 @@ fn stamp(
     cx: f32,
     cy: f32,
     radius: f32,
+    profile: &[f32],
     brush: &BrushSettings,
     rgba: [u8; 4],
     sel: Option<&Selection>,
@@ -563,7 +592,6 @@ fn stamp(
     if bounds.is_empty() {
         return None;
     }
-    let hard = brush.hardness.clamp(0.0, 1.0);
     // 整筆的不透明度(顏色本身的 alpha 也算在內)。
     let opacity = brush.opacity.clamp(0.0, 1.0) * (rgba[3] as f32 / 255.0);
     for coord in Layer::coords_in(bounds) {
@@ -579,12 +607,10 @@ fn stamp(
             for x in part.x..part.x + part.w as i32 {
                 let (dx, dy) = (x as f32 + 0.5 - cx, y as f32 + 0.5 - cy);
                 let d = (dx * dx + dy * dy).sqrt();
-                let cov = if d >= radius {
-                    0.0
-                } else if d <= radius * hard {
-                    1.0
+                let cov = if d < radius + 1.0 {
+                    profile.get((d * OVERSAMPLING as f32).round_ties_even() as usize).copied().unwrap_or(0.0)
                 } else {
-                    1.0 - (d - radius * hard) / (radius - radius * hard).max(1e-3)
+                    0.0
                 };
                 if cov <= 0.0 {
                     continue;
@@ -595,12 +621,17 @@ fn stamp(
                     continue;
                 }
                 let k = ((y - tr.y) * STORE_TILE as i32 + (x - tr.x)) as usize;
-                let before = stroke_tile.mask[k] as f32 / 65535.0;
-                let covered = before + (1.0 - before) * cov;
-                stroke_tile.mask[k] = (covered * 65535.0 + 0.5) as u16;
-                let a = covered * opacity * (m as f32 / 255.0);
                 let i = k * 4;
-                let old: [u8; 4] = stroke_tile.original.as_ref().map_or([0; 4], |t| [t[i], t[i + 1], t[i + 2], t[i + 3]]);
+                // constant:累積覆蓋率後蓋回下筆前的像素;incremental:直接疊在目前的像素上。
+                let (covered, old): (f32, [u8; 4]) = if brush.incremental {
+                    (cov, [tile[i], tile[i + 1], tile[i + 2], tile[i + 3]])
+                } else {
+                    let before = stroke_tile.mask[k] as f32 / 65535.0;
+                    let covered = before + (1.0 - before) * cov;
+                    stroke_tile.mask[k] = (covered * 65535.0 + 0.5) as u16;
+                    (covered, stroke_tile.original.as_ref().map_or([0; 4], |t| [t[i], t[i + 1], t[i + 2], t[i + 3]]))
+                };
+                let a = covered * opacity * (m as f32 / 255.0);
                 let da = old[3] as f32 / 255.0;
                 if brush.erase {
                     tile[i + 3] = (da * (1.0 - a) * 255.0 + 0.5) as u8;
@@ -622,4 +653,18 @@ fn stamp(
     }
     let _ = tile_mut; // 與 state 共用的輔助函式,此處僅確認匯入
     Some(bounds)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::brush_profile;
+
+    /// GIMP's generated brush: half coverage on the rim of a hard brush, `gauss((d / r) ^ 0.8)` at hardness 0.5.
+    #[test]
+    fn the_brush_profile_is_gimps() {
+        let hard = brush_profile(10.0, 1.0);
+        assert_eq!((hard[0], hard[36], hard[40], hard[44]), (1.0, 1.0, 0.5, 0.0));
+        let soft = brush_profile(10.0, 0.5);
+        assert!((soft[20] - 0.362).abs() < 0.01, "{}", soft[20]);
+    }
 }

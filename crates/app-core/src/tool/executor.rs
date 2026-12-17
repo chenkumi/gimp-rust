@@ -420,7 +420,7 @@ mod tests {
             Command::AddLayer { doc: self.doc, name: "X".into(), kind: LayerKind::Raster, at: gimp_engine::command::LayerPosition::Top }
         }
         fn stroke_begin(&self, layer: LayerId) -> Command {
-            let brush = BrushSettings { brush: "round".into(), size: 4.0, hardness: 0.8, spacing: 0.1, opacity: 1.0, color: Rgba { r: 1.0, g: 0.0, b: 0.0, a: 1.0 }, erase: false };
+            let brush = BrushSettings { brush: "round".into(), size: 4.0, hardness: 0.8, spacing: 0.1, opacity: 1.0, incremental: false, color: Rgba { r: 1.0, g: 0.0, b: 0.0, a: 1.0 }, erase: false };
             Command::StrokeBegin { doc: self.doc, layer, brush }
         }
         fn segment(&self, x: f32) -> Command {

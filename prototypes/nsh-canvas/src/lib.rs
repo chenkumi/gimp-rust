@@ -500,6 +500,13 @@ fn brush_controls() -> impl IntoElement {
     let opacity = |delta: f32| {
         move || set_option("opacity", gimp_engine::Value::Float(((model().brush_opacity * 100.0 + delta).round() / 100.0).clamp(0.0, 1.0) as f64))
     };
+    // 百分比選項:以整數百分比加減,避免浮點累積誤差。
+    let percent = |name: &'static str, current: fn(&Model) -> f32, delta: f32, min: f32, max: f32| {
+        move || set_option(name, gimp_engine::Value::Float(((current(&model()) * 100.0 + delta).round().clamp(min, max) / 100.0) as f64))
+    };
+    let hardness = |delta| percent("hardness", |m| m.brush_hardness, delta, 0.0, 100.0);
+    // GIMP 的間距範圍是 1%..5000%。
+    let spacing = |delta| percent("spacing", |m| m.brush_spacing, delta, 1.0, 5000.0);
     let stabilizer = |label: &'static str, k: StabilizerKind| {
         button()
             .px(px(8.0))
@@ -528,6 +535,21 @@ fn brush_controls() -> impl IntoElement {
         .child(text(move || format!("Opacity {:.0}%", model().brush_opacity * 100.0)).text_color(rgb(TEXT)))
         .child(step("-", Box::new(opacity(-10.0))))
         .child(step("+", Box::new(opacity(10.0))))
+        .child(text(move || format!("Hardness {:.0}%", model().brush_hardness * 100.0)).text_color(rgb(TEXT)))
+        .child(step("-", Box::new(hardness(-10.0))))
+        .child(step("+", Box::new(hardness(10.0))))
+        .child(text(move || format!("Spacing {:.0}%", model().brush_spacing * 100.0)).text_color(rgb(TEXT)))
+        .child(step("-", Box::new(spacing(-5.0))))
+        .child(step("+", Box::new(spacing(5.0))))
+        .child(
+            button()
+                .px(px(8.0))
+                .py(px(4.0))
+                .rounded(px(4.0))
+                .bg(|| rgb(if model().brush_incremental { BTN_ON } else { BTN }))
+                .on_press(|| set_option("incremental", gimp_engine::Value::Bool(!model().brush_incremental)))
+                .child(text(|| "Incremental").text_color(rgb(TEXT))),
+        )
         .child(text(|| "Stroke").text_color(rgb(TEXT)))
         .child(stabilizer("Raw", StabilizerKind::Raw))
         .child(stabilizer("Curve", StabilizerKind::Curve))
@@ -640,14 +662,22 @@ pub fn App() -> impl IntoElement {
             .items_center()
             .gap_2()
             .px_2()
-            .h(px(38.0))
+            .flex_wrap()
+            .min_h(px(38.0))
             .bg(rgb(PANEL))
             .child(when(move || model().has_brush, brush_controls))
             .child(each(move || model().tool_options, |o: &app_core::OptionRow| o.name.clone(), option_widget))
             .child(when(move || model().tool_id.as_ref().is_some_and(|t| t.0 == MAGNIFY), zoom_controls))
-            .child(text(move || format!("Blur radius {:.0}", model().blur_radius)).text_color(rgb(TEXT)))
-            .child(simple_button("-", || false, || Intent::SetBlurRadius(model().blur_radius - 2.0)))
-            .child(simple_button("+", || false, || Intent::SetBlurRadius(model().blur_radius + 2.0)))
+            // 三個一組,換行時不拆開。
+            .child(
+                view()
+                    .flex_row()
+                    .items_center()
+                    .gap_2()
+                    .child(text(move || format!("Blur radius {:.0}", model().blur_radius)).text_color(rgb(TEXT)))
+                    .child(simple_button("-", || false, || Intent::SetBlurRadius(model().blur_radius - 2.0)))
+                    .child(simple_button("+", || false, || Intent::SetBlurRadius(model().blur_radius + 2.0))),
+            )
             .child(
                 text(move || match model().task {
                     Some(t) if t.fraction < 0.0 => t.label,

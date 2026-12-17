@@ -661,7 +661,7 @@ mod tests {
                     let Some(layer) = env.active_layer else { return ToolOutput::action(Action::Message("No active layer".into())) };
                     let layer = if self.use_bad_layer { LayerId(9_999) } else { layer };
                     self.down = true;
-                    let brush = BrushSettings { brush: "round".into(), size: 4.0, hardness: 0.8, spacing: 0.1, opacity: 1.0, color: env.fg, erase: false };
+                    let brush = BrushSettings { brush: "round".into(), size: 4.0, hardness: 0.8, spacing: 0.1, opacity: 1.0, incremental: false, color: env.fg, erase: false };
                     ToolOutput {
                         actions: vec![
                             Action::BeginTransaction { label: "Paint Stroke".into() },
