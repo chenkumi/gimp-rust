@@ -17,7 +17,7 @@ use app_core::tool::action::clamp_pan;
 use app_core::tool::builtin::magnify::MAGNIFY;
 use app_core::tool::{ToolId, ViewAction};
 use app_core::{Intent, LayerRow, Model, Scenario, Session, StabilizerKind, Viewport, image_size_from_env};
-use nsh_base::button;
+use nsh_base::{ColorChannel, ColorPickerEvent, ColorSpace, button, color_area, color_field, color_picker, color_slider, popover};
 use nsh_core::geometry::{Bounds, Points};
 use nsh_core::{JsonValue, element::desktop::window as app_window, prelude::*};
 use nsh_gpu::GpuViewExt;
@@ -55,6 +55,10 @@ struct ModelSig(Model);
 /// Rubber band of the selection drag in image coordinates: `[kind (0 rect, 1 ellipse), x0, y0, x1, y1]`.
 #[derive(Clone, Default, PartialEq)]
 struct Rubber(Option<[f32; 5]>);
+
+/// A colour chooser is open: letters typed into its field are not tool shortcuts.
+#[derive(Clone, Default, PartialEq)]
+struct ChooserOpen(bool);
 
 thread_local! {
 }
@@ -276,7 +280,7 @@ fn handle_key(e: &nsh_core::KeyEvent) {
         refresh_model();
         return;
     }
-    if m.ctrl || m.alt || m.cmd {
+    if m.ctrl || m.alt || m.cmd || global::<ChooserOpen>().get().0 {
         return;
     }
     // By physical key, so the shortcuts do not depend on the keyboard layout.
@@ -287,9 +291,11 @@ fn handle_key(e: &nsh_core::KeyEvent) {
     if let Some(t) = tool {
         set_tool(&t.id);
     } else if !m.shift && &*e.code == "KeyX" {
-        s.host().swap_colors();
+        s.swap_colors();
+        refresh_model();
     } else if !m.shift && &*e.code == "KeyD" {
-        s.host().reset_colors();
+        s.reset_colors();
+        refresh_model();
     }
 }
 
@@ -389,15 +395,70 @@ fn choice_button(item: ReadSignal<(String, String, String, bool)>, _index: ReadS
         .child(text(move || item.get().2).text_color(rgb(TEXT)))
 }
 
-/// The foreground and background colours.
+/// The foreground and background colours. Pressing one opens its chooser; X swaps them, D restores black on white.
 fn color_swatches() -> impl IntoElement {
-    let swatch = |color: fn(&Model) -> [u8; 3]| {
-        view().w(px(32.0)).h(px(32.0)).rounded(px(4.0)).bg(move || {
-            let [r, g, b] = color(&model());
-            rgb(u32::from_be_bytes([0, r, g, b]))
-        })
+    view()
+        .flex_row()
+        .gap_1()
+        .p_1()
+        .child(color_chooser(false))
+        .child(color_chooser(true))
+}
+
+/// A swatch with a popover: saturation / brightness area, hue slider and a hex field. Changes apply at once.
+fn color_chooser(background: bool) -> impl IntoElement {
+    let color = move || {
+        let m = model();
+        let [r, g, b] = if background { m.background } else { m.foreground };
+        rgb(u32::from_be_bytes([0, r, g, b]))
     };
-    view().flex_row().gap_1().p_1().child(swatch(|m| m.foreground)).child(swatch(|m| m.background))
+    popover()
+        .on_open_change(move |e: &nsh_base::PopoverEvent| {
+            if let nsh_base::PopoverEvent::OpenChange(open, _) = e {
+                global::<ChooserOpen>().set(ChooserOpen(*open));
+            }
+        })
+        .on_close(move || global::<ChooserOpen>().set(ChooserOpen(false)))
+        .popup_style(|s| s.bg(rgb(PANEL)).p_2().rounded(px(6.0)).border_1().border_color(rgb(BTN)))
+        .trigger(view().focusable(true).w(px(32.0)).h(px(32.0)).rounded(px(4.0)).border_1().border_color(rgb(TEXT)).bg(color))
+        .child(
+            color_picker()
+                .value(move || Some(Hsla::from(color())))
+                .on_change(move |e: &ColorPickerEvent| {
+                    if let ColorPickerEvent::Change(value, _) = e {
+                        let c = nsh_core::Rgba::from(*value);
+                        session().set_color(background, gimp_engine::Rgba { r: c.r, g: c.g, b: c.b, a: 1.0 });
+                        refresh_model();
+                    }
+                })
+                .child(
+                    view()
+                        .flex_col()
+                        .gap_2()
+                        .child(color_area().accessibility_label("Saturation and brightness").w(px(200.0)).h(px(150.0)).thumb_style(|s| s.size(px(12.0)).rounded(px(6.0)).border_2().border_color(rgb(0xffffff))))
+                        .child(
+                            color_slider()
+                                .color_space(ColorSpace::Hsb)
+                                .channel(ColorChannel::Hue)
+                                .accessibility_label("Hue")
+                                .w(px(200.0))
+                                .h(px(16.0))
+                                .justify_center()
+                                .track_style(|s| s.h(px(10.0)).rounded(px(5.0)))
+                                .thumb_style(|s| s.size(px(12.0)).rounded(px(6.0)).border_2().border_color(rgb(0xffffff))),
+                        )
+                        .child(
+                            color_field()
+                                .accessibility_label("Hex colour")
+                                .w(px(200.0))
+                                .h(px(28.0))
+                                .px_2()
+                                .rounded(px(4.0))
+                                .bg(rgb(BTN))
+                                .text_color(rgb(TEXT)),
+                        ),
+                ),
+        )
 }
 
 fn model() -> Model {

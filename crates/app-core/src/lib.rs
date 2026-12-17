@@ -540,6 +540,27 @@ impl Session {
         self.0.host.lock().unwrap()
     }
 
+    /// Sets the foreground (`background = false`) or background colour, as the colour chooser does.
+    pub fn set_color(&self, background: bool, color: Rgba) {
+        {
+            let mut h = self.host();
+            if background { h.set_background(color) } else { h.set_foreground(color) }
+        }
+        self.sync_tool_state();
+    }
+
+    /// GIMP's "swap colors" (X).
+    pub fn swap_colors(&self) {
+        self.host().swap_colors();
+        self.sync_tool_state();
+    }
+
+    /// GIMP's "default colors" (D).
+    pub fn reset_colors(&self) {
+        self.host().reset_colors();
+        self.sync_tool_state();
+    }
+
     /// Mirrors the host's state into the model (a stroke is open, the active tool's size and stabilizer).
     fn sync_tool_state(&self) {
         let (busy, size, stab, rows, running, colors) = {
