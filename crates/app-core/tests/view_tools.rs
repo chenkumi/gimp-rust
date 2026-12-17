@@ -260,9 +260,9 @@ fn transform_values_can_be_typed() {
     assert_eq!((field("angle"), field("center-x"), field("center-y")), (Some(30.0), Some(100.0), Some(0.0)));
 }
 
-/// The selection follows what was transformed, so the next transform tool works on the same content.
+/// A transform of a selection leaves a floating selection, so the next transform tool works on the same content.
 #[test]
-fn switching_transform_tools_keeps_the_selection() {
+fn switching_transform_tools_continues_on_the_floating_selection() {
     let s = Session::new(400, 300);
     let doc = s.engine().documents()[0];
     let settle = || {
@@ -277,7 +277,29 @@ fn switching_transform_tools_keeps_the_selection() {
     s.set_tool_field("width", 100.0);
     s.set_tool(&ToolId::new(transform_tool::ROTATE));
     settle();
-    let bounds = s.engine().document(doc).unwrap().selection_bounds.unwrap();
-    assert_eq!((bounds.x, bounds.y, bounds.w, bounds.h), (100, 100, 100, 50));
-    assert!(s.tool_fields().iter().any(|f| f.name == "center-x" && f.value == 150.0), "framed on the new selection");
+    let info = s.engine().document(doc).unwrap();
+    assert!(info.selection_bounds.is_none());
+    let floating = info.layers.iter().find(|l| l.floating).expect("the selection floats");
+    assert_eq!((floating.offset.x, floating.offset.y, floating.size.w, floating.size.h), (100, 100, 100, 50));
+    assert_eq!(info.active_layer, Some(floating.id));
+    assert!(s.tool_fields().iter().any(|f| f.name == "center-x" && f.value == 150.0), "framed on the floating layer");
+
+    // What the tool leaves alone goes to the floating selection: Esc drops it, Enter (or Ctrl+H) merges it.
+    let key = |key, ctrl| s.tool_key(&KeyEvent { key, mods: Mods { ctrl, ..Mods::default() }, pressed: true });
+    let floats = || s.engine().document(doc).unwrap().layers.iter().any(|l| l.floating);
+    key(Key::Escape, false);
+    settle();
+    assert!(!floats());
+    assert!(s.engine().document(doc).unwrap().selection_bounds.is_some(), "the selection is back");
+    s.dispatch(app_core::Intent::FloatSelection);
+    settle();
+    assert!(floats());
+    key(Key::Enter, false);
+    settle();
+    assert!(!floats());
+    s.dispatch(app_core::Intent::FloatSelection);
+    settle();
+    key(Key::Char('h'), true);
+    settle();
+    assert!(!floats());
 }

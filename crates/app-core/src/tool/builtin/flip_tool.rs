@@ -5,7 +5,7 @@
 //! `gimp_flip_tool_modifier_key` (Ctrl swaps the direction) and `gimpflipoptions.c` (default: horizontal).
 //!
 //! Not aligned: only the active layer (no "selection" / "path" / "image" flip type, no flipping at a guide, no clipping
-//! option: the layer keeps its bounds anyway because the axis is its centre).
+//! option: the layer keeps its bounds anyway because the axis is its centre). A selection floats first, as in GIMP.
 
 use gimp_engine::{Command, Value};
 

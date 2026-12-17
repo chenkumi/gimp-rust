@@ -28,6 +28,18 @@ pub fn next_gen() -> u64 {
     GEN.fetch_add(1, std::sync::atomic::Ordering::Relaxed)
 }
 
+/// 浮動選取從哪裡來,取消時用來還原(分塊以 `Arc` 共享,所以保留很便宜)。
+pub struct FloatOrigin {
+    /// 剪下之前附著圖層的分塊。
+    pub tiles: HashMap<TileCoord, TileData>,
+    /// 剪下之後附著圖層的世代號;之後被改過就不能整個還原。
+    pub target_gen: u64,
+    /// 剪下之前的選取。
+    pub selection: Option<Arc<Selection>>,
+    /// 剪下的範圍(文件座標)。
+    pub area: Rect,
+}
+
 #[derive(Clone)]
 pub struct Layer {
     pub id: LayerId,
@@ -43,6 +55,9 @@ pub struct Layer {
     /// 稀疏:沒寫過的分塊不存在,視為全透明。
     pub tiles: HashMap<TileCoord, TileData>,
     pub effects: Vec<EffectInfo>,
+    /// 浮動選取:附著的圖層。`Some` 的圖層就是浮動圖層(同時最多一個)。
+    pub floating_of: Option<LayerId>,
+    pub float_origin: Option<Arc<FloatOrigin>>,
 }
 
 #[derive(Clone)]
@@ -86,6 +101,8 @@ impl Layer {
             size,
             tiles: HashMap::new(),
             effects: Vec::new(),
+            floating_of: None,
+            float_origin: None,
         }
     }
 
@@ -134,6 +151,7 @@ impl Layer {
             size: self.size,
             has_mask: false,
             effects: self.effects.clone(),
+            floating: self.floating_of.is_some(),
             children: Vec::new(),
         }
     }

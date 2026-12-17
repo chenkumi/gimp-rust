@@ -41,6 +41,8 @@ pub struct LayerRow {
     pub locked: bool,
     pub offset: Point,
     pub size: Size,
+    /// Floating selection, not anchored yet.
+    pub floating: bool,
 }
 
 /// One tool option the option bar shows (booleans and numbers; the brush's own controls are separate).
@@ -131,6 +133,14 @@ pub enum Intent {
     GrowSelection,
     ShrinkSelection,
     SetSelectRadius(u32),
+    /// Cut the selected pixels of the active layer into a floating selection.
+    FloatSelection,
+    /// Merge the floating selection back into the layer it was cut from.
+    AnchorFloating,
+    /// Drop the floating selection and restore the layer and the selection from before it floated.
+    CancelFloating,
+    /// Turn the floating selection into an ordinary layer.
+    FloatingToLayer,
     SetBlurRadius(f64),
 }
 
@@ -154,6 +164,10 @@ impl Intent {
             Intent::GrowSelection => "select-grow",
             Intent::ShrinkSelection => "select-shrink",
             Intent::SetSelectRadius(_) => "set-select-radius",
+            Intent::FloatSelection => "float-selection",
+            Intent::AnchorFloating => "anchor-floating",
+            Intent::CancelFloating => "cancel-floating",
+            Intent::FloatingToLayer => "floating-to-layer",
             Intent::SetBlurRadius(_) => "set-blur-radius",
         }
     }
@@ -444,6 +458,7 @@ impl Session {
                     locked: l.locked,
                     offset: l.offset,
                     size: l.size,
+                    floating: l.floating,
                 })
                 .collect(),
             revision: info.revision.0,
@@ -791,8 +806,24 @@ impl Session {
     }
 
     pub fn tool_key(&self, e: &tool::KeyEvent) -> bool {
+        use tool::Key;
+        let floating = self.0.model.lock().unwrap().layers.iter().any(|l| l.floating);
+        // Ctrl+H anchors (GIMP's `layers-anchor`).
+        if e.pressed && floating && e.mods.ctrl && e.key == Key::Char('h') {
+            self.dispatch(Intent::AnchorFloating);
+            return true;
+        }
         let consumed = self.0.host.lock().unwrap().key(e);
         self.sync_tool_state();
+        // What the tool leaves alone applies to the floating selection: Enter merges it, Esc drops it. Not in GIMP.
+        if !consumed && e.pressed && floating {
+            match e.key {
+                Key::Enter => self.dispatch(Intent::AnchorFloating),
+                Key::Escape => self.dispatch(Intent::CancelFloating),
+                _ => return false,
+            }
+            return true;
+        }
         consumed
     }
 
@@ -992,6 +1023,13 @@ impl Session {
                 let radius = self.model().select_radius;
                 self.queue_select("Shrink Selection", SelectionShape::Shrink { radius });
             }
+            Intent::FloatSelection => {
+                let Some(layer) = active else { return };
+                self.host().edit("Float Selection", Command::FloatSelection { doc, layer });
+            }
+            Intent::AnchorFloating => self.host().edit("Anchor Floating Selection", Command::AnchorFloating { doc }),
+            Intent::CancelFloating => self.host().edit("Cancel Floating Selection", Command::CancelFloating { doc }),
+            Intent::FloatingToLayer => self.host().edit("Floating Selection to Layer", Command::FloatingToLayer { doc }),
             Intent::SetSelectRadius(v) => self.edit_model(|m| m.select_radius = v.clamp(1, 500)),
             Intent::SetBlurRadius(v) => self.edit_model(|m| m.blur_radius = v.clamp(1.0, 100.0)),
         }

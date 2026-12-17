@@ -407,8 +407,8 @@ fn a_move_preview_matches_the_committed_rendering() {
     assert!(differing < 2_000, "only anti-aliased edges may differ: {differing}");
 }
 
-/// Flip mirrors about the layer's centre; with a selection only the selected pixels move (cut, flip, paste) and the
-/// selection is cleared.
+/// Flip mirrors about the layer's centre; with a selection the selected pixels are floated, mirrored about their own
+/// centre, and the selection is cleared.
 #[test]
 fn flip_mirrors_the_layer_or_the_selected_pixels() {
     let e = MemEngine::new();
@@ -434,6 +434,7 @@ fn flip_mirrors_the_layer_or_the_selected_pixels() {
     e.execute(Command::Flip { doc, layer, horizontal: true }).unwrap();
     assert_eq!(red_at(&e), (590..595).collect::<Vec<_>>());
     assert!(e.document(doc).unwrap().selection_bounds.is_none());
+    assert!(e.document(doc).unwrap().layers[0].floating);
 }
 
 #[test]
@@ -971,12 +972,82 @@ fn transform_moves_pixels_and_adjusts_the_layer() {
     assert_eq!((alpha(20, 20), alpha(19, 20), alpha(27, 20), alpha(28, 20)), (255, 0, 255, 0));
     e.undo(doc).unwrap();
 
-    // With a selection only its pixels move; they stay on the layer and the selection is dropped.
+    // With a selection its pixels are cut into a floating layer that is transformed; the layer keeps its size and
+    // the selection is cleared. A second transform then moves only the floating layer.
     select(Rect::new(10, 20, 2, 2));
     transform(&e, doc, layer, [1.0, 0.0, 0.0, 1.0, 20.0, 0.0], Interpolation::Linear);
     assert_eq!((alpha(10, 20), alpha(12, 20), alpha(30, 20), alpha(32, 20)), (0, 255, 255, 0));
-    assert_eq!(info(), (0, 0, 64, 64));
-    assert_eq!(e.document(doc).unwrap().selection_bounds, Some(Rect::new(30, 20, 2, 2)), "the selection moves along");
+    let d = e.document(doc).unwrap();
+    assert_eq!(d.layers.len(), 2);
+    let f = &d.layers[0];
+    assert!(f.floating && !d.layers[1].floating);
+    assert_eq!((f.offset.x, f.offset.y, f.size.w, f.size.h), (30, 20, 2, 2));
+    assert_eq!((d.layers[1].size.w, d.layers[1].size.h), (64, 64));
+    assert_eq!(d.active_layer, Some(f.id));
+    assert_eq!(d.selection_bounds, None);
+    transform(&e, doc, f.id, [1.0, 0.0, 0.0, 1.0, 5.0, 0.0], Interpolation::Linear);
+    assert_eq!((alpha(12, 20), alpha(30, 20), alpha(36, 20), alpha(37, 20)), (255, 0, 255, 0), "the layer below stays put");
+}
+
+/// GIMP's floating selection: float cuts the selected pixels into a layer attached above the source, anchoring
+/// composites it back, a new selection anchors it, and "to layer" keeps it as an ordinary layer.
+#[test]
+fn floating_selection_floats_anchors_and_becomes_a_layer() {
+    let e = MemEngine::new();
+    let doc = new_doc(&e, 64, 64, None);
+    let layer = e.document(doc).unwrap().layers[0].id;
+    let select = |rect| e.execute(Command::Select { doc, op: SelectionOp::Replace, shape: SelectionShape::Rect(rect) }).unwrap();
+    select(Rect::new(10, 20, 4, 2));
+    e.execute(Command::Fill { doc, layer, color: RED }).unwrap();
+    let alpha = |x: u32, y: u32| e.flatten(doc).unwrap().data[((y * 64 + x) * 4 + 3) as usize];
+
+    // Only the columns 12 and 13 of the red block are selected.
+    select(Rect::new(12, 20, 4, 2));
+    e.execute(Command::FloatSelection { doc, layer }).unwrap();
+    let d = e.document(doc).unwrap();
+    assert_eq!(d.layers.len(), 2);
+    let f = d.layers[0].clone();
+    assert!(f.floating && f.name == "Floated Layer");
+    assert_eq!((f.offset.x, f.offset.y, f.size.w, f.size.h), (12, 20, 4, 2));
+    assert_eq!(d.selection_bounds, None);
+    assert_eq!((alpha(10, 20), alpha(13, 20), alpha(14, 20)), (255, 255, 0), "the composite does not change");
+    assert!(e.execute(Command::FloatSelection { doc, layer }).is_err(), "only one floating selection");
+
+    // Move the floating layer: the cut left a hole in the source.
+    let patch = gimp_engine::command::LayerPatch { offset: Some(gimp_engine::Point { x: 32, y: 20 }), ..Default::default() };
+    e.execute(Command::SetLayer { doc, layer: f.id, patch }).unwrap();
+    assert_eq!((alpha(11, 20), alpha(12, 20), alpha(32, 20), alpha(33, 20), alpha(34, 20)), (255, 0, 255, 255, 0));
+    e.execute(Command::AnchorFloating { doc }).unwrap();
+    let d = e.document(doc).unwrap();
+    assert_eq!(d.layers.len(), 1);
+    assert_eq!(d.active_layer, Some(layer));
+    assert_eq!((alpha(11, 20), alpha(12, 20), alpha(32, 20), alpha(33, 20), alpha(34, 20)), (255, 0, 255, 255, 0));
+    assert!(e.execute(Command::AnchorFloating { doc }).is_err());
+    e.undo(doc).unwrap();
+    assert_eq!(e.document(doc).unwrap().layers.len(), 2);
+
+    // A new selection anchors the floating selection first.
+    select(Rect::new(0, 0, 4, 4));
+    assert_eq!(e.document(doc).unwrap().layers.len(), 1);
+    e.undo(doc).unwrap();
+    assert!(e.document(doc).unwrap().layers[0].floating);
+
+    // Cancel: the layer and the selection come back as they were before the float, even after the floating layer moved.
+    e.execute(Command::CancelFloating { doc }).unwrap();
+    let d = e.document(doc).unwrap();
+    assert_eq!((d.layers.len(), d.selection_bounds), (1, Some(Rect::new(12, 20, 4, 2))));
+    e.undo(doc).unwrap();
+    assert!(e.document(doc).unwrap().layers[0].floating);
+    // ...but not when the layer changed meanwhile.
+    e.execute(Command::Fill { doc, layer, color: RED }).unwrap();
+    assert!(e.execute(Command::CancelFloating { doc }).is_err());
+    e.undo(doc).unwrap();
+
+    // To layer: it stays where it is, as a normal layer.
+    e.execute(Command::FloatingToLayer { doc }).unwrap();
+    let d = e.document(doc).unwrap();
+    assert_eq!(d.layers.len(), 2);
+    assert!(!d.layers[0].floating);
 }
 
 /// A transform preview is display only; the next commit removes it.

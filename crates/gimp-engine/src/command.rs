@@ -247,6 +247,14 @@ pub enum Command {
     Transform { doc: DocId, layer: LayerId, matrix: Affine, interpolation: Interpolation },
     /// 水平(左右)或垂直(上下)翻轉,軸是圖層(或選取與圖層交集)的中心;不重採樣。
     Flip { doc: DocId, layer: LayerId, horizontal: bool },
+    /// 把 `layer` 上選取的像素(沒有選取時整層)剪成浮動選取並清除選取(GIMP 的「浮動選取」)。
+    FloatSelection { doc: DocId, layer: LayerId },
+    /// 浮動選取疊回它附著的圖層並移除(GIMP 的「錨定圖層」)。
+    AnchorFloating { doc: DocId },
+    /// 丟掉浮動選取,附著的圖層與選取還原成浮動之前;附著的圖層在浮動之後被改過時失敗。
+    CancelFloating { doc: DocId },
+    /// 浮動選取變成一般圖層(GIMP 的「浮動選取轉為新圖層」)。
+    FloatingToLayer { doc: DocId },
     Fill { doc: DocId, layer: LayerId, color: Rgba },
     /// 油漆桶:填入與 `at`(文件座標)相連、顏色相近的區域(判定同 [`WandOptions`]),受選取範圍限制;
     /// `at = None` 填整個選取範圍。`opacity` 為 0–1,以 Normal 模式疊上。

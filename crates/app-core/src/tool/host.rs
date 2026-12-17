@@ -67,6 +67,7 @@ impl EnvSource for EngineEnvSource {
                     locked: l.locked,
                     offset: l.offset,
                     size: l.size,
+                    floating: l.floating,
                 })
                 .collect(),
             selection_bounds: info.selection_bounds,

@@ -323,6 +323,11 @@ fn handle_key(e: &nsh_core::KeyEvent) {
         refresh_model();
         return;
     }
+    if m.ctrl && &*e.code == "KeyH" && !global::<ChooserOpen>().get().0 {
+        s.tool_key(&KeyEvent { key: Key::Char('h'), mods: Mods { shift: false, ctrl: true, alt: false }, pressed: true });
+        refresh_model();
+        return;
+    }
     if m.ctrl || m.alt || m.cmd || global::<ChooserOpen>().get().0 {
         return;
     }
@@ -819,7 +824,11 @@ pub fn App() -> impl IntoElement {
                     .child(simple_button("+", || false, || Intent::SetSelectRadius(model().select_radius + 5)))
                     .child(simple_button("Feather", || false, || Intent::FeatherSelection))
                     .child(simple_button("Grow", || false, || Intent::GrowSelection))
-                    .child(simple_button("Shrink", || false, || Intent::ShrinkSelection)),
+                    .child(simple_button("Shrink", || false, || Intent::ShrinkSelection))
+                    .child(simple_button("Float", || false, || Intent::FloatSelection))
+                    .child(simple_button("Anchor", || false, || Intent::AnchorFloating))
+                    .child(simple_button("Cancel float", || false, || Intent::CancelFloating))
+                    .child(simple_button("To layer", || false, || Intent::FloatingToLayer)),
             )
             // 三個一組,換行時不拆開。
             .child(

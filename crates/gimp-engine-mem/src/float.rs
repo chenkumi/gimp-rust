@@ -1,0 +1,228 @@
+//! 浮動選取:把選取的像素剪成一個附著在原圖層上的暫時圖層,之後錨定回去或轉成一般圖層。
+//!
+//! 移植自 GIMP(GPL-3.0-or-later):`app/core/gimpselection.c` 的 `gimp_selection_float`(剪下選取、清除選取、
+//! 建立「Floated Layer」並附著)與 `gimp_selection_extract`(沒有選取時整層)、`app/core/gimplayer-floating-selection.c`
+//! 的 `floating_sel_anchor` / `floating_sel_to_layer`。
+//!
+//! 取消(`cancel`)不在 GIMP:丟掉浮動圖層,附著圖層與選取還原成浮動之前;附著圖層之後被改過就拒絕。
+//!
+//! 未對齊:
+//! - 錨定一律以 Normal 模式疊上(只用圖層不透明度),不依浮動圖層的混合模式。
+//! - 不限制浮動圖層的操作(GIMP 只讓移動與變形工具作用在它上面,其他圖層動作會先錨定)。
+//! - 選取清除後沒有「浮動範圍」的選取外框(GIMP 以浮動圖層的邊界當選取外框)。
+//! - 換選別的圖層不會自動錨定;新的選取命令才會(GIMP 的選取工具同樣如此)。
+
+use std::collections::HashMap;
+
+use std::sync::Arc;
+
+use gimp_engine::{DocId, EngineError, LayerId, Point, Rect, Result, Size, TileCoord};
+use rayon::prelude::*;
+
+use crate::apply::intersect;
+use crate::flip::{paste, read_run};
+use crate::selection::Selection;
+use crate::state::{FloatOrigin, Layer, State, TileData, STORE_TILE};
+
+/// 選取在文件座標某一列的遮罩;沒有選取時整列 255。
+fn mask_row(selection: Option<&Selection>, x: i32, y: i32, out: &mut [u8]) {
+    match selection {
+        Some(s) => s.fill_mask(Rect::new(x, y, out.len() as u32, 1), out),
+        None => out.fill(255),
+    }
+}
+
+pub fn has_floating(state: &State) -> bool {
+    state.layers.iter().any(|l| l.floating_of.is_some())
+}
+
+/// 把 `layer` 上選取的像素剪成浮動圖層(放在它正上方並設為作用中);回傳改變的文件範圍。
+/// 沒有選取時整個圖層。呼叫端負責清除選取。
+pub fn float_selection(
+    state: &mut State,
+    doc: DocId,
+    layer: LayerId,
+    new_id: LayerId,
+    selection: Option<&Arc<Selection>>,
+    linear_light: bool,
+) -> Result<Rect> {
+    let selection_arc = selection.cloned();
+    let selection = selection.map(|s| &**s);
+    if has_floating(state) {
+        return Err(EngineError::NotAllowed("a floating selection already exists".into()));
+    }
+    let src = state.layer(layer).ok_or(EngineError::LayerNotFound(doc, layer))?;
+    if src.locked {
+        return Err(EngineError::NotAllowed("layer is locked".into()));
+    }
+    let mut area = src.local_rect(); // 圖層座標
+    if let Some(s) = selection {
+        let b = s.bounds();
+        area = intersect(area, Rect::new(b.x - src.offset.x, b.y - src.offset.y, b.w, b.h));
+    }
+    if area.is_empty() {
+        return Err(EngineError::NotAllowed("cannot float selection because the selected region is empty".into()));
+    }
+    let origin = Point { x: area.x + src.offset.x, y: area.y + src.offset.y };
+    let t = STORE_TILE as i32;
+
+    // 浮動圖層的內容:來源像素,alpha 乘上遮罩。
+    let local = Rect::new(0, 0, area.w, area.h);
+    let tiles: HashMap<TileCoord, TileData> = Layer::coords_in(local)
+        .collect::<Vec<_>>()
+        .par_iter()
+        .filter_map(|&c| {
+            let part = intersect(Layer::tile_rect(c), local);
+            let mut tile = vec![0u8; (t * t * 4) as usize];
+            let mut mask = vec![0u8; part.w as usize];
+            for y in part.y..part.y + part.h as i32 {
+                let row = (((y - c.ty * t) * t + part.x - c.tx * t) * 4) as usize;
+                let dst = &mut tile[row..row + part.w as usize * 4];
+                read_run(&src.tiles, part.x + area.x, y + area.y, dst);
+                mask_row(selection, origin.x + part.x, origin.y + y, &mut mask);
+                for (p, &m) in dst.chunks_exact_mut(4).zip(&mask) {
+                    p[3] = ((p[3] as u32 * m as u32 + 127) / 255) as u8;
+                    if p[3] == 0 {
+                        p.fill(0);
+                    }
+                }
+            }
+            tile.iter().any(|&b| b != 0).then(|| (c, TileData::from(tile)))
+        })
+        .collect();
+
+    // 原處剪掉遮罩的部分(alpha × (1 − 遮罩))。
+    let cut: Vec<(TileCoord, Option<TileData>)> = Layer::coords_in(area)
+        .collect::<Vec<_>>()
+        .par_iter()
+        .filter_map(|&c| {
+            let existing = src.tiles.get(&c)?;
+            let part = intersect(Layer::tile_rect(c), area);
+            let mut out = existing.to_vec();
+            let mut mask = vec![0u8; part.w as usize];
+            for y in part.y..part.y + part.h as i32 {
+                mask_row(selection, src.offset.x + part.x, src.offset.y + y, &mut mask);
+                let row = (((y - c.ty * t) * t + part.x - c.tx * t) * 4) as usize;
+                for (px, &m) in out[row..row + part.w as usize * 4].chunks_exact_mut(4).zip(&mask) {
+                    paste(px, &[0; 4], 0, m, linear_light);
+                }
+            }
+            Some((c, (!out.iter().all(|&b| b == 0)).then(|| TileData::from(out))))
+        })
+        .collect();
+
+    let mut floated = Layer::new(new_id, "Floated Layer".into(), Size { w: area.w, h: area.h });
+    floated.offset = origin;
+    floated.tiles = tiles;
+    floated.floating_of = Some(layer);
+    let rect = floated.doc_rect();
+
+    let target = state.layer_mut(layer).expect("checked");
+    let before = target.tiles.clone();
+    for (c, tile) in cut {
+        match tile {
+            Some(d) => target.tiles.insert(c, d),
+            None => target.tiles.remove(&c),
+        };
+    }
+    floated.float_origin = Some(Arc::new(FloatOrigin {
+        tiles: before,
+        target_gen: target.generation,
+        selection: selection_arc,
+        area: Rect::new(origin.x, origin.y, area.w, area.h),
+    }));
+    let at = state.index_of(layer).expect("checked");
+    state.layers.insert(at, floated);
+    state.active = Some(new_id);
+    Ok(rect)
+}
+
+/// 把浮動圖層疊回它附著的圖層(Normal,乘上圖層不透明度)並移除它;回傳改變的文件範圍。
+pub fn anchor(state: &mut State, doc: DocId, linear_light: bool) -> Result<Rect> {
+    let at = state.layers.iter().position(|l| l.floating_of.is_some()).ok_or_else(no_floating)?;
+    let floating = state.layers[at].clone();
+    let target_id = floating.floating_of.expect("found by floating_of");
+    let target = state.layer(target_id).ok_or(EngineError::LayerNotFound(doc, target_id))?;
+    if target.locked {
+        return Err(EngineError::NotAllowed("layer is locked".into()));
+    }
+    // 目標圖層座標下的重疊範圍;超出目標圖層的部分裁掉。
+    let (fo, to) = (floating.offset, target.offset);
+    let area = intersect(
+        Rect::new(fo.x - to.x, fo.y - to.y, floating.size.w, floating.size.h),
+        target.local_rect(),
+    );
+    let t = STORE_TILE as i32;
+    let opacity = (floating.opacity.clamp(0.0, 1.0) * 255.0 + 0.5) as u8;
+    let done: Vec<(TileCoord, Option<TileData>)> = Layer::coords_in(area)
+        .collect::<Vec<_>>()
+        .par_iter()
+        .filter_map(|&c| {
+            let part = intersect(Layer::tile_rect(c), area);
+            let mut out = target.tiles.get(&c).map_or_else(|| vec![0u8; (t * t * 4) as usize], |d| d.to_vec());
+            let mut above = vec![0u8; part.w as usize * 4];
+            for y in part.y..part.y + part.h as i32 {
+                read_run(&floating.tiles, part.x - (fo.x - to.x), y - (fo.y - to.y), &mut above);
+                let row = (((y - c.ty * t) * t + part.x - c.tx * t) * 4) as usize;
+                for (px, f) in out[row..row + above.len()].chunks_exact_mut(4).zip(above.chunks_exact(4)) {
+                    paste(px, f, opacity, 0, linear_light);
+                }
+            }
+            if out.iter().all(|&b| b == 0) {
+                return target.tiles.contains_key(&c).then_some((c, None));
+            }
+            Some((c, Some(TileData::from(out))))
+        })
+        .collect();
+    let dirty = Rect::new(fo.x, fo.y, floating.size.w, floating.size.h);
+    let target = state.layer_mut(target_id).expect("checked");
+    for (c, tile) in done {
+        match tile {
+            Some(d) => target.tiles.insert(c, d),
+            None => target.tiles.remove(&c),
+        };
+    }
+    state.layers.remove(at);
+    state.active = Some(target_id);
+    Ok(dirty)
+}
+
+/// 浮動圖層變成一般圖層(保留位置與內容)。
+pub fn to_layer(state: &mut State) -> Result<Rect> {
+    let l = state.layers.iter_mut().find(|l| l.floating_of.is_some()).ok_or_else(no_floating)?;
+    l.floating_of = None;
+    l.float_origin = None;
+    l.generation = crate::state::next_gen();
+    Ok(l.doc_rect())
+}
+
+fn no_floating() -> EngineError {
+    EngineError::NotAllowed("there is no floating selection".into())
+}
+
+/// 丟掉浮動圖層,附著圖層與選取還原成浮動之前;回傳改變的文件範圍。
+pub fn cancel(state: &mut State, doc: DocId) -> Result<Rect> {
+    let at = state.layers.iter().position(|l| l.floating_of.is_some()).ok_or_else(no_floating)?;
+    let floating = state.layers[at].clone();
+    let target_id = floating.floating_of.expect("found by floating_of");
+    let origin = floating
+        .float_origin
+        .clone()
+        .ok_or_else(|| EngineError::NotAllowed("this floating selection cannot be cancelled".into()))?;
+    let target = state.layer(target_id).ok_or(EngineError::LayerNotFound(doc, target_id))?;
+    if target.generation != origin.target_gen {
+        return Err(EngineError::NotAllowed("the layer changed after the selection floated; anchor it or use undo".into()));
+    }
+    state.layer_mut(target_id).expect("checked").tiles = origin.tiles.clone();
+    state.layers.remove(at);
+    state.active = Some(target_id);
+    state.selection = origin.selection.clone();
+    Ok(crate::apply::union(Some(origin.area), Some(floating.doc_rect())).expect("not empty"))
+}
+
+/// 被移除的圖層若有浮動圖層附著在它上面,浮動圖層改成一般圖層。
+pub fn detach_from(state: &mut State, removed: LayerId) {
+    for l in state.layers.iter_mut().filter(|l| l.floating_of == Some(removed)) {
+        l.floating_of = None;
+    }
+}

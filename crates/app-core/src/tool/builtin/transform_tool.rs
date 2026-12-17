@@ -11,7 +11,7 @@
 //! `gimpscaletool.c` `gimp_scale_tool_size_notify` (width / height from the top left corner, linked when keeping the
 //! aspect). Away from the handles a scale drag takes the nearest corner (`gimp_tool_transform_get_area_handle`).
 //!
-//! Not aligned: only the active layer (or its selected pixels, committed directly instead of floating); the values
+//! Not aligned: only the active layer (a selection floats first, as in GIMP, see `gimp-engine-mem/src/float.rs`); the values
 //! sit in the option bar, without units, percentages or a pivot selector; no scale from the pivot, clipping modes,
 //! guides or pivot snapping.
 

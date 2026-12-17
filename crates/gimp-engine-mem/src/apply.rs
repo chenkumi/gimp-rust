@@ -131,6 +131,10 @@ pub fn label_of(cmd: &Command) -> String {
         Command::Transform { .. } => "Rotate",
         Command::Flip { horizontal: true, .. } => "Flip horizontally",
         Command::Flip { horizontal: false, .. } => "Flip vertically",
+        Command::FloatSelection { .. } => "Float Selection",
+        Command::AnchorFloating { .. } => "Anchor Floating Selection",
+        Command::FloatingToLayer { .. } => "Floating Selection to Layer",
+        Command::CancelFloating { .. } => "Cancel Floating Selection",
         Command::ApplyFilter { filter, .. } => return format!("Filter {}", filter.name),
         Command::StrokeBegin { .. } | Command::StrokeSegment { .. } | Command::StrokeEnd { .. } => "Paint Stroke",
         Command::Call(c) => return c.name.clone(),
@@ -169,6 +173,7 @@ pub fn apply(work: &mut Work, cmd: Command, env: &Env<'_>) -> Result<CommandOutc
         Command::RemoveLayer { layer, .. } => {
             let idx = work.state.index_of(layer).ok_or(EngineError::LayerNotFound(env.doc, layer))?;
             let removed = work.state.layers.remove(idx);
+            crate::float::detach_from(&mut work.state, layer);
             if work.state.active == Some(layer) {
                 work.state.active = work.state.layers.first().map(|l| l.id);
             }
@@ -179,6 +184,8 @@ pub fn apply(work: &mut Work, cmd: Command, env: &Env<'_>) -> Result<CommandOutc
             let idx = work.state.index_of(layer).ok_or(EngineError::LayerNotFound(env.doc, layer))?;
             let mut copy = work.state.layers[idx].clone(); // 分塊以 Arc 共享,幾乎不花記憶體
             copy.id = work.new_layer_id();
+            copy.floating_of = None;
+            copy.float_origin = None;
             copy.name = format!("{} copy", copy.name);
             out.created_layers.push(copy.id);
             work.mark_dirty(copy.doc_rect());
@@ -225,6 +232,8 @@ pub fn apply(work: &mut Work, cmd: Command, env: &Env<'_>) -> Result<CommandOutc
             work.mark_structure();
         }
         Command::Select { op, shape, .. } => {
+            // 新的選取會先錨定浮動選取(GIMP 的選取工具同樣如此)。
+            anchor_floating(work, env)?;
             let size = work.state.size;
             let old = work.state.selection.clone();
             let result: Option<Selection> = match shape {
@@ -268,35 +277,43 @@ pub fn apply(work: &mut Work, cmd: Command, env: &Env<'_>) -> Result<CommandOutc
             work.state.selection = result.map(Arc::new);
             work.selection_changed = true;
         }
+        // 有選取時先剪成浮動選取,變形與翻轉都作用在浮動圖層上(GIMP 的 `gimp_drawable_transform_paste`)。
         Command::Transform { layer, matrix, interpolation, .. } => {
-            let selection = work.state.selection.clone();
+            let layer = float_if_selected(work, env, layer, &mut out)?;
             let linear_light = work.state.blend_space == BlendSpace::Linear;
-            let row = |x: i32, y: i32, out: &mut [u8]| {
-                selection.as_deref().expect("only used with a selection").fill_mask(Rect::new(x, y, out.len() as u32, 1), out);
-            };
-            let mask = selection.as_deref().map(|s| crate::transform::Mask { bounds: s.bounds(), row: &row });
             let l = work.state.layer_mut(layer).ok_or(EngineError::LayerNotFound(env.doc, layer))?;
-            let m = crate::transform::widen(matrix);
-            let changed = crate::transform::transform_layer(l, mask, &m, interpolation, linear_light, None)?;
+            let changed = crate::transform::transform_layer(l, None, &crate::transform::widen(matrix), interpolation, linear_light, None)?;
             if !changed.is_empty() {
                 // 圖層大小與位置可能改變。
                 work.structure_changed = true;
                 work.mark_dirty(changed);
-                if let Some(s) = selection.as_deref() {
-                    work.state.selection = crate::transform::transform_selection(s, &m, interpolation).map(Arc::new);
-                    work.selection_changed = true;
-                }
             }
         }
         Command::Flip { layer, horizontal, .. } => {
-            let selection = work.state.selection.clone();
-            let linear_light = work.state.blend_space == BlendSpace::Linear;
+            let layer = float_if_selected(work, env, layer, &mut out)?;
             let l = work.state.layer_mut(layer).ok_or(EngineError::LayerNotFound(env.doc, layer))?;
-            let changed = crate::flip::flip_layer(l, selection.as_deref(), horizontal, linear_light)?;
+            let changed = crate::flip::flip_layer(l, horizontal)?;
             work.mark_dirty(changed);
-            if work.state.selection.take().is_some() {
-                work.selection_changed = true;
+        }
+        Command::FloatSelection { layer, .. } => {
+            let id = float_selection(work, env, layer)?;
+            out.created_layers.push(id);
+        }
+        Command::AnchorFloating { .. } => {
+            if !anchor_floating(work, env)? {
+                return Err(EngineError::NotAllowed("there is no floating selection".into()));
             }
+        }
+        Command::CancelFloating { .. } => {
+            let rect = crate::float::cancel(&mut work.state, env.doc)?;
+            work.selection_changed = true;
+            work.mark_dirty(rect);
+            work.mark_structure();
+        }
+        Command::FloatingToLayer { .. } => {
+            let rect = crate::float::to_layer(&mut work.state)?;
+            work.mark_dirty(rect);
+            work.mark_structure();
         }
         Command::BucketFill { layer, at, color, opacity, options, .. } => {
             work.layer(layer, env.doc)?;
@@ -346,6 +363,46 @@ pub fn apply(work: &mut Work, cmd: Command, env: &Env<'_>) -> Result<CommandOutc
         }
     }
     Ok(out)
+}
+
+/// 把 `layer` 上的選取剪成浮動選取並清除選取;回傳浮動圖層。
+fn float_selection(work: &mut Work, env: &Env<'_>, layer: LayerId) -> Result<LayerId> {
+    let id = work.new_layer_id();
+    let selection = work.state.selection.clone();
+    let linear_light = work.state.blend_space == BlendSpace::Linear;
+    let rect = crate::float::float_selection(&mut work.state, env.doc, layer, id, selection.as_ref(), linear_light)?;
+    if work.state.selection.take().is_some() {
+        work.selection_changed = true;
+    }
+    work.mark_dirty(rect);
+    work.mark_structure();
+    Ok(id)
+}
+
+/// 有選取時先浮動,回傳要操作的圖層(浮動圖層或原圖層)。
+fn float_if_selected(work: &mut Work, env: &Env<'_>, layer: LayerId, out: &mut CommandOutcome) -> Result<LayerId> {
+    let l = work.layer(layer, env.doc)?;
+    if work.state.selection.is_none() || l.floating_of.is_some() {
+        return Ok(layer);
+    }
+    if !l.visible {
+        return Err(EngineError::NotAllowed("layer is not visible".into()));
+    }
+    let id = float_selection(work, env, layer)?;
+    out.created_layers.push(id);
+    Ok(id)
+}
+
+/// 有浮動選取就錨定;回傳是否有錨定。
+fn anchor_floating(work: &mut Work, env: &Env<'_>) -> Result<bool> {
+    if !crate::float::has_floating(&work.state) {
+        return Ok(false);
+    }
+    let linear_light = work.state.blend_space == BlendSpace::Linear;
+    let rect = crate::float::anchor(&mut work.state, env.doc, linear_light)?;
+    work.mark_dirty(rect);
+    work.mark_structure();
+    Ok(true)
 }
 
 fn fill_layer(layer: &mut Layer, rgba: [u8; 4], sel: Option<&Selection>, linear_light: bool) {

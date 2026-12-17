@@ -8,8 +8,9 @@
 //!   `gegl-sampler-private.h` 的 `_gegl_sampler_box_get`(縮小到一半以下時超取樣)。像素中心在 +0.5,
 //!   超出來源的取樣是透明,取樣值是預乘的(線性光文件在線性值上)。
 //!
-//! 有選取時比照翻轉:剪下選取的像素、變形、疊回同一圖層(超出圖層邊界的部分裁掉);選取範圍跟著內容一起變形。
-//! 未對齊:GIMP 貼回的是浮動選取,錨定後不留選取;裁切方式只有「調整」;沒有 NoHalo / LoHalo。
+//! 有選取時,引擎先把選取剪成浮動選取(見 `float.rs`),變形的是浮動圖層(GIMP 的 `gimp_drawable_transform_paste`)。
+//! `Mask` 路徑只給預覽用:在縮小後的影子狀態上原地剪下、變形、疊回,畫面與浮動後相同。
+//! 未對齊:裁切方式只有「調整」;沒有 NoHalo / LoHalo。
 
 use std::collections::HashMap;
 
@@ -19,7 +20,6 @@ use rayon::prelude::*;
 use crate::apply::intersect;
 use crate::flip::paste;
 use crate::linear;
-use crate::selection::Selection;
 use crate::state::{Layer, TileData, STORE_TILE};
 
 /// 變形後圖層的面積上限。
@@ -307,33 +307,6 @@ pub fn transform_layer(
     }
     let (a, b) = (doc_area, out_area);
     Ok(crate::apply::union(Some(a), (!b.is_empty()).then_some(b)).expect("has a source area"))
-}
-
-/// 選取遮罩跟著內容變形(同一個取樣器;超出畫布的部分裁掉)。`None` = 變形後沒有任何選取。
-pub fn transform_selection(selection: &Selection, matrix: &[f64; 6], interpolation: Interpolation) -> Option<Selection> {
-    let size = selection.size();
-    let from = selection.bounds();
-    let mut mask = vec![0u8; from.w as usize * from.h as usize];
-    selection.fill_mask(from, &mut mask);
-    let data = mask.iter().flat_map(|&m| [0, 0, 0, m]).collect();
-    let src = Source { data, w: from.w as i32, h: from.h as i32, decode: [0.0; 256] };
-    let mut to_source = invert(matrix)?;
-    to_source[4] -= from.x as f64;
-    to_source[5] -= from.y as f64;
-    let area = intersect(transformed_bounds(matrix, from), Rect::new(0, 0, size.w, size.h));
-    if area.is_empty() {
-        return None;
-    }
-    let mut out = vec![0u8; area.w as usize * area.h as usize];
-    out.par_chunks_mut(area.w as usize).enumerate().for_each(|(row, line)| {
-        for (i, v) in line.iter_mut().enumerate() {
-            *v = render(&src, &to_source, area.x + i as i32, area.y + row as i32, interpolation, false)[3];
-        }
-    });
-    Selection::from_rows(size, area, |y, x0, row| {
-        let at = (y - area.y) as usize * area.w as usize + (x0 - area.x) as usize;
-        row.copy_from_slice(&out[at..at + row.len()]);
-    })
 }
 
 /// 介面的 f32 矩陣轉成 f64。

@@ -59,6 +59,8 @@ pub struct LayerInfo {
     pub size: Size,
     pub has_mask: bool,
     pub effects: Vec<EffectInfo>,
+    /// 浮動選取(附著在別的圖層上、尚未錨定)。
+    pub floating: bool,
     /// 只有群組圖層有子層;由上到下排列。
     pub children: Vec<LayerInfo>,
 }
