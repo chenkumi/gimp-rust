@@ -151,6 +151,30 @@ pub(crate) fn to_bgra(out: &mut [u8], acc: &[u8]) {
     }
 }
 
+/// 非預乘 RGBA8 像素的平均(缺的像素視為全透明,所以除數是 `count`);顏色依 alpha 加權,`linear_light` 時在線性值上平均。
+pub(crate) fn average_straight<'a>(out: &mut [u8], pixels: impl Iterator<Item = &'a [u8]>, count: usize, linear_light: bool) {
+    let t = tables();
+    let (mut sum, mut alpha) = ([0u64; 3], 0u64);
+    for p in pixels {
+        let a = p[3] as u64;
+        if a == 0 {
+            continue;
+        }
+        alpha += a;
+        for c in 0..3 {
+            sum[c] += a * if linear_light { t.dec[p[c] as usize] as u64 } else { p[c] as u64 };
+        }
+    }
+    if alpha == 0 {
+        return;
+    }
+    for c in 0..3 {
+        let v = (sum[c] + alpha / 2) / alpha;
+        out[c] = if linear_light { t.enc8[v as usize] } else { v as u8 };
+    }
+    out[3] = ((alpha + count as u64 / 2) / count as u64) as u8;
+}
+
 /// mip 縮圖:`r0`、`r1` 兩列每 2×2 個 sRGB 預乘像素(通道順序不拘,alpha 在最後)在線性光下平均成 `dst` 的一個像素。
 ///
 /// 依 GEGL 0.4 `gegl/buffer/gegl-algorithms.c` 的 `gegl_downscale_2x2_u8_rgba` / `_u8_nl_alpha`:顏色轉線性光平均,

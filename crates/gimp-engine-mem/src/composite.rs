@@ -21,9 +21,14 @@ pub const DISPLAY_TILE: u32 = 512;
 
 static NEXT_VERSION: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
 
+/// 版本號全域遞增:不同快取各自算出的分塊不可能撞號。
+pub(crate) fn next_version() -> u64 {
+    NEXT_VERSION.fetch_add(1, std::sync::atomic::Ordering::Relaxed) + 1
+}
+
 /// 合成專用的常駐執行緒池。不用 rayon 的全域池,避免和呼叫端(UI 框架)互搶;
 /// 執行緒常駐,所以每個執行緒的暫存緩衝(`SCRATCH`)能跨次渲染重用,省掉新配置記憶體的分頁錯誤。
-fn pool() -> &'static rayon::ThreadPool {
+pub(crate) fn pool() -> &'static rayon::ThreadPool {
     static POOL: std::sync::OnceLock<rayon::ThreadPool> = std::sync::OnceLock::new();
     POOL.get_or_init(|| {
         rayon::ThreadPoolBuilder::new()
@@ -322,8 +327,8 @@ impl CompositeCache {
     }
 
     fn insert(&mut self, key: DisplayTileKey, width: u32, height: u32, data: Arc<[u8]>) -> CachedTile {
-        // 版本號全域遞增:預覽快取是已提交快取的複本,兩邊各自重算的分塊不可能撞號。
-        let version = NEXT_VERSION.fetch_add(1, std::sync::atomic::Ordering::Relaxed) + 1;
+        // 預覽快取是已提交快取的複本,兩邊各自重算的分塊不可能撞號。
+        let version = next_version();
         self.recomputed += 1;
         self.use_clock += 1;
         let t = CachedTile { version, width, height, data, used: self.use_clock };

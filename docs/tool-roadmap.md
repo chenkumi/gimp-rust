@@ -42,7 +42,7 @@
 
 | 工具 | GIMP 原始檔 | 狀態 | 缺什麼 | 規模 |
 |---|---|---|---|---|
-| 移動 | `gimpmovetool.c`、`gimpeditselectiontool.c` | ◐ | 移動**圖層**已有(預設移動作用中圖層,GIMP 預設是點選指標下的圖層;`Ctrl` 45°;方向鍵以螢幕像素計,按住到放開是一步 Undo;一次一層)。缺:移動**選取內容**(需要浮動選取)、移動選取範圍本身(需要遮罩位移)、路徑、參考線 | S(圖層)/ M(選取內容) |
+| 移動 | `gimpmovetool.c`、`gimpeditselectiontool.c` | ◐ | 移動**圖層**已有(預設移動作用中圖層,GIMP 預設是點選指標下的圖層;`Ctrl` 45°;方向鍵以螢幕像素計,按住到放開是一步 Undo;一次一層)。拖曳中的預覽直接在顯示層級合成(`gimp-engine-mem/src/preview.rs`),是近似值,放開後以原解析度重算;GIMP 沒有低解析度路徑。缺:移動**選取內容**(需要浮動選取)、移動選取範圍本身(需要遮罩位移)、路徑、參考線 | S(圖層)/ M(選取內容) |
 | 對齊 | `gimpaligntool.c` | ✗ | 多圖層位移運算,依賴移動 | S–M |
 | 裁切 | `gimpcroptool.c` | ✗ | `ResizeCanvas`(介面有、切片未實作)+ 裁切 UI;「裁切圖層」選項 | M |
 | 統一變形 / 旋轉 / 縮放 / 傾斜 / 手把變形 / 透視 | `gimpunifiedtransformtool.c`、`gimprotatetool.c`、`gimpscaletool.c`、`gimpsheartool.c`、`gimphandletransformtool.c`、`gimpperspectivetool.c`、`gimptransformgridtool.c` | ✗ | **`Transform` 命令與重採樣**(內插方式、邊緣、對選取與圖層邊界的處理,GIMP 對應 `gimpdrawable-transform.c`)、變形格線 UI、預覽。引擎部分是這一組的共同前置 | L(引擎)+ 每個工具 S–M |

@@ -1,5 +1,7 @@
 //! 垂直切片測試:用**真實實作**驗證介面草案 v2 的契約。
 
+use gimp_engine::Point;
+use gimp_engine::render::TilePixels;
 use std::time::Duration;
 
 use gimp_engine::command::{BrushSettings, LayerPatch, LayerPosition, StrokeSample};
@@ -358,6 +360,50 @@ fn stroke_opacity_does_not_build_up_within_a_stroke() {
     e.undo(doc).unwrap();
     e.undo(doc).unwrap();
     assert!(paint(true) > 240, "incremental: every stamp adds its own opacity");
+}
+
+/// Dragging a layer previews at the display level; after the commit the exact rendering agrees with it.
+#[test]
+fn a_move_preview_matches_the_committed_rendering() {
+    let e = MemEngine::new();
+    let doc = new_doc(&e, 1200, 900, Some(Rgba { r: 1.0, g: 1.0, b: 1.0, a: 1.0 }));
+    e.execute(Command::AddLayer { doc, name: "Square".into(), kind: LayerKind::Raster, at: LayerPosition::Top }).unwrap();
+    let layer = e.document(doc).unwrap().layers[0].id;
+    let brush = BrushSettings { brush: "round".into(), size: 300.0, hardness: 1.0, spacing: 0.1, color: RED, erase: false, opacity: 1.0, incremental: false };
+    let at = StrokeSample { pos: (400.0, 400.0), pressure: 1.0, tilt: (0.0, 0.0), time_ms: 0 };
+    let mut tx = e.transaction(doc, "Stroke").unwrap();
+    tx.execute(Command::StrokeBegin { doc, layer, brush }).unwrap();
+    tx.execute(Command::StrokeSegment { doc, samples: vec![at] }).unwrap();
+    tx.commit().unwrap();
+
+    let request = RenderRequest {
+        doc,
+        level: 2,
+        region: Rect::new(0, 0, 1200, 900),
+        output: ColorSpace::SRGB,
+        format: DisplayFormat::Bgra8,
+        prefer_gpu: false,
+        include_pending: true,
+    };
+    let pixels = |batch: gimp_engine::render::RenderBatch| match batch.tiles.into_iter().next().unwrap().pixels {
+        TilePixels::Cpu(data) => data,
+        _ => panic!("CPU pixels"),
+    };
+    let before = pixels(e.render_tiles(&request, &[]).unwrap());
+    let patch = LayerPatch { offset: Some(Point { x: 200, y: 100 }), ..Default::default() };
+    let mut tx = e.transaction(doc, "Move Layer").unwrap();
+    tx.execute(Command::SetLayer { doc, layer, patch }).unwrap();
+    let preview = e.render_tiles(&request, &[]).unwrap();
+    assert!(preview.pending);
+    let preview = pixels(preview);
+    tx.commit().unwrap();
+    let exact = pixels(e.render_tiles(&request, &[]).unwrap());
+    assert_ne!(preview, before, "the preview shows the new position");
+    // The square's centre moved from (100, 100) to (150, 125) at this level.
+    let px = |d: &[u8], x: usize, y: usize| d[(y * 300 + x) * 4..][..4].to_vec();
+    assert_eq!(px(&preview, 150, 125), px(&exact, 150, 125));
+    let differing = preview.iter().zip(exact.iter()).filter(|(a, b)| a.abs_diff(**b) > 8).count();
+    assert!(differing < 2_000, "only anti-aliased edges may differ: {differing}");
 }
 
 #[test]

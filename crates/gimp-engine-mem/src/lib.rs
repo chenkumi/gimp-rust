@@ -9,6 +9,7 @@ mod selection;
 mod composite;
 mod linear;
 mod png_format;
+mod preview;
 mod procs;
 mod state;
 
@@ -23,7 +24,7 @@ use gimp_engine::command::{CommandOutcome, ProcedureCall};
 use gimp_engine::engine::{FormatInfo, RecoverableDocument};
 use gimp_engine::extension::{LoadedContent, LoadedImage, LossKind, LossWarning, PixelBuffer, SaveInput};
 use gimp_engine::model::DocumentSnapshot;
-use gimp_engine::render::{RenderBatch, RenderRequest, TileVersion};
+use gimp_engine::render::{DisplayFormat, RenderBatch, RenderRequest, TileVersion};
 use gimp_engine::undo::HistoryStep;
 use gimp_engine::{
     BlendMode, Command, DocId, Engine, EngineError, EngineEvent, FileFormat, HistoryId, LayerId, ProcedureInfo,
@@ -80,6 +81,8 @@ struct Preview {
     backlog: Vec<Rect>,
     /// 交易動過的全部區域(放棄交易時通知前端重拉)。
     touched: Option<Rect>,
+    /// 只移動圖層時的低解析度預覽。
+    moving: preview::MovePreview,
 }
 
 struct DocSlot {
@@ -170,6 +173,16 @@ impl MemEngine {
     fn render_preview(&self, slot: &DocSlot, request: &RenderRequest, known: &[TileVersion]) -> Result<Option<RenderBatch>> {
         let mut guard = slot.preview.lock().unwrap();
         let Some(p) = guard.as_mut() else { return Ok(None) };
+        if preview::MovePreview::supports(request.level) && request.format == DisplayFormat::Bgra8 {
+            let (committed, revision) = {
+                let core = slot.core.lock().unwrap();
+                (core.state().clone(), core.revision)
+            };
+            if preview::only_offsets_differ(&committed, &p.state) {
+                let state = p.state.clone();
+                return Ok(Some(p.moving.render(&state, revision, request, known)));
+            }
+        }
         if p.cache.is_none() {
             let mut c = slot.cache.lock().unwrap().clone();
             for d in p.backlog.drain(..) {
@@ -706,8 +719,9 @@ impl MemTx {
         let region = delta.unwrap_or_else(|| Rect::new(0, 0, work.state.size.w, work.state.size.h));
         {
             let mut guard = self.slot.preview.lock().unwrap();
-            let p = guard.get_or_insert_with(|| Preview { state: snapshot.clone(), cache: None, backlog: vec![], touched: None });
+            let p = guard.get_or_insert_with(|| Preview { state: snapshot.clone(), cache: None, backlog: vec![], touched: None, moving: Default::default() });
             p.state = snapshot;
+            p.moving.moved();
             if let Some(d) = delta {
                 match p.cache.as_mut() {
                     Some(c) => c.apply_dirty(d),
