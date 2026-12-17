@@ -11,6 +11,7 @@
 //! - When a command fails, the transaction of that interaction (if any) is rolled back and the interaction's
 //!   remaining queued commands are dropped. Other interactions are not affected.
 //! - Adjacent `StrokeSegment`s of one interaction in the queue are merged into one (flow control, not a speed-up).
+//!   Adjacent layer offsets (a move drag) are replaced by the latest one: each costs a recomposite of the preview.
 
 use std::collections::{HashSet, VecDeque};
 use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
@@ -19,6 +20,7 @@ use std::sync::{Arc, Mutex};
 use std::thread::JoinHandle;
 use std::time::Instant;
 
+use gimp_engine::command::LayerPatch;
 use gimp_engine::{Command, DocId, Engine, Transaction};
 
 /// One gesture of a tool, from the press to the last command it caused.
@@ -27,6 +29,10 @@ pub struct InteractionId(pub u64);
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
 pub struct CommandId(pub u64);
+
+fn only_offset(p: &LayerPatch) -> bool {
+    p.offset.is_some() && *p == LayerPatch { offset: p.offset, ..Default::default() }
+}
 
 /// Queue depth above which the front end should show a busy state.
 pub const BACKLOG_LIMIT: usize = 256;
@@ -116,6 +122,20 @@ impl Worker {
                                 carry = Some(other);
                                 break;
                             }
+                        }
+                    }
+                }
+                if let Kind::TxExecute(Command::SetLayer { layer, patch, .. }) = &mut kind {
+                    while patch.offset.is_some() && carry.is_none() {
+                        let Some(m) = next() else { break };
+                        match m {
+                            Msg::Cmd { interaction: i2, kind: Kind::TxExecute(Command::SetLayer { layer: l2, patch: newer, .. }), .. }
+                                if i2 == interaction && l2 == *layer && only_offset(&newer) && only_offset(patch) =>
+                            {
+                                *patch = newer;
+                                merged += 1;
+                            }
+                            other => carry = Some(other),
                         }
                     }
                 }

@@ -7,7 +7,7 @@
 //! composite loses precision.
 
 use gimp_engine::render::{RenderRequest, TilePixels};
-use gimp_engine::{ColorSpace, DisplayFormat, DocId, Engine, Rect, Rgba};
+use gimp_engine::{LayerId, ColorSpace, DisplayFormat, DocId, Engine, Rect, Rgba};
 use gimp_engine_mem::MemEngine;
 
 use crate::tool::ToolQuery;
@@ -64,6 +64,18 @@ impl EnginePixels {
 }
 
 impl ToolQuery for EnginePixels {
+    /// GIMP `gimp_image_pick_layer`: visible, with alpha above `GIMP_PICK_OPACITY_THRESHOLD` (0.001, so any non-zero
+    /// byte). Layer opacity does not count.
+    fn pick_layer(&self, at: (i32, i32)) -> Option<LayerId> {
+        let info = self.engine.document(self.doc).ok()?;
+        let pixel = Rect::new(at.0, at.1, 1, 1);
+        info.layers
+            .iter()
+            .filter(|l| l.visible)
+            .find(|l| self.engine.read_layer(self.doc, l.id, pixel).is_ok_and(|(p, _)| p.data[3] > 0))
+            .map(|l| l.id)
+    }
+
     fn sample_pixel(&self, at: (i32, i32), merged: bool, radius: u32) -> Option<Rgba> {
         let info = self.engine.document(self.doc).ok()?;
         let side = 2 * radius + 1;

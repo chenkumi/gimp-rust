@@ -11,6 +11,11 @@ pub trait ToolQuery {
     /// `at` in document coordinates; `merged` samples the composite, otherwise the active layer. `None` outside the
     /// image (or layer). With `radius > 0` the result is the average of the square of side `2 * radius + 1`. Reads committed content only (no pending preview), un-premultiplied, in the document's colour space.
     fn sample_pixel(&self, at: (i32, i32), merged: bool, radius: u32) -> Option<Rgba>;
+
+    /// The topmost visible layer with a non-transparent pixel at `at` (document coordinates), committed content only.
+    fn pick_layer(&self, _at: (i32, i32)) -> Option<LayerId> {
+        None
+    }
 }
 
 pub struct ToolEnv<'a> {
@@ -25,6 +30,8 @@ pub struct ToolEnv<'a> {
     /// Commands of this document that have not finished yet. The environment may be older than the commands the tool
     /// just sent.
     pub in_flight: usize,
+    /// Image pixels per screen pixel of the view, for steps given in screen pixels.
+    pub image_per_screen: f32,
     pub fg: Rgba,
     pub bg: Rgba,
     /// This tool's current option values.

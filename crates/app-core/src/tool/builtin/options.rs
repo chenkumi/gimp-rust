@@ -27,6 +27,12 @@ fn spec(name: &str, label: &str, ty: ParamType, default: Value, range: Option<(f
     }
 }
 
+/// Move: GIMP `gimpmoveoptions.c` `move-current`. GIMP's default is off (pick the layer under the pointer); here it is
+/// on, so the layer selected in the layer list is the one that moves.
+pub fn move_options() -> Vec<ToolOptionSpec> {
+    vec![spec("move-current", "Move the active layer", ParamType::Bool, Value::Bool(true), None, OptionWidget::Checkbox, "Move")]
+}
+
 /// Brush and eraser.
 pub fn paint_options() -> Vec<ToolOptionSpec> {
     let choices = StabilizerKind::ALL

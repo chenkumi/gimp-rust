@@ -63,6 +63,8 @@ impl EnvSource for EngineEnvSource {
                     visible: l.visible,
                     opacity: l.opacity,
                     active: Some(l.id) == info.active_layer,
+                    locked: l.locked,
+                    offset: l.offset,
                 })
                 .collect(),
             selection_bounds: info.selection_bounds,
@@ -92,6 +94,7 @@ pub struct ToolHost {
     synth: PointerSynth,
     last_raw: RawPointer,
     interaction: Option<InteractionId>,
+    view_scale: f32,
     fg: Rgba,
     bg: Rgba,
     overlay: Overlay,
@@ -115,6 +118,7 @@ impl ToolHost {
             synth: PointerSynth::default(),
             last_raw: RawPointer::mouse(0.0, 0.0, 0),
             interaction: None,
+            view_scale: 1.0,
             fg: Rgba { r: 0.0, g: 0.0, b: 0.0, a: 1.0 },
             bg: Rgba { r: 1.0, g: 1.0, b: 1.0, a: 1.0 },
             overlay: Overlay::empty(),
@@ -199,8 +203,9 @@ impl ToolHost {
     /// Runs `f` on the active tool with a fresh environment snapshot.
     fn with_tool<R>(&mut self, f: impl FnOnce(&mut dyn Tool, &ToolEnv) -> R) -> Option<R> {
         let id = self.active.as_ref()?.id.clone();
-        let data = self.env.snapshot();
+        // 先讀佇列長度再讀文件:反過來的話,命令在兩者之間完成會讓工具以為舊快照是最新的。
         let in_flight = self.executor.in_flight();
+        let data = self.env.snapshot();
         let (fg, bg) = (self.fg, self.bg);
         let effective = self.effective_options(&id);
         let options = &effective;
@@ -214,6 +219,7 @@ impl ToolHost {
             selection_bounds: data.selection_bounds,
             selection_gen: data.selection_gen,
             in_flight,
+            image_per_screen: self.view_scale,
             fg,
             bg,
             options,
@@ -464,6 +470,11 @@ impl ToolHost {
     }
 
     /// Returns whether the tool consumed the key.
+    /// Image pixels per screen pixel; the front end reports it before key events.
+    pub fn set_view_scale(&mut self, image_per_screen: f32) {
+        self.view_scale = image_per_screen;
+    }
+
     pub fn key(&mut self, e: &KeyEvent) -> bool {
         self.call(|t, env| t.key(e, env))
     }

@@ -296,6 +296,7 @@ mod tests {
             selection_bounds: None,
             selection_gen: 0,
             in_flight: 0,
+            image_per_screen: 1.0,
             fg: Rgba { r: 0.2, g: 0.4, b: 0.6, a: 1.0 },
             bg: Rgba { r: 1.0, g: 1.0, b: 1.0, a: 1.0 },
             options: &options,

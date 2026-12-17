@@ -13,7 +13,7 @@ use std::time::Instant;
 
 use gimp_engine::command::{BrushSettings, LayerPatch, LayerPosition, SelectionShape, StrokeSample};
 use gimp_engine::render::{DisplayTileKey, RenderRequest, TilePixels, TileVersion};
-use gimp_engine::{
+use gimp_engine::{Point, 
     BlendSpace, ColorSpace, Command, DisplayFormat, DocId, Engine, EngineEvent, LayerId, LayerKind, PixelFormat,
     ProcedureCall, Rect, Rgba, Size, SubscribeOptions, TaskId, TaskState, Value,
 };
@@ -38,6 +38,8 @@ pub struct LayerRow {
     pub visible: bool,
     pub opacity: f32,
     pub active: bool,
+    pub locked: bool,
+    pub offset: Point,
 }
 
 /// One tool option the option bar shows (booleans and numbers; the brush's own controls are separate).
@@ -422,6 +424,8 @@ impl Session {
                     visible: l.visible,
                     opacity: l.opacity,
                     active: info.active_layer == Some(l.id),
+                    locked: l.locked,
+                    offset: l.offset,
                 })
                 .collect(),
             revision: info.revision.0,
@@ -752,6 +756,11 @@ impl Session {
     }
 
     /// Keyboard input for the active framework tool; `true` = consumed.
+    /// Image pixels per screen pixel of the view (the arrow keys of the move tool step in screen pixels).
+    pub fn set_view_scale(&self, image_per_screen: f32) {
+        self.host().set_view_scale(image_per_screen);
+    }
+
     pub fn tool_key(&self, e: &tool::KeyEvent) -> bool {
         let consumed = self.0.host.lock().unwrap().key(e);
         self.sync_tool_state();

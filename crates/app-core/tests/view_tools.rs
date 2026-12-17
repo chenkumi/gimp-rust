@@ -1,7 +1,7 @@
 //! Colour picker and zoom through `Session` and the tool framework.
 
-use app_core::tool::builtin::{color_picker, magnify, paint};
-use app_core::tool::{Button, PointerSource, RawPointer, ToolId, ViewAction};
+use app_core::tool::builtin::{color_picker, magnify, move_tool, paint};
+use app_core::tool::{Button, Dir, Key, KeyEvent, Mods, PointerSource, RawPointer, ToolId, ViewAction};
 use app_core::{Session, TileWorker, Viewport};
 use gimp_engine::Engine;
 use std::time::{Duration, Instant};
@@ -112,4 +112,45 @@ fn the_pen_eraser_end_switches_to_the_eraser_and_the_tip_switches_back() {
     press(PointerSource::Eraser);
     s.set_tool(&ToolId::new(magnify::MAGNIFY));
     assert_eq!(press(PointerSource::Pen), id(magnify::MAGNIFY));
+}
+
+#[test]
+fn the_move_tool_moves_the_active_or_the_picked_layer_in_one_undo_step_each() {
+    let s = Session::new(400, 300);
+    let settle = || {
+        std::thread::sleep(Duration::from_millis(200));
+        s.pump();
+        s.model()
+    };
+    let offset = |m: &app_core::Model, name: &str| {
+        let l = m.layers.iter().find(|l| l.name == name).unwrap();
+        (l.offset.x, l.offset.y)
+    };
+    let active = |m: &app_core::Model| m.layers.iter().find(|l| l.active).unwrap().name.clone();
+    s.set_tool(&ToolId::new(move_tool::MOVE));
+    let drag = |from: (f32, f32), to: (f32, f32)| {
+        s.pointer_down(&RawPointer::mouse(from.0, from.1, 0), Button::Primary);
+        s.pointer_moved(&RawPointer::mouse(to.0, to.1, 10_000));
+        s.pointer_up(&RawPointer::mouse(to.0, to.1, 20_000), Button::Primary);
+    };
+    let arrow = |pressed| s.tool_key(&KeyEvent { key: Key::Arrow(Dir::Right), mods: Mods::default(), pressed });
+    drag((0.0, 0.0), (30.0, -20.0));
+    // Right away: the arrow must count from the drag even if that has not been applied yet.
+    // A held key (two repeats), then its release; zoomed out to 50%, one screen pixel is two image pixels.
+    s.set_view_scale(2.0);
+    arrow(true);
+    arrow(true);
+    arrow(false);
+    let m = settle();
+    assert_eq!((active(&m).as_str(), offset(&m, "Sketch")), ("Sketch", (34, -20)), "the active layer moves");
+    assert_eq!(m.undo_label.as_deref(), Some("Move Layer"));
+    s.dispatch(app_core::Intent::Undo);
+    s.dispatch(app_core::Intent::Undo);
+    assert_eq!(offset(&settle(), "Sketch"), (0, 0), "one step for the drag, one for the held key");
+
+    // Picking: the topmost layer with a pixel under the pointer, here the overlay.
+    s.set_tool_option("move-current", gimp_engine::Value::Bool(false));
+    drag((0.0, 0.0), (5.0, 0.0));
+    let m = settle();
+    assert_eq!((active(&m).as_str(), offset(&m, "Overlay")), ("Overlay", (5, 0)));
 }

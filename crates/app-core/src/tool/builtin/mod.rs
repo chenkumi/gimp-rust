@@ -2,6 +2,7 @@
 
 pub mod color_picker;
 pub mod magnify;
+pub mod move_tool;
 pub mod options;
 pub mod paint;
 pub mod select;
@@ -16,6 +17,7 @@ pub fn register_all(reg: &mut ToolRegistry) {
     reg.register(select::by_color_select_info(), Box::new(|| Box::new(select::FuzzySelectTool::by_color()))).expect("unique id");
     reg.register(color_picker::color_picker_info(), Box::new(|| Box::new(color_picker::ColorPickerTool::new()))).expect("unique id");
     reg.register(magnify::magnify_info(), Box::new(|| Box::new(magnify::MagnifyTool::new()))).expect("unique id");
+    reg.register(move_tool::move_info(), Box::new(|| Box::new(move_tool::MoveTool::new()))).expect("unique id");
     reg.register(paint::paintbrush_info(), Box::new(|| Box::new(paint::PaintTool::paintbrush()))).expect("unique id");
     reg.register(paint::eraser_info(), Box::new(|| Box::new(paint::PaintTool::eraser()))).expect("unique id");
 }

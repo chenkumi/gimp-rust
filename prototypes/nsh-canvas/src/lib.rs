@@ -260,6 +260,37 @@ fn tool_touch(e: &nsh_core::TouchEvent) {
     refresh_model();
 }
 
+fn arrow_dir(code: &str) -> Option<app_core::tool::Dir> {
+    use app_core::tool::Dir;
+    match code {
+        "ArrowLeft" => Some(Dir::Left),
+        "ArrowRight" => Some(Dir::Right),
+        "ArrowUp" => Some(Dir::Up),
+        "ArrowDown" => Some(Dir::Down),
+        _ => None,
+    }
+}
+
+fn send_arrow(dir: app_core::tool::Dir, shift: bool, pressed: bool) {
+    use app_core::tool::{Key, KeyEvent, Mods};
+    let s = session();
+    s.set_view_scale(1.0 / effective_vp().zoom.max(1e-4));
+    s.tool_key(&KeyEvent { key: Key::Arrow(dir), mods: Mods { shift, ctrl: false, alt: false }, pressed });
+    refresh_model();
+}
+
+/// Releasing an arrow ends the move it started.
+fn handle_key_up(e: &nsh_core::KeyEvent) {
+    thread_local! {
+        static LAST_UP: Cell<f64> = const { Cell::new(-1.0) };
+    }
+    if let Some(dir) = arrow_dir(&e.code)
+        && LAST_UP.replace(e.timestamp) != e.timestamp
+    {
+        send_arrow(dir, e.modifiers.shift, false);
+    }
+}
+
 /// Keyboard: the active tool gets the key first (Escape cancels a stroke); otherwise GIMP's default shortcuts: each
 /// tool's own (from the registry), X swap colours, D default colours (`context-actions.c`).
 fn handle_key(e: &nsh_core::KeyEvent) {
@@ -269,7 +300,8 @@ fn handle_key(e: &nsh_core::KeyEvent) {
         /// through both is handled once.
         static LAST_KEY: Cell<f64> = const { Cell::new(-1.0) };
     }
-    if e.repeat || LAST_KEY.replace(e.timestamp) == e.timestamp {
+    // Held arrows keep moving; every other key acts once.
+    if (e.repeat && !e.code.starts_with("Arrow")) || LAST_KEY.replace(e.timestamp) == e.timestamp {
         return;
     }
     let m = &e.modifiers;
@@ -281,6 +313,11 @@ fn handle_key(e: &nsh_core::KeyEvent) {
         return;
     }
     if m.ctrl || m.alt || m.cmd || global::<ChooserOpen>().get().0 {
+        return;
+    }
+    // Arrow keys go to the active tool (the move tool nudges the layer).
+    if let Some(dir) = arrow_dir(&e.code) {
+        send_arrow(dir, m.shift, true);
         return;
     }
     // By physical key, so the shortcuts do not depend on the keyboard layout.
@@ -731,6 +768,7 @@ pub fn App() -> impl IntoElement {
             .flex_1()
             .focusable(true)
             .on_key_down(|e: &nsh_core::KeyEvent| handle_key(e))
+            .on_key_up(|e: &nsh_core::KeyEvent| handle_key_up(e))
             .child(
                 gpu_view()
                     .renderer(CanvasRenderer::new)
@@ -799,6 +837,7 @@ pub fn App() -> impl IntoElement {
             .flex_col()
             .focusable(true)
             .on_key_down(|e: &nsh_core::KeyEvent| handle_key(e))
+            .on_key_up(|e: &nsh_core::KeyEvent| handle_key_up(e))
             .bg(rgb(0x2b2b2b))
             .child(property_bar)
             .child(view().flex_1().flex_row().child(toolbox).child(canvas).child(layers))
