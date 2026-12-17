@@ -6,7 +6,7 @@
 //! - [`Scenario`]: a deterministic scripted interaction, so two front-ends run the *same* workload.
 //! - [`Metrics`]: intent-to-screen latency and frame-time statistics, split by "engine busy" vs "idle".
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::sync::mpsc::Receiver;
 use std::sync::{Arc, Mutex};
 use std::time::Instant;
@@ -1006,7 +1006,7 @@ impl TileWorker {
             .name("tile-worker".into())
             .spawn(move || {
                 let mut src = TileSource::default();
-                let mut last_sent: Option<(u8, u64)> = None;
+                let mut last_sent: Option<(u8, u64, HashSet<DisplayTileKey>)> = None;
                 while !w.stop.load(std::sync::atomic::Ordering::Relaxed) {
                     let req = {
                         let g = w.request.lock().unwrap();
@@ -1018,9 +1018,10 @@ impl TileWorker {
                     }
                     let Some((vp, view)) = req else { continue };
                     if let Some(frame) = src.pull(&session, &vp, view) {
-                        // Only publish when something to upload, or the (level, revision) the consumer shows changed.
-                        let key = (frame.level, frame.revision);
-                        if !frame.changed.is_empty() || last_sent != Some(key) {
+                        // Only publish when there is something to upload, or what the consumer draws changed: level,
+                        // revision, or which tiles are visible (all of them may already be uploaded).
+                        let key = (frame.level, frame.revision, frame.visible.iter().copied().collect());
+                        if !frame.changed.is_empty() || last_sent.as_ref() != Some(&key) {
                             last_sent = Some(key);
                             w.results.lock().unwrap().push(frame);
                         }

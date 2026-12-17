@@ -3,6 +3,8 @@
 use gimp_engine::{Command, Rgba};
 use proto_common::Viewport;
 
+use super::builtin::magnify::zoom_step;
+
 #[derive(Clone, Debug, PartialEq)]
 pub enum Action {
     /// One command, one undo step. Always goes through the document's ordered queue; the result comes back as a
@@ -35,6 +37,36 @@ pub enum ViewAction {
     FitImage,
     /// Screen pixels.
     PanBy { dx: f32, dy: f32 },
+    /// One zoom preset in or out (GIMP `view-zoom-in` / `view-zoom-out`).
+    Step { out: bool },
+    /// 100% (GIMP `view-zoom-1-1`).
+    ActualSize,
+}
+
+/// Keeps the image from being scrolled out of sight, after GIMP's `gimp_display_shell_scroll_clamp_and_update`
+/// (`gimpdisplayshell-scroll.c`, `OVERPAN_FACTOR` 0.5), applied to every scroll and scale: while the image is larger
+/// than the view, the view centre stays on the image; otherwise the image centre stays in the view.
+pub fn clamp_pan(vp: &mut Viewport, view: (f32, f32), image: (f32, f32)) {
+    let clamp = |pan: f32, size: f32, view: f32| {
+        let size = size * vp.zoom;
+        let (min, max) = if view < size { (view / 2.0 - size, view / 2.0) } else { (-size / 2.0, view - size / 2.0) };
+        pan.clamp(min, max)
+    };
+    let (x, y) = (clamp(vp.pan_x, image.0, view.0), clamp(vp.pan_y, image.1, view.1));
+    (vp.pan_x, vp.pan_y) = (x, y);
+}
+
+/// Zooms without a pointer position. The focus, per axis, is GIMP's "best guess" (`gimpdisplayshell-scale.c`,
+/// `gimp_display_shell_scale_get_zoom_focus`): the image centre while the image fits in the view before and after,
+/// otherwise the view centre.
+fn zoom_from_menu(vp: &mut Viewport, zoom: f32, view: (f32, f32), image: (f32, f32)) {
+    let zoom = zoom.clamp(Viewport::MIN_ZOOM, Viewport::MAX_ZOOM);
+    let focus = |pan: f32, size: f32, view: f32| {
+        let fits = pan >= 0.0 && pan + size * vp.zoom <= view && size * zoom <= view;
+        if fits { pan + size * vp.zoom / 2.0 } else { view / 2.0 }
+    };
+    let (x, y) = (focus(vp.pan_x, image.0, view.0), focus(vp.pan_y, image.1, view.1));
+    vp.zoom_at(x, y, zoom / vp.zoom);
 }
 
 impl ViewAction {
@@ -63,6 +95,12 @@ impl ViewAction {
             }
             ViewAction::FitImage => *vp = Viewport::fit(image.0, image.1, view.0, view.1),
             ViewAction::PanBy { dx, dy } => vp.pan_by(dx, dy),
+            ViewAction::Step { out } => {
+                let zoom = zoom_step(out, vp.zoom as f64) as f32;
+                zoom_from_menu(vp, zoom, view, image);
+            }
+            ViewAction::ActualSize => zoom_from_menu(vp, 1.0, view, image),
         }
+        clamp_pan(vp, view, image);
     }
 }

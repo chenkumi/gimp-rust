@@ -2,8 +2,9 @@
 
 use app_core::tool::builtin::{color_picker, magnify};
 use app_core::tool::{Button, RawPointer, ToolId, ViewAction};
-use app_core::{Session, Viewport};
+use app_core::{Session, TileWorker, Viewport};
 use gimp_engine::Engine;
+use std::time::{Duration, Instant};
 
 fn click(s: &Session, p: (f32, f32)) {
     s.pointer_down(&RawPointer::mouse(p.0, p.1, 0), Button::Primary);
@@ -42,4 +43,55 @@ fn a_zoom_click_keeps_the_point_and_a_drag_fills_the_view() {
     ViewAction::ZoomToRect { from: (100.0, 100.0), to: (300.0, 200.0), out: false }.apply(&mut vp, (800.0, 600.0), (400.0, 300.0));
     assert_eq!(vp.zoom, 4.0);
     assert_eq!(vp.screen_to_image(400.0, 300.0), (200.0, 150.0));
+}
+
+/// Same level, same revision, every tile already held: the consumer still needs the new list of tiles to draw.
+#[test]
+fn the_worker_reports_a_changed_set_of_visible_tiles() {
+    let s = Session::new(2048, 1536);
+    let worker = TileWorker::spawn(s.clone());
+    let wait = |vp: Viewport, view: (f32, f32), count: usize| {
+        worker.set_view(vp, view);
+        let start = Instant::now();
+        while !worker.poll().iter().any(|f| f.visible.len() == count) {
+            assert!(start.elapsed() < Duration::from_secs(20), "no frame with {count} visible tiles");
+            std::thread::sleep(Duration::from_millis(5));
+        }
+    };
+    let all = (Viewport::default(), (2048.0, 1536.0));
+    let corner = (Viewport::default(), (400.0, 300.0));
+    wait(all.0, all.1, 12);
+    wait(corner.0, corner.1, 1);
+    wait(all.0, all.1, 12);
+}
+
+#[test]
+fn repeated_zoom_out_drags_cannot_push_the_image_out_of_view() {
+    let (view, image) = ((800.0, 600.0), (400.0, 300.0));
+    let mut vp = Viewport { zoom: 1.0, pan_x: 200.0, pan_y: 150.0 };
+    for _ in 0..50 {
+        // A small rectangle near the bottom-right corner of the view.
+        let (from, to) = (vp.screen_to_image(700.0, 500.0), vp.screen_to_image(760.0, 560.0));
+        ViewAction::ZoomToRect { from, to, out: true }.apply(&mut vp, view, image);
+    }
+    let centre = (vp.pan_x + 200.0 * vp.zoom, vp.pan_y + 150.0 * vp.zoom);
+    assert!((0.0..=view.0).contains(&centre.0) && (0.0..=view.1).contains(&centre.1), "{centre:?}");
+    ViewAction::ActualSize.apply(&mut vp, view, image);
+    assert!(vp.pan_x < view.0 && vp.pan_x + image.0 > 0.0 && vp.pan_y < view.1 && vp.pan_y + image.1 > 0.0);
+}
+
+#[test]
+fn the_zoom_buttons_keep_a_fitting_image_centred_and_return_to_full_size() {
+    let (view, image) = ((800.0, 600.0), (400.0, 300.0));
+    // The image sits off-centre but entirely visible.
+    let mut vp = Viewport { zoom: 1.0, pan_x: 20.0, pan_y: 30.0 };
+    ViewAction::Step { out: false }.apply(&mut vp, view, image);
+    assert_eq!(vp.zoom, 1.5);
+    assert_eq!(vp.screen_to_image(220.0, 180.0), (200.0, 150.0), "the image centre stays put");
+    // Too large to fit: the view centre stays put.
+    vp = Viewport { zoom: 4.0, pan_x: -100.0, pan_y: -100.0 };
+    let centre = vp.screen_to_image(400.0, 300.0);
+    ViewAction::ActualSize.apply(&mut vp, view, image);
+    assert_eq!(vp.zoom, 1.0);
+    assert_eq!(vp.screen_to_image(400.0, 300.0), centre);
 }

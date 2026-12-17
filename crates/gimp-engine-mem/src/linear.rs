@@ -43,7 +43,7 @@ fn tables() -> &'static Tables {
     })
 }
 
-fn index(v: f32) -> usize {
+pub(crate) fn index(v: f32) -> usize {
     (v.clamp(0.0, 1.0) * MAX as f32 + 0.5) as usize
 }
 
@@ -151,6 +151,63 @@ pub(crate) fn to_bgra(out: &mut [u8], acc: &[u8]) {
     }
 }
 
+/// mip 縮圖:`r0`、`r1` 兩列每 2×2 個 sRGB 預乘像素(通道順序不拘,alpha 在最後)在線性光下平均成 `dst` 的一個像素。
+///
+/// 依 GEGL 0.4 `gegl/buffer/gegl-algorithms.c` 的 `gegl_downscale_2x2_u8_rgba` / `_u8_nl_alpha`:顏色轉線性光平均,
+/// alpha 直接平均。未對齊:GEGL 處理的是非預乘像素、顏色不依 alpha 加權(透明像素的隱藏色會混入);這裡的分塊是
+/// 預乘的,依 alpha 加權。
+pub(crate) fn downsample_row(dst: &mut [u8], r0: &[u8], r1: &[u8]) {
+    let t = tables();
+    for ((d, a), b) in dst.chunks_exact_mut(4).zip(r0.chunks_exact(8)).zip(r1.chunks_exact(8)) {
+        let (a, b): ([u8; 8], [u8; 8]) = (a.try_into().expect("8"), b.try_into().expect("8"));
+        let (top, bottom) = (u64::from_le_bytes(a), u64::from_le_bytes(b));
+        // 單色區塊最常見。
+        if top == bottom && top as u32 == (top >> 32) as u32 {
+            d.copy_from_slice(&a[..4]);
+        } else if top & bottom & 0xff00_0000_ff00_0000 == 0xff00_0000_ff00_0000 {
+            for c in 0..3 {
+                let sum = t.dec[a[c] as usize] as u32 + t.dec[a[c + 4] as usize] as u32
+                    + t.dec[b[c] as usize] as u32 + t.dec[b[c + 4] as usize] as u32;
+                d[c] = t.enc8[(sum >> 2) as usize];
+            }
+            d[3] = 255;
+        } else {
+            let px = |s: &[u8; 8], i: usize| -> [u8; 4] { [s[i], s[i + 1], s[i + 2], s[i + 3]] };
+            d.copy_from_slice(&average_translucent(t, [px(&a, 0), px(&a, 4), px(&b, 0), px(&b, 4)]));
+        }
+    }
+}
+
+fn average_translucent(t: &Tables, p: [[u8; 4]; 4]) -> [u8; 4] {
+    let total: u32 = p.iter().map(|p| p[3] as u32).sum();
+    let a = (total + 2) / 4;
+    if a == 0 {
+        return [0; 4];
+    }
+    let c = |c: usize| {
+        let sum: u32 = p
+            .iter()
+            .filter(|p| p[3] > 0)
+            .map(|p| {
+                let straight = ((p[c] as u32 * 255 + p[3] as u32 / 2) / p[3] as u32).min(255);
+                t.dec[straight as usize] as u32 * p[3] as u32
+            })
+            .sum();
+        ((t.enc8[((sum + total / 2) / total) as usize] as u32 * a + 127) / 255) as u8
+    };
+    [c(0), c(1), c(2), a as u8]
+}
+
+/// sRGB 8 位元 → 線性 0..=1 的對照表。迴圈外取一次。
+pub(crate) fn decode_table() -> [f32; 256] {
+    std::array::from_fn(|i| tables().dec[i] as f32 / MAX as f32)
+}
+
+/// 線性 0..=1 → sRGB 8 位元的對照表,索引用 [`index`]。迴圈外取一次。
+pub(crate) fn encode_table() -> &'static [u8] {
+    &tables().enc8
+}
+
 /// 兩個顏色依權重 `wo`、`wn`(alpha × 遮罩)在線性光下混合。
 pub(crate) fn mix(old: u8, new: u8, wo: u32, wn: u32) -> u8 {
     let t = tables();
@@ -220,6 +277,19 @@ mod tests {
         let alpha = shown(&acc)[3];
         mode_row(&mut acc, &[0, 0, 0, 255], MAX, BlendMode::Multiply);
         assert_eq!(shown(&acc), [0, 0, 0, alpha]);
+    }
+
+    #[test]
+    fn downscaling_averages_colour_in_linear_light() {
+        let (black, white, clear): ([u8; 4], [u8; 4], [u8; 4]) = ([0, 0, 0, 255], [255; 4], [0; 4]);
+        let average4 = |p: [&[u8; 4]; 4]| {
+            let mut out = [0; 4];
+            downsample_row(&mut out, &[*p[0], *p[1]].concat(), &[*p[2], *p[3]].concat());
+            out
+        };
+        assert_eq!(average4([&black, &white, &white, &black]), [188, 188, 188, 255]);
+        // Transparent pixels only lower the alpha (premultiplied output).
+        assert_eq!(average4([&white, &white, &clear, &clear]), [128, 128, 128, 128]);
     }
 
     #[test]

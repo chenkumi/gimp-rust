@@ -367,8 +367,13 @@ fn blur_matches_analytic_reference_on_a_blob() {
     tx.execute(Command::StrokeEnd { doc }).unwrap();
     tx.commit().unwrap();
 
+    // The blur works in linear light, so energy and variance are measured there.
+    let linear = |v: u8| {
+        let v = v as f64 / 255.0;
+        if v <= 0.040_45 { v / 12.92 } else { ((v + 0.055) / 1.055).powf(2.4) }
+    };
     let stats = |img: &gimp_engine::extension::PixelBuffer| {
-        let v: Vec<f64> = img.data.chunks_exact(4).map(|p| p[0] as f64).collect();
+        let v: Vec<f64> = img.data.chunks_exact(4).map(|p| linear(p[0])).collect();
         let total: f64 = v.iter().sum();
         let mx = (0..v.len()).map(|i| v[i] * (i % 300) as f64).sum::<f64>() / total;
         let my = (0..v.len()).map(|i| v[i] * (i / 300) as f64).sum::<f64>() / total;

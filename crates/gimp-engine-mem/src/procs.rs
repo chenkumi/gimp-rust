@@ -1,6 +1,7 @@
 //! 內建程序。它們實作與外掛**相同**的 `Procedure` trait,只透過 `ImageAccess` 碰像素,
 //! 所以同時驗證了擴充 API:分塊存取、`required_input_region`、取消、進度。
 
+use crate::linear;
 use std::sync::Arc;
 
 use gimp_engine::extension::{
@@ -169,13 +170,17 @@ fn crop(src: &PixelBuffer, x: u32, y: u32, w: u32, h: u32) -> PixelBuffer {
     PixelBuffer { size: gimp_engine::Size { w, h }, format: src.format, data }
 }
 
-/// RGBA8(非預乘)→ 預乘 f32 → 三次方框模糊 → 非預乘 RGBA8。邊緣夾住。
+/// RGBA8(非預乘)→ 預乘的線性光 f32 → 三次方框模糊 → 非預乘 RGBA8。邊緣夾住。
+///
+/// 色彩空間依 GEGL `operations/common/gblur-1d.c` 的 `prepare`(`RaGaBaA float`,不看文件的 `BlendSpace`)。
+/// 模糊核心本身未對齊:GEGL 是高斯(FIR / IIR,參數為 std-dev),這裡是三次方框近似。
 fn blur_premultiplied(src: &PixelBuffer, br: usize) -> PixelBuffer {
     let (w, h) = (src.size.w as usize, src.size.h as usize);
     let mut f: Vec<f32> = Vec::with_capacity(w * h * 4);
+    let (dec, enc) = (linear::decode_table(), linear::encode_table());
     for p in src.data.chunks_exact(4) {
         let a = p[3] as f32 / 255.0;
-        f.extend_from_slice(&[p[0] as f32 * a, p[1] as f32 * a, p[2] as f32 * a, p[3] as f32]);
+        f.extend_from_slice(&[dec[p[0] as usize] * a, dec[p[1] as usize] * a, dec[p[2] as usize] * a, p[3] as f32]);
     }
     let mut tmp = vec![0f32; f.len()];
     for _ in 0..3 {
@@ -187,7 +192,7 @@ fn blur_premultiplied(src: &PixelBuffer, br: usize) -> PixelBuffer {
         let a = p[3] / 255.0;
         let inv = if a > 1e-6 { 1.0 / a } else { 0.0 };
         for c in 0..3 {
-            data.push((p[c] * inv + 0.5).clamp(0.0, 255.0) as u8);
+            data.push(enc[linear::index(p[c] * inv)]);
         }
         data.push((p[3] + 0.5).clamp(0.0, 255.0) as u8);
     }
@@ -254,5 +259,21 @@ impl Procedure for Invert {
         }
         let _ = STORE_TILE;
         Ok(vec![])
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn blur_averages_in_linear_light() {
+        let data: Vec<u8> = (0..100).flat_map(|x| if x < 50 { [0, 0, 0, 255] } else { [255; 4] }).collect();
+        let src = PixelBuffer { size: gimp_engine::Size { w: 100, h: 1 }, format: gimp_engine::PixelFormat::RGBA8, data };
+        let out = blur_premultiplied(&src, 2);
+        let (left, right) = (out.data[49 * 4], out.data[50 * 4]);
+        let dec = linear::decode_table();
+        assert!((dec[left as usize] + dec[right as usize] - 1.0).abs() < 0.02, "light is conserved: {left} {right}");
+        assert!(left > 128, "averaging encoded values would stay below the middle: {left}");
     }
 }

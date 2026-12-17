@@ -2,7 +2,7 @@
 //!
 //! - 顯示分塊 512px,輸出 **BGRA8、預乘 alpha、sRGB 編碼**。文件的 `BlendSpace::Linear` 在線性光下合成(見
 //!   `linear.rs`),`Perceptual` 直接在編碼值上混合。
-//! - mip 層級 ≥1 由下一層的 4 個分塊 2×2 平均而來,**不會重新讀圖層**。
+//! - mip 層級 ≥1 由下一層的 4 個分塊 2×2 平均(線性光,見 `linear::downsample_row`)而來,**不會重新讀圖層**。
 //! - 快取以髒區域失效;分塊版本在每次重算時遞增。第 0 層的缺漏分塊會以多執行緒平行合成。
 
 use std::collections::{HashMap, HashSet};
@@ -436,24 +436,20 @@ fn downsample(children: &[Option<CachedTile>; 4], w: u32, h: u32) -> Arc<[u8]> {
             }
             let row = |r: u32| &child.data[(r * child.width * 4) as usize..((r + 1) * child.width * 4) as usize];
             let r0 = row(ry);
-            let r1 = (ry + 1 < child.height).then(|| row(ry + 1));
+            // 缺的列、行視為全透明。
+            let blank = [0u8; DISPLAY_TILE as usize * 4];
+            let r1 = if ry + 1 < child.height { row(ry + 1) } else { &blank[..r0.len()] };
             let dst = &mut o[((oy * w + ox0) * 4) as usize..((oy * w + ox1) * 4) as usize];
             let full = ((ox1 - ox0) as usize).min(child.width as usize / 2);
-            for (i, d) in dst.chunks_exact_mut(4).take(full).enumerate() {
-                let (a, b) = (&r0[i * 8..i * 8 + 8], r1.map(|r| &r[i * 8..i * 8 + 8]));
-                for c in 0..4 {
-                    let below = b.map_or(0, |b| b[c] as u16 + b[c + 4] as u16);
-                    d[c] = ((a[c] as u16 + a[c + 4] as u16 + below + 2) / 4) as u8;
-                }
-            }
-            // 奇數寬度的最後一個輸出像素:右半邊視為 0。
+            linear::downsample_row(&mut dst[..full * 4], &r0[..full * 8], &r1[..full * 8]);
+            // 奇數寬度的最後一個輸出像素:右半邊視為全透明。
             if (full as u32) < ox1 - ox0 {
-                let i = full;
-                let d = &mut dst[i * 4..i * 4 + 4];
-                for c in 0..4 {
-                    let below = r1.map_or(0, |r| r[i * 8 + c] as u16);
-                    d[c] = ((r0[i * 8 + c] as u16 + below + 2) / 4) as u8;
-                }
+                let pad = |r: &[u8]| {
+                    let mut p = [0u8; 8];
+                    p[..4].copy_from_slice(&r[full * 8..full * 8 + 4]);
+                    p
+                };
+                linear::downsample_row(&mut dst[full * 4..full * 4 + 4], &pad(r0), &pad(r1));
             }
         }
     }

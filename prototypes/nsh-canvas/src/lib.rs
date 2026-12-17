@@ -13,7 +13,9 @@ use std::rc::Rc;
 use std::sync::{Mutex, OnceLock};
 use std::time::{Duration, Instant};
 
-use app_core::tool::ToolId;
+use app_core::tool::action::clamp_pan;
+use app_core::tool::builtin::magnify::MAGNIFY;
+use app_core::tool::{ToolId, ViewAction};
 use app_core::{Intent, LayerRow, Model, Scenario, Session, StabilizerKind, Viewport, image_size_from_env};
 use nsh_base::button;
 use nsh_core::geometry::{Bounds, Points};
@@ -77,17 +79,21 @@ fn store_vp(v: Viewport) {
     global::<Vp>().set(Vp(Some([v.zoom, v.pan_x, v.pan_y])));
 }
 
+/// Stores a viewport the user scrolled or zoomed, keeping the image reachable.
+fn store_user_vp(mut v: Viewport) {
+    let size = global::<ViewSize>().get();
+    let (iw, ih) = session().image_size();
+    clamp_pan(&mut v, (size.0, size.1), (iw as f32, ih as f32));
+    store_vp(v);
+}
+
 /// Pumps engine events and publishes the model to the UI signal when it changed.
 fn refresh_model() {
     let s = session();
     s.pump();
     // Zoom requests of the active tool.
     for action in s.take_view_actions() {
-        let mut v = effective_vp();
-        let size = global::<ViewSize>().get();
-        let (iw, ih) = s.image_size();
-        action.apply(&mut v, (size.0, size.1), (iw as f32, ih as f32));
-        store_vp(v);
+        apply_view_action(action);
     }
     // The tool clears its band when a result arrives, which happens without any pointer event.
     publish_rubber();
@@ -462,6 +468,35 @@ fn brush_controls() -> impl IntoElement {
         .child(stabilizer("Smooth+Curve", StabilizerKind::SmoothCurve))
 }
 
+/// The zoom tool's buttons that act on the whole view at once, set apart from the direction option of click / drag.
+fn zoom_controls() -> impl IntoElement {
+    let step = |label: &'static str, action: ViewAction| {
+        button()
+            .px(px(8.0))
+            .py(px(4.0))
+            .rounded(px(4.0))
+            .bg(rgb(BTN))
+            .on_press(move || apply_view_action(action))
+            .child(text(move || label.to_string()).text_color(rgb(TEXT)))
+    };
+    view()
+        .flex_row()
+        .items_center()
+        .gap_1()
+        .child(view().w(px(1.0)).h(px(20.0)).mx(px(8.0)).bg(rgb(BTN)))
+        .child(step("+", ViewAction::Step { out: false }))
+        .child(step("−", ViewAction::Step { out: true }))
+        .child(step("100%", ViewAction::ActualSize))
+}
+
+fn apply_view_action(action: ViewAction) {
+    let mut v = effective_vp();
+    let size = global::<ViewSize>().get();
+    let (iw, ih) = session().image_size();
+    action.apply(&mut v, (size.0, size.1), (iw as f32, ih as f32));
+    store_vp(v);
+}
+
 fn simple_button(label: &'static str, active: impl Fn() -> bool + 'static, intent: impl Fn() -> Intent + 'static) -> impl IntoElement {
     tool_button(move || label.to_string(), active, intent)
 }
@@ -542,6 +577,7 @@ pub fn App() -> impl IntoElement {
             .bg(rgb(PANEL))
             .child(when(move || model().has_brush, brush_controls))
             .child(each(move || model().tool_options, |o: &app_core::OptionRow| o.name.clone(), option_widget))
+            .child(when(move || model().tool_id.as_ref().is_some_and(|t| t.0 == MAGNIFY), zoom_controls))
             .child(text(move || format!("Blur radius {:.0}", model().blur_radius)).text_color(rgb(TEXT)))
             .child(simple_button("-", || false, || Intent::SetBlurRadius(model().blur_radius - 2.0)))
             .child(simple_button("+", || false, || Intent::SetBlurRadius(model().blur_radius + 2.0)))
@@ -623,7 +659,7 @@ pub fn App() -> impl IntoElement {
                         };
                         let mut v = effective_vp();
                         v.zoom_at(e.position.x.0, e.position.y.0, (dy * 0.002).exp());
-                        store_vp(v);
+                        store_user_vp(v);
                     })
                     .on_mouse_move(|e: &MouseEvent| {
                         let drag = global::<Drag>();
@@ -633,7 +669,7 @@ pub fn App() -> impl IntoElement {
                                 if let Some((lx, ly)) = drag.get().0 {
                                     let mut v = effective_vp();
                                     v.pan_by(cx - lx, cy - ly);
-                                    store_vp(v);
+                                    store_user_vp(v);
                                 }
                                 drag.set(Drag(Some((cx, cy))));
                             }
