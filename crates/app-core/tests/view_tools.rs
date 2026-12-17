@@ -1,7 +1,7 @@
 //! Colour picker and zoom through `Session` and the tool framework.
 
-use app_core::tool::builtin::{color_picker, magnify};
-use app_core::tool::{Button, RawPointer, ToolId, ViewAction};
+use app_core::tool::builtin::{color_picker, magnify, paint};
+use app_core::tool::{Button, PointerSource, RawPointer, ToolId, ViewAction};
 use app_core::{Session, TileWorker, Viewport};
 use gimp_engine::Engine;
 use std::time::{Duration, Instant};
@@ -94,4 +94,22 @@ fn the_zoom_buttons_keep_a_fitting_image_centred_and_return_to_full_size() {
     ViewAction::ActualSize.apply(&mut vp, view, image);
     assert_eq!(vp.zoom, 1.0);
     assert_eq!(vp.screen_to_image(400.0, 300.0), centre);
+}
+
+#[test]
+fn the_pen_eraser_end_switches_to_the_eraser_and_the_tip_switches_back() {
+    let s = Session::new(400, 300);
+    let press = |source| {
+        let raw = RawPointer { source, ..RawPointer::mouse(10.0, 10.0, 0) };
+        s.pointer_down(&raw, Button::Primary);
+        s.pointer_up(&raw, Button::Primary);
+        s.model().tool_id
+    };
+    let id = |name| Some(ToolId::new(name));
+    assert_eq!(press(PointerSource::Eraser), id(paint::ERASER));
+    assert_eq!(press(PointerSource::Pen), id(paint::PAINTBRUSH));
+    // A tool the user picks while the eraser is active stays.
+    press(PointerSource::Eraser);
+    s.set_tool(&ToolId::new(magnify::MAGNIFY));
+    assert_eq!(press(PointerSource::Pen), id(magnify::MAGNIFY));
 }

@@ -266,6 +266,8 @@ struct Shared {
     /// The tool framework: the active tool, the document executor and the tool options. Lock order: `host` before
     /// `model`.
     host: Mutex<tool::ToolHost>,
+    /// 因為筆尾(橡皮擦端)落下而換成橡皮擦時,原本的工具。
+    before_eraser: Mutex<Option<tool::ToolId>>,
 }
 
 #[derive(Clone)]
@@ -355,6 +357,7 @@ impl Session {
             outline_job: Mutex::new(None),
             selection_unannounced: std::sync::atomic::AtomicBool::new(false),
             host: Mutex::new(host),
+            before_eraser: Mutex::new(None),
         }));
         // Results of executor commands wake the tile worker like the old intents did.
         {
@@ -659,6 +662,38 @@ impl Session {
 
     /// Makes `id` the active tool (the host sends the old one Commit then Halt).
     pub fn set_tool(&self, id: &tool::ToolId) {
+        // 使用者自己選了工具:筆尖下次落下不再換回去。
+        *self.0.before_eraser.lock().unwrap() = None;
+        self.switch_tool(id);
+    }
+
+    /// 翻筆換工具。GIMP 把筆尖與橡皮擦端當成兩個裝置,各自記住工具(`gimpdevicemanager.c`,
+    /// `devices-share-tool` 預設關;橡皮擦端的預設工具見 `gimpdeviceinfo.c` 的
+    /// `gimp_device_info_set_default_tool`)。這裡是簡化版:橡皮擦端固定用橡皮擦,其他指標落下時換回原工具;
+    /// 切換發生在落下時,不是筆靠近時。
+    fn follow_pen_end(&self, source: tool::PointerSource) {
+        let eraser = tool::ToolId::new(tool::builtin::paint::ERASER);
+        let (active, busy) = {
+            let h = self.host();
+            (h.active_tool().cloned(), h.busy())
+        };
+        if busy {
+            return;
+        }
+        if source == tool::PointerSource::Eraser {
+            if let Some(active) = active.filter(|a| *a != eraser) {
+                *self.0.before_eraser.lock().unwrap() = Some(active);
+                self.switch_tool(&eraser);
+            }
+        } else {
+            let before = self.0.before_eraser.lock().unwrap().take();
+            if let Some(before) = before {
+                self.switch_tool(&before);
+            }
+        }
+    }
+
+    fn switch_tool(&self, id: &tool::ToolId) {
         let r = self.0.host.lock().unwrap().set_tool(id);
         if let Err(e) = r {
             self.fail(e);
@@ -694,6 +729,7 @@ impl Session {
 
     /// Pointer input for the active tool. The front end must also keep calling `pump`.
     pub fn pointer_down(&self, raw: &tool::RawPointer, button: tool::Button) {
+        self.follow_pen_end(raw.source);
         self.0.host.lock().unwrap().down(raw, button);
         self.sync_tool_state();
     }
