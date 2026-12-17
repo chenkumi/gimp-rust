@@ -735,10 +735,11 @@ fn normal_row_impl<const FULL: bool>(dst: &mut [u8], src: &[u8], opacity: u32) {
         }
     }
 }
-/// 非 Normal 混合:預乘域、無除法的 f32 核心。
+/// 非 Normal 混合:預乘域、無除法的 f32 核心。合成模式是 GIMP 預設的 clip-to-backdrop
+/// (`gimpoperationlayermode-composite.c`):結果的 alpha 等於背景的 alpha。
 ///
 /// 令 p = 背景預乘值(= cb·ab),則 ab·B(cb,cs) 都能直接用 p 表示(見 `x` 的各分支),不必還原未預乘背景色。
-/// 輸出:co = cs·as·(1−ab) + as·x + p·(1−as);ao = as + ab·(1−as)。
+/// 輸出:co = as·x + p·(1−as);ao = ab。
 fn mode_row(dst: &mut [u8], src: &[u8], opacity: u32, mode: u8) {
     #[cfg(target_arch = "x86_64")]
     if std::is_x86_feature_detected!("avx2") {
@@ -778,6 +779,7 @@ fn mode_row_impl<const M: u8>(dst: &mut [u8], src: &[u8], opacity: u32) {
         let sa = s[3] as f32 * K * op;
         let ab = d[3] as f32 * K;
         let inv = 1.0 - sa;
+        // alpha(`d[3]`)保持背景值。
         for c in 0..3 {
             let cs = s[c] as f32 * K;
             let p = d[c] as f32 * K;
@@ -793,10 +795,9 @@ fn mode_row_impl<const M: u8>(dst: &mut [u8], src: &[u8], opacity: u32) {
                     if 2.0 * p <= ab { lo } else { hi }
                 }
             };
-            let v = cs * sa * (1.0 - ab) + sa * x + p * inv;
+            let v = sa * x + p * inv;
             d[c] = (v * 255.0 + 0.5).clamp(0.0, 255.0) as u8;
         }
-        d[3] = ((sa + ab * inv) * 255.0 + 0.5).clamp(0.0, 255.0) as u8;
     }
 }
 /// 一般公式(所有混合模式,f32,逐像素、有除法與分支)。只當對照基準。累加器以 u8 預乘儲存,每個圖層後量化一次。
@@ -815,13 +816,17 @@ fn reference_row(dst: &mut [u8], src: &[u8], opacity: u32, blend: BlendMode) {
         } else {
             [0.0; 3]
         };
-        // 一般化的 W3C 合成公式:co = cs·as·(1−ab) + as·ab·B(cb,cs) + cb·ab·(1−as)(預乘)
+        // Normal(與未知模式)是聯集:co = cs·as + cb·ab·(1−as);其他模式 clip-to-backdrop:alpha 不變。
+        let clip = !matches!(Kernel::of(blend), Kernel::Normal);
         for c in 0..3 {
             let b = blend_fn(blend, backdrop[c], srgb[c]);
             let cb_premul = d[c] as f32 / 255.0;
-            d[c] = q(srgb[c] * sa * (1.0 - ba) + sa * ba * b + cb_premul * (1.0 - sa));
+            let outside = if clip { 0.0 } else { srgb[c] * sa * (1.0 - ba) };
+            d[c] = q(outside + sa * ba * b + cb_premul * (1.0 - sa));
         }
-        d[3] = q(sa + ba * (1.0 - sa));
+        if !clip {
+            d[3] = q(sa + ba * (1.0 - sa));
+        }
     }
 }
 fn blend_fn(mode: BlendMode, cb: f32, cs: f32) -> f32 {

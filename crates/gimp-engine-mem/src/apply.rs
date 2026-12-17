@@ -246,7 +246,8 @@ pub fn apply(work: &mut Work, cmd: Command, env: &Env<'_>) -> Result<CommandOutc
                 l.doc_rect()
             };
             let sel = work.state.selection.clone();
-            fill_layer(work.state.layer_mut(layer).expect("checked"), color_u8(color), sel.as_deref());
+            let linear_light = work.state.blend_space == BlendSpace::Linear;
+            fill_layer(work.state.layer_mut(layer).expect("checked"), color_u8(color), sel.as_deref(), linear_light);
             work.mark_dirty(rect);
         }
         Command::ApplyFilter { layer, filter, region, .. } => {
@@ -278,7 +279,7 @@ pub fn apply(work: &mut Work, cmd: Command, env: &Env<'_>) -> Result<CommandOutc
     Ok(out)
 }
 
-fn fill_layer(layer: &mut Layer, rgba: [u8; 4], sel: Option<&Selection>) {
+fn fill_layer(layer: &mut Layer, rgba: [u8; 4], sel: Option<&Selection>, linear_light: bool) {
     let (w, h) = (layer.size.w as i32, layer.size.h as i32);
     let off = layer.offset;
     for coord in Layer::coords_in(layer.local_rect()) {
@@ -301,7 +302,7 @@ fn fill_layer(layer: &mut Layer, rgba: [u8; 4], sel: Option<&Selection>) {
                 let doc = Rect::new(tr.x + off.x, tr.y + off.y, STORE_TILE, STORE_TILE);
                 let mut mask = vec![0u8; (STORE_TILE * STORE_TILE) as usize];
                 s.fill_mask(doc, &mut mask);
-                blend_tile(layer.tiles.get(&coord).map(|t| &t[..]), &fresh, &mask)
+                blend_tile(layer.tiles.get(&coord).map(|t| &t[..]), &fresh, &mask, linear_light)
             }
         };
         layer.tiles.insert(coord, Arc::from(data));
@@ -382,6 +383,7 @@ impl ImageAccess for WorkImage<'_> {
     }
 
     fn write_tile(&mut self, layer: LayerId, tile: &PixelTile) -> Result<()> {
+        let linear_light = self.work.state.blend_space == BlendSpace::Linear;
         let sel = self.work.state.selection.clone();
         let l = self.work.state.layer_mut(layer).ok_or(EngineError::LayerNotFound(DocId(0), layer))?;
         let r = Layer::tile_rect(tile.coord);
@@ -396,7 +398,7 @@ impl ImageAccess for WorkImage<'_> {
                 if mask.iter().all(|&m| m == 0) {
                     return Ok(()); // 整塊都在選取之外:什麼都不寫
                 }
-                let blended = blend_tile(l.tiles.get(&tile.coord).map(|t| &t[..]), &tile.data, &mask);
+                let blended = blend_tile(l.tiles.get(&tile.coord).map(|t| &t[..]), &tile.data, &mask, linear_light);
                 l.tiles.insert(tile.coord, Arc::from(blended));
             }
         }
@@ -424,6 +426,7 @@ impl ImageAccess for WorkImage<'_> {
 
     fn write_region(&mut self, layer: LayerId, at: Point, pixels: &PixelBuffer) -> Result<()> {
         let region = Rect::new(at.x, at.y, pixels.size.w, pixels.size.h);
+        let linear_light = self.work.state.blend_space == BlendSpace::Linear;
         let sel = self.work.state.selection.clone();
         let l = self.work.state.layer_mut(layer).ok_or(EngineError::LayerNotFound(DocId(0), layer))?;
         let clip = intersect(region, l.local_rect());
@@ -457,6 +460,7 @@ impl ImageAccess for WorkImage<'_> {
                             [tile[d], tile[d + 1], tile[d + 2], tile[d + 3]],
                             [pixels.data[s2], pixels.data[s2 + 1], pixels.data[s2 + 2], pixels.data[s2 + 3]],
                             mask[mrow + k],
+                            linear_light,
                         );
                         tile[d..d + 4].copy_from_slice(&r);
                     }

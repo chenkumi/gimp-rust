@@ -105,12 +105,10 @@
 
 ### 合成色彩空間(已處理)與剩下的差異
 
-文件的 `BlendSpace::Linear`(新文件與 PNG 載入的預設)依 GIMP 的圖層模式表合成:合成在線性光;Multiply 在線性光混合,Screen、Overlay、Difference 在感知空間混合(`gimp-engine-mem/src/linear.rs`)。筆刷印章的顏色混合同樣在線性光。`Perceptual` 保留原本直接混合編碼值的做法。
+文件的 `BlendSpace::Linear`(新文件與 PNG 載入的預設)依 GIMP 的圖層模式表合成:合成在線性光;Multiply 在線性光混合,Screen、Overlay、Difference 在感知空間混合(`gimp-engine-mem/src/linear.rs`)。筆刷印章的顏色混合與依選取遮罩內插寫入同樣在線性光。非 Normal 模式的合成模式是 clip-to-backdrop(兩種 `BlendSpace` 都是)。`Perceptual` 保留原本直接混合編碼值的做法。
 
 尚未對齊 GIMP:
-- 非 Normal 模式的合成模式,GIMP 預設是 clip-to-backdrop,我們是聯集。
-- 部分選取時依遮罩內插寫入(`selection.rs` 的 `blend_px`)仍在 sRGB 值上。
-- mip 縮圖與濾鏡(模糊等)直接平均 sRGB 值。
+- mip 縮圖與高斯模糊直接平均 sRGB 值。GIMP 這兩項都由 GEGL 函式庫處理(`gegl:gaussian-blur`、`gegl_buffer_get` 的縮放),內部的色彩空間無法從 GIMP 原始碼確認,需要 GEGL 原始碼。
 
 代價(8000×6000 基準,單次量測):冷合成 185 → 277 ms,Undo 後重合成 2.6 → 5.3 ms;前綴快取每像素 4 → 8 位元組,上限 256 → 512 MiB。
 

@@ -5,7 +5,7 @@
 //! - 混合函式(blend)空間:Multiply 線性;Screen、Overlay、Difference 感知(sRGB 編碼值);
 //!   Darken、Lighten 是逐通道取極值,兩個空間結果相同。
 //!
-//! 未對齊:GIMP 非 Normal 模式的合成模式預設是 clip-to-backdrop,這裡仍是聯集(與 `Perceptual` 路徑相同)。
+//! 合成模式依 `gimpoperationlayermode-composite.c`:Normal 是聯集,其他模式 clip-to-backdrop。
 //!
 //! 累加器是**預乘的線性 RGBA16**(每像素 8 位元組,小端):8 位元線性值在暗部精度不夠。
 
@@ -84,7 +84,7 @@ pub(crate) fn normal_row(dst: &mut [u8], src: &[u8], opacity: u32) {
     }
 }
 
-/// 非 Normal 混合:co = cs·as·(1−ab) + as·ab·B(cb,cs) + p·(1−as);ao = as + ab·(1−as),全部在線性光。
+/// 非 Normal 混合(clip-to-backdrop):co = as·ab·B(cb,cs) + p·(1−as);ao = ab,全部在線性光。
 pub(crate) fn mode_row(dst: &mut [u8], src: &[u8], opacity: u32, mode: BlendMode) {
     let t = tables();
     const K: f32 = 1.0 / MAX as f32;
@@ -96,7 +96,7 @@ pub(crate) fn mode_row(dst: &mut [u8], src: &[u8], opacity: u32, mode: BlendMode
         }
         let v = load(d);
         let ab = v[3] as f32 * K;
-        let mut out = [0u32; 4];
+        let mut out = v;
         for c in 0..3 {
             let p = v[c] as f32 * K;
             let cs = t.dec[s[c] as usize] as f32 * K;
@@ -122,9 +122,8 @@ pub(crate) fn mode_row(dst: &mut [u8], src: &[u8], opacity: u32, mode: BlendMode
                     t.decf[index(r)]
                 }
             };
-            out[c] = index(cs * sa * (1.0 - ab) + sa * ab * b + p * (1.0 - sa)) as u32;
+            out[c] = index(sa * ab * b + p * (1.0 - sa)) as u32;
         }
-        out[3] = index(sa + ab * (1.0 - sa)) as u32;
         save(d, out);
     }
 }
@@ -150,6 +149,14 @@ pub(crate) fn to_bgra(out: &mut [u8], acc: &[u8]) {
         };
         o.copy_from_slice(&[c(2), c(1), c(0), a8 as u8]);
     }
+}
+
+/// 兩個顏色依權重 `wo`、`wn`(alpha × 遮罩)在線性光下混合。
+pub(crate) fn mix(old: u8, new: u8, wo: u32, wn: u32) -> u8 {
+    let t = tables();
+    let sum = t.dec[old as usize] as u64 * wo as u64 + t.dec[new as usize] as u64 * wn as u64;
+    let w = (wo + wn) as u64;
+    t.enc8[((sum + w / 2) / w) as usize]
 }
 
 /// 筆刷印章用:非預乘的 `src`(覆蓋率 `a`)在線性光下疊到非預乘的 `dst`(alpha `da`)上,`oa` 是結果 alpha。
@@ -202,6 +209,17 @@ mod tests {
         assert_eq!(over(BlendMode::Multiply), 61);
         // screen(0.502, 0.502) = 0.752 -> 192.
         assert_eq!(over(BlendMode::Screen), 192);
+    }
+
+    #[test]
+    fn non_normal_modes_clip_to_the_backdrop() {
+        let mut acc = [0; BPP];
+        mode_row(&mut acc, &[200, 100, 50, 255], MAX, BlendMode::Multiply);
+        assert_eq!(shown(&acc), [0; 4], "nothing below: nothing to multiply");
+        normal_row(&mut acc, &[255, 255, 255, 255], (MAX + 1) / 2);
+        let alpha = shown(&acc)[3];
+        mode_row(&mut acc, &[0, 0, 0, 255], MAX, BlendMode::Multiply);
+        assert_eq!(shown(&acc), [0, 0, 0, alpha]);
     }
 
     #[test]
