@@ -37,6 +37,7 @@ pub struct LayerRow {
     pub name: String,
     pub visible: bool,
     pub opacity: f32,
+    pub blend: gimp_engine::BlendMode,
     pub active: bool,
     pub locked: bool,
     pub offset: Point,
@@ -73,9 +74,12 @@ pub struct TaskView {
 pub struct Model {
     /// Bumped on every change, so a UI can cheaply detect "needs repaint".
     pub serial: u64,
+    pub doc_name: String,
     pub layers: Vec<LayerRow>,
     pub revision: u64,
     pub can_undo: bool,
+    /// Unsaved changes (`DocumentInfo::is_dirty`: undoing back to the saved state is clean).
+    pub dirty: bool,
     pub can_redo: bool,
     pub undo_label: Option<String>,
     pub task: Option<TaskView>,
@@ -116,8 +120,10 @@ pub enum Intent {
     SelectLayer(LayerId),
     ToggleVisible(LayerId),
     SetOpacity(LayerId, f32),
+    SetBlend(LayerId, gimp_engine::BlendMode),
     AddLayer,
     RemoveLayer(LayerId),
+    DuplicateLayer(LayerId),
     /// Gaussian blur on the active layer, runs as a background task.
     Blur,
     /// Invert on the active layer, runs as a background task.
@@ -149,9 +155,11 @@ impl Intent {
         match self {
             Intent::SelectLayer(_) => "select-layer",
             Intent::ToggleVisible(_) => "toggle-visibility",
+            Intent::SetBlend(..) => "set-blend",
             Intent::SetOpacity(..) => "set-opacity",
             Intent::AddLayer => "add-layer",
             Intent::RemoveLayer(_) => "remove-layer",
+            Intent::DuplicateLayer(_) => "duplicate-layer",
             Intent::Blur => "blur (background task)",
             Intent::Invert => "invert (background task)",
             Intent::CancelTask => "cancel-task",
@@ -367,6 +375,27 @@ impl Session {
         engine.execute(Command::Fill { doc, layer: overlay, color: Rgba { r: 0.1, g: 0.3, b: 0.9, a: 0.35 } }).expect("fill");
         engine.execute(Command::SetActiveLayer { doc, layer: sketch }).expect("active");
 
+        Self::from_document(engine, doc, events, (w, h))
+    }
+
+    pub fn open(path: std::path::PathBuf) -> gimp_engine::Result<Self> {
+        let engine = MemEngine::new();
+        let events = engine.subscribe(SubscribeOptions { capacity: 4096 });
+        let doc = engine.execute(Command::OpenDocument { path })?.created_docs[0];
+        let Size { w, h } = engine.document(doc)?.size;
+        Ok(Self::from_document(engine, doc, events, (w, h)))
+    }
+
+    pub fn export_png(&self, path: std::path::PathBuf) -> gimp_engine::Result<()> {
+        self.0.engine.execute(Command::ExportImage { doc: self.0.doc, path, format: None, options: vec![] })?;
+        Ok(())
+    }
+
+    pub fn layer_preview(&self, layer: LayerId, w: u32, h: u32) -> gimp_engine::Result<Vec<u8>> {
+        self.0.engine.layer_preview(self.0.doc, layer, w, h)
+    }
+
+    fn from_document(engine: MemEngine, doc: DocId, events: Receiver<EngineEvent>, size: (u32, u32)) -> Self {
         let host = {
             let e: Arc<dyn Engine> = Arc::new(engine.clone());
             let mut registry = tool::ToolRegistry::new();
@@ -378,7 +407,7 @@ impl Session {
         let s = Session(Arc::new(Shared {
             engine,
             doc,
-            size: (w, h),
+            size,
             events: Mutex::new(events),
             model: Mutex::new(Model { brush_size: 24.0, brush_opacity: 1.0, brush_hardness: 0.5, brush_spacing: 0.1, blur_radius: 12.0, select_radius: 5, ..Default::default() }), // stabilizer: StabilizerKind::default() = Smooth
             task: Mutex::new(None),
@@ -446,6 +475,7 @@ impl Session {
         let mut m = s.model.lock().unwrap();
         let next = Model {
             serial: m.serial,
+            doc_name: info.name.clone(),
             layers: info
                 .layers
                 .iter()
@@ -454,6 +484,7 @@ impl Session {
                     name: l.name.clone(),
                     visible: l.visible,
                     opacity: l.opacity,
+                    blend: l.blend,
                     active: info.active_layer == Some(l.id),
                     locked: l.locked,
                     offset: l.offset,
@@ -463,6 +494,7 @@ impl Session {
                 .collect(),
             revision: info.revision.0,
             can_undo: us.current > 0,
+            dirty: info.is_dirty(),
             can_redo: us.current < us.steps.len(),
             undo_label: (us.current > 0).then(|| us.steps[us.current - 1].label.clone()),
             task: m.task.clone(),
@@ -974,6 +1006,9 @@ impl Session {
                 let visible = m.layers.iter().find(|l| l.id == layer).is_some_and(|l| l.visible);
                 sync(Command::SetLayer { doc, layer, patch: LayerPatch { visible: Some(!visible), ..Default::default() } })
             }
+            Intent::SetBlend(layer, mode) => {
+                sync(Command::SetLayer { doc, layer, patch: LayerPatch { blend: Some(mode), ..Default::default() } })
+            }
             Intent::SetOpacity(layer, v) => {
                 sync(Command::SetLayer { doc, layer, patch: LayerPatch { opacity: Some(v), ..Default::default() } })
             }
@@ -984,6 +1019,7 @@ impl Session {
                 at: LayerPosition::Top,
             }),
             Intent::RemoveLayer(layer) => sync(Command::RemoveLayer { doc, layer }),
+            Intent::DuplicateLayer(layer) => sync(Command::DuplicateLayer { doc, layer }),
             // Queued behind whatever is still running, so they apply to what the user saw them follow.
             Intent::Undo => self.measure_commit(name, || self.host().undo()),
             Intent::Redo => self.measure_commit(name, || self.host().redo()),

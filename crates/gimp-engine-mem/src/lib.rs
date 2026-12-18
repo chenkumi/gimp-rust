@@ -244,6 +244,27 @@ impl MemEngine {
         })
     }
 
+    /// Sample a committed layer without allocating a full-size pixel buffer.
+    pub fn layer_preview(&self, doc: DocId, layer: LayerId, w: u32, h: u32) -> Result<Vec<u8>> {
+        let slot = self.inner.slot(doc)?;
+        let st = slot.core.lock().unwrap().state().clone();
+        let layer = st.layer(layer).ok_or(EngineError::LayerNotFound(doc, layer))?;
+        let mut pixels = vec![0; (w * h * 4) as usize];
+        for y in 0..h {
+            for x in 0..w {
+                let lx = (2 * x + 1) * layer.size.w / (2 * w);
+                let ly = (2 * y + 1) * layer.size.h / (2 * h);
+                let coord = TileCoord { tx: (lx / STORE_TILE) as _, ty: (ly / STORE_TILE) as _ };
+                if let Some(tile) = layer.tiles.get(&coord) {
+                    let src = ((ly % STORE_TILE * STORE_TILE + lx % STORE_TILE) * 4) as usize;
+                    let dst = ((y * w + x) * 4) as usize;
+                    pixels[dst..dst + 4].copy_from_slice(&tile[src..src + 4]);
+                }
+            }
+        }
+        Ok(pixels)
+    }
+
     /// 單一圖層在 `region`(文件座標)內的像素(RGBA8 非預乘,圖層外為全透明)與圖層在文件中的範圍。成本只與
     /// `region` 成正比,給檢色用。讀的是已提交的內容。
     pub fn read_layer(&self, doc: DocId, layer: LayerId, region: Rect) -> Result<(PixelBuffer, Rect)> {

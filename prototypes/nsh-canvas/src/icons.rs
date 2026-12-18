@@ -1,0 +1,48 @@
+//! 線條圖示(24×24 格,`currentColor` 描邊,顏色跟著文字顏色)。
+//! 暫用的自繪圖示:之後可整組換成正式圖示,只要改這個檔案。
+
+use nsh_core::{element::ImageSrc, prelude::*};
+
+fn body(name: &str) -> &'static str {
+    match name {
+        "move" => r#"<path d="M12 3v18M3 12h18M12 3l-3 3M12 3l3 3M12 21l-3-3M12 21l3-3M3 12l3-3M3 12l3 3M21 12l-3-3M21 12l-3 3"/>"#,
+        "select-rect" => r#"<rect x="4" y="5" width="16" height="14" stroke-dasharray="3 2.5"/>"#,
+        "select-ellipse" => r#"<ellipse cx="12" cy="12" rx="8" ry="6.5" stroke-dasharray="3 2.5"/>"#,
+        "select-fuzzy" => r#"<path d="M4 20l9-9M15 3v3M15 12v3M10 8h3M17 8h3M11.5 4.5l1.5 1.5M18.5 4.5L17 6"/>"#,
+        "select-color" => r#"<path d="M12 3c3 4 6 7 6 10a6 6 0 0 1-12 0c0-3 3-6 6-10z"/>"#,
+        "rotate" => r#"<path d="M20 12a8 8 0 1 1-3-6.2M20 4v5h-5"/>"#,
+        "scale" => r#"<path d="M4 20l7-7M4 20v-6M4 20h6M20 4l-7 7M20 4v6M20 4h-6"/>"#,
+        "flip" => r#"<path d="M12 3v18M8 7l-5 5 5 5zM16 7l5 5-5 5z"/>"#,
+        "brush" => r#"<path d="M20 4l-9 9M9 13c-2.5 0-4 1.5-4 4 0 1.5-1 2.5-2 3 3 1 7 0 8-3 .5-1.5 0-3-2-4z"/>"#,
+        "pencil" => r#"<path d="M4 20l1-4L16 5l3 3L8 19l-4 1zM14 7l3 3"/>"#,
+        "eraser" => r#"<path d="M9 20h11M5 15l9-9 5 5-7 7H8zM9 11l5 5"/>"#,
+        "bucket" => r#"<path d="M5 11l7-7 7 7-6 6a2 2 0 0 1-3 0zM4 11h15M20 15c1 1.5 1.5 2.5 1.5 3.5a1.5 1.5 0 0 1-3 0c0-1 .5-2 1.5-3.5z"/>"#,
+        "picker" => r#"<path d="M15 4l5 5-3 1-1-1-8 8v2H5v-2l8-8-1-1zM13 8l3 3"/>"#,
+        "hand" => r#"<path d="M6 13V6a1.5 1.5 0 013 0v5-8a1.5 1.5 0 013 0v8-7a1.5 1.5 0 013 0v7-5a1.5 1.5 0 013 0v8q0 7-6 7h-2q-3 0-5-4l-3-5q0-3 4 1z"/>"#,
+        "zoom" => r#"<circle cx="10.5" cy="10.5" r="6"/><path d="M15 15l5 5"/>"#,
+        "eye" => r#"<path d="M2 12s4-7 10-7 10 7 10 7-4 7-10 7S2 12 2 12z"/><circle cx="12" cy="12" r="3"/>"#,
+        "eye-off" => r#"<path d="M2 12s4-7 10-7 10 7 10 7-4 7-10 7S2 12 2 12z"/><circle cx="12" cy="12" r="3"/><path d="M4 4l16 16"/>"#,
+        "undo" => r#"<path d="M9 14L4 9l5-5M4 9h10a6 6 0 0 1 0 12h-4"/>"#,
+        "redo" => r#"<path d="M15 14l5-5-5-5M20 9H10a6 6 0 0 0 0 12h4"/>"#,
+        "trash" => r#"<path d="M4 7h16M9 7V4h6v3M6 7l1 13h10l1-13M10 11v6M14 11v6"/>"#,
+        "plus" => r#"<path d="M12 5v14M5 12h14"/>"#,
+        "minus" => r#"<path d="M5 12h14"/>"#,
+        "duplicate" => r#"<rect x="8" y="8" width="12" height="12"/><path d="M16 8V4H4v12h4"/>"#,
+        "chevron-right" => r#"<path d="M9 6l6 6-6 6"/>"#,
+        "triangle" => r#"<path d="M4 4h16L12 20z" fill="currentColor"/>"#,
+        "export" => r#"<path d="M12 15V4M8 8l4-4 4 4M5 14v6h14v-6"/>"#,
+        "close" => r#"<path d="M6 6l12 12M18 6L6 18"/>"#,
+        "chevron" => r#"<path d="M6 9l6 6 6-6"/>"#,
+        "image" => r#"<rect x="3" y="4" width="18" height="16"/><circle cx="9" cy="10" r="1.5"/><path d="M3 18l5-5 4 4 3-3 6 6"/>"#,
+        _ => r#"<rect x="5" y="5" width="14" height="14"/>"#,
+    }
+}
+
+/// 邊長 `size` 的圖示。
+pub fn icon(name: &str, size: f32) -> impl IntoElement {
+    let markup = format!(
+        r#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round">{}</svg>"#,
+        body(name)
+    );
+    svg(ImageSrc::svg_markup(&markup)).w(px(size)).h(px(size))
+}

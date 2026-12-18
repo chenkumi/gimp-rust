@@ -91,6 +91,7 @@ pub struct CanvasRenderer {
     /// Viewport from the UI thread: zoom and pan in points. `None` = fit the window.
     ui_vp: Option<[f32; 3]>,
     /// Rubber band of a selection drag: `[kind (0 rect, 1 ellipse), x0, y0, x1, y1]` in image coordinates.
+    brush_cursor: Option<[f32; 3]>,
     rubber: Option<[f32; 5]>,
     /// Outline and handle positions of the active tool, image coordinates.
     guides: (Vec<Vec<(f32, f32)>>, Vec<(f32, f32)>),
@@ -259,6 +260,9 @@ impl GpuRenderer for CanvasRenderer {
             }
             // Any model change (layer toggled, task progress, ...) must produce a frame.
             "serial" => self.touch(),
+            "brush_cursor" => {
+                self.brush_cursor = value.and_then(|v| serde_json::from_value(v.clone()).ok());
+            }
             "rubber" => {
                 self.rubber = value.and_then(|v| {
                     let a = v.as_array()?;
@@ -417,6 +421,20 @@ impl GpuRenderer for CanvasRenderer {
             let pts = [(x - r, y - r), (x - r, y + r), (x + r, y + r), (x + r, y - r), (x - r, y - r)];
             push_dashes(&mut lines, &pts, phase, half, (vw, vh), MAX_LINE_VERTICES);
         }
+        if let Some([x, y, r]) = self.brush_cursor {
+            let circle: Vec<_> = (0..128).map(|i| {
+                let a = i as f32 * std::f32::consts::TAU / 128.0;
+                ((x + r * a.cos()) * scale, (y + r * a.sin()) * scale)
+            }).collect();
+            push_dashes(&mut lines, &circle, 0.0, half, (vw, vh), MAX_LINE_VERTICES);
+            // A tiny brush would be a dot; add a crosshair so the cursor stays visible.
+            if r * scale < 8.0 {
+                let (cx, cy, arm) = (x * scale, y * scale, 6.0);
+                for seg in [[(cx - arm, cy), (cx + arm, cy)], [(cx, cy - arm), (cx, cy + arm)]] {
+                    push_dashes(&mut lines, &seg, 0.0, half, (vw, vh), MAX_LINE_VERTICES);
+                }
+            }
+        }
         lines.truncate(lines.len() / 6 * 6);
         let line_count = lines.len();
         if line_count > 0 {
@@ -493,7 +511,8 @@ impl GpuRenderer for CanvasRenderer {
                         self.last_work_ms,
                         self.fps_ema,
                         session.model().revision,
-                    )
+                    ),
+                    "zoom": vp.zoom / scale * 100.0
                 }),
             );
         }

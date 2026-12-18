@@ -63,6 +63,7 @@ impl EnvSource for EngineEnvSource {
                     name: l.name.clone(),
                     visible: l.visible,
                     opacity: l.opacity,
+                    blend: l.blend,
                     active: Some(l.id) == info.active_layer,
                     locked: l.locked,
                     offset: l.offset,

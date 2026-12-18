@@ -6,30 +6,50 @@
 //! Input: left-drag paints (live preview while dragging, one undo step on release); right-drag pans; wheel zooms at the cursor.
 //! Env: `CANVAS_SCENARIO=1` runs the scripted workload, writes `bench-nsh-app.txt`, then exits; `CANVAS_SIZE=WxH`.
 
+mod icons;
 mod renderer;
+mod theme;
 
 use std::cell::{Cell, RefCell};
+use std::collections::HashMap;
 use std::rc::Rc;
 use std::sync::{Mutex, OnceLock};
 use std::time::{Duration, Instant};
 
 use app_core::tool::action::clamp_pan;
 use app_core::tool::builtin::magnify::MAGNIFY;
+use app_core::tool::builtin::{bucket_fill, color_picker, flip_tool, magnify, move_tool, paint, select, transform_tool};
 use app_core::tool::{ToolId, ViewAction};
 use app_core::{Intent, LayerRow, Model, Scenario, Session, StabilizerKind, Viewport, image_size_from_env};
-use nsh_base::{ColorChannel, ColorPickerEvent, ColorSpace, button, color_area, color_field, color_picker, color_slider, number_input, popover};
-use nsh_core::geometry::{Bounds, Points};
+use icons::icon;
+use nsh_base::{ColorChannel, ColorPickerEvent, ColorSpace, SliderValue, button, color_area, color_field, color_picker as color_picker_widget, color_slider, number_input, popover, slider};
+use theme::*;
+use nsh_core::element::ImageSrc;
+use nsh_core::geometry::{Axis, Bounds, Points};
 use nsh_core::{JsonValue, element::desktop::window as app_window, prelude::*};
 use nsh_gpu::GpuViewExt;
 use renderer::CanvasRenderer;
 
 static SESSION: OnceLock<Session> = OnceLock::new();
+/// Why `--open` fell back to the demo document.
+static OPEN_ERROR: OnceLock<String> = OnceLock::new();
 
 /// The engine session, shared by the UI thread and the render thread.
 pub fn session() -> &'static Session {
     SESSION.get_or_init(|| {
         let (w, h) = image_size_from_env();
         let t = Instant::now();
+        // `--open <png>`: start on that file (File > Open starts another window this way).
+        let args: Vec<String> = std::env::args().collect();
+        if let Some(path) = args.iter().position(|a| a == "--open").and_then(|i| args.get(i + 1)) {
+            match Session::open(path.into()) {
+                Ok(s) => return s,
+                Err(e) => {
+                    eprintln!("cannot open {path}: {e}");
+                    let _ = OPEN_ERROR.set(format!("Cannot open {path}: {e}"));
+                }
+            }
+        }
         let s = Session::new(w, h);
         eprintln!("session ready in {:.0} ms ({w}x{h})", t.elapsed().as_secs_f32() * 1e3);
         s
@@ -71,13 +91,85 @@ struct Fields(Vec<app_core::tool::ToolField>);
 #[derive(Clone, Default, PartialEq)]
 struct ChooserOpen(bool);
 
-thread_local! {
+/// Zoom of the view in percent (reported by the render thread).
+#[derive(Clone, Default, PartialEq)]
+struct ZoomPct(f32);
+
+/// The colour panel edits the background colour instead of the foreground.
+#[derive(Clone, Default, PartialEq)]
+struct EditBg(bool);
+
+/// The tool each toolbox group last showed (index into its tools).
+#[derive(Clone, Default, PartialEq)]
+struct Recent([usize; 9]);
+
+/// Toolbox groups: one button each, showing the tool used last; the property bar's first slot switches within a group.
+const GROUPS: [&[&str]; 9] = [
+    &[move_tool::MOVE],
+    &[select::RECT_SELECT, select::ELLIPSE_SELECT, select::FUZZY_SELECT, select::BY_COLOR_SELECT],
+    &[transform_tool::ROTATE, transform_tool::SCALE, flip_tool::FLIP],
+    &[paint::PAINTBRUSH],
+    &[paint::PENCIL],
+    &[paint::ERASER],
+    &[bucket_fill::BUCKET_FILL],
+    &[color_picker::COLOR_PICKER],
+    &[magnify::MAGNIFY],
+];
+
+fn tool_icon(id: &str) -> &'static str {
+    match id {
+        move_tool::MOVE => "move",
+        select::RECT_SELECT => "select-rect",
+        select::ELLIPSE_SELECT => "select-ellipse",
+        select::FUZZY_SELECT => "select-fuzzy",
+        select::BY_COLOR_SELECT => "select-color",
+        transform_tool::ROTATE => "rotate",
+        transform_tool::SCALE => "scale",
+        flip_tool::FLIP => "flip",
+        paint::PAINTBRUSH => "brush",
+        paint::PENCIL => "pencil",
+        paint::ERASER => "eraser",
+        bucket_fill::BUCKET_FILL => "bucket",
+        color_picker::COLOR_PICKER => "picker",
+        _ => "zoom",
+    }
 }
 
-const PANEL: u32 = 0x333333;
-const BTN: u32 = 0x444444;
-const BTN_ON: u32 = 0x2f6fd0;
-const TEXT: u32 = 0xe6e6e6;
+fn group_of(id: &str) -> Option<usize> {
+    GROUPS.iter().position(|g| g.contains(&id))
+}
+
+fn active_group() -> Option<usize> {
+    if global::<Hand>().get().0 { return None; }
+    model().tool_id.as_ref().and_then(|t| group_of(&t.0))
+}
+
+#[derive(Clone, Default, PartialEq)]
+struct Hand(bool);
+
+#[derive(Clone, Default, PartialEq)]
+struct Hover(Option<[f32; 2]>);
+
+#[derive(Clone, Default, PartialEq)]
+struct FileStatus(String);
+
+/// Which side panel sections are folded: bit 0 colour, bit 1 layers.
+#[derive(Clone, Default, PartialEq)]
+struct Folded(u8);
+
+/// Counts close requests that need the "discard changes?" question.
+#[derive(Clone, Default, PartialEq)]
+struct CloseAsk(u32);
+
+/// Closes the window, asking first when the document has unsaved changes.
+fn request_close() {
+    if model().dirty {
+        global::<CloseAsk>().set(CloseAsk(global::<CloseAsk>().get().0 + 1));
+    } else {
+        nsh_core::element::desktop::quit();
+    }
+}
+
 
 fn effective_vp() -> Viewport {
     let size = global::<ViewSize>().get();
@@ -113,6 +205,18 @@ fn refresh_model() {
     // The tool clears its band when a result arrives, which happens without any pointer event.
     publish_rubber();
     let m = s.model();
+    // Remember which tool each toolbox group showed last.
+    if let Some(t) = &m.tool_id {
+        if let Some(g) = group_of(&t.0) {
+            let i = GROUPS[g].iter().position(|x| *x == t.0).unwrap_or(0);
+            let recent = global::<Recent>();
+            if recent.get().0[g] != i {
+                let mut all = recent.get().0;
+                all[g] = i;
+                recent.set(Recent(all));
+            }
+        }
+    }
     if global::<ModelSig>().get().0.serial != m.serial {
         global::<ModelSig>().set(ModelSig(m));
     }
@@ -211,6 +315,28 @@ fn tool_touch(e: &nsh_core::TouchEvent) {
     use nsh_core::{PointerType, TouchPhase};
     let Some(p) = e.points.iter().find(|p| p.changed).or(e.points.first()) else { return };
     let vp = effective_vp();
+    let pos = (p.page.x.0, p.page.y.0);
+    if global::<Hand>().get().0 {
+        let drag = global::<Drag>();
+        match e.phase {
+            TouchPhase::Start => drag.set(Drag(Some(pos))),
+            TouchPhase::Move => {
+                if let Some((x, y)) = drag.get().0 {
+                    let mut v = vp;
+                    v.pan_by(pos.0 - x, pos.1 - y);
+                    store_user_vp(v);
+                }
+                drag.set(Drag(Some(pos)));
+            }
+            _ => drag.set(Drag(None)),
+        }
+        return;
+    }
+    global::<Hover>().set(Hover(match e.phase {
+        TouchPhase::Cancel => None,
+        TouchPhase::End if !matches!(p.pointer_type, PointerType::Mouse) => None,
+        _ => Some([p.location.x.0, p.location.y.0]),
+    }));
     let mouse = p.pointer_type == PointerType::Mouse;
     // A device without pressure reports 0.5 while down (DOM convention); the engine wants 1.0 for those.
     let pressure = |v: f32| if mouse { 1.0 } else { v };
@@ -315,6 +441,10 @@ fn handle_key(e: &nsh_core::KeyEvent) {
     if (e.repeat && !e.code.starts_with("Arrow")) || LAST_KEY.replace(e.timestamp) == e.timestamp {
         return;
     }
+    // Pan mode: the tool must not receive keys.
+    if global::<Hand>().get().0 {
+        return;
+    }
     let m = &e.modifiers;
     let s = session();
     if &*e.key == "Escape" {
@@ -360,6 +490,8 @@ fn handle_key(e: &nsh_core::KeyEvent) {
 }
 
 fn set_tool(id: &ToolId) {
+    global::<Hand>().set(Hand(false));
+    global::<Drag>().set(Drag(None));
     session().set_tool(id);
     refresh_model();
 }
@@ -530,69 +662,97 @@ fn choice_button(item: ReadSignal<(String, String, String, bool)>, _index: ReadS
         .child(text(move || item.get().2).text_color(rgb(TEXT)))
 }
 
-/// The foreground and background colours. Pressing one opens its chooser; X swaps them, D restores black on white.
-fn color_swatches() -> impl IntoElement {
-    view()
-        .flex_row()
-        .gap_1()
-        .p_1()
-        .child(color_chooser(false))
-        .child(color_chooser(true))
-}
-
-/// A swatch with a popover: saturation / brightness area, hue slider and a hex field. Changes apply at once.
-fn color_chooser(background: bool) -> impl IntoElement {
-    let color = move || {
+/// The colour panel: saturation / brightness area, hue slider, the two colours, a hex field and a few swatches.
+/// It edits the foreground colour, or the background after pressing that swatch.
+fn color_panel() -> impl IntoElement {
+    let editing_bg = || global::<EditBg>().get().0;
+    let color_of = |background: bool| {
         let m = model();
         let [r, g, b] = if background { m.background } else { m.foreground };
         rgb(u32::from_be_bytes([0, r, g, b]))
     };
-    popover()
-        .on_open_change(move |e: &nsh_base::PopoverEvent| {
-            if let nsh_base::PopoverEvent::OpenChange(open, _) = e {
-                global::<ChooserOpen>().set(ChooserOpen(*open));
+    let swatch = move |background: bool| {
+        view()
+            .focusable(true)
+            .w(px(28.0))
+            .h(px(28.0))
+            .border_2()
+            .border_color(move || rgb(if editing_bg() == background { 0xffffff } else { BORDER }))
+            .bg(move || color_of(background))
+            .on_press(move || global::<EditBg>().set(EditBg(background)))
+    };
+    let palette = [0xf5ece4u32, 0xf4a98b, 0xf5b83d, 0x76803a, 0x26a69a, 0x1475b0, 0x6fa3ff, 0x6e6275];
+    let mut row = view().flex_row().gap_2();
+    for c in palette {
+        row = row.child(view().focusable(true).w(px(24.0)).h(px(24.0)).bg(rgb(c)).on_press(move || {
+            let [_, r, g, b] = c.to_be_bytes();
+            let c = gimp_engine::Rgba { r: r as f32 / 255.0, g: g as f32 / 255.0, b: b as f32 / 255.0, a: 1.0 };
+            session().set_color(editing_bg(), c);
+            refresh_model();
+        }));
+    }
+    color_picker_widget()
+        .value(move || Some(Hsla::from(color_of(editing_bg()))))
+        .on_change(move |e: &ColorPickerEvent| {
+            if let ColorPickerEvent::Change(value, _) = e {
+                let c = nsh_core::Rgba::from(*value);
+                session().set_color(editing_bg(), gimp_engine::Rgba { r: c.r, g: c.g, b: c.b, a: 1.0 });
+                refresh_model();
             }
         })
-        .on_close(move || global::<ChooserOpen>().set(ChooserOpen(false)))
-        .popup_style(|s| s.bg(rgb(PANEL)).p_2().rounded(px(6.0)).border_1().border_color(rgb(BTN)))
-        .trigger(view().focusable(true).w(px(32.0)).h(px(32.0)).rounded(px(4.0)).border_1().border_color(rgb(TEXT)).bg(color))
         .child(
-            color_picker()
-                .value(move || Some(Hsla::from(color())))
-                .on_change(move |e: &ColorPickerEvent| {
-                    if let ColorPickerEvent::Change(value, _) = e {
-                        let c = nsh_core::Rgba::from(*value);
-                        session().set_color(background, gimp_engine::Rgba { r: c.r, g: c.g, b: c.b, a: 1.0 });
-                        refresh_model();
-                    }
-                })
+            view()
+                .flex_col()
+                .gap_2()
+                .p_2()
                 .child(
                     view()
-                        .flex_col()
+                        .flex_row()
                         .gap_2()
-                        .child(color_area().accessibility_label("Saturation and brightness").w(px(200.0)).h(px(150.0)).thumb_style(|s| s.size(px(12.0)).rounded(px(6.0)).border_2().border_color(rgb(0xffffff))))
+                        .child(color_area().accessibility_label("Saturation and brightness").flex_1().h(px(150.0)).thumb_style(|s| s.size(px(12.0)).rounded(px(6.0)).border_2().border_color(rgb(0xffffff))))
                         .child(
                             color_slider()
                                 .color_space(ColorSpace::Hsb)
                                 .channel(ColorChannel::Hue)
+                                .axis(Axis::Vertical)
                                 .accessibility_label("Hue")
-                                .w(px(200.0))
-                                .h(px(16.0))
-                                .justify_center()
-                                .track_style(|s| s.h(px(10.0)).rounded(px(5.0)))
-                                .thumb_style(|s| s.size(px(12.0)).rounded(px(6.0)).border_2().border_color(rgb(0xffffff))),
-                        )
+                                .w(px(18.0))
+                                .h(px(150.0))
+                                .items_center()
+                                .track_style(|s| s.w(px(10.0)).h(px(150.0)).rounded(px(5.0)))
+                                .thumb_style(|s| s.size(px(14.0)).rounded(px(7.0)).border_2().border_color(rgb(0xffffff))),
+                        ),
+                )
+                .child(
+                    view()
+                        .flex_row()
+                        .items_center()
+                        .gap_2()
+                        .child(swatch(false))
+                        .child(swatch(true))
                         .child(
                             color_field()
                                 .accessibility_label("Hex colour")
-                                .w(px(200.0))
-                                .h(px(28.0))
+                                .flex_1()
+                                .h(px(32.0))
                                 .px_2()
-                                .rounded(px(4.0))
                                 .bg(rgb(BTN))
+                                .border_1()
+                                .border_color(rgb(BORDER))
                                 .text_color(rgb(TEXT)),
-                        ),
-                ),
+                        )
+                        .child(button()
+                            .w(px(HIT))
+                            .h(px(32.0))
+                            .flex_row()
+                            .items_center()
+                            .justify_center()
+                            .bg(move || rgb(if model().tool_id.as_ref().is_some_and(|t| t.0 == color_picker::COLOR_PICKER) { BTN_ON } else { BTN }))
+                            .text_color(rgb(TEXT))
+                            .on_press(|| set_tool(&ToolId::new(color_picker::COLOR_PICKER)))
+                            .child(icon("picker", 20.0))),
+                )
+                .child(row),
         )
 }
 
@@ -600,106 +760,306 @@ fn model() -> Model {
     global::<ModelSig>().get().0
 }
 
-/// A toolbar button: `label` is reactive so it can reflect state; `active` highlights it.
-fn tool_button(
-    label: impl Fn() -> String + 'static,
-    active: impl Fn() -> bool + 'static,
-    intent: impl Fn() -> Intent + 'static,
-) -> impl IntoElement {
+/// A small text button; `active` highlights it.
+fn chip(label: impl Fn() -> String + 'static, active: impl Fn() -> bool + 'static, press: impl Fn() + 'static) -> impl IntoElement {
     button()
-        .px(px(8.0))
-        .py(px(4.0))
-        .rounded(px(4.0))
+        .px(px(10.0))
+        .py(px(5.0))
+        .rounded(px(2.0))
         .bg(move || rgb(if active() { BTN_ON } else { BTN }))
-        .on_press(move || dispatch(intent()))
+        .on_press(press)
         .child(text(move || label()).text_color(rgb(TEXT)))
 }
 
-/// A toolbox entry, built from the registry.
-fn toolbox_entry(id: ToolId, label: String) -> impl IntoElement {
-    let active = id.clone();
+/// A square button with an icon; `enabled` false dims it and ignores presses.
+fn icon_button(name: &'static str, enabled: impl Fn() -> bool + Clone + 'static, press: impl Fn() + 'static) -> impl IntoElement {
+    let on = enabled.clone();
     button()
-        .px(px(8.0))
-        .py(px(4.0))
-        .rounded(px(4.0))
-        .bg(move || rgb(if model().tool_id.as_ref() == Some(&active) { BTN_ON } else { BTN }))
-        .on_press(move || set_tool(&id))
-        .child(text(move || label.clone()).text_color(rgb(TEXT)))
+        .w(px(HIT))
+        .h(px(HIT))
+        .flex_row()
+        .items_center()
+        .justify_center()
+        .rounded(px(2.0))
+        .bg(rgb(BTN))
+        .on_press(move || {
+            if enabled() {
+                press()
+            }
+        })
+        .child(view().text_color(move || rgb(if on() { TEXT } else { MUTED })).child(icon(name, ICON)))
+}
+
+fn separator() -> impl IntoElement {
+    view().w(px(1.0)).h(px(24.0)).bg(rgb(BORDER))
+}
+
+/// A number field with the same value on a slider: `value` and `set` are in the field's unit.
+fn value_field(
+    label: &'static str,
+    unit: &'static str,
+    value: impl Fn() -> f64 + Clone + 'static,
+    range: (f64, f64),
+    slider_max: f64,
+    set: impl Fn(f64) + Clone + 'static,
+) -> impl IntoElement {
+    let (shown, on_slider) = (value.clone(), value);
+    let (set_field, set_slider) = (set.clone(), set);
+    view()
+        .flex_row()
+        .items_center()
+        .gap_2()
+        .child(text(move || label).text_color(rgb(MUTED)))
+        .child(
+            number_input()
+                .value(move || Some(shown()))
+                .min(Some(range.0))
+                .max(Some(range.1))
+                .input_style(|s| s.w(px(56.0)).text_color(rgb(TEXT)).bg(rgb(BTN)))
+                .on_change(move |v: &Option<f64>| {
+                    if let Some(v) = *v {
+                        set_field(v);
+                    }
+                })
+                // Keys typed here are not tool shortcuts.
+                .on_focus(|| global::<ChooserOpen>().set(ChooserOpen(true)))
+                .on_blur(|| global::<ChooserOpen>().set(ChooserOpen(false))),
+        )
+        .child(text(move || unit).text_color(rgb(MUTED)))
+        .child(
+            slider()
+                .min(range.0)
+                .max(slider_max)
+                .step(1.0)
+                .value(move || Some(SliderValue::Single(on_slider().min(slider_max))))
+                .on_change(move |v: &SliderValue| set_slider(v.start()))
+                .w(px(110.0))
+                .h(px(16.0))
+                .justify_center()
+                .track_style(|s| s.h(px(4.0)).rounded(px(2.0)).bg(rgb(BORDER)))
+                .range_style(|s| s.bg(rgb(BTN_ON)))
+                .thumb_style(|s| s.size(px(12.0)).rounded(px(6.0)).bg(rgb(0xffffff))),
+        )
+}
+
+/// One row of a menu.
+#[derive(Clone)]
+enum Entry {
+    Item(String, Rc<dyn Fn()>),
+    Sep,
+    /// A number: label, current value, setter, range.
+    Field(&'static str, Rc<dyn Fn() -> f64>, Rc<dyn Fn(f64)>, (f64, f64)),
+}
+
+fn entry(label: &str, run: impl Fn() + 'static) -> Entry {
+    Entry::Item(label.to_owned(), Rc::new(run))
+}
+
+fn intent_entry(label: &str, intent: Intent) -> Entry {
+    entry(label, move || dispatch(intent.clone()))
+}
+
+/// The active layer, if any.
+fn active_layer() -> Option<LayerRow> {
+    model().layers.into_iter().find(|l| l.active)
+}
+
+/// `trigger` opens a popup holding `content`; `open` lets the content close it.
+fn popup(open: Signal<bool>, trigger: impl IntoElement + 'static, content: impl IntoElement + 'static) -> impl IntoElement {
+    popover()
+        .open(move || Some(open.get()))
+        .on_open_change(move |e: &nsh_base::PopoverEvent| {
+            if let nsh_base::PopoverEvent::OpenChange(now, _) = e {
+                open.set(*now);
+            }
+        })
+        .popup_style(|s| s.bg(rgb(PANEL)).p_1().border_1().border_color(rgb(BORDER)))
+        .trigger(trigger)
+        .child(content)
+}
+
+/// A menu: its `trigger` opens a list of `entries`; choosing one runs it and closes the menu.
+fn dropdown(trigger: impl IntoElement + 'static, entries: Vec<Entry>) -> impl IntoElement {
+    dropdown_with(signal(false), trigger, entries)
+}
+
+/// Like [`dropdown`], with an `open` signal the caller can also set.
+fn dropdown_with(open: Signal<bool>, trigger: impl IntoElement + 'static, entries: Vec<Entry>) -> impl IntoElement {
+    let mut list = view().flex_col().min_w(px(200.0));
+    for e in entries {
+        list = match e {
+            Entry::Item(label, run) => list.child(
+                button()
+                    .flex_row()
+                    .px(px(12.0))
+                    .py(px(6.0))
+                    .on_press(move || {
+                        run();
+                        open.set(false);
+                    })
+                    .child(text(move || label.clone()).text_color(rgb(TEXT))),
+            ),
+            Entry::Sep => list.child(view().py(px(4.0)).child(view().h(px(1.0)).bg(rgb(BORDER)))),
+            Entry::Field(label, get, set, range) => list.child(
+                view()
+                    .flex_row()
+                    .items_center()
+                    .justify_between()
+                    .gap_2()
+                    .px(px(12.0))
+                    .py(px(4.0))
+                    .child(text(move || label).text_color(rgb(MUTED)))
+                    .child(
+                        number_input()
+                            .value(move || Some(get()))
+                            .min(Some(range.0))
+                            .max(Some(range.1))
+                            .input_style(|s| s.w(px(64.0)).text_color(rgb(TEXT)).bg(rgb(BTN)))
+                            .on_change(move |v: &Option<f64>| {
+                                if let Some(v) = *v {
+                                    set(v);
+                                }
+                            })
+                            .on_focus(|| global::<ChooserOpen>().set(ChooserOpen(true)))
+                            .on_blur(|| global::<ChooserOpen>().set(ChooserOpen(false))),
+                    ),
+            ),
+        };
+    }
+    popup(open, trigger, list)
+}
+
+/// The group the active tool belongs to shows its own way to pick a variant: the tools of the group, or the brush.
+fn tool_switcher(labels: Rc<HashMap<String, String>>) -> impl IntoElement {
+    let mut row = view().flex_row().items_center();
+    for g in 0..GROUPS.len() {
+        let labels = labels.clone();
+        row = row.child(when(move || active_group() == Some(g), move || switcher_for(g, labels.clone())));
+    }
+    row
+}
+
+fn switcher_for(g: usize, labels: Rc<HashMap<String, String>>) -> impl IntoElement {
+    let tools = GROUPS[g];
+
+    let label_of = {
+        let labels = labels.clone();
+        move || model().tool_id.as_ref().and_then(|t| labels.get(&t.0).cloned()).unwrap_or_default()
+    };
+    let slot = |label: Box<dyn Fn() -> String>| {
+        view().flex_row().items_center().gap_1().h(px(HIT)).px_2().text_color(rgb(TEXT)).child(text(move || label()).text_color(rgb(TEXT)))
+    };
+    let holder = view().flex_row().items_center();
+    if tools.len() > 1 {
+        let entries = tools
+            .iter()
+            .map(|id| {
+                let id = *id;
+                entry(labels.get(id).map_or(id, String::as_str), move || set_tool(&ToolId::new(id)))
+            })
+            .collect();
+        holder.child(dropdown(slot(Box::new(label_of)).child(icon("chevron", 16.0)), entries))
+    } else {
+        holder.child(slot(Box::new(label_of)))
+    }
 }
 
 /// The paintbrush controls of the property bar (shown only for tools that have them).
-fn brush_controls() -> impl IntoElement {
-    let size = |delta: f32| {
-        move || set_option("size", gimp_engine::Value::Float((model().brush_size + delta) as f64))
-    };
-    let opacity = |delta: f32| {
-        move || set_option("opacity", gimp_engine::Value::Float(((model().brush_opacity * 100.0 + delta).round() / 100.0).clamp(0.0, 1.0) as f64))
-    };
-    // 百分比選項:以整數百分比加減,避免浮點累積誤差。
-    let percent = |name: &'static str, current: fn(&Model) -> f32, delta: f32, min: f32, max: f32| {
-        move || set_option(name, gimp_engine::Value::Float(((current(&model()) * 100.0 + delta).round().clamp(min, max) / 100.0) as f64))
-    };
-    let hardness = |delta| percent("hardness", |m| m.brush_hardness, delta, 0.0, 100.0);
-    // GIMP 的間距範圍是 1%..5000%。
-    let spacing = |delta| percent("spacing", |m| m.brush_spacing, delta, 1.0, 5000.0);
-    let stabilizer = |label: &'static str, k: StabilizerKind| {
-        button()
-            .px(px(8.0))
-            .py(px(4.0))
-            .rounded(px(4.0))
-            .bg(move || rgb(if model().stabilizer == k { BTN_ON } else { BTN }))
-            .on_press(move || set_stabilizer(k))
-            .child(text(move || label.to_string()).text_color(rgb(TEXT)))
-    };
-    let step = |label: &'static str, on_press: Box<dyn Fn()>| {
-        button()
-            .px(px(8.0))
-            .py(px(4.0))
-            .rounded(px(4.0))
-            .bg(rgb(BTN))
-            .on_press(move || on_press())
-            .child(text(move || label.to_string()).text_color(rgb(TEXT)))
-    };
+fn brush_fields() -> impl IntoElement {
     view()
         .flex_row()
-        .flex_wrap()
         .items_center()
         .gap_2()
-        .child(text(move || format!("Brush size {:.0}", model().brush_size)).text_color(rgb(TEXT)))
-        .child(step("-", Box::new(size(-4.0))))
-        .child(step("+", Box::new(size(4.0))))
+        .child(value_field("Size", "px", || model().brush_size as f64, (1.0, 1000.0), 200.0, |v| {
+            set_option("size", gimp_engine::Value::Float(v))
+        }))
+        .child(separator())
+        .child(value_field("Opacity", "%", || (model().brush_opacity * 100.0).round() as f64, (0.0, 100.0), 100.0, |v| {
+            set_option("opacity", gimp_engine::Value::Float(v / 100.0))
+        }))
+        .child(separator())
+        .child(value_field("Hardness", "%", || (model().brush_hardness * 100.0).round() as f64, (0.0, 100.0), 100.0, |v| {
+            set_option("hardness", gimp_engine::Value::Float(v / 100.0))
+        }))
+        .child(separator())
+        .child(brush_more())
+}
+
+/// The brush options the property bar has no room for.
+fn brush_more() -> impl IntoElement {
+    let open = signal(false);
+    let stabilizer = |label: &'static str, k: StabilizerKind| chip(move || label.to_string(), move || model().stabilizer == k, move || set_stabilizer(k));
+    let content = view()
+        .flex_col()
+        .gap_2()
+        .p_2()
+        .child(value_field("Spacing", "%", || (model().brush_spacing * 100.0).round() as f64, (1.0, 5000.0), 200.0, |v| {
+            set_option("spacing", gimp_engine::Value::Float(v / 100.0))
+        }))
+        .child(chip(
+            || "Lock to view".into(),
+            || model().brush_lock_to_view,
+            || set_option("lock-to-view", gimp_engine::Value::Bool(!model().brush_lock_to_view)),
+        ))
+        .child(chip(
+            || "Incremental".into(),
+            || model().brush_incremental,
+            || set_option("incremental", gimp_engine::Value::Bool(!model().brush_incremental)),
+        ))
+        .child(text(|| "Stroke").text_color(rgb(MUTED)))
         .child(
-            button()
-                .px(px(8.0))
-                .py(px(4.0))
-                .rounded(px(4.0))
-                .bg(|| rgb(if model().brush_lock_to_view { BTN_ON } else { BTN }))
-                .on_press(|| set_option("lock-to-view", gimp_engine::Value::Bool(!model().brush_lock_to_view)))
-                .child(text(|| "Lock to view").text_color(rgb(TEXT))),
-        )
-        .child(text(move || format!("Opacity {:.0}%", model().brush_opacity * 100.0)).text_color(rgb(TEXT)))
-        .child(step("-", Box::new(opacity(-10.0))))
-        .child(step("+", Box::new(opacity(10.0))))
-        .child(text(move || format!("Hardness {:.0}%", model().brush_hardness * 100.0)).text_color(rgb(TEXT)))
-        .child(step("-", Box::new(hardness(-10.0))))
-        .child(step("+", Box::new(hardness(10.0))))
-        .child(text(move || format!("Spacing {:.0}%", model().brush_spacing * 100.0)).text_color(rgb(TEXT)))
-        .child(step("-", Box::new(spacing(-5.0))))
-        .child(step("+", Box::new(spacing(5.0))))
-        .child(
-            button()
-                .px(px(8.0))
-                .py(px(4.0))
-                .rounded(px(4.0))
-                .bg(|| rgb(if model().brush_incremental { BTN_ON } else { BTN }))
-                .on_press(|| set_option("incremental", gimp_engine::Value::Bool(!model().brush_incremental)))
-                .child(text(|| "Incremental").text_color(rgb(TEXT))),
-        )
-        .child(text(|| "Stroke").text_color(rgb(TEXT)))
-        .child(stabilizer("Raw", StabilizerKind::Raw))
-        .child(stabilizer("Curve", StabilizerKind::Curve))
-        .child(stabilizer("Smooth", StabilizerKind::Smooth))
-        .child(stabilizer("Smooth+Curve", StabilizerKind::SmoothCurve))
+            view()
+                .flex_row()
+                .flex_wrap()
+                .gap_1()
+                .child(stabilizer("Raw", StabilizerKind::Raw))
+                .child(stabilizer("Curve", StabilizerKind::Curve))
+                .child(stabilizer("Smooth", StabilizerKind::Smooth))
+                .child(stabilizer("Smooth+Curve", StabilizerKind::SmoothCurve)),
+        );
+    popup(open, chip(|| "More".into(), || false, || {}), content)
+}
+
+/// One toolbox group: shows the tool used last in it and picks that tool. A group with several tools has a small
+/// triangle in its corner (or a long press) that lists them.
+fn rail_button(g: usize, labels: &HashMap<String, String>) -> impl IntoElement {
+    let tools = GROUPS[g];
+    let mut icons = view().flex_row().items_center().justify_center();
+    for id in tools {
+        let id = *id;
+        icons = icons.child(when(move || tools[global::<Recent>().get().0[g]] == id, move || icon(tool_icon(id), ICON)));
+    }
+    let shown = move || tools[global::<Recent>().get().0[g]];
+    let open = signal(false);
+    let main = button()
+        .w(px(HIT))
+        .h(px(HIT))
+        .flex_row()
+        .items_center()
+        .justify_center()
+        .rounded(px(2.0))
+        .bg(move || rgb(if active_group() == Some(g) { BTN_ON } else { PANEL }))
+        .text_color(rgb(TEXT))
+        .on_press(move || set_tool(&ToolId::new(shown())))
+        .child(icons);
+    let wrapper = view().relative().w(px(HIT)).h(px(HIT));
+    if tools.len() == 1 {
+        return wrapper.child(main);
+    }
+    let entries = tools.iter().map(|&id| entry(&labels[id], move || set_tool(&ToolId::new(id)))).collect();
+    let corner = view()
+        .focusable(true)
+        .absolute()
+        .bottom_0()
+        .right_0()
+        .w(px(16.0))
+        .h(px(16.0))
+        .flex_row()
+        .items_center()
+        .justify_center()
+        .text_color(rgb(MUTED))
+        .child(icon("triangle", 7.0));
+    wrapper.on_long_press(move || open.set(true)).child(main).child(dropdown_with(open, corner, entries))
 }
 
 /// The zoom tool's buttons that act on the whole view at once, set apart from the direction option of click / drag.
@@ -731,38 +1091,400 @@ fn apply_view_action(action: ViewAction) {
     store_vp(v);
 }
 
-fn simple_button(label: &'static str, active: impl Fn() -> bool + 'static, intent: impl Fn() -> Intent + 'static) -> impl IntoElement {
-    tool_button(move || label.to_string(), active, intent)
+thread_local! {
+    /// Layer thumbnails of one document revision.
+    static THUMBS: RefCell<(u64, HashMap<u64, ImageSrc>)> = RefCell::new((0, HashMap::new()));
+}
+
+const THUMB: f32 = 36.0;
+
+/// The layer's thumbnail (the whole layer scaled to fit a square), cached until the document changes.
+fn thumbnail(layer: &LayerRow) -> (ImageSrc, f32, f32) {
+    let scale = THUMB / layer.size.w.max(layer.size.h).max(1) as f32;
+    let (w, h) = (((layer.size.w as f32 * scale).round() as u32).max(1), ((layer.size.h as f32 * scale).round() as u32).max(1));
+    let revision = model().revision;
+    let src = THUMBS.with(|t| {
+        let mut t = t.borrow_mut();
+        if t.0 != revision {
+            *t = (revision, HashMap::new());
+        }
+        t.1.entry(layer.id.0)
+            .or_insert_with(|| {
+                let pixels = session().layer_preview(layer.id, w, h).unwrap_or_else(|_| vec![0; (w * h * 4) as usize]);
+                ImageSrc::rgba(w, h, pixels)
+            })
+            .clone()
+    });
+    (src, w as f32, h as f32)
 }
 
 fn layer_row(item: ReadSignal<LayerRow>, _index: ReadSignal<usize>) -> impl IntoElement {
+    let eye = |name: &'static str, shown: fn(&LayerRow) -> bool| {
+        when(move || shown(&item.get()), move || icon(name, 20.0))
+    };
+    let now = item.get_untracked();
+    let (_, tw, th) = thumbnail(&now);
     view()
         .flex_row()
         .items_center()
-        .gap_1()
-        .p_1()
-        .rounded(px(4.0))
-        .bg(move || rgb(if item.get().active { 0x3a4a66 } else { 0x3a3a3a }))
-        .child(tool_button(
-            move || if item.get().visible { "On".into() } else { "Off".into() },
-            move || item.get().visible,
-            move || Intent::ToggleVisible(item.get().id),
-        ))
+        .gap_2()
+        .px_2()
+        .h(px(48.0))
+        .bg(move || rgb(if item.get().active { BTN_ON } else { PANEL }))
+        .text_color(rgb(TEXT))
+        .child(
+            button()
+                .flex_row()
+                .items_center()
+                .justify_center()
+                .w(px(28.0))
+                .h(px(28.0))
+                .on_press(move || dispatch(Intent::ToggleVisible(item.get().id)))
+                .child(eye("eye", |l| l.visible))
+                .child(eye("eye-off", |l| !l.visible)),
+        )
+        .child(
+            view()
+                .flex_row()
+                .items_center()
+                .justify_center()
+                .w(px(THUMB + 4.0))
+                .h(px(THUMB + 4.0))
+                .bg(rgb(BG))
+                .child(image(move || thumbnail(&item.get()).0).w(px(tw)).h(px(th))),
+        )
         .child(
             button()
                 .flex_1()
+                .flex_row()
+                .items_center()
+                .gap_2()
+                .h(px(44.0))
                 .on_press(move || dispatch(Intent::SelectLayer(item.get().id)))
-                .child(text(move || item.get().name).text_color(rgb(TEXT))),
+                .child(text(move || item.get().name).text_color(rgb(TEXT)))
+                .child(when(move || item.get().floating, || text(|| "Floating").text_color(rgb(MUTED)))),
         )
-        .child(simple_button("-", || false, move || {
-            let l = item.get();
-            Intent::SetOpacity(l.id, (l.opacity - 0.1).max(0.0))
-        }))
-        .child(text(move || format!("{:.0}%", item.get().opacity * 100.0)).text_color(rgb(TEXT)))
-        .child(simple_button("+", || false, move || {
-            let l = item.get();
-            Intent::SetOpacity(l.id, (l.opacity + 0.1).min(1.0))
-        }))
+}
+
+const BLENDS: [(gimp_engine::BlendMode, &str); 7] = [
+    (gimp_engine::BlendMode::Normal, "Normal"),
+    (gimp_engine::BlendMode::Multiply, "Multiply"),
+    (gimp_engine::BlendMode::Screen, "Screen"),
+    (gimp_engine::BlendMode::Overlay, "Overlay"),
+    (gimp_engine::BlendMode::Darken, "Darken"),
+    (gimp_engine::BlendMode::Lighten, "Lighten"),
+    (gimp_engine::BlendMode::Difference, "Difference"),
+];
+
+/// Blend mode and opacity of the active layer, the scrolling layer list, and the layer buttons that stay at the bottom.
+fn layers_panel() -> impl IntoElement {
+    let has_layer = || active_layer().is_some();
+    let blend_name = || {
+        let mode = active_layer().map(|l| l.blend);
+        BLENDS.iter().find(|(m, _)| Some(*m) == mode).map_or("Normal", |(_, n)| n).to_owned()
+    };
+    let entries = BLENDS
+        .iter()
+        .map(|&(mode, name)| {
+            entry(name, move || {
+                if let Some(l) = active_layer() {
+                    dispatch(Intent::SetBlend(l.id, mode));
+                }
+            })
+        })
+        .collect();
+    let blend = dropdown(
+        view()
+            .flex_row()
+            .items_center()
+            .justify_between()
+            .gap_1()
+            .w(px(130.0))
+            .h(px(32.0))
+            .px_2()
+            .bg(rgb(BTN))
+            .border_1()
+            .border_color(rgb(BORDER))
+            .text_color(rgb(TEXT))
+            .child(text(move || blend_name()).text_color(rgb(TEXT)))
+            .child(icon("chevron", 16.0)),
+        entries,
+    );
+    let opacity = view()
+        .flex_row()
+        .items_center()
+        .gap_1()
+        .child(text(|| "Opacity").text_color(rgb(MUTED)))
+        .child(
+            number_input()
+                .value(|| Some(active_layer().map_or(100.0, |l| (l.opacity * 100.0).round() as f64)))
+                .min(Some(0.0))
+                .max(Some(100.0))
+                .input_style(|s| s.w(px(48.0)).text_color(rgb(TEXT)).bg(rgb(BTN)).border_1().border_color(rgb(BORDER)))
+                .on_change(|v: &Option<f64>| {
+                    if let (Some(v), Some(l)) = (*v, active_layer()) {
+                        dispatch(Intent::SetOpacity(l.id, (v / 100.0) as f32));
+                    }
+                })
+                .on_focus(|| global::<ChooserOpen>().set(ChooserOpen(true)))
+                .on_blur(|| global::<ChooserOpen>().set(ChooserOpen(false))),
+        )
+        .child(text(|| "%").text_color(rgb(MUTED)));
+    view()
+        .flex_1()
+        .flex_col()
+        .min_h(px(0.0))
+        .gap_2()
+        .p_2()
+        .child(view().flex_row().items_center().justify_between().child(blend).child(opacity))
+        .child(scroll().flex_1().min_h(px(0.0)).child(each(move || model().layers, |l: &LayerRow| l.id.0, layer_row)))
+        .child(
+            view()
+                .flex_row()
+                .justify_end()
+                .gap_2()
+                .child(icon_button("plus", || true, || dispatch(Intent::AddLayer)))
+                .child(icon_button("duplicate", has_layer, || {
+                    if let Some(l) = active_layer() {
+                        dispatch(Intent::DuplicateLayer(l.id));
+                    }
+                }))
+                .child(icon_button("trash", has_layer, || {
+                    if let Some(l) = active_layer() {
+                        dispatch(Intent::RemoveLayer(l.id));
+                    }
+                })),
+        )
+}
+
+fn folded(bit: u8) -> bool {
+    global::<Folded>().get().0 & bit != 0
+}
+
+/// A section title that folds its section when pressed.
+fn section_header(label: &'static str, bit: u8) -> impl IntoElement {
+    button()
+        .flex_row()
+        .items_center()
+        .justify_between()
+        .px_2()
+        .h(px(36.0))
+        .w_full()
+        .bg(rgb(PANEL))
+        .text_color(rgb(TEXT))
+        .on_press(move || global::<Folded>().set(Folded(global::<Folded>().get().0 ^ bit)))
+        .child(text(move || label).text_color(rgb(TEXT)))
+        .child(
+            view()
+                .text_color(rgb(MUTED))
+                .child(when(move || !folded(bit), || icon("chevron", 16.0)))
+                .child(when(move || folded(bit), || icon("chevron-right", 16.0))),
+        )
+}
+
+fn hairline() -> impl IntoElement {
+    view().h(px(1.0)).bg(rgb(BORDER))
+}
+
+/// Exports the flattened image as PNG to a file picked in the system dialog.
+fn export_png() {
+    let _ = spawn(async move {
+        let name = format!("{}.png", model().doc_name);
+        let picked = FileDialog::new()
+            .title("Export PNG")
+            .button_label("Export")
+            .file_name(name)
+            .filter(FileFilter::new("PNG image", ["png"]))
+            .save_file()
+            .await;
+        let note = match picked {
+            Ok(Some(path)) => match session().export_png(path.clone()) {
+                Ok(()) => format!("Exported {}", path.display()),
+                Err(e) => format!("Export failed: {e}"),
+            },
+            Ok(None) => return,
+            Err(e) => format!("Export failed: {e}"),
+        };
+        global::<FileStatus>().set(FileStatus(note));
+    });
+}
+
+/// Picks a PNG and opens it in another window of this program (this window's document stays as it is).
+fn open_png() {
+    let _ = spawn(async move {
+        let picked = FileDialog::new()
+            .title("Open PNG")
+            .button_label("Open")
+            .filter(FileFilter::new("PNG image", ["png"]))
+            .open_file()
+            .await;
+        let note = match picked {
+            Ok(Some(path)) => {
+                let started = std::env::current_exe().and_then(|exe| std::process::Command::new(exe).arg("--open").arg(&path).spawn());
+                match started {
+                    Ok(_) => format!("Opening {} in a new window", path.display()),
+                    Err(e) => format!("Open failed: {e}"),
+                }
+            }
+            Ok(None) => return,
+            Err(e) => format!("Open failed: {e}"),
+        };
+        global::<FileStatus>().set(FileStatus(note));
+    });
+}
+
+/// The document tab: name on the accent colour, and a close button that asks first when there is something to lose.
+fn doc_tab() -> impl IntoElement {
+    let open = signal(false);
+    effect(move || {
+        if global::<CloseAsk>().get().0 > 0 {
+            open.set(true);
+        }
+    });
+    let confirm = view()
+        .flex_col()
+        .gap_2()
+        .p_2()
+        .child(text(|| "Close and discard unsaved changes?").text_color(rgb(TEXT)))
+        .child(
+            view()
+                .flex_row()
+                .justify_end()
+                .gap_2()
+                .child(chip(|| "Keep editing".into(), || false, move || open.set(false)))
+                .child(chip(|| "Discard and close".into(), || false, nsh_core::element::desktop::quit)),
+        );
+    let close = button()
+        .w(px(24.0))
+        .h(px(24.0))
+        .flex_row()
+        .items_center()
+        .justify_center()
+        .text_color(rgb(0xffffff))
+        .on_press(request_close)
+        .child(icon("close", 16.0));
+    view().flex_row().items_end().px_2().h(px(TAB_H)).bg(rgb(BG)).child(
+        view()
+            .flex_row()
+            .items_center()
+            .gap_2()
+            .px(px(14.0))
+            .h(px(TAB_H))
+            .bg(rgb(BTN_ON))
+            .child(text(move || model().doc_name).text_color(rgb(0xffffff)))
+            .child(popup(open, close, confirm)),
+    )
+}
+
+/// The menu bar. Entries call the same intents the rest of the UI does.
+fn menu_bar() -> impl IntoElement {
+    let title = |label: &'static str| {
+        view().focusable(true).flex_row().items_center().px(px(12.0)).h(px(MENU_H)).child(text(move || label).text_color(rgb(TEXT)))
+    };
+    let radius = Entry::Field(
+        "Radius",
+        Rc::new(|| model().select_radius as f64),
+        Rc::new(|v| dispatch(Intent::SetSelectRadius(v as u32))),
+        (1.0, 500.0),
+    );
+    let blur = Entry::Field(
+        "Blur radius",
+        Rc::new(|| model().blur_radius),
+        Rc::new(|v| dispatch(Intent::SetBlurRadius(v))),
+        (1.0, 100.0),
+    );
+    let view_action = |label: &str, action: ViewAction| entry(label, move || apply_view_action(action));
+    view()
+        .flex_row()
+        .items_center()
+        .px_2()
+        .h(px(MENU_H))
+        .bg(rgb(PANEL))
+        .child(dropdown(title("File"), vec![entry("Open PNG… (new window)", open_png), entry("Export PNG…", export_png)]))
+        .child(dropdown(title("Edit"), vec![intent_entry("Undo", Intent::Undo), intent_entry("Redo", Intent::Redo)]))
+        .child(dropdown(
+            title("Select"),
+            vec![
+                intent_entry("All", Intent::SelectAll),
+                intent_entry("None", Intent::SelectNone),
+                intent_entry("Invert", Intent::SelectInvert),
+                Entry::Sep,
+                radius,
+                intent_entry("Feather", Intent::FeatherSelection),
+                intent_entry("Grow", Intent::GrowSelection),
+                intent_entry("Shrink", Intent::ShrinkSelection),
+                Entry::Sep,
+                intent_entry("Float", Intent::FloatSelection),
+                intent_entry("Anchor floating selection", Intent::AnchorFloating),
+                intent_entry("Cancel floating selection", Intent::CancelFloating),
+                intent_entry("Floating selection to layer", Intent::FloatingToLayer),
+            ],
+        ))
+        .child(dropdown(
+            title("View"),
+            vec![
+                view_action("Zoom in", ViewAction::Step { out: false }),
+                view_action("Zoom out", ViewAction::Step { out: true }),
+                view_action("Fit image", ViewAction::FitImage),
+                view_action("Zoom 100%", ViewAction::ActualSize),
+            ],
+        ))
+        .child(dropdown(
+            title("Layer"),
+            vec![
+                intent_entry("New layer", Intent::AddLayer),
+                entry("Duplicate layer", || {
+                    if let Some(l) = active_layer() {
+                        dispatch(Intent::DuplicateLayer(l.id));
+                    }
+                }),
+                entry("Delete layer", || {
+                    if let Some(l) = active_layer() {
+                        dispatch(Intent::RemoveLayer(l.id));
+                    }
+                }),
+            ],
+        ))
+        .child(dropdown(title("Filters"), vec![blur, intent_entry("Blur", Intent::Blur), intent_entry("Invert", Intent::Invert)]))
+        .child(view().flex_1())
+        .child(
+            button()
+                .flex_row()
+                .items_center()
+                .gap_2()
+                .px(px(14.0))
+                .h(px(32.0))
+                .bg(rgb(BTN_ON))
+                .text_color(rgb(0xffffff))
+                .on_press(export_png)
+                .child(icon("export", 18.0))
+                .child(text(|| "Export PNG").text_color(rgb(0xffffff))),
+        )
+}
+
+/// The bar under the canvas: image size and zoom.
+fn status_bar() -> impl IntoElement {
+    let zoom_button = |label: &'static str, out: bool| chip(move || label.into(), || false, move || apply_view_action(ViewAction::Step { out }));
+    view()
+        .flex_row()
+        .items_center()
+        .gap_2()
+        .px_2()
+        .h(px(STATUS_H))
+        .bg(rgb(PANEL))
+        .text_color(rgb(TEXT))
+        .child(icon("image", 18.0))
+        .child(text(|| {
+            let (w, h) = session().image_size();
+            format!("{w} × {h} px")
+        })
+        .text_color(rgb(TEXT)))
+        .child(view().flex_1())
+        .child(chip(|| "Fit".into(), || false, || apply_view_action(ViewAction::FitImage)))
+        .child(zoom_button("-", true))
+        .child(text(|| format!("{:.0}%", global::<ZoomPct>().get().0)).text_color(rgb(TEXT)))
+        .child(zoom_button("+", false))
+        .child(chip(|| "100%".into(), || false, || apply_view_action(ViewAction::ActualSize)))
 }
 
 #[native_module("canvas/native")]
@@ -799,8 +1521,26 @@ pub fn App() -> impl IntoElement {
     }
     let on_ready = start.clone();
 
-    app_window().id("main").content(move || {
+    app_window()
+        .id("main")
+        .attributes({
+            let mut a = nsh_core::desktop::WindowAttributes::default();
+            a.close_on_press = Some(false);
+            a
+        })
+        .on_close_press(|_| request_close())
+        .content(move || {
         let on_ready = on_ready.clone();
+
+        let labels: Rc<HashMap<String, String>> = Rc::new(session().tools().into_iter().map(|t| (t.id.0.clone(), t.label.clone())).collect());
+
+        let float_controls = view()
+            .flex_row()
+            .items_center()
+            .gap_1()
+            .child(separator())
+            .child(chip(|| "Anchor".into(), || false, || dispatch(Intent::AnchorFloating)))
+            .child(chip(|| "Cancel float".into(), || false, || dispatch(Intent::CancelFloating)));
 
         let property_bar = view()
             .flex_row()
@@ -808,79 +1548,64 @@ pub fn App() -> impl IntoElement {
             .gap_2()
             .px_2()
             .flex_wrap()
-            .min_h(px(38.0))
+            .min_h(px(BAR_H))
             .bg(rgb(PANEL))
-            .child(when(move || model().has_brush, brush_controls))
-            .child(each(move || model().tool_options, |o: &app_core::OptionRow| o.name.clone(), option_widget))
-            .child(when(move || model().tool_id.as_ref().is_some_and(|t| t.0 == MAGNIFY), zoom_controls))
+            .child(when(|| global::<Hand>().get().0, || text(|| "Pan").text_color(rgb(TEXT))))
+            .child(tool_switcher(labels.clone()))
+            .child(separator())
+            .child(when(move || !global::<Hand>().get().0 && model().has_brush, brush_fields))
+            .child(each(move || if global::<Hand>().get().0 { vec![] } else { model().tool_options }, |o: &app_core::OptionRow| o.name.clone(), option_widget))
+            .child(when(move || !global::<Hand>().get().0 && model().tool_id.as_ref().is_some_and(|t| t.0 == MAGNIFY), zoom_controls))
             .child(when(|| !global::<Fields>().get().0.is_empty(), pending_fields))
-            .child(
-                view()
-                    .flex_row()
-                    .items_center()
-                    .gap_2()
-                    .child(text(move || format!("Selection radius {}", model().select_radius)).text_color(rgb(TEXT)))
-                    .child(simple_button("-", || false, || Intent::SetSelectRadius(model().select_radius.saturating_sub(5))))
-                    .child(simple_button("+", || false, || Intent::SetSelectRadius(model().select_radius + 5)))
-                    .child(simple_button("Feather", || false, || Intent::FeatherSelection))
-                    .child(simple_button("Grow", || false, || Intent::GrowSelection))
-                    .child(simple_button("Shrink", || false, || Intent::ShrinkSelection))
-                    .child(simple_button("Float", || false, || Intent::FloatSelection))
-                    .child(simple_button("Anchor", || false, || Intent::AnchorFloating))
-                    .child(simple_button("Cancel float", || false, || Intent::CancelFloating))
-                    .child(simple_button("To layer", || false, || Intent::FloatingToLayer)),
-            )
-            // 三個一組,換行時不拆開。
-            .child(
-                view()
-                    .flex_row()
-                    .items_center()
-                    .gap_2()
-                    .child(text(move || format!("Blur radius {:.0}", model().blur_radius)).text_color(rgb(TEXT)))
-                    .child(simple_button("-", || false, || Intent::SetBlurRadius(model().blur_radius - 2.0)))
-                    .child(simple_button("+", || false, || Intent::SetBlurRadius(model().blur_radius + 2.0))),
-            )
+            .child(when(move || model().layers.iter().any(|l| l.floating), move || float_controls.clone()))
             .child(
                 text(move || match model().task {
                     Some(t) if t.fraction < 0.0 => t.label,
                     Some(t) => format!("{} {:.0}%", t.label, t.fraction * 100.0),
-                    None => model().message.unwrap_or_default(),
+                    None => match global::<FileStatus>().get().0 {
+                        note if !note.is_empty() => note,
+                        _ => OPEN_ERROR.get().cloned().or_else(|| model().message).unwrap_or_default(),
+                    },
                 })
-                .text_color(rgb(TEXT))
+                .text_color(rgb(MUTED))
                 .flex_1(),
             )
-            .child(when(move || model().task.is_some(), || simple_button("Cancel", || false, || Intent::CancelTask)));
+            .child(when(move || model().task.is_some(), || chip(|| "Cancel".into(), || false, || dispatch(Intent::CancelTask))))
+            .child(icon_button("undo", || model().can_undo, || dispatch(Intent::Undo)))
+            .child(icon_button("redo", || model().can_redo, || dispatch(Intent::Redo)));
 
-        let mut toolbox = view()
-            .flex_col()
-            .gap_1()
-            .p_1()
-            .w(px(136.0))
-            .bg(rgb(PANEL));
-        for t in session().tools() {
-            toolbox = toolbox.child(toolbox_entry(t.id, t.label));
+        let mut rail = view().flex_col().items_center().gap_1().py_2().w(px(RAIL_W)).bg(rgb(PANEL));
+        for g in 0..GROUPS.len() {
+            rail = rail.child(rail_button(g, &labels));
         }
-        let toolbox = toolbox
-            .child(color_swatches())
-            .child(simple_button("All", || false, || Intent::SelectAll))
-            .child(simple_button("None", || false, || Intent::SelectNone))
-            .child(simple_button("Invert sel.", || false, || Intent::SelectInvert))
-            .child(simple_button("Blur", || false, || Intent::Blur))
-            .child(simple_button("Invert", || false, || Intent::Invert))
-            .child(simple_button("Undo", || false, || Intent::Undo))
-            .child(simple_button("Redo", || false, || Intent::Redo))
-            .child(simple_button("New layer", || false, || Intent::AddLayer));
 
-        let layers = view()
+        rail = rail.child(button().size(px(HIT)).items_center().justify_center()
+            .bg(|| rgb(if global::<Hand>().get().0 { BTN_ON } else { PANEL }))
+            .text_color(rgb(TEXT)).child(icon("hand", ICON))
+            .on_press(|| {
+                global::<Drag>().set(Drag(None));
+                let hand = !global::<Hand>().get().0;
+                if hand {
+                    // Drop what the previous tool holds (stroke, rubber band, pending transform).
+                    session().tool_key(&app_core::tool::KeyEvent { key: app_core::tool::Key::Escape, mods: Default::default(), pressed: true });
+                    refresh_model();
+                }
+                global::<Hand>().set(Hand(hand));
+            }));
+
+        let side = view()
             .flex_col()
-            .gap_1()
-            .p_1()
-            .w(px(280.0))
+            .w(px(SIDE_W))
             .bg(rgb(PANEL))
-            .child(each(move || model().layers, |l: &LayerRow| l.id.0, layer_row));
+            .child(section_header("Color", 1))
+            .child(when(|| !folded(1), color_panel))
+            .child(hairline())
+            .child(section_header("Layers", 2))
+            .child(view().flex_1().flex_col().min_h(px(0.0)).child(when(|| !folded(2), layers_panel)));
 
         let canvas = view()
             .flex_1()
+            .bg(rgb(BG))
             .focusable(true)
             .on_key_down(|e: &nsh_core::KeyEvent| handle_key(e))
             .on_key_up(|e: &nsh_core::KeyEvent| handle_key_up(e))
@@ -894,6 +1619,16 @@ pub fn App() -> impl IntoElement {
                     })
                     .prop("serial", move || serde_json::json!(model().serial))
                     .prop("scenario", move || JsonValue::Bool(scenario_mode))
+                    .prop("brush_cursor", || {
+                        let m = model();
+                        if m.has_brush && !global::<Hand>().get().0 {
+                            if let Some([x, y]) = global::<Hover>().get().0 {
+                                let zoom = if m.brush_lock_to_view { 1.0 } else { effective_vp().zoom };
+                                return serde_json::json!([x, y, m.brush_size * zoom * 0.5]);
+                            }
+                        }
+                        JsonValue::Null
+                    })
                     .prop("rubber", move || match global::<Rubber>().get().0 {
                         Some(r) => serde_json::json!(r),
                         None => JsonValue::Null,
@@ -907,6 +1642,9 @@ pub fn App() -> impl IntoElement {
                         "hud" => {
                             if let Some(t) = e.data.get("text").and_then(JsonValue::as_str) {
                                 global::<Hud>().set(Hud(t.to_owned()));
+                            }
+                            if let Some(z) = e.data.get("zoom").and_then(JsonValue::as_f64) {
+                                global::<ZoomPct>().set(ZoomPct(z as f32));
                             }
                         }
                         "ready" => {
@@ -926,6 +1664,9 @@ pub fn App() -> impl IntoElement {
                         store_user_vp(v);
                     })
                     .on_mouse_move(|e: &MouseEvent| {
+                        global::<Hover>().set(Hover(Some([e.position.x.0, e.position.y.0])));
+                        // In pan mode the touch events own the drag; the mouse only pans with the right button.
+                        if global::<Hand>().get().0 && e.pressed_button != Some(MouseButton::Right) { return; }
                         let drag = global::<Drag>();
                         match e.pressed_button {
                             Some(MouseButton::Right) => {
@@ -941,15 +1682,12 @@ pub fn App() -> impl IntoElement {
                             _ => drag.set(Drag(None)),
                         }
                     })
+                    .on_mouse_leave(|_: &MouseEvent| global::<Hover>().set(Hover(None)))
                     .on_touch(|e: &nsh_core::TouchEvent| tool_touch(e)),
             )
-            .child(
-                text(move || global::<Hud>().get().0)
-                    .text_color(rgb(0xffffff))
-                    .absolute()
-                    .top_2()
-                    .left_2(),
-            );
+            .child(when(trace_on, || {
+                text(move || global::<Hud>().get().0).text_color(rgb(0xffffff)).absolute().top_2().left_2()
+            }));
 
         view()
             .flex_1()
@@ -957,8 +1695,23 @@ pub fn App() -> impl IntoElement {
             .focusable(true)
             .on_key_down(|e: &nsh_core::KeyEvent| handle_key(e))
             .on_key_up(|e: &nsh_core::KeyEvent| handle_key_up(e))
-            .bg(rgb(0x2b2b2b))
+            .bg(rgb(BG))
+            .child(menu_bar())
+            .child(hairline())
+            .child(doc_tab())
             .child(property_bar)
-            .child(view().flex_1().flex_row().child(toolbox).child(canvas).child(layers))
+            .child(hairline())
+            .child(
+                view()
+                    .flex_1()
+                    .flex_row()
+                    .child(rail)
+                    .child(view().w(px(1.0)).bg(rgb(BORDER)))
+                    .child(canvas)
+                    .child(view().w(px(1.0)).bg(rgb(BORDER)))
+                    .child(side),
+            )
+            .child(hairline())
+            .child(status_bar())
     })
 }
