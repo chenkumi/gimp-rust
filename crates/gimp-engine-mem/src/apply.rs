@@ -223,18 +223,11 @@ pub fn label_of(cmd: &Command) -> String {
     .to_owned()
 }
 
-/// 16 位元文件目前能做的命令:不碰像素的(圖層、參考線、格線、解析度)、填色、選取範圍的形狀。
-/// 其餘運算(筆刷、油漆桶、變形、翻轉、裁切、濾鏡、魔術棒、遮罩……)還只會讀寫 8 位元的儲存,
+/// 16 位元文件目前能做的命令:圖層、參考線、格線、解析度、選取、填色、筆刷、油漆桶、翻轉、裁切、浮動選取。
+/// 其餘運算(變形、濾鏡與程序、遮罩、效果……)還只會讀寫 8 位元的儲存,
 /// 對 16 位元文件必須明確拒絕,不能讓它們把 8 位元的假設套在 16 位元的分塊上。
 /// 每支援一個運算就加進這裡(順序見 `docs/gimp_new_file_phase3_design.md` 的 3b)。
 fn supports_16_bit(cmd: &Command) -> bool {
-    fn shape_ok(s: &SelectionShape) -> bool {
-        match s {
-            SelectionShape::Wand { .. } => false,
-            SelectionShape::Feathered { shape, .. } => shape_ok(shape),
-            _ => true,
-        }
-    }
     match cmd {
         Command::AddLayer { .. }
         | Command::RemoveLayer { .. }
@@ -243,6 +236,7 @@ fn supports_16_bit(cmd: &Command) -> bool {
         | Command::SetLayer { .. }
         | Command::SetActiveLayer { .. }
         | Command::Fill { .. }
+        | Command::BucketFill { .. }
         | Command::Flip { .. }
         | Command::Crop { .. }
         | Command::ResizeCanvas { .. }
@@ -259,7 +253,8 @@ fn supports_16_bit(cmd: &Command) -> bool {
         | Command::StrokeSegment { .. }
         | Command::StrokeEnd { .. }
         | Command::SetMirrorGuide { .. } => true,
-        Command::Select { shape, .. } => shape_ok(shape),
+        // 魔術棒在 8 位元視圖上比較顏色(見 `flatten8`)。
+        Command::Select { .. } => true,
         _ => false,
     }
 }
@@ -466,9 +461,16 @@ pub fn apply(work: &mut Work, cmd: Command, env: &Env<'_>) -> Result<CommandOutc
         }
         Command::BucketFill { layer, at, color, opacity, options, .. } => {
             work.layer(layer, env.doc)?;
-            let mut rgba = color_u8_in(work.state.format, color);
-            rgba[3] = (rgba[3] as f32 * opacity.clamp(0.0, 1.0) + 0.5) as u8;
-            if let Some(changed) = crate::bucket::bucket_fill(&mut work.state, layer, at, rgba, &options)? {
+            let mut px = color_px(work.state.format, color);
+            // alpha 是每像素最後的 1 個(8 位元)或 2 個(16 位元)位元組。
+            let opacity = opacity.clamp(0.0, 1.0);
+            if px.len() == 8 {
+                let a = (u16::from_le_bytes([px[6], px[7]]) as f32 * opacity + 0.5) as u16;
+                px[6..8].copy_from_slice(&a.to_le_bytes());
+            } else {
+                px[3] = (px[3] as f32 * opacity + 0.5) as u8;
+            }
+            if let Some(changed) = crate::bucket::bucket_fill(&mut work.state, layer, at, &px, &options)? {
                 work.mark_dirty(changed);
             }
         }
@@ -580,7 +582,7 @@ fn new_selection(work: &Work, env: &Env<'_>, shape: SelectionShape) -> Result<Op
         }
         SelectionShape::FromLayerAlpha(id) => Selection::from_layer_alpha(size, work.layer(id, env.doc)?),
         SelectionShape::Wand { at, options, .. } if options.sample_merged => {
-            let flat = crate::flatten(&work.state);
+            let flat = crate::flatten8(&work.state);
             let mut src = FlatPixels { w: flat.size.w as i32, h: flat.size.h as i32, data: &flat.data };
             Selection::wand(size, &mut src, Point { x: 0, y: 0 }, at, &options)
         }

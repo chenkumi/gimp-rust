@@ -767,7 +767,7 @@ fn diff_dirty(old: &State, new: &State) -> Option<Rect> {
 }
 
 /// 一個儲存像素(RGBA8 或小端 RGBA16)的 8 位元視圖:檢色與縮圖用,16 位元圖層在這裡降成 8 位元。
-fn px8(p: &[u8]) -> [u8; 4] {
+pub(crate) fn px8(p: &[u8]) -> [u8; 4] {
     if p.len() == 4 {
         return [p[0], p[1], p[2], p[3]];
     }
@@ -822,6 +822,17 @@ fn flatten16(st: &State) -> PixelBuffer {
         }
     }
     PixelBuffer { size: Size { w, h }, format: gimp_engine::PixelFormat::RGBA16, data }
+}
+
+/// 合成整張圖的 8 位元視圖(魔術棒與油漆桶取樣用):16 位元文件降成 8 位元。
+/// **未對齊 GIMP**:16 位元影像的相似度比較在 8 位元量化後進行,門檻在 16 位元上的邊界可能差一個 8 位元色階。
+pub(crate) fn flatten8(st: &State) -> PixelBuffer {
+    let mut flat = flatten(st);
+    if flat.format == gimp_engine::PixelFormat::RGBA16 {
+        flat.data = flat.data.chunks_exact(8).flat_map(px8).collect();
+        flat.format = gimp_engine::PixelFormat::RGBA8;
+    }
+    flat
 }
 
 /// 合成整張圖 → RGBA8 非預乘。
@@ -1224,7 +1235,7 @@ impl Engine for MemEngine {
         let flat;
         let (mut merged, mut single);
         let (src, origin): (&mut dyn selection::PixelSource, Point) = if options.sample_merged {
-            flat = flatten(&state);
+            flat = flatten8(&state);
             merged = selection::FlatPixels { w: flat.size.w as i32, h: flat.size.h as i32, data: &flat.data };
             (&mut merged, Point { x: 0, y: 0 })
         } else {

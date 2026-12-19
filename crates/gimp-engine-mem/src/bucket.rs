@@ -18,13 +18,13 @@ use crate::flip::paste;
 use crate::selection::{FlatPixels, LayerPixels, Selection};
 use crate::state::{Layer, State, TileData, STORE_TILE};
 
-/// 把 `color`(非預乘 RGBA8,alpha 已含不透明度)填進圖層。`at = None` 填整個選取範圍(沒有選取 = 整個圖層)。
+/// 把 `color`(一個像素的儲存位元組:非預乘 RGBA8 或小端 RGBA16,alpha 已含不透明度)填進圖層。`at = None` 填整個選取範圍(沒有選取 = 整個圖層)。
 /// 回傳改變的文件範圍;沒有任何像素要填時回傳 `None`。
 pub fn bucket_fill(
     state: &mut State,
     id: LayerId,
     at: Option<Point>,
-    color: [u8; 4],
+    color: &[u8],
     options: &WandOptions,
 ) -> Result<Option<Rect>> {
     let linear_light = state.blend_space == BlendSpace::Linear;
@@ -39,7 +39,7 @@ pub fn bucket_fill(
         None => None,
         Some(at) => {
             let found = if options.sample_merged {
-                let flat = crate::flatten(state);
+                let flat = crate::flatten8(state);
                 let mut src = FlatPixels { w: flat.size.w as i32, h: flat.size.h as i32, data: &flat.data };
                 Selection::wand(state.size, &mut src, Point { x: 0, y: 0 }, at, options)
             } else {
@@ -56,7 +56,8 @@ pub fn bucket_fill(
         let b = mask.bounds();
         area = intersect(area, Rect::new(b.x - layer.offset.x, b.y - layer.offset.y, b.w, b.h));
     }
-    if area.is_empty() || color[3] == 0 {
+    let bpp = layer.bpp;
+    if area.is_empty() || color[bpp - bpp / 4..].iter().all(|&b| b == 0) {
         return Ok(None);
     }
     let coords: Vec<TileCoord> = Layer::coords_in(area).collect();
@@ -85,8 +86,8 @@ pub fn bucket_fill(
                     if mask[i] == 0 {
                         continue;
                     }
-                    let out = out.get_or_insert_with(|| layer.tiles.get(&c).map_or_else(|| vec![0; n * 4], |d| d.to_vec()));
-                    paste(&mut out[i * 4..i * 4 + 4], &color, mask[i], 0, linear_light);
+                    let out = out.get_or_insert_with(|| layer.tiles.get(&c).map_or_else(|| vec![0; n * bpp], |d| d.to_vec()));
+                    paste(&mut out[i * bpp..i * bpp + bpp], color, mask[i], 0, linear_light);
                 }
             }
             let doc = Rect::new(part.x + layer.offset.x, part.y + layer.offset.y, part.w, part.h);

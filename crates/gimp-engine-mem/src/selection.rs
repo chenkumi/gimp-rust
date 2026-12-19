@@ -1049,8 +1049,9 @@ impl PixelSource for LayerPixels<'_> {
         Some(match tile {
             None => [0; 4],
             Some(t) => {
-                let i = ((y.rem_euclid(T) * T + x.rem_euclid(T)) * 4) as usize;
-                [t[i], t[i + 1], t[i + 2], t[i + 3]]
+                let bpp = self.layer.bpp;
+                let i = (y.rem_euclid(T) * T + x.rem_euclid(T)) as usize * bpp;
+                crate::px8(&t[i..i + bpp])
             }
         })
     }

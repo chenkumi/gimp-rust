@@ -271,3 +271,29 @@ fn a_floating_selection_anchors_back_exactly_in_16_bit() {
     e.execute(Command::CancelFloating { doc }).unwrap();
     assert_eq!(e.flatten(doc).unwrap().data, before);
 }
+
+#[test]
+fn the_bucket_fills_a_region_found_on_the_8_bit_view() {
+    use gimp_engine::command::WandOptions;
+    let e = MemEngine::new();
+    let (doc, layer) = halves(&e); // 左 100 像素與右邊是兩種顏色
+    let fill = Rgba { r: 0.0, g: 0.0, b: 1.0, a: 1.0 };
+    e.execute(Command::BucketFill { doc, layer, at: Some(gimp_engine::Point { x: 150, y: 5 }), color: fill, opacity: 1.0, options: WandOptions::default() })
+        .unwrap();
+    let flat = e.flatten(doc).unwrap();
+    assert_eq!(u16_at(&flat.data, 150, 2), 65535, "the right region is now blue");
+    assert_eq!(u16_at(&flat.data, 150, 0), 0);
+    assert_eq!(u16_at(&flat.data, 10, 2), 0, "the left region is untouched");
+    assert_eq!(u16_at(&flat.data, 10, 0), (0.2501f32 * 65535.0 + 0.5) as u16, "and keeps its 16-bit value");
+}
+
+#[test]
+fn the_wand_selects_in_a_16_bit_document() {
+    use gimp_engine::command::WandOptions;
+    let e = MemEngine::new();
+    let (doc, layer) = halves(&e);
+    e.execute(Command::Select { doc, op: SelectionOp::Replace, shape: SelectionShape::Wand { layer, at: gimp_engine::Point { x: 5, y: 5 }, options: WandOptions::default() } })
+        .unwrap();
+    let b = e.document(doc).unwrap().selection_bounds.expect("something is selected");
+    assert_eq!((b.x, b.y, b.w, b.h), (0, 0, 100, 20));
+}
