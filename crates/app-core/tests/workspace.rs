@@ -1,10 +1,10 @@
 //! 文件集合(分頁):新增、切換、關閉時目前文件與 epoch 的行為。
 
 use app_core::{Session, Workspace};
-use gimp_engine::{Resolution, Unit};
+use gimp_engine::{PixelFormat, Resolution, Unit};
 
 fn blank(w: u32) -> Session {
-    Session::new_blank((w, 10), Resolution::default(), Unit::Inch, None)
+    Session::new_blank((w, 10), Resolution::default(), Unit::Inch, None, PixelFormat::RGBA8)
 }
 
 #[test]

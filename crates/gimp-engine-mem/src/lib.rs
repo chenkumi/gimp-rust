@@ -581,7 +581,7 @@ impl Inner {
                 };
                 let mut bg = Layer::new(LayerId(1), "Background".into(), size);
                 if let Some(c) = background {
-                    let rgba = apply::color_u8(c);
+                    let rgba = apply::color_u8_in(format, c);
                     for coord in Layer::coords_in(bg.local_rect()) {
                         let t = bg.tile_for_write(coord);
                         for p in t.chunks_exact_mut(4) {

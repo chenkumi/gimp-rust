@@ -86,10 +86,17 @@ impl FileFormat for PngFormat {
     fn save(&self, input: &SaveInput<'_>, sink: &mut dyn Write, _options: &Args) -> Result<()> {
         let pixels = (input.read_layer)(None)?;
         let mut enc = png::Encoder::new(sink, pixels.size.w, pixels.size.h);
-        enc.set_color(png::ColorType::Rgba);
+        let gray = input.info.format.is_gray();
+        enc.set_color(if gray { png::ColorType::GrayscaleAlpha } else { png::ColorType::Rgba });
         enc.set_depth(png::BitDepth::Eight);
         let mut w = enc.write_header().map_err(err)?;
-        w.write_image_data(&pixels.data).map_err(err)?;
+        if gray {
+            // 灰階文件(像素 R = G = B)輸出成灰階加 alpha 的 PNG。
+            let ga: Vec<u8> = pixels.data.chunks_exact(4).flat_map(|p| [p[0], p[3]]).collect();
+            w.write_image_data(&ga).map_err(err)?;
+        } else {
+            w.write_image_data(&pixels.data).map_err(err)?;
+        }
         w.finish().map_err(err)?;
         Ok(())
     }

@@ -43,7 +43,7 @@ pub fn workspace() -> &'static Workspace {
             Workspace::new(s)
         }
         // Start without a document: File > New / Open add the first one.
-        None => Workspace::empty(Session::new_blank((1, 1), Default::default(), Default::default(), None)),
+        None => Workspace::empty(Session::new_blank((1, 1), Default::default(), Default::default(), None, gimp_engine::PixelFormat::RGBA8)),
     })
 }
 
@@ -80,7 +80,7 @@ fn start_session() -> Option<Session> {
         if let Some(spec) = args.iter().position(|a| a == "--new").and_then(|i| args.get(i + 1)) {
             if let Some((size, res, unit, transparent)) = parse_new_spec(spec) {
                 let bg = (!transparent).then_some(gimp_engine::Rgba { r: 1.0, g: 1.0, b: 1.0, a: 1.0 });
-                return Some(Session::new_blank(size, res, unit, bg));
+                return Some(Session::new_blank(size, res, unit, bg, gimp_engine::PixelFormat::RGBA8));
             }
             eprintln!("bad --new value: {spec}");
         }
@@ -143,6 +143,8 @@ struct NewDraft {
     /// The unit the resolution fields count pixels per (`Inch` = ppi); only the fields' face, the document keeps ppi.
     res_unit: gimp_engine::Unit,
     fill: app_core::new_image::Fill,
+    /// Colour space: grayscale instead of RGB.
+    gray: bool,
     advanced: bool,
     /// The size asked for is above `NEW_IMAGE_CONFIRM_BYTES` and the question is showing.
     confirm: bool,
@@ -151,7 +153,7 @@ struct NewDraft {
 impl Default for NewDraft {
     fn default() -> Self {
         // GIMP's default template: 1920 × 1080 pixels at 300 ppi, filled with the background colour.
-        Self { template: None, w: 1920.0, h: 1080.0, xres: 300.0, yres: 300.0, linked: true, unit: gimp_engine::Unit::Pixel, res_unit: gimp_engine::Unit::Inch, fill: Default::default(), advanced: false, confirm: false }
+        Self { template: None, w: 1920.0, h: 1080.0, xres: 300.0, yres: 300.0, linked: true, unit: gimp_engine::Unit::Pixel, res_unit: gimp_engine::Unit::Inch, fill: Default::default(), gray: false, advanced: false, confirm: false }
     }
 }
 
@@ -1842,7 +1844,7 @@ fn create_new() {
     global::<FileStatus>().set(FileStatus("Creating image".into()));
     let _ = spawn(async move {
         let made = blocking(move || {
-            let s = Session::new_blank(size, res, d.unit, color);
+            let s = Session::new_blank(size, res, d.unit, color, if d.gray { gimp_engine::PixelFormat::GRAY_A8 } else { gimp_engine::PixelFormat::RGBA8 });
             s.set_color(false, fg);
             s.set_color(true, bg);
             prepare_session(&s);
@@ -2129,9 +2131,12 @@ fn new_dialog() -> impl IntoElement {
                     .map(|u| entry(&res_unit_name(u), move || edit_new(|d| d.res_unit = u)))
                     .collect();
                 let res_unit = dropdown(select_trigger(96.0, || res_unit_name(draft().res_unit)), res_units);
+                let spaces = [("RGB color", false), ("Grayscale", true)].map(|(name, gray)| entry(name, move || edit_new(|d| d.gray = gray))).into();
+                let space = dropdown(select_trigger(FILL_W, || if draft().gray { "Grayscale" } else { "RGB color" }.to_owned()), spaces);
                 view()
                     .flex_col()
                     .gap(px(GAP))
+                    .child(form_row("Color space", space))
                     .child(form_row("X resolution", view().flex_row().items_center().gap(px(GAP)).child(res(true)).child(res_unit)))
                     .child(form_row(
                         "Y resolution",

@@ -363,7 +363,7 @@ impl Procedure for Offset {
             _ => default,
         };
         let fill = match args.get("color") {
-            Some(Value::Color(c)) => crate::apply::color_u8(*c),
+            Some(Value::Color(c)) => crate::apply::color_u8_in(cx.image.layer_format(layer)?, *c),
             _ => [255; 4],
         };
         let bounds = cx.image.layer_rect(layer)?;

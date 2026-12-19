@@ -200,10 +200,10 @@ fn zlib(data: &[u8]) -> Result<Vec<u8>> {
 }
 
 /// `xcf_save_buffer` + `xcf_save_level`:階層(只有第一層真的有像素,其餘是 GIMP 一樣的空殼)。
-fn write_hierarchy(o: &mut Out, w: u32, h: u32, rgba: &[u8]) -> Result<()> {
+fn write_hierarchy(o: &mut Out, w: u32, h: u32, pixels: &[u8], bpp: u32) -> Result<()> {
     o.u32(w);
     o.u32(h);
-    o.u32(4);
+    o.u32(bpp);
     let n_levels = levels(w).max(levels(h));
     let table = o.pos();
     for _ in 0..=n_levels {
@@ -230,10 +230,10 @@ fn write_hierarchy(o: &mut Out, w: u32, h: u32, rgba: &[u8]) -> Result<()> {
         for t in 0..n_tiles as u32 {
             let (tx, ty) = (t % cols * TILE, t / cols * TILE);
             let (tw, th) = (TILE.min(w - tx), TILE.min(h - ty));
-            let mut tile = Vec::with_capacity((tw * th * 4) as usize);
+            let mut tile = Vec::with_capacity((tw * th * bpp) as usize);
             for y in ty..ty + th {
-                let s = ((y * w + tx) * 4) as usize;
-                tile.extend_from_slice(&rgba[s..s + (tw * 4) as usize]);
+                let s = ((y * w + tx) * bpp) as usize;
+                tile.extend_from_slice(&pixels[s..s + (tw * bpp) as usize]);
             }
             let packed = zlib(&tile)?;
             let at = o.pos();
@@ -244,14 +244,14 @@ fn write_hierarchy(o: &mut Out, w: u32, h: u32, rgba: &[u8]) -> Result<()> {
     Ok(())
 }
 
-fn write_layer(o: &mut Out, l: &gimp_engine::LayerInfo, rgba: &PixelBuffer, active: bool, perceptual: bool) -> Result<()> {
+fn write_layer(o: &mut Out, l: &gimp_engine::LayerInfo, rgba: &PixelBuffer, active: bool, perceptual: bool, gray: bool) -> Result<()> {
     let (w, h) = (l.size.w, l.size.h);
     if rgba.size != l.size || rgba.data.len() != (w * h * 4) as usize {
         return Err(err("a layer's pixels do not match its size"));
     }
     o.u32(w);
     o.u32(h);
-    o.u32(1); // GIMP_RGBA_IMAGE
+    o.u32(if gray { 3 } else { 1 }); // GIMP_GRAYA_IMAGE / GIMP_RGBA_IMAGE
     o.string(&l.name);
     // `xcf_save_layer_props`
     if active {
@@ -279,7 +279,13 @@ fn write_layer(o: &mut Out, l: &gimp_engine::LayerInfo, rgba: &PixelBuffer, acti
     o.offset(slot + 3 * 8);
     o.offset(0);
     o.offset(0);
-    write_hierarchy(o, w, h, &rgba.data)
+    if gray {
+        // 灰階文件的像素 R = G = B:每像素寫灰階與 alpha 兩個位元組。
+        let ga: Vec<u8> = rgba.data.chunks_exact(4).flat_map(|p| [p[0], p[3]]).collect();
+        write_hierarchy(o, w, h, &ga, 2)
+    } else {
+        write_hierarchy(o, w, h, &rgba.data, 4)
+    }
 }
 
 impl FormatCapabilities_ {
@@ -327,7 +333,7 @@ impl FileFormat for XcfFormat {
         o.b.push(0);
         o.u32(info.size.w);
         o.u32(info.size.h);
-        o.u32(0); // GIMP_RGB
+        o.u32(if info.format.is_gray() { 1 } else { 0 }); // GIMP_GRAY / GIMP_RGB
         o.u32(150); // GIMP_PRECISION_U8_NON_LINEAR
 
         // `xcf_save_image_props`
@@ -385,7 +391,7 @@ impl FileFormat for XcfFormat {
             let at = o.pos();
             o.patch_offset(table + i as u64 * 8, at);
             let pixels = (input.read_layer)(Some(l.id))?;
-            write_layer(&mut o, l, &pixels, info.active_layer == Some(l.id), perceptual)?;
+            write_layer(&mut o, l, &pixels, info.active_layer == Some(l.id), perceptual, info.format.is_gray())?;
         }
         sink.write_all(&o.b).map_err(err)?;
         Ok(())
@@ -584,7 +590,7 @@ fn load(bytes: &[u8]) -> Result<LoadedImage> {
     let size = Size { w: head.width, h: head.height };
     Ok(LoadedImage {
         size,
-        format: PixelFormat::RGBA8,
+        format: if head.base == 1 { PixelFormat::GRAY_A8 } else { PixelFormat::RGBA8 },
         color_space: ColorSpace::SRGB,
         icc_profile: None,
         blend_space: if perceptual { BlendSpace::Perceptual } else { BlendSpace::Linear },

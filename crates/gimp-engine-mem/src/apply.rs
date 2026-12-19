@@ -135,6 +135,20 @@ fn no_guide(id: GuideId) -> EngineError {
     EngineError::InvalidArgument { name: "guide".into(), reason: format!("no guide {}", id.0) }
 }
 
+/// 灰階文件裡的顏色:亮度(`gimp_image_convert_type` 轉灰階用 babl 的 R'G'B' → Y')。**未能對齊原始碼**:babl 不在本機,
+/// 這裡用 sRGB 原色的亮度係數,在線性光算出亮度再編碼回 sRGB;若 babl 的 Y' 另有算法,灰階文件的筆刷顏色會差幾個色階。
+pub fn gray_of(c: Rgba) -> Rgba {
+    let dec = |v: f32| if v <= 0.040_45 { v / 12.92 } else { ((v + 0.055) / 1.055).powf(2.4) };
+    let y = 0.212_672_9 * dec(c.r.clamp(0.0, 1.0)) + 0.715_152_2 * dec(c.g.clamp(0.0, 1.0)) + 0.072_175 * dec(c.b.clamp(0.0, 1.0));
+    let v = if y <= 0.003_130_8 { 12.92 * y } else { 1.055 * y.powf(1.0 / 2.4) - 0.055 };
+    Rgba { r: v, g: v, b: v, a: c.a }
+}
+
+/// 文件格式裡的顏色:灰階文件的像素一律 R = G = B,所以所有顏色的入口(筆刷、填色、新文件的背景)都經這裡。
+pub fn color_u8_in(format: gimp_engine::PixelFormat, c: Rgba) -> [u8; 4] {
+    color_u8(if format.is_gray() { gray_of(c) } else { c })
+}
+
 pub fn color_u8(c: Rgba) -> [u8; 4] {
     let q = |v: f32| (v.clamp(0.0, 1.0) * 255.0 + 0.5) as u8;
     [q(c.r), q(c.g), q(c.b), q(c.a)]
@@ -399,7 +413,7 @@ pub fn apply(work: &mut Work, cmd: Command, env: &Env<'_>) -> Result<CommandOutc
         }
         Command::BucketFill { layer, at, color, opacity, options, .. } => {
             work.layer(layer, env.doc)?;
-            let mut rgba = color_u8(color);
+            let mut rgba = color_u8_in(work.state.format, color);
             rgba[3] = (rgba[3] as f32 * opacity.clamp(0.0, 1.0) + 0.5) as u8;
             if let Some(changed) = crate::bucket::bucket_fill(&mut work.state, layer, at, rgba, &options)? {
                 work.mark_dirty(changed);
@@ -415,7 +429,8 @@ pub fn apply(work: &mut Work, cmd: Command, env: &Env<'_>) -> Result<CommandOutc
             };
             let sel = work.state.selection.clone();
             let linear_light = work.state.blend_space == BlendSpace::Linear;
-            fill_layer(work.state.layer_mut(layer).expect("checked"), color_u8(color), sel.as_deref(), linear_light);
+            let rgba = color_u8_in(work.state.format, color);
+            fill_layer(work.state.layer_mut(layer).expect("checked"), rgba, sel.as_deref(), linear_light);
             work.mark_dirty(rect);
         }
         Command::ApplyFilter { layer, filter, region, .. } => {
@@ -644,7 +659,8 @@ impl ImageAccess for WorkImage<'_> {
 
     fn layer_format(&self, layer: LayerId) -> Result<PixelFormat> {
         self.layer(layer)?;
-        Ok(PixelFormat::RGBA8)
+        // 儲存永遠是 RGBA8;灰階文件的像素 R = G = B,所以回報文件的格式,程序才知道顏色要先轉灰階。
+        Ok(self.work.state.format)
     }
 
     fn layer_rect(&self, layer: LayerId) -> Result<Rect> {
@@ -770,11 +786,12 @@ fn stroke_segment(work: &mut Work, samples: &[StrokeSample], doc: DocId) -> Resu
     };
     let sel = work.state.selection.clone();
     let linear_light_doc = work.state.blend_space == BlendSpace::Linear;
+    let format = work.state.format;
     let result = (|| -> Result<()> {
         let layer = work.state.layer_mut(stroke.layer).ok_or(EngineError::LayerNotFound(doc, stroke.layer))?;
         let off = layer.offset;
         let mut dirty: Option<Rect> = None;
-        let rgba = color_u8(stroke.brush.color);
+        let rgba = color_u8_in(format, stroke.brush.color);
         let linear_light = linear_light_doc;
         for s in samples {
             let (x, y) = (s.pos.0 - off.x as f32, s.pos.1 - off.y as f32);
