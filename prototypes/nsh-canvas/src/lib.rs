@@ -145,15 +145,35 @@ struct NewDraft {
     fill: app_core::new_image::Fill,
     /// Colour space: grayscale instead of RGB.
     gray: bool,
+    /// Precision: 16-bit integer instead of 8-bit.
+    deep: bool,
     advanced: bool,
     /// The size asked for is above `NEW_IMAGE_CONFIRM_BYTES` and the question is showing.
     confirm: bool,
 }
 
+impl NewDraft {
+    /// The pixel format the new document gets.
+    fn format(&self) -> gimp_engine::PixelFormat {
+        use gimp_engine::PixelFormat as F;
+        match (self.gray, self.deep) {
+            (false, false) => F::RGBA8,
+            (true, false) => F::GRAY_A8,
+            (false, true) => F::RGBA16,
+            (true, true) => F::GRAY_A16,
+        }
+    }
+
+    /// What the engine stores per pixel: RGBA, 1 or 2 bytes a channel.
+    fn bytes_per_pixel(&self) -> u64 {
+        if self.deep { 8 } else { 4 }
+    }
+}
+
 impl Default for NewDraft {
     fn default() -> Self {
         // GIMP's default template: 1920 × 1080 pixels at 300 ppi, filled with the background colour.
-        Self { template: None, w: 1920.0, h: 1080.0, xres: 300.0, yres: 300.0, linked: true, unit: gimp_engine::Unit::Pixel, res_unit: gimp_engine::Unit::Inch, fill: Default::default(), gray: false, advanced: false, confirm: false }
+        Self { template: None, w: 1920.0, h: 1080.0, xres: 300.0, yres: 300.0, linked: true, unit: gimp_engine::Unit::Pixel, res_unit: gimp_engine::Unit::Inch, fill: Default::default(), gray: false, deep: false, advanced: false, confirm: false }
     }
 }
 
@@ -1821,7 +1841,7 @@ fn save_xcf_as() {
 fn create_new() {
     let d = global::<NewDraft>().get();
     let size = (d.w.max(1.0) as u32, d.h.max(1.0) as u32);
-    let bytes = size.0 as u64 * size.1 as u64 * 4;
+    let bytes = size.0 as u64 * size.1 as u64 * d.bytes_per_pixel();
     if bytes > NEW_IMAGE_MAX_BYTES {
         global::<FileStatus>().set(FileStatus("The image is too large".into()));
         global::<NewOpen>().set(NewOpen(false));
@@ -1844,7 +1864,7 @@ fn create_new() {
     global::<FileStatus>().set(FileStatus("Creating image".into()));
     let _ = spawn(async move {
         let made = blocking(move || {
-            let s = Session::new_blank(size, res, d.unit, color, if d.gray { gimp_engine::PixelFormat::GRAY_A8 } else { gimp_engine::PixelFormat::RGBA8 });
+            let s = Session::new_blank(size, res, d.unit, color, d.format());
             s.set_color(false, fg);
             s.set_color(true, bg);
             prepare_session(&s);
@@ -2080,7 +2100,7 @@ fn new_dialog() -> impl IntoElement {
         let (w, h) = (d.w as u64, d.h as u64);
         let r = |v: f64| (v * 1000.0).round() / 1000.0;
         let ppi = if d.xres == d.yres { format!("{} ppi", r(d.xres)) } else { format!("{} × {} ppi", r(d.xres), r(d.yres)) };
-        format!("{w} × {h} pixels · {ppi} · {}", memory_text(w * h * 4))
+        format!("{w} × {h} pixels · {ppi} · {}", memory_text(w * h * d.bytes_per_pixel()))
     })
     .text_color(rgb(MUTED));
     let fills = app_core::new_image::Fill::ALL
@@ -2133,10 +2153,13 @@ fn new_dialog() -> impl IntoElement {
                 let res_unit = dropdown(select_trigger(96.0, || res_unit_name(draft().res_unit)), res_units);
                 let spaces = [("RGB color", false), ("Grayscale", true)].map(|(name, gray)| entry(name, move || edit_new(|d| d.gray = gray))).into();
                 let space = dropdown(select_trigger(FILL_W, || if draft().gray { "Grayscale" } else { "RGB color" }.to_owned()), spaces);
+                let depths = [("8-bit integer", false), ("16-bit integer", true)].map(|(name, deep)| entry(name, move || edit_new(|d| d.deep = deep))).into();
+                let depth = dropdown(select_trigger(FILL_W, || if draft().deep { "16-bit integer" } else { "8-bit integer" }.to_owned()), depths);
                 view()
                     .flex_col()
                     .gap(px(GAP))
                     .child(form_row("Color space", space))
+                    .child(form_row("Precision", depth))
                     .child(form_row("X resolution", view().flex_row().items_center().gap(px(GAP)).child(res(true)).child(res_unit)))
                     .child(form_row(
                         "Y resolution",
@@ -2160,7 +2183,7 @@ fn new_dialog() -> impl IntoElement {
         .child(summary)
         .child(form_row("Fill", fill))
         .child(advanced)
-        .child(when(|| draft().confirm, || text(|| format!("The image needs about {}.", memory_text({ let d = draft(); d.w as u64 * d.h as u64 * 4 }))).text_color(rgb(MUTED))))
+        .child(when(|| draft().confirm, || text(|| format!("The image needs about {}.", memory_text({ let d = draft(); d.w as u64 * d.h as u64 * d.bytes_per_pixel() }))).text_color(rgb(MUTED))))
         .child(
             view()
                 .flex_row()

@@ -101,3 +101,11 @@ fn save_runs_as_a_task_and_remembers_the_file_only_when_it_worked() {
     assert_eq!(s.model().file.as_deref(), Some(path.display().to_string().as_str()));
     assert!(!s.model().dirty);
 }
+
+#[test]
+fn a_16_bit_document_opens_as_a_session() {
+    let white = gimp_engine::Rgba { r: 1.0, g: 1.0, b: 1.0, a: 1.0 };
+    let s = Session::new_blank((40, 20), Resolution::default(), Unit::Pixel, Some(white), PixelFormat::RGBA16);
+    let ws = Workspace::new(s);
+    assert_eq!(ws.len(), 1, "the document is open");
+}
