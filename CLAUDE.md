@@ -71,3 +71,22 @@ $env:CANVAS_BENCH = 1; .\target\release\nsh-canvas.exe    # 結果寫 bench-nsh.
 - **用 PowerShell 改含中文的檔案時,不要用預設編碼讀寫**(`Get-Content`/`Set-Content` 會把 UTF-8 弄壞並吞換行)。用 Edit 工具,或 `[IO.File]::ReadAllText(path, [Text.Encoding]::UTF8)` 搭配無 BOM 的 UTF-8 寫回。
 - GPUI 要求最新 stable Rust(其 `rust-toolchain.toml` 指定 1.100.0),已安裝 1.100.1。NSH 的 wgpu 是 30 版,API 以其 `nsh-gpu` 重新匯出的 `wgpu` 為準。
 - 原型輸出的 `bench-*.txt`、`out.txt`、`err.txt` 已在 `.gitignore`。
+
+## NSH 前端的版面原則(`prototypes/nsh-canvas`,草稿見 `docs/uiv2.png`、`docs/color_picker.png`)
+
+- **整體版面**:上方選單列;中間由左到右是工具列、文件區(分頁、尺規、畫布)、右側面板;最下方狀態列。右側上半是**工具面板**,下半是圖層面板。沒有獨立的屬性列。
+- **工具面板隨目前工具切換,不是固定內容**:要顏色的工具(筆刷、鉛筆、油漆桶、吸色)有 `Color` 與 `Settings` 兩個分頁,其餘工具只顯示設定、不顯示分頁列。判斷在 `uses_color()`,新增用顏色的工具時要加進去。
+- **`Settings` 分頁**:最上面是工具名稱,同組有多個工具時它就是切換組內工具的下拉選單(工具列按鈕代表一組,顯示該組最近用的工具);其下各選項由上而下排,控制項依參數型態選:範圍數值用滑桿加輸入框(`value_field`)、列舉用按鈕組或下拉、數字用輸入框、布林用開關按鈕。選項從 `app-core` 的選項規格與 GIMP 的工具選項而來,不在前端另編一份。
+- **透明度跟顏色一起**:`Color` 分頁含 Alpha(`Model.foreground_alpha` / `background_alpha`),繪製時引擎把顏色的 Alpha 乘進去;用顏色的工具因此**不顯示 Opacity 選項**(與 GIMP 不同,GIMP 的筆刷不透明度是獨立的工具選項);沒有顏色的橡皮擦保留 Opacity。
+- **色票**:2 行 × 每行 10 格(依側欄寬度決定,不是 11);每格是不同的常用色。
+- **狀態列只放**:背景工作進度與訊息(含 Cancel)、游標在影像上的座標、縮放比例。縮放、格線、Undo/Redo 都在選單裡,不在畫面上放按鈕。
+- **尺規**單位沿用文件的單位(Edit > Settings > Layout:px / in / cm / mm / pt / pc),不另設全域單位;換算靠文件解析度。
+- **輸入欄位標準**(`theme.rs` 的 `FIELD_H` / `FIELD_S` / `FIELD_L`):高度 32 px、`px_2`、底色 `BTN`、1 px `BORDER` 邊框;寬度只有短欄(56,短數字)與寬欄(72,座標、尺寸)兩種。數字欄一律用 `number_field(...)`,十六進位欄用同一組常數,**不要在呼叫處各自寫 `input_style`**。NSH 本身沒有統一的欄位外觀,統一要靠這裡。
+- **間距**:區塊(面板、列、對話框)內部 padding 一律 16(`PAD`),元件與元件之間 gap 一律 8(`GAP`),用 `.p(px(PAD))`、`.gap(px(GAP))`,不用 `gap_1`/`p_2` 這類檔位。按鈕、輸入欄位自己的內距不在此列。選單彈出視窗是例外,內距 4(`MENU_PAD`)。色票格整個算一個元件(與鄰近元件 `GAP`),格內色票之間是 4(`SWATCH_GAP`)。滑桿的拉把會超出軌道半個圓,所以滑桿左右各留 6 px(拉把半徑)邊距,否則拉把會貼住旁邊的輸入欄位。
+- **顏色與尺寸集中在 `theme.rs`**,版面程式碼不直接寫數值(尺規厚度等僅用於單一元件的常數除外)。
+
+## Reference
+
+GIMP Source Code: "D:\GitHub\gimp-master"
+GIMP GEGL Source Code: "D:\GitHub\gegl"
+NSH Source Code: "D:\GitHub\nsh-main"

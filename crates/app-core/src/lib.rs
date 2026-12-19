@@ -139,6 +139,9 @@ pub struct Model {
     /// The XCF file the document was opened from or saved to (Save writes here); `None` = never saved.
     pub file: Option<String>,
     pub background: [u8; 3],
+    /// Alpha of the two colours (0..1): the colour chooser edits it with the colour.
+    pub foreground_alpha: f32,
+    pub background_alpha: f32,
 }
 
 /// What fills the space an offset leaves (`GimpOffsetType` without the wrap flag).
@@ -529,7 +532,7 @@ impl Session {
             doc,
             size: Mutex::new(size),
             events: Mutex::new(events),
-            model: Mutex::new(Model { brush_size: 24.0, brush_opacity: 1.0, brush_hardness: 0.5, brush_spacing: 0.1, brush_name: "round".into(), brush_names: vec!["round".into()], blur_radius: 12.0, select_radius: 5, snap_to_guides: true, ..Default::default() }), // stabilizer: StabilizerKind::default() = Smooth
+            model: Mutex::new(Model { brush_size: 24.0, brush_opacity: 1.0, brush_hardness: 0.5, brush_spacing: 0.1, brush_name: "round".into(), brush_names: vec!["round".into()], blur_radius: 12.0, select_radius: 5, snap_to_guides: true, foreground_alpha: 1.0, background_alpha: 1.0, ..Default::default() }), // stabilizer: StabilizerKind::default() = Smooth
             task: Mutex::new(None),
             task_label: Mutex::new(String::new()),
             pending_save: Mutex::new(None),
@@ -666,6 +669,8 @@ impl Session {
             unit: info.unit,
             file: s.file.lock().unwrap().as_ref().map(|p| p.display().to_string()),
             background: m.background,
+            foreground_alpha: m.foreground_alpha,
+            background_alpha: m.background_alpha,
         };
         if next != *m {
             *m = Model { serial: m.serial + 1, ..next };
@@ -803,7 +808,7 @@ impl Session {
 
     /// Mirrors the host's state into the model (a stroke is open, the active tool's size and stabilizer).
     fn sync_tool_state(&self) {
-        let (busy, size, opacity, tip, shape, stab, rows, running, colors) = {
+        let (busy, size, opacity, tip, shape, stab, rows, running, colors, alphas) = {
             let h = self.0.host.lock().unwrap();
             let opts = h.option_values().map(|(_, o)| o);
             let rows: Vec<OptionRow> = h
@@ -858,7 +863,7 @@ impl Session {
                     _ => None,
                 });
             let rgb = |c: Rgba| [c.r, c.g, c.b].map(|v| (v.clamp(0.0, 1.0) * 255.0).round() as u8);
-            (h.busy(), size, opacity, tip, shape, stab, rows, running, (rgb(h.foreground()), rgb(h.background())))
+            (h.busy(), size, opacity, tip, shape, stab, rows, running, (rgb(h.foreground()), rgb(h.background())), (h.foreground().a, h.background().a))
         };
         // A running executor command shows its label like the engine tasks do (no progress is reported).
         let engine_task = self.0.task.lock().unwrap().is_some();
@@ -866,6 +871,7 @@ impl Session {
             m.stroking = busy;
             m.tool_options = rows;
             (m.foreground, m.background) = colors;
+            (m.foreground_alpha, m.background_alpha) = alphas;
             m.has_brush = size.is_some();
             if !engine_task {
                 m.task = running.map(|label| TaskView { fraction: -1.0, label });

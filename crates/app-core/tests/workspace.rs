@@ -42,6 +42,22 @@ fn closing_keeps_the_active_document_and_never_empties_the_workspace() {
 }
 
 #[test]
+fn a_workspace_can_start_without_documents() {
+    let ws = Workspace::empty(blank(1));
+    assert!(ws.is_empty());
+    assert!(ws.tabs().is_empty());
+    // 沒有文件時目前的是看不見的空白;第一份加進來後它成為目前的,空白就不再出現。
+    assert_eq!(ws.active().image_size(), (1, 10));
+    let e0 = ws.epoch();
+    ws.add(blank(20));
+    assert_eq!((ws.is_empty(), ws.len(), ws.active_index()), (false, 1, 0));
+    assert_eq!(ws.active().image_size(), (20, 10));
+    assert!(ws.epoch() > e0);
+    // 沒有文件時關閉什麼也不做。
+    assert!(!Workspace::empty(blank(1)).close(0));
+}
+
+#[test]
 fn tabs_show_names_and_unsaved_marks() {
     let ws = Workspace::new(blank(10));
     assert!(!ws.tabs()[0].dirty);

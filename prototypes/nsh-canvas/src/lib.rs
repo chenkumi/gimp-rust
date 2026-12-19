@@ -37,10 +37,13 @@ static OPEN_ERROR: OnceLock<String> = OnceLock::new();
 
 /// The open documents (tabs), shared by the UI thread and the render thread.
 pub fn workspace() -> &'static Workspace {
-    WORKSPACE.get_or_init(|| {
-        let s = new_session();
-        prepare_session(&s);
-        Workspace::new(s)
+    WORKSPACE.get_or_init(|| match start_session() {
+        Some(s) => {
+            prepare_session(&s);
+            Workspace::new(s)
+        }
+        // Start without a document: File > New / Open add the first one.
+        None => Workspace::empty(Session::new_blank((1, 1), Default::default(), Default::default(), None)),
     })
 }
 
@@ -58,7 +61,8 @@ fn prepare_session(s: &Session) {
     }
 }
 
-fn new_session() -> Session {
+/// The document to start on: `--open`, `--new`, or the demo image when a benchmark runs; `None` = no document.
+fn start_session() -> Option<Session> {
     {
         let (w, h) = image_size_from_env();
         let t = Instant::now();
@@ -66,7 +70,7 @@ fn new_session() -> Session {
         let args: Vec<String> = std::env::args().collect();
         if let Some(path) = args.iter().position(|a| a == "--open").and_then(|i| args.get(i + 1)) {
             match Session::open(path.into()) {
-                Ok(s) => return s,
+                Ok(s) => return Some(s),
                 Err(e) => {
                     eprintln!("cannot open {path}: {e}");
                     let _ = OPEN_ERROR.set(format!("Cannot open {path}: {e}"));
@@ -76,13 +80,17 @@ fn new_session() -> Session {
         if let Some(spec) = args.iter().position(|a| a == "--new").and_then(|i| args.get(i + 1)) {
             if let Some((size, res, unit, transparent)) = parse_new_spec(spec) {
                 let bg = (!transparent).then_some(gimp_engine::Rgba { r: 1.0, g: 1.0, b: 1.0, a: 1.0 });
-                return Session::new_blank(size, res, unit, bg);
+                return Some(Session::new_blank(size, res, unit, bg));
             }
             eprintln!("bad --new value: {spec}");
         }
+        // The benchmarks need the demo image.
+        if std::env::var_os("CANVAS_SCENARIO").is_none() && std::env::var_os("CANVAS_BENCH").is_none() {
+            return None;
+        }
         let s = Session::new(w, h);
         eprintln!("session ready in {:.0} ms ({w}x{h})", t.elapsed().as_secs_f32() * 1e3);
-        s
+        Some(s)
     }
 }
 
@@ -226,6 +234,21 @@ struct ZoomPct(f32);
 #[derive(Clone, Default, PartialEq)]
 struct EditBg(bool);
 
+/// The tool panel shows its Settings tab (instead of Color) when the tool has both.
+#[derive(Clone, Default, PartialEq)]
+struct ShowSettings(bool);
+
+/// No document is open (the tab strip is empty).
+fn no_document() -> bool {
+    global::<Tabs>().get().0.is_empty()
+}
+
+/// The tools that paint with the colours: their panel has a Color tab next to Settings.
+fn uses_color() -> bool {
+    !global::<Hand>().get().0
+        && model().tool_id.as_ref().is_some_and(|t| matches!(t.0.as_str(), paint::PAINTBRUSH | paint::PENCIL | bucket_fill::BUCKET_FILL | color_picker::COLOR_PICKER))
+}
+
 /// The tool each toolbox group last showed (index into its tools).
 #[derive(Clone, Default, PartialEq)]
 struct Recent([usize; 13]);
@@ -287,7 +310,7 @@ struct Hover(Option<[f32; 2]>);
 #[derive(Clone, Default, PartialEq)]
 struct FileStatus(String);
 
-/// Which side panel sections are folded: bit 0 colour, bit 1 layers.
+/// Which side panel sections are folded: the layers (mask 2).
 #[derive(Clone, Default, PartialEq)]
 struct Folded(u8);
 
@@ -507,6 +530,9 @@ fn tool_touch(e: &nsh_core::TouchEvent) {
     use app_core::tool::{Button, Mods, PointerSample, PointerSource, RawPointer};
     use nsh_core::{PointerType, TouchPhase};
     let Some(p) = e.points.iter().find(|p| p.changed).or(e.points.first()) else { return };
+    if workspace().is_empty() {
+        return;
+    }
     let vp = effective_vp();
     let pos = (p.page.x.0, p.page.y.0);
     if global::<Hand>().get().0 {
@@ -767,23 +793,13 @@ fn field_widget(item: ReadSignal<app_core::tool::ToolField>, _index: ReadSignal<
     view()
         .flex_row()
         .items_center()
-        .gap_1()
+        .gap(px(GAP))
         .child(text(move || item.get().label.to_owned()).text_color(rgb(TEXT)))
         .child(
-            number_input()
-                .value(move || Some(item.get().value))
-                .min(Some(now.min))
-                .max(Some(now.max))
-                .input_style(|s| s.w(px(72.0)).text_color(rgb(TEXT)).bg(rgb(BTN)))
-                .on_change(move |v: &Option<f64>| {
-                    if let Some(v) = *v {
-                        session().set_tool_field(item.get_untracked().name, v);
-                        refresh_model();
-                    }
-                })
-                // Keys typed here are not tool shortcuts.
-                .on_focus(|| global::<ChooserOpen>().set(ChooserOpen(true)))
-                .on_blur(|| global::<ChooserOpen>().set(ChooserOpen(false))),
+            number_field(FIELD_L, move || Some(item.get().value), Some(now.min), Some(now.max), move |v| {
+                session().set_tool_field(item.get_untracked().name, v);
+                refresh_model();
+            }),
         )
 }
 
@@ -806,8 +822,9 @@ fn pending_fields() -> impl IntoElement {
     };
     view()
         .flex_row()
+        .flex_wrap()
         .items_center()
-        .gap_2()
+        .gap(px(GAP))
         .child(each(|| global::<Fields>().get().0, |f: &app_core::tool::ToolField| f.name, field_widget))
         .child(action("Apply", app_core::tool::Key::Enter))
         .child(action("Cancel", app_core::tool::Key::Escape))
@@ -834,31 +851,25 @@ fn option_widget(item: ReadSignal<app_core::OptionRow>, _index: ReadSignal<usize
     let number = view()
         .flex_row()
         .items_center()
-        .gap_1()
+        .gap(px(GAP))
         .child(text(move || item.get().label).text_color(rgb(TEXT)))
         .child(
-            number_input()
-                .value(move || match item.get().value {
+            number_field(
+                FIELD_L,
+                move || match item.get().value {
                     OptionValue::Float { value, .. } => Some(value),
                     _ => None,
-                })
-                .min(match item.get_untracked().value {
+                },
+                match item.get_untracked().value {
                     OptionValue::Float { min, .. } => Some(min),
                     _ => None,
-                })
-                .max(match item.get_untracked().value {
+                },
+                match item.get_untracked().value {
                     OptionValue::Float { max, .. } => Some(max),
                     _ => None,
-                })
-                .input_style(|s| s.w(px(72.0)).text_color(rgb(TEXT)).bg(rgb(BTN)))
-                .on_change(move |v: &Option<f64>| {
-                    if let Some(v) = *v {
-                        set_option(&item.get_untracked().name, gimp_engine::Value::Float(v));
-                    }
-                })
-                // Keys typed here are not tool shortcuts.
-                .on_focus(|| global::<ChooserOpen>().set(ChooserOpen(true)))
-                .on_blur(|| global::<ChooserOpen>().set(ChooserOpen(false))),
+                },
+                move |v| set_option(&item.get_untracked().name, gimp_engine::Value::Float(v)),
+            ),
         );
     let choices = move || {
         let row = item.get();
@@ -875,7 +886,8 @@ fn option_widget(item: ReadSignal<app_core::OptionRow>, _index: ReadSignal<usize
     };
     view()
         .flex_row()
-        .gap_1()
+        .flex_wrap()
+        .gap(px(GAP))
         .child(each(choices, |c: &(String, String, String, bool)| c.1.clone(), choice_button))
         .child(when(move || matches!(item.get().value, OptionValue::Bool(_)), move || toggle.clone()))
         .child(when(move || matches!(item.get().value, OptionValue::Float { .. }), move || number.clone()))
@@ -892,8 +904,15 @@ fn choice_button(item: ReadSignal<(String, String, String, bool)>, _index: ReadS
         .child(text(move || item.get().2).text_color(rgb(TEXT)))
 }
 
-/// The colour panel: saturation / brightness area, hue slider, the two colours, a hex field and a few swatches.
-/// It edits the foreground colour, or the background after pressing that swatch.
+/// Twenty common colours, two rows of ten.
+const PALETTE: [u32; 20] = [
+    0x000000, 0xffffff, 0x7f7f7f, 0xc3c3c3, 0x880015, 0xed1c24, 0xff7f27, 0xfff200, 0xffc90e, 0xb97a57, //
+    0x22b14c, 0xb5e61d, 0x00a2e8, 0x99d9ea, 0x3f48cc, 0x7092be, 0xa349a4, 0xc8bfe7, 0xffaec9, 0xefe4b0,
+];
+
+/// The Color tab: saturation / brightness area with the hue slider, the common colours, the two colours with a hex field
+/// and the picker, and the alpha. It edits the foreground colour, or the background after pressing that swatch. The alpha
+/// belongs to the colour (painting multiplies it with the brush), so the painting tools have no opacity option of their own.
 fn color_panel() -> impl IntoElement {
     let editing_bg = || global::<EditBg>().get().0;
     let color_of = |background: bool| {
@@ -901,44 +920,56 @@ fn color_panel() -> impl IntoElement {
         let [r, g, b] = if background { m.background } else { m.foreground };
         rgb(u32::from_be_bytes([0, r, g, b]))
     };
+    let alpha = move || {
+        let m = model();
+        if editing_bg() { m.background_alpha } else { m.foreground_alpha }
+    };
     let swatch = move |background: bool| {
         view()
             .focusable(true)
-            .w(px(28.0))
-            .h(px(28.0))
+            .w(px(FIELD_H))
+            .h(px(FIELD_H))
             .border_2()
             .border_color(move || rgb(if editing_bg() == background { 0xffffff } else { BORDER }))
             .bg(move || color_of(background))
             .on_press(move || global::<EditBg>().set(EditBg(background)))
     };
-    let palette = [0xf5ece4u32, 0xf4a98b, 0xf5b83d, 0x76803a, 0x26a69a, 0x1475b0, 0x6fa3ff, 0x6e6275];
-    let mut row = view().flex_row().gap_2();
-    for c in palette {
-        row = row.child(view().focusable(true).w(px(24.0)).h(px(24.0)).bg(rgb(c)).on_press(move || {
-            let [_, r, g, b] = c.to_be_bytes();
-            let c = gimp_engine::Rgba { r: r as f32 / 255.0, g: g as f32 / 255.0, b: b as f32 / 255.0, a: 1.0 };
-            session().set_color(editing_bg(), c);
-            refresh_model();
-        }));
+    // Sets the colour being edited, keeping its alpha.
+    let set_rgb = move |r: f32, g: f32, b: f32| {
+        session().set_color(editing_bg(), gimp_engine::Rgba { r, g, b, a: alpha() });
+        refresh_model();
+    };
+    // The whole grid is one component (`GAP` to its neighbours); the swatches in it are `SWATCH_GAP` apart.
+    let mut swatches = view().flex_col().gap(px(SWATCH_GAP));
+    for line in PALETTE.chunks(10) {
+        let mut row = view().flex_row().gap(px(SWATCH_GAP));
+        for &c in line {
+            row = row.child(view().focusable(true).flex_1().h(px(24.0)).bg(rgb(c)).on_press(move || {
+                let [_, r, g, b] = c.to_be_bytes();
+                set_rgb(r as f32 / 255.0, g as f32 / 255.0, b as f32 / 255.0);
+            }));
+        }
+        swatches = swatches.child(row);
     }
     color_picker_widget()
         .value(move || Some(Hsla::from(color_of(editing_bg()))))
         .on_change(move |e: &ColorPickerEvent| {
             if let ColorPickerEvent::Change(value, _) = e {
                 let c = nsh_core::Rgba::from(*value);
-                session().set_color(editing_bg(), gimp_engine::Rgba { r: c.r, g: c.g, b: c.b, a: 1.0 });
-                refresh_model();
+                set_rgb(c.r, c.g, c.b);
             }
         })
         .child(
             view()
                 .flex_col()
-                .gap_2()
-                .p_2()
+                .gap(px(GAP))
+                .p(px(PAD))
+                // The area's thumb sticks out by its radius (6): from the thumb's edge to the swatches is `PAD`.
                 .child(
                     view()
                         .flex_row()
-                        .gap_2()
+                        .gap(px(GAP))
+                        .mb(px(6.0 + PAD - GAP))
                         .child(color_area().accessibility_label("Saturation and brightness").flex_1().h(px(150.0)).thumb_style(|s| s.size(px(12.0)).rounded(px(6.0)).border_2().border_color(rgb(0xffffff))))
                         .child(
                             color_slider()
@@ -953,23 +984,16 @@ fn color_panel() -> impl IntoElement {
                                 .thumb_style(|s| s.size(px(14.0)).rounded(px(7.0)).border_2().border_color(rgb(0xffffff))),
                         ),
                 )
+                .child(swatches)
                 .child(
                     view()
                         .flex_row()
                         .items_center()
-                        .gap_2()
+                        .gap(px(GAP))
                         .child(swatch(false))
                         .child(swatch(true))
                         .child(
-                            color_field()
-                                .accessibility_label("Hex colour")
-                                .flex_1()
-                                .h(px(32.0))
-                                .px_2()
-                                .bg(rgb(BTN))
-                                .border_1()
-                                .border_color(rgb(BORDER))
-                                .text_color(rgb(TEXT)),
+                            color_field().accessibility_label("Hex colour").flex_1().h(px(FIELD_H)).px_2().bg(rgb(BTN)).border_1().border_color(rgb(BORDER)).text_color(rgb(TEXT)),
                         )
                         .child(button()
                             .w(px(HIT))
@@ -982,7 +1006,66 @@ fn color_panel() -> impl IntoElement {
                             .on_press(|| set_tool(&ToolId::new(color_picker::COLOR_PICKER)))
                             .child(icon("picker", 20.0))),
                 )
-                .child(row),
+                .child(value_field("", "%", move || (alpha() * 100.0).round() as f64, (0.0, 100.0), 100.0, move |v| {
+                    let s = session();
+                    let c = if editing_bg() { s.host().background() } else { s.host().foreground() };
+                    s.set_color(editing_bg(), gimp_engine::Rgba { a: (v / 100.0) as f32, ..c });
+                    refresh_model();
+                })),
+        )
+}
+
+/// The Settings tab: the tool (and the others of its group), then its options one under the other.
+fn settings_panel(labels: Rc<HashMap<String, String>>) -> impl IntoElement {
+    let float_controls = view()
+        .flex_row()
+        .flex_wrap()
+        .gap(px(GAP))
+        .child(chip(|| "Anchor".into(), || false, || dispatch(Intent::AnchorFloating)))
+        .child(chip(|| "Cancel float".into(), || false, || dispatch(Intent::CancelFloating)));
+    view()
+        .flex_col()
+        .gap(px(GAP))
+        .p(px(PAD))
+        .child(when(|| global::<Hand>().get().0, || text(|| "Pan").text_color(rgb(TEXT))))
+        .child(tool_switcher(labels))
+        .child(when(|| !global::<Hand>().get().0 && model().has_brush, brush_fields))
+        .child(view().flex_col().gap(px(GAP)).child(each(
+            || if global::<Hand>().get().0 { vec![] } else { model().tool_options },
+            |o: &app_core::OptionRow| o.name.clone(),
+            option_widget,
+        )))
+        .child(when(|| !global::<Hand>().get().0 && model().tool_id.as_ref().is_some_and(|t| t.0 == MAGNIFY), zoom_controls))
+        .child(when(|| !global::<Fields>().get().0.is_empty(), pending_fields))
+        .child(when(|| model().layers.iter().any(|l| l.floating), move || float_controls.clone()))
+}
+
+/// The panel of the active tool: Color and Settings tabs for a tool that paints, else just its settings.
+fn tool_panel(labels: Rc<HashMap<String, String>>) -> impl IntoElement {
+    let tab = |label: &'static str, settings: bool| {
+        button()
+            .flex_1()
+            .h(px(32.0))
+            .flex_row()
+            .items_center()
+            .justify_center()
+            .bg(move || rgb(if global::<ShowSettings>().get().0 == settings { BTN } else { PANEL }))
+            .on_press(move || global::<ShowSettings>().set(ShowSettings(settings)))
+            .child(text(move || label).text_color(rgb(TEXT)))
+    };
+    let tabs = view().flex_row().child(tab("Color", false)).child(tab("Settings", true));
+    let settings_shown = || !uses_color() || global::<ShowSettings>().get().0;
+    view()
+        .flex_1()
+        .flex_col()
+        .min_h(px(0.0))
+        .child(when(uses_color, move || tabs.clone()))
+        .child(
+            scroll()
+                .flex_1()
+                .min_h(px(0.0))
+                .child(when(move || !settings_shown(), color_panel))
+                .child(when(settings_shown, move || settings_panel(labels.clone()))),
         )
 }
 
@@ -1020,11 +1103,24 @@ fn icon_button(name: &'static str, enabled: impl Fn() -> bool + Clone + 'static,
         .child(view().text_color(move || rgb(if on() { TEXT } else { MUTED })).child(icon(name, ICON)))
 }
 
-fn separator() -> impl IntoElement {
-    view().w(px(1.0)).h(px(24.0)).bg(rgb(BORDER))
+/// The standard number field (`FIELD_S` or `FIELD_L` wide; the height, padding, colours and border are `theme`'s field
+/// standard, which the hex field shares). Keys typed in it are not tool shortcuts. `set` gets the typed number.
+fn number_field(width: f32, value: impl Fn() -> Option<f64> + 'static, min: Option<f64>, max: Option<f64>, set: impl Fn(f64) + 'static) -> impl IntoElement {
+    number_input()
+        .value(value)
+        .min(min)
+        .max(max)
+        .input_style(move |s| s.w(px(width)).h(px(FIELD_H)).px_2().text_color(rgb(TEXT)).bg(rgb(BTN)).border_1().border_color(rgb(BORDER)))
+        .on_change(move |v: &Option<f64>| {
+            if let Some(v) = *v {
+                set(v);
+            }
+        })
+        .on_focus(|| global::<ChooserOpen>().set(ChooserOpen(true)))
+        .on_blur(|| global::<ChooserOpen>().set(ChooserOpen(false)))
 }
 
-/// A number field with the same value on a slider: `value` and `set` are in the field's unit.
+/// A label, a slider and a number field with the same value: `value` and `set` are in the field's unit.
 fn value_field(
     label: &'static str,
     unit: &'static str,
@@ -1035,41 +1131,29 @@ fn value_field(
 ) -> impl IntoElement {
     let (shown, on_slider) = (value.clone(), value);
     let (set_field, set_slider) = (set.clone(), set);
-    view()
-        .flex_row()
-        .items_center()
-        .gap_2()
-        .child(text(move || label).text_color(rgb(MUTED)))
-        .child(
-            number_input()
-                .value(move || Some(shown()))
-                .min(Some(range.0))
-                .max(Some(range.1))
-                .input_style(|s| s.w(px(56.0)).text_color(rgb(TEXT)).bg(rgb(BTN)))
-                .on_change(move |v: &Option<f64>| {
-                    if let Some(v) = *v {
-                        set_field(v);
-                    }
-                })
-                // Keys typed here are not tool shortcuts.
-                .on_focus(|| global::<ChooserOpen>().set(ChooserOpen(true)))
-                .on_blur(|| global::<ChooserOpen>().set(ChooserOpen(false))),
-        )
-        .child(text(move || unit).text_color(rgb(MUTED)))
-        .child(
+    let mut row = view().flex_row().items_center().gap(px(GAP));
+    if !label.is_empty() {
+        row = row.child(view().w(px(84.0)).child(text(move || label).text_color(rgb(MUTED))));
+    }
+    row.child(
             slider()
                 .min(range.0)
                 .max(slider_max)
                 .step(1.0)
                 .value(move || Some(SliderValue::Single(on_slider().min(slider_max))))
                 .on_change(move |v: &SliderValue| set_slider(v.start()))
-                .w(px(110.0))
+                .flex_1()
+                .mx(px(6.0))
                 .h(px(16.0))
                 .justify_center()
                 .track_style(|s| s.h(px(4.0)).rounded(px(2.0)).bg(rgb(BORDER)))
                 .range_style(|s| s.bg(rgb(BTN_ON)))
                 .thumb_style(|s| s.size(px(12.0)).rounded(px(6.0)).bg(rgb(0xffffff))),
         )
+        .child(
+            number_field(FIELD_S, move || Some(shown()), Some(range.0), Some(range.1), set_field),
+        )
+        .child(view().w(px(16.0)).child(text(move || unit).text_color(rgb(MUTED))))
 }
 
 /// One row of a menu.
@@ -1103,7 +1187,7 @@ fn popup(open: Signal<bool>, trigger: impl IntoElement + 'static, content: impl 
                 open.set(*now);
             }
         })
-        .popup_style(|s| s.bg(rgb(PANEL)).p_1().border_1().border_color(rgb(BORDER)))
+        .popup_style(|s| s.bg(rgb(PANEL)).p(px(MENU_PAD)).border_1().border_color(rgb(BORDER)))
         .trigger(trigger)
         .child(content)
 }
@@ -1135,23 +1219,12 @@ fn dropdown_with(open: Signal<bool>, trigger: impl IntoElement + 'static, entrie
                     .flex_row()
                     .items_center()
                     .justify_between()
-                    .gap_2()
+                    .gap(px(GAP))
                     .px(px(12.0))
                     .py(px(4.0))
                     .child(text(move || label).text_color(rgb(MUTED)))
                     .child(
-                        number_input()
-                            .value(move || Some(get()))
-                            .min(Some(range.0))
-                            .max(Some(range.1))
-                            .input_style(|s| s.w(px(64.0)).text_color(rgb(TEXT)).bg(rgb(BTN)))
-                            .on_change(move |v: &Option<f64>| {
-                                if let Some(v) = *v {
-                                    set(v);
-                                }
-                            })
-                            .on_focus(|| global::<ChooserOpen>().set(ChooserOpen(true)))
-                            .on_blur(|| global::<ChooserOpen>().set(ChooserOpen(false))),
+                        number_field(FIELD_L, move || Some(get()), Some(range.0), Some(range.1), move |v| set(v)),
                     ),
             ),
         };
@@ -1177,7 +1250,7 @@ fn switcher_for(g: usize, labels: Rc<HashMap<String, String>>) -> impl IntoEleme
         move || model().tool_id.as_ref().and_then(|t| labels.get(&t.0).cloned()).unwrap_or_default()
     };
     let slot = |label: Box<dyn Fn() -> String>| {
-        view().flex_row().items_center().gap_1().h(px(HIT)).px_2().text_color(rgb(TEXT)).child(text(move || label()).text_color(rgb(TEXT)))
+        view().flex_row().items_center().gap(px(GAP)).h(px(HIT)).px_2().text_color(rgb(TEXT)).child(text(move || label()).text_color(rgb(TEXT)))
     };
     let holder = view().flex_row().items_center();
     if tools.len() > 1 {
@@ -1197,25 +1270,27 @@ fn switcher_for(g: usize, labels: Rc<HashMap<String, String>>) -> impl IntoEleme
 /// The paintbrush controls of the property bar (shown only for tools that have them).
 fn brush_fields() -> impl IntoElement {
     view()
-        .flex_row()
-        .items_center()
-        .gap_2()
+        .flex_col()
+        .gap(px(GAP))
         .child(value_field("Size", "px", || model().brush_size as f64, (1.0, 1000.0), 200.0, |v| {
             set_option("size", gimp_engine::Value::Float(v))
         }))
-        .child(separator())
-        .child(value_field("Opacity", "%", || (model().brush_opacity * 100.0).round() as f64, (0.0, 100.0), 100.0, |v| {
-            set_option("opacity", gimp_engine::Value::Float(v / 100.0))
-        }))
-        .child(separator())
+        // A painting tool's opacity is the alpha of its colour (Color tab); the eraser has no colour.
+        .child(when(
+            || !uses_color(),
+            || {
+                value_field("Opacity", "%", || (model().brush_opacity * 100.0).round() as f64, (0.0, 100.0), 100.0, |v| {
+                    set_option("opacity", gimp_engine::Value::Float(v / 100.0))
+                })
+            },
+        ))
         .child(value_field("Hardness", "%", || (model().brush_hardness * 100.0).round() as f64, (0.0, 100.0), 100.0, |v| {
             set_option("hardness", gimp_engine::Value::Float(v / 100.0))
         }))
-        .child(separator())
         .child(brush_more())
 }
 
-/// The brush options the property bar has no room for.
+/// The brush options below size and hardness.
 /// Moves a mirror axis (document pixels; GIMP ignores positions outside the image).
 fn set_mirror_axis(x: Option<f64>, y: Option<f64>) {
     let (w, h) = session().image_size();
@@ -1243,12 +1318,10 @@ fn mirror_chip(label: &'static str, field: fn(&mut gimp_engine::command::Mirror)
 }
 
 fn brush_more() -> impl IntoElement {
-    let open = signal(false);
     let stabilizer = |label: &'static str, k: StabilizerKind| chip(move || label.to_string(), move || model().stabilizer == k, move || set_stabilizer(k));
-    let content = view()
+    view()
         .flex_col()
-        .gap_2()
-        .p_2()
+        .gap(px(GAP))
         .child(value_field("Spacing", "%", || (model().brush_spacing * 100.0).round() as f64, (1.0, 5000.0), 200.0, |v| {
             set_option("spacing", gimp_engine::Value::Float(v / 100.0))
         }))
@@ -1266,7 +1339,7 @@ fn brush_more() -> impl IntoElement {
                     chip(move || label.clone(), move || model().brush_name == n1, move || dispatch(Intent::PickBrush(n2.clone())))
                 };
                 // The names come from the library; the row is rebuilt when they change.
-                view().flex_row().flex_wrap().gap_1().child(each(|| model().brush_names.clone(), |n: &String| n.clone(), move |n: ReadSignal<String>, _i: ReadSignal<usize>| {
+                view().flex_row().flex_wrap().gap(px(GAP)).child(each(|| model().brush_names.clone(), |n: &String| n.clone(), move |n: ReadSignal<String>, _i: ReadSignal<usize>| {
                     let n = n.get_untracked();
                     pick(if n == "round" { "Round".to_string() } else { n.clone() }, n)
                 }))
@@ -1287,7 +1360,7 @@ fn brush_more() -> impl IntoElement {
             view()
                 .flex_row()
                 .flex_wrap()
-                .gap_1()
+                .gap(px(GAP))
                 .child(mirror_chip("Horizontal", |m| &mut m.horizontal, |m| m.horizontal))
                 .child(mirror_chip("Vertical", |m| &mut m.vertical, |m| m.vertical))
                 .child(mirror_chip("Central", |m| &mut m.point, |m| m.point))
@@ -1306,45 +1379,94 @@ fn brush_more() -> impl IntoElement {
             view()
                 .flex_row()
                 .flex_wrap()
-                .gap_1()
+                .gap(px(GAP))
                 .child(stabilizer("Raw", StabilizerKind::Raw))
                 .child(stabilizer("Curve", StabilizerKind::Curve))
                 .child(stabilizer("Smooth", StabilizerKind::Smooth))
                 .child(stabilizer("Smooth+Curve", StabilizerKind::SmoothCurve)),
-        );
-    popup(open, chip(|| "More".into(), || false, || {}), content)
+        )
 }
 
-const RULER: f32 = 14.0;
+const RULER: f32 = 22.0;
 
-/// A ruler strip: dragging from it creates a guide (the top one a horizontal guide, the left one a vertical guide). The
-/// strip sits right beside the canvas, so the canvas position is the touch position shifted by the strip's thickness.
-fn ruler(orientation: gimp_engine::Orientation) -> impl IntoElement {
-    let strip = view().bg(rgb(PANEL));
-    let strip = match orientation {
-        gimp_engine::Orientation::Horizontal => strip.h(px(RULER)).flex_1(),
-        gimp_engine::Orientation::Vertical => strip.w(px(RULER)),
+/// One graduation of a ruler: `label` is set on the major ones. `i` counts minor steps from zero.
+#[derive(Clone, PartialEq)]
+struct Tick {
+    i: i64,
+    at: f32,
+    label: Option<String>,
+}
+
+/// The graduations of a ruler in the document's unit (pixels, or inches, centimetres ... through its resolution): a
+/// labelled step of 1, 2 or 5 times a power of ten at least 60 points apart, split into minor steps.
+fn ruler_ticks(orientation: gimp_engine::Orientation) -> Vec<Tick> {
+    let (vp, size, m) = (effective_vp(), global::<ViewSize>().get(), model());
+    let (len, origin, ppi) = match orientation {
+        gimp_engine::Orientation::Horizontal => (size.0, vp.pan_x, m.resolution.x),
+        gimp_engine::Orientation::Vertical => (size.1, vp.pan_y, m.resolution.y),
     };
-    strip.on_touch(move |e: &nsh_core::TouchEvent| {
-        use nsh_core::TouchPhase;
-        let Some(p) = e.points.iter().find(|p| p.changed).or(e.points.first()) else { return };
-        let (x, y) = (p.location.x.0, p.location.y.0);
-        let at = match orientation {
-            gimp_engine::Orientation::Horizontal => (x, y - RULER),
-            gimp_engine::Orientation::Vertical => (x - RULER, y),
-        };
-        let img = effective_vp().screen_to_image(at.0, at.1);
-        let s = session();
-        match e.phase {
-            TouchPhase::Start => {
-                s.guide_new_begin(orientation);
-                s.guide_drag_to(img);
-            }
-            TouchPhase::Move => s.guide_drag_to(img),
-            TouchPhase::End => s.guide_drag_end(img),
-            _ => s.guide_drag_cancel(),
+    let zoom = vp.zoom as f64;
+    if len <= 0.0 || zoom <= 0.0 {
+        return Vec::new();
+    }
+    let unit = m.unit;
+    let at = |u: f64| (unit.to_pixels(u, ppi) * zoom) as f32 + origin;
+    let per_unit = unit.to_pixels(1.0, ppi) * zoom;
+    let min_step = 60.0 / per_unit;
+    let power = 10f64.powf(min_step.log10().floor());
+    let Some(step) = [1.0, 2.0, 5.0, 10.0].into_iter().map(|k| k * power).find(|s| *s >= min_step) else { return Vec::new() };
+    let split = if (step / power - 2.0).abs() < 1e-9 { 4 } else { 5 };
+    let minor = step / split as f64;
+    let digits = (-step.log10().floor()).max(0.0) as usize;
+    let from = unit.from_pixels(-(origin as f64) / zoom, ppi);
+    let to = unit.from_pixels((len as f64 - origin as f64) / zoom, ppi);
+    let (first, last) = ((from / minor).floor() as i64, (to / minor).ceil() as i64);
+    (first..=last)
+        .map(|i| Tick { i, at: at(i as f64 * minor), label: (i % split == 0).then(|| format!("{:.*}", digits, i as f64 * minor)) })
+        .collect()
+}
+
+/// A ruler strip with graduations. Dragging from it creates a guide (the top one a horizontal guide, the left one a
+/// vertical guide). The strip sits right beside the canvas, so the canvas position is the touch position shifted by the
+/// strip's thickness.
+fn ruler(orientation: gimp_engine::Orientation) -> impl IntoElement {
+    let horizontal = orientation == gimp_engine::Orientation::Horizontal;
+    let tick = move |item: ReadSignal<Tick>, _i: ReadSignal<usize>| {
+        let t = item.get_untracked();
+        let length = if t.label.is_some() { RULER * 0.4 } else { RULER * 0.2 };
+        let line = view().absolute().bg(rgb(MUTED));
+        let line = if horizontal { line.left(px(t.at)).bottom_0().w(px(1.0)).h(px(length)) } else { line.top(px(t.at)).right_0().h(px(1.0)).w(px(length)) };
+        let mut holder = view().absolute().top_0().left_0().right_0().bottom_0().pointer_events(nsh_core::PointerEvents::None).child(line);
+        if let Some(label) = t.label {
+            let label = text(move || label.clone()).text_color(rgb(MUTED)).text_xs().absolute();
+            holder = holder.child(if horizontal { label.left(px(t.at + 3.0)).top_0() } else { label.top(px(t.at + 1.0)).left_0() });
         }
-    })
+        holder
+    };
+    let strip = view().relative().bg(rgb(PANEL));
+    let strip = if horizontal { strip.h(px(RULER)).flex_1() } else { strip.w(px(RULER)) };
+    strip
+        .child(each(move || ruler_ticks(orientation), |t: &Tick| (t.i, t.at.round() as i32), tick))
+        .on_touch(move |e: &nsh_core::TouchEvent| {
+            use nsh_core::TouchPhase;
+            let Some(p) = e.points.iter().find(|p| p.changed).or(e.points.first()) else { return };
+            let (x, y) = (p.location.x.0, p.location.y.0);
+            let at = match orientation {
+                gimp_engine::Orientation::Horizontal => (x, y - RULER),
+                gimp_engine::Orientation::Vertical => (x - RULER, y),
+            };
+            let img = effective_vp().screen_to_image(at.0, at.1);
+            let s = session();
+            match e.phase {
+                TouchPhase::Start => {
+                    s.guide_new_begin(orientation);
+                    s.guide_drag_to(img);
+                }
+                TouchPhase::Move => s.guide_drag_to(img),
+                TouchPhase::End => s.guide_drag_end(img),
+                _ => s.guide_drag_cancel(),
+            }
+        })
 }
 
 /// One toolbox group: shows the tool used last in it and picks that tool. A group with several tools has a small
@@ -1403,7 +1525,7 @@ fn zoom_controls() -> impl IntoElement {
     view()
         .flex_row()
         .items_center()
-        .gap_1()
+        .gap(px(GAP))
         .child(view().w(px(1.0)).h(px(20.0)).mx(px(8.0)).bg(rgb(BTN)))
         .child(step("+", ViewAction::Step { out: false }))
         .child(step("−", ViewAction::Step { out: true }))
@@ -1454,8 +1576,8 @@ fn layer_row(item: ReadSignal<LayerRow>, _index: ReadSignal<usize>) -> impl Into
     view()
         .flex_row()
         .items_center()
-        .gap_2()
-        .px_2()
+        .gap(px(GAP))
+        .px(px(PAD))
         .h(px(48.0))
         .bg(move || rgb(if item.get().active { BTN_ON } else { PANEL }))
         .text_color(rgb(TEXT))
@@ -1485,7 +1607,7 @@ fn layer_row(item: ReadSignal<LayerRow>, _index: ReadSignal<usize>) -> impl Into
                 .flex_1()
                 .flex_row()
                 .items_center()
-                .gap_2()
+                .gap(px(GAP))
                 .h(px(44.0))
                 .on_press(move || dispatch(Intent::SelectLayer(item.get().id)))
                 .child(text(move || item.get().name).text_color(rgb(TEXT)))
@@ -1525,7 +1647,7 @@ fn layers_panel() -> impl IntoElement {
             .flex_row()
             .items_center()
             .justify_between()
-            .gap_1()
+            .gap(px(GAP))
             .w(px(130.0))
             .h(px(32.0))
             .px_2()
@@ -1540,36 +1662,29 @@ fn layers_panel() -> impl IntoElement {
     let opacity = view()
         .flex_row()
         .items_center()
-        .gap_1()
+        .gap(px(GAP))
         .child(text(|| "Opacity").text_color(rgb(MUTED)))
         .child(
-            number_input()
-                .value(|| Some(active_layer().map_or(100.0, |l| (l.opacity * 100.0).round() as f64)))
-                .min(Some(0.0))
-                .max(Some(100.0))
-                .input_style(|s| s.w(px(48.0)).text_color(rgb(TEXT)).bg(rgb(BTN)).border_1().border_color(rgb(BORDER)))
-                .on_change(|v: &Option<f64>| {
-                    if let (Some(v), Some(l)) = (*v, active_layer()) {
-                        dispatch(Intent::SetOpacity(l.id, (v / 100.0) as f32));
-                    }
-                })
-                .on_focus(|| global::<ChooserOpen>().set(ChooserOpen(true)))
-                .on_blur(|| global::<ChooserOpen>().set(ChooserOpen(false))),
+            number_field(FIELD_S, || Some(active_layer().map_or(100.0, |l| (l.opacity * 100.0).round() as f64)), Some(0.0), Some(100.0), |v| {
+                if let Some(l) = active_layer() {
+                    dispatch(Intent::SetOpacity(l.id, (v / 100.0) as f32));
+                }
+            }),
         )
         .child(text(|| "%").text_color(rgb(MUTED)));
     view()
         .flex_1()
         .flex_col()
         .min_h(px(0.0))
-        .gap_2()
-        .p_2()
+        .gap(px(GAP))
+        .p(px(PAD))
         .child(view().flex_row().items_center().justify_between().child(blend).child(opacity))
-        .child(scroll().flex_1().min_h(px(0.0)).child(each(move || model().layers, |l: &LayerRow| l.id.0, layer_row)))
+        .child(scroll().flex_1().min_h(px(0.0)).child(each(move || if no_document() { Vec::new() } else { model().layers }, |l: &LayerRow| l.id.0, layer_row)))
         .child(
             view()
                 .flex_row()
                 .justify_end()
-                .gap_2()
+                .gap(px(GAP))
                 .child(icon_button("plus", || true, || dispatch(Intent::AddLayer)))
                 .child(icon_button("duplicate", has_layer, || {
                     if let Some(l) = active_layer() {
@@ -1594,7 +1709,7 @@ fn section_header(label: &'static str, bit: u8) -> impl IntoElement {
         .flex_row()
         .items_center()
         .justify_between()
-        .px_2()
+        .px(px(PAD))
         .h(px(36.0))
         .w_full()
         .bg(rgb(PANEL))
@@ -1615,6 +1730,9 @@ fn hairline() -> impl IntoElement {
 
 /// Exports the flattened image as PNG to a file picked in the system dialog.
 fn export_png() {
+    if workspace().is_empty() {
+        return;
+    }
     let _ = spawn(async move {
         let name = format!("{}.png", model().doc_name);
         let picked = FileDialog::new()
@@ -1638,6 +1756,9 @@ fn export_png() {
 
 /// File > Save: writes the XCF the document lives in, or asks where when it has none yet.
 fn save_xcf() {
+    if workspace().is_empty() {
+        return;
+    }
     match model().file {
         Some(path) => start_save(path.into()),
         None => save_xcf_as(),
@@ -1652,6 +1773,9 @@ fn start_save(path: std::path::PathBuf) {
 }
 
 fn save_xcf_as() {
+    if workspace().is_empty() {
+        return;
+    }
     let _ = spawn(async move {
         let picked = FileDialog::new()
             .title("Save as XCF")
@@ -1732,7 +1856,7 @@ fn doc_tab() -> impl IntoElement {
         view()
             .flex_row()
             .items_center()
-            .gap_2()
+            .gap(px(GAP))
             .px(px(14.0))
             .h(px(TAB_H))
             .bg(move || rgb(if active() { BTN_ON } else { BTN }))
@@ -1747,7 +1871,7 @@ fn doc_tab() -> impl IntoElement {
             )
             .child(close)
     };
-    view().flex_row().items_end().gap_1().px_2().h(px(TAB_H)).bg(rgb(BG)).child(each(
+    view().flex_row().items_end().gap(px(GAP)).px(px(PAD)).h(px(TAB_H)).bg(rgb(BG)).child(each(
         || global::<Tabs>().get().0.into_iter().enumerate().collect::<Vec<_>>(),
         |t: &(usize, Tab)| t.0,
         tab,
@@ -1759,8 +1883,8 @@ fn close_dialog() -> impl IntoElement {
     let open = || global::<CloseOpen>().get().0;
     let panel = view()
         .flex_col()
-        .gap_2()
-        .p_3()
+        .gap(px(GAP))
+        .p(px(PAD))
         .bg(rgb(PANEL))
         .border_1()
         .border_color(rgb(BORDER))
@@ -1769,7 +1893,7 @@ fn close_dialog() -> impl IntoElement {
             view()
                 .flex_row()
                 .justify_end()
-                .gap_2()
+                .gap(px(GAP))
                 .child(chip(|| "Keep editing".into(), || false, || global::<CloseOpen>().set(CloseOpen(false))))
                 .child(chip(|| "Discard and close".into(), || false, confirm_close)),
         );
@@ -1782,11 +1906,11 @@ fn overlay(open: impl Fn() -> bool + 'static, panel: impl IntoElement + Clone + 
 }
 
 fn panel() -> View {
-    view().flex_col().gap_2().p_3().bg(rgb(PANEL)).border_1().border_color(rgb(BORDER))
+    view().flex_col().gap(px(GAP)).p(px(PAD)).bg(rgb(PANEL)).border_1().border_color(rgb(BORDER))
 }
 
 fn unit_chips(get: impl Fn() -> gimp_engine::Unit + Clone + 'static, set: impl Fn(gimp_engine::Unit) + Clone + 'static) -> impl IntoElement {
-    let mut row = view().flex_row().gap_1();
+    let mut row = view().flex_row().gap(px(GAP));
     for u in gimp_engine::Unit::ALL {
         let (g, s) = (get.clone(), set.clone());
         row = row.child(chip(move || u.abbreviation().into(), move || g() == u, move || s(u)));
@@ -1836,7 +1960,7 @@ fn settings_dialog() -> impl IntoElement {
         .child(
             view()
                 .flex_row()
-                .gap_2()
+                .gap(px(GAP))
                 .child(chip(|| "Layout".into(), || true, || {}))
                 .child(view()),
         )
@@ -1850,7 +1974,7 @@ fn settings_dialog() -> impl IntoElement {
             view()
                 .flex_row()
                 .justify_end()
-                .gap_2()
+                .gap(px(GAP))
                 .child(chip(|| "Apply".into(), || false, apply))
                 .child(chip(|| "Close".into(), || false, || global::<SettingsOpen>().set(SettingsOpen(false)))),
         );
@@ -1889,7 +2013,7 @@ fn new_dialog() -> impl IntoElement {
         .child(
             view()
                 .flex_row()
-                .gap_2()
+                .gap(px(GAP))
                 .child(chip(|| "White".into(), || !global::<NewDraft>().get().transparent, || {
                     let mut d = global::<NewDraft>().get();
                     d.transparent = false;
@@ -1905,7 +2029,7 @@ fn new_dialog() -> impl IntoElement {
             view()
                 .flex_row()
                 .justify_end()
-                .gap_2()
+                .gap(px(GAP))
                 .child(chip(|| "Create".into(), || false, create_new))
                 .child(chip(|| "Cancel".into(), || false, || global::<NewOpen>().set(NewOpen(false)))),
         );
@@ -2055,7 +2179,7 @@ fn menu_bar() -> impl IntoElement {
     view()
         .flex_row()
         .items_center()
-        .px_2()
+        .px(px(PAD))
         .h(px(MENU_H))
         .bg(rgb(PANEL))
         .child(dropdown(
@@ -2146,7 +2270,7 @@ fn menu_bar() -> impl IntoElement {
             button()
                 .flex_row()
                 .items_center()
-                .gap_2()
+                .gap(px(GAP))
                 .px(px(14.0))
                 .h(px(32.0))
                 .bg(rgb(BTN_ON))
@@ -2157,40 +2281,38 @@ fn menu_bar() -> impl IntoElement {
         )
 }
 
-/// The bar under the canvas: image size and zoom.
+/// The bar under the window: the running task or last message, the cursor position in the image, and the zoom.
 fn status_bar() -> impl IntoElement {
-    let zoom_button = |label: &'static str, out: bool| chip(move || label.into(), || false, move || apply_view_action(ViewAction::Step { out }));
     view()
         .flex_row()
         .items_center()
-        .gap_2()
-        .px_2()
+        .gap(px(GAP))
+        .px(px(PAD))
         .h(px(STATUS_H))
         .bg(rgb(PANEL))
         .text_color(rgb(TEXT))
-        .child(icon("image", 18.0))
-        .child(text(|| {
-            let (w, h) = session().image_size();
-            format!("{w} × {h} px")
+        .child(
+            text(move || match model().task {
+                Some(t) if t.fraction < 0.0 => t.label,
+                Some(t) => format!("{} {:.0}%", t.label, t.fraction * 100.0),
+                None => match global::<FileStatus>().get().0 {
+                    note if !note.is_empty() => note,
+                    _ => OPEN_ERROR.get().cloned().or_else(|| model().message).unwrap_or_default(),
+                },
+            })
+            .text_color(rgb(MUTED))
+            .flex_1(),
+        )
+        .child(when(move || model().task.is_some(), || chip(|| "Cancel".into(), || false, || dispatch(Intent::CancelTask))))
+        .child(view().w(px(120.0)).child(text(|| match global::<Hover>().get().0 {
+            Some([x, y]) if !no_document() => {
+                let (ix, iy) = effective_vp().screen_to_image(x, y);
+                format!("{}, {} px", ix.floor() as i32, iy.floor() as i32)
+            }
+            _ => String::new(),
         })
-        .text_color(rgb(TEXT)))
-        .child(view().flex_1())
-        .child(chip(
-            || {
-                let m = model();
-                if !m.show_grid {
-                    return "Grid: Off".into();
-                }
-                // The grid thins out when zoomed far out: say by how much.
-                let zoom = effective_vp().zoom as f64;
-                let n = app_core::tool::guides::grid_multiplier(m.grid.xspacing.max(m.grid.yspacing), zoom, app_core::tool::guides::GRID_MIN_PX);
-                if n > 1 { format!("Grid: On ×{n}") } else { "Grid: On".into() }
-            }, || model().show_grid, || dispatch(Intent::ShowGrid(!model().show_grid))))
-        .child(chip(|| "Fit".into(), || false, || apply_view_action(ViewAction::FitImage)))
-        .child(zoom_button("-", true))
-        .child(text(|| format!("{:.0}%", global::<ZoomPct>().get().0)).text_color(rgb(TEXT)))
-        .child(zoom_button("+", false))
-        .child(chip(|| "100%".into(), || false, || apply_view_action(ViewAction::ActualSize)))
+        .text_color(rgb(TEXT))))
+        .child(view().w(px(56.0)).child(text(|| if no_document() { String::new() } else { format!("{:.0}%", global::<ZoomPct>().get().0) }).text_color(rgb(TEXT))))
 }
 
 #[native_module("canvas/native")]
@@ -2240,47 +2362,7 @@ pub fn App() -> impl IntoElement {
 
         let labels: Rc<HashMap<String, String>> = Rc::new(session().tools().into_iter().map(|t| (t.id.0.clone(), t.label.clone())).collect());
 
-        let float_controls = view()
-            .flex_row()
-            .items_center()
-            .gap_1()
-            .child(separator())
-            .child(chip(|| "Anchor".into(), || false, || dispatch(Intent::AnchorFloating)))
-            .child(chip(|| "Cancel float".into(), || false, || dispatch(Intent::CancelFloating)));
-
-        let property_bar = view()
-            .flex_row()
-            .items_center()
-            .gap_2()
-            .px_2()
-            .flex_wrap()
-            .min_h(px(BAR_H))
-            .bg(rgb(PANEL))
-            .child(when(|| global::<Hand>().get().0, || text(|| "Pan").text_color(rgb(TEXT))))
-            .child(tool_switcher(labels.clone()))
-            .child(separator())
-            .child(when(move || !global::<Hand>().get().0 && model().has_brush, brush_fields))
-            .child(each(move || if global::<Hand>().get().0 { vec![] } else { model().tool_options }, |o: &app_core::OptionRow| o.name.clone(), option_widget))
-            .child(when(move || !global::<Hand>().get().0 && model().tool_id.as_ref().is_some_and(|t| t.0 == MAGNIFY), zoom_controls))
-            .child(when(|| !global::<Fields>().get().0.is_empty(), pending_fields))
-            .child(when(move || model().layers.iter().any(|l| l.floating), move || float_controls.clone()))
-            .child(
-                text(move || match model().task {
-                    Some(t) if t.fraction < 0.0 => t.label,
-                    Some(t) => format!("{} {:.0}%", t.label, t.fraction * 100.0),
-                    None => match global::<FileStatus>().get().0 {
-                        note if !note.is_empty() => note,
-                        _ => OPEN_ERROR.get().cloned().or_else(|| model().message).unwrap_or_default(),
-                    },
-                })
-                .text_color(rgb(MUTED))
-                .flex_1(),
-            )
-            .child(when(move || model().task.is_some(), || chip(|| "Cancel".into(), || false, || dispatch(Intent::CancelTask))))
-            .child(icon_button("undo", || model().can_undo, || dispatch(Intent::Undo)))
-            .child(icon_button("redo", || model().can_redo, || dispatch(Intent::Redo)));
-
-        let mut rail = view().flex_col().items_center().gap_1().py_2().w(px(RAIL_W)).bg(rgb(PANEL));
+        let mut rail = view().flex_col().items_center().gap(px(GAP)).py(px(PAD)).w(px(RAIL_W)).bg(rgb(PANEL));
         for g in 0..GROUPS.len() {
             rail = rail.child(rail_button(g, &labels));
         }
@@ -2303,8 +2385,7 @@ pub fn App() -> impl IntoElement {
             .flex_col()
             .w(px(SIDE_W))
             .bg(rgb(PANEL))
-            .child(section_header("Color", 1))
-            .child(when(|| !folded(1), color_panel))
+            .child(tool_panel(labels.clone()))
             .child(hairline())
             .child(section_header("Layers", 2))
             .child(view().flex_1().flex_col().min_h(px(0.0)).child(when(|| !folded(2), layers_panel)));
@@ -2409,6 +2490,12 @@ pub fn App() -> impl IntoElement {
                 text(move || global::<Hud>().get().0).text_color(rgb(0xffffff)).absolute().top_2().left_2()
             }));
 
+        let document = view()
+            .flex_1()
+            .flex_col()
+            .child(view().flex_row().child(view().w(px(RULER)).h(px(RULER)).bg(rgb(PANEL))).child(ruler(gimp_engine::Orientation::Horizontal)))
+            .child(view().flex_1().flex_row().child(ruler(gimp_engine::Orientation::Vertical)).child(canvas));
+
         view()
             .flex_1()
             .flex_col()
@@ -2417,9 +2504,6 @@ pub fn App() -> impl IntoElement {
             .on_key_up(|e: &nsh_core::KeyEvent| handle_key_up(e))
             .bg(rgb(BG))
             .child(menu_bar())
-            .child(hairline())
-            .child(doc_tab())
-            .child(property_bar)
             .child(hairline())
             .child(
                 view()
@@ -2431,8 +2515,9 @@ pub fn App() -> impl IntoElement {
                         view()
                             .flex_1()
                             .flex_col()
-                            .child(view().flex_row().child(view().w(px(RULER)).h(px(RULER)).bg(rgb(PANEL))).child(ruler(gimp_engine::Orientation::Horizontal)))
-                            .child(view().flex_1().flex_row().child(ruler(gimp_engine::Orientation::Vertical)).child(canvas)),
+                            .child(doc_tab())
+                            // The rulers and the canvas belong to a document's tab: without one there is no such block.
+                            .child(when(|| !no_document(), move || document.clone())),
                     )
                     .child(view().w(px(1.0)).bg(rgb(BORDER)))
                     .child(side),

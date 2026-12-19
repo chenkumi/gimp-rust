@@ -14,6 +14,8 @@ pub struct Workspace(Arc<Inner>);
 
 struct Inner {
     docs: Mutex<Vec<Session>>,
+    /// 沒有任何文件時的「目前文件」:一份看不見的 1×1 空白,讓 `active()` 永遠有東西可回(前端不顯示它,也不該存它)。
+    placeholder: Option<Session>,
     active: AtomicUsize,
     epoch: AtomicU64,
 }
@@ -27,19 +29,30 @@ pub struct Tab {
 
 impl Workspace {
     pub fn new(first: Session) -> Self {
-        Self(Arc::new(Inner { docs: Mutex::new(vec![first]), active: AtomicUsize::new(0), epoch: AtomicU64::new(1) }))
+        Self(Arc::new(Inner { docs: Mutex::new(vec![first]), placeholder: None, active: AtomicUsize::new(0), epoch: AtomicU64::new(1) }))
+    }
+
+    /// 不開任何文件的集合;`placeholder` 只在沒有文件時充當 `active()`。第一次 `add` 之後它就不再出現。
+    pub fn empty(placeholder: Session) -> Self {
+        Self(Arc::new(Inner { docs: Mutex::new(Vec::new()), placeholder: Some(placeholder), active: AtomicUsize::new(0), epoch: AtomicU64::new(1) }))
+    }
+
+    fn current(&self, docs: &[Session]) -> Session {
+        match docs.get(self.0.active.load(Ordering::Relaxed).min(docs.len().saturating_sub(1))) {
+            Some(s) => s.clone(),
+            None => self.0.placeholder.clone().expect("a workspace without documents has a placeholder"),
+        }
     }
 
     /// 目前的文件(`Session` 只是共享指標,複製很便宜)。
     pub fn active(&self) -> Session {
-        let docs = self.0.docs.lock().unwrap();
-        docs[self.0.active.load(Ordering::Relaxed).min(docs.len() - 1)].clone()
+        self.current(&self.0.docs.lock().unwrap())
     }
 
     /// 目前的文件與它對應的 `epoch`,在同一次鎖定內取得:渲染執行緒不會拿到舊文件卻記住新的 `epoch`。
     pub fn active_with_epoch(&self) -> (Session, u64) {
         let docs = self.0.docs.lock().unwrap();
-        (docs[self.0.active.load(Ordering::Relaxed).min(docs.len() - 1)].clone(), self.0.epoch.load(Ordering::Relaxed))
+        (self.current(&docs), self.0.epoch.load(Ordering::Relaxed))
     }
 
     pub fn active_index(&self) -> usize {
@@ -50,8 +63,9 @@ impl Workspace {
         self.0.docs.lock().unwrap().len()
     }
 
+    /// 沒有任何文件(只有 `empty` 建出來、還沒 `add` 的集合會是這樣)。
     pub fn is_empty(&self) -> bool {
-        false
+        self.0.docs.lock().unwrap().is_empty()
     }
 
     /// 目前文件換了(切換、新增、關閉)就加一:前端據此重設視口與分塊快取。
