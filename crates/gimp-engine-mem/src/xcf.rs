@@ -244,9 +244,10 @@ fn write_hierarchy(o: &mut Out, w: u32, h: u32, pixels: &[u8], bpp: u32) -> Resu
     Ok(())
 }
 
-fn write_layer(o: &mut Out, l: &gimp_engine::LayerInfo, rgba: &PixelBuffer, active: bool, perceptual: bool, gray: bool) -> Result<()> {
+fn write_layer(o: &mut Out, l: &gimp_engine::LayerInfo, rgba: &PixelBuffer, active: bool, perceptual: bool, gray: bool, deep: bool) -> Result<()> {
     let (w, h) = (l.size.w, l.size.h);
-    if rgba.size != l.size || rgba.data.len() != (w * h * 4) as usize {
+    let stored = if deep { 8 } else { 4 };
+    if rgba.size != l.size || rgba.data.len() != (w * h) as usize * stored {
         return Err(err("a layer's pixels do not match its size"));
     }
     o.u32(w);
@@ -279,12 +280,22 @@ fn write_layer(o: &mut Out, l: &gimp_engine::LayerInfo, rgba: &PixelBuffer, acti
     o.offset(slot + 3 * 8);
     o.offset(0);
     o.offset(0);
-    if gray {
-        // 灰階文件的像素 R = G = B:每像素寫灰階與 alpha 兩個位元組。
-        let ga: Vec<u8> = rgba.data.chunks_exact(4).flat_map(|p| [p[0], p[3]]).collect();
-        write_hierarchy(o, w, h, &ga, 2)
-    } else {
-        write_hierarchy(o, w, h, &rgba.data, 4)
+    // 16 位元:XCF 版本 12 以上每個分量是大端(`xcf_write_to_be`),記憶體裡是小端,要逐分量交換。
+    match (gray, deep) {
+        (false, false) => write_hierarchy(o, w, h, &rgba.data, 4),
+        // 灰階文件的像素 R = G = B:每像素寫灰階與 alpha。
+        (true, false) => {
+            let ga: Vec<u8> = rgba.data.chunks_exact(4).flat_map(|p| [p[0], p[3]]).collect();
+            write_hierarchy(o, w, h, &ga, 2)
+        }
+        (false, true) => {
+            let be: Vec<u8> = rgba.data.chunks_exact(2).flat_map(|b| [b[1], b[0]]).collect();
+            write_hierarchy(o, w, h, &be, 8)
+        }
+        (true, true) => {
+            let ga: Vec<u8> = rgba.data.chunks_exact(8).flat_map(|p| [p[1], p[0], p[7], p[6]]).collect();
+            write_hierarchy(o, w, h, &ga, 4)
+        }
     }
 }
 
@@ -328,8 +339,8 @@ impl FileFormat for XcfFormat {
 
     fn save(&self, input: &SaveInput<'_>, sink: &mut dyn Write, _options: &Args) -> Result<()> {
         let info = input.info;
-        if info.format.precision != gimp_engine::Precision::U8 {
-            return Err(err("images deeper than 8 bits cannot be saved as XCF yet"));
+        if !matches!(info.format.precision, gimp_engine::Precision::U8 | gimp_engine::Precision::U16) {
+            return Err(err("floating-point images cannot be saved as XCF yet"));
         }
         let mut o = Out { b: Vec::new() };
         o.b.extend_from_slice(format!("gimp xcf v{VERSION:03}").as_bytes());
@@ -337,7 +348,7 @@ impl FileFormat for XcfFormat {
         o.u32(info.size.w);
         o.u32(info.size.h);
         o.u32(if info.format.is_gray() { 1 } else { 0 }); // GIMP_GRAY / GIMP_RGB
-        o.u32(150); // GIMP_PRECISION_U8_NON_LINEAR
+        o.u32(if info.format.precision == gimp_engine::Precision::U16 { 250 } else { 150 }); // GIMP_PRECISION_U16_NON_LINEAR / U8_NON_LINEAR
 
         // `xcf_save_image_props`
         o.prop(PROP_COMPRESSION, &[COMPRESS_ZLIB]);
@@ -394,7 +405,7 @@ impl FileFormat for XcfFormat {
             let at = o.pos();
             o.patch_offset(table + i as u64 * 8, at);
             let pixels = (input.read_layer)(Some(l.id))?;
-            write_layer(&mut o, l, &pixels, info.active_layer == Some(l.id), perceptual, info.format.is_gray())?;
+            write_layer(&mut o, l, &pixels, info.active_layer == Some(l.id), perceptual, info.format.is_gray(), info.format.precision == gimp_engine::Precision::U16)?;
         }
         sink.write_all(&o.b).map_err(err)?;
         Ok(())
@@ -453,15 +464,20 @@ impl<'a> In<'a> {
     }
 }
 
-/// `GIMP_PRECISION_*`(8 位元整數以外的都不支援)。回傳 `Some(是否線性)`。
-fn precision(version: u32, p: u32) -> Result<bool> {
+/// `GIMP_PRECISION_*`(整數的 8 與 16 位元;浮點與 32 位元整數還不支援)。回傳 `(是否線性, 是否 16 位元)`。
+/// 感知(175、275)沿用非線性的做法:像素值本來就是編碼值。
+fn precision(version: u32, p: u32) -> Result<(bool, bool)> {
     let linear = match (version, p) {
-        (0..=3, _) => false,
-        (4, 0) => false,
-        (5 | 6, 100) | (7.., 100) => true,
-        (5 | 6, 150) | (7.., 150) => false,
-        (7.., 175) => false,
-        _ => return Err(err(format!("unsupported precision {p}: only 8-bit integer images can be opened"))),
+        (0..=3, _) => (false, false),
+        (4, 0) => (false, false),
+        (4, 1) => (false, true),
+        (5 | 6, 100) | (7.., 100) => (true, false),
+        (5 | 6, 150) | (7.., 150) => (false, false),
+        (7.., 175) => (false, false),
+        (5 | 6, 200) | (7.., 200) => (true, true),
+        (5 | 6, 250) | (7.., 250) => (false, true),
+        (7.., 275) => (false, true),
+        _ => return Err(err(format!("unsupported precision {p}: only 8-bit and 16-bit integer images can be opened"))),
     };
     Ok(linear)
 }
@@ -530,6 +546,8 @@ struct Header {
     height: u32,
     base: u32,
     linear: bool,
+    /// 16 位元整數(`version >= 12` 時每個分量是大端,更早的版本是主機位元組序)。
+    deep: bool,
 }
 
 struct ImageProps {
@@ -563,12 +581,12 @@ fn load(bytes: &[u8]) -> Result<LoadedImage> {
     if base > 2 {
         return Err(err("invalid image type"));
     }
-    let linear = if version >= 4 { precision(version, r.u32()?)? } else { false };
+    let (linear, deep) = if version >= 4 { precision(version, r.u32()?)? } else { (false, false) };
     // 不合法的尺寸要報錯:悄悄換成 1×1 會讓之後的存檔把原檔覆寫成空畫布。
     if width == 0 || height == 0 || width > MAX_SIDE || height > MAX_SIDE {
         return Err(err(format!("invalid image size {width}x{height}")));
     }
-    let head = Header { version, width, height, base, linear };
+    let head = Header { version, width, height, base, linear, deep };
     if base == 2 {
         return Err(err("indexed images cannot be opened yet"));
     }
@@ -591,9 +609,18 @@ fn load(bytes: &[u8]) -> Result<LoadedImage> {
         layers.push(layer);
     }
     let size = Size { w: head.width, h: head.height };
+    if head.deep && perceptual {
+        return Err(err("16-bit images with perceptual blending cannot be opened yet"));
+    }
+    let format = match (head.base == 1, head.deep) {
+        (false, false) => PixelFormat::RGBA8,
+        (true, false) => PixelFormat::GRAY_A8,
+        (false, true) => PixelFormat::RGBA16,
+        (true, true) => PixelFormat::GRAY_A16,
+    };
     Ok(LoadedImage {
         size,
-        format: if head.base == 1 { PixelFormat::GRAY_A8 } else { PixelFormat::RGBA8 },
+        format,
         color_space: ColorSpace::SRGB,
         icc_profile: None,
         blend_space: if perceptual { BlendSpace::Perceptual } else { BlendSpace::Linear },
@@ -736,9 +763,11 @@ fn read_layer(r: &mut In, head: &Header, compression: u8) -> Result<(LoadedLayer
         2 => 1,
         _ => 2,
     };
-    if bpp != channels {
-        return Err(err(format!("a layer has {bpp} bytes per pixel but its type needs {channels}: only 8-bit images can be opened")));
+    let sample = if head.deep { 2 } else { 1 };
+    if bpp != channels * sample {
+        return Err(err(format!("a layer has {bpp} bytes per pixel but its type needs {}", channels * sample)));
     }
+    let out_bpp = if head.deep { 8 } else { 4 };
     let level = r.offset()?;
     r.seek(level)?;
     let (lw, lh) = (r.u32()?, r.u32()?);
@@ -765,7 +794,7 @@ fn read_layer(r: &mut In, head: &Header, compression: u8) -> Result<(LoadedLayer
     let end_of_table = r.p;
     let _ = end_of_table;
     let max_len = (TILE * TILE) as usize * bpp * 3 / 2;
-    let mut rgba = vec![0u8; (w as usize) * (h as usize) * 4]; // 至多 524288² × 4 位元組,且分塊表已證明檔案有這麼多分塊
+    let mut rgba = vec![0u8; (w as usize) * (h as usize) * out_bpp]; // 至多 524288² × 8 位元組,且分塊表已證明檔案有這麼多分塊
     for t in 0..n_tiles {
         let start = offsets[t] as usize;
         // 資料長度 = 下一個偏移 − 這個偏移;最後一個沒有下一個,就用上限(允許負壓縮)。
@@ -795,8 +824,25 @@ fn read_layer(r: &mut In, head: &Header, compression: u8) -> Result<(LoadedLayer
         for y in 0..th {
             for x in 0..tw {
                 let s = (y * tw + x) * bpp;
-                let d = (((ty as usize + y) * w as usize) + tx as usize + x) * 4;
+                let d = (((ty as usize + y) * w as usize) + tx as usize + x) * out_bpp;
                 let px = &tile[s..s + bpp];
+                if head.deep {
+                    let v = |c: usize| {
+                        let b = [px[c * 2], px[c * 2 + 1]];
+                        if head.version >= 12 { u16::from_be_bytes(b) } else { u16::from_le_bytes(b) }
+                    };
+                    let (c, a) = match channels {
+                        3 => ([v(0), v(1), v(2)], 65535),
+                        4 => ([v(0), v(1), v(2)], v(3)),
+                        1 => ([v(0); 3], 65535),
+                        _ => ([v(0); 3], v(1)),
+                    };
+                    let c = if head.linear { c.map(crate::linear::srgb16_from_linear) } else { c };
+                    for (i, s) in c.into_iter().chain([a]).enumerate() {
+                        rgba[d + i * 2..d + i * 2 + 2].copy_from_slice(&s.to_le_bytes());
+                    }
+                    continue;
+                }
                 let (c, a) = match bpp {
                     3 => ([px[0], px[1], px[2]], 255),
                     4 => ([px[0], px[1], px[2]], px[3]),
@@ -820,7 +866,7 @@ fn read_layer(r: &mut In, head: &Header, compression: u8) -> Result<(LoadedLayer
         mask: None,
         effects: vec![],
         active,
-        content: LoadedContent::Raster(PixelBuffer { size, format: PixelFormat::RGBA8, data: rgba }),
+        content: LoadedContent::Raster(PixelBuffer { size, format: if head.deep { PixelFormat::RGBA16 } else { PixelFormat::RGBA8 }, data: rgba }),
     };
     let _ = head.base;
     let _ = head.height;

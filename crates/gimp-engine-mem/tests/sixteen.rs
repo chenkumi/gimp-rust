@@ -112,8 +112,6 @@ fn what_is_not_ready_is_refused_not_misread() {
     ] {
         assert!(e.execute(cmd).is_err());
     }
-    // XCF 還不能存 16 位元。
-    assert!(e.execute(Command::SaveDocument { doc, path: tmp("deep.xcf") }).is_err());
     // 16 位元只在線性光合成;浮點還沒有。
     assert!(new_doc(&e, PixelFormat::RGBA16, BlendSpace::Perceptual, None).is_err());
     assert!(new_doc(&e, PixelFormat::RGBA_F32, BlendSpace::Linear, None).is_err());
@@ -179,4 +177,42 @@ fn the_eraser_clears_alpha_in_16_bit() {
     assert_eq!(u16_at(&flat.data, 300 * 10 + 100, 3), 0);
     assert_eq!(u16_at(&flat.data, 300 * 10 + 200, 3), 0, "the segment between the stamps is erased too");
     assert_eq!(u16_at(&flat.data, 300 * 19 + 200, 3), 65535, "outside the brush");
+}
+
+#[test]
+fn a_16_bit_document_survives_xcf() {
+    let e = MemEngine::new();
+    let doc = new_doc(&e, PixelFormat::RGBA16, BlendSpace::Linear, Some(Rgba { r: 0.5001, g: 0.25, b: 0.75, a: 1.0 })).unwrap();
+    stroke(&e, doc, gray(1.0), 0.5, false);
+    let path = tmp("deep.xcf");
+    e.execute(Command::SaveDocument { doc, path: path.clone() }).unwrap();
+    // 檔頭:版本標記 14 位元組、寬、高、基底型別(RGB = 0)、精度(U16_NON_LINEAR = 250)。
+    let bytes = std::fs::read(&path).unwrap();
+    assert_eq!(u32::from_be_bytes(bytes[22..26].try_into().unwrap()), 0);
+    assert_eq!(u32::from_be_bytes(bytes[26..30].try_into().unwrap()), 250);
+    let e2 = MemEngine::new();
+    let d2 = e2.execute(Command::OpenDocument { path }).unwrap().created_docs[0];
+    assert_eq!(e2.document(d2).unwrap().format, PixelFormat::RGBA16);
+    assert_eq!(e2.flatten(d2).unwrap().data, e.flatten(doc).unwrap().data, "every 16-bit sample comes back");
+}
+
+#[test]
+fn a_gray_16_bit_document_survives_xcf_and_png() {
+    let e = MemEngine::new();
+    let doc = new_doc(&e, PixelFormat::GRAY_A16, BlendSpace::Linear, Some(Rgba { r: 1.0, g: 0.0, b: 0.0, a: 1.0 })).unwrap();
+    let flat = e.flatten(doc).unwrap();
+    assert_eq!(u16_at(&flat.data, 0, 0), u16_at(&flat.data, 0, 1));
+    assert_eq!(u16_at(&flat.data, 0, 1), u16_at(&flat.data, 0, 2), "R = G = B in a gray document");
+    let path = tmp("deep_gray.xcf");
+    e.execute(Command::SaveDocument { doc, path: path.clone() }).unwrap();
+    let bytes = std::fs::read(&path).unwrap();
+    assert_eq!(u32::from_be_bytes(bytes[22..26].try_into().unwrap()), 1, "GIMP_GRAY");
+    let e2 = MemEngine::new();
+    let d2 = e2.execute(Command::OpenDocument { path }).unwrap().created_docs[0];
+    assert_eq!(e2.document(d2).unwrap().format, PixelFormat::GRAY_A16);
+    assert_eq!(e2.flatten(d2).unwrap().data, flat.data);
+    let png = tmp("deep_gray.png");
+    e.execute(Command::ExportImage { doc, path: png.clone(), format: None, options: vec![] }).unwrap();
+    let reader = png::Decoder::new(std::fs::File::open(&png).unwrap()).read_info().unwrap();
+    assert_eq!((reader.info().color_type, reader.info().bit_depth), (png::ColorType::GrayscaleAlpha, png::BitDepth::Sixteen));
 }

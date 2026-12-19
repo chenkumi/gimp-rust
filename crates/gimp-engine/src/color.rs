@@ -47,6 +47,9 @@ impl PixelFormat {
     /// 灰階加 alpha:文件的圖層都有 alpha,所以灰階文件是這個(`GRAY8` 沒有 alpha)。
     pub const GRAY_A8: Self = Self::new(ColorModel::Gray, Precision::U8, AlphaMode::Straight);
 
+    /// `GRAY_A8` 的 16 位元版。
+    pub const GRAY_A16: Self = Self::new(ColorModel::Gray, Precision::U16, AlphaMode::Straight);
+
     pub const fn is_gray(&self) -> bool {
         matches!(self.model, ColorModel::Gray)
     }
