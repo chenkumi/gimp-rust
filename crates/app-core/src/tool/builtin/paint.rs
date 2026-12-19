@@ -190,6 +190,12 @@ impl Tool for PaintTool {
                 let opacity = env.options.float("opacity").unwrap_or(1.0) as f32;
                 let hardness = env.options.float("hardness").unwrap_or(0.5) as f32;
                 let incremental = matches!(env.options.get("incremental"), Some(gimp_engine::Value::Bool(true)));
+                let name = match env.options.get("brush") {
+                    Some(gimp_engine::Value::String(n)) => n.clone(),
+                    _ => "round".into(),
+                };
+                let aspect_ratio = env.options.float("aspect-ratio").unwrap_or(0.0) as f32;
+                let angle = env.options.float("angle").unwrap_or(0.0) as f32;
                 let kind = match env.options.get("stabilizer") {
                     Some(gimp_engine::Value::String(n)) => stabilizer_kind(n).unwrap_or_default(),
                     _ => StabilizerKind::default(),
@@ -199,7 +205,7 @@ impl Tool for PaintTool {
                 stabilizer.begin(RawSample { pos: e.pos, time: 0.0 }, &ctx);
                 let first = Pen { pressure: e.pressure, tilt: e.tilt, time_ms: 0.0 };
                 self.stroke = Some(Stroke { doc: env.doc, stabilizer, ctx, start_us: e.time_us, last: first });
-                let brush = BrushSettings { brush: "round".into(), size, hardness, spacing, opacity, incremental, hard: self.hard, color: env.fg, erase: self.erase };
+                let brush = BrushSettings { mirror: Default::default(), aspect_ratio, angle, brush: name, size, hardness, spacing, opacity, incremental, hard: self.hard, color: env.fg, erase: self.erase };
                 let mut a = vec![
                     Action::BeginTransaction { label: self.label().into() },
                     Action::TxExecute(Command::StrokeBegin { doc: env.doc, layer: layer, brush }),

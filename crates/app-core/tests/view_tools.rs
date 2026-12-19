@@ -1,6 +1,6 @@
 //! Colour picker and zoom through `Session` and the tool framework.
 
-use app_core::tool::builtin::{bucket_fill, color_picker, flip_tool, magnify, move_tool, paint, transform_tool};
+use app_core::tool::builtin::{bucket_fill, color_picker, crop_tool, flip_tool, magnify, move_tool, paint, transform_tool};
 use app_core::tool::{Button, Dir, Key, KeyEvent, Mods, PointerSource, RawPointer, ToolId, ViewAction};
 use app_core::{Session, TileWorker, Viewport};
 use gimp_engine::Engine;
@@ -118,7 +118,7 @@ fn the_pen_eraser_end_switches_to_the_eraser_and_the_tip_switches_back() {
 fn the_move_tool_moves_the_active_or_the_picked_layer_in_one_undo_step_each() {
     let s = Session::new(400, 300);
     let settle = || {
-        std::thread::sleep(Duration::from_millis(200));
+        s.host().executor().flush();
         s.pump();
         s.model()
     };
@@ -159,7 +159,7 @@ fn the_move_tool_moves_the_active_or_the_picked_layer_in_one_undo_step_each() {
 fn the_flip_tool_flips_on_a_click_or_an_arrow_key() {
     let s = Session::new(400, 300);
     let settle = || {
-        std::thread::sleep(Duration::from_millis(200));
+        s.host().executor().flush();
         s.pump();
         s.model()
     };
@@ -205,6 +205,7 @@ fn a_transform_drag_is_applied_by_enter() {
         s.pointer_up(&RawPointer::mouse(to.0, to.1, 20_000), Button::Primary);
     };
     s.set_tool(&ToolId::new(transform_tool::SCALE));
+    s.set_tool_option("frompivot", gimp_engine::Value::Bool(false)); // corner anchored, see the around-center test
     let (before, initial) = (size(), steps());
     // The bottom-right corner to half way: keep aspect is on.
     drag((400.0, 300.0), (200.0, 150.0));
@@ -236,6 +237,7 @@ fn transform_values_can_be_typed() {
         s.pointer_up(&RawPointer::mouse(to.0, to.1, 20_000), Button::Primary);
     };
     s.set_tool(&ToolId::new(transform_tool::SCALE));
+    s.set_tool_option("frompivot", gimp_engine::Value::Bool(false)); // corner anchored, see the around-center test
     assert_eq!((field("width"), field("height")), (Some(400.0), Some(300.0)), "the frame shows before any click");
     // Inside the frame, away from every handle: the bottom right corner is the nearest one.
     drag((300.0, 200.0), (100.0, 50.0));
@@ -260,46 +262,330 @@ fn transform_values_can_be_typed() {
     assert_eq!((field("angle"), field("center-x"), field("center-y")), (Some(30.0), Some(100.0), Some(0.0)));
 }
 
-/// A transform of a selection leaves a floating selection, so the next transform tool works on the same content.
+/// With a selection, Move, Rotate and Scale share one pending transformation: switching between them applies nothing,
+/// and the whole chain is one resample and one undo step. Without a selection switching applies (see the test above).
 #[test]
-fn switching_transform_tools_continues_on_the_floating_selection() {
+fn move_rotate_scale_on_a_selection_make_one_undo_step() {
     let s = Session::new(400, 300);
     let doc = s.engine().documents()[0];
     let settle = || {
         s.host().executor().flush();
         s.pump();
     };
+    let steps = || s.engine().undo_state(doc).unwrap().steps.len();
+    let key = |key| s.tool_key(&KeyEvent { key, mods: Mods::default(), pressed: true });
+    let drag = |from: (f32, f32), to: (f32, f32)| {
+        s.pointer_down(&RawPointer::mouse(from.0, from.1, 0), Button::Primary);
+        s.pointer_moved(&RawPointer::mouse(to.0, to.1, 10_000));
+        s.pointer_up(&RawPointer::mouse(to.0, to.1, 20_000), Button::Primary);
+    };
+    let field = |name: &str| s.tool_fields().into_iter().find(|f| f.name == name).map(|f| f.value);
     s.dispatch(app_core::Intent::SelectAll);
     s.dispatch(app_core::Intent::SetSelectRadius(100));
-    s.dispatch(app_core::Intent::ShrinkSelection);
+    s.dispatch(app_core::Intent::ShrinkSelection); // the selection is (100, 100, 200, 100)
     settle();
+    let initial = steps();
+
     s.set_tool(&ToolId::new(transform_tool::SCALE));
-    s.set_tool_field("width", 100.0);
+    s.set_tool_option("frompivot", gimp_engine::Value::Bool(false)); // corner anchored, see the around-center test
+    s.set_tool_field("width", 100.0); // keep aspect: 100 x 50, the top left stays
+    s.set_tool(&ToolId::new(move_tool::MOVE));
+    drag((120.0, 120.0), (170.0, 140.0));
     s.set_tool(&ToolId::new(transform_tool::ROTATE));
     settle();
     let info = s.engine().document(doc).unwrap();
-    assert!(info.selection_bounds.is_none());
-    let floating = info.layers.iter().find(|l| l.floating).expect("the selection floats");
-    assert_eq!((floating.offset.x, floating.offset.y, floating.size.w, floating.size.h), (100, 100, 100, 50));
-    assert_eq!(info.active_layer, Some(floating.id));
-    assert!(s.tool_fields().iter().any(|f| f.name == "center-x" && f.value == 150.0), "framed on the floating layer");
+    assert!(info.selection_bounds.is_some(), "nothing is applied while switching");
+    assert!(!info.layers.iter().any(|l| l.floating));
+    assert_eq!(steps(), initial);
+    // The rotate tool carries on from the moved, scaled frame: it is centred at (100 + 50 + 50, 100 + 25 + 20).
+    assert_eq!((field("center-x"), field("center-y")), (Some(200.0), Some(145.0)));
+    s.set_tool_field("angle", 90.0);
 
-    // What the tool leaves alone goes to the floating selection: Esc drops it, Enter (or Ctrl+H) merges it.
-    let key = |key, ctrl| s.tool_key(&KeyEvent { key, mods: Mods { ctrl, ..Mods::default() }, pressed: true });
-    let floats = || s.engine().document(doc).unwrap().layers.iter().any(|l| l.floating);
-    key(Key::Escape, false);
+    assert!(key(Key::Enter));
     settle();
-    assert!(!floats());
-    assert!(s.engine().document(doc).unwrap().selection_bounds.is_some(), "the selection is back");
-    s.dispatch(app_core::Intent::FloatSelection);
+    assert_eq!(steps(), initial + 1, "move, scale and rotate are one step");
+    // One Enter is enough: nothing is left floating, the pixels are on the layer, turned a quarter about (200, 145).
+    let info = s.engine().document(doc).unwrap();
+    assert!(!info.layers.iter().any(|l| l.floating), "anchored in the same step");
+    assert_eq!(steps(), initial + 1, "move, scale, rotate and the anchoring are one step");
+    s.dispatch(app_core::Intent::Undo);
     settle();
-    assert!(floats());
-    key(Key::Enter, false);
+    assert!(s.engine().document(doc).unwrap().selection_bounds.is_some(), "one undo returns to the selection");
+    assert!(!s.engine().document(doc).unwrap().layers.iter().any(|l| l.floating));
+}
+
+/// Scale is around the centre by default (GIMP `frompivot-scale`, off there): the opposite side moves the other way.
+/// Ctrl turns it off for one drag.
+#[test]
+fn scale_goes_around_the_center_by_default() {
+    let s = Session::new(400, 300);
+    let field = |name: &str| s.tool_fields().into_iter().find(|f| f.name == name).map(|f| f.value);
+    let drag = |from: (f32, f32), to: (f32, f32)| {
+        s.pointer_down(&RawPointer::mouse(from.0, from.1, 0), Button::Primary);
+        s.pointer_moved(&RawPointer::mouse(to.0, to.1, 10_000));
+        s.pointer_up(&RawPointer::mouse(to.0, to.1, 20_000), Button::Primary);
+    };
+    s.set_tool(&ToolId::new(transform_tool::SCALE));
+    // The bottom right corner 100 left and 75 up: keep aspect, both sides move, the middle stays.
+    drag((400.0, 300.0), (300.0, 225.0));
+    assert_eq!((field("width"), field("height")), (Some(200.0), Some(150.0)));
+    s.tool_key(&KeyEvent { key: Key::Escape, mods: Mods::default(), pressed: true });
+    // An edge handle: the right side 50 in, the left side 50 in too, the height is untouched (keep aspect off).
+    s.set_tool_option("constrain", gimp_engine::Value::Bool(false));
+    drag((400.0, 150.0), (350.0, 150.0));
+    assert_eq!((field("width"), field("height")), (Some(300.0), Some(300.0)));
+    // Typing a width keeps the middle too: the first field is the width of 300 -> 100, height by hand.
+    s.set_tool_field("width", 100.0);
+    assert_eq!((field("width"), field("height")), (Some(100.0), Some(300.0)));
+    s.set_tool_option("frompivot", gimp_engine::Value::Bool(false));
+    s.tool_key(&KeyEvent { key: Key::Escape, mods: Mods::default(), pressed: true });
+    drag((400.0, 150.0), (350.0, 150.0));
+    assert_eq!((field("width"), field("height")), (Some(350.0), Some(300.0)), "only the dragged side moves");
+}
+
+/// Move: Selection moves only the mask: the pixels stay, a drag is one "Move Selection" step, an arrow key too.
+#[test]
+fn move_selection_moves_the_mask_and_not_the_pixels() {
+    let s = Session::new(400, 300);
+    let doc = s.engine().documents()[0];
+    let settle = || {
+        s.host().executor().flush();
+        s.pump();
+    };
+    let bounds = || s.engine().document(doc).unwrap().selection_bounds;
+    let labels = || s.engine().undo_state(doc).unwrap().steps.iter().map(|x| x.label.clone()).collect::<Vec<_>>();
+    s.set_tool(&ToolId::new(move_tool::MOVE));
+    s.set_tool_option("move-type", gimp_engine::Value::String("selection".into()));
+    // Nothing selected: nothing moves and no step is made.
+    let before = labels().len();
+    s.pointer_down(&RawPointer::mouse(10.0, 10.0, 0), Button::Primary);
+    s.pointer_moved(&RawPointer::mouse(30.0, 30.0, 10_000));
+    s.pointer_up(&RawPointer::mouse(30.0, 30.0, 20_000), Button::Primary);
     settle();
-    assert!(!floats());
-    s.dispatch(app_core::Intent::FloatSelection);
+    assert_eq!(labels().len(), before);
+
+    s.dispatch(app_core::Intent::SelectAll);
+    s.dispatch(app_core::Intent::SetSelectRadius(100));
+    s.dispatch(app_core::Intent::ShrinkSelection); // (100, 100, 200, 100)
     settle();
-    key(Key::Char('h'), true);
+    let layers = s.engine().document(doc).unwrap().layers.iter().map(|l| (l.offset.x, l.offset.y)).collect::<Vec<_>>();
+    s.pointer_down(&RawPointer::mouse(150.0, 150.0, 0), Button::Primary);
+    s.pointer_moved(&RawPointer::mouse(170.0, 140.0, 10_000));
+    assert_eq!(bounds(), Some(gimp_engine::Rect::new(100, 100, 200, 100)), "the mask moves on release");
+    s.pointer_up(&RawPointer::mouse(170.0, 140.0, 20_000), Button::Primary);
     settle();
-    assert!(!floats());
+    assert_eq!(bounds(), Some(gimp_engine::Rect::new(120, 90, 200, 100)));
+    assert_eq!(labels().last().map(String::as_str), Some("Move Selection"));
+    let now = s.engine().document(doc).unwrap().layers.iter().map(|l| (l.offset.x, l.offset.y)).collect::<Vec<_>>();
+    assert_eq!(now, layers, "the layers stay where they are");
+    assert!(!s.engine().document(doc).unwrap().layers.iter().any(|l| l.floating), "nothing floats");
+
+    // A held arrow key is one step.
+    let steps = labels().len();
+    let arrow = |pressed| s.tool_key(&KeyEvent { key: Key::Arrow(Dir::Right), mods: Mods::default(), pressed });
+    arrow(true);
+    arrow(true);
+    arrow(false);
+    settle();
+    assert_eq!(bounds(), Some(gimp_engine::Rect::new(122, 90, 200, 100)));
+    assert_eq!(labels().len(), steps + 1);
+}
+
+/// Crop: the frame starts as the selection's bounds, has eight handles, darkens what is cut off, and Enter or a click
+/// inside it crops to the frame (one step); the selection follows the new canvas.
+#[test]
+fn the_crop_tool_crops_to_an_adjustable_frame_taken_from_the_selection() {
+    use app_core::tool::OverlayShape;
+    let s = Session::new(400, 300);
+    let doc = s.engine().documents()[0];
+    let settle = || {
+        s.host().executor().flush();
+        s.pump();
+    };
+    let size = || s.engine().document(doc).unwrap().size;
+    let steps = || s.engine().undo_state(doc).unwrap().steps.len();
+    let key = |key| s.tool_key(&KeyEvent { key, mods: Mods::default(), pressed: true });
+    let drag = |from: (f32, f32), to: (f32, f32)| {
+        s.pointer_down(&RawPointer::mouse(from.0, from.1, 0), Button::Primary);
+        s.pointer_moved(&RawPointer::mouse(to.0, to.1, 10_000));
+        s.pointer_up(&RawPointer::mouse(to.0, to.1, 20_000), Button::Primary);
+    };
+    let handles = || s.host().overlay().shapes.iter().filter(|(_, sh)| matches!(sh, OverlayShape::Handle { .. })).count();
+    let shade = || s.host().overlay().shapes.iter().find_map(|(_, sh)| match sh {
+        OverlayShape::Shade { keep } => Some(*keep),
+        _ => None,
+    });
+    s.set_tool(&ToolId::new(crop_tool::CROP));
+
+    // Nothing selected: nothing happens, no step.
+    let before = steps();
+    assert!(!key(Key::Enter));
+    click(&s, (10.0, 10.0));
+    settle();
+    assert_eq!((size(), steps()), (gimp_engine::Size { w: 400, h: 300 }, before));
+
+    s.dispatch(app_core::Intent::SelectAll);
+    s.dispatch(app_core::Intent::SetSelectRadius(50));
+    s.dispatch(app_core::Intent::ShrinkSelection); // (50, 50, 300, 200)
+    settle();
+    let initial = steps();
+    s.host().refresh_tool();
+    assert_eq!(handles(), 8, "eight handles");
+    assert_eq!(shade(), Some(((50.0, 50.0), (350.0, 250.0))), "what stays; the rest is darkened");
+    // A press outside the frame does nothing.
+    click(&s, (5.0, 5.0));
+    assert_eq!(shade(), Some(((50.0, 50.0), (350.0, 250.0))));
+
+    // The bottom right corner 100 left and 50 up, then the top edge 20 down.
+    drag((350.0, 250.0), (250.0, 200.0));
+    assert_eq!(shade(), Some(((50.0, 50.0), (250.0, 200.0))));
+    drag((150.0, 50.0), (150.0, 70.0));
+    assert_eq!(shade(), Some(((50.0, 70.0), (250.0, 200.0))));
+    // Dragging inside moves it, and it stays in the image.
+    drag((100.0, 100.0), (800.0, 100.0));
+    assert_eq!(shade(), Some(((200.0, 70.0), (400.0, 200.0))));
+    // Esc puts it back on the selection.
+    assert!(key(Key::Escape));
+    assert_eq!(shade(), Some(((50.0, 50.0), (350.0, 250.0))));
+    assert_eq!((size(), steps()), (gimp_engine::Size { w: 400, h: 300 }, initial), "nothing was cropped");
+
+    drag((350.0, 250.0), (250.0, 200.0));
+    assert!(key(Key::Enter));
+    settle();
+    assert_eq!(size(), gimp_engine::Size { w: 200, h: 150 }, "the adjusted frame, not the selection");
+    assert_eq!(steps(), initial + 1);
+    assert_eq!(s.image_size(), (200, 150), "the session follows the document");
+    assert_eq!(s.model().undo_label.as_deref(), Some("Resize Image"));
+    s.host().refresh_tool();
+    assert!(s.host().overlay().is_empty(), "the frame is closed after the crop, and stays closed");
+    assert!(s.engine().document(doc).unwrap().selection_bounds.is_some(), "the selection stays");
+    // A new selection gets a frame again.
+    s.dispatch(app_core::Intent::ShrinkSelection); // radius 50: (50, 50, 100, 50)
+    settle();
+    s.host().refresh_tool();
+    assert_eq!(shade(), Some(((50.0, 50.0), (150.0, 100.0))), "a new selection is framed");
+
+    // A click inside the frame crops (here to the whole image, a no-op in size); undo goes back to 400 x 300.
+    s.dispatch(app_core::Intent::Undo); // the shrink
+    s.dispatch(app_core::Intent::Undo); // the crop
+    settle();
+    assert_eq!(s.image_size(), (400, 300));
+    s.host().refresh_tool();
+    click(&s, (100.0, 100.0));
+    settle();
+    assert_eq!(size(), gimp_engine::Size { w: 300, h: 200 });
+
+    // "Delete cropped pixels" changes the label.
+    s.dispatch(app_core::Intent::Undo);
+    settle();
+    s.host().refresh_tool();
+    s.set_tool_option("delete-pixels", gimp_engine::Value::Bool(true));
+    assert!(key(Key::Enter));
+    settle();
+    assert_eq!(s.model().undo_label.as_deref(), Some("Crop Image"));
+}
+
+/// An identity transform (a click, or a drag back to the start) must not leave a display preview installed: it would
+/// win over the live rendering until the next commit.
+#[test]
+fn an_identity_transform_leaves_no_preview_behind() {
+    use gimp_engine::render::{DisplayFormat, RenderRequest};
+    use gimp_engine::ColorSpace;
+    use gimp_engine::Rect;
+    let s = Session::new(400, 300);
+    let doc = s.engine().documents()[0];
+    let preview_active = || {
+        s.host().executor().flush();
+        let request = RenderRequest {
+            doc,
+            level: 0,
+            region: Rect::new(0, 0, 400, 300),
+            format: DisplayFormat::Bgra8,
+            output: ColorSpace::SRGB,
+            include_pending: true,
+            prefer_gpu: false,
+        };
+        s.engine().render_tiles(&request, &[]).unwrap().pending
+    };
+    let at = |p: (f32, f32), t| RawPointer::mouse(p.0, p.1, t);
+    s.set_tool(&ToolId::new(transform_tool::SCALE));
+    // A click on the corner without moving.
+    s.pointer_down(&at((400.0, 300.0), 0), Button::Primary);
+    s.pointer_up(&at((400.0, 300.0), 10_000), Button::Primary);
+    assert!(!preview_active(), "a click is the identity");
+    // Drag away: previewing. Back to the start: nothing to preview any more.
+    s.pointer_down(&at((400.0, 300.0), 20_000), Button::Primary);
+    s.pointer_moved(&at((200.0, 150.0), 30_000));
+    assert!(preview_active());
+    s.pointer_moved(&at((400.0, 300.0), 40_000));
+    s.pointer_up(&at((400.0, 300.0), 50_000), Button::Primary);
+    assert!(!preview_active(), "dragging back to the original frame clears the preview");
+}
+
+/// Image > Canvas Size and Layer > Transform > Offset through the session.
+#[test]
+fn canvas_size_and_offset_are_one_undo_step_each() {
+    use app_core::{Intent, OffsetEdge};
+    use gimp_engine::Engine;
+    let s = Session::new(400, 300);
+    let doc = s.engine().documents()[0];
+    let settle = || {
+        s.host().executor().flush();
+        let t = std::time::Instant::now();
+        while s.model().task.is_some() {
+            s.pump();
+            assert!(t.elapsed().as_secs() < 5, "the task never finished");
+            std::thread::sleep(Duration::from_millis(2));
+        }
+        s.pump();
+    };
+    // `current`, not the length: undone steps stay listed until a new one replaces them.
+    let steps = || s.engine().undo_state(doc).unwrap().current;
+    let alpha = |x: u32, y: u32| {
+        let f = s.engine().flatten(doc).unwrap();
+        f.data[((y * f.size.w + x) * 4 + 3) as usize]
+    };
+
+    // Only one opaque layer is visible, so the composite shows what the layer holds.
+    for l in s.model().layers {
+        let patch = gimp_engine::command::LayerPatch { visible: Some(false), ..Default::default() };
+        s.engine().execute(gimp_engine::Command::SetLayer { doc, layer: l.id, patch }).unwrap();
+    }
+    let solid = s
+        .engine()
+        .execute(gimp_engine::Command::AddLayer {
+            doc,
+            name: "solid".into(),
+            kind: gimp_engine::LayerKind::Raster,
+            at: gimp_engine::command::LayerPosition::Top,
+        })
+        .unwrap()
+        .created_layers[0];
+    let blue = gimp_engine::Rgba { r: 0.0, g: 0.0, b: 1.0, a: 1.0 };
+    s.engine().execute(gimp_engine::Command::Fill { doc, layer: solid, color: blue }).unwrap();
+    s.engine().execute(gimp_engine::Command::SetActiveLayer { doc, layer: solid }).unwrap();
+    s.pump();
+
+    let before = steps();
+    s.dispatch(Intent::ResizeCanvas { width: 500, height: 400, offset_x: 50, offset_y: 20 });
+    settle();
+    assert_eq!((s.image_size(), steps()), ((500, 400), before + 1));
+    assert_eq!(s.model().undo_label.as_deref(), Some("Resize Image"));
+    assert_eq!(alpha(0, 0), 0, "the new border is empty");
+    assert_eq!(alpha(50, 20), 255, "the old image starts at the offset");
+    s.dispatch(Intent::Undo);
+    settle();
+    assert_eq!(s.image_size(), (400, 300));
+
+    // Offset by 100 to the right with a transparent edge: the left 100 columns are empty.
+    let before = steps();
+    s.dispatch(Intent::OffsetLayer { x: 100, y: 0, edge: OffsetEdge::Transparent });
+    settle();
+    assert_eq!(steps(), before + 1);
+    assert_eq!((alpha(99, 10), alpha(100, 10)), (0, 255));
+    // Wrapping by the whole width changes nothing and leaves no step.
+    let before = steps();
+    s.dispatch(Intent::OffsetLayer { x: 400, y: 0, edge: OffsetEdge::Wrap });
+    settle();
+    assert_eq!(steps(), before, "a whole turn is no change");
 }

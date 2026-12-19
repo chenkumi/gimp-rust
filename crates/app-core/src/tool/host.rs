@@ -17,7 +17,7 @@ use gimp_engine::{Command, DocId, Engine, LayerId, Rect, Rgba, Size, Value};
 
 use super::executor::{Completion, Executor, InteractionId};
 use super::{
-    Action, Button, ControlAction, ControlReason, CursorHint, DirtyKind, KeyEvent, ModifierChange, Overlay,
+    Action, Button, ControlAction, ControlReason, CursorHint, DirtyKind, KeyEvent, ModifierChange, Overlay, OverlayShape, OverlayStyle,
     OptionScope, PointerEvent, PointerPhase, PointerSynth, RawPointer, Tool, ToolEnv, ToolEvent, ToolId, ToolOptionSpec,
     ToolOptions, ToolOutput, ToolQuery, ToolRegistry, ViewAction,
 };
@@ -33,6 +33,8 @@ pub struct EnvData {
     pub layers: Vec<LayerRow>,
     pub selection_bounds: Option<Rect>,
     pub selection_gen: u64,
+    pub guides: Vec<gimp_engine::Guide>,
+    pub grid: gimp_engine::Grid,
 }
 
 pub trait EnvSource: Send + Sync {
@@ -73,6 +75,8 @@ impl EnvSource for EngineEnvSource {
                 .collect(),
             selection_bounds: info.selection_bounds,
             selection_gen: self.selection_gen.load(std::sync::atomic::Ordering::SeqCst),
+            guides: info.guides.clone(),
+            grid: info.grid,
         }
     }
 }
@@ -101,6 +105,13 @@ pub struct ToolHost {
     view_scale: f32,
     fg: Rgba,
     bg: Rgba,
+    /// Mirror symmetry for new paint strokes.
+    mirror: gimp_engine::command::Mirror,
+    /// Guides are hidden (View > Show Guides off): the Move tool cannot grab them.
+    hide_guides: bool,
+    snap: super::guides::SnapTo,
+    /// A guide drag is going (from the Move tool or from a ruler).
+    guide_drag: Option<super::guides::GuideDrag>,
     overlay: Overlay,
     overlay_gen: u64,
     region: Option<RegionRequest>,
@@ -126,6 +137,10 @@ impl ToolHost {
             view_scale: 1.0,
             fg: Rgba { r: 0.0, g: 0.0, b: 0.0, a: 1.0 },
             bg: Rgba { r: 1.0, g: 1.0, b: 1.0, a: 1.0 },
+            mirror: Default::default(),
+            hide_guides: false,
+            snap: Default::default(),
+            guide_drag: None,
             overlay: Overlay::empty(),
             overlay_gen: 0,
             region: None,
@@ -341,7 +356,10 @@ impl ToolHost {
                     let i = self.ensure_interaction();
                     self.executor.begin_transaction(i, &label);
                 }
-                Action::TxExecute(c) => {
+                Action::TxExecute(mut c) => {
+                    if let Command::StrokeBegin { brush, .. } = &mut c {
+                        brush.mirror = self.mirror;
+                    }
                     let i = self.ensure_interaction();
                     self.executor.tx_execute(i, c);
                 }
@@ -367,11 +385,186 @@ impl ToolHost {
 
     fn deliver(&mut self, events: Vec<PointerEvent>) {
         for e in events {
+            if self.guide_event(&e) {
+                continue;
+            }
+            let e = self.snapped(e);
             if e.phase == PointerPhase::Down {
                 self.freeze_snapshot_options();
             }
             self.call(|t, env| t.pointer(&e, env));
         }
+    }
+
+    // ───────────── guides ─────────────
+
+    /// `gimp_display_shell_snap_coords`: the pointer (and its merged samples) jumps to a guide within the snap distance,
+    /// unless the active tool turns snapping off.
+    fn snapped(&self, mut e: PointerEvent) -> PointerEvent {
+        use super::builtin::{color_picker::COLOR_PICKER, flip_tool::FLIP, magnify::MAGNIFY, move_tool::MOVE};
+        let off = self.active.as_ref().is_none_or(|a| [MOVE, FLIP, COLOR_PICKER, MAGNIFY].contains(&a.id.0.as_str()));
+        if off || !(self.snap.guides || self.snap.grid || self.snap.canvas) {
+            return e;
+        }
+        let data = self.env.snapshot();
+        let eps = 8.0 * e.image_per_screen as f64;
+        // The grid that is drawn (see `grid_multiplier`) is the one that snaps.
+        let zoom = 1.0 / (e.image_per_screen as f64).max(1e-6);
+        let mut grid = data.grid;
+        grid.xspacing *= super::guides::grid_multiplier(grid.xspacing, zoom, super::guides::GRID_MIN_PX) as f64;
+        grid.yspacing *= super::guides::grid_multiplier(grid.yspacing, zoom, super::guides::GRID_MIN_PX) as f64;
+        let snap = |p: (f32, f32)| {
+            let (x, y, _) = super::guides::snap_point(&data.guides, &grid, data.doc_size, self.snap, p.0 as f64, p.1 as f64, eps, eps);
+            (x as f32, y as f32)
+        };
+        e.pos = snap(e.pos);
+        for c in &mut e.coalesced {
+            c.pos = snap(c.pos);
+        }
+        e
+    }
+
+    pub fn set_snap(&mut self, on: super::guides::SnapTo) {
+        self.snap = on;
+    }
+
+    /// The Move tool in layer mode grabs the guides near the pointer before it picks a layer
+    /// (`gimp_move_tool_button_press`); a drag in progress takes every pointer event. Returns whether the event was used.
+    fn guide_event(&mut self, e: &PointerEvent) -> bool {
+        if self.guide_drag.is_some() {
+            match e.phase {
+                PointerPhase::Move => self.guide_update(e.pos),
+                PointerPhase::Up => self.guide_end(e.pos),
+                PointerPhase::Cancel => self.guide_cancel(),
+                _ => {}
+            }
+            return true;
+        }
+        let move_id = ToolId::new(super::builtin::move_tool::MOVE);
+        let on_move = self.active.as_ref().is_some_and(|a| a.id == move_id);
+        let layer_mode = on_move && !matches!(self.effective_options(&move_id).get("move-type"), Some(Value::String(s)) if s == "selection") && !e.mods.alt;
+        if e.phase != PointerPhase::Down || e.button != Some(Button::Primary) || self.hide_guides || !on_move || !layer_mode {
+            return false;
+        }
+        let data = self.env.snapshot();
+        let eps = 8.0 * e.image_per_screen as f64;
+        let picked = super::guides::pick_both(&data.guides, e.pos.0 as f64, e.pos.1 as f64, eps);
+        if picked.is_empty() {
+            return false;
+        }
+        let items = picked
+            .into_iter()
+            .filter_map(|id| data.guides.iter().find(|g| g.id == id))
+            .map(|g| super::guides::DragItem { id: Some(g.id), orientation: g.orientation, position: Some(g.position), old: Some(g.position), mirror: g.style == gimp_engine::GuideStyle::Mirror })
+            .collect();
+        self.guide_drag = Some(super::guides::GuideDrag { items });
+        self.guide_show();
+        true
+    }
+
+    /// Starts a new guide that follows the pointer (dragged out of a ruler); `Session` feeds it with `guide_update`.
+    pub fn guide_begin(&mut self, orientation: gimp_engine::Orientation) {
+        if self.guide_drag.is_none() && !self.hide_guides {
+            let item = super::guides::DragItem { id: None, orientation, position: None, old: None, mirror: false };
+            self.guide_drag = Some(super::guides::GuideDrag { items: vec![item] });
+            self.guide_show();
+        }
+    }
+
+    pub fn guide_update(&mut self, pos: (f32, f32)) {
+        let size = self.env.snapshot().doc_size;
+        let Some(d) = &mut self.guide_drag else { return };
+        let before: Vec<_> = d.items.iter().map(|i| i.position).collect();
+        d.update(pos, size);
+        // A mirror axis follows the pointer right away (it is not an undo step, so nothing waits for the release).
+        let doc = self.env.snapshot().doc;
+        let moves: Vec<Command> = d
+            .items
+            .iter()
+            .zip(before)
+            .filter_map(|(i, was)| match (i.mirror, i.id, i.position) {
+                (true, Some(guide), Some(position)) if was != Some(position) => Some(Command::MoveGuide { doc, guide, position }),
+                _ => None,
+            })
+            .collect();
+        for c in moves {
+            self.edit("Edit", c);
+        }
+        self.guide_show();
+    }
+
+    pub fn guide_end(&mut self, pos: (f32, f32)) {
+        self.guide_update(pos);
+        let Some(drag) = self.guide_drag.take() else { return };
+        let doc = self.env.snapshot().doc;
+        if let Some((label, mut cmds)) = drag.finish(doc) {
+            if cmds.len() == 1 {
+                let c = cmds.remove(0);
+                self.edit("Edit", c);
+            } else {
+                self.edit_many(&label, cmds);
+            }
+        }
+        self.guide_clear();
+    }
+
+    pub fn guide_cancel(&mut self) {
+        if let Some(d) = self.guide_drag.take() {
+            // The mirror axes were moved live: put them back.
+            let doc = self.env.snapshot().doc;
+            for i in d.items.iter().filter(|i| i.mirror) {
+                if let (Some(guide), Some(position)) = (i.id, i.old) {
+                    self.edit("Edit", Command::MoveGuide { doc, guide, position });
+                }
+            }
+            self.guide_clear();
+        }
+    }
+
+    /// The guides a drag is holding (the front end draws them from the overlay instead of the document).
+    pub fn dragged_guides(&self) -> Vec<gimp_engine::GuideId> {
+        self.guide_drag.as_ref().map(|d| d.items.iter().filter_map(|i| i.id).collect()).unwrap_or_default()
+    }
+
+    pub fn set_hide_guides(&mut self, hide: bool) {
+        self.hide_guides = hide;
+        if hide {
+            self.guide_cancel();
+        }
+    }
+
+    fn guide_show(&mut self) {
+        let size = self.env.snapshot().doc_size;
+        let Some(d) = &self.guide_drag else { return };
+        let mut shapes = Vec::new();
+        for it in &d.items {
+            let Some(p) = it.position else { continue };
+            let p = p as f32;
+            let points = match it.orientation {
+                gimp_engine::Orientation::Horizontal => vec![(0.0, p), (size.w as f32, p)],
+                gimp_engine::Orientation::Vertical => vec![(p, 0.0), (p, size.h as f32)],
+            };
+            shapes.push((OverlayStyle::Guide, OverlayShape::Polyline { points, closed: false }));
+        }
+        self.overlay = Overlay { shapes };
+        self.overlay_gen += 1;
+    }
+
+    fn guide_clear(&mut self) {
+        self.overlay = Overlay::empty();
+        self.overlay_gen += 1;
+        self.refresh_tool();
+    }
+
+    /// One undo step for several commands (a transaction).
+    pub fn edit_many(&mut self, label: &str, commands: Vec<Command>) {
+        let i = self.executor.new_interaction();
+        self.executor.begin_transaction(i, label);
+        for c in commands {
+            self.executor.tx_execute(i, c);
+        }
+        self.executor.commit_transaction(i);
+        self.executor.end_interaction(i);
     }
 
     fn freeze_snapshot_options(&mut self) {
@@ -388,6 +581,10 @@ impl ToolHost {
     }
 
     // ───────────── colours (GIMP context: foreground black, background white by default) ─────────────
+
+    pub fn set_mirror(&mut self, m: gimp_engine::command::Mirror) {
+        self.mirror = m;
+    }
 
     pub fn set_foreground(&mut self, c: Rgba) {
         self.fg = c;
@@ -420,8 +617,13 @@ impl ToolHost {
         if self.active.is_some() {
             let cancel = self.synth.tool_changed(&self.last_raw);
             self.deliver(cancel);
-            self.call(|t, env| t.control(ControlAction::Commit, ControlReason::ToolChanged, env));
-            self.call(|t, env| t.control(ControlAction::Halt, ControlReason::ToolChanged, env));
+            // Tools of one handoff group may keep what they hold for the next one.
+            let handoff = self.active.as_ref().and_then(|a| a.tool.info().traits.handoff_group).is_some_and(|g| {
+                new.info().traits.handoff_group == Some(g)
+            });
+            let reason = if handoff { ControlReason::ToolHandoff } else { ControlReason::ToolChanged };
+            self.call(|t, env| t.control(ControlAction::Commit, reason, env));
+            self.call(|t, env| t.control(ControlAction::Halt, reason, env));
             self.end_interaction();
             self.overlay = Overlay::empty();
             self.region = None;
@@ -490,12 +692,12 @@ impl ToolHost {
         self.deliver(ev);
     }
 
-    /// Returns whether the tool consumed the key.
     /// Image pixels per screen pixel; the front end reports it before key events.
     pub fn set_view_scale(&mut self, image_per_screen: f32) {
         self.view_scale = image_per_screen;
     }
 
+    /// Returns whether the tool consumed the key.
     pub fn key(&mut self, e: &KeyEvent) -> bool {
         self.call(|t, env| t.key(e, env))
     }
@@ -564,7 +766,6 @@ impl ToolHost {
         self.end_interaction();
     }
 
-    /// Undo / Redo: the tool gets the first chance (e.g. remove the last polygon vertex).
     /// Lets the tool show what it has for the current document (see [`Tool::refresh`]).
     pub fn refresh_tool(&mut self) {
         if self.executor.in_flight() > 0 || self.synth.is_pressed() {
@@ -587,6 +788,7 @@ impl ToolHost {
         }
     }
 
+    /// Undo / Redo: the tool gets the first chance (e.g. remove the last polygon vertex).
     pub fn undo(&mut self) {
         if let Some(Some(out)) = self.with_tool(|t, env| t.undo(env)) {
             self.apply(out);
@@ -715,7 +917,7 @@ mod tests {
                     let Some(layer) = env.active_layer else { return ToolOutput::action(Action::Message("No active layer".into())) };
                     let layer = if self.use_bad_layer { LayerId(9_999) } else { layer };
                     self.down = true;
-                    let brush = BrushSettings { brush: "round".into(), size: 4.0, hardness: 0.8, spacing: 0.1, opacity: 1.0, incremental: false, hard: false, color: env.fg, erase: false };
+                    let brush = BrushSettings { mirror: Default::default(), aspect_ratio: 0.0, angle: 0.0, brush: "round".into(), size: 4.0, hardness: 0.8, spacing: 0.1, opacity: 1.0, incremental: false, hard: false, color: env.fg, erase: false };
                     ToolOutput {
                         actions: vec![
                             Action::BeginTransaction { label: "Paint Stroke".into() },
@@ -805,6 +1007,8 @@ mod tests {
                 color_space: ColorSpace::SRGB,
                 blend_space: BlendSpace::Perceptual,
                 background: None,
+                resolution: Default::default(),
+                unit: Default::default(),
             })
             .unwrap()
             .created_docs[0];
@@ -1091,6 +1295,7 @@ mod tests {
             group: String::new(),
             widget: OptionWidget::Slider,
             scope,
+            when: vec![],
         }
     }
 

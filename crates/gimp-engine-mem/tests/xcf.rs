@@ -1,0 +1,207 @@
+//! XCF 存檔 / 讀檔:存下去再開起來,版面資訊與像素都要一樣。
+
+use gimp_engine::command::{LayerPatch, LayerPosition};
+use gimp_engine::{
+    BlendMode, BlendSpace, ColorSpace, Command, Engine, Grid, GridStyle, LayerKind, Orientation, PixelFormat, Point,
+    Resolution, Rgba, Size, Unit,
+};
+use gimp_engine_mem::MemEngine;
+
+fn tmp(name: &str) -> std::path::PathBuf {
+    let d = std::env::temp_dir().join("gimp-rust-xcf-tests");
+    std::fs::create_dir_all(&d).unwrap();
+    d.join(name)
+}
+
+fn doc_with_layers(e: &MemEngine, w: u32, h: u32) -> gimp_engine::DocId {
+    let doc = e
+        .execute(Command::NewDocument {
+            size: Size { w, h },
+            format: PixelFormat::RGBA8,
+            color_space: ColorSpace::SRGB,
+            blend_space: BlendSpace::Linear,
+            background: Some(Rgba { r: 1.0, g: 0.0, b: 0.0, a: 1.0 }),
+            resolution: Resolution { x: 72.0, y: 96.0 },
+            unit: Unit::Millimeter,
+        })
+        .unwrap()
+        .created_docs[0];
+    let top = e
+        .execute(Command::AddLayer { doc, name: "Blue 層".into(), kind: LayerKind::Raster, at: LayerPosition::Top })
+        .unwrap()
+        .created_layers[0];
+    e.execute(Command::Fill { doc, layer: top, color: Rgba { r: 0.0, g: 0.0, b: 1.0, a: 0.5 } }).unwrap();
+    e.execute(Command::SetLayer {
+        doc,
+        layer: top,
+        patch: LayerPatch {
+            opacity: Some(0.6),
+            blend: Some(BlendMode::Multiply),
+            visible: Some(false),
+            offset: Some(Point { x: 3, y: -2 }),
+            ..Default::default()
+        },
+    })
+    .unwrap();
+    doc
+}
+
+#[test]
+fn save_then_open_keeps_layers_layout_guides_and_grid() {
+    // 150 × 70:跨越多個 64 像素的分塊,邊緣分塊不是滿格。
+    let e = MemEngine::new();
+    let doc = doc_with_layers(&e, 150, 70);
+    e.execute(Command::AddGuide { doc, orientation: Orientation::Vertical, position: 40 }).unwrap();
+    e.execute(Command::AddGuide { doc, orientation: Orientation::Horizontal, position: 12 }).unwrap();
+    let grid = Grid { style: GridStyle::Dots, xspacing: 12.5, yspacing: 8.0, xoffset: 1.0, yoffset: 2.0 };
+    e.execute(Command::SetGrid { doc, grid }).unwrap();
+    let path = tmp("roundtrip.xcf");
+    e.execute(Command::SaveDocument { doc, path: path.clone() }).unwrap();
+    assert!(!e.document(doc).unwrap().is_dirty(), "saving makes the document clean");
+
+    let e2 = MemEngine::new();
+    let doc2 = e2.execute(Command::OpenDocument { path }).unwrap().created_docs[0];
+    let (a, b) = (e.document(doc).unwrap(), e2.document(doc2).unwrap());
+    assert_eq!(b.size, a.size);
+    assert_eq!(b.resolution, Resolution { x: 72.0, y: 96.0 });
+    assert_eq!(b.unit, Unit::Millimeter);
+    assert_eq!(b.grid, grid);
+    let mut guides: Vec<_> = b.guides.iter().map(|g| (g.orientation == Orientation::Vertical, g.position)).collect();
+    guides.sort();
+    assert_eq!(guides, vec![(false, 12), (true, 40)]);
+    assert_eq!(b.layers.len(), 2);
+    for (x, y) in a.layers.iter().zip(&b.layers) {
+        assert_eq!((&x.name, x.visible, x.blend, x.offset, x.size), (&y.name, y.visible, y.blend, y.offset, y.size));
+        assert!((x.opacity - y.opacity).abs() < 1e-3);
+    }
+    assert_eq!(b.layers[0].name, "Blue 層");
+    // 像素逐位元相同(攤平圖與每個圖層)。
+    assert_eq!(e.flatten(doc).unwrap().data, e2.flatten(doc2).unwrap().data);
+}
+
+#[test]
+fn centimeters_survive_as_a_user_unit() {
+    let e = MemEngine::new();
+    let doc = doc_with_layers(&e, 8, 8);
+    e.execute(Command::SetResolution { doc, resolution: Resolution { x: 254.0, y: 254.0 }, unit: Unit::Centimeter }).unwrap();
+    let path = tmp("cm.xcf");
+    e.execute(Command::SaveDocument { doc, path: path.clone() }).unwrap();
+    let e2 = MemEngine::new();
+    let d2 = e2.execute(Command::OpenDocument { path }).unwrap().created_docs[0];
+    assert_eq!(e2.document(d2).unwrap().unit, Unit::Centimeter);
+}
+
+#[test]
+fn set_resolution_is_undoable_and_validated() {
+    let e = MemEngine::new();
+    let doc = doc_with_layers(&e, 8, 8);
+    let before = e.document(doc).unwrap().resolution;
+    e.execute(Command::SetResolution { doc, resolution: Resolution { x: 600.0, y: 600.0 }, unit: Unit::Inch }).unwrap();
+    assert_eq!(e.document(doc).unwrap().resolution, Resolution { x: 600.0, y: 600.0 });
+    e.undo(doc).unwrap();
+    assert_eq!(e.document(doc).unwrap().resolution, before);
+    assert!(e.execute(Command::SetResolution { doc, resolution: Resolution { x: 0.0, y: 72.0 }, unit: Unit::Inch }).is_err());
+}
+
+#[test]
+fn unit_conversion_follows_the_resolution() {
+    assert_eq!(Unit::Inch.from_pixels(300.0, 300.0), 1.0);
+    assert!((Unit::Centimeter.from_pixels(300.0, 300.0) - 2.54).abs() < 1e-9);
+    assert!((Unit::Millimeter.to_pixels(25.4, 300.0) - 300.0).abs() < 1e-9);
+    assert_eq!(Unit::Pixel.to_pixels(7.0, 300.0), 7.0);
+    assert!((Unit::Point.to_pixels(72.0, 144.0) - 144.0).abs() < 1e-9);
+}
+
+#[test]
+fn a_foreign_or_broken_file_is_an_error_not_a_panic() {
+    let e = MemEngine::new();
+    let path = tmp("broken.xcf");
+    std::fs::write(&path, b"gimp xcf v023\0\0\0\0\x10\0\0\0\x10").unwrap();
+    assert!(e.execute(Command::OpenDocument { path }).is_err());
+}
+
+fn open_err(e: &MemEngine, bytes: &[u8], name: &str) -> bool {
+    let path = tmp(name);
+    std::fs::write(&path, bytes).unwrap();
+    e.execute(Command::OpenDocument { path }).is_err()
+}
+
+fn replace_all(bytes: &mut Vec<u8>, from: &[u8], to: &[u8]) -> usize {
+    let mut n = 0;
+    let mut i = 0;
+    while i + from.len() <= bytes.len() {
+        if &bytes[i..i + from.len()] == from {
+            bytes[i..i + from.len()].copy_from_slice(to);
+            n += 1;
+            i += from.len();
+        } else {
+            i += 1;
+        }
+    }
+    n
+}
+
+#[test]
+fn sizes_the_file_claims_are_checked_before_anything_is_allocated() {
+    let e = MemEngine::new();
+    let doc = doc_with_layers(&e, 150, 70);
+    let path = tmp("sizes.xcf");
+    e.execute(Command::SaveDocument { doc, path: path.clone() }).unwrap();
+    let good = std::fs::read(&path).unwrap();
+    // An image size of 0 is an error, not a silent 1x1 canvas that a later Save would write back over the file.
+    let mut zero = good.clone();
+    zero[14..18].copy_from_slice(&0u32.to_be_bytes());
+    assert!(open_err(&e, &zero, "zero-width.xcf"));
+    // Layers that claim 524287 x 524287 pixels (image header, layer, hierarchy and level all agree) have no tile table
+    // the file could hold.
+    let mut huge = good.clone();
+    let size = |w: u32, h: u32| [w.to_be_bytes(), h.to_be_bytes()].concat();
+    assert!(replace_all(&mut huge, &size(150, 70), &size(0x7_FFFF, 0x7_FFFF)) >= 3);
+    assert!(open_err(&e, &huge, "huge-layer.xcf"));
+}
+
+#[test]
+fn the_active_layer_and_a_legacy_blend_mode_survive_a_file() {
+    let e = MemEngine::new();
+    let doc = doc_with_layers(&e, 20, 20);
+    let bottom = e.document(doc).unwrap().layers.last().unwrap().id;
+    e.execute(Command::SetActiveLayer { doc, layer: bottom }).unwrap();
+    let path = tmp("active.xcf");
+    e.execute(Command::SaveDocument { doc, path: path.clone() }).unwrap();
+    let open = |path: std::path::PathBuf| {
+        let e2 = MemEngine::new();
+        let d = e2.execute(Command::OpenDocument { path }).unwrap().created_docs[0];
+        e2.document(d).unwrap()
+    };
+    let info = open(path.clone());
+    let active = info.layers.iter().find(|l| Some(l.id) == info.active_layer).unwrap();
+    assert_eq!(active.name, "Background");
+    // `GIMP_LAYER_MODE_MULTIPLY_LEGACY` (3) in a file of the current version is still Multiply, not Normal.
+    let mut bytes = std::fs::read(&path).unwrap();
+    let multiply = [7u32, 4, 30].map(u32::to_be_bytes).concat();
+    let legacy = [7u32, 4, 3].map(u32::to_be_bytes).concat();
+    assert_eq!(replace_all(&mut bytes, &multiply, &legacy), 1);
+    let patched = tmp("legacy-mode.xcf");
+    std::fs::write(&patched, bytes).unwrap();
+    let info = open(patched);
+    assert_eq!(info.layers.iter().find(|l| l.name == "Blue 層").unwrap().blend, BlendMode::Multiply);
+}
+
+#[test]
+fn a_document_too_large_to_flatten_is_refused_by_save_and_export() {
+    let e = MemEngine::new();
+    let doc = e
+        .execute(Command::NewDocument {
+            size: Size { w: 40_000, h: 40_000 },
+            format: PixelFormat::RGBA8,
+            color_space: ColorSpace::SRGB,
+            blend_space: BlendSpace::Linear,
+            background: None,
+            resolution: Resolution { x: 72.0, y: 72.0 },
+            unit: Unit::Pixel,
+        })
+        .unwrap()
+        .created_docs[0];
+    assert!(e.execute(Command::SaveDocument { doc, path: tmp("too-large.xcf") }).is_err());
+    assert!(e.execute(Command::ExportImage { doc, path: tmp("too-large.png"), format: None, options: vec![] }).is_err());
+}

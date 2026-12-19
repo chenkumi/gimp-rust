@@ -9,6 +9,7 @@ use std::collections::HashMap;
 use std::time::{Duration, Instant};
 
 use app_core::ants::{AntVertex, push_dashes};
+use app_core::tool::guides::GRID_MIN_PX;
 use app_core::{TILE, TileWorker, Viewport};
 use gimp_engine::render::DisplayTileKey;
 use nsh_core::JsonValue;
@@ -54,6 +55,11 @@ fn vs(@location(0) p: vec2<f32>, @location(1) s: f32) -> VOut {
 fn fs(i: VOut) -> @location(0) vec4<f32> {
     return vec4<f32>(i.shade, i.shade, i.shade, 1.0);
 }
+// The darkened area outside a crop frame: half transparent black.
+@fragment
+fn fs_dim(i: VOut) -> @location(0) vec4<f32> {
+    return vec4<f32>(0.0, 0.0, 0.0, 0.5);
+}
 "#;
 
 /// Marching speed, physical pixels per second.
@@ -63,6 +69,7 @@ const MAX_LINE_VERTICES: usize = 300_000;
 struct Gpu {
     format: wgpu::TextureFormat,
     line_pipeline: wgpu::RenderPipeline,
+    dim_pipeline: wgpu::RenderPipeline,
     pipeline: wgpu::RenderPipeline,
     layout: wgpu::BindGroupLayout,
     linear: wgpu::Sampler,
@@ -82,6 +89,8 @@ struct Tile {
 #[derive(Default)]
 pub struct CanvasRenderer {
     worker: Option<TileWorker>,
+    /// The workspace epoch the worker and the tile textures belong to.
+    epoch: u64,
     gpu: Option<Gpu>,
     tiles: HashMap<DisplayTileKey, Tile>,
     visible: Vec<DisplayTileKey>,
@@ -90,11 +99,16 @@ pub struct CanvasRenderer {
 
     /// Viewport from the UI thread: zoom and pan in points. `None` = fit the window.
     ui_vp: Option<[f32; 3]>,
-    /// Rubber band of a selection drag: `[kind (0 rect, 1 ellipse), x0, y0, x1, y1]` in image coordinates.
+    /// Rubber band of a selection drag: `[kind (0 rect, 1 ellipse, 2 rounded rect), x0, y0, x1, y1, radius]` in image
+    /// coordinates.
     brush_cursor: Option<[f32; 3]>,
-    rubber: Option<[f32; 5]>,
+    rubber: Option<[f32; 6]>,
     /// Outline and handle positions of the active tool, image coordinates.
     guides: (Vec<Vec<(f32, f32)>>, Vec<(f32, f32)>),
+    /// The image grid when shown: style (0 intersections, 1 dots, 2.. lines), x / y spacing, x / y offset.
+    grid: Option<[f32; 5]>,
+    /// The part of the image the crop frame keeps; the rest is darkened.
+    shade: Option<[f32; 4]>,
     line_buffer: Option<(wgpu::Buffer, usize)>,
     started: Option<Instant>,
     scenario: bool,
@@ -207,7 +221,36 @@ impl CanvasRenderer {
             multiview_mask: None,
             cache: None,
         });
-        Gpu { format, line_pipeline, pipeline, layout, linear: sampler(wgpu::FilterMode::Linear), nearest: sampler(wgpu::FilterMode::Nearest) }
+        let dim_pipeline = device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+            label: Some("crop shade"),
+            layout: Some(&line_layout),
+            vertex: wgpu::VertexState {
+                module: &line_module,
+                entry_point: Some("vs"),
+                compilation_options: Default::default(),
+                buffers: &[Some(wgpu::VertexBufferLayout {
+                    array_stride: std::mem::size_of::<AntVertex>() as u64,
+                    step_mode: wgpu::VertexStepMode::Vertex,
+                    attributes: &wgpu::vertex_attr_array![0 => Float32x2, 1 => Float32],
+                })],
+            },
+            primitive: wgpu::PrimitiveState::default(),
+            depth_stencil: None,
+            multisample: wgpu::MultisampleState::default(),
+            fragment: Some(wgpu::FragmentState {
+                module: &line_module,
+                entry_point: Some("fs_dim"),
+                compilation_options: Default::default(),
+                targets: &[Some(wgpu::ColorTargetState {
+                    format,
+                    blend: Some(wgpu::BlendState::ALPHA_BLENDING),
+                    write_mask: wgpu::ColorWrites::ALL,
+                })],
+            }),
+            multiview_mask: None,
+            cache: None,
+        });
+        Gpu { format, line_pipeline, dim_pipeline, pipeline, layout, linear: sampler(wgpu::FilterMode::Linear), nearest: sampler(wgpu::FilterMode::Nearest) }
     }
 
     fn make_tile(device: &wgpu::Device, gpu: &Gpu, w: u32, h: u32) -> Tile {
@@ -246,7 +289,9 @@ impl CanvasRenderer {
 
 impl GpuRenderer for CanvasRenderer {
     fn prepare(&mut self, _cx: &GpuContext<'_>) {
-        self.worker = Some(TileWorker::spawn(crate::session().clone()));
+        let (session, epoch) = crate::workspace().active_with_epoch();
+        self.epoch = epoch;
+        self.worker = Some(TileWorker::spawn(session));
     }
 
     fn set_prop(&mut self, name: &str, value: Option<&JsonValue>) {
@@ -267,7 +312,7 @@ impl GpuRenderer for CanvasRenderer {
                 self.rubber = value.and_then(|v| {
                     let a = v.as_array()?;
                     let f = |i: usize| a.get(i).and_then(JsonValue::as_f64).map(|x| x as f32);
-                    Some([f(0)?, f(1)?, f(2)?, f(3)?, f(4)?])
+                    Some([f(0)?, f(1)?, f(2)?, f(3)?, f(4)?, f(5).unwrap_or(0.0)])
                 });
                 self.touch();
             }
@@ -279,6 +324,18 @@ impl GpuRenderer for CanvasRenderer {
                     lines.map(|a| a.iter().map(points).collect()).unwrap_or_default(),
                     value.as_ref().and_then(|v| v.get(1)).map(points).unwrap_or_default(),
                 );
+                self.shade = value.as_ref().and_then(|v| v.get(2)).and_then(JsonValue::as_array).and_then(|a| {
+                    let f = |i: usize| a.get(i).and_then(JsonValue::as_f64).map(|x| x as f32);
+                    Some([f(0)?, f(1)?, f(2)?, f(3)?])
+                });
+                self.touch();
+            }
+            "grid" => {
+                self.grid = value.and_then(|v| {
+                    let a = v.as_array()?;
+                    let f = |i: usize| a.get(i).and_then(JsonValue::as_f64).map(|x| x as f32);
+                    Some([f(0)?, f(1)?, f(2)?, f(3)?, f(4)?])
+                });
                 self.touch();
             }
             "scenario" => self.scenario = value.and_then(JsonValue::as_bool).unwrap_or(false),
@@ -290,6 +347,7 @@ impl GpuRenderer for CanvasRenderer {
         self.scenario
             || self.rubber.is_some()
             || !self.guides.0.is_empty()
+            || self.shade.is_some()
             || crate::session().model().selection_bounds.is_some()
             || self.animate_until.is_some_and(|t| Instant::now() < t)
             || crate::session().model().task.is_some()
@@ -298,7 +356,7 @@ impl GpuRenderer for CanvasRenderer {
 
     fn render(&mut self, frame: &mut GpuFrame<'_>) {
         let started = Instant::now();
-        let session = crate::session();
+        let (session, epoch) = crate::workspace().active_with_epoch();
         let (device, queue) = (frame.device().clone(), frame.queue().clone());
         let format = frame.format();
         let (vw, vh) = (frame.width() as f32, frame.height() as f32);
@@ -321,6 +379,13 @@ impl GpuRenderer for CanvasRenderer {
             Some([z, px, py]) => Viewport { zoom: z * scale, pan_x: px * scale, pan_y: py * scale },
             None => Viewport::fit(iw as f32, ih as f32, vw, vh),
         };
+        // Another document became active: pull its tiles instead, and drop the textures of the previous one.
+        if self.epoch != epoch {
+            self.epoch = epoch;
+            self.worker = Some(TileWorker::spawn(session.clone()));
+            self.tiles.clear();
+            self.visible.clear();
+        }
         let worker = self.worker.as_ref().expect("prepared");
         worker.set_view(vp, (vw, vh));
 
@@ -378,7 +443,65 @@ impl GpuRenderer for CanvasRenderer {
         let mut lines: Vec<AntVertex> = Vec::new();
         let to_px = |x: f32, y: f32| (x * vp.zoom + vp.pan_x, y * vp.zoom + vp.pan_y);
         let half = 0.5 * scale.max(1.0);
-        if session.model().selection_bounds.is_some() {
+        // Bottom to top: layers, grid, then the selection, the rubber band and the guides, so a frame on a grid line stays visible.
+        if let Some([style, xs, ys, xo, yo]) = self.grid {
+            // Unlike GIMP (which stops drawing a direction below 2 screen pixels), a grid too dense for the zoom is drawn
+            // every n-th line, n the smallest whole number that keeps the lines `GRID_MIN_PX` apart; the lines stay on the
+            // grid, and snapping uses the same ones.
+            let min_px = GRID_MIN_PX * scale as f64;
+            let (xs, ys) = (xs * app_core::tool::guides::grid_multiplier(xs as f64, vp.zoom as f64, min_px) as f32, ys * app_core::tool::guides::grid_multiplier(ys as f64, vp.zoom as f64, min_px) as f32);
+            let (vert, horz) = (xs > 0.0, ys > 0.0);
+            let (x0, y0) = (((-vp.pan_x) / vp.zoom).max(0.0), ((-vp.pan_y) / vp.zoom).max(0.0));
+            let (x1, y1) = (((vw - vp.pan_x) / vp.zoom).min(iw as f32), ((vh - vp.pan_y) / vp.zoom).min(ih as f32));
+            let first = |lo: f32, off: f32, step: f32| off + ((lo - off) / step).ceil() * step;
+            let xs_at: Vec<f32> = if vert { std::iter::successors(Some(first(x0, xo, xs)), |x| Some(x + xs)).take_while(|x| *x <= x1).take(4000).collect() } else { vec![] };
+            let ys_at: Vec<f32> = if horz { std::iter::successors(Some(first(y0, yo, ys)), |y| Some(y + ys)).take_while(|y| *y <= y1).take(4000).collect() } else { vec![] };
+            // One black quad per solid line (a dashed line would cost a quad every 4 pixels, and a fine grid over a big
+            // image made each frame slow); only the dashed styles go through `push_dashes`, with their own cap.
+            let ndc = |p: (f32, f32)| [p.0 / vw * 2.0 - 1.0, 1.0 - p.1 / vh * 2.0];
+            let mut seg = |a: (f32, f32), b: (f32, f32), dashed: bool| {
+                let (a, b) = (to_px(a.0, a.1), to_px(b.0, b.1));
+                if dashed {
+                    let cap = MAX_LINE_VERTICES.min(lines.len() + 40_000);
+                    push_dashes(&mut lines, &[a, b], 0.0, half, (vw, vh), cap);
+                } else if lines.len() < MAX_LINE_VERTICES {
+                    // The half width goes sideways of the line: x for a vertical one, y for a horizontal one.
+                    let n0 = if a.0 == b.0 { (half, 0.0) } else { (0.0, half) };
+                    let q = [(a.0 + n0.0, a.1 + n0.1), (a.0 - n0.0, a.1 - n0.1), (b.0 + n0.0, b.1 + n0.1), (b.0 - n0.0, b.1 - n0.1)];
+                    for i in [0, 1, 2, 2, 1, 3] {
+                        lines.push(AntVertex { pos: ndc(q[i]), shade: 0.0 });
+                    }
+                }
+            };
+            if style < 0.5 {
+                // Intersections: a cross of two pixels on every side.
+                let arm = 2.0 / vp.zoom;
+                for &x in &xs_at {
+                    for &y in &ys_at {
+                        seg((x - arm, y), (x + arm, y), false);
+                        seg((x, y - arm), (x, y + arm), false);
+                    }
+                }
+            } else if style < 1.5 {
+                // Dots: one pixel (a segment this short would be dropped by the dash code, so it is a plain quad).
+                for &x in &xs_at {
+                    for &y in &ys_at {
+                        seg((x, y), (x + 1.0 / vp.zoom, y), false);
+                    }
+                }
+            } else {
+                let dashed = style > 2.5;
+                for &x in &xs_at {
+                    seg((x, y0), (x, y1), dashed);
+                }
+                for &y in &ys_at {
+                    seg((x0, y), (x1, y), dashed);
+                }
+            }
+        }
+        // The crop frame stands for the selection (it starts as the selection's bounds), so the ants are not drawn
+        // under it: two outlines at once would look like a duplicate.
+        if session.model().selection_bounds.is_some() && self.shade.is_none() {
             let outline = session.selection_outline_ready();
             for l in &outline.loops {
                 let pts: Vec<(f32, f32)> = l.iter().map(|p| to_px(p.x as f32, p.y as f32)).collect();
@@ -392,8 +515,13 @@ impl GpuRenderer for CanvasRenderer {
                 push_dashes(&mut lines, &pts, phase, half, (vw, vh), MAX_LINE_VERTICES);
             }
         }
-        if let Some([kind, x0, y0, x1, y1]) = self.rubber {
-            let pts: Vec<(f32, f32)> = if kind < 0.5 {
+        if let Some([kind, x0, y0, x1, y1, radius]) = self.rubber {
+            let pts: Vec<(f32, f32)> = if kind > 1.5 {
+                app_core::tool::builtin::select::round_rect_outline((x0, y0), (x1, y1), radius)
+                    .into_iter()
+                    .map(|(x, y)| to_px(x, y))
+                    .collect()
+            } else if kind < 0.5 {
                 // Same corner order and direction as the selection outline (left edge down first), so the dashes
                 // of the band and of the ants that replace it line up.
                 let (lx, rx, ty, by) = (x0.min(x1), x0.max(x1), y0.min(y1), y0.max(y1));
@@ -436,6 +564,28 @@ impl GpuRenderer for CanvasRenderer {
             }
         }
         lines.truncate(lines.len() / 6 * 6);
+        // The darkened area comes first in the buffer: the image minus the crop frame, as up to four rectangles.
+        let mut dim: Vec<AntVertex> = Vec::new();
+        if let Some([sx0, sy0, sx1, sy1]) = self.shade {
+            let ((ix0, iy0), (ix1, iy1)) = (to_px(0.0, 0.0), to_px(iw as f32, ih as f32));
+            let (hx0, hy0) = to_px(sx0.min(sx1), sy0.min(sy1));
+            let (hx1, hy1) = to_px(sx0.max(sx1), sy0.max(sy1));
+            let (hx0, hx1) = (hx0.clamp(ix0, ix1), hx1.clamp(ix0, ix1));
+            let (hy0, hy1) = (hy0.clamp(iy0, iy1), hy1.clamp(iy0, iy1));
+            let ndc = |x: f32, y: f32| [x / vw * 2.0 - 1.0, 1.0 - y / vh * 2.0];
+            let mut quad = |x0: f32, y0: f32, x1: f32, y1: f32| {
+                if x1 > x0 && y1 > y0 {
+                    let v = |x, y| AntVertex { pos: ndc(x, y), shade: 0.0 };
+                    dim.extend([v(x0, y0), v(x0, y1), v(x1, y1), v(x0, y0), v(x1, y1), v(x1, y0)]);
+                }
+            };
+            quad(ix0, iy0, ix1, hy0);
+            quad(ix0, hy1, ix1, iy1);
+            quad(ix0, hy0, hx0, hy1);
+            quad(hx1, hy0, ix1, hy1);
+        }
+        let dim_count = dim.len();
+        lines.splice(0..0, dim);
         let line_count = lines.len();
         if line_count > 0 {
             let bytes = line_count * std::mem::size_of::<AntVertex>();
@@ -482,9 +632,15 @@ impl GpuRenderer for CanvasRenderer {
             }
             if line_count > 0 {
                 if let Some((buf, _)) = &self.line_buffer {
-                    pass.set_pipeline(&gpu.line_pipeline);
                     pass.set_vertex_buffer(0, buf.slice(..));
-                    pass.draw(0..line_count as u32, 0..1);
+                    if dim_count > 0 {
+                        pass.set_pipeline(&gpu.dim_pipeline);
+                        pass.draw(0..dim_count as u32, 0..1);
+                    }
+                    if line_count > dim_count {
+                        pass.set_pipeline(&gpu.line_pipeline);
+                        pass.draw(dim_count as u32..line_count as u32, 0..1);
+                    }
                 }
             }
         }

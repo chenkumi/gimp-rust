@@ -21,6 +21,12 @@ pub enum OverlayShape {
     Polyline { points: Vec<(f32, f32)>, closed: bool },
     Rect { from: (f32, f32), to: (f32, f32) },
     Ellipse { from: (f32, f32), to: (f32, f32) },
+    /// A rectangle with quarter-circle corners of `radius` (capped at half the shorter side when drawn, see
+    /// [`round_rect_outline`](crate::tool::builtin::select::round_rect_outline)).
+    RoundRect { from: (f32, f32), to: (f32, f32), radius: f32 },
+    /// Everything outside the rectangle (inside the image) is darkened, so the part that stays stands out (the crop
+    /// tool's `highlight`).
+    Shade { keep: ((f32, f32), (f32, f32)) },
     Handle { at: (f32, f32), kind: HandleKind },
     Crosshair { at: (f32, f32) },
 }

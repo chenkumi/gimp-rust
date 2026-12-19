@@ -889,6 +889,10 @@ mod tests {
             layers,
             active: None,
             selection: None,
+            guides: vec![],
+            grid: Default::default(),
+            resolution: Default::default(),
+            unit: Default::default(),
         }
     }
 

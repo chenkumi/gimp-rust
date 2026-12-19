@@ -18,14 +18,24 @@
 //! - A click *inside* the selection makes GIMP create an editable rectangle from the selection bounds; the selection
 //!   itself is unchanged, and so it is here. "Inside" is approximated by the selection's bounding box (GIMP samples the
 //!   mask's opacity at the point).
-//! - Fixed size / aspect / expand from centre / rounded corners options, feather for the shape tools, and the wand's threshold drag
-//!   (dragging up and down changes the threshold in GIMP).
+//! - Options: antialias, feather edges (`gimp_channel_select_rectangle` etc. feather the new shape alone, then combine),
+//!   rounded corners (`gimp_channel_select_round_rect`, radius capped at half the width / height) and "Expand from
+//!   center" (the press is the centre). In GIMP the toggle keys can also flip "expand from center" while dragging.
+//! - Extension (GIMP has none): "Lock radius to view" (`lock-to-view`, off by default) takes the corner radius in screen
+//!   pixels, converted with the zoom of the drag, like the paint tools' "Lock brush to view". The selection itself is
+//!   image data, so it keeps the radius it was made with.
+//! - Fixed rule (`fixed-rule-active`, `fixed-rule`: aspect ratio, width, height, size): applied to the drag as
+//!   `gimp_tool_rectangle_apply_fixed_rule` does for a new rectangle (no constraint to the image), see [`ShapeSelectTool::corners`].
+//!   Size reuses the width and height values (GIMP has separate `desired-fixed-size-*`).
+//! - Not aligned: the position / size fields (`x`, `y`, `width`, `height`: they edit the rectangle widget GIMP keeps
+//!   after the drag, which we do not have), the highlight and composition guides, auto shrink, and toggling "expand from
+//!   center" / the fixed rule with Ctrl / Shift while dragging (the modifiers at the press choose the operation here).
 
 use crate::tool::RegionRequest;
 use gimp_engine::command::{SelectionOp, SelectionShape};
-use gimp_engine::{Command, Point, Rect};
+use gimp_engine::{Command, Point, Rect, Value};
 
-use super::options::{by_color_select_options, fuzzy_select_options, wand_options};
+use super::options::{by_color_select_options, fuzzy_select_options, shape_select_options, wand_options};
 use crate::tool::{
     Action, ActiveModifiers, ControlAction, ControlReason, CoordPrecision, CursorHint, Key, KeyEvent, Mods, Overlay,
     OverlayShape, OverlayStyle, PointerEvent, PointerPhase, ReleaseKind, Shortcut, Tool, ToolEnv, ToolId, ToolInfo,
@@ -59,6 +69,36 @@ pub fn rounded_rect(a: (f32, f32), b: (f32, f32)) -> Rect {
     Rect::new(x0, y0, (x1 - x0) as u32, (y1 - y0) as u32)
 }
 
+/// The corner radius in image pixels. "Lock radius to view" (an extension, GIMP has none) makes the option a size in
+/// screen pixels: the zoom at hand (`image_per_screen`) converts it, as the paint tools' lock-to-view does.
+fn corner_radius(env: &ToolEnv, per_screen: f32) -> f32 {
+    let radius = env.options.float("corner-radius").map_or(10.0, |r| r as f32);
+    if env.options.bool("lock-to-view").unwrap_or(false) { radius * per_screen.max(1e-3) } else { radius }
+}
+
+/// The outline of a rounded rectangle as a closed polyline, in the order of the selection outline (the left edge
+/// down first) so that the band's dashes line up with the marching ants that replace it. The radius is capped at half
+/// the shorter side, as the selection does (`MIN (corner_radius, MIN (w / 2.0, h / 2.0))`).
+pub fn round_rect_outline(from: (f32, f32), to: (f32, f32), radius: f32) -> Vec<(f32, f32)> {
+    const STEPS: usize = 16;
+    let (lx, rx, ty, by) = (from.0.min(to.0), from.0.max(to.0), from.1.min(to.1), from.1.max(to.1));
+    let r = radius.max(0.0).min((rx - lx) / 2.0).min((by - ty) / 2.0);
+    if r <= 0.0 {
+        return vec![(lx, ty), (lx, by), (rx, by), (rx, ty)];
+    }
+    // Top left, bottom left, bottom right, top right: each arc is a quarter turn, the angle is the usual maths one
+    // (y flipped for the screen) and the arcs start at the top, left, bottom and right of their circle.
+    let corners = [((lx + r, ty + r), 90.0f32), ((lx + r, by - r), 180.0), ((rx - r, by - r), 270.0), ((rx - r, ty + r), 0.0)];
+    let mut points = Vec::with_capacity(4 * (STEPS + 1));
+    for ((cx, cy), start) in corners {
+        for i in 0..=STEPS {
+            let a = (start + 90.0 * i as f32 / STEPS as f32).to_radians();
+            points.push((cx + r * a.cos(), cy - r * a.sin()));
+        }
+    }
+    points
+}
+
 fn info(id: &str, label: &str, icon: &str, key: char, options: Vec<ToolOptionSpec>, wants_click: bool) -> ToolInfo {
     ToolInfo {
         id: ToolId::new(id),
@@ -74,32 +114,19 @@ fn info(id: &str, label: &str, icon: &str, key: char, options: Vec<ToolOptionSpe
             // GIMP rect select: `dirty_mask IMAGE_SIZE | SELECTION`, `dirty_action COMMIT`.
             on_dirty: vec![(DirtyKind::ImageSize, ControlAction::Commit), (DirtyKind::Selection, ControlAction::Commit)],
             preserve: false,
+            handoff_group: None,
         },
     }
 }
 
 /// Shortcut "R" (`gimprectangleselecttool.c`).
 pub fn rect_select_info() -> ToolInfo {
-    info(RECT_SELECT, "Rectangle Select", "rect-select", 'r', Vec::new(), true)
+    info(RECT_SELECT, "Rectangle Select", "rect-select", 'r', shape_select_options(true), true)
 }
 
 /// Shortcut "E" (`gimpellipseselecttool.c`). `antialias` is the selection option (default TRUE).
 pub fn ellipse_select_info() -> ToolInfo {
-    use gimp_engine::extension::{ParamSpec, ParamType};
-    use gimp_engine::Value;
-    let antialias = ToolOptionSpec {
-        param: ParamSpec {
-            name: "antialias".into(),
-            label: "Antialiasing".into(),
-            ty: ParamType::Bool,
-            default: Some(Value::Bool(true)),
-            range: None,
-        },
-        group: "Selection".into(),
-        widget: crate::tool::OptionWidget::Checkbox,
-        scope: crate::tool::OptionScope::PerTool,
-    };
-    info(ELLIPSE_SELECT, "Ellipse Select", "ellipse-select", 'e', vec![antialias], true)
+    info(ELLIPSE_SELECT, "Ellipse Select", "ellipse-select", 'e', shape_select_options(false), true)
 }
 
 /// Shortcut "U" (`gimpfuzzyselecttool.c`).
@@ -139,10 +166,14 @@ impl ShapeSelectTool {
 
     /// The band shows the rectangle that will be selected: corners on pixel borders (`PIXEL_BORDER`), so the band and
     /// the marching ants that replace it coincide.
-    fn band(&self, from: (f32, f32), to: (f32, f32)) -> Overlay {
+    fn band(&self, env: &ToolEnv, per_screen: f32, from: (f32, f32), to: (f32, f32)) -> Overlay {
         let r = rounded_rect(from, to);
         let (from, to) = ((r.x as f32, r.y as f32), ((r.x + r.w as i32) as f32, (r.y + r.h as i32) as f32));
         let shape = match self.shape {
+            // Rounded corners: the band is the outline of what will be selected, so the corners show while dragging.
+            Shape::Rect if env.options.bool("round-corners").unwrap_or(false) => {
+                OverlayShape::RoundRect { from, to, radius: corner_radius(env, per_screen) }
+            }
             Shape::Rect => OverlayShape::Rect { from, to },
             Shape::Ellipse => OverlayShape::Ellipse { from, to },
         };
@@ -155,14 +186,78 @@ impl ShapeSelectTool {
         ToolOutput { overlay: had.then(Overlay::empty), ..Default::default() }
     }
 
-    fn select(&self, env: &ToolEnv, op: SelectionOp, rect: Rect) -> Action {
-        let shape = match self.shape {
-            Shape::Rect => SelectionShape::Rect(rect),
-            Shape::Ellipse => SelectionShape::Ellipse { rect, antialias: env.options.bool("antialias").unwrap_or(true) },
+    /// The two corners of a drag, after "Expand from center" and the fixed rule of `gimptoolrectangle.c`:
+    /// - Expand from center: the press is the centre and the pointer one corner (`x1 = 2 * center_x - x2`), otherwise
+    ///   the press and the pointer are opposite corners.
+    /// - Aspect ratio (`apply_aspect`, the selection tools have no constraint to the image): the side that is too short
+    ///   grows, in the direction of the drag (symmetrically around the centre when expanding from the centre).
+    /// - Width / Height (`apply_fixed_width` / `_height`): that extent is fixed and centred on the *press*
+    ///   (`center_x_on_fixed_center` is the press for a new rectangle), the other follows the pointer.
+    /// - Size: the rectangle has the size and is centred on the pointer (GIMP switches to moving at once).
+    fn corners(env: &ToolEnv, start: (f32, f32), pos: (f32, f32)) -> ((f32, f32), (f32, f32)) {
+        let option = |name: &str, default: f64| env.options.float(name).unwrap_or(default) as f32;
+        let rule = match (env.options.bool("fixed-rule-active"), env.options.get("fixed-rule")) {
+            (Some(true), Some(Value::String(r))) => Some(r.as_str()),
+            _ => None,
         };
-        let label = match self.shape {
-            Shape::Rect => "Rectangle select",
-            Shape::Ellipse => "Ellipse select",
+        let (fw, fh) = (option("fixed-width", 100.0), option("fixed-height", 100.0));
+        if rule == Some("size") {
+            return ((pos.0 - fw / 2.0, pos.1 - fh / 2.0), (pos.0 + fw / 2.0, pos.1 + fh / 2.0));
+        }
+        let (mut ex, mut ey) = (pos.0 - start.0, pos.1 - start.1);
+        if rule == Some("aspect") && (ex != 0.0 || ey != 0.0) {
+            // `CLAMP (numerator / denominator, 1 / image height, image width)`.
+            let aspect = (option("aspect-numerator", 1.0) / option("aspect-denominator", 1.0))
+                .clamp(1.0 / env.doc_size.h.max(1) as f32, env.doc_size.w.max(1) as f32);
+            let (mut w, mut h) = (ex.abs(), ey.abs());
+            if w / h > aspect {
+                h = w / aspect;
+            } else if w / h < aspect {
+                w = aspect * h;
+            }
+            ex = if ex < 0.0 { -w } else { w };
+            ey = if ey < 0.0 { -h } else { h };
+        }
+        let centered = env.options.bool("fixed-center").unwrap_or(false);
+        let (mut a, mut b) = if centered {
+            ((start.0 - ex, start.1 - ey), (start.0 + ex, start.1 + ey))
+        } else {
+            (start, (start.0 + ex, start.1 + ey))
+        };
+        if rule == Some("width") {
+            (a.0, b.0) = (start.0 - fw / 2.0, start.0 + fw / 2.0);
+        }
+        if rule == Some("height") {
+            (a.1, b.1) = (start.1 - fh / 2.0, start.1 + fh / 2.0);
+        }
+        (a, b)
+    }
+
+    fn select(&self, env: &ToolEnv, per_screen: f32, op: SelectionOp, rect: Rect) -> Action {
+        let antialias = env.options.bool("antialias").unwrap_or(true);
+        let shape = match self.shape {
+            // `gimp_rectangle_select_tool_real_select`: rounded corners use the round rectangle (radius capped by the
+            // engine at half the width / height), and then the antialias option applies.
+            Shape::Rect if env.options.bool("round-corners").unwrap_or(false) => SelectionShape::RoundRect {
+                rect,
+                radius: corner_radius(env, per_screen),
+                antialias,
+            },
+            Shape::Rect => SelectionShape::Rect(rect),
+            Shape::Ellipse => SelectionShape::Ellipse { rect, antialias },
+        };
+        // "Feather edges" feathers the new shape alone, then combines it with the selection.
+        let shape = match env.options.bool("feather") {
+            Some(true) => SelectionShape::Feathered {
+                shape: Box::new(shape),
+                radius: env.options.float("feather-radius").map_or(10.0, |r| r as f32),
+            },
+            _ => shape,
+        };
+        let label = match (self.shape, env.options.bool("round-corners").unwrap_or(false)) {
+            (Shape::Rect, true) => "Rounded rectangle select",
+            (Shape::Rect, false) => "Rectangle select",
+            (Shape::Ellipse, _) => "Ellipse select",
         };
         Action::Task { label: label.into(), command: Command::Select { doc: env.doc, op, shape } }
     }
@@ -204,7 +299,10 @@ impl Tool for ShapeSelectTool {
                 ToolOutput { overlay: stale, cursor: Some(CursorHint::Crosshair), ..Default::default() }
             }
             PointerPhase::Move => match &self.drag {
-                Some(d) => ToolOutput { overlay: Some(self.band(d.start, e.pos)), ..Default::default() },
+                Some(d) => {
+                    let (a, b) = Self::corners(env, d.start, e.pos);
+                    ToolOutput { overlay: Some(self.band(env, e.image_per_screen, a, b)), ..Default::default() }
+                }
                 None => ToolOutput::none(),
             },
             PointerPhase::Up => {
@@ -214,15 +312,19 @@ impl Tool for ShapeSelectTool {
                 if e.release == Some(ReleaseKind::Cancel) {
                     return out;
                 }
-                let band = self.band(d.start, end);
-                let rect = rounded_rect(d.start, end);
+                let (a, b) = Self::corners(env, d.start, end);
+                let band = self.band(env, e.image_per_screen, a, b);
+                let rect = rounded_rect(a, b);
                 out.actions = if rect.w == 0 && rect.h == 0 {
                     self.click(env, d.op, d.start)
                 } else {
-                    vec![self.select(env, d.op, rect)]
+                    vec![self.select(env, e.image_per_screen, d.op, rect)]
                 };
                 // Keep the band under the new selection until the command is done (see `pending`).
-                if out.actions.iter().any(|a| matches!(a, Action::Task { command: Command::Select { shape: SelectionShape::Rect(_) | SelectionShape::Ellipse { .. }, .. }, .. })) {
+                let selects = out.actions.iter().any(|a| {
+                    matches!(a, Action::Task { command: Command::Select { shape, .. }, .. } if *shape != SelectionShape::None)
+                });
+                if selects {
                     out.overlay = Some(band);
                     self.pending = true;
                 }
@@ -509,6 +611,214 @@ mod tests {
         };
         let out = drag(&mut ShapeSelectTool::ellipse(), &env, (0.0, 0.0), (10.0, 10.0), Mods::default());
         assert!(matches!(select_cmd(&out).1, SelectionShape::Ellipse { antialias: false, .. }));
+    }
+
+    /// A tool with the option values set on top of the defaults, handed to `f` with its environment.
+    fn with_options<R>(specs: &[ToolOptionSpec], set: &[(&str, gimp_engine::Value)], f: impl FnOnce(&ToolEnv) -> R) -> R {
+        let mut options = ToolOptions::defaults(specs);
+        for (name, value) in set {
+            options.set(name, value.clone());
+        }
+        let env = ToolEnv {
+            doc: DocId(1), revision: 0, doc_size: Size { w: 100, h: 100 }, active_layer: None, layers: &[], selection_bounds: None,
+            selection_gen: 0, in_flight: 0, image_per_screen: 1.0, fg: Rgba { r: 0.0, g: 0.0, b: 0.0, a: 1.0 }, bg: Rgba { r: 1.0, g: 1.0, b: 1.0, a: 1.0 },
+            options: &options, query: &NoQuery,
+        };
+        f(&env)
+    }
+
+    #[test]
+    fn rounded_corners_select_a_round_rectangle_with_the_corner_radius() {
+        use gimp_engine::Value::{Bool, Float};
+        let specs = rect_select_info().options;
+        // Off by default: the plain rectangle.
+        with_env(&specs, None, None, |env| {
+            let out = drag(&mut ShapeSelectTool::rect(), env, (10.0, 10.0), (50.0, 40.0), Mods::default());
+            assert_eq!(select_cmd(&out).1, SelectionShape::Rect(Rect::new(10, 10, 40, 30)));
+        });
+        with_options(&specs, &[("round-corners", Bool(true)), ("corner-radius", Float(6.0)), ("antialias", Bool(false))], |env| {
+            let out = drag(&mut ShapeSelectTool::rect(), env, (10.0, 10.0), (50.0, 40.0), Mods::default());
+            assert_eq!(
+                select_cmd(&out).1,
+                SelectionShape::RoundRect { rect: Rect::new(10, 10, 40, 30), radius: 6.0, antialias: false }
+            );
+            let Action::Task { label, .. } = &out.actions[0] else { panic!() };
+            assert_eq!(label, "Rounded rectangle select");
+        });
+        // GIMP: the radius option is the rectangle tool's; the ellipse tool has none.
+        assert!(ellipse_select_info().options.iter().all(|s| s.param.name != "round-corners"));
+    }
+
+    #[test]
+    fn feather_edges_wrap_the_new_shape_with_the_radius() {
+        use gimp_engine::Value::{Bool, Float};
+        for (tool, specs) in [(ShapeSelectTool::rect as fn() -> ShapeSelectTool, rect_select_info().options), (ShapeSelectTool::ellipse, ellipse_select_info().options)] {
+            with_options(&specs, &[("feather", Bool(true))], |env| {
+                let out = drag(&mut tool(), env, (10.0, 10.0), (50.0, 40.0), Mods::default());
+                let SelectionShape::Feathered { shape, radius } = select_cmd(&out).1 else { panic!("{:?}", out.actions) };
+                assert_eq!(radius, 10.0, "the default radius");
+                assert!(matches!(*shape, SelectionShape::Rect(_) | SelectionShape::Ellipse { .. }));
+            });
+            with_options(&specs, &[("feather", Bool(true)), ("feather-radius", Float(25.0))], |env| {
+                let out = drag(&mut tool(), env, (10.0, 10.0), (50.0, 40.0), Mods::default());
+                assert!(matches!(select_cmd(&out).1, SelectionShape::Feathered { radius, .. } if radius == 25.0));
+            });
+            // The radius alone does nothing while "Feather edges" is off.
+            with_options(&specs, &[("feather-radius", Float(25.0))], |env| {
+                let out = drag(&mut tool(), env, (10.0, 10.0), (50.0, 40.0), Mods::default());
+                assert!(!matches!(select_cmd(&out).1, SelectionShape::Feathered { .. }));
+            });
+        }
+    }
+
+    #[test]
+    fn the_band_shows_the_rounded_corners_while_dragging() {
+        use gimp_engine::Value::{Bool, Float};
+        let specs = rect_select_info().options;
+        let band = |t: &mut ShapeSelectTool, env: &ToolEnv| {
+            t.pointer(&ev(PointerPhase::Down, (10.0, 10.0), Mods::default(), None), env);
+            let moved = t.pointer(&ev(PointerPhase::Move, (50.0, 40.0), Mods::default(), None), env);
+            moved.overlay.expect("a band").shapes.remove(0).1
+        };
+        with_options(&specs, &[("round-corners", Bool(true)), ("corner-radius", Float(6.0))], |env| {
+            let OverlayShape::RoundRect { from, to, radius } = band(&mut ShapeSelectTool::rect(), env) else {
+                panic!("a rounded band is a round rectangle")
+            };
+            assert_eq!((from, to, radius), ((10.0, 10.0), (50.0, 40.0), 6.0));
+            let points = round_rect_outline(from, to, radius);
+            // The corner itself is cut off; the arcs start 6 px along the edges, and the outline stays in the rectangle.
+            assert!(!points.contains(&(10.0, 10.0)));
+            let close = |p: (f32, f32), q: (f32, f32)| (p.0 - q.0).abs() < 1e-3 && (p.1 - q.1).abs() < 1e-3;
+            assert!(points.iter().any(|&p| close(p, (10.0, 16.0))), "left edge starts below the corner");
+            assert!(points.iter().any(|&p| close(p, (16.0, 10.0))), "top edge starts right of the corner");
+            assert!(points.iter().any(|&p| close(p, (50.0, 34.0))) && points.iter().any(|&p| close(p, (44.0, 40.0))));
+            assert!(points.iter().all(|p| (10.0..=50.0).contains(&p.0) && (10.0..=40.0).contains(&p.1)));
+            // The same corner is on the circle: (10 + 6 - 6 cos 45, 10 + 6 - 6 sin 45).
+            let d = 6.0 - 6.0 * std::f32::consts::FRAC_1_SQRT_2;
+            assert!(points.iter().any(|&p| close(p, (10.0 + d, 10.0 + d))));
+        });
+        // Without the option the band is the plain rectangle.
+        with_env(&specs, None, None, |env| {
+            assert!(matches!(band(&mut ShapeSelectTool::rect(), env), OverlayShape::Rect { .. }));
+        });
+        // A radius beyond half the shorter side is capped, as the selection does: here 15 for the 40 x 30 rectangle.
+        let outline = round_rect_outline((10.0, 10.0), (50.0, 40.0), 1000.0);
+        assert!(outline.iter().any(|p| (p.0 - 10.0).abs() < 1e-3 && (p.1 - 25.0).abs() < 1e-3));
+        assert!(outline.iter().any(|p| (p.0 - 25.0).abs() < 1e-3 && (p.1 - 10.0).abs() < 1e-3));
+    }
+
+    #[test]
+    fn lock_to_view_takes_the_radius_in_screen_pixels() {
+        use gimp_engine::Value::{Bool, Float};
+        let specs = rect_select_info().options;
+        let run = |lock: bool, per_screen: f32| {
+            with_options(&specs, &[("round-corners", Bool(true)), ("corner-radius", Float(6.0)), ("lock-to-view", Bool(lock))], |env| {
+                let mut t = ShapeSelectTool::rect();
+                let at = |phase, pos, release| PointerEvent { image_per_screen: per_screen, ..ev(phase, pos, Mods::default(), release) };
+                t.pointer(&at(PointerPhase::Down, (10.0, 10.0), None), env);
+                let moved = t.pointer(&at(PointerPhase::Move, (110.0, 90.0), None), env);
+                let OverlayShape::RoundRect { radius: band, .. } = moved.overlay.unwrap().shapes[0].1 else { panic!() };
+                let out = t.pointer(&at(PointerPhase::Up, (110.0, 90.0), Some(ReleaseKind::Normal)), env);
+                let SelectionShape::RoundRect { radius, .. } = select_cmd(&out).1 else { panic!() };
+                (band, radius)
+            })
+        };
+        // Off (GIMP's behaviour): image pixels at every zoom.
+        assert_eq!((run(false, 1.0), run(false, 4.0)), ((6.0, 6.0), (6.0, 6.0)));
+        // On: 6 screen pixels are 24 image pixels at 1/4 zoom and 1.5 at 4x; the band and the selection agree.
+        assert_eq!((run(true, 4.0), run(true, 0.25)), ((24.0, 24.0), (1.5, 1.5)));
+    }
+
+    #[test]
+    fn expand_from_center_makes_the_press_the_centre() {
+        use gimp_engine::Value::Bool;
+        let specs = rect_select_info().options;
+        with_options(&specs, &[("fixed-center", Bool(true))], |env| {
+            let mut t = ShapeSelectTool::rect();
+            // The band follows too: centre (30, 20), corner (40, 30) -> 20 x 20 around the press.
+            t.pointer(&ev(PointerPhase::Down, (30.0, 20.0), Mods::default(), None), env);
+            let moved = t.pointer(&ev(PointerPhase::Move, (40.0, 30.0), Mods::default(), None), env);
+            let band = moved.overlay.expect("a band");
+            assert_eq!(band, Overlay::single(OverlayStyle::Rubber, OverlayShape::Rect { from: (20.0, 10.0), to: (40.0, 30.0) }));
+            let out = t.pointer(&ev(PointerPhase::Up, (40.0, 30.0), Mods::default(), Some(ReleaseKind::Normal)), env);
+            assert_eq!(select_cmd(&out).1, SelectionShape::Rect(Rect::new(20, 10, 20, 20)));
+        });
+        // Dragging up and left of the press is the same around the centre.
+        with_options(&specs, &[("fixed-center", Bool(true))], |env| {
+            let out = drag(&mut ShapeSelectTool::rect(), env, (30.0, 20.0), (25.0, 15.0), Mods::default());
+            assert_eq!(select_cmd(&out).1, SelectionShape::Rect(Rect::new(25, 15, 10, 10)));
+        });
+        // A click is still a click, centred or not.
+        with_options(&specs, &[("fixed-center", Bool(true))], |env| {
+            let out = drag(&mut ShapeSelectTool::rect(), env, (30.0, 20.0), (30.0, 20.0), Mods::default());
+            assert!(matches!(&out.actions[..], [Action::Task { command: Command::Select { shape: SelectionShape::None, .. }, .. }]));
+        });
+    }
+
+    /// `gimp_tool_rectangle_apply_aspect` without a constraint: the side that is too short grows, away from the press.
+    #[test]
+    fn the_aspect_rule_grows_the_short_side_in_the_direction_of_the_drag() {
+        use gimp_engine::Value::{Bool, Float, String as Str};
+        let specs = rect_select_info().options;
+        let set = [("fixed-rule-active", Bool(true)), ("fixed-rule", Str("aspect".into())), ("aspect-numerator", Float(2.0))];
+        let rect_of = |set: &[(&str, gimp_engine::Value)], a, b| {
+            with_options(&specs, set, |env| match select_cmd(&drag(&mut ShapeSelectTool::rect(), env, a, b, Mods::default())).1 {
+                SelectionShape::Rect(r) => r,
+                other => panic!("{other:?}"),
+            })
+        };
+        // 20 x 5 is wider than 2:1, so the height grows to 10; 5 x 20 is taller, so the width grows to 40.
+        assert_eq!(rect_of(&set, (10.0, 10.0), (30.0, 15.0)), Rect::new(10, 10, 20, 10));
+        assert_eq!(rect_of(&set, (10.0, 10.0), (15.0, 30.0)), Rect::new(10, 10, 40, 20));
+        // Up and to the left, the growth goes up and to the left too.
+        assert_eq!(rect_of(&set, (50.0, 50.0), (40.0, 48.0)), Rect::new(40, 45, 10, 5));
+        // Around the centre the sides grow symmetrically.
+        let centred = [set[0].clone(), set[1].clone(), set[2].clone(), ("fixed-center", Bool(true))];
+        assert_eq!(rect_of(&centred, (50.0, 50.0), (60.0, 52.0)), Rect::new(40, 45, 20, 10));
+        // The rule is off unless it is active.
+        let off = [("fixed-rule", Str("aspect".into())), ("aspect-numerator", Float(2.0))];
+        assert_eq!(rect_of(&off, (10.0, 10.0), (30.0, 15.0)), Rect::new(10, 10, 20, 5));
+    }
+
+    /// `gimp_tool_rectangle_apply_fixed_width` / `_height`: the fixed extent is centred on the press, the other follows
+    /// the pointer.
+    #[test]
+    fn a_fixed_width_or_height_is_centred_on_the_press() {
+        use gimp_engine::Value::{Bool, Float, String as Str};
+        let specs = rect_select_info().options;
+        let rect_of = |rule: &str, a, b| {
+            let set = [("fixed-rule-active", Bool(true)), ("fixed-rule", Str(rule.into())), ("fixed-width", Float(40.0)), ("fixed-height", Float(20.0))];
+            with_options(&specs, &set, |env| match select_cmd(&drag(&mut ShapeSelectTool::rect(), env, a, b, Mods::default())).1 {
+                SelectionShape::Rect(r) => r,
+                other => panic!("{other:?}"),
+            })
+        };
+        assert_eq!(rect_of("width", (50.0, 50.0), (70.0, 80.0)), Rect::new(30, 50, 40, 30));
+        assert_eq!(rect_of("height", (50.0, 50.0), (70.0, 80.0)), Rect::new(50, 40, 20, 20));
+        // The same when dragging the other way: the width stays centred on the press.
+        assert_eq!(rect_of("width", (50.0, 50.0), (20.0, 30.0)), Rect::new(30, 30, 40, 20));
+    }
+
+    /// Fixed size: the rectangle has the size and follows the pointer (GIMP switches to moving at once), so a click
+    /// places it instead of clearing the selection.
+    #[test]
+    fn a_fixed_size_follows_the_pointer_and_a_click_places_it() {
+        use gimp_engine::Value::{Bool, Float, String as Str};
+        let specs = ellipse_select_info().options;
+        let set = [("fixed-rule-active", Bool(true)), ("fixed-rule", Str("size".into())), ("fixed-width", Float(30.0)), ("fixed-height", Float(20.0))];
+        with_options(&specs, &set, |env| {
+            let mut t = ShapeSelectTool::ellipse();
+            t.pointer(&ev(PointerPhase::Down, (50.0, 50.0), Mods::default(), None), env);
+            let moved = t.pointer(&ev(PointerPhase::Move, (70.0, 80.0), Mods::default(), None), env);
+            assert_eq!(
+                moved.overlay.expect("a band"),
+                Overlay::single(OverlayStyle::Rubber, OverlayShape::Ellipse { from: (55.0, 70.0), to: (85.0, 90.0) })
+            );
+            let out = t.pointer(&ev(PointerPhase::Up, (70.0, 80.0), Mods::default(), Some(ReleaseKind::Normal)), env);
+            assert_eq!(select_cmd(&out).1, SelectionShape::Ellipse { rect: Rect::new(55, 70, 30, 20), antialias: true });
+            let out = drag(&mut ShapeSelectTool::ellipse(), env, (50.0, 50.0), (50.0, 50.0), Mods::default());
+            assert_eq!(select_cmd(&out).1, SelectionShape::Ellipse { rect: Rect::new(35, 40, 30, 20), antialias: true });
+        });
     }
 
     #[test]

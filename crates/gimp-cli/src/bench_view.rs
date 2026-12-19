@@ -98,6 +98,8 @@ pub fn run(args: &[String]) -> gimp_engine::Result<()> {
             color_space: ColorSpace::SRGB,
             blend_space: BlendSpace::Linear,
             background: Some(Rgba { r: 0.9, g: 0.9, b: 0.9, a: 1.0 }),
+            resolution: Default::default(),
+            unit: Default::default(),
         })?
         .created_docs[0];
     let mut ids: Vec<LayerId> = vec![e.document(doc)?.layers[0].id];
@@ -206,7 +208,9 @@ pub fn run(args: &[String]) -> gimp_engine::Result<()> {
         let (mut edit, mut ready) = (vec![], vec![]);
         let (sx, sy) = ((region.x + region.w as i32 / 2) as f32, (region.y + region.h as i32 / 2) as f32);
         for i in 0..repeat {
-            let brush = BrushSettings {
+            let brush = BrushSettings { mirror: Default::default(),
+                aspect_ratio: 0.0,
+                angle: 0.0,
                 brush: "round".into(),
                 size: 40.0,
                 hardness: 0.8,
@@ -232,7 +236,9 @@ pub fn run(args: &[String]) -> gimp_engine::Result<()> {
 
         // live stroke: one open transaction, a few samples per segment, the preview pulled after every segment.
         {
-            let brush = BrushSettings {
+            let brush = BrushSettings { mirror: Default::default(),
+                aspect_ratio: 0.0,
+                angle: 0.0,
                 brush: "round".into(),
                 size: 40.0,
                 hardness: 0.8,

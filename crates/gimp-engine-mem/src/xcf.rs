@@ -1,0 +1,844 @@
+//! GIMP 的 XCF 檔案格式(原生格式):實作 `FileFormat` trait。
+//!
+//! 移植自 GIMP(GPL-3.0-or-later)`app/xcf/xcf-save.c`(`xcf_save_image`、`xcf_save_image_props`、
+//! `xcf_save_layer_props`、`xcf_save_layer`、`xcf_save_buffer`、`xcf_save_level`、`xcf_save_tile_zlib`)與
+//! `app/xcf/xcf-load.c`(`xcf_load_image_header`、`xcf_load_image_props`、`xcf_load_layer`、`xcf_load_level`、
+//! `xcf_load_tile_rle`、`xcf_load_tile_zlib`),以及 `app/core/gimpimage.c` 的 `gimp_image_get_xcf_version`、
+//! `app/core/gimpgrid.c` 的格線 parasite。
+//!
+//! **寫出**:版本 23(GIMP 3.0 的格式:64 位元偏移、圖層有效果偏移、使用者單位新格式、感知混合空間),RGB 8 位元非線性
+//! (`GIMP_PRECISION_U8_NON_LINEAR`),zlib 壓縮的 64×64 分塊。內容:影像大小、解析度與單位、參考線(自訂的鏡射軸
+//! 不存)、格線(`gimp-image-grid` parasite)、圖層(名稱、可見、不透明度、混合模式、鎖定、位移、像素)。
+//! **讀入**:版本 0 到 27,RLE / zlib / 無壓縮,RGB 與灰階(含 alpha)的 8 位元圖(線性 8 位元會轉成 sRGB 編碼)。
+//!
+//! **未對齊(不存 / 不讀,讀到時略過):**
+//! - 引擎沒有的東西:圖層群組(讀到 → 錯誤)、圖層遮罩、通道(含選取)、路徑、取樣點、文字 / 向量 / 連結圖層的可編輯
+//!   資訊(只讀得到像素)、圖層效果、顏色標籤、tattoo、item set、metadata / ICC 描述檔 parasite。
+//! - 索引色與 8 位元以外的精度(16 / 32 位元整數、半精度、浮點)讀入時回錯誤,不做無聲降級。
+//! - 混合模式:引擎只有 7 種(Normal、Multiply、Screen、Overlay、Darken、Lighten、Difference),其他模式讀入時當 Normal。
+//! - 每個圖層的混合 / 合成空間與合成模式:只用文件層級的 `BlendSpace`(任一圖層的混合空間是感知式就視為感知式)。
+//! - 浮動選取當一般圖層存。
+//! - 其他 parasite 不保留(寫出時也沒有)。
+
+use std::collections::BTreeMap;
+use std::io::{Read, Write};
+use std::path::Path;
+
+use flate2::read::ZlibDecoder;
+use flate2::write::ZlibEncoder;
+use flate2::Compression;
+use gimp_engine::extension::{Args, LoadedContent, LoadedImage, LoadedLayer, PixelBuffer, SaveInput};
+use gimp_engine::{
+    BlendMode, BlendSpace, ColorSpace, EngineError, FileFormat, FormatCapabilities, Grid, GridStyle, Orientation,
+    PixelFormat, Point, Resolution, Result, Size, Unit,
+};
+
+pub struct XcfFormat;
+
+fn err(e: impl std::fmt::Display) -> EngineError {
+    EngineError::UnsupportedFormat(format!("xcf: {e}"))
+}
+
+const VERSION: u32 = 23;
+const TILE: u32 = 64;
+/// 影像與圖層單邊的上限(同讀檔時的檢查)。
+const MAX_SIDE: u32 = 524_288;
+
+// `PropType`(xcf-private.h)
+const PROP_END: u32 = 0;
+const PROP_ACTIVE_LAYER: u32 = 2;
+const PROP_OPACITY: u32 = 6;
+const PROP_MODE: u32 = 7;
+const PROP_VISIBLE: u32 = 8;
+const PROP_LOCK_ALPHA: u32 = 10;
+const PROP_APPLY_MASK: u32 = 11;
+const PROP_EDIT_MASK: u32 = 12;
+const PROP_SHOW_MASK: u32 = 13;
+const PROP_OFFSETS: u32 = 15;
+const PROP_COMPRESSION: u32 = 17;
+const PROP_GUIDES: u32 = 18;
+const PROP_RESOLUTION: u32 = 19;
+const PROP_PARASITES: u32 = 21;
+const PROP_UNIT: u32 = 22;
+const PROP_USER_UNIT: u32 = 24;
+const PROP_GROUP_ITEM: u32 = 29;
+const PROP_FLOAT_OPACITY: u32 = 33;
+const PROP_LOCK_CONTENT: u32 = 28;
+const PROP_BLEND_SPACE: u32 = 37;
+
+const COMPRESS_NONE: u8 = 0;
+const COMPRESS_RLE: u8 = 1;
+const COMPRESS_ZLIB: u8 = 2;
+
+/// `GIMP_LAYER_MODE_*`(operations-enums.h)與引擎的 `BlendMode`:新舊兩組編號都認得。
+const MODES: [(BlendMode, u32, u32); 7] = [
+    (BlendMode::Normal, 28, 0),
+    (BlendMode::Multiply, 30, 3),
+    (BlendMode::Screen, 31, 4),
+    (BlendMode::Overlay, 23, 5),
+    (BlendMode::Darken, 35, 9),
+    (BlendMode::Lighten, 36, 10),
+    (BlendMode::Difference, 32, 6),
+];
+
+/// `GIMP_LAYER_COLOR_SPACE_RGB_PERCEPTUAL`
+const COLOR_SPACE_PERCEPTUAL: i32 = 4;
+
+const GRID_PARASITE: &str = "gimp-image-grid";
+
+// ───────────────────────── 寫出 ─────────────────────────
+
+struct Out {
+    b: Vec<u8>,
+}
+
+impl Out {
+    fn u32(&mut self, v: u32) {
+        self.b.extend_from_slice(&v.to_be_bytes());
+    }
+    fn f32(&mut self, v: f32) {
+        self.b.extend_from_slice(&v.to_be_bytes());
+    }
+    fn offset(&mut self, v: u64) {
+        self.b.extend_from_slice(&v.to_be_bytes());
+    }
+    /// `xcf_write_string`:長度(含結尾的 NUL)+ 位元組;空字串寫 0。
+    fn string(&mut self, s: &str) {
+        if s.is_empty() {
+            self.u32(0);
+        } else {
+            self.u32(s.len() as u32 + 1);
+            self.b.extend_from_slice(s.as_bytes());
+            self.b.push(0);
+        }
+    }
+    fn pos(&self) -> u64 {
+        self.b.len() as u64
+    }
+    fn patch_offset(&mut self, at: u64, v: u64) {
+        self.b[at as usize..at as usize + 8].copy_from_slice(&v.to_be_bytes());
+    }
+    /// 屬性:類型、大小、內容(`xcf_save_prop`)。
+    fn prop(&mut self, kind: u32, data: &[u8]) {
+        self.u32(kind);
+        self.u32(data.len() as u32);
+        self.b.extend_from_slice(data);
+    }
+    fn prop_u32(&mut self, kind: u32, v: u32) {
+        self.prop(kind, &v.to_be_bytes());
+    }
+}
+
+fn mode_id(mode: BlendMode) -> u32 {
+    MODES.iter().find(|m| m.0 == mode).map_or(28, |m| m.1)
+}
+
+fn style_nick(s: GridStyle) -> &'static str {
+    match s {
+        GridStyle::Intersections => "intersections",
+        GridStyle::Dots => "dots",
+        GridStyle::OnOffDash => "on-off-dash",
+        GridStyle::DoubleDash => "double-dash",
+        GridStyle::Solid => "solid",
+    }
+}
+
+/// `gimp_grid_to_parasite`:格線的設定檔文字(`gimp_config_serialize_to_parasite`)。顏色與單位不存(用預設),
+/// 間距與偏移都是像素。
+fn grid_text(g: &Grid) -> String {
+    format!(
+        "(style {})\n(xspacing {})\n(yspacing {})\n(xoffset {})\n(yoffset {})\n",
+        style_nick(g.style),
+        g.xspacing,
+        g.yspacing,
+        g.xoffset,
+        g.yoffset
+    )
+}
+
+fn parse_grid(text: &str) -> Grid {
+    let mut g = Grid::default();
+    for line in text.lines() {
+        let line = line.trim().trim_start_matches('(').trim_end_matches(')');
+        let mut it = line.split_whitespace();
+        let (Some(key), Some(value)) = (it.next(), it.next()) else { continue };
+        let num = value.parse::<f64>().ok();
+        match (key, num) {
+            ("xspacing", Some(v)) => g.xspacing = v,
+            ("yspacing", Some(v)) => g.yspacing = v,
+            ("xoffset", Some(v)) => g.xoffset = v,
+            ("yoffset", Some(v)) => g.yoffset = v,
+            ("style", _) => {
+                g.style = match value {
+                    "intersections" => GridStyle::Intersections,
+                    "dots" => GridStyle::Dots,
+                    "on-off-dash" => GridStyle::OnOffDash,
+                    "double-dash" => GridStyle::DoubleDash,
+                    _ => GridStyle::Solid,
+                }
+            }
+            _ => {}
+        }
+    }
+    g
+}
+
+/// `xcf_calc_levels`
+fn levels(mut size: u32) -> u32 {
+    let mut n = 1;
+    while size > TILE {
+        size /= 2;
+        n += 1;
+    }
+    n
+}
+
+fn zlib(data: &[u8]) -> Result<Vec<u8>> {
+    let mut enc = ZlibEncoder::new(Vec::with_capacity(data.len() / 2 + 16), Compression::default());
+    enc.write_all(data).map_err(err)?;
+    enc.finish().map_err(err)
+}
+
+/// `xcf_save_buffer` + `xcf_save_level`:階層(只有第一層真的有像素,其餘是 GIMP 一樣的空殼)。
+fn write_hierarchy(o: &mut Out, w: u32, h: u32, rgba: &[u8]) -> Result<()> {
+    o.u32(w);
+    o.u32(h);
+    o.u32(4);
+    let n_levels = levels(w).max(levels(h));
+    let table = o.pos();
+    for _ in 0..=n_levels {
+        o.offset(0);
+    }
+    for level in 0..n_levels {
+        let here = o.pos();
+        o.patch_offset(table + level as u64 * 8, here);
+        if level > 0 {
+            // 假的空層級:寬、高(每層減半)與一個 32 位元的 0(GIMP 為相容性保留 32 位元)。
+            o.u32((w >> level).max(0));
+            o.u32((h >> level).max(0));
+            o.u32(0);
+            continue;
+        }
+        o.u32(w);
+        o.u32(h);
+        let (cols, rows) = (w.div_ceil(TILE), h.div_ceil(TILE));
+        let n_tiles = (cols * rows) as u64;
+        let tile_table = o.pos();
+        for _ in 0..=n_tiles {
+            o.offset(0);
+        }
+        for t in 0..n_tiles as u32 {
+            let (tx, ty) = (t % cols * TILE, t / cols * TILE);
+            let (tw, th) = (TILE.min(w - tx), TILE.min(h - ty));
+            let mut tile = Vec::with_capacity((tw * th * 4) as usize);
+            for y in ty..ty + th {
+                let s = ((y * w + tx) * 4) as usize;
+                tile.extend_from_slice(&rgba[s..s + (tw * 4) as usize]);
+            }
+            let packed = zlib(&tile)?;
+            let at = o.pos();
+            o.patch_offset(tile_table + t as u64 * 8, at);
+            o.b.extend_from_slice(&packed);
+        }
+    }
+    Ok(())
+}
+
+fn write_layer(o: &mut Out, l: &gimp_engine::LayerInfo, rgba: &PixelBuffer, active: bool, perceptual: bool) -> Result<()> {
+    let (w, h) = (l.size.w, l.size.h);
+    if rgba.size != l.size || rgba.data.len() != (w * h * 4) as usize {
+        return Err(err("a layer's pixels do not match its size"));
+    }
+    o.u32(w);
+    o.u32(h);
+    o.u32(1); // GIMP_RGBA_IMAGE
+    o.string(&l.name);
+    // `xcf_save_layer_props`
+    if active {
+        o.prop(PROP_ACTIVE_LAYER, &[]);
+    }
+    o.prop_u32(PROP_OPACITY, (l.opacity.clamp(0.0, 1.0) * 255.0 + 0.5) as u32);
+    o.prop(PROP_FLOAT_OPACITY, &l.opacity.clamp(0.0, 1.0).to_be_bytes());
+    o.prop_u32(PROP_VISIBLE, l.visible as u32);
+    o.prop_u32(PROP_LOCK_CONTENT, l.locked as u32);
+    o.prop_u32(PROP_LOCK_ALPHA, 0);
+    o.prop_u32(PROP_APPLY_MASK, 0);
+    o.prop_u32(PROP_EDIT_MASK, 0);
+    o.prop_u32(PROP_SHOW_MASK, 0);
+    let mut off = Vec::new();
+    off.extend_from_slice(&l.offset.x.to_be_bytes());
+    off.extend_from_slice(&l.offset.y.to_be_bytes());
+    o.prop(PROP_OFFSETS, &off);
+    o.prop_u32(PROP_MODE, mode_id(l.blend));
+    if perceptual {
+        o.prop(PROP_BLEND_SPACE, &COLOR_SPACE_PERCEPTUAL.to_be_bytes());
+    }
+    o.prop(PROP_END, &[]);
+    // 階層、遮罩、效果的偏移(版本 20 以上有效果偏移;沒有效果時只有一個結尾的 0):階層緊接在三個欄位之後。
+    let slot = o.pos();
+    o.offset(slot + 3 * 8);
+    o.offset(0);
+    o.offset(0);
+    write_hierarchy(o, w, h, &rgba.data)
+}
+
+impl FormatCapabilities_ {
+    fn caps() -> FormatCapabilities {
+        FormatCapabilities { layers: true, blend_modes: true, ..Default::default() }
+    }
+}
+struct FormatCapabilities_;
+
+impl FileFormat for XcfFormat {
+    fn name(&self) -> &str {
+        "xcf"
+    }
+
+    fn extensions(&self) -> &[&str] {
+        &["xcf"]
+    }
+
+    fn probe(&self, header: &[u8]) -> bool {
+        header.starts_with(b"gimp xcf ")
+    }
+
+    fn capabilities(&self) -> FormatCapabilities {
+        FormatCapabilities_::caps()
+    }
+
+    fn can_write(&self) -> bool {
+        true
+    }
+
+    fn is_native(&self) -> bool {
+        true
+    }
+
+    fn load(&self, source: &mut dyn Read, _path_hint: Option<&Path>) -> Result<LoadedImage> {
+        let mut bytes = Vec::new();
+        source.read_to_end(&mut bytes).map_err(err)?;
+        load(&bytes)
+    }
+
+    fn save(&self, input: &SaveInput<'_>, sink: &mut dyn Write, _options: &Args) -> Result<()> {
+        let info = input.info;
+        let mut o = Out { b: Vec::new() };
+        o.b.extend_from_slice(format!("gimp xcf v{VERSION:03}").as_bytes());
+        o.b.push(0);
+        o.u32(info.size.w);
+        o.u32(info.size.h);
+        o.u32(0); // GIMP_RGB
+        o.u32(150); // GIMP_PRECISION_U8_NON_LINEAR
+
+        // `xcf_save_image_props`
+        o.prop(PROP_COMPRESSION, &[COMPRESS_ZLIB]);
+        let guides: Vec<_> = info.guides.iter().filter(|g| g.style == gimp_engine::GuideStyle::Normal).collect();
+        if !guides.is_empty() {
+            let mut d = Vec::new();
+            for g in guides {
+                d.extend_from_slice(&g.position.to_be_bytes());
+                d.push(if g.orientation == Orientation::Horizontal { 1 } else { 2 });
+            }
+            o.prop(PROP_GUIDES, &d);
+        }
+        let mut res = Vec::new();
+        res.extend_from_slice(&(info.resolution.x as f32).to_be_bytes());
+        res.extend_from_slice(&(info.resolution.y as f32).to_be_bytes());
+        o.prop(PROP_RESOLUTION, &res);
+        match info.unit {
+            Unit::Pixel => o.prop_u32(PROP_UNIT, 0),
+            Unit::Inch => o.prop_u32(PROP_UNIT, 1),
+            Unit::Millimeter => o.prop_u32(PROP_UNIT, 2),
+            Unit::Point => o.prop_u32(PROP_UNIT, 3),
+            Unit::Pica => o.prop_u32(PROP_UNIT, 4),
+            Unit::Centimeter => {
+                // 公分不是內建單位:寫完整的單位定義(版本 21 以上:因數、位數、名稱 / 符號 / 縮寫)。
+                let mut d = Out { b: Vec::new() };
+                d.f32(2.54);
+                d.u32(2);
+                for s in ["Centimeters", "cm", "cm"] {
+                    d.string(s);
+                }
+                o.prop(PROP_USER_UNIT, &d.b);
+            }
+        }
+        // 格線在 parasite 清單裡:名稱、旗標(持久 = 1)、大小、資料。
+        let text = grid_text(&info.grid);
+        let mut para = Out { b: Vec::new() };
+        para.string(GRID_PARASITE);
+        para.u32(1);
+        para.u32(text.len() as u32 + 1);
+        para.b.extend_from_slice(text.as_bytes());
+        para.b.push(0);
+        o.prop(PROP_PARASITES, &para.b);
+        o.prop(PROP_END, &[]);
+
+        // 圖層偏移表:圖層 + 結尾的 0,通道結尾的 0,路徑結尾的 0(版本 18 以上有路徑表)。
+        let n = info.layers.len();
+        let table = o.pos();
+        for _ in 0..n + 3 {
+            o.offset(0);
+        }
+        let perceptual = info.blend_space == BlendSpace::Perceptual;
+        for (i, l) in info.layers.iter().enumerate() {
+            let at = o.pos();
+            o.patch_offset(table + i as u64 * 8, at);
+            let pixels = (input.read_layer)(Some(l.id))?;
+            write_layer(&mut o, l, &pixels, info.active_layer == Some(l.id), perceptual)?;
+        }
+        sink.write_all(&o.b).map_err(err)?;
+        Ok(())
+    }
+}
+
+// ───────────────────────── 讀入 ─────────────────────────
+
+struct In<'a> {
+    b: &'a [u8],
+    p: usize,
+    /// 偏移欄位的位元組數(版本 11 以上是 8)。
+    off: usize,
+}
+
+impl<'a> In<'a> {
+    fn take(&mut self, n: usize) -> Result<&'a [u8]> {
+        let end = self.p.checked_add(n).filter(|&e| e <= self.b.len()).ok_or_else(|| err("unexpected end of file"))?;
+        let s = &self.b[self.p..end];
+        self.p = end;
+        Ok(s)
+    }
+    fn u8(&mut self) -> Result<u8> {
+        Ok(self.take(1)?[0])
+    }
+    fn u32(&mut self) -> Result<u32> {
+        Ok(u32::from_be_bytes(self.take(4)?.try_into().unwrap()))
+    }
+    fn i32(&mut self) -> Result<i32> {
+        Ok(self.u32()? as i32)
+    }
+    fn f32(&mut self) -> Result<f32> {
+        Ok(f32::from_bits(self.u32()?))
+    }
+    fn offset(&mut self) -> Result<u64> {
+        if self.off == 8 {
+            Ok(u64::from_be_bytes(self.take(8)?.try_into().unwrap()))
+        } else {
+            Ok(self.u32()? as u64)
+        }
+    }
+    fn seek(&mut self, to: u64) -> Result<()> {
+        if to as usize > self.b.len() {
+            return Err(err("offset past the end of the file"));
+        }
+        self.p = to as usize;
+        Ok(())
+    }
+    fn string(&mut self) -> Result<String> {
+        let n = self.u32()? as usize;
+        if n == 0 {
+            return Ok(String::new());
+        }
+        let s = self.take(n)?;
+        Ok(String::from_utf8_lossy(s.strip_suffix(&[0]).unwrap_or(s)).into_owned())
+    }
+}
+
+/// `GIMP_PRECISION_*`(8 位元整數以外的都不支援)。回傳 `Some(是否線性)`。
+fn precision(version: u32, p: u32) -> Result<bool> {
+    let linear = match (version, p) {
+        (0..=3, _) => false,
+        (4, 0) => false,
+        (5 | 6, 100) | (7.., 100) => true,
+        (5 | 6, 150) | (7.., 150) => false,
+        (7.., 175) => false,
+        _ => return Err(err(format!("unsupported precision {p}: only 8-bit integer images can be opened"))),
+    };
+    Ok(linear)
+}
+
+fn srgb_from_linear(v: u8) -> u8 {
+    let c = v as f32 / 255.0;
+    let s = if c <= 0.003_130_8 { c * 12.92 } else { 1.055 * c.powf(1.0 / 2.4) - 0.055 };
+    (s * 255.0 + 0.5).clamp(0.0, 255.0) as u8
+}
+
+/// `xcf_load_tile_rle`:每個位元組平面各自的 RLE。
+fn rle_tile(data: &[u8], bpp: usize, size: usize) -> Result<Vec<u8>> {
+    let bad = || err("corrupt RLE tile");
+    let mut out = vec![0u8; size * bpp];
+    let mut p = 0usize;
+    for plane in 0..bpp {
+        let mut left = size;
+        let mut at = plane;
+        while left > 0 {
+            let val = *data.get(p).ok_or_else(bad)?;
+            p += 1;
+            let mut length = val as usize;
+            if length >= 128 {
+                length = 255 - (length - 1);
+                if length == 128 {
+                    let hi = *data.get(p).ok_or_else(bad)? as usize;
+                    let lo = *data.get(p + 1).ok_or_else(bad)? as usize;
+                    length = (hi << 8) + lo;
+                    p += 2;
+                }
+                if length > left || p + length > data.len() {
+                    return Err(bad());
+                }
+                for _ in 0..length {
+                    out[at] = data[p];
+                    p += 1;
+                    at += bpp;
+                }
+            } else {
+                length += 1;
+                if length == 128 {
+                    let hi = *data.get(p).ok_or_else(bad)? as usize;
+                    let lo = *data.get(p + 1).ok_or_else(bad)? as usize;
+                    length = (hi << 8) + lo;
+                    p += 2;
+                }
+                if length > left {
+                    return Err(bad());
+                }
+                let v = *data.get(p).ok_or_else(bad)?;
+                p += 1;
+                for _ in 0..length {
+                    out[at] = v;
+                    at += bpp;
+                }
+            }
+            left -= length;
+        }
+    }
+    Ok(out)
+}
+
+struct Header {
+    version: u32,
+    width: u32,
+    height: u32,
+    base: u32,
+    linear: bool,
+}
+
+struct ImageProps {
+    compression: u8,
+    guides: Vec<(Orientation, i32)>,
+    resolution: Option<Resolution>,
+    unit: Option<Unit>,
+    grid: Option<Grid>,
+}
+
+fn load(bytes: &[u8]) -> Result<LoadedImage> {
+    let mut r = In { b: bytes, p: 0, off: 4 };
+    let tag = r.take(14)?;
+    if !tag.starts_with(b"gimp xcf ") {
+        return Err(err("not an XCF file"));
+    }
+    let version = if &tag[9..13] == b"file" {
+        0
+    } else if tag[9] == b'v' && tag[13] == 0 {
+        std::str::from_utf8(&tag[10..13]).ok().and_then(|s| s.parse().ok()).ok_or_else(|| err("bad version tag"))?
+    } else {
+        return Err(err("bad version tag"));
+    };
+    if version > 27 {
+        return Err(err(format!("version {version} is newer than this program understands")));
+    }
+    if version >= 11 {
+        r.off = 8;
+    }
+    let (width, height, base) = (r.u32()?, r.u32()?, r.u32()?);
+    if base > 2 {
+        return Err(err("invalid image type"));
+    }
+    let linear = if version >= 4 { precision(version, r.u32()?)? } else { false };
+    // 不合法的尺寸要報錯:悄悄換成 1×1 會讓之後的存檔把原檔覆寫成空畫布。
+    if width == 0 || height == 0 || width > MAX_SIDE || height > MAX_SIDE {
+        return Err(err(format!("invalid image size {width}x{height}")));
+    }
+    let head = Header { version, width, height, base, linear };
+    if base == 2 {
+        return Err(err("indexed images cannot be opened yet"));
+    }
+
+    let props = read_image_props(&mut r, &head)?;
+    let mut layer_offsets = Vec::new();
+    loop {
+        let o = r.offset()?;
+        if o == 0 {
+            break;
+        }
+        layer_offsets.push(o);
+    }
+    let mut layers = Vec::new();
+    let mut perceptual = false;
+    for o in layer_offsets {
+        r.seek(o)?;
+        let (layer, p) = read_layer(&mut r, &head, props.compression)?;
+        perceptual |= p;
+        layers.push(layer);
+    }
+    let size = Size { w: head.width, h: head.height };
+    Ok(LoadedImage {
+        size,
+        format: PixelFormat::RGBA8,
+        color_space: ColorSpace::SRGB,
+        icc_profile: None,
+        blend_space: if perceptual { BlendSpace::Perceptual } else { BlendSpace::Linear },
+        layers,
+        selection: None,
+        channels: vec![],
+        metadata: BTreeMap::new(),
+        extra: vec![],
+        resolution: props.resolution,
+        unit: props.unit,
+        guides: props.guides,
+        grid: props.grid,
+    })
+}
+
+/// `xcf_load_image_props`:認得的屬性取值,其餘依大小略過。
+fn read_image_props(r: &mut In, head: &Header) -> Result<ImageProps> {
+    let mut p = ImageProps { compression: COMPRESS_NONE, guides: vec![], resolution: None, unit: None, grid: None };
+    loop {
+        let (kind, size) = (r.u32()?, r.u32()? as usize);
+        let end = r.p + size;
+        match kind {
+            PROP_END => break,
+            PROP_COMPRESSION => p.compression = r.u8()?,
+            PROP_GUIDES => {
+                for _ in 0..size / 5 {
+                    let (pos, o) = (r.i32()?, r.u8()?);
+                    // `xcf_load_image_props`:版本 15 以前畫布外的參考線不收(它們當時是壞資料)。
+                    let outside = pos < 0 || pos > if o == 1 { head.height } else { head.width } as i32;
+                    if head.version < 15 && outside {
+                        continue;
+                    }
+                    match o {
+                        1 => p.guides.push((Orientation::Horizontal, pos)),
+                        2 => p.guides.push((Orientation::Vertical, pos)),
+                        _ => {}
+                    }
+                }
+            }
+            PROP_RESOLUTION => {
+                let (x, y) = (r.f32()? as f64, r.f32()? as f64);
+                // `gimp_image_set_resolution` 不收範圍外的值;檔案裡的壞值就用預設。
+                if (gimp_engine::model::MIN_RESOLUTION..=gimp_engine::model::MAX_RESOLUTION).contains(&x)
+                    && (gimp_engine::model::MIN_RESOLUTION..=gimp_engine::model::MAX_RESOLUTION).contains(&y)
+                {
+                    p.resolution = Some(Resolution { x, y });
+                }
+            }
+            PROP_UNIT => {
+                p.unit = Some(match r.u32()? {
+                    0 => Unit::Pixel,
+                    2 => Unit::Millimeter,
+                    3 => Unit::Point,
+                    4 => Unit::Pica,
+                    _ => Unit::Inch,
+                });
+            }
+            PROP_USER_UNIT => {
+                let factor = r.f32()?;
+                let _digits = r.u32()?;
+                let n = if head.version < 21 { 5 } else { 3 };
+                let mut names = Vec::new();
+                for _ in 0..n {
+                    names.push(r.string()?);
+                }
+                // 引擎只有公分一個非內建單位:因數 2.54 且縮寫是 cm 就是它,其他使用者單位退回英吋。
+                p.unit = Some(if (factor - 2.54).abs() < 1e-3 && names.get(2).is_some_and(|s| s == "cm") { Unit::Centimeter } else { Unit::Inch });
+            }
+            PROP_PARASITES => {
+                while r.p < end {
+                    let name = r.string()?;
+                    let _flags = r.u32()?;
+                    let n = r.u32()? as usize;
+                    let data = r.take(n)?;
+                    if name == GRID_PARASITE {
+                        p.grid = Some(parse_grid(&String::from_utf8_lossy(data)));
+                    }
+                }
+            }
+            _ => {}
+        }
+        r.seek(end as u64)?;
+    }
+    Ok(p)
+}
+
+/// `xcf_load_layer`:回傳圖層與它是否用感知混合空間。
+fn read_layer(r: &mut In, head: &Header, compression: u8) -> Result<(LoadedLayer, bool)> {
+    let (w, h, kind) = (r.u32()?, r.u32()?, r.u32()?);
+    let name = r.string()?;
+    if kind > 3 {
+        return Err(err("indexed layers cannot be opened yet"));
+    }
+    let (mut visible, mut locked, mut opacity, mut float_opacity) = (true, false, 1.0f32, None::<f32>);
+    let (mut blend, mut offset, mut perceptual) = (BlendMode::Normal, Point { x: 0, y: 0 }, false);
+    let mut active = false;
+    loop {
+        let (prop, size) = (r.u32()?, r.u32()? as usize);
+        let end = r.p + size;
+        match prop {
+            PROP_END => break,
+            PROP_ACTIVE_LAYER => active = true,
+            PROP_OPACITY => opacity = (r.u32()?.min(255)) as f32 / 255.0,
+            PROP_FLOAT_OPACITY => float_opacity = Some(r.f32()?.clamp(0.0, 1.0)),
+            PROP_VISIBLE => visible = r.u32()? != 0,
+            PROP_LOCK_CONTENT => locked = r.u32()? != 0,
+            PROP_OFFSETS => offset = Point { x: r.i32()?, y: r.i32()? },
+            PROP_MODE => {
+                let m = r.u32()?;
+                // 新舊兩組編號不重疊,而新版檔案也可能帶 legacy 模式,所以兩組都找。legacy 模式(例如 Multiply (legacy))
+                // 的運算與新模式不完全相同,這裡當成對應的新模式(未對齊 GIMP);其他模式當 Normal。
+                blend = MODES.iter().find(|x| x.1 == m || x.2 == m).map_or(BlendMode::Normal, |x| x.0);
+            }
+            PROP_BLEND_SPACE => perceptual |= r.i32()? == COLOR_SPACE_PERCEPTUAL,
+            PROP_GROUP_ITEM => return Err(err("layer groups cannot be opened yet")),
+            _ => {}
+        }
+        r.seek(end as u64)?;
+    }
+    let hierarchy = r.offset()?;
+    let _mask = r.offset()?;
+    // 圖層的像素:第一層級的分塊。
+    r.seek(hierarchy)?;
+    let (hw, hh, bpp) = (r.u32()?, r.u32()?, r.u32()? as usize);
+    if (hw, hh) != (w, h) {
+        return Err(err("a layer's hierarchy does not match its size"));
+    }
+    let channels = match kind {
+        0 => 3,
+        1 => 4,
+        2 => 1,
+        _ => 2,
+    };
+    if bpp != channels {
+        return Err(err(format!("a layer has {bpp} bytes per pixel but its type needs {channels}: only 8-bit images can be opened")));
+    }
+    let level = r.offset()?;
+    r.seek(level)?;
+    let (lw, lh) = (r.u32()?, r.u32()?);
+    if (lw, lh) != (w, h) {
+        return Err(err("a layer's level does not match its size"));
+    }
+    if w == 0 || h == 0 || w > MAX_SIDE || h > MAX_SIDE {
+        return Err(err(format!("invalid layer size {w}x{h}")));
+    }
+    let (cols, rows) = (w.div_ceil(TILE), h.div_ceil(TILE));
+    let n_tiles = (cols as usize) * (rows as usize);
+    // 檔案放得下這張分塊表才配置:大小是檔案自己說的,不能直接信。
+    if n_tiles.saturating_mul(r.off) > r.b.len().saturating_sub(r.p) {
+        return Err(err("not enough tiles in a level"));
+    }
+    let mut offsets = Vec::with_capacity(n_tiles + 1);
+    for _ in 0..n_tiles {
+        let o = r.offset()?;
+        if o == 0 {
+            return Err(err("not enough tiles in a level"));
+        }
+        offsets.push(o);
+    }
+    let end_of_table = r.p;
+    let _ = end_of_table;
+    let max_len = (TILE * TILE) as usize * bpp * 3 / 2;
+    let mut rgba = vec![0u8; (w as usize) * (h as usize) * 4]; // 至多 524288² × 4 位元組,且分塊表已證明檔案有這麼多分塊
+    for t in 0..n_tiles {
+        let start = offsets[t] as usize;
+        // 資料長度 = 下一個偏移 − 這個偏移;最後一個沒有下一個,就用上限(允許負壓縮)。
+        let next = offsets.get(t + 1).map(|&o| o as usize).unwrap_or(start + max_len);
+        if next < start || start > bytes_len(r) {
+            return Err(err("invalid tile data"));
+        }
+        let data = &r.b[start..next.min(r.b.len())];
+        let (tx, ty) = ((t as u32 % cols) * TILE, (t as u32 / cols) * TILE);
+        let (tw, th) = (TILE.min(w - tx) as usize, TILE.min(h - ty) as usize);
+        let tile = match compression {
+            COMPRESS_NONE => {
+                let n = tw * th * bpp;
+                data.get(..n).ok_or_else(|| err("truncated tile"))?.to_vec()
+            }
+            COMPRESS_RLE => rle_tile(data, bpp, tw * th)?,
+            COMPRESS_ZLIB => {
+                let mut out = Vec::with_capacity(tw * th * bpp);
+                ZlibDecoder::new(data).take((tw * th * bpp) as u64).read_to_end(&mut out).map_err(err)?;
+                if out.len() != tw * th * bpp {
+                    return Err(err("a zlib tile is shorter than its size"));
+                }
+                out
+            }
+            c => return Err(err(format!("unsupported compression {c}"))),
+        };
+        for y in 0..th {
+            for x in 0..tw {
+                let s = (y * tw + x) * bpp;
+                let d = (((ty as usize + y) * w as usize) + tx as usize + x) * 4;
+                let px = &tile[s..s + bpp];
+                let (c, a) = match bpp {
+                    3 => ([px[0], px[1], px[2]], 255),
+                    4 => ([px[0], px[1], px[2]], px[3]),
+                    1 => ([px[0]; 3], 255),
+                    _ => ([px[0]; 3], px[1]),
+                };
+                let c = if head.linear { c.map(srgb_from_linear) } else { c };
+                rgba[d..d + 3].copy_from_slice(&c);
+                rgba[d + 3] = a;
+            }
+        }
+    }
+    let size = Size { w, h };
+    let layer = LoadedLayer {
+        name,
+        visible,
+        locked,
+        opacity: float_opacity.unwrap_or(opacity),
+        blend,
+        offset,
+        mask: None,
+        effects: vec![],
+        active,
+        content: LoadedContent::Raster(PixelBuffer { size, format: PixelFormat::RGBA8, data: rgba }),
+    };
+    let _ = head.base;
+    let _ = head.height;
+    Ok((layer, perceptual))
+}
+
+fn bytes_len(r: &In) -> usize {
+    r.b.len()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn rle_round_trips_runs_and_literals() {
+        // 一個平面:3 個相同的 7、再 2 個不同的 1 2,共 5 個像素(bpp = 1)。
+        // 重複:長度 3 → 位元組 2,值 7;字面:長度 2 → 255 - (2 - 1) = 254,接著 1 2。
+        let data = [2u8, 7, 254, 1, 2];
+        assert_eq!(rle_tile(&data, 1, 5).unwrap(), vec![7, 7, 7, 1, 2]);
+        // 兩個平面交錯:平面 0 全是 9(重複 4),平面 1 全是 5。
+        let data = [3u8, 9, 3, 5];
+        assert_eq!(rle_tile(&data, 2, 4).unwrap(), vec![9, 5, 9, 5, 9, 5, 9, 5]);
+        // 資料不夠長:壞檔,不 panic。
+        assert!(rle_tile(&[2u8, 7], 1, 5).is_err());
+    }
+
+    #[test]
+    fn the_grid_parasite_round_trips() {
+        let g = Grid { style: GridStyle::Dots, xspacing: 12.5, yspacing: 8.0, xoffset: -3.0, yoffset: 2.0 };
+        assert_eq!(parse_grid(&grid_text(&g)), g);
+        // 沒有的欄位用預設。
+        assert_eq!(parse_grid("(xspacing 20)\n"), Grid { xspacing: 20.0, ..Default::default() });
+    }
+
+    #[test]
+    fn mip_levels_match_gimp() {
+        assert_eq!([levels(1), levels(64), levels(65), levels(128), levels(129), levels(257), levels(4000)], [1, 1, 2, 2, 2, 3, 7]);
+    }
+}

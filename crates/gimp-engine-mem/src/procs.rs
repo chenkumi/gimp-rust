@@ -8,7 +8,7 @@ use gimp_engine::extension::{
     Args, ParamSpec, ParamType, PixelBuffer, PixelTile, ProcedureContext, ProcedureVersion, ResourceLimits,
 };
 use gimp_engine::{
-    EngineError, Procedure, ProcedureInfo, ProcedureRegistry, Rect, Result, TileCoord, Value,
+    EngineError, Procedure, ProcedureInfo, ProcedureRegistry, Rect, Result, Rgba, TileCoord, Value,
 };
 
 use crate::apply::intersect;
@@ -18,6 +18,7 @@ pub fn builtin_registry() -> ProcedureRegistry {
     let mut r = ProcedureRegistry::default();
     r.register(Arc::new(GaussianBlur::new())).expect("unique");
     r.register(Arc::new(Invert::new())).expect("unique");
+    r.register(Arc::new(Offset::new())).expect("unique");
     r
 }
 
@@ -262,6 +263,126 @@ impl Procedure for Invert {
     }
 }
 
+// ───────────────────────── 位移 ─────────────────────────
+
+/// `gimp:offset`(`app/operations/gimpoperationoffset.c`,GPL-3.0-or-later)的 `type`:值同 `GimpOffsetType`。
+pub const OFFSET_COLOR: i64 = 0;
+/// Also what the procedure does for the wrap-less types it has no fill for; the name is for callers and tests.
+#[allow(dead_code)]
+pub const OFFSET_TRANSPARENT: i64 = 1;
+pub const OFFSET_WRAP_AROUND: i64 = 2;
+
+/// 位移整個圖層。對齊 `gimp_operation_offset_get_offset` 與 `gimp_operation_offset_process`:內容平移 `(x, y)`;
+/// 環繞時位移對圖層寬高取模(負數補成正的),移出去的從另一邊回來;其他型態位移限制在 ±寬高,空出來的地方填 `fill`
+/// (透明型態是全透明),移出去的丟掉。位移為 0 時回傳 `None`(GIMP 直接輸出輸入)。
+///
+/// 未對齊:`gimp_drawable_offset` 在有選取時先用**選取範圍**的寬高對位移取模,再交給運算子用圖層寬高取模;
+/// 這裡只用圖層寬高(選取只影響結果的遮罩)。
+fn offset_buffer(src: &PixelBuffer, x: i64, y: i64, kind: i64, fill: [u8; 4]) -> Option<PixelBuffer> {
+    let (w, h) = (src.size.w as i64, src.size.h as i64);
+    if w == 0 || h == 0 {
+        return None;
+    }
+    let wrap = kind == OFFSET_WRAP_AROUND;
+    let (x, y) = if wrap {
+        (x.rem_euclid(w), y.rem_euclid(h))
+    } else {
+        (x.clamp(-w, w), y.clamp(-h, h))
+    };
+    if x == 0 && y == 0 {
+        return None;
+    }
+    let fill = if kind == OFFSET_COLOR { fill } else { [0; 4] };
+    let mut data = vec![0u8; src.data.len()];
+    for py in 0..h {
+        let sy = py - y;
+        let row = &mut data[(py * w * 4) as usize..((py + 1) * w * 4) as usize];
+        let sy = if wrap { Some(sy.rem_euclid(h)) } else { (0..h).contains(&sy).then_some(sy) };
+        for px in 0..w {
+            let sx = px - x;
+            let sx = if wrap { Some(sx.rem_euclid(w)) } else { (0..w).contains(&sx).then_some(sx) };
+            let to = (px * 4) as usize;
+            match (sx, sy) {
+                (Some(sx), Some(sy)) => {
+                    let from = ((sy * w + sx) * 4) as usize;
+                    row[to..to + 4].copy_from_slice(&src.data[from..from + 4]);
+                }
+                _ => row[to..to + 4].copy_from_slice(&fill),
+            }
+        }
+    }
+    Some(PixelBuffer { size: src.size, format: src.format, data })
+}
+
+pub struct Offset {
+    info: ProcedureInfo,
+}
+
+impl Offset {
+    fn new() -> Self {
+        let int = |name: &str, label: &str, default: i64, range: (f64, f64)| ParamSpec {
+            name: name.into(),
+            label: label.into(),
+            ty: ParamType::Int,
+            default: Some(Value::Int(default)),
+            range: Some(range),
+        };
+        let mut i = info(
+            "gimp:offset",
+            "Offset",
+            vec![
+                int("x", "X", 0, (i32::MIN as f64, i32::MAX as f64)),
+                int("y", "Y", 0, (i32::MIN as f64, i32::MAX as f64)),
+                // 0 = fill with `color`, 1 = transparent, 2 = wrap around (`GimpOffsetType`).
+                int("type", "Edge behavior", OFFSET_WRAP_AROUND, (0.0, 2.0)),
+                ParamSpec {
+                    name: "color".into(),
+                    label: "Fill color".into(),
+                    ty: ParamType::Color,
+                    default: Some(Value::Color(Rgba { r: 1.0, g: 1.0, b: 1.0, a: 1.0 })),
+                    range: None,
+                },
+            ],
+            true,
+        );
+        i.menu_path = vec!["Layer".into(), "Transform".into(), "Offset".into()];
+        Self { info: i }
+    }
+}
+
+impl Procedure for Offset {
+    fn info(&self) -> &ProcedureInfo {
+        &self.info
+    }
+
+    fn run(&self, cx: &mut ProcedureContext<'_>, args: &Args) -> Result<Vec<Value>> {
+        let layer = cx.layer.ok_or_else(|| EngineError::NotAllowed("a layer is required".into()))?;
+        let int = |name: &str, default: i64| match args.get(name) {
+            Some(Value::Int(v)) => *v,
+            Some(Value::Float(v)) => *v as i64,
+            _ => default,
+        };
+        let fill = match args.get("color") {
+            Some(Value::Color(c)) => crate::apply::color_u8(*c),
+            _ => [255; 4],
+        };
+        let bounds = cx.image.layer_rect(layer)?;
+        if bounds.is_empty() {
+            return Ok(vec![]);
+        }
+        // The whole layer: the wrap is at the layer's borders (the operation's bounding box).
+        let src = cx.image.read_region(layer, bounds)?;
+        if (cx.is_cancelled)() {
+            return Err(EngineError::Cancelled);
+        }
+        let Some(out) = offset_buffer(&src, int("x", 0), int("y", 0), int("type", OFFSET_WRAP_AROUND), fill) else {
+            return Ok(vec![]);
+        };
+        cx.image.write_region(layer, gimp_engine::Point { x: bounds.x, y: bounds.y }, &out)?;
+        Ok(vec![])
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -275,5 +396,47 @@ mod tests {
         let dec = linear::decode_table();
         assert!((dec[left as usize] + dec[right as usize] - 1.0).abs() < 0.02, "light is conserved: {left} {right}");
         assert!(left > 128, "averaging encoded values would stay below the middle: {left}");
+    }
+
+    fn row(px: &[u8]) -> PixelBuffer {
+        let data: Vec<u8> = px.iter().flat_map(|&v| [v, v, v, 255]).collect();
+        PixelBuffer { size: gimp_engine::Size { w: px.len() as u32, h: 1 }, format: gimp_engine::PixelFormat::RGBA8, data }
+    }
+    fn values(b: &PixelBuffer) -> Vec<(u8, u8)> {
+        b.data.chunks_exact(4).map(|p| (p[0], p[3])).collect()
+    }
+
+    #[test]
+    fn offset_wraps_around_with_a_negative_amount_taken_modulo_the_width() {
+        let src = row(&[1, 2, 3, 4, 5]);
+        let right = offset_buffer(&src, 2, 0, OFFSET_WRAP_AROUND, [0; 4]).unwrap();
+        assert_eq!(values(&right), [(4, 255), (5, 255), (1, 255), (2, 255), (3, 255)]);
+        // -1 is 4 modulo 5 (`*x += bounds.width` when negative), and 7 is 2.
+        let left = offset_buffer(&src, -1, 0, OFFSET_WRAP_AROUND, [0; 4]).unwrap();
+        assert_eq!(values(&left), [(2, 255), (3, 255), (4, 255), (5, 255), (1, 255)]);
+        assert_eq!(values(&offset_buffer(&src, 7, 0, OFFSET_WRAP_AROUND, [0; 4]).unwrap()), values(&right));
+        // A whole turn is no change at all.
+        assert!(offset_buffer(&src, 10, 0, OFFSET_WRAP_AROUND, [0; 4]).is_none());
+    }
+
+    #[test]
+    fn offset_without_wrap_fills_what_is_left_and_drops_what_leaves() {
+        let src = row(&[1, 2, 3, 4, 5]);
+        let fill = [9, 9, 9, 255];
+        let color = offset_buffer(&src, 2, 0, OFFSET_COLOR, fill).unwrap();
+        assert_eq!(values(&color), [(9, 255), (9, 255), (1, 255), (2, 255), (3, 255)]);
+        let clear = offset_buffer(&src, -2, 0, OFFSET_TRANSPARENT, fill).unwrap();
+        assert_eq!(values(&clear), [(3, 255), (4, 255), (5, 255), (0, 0), (0, 0)]);
+        // The amount is limited to the width, so everything is gone and nothing wraps back.
+        let gone = offset_buffer(&src, 500, 0, OFFSET_COLOR, fill).unwrap();
+        assert!(values(&gone).iter().all(|&p| p == (9, 255)));
+    }
+
+    #[test]
+    fn offset_moves_rows_too() {
+        let data: Vec<u8> = [1u8, 2, 3].iter().flat_map(|&v| [v, v, v, 255]).collect();
+        let src = PixelBuffer { size: gimp_engine::Size { w: 1, h: 3 }, format: gimp_engine::PixelFormat::RGBA8, data };
+        let down = offset_buffer(&src, 0, 1, OFFSET_WRAP_AROUND, [0; 4]).unwrap();
+        assert_eq!(values(&down), [(3, 255), (1, 255), (2, 255)]);
     }
 }

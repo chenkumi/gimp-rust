@@ -40,9 +40,17 @@ pub struct ToolOptionSpec {
     pub group: String,
     pub widget: OptionWidget,
     pub scope: OptionScope,
+    /// The option bar shows the option only while every `(option, accepted values)` holds (an empty list: always).
+    /// The value stays and keeps working while hidden; hiding is about the bar, not the tool.
+    pub when: Vec<(String, Vec<Value>)>,
 }
 
 impl ToolOptionSpec {
+    /// Whether the option bar shows this option for the current values.
+    pub fn visible(&self, vals: &ToolOptions) -> bool {
+        self.when.iter().all(|(name, accepted)| vals.get(name).is_some_and(|v| accepted.contains(v)))
+    }
+
     /// Checks `value` against the spec and returns the value to store: the type must match, numbers are clamped to the
     /// range, a `Choice` widget only accepts one of its values.
     pub fn coerce(&self, value: &Value) -> Result<Value, String> {

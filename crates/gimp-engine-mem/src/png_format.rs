@@ -69,12 +69,17 @@ impl FileFormat for PngFormat {
                 offset: Point { x: 0, y: 0 },
                 mask: None,
                 effects: vec![],
+                active: false,
                 content: LoadedContent::Raster(PixelBuffer { size, format: PixelFormat::RGBA8, data: rgba }),
             }],
             selection: None,
             channels: vec![],
             metadata: BTreeMap::new(),
             extra: Vec::<ExtraBlock>::new(),
+            resolution: None,
+            unit: None,
+            guides: vec![],
+            grid: None,
         })
     }
 

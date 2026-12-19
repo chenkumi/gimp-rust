@@ -9,7 +9,7 @@ use std::sync::Arc;
 use crate::color::{BlendSpace, ColorSpace, PixelFormat};
 use crate::command::Value;
 use crate::geometry::{Point, Rect, Size};
-use crate::ids::{DocId, EffectId, HistoryId, LayerId, Revision};
+use crate::ids::{DocId, EffectId, GuideId, HistoryId, LayerId, Revision};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Default)]
 #[non_exhaustive]
@@ -85,6 +85,147 @@ pub struct DocumentInfo {
     pub history: HistoryId,
     /// 最後一次成功存檔時的歷史狀態;從未存檔為 `None`。
     pub saved_history: Option<HistoryId>,
+    /// 參考線(GIMP 把新的放在最前面;這裡依建立順序,新的在後)。
+    pub guides: Vec<Guide>,
+    pub grid: Grid,
+    pub resolution: Resolution,
+    /// 單位(`gimp_image_get_unit`):只影響輸入與顯示,尺寸一律以像素存。
+    pub unit: Unit,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Orientation {
+    Horizontal,
+    Vertical,
+}
+
+/// 影像的顯示 / 輸入單位(`GimpUnit`;XCF 的 `PROP_UNIT`):像素以外的單位靠解析度換算成像素。
+/// 前五個是 GIMP 的內建單位(XCF 存單位編號);公分不是內建單位(XCF 以使用者單位定義存),這裡直接支援。
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum Unit {
+    Pixel,
+    #[default]
+    Inch,
+    Millimeter,
+    Point,
+    Pica,
+    Centimeter,
+}
+
+impl Unit {
+    pub const ALL: [Unit; 6] = [Unit::Pixel, Unit::Inch, Unit::Centimeter, Unit::Millimeter, Unit::Point, Unit::Pica];
+
+    /// 一個單位是幾英吋(`gimp_unit_get_factor` 的倒數);像素沒有。
+    pub fn inches(self) -> Option<f64> {
+        match self {
+            Unit::Pixel => None,
+            Unit::Inch => Some(1.0),
+            Unit::Millimeter => Some(1.0 / 25.4),
+            Unit::Centimeter => Some(1.0 / 2.54),
+            Unit::Point => Some(1.0 / 72.0),
+            Unit::Pica => Some(1.0 / 6.0),
+        }
+    }
+
+    pub fn abbreviation(self) -> &'static str {
+        match self {
+            Unit::Pixel => "px",
+            Unit::Inch => "in",
+            Unit::Millimeter => "mm",
+            Unit::Centimeter => "cm",
+            Unit::Point => "pt",
+            Unit::Pica => "pc",
+        }
+    }
+
+    /// 顯示的小數位數(`gimp_unit_get_digits`:像素 0、英吋 3、毫米 2、點與派卡 2)。
+    pub fn digits(self) -> usize {
+        match self {
+            Unit::Pixel => 0,
+            Unit::Inch => 3,
+            _ => 2,
+        }
+    }
+
+    /// 像素換成這個單位的長度,`ppi` 是該方向的解析度。
+    pub fn from_pixels(self, pixels: f64, ppi: f64) -> f64 {
+        match self.inches() {
+            None => pixels,
+            Some(inch) => pixels / ppi / inch,
+        }
+    }
+
+    /// 這個單位的長度換成像素(不取整)。
+    pub fn to_pixels(self, length: f64, ppi: f64) -> f64 {
+        match self.inches() {
+            None => length,
+            Some(inch) => length * inch * ppi,
+        }
+    }
+}
+
+/// 影像解析度(每英吋像素數,X 與 Y 各自)。`GIMP_MIN_RESOLUTION` 到 `GIMP_MAX_RESOLUTION`。
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Resolution {
+    pub x: f64,
+    pub y: f64,
+}
+
+pub const MIN_RESOLUTION: f64 = 5e-3;
+pub const MAX_RESOLUTION: f64 = 1_048_576.0;
+
+impl Default for Resolution {
+    /// `DEFAULT_RESOLUTION`(`gimptemplate.c`):300 ppi。
+    fn default() -> Self {
+        Self { x: 300.0, y: 300.0 }
+    }
+}
+
+/// `GimpGridStyle`:格線的線型。
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum GridStyle {
+    Intersections,
+    Dots,
+    OnOffDash,
+    DoubleDash,
+    #[default]
+    Solid,
+}
+
+/// 影像的格線(`GimpGrid`,`gimpgrid.c`):間距與偏移都是影像像素。預設同 GIMP:實線、間距 10、偏移 0。
+/// 沒有前景 / 背景色與單位(GIMP 的單位只影響對話框的顯示,值以像素存)。間距 0 = 該方向沒有格線。
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Grid {
+    pub style: GridStyle,
+    pub xspacing: f64,
+    pub yspacing: f64,
+    pub xoffset: f64,
+    pub yoffset: f64,
+}
+
+impl Default for Grid {
+    fn default() -> Self {
+        Self { style: GridStyle::Solid, xspacing: 10.0, yspacing: 10.0, xoffset: 0.0, yoffset: 0.0 }
+    }
+}
+
+/// `GIMP_MAX_IMAGE_SIZE`:間距與偏移的上限。
+pub const MAX_GRID: f64 = 524_288.0;
+
+/// `GimpGuideStyle`:`Mirror` 是對稱繪畫的軸(「自訂」參考線,`gimp_guide_is_custom`):移動與移除不進 Undo。
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum GuideStyle {
+    Normal,
+    Mirror,
+}
+
+/// 參考線(`GimpGuide`):水平線的位置是 y、垂直線是 x,單位是影像像素(整數)。
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Guide {
+    pub id: GuideId,
+    pub orientation: Orientation,
+    pub position: i32,
+    pub style: GuideStyle,
 }
 
 /// 選取邊界的輪廓(虛線框用),由 [`crate::Engine::selection_outline`] 回傳。
@@ -107,3 +248,23 @@ impl DocumentInfo {
 }
 
 pub type DocumentSnapshot = Arc<DocumentInfo>;
+
+/// 一支已登錄的筆刷:位圖筆刷(`.gbr` / `.gpb`)或生成式筆刷(`.vbr`,內建的預設圓形筆刷也是)。
+#[derive(Clone, Debug, PartialEq)]
+pub struct BrushInfo {
+    pub name: String,
+    /// 原生遮罩的尺寸。
+    pub width: u32,
+    pub height: u32,
+    /// 筆刷自帶的間距(百分比;預設筆刷是 10)。
+    pub spacing: u32,
+    /// 有彩色像素圖(畫出來的顏色取自筆刷,不是前景色)。
+    pub color: bool,
+    pub generated: bool,
+    /// 選這支筆刷時 GIMP 連結進繪畫選項的原生值(`gimp_paint_options_set_default_brush_*`):
+    /// 大小、硬度、長寬比選項(-20..20)與角度(度);間距見 `spacing`。
+    pub size: f32,
+    pub hardness: f32,
+    pub aspect_ratio: f32,
+    pub angle: f32,
+}

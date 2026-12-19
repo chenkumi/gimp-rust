@@ -421,6 +421,8 @@ mod tests {
                 color_space: ColorSpace::SRGB,
                 blend_space: BlendSpace::Perceptual,
                 background: None,
+                resolution: Default::default(),
+                unit: Default::default(),
             })
             .unwrap()
             .created_docs[0];
@@ -446,7 +448,7 @@ mod tests {
             Command::AddLayer { doc: self.doc, name: "X".into(), kind: LayerKind::Raster, at: gimp_engine::command::LayerPosition::Top }
         }
         fn stroke_begin(&self, layer: LayerId) -> Command {
-            let brush = BrushSettings { brush: "round".into(), size: 4.0, hardness: 0.8, spacing: 0.1, opacity: 1.0, incremental: false, hard: false, color: Rgba { r: 1.0, g: 0.0, b: 0.0, a: 1.0 }, erase: false };
+            let brush = BrushSettings { mirror: Default::default(), aspect_ratio: 0.0, angle: 0.0, brush: "round".into(), size: 4.0, hardness: 0.8, spacing: 0.1, opacity: 1.0, incremental: false, hard: false, color: Rgba { r: 1.0, g: 0.0, b: 0.0, a: 1.0 }, erase: false };
             Command::StrokeBegin { doc: self.doc, layer, brush }
         }
         fn segment(&self, x: f32) -> Command {

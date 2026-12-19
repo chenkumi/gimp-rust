@@ -9,7 +9,7 @@
 //!   超出來源的取樣是透明,取樣值是預乘的(線性光文件在線性值上)。
 //!
 //! 有選取時,引擎先把選取剪成浮動選取(見 `float.rs`),變形的是浮動圖層(GIMP 的 `gimp_drawable_transform_paste`)。
-//! `Mask` 路徑只給預覽用:在縮小後的影子狀態上原地剪下、變形、疊回,畫面與浮動後相同。
+//! `Mask` 路徑只給預覽用:在縮小後的影子狀態上原地剪下,變形後的像素放進另一個浮動圖層(外框不受原圖層限制),畫面與浮動後相同。
 //! 未對齊:裁切方式只有「調整」;沒有 NoHalo / LoHalo。
 
 use std::collections::HashMap;
@@ -196,6 +196,9 @@ fn render(src: &Source, m: &[f64; 6], x: i32, y: i32, interpolation: Interpolati
 }
 
 /// 以 `matrix`(文件座標,正向)變形圖層;回傳改變的文件範圍。`clip`(文件座標)限制要算出的部分,預覽用。
+///
+/// 沒有遮罩:圖層換成變形後的外框。有遮罩(只給預覽用):`layer` 原處剪掉遮罩的部分,變形後的像素放在回傳的
+/// 浮動圖層裡(外框不受原圖層大小限制,與提交時先浮動再變形的結果相同);呼叫端要把它疊在 `layer` 上方。
 pub fn transform_layer(
     layer: &mut Layer,
     mask: Option<Mask>,
@@ -203,7 +206,7 @@ pub fn transform_layer(
     interpolation: Interpolation,
     linear_light: bool,
     clip: Option<Rect>,
-) -> Result<Rect> {
+) -> Result<(Rect, Option<Layer>)> {
     if layer.locked {
         return Err(EngineError::NotAllowed("layer is locked".into()));
     }
@@ -220,7 +223,7 @@ pub fn transform_layer(
         }
     }
     if *matrix == [1.0, 0.0, 0.0, 1.0, 0.0, 0.0] {
-        return Ok(Rect::new(0, 0, 0, 0));
+        return Ok((Rect::new(0, 0, 0, 0), None));
     }
     let doc_area = Rect::new(area.x + ox, area.y + oy, area.w, area.h);
     let bounds = transformed_bounds(matrix, doc_area);
@@ -232,11 +235,8 @@ pub fn transform_layer(
     to_source[5] -= doc_area.y as f64;
     let src = read_source(layer, area, mask.as_ref(), linear_light);
 
-    // 有選取:目的地在原圖層內;否則圖層換成變形後的外框。
-    let (offset, size) = match mask {
-        Some(_) => (layer.offset, layer.size),
-        None => (Point { x: bounds.x, y: bounds.y }, Size { w: bounds.w, h: bounds.h }),
-    };
+    // 變形後的像素放在外框裡(沒有選取時外框就是新的圖層,有選取時是浮動圖層)。
+    let (offset, size) = (Point { x: bounds.x, y: bounds.y }, Size { w: bounds.w, h: bounds.h });
     let mut out_area = intersect(bounds, Rect::new(offset.x, offset.y, size.w, size.h));
     if let Some(c) = clip {
         out_area = intersect(out_area, c);
@@ -267,46 +267,45 @@ pub fn transform_layer(
         let (l, top) = (doc_area.x.min(bounds.x), doc_area.y.min(bounds.y));
         let r = (doc_area.x + doc_area.w as i32).max(bounds.x + bounds.w as i32);
         let b = (doc_area.y + doc_area.h as i32).max(bounds.y + bounds.h as i32);
-        return Ok(Rect::new(l, top, (r - l) as u32, (b - top) as u32));
+        return Ok((Rect::new(l, top, (r - l) as u32, (b - top) as u32), None));
     };
-    // 原處剪掉遮罩的部分,再把變形後的像素疊上去。
-    let mut touched: Vec<TileCoord> = Layer::coords_in(area).chain(new_tiles.keys().copied()).collect();
-    touched.sort_by_key(|c| (c.ty, c.tx));
-    touched.dedup();
-    let cut = intersect(area, Rect::new(0, 0, layer.size.w, layer.size.h));
-    let pasted: Vec<(TileCoord, TileData)> = touched
+    // 原處剪掉遮罩的部分。
+    let cut_area = intersect(area, Rect::new(0, 0, layer.size.w, layer.size.h));
+    let cut: Vec<(TileCoord, TileData)> = Layer::coords_in(cut_area)
+        .collect::<Vec<_>>()
         .par_iter()
-        .map(|&c| {
-            let mut tile = layer.tiles.get(&c).map_or_else(|| vec![0u8; (t * t * 4) as usize], |d| d.to_vec());
-            let float = new_tiles.get(&c);
+        .filter_map(|&c| {
+            let existing = layer.tiles.get(&c)?;
+            let mut tile = existing.to_vec();
             let tile_rect = Layer::tile_rect(c);
-            let part = intersect(tile_rect, cut);
+            let part = intersect(tile_rect, cut_area);
             let mut values = vec![0u8; t as usize];
-            for y in tile_rect.y..tile_rect.y + t {
+            for y in part.y..part.y + part.h as i32 {
                 values.fill(0);
-                if !part.is_empty() && y >= part.y && y < part.y + part.h as i32 {
-                    let at = (part.x - tile_rect.x) as usize;
-                    (mask.row)(part.x + offset.x, y + offset.y, &mut values[at..at + part.w as usize]);
-                }
+                let at = (part.x - tile_rect.x) as usize;
+                (mask.row)(part.x + ox, y + oy, &mut values[at..at + part.w as usize]);
                 let row = ((y - tile_rect.y) * t * 4) as usize;
                 for x in 0..t as usize {
-                    let at = row + x * 4;
-                    let above: [u8; 4] = float.map_or([0; 4], |f| f[at..at + 4].try_into().expect("4 bytes"));
-                    paste(&mut tile[at..at + 4], &above, 255, values[x], linear_light);
+                    let p = row + x * 4;
+                    paste(&mut tile[p..p + 4], &[0; 4], 255, values[x], linear_light);
                 }
             }
-            (c, TileData::from(tile))
+            Some((c, TileData::from(tile)))
         })
         .collect();
-    for (c, tile) in pasted {
+    for (c, tile) in cut {
         if tile.iter().any(|&b| b != 0) {
             layer.tiles.insert(c, tile);
         } else {
             layer.tiles.remove(&c);
         }
     }
+    let mut floated = Layer::new(layer.id, "Floated Layer".into(), size);
+    floated.offset = offset;
+    floated.tiles = new_tiles;
     let (a, b) = (doc_area, out_area);
-    Ok(crate::apply::union(Some(a), (!b.is_empty()).then_some(b)).expect("has a source area"))
+    let changed = crate::apply::union(Some(a), (!b.is_empty()).then_some(b)).expect("has a source area");
+    Ok((changed, Some(floated)))
 }
 
 /// 介面的 f32 矩陣轉成 f64。

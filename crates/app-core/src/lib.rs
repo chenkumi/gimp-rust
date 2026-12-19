@@ -20,6 +20,8 @@ use gimp_engine::{Point,
 use gimp_engine_mem::MemEngine;
 pub use proto_common::Viewport;
 
+pub mod workspace;
+pub use workspace::{Tab, Workspace};
 pub mod ants;
 mod sample;
 pub mod stabilizer;
@@ -94,6 +96,24 @@ pub struct Model {
     pub brush_spacing: f32,
     pub brush_incremental: bool,
     pub brush_lock_to_view: bool,
+    /// The active brush ("round" = the generated default) and the names the library offers besides it.
+    pub brush_name: String,
+    pub brush_names: Vec<String>,
+    /// GIMP `brush-aspect-ratio` (-20..20) and `brush-angle` (degrees).
+    pub brush_aspect: f32,
+    pub brush_angle: f32,
+    /// Mirror symmetry painting (GIMP `GimpMirror`); applies to every paint tool.
+    pub mirror: gimp_engine::command::Mirror,
+    /// The image's guides (Image > Guides). `hide_guides` is View > Show Guides turned off.
+    pub guides: Vec<gimp_engine::Guide>,
+    pub hide_guides: bool,
+    /// View > Snap to Guides (GIMP: on by default).
+    pub snap_to_guides: bool,
+    /// The image's grid (Image > Configure Grid), View > Show Grid, Snap to Grid, Snap to Canvas Edges.
+    pub grid: gimp_engine::Grid,
+    pub show_grid: bool,
+    pub snap_to_grid: bool,
+    pub snap_to_canvas: bool,
     /// How pointer samples are turned into stroke points (applies to the next stroke).
     pub stabilizer: StabilizerKind,
     pub blur_radius: f64,
@@ -112,7 +132,23 @@ pub struct Model {
     pub tool_options: Vec<OptionRow>,
     /// Foreground and background colour (8-bit RGB).
     pub foreground: [u8; 3],
+    /// Image size in pixels, resolution (ppi) and unit: the layout settings (XCF stores all three).
+    pub image_size: (u32, u32),
+    pub resolution: gimp_engine::Resolution,
+    pub unit: gimp_engine::Unit,
+    /// The XCF file the document was opened from or saved to (Save writes here); `None` = never saved.
+    pub file: Option<String>,
     pub background: [u8; 3],
+}
+
+/// What fills the space an offset leaves (`GimpOffsetType` without the wrap flag).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum OffsetEdge {
+    /// The background colour.
+    Background,
+    Transparent,
+    /// What leaves on one side comes back on the other.
+    Wrap,
 }
 
 #[derive(Clone, Debug)]
@@ -128,6 +164,11 @@ pub enum Intent {
     Blur,
     /// Invert on the active layer, runs as a background task.
     Invert,
+    /// Image > Canvas Size (GIMP's `gimp_image_resize` with no layer resizing): the new size, and where the old image's
+    /// top left corner lands on it.
+    ResizeCanvas { width: u32, height: u32, offset_x: i32, offset_y: i32 },
+    /// Layer > Transform > Offset on the active layer, runs as a background task.
+    OffsetLayer { x: i32, y: i32, edge: OffsetEdge },
     CancelTask,
     Undo,
     Redo,
@@ -139,6 +180,30 @@ pub enum Intent {
     GrowSelection,
     ShrinkSelection,
     SetSelectRadius(u32),
+    /// Picks a brush by name ("round" is the generated default).
+    PickBrush(String),
+    /// Sets the mirror symmetry. An axis that has no position yet goes to the middle of the canvas, like GIMP does on the
+    /// first activation of the mirror guide.
+    SetMirror(gimp_engine::command::Mirror),
+    /// Image > Guides > New Guide (`script-fu-guide-new`): a guide at a pixel position; like the PDB it has to lie in
+    /// `[0, size]` of the image.
+    AddGuide { orientation: gimp_engine::Orientation, position: i32 },
+    /// Image > Guides > New Guide (by Percent) (`script-fu-guide-new-percent`).
+    AddGuidePercent { orientation: gimp_engine::Orientation, percent: f64 },
+    /// Image > Guides > New Guides from Selection: four guides around the selection's bounds, one undo step.
+    GuidesFromSelection,
+    /// Image > Guides > Remove all Guides, one undo step.
+    RemoveAllGuides,
+    /// View > Show Guides.
+    ShowGuides(bool),
+    SnapToGuides(bool),
+    /// Image > Configure Grid: one undo step ("Grid"); nothing happens when it equals the current grid.
+    SetGrid(gimp_engine::Grid),
+    /// Settings > Layout: resolution and unit, one undo step ("Change Image Resolution").
+    SetResolution(gimp_engine::Resolution, gimp_engine::Unit),
+    ShowGrid(bool),
+    SnapToGrid(bool),
+    SnapToCanvas(bool),
     /// Cut the selected pixels of the active layer into a floating selection.
     FloatSelection,
     /// Merge the floating selection back into the layer it was cut from.
@@ -162,6 +227,8 @@ impl Intent {
             Intent::DuplicateLayer(_) => "duplicate-layer",
             Intent::Blur => "blur (background task)",
             Intent::Invert => "invert (background task)",
+            Intent::ResizeCanvas { .. } => "resize-canvas",
+            Intent::OffsetLayer { .. } => "offset-layer (background task)",
             Intent::CancelTask => "cancel-task",
             Intent::Undo => "undo",
             Intent::Redo => "redo",
@@ -172,6 +239,19 @@ impl Intent {
             Intent::GrowSelection => "select-grow",
             Intent::ShrinkSelection => "select-shrink",
             Intent::SetSelectRadius(_) => "set-select-radius",
+            Intent::PickBrush(_) => "pick-brush",
+            Intent::SetMirror(_) => "set-mirror",
+            Intent::AddGuide { .. } => "add-guide",
+            Intent::AddGuidePercent { .. } => "add-guide-percent",
+            Intent::GuidesFromSelection => "guides-from-selection",
+            Intent::RemoveAllGuides => "remove-all-guides",
+            Intent::ShowGuides(_) => "show-guides",
+            Intent::SnapToGuides(_) => "snap-to-guides",
+            Intent::SetGrid(_) => "set-grid",
+            Intent::SetResolution(..) => "set-resolution",
+            Intent::ShowGrid(_) => "show-grid",
+            Intent::SnapToGrid(_) => "snap-to-grid",
+            Intent::SnapToCanvas(_) => "snap-to-canvas",
             Intent::FloatSelection => "float-selection",
             Intent::AnchorFloating => "anchor-floating",
             Intent::CancelFloating => "cancel-floating",
@@ -284,12 +364,17 @@ impl Metrics {
 struct Shared {
     engine: MemEngine,
     doc: DocId,
-    size: (u32, u32),
+    /// The document's size; a crop changes it, so `refresh` keeps it current.
+    size: Mutex<(u32, u32)>,
     events: Mutex<Receiver<EngineEvent>>,
     model: Mutex<Model>,
     task: Mutex<Option<TaskId>>,
     /// Name of the running task: engine progress events carry no label of their own for state changes.
     task_label: Mutex<String>,
+    /// The save in flight: its task and the file it writes. The file becomes the document's file once it succeeded.
+    pending_save: Mutex<Option<(gimp_engine::TaskId, std::path::PathBuf)>>,
+    /// The native file the document lives in (`Session::save`).
+    file: Mutex<Option<std::path::PathBuf>>,
     /// Called after intents that make new engine content available, so a waiting `TileWorker` pulls right away
     /// instead of at its next poll tick.
     wakers: Mutex<Vec<Box<dyn Fn() + Send + Sync>>>,
@@ -316,7 +401,7 @@ pub struct Session(Arc<Shared>);
 const INK: Rgba = Rgba { r: 0.85, g: 0.25, b: 0.1, a: 1.0 };
 
 fn brush(size: f32, erase: bool) -> BrushSettings {
-    BrushSettings { brush: "round".into(), size, hardness: 0.8, spacing: 0.1, opacity: 1.0, incremental: false, hard: false, color: INK, erase }
+    BrushSettings { mirror: Default::default(), aspect_ratio: 0.0, angle: 0.0, brush: "round".into(), size, hardness: 0.8, spacing: 0.1, opacity: 1.0, incremental: false, hard: false, color: INK, erase }
 }
 
 fn samples(points: &[(f32, f32)]) -> Vec<StrokeSample> {
@@ -349,6 +434,8 @@ impl Session {
                 color_space: ColorSpace::SRGB,
                 blend_space: BlendSpace::Linear,
                 background: Some(Rgba { r: 0.92, g: 0.92, b: 0.92, a: 1.0 }),
+                resolution: Default::default(),
+                unit: Default::default(),
             })
             .expect("new document")
             .created_docs[0];
@@ -383,7 +470,40 @@ impl Session {
         let events = engine.subscribe(SubscribeOptions { capacity: 4096 });
         let doc = engine.execute(Command::OpenDocument { path })?.created_docs[0];
         let Size { w, h } = engine.document(doc)?.size;
+        // Save does not write back to the opened file: the loader drops what the engine has no model for (layer masks,
+        // channels, paths, parasites), so overwriting it silently would lose that data. Save asks for a file instead.
         Ok(Self::from_document(engine, doc, events, (w, h)))
+    }
+
+    /// A blank document for File > New: `bg` fills the Background layer (`None` = transparent).
+    pub fn new_blank(size: (u32, u32), resolution: gimp_engine::Resolution, unit: gimp_engine::Unit, bg: Option<Rgba>) -> Self {
+        let engine = MemEngine::new();
+        let events = engine.subscribe(SubscribeOptions { capacity: 4096 });
+        let doc = engine
+            .execute(Command::NewDocument {
+                size: Size { w: size.0, h: size.1 },
+                format: PixelFormat::RGBA8,
+                color_space: ColorSpace::SRGB,
+                blend_space: BlendSpace::Linear,
+                background: bg,
+                resolution,
+                unit,
+            })
+            .expect("new document")
+            .created_docs[0];
+        Self::from_document(engine, doc, events, size)
+    }
+
+    /// File > Save / Save As: writes the native (XCF) file in a background task ("Saving" in the property bar) and, once
+    /// it succeeded, remembers it as the document's file. Failures arrive as the model's message.
+    pub fn save(&self, path: std::path::PathBuf) {
+        if self.0.task.lock().unwrap().is_some() {
+            return self.fail("a task is already running");
+        }
+        self.start_task("Saving", Command::SaveDocument { doc: self.0.doc, path: path.clone() }, "Save", Instant::now());
+        if let Some(id) = *self.0.task.lock().unwrap() {
+            *self.0.pending_save.lock().unwrap() = Some((id, path));
+        }
     }
 
     pub fn export_png(&self, path: std::path::PathBuf) -> gimp_engine::Result<()> {
@@ -407,11 +527,13 @@ impl Session {
         let s = Session(Arc::new(Shared {
             engine,
             doc,
-            size,
+            size: Mutex::new(size),
             events: Mutex::new(events),
-            model: Mutex::new(Model { brush_size: 24.0, brush_opacity: 1.0, brush_hardness: 0.5, brush_spacing: 0.1, blur_radius: 12.0, select_radius: 5, ..Default::default() }), // stabilizer: StabilizerKind::default() = Smooth
+            model: Mutex::new(Model { brush_size: 24.0, brush_opacity: 1.0, brush_hardness: 0.5, brush_spacing: 0.1, brush_name: "round".into(), brush_names: vec!["round".into()], blur_radius: 12.0, select_radius: 5, snap_to_guides: true, ..Default::default() }), // stabilizer: StabilizerKind::default() = Smooth
             task: Mutex::new(None),
             task_label: Mutex::new(String::new()),
+            pending_save: Mutex::new(None),
+            file: Mutex::new(None),
             wakers: Mutex::new(Vec::new()),
             metrics: Mutex::new(Metrics::default()),
             outline: Mutex::new(None),
@@ -450,8 +572,16 @@ impl Session {
         }
     }
 
+    /// 分頁列要顯示的:名稱與是否有未存檔的修改(直接問引擎,不經模型,所以不必先 `pump`)。
+    pub fn tab(&self) -> workspace::Tab {
+        match self.0.engine.document(self.0.doc) {
+            Ok(info) => workspace::Tab { name: info.name.clone(), dirty: info.is_dirty() },
+            Err(_) => workspace::Tab { name: String::new(), dirty: false },
+        }
+    }
+
     pub fn image_size(&self) -> (u32, u32) {
-        self.0.size
+        *self.0.size.lock().unwrap()
     }
 
     pub fn engine(&self) -> &MemEngine {
@@ -463,7 +593,8 @@ impl Session {
     }
 
     pub fn max_level(&self) -> usize {
-        let m = self.0.size.0.max(self.0.size.1);
+        let (w, h) = self.image_size();
+        let m = w.max(h);
         (0..).find(|&n| (m >> n) <= TILE).unwrap_or(0)
     }
 
@@ -472,6 +603,8 @@ impl Session {
         let s = &self.0;
         let info = s.engine.document(s.doc).expect("doc");
         let us = s.engine.undo_state(s.doc).expect("undo state");
+        *s.size.lock().unwrap() = (info.size.w, info.size.h);
+        self.mirror_from_guides(&info);
         let mut m = s.model.lock().unwrap();
         let next = Model {
             serial: m.serial,
@@ -506,6 +639,18 @@ impl Session {
             brush_spacing: m.brush_spacing,
             brush_incremental: m.brush_incremental,
             brush_lock_to_view: m.brush_lock_to_view,
+            brush_name: m.brush_name.clone(),
+            brush_names: m.brush_names.clone(),
+            brush_aspect: m.brush_aspect,
+            brush_angle: m.brush_angle,
+            mirror: m.mirror,
+            guides: info.guides.clone(),
+            hide_guides: m.hide_guides,
+            snap_to_guides: m.snap_to_guides,
+            grid: info.grid,
+            show_grid: m.show_grid,
+            snap_to_grid: m.snap_to_grid,
+            snap_to_canvas: m.snap_to_canvas,
             stabilizer: m.stabilizer,
             blur_radius: m.blur_radius,
             select_radius: m.select_radius,
@@ -516,6 +661,10 @@ impl Session {
             selection_gen: m.selection_gen,
             tool_options: m.tool_options.clone(),
             foreground: m.foreground,
+            image_size: (info.size.w, info.size.h),
+            resolution: info.resolution,
+            unit: info.unit,
+            file: s.file.lock().unwrap().as_ref().map(|p| p.display().to_string()),
             background: m.background,
         };
         if next != *m {
@@ -544,6 +693,12 @@ impl Session {
                         if *self.0.task.lock().unwrap() == Some(task) {
                             match state {
                                 TaskState::Completed | TaskState::Failed | TaskState::Cancelled => {
+                                    if let Some((id, path)) = self.0.pending_save.lock().unwrap().take() {
+                                        if id == task && state == TaskState::Completed {
+                                            *self.0.file.lock().unwrap() = Some(path);
+                                            self.edit_model(|m| m.message = Some("Saved".into()));
+                                        }
+                                    }
                                     *self.0.task.lock().unwrap() = None;
                                     self.edit_model(|m| m.task = None);
                                     self.0.metrics.lock().unwrap().busy = false;
@@ -648,7 +803,7 @@ impl Session {
 
     /// Mirrors the host's state into the model (a stroke is open, the active tool's size and stabilizer).
     fn sync_tool_state(&self) {
-        let (busy, size, opacity, tip, stab, rows, running, colors) = {
+        let (busy, size, opacity, tip, shape, stab, rows, running, colors) = {
             let h = self.0.host.lock().unwrap();
             let opts = h.option_values().map(|(_, o)| o);
             let rows: Vec<OptionRow> = h
@@ -656,7 +811,7 @@ impl Session {
                 .map(|(specs, vals)| {
                     specs
                         .iter()
-                        .filter(|sp| sp.group != "Brush" && sp.group != "Stroke")
+                        .filter(|sp| sp.group != "Brush" && sp.group != "Stroke" && sp.visible(&vals))
                         .filter_map(|sp| {
                             let p = &sp.param;
                             let value = match p.ty {
@@ -689,6 +844,13 @@ impl Session {
             let size = opts.as_ref().and_then(|o| o.float("size")).map(|f| f as f32);
             let opacity = opts.as_ref().and_then(|o| o.float("opacity")).map(|f| f as f32);
             let tip = opts.as_ref().and_then(|o| Some((o.float("hardness")? as f32, o.float("spacing")? as f32, matches!(o.get("incremental"), Some(Value::Bool(true))), matches!(o.get("lock-to-view"), Some(Value::Bool(true))))));
+            let shape = opts.as_ref().map(|o| {
+                let name = match o.get("brush") {
+                    Some(Value::String(n)) => n.clone(),
+                    _ => "round".to_string(),
+                };
+                (name, o.float("aspect-ratio").unwrap_or(0.0) as f32, o.float("angle").unwrap_or(0.0) as f32)
+            });
             let stab = opts
                 .as_ref()
                 .and_then(|o| match o.get("stabilizer") {
@@ -696,7 +858,7 @@ impl Session {
                     _ => None,
                 });
             let rgb = |c: Rgba| [c.r, c.g, c.b].map(|v| (v.clamp(0.0, 1.0) * 255.0).round() as u8);
-            (h.busy(), size, opacity, tip, stab, rows, running, (rgb(h.foreground()), rgb(h.background())))
+            (h.busy(), size, opacity, tip, shape, stab, rows, running, (rgb(h.foreground()), rgb(h.background())))
         };
         // A running executor command shows its label like the engine tasks do (no progress is reported).
         let engine_task = self.0.task.lock().unwrap().is_some();
@@ -720,7 +882,171 @@ impl Session {
             if let Some(k) = stab {
                 m.stabilizer = k;
             }
+            if let Some((name, aspect, angle)) = shape {
+                (m.brush_name, m.brush_aspect, m.brush_angle) = (name, aspect, angle);
+            }
         });
+    }
+
+    /// Adds a brush file (`.gbr`, `.gpb`, `.gih` or `.vbr` bytes) to the library and returns its name.
+    pub fn register_brush(&self, gbr: &[u8]) -> Result<String, String> {
+        let info = self.0.engine.register_brush(gbr).map_err(|e| format!("{e}"))?;
+        let names: Vec<String> = self.0.engine.brushes().into_iter().map(|b| b.name).collect();
+        self.edit_model(|m| m.brush_names = names);
+        Ok(info.name)
+    }
+
+    /// Loads every brush file (`.gbr`, `.gpb`, `.gih`, `.vbr`) of `dir` (files that fail are skipped and reported). Returns how many were added.
+    pub fn load_brush_dir(&self, dir: &std::path::Path) -> usize {
+        let Ok(entries) = std::fs::read_dir(dir) else { return 0 };
+        let mut paths: Vec<_> = entries.flatten().map(|e| e.path()).filter(|p| p.extension().is_some_and(|x| ["gbr", "gpb", "gih", "vbr"].iter().any(|e| x.eq_ignore_ascii_case(e)))).collect();
+        paths.sort();
+        let mut added = 0;
+        for path in paths {
+            let result = std::fs::read(&path).map_err(|e| e.to_string()).and_then(|b| self.register_brush(&b));
+            match result {
+                Ok(_) => added += 1,
+                Err(e) => self.fail(format!("{}: {e}", path.display())),
+            }
+        }
+        added
+    }
+
+    /// Picks the brush of the active paint tool. GIMP links the brush's own values into the options when the brush
+    /// changes (`gimp_paint_options_set_default_brush_*`, all links default on): size, spacing, hardness, aspect ratio
+    /// and angle take the brush's native values (the engine reports them in `BrushInfo`).
+    /// View > Snap to ...: the switches live in the model, the host snaps pointer events by them.
+    fn set_snap(&self, change: impl FnOnce(&mut Model)) {
+        self.edit_model(change);
+        let m = self.model();
+        self.host().set_snap(tool::guides::SnapTo { guides: m.snap_to_guides, grid: m.snap_to_grid, canvas: m.snap_to_canvas });
+    }
+
+    /// `gimp-image-add-hguide` / `-vguide`: the position has to lie inside the image.
+    fn add_guide(&self, orientation: gimp_engine::Orientation, position: i32) {
+        let (w, h) = self.image_size();
+        let max = if orientation == gimp_engine::Orientation::Horizontal { h } else { w } as i32;
+        if !(0..=max).contains(&position) {
+            return self.fail(format!("A guide has to lie inside the image (0 to {max})"));
+        }
+        let doc = self.0.doc;
+        self.run_guides("Add Guide", vec![Command::AddGuide { doc, orientation, position }]);
+    }
+
+    /// `script-fu-guides-from-selection`: vertical x1, horizontal y1, vertical x2, horizontal y2 (the right and bottom
+    /// edges are exclusive), one undo group.
+    fn guides_from_selection(&self) {
+        let Some(b) = self.model().selection_bounds else {
+            return self.fail("No selection to base guides on. Make a selection first!");
+        };
+        use gimp_engine::Orientation::{Horizontal as H, Vertical as V};
+        let doc = self.0.doc;
+        let (x2, y2) = (b.x + b.w as i32, b.y + b.h as i32);
+        let cmds = [(V, b.x), (H, b.y), (V, x2), (H, y2)].into_iter().map(|(orientation, position)| Command::AddGuide { doc, orientation, position }).collect();
+        self.run_guides("Add Guides", cmds);
+    }
+
+    /// One command is a plain edit (its own label); several are one undo step.
+    fn run_guides(&self, label: &str, mut cmds: Vec<Command>) {
+        match cmds.len() {
+            0 => {}
+            1 => self.host().edit("Edit", cmds.remove(0)),
+            _ => self.host().edit_many(label, cmds),
+        }
+    }
+
+    // A guide dragged out of a ruler: the front end reports the pointer in image coordinates.
+    pub fn guide_new_begin(&self, orientation: gimp_engine::Orientation) {
+        self.host().guide_begin(orientation);
+    }
+    pub fn guide_drag_to(&self, pos: (f32, f32)) {
+        self.host().guide_update(pos);
+    }
+    pub fn guide_drag_end(&self, pos: (f32, f32)) {
+        self.host().guide_end(pos);
+    }
+    pub fn guide_drag_cancel(&self) {
+        self.host().guide_cancel();
+    }
+    /// The guides a drag holds right now (they are drawn from the tool overlay while it lasts).
+    pub fn dragged_guides(&self) -> Vec<gimp_engine::GuideId> {
+        self.host().dragged_guides()
+    }
+
+    pub fn set_mirror(&self, mut m: gimp_engine::command::Mirror) {
+        // `gimp_mirror_add_guide`:位置小於 1 = 還沒設過,放在畫布中央(水平軸:高的一半;垂直軸:寬的一半)。
+        if let Ok(info) = self.0.engine.document(self.0.doc) {
+            // 軸是整數位置的參考線(`gimp_guide_get_position` 轉成 gdouble),整數除法同 GIMP。
+            if (m.horizontal || m.point) && m.y < 1.0 {
+                m.y = (info.size.h / 2) as f64;
+            }
+            if (m.vertical || m.point) && m.x < 1.0 {
+                m.x = (info.size.w / 2) as f64;
+            }
+        }
+        m.x = m.x.round();
+        m.y = m.y.round();
+        self.host().set_mirror(m);
+        self.edit_model(|model| model.mirror = m);
+        self.push_mirror_guides(&m);
+    }
+
+    /// 鏡射軸對應的參考線(`gimp_mirror_add_guide` / `_remove_guide`):啟用的軸有一條,停用的沒有。
+    fn push_mirror_guides(&self, m: &gimp_engine::command::Mirror) {
+        use gimp_engine::{GuideStyle, Orientation};
+        let doc = self.0.doc;
+        let Ok(info) = self.0.engine.document(doc) else { return };
+        for (orientation, on, at) in [(Orientation::Horizontal, m.horizontal || m.point, m.y), (Orientation::Vertical, m.vertical || m.point, m.x)] {
+            let have = info.guides.iter().find(|g| g.style == GuideStyle::Mirror && g.orientation == orientation).map(|g| g.position);
+            let want = on.then_some(at as i32);
+            if have != want {
+                let _ = self.0.engine.execute(Command::SetMirrorGuide { doc, orientation, position: want });
+            }
+        }
+    }
+
+    /// 軸被拖動或因裁切被移走之後,把結果讀回(`gimp_mirror_guide_position_cb` / `_removed_cb`:位置跟著走;軸沒了就
+    /// 關掉那個方向和中心對稱,位置歸零)。
+    fn mirror_from_guides(&self, info: &gimp_engine::DocumentInfo) {
+        use gimp_engine::{GuideStyle, Orientation};
+        let mut m = self.model().mirror;
+        let before = m;
+        for orientation in [Orientation::Horizontal, Orientation::Vertical] {
+            let horizontal = orientation == Orientation::Horizontal;
+            let used = if horizontal { m.horizontal } else { m.vertical } || m.point;
+            if !used {
+                continue;
+            }
+            let found = info.guides.iter().find(|g| g.style == GuideStyle::Mirror && g.orientation == orientation);
+            match (found, horizontal) {
+                (Some(g), true) => m.y = g.position as f64,
+                (Some(g), false) => m.x = g.position as f64,
+                (None, true) => (m.horizontal, m.point, m.y) = (false, false, 0.0),
+                (None, false) => (m.vertical, m.point, m.x) = (false, false, 0.0),
+            }
+        }
+        if m != before {
+            self.host().set_mirror(m);
+            self.edit_model(|model| model.mirror = m);
+            // 關掉的方向不再需要的另一條軸(例如中心對稱少了一條)一起移除。
+            self.push_mirror_guides(&m);
+        }
+    }
+
+    pub fn pick_brush(&self, name: &str) {
+        let Some(info) = self.0.engine.brushes().into_iter().find(|b| b.name == name) else {
+            return self.fail(format!("unknown brush '{name}'"));
+        };
+        for (option, value) in [
+            ("brush", Value::String(name.into())),
+            ("size", Value::Float(info.size as f64)),
+            ("spacing", Value::Float(info.spacing as f64 / 100.0)),
+            ("hardness", Value::Float(info.hardness as f64)),
+            ("aspect-ratio", Value::Float(info.aspect_ratio as f64)),
+            ("angle", Value::Float(info.angle as f64)),
+        ] {
+            self.set_tool_option(option, value);
+        }
     }
 
     /// View changes the active tool asked for; the front end applies them with [`tool::ViewAction::apply`].
@@ -822,8 +1148,6 @@ impl Session {
         self.sync_tool_state();
     }
 
-    /// Keyboard input for the active framework tool; `true` = consumed.
-    /// Image pixels per screen pixel of the view (the arrow keys of the move tool step in screen pixels).
     /// The active tool's typed values (empty unless something is pending).
     pub fn tool_fields(&self) -> Vec<tool::ToolField> {
         self.host().fields()
@@ -833,10 +1157,12 @@ impl Session {
         self.host().set_field(name, value);
     }
 
+    /// Image pixels per screen pixel of the view (the arrow keys of the move tool step in screen pixels).
     pub fn set_view_scale(&self, image_per_screen: f32) {
         self.host().set_view_scale(image_per_screen);
     }
 
+    /// Keyboard input for the active framework tool; `true` = consumed.
     pub fn tool_key(&self, e: &tool::KeyEvent) -> bool {
         use tool::Key;
         let floating = self.0.model.lock().unwrap().layers.iter().any(|l| l.floating);
@@ -925,9 +1251,12 @@ impl Session {
         if !s.region_job.swap(true, Ordering::AcqRel) {
             let sh = self.0.clone();
             std::thread::spawn(move || {
-                if let Ok(o) = sh.engine.wand_outline(sh.doc, want.layer, want.at, &want.options, want.level) {
-                    *sh.region.lock().unwrap() = Some((want, Arc::new(o)));
-                }
+                // A failure (say the layer was removed) is cached as an empty outline for this request, so the next
+                // poll does not start another thread for the same request.
+                let o = sh.engine.wand_outline(sh.doc, want.layer, want.at, &want.options, want.level).unwrap_or_else(|_| {
+                    gimp_engine::SelectionOutline { revision: gimp_engine::Revision::default(), loops: Vec::new() }
+                });
+                *sh.region.lock().unwrap() = Some((want, Arc::new(o)));
                 sh.region_job.store(false, Ordering::Release);
                 for f in sh.wakers.lock().unwrap().iter() {
                     f();
@@ -1039,6 +1368,31 @@ impl Session {
                 let label = if matches!(intent, Intent::Blur) { "Blur" } else { "Invert" };
                 self.start_task(label, Command::ApplyFilter { doc, layer, filter, region: None }, name, t0);
             }
+            Intent::ResizeCanvas { width, height, offset_x, offset_y } => {
+                let (size, offset) = (Size { w: width, h: height }, Point { x: offset_x, y: offset_y });
+                self.host().edit("Resize Image", Command::ResizeCanvas { doc, size, offset });
+            }
+            Intent::OffsetLayer { x, y, edge } => {
+                let Some(layer) = active else { return };
+                if s.task.lock().unwrap().is_some() {
+                    self.fail("a task is already running");
+                    return;
+                }
+                // `GimpOffsetType`: 0 fill with the colour (the dialog passes the background), 1 transparent, 2 wrap.
+                let (kind, color) = match edge {
+                    OffsetEdge::Background => (0, Some(self.host().background())),
+                    OffsetEdge::Transparent => (1, None),
+                    OffsetEdge::Wrap => (2, None),
+                };
+                let mut call = ProcedureCall::new("gimp:offset");
+                call.args.push(("x".into(), Value::Int(x.into())));
+                call.args.push(("y".into(), Value::Int(y.into())));
+                call.args.push(("type".into(), Value::Int(kind)));
+                if let Some(c) = color {
+                    call.args.push(("color".into(), Value::Color(c)));
+                }
+                self.start_task("Offset", Command::ApplyFilter { doc, layer, filter: call, region: None }, name, t0);
+            }
             Intent::CancelTask => {
                 if let Some(id) = *s.task.lock().unwrap() {
                     s.engine.cancel(id);
@@ -1067,6 +1421,30 @@ impl Session {
             Intent::CancelFloating => self.host().edit("Cancel Floating Selection", Command::CancelFloating { doc }),
             Intent::FloatingToLayer => self.host().edit("Floating Selection to Layer", Command::FloatingToLayer { doc }),
             Intent::SetSelectRadius(v) => self.edit_model(|m| m.select_radius = v.clamp(1, 500)),
+            Intent::PickBrush(name) => self.pick_brush(&name),
+            Intent::SetMirror(m) => self.set_mirror(m),
+            Intent::AddGuide { orientation, position } => self.add_guide(orientation, position),
+            Intent::AddGuidePercent { orientation, percent } => {
+                let (w, h) = self.image_size();
+                let size = if orientation == gimp_engine::Orientation::Horizontal { h } else { w };
+                self.add_guide(orientation, (size as f64 * percent / 100.0) as i32)
+            }
+            Intent::GuidesFromSelection => self.guides_from_selection(),
+            Intent::RemoveAllGuides => {
+                let doc = self.0.doc;
+                let cmds: Vec<Command> = self.model().guides.iter().map(|g| Command::RemoveGuide { doc, guide: g.id }).collect();
+                self.run_guides("Remove Guides", cmds);
+            }
+            Intent::SnapToGuides(on) => self.set_snap(|m| m.snap_to_guides = on),
+            Intent::SnapToGrid(on) => self.set_snap(|m| m.snap_to_grid = on),
+            Intent::SnapToCanvas(on) => self.set_snap(|m| m.snap_to_canvas = on),
+            Intent::ShowGrid(on) => self.edit_model(|m| m.show_grid = on),
+            Intent::SetGrid(grid) => sync(Command::SetGrid { doc, grid }),
+            Intent::SetResolution(resolution, unit) => sync(Command::SetResolution { doc, resolution, unit }),
+            Intent::ShowGuides(show) => {
+                self.host().set_hide_guides(!show);
+                self.edit_model(|m| m.hide_guides = !show);
+            }
             Intent::SetBlurRadius(v) => self.edit_model(|m| m.blur_radius = v.clamp(1.0, 100.0)),
         }
         self.refresh();

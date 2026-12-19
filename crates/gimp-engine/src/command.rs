@@ -9,8 +9,8 @@ use std::path::PathBuf;
 
 use crate::color::{BlendSpace, ColorSpace, PixelFormat};
 use crate::geometry::{Affine, Point, Rect, Rgba, Size};
-use crate::ids::{DocId, EffectId, LayerId, Revision};
-use crate::model::{BlendMode, LayerKind};
+use crate::ids::{DocId, EffectId, GuideId, LayerId, Revision};
+use crate::model::{BlendMode, LayerKind, Orientation};
 
 /// 重新取樣的內插方式(GIMP 的變形工具預設 `Linear`)。
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -152,10 +152,23 @@ pub enum SelectionShape {
     Rect(Rect),
     /// 內切於 `rect` 的橢圓。`antialias` 為真時邊緣有 0..255 的漸層(GIMP 的預設),否則是硬邊。
     Ellipse { rect: Rect, antialias: bool },
+    /// 圓角矩形(GIMP 的 `gimp_channel_select_round_rect`):四個角是半徑 `radius` 的圓弧,上限為寬高的一半。
+    /// 半徑趨近 0 時就是矩形;`antialias` 同橢圓。
+    RoundRect { rect: Rect, radius: f32, antialias: bool },
+    /// 先把 `shape` 單獨羽化(半徑 `radius`,GIMP 的 `feather_radius`,畫布邊緣以邊緣值延伸),再與現有選取依 `op` 合併 ——
+    /// GIMP 的選取工具「Feather edges」就是這個順序(羽化的是新形狀,不是合併後的結果)。
+    /// 只用在產生新形狀的變體(矩形、橢圓、圓角矩形…);`shape` 是修改類(羽化、擴張…)或另一個 `Feathered` 時回傳錯誤。
+    Feathered { shape: Box<SelectionShape>, radius: f32 },
+    /// 自由選取(GIMP 的 `gimp_channel_select_polygon`):`points`(文件座標)圍成的封閉多邊形,終點自動接回起點,
+    /// 以 even-odd 規則填滿(自我相交處是洞)。少於 3 個點時什麼都不選。`antialias` 同橢圓。
+    Polygon { points: Vec<(f32, f32)>, antialias: bool },
     /// 修改現有選取(沒有選取時不做事,`op` 不使用):高斯羽化,畫布邊緣以邊緣值延伸。
     Feather { radius: f32 },
     /// 修改現有選取:向外擴張 `radius` 像素(圓形)。
     Grow { radius: u32 },
+    /// 修改現有選取:整個遮罩平移 `(dx, dy)` 像素(GIMP 移動工具的「選取範圍」模式,`gimp_channel_translate`)。
+    /// 超出畫布的部分被裁掉(不會在移回來時恢復),空出來的地方是未選取。沒有選取時不做事。
+    Translate { dx: i32, dy: i32 },
     /// 修改現有選取:向內收縮 `radius` 像素(圓形);畫布外視為未選取。
     Shrink { radius: u32 },
     /// 由圖層 alpha 產生。
@@ -191,6 +204,36 @@ pub struct BrushSettings {
     pub incremental: bool,
     /// 硬邊(鉛筆):筆刷遮罩非零的像素一律全滿,不抗鋸齒。
     pub hard: bool,
+    /// GIMP `brush-aspect-ratio`(-20..=20,預設 0):正值壓扁 y、負值壓扁 x,換算見 `gimp_brush_transform_get_scale`。
+    pub aspect_ratio: f32,
+    /// GIMP `brush-angle`(度,-180..=180,預設 0):正值順時針(影像座標 y 向下)轉動筆刷。
+    pub angle: f32,
+    /// 鏡射對稱繪畫(GIMP `GimpMirror`);預設全關。
+    pub mirror: Mirror,
+}
+
+/// 鏡射對稱(`gimpsymmetry-mirror.c`):依軸位置把原筆畫複製到水平 / 垂直 / 中心對稱的位置。
+/// 軸的位置是**文件座標**,`0` = 尚未設定(GIMP:第一次啟用時放在畫布中央)。
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct Mirror {
+    /// 水平軸(`horizontal-symmetry`):沿 y 反射。
+    pub horizontal: bool,
+    /// 垂直軸(`vertical-symmetry`):沿 x 反射。
+    pub vertical: bool,
+    /// 中心對稱(`point-symmetry`):通過軸的交點反轉。
+    pub point: bool,
+    /// `disable-transformation`:只複製位置,筆刷不跟著翻轉。
+    pub disable_transform: bool,
+    /// 垂直軸的 x(`mirror-position-x`)。
+    pub x: f64,
+    /// 水平軸的 y(`mirror-position-y`)。
+    pub y: f64,
+}
+
+impl Mirror {
+    pub fn is_active(&self) -> bool {
+        self.horizontal || self.vertical || self.point
+    }
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -203,6 +246,9 @@ pub enum Command {
         color_space: ColorSpace,
         blend_space: BlendSpace,
         background: Option<Rgba>,
+        /// 解析度與單位(GIMP 範本預設 300 ppi、英吋)。
+        resolution: crate::Resolution,
+        unit: crate::Unit,
     },
     /// 開啟**可完整編輯**的文件(XCF 等原生格式;其他格式則等同匯入成新文件)。
     OpenDocument { path: PathBuf },
@@ -214,7 +260,35 @@ pub enum Command {
     /// 把外部檔案的圖層匯入現有文件。
     ImportLayers { doc: DocId, path: PathBuf, at: LayerPosition },
     CloseDocument { doc: DocId },
+    /// 改變畫布大小(GIMP 的 *Image > Canvas Size*,圖層「None」):`offset` 是舊影像原點在新畫布上的位置
+    /// (置中放大時為正,縮小時為負)。圖層與選取遮罩跟著平移,圖層的像素都保留(不裁切、不填色),等同
+    /// `Crop { rect: (-offset, size), delete_pixels: false }`,Undo 標籤「Resize Image」。有浮動選取時先錨定。
     ResizeCanvas { doc: DocId, size: Size, offset: Point },
+    /// 裁切影像(GIMP 的 `gimp_image_crop`):新畫布是舊文件座標下的 `rect`(可超出舊畫布 = 放大,新區域沒有內容),
+    /// 所有圖層與選取遮罩跟著平移 `(-rect.x, -rect.y)`;選取遮罩裁到新畫布。`delete_pixels` 時各圖層(內容鎖定的除外)
+    /// 另外裁到新畫布(完全在外的圖層被刪除),Undo 標籤為「Crop Image」,否則是「Resize Image」且圖層保留超出畫布的像素。
+    /// 有浮動選取時先錨定。`rect` 空或邊長超過 262144 時回傳錯誤。
+    Crop { doc: DocId, rect: Rect, delete_pixels: bool },
+
+    // ── 參考線(`gimpimage-guides.c`;每個命令一個 Undo 步驟) ──
+    /// 新增參考線。位置不檢查範圍(GIMP 的 PDB 才限制在影像內;拖曳新增的範圍由工具負責)。
+    /// Undo 標籤「Add Horizontal Guide」/「Add Vertical Guide」。
+    AddGuide { doc: DocId, orientation: Orientation, position: i32 },
+    /// 移動參考線,標籤「Move Guide」。
+    MoveGuide { doc: DocId, guide: GuideId, position: i32 },
+    /// Image > Configure Grid(`gimp_image_set_grid`):設定影像的格線,標籤「Grid」,可 Undo;與目前相同時什麼都不做
+    /// (不產生 Undo 步驟)。間距要在 `[0, MAX_GRID]`、偏移在 `[-MAX_GRID, MAX_GRID]`。
+    SetGrid { doc: DocId, grid: crate::Grid },
+    /// Image > Print Size / Set Resolution:解析度與單位(`gimp_image_set_resolution` / `gimp_image_set_unit`)。
+    /// 解析度在 `[MIN_RESOLUTION, MAX_RESOLUTION]`;標籤「Change Image Resolution」(GIMP 只換單位時是「Change Image Unit」,
+    /// 這裡兩者共用一個標籤);解析度差不到 1e-5 且單位相同就什麼都不做。
+    SetResolution { doc: DocId, resolution: crate::Resolution, unit: crate::Unit },
+    /// 移除參考線,標籤「Remove Guide」。
+    RemoveGuide { doc: DocId, guide: GuideId },
+    /// 對稱繪畫的軸(`GIMP_GUIDE_STYLE_MIRROR` 的自訂參考線):每個方向最多一條;`Some` = 建立或移動,`None` = 移除。
+    /// **不進 Undo**、不算文件修改(`gimp_guide_is_custom` 的參考線 `push_undo` 一律為 FALSE),Undo / Redo 也不會
+    /// 改變它們;裁切與畫布大小照常搬移或移除。這個命令不在交易裡執行,立即生效。
+    SetMirrorGuide { doc: DocId, orientation: Orientation, position: Option<i32> },
 
     // ── 圖層 ──
     AddLayer { doc: DocId, name: String, kind: LayerKind, at: LayerPosition },
@@ -275,6 +349,7 @@ pub struct CommandOutcome {
     /// 新建的物件(例如 `NewDocument` 回傳新 `DocId`)。
     pub created_docs: Vec<DocId>,
     pub created_layers: Vec<LayerId>,
+    pub created_guides: Vec<GuideId>,
     pub created_effects: Vec<EffectId>,
     /// 外掛程序的回傳值。
     pub returns: Vec<Value>,

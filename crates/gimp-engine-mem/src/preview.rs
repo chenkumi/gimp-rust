@@ -79,31 +79,35 @@ impl MovePreview {
         if r.is_empty() {
             return batch;
         }
-        let mut shadow = self.shadow(st, level);
-        if let Some((layer, m, interpolation)) = self.transform {
-            if self.viewed != Some((r, level)) {
-                self.viewed = Some((r, level));
-                self.tiles.clear();
-            }
-            apply_transform(st, &mut shadow, layer, m, interpolation, level, r);
+        if self.transform.is_some() && self.viewed != Some((r, level)) {
+            self.viewed = Some((r, level));
+            self.tiles.clear();
         }
+        // 先用縮小後的大小算出要哪些分塊;全部已在快取就不必重建影子狀態與重算變形(同一視口重複拉取時很常見)。
+        let (shadow_w, shadow_h) = (level_dim(st.size.w, level), level_dim(st.size.h, level));
         let (tx0, ty0) = (((r.x as u32) >> level) / DISPLAY_TILE, ((r.y as u32) >> level) / DISPLAY_TILE);
-        let tx1 = (level_dim(r.x as u32 + r.w, level).min(shadow.size.w) - 1) / DISPLAY_TILE;
-        let ty1 = (level_dim(r.y as u32 + r.h, level).min(shadow.size.h) - 1) / DISPLAY_TILE;
+        let tx1 = (level_dim(r.x as u32 + r.w, level).min(shadow_w) - 1) / DISPLAY_TILE;
+        let ty1 = (level_dim(r.y as u32 + r.h, level).min(shadow_h) - 1) / DISPLAY_TILE;
         let wanted: Vec<DisplayTileKey> =
             (ty0..=ty1).flat_map(|ty| (tx0..=tx1).map(move |tx| DisplayTileKey { level, tx, ty })).collect();
 
         let missing: Vec<DisplayTileKey> = wanted.iter().copied().filter(|k| !self.tiles.contains_key(k)).collect();
-        let done: Vec<(DisplayTileKey, CachedTile)> = pool().install(|| {
-            missing
-                .par_iter()
-                .map(|&key| {
-                    let c = compose_tile(&shadow, key.tx, key.ty, false, None, None);
-                    (key, CachedTile { version: next_version(), width: c.w, height: c.h, data: c.bgra, used: 0 })
-                })
-                .collect()
-        });
-        self.tiles.extend(done);
+        if !missing.is_empty() {
+            let mut shadow = self.shadow(st, level);
+            if let Some((layer, m, interpolation)) = self.transform {
+                apply_transform(st, &mut shadow, layer, m, interpolation, level, r);
+            }
+            let done: Vec<(DisplayTileKey, CachedTile)> = pool().install(|| {
+                missing
+                    .par_iter()
+                    .map(|&key| {
+                        let c = compose_tile(&shadow, key.tx, key.ty, false, None, None);
+                        (key, CachedTile { version: next_version(), width: c.w, height: c.h, data: c.bgra, used: 0 })
+                    })
+                    .collect()
+            });
+            self.tiles.extend(done);
+        }
 
         let known: HashMap<DisplayTileKey, u64> = known.iter().map(|k| (k.key, k.version)).collect();
         for key in wanted {
@@ -176,7 +180,8 @@ fn apply_transform(
     let (size, linear_light) = (shadow.size, full.blend_space == BlendSpace::Linear);
     let clip = Rect::new(region.x / factor, region.y / factor, level_dim(region.w, level) + 1, level_dim(region.h, level) + 1);
     let clip = intersect(clip, Rect::new(0, 0, size.w, size.h));
-    let Some(l) = shadow.layers.iter_mut().find(|l| l.id == layer) else { return };
+    let Some(at) = shadow.layers.iter().position(|l| l.id == layer) else { return };
+    let l = &mut shadow.layers[at];
     // 縮小層級的座標 = 文件座標 / f,所以線性部分不變、平移除以 f。
     let m = [m[0], m[1], m[2], m[3], m[4] / f, m[5] / f];
     let selection = full.selection.as_deref();
@@ -193,7 +198,10 @@ fn apply_transform(
         Mask { bounds: Rect::new(x0, y0, w as u32, h as u32), row: &row }
     });
     // 失敗(鎖定、退化…)就照原樣顯示;套用時引擎會回報原因。
-    let _ = transform_layer(l, mask, &m, interpolation, linear_light, Some(clip));
+    // 有選取時,變形後的像素在另一個浮動圖層裡,疊在原圖層正上方(與提交時先浮動再變形相同)。
+    if let Ok((_, Some(floated))) = transform_layer(l, mask, &m, interpolation, linear_light, Some(clip)) {
+        shadow.layers.insert(at, floated);
+    }
 }
 
 /// 圖層的分塊以 `factor`×`factor` 平均縮小(非預乘 RGBA8;顏色依 alpha 加權,線性光文件在線性值上平均)。

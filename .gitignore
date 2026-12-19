@@ -5,3 +5,6 @@ out.txt
 err.txt
 !docs/bench-*.txt
 stroke-trace.txt
+
+# Claude Code session exports
+20??-??-??-*.txt

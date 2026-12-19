@@ -133,6 +133,7 @@ mod tests {
             group: String::new(),
             widget: OptionWidget::Auto,
             scope: OptionScope::PerTool,
+            when: vec![],
         };
         let o = ToolOptions::defaults(&[
             spec("threshold", ParamType::Int, Some(Value::Int(15))),

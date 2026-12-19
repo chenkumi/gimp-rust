@@ -8,6 +8,7 @@ pub mod action;
 pub mod builtin;
 pub mod env;
 pub mod executor;
+pub mod guides;
 pub mod host;
 pub mod event;
 pub mod options;
@@ -97,6 +98,8 @@ pub enum ControlReason {
     PointerLost,
     FocusLost,
     ToolChanged,
+    /// The tool changed to one of the same [`ToolTraits::handoff_group`]: a tool that can pass what it holds on keeps it.
+    ToolHandoff,
     DocumentSaving,
     DocumentClosed,
     Dirty(DirtyKind),
@@ -115,6 +118,10 @@ pub struct ToolTraits {
     pub on_dirty: Vec<(DirtyKind, ControlAction)>,
     /// Leave the tool alone on `on_dirty` and layer switches (colour picker, magnify).
     pub preserve: bool,
+    /// Tools of the same group can pass a pending operation on to each other: when the tool changes between two of
+    /// them the old one is told `ControlReason::ToolHandoff` instead of `ToolChanged`, and the new one finds the
+    /// operation where it was left.
+    pub handoff_group: Option<&'static str>,
 }
 
 /// One typed value of a pending operation.
@@ -211,7 +218,6 @@ pub trait Tool: Send {
         ToolOutput::none()
     }
 
-    /// Tool-internal undo (e.g. remove the last polygon vertex). `Some` = handled, the document is not undone.
     /// Called when the tool was just selected and whenever no command is queued, so a tool can show handles for the
     /// current document before any click. Return an overlay only when it changed.
     fn refresh(&mut self, _env: &ToolEnv) -> ToolOutput {
@@ -228,6 +234,7 @@ pub trait Tool: Send {
         ToolOutput::none()
     }
 
+    /// Tool-internal undo (e.g. remove the last polygon vertex). `Some` = handled, the document is not undone.
     fn undo(&mut self, _env: &ToolEnv) -> Option<ToolOutput> {
         None
     }

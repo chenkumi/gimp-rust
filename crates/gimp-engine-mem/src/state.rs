@@ -72,6 +72,11 @@ pub struct State {
     pub active: Option<LayerId>,
     /// `None` = 沒有選取(寫入不受限)。Undo 快照以 `Arc` 共享遮罩。
     pub selection: Option<Arc<Selection>>,
+    /// 參考線;Undo 快照跟著狀態一起複製(很小)。
+    pub guides: Vec<gimp_engine::Guide>,
+    pub grid: gimp_engine::Grid,
+    pub resolution: gimp_engine::Resolution,
+    pub unit: gimp_engine::Unit,
 }
 
 /// 取得分塊的可寫切片;分塊被別的歷史狀態共享時才會複製。
@@ -187,6 +192,10 @@ impl State {
             revision,
             history,
             saved_history: saved,
+            guides: self.guides.clone(),
+            grid: self.grid,
+            resolution: self.resolution,
+            unit: self.unit,
         }
     }
 

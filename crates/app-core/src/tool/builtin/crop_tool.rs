@@ -1,0 +1,319 @@
+//! Crop: crops the image to a frame that starts as the selection's bounds. The frame is made with the select tools; the
+//! crop tool shows it with eight handles, darkens what will be cut off, and lets it be adjusted before cropping.
+//!
+//! Ported behaviour (GPL-3.0-or-later): `app/core/gimpimage-crop.c` (the engine's `Command::Crop`), `gimpcropoptions.c`
+//! (`delete-pixels` FALSE; `highlight` TRUE with opacity 0.5, the darkened area) and `gimpcroptool.c`
+//! `gimp_crop_tool_commit` (shortcut Shift+C; "Click or press Enter to crop"); `gimptoolrectangle.c` for the handles:
+//! the eight handles and the sides resize, dragging inside moves, `PIXEL_BORDER` precision (every side is a pixel
+//! border), the frame is kept inside the image, sides may cross (the frame flips).
+//!
+//! Not aligned, on purpose: GIMP's tool starts from its own drag-drawn rectangle; here the frame starts from the
+//! selection's bounds (as *Image > Crop to Selection* does), so the select tools' options apply. Adjusting the frame does
+//! not change the selection (it follows the crop). Leaving the tool does not crop (a selection is always there, GIMP's
+//! pending rectangle is not); Esc puts the frame back on the selection. Missing: "Allow growing", "Selected layers only",
+//! "Fill with", a changeable highlight opacity, fixed aspect / size, composition guides and auto shrink.
+
+use gimp_engine::{Command, Rect, Value};
+
+use super::options::crop_options;
+use crate::tool::{
+    Action, ControlAction, ControlReason, CursorHint, HandleKind, Key, KeyEvent, Mods, Overlay, OverlayShape, OverlayStyle,
+    PointerEvent, PointerPhase, Shortcut, Tool, ToolEnv, ToolEvent, ToolId, ToolInfo, ToolOutput, ToolTraits,
+};
+
+pub const CROP: &str = "gimp:crop";
+
+/// How close (screen pixels) a press has to be to a side or corner to grab it.
+const REACH: f32 = 8.0;
+
+pub fn crop_info() -> ToolInfo {
+    ToolInfo {
+        id: ToolId::new(CROP),
+        label: "Crop".into(),
+        group: "Transform".into(),
+        icon: "crop".into(),
+        shortcut: Some(Shortcut { key: Key::Char('c'), mods: Mods { shift: true, ..Default::default() } }),
+        options: crop_options(),
+        // The frame follows the selection, so a changed selection is not a reason to stop.
+        traits: ToolTraits { preserve: true, ..Default::default() },
+    }
+}
+
+/// `[x0, y0, x1, y1]` in pixel borders.
+type Sides = [i32; 4];
+
+#[derive(Clone, Copy, PartialEq)]
+enum Grab {
+    /// Outside the frame: not ours.
+    None,
+    Move,
+    /// A side or corner: each axis -1 (low side), 0 (not this axis) or 1 (high side).
+    Resize(i8, i8),
+}
+
+struct Drag {
+    grab: Grab,
+    start: (f32, f32),
+    from: Sides,
+    moved: bool,
+}
+
+pub struct CropTool {
+    info: ToolInfo,
+    /// The frame: the selection's bounds, or what the user made of them.
+    frame: Option<Sides>,
+    /// The selection bounds the frame was taken from (`Some(None)`: there was no selection). A different selection takes
+    /// a new frame; the same one keeps what the user adjusted. (`ToolEnv::selection_gen` is not updated by the session.)
+    seeded: Option<Option<Rect>>,
+    drag: Option<Drag>,
+    /// A crop was sent at this document revision and has not shown up yet. The frame is closed meanwhile and stays
+    /// closed afterwards: the selection that follows the crop is not a new selection to frame.
+    cropping: Option<u64>,
+}
+
+fn border(v: f32) -> i32 {
+    v.round() as i32
+}
+
+fn normalized([x0, y0, x1, y1]: Sides) -> Sides {
+    [x0.min(x1), y0.min(y1), x0.max(x1), y0.max(y1)]
+}
+
+fn sides_of(b: Rect) -> Sides {
+    [b.x, b.y, b.x + b.w as i32, b.y + b.h as i32]
+}
+
+impl CropTool {
+    pub fn new() -> Self {
+        Self { info: crop_info(), frame: None, seeded: None, drag: None, cropping: None }
+    }
+
+    fn clamp(env: &ToolEnv, x: i32, y: i32) -> (i32, i32) {
+        (x.clamp(0, env.doc_size.w as i32), y.clamp(0, env.doc_size.h as i32))
+    }
+
+    fn grab_at(&self, pos: (f32, f32), per_screen: f32) -> Grab {
+        let Some([x0, y0, x1, y1]) = self.frame.map(normalized) else { return Grab::None };
+        let r = REACH * per_screen;
+        let near = |v: f32, a: i32, b: i32| {
+            let (da, db) = ((v - a as f32).abs(), (v - b as f32).abs());
+            if da.min(db) > r {
+                0
+            } else if da <= db {
+                -1
+            } else {
+                1
+            }
+        };
+        if !(pos.0 >= x0 as f32 - r && pos.0 <= x1 as f32 + r && pos.1 >= y0 as f32 - r && pos.1 <= y1 as f32 + r) {
+            return Grab::None;
+        }
+        let (hx, hy) = (near(pos.0, x0, x1), near(pos.1, y0, y1));
+        if hx != 0 || hy != 0 { Grab::Resize(hx, hy) } else { Grab::Move }
+    }
+
+    fn sides_for(d: &Drag, pos: (f32, f32), env: &ToolEnv) -> Sides {
+        let (dx, dy) = (border(pos.0) - border(d.start.0), border(pos.1) - border(d.start.1));
+        let [x0, y0, x1, y1] = d.from;
+        match d.grab {
+            Grab::Move => {
+                let (w, h) = (x1 - x0, y1 - y0);
+                let nx = (x0 + dx).clamp(0, (env.doc_size.w as i32 - w).max(0));
+                let ny = (y0 + dy).clamp(0, (env.doc_size.h as i32 - h).max(0));
+                [nx, ny, nx + w, ny + h]
+            }
+            Grab::Resize(hx, hy) => {
+                let mut s = d.from;
+                match hx {
+                    -1 => s[0] += dx,
+                    1 => s[2] += dx,
+                    _ => {}
+                }
+                match hy {
+                    -1 => s[1] += dy,
+                    1 => s[3] += dy,
+                    _ => {}
+                }
+                let (a, b) = (Self::clamp(env, s[0], s[1]), Self::clamp(env, s[2], s[3]));
+                [a.0, a.1, b.0, b.1]
+            }
+            Grab::None => d.from,
+        }
+    }
+
+    fn overlay(&self) -> Overlay {
+        let Some(s) = self.frame.map(normalized) else { return Overlay::empty() };
+        let (x0, y0, x1, y1) = (s[0] as f32, s[1] as f32, s[2] as f32, s[3] as f32);
+        let mut shapes = vec![
+            (OverlayStyle::Guide, OverlayShape::Shade { keep: ((x0, y0), (x1, y1)) }),
+            (OverlayStyle::Rubber, OverlayShape::Rect { from: (x0, y0), to: (x1, y1) }),
+        ];
+        let (mx, my) = ((x0 + x1) / 2.0, (y0 + y1) / 2.0);
+        for at in [(x0, y0), (mx, y0), (x1, y0), (x0, my), (x1, my), (x0, y1), (mx, y1), (x1, y1)] {
+            shapes.push((OverlayStyle::Handle, OverlayShape::Handle { at, kind: HandleKind::Square }));
+        }
+        Overlay { shapes }
+    }
+
+    fn shown(&self) -> ToolOutput {
+        ToolOutput { overlay: Some(self.overlay()), cursor: Some(CursorHint::Crosshair), ..Default::default() }
+    }
+
+    /// Takes a new frame from the selection when the selection is not the one the frame came from.
+    fn sync(&mut self, env: &ToolEnv) -> ToolOutput {
+        if let Some(at) = self.cropping {
+            // Wait for the crop; once the document moved on, the selection it left is taken as it is, without a frame.
+            if env.in_flight == 0 && env.revision != at {
+                self.cropping = None;
+                self.seeded = Some(env.selection_bounds);
+            }
+            return ToolOutput::none();
+        }
+        if self.drag.is_some() || self.seeded == Some(env.selection_bounds) {
+            return ToolOutput::none();
+        }
+        self.seeded = Some(env.selection_bounds);
+        self.frame = env.selection_bounds.filter(|b| b.w > 0 && b.h > 0).map(sides_of);
+        self.shown()
+    }
+
+    /// Puts the frame back on the selection.
+    fn reset(&mut self, env: &ToolEnv) -> ToolOutput {
+        self.seeded = None;
+        self.drag = None;
+        self.sync(env)
+    }
+
+    /// `gimp_crop_tool_commit`: a frame with a width and a height crops the image.
+    fn commit(&mut self, env: &ToolEnv) -> ToolOutput {
+        let Some(s) = self.frame.map(normalized) else {
+            return ToolOutput::action(Action::Message("There is no selection to crop.".into()));
+        };
+        let (w, h) = (s[2] - s[0], s[3] - s[1]);
+        if w <= 0 || h <= 0 {
+            return ToolOutput::action(Action::Message("The crop frame is empty.".into()));
+        }
+        let delete_pixels = matches!(env.options.get("delete-pixels"), Some(Value::Bool(true)));
+        let label = if delete_pixels { "Crop Image" } else { "Resize Image" };
+        let rect = Rect::new(s[0], s[1], w as u32, h as u32);
+        // The frame closes with the crop.
+        self.frame = None;
+        self.drag = None;
+        self.cropping = Some(env.revision);
+        ToolOutput {
+            actions: vec![Action::Task { label: label.into(), command: Command::Crop { doc: env.doc, rect, delete_pixels } }],
+            overlay: Some(Overlay::empty()),
+            ..Default::default()
+        }
+    }
+}
+
+impl Default for CropTool {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+impl Tool for CropTool {
+    fn info(&self) -> &ToolInfo {
+        &self.info
+    }
+
+    fn busy(&self) -> bool {
+        self.drag.is_some()
+    }
+
+    fn activate(&mut self, env: &ToolEnv) -> ToolOutput {
+        self.cropping = None;
+        self.reset(env)
+    }
+
+    fn control(&mut self, action: ControlAction, _: ControlReason, _: &ToolEnv) -> ToolOutput {
+        self.drag = None;
+        match action {
+            // Nothing is pending: the selection stays what it is.
+            ControlAction::Commit => ToolOutput::none(),
+            ControlAction::Halt => {
+                self.frame = None;
+                self.seeded = None;
+                ToolOutput { overlay: Some(Overlay::empty()), ..Default::default() }
+            }
+        }
+    }
+
+    fn refresh(&mut self, env: &ToolEnv) -> ToolOutput {
+        self.sync(env)
+    }
+
+    fn event(&mut self, e: &ToolEvent, env: &ToolEnv) -> ToolOutput {
+        if matches!(e, ToolEvent::ActionFailed { .. }) && self.cropping.take().is_some() {
+            // The crop did not happen: the frame comes back.
+            self.seeded = None;
+        }
+        self.sync(env)
+    }
+
+    fn pointer(&mut self, e: &PointerEvent, env: &ToolEnv) -> ToolOutput {
+        match e.phase {
+            PointerPhase::Down => {
+                if self.frame.is_none() {
+                    return ToolOutput::action(Action::Message("There is no selection to crop.".into()));
+                }
+                let grab = self.grab_at(e.pos, e.image_per_screen);
+                let from = self.frame.map(normalized).unwrap_or([0; 4]);
+                self.drag = (grab != Grab::None).then_some(Drag { grab, start: e.pos, from, moved: false });
+                ToolOutput::none()
+            }
+            PointerPhase::Move | PointerPhase::Up => {
+                let Some(d) = &mut self.drag else { return ToolOutput::none() };
+                if (border(e.pos.0), border(e.pos.1)) != (border(d.start.0), border(d.start.1)) {
+                    d.moved = true;
+                }
+                let d = self.drag.as_ref().expect("checked");
+                let (grab, moved) = (d.grab, d.moved);
+                if moved {
+                    self.frame = Some(Self::sides_for(d, e.pos, env));
+                }
+                if e.phase == PointerPhase::Up {
+                    self.drag = None;
+                    // A click on the inside confirms; on a handle it does nothing.
+                    if !moved && grab == Grab::Move {
+                        return self.commit(env);
+                    }
+                }
+                self.shown()
+            }
+            PointerPhase::Cancel => {
+                let Some(d) = self.drag.take() else { return ToolOutput::none() };
+                self.frame = Some(d.from);
+                self.shown()
+            }
+            PointerPhase::Hover => ToolOutput::none(),
+        }
+    }
+
+    fn key(&mut self, e: &KeyEvent, env: &ToolEnv) -> ToolOutput {
+        if !e.pressed || self.frame.is_none() {
+            return ToolOutput::none();
+        }
+        match e.key {
+            Key::Enter => ToolOutput { consumed: true, ..self.commit(env) },
+            Key::Escape => {
+                let changed = self.frame.map(normalized) != env.selection_bounds.map(sides_of);
+                let out = self.reset(env);
+                ToolOutput { consumed: changed, ..out }
+            }
+            _ => ToolOutput::none(),
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn sides_are_normalized_so_a_frame_can_be_flipped() {
+        assert_eq!(normalized([10, 20, 3, 4]), [3, 4, 10, 20]);
+    }
+}

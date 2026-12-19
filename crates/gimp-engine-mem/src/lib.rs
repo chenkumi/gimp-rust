@@ -2,27 +2,35 @@
 //!
 //! 目的是**驗證介面**,不是成品:稀疏分塊 + Copy-on-Write、以 `Arc<State>` 為單位的 Undo、
 //! 每文件單一寫入者的交易、背景任務與取消、有界事件佇列、顯示分塊合成快取。
-//! 尚未實作:群組 / 文字圖層、效果堆疊、圖層遮罩、羽化/縮放等選取修改、XCF、色彩轉換、GPU。
+//! 尚未實作:群組 / 文字圖層、效果堆疊、圖層遮罩、色彩轉換、GPU。XCF 只讀寫 8 位元 RGB / 灰階的點陣圖層(遮罩、通道、路徑等讀入時會丟掉)。
 
 mod apply;
+mod brush;
+mod interpolate;
 mod bucket;
 mod flip;
 mod float;
 mod selection;
 mod composite;
+mod crop;
 mod linear;
 mod png_format;
+mod xcf;
+mod polygon;
 mod preview;
 mod transform;
 mod procs;
 mod state;
 
 use std::collections::HashMap;
-use std::io::Read;
+use std::io::{Read, Write};
 use std::path::Path;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::mpsc::{sync_channel, Receiver, SyncSender, TrySendError};
 use std::sync::{Arc, Condvar, Mutex, RwLock};
+
+/// Largest pixel buffer `layer_preview` / `read_layer` will allocate (256 MiB).
+const MAX_READ_BYTES: usize = 256 << 20;
 
 use gimp_engine::command::{CommandOutcome, ProcedureCall};
 use gimp_engine::engine::{FormatInfo, RecoverableDocument};
@@ -31,7 +39,7 @@ use gimp_engine::model::DocumentSnapshot;
 use gimp_engine::render::{DisplayFormat, RenderBatch, RenderRequest, TileVersion};
 use gimp_engine::undo::HistoryStep;
 use gimp_engine::{
-    BlendMode, Command, DocId, Engine, EngineError, EngineEvent, FileFormat, HistoryId, LayerId, ProcedureInfo,
+    BlendMode, Command, DocId, Engine, EngineError, EngineEvent, FileFormat, Guide, GuideStyle, HistoryId, LayerId, Orientation, ProcedureInfo,
     ProcedureRegistry, Rect, Result, Revision, Size, SubscribeOptions, TaskHandle, TaskId, TaskState, TileCoord,
     Transaction, TransactionId, UndoState, Value,
 };
@@ -62,6 +70,23 @@ struct Core {
     current: usize,
     revision: Revision,
     saved: Option<HistoryId>,
+    /// 對稱繪畫的軸(自訂參考線):不屬於任何歷史狀態,Undo / Redo 不影響。
+    mirror_guides: Vec<Guide>,
+    /// 另存新檔後的文件名稱(名稱不屬於歷史狀態,Undo 不會改回去)。
+    name: Option<String>,
+}
+
+impl Core {
+    /// 裁切後的搬移,規則同一般參考線(`gimp_image_crop`)。
+    fn shift_mirror_guides(&mut self, rect: Rect) {
+        for g in &mut self.mirror_guides {
+            g.position -= if g.orientation == Orientation::Horizontal { rect.y } else { rect.x };
+        }
+        self.mirror_guides.retain(|g| {
+            let max = if g.orientation == Orientation::Horizontal { rect.h } else { rect.w } as i32;
+            (0..=max).contains(&g.position)
+        });
+    }
 }
 
 impl Core {
@@ -123,6 +148,7 @@ struct Inner {
     tasks: Mutex<HashMap<TaskId, Arc<TaskInner>>>,
     subs: Mutex<Vec<Subscriber>>,
     registry: ProcedureRegistry,
+    brushes: brush::BrushLibrary,
     formats: Vec<Arc<dyn FileFormat>>,
     next_doc: AtomicU64,
     next_tx: AtomicU64,
@@ -169,7 +195,8 @@ impl MemEngine {
                 tasks: Mutex::default(),
                 subs: Mutex::default(),
                 registry: procs::builtin_registry(),
-                formats: vec![Arc::new(png_format::PngFormat)],
+                brushes: brush::BrushLibrary::default(),
+                formats: vec![Arc::new(png_format::PngFormat), Arc::new(xcf::XcfFormat)],
                 next_doc: AtomicU64::new(1),
                 next_tx: AtomicU64::new(1),
                 next_task: AtomicU64::new(1),
@@ -244,16 +271,21 @@ impl MemEngine {
         })
     }
 
-    /// Sample a committed layer without allocating a full-size pixel buffer.
+    /// Sample a committed layer without allocating a full-size pixel buffer. A zero or oversized `w` / `h` is an error.
     pub fn layer_preview(&self, doc: DocId, layer: LayerId, w: u32, h: u32) -> Result<Vec<u8>> {
+        if w == 0 || h == 0 {
+            return Err(EngineError::NotAllowed("the preview size must not be zero".into()));
+        }
+        let len = (w as usize).checked_mul(h as usize).and_then(|n| n.checked_mul(4)).filter(|&n| n <= MAX_READ_BYTES);
+        let len = len.ok_or_else(|| EngineError::NotAllowed("the preview is too large".into()))?;
         let slot = self.inner.slot(doc)?;
         let st = slot.core.lock().unwrap().state().clone();
         let layer = st.layer(layer).ok_or(EngineError::LayerNotFound(doc, layer))?;
-        let mut pixels = vec![0; (w * h * 4) as usize];
+        let mut pixels = vec![0; len];
         for y in 0..h {
             for x in 0..w {
-                let lx = (2 * x + 1) * layer.size.w / (2 * w);
-                let ly = (2 * y + 1) * layer.size.h / (2 * h);
+                let lx = ((2 * x as u64 + 1) * layer.size.w as u64 / (2 * w as u64)) as u32;
+                let ly = ((2 * y as u64 + 1) * layer.size.h as u64 / (2 * h as u64)) as u32;
                 let coord = TileCoord { tx: (lx / STORE_TILE) as _, ty: (ly / STORE_TILE) as _ };
                 if let Some(tile) = layer.tiles.get(&coord) {
                     let src = ((ly % STORE_TILE * STORE_TILE + lx % STORE_TILE) * 4) as usize;
@@ -272,7 +304,8 @@ impl MemEngine {
         let st = slot.core.lock().unwrap().state().clone();
         let l = st.layers.iter().find(|l| l.id == layer).ok_or(EngineError::LayerNotFound(doc, layer))?;
         let bounds = Rect::new(l.offset.x, l.offset.y, l.size.w, l.size.h);
-        let mut data = vec![0u8; (region.w * region.h * 4) as usize];
+        let len = (region.w as usize).checked_mul(region.h as usize).and_then(|n| n.checked_mul(4)).filter(|&n| n <= MAX_READ_BYTES);
+        let mut data = vec![0u8; len.ok_or_else(|| EngineError::NotAllowed("the region is too large".into()))?];
         let s = STORE_TILE as i32;
         for y in 0..region.h as i32 {
             for x in 0..region.w as i32 {
@@ -340,6 +373,8 @@ impl Inner {
                 current: 0,
                 revision: Revision(0),
                 saved: saved.then_some(initial_id),
+                mirror_guides: vec![],
+                name: None,
             }),
             cache: Mutex::default(),
             preview: Mutex::new(None),
@@ -355,7 +390,11 @@ impl Inner {
     }
 
     fn refresh_snapshot(&self, slot: &DocSlot, core: &Core) {
-        let info = core.state().info(slot.id, core.revision, core.history_id(), core.saved);
+        let mut info = core.state().info(slot.id, core.revision, core.history_id(), core.saved);
+        info.guides.extend(core.mirror_guides.iter().copied());
+        if let Some(n) = &core.name {
+            info.name = n.clone();
+        }
         *slot.snapshot.write().unwrap() = Arc::new(info);
     }
 
@@ -378,7 +417,7 @@ impl Inner {
 
     /// 提交交易:新增歷史步驟、失效快取、發事件。
     fn commit(&self, slot: &DocSlot, work: Work, label: &str) -> Revision {
-        let Work { state, dirty, structure_changed, selection_changed, .. } = work;
+        let Work { state, dirty, structure_changed, selection_changed, resized, cropped, .. } = work;
         if dirty.is_none() && !structure_changed && !selection_changed {
             return slot.core.lock().unwrap().revision;
         }
@@ -386,6 +425,9 @@ impl Inner {
         let mut preview = slot.preview.lock().unwrap();
         let mut cache = slot.cache.lock().unwrap();
         let mut core = slot.core.lock().unwrap();
+        if let Some(rect) = cropped {
+            core.shift_mirror_guides(rect);
+        }
         let keep = core.current;
         core.steps.truncate(keep);
         let id = HistoryId(slot.next_history.fetch_add(1, Ordering::Relaxed));
@@ -394,6 +436,8 @@ impl Inner {
         core.revision = Revision(core.revision.0 + 1);
         // 預覽快取在每次 `execute` 後都已套用髒區域,內容就是最終狀態:直接接手,剛看過的分塊不必重算,版本號也不變。
         match preview.take() {
+            // 畫布大小變了:所有快取分塊都對不上,整個丟掉。
+            _ if resized => cache.clear(),
             Some(Preview { cache: Some(pc), .. }) => *cache = pc,
             _ => {
                 if let Some(d) = dirty {
@@ -476,9 +520,51 @@ impl Inner {
     }
 
     /// 執行任何命令(文件層級命令在這裡處理,其餘走隱含的單命令交易)。
+    /// 鏡射軸(自訂參考線)的命令:立即生效、不進歷史。`SetMirrorGuide`,以及指向鏡射軸的 `MoveGuide` / `RemoveGuide`
+    /// (拖曳移動工具抓到的軸);其他命令回 `None`。
+    fn mirror_guide_command(&self, cmd: &Command) -> Option<Result<CommandOutcome>> {
+        let (doc, key, position) = match *cmd {
+            Command::SetMirrorGuide { doc, orientation, position } => (doc, Err(orientation), position),
+            Command::MoveGuide { doc, guide, position } => (doc, Ok(guide), Some(position)),
+            Command::RemoveGuide { doc, guide } => (doc, Ok(guide), None),
+            _ => return None,
+        };
+        let slot = match self.slot(doc) {
+            Ok(s) => s,
+            Err(e) => return Some(Err(e)),
+        };
+        let revision = {
+            let mut core = slot.core.lock().unwrap();
+            let at = core.mirror_guides.iter().position(|g| match key {
+                Ok(id) => g.id == id,
+                Err(o) => g.orientation == o,
+            });
+            match (at, position, key) {
+                (Some(i), Some(p), _) => core.mirror_guides[i].position = p,
+                (None, Some(p), Err(orientation)) => {
+                    let id = apply::next_guide_id();
+                    core.mirror_guides.push(Guide { id, orientation, position: p, style: GuideStyle::Mirror });
+                }
+                (Some(i), None, _) => {
+                    core.mirror_guides.remove(i);
+                }
+                // 不是鏡射軸的 id:交給一般參考線的路徑。
+                (None, _, Ok(_)) => return None,
+                (None, None, Err(_)) => return Some(Ok(CommandOutcome::default())),
+            }
+            self.refresh_snapshot(&slot, &core);
+            core.revision
+        };
+        self.emit(EngineEvent::StructureChanged { doc, revision });
+        Some(Ok(CommandOutcome { revision, ..Default::default() }))
+    }
+
     fn run(self: &Arc<Self>, cmd: Command, ctl: Ctl) -> Result<CommandOutcome> {
+        if let Some(r) = self.mirror_guide_command(&cmd) {
+            return r;
+        }
         match cmd {
-            Command::NewDocument { size, format, color_space, blend_space, background } => {
+            Command::NewDocument { size, format, color_space, blend_space, background, resolution, unit } => {
                 let mut st = State {
                     name: "Untitled".into(),
                     size,
@@ -488,6 +574,10 @@ impl Inner {
                     layers: vec![],
                     active: None,
                     selection: None,
+                    guides: vec![],
+                    grid: Default::default(),
+                    resolution,
+                    unit,
                 };
                 let mut bg = Layer::new(LayerId(1), "Background".into(), size);
                 if let Some(c) = background {
@@ -501,7 +591,7 @@ impl Inner {
                 }
                 st.active = Some(bg.id);
                 st.layers.push(bg);
-                let slot = self.make_slot(st, false);
+                let slot = self.make_slot(st, true);
                 Ok(CommandOutcome { created_docs: vec![slot.id], ..Default::default() })
             }
             Command::OpenDocument { path } => {
@@ -526,8 +616,12 @@ impl Inner {
                 if !fmt.can_write() {
                     return Err(EngineError::UnsupportedFormat(fmt.name().into()));
                 }
-                let st = slot.core.lock().unwrap().state().clone();
-                let info = slot.snapshot.read().unwrap().clone();
+                // 像素與描述資訊在同一次鎖定內取得:中途有背景工作提交時,兩者才不會錯開。
+                let (st, info) = {
+                    let core = slot.core.lock().unwrap();
+                    (core.state().clone(), Arc::new(core.state().info(doc, core.revision, core.history_id(), core.saved)))
+                };
+                check_size_fits(&info)?;
                 let read_layer = |layer: Option<LayerId>| -> Result<PixelBuffer> {
                     match layer {
                         None => Ok(flatten(&st)),
@@ -542,12 +636,60 @@ impl Inner {
                 fmt.save(&SaveInput { info: &info, read_layer: &read_layer, extra: &[] }, &mut out, &args)?;
                 Ok(CommandOutcome { revision: info.revision, ..Default::default() })
             }
-            Command::SaveDocument { .. } => Err(EngineError::UnsupportedFormat("the in-memory engine has no native format; use ExportImage".into())),
+            Command::SaveDocument { doc, path } => {
+                let slot = self.slot(doc)?;
+                let fmt = self
+                    .find_format(None, &path, None)
+                    .filter(|f| f.is_native() && f.can_write())
+                    .ok_or_else(|| EngineError::UnsupportedFormat(format!("{} is not a native format; use ExportImage", path.display())))?;
+                let (st, history, mut info) = {
+                    let core = slot.core.lock().unwrap();
+                    let history = core.history_id();
+                    (core.state().clone(), history, core.state().info(doc, core.revision, history, core.saved))
+                };
+                check_size_fits(&info)?;
+                // 鏡射軸是自訂參考線,不存進檔案(`gimp_guide_is_custom`)。
+                info.guides.retain(|g| g.style != GuideStyle::Mirror);
+                let read_layer = |layer: Option<LayerId>| -> Result<PixelBuffer> {
+                    match layer {
+                        None => Ok(flatten(&st)),
+                        Some(id) => {
+                            let l = st.layer(id).ok_or(EngineError::LayerNotFound(doc, id))?;
+                            Ok(layer_pixels(l))
+                        }
+                    }
+                };
+                // 先寫到暫存檔再改名:寫到一半失敗不會毀掉原檔。
+                let tmp = path.with_extension("xcf.tmp");
+                {
+                    let mut out = std::io::BufWriter::new(std::fs::File::create(&tmp)?);
+                    let result = fmt.save(&SaveInput { info: &info, read_layer: &read_layer, extra: &[] }, &mut out, &Default::default());
+                    if let Err(e) = result.and_then(|_| out.flush().map_err(Into::into)) {
+                        drop(out);
+                        let _ = std::fs::remove_file(&tmp);
+                        return Err(e);
+                    }
+                }
+                if let Err(e) = std::fs::rename(&tmp, &path) {
+                    let _ = std::fs::remove_file(&tmp);
+                    return Err(e.into());
+                }
+                let revision = {
+                    let mut core = slot.core.lock().unwrap();
+                    core.saved = Some(history);
+                    core.name = path.file_stem().and_then(|s| s.to_str()).map(str::to_owned);
+                    self.refresh_snapshot(&slot, &core);
+                    core.revision
+                };
+                self.emit(EngineEvent::StructureChanged { doc, revision });
+                Ok(CommandOutcome { revision, ..Default::default() })
+            }
             Command::CloseDocument { doc } => {
                 self.docs.lock().unwrap().remove(&doc).ok_or(EngineError::DocumentNotFound(doc))?;
                 self.emit(EngineEvent::DocumentClosed(doc));
                 Ok(CommandOutcome::default())
             }
+            c @ Command::SetMirrorGuide { .. } => self.mirror_guide_command(&c).expect("a mirror guide command"),
             other => {
                 let doc = doc_of(&other).ok_or_else(|| EngineError::InvalidArgument { name: "doc".into(), reason: "command does not name a document".into() })?;
                 let label = label_of(&other);
@@ -567,7 +709,7 @@ fn doc_of(cmd: &Command) -> Option<DocId> {
         | AddEffect { doc, .. } | SetEffect { doc, .. } | RemoveEffect { doc, .. } | MoveEffect { doc, .. }
         | MergeEffects { doc, .. } | Select { doc, .. } | ApplyFilter { doc, .. } | Transform { doc, .. } | Flip { doc, .. } | FloatSelection { doc, .. } | AnchorFloating { doc } | FloatingToLayer { doc } | CancelFloating { doc } | BucketFill { doc, .. }
         | Fill { doc, .. } | StrokeBegin { doc, .. } | StrokeSegment { doc, .. } | StrokeEnd { doc, .. }
-        | ResizeCanvas { doc, .. } | ImportLayers { doc, .. } => Some(*doc),
+        | ResizeCanvas { doc, .. } | Crop { doc, .. } | ImportLayers { doc, .. } | AddGuide { doc, .. } | SetGrid { doc, .. } | SetResolution { doc, .. } | MoveGuide { doc, .. } | RemoveGuide { doc, .. } => Some(*doc),
         Call(ProcedureCall { args, .. }) => args.iter().find_map(|(k, v)| match (k.as_str(), v) {
             ("doc", Value::Doc(d)) => Some(*d),
             _ => None,
@@ -610,6 +752,15 @@ fn diff_dirty(old: &State, new: &State) -> Option<Rect> {
         }
     }
     Some(dirty.unwrap_or(Rect::new(0, 0, 0, 0)))
+}
+
+/// 存檔與匯出把每張圖層與整張圖攤成 RGBA8 緩衝區,位元組數用 `u32` 計(XCF 的寫入端也是):放不下就先報錯。
+fn check_size_fits(info: &gimp_engine::model::DocumentInfo) -> Result<()> {
+    let too_big = |s: Size| (s.w as u64) * (s.h as u64) * 4 > u32::MAX as u64;
+    if too_big(info.size) || info.layers.iter().any(|l| too_big(l.size)) {
+        return Err(EngineError::InvalidArgument { name: "size".into(), reason: "the image or a layer is too large to save or export".into() });
+    }
+    Ok(())
 }
 
 fn layer_pixels(l: &Layer) -> PixelBuffer {
@@ -663,8 +814,20 @@ fn state_from_loaded(img: LoadedImage) -> Result<State> {
         layers: vec![],
         active: None,
         selection: None,
+        guides: img
+            .guides
+            .iter()
+            .map(|&(orientation, position)| Guide { id: apply::next_guide_id(), orientation, position, style: GuideStyle::Normal })
+            .collect(),
+        grid: img.grid.unwrap_or_default(),
+        resolution: img.resolution.unwrap_or_default(),
+        unit: img.unit.unwrap_or_default(),
     };
+    let mut active = None;
     for (i, l) in img.layers.into_iter().enumerate() {
+        if l.active && active.is_none() {
+            active = Some(LayerId(i as u64 + 1));
+        }
         let LoadedContent::Raster(buf) = l.content else {
             return Err(EngineError::NotAllowed("the in-memory engine only supports raster layers".into()));
         };
@@ -702,7 +865,7 @@ fn state_from_loaded(img: LoadedImage) -> Result<State> {
         }
         st.layers.push(layer);
     }
-    st.active = st.layers.first().map(|l| l.id);
+    st.active = active.or_else(|| st.layers.first().map(|l| l.id));
     Ok(st)
 }
 
@@ -723,6 +886,9 @@ impl MemTx {
         if doc_of(&cmd).is_some_and(|d| d != self.slot.id) {
             return Err(EngineError::InvalidArgument { name: "doc".into(), reason: "command targets a different document than the transaction".into() });
         }
+        if let Some(r) = self.eng.mirror_guide_command(&cmd) {
+            return r;
+        }
         let cancel = self.ctl.cancel.clone();
         let is_cancelled = move || cancel.load(Ordering::Relaxed);
         let (eng, task, doc) = (self.eng.clone(), self.ctl.task, self.slot.id);
@@ -731,7 +897,7 @@ impl MemTx {
                 eng.emit(EngineEvent::TaskChanged { task, doc: Some(doc), state: TaskState::Running, fraction, label: label.to_owned() });
             }
         };
-        let env = Env { doc, registry: &self.eng.registry, is_cancelled: &is_cancelled, progress: &progress };
+        let env = Env { doc, registry: &self.eng.registry, brushes: &self.eng.brushes, is_cancelled: &is_cancelled, progress: &progress };
         let result = apply(work, cmd, &env);
         // 失敗的命令也可能已改了一部分(沒有自動回復),所以不論成敗都發布。
         self.publish_preview();
@@ -842,6 +1008,25 @@ impl TaskHandle for MemTask {
 // ───────────────────────── Engine ─────────────────────────
 
 impl Engine for MemEngine {
+    fn register_brush(&self, gbr: &[u8]) -> Result<gimp_engine::model::BrushInfo> {
+        // `.vbr`(生成式筆刷)是文字檔,以 `GIMP-VBR` 開頭;其餘當 `.gbr` / `.gpb`。
+        let invalid = |reason| EngineError::InvalidArgument { name: "brush".into(), reason };
+        let brush = if gbr.first().is_some_and(|&b| b != 0) && !gbr.starts_with(b"GIMP-VBR") {
+            // `.gih`:以文字的名稱行開頭(`.gbr` 的第一個位元組是檔頭大小的高位元組,一定是 0)。
+            brush::LibraryBrush::Pipe(std::sync::Arc::new(brush::BrushPipe::from_gih(gbr).map_err(invalid)?))
+        } else if gbr.starts_with(b"GIMP-VBR") {
+            let text = std::str::from_utf8(gbr).map_err(|e| invalid(e.to_string()))?;
+            brush::LibraryBrush::Generated(std::sync::Arc::new(brush::GeneratedBrush::from_vbr(text).map_err(invalid)?))
+        } else {
+            brush::LibraryBrush::Bitmap(std::sync::Arc::new(brush::LoadedBrush::from_gbr(gbr).map_err(invalid)?))
+        };
+        Ok(brush_info(&self.inner.brushes.register(brush)))
+    }
+
+    fn brushes(&self) -> Vec<gimp_engine::model::BrushInfo> {
+        self.inner.brushes.all().iter().map(brush_info).collect()
+    }
+
     fn execute(&self, command: Command) -> Result<CommandOutcome> {
         self.inner.run(command, Ctl { cancel: Arc::new(AtomicBool::new(false)), task: None })
     }
@@ -1103,5 +1288,22 @@ impl Engine for MemEngine {
 
     fn discard_recovery(&self, _id: RecoveryId) -> Result<()> {
         Ok(())
+    }
+}
+
+fn brush_info(b: &brush::BrushSource) -> gimp_engine::model::BrushInfo {
+    let (width, height) = b.size();
+    let (size, hardness, aspect_ratio, angle, spacing) = b.defaults();
+    gimp_engine::model::BrushInfo {
+        name: b.name().to_string(),
+        width: width as u32,
+        height: height as u32,
+        spacing,
+        color: b.is_color(),
+        generated: matches!(b, brush::BrushSource::Generated(_)),
+        size,
+        hardness,
+        aspect_ratio,
+        angle,
     }
 }

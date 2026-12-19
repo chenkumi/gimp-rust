@@ -5,19 +5,31 @@
 //! `app/tools/gimpeditselectiontool.c` (Ctrl constrains to 45°, Shift + arrows move `25 / zoom` px, a held key is one
 //! move) and `app/core/gimp-utils.c` `gimp_constrain_line`.
 //!
+//! Extension (GIMP has none): with a selection the tool moves the selected pixels and, like Rotate and Scale, only
+//! edits the shared pending frame (`transform_frame.rs`): move, rotate and scale make one matrix, applied by Enter (or
+//! by changing to another tool), resampled once, one undo step. GIMP's move tool floats the selection and moves it at
+//! once. Without a selection the layer moves as described below.
+//!
+//! Move: Selection (`gimp_edit_selection_tool_translate`, `gimp_channel_translate`): only the selection moves, the
+//! pixels stay; whole pixel steps (`SIGNED_ROUND`), what leaves the canvas is cut off for good, undo label
+//! "Move Selection". Not aligned: GIMP moves the outline live on every motion, here a dashed rectangle of the
+//! selection's bounds follows the pointer and the mask moves once on release; an arrow key is one step of the
+//! transaction that lasts until the key is released (as for a layer).
+//!
 //! Not aligned: only layers (no "selection" / "path" move type, no guides, no floating selection), one layer at a time;
 //! "move the active layer" is on by default (GIMP picks the layer under the pointer); a plain arrow moves one *screen*
 //! pixel when zoomed out (GIMP: always one image pixel, invisible on a large canvas); one undo step per key press and
 //! release (GIMP also groups separate consecutive presses).
 
-use gimp_engine::command::LayerPatch;
-use gimp_engine::{Command, DocId, LayerId, Point, Value};
+use gimp_engine::command::{LayerPatch, SelectionOp, SelectionShape};
+use gimp_engine::{Command, DocId, LayerId, Point, Rect, Value};
 
 use super::options::move_options;
+use super::transform_frame::{self as frame, Frame, Handles, Shared};
 use crate::LayerRow;
 use crate::tool::{
-    Action, ControlAction, ControlReason, Dir, Key, KeyEvent, Mods, PointerEvent, PointerPhase, Shortcut, Tool, ToolEnv,
-    ToolId, ToolInfo, ToolOutput, ToolTraits,
+    Action, ControlAction, ControlReason, CursorHint, Dir, Key, KeyEvent, Mods, Overlay, OverlayShape, OverlayStyle,
+    PointerEvent, PointerPhase, Shortcut, Tool, ToolEnv, ToolId, ToolInfo, ToolOutput, ToolTraits,
 };
 
 pub const MOVE: &str = "gimp:move";
@@ -31,8 +43,22 @@ pub fn move_info() -> ToolInfo {
         icon: "move".into(),
         shortcut: Some(Shortcut { key: Key::Char('m'), mods: Mods::default() }),
         options: move_options(),
-        traits: ToolTraits::default(),
+        // With a selection the three transform tools share one pending frame, see `transform_frame.rs`.
+        traits: ToolTraits { handoff_group: Some("transform"), ..Default::default() },
     }
+}
+
+/// A drag of the selection's frame.
+struct FrameDrag {
+    start: (f32, f32),
+    from: Frame,
+}
+
+/// A drag of the selection (Move: Selection).
+struct SelDrag {
+    start: (f32, f32),
+    bounds: Rect,
+    delta: (i32, i32),
 }
 
 struct Drag {
@@ -57,6 +83,15 @@ pub struct MoveTool {
     nudge: Option<Nudge>,
     /// Where the last drag or nudge put a layer, used while those commands are still queued (the environment is older).
     moved: Option<(LayerId, Point)>,
+    shared: Shared,
+    frame_drag: Option<FrameDrag>,
+    sel_drag: Option<SelDrag>,
+    /// An arrow key moves the selection: its transaction stays open until the release.
+    sel_nudge: bool,
+}
+
+fn translate_selection(doc: DocId, dx: i32, dy: i32) -> Command {
+    Command::Select { doc, op: SelectionOp::Replace, shape: SelectionShape::Translate { dx, dy } }
 }
 
 fn set_offset(doc: DocId, layer: LayerId, offset: Point) -> Action {
@@ -73,8 +108,147 @@ fn constrain_45(d: (f32, f32)) -> (f32, f32) {
 }
 
 impl MoveTool {
-    pub fn new() -> Self {
-        Self { info: move_info(), drag: None, nudge: None, moved: None }
+    pub fn new(shared: Shared) -> Self {
+        Self { info: move_info(), drag: None, nudge: None, moved: None, shared, frame_drag: None, sel_drag: None, sel_nudge: false }
+    }
+
+    /// Move: Selection is chosen (the option, or Alt held, `gimp_move_tool_modifier_key`).
+    fn selection_mode(env: &ToolEnv, alt: bool) -> bool {
+        alt || matches!(env.options.get("move-type"), Some(Value::String(s)) if s == "selection")
+    }
+
+    fn sel_overlay(bounds: Rect, by: (i32, i32)) -> Overlay {
+        let from = ((bounds.x + by.0) as f32, (bounds.y + by.1) as f32);
+        let to = (from.0 + bounds.w as f32, from.1 + bounds.h as f32);
+        Overlay::single(OverlayStyle::Rubber, OverlayShape::Rect { from, to })
+    }
+
+    fn sel_pointer(&mut self, e: &PointerEvent, env: &ToolEnv) -> ToolOutput {
+        match e.phase {
+            PointerPhase::Down => {
+                let Some(bounds) = env.selection_bounds else {
+                    return ToolOutput::action(Action::Message("There is no selection to move.".into()));
+                };
+                self.sel_drag = Some(SelDrag { start: e.pos, bounds, delta: (0, 0) });
+                ToolOutput::none()
+            }
+            PointerPhase::Move | PointerPhase::Up => {
+                let Some(d) = &mut self.sel_drag else { return ToolOutput::none() };
+                let mut by = (e.pos.0 - d.start.0, e.pos.1 - d.start.1);
+                if e.mods.ctrl {
+                    by = constrain_45(by);
+                }
+                d.delta = (by.0.round() as i32, by.1.round() as i32);
+                if e.phase == PointerPhase::Up {
+                    let d = self.sel_drag.take().expect("checked");
+                    // GIMP moves whether or not there was movement; a zero step leaves no history here.
+                    return ToolOutput {
+                        actions: vec![Action::Execute(translate_selection(env.doc, d.delta.0, d.delta.1))],
+                        overlay: Some(Overlay::empty()),
+                        ..Default::default()
+                    };
+                }
+                ToolOutput { overlay: Some(Self::sel_overlay(d.bounds, d.delta)), ..Default::default() }
+            }
+            PointerPhase::Cancel => {
+                self.sel_drag = None;
+                ToolOutput { overlay: Some(Overlay::empty()), ..Default::default() }
+            }
+            PointerPhase::Hover => ToolOutput::none(),
+        }
+    }
+
+    fn sel_arrow(&mut self, dir: Dir, shift: bool, env: &ToolEnv) -> ToolOutput {
+        if env.selection_bounds.is_none() {
+            return ToolOutput::action(Action::Message("There is no selection to move.".into()));
+        }
+        let mut actions = Vec::new();
+        if !self.sel_nudge {
+            self.sel_nudge = true;
+            actions.push(Action::BeginTransaction { label: "Move Selection".into() });
+        }
+        let step = ((if shift { 25.0 } else { 1.0 }) * env.image_per_screen).max(1.0).round() as i32;
+        let (dx, dy) = match dir {
+            Dir::Left => (-step, 0),
+            Dir::Right => (step, 0),
+            Dir::Up => (0, -step),
+            Dir::Down => (0, step),
+        };
+        actions.push(Action::TxExecute(translate_selection(env.doc, dx, dy)));
+        ToolOutput { actions, consumed: true, ..Default::default() }
+    }
+
+    fn current(&self) -> Option<Frame> {
+        self.shared.lock().unwrap().clone()
+    }
+
+    fn store(&self, f: Frame) {
+        *self.shared.lock().unwrap() = Some(f);
+    }
+
+    fn changed(&self) -> bool {
+        self.current().is_some_and(|f| f.changed())
+    }
+
+    /// With a selection the tool edits the shared frame instead of moving the layer.
+    fn framed(&self, env: &ToolEnv) -> bool {
+        env.selection_bounds.is_some() && !Self::selection_mode(env, false)
+    }
+
+    fn frame_pointer(&mut self, e: &PointerEvent, env: &ToolEnv) -> ToolOutput {
+        match e.phase {
+            PointerPhase::Down => {
+                if let Err(message) = frame::ensure(&self.shared, env) {
+                    return ToolOutput::action(Action::Message(message.into()));
+                }
+                let from = self.current().expect("just ensured");
+                self.frame_drag = Some(FrameDrag { start: e.pos, from });
+                ToolOutput { cursor: Some(CursorHint::Crosshair), ..Default::default() }
+            }
+            PointerPhase::Move | PointerPhase::Up => {
+                let Some(d) = &self.frame_drag else { return ToolOutput::none() };
+                let mut by = (e.pos.0 - d.start.0, e.pos.1 - d.start.1);
+                if e.mods.ctrl {
+                    by = constrain_45(by);
+                }
+                let next = d.from.translated(by);
+                let out = next.shown(Handles::None);
+                self.store(next);
+                if e.phase == PointerPhase::Up {
+                    self.frame_drag = None;
+                }
+                out
+            }
+            PointerPhase::Cancel => {
+                let Some(d) = self.frame_drag.take() else { return ToolOutput::none() };
+                let out = ToolOutput {
+                    actions: vec![d.from.preview()],
+                    overlay: Some(d.from.overlay(Handles::None)),
+                    ..Default::default()
+                };
+                self.store(d.from);
+                out
+            }
+            PointerPhase::Hover => ToolOutput::none(),
+        }
+    }
+
+    /// An arrow key moves the frame by a screen pixel (25 with Shift), as it moves a layer.
+    fn frame_arrow(&mut self, dir: Dir, shift: bool, env: &ToolEnv) -> ToolOutput {
+        if let Err(message) = frame::ensure(&self.shared, env) {
+            return ToolOutput::action(Action::Message(message.into()));
+        }
+        let step = ((if shift { 25.0 } else { 1.0 }) * env.image_per_screen).max(1.0).round();
+        let by = match dir {
+            Dir::Left => (-step, 0.0),
+            Dir::Right => (step, 0.0),
+            Dir::Up => (0.0, -step),
+            Dir::Down => (0.0, step),
+        };
+        let next = self.current().expect("just ensured").translated(by);
+        let out = next.shown(Handles::None);
+        self.store(next);
+        ToolOutput { consumed: true, ..out }
     }
 
     fn finish(&mut self) -> Vec<Action> {
@@ -89,12 +263,19 @@ impl MoveTool {
     }
 
     fn finish_nudge(&mut self) -> Vec<Action> {
+        if std::mem::take(&mut self.sel_nudge) {
+            return vec![Action::CommitTransaction];
+        }
         let Some(n) = self.nudge.take() else { return vec![] };
         self.moved = Some((n.layer, n.at));
         vec![Action::CommitTransaction]
     }
 
     fn abort(&mut self) -> Vec<Action> {
+        self.sel_drag = None;
+        if std::mem::take(&mut self.sel_nudge) {
+            return vec![Action::AbortTransaction];
+        }
         if self.nudge.take().is_some() {
             return vec![Action::AbortTransaction];
         }
@@ -190,22 +371,53 @@ impl MoveTool {
     }
 }
 
-impl Default for MoveTool {
-    fn default() -> Self {
-        Self::new()
-    }
-}
-
 impl Tool for MoveTool {
     fn info(&self) -> &ToolInfo {
         &self.info
     }
 
     fn busy(&self) -> bool {
-        self.drag.is_some() || self.nudge.is_some()
+        self.drag.is_some() || self.nudge.is_some() || self.frame_drag.is_some() || self.sel_drag.is_some() || self.sel_nudge
     }
 
-    fn control(&mut self, action: ControlAction, _: ControlReason, _: &ToolEnv) -> ToolOutput {
+    /// A frame handed over from Rotate or Scale is shown again (the host cleared the overlay with the old tool).
+    fn activate(&mut self, env: &ToolEnv) -> ToolOutput {
+        match self.current() {
+            Some(f) if f.selection && frame::valid(&f, env) => f.shown(Handles::None),
+            _ => ToolOutput::none(),
+        }
+    }
+
+    fn refresh(&mut self, env: &ToolEnv) -> ToolOutput {
+        if !self.framed(env) {
+            return ToolOutput::none();
+        }
+        let valid = self.current().is_some_and(|f| frame::valid(&f, env));
+        if self.frame_drag.is_some() || valid {
+            return ToolOutput::none();
+        }
+        let fresh = Frame::begin(env).ok();
+        let overlay = Some(fresh.as_ref().map_or_else(Overlay::empty, |f| f.overlay(Handles::None)));
+        *self.shared.lock().unwrap() = fresh;
+        ToolOutput { overlay, ..Default::default() }
+    }
+
+    fn control(&mut self, action: ControlAction, reason: ControlReason, env: &ToolEnv) -> ToolOutput {
+        let frame_pending = self.current().is_some_and(|f| f.selection);
+        if frame_pending {
+            self.frame_drag = None;
+            if reason == ControlReason::ToolHandoff {
+                return ToolOutput::none(); // the next of move, rotate and scale carries on
+            }
+            return match action {
+                ControlAction::Commit => frame::apply(&self.shared, env, "Move"),
+                ControlAction::Halt if self.changed() => frame::discard(&self.shared),
+                ControlAction::Halt => {
+                    *self.shared.lock().unwrap() = None;
+                    ToolOutput::none()
+                }
+            };
+        }
         let actions = match action {
             ControlAction::Commit => {
                 let mut a = self.finish_nudge();
@@ -218,6 +430,12 @@ impl Tool for MoveTool {
     }
 
     fn pointer(&mut self, e: &PointerEvent, env: &ToolEnv) -> ToolOutput {
+        if self.sel_drag.is_some() || (e.phase == PointerPhase::Down && self.frame_drag.is_none() && Self::selection_mode(env, e.mods.alt)) {
+            return self.sel_pointer(e, env);
+        }
+        if self.frame_drag.is_some() || (e.phase == PointerPhase::Down && self.framed(env)) {
+            return self.frame_pointer(e, env);
+        }
         let actions = match e.phase {
             // A lost key release must not leave the arrow's transaction open.
             PointerPhase::Down => {
@@ -233,14 +451,44 @@ impl Tool for MoveTool {
         ToolOutput { actions, ..Default::default() }
     }
 
+    /// Undo while a frame is pending only drops it.
+    fn undo(&mut self, env: &ToolEnv) -> Option<ToolOutput> {
+        self.changed().then(|| {
+            self.frame_drag = None;
+            frame::reset(&self.shared, env, Handles::None)
+        })
+    }
+
     fn key(&mut self, e: &KeyEvent, env: &ToolEnv) -> ToolOutput {
+        if e.pressed && self.drag.is_none() && self.nudge.is_none() && self.sel_drag.is_none() && Self::selection_mode(env, e.mods.alt) {
+            if let Key::Arrow(dir) = e.key {
+                return self.sel_arrow(dir, e.mods.shift, env);
+            }
+        }
+        if e.pressed && self.framed(env) {
+            match e.key {
+                Key::Arrow(dir) if self.frame_drag.is_none() => return self.frame_arrow(dir, e.mods.shift, env),
+                Key::Enter if self.changed() => {
+                    self.frame_drag = None;
+                    return ToolOutput { consumed: true, ..frame::apply(&self.shared, env, "Move") };
+                }
+                Key::Escape if self.changed() => {
+                    self.frame_drag = None;
+                    return ToolOutput { consumed: true, ..frame::reset(&self.shared, env, Handles::None) };
+                }
+                _ => {}
+            }
+        }
         match e.key {
-            Key::Escape if e.pressed && (self.drag.is_some() || self.nudge.is_some()) => {
-                ToolOutput { actions: self.abort(), consumed: true, ..Default::default() }
+            Key::Escape if e.pressed && (self.drag.is_some() || self.nudge.is_some() || self.sel_drag.is_some() || self.sel_nudge) => {
+                let overlay = self.sel_drag.is_some().then(Overlay::empty);
+                ToolOutput { actions: self.abort(), consumed: true, overlay, ..Default::default() }
             }
             Key::Arrow(dir) if e.pressed && self.drag.is_none() => self.arrow(dir, e.mods.shift, env),
+            // Only a release that ends an arrow nudge is ours; any other release goes on to the other handlers.
             Key::Arrow(_) if !e.pressed => {
-                ToolOutput { actions: self.finish_nudge(), consumed: true, ..Default::default() }
+                let actions = self.finish_nudge();
+                ToolOutput { consumed: !actions.is_empty(), actions, ..Default::default() }
             }
             _ => ToolOutput::none(),
         }

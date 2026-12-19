@@ -212,6 +212,8 @@ pub struct LoadedLayer {
     pub mask: Option<PixelBuffer>,
     /// 非破壞性濾鏡(程序名稱 + 參數),由下到上。
     pub effects: Vec<(String, Args)>,
+    /// 檔案指定它為作用中圖層(整張圖最多一個;都沒有時引擎選最上面的)。
+    pub active: bool,
     pub content: LoadedContent,
 }
 
@@ -242,6 +244,11 @@ pub struct LoadedImage {
     pub channels: Vec<(String, PixelBuffer)>,
     pub metadata: BTreeMap<String, String>,
     pub extra: Vec<ExtraBlock>,
+    /// 檔案帶來的版面資訊;檔案沒有就維持預設(解析度 300 ppi、英吋、沒有輔助線、預設格線)。
+    pub resolution: Option<crate::Resolution>,
+    pub unit: Option<crate::Unit>,
+    pub guides: Vec<(crate::Orientation, i32)>,
+    pub grid: Option<crate::Grid>,
 }
 
 /// 唯讀輸入給 `save` 用,避免格式實作持有引擎內部結構。

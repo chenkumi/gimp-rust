@@ -16,6 +16,10 @@ fn doc(history: u64, saved: Option<u64>, revision: u64) -> DocumentInfo {
         revision: Revision(revision),
         history: HistoryId(history),
         saved_history: saved.map(HistoryId),
+        guides: vec![],
+        grid: Default::default(),
+        resolution: Default::default(),
+        unit: Default::default(),
     }
 }
 

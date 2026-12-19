@@ -23,6 +23,7 @@ fn spec(name: &str, label: &str, ty: ParamType, default: Value, range: Option<(f
         group: "Color Picker".into(),
         widget,
         scope: OptionScope::PerTool,
+        when: vec![],
     }
 }
 

@@ -54,6 +54,7 @@ pub fn magnify_info() -> ToolInfo {
             group: "Zoom".into(),
             widget: OptionWidget::Choice(vec![dir("in", "Zoom in"), dir("out", "Zoom out")]),
             scope: OptionScope::PerTool,
+            when: vec![],
         }],
         traits: ToolTraits { wants_click: true, preserve: true, ..Default::default() },
     }

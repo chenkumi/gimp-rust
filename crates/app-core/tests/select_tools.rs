@@ -270,3 +270,151 @@ fn dragging_the_wand_changes_the_threshold_previews_and_selects_on_release() {
     let option = s.model().tool_options.iter().find(|o| o.name == "threshold").unwrap().value.clone();
     assert!(matches!(option, app_core::OptionValue::Float { value, .. } if value == 15.0));
 }
+
+mod free_select_tests {
+    use super::*;
+    use app_core::tool::builtin::free_select::FREE_SELECT;
+    use gimp_engine::Engine;
+    use app_core::tool::{Key, KeyEvent, OverlayShape};
+
+    fn press(s: &app_core::Session, p: (f32, f32), t: u64, mods: Mods) {
+        s.pointer_down(&at(p.0, p.1, t, mods), Button::Primary);
+    }
+    fn release(s: &app_core::Session, p: (f32, f32), t: u64, mods: Mods) {
+        s.pointer_up(&at(p.0, p.1, t, mods), Button::Primary);
+    }
+    /// A click far enough in time from the previous one not to be a double click.
+    fn vertex(s: &app_core::Session, p: (f32, f32), n: u64, mods: Mods) {
+        press(s, p, n * 2000, mods);
+        release(s, p, n * 2000 + 30, mods);
+    }
+    fn key(s: &app_core::Session, key: Key) -> bool {
+        s.tool_key(&KeyEvent { key, mods: Mods::default(), pressed: true })
+    }
+    fn polyline(s: &app_core::Session) -> Option<(usize, bool)> {
+        s.host().overlay().shapes.iter().find_map(|(_, sh)| match sh {
+            OverlayShape::Polyline { points, closed } => Some((points.len(), *closed)),
+            _ => None,
+        })
+    }
+    fn handles(s: &app_core::Session) -> usize {
+        s.host().overlay().shapes.iter().filter(|(_, sh)| matches!(sh, OverlayShape::Handle { .. })).count()
+    }
+
+    #[test]
+    fn clicks_make_vertices_a_click_on_the_first_closes_and_enter_selects_in_one_step() {
+        let s = session();
+        use_tool(&s, FREE_SELECT);
+        let before = s.engine().undo_state(s.engine().documents()[0]).unwrap().steps.len();
+        for (n, p) in [(50.0, 50.0), (150.0, 50.0), (150.0, 130.0)].into_iter().enumerate() {
+            vertex(&s, p, n as u64, Mods::default());
+        }
+        assert_eq!((polyline(&s), handles(&s)), (Some((3, false)), 3));
+        // Not applied yet.
+        assert_eq!(s.model().selection_bounds, None);
+        // A click within the grab radius of the first point closes the shape.
+        vertex(&s, (52.0, 51.0), 3, Mods::default());
+        assert_eq!(polyline(&s), Some((3, true)), "closed, and the click did not add a vertex");
+        assert!(key(&s, Key::Enter));
+        settle(&s);
+        wait_for_handover(&s);
+        let b = s.model().selection_bounds.expect("selection");
+        assert_eq!((b.x, b.y, b.w, b.h), (50, 50, 100, 80));
+        assert_eq!(s.model().undo_label.as_deref(), Some("Free Select"));
+        let after = s.engine().undo_state(s.engine().documents()[0]).unwrap().steps.len();
+        assert_eq!(after, before + 1);
+        s.dispatch(Intent::Undo);
+        settle(&s);
+        assert_eq!(s.model().selection_bounds, None);
+    }
+
+    #[test]
+    fn backspace_removes_the_last_vertex_reopens_a_closed_shape_and_escape_cancels() {
+        let s = session();
+        use_tool(&s, FREE_SELECT);
+        for (n, p) in [(50.0, 50.0), (150.0, 50.0), (150.0, 130.0), (60.0, 120.0)].into_iter().enumerate() {
+            vertex(&s, p, n as u64, Mods::default());
+        }
+        assert!(key(&s, Key::Backspace));
+        assert_eq!(polyline(&s), Some((3, false)));
+        vertex(&s, (50.0, 50.0), 9, Mods::default());
+        assert_eq!(polyline(&s), Some((3, true)));
+        assert!(key(&s, Key::Backspace));
+        assert_eq!(polyline(&s), Some((3, false)), "re-opened, nothing removed");
+        assert!(key(&s, Key::Escape));
+        assert!(s.host().overlay().is_empty());
+        assert!(!key(&s, Key::Escape), "nothing to cancel any more");
+        settle(&s);
+        assert_eq!(s.model().selection_bounds, None);
+    }
+
+    #[test]
+    fn a_drag_adds_a_free_segment_and_a_tiny_movement_in_a_click_adds_nothing() {
+        let s = session();
+        use_tool(&s, FREE_SELECT);
+        vertex(&s, (50.0, 50.0), 0, Mods::default());
+        press(&s, (100.0, 50.0), 2000, Mods::default());
+        for i in 1..=5 {
+            s.pointer_moved(&at(100.0 + 10.0 * i as f32, 50.0 + 6.0 * i as f32, 2000 + 20 * i, Mods::default()));
+        }
+        release(&s, (150.0, 80.0), 2200, Mods::default());
+        let (points, closed) = polyline(&s).unwrap();
+        assert!(!closed);
+        assert_eq!(points, 2 + 5, "the vertex, the press and a point per motion");
+        // A click that wobbled by a pixel is a vertex, without the free points.
+        press(&s, (150.0, 140.0), 4000, Mods::default());
+        s.pointer_moved(&at(151.0, 141.0, 4010, Mods::default()));
+        release(&s, (151.0, 141.0), 4030, Mods::default());
+        assert_eq!(polyline(&s).unwrap().0, 8);
+    }
+
+    #[test]
+    fn a_vertex_of_the_closed_shape_can_be_dragged_before_it_is_selected() {
+        let s = session();
+        use_tool(&s, FREE_SELECT);
+        for (n, p) in [(50.0, 50.0), (150.0, 50.0), (150.0, 130.0)].into_iter().enumerate() {
+            vertex(&s, p, n as u64, Mods::default());
+        }
+        vertex(&s, (50.0, 50.0), 3, Mods::default());
+        assert_eq!(polyline(&s), Some((3, true)));
+        // Drag the vertex at (150, 130) to (200, 200).
+        press(&s, (150.0, 130.0), 9000, Mods::default());
+        s.pointer_moved(&at(200.0, 200.0, 9020, Mods::default()));
+        release(&s, (200.0, 200.0), 9040, Mods::default());
+        assert_eq!(polyline(&s), Some((3, true)), "moving a vertex neither adds one nor re-opens the shape");
+        key(&s, Key::Enter);
+        settle(&s);
+        wait_for_handover(&s);
+        let b = s.model().selection_bounds.unwrap();
+        assert_eq!((b.x, b.y, b.w, b.h), (50, 50, 150, 150));
+    }
+
+    #[test]
+    fn changing_the_tool_selects_an_unclosed_shape_and_shift_at_the_first_press_adds() {
+        let s = session();
+        use_tool(&s, select::RECT_SELECT);
+        drag(&s, (10.0, 10.0), (40.0, 40.0), Mods::default());
+        wait_for_handover(&s);
+        use_tool(&s, FREE_SELECT);
+        for (n, p) in [(200.0, 100.0), (260.0, 100.0), (260.0, 160.0)].into_iter().enumerate() {
+            vertex(&s, p, n as u64, if n == 0 { SHIFT } else { Mods::default() });
+        }
+        use_tool(&s, select::RECT_SELECT);
+        settle(&s);
+        wait_for_handover(&s);
+        let b = s.model().selection_bounds.unwrap();
+        assert_eq!((b.x, b.y, b.x + b.w as i32, b.y + b.h as i32), (10, 10, 260, 160), "added to the rectangle");
+    }
+
+    #[test]
+    fn fewer_than_three_points_select_nothing() {
+        let s = session();
+        use_tool(&s, FREE_SELECT);
+        vertex(&s, (50.0, 50.0), 0, Mods::default());
+        vertex(&s, (150.0, 50.0), 1, Mods::default());
+        key(&s, Key::Enter);
+        settle(&s);
+        assert!(s.host().overlay().is_empty());
+        assert_eq!(s.model().selection_bounds, None);
+    }
+}

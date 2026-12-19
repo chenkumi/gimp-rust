@@ -20,6 +20,8 @@ fn new_doc(e: &MemEngine, w: u32, h: u32, bg: Option<Rgba>) -> DocId {
         color_space: ColorSpace::SRGB,
         blend_space: BlendSpace::Perceptual,
         background: bg,
+        resolution: Default::default(),
+        unit: Default::default(),
     })
     .unwrap()
     .created_docs[0]
@@ -158,7 +160,7 @@ fn storage_is_sparse_and_cow_shares_tiles_between_history_steps() {
     assert_eq!(e.stats(doc).unwrap().allocated_storage_tiles, 0);
     let layer = e.document(doc).unwrap().layers[0].id;
     // 只畫一筆:應該只配置筆劃經過的少數分塊。
-    let brush = BrushSettings { brush: "round".into(), size: 20.0, hardness: 1.0, spacing: 0.1, opacity: 1.0, incremental: false, hard: false, color: RED, erase: false };
+    let brush = BrushSettings { mirror: Default::default(), aspect_ratio: 0.0, angle: 0.0, brush: "round".into(), size: 20.0, hardness: 1.0, spacing: 0.1, opacity: 1.0, incremental: false, hard: false, color: RED, erase: false };
     let mut tx = e.transaction(doc, "Stroke").unwrap();
     tx.execute(Command::StrokeBegin { doc, layer, brush }).unwrap();
     let samples: Vec<_> = (0..50)
@@ -177,7 +179,7 @@ fn blur_has_no_seams_at_tile_borders() {
     let e = MemEngine::new();
     let doc = new_doc(&e, 600, 300, Some(Rgba { r: 1.0, g: 1.0, b: 1.0, a: 1.0 }));
     let layer = e.document(doc).unwrap().layers[0].id;
-    let brush = BrushSettings { brush: "round".into(), size: 80.0, hardness: 1.0, spacing: 0.05, opacity: 1.0, incremental: false, hard: false, color: Rgba { r: 0.0, g: 0.0, b: 0.0, a: 1.0 }, erase: false };
+    let brush = BrushSettings { mirror: Default::default(), aspect_ratio: 0.0, angle: 0.0, brush: "round".into(), size: 80.0, hardness: 1.0, spacing: 0.05, opacity: 1.0, incremental: false, hard: false, color: Rgba { r: 0.0, g: 0.0, b: 0.0, a: 1.0 }, erase: false };
     let mut tx = e.transaction(doc, "Black blob").unwrap();
     tx.execute(Command::StrokeBegin { doc, layer, brush }).unwrap();
     let samples: Vec<_> = (0..20)
@@ -281,7 +283,7 @@ fn render_tiles_versions_and_unchanged() {
     assert!(b2.tiles.is_empty(), "nothing changed, so no tile should be resent");
     assert_eq!(b2.unchanged.len(), 6);
     // 只改左上角一小塊 → 只有受影響的顯示分塊版本改變。
-    let brush = BrushSettings { brush: "round".into(), size: 10.0, hardness: 1.0, spacing: 0.1, opacity: 1.0, incremental: false, hard: false, color: BLUE, erase: false };
+    let brush = BrushSettings { mirror: Default::default(), aspect_ratio: 0.0, angle: 0.0, brush: "round".into(), size: 10.0, hardness: 1.0, spacing: 0.1, opacity: 1.0, incremental: false, hard: false, color: BLUE, erase: false };
     let mut tx = e.transaction(doc, "Dot").unwrap();
     tx.execute(Command::StrokeBegin { doc, layer, brush }).unwrap();
     tx.execute(Command::StrokeSegment { doc, samples: vec![StrokeSample { pos: (20.0, 20.0), pressure: 1.0, tilt: (0.0, 0.0), time_ms: 0 }] }).unwrap();
@@ -347,7 +349,7 @@ fn stroke_opacity_does_not_build_up_within_a_stroke() {
     let doc = new_doc(&e, 64, 64, None);
     let layer = e.document(doc).unwrap().layers[0].id;
     let paint = |incremental| {
-        let brush = BrushSettings { brush: "round".into(), size: 20.0, hardness: 1.0, spacing: 0.05, color: RED, erase: false, opacity: 0.5, incremental, hard: false };
+        let brush = BrushSettings { mirror: Default::default(), aspect_ratio: 0.0, angle: 0.0, brush: "round".into(), size: 20.0, hardness: 1.0, spacing: 0.05, color: RED, erase: false, opacity: 0.5, incremental, hard: false };
         let at = |x: f32| StrokeSample { pos: (x, 32.0), pressure: 1.0, tilt: (0.0, 0.0), time_ms: 0 };
         let mut tx = e.transaction(doc, "Stroke").unwrap();
         tx.execute(Command::StrokeBegin { doc, layer, brush }).unwrap();
@@ -370,7 +372,7 @@ fn a_move_preview_matches_the_committed_rendering() {
     let doc = new_doc(&e, 1200, 900, Some(Rgba { r: 1.0, g: 1.0, b: 1.0, a: 1.0 }));
     e.execute(Command::AddLayer { doc, name: "Square".into(), kind: LayerKind::Raster, at: LayerPosition::Top }).unwrap();
     let layer = e.document(doc).unwrap().layers[0].id;
-    let brush = BrushSettings { brush: "round".into(), size: 300.0, hardness: 1.0, spacing: 0.1, color: RED, erase: false, opacity: 1.0, incremental: false, hard: false };
+    let brush = BrushSettings { mirror: Default::default(), aspect_ratio: 0.0, angle: 0.0, brush: "round".into(), size: 300.0, hardness: 1.0, spacing: 0.1, color: RED, erase: false, opacity: 1.0, incremental: false, hard: false };
     let at = StrokeSample { pos: (400.0, 400.0), pressure: 1.0, tilt: (0.0, 0.0), time_ms: 0 };
     let mut tx = e.transaction(doc, "Stroke").unwrap();
     tx.execute(Command::StrokeBegin { doc, layer, brush }).unwrap();
@@ -460,7 +462,7 @@ fn blur_matches_analytic_reference_on_a_blob() {
     let doc = new_doc(&e, 300, 300, Some(Rgba { r: 0.0, g: 0.0, b: 0.0, a: 1.0 }));
     let layer = e.document(doc).unwrap().layers[0].id;
     let white = Rgba { r: 1.0, g: 1.0, b: 1.0, a: 1.0 };
-    let brush = BrushSettings { brush: "round".into(), size: 9.0, hardness: 1.0, spacing: 0.1, opacity: 1.0, incremental: false, hard: false, color: white, erase: false };
+    let brush = BrushSettings { mirror: Default::default(), aspect_ratio: 0.0, angle: 0.0, brush: "round".into(), size: 9.0, hardness: 1.0, spacing: 0.1, opacity: 1.0, incremental: false, hard: false, color: white, erase: false };
     let mut tx = e.transaction(doc, "Blob").unwrap();
     tx.execute(Command::StrokeBegin { doc, layer, brush }).unwrap();
     tx.execute(Command::StrokeSegment { doc, samples: vec![StrokeSample { pos: (255.0, 150.0), pressure: 1.0, tilt: (0.0, 0.0), time_ms: 0 }] }).unwrap();
@@ -554,7 +556,7 @@ fn prefix_cache_is_bit_identical_to_full_recompute() {
 
     // 筆劃(只改一小塊像素)。
     for (e, d) in [(&with, da), (&without, db)] {
-        let brush = BrushSettings { brush: "round".into(), size: 60.0, hardness: 1.0, spacing: 0.1, opacity: 1.0, incremental: false, hard: false, color: BLUE, erase: false };
+        let brush = BrushSettings { mirror: Default::default(), aspect_ratio: 0.0, angle: 0.0, brush: "round".into(), size: 60.0, hardness: 1.0, spacing: 0.1, opacity: 1.0, incremental: false, hard: false, color: BLUE, erase: false };
         let mut tx = e.transaction(d, "Stroke").unwrap();
         tx.execute(Command::StrokeBegin { doc: d, layer: ids[3], brush }).unwrap();
         let samples: Vec<_> = (0..40)
@@ -761,7 +763,7 @@ fn stroke_samples(x0: f32, n: u32) -> Vec<StrokeSample> {
 }
 
 fn brush() -> BrushSettings {
-    BrushSettings { brush: "round".into(), size: 30.0, hardness: 1.0, spacing: 0.1, opacity: 1.0, incremental: false, hard: false, color: RED, erase: false }
+    BrushSettings { mirror: Default::default(), aspect_ratio: 0.0, angle: 0.0, brush: "round".into(), size: 30.0, hardness: 1.0, spacing: 0.1, opacity: 1.0, incremental: false, hard: false, color: RED, erase: false }
 }
 
 #[test]
@@ -910,14 +912,16 @@ fn bucket_fill_fills_the_similar_area_inside_the_selection() {
     assert_eq!(e.document(doc).unwrap().history, before);
 }
 
-/// Pencil: the same brush mask as the paintbrush, but every covered pixel is fully painted.
+/// Pencil (`GIMP_BRUSH_HARD`, `gimp_brush_core_solidify_mask`): every pixel the brush mask touches is fully painted, at
+/// whole-pixel positions, so even the faintest rim pixel becomes full. The paintbrush stamps the sub-pixel version of the
+/// mask, whose faint rim rounds to "unpainted", so it shows no more pixels than the pencil.
 #[test]
 fn a_hard_brush_leaves_no_antialiased_pixels() {
     let e = MemEngine::new();
     let doc = new_doc(&e, 64, 64, Some(Rgba { r: 1.0, g: 1.0, b: 1.0, a: 1.0 }));
     let layer = e.document(doc).unwrap().layers[0].id;
     let stroke = |hard| {
-        let brush = BrushSettings { brush: "round".into(), size: 21.0, hardness: 0.5, spacing: 0.1, color: RED, erase: false, opacity: 1.0, incremental: false, hard };
+        let brush = BrushSettings { mirror: Default::default(), aspect_ratio: 0.0, angle: 0.0, brush: "round".into(), size: 21.0, hardness: 0.5, spacing: 0.1, color: RED, erase: false, opacity: 1.0, incremental: false, hard };
         let at = StrokeSample { pos: (32.3, 31.7), pressure: 1.0, tilt: (0.0, 0.0), time_ms: 0 };
         let mut tx = e.transaction(doc, "Stroke").unwrap();
         tx.execute(Command::StrokeBegin { doc, layer, brush }).unwrap();
@@ -933,7 +937,7 @@ fn a_hard_brush_leaves_no_antialiased_pixels() {
     let (hard_partial, hard) = stroke(true);
     assert!(soft_partial > 0);
     assert_eq!(hard_partial, 0);
-    assert_eq!(hard, soft, "the same pixels are covered");
+    assert!(soft > 0 && soft <= hard, "the pencil shows at least what the paintbrush shows: {soft} vs {hard}");
 }
 
 fn transform(e: &MemEngine, doc: DocId, layer: LayerId, matrix: [f32; 6], interpolation: Interpolation) {
@@ -1074,4 +1078,84 @@ fn a_transform_preview_does_not_change_the_document() {
     e.undo(doc).unwrap();
     e.redo(doc).unwrap();
     assert_eq!(shown(true), (255, 0), "history changes drop the preview");
+}
+
+/// Selecting from the floating layer anchors it first; the source then resolves to the layer it was anchored into
+/// instead of failing with `LayerNotFound`.
+#[test]
+fn a_selection_sourced_from_the_floating_layer_resolves_to_the_anchor_target() {
+    let e = MemEngine::new();
+    let doc = new_doc(&e, 64, 64, None);
+    let layer = e.document(doc).unwrap().layers[0].id;
+    let select = |shape| e.execute(Command::Select { doc, op: SelectionOp::Replace, shape });
+    select(SelectionShape::Rect(Rect::new(10, 20, 8, 8))).unwrap();
+    e.execute(Command::Fill { doc, layer, color: RED }).unwrap();
+    e.execute(Command::FloatSelection { doc, layer }).unwrap();
+    let floating = e.document(doc).unwrap().layers[0].id;
+    assert_ne!(floating, layer);
+
+    let wand = SelectionShape::Wand { layer: floating, at: Point { x: 12, y: 22 }, options: Default::default() };
+    select(wand).unwrap();
+    let d = e.document(doc).unwrap();
+    assert_eq!(d.layers.len(), 1, "the floating layer was anchored");
+    assert_eq!(d.selection_bounds, Some(Rect::new(10, 20, 8, 8)));
+
+    e.undo(doc).unwrap();
+    assert!(e.document(doc).unwrap().layers[0].floating);
+    select(SelectionShape::FromLayerAlpha(floating)).unwrap();
+    assert_eq!(e.document(doc).unwrap().selection_bounds, Some(Rect::new(10, 20, 8, 8)));
+}
+
+/// With a selection the preview shows the transformed pixels outside the layer's own bounds too, as the commit does
+/// (it floats the selection first and the floating layer takes the transformed bounds).
+#[test]
+fn a_selected_transform_preview_is_not_clipped_to_the_layer() {
+    let e = MemEngine::new();
+    let doc = new_doc(&e, 64, 64, None);
+    let layer = e.document(doc).unwrap().layers[0].id;
+    // The layer covers -50..14, so scaling the corner block by 3 reaches past its right and bottom edges.
+    let patch = LayerPatch { offset: Some(Point { x: -50, y: -50 }), ..Default::default() };
+    e.execute(Command::SetLayer { doc, layer, patch }).unwrap();
+    e.execute(Command::Select { doc, op: SelectionOp::Replace, shape: SelectionShape::Rect(Rect::new(0, 0, 10, 10)) }).unwrap();
+    e.execute(Command::Fill { doc, layer, color: RED }).unwrap();
+    let alpha_in_preview = |x: usize, y: usize| {
+        let request = RenderRequest { doc, level: 0, region: Rect::new(0, 0, 64, 64), format: DisplayFormat::Bgra8, output: ColorSpace::SRGB, include_pending: true, prefer_gpu: false };
+        let batch = e.render_tiles(&request, &[]).unwrap();
+        let TilePixels::Cpu(data) = &batch.tiles[0].pixels else { panic!("cpu tiles") };
+        data[(y * batch.tiles[0].width as usize + x) * 4 + 3]
+    };
+    let matrix = [3.0, 0.0, 0.0, 3.0, 0.0, 0.0];
+    e.preview_transform(doc, Some((layer, matrix, Interpolation::Linear))).unwrap();
+    let previewed = (alpha_in_preview(20, 20), alpha_in_preview(25, 25), alpha_in_preview(31, 31));
+    assert_eq!(previewed, (255, 255, 0));
+
+    transform(&e, doc, layer, matrix, Interpolation::Linear);
+    let flat = e.flatten(doc).unwrap();
+    let committed = |x: usize, y: usize| flat.data[(y * 64 + x) * 4 + 3];
+    assert_eq!((committed(20, 20), committed(25, 25), committed(31, 31)), previewed);
+}
+
+/// A 180 degree rotation has no off-diagonal terms but is not a scale.
+#[test]
+fn a_half_turn_is_labelled_rotate() {
+    let e = MemEngine::new();
+    let doc = new_doc(&e, 16, 16, None);
+    let layer = e.document(doc).unwrap().layers[0].id;
+    transform(&e, doc, layer, [-1.0, 0.0, 0.0, -1.0, 16.0, 16.0], Interpolation::None);
+    assert_eq!(e.undo_state(doc).unwrap().undo_label().map(str::to_owned).as_deref(), Some("Rotate"));
+    transform(&e, doc, layer, [2.0, 0.0, 0.0, 2.0, 0.0, 0.0], Interpolation::None);
+    assert_eq!(e.undo_state(doc).unwrap().undo_label().map(str::to_owned).as_deref(), Some("Scale"));
+}
+
+/// Pixel reads refuse empty and oversized requests instead of panicking or overflowing.
+#[test]
+fn layer_reads_reject_degenerate_sizes() {
+    let e = MemEngine::new();
+    let doc = new_doc(&e, 16, 16, None);
+    let layer = e.document(doc).unwrap().layers[0].id;
+    assert!(e.layer_preview(doc, layer, 0, 4).is_err());
+    assert!(e.layer_preview(doc, layer, 4, 0).is_err());
+    assert_eq!(e.layer_preview(doc, layer, 4, 4).unwrap().len(), 64);
+    assert!(e.read_layer(doc, layer, Rect::new(0, 0, 40_000, 40_000)).is_err());
+    assert_eq!(e.read_layer(doc, layer, Rect::new(0, 0, 4, 4)).unwrap().0.data.len(), 64);
 }

@@ -306,6 +306,37 @@ impl Selection {
         })
     }
 
+    /// 整個遮罩平移 `(dx, dy)`。對應 `gimp_channel_translate`(`app/core/gimpchannel.c`):只保留與畫布相交的部分,
+    /// 超出的被裁掉,空出來的地方是 0;位移已是整數(呼叫端用 `SIGNED_ROUND` 取整)。結果為空時回傳 `None`。
+    pub fn translate(&self, dx: i32, dy: i32) -> Option<Selection> {
+        let b = self.bounds;
+        let area = Rect::new(b.x.saturating_add(dx), b.y.saturating_add(dy), b.w, b.h);
+        let canvas = Rect::new(0, 0, self.size.w, self.size.h);
+        Self::from_rows(self.size, area, |y, x0, out| {
+            let sy = y - dy;
+            for (i, o) in out.iter_mut().enumerate() {
+                let sx = x0 + i as i32 - dx;
+                let inside = sx >= canvas.x && sy >= canvas.y && sx < canvas.w as i32 && sy < canvas.h as i32;
+                *o = if inside { self.get(sx, sy) } else { 0 };
+            }
+        })
+    }
+
+    /// 換成新的畫布 `rect`(舊文件座標,可超出舊畫布):新座標 `(x, y)` 取舊座標 `(x + rect.x, y + rect.y)` 的值,
+    /// 舊畫布之外是 0。對應 `gimp_image_crop` 對選取遮罩做的 `gimp_item_resize(..., -x, -y)`。結果為空時回傳 `None`。
+    pub fn cropped(&self, rect: Rect) -> Option<Selection> {
+        let new_size = Size { w: rect.w, h: rect.h };
+        let old = self.size;
+        Self::from_rows(new_size, Rect::new(0, 0, rect.w, rect.h), |y, x0, out| {
+            let sy = y.saturating_add(rect.y);
+            for (i, o) in out.iter_mut().enumerate() {
+                let sx = (x0 + i as i32).saturating_add(rect.x);
+                let inside = sx >= 0 && sy >= 0 && sx < old.w as i32 && sy < old.h as i32;
+                *o = if inside { self.get(sx, sy) } else { 0 };
+            }
+        })
+    }
+
     /// 在 `area`(文件座標)內逐像素計算遮罩值,範圍外為 0。
     pub fn from_fn(size: Size, area: Rect, mut f: impl FnMut(i32, i32) -> u8) -> Option<Selection> {
         Self::from_rows(size, area, |y, x0, out| {
@@ -955,7 +986,7 @@ pub trait PixelSource {
     fn get(&mut self, x: i32, y: i32) -> Option<[u8; 4]>;
 }
 
-/// 以圖層座標讀像素,快取最近一個分塊(掃描線演算法的存取有很好的區域性)。
+/// 每 `step`×`step` 個文件像素取格子中央的一個,給低解析度預覽用。
 pub struct Sampled<'a> {
     pub inner: &'a mut dyn PixelSource,
     /// `inner` 左上角的文件座標。
@@ -967,7 +998,6 @@ pub struct Sampled<'a> {
     pub size: Size,
 }
 
-/// 每 `step`×`step` 個文件像素取格子中央的一個,給低解析度預覽用。
 impl PixelSource for Sampled<'_> {
     fn size(&self) -> (i32, i32) {
         (self.size.w as i32, self.size.h as i32)
@@ -986,6 +1016,7 @@ impl PixelSource for Sampled<'_> {
     }
 }
 
+/// 以圖層座標讀像素,快取最近一個分塊(掃描線演算法的存取有很好的區域性)。
 pub struct LayerPixels<'a> {
     layer: &'a Layer,
     cached: Option<(TileCoord, Option<&'a [u8]>)>,

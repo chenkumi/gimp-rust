@@ -115,6 +115,18 @@ pub trait Engine: Send + Sync {
 
     /// 所有已註冊的程序(內建 + 外掛),含參數規格與選單路徑。
     fn procedures(&self) -> Vec<ProcedureInfo>;
+
+    // ── 筆刷資源(全域,不屬於任何文件)─────────────────
+
+    /// 登錄一支筆刷(`.gbr` 檔的位元組),之後 `BrushSettings::brush` 可用它的名稱。同名的取代舊的。
+    /// 不支援筆刷檔的實作回傳 `UnsupportedFormat`。
+    fn register_brush(&self, _gbr: &[u8]) -> Result<crate::model::BrushInfo> {
+        Err(crate::EngineError::UnsupportedFormat("brush files".into()))
+    }
+    /// 已登錄的筆刷(不含內建的 `"round"` 生成式圓形筆刷)。
+    fn brushes(&self) -> Vec<crate::model::BrushInfo> {
+        Vec::new()
+    }
     fn formats(&self) -> Vec<FormatInfo>;
 
     /// 匯出前預覽:以指定格式輸出這份文件會遺失哪些內容。空 = 無損。

@@ -2,27 +2,34 @@
 
 pub mod bucket_fill;
 pub mod color_picker;
+pub mod crop_tool;
+pub mod free_select;
 pub mod flip_tool;
 pub mod magnify;
 pub mod move_tool;
 pub mod options;
 pub mod paint;
 pub mod select;
+pub mod transform_frame;
 pub mod transform_tool;
 
 use crate::tool::ToolRegistry;
 
 /// Registers the built-in tools in toolbox order (GIMP's order: selection tools first, then the paint tools).
 pub fn register_all(reg: &mut ToolRegistry) {
+    // Move, Rotate and Scale share one pending transformation while there is a selection.
+    let frame = transform_frame::new_shared();
     reg.register(select::rect_select_info(), Box::new(|| Box::new(select::ShapeSelectTool::rect()))).expect("unique id");
     reg.register(select::ellipse_select_info(), Box::new(|| Box::new(select::ShapeSelectTool::ellipse()))).expect("unique id");
+    reg.register(free_select::free_select_info(), Box::new(|| Box::new(free_select::FreeSelectTool::new()))).expect("unique id");
     reg.register(select::fuzzy_select_info(), Box::new(|| Box::new(select::FuzzySelectTool::new()))).expect("unique id");
     reg.register(select::by_color_select_info(), Box::new(|| Box::new(select::FuzzySelectTool::by_color()))).expect("unique id");
     reg.register(color_picker::color_picker_info(), Box::new(|| Box::new(color_picker::ColorPickerTool::new()))).expect("unique id");
     reg.register(magnify::magnify_info(), Box::new(|| Box::new(magnify::MagnifyTool::new()))).expect("unique id");
-    reg.register(move_tool::move_info(), Box::new(|| Box::new(move_tool::MoveTool::new()))).expect("unique id");
-    reg.register(transform_tool::rotate_info(), Box::new(|| Box::new(transform_tool::TransformTool::rotate()))).expect("unique id");
-    reg.register(transform_tool::scale_info(), Box::new(|| Box::new(transform_tool::TransformTool::scale()))).expect("unique id");
+    reg.register(move_tool::move_info(), { let f = frame.clone(); Box::new(move || Box::new(move_tool::MoveTool::new(f.clone()))) }).expect("unique id");
+    reg.register(transform_tool::rotate_info(), { let f = frame.clone(); Box::new(move || Box::new(transform_tool::TransformTool::rotate(f.clone()))) }).expect("unique id");
+    reg.register(transform_tool::scale_info(), { let f = frame.clone(); Box::new(move || Box::new(transform_tool::TransformTool::scale(f.clone()))) }).expect("unique id");
+    reg.register(crop_tool::crop_info(), Box::new(|| Box::new(crop_tool::CropTool::new()))).expect("unique id");
     reg.register(flip_tool::flip_info(), Box::new(|| Box::new(flip_tool::FlipTool::new()))).expect("unique id");
     reg.register(bucket_fill::bucket_fill_info(), Box::new(|| Box::new(bucket_fill::BucketFillTool::new()))).expect("unique id");
     reg.register(paint::paintbrush_info(), Box::new(|| Box::new(paint::PaintTool::paintbrush()))).expect("unique id");

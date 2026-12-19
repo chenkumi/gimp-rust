@@ -18,25 +18,48 @@ use std::time::{Duration, Instant};
 
 use app_core::tool::action::clamp_pan;
 use app_core::tool::builtin::magnify::MAGNIFY;
-use app_core::tool::builtin::{bucket_fill, color_picker, flip_tool, magnify, move_tool, paint, select, transform_tool};
+use app_core::tool::builtin::{bucket_fill, color_picker, crop_tool, flip_tool, free_select, magnify, move_tool, paint, select, transform_tool};
 use app_core::tool::{ToolId, ViewAction};
-use app_core::{Intent, LayerRow, Model, Scenario, Session, StabilizerKind, Viewport, image_size_from_env};
+use app_core::{Intent, LayerRow, Model, Scenario, Session, StabilizerKind, Tab, Viewport, Workspace, image_size_from_env};
 use icons::icon;
 use nsh_base::{ColorChannel, ColorPickerEvent, ColorSpace, SliderValue, button, color_area, color_field, color_picker as color_picker_widget, color_slider, number_input, popover, slider};
 use theme::*;
 use nsh_core::element::ImageSrc;
 use nsh_core::geometry::{Axis, Bounds, Points};
+use nsh_core::file_dialog::FileFilter;
 use nsh_core::{JsonValue, element::desktop::window as app_window, prelude::*};
 use nsh_gpu::GpuViewExt;
 use renderer::CanvasRenderer;
 
-static SESSION: OnceLock<Session> = OnceLock::new();
+static WORKSPACE: OnceLock<Workspace> = OnceLock::new();
 /// Why `--open` fell back to the demo document.
 static OPEN_ERROR: OnceLock<String> = OnceLock::new();
 
-/// The engine session, shared by the UI thread and the render thread.
-pub fn session() -> &'static Session {
-    SESSION.get_or_init(|| {
+/// The open documents (tabs), shared by the UI thread and the render thread.
+pub fn workspace() -> &'static Workspace {
+    WORKSPACE.get_or_init(|| {
+        let s = new_session();
+        prepare_session(&s);
+        Workspace::new(s)
+    })
+}
+
+/// The active document's session (a cheap shared handle).
+pub fn session() -> Session {
+    workspace().active()
+}
+
+/// Brush files (`.gbr`): `GIMP_RUST_BRUSHES`, else a `brushes` folder next to where the program runs.
+fn prepare_session(s: &Session) {
+    let dir = std::env::var_os("GIMP_RUST_BRUSHES").map(std::path::PathBuf::from).unwrap_or_else(|| "brushes".into());
+    let n = s.load_brush_dir(&dir);
+    if n > 0 {
+        eprintln!("{n} brushes loaded from {}", dir.display());
+    }
+}
+
+fn new_session() -> Session {
+    {
         let (w, h) = image_size_from_env();
         let t = Instant::now();
         // `--open <png>`: start on that file (File > Open starts another window this way).
@@ -50,11 +73,70 @@ pub fn session() -> &'static Session {
                 }
             }
         }
+        if let Some(spec) = args.iter().position(|a| a == "--new").and_then(|i| args.get(i + 1)) {
+            if let Some((size, res, unit, transparent)) = parse_new_spec(spec) {
+                let bg = (!transparent).then_some(gimp_engine::Rgba { r: 1.0, g: 1.0, b: 1.0, a: 1.0 });
+                return Session::new_blank(size, res, unit, bg);
+            }
+            eprintln!("bad --new value: {spec}");
+        }
         let s = Session::new(w, h);
         eprintln!("session ready in {:.0} ms ({w}x{h})", t.elapsed().as_secs_f32() * 1e3);
         s
-    })
+    }
 }
+
+/// `WxH@PPI:unit:bg` (File > New starts another window with this): `bg` is `white` or `transparent`.
+fn new_spec(size: (u32, u32), res: gimp_engine::Resolution, unit: gimp_engine::Unit, transparent: bool) -> String {
+    format!("{}x{}@{}:{}:{}", size.0, size.1, res.x, unit.abbreviation(), if transparent { "transparent" } else { "white" })
+}
+
+fn parse_new_spec(spec: &str) -> Option<((u32, u32), gimp_engine::Resolution, gimp_engine::Unit, bool)> {
+    let (size, rest) = spec.split_once('@')?;
+    let (w, h) = size.split_once('x')?;
+    let mut it = rest.split(':');
+    let ppi: f64 = it.next()?.parse().ok()?;
+    let unit = gimp_engine::Unit::ALL.into_iter().find(|u| Some(u.abbreviation()) == it.next())?;
+    let transparent = it.next()? == "transparent";
+    let range = gimp_engine::model::MIN_RESOLUTION..=gimp_engine::model::MAX_RESOLUTION;
+    if !range.contains(&ppi) {
+        return None;
+    }
+    let (w, h): (u32, u32) = (w.parse().ok()?, h.parse().ok()?);
+    (w >= 1 && h >= 1).then_some(((w, h), gimp_engine::Resolution { x: ppi, y: ppi }, unit, transparent))
+}
+
+/// Settings > Layout fields: `None` until edited (the fields then show the document's values).
+#[derive(Clone, Default, PartialEq)]
+struct LayoutDraft {
+    w: Option<f64>,
+    h: Option<f64>,
+    xres: Option<f64>,
+    yres: Option<f64>,
+    unit: Option<gimp_engine::Unit>,
+}
+
+#[derive(Clone, Default, PartialEq)]
+struct SettingsOpen(bool);
+
+/// File > New fields.
+#[derive(Clone, PartialEq)]
+struct NewDraft {
+    w: f64,
+    h: f64,
+    ppi: f64,
+    unit: gimp_engine::Unit,
+    transparent: bool,
+}
+
+impl Default for NewDraft {
+    fn default() -> Self {
+        Self { w: 1920.0, h: 1080.0, ppi: 300.0, unit: gimp_engine::Unit::Inch, transparent: false }
+    }
+}
+
+#[derive(Clone, Default, PartialEq)]
+struct NewOpen(bool);
 
 /// UI-thread viewport in points. `None` = not touched by the user yet, show "fit".
 #[derive(Clone, Default, PartialEq)]
@@ -72,15 +154,17 @@ struct Hud(String);
 #[derive(Clone, Default, PartialEq)]
 struct ModelSig(Model);
 
-/// Rubber band of the selection drag in image coordinates: `[kind (0 rect, 1 ellipse), x0, y0, x1, y1]`.
+/// Rubber band of the selection drag in image coordinates: `[kind (0 rect, 1 ellipse, 2 rounded rect), x0, y0, x1, y1, radius]`.
 #[derive(Clone, Default, PartialEq)]
-struct Rubber(Option<[f32; 5]>);
+struct Rubber(Option<[f32; 6]>);
 
 /// Lines and handles of the active tool in image coordinates (the transform tools' outline).
 #[derive(Clone, Default, PartialEq)]
 struct Guides {
     lines: Vec<Vec<[f32; 2]>>,
     handles: Vec<[f32; 2]>,
+    /// The rectangle that is not darkened (`[x0, y0, x1, y1]`), image coordinates.
+    shade: Option<[f32; 4]>,
 }
 
 /// The typed values of the active tool's pending operation.
@@ -90,6 +174,49 @@ struct Fields(Vec<app_core::tool::ToolField>);
 /// A colour chooser is open: letters typed into its field are not tool shortcuts.
 #[derive(Clone, Default, PartialEq)]
 struct ChooserOpen(bool);
+
+/// What the Image > Canvas size fields hold: the size follows the image until the user types one.
+#[derive(Clone, Default, PartialEq)]
+struct CanvasDraft {
+    w: Option<f64>,
+    h: Option<f64>,
+    ox: f64,
+    oy: f64,
+}
+
+/// The canvas size the fields show: the typed one, or the image's.
+fn canvas_size(d: &CanvasDraft) -> (i64, i64) {
+    let (w, h) = session().image_size();
+    (d.w.unwrap_or(w as f64).round() as i64, d.h.unwrap_or(h as f64).round() as i64)
+}
+
+/// What the Image > Configure Grid fields hold: `None` until one is edited (the fields then show the image's grid).
+#[derive(Clone, Default, PartialEq)]
+struct GridDraft(Option<gimp_engine::Grid>);
+
+fn grid_draft() -> gimp_engine::Grid {
+    global::<GridDraft>().get().0.unwrap_or_else(|| model().grid)
+}
+
+/// What the Image > Guides fields hold (position in pixels, and in percent of the image size).
+#[derive(Clone, PartialEq)]
+struct GuideDraft {
+    position: f64,
+    percent: f64,
+}
+
+impl Default for GuideDraft {
+    fn default() -> Self {
+        Self { position: 0.0, percent: 50.0 }
+    }
+}
+
+/// What the Layer > Offset fields hold.
+#[derive(Clone, Default, PartialEq)]
+struct OffsetDraft {
+    x: f64,
+    y: f64,
+}
 
 /// Zoom of the view in percent (reported by the render thread).
 #[derive(Clone, Default, PartialEq)]
@@ -101,13 +228,18 @@ struct EditBg(bool);
 
 /// The tool each toolbox group last showed (index into its tools).
 #[derive(Clone, Default, PartialEq)]
-struct Recent([usize; 9]);
+struct Recent([usize; 13]);
 
 /// Toolbox groups: one button each, showing the tool used last; the property bar's first slot switches within a group.
-const GROUPS: [&[&str]; 9] = [
+const GROUPS: [&[&str]; 13] = [
+    // Fixed shapes (rectangle, ellipse; later polygon and the like), then the region selects (wand, by colour; later others).
+    &[select::RECT_SELECT, select::ELLIPSE_SELECT, free_select::FREE_SELECT],
+    &[select::FUZZY_SELECT, select::BY_COLOR_SELECT],
     &[move_tool::MOVE],
-    &[select::RECT_SELECT, select::ELLIPSE_SELECT, select::FUZZY_SELECT, select::BY_COLOR_SELECT],
-    &[transform_tool::ROTATE, transform_tool::SCALE, flip_tool::FLIP],
+    &[transform_tool::ROTATE],
+    &[transform_tool::SCALE],
+    &[flip_tool::FLIP],
+    &[crop_tool::CROP],
     &[paint::PAINTBRUSH],
     &[paint::PENCIL],
     &[paint::ERASER],
@@ -121,11 +253,13 @@ fn tool_icon(id: &str) -> &'static str {
         move_tool::MOVE => "move",
         select::RECT_SELECT => "select-rect",
         select::ELLIPSE_SELECT => "select-ellipse",
+        free_select::FREE_SELECT => "select-free",
         select::FUZZY_SELECT => "select-fuzzy",
         select::BY_COLOR_SELECT => "select-color",
         transform_tool::ROTATE => "rotate",
         transform_tool::SCALE => "scale",
         flip_tool::FLIP => "flip",
+        crop_tool::CROP => "crop",
         paint::PAINTBRUSH => "brush",
         paint::PENCIL => "pencil",
         paint::ERASER => "eraser",
@@ -157,16 +291,51 @@ struct FileStatus(String);
 #[derive(Clone, Default, PartialEq)]
 struct Folded(u8);
 
-/// Counts close requests that need the "discard changes?" question.
+/// The "discard changes?" question is showing.
 #[derive(Clone, Default, PartialEq)]
-struct CloseAsk(u32);
+struct CloseOpen(bool);
 
-/// Closes the window, asking first when the document has unsaved changes.
+/// What the close question is about: one tab, or the whole window (`None`).
+#[derive(Clone, Default, PartialEq)]
+struct CloseTarget(Option<usize>);
+
+/// The tab strip: every document and the index of the active one.
+#[derive(Clone, Default, PartialEq)]
+struct Tabs(Vec<Tab>, usize);
+
+fn ask_close(target: Option<usize>) {
+    global::<CloseTarget>().set(CloseTarget(target));
+    global::<CloseOpen>().set(CloseOpen(true));
+}
+
+/// Closes the window, asking first when any document has unsaved changes.
 fn request_close() {
-    if model().dirty {
-        global::<CloseAsk>().set(CloseAsk(global::<CloseAsk>().get().0 + 1));
+    if workspace().tabs().iter().any(|t| t.dirty) {
+        ask_close(None);
     } else {
         nsh_core::element::desktop::quit();
+    }
+}
+
+/// Closes one tab (asking first when it has unsaved changes); closing the last one closes the window.
+fn close_tab(index: usize) {
+    let ws = workspace();
+    if ws.tabs().get(index).is_some_and(|t| t.dirty) {
+        ask_close(Some(index));
+    } else if !ws.close(index) {
+        nsh_core::element::desktop::quit();
+    }
+}
+
+fn confirm_close() {
+    global::<CloseOpen>().set(CloseOpen(false));
+    match global::<CloseTarget>().get().0 {
+        Some(i) => {
+            if !workspace().close(i) {
+                nsh_core::element::desktop::quit();
+            }
+        }
+        None => nsh_core::element::desktop::quit(),
     }
 }
 
@@ -196,8 +365,32 @@ fn store_user_vp(mut v: Viewport) {
 
 /// Pumps engine events and publishes the model to the UI signal when it changed.
 fn refresh_model() {
+    // Another document became the active one: show it whole, and drop what belonged to the previous one.
+    thread_local! {
+        static LAST_EPOCH: Cell<u64> = const { Cell::new(0) };
+    }
+    let ws = workspace();
+    if LAST_EPOCH.replace(ws.epoch()) != ws.epoch() {
+        global::<Vp>().set(Vp(None));
+        global::<Drag>().set(Drag(None));
+        global::<LayoutDraft>().set(LayoutDraft::default());
+        global::<GridDraft>().set(GridDraft(None));
+        global::<CanvasDraft>().set(CanvasDraft::default());
+    }
+    let tabs = Tabs(ws.tabs(), ws.active_index());
+    if global::<Tabs>().get() != tabs {
+        global::<Tabs>().set(tabs);
+    }
     let s = session();
     s.pump();
+    // A crop changes the image size: show the whole image again instead of an arbitrary part of the old one.
+    thread_local! {
+        static LAST_SIZE: Cell<(u32, u32)> = const { Cell::new((0, 0)) };
+    }
+    let size = s.image_size();
+    if LAST_SIZE.replace(size) != size {
+        global::<Vp>().set(Vp(None));
+    }
     // Zoom requests of the active tool.
     for action in s.take_view_actions() {
         apply_view_action(action);
@@ -458,6 +651,16 @@ fn handle_key(e: &nsh_core::KeyEvent) {
         refresh_model();
         return;
     }
+    // GIMP: Ctrl+Z undo, Ctrl+Y or Ctrl+Shift+Z redo (the tool gets the first chance, see `Session::dispatch`).
+    if (m.ctrl || m.cmd) && !m.alt && !global::<ChooserOpen>().get().0 {
+        match (&*e.code, m.shift) {
+            ("KeyZ", false) => dispatch(Intent::Undo),
+            ("KeyZ", true) | ("KeyY", false) => dispatch(Intent::Redo),
+            // GIMP: Ctrl+I inverts the selection (Select > Invert).
+            ("KeyI", false) => dispatch(Intent::SelectInvert),
+            _ => {}
+        }
+    }
     if m.ctrl || m.alt || m.cmd || global::<ChooserOpen>().get().0 {
         return;
     }
@@ -506,13 +709,15 @@ fn set_stabilizer(k: StabilizerKind) {
     set_option("stabilizer", gimp_engine::Value::String(app_core::tool::builtin::options::stabilizer_name(k).into()));
 }
 
-/// Hands the active tool's rubber band to the renderer (`[kind, x0, y0, x1, y1]`, kind 0 rectangle, 1 ellipse).
+/// Hands the active tool's rubber band to the renderer (`[kind, x0, y0, x1, y1, radius]`, kind 0 rectangle, 1 ellipse,
+/// 2 rectangle with rounded corners).
 fn publish_rubber() {
     use app_core::tool::OverlayShape;
     let s = session();
     let band = s.host().overlay().shapes.iter().find_map(|(_, shape)| match *shape {
-        OverlayShape::Rect { from, to } => Some([0.0, from.0, from.1, to.0, to.1]),
-        OverlayShape::Ellipse { from, to } => Some([1.0, from.0, from.1, to.0, to.1]),
+        OverlayShape::Rect { from, to } => Some([0.0, from.0, from.1, to.0, to.1, 0.0]),
+        OverlayShape::Ellipse { from, to } => Some([1.0, from.0, from.1, to.0, to.1, 0.0]),
+        OverlayShape::RoundRect { from, to, radius } => Some([2.0, from.0, from.1, to.0, to.1, radius]),
         _ => None,
     });
     let mut guides = Guides::default();
@@ -524,7 +729,20 @@ fn publish_rubber() {
                 guides.lines.push(line);
             }
             OverlayShape::Handle { at, .. } | OverlayShape::Crosshair { at } => guides.handles.push([at.0, at.1]),
+            OverlayShape::Shade { keep } => guides.shade = Some([keep.0 .0, keep.0 .1, keep.1 .0, keep.1 .1]),
             _ => {}
+        }
+    }
+    // The image's guides; the ones a drag holds are drawn from the drag's own overlay.
+    if !model().hide_guides {
+        let (w, h) = s.image_size();
+        let held = s.dragged_guides();
+        for g in model().guides.iter().filter(|g| !held.contains(&g.id)) {
+            let p = g.position as f32;
+            guides.lines.push(match g.orientation {
+                gimp_engine::Orientation::Horizontal => vec![[0.0, p], [w as f32, p]],
+                gimp_engine::Orientation::Vertical => vec![[p, 0.0], [p, h as f32]],
+            });
         }
     }
     if global::<Rubber>().get().0 != band {
@@ -595,7 +813,7 @@ fn pending_fields() -> impl IntoElement {
         .child(action("Cancel", app_core::tool::Key::Escape))
 }
 
-/// One option of the active tool in the property bar: a toggle, or a number with - / + buttons.
+/// One option of the active tool in the property bar: a toggle, a choice, or a number typed into an input.
 fn option_widget(item: ReadSignal<app_core::OptionRow>, _index: ReadSignal<usize>) -> impl IntoElement {
     use app_core::OptionValue;
     let toggle = view().child(
@@ -612,24 +830,36 @@ fn option_widget(item: ReadSignal<app_core::OptionRow>, _index: ReadSignal<usize
             })
             .child(text(move || item.get().label).text_color(rgb(TEXT))),
     );
-    let step = move |dir: f64| {
-        if let OptionValue::Float { value, min, max } = item.get().value {
-            let step = if max - min >= 100.0 { 5.0 } else { (max - min) / 20.0 };
-            session().set_tool_option(&item.get().name, gimp_engine::Value::Float((value + dir * step).clamp(min, max)));
-            refresh_model();
-        }
-    };
+    // A number is typed into an input (the value is clamped to the option's range, decimals are allowed).
     let number = view()
         .flex_row()
         .items_center()
         .gap_1()
-        .child(text(move || match item.get().value {
-            OptionValue::Float { value, .. } => format!("{} {:.0}", item.get().label, value),
-            _ => String::new(),
-        })
-        .text_color(rgb(TEXT)))
-        .child(button().px(px(8.0)).py(px(4.0)).rounded(px(4.0)).bg(rgb(BTN)).on_press(move || step(-1.0)).child(text(|| "-").text_color(rgb(TEXT))))
-        .child(button().px(px(8.0)).py(px(4.0)).rounded(px(4.0)).bg(rgb(BTN)).on_press(move || step(1.0)).child(text(|| "+").text_color(rgb(TEXT))));
+        .child(text(move || item.get().label).text_color(rgb(TEXT)))
+        .child(
+            number_input()
+                .value(move || match item.get().value {
+                    OptionValue::Float { value, .. } => Some(value),
+                    _ => None,
+                })
+                .min(match item.get_untracked().value {
+                    OptionValue::Float { min, .. } => Some(min),
+                    _ => None,
+                })
+                .max(match item.get_untracked().value {
+                    OptionValue::Float { max, .. } => Some(max),
+                    _ => None,
+                })
+                .input_style(|s| s.w(px(72.0)).text_color(rgb(TEXT)).bg(rgb(BTN)))
+                .on_change(move |v: &Option<f64>| {
+                    if let Some(v) = *v {
+                        set_option(&item.get_untracked().name, gimp_engine::Value::Float(v));
+                    }
+                })
+                // Keys typed here are not tool shortcuts.
+                .on_focus(|| global::<ChooserOpen>().set(ChooserOpen(true)))
+                .on_blur(|| global::<ChooserOpen>().set(ChooserOpen(false))),
+        );
     let choices = move || {
         let row = item.get();
         match row.value {
@@ -986,6 +1216,32 @@ fn brush_fields() -> impl IntoElement {
 }
 
 /// The brush options the property bar has no room for.
+/// Moves a mirror axis (document pixels; GIMP ignores positions outside the image).
+fn set_mirror_axis(x: Option<f64>, y: Option<f64>) {
+    let (w, h) = session().image_size();
+    let mut m = model().mirror;
+    if let Some(x) = x.filter(|x| (0.0..w as f64).contains(x)) {
+        m.x = x;
+    }
+    if let Some(y) = y.filter(|y| (0.0..h as f64).contains(y)) {
+        m.y = y;
+    }
+    dispatch(Intent::SetMirror(m));
+}
+
+/// A toggle of the mirror symmetry (the axes sit in the middle of the canvas until moved).
+fn mirror_chip(label: &'static str, field: fn(&mut gimp_engine::command::Mirror) -> &mut bool, get: fn(&gimp_engine::command::Mirror) -> bool) -> impl IntoElement {
+    chip(
+        move || label.to_string(),
+        move || get(&model().mirror),
+        move || {
+            let mut m = model().mirror;
+            *field(&mut m) = !get(&m);
+            dispatch(Intent::SetMirror(m));
+        },
+    )
+}
+
 fn brush_more() -> impl IntoElement {
     let open = signal(false);
     let stabilizer = |label: &'static str, k: StabilizerKind| chip(move || label.to_string(), move || model().stabilizer == k, move || set_stabilizer(k));
@@ -996,6 +1252,26 @@ fn brush_more() -> impl IntoElement {
         .child(value_field("Spacing", "%", || (model().brush_spacing * 100.0).round() as f64, (1.0, 5000.0), 200.0, |v| {
             set_option("spacing", gimp_engine::Value::Float(v / 100.0))
         }))
+        .child(value_field("Aspect ratio", "", || model().brush_aspect as f64, (-20.0, 20.0), 100.0, |v| {
+            set_option("aspect-ratio", gimp_engine::Value::Float(v))
+        }))
+        .child(value_field("Angle", "°", || model().brush_angle as f64, (-180.0, 180.0), 100.0, |v| {
+            set_option("angle", gimp_engine::Value::Float(v))
+        }))
+        .child(when(
+            || model().brush_names.len() > 1,
+            || {
+                let pick = |label: String, name: String| {
+                    let (n1, n2) = (name.clone(), name);
+                    chip(move || label.clone(), move || model().brush_name == n1, move || dispatch(Intent::PickBrush(n2.clone())))
+                };
+                // The names come from the library; the row is rebuilt when they change.
+                view().flex_row().flex_wrap().gap_1().child(each(|| model().brush_names.clone(), |n: &String| n.clone(), move |n: ReadSignal<String>, _i: ReadSignal<usize>| {
+                    let n = n.get_untracked();
+                    pick(if n == "round" { "Round".to_string() } else { n.clone() }, n)
+                }))
+            },
+        ))
         .child(chip(
             || "Lock to view".into(),
             || model().brush_lock_to_view,
@@ -1005,6 +1281,25 @@ fn brush_more() -> impl IntoElement {
             || "Incremental".into(),
             || model().brush_incremental,
             || set_option("incremental", gimp_engine::Value::Bool(!model().brush_incremental)),
+        ))
+        .child(text(|| "Mirror").text_color(rgb(MUTED)))
+        .child(
+            view()
+                .flex_row()
+                .flex_wrap()
+                .gap_1()
+                .child(mirror_chip("Horizontal", |m| &mut m.horizontal, |m| m.horizontal))
+                .child(mirror_chip("Vertical", |m| &mut m.vertical, |m| m.vertical))
+                .child(mirror_chip("Central", |m| &mut m.point, |m| m.point))
+                .child(mirror_chip("Keep brush", |m| &mut m.disable_transform, |m| m.disable_transform)),
+        )
+        .child(when(
+            || model().mirror.vertical || model().mirror.point,
+            || value_field("Axis X", "px", || model().mirror.x, (0.0, 100_000.0), 100.0, |v| set_mirror_axis(Some(v), None)),
+        ))
+        .child(when(
+            || model().mirror.horizontal || model().mirror.point,
+            || value_field("Axis Y", "px", || model().mirror.y, (0.0, 100_000.0), 100.0, |v| set_mirror_axis(None, Some(v))),
         ))
         .child(text(|| "Stroke").text_color(rgb(MUTED)))
         .child(
@@ -1018,6 +1313,38 @@ fn brush_more() -> impl IntoElement {
                 .child(stabilizer("Smooth+Curve", StabilizerKind::SmoothCurve)),
         );
     popup(open, chip(|| "More".into(), || false, || {}), content)
+}
+
+const RULER: f32 = 14.0;
+
+/// A ruler strip: dragging from it creates a guide (the top one a horizontal guide, the left one a vertical guide). The
+/// strip sits right beside the canvas, so the canvas position is the touch position shifted by the strip's thickness.
+fn ruler(orientation: gimp_engine::Orientation) -> impl IntoElement {
+    let strip = view().bg(rgb(PANEL));
+    let strip = match orientation {
+        gimp_engine::Orientation::Horizontal => strip.h(px(RULER)).flex_1(),
+        gimp_engine::Orientation::Vertical => strip.w(px(RULER)),
+    };
+    strip.on_touch(move |e: &nsh_core::TouchEvent| {
+        use nsh_core::TouchPhase;
+        let Some(p) = e.points.iter().find(|p| p.changed).or(e.points.first()) else { return };
+        let (x, y) = (p.location.x.0, p.location.y.0);
+        let at = match orientation {
+            gimp_engine::Orientation::Horizontal => (x, y - RULER),
+            gimp_engine::Orientation::Vertical => (x - RULER, y),
+        };
+        let img = effective_vp().screen_to_image(at.0, at.1);
+        let s = session();
+        match e.phase {
+            TouchPhase::Start => {
+                s.guide_new_begin(orientation);
+                s.guide_drag_to(img);
+            }
+            TouchPhase::Move => s.guide_drag_to(img),
+            TouchPhase::End => s.guide_drag_end(img),
+            _ => s.guide_drag_cancel(),
+        }
+    })
 }
 
 /// One toolbox group: shows the tool used last in it and picks that tool. A group with several tools has a small
@@ -1309,71 +1636,280 @@ fn export_png() {
     });
 }
 
-/// Picks a PNG and opens it in another window of this program (this window's document stays as it is).
-fn open_png() {
+/// File > Save: writes the XCF the document lives in, or asks where when it has none yet.
+fn save_xcf() {
+    match model().file {
+        Some(path) => start_save(path.into()),
+        None => save_xcf_as(),
+    }
+}
+
+/// Saves in a background task; the outcome ("Saved" or the error) shows as the session's message, so an older file note
+/// must not cover it.
+fn start_save(path: std::path::PathBuf) {
+    global::<FileStatus>().set(FileStatus(String::new()));
+    session().save(path);
+}
+
+fn save_xcf_as() {
     let _ = spawn(async move {
         let picked = FileDialog::new()
-            .title("Open PNG")
+            .title("Save as XCF")
+            .button_label("Save")
+            .file_name(format!("{}.xcf", model().doc_name))
+            .filter(FileFilter::new("GIMP image", ["xcf"]))
+            .save_file()
+            .await;
+        match picked {
+            Ok(Some(mut path)) => {
+                if path.extension().is_none() {
+                    path.set_extension("xcf");
+                }
+                start_save(path);
+            }
+            Ok(None) => {}
+            Err(e) => global::<FileStatus>().set(FileStatus(format!("Save failed: {e}"))),
+        }
+    });
+}
+
+/// A new tab with a blank document from the File > New fields.
+fn create_new() {
+    let d = global::<NewDraft>().get();
+    let res = gimp_engine::Resolution { x: d.ppi, y: d.ppi };
+    let bg = (!d.transparent).then_some(gimp_engine::Rgba { r: 1.0, g: 1.0, b: 1.0, a: 1.0 });
+    let size = (d.w.max(1.0) as u32, d.h.max(1.0) as u32);
+    let s = Session::new_blank(size, res, d.unit, bg);
+    prepare_session(&s);
+    workspace().add(s);
+    global::<NewOpen>().set(NewOpen(false));
+}
+
+/// Picks files and opens each in a new tab (a document that fails to open leaves the others as they are).
+fn open_files() {
+    let _ = spawn(async move {
+        let picked = FileDialog::new()
+            .title("Open")
             .button_label("Open")
-            .filter(FileFilter::new("PNG image", ["png"]))
-            .open_file()
+            .filter(FileFilter::new("GIMP image or PNG", ["xcf", "png"]))
+            .open_files()
             .await;
         let note = match picked {
-            Ok(Some(path)) => {
-                let started = std::env::current_exe().and_then(|exe| std::process::Command::new(exe).arg("--open").arg(&path).spawn());
-                match started {
-                    Ok(_) => format!("Opening {} in a new window", path.display()),
-                    Err(e) => format!("Open failed: {e}"),
+            Ok(paths) if !paths.is_empty() => {
+                let mut note = String::new();
+                for path in paths {
+                    match Session::open(path.clone()) {
+                        Ok(s) => {
+                            prepare_session(&s);
+                            workspace().add(s);
+                            note = format!("Opened {}", path.display());
+                        }
+                        Err(e) => note = format!("Open failed: {}: {e}", path.display()),
+                    }
                 }
+                note
             }
-            Ok(None) => return,
+            Ok(_) => return,
             Err(e) => format!("Open failed: {e}"),
         };
         global::<FileStatus>().set(FileStatus(note));
     });
 }
 
-/// The document tab: name on the accent colour, and a close button that asks first when there is something to lose.
+/// The tab strip: one tab per document (name, unsaved mark, close button); the active one is on the accent colour.
 fn doc_tab() -> impl IntoElement {
-    let open = signal(false);
-    effect(move || {
-        if global::<CloseAsk>().get().0 > 0 {
-            open.set(true);
-        }
-    });
-    let confirm = view()
-        .flex_col()
-        .gap_2()
-        .p_2()
-        .child(text(|| "Close and discard unsaved changes?").text_color(rgb(TEXT)))
-        .child(
-            view()
-                .flex_row()
-                .justify_end()
-                .gap_2()
-                .child(chip(|| "Keep editing".into(), || false, move || open.set(false)))
-                .child(chip(|| "Discard and close".into(), || false, nsh_core::element::desktop::quit)),
-        );
-    let close = button()
-        .w(px(24.0))
-        .h(px(24.0))
-        .flex_row()
-        .items_center()
-        .justify_center()
-        .text_color(rgb(0xffffff))
-        .on_press(request_close)
-        .child(icon("close", 16.0));
-    view().flex_row().items_end().px_2().h(px(TAB_H)).bg(rgb(BG)).child(
+    let tab = |item: ReadSignal<(usize, Tab)>, _i: ReadSignal<usize>| {
+        let active = move || global::<Tabs>().get().1 == item.get().0;
+        let close = button()
+            .w(px(24.0))
+            .h(px(24.0))
+            .flex_row()
+            .items_center()
+            .justify_center()
+            .text_color(rgb(0xffffff))
+            .on_press(move || close_tab(item.get_untracked().0))
+            .child(icon("close", 16.0));
         view()
             .flex_row()
             .items_center()
             .gap_2()
             .px(px(14.0))
             .h(px(TAB_H))
-            .bg(rgb(BTN_ON))
-            .child(text(move || model().doc_name).text_color(rgb(0xffffff)))
-            .child(popup(open, close, confirm)),
+            .bg(move || rgb(if active() { BTN_ON } else { BTN }))
+            .child(
+                button()
+                    .on_press(move || workspace().activate(item.get_untracked().0))
+                    .child(text(move || {
+                        let t = item.get().1;
+                        if t.dirty { format!("• {}", t.name) } else { t.name }
+                    })
+                    .text_color(rgb(0xffffff))),
+            )
+            .child(close)
+    };
+    view().flex_row().items_end().gap_1().px_2().h(px(TAB_H)).bg(rgb(BG)).child(each(
+        || global::<Tabs>().get().0.into_iter().enumerate().collect::<Vec<_>>(),
+        |t: &(usize, Tab)| t.0,
+        tab,
+    ))
+}
+
+/// The close question, centred over the whole window; it covers the window so nothing underneath takes clicks.
+fn close_dialog() -> impl IntoElement {
+    let open = || global::<CloseOpen>().get().0;
+    let panel = view()
+        .flex_col()
+        .gap_2()
+        .p_3()
+        .bg(rgb(PANEL))
+        .border_1()
+        .border_color(rgb(BORDER))
+        .child(text(|| "Close and discard unsaved changes?").text_color(rgb(TEXT)))
+        .child(
+            view()
+                .flex_row()
+                .justify_end()
+                .gap_2()
+                .child(chip(|| "Keep editing".into(), || false, || global::<CloseOpen>().set(CloseOpen(false))))
+                .child(chip(|| "Discard and close".into(), || false, confirm_close)),
+        );
+    when(open, move || view().absolute().top_0().left_0().right_0().bottom_0().flex_col().items_center().justify_center().child(panel.clone()))
+}
+
+/// A full-window overlay centring `panel`; it covers the window so nothing underneath takes clicks.
+fn overlay(open: impl Fn() -> bool + 'static, panel: impl IntoElement + Clone + 'static) -> impl IntoElement {
+    when(open, move || view().absolute().top_0().left_0().right_0().bottom_0().flex_col().items_center().justify_center().child(panel.clone()))
+}
+
+fn panel() -> View {
+    view().flex_col().gap_2().p_3().bg(rgb(PANEL)).border_1().border_color(rgb(BORDER))
+}
+
+fn unit_chips(get: impl Fn() -> gimp_engine::Unit + Clone + 'static, set: impl Fn(gimp_engine::Unit) + Clone + 'static) -> impl IntoElement {
+    let mut row = view().flex_row().gap_1();
+    for u in gimp_engine::Unit::ALL {
+        let (g, s) = (get.clone(), set.clone());
+        row = row.child(chip(move || u.abbreviation().into(), move || g() == u, move || s(u)));
+    }
+    row
+}
+
+fn layout_draft() -> (f64, f64, f64, f64, gimp_engine::Unit) {
+    let (m, d) = (model(), global::<LayoutDraft>().get());
+    (
+        d.w.unwrap_or(m.image_size.0 as f64),
+        d.h.unwrap_or(m.image_size.1 as f64),
+        d.xres.unwrap_or(m.resolution.x),
+        d.yres.unwrap_or(m.resolution.y),
+        d.unit.unwrap_or(m.unit),
     )
+}
+
+fn edit_layout(f: impl FnOnce(&mut LayoutDraft)) {
+    let mut d = global::<LayoutDraft>().get();
+    f(&mut d);
+    global::<LayoutDraft>().set(d);
+}
+
+/// Edit > Settings. The Layout tab holds what an XCF file stores about the page: size, resolution and unit.
+fn settings_dialog() -> impl IntoElement {
+    let apply = || {
+        let (w, h, xres, yres, unit) = layout_draft();
+        let m = model();
+        let size = (w.max(1.0) as u32, h.max(1.0) as u32);
+        if size != m.image_size {
+            dispatch(Intent::ResizeCanvas { width: size.0, height: size.1, offset_x: 0, offset_y: 0 });
+        }
+        if (xres, yres) != (m.resolution.x, m.resolution.y) || unit != m.unit {
+            dispatch(Intent::SetResolution(gimp_engine::Resolution { x: xres, y: yres }, unit));
+        }
+        global::<LayoutDraft>().set(LayoutDraft::default());
+    };
+    let size_text = || {
+        let (w, h, xres, yres, unit) = layout_draft();
+        let d = unit.digits();
+        format!("{:.d$} × {:.d$} {}", unit.from_pixels(w, xres), unit.from_pixels(h, yres), unit.abbreviation())
+    };
+    let ppi = (gimp_engine::model::MIN_RESOLUTION, gimp_engine::model::MAX_RESOLUTION);
+    let content = panel()
+        .min_w(px(420.0))
+        .child(
+            view()
+                .flex_row()
+                .gap_2()
+                .child(chip(|| "Layout".into(), || true, || {}))
+                .child(view()),
+        )
+        .child(value_field("Width", "px", || layout_draft().0, (1.0, 262_144.0), 8000.0, |v| edit_layout(|d| d.w = Some(v.round()))))
+        .child(value_field("Height", "px", || layout_draft().1, (1.0, 262_144.0), 8000.0, |v| edit_layout(|d| d.h = Some(v.round()))))
+        .child(text(size_text).text_color(rgb(TEXT)))
+        .child(value_field("Resolution X", "ppi", || layout_draft().2, ppi, 1200.0, |v| edit_layout(|d| d.xres = Some(v))))
+        .child(value_field("Resolution Y", "ppi", || layout_draft().3, ppi, 1200.0, |v| edit_layout(|d| d.yres = Some(v))))
+        .child(unit_chips(|| layout_draft().4, |u| edit_layout(|d| d.unit = Some(u))))
+        .child(
+            view()
+                .flex_row()
+                .justify_end()
+                .gap_2()
+                .child(chip(|| "Apply".into(), || false, apply))
+                .child(chip(|| "Close".into(), || false, || global::<SettingsOpen>().set(SettingsOpen(false)))),
+        );
+    overlay(|| global::<SettingsOpen>().get().0, content)
+}
+
+/// File > New.
+fn new_dialog() -> impl IntoElement {
+    let edit = |f: fn(&mut NewDraft, f64)| {
+        move |v: f64| {
+            let mut d = global::<NewDraft>().get();
+            f(&mut d, v);
+            global::<NewDraft>().set(d);
+        }
+    };
+    let get = |f: fn(&NewDraft) -> f64| move || f(&global::<NewDraft>().get());
+    let ppi = (gimp_engine::model::MIN_RESOLUTION, gimp_engine::model::MAX_RESOLUTION);
+    let content = panel()
+        .min_w(px(420.0))
+        .child(value_field("Width", "px", get(|d| d.w), (1.0, 262_144.0), 8000.0, edit(|d, v| d.w = v.round())))
+        .child(value_field("Height", "px", get(|d| d.h), (1.0, 262_144.0), 8000.0, edit(|d, v| d.h = v.round())))
+        .child(text(|| {
+            let d = global::<NewDraft>().get();
+            let n = d.unit.digits();
+            format!("{:.n$} × {:.n$} {}", d.unit.from_pixels(d.w, d.ppi), d.unit.from_pixels(d.h, d.ppi), d.unit.abbreviation())
+        }).text_color(rgb(TEXT)))
+        .child(value_field("Resolution", "ppi", get(|d| d.ppi), ppi, 1200.0, edit(|d, v| d.ppi = v)))
+        .child(unit_chips(
+            || global::<NewDraft>().get().unit,
+            |u| {
+                let mut d = global::<NewDraft>().get();
+                d.unit = u;
+                global::<NewDraft>().set(d);
+            },
+        ))
+        .child(
+            view()
+                .flex_row()
+                .gap_2()
+                .child(chip(|| "White".into(), || !global::<NewDraft>().get().transparent, || {
+                    let mut d = global::<NewDraft>().get();
+                    d.transparent = false;
+                    global::<NewDraft>().set(d);
+                }))
+                .child(chip(|| "Transparent".into(), || global::<NewDraft>().get().transparent, || {
+                    let mut d = global::<NewDraft>().get();
+                    d.transparent = true;
+                    global::<NewDraft>().set(d);
+                })),
+        )
+        .child(
+            view()
+                .flex_row()
+                .justify_end()
+                .gap_2()
+                .child(chip(|| "Create".into(), || false, create_new))
+                .child(chip(|| "Cancel".into(), || false, || global::<NewOpen>().set(NewOpen(false)))),
+        );
+    overlay(|| global::<NewOpen>().get().0, content)
 }
 
 /// The menu bar. Entries call the same intents the rest of the UI does.
@@ -1394,14 +1930,160 @@ fn menu_bar() -> impl IntoElement {
         (1.0, 100.0),
     );
     let view_action = |label: &str, action: ViewAction| entry(label, move || apply_view_action(action));
+    let canvas = |get: fn(&CanvasDraft) -> f64, set: fn(&mut CanvasDraft, f64)| -> (Rc<dyn Fn() -> f64>, Rc<dyn Fn(f64)>) {
+        (
+            Rc::new(move || get(&global::<CanvasDraft>().get())),
+            Rc::new(move |v| {
+                let mut d = global::<CanvasDraft>().get();
+                set(&mut d, v);
+                global::<CanvasDraft>().set(d);
+            }),
+        )
+    };
+    let size_of = canvas_size;
+    let (get_w, set_w) = canvas(|d| canvas_size(d).0 as f64, |d, v| d.w = Some(v));
+    let (get_h, set_h) = canvas(|d| canvas_size(d).1 as f64, |d, v| d.h = Some(v));
+    let (get_ox, set_ox) = canvas(|d| d.ox, |d, v| d.ox = v.round());
+    let (get_oy, set_oy) = canvas(|d| d.oy, |d, v| d.oy = v.round());
+    let guide_field = |label: &'static str, percent: bool| {
+        Entry::Field(
+            label,
+            Rc::new(move || {
+                let d = global::<GuideDraft>().get();
+                if percent { d.percent } else { d.position }
+            }),
+            Rc::new(move |v| {
+                let mut d = global::<GuideDraft>().get();
+                if percent { d.percent = v } else { d.position = v.round() }
+                global::<GuideDraft>().set(d);
+            }),
+            if percent { (0.0, 100.0) } else { (0.0, 262_144.0) },
+        )
+    };
+    let guide_entry = |label: &str, orientation: gimp_engine::Orientation, percent: bool| {
+        entry(label, move || {
+            let d = global::<GuideDraft>().get();
+            dispatch(if percent {
+                Intent::AddGuidePercent { orientation, percent: d.percent }
+            } else {
+                Intent::AddGuide { orientation, position: d.position as i32 }
+            });
+        })
+    };
+    let grid_field = |label: &'static str, set: fn(&mut gimp_engine::Grid, f64), get: fn(&gimp_engine::Grid) -> f64, range: (f64, f64)| {
+        Entry::Field(
+            label,
+            Rc::new(move || get(&grid_draft())),
+            Rc::new(move |v| {
+                let mut g = grid_draft();
+                set(&mut g, v);
+                global::<GridDraft>().set(GridDraft(Some(g)));
+            }),
+            range,
+        )
+    };
+    let grid_style = |label: &str, style: gimp_engine::GridStyle| {
+        entry(label, move || {
+            let mut g = grid_draft();
+            g.style = style;
+            global::<GridDraft>().set(GridDraft(Some(g)));
+        })
+    };
+    let image_menu = vec![
+        Entry::Field("Canvas width", get_w, set_w, (1.0, 262_144.0)),
+        Entry::Field("Canvas height", get_h, set_h, (1.0, 262_144.0)),
+        Entry::Field("Offset X", get_ox, set_ox, (-262_144.0, 262_144.0)),
+        Entry::Field("Offset Y", get_oy, set_oy, (-262_144.0, 262_144.0)),
+        entry("Center offset", move || {
+            let (iw, ih) = session().image_size();
+            let mut d = global::<CanvasDraft>().get();
+            let (w, h) = size_of(&d);
+            (d.ox, d.oy) = (((w - iw as i64) / 2) as f64, ((h - ih as i64) / 2) as f64);
+            global::<CanvasDraft>().set(d);
+        }),
+        entry("Resize canvas", move || {
+            let d = global::<CanvasDraft>().get();
+            let (w, h) = size_of(&d);
+            dispatch(Intent::ResizeCanvas { width: w.max(1) as u32, height: h.max(1) as u32, offset_x: d.ox as i32, offset_y: d.oy as i32 });
+            global::<CanvasDraft>().set(CanvasDraft::default());
+        }),
+        Entry::Sep,
+        guide_field("Guide position", false),
+        guide_entry("New horizontal guide", gimp_engine::Orientation::Horizontal, false),
+        guide_entry("New vertical guide", gimp_engine::Orientation::Vertical, false),
+        guide_field("Guide position (%)", true),
+        guide_entry("New horizontal guide (%)", gimp_engine::Orientation::Horizontal, true),
+        guide_entry("New vertical guide (%)", gimp_engine::Orientation::Vertical, true),
+        intent_entry("Guides from selection", Intent::GuidesFromSelection),
+        intent_entry("Remove all guides", Intent::RemoveAllGuides),
+        Entry::Sep,
+        grid_field("Grid spacing X", |g, v| g.xspacing = v, |g| g.xspacing, (0.0, gimp_engine::model::MAX_GRID)),
+        grid_field("Grid spacing Y", |g, v| g.yspacing = v, |g| g.yspacing, (0.0, gimp_engine::model::MAX_GRID)),
+        grid_field("Grid offset X", |g, v| g.xoffset = v.round(), |g| g.xoffset, (-gimp_engine::model::MAX_GRID, gimp_engine::model::MAX_GRID)),
+        grid_field("Grid offset Y", |g, v| g.yoffset = v.round(), |g| g.yoffset, (-gimp_engine::model::MAX_GRID, gimp_engine::model::MAX_GRID)),
+        grid_style("Grid style: intersections", gimp_engine::GridStyle::Intersections),
+        grid_style("Grid style: dots", gimp_engine::GridStyle::Dots),
+        grid_style("Grid style: dashes", gimp_engine::GridStyle::OnOffDash),
+        grid_style("Grid style: double dashes", gimp_engine::GridStyle::DoubleDash),
+        grid_style("Grid style: solid", gimp_engine::GridStyle::Solid),
+        entry("Apply grid", || {
+            dispatch(Intent::SetGrid(grid_draft()));
+            global::<GridDraft>().set(GridDraft(None));
+        }),
+    ];
+    let offset_field = |label: &'static str, y: bool| {
+        Entry::Field(
+            label,
+            Rc::new(move || {
+                let d = global::<OffsetDraft>().get();
+                if y { d.y } else { d.x }
+            }),
+            Rc::new(move |v| {
+                let mut d = global::<OffsetDraft>().get();
+                if y { d.y = v.round() } else { d.x = v.round() }
+                global::<OffsetDraft>().set(d);
+            }),
+            (-262_144.0, 262_144.0),
+        )
+    };
+    let offset_entry = |label: &str, edge: app_core::OffsetEdge| {
+        entry(label, move || {
+            let d = global::<OffsetDraft>().get();
+            dispatch(Intent::OffsetLayer { x: d.x as i32, y: d.y as i32, edge });
+        })
+    };
     view()
         .flex_row()
         .items_center()
         .px_2()
         .h(px(MENU_H))
         .bg(rgb(PANEL))
-        .child(dropdown(title("File"), vec![entry("Open PNG… (new window)", open_png), entry("Export PNG…", export_png)]))
-        .child(dropdown(title("Edit"), vec![intent_entry("Undo", Intent::Undo), intent_entry("Redo", Intent::Redo)]))
+        .child(dropdown(
+            title("File"),
+            vec![
+                entry("New…", || {
+                    global::<NewDraft>().set(NewDraft::default());
+                    global::<NewOpen>().set(NewOpen(true));
+                }),
+                entry("Open…", open_files),
+                Entry::Sep,
+                entry("Save", save_xcf),
+                entry("Save As…", save_xcf_as),
+                entry("Export PNG…", export_png),
+            ],
+        ))
+        .child(dropdown(
+            title("Edit"),
+            vec![
+                intent_entry("Undo", Intent::Undo),
+                intent_entry("Redo", Intent::Redo),
+                Entry::Sep,
+                entry("Settings…", || {
+                    global::<LayoutDraft>().set(LayoutDraft::default());
+                    global::<SettingsOpen>().set(SettingsOpen(true));
+                }),
+            ],
+        ))
         .child(dropdown(
             title("Select"),
             vec![
@@ -1427,8 +2109,15 @@ fn menu_bar() -> impl IntoElement {
                 view_action("Zoom out", ViewAction::Step { out: true }),
                 view_action("Fit image", ViewAction::FitImage),
                 view_action("Zoom 100%", ViewAction::ActualSize),
+                Entry::Sep,
+                entry("Show / hide guides", || dispatch(Intent::ShowGuides(model().hide_guides))),
+                entry("Show / hide grid", || dispatch(Intent::ShowGrid(!model().show_grid))),
+                entry("Snap to grid on / off", || dispatch(Intent::SnapToGrid(!model().snap_to_grid))),
+                entry("Snap to canvas edges on / off", || dispatch(Intent::SnapToCanvas(!model().snap_to_canvas))),
+                entry("Snap to guides on / off", || dispatch(Intent::SnapToGuides(!model().snap_to_guides))),
             ],
         ))
+        .child(dropdown(title("Image"), image_menu))
         .child(dropdown(
             title("Layer"),
             vec![
@@ -1443,6 +2132,12 @@ fn menu_bar() -> impl IntoElement {
                         dispatch(Intent::RemoveLayer(l.id));
                     }
                 }),
+                Entry::Sep,
+                offset_field("Offset X", false),
+                offset_field("Offset Y", true),
+                offset_entry("Offset, wrap around", app_core::OffsetEdge::Wrap),
+                offset_entry("Offset, fill with background", app_core::OffsetEdge::Background),
+                offset_entry("Offset, make transparent", app_core::OffsetEdge::Transparent),
             ],
         ))
         .child(dropdown(title("Filters"), vec![blur, intent_entry("Blur", Intent::Blur), intent_entry("Invert", Intent::Invert)]))
@@ -1480,6 +2175,17 @@ fn status_bar() -> impl IntoElement {
         })
         .text_color(rgb(TEXT)))
         .child(view().flex_1())
+        .child(chip(
+            || {
+                let m = model();
+                if !m.show_grid {
+                    return "Grid: Off".into();
+                }
+                // The grid thins out when zoomed far out: say by how much.
+                let zoom = effective_vp().zoom as f64;
+                let n = app_core::tool::guides::grid_multiplier(m.grid.xspacing.max(m.grid.yspacing), zoom, app_core::tool::guides::GRID_MIN_PX);
+                if n > 1 { format!("Grid: On ×{n}") } else { "Grid: On".into() }
+            }, || model().show_grid, || dispatch(Intent::ShowGrid(!model().show_grid))))
         .child(chip(|| "Fit".into(), || false, || apply_view_action(ViewAction::FitImage)))
         .child(zoom_button("-", true))
         .child(text(|| format!("{:.0}%", global::<ZoomPct>().get().0)).text_color(rgb(TEXT)))
@@ -1495,7 +2201,7 @@ fn native(registry: &mut Registry) {
 #[component]
 pub fn App() -> impl IntoElement {
     let scenario_mode = std::env::var_os("CANVAS_SCENARIO").is_some();
-    let scenario: Rc<RefCell<Option<Scenario>>> = Rc::new(RefCell::new(scenario_mode.then(|| Scenario::new(session()))));
+    let scenario: Rc<RefCell<Option<Scenario>>> = Rc::new(RefCell::new(scenario_mode.then(|| Scenario::new(&session()))));
     let start: Rc<Cell<Option<Instant>>> = Rc::default();
 
     // UI tick: drain engine events, publish the model, drive the scripted scenario.
@@ -1513,9 +2219,9 @@ pub fn App() -> impl IntoElement {
                 let _ = std::fs::write("bench-nsh-app.txt", &report);
                 std::process::exit(0);
             }
-            sc.run_due(t, session());
+            sc.run_due(t, &session());
             let size = global::<ViewSize>().get();
-            store_vp(sc.viewport(t, session(), (size.0, size.1)));
+            store_vp(sc.viewport(t, &session(), (size.0, size.1)));
             refresh_model();
         });
     }
@@ -1633,9 +2339,23 @@ pub fn App() -> impl IntoElement {
                         Some(r) => serde_json::json!(r),
                         None => JsonValue::Null,
                     })
+                    .prop("grid", move || {
+                        let m = model();
+                        if !m.show_grid {
+                            return JsonValue::Null;
+                        }
+                        let (g, style) = (m.grid, m.grid.style);
+                        let k = match style {
+                            gimp_engine::GridStyle::Intersections => 0.0,
+                            gimp_engine::GridStyle::Dots => 1.0,
+                            gimp_engine::GridStyle::Solid => 2.0,
+                            _ => 3.0,
+                        };
+                        serde_json::json!([k, g.xspacing, g.yspacing, g.xoffset, g.yoffset])
+                    })
                     .prop("guides", move || {
                         let g = global::<Guides>().get();
-                        serde_json::json!([g.lines, g.handles])
+                        serde_json::json!([g.lines, g.handles, g.shade])
                     })
                     .on_layout(|bounds: &Bounds<Points>| global::<ViewSize>().set(ViewSize(bounds.size.width.0, bounds.size.height.0)))
                     .on_native_event(move |e: &NativeEvent| match &*e.name {
@@ -1707,11 +2427,20 @@ pub fn App() -> impl IntoElement {
                     .flex_row()
                     .child(rail)
                     .child(view().w(px(1.0)).bg(rgb(BORDER)))
-                    .child(canvas)
+                    .child(
+                        view()
+                            .flex_1()
+                            .flex_col()
+                            .child(view().flex_row().child(view().w(px(RULER)).h(px(RULER)).bg(rgb(PANEL))).child(ruler(gimp_engine::Orientation::Horizontal)))
+                            .child(view().flex_1().flex_row().child(ruler(gimp_engine::Orientation::Vertical)).child(canvas)),
+                    )
                     .child(view().w(px(1.0)).bg(rgb(BORDER)))
                     .child(side),
             )
             .child(hairline())
             .child(status_bar())
+            .child(close_dialog())
+            .child(settings_dialog())
+            .child(new_dialog())
     })
 }

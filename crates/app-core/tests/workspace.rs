@@ -1,0 +1,87 @@
+//! 文件集合(分頁):新增、切換、關閉時目前文件與 epoch 的行為。
+
+use app_core::{Session, Workspace};
+use gimp_engine::{Resolution, Unit};
+
+fn blank(w: u32) -> Session {
+    Session::new_blank((w, 10), Resolution::default(), Unit::Inch, None)
+}
+
+#[test]
+fn adding_a_tab_activates_it_and_bumps_the_epoch() {
+    let ws = Workspace::new(blank(10));
+    let e0 = ws.epoch();
+    ws.add(blank(20));
+    assert_eq!((ws.len(), ws.active_index()), (2, 1));
+    assert_eq!(ws.active().image_size(), (20, 10));
+    assert!(ws.epoch() > e0);
+    // 切到已經是目前的分頁不算變動。
+    let e1 = ws.epoch();
+    ws.activate(1);
+    assert_eq!(ws.epoch(), e1);
+    ws.activate(0);
+    assert_eq!(ws.active().image_size(), (10, 10));
+    assert!(ws.epoch() > e1);
+}
+
+#[test]
+fn closing_keeps_the_active_document_and_never_empties_the_workspace() {
+    let ws = Workspace::new(blank(10));
+    ws.add(blank(20));
+    ws.add(blank(30));
+    ws.activate(2);
+    // 關掉左邊的分頁:目前的仍是 30。
+    assert!(ws.close(0));
+    assert_eq!(ws.active().image_size(), (30, 10));
+    // 關掉目前(最右)的分頁:換成左邊的。
+    assert!(ws.close(1));
+    assert_eq!(ws.active().image_size(), (20, 10));
+    // 最後一份不關,由呼叫端結束程式。
+    assert!(!ws.close(0));
+    assert_eq!(ws.len(), 1);
+}
+
+#[test]
+fn tabs_show_names_and_unsaved_marks() {
+    let ws = Workspace::new(blank(10));
+    assert!(!ws.tabs()[0].dirty);
+    ws.active().dispatch(app_core::Intent::AddLayer);
+    assert!(ws.tabs()[0].dirty);
+}
+
+#[test]
+fn the_document_and_its_epoch_come_as_one_pair() {
+    let ws = Workspace::new(blank(10));
+    let (s, e) = ws.active_with_epoch();
+    assert_eq!((s.image_size(), e), ((10, 10), ws.epoch()));
+    ws.add(blank(20));
+    let (s, e2) = ws.active_with_epoch();
+    assert_eq!((s.image_size(), e2 > e), ((20, 10), true));
+}
+
+#[test]
+fn save_runs_as_a_task_and_remembers_the_file_only_when_it_worked() {
+    let s = blank(10);
+    let dir = std::env::temp_dir().join("gimp-rust-save-tests");
+    std::fs::create_dir_all(&dir).unwrap();
+    let wait = |s: &Session| {
+        for _ in 0..200 {
+            std::thread::sleep(std::time::Duration::from_millis(10));
+            s.pump();
+            if s.model().task.is_none() {
+                return;
+            }
+        }
+        panic!("the save did not finish");
+    };
+    // A path that cannot be written: no file is remembered, and the error is the model's message.
+    s.save(dir.join("no-such-dir").join("x.xcf"));
+    wait(&s);
+    assert!(s.model().file.is_none());
+    // A good one.
+    let path = dir.join("saved.xcf");
+    s.save(path.clone());
+    wait(&s);
+    assert_eq!(s.model().file.as_deref(), Some(path.display().to_string().as_str()));
+    assert!(!s.model().dirty);
+}

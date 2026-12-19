@@ -9,3 +9,4 @@ publish.workspace = true
 gimp-engine = { path = "../gimp-engine" }
 png = "0.17"
 rayon = "1"
+flate2 = "1"

@@ -51,8 +51,8 @@ pub use extension::{
     ProcedureRegistry,
 };
 pub use geometry::{Affine, Point, Rect, Rgba, Size, TileCoord};
-pub use ids::{DocId, EffectId, HistoryId, LayerId, Revision, TaskId, TransactionId};
-pub use model::{BlendMode, DocumentInfo, EffectInfo, LayerInfo, LayerKind, SelectionOutline};
+pub use ids::{DocId, EffectId, GuideId, HistoryId, LayerId, Revision, TaskId, TransactionId};
+pub use model::{BlendMode, DocumentInfo, EffectInfo, Grid, GridStyle, Resolution, Unit, Guide, GuideStyle, LayerInfo, Orientation, LayerKind, SelectionOutline};
 pub use render::{DisplayFormat, RenderBatch, RenderRequest, RenderedTile, TilePixels};
 pub use task::{TaskHandle, TaskState};
 pub use transaction::Transaction;

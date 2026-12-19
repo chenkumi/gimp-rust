@@ -9,11 +9,13 @@ use std::sync::Arc;
 use gimp_engine::command::{BrushSettings, LayerPosition, SelectionShape, StrokeSample};
 use gimp_engine::extension::{PixelBuffer, PixelTile, ProcedureContext};
 use gimp_engine::{
-    Command, CommandOutcome, DocId, EngineError, ImageAccess, LayerId, LayerKind, PixelFormat, Point, ProcedureCall,
+    Command, CommandOutcome, DocId, EngineError, Guide, GuideId, GuideStyle, ImageAccess, LayerId, LayerKind, Orientation, PixelFormat, Point, ProcedureCall,
     ProcedureRegistry, Rect, Result, Rgba, Size, TileCoord, Value,
 };
 
 use std::collections::HashMap;
+use crate::brush::{coords_direction, BrushLibrary, BrushMask, BrushPipe, BrushSource, PipeCoords, PipeState, StampBrush};
+use crate::interpolate::{BrushAxes, Interpolator};
 use crate::selection::{blend_px, blend_tile, FlatPixels, LayerPixels, Selection};
 use crate::state::{tile_mut, Layer, State, TileData, STORE_TILE};
 
@@ -21,13 +23,20 @@ use crate::state::{tile_mut, Layer, State, TileData, STORE_TILE};
 struct Stroke {
     layer: LayerId,
     brush: BrushSettings,
-    last: Option<(f32, f32)>,
-    /// 距離下一個印章還差多少像素(跨 segment 保持間距連續)。
-    carry: f32,
+    /// 筆刷遮罩的來源(`BrushSettings::brush` 的名稱在落筆時解析,中途換筆刷不影響這一筆)。
+    source: BrushSource,
+    /// 取點狀態(`None` = 還沒蓋第一個印章);跨 segment 保持間距連續。
+    interp: Option<Interpolator>,
+    /// 上一個指標位置的壓力(印章的壓力在兩個位置之間線性內插)。
+    last_pressure: f32,
     /// 這一筆碰過的儲存分塊。
     tiles: HashMap<TileCoord, StrokeTile>,
-    /// 目前半徑的印章剖面(半徑隨壓力變,變了才重算)。
-    profile: (f32, Vec<f32>),
+    /// 目前大小的筆刷遮罩與子像素快取(大小隨壓力變,變了才重算)。
+    /// 每個對稱筆畫(原筆畫、水平、垂直、中心)各一份,因為各自有自己的翻轉 / 旋轉。
+    stamps: [Option<(f32, StampBrush)>; 4],
+    /// 筆刷管線:管線本身、選取狀態與上一個指標座標(算方向用)。`source` 是管線的代表筆刷(縮放比與軸取自它),
+    /// 實際蓋印章的是 `state.current` 那一支。
+    pipe: Option<(Arc<BrushPipe>, PipeState, Option<PipeCoords>)>,
 }
 
 /// 一筆進行中、一個儲存分塊的狀態(GIMP `GIMP_PAINT_CONSTANT`:`gimppaintcore.c` 的 `gimp_paint_core_paste`)。
@@ -49,6 +58,10 @@ pub struct Work {
     pub structure_delta: bool,
     /// 選取遮罩被改了(提交時要發 `SelectionChanged`,即使沒有像素變動也要建立歷史步驟)。
     pub selection_changed: bool,
+    /// 畫布大小變了(裁切):提交時快取整個丟掉。
+    pub resized: bool,
+    /// 這個交易裁切了影像(新畫布在舊座標下的矩形):提交時鏡射軸跟著搬移。
+    pub cropped: Option<Rect>,
     stroke: Option<Stroke>,
     next_layer_id: Arc<AtomicU64>,
 }
@@ -56,6 +69,7 @@ pub struct Work {
 pub struct Env<'a> {
     pub doc: DocId,
     pub registry: &'a ProcedureRegistry,
+    pub brushes: &'a BrushLibrary,
     pub is_cancelled: &'a (dyn Fn() -> bool + Sync),
     pub progress: &'a (dyn Fn(f32, &str) + Sync),
 }
@@ -77,7 +91,7 @@ pub fn union(a: Option<Rect>, b: impl Into<Option<Rect>>) -> Option<Rect> {
 
 impl Work {
     pub fn new(state: State, next_layer_id: Arc<AtomicU64>) -> Self {
-        Self { state, dirty: None, structure_changed: false, delta: None, structure_delta: false, selection_changed: false, stroke: None, next_layer_id }
+        Self { state, dirty: None, structure_changed: false, delta: None, structure_delta: false, selection_changed: false, resized: false, cropped: None, stroke: None, next_layer_id }
     }
 
     pub fn mark_structure(&mut self) {
@@ -110,9 +124,40 @@ impl Work {
     }
 }
 
+/// 參考線的識別碼(跨文件不重複)。
+static NEXT_GUIDE: AtomicU64 = AtomicU64::new(1);
+
+pub fn next_guide_id() -> GuideId {
+    GuideId(NEXT_GUIDE.fetch_add(1, Ordering::Relaxed))
+}
+
+fn no_guide(id: GuideId) -> EngineError {
+    EngineError::InvalidArgument { name: "guide".into(), reason: format!("no guide {}", id.0) }
+}
+
 pub fn color_u8(c: Rgba) -> [u8; 4] {
     let q = |v: f32| (v.clamp(0.0, 1.0) * 255.0 + 0.5) as u8;
     [q(c.r), q(c.g), q(c.b), q(c.a)]
+}
+
+fn shape_label(shape: &SelectionShape) -> &'static str {
+    match shape {
+        SelectionShape::All => "Select All",
+        SelectionShape::None => "Select None",
+        SelectionShape::Invert => "Invert Selection",
+        SelectionShape::Feather { .. } => "Feather Selection",
+        SelectionShape::Grow { .. } => "Grow Selection",
+        SelectionShape::Translate { .. } => "Move Selection",
+        SelectionShape::Shrink { .. } => "Shrink Selection",
+        SelectionShape::Rect(_) => "Rectangle Select",
+        SelectionShape::Ellipse { .. } => "Ellipse Select",
+        SelectionShape::RoundRect { .. } => "Rounded Rectangle Select",
+        SelectionShape::Polygon { .. } => "Free Select",
+        SelectionShape::Feathered { shape, .. } => shape_label(shape),
+        SelectionShape::FromLayerAlpha(_) => "Alpha to Selection",
+        SelectionShape::Wand { options, .. } if !options.contiguous => "Select by Color",
+        SelectionShape::Wand { .. } => "Fuzzy Select",
+    }
 }
 
 /// 命令的 Undo 標籤(歷史面板顯示用)。
@@ -124,10 +169,21 @@ pub fn label_of(cmd: &Command) -> String {
         Command::MoveLayer { .. } => "Move Layer",
         Command::SetLayer { .. } => "Layer Attributes",
         Command::SetActiveLayer { .. } => "Select Layer",
+        Command::AddGuide { orientation: Orientation::Horizontal, .. } => "Add Horizontal Guide",
+        Command::AddGuide { .. } => "Add Vertical Guide",
+        Command::SetGrid { .. } => "Grid",
+        Command::SetResolution { .. } => "Change Image Resolution",
+        Command::MoveGuide { .. } => "Move Guide",
+        Command::RemoveGuide { .. } => "Remove Guide",
+        Command::Crop { delete_pixels: true, .. } => "Crop Image",
+        Command::ResizeCanvas { .. } => "Resize Image",
+        Command::Crop { .. } => "Resize Image",
         Command::Fill { .. } => "Fill",
         Command::BucketFill { .. } => "Bucket Fill",
-        // 只有縮放與平移時沒有非對角項。
-        Command::Transform { matrix, .. } if matrix[1] == 0.0 && matrix[2] == 0.0 => "Scale",
+        // 沒有非對角項時是縮放與平移;但兩軸等量反向(a == d < 0)就是 180° 旋轉。
+        Command::Transform { matrix, .. } if matrix[1] == 0.0 && matrix[2] == 0.0 && !(matrix[0] < 0.0 && matrix[0] == matrix[3]) => {
+            "Scale"
+        }
         Command::Transform { .. } => "Rotate",
         Command::Flip { horizontal: true, .. } => "Flip horizontally",
         Command::Flip { horizontal: false, .. } => "Flip vertically",
@@ -138,19 +194,7 @@ pub fn label_of(cmd: &Command) -> String {
         Command::ApplyFilter { filter, .. } => return format!("Filter {}", filter.name),
         Command::StrokeBegin { .. } | Command::StrokeSegment { .. } | Command::StrokeEnd { .. } => "Paint Stroke",
         Command::Call(c) => return c.name.clone(),
-        Command::Select { shape, .. } => match shape {
-            SelectionShape::All => "Select All",
-            SelectionShape::None => "Select None",
-            SelectionShape::Invert => "Invert Selection",
-            SelectionShape::Feather { .. } => "Feather Selection",
-            SelectionShape::Grow { .. } => "Grow Selection",
-            SelectionShape::Shrink { .. } => "Shrink Selection",
-            SelectionShape::Rect(_) => "Rectangle Select",
-            SelectionShape::Ellipse { .. } => "Ellipse Select",
-            SelectionShape::FromLayerAlpha(_) => "Alpha to Selection",
-            SelectionShape::Wand { options, .. } if !options.contiguous => "Select by Color",
-            SelectionShape::Wand { .. } => "Fuzzy Select",
-        },
+        Command::Select { shape, .. } => shape_label(shape),
         _ => "Edit",
     }
     .to_owned()
@@ -233,6 +277,8 @@ pub fn apply(work: &mut Work, cmd: Command, env: &Env<'_>) -> Result<CommandOutc
         }
         Command::Select { op, shape, .. } => {
             // 新的選取會先錨定浮動選取(GIMP 的選取工具同樣如此)。
+            // 錨定會移除浮動圖層,所以參照它的來源圖層要先改指向錨定目標(像素已併入目標)。
+            let shape = retarget_sources(&work.state, shape);
             anchor_floating(work, env)?;
             let size = work.state.size;
             let old = work.state.selection.clone();
@@ -246,28 +292,11 @@ pub fn apply(work: &mut Work, cmd: Command, env: &Env<'_>) -> Result<CommandOutc
                 SelectionShape::Feather { radius } if radius > 0.0 => old.as_deref().and_then(|s| s.feather(radius)),
                 SelectionShape::Feather { .. } => return Ok(out),
                 SelectionShape::Grow { radius } => old.as_deref().and_then(|s| s.grow(radius)),
+                SelectionShape::Translate { dx: 0, dy: 0 } => return Ok(out),
+                SelectionShape::Translate { dx, dy } => old.as_deref().and_then(|s| s.translate(dx, dy)),
                 SelectionShape::Shrink { radius } => old.as_deref().and_then(|s| s.shrink(radius, false)),
                 shape => {
-                    let new = match shape {
-                        SelectionShape::All => Some(Selection::all(size)),
-                        SelectionShape::Rect(r) => Selection::rect(size, r),
-                        SelectionShape::Ellipse { rect, antialias } => Selection::ellipse(size, rect, antialias),
-                        SelectionShape::FromLayerAlpha(id) => Selection::from_layer_alpha(size, work.layer(id, env.doc)?),
-                        SelectionShape::Wand { at, options, .. } if options.sample_merged => {
-                            let flat = crate::flatten(&work.state);
-                            let mut src = FlatPixels { w: flat.size.w as i32, h: flat.size.h as i32, data: &flat.data };
-                            Selection::wand(size, &mut src, Point { x: 0, y: 0 }, at, &options)
-                        }
-                        SelectionShape::Wand { layer, at, options } => {
-                            let l = work.layer(layer, env.doc)?;
-                            Selection::wand(size, &mut LayerPixels::new(l), l.offset, at, &options)
-                        }
-                        SelectionShape::None
-                        | SelectionShape::Invert
-                        | SelectionShape::Feather { .. }
-                        | SelectionShape::Grow { .. }
-                        | SelectionShape::Shrink { .. } => unreachable!("handled above"),
-                    };
+                    let new = new_selection(work, env, shape)?;
                     Selection::combine(old.as_deref(), op, new)
                 }
             };
@@ -282,7 +311,7 @@ pub fn apply(work: &mut Work, cmd: Command, env: &Env<'_>) -> Result<CommandOutc
             let layer = float_if_selected(work, env, layer, &mut out)?;
             let linear_light = work.state.blend_space == BlendSpace::Linear;
             let l = work.state.layer_mut(layer).ok_or(EngineError::LayerNotFound(env.doc, layer))?;
-            let changed = crate::transform::transform_layer(l, None, &crate::transform::widen(matrix), interpolation, linear_light, None)?;
+            let changed = crate::transform::transform_layer(l, None, &crate::transform::widen(matrix), interpolation, linear_light, None)?.0;
             if !changed.is_empty() {
                 // 圖層大小與位置可能改變。
                 work.structure_changed = true;
@@ -294,6 +323,59 @@ pub fn apply(work: &mut Work, cmd: Command, env: &Env<'_>) -> Result<CommandOutc
             let l = work.state.layer_mut(layer).ok_or(EngineError::LayerNotFound(env.doc, layer))?;
             let changed = crate::flip::flip_layer(l, horizontal)?;
             work.mark_dirty(changed);
+        }
+        Command::AddGuide { orientation, position, .. } => {
+            let id = next_guide_id();
+            work.state.guides.push(Guide { id, orientation, position, style: GuideStyle::Normal });
+            work.structure_changed = true;
+            out.created_guides.push(id);
+        }
+        Command::SetResolution { resolution, unit, .. } => {
+            use gimp_engine::model::{MAX_RESOLUTION, MIN_RESOLUTION};
+            let bad = |v: f64| !(MIN_RESOLUTION..=MAX_RESOLUTION).contains(&v);
+            if bad(resolution.x) || bad(resolution.y) {
+                return Err(EngineError::InvalidArgument { name: "resolution".into(), reason: format!("resolution must be {MIN_RESOLUTION} to {MAX_RESOLUTION} ppi") });
+            }
+            let cur = work.state.resolution;
+            let moved = (cur.x - resolution.x).abs() >= 1e-5 || (cur.y - resolution.y).abs() >= 1e-5;
+            if moved || work.state.unit != unit {
+                work.state.resolution = if moved { resolution } else { cur };
+                work.state.unit = unit;
+                work.structure_changed = true;
+            }
+        }
+        Command::SetGrid { grid, .. } => {
+            let max = gimp_engine::model::MAX_GRID;
+            let bad = |v: f64, lo: f64| !(lo..=max).contains(&v);
+            if bad(grid.xspacing, 0.0) || bad(grid.yspacing, 0.0) || bad(grid.xoffset, -max) || bad(grid.yoffset, -max) {
+                return Err(EngineError::InvalidArgument { name: "grid".into(), reason: format!("spacing must be 0 to {max} and offset -{max} to {max}") });
+            }
+            if work.state.grid != grid {
+                work.state.grid = grid;
+                work.structure_changed = true;
+            }
+        }
+        Command::MoveGuide { guide, position, .. } => {
+            let g = work.state.guides.iter_mut().find(|g| g.id == guide).ok_or_else(|| no_guide(guide))?;
+            g.position = position;
+            work.structure_changed = true;
+        }
+        Command::RemoveGuide { guide, .. } => {
+            let at = work.state.guides.iter().position(|g| g.id == guide).ok_or_else(|| no_guide(guide))?;
+            work.state.guides.remove(at);
+            work.structure_changed = true;
+        }
+        Command::Crop { rect, delete_pixels, .. } => {
+            anchor_floating(work, env)?;
+            crate::crop::crop_image(work, env.doc, rect, delete_pixels)?;
+        }
+        // `gimp_image_resize` (Image > Canvas Size, layers: none): `offset` is where the old image's origin lands on the
+        // new canvas, so the new canvas is the rectangle at `-offset` in the old coordinates, and the layers keep their
+        // pixels (nothing is clipped or filled).
+        Command::ResizeCanvas { size, offset, .. } => {
+            anchor_floating(work, env)?;
+            let rect = Rect::new(offset.x.saturating_neg(), offset.y.saturating_neg(), size.w, size.h);
+            crate::crop::crop_image(work, env.doc, rect, false)?;
         }
         Command::FloatSelection { layer, .. } => {
             let id = float_selection(work, env, layer)?;
@@ -352,7 +434,15 @@ pub fn apply(work: &mut Work, cmd: Command, env: &Env<'_>) -> Result<CommandOutc
             if l.locked {
                 return Err(EngineError::NotAllowed("layer is locked".into()));
             }
-            work.stroke = Some(Stroke { layer, brush, last: None, carry: 0.0, tiles: HashMap::new(), profile: (0.0, Vec::new()) });
+            let source = env
+                .brushes
+                .get(&brush.brush)
+                .ok_or_else(|| EngineError::InvalidArgument { name: "brush".into(), reason: format!("unknown brush '{}'", brush.brush) })?;
+            let pipe = match &source {
+                BrushSource::Pipe(p) => Some((p.clone(), p.new_state(), None)),
+                _ => None,
+            };
+            work.stroke = Some(Stroke { layer, brush, source, interp: None, last_pressure: 1.0, tiles: HashMap::new(), stamps: Default::default(), pipe });
         }
         Command::StrokeSegment { samples, .. } => stroke_segment(work, &samples, env.doc)?,
         Command::StrokeEnd { .. } => {
@@ -391,6 +481,69 @@ fn float_if_selected(work: &mut Work, env: &Env<'_>, layer: LayerId, out: &mut C
     let id = float_selection(work, env, layer)?;
     out.created_layers.push(id);
     Ok(id)
+}
+
+/// 產生新形狀的選取(尚未與現有選取合併)。`Feathered` 先單獨羽化新形狀(GIMP 的
+/// `gimp_channel_select_rectangle` 等:羽化 `add_on` 再 `gimp_channel_combine_buffer`)。
+fn new_selection(work: &Work, env: &Env<'_>, shape: SelectionShape) -> Result<Option<Selection>> {
+    let size = work.state.size;
+    Ok(match shape {
+        SelectionShape::All => Some(Selection::all(size)),
+        SelectionShape::Rect(r) => Selection::rect(size, r),
+        SelectionShape::Ellipse { rect, antialias } => Selection::ellipse(size, rect, antialias),
+        // 半徑上限同 GIMP 工具的 `MIN (corner_radius, MIN (w / 2.0, h / 2.0))`(兩軸共用同一個上限,避免變成橢圓);
+        // 沒有圓角時與矩形相同(`rx <= EPSILON`)。
+        SelectionShape::RoundRect { rect, radius, antialias } => {
+            let r = (radius.max(0.0) as f64).min(rect.w as f64 / 2.0).min(rect.h as f64 / 2.0);
+            Selection::ellipse_rect(size, rect, r, r, antialias)
+        }
+        SelectionShape::Polygon { points, antialias } => Selection::polygon(size, &points, antialias),
+        SelectionShape::Feathered { shape, radius } => {
+            if !matches!(
+                *shape,
+                SelectionShape::Rect(_) | SelectionShape::Ellipse { .. } | SelectionShape::RoundRect { .. } | SelectionShape::All
+                    | SelectionShape::Polygon { .. }
+                    | SelectionShape::FromLayerAlpha(_) | SelectionShape::Wand { .. }
+            ) {
+                return Err(EngineError::NotAllowed("only a new shape can be feathered".into()));
+            }
+            let new = new_selection(work, env, *shape)?;
+            if radius > 0.0 { new.and_then(|s| s.feather(radius)) } else { new }
+        }
+        SelectionShape::FromLayerAlpha(id) => Selection::from_layer_alpha(size, work.layer(id, env.doc)?),
+        SelectionShape::Wand { at, options, .. } if options.sample_merged => {
+            let flat = crate::flatten(&work.state);
+            let mut src = FlatPixels { w: flat.size.w as i32, h: flat.size.h as i32, data: &flat.data };
+            Selection::wand(size, &mut src, Point { x: 0, y: 0 }, at, &options)
+        }
+        SelectionShape::Wand { layer, at, options } => {
+            let l = work.layer(layer, env.doc)?;
+            Selection::wand(size, &mut LayerPixels::new(l), l.offset, at, &options)
+        }
+        SelectionShape::None
+        | SelectionShape::Invert
+        | SelectionShape::Feather { .. }
+        | SelectionShape::Grow { .. }
+        | SelectionShape::Translate { .. }
+        | SelectionShape::Shrink { .. } => return Err(EngineError::NotAllowed("not a new shape".into())),
+    })
+}
+
+/// 錨定會移除浮動圖層,所以參照它的來源圖層要先改指向錨定目標(包含包在 `Feathered` 裡的)。
+fn retarget_sources(state: &State, shape: SelectionShape) -> SelectionShape {
+    match shape {
+        SelectionShape::FromLayerAlpha(id) => SelectionShape::FromLayerAlpha(anchor_target(state, id)),
+        SelectionShape::Wand { layer, at, options } => SelectionShape::Wand { layer: anchor_target(state, layer), at, options },
+        SelectionShape::Feathered { shape, radius } => {
+            SelectionShape::Feathered { shape: Box::new(retarget_sources(state, *shape)), radius }
+        }
+        other => other,
+    }
+}
+
+/// `layer` 若是浮動圖層,回傳它錨定後會併入的圖層;否則原樣回傳。
+fn anchor_target(state: &State, layer: LayerId) -> LayerId {
+    state.layers.iter().find(|l| l.id == layer).and_then(|l| l.floating_of).unwrap_or(layer)
 }
 
 /// 有浮動選取就錨定;回傳是否有錨定。
@@ -625,31 +778,83 @@ fn stroke_segment(work: &mut Work, samples: &[StrokeSample], doc: DocId) -> Resu
         let linear_light = linear_light_doc;
         for s in samples {
             let (x, y) = (s.pos.0 - off.x as f32, s.pos.1 - off.y as f32);
-            let radius = (stroke.brush.size * 0.5 * (0.25 + 0.75 * s.pressure.clamp(0.0, 1.0))).max(0.5);
-            let step = (stroke.brush.spacing.max(0.02) * stroke.brush.size).max(1.0);
-            if stroke.profile.0 != radius {
-                stroke.profile = (radius, brush_profile(radius, stroke.brush.hardness));
+            let pressure = s.pressure.clamp(0.0, 1.0);
+            // 筆刷管線:每個動作事件選一支筆刷(`gimp_brush_core_pre_paint`);原地不動而管線有「angular」維時不畫。
+            if let Some((pipe, state, last)) = stroke.pipe.as_mut() {
+                let mut cur = PipeCoords { x: x as f64, y: y as f64, pressure: pressure as f64, ..Default::default() };
+                let prev = last.unwrap_or(cur);
+                cur.direction = coords_direction(&prev, &cur);
+                *last = Some(cur);
+                if prev.x == cur.x && prev.y == cur.y && !pipe.wants_null_motion() {
+                    continue;
+                }
+                let before = state.current;
+                pipe.select_brush(state, &cur);
+                if state.current != before {
+                    stroke.stamps = Default::default();
+                }
             }
-            let profile = &stroke.profile.1;
-            match stroke.last {
+            // 壓力縮放大小是這裡自己的動態(GIMP 預設的壓力動態作用在不透明度,不是大小),大小至少 1 px。
+            let size_at = |p: f32| (stroke.brush.size * (0.25 + 0.75 * p)).max(1.0);
+            let spacing = stroke.brush.spacing.max(0.01) as f64;
+            // 取點:第一個位置蓋一個印章;之後依 GIMP 的取點算法決定位置(見 `interpolate.rs`)。
+            let dabs: Vec<((f64, f64), f32)> = match stroke.interp.as_mut() {
                 None => {
-                    dirty = union(dirty, stamp(layer, &mut stroke.tiles, x, y, radius, profile, &stroke.brush, rgba, sel.as_deref(), linear_light));
-                    stroke.carry = step;
+                    stroke.interp = Some(Interpolator::begin((x as f64, y as f64)));
+                    vec![((x as f64, y as f64), pressure)]
                 }
-                Some((lx, ly)) => {
-                    let (dx, dy) = (x - lx, y - ly);
-                    let dist = (dx * dx + dy * dy).sqrt();
-                    let mut d = stroke.carry;
-                    while d <= dist {
-                        let t = if dist > 0.0 { d / dist } else { 1.0 };
-                        let tiles = &mut stroke.tiles;
-                        dirty = union(dirty, stamp(layer, tiles, lx + dx * t, ly + dy * t, radius, profile, &stroke.brush, rgba, sel.as_deref(), linear_light));
-                        d += step;
-                    }
-                    stroke.carry = d - dist;
+                Some(interp) => {
+                    let (ax, ay) = stroke.source.axes();
+                    let axes = BrushAxes {
+                        x: ax,
+                        y: ay,
+                        scale: size_at(pressure) as f64 / stroke.source.max_side() as f64,
+                        turns: -(stroke.brush.angle as f64) / 360.0,
+                    };
+                    let last = stroke.last_pressure;
+                    interp.interpolate((x as f64, y as f64), spacing, axes).into_iter().map(|d| (d.pos, last + d.progress as f32 * (pressure - last))).collect()
+                }
+            };
+            stroke.last_pressure = pressure;
+            // 對稱繪畫(`gimp_mirror_update_strokes` / `gimp_mirror_get_transform`):每個印章依序複製到
+            // 原位置、水平、垂直、中心對稱的位置;後三個的筆刷變形是 (180°, 反射)、(0°, 反射)、(180°, 不反射)。
+            let m = stroke.brush.mirror;
+            let (axis_x, axis_y) = (m.x - off.x as f64, m.y - off.y as f64);
+            let mut copies: Vec<(usize, (f64, f64), (f64, bool))> = Vec::with_capacity(4);
+            let tf = |t: (f64, bool)| if m.disable_transform { (0.0, false) } else { t };
+            for ((dx, dy), p) in dabs {
+                copies.clear();
+                copies.push((0, (dx, dy), (0.0, false)));
+                if m.horizontal {
+                    copies.push((1, (dx, 2.0 * axis_y - dy), tf((180.0, true))));
+                }
+                if m.vertical {
+                    copies.push((2, (2.0 * axis_x - dx, dy), tf((0.0, true))));
+                }
+                if m.point {
+                    copies.push((3, (2.0 * axis_x - dx, 2.0 * axis_y - dy), tf((180.0, false))));
+                }
+                let size = size_at(p);
+                for &(slot, (cx, cy), sym) in &copies {
+                    let mut cache = match stroke.stamps[slot].take() {
+                        Some((k, b)) if k == size => (k, b),
+                        _ => {
+                            let b = &stroke.brush;
+                            match &stroke.pipe {
+                                // 縮放比用整條管線的長邊,遮罩取目前選到的那支。
+                                Some((pipe, state, _)) => {
+                                    let current = BrushSource::Bitmap(pipe.brushes[state.current].clone());
+                                    (size, StampBrush::with_scale(&current, size as f64 / stroke.source.max_side() as f64, b.aspect_ratio, b.angle, b.hardness, sym))
+                                }
+                                None => (size, StampBrush::with_scale(&stroke.source, size as f64 / stroke.source.max_side() as f64, b.aspect_ratio, b.angle, b.hardness, sym)),
+                            }
+                        }
+                    };
+                    let tiles = &mut stroke.tiles;
+                    dirty = union(dirty, stamp(layer, tiles, cx as f32, cy as f32, &mut cache.1, &stroke.brush, rgba, sel.as_deref(), linear_light));
+                    stroke.stamps[slot] = Some(cache);
                 }
             }
-            stroke.last = Some((x, y));
         }
         if let Some(r) = dirty {
             work.mark_dirty(Rect::new(r.x + off.x, r.y + off.y, r.w, r.h));
@@ -660,52 +865,40 @@ fn stroke_segment(work: &mut Work, samples: &[StrokeSample], doc: DocId) -> Resu
     result
 }
 
-/// 圓形筆刷由中心往外的覆蓋率,索引是 `距離 × OVERSAMPLING`。
+/// 蓋一個印章(圖層座標),回傳受影響的矩形(圖層座標)。
 ///
-/// 移植自 GIMP `app/core/gimpbrushgenerated.c` 的 `gauss` 與 `gimp_brush_generated_calc_lut`
-/// (GPL-3.0-or-later):剖面是 `gauss((d / r) ^ (0.4 / (1 − hardness)))`,再以 1 px 寬的窗平均(抗鋸齒)。
-fn brush_profile(radius: f32, hardness: f32) -> Vec<f32> {
-    let (radius, hardness) = (radius as f64, hardness.clamp(0.0, 1.0) as f64);
-    let exponent = if 1.0 - hardness < 4e-7 { 1e6 } else { 0.4 / (1.0 - hardness) };
-    let gauss = |f: f64| if f < 0.5 { 1.0 - 2.0 * f * f } else { 2.0 * (1.0 - f) * (1.0 - f) };
-    let at = |d: f64| if d > radius { 0.0 } else { gauss((d / radius).powf(exponent)) };
-    let n = OVERSAMPLING;
-    let length = n * (1.0 + (2.0 * (radius + 1.0).ceil().powi(2)).sqrt()).ceil() as usize;
-    (0..length)
-        .map(|x| {
-            let d = x as f64 / n as f64;
-            let sum: f64 = (0..n).map(|k| at((d + (k as f64 + 0.5) / n as f64 - 0.5).abs())).sum();
-            (sum / n as f64) as f32
-        })
-        .collect()
-}
-
-const OVERSAMPLING: usize = 4;
-
-/// 蓋一個圓形印章(圖層座標),回傳受影響的矩形(圖層座標)。
+/// 位置 = `floor(座標) − 遮罩寬 / 2`(`gimp_brush_core_paste_canvas`),遮罩是依座標小數部分取樣的
+/// 子像素版本(鉛筆則是硬邊版本)。
 #[allow(clippy::too_many_arguments)]
 fn stamp(
     layer: &mut Layer,
     tiles: &mut HashMap<TileCoord, StrokeTile>,
     cx: f32,
     cy: f32,
-    radius: f32,
-    profile: &[f32],
+    brush_mask: &mut StampBrush,
     brush: &BrushSettings,
     rgba: [u8; 4],
     sel: Option<&Selection>,
     linear_light: bool,
 ) -> Option<Rect> {
     let off = layer.offset;
-    let bounds = intersect(
-        Rect::new((cx - radius).floor() as i32 - 1, (cy - radius).floor() as i32 - 1, (radius * 2.0).ceil() as u32 + 3, (radius * 2.0).ceil() as u32 + 3),
-        layer.local_rect(),
-    );
+    // 彩色筆刷:顏色取自變形後的像素圖(`gimp_brush_core_color_area_with_pixmap`),左上角是 `floor(座標) − 寬 / 2`,
+    // 偶數邊長再加 `ROUND(座標) − floor(座標)`。遮罩之外、像素圖之外的地方 GIMP 不複製(沿用緩衝的舊內容),
+    // 這裡取最近的邊緣像素。像素圖一律用 incremental(`gimp_paintbrush_real_get_paint_params`)。
+    let pixmap = brush_mask.pixmap();
+    let ul = pixmap.as_ref().map(|p| {
+        let adjust = |n: usize, c: f32| if n % 2 == 0 { (c + 0.5) as i32 - c.floor() as i32 } else { 0 };
+        (cx.floor() as i32 - (p.w >> 1) as i32 + adjust(p.w, cx), cy.floor() as i32 - (p.h >> 1) as i32 + adjust(p.h, cy))
+    });
+    let mask: &BrushMask = brush_mask.mask_at(cx, cy, brush.hard);
+    let (mx, my) = (cx.floor() as i32 - (mask.w >> 1) as i32, cy.floor() as i32 - (mask.h >> 1) as i32);
+    let bounds = intersect(Rect::new(mx, my, mask.w as u32, mask.h as u32), layer.local_rect());
     if bounds.is_empty() {
         return None;
     }
-    // 整筆的不透明度(顏色本身的 alpha 也算在內)。
-    let opacity = brush.opacity.clamp(0.0, 1.0) * (rgba[3] as f32 / 255.0);
+    // 整筆的不透明度(前景色本身的 alpha 也算在內;彩色筆刷沒有前景色)。
+    let opacity = brush.opacity.clamp(0.0, 1.0) * if pixmap.is_some() { 1.0 } else { rgba[3] as f32 / 255.0 };
+    let incremental = brush.incremental || pixmap.is_some();
     for coord in Layer::coords_in(bounds) {
         let tr = Layer::tile_rect(coord);
         let part = intersect(bounds, tr);
@@ -717,19 +910,7 @@ fn stamp(
         let tile = layer.tile_for_write(coord);
         for y in part.y..part.y + part.h as i32 {
             for x in part.x..part.x + part.w as i32 {
-                let (dx, dy) = (x as f32 + 0.5 - cx, y as f32 + 0.5 - cy);
-                let d = (dx * dx + dy * dy).sqrt();
-                let cov = if d < radius + 1.0 {
-                    profile.get((d * OVERSAMPLING as f32).round_ties_even() as usize).copied().unwrap_or(0.0)
-                } else {
-                    0.0
-                };
-                // GIMP `gimp_brush_core_solidify_mask`:8 位元遮罩非零就是 1。
-                let cov = match brush.hard {
-                    true if cov * 255.0 >= 0.5 => 1.0,
-                    true => 0.0,
-                    false => cov,
-                };
+                let cov = mask.data[(y - my) as usize * mask.w + (x - mx) as usize];
                 if cov <= 0.0 {
                     continue;
                 }
@@ -741,7 +922,7 @@ fn stamp(
                 let k = ((y - tr.y) * STORE_TILE as i32 + (x - tr.x)) as usize;
                 let i = k * 4;
                 // constant:累積覆蓋率後蓋回下筆前的像素;incremental:直接疊在目前的像素上。
-                let (covered, old): (f32, [u8; 4]) = if brush.incremental {
+                let (covered, old): (f32, [u8; 4]) = if incremental {
                     (cov, [tile[i], tile[i + 1], tile[i + 2], tile[i + 3]])
                 } else {
                     let before = stroke_tile.mask[k] as f32 / 65535.0;
@@ -751,6 +932,14 @@ fn stamp(
                 };
                 let a = covered * opacity * (m as f32 / 255.0);
                 let da = old[3] as f32 / 255.0;
+                let rgba = match (&pixmap, ul) {
+                    (Some(p), Some((ux, uy))) => {
+                        let (px, py) = ((x - ux).clamp(0, p.w as i32 - 1) as usize, (y - uy).clamp(0, p.h as i32 - 1) as usize);
+                        let o = (py * p.w + px) * 3;
+                        [p.data[o], p.data[o + 1], p.data[o + 2], 255]
+                    }
+                    _ => rgba,
+                };
                 if brush.erase {
                     tile[i + 3] = (da * (1.0 - a) * 255.0 + 0.5) as u8;
                 } else if a > 0.0 {
@@ -771,18 +960,4 @@ fn stamp(
     }
     let _ = tile_mut; // 與 state 共用的輔助函式,此處僅確認匯入
     Some(bounds)
-}
-
-#[cfg(test)]
-mod tests {
-    use super::brush_profile;
-
-    /// GIMP's generated brush: half coverage on the rim of a hard brush, `gauss((d / r) ^ 0.8)` at hardness 0.5.
-    #[test]
-    fn the_brush_profile_is_gimps() {
-        let hard = brush_profile(10.0, 1.0);
-        assert_eq!((hard[0], hard[36], hard[40], hard[44]), (1.0, 1.0, 0.5, 0.0));
-        let soft = brush_profile(10.0, 0.5);
-        assert!((soft[20] - 0.362).abs() < 0.01, "{}", soft[20]);
-    }
 }

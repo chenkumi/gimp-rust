@@ -24,13 +24,23 @@ fn spec(name: &str, label: &str, ty: ParamType, default: Value, range: Option<(f
         group: group.into(),
         widget,
         scope: OptionScope::PerTool,
+        when: vec![],
     }
 }
 
 /// Move: GIMP `gimpmoveoptions.c` `move-current`. GIMP's default is off (pick the layer under the pointer); here it is
 /// on, so the layer selected in the layer list is the one that moves.
 pub fn move_options() -> Vec<ToolOptionSpec> {
-    vec![spec("move-current", "Move the active layer", ParamType::Bool, Value::Bool(true), None, OptionWidget::Checkbox, "Move")]
+    // `move-type`: GIMP `gimpmoveoptions.c` (default layer; path is not supported yet). Alt switches to selection while
+    // it is held at the press, as in `gimp_move_tool_modifier_key`.
+    let choices = [("layer", "Layer"), ("selection", "Selection")]
+        .into_iter()
+        .map(|(value, label)| OptionChoice { value: Value::String(value.into()), label: label.into() })
+        .collect();
+    vec![
+        spec("move-type", "Move", ParamType::String, Value::String("layer".into()), None, OptionWidget::Choice(choices), "Move"),
+        spec("move-current", "Move the active layer", ParamType::Bool, Value::Bool(true), None, OptionWidget::Checkbox, "Move"),
+    ]
 }
 
 /// Rotate / Scale: GIMP `gimptransformoptions.c` `interpolation` (linear) and `gimptransformgridoptions.c`
@@ -42,10 +52,15 @@ pub fn transform_options(rotate: bool) -> Vec<ToolOptionSpec> {
         .collect();
     let label = if rotate { "15 degree steps" } else { "Keep aspect" };
     let default = Value::String("linear".into());
-    vec![
+    let mut v = vec![
         spec("interpolation", "Interpolation", ParamType::String, default, None, OptionWidget::Choice(choices), "Transform"),
         spec("constrain", label, ParamType::Bool, Value::Bool(!rotate), None, OptionWidget::Checkbox, "Transform"),
-    ]
+    ];
+    if !rotate {
+        // GIMP `frompivot-scale` (off by default; here on: the opposite side moves the other way, the middle stays).
+        v.push(spec("frompivot", "Around center", ParamType::Bool, Value::Bool(true), None, OptionWidget::Checkbox, "Transform"));
+    }
+    v
 }
 
 /// Flip: GIMP `gimpflipoptions.c` `flip-type`, default horizontal.
@@ -93,9 +108,16 @@ pub fn paint_options() -> Vec<ToolOptionSpec> {
         spec("lock-to-view", "Lock brush to view", ParamType::Bool, Value::Bool(false), None, OptionWidget::Checkbox, "Brush"),
         spec("size", "Size", ParamType::Float, Value::Float(20.0), Some((1.0, 10_000.0)), OptionWidget::Slider, "Brush"),
         spec("spacing", "Spacing", ParamType::Float, Value::Float(0.1), Some((0.01, 50.0)), OptionWidget::Slider, "Brush"),
+        // The brush's name: "round" is the generated default brush, the others come from the engine's brush library
+        // (the choices are not fixed, so this is a picker, not a choice list).
+        spec("brush", "Brush", ParamType::String, Value::String("round".into()), None, OptionWidget::ResourcePicker, "Brush"),
+        // GIMP `gimppaintoptions.c`: brush-aspect-ratio -20..20 default 0, brush-angle -180..180 default 0.
+        spec("aspect-ratio", "Aspect ratio", ParamType::Float, Value::Float(0.0), Some((-20.0, 20.0)), OptionWidget::Slider, "Brush"),
+        spec("angle", "Angle", ParamType::Float, Value::Float(0.0), Some((-180.0, 180.0)), OptionWidget::Slider, "Brush"),
         // Read when the stroke starts: changing it mid-stroke must not swap the filter under the pen.
         ToolOptionSpec {
             scope: OptionScope::Snapshot,
+            when: vec![],
             ..spec(
                 "stabilizer",
                 "Stabilizer",
@@ -135,6 +157,78 @@ fn region_options() -> Vec<ToolOptionSpec> {
     ]
 }
 
+/// Rectangle and ellipse select: `gimpselectionoptions.c` (`antialias` TRUE, `feather` FALSE, `feather-radius`
+/// 0..100 default 10), `gimprectangleselectoptions.c` (`round-corners` FALSE, `corner-radius` 0..10000 default 10;
+/// rectangle only, as in GIMP) and `gimprectangleoptions.c` (`fixed-center` FALSE, "Expand from center").
+/// `lock-to-view` is **not** a GIMP option: it makes the corner radius a size on screen (default off).
+pub fn shape_select_options(rect: bool) -> Vec<ToolOptionSpec> {
+    let g = "Selection";
+    let yes = || vec![Value::Bool(true)];
+    let mut v = vec![
+        spec("antialias", "Antialiasing", ParamType::Bool, Value::Bool(true), None, OptionWidget::Checkbox, g),
+        spec("feather", "Feather edges", ParamType::Bool, Value::Bool(false), None, OptionWidget::Checkbox, g),
+        shown_when(
+            spec("feather-radius", "Radius", ParamType::Float, Value::Float(10.0), Some((0.0, 100.0)), OptionWidget::Slider, g),
+            [("feather", yes())],
+        ),
+    ];
+    if rect {
+        v.push(spec("round-corners", "Rounded corners", ParamType::Bool, Value::Bool(false), None, OptionWidget::Checkbox, g));
+        v.push(shown_when(
+            spec("corner-radius", "Corner radius", ParamType::Float, Value::Float(10.0), Some((0.0, 10_000.0)), OptionWidget::Slider, g),
+            [("round-corners", yes())],
+        ));
+        // Extension, not in GIMP (its corner radius is always in image pixels): like the paint tools' "Lock brush to
+        // view", the radius is in screen pixels and is converted with the zoom at the time of the drag.
+        v.push(shown_when(
+            spec("lock-to-view", "Lock radius to view", ParamType::Bool, Value::Bool(false), None, OptionWidget::Checkbox, g),
+            [("round-corners", yes())],
+        ));
+    }
+    v.push(spec("fixed-center", "Expand from center", ParamType::Bool, Value::Bool(false), None, OptionWidget::Checkbox, "Rectangle"));
+    // `gimprectangleoptions.c`: `fixed-rule-active` (off), `fixed-rule` (aspect), the desired width / height (100) and
+    // the aspect numerator / denominator (1:1). GIMP keeps separate values for the Size rule
+    // (`desired-fixed-size-width/height`); here Size reuses the width and height, to keep four fields instead of six.
+    // The bar shows only what the chosen rule reads: aspect -> the two aspect fields, width -> Width, height -> Height,
+    // size -> both.
+    let rules = [("aspect", "Aspect ratio"), ("width", "Width"), ("height", "Height"), ("size", "Size")]
+        .into_iter()
+        .map(|(value, label)| OptionChoice { value: Value::String(value.into()), label: label.into() })
+        .collect();
+    let g = "Rectangle";
+    let rule = |names: &[&str]| names.iter().map(|n| Value::String((*n).into())).collect::<Vec<_>>();
+    v.push(spec("fixed-rule-active", "Fixed", ParamType::Bool, Value::Bool(false), None, OptionWidget::Checkbox, g));
+    v.push(shown_when(
+        spec("fixed-rule", "Fixed rule", ParamType::String, Value::String("aspect".into()), None, OptionWidget::Choice(rules), g),
+        [("fixed-rule-active", yes())],
+    ));
+    for (name, label, default, names) in [
+        ("aspect-numerator", "Aspect width", 1.0, &["aspect"][..]),
+        ("aspect-denominator", "Aspect height", 1.0, &["aspect"][..]),
+        ("fixed-width", "Width", 100.0, &["width", "size"][..]),
+        ("fixed-height", "Height", 100.0, &["height", "size"][..]),
+    ] {
+        let min = if name.starts_with("aspect") { 0.001 } else { 0.0 };
+        v.push(shown_when(
+            spec(name, label, ParamType::Float, Value::Float(default), Some((min, 32_768.0)), OptionWidget::Slider, g),
+            [("fixed-rule-active", yes()), ("fixed-rule", rule(names))],
+        ));
+    }
+    v
+}
+
+/// `spec` that the option bar shows only while every `(option, accepted values)` holds.
+fn shown_when<const N: usize>(mut s: ToolOptionSpec, when: [(&str, Vec<Value>); N]) -> ToolOptionSpec {
+    s.when = when.into_iter().map(|(name, values)| (name.to_string(), values)).collect();
+    s
+}
+
+/// Free select: the selection options without the rectangle's "Expand from center" (`gimpfreeselecttool.c` uses
+/// `GimpSelectionOptions`: antialias, feather edges, radius).
+pub fn free_select_options() -> Vec<ToolOptionSpec> {
+    shape_select_options(false).into_iter().filter(|o| o.group != "Rectangle").collect()
+}
+
 /// Fuzzy select (magic wand): the region options plus connectivity.
 pub fn fuzzy_select_options() -> Vec<ToolOptionSpec> {
     let mut v = region_options();
@@ -170,8 +264,48 @@ pub fn wand_options(o: &ToolOptions, contiguous_when_unset: bool) -> WandOptions
 mod tests {
     use super::*;
 
+    #[test]
+    fn the_shape_select_defaults_are_gimps() {
+        let r = defaults(&shape_select_options(true));
+        assert_eq!(r.get("antialias"), Some(&Value::Bool(true)));
+        assert_eq!(r.get("feather"), Some(&Value::Bool(false)));
+        assert_eq!(r.float("feather-radius"), Some(10.0));
+        assert_eq!(r.get("round-corners"), Some(&Value::Bool(false)));
+        assert_eq!(r.float("corner-radius"), Some(10.0));
+        assert_eq!(r.get("lock-to-view"), Some(&Value::Bool(false)), "an extension, off by default");
+        assert_eq!(r.get("fixed-center"), Some(&Value::Bool(false)));
+        assert!(shape_select_options(false).iter().all(|s| s.param.name != "round-corners" && s.param.name != "corner-radius"));
+        let radius = shape_select_options(true).into_iter().find(|s| s.param.name == "corner-radius").unwrap();
+        assert_eq!(radius.param.range, Some((0.0, 10_000.0)));
+    }
+
     fn defaults(specs: &[ToolOptionSpec]) -> ToolOptions {
         ToolOptions::defaults(specs)
+    }
+
+    /// The bar shows only the options the current choices read.
+    #[test]
+    fn the_selection_bar_shows_only_what_the_chosen_rule_reads() {
+        let specs = shape_select_options(true);
+        let shown = |set: &[(&str, Value)]| {
+            let mut o = defaults(&specs);
+            for (n, v) in set {
+                o.set(n, v.clone());
+            }
+            specs.iter().filter(|s| s.visible(&o)).map(|s| s.param.name.clone()).collect::<Vec<_>>()
+        };
+        let rule = |r: &str| [("fixed-rule-active", Value::Bool(true)), ("fixed-rule", Value::String(r.into()))];
+        let base = ["antialias", "feather", "round-corners", "fixed-center", "fixed-rule-active"];
+        assert_eq!(shown(&[]), base, "everything else is hidden by default");
+        assert_eq!(shown(&rule("aspect"))[5..], ["fixed-rule", "aspect-numerator", "aspect-denominator"]);
+        assert_eq!(shown(&rule("width"))[5..], ["fixed-rule", "fixed-width"]);
+        assert_eq!(shown(&rule("height"))[5..], ["fixed-rule", "fixed-height"]);
+        assert_eq!(shown(&rule("size"))[5..], ["fixed-rule", "fixed-width", "fixed-height"]);
+        // A rule that is chosen but not active shows nothing.
+        assert_eq!(shown(&[("fixed-rule", Value::String("size".into()))]), base);
+        assert!(shown(&[("feather", Value::Bool(true))]).contains(&"feather-radius".to_string()));
+        let corners = shown(&[("round-corners", Value::Bool(true))]);
+        assert!(corners.contains(&"corner-radius".to_string()) && corners.contains(&"lock-to-view".to_string()));
     }
 
     #[test]
@@ -236,4 +370,11 @@ mod tests {
         assert_eq!(size.coerce(&Value::Int(30)), Ok(Value::Float(30.0)));
         assert_eq!(size.coerce(&Value::Bool(true)), Err("option size: wrong type".to_string()));
     }
+}
+
+/// Crop: GIMP `gimpcropoptions.c` `delete-pixels` (FALSE). Not here: `allow-growing` (the crop frame is the selection,
+/// which cannot leave the image), "Selected layers only" and "Fill with" (they need to resize one layer), the highlight
+/// and the rectangle options.
+pub fn crop_options() -> Vec<ToolOptionSpec> {
+    vec![spec("delete-pixels", "Delete cropped pixels", ParamType::Bool, Value::Bool(false), None, OptionWidget::Checkbox, "Crop")]
 }

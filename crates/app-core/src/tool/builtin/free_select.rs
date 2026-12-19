@@ -1,0 +1,413 @@
+//! Free Select: a hand-drawn region made of polygonal and free-hand segments.
+//!
+//! Sources (GPL-3.0-or-later): `app/tools/gimpfreeselecttool.c` (shortcut F, the selection options; `commit` and
+//! `select` -> `gimp_channel_select_polygon`), `gimppolygonselecttool.c` and `app/display/gimptoolpolygon.c`
+//! (`button_press`, `button_release`, `motion`, `should_close`, `move_segment_vertex_to`, `key_press`).
+//!
+//! Aligned:
+//! - A click adds a polygon vertex, a press-drag-release adds a free segment (a point per motion event) that starts at
+//!   the press; a release without drag reverts the free points of the segment.
+//! - The shape closes when the button is released near the first point (3+ points, nothing moved: the grab radius is
+//!   half the 13 px circle handle), or on the second click of a double click.
+//! - A press near a vertex (and no Shift, `suppress_handles`) grabs it; dragging moves it and the free points of the two
+//!   segments next to it follow (a similarity transform that keeps the other end, `fit_segment`). Also when closed.
+//! - Ctrl (the constrain modifier) holds new vertices to 15 degree steps from the previous vertex.
+//! - Backspace removes the last segment, or re-opens a closed shape; Esc cancels; Enter commits; a double click inside
+//!   a closed shape commits. The modifiers at the first press choose the operation (Shift add, Ctrl subtract, both
+//!   intersect), as `operation_at_start`.
+//! - The fill is `gimp_channel_select_polygon` (even-odd, antialias option default on, "Feather edges" wraps the new
+//!   shape), see the engine's `Selection::polygon`.
+//!
+//! Not aligned:
+//! - GIMP applies the selection live when the shape closes and again after every vertex move; here the selection is
+//!   made once, on Enter, on a double click inside, or when the tool changes (an unclosed shape is committed too, as
+//!   `gimp_free_select_tool_commit`). A change of the selection by something else drops the pending shape.
+//! - No pending segment from the last vertex to the pointer (hover is not delivered to tools yet), and no "Click to
+//!   close shape" status text.
+//! - Vertex moves use the similarity fit as read from the function name; the exact `fit_segment` was not compared.
+
+use gimp_engine::command::{SelectionOp, SelectionShape};
+use gimp_engine::Command;
+
+use super::options::free_select_options;
+use super::select::op_from_mods;
+use crate::tool::{
+    Action, ActiveModifiers, ControlAction, ControlReason, CoordPrecision, CursorHint, DirtyKind, HandleKind, Key, KeyEvent,
+    Mods, Overlay, OverlayShape, OverlayStyle, PointerEvent, PointerPhase, ReleaseKind, Shortcut, Tool, ToolEnv, ToolEvent,
+    ToolId, ToolInfo, ToolOutput, ToolTraits,
+};
+
+pub const FREE_SELECT: &str = "gimp:free-select";
+
+/// `POINT_GRAB_THRESHOLD_SQ`: `GIMP_CANVAS_HANDLE_SIZE_CIRCLE` (13) / 2 screen pixels.
+const GRAB: f32 = 6.5;
+
+pub fn free_select_info() -> ToolInfo {
+    ToolInfo {
+        id: ToolId::new(FREE_SELECT),
+        label: "Free Select".into(),
+        group: "Select".into(),
+        icon: "free-select".into(),
+        shortcut: Some(Shortcut { key: Key::Char('f'), mods: Mods::default() }),
+        options: free_select_options(),
+        traits: ToolTraits {
+            wants_click: true,
+            active_modifiers: ActiveModifiers::Separate,
+            precision: CoordPrecision::Subpixel,
+            // `dirty_mask SELECTION`; our shape is not applied yet, so a selection made by something else wins.
+            on_dirty: vec![(DirtyKind::ImageSize, ControlAction::Halt), (DirtyKind::Selection, ControlAction::Halt)],
+            preserve: false,
+            handoff_group: None,
+        },
+    }
+}
+
+type P = (f32, f32);
+
+fn dist(a: P, b: P) -> f32 {
+    ((a.0 - b.0).powi(2) + (a.1 - b.1).powi(2)).sqrt()
+}
+
+/// `gimp_display_shell_constrain_line` with `GIMP_CONSTRAIN_LINE_15_DEGREES`: the length stays, the angle is rounded.
+fn constrained(from: P, to: P) -> P {
+    let (dx, dy) = (to.0 - from.0, to.1 - from.1);
+    let len = (dx * dx + dy * dy).sqrt();
+    if len == 0.0 {
+        return to;
+    }
+    let step = 15f32.to_radians();
+    let a = (dy.atan2(dx) / step).round() * step;
+    (from.0 + len * a.cos(), from.1 + len * a.sin())
+}
+
+/// Even-odd point in polygon.
+fn inside(points: &[P], p: P) -> bool {
+    let mut odd = false;
+    for i in 0..points.len() {
+        let (a, b) = (points[i], points[(i + 1) % points.len()]);
+        if (a.1 > p.1) != (b.1 > p.1) && p.0 < a.0 + (p.1 - a.1) * (b.0 - a.0) / (b.1 - a.1) {
+            odd = !odd;
+        }
+    }
+    odd
+}
+
+/// Maps `src` (a run of points) so that its first point lands on `start` and its last on `end`: a rotation, scale and
+/// translation, which is what keeps a free-hand segment's shape while one of its ends moves.
+fn fit(src: &[P], start: P, end: P) -> Vec<P> {
+    let (s0, e0) = (src[0], src[src.len() - 1]);
+    let (ax, ay) = (e0.0 - s0.0, e0.1 - s0.1);
+    let (bx, by) = (end.0 - start.0, end.1 - start.1);
+    let den = ax * ax + ay * ay;
+    if den < 1e-9 {
+        return src.iter().map(|p| (p.0 + start.0 - s0.0, p.1 + start.1 - s0.1)).collect();
+    }
+    // The complex quotient b / a.
+    let (qx, qy) = ((bx * ax + by * ay) / den, (by * ax - bx * ay) / den);
+    src.iter()
+        .map(|p| {
+            let (rx, ry) = (p.0 - s0.0, p.1 - s0.1);
+            (start.0 + rx * qx - ry * qy, start.1 + rx * qy + ry * qx)
+        })
+        .collect()
+}
+
+struct Press {
+    /// The grabbed vertex (index into `segs`).
+    grab: Option<usize>,
+    /// The points of the segments before and after the grabbed vertex when it was grabbed.
+    saved: Option<(Vec<P>, Vec<P>)>,
+    modified: bool,
+    double: bool,
+}
+
+#[derive(Default)]
+pub struct FreeSelectTool {
+    points: Vec<P>,
+    /// Indices into `points` where a segment ends (the first is the first point).
+    segs: Vec<usize>,
+    closed: bool,
+    op: Option<SelectionOp>,
+    press: Option<Press>,
+    /// The selection was sent; the shape stays on screen until its result arrives.
+    pending: bool,
+}
+
+impl FreeSelectTool {
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    fn reset(&mut self) {
+        *self = Self::default();
+    }
+
+    fn cleared(&mut self) -> ToolOutput {
+        self.reset();
+        ToolOutput { overlay: Some(Overlay::empty()), ..Default::default() }
+    }
+
+    fn shown(&self) -> ToolOutput {
+        let mut shapes = Vec::new();
+        if self.points.len() > 1 {
+            shapes.push((OverlayStyle::Rubber, OverlayShape::Polyline { points: self.points.clone(), closed: self.closed }));
+        }
+        for &i in &self.segs {
+            shapes.push((OverlayStyle::Handle, OverlayShape::Handle { at: self.points[i], kind: HandleKind::Circle }));
+        }
+        ToolOutput { overlay: Some(Overlay { shapes }), cursor: Some(CursorHint::Crosshair), ..Default::default() }
+    }
+
+    fn grab_at(&self, pos: P, per_screen: f32) -> Option<usize> {
+        let r = GRAB * per_screen;
+        self.segs
+            .iter()
+            .enumerate()
+            .map(|(k, &i)| (k, dist(self.points[i], pos)))
+            .filter(|&(_, d)| d < r)
+            .min_by(|a, b| a.1.total_cmp(&b.1))
+            .map(|(k, _)| k)
+    }
+
+    /// `gimp_tool_polygon_should_close`.
+    fn should_close(&self, p: &Press, pos: P, per_screen: f32) -> bool {
+        if p.modified || self.closed || self.segs.is_empty() || self.points.len() < 3 {
+            return false;
+        }
+        p.double || dist(pos, self.points[0]) < GRAB * per_screen
+    }
+
+    fn move_vertex(&mut self, k: usize, to: P) {
+        let Some(Press { saved: Some((lower, higher)), .. }) = &self.press else { return };
+        let i = self.segs[k];
+        if k > 0 {
+            let from = self.segs[k - 1];
+            let fitted = fit(lower, lower[0], to);
+            self.points[from..=i].copy_from_slice(&fitted);
+        }
+        if k + 1 < self.segs.len() {
+            let upto = self.segs[k + 1];
+            let fitted = fit(higher, to, higher[higher.len() - 1]);
+            self.points[i..=upto].copy_from_slice(&fitted);
+        }
+        if self.segs.len() == 1 {
+            self.points[0] = to;
+        }
+    }
+
+    /// `gimp_free_select_tool_select`: nothing is selected from fewer than three points.
+    fn commit(&mut self, env: &ToolEnv) -> ToolOutput {
+        if self.points.len() < 3 {
+            return self.cleared();
+        }
+        let antialias = env.options.bool("antialias").unwrap_or(true);
+        let shape = SelectionShape::Polygon { points: self.points.clone(), antialias };
+        let shape = match env.options.bool("feather") {
+            Some(true) => SelectionShape::Feathered {
+                shape: Box::new(shape),
+                radius: env.options.float("feather-radius").map_or(10.0, |r| r as f32),
+            },
+            _ => shape,
+        };
+        let op = self.op.unwrap_or(SelectionOp::Replace);
+        self.pending = true;
+        self.press = None;
+        let mut out = self.shown();
+        out.actions = vec![Action::Task { label: "Free select".into(), command: Command::Select { doc: env.doc, op, shape } }];
+        out
+    }
+
+    fn remove_last_segment(&mut self) -> ToolOutput {
+        if self.closed {
+            self.closed = false;
+            return self.shown();
+        }
+        self.segs.pop();
+        match self.segs.last() {
+            None => self.cleared(),
+            Some(&i) => {
+                self.points.truncate(i + 1);
+                self.shown()
+            }
+        }
+    }
+}
+
+impl Tool for FreeSelectTool {
+    fn info(&self) -> &ToolInfo {
+        static INFO: std::sync::OnceLock<ToolInfo> = std::sync::OnceLock::new();
+        INFO.get_or_init(free_select_info)
+    }
+
+    fn control(&mut self, action: ControlAction, reason: ControlReason, env: &ToolEnv) -> ToolOutput {
+        if self.pending {
+            // The selection arrived (or failed): the shape is no longer needed.
+            return self.cleared();
+        }
+        let leaving = matches!(reason, ControlReason::ToolChanged | ControlReason::ToolHandoff | ControlReason::DocumentSaving);
+        if action == ControlAction::Commit && leaving && !self.points.is_empty() {
+            return self.commit(env);
+        }
+        if action == ControlAction::Commit && leaving {
+            return ToolOutput::none();
+        }
+        self.cleared()
+    }
+
+    fn pointer(&mut self, e: &PointerEvent, env: &ToolEnv) -> ToolOutput {
+        if self.pending {
+            return ToolOutput::none();
+        }
+        match e.phase {
+            PointerPhase::Down => {
+                let double = e.click_count >= 2;
+                let grab = if e.mods.shift { None } else { self.grab_at(e.pos, e.image_per_screen) };
+                if let Some(k) = grab {
+                    let i = self.segs[k];
+                    let lower = (k > 0).then(|| self.points[self.segs[k - 1]..=i].to_vec()).unwrap_or_default();
+                    let higher = (k + 1 < self.segs.len()).then(|| self.points[i..=self.segs[k + 1]].to_vec()).unwrap_or_default();
+                    self.press = Some(Press { grab, saved: Some((lower, higher)), modified: false, double });
+                } else if self.closed {
+                    // A double click inside the closed shape commits.
+                    if double && inside(&self.points, e.pos) {
+                        return self.commit(env);
+                    }
+                    return ToolOutput::none();
+                } else {
+                    if self.points.is_empty() {
+                        self.op = Some(op_from_mods(e.mods));
+                    }
+                    let at = match self.segs.last() {
+                        Some(&i) if e.mods.ctrl => constrained(self.points[i], e.pos),
+                        _ => e.pos,
+                    };
+                    self.points.push(at);
+                    self.segs.push(self.points.len() - 1);
+                    self.press = Some(Press { grab: None, saved: None, modified: false, double });
+                }
+                self.shown()
+            }
+            PointerPhase::Move => {
+                let Some(p) = &mut self.press else { return ToolOutput::none() };
+                match p.grab {
+                    Some(k) => {
+                        p.modified = true;
+                        // The constraint is based on the vertex before, or the last one when the first is moved.
+                        let to = if e.mods.ctrl && self.segs.len() > 1 {
+                            let base = if k == 0 { self.segs.len() - 1 } else { k - 1 };
+                            constrained(self.points[self.segs[base]], e.pos)
+                        } else {
+                            e.pos
+                        };
+                        self.move_vertex(k, to);
+                    }
+                    None => self.points.push(e.pos),
+                }
+                self.shown()
+            }
+            PointerPhase::Up => {
+                let Some(mut p) = self.press.take() else { return ToolOutput::none() };
+                match e.release {
+                    Some(ReleaseKind::Click | ReleaseKind::NoMotion) => {
+                        p.modified = false;
+                        if p.grab.is_none() {
+                            // Free points that were added by tiny movements.
+                            if let Some(&i) = self.segs.last() {
+                                self.points.truncate(i + 1);
+                            }
+                        }
+                    }
+                    Some(ReleaseKind::Cancel) => {
+                        match p.grab {
+                            Some(k) => {
+                                // Back to where the grab started.
+                                self.press = Some(p);
+                                if let Some(Press { saved: Some((lo, hi)), .. }) = &self.press {
+                                    let i = self.segs[k];
+                                    if k > 0 {
+                                        let from = self.segs[k - 1];
+                                        self.points[from..=i].copy_from_slice(lo);
+                                    }
+                                    if k + 1 < self.segs.len() {
+                                        let upto = self.segs[k + 1];
+                                        self.points[i..=upto].copy_from_slice(hi);
+                                    }
+                                }
+                                self.press = None;
+                                return self.shown();
+                            }
+                            None => return self.remove_last_segment(),
+                        }
+                    }
+                    _ => {
+                        if p.grab.is_none() {
+                            self.segs.push(self.points.len() - 1);
+                        }
+                    }
+                }
+                // After a drag the position is where it ended, after a click it is the press.
+                if self.should_close(&p, e.pos, e.image_per_screen) {
+                    self.closed = true;
+                }
+                self.shown()
+            }
+            PointerPhase::Cancel => {
+                self.press = None;
+                self.cleared()
+            }
+            PointerPhase::Hover => ToolOutput::none(),
+        }
+    }
+
+    fn event(&mut self, e: &ToolEvent, _: &ToolEnv) -> ToolOutput {
+        match e {
+            ToolEvent::ActionFailed { .. } if self.pending => self.cleared(),
+            _ => ToolOutput::none(),
+        }
+    }
+
+    fn key(&mut self, e: &KeyEvent, env: &ToolEnv) -> ToolOutput {
+        if !e.pressed || self.points.is_empty() || self.pending {
+            return ToolOutput::none();
+        }
+        let out = match e.key {
+            Key::Enter => self.commit(env),
+            Key::Escape => self.cleared(),
+            Key::Backspace => self.remove_last_segment(),
+            _ => return ToolOutput::none(),
+        };
+        ToolOutput { consumed: true, ..out }
+    }
+
+    fn busy(&self) -> bool {
+        self.press.is_some() || self.pending
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_constraint_rounds_the_angle_to_15_degrees_and_keeps_the_length() {
+        let p = constrained((0.0, 0.0), (10.0, 1.0));
+        assert!(p.1.abs() < 1e-4 && (p.0 - (101f32).sqrt()).abs() < 1e-3, "{p:?}");
+        let q = constrained((0.0, 0.0), (10.0, 10.0));
+        assert!((q.0 - q.1).abs() < 1e-3, "45 degrees is a multiple of 15: {q:?}");
+    }
+
+    #[test]
+    fn a_fitted_run_keeps_its_ends_where_asked() {
+        let run = [(0.0, 0.0), (5.0, 3.0), (10.0, 0.0)];
+        let f = fit(&run, (0.0, 0.0), (0.0, 20.0));
+        assert_eq!((f[0], f[2]), ((0.0, 0.0), (0.0, 20.0)));
+        // The middle point is the same share along and the same distance (doubled by the scale) to the side.
+        assert!((f[1].1 - 10.0).abs() < 1e-3, "{:?}", f[1]);
+    }
+
+    #[test]
+    fn even_odd_inside() {
+        let sq = [(0.0, 0.0), (10.0, 0.0), (10.0, 10.0), (0.0, 10.0)];
+        assert!(inside(&sq, (5.0, 5.0)) && !inside(&sq, (15.0, 5.0)));
+    }
+}
