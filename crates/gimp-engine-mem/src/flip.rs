@@ -36,18 +36,18 @@ pub fn flip_layer(layer: &mut Layer, horizontal: bool) -> Result<Rect> {
     Ok(Rect::new(area.x + layer.offset.x, area.y + layer.offset.y, area.w, area.h))
 }
 
-/// 讀一段水平像素(圖層座標);沒配置的分塊是透明。
-pub(crate) fn read_run(tiles: &HashMap<TileCoord, TileData>, x: i32, y: i32, out: &mut [u8]) {
+/// 讀一段水平像素(圖層座標);沒配置的分塊是透明。`bpp` 是圖層每像素的儲存位元組數。
+pub(crate) fn read_run(tiles: &HashMap<TileCoord, TileData>, x: i32, y: i32, out: &mut [u8], bpp: usize) {
     let t = STORE_TILE as i32;
-    let end = x + (out.len() / 4) as i32;
+    let end = x + (out.len() / bpp) as i32;
     let mut at = x;
     while at < end {
         let c = TileCoord { tx: at.div_euclid(t), ty: y.div_euclid(t) };
         let next = end.min((c.tx + 1) * t);
-        let dst = &mut out[((at - x) * 4) as usize..((next - x) * 4) as usize];
+        let dst = &mut out[(at - x) as usize * bpp..(next - x) as usize * bpp];
         match tiles.get(&c) {
             Some(data) => {
-                let from = ((y.rem_euclid(t) * t + at.rem_euclid(t)) * 4) as usize;
+                let from = (y.rem_euclid(t) * t + at.rem_euclid(t)) as usize * bpp;
                 dst.copy_from_slice(&data[from..from + dst.len()]);
             }
             None => dst.fill(0),
@@ -56,12 +56,43 @@ pub(crate) fn read_run(tiles: &HashMap<TileCoord, TileData>, x: i32, y: i32, out
     }
 }
 
+/// `paste` 的 16 位元版(小端 RGBA16;遮罩仍是 8 位元)。
+fn paste16(dst: &mut [u8], float: &[u8], from_mask: u8, to_mask: u8, linear_light: bool) {
+    let rd = |p: &[u8], c: usize| u16::from_le_bytes([p[c * 2], p[c * 2 + 1]]);
+    let part = |a: u16, m: u8| ((a as u32 * m as u32 + 127) / 255) as u16;
+    let (fa, ba) = (part(rd(float, 3), from_mask), part(rd(dst, 3), 255 - to_mask));
+    let mut out = [rd(dst, 0), rd(dst, 1), rd(dst, 2), ba];
+    if fa == 0 {
+        // 只剪掉 `to_mask` 的部分。
+    } else if ba == 0 || fa == 65535 {
+        out = [rd(float, 0), rd(float, 1), rd(float, 2), fa];
+    } else {
+        let (a, da) = (fa as f32 / 65535.0, ba as f32 / 65535.0);
+        let oa = a + da * (1.0 - a);
+        for c in 0..3 {
+            out[c] = if linear_light {
+                linear::over_straight16(out[c], rd(float, c), a, da, oa)
+            } else {
+                ((rd(float, c) as f32 * a + out[c] as f32 * da * (1.0 - a)) / oa + 0.5) as u16
+            };
+        }
+        out[3] = (oa * 65535.0 + 0.5) as u16;
+    }
+    if out[3] == 0 {
+        out = [0; 4];
+    }
+    for c in 0..4 {
+        dst[c * 2..c * 2 + 2].copy_from_slice(&out[c].to_le_bytes());
+    }
+}
+
 /// 一個儲存分塊翻轉後的內容:`None` = 不必改,`Some(None)` = 整塊透明(保持稀疏)。
 fn flipped_tile(layer: &Layer, c: TileCoord, area: Rect, horizontal: bool) -> Option<Option<TileData>> {
     let t = STORE_TILE as i32;
     let part = intersect(Layer::tile_rect(c), area);
-    let n = part.w as usize * 4;
-    let mut out = layer.tiles.get(&c).map_or_else(|| vec![0u8; (t * t * 4) as usize], |d| d.to_vec());
+    let bpp = layer.bpp;
+    let n = part.w as usize * bpp;
+    let mut out = layer.tiles.get(&c).map_or_else(|| vec![0u8; (t * t) as usize * bpp], |d| d.to_vec());
     let mut run = vec![0u8; n];
     for y in part.y..part.y + part.h as i32 {
         let (sx, sy) = if horizontal {
@@ -69,12 +100,20 @@ fn flipped_tile(layer: &Layer, c: TileCoord, area: Rect, horizontal: bool) -> Op
         } else {
             (part.x, 2 * area.y + area.h as i32 - 1 - y)
         };
-        read_run(&layer.tiles, sx, sy, &mut run);
+        read_run(&layer.tiles, sx, sy, &mut run, bpp);
         if horizontal {
-            let px: &mut [[u8; 4]] = as_pixels(&mut run);
-            px.reverse();
+            if bpp == 4 {
+                as_pixels(&mut run).reverse();
+            } else {
+                let count = run.len() / bpp;
+                for i in 0..count / 2 {
+                    for k in 0..bpp {
+                        run.swap(i * bpp + k, (count - 1 - i) * bpp + k);
+                    }
+                }
+            }
         }
-        let row = (((y - c.ty * t) * t + part.x - c.tx * t) * 4) as usize;
+        let row = ((y - c.ty * t) * t + part.x - c.tx * t) as usize * bpp;
         out[row..row + n].copy_from_slice(&run);
     }
     if out.iter().all(|&b| b == 0) {
@@ -88,8 +127,11 @@ fn as_pixels(bytes: &mut [u8]) -> &mut [[u8; 4]] {
     pixels
 }
 
-/// `dst` 先被剪掉 `to_mask` 的部分,再把浮動像素(`float` 乘上 `from_mask`)以 Normal 疊上去(非預乘 RGBA8)。
+/// `dst` 先被剪掉 `to_mask` 的部分,再把浮動像素(`float` 乘上 `from_mask`)以 Normal 疊上去(非預乘 RGBA8,或 8 位元組的 RGBA16)。
 pub(crate) fn paste(dst: &mut [u8], float: &[u8], from_mask: u8, to_mask: u8, linear_light: bool) {
+    if dst.len() == 8 {
+        return paste16(dst, float, from_mask, to_mask, linear_light);
+    }
     let part = |a: u8, m: u8| ((a as u32 * m as u32 + 127) / 255) as u8;
     let (fa, ba) = (part(float[3], from_mask), part(dst[3], 255 - to_mask));
     if fa == 0 {

@@ -65,6 +65,7 @@ pub fn float_selection(
     }
     let origin = Point { x: area.x + src.offset.x, y: area.y + src.offset.y };
     let t = STORE_TILE as i32;
+    let bpp = src.bpp;
 
     // 浮動圖層的內容:來源像素,alpha 乘上遮罩。
     let local = Rect::new(0, 0, area.w, area.h);
@@ -73,17 +74,23 @@ pub fn float_selection(
         .par_iter()
         .filter_map(|&c| {
             let part = intersect(Layer::tile_rect(c), local);
-            let mut tile = vec![0u8; (t * t * 4) as usize];
+            let mut tile = vec![0u8; (t * t) as usize * bpp];
             let mut mask = vec![0u8; part.w as usize];
             for y in part.y..part.y + part.h as i32 {
-                let row = (((y - c.ty * t) * t + part.x - c.tx * t) * 4) as usize;
-                let dst = &mut tile[row..row + part.w as usize * 4];
-                read_run(&src.tiles, part.x + area.x, y + area.y, dst);
+                let row = ((y - c.ty * t) * t + part.x - c.tx * t) as usize * bpp;
+                let dst = &mut tile[row..row + part.w as usize * bpp];
+                read_run(&src.tiles, part.x + area.x, y + area.y, dst, bpp);
                 mask_row(selection, origin.x + part.x, origin.y + y, &mut mask);
-                for (p, &m) in dst.chunks_exact_mut(4).zip(&mask) {
-                    p[3] = ((p[3] as u32 * m as u32 + 127) / 255) as u8;
-                    if p[3] == 0 {
+                for (p, &m) in dst.chunks_exact_mut(bpp).zip(&mask) {
+                    // alpha 是每像素最後的 1 個(8 位元)或 2 個(16 位元)位元組。
+                    let a = if bpp == 8 { u16::from_le_bytes([p[6], p[7]]) as u32 } else { p[3] as u32 };
+                    let a = (a * m as u32 + 127) / 255;
+                    if a == 0 {
                         p.fill(0);
+                    } else if bpp == 8 {
+                        p[6..8].copy_from_slice(&(a as u16).to_le_bytes());
+                    } else {
+                        p[3] = a as u8;
                     }
                 }
             }
@@ -102,9 +109,9 @@ pub fn float_selection(
             let mut mask = vec![0u8; part.w as usize];
             for y in part.y..part.y + part.h as i32 {
                 mask_row(selection, src.offset.x + part.x, src.offset.y + y, &mut mask);
-                let row = (((y - c.ty * t) * t + part.x - c.tx * t) * 4) as usize;
-                for (px, &m) in out[row..row + part.w as usize * 4].chunks_exact_mut(4).zip(&mask) {
-                    paste(px, &[0; 4], 0, m, linear_light);
+                let row = ((y - c.ty * t) * t + part.x - c.tx * t) as usize * bpp;
+                for (px, &m) in out[row..row + part.w as usize * bpp].chunks_exact_mut(bpp).zip(&mask) {
+                    paste(px, &[0u8; 8][..bpp], 0, m, linear_light);
                 }
             }
             Some((c, (!out.iter().all(|&b| b == 0)).then(|| TileData::from(out))))
@@ -154,18 +161,19 @@ pub fn anchor(state: &mut State, doc: DocId, linear_light: bool) -> Result<Rect>
         target.local_rect(),
     );
     let t = STORE_TILE as i32;
+    let bpp = target.bpp;
     let opacity = (floating.opacity.clamp(0.0, 1.0) * 255.0 + 0.5) as u8;
     let done: Vec<(TileCoord, Option<TileData>)> = Layer::coords_in(area)
         .collect::<Vec<_>>()
         .par_iter()
         .filter_map(|&c| {
             let part = intersect(Layer::tile_rect(c), area);
-            let mut out = target.tiles.get(&c).map_or_else(|| vec![0u8; (t * t * 4) as usize], |d| d.to_vec());
-            let mut above = vec![0u8; part.w as usize * 4];
+            let mut out = target.tiles.get(&c).map_or_else(|| vec![0u8; (t * t) as usize * bpp], |d| d.to_vec());
+            let mut above = vec![0u8; part.w as usize * bpp];
             for y in part.y..part.y + part.h as i32 {
-                read_run(&floating.tiles, part.x - (fo.x - to.x), y - (fo.y - to.y), &mut above);
-                let row = (((y - c.ty * t) * t + part.x - c.tx * t) * 4) as usize;
-                for (px, f) in out[row..row + above.len()].chunks_exact_mut(4).zip(above.chunks_exact(4)) {
+                read_run(&floating.tiles, part.x - (fo.x - to.x), y - (fo.y - to.y), &mut above, bpp);
+                let row = ((y - c.ty * t) * t + part.x - c.tx * t) as usize * bpp;
+                for (px, f) in out[row..row + above.len()].chunks_exact_mut(bpp).zip(above.chunks_exact(bpp)) {
                     paste(px, f, opacity, 0, linear_light);
                 }
             }

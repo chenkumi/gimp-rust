@@ -79,17 +79,18 @@ pub fn resize_layer(layer: &mut Layer, keep: Rect) {
     let t = STORE_TILE as i32;
     let new_local = Rect::new(0, 0, keep.w, keep.h);
     let mut tiles = std::collections::HashMap::new();
-    let mut run = vec![0u8; STORE_TILE as usize * 4];
+    let bpp = layer.bpp;
+    let mut run = vec![0u8; STORE_TILE as usize * bpp];
     for c in Layer::coords_in(new_local) {
         let tr = Layer::tile_rect(c);
         let x_end = (tr.x + t).min(keep.w as i32);
         let y_end = (tr.y + t).min(keep.h as i32);
         let n = (x_end - tr.x) as usize;
-        let mut data = vec![0u8; (t * t * 4) as usize];
+        let mut data = vec![0u8; (t * t) as usize * bpp];
         for y in tr.y..y_end {
-            read_run(&layer.tiles, keep.x + tr.x, keep.y + y, &mut run[..n * 4]);
-            let row = ((y - tr.y) * t * 4) as usize;
-            data[row..row + n * 4].copy_from_slice(&run[..n * 4]);
+            read_run(&layer.tiles, keep.x + tr.x, keep.y + y, &mut run[..n * bpp], bpp);
+            let row = ((y - tr.y) * t) as usize * bpp;
+            data[row..row + n * bpp].copy_from_slice(&run[..n * bpp]);
         }
         if data.iter().any(|&b| b != 0) {
             tiles.insert(TileCoord { tx: c.tx, ty: c.ty }, TileData::from(data));

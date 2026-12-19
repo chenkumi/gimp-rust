@@ -106,9 +106,10 @@ fn what_is_not_ready_is_refused_not_misread() {
     let e = MemEngine::new();
     let doc = new_doc(&e, PixelFormat::RGBA16, BlendSpace::Linear, Some(gray(0.5))).unwrap();
     let layer = e.document(doc).unwrap().layers[0].id;
+    let call = gimp_engine::command::ProcedureCall { name: "gaussian-blur".into(), args: vec![] };
     for cmd in [
-        Command::Flip { doc, layer, horizontal: true },
-        Command::Crop { doc, rect: Rect::new(0, 0, 10, 10), delete_pixels: true },
+        Command::Transform { doc, layer, matrix: gimp_engine::Affine::default(), interpolation: gimp_engine::command::Interpolation::Linear },
+        Command::ApplyFilter { doc, layer, filter: call, region: None },
     ] {
         assert!(e.execute(cmd).is_err());
     }
@@ -215,4 +216,58 @@ fn a_gray_16_bit_document_survives_xcf_and_png() {
     e.execute(Command::ExportImage { doc, path: png.clone(), format: None, options: vec![] }).unwrap();
     let reader = png::Decoder::new(std::fs::File::open(&png).unwrap()).read_info().unwrap();
     assert_eq!((reader.info().color_type, reader.info().bit_depth), (png::ColorType::GrayscaleAlpha, png::BitDepth::Sixteen));
+}
+
+/// 左半邊白、右半邊黑的 16 位元圖,數值不能用 8 位元表示。
+fn halves(e: &MemEngine) -> (DocId, gimp_engine::LayerId) {
+    let doc = new_doc(e, PixelFormat::RGBA16, BlendSpace::Linear, Some(Rgba { r: 0.5001, g: 0.0, b: 0.0, a: 1.0 })).unwrap();
+    let layer = e.document(doc).unwrap().layers[0].id;
+    e.execute(Command::Select { doc, op: SelectionOp::Replace, shape: SelectionShape::Rect(Rect::new(0, 0, 100, 20)) }).unwrap();
+    e.execute(Command::Fill { doc, layer, color: Rgba { r: 0.2501, g: 1.0, b: 0.0, a: 1.0 } }).unwrap();
+    e.execute(Command::Select { doc, op: SelectionOp::Replace, shape: SelectionShape::None }).unwrap();
+    (doc, layer)
+}
+
+#[test]
+fn flip_moves_16_bit_pixels_without_touching_their_values() {
+    let e = MemEngine::new();
+    let (doc, layer) = halves(&e);
+    let before = e.flatten(doc).unwrap().data;
+    e.execute(Command::Flip { doc, layer, horizontal: true }).unwrap();
+    let after = e.flatten(doc).unwrap().data;
+    // 第 0 列:翻轉後第 x 個像素是原本的第 299 − x 個(整個 8 位元組)。
+    for x in [0usize, 5, 150, 250, 299] {
+        assert_eq!(after[x * 8..x * 8 + 8], before[(299 - x) * 8..(299 - x) * 8 + 8], "x = {x}");
+    }
+    e.execute(Command::Flip { doc, layer, horizontal: true }).unwrap();
+    assert_eq!(e.flatten(doc).unwrap().data, before, "flipping twice is the identity");
+}
+
+#[test]
+fn crop_keeps_16_bit_samples() {
+    let e = MemEngine::new();
+    let (doc, _) = halves(&e);
+    let before = e.flatten(doc).unwrap().data;
+    e.execute(Command::Crop { doc, rect: Rect::new(90, 2, 30, 10), delete_pixels: true }).unwrap();
+    let after = e.flatten(doc).unwrap();
+    assert_eq!(after.size, Size { w: 30, h: 10 });
+    for (x, y) in [(0usize, 0usize), (9, 3), (10, 3), (29, 9)] {
+        let (sx, sy) = (x + 90, y + 2);
+        assert_eq!(after.data[(y * 30 + x) * 8..(y * 30 + x) * 8 + 8], before[(sy * 300 + sx) * 8..(sy * 300 + sx) * 8 + 8], "({x}, {y})");
+    }
+}
+
+#[test]
+fn a_floating_selection_anchors_back_exactly_in_16_bit() {
+    let e = MemEngine::new();
+    let (doc, layer) = halves(&e);
+    let before = e.flatten(doc).unwrap().data;
+    e.execute(Command::Select { doc, op: SelectionOp::Replace, shape: SelectionShape::Rect(Rect::new(40, 4, 120, 10)) }).unwrap();
+    e.execute(Command::FloatSelection { doc, layer }).unwrap();
+    e.execute(Command::AnchorFloating { doc }).unwrap();
+    assert_eq!(e.flatten(doc).unwrap().data, before, "float then anchor changes nothing");
+    // 取消浮動也要回到原狀。
+    e.execute(Command::FloatSelection { doc, layer }).unwrap();
+    e.execute(Command::CancelFloating { doc }).unwrap();
+    assert_eq!(e.flatten(doc).unwrap().data, before);
 }
