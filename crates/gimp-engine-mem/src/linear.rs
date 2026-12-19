@@ -376,6 +376,16 @@ pub(crate) fn over_straight(dst: u8, src: u8, a: f32, da: f32, oa: f32) -> u8 {
 mod tests {
     use super::*;
 
+    /// 16 位元來源經過 16 位元線性累加器:sRGB 16 位元 → 線性 16 位元 → sRGB 16 位元不是無損的,
+    /// 因為暗部的線性值解析度比編碼值低(線性 = 編碼 / 12.92)。最大誤差 6 碼(0.009%),不到 8 位元一階(257 碼)的 3%。
+    /// 要無損得把累加器換成浮點;這個測試把現況鎖住,誤差變大時要知道。
+    #[test]
+    fn the_16_bit_round_trip_through_linear_light_is_within_six_codes() {
+        let t = tables();
+        let worst = (0..=MAX as usize).map(|i| (t.enc16[t.dec16[i] as usize] as i32 - i as i32).abs()).max().unwrap();
+        assert_eq!(worst, 6);
+    }
+
     fn acc_of(rgb: [u8; 3]) -> [u8; BPP] {
         let mut acc = [0; BPP];
         normal_row(&mut acc, &[rgb[0], rgb[1], rgb[2], 255], MAX);

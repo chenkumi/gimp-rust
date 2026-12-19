@@ -114,6 +114,10 @@ Tiles { U8(HashMap<TileCoord, Arc<[u8]>>), U16(HashMap<TileCoord, Arc<[u16]>>) /
 `flatten`(取線性累加器直出 RGBA16,`to_rgba16`)、PNG 16 位元匯入匯出(大端)。`apply()` 入口的 `supports_16_bit` 白名單:
 不在名單內的命令對 16 位元文件回 `this operation does not support 16-bit images yet`;XCF 存檔對 16 位元回錯誤。
 檢色(`read_layer`)與圖層縮圖(`layer_preview`)對 16 位元文件回的是降成 8 位元的視圖。
+**已知限制(16 位元精度)**:合成的累加器是線性 RGBA16,所以 16 位元來源經過它後,暗部的編碼值**不是無損**(sRGB 16 位元 →
+線性 16 位元 → sRGB 16 位元,最大差 6 碼 = 0.009%,約 8 位元一階的 3%;`linear.rs` 的測試鎖住這個數字)。`flatten`、匯出與
+單圖層的結果都受影響;只搬移像素的運算(翻轉、裁切、浮動)與 XCF/PNG 讀寫本身是無損的(它們比的是同一條合成路徑的結果)。
+要完全無損需要把累加器換成浮點(`F32`),留給 3b 第 3 步。魔術棒與油漆桶在 8 位元視圖上比較顏色(`flatten8`)。
 未對齊:合成 16 位元來源時,模式混合的感知空間項用 `encf` 表(索引精度 16 位元),與 GIMP 的浮點運算在最後一位可能差 1。
 
 **更早已做**:`NewDocument` 指定非 8 位元精度時回 `NotAllowed`(原本會默默用 8 位元儲存卻回報 16 位元)。
