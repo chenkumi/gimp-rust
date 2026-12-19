@@ -53,6 +53,16 @@ pub(crate) fn decode(v: u8) -> f32 {
     tables().dec[v as usize] as f32 / MAX as f32
 }
 
+/// sRGB 16 位元 → 線性 0..=1。
+pub(crate) fn decode16(v: u16) -> f32 {
+    tables().dec16[v as usize] as f32 / MAX as f32
+}
+
+/// 線性 0..=1 → sRGB 16 位元。
+pub(crate) fn encode16(v: f32) -> u16 {
+    tables().enc16[index(v)]
+}
+
 /// 線性 0..=1 → sRGB 8 位元。
 pub(crate) fn encode(v: f32) -> u8 {
     tables().enc8[index(v)]

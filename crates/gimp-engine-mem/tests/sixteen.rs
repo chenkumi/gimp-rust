@@ -106,13 +106,8 @@ fn what_is_not_ready_is_refused_not_misread() {
     let e = MemEngine::new();
     let doc = new_doc(&e, PixelFormat::RGBA16, BlendSpace::Linear, Some(gray(0.5))).unwrap();
     let layer = e.document(doc).unwrap().layers[0].id;
-    let call = gimp_engine::command::ProcedureCall { name: "gaussian-blur".into(), args: vec![] };
-    for cmd in [
-        Command::Transform { doc, layer, matrix: gimp_engine::Affine::default(), interpolation: gimp_engine::command::Interpolation::Linear },
-        Command::ApplyFilter { doc, layer, filter: call, region: None },
-    ] {
-        assert!(e.execute(cmd).is_err());
-    }
+    let cmd = Command::Transform { doc, layer, matrix: gimp_engine::Affine::default(), interpolation: gimp_engine::command::Interpolation::Linear };
+    assert!(e.execute(cmd).is_err());
     // 16 位元只在線性光合成;浮點還沒有。
     assert!(new_doc(&e, PixelFormat::RGBA16, BlendSpace::Perceptual, None).is_err());
     assert!(new_doc(&e, PixelFormat::RGBA_F32, BlendSpace::Linear, None).is_err());
@@ -298,4 +293,54 @@ fn the_wand_selects_in_a_16_bit_document() {
         .unwrap();
     let b = e.document(doc).unwrap().selection_bounds.expect("something is selected");
     assert_eq!((b.x, b.y, b.w, b.h), (0, 0, 100, 20));
+}
+
+fn filter(e: &MemEngine, doc: DocId, layer: gimp_engine::LayerId, name: &str, args: Vec<(String, gimp_engine::Value)>) {
+    e.execute(Command::ApplyFilter { doc, layer, filter: gimp_engine::command::ProcedureCall { name: name.into(), args }, region: None }).unwrap();
+}
+
+#[test]
+fn invert_works_on_16_bit_samples() {
+    let e = MemEngine::new();
+    let (doc, layer) = halves(&e);
+    let before = e.flatten(doc).unwrap().data;
+    filter(&e, doc, layer, "gimp:invert", vec![]);
+    let after = e.flatten(doc).unwrap().data;
+    for px in [10usize, 150, 299] {
+        for c in 0..3 {
+            let (b, a) = (u16_at(&before, px, c) as i32, u16_at(&after, px, c) as i32);
+            assert!((65535 - b - a).abs() <= 6, "pixel {px} channel {c}: {b} -> {a}");
+        }
+        assert_eq!(u16_at(&after, px, 3), 65535);
+    }
+}
+
+#[test]
+fn offset_wraps_16_bit_pixels() {
+    use gimp_engine::Value;
+    let e = MemEngine::new();
+    let (doc, layer) = halves(&e);
+    let before = e.flatten(doc).unwrap().data;
+    filter(&e, doc, layer, "gimp:offset", vec![("x".into(), Value::Int(50)), ("y".into(), Value::Int(0)), ("type".into(), Value::Int(2))]);
+    let after = e.flatten(doc).unwrap().data;
+    for x in [0usize, 49, 50, 120, 299] {
+        let from = (x + 300 - 50) % 300;
+        assert_eq!(after[x * 8..x * 8 + 8], before[from * 8..from * 8 + 8], "x = {x}");
+    }
+}
+
+#[test]
+fn blur_keeps_a_flat_16_bit_area_flat_and_softens_an_edge() {
+    use gimp_engine::Value;
+    let e = MemEngine::new();
+    let (doc, layer) = halves(&e);
+    let before = e.flatten(doc).unwrap().data;
+    filter(&e, doc, layer, "gimp:gaussian-blur", vec![("radius".into(), Value::Float(6.0))]);
+    let after = e.flatten(doc).unwrap().data;
+    let far = |px: usize| (u16_at(&after, px, 0) as i32 - u16_at(&before, px, 0) as i32).abs();
+    assert!(far(40) <= 6, "far from the edge the colour is unchanged");
+    assert!(far(250) <= 6);
+    let (l, r) = (u16_at(&before, 99, 0) as i32, u16_at(&before, 100, 0) as i32);
+    let (a, b) = (u16_at(&after, 99, 0) as i32, u16_at(&after, 100, 0) as i32);
+    assert!((a - b).abs() < (l - r).abs(), "the step across the edge got smaller: {l},{r} -> {a},{b}");
 }

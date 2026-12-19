@@ -163,10 +163,11 @@ impl Procedure for GaussianBlur {
 }
 
 fn crop(src: &PixelBuffer, x: u32, y: u32, w: u32, h: u32) -> PixelBuffer {
-    let mut data = Vec::with_capacity((w * h * 4) as usize);
+    let bpp = src.data.len() / (src.size.w * src.size.h) as usize; // 4(RGBA8)或 8(RGBA16)
+    let mut data = Vec::with_capacity((w * h) as usize * bpp);
     for row in y..y + h {
-        let s = ((row * src.size.w + x) * 4) as usize;
-        data.extend_from_slice(&src.data[s..s + (w * 4) as usize]);
+        let s = (row * src.size.w + x) as usize * bpp;
+        data.extend_from_slice(&src.data[s..s + w as usize * bpp]);
     }
     PixelBuffer { size: gimp_engine::Size { w, h }, format: src.format, data }
 }
@@ -179,23 +180,41 @@ fn blur_premultiplied(src: &PixelBuffer, br: usize) -> PixelBuffer {
     let (w, h) = (src.size.w as usize, src.size.h as usize);
     let mut f: Vec<f32> = Vec::with_capacity(w * h * 4);
     let (dec, enc) = (linear::decode_table(), linear::encode_table());
-    for p in src.data.chunks_exact(4) {
-        let a = p[3] as f32 / 255.0;
-        f.extend_from_slice(&[dec[p[0] as usize] * a, dec[p[1] as usize] * a, dec[p[2] as usize] * a, p[3] as f32]);
+    // 16 位元:同一套算式,取樣與 alpha 是 16 位元(alpha 的單位是 `amax`)。
+    let deep = src.format == gimp_engine::PixelFormat::RGBA16;
+    let amax = if deep { 65535.0 } else { 255.0 };
+    if deep {
+        for p in src.data.chunks_exact(8) {
+            let v = |c: usize| u16::from_le_bytes([p[c * 2], p[c * 2 + 1]]);
+            let a = v(3) as f32 / amax;
+            f.extend_from_slice(&[linear::decode16(v(0)) * a, linear::decode16(v(1)) * a, linear::decode16(v(2)) * a, v(3) as f32]);
+        }
+    } else {
+        for p in src.data.chunks_exact(4) {
+            let a = p[3] as f32 / amax;
+            f.extend_from_slice(&[dec[p[0] as usize] * a, dec[p[1] as usize] * a, dec[p[2] as usize] * a, p[3] as f32]);
+        }
     }
     let mut tmp = vec![0f32; f.len()];
     for _ in 0..3 {
         box_pass(&f, &mut tmp, w, h, br, true);
         box_pass(&tmp, &mut f, w, h, br, false);
     }
-    let mut data = Vec::with_capacity(w * h * 4);
+    let mut data = Vec::with_capacity(w * h * if deep { 8 } else { 4 });
     for p in f.chunks_exact(4) {
-        let a = p[3] / 255.0;
+        let a = p[3] / amax;
         let inv = if a > 1e-6 { 1.0 / a } else { 0.0 };
+        if deep {
+            for c in 0..3 {
+                data.extend_from_slice(&linear::encode16(p[c] * inv).to_le_bytes());
+            }
+            data.extend_from_slice(&((p[3] + 0.5).clamp(0.0, amax) as u16).to_le_bytes());
+            continue;
+        }
         for c in 0..3 {
             data.push(enc[linear::index(p[c] * inv)]);
         }
-        data.push((p[3] + 0.5).clamp(0.0, 255.0) as u8);
+        data.push((p[3] + 0.5).clamp(0.0, amax) as u8);
     }
     PixelBuffer { size: src.size, format: src.format, data }
 }
@@ -248,11 +267,22 @@ impl Procedure for Invert {
                 // 稀疏:沒配置的分塊是全透明,反相後仍是全透明,不需要配置。
                 let Some(t) = cx.image.read_tile(layer, TileCoord { tx, ty })? else { continue };
                 let mut data = t.data.to_vec();
-                for p in data.chunks_exact_mut(4) {
-                    if p[3] != 0 {
-                        p[0] = 255 - p[0];
-                        p[1] = 255 - p[1];
-                        p[2] = 255 - p[2];
+                if t.format == gimp_engine::PixelFormat::RGBA16 {
+                    for p in data.chunks_exact_mut(8) {
+                        if p[6] != 0 || p[7] != 0 {
+                            for c in 0..3 {
+                                let v = u16::from_le_bytes([p[c * 2], p[c * 2 + 1]]);
+                                p[c * 2..c * 2 + 2].copy_from_slice(&(65535 - v).to_le_bytes());
+                            }
+                        }
+                    }
+                } else {
+                    for p in data.chunks_exact_mut(4) {
+                        if p[3] != 0 {
+                            p[0] = 255 - p[0];
+                            p[1] = 255 - p[1];
+                            p[2] = 255 - p[2];
+                        }
                     }
                 }
                 cx.image.write_tile(layer, &PixelTile { data: Arc::from(data), ..t })?;
@@ -278,7 +308,8 @@ pub const OFFSET_WRAP_AROUND: i64 = 2;
 ///
 /// 未對齊:`gimp_drawable_offset` 在有選取時先用**選取範圍**的寬高對位移取模,再交給運算子用圖層寬高取模;
 /// 這裡只用圖層寬高(選取只影響結果的遮罩)。
-fn offset_buffer(src: &PixelBuffer, x: i64, y: i64, kind: i64, fill: [u8; 4]) -> Option<PixelBuffer> {
+fn offset_buffer(src: &PixelBuffer, x: i64, y: i64, kind: i64, fill: &[u8]) -> Option<PixelBuffer> {
+    let bpp = fill.len(); // 一個像素的儲存位元組數(4 或 8)
     let (w, h) = (src.size.w as i64, src.size.h as i64);
     if w == 0 || h == 0 {
         return None;
@@ -292,22 +323,22 @@ fn offset_buffer(src: &PixelBuffer, x: i64, y: i64, kind: i64, fill: [u8; 4]) ->
     if x == 0 && y == 0 {
         return None;
     }
-    let fill = if kind == OFFSET_COLOR { fill } else { [0; 4] };
+    let fill = if kind == OFFSET_COLOR { fill.to_vec() } else { vec![0; bpp] };
     let mut data = vec![0u8; src.data.len()];
     for py in 0..h {
         let sy = py - y;
-        let row = &mut data[(py * w * 4) as usize..((py + 1) * w * 4) as usize];
+        let row = &mut data[(py * w) as usize * bpp..((py + 1) * w) as usize * bpp];
         let sy = if wrap { Some(sy.rem_euclid(h)) } else { (0..h).contains(&sy).then_some(sy) };
         for px in 0..w {
             let sx = px - x;
             let sx = if wrap { Some(sx.rem_euclid(w)) } else { (0..w).contains(&sx).then_some(sx) };
-            let to = (px * 4) as usize;
+            let to = px as usize * bpp;
             match (sx, sy) {
                 (Some(sx), Some(sy)) => {
-                    let from = ((sy * w + sx) * 4) as usize;
-                    row[to..to + 4].copy_from_slice(&src.data[from..from + 4]);
+                    let from = (sy * w + sx) as usize * bpp;
+                    row[to..to + bpp].copy_from_slice(&src.data[from..from + bpp]);
                 }
-                _ => row[to..to + 4].copy_from_slice(&fill),
+                _ => row[to..to + bpp].copy_from_slice(&fill),
             }
         }
     }
@@ -363,8 +394,8 @@ impl Procedure for Offset {
             _ => default,
         };
         let fill = match args.get("color") {
-            Some(Value::Color(c)) => crate::apply::color_u8_in(cx.image.layer_format(layer)?, *c),
-            _ => [255; 4],
+            Some(Value::Color(c)) => crate::apply::color_px(cx.image.layer_format(layer)?, *c),
+            _ => vec![255; if cx.image.layer_format(layer)?.precision == gimp_engine::Precision::U8 { 4 } else { 8 }],
         };
         let bounds = cx.image.layer_rect(layer)?;
         if bounds.is_empty() {
@@ -375,7 +406,7 @@ impl Procedure for Offset {
         if (cx.is_cancelled)() {
             return Err(EngineError::Cancelled);
         }
-        let Some(out) = offset_buffer(&src, int("x", 0), int("y", 0), int("type", OFFSET_WRAP_AROUND), fill) else {
+        let Some(out) = offset_buffer(&src, int("x", 0), int("y", 0), int("type", OFFSET_WRAP_AROUND), &fill) else {
             return Ok(vec![]);
         };
         cx.image.write_region(layer, gimp_engine::Point { x: bounds.x, y: bounds.y }, &out)?;
@@ -409,26 +440,26 @@ mod tests {
     #[test]
     fn offset_wraps_around_with_a_negative_amount_taken_modulo_the_width() {
         let src = row(&[1, 2, 3, 4, 5]);
-        let right = offset_buffer(&src, 2, 0, OFFSET_WRAP_AROUND, [0; 4]).unwrap();
+        let right = offset_buffer(&src, 2, 0, OFFSET_WRAP_AROUND, &[0; 4]).unwrap();
         assert_eq!(values(&right), [(4, 255), (5, 255), (1, 255), (2, 255), (3, 255)]);
         // -1 is 4 modulo 5 (`*x += bounds.width` when negative), and 7 is 2.
-        let left = offset_buffer(&src, -1, 0, OFFSET_WRAP_AROUND, [0; 4]).unwrap();
+        let left = offset_buffer(&src, -1, 0, OFFSET_WRAP_AROUND, &[0; 4]).unwrap();
         assert_eq!(values(&left), [(2, 255), (3, 255), (4, 255), (5, 255), (1, 255)]);
-        assert_eq!(values(&offset_buffer(&src, 7, 0, OFFSET_WRAP_AROUND, [0; 4]).unwrap()), values(&right));
+        assert_eq!(values(&offset_buffer(&src, 7, 0, OFFSET_WRAP_AROUND, &[0; 4]).unwrap()), values(&right));
         // A whole turn is no change at all.
-        assert!(offset_buffer(&src, 10, 0, OFFSET_WRAP_AROUND, [0; 4]).is_none());
+        assert!(offset_buffer(&src, 10, 0, OFFSET_WRAP_AROUND, &[0; 4]).is_none());
     }
 
     #[test]
     fn offset_without_wrap_fills_what_is_left_and_drops_what_leaves() {
         let src = row(&[1, 2, 3, 4, 5]);
         let fill = [9, 9, 9, 255];
-        let color = offset_buffer(&src, 2, 0, OFFSET_COLOR, fill).unwrap();
+        let color = offset_buffer(&src, 2, 0, OFFSET_COLOR, &fill).unwrap();
         assert_eq!(values(&color), [(9, 255), (9, 255), (1, 255), (2, 255), (3, 255)]);
-        let clear = offset_buffer(&src, -2, 0, OFFSET_TRANSPARENT, fill).unwrap();
+        let clear = offset_buffer(&src, -2, 0, OFFSET_TRANSPARENT, &fill).unwrap();
         assert_eq!(values(&clear), [(3, 255), (4, 255), (5, 255), (0, 0), (0, 0)]);
         // The amount is limited to the width, so everything is gone and nothing wraps back.
-        let gone = offset_buffer(&src, 500, 0, OFFSET_COLOR, fill).unwrap();
+        let gone = offset_buffer(&src, 500, 0, OFFSET_COLOR, &fill).unwrap();
         assert!(values(&gone).iter().all(|&p| p == (9, 255)));
     }
 
@@ -436,7 +467,7 @@ mod tests {
     fn offset_moves_rows_too() {
         let data: Vec<u8> = [1u8, 2, 3].iter().flat_map(|&v| [v, v, v, 255]).collect();
         let src = PixelBuffer { size: gimp_engine::Size { w: 1, h: 3 }, format: gimp_engine::PixelFormat::RGBA8, data };
-        let down = offset_buffer(&src, 0, 1, OFFSET_WRAP_AROUND, [0; 4]).unwrap();
+        let down = offset_buffer(&src, 0, 1, OFFSET_WRAP_AROUND, &[0; 4]).unwrap();
         assert_eq!(values(&down), [(3, 255), (1, 255), (2, 255)]);
     }
 }

@@ -224,7 +224,7 @@ pub fn label_of(cmd: &Command) -> String {
 }
 
 /// 16 位元文件目前能做的命令:圖層、參考線、格線、解析度、選取、填色、筆刷、油漆桶、翻轉、裁切、浮動選取。
-/// 其餘運算(變形、濾鏡與程序、遮罩、效果……)還只會讀寫 8 位元的儲存,
+/// 其餘運算(變形、遮罩、效果堆疊……)還只會讀寫 8 位元的儲存,
 /// 對 16 位元文件必須明確拒絕,不能讓它們把 8 位元的假設套在 16 位元的分塊上。
 /// 每支援一個運算就加進這裡(順序見 `docs/gimp_new_file_phase3_design.md` 的 3b)。
 fn supports_16_bit(cmd: &Command) -> bool {
@@ -237,6 +237,8 @@ fn supports_16_bit(cmd: &Command) -> bool {
         | Command::SetActiveLayer { .. }
         | Command::Fill { .. }
         | Command::BucketFill { .. }
+        | Command::ApplyFilter { .. }
+        | Command::Call(_)
         | Command::Flip { .. }
         | Command::Crop { .. }
         | Command::ResizeCanvas { .. }
@@ -736,10 +738,12 @@ impl ImageAccess for WorkImage<'_> {
 
     fn read_tile(&self, layer: LayerId, coord: TileCoord) -> Result<Option<PixelTile>> {
         let l = self.layer(layer)?;
+        // 儲存格式:RGBA8,或 16 位元文件的小端 RGBA16。
+        let format = if l.bpp == 8 { PixelFormat::RGBA16 } else { PixelFormat::RGBA8 };
         Ok(l.tiles.get(&coord).map(|data| PixelTile {
             coord,
             rect: Layer::tile_rect(coord),
-            format: PixelFormat::RGBA8,
+            format,
             data: data.clone(),
         }))
     }
@@ -748,6 +752,9 @@ impl ImageAccess for WorkImage<'_> {
         let linear_light = self.work.state.blend_space == BlendSpace::Linear;
         let sel = self.work.state.selection.clone();
         let l = self.work.state.layer_mut(layer).ok_or(EngineError::LayerNotFound(DocId(0), layer))?;
+        if tile.data.len() != (STORE_TILE * STORE_TILE) as usize * l.bpp {
+            return Err(EngineError::InvalidArgument { name: "tile".into(), reason: "the tile does not match the layer's pixel format".into() });
+        }
         let r = Layer::tile_rect(tile.coord);
         let doc = Rect::new(r.x + l.offset.x, r.y + l.offset.y, r.w, r.h);
         match &sel {
@@ -760,7 +767,12 @@ impl ImageAccess for WorkImage<'_> {
                 if mask.iter().all(|&m| m == 0) {
                     return Ok(()); // 整塊都在選取之外:什麼都不寫
                 }
-                let blended = blend_tile(l.tiles.get(&tile.coord).map(|t| &t[..]), &tile.data, &mask, linear_light);
+                let old = l.tiles.get(&tile.coord).map(|t| &t[..]);
+                let blended = if l.bpp == 8 {
+                    crate::selection::blend_tile16(old, &tile.data, &mask, linear_light)
+                } else {
+                    blend_tile(old, &tile.data, &mask, linear_light)
+                };
                 l.tiles.insert(tile.coord, Arc::from(blended));
             }
         }
@@ -770,20 +782,22 @@ impl ImageAccess for WorkImage<'_> {
 
     fn read_region(&self, layer: LayerId, region: Rect) -> Result<PixelBuffer> {
         let l = self.layer(layer)?;
-        let mut data = vec![0u8; (region.w * region.h * 4) as usize];
+        let bpp = l.bpp;
+        let mut data = vec![0u8; (region.w * region.h) as usize * bpp];
         for coord in Layer::coords_in(region) {
             let Some(tile) = l.tiles.get(&coord) else { continue };
             let tr = Layer::tile_rect(coord);
             let (x0, y0) = (region.x.max(tr.x), region.y.max(tr.y));
             let (x1, y1) = ((region.x + region.w as i32).min(tr.x + tr.w as i32), (region.y + region.h as i32).min(tr.y + tr.h as i32));
             for y in y0..y1 {
-                let src = (((y - tr.y) * STORE_TILE as i32 + (x0 - tr.x)) * 4) as usize;
-                let dst = (((y - region.y) * region.w as i32 + (x0 - region.x)) * 4) as usize;
-                let n = ((x1 - x0) * 4) as usize;
+                let src = ((y - tr.y) * STORE_TILE as i32 + (x0 - tr.x)) as usize * bpp;
+                let dst = ((y - region.y) * region.w as i32 + (x0 - region.x)) as usize * bpp;
+                let n = (x1 - x0) as usize * bpp;
                 data[dst..dst + n].copy_from_slice(&tile[src..src + n]);
             }
         }
-        Ok(PixelBuffer { size: Size { w: region.w, h: region.h }, format: PixelFormat::RGBA8, data })
+        let format = if bpp == 8 { PixelFormat::RGBA16 } else { PixelFormat::RGBA8 };
+        Ok(PixelBuffer { size: Size { w: region.w, h: region.h }, format, data })
     }
 
     fn write_region(&mut self, layer: LayerId, at: Point, pixels: &PixelBuffer) -> Result<()> {
@@ -791,6 +805,10 @@ impl ImageAccess for WorkImage<'_> {
         let linear_light = self.work.state.blend_space == BlendSpace::Linear;
         let sel = self.work.state.selection.clone();
         let l = self.work.state.layer_mut(layer).ok_or(EngineError::LayerNotFound(DocId(0), layer))?;
+        let bpp = l.bpp;
+        if pixels.data.len() != (pixels.size.w * pixels.size.h) as usize * bpp {
+            return Err(EngineError::InvalidArgument { name: "pixels".into(), reason: "the buffer does not match the layer's pixel format".into() });
+        }
         let clip = intersect(region, l.local_rect());
         if clip.is_empty() {
             return Ok(());
@@ -809,15 +827,23 @@ impl ImageAccess for WorkImage<'_> {
             }
             let tile = l.tile_for_write(coord);
             for y in part.y..part.y + part.h as i32 {
-                let dst = (((y - tr.y) * STORE_TILE as i32 + (part.x - tr.x)) * 4) as usize;
-                let src = (((y - region.y) * region.w as i32 + (part.x - region.x)) * 4) as usize;
+                let dst = ((y - tr.y) * STORE_TILE as i32 + (part.x - tr.x)) as usize * bpp;
+                let src = ((y - region.y) * region.w as i32 + (part.x - region.x)) as usize * bpp;
                 if sel.is_none() {
-                    let n = (part.w * 4) as usize;
+                    let n = part.w as usize * bpp;
                     tile[dst..dst + n].copy_from_slice(&pixels.data[src..src + n]);
                 } else {
                     let mrow = ((y - part.y) as u32 * part.w) as usize;
                     for k in 0..part.w as usize {
-                        let (d, s2) = (dst + k * 4, src + k * 4);
+                        let (d, s2) = (dst + k * bpp, src + k * bpp);
+                        if bpp == 8 {
+                            let rd = |b: &[u8]| -> [u16; 4] { std::array::from_fn(|c| u16::from_le_bytes([b[c * 2], b[c * 2 + 1]])) };
+                            let r = crate::selection::blend_px16(rd(&tile[d..d + 8]), rd(&pixels.data[s2..s2 + 8]), mask[mrow + k], linear_light);
+                            for c in 0..4 {
+                                tile[d + c * 2..d + c * 2 + 2].copy_from_slice(&r[c].to_le_bytes());
+                            }
+                            continue;
+                        }
                         let r = blend_px(
                             [tile[d], tile[d + 1], tile[d + 2], tile[d + 3]],
                             [pixels.data[s2], pixels.data[s2 + 1], pixels.data[s2 + 2], pixels.data[s2 + 3]],
