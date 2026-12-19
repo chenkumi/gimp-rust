@@ -106,8 +106,9 @@ fn what_is_not_ready_is_refused_not_misread() {
     let e = MemEngine::new();
     let doc = new_doc(&e, PixelFormat::RGBA16, BlendSpace::Linear, Some(gray(0.5))).unwrap();
     let layer = e.document(doc).unwrap().layers[0].id;
-    let cmd = Command::Transform { doc, layer, matrix: gimp_engine::Affine::default(), interpolation: gimp_engine::command::Interpolation::Linear };
-    assert!(e.execute(cmd).is_err());
+    // 還沒有 16 位元的圖層遮罩。
+    let mask = Command::SetLayerMask { doc, layer, mask: Some(gimp_engine::command::MaskInit::White) };
+    assert!(e.execute(mask).is_err());
     // 16 位元只在線性光合成;浮點還沒有。
     assert!(new_doc(&e, PixelFormat::RGBA16, BlendSpace::Perceptual, None).is_err());
     assert!(new_doc(&e, PixelFormat::RGBA_F32, BlendSpace::Linear, None).is_err());
@@ -343,4 +344,23 @@ fn blur_keeps_a_flat_16_bit_area_flat_and_softens_an_edge() {
     let (l, r) = (u16_at(&before, 99, 0) as i32, u16_at(&before, 100, 0) as i32);
     let (a, b) = (u16_at(&after, 99, 0) as i32, u16_at(&after, 100, 0) as i32);
     assert!((a - b).abs() < (l - r).abs(), "the step across the edge got smaller: {l},{r} -> {a},{b}");
+}
+
+#[test]
+fn a_mirror_transform_moves_16_bit_pixels() {
+    let e = MemEngine::new();
+    let (doc, layer) = halves(&e);
+    let before = e.flatten(doc).unwrap().data;
+    // x' = 300 − x:沒有內插時,每個像素搬到對稱的位置。
+    e.execute(Command::Transform { doc, layer, matrix: [-1.0, 0.0, 0.0, 1.0, 300.0, 0.0], interpolation: gimp_engine::command::Interpolation::None })
+        .unwrap();
+    let after = e.flatten(doc).unwrap();
+    assert_eq!(after.format, PixelFormat::RGBA16);
+    // 取樣經過線性光解碼再編碼,16 位元的值最多差 6 碼(`linear.rs` 的測試)。
+    for x in [0usize, 5, 99, 100, 250, 299] {
+        for c in 0..4 {
+            let (a, b) = (u16_at(&after.data, x, c) as i32, u16_at(&before, 299 - x, c) as i32);
+            assert!((a - b).abs() <= 6, "x = {x} channel {c}: {a} vs {b}");
+        }
+    }
 }

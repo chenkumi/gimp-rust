@@ -58,8 +58,12 @@ fn invert(m: &[f64; 6]) -> Option<[f64; 6]> {
     Some([a, b, c, d, -(a * m[4] + c * m[5]), -(b * m[4] + d * m[5])])
 }
 
-/// 取樣來源:一塊連續的 RGBA8(非預乘)。
+/// 取樣來源:一塊連續的 RGBA8 或小端 RGBA16(非預乘)。
 struct Source {
+    /// 每像素位元組數(4 或 8)。
+    bpp: usize,
+    /// 16 位元來源是否解碼成線性光。
+    linear: bool,
     data: Vec<u8>,
     w: i32,
     h: i32,
@@ -73,8 +77,14 @@ impl Source {
         if x < 0 || y < 0 || x >= self.w || y >= self.h {
             return [0.0; 4];
         }
-        let at = (y as usize * self.w as usize + x as usize) * 4;
-        let p = &self.data[at..at + 4];
+        let at = (y as usize * self.w as usize + x as usize) * self.bpp;
+        let p = &self.data[at..at + self.bpp];
+        if self.bpp == 8 {
+            let v = |c: usize| u16::from_le_bytes([p[c * 2], p[c * 2 + 1]]);
+            let a = v(3) as f32 / 65535.0;
+            let col = |c: usize| if self.linear { linear::decode16(v(c)) } else { v(c) as f32 / 65535.0 } * a;
+            return [col(0), col(1), col(2), a];
+        }
         let a = p[3] as f32 / 255.0;
         [self.decode[p[0] as usize] * a, self.decode[p[1] as usize] * a, self.decode[p[2] as usize] * a, a]
     }
@@ -129,17 +139,18 @@ fn cubic_kernel(x: f32) -> f32 {
 /// 把 `layer` 的 `area`(圖層座標)讀成連續緩衝區;有遮罩時 alpha 乘上遮罩。
 fn read_source(layer: &Layer, area: Rect, mask: Option<&Mask>, linear_light: bool) -> Source {
     let (w, h) = (area.w as usize, area.h as usize);
-    let mut data = vec![0u8; w * h * 4];
+    let bpp = layer.bpp;
+    let mut data = vec![0u8; w * h * bpp];
     let t = STORE_TILE as i32;
-    data.par_chunks_mut(w * 4).enumerate().for_each(|(row, out)| {
+    data.par_chunks_mut(w * bpp).enumerate().for_each(|(row, out)| {
         let y = area.y + row as i32;
         let mut x = area.x;
         while x < area.x + area.w as i32 {
             let c = TileCoord { tx: x.div_euclid(t), ty: y.div_euclid(t) };
             let next = (area.x + area.w as i32).min((c.tx + 1) * t);
             if let Some(tile) = layer.tiles.get(&c) {
-                let from = ((y.rem_euclid(t) * t + x.rem_euclid(t)) * 4) as usize;
-                let dst = &mut out[((x - area.x) * 4) as usize..((next - area.x) * 4) as usize];
+                let from = (y.rem_euclid(t) * t + x.rem_euclid(t)) as usize * bpp;
+                let dst = &mut out[(x - area.x) as usize * bpp..(next - area.x) as usize * bpp];
                 dst.copy_from_slice(&tile[from..from + dst.len()]);
             }
             x = next;
@@ -147,17 +158,23 @@ fn read_source(layer: &Layer, area: Rect, mask: Option<&Mask>, linear_light: boo
         if let Some(m) = mask {
             let mut values = vec![0u8; w];
             (m.row)(area.x + layer.offset.x, y + layer.offset.y, &mut values);
-            for (p, v) in out.chunks_exact_mut(4).zip(values) {
-                p[3] = ((p[3] as u32 * v as u32 + 127) / 255) as u8;
+            for (p, v) in out.chunks_exact_mut(bpp).zip(values) {
+                if bpp == 8 {
+                    let a = (u16::from_le_bytes([p[6], p[7]]) as u32 * v as u32 + 127) / 255;
+                    p[6..8].copy_from_slice(&(a as u16).to_le_bytes());
+                } else {
+                    p[3] = ((p[3] as u32 * v as u32 + 127) / 255) as u8;
+                }
             }
         }
     });
     let decode = std::array::from_fn(|i| if linear_light { linear::decode(i as u8) } else { i as f32 / 255.0 });
-    Source { data, w: w as i32, h: h as i32, decode }
+    Source { bpp, linear: linear_light, data, w: w as i32, h: h as i32, decode }
 }
 
 /// 目的像素(文件座標)的顏色;`m` 把文件座標映到來源緩衝區座標。
-fn render(src: &Source, m: &[f64; 6], x: i32, y: i32, interpolation: Interpolation, linear_light: bool) -> [u8; 4] {
+/// 回傳的 `[u8; 8]` 只有前 `src.bpp` 個位元組有意義。
+fn render(src: &Source, m: &[f64; 6], x: i32, y: i32, interpolation: Interpolation, linear_light: bool) -> [u8; 8] {
     let (dx, dy) = (x as f64 + 0.5, y as f64 + 0.5);
     let (sx, sy) = (m[0] * dx + m[2] * dy + m[4], m[1] * dx + m[3] * dy + m[5]);
     let (u2, v2) = (m[0] * m[0] + m[1] * m[1], m[2] * m[2] + m[3] * m[3]);
@@ -184,15 +201,30 @@ fn render(src: &Source, m: &[f64; 6], x: i32, y: i32, interpolation: Interpolati
         src.interpolate(sx, sy, interpolation)
     };
     let a = p[3].clamp(0.0, 1.0);
+    if src.bpp == 8 {
+        let alpha = (a * 65535.0 + 0.5) as u16;
+        if alpha == 0 {
+            return [0; 8];
+        }
+        let color = |v: f32| {
+            let v = (v / a).clamp(0.0, 1.0);
+            if linear_light { linear::encode16(v) } else { (v * 65535.0 + 0.5) as u16 }
+        };
+        let mut out = [0u8; 8];
+        for (i, s) in [color(p[0]), color(p[1]), color(p[2]), alpha].into_iter().enumerate() {
+            out[i * 2..i * 2 + 2].copy_from_slice(&s.to_le_bytes());
+        }
+        return out;
+    }
     let alpha = (a * 255.0 + 0.5) as u8;
     if alpha == 0 {
-        return [0; 4];
+        return [0; 8];
     }
     let color = |v: f32| {
         let v = (v / a).clamp(0.0, 1.0);
         if linear_light { linear::encode(v) } else { (v * 255.0 + 0.5) as u8 }
     };
-    [color(p[0]), color(p[1]), color(p[2]), alpha]
+    [color(p[0]), color(p[1]), color(p[2]), alpha, 0, 0, 0, 0]
 }
 
 /// 以 `matrix`(文件座標,正向)變形圖層;回傳改變的文件範圍。`clip`(文件座標)限制要算出的部分,預覽用。
@@ -248,12 +280,13 @@ pub fn transform_layer(
         .par_iter()
         .filter_map(|&c| {
             let part = intersect(Layer::tile_rect(c), local);
-            let mut tile = vec![0u8; (t * t * 4) as usize];
+            let bpp = src.bpp;
+            let mut tile = vec![0u8; (t * t) as usize * bpp];
             for y in part.y..part.y + part.h as i32 {
                 for x in part.x..part.x + part.w as i32 {
                     let p = render(&src, &to_source, x + offset.x, y + offset.y, interpolation, linear_light);
-                    let at = (((y - c.ty * t) * t + x - c.tx * t) * 4) as usize;
-                    tile[at..at + 4].copy_from_slice(&p);
+                    let at = ((y - c.ty * t) * t + x - c.tx * t) as usize * bpp;
+                    tile[at..at + bpp].copy_from_slice(&p[..bpp]);
                 }
             }
             tile.iter().any(|&b| b != 0).then(|| (c, TileData::from(tile)))
@@ -284,10 +317,11 @@ pub fn transform_layer(
                 values.fill(0);
                 let at = (part.x - tile_rect.x) as usize;
                 (mask.row)(part.x + ox, y + oy, &mut values[at..at + part.w as usize]);
-                let row = ((y - tile_rect.y) * t * 4) as usize;
+                let bpp = layer.bpp;
+                let row = (y - tile_rect.y) as usize * t as usize * bpp;
                 for x in 0..t as usize {
-                    let p = row + x * 4;
-                    paste(&mut tile[p..p + 4], &[0; 4], 255, values[x], linear_light);
+                    let p = row + x * bpp;
+                    paste(&mut tile[p..p + bpp], &[0u8; 8][..bpp], 255, values[x], linear_light);
                 }
             }
             Some((c, TileData::from(tile)))

@@ -224,7 +224,7 @@ pub fn label_of(cmd: &Command) -> String {
 }
 
 /// 16 位元文件目前能做的命令:圖層、參考線、格線、解析度、選取、填色、筆刷、油漆桶、翻轉、裁切、浮動選取。
-/// 其餘運算(變形、遮罩、效果堆疊……)還只會讀寫 8 位元的儲存,
+/// 其餘運算(遮罩、效果堆疊……)還只會讀寫 8 位元的儲存,
 /// 對 16 位元文件必須明確拒絕,不能讓它們把 8 位元的假設套在 16 位元的分塊上。
 /// 每支援一個運算就加進這裡(順序見 `docs/gimp_new_file_phase3_design.md` 的 3b)。
 fn supports_16_bit(cmd: &Command) -> bool {
@@ -237,6 +237,7 @@ fn supports_16_bit(cmd: &Command) -> bool {
         | Command::SetActiveLayer { .. }
         | Command::Fill { .. }
         | Command::BucketFill { .. }
+        | Command::Transform { .. }
         | Command::ApplyFilter { .. }
         | Command::Call(_)
         | Command::Flip { .. }

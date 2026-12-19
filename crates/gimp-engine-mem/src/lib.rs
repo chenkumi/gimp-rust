@@ -213,7 +213,7 @@ impl MemEngine {
                 let core = slot.core.lock().unwrap();
                 (core.state().clone(), core.revision)
             };
-            if preview::only_offsets_differ(&committed, &p.state) {
+            if committed.format.precision == gimp_engine::Precision::U8 && preview::only_offsets_differ(&committed, &p.state) {
                 let state = p.state.clone();
                 return Ok(Some(p.moving.render(&state, revision, request, known)));
             }
@@ -1199,6 +1199,10 @@ impl Engine for MemEngine {
 
     fn preview_transform(&self, doc: DocId, transform: Option<(LayerId, Affine, Interpolation)>) -> Result<()> {
         let slot = self.inner.slot(doc)?;
+        // 預覽用縮小的 8 位元影子狀態(`preview.rs`),16 位元文件沒有即時的變形預覽(提交時才看到結果)。
+        if transform.is_some() && slot.core.lock().unwrap().state().format.precision != gimp_engine::Precision::U8 {
+            return Ok(()); // 靜默略過:工具每次移動都會呼叫,回錯誤會洗版
+        }
         let size = {
             let mut guard = slot.transforming.lock().unwrap();
             match transform {
