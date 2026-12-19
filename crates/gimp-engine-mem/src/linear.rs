@@ -353,6 +353,13 @@ pub(crate) fn mix(old: u8, new: u8, wo: u32, wn: u32) -> u8 {
     t.enc8[((sum + w / 2) / w) as usize]
 }
 
+/// `over_straight` 的 16 位元版。
+pub(crate) fn over_straight16(dst: u16, src: u16, a: f32, da: f32, oa: f32) -> u16 {
+    let t = tables();
+    let lin = |v: u16| t.dec16[v as usize] as f32 / MAX as f32;
+    t.enc16[index((lin(src) * a + lin(dst) * da * (1.0 - a)) / oa.max(1e-6))]
+}
+
 /// 筆刷印章用:非預乘的 `src`(覆蓋率 `a`)在線性光下疊到非預乘的 `dst`(alpha `da`)上,`oa` 是結果 alpha。
 pub(crate) fn over_straight(dst: u8, src: u8, a: f32, da: f32, oa: f32) -> u8 {
     let t = tables();

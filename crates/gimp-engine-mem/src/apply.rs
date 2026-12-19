@@ -248,6 +248,9 @@ fn supports_16_bit(cmd: &Command) -> bool {
         | Command::RemoveGuide { .. }
         | Command::SetGrid { .. }
         | Command::SetResolution { .. }
+        | Command::StrokeBegin { .. }
+        | Command::StrokeSegment { .. }
+        | Command::StrokeEnd { .. }
         | Command::SetMirrorGuide { .. } => true,
         Command::Select { shape, .. } => shape_ok(shape),
         _ => false,
@@ -847,6 +850,11 @@ fn stroke_segment(work: &mut Work, samples: &[StrokeSample], doc: DocId) -> Resu
         let off = layer.offset;
         let mut dirty: Option<Rect> = None;
         let rgba = color_u8_in(format, stroke.brush.color);
+        // 16 位元圖層的顏色(8 位元圖層不用)。
+        let rgba16: [u16; 4] = {
+            let px = color_px(format, stroke.brush.color);
+            std::array::from_fn(|c| px.get(c * 2..c * 2 + 2).map_or(0, |b| u16::from_le_bytes([b[0], b[1]])))
+        };
         let linear_light = linear_light_doc;
         for s in samples {
             let (x, y) = (s.pos.0 - off.x as f32, s.pos.1 - off.y as f32);
@@ -923,7 +931,7 @@ fn stroke_segment(work: &mut Work, samples: &[StrokeSample], doc: DocId) -> Resu
                         }
                     };
                     let tiles = &mut stroke.tiles;
-                    dirty = union(dirty, stamp(layer, tiles, cx as f32, cy as f32, &mut cache.1, &stroke.brush, rgba, sel.as_deref(), linear_light));
+                    dirty = union(dirty, stamp(layer, tiles, cx as f32, cy as f32, &mut cache.1, &stroke.brush, rgba, rgba16, sel.as_deref(), linear_light));
                     stroke.stamps[slot] = Some(cache);
                 }
             }
@@ -950,10 +958,12 @@ fn stamp(
     brush_mask: &mut StampBrush,
     brush: &BrushSettings,
     rgba: [u8; 4],
+    rgba16: [u16; 4],
     sel: Option<&Selection>,
     linear_light: bool,
 ) -> Option<Rect> {
     let off = layer.offset;
+    let deep = layer.bpp == 8;
     // 彩色筆刷:顏色取自變形後的像素圖(`gimp_brush_core_color_area_with_pixmap`),左上角是 `floor(座標) − 寬 / 2`,
     // 偶數邊長再加 `ROUND(座標) − floor(座標)`。遮罩之外、像素圖之外的地方 GIMP 不複製(沿用緩衝的舊內容),
     // 這裡取最近的邊緣像素。像素圖一律用 incremental(`gimp_paintbrush_real_get_paint_params`)。
@@ -969,7 +979,8 @@ fn stamp(
         return None;
     }
     // 整筆的不透明度(前景色本身的 alpha 也算在內;彩色筆刷沒有前景色)。
-    let opacity = brush.opacity.clamp(0.0, 1.0) * if pixmap.is_some() { 1.0 } else { rgba[3] as f32 / 255.0 };
+    let color_alpha = if deep { rgba16[3] as f32 / 65535.0 } else { rgba[3] as f32 / 255.0 };
+    let opacity = brush.opacity.clamp(0.0, 1.0) * if pixmap.is_some() { 1.0 } else { color_alpha };
     let incremental = brush.incremental || pixmap.is_some();
     for coord in Layer::coords_in(bounds) {
         let tr = Layer::tile_rect(coord);
@@ -992,6 +1003,42 @@ fn stamp(
                     continue;
                 }
                 let k = ((y - tr.y) * STORE_TILE as i32 + (x - tr.x)) as usize;
+                if deep {
+                    // 16 位元:同一套算式,顏色與 alpha 用 16 位元;只在線性光合成(`NewDocument` 保證)。
+                    let rd = |t: &[u8]| -> [u16; 4] { std::array::from_fn(|c| u16::from_le_bytes([t[k * 8 + c * 2], t[k * 8 + c * 2 + 1]])) };
+                    let (covered, old) = if incremental {
+                        (cov, rd(tile))
+                    } else {
+                        let before = stroke_tile.mask[k] as f32 / 65535.0;
+                        let covered = before + (1.0 - before) * cov;
+                        stroke_tile.mask[k] = (covered * 65535.0 + 0.5) as u16;
+                        (covered, stroke_tile.original.as_ref().map_or([0; 4], |t| rd(t)))
+                    };
+                    let a = covered * opacity * (m as f32 / 255.0);
+                    let da = old[3] as f32 / 65535.0;
+                    let src: [u16; 4] = match (&pixmap, ul) {
+                        (Some(p), Some((ux, uy))) => {
+                            let (px, py) = ((x - ux).clamp(0, p.w as i32 - 1) as usize, (y - uy).clamp(0, p.h as i32 - 1) as usize);
+                            let o = (py * p.w + px) * 3;
+                            [p.data[o] as u16 * 257, p.data[o + 1] as u16 * 257, p.data[o + 2] as u16 * 257, 65535]
+                        }
+                        _ => rgba16,
+                    };
+                    let mut out = old;
+                    if brush.erase {
+                        out[3] = (da * (1.0 - a) * 65535.0 + 0.5) as u16;
+                    } else if a > 0.0 {
+                        let oa = a + da * (1.0 - a);
+                        for c in 0..3 {
+                            out[c] = linear::over_straight16(old[c], src[c], a, da, oa);
+                        }
+                        out[3] = (oa * 65535.0 + 0.5) as u16;
+                    }
+                    for c in 0..4 {
+                        tile[k * 8 + c * 2..k * 8 + c * 2 + 2].copy_from_slice(&out[c].to_le_bytes());
+                    }
+                    continue;
+                }
                 let i = k * 4;
                 // constant:累積覆蓋率後蓋回下筆前的像素;incremental:直接疊在目前的像素上。
                 let (covered, old): (f32, [u8; 4]) = if incremental {

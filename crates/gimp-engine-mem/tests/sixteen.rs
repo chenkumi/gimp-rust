@@ -118,3 +118,65 @@ fn what_is_not_ready_is_refused_not_misread() {
     assert!(new_doc(&e, PixelFormat::RGBA16, BlendSpace::Perceptual, None).is_err());
     assert!(new_doc(&e, PixelFormat::RGBA_F32, BlendSpace::Linear, None).is_err());
 }
+
+fn stroke(e: &MemEngine, doc: DocId, color: Rgba, opacity: f32, erase: bool) {
+    use gimp_engine::command::{BrushSettings, StrokeSample};
+    let layer = e.document(doc).unwrap().layers[0].id;
+    let brush = BrushSettings {
+        mirror: Default::default(),
+        aspect_ratio: 0.0,
+        angle: 0.0,
+        brush: "round".into(),
+        size: 12.0,
+        hardness: 1.0,
+        spacing: 0.1,
+        opacity,
+        incremental: false,
+        hard: true,
+        color,
+        erase,
+    };
+    let mut tx = e.transaction(doc, "Stroke").unwrap();
+    tx.execute(Command::StrokeBegin { doc, layer, brush }).unwrap();
+    // 兩個印章,跨過第 256 像素的分塊邊界。
+    let at = |x: f32| StrokeSample { pos: (x, 10.0), pressure: 1.0, tilt: (0.0, 0.0), time_ms: 0 };
+    tx.execute(Command::StrokeSegment { doc, samples: vec![at(100.0), at(256.0)] }).unwrap();
+    tx.execute(Command::StrokeEnd { doc }).unwrap();
+    tx.commit().unwrap();
+}
+
+#[test]
+fn the_brush_paints_in_16_bit_across_a_tile_boundary() {
+    let e = MemEngine::new();
+    let doc = new_doc(&e, PixelFormat::RGBA16, BlendSpace::Linear, Some(gray(0.0))).unwrap();
+    stroke(&e, doc, gray(1.0), 1.0, false);
+    let flat = e.flatten(doc).unwrap();
+    let at = |x: usize, y: usize| 300 * y + x;
+    assert_eq!(u16_at(&flat.data, at(100, 10), 0), 65535, "stamp centre");
+    assert_eq!(u16_at(&flat.data, at(256, 10), 0), 65535, "stamp on the tile boundary");
+    assert_eq!(u16_at(&flat.data, at(255, 10), 0), 65535);
+    assert_eq!(u16_at(&flat.data, at(200, 10), 0), 65535, "the segment between the two stamps is painted too");
+    assert_eq!(u16_at(&flat.data, at(200, 19), 0), 0, "outside the brush");
+}
+
+#[test]
+fn a_half_opacity_stroke_blends_in_linear_light_in_16_bit() {
+    let e = MemEngine::new();
+    let doc = new_doc(&e, PixelFormat::RGBA16, BlendSpace::Linear, Some(gray(0.0))).unwrap();
+    stroke(&e, doc, gray(1.0), 0.5, false);
+    let flat = e.flatten(doc).unwrap();
+    let want = ((1.055f64 * 0.5f64.powf(1.0 / 2.4) - 0.055) * 65535.0 + 0.5) as i32;
+    let got = u16_at(&flat.data, 300 * 10 + 100, 0) as i32;
+    assert!((got - want).abs() <= 2, "got {got}, want about {want}");
+}
+
+#[test]
+fn the_eraser_clears_alpha_in_16_bit() {
+    let e = MemEngine::new();
+    let doc = new_doc(&e, PixelFormat::RGBA16, BlendSpace::Linear, Some(gray(0.5))).unwrap();
+    stroke(&e, doc, gray(1.0), 1.0, true);
+    let flat = e.flatten(doc).unwrap();
+    assert_eq!(u16_at(&flat.data, 300 * 10 + 100, 3), 0);
+    assert_eq!(u16_at(&flat.data, 300 * 10 + 200, 3), 0, "the segment between the stamps is erased too");
+    assert_eq!(u16_at(&flat.data, 300 * 19 + 200, 3), 65535, "outside the brush");
+}
