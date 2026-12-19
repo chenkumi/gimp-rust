@@ -107,3 +107,18 @@ fn a_gray_document_survives_xcf_and_exports_a_gray_png() {
 fn routine_offset() -> usize {
     14 + 4 + 4
 }
+
+#[test]
+fn precisions_other_than_8_bit_are_refused_until_they_are_stored() {
+    let e = MemEngine::new();
+    let made = e.execute(Command::NewDocument {
+        size: Size { w: 4, h: 4 },
+        format: PixelFormat::RGBA16,
+        color_space: ColorSpace::SRGB,
+        blend_space: BlendSpace::Linear,
+        background: None,
+        resolution: Resolution::default(),
+        unit: Unit::Pixel,
+    });
+    assert!(made.is_err(), "storing 16-bit as 8-bit while reporting 16-bit would be a lie");
+}

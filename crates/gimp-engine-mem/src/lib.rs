@@ -565,6 +565,11 @@ impl Inner {
         }
         match cmd {
             Command::NewDocument { size, format, color_space, blend_space, background, resolution, unit } => {
+                // 儲存目前只有 8 位元(RGBA8);其他精度要等 `docs/gimp_new_file_phase3_design.md` 的 3b 做完,
+                // 在那之前不能默默用 8 位元存、卻回報別的精度。
+                if format.precision != gimp_engine::Precision::U8 {
+                    return Err(EngineError::NotAllowed("only 8-bit integer images are implemented".into()));
+                }
                 let mut st = State {
                     name: "Untitled".into(),
                     size,

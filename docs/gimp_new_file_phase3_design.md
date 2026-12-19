@@ -85,6 +85,32 @@ Tiles { U8(HashMap<TileCoord, Arc<[u8]>>), U16(HashMap<TileCoord, Arc<[u16]>>) /
 **測試**:每個精度各做「畫、合成、存檔再開啟、匯出」往返;8 位元的既有測試全部不變地通過;基準不退步。
 **預估**:大(第 1 步佔大半)。
 
+#### 3b 第 1 步的實作決定與盤點(2026-12)
+
+**儲存**:不做 `enum TileData`(約 100 處直接把分塊當 `&[u8]`,全部要動)。`TileData` 維持 `Arc<[u8]>`,16 位元圖層每像素存 8 位元組
+(RGBA 各 `u16`,小端,用 `from_le_bytes` 解碼,沒有對齊問題)。**儲存每像素位元組數 ≠ `PixelFormat::bytes_per_pixel()`**
+(灰階文件存 RGBA,所以是 4 或 8),引擎自己算。`Layer` 要帶這個值,`zero_tile`、`tile_for_write` 依它配置。
+
+**型別不變的代價**:編譯器不會指出漏改的地方,所以每一處硬寫 4 位元組的程式都要靠盤點。`gimp-engine-mem/src` 內含
+`* 4` / `[u8; 4]` / `chunks_exact(4)` / `u8` 的行數:`composite.rs` 62、`selection.rs` 51、`linear.rs` 31、`xcf.rs` 30、
+`brush.rs` 28、`apply.rs` 28、`lib.rs` 27、`procs.rs` 22、`transform.rs` 19、`float.rs` 14、`flip.rs` 13、`preview.rs` 11、
+`bucket.rs` 7、`state.rs` 6、`crop.rs` 5、`png_format.rs` 4。分兩類:
+
+- 搬移類(`flip`、`crop`、`float`、`transform` 的搬移、`state`):把 4 換成圖層的每像素位元組數。
+- 計算類(`composite`/`linear`、`brush`、`apply`、`bucket`、`selection` 的顏色選取、`procs` 模糊、`preview` 縮圖):依精度分支。
+
+**順序(每一段都要 8 位元測試全過、`gimp-cli bench` 不退步)**:
+1. 儲存位元組數的接線(`Layer`、`zero_tile`、`tile_for_write`)與入口防護——**未支援的運算對 16 位元文件回錯誤,不 panic**。
+2. 16 位元的填色、合成(累加器本來就是 RGBA16)、`flatten`、PNG 16 位元匯入匯出。
+3. 16 位元筆刷。
+4. XCF 16 位元讀寫(精度編號 U16 non-linear = 250,對照 `xcf-save.c`)。
+5. 搬移類運算,再來是變形、模糊、油漆桶、選取。
+6. 全部可用後,新增對話方塊才加「精準度」欄位。
+
+**基準(8 位元,改動前)**:冷合成 8000×6000 約 301 ms、整層模糊 r=8 約 1726 ms、暖快取 0.04 ms。
+
+**已做**:`NewDocument` 指定非 8 位元精度時回 `NotAllowed`(原本會默默用 8 位元儲存卻回報 16 位元)。
+
 ### 3c. 色彩描述檔與軟校樣
 
 沒有色彩轉換函式庫就沒有真正的色彩管理。**可以先做的子集**(不引入新依賴):
