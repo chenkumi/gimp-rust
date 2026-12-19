@@ -127,21 +127,38 @@ struct LayoutDraft {
 #[derive(Clone, Default, PartialEq)]
 struct SettingsOpen(bool);
 
-/// File > New fields.
+/// File > New fields. The size is kept in pixels; the fields show it in `unit` (a resolution change keeps the pixels,
+/// as GIMP's template editor does).
 #[derive(Clone, PartialEq)]
 struct NewDraft {
+    /// The built-in template the fields still match (`None` = custom).
+    template: Option<usize>,
     w: f64,
     h: f64,
-    ppi: f64,
+    xres: f64,
+    yres: f64,
+    /// X and Y resolution follow each other.
+    linked: bool,
     unit: gimp_engine::Unit,
-    transparent: bool,
+    /// The unit the resolution fields count pixels per (`Inch` = ppi); only the fields' face, the document keeps ppi.
+    res_unit: gimp_engine::Unit,
+    fill: app_core::new_image::Fill,
+    advanced: bool,
+    /// The size asked for is above `NEW_IMAGE_CONFIRM_BYTES` and the question is showing.
+    confirm: bool,
 }
 
 impl Default for NewDraft {
     fn default() -> Self {
-        Self { w: 1920.0, h: 1080.0, ppi: 300.0, unit: gimp_engine::Unit::Inch, transparent: false }
+        // GIMP's default template: 1920 × 1080 pixels at 300 ppi, filled with the background colour.
+        Self { template: None, w: 1920.0, h: 1080.0, xres: 300.0, yres: 300.0, linked: true, unit: gimp_engine::Unit::Pixel, res_unit: gimp_engine::Unit::Inch, fill: Default::default(), advanced: false, confirm: false }
     }
 }
+
+/// GIMP asks before making an image whose layer needs more than this (`max-new-image-size`, 128 MiB).
+const NEW_IMAGE_CONFIRM_BYTES: u64 = 1 << 27;
+/// Beyond this the image is refused (the engine keeps every filled tile in memory).
+const NEW_IMAGE_MAX_BYTES: u64 = 1 << 32;
 
 #[derive(Clone, Default, PartialEq)]
 struct NewOpen(bool);
@@ -1798,15 +1815,48 @@ fn save_xcf_as() {
 }
 
 /// A new tab with a blank document from the File > New fields.
+/// Makes the document in the background and adds its tab when it is ready.
 fn create_new() {
     let d = global::<NewDraft>().get();
-    let res = gimp_engine::Resolution { x: d.ppi, y: d.ppi };
-    let bg = (!d.transparent).then_some(gimp_engine::Rgba { r: 1.0, g: 1.0, b: 1.0, a: 1.0 });
     let size = (d.w.max(1.0) as u32, d.h.max(1.0) as u32);
-    let s = Session::new_blank(size, res, d.unit, bg);
-    prepare_session(&s);
-    workspace().add(s);
+    let bytes = size.0 as u64 * size.1 as u64 * 4;
+    if bytes > NEW_IMAGE_MAX_BYTES {
+        global::<FileStatus>().set(FileStatus("The image is too large".into()));
+        global::<NewOpen>().set(NewOpen(false));
+        return;
+    }
+    if bytes > NEW_IMAGE_CONFIRM_BYTES && !d.confirm {
+        edit_new(|_| {});
+        global::<NewDraft>().set(NewDraft { confirm: true, ..global::<NewDraft>().get() });
+        return;
+    }
+    // The colours belong to the whole program in GIMP: the new document gets the current ones.
+    let (fg, bg) = {
+        let s = session();
+        let h = s.host();
+        (h.foreground(), h.background())
+    };
+    let color = d.fill.color(fg, bg);
+    let res = gimp_engine::Resolution { x: d.xres, y: d.yres };
     global::<NewOpen>().set(NewOpen(false));
+    global::<FileStatus>().set(FileStatus("Creating image".into()));
+    let _ = spawn(async move {
+        let made = blocking(move || {
+            let s = Session::new_blank(size, res, d.unit, color);
+            s.set_color(false, fg);
+            s.set_color(true, bg);
+            prepare_session(&s);
+            s
+        })
+        .await;
+        match made {
+            Ok(s) => {
+                workspace().add(s);
+                global::<FileStatus>().set(FileStatus(String::new()));
+            }
+            Err(_) => global::<FileStatus>().set(FileStatus("Creating the image failed".into())),
+        }
+    });
 }
 
 /// Picks files and opens each in a new tab (a document that fails to open leaves the others as they are).
@@ -1910,7 +1960,7 @@ fn panel() -> View {
 }
 
 fn unit_chips(get: impl Fn() -> gimp_engine::Unit + Clone + 'static, set: impl Fn(gimp_engine::Unit) + Clone + 'static) -> impl IntoElement {
-    let mut row = view().flex_row().gap(px(GAP));
+    let mut row = view().flex_row().flex_wrap().gap(px(GAP));
     for u in gimp_engine::Unit::ALL {
         let (g, s) = (get.clone(), set.clone());
         row = row.child(chip(move || u.abbreviation().into(), move || g() == u, move || s(u)));
@@ -1982,58 +2032,236 @@ fn settings_dialog() -> impl IntoElement {
 }
 
 /// File > New.
+fn draft() -> NewDraft {
+    global::<NewDraft>().get()
+}
+
 fn new_dialog() -> impl IntoElement {
-    let edit = |f: fn(&mut NewDraft, f64)| {
-        move |v: f64| {
-            let mut d = global::<NewDraft>().get();
-            f(&mut d, v);
-            global::<NewDraft>().set(d);
-        }
+    let shown = |px_: f64, res: f64, unit: gimp_engine::Unit| {
+        let k = 10f64.powi(unit.digits() as i32);
+        (unit.from_pixels(px_, res) * k).round() / k
     };
-    let get = |f: fn(&NewDraft) -> f64| move || f(&global::<NewDraft>().get());
-    let ppi = (gimp_engine::model::MIN_RESOLUTION, gimp_engine::model::MAX_RESOLUTION);
-    let content = panel()
-        .min_w(px(420.0))
-        .child(value_field("Width", "px", get(|d| d.w), (1.0, 262_144.0), 8000.0, edit(|d, v| d.w = v.round())))
-        .child(value_field("Height", "px", get(|d| d.h), (1.0, 262_144.0), 8000.0, edit(|d, v| d.h = v.round())))
-        .child(text(|| {
-            let d = global::<NewDraft>().get();
-            let n = d.unit.digits();
-            format!("{:.n$} × {:.n$} {}", d.unit.from_pixels(d.w, d.ppi), d.unit.from_pixels(d.h, d.ppi), d.unit.abbreviation())
-        }).text_color(rgb(TEXT)))
-        .child(value_field("Resolution", "ppi", get(|d| d.ppi), ppi, 1200.0, edit(|d, v| d.ppi = v)))
-        .child(unit_chips(
-            || global::<NewDraft>().get().unit,
-            |u| {
-                let mut d = global::<NewDraft>().get();
-                d.unit = u;
-                global::<NewDraft>().set(d);
+    let width = number_field(FIELD_L, move || { let d = draft(); Some(shown(d.w, d.xres, d.unit)) }, Some(0.0), Some(524_288.0), move |v| {
+        edit_new(|d| d.w = d.unit.to_pixels(v, d.xres).round().clamp(1.0, 524_288.0));
+    });
+    let height = number_field(FIELD_L, move || { let d = draft(); Some(shown(d.h, d.yres, d.unit)) }, Some(0.0), Some(524_288.0), move |v| {
+        edit_new(|d| d.h = d.unit.to_pixels(v, d.yres).round().clamp(1.0, 524_288.0));
+    });
+    let units = gimp_engine::Unit::ALL
+        .into_iter()
+        .map(|u| entry(u.abbreviation(), move || edit_new(|d| d.unit = u)))
+        .collect();
+    let unit = dropdown(select_trigger(FIELD_S, || draft().unit.abbreviation().to_owned()), units);
+    // Landscape / portrait swap the size and the resolutions (nothing to do for a square).
+    let orientation = |name: &'static str, landscape: bool| {
+        chip(
+            move || name.into(),
+            move || { let d = draft(); if landscape { d.w > d.h } else { d.h > d.w } },
+            move || {
+                let d = draft();
+                if (d.w > d.h) != landscape && d.w != d.h {
+                    edit_new(|d| {
+                        std::mem::swap(&mut d.w, &mut d.h);
+                        std::mem::swap(&mut d.xres, &mut d.yres);
+                    });
+                }
             },
-        ))
-        .child(
-            view()
-                .flex_row()
-                .gap(px(GAP))
-                .child(chip(|| "White".into(), || !global::<NewDraft>().get().transparent, || {
-                    let mut d = global::<NewDraft>().get();
-                    d.transparent = false;
-                    global::<NewDraft>().set(d);
-                }))
-                .child(chip(|| "Transparent".into(), || global::<NewDraft>().get().transparent, || {
-                    let mut d = global::<NewDraft>().get();
-                    d.transparent = true;
-                    global::<NewDraft>().set(d);
-                })),
         )
+    };
+    let size_rows = view()
+        .flex_col()
+        .gap(px(GAP))
+        .child(form_row("Width", view().flex_row().items_center().gap(px(GAP)).child(width).child(unit)))
+        .child(form_row("Height", view().flex_row().items_center().gap(px(GAP)).child(height).child(orientation("Landscape", true)).child(orientation("Portrait", false))));
+    let summary = text(|| {
+        let d = draft();
+        let (w, h) = (d.w as u64, d.h as u64);
+        let r = |v: f64| (v * 1000.0).round() / 1000.0;
+        let ppi = if d.xres == d.yres { format!("{} ppi", r(d.xres)) } else { format!("{} × {} ppi", r(d.xres), r(d.yres)) };
+        format!("{w} × {h} pixels · {ppi} · {}", memory_text(w * h * 4))
+    })
+    .text_color(rgb(MUTED));
+    let fills = app_core::new_image::Fill::ALL
+        .into_iter()
+        .map(|f| entry(f.label(), move || edit_new(|d| d.fill = f)))
+        .collect();
+    let fill = dropdown(select_trigger(FILL_W, || draft().fill.label().to_owned()), fills);
+    let advanced = view()
+        .flex_col()
+        .gap(px(GAP))
+        .child(
+            button()
+                .flex_row()
+                .items_center()
+                .gap(px(GAP))
+                .on_press(|| edit_new(|d| d.advanced = !d.advanced))
+                .child(view().text_color(rgb(MUTED)).child(when(|| !draft().advanced, || icon("chevron-right", 16.0))).child(when(|| draft().advanced, || icon("chevron", 16.0))))
+                .child(text(|| "Advanced Options").text_color(rgb(TEXT))),
+        )
+        .child(when(
+            || draft().advanced,
+            move || {
+                // The fields count pixels per `res_unit`; the draft keeps ppi.
+                let per_unit = |d: &NewDraft| d.res_unit.inches().unwrap_or(1.0);
+                let res = move |x: bool| {
+                    number_field(
+                        FIELD_L,
+                        move || {
+                            let d = draft();
+                            Some(((if x { d.xres } else { d.yres }) * per_unit(&d) * 1000.0).round() / 1000.0)
+                        },
+                        Some(0.0),
+                        None,
+                        move |v| {
+                            edit_new(|d| {
+                                let ppi = (v / per_unit(d)).clamp(gimp_engine::model::MIN_RESOLUTION, gimp_engine::model::MAX_RESOLUTION);
+                                if x { d.xres = ppi } else { d.yres = ppi }
+                                if d.linked {
+                                    (d.xres, d.yres) = (ppi, ppi);
+                                }
+                            })
+                        },
+                    )
+                };
+                let res_units = gimp_engine::Unit::ALL
+                    .into_iter()
+                    .filter(|u| *u != gimp_engine::Unit::Pixel)
+                    .map(|u| entry(&res_unit_name(u), move || edit_new(|d| d.res_unit = u)))
+                    .collect();
+                let res_unit = dropdown(select_trigger(96.0, || res_unit_name(draft().res_unit)), res_units);
+                view()
+                    .flex_col()
+                    .gap(px(GAP))
+                    .child(form_row("X resolution", view().flex_row().items_center().gap(px(GAP)).child(res(true)).child(res_unit)))
+                    .child(form_row(
+                        "Y resolution",
+                        view().flex_row().items_center().gap(px(GAP)).child(res(false)).child(chip(
+                            || "Link".into(),
+                            || draft().linked,
+                            || edit_new(|d| {
+                                d.linked = !d.linked;
+                                if d.linked {
+                                    d.yres = d.xres;
+                                }
+                            }),
+                        )),
+                    ))
+            },
+        ));
+    let content = panel()
+        .min_w(px(560.0))
+        .child(form_row("Template", template_picker()))
+        .child(size_rows)
+        .child(summary)
+        .child(form_row("Fill", fill))
+        .child(advanced)
+        .child(when(|| draft().confirm, || text(|| format!("The image needs about {}.", memory_text({ let d = draft(); d.w as u64 * d.h as u64 * 4 }))).text_color(rgb(MUTED))))
         .child(
             view()
                 .flex_row()
                 .justify_end()
                 .gap(px(GAP))
-                .child(chip(|| "Create".into(), || false, create_new))
-                .child(chip(|| "Cancel".into(), || false, || global::<NewOpen>().set(NewOpen(false)))),
+                .child(chip(|| "Cancel".into(), || false, || global::<NewOpen>().set(NewOpen(false))))
+                .child(chip(|| if draft().confirm { "Create anyway".into() } else { "Create".into() }, || false, create_new)),
         );
     overlay(|| global::<NewOpen>().get().0, content)
+}
+
+const FILL_W: f32 = 240.0;
+
+/// What the resolution fields count: "ppi", or "px/mm" and the like.
+fn res_unit_name(u: gimp_engine::Unit) -> String {
+    if u == gimp_engine::Unit::Inch { "ppi".into() } else { format!("px/{}", u.abbreviation()) }
+}
+
+/// A form line: the label in a fixed column, then the field.
+fn form_row(label: &'static str, field: impl IntoElement + 'static) -> impl IntoElement {
+    view().flex_row().items_center().gap(px(GAP)).child(view().w(px(84.0)).child(text(move || label).text_color(rgb(MUTED)))).child(field)
+}
+
+/// The draft after `f`; any edit takes the confirmation question back (and a changed size leaves the template).
+fn edit_new(f: impl FnOnce(&mut NewDraft)) {
+    let mut d = global::<NewDraft>().get();
+    let before = (d.w, d.h, d.xres, d.yres, d.unit);
+    f(&mut d);
+    if (d.w, d.h, d.xres, d.yres, d.unit) != before {
+        d.template = None;
+    }
+    d.confirm = false;
+    global::<NewDraft>().set(d);
+}
+
+/// "7.9 MiB".
+fn memory_text(bytes: u64) -> String {
+    let (mut v, mut unit) = (bytes as f64, "B");
+    for next in ["KiB", "MiB", "GiB"] {
+        if v < 1024.0 {
+            break;
+        }
+        (v, unit) = (v / 1024.0, next);
+    }
+    if unit == "B" { format!("{bytes} B") } else { format!("{v:.1} {unit}") }
+}
+
+/// A field-looking button face for a menu (same height, border and colours as the input fields).
+fn select_trigger(width: f32, label: impl Fn() -> String + 'static) -> impl IntoElement {
+    view()
+        .flex_row()
+        .items_center()
+        .justify_between()
+        .gap(px(GAP))
+        .w(px(width))
+        .h(px(FIELD_H))
+        .px_2()
+        .bg(rgb(BTN))
+        .border_1()
+        .border_color(rgb(BORDER))
+        .text_color(rgb(TEXT))
+        .child(text(move || label()).text_color(rgb(TEXT)))
+        .child(icon("chevron", 16.0))
+}
+
+/// The template menu in two levels: the categories on the left, the templates of the pressed category on the right.
+fn template_picker() -> impl IntoElement {
+    use app_core::new_image::{CATEGORIES, TEMPLATES};
+    let (open, category) = (signal(false), signal(0usize));
+    let mut categories = view().flex_col().min_w(px(170.0));
+    for (i, name) in CATEGORIES.iter().enumerate() {
+        categories = categories.child(
+            button()
+                .flex_row()
+                .px(px(12.0))
+                .py(px(6.0))
+                .bg(move || rgb(if category.get() == i { BTN } else { PANEL }))
+                .on_press(move || category.set(i))
+                .child(text(move || *name).text_color(rgb(TEXT))),
+        );
+    }
+    let mut templates = view().flex_col().min_w(px(280.0));
+    for (i, t) in TEMPLATES.iter().enumerate() {
+        let in_category = CATEGORIES.iter().position(|c| *c == t.category).unwrap_or(0);
+        templates = templates.child(when(
+            move || category.get() == in_category,
+            move || {
+                button()
+                    .flex_row()
+                    .px(px(12.0))
+                    .py(px(6.0))
+                    .on_press(move || {
+                        let t = TEMPLATES[i];
+                        let mut d = global::<NewDraft>().get();
+                        (d.w, d.h, d.unit, d.xres, d.yres, d.linked) = (t.size.0 as f64, t.size.1 as f64, t.unit, t.ppi, t.ppi, true);
+                        d.template = Some(i);
+                        d.confirm = false;
+                        global::<NewDraft>().set(d);
+                        open.set(false);
+                    })
+                    .child(text(move || t.name).text_color(rgb(TEXT)))
+            },
+        ));
+    }
+    let trigger = select_trigger(300.0, || global::<NewDraft>().get().template.map_or("Custom", |i| TEMPLATES[i].name).to_owned());
+    popup(open, trigger, view().flex_row().gap(px(GAP)).child(categories).child(templates))
 }
 
 /// The menu bar. Entries call the same intents the rest of the UI does.

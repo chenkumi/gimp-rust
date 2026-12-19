@@ -351,12 +351,13 @@ impl FileFormat for XcfFormat {
             Unit::Millimeter => o.prop_u32(PROP_UNIT, 2),
             Unit::Point => o.prop_u32(PROP_UNIT, 3),
             Unit::Pica => o.prop_u32(PROP_UNIT, 4),
-            Unit::Centimeter => {
-                // 公分不是內建單位:寫完整的單位定義(版本 21 以上:因數、位數、名稱 / 符號 / 縮寫)。
+            user => {
+                // 其餘是使用者單位:寫完整的單位定義(版本 21 以上:因數、位數、識別名稱 / 符號 / 縮寫)。
+                let (factor, digits, identifier, symbol, abbreviation) = user.user_definition().expect("a unit that is not built in");
                 let mut d = Out { b: Vec::new() };
-                d.f32(2.54);
-                d.u32(2);
-                for s in ["Centimeters", "cm", "cm"] {
+                d.f32(factor);
+                d.u32(digits);
+                for s in [identifier, symbol, abbreviation] {
                     d.string(s);
                 }
                 o.prop(PROP_USER_UNIT, &d.b);
@@ -649,8 +650,17 @@ fn read_image_props(r: &mut In, head: &Header) -> Result<ImageProps> {
                 for _ in 0..n {
                     names.push(r.string()?);
                 }
-                // 引擎只有公分一個非內建單位:因數 2.54 且縮寫是 cm 就是它,其他使用者單位退回英吋。
-                p.unit = Some(if (factor - 2.54).abs() < 1e-3 && names.get(2).is_some_and(|s| s == "cm") { Unit::Centimeter } else { Unit::Inch });
+                // 認得 `unitrc` 隨附的那幾個:縮寫相同且因數吻合(`unitrc` 的因數只存六位小數);其他使用者單位退回英吋。
+                p.unit = Some(
+                    Unit::ALL
+                        .into_iter()
+                        .find(|u| {
+                            u.user_definition().is_some_and(|(f, _, _, _, abbreviation)| {
+                                names.get(2).is_some_and(|s| s == abbreviation) && (factor - f).abs() <= f * 1e-4
+                            })
+                        })
+                        .unwrap_or(Unit::Inch),
+                );
             }
             PROP_PARASITES => {
                 while r.p < end {

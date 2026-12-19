@@ -92,6 +92,31 @@ fn centimeters_survive_as_a_user_unit() {
 }
 
 #[test]
+fn every_unit_survives_a_save() {
+    let e = MemEngine::new();
+    let doc = doc_with_layers(&e, 8, 8);
+    for unit in Unit::ALL {
+        e.execute(Command::SetResolution { doc, resolution: Resolution { x: 254.0, y: 254.0 }, unit }).unwrap();
+        let path = tmp(&format!("unit-{}.xcf", unit.abbreviation()));
+        e.execute(Command::SaveDocument { doc, path: path.clone() }).unwrap();
+        let e2 = MemEngine::new();
+        let d2 = e2.execute(Command::OpenDocument { path }).unwrap().created_docs[0];
+        assert_eq!(e2.document(d2).unwrap().unit, unit, "{unit:?}");
+    }
+}
+
+#[test]
+fn the_unitrc_units_convert_like_gimp() {
+    // 一英吋 = 0.0254 m = 1/12 ft = 1/36 yd = 72.27 tpt = 6.0225 tpc(`etc/unitrc` 的因數)。
+    assert!((Unit::Meter.from_pixels(300.0, 300.0) - 0.0254).abs() < 1e-9);
+    assert!((Unit::Foot.from_pixels(300.0, 300.0) - 1.0 / 12.0).abs() < 1e-9);
+    assert!((Unit::Yard.from_pixels(300.0, 300.0) - 1.0 / 36.0).abs() < 1e-9);
+    assert!((Unit::TypographicPoint.from_pixels(300.0, 300.0) - 72.27).abs() < 1e-9);
+    assert!((Unit::TypographicPica.to_pixels(6.0225, 300.0) - 300.0).abs() < 1e-9);
+    assert_eq!([Unit::Meter, Unit::TypographicPoint, Unit::TypographicPica].map(Unit::digits), [4, 0, 1]);
+}
+
+#[test]
 fn set_resolution_is_undoable_and_validated() {
     let e = MemEngine::new();
     let doc = doc_with_layers(&e, 8, 8);

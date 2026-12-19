@@ -20,6 +20,7 @@ use gimp_engine::{Point,
 use gimp_engine_mem::MemEngine;
 pub use proto_common::Viewport;
 
+pub mod new_image;
 pub mod workspace;
 pub use workspace::{Tab, Workspace};
 pub mod ants;

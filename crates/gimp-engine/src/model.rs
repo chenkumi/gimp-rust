@@ -100,7 +100,8 @@ pub enum Orientation {
 }
 
 /// 影像的顯示 / 輸入單位(`GimpUnit`;XCF 的 `PROP_UNIT`):像素以外的單位靠解析度換算成像素。
-/// 前五個是 GIMP 的內建單位(XCF 存單位編號);公分不是內建單位(XCF 以使用者單位定義存),這裡直接支援。
+/// 前五個是 GIMP 的內建單位(XCF 存單位編號);其餘是 GIMP 隨附 `etc/unitrc` 的使用者單位(XCF 以使用者單位定義存,
+/// 見 [`Unit::user_definition`]),這裡直接支援。
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum Unit {
     Pixel,
@@ -110,10 +111,41 @@ pub enum Unit {
     Point,
     Pica,
     Centimeter,
+    Meter,
+    Foot,
+    Yard,
+    /// 排版點(`typogr. points`,72.27 點 = 1 英吋),不同於內建的點(72 點 = 1 英吋)。
+    TypographicPoint,
+    TypographicPica,
 }
 
 impl Unit {
-    pub const ALL: [Unit; 6] = [Unit::Pixel, Unit::Inch, Unit::Centimeter, Unit::Millimeter, Unit::Point, Unit::Pica];
+    pub const ALL: [Unit; 11] = [
+        Unit::Pixel,
+        Unit::Inch,
+        Unit::Centimeter,
+        Unit::Millimeter,
+        Unit::Point,
+        Unit::Pica,
+        Unit::Meter,
+        Unit::Foot,
+        Unit::Yard,
+        Unit::TypographicPoint,
+        Unit::TypographicPica,
+    ];
+
+    /// 非內建單位在 `etc/unitrc` 的定義:`(因數 = 一英吋是幾個單位, 位數, 識別名稱, 符號, 縮寫)`。內建單位回 `None`。
+    pub fn user_definition(self) -> Option<(f32, u32, &'static str, &'static str, &'static str)> {
+        Some(match self {
+            Unit::Centimeter => (2.54, 2, "centimeters", "cm", "cm"),
+            Unit::Meter => (0.0254, 4, "meters", "m", "m"),
+            Unit::Foot => (1.0 / 12.0, 4, "feet", "'", "ft"),
+            Unit::Yard => (1.0 / 36.0, 4, "yards", "yd", "yd"),
+            Unit::TypographicPoint => (72.27, 0, "typogr. points", "tpt", "tpt"),
+            Unit::TypographicPica => (6.0225, 1, "typogr. picas", "tpc", "tpc"),
+            _ => return None,
+        })
+    }
 
     /// 一個單位是幾英吋(`gimp_unit_get_factor` 的倒數);像素沒有。
     pub fn inches(self) -> Option<f64> {
@@ -124,6 +156,11 @@ impl Unit {
             Unit::Centimeter => Some(1.0 / 2.54),
             Unit::Point => Some(1.0 / 72.0),
             Unit::Pica => Some(1.0 / 6.0),
+            Unit::Meter => Some(1.0 / 0.0254),
+            Unit::Foot => Some(12.0),
+            Unit::Yard => Some(36.0),
+            Unit::TypographicPoint => Some(1.0 / 72.27),
+            Unit::TypographicPica => Some(1.0 / 6.0225),
         }
     }
 
@@ -135,14 +172,20 @@ impl Unit {
             Unit::Centimeter => "cm",
             Unit::Point => "pt",
             Unit::Pica => "pc",
+            Unit::Meter => "m",
+            Unit::Foot => "ft",
+            Unit::Yard => "yd",
+            Unit::TypographicPoint => "tpt",
+            Unit::TypographicPica => "tpc",
         }
     }
 
-    /// 顯示的小數位數(`gimp_unit_get_digits`:像素 0、英吋 3、毫米 2、點與派卡 2)。
+    /// 顯示的小數位數(`gimp_unit_get_digits`:像素 0、英吋 3、毫米 2、點與派卡 2;使用者單位取 `unitrc` 的位數)。
     pub fn digits(self) -> usize {
-        match self {
-            Unit::Pixel => 0,
-            Unit::Inch => 3,
+        match (self, self.user_definition()) {
+            (_, Some((_, digits, ..))) => digits as usize,
+            (Unit::Pixel, _) => 0,
+            (Unit::Inch, _) => 3,
             _ => 2,
         }
     }
