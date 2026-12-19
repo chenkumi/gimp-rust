@@ -640,12 +640,23 @@ fn blend_tile(
     let part = intersect(local, tr);
     let opacity = (layer.opacity.clamp(0.0, 1.0) * 65535.0 + 0.5) as u32;
     let kernel = if force_general { Kernel::Reference } else { Kernel::of(layer.blend) };
-    let n = part.w as usize * 4;
+    let bpp = layer.bpp;
+    let n = part.w as usize * bpp;
     for y in part.y..part.y + part.h as i32 {
-        let ti = (((y - tr.y) * STORE_TILE as i32 + (part.x - tr.x)) * 4) as usize;
+        let ti = (((y - tr.y) * STORE_TILE as i32 + (part.x - tr.x)) as usize) * bpp;
         let (dx, dy) = (part.x + layer.offset.x - region.x, y + layer.offset.y - region.y);
         let pixel = (dy as u32 * region.w + dx as u32) as usize;
         let src = &tile[ti..ti + n];
+        if bpp == 8 {
+            // 16 位元圖層只在線性光合成(`NewDocument` 與 XCF 讀入都不給 16 位元的感知空間文件)。
+            debug_assert!(linear_light);
+            let dst = &mut acc[pixel * linear::BPP..][..part.w as usize * linear::BPP];
+            match kernel {
+                Kernel::Normal => linear::normal_row16(dst, src, opacity),
+                _ => linear::mode_row16(dst, src, opacity, layer.blend),
+            }
+            continue;
+        }
         if linear_light {
             let dst = &mut acc[pixel * linear::BPP..][..part.w as usize * linear::BPP];
             // `Kernel::Normal` 也涵蓋未知模式。

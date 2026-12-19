@@ -301,6 +301,7 @@ pub fn transform_layer(
         }
     }
     let mut floated = Layer::new(layer.id, "Floated Layer".into(), size);
+    floated.bpp = layer.bpp;
     floated.offset = offset;
     floated.tiles = new_tiles;
     let (a, b) = (doc_area, out_area);

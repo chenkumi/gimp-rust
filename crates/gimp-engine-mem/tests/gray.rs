@@ -109,16 +109,16 @@ fn routine_offset() -> usize {
 }
 
 #[test]
-fn precisions_other_than_8_bit_are_refused_until_they_are_stored() {
+fn precisions_that_are_not_stored_are_refused() {
     let e = MemEngine::new();
     let made = e.execute(Command::NewDocument {
         size: Size { w: 4, h: 4 },
-        format: PixelFormat::RGBA16,
+        format: PixelFormat::RGBA_F32,
         color_space: ColorSpace::SRGB,
         blend_space: BlendSpace::Linear,
         background: None,
         resolution: Resolution::default(),
         unit: Unit::Pixel,
     });
-    assert!(made.is_err(), "storing 16-bit as 8-bit while reporting 16-bit would be a lie");
+    assert!(made.is_err(), "storing float as 8-bit while reporting float would be a lie");
 }

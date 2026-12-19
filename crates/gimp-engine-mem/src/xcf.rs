@@ -328,6 +328,9 @@ impl FileFormat for XcfFormat {
 
     fn save(&self, input: &SaveInput<'_>, sink: &mut dyn Write, _options: &Args) -> Result<()> {
         let info = input.info;
+        if info.format.precision != gimp_engine::Precision::U8 {
+            return Err(err("images deeper than 8 bits cannot be saved as XCF yet"));
+        }
         let mut o = Out { b: Vec::new() };
         o.b.extend_from_slice(format!("gimp xcf v{VERSION:03}").as_bytes());
         o.b.push(0);

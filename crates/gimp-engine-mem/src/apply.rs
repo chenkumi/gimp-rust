@@ -149,6 +149,15 @@ pub fn color_u8_in(format: gimp_engine::PixelFormat, c: Rgba) -> [u8; 4] {
     color_u8(if format.is_gray() { gray_of(c) } else { c })
 }
 
+/// 文件格式的一個像素的儲存位元組:8 位元是 RGBA8,16 位元是小端 RGBA16(都是非預乘、sRGB 編碼)。
+pub fn color_px(format: gimp_engine::PixelFormat, c: Rgba) -> Vec<u8> {
+    if format.precision == gimp_engine::Precision::U8 {
+        return color_u8_in(format, c).to_vec();
+    }
+    let c = if format.is_gray() { gray_of(c) } else { c };
+    [c.r, c.g, c.b, c.a].iter().flat_map(|v| ((v.clamp(0.0, 1.0) * 65535.0 + 0.5) as u16).to_le_bytes()).collect()
+}
+
 pub fn color_u8(c: Rgba) -> [u8; 4] {
     let q = |v: f32| (v.clamp(0.0, 1.0) * 255.0 + 0.5) as u8;
     [q(c.r), q(c.g), q(c.b), q(c.a)]
@@ -214,15 +223,49 @@ pub fn label_of(cmd: &Command) -> String {
     .to_owned()
 }
 
+/// 16 位元文件目前能做的命令:不碰像素的(圖層、參考線、格線、解析度)、填色、選取範圍的形狀。
+/// 其餘運算(筆刷、油漆桶、變形、翻轉、裁切、濾鏡、魔術棒、遮罩……)還只會讀寫 8 位元的儲存,
+/// 對 16 位元文件必須明確拒絕,不能讓它們把 8 位元的假設套在 16 位元的分塊上。
+/// 每支援一個運算就加進這裡(順序見 `docs/gimp_new_file_phase3_design.md` 的 3b)。
+fn supports_16_bit(cmd: &Command) -> bool {
+    fn shape_ok(s: &SelectionShape) -> bool {
+        match s {
+            SelectionShape::Wand { .. } => false,
+            SelectionShape::Feathered { shape, .. } => shape_ok(shape),
+            _ => true,
+        }
+    }
+    match cmd {
+        Command::AddLayer { .. }
+        | Command::RemoveLayer { .. }
+        | Command::DuplicateLayer { .. }
+        | Command::MoveLayer { .. }
+        | Command::SetLayer { .. }
+        | Command::SetActiveLayer { .. }
+        | Command::Fill { .. }
+        | Command::AddGuide { .. }
+        | Command::MoveGuide { .. }
+        | Command::RemoveGuide { .. }
+        | Command::SetGrid { .. }
+        | Command::SetResolution { .. }
+        | Command::SetMirrorGuide { .. } => true,
+        Command::Select { shape, .. } => shape_ok(shape),
+        _ => false,
+    }
+}
+
 /// 套用一個命令。文件層級命令(New/Open/Save/Export/Close)由引擎處理,不會走到這裡。
 pub fn apply(work: &mut Work, cmd: Command, env: &Env<'_>) -> Result<CommandOutcome> {
+    if work.state.format.precision != gimp_engine::Precision::U8 && !supports_16_bit(&cmd) {
+        return Err(EngineError::NotAllowed("this operation does not support 16-bit images yet".into()));
+    }
     let mut out = CommandOutcome::default();
     match cmd {
         Command::AddLayer { name, kind, at, .. } => {
             if kind != LayerKind::Raster {
                 return Err(EngineError::NotAllowed("only raster layers are implemented".into()));
             }
-            let layer = Layer::new(work.new_layer_id(), name, work.state.size);
+            let layer = Layer::new(work.new_layer_id(), name, work.state.size).with_format(work.state.format);
             out.created_layers.push(layer.id);
             work.state.active = Some(layer.id);
             work.insert_at(layer, at, env.doc)?;
@@ -429,8 +472,8 @@ pub fn apply(work: &mut Work, cmd: Command, env: &Env<'_>) -> Result<CommandOutc
             };
             let sel = work.state.selection.clone();
             let linear_light = work.state.blend_space == BlendSpace::Linear;
-            let rgba = color_u8_in(work.state.format, color);
-            fill_layer(work.state.layer_mut(layer).expect("checked"), rgba, sel.as_deref(), linear_light);
+            let px = color_px(work.state.format, color);
+            fill_layer(work.state.layer_mut(layer).expect("checked"), &px, sel.as_deref(), linear_light);
             work.mark_dirty(rect);
         }
         Command::ApplyFilter { layer, filter, region, .. } => {
@@ -573,19 +616,26 @@ fn anchor_floating(work: &mut Work, env: &Env<'_>) -> Result<bool> {
     Ok(true)
 }
 
-fn fill_layer(layer: &mut Layer, rgba: [u8; 4], sel: Option<&Selection>, linear_light: bool) {
+/// `px` 是一個像素的儲存位元組(`Layer::bpp` 個:RGBA8 或小端 RGBA16)。
+fn fill_layer(layer: &mut Layer, px: &[u8], sel: Option<&Selection>, linear_light: bool) {
+    let bpp = layer.bpp;
+    debug_assert_eq!(px.len(), bpp);
     let (w, h) = (layer.size.w as i32, layer.size.h as i32);
     let off = layer.offset;
     for coord in Layer::coords_in(layer.local_rect()) {
         let (ox, oy) = (coord.tx * STORE_TILE as i32, coord.ty * STORE_TILE as i32);
-        let mut fresh = vec![0u8; (STORE_TILE * STORE_TILE * 4) as usize];
+        let mut fresh = vec![0u8; (STORE_TILE * STORE_TILE) as usize * bpp];
+        let p4 = <[u8; 4]>::try_from(px).ok();
         for ly in 0..STORE_TILE as i32 {
             let y = oy + ly;
             for lx in 0..STORE_TILE as i32 {
                 let x = ox + lx;
                 if x < w && y < h {
-                    let i = ((ly * STORE_TILE as i32 + lx) * 4) as usize;
-                    fresh[i..i + 4].copy_from_slice(&rgba);
+                    let i = ((ly * STORE_TILE as i32 + lx) as usize) * bpp;
+                    match p4 {
+                        Some(p4) => fresh[i..i + 4].copy_from_slice(&p4),
+                        None => fresh[i..i + bpp].copy_from_slice(px),
+                    }
                 }
             }
         }
@@ -596,7 +646,12 @@ fn fill_layer(layer: &mut Layer, rgba: [u8; 4], sel: Option<&Selection>, linear_
                 let doc = Rect::new(tr.x + off.x, tr.y + off.y, STORE_TILE, STORE_TILE);
                 let mut mask = vec![0u8; (STORE_TILE * STORE_TILE) as usize];
                 s.fill_mask(doc, &mut mask);
-                blend_tile(layer.tiles.get(&coord).map(|t| &t[..]), &fresh, &mask, linear_light)
+                let old = layer.tiles.get(&coord).map(|t| &t[..]);
+                if bpp == 8 {
+                    crate::selection::blend_tile16(old, &fresh, &mask, linear_light)
+                } else {
+                    blend_tile(old, &fresh, &mask, linear_light)
+                }
             }
         };
         layer.tiles.insert(coord, Arc::from(data));

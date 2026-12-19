@@ -288,9 +288,9 @@ impl MemEngine {
                 let ly = ((2 * y as u64 + 1) * layer.size.h as u64 / (2 * h as u64)) as u32;
                 let coord = TileCoord { tx: (lx / STORE_TILE) as _, ty: (ly / STORE_TILE) as _ };
                 if let Some(tile) = layer.tiles.get(&coord) {
-                    let src = ((ly % STORE_TILE * STORE_TILE + lx % STORE_TILE) * 4) as usize;
+                    let src = ((ly % STORE_TILE * STORE_TILE + lx % STORE_TILE) as usize) * layer.bpp;
                     let dst = ((y * w + x) * 4) as usize;
-                    pixels[dst..dst + 4].copy_from_slice(&tile[src..src + 4]);
+                    pixels[dst..dst + 4].copy_from_slice(&px8(&tile[src..src + layer.bpp]));
                 }
             }
         }
@@ -314,9 +314,9 @@ impl MemEngine {
                     continue;
                 }
                 let Some(tile) = l.tiles.get(&TileCoord { tx: (lx / s) as _, ty: (ly / s) as _ }) else { continue };
-                let src = (((ly % s) * s + lx % s) * 4) as usize;
+                let src = (((ly % s) * s + lx % s) as usize) * l.bpp;
                 let dst = ((y * region.w as i32 + x) * 4) as usize;
-                data[dst..dst + 4].copy_from_slice(&tile[src..src + 4]);
+                data[dst..dst + 4].copy_from_slice(&px8(&tile[src..src + l.bpp]));
             }
         }
         Ok((PixelBuffer { size: Size { w: region.w, h: region.h }, format: gimp_engine::PixelFormat::RGBA8, data }, bounds))
@@ -565,10 +565,15 @@ impl Inner {
         }
         match cmd {
             Command::NewDocument { size, format, color_space, blend_space, background, resolution, unit } => {
-                // 儲存目前只有 8 位元(RGBA8);其他精度要等 `docs/gimp_new_file_phase3_design.md` 的 3b 做完,
-                // 在那之前不能默默用 8 位元存、卻回報別的精度。
-                if format.precision != gimp_engine::Precision::U8 {
-                    return Err(EngineError::NotAllowed("only 8-bit integer images are implemented".into()));
+                // 儲存有 8 位元與 16 位元整數;其他精度(浮點)要等 `docs/gimp_new_file_phase3_design.md` 的 3b 後段,
+                // 不能默默用別的精度存、卻回報這個精度。16 位元只在線性光合成(感知空間的累加器是 8 位元)。
+                match format.precision {
+                    gimp_engine::Precision::U8 => {}
+                    gimp_engine::Precision::U16 if blend_space == gimp_engine::BlendSpace::Linear => {}
+                    gimp_engine::Precision::U16 => {
+                        return Err(EngineError::NotAllowed("16-bit images only support linear-light blending".into()))
+                    }
+                    _ => return Err(EngineError::NotAllowed("only 8-bit and 16-bit integer images are implemented".into())),
                 }
                 let mut st = State {
                     name: "Untitled".into(),
@@ -584,13 +589,15 @@ impl Inner {
                     resolution,
                     unit,
                 };
-                let mut bg = Layer::new(LayerId(1), "Background".into(), size);
+                let mut bg = Layer::new(LayerId(1), "Background".into(), size).with_format(format);
                 if let Some(c) = background {
-                    let rgba = apply::color_u8_in(format, c);
+                    let px = apply::color_px(format, c);
                     for coord in Layer::coords_in(bg.local_rect()) {
                         let t = bg.tile_for_write(coord);
-                        for p in t.chunks_exact_mut(4) {
-                            p.copy_from_slice(&rgba);
+                        // 8 位元用固定長度的複製(編譯成一個 32 位元寫入),比變長的快很多。
+                        match <[u8; 4]>::try_from(&px[..]) {
+                            Ok(p4) => t.chunks_exact_mut(4).for_each(|p| p.copy_from_slice(&p4)),
+                            Err(_) => t.chunks_exact_mut(px.len()).for_each(|p| p.copy_from_slice(&px)),
                         }
                     }
                 }
@@ -759,34 +766,69 @@ fn diff_dirty(old: &State, new: &State) -> Option<Rect> {
     Some(dirty.unwrap_or(Rect::new(0, 0, 0, 0)))
 }
 
+/// 一個儲存像素(RGBA8 或小端 RGBA16)的 8 位元視圖:檢色與縮圖用,16 位元圖層在這裡降成 8 位元。
+fn px8(p: &[u8]) -> [u8; 4] {
+    if p.len() == 4 {
+        return [p[0], p[1], p[2], p[3]];
+    }
+    std::array::from_fn(|c| ((u16::from_le_bytes([p[c * 2], p[c * 2 + 1]]) as u32 * 255 + 32767) / 65535) as u8)
+}
+
 /// 存檔與匯出把每張圖層與整張圖攤成 RGBA8 緩衝區,位元組數用 `u32` 計(XCF 的寫入端也是):放不下就先報錯。
 fn check_size_fits(info: &gimp_engine::model::DocumentInfo) -> Result<()> {
-    let too_big = |s: Size| (s.w as u64) * (s.h as u64) * 4 > u32::MAX as u64;
+    let too_big = |s: Size| (s.w as u64) * (s.h as u64) * 8 > u32::MAX as u64;
     if too_big(info.size) || info.layers.iter().any(|l| too_big(l.size)) {
         return Err(EngineError::InvalidArgument { name: "size".into(), reason: "the image or a layer is too large to save or export".into() });
     }
     Ok(())
 }
 
+/// 圖層的完整像素,格式是圖層儲存的格式(RGBA8 或 RGBA16)。
 fn layer_pixels(l: &Layer) -> PixelBuffer {
     let (w, h) = (l.size.w, l.size.h);
-    let mut data = vec![0u8; (w * h * 4) as usize];
+    let bpp = l.bpp as u32;
+    let mut data = vec![0u8; (w * h * bpp) as usize];
     for coord in Layer::coords_in(l.local_rect()) {
         let Some(tile) = l.tiles.get(&coord) else { continue };
         let tr = Layer::tile_rect(coord);
         let (x1, y1) = ((tr.x + tr.w as i32).min(w as i32), (tr.y + tr.h as i32).min(h as i32));
         for y in tr.y..y1 {
-            let src = (((y - tr.y) * STORE_TILE as i32) * 4) as usize;
-            let dst = ((y as u32 * w + tr.x as u32) * 4) as usize;
-            let n = ((x1 - tr.x) * 4) as usize;
+            let src = (((y - tr.y) * STORE_TILE as i32) as u32 * bpp) as usize;
+            let dst = ((y as u32 * w + tr.x as u32) * bpp) as usize;
+            let n = ((x1 - tr.x) as u32 * bpp) as usize;
             data[dst..dst + n].copy_from_slice(&tile[src..src + n]);
         }
     }
-    PixelBuffer { size: Size { w, h }, format: gimp_engine::PixelFormat::RGBA8, data }
+    let format = if bpp == 8 { gimp_engine::PixelFormat::RGBA16 } else { gimp_engine::PixelFormat::RGBA8 };
+    PixelBuffer { size: Size { w, h }, format, data }
+}
+
+/// 16 位元文件:合成整張圖 → RGBA16 非預乘(sRGB 編碼)。直接取線性累加器,不經過 8 位元的顯示分塊。
+fn flatten16(st: &State) -> PixelBuffer {
+    let (w, h) = (st.size.w, st.size.h);
+    let mut data = vec![0u8; (w * h * 8) as usize];
+    let end = st.layers.len();
+    for ty in 0..h.div_ceil(DISPLAY_TILE) {
+        for tx in 0..w.div_ceil(DISPLAY_TILE) {
+            let c = composite::compose_tile(st, tx, ty, false, None, Some(end));
+            let acc = c.snapshot.expect("a snapshot was asked for");
+            let mut out = vec![0u8; (c.w * c.h * 8) as usize];
+            linear::to_rgba16(&mut out, &acc);
+            for y in 0..c.h {
+                let s = (y * c.w * 8) as usize;
+                let d = (((ty * DISPLAY_TILE + y) * w + tx * DISPLAY_TILE) * 8) as usize;
+                data[d..d + (c.w * 8) as usize].copy_from_slice(&out[s..s + (c.w * 8) as usize]);
+            }
+        }
+    }
+    PixelBuffer { size: Size { w, h }, format: gimp_engine::PixelFormat::RGBA16, data }
 }
 
 /// 合成整張圖 → RGBA8 非預乘。
 fn flatten(st: &State) -> PixelBuffer {
+    if st.format.precision == gimp_engine::Precision::U16 {
+        return flatten16(st);
+    }
     let (w, h) = (st.size.w, st.size.h);
     let mut data = vec![0u8; (w * h * 4) as usize];
     for ty in 0..h.div_ceil(DISPLAY_TILE) {
@@ -836,22 +878,27 @@ fn state_from_loaded(img: LoadedImage) -> Result<State> {
         let LoadedContent::Raster(buf) = l.content else {
             return Err(EngineError::NotAllowed("the in-memory engine only supports raster layers".into()));
         };
-        let mut layer = Layer::new(LayerId(i as u64 + 1), l.name, buf.size);
+        let mut layer = Layer::new(LayerId(i as u64 + 1), l.name, buf.size).with_format(st.format);
         layer.visible = l.visible;
         layer.locked = l.locked;
         layer.opacity = l.opacity;
         layer.blend = l.blend as BlendMode;
         layer.offset = l.offset;
         let (w, h) = (buf.size.w as i32, buf.size.h as i32);
+        let bpp = layer.bpp as i32;
+        if buf.data.len() != (w as usize) * (h as usize) * bpp as usize {
+            return Err(EngineError::NotAllowed("a loaded layer's pixels do not match the document's precision".into()));
+        }
         for coord in Layer::coords_in(layer.local_rect()) {
             let tr = Layer::tile_rect(coord);
             let (x1, y1) = ((tr.x + tr.w as i32).min(w), (tr.y + tr.h as i32).min(h));
-            // 全透明的分塊不配置(稀疏)。
+            // 全透明的分塊不配置(稀疏)。alpha 是每像素最後的 1 個(8 位元)或 2 個(16 位元)位元組。
             let mut any = false;
             'scan: for y in tr.y..y1 {
-                let row = ((y * w + tr.x) * 4) as usize;
+                let row = ((y * w + tr.x) * bpp) as usize;
                 for x in 0..(x1 - tr.x) as usize {
-                    if buf.data[row + x * 4 + 3] != 0 {
+                    let p = row + x * bpp as usize;
+                    if buf.data[p + bpp as usize - bpp as usize / 4..p + bpp as usize].iter().any(|&b| b != 0) {
                         any = true;
                         break 'scan;
                     }
@@ -862,9 +909,9 @@ fn state_from_loaded(img: LoadedImage) -> Result<State> {
             }
             let t = layer.tile_for_write(coord);
             for y in tr.y..y1 {
-                let src = ((y * w + tr.x) * 4) as usize;
-                let dst = (((y - tr.y) * STORE_TILE as i32) * 4) as usize;
-                let n = ((x1 - tr.x) * 4) as usize;
+                let src = ((y * w + tr.x) * bpp) as usize;
+                let dst = (((y - tr.y) * STORE_TILE as i32) * bpp) as usize;
+                let n = ((x1 - tr.x) * bpp) as usize;
                 t[dst..dst + n].copy_from_slice(&buf.data[src..src + n]);
             }
         }

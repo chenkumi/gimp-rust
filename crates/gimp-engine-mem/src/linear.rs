@@ -23,6 +23,9 @@ struct Tables {
     dec: [u16; 256],
     /// 線性 16 位元 → sRGB 8 位元。
     enc8: Vec<u8>,
+    /// 16 位元圖層用:sRGB 16 位元 ↔ 線性 16 位元(索引是輸入值)。
+    dec16: Vec<u16>,
+    enc16: Vec<u16>,
     /// 線性 ↔ sRGB 的 0..=1 浮點對照(索引是輸入值 × 65535),只給需要感知空間的混合函式用。
     encf: Vec<f32>,
     decf: Vec<f32>,
@@ -36,6 +39,8 @@ fn tables() -> &'static Tables {
         let unit = |i: u32| i as f64 / MAX as f64;
         Tables {
             dec: std::array::from_fn(|i| (to_linear(i as f64 / 255.0) * MAX as f64 + 0.5) as u16),
+            dec16: (0..=MAX).map(|i| (to_linear(unit(i)) * MAX as f64 + 0.5) as u16).collect(),
+            enc16: (0..=MAX).map(|i| (to_srgb(unit(i)) * MAX as f64 + 0.5) as u16).collect(),
             enc8: (0..=MAX).map(|i| (to_srgb(unit(i)) * 255.0 + 0.5) as u8).collect(),
             encf: (0..=MAX).map(|i| to_srgb(unit(i)) as f32).collect(),
             decf: (0..=MAX).map(|i| to_linear(unit(i)) as f32).collect(),
@@ -136,6 +141,104 @@ pub(crate) fn mode_row(dst: &mut [u8], src: &[u8], opacity: u32, mode: BlendMode
         }
         save(d, out);
     }
+}
+
+// ───────────── 16 位元圖層(每像素 4 個小端 `u16`,sRGB 編碼、非預乘) ─────────────
+//
+// 與 8 位元的 `normal_row` / `mode_row` 同一個算式,只是來源是 16 位元;分開寫是為了不動 8 位元的熱路徑。
+
+#[inline(always)]
+fn src16(s: &[u8], c: usize) -> u32 {
+    u16::from_le_bytes([s[c * 2], s[c * 2 + 1]]) as u32
+}
+
+/// `normal_row` 的 16 位元版:`src` 是 RGBA16(非預乘,sRGB 編碼)。
+pub(crate) fn normal_row16(dst: &mut [u8], src: &[u8], opacity: u32) {
+    let dec = &tables().dec16;
+    for (d, s) in dst.chunks_exact_mut(BPP).zip(src.chunks_exact(8)) {
+        let sa = d65535(src16(s, 3) * opacity);
+        if sa == 0 {
+            continue;
+        }
+        let lin = [dec[src16(s, 0) as usize] as u32, dec[src16(s, 1) as usize] as u32, dec[src16(s, 2) as usize] as u32, MAX];
+        if sa >= MAX {
+            save(d, lin);
+            continue;
+        }
+        let (p, inv) = (load(d), MAX - sa);
+        save(d, std::array::from_fn(|c| d65535(lin[c] * sa + p[c] * inv)));
+    }
+}
+
+/// `mode_row` 的 16 位元版。
+pub(crate) fn mode_row16(dst: &mut [u8], src: &[u8], opacity: u32, mode: BlendMode) {
+    let t = tables();
+    const K: f32 = 1.0 / MAX as f32;
+    let op = opacity as f32 * K;
+    for (d, s) in dst.chunks_exact_mut(BPP).zip(src.chunks_exact(8)) {
+        let sa = src16(s, 3) as f32 * K * op;
+        if sa <= 0.0 {
+            continue;
+        }
+        let v = load(d);
+        let ab = v[3] as f32 * K;
+        let mut out = v;
+        for c in 0..3 {
+            let p = v[c] as f32 * K;
+            let raw = src16(s, c);
+            let cs = t.dec16[raw as usize] as f32 * K;
+            let cb = if ab > 0.0 { (p / ab).min(1.0) } else { 0.0 };
+            let b = match mode {
+                BlendMode::Multiply => cb * cs,
+                BlendMode::Darken => cb.min(cs),
+                BlendMode::Lighten => cb.max(cs),
+                _ => {
+                    let (eb, es) = (t.encf[index(cb)], raw as f32 * K);
+                    let r = match mode {
+                        BlendMode::Screen => eb + es - eb * es,
+                        BlendMode::Difference => (eb - es).abs(),
+                        BlendMode::Overlay => {
+                            if eb <= 0.5 {
+                                2.0 * eb * es
+                            } else {
+                                1.0 - 2.0 * (1.0 - eb) * (1.0 - es)
+                            }
+                        }
+                        _ => es,
+                    };
+                    t.decf[index(r)]
+                }
+            };
+            out[c] = index(sa * ab * b + p * (1.0 - sa)) as u32;
+        }
+        save(d, out);
+    }
+}
+
+/// 線性預乘累加器 → sRGB 編碼、非預乘的 RGBA16(`flatten` 與匯出用)。
+pub(crate) fn to_rgba16(out: &mut [u8], acc: &[u8]) {
+    let enc = &tables().enc16;
+    for (o, a) in out.chunks_exact_mut(8).zip(acc.chunks_exact(BPP)) {
+        let v = load(a);
+        let alpha = v[3];
+        if alpha == 0 {
+            o.fill(0);
+            continue;
+        }
+        for c in 0..3 {
+            let straight = ((v[c] as u64 * MAX as u64 + alpha as u64 / 2) / alpha as u64).min(MAX as u64) as usize;
+            o[c * 2..c * 2 + 2].copy_from_slice(&enc[straight].to_le_bytes());
+        }
+        o[6..8].copy_from_slice(&(alpha as u16).to_le_bytes());
+    }
+}
+
+/// `mix` 的 16 位元版:兩個 sRGB 編碼的 16 位元值,依權重在線性光下混合。
+pub(crate) fn mix16(old: u16, new: u16, wo: u64, wn: u64) -> u16 {
+    let t = tables();
+    let sum = t.dec16[old as usize] as u64 * wo + t.dec16[new as usize] as u64 * wn;
+    let w = wo + wn;
+    t.enc16[((sum + w / 2) / w) as usize]
 }
 
 /// 線性預乘累加器 → sRGB 編碼的 BGRA8 預乘(顯示分塊的格式)。

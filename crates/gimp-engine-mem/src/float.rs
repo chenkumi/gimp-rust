@@ -112,6 +112,7 @@ pub fn float_selection(
         .collect();
 
     let mut floated = Layer::new(new_id, "Floated Layer".into(), Size { w: area.w, h: area.h });
+    floated.bpp = src.bpp;
     floated.offset = origin;
     floated.tiles = tiles;
     floated.floating_of = Some(layer);

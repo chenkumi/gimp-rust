@@ -1106,6 +1106,55 @@ pub fn blend_px(old: [u8; 4], new: [u8; 4], m: u8, linear_light: bool) -> [u8; 4
     out
 }
 
+/// `blend_px` 的 16 位元版(RGBA16 非預乘,`mask` 仍是 0–255)。
+pub fn blend_px16(old: [u16; 4], new: [u16; 4], m: u8, linear_light: bool) -> [u16; 4] {
+    if m == 255 {
+        return new;
+    }
+    if m == 0 {
+        return old;
+    }
+    let (m, ao, an) = (m as u64, old[3] as u64, new[3] as u64);
+    let a = (ao * (255 - m) + an * m + 127) / 255;
+    if a == 0 {
+        return [0; 4];
+    }
+    let mut out = [0u16; 4];
+    out[3] = a as u16;
+    for c in 0..3 {
+        out[c] = if linear_light {
+            linear::mix16(old[c], new[c], ao * (255 - m), an * m)
+        } else {
+            let num = old[c] as u64 * ao * (255 - m) + new[c] as u64 * an * m;
+            ((num + 255 * a / 2) / (255 * a)).min(65535) as u16
+        };
+    }
+    out
+}
+
+/// `blend_tile` 的 16 位元版:分塊是 `N` 個像素 × 8 位元組。
+pub fn blend_tile16(old: Option<&[u8]>, new: &[u8], mask: &[u8], linear_light: bool) -> Vec<u8> {
+    if mask.iter().all(|&m| m == 255) {
+        return new.to_vec();
+    }
+    let mut out = match old {
+        Some(o) => o.to_vec(),
+        None => vec![0u8; N * 8],
+    };
+    let px = |d: &[u8]| -> [u16; 4] { std::array::from_fn(|c| u16::from_le_bytes([d[c * 2], d[c * 2 + 1]])) };
+    for (i, &m) in mask.iter().enumerate() {
+        if m == 0 {
+            continue;
+        }
+        let p = i * 8;
+        let r = blend_px16(px(&out[p..p + 8]), px(&new[p..p + 8]), m, linear_light);
+        for c in 0..4 {
+            out[p + c * 2..p + c * 2 + 2].copy_from_slice(&r[c].to_le_bytes());
+        }
+    }
+    out
+}
+
 /// 一整個儲存分塊的混合:`mask` 是這個分塊覆蓋的文件範圍內的遮罩(`N` 個位元組)。
 /// `old = None` 視為全透明。全部為 255 時直接回傳 `new`,全部為 0 時回傳 `old`。
 pub fn blend_tile(old: Option<&[u8]>, new: &[u8], mask: &[u8], linear_light: bool) -> Vec<u8> {

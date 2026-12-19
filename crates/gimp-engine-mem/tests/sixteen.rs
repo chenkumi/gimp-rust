@@ -1,0 +1,120 @@
+//! 16 位元整數文件:儲存、合成、填色、PNG 往返;還沒支援的運算要明確拒絕。
+
+use gimp_engine::command::{LayerPatch, LayerPosition, SelectionOp, SelectionShape};
+use gimp_engine::{
+    BlendSpace, ColorSpace, Command, DocId, Engine, LayerKind, PixelFormat, Rect, Resolution, Rgba, Size, Unit,
+};
+use gimp_engine_mem::MemEngine;
+
+fn new_doc(e: &MemEngine, format: PixelFormat, blend_space: BlendSpace, background: Option<Rgba>) -> gimp_engine::Result<DocId> {
+    Ok(e.execute(Command::NewDocument {
+        size: Size { w: 300, h: 20 }, // 跨兩個 256 像素的儲存分塊
+        format,
+        color_space: ColorSpace::SRGB,
+        blend_space,
+        background,
+        resolution: Resolution::default(),
+        unit: Unit::Pixel,
+    })?
+    .created_docs[0])
+}
+
+fn u16_at(data: &[u8], pixel: usize, channel: usize) -> u16 {
+    let i = pixel * 8 + channel * 2;
+    u16::from_le_bytes([data[i], data[i + 1]])
+}
+
+fn gray(v: f32) -> Rgba {
+    Rgba { r: v, g: v, b: v, a: 1.0 }
+}
+
+fn tmp(name: &str) -> std::path::PathBuf {
+    let d = std::env::temp_dir().join("gimp-rust-sixteen-tests");
+    std::fs::create_dir_all(&d).unwrap();
+    d.join(name)
+}
+
+#[test]
+fn a_16_bit_document_keeps_more_than_8_bits() {
+    let e = MemEngine::new();
+    // 0.5001 × 65535 = 32771.5 → 32772;8 位元只能是 128(= 32896/257),差很多。
+    let doc = new_doc(&e, PixelFormat::RGBA16, BlendSpace::Linear, Some(Rgba { r: 0.5001, g: 0.0, b: 1.0, a: 1.0 })).unwrap();
+    assert_eq!(e.document(doc).unwrap().format, PixelFormat::RGBA16);
+    let flat = e.flatten(doc).unwrap();
+    assert_eq!(flat.format, PixelFormat::RGBA16);
+    assert_eq!(flat.data.len(), 300 * 20 * 8);
+    let want = (0.5001f32 * 65535.0 + 0.5) as u16;
+    for px in [0, 299, 300 * 19 + 150] {
+        assert_eq!(u16_at(&flat.data, px, 0), want, "opaque pixels survive the linear round trip");
+        assert_eq!(u16_at(&flat.data, px, 1), 0);
+        assert_eq!(u16_at(&flat.data, px, 2), 65535);
+        assert_eq!(u16_at(&flat.data, px, 3), 65535);
+    }
+}
+
+#[test]
+fn a_half_transparent_layer_blends_in_linear_light() {
+    let e = MemEngine::new();
+    let doc = new_doc(&e, PixelFormat::RGBA16, BlendSpace::Linear, Some(gray(0.0))).unwrap();
+    let top = e
+        .execute(Command::AddLayer { doc, name: "White".into(), kind: LayerKind::Raster, at: LayerPosition::Top })
+        .unwrap()
+        .created_layers[0];
+    e.execute(Command::Fill { doc, layer: top, color: gray(1.0) }).unwrap();
+    e.execute(Command::SetLayer { doc, layer: top, patch: LayerPatch { opacity: Some(0.5), ..Default::default() } }).unwrap();
+    let flat = e.flatten(doc).unwrap();
+    // 線性 0.5 編碼回 sRGB:1.055 × 0.5^(1/2.4) − 0.055 = 0.7354 → 48193。
+    let want = ((1.055f64 * 0.5f64.powf(1.0 / 2.4) - 0.055) * 65535.0 + 0.5) as i32;
+    let got = u16_at(&flat.data, 10, 0) as i32;
+    assert!((got - want).abs() <= 2, "got {got}, want about {want}");
+    assert_eq!(u16_at(&flat.data, 10, 3), 65535);
+}
+
+#[test]
+fn a_selection_limits_the_fill_in_16_bit() {
+    let e = MemEngine::new();
+    let doc = new_doc(&e, PixelFormat::RGBA16, BlendSpace::Linear, Some(gray(0.0))).unwrap();
+    let layer = e.document(doc).unwrap().layers[0].id;
+    e.execute(Command::Select { doc, op: SelectionOp::Replace, shape: SelectionShape::Rect(Rect::new(10, 0, 20, 20)) }).unwrap();
+    e.execute(Command::Fill { doc, layer, color: gray(1.0) }).unwrap();
+    let flat = e.flatten(doc).unwrap();
+    assert_eq!(u16_at(&flat.data, 5, 0), 0, "outside the selection");
+    assert_eq!(u16_at(&flat.data, 20, 0), 65535, "inside the selection");
+    assert_eq!(u16_at(&flat.data, 40, 0), 0);
+}
+
+#[test]
+fn a_16_bit_png_round_trips() {
+    let e = MemEngine::new();
+    let doc = new_doc(&e, PixelFormat::RGBA16, BlendSpace::Linear, Some(Rgba { r: 0.5001, g: 0.25, b: 0.75, a: 1.0 })).unwrap();
+    let path = tmp("deep.png");
+    e.execute(Command::ExportImage { doc, path: path.clone(), format: None, options: vec![] }).unwrap();
+    let mut reader = png::Decoder::new(std::fs::File::open(&path).unwrap()).read_info().unwrap();
+    assert_eq!(reader.info().bit_depth, png::BitDepth::Sixteen);
+    let mut buf = vec![0; reader.output_buffer_size()];
+    reader.next_frame(&mut buf).unwrap();
+    assert_eq!(u16::from_be_bytes([buf[0], buf[1]]), (0.5001f32 * 65535.0 + 0.5) as u16, "PNG samples are big-endian");
+    // 開回來還是 16 位元,而且像素相同。
+    let e2 = MemEngine::new();
+    let d2 = e2.execute(Command::OpenDocument { path }).unwrap().created_docs[0];
+    assert_eq!(e2.document(d2).unwrap().format, PixelFormat::RGBA16);
+    assert_eq!(e2.flatten(d2).unwrap().data, e.flatten(doc).unwrap().data);
+}
+
+#[test]
+fn what_is_not_ready_is_refused_not_misread() {
+    let e = MemEngine::new();
+    let doc = new_doc(&e, PixelFormat::RGBA16, BlendSpace::Linear, Some(gray(0.5))).unwrap();
+    let layer = e.document(doc).unwrap().layers[0].id;
+    for cmd in [
+        Command::Flip { doc, layer, horizontal: true },
+        Command::Crop { doc, rect: Rect::new(0, 0, 10, 10), delete_pixels: true },
+    ] {
+        assert!(e.execute(cmd).is_err());
+    }
+    // XCF 還不能存 16 位元。
+    assert!(e.execute(Command::SaveDocument { doc, path: tmp("deep.xcf") }).is_err());
+    // 16 位元只在線性光合成;浮點還沒有。
+    assert!(new_doc(&e, PixelFormat::RGBA16, BlendSpace::Perceptual, None).is_err());
+    assert!(new_doc(&e, PixelFormat::RGBA_F32, BlendSpace::Linear, None).is_err());
+}

@@ -109,7 +109,14 @@ Tiles { U8(HashMap<TileCoord, Arc<[u8]>>), U16(HashMap<TileCoord, Arc<[u16]>>) /
 
 **基準(8 位元,改動前)**:冷合成 8000×6000 約 301 ms、整層模糊 r=8 約 1726 ms、暖快取 0.04 ms。
 
-**已做**:`NewDocument` 指定非 8 位元精度時回 `NotAllowed`(原本會默默用 8 位元儲存卻回報 16 位元)。
+**進度(第 1、2 段完成)**:`Layer.bpp`(`storage_bpp`)、`zero_tile(bpp)`;`NewDocument` 接受 `RGBA16`(僅線性光合成,浮點仍拒絕);
+16 位元的填色(含選取遮罩 `blend_tile16`)、合成(`linear::normal_row16`/`mode_row16`,來源 16 位元、累加器本來就是 RGBA16)、
+`flatten`(取線性累加器直出 RGBA16,`to_rgba16`)、PNG 16 位元匯入匯出(大端)。`apply()` 入口的 `supports_16_bit` 白名單:
+不在名單內的命令對 16 位元文件回 `this operation does not support 16-bit images yet`;XCF 存檔對 16 位元回錯誤。
+檢色(`read_layer`)與圖層縮圖(`layer_preview`)對 16 位元文件回的是降成 8 位元的視圖。
+未對齊:合成 16 位元來源時,模式混合的感知空間項用 `encf` 表(索引精度 16 位元),與 GIMP 的浮點運算在最後一位可能差 1。
+
+**更早已做**:`NewDocument` 指定非 8 位元精度時回 `NotAllowed`(原本會默默用 8 位元儲存卻回報 16 位元)。
 
 ### 3c. 色彩描述檔與軟校樣
 

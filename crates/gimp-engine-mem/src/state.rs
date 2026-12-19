@@ -15,7 +15,15 @@ use gimp_engine::{
 
 /// 儲存分塊邊長。**實作細節**:公開 API 只透過 `ImageAccess::tile_size()` 回報它。
 pub const STORE_TILE: u32 = 256;
-const TILE_BYTES: usize = (STORE_TILE * STORE_TILE * 4) as usize;
+
+/// 儲存每像素的位元組數:8 位元是 RGBA8 的 4,16 位元是 4 個小端 `u16` 的 8。
+/// 不等於 `PixelFormat::bytes_per_pixel()`:灰階文件也存 RGBA(R = G = B)。
+pub const fn storage_bpp(format: PixelFormat) -> usize {
+    match format.precision {
+        gimp_engine::Precision::U8 => 4,
+        _ => 8,
+    }
+}
 
 /// RGBA8(非預乘),`STORE_TILE`² 像素,邊緣分塊也是滿格(超出圖層範圍的部分保持全 0)。
 pub type TileData = Arc<[u8]>;
@@ -52,6 +60,8 @@ pub struct Layer {
     pub blend: BlendMode,
     pub offset: Point,
     pub size: Size,
+    /// 每像素的儲存位元組數(`storage_bpp`);分塊的長度是 `STORE_TILE`² × 它。
+    pub bpp: usize,
     /// 稀疏:沒寫過的分塊不存在,視為全透明。
     pub tiles: HashMap<TileCoord, TileData>,
     pub effects: Vec<EffectInfo>,
@@ -87,8 +97,8 @@ pub fn tile_mut(tile: &mut TileData) -> &mut [u8] {
     Arc::get_mut(tile).expect("unique after copy")
 }
 
-pub fn zero_tile() -> TileData {
-    Arc::from(vec![0u8; TILE_BYTES])
+pub fn zero_tile(bpp: usize) -> TileData {
+    Arc::from(vec![0u8; (STORE_TILE * STORE_TILE) as usize * bpp])
 }
 
 impl Layer {
@@ -104,11 +114,18 @@ impl Layer {
             blend: BlendMode::Normal,
             offset: Point { x: 0, y: 0 },
             size,
+            bpp: 4,
             tiles: HashMap::new(),
             effects: Vec::new(),
             floating_of: None,
             float_origin: None,
         }
+    }
+
+    /// 依文件格式設定儲存位元組數(新圖層一律先是 8 位元)。
+    pub fn with_format(mut self, format: PixelFormat) -> Self {
+        self.bpp = storage_bpp(format);
+        self
     }
 
     /// 圖層在**圖層座標**下的範圍(左上為原點)。
@@ -139,7 +156,8 @@ impl Layer {
 
     /// 取得(必要時建立)可寫的分塊。
     pub fn tile_for_write(&mut self, coord: TileCoord) -> &mut [u8] {
-        let t = self.tiles.entry(coord).or_insert_with(zero_tile);
+        let bpp = self.bpp;
+        let t = self.tiles.entry(coord).or_insert_with(|| zero_tile(bpp));
         tile_mut(t)
     }
 
