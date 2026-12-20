@@ -16,6 +16,7 @@
 //! 執行緒:全域 context 的 `Transform` 不是 `Sync`,所以每次轉換建立一個 `ThreadContext`、用它建描述檔與 `NO_CACHE` 的轉換,
 //! 讓分塊可以平行轉。轉換一律帶 `COPY_ALPHA`(預設會丟掉 alpha;像素是非預乘的,alpha 本來就不該動)。
 
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::Arc;
 
 use lcms2::{CIExyY, CIExyYTRIPLE, ColorSpaceSignature, Flags, Intent, PixelFormat, Profile, Tag, TagSignature, ThreadContext, ToneCurve, Transform};
@@ -24,7 +25,7 @@ use rayon::prelude::*;
 use gimp_engine::command::DisplayColor;
 use gimp_engine::{EngineError, Precision, Rect, RenderingIntent, Result, TransferFunction};
 
-use crate::apply::Work;
+use crate::apply::{Env, Work};
 
 fn bad(reason: impl Into<String>) -> EngineError {
     EngineError::InvalidArgument { name: "profile".into(), reason: reason.into() }
@@ -74,7 +75,7 @@ fn lcms_intent(i: RenderingIntent) -> Intent {
     }
 }
 
-pub(crate) fn convert(work: &mut Work, profile: Option<Vec<u8>>, intent: RenderingIntent, bpc: bool) -> Result<()> {
+pub(crate) fn convert(work: &mut Work, profile: Option<Vec<u8>>, intent: RenderingIntent, bpc: bool, env: &Env<'_>) -> Result<()> {
     require_rgb(work)?;
     if let Some(p) = &profile {
         validate(p)?;
@@ -107,13 +108,18 @@ pub(crate) fn convert(work: &mut Work, profile: Option<Vec<u8>>, intent: Renderi
     let tf = float.then(|| Transform::<[f32; 4], [f32; 4], _, _>::new_flags_context(&ctx, &src_p, PixelFormat::RGBA_FLT, &dst_p, PixelFormat::RGBA_FLT, intent, flags)).transpose().map_err(fail)?;
     let half = precision == Precision::F16;
 
-    let ids: Vec<_> = work.state.layers.iter().map(|l| l.id).collect();
-    for id in ids {
-        let layer = work.state.layer_mut(id).expect("listed");
+    // 先全部轉完再寫回:取消時文件原封不動。進度以分塊數計,分塊平行轉、完成一塊記一塊。
+    let total: usize = work.state.layers.iter().map(|l| l.tiles.len()).sum();
+    let done = AtomicUsize::new(0);
+    let mut all = Vec::new();
+    for layer in &work.state.layers {
         let converted: Vec<_> = layer
             .tiles
             .par_iter()
             .map(|(coord, tile)| {
+                if (env.is_cancelled)() {
+                    return Err(EngineError::Cancelled);
+                }
                 let data: Arc<[u8]> = if let Some(t) = &t8 {
                     let mut out = tile.to_vec();
                     let (px, _) = out.as_chunks_mut::<4>();
@@ -131,10 +137,17 @@ pub(crate) fn convert(work: &mut Work, profile: Option<Vec<u8>>, intent: Renderi
                     let q = |v: f32| if half { crate::fcomp::quantize_half(v) } else { v };
                     Arc::from(px.iter().flat_map(|p| p.iter().flat_map(|&v| q(v).to_le_bytes())).collect::<Vec<u8>>())
                 };
-                (*coord, data)
+                let n = done.fetch_add(1, Ordering::Relaxed) + 1;
+                if n % 16 == 0 || n == total {
+                    (env.progress)(n as f32 / total as f32, "");
+                }
+                Ok((*coord, data))
             })
-            .collect();
-        layer.tiles.extend(converted);
+            .collect::<Result<Vec<_>>>()?;
+        all.push((layer.id, converted));
+    }
+    for (id, converted) in all {
+        work.state.layer_mut(id).expect("listed").tiles.extend(converted);
     }
     work.state.icc_profile = dest;
     let size = work.state.size;

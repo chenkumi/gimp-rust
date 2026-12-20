@@ -8,6 +8,12 @@ use lcms2::{CIExyY, CIExyYTRIPLE, Profile, ToneCurve};
 
 /// 一個比 sRGB 大得多的 RGB 描述檔(ProPhoto 類原色,sRGB 曲線):轉進去的顏色在數值上會變。
 fn wide_profile() -> Vec<u8> {
+    // 描述檔內有建立時間(秒):每次重建會差一個位元組,所以只建一次。
+    static BYTES: std::sync::OnceLock<Vec<u8>> = std::sync::OnceLock::new();
+    BYTES.get_or_init(build_wide_profile).clone()
+}
+
+fn build_wide_profile() -> Vec<u8> {
     let g = ToneCurve::new_parametric(4, &[2.4, 1.0 / 1.055, 0.055 / 1.055, 1.0 / 12.92, 0.04045]).unwrap();
     let d65 = CIExyY { x: 0.3127, y: 0.3290, Y: 1.0 };
     let primaries = CIExyYTRIPLE {
@@ -244,4 +250,41 @@ fn a_linear_8_bit_document_converts_like_the_perceptual_one() {
         // flatten 的線性文件輸出是 sRGB 編碼的 16 位元;與 8 位元的結果差在量化內。
         assert!((fa[c] as i32 - (b16[c] + 128) / 257).abs() <= 2, "channel {c}: {} vs {}", fa[c], b16[c]);
     }
+}
+
+fn big_doc(e: &MemEngine, size: u32, format: PixelFormat, color_space: ColorSpace) -> DocId {
+    e.execute(Command::NewDocument {
+        size: Size { w: size, h: size },
+        format,
+        color_space,
+        blend_space: BlendSpace::Linear,
+        background: Some(TEAL),
+        resolution: Resolution::default(),
+        unit: Unit::Pixel,
+    })
+    .unwrap()
+    .created_docs[0]
+}
+
+#[test]
+fn a_background_conversion_reports_progress_and_can_be_cancelled() {
+    use gimp_engine::{EngineError, EngineEvent, SubscribeOptions, TaskState};
+    let e = MemEngine::new();
+    let rx = e.subscribe(SubscribeOptions { capacity: 4096 });
+    let doc = big_doc(&e, 2048, PixelFormat::RGBA8, ColorSpace::SRGB);
+    e.submit(convert(doc, Some(wide_profile()))).unwrap().wait().unwrap();
+    let fractions: Vec<f32> = rx.try_iter().filter_map(|ev| match ev {
+        EngineEvent::TaskChanged { state: TaskState::Running, fraction, .. } => Some(fraction),
+        _ => None,
+    }).collect();
+    assert!(fractions.len() >= 2 && fractions.iter().any(|&f| f >= 1.0), "progress reaches 100%: {fractions:?}");
+
+    let doc = big_doc(&e, 4096, PixelFormat::RGBA_F32, ColorSpace::LINEAR_SRGB);
+    let rev = e.document(doc).unwrap().revision;
+    let task = e.submit(convert(doc, Some(wide_profile()))).unwrap();
+    std::thread::sleep(std::time::Duration::from_millis(20));
+    task.cancel();
+    assert!(matches!(task.wait(), Err(EngineError::Cancelled)));
+    assert_eq!(e.document(doc).unwrap().revision, rev);
+    assert!(e.document(doc).unwrap().icc_profile.is_none());
 }

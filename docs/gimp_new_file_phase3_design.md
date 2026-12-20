@@ -250,7 +250,7 @@ F32 用 `RGBA_FLT`(約 320 ns/像素,背景工作內可接受),F16 轉完再量�
 (警告色是 Little CMS 預設的灰)。**實測**:軟校樣只有 LUT 型描述檔(CMYK 等)才有效果,矩陣型描述檔的校樣與沒校樣相同;測試用 Windows 內建的 RSWOP.icm(找不到就略過)。
 app-core 有 `Intent::SetDisplayColor` 與 `Intent::AssignProfile`。
 **未對齊 / 未做**:向作業系統取螢幕描述檔(`display-profile-from-gdk`);自訂色域警告色;灰階文件不經轉換;顯示轉換以 8 位元進行(F16/F32 先量化成 8 位元);
-`Intent::ConvertProfile` 走 `start_task`(背景、標籤「Converting color profile」),但轉換本身沒有進度與取消;**NSH 的選單與對話方塊(View › Color Management、Image › Color Management、選描述檔檔案)還沒做**——需要檔案選取的做法,等功能做完的 UI 統一改版一起處理。
+`Intent::ConvertProfile` 走 `start_task`(背景、標籤「Converting color profile」),轉換回報進度(每 16 個分塊一次)並可取消(全部轉完才寫回,取消時文件原封不動);**NSH 的選單與對話方塊(View › Color Management、Image › Color Management、選描述檔檔案)還沒做**——需要檔案選取的做法,等功能做完的 UI 統一改版一起處理。
 
 ## 4. 建議順序與對話方塊的對應
 

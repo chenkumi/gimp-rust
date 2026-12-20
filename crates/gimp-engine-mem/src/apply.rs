@@ -473,7 +473,7 @@ pub fn apply(work: &mut Work, cmd: Command, env: &Env<'_>) -> Result<CommandOutc
             }
         }
         Command::AssignProfile { profile, .. } => crate::colormgmt::assign(work, profile)?,
-        Command::ConvertProfile { profile, intent, black_point_compensation, .. } => crate::colormgmt::convert(work, profile, intent, black_point_compensation)?,
+        Command::ConvertProfile { profile, intent, black_point_compensation, .. } => crate::colormgmt::convert(work, profile, intent, black_point_compensation, env)?,
         Command::SetGrid { grid, .. } => {
             let max = gimp_engine::model::MAX_GRID;
             let bad = |v: f64, lo: f64| !(lo..=max).contains(&v);
