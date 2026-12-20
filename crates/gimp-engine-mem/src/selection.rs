@@ -1157,6 +1157,36 @@ pub fn blend_tile16(old: Option<&[u8]>, new: &[u8], mask: &[u8], light: Light) -
     out
 }
 
+/// `blend_tile` 的 32 位元浮點版:線性、非預乘的 RGBA f32,顏色依 alpha 加權在線性值上內插(`mask` 仍是 0–255)。
+pub fn blend_tile_f32(old: Option<&[u8]>, new: &[u8], mask: &[u8]) -> Vec<u8> {
+    if mask.iter().all(|&m| m == 255) {
+        return new.to_vec();
+    }
+    let mut out = match old {
+        Some(o) => o.to_vec(),
+        None => vec![0u8; N * 16],
+    };
+    let px = |d: &[u8]| -> [f32; 4] { std::array::from_fn(|c| f32::from_le_bytes([d[c * 4], d[c * 4 + 1], d[c * 4 + 2], d[c * 4 + 3]])) };
+    for (i, &m) in mask.iter().enumerate() {
+        if m == 0 {
+            continue;
+        }
+        let p = i * 16;
+        let (o, n) = (px(&out[p..p + 16]), px(&new[p..p + 16]));
+        let t = m as f32 / 255.0;
+        let a = o[3] * (1.0 - t) + n[3] * t;
+        let r: [f32; 4] = if a <= 0.0 {
+            [0.0; 4]
+        } else {
+            [0, 1, 2].map(|c| (o[c] * o[3] * (1.0 - t) + n[c] * n[3] * t) / a).into_iter().chain([a]).collect::<Vec<_>>().try_into().unwrap()
+        };
+        for (c, v) in r.iter().enumerate() {
+            out[p + c * 4..p + c * 4 + 4].copy_from_slice(&v.to_le_bytes());
+        }
+    }
+    out
+}
+
 /// 一整個儲存分塊的混合:`mask` 是這個分塊覆蓋的文件範圍內的遮罩(`N` 個位元組)。
 /// `old = None` 視為全透明。全部為 255 時直接回傳 `new`,全部為 0 時回傳 `old`。
 pub fn blend_tile(old: Option<&[u8]>, new: &[u8], mask: &[u8], light: Light) -> Vec<u8> {

@@ -1,0 +1,149 @@
+//! 32 位元浮點文件的合成:累加器是**線性、預乘的 RGBA f32**(不截斷,可超過 1.0),所以沒有 16 位元累加器的量化誤差。
+//!
+//! 圖層的儲存是線性、非預乘的 RGBA f32(小端,16 位元組一個像素);浮點文件只配線性傳遞函數與線性光合成
+//! (`NewDocument` 與 XCF 讀入保證)。模式的公式與 `linear::mode_row16` 相同:Multiply / Darken / Lighten 在線性光,
+//! Screen / Difference / Overlay 在 sRGB 編碼空間(GIMP 的混合模式表),編碼對 0..1 之外的值**截斷到 0..1**
+//! (未對齊:GIMP 的 babl 對 HDR 值不截斷)。
+
+use gimp_engine::{BlendMode, Rect};
+
+use crate::apply::intersect;
+use crate::composite::{Composed, DISPLAY_TILE};
+use crate::linear;
+use crate::state::{Layer, State, STORE_TILE};
+
+/// 累加器每像素的位元組數(4 個 f32)。
+pub(crate) const BPP: usize = 16;
+
+fn rd(p: &[u8], c: usize) -> f32 {
+    f32::from_le_bytes([p[c * 4], p[c * 4 + 1], p[c * 4 + 2], p[c * 4 + 3]])
+}
+
+/// 線性 0..1 → sRGB 編碼 0..1(超出範圍截斷)。
+pub(crate) fn encode(v: f32) -> f32 {
+    let v = v.clamp(0.0, 1.0);
+    if v <= 0.003_130_8 { v * 12.92 } else { 1.055 * v.powf(1.0 / 2.4) - 0.055 }
+}
+
+/// sRGB 編碼 0..1 → 線性。
+pub(crate) fn decode(v: f32) -> f32 {
+    let v = v.clamp(0.0, 1.0);
+    if v <= 0.040_45 { v / 12.92 } else { ((v + 0.055) / 1.055).powf(2.4) }
+}
+
+/// 一列圖層像素(非預乘 f32)疊到累加器(預乘 f32)。
+fn blend_row(acc: &mut [f32], src: &[u8], opacity: f32, mode: BlendMode) {
+    for (d, s) in acc.chunks_exact_mut(4).zip(src.chunks_exact(BPP)) {
+        let sa = rd(s, 3).clamp(0.0, 1.0) * opacity;
+        if sa <= 0.0 {
+            continue;
+        }
+        let ab = d[3];
+        match mode {
+            BlendMode::Multiply | BlendMode::Screen | BlendMode::Darken | BlendMode::Lighten | BlendMode::Difference | BlendMode::Overlay => {
+                // 非 Normal 模式只作用在背景有 alpha 的地方,結果 alpha 不變。
+                for c in 0..3 {
+                    let cs = rd(s, c);
+                    let cb = if ab > 0.0 { d[c] / ab } else { 0.0 };
+                    let b = match mode {
+                        BlendMode::Multiply => cb * cs,
+                        BlendMode::Darken => cb.min(cs),
+                        BlendMode::Lighten => cb.max(cs),
+                        _ => {
+                            let (eb, es) = (encode(cb), encode(cs));
+                            decode(match mode {
+                                BlendMode::Screen => eb + es - eb * es,
+                                BlendMode::Difference => (eb - es).abs(),
+                                _ => {
+                                    if eb <= 0.5 { 2.0 * eb * es } else { 1.0 - 2.0 * (1.0 - eb) * (1.0 - es) }
+                                }
+                            })
+                        }
+                    };
+                    d[c] = sa * ab * b + d[c] * (1.0 - sa);
+                }
+            }
+            _ => {
+                for c in 0..3 {
+                    d[c] = rd(s, c) * sa + d[c] * (1.0 - sa);
+                }
+                d[3] = sa + ab * (1.0 - sa);
+            }
+        }
+    }
+}
+
+fn to_f32(bytes: &[u8]) -> Vec<f32> {
+    bytes.chunks_exact(4).map(|b| f32::from_le_bytes([b[0], b[1], b[2], b[3]])).collect()
+}
+
+fn to_bytes(v: &[f32]) -> Vec<u8> {
+    v.iter().flat_map(|f| f.to_le_bytes()).collect()
+}
+
+/// 對應 `composite::compose_tile`:`start` 與 `snapshot_at` 的語意相同,快照是累加器的 f32 小端位元組。
+pub(crate) fn compose_tile(st: &State, tx: u32, ty: u32, start: Option<(usize, &[u8])>, snapshot_at: Option<usize>) -> Composed {
+    let (x0, y0) = ((tx * DISPLAY_TILE) as i32, (ty * DISPLAY_TILE) as i32);
+    let (w, h) = (DISPLAY_TILE.min(st.size.w - x0 as u32), DISPLAY_TILE.min(st.size.h - y0 as u32));
+    let region = Rect::new(x0, y0, w, h);
+    let (mut acc, first) = match start {
+        Some((p, data)) => (to_f32(data), p),
+        None => (vec![0f32; (w * h) as usize * 4], 0),
+    };
+    let (mut snapshot, mut blends) = (None, 0);
+    for (i, layer) in st.layers.iter().rev().enumerate() {
+        if i < first {
+            continue;
+        }
+        if snapshot_at == Some(i) {
+            snapshot = Some(to_bytes(&acc));
+        }
+        if !layer.visible || layer.opacity <= 0.0 {
+            continue;
+        }
+        let part = intersect(region, layer.doc_rect());
+        if part.is_empty() {
+            continue;
+        }
+        blends += 1;
+        let local = Rect::new(part.x - layer.offset.x, part.y - layer.offset.y, part.w, part.h);
+        for coord in Layer::coords_in(local) {
+            let Some(tile) = layer.tiles.get(&coord) else { continue };
+            let tr = Layer::tile_rect(coord);
+            let p = intersect(local, tr);
+            for y in p.y..p.y + p.h as i32 {
+                let ti = (((y - tr.y) * STORE_TILE as i32 + (p.x - tr.x)) as usize) * BPP;
+                let (dx, dy) = (p.x + layer.offset.x - region.x, y + layer.offset.y - region.y);
+                let pixel = (dy as u32 * region.w + dx as u32) as usize;
+                blend_row(&mut acc[pixel * 4..(pixel + p.w as usize) * 4], &tile[ti..ti + p.w as usize * BPP], layer.opacity.clamp(0.0, 1.0), layer.blend);
+            }
+        }
+    }
+    if snapshot_at == Some(st.layers.len()) {
+        snapshot = Some(to_bytes(&acc));
+    }
+    // 線性預乘 → sRGB 編碼的 BGRA8 預乘(顯示分塊)。
+    let enc = linear::encode_table(linear::Light::Srgb);
+    let mut bgra = vec![0u8; acc.len()];
+    for (o, a) in bgra.chunks_exact_mut(4).zip(acc.chunks_exact(4)) {
+        let alpha = a[3].clamp(0.0, 1.0);
+        if alpha <= 0.0 {
+            continue;
+        }
+        let c = |v: f32| (enc[linear::index((v / a[3]).clamp(0.0, 1.0))] as f32 * alpha + 0.5) as u8;
+        o.copy_from_slice(&[c(a[2]), c(a[1]), c(a[0]), (alpha * 255.0 + 0.5) as u8]);
+    }
+    Composed { w, h, bgra: bgra.into(), snapshot, blends }
+}
+
+/// 累加器(預乘,線性)→ 非預乘線性 RGBA f32 位元組(`flatten` 的輸出)。
+pub(crate) fn unpremultiply(acc: &[u8]) -> Vec<u8> {
+    let mut out = Vec::with_capacity(acc.len());
+    for a in to_f32(acc).chunks_exact(4) {
+        let (alpha, k) = (a[3], if a[3] > 0.0 { 1.0 / a[3] } else { 0.0 });
+        for v in [a[0] * k, a[1] * k, a[2] * k, alpha] {
+            out.extend_from_slice(&v.to_le_bytes());
+        }
+    }
+    out
+}

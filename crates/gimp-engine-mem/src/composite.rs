@@ -541,6 +541,9 @@ pub(crate) fn compose_tile(
     start: Option<(usize, &[u8])>,
     snapshot_at: Option<usize>,
 ) -> Composed {
+    if st.format.precision == gimp_engine::Precision::F32 {
+        return crate::fcomp::compose_tile(st, tx, ty, start, snapshot_at);
+    }
     let (x0, y0) = ((tx * DISPLAY_TILE) as i32, (ty * DISPLAY_TILE) as i32);
     let (w, h) = (DISPLAY_TILE.min(st.size.w - x0 as u32), DISPLAY_TILE.min(st.size.h - y0 as u32));
     let region = Rect::new(x0, y0, w, h);

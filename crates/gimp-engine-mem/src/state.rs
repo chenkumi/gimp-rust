@@ -16,12 +16,13 @@ use gimp_engine::{
 /// 儲存分塊邊長。**實作細節**:公開 API 只透過 `ImageAccess::tile_size()` 回報它。
 pub const STORE_TILE: u32 = 256;
 
-/// 儲存每像素的位元組數:8 位元是 RGBA8 的 4,16 位元是 4 個小端 `u16` 的 8。
+/// 儲存每像素的位元組數:8 位元是 RGBA8 的 4,16 位元是 4 個小端 `u16` 的 8,32 位元浮點是 4 個小端 `f32` 的 16。
 /// 不等於 `PixelFormat::bytes_per_pixel()`:灰階文件也存 RGBA(R = G = B)。
 pub const fn storage_bpp(format: PixelFormat) -> usize {
     match format.precision {
         gimp_engine::Precision::U8 => 4,
-        _ => 8,
+        gimp_engine::Precision::U16 => 8,
+        _ => 16,
     }
 }
 

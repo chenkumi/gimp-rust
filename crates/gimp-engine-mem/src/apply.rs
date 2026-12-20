@@ -168,6 +168,9 @@ pub fn color_px(format: gimp_engine::PixelFormat, light: Light, c: Rgba) -> Vec<
         return color_u8_in(format, light, c).to_vec();
     }
     let c = to_stored(light, if format.is_gray() { gray_of(c) } else { c });
+    if format.precision == gimp_engine::Precision::F32 {
+        return [c.r, c.g, c.b, c.a].iter().flat_map(|v| v.clamp(0.0, 1.0).to_le_bytes()).collect();
+    }
     [c.r, c.g, c.b, c.a].iter().flat_map(|v| ((v.clamp(0.0, 1.0) * 65535.0 + 0.5) as u16).to_le_bytes()).collect()
 }
 
@@ -275,10 +278,34 @@ fn supports_16_bit(cmd: &Command) -> bool {
     }
 }
 
+/// 32 位元浮點文件目前能做的命令(其餘見 `docs/gimp_new_file_phase3_design.md` 3b 第 3 步的進度)。
+fn supports_float(cmd: &Command) -> bool {
+    matches!(
+        cmd,
+        Command::AddLayer { .. }
+            | Command::RemoveLayer { .. }
+            | Command::DuplicateLayer { .. }
+            | Command::MoveLayer { .. }
+            | Command::SetLayer { .. }
+            | Command::SetActiveLayer { .. }
+            | Command::Fill { .. }
+            | Command::AddGuide { .. }
+            | Command::MoveGuide { .. }
+            | Command::RemoveGuide { .. }
+            | Command::SetGrid { .. }
+            | Command::SetResolution { .. }
+            | Command::SetMirrorGuide { .. }
+            | Command::Select { .. }
+    )
+}
+
 /// 套用一個命令。文件層級命令(New/Open/Save/Export/Close)由引擎處理,不會走到這裡。
 pub fn apply(work: &mut Work, cmd: Command, env: &Env<'_>) -> Result<CommandOutcome> {
     if work.state.format.precision != gimp_engine::Precision::U8 && !supports_16_bit(&cmd) {
         return Err(EngineError::NotAllowed("this operation does not support 16-bit images yet".into()));
+    }
+    if work.state.format.precision == gimp_engine::Precision::F32 && !supports_float(&cmd) {
+        return Err(EngineError::NotAllowed("this operation does not support floating point images yet".into()));
     }
     let mut out = CommandOutcome::default();
     match cmd {
@@ -675,7 +702,9 @@ fn fill_layer(layer: &mut Layer, px: &[u8], sel: Option<&Selection>, light: Ligh
                 let mut mask = vec![0u8; (STORE_TILE * STORE_TILE) as usize];
                 s.fill_mask(doc, &mut mask);
                 let old = layer.tiles.get(&coord).map(|t| &t[..]);
-                if bpp == 8 {
+                if bpp == 16 {
+                    crate::selection::blend_tile_f32(old, &fresh, &mask)
+                } else if bpp == 8 {
                     crate::selection::blend_tile16(old, &fresh, &mask, light)
                 } else {
                     blend_tile(old, &fresh, &mask, light)

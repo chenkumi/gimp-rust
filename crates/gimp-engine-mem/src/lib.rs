@@ -9,6 +9,7 @@ mod brush;
 mod interpolate;
 mod bucket;
 mod flip;
+mod fcomp;
 mod float;
 mod selection;
 mod composite;
@@ -573,7 +574,13 @@ impl Inner {
                     gimp_engine::Precision::U16 => {
                         return Err(EngineError::NotAllowed("16-bit images only support linear-light blending".into()))
                     }
-                    _ => return Err(EngineError::NotAllowed("only 8-bit and 16-bit integer images are implemented".into())),
+                    // 32 位元浮點:線性傳遞函數 + 線性光合成(GIMP 的浮點預設)。非線性浮點與半精度還沒做。
+                    gimp_engine::Precision::F32
+                        if blend_space == gimp_engine::BlendSpace::Linear && color_space.transfer == gimp_engine::TransferFunction::Linear => {}
+                    gimp_engine::Precision::F32 => {
+                        return Err(EngineError::NotAllowed("32-bit floating point images need linear gamma and linear-light blending".into()))
+                    }
+                    _ => return Err(EngineError::NotAllowed("only 8-bit, 16-bit integer and 32-bit floating point images are implemented".into())),
                 }
                 // 儲存的傳遞函數:sRGB(非線性)或線性;線性儲存只配線性光合成。
                 match color_space.transfer {
@@ -778,6 +785,12 @@ fn diff_dirty(old: &State, new: &State) -> Option<Rect> {
 
 /// 一個儲存像素(RGBA8 或小端 RGBA16)的 8 位元視圖:檢色與縮圖用,16 位元圖層在這裡降成 8 位元。
 pub(crate) fn px8(p: &[u8], raw: bool) -> [u8; 4] {
+    if p.len() == 16 {
+        // 浮點:線性值 → sRGB 編碼的 8 位元(截斷到 0..1)。
+        let f = |c: usize| f32::from_le_bytes([p[c * 4], p[c * 4 + 1], p[c * 4 + 2], p[c * 4 + 3]]);
+        let e = |c: usize| (fcomp::encode(f(c)) * 255.0 + 0.5) as u8;
+        return [e(0), e(1), e(2), (f(3).clamp(0.0, 1.0) * 255.0 + 0.5) as u8];
+    }
     let light = if raw { linear::Light::Raw } else { linear::Light::Srgb };
     if p.len() == 4 {
         return [linear::view8(light, p[0]), linear::view8(light, p[1]), linear::view8(light, p[2]), p[3]];
@@ -788,7 +801,7 @@ pub(crate) fn px8(p: &[u8], raw: bool) -> [u8; 4] {
 
 /// 存檔與匯出把每張圖層與整張圖攤成 RGBA8 緩衝區,位元組數用 `u32` 計(XCF 的寫入端也是):放不下就先報錯。
 fn check_size_fits(info: &gimp_engine::model::DocumentInfo) -> Result<()> {
-    let too_big = |s: Size| (s.w as u64) * (s.h as u64) * 8 > u32::MAX as u64;
+    let too_big = |s: Size| (s.w as u64) * (s.h as u64) * 16 > u32::MAX as u64;
     if too_big(info.size) || info.layers.iter().any(|l| too_big(l.size)) {
         return Err(EngineError::InvalidArgument { name: "size".into(), reason: "the image or a layer is too large to save or export".into() });
     }
@@ -811,7 +824,11 @@ fn layer_pixels(l: &Layer) -> PixelBuffer {
             data[dst..dst + n].copy_from_slice(&tile[src..src + n]);
         }
     }
-    let format = if bpp == 8 { gimp_engine::PixelFormat::RGBA16 } else { gimp_engine::PixelFormat::RGBA8 };
+    let format = match bpp {
+        16 => gimp_engine::PixelFormat::RGBA_F32,
+        8 => gimp_engine::PixelFormat::RGBA16,
+        _ => gimp_engine::PixelFormat::RGBA8,
+    };
     PixelBuffer { size: Size { w, h }, format, data }
 }
 
@@ -837,12 +854,34 @@ fn flatten16(st: &State) -> PixelBuffer {
     PixelBuffer { size: Size { w, h }, format: gimp_engine::PixelFormat::RGBA16, data }
 }
 
+/// 32 位元浮點文件:合成整張圖 → 線性、非預乘的 RGBA f32(不截斷,可超過 1.0)。
+fn flatten_f32(st: &State) -> PixelBuffer {
+    let (w, h) = (st.size.w, st.size.h);
+    let mut data = vec![0u8; (w * h * 16) as usize];
+    let end = st.layers.len();
+    for ty in 0..h.div_ceil(DISPLAY_TILE) {
+        for tx in 0..w.div_ceil(DISPLAY_TILE) {
+            let c = fcomp::compose_tile(st, tx, ty, None, Some(end));
+            let out = fcomp::unpremultiply(&c.snapshot.expect("a snapshot was asked for"));
+            for y in 0..c.h {
+                let s = (y * c.w * 16) as usize;
+                let d = (((ty * DISPLAY_TILE + y) * w + tx * DISPLAY_TILE) * 16) as usize;
+                data[d..d + (c.w * 16) as usize].copy_from_slice(&out[s..s + (c.w * 16) as usize]);
+            }
+        }
+    }
+    PixelBuffer { size: Size { w, h }, format: gimp_engine::PixelFormat::RGBA_F32, data }
+}
+
 /// 合成整張圖的 8 位元視圖(魔術棒與油漆桶取樣用):16 位元文件降成 8 位元。
 /// **未對齊 GIMP**:16 位元影像的相似度比較在 8 位元量化後進行,門檻在 16 位元上的邊界可能差一個 8 位元色階。
 pub(crate) fn flatten8(st: &State) -> PixelBuffer {
     let mut flat = flatten(st);
     if flat.format == gimp_engine::PixelFormat::RGBA16 {
         flat.data = flat.data.chunks_exact(8).flat_map(|p| px8(p, false)).collect();
+        flat.format = gimp_engine::PixelFormat::RGBA8;
+    } else if flat.format == gimp_engine::PixelFormat::RGBA_F32 {
+        flat.data = flat.data.chunks_exact(16).flat_map(|p| px8(p, true)).collect();
         flat.format = gimp_engine::PixelFormat::RGBA8;
     }
     flat
@@ -852,6 +891,9 @@ pub(crate) fn flatten8(st: &State) -> PixelBuffer {
 fn flatten(st: &State) -> PixelBuffer {
     if st.format.precision == gimp_engine::Precision::U16 {
         return flatten16(st);
+    }
+    if st.format.precision == gimp_engine::Precision::F32 {
+        return flatten_f32(st);
     }
     let (w, h) = (st.size.w, st.size.h);
     let mut data = vec![0u8; (w * h * 4) as usize];

@@ -314,11 +314,6 @@ pub(crate) fn to_rgba16(light: Light, out: &mut [u8], acc: &[u8]) {
     }
 }
 
-/// 線性 16 位元 → sRGB 16 位元(XCF 讀入線性精度的 16 位元檔用)。
-pub(crate) fn srgb16_from_linear(v: u16) -> u16 {
-    tables().enc16[v as usize]
-}
-
 /// `mix` 的 16 位元版:兩個 sRGB 編碼的 16 位元值,依權重在線性光下混合。
 pub(crate) fn mix16(light: Light, old: u16, new: u16, wo: u64, wn: u64) -> u16 {
     let t = tabs(light);

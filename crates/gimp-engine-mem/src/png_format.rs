@@ -101,7 +101,21 @@ impl FileFormat for PngFormat {
     }
 
     fn save(&self, input: &SaveInput<'_>, sink: &mut dyn Write, _options: &Args) -> Result<()> {
-        let pixels = (input.read_layer)(None)?;
+        let mut pixels = (input.read_layer)(None)?;
+        // 浮點文件(線性、非預乘 f32)匯出成 sRGB 編碼的 16 位元;超出 0..1 的值截斷。
+        if pixels.format.precision == gimp_engine::Precision::F32 {
+            let f = |p: &[u8], c: usize| f32::from_le_bytes([p[c * 4], p[c * 4 + 1], p[c * 4 + 2], p[c * 4 + 3]]);
+            pixels.data = pixels
+                .data
+                .chunks_exact(16)
+                .flat_map(|p| {
+                    let e = |v: f32| ((v * 65535.0 + 0.5) as u16).to_le_bytes();
+                    let (r, g, b, a) = (crate::fcomp::encode(f(p, 0)), crate::fcomp::encode(f(p, 1)), crate::fcomp::encode(f(p, 2)), f(p, 3).clamp(0.0, 1.0));
+                    [e(r), e(g), e(b), e(a)].concat()
+                })
+                .collect();
+            pixels.format = PixelFormat::RGBA16;
+        }
         let mut head = png::Info::with_size(pixels.size.w, pixels.size.h);
         head.icc_profile = input.info.icc_profile.as_ref().map(|p| std::borrow::Cow::Owned(p.to_vec()));
         let mut enc = png::Encoder::with_info(sink, head).map_err(err)?;
