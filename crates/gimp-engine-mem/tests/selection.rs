@@ -25,6 +25,7 @@ fn new_doc(e: &MemEngine, w: u32, h: u32, bg: Option<Rgba>) -> (DocId, LayerId) 
             background: bg,
             resolution: Default::default(),
             unit: Default::default(),
+            icc_profile: None,
         })
         .unwrap()
         .created_docs[0];

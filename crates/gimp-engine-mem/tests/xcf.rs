@@ -23,6 +23,7 @@ fn doc_with_layers(e: &MemEngine, w: u32, h: u32) -> gimp_engine::DocId {
             background: Some(Rgba { r: 1.0, g: 0.0, b: 0.0, a: 1.0 }),
             resolution: Resolution { x: 72.0, y: 96.0 },
             unit: Unit::Millimeter,
+            icc_profile: None,
         })
         .unwrap()
         .created_docs[0];
@@ -224,6 +225,7 @@ fn a_document_too_large_to_flatten_is_refused_by_save_and_export() {
             background: None,
             resolution: Resolution { x: 72.0, y: 72.0 },
             unit: Unit::Pixel,
+            icc_profile: None,
         })
         .unwrap()
         .created_docs[0];

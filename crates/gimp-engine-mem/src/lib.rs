@@ -56,6 +56,11 @@ use state::{Layer, State, STORE_TILE};
 
 pub use composite::{profile, DISPLAY_TILE};
 
+/// 檢查描述檔位元組能不能當作文件的描述檔(RGB 文件要 RGB 描述檔,灰階要灰階描述檔)。
+pub fn check_profile(bytes: &[u8], gray: bool) -> gimp_engine::Result<()> {
+    colormgmt::validate(bytes, gray)
+}
+
 // ───────────────────────── 內部結構 ─────────────────────────
 
 struct Step {
@@ -602,7 +607,7 @@ impl Inner {
             return r;
         }
         match cmd {
-            Command::NewDocument { size, format, color_space, blend_space, background, resolution, unit } => {
+            Command::NewDocument { size, format, color_space, blend_space, background, resolution, unit, icc_profile } => {
                 // 儲存有 8 位元與 16 位元整數;其他精度(浮點)要等 `docs/gimp_new_file_phase3_design.md` 的 3b 後段,
                 // 不能默默用別的精度存、卻回報這個精度。16 位元只在線性光合成(感知空間的累加器是 8 位元)。
                 match format.precision {
@@ -628,12 +633,15 @@ impl Inner {
                     }
                     _ => return Err(EngineError::NotAllowed("only sRGB and linear transfer functions are implemented".into())),
                 }
+                if let Some(p) = &icc_profile {
+                    colormgmt::validate(p, format.is_gray())?;
+                }
                 let mut st = State {
                     name: "Untitled".into(),
                     size,
                     format,
                     color_space,
-                    icc_profile: None,
+                    icc_profile: icc_profile.map(Arc::new),
                     blend_space,
                     layers: vec![],
                     active: None,

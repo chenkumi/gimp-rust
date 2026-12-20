@@ -360,6 +360,7 @@ fn engine_frame(specs_: &[LayerSpec], (w, h): (u32, u32)) -> (Vec<u8>, f64) {
             background: Some(Rgba { r: 0.9, g: 0.9, b: 0.9, a: 1.0 }),
             resolution: Default::default(),
             unit: Default::default(),
+            icc_profile: None,
         })
         .expect("doc")
         .created_docs[0];

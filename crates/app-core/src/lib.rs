@@ -449,6 +449,7 @@ impl Session {
                 background: Some(Rgba { r: 0.92, g: 0.92, b: 0.92, a: 1.0 }),
                 resolution: Default::default(),
                 unit: Default::default(),
+                icc_profile: None,
             })
             .expect("new document")
             .created_docs[0];
@@ -489,7 +490,12 @@ impl Session {
     }
 
     /// A blank document for File > New: `bg` fills the Background layer (`None` = transparent); `format` is `RGBA8` or `GRAY_A8`.
-    pub fn new_blank(size: (u32, u32), resolution: gimp_engine::Resolution, unit: gimp_engine::Unit, bg: Option<Rgba>, format: PixelFormat, color_space: ColorSpace) -> Self {
+    /// Whether `bytes` can be the color profile of an RGB (or, with `gray`, grayscale) image; the message is for the user.
+    pub fn check_profile(bytes: &[u8], gray: bool) -> Result<(), String> {
+        gimp_engine_mem::check_profile(bytes, gray).map_err(|e| e.to_string())
+    }
+
+    pub fn new_blank(size: (u32, u32), resolution: gimp_engine::Resolution, unit: gimp_engine::Unit, bg: Option<Rgba>, format: PixelFormat, color_space: ColorSpace, icc_profile: Option<Vec<u8>>) -> Self {
         let engine = MemEngine::new();
         let events = engine.subscribe(SubscribeOptions { capacity: 4096 });
         let doc = engine
@@ -501,6 +507,7 @@ impl Session {
                 background: bg,
                 resolution,
                 unit,
+                icc_profile,
             })
             .expect("new document")
             .created_docs[0];

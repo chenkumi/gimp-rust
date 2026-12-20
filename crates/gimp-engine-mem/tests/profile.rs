@@ -33,6 +33,7 @@ fn new_doc(e: &MemEngine, format: PixelFormat, color_space: ColorSpace, bg: Rgba
         background: Some(bg),
         resolution: Resolution::default(),
         unit: Unit::Pixel,
+        icc_profile: None,
     })
     .unwrap()
     .created_docs[0]
@@ -261,6 +262,7 @@ fn big_doc(e: &MemEngine, size: u32, format: PixelFormat, color_space: ColorSpac
         background: Some(TEAL),
         resolution: Resolution::default(),
         unit: Unit::Pixel,
+        icc_profile: None,
     })
     .unwrap()
     .created_docs[0]
@@ -434,4 +436,28 @@ fn a_lut_rgb_profile_converts_integer_documents_but_not_linear_or_float_ones() {
         // 指派不需要原色。
         e.execute(Command::AssignProfile { doc, profile: Some(lut.clone()) }).unwrap();
     }
+}
+
+#[test]
+fn a_new_document_can_start_with_a_profile() {
+    let e = MemEngine::new();
+    let make = |format, profile| {
+        e.execute(Command::NewDocument {
+            size: Size { w: 8, h: 8 },
+            format,
+            color_space: ColorSpace::SRGB,
+            blend_space: BlendSpace::Linear,
+            background: Some(TEAL),
+            resolution: Resolution::default(),
+            unit: Unit::Pixel,
+            icc_profile: profile,
+        })
+    };
+    let doc = make(PixelFormat::RGBA8, Some(wide_profile())).unwrap().created_docs[0];
+    let info = e.document(doc).unwrap();
+    assert_eq!(info.icc_profile.as_deref(), Some(&wide_profile()));
+    assert!(!info.is_dirty(), "a new document with a profile has no unsaved changes");
+    assert!(make(PixelFormat::RGBA8, Some(gray_profile(2.2))).is_err(), "a gray profile for an RGB image");
+    assert!(make(PixelFormat::GRAY_A8, Some(wide_profile())).is_err(), "an RGB profile for a gray image");
+    assert!(make(PixelFormat::GRAY_A8, Some(gray_profile(2.2))).is_ok());
 }

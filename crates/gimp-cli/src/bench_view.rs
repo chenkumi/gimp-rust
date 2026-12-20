@@ -100,6 +100,7 @@ pub fn run(args: &[String]) -> gimp_engine::Result<()> {
             background: Some(Rgba { r: 0.9, g: 0.9, b: 0.9, a: 1.0 }),
             resolution: Default::default(),
             unit: Default::default(),
+            icc_profile: None,
         })?
         .created_docs[0];
     let mut ids: Vec<LayerId> = vec![e.document(doc)?.layers[0].id];

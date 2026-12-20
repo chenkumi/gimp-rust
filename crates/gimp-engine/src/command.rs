@@ -292,6 +292,8 @@ pub enum Command {
         /// 解析度與單位(GIMP 範本預設 300 ppi、英吋)。
         resolution: crate::Resolution,
         unit: crate::Unit,
+        /// 文件的 ICC 描述檔(對應 GIMP 範本的 `color-profile`);`None` = 內建 sRGB(灰階為內建灰階)。必須與色彩模型相符。
+        icc_profile: Option<Vec<u8>>,
     },
     /// 開啟**可完整編輯**的文件(XCF 等原生格式;其他格式則等同匯入成新文件)。
     OpenDocument { path: PathBuf },

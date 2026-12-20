@@ -19,6 +19,7 @@ fn new_doc_as(e: &MemEngine, format: PixelFormat, color_space: ColorSpace, blend
         background: Some(bg),
         resolution: Resolution::default(),
         unit: Unit::Pixel,
+        icc_profile: None,
     })?
     .created_docs[0])
 }

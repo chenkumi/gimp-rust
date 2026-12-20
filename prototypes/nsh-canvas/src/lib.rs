@@ -43,7 +43,7 @@ pub fn workspace() -> &'static Workspace {
             Workspace::new(s)
         }
         // Start without a document: File > New / Open add the first one.
-        None => Workspace::empty(Session::new_blank((1, 1), Default::default(), Default::default(), None, gimp_engine::PixelFormat::RGBA8, gimp_engine::ColorSpace::SRGB)),
+        None => Workspace::empty(Session::new_blank((1, 1), Default::default(), Default::default(), None, gimp_engine::PixelFormat::RGBA8, gimp_engine::ColorSpace::SRGB, None)),
     })
 }
 
@@ -144,7 +144,7 @@ fn start_session() -> Option<Session> {
         if let Some(spec) = args.iter().position(|a| a == "--new").and_then(|i| args.get(i + 1)) {
             if let Some((size, res, unit, transparent)) = parse_new_spec(spec) {
                 let bg = (!transparent).then_some(gimp_engine::Rgba { r: 1.0, g: 1.0, b: 1.0, a: 1.0 });
-                return Some(Session::new_blank(size, res, unit, bg, gimp_engine::PixelFormat::RGBA8, gimp_engine::ColorSpace::SRGB));
+                return Some(Session::new_blank(size, res, unit, bg, gimp_engine::PixelFormat::RGBA8, gimp_engine::ColorSpace::SRGB, None));
             }
             eprintln!("bad --new value: {spec}");
         }
@@ -234,6 +234,8 @@ struct NewDraft {
     depth: Depth,
     /// Gamma: linear light instead of perceptual (sRGB).
     linear: bool,
+    /// The color profile (name and bytes); `None` = built-in sRGB (grayscale: built-in grayscale).
+    profile: Option<(String, Vec<u8>)>,
     advanced: bool,
     /// The size asked for is above `NEW_IMAGE_CONFIRM_BYTES` and the question is showing.
     confirm: bool,
@@ -294,7 +296,7 @@ impl NewDraft {
 impl Default for NewDraft {
     fn default() -> Self {
         // GIMP's default template: 1920 × 1080 pixels at 300 ppi, filled with the background colour.
-        Self { template: None, w: 1920.0, h: 1080.0, xres: 300.0, yres: 300.0, linked: true, unit: gimp_engine::Unit::Pixel, res_unit: gimp_engine::Unit::Inch, fill: Default::default(), gray: false, depth: Depth::U8, linear: false, advanced: false, confirm: false }
+        Self { template: None, w: 1920.0, h: 1080.0, xres: 300.0, yres: 300.0, linked: true, unit: gimp_engine::Unit::Pixel, res_unit: gimp_engine::Unit::Inch, fill: Default::default(), gray: false, depth: Depth::U8, linear: false, profile: None, advanced: false, confirm: false }
     }
 }
 
@@ -2005,7 +2007,7 @@ fn create_new() {
     global::<FileStatus>().set(FileStatus("Creating image".into()));
     let _ = spawn(async move {
         let made = blocking(move || {
-            let s = Session::new_blank(size, res, d.unit, color, d.format(), d.color_space());
+            let s = Session::new_blank(size, res, d.unit, color, d.format(), d.color_space(), d.profile.map(|(_, bytes)| bytes));
             s.set_color(false, fg);
             s.set_color(true, bg);
             prepare_session(&s);
@@ -2371,18 +2373,30 @@ fn new_dialog() -> impl IntoElement {
                     .map(|u| entry(&res_unit_name(u), move || edit_new(|d| d.res_unit = u)))
                     .collect();
                 let res_unit = dropdown(select_trigger(96.0, || res_unit_name(draft().res_unit)), res_units);
-                let spaces = [("RGB color", false), ("Grayscale", true)].map(|(name, gray)| entry(name, move || edit_new(|d| d.gray = gray))).into();
+                let spaces = [("RGB color", false), ("Grayscale", true)].map(|(name, gray)| entry(name, move || edit_new(|d| (d.gray, d.profile) = (gray, None)))).into();
                 let space = dropdown(select_trigger(FILL_W, || if draft().gray { "Grayscale" } else { "RGB color" }.to_owned()), spaces);
                 let depths = [Depth::U8, Depth::U16, Depth::F16, Depth::F32].map(|depth| entry(depth.name(), move || edit_new(|d| d.depth = depth))).into();
                 let depth = dropdown(select_trigger(FILL_W, || draft().depth.name().to_owned()), depths);
                 let gammas = [("Perceptual (sRGB)", false), ("Linear light", true)].map(|(name, linear)| entry(name, move || edit_new(|d| d.linear = linear))).into();
                 let gamma = dropdown(select_trigger(FILL_W, || if draft().linear || matches!(draft().depth, Depth::F16 | Depth::F32) { "Linear light" } else { "Perceptual (sRGB)" }.to_owned()), gammas);
+                let profiles = vec![
+                    entry("Built-in", || edit_new(|d| d.profile = None)),
+                    entry("Choose a file…", || {
+                        let gray = draft().gray;
+                        pick_profile("Color profile", move |name, bytes| match Session::check_profile(&bytes, gray) {
+                            Ok(()) => edit_new(|d| d.profile = Some((name, bytes))),
+                            Err(e) => global::<FileStatus>().set(FileStatus(format!("Color profile: {e}"))),
+                        })
+                    }),
+                ];
+                let profile = dropdown(select_trigger(FILL_W, || draft().profile.map_or_else(|| if draft().gray { "Built-in grayscale" } else { "Built-in sRGB" }.to_owned(), |(name, _)| name)), profiles);
                 view()
                     .flex_col()
                     .gap(px(GAP))
                     .child(form_row("Color space", space))
                     .child(form_row("Precision", depth))
                     .child(form_row("Gamma", gamma))
+                    .child(form_row("Color profile", profile))
                     .child(form_row("X resolution", view().flex_row().items_center().gap(px(GAP)).child(res(true)).child(res_unit)))
                     .child(form_row(
                         "Y resolution",

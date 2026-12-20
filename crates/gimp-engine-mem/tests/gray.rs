@@ -15,6 +15,7 @@ fn new_doc(e: &MemEngine, format: PixelFormat, background: Option<Rgba>) -> DocI
         background,
         resolution: Resolution::default(),
         unit: Unit::Pixel,
+        icc_profile: None,
     })
     .unwrap()
     .created_docs[0]
@@ -119,6 +120,7 @@ fn precisions_that_are_not_stored_are_refused() {
         background: None,
         resolution: Resolution::default(),
         unit: Unit::Pixel,
+        icc_profile: None,
     });
     assert!(made.is_err(), "storing float as 8-bit while reporting float would be a lie");
 }

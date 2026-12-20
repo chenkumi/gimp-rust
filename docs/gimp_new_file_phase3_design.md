@@ -259,6 +259,13 @@ app-core 有 `Intent::SetDisplayColor` 與 `Intent::AssignProfile`。
 View 選單另有「Display intents…」對話方塊:顯示轉換的顯色對應目標、黑點補償、軟校樣的顯色對應目標(上下兩排顯色對應目標依序是顯示、軟校樣;改了立刻套用)。
 **未做**:目前用了哪個描述檔的顯示。
 
+#### 新增影像對話方塊的「Color profile」欄位(完成)
+
+`Command::NewDocument` 多了 `icc_profile: Option<Vec<u8>>`(對應 GIMP 範本的 `color-profile`;驗證同指派:RGB 文件收 RGB 描述檔、灰階收灰階描述檔),
+新文件直接帶描述檔、不算修改(沒有 Undo 步驟)。NSH 的 File › New 進階區新增「Color profile」下拉:內建(RGB 為 sRGB、灰階為內建灰階)或選檔(選檔時先驗證,
+不合的訊息顯示在狀態列;切換色彩空間會清掉已選的描述檔)。**未做**:GIMP 範本的 `simulation-profile` / `simulation-intent` / `simulation-bpc`(每張影像自己的軟校樣設定,
+存成 `simulation-icc-profile` 等 parasite)——目前軟校樣是全應用共用的顯示設定。
+
 ## 4. 建議順序與對話方塊的對應
 
 | 順序 | 內容 | 完成後對話方塊多出 |

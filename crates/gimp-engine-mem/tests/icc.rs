@@ -27,6 +27,7 @@ fn an_embedded_profile_survives_png_and_xcf() {
             background: Some(Rgba { r: 1.0, g: 0.0, b: 0.0, a: 1.0 }),
             resolution: Resolution::default(),
             unit: Unit::Pixel,
+            icc_profile: None,
         })
         .unwrap()
         .created_docs[0];

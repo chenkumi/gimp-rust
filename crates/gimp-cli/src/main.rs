@@ -93,6 +93,7 @@ fn bench(args: &[String]) -> gimp_engine::Result<()> {
             background: Some(col(0.9, 0.9, 0.9)),
             resolution: Default::default(),
             unit: Default::default(),
+            icc_profile: None,
         })?
         .created_docs[0];
     println!("new {w}x{h} document (filled background)    {:8.1} ms", ms(t));

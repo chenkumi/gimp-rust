@@ -423,6 +423,7 @@ mod tests {
                 background: None,
                 resolution: Default::default(),
                 unit: Default::default(),
+                icc_profile: None,
             })
             .unwrap()
             .created_docs[0];
