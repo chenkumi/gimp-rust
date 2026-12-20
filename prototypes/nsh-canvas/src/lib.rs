@@ -1455,6 +1455,66 @@ fn dropdown_with(open: Signal<bool>, trigger: impl IntoElement + 'static, entrie
     popup(open, trigger, list)
 }
 
+/// The menu bar's drop-down on NSH's own `Menu`: the same `entries`, but the popup, rows, check marks, keyboard and
+/// accessibility roles are the component's (rows are styled through the app's `theme`). Pilot; other drop-downs still use
+/// [`dropdown`].
+fn native_dropdown(trigger: impl IntoElement + 'static, entries: Vec<Entry>) -> impl IntoElement {
+    let mut m = nsh_base::menu()
+        .popup_style(|s| s.bg(rgb(PANEL)).p(px(MENU_PAD)).border_1().border_color(rgb(BORDER)).min_w(px(200.0)))
+        .trigger(trigger);
+    for e in entries {
+        let (e, gated) = match e {
+            Entry::NeedsDoc(inner) => (*inner, true),
+            e => (e, false),
+        };
+        let off = move || gated && no_document();
+        let color = move || rgb(if off() { MUTED } else { TEXT });
+        m = match e {
+            Entry::Item(label, run) => m.child(
+                nsh_base::menu_item()
+                    .disabled(off)
+                    .flex_row()
+                    .items_center()
+                    .gap(px(GAP))
+                    .px(px(12.0))
+                    .py(px(6.0))
+                    .hover(|s| s.bg(rgb(HOVER)))
+                    .on_select(move || run())
+                    .child(text(move || label.clone()).text_color(color)),
+            ),
+            Entry::Check(label, checked, run) => m.child(
+                nsh_base::menu_item()
+                    .disabled(off)
+                    .checked({ let checked = checked.clone(); move || Some(checked()) })
+                    .flex_row()
+                    .items_center()
+                    .gap(px(GAP))
+                    .px(px(12.0))
+                    .py(px(6.0))
+                    .hover(|s| s.bg(rgb(HOVER)))
+                    .on_select(move || run())
+                    .child(view().w(px(14.0)).h(px(14.0)).text_color(color).child(when(move || checked(), || icon("check", 14.0))))
+                    .child(text(move || label.clone()).text_color(color)),
+            ),
+            Entry::Sep => m.child(nsh_base::menu_separator().my(px(4.0)).h(px(1.0)).bg(rgb(BORDER))),
+            Entry::Field(label, get, set, range) => m.child(
+                // Not a menu item: a number field needs the keys a menu item would take for itself.
+                view()
+                    .flex_row()
+                    .items_center()
+                    .justify_between()
+                    .gap(px(GAP))
+                    .px(px(12.0))
+                    .py(px(4.0))
+                    .child(text(move || label).text_color(rgb(MUTED)))
+                    .child(number_field(FIELD_L, { let get = get.clone(); move || Some(get()) }, Some(range.0), Some(range.1), move |v| set(v))),
+            ),
+            Entry::NeedsDoc(_) => m,
+        };
+    }
+    m
+}
+
 /// The group the active tool belongs to shows its own way to pick a variant: the tools of the group, or the brush.
 fn tool_switcher(labels: Rc<HashMap<String, String>>) -> impl IntoElement {
     let mut row = view().flex_row().items_center();
@@ -2783,7 +2843,7 @@ fn menu_bar() -> impl IntoElement {
         .px(px(PAD))
         .h(px(MENU_H))
         .bg(rgb(PANEL))
-        .child(dropdown(
+        .child(native_dropdown(
             title("File"),
             vec![
                 entry("New…", || {
@@ -2797,7 +2857,7 @@ fn menu_bar() -> impl IntoElement {
             .chain(needs_doc(vec![entry("Save", save_xcf), entry("Save As…", save_xcf_as), entry("Export PNG…", export_png)]))
             .collect(),
         ))
-        .child(dropdown(
+        .child(native_dropdown(
             title("Edit"),
             needs_doc(vec![
                 intent_entry("Undo", Intent::Undo),
@@ -2809,7 +2869,7 @@ fn menu_bar() -> impl IntoElement {
                 }),
             ]),
         ))
-        .child(dropdown(
+        .child(native_dropdown(
             title("Select"),
             needs_doc(vec![
                 intent_entry("All", Intent::SelectAll),
@@ -2827,7 +2887,7 @@ fn menu_bar() -> impl IntoElement {
                 intent_entry("Floating selection to layer", Intent::FloatingToLayer),
             ]),
         ))
-        .child(dropdown(
+        .child(native_dropdown(
             title("View"),
             needs_doc(vec![
                 view_action("Zoom in", ViewAction::Step { out: false }),
@@ -2862,8 +2922,8 @@ fn menu_bar() -> impl IntoElement {
             ])
             .collect(),
         ))
-        .child(dropdown(title("Image"), needs_doc(image_menu)))
-        .child(dropdown(
+        .child(native_dropdown(title("Image"), needs_doc(image_menu)))
+        .child(native_dropdown(
             title("Layer"),
             needs_doc(vec![
                 intent_entry("New layer", Intent::AddLayer),
@@ -2885,7 +2945,7 @@ fn menu_bar() -> impl IntoElement {
                 offset_entry("Offset, make transparent", app_core::OffsetEdge::Transparent),
             ]),
         ))
-        .child(dropdown(title("Filters"), needs_doc(vec![blur, intent_entry("Blur", Intent::Blur), intent_entry("Invert", Intent::Invert)])))
+        .child(native_dropdown(title("Filters"), needs_doc(vec![blur, intent_entry("Blur", Intent::Blur), intent_entry("Invert", Intent::Invert)])))
         .child(view().flex_1())
         .child(
             button()
