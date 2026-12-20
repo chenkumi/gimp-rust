@@ -63,11 +63,12 @@ fn prepare_session(s: &Session) {
 }
 
 /// View > color management settings shared by every document (GIMP keeps the profiles in the preferences).
-#[derive(Default)]
 struct DisplayPrefs {
     monitor: Option<Vec<u8>>,
     soft_proof: bool,
     gamut_check: bool,
+    /// Out of gamut warning colour, sRGB (GIMP's `out-of-gamut-color`).
+    alarm: [u8; 3],
     /// Document to monitor (GIMP's `display-rendering-intent`, `display-use-black-point-compensation`). The soft-proofing
     /// profile, intent and compensation belong to each image (`Model::simulation`).
     intent: gimp_engine::RenderingIntent,
@@ -87,13 +88,14 @@ static DISPLAY: Mutex<DisplayPrefs> = Mutex::new(DisplayPrefs {
     monitor: None,
     soft_proof: false,
     gamut_check: false,
+    alarm: gimp_engine::SoftProof { gamut_check: false, alarm: [255, 0, 255] }.alarm,
     intent: gimp_engine::RenderingIntent::RelativeColorimetric,
     bpc: true,
 });
 
 fn apply_display(s: &Session) {
     let p = DISPLAY.lock().unwrap();
-    let soft_proof = p.soft_proof.then_some(gimp_engine::SoftProof { gamut_check: p.gamut_check });
+    let soft_proof = p.soft_proof.then_some(gimp_engine::SoftProof { gamut_check: p.gamut_check, alarm: p.alarm });
     s.dispatch(Intent::SetDisplayColor(gimp_engine::DisplayColor { monitor_profile: p.monitor.clone(), intent: p.intent, black_point_compensation: p.bpc, soft_proof }));
 }
 
@@ -2248,6 +2250,14 @@ fn display_dialog() -> impl IntoElement {
         .child(text(|| "Display").text_color(rgb(MUTED)))
         .child(intents(|| display_pref(|d| d.intent), |v| set_display(|d| d.intent = v)))
         .child(chip(|| "Black point compensation".into(), || display_pref(|d| d.bpc), || set_display(|d| d.bpc = !d.bpc)))
+        .child(text(|| "Out of gamut color (R, G, B)").text_color(rgb(MUTED)))
+        .child({
+            let mut row = view().flex_row().gap(px(GAP));
+            for i in 0..3 {
+                row = row.child(number_field(FIELD_S, move || Some(display_pref(|d| d.alarm[i]) as f64), Some(0.0), Some(255.0), move |v| set_display(|d| d.alarm[i] = v.round() as u8)));
+            }
+            row
+        })
         .child(text(|| "Soft-proofing (this image)").text_color(rgb(MUTED)))
         .child(intents(|| model().simulation.intent, move |v| {
             let mut sim = model().simulation;
