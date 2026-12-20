@@ -344,3 +344,94 @@ fn a_gray_document_displays_through_its_profile() {
     assert!(dark[0] > plain[0] + 20 && dark[0] == dark[1] && dark[1] == dark[2], "{} -> {}", plain[0], dark[0]);
     assert_eq!(dark[3], plain[3]);
 }
+
+// ---- LUT 型的 RGB 描述檔(沒有原色標籤) ----
+
+/// 手工組一個 v2 的 lut16 RGB 顯示描述檔,內容等於 sRGB(A2B0 / B2A0 各是 33 格的 CLUT)。
+/// 它沒有 `rXYZ` / `gXYZ` / `bXYZ`,所以取不出原色,線性版本做不出來。
+fn lut_srgb_profile() -> Vec<u8> {
+    const M: [[f64; 3]; 3] = [[0.4360747, 0.3850649, 0.1430804], [0.2225045, 0.7168786, 0.0606169], [0.0139322, 0.0971045, 0.7141733]];
+    const INV: [[f64; 3]; 3] = [[3.1338561, -1.6168667, -0.4906146], [-0.9787684, 1.9161415, 0.0334540], [0.0719453, -0.2289914, 1.4052427]];
+    let decode = |v: f64| if v <= 0.04045 { v / 12.92 } else { ((v + 0.055) / 1.055).powf(2.4) };
+    let encode = |v: f64| { let v = v.clamp(0.0, 1.0); if v <= 0.0031308 { v * 12.92 } else { 1.055 * v.powf(1.0 / 2.4) - 0.055 } };
+    const G: usize = 33;
+    let u16s = |v: f64| ((v * 65535.0).round().clamp(0.0, 65535.0) as u16).to_be_bytes();
+    let fixed = |v: f64| ((v * 65536.0).round() as i32).to_be_bytes();
+    let lut = |clut: Vec<u8>| {
+        let mut t = b"mft2".to_vec();
+        t.extend([0; 4]);
+        t.extend([3, 3, G as u8, 0]);
+        for r in 0..3 { for c in 0..3 { t.extend(fixed(if r == c { 1.0 } else { 0.0 })); } }
+        t.extend(2u16.to_be_bytes());
+        t.extend(2u16.to_be_bytes());
+        for _ in 0..3 { t.extend([0, 0, 0xFF, 0xFF]); }
+        t.extend(clut);
+        for _ in 0..3 { t.extend([0, 0, 0xFF, 0xFF]); }
+        t
+    };
+    // PCS 的 XYZ 以 1.0 = 0x8000 編碼:CLUT 的 u16 = XYZ * 32768。
+    let (mut a2b, mut b2a) = (vec![], vec![]);
+    for i in 0..G { for j in 0..G { for k in 0..G {
+        let rgb = [i, j, k].map(|n| n as f64 / (G - 1) as f64);
+        let lin = rgb.map(decode);
+        for row in M { a2b.extend(((row.iter().zip(lin).map(|(m, l)| m * l).sum::<f64>() * 32768.0).round().clamp(0.0, 65535.0) as u16).to_be_bytes()); }
+        let xyz = rgb.map(|v| v * 65535.0 / 32768.0);
+        for row in INV { b2a.extend(u16s(encode(row.iter().zip(xyz).map(|(m, x)| m * x).sum::<f64>()))); }
+    } } }
+    let xyz_tag = |x: f64, y: f64, z: f64| { let mut t = b"XYZ ".to_vec(); t.extend([0; 4]); for v in [x, y, z] { t.extend(fixed(v)); } t };
+    let tags = [(*b"A2B0", lut(a2b)), (*b"B2A0", lut(b2a)), (*b"wtpt", xyz_tag(0.9642, 1.0, 0.8249))];
+    let mut body = vec![];
+    let mut table = (tags.len() as u32).to_be_bytes().to_vec();
+    let base = 128 + 4 + 12 * tags.len();
+    for (sig, data) in &tags {
+        table.extend(sig);
+        table.extend(((base + body.len()) as u32).to_be_bytes());
+        table.extend((data.len() as u32).to_be_bytes());
+        body.extend(data);
+        while body.len() % 4 != 0 { body.push(0); }
+    }
+    let mut h = vec![0u8; 128];
+    h[8..12].copy_from_slice(&0x0240_0000u32.to_be_bytes());
+    h[12..16].copy_from_slice(b"mntr");
+    h[16..20].copy_from_slice(b"RGB ");
+    h[20..24].copy_from_slice(b"XYZ ");
+    h[36..40].copy_from_slice(b"acsp");
+    for (n, v) in [0.9642, 1.0, 0.8249].into_iter().enumerate() { h[68 + n * 4..72 + n * 4].copy_from_slice(&fixed(v)); }
+    let mut out = h;
+    out.extend(table);
+    out.extend(body);
+    let len = out.len() as u32;
+    out[0..4].copy_from_slice(&len.to_be_bytes());
+    out
+}
+
+#[test]
+fn a_lut_rgb_profile_converts_integer_documents_but_not_linear_or_float_ones() {
+    let lut = lut_srgb_profile();
+    // 先確定這個手工描述檔是 Little CMS 讀得懂的 RGB LUT 描述檔。
+    let p = Profile::new_icc(&lut).expect("a valid ICC profile");
+    assert!(!p.has_tag(lcms2::TagSignature::RedColorantTag) && p.has_tag(lcms2::TagSignature::AToB0Tag));
+
+    let e = MemEngine::new();
+    // 8 位元感知文件:直接用描述檔本身轉,不需要原色;內容等於 sRGB,所以顏色幾乎不變(33 格的 CLUT 在暗部內插,差幾個碼)。
+    let doc = new_doc(&e, PixelFormat::RGBA8, ColorSpace::SRGB, TEAL);
+    let before = e.flatten(doc).unwrap().data;
+    e.execute(convert(doc, Some(lut.clone()))).unwrap();
+    let after = e.flatten(doc).unwrap().data;
+    for c in 0..3 {
+        assert!((after[c] as i32 - before[c] as i32).abs() <= 6, "channel {c}: {} vs {}", after[c], before[c]);
+    }
+    assert_eq!(after[3], before[3]);
+
+    // 線性與浮點文件要原色:明確拒絕,文件不變。
+    for (format, space) in [(PixelFormat::RGBA_F32, ColorSpace::LINEAR_SRGB), (PixelFormat::RGBA16, ColorSpace::LINEAR_SRGB)] {
+        let doc = new_doc(&e, format, space, TEAL);
+        let history = e.document(doc).unwrap().history;
+        let err = e.execute(convert(doc, Some(lut.clone()))).unwrap_err().to_string();
+        assert!(err.contains("LUT based"), "{err}");
+        assert_eq!(e.document(doc).unwrap().history, history);
+        assert!(e.document(doc).unwrap().icc_profile.is_none());
+        // 指派不需要原色。
+        e.execute(Command::AssignProfile { doc, profile: Some(lut.clone()) }).unwrap();
+    }
+}
