@@ -54,11 +54,53 @@ pub fn session() -> Session {
 
 /// Brush files (`.gbr`): `GIMP_RUST_BRUSHES`, else a `brushes` folder next to where the program runs.
 fn prepare_session(s: &Session) {
+    apply_display(s);
     let dir = std::env::var_os("GIMP_RUST_BRUSHES").map(std::path::PathBuf::from).unwrap_or_else(|| "brushes".into());
     let n = s.load_brush_dir(&dir);
     if n > 0 {
         eprintln!("{n} brushes loaded from {}", dir.display());
     }
+}
+
+/// View > color management settings shared by every document (GIMP keeps the profiles in the preferences).
+#[derive(Default)]
+struct DisplayPrefs {
+    monitor: Option<Vec<u8>>,
+    proof: Option<Vec<u8>>,
+    soft_proof: bool,
+    gamut_check: bool,
+}
+
+static DISPLAY: Mutex<DisplayPrefs> = Mutex::new(DisplayPrefs { monitor: None, proof: None, soft_proof: false, gamut_check: false });
+
+fn apply_display(s: &Session) {
+    let p = DISPLAY.lock().unwrap();
+    let soft_proof = p.proof.clone().filter(|_| p.soft_proof).map(|profile| gimp_engine::SoftProof { profile, intent: Default::default(), gamut_check: p.gamut_check });
+    s.dispatch(Intent::SetDisplayColor(gimp_engine::DisplayColor { monitor_profile: p.monitor.clone(), soft_proof, ..Default::default() }));
+}
+
+/// Changes the shared display settings, then applies them to every open document.
+fn set_display(change: impl FnOnce(&mut DisplayPrefs)) {
+    change(&mut DISPLAY.lock().unwrap());
+    for s in workspace().sessions() {
+        apply_display(&s);
+    }
+    refresh_model();
+}
+
+/// Picks one ICC profile file and hands its bytes to `then`.
+fn pick_profile(title: &'static str, then: impl FnOnce(Vec<u8>) + 'static) {
+    let _ = spawn(async move {
+        let picked = FileDialog::new().title(title).button_label("Select").filter(FileFilter::new("ICC color profile", ["icc", "icm"])).open_file().await;
+        match picked {
+            Ok(Some(path)) => match std::fs::read(&path) {
+                Ok(bytes) => then(bytes),
+                Err(e) => global::<FileStatus>().set(FileStatus(format!("Reading the profile failed: {}: {e}", path.display()))),
+            },
+            Ok(None) => {}
+            Err(e) => global::<FileStatus>().set(FileStatus(format!("Choosing the profile failed: {e}"))),
+        }
+    });
 }
 
 /// The document to start on: `--open`, `--new`, or the demo image when a benchmark runs; `None` = no document.
@@ -2449,6 +2491,13 @@ fn menu_bar() -> impl IntoElement {
             dispatch(Intent::SetGrid(grid_draft()));
             global::<GridDraft>().set(GridDraft(None));
         }),
+        Entry::Sep,
+        entry("Assign color profile…", || pick_profile("Assign color profile", |p| dispatch(Intent::AssignProfile(Some(p))))),
+        entry("Convert to color profile…", || {
+            pick_profile("Convert to color profile", |p| dispatch(Intent::ConvertProfile { profile: Some(p), intent: Default::default(), black_point_compensation: true }))
+        }),
+        entry("Convert to built-in sRGB", || dispatch(Intent::ConvertProfile { profile: None, intent: Default::default(), black_point_compensation: true })),
+        entry("Discard color profile", || dispatch(Intent::AssignProfile(None))),
     ];
     let offset_field = |label: &'static str, y: bool| {
         Entry::Field(
@@ -2534,6 +2583,12 @@ fn menu_bar() -> impl IntoElement {
                 entry("Snap to grid on / off", || dispatch(Intent::SnapToGrid(!model().snap_to_grid))),
                 entry("Snap to canvas edges on / off", || dispatch(Intent::SnapToCanvas(!model().snap_to_canvas))),
                 entry("Snap to guides on / off", || dispatch(Intent::SnapToGuides(!model().snap_to_guides))),
+                Entry::Sep,
+                entry("Monitor profile…", || pick_profile("Monitor profile", |p| set_display(|d| d.monitor = Some(p)))),
+                entry("Monitor profile: built-in sRGB", || set_display(|d| d.monitor = None)),
+                entry("Soft-proof profile…", || pick_profile("Soft-proof profile", |p| set_display(|d| (d.proof, d.soft_proof) = (Some(p), true)))),
+                entry("Soft-proofing on / off", || set_display(|d| d.soft_proof = !d.soft_proof)),
+                entry("Mark out of gamut colors on / off", || set_display(|d| d.gamut_check = !d.gamut_check)),
             ],
         ))
         .child(dropdown(title("Image"), image_menu))

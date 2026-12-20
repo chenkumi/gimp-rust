@@ -55,6 +55,11 @@ impl Workspace {
         (self.current(&docs), self.0.epoch.load(Ordering::Relaxed))
     }
 
+    /// 所有文件(分頁順序)。
+    pub fn sessions(&self) -> Vec<Session> {
+        self.0.docs.lock().unwrap().clone()
+    }
+
     pub fn active_index(&self) -> usize {
         self.0.active.load(Ordering::Relaxed)
     }
