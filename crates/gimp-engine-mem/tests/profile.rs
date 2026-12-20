@@ -129,7 +129,7 @@ fn unsupported_documents_and_bad_profiles_are_refused() {
     assert!(e.execute(convert(rgb, Some(gray))).is_err(), "a gray profile for an RGB image");
 
     let gray_doc = new_doc(&e, PixelFormat::GRAY_A8, ColorSpace::SRGB, TEAL);
-    assert!(e.execute(convert(gray_doc, None)).is_err());
+    assert!(e.execute(convert(gray_doc, Some(wide_profile()))).is_err(), "an RGB profile for a gray image");
     assert!(e.execute(Command::AssignProfile { doc: gray_doc, profile: Some(wide_profile()) }).is_err());
 
     let float = new_doc(&e, PixelFormat::RGBA_F32, ColorSpace::LINEAR_SRGB, TEAL);
@@ -287,4 +287,60 @@ fn a_background_conversion_reports_progress_and_can_be_cancelled() {
     assert!(matches!(task.wait(), Err(EngineError::Cancelled)));
     assert_eq!(e.document(doc).unwrap().revision, rev);
     assert!(e.document(doc).unwrap().icc_profile.is_none());
+}
+
+fn gray_profile(gamma: f64) -> Vec<u8> {
+    if gamma != 2.2 {
+        return Profile::new_gray(&CIExyY { x: 0.3127, y: 0.3290, Y: 1.0 }, &ToneCurve::new_parametric(1, &[gamma]).unwrap()).unwrap().icc().unwrap();
+    }
+    static BYTES: std::sync::OnceLock<Vec<u8>> = std::sync::OnceLock::new();
+    BYTES.get_or_init(|| Profile::new_gray(&CIExyY { x: 0.3127, y: 0.3290, Y: 1.0 }, &ToneCurve::new_parametric(1, &[gamma]).unwrap()).unwrap().icc().unwrap()).clone()
+}
+
+#[test]
+fn gray_documents_take_gray_profiles() {
+    let e = MemEngine::new();
+    let doc = new_doc(&e, PixelFormat::GRAY_A8, ColorSpace::SRGB, OPAQUE);
+    let before = e.flatten(doc).unwrap().data;
+    e.execute(convert(doc, Some(gray_profile(2.2)))).unwrap();
+    assert_eq!(e.document(doc).unwrap().icc_profile.as_deref(), Some(&gray_profile(2.2)));
+    let after = e.flatten(doc).unwrap().data;
+    assert_eq!(after[0], after[1], "still gray");
+    assert_eq!(after[3], before[3]);
+    // 內建灰階是 sRGB 曲線,與 gamma 2.2 只差一點:值變了,但差距小。
+    assert!(after[0] != before[0] && (after[0] as i32 - before[0] as i32).abs() < 12, "{} vs {}", after[0], before[0]);
+    e.execute(convert(doc, None)).unwrap();
+    assert!((e.flatten(doc).unwrap().data[0] as i32 - before[0] as i32).abs() <= 1);
+    // 指派不動像素;灰階描述檔也能存進 XCF。
+    e.execute(Command::AssignProfile { doc, profile: Some(gray_profile(2.2)) }).unwrap();
+    let path = std::env::temp_dir().join("gimp-rust-gray-profile-tests.xcf");
+    e.execute(Command::SaveDocument { doc, path: path.clone() }).unwrap();
+    let d2 = e.execute(Command::OpenDocument { path }).unwrap().created_docs[0];
+    assert_eq!(e.document(d2).unwrap().icc_profile.as_deref(), Some(&gray_profile(2.2)));
+}
+
+#[test]
+fn gray_16_bit_and_float_documents_convert() {
+    let e = MemEngine::new();
+    let g16 = new_doc(&e, PixelFormat::GRAY_A16, ColorSpace::SRGB, OPAQUE);
+    e.execute(convert(g16, Some(gray_profile(2.2)))).unwrap();
+    e.execute(convert(g16, None)).unwrap();
+    // 線性文件:亮度不變,只換描述檔。
+    let gf = new_doc(&e, PixelFormat::new(gimp_engine::ColorModel::Gray, gimp_engine::Precision::F32, gimp_engine::AlphaMode::Straight), ColorSpace::LINEAR_SRGB, OPAQUE);
+    let before = e.flatten(gf).unwrap().data;
+    e.execute(convert(gf, Some(gray_profile(2.2)))).unwrap();
+    assert_eq!(e.flatten(gf).unwrap().data, before);
+    assert!(e.document(gf).unwrap().icc_profile.is_some());
+}
+
+#[test]
+fn a_gray_document_displays_through_its_profile() {
+    let e = MemEngine::new();
+    let doc = new_doc(&e, PixelFormat::GRAY_A8, ColorSpace::SRGB, OPAQUE);
+    let plain = shown(&e, doc);
+    e.execute(Command::AssignProfile { doc, profile: Some(gray_profile(1.0)) }).unwrap();
+    let dark = shown(&e, doc);
+    // 同一個數字當作線性亮度(gamma 1.0)比當作 sRGB 編碼值亮得多。
+    assert!(dark[0] > plain[0] + 20 && dark[0] == dark[1] && dark[1] == dark[2], "{} -> {}", plain[0], dark[0]);
+    assert_eq!(dark[3], plain[3]);
 }

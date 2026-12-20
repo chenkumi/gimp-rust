@@ -6,7 +6,10 @@
 //!   來源與目標相同(位元組相同)時什麼都不做(GIMP 回傳 TRUE 且不建立 undo 步驟)。
 //!
 //! 未對齊(第一段的範圍):
-//! - 只支援 RGB 文件(灰階要用灰階描述檔,還沒做)。線性傳輸函數的文件(含 F16 / F32)像素是線性值,來源與目標都換成
+//! - 灰階文件只收灰階描述檔(`None` = 內建灰階:D65、sRGB 曲線),RGB 文件只收 RGB 描述檔(GIMP 的 `gimp_image_validate_color_profile`)。
+//!   灰階轉換以 R 通道當灰階值(像素存成 R = G = B);線性文件的灰階描述檔之間只差曲線,線性亮度不變,所以只換描述檔。
+//!   灰階文件的顯示:非線性文件經灰階描述檔轉成 RGB;線性文件的顯示分塊是 sRGB 編碼、與灰階描述檔的曲線對不上,當作內建灰階。
+//! - RGB 文件:線性傳輸函數的文件(含 F16 / F32)像素是線性值,來源與目標都換成
 //!   「原色相同、曲線為直線」的版本再轉;這只做得到矩陣 / 曲線型的 RGB 描述檔(從三個原色標籤取原色,白點取 D50),LUT 型的 RGB 描述檔回 `NotAllowed`。
 //!   沒有描述檔的線性文件當作 sRGB 原色(不看 `ColorSpace.primaries`)。
 //! - 不看選取(GIMP 也是整張圖),有浮動選取時要先錨定。
@@ -32,18 +35,16 @@ fn bad(reason: impl Into<String>) -> EngineError {
 }
 
 /// 檢查描述檔位元組能開啟、而且是 RGB。
-pub(crate) fn validate(bytes: &[u8]) -> Result<()> {
+pub(crate) fn validate(bytes: &[u8], gray: bool) -> Result<()> {
     let p = Profile::new_icc(bytes).map_err(|_| bad("the data is not a valid ICC profile"))?;
-    if p.color_space() != ColorSpaceSignature::RgbData {
-        return Err(bad("an RGB image needs an RGB color profile"));
+    match (gray, p.color_space()) {
+        (false, ColorSpaceSignature::RgbData) | (true, ColorSpaceSignature::GrayData) => Ok(()),
+        (false, _) => Err(bad("an RGB image needs an RGB color profile")),
+        (true, _) => Err(bad("a grayscale image needs a grayscale color profile")),
     }
-    Ok(())
 }
 
-fn require_rgb(work: &Work) -> Result<()> {
-    if work.state.format.is_gray() {
-        return Err(EngineError::NotAllowed("color profiles are only supported for RGB images".into()));
-    }
+fn require_settled(work: &Work) -> Result<()> {
     if work.state.layers.iter().any(|l| l.floating_of.is_some()) {
         return Err(EngineError::NotAllowed("anchor the floating selection first".into()));
     }
@@ -51,9 +52,9 @@ fn require_rgb(work: &Work) -> Result<()> {
 }
 
 pub(crate) fn assign(work: &mut Work, profile: Option<Vec<u8>>) -> Result<()> {
-    require_rgb(work)?;
+    require_settled(work)?;
     if let Some(p) = &profile {
-        validate(p)?;
+        validate(p, work.state.format.is_gray())?;
     }
     let new = profile.map(Arc::new);
     if new.as_deref() != work.state.icc_profile.as_deref() {
@@ -76,13 +77,17 @@ fn lcms_intent(i: RenderingIntent) -> Intent {
 }
 
 pub(crate) fn convert(work: &mut Work, profile: Option<Vec<u8>>, intent: RenderingIntent, bpc: bool, env: &Env<'_>) -> Result<()> {
-    require_rgb(work)?;
+    require_settled(work)?;
+    let gray = work.state.format.is_gray();
     if let Some(p) = &profile {
-        validate(p)?;
+        validate(p, gray)?;
     }
     let dest = profile.map(Arc::new);
     if dest.as_deref() == work.state.icc_profile.as_deref() {
         return Ok(());
+    }
+    if gray {
+        return convert_gray(work, dest, intent, bpc, env);
     }
     let precision = work.state.format.precision;
     // 線性傳輸函數的文件(含所有浮點文件)像素存的是線性值:來源與目標都換成「原色相同、曲線為直線」的版本。
@@ -156,6 +161,73 @@ pub(crate) fn convert(work: &mut Work, profile: Option<Vec<u8>>, intent: Renderi
     Ok(())
 }
 
+/// 灰階文件的轉換。像素存成 R = G = B(見 `tests/gray.rs`),以其中一個通道當灰階值轉;`None` = 內建灰階
+/// (D65、sRGB 曲線)。線性傳輸函數的文件(含浮點)存的是線性亮度,而灰階描述檔之間只差曲線(與白點,但亮度是相對的),
+/// 所以線性值不變、只換描述檔。
+fn convert_gray(work: &mut Work, dest: Option<Arc<Vec<u8>>>, intent: RenderingIntent, bpc: bool, env: &Env<'_>) -> Result<()> {
+    let precision = work.state.format.precision;
+    if work.state.color_space.transfer != TransferFunction::Linear {
+        let ctx = ThreadContext::new();
+        let open = |bytes: &Option<Arc<Vec<u8>>>| builtin_or_icc_gray(&ctx, bytes.as_deref().map(|v| v.as_slice()));
+        let (src_p, dst_p) = (open(&work.state.icc_profile)?, open(&dest)?);
+        let deep = precision == Precision::U16;
+        let flags = Flags::NO_CACHE | if deep { Flags::NO_OPTIMIZE } else { Flags::default() } | if bpc { Flags::BLACKPOINT_COMPENSATION } else { Flags::default() };
+        let intent = lcms_intent(intent);
+        let fail = |_| EngineError::NotAllowed("the profiles cannot be used for this conversion".into());
+        let t8 = (!deep).then(|| Transform::<u8, u8, _, _>::new_flags_context(&ctx, &src_p, PixelFormat::GRAY_8, &dst_p, PixelFormat::GRAY_8, intent, flags)).transpose().map_err(fail)?;
+        let t16 = deep.then(|| Transform::<u16, u16, _, _>::new_flags_context(&ctx, &src_p, PixelFormat::GRAY_16, &dst_p, PixelFormat::GRAY_16, intent, flags)).transpose().map_err(fail)?;
+        let total: usize = work.state.layers.iter().map(|l| l.tiles.len()).sum();
+        let done = AtomicUsize::new(0);
+        let mut all = Vec::new();
+        for layer in &work.state.layers {
+            let converted: Vec<_> = layer
+                .tiles
+                .par_iter()
+                .map(|(coord, tile)| {
+                    if (env.is_cancelled)() {
+                        return Err(EngineError::Cancelled);
+                    }
+                    let data: Arc<[u8]> = if let Some(t) = &t8 {
+                        let mut v: Vec<u8> = tile.chunks_exact(4).map(|p| p[0]).collect();
+                        t.transform_in_place(&mut v);
+                        tile.chunks_exact(4).zip(&v).flat_map(|(p, &g)| [g, g, g, p[3]]).collect::<Vec<u8>>().into()
+                    } else {
+                        let t = t16.as_ref().expect("one of the two");
+                        let mut v: Vec<u16> = tile.chunks_exact(8).map(|p| u16::from_le_bytes([p[0], p[1]])).collect();
+                        t.transform_in_place(&mut v);
+                        tile.chunks_exact(8).zip(&v).flat_map(|(p, &g)| { let g = g.to_le_bytes(); [g[0], g[1], g[0], g[1], g[0], g[1], p[6], p[7]] }).collect::<Vec<u8>>().into()
+                    };
+                    let n = done.fetch_add(1, Ordering::Relaxed) + 1;
+                    if n % 16 == 0 || n == total {
+                        (env.progress)(n as f32 / total as f32, "");
+                    }
+                    Ok((*coord, data))
+                })
+                .collect::<Result<Vec<_>>>()?;
+            all.push((layer.id, converted));
+        }
+        for (id, converted) in all {
+            work.state.layer_mut(id).expect("listed").tiles.extend(converted);
+        }
+    }
+    work.state.icc_profile = dest;
+    let size = work.state.size;
+    work.mark_dirty(Rect::new(0, 0, size.w, size.h));
+    work.structure_changed = true;
+    Ok(())
+}
+
+/// 灰階描述檔:位元組開啟,`None` = 內建灰階(D65 白點、sRGB 曲線)。
+fn builtin_or_icc_gray(ctx: &ThreadContext, bytes: Option<&[u8]>) -> Result<Profile<ThreadContext>> {
+    match bytes {
+        Some(b) => Profile::new_icc_context(ctx, b).map_err(|_| bad("the data is not a valid ICC profile")),
+        None => {
+            let srgb = ToneCurve::new_parametric(4, &[2.4, 1.0 / 1.055, 0.055 / 1.055, 1.0 / 12.92, 0.04045]).map_err(|_| bad("cannot build a gray curve"))?;
+            Profile::new_gray_context(ctx, &CIExyY { x: 0.3127, y: 0.3290, Y: 1.0 }, &srgb).map_err(|_| bad("cannot build a gray profile"))
+        }
+    }
+}
+
 /// 線性版本的描述檔:原色與白點照舊、傳輸曲線換成直線。`None` = 內建 sRGB 原色。
 /// 只做得到「矩陣 / 曲線型」的 RGB 描述檔(有三個原色標籤);LUT 型的 RGB 描述檔沒有原色可取,回錯誤。
 fn linear_variant(ctx: &ThreadContext, bytes: Option<&[u8]>) -> Result<Profile<ThreadContext>> {
@@ -194,8 +266,14 @@ fn linear_variant(ctx: &ThreadContext, bytes: Option<&[u8]>) -> Result<Profile<T
 /// 灰階文件目前不經轉換(沒有灰階描述檔支援);顯示轉換以 8 位元進行,F16/F32 文件的 16 位元以上資訊在轉換前已量化成 8 位元。
 pub(crate) struct DisplayXform {
     // 欄位順序即釋放順序:轉換先於 context。
-    t: Transform<[u8; 4], [u8; 4], ThreadContext, lcms2::DisallowCache>,
+    t: Kind,
     _ctx: ThreadContext,
+}
+
+enum Kind {
+    Rgb(Transform<[u8; 4], [u8; 4], ThreadContext, lcms2::DisallowCache>),
+    /// 灰階文件:以 R 通道當灰階值轉成 RGB。
+    Gray(Transform<u8, [u8; 3], ThreadContext, lcms2::DisallowCache>),
 }
 
 // 轉換是 `NO_CACHE`(可跨執行緒用);`ThreadContext` 只是為了讓它活著,轉換建好後不再被使用,而且只在最後一個 `Arc` 釋放時才釋放。
@@ -204,7 +282,7 @@ unsafe impl Send for DisplayXform {}
 
 impl DisplayXform {
     /// 不需要轉換(沒有螢幕描述檔、沒有軟校樣、文件也沒有描述檔)時回 `Ok(None)`。
-    pub(crate) fn new(doc_profile: Option<&[u8]>, d: &DisplayColor) -> Result<Option<Self>> {
+    pub(crate) fn new(doc_profile: Option<&[u8]>, gray: bool, d: &DisplayColor) -> Result<Option<Self>> {
         if doc_profile.is_none() && d.monitor_profile.is_none() && d.soft_proof.is_none() {
             return Ok(None);
         }
@@ -215,12 +293,13 @@ impl DisplayXform {
                 None => Ok(Profile::new_srgb_context(&ctx)),
             }
         };
-        let (src, mon) = (open(doc_profile)?, open(d.monitor_profile.as_deref())?);
+        let src = if gray { builtin_or_icc_gray(&ctx, doc_profile)? } else { open(doc_profile)? };
+        let mon = open(d.monitor_profile.as_deref())?;
         let mut flags = Flags::COPY_ALPHA | Flags::NO_CACHE;
         if d.black_point_compensation {
             flags = flags | Flags::BLACKPOINT_COMPENSATION;
         }
-        let fmt = PixelFormat::RGBA_8;
+        let (fmt, out_fmt) = if gray { (PixelFormat::GRAY_8, PixelFormat::RGB_8) } else { (PixelFormat::RGBA_8, PixelFormat::RGBA_8) };
         let fail = |_| EngineError::NotAllowed("the profiles cannot be used for display".into());
         let t = match &d.soft_proof {
             Some(sp) => {
@@ -229,9 +308,14 @@ impl DisplayXform {
                 if sp.gamut_check {
                     flags = flags | Flags::GAMUT_CHECK;
                 }
-                Transform::new_proofing_context(&ctx, &src, fmt, &mon, fmt, &proof, lcms_intent(d.intent), lcms_intent(sp.intent), flags)
+                if gray {
+                    Transform::<u8, [u8; 3], _, _>::new_proofing_context(&ctx, &src, fmt, &mon, out_fmt, &proof, lcms_intent(d.intent), lcms_intent(sp.intent), flags).map(Kind::Gray)
+                } else {
+                    Transform::<[u8; 4], [u8; 4], _, _>::new_proofing_context(&ctx, &src, fmt, &mon, out_fmt, &proof, lcms_intent(d.intent), lcms_intent(sp.intent), flags).map(Kind::Rgb)
+                }
             }
-            None => Transform::new_flags_context(&ctx, &src, fmt, &mon, fmt, lcms_intent(d.intent), flags),
+            None if gray => Transform::<u8, [u8; 3], _, _>::new_flags_context(&ctx, &src, fmt, &mon, out_fmt, lcms_intent(d.intent), flags).map(Kind::Gray),
+            None => Transform::<[u8; 4], [u8; 4], _, _>::new_flags_context(&ctx, &src, fmt, &mon, out_fmt, lcms_intent(d.intent), flags).map(Kind::Rgb),
         }
         .map_err(fail)?;
         Ok(Some(Self { t, _ctx: ctx }))
@@ -239,15 +323,20 @@ impl DisplayXform {
 
     /// BGRA8 預乘 → 轉換後的 BGRA8 預乘(alpha 不變)。
     pub(crate) fn apply(&self, bgra: &[u8]) -> Arc<[u8]> {
-        let mut px: Vec<[u8; 4]> = bgra
-            .chunks_exact(4)
-            .map(|p| {
-                let a = p[3] as u32;
-                let un = |c: u8| if a == 0 || a == 255 { c } else { ((c as u32 * 255 + a / 2) / a).min(255) as u8 };
-                [un(p[2]), un(p[1]), un(p[0]), p[3]]
-            })
-            .collect();
-        self.t.transform_in_place(&mut px);
+        let un = |c: u8, a: u8| if a == 0 || a == 255 { c } else { ((c as u32 * 255 + a as u32 / 2) / a as u32).min(255) as u8 };
+        let px: Vec<[u8; 4]> = match &self.t {
+            Kind::Rgb(t) => {
+                let mut px: Vec<[u8; 4]> = bgra.chunks_exact(4).map(|p| [un(p[2], p[3]), un(p[1], p[3]), un(p[0], p[3]), p[3]]).collect();
+                t.transform_in_place(&mut px);
+                px
+            }
+            Kind::Gray(t) => {
+                let src: Vec<u8> = bgra.chunks_exact(4).map(|p| un(p[2], p[3])).collect();
+                let mut out = vec![[0u8; 3]; src.len()];
+                t.transform_pixels(&src, &mut out);
+                bgra.chunks_exact(4).zip(&out).map(|(p, o)| [o[0], o[1], o[2], p[3]]).collect()
+            }
+        };
         let pre = |c: u8, a: u8| if a == 255 { c } else { ((c as u32 * a as u32 + 127) / 255) as u8 };
         px.iter().flat_map(|p| [pre(p[2], p[3]), pre(p[1], p[3]), pre(p[0], p[3]), p[3]]).collect::<Vec<u8>>().into()
     }

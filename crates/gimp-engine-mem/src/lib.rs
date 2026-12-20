@@ -138,7 +138,7 @@ struct DocSlot {
 #[derive(Default)]
 struct DisplayState {
     settings: gimp_engine::command::DisplayColor,
-    built: Option<(Option<Arc<Vec<u8>>>, Option<Arc<colormgmt::DisplayXform>>)>,
+    built: Option<(Option<Arc<Vec<u8>>>, bool, Option<Arc<colormgmt::DisplayXform>>)>,
 }
 
 struct Subscriber {
@@ -759,7 +759,7 @@ impl Inner {
             Command::SetDisplayColor { doc, display } => {
                 let slot = self.slot(doc)?;
                 // 先驗證:用內建 sRGB 當文件試建一次轉換。
-                colormgmt::DisplayXform::new(None, &display)?;
+                colormgmt::DisplayXform::new(None, false, &display)?;
                 *slot.display.lock().unwrap() = DisplayState { settings: display, built: None };
                 // 顯示分塊整個作廢(預覽快取也是)。鎖的順序:preview → cache → core。
                 let (revision, size) = {
@@ -1377,14 +1377,21 @@ impl Engine for MemEngine {
         let slot = self.inner.slot(request.doc)?;
         let mut batch = self.render_untransformed(&slot, request, known)?;
         // 顯示的色彩管理:只轉這次要回傳的分塊(`unchanged` 的前端已經有),版本號沿用(設定一變就清快取、換新版本號)。
-        let doc_profile = slot.core.lock().unwrap().state().icc_profile.clone();
+        // 灰階文件:線性文件的顯示分塊是 sRGB 編碼,與灰階描述檔的曲線對不上,當作內建灰階(不轉)。
+        let (doc_profile, gray) = {
+            let core = slot.core.lock().unwrap();
+            let st = core.state();
+            let gray = st.format.is_gray();
+            let linear = st.color_space.transfer == gimp_engine::TransferFunction::Linear;
+            (if gray && linear { None } else { st.icc_profile.clone() }, gray)
+        };
         let xform = {
             let mut d = slot.display.lock().unwrap();
-            if d.built.as_ref().map(|(p, _)| p) != Some(&doc_profile) {
-                let x = colormgmt::DisplayXform::new(doc_profile.as_deref().map(|v| v.as_slice()), &d.settings).ok().flatten();
-                d.built = Some((doc_profile, x.map(Arc::new)));
+            if d.built.as_ref().map(|(p, g, _)| (p, *g)) != Some((&doc_profile, gray)) {
+                let x = colormgmt::DisplayXform::new(doc_profile.as_deref().map(|v| v.as_slice()), gray, &d.settings).ok().flatten();
+                d.built = Some((doc_profile, gray, x.map(Arc::new)));
             }
-            d.built.as_ref().and_then(|(_, x)| x.clone())
+            d.built.as_ref().and_then(|(_, _, x)| x.clone())
         };
         if let Some(x) = xform {
             use rayon::prelude::*;
