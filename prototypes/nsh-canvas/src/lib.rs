@@ -3197,6 +3197,9 @@ fn menu_bar() -> impl IntoElement {
                 Entry::Sub(
                     "Transparency".into(),
                     vec![
+                        intent_entry("Add alpha channel", Intent::AddAlphaChannel),
+                        intent_entry("Remove alpha channel", Intent::RemoveAlphaChannel),
+                        Entry::Sep,
                         intent_entry("Alpha to selection", Intent::AlphaToSelection(app_core::SelectionOp::Replace)),
                         intent_entry("Add alpha to selection", Intent::AlphaToSelection(app_core::SelectionOp::Add)),
                         intent_entry("Subtract alpha from selection", Intent::AlphaToSelection(app_core::SelectionOp::Subtract)),

@@ -70,6 +70,7 @@ impl EnvSource for EngineEnvSource {
                     locked: l.locked,
                     offset: l.offset,
                     size: l.size,
+                    has_alpha: l.has_alpha,
                     floating: l.floating,
                 })
                 .collect(),

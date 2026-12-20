@@ -37,6 +37,7 @@ use std::sync::{Arc, Condvar, Mutex, RwLock};
 const MAX_READ_BYTES: usize = 256 << 20;
 
 use gimp_engine::command::{CommandOutcome, ProcedureCall};
+use gimp_engine::Rgba;
 use gimp_engine::engine::{FormatInfo, RecoverableDocument};
 use gimp_engine::extension::{LoadedContent, LoadedImage, LossKind, LossWarning, PixelBuffer, SaveInput};
 use gimp_engine::model::DocumentSnapshot;
@@ -178,6 +179,8 @@ struct Inner {
     next_doc: AtomicU64,
     next_tx: AtomicU64,
     next_task: AtomicU64,
+    /// GIMP 的背景色(context):沒有 Alpha 色版的圖層清除、橡皮擦與放大時用它。由前端同步,預設白色。
+    background: Mutex<Rgba>,
 }
 
 /// 命令執行的控制資訊(取消旗標與所屬任務)。
@@ -213,6 +216,12 @@ impl Default for MemEngine {
 }
 
 impl MemEngine {
+    /// 設定背景色(GIMP 的 context 背景):沒有 Alpha 色版的圖層清除、橡皮擦與放大圖層時用它,
+    /// 以及 *Remove Alpha Channel* 墊底。不屬於任何文件,不進 Undo。
+    pub fn set_background(&self, color: Rgba) {
+        *self.inner.background.lock().unwrap() = color;
+    }
+
     /// *Image > Duplicate*:把 `src` 引擎裡的文件複製成這個引擎的新文件(分塊是 COW,很便宜)。
     pub fn duplicate_from(&self, src: &MemEngine, doc: DocId) -> Result<DocId> {
         self.inner.duplicate_from(&src.inner, doc)
@@ -230,6 +239,7 @@ impl MemEngine {
                 next_doc: AtomicU64::new(1),
                 next_tx: AtomicU64::new(1),
                 next_task: AtomicU64::new(1),
+                background: Mutex::new(Rgba { r: 1.0, g: 1.0, b: 1.0, a: 1.0 }),
             }),
         }
     }
@@ -463,7 +473,8 @@ impl Inner {
             return Err(EngineError::DocumentBusy(doc));
         }
         let base = slot.core.lock().unwrap().state().clone();
-        let work = Work::new((*base).clone(), slot.next_layer_id.clone());
+        let mut work = Work::new((*base).clone(), slot.next_layer_id.clone());
+        work.background = *self.background.lock().unwrap();
         Ok(MemTx {
             eng: self.clone(),
             slot,
@@ -710,6 +721,8 @@ impl Inner {
                         }
                     }
                 }
+                // GIMP:用不透明顏色填的 Background 沒有 Alpha 色版;填透明(或帶透明度的顏色)才有。
+                bg.has_alpha = background.is_none_or(|c| c.a < 1.0);
                 st.active = Some(bg.id);
                 st.layers.push(bg);
                 let slot = self.make_slot(st, true);
@@ -884,7 +897,7 @@ fn doc_of(cmd: &Command) -> Option<DocId> {
         | AddEffect { doc, .. } | SetEffect { doc, .. } | RemoveEffect { doc, .. } | MoveEffect { doc, .. }
         | MergeEffects { doc, .. } | Select { doc, .. } | ApplyFilter { doc, .. } | Transform { doc, .. } | Flip { doc, .. } | FloatSelection { doc, .. } | AnchorFloating { doc } | FloatingToLayer { doc } | CancelFloating { doc } | BucketFill { doc, .. }
         | Fill { doc, .. } | StrokeBegin { doc, .. } | StrokeSegment { doc, .. } | StrokeEnd { doc, .. }
-        | ResizeLayer { doc, .. } | FlipImage { doc, .. } | RotateImage { doc, .. } | FlipLayer { doc, .. } | RotateLayer { doc, .. } | FlattenImage { doc, .. } | MergeVisibleLayers { doc, .. }
+        | ResizeLayer { doc, .. } | FlipImage { doc, .. } | RotateImage { doc, .. } | FlipLayer { doc, .. } | RotateLayer { doc, .. } | FlattenImage { doc, .. } | AddAlphaChannel { doc, .. } | RemoveAlphaChannel { doc, .. } | MergeVisibleLayers { doc, .. }
         | ResizeCanvas { doc, .. } | Crop { doc, .. } | ImportLayers { doc, .. } | AddGuide { doc, .. } | SetGrid { doc, .. } | SetResolution { doc, .. } | AssignProfile { doc, .. } | ConvertProfile { doc, .. } | MoveGuide { doc, .. } | RemoveGuide { doc, .. } => Some(*doc),
         Call(ProcedureCall { args, .. }) => args.iter().find_map(|(k, v)| match (k.as_str(), v) {
             ("doc", Value::Doc(d)) => Some(*d),
@@ -1093,6 +1106,7 @@ fn state_from_loaded(img: LoadedImage) -> Result<State> {
             return Err(EngineError::NotAllowed("the in-memory engine only supports raster layers".into()));
         };
         let mut layer = Layer::new(LayerId(i as u64 + 1), l.name, buf.size).with_format(st.format, st.light());
+        layer.has_alpha = l.has_alpha;
         layer.visible = l.visible;
         layer.locked = l.locked;
         layer.opacity = l.opacity;

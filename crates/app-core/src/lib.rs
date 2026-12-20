@@ -45,6 +45,8 @@ pub struct LayerRow {
     pub locked: bool,
     pub offset: Point,
     pub size: Size,
+    /// Without an alpha channel the layer is always opaque: Clear and the eraser paint the background colour.
+    pub has_alpha: bool,
     /// Floating selection, not anchored yet.
     pub floating: bool,
 }
@@ -267,6 +269,9 @@ pub enum Intent {
     FillWithColor { foreground: bool },
     /// Edit > Clear: erases the selection (the whole layer without one) of the active layer.
     Clear,
+    /// Layer > Transparency > Add / Remove Alpha Channel on the active layer.
+    AddAlphaChannel,
+    RemoveAlphaChannel,
     /// Layer > Layer Boundary Size: the new size, and where the old layer's top left corner lands on it.
     ResizeLayer { width: u32, height: u32, offset_x: i32, offset_y: i32 },
     /// Layer > Layers to Image Size on the active layer.
@@ -345,6 +350,8 @@ impl Intent {
             Intent::AlphaToSelection(_) => "alpha-to-selection",
             Intent::FillWithColor { .. } => "fill-with-color",
             Intent::Clear => "clear",
+            Intent::AddAlphaChannel => "add-alpha-channel",
+            Intent::RemoveAlphaChannel => "remove-alpha-channel",
             Intent::ResizeLayer { .. } => "resize-layer",
             Intent::LayersToImageSize => "layers-to-image-size",
             Intent::FitCanvasToLayers => "fit-canvas-to-layers",
@@ -736,6 +743,7 @@ impl Session {
                     locked: l.locked,
                     offset: l.offset,
                     size: l.size,
+                    has_alpha: l.has_alpha,
                     floating: l.floating,
                 })
                 .collect(),
@@ -980,6 +988,9 @@ impl Session {
             let rgb = |c: Rgba| [c.r, c.g, c.b].map(|v| (v.clamp(0.0, 1.0) * 255.0).round() as u8);
             (h.busy(), size, opacity, tip, shape, stab, rows, running, (rgb(h.foreground()), rgb(h.background())), (h.foreground().a, h.background().a))
         };
+        // The engine paints the background colour where a layer without alpha is cleared, erased or grown.
+        let background = self.host().background();
+        self.0.engine.set_background(background);
         // A running executor command shows its label like the engine tasks do (no progress is reported).
         let engine_task = self.0.task.lock().unwrap().is_some();
         self.edit_model(|m| {
@@ -1545,8 +1556,22 @@ impl Session {
             }
             Intent::Clear => {
                 let Some(layer) = active else { return };
+                // `gimp_drawable_edit_clear`: transparent with an alpha channel, the background colour without one.
+                if m.layers.iter().any(|l| l.id == layer && !l.has_alpha) {
+                    let color = self.host().background();
+                    let fill = Command::BucketFill { doc, layer, at: None, color, opacity: 1.0, options: Default::default() };
+                    return self.host().edit("Clear", fill);
+                }
                 let color = gimp_engine::Rgba { r: 0.0, g: 0.0, b: 0.0, a: 0.0 };
                 self.host().edit("Clear", Command::Fill { doc, layer, color });
+            }
+            Intent::AddAlphaChannel => {
+                let Some(layer) = active else { return };
+                self.host().edit("Add Alpha Channel", Command::AddAlphaChannel { doc, layer });
+            }
+            Intent::RemoveAlphaChannel => {
+                let Some(layer) = active else { return };
+                self.host().edit("Remove Alpha Channel", Command::RemoveAlphaChannel { doc, layer });
             }
             Intent::ResizeLayer { width, height, offset_x, offset_y } => {
                 let Some(layer) = active else { return };

@@ -128,6 +128,34 @@ pub fn merge_visible(work: &mut Work, merge: MergeType, discard_invisible: bool,
     Ok(())
 }
 
+/// Layer > Transparency > Remove Alpha Channel(`gimp_layer_remove_alpha`):圖層墊上背景色合成成不透明
+/// (GIMP 用 `gimp_gegl_apply_flatten`,與圖層不透明度和混合模式無關)。
+pub fn remove_alpha(work: &mut Work, doc: DocId, layer: LayerId) -> Result<()> {
+    check_supported(&work.state)?;
+    let l = work.state.layer(layer).ok_or(EngineError::LayerNotFound(doc, layer))?;
+    if !l.has_alpha {
+        return Ok(());
+    }
+    if l.locked {
+        return Err(EngineError::NotAllowed("layer is locked".into()));
+    }
+    let rect = l.doc_rect();
+    let bg = work.background;
+    // 暫時的文件:只有這一層(不透明度 100%、Normal、可見),墊背景色。
+    let mut tmp = work.state.clone();
+    if let Some(t) = tmp.layer_mut(layer) {
+        t.opacity = 1.0;
+        t.blend = gimp_engine::BlendMode::Normal;
+    }
+    let merged = compose(&tmp, &[layer], rect, Some(bg), String::new(), layer);
+    let l = work.state.layer_mut(layer).expect("checked above");
+    l.tiles = merged.tiles;
+    l.has_alpha = false;
+    work.mark_dirty(rect);
+    work.mark_structure();
+    Ok(())
+}
+
 /// Image > Flatten Image。
 pub fn flatten_image(work: &mut Work, background: Rgba, out: &mut CommandOutcome) -> Result<()> {
     check_supported(&work.state)?;
@@ -142,6 +170,9 @@ pub fn flatten_image(work: &mut Work, background: Rgba, out: &mut CommandOutcome
     let rect = Rect::new(0, 0, st.size.w, st.size.h);
     let id = work.new_layer_id();
     let flat = compose(&work.state, &ids, rect, Some(background), name, id);
+    let mut flat = flat;
+    // `gimp_image_flatten`:整平的結果沒有 Alpha 色版。
+    flat.has_alpha = false;
     work.state.layers = vec![flat];
     work.state.active = Some(id);
     out.created_layers.push(id);

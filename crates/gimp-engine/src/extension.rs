@@ -211,6 +211,8 @@ pub struct LoadedLayer {
     pub opacity: f32,
     pub blend: BlendMode,
     pub offset: Point,
+    /// 圖層有沒有 Alpha 色版(XCF 的圖層型態 RGB / GRAY 沒有,RGBA / GRAYA 有)。
+    pub has_alpha: bool,
     /// 圖層遮罩(灰階),沒有則為 `None`。
     pub mask: Option<PixelBuffer>,
     /// 非破壞性濾鏡(程序名稱 + 參數),由下到上。

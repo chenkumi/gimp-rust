@@ -208,6 +208,8 @@ fn a_half_opacity_stroke_is_exactly_half_in_linear_light() {
 fn the_eraser_clears_alpha_in_float() {
     let e = MemEngine::new();
     let doc = new_doc(&e, ColorSpace::LINEAR_SRGB, BlendSpace::Linear, gray(0.5)).unwrap();
+    let layer = e.document(doc).unwrap().layers[0].id;
+    e.execute(Command::AddAlphaChannel { doc, layer }).unwrap(); // 用顏色填的 Background 沒有 Alpha 色版,橡皮擦才擦得出透明
     stroke(&e, doc, gray(1.0), 1.0, true);
     let flat = e.flatten(doc).unwrap();
     assert_eq!(f32_at(&flat.data, 300 * 10 + 100, 3), 0.0);

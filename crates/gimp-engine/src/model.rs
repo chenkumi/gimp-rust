@@ -57,6 +57,9 @@ pub struct LayerInfo {
     /// 圖層左上角在文件中的位置。
     pub offset: Point,
     pub size: Size,
+    /// 圖層有沒有 Alpha 色版(GIMP 的 `gimp_drawable_has_alpha`)。沒有時像素的 Alpha 一律是不透明,
+    /// 清除與橡皮擦改用背景色,放大圖層時新增的區域也填背景色。
+    pub has_alpha: bool,
     pub has_mask: bool,
     pub effects: Vec<EffectInfo>,
     /// 浮動選取(附著在別的圖層上、尚未錨定)。

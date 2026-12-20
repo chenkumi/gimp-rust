@@ -170,6 +170,8 @@ fn a_half_opacity_stroke_blends_in_linear_light_in_16_bit() {
 fn the_eraser_clears_alpha_in_16_bit() {
     let e = MemEngine::new();
     let doc = new_doc(&e, PixelFormat::RGBA16, BlendSpace::Linear, Some(gray(0.5))).unwrap();
+    let layer = e.document(doc).unwrap().layers[0].id;
+    e.execute(Command::AddAlphaChannel { doc, layer }).unwrap(); // 用顏色填的 Background 沒有 Alpha 色版,橡皮擦才擦得出透明
     stroke(&e, doc, gray(1.0), 1.0, true);
     let flat = e.flatten(doc).unwrap();
     assert_eq!(u16_at(&flat.data, 300 * 10 + 100, 3), 0);

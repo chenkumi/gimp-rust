@@ -39,6 +39,12 @@ fn clear_and_fill_change_the_alpha_and_close_all_closes_every_tab() {
     app.press("None").unwrap();
     wait(&mut app, "no selection", || !selected());
 
+    // 白色的 Background 沒有 Alpha 色版:Clear 填背景色,Alpha to selection 還是整張。先加上 Alpha 色版,
+    // Clear 才會變透明。
+    app.press("Layer").unwrap();
+    app.press("Transparency").unwrap();
+    app.press("Add alpha channel").unwrap();
+    wait(&mut app, "the alpha channel", || nsh_canvas::session().model().layers.iter().all(|l| l.has_alpha));
     // Edit › Clear:整層變透明,Alpha to selection 什麼都選不到。
     app.press("Edit").unwrap();
     app.press("Clear").unwrap();

@@ -85,6 +85,7 @@ impl FileFormat for PngFormat {
                 opacity: 1.0,
                 blend: BlendMode::Normal,
                 offset: Point { x: 0, y: 0 },
+                has_alpha: true,
                 mask: None,
                 effects: vec![],
                 active: false,

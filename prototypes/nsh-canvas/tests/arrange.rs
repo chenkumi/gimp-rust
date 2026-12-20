@@ -43,14 +43,17 @@ fn the_image_and_layer_menus_transform_stack_merge_and_open_layers() {
     app.press("Layer").unwrap();
     app.press("New layer").unwrap();
     wait(&mut app, "a second layer", || layers() == 2);
+    app.wait_for_gone("Duplicate layer", Duration::from_secs(5)).unwrap(); // 選單關掉了才能再開
     app.press("Layer").unwrap();
     app.press("Merge down").unwrap();
     wait(&mut app, "the merge", || layers() == 1);
+    app.wait_for_gone("Duplicate layer", Duration::from_secs(5)).unwrap(); // 選單關掉了才能再開
 
     // Layer › Stack ▸ Layer to bottom:新圖層(最上、作用中)移到最下。
     app.press("Layer").unwrap();
     app.press("New layer").unwrap();
     wait(&mut app, "a second layer", || layers() == 2);
+    app.wait_for_gone("Duplicate layer", Duration::from_secs(5)).unwrap(); // 選單關掉了才能再開
     app.press("Layer").unwrap();
     app.press("Stack").unwrap();
     app.press("Layer to bottom").unwrap();

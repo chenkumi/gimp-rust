@@ -274,7 +274,13 @@ fn write_layer(o: &mut Out, l: &gimp_engine::LayerInfo, rgba: &PixelBuffer, acti
     }
     o.u32(w);
     o.u32(h);
-    o.u32(if gray { 3 } else { 1 }); // GIMP_GRAYA_IMAGE / GIMP_RGBA_IMAGE
+    // GIMP_RGB_IMAGE 0 / GIMP_RGBA_IMAGE 1 / GIMP_GRAY_IMAGE 2 / GIMP_GRAYA_IMAGE 3
+    o.u32(match (gray, l.has_alpha) {
+        (false, false) => 0,
+        (false, true) => 1,
+        (true, false) => 2,
+        (true, true) => 3,
+    });
     o.string(&l.name);
     // `xcf_save_layer_props`
     if active {
@@ -303,26 +309,19 @@ fn write_layer(o: &mut Out, l: &gimp_engine::LayerInfo, rgba: &PixelBuffer, acti
     o.offset(0);
     o.offset(0);
     // 16 位元:XCF 版本 12 以上每個分量是大端(`xcf_write_to_be`),記憶體裡是小端,要逐分量交換。
-    match (gray, sample) {
-        (false, 1) => write_hierarchy(o, w, h, &rgba.data, 4),
-        // 灰階文件的像素 R = G = B:每像素寫灰階與 alpha。
-        (true, 1) => {
-            let ga: Vec<u8> = rgba.data.chunks_exact(4).flat_map(|p| [p[0], p[3]]).collect();
-            write_hierarchy(o, w, h, &ga, 2)
-        }
-        (false, s) => {
-            let be: Vec<u8> = rgba.data.chunks_exact(s).flat_map(|b| b.iter().rev().copied()).collect();
-            write_hierarchy(o, w, h, &be, 4 * s as u32)
-        }
-        (true, s) => {
-            let ga: Vec<u8> = rgba
-                .data
-                .chunks_exact(4 * s)
-                .flat_map(|p| [&p[..s], &p[3 * s..]].into_iter().flat_map(|c| c.iter().rev().copied()).collect::<Vec<u8>>())
-                .collect();
-            write_hierarchy(o, w, h, &ga, 2 * s as u32)
-        }
-    }
+    // 灰階文件的像素 R = G = B:只寫灰階(第 0 個分量);沒有 Alpha 色版的圖層不寫第 3 個分量。
+    let comps: &[usize] = match (gray, l.has_alpha) {
+        (false, true) => &[0, 1, 2, 3],
+        (false, false) => &[0, 1, 2],
+        (true, true) => &[0, 3],
+        (true, false) => &[0],
+    };
+    let data: Vec<u8> = if sample == 1 && comps.len() == 4 {
+        rgba.data.clone()
+    } else {
+        rgba.data.chunks_exact(4 * sample).flat_map(|p| comps.iter().flat_map(move |&c| p[c * sample..(c + 1) * sample].iter().rev().copied())).collect()
+    };
+    write_hierarchy(o, w, h, &data, (comps.len() * sample) as u32)
 }
 
 impl FormatCapabilities_ {
@@ -982,6 +981,7 @@ fn read_layer(r: &mut In, head: &Header, compression: u8) -> Result<(LoadedLayer
         opacity: float_opacity.unwrap_or(opacity),
         blend,
         offset,
+        has_alpha: matches!(kind, 1 | 3),
         mask: None,
         effects: vec![],
         active,

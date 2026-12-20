@@ -65,6 +65,8 @@ pub struct Work {
     pub cropped: Option<Rect>,
     /// 這個交易翻轉或旋轉了影像(變換與變換前的尺寸):提交時鏡射軸跟著變換。
     pub xform: Option<(crate::imgxform::ImageOp, Size)>,
+    /// 引擎的背景色(`MemEngine::set_background`),交易開始時取得。
+    pub background: Rgba,
     stroke: Option<Stroke>,
     next_layer_id: Arc<AtomicU64>,
 }
@@ -94,7 +96,7 @@ pub fn union(a: Option<Rect>, b: impl Into<Option<Rect>>) -> Option<Rect> {
 
 impl Work {
     pub fn new(state: State, next_layer_id: Arc<AtomicU64>) -> Self {
-        Self { state, dirty: None, structure_changed: false, delta: None, structure_delta: false, selection_changed: false, resized: false, cropped: None, xform: None, stroke: None, next_layer_id }
+        Self { state, dirty: None, structure_changed: false, delta: None, structure_delta: false, selection_changed: false, resized: false, cropped: None, xform: None, background: Rgba { r: 1.0, g: 1.0, b: 1.0, a: 1.0 }, stroke: None, next_layer_id }
     }
 
     pub fn mark_structure(&mut self) {
@@ -216,6 +218,8 @@ pub fn label_of(cmd: &Command) -> String {
         Command::MergeDown { .. } => "Merge Down",
         Command::ResizeLayer { .. } => "Resize Layer",
         Command::FlattenImage { .. } => "Flatten Image",
+        Command::AddAlphaChannel { .. } => "Add Alpha Channel",
+        Command::RemoveAlphaChannel { .. } => "Remove Alpha Channel",
         Command::MergeVisibleLayers { .. } => "Merge Visible Layers",
         Command::ImportLayers { .. } => "Open as Layers",
         Command::FlipImage { horizontal, .. } => crate::imgxform::ImageOp::from_flip(*horizontal).label(),
@@ -280,6 +284,7 @@ fn supports_16_bit(cmd: &Command) -> bool {
         | Command::Call(_)
         | Command::Flip { .. }
         | Command::ResizeLayer { .. }
+        | Command::AddAlphaChannel { .. }
         | Command::FlipImage { .. }
         | Command::RotateImage { .. }
         | Command::FlipLayer { .. }
@@ -327,6 +332,7 @@ fn supports_float(cmd: &Command) -> bool {
             | Command::StrokeEnd { .. }
             | Command::Flip { .. }
             | Command::ResizeLayer { .. }
+            | Command::AddAlphaChannel { .. }
             | Command::FlipImage { .. }
             | Command::RotateImage { .. }
             | Command::FlipLayer { .. }
@@ -510,8 +516,13 @@ pub fn apply(work: &mut Work, cmd: Command, env: &Env<'_>) -> Result<CommandOutc
                 return Err(EngineError::NotAllowed("layer is locked".into()));
             }
             let before = l.doc_rect();
+            let fill = (!l.has_alpha).then(|| color_px(work.state.format, work.state.light(), Rgba { a: 1.0, ..work.background }));
+            let l = work.state.layer_mut(layer).expect("checked above");
             // 保留區(舊圖層座標):新圖層左上角對到舊圖層的 `-offset`。
             crate::crop::resize_layer(l, Rect::new(offset.x.saturating_neg(), offset.y.saturating_neg(), size.w, size.h));
+            if let Some(px) = fill {
+                crate::crop::fill_missing(l, &px);
+            }
             let after = l.doc_rect();
             work.mark_dirty(before);
             work.mark_dirty(after);
@@ -522,6 +533,12 @@ pub fn apply(work: &mut Work, cmd: Command, env: &Env<'_>) -> Result<CommandOutc
             anchor_floating(work, env)?;
             crate::merge::merge_visible(work, merge, discard_invisible, &mut out)?;
         }
+        Command::AddAlphaChannel { layer, .. } => {
+            let l = work.state.layer_mut(layer).ok_or(EngineError::LayerNotFound(env.doc, layer))?;
+            l.has_alpha = true;
+            work.mark_structure();
+        }
+        Command::RemoveAlphaChannel { layer, .. } => crate::merge::remove_alpha(work, env.doc, layer)?,
         Command::FlattenImage { background, .. } => {
             anchor_floating(work, env)?;
             crate::merge::flatten_image(work, background, &mut out)?;
@@ -644,10 +661,15 @@ pub fn apply(work: &mut Work, cmd: Command, env: &Env<'_>) -> Result<CommandOutc
             let layer = layer.or(work.state.active);
             out.returns = run_procedure(work, env, &call, layer, None)?;
         }
-        Command::StrokeBegin { layer, brush, .. } => {
+        Command::StrokeBegin { layer, mut brush, .. } => {
             let l = work.layer(layer, env.doc)?;
             if l.locked {
                 return Err(EngineError::NotAllowed("layer is locked".into()));
+            }
+            // `gimp_eraser_get_paint_params`:沒有 Alpha 色版的圖層上,橡皮擦等於用背景色畫(Normal)。
+            if brush.erase && !l.has_alpha {
+                brush.erase = false;
+                brush.color = work.background;
             }
             let source = env
                 .brushes
@@ -725,7 +747,11 @@ fn new_selection(work: &Work, env: &Env<'_>, shape: SelectionShape) -> Result<Op
             let new = new_selection(work, env, *shape)?;
             if radius > 0.0 { new.and_then(|s| s.feather(radius)) } else { new }
         }
-        SelectionShape::FromLayerAlpha(id) => Selection::from_layer_alpha(size, work.layer(id, env.doc)?),
+        SelectionShape::FromLayerAlpha(id) => {
+            let l = work.layer(id, env.doc)?;
+            // 沒有 Alpha 色版 = 整層都不透明。
+            if l.has_alpha { Selection::from_layer_alpha(size, l) } else { Selection::rect(size, l.doc_rect()) }
+        }
         SelectionShape::Wand { at, options, .. } if options.sample_merged => {
             let flat = crate::flatten8(&work.state);
             let mut src = FlatPixels { w: flat.size.w as i32, h: flat.size.h as i32, data: &flat.data };

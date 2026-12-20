@@ -61,6 +61,8 @@ pub struct Layer {
     pub blend: BlendMode,
     pub offset: Point,
     pub size: Size,
+    /// 有 Alpha 色版;沒有時所有像素的 Alpha 都是不透明(見 `LayerInfo::has_alpha`)。
+    pub has_alpha: bool,
     /// 每像素的儲存位元組數(`storage_bpp`);分塊的長度是 `STORE_TILE`² × 它。
     pub bpp: usize,
     /// 像素存線性值(線性精度,`Light::Raw`);否則存 sRGB 編碼值。
@@ -119,6 +121,7 @@ impl Layer {
             blend: BlendMode::Normal,
             offset: Point { x: 0, y: 0 },
             size,
+            has_alpha: true,
             bpp: 4,
             raw: false,
             tiles: HashMap::new(),
@@ -179,6 +182,7 @@ impl Layer {
             blend: self.blend,
             offset: self.offset,
             size: self.size,
+            has_alpha: self.has_alpha,
             has_mask: false,
             effects: self.effects.clone(),
             floating: self.floating_of.is_some(),

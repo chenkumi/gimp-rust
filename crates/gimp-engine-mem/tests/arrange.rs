@@ -231,3 +231,59 @@ fn duplicating_a_document_copies_pixels_and_leaves_the_original_alone() {
     b.execute(Command::Fill { doc: copy, layer, color: BLUE }).unwrap();
     assert!(is_red(px(&a, doc, 2, 2)), "editing the copy does not touch the original");
 }
+
+fn has_alpha(e: &MemEngine, doc: DocId, layer: LayerId) -> bool {
+    e.document(doc).unwrap().layers.iter().find(|l| l.id == layer).unwrap().has_alpha
+}
+
+#[test]
+fn a_layer_without_alpha_fills_new_area_with_the_background_and_selects_everything() {
+    let e = MemEngine::new();
+    e.set_background(BLUE);
+    let (doc, layer) = doc_with_block(&e);
+    assert!(!has_alpha(&e, doc, layer), "a Background filled with an opaque colour has no alpha channel");
+    let clear = new_doc(&e, 8, 8, None);
+    assert!(has_alpha(&e, clear, e.document(clear).unwrap().layers[0].id), "a transparent one does");
+    // 圖層右移 10 之後放大回影像左緣:左邊新增的 10 欄填背景色(不是透明),原內容跟著移動。
+    e.execute(Command::SetLayer { doc, layer, patch: gimp_engine::command::LayerPatch { offset: Some(Point { x: 10, y: 0 }), ..Default::default() } }).unwrap();
+    assert_eq!(px(&e, doc, 5, 5)[3], 0, "uncovered canvas is transparent");
+    e.execute(Command::ResizeLayer { doc, layer, size: Size { w: 50, h: 20 }, offset: Point { x: 10, y: 0 } }).unwrap();
+    assert_eq!(px(&e, doc, 5, 5), [0, 0, 255, 255], "the new area is the opaque background colour");
+    assert!(is_red(px(&e, doc, 15, 5)));
+    // Alpha to selection:沒有 Alpha 色版 = 整層。
+    e.execute(Command::Select { doc, op: SelectionOp::Replace, shape: SelectionShape::FromLayerAlpha(layer) }).unwrap();
+    let b = e.document(doc).unwrap().selection_bounds.unwrap();
+    assert_eq!((b.w, b.h), (40, 20), "the whole layer, clipped to the canvas");
+}
+
+#[test]
+fn add_and_remove_alpha_channel_round_trip_and_survive_xcf() {
+    let e = MemEngine::new();
+    e.set_background(RED);
+    let doc = new_doc(&e, 20, 10, None);
+    let layer = e.document(doc).unwrap().layers[0].id;
+    select(&e, doc, Rect::new(0, 0, 10, 10));
+    e.execute(Command::Fill { doc, layer, color: BLUE }).unwrap();
+    e.execute(Command::Select { doc, op: SelectionOp::Replace, shape: SelectionShape::None }).unwrap();
+    assert_eq!(px(&e, doc, 15, 5)[3], 0);
+    e.execute(Command::RemoveAlphaChannel { doc, layer }).unwrap();
+    assert!(!has_alpha(&e, doc, layer));
+    assert_eq!(px(&e, doc, 15, 5), [255, 0, 0, 255], "transparent pixels become the background colour");
+    assert_eq!(px(&e, doc, 2, 2), [0, 0, 255, 255]);
+    let path = std::env::temp_dir().join(format!("noalpha-{}.xcf", std::process::id()));
+    e.execute(Command::SaveDocument { doc, path: path.clone() }).unwrap();
+    let back = e.execute(Command::OpenDocument { path: path.clone() }).unwrap().created_docs[0];
+    let l = e.document(back).unwrap().layers[0].clone();
+    assert!(!l.has_alpha, "the XCF layer type (RGB) round-trips");
+    assert_eq!(px(&e, back, 15, 5), [255, 0, 0, 255]);
+    let _ = std::fs::remove_file(path);
+    e.execute(Command::AddAlphaChannel { doc, layer }).unwrap();
+    assert!(has_alpha(&e, doc, layer));
+    assert_eq!(px(&e, doc, 15, 5)[3], 255, "existing pixels stay opaque");
+    e.undo(doc).unwrap();
+    assert!(!has_alpha(&e, doc, layer));
+    // 整平的結果沒有 Alpha 色版。
+    e.execute(Command::FlattenImage { doc, background: WHITE }).unwrap();
+    let flat = e.document(doc).unwrap().layers[0].clone();
+    assert!(!flat.has_alpha);
+}

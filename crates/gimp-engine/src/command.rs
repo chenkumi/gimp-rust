@@ -362,6 +362,12 @@ pub enum Command {
     /// 整平影像(*Image > Flatten Image*,`gimp_image_flatten`):所有可見圖層合成一個填滿畫布的不透明圖層,
     /// 以 `background`(GIMP 用目前的背景色)墊底,隱藏的圖層被丟棄。沒有可見圖層時失敗。
     FlattenImage { doc: DocId, background: Rgba },
+    /// *Layer > Transparency > Add Alpha Channel*(`gimp_layer_add_alpha`):圖層得到 Alpha 色版,現有像素維持不透明。
+    /// 已經有時什麼都不做。
+    AddAlphaChannel { doc: DocId, layer: LayerId },
+    /// *Layer > Transparency > Remove Alpha Channel*(`gimp_layer_remove_alpha`):圖層墊上目前的背景色
+    /// (引擎的背景色,見 `MemEngine::set_background`)合成成不透明,Alpha 色版移除。已經沒有時什麼都不做。
+    RemoveAlphaChannel { doc: DocId, layer: LayerId },
     /// 合併可見圖層(*Image > Merge Visible Layers*,`gimp_image_merge_visible_layers`):所有可見圖層合成一層,
     /// 取最下面那層的名稱、不透明度 100%、Normal,放在它的位置;隱藏的圖層留著,`discard_invisible` 時丟棄。
     /// 沒有可見圖層時失敗。
