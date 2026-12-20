@@ -2172,8 +2172,17 @@ fn doc_tab() -> impl IntoElement {
             .text_color(rgb(0xffffff))
             .on_press(move || close_tab(item.get_untracked().0))
             .child(icon("close", 16.0));
+        // The current tab scrolls into view (a new or switched-to tab may be past the edge of the tab list).
+        let me = element_ref();
+        effect(move || {
+            if active() {
+                // After the render: a new tab's element exists only once this update has rendered.
+                nsh_core::element::after_render(move || me.reveal(nsh_core::RevealOptions::default()));
+            }
+        });
         // NSH's `tab`: selected state and keyboard (arrows move between tabs) are the component's; its press selects.
         nsh_base::tab()
+            .element_ref(&me)
             .selected(active)
             .flex_row()
             .items_center()
