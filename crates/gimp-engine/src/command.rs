@@ -24,7 +24,8 @@ pub struct DisplayColor {
     pub intent: RenderingIntent,
     /// 黑點補償(GIMP 的 `display-use-black-point-compensation`,預設開)。
     pub black_point_compensation: bool,
-    /// 軟校樣:模擬另一個裝置(印表機、CMYK)的樣子;`None` = 不校樣。
+    /// 軟校樣(View › Color Management › Soft-Proofing):`Some` = 開。模擬的描述檔、顯色對應目標與黑點補償是**每張影像自己的**
+    /// (`DocumentInfo::simulation`);影像沒有模擬描述檔時沒有東西可校樣,等於關。
     pub soft_proof: Option<SoftProof>,
 }
 
@@ -34,18 +35,14 @@ impl Default for DisplayColor {
     }
 }
 
-/// 軟校樣(`GimpColorProfile` 的 simulation 設定)。
-#[derive(Clone, Debug, PartialEq)]
+/// 軟校樣的檢視設定。
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct SoftProof {
-    /// 模擬裝置的 ICC 描述檔。
-    pub profile: Vec<u8>,
-    /// 文件 → 模擬裝置的顯色對應目標(GIMP 的 `simulation-rendering-intent`,預設相對比色)。
-    pub intent: RenderingIntent,
     /// 色域外的顏色以警告色(灰)標示(GIMP 的「Mark out of gamut colors」)。
     pub gamut_check: bool,
 }
 
-/// 色彩轉換的顯色對應目標(`GimpColorRenderingIntent`)。預設同 GIMP 的轉換對話方塊:相對比色(黑點補償預設開)。(`GimpColorRenderingIntent`)。預設同 GIMP 的轉換對話方塊:相對比色(黑點補償預設開)。
+/// 色彩轉換的顯色對應目標(`GimpColorRenderingIntent`)。預設同 GIMP 的轉換對話方塊:相對比色(黑點補償預設開)。
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum RenderingIntent {
     Perceptual,
@@ -331,6 +328,9 @@ pub enum Command {
     /// 顯示的色彩管理(螢幕描述檔與軟校樣):**不進 Undo、不算文件修改**,立即生效,整張圖的顯示分塊重算。
     /// 只影響畫面(`render_tiles`),不影響像素、`flatten`、匯出。預設值 = 沒有轉換(文件描述檔當作螢幕的色彩)。
     SetDisplayColor { doc: DocId, display: DisplayColor },
+    /// 影像自己的軟校樣設定(`gimp_image_set_simulation_profile` / `_intent` / `_bpc`):不進 Undo、不算修改(GIMP 以不可還原的 parasite 存)。
+    /// `profile` 為 `None` = 沒有模擬描述檔。
+    SetSimulation { doc: DocId, profile: Option<Vec<u8>>, intent: RenderingIntent, black_point_compensation: bool },
     /// 指派色彩描述檔(`gimp_image_assign_color_profile`):只換描述檔,**像素不動**。`None` = 內建 sRGB(捨棄描述檔)。
     /// 標籤「Assign color profile」(`None` 為「Discard color profile」)。只支援 RGB 文件,描述檔必須是 RGB。
     AssignProfile { doc: DocId, profile: Option<Vec<u8>> },

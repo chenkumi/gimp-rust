@@ -34,6 +34,11 @@ fn bad(reason: impl Into<String>) -> EngineError {
     EngineError::InvalidArgument { name: "profile".into(), reason: reason.into() }
 }
 
+/// 只檢查描述檔位元組能開啟(軟校樣的模擬描述檔:RGB、CMYK、灰階都可以)。
+pub(crate) fn validate_any(bytes: &[u8]) -> Result<()> {
+    Profile::new_icc(bytes).map(|_| ()).map_err(|_| bad("the data is not a valid ICC profile"))
+}
+
 /// 檢查描述檔位元組能開啟、而且是 RGB。
 pub(crate) fn validate(bytes: &[u8], gray: bool) -> Result<()> {
     let p = Profile::new_icc(bytes).map_err(|_| bad("the data is not a valid ICC profile"))?;
@@ -282,8 +287,10 @@ unsafe impl Send for DisplayXform {}
 
 impl DisplayXform {
     /// 不需要轉換(沒有螢幕描述檔、沒有軟校樣、文件也沒有描述檔)時回 `Ok(None)`。
-    pub(crate) fn new(doc_profile: Option<&[u8]>, gray: bool, d: &DisplayColor) -> Result<Option<Self>> {
-        if doc_profile.is_none() && d.monitor_profile.is_none() && d.soft_proof.is_none() {
+    pub(crate) fn new(doc_profile: Option<&[u8]>, gray: bool, d: &DisplayColor, sim: &gimp_engine::Simulation) -> Result<Option<Self>> {
+        // 沒有模擬描述檔就沒有東西可校樣。
+        let proof = d.soft_proof.zip(sim.profile.as_deref());
+        if doc_profile.is_none() && d.monitor_profile.is_none() && proof.is_none() {
             return Ok(None);
         }
         let ctx = ThreadContext::new();
@@ -295,23 +302,24 @@ impl DisplayXform {
         };
         let src = if gray { builtin_or_icc_gray(&ctx, doc_profile)? } else { open(doc_profile)? };
         let mon = open(d.monitor_profile.as_deref())?;
+        // 黑點補償:有軟校樣時看影像的模擬設定,否則看顯示設定(`gimp_widget_get_color_transform`)。
         let mut flags = Flags::COPY_ALPHA | Flags::NO_CACHE;
-        if d.black_point_compensation {
+        if (proof.is_some() && sim.black_point_compensation) || (proof.is_none() && d.black_point_compensation) {
             flags = flags | Flags::BLACKPOINT_COMPENSATION;
         }
         let (fmt, out_fmt) = if gray { (PixelFormat::GRAY_8, PixelFormat::RGB_8) } else { (PixelFormat::RGBA_8, PixelFormat::RGBA_8) };
         let fail = |_| EngineError::NotAllowed("the profiles cannot be used for display".into());
-        let t = match &d.soft_proof {
-            Some(sp) => {
-                let proof = Profile::new_icc_context(&ctx, &sp.profile).map_err(|_| bad("the data is not a valid ICC profile"))?;
+        let t = match proof {
+            Some((sp, proof_bytes)) => {
+                let proof = Profile::new_icc_context(&ctx, proof_bytes).map_err(|_| bad("the data is not a valid ICC profile"))?;
                 flags = flags | Flags::SOFT_PROOFING;
                 if sp.gamut_check {
                     flags = flags | Flags::GAMUT_CHECK;
                 }
                 if gray {
-                    Transform::<u8, [u8; 3], _, _>::new_proofing_context(&ctx, &src, fmt, &mon, out_fmt, &proof, lcms_intent(d.intent), lcms_intent(sp.intent), flags).map(Kind::Gray)
+                    Transform::<u8, [u8; 3], _, _>::new_proofing_context(&ctx, &src, fmt, &mon, out_fmt, &proof, lcms_intent(sim.intent), lcms_intent(d.intent), flags).map(Kind::Gray)
                 } else {
-                    Transform::<[u8; 4], [u8; 4], _, _>::new_proofing_context(&ctx, &src, fmt, &mon, out_fmt, &proof, lcms_intent(d.intent), lcms_intent(sp.intent), flags).map(Kind::Rgb)
+                    Transform::<[u8; 4], [u8; 4], _, _>::new_proofing_context(&ctx, &src, fmt, &mon, out_fmt, &proof, lcms_intent(sim.intent), lcms_intent(d.intent), flags).map(Kind::Rgb)
                 }
             }
             None if gray => Transform::<u8, [u8; 3], _, _>::new_flags_context(&ctx, &src, fmt, &mon, out_fmt, lcms_intent(d.intent), flags).map(Kind::Gray),

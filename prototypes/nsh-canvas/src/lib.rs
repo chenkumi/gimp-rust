@@ -66,12 +66,11 @@ fn prepare_session(s: &Session) {
 #[derive(Default)]
 struct DisplayPrefs {
     monitor: Option<Vec<u8>>,
-    proof: Option<Vec<u8>>,
     soft_proof: bool,
     gamut_check: bool,
-    /// Document to monitor, and document to the simulated device (GIMP's `display-rendering-intent`, `simulation-rendering-intent`).
+    /// Document to monitor (GIMP's `display-rendering-intent`, `display-use-black-point-compensation`). The soft-proofing
+    /// profile, intent and compensation belong to each image (`Model::simulation`).
     intent: gimp_engine::RenderingIntent,
-    proof_intent: gimp_engine::RenderingIntent,
     bpc: bool,
 }
 
@@ -86,17 +85,15 @@ fn display_pref<T>(read: impl Fn(&DisplayPrefs) -> T) -> T {
 
 static DISPLAY: Mutex<DisplayPrefs> = Mutex::new(DisplayPrefs {
     monitor: None,
-    proof: None,
     soft_proof: false,
     gamut_check: false,
     intent: gimp_engine::RenderingIntent::RelativeColorimetric,
-    proof_intent: gimp_engine::RenderingIntent::RelativeColorimetric,
     bpc: true,
 });
 
 fn apply_display(s: &Session) {
     let p = DISPLAY.lock().unwrap();
-    let soft_proof = p.proof.clone().filter(|_| p.soft_proof).map(|profile| gimp_engine::SoftProof { profile, intent: p.proof_intent, gamut_check: p.gamut_check });
+    let soft_proof = p.soft_proof.then_some(gimp_engine::SoftProof { gamut_check: p.gamut_check });
     s.dispatch(Intent::SetDisplayColor(gimp_engine::DisplayColor { monitor_profile: p.monitor.clone(), intent: p.intent, black_point_compensation: p.bpc, soft_proof }));
 }
 
@@ -236,6 +233,8 @@ struct NewDraft {
     linear: bool,
     /// The color profile (name and bytes); `None` = built-in sRGB (grayscale: built-in grayscale).
     profile: Option<(String, Vec<u8>)>,
+    /// The soft-proofing profile of the new image; `None` = no soft-proofing profile.
+    simulation: Option<(String, Vec<u8>)>,
     advanced: bool,
     /// The size asked for is above `NEW_IMAGE_CONFIRM_BYTES` and the question is showing.
     confirm: bool,
@@ -296,7 +295,7 @@ impl NewDraft {
 impl Default for NewDraft {
     fn default() -> Self {
         // GIMP's default template: 1920 × 1080 pixels at 300 ppi, filled with the background colour.
-        Self { template: None, w: 1920.0, h: 1080.0, xres: 300.0, yres: 300.0, linked: true, unit: gimp_engine::Unit::Pixel, res_unit: gimp_engine::Unit::Inch, fill: Default::default(), gray: false, depth: Depth::U8, linear: false, profile: None, advanced: false, confirm: false }
+        Self { template: None, w: 1920.0, h: 1080.0, xres: 300.0, yres: 300.0, linked: true, unit: gimp_engine::Unit::Pixel, res_unit: gimp_engine::Unit::Inch, fill: Default::default(), gray: false, depth: Depth::U8, linear: false, profile: None, simulation: None, advanced: false, confirm: false }
     }
 }
 
@@ -2030,6 +2029,9 @@ fn create_new() {
     let _ = spawn(async move {
         let made = blocking(move || {
             let s = Session::new_blank(size, res, d.unit, color, d.format(), d.color_space(), d.profile.map(|(_, bytes)| bytes));
+            if let Some((_, bytes)) = d.simulation {
+                s.dispatch(Intent::SetSimulation { profile: Some(bytes), intent: Default::default(), black_point_compensation: false });
+            }
             s.set_color(false, fg);
             s.set_color(true, bg);
             prepare_session(&s);
@@ -2221,25 +2223,33 @@ fn settings_dialog() -> impl IntoElement {
 /// View > Display color management: rendering intents and black point compensation of the display transform.
 fn display_dialog() -> impl IntoElement {
     use gimp_engine::RenderingIntent as I;
-    let intents = |get: fn(&DisplayPrefs) -> I, set: fn(&mut DisplayPrefs, I)| {
-        let one = move |label: &'static str, value: I| {
-            chip(move || label.into(), move || display_pref(|d| get(d) == value), move || set_display(|d| set(d, value)))
-        };
-        view()
-            .flex_row()
-            .gap(px(GAP))
-            .child(one("Perceptual", I::Perceptual))
-            .child(one("Relative colorimetric", I::RelativeColorimetric))
-            .child(one("Saturation", I::Saturation))
-            .child(one("Absolute colorimetric", I::AbsoluteColorimetric))
+    const INTENTS: [(&str, I); 4] = [("Perceptual", I::Perceptual), ("Relative colorimetric", I::RelativeColorimetric), ("Saturation", I::Saturation), ("Absolute colorimetric", I::AbsoluteColorimetric)];
+    // One row of the four intents; `get` reads the current one, `set` changes it.
+    let intents = |get: fn() -> I, set: fn(I)| {
+        let mut row = view().flex_row().gap(px(GAP));
+        for (label, value) in INTENTS {
+            row = row.child(chip(move || label.into(), move || get() == value, move || set(value)));
+        }
+        row
+    };
+    // The soft-proofing settings are the active image's own.
+    let simulate = |change: fn(&mut gimp_engine::Simulation)| {
+        let mut sim = model().simulation;
+        change(&mut sim);
+        dispatch(Intent::SetSimulation { profile: sim.profile.map(|p| (*p).clone()), intent: sim.intent, black_point_compensation: sim.black_point_compensation });
     };
     let content = panel()
         .min_w(px(420.0))
         .child(text(|| "Display").text_color(rgb(MUTED)))
-        .child(intents(|d| d.intent, |d, v| d.intent = v))
+        .child(intents(|| display_pref(|d| d.intent), |v| set_display(|d| d.intent = v)))
         .child(chip(|| "Black point compensation".into(), || display_pref(|d| d.bpc), || set_display(|d| d.bpc = !d.bpc)))
-        .child(text(|| "Soft-proofing").text_color(rgb(MUTED)))
-        .child(intents(|d| d.proof_intent, |d, v| d.proof_intent = v))
+        .child(text(|| "Soft-proofing (this image)").text_color(rgb(MUTED)))
+        .child(intents(|| model().simulation.intent, move |v| {
+            let mut sim = model().simulation;
+            sim.intent = v;
+            dispatch(Intent::SetSimulation { profile: sim.profile.map(|p| (*p).clone()), intent: sim.intent, black_point_compensation: sim.black_point_compensation });
+        }))
+        .child(chip(|| "Black point compensation".into(), || model().simulation.black_point_compensation, move || simulate(|s| s.black_point_compensation = !s.black_point_compensation)))
         .child(view().flex_row().justify_end().child(chip(|| "Close".into(), || false, || global::<DisplayOpen>().set(DisplayOpen(false)))));
     overlay(|| global::<DisplayOpen>().get().0, content)
 }
@@ -2412,6 +2422,16 @@ fn new_dialog() -> impl IntoElement {
                     }),
                 ];
                 let profile = dropdown(select_trigger(FILL_W, || draft().profile.map_or_else(|| if draft().gray { "Built-in grayscale" } else { "Built-in sRGB" }.to_owned(), |(name, _)| name)), profiles);
+                let simulations = vec![
+                    entry("None", || edit_new(|d| d.simulation = None)),
+                    entry("Choose a file…", || {
+                        pick_profile("Soft-proof profile", move |name, bytes| match Session::check_simulation_profile(&bytes) {
+                            Ok(()) => edit_new(|d| d.simulation = Some((name, bytes))),
+                            Err(e) => global::<FileStatus>().set(FileStatus(format!("Soft-proof profile: {e}"))),
+                        })
+                    }),
+                ];
+                let simulation = dropdown(select_trigger(FILL_W, || draft().simulation.map_or_else(|| "None".to_owned(), |(name, _)| name)), simulations);
                 view()
                     .flex_col()
                     .gap(px(GAP))
@@ -2419,6 +2439,7 @@ fn new_dialog() -> impl IntoElement {
                     .child(form_row("Precision", depth))
                     .child(form_row("Gamma", gamma))
                     .child(form_row("Color profile", profile))
+                    .child(form_row("Soft-proof profile", simulation))
                     .child(form_row("X resolution", view().flex_row().items_center().gap(px(GAP)).child(res(true)).child(res_unit)))
                     .child(form_row(
                         "Y resolution",
@@ -2767,7 +2788,16 @@ fn menu_bar() -> impl IntoElement {
                 Entry::Sep,
                 entry("Monitor profile…", || pick_profile("Monitor profile", |_, p| set_display(|d| d.monitor = Some(p)))),
                 check_entry("Monitor profile: built-in sRGB", || display_pref(|d| d.monitor.is_none()), || set_display(|d| d.monitor = None)),
-                entry("Soft-proof profile…", || pick_profile("Soft-proof profile", |_, p| set_display(|d| (d.proof, d.soft_proof) = (Some(p), true)))),
+                entry("Soft-proof profile…", || {
+                    pick_profile("Soft-proof profile", |_, p| match Session::check_simulation_profile(&p) {
+                        Ok(()) => {
+                            let sim = model().simulation;
+                            dispatch(Intent::SetSimulation { profile: Some(p), intent: sim.intent, black_point_compensation: sim.black_point_compensation });
+                            set_display(|d| d.soft_proof = true);
+                        }
+                        Err(e) => global::<FileStatus>().set(FileStatus(format!("Soft-proof profile: {e}"))),
+                    })
+                }),
                 check_entry("Soft-proofing", || display_pref(|d| d.soft_proof), || set_display(|d| d.soft_proof = !d.soft_proof)),
                 check_entry("Mark out of gamut colors", || display_pref(|d| d.gamut_check), || set_display(|d| d.gamut_check = !d.gamut_check)),
                 entry("Display intents…", || global::<DisplayOpen>().set(DisplayOpen(true))),

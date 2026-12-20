@@ -61,6 +61,26 @@ const PROP_RESOLUTION: u32 = 19;
 const PROP_PARASITES: u32 = 21;
 /// `GIMP_ICC_PROFILE_PARASITE_NAME`(`app/core/gimpimage-color-profile.h`)。
 const ICC_PARASITE: &str = "icc-profile";
+/// 軟校樣:`GIMP_SIMULATION_ICC_PROFILE_PARASITE_NAME`、`image-simulation-intent`、`image-simulation-bpc`(各一個位元組,旗標 PERSISTENT)。
+const SIMULATION_ICC_PARASITE: &str = "simulation-icc-profile";
+const SIMULATION_INTENT_PARASITE: &str = "image-simulation-intent";
+const SIMULATION_BPC_PARASITE: &str = "image-simulation-bpc";
+
+/// `GimpColorRenderingIntent` 的編號:感知 0、相對比色 1、飽和度 2、絕對比色 3。
+fn intent_from_byte(b: u8) -> Option<gimp_engine::RenderingIntent> {
+    use gimp_engine::RenderingIntent as I;
+    [I::Perceptual, I::RelativeColorimetric, I::Saturation, I::AbsoluteColorimetric].get(b as usize).copied()
+}
+
+fn intent_byte(i: gimp_engine::RenderingIntent) -> u8 {
+    use gimp_engine::RenderingIntent as I;
+    match i {
+        I::Perceptual => 0,
+        I::RelativeColorimetric => 1,
+        I::Saturation => 2,
+        I::AbsoluteColorimetric => 3,
+    }
+}
 const PROP_UNIT: u32 = 22;
 const PROP_USER_UNIT: u32 = 24;
 const PROP_GROUP_ITEM: u32 = 29;
@@ -413,6 +433,26 @@ impl FileFormat for XcfFormat {
             para.u32(icc.len() as u32);
             para.b.extend_from_slice(icc);
         }
+        // 軟校樣設定:只寫與預設不同的(GIMP 只在 set 改變值時才附加 parasite)。
+        let sim = &info.simulation;
+        if let Some(p) = &sim.profile {
+            para.string(SIMULATION_ICC_PARASITE);
+            para.u32(3);
+            para.u32(p.len() as u32);
+            para.b.extend_from_slice(p);
+        }
+        if sim.intent != gimp_engine::RenderingIntent::default() {
+            para.string(SIMULATION_INTENT_PARASITE);
+            para.u32(1);
+            para.u32(1);
+            para.b.push(intent_byte(sim.intent));
+        }
+        if sim.black_point_compensation {
+            para.string(SIMULATION_BPC_PARASITE);
+            para.u32(1);
+            para.u32(1);
+            para.b.push(1);
+        }
         o.prop(PROP_PARASITES, &para.b);
         o.prop(PROP_END, &[]);
 
@@ -586,6 +626,7 @@ struct ImageProps {
     unit: Option<Unit>,
     grid: Option<Grid>,
     icc_profile: Option<Vec<u8>>,
+    simulation: gimp_engine::Simulation,
 }
 
 fn load(bytes: &[u8]) -> Result<LoadedImage> {
@@ -660,6 +701,7 @@ fn load(bytes: &[u8]) -> Result<LoadedImage> {
         format,
         color_space: if head.linear { ColorSpace::LINEAR_SRGB } else { ColorSpace::SRGB },
         icc_profile: props.icc_profile,
+        simulation: props.simulation,
         blend_space: if perceptual { BlendSpace::Perceptual } else { BlendSpace::Linear },
         layers,
         selection: None,
@@ -675,7 +717,7 @@ fn load(bytes: &[u8]) -> Result<LoadedImage> {
 
 /// `xcf_load_image_props`:認得的屬性取值,其餘依大小略過。
 fn read_image_props(r: &mut In, head: &Header) -> Result<ImageProps> {
-    let mut p = ImageProps { compression: COMPRESS_NONE, guides: vec![], resolution: None, unit: None, grid: None, icc_profile: None };
+    let mut p = ImageProps { compression: COMPRESS_NONE, guides: vec![], resolution: None, unit: None, grid: None, icc_profile: None, simulation: Default::default() };
     loop {
         let (kind, size) = (r.u32()?, r.u32()? as usize);
         let end = r.p + size;
@@ -745,6 +787,15 @@ fn read_image_props(r: &mut In, head: &Header) -> Result<ImageProps> {
                         p.grid = Some(parse_grid(&String::from_utf8_lossy(data)));
                     } else if name == ICC_PARASITE {
                         p.icc_profile = Some(data.to_vec());
+                    } else if name == SIMULATION_ICC_PARASITE {
+                        p.simulation.profile = Some(std::sync::Arc::new(data.to_vec()));
+                    } else if name == SIMULATION_INTENT_PARASITE && data.len() == 1 {
+                        // `xcf_load_image_props`:不認得的值(0..=3 以外)不套用。
+                        if let Some(i) = intent_from_byte(data[0]) {
+                            p.simulation.intent = i;
+                        }
+                    } else if name == SIMULATION_BPC_PARASITE && data.len() == 1 {
+                        p.simulation.black_point_compensation = data[0] != 0;
                     }
                 }
             }

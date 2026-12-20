@@ -112,6 +112,8 @@ pub struct Model {
     pub snap_to_guides: bool,
     /// The image's grid (Image > Configure Grid), View > Show Grid, Snap to Grid, Snap to Canvas Edges.
     pub grid: gimp_engine::Grid,
+    /// The image's soft-proofing settings (Image > Color Management).
+    pub simulation: gimp_engine::Simulation,
     pub show_grid: bool,
     pub snap_to_grid: bool,
     pub snap_to_canvas: bool,
@@ -210,6 +212,8 @@ pub enum Intent {
     SnapToCanvas(bool),
     /// View > Color Management: monitor profile and soft-proofing of this image. Not an undo step.
     SetDisplayColor(gimp_engine::DisplayColor),
+    /// The image's soft-proofing profile, intent and black point compensation (not an undo step).
+    SetSimulation { profile: Option<Vec<u8>>, intent: gimp_engine::RenderingIntent, black_point_compensation: bool },
     /// Image > Color Management > Assign Color Profile (`None` discards it): one undo step, pixels untouched.
     AssignProfile(Option<Vec<u8>>),
     /// Image > Color Management > Convert to Color Profile: a background task ("Converting color profile"), one undo step.
@@ -263,6 +267,7 @@ impl Intent {
             Intent::SnapToGrid(_) => "snap-to-grid",
             Intent::SnapToCanvas(_) => "snap-to-canvas",
             Intent::SetDisplayColor(_) => "set-display-color",
+            Intent::SetSimulation { .. } => "set-simulation",
             Intent::AssignProfile(_) => "assign-profile",
             Intent::ConvertProfile { .. } => "convert-profile",
             Intent::FloatSelection => "float-selection",
@@ -495,6 +500,11 @@ impl Session {
         gimp_engine_mem::check_profile(bytes, gray).map_err(|e| e.to_string())
     }
 
+    /// Whether `bytes` can be an image's soft-proofing profile (any valid ICC profile).
+    pub fn check_simulation_profile(bytes: &[u8]) -> Result<(), String> {
+        gimp_engine_mem::check_simulation_profile(bytes).map_err(|e| e.to_string())
+    }
+
     pub fn new_blank(size: (u32, u32), resolution: gimp_engine::Resolution, unit: gimp_engine::Unit, bg: Option<Rgba>, format: PixelFormat, color_space: ColorSpace, icc_profile: Option<Vec<u8>>) -> Self {
         let engine = MemEngine::new();
         let events = engine.subscribe(SubscribeOptions { capacity: 4096 });
@@ -668,6 +678,7 @@ impl Session {
             hide_guides: m.hide_guides,
             snap_to_guides: m.snap_to_guides,
             grid: info.grid,
+            simulation: info.simulation.clone(),
             show_grid: m.show_grid,
             snap_to_grid: m.snap_to_grid,
             snap_to_canvas: m.snap_to_canvas,
@@ -1421,6 +1432,7 @@ impl Session {
                     s.engine.cancel(id);
                 }
             }
+            Intent::SetSimulation { profile, intent, black_point_compensation } => sync(Command::SetSimulation { doc, profile, intent, black_point_compensation }),
             Intent::SetDisplayColor(display) => sync(Command::SetDisplayColor { doc, display }),
             Intent::AssignProfile(profile) => sync(Command::AssignProfile { doc, profile }),
             Intent::ConvertProfile { profile, intent, black_point_compensation } => {

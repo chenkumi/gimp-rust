@@ -201,7 +201,8 @@ fn soft_proofing_with_a_cmyk_profile_changes_the_display() {
     let e = MemEngine::new();
     let doc = new_doc(&e, PixelFormat::RGBA8, ColorSpace::SRGB, Rgba { r: 0.0, g: 1.0, b: 0.0, a: 1.0 });
     let plain = shown(&e, doc);
-    let proof = |gamut_check| DisplayColor { soft_proof: Some(SoftProof { profile: cmyk.clone(), intent: RenderingIntent::RelativeColorimetric, gamut_check }), ..Default::default() };
+    e.execute(Command::SetSimulation { doc, profile: Some(cmyk.clone()), intent: RenderingIntent::RelativeColorimetric, black_point_compensation: false }).unwrap();
+    let proof = |gamut_check| DisplayColor { soft_proof: Some(SoftProof { gamut_check }), ..Default::default() };
     e.execute(Command::SetDisplayColor { doc, display: proof(false) }).unwrap();
     let proofed = shown(&e, doc);
     assert_ne!(proofed, plain, "pure sRGB green is outside the CMYK gamut and is clipped in the simulation");
@@ -460,4 +461,22 @@ fn a_new_document_can_start_with_a_profile() {
     assert!(make(PixelFormat::RGBA8, Some(gray_profile(2.2))).is_err(), "a gray profile for an RGB image");
     assert!(make(PixelFormat::GRAY_A8, Some(wide_profile())).is_err(), "an RGB profile for a gray image");
     assert!(make(PixelFormat::GRAY_A8, Some(gray_profile(2.2))).is_ok());
+}
+
+#[test]
+fn the_simulation_belongs_to_the_image_and_is_saved_with_it() {
+    let Ok(cmyk) = std::fs::read(r"C:\Windows\System32\spool\drivers\color\RSWOP.icm") else { return };
+    let e = MemEngine::new();
+    let doc = new_doc(&e, PixelFormat::RGBA8, ColorSpace::SRGB, OPAQUE);
+    assert_eq!(e.document(doc).unwrap().simulation, gimp_engine::Simulation::default(), "relative colorimetric, no compensation, no profile");
+    let history = e.document(doc).unwrap().history;
+    e.execute(Command::SetSimulation { doc, profile: Some(cmyk.clone()), intent: RenderingIntent::Saturation, black_point_compensation: true }).unwrap();
+    let info = e.document(doc).unwrap();
+    assert_eq!(info.history, history, "not an undo step");
+    assert_eq!((info.simulation.profile.as_deref(), info.simulation.intent, info.simulation.black_point_compensation), (Some(&cmyk), RenderingIntent::Saturation, true));
+    assert!(e.execute(Command::SetSimulation { doc, profile: Some(vec![1, 2, 3]), intent: RenderingIntent::default(), black_point_compensation: false }).is_err());
+    let path = std::env::temp_dir().join("gimp-rust-simulation-tests.xcf");
+    e.execute(Command::SaveDocument { doc, path: path.clone() }).unwrap();
+    let d2 = e.execute(Command::OpenDocument { path }).unwrap().created_docs[0];
+    assert_eq!(e.document(d2).unwrap().simulation, e.document(doc).unwrap().simulation);
 }

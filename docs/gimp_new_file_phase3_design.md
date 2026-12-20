@@ -266,6 +266,18 @@ View 選單另有「Display intents…」對話方塊:顯示轉換的顯色對�
 不合的訊息顯示在狀態列;切換色彩空間會清掉已選的描述檔)。**未做**:GIMP 範本的 `simulation-profile` / `simulation-intent` / `simulation-bpc`(每張影像自己的軟校樣設定,
 存成 `simulation-icc-profile` 等 parasite)——目前軟校樣是全應用共用的顯示設定。
 
+#### 每張影像自己的軟校樣設定(完成)
+
+對齊 GIMP:模擬描述檔、顯色對應目標與黑點補償是**影像的屬性**(`gimp_image_set_simulation_profile` / `_intent` / `_bpc`),不是全應用共用。
+`DocumentInfo.simulation: Simulation { profile, intent, black_point_compensation }`(預設無描述檔、相對比色、黑點補償**關**,見 `gimpimage.c` 初始值);
+`Command::SetSimulation`:不進 Undo、不算修改(GIMP 以不可還原的 parasite 存),設定存在文件槽的 `Core`(像鏡射軸一樣不屬於歷史狀態)。
+XCF 讀寫三個 parasite:`simulation-icc-profile`(旗標 3)、`image-simulation-intent`、`image-simulation-bpc`(各一個位元組、旗標 PERSISTENT);寫檔時只寫與預設不同的值。
+`DisplayColor.soft_proof` 變成純檢視開關 `Option<SoftProof { gamut_check }>`(對應 View › Soft-Proofing 與 Mark out of gamut colors),描述檔等取自影像;影像沒有模擬描述檔時等於關。
+**修正**:軟校樣的轉換改成與 `gimp_color_transform_new_proofing` 同一個意圖順序——Little CMS 的 `Intent` 是影像的模擬意圖、`ProofingIntent` 才是顯示意圖
+(先前順序相反,但矩陣型描述檔看不出差別);黑點補償有軟校樣時用影像的設定、沒有時用顯示設定(`gimp_widget_get_color_transform`)。
+NSH:View › Soft-proof profile… 設定目前影像的模擬描述檔(並打開軟校樣);Display intents… 的下半是目前影像的模擬意圖與黑點補償;File › New 進階區多「Soft-proof profile」。
+**未做**:新增影像對話方塊的模擬意圖與黑點補償(建好後在 Display intents… 設);色域警告色自訂;`simulation-optimize` 等偏好設定。
+
 ## 4. 建議順序與對話方塊的對應
 
 | 順序 | 內容 | 完成後對話方塊多出 |

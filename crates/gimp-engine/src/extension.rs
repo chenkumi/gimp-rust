@@ -252,6 +252,8 @@ pub struct LoadedImage {
     pub unit: Option<crate::Unit>,
     pub guides: Vec<(crate::Orientation, i32)>,
     pub grid: Option<crate::Grid>,
+    /// 檔案帶來的軟校樣設定;沒有就是預設。
+    pub simulation: crate::Simulation,
 }
 
 /// 唯讀輸入給 `save` 用,避免格式實作持有引擎內部結構。

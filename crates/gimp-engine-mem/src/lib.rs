@@ -56,6 +56,11 @@ use state::{Layer, State, STORE_TILE};
 
 pub use composite::{profile, DISPLAY_TILE};
 
+/// 檢查描述檔位元組能不能當作軟校樣的模擬描述檔(只要是有效的 ICC)。
+pub fn check_simulation_profile(bytes: &[u8]) -> gimp_engine::Result<()> {
+    colormgmt::validate_any(bytes)
+}
+
 /// 檢查描述檔位元組能不能當作文件的描述檔(RGB 文件要 RGB 描述檔,灰階要灰階描述檔)。
 pub fn check_profile(bytes: &[u8], gray: bool) -> gimp_engine::Result<()> {
     colormgmt::validate(bytes, gray)
@@ -81,6 +86,8 @@ struct Core {
     mirror_guides: Vec<Guide>,
     /// 另存新檔後的文件名稱(名稱不屬於歷史狀態,Undo 不會改回去)。
     name: Option<String>,
+    /// 軟校樣設定:同 GIMP,不屬於歷史狀態(不可還原的 parasite)。
+    simulation: gimp_engine::Simulation,
 }
 
 impl Core {
@@ -143,7 +150,7 @@ struct DocSlot {
 #[derive(Default)]
 struct DisplayState {
     settings: gimp_engine::command::DisplayColor,
-    built: Option<(Option<Arc<Vec<u8>>>, bool, Option<Arc<colormgmt::DisplayXform>>)>,
+    built: Option<(Option<Arc<Vec<u8>>>, bool, gimp_engine::Simulation, Option<Arc<colormgmt::DisplayXform>>)>,
 }
 
 struct Subscriber {
@@ -417,6 +424,7 @@ impl Inner {
                 saved: saved.then_some(initial_id),
                 mirror_guides: vec![],
                 name: None,
+                simulation: Default::default(),
             }),
             cache: Mutex::default(),
             preview: Mutex::new(None),
@@ -438,6 +446,7 @@ impl Inner {
         if let Some(n) = &core.name {
             info.name = n.clone();
         }
+        info.simulation = core.simulation.clone();
         *slot.snapshot.write().unwrap() = Arc::new(info);
     }
 
@@ -677,9 +686,15 @@ impl Inner {
                     .ok_or_else(|| EngineError::UnsupportedFormat(path.display().to_string()))?;
                 let mut file = std::fs::File::open(&path)?;
                 let loaded = fmt.load(&mut file, Some(&path))?;
+                let simulation = loaded.simulation.clone();
                 let mut st = state_from_loaded(loaded)?;
                 st.name = path.file_stem().and_then(|s| s.to_str()).unwrap_or("Untitled").to_owned();
                 let slot = self.make_slot(st, true);
+                {
+                    let mut core = slot.core.lock().unwrap();
+                    core.simulation = simulation;
+                    self.refresh_snapshot(&slot, &core);
+                }
                 Ok(CommandOutcome { created_docs: vec![slot.id], ..Default::default() })
             }
             Command::ExportImage { doc, path, format, options } => {
@@ -693,7 +708,11 @@ impl Inner {
                 // 像素與描述資訊在同一次鎖定內取得:中途有背景工作提交時,兩者才不會錯開。
                 let (st, info) = {
                     let core = slot.core.lock().unwrap();
-                    (core.state().clone(), Arc::new(core.state().info(doc, core.revision, core.history_id(), core.saved)))
+                    {
+                        let mut info = core.state().info(doc, core.revision, core.history_id(), core.saved);
+                        info.simulation = core.simulation.clone();
+                        (core.state().clone(), Arc::new(info))
+                    }
                 };
                 check_size_fits(&info)?;
                 let read_layer = |layer: Option<LayerId>| -> Result<PixelBuffer> {
@@ -719,7 +738,11 @@ impl Inner {
                 let (st, history, mut info) = {
                     let core = slot.core.lock().unwrap();
                     let history = core.history_id();
-                    (core.state().clone(), history, core.state().info(doc, core.revision, history, core.saved))
+                    {
+                        let mut info = core.state().info(doc, core.revision, history, core.saved);
+                        info.simulation = core.simulation.clone();
+                        (core.state().clone(), history, info)
+                    }
                 };
                 check_size_fits(&info)?;
                 // 鏡射軸是自訂參考線,不存進檔案(`gimp_guide_is_custom`)。
@@ -764,10 +787,32 @@ impl Inner {
                 Ok(CommandOutcome::default())
             }
             c @ Command::SetMirrorGuide { .. } => self.mirror_guide_command(&c).expect("a mirror guide command"),
+            Command::SetSimulation { doc, profile, intent, black_point_compensation } => {
+                let slot = self.slot(doc)?;
+                // GIMP 驗證模擬描述檔能開啟;種類(RGB / CMYK / 灰階)不限,能不能用於轉換在顯示時才知道。
+                if let Some(p) = &profile {
+                    colormgmt::validate_any(p)?;
+                }
+                let simulation = gimp_engine::Simulation { profile: profile.map(Arc::new), intent, black_point_compensation };
+                let (revision, size) = {
+                    let mut preview = slot.preview.lock().unwrap();
+                    if let Some(c) = preview.as_mut().and_then(|p| p.cache.as_mut()) {
+                        c.clear();
+                    }
+                    let mut cache = slot.cache.lock().unwrap();
+                    cache.clear();
+                    let mut core = slot.core.lock().unwrap();
+                    core.simulation = simulation;
+                    self.refresh_snapshot(&slot, &core);
+                    (core.revision, core.state().size)
+                };
+                self.emit(EngineEvent::PixelsChanged { doc, revision, region: Rect::new(0, 0, size.w, size.h) });
+                Ok(CommandOutcome { revision, ..Default::default() })
+            }
             Command::SetDisplayColor { doc, display } => {
                 let slot = self.slot(doc)?;
                 // 先驗證:用內建 sRGB 當文件試建一次轉換。
-                colormgmt::DisplayXform::new(None, false, &display)?;
+                colormgmt::DisplayXform::new(None, false, &display, &Default::default())?;
                 *slot.display.lock().unwrap() = DisplayState { settings: display, built: None };
                 // 顯示分塊整個作廢(預覽快取也是)。鎖的順序:preview → cache → core。
                 let (revision, size) = {
@@ -1386,20 +1431,20 @@ impl Engine for MemEngine {
         let mut batch = self.render_untransformed(&slot, request, known)?;
         // 顯示的色彩管理:只轉這次要回傳的分塊(`unchanged` 的前端已經有),版本號沿用(設定一變就清快取、換新版本號)。
         // 灰階文件:線性文件的顯示分塊是 sRGB 編碼,與灰階描述檔的曲線對不上,當作內建灰階(不轉)。
-        let (doc_profile, gray) = {
+        let (doc_profile, gray, simulation) = {
             let core = slot.core.lock().unwrap();
             let st = core.state();
             let gray = st.format.is_gray();
             let linear = st.color_space.transfer == gimp_engine::TransferFunction::Linear;
-            (if gray && linear { None } else { st.icc_profile.clone() }, gray)
+            (if gray && linear { None } else { st.icc_profile.clone() }, gray, core.simulation.clone())
         };
         let xform = {
             let mut d = slot.display.lock().unwrap();
-            if d.built.as_ref().map(|(p, g, _)| (p, *g)) != Some((&doc_profile, gray)) {
-                let x = colormgmt::DisplayXform::new(doc_profile.as_deref().map(|v| v.as_slice()), gray, &d.settings).ok().flatten();
-                d.built = Some((doc_profile, gray, x.map(Arc::new)));
+            if d.built.as_ref().map(|(p, g, s, _)| (p, *g, s)) != Some((&doc_profile, gray, &simulation)) {
+                let x = colormgmt::DisplayXform::new(doc_profile.as_deref().map(|v| v.as_slice()), gray, &d.settings, &simulation).ok().flatten();
+                d.built = Some((doc_profile, gray, simulation, x.map(Arc::new)));
             }
-            d.built.as_ref().and_then(|(_, _, x)| x.clone())
+            d.built.as_ref().and_then(|(_, _, _, x)| x.clone())
         };
         if let Some(x) = xform {
             use rayon::prelude::*;

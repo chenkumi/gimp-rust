@@ -216,6 +216,7 @@ impl State {
             format: self.format,
             color_space: self.color_space,
             icc_profile: self.icc_profile.clone(),
+            simulation: Default::default(),
             blend_space: self.blend_space,
             layers: self.layers.iter().map(Layer::info).collect(),
             active_layer: self.active,

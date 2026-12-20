@@ -65,6 +65,21 @@ pub struct LayerInfo {
     pub children: Vec<LayerInfo>,
 }
 
+/// 影像的軟校樣設定(`simulation-icc-profile`、`image-simulation-intent`、`image-simulation-bpc`):
+/// 預設沒有描述檔、相對比色、黑點補償**關**(`gimpimage.c` 的初始值)。
+#[derive(Clone, Debug, PartialEq)]
+pub struct Simulation {
+    pub profile: Option<std::sync::Arc<Vec<u8>>>,
+    pub intent: crate::command::RenderingIntent,
+    pub black_point_compensation: bool,
+}
+
+impl Default for Simulation {
+    fn default() -> Self {
+        Self { profile: None, intent: Default::default(), black_point_compensation: false }
+    }
+}
+
 #[derive(Clone, Debug, PartialEq)]
 pub struct DocumentInfo {
     pub id: DocId,
@@ -76,6 +91,8 @@ pub struct DocumentInfo {
     /// 文件嵌入的 ICC 描述檔原始資料(開檔時讀到的,原樣寫回);`None` = 內建 sRGB(灰階文件為內建灰階),存檔不寫描述檔。
     /// 目前只保留、不做色彩轉換(見 `docs/gimp_new_file_phase3_design.md` 3c)。
     pub icc_profile: Option<std::sync::Arc<Vec<u8>>>,
+    /// 軟校樣設定(每張影像自己的)。
+    pub simulation: Simulation,
     pub blend_space: BlendSpace,
     /// 頂層圖層,由上到下。
     pub layers: Vec<LayerInfo>,
