@@ -168,8 +168,10 @@ pub fn color_px(format: gimp_engine::PixelFormat, light: Light, c: Rgba) -> Vec<
         return color_u8_in(format, light, c).to_vec();
     }
     let c = to_stored(light, if format.is_gray() { gray_of(c) } else { c });
-    if format.precision == gimp_engine::Precision::F32 {
-        return [c.r, c.g, c.b, c.a].iter().flat_map(|v| v.clamp(0.0, 1.0).to_le_bytes()).collect();
+    if matches!(format.precision, gimp_engine::Precision::F16 | gimp_engine::Precision::F32) {
+        // 半精度文件以 f32 儲存,但輸入的值先量化到半精度可表示的值。
+        let half = format.precision == gimp_engine::Precision::F16;
+        return [c.r, c.g, c.b, c.a].iter().flat_map(|v| { let v = v.clamp(0.0, 1.0); if half { crate::fcomp::quantize_half(v) } else { v }.to_le_bytes() }).collect();
     }
     [c.r, c.g, c.b, c.a].iter().flat_map(|v| ((v.clamp(0.0, 1.0) * 65535.0 + 0.5) as u16).to_le_bytes()).collect()
 }
@@ -318,7 +320,7 @@ pub fn apply(work: &mut Work, cmd: Command, env: &Env<'_>) -> Result<CommandOutc
     if work.state.format.precision != gimp_engine::Precision::U8 && !supports_16_bit(&cmd) {
         return Err(EngineError::NotAllowed("this operation does not support 16-bit images yet".into()));
     }
-    if work.state.format.precision == gimp_engine::Precision::F32 && !supports_float(&cmd) {
+    if matches!(work.state.format.precision, gimp_engine::Precision::F16 | gimp_engine::Precision::F32) && !supports_float(&cmd) {
         return Err(EngineError::NotAllowed("this operation does not support floating point images yet".into()));
     }
     let mut out = CommandOutcome::default();

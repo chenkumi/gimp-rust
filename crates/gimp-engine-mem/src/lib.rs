@@ -575,12 +575,12 @@ impl Inner {
                         return Err(EngineError::NotAllowed("16-bit images only support linear-light blending".into()))
                     }
                     // 32 位元浮點:線性傳遞函數 + 線性光合成(GIMP 的浮點預設)。非線性浮點與半精度還沒做。
-                    gimp_engine::Precision::F32
+                    gimp_engine::Precision::F16 | gimp_engine::Precision::F32
                         if blend_space == gimp_engine::BlendSpace::Linear && color_space.transfer == gimp_engine::TransferFunction::Linear => {}
-                    gimp_engine::Precision::F32 => {
-                        return Err(EngineError::NotAllowed("32-bit floating point images need linear gamma and linear-light blending".into()))
+                    gimp_engine::Precision::F16 | gimp_engine::Precision::F32 => {
+                        return Err(EngineError::NotAllowed("floating point images need linear gamma and linear-light blending".into()))
                     }
-                    _ => return Err(EngineError::NotAllowed("only 8-bit, 16-bit integer and 32-bit floating point images are implemented".into())),
+                    _ => return Err(EngineError::NotAllowed("only 8-bit, 16-bit integer and 16/32-bit floating point images are implemented".into())),
                 }
                 // 儲存的傳遞函數:sRGB(非線性)或線性;線性儲存只配線性光合成。
                 match color_space.transfer {
@@ -892,7 +892,7 @@ fn flatten(st: &State) -> PixelBuffer {
     if st.format.precision == gimp_engine::Precision::U16 {
         return flatten16(st);
     }
-    if st.format.precision == gimp_engine::Precision::F32 {
+    if matches!(st.format.precision, gimp_engine::Precision::F16 | gimp_engine::Precision::F32) {
         return flatten_f32(st);
     }
     let (w, h) = (st.size.w, st.size.h);

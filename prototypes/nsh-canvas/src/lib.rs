@@ -159,6 +159,7 @@ struct NewDraft {
 enum Depth {
     U8,
     U16,
+    F16,
     F32,
 }
 
@@ -167,6 +168,7 @@ impl Depth {
         match self {
             Depth::U8 => "8-bit integer",
             Depth::U16 => "16-bit integer",
+            Depth::F16 => "16-bit floating point",
             Depth::F32 => "32-bit floating point",
         }
     }
@@ -181,6 +183,8 @@ impl NewDraft {
             (true, Depth::U8) => F::GRAY_A8,
             (false, Depth::U16) => F::RGBA16,
             (true, Depth::U16) => F::GRAY_A16,
+            (false, Depth::F16) => F::new(gimp_engine::ColorModel::Rgb, gimp_engine::Precision::F16, gimp_engine::AlphaMode::Straight),
+            (true, Depth::F16) => F::new(gimp_engine::ColorModel::Gray, gimp_engine::Precision::F16, gimp_engine::AlphaMode::Straight),
             (false, Depth::F32) => F::RGBA_F32,
             (true, Depth::F32) => F::new(gimp_engine::ColorModel::Gray, gimp_engine::Precision::F32, gimp_engine::AlphaMode::Straight),
         }
@@ -189,7 +193,7 @@ impl NewDraft {
     /// The transfer function the pixels are stored with.
     fn color_space(&self) -> gimp_engine::ColorSpace {
         // 浮點只配線性(GIMP 的浮點預設,引擎也只接受這個)。
-        if self.linear || self.depth == Depth::F32 { gimp_engine::ColorSpace::LINEAR_SRGB } else { gimp_engine::ColorSpace::SRGB }
+        if self.linear || matches!(self.depth, Depth::F16 | Depth::F32) { gimp_engine::ColorSpace::LINEAR_SRGB } else { gimp_engine::ColorSpace::SRGB }
     }
 
     /// What the engine stores per pixel: RGBA, 1 or 2 bytes a channel.
@@ -197,7 +201,7 @@ impl NewDraft {
         match self.depth {
             Depth::U8 => 4,
             Depth::U16 => 8,
-            Depth::F32 => 16,
+            Depth::F16 | Depth::F32 => 16,
         }
     }
 }
@@ -2185,10 +2189,10 @@ fn new_dialog() -> impl IntoElement {
                 let res_unit = dropdown(select_trigger(96.0, || res_unit_name(draft().res_unit)), res_units);
                 let spaces = [("RGB color", false), ("Grayscale", true)].map(|(name, gray)| entry(name, move || edit_new(|d| d.gray = gray))).into();
                 let space = dropdown(select_trigger(FILL_W, || if draft().gray { "Grayscale" } else { "RGB color" }.to_owned()), spaces);
-                let depths = [Depth::U8, Depth::U16, Depth::F32].map(|depth| entry(depth.name(), move || edit_new(|d| d.depth = depth))).into();
+                let depths = [Depth::U8, Depth::U16, Depth::F16, Depth::F32].map(|depth| entry(depth.name(), move || edit_new(|d| d.depth = depth))).into();
                 let depth = dropdown(select_trigger(FILL_W, || draft().depth.name().to_owned()), depths);
                 let gammas = [("Perceptual (sRGB)", false), ("Linear light", true)].map(|(name, linear)| entry(name, move || edit_new(|d| d.linear = linear))).into();
-                let gamma = dropdown(select_trigger(FILL_W, || if draft().linear || draft().depth == Depth::F32 { "Linear light" } else { "Perceptual (sRGB)" }.to_owned()), gammas);
+                let gamma = dropdown(select_trigger(FILL_W, || if draft().linear || matches!(draft().depth, Depth::F16 | Depth::F32) { "Linear light" } else { "Perceptual (sRGB)" }.to_owned()), gammas);
                 view()
                     .flex_col()
                     .gap(px(GAP))

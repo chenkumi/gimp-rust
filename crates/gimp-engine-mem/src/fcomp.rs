@@ -15,6 +15,62 @@ use crate::state::{Layer, State, STORE_TILE};
 /// 累加器每像素的位元組數(4 個 f32)。
 pub(crate) const BPP: usize = 16;
 
+/// f32 → IEEE 754 半精度(四捨五入到最接近的偶數;超出範圍為無限大,NaN 保持 NaN)。
+pub(crate) fn f32_to_half(v: f32) -> u16 {
+    let b = v.to_bits();
+    let sign = ((b >> 16) & 0x8000) as u16;
+    let exp = ((b >> 23) & 0xff) as i32;
+    let man = b & 0x7f_ffff;
+    if exp == 0xff {
+        return sign | 0x7c00 | if man != 0 { 0x200 } else { 0 };
+    }
+    let e = exp - 127 + 15;
+    if e >= 0x1f {
+        return sign | 0x7c00;
+    }
+    if e <= 0 {
+        if e < -10 {
+            return sign;
+        }
+        // 非正規數:補上隱含的 1,右移到半精度的尾數位置後四捨五入。
+        let m = man | 0x80_0000;
+        let shift = (14 - e) as u32;
+        let half = (m >> shift) as u16;
+        let rem = m & ((1 << shift) - 1);
+        let halfway = 1 << (shift - 1);
+        let up = rem > halfway || (rem == halfway && half & 1 == 1);
+        return sign | (half + up as u16);
+    }
+    let half = ((e as u32) << 10 | man >> 13) as u16;
+    let rem = man & 0x1fff;
+    let up = rem > 0x1000 || (rem == 0x1000 && half & 1 == 1);
+    // 進位可能溢位到下一個指數(甚至到無限大),這是正確的結果。
+    sign | (half + up as u16)
+}
+
+/// 半精度 → f32(精確)。
+pub(crate) fn half_to_f32(h: u16) -> f32 {
+    let sign = ((h & 0x8000) as u32) << 16;
+    let exp = ((h >> 10) & 0x1f) as u32;
+    let man = (h & 0x3ff) as u32;
+    let bits = match (exp, man) {
+        (0, 0) => sign,
+        (0, m) => {
+            // 非正規數:正規化。
+            let shift = m.leading_zeros() - 21;
+            sign | ((127 - 15 + 1 - shift) << 23) | (((m << shift) & 0x3ff) << 13)
+        }
+        (0x1f, m) => sign | 0x7f80_0000 | (m << 13),
+        (e, m) => sign | ((e + 127 - 15) << 23) | (m << 13),
+    };
+    f32::from_bits(bits)
+}
+
+/// 量化到半精度可表示的值。
+pub(crate) fn quantize_half(v: f32) -> f32 {
+    half_to_f32(f32_to_half(v))
+}
+
 fn rd(p: &[u8], c: usize) -> f32 {
     f32::from_le_bytes([p[c * 4], p[c * 4 + 1], p[c * 4 + 2], p[c * 4 + 3]])
 }
@@ -146,4 +202,29 @@ pub(crate) fn unpremultiply(acc: &[u8]) -> Vec<u8> {
         }
     }
     out
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn half_conversion_matches_known_ieee_patterns() {
+        for (v, bits) in [(1.0f32, 0x3c00u16), (-2.0, 0xc000), (0.1, 0x2e66), (65504.0, 0x7bff), (2f32.powi(-24), 0x0001), (2f32.powi(-14), 0x0400), (70000.0, 0x7c00), (0.0, 0)] {
+            assert_eq!(f32_to_half(v), bits, "{v}");
+        }
+        assert_eq!(half_to_f32(0x3c00), 1.0);
+        assert_eq!(half_to_f32(0x0001), 2f32.powi(-24));
+        assert!(half_to_f32(0x7e00).is_nan());
+    }
+
+    #[test]
+    fn every_finite_half_survives_a_round_trip() {
+        for h in 0..=0xffffu16 {
+            let f = half_to_f32(h);
+            if !f.is_nan() {
+                assert_eq!(f32_to_half(f), h, "{h:#06x}");
+            }
+        }
+    }
 }

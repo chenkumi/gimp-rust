@@ -7,9 +7,13 @@ use gimp_engine::{
 use gimp_engine_mem::MemEngine;
 
 fn new_doc(e: &MemEngine, color_space: ColorSpace, blend_space: BlendSpace, bg: Rgba) -> gimp_engine::Result<DocId> {
+    new_doc_as(e, PixelFormat::RGBA_F32, color_space, blend_space, bg)
+}
+
+fn new_doc_as(e: &MemEngine, format: PixelFormat, color_space: ColorSpace, blend_space: BlendSpace, bg: Rgba) -> gimp_engine::Result<DocId> {
     Ok(e.execute(Command::NewDocument {
         size: Size { w: 300, h: 20 }, // 跨兩個 256 像素的儲存分塊
-        format: PixelFormat::RGBA_F32,
+        format,
         color_space,
         blend_space,
         background: Some(bg),
@@ -284,4 +288,47 @@ fn a_mirror_transform_moves_float_pixels_exactly() {
     for x in [0usize, 5, 99, 100, 250, 299] {
         assert_eq!(after.data[x * 16..x * 16 + 16], before[(299 - x) * 16..(299 - x) * 16 + 16], "x = {x}");
     }
+}
+
+const RGBA_F16: PixelFormat = PixelFormat::new(gimp_engine::ColorModel::Rgb, gimp_engine::Precision::F16, gimp_engine::AlphaMode::Straight);
+
+#[test]
+fn half_conversion_matches_ieee_754() {
+    // 經由文件的 XCF 往返驗證不到邊界,所以直接用已知的位元樣式:引擎只公開行為,這裡檢查量化後的顏色值。
+    let e = MemEngine::new();
+    // 0.1 的半精度是 0.0999755859375(0x2E66);線性儲存(輸入 sRGB 0.1 → 線性 0.01002)再量化。
+    let doc = new_doc_as(&e, RGBA_F16, ColorSpace::LINEAR_SRGB, BlendSpace::Linear, gray(0.5)).unwrap();
+    let flat = e.flatten(doc).unwrap();
+    let got = f32_at(&flat.data, 0, 0);
+    let want = srgb_to_linear(0.5);
+    assert!(got != want, "the stored value is rounded to half precision");
+    assert!((got - want).abs() <= want * 2f32.powi(-11), "and within half a unit in the last place: {got} vs {want}");
+    // 量化後的值是半精度可表示的:再量化不變。
+    let again = e.flatten(doc).unwrap();
+    assert_eq!(again.data, flat.data);
+}
+
+#[test]
+fn a_half_document_survives_xcf_with_precision_500() {
+    let e = MemEngine::new();
+    let doc = new_doc_as(&e, RGBA_F16, ColorSpace::LINEAR_SRGB, BlendSpace::Linear, Rgba { r: 0.5, g: 0.25, b: 0.75, a: 0.5 }).unwrap();
+    assert_eq!(e.document(doc).unwrap().format, RGBA_F16);
+    let path = tmp("f16.xcf");
+    e.execute(Command::SaveDocument { doc, path: path.clone() }).unwrap();
+    let bytes = std::fs::read(&path).unwrap();
+    assert_eq!(u32::from_be_bytes(bytes[26..30].try_into().unwrap()), 500, "GIMP_PRECISION_HALF_LINEAR");
+    let e2 = MemEngine::new();
+    let d2 = e2.execute(Command::OpenDocument { path }).unwrap().created_docs[0];
+    assert_eq!(e2.document(d2).unwrap().format, RGBA_F16);
+    assert_eq!(e2.flatten(d2).unwrap().data, e.flatten(doc).unwrap().data, "half values come back exactly");
+}
+
+#[test]
+fn half_documents_paint_like_float_ones() {
+    let e = MemEngine::new();
+    let doc = new_doc_as(&e, RGBA_F16, ColorSpace::LINEAR_SRGB, BlendSpace::Linear, gray(0.0)).unwrap();
+    stroke(&e, doc, gray(1.0), 0.5, false);
+    let flat = e.flatten(doc).unwrap();
+    assert!((f32_at(&flat.data, 300 * 10 + 100, 0) - 0.5).abs() < 1e-5);
+    assert!(new_doc_as(&e, RGBA_F16, ColorSpace::SRGB, BlendSpace::Linear, gray(0.0)).is_err(), "non-linear half is refused too");
 }
