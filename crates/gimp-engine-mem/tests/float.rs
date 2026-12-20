@@ -108,7 +108,7 @@ fn unsupported_float_combinations_are_refused() {
     assert!(new_doc(&e, ColorSpace::LINEAR_SRGB, BlendSpace::Perceptual, gray(0.5)).is_err(), "perceptual blending");
     let doc = new_doc(&e, ColorSpace::LINEAR_SRGB, BlendSpace::Linear, gray(0.5)).unwrap();
     let layer = e.document(doc).unwrap().layers[0].id;
-    let r = e.execute(Command::ApplyFilter { doc, layer, filter: gimp_engine::command::ProcedureCall { name: "gimp:invert".into(), args: vec![] }, region: None });
+    let r = e.execute(Command::Transform { doc, layer, matrix: [-1.0, 0.0, 0.0, 1.0, 300.0, 0.0], interpolation: gimp_engine::command::Interpolation::None });
     assert!(r.is_err(), "operations that are not ported yet say so");
 }
 
@@ -229,4 +229,44 @@ fn the_bucket_and_the_wand_work_on_the_8_bit_view() {
     assert_eq!(f32_at(&flat.data, 150, 0), 0.0);
     assert_eq!(f32_at(&flat.data, 10, 2), 0.0, "the left region is untouched");
     assert!((f32_at(&flat.data, 10, 0) - srgb_to_linear(0.25)).abs() < 1e-6, "and keeps its exact value");
+}
+
+fn filter(e: &MemEngine, doc: DocId, layer: gimp_engine::LayerId, name: &str, args: Vec<(String, gimp_engine::Value)>) {
+    e.execute(Command::ApplyFilter { doc, layer, filter: gimp_engine::command::ProcedureCall { name: name.into(), args }, region: None }).unwrap();
+}
+
+#[test]
+fn invert_offset_and_blur_work_on_float_samples() {
+    use gimp_engine::Value;
+    let e = MemEngine::new();
+    let (doc, layer) = halves(&e);
+    let before = e.flatten(doc).unwrap().data;
+
+    filter(&e, doc, layer, "gimp:offset", vec![("x".into(), Value::Int(50)), ("y".into(), Value::Int(0)), ("type".into(), Value::Int(2))]);
+    let after = e.flatten(doc).unwrap().data;
+    for x in [0usize, 49, 50, 120, 299] {
+        let from = (x + 300 - 50) % 300;
+        assert_eq!(after[x * 16..x * 16 + 16], before[from * 16..from * 16 + 16], "x = {x}");
+    }
+    filter(&e, doc, layer, "gimp:offset", vec![("x".into(), Value::Int(250)), ("y".into(), Value::Int(0)), ("type".into(), Value::Int(2))]);
+    assert_eq!(e.flatten(doc).unwrap().data, before, "wrapping back restores every float");
+
+    filter(&e, doc, layer, "gimp:invert", vec![]);
+    let inv = e.flatten(doc).unwrap().data;
+    for px in [10usize, 150] {
+        assert!((f32_at(&inv, px, 0) - (1.0 - f32_at(&before, px, 0))).abs() < 1e-6);
+        assert_eq!(f32_at(&inv, px, 3), 1.0, "alpha is untouched");
+    }
+    filter(&e, doc, layer, "gimp:invert", vec![]);
+    let twice = e.flatten(doc).unwrap().data;
+    for px in [10usize, 150] {
+        assert!((f32_at(&twice, px, 0) - f32_at(&before, px, 0)).abs() < 1e-6, "inverting twice is the identity up to rounding");
+    }
+
+    filter(&e, doc, layer, "gimp:gaussian-blur", vec![("radius".into(), Value::Float(6.0))]);
+    let blurred = e.flatten(doc).unwrap().data;
+    assert!((f32_at(&blurred, 40, 0) - f32_at(&before, 40, 0)).abs() < 1e-6, "a flat area stays flat");
+    let (l, r) = (f32_at(&before, 99, 0), f32_at(&before, 100, 0));
+    let (a, b) = (f32_at(&blurred, 99, 0), f32_at(&blurred, 100, 0));
+    assert!((a - b).abs() < (l - r).abs(), "the step across the edge got smaller");
 }

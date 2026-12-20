@@ -290,6 +290,8 @@ fn supports_float(cmd: &Command) -> bool {
             | Command::SetActiveLayer { .. }
             | Command::Fill { .. }
             | Command::BucketFill { .. }
+            | Command::ApplyFilter { .. }
+            | Command::Call(_)
             | Command::StrokeBegin { .. }
             | Command::StrokeSegment { .. }
             | Command::StrokeEnd { .. }
@@ -767,6 +769,15 @@ fn run_procedure(
     proc.run(&mut cx, &args)
 }
 
+/// 每像素儲存位元組數 → 程序看到的像素格式(灰階文件也是 RGBA,見 `layer_format`)。
+fn storage_format(bpp: usize) -> PixelFormat {
+    match bpp {
+        16 => PixelFormat::RGBA_F32,
+        8 => PixelFormat::RGBA16,
+        _ => PixelFormat::RGBA8,
+    }
+}
+
 /// `ImageAccess` 的實作:程序只能透過它碰像素,寫入自動標記髒區域。
 struct WorkImage<'a> {
     work: &'a mut Work,
@@ -801,7 +812,7 @@ impl ImageAccess for WorkImage<'_> {
     fn read_tile(&self, layer: LayerId, coord: TileCoord) -> Result<Option<PixelTile>> {
         let l = self.layer(layer)?;
         // 儲存格式:RGBA8,或 16 位元文件的小端 RGBA16。
-        let format = if l.bpp == 8 { PixelFormat::RGBA16 } else { PixelFormat::RGBA8 };
+        let format = storage_format(l.bpp);
         Ok(l.tiles.get(&coord).map(|data| PixelTile {
             coord,
             rect: Layer::tile_rect(coord),
@@ -830,7 +841,9 @@ impl ImageAccess for WorkImage<'_> {
                     return Ok(()); // 整塊都在選取之外:什麼都不寫
                 }
                 let old = l.tiles.get(&tile.coord).map(|t| &t[..]);
-                let blended = if l.bpp == 8 {
+                let blended = if l.bpp == 16 {
+                    crate::selection::blend_tile_f32(old, &tile.data, &mask)
+                } else if l.bpp == 8 {
                     crate::selection::blend_tile16(old, &tile.data, &mask, light)
                 } else {
                     blend_tile(old, &tile.data, &mask, light)
@@ -858,7 +871,7 @@ impl ImageAccess for WorkImage<'_> {
                 data[dst..dst + n].copy_from_slice(&tile[src..src + n]);
             }
         }
-        let format = if bpp == 8 { PixelFormat::RGBA16 } else { PixelFormat::RGBA8 };
+        let format = storage_format(bpp);
         Ok(PixelBuffer { size: Size { w: region.w, h: region.h }, format, data })
     }
 
@@ -898,6 +911,14 @@ impl ImageAccess for WorkImage<'_> {
                     let mrow = ((y - part.y) as u32 * part.w) as usize;
                     for k in 0..part.w as usize {
                         let (d, s2) = (dst + k * bpp, src + k * bpp);
+                        if bpp == 16 {
+                            let rd = |b: &[u8]| -> [f32; 4] { std::array::from_fn(|c| f32::from_le_bytes([b[c * 4], b[c * 4 + 1], b[c * 4 + 2], b[c * 4 + 3]])) };
+                            let r = crate::selection::blend_px_f32(rd(&tile[d..d + 16]), rd(&pixels.data[s2..s2 + 16]), mask[mrow + k]);
+                            for c in 0..4 {
+                                tile[d + c * 4..d + c * 4 + 4].copy_from_slice(&r[c].to_le_bytes());
+                            }
+                            continue;
+                        }
                         if bpp == 8 {
                             let rd = |b: &[u8]| -> [u16; 4] { std::array::from_fn(|c| u16::from_le_bytes([b[c * 2], b[c * 2 + 1]])) };
                             let r = crate::selection::blend_px16(rd(&tile[d..d + 8]), rd(&pixels.data[s2..s2 + 8]), mask[mrow + k], light);

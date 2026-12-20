@@ -184,8 +184,16 @@ fn blur_premultiplied(src: &PixelBuffer, br: usize, light: crate::linear::Light)
     let (dec, enc) = (linear::decode_table(light), linear::encode_table(light));
     // 16 位元:同一套算式,取樣與 alpha 是 16 位元(alpha 的單位是 `amax`)。
     let deep = src.format == gimp_engine::PixelFormat::RGBA16;
-    let amax = if deep { 65535.0 } else { 255.0 };
-    if deep {
+    let float = src.format == gimp_engine::PixelFormat::RGBA_F32;
+    let amax = if deep { 65535.0 } else if float { 1.0 } else { 255.0 };
+    if float {
+        // 32 位元浮點:儲存就是線性、非預乘,不量化也不截斷。
+        for p in src.data.chunks_exact(16) {
+            let v = |c: usize| f32::from_le_bytes([p[c * 4], p[c * 4 + 1], p[c * 4 + 2], p[c * 4 + 3]]);
+            let a = v(3);
+            f.extend_from_slice(&[v(0) * a, v(1) * a, v(2) * a, a]);
+        }
+    } else if deep {
         for p in src.data.chunks_exact(8) {
             let v = |c: usize| u16::from_le_bytes([p[c * 2], p[c * 2 + 1]]);
             let a = v(3) as f32 / amax;
@@ -202,10 +210,16 @@ fn blur_premultiplied(src: &PixelBuffer, br: usize, light: crate::linear::Light)
         box_pass(&f, &mut tmp, w, h, br, true);
         box_pass(&tmp, &mut f, w, h, br, false);
     }
-    let mut data = Vec::with_capacity(w * h * if deep { 8 } else { 4 });
+    let mut data = Vec::with_capacity(w * h * if float { 16 } else if deep { 8 } else { 4 });
     for p in f.chunks_exact(4) {
         let a = p[3] / amax;
         let inv = if a > 1e-6 { 1.0 / a } else { 0.0 };
+        if float {
+            for v in [p[0] * inv, p[1] * inv, p[2] * inv, p[3]] {
+                data.extend_from_slice(&v.to_le_bytes());
+            }
+            continue;
+        }
         if deep {
             for c in 0..3 {
                 data.extend_from_slice(&linear::encode16(light, p[c] * inv).to_le_bytes());
@@ -269,7 +283,17 @@ impl Procedure for Invert {
                 // 稀疏:沒配置的分塊是全透明,反相後仍是全透明,不需要配置。
                 let Some(t) = cx.image.read_tile(layer, TileCoord { tx, ty })? else { continue };
                 let mut data = t.data.to_vec();
-                if t.format == gimp_engine::PixelFormat::RGBA16 {
+                if t.format == gimp_engine::PixelFormat::RGBA_F32 {
+                    // 線性值取 1 − v(GIMP 的 `gimp:invert` 也是在線性光下反相);alpha 為 0 的像素不動。
+                    for p in data.chunks_exact_mut(16) {
+                        if f32::from_le_bytes([p[12], p[13], p[14], p[15]]) != 0.0 {
+                            for c in 0..3 {
+                                let v = f32::from_le_bytes([p[c * 4], p[c * 4 + 1], p[c * 4 + 2], p[c * 4 + 3]]);
+                                p[c * 4..c * 4 + 4].copy_from_slice(&(1.0 - v).to_le_bytes());
+                            }
+                        }
+                    }
+                } else if t.format == gimp_engine::PixelFormat::RGBA16 {
                     for p in data.chunks_exact_mut(8) {
                         if p[6] != 0 || p[7] != 0 {
                             for c in 0..3 {
@@ -400,7 +424,10 @@ impl Procedure for Offset {
                 let light = crate::linear::Light::of(gimp_engine::BlendSpace::Linear, cx.image.layer_color_space(layer)?.transfer);
                 crate::apply::color_px(cx.image.layer_format(layer)?, light, *c)
             }
-            _ => vec![255; if cx.image.layer_format(layer)?.precision == gimp_engine::Precision::U8 { 4 } else { 8 }],
+            _ => {
+                let light = crate::linear::Light::of(gimp_engine::BlendSpace::Linear, cx.image.layer_color_space(layer)?.transfer);
+                crate::apply::color_px(cx.image.layer_format(layer)?, light, Rgba { r: 1.0, g: 1.0, b: 1.0, a: 1.0 })
+            }
         };
         let bounds = cx.image.layer_rect(layer)?;
         if bounds.is_empty() {

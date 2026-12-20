@@ -1157,6 +1157,17 @@ pub fn blend_tile16(old: Option<&[u8]>, new: &[u8], mask: &[u8], light: Light) -
     out
 }
 
+/// `blend_px` 的 32 位元浮點版(線性、非預乘 RGBA f32):顏色依 alpha 加權在線性值上內插。
+pub fn blend_px_f32(o: [f32; 4], n: [f32; 4], m: u8) -> [f32; 4] {
+    let t = m as f32 / 255.0;
+    let a = o[3] * (1.0 - t) + n[3] * t;
+    if a <= 0.0 {
+        return [0.0; 4];
+    }
+    let c = |c: usize| (o[c] * o[3] * (1.0 - t) + n[c] * n[3] * t) / a;
+    [c(0), c(1), c(2), a]
+}
+
 /// `blend_tile` 的 32 位元浮點版:線性、非預乘的 RGBA f32,顏色依 alpha 加權在線性值上內插(`mask` 仍是 0–255)。
 pub fn blend_tile_f32(old: Option<&[u8]>, new: &[u8], mask: &[u8]) -> Vec<u8> {
     if mask.iter().all(|&m| m == 255) {
@@ -1172,14 +1183,7 @@ pub fn blend_tile_f32(old: Option<&[u8]>, new: &[u8], mask: &[u8]) -> Vec<u8> {
             continue;
         }
         let p = i * 16;
-        let (o, n) = (px(&out[p..p + 16]), px(&new[p..p + 16]));
-        let t = m as f32 / 255.0;
-        let a = o[3] * (1.0 - t) + n[3] * t;
-        let r: [f32; 4] = if a <= 0.0 {
-            [0.0; 4]
-        } else {
-            [0, 1, 2].map(|c| (o[c] * o[3] * (1.0 - t) + n[c] * n[3] * t) / a).into_iter().chain([a]).collect::<Vec<_>>().try_into().unwrap()
-        };
+        let r = blend_px_f32(px(&out[p..p + 16]), px(&new[p..p + 16]), m);
         for (c, v) in r.iter().enumerate() {
             out[p + c * 4..p + c * 4 + 4].copy_from_slice(&v.to_le_bytes());
         }
