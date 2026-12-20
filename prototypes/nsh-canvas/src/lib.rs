@@ -1069,19 +1069,20 @@ fn option_widget(item: ReadSignal<app_core::OptionRow>, _index: ReadSignal<usize
         .flex_row()
         .flex_wrap()
         .gap(px(GAP))
-        .child(each(choices, |c: &(String, String, String, bool)| c.1.clone(), choice_button))
+        .child(radio_row().child(each(choices, |c: &(String, String, String, bool)| c.1.clone(), choice_button)))
         .child(when(move || matches!(item.get().value, OptionValue::Bool(_)), move || toggle.clone()))
         .child(when(move || matches!(item.get().value, OptionValue::Float { .. }), move || number.clone()))
 }
 
 /// One value of a choice option: `(option, value, label, selected)`.
 fn choice_button(item: ReadSignal<(String, String, String, bool)>, _index: ReadSignal<usize>) -> impl IntoElement {
-    button()
+    nsh_base::radio()
+        .checked(move || item.get().3)
+        .on_change(move |_: &bool| set_option(&item.get().0, gimp_engine::Value::String(item.get().1)))
         .px(px(8.0))
         .py(px(4.0))
         .rounded(px(4.0))
         .bg(move || rgb(if item.get().3 { BTN_ON } else { BTN }))
-        .on_press(move || set_option(&item.get().0, gimp_engine::Value::String(item.get().1)))
         .child(text(move || item.get().2).text_color(rgb(TEXT)))
 }
 
@@ -1263,6 +1264,39 @@ fn chip(label: impl Fn() -> String + 'static, active: impl Fn() -> bool + 'stati
         .bg(move || rgb(if active() { BTN_ON } else { BTN }))
         .on_press(press)
         .child(text(move || label()).text_color(rgb(TEXT)))
+}
+
+/// A chip that is on or off (NSH's `toggle`: pressed state for screen readers, Space/Return). Looks like [`chip`].
+fn toggle_chip(label: impl Fn() -> String + 'static, active: impl Fn() -> bool + Clone + 'static, press: impl Fn() + 'static) -> impl IntoElement {
+    let on = active.clone();
+    nsh_base::toggle()
+        .pressed(active)
+        .on_change(move |_: &bool| press())
+        .self_start()
+        .px(px(10.0))
+        .py(px(5.0))
+        .rounded(px(2.0))
+        .bg(move || rgb(if on() { BTN_ON } else { BTN }))
+        .child(text(move || label()).text_color(rgb(TEXT)))
+}
+
+/// One choice of a [`radio_row`] (NSH's `radio`: the arrow keys move between the choices and choose). Looks like [`chip`].
+fn radio_chip(label: impl Fn() -> String + 'static, active: impl Fn() -> bool + Clone + 'static, press: impl Fn() + 'static) -> impl IntoElement {
+    let on = active.clone();
+    nsh_base::radio()
+        .checked(active)
+        .on_change(move |_: &bool| press())
+        .self_start()
+        .px(px(10.0))
+        .py(px(5.0))
+        .rounded(px(2.0))
+        .bg(move || rgb(if on() { BTN_ON } else { BTN }))
+        .child(text(move || label()).text_color(rgb(TEXT)))
+}
+
+/// The row that holds [`radio_chip`]s: they are one set, one stop of the keyboard focus.
+fn radio_row() -> nsh_base::RadioGroupElement {
+    nsh_base::radio_group().flex_row().flex_wrap().gap(px(GAP))
 }
 
 /// A square button with an icon; `enabled` false dims it and ignores presses.
@@ -1615,7 +1649,7 @@ fn set_mirror_axis(x: Option<f64>, y: Option<f64>) {
 
 /// A toggle of the mirror symmetry (the axes sit in the middle of the canvas until moved).
 fn mirror_chip(label: &'static str, field: fn(&mut gimp_engine::command::Mirror) -> &mut bool, get: fn(&gimp_engine::command::Mirror) -> bool) -> impl IntoElement {
-    chip(
+    toggle_chip(
         move || label.to_string(),
         move || get(&model().mirror),
         move || {
@@ -1627,7 +1661,7 @@ fn mirror_chip(label: &'static str, field: fn(&mut gimp_engine::command::Mirror)
 }
 
 fn brush_more() -> impl IntoElement {
-    let stabilizer = |label: &'static str, k: StabilizerKind| chip(move || label.to_string(), move || model().stabilizer == k, move || set_stabilizer(k));
+    let stabilizer = |label: &'static str, k: StabilizerKind| radio_chip(move || label.to_string(), move || model().stabilizer == k, move || set_stabilizer(k));
     view()
         .flex_col()
         .gap(px(GAP))
@@ -1645,21 +1679,21 @@ fn brush_more() -> impl IntoElement {
             || {
                 let pick = |label: String, name: String| {
                     let (n1, n2) = (name.clone(), name);
-                    chip(move || label.clone(), move || model().brush_name == n1, move || dispatch(Intent::PickBrush(n2.clone())))
+                    radio_chip(move || label.clone(), move || model().brush_name == n1, move || dispatch(Intent::PickBrush(n2.clone())))
                 };
                 // The names come from the library; the row is rebuilt when they change.
-                view().flex_row().flex_wrap().gap(px(GAP)).child(each(|| model().brush_names.clone(), |n: &String| n.clone(), move |n: ReadSignal<String>, _i: ReadSignal<usize>| {
+                radio_row().child(each(|| model().brush_names.clone(), |n: &String| n.clone(), move |n: ReadSignal<String>, _i: ReadSignal<usize>| {
                     let n = n.get_untracked();
                     pick(if n == "round" { "Round".to_string() } else { n.clone() }, n)
                 }))
             },
         ))
-        .child(chip(
+        .child(toggle_chip(
             || "Lock to view".into(),
             || model().brush_lock_to_view,
             || set_option("lock-to-view", gimp_engine::Value::Bool(!model().brush_lock_to_view)),
         ))
-        .child(chip(
+        .child(toggle_chip(
             || "Incremental".into(),
             || model().brush_incremental,
             || set_option("incremental", gimp_engine::Value::Bool(!model().brush_incremental)),
@@ -1685,10 +1719,7 @@ fn brush_more() -> impl IntoElement {
         ))
         .child(text(|| "Stroke").text_color(rgb(MUTED)))
         .child(
-            view()
-                .flex_row()
-                .flex_wrap()
-                .gap(px(GAP))
+            radio_row()
                 .child(stabilizer("Raw", StabilizerKind::Raw))
                 .child(stabilizer("Curve", StabilizerKind::Curve))
                 .child(stabilizer("Smooth", StabilizerKind::Smooth))
@@ -2280,10 +2311,10 @@ fn panel() -> View {
 }
 
 fn unit_chips(get: impl Fn() -> gimp_engine::Unit + Clone + 'static, set: impl Fn(gimp_engine::Unit) + Clone + 'static) -> impl IntoElement {
-    let mut row = view().flex_row().flex_wrap().gap(px(GAP));
+    let mut row = radio_row();
     for u in gimp_engine::Unit::ALL {
         let (g, s) = (get.clone(), set.clone());
-        row = row.child(chip(move || u.abbreviation().into(), move || g() == u, move || s(u)));
+        row = row.child(radio_chip(move || u.abbreviation().into(), move || g() == u, move || s(u)));
     }
     row
 }
@@ -2357,9 +2388,9 @@ fn display_dialog() -> impl IntoElement {
     const INTENTS: [(&str, I); 4] = [("Perceptual", I::Perceptual), ("Relative colorimetric", I::RelativeColorimetric), ("Saturation", I::Saturation), ("Absolute colorimetric", I::AbsoluteColorimetric)];
     // One row of the four intents; `get` reads the current one, `set` changes it.
     let intents = |get: fn() -> I, set: fn(I)| {
-        let mut row = view().flex_row().gap(px(GAP));
+        let mut row = radio_row();
         for (label, value) in INTENTS {
-            row = row.child(chip(move || label.into(), move || get() == value, move || set(value)));
+            row = row.child(radio_chip(move || label.into(), move || get() == value, move || set(value)));
         }
         row
     };
@@ -2373,7 +2404,7 @@ fn display_dialog() -> impl IntoElement {
         .min_w(px(420.0))
         .child(text(|| "Display").text_color(rgb(MUTED)))
         .child(intents(|| display_pref(|d| d.intent), |v| set_display(|d| d.intent = v)))
-        .child(chip(|| "Black point compensation".into(), || display_pref(|d| d.bpc), || set_display(|d| d.bpc = !d.bpc)))
+        .child(toggle_chip(|| "Black point compensation".into(), || display_pref(|d| d.bpc), || set_display(|d| d.bpc = !d.bpc)))
         .child(text(|| "Out of gamut color (R, G, B)").text_color(rgb(MUTED)))
         .child({
             let mut row = view().flex_row().gap(px(GAP));
@@ -2388,7 +2419,7 @@ fn display_dialog() -> impl IntoElement {
             sim.intent = v;
             dispatch(Intent::SetSimulation { profile: sim.profile.map(|p| (*p).clone()), intent: sim.intent, black_point_compensation: sim.black_point_compensation });
         }))
-        .child(chip(|| "Black point compensation".into(), || model().simulation.black_point_compensation, move || simulate(|s| s.black_point_compensation = !s.black_point_compensation)))
+        .child(toggle_chip(|| "Black point compensation".into(), || model().simulation.black_point_compensation, move || simulate(|s| s.black_point_compensation = !s.black_point_compensation)))
         .child(view().flex_row().justify_end().child(chip(|| "Close".into(), || false, || global::<DisplayOpen>().set(DisplayOpen(false)))));
     overlay(|| global::<DisplayOpen>().get().0, "Display intents", || global::<DisplayOpen>().set(DisplayOpen(false)), content)
 }
@@ -2430,7 +2461,7 @@ fn convert_dialog() -> impl IntoElement {
         },
     );
     let intent = |label: &'static str, value: gimp_engine::RenderingIntent| {
-        chip(move || label.into(), move || global::<ConvertDraft>().get().intent == value, move || {
+        radio_chip(move || label.into(), move || global::<ConvertDraft>().get().intent == value, move || {
             let mut d = global::<ConvertDraft>().get();
             d.intent = value;
             global::<ConvertDraft>().set(d);
@@ -2444,12 +2475,13 @@ fn convert_dialog() -> impl IntoElement {
             view()
                 .flex_row()
                 .gap(px(GAP))
-                .child(intent("Perceptual", I::Perceptual))
-                .child(intent("Relative colorimetric", I::RelativeColorimetric))
-                .child(intent("Saturation", I::Saturation))
-                .child(intent("Absolute colorimetric", I::AbsoluteColorimetric)),
+                .child(radio_row()
+                    .child(intent("Perceptual", I::Perceptual))
+                    .child(intent("Relative colorimetric", I::RelativeColorimetric))
+                    .child(intent("Saturation", I::Saturation))
+                    .child(intent("Absolute colorimetric", I::AbsoluteColorimetric))),
         )
-        .child(chip(|| "Black point compensation".into(), || global::<ConvertDraft>().get().bpc, move || edit(|d| d.bpc = !d.bpc)))
+        .child(toggle_chip(|| "Black point compensation".into(), || global::<ConvertDraft>().get().bpc, move || edit(|d| d.bpc = !d.bpc)))
         .child(
             view()
                 .flex_row()
@@ -2488,7 +2520,7 @@ fn new_dialog() -> impl IntoElement {
     let unit = native_select(select_trigger(FIELD_S, || draft().unit.abbreviation().to_owned()), units);
     // Landscape / portrait swap the size and the resolutions (nothing to do for a square).
     let orientation = |name: &'static str, landscape: bool| {
-        chip(
+        radio_chip(
             move || name.into(),
             move || { let d = draft(); if landscape { d.w > d.h } else { d.h > d.w } },
             move || {
@@ -2506,7 +2538,7 @@ fn new_dialog() -> impl IntoElement {
         .flex_col()
         .gap(px(GAP))
         .child(form_row("Width", view().flex_row().items_center().gap(px(GAP)).child(width).child(unit)))
-        .child(form_row("Height", view().flex_row().items_center().gap(px(GAP)).child(height).child(orientation("Landscape", true)).child(orientation("Portrait", false))));
+        .child(form_row("Height", view().flex_row().items_center().gap(px(GAP)).child(height).child(radio_row().child(orientation("Landscape", true)).child(orientation("Portrait", false)))));
     let summary = text(|| {
         let d = draft();
         let (w, h) = (d.w as u64, d.h as u64);
@@ -2607,12 +2639,12 @@ fn new_dialog() -> impl IntoElement {
                             .flex_col()
                             .gap(px(GAP))
                             .child(form_row("Rendering intent", sim_intent_dropdown()))
-                            .child(form_row("Black point compensation", chip(|| if draft().sim_bpc { "On" } else { "Off" }.to_owned(), || draft().sim_bpc, || edit_new(|d| d.sim_bpc = !d.sim_bpc))))
+                            .child(form_row("Black point compensation", toggle_chip(|| if draft().sim_bpc { "On" } else { "Off" }.to_owned(), || draft().sim_bpc, || edit_new(|d| d.sim_bpc = !d.sim_bpc))))
                     }))
                     .child(form_row("X resolution", view().flex_row().items_center().gap(px(GAP)).child(res(true)).child(res_unit)))
                     .child(form_row(
                         "Y resolution",
-                        view().flex_row().items_center().gap(px(GAP)).child(res(false)).child(chip(
+                        view().flex_row().items_center().gap(px(GAP)).child(res(false)).child(toggle_chip(
                             || "Link".into(),
                             || draft().linked,
                             || edit_new(|d| {
