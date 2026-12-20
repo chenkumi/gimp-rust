@@ -209,3 +209,24 @@ fn the_eraser_clears_alpha_in_float() {
     assert_eq!(f32_at(&flat.data, 300 * 10 + 100, 3), 0.0);
     assert_eq!(f32_at(&flat.data, 300 * 19 + 200, 3), 1.0, "outside the brush");
 }
+
+#[test]
+fn the_bucket_and_the_wand_work_on_the_8_bit_view() {
+    use gimp_engine::command::WandOptions;
+    let e = MemEngine::new();
+    let (doc, layer) = halves(&e);
+    e.execute(Command::Select { doc, op: SelectionOp::Replace, shape: SelectionShape::Wand { layer, at: gimp_engine::Point { x: 5, y: 5 }, options: WandOptions::default() } })
+        .unwrap();
+    let b = e.document(doc).unwrap().selection_bounds.expect("something is selected");
+    assert_eq!((b.x, b.y, b.w, b.h), (0, 0, 100, 20));
+    e.execute(Command::Select { doc, op: SelectionOp::Replace, shape: SelectionShape::None }).unwrap();
+
+    let fill = Rgba { r: 0.0, g: 0.0, b: 1.0, a: 1.0 };
+    e.execute(Command::BucketFill { doc, layer, at: Some(gimp_engine::Point { x: 150, y: 5 }), color: fill, opacity: 1.0, options: WandOptions::default() })
+        .unwrap();
+    let flat = e.flatten(doc).unwrap();
+    assert_eq!(f32_at(&flat.data, 150, 2), 1.0, "the right region is now blue");
+    assert_eq!(f32_at(&flat.data, 150, 0), 0.0);
+    assert_eq!(f32_at(&flat.data, 10, 2), 0.0, "the left region is untouched");
+    assert!((f32_at(&flat.data, 10, 0) - srgb_to_linear(0.25)).abs() < 1e-6, "and keeps its exact value");
+}

@@ -289,6 +289,7 @@ fn supports_float(cmd: &Command) -> bool {
             | Command::SetLayer { .. }
             | Command::SetActiveLayer { .. }
             | Command::Fill { .. }
+            | Command::BucketFill { .. }
             | Command::StrokeBegin { .. }
             | Command::StrokeSegment { .. }
             | Command::StrokeEnd { .. }
@@ -517,7 +518,10 @@ pub fn apply(work: &mut Work, cmd: Command, env: &Env<'_>) -> Result<CommandOutc
             let mut px = color_px(work.state.format, work.state.light(), color);
             // alpha 是每像素最後的 1 個(8 位元)或 2 個(16 位元)位元組。
             let opacity = opacity.clamp(0.0, 1.0);
-            if px.len() == 8 {
+            if px.len() == 16 {
+                let a = f32::from_le_bytes([px[12], px[13], px[14], px[15]]) * opacity;
+                px[12..16].copy_from_slice(&a.to_le_bytes());
+            } else if px.len() == 8 {
                 let a = (u16::from_le_bytes([px[6], px[7]]) as f32 * opacity + 0.5) as u16;
                 px[6..8].copy_from_slice(&a.to_le_bytes());
             } else {
