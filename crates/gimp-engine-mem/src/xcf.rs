@@ -348,7 +348,14 @@ impl FileFormat for XcfFormat {
         o.u32(info.size.w);
         o.u32(info.size.h);
         o.u32(if info.format.is_gray() { 1 } else { 0 }); // GIMP_GRAY / GIMP_RGB
-        o.u32(if info.format.precision == gimp_engine::Precision::U16 { 250 } else { 150 }); // GIMP_PRECISION_U16_NON_LINEAR / U8_NON_LINEAR
+        // GIMP_PRECISION_{U8,U16}_{LINEAR,NON_LINEAR}
+        let linear = info.color_space.transfer == gimp_engine::TransferFunction::Linear;
+        o.u32(match (info.format.precision == gimp_engine::Precision::U16, linear) {
+            (false, false) => 150,
+            (false, true) => 100,
+            (true, false) => 250,
+            (true, true) => 200,
+        });
 
         // `xcf_save_image_props`
         o.prop(PROP_COMPRESSION, &[COMPRESS_ZLIB]);
@@ -482,12 +489,6 @@ fn precision(version: u32, p: u32) -> Result<(bool, bool)> {
     Ok(linear)
 }
 
-fn srgb_from_linear(v: u8) -> u8 {
-    let c = v as f32 / 255.0;
-    let s = if c <= 0.003_130_8 { c * 12.92 } else { 1.055 * c.powf(1.0 / 2.4) - 0.055 };
-    (s * 255.0 + 0.5).clamp(0.0, 255.0) as u8
-}
-
 /// `xcf_load_tile_rle`:每個位元組平面各自的 RLE。
 fn rle_tile(data: &[u8], bpp: usize, size: usize) -> Result<Vec<u8>> {
     let bad = || err("corrupt RLE tile");
@@ -612,6 +613,10 @@ fn load(bytes: &[u8]) -> Result<LoadedImage> {
     if head.deep && perceptual {
         return Err(err("16-bit images with perceptual blending cannot be opened yet"));
     }
+    // 線性精度的像素原樣保留(引擎也存線性值);線性儲存只在線性光合成下成立。
+    if head.linear && perceptual {
+        return Err(err("linear-light images with perceptual blending cannot be opened"));
+    }
     let format = match (head.base == 1, head.deep) {
         (false, false) => PixelFormat::RGBA8,
         (true, false) => PixelFormat::GRAY_A8,
@@ -621,7 +626,7 @@ fn load(bytes: &[u8]) -> Result<LoadedImage> {
     Ok(LoadedImage {
         size,
         format,
-        color_space: ColorSpace::SRGB,
+        color_space: if head.linear { ColorSpace::LINEAR_SRGB } else { ColorSpace::SRGB },
         icc_profile: None,
         blend_space: if perceptual { BlendSpace::Perceptual } else { BlendSpace::Linear },
         layers,
@@ -837,7 +842,6 @@ fn read_layer(r: &mut In, head: &Header, compression: u8) -> Result<(LoadedLayer
                         1 => ([v(0); 3], 65535),
                         _ => ([v(0); 3], v(1)),
                     };
-                    let c = if head.linear { c.map(crate::linear::srgb16_from_linear) } else { c };
                     for (i, s) in c.into_iter().chain([a]).enumerate() {
                         rgba[d + i * 2..d + i * 2 + 2].copy_from_slice(&s.to_le_bytes());
                     }
@@ -849,7 +853,6 @@ fn read_layer(r: &mut In, head: &Header, compression: u8) -> Result<(LoadedLayer
                     1 => ([px[0]; 3], 255),
                     _ => ([px[0]; 3], px[1]),
                 };
-                let c = if head.linear { c.map(srgb_from_linear) } else { c };
                 rgba[d..d + 3].copy_from_slice(&c);
                 rgba[d + 3] = a;
             }

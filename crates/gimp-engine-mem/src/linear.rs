@@ -31,41 +31,109 @@ struct Tables {
     decf: Vec<f32>,
 }
 
+/// 合成與混合的空間,加上像素的儲存方式(GIMP 的 `BlendSpace` 與精度的 TRC)。
+///
+/// - `Off`:感知混合(文件的 `BlendSpace::Perceptual`),累加器是編碼值,不走這裡的表。
+/// - `Srgb`:線性光混合,像素存 sRGB 編碼值(非線性精度,預設)。
+/// - `Raw`:線性光混合,像素**直接存線性值**(線性精度,`ColorSpace::LINEAR_SRGB`);解碼與編碼是恆等。
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Light {
+    Off,
+    Srgb,
+    Raw,
+}
+
+impl Light {
+    /// 文件的混合空間與儲存的傳遞函數。線性儲存只在線性光混合下成立(`NewDocument` 與 XCF 讀入保證)。
+    pub fn of(blend: gimp_engine::BlendSpace, transfer: gimp_engine::TransferFunction) -> Self {
+        match (blend, transfer) {
+            (gimp_engine::BlendSpace::Perceptual, _) => Light::Off,
+            (_, gimp_engine::TransferFunction::Linear) => Light::Raw,
+            _ => Light::Srgb,
+        }
+    }
+
+    /// 線性光混合(`Srgb` 或 `Raw`)。
+    pub fn on(self) -> bool {
+        self != Light::Off
+    }
+
+    pub fn raw(self) -> bool {
+        self == Light::Raw
+    }
+}
+
+/// `Raw` 用恆等的表;`Srgb` 與 `Off` 用 sRGB 的表。
+fn tabs(light: Light) -> &'static Tables {
+    if light.raw() { raw_tables() } else { tables() }
+}
+
+fn raw_tables() -> &'static Tables {
+    static T: OnceLock<Tables> = OnceLock::new();
+    T.get_or_init(|| build(true))
+}
+
 fn tables() -> &'static Tables {
     static T: OnceLock<Tables> = OnceLock::new();
-    T.get_or_init(|| {
+    T.get_or_init(|| build(false))
+}
+
+fn build(raw: bool) -> Tables {
+    {
         let to_linear = |v: f64| if v <= 0.040_45 { v / 12.92 } else { ((v + 0.055) / 1.055).powf(2.4) };
         let to_srgb = |v: f64| if v <= 0.003_130_8 { v * 12.92 } else { 1.055 * v.powf(1.0 / 2.4) - 0.055 };
         let unit = |i: u32| i as f64 / MAX as f64;
+        // 線性儲存:儲存值就是線性值,解碼與編碼只換位元深度。
+        let (dec_f, enc_f): (fn(f64) -> f64, fn(f64) -> f64) = if raw { (|v| v, |v| v) } else { (to_linear, to_srgb) };
         Tables {
-            dec: std::array::from_fn(|i| (to_linear(i as f64 / 255.0) * MAX as f64 + 0.5) as u16),
-            dec16: (0..=MAX).map(|i| (to_linear(unit(i)) * MAX as f64 + 0.5) as u16).collect(),
-            enc16: (0..=MAX).map(|i| (to_srgb(unit(i)) * MAX as f64 + 0.5) as u16).collect(),
-            enc8: (0..=MAX).map(|i| (to_srgb(unit(i)) * 255.0 + 0.5) as u8).collect(),
+            dec: std::array::from_fn(|i| (dec_f(i as f64 / 255.0) * MAX as f64 + 0.5) as u16),
+            dec16: (0..=MAX).map(|i| (dec_f(unit(i)) * MAX as f64 + 0.5) as u16).collect(),
+            enc16: (0..=MAX).map(|i| (enc_f(unit(i)) * MAX as f64 + 0.5) as u16).collect(),
+            enc8: (0..=MAX).map(|i| (enc_f(unit(i)) * 255.0 + 0.5) as u8).collect(),
             encf: (0..=MAX).map(|i| to_srgb(unit(i)) as f32).collect(),
             decf: (0..=MAX).map(|i| to_linear(unit(i)) as f32).collect(),
         }
-    })
+    }
 }
 
-/// sRGB 8 位元 → 線性 0..=1。
-pub(crate) fn decode(v: u8) -> f32 {
-    tables().dec[v as usize] as f32 / MAX as f32
+/// sRGB 編碼的 8 位元值(筆刷像素圖、檢色)→ 圖層儲存的 8 位元值。
+pub(crate) fn stored8(light: Light, v: u8) -> u8 {
+    if light.raw() { ((tables().dec[v as usize] as u32 * 255 + 32767) / 65535) as u8 } else { v }
 }
 
-/// sRGB 16 位元 → 線性 0..=1。
-pub(crate) fn decode16(v: u16) -> f32 {
-    tables().dec16[v as usize] as f32 / MAX as f32
+/// sRGB 編碼的 8 位元值 → 圖層儲存的 16 位元值。
+pub(crate) fn stored16(light: Light, v: u8) -> u16 {
+    if light.raw() { tables().dec[v as usize] } else { v as u16 * 257 }
 }
 
-/// 線性 0..=1 → sRGB 16 位元。
-pub(crate) fn encode16(v: f32) -> u16 {
-    tables().enc16[index(v)]
+/// 圖層儲存的 8 位元值 → sRGB 編碼的 8 位元值(檢色、縮圖與魔術棒的視圖)。
+pub(crate) fn view8(light: Light, v: u8) -> u8 {
+    if light.raw() { tables().enc8[(v as usize * 257).min(MAX as usize)] } else { v }
 }
 
-/// 線性 0..=1 → sRGB 8 位元。
-pub(crate) fn encode(v: f32) -> u8 {
-    tables().enc8[index(v)]
+/// 圖層儲存的 16 位元值 → sRGB 編碼的 8 位元值。
+pub(crate) fn view8_from16(light: Light, v: u16) -> u8 {
+    if light.raw() { tables().enc8[v as usize] } else { ((v as u32 * 255 + 32767) / 65535) as u8 }
+}
+
+/// 儲存的 8 位元值 → 線性 0..=1。
+pub(crate) fn decode(light: Light, v: u8) -> f32 {
+    tabs(light).dec[v as usize] as f32 / MAX as f32
+}
+
+/// 儲存的 16 位元值 → 線性 0..=1。
+pub(crate) fn decode16(light: Light, v: u16) -> f32 {
+    tabs(light).dec16[v as usize] as f32 / MAX as f32
+}
+
+/// 線性 0..=1 → 儲存的 16 位元值。
+pub(crate) fn encode16(light: Light, v: f32) -> u16 {
+    tabs(light).enc16[index(v)]
+}
+
+/// 線性 0..=1 → 儲存的 8 位元值。
+pub(crate) fn encode(light: Light, v: f32) -> u8 {
+    tabs(light).enc8[index(v)]
 }
 
 pub(crate) fn index(v: f32) -> usize {
@@ -92,8 +160,8 @@ fn d65535(x: u32) -> u32 {
 }
 
 /// Normal 混合(預乘 source-over)。`src` 是圖層的 RGBA8(非預乘),`opacity` 為 0..=65535。
-pub(crate) fn normal_row(dst: &mut [u8], src: &[u8], opacity: u32) {
-    let dec = &tables().dec;
+pub(crate) fn normal_row(light: Light, dst: &mut [u8], src: &[u8], opacity: u32) {
+    let dec = &tabs(light).dec;
     for (d, s) in dst.chunks_exact_mut(BPP).zip(src.chunks_exact(4)) {
         let sa = (s[3] as u32 * opacity + 127) / 255;
         if sa == 0 {
@@ -110,8 +178,9 @@ pub(crate) fn normal_row(dst: &mut [u8], src: &[u8], opacity: u32) {
 }
 
 /// 非 Normal 混合(clip-to-backdrop):co = as·ab·B(cb,cs) + p·(1−as);ao = ab,全部在線性光。
-pub(crate) fn mode_row(dst: &mut [u8], src: &[u8], opacity: u32, mode: BlendMode) {
-    let t = tables();
+pub(crate) fn mode_row(light: Light, dst: &mut [u8], src: &[u8], opacity: u32, mode: BlendMode) {
+    let t = tabs(light);
+    let raw = light.raw();
     const K: f32 = 1.0 / MAX as f32;
     let op = opacity as f32 * K;
     for (d, s) in dst.chunks_exact_mut(BPP).zip(src.chunks_exact(4)) {
@@ -131,7 +200,8 @@ pub(crate) fn mode_row(dst: &mut [u8], src: &[u8], opacity: u32, mode: BlendMode
                 BlendMode::Darken => cb.min(cs),
                 BlendMode::Lighten => cb.max(cs),
                 _ => {
-                    let (eb, es) = (t.encf[index(cb)], s[c] as f32 / 255.0);
+                    // 感知空間的來源值:sRGB 儲存就是儲存值,線性儲存要先編碼。
+                    let (eb, es) = (t.encf[index(cb)], if raw { t.encf[index(cs)] } else { s[c] as f32 / 255.0 });
                     let r = match mode {
                         BlendMode::Screen => eb + es - eb * es,
                         BlendMode::Difference => (eb - es).abs(),
@@ -163,8 +233,8 @@ fn src16(s: &[u8], c: usize) -> u32 {
 }
 
 /// `normal_row` 的 16 位元版:`src` 是 RGBA16(非預乘,sRGB 編碼)。
-pub(crate) fn normal_row16(dst: &mut [u8], src: &[u8], opacity: u32) {
-    let dec = &tables().dec16;
+pub(crate) fn normal_row16(light: Light, dst: &mut [u8], src: &[u8], opacity: u32) {
+    let dec = &tabs(light).dec16;
     for (d, s) in dst.chunks_exact_mut(BPP).zip(src.chunks_exact(8)) {
         let sa = d65535(src16(s, 3) * opacity);
         if sa == 0 {
@@ -181,8 +251,9 @@ pub(crate) fn normal_row16(dst: &mut [u8], src: &[u8], opacity: u32) {
 }
 
 /// `mode_row` 的 16 位元版。
-pub(crate) fn mode_row16(dst: &mut [u8], src: &[u8], opacity: u32, mode: BlendMode) {
-    let t = tables();
+pub(crate) fn mode_row16(light: Light, dst: &mut [u8], src: &[u8], opacity: u32, mode: BlendMode) {
+    let t = tabs(light);
+    let rawl = light.raw();
     const K: f32 = 1.0 / MAX as f32;
     let op = opacity as f32 * K;
     for (d, s) in dst.chunks_exact_mut(BPP).zip(src.chunks_exact(8)) {
@@ -203,7 +274,7 @@ pub(crate) fn mode_row16(dst: &mut [u8], src: &[u8], opacity: u32, mode: BlendMo
                 BlendMode::Darken => cb.min(cs),
                 BlendMode::Lighten => cb.max(cs),
                 _ => {
-                    let (eb, es) = (t.encf[index(cb)], raw as f32 * K);
+                    let (eb, es) = (t.encf[index(cb)], if rawl { t.encf[index(cs)] } else { raw as f32 * K });
                     let r = match mode {
                         BlendMode::Screen => eb + es - eb * es,
                         BlendMode::Difference => (eb - es).abs(),
@@ -225,9 +296,9 @@ pub(crate) fn mode_row16(dst: &mut [u8], src: &[u8], opacity: u32, mode: BlendMo
     }
 }
 
-/// 線性預乘累加器 → sRGB 編碼、非預乘的 RGBA16(`flatten` 與匯出用)。
-pub(crate) fn to_rgba16(out: &mut [u8], acc: &[u8]) {
-    let enc = &tables().enc16;
+/// 線性預乘累加器 → 儲存編碼、非預乘的 RGBA16(`flatten` 與匯出用;線性儲存就是線性值)。
+pub(crate) fn to_rgba16(light: Light, out: &mut [u8], acc: &[u8]) {
+    let enc = &tabs(light).enc16;
     for (o, a) in out.chunks_exact_mut(8).zip(acc.chunks_exact(BPP)) {
         let v = load(a);
         let alpha = v[3];
@@ -249,8 +320,8 @@ pub(crate) fn srgb16_from_linear(v: u16) -> u16 {
 }
 
 /// `mix` 的 16 位元版:兩個 sRGB 編碼的 16 位元值,依權重在線性光下混合。
-pub(crate) fn mix16(old: u16, new: u16, wo: u64, wn: u64) -> u16 {
-    let t = tables();
+pub(crate) fn mix16(light: Light, old: u16, new: u16, wo: u64, wn: u64) -> u16 {
+    let t = tabs(light);
     let sum = t.dec16[old as usize] as u64 * wo + t.dec16[new as usize] as u64 * wn;
     let w = wo + wn;
     t.enc16[((sum + w / 2) / w) as usize]
@@ -280,8 +351,9 @@ pub(crate) fn to_bgra(out: &mut [u8], acc: &[u8]) {
 }
 
 /// 非預乘 RGBA8 像素的平均(缺的像素視為全透明,所以除數是 `count`);顏色依 alpha 加權,`linear_light` 時在線性值上平均。
-pub(crate) fn average_straight<'a>(out: &mut [u8], pixels: impl Iterator<Item = &'a [u8]>, count: usize, linear_light: bool) {
-    let t = tables();
+pub(crate) fn average_straight<'a>(out: &mut [u8], pixels: impl Iterator<Item = &'a [u8]>, count: usize, light: Light) {
+    let t = tabs(light);
+    let linear_light = light.on();
     let (mut sum, mut alpha) = ([0u64; 3], 0u64);
     for p in pixels {
         let a = p[3] as u64;
@@ -351,33 +423,33 @@ fn average_translucent(t: &Tables, p: [[u8; 4]; 4]) -> [u8; 4] {
 }
 
 /// sRGB 8 位元 → 線性 0..=1 的對照表。迴圈外取一次。
-pub(crate) fn decode_table() -> [f32; 256] {
-    std::array::from_fn(|i| tables().dec[i] as f32 / MAX as f32)
+pub(crate) fn decode_table(light: Light) -> [f32; 256] {
+    std::array::from_fn(|i| tabs(light).dec[i] as f32 / MAX as f32)
 }
 
 /// 線性 0..=1 → sRGB 8 位元的對照表,索引用 [`index`]。迴圈外取一次。
-pub(crate) fn encode_table() -> &'static [u8] {
-    &tables().enc8
+pub(crate) fn encode_table(light: Light) -> &'static [u8] {
+    &tabs(light).enc8
 }
 
 /// 兩個顏色依權重 `wo`、`wn`(alpha × 遮罩)在線性光下混合。
-pub(crate) fn mix(old: u8, new: u8, wo: u32, wn: u32) -> u8 {
-    let t = tables();
+pub(crate) fn mix(light: Light, old: u8, new: u8, wo: u32, wn: u32) -> u8 {
+    let t = tabs(light);
     let sum = t.dec[old as usize] as u64 * wo as u64 + t.dec[new as usize] as u64 * wn as u64;
     let w = (wo + wn) as u64;
     t.enc8[((sum + w / 2) / w) as usize]
 }
 
 /// `over_straight` 的 16 位元版。
-pub(crate) fn over_straight16(dst: u16, src: u16, a: f32, da: f32, oa: f32) -> u16 {
-    let t = tables();
+pub(crate) fn over_straight16(light: Light, dst: u16, src: u16, a: f32, da: f32, oa: f32) -> u16 {
+    let t = tabs(light);
     let lin = |v: u16| t.dec16[v as usize] as f32 / MAX as f32;
     t.enc16[index((lin(src) * a + lin(dst) * da * (1.0 - a)) / oa.max(1e-6))]
 }
 
 /// 筆刷印章用:非預乘的 `src`(覆蓋率 `a`)在線性光下疊到非預乘的 `dst`(alpha `da`)上,`oa` 是結果 alpha。
-pub(crate) fn over_straight(dst: u8, src: u8, a: f32, da: f32, oa: f32) -> u8 {
-    let t = tables();
+pub(crate) fn over_straight(light: Light, dst: u8, src: u8, a: f32, da: f32, oa: f32) -> u8 {
+    let t = tabs(light);
     let lin = |v: u8| t.dec[v as usize] as f32 / MAX as f32;
     t.enc8[index((lin(src) * a + lin(dst) * da * (1.0 - a)) / oa.max(1e-6))]
 }
@@ -398,7 +470,7 @@ mod tests {
 
     fn acc_of(rgb: [u8; 3]) -> [u8; BPP] {
         let mut acc = [0; BPP];
-        normal_row(&mut acc, &[rgb[0], rgb[1], rgb[2], 255], MAX);
+        normal_row(Light::Srgb, &mut acc, &[rgb[0], rgb[1], rgb[2], 255], MAX);
         acc
     }
 
@@ -418,7 +490,7 @@ mod tests {
     #[test]
     fn normal_composites_in_linear_light() {
         let mut acc = acc_of([235, 235, 235]);
-        normal_row(&mut acc, &[26, 77, 230, 255], (0.35f32 * 65535.0 + 0.5) as u32);
+        normal_row(Light::Srgb, &mut acc, &[26, 77, 230, 255], (0.35f32 * 65535.0 + 0.5) as u32);
         // Blending the encoded values would give [162, 180, 233].
         assert_eq!(shown(&acc), [195, 198, 233, 255]);
     }
@@ -428,7 +500,7 @@ mod tests {
     fn blend_functions_use_gimps_spaces() {
         let over = |mode| {
             let mut acc = acc_of([128, 128, 128]);
-            mode_row(&mut acc, &[128, 128, 128, 255], MAX, mode);
+            mode_row(Light::Srgb, &mut acc, &[128, 128, 128, 255], MAX, mode);
             shown(&acc)[0]
         };
         // lin(128) = 0.2159; squared = 0.0466 -> 61 (encoded values multiplied would give 64).
@@ -440,11 +512,11 @@ mod tests {
     #[test]
     fn non_normal_modes_clip_to_the_backdrop() {
         let mut acc = [0; BPP];
-        mode_row(&mut acc, &[200, 100, 50, 255], MAX, BlendMode::Multiply);
+        mode_row(Light::Srgb, &mut acc, &[200, 100, 50, 255], MAX, BlendMode::Multiply);
         assert_eq!(shown(&acc), [0; 4], "nothing below: nothing to multiply");
-        normal_row(&mut acc, &[255, 255, 255, 255], (MAX + 1) / 2);
+        normal_row(Light::Srgb, &mut acc, &[255, 255, 255, 255], (MAX + 1) / 2);
         let alpha = shown(&acc)[3];
-        mode_row(&mut acc, &[0, 0, 0, 255], MAX, BlendMode::Multiply);
+        mode_row(Light::Srgb, &mut acc, &[0, 0, 0, 255], MAX, BlendMode::Multiply);
         assert_eq!(shown(&acc), [0, 0, 0, alpha]);
     }
 
@@ -464,7 +536,7 @@ mod tests {
     #[test]
     fn a_translucent_result_keeps_its_colour() {
         let mut acc = [0; BPP];
-        normal_row(&mut acc, &[200, 100, 50, 255], (MAX + 1) / 2);
+        normal_row(Light::Srgb, &mut acc, &[200, 100, 50, 255], (MAX + 1) / 2);
         assert_eq!(shown(&acc), [100, 50, 25, 128]); // premultiplied sRGB
     }
 }

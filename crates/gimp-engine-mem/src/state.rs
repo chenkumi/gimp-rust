@@ -62,6 +62,8 @@ pub struct Layer {
     pub size: Size,
     /// 每像素的儲存位元組數(`storage_bpp`);分塊的長度是 `STORE_TILE`² × 它。
     pub bpp: usize,
+    /// 像素存線性值(線性精度,`Light::Raw`);否則存 sRGB 編碼值。
+    pub raw: bool,
     /// 稀疏:沒寫過的分塊不存在,視為全透明。
     pub tiles: HashMap<TileCoord, TileData>,
     pub effects: Vec<EffectInfo>,
@@ -115,6 +117,7 @@ impl Layer {
             offset: Point { x: 0, y: 0 },
             size,
             bpp: 4,
+            raw: false,
             tiles: HashMap::new(),
             effects: Vec::new(),
             floating_of: None,
@@ -122,9 +125,10 @@ impl Layer {
         }
     }
 
-    /// 依文件格式設定儲存位元組數(新圖層一律先是 8 位元)。
-    pub fn with_format(mut self, format: PixelFormat) -> Self {
+    /// 依文件格式與儲存方式設定儲存位元組數與編碼(新圖層一律先是 8 位元的 sRGB 編碼)。
+    pub fn with_format(mut self, format: PixelFormat, light: crate::linear::Light) -> Self {
         self.bpp = storage_bpp(format);
+        self.raw = light.raw();
         self
     }
 
@@ -190,6 +194,11 @@ impl State {
         let l = self.layers.iter_mut().find(|l| l.id == id)?;
         l.generation = next_gen();
         Some(l)
+    }
+
+    /// 合成的空間與像素的儲存方式(見 `linear::Light`)。
+    pub fn light(&self) -> crate::linear::Light {
+        crate::linear::Light::of(self.blend_space, self.color_space.transfer)
     }
 
     pub fn index_of(&self, id: LayerId) -> Option<usize> {

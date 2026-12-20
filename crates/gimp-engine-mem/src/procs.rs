@@ -90,6 +90,8 @@ impl Procedure for GaussianBlur {
         if br == 0 {
             return Ok(vec![]);
         }
+        // 模糊永遠在線性光下算(GEGL `RaGaBaA float`);儲存是線性值時解碼是恆等。
+        let light = crate::linear::Light::of(gimp_engine::BlendSpace::Linear, cx.image.layer_color_space(layer)?.transfer);
         let bounds = cx.image.layer_rect(layer)?;
         let target = cx.region.map_or(bounds, |r| intersect(r, bounds));
         let tile = cx.image.tile_size() as i32;
@@ -138,7 +140,7 @@ impl Procedure for GaussianBlur {
                                 if cancelled() {
                                     return None;
                                 }
-                                let blurred = blur_premultiplied(input, br);
+                                let blurred = blur_premultiplied(input, br, light);
                                 let (ox, oy) = ((tile_rect.x - input_rect.x) as u32, (tile_rect.y - input_rect.y) as u32);
                                 let out = crop(&blurred, ox, oy, tile_rect.w, tile_rect.h);
                                 let n = done.fetch_add(1, std::sync::atomic::Ordering::Relaxed) + 1;
@@ -176,10 +178,10 @@ fn crop(src: &PixelBuffer, x: u32, y: u32, w: u32, h: u32) -> PixelBuffer {
 ///
 /// 色彩空間依 GEGL `operations/common/gblur-1d.c` 的 `prepare`(`RaGaBaA float`,不看文件的 `BlendSpace`)。
 /// 模糊核心本身未對齊:GEGL 是高斯(FIR / IIR,參數為 std-dev),這裡是三次方框近似。
-fn blur_premultiplied(src: &PixelBuffer, br: usize) -> PixelBuffer {
+fn blur_premultiplied(src: &PixelBuffer, br: usize, light: crate::linear::Light) -> PixelBuffer {
     let (w, h) = (src.size.w as usize, src.size.h as usize);
     let mut f: Vec<f32> = Vec::with_capacity(w * h * 4);
-    let (dec, enc) = (linear::decode_table(), linear::encode_table());
+    let (dec, enc) = (linear::decode_table(light), linear::encode_table(light));
     // 16 位元:同一套算式,取樣與 alpha 是 16 位元(alpha 的單位是 `amax`)。
     let deep = src.format == gimp_engine::PixelFormat::RGBA16;
     let amax = if deep { 65535.0 } else { 255.0 };
@@ -187,7 +189,7 @@ fn blur_premultiplied(src: &PixelBuffer, br: usize) -> PixelBuffer {
         for p in src.data.chunks_exact(8) {
             let v = |c: usize| u16::from_le_bytes([p[c * 2], p[c * 2 + 1]]);
             let a = v(3) as f32 / amax;
-            f.extend_from_slice(&[linear::decode16(v(0)) * a, linear::decode16(v(1)) * a, linear::decode16(v(2)) * a, v(3) as f32]);
+            f.extend_from_slice(&[linear::decode16(light, v(0)) * a, linear::decode16(light, v(1)) * a, linear::decode16(light, v(2)) * a, v(3) as f32]);
         }
     } else {
         for p in src.data.chunks_exact(4) {
@@ -206,7 +208,7 @@ fn blur_premultiplied(src: &PixelBuffer, br: usize) -> PixelBuffer {
         let inv = if a > 1e-6 { 1.0 / a } else { 0.0 };
         if deep {
             for c in 0..3 {
-                data.extend_from_slice(&linear::encode16(p[c] * inv).to_le_bytes());
+                data.extend_from_slice(&linear::encode16(light, p[c] * inv).to_le_bytes());
             }
             data.extend_from_slice(&((p[3] + 0.5).clamp(0.0, amax) as u16).to_le_bytes());
             continue;
@@ -394,7 +396,10 @@ impl Procedure for Offset {
             _ => default,
         };
         let fill = match args.get("color") {
-            Some(Value::Color(c)) => crate::apply::color_px(cx.image.layer_format(layer)?, *c),
+            Some(Value::Color(c)) => {
+                let light = crate::linear::Light::of(gimp_engine::BlendSpace::Linear, cx.image.layer_color_space(layer)?.transfer);
+                crate::apply::color_px(cx.image.layer_format(layer)?, light, *c)
+            }
             _ => vec![255; if cx.image.layer_format(layer)?.precision == gimp_engine::Precision::U8 { 4 } else { 8 }],
         };
         let bounds = cx.image.layer_rect(layer)?;
@@ -422,9 +427,9 @@ mod tests {
     fn blur_averages_in_linear_light() {
         let data: Vec<u8> = (0..100).flat_map(|x| if x < 50 { [0, 0, 0, 255] } else { [255; 4] }).collect();
         let src = PixelBuffer { size: gimp_engine::Size { w: 100, h: 1 }, format: gimp_engine::PixelFormat::RGBA8, data };
-        let out = blur_premultiplied(&src, 2);
+        let out = blur_premultiplied(&src, 2, crate::linear::Light::Srgb);
         let (left, right) = (out.data[49 * 4], out.data[50 * 4]);
-        let dec = linear::decode_table();
+        let dec = linear::decode_table(crate::linear::Light::Srgb);
         assert!((dec[left as usize] + dec[right as usize] - 1.0).abs() < 0.02, "light is conserved: {left} {right}");
         assert!(left > 128, "averaging encoded values would stay below the middle: {left}");
     }

@@ -10,7 +10,7 @@
 use std::sync::Arc;
 
 use gimp_engine::command::WandOptions;
-use gimp_engine::{BlendSpace, EngineError, LayerId, Point, Rect, Result, TileCoord};
+use gimp_engine::{EngineError, LayerId, Point, Rect, Result, TileCoord};
 use rayon::prelude::*;
 
 use crate::apply::intersect;
@@ -27,7 +27,7 @@ pub fn bucket_fill(
     color: &[u8],
     options: &WandOptions,
 ) -> Result<Option<Rect>> {
-    let linear_light = state.blend_space == BlendSpace::Linear;
+    let light = state.light();
     let layer = state.layer(id).ok_or_else(|| EngineError::NotAllowed("no such layer".into()))?;
     if layer.locked {
         return Err(EngineError::NotAllowed("layer is locked".into()));
@@ -87,7 +87,7 @@ pub fn bucket_fill(
                         continue;
                     }
                     let out = out.get_or_insert_with(|| layer.tiles.get(&c).map_or_else(|| vec![0; n * bpp], |d| d.to_vec()));
-                    paste(&mut out[i * bpp..i * bpp + bpp], color, mask[i], 0, linear_light);
+                    paste(&mut out[i * bpp..i * bpp + bpp], color, mask[i], 0, light);
                 }
             }
             let doc = Rect::new(part.x + layer.offset.x, part.y + layer.offset.y, part.w, part.h);

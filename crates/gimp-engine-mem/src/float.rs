@@ -19,6 +19,7 @@ use std::sync::Arc;
 use gimp_engine::{DocId, EngineError, LayerId, Point, Rect, Result, Size, TileCoord};
 use rayon::prelude::*;
 
+use crate::linear::Light;
 use crate::apply::intersect;
 use crate::flip::{paste, read_run};
 use crate::selection::Selection;
@@ -44,7 +45,7 @@ pub fn float_selection(
     layer: LayerId,
     new_id: LayerId,
     selection: Option<&Arc<Selection>>,
-    linear_light: bool,
+    light: Light,
 ) -> Result<Rect> {
     let selection_arc = selection.cloned();
     let selection = selection.map(|s| &**s);
@@ -111,7 +112,7 @@ pub fn float_selection(
                 mask_row(selection, src.offset.x + part.x, src.offset.y + y, &mut mask);
                 let row = ((y - c.ty * t) * t + part.x - c.tx * t) as usize * bpp;
                 for (px, &m) in out[row..row + part.w as usize * bpp].chunks_exact_mut(bpp).zip(&mask) {
-                    paste(px, &[0u8; 8][..bpp], 0, m, linear_light);
+                    paste(px, &[0u8; 8][..bpp], 0, m, light);
                 }
             }
             Some((c, (!out.iter().all(|&b| b == 0)).then(|| TileData::from(out))))
@@ -120,6 +121,7 @@ pub fn float_selection(
 
     let mut floated = Layer::new(new_id, "Floated Layer".into(), Size { w: area.w, h: area.h });
     floated.bpp = src.bpp;
+    floated.raw = src.raw;
     floated.offset = origin;
     floated.tiles = tiles;
     floated.floating_of = Some(layer);
@@ -146,7 +148,7 @@ pub fn float_selection(
 }
 
 /// 把浮動圖層疊回它附著的圖層(Normal,乘上圖層不透明度)並移除它;回傳改變的文件範圍。
-pub fn anchor(state: &mut State, doc: DocId, linear_light: bool) -> Result<Rect> {
+pub fn anchor(state: &mut State, doc: DocId, light: Light) -> Result<Rect> {
     let at = state.layers.iter().position(|l| l.floating_of.is_some()).ok_or_else(no_floating)?;
     let floating = state.layers[at].clone();
     let target_id = floating.floating_of.expect("found by floating_of");
@@ -174,7 +176,7 @@ pub fn anchor(state: &mut State, doc: DocId, linear_light: bool) -> Result<Rect>
                 read_run(&floating.tiles, part.x - (fo.x - to.x), y - (fo.y - to.y), &mut above, bpp);
                 let row = ((y - c.ty * t) * t + part.x - c.tx * t) as usize * bpp;
                 for (px, f) in out[row..row + above.len()].chunks_exact_mut(bpp).zip(above.chunks_exact(bpp)) {
-                    paste(px, f, opacity, 0, linear_light);
+                    paste(px, f, opacity, 0, light);
                 }
             }
             if out.iter().all(|&b| b == 0) {

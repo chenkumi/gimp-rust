@@ -125,6 +125,9 @@ pub trait ImageAccess {
     /// 儲存分塊邊長,由引擎決定(可能隨版本或圖層調整),**不可假設為固定值**。
     fn tile_size(&self) -> u32;
     fn layer_format(&self, layer: LayerId) -> Result<PixelFormat>;
+    /// 像素值的編碼:`ColorSpace::SRGB` 的圖層存 sRGB 編碼值(非線性精度),`LINEAR_SRGB` 存線性值(線性精度)。
+    /// 做混合、模糊、縮放這類要在線性光下計算的程序,要先依它解碼。
+    fn layer_color_space(&self, layer: LayerId) -> Result<crate::ColorSpace>;
     /// 圖層目前涵蓋的範圍(圖層座標)。
     fn layer_rect(&self, layer: LayerId) -> Result<Rect>;
 

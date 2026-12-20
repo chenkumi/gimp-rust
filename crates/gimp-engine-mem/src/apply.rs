@@ -1,6 +1,7 @@
 //! 把 `Command` 套用到工作副本(`Work`)。交易提交前,所有修改都只發生在這裡。
 
-use gimp_engine::BlendSpace;
+
+use crate::linear::Light;
 use crate::linear;
 use std::collections::BTreeMap;
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -145,16 +146,28 @@ pub fn gray_of(c: Rgba) -> Rgba {
 }
 
 /// 文件格式裡的顏色:灰階文件的像素一律 R = G = B,所以所有顏色的入口(筆刷、填色、新文件的背景)都經這裡。
-pub fn color_u8_in(format: gimp_engine::PixelFormat, c: Rgba) -> [u8; 4] {
-    color_u8(if format.is_gray() { gray_of(c) } else { c })
+pub fn color_u8_in(format: gimp_engine::PixelFormat, light: Light, c: Rgba) -> [u8; 4] {
+    color_u8(to_stored(light, if format.is_gray() { gray_of(c) } else { c }))
+}
+
+/// 顏色是以 sRGB 編碼選的;線性儲存的圖層要存線性值(alpha 不變)。
+fn to_stored(light: Light, c: Rgba) -> Rgba {
+    if !light.raw() {
+        return c;
+    }
+    let dec = |v: f32| {
+        let v = v.clamp(0.0, 1.0);
+        if v <= 0.040_45 { v / 12.92 } else { ((v + 0.055) / 1.055).powf(2.4) }
+    };
+    Rgba { r: dec(c.r), g: dec(c.g), b: dec(c.b), a: c.a }
 }
 
 /// 文件格式的一個像素的儲存位元組:8 位元是 RGBA8,16 位元是小端 RGBA16(都是非預乘、sRGB 編碼)。
-pub fn color_px(format: gimp_engine::PixelFormat, c: Rgba) -> Vec<u8> {
+pub fn color_px(format: gimp_engine::PixelFormat, light: Light, c: Rgba) -> Vec<u8> {
     if format.precision == gimp_engine::Precision::U8 {
-        return color_u8_in(format, c).to_vec();
+        return color_u8_in(format, light, c).to_vec();
     }
-    let c = if format.is_gray() { gray_of(c) } else { c };
+    let c = to_stored(light, if format.is_gray() { gray_of(c) } else { c });
     [c.r, c.g, c.b, c.a].iter().flat_map(|v| ((v.clamp(0.0, 1.0) * 65535.0 + 0.5) as u16).to_le_bytes()).collect()
 }
 
@@ -273,7 +286,7 @@ pub fn apply(work: &mut Work, cmd: Command, env: &Env<'_>) -> Result<CommandOutc
             if kind != LayerKind::Raster {
                 return Err(EngineError::NotAllowed("only raster layers are implemented".into()));
             }
-            let layer = Layer::new(work.new_layer_id(), name, work.state.size).with_format(work.state.format);
+            let layer = Layer::new(work.new_layer_id(), name, work.state.size).with_format(work.state.format, work.state.light());
             out.created_layers.push(layer.id);
             work.state.active = Some(layer.id);
             work.insert_at(layer, at, env.doc)?;
@@ -374,9 +387,9 @@ pub fn apply(work: &mut Work, cmd: Command, env: &Env<'_>) -> Result<CommandOutc
         // 有選取時先剪成浮動選取,變形與翻轉都作用在浮動圖層上(GIMP 的 `gimp_drawable_transform_paste`)。
         Command::Transform { layer, matrix, interpolation, .. } => {
             let layer = float_if_selected(work, env, layer, &mut out)?;
-            let linear_light = work.state.blend_space == BlendSpace::Linear;
+            let light = work.state.light();
             let l = work.state.layer_mut(layer).ok_or(EngineError::LayerNotFound(env.doc, layer))?;
-            let changed = crate::transform::transform_layer(l, None, &crate::transform::widen(matrix), interpolation, linear_light, None)?.0;
+            let changed = crate::transform::transform_layer(l, None, &crate::transform::widen(matrix), interpolation, light, None)?.0;
             if !changed.is_empty() {
                 // 圖層大小與位置可能改變。
                 work.structure_changed = true;
@@ -464,7 +477,7 @@ pub fn apply(work: &mut Work, cmd: Command, env: &Env<'_>) -> Result<CommandOutc
         }
         Command::BucketFill { layer, at, color, opacity, options, .. } => {
             work.layer(layer, env.doc)?;
-            let mut px = color_px(work.state.format, color);
+            let mut px = color_px(work.state.format, work.state.light(), color);
             // alpha 是每像素最後的 1 個(8 位元)或 2 個(16 位元)位元組。
             let opacity = opacity.clamp(0.0, 1.0);
             if px.len() == 8 {
@@ -486,9 +499,9 @@ pub fn apply(work: &mut Work, cmd: Command, env: &Env<'_>) -> Result<CommandOutc
                 l.doc_rect()
             };
             let sel = work.state.selection.clone();
-            let linear_light = work.state.blend_space == BlendSpace::Linear;
-            let px = color_px(work.state.format, color);
-            fill_layer(work.state.layer_mut(layer).expect("checked"), &px, sel.as_deref(), linear_light);
+            let light = work.state.light();
+            let px = color_px(work.state.format, work.state.light(), color);
+            fill_layer(work.state.layer_mut(layer).expect("checked"), &px, sel.as_deref(), light);
             work.mark_dirty(rect);
         }
         Command::ApplyFilter { layer, filter, region, .. } => {
@@ -532,8 +545,8 @@ pub fn apply(work: &mut Work, cmd: Command, env: &Env<'_>) -> Result<CommandOutc
 fn float_selection(work: &mut Work, env: &Env<'_>, layer: LayerId) -> Result<LayerId> {
     let id = work.new_layer_id();
     let selection = work.state.selection.clone();
-    let linear_light = work.state.blend_space == BlendSpace::Linear;
-    let rect = crate::float::float_selection(&mut work.state, env.doc, layer, id, selection.as_ref(), linear_light)?;
+    let light = work.state.light();
+    let rect = crate::float::float_selection(&mut work.state, env.doc, layer, id, selection.as_ref(), light)?;
     if work.state.selection.take().is_some() {
         work.selection_changed = true;
     }
@@ -624,15 +637,15 @@ fn anchor_floating(work: &mut Work, env: &Env<'_>) -> Result<bool> {
     if !crate::float::has_floating(&work.state) {
         return Ok(false);
     }
-    let linear_light = work.state.blend_space == BlendSpace::Linear;
-    let rect = crate::float::anchor(&mut work.state, env.doc, linear_light)?;
+    let light = work.state.light();
+    let rect = crate::float::anchor(&mut work.state, env.doc, light)?;
     work.mark_dirty(rect);
     work.mark_structure();
     Ok(true)
 }
 
 /// `px` 是一個像素的儲存位元組(`Layer::bpp` 個:RGBA8 或小端 RGBA16)。
-fn fill_layer(layer: &mut Layer, px: &[u8], sel: Option<&Selection>, linear_light: bool) {
+fn fill_layer(layer: &mut Layer, px: &[u8], sel: Option<&Selection>, light: Light) {
     let bpp = layer.bpp;
     debug_assert_eq!(px.len(), bpp);
     let (w, h) = (layer.size.w as i32, layer.size.h as i32);
@@ -663,9 +676,9 @@ fn fill_layer(layer: &mut Layer, px: &[u8], sel: Option<&Selection>, linear_ligh
                 s.fill_mask(doc, &mut mask);
                 let old = layer.tiles.get(&coord).map(|t| &t[..]);
                 if bpp == 8 {
-                    crate::selection::blend_tile16(old, &fresh, &mask, linear_light)
+                    crate::selection::blend_tile16(old, &fresh, &mask, light)
                 } else {
-                    blend_tile(old, &fresh, &mask, linear_light)
+                    blend_tile(old, &fresh, &mask, light)
                 }
             }
         };
@@ -733,6 +746,11 @@ impl ImageAccess for WorkImage<'_> {
         Ok(self.work.state.format)
     }
 
+    fn layer_color_space(&self, layer: LayerId) -> Result<gimp_engine::ColorSpace> {
+        self.layer(layer)?;
+        Ok(self.work.state.color_space)
+    }
+
     fn layer_rect(&self, layer: LayerId) -> Result<Rect> {
         Ok(self.layer(layer)?.local_rect())
     }
@@ -750,7 +768,7 @@ impl ImageAccess for WorkImage<'_> {
     }
 
     fn write_tile(&mut self, layer: LayerId, tile: &PixelTile) -> Result<()> {
-        let linear_light = self.work.state.blend_space == BlendSpace::Linear;
+        let light = self.work.state.light();
         let sel = self.work.state.selection.clone();
         let l = self.work.state.layer_mut(layer).ok_or(EngineError::LayerNotFound(DocId(0), layer))?;
         if tile.data.len() != (STORE_TILE * STORE_TILE) as usize * l.bpp {
@@ -770,9 +788,9 @@ impl ImageAccess for WorkImage<'_> {
                 }
                 let old = l.tiles.get(&tile.coord).map(|t| &t[..]);
                 let blended = if l.bpp == 8 {
-                    crate::selection::blend_tile16(old, &tile.data, &mask, linear_light)
+                    crate::selection::blend_tile16(old, &tile.data, &mask, light)
                 } else {
-                    blend_tile(old, &tile.data, &mask, linear_light)
+                    blend_tile(old, &tile.data, &mask, light)
                 };
                 l.tiles.insert(tile.coord, Arc::from(blended));
             }
@@ -803,7 +821,7 @@ impl ImageAccess for WorkImage<'_> {
 
     fn write_region(&mut self, layer: LayerId, at: Point, pixels: &PixelBuffer) -> Result<()> {
         let region = Rect::new(at.x, at.y, pixels.size.w, pixels.size.h);
-        let linear_light = self.work.state.blend_space == BlendSpace::Linear;
+        let light = self.work.state.light();
         let sel = self.work.state.selection.clone();
         let l = self.work.state.layer_mut(layer).ok_or(EngineError::LayerNotFound(DocId(0), layer))?;
         let bpp = l.bpp;
@@ -839,7 +857,7 @@ impl ImageAccess for WorkImage<'_> {
                         let (d, s2) = (dst + k * bpp, src + k * bpp);
                         if bpp == 8 {
                             let rd = |b: &[u8]| -> [u16; 4] { std::array::from_fn(|c| u16::from_le_bytes([b[c * 2], b[c * 2 + 1]])) };
-                            let r = crate::selection::blend_px16(rd(&tile[d..d + 8]), rd(&pixels.data[s2..s2 + 8]), mask[mrow + k], linear_light);
+                            let r = crate::selection::blend_px16(rd(&tile[d..d + 8]), rd(&pixels.data[s2..s2 + 8]), mask[mrow + k], light);
                             for c in 0..4 {
                                 tile[d + c * 2..d + c * 2 + 2].copy_from_slice(&r[c].to_le_bytes());
                             }
@@ -849,7 +867,7 @@ impl ImageAccess for WorkImage<'_> {
                             [tile[d], tile[d + 1], tile[d + 2], tile[d + 3]],
                             [pixels.data[s2], pixels.data[s2 + 1], pixels.data[s2 + 2], pixels.data[s2 + 3]],
                             mask[mrow + k],
-                            linear_light,
+                            light,
                         );
                         tile[d..d + 4].copy_from_slice(&r);
                     }
@@ -879,19 +897,19 @@ fn stroke_segment(work: &mut Work, samples: &[StrokeSample], doc: DocId) -> Resu
         return Err(EngineError::NotAllowed("no stroke in progress".into()));
     };
     let sel = work.state.selection.clone();
-    let linear_light_doc = work.state.blend_space == BlendSpace::Linear;
+    let light_doc = work.state.light();
     let format = work.state.format;
     let result = (|| -> Result<()> {
         let layer = work.state.layer_mut(stroke.layer).ok_or(EngineError::LayerNotFound(doc, stroke.layer))?;
         let off = layer.offset;
         let mut dirty: Option<Rect> = None;
-        let rgba = color_u8_in(format, stroke.brush.color);
+        let rgba = color_u8_in(format, light_doc, stroke.brush.color);
         // 16 位元圖層的顏色(8 位元圖層不用)。
         let rgba16: [u16; 4] = {
-            let px = color_px(format, stroke.brush.color);
+            let px = color_px(format, light_doc, stroke.brush.color);
             std::array::from_fn(|c| px.get(c * 2..c * 2 + 2).map_or(0, |b| u16::from_le_bytes([b[0], b[1]])))
         };
-        let linear_light = linear_light_doc;
+        let light = light_doc;
         for s in samples {
             let (x, y) = (s.pos.0 - off.x as f32, s.pos.1 - off.y as f32);
             let pressure = s.pressure.clamp(0.0, 1.0);
@@ -967,7 +985,7 @@ fn stroke_segment(work: &mut Work, samples: &[StrokeSample], doc: DocId) -> Resu
                         }
                     };
                     let tiles = &mut stroke.tiles;
-                    dirty = union(dirty, stamp(layer, tiles, cx as f32, cy as f32, &mut cache.1, &stroke.brush, rgba, rgba16, sel.as_deref(), linear_light));
+                    dirty = union(dirty, stamp(layer, tiles, cx as f32, cy as f32, &mut cache.1, &stroke.brush, rgba, rgba16, sel.as_deref(), light));
                     stroke.stamps[slot] = Some(cache);
                 }
             }
@@ -996,7 +1014,7 @@ fn stamp(
     rgba: [u8; 4],
     rgba16: [u16; 4],
     sel: Option<&Selection>,
-    linear_light: bool,
+    light: Light,
 ) -> Option<Rect> {
     let off = layer.offset;
     let deep = layer.bpp == 8;
@@ -1056,7 +1074,7 @@ fn stamp(
                         (Some(p), Some((ux, uy))) => {
                             let (px, py) = ((x - ux).clamp(0, p.w as i32 - 1) as usize, (y - uy).clamp(0, p.h as i32 - 1) as usize);
                             let o = (py * p.w + px) * 3;
-                            [p.data[o] as u16 * 257, p.data[o + 1] as u16 * 257, p.data[o + 2] as u16 * 257, 65535]
+                            [linear::stored16(light, p.data[o]), linear::stored16(light, p.data[o + 1]), linear::stored16(light, p.data[o + 2]), 65535]
                         }
                         _ => rgba16,
                     };
@@ -1066,7 +1084,7 @@ fn stamp(
                     } else if a > 0.0 {
                         let oa = a + da * (1.0 - a);
                         for c in 0..3 {
-                            out[c] = linear::over_straight16(old[c], src[c], a, da, oa);
+                            out[c] = linear::over_straight16(light, old[c], src[c], a, da, oa);
                         }
                         out[3] = (oa * 65535.0 + 0.5) as u16;
                     }
@@ -1091,7 +1109,7 @@ fn stamp(
                     (Some(p), Some((ux, uy))) => {
                         let (px, py) = ((x - ux).clamp(0, p.w as i32 - 1) as usize, (y - uy).clamp(0, p.h as i32 - 1) as usize);
                         let o = (py * p.w + px) * 3;
-                        [p.data[o], p.data[o + 1], p.data[o + 2], 255]
+                        [linear::stored8(light, p.data[o]), linear::stored8(light, p.data[o + 1]), linear::stored8(light, p.data[o + 2]), 255]
                     }
                     _ => rgba,
                 };
@@ -1102,8 +1120,8 @@ fn stamp(
                     for c in 0..3 {
                         let dc = old[c] as f32;
                         let sc = rgba[c] as f32;
-                        tile[i + c] = if linear_light {
-                            linear::over_straight(old[c], rgba[c], a, da, oa)
+                        tile[i + c] = if light.on() {
+                            linear::over_straight(light, old[c], rgba[c], a, da, oa)
                         } else {
                             ((sc * a + dc * da * (1.0 - a)) / oa.max(1e-6) + 0.5) as u8
                         };

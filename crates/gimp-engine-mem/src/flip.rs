@@ -10,6 +10,7 @@ use std::sync::Arc;
 use gimp_engine::{EngineError, Rect, Result, TileCoord};
 use rayon::prelude::*;
 
+use crate::linear::Light;
 use crate::apply::intersect;
 use crate::linear;
 use crate::state::{Layer, TileData, STORE_TILE};
@@ -57,7 +58,7 @@ pub(crate) fn read_run(tiles: &HashMap<TileCoord, TileData>, x: i32, y: i32, out
 }
 
 /// `paste` 的 16 位元版(小端 RGBA16;遮罩仍是 8 位元)。
-fn paste16(dst: &mut [u8], float: &[u8], from_mask: u8, to_mask: u8, linear_light: bool) {
+fn paste16(dst: &mut [u8], float: &[u8], from_mask: u8, to_mask: u8, light: Light) {
     let rd = |p: &[u8], c: usize| u16::from_le_bytes([p[c * 2], p[c * 2 + 1]]);
     let part = |a: u16, m: u8| ((a as u32 * m as u32 + 127) / 255) as u16;
     let (fa, ba) = (part(rd(float, 3), from_mask), part(rd(dst, 3), 255 - to_mask));
@@ -70,8 +71,8 @@ fn paste16(dst: &mut [u8], float: &[u8], from_mask: u8, to_mask: u8, linear_ligh
         let (a, da) = (fa as f32 / 65535.0, ba as f32 / 65535.0);
         let oa = a + da * (1.0 - a);
         for c in 0..3 {
-            out[c] = if linear_light {
-                linear::over_straight16(out[c], rd(float, c), a, da, oa)
+            out[c] = if light.on() {
+                linear::over_straight16(light, out[c], rd(float, c), a, da, oa)
             } else {
                 ((rd(float, c) as f32 * a + out[c] as f32 * da * (1.0 - a)) / oa + 0.5) as u16
             };
@@ -128,9 +129,9 @@ fn as_pixels(bytes: &mut [u8]) -> &mut [[u8; 4]] {
 }
 
 /// `dst` 先被剪掉 `to_mask` 的部分,再把浮動像素(`float` 乘上 `from_mask`)以 Normal 疊上去(非預乘 RGBA8,或 8 位元組的 RGBA16)。
-pub(crate) fn paste(dst: &mut [u8], float: &[u8], from_mask: u8, to_mask: u8, linear_light: bool) {
+pub(crate) fn paste(dst: &mut [u8], float: &[u8], from_mask: u8, to_mask: u8, light: Light) {
     if dst.len() == 8 {
-        return paste16(dst, float, from_mask, to_mask, linear_light);
+        return paste16(dst, float, from_mask, to_mask, light);
     }
     let part = |a: u8, m: u8| ((a as u32 * m as u32 + 127) / 255) as u8;
     let (fa, ba) = (part(float[3], from_mask), part(dst[3], 255 - to_mask));
@@ -143,8 +144,8 @@ pub(crate) fn paste(dst: &mut [u8], float: &[u8], from_mask: u8, to_mask: u8, li
         let (a, da) = (fa as f32 / 255.0, ba as f32 / 255.0);
         let oa = a + da * (1.0 - a);
         for c in 0..3 {
-            dst[c] = if linear_light {
-                linear::over_straight(dst[c], float[c], a, da, oa)
+            dst[c] = if light.on() {
+                linear::over_straight(light, dst[c], float[c], a, da, oa)
             } else {
                 ((float[c] as f32 * a + dst[c] as f32 * da * (1.0 - a)) / oa + 0.5) as u8
             };

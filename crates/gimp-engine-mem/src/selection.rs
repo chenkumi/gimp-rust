@@ -16,6 +16,7 @@
 //!   完全透明的像素預設不選,起點是透明時改比 alpha,抗鋸齒在 1.0 到 1.5 倍門檻之間線性漸層,見 [`Selection::wand`]。
 //! - 選取的組合:`gimp_gegl_mask_combine_buffer`:加 = 相加截斷、減 = 相減截斷、交集 = 取小,見 [`Selection::combine`]。
 
+use crate::linear::Light;
 use crate::linear;
 use rayon::prelude::*;
 use std::collections::{HashMap, HashSet};
@@ -1051,7 +1052,7 @@ impl PixelSource for LayerPixels<'_> {
             Some(t) => {
                 let bpp = self.layer.bpp;
                 let i = (y.rem_euclid(T) * T + x.rem_euclid(T)) as usize * bpp;
-                crate::px8(&t[i..i + bpp])
+                crate::px8(&t[i..i + bpp], self.layer.raw)
             }
         })
     }
@@ -1081,8 +1082,8 @@ impl PixelSource for FlatPixels<'_> {
 // ───────────────────────── 寫入時依遮罩混合 ─────────────────────────
 
 /// 以遮罩值 `m`(0–255)在 `old` 與 `new` 之間混合(非預乘 RGBA8,用預乘值內插,所以半透明邊緣的顏色是對的)。
-/// `linear_light` 時顏色在線性光下內插(GIMP 的 `REPLACE` 模式,`gimp-layer-modes.c`)。
-pub fn blend_px(old: [u8; 4], new: [u8; 4], m: u8, linear_light: bool) -> [u8; 4] {
+/// `light` 時顏色在線性光下內插(GIMP 的 `REPLACE` 模式,`gimp-layer-modes.c`)。
+pub fn blend_px(old: [u8; 4], new: [u8; 4], m: u8, light: Light) -> [u8; 4] {
     if m == 255 {
         return new;
     }
@@ -1097,8 +1098,8 @@ pub fn blend_px(old: [u8; 4], new: [u8; 4], m: u8, linear_light: bool) -> [u8; 4
     let mut out = [0u8; 4];
     out[3] = a as u8;
     for c in 0..3 {
-        if linear_light {
-            out[c] = linear::mix(old[c], new[c], ao * (255 - m), an * m);
+        if light.on() {
+            out[c] = linear::mix(light, old[c], new[c], ao * (255 - m), an * m);
             continue;
         }
         let num = old[c] as u32 * ao * (255 - m) + new[c] as u32 * an * m;
@@ -1108,7 +1109,7 @@ pub fn blend_px(old: [u8; 4], new: [u8; 4], m: u8, linear_light: bool) -> [u8; 4
 }
 
 /// `blend_px` 的 16 位元版(RGBA16 非預乘,`mask` 仍是 0–255)。
-pub fn blend_px16(old: [u16; 4], new: [u16; 4], m: u8, linear_light: bool) -> [u16; 4] {
+pub fn blend_px16(old: [u16; 4], new: [u16; 4], m: u8, light: Light) -> [u16; 4] {
     if m == 255 {
         return new;
     }
@@ -1123,8 +1124,8 @@ pub fn blend_px16(old: [u16; 4], new: [u16; 4], m: u8, linear_light: bool) -> [u
     let mut out = [0u16; 4];
     out[3] = a as u16;
     for c in 0..3 {
-        out[c] = if linear_light {
-            linear::mix16(old[c], new[c], ao * (255 - m), an * m)
+        out[c] = if light.on() {
+            linear::mix16(light, old[c], new[c], ao * (255 - m), an * m)
         } else {
             let num = old[c] as u64 * ao * (255 - m) + new[c] as u64 * an * m;
             ((num + 255 * a / 2) / (255 * a)).min(65535) as u16
@@ -1134,7 +1135,7 @@ pub fn blend_px16(old: [u16; 4], new: [u16; 4], m: u8, linear_light: bool) -> [u
 }
 
 /// `blend_tile` 的 16 位元版:分塊是 `N` 個像素 × 8 位元組。
-pub fn blend_tile16(old: Option<&[u8]>, new: &[u8], mask: &[u8], linear_light: bool) -> Vec<u8> {
+pub fn blend_tile16(old: Option<&[u8]>, new: &[u8], mask: &[u8], light: Light) -> Vec<u8> {
     if mask.iter().all(|&m| m == 255) {
         return new.to_vec();
     }
@@ -1148,7 +1149,7 @@ pub fn blend_tile16(old: Option<&[u8]>, new: &[u8], mask: &[u8], linear_light: b
             continue;
         }
         let p = i * 8;
-        let r = blend_px16(px(&out[p..p + 8]), px(&new[p..p + 8]), m, linear_light);
+        let r = blend_px16(px(&out[p..p + 8]), px(&new[p..p + 8]), m, light);
         for c in 0..4 {
             out[p + c * 2..p + c * 2 + 2].copy_from_slice(&r[c].to_le_bytes());
         }
@@ -1158,7 +1159,7 @@ pub fn blend_tile16(old: Option<&[u8]>, new: &[u8], mask: &[u8], linear_light: b
 
 /// 一整個儲存分塊的混合:`mask` 是這個分塊覆蓋的文件範圍內的遮罩(`N` 個位元組)。
 /// `old = None` 視為全透明。全部為 255 時直接回傳 `new`,全部為 0 時回傳 `old`。
-pub fn blend_tile(old: Option<&[u8]>, new: &[u8], mask: &[u8], linear_light: bool) -> Vec<u8> {
+pub fn blend_tile(old: Option<&[u8]>, new: &[u8], mask: &[u8], light: Light) -> Vec<u8> {
     if mask.iter().all(|&m| m == 255) {
         return new.to_vec();
     }
@@ -1171,7 +1172,7 @@ pub fn blend_tile(old: Option<&[u8]>, new: &[u8], mask: &[u8], linear_light: boo
             continue;
         }
         let p = i * 4;
-        let r = blend_px([out[p], out[p + 1], out[p + 2], out[p + 3]], [new[p], new[p + 1], new[p + 2], new[p + 3]], m, linear_light);
+        let r = blend_px([out[p], out[p + 1], out[p + 2], out[p + 3]], [new[p], new[p + 1], new[p + 2], new[p + 3]], m, light);
         out[p..p + 4].copy_from_slice(&r);
     }
     out
@@ -1616,12 +1617,12 @@ mod tests {
     #[test]
     fn blend_px_interpolates_in_premultiplied_space() {
         let (old, new) = ([10, 20, 30, 255], [200, 100, 50, 255]);
-        assert_eq!(blend_px(old, new, 0, false), old);
-        assert_eq!(blend_px(old, new, 255, false), new);
-        assert_eq!(blend_px([0, 0, 0, 255], [255; 4], 128, true), [188, 188, 188, 255]);
-        let mid = blend_px(old, new, 128, false);
+        assert_eq!(blend_px(old, new, 0, Light::Off), old);
+        assert_eq!(blend_px(old, new, 255, Light::Off), new);
+        assert_eq!(blend_px([0, 0, 0, 255], [255; 4], 128, Light::Srgb), [188, 188, 188, 255]);
+        let mid = blend_px(old, new, 128, Light::Off);
         assert!(mid[0] > 100 && mid[0] < 110 && mid[3] == 255, "{mid:?}");
-        let over_clear = blend_px([0, 0, 0, 0], [200, 100, 50, 255], 128, false);
+        let over_clear = blend_px([0, 0, 0, 0], [200, 100, 50, 255], 128, Light::Off);
         assert_eq!(&over_clear[..3], &[200, 100, 50], "colour must not be darkened by the transparent backdrop");
         assert!((over_clear[3] as i32 - 128).abs() <= 1);
     }

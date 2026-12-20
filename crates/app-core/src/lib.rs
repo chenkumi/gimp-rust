@@ -480,14 +480,14 @@ impl Session {
     }
 
     /// A blank document for File > New: `bg` fills the Background layer (`None` = transparent); `format` is `RGBA8` or `GRAY_A8`.
-    pub fn new_blank(size: (u32, u32), resolution: gimp_engine::Resolution, unit: gimp_engine::Unit, bg: Option<Rgba>, format: PixelFormat) -> Self {
+    pub fn new_blank(size: (u32, u32), resolution: gimp_engine::Resolution, unit: gimp_engine::Unit, bg: Option<Rgba>, format: PixelFormat, color_space: ColorSpace) -> Self {
         let engine = MemEngine::new();
         let events = engine.subscribe(SubscribeOptions { capacity: 4096 });
         let doc = engine
             .execute(Command::NewDocument {
                 size: Size { w: size.0, h: size.1 },
                 format,
-                color_space: ColorSpace::SRGB,
+                color_space,
                 blend_space: BlendSpace::Linear,
                 background: bg,
                 resolution,

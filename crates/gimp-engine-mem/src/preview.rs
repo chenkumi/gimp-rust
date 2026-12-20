@@ -15,6 +15,7 @@ use gimp_engine::render::{DisplayTileKey, RenderBatch, RenderRequest, RenderedTi
 use gimp_engine::{BlendSpace, DisplayFormat, Interpolation, LayerId, Point, Rect, Revision, Size, TileCoord};
 use rayon::prelude::*;
 
+use crate::linear::Light;
 use crate::apply::intersect;
 use crate::composite::{compose_tile, level_dim, next_version, pool, CachedTile, DISPLAY_TILE};
 use crate::linear;
@@ -131,7 +132,7 @@ impl MovePreview {
     /// 把整份狀態縮到 `level`,讓一般的分塊合成可以直接用。
     fn shadow(&mut self, st: &State, level: u8) -> State {
         let factor = 1u32 << level;
-        let linear_light = st.blend_space == BlendSpace::Linear;
+        let light = st.light();
         let layers = st
             .layers
             .iter()
@@ -143,7 +144,7 @@ impl MovePreview {
                         Arc::new(match factor {
                             _ if !l.visible => HashMap::new(),
                             1 => l.tiles.clone(),
-                            _ => shrink(l, factor, linear_light),
+                            _ => shrink(l, factor, light),
                         })
                     })
                     .clone();
@@ -177,7 +178,7 @@ fn apply_transform(
 ) {
     let f = (1u32 << level) as f64;
     let factor = 1i32 << level;
-    let (size, linear_light) = (shadow.size, full.blend_space == BlendSpace::Linear);
+    let (size, light) = (shadow.size, full.light());
     let clip = Rect::new(region.x / factor, region.y / factor, level_dim(region.w, level) + 1, level_dim(region.h, level) + 1);
     let clip = intersect(clip, Rect::new(0, 0, size.w, size.h));
     let Some(at) = shadow.layers.iter().position(|l| l.id == layer) else { return };
@@ -199,13 +200,13 @@ fn apply_transform(
     });
     // 失敗(鎖定、退化…)就照原樣顯示;套用時引擎會回報原因。
     // 有選取時,變形後的像素在另一個浮動圖層裡,疊在原圖層正上方(與提交時先浮動再變形相同)。
-    if let Ok((_, Some(floated))) = transform_layer(l, mask, &m, interpolation, linear_light, Some(clip)) {
+    if let Ok((_, Some(floated))) = transform_layer(l, mask, &m, interpolation, light, Some(clip)) {
         shadow.layers.insert(at, floated);
     }
 }
 
 /// 圖層的分塊以 `factor`×`factor` 平均縮小(非預乘 RGBA8;顏色依 alpha 加權,線性光文件在線性值上平均)。
-fn shrink(layer: &Layer, factor: u32, linear_light: bool) -> HashMap<TileCoord, TileData> {
+fn shrink(layer: &Layer, factor: u32, light: Light) -> HashMap<TileCoord, TileData> {
     let f = factor as i32;
     let mut targets: Vec<TileCoord> = layer.tiles.keys().map(|c| TileCoord { tx: c.tx.div_euclid(f), ty: c.ty.div_euclid(f) }).collect();
     targets.sort_by_key(|c| (c.ty, c.tx));
@@ -228,7 +229,7 @@ fn shrink(layer: &Layer, factor: u32, linear_light: bool) -> HashMap<TileCoord, 
                                     src[row..row + factor * 4].chunks_exact(4)
                                 });
                                 let at = ((sy * part + y) * size + sx * part + x) * 4;
-                                linear::average_straight(&mut out[at..at + 4], block, factor * factor, linear_light);
+                                linear::average_straight(&mut out[at..at + 4], block, factor * factor, light);
                             }
                         }
                     }

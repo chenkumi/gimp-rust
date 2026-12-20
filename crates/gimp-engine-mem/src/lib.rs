@@ -290,7 +290,7 @@ impl MemEngine {
                 if let Some(tile) = layer.tiles.get(&coord) {
                     let src = ((ly % STORE_TILE * STORE_TILE + lx % STORE_TILE) as usize) * layer.bpp;
                     let dst = ((y * w + x) * 4) as usize;
-                    pixels[dst..dst + 4].copy_from_slice(&px8(&tile[src..src + layer.bpp]));
+                    pixels[dst..dst + 4].copy_from_slice(&px8(&tile[src..src + layer.bpp], layer.raw));
                 }
             }
         }
@@ -316,7 +316,7 @@ impl MemEngine {
                 let Some(tile) = l.tiles.get(&TileCoord { tx: (lx / s) as _, ty: (ly / s) as _ }) else { continue };
                 let src = (((ly % s) * s + lx % s) as usize) * l.bpp;
                 let dst = ((y * region.w as i32 + x) * 4) as usize;
-                data[dst..dst + 4].copy_from_slice(&px8(&tile[src..src + l.bpp]));
+                data[dst..dst + 4].copy_from_slice(&px8(&tile[src..src + l.bpp], l.raw));
             }
         }
         Ok((PixelBuffer { size: Size { w: region.w, h: region.h }, format: gimp_engine::PixelFormat::RGBA8, data }, bounds))
@@ -575,6 +575,15 @@ impl Inner {
                     }
                     _ => return Err(EngineError::NotAllowed("only 8-bit and 16-bit integer images are implemented".into())),
                 }
+                // 儲存的傳遞函數:sRGB(非線性)或線性;線性儲存只配線性光合成。
+                match color_space.transfer {
+                    gimp_engine::TransferFunction::Srgb => {}
+                    gimp_engine::TransferFunction::Linear if blend_space == gimp_engine::BlendSpace::Linear => {}
+                    gimp_engine::TransferFunction::Linear => {
+                        return Err(EngineError::NotAllowed("linear-light storage only supports linear-light blending".into()))
+                    }
+                    _ => return Err(EngineError::NotAllowed("only sRGB and linear transfer functions are implemented".into())),
+                }
                 let mut st = State {
                     name: "Untitled".into(),
                     size,
@@ -589,9 +598,9 @@ impl Inner {
                     resolution,
                     unit,
                 };
-                let mut bg = Layer::new(LayerId(1), "Background".into(), size).with_format(format);
+                let mut bg = Layer::new(LayerId(1), "Background".into(), size).with_format(format, st.light());
                 if let Some(c) = background {
-                    let px = apply::color_px(format, c);
+                    let px = apply::color_px(format, st.light(), c);
                     for coord in Layer::coords_in(bg.local_rect()) {
                         let t = bg.tile_for_write(coord);
                         // 8 位元用固定長度的複製(編譯成一個 32 位元寫入),比變長的快很多。
@@ -767,11 +776,13 @@ fn diff_dirty(old: &State, new: &State) -> Option<Rect> {
 }
 
 /// 一個儲存像素(RGBA8 或小端 RGBA16)的 8 位元視圖:檢色與縮圖用,16 位元圖層在這裡降成 8 位元。
-pub(crate) fn px8(p: &[u8]) -> [u8; 4] {
+pub(crate) fn px8(p: &[u8], raw: bool) -> [u8; 4] {
+    let light = if raw { linear::Light::Raw } else { linear::Light::Srgb };
     if p.len() == 4 {
-        return [p[0], p[1], p[2], p[3]];
+        return [linear::view8(light, p[0]), linear::view8(light, p[1]), linear::view8(light, p[2]), p[3]];
     }
-    std::array::from_fn(|c| ((u16::from_le_bytes([p[c * 2], p[c * 2 + 1]]) as u32 * 255 + 32767) / 65535) as u8)
+    let v = |c: usize| u16::from_le_bytes([p[c * 2], p[c * 2 + 1]]);
+    [linear::view8_from16(light, v(0)), linear::view8_from16(light, v(1)), linear::view8_from16(light, v(2)), ((v(3) as u32 * 255 + 32767) / 65535) as u8]
 }
 
 /// 存檔與匯出把每張圖層與整張圖攤成 RGBA8 緩衝區,位元組數用 `u32` 計(XCF 的寫入端也是):放不下就先報錯。
@@ -813,7 +824,8 @@ fn flatten16(st: &State) -> PixelBuffer {
             let c = composite::compose_tile(st, tx, ty, false, None, Some(end));
             let acc = c.snapshot.expect("a snapshot was asked for");
             let mut out = vec![0u8; (c.w * c.h * 8) as usize];
-            linear::to_rgba16(&mut out, &acc);
+            // 匯出與檢色要的是 sRGB 編碼的結果,不管文件怎麼儲存(累加器永遠是線性的)。
+            linear::to_rgba16(linear::Light::Srgb, &mut out, &acc);
             for y in 0..c.h {
                 let s = (y * c.w * 8) as usize;
                 let d = (((ty * DISPLAY_TILE + y) * w + tx * DISPLAY_TILE) * 8) as usize;
@@ -829,7 +841,7 @@ fn flatten16(st: &State) -> PixelBuffer {
 pub(crate) fn flatten8(st: &State) -> PixelBuffer {
     let mut flat = flatten(st);
     if flat.format == gimp_engine::PixelFormat::RGBA16 {
-        flat.data = flat.data.chunks_exact(8).flat_map(px8).collect();
+        flat.data = flat.data.chunks_exact(8).flat_map(|p| px8(p, false)).collect();
         flat.format = gimp_engine::PixelFormat::RGBA8;
     }
     flat
@@ -889,7 +901,7 @@ fn state_from_loaded(img: LoadedImage) -> Result<State> {
         let LoadedContent::Raster(buf) = l.content else {
             return Err(EngineError::NotAllowed("the in-memory engine only supports raster layers".into()));
         };
-        let mut layer = Layer::new(LayerId(i as u64 + 1), l.name, buf.size).with_format(st.format);
+        let mut layer = Layer::new(LayerId(i as u64 + 1), l.name, buf.size).with_format(st.format, st.light());
         layer.visible = l.visible;
         layer.locked = l.locked;
         layer.opacity = l.opacity;

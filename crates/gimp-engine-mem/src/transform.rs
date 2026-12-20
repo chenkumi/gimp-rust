@@ -17,6 +17,7 @@ use std::collections::HashMap;
 use gimp_engine::{Affine, EngineError, Interpolation, Point, Rect, Result, Size, TileCoord};
 use rayon::prelude::*;
 
+use crate::linear::Light;
 use crate::apply::intersect;
 use crate::flip::paste;
 use crate::linear;
@@ -63,7 +64,7 @@ struct Source {
     /// 每像素位元組數(4 或 8)。
     bpp: usize,
     /// 16 位元來源是否解碼成線性光。
-    linear: bool,
+    light: Light,
     data: Vec<u8>,
     w: i32,
     h: i32,
@@ -82,7 +83,7 @@ impl Source {
         if self.bpp == 8 {
             let v = |c: usize| u16::from_le_bytes([p[c * 2], p[c * 2 + 1]]);
             let a = v(3) as f32 / 65535.0;
-            let col = |c: usize| if self.linear { linear::decode16(v(c)) } else { v(c) as f32 / 65535.0 } * a;
+            let col = |c: usize| if self.light.on() { linear::decode16(self.light, v(c)) } else { v(c) as f32 / 65535.0 } * a;
             return [col(0), col(1), col(2), a];
         }
         let a = p[3] as f32 / 255.0;
@@ -137,7 +138,7 @@ fn cubic_kernel(x: f32) -> f32 {
 }
 
 /// 把 `layer` 的 `area`(圖層座標)讀成連續緩衝區;有遮罩時 alpha 乘上遮罩。
-fn read_source(layer: &Layer, area: Rect, mask: Option<&Mask>, linear_light: bool) -> Source {
+fn read_source(layer: &Layer, area: Rect, mask: Option<&Mask>, light: Light) -> Source {
     let (w, h) = (area.w as usize, area.h as usize);
     let bpp = layer.bpp;
     let mut data = vec![0u8; w * h * bpp];
@@ -168,13 +169,13 @@ fn read_source(layer: &Layer, area: Rect, mask: Option<&Mask>, linear_light: boo
             }
         }
     });
-    let decode = std::array::from_fn(|i| if linear_light { linear::decode(i as u8) } else { i as f32 / 255.0 });
-    Source { bpp, linear: linear_light, data, w: w as i32, h: h as i32, decode }
+    let decode = std::array::from_fn(|i| if light.on() { linear::decode(light, i as u8) } else { i as f32 / 255.0 });
+    Source { bpp, light, data, w: w as i32, h: h as i32, decode }
 }
 
 /// 目的像素(文件座標)的顏色;`m` 把文件座標映到來源緩衝區座標。
 /// 回傳的 `[u8; 8]` 只有前 `src.bpp` 個位元組有意義。
-fn render(src: &Source, m: &[f64; 6], x: i32, y: i32, interpolation: Interpolation, linear_light: bool) -> [u8; 8] {
+fn render(src: &Source, m: &[f64; 6], x: i32, y: i32, interpolation: Interpolation, light: Light) -> [u8; 8] {
     let (dx, dy) = (x as f64 + 0.5, y as f64 + 0.5);
     let (sx, sy) = (m[0] * dx + m[2] * dy + m[4], m[1] * dx + m[3] * dy + m[5]);
     let (u2, v2) = (m[0] * m[0] + m[1] * m[1], m[2] * m[2] + m[3] * m[3]);
@@ -208,7 +209,7 @@ fn render(src: &Source, m: &[f64; 6], x: i32, y: i32, interpolation: Interpolati
         }
         let color = |v: f32| {
             let v = (v / a).clamp(0.0, 1.0);
-            if linear_light { linear::encode16(v) } else { (v * 65535.0 + 0.5) as u16 }
+            if light.on() { linear::encode16(light, v) } else { (v * 65535.0 + 0.5) as u16 }
         };
         let mut out = [0u8; 8];
         for (i, s) in [color(p[0]), color(p[1]), color(p[2]), alpha].into_iter().enumerate() {
@@ -222,7 +223,7 @@ fn render(src: &Source, m: &[f64; 6], x: i32, y: i32, interpolation: Interpolati
     }
     let color = |v: f32| {
         let v = (v / a).clamp(0.0, 1.0);
-        if linear_light { linear::encode(v) } else { (v * 255.0 + 0.5) as u8 }
+        if light.on() { linear::encode(light, v) } else { (v * 255.0 + 0.5) as u8 }
     };
     [color(p[0]), color(p[1]), color(p[2]), alpha, 0, 0, 0, 0]
 }
@@ -236,7 +237,7 @@ pub fn transform_layer(
     mask: Option<Mask>,
     matrix: &[f64; 6],
     interpolation: Interpolation,
-    linear_light: bool,
+    light: Light,
     clip: Option<Rect>,
 ) -> Result<(Rect, Option<Layer>)> {
     if layer.locked {
@@ -265,7 +266,7 @@ pub fn transform_layer(
     let mut to_source = invert(matrix).ok_or_else(|| EngineError::NotAllowed("the transformation is degenerate".into()))?;
     to_source[4] -= doc_area.x as f64;
     to_source[5] -= doc_area.y as f64;
-    let src = read_source(layer, area, mask.as_ref(), linear_light);
+    let src = read_source(layer, area, mask.as_ref(), light);
 
     // 變形後的像素放在外框裡(沒有選取時外框就是新的圖層,有選取時是浮動圖層)。
     let (offset, size) = (Point { x: bounds.x, y: bounds.y }, Size { w: bounds.w, h: bounds.h });
@@ -284,7 +285,7 @@ pub fn transform_layer(
             let mut tile = vec![0u8; (t * t) as usize * bpp];
             for y in part.y..part.y + part.h as i32 {
                 for x in part.x..part.x + part.w as i32 {
-                    let p = render(&src, &to_source, x + offset.x, y + offset.y, interpolation, linear_light);
+                    let p = render(&src, &to_source, x + offset.x, y + offset.y, interpolation, light);
                     let at = ((y - c.ty * t) * t + x - c.tx * t) as usize * bpp;
                     tile[at..at + bpp].copy_from_slice(&p[..bpp]);
                 }
@@ -321,7 +322,7 @@ pub fn transform_layer(
                 let row = (y - tile_rect.y) as usize * t as usize * bpp;
                 for x in 0..t as usize {
                     let p = row + x * bpp;
-                    paste(&mut tile[p..p + bpp], &[0u8; 8][..bpp], 255, values[x], linear_light);
+                    paste(&mut tile[p..p + bpp], &[0u8; 8][..bpp], 255, values[x], light);
                 }
             }
             Some((c, TileData::from(tile)))
@@ -336,6 +337,7 @@ pub fn transform_layer(
     }
     let mut floated = Layer::new(layer.id, "Floated Layer".into(), size);
     floated.bpp = layer.bpp;
+    floated.raw = layer.raw;
     floated.offset = offset;
     floated.tiles = new_tiles;
     let (a, b) = (doc_area, out_area);

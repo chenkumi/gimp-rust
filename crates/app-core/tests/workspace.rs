@@ -1,10 +1,10 @@
 //! 文件集合(分頁):新增、切換、關閉時目前文件與 epoch 的行為。
 
 use app_core::{Session, Workspace};
-use gimp_engine::{PixelFormat, Resolution, Unit};
+use gimp_engine::{ColorSpace, PixelFormat, Resolution, Unit};
 
 fn blank(w: u32) -> Session {
-    Session::new_blank((w, 10), Resolution::default(), Unit::Inch, None, PixelFormat::RGBA8)
+    Session::new_blank((w, 10), Resolution::default(), Unit::Inch, None, PixelFormat::RGBA8, ColorSpace::SRGB)
 }
 
 #[test]
@@ -105,7 +105,7 @@ fn save_runs_as_a_task_and_remembers_the_file_only_when_it_worked() {
 #[test]
 fn a_16_bit_document_opens_as_a_session() {
     let white = gimp_engine::Rgba { r: 1.0, g: 1.0, b: 1.0, a: 1.0 };
-    let s = Session::new_blank((40, 20), Resolution::default(), Unit::Pixel, Some(white), PixelFormat::RGBA16);
+    let s = Session::new_blank((40, 20), Resolution::default(), Unit::Pixel, Some(white), PixelFormat::RGBA16, ColorSpace::SRGB);
     let ws = Workspace::new(s);
     assert_eq!(ws.len(), 1, "the document is open");
 }

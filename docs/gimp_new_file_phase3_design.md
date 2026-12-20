@@ -126,6 +126,14 @@ Tiles { U8(HashMap<TileCoord, Arc<[u8]>>), U16(HashMap<TileCoord, Arc<[u16]>>) /
 要完全無損需要把累加器換成浮點(`F32`),留給 3b 第 3 步。魔術棒與油漆桶在 8 位元視圖上比較顏色(`flatten8`)。
 未對齊:合成 16 位元來源時,模式混合的感知空間項用 `encf` 表(索引精度 16 位元),與 GIMP 的浮點運算在最後一位可能差 1。
 
+**進度(3b 第 2 步 TRC 完成)**:`ColorSpace::LINEAR_SRGB` 的文件**真的以線性值儲存**(8 位元與 16 位元皆然;使用者決定,不採「旗標 + 存讀檔轉換」)。
+`linear::Light { Off, Srgb, Raw }` 取代原本的 `linear_light: bool`,由 `State::light()` 給出(混合空間 × 傳遞函數);`Raw` 的解碼與編碼表是恆等,
+其餘路徑共用。顯示分塊、`flatten`、PNG 匯出、檢色(`px8` 與 `read_layer`、`layer_preview`)永遠是 sRGB 編碼;顏色入口(`color_px`、筆刷像素圖)
+把 sRGB 顏色轉成儲存值;感知混合模式的來源值對 `Raw` 先編碼。XCF 精度 100/200 原樣寫出與讀回(不再轉換),150/250 為非線性。
+`ImageAccess::layer_color_space` 告訴程序圖層的編碼(內建模糊靠它選表)。線性儲存只配線性光合成(`NewDocument` 與 XCF 讀入都檢查)。
+**已知限制**:8 位元線性精度的暗部有色帶(和 GIMP 一樣,線性值只有 256 階);魔術棒、油漆桶在 sRGB 視圖上比較顏色。
+Gamma 欄位在對話方塊進階選項(Perceptual (sRGB) / Linear light)。
+
 **更早已做**:`NewDocument` 指定非 8 位元精度時回 `NotAllowed`(原本會默默用 8 位元儲存卻回報 16 位元)。
 
 ### 3c. 色彩描述檔與軟校樣

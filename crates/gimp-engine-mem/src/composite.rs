@@ -11,8 +11,9 @@ use std::sync::Arc;
 use rayon::prelude::*;
 
 use gimp_engine::render::{DisplayTileKey, RenderBatch, RenderRequest, RenderedTile, TilePixels, TileVersion};
-use gimp_engine::{BlendMode, BlendSpace, DisplayFormat, EngineError, LayerId, Rect, Result, Revision, TileCoord};
+use gimp_engine::{BlendMode, DisplayFormat, EngineError, LayerId, Rect, Result, Revision, TileCoord};
 
+use crate::linear::Light;
 use crate::apply::intersect;
 use crate::linear;
 use crate::state::{Layer, State, STORE_TILE};
@@ -544,8 +545,8 @@ pub(crate) fn compose_tile(
     let (w, h) = (DISPLAY_TILE.min(st.size.w - x0 as u32), DISPLAY_TILE.min(st.size.h - y0 as u32));
     let region = Rect::new(x0, y0, w, h);
     // 預乘累加器。
-    let linear_light = st.blend_space == BlendSpace::Linear;
-    let bpp = if linear_light { linear::BPP } else { 4 };
+    let light = st.light();
+    let bpp = if light.on() { linear::BPP } else { 4 };
     let t_init = std::time::Instant::now();
     // 累加器取用本執行緒的暫存緩衝(用完放回),避免每個分塊都新配置 1 MiB 而吃分頁錯誤。
     let n = (w * h) as usize * bpp;
@@ -588,7 +589,7 @@ pub(crate) fn compose_tile(
         let local = Rect::new(part.x - layer.offset.x, part.y - layer.offset.y, part.w, part.h);
         for coord in Layer::coords_in(local) {
             let Some(tile) = layer.tiles.get(&coord) else { continue };
-            blend_tile(&mut acc, region, layer, coord, tile, local, force_general, linear_light);
+            blend_tile(&mut acc, region, layer, coord, tile, local, force_general, light);
         }
     }
     if snapshot_at == Some(st.layers.len()) {
@@ -601,7 +602,7 @@ pub(crate) fn compose_tile(
     let t_swap = std::time::Instant::now();
     let mut bgra = zeroed_arc(acc.len() / bpp * 4);
     let out = Arc::get_mut(&mut bgra).expect("unique");
-    if linear_light {
+    if light.on() {
         linear::to_bgra(out, &acc);
     } else {
         for (d, s) in out.chunks_exact_mut(4).zip(acc.chunks_exact(4)) {
@@ -634,7 +635,7 @@ fn blend_tile(
     tile: &[u8],
     local: Rect,
     force_general: bool,
-    linear_light: bool,
+    light: Light,
 ) {
     let tr = Layer::tile_rect(coord);
     let part = intersect(local, tr);
@@ -649,20 +650,20 @@ fn blend_tile(
         let src = &tile[ti..ti + n];
         if bpp == 8 {
             // 16 位元圖層只在線性光合成(`NewDocument` 與 XCF 讀入都不給 16 位元的感知空間文件)。
-            debug_assert!(linear_light);
+            debug_assert!(light.on());
             let dst = &mut acc[pixel * linear::BPP..][..part.w as usize * linear::BPP];
             match kernel {
-                Kernel::Normal => linear::normal_row16(dst, src, opacity),
-                _ => linear::mode_row16(dst, src, opacity, layer.blend),
+                Kernel::Normal => linear::normal_row16(light, dst, src, opacity),
+                _ => linear::mode_row16(light, dst, src, opacity, layer.blend),
             }
             continue;
         }
-        if linear_light {
+        if light.on() {
             let dst = &mut acc[pixel * linear::BPP..][..part.w as usize * linear::BPP];
             // `Kernel::Normal` 也涵蓋未知模式。
             match kernel {
-                Kernel::Normal => linear::normal_row(dst, src, opacity),
-                _ => linear::mode_row(dst, src, opacity, layer.blend),
+                Kernel::Normal => linear::normal_row(light, dst, src, opacity),
+                _ => linear::mode_row(light, dst, src, opacity, layer.blend),
             }
             continue;
         }
