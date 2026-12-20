@@ -1,0 +1,219 @@
+//! 影像與圖層的翻轉、旋轉(90° 的倍數,像素只搬移、不重採樣)。
+//!
+//! 移植自 GIMP(GPL-3.0-or-later):
+//! - `app/core/gimpimage-flip.c` 的 `gimp_image_flip` / `gimp_image_flip_guides`:軸是影像中心,參考線位置 `W - p`,
+//!   落在 `[0, W]` 之外的移除。
+//! - `app/core/gimpimage-rotate.c` 的 `gimp_image_rotate` / `gimp_image_rotate_item_offset` / `gimp_image_rotate_guides`:
+//!   90° 與 270° 時畫布寬高對調,解析度不同時 x、y 也對調;圖層新位移 `(H - y - 新寬, x)`(90°)或 `(y, W - x - 新高)`(270°)。
+//! - `app/actions/drawable-commands.c` 的 `drawable_flip_cmd_callback` / `drawable_rotate_cmd_callback`
+//!   與 `app/core/gimpdrawable-transform.c` 的 `gimp_drawable_transform_rotate_point`:圖層翻轉、旋轉以圖層中心為軸,
+//!   不看選取;旋轉後的位移用 `RINT`(四捨六入五成雙)。
+//!
+//! 未對齊:取樣點、通道與路徑(我們沒有)。
+
+use std::sync::Arc;
+
+use gimp_engine::{EngineError, Guide, Orientation, Point, Rect, Result, Rotation, Size, TileCoord};
+
+use crate::apply::Work;
+use crate::flip::flip_layer;
+use crate::selection::Selection;
+use crate::state::{next_gen, Layer, TileData, STORE_TILE};
+
+/// 影像層級的一個變換。
+#[derive(Clone, Copy, Debug)]
+pub enum ImageOp {
+    /// 水平翻轉(左右)。
+    FlipH,
+    /// 垂直翻轉(上下)。
+    FlipV,
+    Rot(Rotation),
+}
+
+impl ImageOp {
+    pub fn from_flip(horizontal: bool) -> Self {
+        if horizontal { ImageOp::FlipH } else { ImageOp::FlipV }
+    }
+
+    /// 90° 與 270° 會對調寬高。
+    fn swaps_axes(self) -> bool {
+        matches!(self, ImageOp::Rot(Rotation::Cw90 | Rotation::Ccw90))
+    }
+
+    /// 舊影像(`size`)的矩形 `r` 變換後的位置(新影像座標)。圖層位移、選取範圍都走這個。
+    fn map_rect(self, size: Size, r: Rect) -> Rect {
+        let (w, h) = (size.w as i32, size.h as i32);
+        match self {
+            ImageOp::FlipH => Rect::new(w - (r.x + r.w as i32), r.y, r.w, r.h),
+            ImageOp::FlipV => Rect::new(r.x, h - (r.y + r.h as i32), r.w, r.h),
+            ImageOp::Rot(Rotation::Cw90) => Rect::new(h - r.y - r.h as i32, r.x, r.h, r.w),
+            ImageOp::Rot(Rotation::Ccw90) => Rect::new(r.y, w - r.x - r.w as i32, r.h, r.w),
+            ImageOp::Rot(Rotation::Half) => Rect::new(w - (r.x + r.w as i32), h - (r.y + r.h as i32), r.w, r.h),
+        }
+    }
+
+    /// 新影像座標 `(x', y')` 的像素來自舊影像的哪一點(`old` 是舊尺寸)。
+    fn source_of(self, old: Size, x: i32, y: i32) -> (i32, i32) {
+        let (w, h) = (old.w as i32, old.h as i32);
+        match self {
+            ImageOp::FlipH => (w - 1 - x, y),
+            ImageOp::FlipV => (x, h - 1 - y),
+            ImageOp::Rot(Rotation::Cw90) => (y, h - 1 - x),
+            ImageOp::Rot(Rotation::Ccw90) => (w - 1 - y, x),
+            ImageOp::Rot(Rotation::Half) => (w - 1 - x, h - 1 - y),
+        }
+    }
+
+    pub fn label(self) -> &'static str {
+        match self {
+            ImageOp::FlipH => "Flip Image Horizontally",
+            ImageOp::FlipV => "Flip Image Vertically",
+            ImageOp::Rot(Rotation::Cw90) => "Rotate Image 90° clockwise",
+            ImageOp::Rot(Rotation::Ccw90) => "Rotate Image 90° counter-clockwise",
+            ImageOp::Rot(Rotation::Half) => "Rotate Image 180°",
+        }
+    }
+}
+
+/// 參考線跟著影像變換(`gimp_image_flip_guides`、`gimp_image_rotate_guides`);`size` 是變換**前**的影像尺寸。
+/// 變換後落在新畫布之外的移除。
+pub fn map_guides(guides: &mut Vec<Guide>, op: ImageOp, size: Size) {
+    let (w, h) = (size.w as i32, size.h as i32);
+    let new = if op.swaps_axes() { Size { w: size.h, h: size.w } } else { size };
+    for g in guides.iter_mut() {
+        let p = g.position;
+        let (orientation, position) = match (op, g.orientation) {
+            (ImageOp::FlipH, Orientation::Vertical) => (Orientation::Vertical, w - p),
+            (ImageOp::FlipV, Orientation::Horizontal) => (Orientation::Horizontal, h - p),
+            (ImageOp::FlipH | ImageOp::FlipV, o) => (o, p),
+            (ImageOp::Rot(Rotation::Cw90), Orientation::Horizontal) => (Orientation::Vertical, h - p),
+            (ImageOp::Rot(Rotation::Cw90), Orientation::Vertical) => (Orientation::Horizontal, p),
+            (ImageOp::Rot(Rotation::Ccw90), Orientation::Horizontal) => (Orientation::Vertical, p),
+            (ImageOp::Rot(Rotation::Ccw90), Orientation::Vertical) => (Orientation::Horizontal, w - p),
+            (ImageOp::Rot(Rotation::Half), Orientation::Horizontal) => (Orientation::Horizontal, h - p),
+            (ImageOp::Rot(Rotation::Half), Orientation::Vertical) => (Orientation::Vertical, w - p),
+        };
+        g.orientation = orientation;
+        g.position = position;
+    }
+    guides.retain(|g| {
+        let max = if g.orientation == Orientation::Horizontal { new.h } else { new.w } as i32;
+        (0..=max).contains(&g.position)
+    });
+}
+
+/// 圖層的像素換成 `size` 大小的 `data`(圖層儲存格式;全零的分塊不配置)。
+pub fn set_pixels(layer: &mut Layer, size: Size, data: &[u8]) {
+    let bpp = layer.bpp;
+    let (w, h) = (size.w as i32, size.h as i32);
+    layer.size = size;
+    layer.tiles.clear();
+    for coord in Layer::coords_in(Rect::new(0, 0, size.w, size.h)) {
+        let tr = Layer::tile_rect(coord);
+        let (x1, y1) = ((tr.x + tr.w as i32).min(w), (tr.y + tr.h as i32).min(h));
+        let n = (x1 - tr.x) as usize * bpp;
+        let mut tile = vec![0u8; (STORE_TILE * STORE_TILE) as usize * bpp];
+        for y in tr.y..y1 {
+            let src = ((y * w + tr.x) as usize) * bpp;
+            let dst = ((y - tr.y) as usize * STORE_TILE as usize) * bpp;
+            tile[dst..dst + n].copy_from_slice(&data[src..src + n]);
+        }
+        if tile.iter().any(|&b| b != 0) {
+            layer.tiles.insert(TileCoord { tx: coord.tx, ty: coord.ty }, TileData::from(tile));
+        }
+    }
+    layer.generation = next_gen();
+}
+
+/// 把圖層像素旋轉 90° 的倍數(位移不動,呼叫端另外設)。
+fn rotate_pixels(layer: &mut Layer, rotation: Rotation) {
+    let old = layer.size;
+    let bpp = layer.bpp;
+    let src = crate::layer_pixels(layer).data;
+    let new = if rotation == Rotation::Half { old } else { Size { w: old.h, h: old.w } };
+    let op = ImageOp::Rot(rotation);
+    let mut out = vec![0u8; src.len()];
+    for y in 0..new.h as i32 {
+        for x in 0..new.w as i32 {
+            let (sx, sy) = op.source_of(old, x, y);
+            let s = (sy as usize * old.w as usize + sx as usize) * bpp;
+            let d = (y as usize * new.w as usize + x as usize) * bpp;
+            out[d..d + bpp].copy_from_slice(&src[s..s + bpp]);
+        }
+    }
+    set_pixels(layer, new, &out);
+}
+
+/// 隱藏的圖層也要能翻(`flip_layer` 為了翻轉工具拒絕隱藏的圖層)。
+fn flip_any(layer: &mut Layer, horizontal: bool) -> Result<Rect> {
+    let visible = std::mem::replace(&mut layer.visible, true);
+    let r = flip_layer(layer, horizontal);
+    layer.visible = visible;
+    r
+}
+
+/// 影像層級變換:所有圖層、選取、參考線與(90° 時)尺寸、解析度。
+pub fn transform_image(work: &mut Work, op: ImageOp) -> Result<()> {
+    let old = work.state.size;
+    let new = if op.swaps_axes() { Size { w: old.h, h: old.w } } else { old };
+    for layer in &mut work.state.layers {
+        let target = op.map_rect(old, layer.doc_rect());
+        match op {
+            ImageOp::FlipH => drop(flip_any(layer, true)?),
+            ImageOp::FlipV => drop(flip_any(layer, false)?),
+            ImageOp::Rot(r) => rotate_pixels(layer, r),
+        }
+        layer.offset = Point { x: target.x, y: target.y };
+        layer.generation = next_gen();
+    }
+    if let Some(sel) = work.state.selection.take() {
+        let area = op.map_rect(old, sel.bounds());
+        work.state.selection = Selection::from_fn(new, area, |x, y| {
+            let (sx, sy) = op.source_of(old, x, y);
+            sel.get(sx, sy)
+        })
+        .map(Arc::new);
+        work.selection_changed = true;
+    }
+    map_guides(&mut work.state.guides, op, old);
+    if op.swaps_axes() {
+        work.state.size = new;
+        let r = &mut work.state.resolution;
+        std::mem::swap(&mut r.x, &mut r.y);
+    }
+    work.xform = Some((op, old));
+    work.resized = true;
+    work.mark_dirty(Rect::new(0, 0, new.w, new.h));
+    work.mark_structure();
+    Ok(())
+}
+
+/// Layer > Transform > Flip:整個圖層、不看選取,軸是圖層中心(位移不變)。
+pub fn flip_whole_layer(layer: &mut Layer, horizontal: bool) -> Result<Rect> {
+    if layer.locked {
+        return Err(EngineError::NotAllowed("layer is locked".into()));
+    }
+    flip_any(layer, horizontal)
+}
+
+/// Layer > Transform > Rotate:整個圖層、不看選取,繞圖層中心轉;回傳變動的文件範圍(轉前轉後的聯集)。
+pub fn rotate_whole_layer(layer: &mut Layer, rotation: Rotation) -> Result<Rect> {
+    if layer.locked {
+        return Err(EngineError::NotAllowed("layer is locked".into()));
+    }
+    let before = layer.doc_rect();
+    let (ox, oy) = (layer.offset.x as f64, layer.offset.y as f64);
+    let (w, h) = (layer.size.w as f64, layer.size.h as f64);
+    let (cx, cy) = (ox + w / 2.0, oy + h / 2.0);
+    // `gimp_drawable_transform_rotate_point`:取舊圖層的一個角,轉後就是新圖層的左上角。
+    let rint = f64::round_ties_even;
+    let (nx, ny) = match rotation {
+        Rotation::Cw90 => (rint(cx - (oy + h) + cy), rint(cy + ox - cx)),
+        Rotation::Half => (rint(cx - ((ox + w) - cx)), rint(cy - ((oy + h) - cy))),
+        Rotation::Ccw90 => (rint(cx + oy - cy), rint(cy - (ox + w) + cx)),
+    };
+    rotate_pixels(layer, rotation);
+    layer.offset = Point { x: nx as i32, y: ny as i32 };
+    let after = layer.doc_rect();
+    Ok(crate::apply::union(Some(before), after).expect("a layer has an area"))
+}

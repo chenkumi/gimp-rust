@@ -1,0 +1,147 @@
+//! 合併圖層、整平影像、把檔案開成圖層。
+//!
+//! 移植自 GIMP(GPL-3.0-or-later):
+//! - `app/core/gimpimage-merge.c` 的 `gimp_image_merge_down`(只取下面第一個**可見**的圖層;下層鎖定、本層隱藏或是浮動選取時
+//!   拒絕,訊息同 GIMP)、`gimp_image_flatten`、`gimp_image_merge_layers`:
+//!   *Merge Down* 用 `GIMP_EXPAND_AS_NECESSARY`(範圍是兩層的聯集,可超出畫布),結果取下層的名稱、不透明度 100%、Normal、可見,
+//!   放在下層的位置;*Flatten* 的範圍是整張畫布,先墊背景色,所有可見圖層合成進去,其餘(含隱藏的)圖層全部丟棄。
+//! - `app/core/gimpimage.c` 的 `gimp_image_add_layers` 與 `app/file/file-open.c` 的 `file_open_layers`:
+//!   *Open as Layers* 把檔案的圖層當一組,**置中**在影像上(`x + (width - layers_width) / 2 - layers_x`),放在目前圖層的上方。
+//!
+//! 未對齊:
+//! - 合成沿用顯示用的 8 位元合成(`flatten`),所以只支援 8 位元、非線性儲存的文件;16 位元、浮點與線性儲存的文件明確拒絕。
+//!   GIMP 是在 GEGL 的浮點管線合成,8 位元結果可能與我們差一個色階。
+//! - Flatten 的結果沒有「不帶 Alpha 色版」的型態:圖層仍是 RGBA,但因為墊了不透明的背景色,每個像素的 Alpha 都是 255。
+//! - *Open as Layers* 不做色彩描述檔轉換(GIMP 會把來源轉到影像的描述檔),所以來源的像素格式與儲存的編碼(線性或 sRGB)必須與影像相同;混合空間不同無妨(圖層會跟著影像的混合空間)。
+//! - 效果堆疊、圖層遮罩、群組圖層、Pass-through 模式:引擎還沒有,不處理。
+
+use gimp_engine::command::LayerPosition;
+use gimp_engine::{CommandOutcome, DocId, EngineError, LayerId, Point, Rect, Result, Rgba, Size};
+
+use crate::apply::{color_px, fill_layer, union, Work};
+use crate::imgxform::set_pixels;
+use crate::state::{Layer, State};
+
+/// 合併與整平只在這種文件上做:8 位元、像素存 sRGB 編碼值(合成結果可以原樣寫回圖層)。
+fn check_supported(st: &State) -> Result<()> {
+    if st.format.precision != gimp_engine::Precision::U8 || st.light().raw() {
+        return Err(EngineError::NotAllowed("this operation only supports 8-bit images with non-linear pixel storage".into()));
+    }
+    Ok(())
+}
+
+/// 把 `ids`(由下到上)合成進 `rect`(文件座標)大小的新圖層;`backdrop` 是墊在最底的不透明顏色。
+/// 新圖層取 `name`、位移 `rect` 左上角、不透明度 100%、Normal、可見。
+fn compose(st: &State, ids: &[LayerId], rect: Rect, backdrop: Option<Rgba>, name: String, id: LayerId) -> Layer {
+    let shift = |mut l: Layer| {
+        l.offset = Point { x: l.offset.x - rect.x, y: l.offset.y - rect.y };
+        l.visible = true;
+        l
+    };
+    // 暫時的文件:只有要合併的圖層(平移到以 `rect` 為原點),墊底的顏色是一個填滿的圖層。
+    let mut tmp = st.clone();
+    tmp.size = Size { w: rect.w, h: rect.h };
+    tmp.selection = None;
+    tmp.layers = ids.iter().rev().filter_map(|i| st.layer(*i).cloned()).map(shift).collect();
+    if let Some(c) = backdrop {
+        let mut bg = Layer::new(id, "Backdrop".into(), tmp.size).with_format(st.format, st.light());
+        let px = color_px(st.format, st.light(), Rgba { a: 1.0, ..c });
+        fill_layer(&mut bg, &px, None, st.light());
+        tmp.layers.push(bg);
+    }
+    let flat = crate::flatten(&tmp);
+    let mut out = Layer::new(id, name, tmp.size).with_format(st.format, st.light());
+    set_pixels(&mut out, tmp.size, &flat.data);
+    out.offset = Point { x: rect.x, y: rect.y };
+    out
+}
+
+/// Layer > Merge Down。
+pub fn merge_down(work: &mut Work, doc: DocId, layer: LayerId, out: &mut CommandOutcome) -> Result<()> {
+    check_supported(&work.state)?;
+    let st = &work.state;
+    let top_idx = st.index_of(layer).ok_or(EngineError::LayerNotFound(doc, layer))?;
+    let top = &st.layers[top_idx];
+    let fail = |m: &str| Err(EngineError::NotAllowed(m.into()));
+    if top.floating_of.is_some() {
+        return fail("Cannot merge down a floating selection.");
+    }
+    if !top.visible {
+        return fail("Cannot merge down an invisible layer.");
+    }
+    let Some(bottom_idx) = (top_idx + 1..st.layers.len()).find(|&i| st.layers[i].visible) else {
+        return fail("There is no visible layer to merge down to.");
+    };
+    let bottom = &st.layers[bottom_idx];
+    if bottom.locked {
+        return fail("The layer to merge down to is locked.");
+    }
+    let rect = union(Some(top.doc_rect()), bottom.doc_rect()).filter(|r| !r.is_empty()).ok_or_else(|| EngineError::NotAllowed("there is nothing to merge".into()))?;
+    let (top_id, bottom_id, name) = (top.id, bottom.id, bottom.name.clone());
+    let id = work.new_layer_id();
+    let merged = compose(&work.state, &[bottom_id, top_id], rect, None, name, id);
+    work.state.layers.remove(top_idx);
+    // 上層拿掉後,下層的索引少一。
+    work.state.layers[bottom_idx - 1] = merged;
+    work.state.active = Some(id);
+    out.created_layers.push(id);
+    work.mark_dirty(rect);
+    work.mark_structure();
+    Ok(())
+}
+
+/// Image > Flatten Image。
+pub fn flatten_image(work: &mut Work, background: Rgba, out: &mut CommandOutcome) -> Result<()> {
+    check_supported(&work.state)?;
+    let st = &work.state;
+    // 由下到上的可見圖層(浮動選取呼叫端已先錨定)。
+    let visible: Vec<&Layer> = st.layers.iter().rev().filter(|l| l.visible && l.floating_of.is_none()).collect();
+    let Some(bottom) = visible.first() else {
+        return Err(EngineError::NotAllowed("Cannot flatten an image without any visible layer.".into()));
+    };
+    let name = bottom.name.clone();
+    let ids: Vec<LayerId> = visible.iter().map(|l| l.id).collect();
+    let rect = Rect::new(0, 0, st.size.w, st.size.h);
+    let id = work.new_layer_id();
+    let flat = compose(&work.state, &ids, rect, Some(background), name, id);
+    work.state.layers = vec![flat];
+    work.state.active = Some(id);
+    out.created_layers.push(id);
+    work.mark_dirty(rect);
+    work.mark_structure();
+    Ok(())
+}
+
+/// File > Open as Layers:`src` 是剛載入的檔案;它的圖層(格式必須與影像相同)置中後放在 `at`。
+pub fn import_layers(work: &mut Work, doc: DocId, src: State, at: LayerPosition, out: &mut CommandOutcome) -> Result<()> {
+    check_supported(&work.state)?;
+    if src.format != work.state.format || src.light().raw() != work.state.light().raw() {
+        return Err(EngineError::NotAllowed("the file's pixel format or color space differs from the image's; converting is not implemented".into()));
+    }
+    // `gimp_image_add_layers`:所有圖層的外框置中在影像上。
+    let mut bounds: Option<Rect> = None;
+    for l in &src.layers {
+        bounds = union(bounds, l.doc_rect());
+    }
+    let b = bounds.ok_or_else(|| EngineError::NotAllowed("the file has no layers".into()))?;
+    let (iw, ih) = (work.state.size.w as i32, work.state.size.h as i32);
+    let dx = (iw - b.w as i32) / 2 - b.x;
+    let dy = (ih - b.h as i32) / 2 - b.y;
+    let mut layers = src.layers;
+    for l in &mut layers {
+        l.id = work.new_layer_id();
+        l.offset = Point { x: l.offset.x + dx, y: l.offset.y + dy };
+        out.created_layers.push(l.id);
+        work.mark_dirty(l.doc_rect());
+    }
+    // 檔案裡的圖層由上到下;「放在某層上方」一個個插入會保持順序,放在最上或某層下方則要倒著插。
+    work.state.active = layers.first().map(|l| l.id);
+    if !matches!(at, LayerPosition::Above(_)) {
+        layers.reverse();
+    }
+    for l in layers {
+        work.insert_at(l, at, doc)?;
+    }
+    work.mark_structure();
+    Ok(())
+}

@@ -119,6 +119,14 @@ pub enum Orientation {
     Vertical,
 }
 
+/// 以 90° 為單位的旋轉(GIMP 的 `GimpRotationType`):順時針 90°、180°、逆時針 90°(= 順時針 270°)。
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Rotation {
+    Cw90,
+    Half,
+    Ccw90,
+}
+
 /// 影像的顯示 / 輸入單位(`GimpUnit`;XCF 的 `PROP_UNIT`):像素以外的單位靠解析度換算成像素。
 /// 前五個是 GIMP 的內建單位(XCF 存單位編號);其餘是 GIMP 隨附 `etc/unitrc` 的使用者單位(XCF 以使用者單位定義存,
 /// 見 [`Unit::user_definition`]),這裡直接支援。

@@ -1,0 +1,160 @@
+//! 影像與圖層的翻轉、旋轉、合併下去、整平、開成圖層(GIMP 的 `gimp_image_flip` / `gimp_image_rotate` /
+//! `gimp_image_merge_down` / `gimp_image_flatten` / `gimp_image_add_layers`)。
+
+use gimp_engine::command::{LayerPosition, SelectionOp, SelectionShape};
+use gimp_engine::{BlendSpace, ColorSpace, Command, DocId, Engine, LayerId, Orientation, PixelFormat, Point, Rect, Rgba, Rotation, Size};
+use gimp_engine_mem::MemEngine;
+
+const RED: Rgba = Rgba { r: 1.0, g: 0.0, b: 0.0, a: 1.0 };
+const BLUE: Rgba = Rgba { r: 0.0, g: 0.0, b: 1.0, a: 1.0 };
+const WHITE: Rgba = Rgba { r: 1.0, g: 1.0, b: 1.0, a: 1.0 };
+
+fn new_doc(e: &MemEngine, w: u32, h: u32, bg: Option<Rgba>) -> DocId {
+    e.execute(Command::NewDocument {
+        size: Size { w, h },
+        format: PixelFormat::RGBA8,
+        color_space: ColorSpace::SRGB,
+        blend_space: BlendSpace::Perceptual,
+        background: bg,
+        resolution: Default::default(),
+        unit: Default::default(),
+        icc_profile: None,
+    })
+    .unwrap()
+    .created_docs[0]
+}
+
+/// 40×20 的白底,左上角 10×10 是紅色;回傳文件與背景圖層。
+fn doc_with_block(e: &MemEngine) -> (DocId, LayerId) {
+    let doc = new_doc(e, 40, 20, Some(WHITE));
+    let layer = e.document(doc).unwrap().layers[0].id;
+    select(e, doc, Rect::new(0, 0, 10, 10));
+    e.execute(Command::Fill { doc, layer, color: RED }).unwrap();
+    e.execute(Command::Select { doc, op: SelectionOp::Replace, shape: SelectionShape::None }).unwrap();
+    (doc, layer)
+}
+
+fn select(e: &MemEngine, doc: DocId, r: Rect) {
+    e.execute(Command::Select { doc, op: SelectionOp::Replace, shape: SelectionShape::Rect(r) }).unwrap();
+}
+
+fn px(e: &MemEngine, doc: DocId, x: u32, y: u32) -> [u8; 4] {
+    let flat = e.flatten(doc).unwrap();
+    let i = ((y * flat.size.w + x) * 4) as usize;
+    flat.data[i..i + 4].try_into().unwrap()
+}
+
+fn is_red(p: [u8; 4]) -> bool {
+    p == [255, 0, 0, 255]
+}
+
+#[test]
+fn flipping_the_image_moves_the_block_and_the_guides_and_the_selection() {
+    let e = MemEngine::new();
+    let (doc, _) = doc_with_block(&e);
+    e.execute(Command::AddGuide { doc, orientation: Orientation::Vertical, position: 10 }).unwrap();
+    select(&e, doc, Rect::new(0, 0, 10, 10));
+    e.execute(Command::FlipImage { doc, horizontal: true }).unwrap();
+    assert!(is_red(px(&e, doc, 35, 5)) && !is_red(px(&e, doc, 5, 5)), "the block is now on the right");
+    let info = e.document(doc).unwrap();
+    assert_eq!(info.selection_bounds, Some(Rect::new(30, 0, 10, 10)));
+    assert_eq!(info.guides[0].position, 30, "the vertical guide moved to W - p");
+    e.execute(Command::FlipImage { doc, horizontal: false }).unwrap();
+    assert!(is_red(px(&e, doc, 35, 15)), "and now at the bottom");
+    assert_eq!(e.document(doc).unwrap().guides[0].position, 30, "a vertical flip leaves a vertical guide alone");
+}
+
+#[test]
+fn rotating_the_image_swaps_the_size_and_turns_everything() {
+    let e = MemEngine::new();
+    let (doc, _) = doc_with_block(&e);
+    e.execute(Command::AddGuide { doc, orientation: Orientation::Horizontal, position: 5 }).unwrap();
+    select(&e, doc, Rect::new(0, 0, 10, 10));
+    e.execute(Command::RotateImage { doc, rotation: Rotation::Cw90 }).unwrap();
+    let info = e.document(doc).unwrap();
+    assert_eq!(info.size, Size { w: 20, h: 40 });
+    assert!(is_red(px(&e, doc, 15, 5)) && !is_red(px(&e, doc, 5, 5)), "the top left block went to the top right");
+    assert_eq!(info.selection_bounds, Some(Rect::new(10, 0, 10, 10)));
+    let g = info.guides[0];
+    assert_eq!((g.orientation, g.position), (Orientation::Vertical, 15), "a horizontal guide at p becomes a vertical one at H - p");
+    e.execute(Command::RotateImage { doc, rotation: Rotation::Ccw90 }).unwrap();
+    assert_eq!(e.document(doc).unwrap().size, Size { w: 40, h: 20 });
+    assert!(is_red(px(&e, doc, 5, 5)), "back where it started");
+    e.execute(Command::RotateImage { doc, rotation: Rotation::Half }).unwrap();
+    assert!(is_red(px(&e, doc, 35, 15)), "half a turn puts it at the bottom right");
+    e.undo(doc).unwrap();
+    assert!(is_red(px(&e, doc, 5, 5)), "undo");
+}
+
+#[test]
+fn a_layer_flips_and_rotates_about_its_own_centre_and_ignores_the_selection() {
+    let e = MemEngine::new();
+    let (doc, layer) = doc_with_block(&e);
+    select(&e, doc, Rect::new(30, 10, 5, 5)); // 與紅塊無關的選取:圖層翻轉不看它
+    e.execute(Command::FlipLayer { doc, layer, horizontal: true }).unwrap();
+    assert!(is_red(px(&e, doc, 35, 5)), "the whole layer flipped, not just the selected part");
+    let info = e.document(doc).unwrap();
+    assert!(!info.layers.iter().any(|l| l.floating), "nothing was floated");
+    e.execute(Command::RotateLayer { doc, layer, rotation: Rotation::Cw90 }).unwrap();
+    let l = &e.document(doc).unwrap().layers[0];
+    // 圖層 40×20 在 (0,0),中心 (20,10):轉 90° 後是 20×40,位移 (10,-10)。
+    assert_eq!((l.size, l.offset), (Size { w: 20, h: 40 }, Point { x: 10, y: -10 }));
+}
+
+#[test]
+fn merge_down_keeps_the_picture_and_takes_the_lower_layers_name() {
+    let e = MemEngine::new();
+    let (doc, bottom) = doc_with_block(&e);
+    e.execute(Command::AddLayer { doc, name: "Top".into(), kind: gimp_engine::LayerKind::Raster, at: LayerPosition::Top }).unwrap();
+    let top = e.document(doc).unwrap().layers[0].id;
+    select(&e, doc, Rect::new(20, 10, 10, 10));
+    e.execute(Command::Fill { doc, layer: top, color: BLUE }).unwrap();
+    e.execute(Command::Select { doc, op: SelectionOp::Replace, shape: SelectionShape::None }).unwrap();
+    let before = e.flatten(doc).unwrap().data;
+    e.execute(Command::MergeDown { doc, layer: top }).unwrap();
+    let info = e.document(doc).unwrap();
+    assert_eq!(info.layers.len(), 1);
+    assert_eq!(info.layers[0].name, "Background");
+    assert_ne!(info.layers[0].id, bottom);
+    assert_eq!(e.flatten(doc).unwrap().data, before, "the composite does not change");
+    assert!(e.execute(Command::MergeDown { doc, layer: info.layers[0].id }).is_err(), "nothing below the last layer");
+    e.undo(doc).unwrap();
+    assert_eq!(e.document(doc).unwrap().layers.len(), 2);
+}
+
+#[test]
+fn flatten_puts_the_background_colour_under_the_visible_layers_and_drops_the_hidden_ones() {
+    let e = MemEngine::new();
+    let doc = new_doc(&e, 40, 20, None); // 透明的背景圖層
+    let bg = e.document(doc).unwrap().layers[0].id;
+    select(&e, doc, Rect::new(0, 0, 10, 10));
+    e.execute(Command::Fill { doc, layer: bg, color: RED }).unwrap();
+    e.execute(Command::AddLayer { doc, name: "Hidden".into(), kind: gimp_engine::LayerKind::Raster, at: LayerPosition::Top }).unwrap();
+    let hidden = e.document(doc).unwrap().layers[0].id;
+    e.execute(Command::Fill { doc, layer: hidden, color: WHITE }).unwrap();
+    e.execute(Command::SetLayer { doc, layer: hidden, patch: gimp_engine::command::LayerPatch { visible: Some(false), ..Default::default() } }).unwrap();
+    e.execute(Command::FlattenImage { doc, background: BLUE }).unwrap();
+    let info = e.document(doc).unwrap();
+    assert_eq!(info.layers.len(), 1);
+    assert_eq!((info.layers[0].size, info.layers[0].offset), (Size { w: 40, h: 20 }, Point { x: 0, y: 0 }));
+    assert!(is_red(px(&e, doc, 5, 5)));
+    assert_eq!(px(&e, doc, 30, 15), [0, 0, 255, 255], "transparent areas show the background colour");
+}
+
+#[test]
+fn open_as_layers_centres_the_file_above_the_active_layer() {
+    let e = MemEngine::new();
+    let (src, _) = doc_with_block(&e);
+    let path = std::env::temp_dir().join("gimp-rust-arrange-test.png");
+    e.execute(Command::ExportImage { doc: src, path: path.clone(), format: None, options: vec![] }).unwrap();
+    let doc = new_doc(&e, 100, 70, Some(WHITE));
+    let below = e.document(doc).unwrap().layers[0].id;
+    e.execute(Command::ImportLayers { doc, path: path.clone(), at: LayerPosition::Above(below) }).unwrap();
+    let info = e.document(doc).unwrap();
+    assert_eq!(info.layers.len(), 2);
+    let l = &info.layers[0];
+    assert_eq!((l.size, l.offset), (Size { w: 40, h: 20 }, Point { x: 30, y: 25 }), "centred like gimp_image_add_layers");
+    assert_eq!(info.active_layer, Some(l.id));
+    assert!(is_red(px(&e, doc, 35, 30)));
+    let _ = std::fs::remove_file(path);
+}

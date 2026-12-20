@@ -63,6 +63,8 @@ pub struct Work {
     pub resized: bool,
     /// 這個交易裁切了影像(新畫布在舊座標下的矩形):提交時鏡射軸跟著搬移。
     pub cropped: Option<Rect>,
+    /// 這個交易翻轉或旋轉了影像(變換與變換前的尺寸):提交時鏡射軸跟著變換。
+    pub xform: Option<(crate::imgxform::ImageOp, Size)>,
     stroke: Option<Stroke>,
     next_layer_id: Arc<AtomicU64>,
 }
@@ -92,7 +94,7 @@ pub fn union(a: Option<Rect>, b: impl Into<Option<Rect>>) -> Option<Rect> {
 
 impl Work {
     pub fn new(state: State, next_layer_id: Arc<AtomicU64>) -> Self {
-        Self { state, dirty: None, structure_changed: false, delta: None, structure_delta: false, selection_changed: false, resized: false, cropped: None, stroke: None, next_layer_id }
+        Self { state, dirty: None, structure_changed: false, delta: None, structure_delta: false, selection_changed: false, resized: false, cropped: None, xform: None, stroke: None, next_layer_id }
     }
 
     pub fn mark_structure(&mut self) {
@@ -113,7 +115,7 @@ impl Work {
         self.state.layer(id).ok_or(EngineError::LayerNotFound(doc, id))
     }
 
-    fn insert_at(&mut self, layer: Layer, at: LayerPosition, doc: DocId) -> Result<()> {
+    pub(crate) fn insert_at(&mut self, layer: Layer, at: LayerPosition, doc: DocId) -> Result<()> {
         let idx = match at {
             LayerPosition::Top => 0,
             LayerPosition::Above(id) => self.state.index_of(id).ok_or(EngineError::LayerNotFound(doc, id))?,
@@ -208,6 +210,16 @@ pub fn label_of(cmd: &Command) -> String {
         Command::RemoveLayer { .. } => "Remove Layer",
         Command::DuplicateLayer { .. } => "Duplicate Layer",
         Command::MoveLayer { .. } => "Move Layer",
+        Command::MergeDown { .. } => "Merge Down",
+        Command::FlattenImage { .. } => "Flatten Image",
+        Command::ImportLayers { .. } => "Open as Layers",
+        Command::FlipImage { horizontal, .. } => crate::imgxform::ImageOp::from_flip(*horizontal).label(),
+        Command::RotateImage { rotation, .. } => crate::imgxform::ImageOp::Rot(*rotation).label(),
+        Command::FlipLayer { horizontal: true, .. } => "Flip Layer Horizontally",
+        Command::FlipLayer { .. } => "Flip Layer Vertically",
+        Command::RotateLayer { rotation: gimp_engine::Rotation::Cw90, .. } => "Rotate Layer 90° clockwise",
+        Command::RotateLayer { rotation: gimp_engine::Rotation::Ccw90, .. } => "Rotate Layer 90° counter-clockwise",
+        Command::RotateLayer { .. } => "Rotate Layer 180°",
         Command::SetLayer { .. } => "Layer Attributes",
         Command::SetActiveLayer { .. } => "Select Layer",
         Command::AddGuide { orientation: Orientation::Horizontal, .. } => "Add Horizontal Guide",
@@ -262,6 +274,10 @@ fn supports_16_bit(cmd: &Command) -> bool {
         | Command::ApplyFilter { .. }
         | Command::Call(_)
         | Command::Flip { .. }
+        | Command::FlipImage { .. }
+        | Command::RotateImage { .. }
+        | Command::FlipLayer { .. }
+        | Command::RotateLayer { .. }
         | Command::Crop { .. }
         | Command::ResizeCanvas { .. }
         | Command::FloatSelection { .. }
@@ -304,6 +320,10 @@ fn supports_float(cmd: &Command) -> bool {
             | Command::StrokeSegment { .. }
             | Command::StrokeEnd { .. }
             | Command::Flip { .. }
+            | Command::FlipImage { .. }
+            | Command::RotateImage { .. }
+            | Command::FlipLayer { .. }
+            | Command::RotateLayer { .. }
             | Command::Crop { .. }
             | Command::ResizeCanvas { .. }
             | Command::FloatSelection { .. }
@@ -451,6 +471,30 @@ pub fn apply(work: &mut Work, cmd: Command, env: &Env<'_>) -> Result<CommandOutc
             let l = work.state.layer_mut(layer).ok_or(EngineError::LayerNotFound(env.doc, layer))?;
             let changed = crate::flip::flip_layer(l, horizontal)?;
             work.mark_dirty(changed);
+        }
+        Command::FlipImage { horizontal, .. } => {
+            anchor_floating(work, env)?;
+            crate::imgxform::transform_image(work, crate::imgxform::ImageOp::from_flip(horizontal))?;
+        }
+        Command::RotateImage { rotation, .. } => {
+            anchor_floating(work, env)?;
+            crate::imgxform::transform_image(work, crate::imgxform::ImageOp::Rot(rotation))?;
+        }
+        Command::FlipLayer { layer, horizontal, .. } => {
+            let l = work.state.layer_mut(layer).ok_or(EngineError::LayerNotFound(env.doc, layer))?;
+            let changed = crate::imgxform::flip_whole_layer(l, horizontal)?;
+            work.mark_dirty(changed);
+        }
+        Command::RotateLayer { layer, rotation, .. } => {
+            let l = work.state.layer_mut(layer).ok_or(EngineError::LayerNotFound(env.doc, layer))?;
+            let changed = crate::imgxform::rotate_whole_layer(l, rotation)?;
+            work.structure_changed = true;
+            work.mark_dirty(changed);
+        }
+        Command::MergeDown { layer, .. } => crate::merge::merge_down(work, env.doc, layer, &mut out)?,
+        Command::FlattenImage { background, .. } => {
+            anchor_floating(work, env)?;
+            crate::merge::flatten_image(work, background, &mut out)?;
         }
         Command::AddGuide { orientation, position, .. } => {
             let id = next_guide_id();
@@ -700,7 +744,7 @@ fn anchor_floating(work: &mut Work, env: &Env<'_>) -> Result<bool> {
 }
 
 /// `px` 是一個像素的儲存位元組(`Layer::bpp` 個:RGBA8 或小端 RGBA16)。
-fn fill_layer(layer: &mut Layer, px: &[u8], sel: Option<&Selection>, light: Light) {
+pub(crate) fn fill_layer(layer: &mut Layer, px: &[u8], sel: Option<&Selection>, light: Light) {
     let bpp = layer.bpp;
     debug_assert_eq!(px.len(), bpp);
     let (w, h) = (layer.size.w as i32, layer.size.h as i32);

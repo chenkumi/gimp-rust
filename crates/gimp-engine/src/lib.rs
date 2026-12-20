@@ -52,7 +52,7 @@ pub use extension::{
 };
 pub use geometry::{Affine, Point, Rect, Rgba, Size, TileCoord};
 pub use ids::{DocId, EffectId, GuideId, HistoryId, LayerId, Revision, TaskId, TransactionId};
-pub use model::{BlendMode, DocumentInfo, Simulation, EffectInfo, Grid, GridStyle, Resolution, Unit, Guide, GuideStyle, LayerInfo, Orientation, LayerKind, SelectionOutline};
+pub use model::{BlendMode, DocumentInfo, Simulation, EffectInfo, Grid, GridStyle, Resolution, Unit, Guide, GuideStyle, LayerInfo, Orientation, Rotation, LayerKind, SelectionOutline};
 pub use render::{DisplayFormat, RenderBatch, RenderRequest, RenderedTile, TilePixels};
 pub use task::{TaskHandle, TaskState};
 pub use transaction::Transaction;

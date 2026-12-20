@@ -15,6 +15,8 @@ mod float;
 mod selection;
 mod composite;
 mod crop;
+mod imgxform;
+mod merge;
 mod linear;
 mod png_format;
 mod xcf;
@@ -469,7 +471,7 @@ impl Inner {
 
     /// 提交交易:新增歷史步驟、失效快取、發事件。
     fn commit(&self, slot: &DocSlot, work: Work, label: &str) -> Revision {
-        let Work { state, dirty, structure_changed, selection_changed, resized, cropped, .. } = work;
+        let Work { state, dirty, structure_changed, selection_changed, resized, cropped, xform, .. } = work;
         if dirty.is_none() && !structure_changed && !selection_changed {
             return slot.core.lock().unwrap().revision;
         }
@@ -479,6 +481,9 @@ impl Inner {
         let mut core = slot.core.lock().unwrap();
         if let Some(rect) = cropped {
             core.shift_mirror_guides(rect);
+        }
+        if let Some((op, old)) = xform {
+            imgxform::map_guides(&mut core.mirror_guides, op, old);
         }
         let keep = core.current;
         core.steps.truncate(keep);
@@ -569,6 +574,16 @@ impl Inner {
                     || ext.as_deref().is_some_and(|e| f.extensions().contains(&e))
             })
             .cloned()
+    }
+
+    /// 依檔頭與副檔名找出格式並載入檔案。
+    fn load_file(&self, path: &Path) -> Result<gimp_engine::extension::LoadedImage> {
+        let mut file = std::fs::File::open(path)?;
+        let mut header = [0u8; 16];
+        let n = file.read(&mut header)?;
+        let fmt = self.find_format(None, path, Some(&header[..n])).ok_or_else(|| EngineError::UnsupportedFormat(path.display().to_string()))?;
+        let mut file = std::fs::File::open(path)?;
+        fmt.load(&mut file, Some(path))
     }
 
     /// 執行任何命令(文件層級命令在這裡處理,其餘走隱含的單命令交易)。
@@ -676,15 +691,14 @@ impl Inner {
                 let slot = self.make_slot(st, true);
                 Ok(CommandOutcome { created_docs: vec![slot.id], ..Default::default() })
             }
+            Command::ImportLayers { doc, path, at } => {
+                let src = state_from_loaded(self.load_file(&path)?)?;
+                let mut tx = self.begin(doc, "Open as Layers", ctl)?;
+                let out = tx.import(src, at)?;
+                tx.commit_inner(out)
+            }
             Command::OpenDocument { path } => {
-                let mut file = std::fs::File::open(&path)?;
-                let mut header = [0u8; 16];
-                let n = file.read(&mut header)?;
-                let fmt = self
-                    .find_format(None, &path, Some(&header[..n]))
-                    .ok_or_else(|| EngineError::UnsupportedFormat(path.display().to_string()))?;
-                let mut file = std::fs::File::open(&path)?;
-                let loaded = fmt.load(&mut file, Some(&path))?;
+                let loaded = self.load_file(&path)?;
                 let simulation = loaded.simulation.clone();
                 let mut st = state_from_loaded(loaded)?;
                 st.name = path.file_stem().and_then(|s| s.to_str()).unwrap_or("Untitled").to_owned();
@@ -846,6 +860,7 @@ fn doc_of(cmd: &Command) -> Option<DocId> {
         | AddEffect { doc, .. } | SetEffect { doc, .. } | RemoveEffect { doc, .. } | MoveEffect { doc, .. }
         | MergeEffects { doc, .. } | Select { doc, .. } | ApplyFilter { doc, .. } | Transform { doc, .. } | Flip { doc, .. } | FloatSelection { doc, .. } | AnchorFloating { doc } | FloatingToLayer { doc } | CancelFloating { doc } | BucketFill { doc, .. }
         | Fill { doc, .. } | StrokeBegin { doc, .. } | StrokeSegment { doc, .. } | StrokeEnd { doc, .. }
+        | FlipImage { doc, .. } | RotateImage { doc, .. } | FlipLayer { doc, .. } | RotateLayer { doc, .. } | FlattenImage { doc, .. }
         | ResizeCanvas { doc, .. } | Crop { doc, .. } | ImportLayers { doc, .. } | AddGuide { doc, .. } | SetGrid { doc, .. } | SetResolution { doc, .. } | AssignProfile { doc, .. } | ConvertProfile { doc, .. } | MoveGuide { doc, .. } | RemoveGuide { doc, .. } => Some(*doc),
         Call(ProcedureCall { args, .. }) => args.iter().find_map(|(k, v)| match (k.as_str(), v) {
             ("doc", Value::Doc(d)) => Some(*d),
@@ -1108,6 +1123,15 @@ struct MemTx {
 }
 
 impl MemTx {
+    /// File > Open as Layers:把載入的檔案(`src`)的圖層加進這個交易的文件。
+    fn import(&mut self, src: State, at: gimp_engine::command::LayerPosition) -> Result<CommandOutcome> {
+        let work = self.work.as_mut().ok_or(EngineError::TransactionClosed)?;
+        let mut out = CommandOutcome::default();
+        merge::import_layers(work, self.slot.id, src, at, &mut out)?;
+        self.publish_preview();
+        Ok(out)
+    }
+
     fn execute_inner(&mut self, cmd: Command) -> Result<CommandOutcome> {
         let work = self.work.as_mut().ok_or(EngineError::TransactionClosed)?;
         if doc_of(&cmd).is_some_and(|d| d != self.slot.id) {

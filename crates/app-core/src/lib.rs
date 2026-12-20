@@ -227,6 +227,27 @@ pub enum Intent {
     /// Turn the floating selection into an ordinary layer.
     FloatingToLayer,
     SetBlurRadius(f64),
+    /// Image > Transform > Flip Horizontally / Vertically (`gimp_image_flip`).
+    FlipImage { horizontal: bool },
+    /// Image > Transform > Rotate (`gimp_image_rotate`).
+    RotateImage(gimp_engine::Rotation),
+    /// Layer > Transform > Flip on the active layer (the whole layer, whatever the selection).
+    FlipLayer { horizontal: bool },
+    /// Layer > Transform > Rotate on the active layer, around the layer's centre.
+    RotateLayer(gimp_engine::Rotation),
+    /// Image > Crop to Selection (`image_crop_to_selection`): crops the layers too.
+    CropToSelection,
+    /// Layer > Merge Down on the active layer.
+    MergeDown,
+    /// Image > Flatten Image, over the background colour.
+    FlattenImage,
+    /// Layer > Stack: one step up or down, or to the very top or bottom, for the active layer.
+    RaiseLayer,
+    LowerLayer,
+    LayerToTop,
+    LayerToBottom,
+    /// File > Open as Layers: the file's layers go above the active layer, centred on the image.
+    OpenAsLayers(std::path::PathBuf),
 }
 
 impl Intent {
@@ -275,6 +296,18 @@ impl Intent {
             Intent::CancelFloating => "cancel-floating",
             Intent::FloatingToLayer => "floating-to-layer",
             Intent::SetBlurRadius(_) => "set-blur-radius",
+            Intent::FlipImage { .. } => "flip-image",
+            Intent::RotateImage(_) => "rotate-image",
+            Intent::FlipLayer { .. } => "flip-layer",
+            Intent::RotateLayer(_) => "rotate-layer",
+            Intent::CropToSelection => "crop-to-selection",
+            Intent::MergeDown => "merge-down",
+            Intent::FlattenImage => "flatten-image",
+            Intent::RaiseLayer => "raise-layer",
+            Intent::LowerLayer => "lower-layer",
+            Intent::LayerToTop => "layer-to-top",
+            Intent::LayerToBottom => "layer-to-bottom",
+            Intent::OpenAsLayers(_) => "open-as-layers",
         }
     }
 }
@@ -1405,6 +1438,48 @@ impl Session {
             Intent::ResizeCanvas { width, height, offset_x, offset_y } => {
                 let (size, offset) = (Size { w: width, h: height }, Point { x: offset_x, y: offset_y });
                 self.host().edit("Resize Image", Command::ResizeCanvas { doc, size, offset });
+            }
+            Intent::FlipImage { horizontal } => {
+                let label = if horizontal { "Flip Image Horizontally" } else { "Flip Image Vertically" };
+                self.host().edit(label, Command::FlipImage { doc, horizontal });
+            }
+            Intent::RotateImage(rotation) => self.host().edit("Rotate Image", Command::RotateImage { doc, rotation }),
+            Intent::FlipLayer { horizontal } => {
+                let Some(layer) = active else { return };
+                self.host().edit("Flip Layer", Command::FlipLayer { doc, layer, horizontal });
+            }
+            Intent::RotateLayer(rotation) => {
+                let Some(layer) = active else { return };
+                self.host().edit("Rotate Layer", Command::RotateLayer { doc, layer, rotation });
+            }
+            Intent::CropToSelection => match m.selection_bounds {
+                Some(rect) => self.host().edit("Crop Image", Command::Crop { doc, rect, delete_pixels: true }),
+                None => self.fail("Cannot crop because the current selection is empty."),
+            },
+            Intent::MergeDown => {
+                let Some(layer) = active else { return };
+                self.host().edit("Merge Down", Command::MergeDown { doc, layer });
+            }
+            Intent::FlattenImage => {
+                let background = self.host().background();
+                self.host().edit("Flatten Image", Command::FlattenImage { doc, background });
+            }
+            Intent::RaiseLayer | Intent::LowerLayer | Intent::LayerToTop | Intent::LayerToBottom => {
+                let Some(layer) = active else { return };
+                let Some(i) = m.layers.iter().position(|l| l.id == layer) else { return };
+                let last = m.layers.len() - 1;
+                let to = match intent {
+                    Intent::RaiseLayer if i > 0 => LayerPosition::Above(m.layers[i - 1].id),
+                    Intent::LowerLayer if i < last => LayerPosition::Below(m.layers[i + 1].id),
+                    Intent::LayerToTop if i > 0 => LayerPosition::Top,
+                    Intent::LayerToBottom if i < last => LayerPosition::Below(m.layers[last].id),
+                    _ => return, // already as far as it goes
+                };
+                self.host().edit("Move Layer", Command::MoveLayer { doc, layer, to });
+            }
+            Intent::OpenAsLayers(path) => {
+                let at = active.map_or(LayerPosition::Top, LayerPosition::Above);
+                self.host().edit("Open as Layers", Command::ImportLayers { doc, path, at });
             }
             Intent::OffsetLayer { x, y, edge } => {
                 let Some(layer) = active else { return };

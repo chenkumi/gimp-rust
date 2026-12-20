@@ -10,7 +10,7 @@ use std::path::PathBuf;
 use crate::color::{BlendSpace, ColorSpace, PixelFormat};
 use crate::geometry::{Affine, Point, Rect, Rgba, Size};
 use crate::ids::{DocId, EffectId, GuideId, LayerId, Revision};
-use crate::model::{BlendMode, LayerKind, Orientation};
+use crate::model::{BlendMode, LayerKind, Orientation, Rotation};
 
 /// 顯示的色彩管理設定(GIMP 的 View › Color Management 與偏好設定的 Color Management 頁)。
 ///
@@ -319,6 +319,19 @@ pub enum Command {
     /// 另外裁到新畫布(完全在外的圖層被刪除),Undo 標籤為「Crop Image」,否則是「Resize Image」且圖層保留超出畫布的像素。
     /// 有浮動選取時先錨定。`rect` 空或邊長超過 262144 時回傳錯誤。
     Crop { doc: DocId, rect: Rect, delete_pixels: bool },
+    /// 翻轉影像(GIMP 的 *Image > Transform > Flip*,`gimp_image_flip`):軸是影像中心,所有圖層(含隱藏、鎖定的)、
+    /// 選取遮罩與參考線跟著翻;像素只搬移不重採樣。有浮動選取時先錨定。標籤「Flip Image Horizontally」/「Flip Image Vertically」。
+    FlipImage { doc: DocId, horizontal: bool },
+    /// 旋轉影像(*Image > Transform > Rotate 90° …*,`gimp_image_rotate`):90° 與 270° 時畫布寬高對調(解析度也對調),
+    /// 圖層、選取遮罩與參考線一起轉。有浮動選取時先錨定。標籤「Rotate Image 90° clockwise」等。
+    RotateImage { doc: DocId, rotation: Rotation },
+    /// 翻轉一個圖層(*Layer > Transform > Flip*,`gimp_item_flip`):整個圖層(**不看選取**,與翻轉工具不同)以圖層中心為軸。
+    FlipLayer { doc: DocId, layer: LayerId, horizontal: bool },
+    /// 旋轉一個圖層(*Layer > Transform > Rotate 90° …*,`gimp_item_rotate`):整個圖層(不看選取)繞圖層中心轉,圖層可超出畫布。
+    RotateLayer { doc: DocId, layer: LayerId, rotation: Rotation },
+    /// 整平影像(*Image > Flatten Image*,`gimp_image_flatten`):所有可見圖層合成一個填滿畫布的不透明圖層,
+    /// 以 `background`(GIMP 用目前的背景色)墊底,隱藏的圖層被丟棄。沒有可見圖層時失敗。
+    FlattenImage { doc: DocId, background: Rgba },
 
     // ── 參考線(`gimpimage-guides.c`;每個命令一個 Undo 步驟) ──
     /// 新增參考線。位置不檢查範圍(GIMP 的 PDB 才限制在影像內;拖曳新增的範圍由工具負責)。

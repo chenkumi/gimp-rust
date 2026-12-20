@@ -1382,6 +1382,8 @@ enum Entry {
     NeedsDoc(Box<Entry>),
     /// A number: label, current value, setter, range.
     Field(&'static str, Rc<dyn Fn() -> f64>, Rc<dyn Fn(f64)>, (f64, f64)),
+    /// A group of entries that cascades beside its row.
+    Sub(String, Vec<Entry>),
 }
 
 fn entry(label: &str, run: impl Fn() + 'static) -> Entry {
@@ -1420,12 +1422,8 @@ fn popup(open: Signal<bool>, trigger: impl IntoElement + 'static, content: impl 
         .child(content)
 }
 
-/// A menu: its `trigger` opens a list of `entries`; choosing one runs it and closes the menu.
-fn dropdown(trigger: impl IntoElement + 'static, entries: Vec<Entry>) -> impl IntoElement {
-    dropdown_with(signal(false), trigger, entries)
-}
-
-/// Like [`dropdown`], with an `open` signal the caller can also set.
+/// A menu: its `trigger` opens a list of `entries`, choosing one runs it and closes the menu; `open` is a signal the caller
+/// can also set.
 fn dropdown_with(open: Signal<bool>, trigger: impl IntoElement + 'static, entries: Vec<Entry>) -> impl IntoElement {
     let mut list = view().flex_col().min_w(px(200.0));
     for e in entries {
@@ -1483,7 +1481,7 @@ fn dropdown_with(open: Signal<bool>, trigger: impl IntoElement + 'static, entrie
                     .child(when(move || !usable(), || view().w(px(FIELD_L)).h(px(FIELD_H))))
                     .child(when(usable, move || number_field(FIELD_L, { let get = get.clone(); move || Some(get()) }, Some(range.0), Some(range.1), { let set = set.clone(); move |v| set(v) }))),
             ),
-            Entry::NeedsDoc(_) => list,
+            Entry::NeedsDoc(_) | Entry::Sub(..) => list,
         };
     }
     popup(open, trigger, list)
@@ -1491,66 +1489,81 @@ fn dropdown_with(open: Signal<bool>, trigger: impl IntoElement + 'static, entrie
 
 /// The menu bar's drop-down on NSH's own `Menu`: the same `entries`, but the popup, rows, check marks, keyboard and
 /// accessibility roles are the component's (rows are styled through the app's `theme`). Pilot; other drop-downs still use
-/// [`dropdown`].
+/// [`dropdown_with`].
 fn native_dropdown(trigger: impl IntoElement + 'static, entries: Vec<Entry>) -> impl IntoElement {
-    let mut m = nsh_base::menu()
+    nsh_base::menu()
         .popup_style(|s| s.bg(rgb(PANEL)).p(px(MENU_PAD)).border_1().border_color(rgb(BORDER)).min_w(px(200.0)))
-        .trigger(trigger);
-    for e in entries {
-        let (e, gated) = match e {
-            Entry::NeedsDoc(inner) => (*inner, true),
-            e => (e, false),
-        };
-        let off = move || gated && no_document();
-        let color = move || rgb(if off() { MUTED } else { TEXT });
-        m = match e {
-            Entry::Item(label, run) => m.child(
-                nsh_base::menu_item()
-                    .disabled(off)
-                    .flex_row()
-                    .items_center()
-                    .gap(px(GAP))
-                    .px(px(12.0))
-                    .py(px(6.0))
-                    .hover(|s| s.bg(rgb(HOVER)))
-                    .on_select(move || run())
-                    .child(text(move || label.clone()).text_color(color)),
-            ),
-            Entry::Check(label, checked, run) => m.child(
-                nsh_base::menu_item()
-                    .disabled(off)
-                    .checked({ let checked = checked.clone(); move || Some(checked()) })
-                    .flex_row()
-                    .items_center()
-                    .gap(px(GAP))
-                    .px(px(12.0))
-                    .py(px(6.0))
-                    .hover(|s| s.bg(rgb(HOVER)))
-                    .on_select(move || run())
-                    .child(view().w(px(14.0)).h(px(14.0)).text_color(color).child(when(move || checked(), || icon("check", 14.0))))
-                    .child(text(move || label.clone()).text_color(color)),
-            ),
-            Entry::Sep => m.child(nsh_base::menu_separator().my(px(4.0)).h(px(1.0)).bg(rgb(BORDER))),
-            Entry::Field(label, get, set, range) => m.child(
-                // Not a menu item: a number field needs the keys a menu item would take for itself.
-                view()
-                    .flex_row()
-                    .items_center()
-                    .justify_between()
-                    .gap(px(GAP))
-                    .px(px(12.0))
-                    .py(px(4.0))
-                    .child(text(move || label).text_color(rgb(MUTED)))
-                    .child(number_field(FIELD_L, { let get = get.clone(); move || Some(get()) }, Some(range.0), Some(range.1), move |v| set(v))),
-            ),
-            Entry::NeedsDoc(_) => m,
+        .trigger(trigger)
+        .child(menu_rows(entries))
+}
+
+/// The rows of a menu or of one of its submenus.
+fn menu_rows(entries: Vec<Entry>) -> Vec<AnyElement> {
+    macro_rules! row {
+        ($item:expr) => {
+            $item.flex_row().items_center().gap(px(GAP)).px(px(12.0)).py(px(6.0)).hover(|s| s.bg(rgb(HOVER)))
         };
     }
-    m
+    entries
+        .into_iter()
+        .filter_map(|e| {
+            let (e, gated) = match e {
+                Entry::NeedsDoc(inner) => (*inner, true),
+                e => (e, false),
+            };
+            let off = move || gated && no_document();
+            let color = move || rgb(if off() { MUTED } else { TEXT });
+            Some(match e {
+                Entry::Item(label, run) => {
+                    row!(nsh_base::menu_item().disabled(off)).on_select(move || run()).child(text(move || label.clone()).text_color(color)).into_element()
+                }
+                Entry::Check(label, checked, run) => row!(nsh_base::menu_item().disabled(off).checked({
+                    let checked = checked.clone();
+                    move || Some(checked())
+                }))
+                .on_select(move || run())
+                .child(view().w(px(14.0)).h(px(14.0)).text_color(color).child(when(move || checked(), || icon("check", 14.0))))
+                .child(text(move || label.clone()).text_color(color))
+                .into_element(),
+                Entry::Sep => nsh_base::menu_separator().my(px(4.0)).h(px(1.0)).bg(rgb(BORDER)).into_element(),
+                Entry::Field(label, get, set, range) => {
+                    // Not a menu item: a number field needs the keys a menu item would take for itself.
+                    view()
+                        .flex_row()
+                        .items_center()
+                        .justify_between()
+                        .gap(px(GAP))
+                        .px(px(12.0))
+                        .py(px(4.0))
+                        .child(text(move || label).text_color(rgb(MUTED)))
+                        .child(number_field(FIELD_L, { let get = get.clone(); move || Some(get()) }, Some(range.0), Some(range.1), move |v| set(v)))
+                        .into_element()
+                }
+                Entry::Sub(label, entries) => {
+                    // A document menu's submenu works on a document too.
+                    let entries = if gated { needs_doc(entries) } else { entries };
+                    let trigger = |chevron: &'static str| {
+                        view()
+                            .flex_row()
+                            .items_center()
+                            .justify_between()
+                            .gap(px(GAP))
+                            .px(px(12.0))
+                            .py(px(6.0))
+                            .hover(|s| s.bg(rgb(HOVER)))
+                            .child(text(label.clone()).text_color(color))
+                            .child(view().text_color(color).child(icon(chevron, 14.0)))
+                    };
+                    nsh_base::submenu().disabled(off).trigger(trigger("chevron-right")).back(trigger("chevron-right")).child(menu_rows(entries)).into_element()
+                }
+                Entry::NeedsDoc(_) => return None,
+            })
+        })
+        .collect()
 }
 
 /// A form drop-down on NSH's `select` (a combobox for screen readers: typeahead, Up/Down, Return, Escape). `entries` are
-/// the same `Entry` items as [`dropdown`]'s; only items count here. The value stays unset (controlled, none) because the
+/// the same `Entry` items as [`dropdown_with`]'s; only items count here. The value stays unset (controlled, none) because the
 /// current choice lives in the caller's draft, so every choice is a change and runs its closure, the chosen row included.
 fn native_select(trigger: impl IntoElement + 'static, entries: Vec<Entry>) -> impl IntoElement {
     let mut items = Vec::new();
@@ -2216,6 +2229,22 @@ fn open_files() {
     });
 }
 
+/// File > Open as Layers: the picked files' layers go onto the current image.
+fn open_as_layers() {
+    spawn_detached(async move {
+        let picked = FileDialog::new()
+            .title("Open as Layers")
+            .button_label("Open")
+            .filter(FileFilter::new("GIMP image or PNG", ["xcf", "png"]))
+            .open_files()
+            .await;
+        match picked {
+            Ok(paths) => paths.into_iter().for_each(|path| dispatch(Intent::OpenAsLayers(path))),
+            Err(e) => global::<FileStatus>().set(FileStatus(format!("Open failed: {e}"))),
+        }
+    });
+}
+
 /// The tab strip: one tab per document (name, unsaved mark, close button); the active one is on the accent colour.
 fn doc_tab() -> impl IntoElement {
     let tab = |item: ReadSignal<(usize, Tab)>, _i: ReadSignal<usize>| {
@@ -2850,7 +2879,29 @@ fn menu_bar() -> impl IntoElement {
             global::<GridDraft>().set(GridDraft(Some(g)));
         })
     };
+    let rotations = |make: fn(gimp_engine::Rotation) -> Intent| {
+        vec![
+            intent_entry("Rotate 90° clockwise", make(gimp_engine::Rotation::Cw90)),
+            intent_entry("Rotate 90° counter-clockwise", make(gimp_engine::Rotation::Ccw90)),
+            intent_entry("Rotate 180°", make(gimp_engine::Rotation::Half)),
+        ]
+    };
     let image_menu = vec![
+        Entry::Sub(
+            "Transform".into(),
+            [
+                vec![
+                    intent_entry("Flip horizontally", Intent::FlipImage { horizontal: true }),
+                    intent_entry("Flip vertically", Intent::FlipImage { horizontal: false }),
+                    Entry::Sep,
+                ],
+                rotations(Intent::RotateImage),
+            ]
+            .concat(),
+        ),
+        intent_entry("Crop to selection", Intent::CropToSelection),
+        intent_entry("Flatten image", Intent::FlattenImage),
+        Entry::Sep,
         Entry::Field("Canvas width", get_w, set_w, (1.0, 262_144.0)),
         Entry::Field("Canvas height", get_h, set_h, (1.0, 262_144.0)),
         Entry::Field("Offset X", get_ox, set_ox, (-262_144.0, 262_144.0)),
@@ -2934,10 +2985,9 @@ fn menu_bar() -> impl IntoElement {
                     global::<NewOpen>().set(NewOpen(true));
                 }),
                 entry("Open…", open_files),
-                Entry::Sep,
             ]
             .into_iter()
-            .chain(needs_doc(vec![entry("Save", save_xcf), entry("Save As…", save_xcf_as), entry("Export PNG…", export_png)]))
+            .chain(needs_doc(vec![entry("Open as layers…", open_as_layers), Entry::Sep, entry("Save", save_xcf), entry("Save As…", save_xcf_as), entry("Export PNG…", export_png)]))
             .collect(),
         ))
         .child(native_dropdown(
@@ -3020,6 +3070,29 @@ fn menu_bar() -> impl IntoElement {
                         dispatch(Intent::RemoveLayer(l.id));
                     }
                 }),
+                intent_entry("Merge down", Intent::MergeDown),
+                Entry::Sep,
+                Entry::Sub(
+                    "Transform".into(),
+                    [
+                        vec![
+                            intent_entry("Flip horizontally", Intent::FlipLayer { horizontal: true }),
+                            intent_entry("Flip vertically", Intent::FlipLayer { horizontal: false }),
+                            Entry::Sep,
+                        ],
+                        rotations(Intent::RotateLayer),
+                    ]
+                    .concat(),
+                ),
+                Entry::Sub(
+                    "Stack".into(),
+                    vec![
+                        intent_entry("Raise layer", Intent::RaiseLayer),
+                        intent_entry("Lower layer", Intent::LowerLayer),
+                        intent_entry("Layer to top", Intent::LayerToTop),
+                        intent_entry("Layer to bottom", Intent::LayerToBottom),
+                    ],
+                ),
                 Entry::Sep,
                 offset_field("Offset X", false),
                 offset_field("Offset Y", true),
