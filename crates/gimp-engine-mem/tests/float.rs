@@ -108,7 +108,7 @@ fn unsupported_float_combinations_are_refused() {
     assert!(new_doc(&e, ColorSpace::LINEAR_SRGB, BlendSpace::Perceptual, gray(0.5)).is_err(), "perceptual blending");
     let doc = new_doc(&e, ColorSpace::LINEAR_SRGB, BlendSpace::Linear, gray(0.5)).unwrap();
     let layer = e.document(doc).unwrap().layers[0].id;
-    let r = e.execute(Command::Transform { doc, layer, matrix: [-1.0, 0.0, 0.0, 1.0, 300.0, 0.0], interpolation: gimp_engine::command::Interpolation::None });
+    let r = e.execute(Command::MergeDown { doc, layer });
     assert!(r.is_err(), "operations that are not ported yet say so");
 }
 
@@ -269,4 +269,19 @@ fn invert_offset_and_blur_work_on_float_samples() {
     let (l, r) = (f32_at(&before, 99, 0), f32_at(&before, 100, 0));
     let (a, b) = (f32_at(&blurred, 99, 0), f32_at(&blurred, 100, 0));
     assert!((a - b).abs() < (l - r).abs(), "the step across the edge got smaller");
+}
+
+#[test]
+fn a_mirror_transform_moves_float_pixels_exactly() {
+    let e = MemEngine::new();
+    let (doc, layer) = halves(&e);
+    let before = e.flatten(doc).unwrap().data;
+    // x' = 300 − x:沒有內插時,每個像素搬到對稱的位置;浮點沒有量化,所以逐位元相同。
+    e.execute(Command::Transform { doc, layer, matrix: [-1.0, 0.0, 0.0, 1.0, 300.0, 0.0], interpolation: gimp_engine::command::Interpolation::None })
+        .unwrap();
+    let after = e.flatten(doc).unwrap();
+    assert_eq!(after.format, PixelFormat::RGBA_F32);
+    for x in [0usize, 5, 99, 100, 250, 299] {
+        assert_eq!(after.data[x * 16..x * 16 + 16], before[(299 - x) * 16..(299 - x) * 16 + 16], "x = {x}");
+    }
 }

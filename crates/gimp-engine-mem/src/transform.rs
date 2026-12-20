@@ -80,6 +80,11 @@ impl Source {
         }
         let at = (y as usize * self.w as usize + x as usize) * self.bpp;
         let p = &self.data[at..at + self.bpp];
+        if self.bpp == 16 {
+            let v = |c: usize| f32::from_le_bytes([p[c * 4], p[c * 4 + 1], p[c * 4 + 2], p[c * 4 + 3]]);
+            let a = v(3);
+            return [v(0) * a, v(1) * a, v(2) * a, a];
+        }
         if self.bpp == 8 {
             let v = |c: usize| u16::from_le_bytes([p[c * 2], p[c * 2 + 1]]);
             let a = v(3) as f32 / 65535.0;
@@ -160,7 +165,10 @@ fn read_source(layer: &Layer, area: Rect, mask: Option<&Mask>, light: Light) -> 
             let mut values = vec![0u8; w];
             (m.row)(area.x + layer.offset.x, y + layer.offset.y, &mut values);
             for (p, v) in out.chunks_exact_mut(bpp).zip(values) {
-                if bpp == 8 {
+                if bpp == 16 {
+                    let a = f32::from_le_bytes([p[12], p[13], p[14], p[15]]) * v as f32 / 255.0;
+                    p[12..16].copy_from_slice(&a.to_le_bytes());
+                } else if bpp == 8 {
                     let a = (u16::from_le_bytes([p[6], p[7]]) as u32 * v as u32 + 127) / 255;
                     p[6..8].copy_from_slice(&(a as u16).to_le_bytes());
                 } else {
@@ -174,8 +182,8 @@ fn read_source(layer: &Layer, area: Rect, mask: Option<&Mask>, light: Light) -> 
 }
 
 /// 目的像素(文件座標)的顏色;`m` 把文件座標映到來源緩衝區座標。
-/// 回傳的 `[u8; 8]` 只有前 `src.bpp` 個位元組有意義。
-fn render(src: &Source, m: &[f64; 6], x: i32, y: i32, interpolation: Interpolation, light: Light) -> [u8; 8] {
+/// 回傳的 `[u8; 16]` 只有前 `src.bpp` 個位元組有意義。
+fn render(src: &Source, m: &[f64; 6], x: i32, y: i32, interpolation: Interpolation, light: Light) -> [u8; 16] {
     let (dx, dy) = (x as f64 + 0.5, y as f64 + 0.5);
     let (sx, sy) = (m[0] * dx + m[2] * dy + m[4], m[1] * dx + m[3] * dy + m[5]);
     let (u2, v2) = (m[0] * m[0] + m[1] * m[1], m[2] * m[2] + m[3] * m[3]);
@@ -202,16 +210,27 @@ fn render(src: &Source, m: &[f64; 6], x: i32, y: i32, interpolation: Interpolati
         src.interpolate(sx, sy, interpolation)
     };
     let a = p[3].clamp(0.0, 1.0);
+    if src.bpp == 16 {
+        // 32 位元浮點:線性、非預乘,顏色不截斷(三次內插可能過衝,GIMP 的浮點同樣不截斷)。
+        if a <= 0.0 {
+            return [0; 16];
+        }
+        let mut out = [0u8; 16];
+        for (i, s) in [p[0] / a, p[1] / a, p[2] / a, a].into_iter().enumerate() {
+            out[i * 4..i * 4 + 4].copy_from_slice(&s.to_le_bytes());
+        }
+        return out;
+    }
     if src.bpp == 8 {
         let alpha = (a * 65535.0 + 0.5) as u16;
         if alpha == 0 {
-            return [0; 8];
+            return [0; 16];
         }
         let color = |v: f32| {
             let v = (v / a).clamp(0.0, 1.0);
             if light.on() { linear::encode16(light, v) } else { (v * 65535.0 + 0.5) as u16 }
         };
-        let mut out = [0u8; 8];
+        let mut out = [0u8; 16];
         for (i, s) in [color(p[0]), color(p[1]), color(p[2]), alpha].into_iter().enumerate() {
             out[i * 2..i * 2 + 2].copy_from_slice(&s.to_le_bytes());
         }
@@ -219,13 +238,15 @@ fn render(src: &Source, m: &[f64; 6], x: i32, y: i32, interpolation: Interpolati
     }
     let alpha = (a * 255.0 + 0.5) as u8;
     if alpha == 0 {
-        return [0; 8];
+        return [0; 16];
     }
     let color = |v: f32| {
         let v = (v / a).clamp(0.0, 1.0);
         if light.on() { linear::encode(light, v) } else { (v * 255.0 + 0.5) as u8 }
     };
-    [color(p[0]), color(p[1]), color(p[2]), alpha, 0, 0, 0, 0]
+    let mut out = [0u8; 16];
+    out[..4].copy_from_slice(&[color(p[0]), color(p[1]), color(p[2]), alpha]);
+    out
 }
 
 /// 以 `matrix`(文件座標,正向)變形圖層;回傳改變的文件範圍。`clip`(文件座標)限制要算出的部分,預覽用。

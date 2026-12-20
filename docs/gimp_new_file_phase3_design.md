@@ -147,7 +147,11 @@ Gamma 欄位在對話方塊進階選項(Perceptual (sRGB) / Linear light)。
 `apply()` 的 `supports_float` 白名單:圖層增刪/複製/移動/屬性、填色、參考線、格線、解析度、選取;其餘命令回
 `this operation does not support floating point images yet`。**未對齊**:Screen / Difference / Overlay 的 sRGB 編碼對 0..1 之外的值截斷(GIMP 的 babl 不截斷);
 HDR 值只能經 XCF 或程序寫入(顏色選擇器的顏色在 0..1)。
-**待做(依序)**:筆刷、翻轉/裁切/浮動選取、油漆桶與魔術棒、程序(反相、位移、模糊)與 `ImageAccess`、變形、新增影像對話方塊的 Precision 加浮點。
+**第 2 段(完成)**:`supports_float` 擴及全部運算:筆刷(線性 f32,同一套算式)、翻轉、裁切、調整畫布、浮動選取(`paste_f32`)、
+油漆桶與魔術棒(在 `px8` 的 8 位元 sRGB 視圖上比較顏色,同 16 位元)、程序(反相用線性值 `1 − v`;位移逐位元搬移;模糊在 f32 上算,不量化不截斷)、
+`ImageAccess`(`RGBA_F32`)、變形(取樣結果不截斷,三次內插的過衝保留)。新增影像對話方塊的 Precision 加「32-bit floating point」,
+選了浮點 Gamma 固定為線性。**仍未做**:半精度浮點(`F16`)、非線性浮點(`FLOAT_NON_LINEAR`)、浮點文件的即時變形預覽(同 16 位元,提交時才看到)、
+圖層遮罩與效果堆疊(引擎的 8 位元切片本來就沒有)。
 
 ### 3c. 色彩描述檔與軟校樣
 

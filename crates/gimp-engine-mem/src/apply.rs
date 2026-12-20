@@ -290,6 +290,7 @@ fn supports_float(cmd: &Command) -> bool {
             | Command::SetActiveLayer { .. }
             | Command::Fill { .. }
             | Command::BucketFill { .. }
+            | Command::Transform { .. }
             | Command::ApplyFilter { .. }
             | Command::Call(_)
             | Command::StrokeBegin { .. }

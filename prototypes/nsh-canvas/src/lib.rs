@@ -145,8 +145,8 @@ struct NewDraft {
     fill: app_core::new_image::Fill,
     /// Colour space: grayscale instead of RGB.
     gray: bool,
-    /// Precision: 16-bit integer instead of 8-bit.
-    deep: bool,
+    /// Precision.
+    depth: Depth,
     /// Gamma: linear light instead of perceptual (sRGB).
     linear: bool,
     advanced: bool,
@@ -154,33 +154,58 @@ struct NewDraft {
     confirm: bool,
 }
 
+/// New Image 的精度(GIMP 的 Precision 欄位,不含 U32 與半精度浮點)。
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Depth {
+    U8,
+    U16,
+    F32,
+}
+
+impl Depth {
+    fn name(self) -> &'static str {
+        match self {
+            Depth::U8 => "8-bit integer",
+            Depth::U16 => "16-bit integer",
+            Depth::F32 => "32-bit floating point",
+        }
+    }
+}
+
 impl NewDraft {
     /// The pixel format the new document gets.
     fn format(&self) -> gimp_engine::PixelFormat {
         use gimp_engine::PixelFormat as F;
-        match (self.gray, self.deep) {
-            (false, false) => F::RGBA8,
-            (true, false) => F::GRAY_A8,
-            (false, true) => F::RGBA16,
-            (true, true) => F::GRAY_A16,
+        match (self.gray, self.depth) {
+            (false, Depth::U8) => F::RGBA8,
+            (true, Depth::U8) => F::GRAY_A8,
+            (false, Depth::U16) => F::RGBA16,
+            (true, Depth::U16) => F::GRAY_A16,
+            (false, Depth::F32) => F::RGBA_F32,
+            (true, Depth::F32) => F::new(gimp_engine::ColorModel::Gray, gimp_engine::Precision::F32, gimp_engine::AlphaMode::Straight),
         }
     }
 
     /// The transfer function the pixels are stored with.
     fn color_space(&self) -> gimp_engine::ColorSpace {
-        if self.linear { gimp_engine::ColorSpace::LINEAR_SRGB } else { gimp_engine::ColorSpace::SRGB }
+        // 浮點只配線性(GIMP 的浮點預設,引擎也只接受這個)。
+        if self.linear || self.depth == Depth::F32 { gimp_engine::ColorSpace::LINEAR_SRGB } else { gimp_engine::ColorSpace::SRGB }
     }
 
     /// What the engine stores per pixel: RGBA, 1 or 2 bytes a channel.
     fn bytes_per_pixel(&self) -> u64 {
-        if self.deep { 8 } else { 4 }
+        match self.depth {
+            Depth::U8 => 4,
+            Depth::U16 => 8,
+            Depth::F32 => 16,
+        }
     }
 }
 
 impl Default for NewDraft {
     fn default() -> Self {
         // GIMP's default template: 1920 × 1080 pixels at 300 ppi, filled with the background colour.
-        Self { template: None, w: 1920.0, h: 1080.0, xres: 300.0, yres: 300.0, linked: true, unit: gimp_engine::Unit::Pixel, res_unit: gimp_engine::Unit::Inch, fill: Default::default(), gray: false, deep: false, linear: false, advanced: false, confirm: false }
+        Self { template: None, w: 1920.0, h: 1080.0, xres: 300.0, yres: 300.0, linked: true, unit: gimp_engine::Unit::Pixel, res_unit: gimp_engine::Unit::Inch, fill: Default::default(), gray: false, depth: Depth::U8, linear: false, advanced: false, confirm: false }
     }
 }
 
@@ -2160,10 +2185,10 @@ fn new_dialog() -> impl IntoElement {
                 let res_unit = dropdown(select_trigger(96.0, || res_unit_name(draft().res_unit)), res_units);
                 let spaces = [("RGB color", false), ("Grayscale", true)].map(|(name, gray)| entry(name, move || edit_new(|d| d.gray = gray))).into();
                 let space = dropdown(select_trigger(FILL_W, || if draft().gray { "Grayscale" } else { "RGB color" }.to_owned()), spaces);
-                let depths = [("8-bit integer", false), ("16-bit integer", true)].map(|(name, deep)| entry(name, move || edit_new(|d| d.deep = deep))).into();
-                let depth = dropdown(select_trigger(FILL_W, || if draft().deep { "16-bit integer" } else { "8-bit integer" }.to_owned()), depths);
+                let depths = [Depth::U8, Depth::U16, Depth::F32].map(|depth| entry(depth.name(), move || edit_new(|d| d.depth = depth))).into();
+                let depth = dropdown(select_trigger(FILL_W, || draft().depth.name().to_owned()), depths);
                 let gammas = [("Perceptual (sRGB)", false), ("Linear light", true)].map(|(name, linear)| entry(name, move || edit_new(|d| d.linear = linear))).into();
-                let gamma = dropdown(select_trigger(FILL_W, || if draft().linear { "Linear light" } else { "Perceptual (sRGB)" }.to_owned()), gammas);
+                let gamma = dropdown(select_trigger(FILL_W, || if draft().linear || draft().depth == Depth::F32 { "Linear light" } else { "Perceptual (sRGB)" }.to_owned()), gammas);
                 view()
                     .flex_col()
                     .gap(px(GAP))

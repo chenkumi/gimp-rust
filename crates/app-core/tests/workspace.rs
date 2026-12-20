@@ -103,6 +103,13 @@ fn save_runs_as_a_task_and_remembers_the_file_only_when_it_worked() {
 }
 
 #[test]
+fn a_float_document_opens_as_a_session() {
+    let white = gimp_engine::Rgba { r: 1.0, g: 1.0, b: 1.0, a: 1.0 };
+    let s = Session::new_blank((40, 20), Resolution::default(), Unit::Pixel, Some(white), PixelFormat::RGBA_F32, ColorSpace::LINEAR_SRGB);
+    assert_eq!(Workspace::new(s).len(), 1);
+}
+
+#[test]
 fn a_16_bit_document_opens_as_a_session() {
     let white = gimp_engine::Rgba { r: 1.0, g: 1.0, b: 1.0, a: 1.0 };
     let s = Session::new_blank((40, 20), Resolution::default(), Unit::Pixel, Some(white), PixelFormat::RGBA16, ColorSpace::SRGB);
