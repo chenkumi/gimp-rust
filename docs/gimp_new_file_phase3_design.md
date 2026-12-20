@@ -256,7 +256,8 @@ app-core 有 `Intent::SetDisplayColor` 與 `Intent::AssignProfile`。
 `Intent::ConvertProfile` 走 `start_task`(背景、標籤「Converting color profile」),轉換回報進度(每 16 個分塊一次)並可取消(全部轉完才寫回,取消時文件原封不動);**NSH 選單(已加,未經人工操作驗證)**:Image 選單末段「Assign color profile…」「Convert color profile…」(對話方塊:目標描述檔〔預設內建 sRGB,按下以選 .icc / .icm〕、四種顯色對應目標、黑點補償;預設相對比色、補償開)、
 「Discard color profile」;View 選單末段「Monitor profile…」「Monitor profile: built-in sRGB」「Soft-proof profile…」「Soft-proofing on / off」
 「Mark out of gamut colors on / off」。顯示設定是全應用共用(`DISPLAY`,像 GIMP 放在偏好設定),變更時套用到所有分頁、新文件開啟時也套用。
-**未做**:顯示(螢幕)的顯色對應目標與黑點補償選項、目前用了哪個描述檔的顯示、選單項目的勾選狀態。
+View 選單另有「Display intents…」對話方塊:顯示轉換的顯色對應目標、黑點補償、軟校樣的顯色對應目標(上下兩排顯色對應目標依序是顯示、軟校樣;改了立刻套用)。
+**未做**:目前用了哪個描述檔的顯示、選單項目的勾選狀態。
 
 ## 4. 建議順序與對話方塊的對應
 

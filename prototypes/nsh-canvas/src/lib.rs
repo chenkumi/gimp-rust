@@ -69,14 +69,26 @@ struct DisplayPrefs {
     proof: Option<Vec<u8>>,
     soft_proof: bool,
     gamut_check: bool,
+    /// Document to monitor, and document to the simulated device (GIMP's `display-rendering-intent`, `simulation-rendering-intent`).
+    intent: gimp_engine::RenderingIntent,
+    proof_intent: gimp_engine::RenderingIntent,
+    bpc: bool,
 }
 
-static DISPLAY: Mutex<DisplayPrefs> = Mutex::new(DisplayPrefs { monitor: None, proof: None, soft_proof: false, gamut_check: false });
+static DISPLAY: Mutex<DisplayPrefs> = Mutex::new(DisplayPrefs {
+    monitor: None,
+    proof: None,
+    soft_proof: false,
+    gamut_check: false,
+    intent: gimp_engine::RenderingIntent::RelativeColorimetric,
+    proof_intent: gimp_engine::RenderingIntent::RelativeColorimetric,
+    bpc: true,
+});
 
 fn apply_display(s: &Session) {
     let p = DISPLAY.lock().unwrap();
-    let soft_proof = p.proof.clone().filter(|_| p.soft_proof).map(|profile| gimp_engine::SoftProof { profile, intent: Default::default(), gamut_check: p.gamut_check });
-    s.dispatch(Intent::SetDisplayColor(gimp_engine::DisplayColor { monitor_profile: p.monitor.clone(), soft_proof, ..Default::default() }));
+    let soft_proof = p.proof.clone().filter(|_| p.soft_proof).map(|profile| gimp_engine::SoftProof { profile, intent: p.proof_intent, gamut_check: p.gamut_check });
+    s.dispatch(Intent::SetDisplayColor(gimp_engine::DisplayColor { monitor_profile: p.monitor.clone(), intent: p.intent, black_point_compensation: p.bpc, soft_proof }));
 }
 
 /// Changes the shared display settings, then applies them to every open document.
@@ -186,6 +198,9 @@ impl Default for ConvertDraft {
 
 #[derive(Clone, Default, PartialEq)]
 struct ConvertOpen(bool);
+
+#[derive(Clone, Default, PartialEq)]
+struct DisplayOpen(bool);
 
 /// File > New fields. The size is kept in pixels; the fields show it in `unit` (a resolution change keeps the pixels,
 /// as GIMP's template editor does).
@@ -2149,6 +2164,30 @@ fn settings_dialog() -> impl IntoElement {
     overlay(|| global::<SettingsOpen>().get().0, content)
 }
 
+/// View > Display color management: rendering intents and black point compensation of the display transform.
+fn display_dialog() -> impl IntoElement {
+    use gimp_engine::RenderingIntent as I;
+    let intents = |get: fn(&DisplayPrefs) -> I, set: fn(&mut DisplayPrefs, I)| {
+        let one = move |label: &'static str, value: I| {
+            chip(move || label.into(), move || get(&DISPLAY.lock().unwrap()) == value, move || set_display(|d| set(d, value)))
+        };
+        view()
+            .flex_row()
+            .gap(px(GAP))
+            .child(one("Perceptual", I::Perceptual))
+            .child(one("Relative colorimetric", I::RelativeColorimetric))
+            .child(one("Saturation", I::Saturation))
+            .child(one("Absolute colorimetric", I::AbsoluteColorimetric))
+    };
+    let content = panel()
+        .min_w(px(420.0))
+        .child(intents(|d| d.intent, |d, v| d.intent = v))
+        .child(chip(|| "Black point compensation".into(), || DISPLAY.lock().unwrap().bpc, || set_display(|d| d.bpc = !d.bpc)))
+        .child(intents(|d| d.proof_intent, |d, v| d.proof_intent = v))
+        .child(view().flex_row().justify_end().child(chip(|| "Close".into(), || false, || global::<DisplayOpen>().set(DisplayOpen(false)))));
+    overlay(|| global::<DisplayOpen>().get().0, content)
+}
+
 fn convert_dialog() -> impl IntoElement {
     let edit = |f: fn(&mut ConvertDraft)| {
         let mut d = global::<ConvertDraft>().get();
@@ -2660,6 +2699,7 @@ fn menu_bar() -> impl IntoElement {
                 entry("Soft-proof profile…", || pick_profile("Soft-proof profile", |_, p| set_display(|d| (d.proof, d.soft_proof) = (Some(p), true)))),
                 entry("Soft-proofing on / off", || set_display(|d| d.soft_proof = !d.soft_proof)),
                 entry("Mark out of gamut colors on / off", || set_display(|d| d.gamut_check = !d.gamut_check)),
+                entry("Display intents…", || global::<DisplayOpen>().set(DisplayOpen(true))),
             ],
         ))
         .child(dropdown(title("Image"), image_menu))
@@ -2948,6 +2988,7 @@ pub fn App() -> impl IntoElement {
             .child(close_dialog())
             .child(settings_dialog())
             .child(convert_dialog())
+            .child(display_dialog())
             .child(new_dialog())
     })
 }
