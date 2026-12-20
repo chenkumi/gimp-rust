@@ -109,9 +109,16 @@ fn set_display(change: impl FnOnce(&mut DisplayPrefs)) {
     refresh_model();
 }
 
+/// Runs `future` on the engine thread without tying it to the current owner. A task made from a menu entry's press
+/// handler would end with the menu (an owner disposed as soon as the entry is chosen), so a file dialog's answer
+/// would never arrive; this one lives until it finishes.
+fn spawn_detached(future: impl std::future::Future<Output = ()> + 'static) {
+    let _ = nsh_core::element::create_root(|| spawn(future));
+}
+
 /// Picks one ICC profile file and hands its file name and bytes to `then`.
 fn pick_profile(title: &'static str, then: impl FnOnce(String, Vec<u8>) + 'static) {
-    let _ = spawn(async move {
+    spawn_detached(async move {
         let picked = FileDialog::new().title(title).button_label("Select").filter(FileFilter::new("ICC color profile", ["icc", "icm"])).open_file().await;
         match picked {
             Ok(Some(path)) => match std::fs::read(&path) {
@@ -1943,7 +1950,7 @@ fn export_png() {
     if workspace().is_empty() {
         return;
     }
-    let _ = spawn(async move {
+    spawn_detached(async move {
         let name = format!("{}.png", model().doc_name);
         let picked = FileDialog::new()
             .title("Export PNG")
@@ -1986,7 +1993,7 @@ fn save_xcf_as() {
     if workspace().is_empty() {
         return;
     }
-    let _ = spawn(async move {
+    spawn_detached(async move {
         let picked = FileDialog::new()
             .title("Save as XCF")
             .button_label("Save")
@@ -2033,7 +2040,7 @@ fn create_new() {
     let res = gimp_engine::Resolution { x: d.xres, y: d.yres };
     global::<NewOpen>().set(NewOpen(false));
     global::<FileStatus>().set(FileStatus("Creating image".into()));
-    let _ = spawn(async move {
+    spawn_detached(async move {
         let made = blocking(move || {
             let s = Session::new_blank(size, res, d.unit, color, d.format(), d.color_space(), d.profile.map(|(_, bytes)| bytes));
             if let Some((_, bytes)) = d.simulation {
@@ -2057,7 +2064,7 @@ fn create_new() {
 
 /// Picks files and opens each in a new tab (a document that fails to open leaves the others as they are).
 fn open_files() {
-    let _ = spawn(async move {
+    spawn_detached(async move {
         let picked = FileDialog::new()
             .title("Open")
             .button_label("Open")
