@@ -150,3 +150,62 @@ fn flip_crop_and_float_move_float_pixels_exactly() {
         assert_eq!(cropped.data[(y * 30 + x) * 16..(y * 30 + x) * 16 + 16], before[(sy * 300 + sx) * 16..(sy * 300 + sx) * 16 + 16], "({x}, {y})");
     }
 }
+
+fn stroke(e: &MemEngine, doc: DocId, color: Rgba, opacity: f32, erase: bool) {
+    use gimp_engine::command::{BrushSettings, StrokeSample};
+    let layer = e.document(doc).unwrap().layers[0].id;
+    let brush = BrushSettings {
+        mirror: Default::default(),
+        aspect_ratio: 0.0,
+        angle: 0.0,
+        brush: "round".into(),
+        size: 12.0,
+        hardness: 1.0,
+        spacing: 0.1,
+        opacity,
+        incremental: false,
+        hard: true,
+        color,
+        erase,
+    };
+    let mut tx = e.transaction(doc, "Stroke").unwrap();
+    tx.execute(Command::StrokeBegin { doc, layer, brush }).unwrap();
+    // 兩個印章,跨過第 256 像素的分塊邊界。
+    let at = |x: f32| StrokeSample { pos: (x, 10.0), pressure: 1.0, tilt: (0.0, 0.0), time_ms: 0 };
+    tx.execute(Command::StrokeSegment { doc, samples: vec![at(100.0), at(256.0)] }).unwrap();
+    tx.execute(Command::StrokeEnd { doc }).unwrap();
+    tx.commit().unwrap();
+}
+
+#[test]
+fn the_brush_paints_in_float_across_a_tile_boundary() {
+    let e = MemEngine::new();
+    let doc = new_doc(&e, ColorSpace::LINEAR_SRGB, BlendSpace::Linear, gray(0.0)).unwrap();
+    stroke(&e, doc, gray(1.0), 1.0, false);
+    let flat = e.flatten(doc).unwrap();
+    let at = |x: usize, y: usize| 300 * y + x;
+    assert_eq!(f32_at(&flat.data, at(100, 10), 0), 1.0, "stamp centre");
+    assert_eq!(f32_at(&flat.data, at(255, 10), 0), 1.0);
+    assert_eq!(f32_at(&flat.data, at(256, 10), 0), 1.0, "stamp on the tile boundary");
+    assert_eq!(f32_at(&flat.data, at(200, 10), 0), 1.0, "the segment between the stamps is painted too");
+    assert_eq!(f32_at(&flat.data, at(200, 19), 0), 0.0, "outside the brush");
+}
+
+#[test]
+fn a_half_opacity_stroke_is_exactly_half_in_linear_light() {
+    let e = MemEngine::new();
+    let doc = new_doc(&e, ColorSpace::LINEAR_SRGB, BlendSpace::Linear, gray(0.0)).unwrap();
+    stroke(&e, doc, gray(1.0), 0.5, false);
+    let flat = e.flatten(doc).unwrap();
+    assert!((f32_at(&flat.data, 300 * 10 + 100, 0) - 0.5).abs() < 1e-5);
+}
+
+#[test]
+fn the_eraser_clears_alpha_in_float() {
+    let e = MemEngine::new();
+    let doc = new_doc(&e, ColorSpace::LINEAR_SRGB, BlendSpace::Linear, gray(0.5)).unwrap();
+    stroke(&e, doc, gray(1.0), 1.0, true);
+    let flat = e.flatten(doc).unwrap();
+    assert_eq!(f32_at(&flat.data, 300 * 10 + 100, 3), 0.0);
+    assert_eq!(f32_at(&flat.data, 300 * 19 + 200, 3), 1.0, "outside the brush");
+}
