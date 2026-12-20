@@ -54,14 +54,14 @@ fn luminance_desaturate_computes_in_linear_light_and_respects_the_selection() {
     let (d, l) = doc(&e, Rgba { r: 1.0, g: 0.0, b: 0.0, a: 1.0 });
     e.execute(Command::Select { doc: d, op: SelectionOp::Replace, shape: SelectionShape::Rect(Rect::new(0, 0, 4, 4)) }).unwrap();
     apply(&e, d, l, "gimp:desaturate", &[("mode", 3.0)]);
-    // 線性亮度 0.2126729 編碼回 sRGB ≈ 0.4953 → 126;選取外不動。
+    // 線性亮度 0.2224884 編碼回 sRGB ≈ 0.509 → 130;選取外不動。
     let p = px(&e, d, 1, 1);
-    assert!((p[0] as i32 - 126).abs() <= 1 && p[0] == p[1] && p[1] == p[2], "{p:?}");
+    assert!((p[0] as i32 - 130).abs() <= 1 && p[0] == p[1] && p[1] == p[2], "{p:?}");
     assert_eq!(px(&e, d, 6, 1), [255, 0, 0, 255]);
-    // Luma 直接套在編碼值上:0.2126729 → 54。
+    // Luma 直接套在編碼值上:0.2224884 → 57。
     e.undo(d).unwrap();
     apply(&e, d, l, "gimp:desaturate", &[("mode", 1.0)]);
-    assert!((px(&e, d, 1, 1)[0] as i32 - 54).abs() <= 1);
+    assert!((px(&e, d, 1, 1)[0] as i32 - 57).abs() <= 1);
 }
 
 #[test]
@@ -83,4 +83,48 @@ fn whole_layer_operations_and_alpha_operations_run_through_the_engine() {
     // Equalize 單色圖:所有像素同值 → 累積 = 1 → 全白。
     apply(&e, d, l, "gimp:equalize", &[]);
     assert_eq!(px(&e, d, 1, 1), [255, 255, 255, 255]);
+}
+
+fn wide_doc(e: &MemEngine) -> (DocId, LayerId) {
+    let doc = e
+        .execute(Command::NewDocument {
+            size: Size { w: 600, h: 4 },
+            format: PixelFormat::RGBA8,
+            color_space: ColorSpace::SRGB,
+            blend_space: BlendSpace::Perceptual,
+            background: Some(Rgba { r: 0.0, g: 0.0, b: 0.0, a: 1.0 }),
+            resolution: Default::default(),
+            unit: Default::default(),
+            icc_profile: None,
+        })
+        .unwrap()
+        .created_docs[0];
+    let layer = e.document(doc).unwrap().layers[0].id;
+    // 左邊 256 欄(剛好一個儲存分塊)填白。
+    e.execute(Command::Select { doc, op: SelectionOp::Replace, shape: SelectionShape::Rect(Rect::new(0, 0, 256, 4)) }).unwrap();
+    e.execute(Command::Fill { doc, layer, color: Rgba { r: 1.0, g: 1.0, b: 1.0, a: 1.0 } }).unwrap();
+    e.execute(Command::Select { doc, op: SelectionOp::Replace, shape: SelectionShape::All }).unwrap();
+    (doc, layer)
+}
+
+#[test]
+fn neighbourhood_filters_have_no_seams_between_storage_tiles() {
+    let e = MemEngine::new();
+    // Dilate:白色越過分塊交界(x = 255 | 256)長出一像素。
+    let (d, l) = wide_doc(&e);
+    assert_eq!(px(&e, d, 255, 1), [255, 255, 255, 255]);
+    assert_eq!(px(&e, d, 256, 1), [0, 0, 0, 255]);
+    apply(&e, d, l, "gimp:dilate", &[]);
+    assert_eq!(px(&e, d, 256, 1), [255, 255, 255, 255], "grows across the seam");
+    assert_eq!(px(&e, d, 257, 1), [0, 0, 0, 255]);
+    // Pixelize 的區塊(300 寬)跨過交界:兩側同一個平均值。
+    let (d, l) = wide_doc(&e);
+    apply(&e, d, l, "gimp:pixelize", &[("size-x", 300.0), ("size-y", 300.0)]);
+    let (a, b) = (px(&e, d, 10, 1), px(&e, d, 290, 1));
+    assert_eq!(a, b);
+    assert!((a[0] as i32 - 239).abs() <= 1, "linear-light mean of 256 white + 44 black pixels, got {a:?}");
+    assert_eq!(px(&e, d, 400, 1), [0, 0, 0, 255], "the second block is all black");
+    // Undo 回到原樣。
+    e.undo(d).unwrap();
+    assert_eq!(px(&e, d, 10, 1), [255, 255, 255, 255]);
 }

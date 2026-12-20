@@ -42,6 +42,19 @@ fn colors_menu_applies_filters_as_undoable_tasks() {
     wait(&mut app, "mono mixer applied", || undo().is_some_and(|l| l.contains("gimp:mono-mixer")));
     app.wait_for_gone("Apply", Duration::from_secs(5)).unwrap();
 
+    // Filters › Blur › Pixelize、Edge-Detect › Laplace(經鄰域運算的框架)。
+    app.press("Filters").unwrap();
+    app.press("Blur").unwrap();
+    app.press("Pixelize").unwrap();
+    app.press("Apply").unwrap();
+    wait(&mut app, "pixelize applied", || undo().is_some_and(|l| l.contains("gimp:pixelize")));
+    app.wait_for_gone("Apply", Duration::from_secs(5)).unwrap();
+    app.press("Filters").unwrap();
+    app.press("Edge-Detect").unwrap();
+    app.press("Laplace").unwrap();
+    wait(&mut app, "laplace applied", || undo().is_some_and(|l| l.contains("gimp:edge-laplace")));
+    app.wait_for_gone("Laplace", Duration::from_secs(5)).unwrap();
+
     // Auto › Equalize(沒有選項,直接套用)。
     app.press("Colors").unwrap();
     app.press("Auto").unwrap();

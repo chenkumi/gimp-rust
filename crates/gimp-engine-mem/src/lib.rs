@@ -17,6 +17,7 @@ mod composite;
 mod crop;
 mod imgxform;
 mod colorprocs;
+mod nbhd;
 mod merge;
 mod linear;
 mod png_format;

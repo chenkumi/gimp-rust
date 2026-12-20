@@ -20,6 +20,7 @@ pub fn builtin_registry() -> ProcedureRegistry {
     r.register(Arc::new(Invert::new())).expect("unique");
     r.register(Arc::new(Offset::new())).expect("unique");
     crate::colorprocs::register(&mut r);
+    crate::nbhd::register(&mut r);
     r
 }
 

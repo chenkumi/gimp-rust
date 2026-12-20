@@ -3000,6 +3000,15 @@ fn colors_entries() -> Vec<Entry> {
             ("overlap", "Overlap", 0.0, (0.0, 100.0)),
         ], vec![]),
         color_filter("Exposure", "exposure", "gimp:exposure", &[("black-level", "Black level", 0.0, (-0.1, 0.1)), ("exposure", "Exposure", 0.0, (-10.0, 10.0))], vec![]),
+        color_filter("Shadows-Highlights", "shadows", "gimp:shadows-highlights", &[
+            ("shadows", "Shadows", 0.0, (-100.0, 100.0)),
+            ("highlights", "Highlights", 0.0, (-100.0, 100.0)),
+            ("whitepoint", "White point adjustment", 0.0, (-10.0, 10.0)),
+            ("radius", "Radius", 100.0, (0.1, 1500.0)),
+            ("compress", "Compress", 50.0, (0.0, 100.0)),
+            ("shadows-ccorrect", "Shadows color adjustment", 100.0, (0.0, 100.0)),
+            ("highlights-ccorrect", "Highlights color adjustment", 50.0, (0.0, 100.0)),
+        ], vec![]),
         color_filter(
             "Brightness-Contrast",
             "bc",
@@ -3075,6 +3084,81 @@ fn colors_entries() -> Vec<Entry> {
             ("transparency-threshold", "Transparency threshold", 0.0, (0.0, 1.0)),
             ("opacity-threshold", "Opacity threshold", 1.0, (0.0, 1.0)),
         ], vec![]),
+    ]
+}
+
+/// The Filters menu (GIMP's Filters submenus, only the filters that are ported; see `nbhd.rs` for what is not).
+/// `gaussian` are the entries of the existing Gaussian Blur (radius field + apply).
+fn filters_entries(gaussian: Vec<Entry>) -> Vec<Entry> {
+    let neighborhood = [("Square", 0.0), ("Circle", 1.0), ("Diamond", 2.0)];
+    let emboss = [("Emboss", 0.0), ("Bumpmap (preserve original colors)", 1.0)];
+    let algorithm = [("Sobel", 0.0), ("Prewitt compass", 1.0), ("Gradient", 2.0), ("Roberts", 3.0), ("Differential", 4.0), ("Laplace", 5.0)];
+    let border = [("None", 0.0), ("Clamp", 1.0), ("Black", 3.0), ("White", 4.0)];
+    let mut gaussian = gaussian;
+    gaussian.insert(0, Entry::Sep);
+    vec![
+        Entry::Sub(
+            "Blur".to_owned(),
+            [
+                vec![color_filter("Pixelize", "pixelize", "gimp:pixelize", &[
+                    ("size-x", "Block width", 16.0, (1.0, 2048.0)),
+                    ("size-y", "Block height", 16.0, (1.0, 2048.0)),
+                    ("offset-x", "Offset X", 0.0, (-2048.0, 2048.0)),
+                    ("offset-y", "Offset Y", 0.0, (-2048.0, 2048.0)),
+                ], vec![]),
+                color_filter("Median Blur", "median", "gimp:median-blur", &[
+                    ("radius", "Radius", 3.0, (-400.0, 400.0)),
+                    ("percentile", "Percentile", 50.0, (0.0, 100.0)),
+                    ("alpha-percentile", "Alpha percentile", 50.0, (0.0, 100.0)),
+                ], vec![color_choice("median", "neighborhood", "Neighborhood", 1.0, &neighborhood)]),
+                color_filter("Linear Motion Blur", "motion", "gimp:motion-blur-linear", &[("length", "Length", 10.0, (0.0, 1000.0)), ("angle", "Angle", 0.0, (-180.0, 180.0))], vec![])],
+                gaussian,
+            ]
+            .concat(),
+        ),
+        Entry::Sub(
+            "Enhance".to_owned(),
+            vec![color_filter("Unsharp Mask", "unsharp", "gimp:unsharp-mask", &[("std-dev", "Radius", 3.0, (0.0, 1500.0)), ("scale", "Amount", 0.5, (0.0, 300.0))], vec![])],
+        ),
+        Entry::Sub(
+            "Distorts".to_owned(),
+            vec![color_filter("Emboss", "emboss", "gimp:emboss", &[
+                ("azimuth", "Azimuth", 30.0, (0.0, 360.0)),
+                ("elevation", "Elevation", 45.0, (0.0, 180.0)),
+                ("depth", "Depth", 20.0, (1.0, 100.0)),
+            ], vec![color_choice("emboss", "type", "Emboss type", 0.0, &emboss)])],
+        ),
+        Entry::Sub(
+            "Noise".to_owned(),
+            vec![color_filter("RGB Noise", "noise", "gimp:noise-rgb", &[
+                ("red", "Red", 0.2, (0.0, 1.0)),
+                ("green", "Green", 0.2, (0.0, 1.0)),
+                ("blue", "Blue", 0.2, (0.0, 1.0)),
+                ("alpha", "Alpha", 0.0, (0.0, 1.0)),
+                ("seed", "Random seed", 0.0, (0.0, 999_999.0)),
+            ], vec![
+                color_toggle("noise", "correlated", "Correlated noise", false),
+                color_toggle("noise", "independent", "Independent RGB", true),
+                color_toggle("noise", "linear", "Linear RGB", true),
+                color_toggle("noise", "gaussian", "Gaussian distribution", true),
+            ])],
+        ),
+        Entry::Sub(
+            "Edge-Detect".to_owned(),
+            vec![
+                color_filter("Edge", "edge", "gimp:edge", &[("amount", "Amount", 2.0, (1.0, 10.0))], vec![
+                    color_choice("edge", "algorithm", "Algorithm", 0.0, &algorithm),
+                    color_choice("edge", "border-behavior", "Border behavior", 1.0, &border),
+                ]),
+                color_action("Laplace", "gimp:edge-laplace"),
+                color_filter("Sobel", "sobel", "gimp:edge-sobel", &[], vec![
+                    color_toggle("sobel", "horizontal", "Horizontal", true),
+                    color_toggle("sobel", "vertical", "Vertical", true),
+                    color_toggle("sobel", "keep-sign", "Keep sign", true),
+                ]),
+            ],
+        ),
+        Entry::Sub("Generic".to_owned(), vec![color_action("Dilate", "gimp:dilate"), color_action("Erode", "gimp:erode")]),
     ]
 }
 
@@ -3482,7 +3566,7 @@ fn menu_bar() -> impl IntoElement {
             ]),
         ))
         .child(native_dropdown(title("Colors"), needs_doc(colors_entries())))
-        .child(native_dropdown(title("Filters"), needs_doc(vec![blur, intent_entry("Blur", Intent::Blur), intent_entry("Invert", Intent::Invert)])))
+        .child(native_dropdown(title("Filters"), needs_doc(filters_entries(vec![blur, intent_entry("Gaussian Blur", Intent::Blur)]))))
         .child(view().flex_1())
         .child(
             button()

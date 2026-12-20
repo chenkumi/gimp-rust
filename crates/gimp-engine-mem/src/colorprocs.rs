@@ -26,22 +26,22 @@ use gimp_engine::{EngineError, PixelFormat, Procedure, ProcedureInfo, Result, Ti
 
 /// 運算工作的色彩空間;`Stored` = 不轉換(只動 alpha 或整個像素原樣搬動的運算)。
 #[derive(Clone, Copy, PartialEq)]
-enum Space {
+pub(crate) enum Space {
     Linear,
     NonLinear,
     Stored,
 }
 
-fn eotf(v: f32) -> f32 {
+pub(crate) fn eotf(v: f32) -> f32 {
     if v <= 0.04045 { v / 12.92 } else { ((v + 0.055) / 1.055).powf(2.4) }
 }
 
-fn oetf(v: f32) -> f32 {
+pub(crate) fn oetf(v: f32) -> f32 {
     if v <= 0.003_130_8 { v * 12.92 } else { 1.055 * v.powf(1.0 / 2.4) - 0.055 }
 }
 
 /// `from` 是儲存空間(Linear / NonLinear),`to` 是運算空間。
-fn convert(rgb: [f32; 3], from: Space, to: Space) -> [f32; 3] {
+pub(crate) fn convert(rgb: [f32; 3], from: Space, to: Space) -> [f32; 3] {
     match (from, to) {
         (Space::Linear, Space::NonLinear) => rgb.map(oetf),
         (Space::NonLinear, Space::Linear) => rgb.map(eotf),
@@ -55,19 +55,22 @@ type Visit<'a> = &'a mut dyn FnMut([f32; 4]);
 type Scan<'a> = &'a mut dyn FnMut(Visit<'_>);
 type PixelFn = Box<dyn Fn([f32; 4]) -> [f32; 4] + Sync>;
 
-fn decode_tile(t: &PixelTile) -> Vec<[f32; 4]> {
-    match t.format {
-        PixelFormat::RGBA_F32 => t
-            .data
+pub(crate) fn decode_tile(t: &PixelTile) -> Vec<[f32; 4]> {
+    decode_bytes(t.format, &t.data)
+}
+
+pub(crate) fn decode_bytes(format: PixelFormat, data: &[u8]) -> Vec<[f32; 4]> {
+    match format {
+        PixelFormat::RGBA_F32 => data
             .chunks_exact(16)
             .map(|p| std::array::from_fn(|i| f32::from_le_bytes([p[i * 4], p[i * 4 + 1], p[i * 4 + 2], p[i * 4 + 3]])))
             .collect(),
-        PixelFormat::RGBA16 => t.data.chunks_exact(8).map(|p| std::array::from_fn(|i| u16::from_le_bytes([p[i * 2], p[i * 2 + 1]]) as f32 / 65535.0)).collect(),
-        _ => t.data.chunks_exact(4).map(|p| std::array::from_fn(|i| p[i] as f32 / 255.0)).collect(),
+        PixelFormat::RGBA16 => data.chunks_exact(8).map(|p| std::array::from_fn(|i| u16::from_le_bytes([p[i * 2], p[i * 2 + 1]]) as f32 / 65535.0)).collect(),
+        _ => data.chunks_exact(4).map(|p| std::array::from_fn(|i| p[i] as f32 / 255.0)).collect(),
     }
 }
 
-fn encode_tile(format: PixelFormat, px: &[[f32; 4]]) -> Vec<u8> {
+pub(crate) fn encode_tile(format: PixelFormat, px: &[[f32; 4]]) -> Vec<u8> {
     match format {
         PixelFormat::RGBA_F32 => px.iter().flat_map(|p| p.iter().flat_map(|v| v.to_le_bytes())).collect(),
         PixelFormat::RGBA16 => px.iter().flat_map(|p| p.iter().flat_map(|v| ((v.clamp(0.0, 1.0) * 65535.0 + 0.5) as u16).to_le_bytes())).collect(),
@@ -415,7 +418,8 @@ fn posterize(args: &Args) -> PixelFn {
 }
 
 /// `gimpoperationdesaturate.c`:mode 0 Lightness、1 Luma、2 Average、3 Luminance、4 Value。
-/// Luma 用 sRGB 的亮度係數(babl 取自色彩空間,sRGB 是 0.2126729 / 0.7151522 / 0.0721750)套在非線性值上;
+/// Luma 用 sRGB 色彩空間的亮度係數(`babl_space_get_rgb_luminance`;babl 的矩陣已適應到 D50,
+/// 數值就是 `GIMP_RGB_LUMINANCE_*` 的 0.2224884 / 0.7169037 / 0.0606079)套在非線性值上;
 /// Luminance 同係數套在線性值上(工作空間由 `space` 決定)。
 fn desaturate(args: &Args) -> PixelFn {
     let mode = arg(args, "mode", 3.0) as i64;
@@ -424,13 +428,13 @@ fn desaturate(args: &Args) -> PixelFn {
             0 => (p[0].max(p[1]).max(p[2]) + p[0].min(p[1]).min(p[2])) / 2.0,
             2 => (p[0] + p[1] + p[2]) / 3.0,
             4 => p[0].max(p[1]).max(p[2]),
-            _ => 0.212_672_9 * p[0] + 0.715_152_2 * p[1] + 0.072_175 * p[2],
+            _ => LUMA_RED * p[0] + LUMA_GREEN * p[1] + LUMA_BLUE * p[2],
         };
         [v, v, v, p[3]]
     })
 }
 
-fn rgb_to_hsl(rgb: [f32; 3]) -> [f32; 3] {
+pub(crate) fn rgb_to_hsl(rgb: [f32; 3]) -> [f32; 3] {
     let (max, min) = (rgb[0].max(rgb[1]).max(rgb[2]), rgb[0].min(rgb[1]).min(rgb[2]));
     let l = (max + min) / 2.0;
     if max == min {
@@ -889,7 +893,7 @@ mod tests {
         assert!((desaturate(&args(&[("mode", 2.0)]))(p)[1] - 1.4 / 3.0).abs() < 1e-6);
         assert_eq!(desaturate(&args(&[("mode", 4.0)]))(p)[2], 0.8);
         let lum = desaturate(&args(&[("mode", 3.0)]))(p);
-        assert!((lum[0] - (0.2126729 * 0.8 + 0.7151522 * 0.2 + 0.072175 * 0.4)).abs() < 1e-6 && lum[0] == lum[2]);
+        assert!((lum[0] - (LUMA_RED * 0.8 + LUMA_GREEN * 0.2 + LUMA_BLUE * 0.4)).abs() < 1e-6 && lum[0] == lum[2]);
     }
 
     #[test]
