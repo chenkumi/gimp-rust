@@ -823,6 +823,10 @@ fn handle_key(e: &nsh_core::KeyEvent) {
     if global::<Hand>().get().0 {
         return;
     }
+    // Without a document there is nothing for a shortcut to act on (the menus are dimmed the same way).
+    if no_document() {
+        return;
+    }
     let m = &e.modifiers;
     let s = session();
     if &*e.key == "Escape" {
