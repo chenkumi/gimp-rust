@@ -36,10 +36,18 @@ impl Default for DisplayColor {
 }
 
 /// 軟校樣的檢視設定。
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct SoftProof {
-    /// 色域外的顏色以警告色(灰)標示(GIMP 的「Mark out of gamut colors」)。
+    /// 色域外的顏色以警告色標示(GIMP 的「Mark out of gamut colors」)。
     pub gamut_check: bool,
+    /// 警告色(sRGB,GIMP 的 `out-of-gamut-color`,預設洋紅);GIMP 把這組 sRGB 數值直接當作螢幕輸出值,不隨螢幕描述檔轉換。
+    pub alarm: [u8; 3],
+}
+
+impl Default for SoftProof {
+    fn default() -> Self {
+        Self { gamut_check: false, alarm: [255, 0, 255] }
+    }
 }
 
 /// 色彩轉換的顯色對應目標(`GimpColorRenderingIntent`)。預設同 GIMP 的轉換對話方塊:相對比色(黑點補償預設開)。

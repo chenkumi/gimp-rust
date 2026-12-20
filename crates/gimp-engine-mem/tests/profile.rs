@@ -202,14 +202,18 @@ fn soft_proofing_with_a_cmyk_profile_changes_the_display() {
     let doc = new_doc(&e, PixelFormat::RGBA8, ColorSpace::SRGB, Rgba { r: 0.0, g: 1.0, b: 0.0, a: 1.0 });
     let plain = shown(&e, doc);
     e.execute(Command::SetSimulation { doc, profile: Some(cmyk.clone()), intent: RenderingIntent::RelativeColorimetric, black_point_compensation: false }).unwrap();
-    let proof = |gamut_check| DisplayColor { soft_proof: Some(SoftProof { gamut_check }), ..Default::default() };
+    let proof = |gamut_check| DisplayColor { soft_proof: Some(SoftProof { gamut_check, ..Default::default() }), ..Default::default() };
     e.execute(Command::SetDisplayColor { doc, display: proof(false) }).unwrap();
     let proofed = shown(&e, doc);
     assert_ne!(proofed, plain, "pure sRGB green is outside the CMYK gamut and is clipped in the simulation");
     e.execute(Command::SetDisplayColor { doc, display: proof(true) }).unwrap();
     let marked = shown(&e, doc);
-    assert!(marked[..3].iter().all(|&c| c == marked[0]), "out-of-gamut colours get the gray alarm colour: {marked:?}");
+    assert_eq!(marked[..4], [255, 0, 255, 255], "out-of-gamut colours get the magenta alarm colour (BGRA): {marked:?}");
     assert_ne!(marked, proofed);
+    // 自訂警告色(sRGB (10, 200, 30))。
+    let custom = DisplayColor { soft_proof: Some(SoftProof { gamut_check: true, alarm: [10, 200, 30] }), ..Default::default() };
+    e.execute(Command::SetDisplayColor { doc, display: custom }).unwrap();
+    assert_eq!(shown(&e, doc)[..4], [30, 200, 10, 255]);
 }
 
 fn floats(bytes: &[u8]) -> Vec<f32> {

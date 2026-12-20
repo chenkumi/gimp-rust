@@ -266,7 +266,7 @@ fn linear_variant(ctx: &ThreadContext, bytes: Option<&[u8]>) -> Result<Profile<T
 ///
 /// 對應 GIMP 的 `GimpColorDisplayShell` 色彩管理(`gimp_color_transform_new` / `gimp_color_transform_new_proofing`):
 /// 顯示轉換用 `display-rendering-intent`、軟校樣用 `simulation-rendering-intent`;軟校樣加 `SOFT_PROOFING`,
-/// 色域警告加 `GAMUT_CHECK`(警告色用 Little CMS 預設的灰,GIMP 預設也是灰;自訂警告色未做)。
+/// 色域警告加 `GAMUT_CHECK`(警告色 `SoftProof::alarm`,預設洋紅,同 GIMP 的 `out-of-gamut-color`)。
 /// 未對齊:GIMP 的 `display-profile-from-gdk`(向作業系統要螢幕描述檔)沒做,螢幕描述檔由呼叫端指定;
 /// 灰階文件目前不經轉換(沒有灰階描述檔支援);顯示轉換以 8 位元進行,F16/F32 文件的 16 位元以上資訊在轉換前已量化成 8 位元。
 pub(crate) struct DisplayXform {
@@ -293,7 +293,15 @@ impl DisplayXform {
         if doc_profile.is_none() && d.monitor_profile.is_none() && proof.is_none() {
             return Ok(None);
         }
-        let ctx = ThreadContext::new();
+        let mut ctx = ThreadContext::new();
+        if let Some((sp, _)) = proof.filter(|(sp, _)| sp.gamut_check) {
+            // 警告碼是輸出(螢幕)通道的 16 位元值,其餘通道補 0(`cmsSetAlarmCodes` 要 16 個)。
+            let mut codes = [0u16; 16];
+            for (c, v) in codes.iter_mut().zip(sp.alarm) {
+                *c = v as u16 * 257;
+            }
+            ctx.set_alarm_codes(codes);
+        }
         let open = |b: Option<&[u8]>| -> Result<Profile<ThreadContext>> {
             match b {
                 Some(b) => Profile::new_icc_context(&ctx, b).map_err(|_| bad("the data is not a valid ICC profile")),
