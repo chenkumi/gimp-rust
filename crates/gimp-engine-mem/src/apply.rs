@@ -1,6 +1,7 @@
 //! 把 `Command` 套用到工作副本(`Work`)。交易提交前,所有修改都只發生在這裡。
 
 
+use crate::layermask;
 use crate::linear::Light;
 use crate::linear;
 use std::collections::BTreeMap;
@@ -203,6 +204,7 @@ fn shape_label(shape: &SelectionShape) -> &'static str {
         SelectionShape::Polygon { .. } => "Free Select",
         SelectionShape::Feathered { shape, .. } => shape_label(shape),
         SelectionShape::FromLayerAlpha(_) => "Alpha to Selection",
+        SelectionShape::FromLayerMask(_) => "Mask to Selection",
         SelectionShape::Wand { options, .. } if !options.contiguous => "Select by Color",
         SelectionShape::Wand { .. } => "Fuzzy Select",
     }
@@ -252,6 +254,11 @@ pub fn label_of(cmd: &Command) -> String {
         Command::Transform { .. } => "Rotate",
         Command::Flip { horizontal: true, .. } => "Flip horizontally",
         Command::Flip { horizontal: false, .. } => "Flip vertically",
+        Command::SetLayerMask { mask: Some(_), .. } => "Add Layer Mask",
+        Command::SetLayerMask { mask: None, .. } => "Delete Layer Mask",
+        Command::ApplyLayerMask { .. } => "Apply Layer Mask",
+        Command::SetMaskState { .. } => "Layer Mask Options",
+        Command::FillMask { .. } => "Fill Layer Mask",
         Command::FloatSelection { .. } => "Float Selection",
         Command::Paste { floating: true, .. } => "Paste",
         Command::Paste { .. } => "Paste as New Layer",
@@ -274,6 +281,10 @@ pub fn label_of(cmd: &Command) -> String {
 fn supports_16_bit(cmd: &Command) -> bool {
     match cmd {
         Command::AddLayer { .. }
+        | Command::SetLayerMask { .. }
+        | Command::ApplyLayerMask { .. }
+        | Command::SetMaskState { .. }
+        | Command::FillMask { .. }
         | Command::RemoveLayer { .. }
         | Command::DuplicateLayer { .. }
         | Command::MoveLayer { .. }
@@ -319,6 +330,10 @@ fn supports_float(cmd: &Command) -> bool {
     matches!(
         cmd,
         Command::AddLayer { .. }
+            | Command::SetLayerMask { .. }
+            | Command::ApplyLayerMask { .. }
+            | Command::SetMaskState { .. }
+            | Command::FillMask { .. }
             | Command::RemoveLayer { .. }
             | Command::DuplicateLayer { .. }
             | Command::MoveLayer { .. }
@@ -374,6 +389,23 @@ fn may_leave_transparency(cmd: &Command) -> bool {
     )
 }
 
+/// 還不會處理遮罩的運算(它們會重建圖層的分塊):作用在帶遮罩的圖層上就拒絕,不能默默丟掉遮罩。
+fn reject_masked(state: &State, cmd: &Command) -> Result<()> {
+    let layer_with_mask = |id: &LayerId| state.layer(*id).is_some_and(|l| l.mask.is_some());
+    let any_mask = || state.layers.iter().any(|l| l.mask.is_some());
+    let masked = match cmd {
+        Command::Transform { layer, .. } | Command::Flip { layer, .. } | Command::ResizeLayer { layer, .. } | Command::FlipLayer { layer, .. }
+        | Command::RotateLayer { layer, .. } | Command::MergeDown { layer, .. } | Command::FloatSelection { layer, .. } => layer_with_mask(layer),
+        Command::FlipImage { .. } | Command::RotateImage { .. } | Command::Crop { .. } | Command::ResizeCanvas { .. } | Command::FlattenImage { .. }
+        | Command::MergeVisibleLayers { .. } | Command::ConvertProfile { .. } => any_mask(),
+        _ => false,
+    };
+    if masked {
+        return Err(EngineError::NotAllowed("this operation does not support layer masks yet; apply or delete the mask first".into()));
+    }
+    Ok(())
+}
+
 /// 執行一個命令。對沒有 Alpha 色版的圖層(GIMP 的圖層緩衝區沒有 alpha 分量),運算寫出的透明像素在這裡統一
 /// 處理:完全透明 = 背景色(清除、變形露出的邊緣、浮動選取剪掉的洞),其餘半透明的只是把 alpha 設成不透明
 /// (濾鏡邊緣的殘值)。GIMP 在各個運算裡各自處理,結果相同,只在半透明邊緣的顏色上可能差一點點。
@@ -394,6 +426,7 @@ pub fn apply(work: &mut Work, cmd: Command, env: &Env<'_>) -> Result<CommandOutc
 }
 
 fn apply_inner(work: &mut Work, cmd: Command, env: &Env<'_>) -> Result<CommandOutcome> {
+    reject_masked(&work.state, &cmd)?;
     if work.state.format.precision != gimp_engine::Precision::U8 && !supports_16_bit(&cmd) {
         return Err(EngineError::NotAllowed("this operation does not support 16-bit images yet".into()));
     }
@@ -718,6 +751,55 @@ fn apply_inner(work: &mut Work, cmd: Command, env: &Env<'_>) -> Result<CommandOu
             };
             work.stroke = Some(Stroke { layer, brush, source, interp: None, last_pressure: 1.0, tiles: HashMap::new(), stamps: Default::default(), pipe });
         }
+        Command::SetLayerMask { layer, mask, .. } => {
+            let sel = work.state.selection.clone();
+            let l = work.state.layer_mut(layer).ok_or(EngineError::LayerNotFound(env.doc, layer))?;
+            match mask {
+                Some(init) => {
+                    if l.mask.is_some() {
+                        return Err(EngineError::NotAllowed("the layer already has a mask".into()));
+                    }
+                    l.mask = Some(layermask::create(l, init, sel.as_deref()));
+                }
+                None => {
+                    if l.mask.take().is_none() {
+                        return Err(EngineError::NotAllowed("the layer has no mask".into()));
+                    }
+                }
+            }
+            let rect = l.doc_rect();
+            work.mark_dirty(rect);
+            work.mark_structure();
+        }
+        Command::ApplyLayerMask { layer, .. } => {
+            let l = work.state.layer_mut(layer).ok_or(EngineError::LayerNotFound(env.doc, layer))?;
+            if l.mask.is_none() {
+                return Err(EngineError::NotAllowed("the layer has no mask".into()));
+            }
+            if l.locked {
+                return Err(EngineError::NotAllowed("layer is locked".into()));
+            }
+            layermask::apply_to_alpha(l);
+            let rect = l.doc_rect();
+            work.mark_dirty(rect);
+            work.mark_structure();
+        }
+        Command::SetMaskState { layer, show, edit, apply, .. } => {
+            let l = work.state.layer_mut(layer).ok_or(EngineError::LayerNotFound(env.doc, layer))?;
+            let m = l.mask.as_mut().ok_or_else(|| EngineError::NotAllowed("the layer has no mask".into()))?;
+            m.show = show.unwrap_or(m.show);
+            m.edit = edit.unwrap_or(m.edit);
+            m.apply = apply.unwrap_or(m.apply);
+            let rect = l.doc_rect();
+            work.mark_dirty(rect);
+            work.mark_structure();
+        }
+        Command::FillMask { layer, value, .. } => {
+            let sel = work.state.selection.clone();
+            let l = work.state.layer_mut(layer).ok_or(EngineError::LayerNotFound(env.doc, layer))?;
+            let rect = layermask::fill(l, value, sel.as_deref())?;
+            work.mark_dirty(rect);
+        }
         Command::StrokeSegment { samples, .. } => stroke_segment(work, &samples, env.doc)?,
         Command::StrokeEnd { .. } => {
             work.stroke = None;
@@ -777,7 +859,7 @@ fn new_selection(work: &Work, env: &Env<'_>, shape: SelectionShape) -> Result<Op
                 *shape,
                 SelectionShape::Rect(_) | SelectionShape::Ellipse { .. } | SelectionShape::RoundRect { .. } | SelectionShape::All
                     | SelectionShape::Polygon { .. }
-                    | SelectionShape::FromLayerAlpha(_) | SelectionShape::Wand { .. }
+                    | SelectionShape::FromLayerAlpha(_) | SelectionShape::FromLayerMask(_) | SelectionShape::Wand { .. }
             ) {
                 return Err(EngineError::NotAllowed("only a new shape can be feathered".into()));
             }
@@ -789,6 +871,7 @@ fn new_selection(work: &Work, env: &Env<'_>, shape: SelectionShape) -> Result<Op
             // 沒有 Alpha 色版 = 整層都不透明。
             if l.has_alpha { Selection::from_layer_alpha(size, l) } else { Selection::rect(size, l.doc_rect()) }
         }
+        SelectionShape::FromLayerMask(id) => layermask::to_selection(size, work.layer(id, env.doc)?)?,
         SelectionShape::Wand { at, options, .. } if options.sample_merged => {
             let flat = crate::flatten8(&work.state);
             let mut src = FlatPixels { w: flat.size.w as i32, h: flat.size.h as i32, data: &flat.data };
@@ -814,6 +897,7 @@ fn new_selection(work: &Work, env: &Env<'_>, shape: SelectionShape) -> Result<Op
 fn retarget_sources(state: &State, shape: SelectionShape) -> SelectionShape {
     match shape {
         SelectionShape::FromLayerAlpha(id) => SelectionShape::FromLayerAlpha(anchor_target(state, id)),
+        SelectionShape::FromLayerMask(id) => SelectionShape::FromLayerMask(anchor_target(state, id)),
         SelectionShape::Wand { layer, at, options } => SelectionShape::Wand { layer: anchor_target(state, layer), at, options },
         SelectionShape::Feathered { shape, radius } => {
             SelectionShape::Feathered { shape: Box::new(retarget_sources(state, *shape)), radius }

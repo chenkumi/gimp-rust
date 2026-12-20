@@ -213,8 +213,12 @@ pub struct LoadedLayer {
     pub offset: Point,
     /// 圖層有沒有 Alpha 色版(XCF 的圖層型態 RGB / GRAY 沒有,RGBA / GRAYA 有)。
     pub has_alpha: bool,
-    /// 圖層遮罩(灰階),沒有則為 `None`。
+    /// 圖層遮罩(`PixelFormat::GRAY8`,與圖層同大),沒有則為 `None`。
     pub mask: Option<PixelBuffer>,
+    /// 遮罩的狀態(`PROP_SHOW_MASK` / `PROP_EDIT_MASK` / `PROP_APPLY_MASK`)。
+    pub mask_show: bool,
+    pub mask_edit: bool,
+    pub mask_apply: bool,
     /// 非破壞性濾鏡(程序名稱 + 參數),由下到上。
     pub effects: Vec<(String, Args)>,
     /// 檔案指定它為作用中圖層(整張圖最多一個;都沒有時引擎選最上面的)。
@@ -263,6 +267,8 @@ pub struct SaveInput<'a> {
     pub info: &'a DocumentInfo,
     /// 取某個圖層的完整像素,或合成後的整張圖(`None`)。
     pub read_layer: &'a dyn Fn(Option<LayerId>) -> Result<PixelBuffer>,
+    /// 取某個圖層的遮罩(`PixelFormat::GRAY8`),沒有遮罩為 `None`。
+    pub read_mask: &'a dyn Fn(LayerId) -> Result<Option<PixelBuffer>>,
     /// 載入時保留下來、要原樣寫回的資料。
     pub extra: &'a [ExtraBlock],
 }

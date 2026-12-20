@@ -591,7 +591,18 @@ pub(crate) fn compose_tile(
         // 只走這個圖層確實有配置的分塊(稀疏圖層幾乎免費)。
         let local = Rect::new(part.x - layer.offset.x, part.y - layer.offset.y, part.w, part.h);
         for coord in Layer::coords_in(local) {
-            let Some(tile) = layer.tiles.get(&coord) else { continue };
+            let masked;
+            let tile: &[u8] = match &layer.mask {
+                Some(m) if m.show || m.apply => {
+                    let Some(t) = crate::layermask::composite_tile(layer, m, coord, layer.tiles.get(&coord).map(|t| &t[..])) else { continue };
+                    masked = t;
+                    &masked
+                }
+                _ => match layer.tiles.get(&coord) {
+                    Some(t) => t,
+                    None => continue,
+                },
+            };
             blend_tile(&mut acc, region, layer, coord, tile, local, force_general, light);
         }
     }

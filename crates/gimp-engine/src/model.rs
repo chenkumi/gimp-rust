@@ -61,6 +61,10 @@ pub struct LayerInfo {
     /// 清除與橡皮擦改用背景色,放大圖層時新增的區域也填背景色。
     pub has_alpha: bool,
     pub has_mask: bool,
+    /// 遮罩的狀態(沒有遮罩時是預設值):顯示遮罩本身、編輯目標是遮罩、遮罩有作用(沒有被停用)。
+    pub mask_show: bool,
+    pub mask_edit: bool,
+    pub mask_apply: bool,
     pub effects: Vec<EffectInfo>,
     /// 浮動選取(附著在別的圖層上、尚未錨定)。
     pub floating: bool,

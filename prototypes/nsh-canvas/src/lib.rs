@@ -3518,6 +3518,36 @@ fn menu_bar() -> impl IntoElement {
                 intent_entry("Merge down", Intent::MergeDown),
                 Entry::Sep,
                 Entry::Sub(
+                    "Mask".into(),
+                    {
+                        use app_core::MaskFlag;
+                        use gimp_engine::command::MaskInit;
+                        let flag = |label: &str, f: fn(&app_core::LayerRow) -> bool, flag: MaskFlag| check_entry(label, move || active_layer().is_some_and(|l| f(&l)), move || dispatch(Intent::ToggleMask(flag)));
+                        vec![
+                            Entry::Sub(
+                                "Add layer mask".into(),
+                                vec![
+                                    intent_entry("White (full opacity)", Intent::AddLayerMask(MaskInit::White)),
+                                    intent_entry("Black (full transparency)", Intent::AddLayerMask(MaskInit::Black)),
+                                    intent_entry("Selection", Intent::AddLayerMask(MaskInit::FromSelection)),
+                                    intent_entry("Alpha channel", Intent::AddLayerMask(MaskInit::FromLayerAlpha)),
+                                ],
+                            ),
+                            intent_entry("Apply layer mask", Intent::ApplyLayerMask),
+                            intent_entry("Delete layer mask", Intent::DeleteLayerMask),
+                            Entry::Sep,
+                            flag("Show layer mask", |l| l.mask_show, MaskFlag::Show),
+                            flag("Edit layer mask", |l| l.mask_edit, MaskFlag::Edit),
+                            flag("Disable layer mask", |l| !l.mask_apply, MaskFlag::Disable),
+                            Entry::Sep,
+                            intent_entry("Mask to selection", Intent::MaskToSelection(app_core::SelectionOp::Replace)),
+                            intent_entry("Add mask to selection", Intent::MaskToSelection(app_core::SelectionOp::Add)),
+                            intent_entry("Subtract mask from selection", Intent::MaskToSelection(app_core::SelectionOp::Subtract)),
+                            intent_entry("Intersect mask with selection", Intent::MaskToSelection(app_core::SelectionOp::Intersect)),
+                        ]
+                    },
+                ),
+                Entry::Sub(
                     "Transparency".into(),
                     vec![
                         intent_entry("Add alpha channel", Intent::AddAlphaChannel),

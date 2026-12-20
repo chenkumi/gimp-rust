@@ -71,6 +71,10 @@ impl EnvSource for EngineEnvSource {
                     offset: l.offset,
                     size: l.size,
                     has_alpha: l.has_alpha,
+                    has_mask: l.has_mask,
+                    mask_show: l.mask_show,
+                    mask_edit: l.mask_edit,
+                    mask_apply: l.mask_apply,
                     floating: l.floating,
                 })
                 .collect(),

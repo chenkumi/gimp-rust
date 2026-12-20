@@ -106,10 +106,6 @@ fn a_16_bit_png_round_trips() {
 fn what_is_not_ready_is_refused_not_misread() {
     let e = MemEngine::new();
     let doc = new_doc(&e, PixelFormat::RGBA16, BlendSpace::Linear, Some(gray(0.5))).unwrap();
-    let layer = e.document(doc).unwrap().layers[0].id;
-    // 還沒有 16 位元的圖層遮罩。
-    let mask = Command::SetLayerMask { doc, layer, mask: Some(gimp_engine::command::MaskInit::White) };
-    assert!(e.execute(mask).is_err());
     // 16 位元與浮點都只在線性光合成。
     assert!(new_doc(&e, PixelFormat::RGBA16, BlendSpace::Perceptual, None).is_err());
     assert!(new_doc(&e, PixelFormat::RGBA_F32, BlendSpace::Perceptual, None).is_err());

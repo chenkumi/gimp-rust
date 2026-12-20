@@ -247,6 +247,8 @@ pub enum SelectionShape {
     RemoveHoles,
     /// 由圖層 alpha 產生。
     FromLayerAlpha(LayerId),
+    /// Layer > Mask > Mask to Selection:圖層遮罩的值。
+    FromLayerMask(LayerId),
     /// 魔術棒(GIMP 的「模糊選取」/「依顏色選取」):取文件座標 `at` 的像素當種子,行為與選項見 [`WandOptions`]。
     /// `layer` 是取樣的圖層(`sample_merged` 時忽略)。
     /// 與其做成程序,不如內建:它需要隨機存取像素與回傳遮罩,而程序介面只有分塊讀寫與像素輸出。
@@ -415,6 +417,12 @@ pub enum Command {
     SetActiveLayer { doc: DocId, layer: LayerId },
     /// 新增或移除圖層遮罩。
     SetLayerMask { doc: DocId, layer: LayerId, mask: Option<MaskInit> },
+    /// Layer > Mask > Apply Layer Mask:遮罩乘進 Alpha 色版後移除(沒有 Alpha 色版時先加上)。
+    ApplyLayerMask { doc: DocId, layer: LayerId },
+    /// Layer > Mask > Show / Edit / Disable Layer Mask(`None` = 不改)。
+    SetMaskState { doc: DocId, layer: LayerId, show: Option<bool>, edit: Option<bool>, apply: Option<bool> },
+    /// 把選取範圍內(沒有選取時整個)的遮罩值設成 `value`(0 = 透明,255 = 不透明);編輯遮罩時的填滿與清除。
+    FillMask { doc: DocId, layer: LayerId, value: u8 },
 
     // ── 非破壞性濾鏡堆疊 ──
     /// 在圖層的效果堆疊加入一個濾鏡(`at = None` 放最上面)。不改像素,可隨時調整。

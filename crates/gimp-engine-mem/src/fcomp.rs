@@ -187,7 +187,18 @@ pub(crate) fn compose_tile(st: &State, tx: u32, ty: u32, start: Option<(usize, &
         blends += 1;
         let local = Rect::new(part.x - layer.offset.x, part.y - layer.offset.y, part.w, part.h);
         for coord in Layer::coords_in(local) {
-            let Some(tile) = layer.tiles.get(&coord) else { continue };
+            let masked;
+            let tile: &[u8] = match &layer.mask {
+                Some(m) if m.show || m.apply => {
+                    let Some(t) = crate::layermask::composite_tile(layer, m, coord, layer.tiles.get(&coord).map(|t| &t[..])) else { continue };
+                    masked = t;
+                    &masked
+                }
+                _ => match layer.tiles.get(&coord) {
+                    Some(t) => t,
+                    None => continue,
+                },
+            };
             let tr = Layer::tile_rect(coord);
             let p = intersect(local, tr);
             for y in p.y..p.y + p.h as i32 {

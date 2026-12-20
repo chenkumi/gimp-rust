@@ -47,8 +47,21 @@ pub struct LayerRow {
     pub size: Size,
     /// Without an alpha channel the layer is always opaque: Clear and the eraser paint the background colour.
     pub has_alpha: bool,
+    /// Layer mask and its state (show it instead of the layer, paint on it, apply it to the layer).
+    pub has_mask: bool,
+    pub mask_show: bool,
+    pub mask_edit: bool,
+    pub mask_apply: bool,
     /// Floating selection, not anchored yet.
     pub floating: bool,
+}
+
+/// Which layer mask switch `Intent::ToggleMask` flips.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum MaskFlag {
+    Show,
+    Edit,
+    Disable,
 }
 
 /// One tool option the option bar shows (booleans and numbers; the brush's own controls are separate).
@@ -271,6 +284,14 @@ pub enum Intent {
     FillWithColor { foreground: bool },
     /// Edit > Clear: erases the selection (the whole layer without one) of the active layer.
     Clear,
+    /// Layer > Mask > Add Layer Mask (initialised from white, black, the selection or the layer's alpha) / Apply / Delete.
+    AddLayerMask(gimp_engine::command::MaskInit),
+    ApplyLayerMask,
+    DeleteLayerMask,
+    /// Layer > Mask > Show / Edit / Disable Layer Mask: flips the one that is given.
+    ToggleMask(MaskFlag),
+    /// Layer > Mask > Mask to Selection.
+    MaskToSelection(gimp_engine::command::SelectionOp),
     /// Edit > Copy / Cut: the selection (the whole layer without one) of the active layer goes to the clipboard.
     Copy,
     Cut,
@@ -338,6 +359,11 @@ impl Intent {
             Intent::SetSimulation { .. } => "set-simulation",
             Intent::AssignProfile(_) => "assign-profile",
             Intent::ConvertProfile { .. } => "convert-profile",
+            Intent::AddLayerMask(_) => "add-layer-mask",
+            Intent::ApplyLayerMask => "apply-layer-mask",
+            Intent::DeleteLayerMask => "delete-layer-mask",
+            Intent::ToggleMask(_) => "toggle-mask",
+            Intent::MaskToSelection(_) => "mask-to-selection",
             Intent::Copy => "copy",
             Intent::Cut => "cut",
             Intent::Paste { .. } => "paste",
@@ -764,6 +790,10 @@ impl Session {
                     offset: l.offset,
                     size: l.size,
                     has_alpha: l.has_alpha,
+                    has_mask: l.has_mask,
+                    mask_show: l.mask_show,
+                    mask_edit: l.mask_edit,
+                    mask_apply: l.mask_apply,
                     floating: l.floating,
                 })
                 .collect(),
@@ -1571,6 +1601,44 @@ impl Session {
             Intent::AlphaToSelection(op) => {
                 let Some(layer) = active else { return };
                 self.host().edit("Alpha to Selection", Command::Select { doc, op, shape: SelectionShape::FromLayerAlpha(layer) });
+            }
+            Intent::AddLayerMask(init) => {
+                let Some(layer) = active else { return };
+                sync(Command::SetLayerMask { doc, layer, mask: Some(init) })
+            }
+            Intent::ApplyLayerMask => {
+                let Some(layer) = active else { return };
+                sync(Command::ApplyLayerMask { doc, layer })
+            }
+            Intent::DeleteLayerMask => {
+                let Some(layer) = active else { return };
+                sync(Command::SetLayerMask { doc, layer, mask: None })
+            }
+            Intent::ToggleMask(flag) => {
+                let Some(l) = m.layers.iter().find(|l| l.active) else { return };
+                let layer = l.id;
+                let (show, edit, apply) = match flag {
+                    MaskFlag::Show => (Some(!l.mask_show), None, None),
+                    MaskFlag::Edit => (None, Some(!l.mask_edit), None),
+                    MaskFlag::Disable => (None, None, Some(!l.mask_apply)),
+                };
+                sync(Command::SetMaskState { doc, layer, show, edit, apply })
+            }
+            Intent::MaskToSelection(op) => {
+                let Some(layer) = active else { return };
+                self.host().edit("Mask to Selection", Command::Select { doc, op, shape: SelectionShape::FromLayerMask(layer) });
+            }
+            // With the mask as the edit target, filling and clearing paint the mask: the colour's luminance, 0 for Clear.
+            Intent::FillWithColor { foreground } if m.layers.iter().any(|l| l.active && l.has_mask && l.mask_edit) => {
+                let Some(layer) = active else { return };
+                let c = if foreground { self.host().foreground() } else { self.host().background() };
+                // `gimp_drawable_edit_fill` on a mask: the colour converted to grey (Rec. 709 luminance of the stored values).
+                let value = ((0.2126 * c.r + 0.7152 * c.g + 0.0722 * c.b).clamp(0.0, 1.0) * c.a.clamp(0.0, 1.0) * 255.0 + 0.5) as u8;
+                sync(Command::FillMask { doc, layer, value })
+            }
+            Intent::Clear if m.layers.iter().any(|l| l.active && l.has_mask && l.mask_edit) => {
+                let Some(layer) = active else { return };
+                sync(Command::FillMask { doc, layer, value: 0 })
             }
             Intent::FillWithColor { foreground } => {
                 let Some(layer) = active else { return };

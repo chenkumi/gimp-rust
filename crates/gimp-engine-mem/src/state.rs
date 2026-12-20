@@ -73,6 +73,20 @@ pub struct Layer {
     /// 浮動選取:附著的圖層。`Some` 的圖層就是浮動圖層(同時最多一個)。
     pub floating_of: Option<LayerId>,
     pub float_origin: Option<Arc<FloatOrigin>>,
+    /// 圖層遮罩(見 `layermask.rs`)。
+    pub mask: Option<LayerMask>,
+}
+
+/// 圖層遮罩:8 位元灰階,稀疏分塊(沒配置的分塊 = 0)。
+#[derive(Clone)]
+pub struct LayerMask {
+    pub tiles: HashMap<TileCoord, TileData>,
+    /// 顯示遮罩本身而不是圖層(`gimp_layer_set_show_mask`)。
+    pub show: bool,
+    /// 遮罩有作用(`gimp_layer_set_apply_mask`;false = 停用)。
+    pub apply: bool,
+    /// 編輯目標是遮罩而不是圖層(`gimp_layer_set_edit_mask`)。
+    pub edit: bool,
 }
 
 #[derive(Clone)]
@@ -128,6 +142,7 @@ impl Layer {
             effects: Vec::new(),
             floating_of: None,
             float_origin: None,
+            mask: None,
         }
     }
 
@@ -183,7 +198,10 @@ impl Layer {
             offset: self.offset,
             size: self.size,
             has_alpha: self.has_alpha,
-            has_mask: false,
+            has_mask: self.mask.is_some(),
+            mask_show: self.mask.as_ref().is_some_and(|m| m.show),
+            mask_edit: self.mask.as_ref().is_some_and(|m| m.edit),
+            mask_apply: self.mask.as_ref().is_none_or(|m| m.apply),
             effects: self.effects.clone(),
             floating: self.floating_of.is_some(),
             children: Vec::new(),
