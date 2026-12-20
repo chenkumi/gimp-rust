@@ -225,10 +225,12 @@ pub fn cancel(state: &mut State, doc: DocId) -> Result<Rect> {
     let at = state.layers.iter().position(|l| l.floating_of.is_some()).ok_or_else(no_floating)?;
     let floating = state.layers[at].clone();
     let target_id = floating.floating_of.expect("found by floating_of");
-    let origin = floating
-        .float_origin
-        .clone()
-        .ok_or_else(|| EngineError::NotAllowed("this floating selection cannot be cancelled".into()))?;
+    // 貼上產生的浮動選取沒有來源:取消 = 直接丟掉。
+    let Some(origin) = floating.float_origin.clone() else {
+        state.layers.remove(at);
+        state.active = Some(target_id);
+        return Ok(floating.doc_rect());
+    };
     let target = state.layer(target_id).ok_or(EngineError::LayerNotFound(doc, target_id))?;
     if target.generation != origin.target_gen {
         return Err(EngineError::NotAllowed("the layer changed after the selection floated; anchor it or use undo".into()));

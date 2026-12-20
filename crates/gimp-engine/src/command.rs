@@ -438,6 +438,13 @@ pub enum Command {
     Flip { doc: DocId, layer: LayerId, horizontal: bool },
     /// 把 `layer` 上選取的像素(沒有選取時整層)剪成浮動選取並清除選取(GIMP 的「浮動選取」)。
     FloatSelection { doc: DocId, layer: LayerId },
+    /// Edit > Copy:把 `layer` 上選取的像素(沒有選取時整層)放進引擎的剪貼簿;不改文件、不進歷史。
+    Copy { doc: DocId, layer: LayerId },
+    /// Edit > Paste / Paste In Place / Paste as New Layer:`floating` = 貼成附著在作用中圖層的浮動選取,否則新圖層;
+    /// `in_place` = 保留複製時的位置,否則置中。
+    Paste { doc: DocId, floating: bool, in_place: bool },
+    /// Edit > Paste as New Image:剪貼簿變成新文件(`created_docs`)。
+    PasteAsNewImage,
     /// 浮動選取疊回它附著的圖層並移除(GIMP 的「錨定圖層」)。
     AnchorFloating { doc: DocId },
     /// 丟掉浮動選取,附著的圖層與選取還原成浮動之前;附著的圖層在浮動之後被改過時失敗。

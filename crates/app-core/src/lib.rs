@@ -271,6 +271,11 @@ pub enum Intent {
     FillWithColor { foreground: bool },
     /// Edit > Clear: erases the selection (the whole layer without one) of the active layer.
     Clear,
+    /// Edit > Copy / Cut: the selection (the whole layer without one) of the active layer goes to the clipboard.
+    Copy,
+    Cut,
+    /// Edit > Paste (a floating selection), Paste In Place, Paste as New Layer.
+    Paste { floating: bool, in_place: bool },
     /// Layer > Transparency > Add / Remove Alpha Channel on the active layer.
     AddAlphaChannel,
     RemoveAlphaChannel,
@@ -333,6 +338,9 @@ impl Intent {
             Intent::SetSimulation { .. } => "set-simulation",
             Intent::AssignProfile(_) => "assign-profile",
             Intent::ConvertProfile { .. } => "convert-profile",
+            Intent::Copy => "copy",
+            Intent::Cut => "cut",
+            Intent::Paste { .. } => "paste",
             Intent::FloatSelection => "float-selection",
             Intent::AnchorFloating => "anchor-floating",
             Intent::CancelFloating => "cancel-floating",
@@ -574,6 +582,15 @@ impl Session {
         let engine = MemEngine::new();
         let events = engine.subscribe(SubscribeOptions { capacity: 4096 });
         let doc = engine.duplicate_from(&self.0.engine, self.0.doc)?;
+        let Size { w, h } = engine.document(doc)?.size;
+        Ok(Self::from_document(engine, doc, events, (w, h)))
+    }
+
+    /// Edit > Paste as New Image: the clipboard as a new session.
+    pub fn from_clipboard() -> gimp_engine::Result<Self> {
+        let engine = MemEngine::new();
+        let events = engine.subscribe(SubscribeOptions { capacity: 4096 });
+        let doc = engine.execute(Command::PasteAsNewImage)?.created_docs[0];
         let Size { w, h } = engine.document(doc)?.size;
         Ok(Self::from_document(engine, doc, events, (w, h)))
     }
@@ -1563,6 +1580,18 @@ impl Session {
                 let fill = Command::BucketFill { doc, layer, at: None, color, opacity: 1.0, options: Default::default() };
                 self.host().edit(label, fill);
             }
+            Intent::Copy => {
+                let Some(layer) = active else { return };
+                sync(Command::Copy { doc, layer })
+            }
+            Intent::Cut => {
+                let Some(layer) = active else { return };
+                match s.engine.execute(Command::Copy { doc, layer }) {
+                    Ok(_) => self.dispatch(Intent::Clear),
+                    Err(e) => self.fail(e),
+                }
+            }
+            Intent::Paste { floating, in_place } => sync(Command::Paste { doc, floating, in_place }),
             Intent::Clear => {
                 let Some(layer) = active else { return };
                 // `gimp_drawable_edit_clear`: transparent with an alpha channel, the background colour without one.

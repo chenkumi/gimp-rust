@@ -1,0 +1,93 @@
+//! 剪貼簿:Edit > Copy / Paste / Paste In Place / Paste as New Layer / Paste as New Image。
+//!
+//! 移植自 GIMP(GPL-3.0-or-later):`app/core/gimp-edit.c` 的 `gimp_edit_copy`(用 `gimp_selection_extract`
+//! 取出選取的像素,沒有選取時整層;結果是帶 Alpha 的新圖層)、`gimp_edit_paste`(貼成浮動選取或新圖層)、
+//! `gimp_edit_paste_as_new_image`(新影像,圖層名稱 "Pasted Layer")。
+//!
+//! 剪貼簿是行程內共用的一個單圖層 `State`(像素格式與色彩空間跟來源文件一致),圖層偏移保留來源位置,
+//! 所以「貼在原位」與「貼成新影像」都不必另存資料。
+//!
+//! 未對齊(GIMP 有、這裡沒有):
+//! - 沒有 Copy Visible(合成後的影像)與 Named Copy;
+//! - 剪貼簿不進系統剪貼簿(不能與其他程式交換),也不存 PNG;
+//! - 貼上置中於整張影像(GIMP 優先置中於檢視視窗);貼上後不把選取範圍設成貼上的形狀;
+//! - 貼上的格式必須與目標文件相同(與 Open as Layers 同一限制,不轉換)。
+
+use std::sync::Arc;
+
+use gimp_engine::{DocId, EngineError, LayerId, Point, Result};
+
+use crate::apply::Work;
+use crate::state::{Layer, State};
+
+/// 取出 `layer` 上選取的像素(沒有選取時整層)。
+pub fn copy(state: &State, doc: DocId, layer: LayerId) -> Result<State> {
+    let mut tmp = state.clone();
+    // 浮動選取本身也能複製:先解除附著,才能再「浮動」一次。
+    for l in &mut tmp.layers {
+        l.floating_of = None;
+    }
+    let id = LayerId(u64::MAX);
+    crate::float::float_selection(&mut tmp, doc, layer, id, state.selection.as_ref(), state.light())?;
+    let at = tmp.index_of(id).expect("just floated");
+    let mut l = tmp.layers.remove(at);
+    l.floating_of = None;
+    l.float_origin = None;
+    l.name = "Pasted Layer".into();
+    l.has_alpha = true;
+    tmp.active = Some(l.id);
+    tmp.layers = vec![l];
+    tmp.selection = None;
+    tmp.guides.clear();
+    Ok(tmp)
+}
+
+fn check_format(clip: &State, dest: &State) -> Result<()> {
+    if clip.format != dest.format || clip.light().raw() != dest.light().raw() {
+        return Err(EngineError::NotAllowed("the clipboard's pixel format or color space differs from the image's; converting is not implemented".into()));
+    }
+    Ok(())
+}
+
+/// 貼上:`floating` = 浮動選取(附著在作用中圖層),否則新圖層;`in_place` = 保留來源位置,否則置中。
+pub fn paste(work: &mut Work, doc: DocId, clip: &State, floating: bool, in_place: bool) -> Result<LayerId> {
+    check_format(clip, &work.state)?;
+    let mut l: Layer = clip.layers.first().cloned().ok_or_else(|| EngineError::NotAllowed("the clipboard is empty".into()))?;
+    l.id = work.new_layer_id();
+    l.generation = crate::state::next_gen();
+    if !in_place {
+        l.offset = Point { x: (work.state.size.w as i32 - l.size.w as i32) / 2, y: (work.state.size.h as i32 - l.size.h as i32) / 2 };
+    }
+    let target = work.state.active.and_then(|id| work.state.layer(id).map(|t| t.id));
+    let at = match target {
+        Some(t) => gimp_engine::command::LayerPosition::Above(t),
+        None => gimp_engine::command::LayerPosition::Top,
+    };
+    if floating {
+        if crate::float::has_floating(&work.state) {
+            return Err(EngineError::NotAllowed("a floating selection already exists".into()));
+        }
+        l.floating_of = Some(target.ok_or_else(|| EngineError::NotAllowed("there is no layer to paste into".into()))?);
+    }
+    let (id, rect) = (l.id, l.doc_rect());
+    work.insert_at(l, at, doc)?;
+    work.state.active = Some(id);
+    work.mark_dirty(rect);
+    work.mark_structure();
+    Ok(id)
+}
+
+/// 剪貼簿變成新影像(圖層移到原點,影像大小 = 圖層大小)。
+pub fn as_new_image(clip: &State) -> Result<State> {
+    let mut st = clip.clone();
+    let l = st.layers.first_mut().ok_or_else(|| EngineError::NotAllowed("the clipboard is empty".into()))?;
+    l.id = LayerId(1);
+    l.offset = Point { x: 0, y: 0 };
+    st.size = l.size;
+    st.active = Some(l.id);
+    st.name = "Clipboard".into();
+    Ok(st)
+}
+
+/// 整個行程共用一份(每個文件各有自己的引擎,所以不能放在引擎裡),像系統剪貼簿。
+pub static CLIPBOARD: std::sync::Mutex<Option<Arc<State>>> = std::sync::Mutex::new(None);

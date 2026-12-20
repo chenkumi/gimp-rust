@@ -2256,6 +2256,17 @@ fn create_new() {
     });
 }
 
+/// Edit > Paste as New Image: the clipboard in a new tab.
+fn paste_as_new_image() {
+    match Session::from_clipboard() {
+        Ok(s) => {
+            prepare_session(&s);
+            workspace().add(s);
+        }
+        Err(e) => global::<FileStatus>().set(FileStatus(format!("Paste failed: {e}"))),
+    }
+}
+
 /// Image > Duplicate: a copy of the active document in a new tab.
 fn duplicate_image() {
     match session().duplicate() {
@@ -3384,6 +3395,13 @@ fn menu_bar() -> impl IntoElement {
             needs_doc(vec![
                 intent_entry("Undo", Intent::Undo),
                 intent_entry("Redo", Intent::Redo),
+                Entry::Sep,
+                intent_entry("Cut", Intent::Cut),
+                intent_entry("Copy", Intent::Copy),
+                intent_entry("Paste", Intent::Paste { floating: true, in_place: false }),
+                intent_entry("Paste In Place", Intent::Paste { floating: true, in_place: true }),
+                intent_entry("Paste as New Layer", Intent::Paste { floating: false, in_place: false }),
+                entry("Paste as New Image", paste_as_new_image),
                 Entry::Sep,
                 intent_entry("Clear", Intent::Clear),
                 intent_entry("Fill with foreground color", Intent::FillWithColor { foreground: true }),

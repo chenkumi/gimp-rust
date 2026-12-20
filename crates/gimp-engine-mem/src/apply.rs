@@ -253,6 +253,8 @@ pub fn label_of(cmd: &Command) -> String {
         Command::Flip { horizontal: true, .. } => "Flip horizontally",
         Command::Flip { horizontal: false, .. } => "Flip vertically",
         Command::FloatSelection { .. } => "Float Selection",
+        Command::Paste { floating: true, .. } => "Paste",
+        Command::Paste { .. } => "Paste as New Layer",
         Command::AnchorFloating { .. } => "Anchor Floating Selection",
         Command::FloatingToLayer { .. } => "Floating Selection to Layer",
         Command::CancelFloating { .. } => "Cancel Floating Selection",

@@ -12,6 +12,7 @@ mod bucket;
 mod flip;
 mod fcomp;
 mod float;
+mod clipboard;
 mod selection;
 mod composite;
 mod crop;
@@ -833,6 +834,17 @@ impl Inner {
                 self.emit(EngineEvent::StructureChanged { doc, revision });
                 Ok(CommandOutcome { revision, ..Default::default() })
             }
+            Command::Copy { doc, layer } => {
+                let slot = self.slot(doc)?;
+                let st = slot.core.lock().unwrap().state().clone();
+                *clipboard::CLIPBOARD.lock().unwrap() = Some(Arc::new(clipboard::copy(&st, doc, layer)?));
+                Ok(CommandOutcome::default())
+            }
+            Command::PasteAsNewImage => {
+                let clip = clipboard::CLIPBOARD.lock().unwrap().clone().ok_or_else(|| EngineError::NotAllowed("the clipboard is empty".into()))?;
+                let slot = self.make_slot(clipboard::as_new_image(&clip)?, false);
+                Ok(CommandOutcome { created_docs: vec![slot.id], ..Default::default() })
+            }
             Command::CloseDocument { doc } => {
                 self.docs.lock().unwrap().remove(&doc).ok_or(EngineError::DocumentNotFound(doc))?;
                 self.emit(EngineEvent::DocumentClosed(doc));
@@ -897,7 +909,7 @@ fn doc_of(cmd: &Command) -> Option<DocId> {
         AddLayer { doc, .. } | RemoveLayer { doc, .. } | DuplicateLayer { doc, .. } | MoveLayer { doc, .. }
         | MergeDown { doc, .. } | SetLayer { doc, .. } | SetActiveLayer { doc, .. } | SetLayerMask { doc, .. }
         | AddEffect { doc, .. } | SetEffect { doc, .. } | RemoveEffect { doc, .. } | MoveEffect { doc, .. }
-        | MergeEffects { doc, .. } | Select { doc, .. } | ApplyFilter { doc, .. } | Transform { doc, .. } | Flip { doc, .. } | FloatSelection { doc, .. } | AnchorFloating { doc } | FloatingToLayer { doc } | CancelFloating { doc } | BucketFill { doc, .. }
+        | MergeEffects { doc, .. } | Select { doc, .. } | ApplyFilter { doc, .. } | Transform { doc, .. } | Flip { doc, .. } | FloatSelection { doc, .. } | Paste { doc, .. } | Copy { doc, .. } | AnchorFloating { doc } | FloatingToLayer { doc } | CancelFloating { doc } | BucketFill { doc, .. }
         | Fill { doc, .. } | StrokeBegin { doc, .. } | StrokeSegment { doc, .. } | StrokeEnd { doc, .. }
         | ResizeLayer { doc, .. } | FlipImage { doc, .. } | RotateImage { doc, .. } | FlipLayer { doc, .. } | RotateLayer { doc, .. } | FlattenImage { doc, .. } | AddAlphaChannel { doc, .. } | RemoveAlphaChannel { doc, .. } | MergeVisibleLayers { doc, .. }
         | ResizeCanvas { doc, .. } | Crop { doc, .. } | ImportLayers { doc, .. } | AddGuide { doc, .. } | SetGrid { doc, .. } | SetResolution { doc, .. } | AssignProfile { doc, .. } | ConvertProfile { doc, .. } | MoveGuide { doc, .. } | RemoveGuide { doc, .. } => Some(*doc),
@@ -1179,6 +1191,12 @@ impl MemTx {
         }
         if let Some(r) = self.eng.mirror_guide_command(&cmd) {
             return r;
+        }
+        if let Command::Paste { floating, in_place, .. } = cmd {
+            let clip = clipboard::CLIPBOARD.lock().unwrap().clone().ok_or_else(|| EngineError::NotAllowed("the clipboard is empty".into()))?;
+            let result = clipboard::paste(work, self.slot.id, &clip, floating, in_place);
+            self.publish_preview();
+            return result.map(|id| CommandOutcome { created_layers: vec![id], ..Default::default() });
         }
         let cancel = self.ctl.cancel.clone();
         let is_cancelled = move || cancel.load(Ordering::Relaxed);
