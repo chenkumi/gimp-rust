@@ -2178,22 +2178,31 @@ fn doc_tab() -> impl IntoElement {
             .flex_row()
             .items_center()
             .gap(px(GAP))
-            .px(px(14.0))
+            .px(px(10.0))
             .h(px(TAB_H))
-            .bg(move || rgb(if active() { BTN_ON } else { BTN }))
             .on_press(move |_: &()| workspace().activate(item.get_untracked().0))
             .child(text(move || {
                 let t = item.get().1;
                 if t.dirty { format!("• {}", t.name) } else { t.name }
             })
-            .text_color(rgb(0xffffff)))
+            .text_color(move || rgb(if active() { TEXT } else { MUTED })))
             .child(close)
     };
-    nsh_base::tabs().orientation(Axis::Horizontal).accessibility_label("Documents").flex_row().items_end().gap(px(GAP)).px(px(PAD)).h(px(TAB_H)).bg(rgb(BG)).child(each(
-        || global::<Tabs>().get().0.into_iter().enumerate().collect::<Vec<_>>(),
-        |t: &(usize, Tab)| t.0,
-        tab,
-    ))
+    // One underline that slides to the selected tab (NSH's `tabs` indicator).
+    let track = nsh_base::tabs()
+        .orientation(Axis::Horizontal)
+        .accessibility_label("Documents")
+        .flex_row()
+        .self_start()
+        .gap(px(GAP))
+        .indicator_style(|s| s.bottom_0().h(px(UNDERLINE)).bg(rgb(BTN_ON)))
+        .child(each(
+            || global::<Tabs>().get().0.into_iter().enumerate().collect::<Vec<_>>(),
+            |t: &(usize, Tab)| t.0,
+            tab,
+        ));
+    // Many documents scroll sideways instead of running off the window.
+    view().flex_row().items_center().h(px(TAB_H)).bg(rgb(BG)).child(scroll().horizontal().flex_1().min_w(px(0.0)).child(view().px(px(PAD)).child(track)))
 }
 
 /// The close question, centred over the whole window; it covers the window so nothing underneath takes clicks.

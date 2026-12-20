@@ -35,3 +35,6 @@ pub const GAP: f32 = 8.0;
 pub const SWATCH_GAP: f32 = 4.0;
 /// 選單彈出視窗的內距(不用區塊的 `PAD`)。
 pub const MENU_PAD: f32 = 4.0;
+
+/// 分頁選中時底線的粗細。
+pub const UNDERLINE: f32 = 2.0;
