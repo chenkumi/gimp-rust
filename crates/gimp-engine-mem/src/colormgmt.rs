@@ -117,6 +117,8 @@ pub(crate) fn convert(work: &mut Work, profile: Option<Vec<u8>>, intent: Renderi
     let t16 = deep.then(|| Transform::<[u16; 4], [u16; 4], _, _>::new_flags_context(&ctx, &src_p, PixelFormat::RGBA_16, &dst_p, PixelFormat::RGBA_16, intent, flags)).transpose().map_err(fail)?;
     let tf = float.then(|| Transform::<[f32; 4], [f32; 4], _, _>::new_flags_context(&ctx, &src_p, PixelFormat::RGBA_FLT, &dst_p, PixelFormat::RGBA_FLT, intent, flags)).transpose().map_err(fail)?;
     let half = precision == Precision::F16;
+    // 非線性浮點文件:記憶體裡是線性值,描述檔的轉換要在編碼值上做(同非線性整數文件),前後各轉一次。
+    let encoded = work.state.float_storage_is_encoded();
 
     // 先全部轉完再寫回:取消時文件原封不動。進度以分塊數計,分塊平行轉、完成一塊記一塊。
     let total: usize = work.state.layers.iter().map(|l| l.tiles.len()).sum();
@@ -142,7 +144,13 @@ pub(crate) fn convert(work: &mut Work, profile: Option<Vec<u8>>, intent: Renderi
                 } else {
                     let t = tf.as_ref().expect("one of the three");
                     let mut px: Vec<[f32; 4]> = tile.chunks_exact(16).map(|p| std::array::from_fn(|c| f32::from_le_bytes([p[c * 4], p[c * 4 + 1], p[c * 4 + 2], p[c * 4 + 3]]))).collect();
+                    if encoded {
+                        px.iter_mut().for_each(|p| (0..3).for_each(|c| p[c] = crate::fcomp::encode_ext(p[c])));
+                    }
                     t.transform_in_place(&mut px);
+                    if encoded {
+                        px.iter_mut().for_each(|p| (0..3).for_each(|c| p[c] = crate::fcomp::decode_ext(p[c])));
+                    }
                     // F16 文件以 f32 存放、值恆為半精度可表示:轉換後要量化回去。
                     let q = |v: f32| if half { crate::fcomp::quantize_half(v) } else { v };
                     Arc::from(px.iter().flat_map(|p| p.iter().flat_map(|&v| q(v).to_le_bytes())).collect::<Vec<u8>>())
@@ -171,7 +179,8 @@ pub(crate) fn convert(work: &mut Work, profile: Option<Vec<u8>>, intent: Renderi
 /// 所以線性值不變、只換描述檔。
 fn convert_gray(work: &mut Work, dest: Option<Arc<Vec<u8>>>, intent: RenderingIntent, bpc: bool, env: &Env<'_>) -> Result<()> {
     let precision = work.state.format.precision;
-    if work.state.color_space.transfer != TransferFunction::Linear {
+    // 浮點文件(含非線性的)只換描述檔:灰階的浮點轉換還沒做(未對齊:非線性浮點灰階的曲線差異不會重新編碼)。
+    if work.state.color_space.transfer != TransferFunction::Linear && !work.state.format.is_float() {
         let ctx = ThreadContext::new();
         let open = |bytes: &Option<Arc<Vec<u8>>>| builtin_or_icc_gray(&ctx, bytes.as_deref().map(|v| v.as_slice()));
         let (src_p, dst_p) = (open(&work.state.icc_profile)?, open(&dest)?);

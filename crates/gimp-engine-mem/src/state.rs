@@ -201,7 +201,17 @@ impl State {
 
     /// 合成的空間與像素的儲存方式(見 `linear::Light`)。
     pub fn light(&self) -> crate::linear::Light {
+        // 浮點文件在記憶體裡永遠存線性值(`float_storage_is_encoded` 的文件只在進出檔案與描述檔轉換的邊界才編碼)。
+        if self.format.is_float() {
+            return crate::linear::Light::Raw;
+        }
         crate::linear::Light::of(self.blend_space, self.color_space.transfer)
+    }
+
+    /// 浮點文件的傳遞函數是非線性的(XCF 的 `*_NON_LINEAR` 精度):檔案裡與描述檔轉換時看到的是 sRGB 編碼值,
+    /// 記憶體裡的運算(合成、筆刷、濾鏡)仍用線性值,所以只在邊界轉換。
+    pub fn float_storage_is_encoded(&self) -> bool {
+        self.format.is_float() && self.color_space.transfer != gimp_engine::TransferFunction::Linear
     }
 
     pub fn index_of(&self, id: LayerId) -> Option<usize> {

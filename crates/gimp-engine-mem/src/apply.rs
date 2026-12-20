@@ -814,7 +814,12 @@ impl ImageAccess for WorkImage<'_> {
 
     fn layer_color_space(&self, layer: LayerId) -> Result<gimp_engine::ColorSpace> {
         self.layer(layer)?;
-        Ok(self.work.state.color_space)
+        // 浮點文件交給程序的像素永遠是線性值(`State::light`),所以回報線性的傳遞函數。
+        let mut cs = self.work.state.color_space;
+        if self.work.state.format.is_float() {
+            cs.transfer = gimp_engine::TransferFunction::Linear;
+        }
+        Ok(cs)
     }
 
     fn layer_rect(&self, layer: LayerId) -> Result<Rect> {

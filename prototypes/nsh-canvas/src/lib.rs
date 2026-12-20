@@ -284,7 +284,7 @@ impl NewDraft {
     /// The transfer function the pixels are stored with.
     fn color_space(&self) -> gimp_engine::ColorSpace {
         // 浮點只配線性(GIMP 的浮點預設,引擎也只接受這個)。
-        if self.linear || matches!(self.depth, Depth::F16 | Depth::F32) { gimp_engine::ColorSpace::LINEAR_SRGB } else { gimp_engine::ColorSpace::SRGB }
+        if self.linear { gimp_engine::ColorSpace::LINEAR_SRGB } else { gimp_engine::ColorSpace::SRGB }
     }
 
     /// What the engine stores per pixel: RGBA, 1 or 2 bytes a channel.
@@ -2441,10 +2441,14 @@ fn new_dialog() -> impl IntoElement {
                 let res_unit = dropdown(select_trigger(96.0, || res_unit_name(draft().res_unit)), res_units);
                 let spaces = [("RGB color", false), ("Grayscale", true)].map(|(name, gray)| entry(name, move || edit_new(|d| (d.gray, d.profile) = (gray, None)))).into();
                 let space = dropdown(select_trigger(FILL_W, || if draft().gray { "Grayscale" } else { "RGB color" }.to_owned()), spaces);
-                let depths = [Depth::U8, Depth::U16, Depth::F16, Depth::F32].map(|depth| entry(depth.name(), move || edit_new(|d| d.depth = depth))).into();
+                let depths = [Depth::U8, Depth::U16, Depth::F16, Depth::F32].map(|depth| entry(depth.name(), move || edit_new(|d| {
+                    d.depth = depth;
+                    // GIMP: floating point images default to linear light (the gamma can still be changed).
+                    d.linear = d.linear || matches!(depth, Depth::F16 | Depth::F32);
+                }))).into();
                 let depth = dropdown(select_trigger(FILL_W, || draft().depth.name().to_owned()), depths);
                 let gammas = [("Perceptual (sRGB)", false), ("Linear light", true)].map(|(name, linear)| entry(name, move || edit_new(|d| d.linear = linear))).into();
-                let gamma = dropdown(select_trigger(FILL_W, || if draft().linear || matches!(draft().depth, Depth::F16 | Depth::F32) { "Linear light" } else { "Perceptual (sRGB)" }.to_owned()), gammas);
+                let gamma = dropdown(select_trigger(FILL_W, || if draft().linear { "Linear light" } else { "Perceptual (sRGB)" }.to_owned()), gammas);
                 let profiles = vec![
                     entry("Built-in", || edit_new(|d| d.profile = None)),
                     entry("Choose a file…", || {

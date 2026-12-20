@@ -1,4 +1,4 @@
-//! 32 位元浮點文件(線性、線性光合成):儲存、合成、填色、XCF 精度 600、PNG 匯出。
+//! 浮點文件(線性光合成;傳遞函數線性或 sRGB):儲存、合成、填色、XCF 精度 500 / 550 / 600 / 650、PNG 匯出。
 
 use gimp_engine::command::{LayerPatch, LayerPosition, SelectionOp, SelectionShape};
 use gimp_engine::{
@@ -109,7 +109,6 @@ fn a_float_document_survives_xcf_and_exports_srgb_png() {
 #[test]
 fn unsupported_float_combinations_are_refused() {
     let e = MemEngine::new();
-    assert!(new_doc(&e, ColorSpace::SRGB, BlendSpace::Linear, gray(0.5)).is_err(), "non-linear float");
     assert!(new_doc(&e, ColorSpace::LINEAR_SRGB, BlendSpace::Perceptual, gray(0.5)).is_err(), "perceptual blending");
     let doc = new_doc(&e, ColorSpace::LINEAR_SRGB, BlendSpace::Linear, gray(0.5)).unwrap();
     let layer = e.document(doc).unwrap().layers[0].id;
@@ -331,5 +330,63 @@ fn half_documents_paint_like_float_ones() {
     stroke(&e, doc, gray(1.0), 0.5, false);
     let flat = e.flatten(doc).unwrap();
     assert!((f32_at(&flat.data, 300 * 10 + 100, 0) - 0.5).abs() < 1e-5);
-    assert!(new_doc_as(&e, RGBA_F16, ColorSpace::SRGB, BlendSpace::Linear, gray(0.0)).is_err(), "non-linear half is refused too");
+}
+
+#[test]
+fn a_non_linear_float_document_computes_like_a_linear_one_and_keeps_its_transfer_function() {
+    for format in [PixelFormat::RGBA_F32, RGBA_F16] {
+        let e = MemEngine::new();
+        let bg = Rgba { r: 0.5, g: 0.25, b: 0.75, a: 1.0 };
+        let (n, l) = (new_doc_as(&e, format, ColorSpace::SRGB, BlendSpace::Linear, bg).unwrap(), new_doc_as(&e, format, ColorSpace::LINEAR_SRGB, BlendSpace::Linear, bg).unwrap());
+        assert_eq!(e.document(n).unwrap().color_space.transfer, TransferFunction::Srgb);
+        for d in [n, l] {
+            stroke(&e, d, Rgba { r: 1.0, g: 0.0, b: 0.0, a: 1.0 }, 0.5, false);
+        }
+        assert_eq!(e.flatten(n).unwrap().data, e.flatten(l).unwrap().data, "the same colours, blended in linear light either way");
+        assert!(new_doc_as(&e, format, ColorSpace::SRGB, BlendSpace::Perceptual, bg).is_err(), "float still needs linear-light blending");
+
+        // XCF:精度編號是非線性的,值在檔案裡是 sRGB 編碼、回來後又是同樣的線性值。
+        let path = tmp(&format!("nonlinear-{:?}.xcf", format.precision));
+        e.execute(Command::SaveDocument { doc: n, path: path.clone() }).unwrap();
+        let bytes = std::fs::read(&path).unwrap();
+        let expected = if format == RGBA_F16 { 550 } else { 650 };
+        assert_eq!(u32::from_be_bytes(bytes[26..30].try_into().unwrap()), expected, "GIMP_PRECISION_*_NON_LINEAR");
+        let path_l = tmp(&format!("linear-{:?}.xcf", format.precision));
+        e.execute(Command::SaveDocument { doc: l, path: path_l.clone() }).unwrap();
+        assert_ne!(bytes, std::fs::read(&path_l).unwrap(), "the file holds encoded values");
+        let e2 = MemEngine::new();
+        let d2 = e2.execute(Command::OpenDocument { path }).unwrap().created_docs[0];
+        assert_eq!(e2.document(d2).unwrap().color_space.transfer, TransferFunction::Srgb);
+        let (a, b) = (e2.flatten(d2).unwrap().data, e.flatten(n).unwrap().data);
+        let tolerance = if format == RGBA_F16 { 1e-3 } else { 1e-6 };
+        for i in 0..a.len() / 4 {
+            let (x, y) = (f32::from_le_bytes(a[i * 4..i * 4 + 4].try_into().unwrap()), f32::from_le_bytes(b[i * 4..i * 4 + 4].try_into().unwrap()));
+            assert!((x - y).abs() <= tolerance, "{format:?} float {i}: {x} vs {y}");
+        }
+    }
+}
+
+#[test]
+fn editing_a_non_linear_float_document_gives_the_same_result_as_a_linear_one() {
+    use gimp_engine::Value;
+    let e = MemEngine::new();
+    let bg = Rgba { r: 0.3, g: 0.6, b: 0.9, a: 1.0 };
+    let docs = [new_doc(&e, ColorSpace::SRGB, BlendSpace::Linear, bg).unwrap(), new_doc(&e, ColorSpace::LINEAR_SRGB, BlendSpace::Linear, bg).unwrap()];
+    for doc in docs {
+        let layer = e.document(doc).unwrap().layers[0].id;
+        e.execute(Command::Select { doc, shape: SelectionShape::Rect(Rect::new(10, 2, 100, 10)), op: SelectionOp::Replace }).unwrap();
+        e.execute(Command::Fill { doc, layer, color: Rgba { r: 0.9, g: 0.1, b: 0.2, a: 0.7 } }).unwrap();
+        e.execute(Command::Select { doc, shape: SelectionShape::None, op: SelectionOp::Replace }).unwrap();
+        filter(&e, doc, layer, "gimp:gaussian-blur", vec![("radius".into(), Value::Float(3.0))]);
+        filter(&e, doc, layer, "gimp:invert", vec![]);
+        e.execute(Command::Flip { doc, layer, horizontal: true }).unwrap();
+        stroke(&e, doc, Rgba { r: 0.0, g: 1.0, b: 0.0, a: 1.0 }, 0.6, false);
+    }
+    assert_eq!(e.flatten(docs[0]).unwrap().data, e.flatten(docs[1]).unwrap().data);
+    let exported = |doc: DocId| {
+        let path = tmp(&format!("parity-{}.png", doc.0));
+        e.execute(Command::ExportImage { doc, path: path.clone(), format: None, options: vec![] }).unwrap();
+        std::fs::read(path).unwrap()
+    };
+    assert_eq!(exported(docs[0]), exported(docs[1]), "the PNG export is the same colour");
 }

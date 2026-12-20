@@ -377,8 +377,10 @@ impl FileFormat for XcfFormat {
         // GIMP_PRECISION_{U8,U16}_{LINEAR,NON_LINEAR}
         let linear = info.color_space.transfer == gimp_engine::TransferFunction::Linear;
         o.u32(match (info.format.precision, linear) {
-            (gimp_engine::Precision::F16, _) => 500, // GIMP_PRECISION_HALF_LINEAR
-            (gimp_engine::Precision::F32, _) => 600, // GIMP_PRECISION_FLOAT_LINEAR(`NewDocument` 只給線性浮點)
+            (gimp_engine::Precision::F16, true) => 500, // GIMP_PRECISION_HALF_LINEAR
+            (gimp_engine::Precision::F16, false) => 550, // GIMP_PRECISION_HALF_NON_LINEAR
+            (gimp_engine::Precision::F32, true) => 600, // GIMP_PRECISION_FLOAT_LINEAR
+            (gimp_engine::Precision::F32, false) => 650, // GIMP_PRECISION_FLOAT_NON_LINEAR
             (gimp_engine::Precision::U16, false) => 250,
             (gimp_engine::Precision::U16, true) => 200,
             (_, false) => 150,
@@ -467,6 +469,10 @@ impl FileFormat for XcfFormat {
             let at = o.pos();
             o.patch_offset(table + i as u64 * 8, at);
             let mut pixels = (input.read_layer)(Some(l.id))?;
+            // 非線性浮點:記憶體裡是線性值,檔案裡是 sRGB 編碼值(`State::float_storage_is_encoded`)。
+            if info.format.is_float() && info.color_space.transfer != gimp_engine::TransferFunction::Linear {
+                crate::fcomp::map_rgb_f32(&mut pixels.data, crate::fcomp::encode_ext);
+            }
             // 半精度文件在記憶體裡是 f32(已量化到半精度可表示的值),寫檔時換成 2 位元組。
             if info.format.precision == gimp_engine::Precision::F16 {
                 pixels.data = pixels.data.chunks_exact(4).flat_map(|b| crate::fcomp::f32_to_half(f32::from_le_bytes([b[0], b[1], b[2], b[3]])).to_le_bytes()).collect();
@@ -536,7 +542,7 @@ impl<'a> In<'a> {
 
 /// `GIMP_PRECISION_*`(整數的 8 與 16 位元;浮點與 32 位元整數還不支援)。回傳 `(是否線性, 是否 16 位元)`。
 /// 感知(175、275)沿用非線性的做法:像素值本來就是編碼值。
-/// 精度編號 → (線性, 16 位元整數, 浮點, 半精度)。浮點只認線性的(`HALF_LINEAR`、`FLOAT_LINEAR`)。
+/// 精度編號 → (線性, 16 位元整數, 浮點, 半精度)。
 fn precision(version: u32, p: u32) -> Result<(bool, bool, bool, bool)> {
     let linear = match (version, p) {
         (0..=3, _) => (false, false, false, false),
@@ -549,8 +555,11 @@ fn precision(version: u32, p: u32) -> Result<(bool, bool, bool, bool)> {
         (5 | 6, 250) | (7.., 250) => (false, true, false, false),
         (7.., 275) => (false, true, false, false),
         (7.., 500) => (true, false, true, true),
+        // 浮點的非線性(550、650)與感知(575、675)都是 sRGB 編碼值,同整數的 150 / 175 的做法。
+        (7.., 550 | 575) => (false, false, true, true),
         (7.., 600) => (true, false, true, false),
-        _ => return Err(err(format!("unsupported precision {p}: only 8-bit, 16-bit integer and 32-bit linear floating point images can be opened"))),
+        (7.., 650 | 675) => (false, false, true, false),
+        _ => return Err(err(format!("unsupported precision {p}: only 8-bit, 16-bit integer and 16/32-bit floating point images can be opened"))),
     };
     Ok(linear)
 }
@@ -931,6 +940,8 @@ fn read_layer(r: &mut In, head: &Header, compression: u8) -> Result<(LoadedLayer
                         1 => ([v(0); 3], 1.0),
                         _ => ([v(0); 3], v(1)),
                     };
+                    // 非線性浮點:檔案裡是 sRGB 編碼值,記憶體裡存線性值。
+                    let c = if head.linear { c } else { c.map(|v| { let d = crate::fcomp::decode_ext(v); if head.half { crate::fcomp::quantize_half(d) } else { d } }) };
                     for (i, s) in c.into_iter().chain([a]).enumerate() {
                         rgba[d + i * 4..d + i * 4 + 4].copy_from_slice(&s.to_le_bytes());
                     }

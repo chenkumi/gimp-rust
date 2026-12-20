@@ -111,16 +111,17 @@ fn routine_offset() -> usize {
 
 #[test]
 fn precisions_that_are_not_stored_are_refused() {
+    // 目前每個精度都有儲存;還沒有的是浮點配感知混合(累加器是 8 位元的那一套),不能默默改用別的方式算。
     let e = MemEngine::new();
     let made = e.execute(Command::NewDocument {
         size: Size { w: 4, h: 4 },
         format: PixelFormat::RGBA_F32,
         color_space: ColorSpace::SRGB,
-        blend_space: BlendSpace::Linear,
+        blend_space: BlendSpace::Perceptual,
         background: None,
         resolution: Resolution::default(),
         unit: Unit::Pixel,
         icc_profile: None,
     });
-    assert!(made.is_err(), "storing float as 8-bit while reporting float would be a lie");
+    assert!(made.is_err(), "float with perceptual blending is not stored");
 }

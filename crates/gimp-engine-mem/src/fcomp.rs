@@ -87,6 +87,29 @@ pub(crate) fn decode(v: f32) -> f32 {
     if v <= 0.040_45 { v / 12.92 } else { ((v + 0.055) / 1.055).powf(2.4) }
 }
 
+/// 線性 → sRGB 編碼,**不截斷**:超出 0..1 的值以符號對稱的曲線延伸(負值取絕對值再還原正負號)。
+/// 非線性浮點文件進出檔案與描述檔轉換時用(合成路徑用上面截斷的版本)。
+pub(crate) fn encode_ext(v: f32) -> f32 {
+    let a = v.abs();
+    (if a <= 0.003_130_8 { a * 12.92 } else { 1.055 * a.powf(1.0 / 2.4) - 0.055 }).copysign(v)
+}
+
+/// `encode_ext` 的反函數。
+pub(crate) fn decode_ext(v: f32) -> f32 {
+    let a = v.abs();
+    (if a <= 0.040_45 { a / 12.92 } else { ((a + 0.055) / 1.055).powf(2.4) }).copysign(v)
+}
+
+/// 一個 f32 RGBA 緩衝區(小端、非預乘)的色彩通道就地轉換,alpha 不動。
+pub(crate) fn map_rgb_f32(data: &mut [u8], f: impl Fn(f32) -> f32) {
+    for p in data.chunks_exact_mut(BPP) {
+        for c in 0..3 {
+            let v = f32::from_le_bytes([p[c * 4], p[c * 4 + 1], p[c * 4 + 2], p[c * 4 + 3]]);
+            p[c * 4..c * 4 + 4].copy_from_slice(&f(v).to_le_bytes());
+        }
+    }
+}
+
 /// 一列圖層像素(非預乘 f32)疊到累加器(預乘 f32)。
 fn blend_row(acc: &mut [f32], src: &[u8], opacity: f32, mode: BlendMode) {
     for (d, s) in acc.chunks_exact_mut(4).zip(src.chunks_exact(BPP)) {
@@ -207,6 +230,16 @@ pub(crate) fn unpremultiply(acc: &[u8]) -> Vec<u8> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_extended_srgb_curve_is_symmetric_and_does_not_clip() {
+        assert!((encode_ext(0.214_041_14) - 0.5).abs() < 1e-6);
+        for v in [-2.0f32, -0.5, -0.001, 0.0, 0.002, 0.5, 1.0, 3.0] {
+            assert_eq!(encode_ext(-v), -encode_ext(v), "{v}");
+            assert!((decode_ext(encode_ext(v)) - v).abs() < 1e-5 * v.abs().max(1.0), "{v}");
+        }
+        assert!(encode_ext(3.0) > 1.0);
+    }
 
     #[test]
     fn half_conversion_matches_known_ieee_patterns() {

@@ -484,3 +484,25 @@ fn the_simulation_belongs_to_the_image_and_is_saved_with_it() {
     let d2 = e.execute(Command::OpenDocument { path }).unwrap().created_docs[0];
     assert_eq!(e.document(d2).unwrap().simulation, e.document(doc).unwrap().simulation);
 }
+
+#[test]
+fn a_non_linear_float_document_converts_like_an_8_bit_one() {
+    // 非線性浮點:轉換在編碼值上做(同非線性整數文件),結果以 sRGB 編碼看應與 8 位元文件一致。
+    let e = MemEngine::new();
+    let (a, b) = (new_doc(&e, PixelFormat::RGBA8, ColorSpace::SRGB, OPAQUE), new_doc(&e, PixelFormat::RGBA_F32, ColorSpace::SRGB, OPAQUE));
+    for d in [a, b] {
+        e.execute(convert(d, Some(wide_profile()))).unwrap();
+    }
+    let u8px = e.flatten(a).unwrap().data;
+    let f = floats(&e.flatten(b).unwrap().data);
+    for c in 0..3 {
+        let encoded = if f[c] <= 0.003_130_8 { f[c] * 12.92 } else { 1.055 * f[c].powf(1.0 / 2.4) - 0.055 };
+        assert!((encoded * 255.0 - u8px[c] as f32).abs() <= 1.5, "channel {c}: {} vs {}", encoded * 255.0, u8px[c]);
+    }
+    e.execute(convert(b, None)).unwrap();
+    let back = floats(&e.flatten(b).unwrap().data);
+    let srgb = |v: f32| if v <= 0.040_45 { v / 12.92 } else { ((v + 0.055) / 1.055).powf(2.4) };
+    for (c, v) in [OPAQUE.r, OPAQUE.g, OPAQUE.b].into_iter().enumerate() {
+        assert!((back[c] - srgb(v)).abs() < 1e-4, "round trip channel {c}");
+    }
+}

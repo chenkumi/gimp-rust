@@ -278,6 +278,18 @@ XCF 讀寫三個 parasite:`simulation-icc-profile`(旗標 3)、`image-simulation
 NSH:View › Soft-proof profile… 設定目前影像的模擬描述檔(並打開軟校樣);Display intents… 的下半是目前影像的模擬意圖與黑點補償;File › New 進階區多「Soft-proof profile」。
 **未做**:新增影像對話方塊的模擬意圖與黑點補償(建好後在 Display intents… 設);色域警告色自訂;`simulation-optimize` 等偏好設定。
 
+#### 非線性浮點文件(完成)
+
+浮點(半精度 / 單精度)文件的傳遞函數現在可以是 sRGB(XCF 精度 550 / 575 / 650 / 675;感知與非線性同樣當作 sRGB 曲線,如整數的 150 / 175),混合仍須線性光。
+**設計**:記憶體裡浮點圖層**永遠存線性值**(`State::light()` 對浮點一律回 `Light::Raw`),所以合成、筆刷、填色、油漆桶、變形、翻轉、濾鏡全部不用改;只在「值被外界看見」的邊界做 sRGB 編碼 / 解碼(`fcomp::encode_ext` / `decode_ext`:符號對稱、不截斷,HDR 與負值往返不走樣):
+- XCF 寫出時編碼、讀入時解碼(半精度解碼後再量化);精度編號依傳遞函數選 500 / 550、600 / 650。
+- `ConvertProfile`:非線性浮點先編碼、用文件自己的描述檔(不是線性版本)轉、再解碼,與非線性整數文件同一個語意。
+- `ImageAccess::layer_color_space` 對浮點文件回報線性傳遞函數(程序拿到的像素就是線性值),所以內建程序不用改。
+- `flatten` / 匯出的浮點緩衝區本來就是線性場景值,不變。
+**未對齊**:半精度的量化發生在線性值上(GIMP 是在編碼值上);非線性浮點**灰階**文件的 `ConvertProfile` 只換描述檔、不重新編碼曲線差異;感知與非線性不區分。
+NSH:File › New 選浮點精度時 Gamma 預設切到 Linear light(GIMP 同),可再改回 Perceptual。
+測試:`tests/float.rs`(非線性與線性文件同樣編輯後 flatten 與 PNG 完全相同、XCF 編號與往返)、`tests/profile.rs`(與 8 位元文件的轉換一致)、`fcomp` 單元測試(曲線對稱不截斷)。8 位元基準重測無退步(cold composite 240–276 ms,先前 254–302 ms)。
+
 ## 4. 建議順序與對話方塊的對應
 
 | 順序 | 內容 | 完成後對話方塊多出 |

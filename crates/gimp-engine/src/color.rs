@@ -54,6 +54,11 @@ impl PixelFormat {
         matches!(self.model, ColorModel::Gray)
     }
 
+    /// 浮點精度(半精度與單精度)。
+    pub const fn is_float(&self) -> bool {
+        matches!(self.precision, Precision::F16 | Precision::F32)
+    }
+
     pub const fn new(model: ColorModel, precision: Precision, alpha: AlphaMode) -> Self {
         Self { model, precision, alpha }
     }

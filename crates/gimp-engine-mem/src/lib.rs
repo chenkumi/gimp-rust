@@ -625,11 +625,10 @@ impl Inner {
                     gimp_engine::Precision::U16 => {
                         return Err(EngineError::NotAllowed("16-bit images only support linear-light blending".into()))
                     }
-                    // 32 位元浮點:線性傳遞函數 + 線性光合成(GIMP 的浮點預設)。非線性浮點與半精度還沒做。
-                    gimp_engine::Precision::F16 | gimp_engine::Precision::F32
-                        if blend_space == gimp_engine::BlendSpace::Linear && color_space.transfer == gimp_engine::TransferFunction::Linear => {}
+                    // 浮點:線性光合成;傳遞函數可線性或 sRGB(`State::float_storage_is_encoded`)。
+                    gimp_engine::Precision::F16 | gimp_engine::Precision::F32 if blend_space == gimp_engine::BlendSpace::Linear => {}
                     gimp_engine::Precision::F16 | gimp_engine::Precision::F32 => {
-                        return Err(EngineError::NotAllowed("floating point images need linear gamma and linear-light blending".into()))
+                        return Err(EngineError::NotAllowed("floating point images need linear-light blending".into()))
                     }
                     _ => return Err(EngineError::NotAllowed("only 8-bit, 16-bit integer and 16/32-bit floating point images are implemented".into())),
                 }

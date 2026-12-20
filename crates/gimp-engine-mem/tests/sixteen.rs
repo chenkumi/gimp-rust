@@ -110,9 +110,9 @@ fn what_is_not_ready_is_refused_not_misread() {
     // 還沒有 16 位元的圖層遮罩。
     let mask = Command::SetLayerMask { doc, layer, mask: Some(gimp_engine::command::MaskInit::White) };
     assert!(e.execute(mask).is_err());
-    // 16 位元只在線性光合成;浮點還沒有。
+    // 16 位元與浮點都只在線性光合成。
     assert!(new_doc(&e, PixelFormat::RGBA16, BlendSpace::Perceptual, None).is_err());
-    assert!(new_doc(&e, PixelFormat::RGBA_F32, BlendSpace::Linear, None).is_err());
+    assert!(new_doc(&e, PixelFormat::RGBA_F32, BlendSpace::Perceptual, None).is_err());
 }
 
 fn stroke(e: &MemEngine, doc: DocId, color: Rgba, opacity: f32, erase: bool) {
