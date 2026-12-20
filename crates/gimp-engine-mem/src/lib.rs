@@ -213,6 +213,11 @@ impl Default for MemEngine {
 }
 
 impl MemEngine {
+    /// *Image > Duplicate*:把 `src` 引擎裡的文件複製成這個引擎的新文件(分塊是 COW,很便宜)。
+    pub fn duplicate_from(&self, src: &MemEngine, doc: DocId) -> Result<DocId> {
+        self.inner.duplicate_from(&src.inner, doc)
+    }
+
     pub fn new() -> Self {
         Self {
             inner: Arc::new(Inner {
@@ -577,6 +582,25 @@ impl Inner {
     }
 
     /// 依檔頭與副檔名找出格式並載入檔案。
+    /// *Image > Duplicate*:把 `src` 引擎裡的文件複製成這個引擎的新文件(像素分塊是 COW,複製很便宜)。
+    /// 新文件沒有歷史,視為有未存檔修改(GIMP 複製後 `gimp_image_dirty`),保留名稱與軟校樣設定。
+    fn duplicate_from(&self, src: &Inner, doc: DocId) -> Result<DocId> {
+        let slot = src.slot(doc)?;
+        let (mut st, simulation) = {
+            let core = slot.core.lock().unwrap();
+            let mut st: State = (**core.state()).clone();
+            if let Some(n) = &core.name {
+                st.name = n.clone();
+            }
+            (st, core.simulation.clone())
+        };
+        let new = self.make_slot(st, false);
+        let mut core = new.core.lock().unwrap();
+        core.simulation = simulation;
+        self.refresh_snapshot(&new, &core);
+        Ok(new.id)
+    }
+
     fn load_file(&self, path: &Path) -> Result<gimp_engine::extension::LoadedImage> {
         let mut file = std::fs::File::open(path)?;
         let mut header = [0u8; 16];
@@ -860,7 +884,7 @@ fn doc_of(cmd: &Command) -> Option<DocId> {
         | AddEffect { doc, .. } | SetEffect { doc, .. } | RemoveEffect { doc, .. } | MoveEffect { doc, .. }
         | MergeEffects { doc, .. } | Select { doc, .. } | ApplyFilter { doc, .. } | Transform { doc, .. } | Flip { doc, .. } | FloatSelection { doc, .. } | AnchorFloating { doc } | FloatingToLayer { doc } | CancelFloating { doc } | BucketFill { doc, .. }
         | Fill { doc, .. } | StrokeBegin { doc, .. } | StrokeSegment { doc, .. } | StrokeEnd { doc, .. }
-        | ResizeLayer { doc, .. } | FlipImage { doc, .. } | RotateImage { doc, .. } | FlipLayer { doc, .. } | RotateLayer { doc, .. } | FlattenImage { doc, .. }
+        | ResizeLayer { doc, .. } | FlipImage { doc, .. } | RotateImage { doc, .. } | FlipLayer { doc, .. } | RotateLayer { doc, .. } | FlattenImage { doc, .. } | MergeVisibleLayers { doc, .. }
         | ResizeCanvas { doc, .. } | Crop { doc, .. } | ImportLayers { doc, .. } | AddGuide { doc, .. } | SetGrid { doc, .. } | SetResolution { doc, .. } | AssignProfile { doc, .. } | ConvertProfile { doc, .. } | MoveGuide { doc, .. } | RemoveGuide { doc, .. } => Some(*doc),
         Call(ProcedureCall { args, .. }) => args.iter().find_map(|(k, v)| match (k.as_str(), v) {
             ("doc", Value::Doc(d)) => Some(*d),

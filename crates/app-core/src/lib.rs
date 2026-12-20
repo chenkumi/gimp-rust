@@ -124,6 +124,9 @@ pub struct Model {
     pub blur_radius: f64,
     /// Pixels for Feather / Grow / Shrink (GIMP asks in a dialog; its default for feathering is 5).
     pub select_radius: u32,
+    /// Select > Border options (GIMP's dialog defaults: smooth, no edge lock); the width is `select_radius`.
+    pub border_style: gimp_engine::command::BorderStyle,
+    pub border_edge_lock: bool,
     pub message: Option<String>,
     /// A stroke is open (pointer down): its uncommitted result is visible through the live preview.
     pub stroking: bool,
@@ -187,6 +190,14 @@ pub enum Intent {
     FeatherSelection,
     GrowSelection,
     ShrinkSelection,
+    /// Select > Border (width `Model::select_radius`, options `border_style` / `border_edge_lock`), Sharpen, Remove Holes.
+    BorderSelection,
+    SharpenSelection,
+    RemoveHoles,
+    SetBorderStyle(gimp_engine::command::BorderStyle),
+    SetBorderEdgeLock(bool),
+    /// Image > Merge Visible Layers with GIMP's dialog defaults (expand as necessary, keep invisible layers).
+    MergeVisibleLayers,
     SetSelectRadius(u32),
     /// Picks a brush by name ("round" is the generated default).
     PickBrush(String),
@@ -290,6 +301,12 @@ impl Intent {
             Intent::FeatherSelection => "select-feather",
             Intent::GrowSelection => "select-grow",
             Intent::ShrinkSelection => "select-shrink",
+            Intent::BorderSelection => "select-border",
+            Intent::SharpenSelection => "select-sharpen",
+            Intent::RemoveHoles => "select-remove-holes",
+            Intent::SetBorderStyle(_) => "select-border-style",
+            Intent::SetBorderEdgeLock(_) => "select-border-edge-lock",
+            Intent::MergeVisibleLayers => "merge-visible-layers",
             Intent::SetSelectRadius(_) => "set-select-radius",
             Intent::PickBrush(_) => "pick-brush",
             Intent::SetMirror(_) => "set-mirror",
@@ -542,6 +559,15 @@ impl Session {
         Self::from_document(engine, doc, events, (w, h))
     }
 
+    /// Image > Duplicate: a new session with a copy of this document (its own engine, never saved, no history).
+    pub fn duplicate(&self) -> gimp_engine::Result<Self> {
+        let engine = MemEngine::new();
+        let events = engine.subscribe(SubscribeOptions { capacity: 4096 });
+        let doc = engine.duplicate_from(&self.0.engine, self.0.doc)?;
+        let Size { w, h } = engine.document(doc)?.size;
+        Ok(Self::from_document(engine, doc, events, (w, h)))
+    }
+
     pub fn open(path: std::path::PathBuf) -> gimp_engine::Result<Self> {
         let engine = MemEngine::new();
         let events = engine.subscribe(SubscribeOptions { capacity: 4096 });
@@ -744,6 +770,8 @@ impl Session {
             stabilizer: m.stabilizer,
             blur_radius: m.blur_radius,
             select_radius: m.select_radius,
+            border_style: m.border_style,
+            border_edge_lock: m.border_edge_lock,
             message: m.message.clone(),
             stroking: m.stroking,
             preview_ticks: m.preview_ticks,
@@ -1595,6 +1623,19 @@ impl Session {
             Intent::ShrinkSelection => {
                 let radius = self.model().select_radius;
                 self.queue_select("Shrink Selection", SelectionShape::Shrink { radius });
+            }
+            Intent::BorderSelection => {
+                let m = self.model();
+                let shape = SelectionShape::Border { radius: m.select_radius, style: m.border_style, edge_lock: m.border_edge_lock };
+                self.queue_select("Border Selection", shape);
+            }
+            Intent::SharpenSelection => self.queue_select("Sharpen Selection", SelectionShape::Sharpen),
+            Intent::RemoveHoles => self.queue_select("Remove Holes", SelectionShape::RemoveHoles),
+            Intent::SetBorderStyle(v) => self.edit_model(|m| m.border_style = v),
+            Intent::SetBorderEdgeLock(v) => self.edit_model(|m| m.border_edge_lock = v),
+            Intent::MergeVisibleLayers => {
+                let merge = gimp_engine::command::MergeType::default();
+                self.host().edit("Merge Visible Layers", Command::MergeVisibleLayers { doc, merge, discard_invisible: false });
             }
             Intent::FloatSelection => {
                 let Some(layer) = active else { return };

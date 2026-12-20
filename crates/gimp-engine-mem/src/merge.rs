@@ -15,10 +15,10 @@
 //! - *Open as Layers* 不做色彩描述檔轉換(GIMP 會把來源轉到影像的描述檔),所以來源的像素格式與儲存的編碼(線性或 sRGB)必須與影像相同;混合空間不同無妨(圖層會跟著影像的混合空間)。
 //! - 效果堆疊、圖層遮罩、群組圖層、Pass-through 模式:引擎還沒有,不處理。
 
-use gimp_engine::command::LayerPosition;
+use gimp_engine::command::{LayerPosition, MergeType};
 use gimp_engine::{CommandOutcome, DocId, EngineError, LayerId, Point, Rect, Result, Rgba, Size};
 
-use crate::apply::{color_px, fill_layer, union, Work};
+use crate::apply::{color_px, fill_layer, intersect, union, Work};
 use crate::imgxform::set_pixels;
 use crate::state::{Layer, State};
 
@@ -83,6 +83,44 @@ pub fn merge_down(work: &mut Work, doc: DocId, layer: LayerId, out: &mut Command
     work.state.layers.remove(top_idx);
     // 上層拿掉後,下層的索引少一。
     work.state.layers[bottom_idx - 1] = merged;
+    work.state.active = Some(id);
+    out.created_layers.push(id);
+    work.mark_dirty(rect);
+    work.mark_structure();
+    Ok(())
+}
+
+/// Image > Merge Visible Layers(`gimp_image_merge_visible_layers`,不分群組:引擎還沒有群組)。
+/// 結果放在最下面那個可見圖層原來的位置(以上方剩下的圖層數決定)。GIMP 以 `n_children - index` 當位置,
+/// 在下方還有圖層時看起來會算到更下面;這裡採「原位」,未與 GIMP 實測核對。
+pub fn merge_visible(work: &mut Work, merge: MergeType, discard_invisible: bool, out: &mut CommandOutcome) -> Result<()> {
+    check_supported(&work.state)?;
+    let st = &work.state;
+    let visible: Vec<&Layer> = st.layers.iter().rev().filter(|l| l.visible && l.floating_of.is_none()).collect();
+    let Some(bottom) = visible.first() else {
+        return Err(EngineError::NotAllowed("There are no visible layers to merge.".into()));
+    };
+    let mut all: Option<Rect> = None;
+    for l in &visible {
+        all = union(all, l.doc_rect());
+    }
+    let canvas = Rect::new(0, 0, st.size.w, st.size.h);
+    let rect = match merge {
+        MergeType::ExpandAsNecessary => all,
+        MergeType::ClipToImage => all.map(|r| intersect(r, canvas)),
+        MergeType::ClipToBottomLayer => Some(bottom.doc_rect()),
+    };
+    let rect = rect.filter(|r| !r.is_empty()).ok_or_else(|| EngineError::NotAllowed("there is nothing to merge".into()))?;
+    let ids: Vec<LayerId> = visible.iter().map(|l| l.id).collect();
+    let (name, bottom_idx) = (bottom.name.clone(), st.index_of(bottom.id).expect("a listed layer"));
+    let drops = |l: &Layer| ids.contains(&l.id) || (discard_invisible && !l.visible && l.floating_of.is_none());
+    let above = st.layers[..bottom_idx].iter().filter(|l| !drops(l)).count();
+    let id = work.new_layer_id();
+    let merged = compose(&work.state, &ids, rect, None, name, id);
+    let dropped: Vec<Rect> = work.state.layers.iter().filter(|l| drops(l)).map(|l| l.doc_rect()).collect();
+    dropped.into_iter().for_each(|r| work.mark_dirty(r));
+    work.state.layers.retain(|l| !drops(l));
+    work.state.layers.insert(above, merged);
     work.state.active = Some(id);
     out.created_layers.push(id);
     work.mark_dirty(rect);

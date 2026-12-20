@@ -2252,6 +2252,17 @@ fn create_new() {
     });
 }
 
+/// Image > Duplicate: a copy of the active document in a new tab.
+fn duplicate_image() {
+    match session().duplicate() {
+        Ok(s) => {
+            prepare_session(&s);
+            workspace().add(s);
+        }
+        Err(e) => global::<FileStatus>().set(FileStatus(format!("Duplicate failed: {e}"))),
+    }
+}
+
 /// Picks files and opens each in a new tab (a document that fails to open leaves the others as they are).
 fn open_files() {
     spawn_detached(async move {
@@ -2967,9 +2978,11 @@ fn menu_bar() -> impl IntoElement {
             ]
             .concat(),
         ),
+        entry("Duplicate", duplicate_image),
         intent_entry("Crop to selection", Intent::CropToSelection),
         intent_entry("Fit canvas to layers", Intent::FitCanvasToLayers),
         intent_entry("Fit canvas to selection", Intent::FitCanvasToSelection),
+        intent_entry("Merge visible layers", Intent::MergeVisibleLayers),
         intent_entry("Flatten image", Intent::FlattenImage),
         Entry::Sep,
         Entry::Field("Canvas width", get_w, set_w, (1.0, 262_144.0)),
@@ -3088,6 +3101,24 @@ fn menu_bar() -> impl IntoElement {
                 intent_entry("Feather", Intent::FeatherSelection),
                 intent_entry("Grow", Intent::GrowSelection),
                 intent_entry("Shrink", Intent::ShrinkSelection),
+                Entry::Sub(
+                    "Border".into(),
+                    {
+                        use gimp_engine::command::BorderStyle;
+                        let style = |label: &str, v: BorderStyle| check_entry(label, move || model().border_style == v, move || dispatch(Intent::SetBorderStyle(v)));
+                        vec![
+                            style("Hard", BorderStyle::Hard),
+                            style("Smooth", BorderStyle::Smooth),
+                            style("Feathered", BorderStyle::Feathered),
+                            Entry::Sep,
+                            check_entry("Edge lock", || model().border_edge_lock, || dispatch(Intent::SetBorderEdgeLock(!model().border_edge_lock))),
+                            Entry::Sep,
+                            intent_entry("Border selection", Intent::BorderSelection),
+                        ]
+                    },
+                ),
+                intent_entry("Sharpen", Intent::SharpenSelection),
+                intent_entry("Remove holes", Intent::RemoveHoles),
                 Entry::Sep,
                 intent_entry("Float", Intent::FloatSelection),
                 intent_entry("Anchor floating selection", Intent::AnchorFloating),

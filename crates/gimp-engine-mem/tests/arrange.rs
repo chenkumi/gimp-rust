@@ -194,3 +194,40 @@ fn filling_with_transparent_clears_in_proportion_to_the_selection() {
     let edge = (0..40).map(|x| px(&e, doc, x, 10)[3]).find(|&a| a > 0 && a < 255);
     assert!(edge.is_some(), "the soft edge is cleared only in part");
 }
+
+#[test]
+fn merge_visible_layers_joins_the_visible_ones_in_place() {
+    use gimp_engine::command::MergeType;
+    let e = MemEngine::new();
+    let (doc, bottom) = doc_with_block(&e);
+    let add = |name: &str| {
+        e.execute(Command::AddLayer { doc, name: name.into(), kind: gimp_engine::LayerKind::Raster, at: LayerPosition::Top }).unwrap().created_layers[0]
+    };
+    let (mid, top) = (add("Mid"), add("Top"));
+    e.execute(Command::Fill { doc, layer: top, color: BLUE }).unwrap();
+    e.execute(Command::SetLayer { doc, layer: mid, patch: gimp_engine::command::LayerPatch { visible: Some(false), ..Default::default() } }).unwrap();
+    let before = e.flatten(doc).unwrap().data;
+    e.execute(Command::MergeVisibleLayers { doc, merge: MergeType::ExpandAsNecessary, discard_invisible: false }).unwrap();
+    let info = e.document(doc).unwrap();
+    let names: Vec<_> = info.layers.iter().map(|l| l.name.as_str()).collect();
+    assert_eq!(names, ["Mid", "Background"], "the hidden layer stays; the result takes the bottom layer's name and place");
+    assert_eq!(e.flatten(doc).unwrap().data, before);
+    assert!(info.layers.iter().all(|l| l.id != bottom && l.id != top));
+    e.undo(doc).unwrap();
+    assert_eq!(e.document(doc).unwrap().layers.len(), 3);
+    e.execute(Command::MergeVisibleLayers { doc, merge: MergeType::ClipToBottomLayer, discard_invisible: true }).unwrap();
+    assert_eq!(e.document(doc).unwrap().layers.len(), 1, "discarding drops the hidden layer");
+}
+
+#[test]
+fn duplicating_a_document_copies_pixels_and_leaves_the_original_alone() {
+    let a = MemEngine::new();
+    let (doc, _) = doc_with_block(&a);
+    let b = MemEngine::new();
+    let copy = b.duplicate_from(&a, doc).unwrap();
+    assert_eq!(b.flatten(copy).unwrap().data, a.flatten(doc).unwrap().data);
+    assert!(b.document(copy).unwrap().is_dirty(), "a duplicate has never been saved");
+    let layer = b.document(copy).unwrap().layers[0].id;
+    b.execute(Command::Fill { doc: copy, layer, color: BLUE }).unwrap();
+    assert!(is_red(px(&a, doc, 2, 2)), "editing the copy does not touch the original");
+}

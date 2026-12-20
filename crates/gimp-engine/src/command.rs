@@ -192,6 +192,26 @@ impl Default for WandOptions {
     }
 }
 
+/// 合併圖層的範圍(GIMP `GimpMergeType`;整平另有 `FlattenImage`)。
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum MergeType {
+    /// 所有被合併圖層的聯集,可超出畫布(GIMP 預設)。
+    #[default]
+    ExpandAsNecessary,
+    ClipToImage,
+    ClipToBottomLayer,
+}
+
+/// *Select > Border* 的邊緣樣式(GIMP `GimpChannelBorderStyle`)。
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum BorderStyle {
+    Hard,
+    /// GIMP 對話框的預設。
+    #[default]
+    Smooth,
+    Feathered,
+}
+
 #[derive(Clone, Debug, PartialEq)]
 pub enum SelectionShape {
     All,
@@ -219,6 +239,12 @@ pub enum SelectionShape {
     Translate { dx: i32, dy: i32 },
     /// 修改現有選取:向內收縮 `radius` 像素(圓形);畫布外視為未選取。
     Shrink { radius: u32 },
+    /// 修改現有選取:只留邊緣的一圈(GIMP *Select > Border*,`gimp_channel_border`)。`radius` 是邊緣兩側各取的寬度。
+    Border { radius: u32, style: BorderStyle, edge_lock: bool },
+    /// 修改現有選取:每個像素依 50% 門檻變成全選或不選(GIMP *Select > Sharpen*,`gimp_channel_sharpen`)。
+    Sharpen,
+    /// 修改現有選取:補起被選取包住的洞(GIMP *Select > Remove Holes*,`gimp_channel_flood`);碰到選取外框的洞不算。
+    RemoveHoles,
     /// 由圖層 alpha 產生。
     FromLayerAlpha(LayerId),
     /// 魔術棒(GIMP 的「模糊選取」/「依顏色選取」):取文件座標 `at` 的像素當種子,行為與選項見 [`WandOptions`]。
@@ -336,6 +362,10 @@ pub enum Command {
     /// 整平影像(*Image > Flatten Image*,`gimp_image_flatten`):所有可見圖層合成一個填滿畫布的不透明圖層,
     /// 以 `background`(GIMP 用目前的背景色)墊底,隱藏的圖層被丟棄。沒有可見圖層時失敗。
     FlattenImage { doc: DocId, background: Rgba },
+    /// 合併可見圖層(*Image > Merge Visible Layers*,`gimp_image_merge_visible_layers`):所有可見圖層合成一層,
+    /// 取最下面那層的名稱、不透明度 100%、Normal,放在它的位置;隱藏的圖層留著,`discard_invisible` 時丟棄。
+    /// 沒有可見圖層時失敗。
+    MergeVisibleLayers { doc: DocId, merge: MergeType, discard_invisible: bool },
 
     // ── 參考線(`gimpimage-guides.c`;每個命令一個 Undo 步驟) ──
     /// 新增參考線。位置不檢查範圍(GIMP 的 PDB 才限制在影像內;拖曳新增的範圍由工具負責)。

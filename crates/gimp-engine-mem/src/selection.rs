@@ -22,7 +22,7 @@ use rayon::prelude::*;
 use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 
-use gimp_engine::command::{SelectionOp, WandOptions};
+use gimp_engine::command::{BorderStyle, SelectionOp, WandOptions};
 use gimp_engine::{Point, Rect, Size, TileCoord};
 
 use crate::apply::intersect;
@@ -565,6 +565,147 @@ impl Selection {
     /// 依 `app/operations/gimpoperationshrink.c`。
     pub fn shrink(&self, radius: u32, edge_lock: bool) -> Option<Selection> {
         self.morph(radius, true, edge_lock)
+    }
+
+    /// *Select > Border*(`gimp_channel_border`,`app/operations/gimpoperationborder.c`)。
+    /// 硬邊與羽化:找出「值 >= 50% 且八鄰域有 < 50%」的過渡像素,再對每個過渡像素蓋上橢圓視窗(`dist < 1`,
+    /// 偏移 `n` 取 `n - 0.5`),取最大值;硬邊視窗內為 1,羽化為 `1 - sqrt(dist)`。半徑 1 直接輸出過渡像素。
+    /// 平滑:`grow(r) - shrink(r + 1)`(半徑 1:自己減 `shrink(1)`)。`edge_lock` = 畫布外視為已選取。
+    /// 與 GIMP 的差異:GIMP 的一般路徑在 `edge_lock` 時會把畫布底邊外的過渡列複製一份(演算法的暫存列),
+    /// 這裡畫布外一律沒有過渡像素。半徑 0 清空選取(GIMP 同)。
+    pub fn border(&self, radius: u32, style: BorderStyle, edge_lock: bool) -> Option<Selection> {
+        if radius == 0 || self.bounds.is_empty() {
+            return None;
+        }
+        let r = radius as i32;
+        let canvas = Rect::new(0, 0, self.size.w, self.size.h);
+        if style == BorderStyle::Smooth {
+            let grown = if radius == 1 { Some(self.clone()) } else { self.grow(radius) }?;
+            let shrunk = self.shrink(if radius == 1 { 1 } else { radius + 1 }, edge_lock);
+            let area = grown.bounds;
+            let mut inner = vec![0u8; (area.w * area.h) as usize];
+            if let Some(s) = &shrunk {
+                s.fill_mask(area, &mut inner);
+            }
+            return Self::from_rows(self.size, area, |y, x0, row| {
+                grown.fill_mask(Rect::new(x0, y, row.len() as u32, 1), row);
+                let at = (y - area.y) as usize * area.w as usize + (x0 - area.x) as usize;
+                row.iter_mut().zip(&inner[at..]).for_each(|(v, s)| *v = v.saturating_sub(*s));
+            });
+        }
+        let b = self.bounds;
+        let area = intersect(canvas, Rect::new(b.x - r, b.y - r, b.w + 2 * r as u32, b.h + 2 * r as u32));
+        let (w, h) = (area.w as i32, area.h as i32);
+        let mut mask = vec![0u8; (w * h) as usize];
+        self.fill_mask(area, &mut mask);
+        let selected = |x: i32, y: i32| -> bool {
+            if x < 0 || y < 0 || x >= w || y >= h {
+                // 範圍外:畫布外依 edge_lock,畫布內(範圍外)本來就是 0。
+                let (cx, cy) = (x + area.x, y + area.y);
+                return edge_lock && (cx < 0 || cy < 0 || cx >= canvas.w as i32 || cy >= canvas.h as i32);
+            }
+            mask[(y * w + x) as usize] >= 128
+        };
+        let mut transitions = Vec::new();
+        for y in 0..h {
+            for x in 0..w {
+                if selected(x, y) && (-1..=1).any(|dy| (-1..=1).any(|dx| (dx, dy) != (0, 0) && !selected(x + dx, y + dy))) {
+                    transitions.push((x, y));
+                }
+            }
+        }
+        let mut out = vec![0u8; (w * h) as usize];
+        if radius == 1 {
+            for &(x, y) in &transitions {
+                out[(y * w + x) as usize] = 255;
+            }
+        } else {
+            let off = |n: i32| if n == 0 { 0.0 } else { (n.abs() as f64) - 0.5 };
+            let rr = (r * r) as f64;
+            let mut density = vec![0u8; ((2 * r + 1) * (2 * r + 1)) as usize];
+            for dy in -r..=r {
+                for dx in -r..=r {
+                    let dist = (off(dx).powi(2) + off(dy).powi(2)) / rr;
+                    if dist < 1.0 {
+                        let a = if style == BorderStyle::Feathered { 1.0 - dist.sqrt() } else { 1.0 };
+                        density[((dy + r) * (2 * r + 1) + dx + r) as usize] = (a * 255.0).round() as u8;
+                    }
+                }
+            }
+            for &(tx, ty) in &transitions {
+                for dy in (-r).max(-ty)..=r.min(h - 1 - ty) {
+                    for dx in (-r).max(-tx)..=r.min(w - 1 - tx) {
+                        let d = density[((dy + r) * (2 * r + 1) + dx + r) as usize];
+                        let o = &mut out[((ty + dy) * w + tx + dx) as usize];
+                        *o = (*o).max(d);
+                    }
+                }
+            }
+        }
+        Self::from_rows(self.size, area, |y, x0, row| {
+            let at = (y - area.y) as usize * w as usize + (x0 - area.x) as usize;
+            row.copy_from_slice(&out[at..at + row.len()]);
+        })
+    }
+
+    /// *Select > Sharpen*(`gimp_channel_sharpen`:門檻 0.5,即 >= 128 全選、其餘不選)。
+    pub fn sharpen(&self) -> Option<Selection> {
+        let b = self.bounds;
+        // 外框以外的值是 0;`outside` 非零時外框就是整張畫布。
+        Self::from_rows(self.size, b, |y, x0, row| {
+            self.fill_mask(Rect::new(x0, y, row.len() as u32, 1), row);
+            row.iter_mut().for_each(|v| *v = if *v >= 128 { 255 } else { 0 });
+        })
+    }
+
+    /// *Select > Remove Holes*(`gimp_channel_flood`,`gimpoperationflood.c`):在選取外框內,每個像素的新值是
+    /// 「從外框邊緣走到它的所有四鄰接路徑中,路徑上最大值的最小值」(水位),所以被選取包住的低值區被補起來,
+    /// 通到外框邊緣的不補。
+    pub fn remove_holes(&self) -> Option<Selection> {
+        let a = self.bounds;
+        if a.is_empty() {
+            return None;
+        }
+        let (w, h) = (a.w as usize, a.h as usize);
+        let mut ground = vec![0u8; w * h];
+        self.fill_mask(a, &mut ground);
+        let mut water = vec![255u8; w * h];
+        // 以水位分桶的最小優先佇列。
+        let mut buckets: Vec<Vec<usize>> = vec![Vec::new(); 256];
+        let mut done = vec![false; w * h];
+        for y in 0..h {
+            for x in 0..w {
+                if x == 0 || y == 0 || x == w - 1 || y == h - 1 {
+                    let i = y * w + x;
+                    water[i] = ground[i];
+                    buckets[ground[i] as usize].push(i);
+                }
+            }
+        }
+        for level in 0..256 {
+            while let Some(i) = buckets[level].pop() {
+                if done[i] || water[i] as usize != level {
+                    continue;
+                }
+                done[i] = true;
+                let (x, y) = (i % w, i / w);
+                let mut visit = |n: usize| {
+                    let v = ground[n].max(level as u8);
+                    if !done[n] && v < water[n] {
+                        water[n] = v;
+                        buckets[v as usize].push(n);
+                    }
+                };
+                if x > 0 { visit(i - 1); }
+                if x + 1 < w { visit(i + 1); }
+                if y > 0 { visit(i - w); }
+                if y + 1 < h { visit(i + w); }
+            }
+        }
+        Self::from_rows(self.size, a, |y, x0, row| {
+            let at = (y - a.y) as usize * w + (x0 - a.x) as usize;
+            row.copy_from_slice(&water[at..at + row.len()]);
+        })
     }
 
     fn morph(&self, radius: u32, shrink: bool, edge_lock: bool) -> Option<Selection> {
@@ -1659,5 +1800,73 @@ mod tests {
         let over_clear = blend_px([0, 0, 0, 0], [200, 100, 50, 255], 128, Light::Off);
         assert_eq!(&over_clear[..3], &[200, 100, 50], "colour must not be darkened by the transparent backdrop");
         assert!((over_clear[3] as i32 - 128).abs() <= 1);
+    }
+
+    // ── Border / Sharpen / Remove Holes ──
+
+    fn square(x: i32, y: i32, n: u32) -> Selection {
+        Selection::rect(SZ, Rect::new(x, y, n, n)).unwrap()
+    }
+
+    #[test]
+    fn border_hard_keeps_a_ring_reaching_radius_minus_half_either_side() {
+        let s = square(20, 20, 10);
+        let b = s.border(2, BorderStyle::Hard, false).unwrap();
+        // 過渡像素是外圈;視窗 `n - 0.5`:水平偏移 2、垂直偏移 0 或 1 在視窗內,(2,2) 不在。
+        assert_eq!((b.get(18, 25), b.get(17, 25)), (255, 0));
+        assert_eq!((b.get(22, 25), b.get(23, 25)), (255, 0));
+        assert_eq!(b.get(25, 25), 0, "the middle is not part of the border");
+        assert_eq!(b.get(18, 18), 0, "the diagonal (2,2) is outside GIMP's window");
+        assert_eq!(b.get(19, 19), 255);
+        // 半徑 1:只有過渡像素本身。
+        let one = s.border(1, BorderStyle::Hard, false).unwrap();
+        assert_eq!((one.get(20, 25), one.get(19, 25), one.get(21, 25)), (255, 0, 0));
+    }
+
+    #[test]
+    fn border_smooth_is_grow_minus_shrink_and_feathered_fades_outwards() {
+        let s = square(20, 20, 10);
+        let smooth = s.border(2, BorderStyle::Smooth, false).unwrap();
+        assert_eq!((smooth.get(18, 25), smooth.get(22, 25), smooth.get(23, 25), smooth.get(25, 25)), (255, 255, 0, 0));
+        let f = s.border(4, BorderStyle::Feathered, false).unwrap();
+        assert_eq!(f.get(20, 25), 255, "on the edge pixel the density is 1");
+        assert!(f.get(18, 25) > 0 && f.get(18, 25) < 255 && f.get(16, 25) < f.get(18, 25), "it fades with distance");
+    }
+
+    #[test]
+    fn border_edge_lock_decides_whether_the_canvas_edge_counts_as_an_edge() {
+        let s = Selection::rect(SZ, Rect::new(0, 100, 50, 50)).unwrap();
+        let open = s.border(1, BorderStyle::Hard, false).unwrap();
+        let locked = s.border(1, BorderStyle::Hard, true).unwrap();
+        assert_eq!(open.get(0, 120), 255, "outside the canvas is unselected, so the left column is an edge");
+        assert_eq!(locked.get(0, 120), 0, "with edge lock the canvas edge is not");
+        assert_eq!(locked.get(25, 100), 255);
+    }
+
+    #[test]
+    fn sharpen_thresholds_at_half() {
+        let s = square(100, 100, 40).feather(6.0).unwrap();
+        let sharp = s.sharpen().unwrap();
+        let mut hard = 0;
+        for y in 80..160 {
+            for x in 80..160 {
+                let (a, b) = (s.get(x, y), sharp.get(x, y));
+                assert_eq!(b, if a >= 128 { 255 } else { 0 });
+                hard += (a > 0 && a < 255) as u32;
+            }
+        }
+        assert!(hard > 0, "the source really had soft edges");
+    }
+
+    #[test]
+    fn remove_holes_fills_enclosed_holes_only() {
+        let ring = Selection::combine(Some(&square(10, 10, 30)), SelectionOp::Subtract, Some(square(20, 20, 10))).unwrap();
+        assert_eq!(ring.get(25, 25), 0);
+        let filled = ring.remove_holes().unwrap();
+        assert_eq!((filled.get(25, 25), filled.get(15, 15)), (255, 255));
+        // 開口通到外框邊緣的洞不是洞。
+        let notch = Selection::combine(Some(&square(10, 10, 30)), SelectionOp::Subtract, Selection::rect(SZ, Rect::new(20, 10, 10, 15))).unwrap();
+        let same = notch.remove_holes().unwrap();
+        assert_eq!(same.get(25, 15), 0);
     }
 }

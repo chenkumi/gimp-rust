@@ -192,6 +192,9 @@ fn shape_label(shape: &SelectionShape) -> &'static str {
         SelectionShape::Grow { .. } => "Grow Selection",
         SelectionShape::Translate { .. } => "Move Selection",
         SelectionShape::Shrink { .. } => "Shrink Selection",
+        SelectionShape::Border { .. } => "Border Selection",
+        SelectionShape::Sharpen => "Sharpen Selection",
+        SelectionShape::RemoveHoles => "Remove Holes",
         SelectionShape::Rect(_) => "Rectangle Select",
         SelectionShape::Ellipse { .. } => "Ellipse Select",
         SelectionShape::RoundRect { .. } => "Rounded Rectangle Select",
@@ -213,6 +216,7 @@ pub fn label_of(cmd: &Command) -> String {
         Command::MergeDown { .. } => "Merge Down",
         Command::ResizeLayer { .. } => "Resize Layer",
         Command::FlattenImage { .. } => "Flatten Image",
+        Command::MergeVisibleLayers { .. } => "Merge Visible Layers",
         Command::ImportLayers { .. } => "Open as Layers",
         Command::FlipImage { horizontal, .. } => crate::imgxform::ImageOp::from_flip(*horizontal).label(),
         Command::RotateImage { rotation, .. } => crate::imgxform::ImageOp::Rot(*rotation).label(),
@@ -446,6 +450,9 @@ pub fn apply(work: &mut Work, cmd: Command, env: &Env<'_>) -> Result<CommandOutc
                 SelectionShape::Translate { dx: 0, dy: 0 } => return Ok(out),
                 SelectionShape::Translate { dx, dy } => old.as_deref().and_then(|s| s.translate(dx, dy)),
                 SelectionShape::Shrink { radius } => old.as_deref().and_then(|s| s.shrink(radius, false)),
+                SelectionShape::Border { radius, style, edge_lock } => old.as_deref().and_then(|s| s.border(radius, style, edge_lock)),
+                SelectionShape::Sharpen => old.as_deref().and_then(|s| s.sharpen()),
+                SelectionShape::RemoveHoles => old.as_deref().and_then(|s| s.remove_holes()),
                 shape => {
                     let new = new_selection(work, env, shape)?;
                     Selection::combine(old.as_deref(), op, new)
@@ -511,6 +518,10 @@ pub fn apply(work: &mut Work, cmd: Command, env: &Env<'_>) -> Result<CommandOutc
             work.mark_structure();
         }
         Command::MergeDown { layer, .. } => crate::merge::merge_down(work, env.doc, layer, &mut out)?,
+        Command::MergeVisibleLayers { merge, discard_invisible, .. } => {
+            anchor_floating(work, env)?;
+            crate::merge::merge_visible(work, merge, discard_invisible, &mut out)?;
+        }
         Command::FlattenImage { background, .. } => {
             anchor_floating(work, env)?;
             crate::merge::flatten_image(work, background, &mut out)?;
@@ -729,6 +740,9 @@ fn new_selection(work: &Work, env: &Env<'_>, shape: SelectionShape) -> Result<Op
         | SelectionShape::Feather { .. }
         | SelectionShape::Grow { .. }
         | SelectionShape::Translate { .. }
+        | SelectionShape::Border { .. }
+        | SelectionShape::Sharpen
+        | SelectionShape::RemoveHoles
         | SelectionShape::Shrink { .. } => return Err(EngineError::NotAllowed("not a new shape".into())),
     })
 }
