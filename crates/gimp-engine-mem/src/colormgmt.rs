@@ -20,6 +20,7 @@ use std::sync::Arc;
 use lcms2::{ColorSpaceSignature, Flags, Intent, PixelFormat, Profile, ThreadContext, Transform};
 use rayon::prelude::*;
 
+use gimp_engine::command::DisplayColor;
 use gimp_engine::{EngineError, Precision, Rect, RenderingIntent, Result, TransferFunction};
 
 use crate::apply::Work;
@@ -55,6 +56,9 @@ pub(crate) fn assign(work: &mut Work, profile: Option<Vec<u8>>) -> Result<()> {
     let new = profile.map(Arc::new);
     if new.as_deref() != work.state.icc_profile.as_deref() {
         work.state.icc_profile = new;
+        // 像素沒變,但顯示的轉換變了:整張圖的顯示分塊要重算。
+        let size = work.state.size;
+        work.mark_dirty(Rect::new(0, 0, size.w, size.h));
         work.structure_changed = true;
     }
     Ok(())
@@ -128,4 +132,72 @@ pub(crate) fn convert(work: &mut Work, profile: Option<Vec<u8>>, intent: Renderi
     work.mark_dirty(Rect::new(0, 0, size.w, size.h));
     work.structure_changed = true;
     Ok(())
+}
+
+/// 顯示用的轉換:文件描述檔 →(可選的軟校樣)→ 螢幕描述檔,作用在 BGRA8 預乘的顯示分塊上。
+///
+/// 對應 GIMP 的 `GimpColorDisplayShell` 色彩管理(`gimp_color_transform_new` / `gimp_color_transform_new_proofing`):
+/// 顯示轉換用 `display-rendering-intent`、軟校樣用 `simulation-rendering-intent`;軟校樣加 `SOFT_PROOFING`,
+/// 色域警告加 `GAMUT_CHECK`(警告色用 Little CMS 預設的灰,GIMP 預設也是灰;自訂警告色未做)。
+/// 未對齊:GIMP 的 `display-profile-from-gdk`(向作業系統要螢幕描述檔)沒做,螢幕描述檔由呼叫端指定;
+/// 灰階文件目前不經轉換(沒有灰階描述檔支援);顯示轉換以 8 位元進行,F16/F32 文件的 16 位元以上資訊在轉換前已量化成 8 位元。
+pub(crate) struct DisplayXform {
+    // 欄位順序即釋放順序:轉換先於 context。
+    t: Transform<[u8; 4], [u8; 4], ThreadContext, lcms2::DisallowCache>,
+    _ctx: ThreadContext,
+}
+
+// 轉換是 `NO_CACHE`(可跨執行緒用);`ThreadContext` 只是為了讓它活著,轉換建好後不再被使用,而且只在最後一個 `Arc` 釋放時才釋放。
+unsafe impl Sync for DisplayXform {}
+unsafe impl Send for DisplayXform {}
+
+impl DisplayXform {
+    /// 不需要轉換(沒有螢幕描述檔、沒有軟校樣、文件也沒有描述檔)時回 `Ok(None)`。
+    pub(crate) fn new(doc_profile: Option<&[u8]>, d: &DisplayColor) -> Result<Option<Self>> {
+        if doc_profile.is_none() && d.monitor_profile.is_none() && d.soft_proof.is_none() {
+            return Ok(None);
+        }
+        let ctx = ThreadContext::new();
+        let open = |b: Option<&[u8]>| -> Result<Profile<ThreadContext>> {
+            match b {
+                Some(b) => Profile::new_icc_context(&ctx, b).map_err(|_| bad("the data is not a valid ICC profile")),
+                None => Ok(Profile::new_srgb_context(&ctx)),
+            }
+        };
+        let (src, mon) = (open(doc_profile)?, open(d.monitor_profile.as_deref())?);
+        let mut flags = Flags::COPY_ALPHA | Flags::NO_CACHE;
+        if d.black_point_compensation {
+            flags = flags | Flags::BLACKPOINT_COMPENSATION;
+        }
+        let fmt = PixelFormat::RGBA_8;
+        let fail = |_| EngineError::NotAllowed("the profiles cannot be used for display".into());
+        let t = match &d.soft_proof {
+            Some(sp) => {
+                let proof = Profile::new_icc_context(&ctx, &sp.profile).map_err(|_| bad("the data is not a valid ICC profile"))?;
+                flags = flags | Flags::SOFT_PROOFING;
+                if sp.gamut_check {
+                    flags = flags | Flags::GAMUT_CHECK;
+                }
+                Transform::new_proofing_context(&ctx, &src, fmt, &mon, fmt, &proof, lcms_intent(d.intent), lcms_intent(sp.intent), flags)
+            }
+            None => Transform::new_flags_context(&ctx, &src, fmt, &mon, fmt, lcms_intent(d.intent), flags),
+        }
+        .map_err(fail)?;
+        Ok(Some(Self { t, _ctx: ctx }))
+    }
+
+    /// BGRA8 預乘 → 轉換後的 BGRA8 預乘(alpha 不變)。
+    pub(crate) fn apply(&self, bgra: &[u8]) -> Arc<[u8]> {
+        let mut px: Vec<[u8; 4]> = bgra
+            .chunks_exact(4)
+            .map(|p| {
+                let a = p[3] as u32;
+                let un = |c: u8| if a == 0 || a == 255 { c } else { ((c as u32 * 255 + a / 2) / a).min(255) as u8 };
+                [un(p[2]), un(p[1]), un(p[0]), p[3]]
+            })
+            .collect();
+        self.t.transform_in_place(&mut px);
+        let pre = |c: u8, a: u8| if a == 255 { c } else { ((c as u32 * a as u32 + 127) / 255) as u8 };
+        px.iter().flat_map(|p| [pre(p[2], p[3]), pre(p[1], p[3]), pre(p[0], p[3]), p[3]]).collect::<Vec<u8>>().into()
+    }
 }

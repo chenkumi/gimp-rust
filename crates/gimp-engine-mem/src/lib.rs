@@ -130,6 +130,15 @@ struct DocSlot {
     next_layer_id: Arc<AtomicU64>,
     next_history: AtomicU64,
     snapshot: RwLock<DocumentSnapshot>,
+    /// 顯示的色彩管理(螢幕描述檔、軟校樣):不屬於文件狀態,不進 Undo。
+    display: Mutex<DisplayState>,
+}
+
+/// 顯示設定與依文件描述檔建好的轉換(文件描述檔變了才重建)。
+#[derive(Default)]
+struct DisplayState {
+    settings: gimp_engine::command::DisplayColor,
+    built: Option<(Option<Arc<Vec<u8>>>, Option<Arc<colormgmt::DisplayXform>>)>,
 }
 
 struct Subscriber {
@@ -204,6 +213,32 @@ impl MemEngine {
                 next_task: AtomicU64::new(1),
             }),
         }
+    }
+
+    fn render_untransformed(&self, slot: &Arc<DocSlot>, request: &RenderRequest, known: &[TileVersion]) -> Result<RenderBatch> {
+        if request.include_pending && request.format == DisplayFormat::Bgra8 {
+            if let Some(t) = slot.transforming.lock().unwrap().as_mut() {
+                if request.level == 0 || preview::MovePreview::supports(request.level) {
+                    let (committed, revision) = {
+                        let core = slot.core.lock().unwrap();
+                        (core.state().clone(), core.revision)
+                    };
+                    return Ok(t.render(&committed, revision, request, known));
+                }
+            }
+        }
+        if request.include_pending {
+            if let Some(batch) = self.render_preview(&slot, request, known)? {
+                return Ok(batch);
+            }
+        }
+        // 先鎖快取再讀狀態:與 commit 的順序一致,所以看到的狀態與快取內容永遠相符。
+        let mut cache = slot.cache.lock().unwrap();
+        let (st, revision) = {
+            let core = slot.core.lock().unwrap();
+            (core.state().clone(), core.revision)
+        };
+        cache.render(&st, revision, request, known)
     }
 
     /// 即時預覽:有開啟中的交易發布過狀態時,用預覽快取渲染;否則回 `None`,由呼叫端改走已提交的路徑。
@@ -385,6 +420,7 @@ impl Inner {
             next_layer_id: Arc::new(AtomicU64::new(max_layer + 1)),
             next_history: AtomicU64::new(1),
             snapshot: RwLock::new(snapshot),
+            display: Mutex::default(),
         });
         self.docs.lock().unwrap().insert(id, slot.clone());
         self.emit(EngineEvent::DocumentOpened(id));
@@ -720,6 +756,25 @@ impl Inner {
                 Ok(CommandOutcome::default())
             }
             c @ Command::SetMirrorGuide { .. } => self.mirror_guide_command(&c).expect("a mirror guide command"),
+            Command::SetDisplayColor { doc, display } => {
+                let slot = self.slot(doc)?;
+                // 先驗證:用內建 sRGB 當文件試建一次轉換。
+                colormgmt::DisplayXform::new(None, &display)?;
+                *slot.display.lock().unwrap() = DisplayState { settings: display, built: None };
+                // 顯示分塊整個作廢(預覽快取也是)。鎖的順序:preview → cache → core。
+                let (revision, size) = {
+                    let mut preview = slot.preview.lock().unwrap();
+                    if let Some(c) = preview.as_mut().and_then(|p| p.cache.as_mut()) {
+                        c.clear();
+                    }
+                    let mut cache = slot.cache.lock().unwrap();
+                    cache.clear();
+                    let core = slot.core.lock().unwrap();
+                    (core.revision, core.state().size)
+                };
+                self.emit(EngineEvent::PixelsChanged { doc, revision, region: Rect::new(0, 0, size.w, size.h) });
+                Ok(CommandOutcome { revision, ..Default::default() })
+            }
             other => {
                 let doc = doc_of(&other).ok_or_else(|| EngineError::InvalidArgument { name: "doc".into(), reason: "command does not name a document".into() })?;
                 let label = label_of(&other);
@@ -1320,29 +1375,27 @@ impl Engine for MemEngine {
 
     fn render_tiles(&self, request: &RenderRequest, known: &[TileVersion]) -> Result<RenderBatch> {
         let slot = self.inner.slot(request.doc)?;
-        if request.include_pending && request.format == DisplayFormat::Bgra8 {
-            if let Some(t) = slot.transforming.lock().unwrap().as_mut() {
-                if request.level == 0 || preview::MovePreview::supports(request.level) {
-                    let (committed, revision) = {
-                        let core = slot.core.lock().unwrap();
-                        (core.state().clone(), core.revision)
-                    };
-                    return Ok(t.render(&committed, revision, request, known));
-                }
+        let mut batch = self.render_untransformed(&slot, request, known)?;
+        // 顯示的色彩管理:只轉這次要回傳的分塊(`unchanged` 的前端已經有),版本號沿用(設定一變就清快取、換新版本號)。
+        let doc_profile = slot.core.lock().unwrap().state().icc_profile.clone();
+        let xform = {
+            let mut d = slot.display.lock().unwrap();
+            if d.built.as_ref().map(|(p, _)| p) != Some(&doc_profile) {
+                let x = colormgmt::DisplayXform::new(doc_profile.as_deref().map(|v| v.as_slice()), &d.settings).ok().flatten();
+                d.built = Some((doc_profile, x.map(Arc::new)));
             }
-        }
-        if request.include_pending {
-            if let Some(batch) = self.render_preview(&slot, request, known)? {
-                return Ok(batch);
-            }
-        }
-        // 先鎖快取再讀狀態:與 commit 的順序一致,所以看到的狀態與快取內容永遠相符。
-        let mut cache = slot.cache.lock().unwrap();
-        let (st, revision) = {
-            let core = slot.core.lock().unwrap();
-            (core.state().clone(), core.revision)
+            d.built.as_ref().and_then(|(_, x)| x.clone())
         };
-        cache.render(&st, revision, request, known)
+        if let Some(x) = xform {
+            use rayon::prelude::*;
+            use gimp_engine::TilePixels;
+            batch.tiles.par_iter_mut().for_each(|t| {
+                if let TilePixels::Cpu(data) = &t.pixels {
+                    t.pixels = TilePixels::Cpu(x.apply(data));
+                }
+            });
+        }
+        Ok(batch)
     }
 
     fn subscribe(&self, options: SubscribeOptions) -> Receiver<EngineEvent> {

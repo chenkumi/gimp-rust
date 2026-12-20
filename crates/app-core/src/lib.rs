@@ -208,6 +208,10 @@ pub enum Intent {
     ShowGrid(bool),
     SnapToGrid(bool),
     SnapToCanvas(bool),
+    /// View > Color Management: monitor profile and soft-proofing of this image. Not an undo step.
+    SetDisplayColor(gimp_engine::DisplayColor),
+    /// Image > Color Management > Assign Color Profile (`None` discards it): one undo step, pixels untouched.
+    AssignProfile(Option<Vec<u8>>),
     /// Cut the selected pixels of the active layer into a floating selection.
     FloatSelection,
     /// Merge the floating selection back into the layer it was cut from.
@@ -256,6 +260,8 @@ impl Intent {
             Intent::ShowGrid(_) => "show-grid",
             Intent::SnapToGrid(_) => "snap-to-grid",
             Intent::SnapToCanvas(_) => "snap-to-canvas",
+            Intent::SetDisplayColor(_) => "set-display-color",
+            Intent::AssignProfile(_) => "assign-profile",
             Intent::FloatSelection => "float-selection",
             Intent::AnchorFloating => "anchor-floating",
             Intent::CancelFloating => "cancel-floating",
@@ -1405,6 +1411,8 @@ impl Session {
                     s.engine.cancel(id);
                 }
             }
+            Intent::SetDisplayColor(display) => sync(Command::SetDisplayColor { doc, display }),
+            Intent::AssignProfile(profile) => sync(Command::AssignProfile { doc, profile }),
             Intent::SelectAll => self.queue_select("Select All", SelectionShape::All),
             Intent::SelectNone => self.queue_select("Select None", SelectionShape::None),
             Intent::SelectInvert => self.queue_select("Invert Selection", SelectionShape::Invert),

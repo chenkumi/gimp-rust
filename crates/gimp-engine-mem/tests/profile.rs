@@ -131,3 +131,76 @@ fn unsupported_documents_and_bad_profiles_are_refused() {
     assert!(e.execute(convert(float, Some(wide_profile()))).is_err());
     assert!(e.execute(Command::AssignProfile { doc: float, profile: Some(wide_profile()) }).is_ok(), "assigning needs no pixel work");
 }
+
+// ---- 顯示的色彩管理 ----
+
+use gimp_engine::{DisplayColor, DisplayFormat, Rect, RenderRequest, SoftProof, TilePixels};
+
+fn shown(e: &MemEngine, doc: DocId) -> Vec<u8> {
+    let request = RenderRequest { doc, level: 0, region: Rect::new(0, 0, 8, 8), format: DisplayFormat::Bgra8, output: ColorSpace::SRGB, include_pending: false, prefer_gpu: false };
+    let batch = e.render_tiles(&request, &[]).unwrap();
+    let TilePixels::Cpu(data) = &batch.tiles[0].pixels else { panic!("cpu tiles") };
+    data.to_vec()
+}
+
+const OPAQUE: Rgba = Rgba { r: 0.2, g: 0.6, b: 0.5, a: 1.0 };
+
+#[test]
+fn display_is_untouched_without_profiles_and_follows_the_document_profile() {
+    let e = MemEngine::new();
+    let doc = new_doc(&e, PixelFormat::RGBA8, ColorSpace::SRGB, OPAQUE);
+    let plain = shown(&e, doc);
+    // 指派寬色域描述檔(像素不動):螢幕仍是 sRGB,同樣的數字代表更飽和的顏色,畫面要變。
+    e.execute(Command::AssignProfile { doc, profile: Some(wide_profile()) }).unwrap();
+    let assigned = shown(&e, doc);
+    assert_ne!(assigned, plain);
+    // 轉換到寬色域:數字變了、顏色沒變,顯示回到(約)原樣。
+    e.undo(doc).unwrap();
+    assert_eq!(shown(&e, doc), plain, "undo of the assignment shows the old colours again");
+    e.execute(convert(doc, Some(wide_profile()))).unwrap();
+    let converted = shown(&e, doc);
+    for c in 0..3 {
+        assert!((converted[c] as i32 - plain[c] as i32).abs() <= 2, "channel {c}: {} vs {}", converted[c], plain[c]);
+    }
+}
+
+#[test]
+fn a_monitor_profile_changes_the_display_but_not_the_pixels_or_history() {
+    let e = MemEngine::new();
+    let doc = new_doc(&e, PixelFormat::RGBA8, ColorSpace::SRGB, OPAQUE);
+    let (plain, flat, history) = (shown(&e, doc), e.flatten(doc).unwrap().data, e.document(doc).unwrap().history);
+    e.execute(Command::SetDisplayColor { doc, display: DisplayColor { monitor_profile: Some(wide_profile()), ..Default::default() } }).unwrap();
+    assert_ne!(shown(&e, doc), plain);
+    assert_eq!(e.flatten(doc).unwrap().data, flat);
+    assert_eq!(e.document(doc).unwrap().history, history);
+    e.execute(Command::SetDisplayColor { doc, display: DisplayColor::default() }).unwrap();
+    assert_eq!(shown(&e, doc), plain);
+    assert!(e.execute(Command::SetDisplayColor { doc, display: DisplayColor { monitor_profile: Some(vec![9; 9]), ..Default::default() } }).is_err());
+}
+
+#[test]
+fn display_keeps_alpha_and_premultiplication() {
+    let e = MemEngine::new();
+    let doc = new_doc(&e, PixelFormat::RGBA8, ColorSpace::SRGB, TEAL);
+    let plain = shown(&e, doc);
+    e.execute(Command::SetDisplayColor { doc, display: DisplayColor { monitor_profile: Some(wide_profile()), ..Default::default() } }).unwrap();
+    let wide = shown(&e, doc);
+    assert_eq!(wide[3], plain[3]);
+    assert!(wide[0] <= wide[3] && wide[1] <= wide[3] && wide[2] <= wide[3], "premultiplied values never exceed alpha");
+}
+
+#[test]
+fn soft_proofing_with_a_cmyk_profile_changes_the_display() {
+    let Ok(cmyk) = std::fs::read(r"C:\Windows\System32\spool\drivers\color\RSWOP.icm") else { return };
+    let e = MemEngine::new();
+    let doc = new_doc(&e, PixelFormat::RGBA8, ColorSpace::SRGB, Rgba { r: 0.0, g: 1.0, b: 0.0, a: 1.0 });
+    let plain = shown(&e, doc);
+    let proof = |gamut_check| DisplayColor { soft_proof: Some(SoftProof { profile: cmyk.clone(), intent: RenderingIntent::RelativeColorimetric, gamut_check }), ..Default::default() };
+    e.execute(Command::SetDisplayColor { doc, display: proof(false) }).unwrap();
+    let proofed = shown(&e, doc);
+    assert_ne!(proofed, plain, "pure sRGB green is outside the CMYK gamut and is clipped in the simulation");
+    e.execute(Command::SetDisplayColor { doc, display: proof(true) }).unwrap();
+    let marked = shown(&e, doc);
+    assert!(marked[..3].iter().all(|&c| c == marked[0]), "out-of-gamut colours get the gray alarm colour: {marked:?}");
+    assert_ne!(marked, proofed);
+}

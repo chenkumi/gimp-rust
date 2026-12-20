@@ -240,6 +240,17 @@ perceptual、有黑點補償」與「軟校樣」,確認 API 有沒有、結果�
 (轉到非 sRGB 的描述檔後畫面顏色與實際不符,第二段做顯示轉換);轉換在 `execute` 內同步執行,UI 要走 `submit`(背景)才不會卡畫面;
 沒有進度回報與取消。第二段:顯示轉換與軟校樣、View 選單開關、UI 的 Image › Color Management 對話方塊(指派 / 轉換)、`ConvertProfile` 的線性 / 浮點支援。
 
+#### 3c 完整版第二段:顯示轉換與軟校樣(引擎完成,選單 UI 未做)
+
+新命令 `SetDisplayColor { doc, display: DisplayColor }`:螢幕描述檔(`None` = sRGB)、顯示的顯色對應目標(預設相對比色)與黑點補償(預設開)、
+可選的軟校樣 `SoftProof { profile, intent, gamut_check }`。**不進 Undo、不算修改**,設定存在文件槽、不在文件狀態裡;設定一變,顯示分塊快取整個作廢並發 `PixelsChanged`。
+轉換在 `render_tiles` 的最後一步,只轉這次要回傳的分塊(`unchanged` 不轉),路徑是「文件描述檔(沒有就是 sRGB)→(軟校樣)→ 螢幕描述檔」,三者都沒有時完全不轉。
+`flatten` 與匯出不受影響。`AssignProfile` / `ConvertProfile` 現在也會讓顯示分塊失效。軟校樣用 Little CMS 的 proofing transform + `SOFT_PROOFING`,色域警告加 `GAMUT_CHECK`
+(警告色是 Little CMS 預設的灰)。**實測**:軟校樣只有 LUT 型描述檔(CMYK 等)才有效果,矩陣型描述檔的校樣與沒校樣相同;測試用 Windows 內建的 RSWOP.icm(找不到就略過)。
+app-core 有 `Intent::SetDisplayColor` 與 `Intent::AssignProfile`。
+**未對齊 / 未做**:向作業系統取螢幕描述檔(`display-profile-from-gdk`);自訂色域警告色;灰階文件不經轉換;顯示轉換以 8 位元進行(F16/F32 先量化成 8 位元);
+`ConvertProfile` 沒有 Intent(要走背景工作);**NSH 的選單與對話方塊(View › Color Management、Image › Color Management、選描述檔檔案)還沒做**——需要檔案選取的做法,等功能做完的 UI 統一改版一起處理。
+
 ## 4. 建議順序與對話方塊的對應
 
 | 順序 | 內容 | 完成後對話方塊多出 |

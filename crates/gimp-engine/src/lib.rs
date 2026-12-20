@@ -41,7 +41,7 @@ pub mod transaction;
 pub mod undo;
 
 pub use color::{AlphaMode, BlendSpace, ColorModel, ColorSpace, PixelFormat, Precision, Primaries, TransferFunction};
-pub use command::{Command, CommandOutcome, Interpolation, ProcedureCall, RenderingIntent, Value};
+pub use command::{Command, CommandOutcome, DisplayColor, Interpolation, ProcedureCall, RenderingIntent, SoftProof, Value};
 pub use config::EngineConfig;
 pub use engine::{Engine, FormatInfo};
 pub use error::{EngineError, Result};
