@@ -304,7 +304,7 @@ impl GpuRenderer for CanvasRenderer {
                 self.touch();
             }
             // Any model change (layer toggled, task progress, ...) must produce a frame.
-            "serial" => self.touch(),
+            "serial" | "redraw" => self.touch(),
             "brush_cursor" => {
                 self.brush_cursor = value.and_then(|v| serde_json::from_value(v.clone()).ok());
             }

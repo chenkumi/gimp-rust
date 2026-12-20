@@ -99,6 +99,12 @@ fn apply_display(s: &Session) {
     s.dispatch(Intent::SetDisplayColor(gimp_engine::DisplayColor { monitor_profile: p.monitor.clone(), intent: p.intent, black_point_compensation: p.bpc, soft_proof }));
 }
 
+/// 目前的色域警告色(測試用)。
+#[doc(hidden)]
+pub fn display_alarm() -> [u8; 3] {
+    DISPLAY.lock().unwrap().alarm
+}
+
 /// Changes the shared display settings, then applies them to every open document.
 fn set_display(change: impl FnOnce(&mut DisplayPrefs)) {
     change(&mut DISPLAY.lock().unwrap());
@@ -3020,6 +3026,9 @@ pub fn App() -> impl IntoElement {
                         None => JsonValue::Null,
                     })
                     .prop("serial", move || serde_json::json!(model().serial))
+                    // 換文件(分頁新增、切換、關閉)與顯示設定(螢幕與軟校樣的色彩管理)都不改變 `Model`,
+                    // 但畫面要重畫:否則畫布停在舊內容,直到下一次互動。
+                    .prop("redraw", move || serde_json::json!([global::<Tabs>().get().1, global::<Tabs>().get().0.len(), global::<DisplayRev>().get().0]))
                     .prop("scenario", move || JsonValue::Bool(scenario_mode))
                     .prop("brush_cursor", || {
                         let m = model();
