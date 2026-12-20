@@ -2172,25 +2172,24 @@ fn doc_tab() -> impl IntoElement {
             .text_color(rgb(0xffffff))
             .on_press(move || close_tab(item.get_untracked().0))
             .child(icon("close", 16.0));
-        view()
+        // NSH's `tab`: selected state and keyboard (arrows move between tabs) are the component's; its press selects.
+        nsh_base::tab()
+            .selected(active)
             .flex_row()
             .items_center()
             .gap(px(GAP))
             .px(px(14.0))
             .h(px(TAB_H))
             .bg(move || rgb(if active() { BTN_ON } else { BTN }))
-            .child(
-                button()
-                    .on_press(move || workspace().activate(item.get_untracked().0))
-                    .child(text(move || {
-                        let t = item.get().1;
-                        if t.dirty { format!("• {}", t.name) } else { t.name }
-                    })
-                    .text_color(rgb(0xffffff))),
-            )
+            .on_press(move |_: &()| workspace().activate(item.get_untracked().0))
+            .child(text(move || {
+                let t = item.get().1;
+                if t.dirty { format!("• {}", t.name) } else { t.name }
+            })
+            .text_color(rgb(0xffffff)))
             .child(close)
     };
-    view().flex_row().items_end().gap(px(GAP)).px(px(PAD)).h(px(TAB_H)).bg(rgb(BG)).child(each(
+    nsh_base::tabs().orientation(Axis::Horizontal).accessibility_label("Documents").flex_row().items_end().gap(px(GAP)).px(px(PAD)).h(px(TAB_H)).bg(rgb(BG)).child(each(
         || global::<Tabs>().get().0.into_iter().enumerate().collect::<Vec<_>>(),
         |t: &(usize, Tab)| t.0,
         tab,
