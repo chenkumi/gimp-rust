@@ -289,6 +289,13 @@ fn supports_float(cmd: &Command) -> bool {
             | Command::SetLayer { .. }
             | Command::SetActiveLayer { .. }
             | Command::Fill { .. }
+            | Command::Flip { .. }
+            | Command::Crop { .. }
+            | Command::ResizeCanvas { .. }
+            | Command::FloatSelection { .. }
+            | Command::AnchorFloating { .. }
+            | Command::CancelFloating { .. }
+            | Command::FloatingToLayer { .. }
             | Command::AddGuide { .. }
             | Command::MoveGuide { .. }
             | Command::RemoveGuide { .. }

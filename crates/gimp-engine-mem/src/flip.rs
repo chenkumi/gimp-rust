@@ -87,6 +87,30 @@ fn paste16(dst: &mut [u8], float: &[u8], from_mask: u8, to_mask: u8, light: Ligh
     }
 }
 
+/// `paste` 的 32 位元浮點版(線性、非預乘 RGBA f32)。
+fn paste_f32(dst: &mut [u8], float: &[u8], from_mask: u8, to_mask: u8) {
+    let rd = |p: &[u8], c: usize| f32::from_le_bytes([p[c * 4], p[c * 4 + 1], p[c * 4 + 2], p[c * 4 + 3]]);
+    let (fa, ba) = (rd(float, 3) * from_mask as f32 / 255.0, rd(dst, 3) * (255 - to_mask) as f32 / 255.0);
+    let mut out = [rd(dst, 0), rd(dst, 1), rd(dst, 2), ba];
+    if fa <= 0.0 {
+        // 只剪掉 `to_mask` 的部分。
+    } else if ba <= 0.0 || fa >= 1.0 {
+        out = [rd(float, 0), rd(float, 1), rd(float, 2), fa];
+    } else {
+        let oa = fa + ba * (1.0 - fa);
+        for c in 0..3 {
+            out[c] = (rd(float, c) * fa + out[c] * ba * (1.0 - fa)) / oa;
+        }
+        out[3] = oa;
+    }
+    if out[3] <= 0.0 {
+        out = [0.0; 4];
+    }
+    for c in 0..4 {
+        dst[c * 4..c * 4 + 4].copy_from_slice(&out[c].to_le_bytes());
+    }
+}
+
 /// 一個儲存分塊翻轉後的內容:`None` = 不必改,`Some(None)` = 整塊透明(保持稀疏)。
 fn flipped_tile(layer: &Layer, c: TileCoord, area: Rect, horizontal: bool) -> Option<Option<TileData>> {
     let t = STORE_TILE as i32;
@@ -130,6 +154,9 @@ fn as_pixels(bytes: &mut [u8]) -> &mut [[u8; 4]] {
 
 /// `dst` 先被剪掉 `to_mask` 的部分,再把浮動像素(`float` 乘上 `from_mask`)以 Normal 疊上去(非預乘 RGBA8,或 8 位元組的 RGBA16)。
 pub(crate) fn paste(dst: &mut [u8], float: &[u8], from_mask: u8, to_mask: u8, light: Light) {
+    if dst.len() == 16 {
+        return paste_f32(dst, float, from_mask, to_mask);
+    }
     if dst.len() == 8 {
         return paste16(dst, float, from_mask, to_mask, light);
     }

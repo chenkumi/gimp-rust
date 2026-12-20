@@ -108,6 +108,45 @@ fn unsupported_float_combinations_are_refused() {
     assert!(new_doc(&e, ColorSpace::LINEAR_SRGB, BlendSpace::Perceptual, gray(0.5)).is_err(), "perceptual blending");
     let doc = new_doc(&e, ColorSpace::LINEAR_SRGB, BlendSpace::Linear, gray(0.5)).unwrap();
     let layer = e.document(doc).unwrap().layers[0].id;
-    let r = e.execute(Command::Flip { doc, layer, horizontal: true });
+    let r = e.execute(Command::ApplyFilter { doc, layer, filter: gimp_engine::command::ProcedureCall { name: "gimp:invert".into(), args: vec![] }, region: None });
     assert!(r.is_err(), "operations that are not ported yet say so");
+}
+
+fn halves(e: &MemEngine) -> (DocId, gimp_engine::LayerId) {
+    let doc = new_doc(e, ColorSpace::LINEAR_SRGB, BlendSpace::Linear, Rgba { r: 0.5, g: 0.0, b: 0.0, a: 1.0 }).unwrap();
+    let layer = e.document(doc).unwrap().layers[0].id;
+    e.execute(Command::Select { doc, op: SelectionOp::Replace, shape: SelectionShape::Rect(Rect::new(0, 0, 100, 20)) }).unwrap();
+    e.execute(Command::Fill { doc, layer, color: Rgba { r: 0.25, g: 1.0, b: 0.0, a: 1.0 } }).unwrap();
+    e.execute(Command::Select { doc, op: SelectionOp::Replace, shape: SelectionShape::None }).unwrap();
+    (doc, layer)
+}
+
+#[test]
+fn flip_crop_and_float_move_float_pixels_exactly() {
+    let e = MemEngine::new();
+    let (doc, layer) = halves(&e);
+    let before = e.flatten(doc).unwrap().data;
+    e.execute(Command::Flip { doc, layer, horizontal: true }).unwrap();
+    let after = e.flatten(doc).unwrap().data;
+    for x in [0usize, 5, 150, 250, 299] {
+        assert_eq!(after[x * 16..x * 16 + 16], before[(299 - x) * 16..(299 - x) * 16 + 16], "x = {x}");
+    }
+    e.execute(Command::Flip { doc, layer, horizontal: true }).unwrap();
+    assert_eq!(e.flatten(doc).unwrap().data, before);
+
+    e.execute(Command::Select { doc, op: SelectionOp::Replace, shape: SelectionShape::Rect(Rect::new(40, 4, 120, 10)) }).unwrap();
+    e.execute(Command::FloatSelection { doc, layer }).unwrap();
+    e.execute(Command::AnchorFloating { doc }).unwrap();
+    assert_eq!(e.flatten(doc).unwrap().data, before, "float then anchor changes nothing");
+    e.execute(Command::FloatSelection { doc, layer }).unwrap();
+    e.execute(Command::CancelFloating { doc }).unwrap();
+    assert_eq!(e.flatten(doc).unwrap().data, before);
+
+    e.execute(Command::Crop { doc, rect: Rect::new(90, 2, 30, 10), delete_pixels: true }).unwrap();
+    let cropped = e.flatten(doc).unwrap();
+    assert_eq!(cropped.size, Size { w: 30, h: 10 });
+    for (x, y) in [(0usize, 0usize), (9, 3), (10, 3), (29, 9)] {
+        let (sx, sy) = (x + 90, y + 2);
+        assert_eq!(cropped.data[(y * 30 + x) * 16..(y * 30 + x) * 16 + 16], before[(sy * 300 + sx) * 16..(sy * 300 + sx) * 16 + 16], "({x}, {y})");
+    }
 }

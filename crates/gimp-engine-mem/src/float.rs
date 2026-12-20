@@ -83,6 +83,15 @@ pub fn float_selection(
                 read_run(&src.tiles, part.x + area.x, y + area.y, dst, bpp);
                 mask_row(selection, origin.x + part.x, origin.y + y, &mut mask);
                 for (p, &m) in dst.chunks_exact_mut(bpp).zip(&mask) {
+                    if bpp == 16 {
+                        let a = f32::from_le_bytes([p[12], p[13], p[14], p[15]]) * m as f32 / 255.0;
+                        if a <= 0.0 {
+                            p.fill(0);
+                        } else {
+                            p[12..16].copy_from_slice(&a.to_le_bytes());
+                        }
+                        continue;
+                    }
                     // alpha 是每像素最後的 1 個(8 位元)或 2 個(16 位元)位元組。
                     let a = if bpp == 8 { u16::from_le_bytes([p[6], p[7]]) as u32 } else { p[3] as u32 };
                     let a = (a * m as u32 + 127) / 255;
@@ -112,7 +121,7 @@ pub fn float_selection(
                 mask_row(selection, src.offset.x + part.x, src.offset.y + y, &mut mask);
                 let row = ((y - c.ty * t) * t + part.x - c.tx * t) as usize * bpp;
                 for (px, &m) in out[row..row + part.w as usize * bpp].chunks_exact_mut(bpp).zip(&mask) {
-                    paste(px, &[0u8; 8][..bpp], 0, m, light);
+                    paste(px, &[0u8; 16][..bpp], 0, m, light);
                 }
             }
             Some((c, (!out.iter().all(|&b| b == 0)).then(|| TileData::from(out))))
