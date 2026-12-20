@@ -32,6 +32,7 @@ fn new_doc(e: &MemEngine, format: PixelFormat, color_space: ColorSpace, bg: Rgba
     .created_docs[0]
 }
 
+const RGBA_F16: PixelFormat = PixelFormat::new(gimp_engine::ColorModel::Rgb, gimp_engine::Precision::F16, gimp_engine::AlphaMode::Straight);
 const TEAL: Rgba = Rgba { r: 0.2, g: 0.6, b: 0.5, a: 0.8 };
 
 fn convert(doc: DocId, profile: Option<Vec<u8>>) -> Command {
@@ -125,10 +126,8 @@ fn unsupported_documents_and_bad_profiles_are_refused() {
     assert!(e.execute(convert(gray_doc, None)).is_err());
     assert!(e.execute(Command::AssignProfile { doc: gray_doc, profile: Some(wide_profile()) }).is_err());
 
-    let linear = new_doc(&e, PixelFormat::RGBA8, ColorSpace::LINEAR_SRGB, TEAL);
-    assert!(e.execute(convert(linear, Some(wide_profile()))).is_err(), "linear storage is not converted yet");
     let float = new_doc(&e, PixelFormat::RGBA_F32, ColorSpace::LINEAR_SRGB, TEAL);
-    assert!(e.execute(convert(float, Some(wide_profile()))).is_err());
+    assert!(e.execute(Command::ConvertProfile { doc: float, profile: Some(vec![1, 2, 3]), intent: RenderingIntent::default(), black_point_compensation: true }).is_err());
     assert!(e.execute(Command::AssignProfile { doc: float, profile: Some(wide_profile()) }).is_ok(), "assigning needs no pixel work");
 }
 
@@ -203,4 +202,46 @@ fn soft_proofing_with_a_cmyk_profile_changes_the_display() {
     let marked = shown(&e, doc);
     assert!(marked[..3].iter().all(|&c| c == marked[0]), "out-of-gamut colours get the gray alarm colour: {marked:?}");
     assert_ne!(marked, proofed);
+}
+
+fn floats(bytes: &[u8]) -> Vec<f32> {
+    bytes.chunks_exact(4).map(|b| f32::from_le_bytes([b[0], b[1], b[2], b[3]])).collect()
+}
+
+#[test]
+fn float_documents_convert_in_linear_light_and_round_trip() {
+    for format in [PixelFormat::RGBA_F32, RGBA_F16] {
+        let e = MemEngine::new();
+        let doc = new_doc(&e, format, ColorSpace::LINEAR_SRGB, TEAL);
+        let before = floats(&e.flatten(doc).unwrap().data);
+        e.execute(convert(doc, Some(wide_profile()))).unwrap();
+        let wide = floats(&e.flatten(doc).unwrap().data);
+        assert_ne!(wide[..3], before[..3]);
+        assert_eq!(wide[3], before[3], "alpha is copied");
+        e.execute(convert(doc, None)).unwrap();
+        let back = floats(&e.flatten(doc).unwrap().data);
+        let tolerance = if format == RGBA_F16 { 2e-3 } else { 1e-4 };
+        for c in 0..3 {
+            assert!((back[c] - before[c]).abs() < tolerance, "{format:?} channel {c}: {} vs {}", back[c], before[c]);
+        }
+        e.undo(doc).unwrap();
+        e.undo(doc).unwrap();
+        assert_eq!(floats(&e.flatten(doc).unwrap().data), before);
+    }
+}
+
+#[test]
+fn a_linear_8_bit_document_converts_like_the_perceptual_one() {
+    // 同一個顏色:線性儲存的文件與感知(sRGB 編碼)儲存的文件轉換後,看到的顏色要一樣。
+    let e = MemEngine::new();
+    let a = new_doc(&e, PixelFormat::RGBA8, ColorSpace::SRGB, OPAQUE);
+    let b = new_doc(&e, PixelFormat::RGBA16, ColorSpace::LINEAR_SRGB, OPAQUE);
+    e.execute(convert(a, Some(wide_profile()))).unwrap();
+    e.execute(convert(b, Some(wide_profile()))).unwrap();
+    let (fa, fb) = (e.flatten(a).unwrap().data, e.flatten(b).unwrap().data);
+    let b16: Vec<i32> = (0..3).map(|c| u16::from_le_bytes([fb[c * 2], fb[c * 2 + 1]]) as i32).collect();
+    for c in 0..3 {
+        // flatten 的線性文件輸出是 sRGB 編碼的 16 位元;與 8 位元的結果差在量化內。
+        assert!((fa[c] as i32 - (b16[c] + 128) / 257).abs() <= 2, "channel {c}: {} vs {}", fa[c], b16[c]);
+    }
 }

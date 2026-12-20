@@ -6,8 +6,9 @@
 //!   來源與目標相同(位元組相同)時什麼都不做(GIMP 回傳 TRUE 且不建立 undo 步驟)。
 //!
 //! 未對齊(第一段的範圍):
-//! - 只支援 RGB 文件(灰階要用灰階描述檔,還沒做)與**非線性的** 8 / 16 位元整數文件。線性儲存與浮點文件的像素是線性值,
-//!   要先把描述檔換成線性版本(原色相同、曲線換成直線)才能轉換,還沒做,回 `NotAllowed`。
+//! - 只支援 RGB 文件(灰階要用灰階描述檔,還沒做)。線性傳輸函數的文件(含 F16 / F32)像素是線性值,來源與目標都換成
+//!   「原色相同、曲線為直線」的版本再轉;這只做得到矩陣 / 曲線型的 RGB 描述檔(從三個原色標籤取原色,白點取 D50),LUT 型的 RGB 描述檔回 `NotAllowed`。
+//!   沒有描述檔的線性文件當作 sRGB 原色(不看 `ColorSpace.primaries`)。
 //! - 不看選取(GIMP 也是整張圖),有浮動選取時要先錨定。
 //! - 描述檔只驗證「是 RGB 的 ICC」;GIMP 另外檢查描述檔是否適合當作工作空間(`gimp_color_profile_is_rgb` 等),這裡未檢查。
 //! - 顯示仍當作 sRGB(第二段才做顯示轉換):轉到非 sRGB 的描述檔後,畫面上的顏色會與實際不符。
@@ -17,7 +18,7 @@
 
 use std::sync::Arc;
 
-use lcms2::{ColorSpaceSignature, Flags, Intent, PixelFormat, Profile, ThreadContext, Transform};
+use lcms2::{CIExyY, CIExyYTRIPLE, ColorSpaceSignature, Flags, Intent, PixelFormat, Profile, Tag, TagSignature, ThreadContext, ToneCurve, Transform};
 use rayon::prelude::*;
 
 use gimp_engine::command::DisplayColor;
@@ -75,10 +76,6 @@ fn lcms_intent(i: RenderingIntent) -> Intent {
 
 pub(crate) fn convert(work: &mut Work, profile: Option<Vec<u8>>, intent: RenderingIntent, bpc: bool) -> Result<()> {
     require_rgb(work)?;
-    let precision = work.state.format.precision;
-    if work.state.color_space.transfer == TransferFunction::Linear || !matches!(precision, Precision::U8 | Precision::U16) {
-        return Err(EngineError::NotAllowed("color profile conversion only supports non-linear 8-bit and 16-bit integer images".into()));
-    }
     if let Some(p) = &profile {
         validate(p)?;
     }
@@ -86,23 +83,29 @@ pub(crate) fn convert(work: &mut Work, profile: Option<Vec<u8>>, intent: Renderi
     if dest.as_deref() == work.state.icc_profile.as_deref() {
         return Ok(());
     }
+    let precision = work.state.format.precision;
+    // 線性傳輸函數的文件(含所有浮點文件)像素存的是線性值:來源與目標都換成「原色相同、曲線為直線」的版本。
+    let linear = work.state.color_space.transfer == TransferFunction::Linear;
     let ctx = ThreadContext::new();
     let open = |bytes: &Option<Arc<Vec<u8>>>| -> Result<Profile<ThreadContext>> {
-        match bytes {
-            Some(b) => Profile::new_icc_context(&ctx, b).map_err(|_| bad("the data is not a valid ICC profile")),
-            None => Ok(Profile::new_srgb_context(&ctx)),
+        match (bytes, linear) {
+            (Some(b), false) => Profile::new_icc_context(&ctx, b).map_err(|_| bad("the data is not a valid ICC profile")),
+            (None, false) => Ok(Profile::new_srgb_context(&ctx)),
+            (b, true) => linear_variant(&ctx, b.as_deref().map(|v| v.as_slice())),
         }
     };
     let (src_p, dst_p) = (open(&work.state.icc_profile)?, open(&dest)?);
     let deep = precision == Precision::U16;
+    let float = matches!(precision, Precision::F16 | Precision::F32);
     // 16 位元不用 Little CMS 的最佳化(定點數矩陣):它對很寬的色域會差約 1%,抵消了 16 位元的意義;代價是較慢。
     let flags = Flags::COPY_ALPHA | Flags::NO_CACHE | if deep { Flags::NO_OPTIMIZE } else { Flags::default() } | if bpc { Flags::BLACKPOINT_COMPENSATION } else { Flags::default() };
-    let format = if deep { PixelFormat::RGBA_16 } else { PixelFormat::RGBA_8 };
     let intent = lcms_intent(intent);
     let fail = |_| EngineError::NotAllowed("the profiles cannot be used for this conversion".into());
-    // 兩種精度各一個轉換,建立一次、分塊共用(`NO_CACHE` 的轉換是 `Sync`)。
-    let t8 = (!deep).then(|| Transform::<[u8; 4], [u8; 4], _, _>::new_flags_context(&ctx, &src_p, format, &dst_p, format, intent, flags)).transpose().map_err(fail)?;
-    let t16 = deep.then(|| Transform::<[u16; 4], [u16; 4], _, _>::new_flags_context(&ctx, &src_p, format, &dst_p, format, intent, flags)).transpose().map_err(fail)?;
+    // 三種像素格式各一個轉換,建立一次、分塊共用(`NO_CACHE` 的轉換是 `Sync`)。
+    let t8 = (!deep && !float).then(|| Transform::<[u8; 4], [u8; 4], _, _>::new_flags_context(&ctx, &src_p, PixelFormat::RGBA_8, &dst_p, PixelFormat::RGBA_8, intent, flags)).transpose().map_err(fail)?;
+    let t16 = deep.then(|| Transform::<[u16; 4], [u16; 4], _, _>::new_flags_context(&ctx, &src_p, PixelFormat::RGBA_16, &dst_p, PixelFormat::RGBA_16, intent, flags)).transpose().map_err(fail)?;
+    let tf = float.then(|| Transform::<[f32; 4], [f32; 4], _, _>::new_flags_context(&ctx, &src_p, PixelFormat::RGBA_FLT, &dst_p, PixelFormat::RGBA_FLT, intent, flags)).transpose().map_err(fail)?;
+    let half = precision == Precision::F16;
 
     let ids: Vec<_> = work.state.layers.iter().map(|l| l.id).collect();
     for id in ids {
@@ -116,11 +119,17 @@ pub(crate) fn convert(work: &mut Work, profile: Option<Vec<u8>>, intent: Renderi
                     let (px, _) = out.as_chunks_mut::<4>();
                     t.transform_in_place(px);
                     Arc::from(out)
-                } else {
-                    let t = t16.as_ref().expect("one of the two");
+                } else if let Some(t) = &t16 {
                     let mut px: Vec<[u16; 4]> = tile.chunks_exact(8).map(|p| std::array::from_fn(|c| u16::from_le_bytes([p[c * 2], p[c * 2 + 1]]))).collect();
                     t.transform_in_place(&mut px);
                     Arc::from(px.iter().flat_map(|p| p.iter().flat_map(|v| v.to_le_bytes())).collect::<Vec<u8>>())
+                } else {
+                    let t = tf.as_ref().expect("one of the three");
+                    let mut px: Vec<[f32; 4]> = tile.chunks_exact(16).map(|p| std::array::from_fn(|c| f32::from_le_bytes([p[c * 4], p[c * 4 + 1], p[c * 4 + 2], p[c * 4 + 3]]))).collect();
+                    t.transform_in_place(&mut px);
+                    // F16 文件以 f32 存放、值恆為半精度可表示:轉換後要量化回去。
+                    let q = |v: f32| if half { crate::fcomp::quantize_half(v) } else { v };
+                    Arc::from(px.iter().flat_map(|p| p.iter().flat_map(|&v| q(v).to_le_bytes())).collect::<Vec<u8>>())
                 };
                 (*coord, data)
             })
@@ -132,6 +141,35 @@ pub(crate) fn convert(work: &mut Work, profile: Option<Vec<u8>>, intent: Renderi
     work.mark_dirty(Rect::new(0, 0, size.w, size.h));
     work.structure_changed = true;
     Ok(())
+}
+
+/// 線性版本的描述檔:原色與白點照舊、傳輸曲線換成直線。`None` = 內建 sRGB 原色。
+/// 只做得到「矩陣 / 曲線型」的 RGB 描述檔(有三個原色標籤);LUT 型的 RGB 描述檔沒有原色可取,回錯誤。
+fn linear_variant(ctx: &ThreadContext, bytes: Option<&[u8]>) -> Result<Profile<ThreadContext>> {
+    let xy = |x: f64, y: f64| CIExyY { x, y, Y: 1.0 };
+    let (white, primaries) = match bytes {
+        None => (
+            xy(0.3127, 0.3290),
+            CIExyYTRIPLE { Red: xy(0.64, 0.33), Green: xy(0.30, 0.60), Blue: xy(0.15, 0.06) },
+        ),
+        Some(b) => {
+            let p = Profile::new_icc_context(ctx, b).map_err(|_| bad("the data is not a valid ICC profile"))?;
+            let colorant = |sig| match p.read_tag(sig) {
+                Tag::CIEXYZ(v) => {
+                    let sum = v.X + v.Y + v.Z;
+                    (sum > 0.0).then(|| xy(v.X / sum, v.Y / sum))
+                }
+                _ => None,
+            };
+            let (Some(r), Some(g), Some(b)) = (colorant(TagSignature::RedColorantTag), colorant(TagSignature::GreenColorantTag), colorant(TagSignature::BlueColorantTag)) else {
+                return Err(EngineError::NotAllowed("this color profile has no primaries (it is LUT based), so linear and floating-point images cannot be converted with it".into()));
+            };
+            // ICC 的原色標籤已適應到 PCS 的 D50,所以白點取 D50。
+            (xy(0.3457, 0.3585), CIExyYTRIPLE { Red: r, Green: g, Blue: b })
+        }
+    };
+    let line = ToneCurve::new_parametric(1, &[1.0]).map_err(|_| bad("cannot build a linear curve"))?;
+    Profile::new_rgb_context(ctx, &white, &primaries, &[&line, &line, &line]).map_err(|_| bad("cannot build a linear profile"))
 }
 
 /// 顯示用的轉換:文件描述檔 →(可選的軟校樣)→ 螢幕描述檔,作用在 BGRA8 預乘的顯示分塊上。

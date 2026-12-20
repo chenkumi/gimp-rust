@@ -316,6 +316,7 @@ fn supports_float(cmd: &Command) -> bool {
             | Command::SetGrid { .. }
             | Command::SetResolution { .. }
             | Command::AssignProfile { .. }
+            | Command::ConvertProfile { .. }
             | Command::SetMirrorGuide { .. }
             | Command::Select { .. }
     )

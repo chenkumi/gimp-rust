@@ -235,8 +235,9 @@ perceptual、有黑點補償」與「軟校樣」,確認 API 有沒有、結果�
 不建立歷史步驟,同 GIMP)。`RenderingIntent` 預設相對比色、黑點補償預設開(對齊 `gimpdialogconfig.c` 的 `image-convert-profile-intent` / `-black-point-compensation`)。
 轉換在 `ThreadContext` 內以 `NO_CACHE` 的 `Transform` 平行處理分塊,一律帶 `COPY_ALPHA`;兩個命令都可 Undo,XCF/PNG 沿用上一步的描述檔保留。
 **16 位元轉換不用 Little CMS 的最佳化**(`NO_OPTIMIZE`):定點數矩陣對很寬的色域實測差約 1%(2×10^-2 以上),會抵消 16 位元的意義,代價是較慢。
-**未對齊 / 未做**:只支援 RGB 文件(灰階要灰階描述檔)與非線性的 8 / 16 位元整數文件(線性儲存與浮點文件的像素是線性值,要先把描述檔換成線性版本;
-`ConvertProfile` 對它們回 `NotAllowed`,`AssignProfile` 允許);不看選取、有浮動選取要先錨定;描述檔只驗證「是 RGB 的 ICC」;**顯示仍當作 sRGB**
+**線性與浮點文件(後續完成)**:線性傳輸函數的文件(含 F16 / F32)把來源與目標描述檔換成線性版本(原色取自矩陣型描述檔的三個原色標籤、白點 D50、曲線為直線)再轉,
+F32 用 `RGBA_FLT`(約 320 ns/像素,背景工作內可接受),F16 轉完再量化回半精度;LUT 型的 RGB 描述檔取不出原色,對線性 / 浮點文件回 `NotAllowed`。
+**未對齊 / 未做**:只支援 RGB 文件(灰階要灰階描述檔);不看選取、有浮動選取要先錨定;描述檔只驗證「是 RGB 的 ICC」;**顯示仍當作 sRGB**
 (轉到非 sRGB 的描述檔後畫面顏色與實際不符,第二段做顯示轉換);轉換在 `execute` 內同步執行,UI 要走 `submit`(背景)才不會卡畫面;
 沒有進度回報與取消。第二段:顯示轉換與軟校樣、View 選單開關、UI 的 Image › Color Management 對話方塊(指派 / 轉換)、`ConvertProfile` 的線性 / 浮點支援。
 
