@@ -1383,35 +1383,39 @@ fn dropdown_with(open: Signal<bool>, trigger: impl IntoElement + 'static, entrie
         let usable = move || !gated || !no_document();
         let color = move || rgb(if usable() { TEXT } else { MUTED });
         list = match e {
-            Entry::Item(label, run) => list.child(
-                button()
-                    .flex_row()
-                    .px(px(12.0))
-                    .py(px(6.0))
-                    .on_press(move || {
+            Entry::Item(label, run) => {
+                let row = move |hover: bool| {
+                    let (label, run) = (label.clone(), run.clone());
+                    let b = button().flex_row().px(px(12.0)).py(px(6.0)).on_press(move || {
                         if usable() {
                             run();
                             open.set(false);
                         }
-                    })
-                    .child(text(move || label.clone()).text_color(color)),
-            ),
-            Entry::Check(label, checked, run) => list.child(
-                button()
-                    .flex_row()
-                    .items_center()
-                    .gap(px(GAP))
-                    .px(px(12.0))
-                    .py(px(6.0))
-                    .on_press(move || {
+                    });
+                    let b = if hover { b.hover(|s| s.bg(rgb(HOVER))) } else { b };
+                    b.child(text(move || label.clone()).text_color(color))
+                };
+                let row = Rc::new(row);
+                let row2 = row.clone();
+                list.child(when(usable, move || row(true))).child(when(move || !usable(), move || row2(false)))
+            }
+            Entry::Check(label, checked, run) => {
+                let row = move |hover: bool| {
+                    let (label, checked, run) = (label.clone(), checked.clone(), run.clone());
+                    let b = button().flex_row().items_center().gap(px(GAP)).px(px(12.0)).py(px(6.0)).on_press(move || {
                         if usable() {
                             run();
                             open.set(false);
                         }
-                    })
-                    .child(view().w(px(14.0)).h(px(14.0)).text_color(color).child(when(move || checked(), || icon("check", 14.0))))
-                    .child(text(move || label.clone()).text_color(color)),
-            ),
+                    });
+                    let b = if hover { b.hover(|s| s.bg(rgb(HOVER))) } else { b };
+                    b.child(view().w(px(14.0)).h(px(14.0)).text_color(color).child(when(move || checked(), || icon("check", 14.0))))
+                        .child(text(move || label.clone()).text_color(color))
+                };
+                let row = Rc::new(row);
+                let row2 = row.clone();
+                list.child(when(usable, move || row(true))).child(when(move || !usable(), move || row2(false)))
+            }
             Entry::Sep => list.child(view().py(px(4.0)).child(view().h(px(1.0)).bg(rgb(BORDER)))),
             Entry::Field(label, get, set, range) => list.child(
                 view()
@@ -2550,7 +2554,7 @@ fn template_picker() -> impl IntoElement {
 /// The menu bar. Entries call the same intents the rest of the UI does.
 fn menu_bar() -> impl IntoElement {
     let title = |label: &'static str| {
-        view().focusable(true).flex_row().items_center().px(px(12.0)).h(px(MENU_H)).child(text(move || label).text_color(rgb(TEXT)))
+        view().focusable(true).flex_row().items_center().px(px(12.0)).h(px(MENU_H)).hover(|s| s.bg(rgb(HOVER))).child(text(move || label).text_color(rgb(TEXT)))
     };
     let radius = Entry::Field(
         "Radius",

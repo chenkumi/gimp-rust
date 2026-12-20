@@ -7,6 +7,8 @@ pub const BG: u32 = 0x1b1e23;
 pub const PANEL: u32 = 0x23272d;
 /// 按鈕與欄位的底色。
 pub const BTN: u32 = 0x303640;
+/// A menu entry or title under the pointer.
+pub const HOVER: u32 = 0x3b4350;
 /// 選取狀態。
 pub const BTN_ON: u32 = 0x1f6fe5;
 pub const TEXT: u32 = 0xe7e9ec;
