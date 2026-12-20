@@ -1325,12 +1325,19 @@ enum Entry {
     /// An item with a check mark in front while `checked` holds.
     Check(String, Rc<dyn Fn() -> bool>, Rc<dyn Fn()>),
     Sep,
+    /// The entry works on a document: dimmed and inert while there is none.
+    NeedsDoc(Box<Entry>),
     /// A number: label, current value, setter, range.
     Field(&'static str, Rc<dyn Fn() -> f64>, Rc<dyn Fn(f64)>, (f64, f64)),
 }
 
 fn entry(label: &str, run: impl Fn() + 'static) -> Entry {
     Entry::Item(label.to_owned(), Rc::new(run))
+}
+
+/// Marks every entry of a menu (or part of one) as working on a document.
+fn needs_doc(entries: Vec<Entry>) -> Vec<Entry> {
+    entries.into_iter().map(|e| if matches!(e, Entry::Sep) { e } else { Entry::NeedsDoc(Box::new(e)) }).collect()
 }
 
 fn check_entry(label: &str, checked: impl Fn() -> bool + 'static, run: impl Fn() + 'static) -> Entry {
@@ -1369,6 +1376,12 @@ fn dropdown(trigger: impl IntoElement + 'static, entries: Vec<Entry>) -> impl In
 fn dropdown_with(open: Signal<bool>, trigger: impl IntoElement + 'static, entries: Vec<Entry>) -> impl IntoElement {
     let mut list = view().flex_col().min_w(px(200.0));
     for e in entries {
+        let (e, gated) = match e {
+            Entry::NeedsDoc(inner) => (*inner, true),
+            e => (e, false),
+        };
+        let usable = move || !gated || !no_document();
+        let color = move || rgb(if usable() { TEXT } else { MUTED });
         list = match e {
             Entry::Item(label, run) => list.child(
                 button()
@@ -1376,10 +1389,12 @@ fn dropdown_with(open: Signal<bool>, trigger: impl IntoElement + 'static, entrie
                     .px(px(12.0))
                     .py(px(6.0))
                     .on_press(move || {
-                        run();
-                        open.set(false);
+                        if usable() {
+                            run();
+                            open.set(false);
+                        }
                     })
-                    .child(text(move || label.clone()).text_color(rgb(TEXT))),
+                    .child(text(move || label.clone()).text_color(color)),
             ),
             Entry::Check(label, checked, run) => list.child(
                 button()
@@ -1389,11 +1404,13 @@ fn dropdown_with(open: Signal<bool>, trigger: impl IntoElement + 'static, entrie
                     .px(px(12.0))
                     .py(px(6.0))
                     .on_press(move || {
-                        run();
-                        open.set(false);
+                        if usable() {
+                            run();
+                            open.set(false);
+                        }
                     })
-                    .child(view().w(px(14.0)).h(px(14.0)).text_color(rgb(TEXT)).child(when(move || checked(), || icon("check", 14.0))))
-                    .child(text(move || label.clone()).text_color(rgb(TEXT))),
+                    .child(view().w(px(14.0)).h(px(14.0)).text_color(color).child(when(move || checked(), || icon("check", 14.0))))
+                    .child(text(move || label.clone()).text_color(color)),
             ),
             Entry::Sep => list.child(view().py(px(4.0)).child(view().h(px(1.0)).bg(rgb(BORDER)))),
             Entry::Field(label, get, set, range) => list.child(
@@ -1405,10 +1422,11 @@ fn dropdown_with(open: Signal<bool>, trigger: impl IntoElement + 'static, entrie
                     .px(px(12.0))
                     .py(px(4.0))
                     .child(text(move || label).text_color(rgb(MUTED)))
-                    .child(
-                        number_field(FIELD_L, move || Some(get()), Some(range.0), Some(range.1), move |v| set(v)),
-                    ),
+                    // Without a document there is nothing to edit: an empty slot keeps the row's width.
+                    .child(when(move || !usable(), || view().w(px(FIELD_L)).h(px(FIELD_H))))
+                    .child(when(usable, move || number_field(FIELD_L, { let get = get.clone(); move || Some(get()) }, Some(range.0), Some(range.1), { let set = set.clone(); move |v| set(v) }))),
             ),
+            Entry::NeedsDoc(_) => list,
         };
     }
     popup(open, trigger, list)
@@ -2691,14 +2709,14 @@ fn menu_bar() -> impl IntoElement {
                 }),
                 entry("Open…", open_files),
                 Entry::Sep,
-                entry("Save", save_xcf),
-                entry("Save As…", save_xcf_as),
-                entry("Export PNG…", export_png),
-            ],
+            ]
+            .into_iter()
+            .chain(needs_doc(vec![entry("Save", save_xcf), entry("Save As…", save_xcf_as), entry("Export PNG…", export_png)]))
+            .collect(),
         ))
         .child(dropdown(
             title("Edit"),
-            vec![
+            needs_doc(vec![
                 intent_entry("Undo", Intent::Undo),
                 intent_entry("Redo", Intent::Redo),
                 Entry::Sep,
@@ -2706,11 +2724,11 @@ fn menu_bar() -> impl IntoElement {
                     global::<LayoutDraft>().set(LayoutDraft::default());
                     global::<SettingsOpen>().set(SettingsOpen(true));
                 }),
-            ],
+            ]),
         ))
         .child(dropdown(
             title("Select"),
-            vec![
+            needs_doc(vec![
                 intent_entry("All", Intent::SelectAll),
                 intent_entry("None", Intent::SelectNone),
                 intent_entry("Invert", Intent::SelectInvert),
@@ -2724,11 +2742,11 @@ fn menu_bar() -> impl IntoElement {
                 intent_entry("Anchor floating selection", Intent::AnchorFloating),
                 intent_entry("Cancel floating selection", Intent::CancelFloating),
                 intent_entry("Floating selection to layer", Intent::FloatingToLayer),
-            ],
+            ]),
         ))
         .child(dropdown(
             title("View"),
-            vec![
+            needs_doc(vec![
                 view_action("Zoom in", ViewAction::Step { out: false }),
                 view_action("Zoom out", ViewAction::Step { out: true }),
                 view_action("Fit image", ViewAction::FitImage),
@@ -2739,6 +2757,9 @@ fn menu_bar() -> impl IntoElement {
                 check_entry("Snap to grid", || model().snap_to_grid, || dispatch(Intent::SnapToGrid(!model().snap_to_grid))),
                 check_entry("Snap to canvas edges", || model().snap_to_canvas, || dispatch(Intent::SnapToCanvas(!model().snap_to_canvas))),
                 check_entry("Snap to guides", || model().snap_to_guides, || dispatch(Intent::SnapToGuides(!model().snap_to_guides))),
+            ])
+            .into_iter()
+            .chain([
                 Entry::Sep,
                 entry("Monitor profile…", || pick_profile("Monitor profile", |_, p| set_display(|d| d.monitor = Some(p)))),
                 check_entry("Monitor profile: built-in sRGB", || display_pref(|d| d.monitor.is_none()), || set_display(|d| d.monitor = None)),
@@ -2746,12 +2767,13 @@ fn menu_bar() -> impl IntoElement {
                 check_entry("Soft-proofing", || display_pref(|d| d.soft_proof), || set_display(|d| d.soft_proof = !d.soft_proof)),
                 check_entry("Mark out of gamut colors", || display_pref(|d| d.gamut_check), || set_display(|d| d.gamut_check = !d.gamut_check)),
                 entry("Display intents…", || global::<DisplayOpen>().set(DisplayOpen(true))),
-            ],
+            ])
+            .collect(),
         ))
-        .child(dropdown(title("Image"), image_menu))
+        .child(dropdown(title("Image"), needs_doc(image_menu)))
         .child(dropdown(
             title("Layer"),
-            vec![
+            needs_doc(vec![
                 intent_entry("New layer", Intent::AddLayer),
                 entry("Duplicate layer", || {
                     if let Some(l) = active_layer() {
@@ -2769,9 +2791,9 @@ fn menu_bar() -> impl IntoElement {
                 offset_entry("Offset, wrap around", app_core::OffsetEdge::Wrap),
                 offset_entry("Offset, fill with background", app_core::OffsetEdge::Background),
                 offset_entry("Offset, make transparent", app_core::OffsetEdge::Transparent),
-            ],
+            ]),
         ))
-        .child(dropdown(title("Filters"), vec![blur, intent_entry("Blur", Intent::Blur), intent_entry("Invert", Intent::Invert)]))
+        .child(dropdown(title("Filters"), needs_doc(vec![blur, intent_entry("Blur", Intent::Blur), intent_entry("Invert", Intent::Invert)])))
         .child(view().flex_1())
         .child(
             button()
