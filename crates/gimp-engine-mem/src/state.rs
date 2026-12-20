@@ -78,6 +78,8 @@ pub struct State {
     pub size: Size,
     pub format: PixelFormat,
     pub color_space: ColorSpace,
+    /// 嵌入的 ICC 描述檔(只保留,不轉換)。
+    pub icc_profile: Option<Arc<Vec<u8>>>,
     pub blend_space: BlendSpace,
     /// 由上到下。
     pub layers: Vec<Layer>,
@@ -212,6 +214,7 @@ impl State {
             size: self.size,
             format: self.format,
             color_space: self.color_space,
+            icc_profile: self.icc_profile.clone(),
             blend_space: self.blend_space,
             layers: self.layers.iter().map(Layer::info).collect(),
             active_layer: self.active,

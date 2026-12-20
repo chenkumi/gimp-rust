@@ -9,6 +9,7 @@ fn doc(history: u64, saved: Option<u64>, revision: u64) -> DocumentInfo {
         size: Size { w: 8, h: 8 },
         format: PixelFormat::RGBA8,
         color_space: ColorSpace::SRGB,
+        icc_profile: None,
         blend_space: BlendSpace::Perceptual,
         layers: vec![],
         active_layer: None,

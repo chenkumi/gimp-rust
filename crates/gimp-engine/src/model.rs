@@ -73,6 +73,9 @@ pub struct DocumentInfo {
     /// 圖層像素的儲存格式(各圖層可以不同時,這是文件預設)。
     pub format: PixelFormat,
     pub color_space: ColorSpace,
+    /// 文件嵌入的 ICC 描述檔原始資料(開檔時讀到的,原樣寫回);`None` = 內建 sRGB(灰階文件為內建灰階),存檔不寫描述檔。
+    /// 目前只保留、不做色彩轉換(見 `docs/gimp_new_file_phase3_design.md` 3c)。
+    pub icc_profile: Option<std::sync::Arc<Vec<u8>>>,
     pub blend_space: BlendSpace,
     /// 頂層圖層,由上到下。
     pub layers: Vec<LayerInfo>,

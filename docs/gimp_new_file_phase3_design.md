@@ -153,6 +153,12 @@ C 函式庫 `lcms2` 的綁定,**未評估,需先確認授權、建置需求與�
 
 **預估**:子集中;完整版大,且依賴 3b(描述檔轉換對 16 位元以上才有意義)。**建議最後做**。
 
+**進度(3c 子集完成)**:`DocumentInfo.icc_profile`(`State.icc_profile`,`Arc<Vec<u8>>`)。XCF 讀寫 `icc-profile` parasite(旗標 PERSISTENT | UNDOABLE = 3,
+依 `gimpimage-color-profile.c`),PNG 讀寫 iCCP,開檔再存檔原樣保留;`None` = 內建 sRGB(灰階文件為內建灰階),存檔不寫描述檔
+(GIMP 對內建描述檔同樣不寫 parasite,所以不必產生 sRGB 描述檔的位元組)。**未對齊**:描述檔只保留,像素不轉換、也不影響顯示;
+不認得描述檔內容(沒有解析名稱、色域或 TRC),所以描述檔與 `ColorSpace` 欄位可能互相矛盾;`simulation-icc-profile` 等 parasite 仍不保留。
+對話方塊與選單目前沒有指派描述檔的入口,要等完整版。
+
 ### 3c 函式庫評估(2026-12)
 
 只讀了 README 與 crates 頁面,**沒有實際建置或跑過**;沒查到的標「未確認」,動手前要補。

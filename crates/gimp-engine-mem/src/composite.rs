@@ -897,6 +897,7 @@ mod tests {
             size,
             format: PixelFormat::RGBA8,
             color_space: ColorSpace::SRGB,
+            icc_profile: None,
             blend_space: BlendSpace::Perceptual,
             layers,
             active: None,

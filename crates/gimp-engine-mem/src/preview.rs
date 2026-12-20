@@ -12,7 +12,7 @@ use std::sync::Arc;
 
 
 use gimp_engine::render::{DisplayTileKey, RenderBatch, RenderRequest, RenderedTile, TilePixels, TileVersion};
-use gimp_engine::{BlendSpace, DisplayFormat, Interpolation, LayerId, Point, Rect, Revision, Size, TileCoord};
+use gimp_engine::{DisplayFormat, Interpolation, LayerId, Point, Rect, Revision, Size, TileCoord};
 use rayon::prelude::*;
 
 use crate::linear::Light;

@@ -13,12 +13,12 @@
 //!
 //! **未對齊(不存 / 不讀,讀到時略過):**
 //! - 引擎沒有的東西:圖層群組(讀到 → 錯誤)、圖層遮罩、通道(含選取)、路徑、取樣點、文字 / 向量 / 連結圖層的可編輯
-//!   資訊(只讀得到像素)、圖層效果、顏色標籤、tattoo、item set、metadata / ICC 描述檔 parasite。
+//!   資訊(只讀得到像素)、圖層效果、顏色標籤、tattoo、item set、metadata。
 //! - 索引色與 8 位元以外的精度(16 / 32 位元整數、半精度、浮點)讀入時回錯誤,不做無聲降級。
 //! - 混合模式:引擎只有 7 種(Normal、Multiply、Screen、Overlay、Darken、Lighten、Difference),其他模式讀入時當 Normal。
 //! - 每個圖層的混合 / 合成空間與合成模式:只用文件層級的 `BlendSpace`(任一圖層的混合空間是感知式就視為感知式)。
 //! - 浮動選取當一般圖層存。
-//! - 其他 parasite 不保留(寫出時也沒有)。
+//! - `icc-profile` parasite 原樣保留(不轉換);其他 parasite 不保留(寫出時也沒有)。
 
 use std::collections::BTreeMap;
 use std::io::{Read, Write};
@@ -59,6 +59,8 @@ const PROP_COMPRESSION: u32 = 17;
 const PROP_GUIDES: u32 = 18;
 const PROP_RESOLUTION: u32 = 19;
 const PROP_PARASITES: u32 = 21;
+/// `GIMP_ICC_PROFILE_PARASITE_NAME`(`app/core/gimpimage-color-profile.h`)。
+const ICC_PARASITE: &str = "icc-profile";
 const PROP_UNIT: u32 = 22;
 const PROP_USER_UNIT: u32 = 24;
 const PROP_GROUP_ITEM: u32 = 29;
@@ -398,6 +400,13 @@ impl FileFormat for XcfFormat {
         para.u32(text.len() as u32 + 1);
         para.b.extend_from_slice(text.as_bytes());
         para.b.push(0);
+        // 描述檔 parasite(`GIMP_ICC_PROFILE_PARASITE_NAME`,旗標 PERSISTENT | UNDOABLE = 3),原樣寫回。
+        if let Some(icc) = &info.icc_profile {
+            para.string(ICC_PARASITE);
+            para.u32(3);
+            para.u32(icc.len() as u32);
+            para.b.extend_from_slice(icc);
+        }
         o.prop(PROP_PARASITES, &para.b);
         o.prop(PROP_END, &[]);
 
@@ -557,6 +566,7 @@ struct ImageProps {
     resolution: Option<Resolution>,
     unit: Option<Unit>,
     grid: Option<Grid>,
+    icc_profile: Option<Vec<u8>>,
 }
 
 fn load(bytes: &[u8]) -> Result<LoadedImage> {
@@ -627,7 +637,7 @@ fn load(bytes: &[u8]) -> Result<LoadedImage> {
         size,
         format,
         color_space: if head.linear { ColorSpace::LINEAR_SRGB } else { ColorSpace::SRGB },
-        icc_profile: None,
+        icc_profile: props.icc_profile,
         blend_space: if perceptual { BlendSpace::Perceptual } else { BlendSpace::Linear },
         layers,
         selection: None,
@@ -643,7 +653,7 @@ fn load(bytes: &[u8]) -> Result<LoadedImage> {
 
 /// `xcf_load_image_props`:認得的屬性取值,其餘依大小略過。
 fn read_image_props(r: &mut In, head: &Header) -> Result<ImageProps> {
-    let mut p = ImageProps { compression: COMPRESS_NONE, guides: vec![], resolution: None, unit: None, grid: None };
+    let mut p = ImageProps { compression: COMPRESS_NONE, guides: vec![], resolution: None, unit: None, grid: None, icc_profile: None };
     loop {
         let (kind, size) = (r.u32()?, r.u32()? as usize);
         let end = r.p + size;
@@ -711,6 +721,8 @@ fn read_image_props(r: &mut In, head: &Header) -> Result<ImageProps> {
                     let data = r.take(n)?;
                     if name == GRID_PARASITE {
                         p.grid = Some(parse_grid(&String::from_utf8_lossy(data)));
+                    } else if name == ICC_PARASITE {
+                        p.icc_profile = Some(data.to_vec());
                     }
                 }
             }

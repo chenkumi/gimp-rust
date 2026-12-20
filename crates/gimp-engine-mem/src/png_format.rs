@@ -47,6 +47,7 @@ impl FileFormat for PngFormat {
         let mut buf = vec![0u8; reader.output_buffer_size()];
         let info = reader.next_frame(&mut buf).map_err(err)?;
         buf.truncate(info.buffer_size());
+        let icc_profile = reader.info().icc_profile.as_ref().map(|p| p.to_vec());
         let deep = info.bit_depth == png::BitDepth::Sixteen;
         // 16 位元:取樣是大端的 `u16`,讀成小端 RGBA16;灰階補成 R = G = B,沒有 alpha 的補滿。
         let rgba: Vec<u8> = if deep {
@@ -74,7 +75,7 @@ impl FileFormat for PngFormat {
             size,
             format,
             color_space: ColorSpace::SRGB,
-            icc_profile: None,
+            icc_profile,
             blend_space: BlendSpace::Linear,
             layers: vec![LoadedLayer {
                 name: "Background".into(),
@@ -101,7 +102,9 @@ impl FileFormat for PngFormat {
 
     fn save(&self, input: &SaveInput<'_>, sink: &mut dyn Write, _options: &Args) -> Result<()> {
         let pixels = (input.read_layer)(None)?;
-        let mut enc = png::Encoder::new(sink, pixels.size.w, pixels.size.h);
+        let mut head = png::Info::with_size(pixels.size.w, pixels.size.h);
+        head.icc_profile = input.info.icc_profile.as_ref().map(|p| std::borrow::Cow::Owned(p.to_vec()));
+        let mut enc = png::Encoder::with_info(sink, head).map_err(err)?;
         let gray = input.info.format.is_gray();
         let deep = pixels.format == PixelFormat::RGBA16;
         let bytes = if deep { 8 } else { 4 };
