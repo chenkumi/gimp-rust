@@ -2216,12 +2216,20 @@ fn close_dialog() -> impl IntoElement {
                 .child(chip(|| "Keep editing".into(), || false, || global::<CloseOpen>().set(CloseOpen(false))))
                 .child(chip(|| "Discard and close".into(), || false, confirm_close)),
         );
-    when(open, move || view().absolute().top_0().left_0().right_0().bottom_0().flex_col().items_center().justify_center().child(panel.clone()))
+    overlay(open, "Close", || global::<CloseOpen>().set(CloseOpen(false)), panel)
 }
 
-/// A full-window overlay centring `panel`; it covers the window so nothing underneath takes clicks.
-fn overlay(open: impl Fn() -> bool + 'static, panel: impl IntoElement + Clone + 'static) -> impl IntoElement {
-    when(open, move || view().absolute().top_0().left_0().right_0().bottom_0().flex_col().items_center().justify_center().child(panel.clone()))
+/// A modal dialog (NSH's `dialog`: keyboard focus stays inside, screen readers hear `label`, Escape reports `close`)
+/// centring `panel` over the whole window, so nothing underneath takes clicks.
+fn overlay(open: impl Fn() -> bool + 'static, label: &'static str, close: impl Fn() + Clone + 'static, panel: impl IntoElement + Clone + 'static) -> impl IntoElement {
+    when(open, move || {
+        let close = close.clone();
+        nsh_base::dialog()
+            .label(label)
+            .animation(nsh_core::ModalAnimation::None)
+            .on_cancel(move || close())
+            .child(view().absolute().top_0().left_0().right_0().bottom_0().flex_col().items_center().justify_center().child(panel.clone()))
+    })
 }
 
 fn panel() -> View {
@@ -2297,7 +2305,7 @@ fn settings_dialog() -> impl IntoElement {
                 .child(chip(|| "Apply".into(), || false, apply))
                 .child(chip(|| "Close".into(), || false, || global::<SettingsOpen>().set(SettingsOpen(false)))),
         );
-    overlay(|| global::<SettingsOpen>().get().0, content)
+    overlay(|| global::<SettingsOpen>().get().0, "Settings", || global::<SettingsOpen>().set(SettingsOpen(false)), content)
 }
 
 /// View > Display color management: rendering intents and black point compensation of the display transform.
@@ -2339,7 +2347,7 @@ fn display_dialog() -> impl IntoElement {
         }))
         .child(chip(|| "Black point compensation".into(), || model().simulation.black_point_compensation, move || simulate(|s| s.black_point_compensation = !s.black_point_compensation)))
         .child(view().flex_row().justify_end().child(chip(|| "Close".into(), || false, || global::<DisplayOpen>().set(DisplayOpen(false)))));
-    overlay(|| global::<DisplayOpen>().get().0, content)
+    overlay(|| global::<DisplayOpen>().get().0, "Display intents", || global::<DisplayOpen>().set(DisplayOpen(false)), content)
 }
 
 fn intent_name(i: gimp_engine::RenderingIntent) -> &'static str {
@@ -2411,7 +2419,7 @@ fn convert_dialog() -> impl IntoElement {
                 }))
                 .child(chip(|| "Cancel".into(), || false, || global::<ConvertOpen>().set(ConvertOpen(false)))),
         );
-    overlay(|| global::<ConvertOpen>().get().0, content)
+    overlay(|| global::<ConvertOpen>().get().0, "Convert", || global::<ConvertOpen>().set(ConvertOpen(false)), content)
 }
 
 /// File > New.
@@ -2590,7 +2598,7 @@ fn new_dialog() -> impl IntoElement {
                 .child(chip(|| "Cancel".into(), || false, || global::<NewOpen>().set(NewOpen(false))))
                 .child(chip(|| if draft().confirm { "Create anyway".into() } else { "Create".into() }, || false, create_new)),
         );
-    overlay(|| global::<NewOpen>().get().0, content)
+    overlay(|| global::<NewOpen>().get().0, "New image", || global::<NewOpen>().set(NewOpen(false)), content)
 }
 
 const FILL_W: f32 = 240.0;

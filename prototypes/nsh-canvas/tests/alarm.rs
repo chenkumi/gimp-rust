@@ -24,8 +24,8 @@ fn the_out_of_gamut_colour_applies_while_typing() {
     app.press("View").unwrap();
     app.press("Display intents…").unwrap();
     app.wait_for("Out of gamut color (R, G, B)").unwrap();
-    // 數字欄的順序:Alpha 與其他欄之後,依序是 R、G、B(第 3、4、5 個)。
-    app.clear("role:spinbutton >> nth=3").unwrap();
-    app.type_text("role:spinbutton >> nth=3", "128").unwrap();
+    // 數字欄的順序:對話框是 modal 層,只算它自己的欄位,依序是 R、G、B(第 1、2、3 個,從 0 起算為 0、1、2)。
+    app.clear("role:spinbutton >> nth=1").unwrap();
+    app.type_text("role:spinbutton >> nth=1", "128").unwrap();
     assert_eq!(nsh_canvas::display_alarm(), [255, 128, 255], "the colour was taken while typing, with the dialog still open");
 }
