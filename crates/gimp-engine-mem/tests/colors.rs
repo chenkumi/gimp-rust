@@ -63,3 +63,24 @@ fn luminance_desaturate_computes_in_linear_light_and_respects_the_selection() {
     apply(&e, d, l, "gimp:desaturate", &[("mode", 1.0)]);
     assert!((px(&e, d, 1, 1)[0] as i32 - 54).abs() <= 1);
 }
+
+#[test]
+fn whole_layer_operations_and_alpha_operations_run_through_the_engine() {
+    let e = MemEngine::new();
+    // 白底 → Color to Alpha(預設白)後整層透明;Undo 回來。
+    // 背景圖層沒有 alpha 色版,先加上(沒有 alpha 的圖層不會留下透明)。
+    let (d, l) = doc(&e, Rgba { r: 1.0, g: 1.0, b: 1.0, a: 1.0 });
+    e.execute(Command::AddAlphaChannel { doc: d, layer: l }).unwrap();
+    apply(&e, d, l, "gimp:color-to-alpha", &[]);
+    assert_eq!(px(&e, d, 2, 2)[3], 0);
+    e.undo(d).unwrap();
+    assert_eq!(px(&e, d, 2, 2), [255, 255, 255, 255]);
+    // Threshold Alpha:alpha 1 > 0.5 → 保持不透明、RGB 不動(Stored,不經色彩空間轉換)。
+    let (d, l) = doc(&e, Rgba { r: 0.2, g: 0.4, b: 0.6, a: 1.0 });
+    let before = px(&e, d, 1, 1);
+    apply(&e, d, l, "gimp:threshold-alpha", &[]);
+    assert_eq!(px(&e, d, 1, 1), before);
+    // Equalize 單色圖:所有像素同值 → 累積 = 1 → 全白。
+    apply(&e, d, l, "gimp:equalize", &[]);
+    assert_eq!(px(&e, d, 1, 1), [255, 255, 255, 255]);
+}

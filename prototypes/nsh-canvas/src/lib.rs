@@ -2884,11 +2884,11 @@ fn color_key(filter: &'static str, key: &'static str) -> &'static str {
     KEYS.with(|k| *k.borrow_mut().entry(format!("{filter}.{key}")).or_insert_with(|| Box::leak(format!("{filter}.{key}").into_boxed_str())))
 }
 
-/// A submenu `label` with one field per parameter, optional extra entries (before the fields) and an Apply row.
-/// `choice` is a choice group (`color_choice`) whose key is sent along with the parameters.
-fn color_filter(label: &'static str, filter: &'static str, name: &'static str, params: &[ColorParam], choice: Option<(&'static str, Entry)>) -> Entry {
-    let mut entries: Vec<Entry> = choice.iter().map(|(_, e)| e.clone()).collect();
-    let choice_key = choice.map(|(k, _)| k);
+/// A submenu `label` with one field per parameter, extra entries (choices and toggles; each sends its key with the
+/// value from the draft, `default` when untouched) and an Apply row.
+fn color_filter(label: &'static str, filter: &'static str, name: &'static str, params: &[ColorParam], extras: Vec<(&'static str, f64, Entry)>) -> Entry {
+    let mut entries: Vec<Entry> = extras.iter().map(|(_, _, e)| e.clone()).collect();
+    let extra_keys: Vec<(&'static str, f64)> = extras.iter().map(|&(k, d, _)| (k, d)).collect();
     for &(key, field, default, range) in params {
         let k = color_key(filter, key);
         entries.push(Entry::Field(
@@ -2906,14 +2906,14 @@ fn color_filter(label: &'static str, filter: &'static str, name: &'static str, p
     entries.push(Entry::Sep);
     entries.push(entry("Apply", move || {
         let mut args: Vec<_> = params.iter().map(|&(key, _, default, _)| (key, color_value(filter, key, default))).collect();
-        args.extend(choice_key.map(|key| (key, color_value(filter, key, 0.0))));
+        args.extend(extra_keys.iter().map(|&(key, default)| (key, color_value(filter, key, default))));
         dispatch(Intent::ApplyProcedure { label, name, args });
     }));
     Entry::Sub(label.to_owned(), entries)
 }
 
 /// A radio-like group of choices stored in the draft as a number (e.g. Threshold's channel).
-fn color_choice(filter: &'static str, key: &'static str, default: f64, choices: &[(&str, f64)]) -> Entry {
+fn color_choice(filter: &'static str, key: &'static str, title: &str, default: f64, choices: &[(&str, f64)]) -> (&'static str, f64, Entry) {
     let k = color_key(filter, key);
     let items = choices
         .iter()
@@ -2929,20 +2929,83 @@ fn color_choice(filter: &'static str, key: &'static str, default: f64, choices: 
             )
         })
         .collect();
-    Entry::Sub(key.to_owned(), items)
+    (key, default, Entry::Sub(title.to_owned(), items))
 }
 
-/// The Colors menu: GIMP's Colors filters that need no curve editor or histogram (see `colorprocs.rs` for what is not ported).
+/// An on/off option stored in the draft as 0 / 1.
+fn color_toggle(filter: &'static str, key: &'static str, label: &str, default: bool) -> (&'static str, f64, Entry) {
+    let k = color_key(filter, key);
+    let default = default as i64 as f64;
+    let entry = check_entry(
+        label,
+        move || global::<ColorDraft>().get().0.get(k).copied().unwrap_or(default) != 0.0,
+        move || {
+            let mut d = global::<ColorDraft>().get();
+            let on = d.0.get(k).copied().unwrap_or(default) != 0.0;
+            d.0.insert(k, if on { 0.0 } else { 1.0 });
+            global::<ColorDraft>().set(d);
+        },
+    );
+    (key, default, entry)
+}
+
+/// A filter without options: applies right away.
+fn color_action(label: &'static str, name: &'static str) -> Entry {
+    entry(label, move || dispatch(Intent::ApplyProcedure { label, name, args: vec![] }))
+}
+
+/// The Colors menu: GIMP's Colors filters that need no curve editor or histogram dialog (see `colorprocs.rs` for what is not ported).
 fn colors_entries() -> Vec<Entry> {
     let channel = [("Value", 0.0), ("Red", 1.0), ("Green", 2.0), ("Blue", 3.0), ("Alpha", 4.0), ("Luminance", 5.0), ("RGB", 6.0)];
     let desaturate = [("Lightness (HSL)", 0.0), ("Luma", 1.0), ("Average (HSI Intensity)", 2.0), ("Luminance", 3.0), ("Value (HSV)", 4.0)];
+    let component = [
+        ("Red", 0.0),
+        ("Green", 1.0),
+        ("Blue", 2.0),
+        ("Alpha", 3.0),
+        ("HSV Hue", 4.0),
+        ("HSV Saturation", 5.0),
+        ("HSV Value", 6.0),
+        ("HSL Hue", 7.0),
+        ("HSL Saturation", 8.0),
+        ("HSL Lightness", 9.0),
+        ("Luma Y'", 10.0),
+        ("Chroma Cb", 11.0),
+        ("Chroma Cr", 12.0),
+    ];
+    let balance: Vec<ColorParam> = [("shadows", "Shadows"), ("midtones", "Midtones"), ("highlights", "Highlights")]
+        .iter()
+        .flat_map(|&(r, l)| {
+            [("cyan-red", "Cyan-Red"), ("magenta-green", "Magenta-Green"), ("yellow-blue", "Yellow-Blue")]
+                .map(|(c, cl)| (leak_str(format!("{c}-{r}")), color_label(l, cl), 0.0, (-100.0, 100.0)))
+        })
+        .collect();
+    let mixer: Vec<ColorParam> = [("r", "Red"), ("g", "Green"), ("b", "Blue")]
+        .iter()
+        .flat_map(|&(o, ol)| {
+            [("r", "Red"), ("g", "Green"), ("b", "Blue")]
+                .map(|(i, il)| (leak_str(format!("{o}{i}-gain")), color_label(&format!("{ol} channel"), il), if i == o { 1.0 } else { 0.0 }, (-2.0, 2.0)))
+        })
+        .collect();
     vec![
+        color_filter("Color Balance", "cb", "gimp:color-balance", &balance, vec![color_toggle("cb", "preserve-luminosity", "Preserve luminosity", true)]),
+        color_filter("Color Temperature", "ct", "gimp:color-temperature", &[
+            ("original-temperature", "Original temperature", 6500.0, (1000.0, 12000.0)),
+            ("intended-temperature", "Intended temperature", 6500.0, (1000.0, 12000.0)),
+        ], vec![]),
+        color_filter("Hue-Saturation", "hs", "gimp:hue-saturation", &[
+            ("hue", "Hue", 0.0, (-180.0, 180.0)),
+            ("saturation", "Saturation", 0.0, (-100.0, 100.0)),
+            ("lightness", "Lightness", 0.0, (-100.0, 100.0)),
+            ("overlap", "Overlap", 0.0, (0.0, 100.0)),
+        ], vec![]),
+        color_filter("Exposure", "exposure", "gimp:exposure", &[("black-level", "Black level", 0.0, (-0.1, 0.1)), ("exposure", "Exposure", 0.0, (-10.0, 10.0))], vec![]),
         color_filter(
             "Brightness-Contrast",
             "bc",
             "gimp:brightness-contrast",
             &[("brightness", "Brightness", 0.0, (-127.0, 127.0)), ("contrast", "Contrast", 0.0, (-127.0, 127.0))],
-            None,
+            vec![],
         ),
         color_filter("Levels", "levels", "gimp:levels", &[
             ("low-input", "Low input", 0.0, (0.0, 255.0)),
@@ -2950,22 +3013,38 @@ fn colors_entries() -> Vec<Entry> {
             ("gamma", "Gamma", 1.0, (0.1, 10.0)),
             ("low-output", "Low output", 0.0, (0.0, 255.0)),
             ("high-output", "High output", 255.0, (0.0, 255.0)),
-        ], None),
-        color_filter("Threshold", "threshold", "gimp:threshold", &[("low", "Low threshold", 127.0, (0.0, 255.0)), ("high", "High threshold", 255.0, (0.0, 255.0))], Some(("channel", color_choice("threshold", "channel", 0.0, &channel)))),
+        ], vec![]),
         Entry::Sep,
-        color_filter("Hue-Saturation", "hs", "gimp:hue-saturation", &[
-            ("hue", "Hue", 0.0, (-180.0, 180.0)),
-            ("saturation", "Saturation", 0.0, (-100.0, 100.0)),
-            ("lightness", "Lightness", 0.0, (-100.0, 100.0)),
-            ("overlap", "Overlap", 0.0, (0.0, 100.0)),
-        ], None),
-        color_filter("Colorize", "colorize", "gimp:colorize", &[
-            ("hue", "Hue", 180.0, (0.0, 360.0)),
-            ("saturation", "Saturation", 50.0, (0.0, 100.0)),
-            ("lightness", "Lightness", 0.0, (-100.0, 100.0)),
-        ], None),
-        color_filter("Posterize", "posterize", "gimp:posterize", &[("levels", "Posterize levels", 3.0, (2.0, 256.0))], None),
+        intent_entry("Invert", Intent::Invert),
+        color_action("Linear Invert", "gimp:linear-invert"),
+        color_action("Value Invert", "gimp:value-invert"),
         Entry::Sep,
+        Entry::Sub(
+            "Auto".to_owned(),
+            vec![
+                color_action("Equalize", "gimp:equalize"),
+                color_filter("Stretch Contrast", "stretch", "gimp:stretch-contrast", &[], vec![
+                    color_toggle("stretch", "keep-colors", "Keep colors", true),
+                    color_toggle("stretch", "perceptual", "Non-linear components", false),
+                ]),
+            ],
+        ),
+        Entry::Sub(
+            "Components".to_owned(),
+            vec![
+                color_filter("Channel Mixer", "cm", "gimp:channel-mixer", &mixer, vec![color_toggle("cm", "preserve-luminosity", "Preserve luminosity", false)]),
+                color_filter("Extract Component", "extract", "gimp:extract-component", &[], vec![
+                    color_choice("extract", "component", "Component", 0.0, &component),
+                    color_toggle("extract", "invert", "Invert component", false),
+                    color_toggle("extract", "linear", "Linear output", false),
+                ]),
+                color_filter("Mono Mixer", "mono", "gimp:mono-mixer", &[
+                    ("red", "Red channel multiplier", 0.333, (-5.0, 5.0)),
+                    ("green", "Green channel multiplier", 0.333, (-5.0, 5.0)),
+                    ("blue", "Blue channel multiplier", 0.333, (-5.0, 5.0)),
+                ], vec![color_toggle("mono", "preserve-luminosity", "Preserve luminosity", false)]),
+            ],
+        ),
         Entry::Sub(
             "Desaturate".to_owned(),
             desaturate
@@ -2975,8 +3054,38 @@ fn colors_entries() -> Vec<Entry> {
                 })
                 .collect(),
         ),
-        intent_entry("Invert", Intent::Invert),
+        Entry::Sep,
+        color_filter(
+            "Threshold",
+            "threshold",
+            "gimp:threshold",
+            &[("low", "Low threshold", 127.0, (0.0, 255.0)), ("high", "High threshold", 255.0, (0.0, 255.0))],
+            vec![color_choice("threshold", "channel", "Channel", 0.0, &channel)],
+        ),
+        color_filter("Colorize", "colorize", "gimp:colorize", &[
+            ("hue", "Hue", 180.0, (0.0, 360.0)),
+            ("saturation", "Saturation", 50.0, (0.0, 100.0)),
+            ("lightness", "Lightness", 0.0, (-100.0, 100.0)),
+        ], vec![]),
+        color_filter("Posterize", "posterize", "gimp:posterize", &[("levels", "Posterize levels", 3.0, (2.0, 256.0))], vec![]),
+        color_filter("Color to Alpha", "c2a", "gimp:color-to-alpha", &[
+            ("red", "Red", 255.0, (0.0, 255.0)),
+            ("green", "Green", 255.0, (0.0, 255.0)),
+            ("blue", "Blue", 255.0, (0.0, 255.0)),
+            ("transparency-threshold", "Transparency threshold", 0.0, (0.0, 1.0)),
+            ("opacity-threshold", "Opacity threshold", 1.0, (0.0, 1.0)),
+        ], vec![]),
     ]
+}
+
+/// Menu labels and argument names must be `&'static str`: keep one leaked copy per distinct text.
+fn leak_str(text: String) -> &'static str {
+    thread_local!(static TEXTS: RefCell<std::collections::BTreeMap<String, &'static str>> = RefCell::default());
+    TEXTS.with(|t| *t.borrow_mut().entry(text.clone()).or_insert_with(|| Box::leak(text.into_boxed_str())))
+}
+
+fn color_label(group: &str, item: &str) -> &'static str {
+    leak_str(format!("{group} {item}"))
 }
 
 /// The menu bar. Entries call the same intents the rest of the UI does.
@@ -3316,6 +3425,8 @@ fn menu_bar() -> impl IntoElement {
                         intent_entry("Add alpha to selection", Intent::AlphaToSelection(app_core::SelectionOp::Add)),
                         intent_entry("Subtract alpha from selection", Intent::AlphaToSelection(app_core::SelectionOp::Subtract)),
                         intent_entry("Intersect alpha with selection", Intent::AlphaToSelection(app_core::SelectionOp::Intersect)),
+                        Entry::Sep,
+                        color_filter("Threshold alpha", "talpha", "gimp:threshold-alpha", &[("value", "Value", 0.5, (0.0, 1.0))], vec![]),
                     ],
                 ),
                 Entry::Sub(

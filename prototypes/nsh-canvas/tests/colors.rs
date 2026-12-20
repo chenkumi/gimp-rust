@@ -33,4 +33,18 @@ fn colors_menu_applies_filters_as_undoable_tasks() {
     app.press("Luma").unwrap();
     wait(&mut app, "desaturate applied", || undo().is_some_and(|l| l.contains("gimp:desaturate")));
     app.wait_for_gone("Luma", Duration::from_secs(5)).unwrap();
+
+    // Components › Extract Component:選項(核取)再 Apply。
+    app.press("Colors").unwrap();
+    app.press("Components").unwrap();
+    app.press("Mono Mixer").unwrap();
+    app.press("Apply").unwrap();
+    wait(&mut app, "mono mixer applied", || undo().is_some_and(|l| l.contains("gimp:mono-mixer")));
+    app.wait_for_gone("Apply", Duration::from_secs(5)).unwrap();
+
+    // Auto › Equalize(沒有選項,直接套用)。
+    app.press("Colors").unwrap();
+    app.press("Auto").unwrap();
+    app.press("Equalize").unwrap();
+    wait(&mut app, "equalize applied", || undo().is_some_and(|l| l.contains("gimp:equalize")));
 }
