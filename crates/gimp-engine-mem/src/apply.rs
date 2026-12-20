@@ -211,6 +211,7 @@ pub fn label_of(cmd: &Command) -> String {
         Command::DuplicateLayer { .. } => "Duplicate Layer",
         Command::MoveLayer { .. } => "Move Layer",
         Command::MergeDown { .. } => "Merge Down",
+        Command::ResizeLayer { .. } => "Resize Layer",
         Command::FlattenImage { .. } => "Flatten Image",
         Command::ImportLayers { .. } => "Open as Layers",
         Command::FlipImage { horizontal, .. } => crate::imgxform::ImageOp::from_flip(*horizontal).label(),
@@ -274,6 +275,7 @@ fn supports_16_bit(cmd: &Command) -> bool {
         | Command::ApplyFilter { .. }
         | Command::Call(_)
         | Command::Flip { .. }
+        | Command::ResizeLayer { .. }
         | Command::FlipImage { .. }
         | Command::RotateImage { .. }
         | Command::FlipLayer { .. }
@@ -320,6 +322,7 @@ fn supports_float(cmd: &Command) -> bool {
             | Command::StrokeSegment { .. }
             | Command::StrokeEnd { .. }
             | Command::Flip { .. }
+            | Command::ResizeLayer { .. }
             | Command::FlipImage { .. }
             | Command::RotateImage { .. }
             | Command::FlipLayer { .. }
@@ -490,6 +493,22 @@ pub fn apply(work: &mut Work, cmd: Command, env: &Env<'_>) -> Result<CommandOutc
             let changed = crate::imgxform::rotate_whole_layer(l, rotation)?;
             work.structure_changed = true;
             work.mark_dirty(changed);
+        }
+        Command::ResizeLayer { layer, size, offset, .. } => {
+            if size.w < 1 || size.h < 1 || size.w > 262_144 || size.h > 262_144 {
+                return Err(EngineError::NotAllowed("the layer size is out of range".into()));
+            }
+            let l = work.state.layer_mut(layer).ok_or(EngineError::LayerNotFound(env.doc, layer))?;
+            if l.locked {
+                return Err(EngineError::NotAllowed("layer is locked".into()));
+            }
+            let before = l.doc_rect();
+            // 保留區(舊圖層座標):新圖層左上角對到舊圖層的 `-offset`。
+            crate::crop::resize_layer(l, Rect::new(offset.x.saturating_neg(), offset.y.saturating_neg(), size.w, size.h));
+            let after = l.doc_rect();
+            work.mark_dirty(before);
+            work.mark_dirty(after);
+            work.mark_structure();
         }
         Command::MergeDown { layer, .. } => crate::merge::merge_down(work, env.doc, layer, &mut out)?,
         Command::FlattenImage { background, .. } => {

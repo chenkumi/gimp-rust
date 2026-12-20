@@ -860,7 +860,7 @@ fn doc_of(cmd: &Command) -> Option<DocId> {
         | AddEffect { doc, .. } | SetEffect { doc, .. } | RemoveEffect { doc, .. } | MoveEffect { doc, .. }
         | MergeEffects { doc, .. } | Select { doc, .. } | ApplyFilter { doc, .. } | Transform { doc, .. } | Flip { doc, .. } | FloatSelection { doc, .. } | AnchorFloating { doc } | FloatingToLayer { doc } | CancelFloating { doc } | BucketFill { doc, .. }
         | Fill { doc, .. } | StrokeBegin { doc, .. } | StrokeSegment { doc, .. } | StrokeEnd { doc, .. }
-        | FlipImage { doc, .. } | RotateImage { doc, .. } | FlipLayer { doc, .. } | RotateLayer { doc, .. } | FlattenImage { doc, .. }
+        | ResizeLayer { doc, .. } | FlipImage { doc, .. } | RotateImage { doc, .. } | FlipLayer { doc, .. } | RotateLayer { doc, .. } | FlattenImage { doc, .. }
         | ResizeCanvas { doc, .. } | Crop { doc, .. } | ImportLayers { doc, .. } | AddGuide { doc, .. } | SetGrid { doc, .. } | SetResolution { doc, .. } | AssignProfile { doc, .. } | ConvertProfile { doc, .. } | MoveGuide { doc, .. } | RemoveGuide { doc, .. } => Some(*doc),
         Call(ProcedureCall { args, .. }) => args.iter().find_map(|(k, v)| match (k.as_str(), v) {
             ("doc", Value::Doc(d)) => Some(*d),

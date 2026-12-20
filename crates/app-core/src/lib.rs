@@ -115,6 +115,8 @@ pub struct Model {
     /// The image's soft-proofing settings (Image > Color Management).
     pub simulation: gimp_engine::Simulation,
     pub show_grid: bool,
+    /// View > Show Selection (the marching ants); the selection itself is not affected.
+    pub show_selection: bool,
     pub snap_to_grid: bool,
     pub snap_to_canvas: bool,
     /// How pointer samples are turned into stroke points (applies to the next stroke).
@@ -248,6 +250,21 @@ pub enum Intent {
     LayerToBottom,
     /// File > Open as Layers: the file's layers go above the active layer, centred on the image.
     OpenAsLayers(std::path::PathBuf),
+    /// Layer > Transparency > Alpha to Selection (replace, add, subtract or intersect) from the active layer.
+    AlphaToSelection(gimp_engine::command::SelectionOp),
+    /// Edit > Fill with FG / BG Color: the selection (the whole layer without one) of the active layer, Normal mode.
+    FillWithColor { foreground: bool },
+    /// Edit > Clear: erases the selection (the whole layer without one) of the active layer.
+    Clear,
+    /// Layer > Layer Boundary Size: the new size, and where the old layer's top left corner lands on it.
+    ResizeLayer { width: u32, height: u32, offset_x: i32, offset_y: i32 },
+    /// Layer > Layers to Image Size on the active layer.
+    LayersToImageSize,
+    /// Image > Fit Canvas to Layers / to Selection (`gimp_image_resize_to_layers` / `_to_selection`).
+    FitCanvasToLayers,
+    FitCanvasToSelection,
+    /// View > Show Selection.
+    ShowSelection(bool),
 }
 
 impl Intent {
@@ -308,6 +325,14 @@ impl Intent {
             Intent::LayerToTop => "layer-to-top",
             Intent::LayerToBottom => "layer-to-bottom",
             Intent::OpenAsLayers(_) => "open-as-layers",
+            Intent::AlphaToSelection(_) => "alpha-to-selection",
+            Intent::FillWithColor { .. } => "fill-with-color",
+            Intent::Clear => "clear",
+            Intent::ResizeLayer { .. } => "resize-layer",
+            Intent::LayersToImageSize => "layers-to-image-size",
+            Intent::FitCanvasToLayers => "fit-canvas-to-layers",
+            Intent::FitCanvasToSelection => "fit-canvas-to-selection",
+            Intent::ShowSelection(_) => "show-selection",
         }
     }
 }
@@ -592,7 +617,7 @@ impl Session {
             doc,
             size: Mutex::new(size),
             events: Mutex::new(events),
-            model: Mutex::new(Model { brush_size: 24.0, brush_opacity: 1.0, brush_hardness: 0.5, brush_spacing: 0.1, brush_name: "round".into(), brush_names: vec!["round".into()], blur_radius: 12.0, select_radius: 5, snap_to_guides: true, foreground_alpha: 1.0, background_alpha: 1.0, ..Default::default() }), // stabilizer: StabilizerKind::default() = Smooth
+            model: Mutex::new(Model { brush_size: 24.0, brush_opacity: 1.0, brush_hardness: 0.5, brush_spacing: 0.1, brush_name: "round".into(), brush_names: vec!["round".into()], blur_radius: 12.0, select_radius: 5, snap_to_guides: true, show_selection: true, foreground_alpha: 1.0, background_alpha: 1.0, ..Default::default() }), // stabilizer: StabilizerKind::default() = Smooth
             task: Mutex::new(None),
             task_label: Mutex::new(String::new()),
             pending_save: Mutex::new(None),
@@ -713,6 +738,7 @@ impl Session {
             grid: info.grid,
             simulation: info.simulation.clone(),
             show_grid: m.show_grid,
+            show_selection: m.show_selection,
             snap_to_grid: m.snap_to_grid,
             snap_to_canvas: m.snap_to_canvas,
             stabilizer: m.stabilizer,
@@ -1477,6 +1503,48 @@ impl Session {
                 };
                 self.host().edit("Move Layer", Command::MoveLayer { doc, layer, to });
             }
+            Intent::AlphaToSelection(op) => {
+                let Some(layer) = active else { return };
+                self.host().edit("Alpha to Selection", Command::Select { doc, op, shape: SelectionShape::FromLayerAlpha(layer) });
+            }
+            Intent::FillWithColor { foreground } => {
+                let Some(layer) = active else { return };
+                let color = if foreground { self.host().foreground() } else { self.host().background() };
+                let label = if foreground { "Fill with Foreground Color" } else { "Fill with Background Color" };
+                // GIMP fills with Normal mode, so a colour with alpha composites like a brush stroke does.
+                let fill = Command::BucketFill { doc, layer, at: None, color, opacity: 1.0, options: Default::default() };
+                self.host().edit(label, fill);
+            }
+            Intent::Clear => {
+                let Some(layer) = active else { return };
+                let color = gimp_engine::Rgba { r: 0.0, g: 0.0, b: 0.0, a: 0.0 };
+                self.host().edit("Clear", Command::Fill { doc, layer, color });
+            }
+            Intent::ResizeLayer { width, height, offset_x, offset_y } => {
+                let Some(layer) = active else { return };
+                let (size, offset) = (Size { w: width, h: height }, Point { x: offset_x, y: offset_y });
+                self.host().edit("Resize Layer", Command::ResizeLayer { doc, layer, size, offset });
+            }
+            Intent::LayersToImageSize => {
+                let Some(row) = m.layers.iter().find(|l| l.active) else { return };
+                let (w, h) = self.image_size();
+                self.host().edit("Layer to Image Size", Command::ResizeLayer { doc, layer: row.id, size: Size { w, h }, offset: row.offset });
+            }
+            Intent::FitCanvasToLayers => {
+                // `gimp_image_resize_to_layers`: the union of every layer's bounds (hidden ones too).
+                let bounds = m.layers.iter().filter(|l| !l.floating).map(|l| (l.offset.x, l.offset.y, l.offset.x + l.size.w as i32, l.offset.y + l.size.h as i32)).reduce(|a, b| (a.0.min(b.0), a.1.min(b.1), a.2.max(b.2), a.3.max(b.3)));
+                if let Some((x0, y0, x1, y1)) = bounds {
+                    let rect = gimp_engine::Rect::new(x0, y0, (x1 - x0) as u32, (y1 - y0) as u32);
+                    self.host().edit("Resize Image", Command::Crop { doc, rect, delete_pixels: false });
+                }
+            }
+            Intent::FitCanvasToSelection => {
+                // No selection: GIMP does nothing (`gimp_item_bounds` of an empty mask fails).
+                if let Some(rect) = m.selection_bounds {
+                    self.host().edit("Resize Image", Command::Crop { doc, rect, delete_pixels: false });
+                }
+            }
+            Intent::ShowSelection(on) => self.edit_model(|m| m.show_selection = on),
             Intent::OpenAsLayers(path) => {
                 let at = active.map_or(LayerPosition::Top, LayerPosition::Above);
                 self.host().edit("Open as Layers", Command::ImportLayers { doc, path, at });

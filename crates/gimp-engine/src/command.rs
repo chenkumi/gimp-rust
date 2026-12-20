@@ -319,6 +319,10 @@ pub enum Command {
     /// 另外裁到新畫布(完全在外的圖層被刪除),Undo 標籤為「Crop Image」,否則是「Resize Image」且圖層保留超出畫布的像素。
     /// 有浮動選取時先錨定。`rect` 空或邊長超過 262144 時回傳錯誤。
     Crop { doc: DocId, rect: Rect, delete_pixels: bool },
+    /// 改變一個圖層的邊界(GIMP 的 *Layer > Layer Boundary Size* 與 *Layers to Image Size*,`gimp_item_resize` 填透明):
+    /// 新圖層是 `size` 大,`offset` 是舊圖層左上角在新圖層上的位置(新圖層比較大時為正)。圖層位置跟著搬,
+    /// 所以舊像素在文件上的位置不變;超出新邊界的像素被裁掉,新增的區域透明。標籤「Resize Layer」。
+    ResizeLayer { doc: DocId, layer: LayerId, size: Size, offset: Point },
     /// 翻轉影像(GIMP 的 *Image > Transform > Flip*,`gimp_image_flip`):軸是影像中心,所有圖層(含隱藏、鎖定的)、
     /// 選取遮罩與參考線跟著翻;像素只搬移不重採樣。有浮動選取時先錨定。標籤「Flip Image Horizontally」/「Flip Image Vertically」。
     FlipImage { doc: DocId, horizontal: bool },

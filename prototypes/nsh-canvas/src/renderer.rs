@@ -501,7 +501,7 @@ impl GpuRenderer for CanvasRenderer {
         }
         // The crop frame stands for the selection (it starts as the selection's bounds), so the ants are not drawn
         // under it: two outlines at once would look like a duplicate.
-        if session.model().selection_bounds.is_some() && self.shade.is_none() {
+        if session.model().selection_bounds.is_some() && session.model().show_selection && self.shade.is_none() {
             let outline = session.selection_outline_ready();
             for l in &outline.loops {
                 let pts: Vec<(f32, f32)> = l.iter().map(|p| to_px(p.x as f32, p.y as f32)).collect();

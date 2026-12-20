@@ -371,6 +371,34 @@ struct CanvasDraft {
     oy: f64,
 }
 
+/// What the Layer > Layer boundary size fields hold: the size follows the active layer until the user types one.
+#[derive(Clone, Default, PartialEq)]
+struct LayerBoundsDraft {
+    w: Option<f64>,
+    h: Option<f64>,
+    ox: f64,
+    oy: f64,
+}
+
+/// The layer size the fields show: the typed one, or the active layer's.
+fn layer_bounds_size(d: &LayerBoundsDraft) -> (i64, i64) {
+    let (w, h) = active_layer().map_or((1, 1), |l| (l.size.w, l.size.h));
+    (d.w.unwrap_or(w as f64).round() as i64, d.h.unwrap_or(h as f64).round() as i64)
+}
+
+/// View > Show Rulers and Show Statusbar (every document shares them, like GIMP's window-wide settings).
+#[derive(Clone, PartialEq)]
+struct Chrome {
+    rulers: bool,
+    statusbar: bool,
+}
+
+impl Default for Chrome {
+    fn default() -> Self {
+        Self { rulers: true, statusbar: true }
+    }
+}
+
 /// The canvas size the fields show: the typed one, or the image's.
 fn canvas_size(d: &CanvasDraft) -> (i64, i64) {
     let (w, h) = session().image_size();
@@ -497,23 +525,31 @@ struct Folded(u8);
 #[derive(Clone, Default, PartialEq)]
 struct CloseOpen(bool);
 
-/// What the close question is about: one tab, or the whole window (`None`).
+/// What the close question is about.
 #[derive(Clone, Default, PartialEq)]
-struct CloseTarget(Option<usize>);
+enum CloseTarget {
+    /// One tab.
+    Tab(usize),
+    /// Every tab (the program stays open).
+    AllTabs,
+    /// The whole window.
+    #[default]
+    Window,
+}
 
 /// The tab strip: every document and the index of the active one.
 #[derive(Clone, Default, PartialEq)]
 struct Tabs(Vec<Tab>, usize);
 
-fn ask_close(target: Option<usize>) {
-    global::<CloseTarget>().set(CloseTarget(target));
+fn ask_close(target: CloseTarget) {
+    global::<CloseTarget>().set(target);
     global::<CloseOpen>().set(CloseOpen(true));
 }
 
 /// Closes the window, asking first when any document has unsaved changes.
 fn request_close() {
     if workspace().tabs().iter().any(|t| t.dirty) {
-        ask_close(None);
+        ask_close(CloseTarget::Window);
     } else {
         nsh_core::element::desktop::quit();
     }
@@ -523,19 +559,36 @@ fn request_close() {
 fn close_tab(index: usize) {
     let ws = workspace();
     if ws.tabs().get(index).is_some_and(|t| t.dirty) {
-        ask_close(Some(index));
+        ask_close(CloseTarget::Tab(index));
     } else {
         ws.close(index);
     }
 }
 
+/// File > Close All: every tab, asking first when any has unsaved changes.
+fn close_all_tabs() {
+    if workspace().tabs().iter().any(|t| t.dirty) {
+        ask_close(CloseTarget::AllTabs);
+    } else {
+        close_every_tab();
+    }
+}
+
+fn close_every_tab() {
+    let ws = workspace();
+    for i in (0..ws.tabs().len()).rev() {
+        ws.close(i);
+    }
+}
+
 fn confirm_close() {
     global::<CloseOpen>().set(CloseOpen(false));
-    match global::<CloseTarget>().get().0 {
-        Some(i) => {
+    match global::<CloseTarget>().get() {
+        CloseTarget::Tab(i) => {
             workspace().close(i);
         }
-        None => nsh_core::element::desktop::quit(),
+        CloseTarget::AllTabs => close_every_tab(),
+        CloseTarget::Window => nsh_core::element::desktop::quit(),
     }
 }
 
@@ -576,6 +629,7 @@ fn refresh_model() {
         global::<LayoutDraft>().set(LayoutDraft::default());
         global::<GridDraft>().set(GridDraft(None));
         global::<CanvasDraft>().set(CanvasDraft::default());
+        global::<LayerBoundsDraft>().set(LayerBoundsDraft::default());
     }
     let tabs = Tabs(ws.tabs(), ws.active_index());
     if global::<Tabs>().get() != tabs {
@@ -2830,6 +2884,20 @@ fn menu_bar() -> impl IntoElement {
             }),
         )
     };
+    let layer_field = |get: fn(&LayerBoundsDraft) -> f64, set: fn(&mut LayerBoundsDraft, f64)| -> (Rc<dyn Fn() -> f64>, Rc<dyn Fn(f64)>) {
+        (
+            Rc::new(move || get(&global::<LayerBoundsDraft>().get())),
+            Rc::new(move |v| {
+                let mut d = global::<LayerBoundsDraft>().get();
+                set(&mut d, v);
+                global::<LayerBoundsDraft>().set(d);
+            }),
+        )
+    };
+    let (get_lw, set_lw) = layer_field(|d| layer_bounds_size(d).0 as f64, |d, v| d.w = Some(v));
+    let (get_lh, set_lh) = layer_field(|d| layer_bounds_size(d).1 as f64, |d, v| d.h = Some(v));
+    let (get_lox, set_lox) = layer_field(|d| d.ox, |d, v| d.ox = v.round());
+    let (get_loy, set_loy) = layer_field(|d| d.oy, |d, v| d.oy = v.round());
     let size_of = canvas_size;
     let (get_w, set_w) = canvas(|d| canvas_size(d).0 as f64, |d, v| d.w = Some(v));
     let (get_h, set_h) = canvas(|d| canvas_size(d).1 as f64, |d, v| d.h = Some(v));
@@ -2900,6 +2968,8 @@ fn menu_bar() -> impl IntoElement {
             .concat(),
         ),
         intent_entry("Crop to selection", Intent::CropToSelection),
+        intent_entry("Fit canvas to layers", Intent::FitCanvasToLayers),
+        intent_entry("Fit canvas to selection", Intent::FitCanvasToSelection),
         intent_entry("Flatten image", Intent::FlattenImage),
         Entry::Sep,
         Entry::Field("Canvas width", get_w, set_w, (1.0, 262_144.0)),
@@ -2987,7 +3057,8 @@ fn menu_bar() -> impl IntoElement {
                 entry("Open…", open_files),
             ]
             .into_iter()
-            .chain(needs_doc(vec![entry("Open as layers…", open_as_layers), Entry::Sep, entry("Save", save_xcf), entry("Save As…", save_xcf_as), entry("Export PNG…", export_png)]))
+            .chain(needs_doc(vec![entry("Open as layers…", open_as_layers), Entry::Sep, entry("Save", save_xcf), entry("Save As…", save_xcf_as), entry("Export PNG…", export_png), Entry::Sep, entry("Close view", || close_tab(global::<Tabs>().get().1)), entry("Close all", close_all_tabs)]))
+            .chain([Entry::Sep, entry("Quit", request_close)])
             .collect(),
         ))
         .child(native_dropdown(
@@ -2995,6 +3066,10 @@ fn menu_bar() -> impl IntoElement {
             needs_doc(vec![
                 intent_entry("Undo", Intent::Undo),
                 intent_entry("Redo", Intent::Redo),
+                Entry::Sep,
+                intent_entry("Clear", Intent::Clear),
+                intent_entry("Fill with foreground color", Intent::FillWithColor { foreground: true }),
+                intent_entry("Fill with background color", Intent::FillWithColor { foreground: false }),
                 Entry::Sep,
                 entry("Settings…", || {
                     global::<LayoutDraft>().set(LayoutDraft::default());
@@ -3027,6 +3102,22 @@ fn menu_bar() -> impl IntoElement {
                 view_action("Zoom out", ViewAction::Step { out: true }),
                 view_action("Fit image", ViewAction::FitImage),
                 view_action("Zoom 100%", ViewAction::ActualSize),
+                Entry::Sub(
+                    "Zoom".into(),
+                    [(16.0, "16:1 (1600%)"), (8.0, "8:1 (800%)"), (4.0, "4:1 (400%)"), (2.0, "2:1 (200%)"), (0.5, "1:2 (50%)"), (0.25, "1:4 (25%)"), (0.125, "1:8 (12.5%)"), (0.0625, "1:16 (6.25%)")]
+                        .map(|(zoom, label)| view_action(label, ViewAction::ZoomTo(zoom)))
+                        .to_vec(),
+                ),
+                entry("Zoom to selection", || {
+                    // `view_zoom_selection`: the selection's bounds (the whole image without one) fill the view.
+                    let (iw, ih) = session().image_size();
+                    let r = model().selection_bounds.unwrap_or(gimp_engine::Rect::new(0, 0, iw, ih));
+                    apply_view_action(ViewAction::ZoomToRect { from: (r.x as f32, r.y as f32), to: ((r.x + r.w as i32) as f32, (r.y + r.h as i32) as f32), out: false });
+                }),
+                Entry::Sep,
+                check_entry("Show selection", || model().show_selection, || dispatch(Intent::ShowSelection(!model().show_selection))),
+                check_entry("Show rulers", || global::<Chrome>().get().rulers, || global::<Chrome>().set(Chrome { rulers: !global::<Chrome>().get().rulers, ..global::<Chrome>().get() })),
+                check_entry("Show statusbar", || global::<Chrome>().get().statusbar, || global::<Chrome>().set(Chrome { statusbar: !global::<Chrome>().get().statusbar, ..global::<Chrome>().get() })),
                 Entry::Sep,
                 check_entry("Show guides", || !model().hide_guides, || dispatch(Intent::ShowGuides(model().hide_guides))),
                 check_entry("Show grid", || model().show_grid, || dispatch(Intent::ShowGrid(!model().show_grid))),
@@ -3073,6 +3164,15 @@ fn menu_bar() -> impl IntoElement {
                 intent_entry("Merge down", Intent::MergeDown),
                 Entry::Sep,
                 Entry::Sub(
+                    "Transparency".into(),
+                    vec![
+                        intent_entry("Alpha to selection", Intent::AlphaToSelection(app_core::SelectionOp::Replace)),
+                        intent_entry("Add alpha to selection", Intent::AlphaToSelection(app_core::SelectionOp::Add)),
+                        intent_entry("Subtract alpha from selection", Intent::AlphaToSelection(app_core::SelectionOp::Subtract)),
+                        intent_entry("Intersect alpha with selection", Intent::AlphaToSelection(app_core::SelectionOp::Intersect)),
+                    ],
+                ),
+                Entry::Sub(
                     "Transform".into(),
                     [
                         vec![
@@ -3091,6 +3191,29 @@ fn menu_bar() -> impl IntoElement {
                         intent_entry("Lower layer", Intent::LowerLayer),
                         intent_entry("Layer to top", Intent::LayerToTop),
                         intent_entry("Layer to bottom", Intent::LayerToBottom),
+                    ],
+                ),
+                intent_entry("Layer to image size", Intent::LayersToImageSize),
+                Entry::Sub(
+                    "Layer boundary size".into(),
+                    vec![
+                        Entry::Field("Layer width", get_lw, set_lw, (1.0, 262_144.0)),
+                        Entry::Field("Layer height", get_lh, set_lh, (1.0, 262_144.0)),
+                        Entry::Field("Offset X", get_lox, set_lox, (-262_144.0, 262_144.0)),
+                        Entry::Field("Offset Y", get_loy, set_loy, (-262_144.0, 262_144.0)),
+                        entry("Center offset", || {
+                            let mut d = global::<LayerBoundsDraft>().get();
+                            let (w, h) = layer_bounds_size(&d);
+                            let (lw, lh) = active_layer().map_or((w, h), |l| (l.size.w as i64, l.size.h as i64));
+                            (d.ox, d.oy) = (((w - lw) / 2) as f64, ((h - lh) / 2) as f64);
+                            global::<LayerBoundsDraft>().set(d);
+                        }),
+                        entry("Resize layer", || {
+                            let d = global::<LayerBoundsDraft>().get();
+                            let (w, h) = layer_bounds_size(&d);
+                            dispatch(Intent::ResizeLayer { width: w.max(1) as u32, height: h.max(1) as u32, offset_x: d.ox as i32, offset_y: d.oy as i32 });
+                            global::<LayerBoundsDraft>().set(LayerBoundsDraft::default());
+                        }),
                     ],
                 ),
                 Entry::Sep,
@@ -3333,8 +3456,17 @@ pub fn App() -> impl IntoElement {
         let document = view()
             .flex_1()
             .flex_col()
-            .child(view().flex_row().child(view().w(px(RULER)).h(px(RULER)).bg(rgb(PANEL))).child(ruler(gimp_engine::Orientation::Horizontal)))
-            .child(view().flex_1().flex_row().child(ruler(gimp_engine::Orientation::Vertical)).child(canvas));
+            .child(when(
+                || global::<Chrome>().get().rulers,
+                || view().flex_row().child(view().w(px(RULER)).h(px(RULER)).bg(rgb(PANEL))).child(ruler(gimp_engine::Orientation::Horizontal)),
+            ))
+            .child(
+                view()
+                    .flex_1()
+                    .flex_row()
+                    .child(when(|| global::<Chrome>().get().rulers, || ruler(gimp_engine::Orientation::Vertical)))
+                    .child(canvas),
+            );
 
         view()
             .flex_1()
@@ -3362,8 +3494,7 @@ pub fn App() -> impl IntoElement {
                     .child(view().w(px(1.0)).bg(rgb(BORDER)))
                     .child(side),
             )
-            .child(hairline())
-            .child(status_bar())
+            .child(when(|| global::<Chrome>().get().statusbar, || view().flex_col().child(hairline()).child(status_bar())))
             .child(close_dialog())
             .child(settings_dialog())
             .child(convert_dialog())

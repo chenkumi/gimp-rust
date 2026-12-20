@@ -158,3 +158,39 @@ fn open_as_layers_centres_the_file_above_the_active_layer() {
     assert!(is_red(px(&e, doc, 35, 30)));
     let _ = std::fs::remove_file(path);
 }
+
+#[test]
+fn resizing_a_layer_keeps_the_picture_and_moves_its_boundary() {
+    let e = MemEngine::new();
+    let (doc, layer) = doc_with_block(&e);
+    let before = e.flatten(doc).unwrap().data;
+    // 放大:舊圖層左上角在新圖層的 (5,5),圖層位移變成 (-5,-5),文件上的像素不動。
+    e.execute(Command::ResizeLayer { doc, layer, size: Size { w: 60, h: 30 }, offset: Point { x: 5, y: 5 } }).unwrap();
+    let l = e.document(doc).unwrap().layers[0].clone();
+    assert_eq!((l.size, l.offset), (Size { w: 60, h: 30 }, Point { x: -5, y: -5 }));
+    assert_eq!(e.flatten(doc).unwrap().data, before);
+    // Layers to Image Size:新圖層是影像大小,舊圖層左上角在新圖層的 (layer offset)。
+    e.execute(Command::ResizeLayer { doc, layer, size: Size { w: 40, h: 20 }, offset: l.offset }).unwrap();
+    let l = e.document(doc).unwrap().layers[0].clone();
+    assert_eq!((l.size, l.offset), (Size { w: 40, h: 20 }, Point { x: 0, y: 0 }));
+    assert_eq!(e.flatten(doc).unwrap().data, before);
+    // 縮小會裁掉超出的像素。
+    e.execute(Command::ResizeLayer { doc, layer, size: Size { w: 20, h: 20 }, offset: Point { x: 0, y: 0 } }).unwrap();
+    assert_eq!(px(&e, doc, 30, 5)[3], 0, "outside the smaller layer there is nothing");
+    e.undo(doc).unwrap();
+    assert_eq!(e.flatten(doc).unwrap().data, before);
+}
+
+#[test]
+fn filling_with_transparent_clears_in_proportion_to_the_selection() {
+    let e = MemEngine::new();
+    let doc = new_doc(&e, 40, 20, Some(WHITE));
+    let layer = e.document(doc).unwrap().layers[0].id;
+    select(&e, doc, Rect::new(10, 5, 20, 10));
+    e.execute(Command::Select { doc, op: SelectionOp::Replace, shape: SelectionShape::Feather { radius: 4.0 } }).unwrap();
+    e.execute(Command::Fill { doc, layer, color: Rgba { r: 0.0, g: 0.0, b: 0.0, a: 0.0 } }).unwrap();
+    assert_eq!(px(&e, doc, 20, 10)[3], 0, "the middle is cleared");
+    assert_eq!(px(&e, doc, 0, 0)[3], 255, "outside is untouched");
+    let edge = (0..40).map(|x| px(&e, doc, x, 10)[3]).find(|&a| a > 0 && a < 255);
+    assert!(edge.is_some(), "the soft edge is cleared only in part");
+}

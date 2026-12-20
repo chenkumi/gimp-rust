@@ -44,6 +44,9 @@ pub enum ViewAction {
     Step { out: bool },
     /// 100% (GIMP `view-zoom-1-1`).
     ActualSize,
+    /// An exact zoom factor from the View > Zoom menu (GIMP `view-zoom-explicit`): `GIMP_ZOOM_TO`, centred when the image fits
+    /// in the view, else on the view's centre (`zoom_from_menu`).
+    ZoomTo(f32),
 }
 
 /// Keeps the image from being scrolled out of sight, after GIMP's `gimp_display_shell_scroll_clamp_and_update`
@@ -103,6 +106,7 @@ impl ViewAction {
                 zoom_from_menu(vp, zoom, view, image);
             }
             ViewAction::ActualSize => zoom_from_menu(vp, 1.0, view, image),
+            ViewAction::ZoomTo(zoom) => zoom_from_menu(vp, zoom, view, image),
         }
         clamp_pan(vp, view, image);
     }
