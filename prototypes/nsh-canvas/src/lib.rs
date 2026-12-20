@@ -75,6 +75,15 @@ struct DisplayPrefs {
     bpc: bool,
 }
 
+/// Bumped whenever `DISPLAY` changes, so check marks that read it redraw.
+#[derive(Clone, Default, PartialEq)]
+struct DisplayRev(u64);
+
+fn display_pref<T>(read: impl Fn(&DisplayPrefs) -> T) -> T {
+    let _ = global::<DisplayRev>().get();
+    read(&DISPLAY.lock().unwrap())
+}
+
 static DISPLAY: Mutex<DisplayPrefs> = Mutex::new(DisplayPrefs {
     monitor: None,
     proof: None,
@@ -94,6 +103,7 @@ fn apply_display(s: &Session) {
 /// Changes the shared display settings, then applies them to every open document.
 fn set_display(change: impl FnOnce(&mut DisplayPrefs)) {
     change(&mut DISPLAY.lock().unwrap());
+    global::<DisplayRev>().set(DisplayRev(global::<DisplayRev>().get().0 + 1));
     for s in workspace().sessions() {
         apply_display(&s);
     }
@@ -1310,6 +1320,8 @@ fn value_field(
 #[derive(Clone)]
 enum Entry {
     Item(String, Rc<dyn Fn()>),
+    /// An item with a check mark in front while `checked` holds.
+    Check(String, Rc<dyn Fn() -> bool>, Rc<dyn Fn()>),
     Sep,
     /// A number: label, current value, setter, range.
     Field(&'static str, Rc<dyn Fn() -> f64>, Rc<dyn Fn(f64)>, (f64, f64)),
@@ -1317,6 +1329,10 @@ enum Entry {
 
 fn entry(label: &str, run: impl Fn() + 'static) -> Entry {
     Entry::Item(label.to_owned(), Rc::new(run))
+}
+
+fn check_entry(label: &str, checked: impl Fn() -> bool + 'static, run: impl Fn() + 'static) -> Entry {
+    Entry::Check(label.to_owned(), Rc::new(checked), Rc::new(run))
 }
 
 fn intent_entry(label: &str, intent: Intent) -> Entry {
@@ -1361,6 +1377,20 @@ fn dropdown_with(open: Signal<bool>, trigger: impl IntoElement + 'static, entrie
                         run();
                         open.set(false);
                     })
+                    .child(text(move || label.clone()).text_color(rgb(TEXT))),
+            ),
+            Entry::Check(label, checked, run) => list.child(
+                button()
+                    .flex_row()
+                    .items_center()
+                    .gap(px(GAP))
+                    .px(px(12.0))
+                    .py(px(6.0))
+                    .on_press(move || {
+                        run();
+                        open.set(false);
+                    })
+                    .child(view().w(px(14.0)).h(px(14.0)).child(when(move || checked(), || icon("check", 14.0))))
                     .child(text(move || label.clone()).text_color(rgb(TEXT))),
             ),
             Entry::Sep => list.child(view().py(px(4.0)).child(view().h(px(1.0)).bg(rgb(BORDER)))),
@@ -2169,7 +2199,7 @@ fn display_dialog() -> impl IntoElement {
     use gimp_engine::RenderingIntent as I;
     let intents = |get: fn(&DisplayPrefs) -> I, set: fn(&mut DisplayPrefs, I)| {
         let one = move |label: &'static str, value: I| {
-            chip(move || label.into(), move || get(&DISPLAY.lock().unwrap()) == value, move || set_display(|d| set(d, value)))
+            chip(move || label.into(), move || display_pref(|d| get(d) == value), move || set_display(|d| set(d, value)))
         };
         view()
             .flex_row()
@@ -2182,7 +2212,7 @@ fn display_dialog() -> impl IntoElement {
     let content = panel()
         .min_w(px(420.0))
         .child(intents(|d| d.intent, |d, v| d.intent = v))
-        .child(chip(|| "Black point compensation".into(), || DISPLAY.lock().unwrap().bpc, || set_display(|d| d.bpc = !d.bpc)))
+        .child(chip(|| "Black point compensation".into(), || display_pref(|d| d.bpc), || set_display(|d| d.bpc = !d.bpc)))
         .child(intents(|d| d.proof_intent, |d, v| d.proof_intent = v))
         .child(view().flex_row().justify_end().child(chip(|| "Close".into(), || false, || global::<DisplayOpen>().set(DisplayOpen(false)))));
     overlay(|| global::<DisplayOpen>().get().0, content)
@@ -2695,10 +2725,10 @@ fn menu_bar() -> impl IntoElement {
                 entry("Snap to guides on / off", || dispatch(Intent::SnapToGuides(!model().snap_to_guides))),
                 Entry::Sep,
                 entry("Monitor profile…", || pick_profile("Monitor profile", |_, p| set_display(|d| d.monitor = Some(p)))),
-                entry("Monitor profile: built-in sRGB", || set_display(|d| d.monitor = None)),
+                check_entry("Monitor profile: built-in sRGB", || display_pref(|d| d.monitor.is_none()), || set_display(|d| d.monitor = None)),
                 entry("Soft-proof profile…", || pick_profile("Soft-proof profile", |_, p| set_display(|d| (d.proof, d.soft_proof) = (Some(p), true)))),
-                entry("Soft-proofing on / off", || set_display(|d| d.soft_proof = !d.soft_proof)),
-                entry("Mark out of gamut colors on / off", || set_display(|d| d.gamut_check = !d.gamut_check)),
+                check_entry("Soft-proofing", || display_pref(|d| d.soft_proof), || set_display(|d| d.soft_proof = !d.soft_proof)),
+                check_entry("Mark out of gamut colors", || display_pref(|d| d.gamut_check), || set_display(|d| d.gamut_check = !d.gamut_check)),
                 entry("Display intents…", || global::<DisplayOpen>().set(DisplayOpen(true))),
             ],
         ))
