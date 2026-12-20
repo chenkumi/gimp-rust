@@ -235,6 +235,9 @@ struct NewDraft {
     profile: Option<(String, Vec<u8>)>,
     /// The soft-proofing profile of the new image; `None` = no soft-proofing profile.
     simulation: Option<(String, Vec<u8>)>,
+    /// Rendering intent and black point compensation of that profile (GIMP's template defaults).
+    sim_intent: gimp_engine::RenderingIntent,
+    sim_bpc: bool,
     advanced: bool,
     /// The size asked for is above `NEW_IMAGE_CONFIRM_BYTES` and the question is showing.
     confirm: bool,
@@ -295,7 +298,7 @@ impl NewDraft {
 impl Default for NewDraft {
     fn default() -> Self {
         // GIMP's default template: 1920 × 1080 pixels at 300 ppi, filled with the background colour.
-        Self { template: None, w: 1920.0, h: 1080.0, xres: 300.0, yres: 300.0, linked: true, unit: gimp_engine::Unit::Pixel, res_unit: gimp_engine::Unit::Inch, fill: Default::default(), gray: false, depth: Depth::U8, linear: false, profile: None, simulation: None, advanced: false, confirm: false }
+        Self { template: None, w: 1920.0, h: 1080.0, xres: 300.0, yres: 300.0, linked: true, unit: gimp_engine::Unit::Pixel, res_unit: gimp_engine::Unit::Inch, fill: Default::default(), gray: false, depth: Depth::U8, linear: false, profile: None, simulation: None, sim_intent: Default::default(), sim_bpc: false, advanced: false, confirm: false }
     }
 }
 
@@ -2032,7 +2035,7 @@ fn create_new() {
         let made = blocking(move || {
             let s = Session::new_blank(size, res, d.unit, color, d.format(), d.color_space(), d.profile.map(|(_, bytes)| bytes));
             if let Some((_, bytes)) = d.simulation {
-                s.dispatch(Intent::SetSimulation { profile: Some(bytes), intent: Default::default(), black_point_compensation: false });
+                s.dispatch(Intent::SetSimulation { profile: Some(bytes), intent: d.sim_intent, black_point_compensation: d.sim_bpc });
             }
             s.set_color(false, fg);
             s.set_color(true, bg);
@@ -2256,6 +2259,25 @@ fn display_dialog() -> impl IntoElement {
     overlay(|| global::<DisplayOpen>().get().0, content)
 }
 
+fn intent_name(i: gimp_engine::RenderingIntent) -> &'static str {
+    match i {
+        gimp_engine::RenderingIntent::Perceptual => "Perceptual",
+        gimp_engine::RenderingIntent::RelativeColorimetric => "Relative colorimetric",
+        gimp_engine::RenderingIntent::Saturation => "Saturation",
+        gimp_engine::RenderingIntent::AbsoluteColorimetric => "Absolute colorimetric",
+    }
+}
+
+/// File > New: the rendering intent of the soft-proofing profile.
+fn sim_intent_dropdown() -> impl IntoElement {
+    use gimp_engine::RenderingIntent as I;
+    let entries = [I::Perceptual, I::RelativeColorimetric, I::Saturation, I::AbsoluteColorimetric]
+        .into_iter()
+        .map(|intent| entry(intent_name(intent), move || edit_new(|d| d.sim_intent = intent)))
+        .collect();
+    dropdown(select_trigger(FILL_W, || intent_name(draft().sim_intent).to_owned()), entries)
+}
+
 fn convert_dialog() -> impl IntoElement {
     let edit = |f: fn(&mut ConvertDraft)| {
         let mut d = global::<ConvertDraft>().get();
@@ -2442,6 +2464,13 @@ fn new_dialog() -> impl IntoElement {
                     .child(form_row("Gamma", gamma))
                     .child(form_row("Color profile", profile))
                     .child(form_row("Soft-proof profile", simulation))
+                    .child(when(|| draft().simulation.is_some(), move || {
+                        view()
+                            .flex_col()
+                            .gap(px(GAP))
+                            .child(form_row("Rendering intent", sim_intent_dropdown()))
+                            .child(form_row("Black point compensation", chip(|| if draft().sim_bpc { "On" } else { "Off" }.to_owned(), || draft().sim_bpc, || edit_new(|d| d.sim_bpc = !d.sim_bpc))))
+                    }))
                     .child(form_row("X resolution", view().flex_row().items_center().gap(px(GAP)).child(res(true)).child(res_unit)))
                     .child(form_row(
                         "Y resolution",
