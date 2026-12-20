@@ -19,6 +19,7 @@ fn alpha_to_selection(app: &mut Headless) {
     app.press("Layer").unwrap();
     app.press("Transparency").unwrap();
     app.press("role:menuitem[Alpha to selection] >> nth=0").unwrap();
+    app.wait_for_gone("Add alpha channel", Duration::from_secs(5)).unwrap(); // 選單關掉了才能再開
 }
 
 #[test]
@@ -45,6 +46,7 @@ fn clear_and_fill_change_the_alpha_and_close_all_closes_every_tab() {
     app.press("Transparency").unwrap();
     app.press("Add alpha channel").unwrap();
     wait(&mut app, "the alpha channel", || nsh_canvas::session().model().layers.iter().all(|l| l.has_alpha));
+    app.wait_for_gone("Add alpha channel", Duration::from_secs(5)).unwrap();
     // Edit › Clear:整層變透明,Alpha to selection 什麼都選不到。
     app.press("Edit").unwrap();
     app.press("Clear").unwrap();
