@@ -1,4 +1,4 @@
-//! Filters 選單的鄰域運算:Pixelize、Median Blur、Linear Motion Blur、Unsharp Mask、Emboss、Edge、Sobel、Laplace、
+//! Filters 選單的鄰域運算:Gaussian Blur(`gaussian-blur.c`,X / Y 分開)、Pixelize、Median Blur、Linear Motion Blur、Unsharp Mask、Emboss、Edge、Sobel、Laplace、
 //! Dilate / Erode、RGB Noise。
 //!
 //! 移植自 GEGL(LGPL-3.0-or-later / GPL-3.0-or-later,依各檔授權)`operations/common/`、`common-gpl3+/`:
@@ -288,6 +288,12 @@ pub fn register(r: &mut gimp_engine::ProcedureRegistry) {
             build: motion_blur_linear,
         },
         NbhdProc {
+            info: info("gimp:gaussian-blur-fir", &["Blur", "Gaussian Blur"], vec![float_param("std-dev-x", "Size X", 1.5, (0.0, 200.0)), float_param("std-dev-y", "Size Y", 1.5, (0.0, 200.0))]),
+            margin: |a| (arg(a, "std-dev-x", 1.5).max(0.0).max(arg(a, "std-dev-y", 1.5).max(0.0)) * 4.0).ceil() as u32,
+            space: |_| Space::Linear,
+            build: gaussian_blur,
+        },
+        NbhdProc {
             info: info("gimp:unsharp-mask", &["Enhance", "Unsharp Mask"], vec![float_param("std-dev", "Radius", 3.0, (0.0, 1500.0)), float_param("scale", "Amount", 0.5, (0.0, 300.0))]),
             margin: |a| (arg(a, "std-dev", 3.0).max(0.0) * 4.0).ceil() as u32,
             space: |_| Space::Linear,
@@ -497,6 +503,55 @@ fn motion_blur_linear(args: &Args) -> TileFn {
             }
         }
         unpremultiply(sum.map(|v| v * inv))
+    })
+}
+
+/// `gaussian-blur.c`(`gegl:gaussian-blur`,filter = FIR):X、Y 各自的標準差,預乘後可分離高斯,邊界夾住(abyss-policy 預設 clamp)。
+/// 未對齊:核心截在 4σ(GEGL 的 FIR 長度另有算法,σ 大時它改用 IIR);沒有 abyss-policy 與 filter 選項;
+/// 標準差上限 200(GIMP 是 1500,這個實作每像素是 O(σ))。
+fn gaussian_blur(args: &Args) -> TileFn {
+    let kernel = |sigma: f64| -> Vec<f32> {
+        let radius = (sigma * 4.0).ceil() as i32;
+        if radius == 0 {
+            return vec![1.0];
+        }
+        let w: Vec<f64> = (-radius..=radius).map(|i| (-((i * i) as f64) / (2.0 * sigma * sigma)).exp()).collect();
+        let sum: f64 = w.iter().sum();
+        w.iter().map(|v| (v / sum) as f32).collect()
+    };
+    let (kx, ky) = (kernel(arg(args, "std-dev-x", 1.5).max(0.0)), kernel(arg(args, "std-dev-y", 1.5).max(0.0)));
+    Box::new(move |win, out| {
+        let (rx, ry) = ((kx.len() / 2) as i32, (ky.len() / 2) as i32);
+        // 先水平再垂直:水平那一遍涵蓋輸出矩形上下各 ry 列。
+        let (w, h) = (out.w as usize, out.h as usize + 2 * ry as usize);
+        let mut tmp = vec![[0.0f32; 4]; w * h];
+        for j in 0..h {
+            let y = out.y - ry + j as i32;
+            for i in 0..w {
+                let x = out.x + i as i32;
+                let mut s = [0.0f32; 4];
+                for (k, wt) in kx.iter().enumerate() {
+                    let p = premultiply(win.get(x + k as i32 - rx, y, Abyss::Clamp));
+                    for c in 0..4 {
+                        s[c] += p[c] * wt;
+                    }
+                }
+                tmp[j * w + i] = s;
+            }
+        }
+        (0..out.h as usize)
+            .flat_map(|j| (0..w).map(move |i| (i, j)))
+            .map(|(i, j)| {
+                let mut s = [0.0f32; 4];
+                for (k, wt) in ky.iter().enumerate() {
+                    let p = tmp[(j + k) * w + i];
+                    for c in 0..4 {
+                        s[c] += p[c] * wt;
+                    }
+                }
+                unpremultiply(s)
+            })
+            .collect()
     })
 }
 
@@ -997,6 +1052,20 @@ mod tests {
         let out = run(&f, 5, 1, |x, _| [x as f32 * 0.1, 0.0, 0.0, 1.0]);
         assert!((at(&out, 5, 2, 0)[0] - 0.2).abs() < 1e-6);
         let none = motion_blur_linear(&args(&[("length", 0.0)]));
+        assert_eq!(at(&run(&none, 3, 1, |x, _| [x as f32, 0.0, 0.0, 1.0]), 3, 1, 0)[0], 1.0);
+    }
+
+    #[test]
+    fn gaussian_blur_spreads_an_impulse_per_axis_and_keeps_the_total() {
+        // 只在 X 方向模糊:衝擊只沿列擴散,總和不變,左右對稱。
+        let f = gaussian_blur(&args(&[("std-dev-x", 1.0), ("std-dev-y", 0.0)]));
+        let out = run(&f, 15, 5, |x, y| if (x, y) == (7, 2) { [1.0, 1.0, 1.0, 1.0] } else { [0.0, 0.0, 0.0, 1.0] });
+        assert_eq!(at(&out, 15, 7, 1)[0], 0.0, "no blur along Y");
+        assert!(at(&out, 15, 6, 2)[0] > 0.0 && at(&out, 15, 6, 2)[0] == at(&out, 15, 8, 2)[0]);
+        let total: f32 = (0..15).map(|x| at(&out, 15, x, 2)[0]).sum();
+        assert!((total - 1.0).abs() < 1e-4, "{total}");
+        // 標準差 0 = 原樣。
+        let none = gaussian_blur(&args(&[("std-dev-x", 0.0), ("std-dev-y", 0.0)]));
         assert_eq!(at(&run(&none, 3, 1, |x, _| [x as f32, 0.0, 0.0, 1.0]), 3, 1, 0)[0], 1.0);
     }
 

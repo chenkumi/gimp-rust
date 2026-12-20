@@ -3100,18 +3100,16 @@ fn colors_entries() -> Vec<Entry> {
 
 /// The Filters menu (GIMP's Filters submenus, only the filters that are ported; see `nbhd.rs` for what is not).
 /// `gaussian` are the entries of the existing Gaussian Blur (radius field + apply).
-fn filters_entries(gaussian: Vec<Entry>) -> Vec<Entry> {
+fn filters_entries() -> Vec<Entry> {
     let neighborhood = [("Square", 0.0), ("Circle", 1.0), ("Diamond", 2.0)];
     let emboss = [("Emboss", 0.0), ("Bumpmap (preserve original colors)", 1.0)];
     let algorithm = [("Sobel", 0.0), ("Prewitt compass", 1.0), ("Gradient", 2.0), ("Roberts", 3.0), ("Differential", 4.0), ("Laplace", 5.0)];
     let border = [("None", 0.0), ("Clamp", 1.0), ("Black", 3.0), ("White", 4.0)];
-    let mut gaussian = gaussian;
-    gaussian.insert(0, Entry::Sep);
     vec![
         Entry::Sub(
             "Blur".to_owned(),
-            [
-                vec![color_filter("Pixelize", "pixelize", "gimp:pixelize", &[
+            vec![
+                color_filter("Pixelize", "pixelize", "gimp:pixelize", &[
                     ("size-x", "Block width", 16.0, (1.0, 2048.0)),
                     ("size-y", "Block height", 16.0, (1.0, 2048.0)),
                     ("offset-x", "Offset X", 0.0, (-2048.0, 2048.0)),
@@ -3122,10 +3120,9 @@ fn filters_entries(gaussian: Vec<Entry>) -> Vec<Entry> {
                     ("percentile", "Percentile", 50.0, (0.0, 100.0)),
                     ("alpha-percentile", "Alpha percentile", 50.0, (0.0, 100.0)),
                 ], vec![color_choice("median", "neighborhood", "Neighborhood", 1.0, &neighborhood)]),
-                color_filter("Linear Motion Blur", "motion", "gimp:motion-blur-linear", &[("length", "Length", 10.0, (0.0, 1000.0)), ("angle", "Angle", 0.0, (-180.0, 180.0))], vec![])],
-                gaussian,
-            ]
-            .concat(),
+                color_filter("Linear Motion Blur", "motion", "gimp:motion-blur-linear", &[("length", "Length", 10.0, (0.0, 1000.0)), ("angle", "Angle", 0.0, (-180.0, 180.0))], vec![]),
+                color_filter("Gaussian Blur", "gaussian", "gimp:gaussian-blur-fir", &[("std-dev-x", "Size X", 1.5, (0.0, 200.0)), ("std-dev-y", "Size Y", 1.5, (0.0, 200.0))], vec![]),
+            ],
         ),
         Entry::Sub(
             "Enhance".to_owned(),
@@ -3193,12 +3190,6 @@ fn menu_bar() -> impl IntoElement {
         Rc::new(|| model().select_radius as f64),
         Rc::new(|v| dispatch(Intent::SetSelectRadius(v as u32))),
         (1.0, 500.0),
-    );
-    let blur = Entry::Field(
-        "Blur radius",
-        Rc::new(|| model().blur_radius),
-        Rc::new(|v| dispatch(Intent::SetBlurRadius(v))),
-        (1.0, 100.0),
     );
     let view_action = |label: &str, action: ViewAction| entry(label, move || apply_view_action(action));
     let canvas = |get: fn(&CanvasDraft) -> f64, set: fn(&mut CanvasDraft, f64)| -> (Rc<dyn Fn() -> f64>, Rc<dyn Fn(f64)>) {
@@ -3614,7 +3605,7 @@ fn menu_bar() -> impl IntoElement {
             ]),
         ))
         .child(native_dropdown(title("Colors"), needs_doc(colors_entries())))
-        .child(native_dropdown(title("Filters"), needs_doc(filters_entries(vec![blur, intent_entry("Gaussian Blur", Intent::Blur)]))))
+        .child(native_dropdown(title("Filters"), needs_doc(filters_entries())))
         .child(view().flex_1())
         .child(
             button()
