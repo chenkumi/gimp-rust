@@ -1515,6 +1515,32 @@ fn native_dropdown(trigger: impl IntoElement + 'static, entries: Vec<Entry>) -> 
     m
 }
 
+/// A form drop-down on NSH's `select` (a combobox for screen readers: typeahead, Up/Down, Return, Escape). `entries` are
+/// the same `Entry` items as [`dropdown`]'s; only items count here. The value stays unset (controlled, none) because the
+/// current choice lives in the caller's draft, so every choice is a change and runs its closure, the chosen row included.
+fn native_select(trigger: impl IntoElement + 'static, entries: Vec<Entry>) -> impl IntoElement {
+    let mut items = Vec::new();
+    let mut runs: Vec<Rc<dyn Fn()>> = Vec::new();
+    for e in entries {
+        if let Entry::Item(label, run) = e {
+            items.push(nsh_base::SelectItem::new(runs.len().to_string(), label));
+            runs.push(run);
+        }
+    }
+    nsh_base::select()
+        .items(items)
+        .value(None::<SharedString>)
+        .popup_style(|s| s.bg(rgb(PANEL)).p(px(MENU_PAD)).border_1().border_color(rgb(BORDER)).min_w(px(200.0)))
+        .item_class(format!("px-3 py-1.5 focus:bg-[#{HOVER:06x}]"))
+        .item_style(|s| s.text_color(rgb(TEXT)))
+        .on_change(move |v: &Option<SharedString>| {
+            if let Some(run) = v.as_deref().and_then(|i| i.parse::<usize>().ok()).and_then(|i| runs.get(i)) {
+                run();
+            }
+        })
+        .trigger(trigger)
+}
+
 /// The group the active tool belongs to shows its own way to pick a variant: the tools of the group, or the brush.
 fn tool_switcher(labels: Rc<HashMap<String, String>>) -> impl IntoElement {
     let mut row = view().flex_row().items_center();
@@ -2383,7 +2409,7 @@ fn sim_intent_dropdown() -> impl IntoElement {
         .into_iter()
         .map(|intent| entry(intent_name(intent), move || edit_new(|d| d.sim_intent = intent)))
         .collect();
-    dropdown(select_trigger(FILL_W, || intent_name(draft().sim_intent).to_owned()), entries)
+    native_select(select_trigger(FILL_W, || intent_name(draft().sim_intent).to_owned()), entries)
 }
 
 fn convert_dialog() -> impl IntoElement {
@@ -2459,7 +2485,7 @@ fn new_dialog() -> impl IntoElement {
         .into_iter()
         .map(|u| entry(u.abbreviation(), move || edit_new(|d| d.unit = u)))
         .collect();
-    let unit = dropdown(select_trigger(FIELD_S, || draft().unit.abbreviation().to_owned()), units);
+    let unit = native_select(select_trigger(FIELD_S, || draft().unit.abbreviation().to_owned()), units);
     // Landscape / portrait swap the size and the resolutions (nothing to do for a square).
     let orientation = |name: &'static str, landscape: bool| {
         chip(
@@ -2493,7 +2519,7 @@ fn new_dialog() -> impl IntoElement {
         .into_iter()
         .map(|f| entry(f.label(), move || edit_new(|d| d.fill = f)))
         .collect();
-    let fill = dropdown(select_trigger(FILL_W, || draft().fill.label().to_owned()), fills);
+    let fill = native_select(select_trigger(FILL_W, || draft().fill.label().to_owned()), fills);
     let advanced = view()
         .flex_col()
         .gap(px(GAP))
@@ -2536,17 +2562,17 @@ fn new_dialog() -> impl IntoElement {
                     .filter(|u| *u != gimp_engine::Unit::Pixel)
                     .map(|u| entry(&res_unit_name(u), move || edit_new(|d| d.res_unit = u)))
                     .collect();
-                let res_unit = dropdown(select_trigger(96.0, || res_unit_name(draft().res_unit)), res_units);
+                let res_unit = native_select(select_trigger(96.0, || res_unit_name(draft().res_unit)), res_units);
                 let spaces = [("RGB color", false), ("Grayscale", true)].map(|(name, gray)| entry(name, move || edit_new(|d| (d.gray, d.profile) = (gray, None)))).into();
-                let space = dropdown(select_trigger(FILL_W, || if draft().gray { "Grayscale" } else { "RGB color" }.to_owned()), spaces);
+                let space = native_select(select_trigger(FILL_W, || if draft().gray { "Grayscale" } else { "RGB color" }.to_owned()), spaces);
                 let depths = [Depth::U8, Depth::U16, Depth::F16, Depth::F32].map(|depth| entry(depth.name(), move || edit_new(|d| {
                     d.depth = depth;
                     // GIMP: floating point images default to linear light (the gamma can still be changed).
                     d.linear = d.linear || matches!(depth, Depth::F16 | Depth::F32);
                 }))).into();
-                let depth = dropdown(select_trigger(FILL_W, || draft().depth.name().to_owned()), depths);
+                let depth = native_select(select_trigger(FILL_W, || draft().depth.name().to_owned()), depths);
                 let gammas = [("Perceptual (sRGB)", false), ("Linear light", true)].map(|(name, linear)| entry(name, move || edit_new(|d| d.linear = linear))).into();
-                let gamma = dropdown(select_trigger(FILL_W, || if draft().linear { "Linear light" } else { "Perceptual (sRGB)" }.to_owned()), gammas);
+                let gamma = native_select(select_trigger(FILL_W, || if draft().linear { "Linear light" } else { "Perceptual (sRGB)" }.to_owned()), gammas);
                 let profiles = vec![
                     entry("Built-in", || edit_new(|d| d.profile = None)),
                     entry("Choose a file…", || {
@@ -2557,7 +2583,7 @@ fn new_dialog() -> impl IntoElement {
                         })
                     }),
                 ];
-                let profile = dropdown(select_trigger(FILL_W, || draft().profile.map_or_else(|| if draft().gray { "Built-in grayscale" } else { "Built-in sRGB" }.to_owned(), |(name, _)| name)), profiles);
+                let profile = native_select(select_trigger(FILL_W, || draft().profile.map_or_else(|| if draft().gray { "Built-in grayscale" } else { "Built-in sRGB" }.to_owned(), |(name, _)| name)), profiles);
                 let simulations = vec![
                     entry("None", || edit_new(|d| d.simulation = None)),
                     entry("Choose a file…", || {
@@ -2567,7 +2593,7 @@ fn new_dialog() -> impl IntoElement {
                         })
                     }),
                 ];
-                let simulation = dropdown(select_trigger(FILL_W, || draft().simulation.map_or_else(|| "None".to_owned(), |(name, _)| name)), simulations);
+                let simulation = native_select(select_trigger(FILL_W, || draft().simulation.map_or_else(|| "None".to_owned(), |(name, _)| name)), simulations);
                 view()
                     .flex_col()
                     .gap(px(GAP))
