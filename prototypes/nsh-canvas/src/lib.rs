@@ -1604,7 +1604,7 @@ fn switcher_for(g: usize, labels: Rc<HashMap<String, String>>) -> impl IntoEleme
                 entry(labels.get(id).map_or(id, String::as_str), move || set_tool(&ToolId::new(id)))
             })
             .collect();
-        holder.child(dropdown(slot(Box::new(label_of)).child(icon("chevron", 16.0)), entries))
+        holder.child(native_select(slot(Box::new(label_of)).child(icon("chevron", 16.0)), entries))
     } else {
         holder.child(slot(Box::new(label_of)))
     }
@@ -1982,7 +1982,7 @@ fn layers_panel() -> impl IntoElement {
             })
         })
         .collect();
-    let blend = dropdown(
+    let blend = native_select(
         view()
             .flex_row()
             .items_center()
