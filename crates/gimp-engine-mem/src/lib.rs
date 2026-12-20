@@ -5,6 +5,7 @@
 //! 尚未實作:群組 / 文字圖層、效果堆疊、圖層遮罩、色彩轉換、GPU。XCF 只讀寫 8 位元 RGB / 灰階的點陣圖層(遮罩、通道、路徑等讀入時會丟掉)。
 
 mod apply;
+mod colormgmt;
 mod brush;
 mod interpolate;
 mod bucket;
@@ -738,7 +739,7 @@ fn doc_of(cmd: &Command) -> Option<DocId> {
         | AddEffect { doc, .. } | SetEffect { doc, .. } | RemoveEffect { doc, .. } | MoveEffect { doc, .. }
         | MergeEffects { doc, .. } | Select { doc, .. } | ApplyFilter { doc, .. } | Transform { doc, .. } | Flip { doc, .. } | FloatSelection { doc, .. } | AnchorFloating { doc } | FloatingToLayer { doc } | CancelFloating { doc } | BucketFill { doc, .. }
         | Fill { doc, .. } | StrokeBegin { doc, .. } | StrokeSegment { doc, .. } | StrokeEnd { doc, .. }
-        | ResizeCanvas { doc, .. } | Crop { doc, .. } | ImportLayers { doc, .. } | AddGuide { doc, .. } | SetGrid { doc, .. } | SetResolution { doc, .. } | MoveGuide { doc, .. } | RemoveGuide { doc, .. } => Some(*doc),
+        | ResizeCanvas { doc, .. } | Crop { doc, .. } | ImportLayers { doc, .. } | AddGuide { doc, .. } | SetGrid { doc, .. } | SetResolution { doc, .. } | AssignProfile { doc, .. } | ConvertProfile { doc, .. } | MoveGuide { doc, .. } | RemoveGuide { doc, .. } => Some(*doc),
         Call(ProcedureCall { args, .. }) => args.iter().find_map(|(k, v)| match (k.as_str(), v) {
             ("doc", Value::Doc(d)) => Some(*d),
             _ => None,

@@ -214,6 +214,9 @@ pub fn label_of(cmd: &Command) -> String {
         Command::AddGuide { .. } => "Add Vertical Guide",
         Command::SetGrid { .. } => "Grid",
         Command::SetResolution { .. } => "Change Image Resolution",
+        Command::AssignProfile { profile: Some(_), .. } => "Assign color profile",
+        Command::AssignProfile { .. } => "Discard color profile",
+        Command::ConvertProfile { .. } => "Color profile conversion",
         Command::MoveGuide { .. } => "Move Guide",
         Command::RemoveGuide { .. } => "Remove Guide",
         Command::Crop { delete_pixels: true, .. } => "Crop Image",
@@ -270,6 +273,8 @@ fn supports_16_bit(cmd: &Command) -> bool {
         | Command::RemoveGuide { .. }
         | Command::SetGrid { .. }
         | Command::SetResolution { .. }
+        | Command::AssignProfile { .. }
+        | Command::ConvertProfile { .. }
         | Command::StrokeBegin { .. }
         | Command::StrokeSegment { .. }
         | Command::StrokeEnd { .. }
@@ -310,6 +315,7 @@ fn supports_float(cmd: &Command) -> bool {
             | Command::RemoveGuide { .. }
             | Command::SetGrid { .. }
             | Command::SetResolution { .. }
+            | Command::AssignProfile { .. }
             | Command::SetMirrorGuide { .. }
             | Command::Select { .. }
     )
@@ -465,6 +471,8 @@ pub fn apply(work: &mut Work, cmd: Command, env: &Env<'_>) -> Result<CommandOutc
                 work.structure_changed = true;
             }
         }
+        Command::AssignProfile { profile, .. } => crate::colormgmt::assign(work, profile)?,
+        Command::ConvertProfile { profile, intent, black_point_compensation, .. } => crate::colormgmt::convert(work, profile, intent, black_point_compensation)?,
         Command::SetGrid { grid, .. } => {
             let max = gimp_engine::model::MAX_GRID;
             let bad = |v: f64, lo: f64| !(lo..=max).contains(&v);

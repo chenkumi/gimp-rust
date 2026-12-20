@@ -12,6 +12,16 @@ use crate::geometry::{Affine, Point, Rect, Rgba, Size};
 use crate::ids::{DocId, EffectId, GuideId, LayerId, Revision};
 use crate::model::{BlendMode, LayerKind, Orientation};
 
+/// 色彩轉換的顯色對應目標(`GimpColorRenderingIntent`)。預設同 GIMP 的轉換對話方塊:相對比色(黑點補償預設開)。
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum RenderingIntent {
+    Perceptual,
+    #[default]
+    RelativeColorimetric,
+    Saturation,
+    AbsoluteColorimetric,
+}
+
 /// 重新取樣的內插方式(GIMP 的變形工具預設 `Linear`)。
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum Interpolation {
@@ -283,6 +293,12 @@ pub enum Command {
     /// 解析度在 `[MIN_RESOLUTION, MAX_RESOLUTION]`;標籤「Change Image Resolution」(GIMP 只換單位時是「Change Image Unit」,
     /// 這裡兩者共用一個標籤);解析度差不到 1e-5 且單位相同就什麼都不做。
     SetResolution { doc: DocId, resolution: crate::Resolution, unit: crate::Unit },
+    /// 指派色彩描述檔(`gimp_image_assign_color_profile`):只換描述檔,**像素不動**。`None` = 內建 sRGB(捨棄描述檔)。
+    /// 標籤「Assign color profile」(`None` 為「Discard color profile」)。只支援 RGB 文件,描述檔必須是 RGB。
+    AssignProfile { doc: DocId, profile: Option<Vec<u8>> },
+    /// 轉換到色彩描述檔(`gimp_image_convert_color_profile`):像素從目前的描述檔轉到目標,文件改帶目標描述檔。
+    /// `None` = 內建 sRGB。標籤「Color profile conversion」。只支援 RGB、非線性的 8 / 16 位元整數文件;不看選取。
+    ConvertProfile { doc: DocId, profile: Option<Vec<u8>>, intent: RenderingIntent, black_point_compensation: bool },
     /// 移除參考線,標籤「Remove Guide」。
     RemoveGuide { doc: DocId, guide: GuideId },
     /// 對稱繪畫的軸(`GIMP_GUIDE_STYLE_MIRROR` 的自訂參考線):每個方向最多一條;`Some` = 建立或移動,`None` = 移除。

@@ -227,6 +227,19 @@ perceptual、有黑點補償」與「軟校樣」,確認 API 有沒有、結果�
 4. 浮點的顯示轉換先降成 16 位元再轉;顯示器描述檔的取得(Windows 的 `GetICMProfile`)另外處理。
 5. 風險:C 相依(已有 LLVM 環境,不是新負擔)、`ThreadContext` 的生命週期要跟 `Transform` 綁在一起。
 
+#### 3c 完整版第一段:引擎端的描述檔指派與轉換(完成)
+
+`gimp-engine-mem` 加了 `lcms2` 依賴(`colormgmt.rs`)。新命令(`gimp-engine` 的 `Command`):
+`AssignProfile { doc, profile: Option<Vec<u8>> }`(只換描述檔、像素不動;`None` = 內建 sRGB,標籤「Assign color profile」/「Discard color profile」)與
+`ConvertProfile { doc, profile, intent: RenderingIntent, black_point_compensation }`(像素轉到目標描述檔,標籤「Color profile conversion」;來源與目標相同時
+不建立歷史步驟,同 GIMP)。`RenderingIntent` 預設相對比色、黑點補償預設開(對齊 `gimpdialogconfig.c` 的 `image-convert-profile-intent` / `-black-point-compensation`)。
+轉換在 `ThreadContext` 內以 `NO_CACHE` 的 `Transform` 平行處理分塊,一律帶 `COPY_ALPHA`;兩個命令都可 Undo,XCF/PNG 沿用上一步的描述檔保留。
+**16 位元轉換不用 Little CMS 的最佳化**(`NO_OPTIMIZE`):定點數矩陣對很寬的色域實測差約 1%(2×10^-2 以上),會抵消 16 位元的意義,代價是較慢。
+**未對齊 / 未做**:只支援 RGB 文件(灰階要灰階描述檔)與非線性的 8 / 16 位元整數文件(線性儲存與浮點文件的像素是線性值,要先把描述檔換成線性版本;
+`ConvertProfile` 對它們回 `NotAllowed`,`AssignProfile` 允許);不看選取、有浮動選取要先錨定;描述檔只驗證「是 RGB 的 ICC」;**顯示仍當作 sRGB**
+(轉到非 sRGB 的描述檔後畫面顏色與實際不符,第二段做顯示轉換);轉換在 `execute` 內同步執行,UI 要走 `submit`(背景)才不會卡畫面;
+沒有進度回報與取消。第二段:顯示轉換與軟校樣、View 選單開關、UI 的 Image › Color Management 對話方塊(指派 / 轉換)、`ConvertProfile` 的線性 / 浮點支援。
+
 ## 4. 建議順序與對話方塊的對應
 
 | 順序 | 內容 | 完成後對話方塊多出 |
