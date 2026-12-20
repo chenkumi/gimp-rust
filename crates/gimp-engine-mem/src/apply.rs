@@ -356,7 +356,42 @@ fn supports_float(cmd: &Command) -> bool {
 }
 
 /// 套用一個命令。文件層級命令(New/Open/Save/Export/Close)由引擎處理,不會走到這裡。
+/// 會把透明像素寫進圖層的運算:對沒有 Alpha 色版的圖層,事後要把結果變回不透明(見 `crop::make_opaque`)。
+fn may_leave_transparency(cmd: &Command) -> bool {
+    matches!(
+        cmd,
+        Command::Transform { .. }
+            | Command::Flip { .. }
+            | Command::ApplyFilter { .. }
+            | Command::Call(_)
+            | Command::Fill { .. }
+            | Command::FloatSelection { .. }
+            | Command::AnchorFloating { .. }
+            | Command::CancelFloating { .. }
+            | Command::FloatingToLayer { .. }
+    )
+}
+
+/// 執行一個命令。對沒有 Alpha 色版的圖層(GIMP 的圖層緩衝區沒有 alpha 分量),運算寫出的透明像素在這裡統一
+/// 處理:完全透明 = 背景色(清除、變形露出的邊緣、浮動選取剪掉的洞),其餘半透明的只是把 alpha 設成不透明
+/// (濾鏡邊緣的殘值)。GIMP 在各個運算裡各自處理,結果相同,只在半透明邊緣的顏色上可能差一點點。
 pub fn apply(work: &mut Work, cmd: Command, env: &Env<'_>) -> Result<CommandOutcome> {
+    let watch = may_leave_transparency(&cmd) && work.state.layers.iter().any(|l| !l.has_alpha);
+    let before: Vec<(LayerId, u64)> = if watch { work.state.layers.iter().filter(|l| !l.has_alpha).map(|l| (l.id, l.generation)).collect() } else { Vec::new() };
+    let out = apply_inner(work, cmd, env)?;
+    for (id, generation) in before {
+        let Some(l) = work.state.layer(id) else { continue };
+        if l.generation != generation && !l.has_alpha {
+            let px = color_px(work.state.format, work.state.light(), Rgba { a: 1.0, ..work.background });
+            // 世代號不變:運算已經換過了,浮動選取靠它判斷「圖層在浮動後有沒有被改過」。
+            let l = work.state.layers.iter_mut().find(|l| l.id == id).expect("just found");
+            crate::crop::make_opaque(l, &px);
+        }
+    }
+    Ok(out)
+}
+
+fn apply_inner(work: &mut Work, cmd: Command, env: &Env<'_>) -> Result<CommandOutcome> {
     if work.state.format.precision != gimp_engine::Precision::U8 && !supports_16_bit(&cmd) {
         return Err(EngineError::NotAllowed("this operation does not support 16-bit images yet".into()));
     }
@@ -521,7 +556,7 @@ pub fn apply(work: &mut Work, cmd: Command, env: &Env<'_>) -> Result<CommandOutc
             // 保留區(舊圖層座標):新圖層左上角對到舊圖層的 `-offset`。
             crate::crop::resize_layer(l, Rect::new(offset.x.saturating_neg(), offset.y.saturating_neg(), size.w, size.h));
             if let Some(px) = fill {
-                crate::crop::fill_missing(l, &px);
+                crate::crop::make_opaque(l, &px);
             }
             let after = l.doc_rect();
             work.mark_dirty(before);

@@ -102,11 +102,12 @@ pub fn resize_layer(layer: &mut Layer, keep: Rect) {
     layer.generation = crate::state::next_gen();
 }
 
-/// 沒有 Alpha 色版的圖層放大後,新增的區域(Alpha 為 0 的像素)填 `px`(一個不透明像素的儲存位元組)。
-/// 沒有 Alpha 色版的圖層本來就沒有透明像素,所以 Alpha 為 0 的就是新區域;未配置的分塊也補上。
-pub fn fill_missing(layer: &mut Layer, px: &[u8]) {
+/// 讓沒有 Alpha 色版的圖層變回不透明:Alpha 為 0 的像素填 `px`(一個不透明像素的儲存位元組,背景色),
+/// 其餘 Alpha 不到滿的把 Alpha 設成滿(顏色不動)。未配置的分塊(= 全透明)也補上。
+pub fn make_opaque(layer: &mut Layer, px: &[u8]) {
     let bpp = layer.bpp;
     let alpha = bpp / 4; // Alpha 是每個像素最後的 1/4 個位元組(8 位元 1 個、16 位元 2 個、浮點 4 個)
+    let full: &[u8] = &px[bpp - alpha..];
     let t = STORE_TILE as i32;
     let (w, h) = (layer.size.w as i32, layer.size.h as i32);
     for c in Layer::coords_in(layer.local_rect()) {
@@ -115,8 +116,11 @@ pub fn fill_missing(layer: &mut Layer, px: &[u8]) {
         for ly in 0..t.min(h - oy) {
             for lx in 0..t.min(w - ox) {
                 let i = ((ly * t + lx) as usize) * bpp;
-                if tile[i + bpp - alpha..i + bpp].iter().all(|&b| b == 0) {
+                let a = &mut tile[i + bpp - alpha..i + bpp];
+                if a.iter().all(|&b| b == 0) {
                     tile[i..i + bpp].copy_from_slice(px);
+                } else if *a != *full {
+                    a.copy_from_slice(full);
                 }
             }
         }

@@ -186,6 +186,7 @@ fn filling_with_transparent_clears_in_proportion_to_the_selection() {
     let e = MemEngine::new();
     let doc = new_doc(&e, 40, 20, Some(WHITE));
     let layer = e.document(doc).unwrap().layers[0].id;
+    e.execute(Command::AddAlphaChannel { doc, layer }).unwrap(); // Background 沒有 Alpha 色版時清除會填背景色
     select(&e, doc, Rect::new(10, 5, 20, 10));
     e.execute(Command::Select { doc, op: SelectionOp::Replace, shape: SelectionShape::Feather { radius: 4.0 } }).unwrap();
     e.execute(Command::Fill { doc, layer, color: Rgba { r: 0.0, g: 0.0, b: 0.0, a: 0.0 } }).unwrap();
@@ -286,4 +287,36 @@ fn add_and_remove_alpha_channel_round_trip_and_survive_xcf() {
     e.execute(Command::FlattenImage { doc, background: WHITE }).unwrap();
     let flat = e.document(doc).unwrap().layers[0].clone();
     assert!(!flat.has_alpha);
+}
+
+#[test]
+fn operations_never_leave_transparency_in_a_layer_without_alpha() {
+    let e = MemEngine::new();
+    e.set_background(BLUE);
+    let doc = new_doc(&e, 100, 100, Some(WHITE));
+    let layer = e.document(doc).unwrap().layers[0].id;
+    assert!(!has_alpha(&e, doc, layer));
+    // 縮小一半再轉 45 度:菱形外、外框內的角落填背景色(GIMP 變形時沒有 alpha 的圖層用背景色)。
+    let (c, s) = (std::f32::consts::FRAC_1_SQRT_2 * 0.5, std::f32::consts::FRAC_1_SQRT_2 * 0.5);
+    let m = [c, s, -s, c, 50.0 - 50.0 * c + 50.0 * s, 50.0 - 50.0 * s - 50.0 * c];
+    e.execute(Command::Transform { doc, layer, matrix: m, interpolation: gimp_engine::command::Interpolation::None }).unwrap();
+    assert_eq!(px(&e, doc, 50, 50), [255, 255, 255, 255], "the diamond keeps its pixels");
+    assert_eq!(px(&e, doc, 18, 18), [0, 0, 255, 255], "inside the bounding box, outside the diamond: background");
+    assert_eq!(px(&e, doc, 2, 2)[3], 0, "outside the layer there is simply no layer");
+    // 選取剪下(浮動選取)留下的洞是背景色;取消浮動就還原。
+    let doc2 = new_doc(&e, 40, 20, Some(WHITE));
+    let l2 = e.document(doc2).unwrap().layers[0].id;
+    select(&e, doc2, Rect::new(5, 5, 10, 10));
+    e.execute(Command::FloatSelection { doc: doc2, layer: l2 }).unwrap();
+    assert_eq!(px(&e, doc2, 20, 15), [255, 255, 255, 255]);
+    let flat = e.flatten(doc2).unwrap();
+    assert!(flat.data.chunks_exact(4).all(|p| p[3] == 255), "no transparent pixel anywhere");
+    // 濾鏡:模糊之後仍然不透明。
+    let mut call = gimp_engine::command::ProcedureCall::new("gimp:gaussian-blur");
+    call.args.push(("radius".into(), gimp_engine::Value::Float(6.0)));
+    e.execute(Command::Select { doc, op: SelectionOp::Replace, shape: SelectionShape::None }).unwrap();
+    e.execute(Command::ApplyFilter { doc, layer, filter: call, region: None }).unwrap();
+    let l = e.document(doc).unwrap().layers[0].clone();
+    let inside = px(&e, doc, l.offset.x.max(0) as u32 + 1, l.offset.y.max(0) as u32 + 1);
+    assert_eq!(inside[3], 255);
 }

@@ -602,6 +602,7 @@ fn resizing_the_canvas_to_nothing_is_refused() {
 fn the_offset_filter_wraps_the_layer_and_respects_the_selection() {
     let e = MemEngine::new();
     let (doc, layer) = new_doc(&e, 20, 4, Some(RED));
+    e.execute(Command::AddAlphaChannel { doc, layer }).unwrap(); // 沒有 Alpha 色版的圖層「透明」會填背景色
     select(&e, doc, SelectionOp::Replace, SelectionShape::Rect(Rect::new(0, 0, 5, 4)));
     e.execute(Command::Fill { doc, layer, color: BLUE }).unwrap();
     select(&e, doc, SelectionOp::Replace, SelectionShape::None);
