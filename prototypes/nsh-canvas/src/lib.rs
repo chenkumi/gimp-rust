@@ -501,13 +501,13 @@ fn request_close() {
     }
 }
 
-/// Closes one tab (asking first when it has unsaved changes); closing the last one closes the window.
+/// Closes one tab (asking first when it has unsaved changes); closing the last one leaves the program open without a document, as GIMP does.
 fn close_tab(index: usize) {
     let ws = workspace();
     if ws.tabs().get(index).is_some_and(|t| t.dirty) {
         ask_close(Some(index));
-    } else if !ws.close(index) {
-        nsh_core::element::desktop::quit();
+    } else {
+        ws.close(index);
     }
 }
 
@@ -515,9 +515,7 @@ fn confirm_close() {
     global::<CloseOpen>().set(CloseOpen(false));
     match global::<CloseTarget>().get().0 {
         Some(i) => {
-            if !workspace().close(i) {
-                nsh_core::element::desktop::quit();
-            }
+            workspace().close(i);
         }
         None => nsh_core::element::desktop::quit(),
     }

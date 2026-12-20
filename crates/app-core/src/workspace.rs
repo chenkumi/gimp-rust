@@ -29,7 +29,9 @@ pub struct Tab {
 
 impl Workspace {
     pub fn new(first: Session) -> Self {
-        Self(Arc::new(Inner { docs: Mutex::new(vec![first]), placeholder: None, active: AtomicUsize::new(0), epoch: AtomicU64::new(1) }))
+        // 關掉最後一份文件後,沒有文件可當 `active()`:備一個不顯示的空白文件頂著(同 `empty`)。
+        let placeholder = Session::new_blank((1, 1), Default::default(), Default::default(), None, gimp_engine::PixelFormat::RGBA8, gimp_engine::ColorSpace::SRGB, None);
+        Self(Arc::new(Inner { docs: Mutex::new(vec![first]), placeholder: Some(placeholder), active: AtomicUsize::new(0), epoch: AtomicU64::new(1) }))
     }
 
     /// 不開任何文件的集合;`placeholder` 只在沒有文件時充當 `active()`。第一次 `add` 之後它就不再出現。
@@ -94,16 +96,16 @@ impl Workspace {
         }
     }
 
-    /// 關閉一個分頁;回傳是否還有文件(最後一份關掉時留著它,呼叫端應該結束程式)。
+    /// 關閉一個分頁;`index` 不存在時回傳 `false`。關掉最後一份後集合是空的(程式照常開著,同 GIMP)。
     /// 關掉目前的分頁後,目前的換成右邊的(沒有就是左邊的)。
     pub fn close(&self, index: usize) -> bool {
         let mut docs = self.0.docs.lock().unwrap();
-        if docs.len() <= 1 || index >= docs.len() {
+        if index >= docs.len() {
             return false;
         }
         docs.remove(index);
         let active = self.0.active.load(Ordering::Relaxed);
-        let next = if index < active { active - 1 } else { active.min(docs.len() - 1) };
+        let next = if index < active { active - 1 } else { active.min(docs.len().saturating_sub(1)) };
         self.0.active.store(next, Ordering::Relaxed);
         self.0.epoch.fetch_add(1, Ordering::Relaxed);
         true

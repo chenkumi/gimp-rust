@@ -25,7 +25,7 @@ fn adding_a_tab_activates_it_and_bumps_the_epoch() {
 }
 
 #[test]
-fn closing_keeps_the_active_document_and_never_empties_the_workspace() {
+fn closing_keeps_the_active_document_and_may_empty_the_workspace() {
     let ws = Workspace::new(blank(10));
     ws.add(blank(20));
     ws.add(blank(30));
@@ -36,9 +36,13 @@ fn closing_keeps_the_active_document_and_never_empties_the_workspace() {
     // 關掉目前(最右)的分頁:換成左邊的。
     assert!(ws.close(1));
     assert_eq!(ws.active().image_size(), (20, 10));
-    // 最後一份不關,由呼叫端結束程式。
-    assert!(!ws.close(0));
-    assert_eq!(ws.len(), 1);
+    // 最後一份也可以關:集合變空、程式照常開著(同 GIMP),之後還能再開新的。
+    let e = ws.epoch();
+    assert!(ws.close(0));
+    assert!(ws.is_empty() && ws.epoch() > e);
+    assert!(!ws.close(0), "nothing left to close");
+    ws.add(blank(40));
+    assert_eq!((ws.len(), ws.active().image_size()), (1, (40, 10)));
 }
 
 #[test]
