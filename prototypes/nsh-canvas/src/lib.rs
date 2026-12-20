@@ -1390,7 +1390,7 @@ fn dropdown_with(open: Signal<bool>, trigger: impl IntoElement + 'static, entrie
                         run();
                         open.set(false);
                     })
-                    .child(view().w(px(14.0)).h(px(14.0)).child(when(move || checked(), || icon("check", 14.0))))
+                    .child(view().w(px(14.0)).h(px(14.0)).text_color(rgb(TEXT)).child(when(move || checked(), || icon("check", 14.0))))
                     .child(text(move || label.clone()).text_color(rgb(TEXT))),
             ),
             Entry::Sep => list.child(view().py(px(4.0)).child(view().h(px(1.0)).bg(rgb(BORDER)))),
