@@ -2745,10 +2745,12 @@ dependencies = [
  "gimp-engine",
  "nsh-base",
  "nsh-core",
+ "nsh-engine",
  "nsh-gpu",
  "nsh-platform-linux",
  "nsh-platform-macos",
  "nsh-platform-windows",
+ "nsh-testing",
  "serde_json",
 ]
 
@@ -2979,6 +2981,19 @@ dependencies = [
  "windows",
  "windows-core",
  "windows-numerics",
+]
+
+[[package]]
+name = "nsh-testing"
+version = "0.10.0"
+dependencies = [
+ "crossbeam-channel",
+ "log",
+ "nsh-core",
+ "nsh-engine",
+ "regex",
+ "ureq",
+ "url",
 ]
 
 [[package]]

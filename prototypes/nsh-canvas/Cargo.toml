@@ -25,5 +25,10 @@ nsh-platform-macos = { path = "D:/GitHub/nsh-main/crates/nsh-platform-macos" }
 [target.'cfg(target_os = "linux")'.dependencies]
 nsh-platform-linux = { path = "D:/GitHub/nsh-main/crates/nsh-platform-linux" }
 
+[dev-dependencies]
+# 無視窗的 UI 測試(`tests/`):以使用者的步驟操作 App。
+nsh-testing = { path = "D:/GitHub/nsh-main/crates/nsh-testing" }
+nsh-engine = { path = "D:/GitHub/nsh-main/crates/nsh-engine" }
+
 [profile.dev.package."*"]
 opt-level = 3
