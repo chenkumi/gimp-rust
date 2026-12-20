@@ -1,0 +1,65 @@
+//! Colors 選單的點運算經引擎(`ApplyFilter`):儲存編碼的轉換、選取遮罩與 Undo。
+//! 運算本身的數值在 `src/colorprocs.rs` 的單元測試。
+
+use gimp_engine::command::{ProcedureCall, SelectionOp, SelectionShape};
+use gimp_engine::{BlendSpace, ColorSpace, Command, DocId, Engine, LayerId, PixelFormat, Rect, Rgba, Size, Value};
+use gimp_engine_mem::MemEngine;
+
+fn doc(e: &MemEngine, color: Rgba) -> (DocId, LayerId) {
+    let doc = e
+        .execute(Command::NewDocument {
+            size: Size { w: 8, h: 4 },
+            format: PixelFormat::RGBA8,
+            color_space: ColorSpace::SRGB,
+            blend_space: BlendSpace::Perceptual,
+            background: Some(color),
+            resolution: Default::default(),
+            unit: Default::default(),
+            icc_profile: None,
+        })
+        .unwrap()
+        .created_docs[0];
+    (doc, e.document(doc).unwrap().layers[0].id)
+}
+
+fn px(e: &MemEngine, doc: DocId, x: u32, y: u32) -> [u8; 4] {
+    let flat = e.flatten(doc).unwrap();
+    let i = ((y * flat.size.w + x) * 4) as usize;
+    flat.data[i..i + 4].try_into().unwrap()
+}
+
+fn apply(e: &MemEngine, doc: DocId, layer: LayerId, name: &str, args: &[(&str, f64)]) {
+    let mut c = ProcedureCall::new(name);
+    c.args = args.iter().map(|(k, v)| (k.to_string(), Value::Float(*v))).collect();
+    e.execute(Command::ApplyFilter { doc, layer, filter: c, region: None }).unwrap();
+}
+
+#[test]
+fn threshold_and_posterize_work_on_the_stored_values() {
+    let e = MemEngine::new();
+    let (d, l) = doc(&e, Rgba { r: 0.5, g: 0.5, b: 0.5, a: 1.0 }); // 儲存 128
+    apply(&e, d, l, "gimp:threshold", &[]);
+    assert_eq!(px(&e, d, 3, 1), [255, 255, 255, 255], "128/255 >= 127/255");
+    e.undo(d).unwrap();
+    apply(&e, d, l, "gimp:threshold", &[("low", 200.0)]);
+    assert_eq!(px(&e, d, 3, 1), [0, 0, 0, 255]);
+    e.undo(d).unwrap();
+    apply(&e, d, l, "gimp:posterize", &[("levels", 2.0)]);
+    assert_eq!(px(&e, d, 3, 1), [255, 255, 255, 255]);
+}
+
+#[test]
+fn luminance_desaturate_computes_in_linear_light_and_respects_the_selection() {
+    let e = MemEngine::new();
+    let (d, l) = doc(&e, Rgba { r: 1.0, g: 0.0, b: 0.0, a: 1.0 });
+    e.execute(Command::Select { doc: d, op: SelectionOp::Replace, shape: SelectionShape::Rect(Rect::new(0, 0, 4, 4)) }).unwrap();
+    apply(&e, d, l, "gimp:desaturate", &[("mode", 3.0)]);
+    // 線性亮度 0.2126729 編碼回 sRGB ≈ 0.4953 → 126;選取外不動。
+    let p = px(&e, d, 1, 1);
+    assert!((p[0] as i32 - 126).abs() <= 1 && p[0] == p[1] && p[1] == p[2], "{p:?}");
+    assert_eq!(px(&e, d, 6, 1), [255, 0, 0, 255]);
+    // Luma 直接套在編碼值上:0.2126729 → 54。
+    e.undo(d).unwrap();
+    apply(&e, d, l, "gimp:desaturate", &[("mode", 1.0)]);
+    assert!((px(&e, d, 1, 1)[0] as i32 - 54).abs() <= 1);
+}

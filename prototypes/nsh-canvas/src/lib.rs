@@ -433,6 +433,10 @@ struct OffsetDraft {
     y: f64,
 }
 
+/// Values typed into the Colors menu fields, by `"<filter>.<parameter>"`; missing keys read as the filter's default.
+#[derive(Clone, Default, PartialEq)]
+struct ColorDraft(std::collections::BTreeMap<&'static str, f64>);
+
 /// Zoom of the view in percent (reported by the render thread).
 #[derive(Clone, Default, PartialEq)]
 struct ZoomPct(f32);
@@ -2867,6 +2871,114 @@ fn template_picker() -> impl IntoElement {
     popup(open, trigger, view().flex_row().gap(px(GAP)).child(categories).child(templates))
 }
 
+/// One Colors filter: parameter key, label, default and range (the same defaults and ranges as the engine procedure).
+type ColorParam = (&'static str, &'static str, f64, (f64, f64));
+
+fn color_value(filter: &'static str, key: &'static str, default: f64) -> f64 {
+    global::<ColorDraft>().get().0.get(&*format!("{filter}.{key}")).copied().unwrap_or(default)
+}
+
+/// Draft keys must be `&'static str`; the few `filter.key` strings are leaked once and reused.
+fn color_key(filter: &'static str, key: &'static str) -> &'static str {
+    thread_local!(static KEYS: RefCell<std::collections::BTreeMap<String, &'static str>> = RefCell::default());
+    KEYS.with(|k| *k.borrow_mut().entry(format!("{filter}.{key}")).or_insert_with(|| Box::leak(format!("{filter}.{key}").into_boxed_str())))
+}
+
+/// A submenu `label` with one field per parameter, optional extra entries (before the fields) and an Apply row.
+/// `choice` is a choice group (`color_choice`) whose key is sent along with the parameters.
+fn color_filter(label: &'static str, filter: &'static str, name: &'static str, params: &[ColorParam], choice: Option<(&'static str, Entry)>) -> Entry {
+    let mut entries: Vec<Entry> = choice.iter().map(|(_, e)| e.clone()).collect();
+    let choice_key = choice.map(|(k, _)| k);
+    for &(key, field, default, range) in params {
+        let k = color_key(filter, key);
+        entries.push(Entry::Field(
+            field,
+            Rc::new(move || global::<ColorDraft>().get().0.get(k).copied().unwrap_or(default)),
+            Rc::new(move |v| {
+                let mut d = global::<ColorDraft>().get();
+                d.0.insert(k, v);
+                global::<ColorDraft>().set(d);
+            }),
+            range,
+        ));
+    }
+    let params: Vec<ColorParam> = params.to_vec();
+    entries.push(Entry::Sep);
+    entries.push(entry("Apply", move || {
+        let mut args: Vec<_> = params.iter().map(|&(key, _, default, _)| (key, color_value(filter, key, default))).collect();
+        args.extend(choice_key.map(|key| (key, color_value(filter, key, 0.0))));
+        dispatch(Intent::ApplyProcedure { label, name, args });
+    }));
+    Entry::Sub(label.to_owned(), entries)
+}
+
+/// A radio-like group of choices stored in the draft as a number (e.g. Threshold's channel).
+fn color_choice(filter: &'static str, key: &'static str, default: f64, choices: &[(&str, f64)]) -> Entry {
+    let k = color_key(filter, key);
+    let items = choices
+        .iter()
+        .map(|&(label, v)| {
+            check_entry(
+                label,
+                move || global::<ColorDraft>().get().0.get(k).copied().unwrap_or(default) == v,
+                move || {
+                    let mut d = global::<ColorDraft>().get();
+                    d.0.insert(k, v);
+                    global::<ColorDraft>().set(d);
+                },
+            )
+        })
+        .collect();
+    Entry::Sub(key.to_owned(), items)
+}
+
+/// The Colors menu: GIMP's Colors filters that need no curve editor or histogram (see `colorprocs.rs` for what is not ported).
+fn colors_entries() -> Vec<Entry> {
+    let channel = [("Value", 0.0), ("Red", 1.0), ("Green", 2.0), ("Blue", 3.0), ("Alpha", 4.0), ("Luminance", 5.0), ("RGB", 6.0)];
+    let desaturate = [("Lightness (HSL)", 0.0), ("Luma", 1.0), ("Average (HSI Intensity)", 2.0), ("Luminance", 3.0), ("Value (HSV)", 4.0)];
+    vec![
+        color_filter(
+            "Brightness-Contrast",
+            "bc",
+            "gimp:brightness-contrast",
+            &[("brightness", "Brightness", 0.0, (-127.0, 127.0)), ("contrast", "Contrast", 0.0, (-127.0, 127.0))],
+            None,
+        ),
+        color_filter("Levels", "levels", "gimp:levels", &[
+            ("low-input", "Low input", 0.0, (0.0, 255.0)),
+            ("high-input", "High input", 255.0, (0.0, 255.0)),
+            ("gamma", "Gamma", 1.0, (0.1, 10.0)),
+            ("low-output", "Low output", 0.0, (0.0, 255.0)),
+            ("high-output", "High output", 255.0, (0.0, 255.0)),
+        ], None),
+        color_filter("Threshold", "threshold", "gimp:threshold", &[("low", "Low threshold", 127.0, (0.0, 255.0)), ("high", "High threshold", 255.0, (0.0, 255.0))], Some(("channel", color_choice("threshold", "channel", 0.0, &channel)))),
+        Entry::Sep,
+        color_filter("Hue-Saturation", "hs", "gimp:hue-saturation", &[
+            ("hue", "Hue", 0.0, (-180.0, 180.0)),
+            ("saturation", "Saturation", 0.0, (-100.0, 100.0)),
+            ("lightness", "Lightness", 0.0, (-100.0, 100.0)),
+            ("overlap", "Overlap", 0.0, (0.0, 100.0)),
+        ], None),
+        color_filter("Colorize", "colorize", "gimp:colorize", &[
+            ("hue", "Hue", 180.0, (0.0, 360.0)),
+            ("saturation", "Saturation", 50.0, (0.0, 100.0)),
+            ("lightness", "Lightness", 0.0, (-100.0, 100.0)),
+        ], None),
+        color_filter("Posterize", "posterize", "gimp:posterize", &[("levels", "Posterize levels", 3.0, (2.0, 256.0))], None),
+        Entry::Sep,
+        Entry::Sub(
+            "Desaturate".to_owned(),
+            desaturate
+                .iter()
+                .map(|&(label, mode)| {
+                    entry(label, move || dispatch(Intent::ApplyProcedure { label: "Desaturate", name: "gimp:desaturate", args: vec![("mode", mode)] }))
+                })
+                .collect(),
+        ),
+        intent_entry("Invert", Intent::Invert),
+    ]
+}
+
 /// The menu bar. Entries call the same intents the rest of the UI does.
 fn menu_bar() -> impl IntoElement {
     let title = |label: &'static str| {
@@ -3258,6 +3370,7 @@ fn menu_bar() -> impl IntoElement {
                 offset_entry("Offset, make transparent", app_core::OffsetEdge::Transparent),
             ]),
         ))
+        .child(native_dropdown(title("Colors"), needs_doc(colors_entries())))
         .child(native_dropdown(title("Filters"), needs_doc(vec![blur, intent_entry("Blur", Intent::Blur), intent_entry("Invert", Intent::Invert)])))
         .child(view().flex_1())
         .child(

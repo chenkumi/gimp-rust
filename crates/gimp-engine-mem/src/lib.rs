@@ -16,6 +16,7 @@ mod selection;
 mod composite;
 mod crop;
 mod imgxform;
+mod colorprocs;
 mod merge;
 mod linear;
 mod png_format;

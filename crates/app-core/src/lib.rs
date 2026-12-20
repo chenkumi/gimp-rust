@@ -177,6 +177,8 @@ pub enum Intent {
     Blur,
     /// Invert on the active layer, runs as a background task.
     Invert,
+    /// A Colors-menu filter (`gimp:threshold`, …) with numeric arguments on the active layer, runs as a background task.
+    ApplyProcedure { label: &'static str, name: &'static str, args: Vec<(&'static str, f64)> },
     /// Image > Canvas Size (GIMP's `gimp_image_resize` with no layer resizing): the new size, and where the old image's
     /// top left corner lands on it.
     ResizeCanvas { width: u32, height: u32, offset_x: i32, offset_y: i32 },
@@ -295,6 +297,7 @@ impl Intent {
             Intent::DuplicateLayer(_) => "duplicate-layer",
             Intent::Blur => "blur (background task)",
             Intent::Invert => "invert (background task)",
+            Intent::ApplyProcedure { .. } => "apply-procedure (background task)",
             Intent::ResizeCanvas { .. } => "resize-canvas",
             Intent::OffsetLayer { .. } => "offset-layer (background task)",
             Intent::CancelTask => "cancel-task",
@@ -1498,6 +1501,12 @@ impl Session {
                     ProcedureCall::new("gimp:invert")
                 };
                 let label = if matches!(intent, Intent::Blur) { "Blur" } else { "Invert" };
+                self.start_task(label, Command::ApplyFilter { doc, layer, filter, region: None }, name, t0);
+            }
+            Intent::ApplyProcedure { label, name: proc, args } => {
+                let Some(layer) = active else { return };
+                let mut filter = ProcedureCall::new(proc);
+                filter.args = args.into_iter().map(|(k, v)| (k.into(), Value::Float(v))).collect();
                 self.start_task(label, Command::ApplyFilter { doc, layer, filter, region: None }, name, t0);
             }
             Intent::ResizeCanvas { width, height, offset_x, offset_y } => {
