@@ -212,6 +212,8 @@ pub enum Intent {
     SetDisplayColor(gimp_engine::DisplayColor),
     /// Image > Color Management > Assign Color Profile (`None` discards it): one undo step, pixels untouched.
     AssignProfile(Option<Vec<u8>>),
+    /// Image > Color Management > Convert to Color Profile: a background task ("Converting color profile"), one undo step.
+    ConvertProfile { profile: Option<Vec<u8>>, intent: gimp_engine::RenderingIntent, black_point_compensation: bool },
     /// Cut the selected pixels of the active layer into a floating selection.
     FloatSelection,
     /// Merge the floating selection back into the layer it was cut from.
@@ -262,6 +264,7 @@ impl Intent {
             Intent::SnapToCanvas(_) => "snap-to-canvas",
             Intent::SetDisplayColor(_) => "set-display-color",
             Intent::AssignProfile(_) => "assign-profile",
+            Intent::ConvertProfile { .. } => "convert-profile",
             Intent::FloatSelection => "float-selection",
             Intent::AnchorFloating => "anchor-floating",
             Intent::CancelFloating => "cancel-floating",
@@ -1413,6 +1416,9 @@ impl Session {
             }
             Intent::SetDisplayColor(display) => sync(Command::SetDisplayColor { doc, display }),
             Intent::AssignProfile(profile) => sync(Command::AssignProfile { doc, profile }),
+            Intent::ConvertProfile { profile, intent, black_point_compensation } => {
+                self.start_task("Converting color profile", Command::ConvertProfile { doc, profile, intent, black_point_compensation }, name, t0);
+            }
             Intent::SelectAll => self.queue_select("Select All", SelectionShape::All),
             Intent::SelectNone => self.queue_select("Select None", SelectionShape::None),
             Intent::SelectInvert => self.queue_select("Invert Selection", SelectionShape::Invert),

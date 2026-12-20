@@ -249,7 +249,7 @@ perceptual、有黑點補償」與「軟校樣」,確認 API 有沒有、結果�
 (警告色是 Little CMS 預設的灰)。**實測**:軟校樣只有 LUT 型描述檔(CMYK 等)才有效果,矩陣型描述檔的校樣與沒校樣相同;測試用 Windows 內建的 RSWOP.icm(找不到就略過)。
 app-core 有 `Intent::SetDisplayColor` 與 `Intent::AssignProfile`。
 **未對齊 / 未做**:向作業系統取螢幕描述檔(`display-profile-from-gdk`);自訂色域警告色;灰階文件不經轉換;顯示轉換以 8 位元進行(F16/F32 先量化成 8 位元);
-`ConvertProfile` 沒有 Intent(要走背景工作);**NSH 的選單與對話方塊(View › Color Management、Image › Color Management、選描述檔檔案)還沒做**——需要檔案選取的做法,等功能做完的 UI 統一改版一起處理。
+`Intent::ConvertProfile` 走 `start_task`(背景、標籤「Converting color profile」),但轉換本身沒有進度與取消;**NSH 的選單與對話方塊(View › Color Management、Image › Color Management、選描述檔檔案)還沒做**——需要檔案選取的做法,等功能做完的 UI 統一改版一起處理。
 
 ## 4. 建議順序與對話方塊的對應
 

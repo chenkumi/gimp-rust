@@ -116,3 +116,35 @@ fn a_16_bit_document_opens_as_a_session() {
     let ws = Workspace::new(s);
     assert_eq!(ws.len(), 1, "the document is open");
 }
+
+#[test]
+fn converting_a_profile_runs_as_a_task_and_reports_a_bad_profile() {
+    use app_core::Intent;
+    let s = blank(10);
+    let wait = |s: &Session| {
+        for _ in 0..300 {
+            std::thread::sleep(std::time::Duration::from_millis(10));
+            s.pump();
+            if s.model().task.is_none() {
+                return;
+            }
+        }
+        panic!("the conversion did not finish");
+    };
+    let convert = |profile| Intent::ConvertProfile { profile, intent: Default::default(), black_point_compensation: true };
+    s.dispatch(convert(Some(vec![1, 2, 3])));
+    wait(&s);
+    assert!(s.model().message.is_some() && !s.model().dirty);
+    let dir = r"C:\Windows\System32\spool\drivers\color\";
+    if let Ok(srgb) = std::fs::read(format!("{dir}sRGB Color Space Profile.icm")) {
+        s.dispatch(convert(Some(srgb)));
+        wait(&s);
+        assert!(s.model().dirty, "a converted document has unsaved changes");
+    }
+    let Ok(wide) = std::fs::read(format!("{dir}RSWOP.icm")) else { return };
+    // 這是 CMYK 描述檔,RGB 文件要拒絕;錯誤走同一條訊息路徑。
+    let before = s.model().message.clone();
+    s.dispatch(convert(Some(wide)));
+    wait(&s);
+    assert!(s.model().message.is_some(), "{before:?}");
+}
