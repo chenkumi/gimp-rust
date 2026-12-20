@@ -2211,8 +2211,10 @@ fn display_dialog() -> impl IntoElement {
     };
     let content = panel()
         .min_w(px(420.0))
+        .child(text(|| "Display").text_color(rgb(MUTED)))
         .child(intents(|d| d.intent, |d, v| d.intent = v))
         .child(chip(|| "Black point compensation".into(), || display_pref(|d| d.bpc), || set_display(|d| d.bpc = !d.bpc)))
+        .child(text(|| "Soft-proofing").text_color(rgb(MUTED)))
         .child(intents(|d| d.proof_intent, |d, v| d.proof_intent = v))
         .child(view().flex_row().justify_end().child(chip(|| "Close".into(), || false, || global::<DisplayOpen>().set(DisplayOpen(false)))));
     overlay(|| global::<DisplayOpen>().get().0, content)
