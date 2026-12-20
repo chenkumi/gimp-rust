@@ -88,13 +88,13 @@ fn set_display(change: impl FnOnce(&mut DisplayPrefs)) {
     refresh_model();
 }
 
-/// Picks one ICC profile file and hands its bytes to `then`.
-fn pick_profile(title: &'static str, then: impl FnOnce(Vec<u8>) + 'static) {
+/// Picks one ICC profile file and hands its file name and bytes to `then`.
+fn pick_profile(title: &'static str, then: impl FnOnce(String, Vec<u8>) + 'static) {
     let _ = spawn(async move {
         let picked = FileDialog::new().title(title).button_label("Select").filter(FileFilter::new("ICC color profile", ["icc", "icm"])).open_file().await;
         match picked {
             Ok(Some(path)) => match std::fs::read(&path) {
-                Ok(bytes) => then(bytes),
+                Ok(bytes) => then(path.file_name().map_or_else(String::new, |n| n.to_string_lossy().into_owned()), bytes),
                 Err(e) => global::<FileStatus>().set(FileStatus(format!("Reading the profile failed: {}: {e}", path.display()))),
             },
             Ok(None) => {}
@@ -168,6 +168,24 @@ struct LayoutDraft {
 
 #[derive(Clone, Default, PartialEq)]
 struct SettingsOpen(bool);
+
+/// Image > Convert color profile: the target profile (name and bytes; `None` = built-in sRGB), intent and black point compensation.
+/// The defaults are GIMP's (`image-convert-profile-intent`, `image-convert-profile-black-point-compensation`).
+#[derive(Clone, PartialEq)]
+struct ConvertDraft {
+    profile: Option<(String, Vec<u8>)>,
+    intent: gimp_engine::RenderingIntent,
+    bpc: bool,
+}
+
+impl Default for ConvertDraft {
+    fn default() -> Self {
+        Self { profile: None, intent: Default::default(), bpc: true }
+    }
+}
+
+#[derive(Clone, Default, PartialEq)]
+struct ConvertOpen(bool);
 
 /// File > New fields. The size is kept in pixels; the fields show it in `unit` (a resolution change keeps the pixels,
 /// as GIMP's template editor does).
@@ -2131,6 +2149,59 @@ fn settings_dialog() -> impl IntoElement {
     overlay(|| global::<SettingsOpen>().get().0, content)
 }
 
+fn convert_dialog() -> impl IntoElement {
+    let edit = |f: fn(&mut ConvertDraft)| {
+        let mut d = global::<ConvertDraft>().get();
+        f(&mut d);
+        global::<ConvertDraft>().set(d);
+    };
+    let target = chip(
+        || global::<ConvertDraft>().get().profile.map_or("Built-in sRGB".to_owned(), |(name, _)| name),
+        || true,
+        || {
+            pick_profile("Convert to color profile", |name, bytes| {
+                let mut d = global::<ConvertDraft>().get();
+                d.profile = Some((name, bytes));
+                global::<ConvertDraft>().set(d);
+            })
+        },
+    );
+    let intent = |label: &'static str, value: gimp_engine::RenderingIntent| {
+        chip(move || label.into(), move || global::<ConvertDraft>().get().intent == value, move || {
+            let mut d = global::<ConvertDraft>().get();
+            d.intent = value;
+            global::<ConvertDraft>().set(d);
+        })
+    };
+    use gimp_engine::RenderingIntent as I;
+    let content = panel()
+        .min_w(px(420.0))
+        .child(target)
+        .child(
+            view()
+                .flex_row()
+                .gap(px(GAP))
+                .child(intent("Perceptual", I::Perceptual))
+                .child(intent("Relative colorimetric", I::RelativeColorimetric))
+                .child(intent("Saturation", I::Saturation))
+                .child(intent("Absolute colorimetric", I::AbsoluteColorimetric)),
+        )
+        .child(chip(|| "Black point compensation".into(), || global::<ConvertDraft>().get().bpc, move || edit(|d| d.bpc = !d.bpc)))
+        .child(
+            view()
+                .flex_row()
+                .justify_end()
+                .gap(px(GAP))
+                .child(chip(|| "Convert".into(), || false, || {
+                    let d = global::<ConvertDraft>().get();
+                    global::<ConvertOpen>().set(ConvertOpen(false));
+                    dispatch(Intent::ConvertProfile { profile: d.profile.map(|(_, b)| b), intent: d.intent, black_point_compensation: d.bpc });
+                }))
+                .child(chip(|| "Cancel".into(), || false, || global::<ConvertOpen>().set(ConvertOpen(false)))),
+        );
+    overlay(|| global::<ConvertOpen>().get().0, content)
+}
+
 /// File > New.
 fn draft() -> NewDraft {
     global::<NewDraft>().get()
@@ -2492,11 +2563,11 @@ fn menu_bar() -> impl IntoElement {
             global::<GridDraft>().set(GridDraft(None));
         }),
         Entry::Sep,
-        entry("Assign color profile…", || pick_profile("Assign color profile", |p| dispatch(Intent::AssignProfile(Some(p))))),
-        entry("Convert to color profile…", || {
-            pick_profile("Convert to color profile", |p| dispatch(Intent::ConvertProfile { profile: Some(p), intent: Default::default(), black_point_compensation: true }))
+        entry("Assign color profile…", || pick_profile("Assign color profile", |_, p| dispatch(Intent::AssignProfile(Some(p))))),
+        entry("Convert color profile…", || {
+            global::<ConvertDraft>().set(ConvertDraft::default());
+            global::<ConvertOpen>().set(ConvertOpen(true));
         }),
-        entry("Convert to built-in sRGB", || dispatch(Intent::ConvertProfile { profile: None, intent: Default::default(), black_point_compensation: true })),
         entry("Discard color profile", || dispatch(Intent::AssignProfile(None))),
     ];
     let offset_field = |label: &'static str, y: bool| {
@@ -2584,9 +2655,9 @@ fn menu_bar() -> impl IntoElement {
                 entry("Snap to canvas edges on / off", || dispatch(Intent::SnapToCanvas(!model().snap_to_canvas))),
                 entry("Snap to guides on / off", || dispatch(Intent::SnapToGuides(!model().snap_to_guides))),
                 Entry::Sep,
-                entry("Monitor profile…", || pick_profile("Monitor profile", |p| set_display(|d| d.monitor = Some(p)))),
+                entry("Monitor profile…", || pick_profile("Monitor profile", |_, p| set_display(|d| d.monitor = Some(p)))),
                 entry("Monitor profile: built-in sRGB", || set_display(|d| d.monitor = None)),
-                entry("Soft-proof profile…", || pick_profile("Soft-proof profile", |p| set_display(|d| (d.proof, d.soft_proof) = (Some(p), true)))),
+                entry("Soft-proof profile…", || pick_profile("Soft-proof profile", |_, p| set_display(|d| (d.proof, d.soft_proof) = (Some(p), true)))),
                 entry("Soft-proofing on / off", || set_display(|d| d.soft_proof = !d.soft_proof)),
                 entry("Mark out of gamut colors on / off", || set_display(|d| d.gamut_check = !d.gamut_check)),
             ],
@@ -2876,6 +2947,7 @@ pub fn App() -> impl IntoElement {
             .child(status_bar())
             .child(close_dialog())
             .child(settings_dialog())
+            .child(convert_dialog())
             .child(new_dialog())
     })
 }

@@ -253,10 +253,10 @@ F32 用 `RGBA_FLT`(約 320 ns/像素,背景工作內可接受),F16 轉完再量�
 (警告色是 Little CMS 預設的灰)。**實測**:軟校樣只有 LUT 型描述檔(CMYK 等)才有效果,矩陣型描述檔的校樣與沒校樣相同;測試用 Windows 內建的 RSWOP.icm(找不到就略過)。
 app-core 有 `Intent::SetDisplayColor` 與 `Intent::AssignProfile`。
 **未對齊 / 未做**:向作業系統取螢幕描述檔(`display-profile-from-gdk`);自訂色域警告色;灰階文件不經轉換;顯示轉換以 8 位元進行(F16/F32 先量化成 8 位元);
-`Intent::ConvertProfile` 走 `start_task`(背景、標籤「Converting color profile」),轉換回報進度(每 16 個分塊一次)並可取消(全部轉完才寫回,取消時文件原封不動);**NSH 選單(已加,未經人工操作驗證)**:Image 選單末段「Assign color profile…」「Convert to color profile…」(用 `FileDialog` 選 .icc / .icm;轉換用相對比色、黑點補償開)、
-「Convert to built-in sRGB」「Discard color profile」;View 選單末段「Monitor profile…」「Monitor profile: built-in sRGB」「Soft-proof profile…」「Soft-proofing on / off」
+`Intent::ConvertProfile` 走 `start_task`(背景、標籤「Converting color profile」),轉換回報進度(每 16 個分塊一次)並可取消(全部轉完才寫回,取消時文件原封不動);**NSH 選單(已加,未經人工操作驗證)**:Image 選單末段「Assign color profile…」「Convert color profile…」(對話方塊:目標描述檔〔預設內建 sRGB,按下以選 .icc / .icm〕、四種顯色對應目標、黑點補償;預設相對比色、補償開)、
+「Discard color profile」;View 選單末段「Monitor profile…」「Monitor profile: built-in sRGB」「Soft-proof profile…」「Soft-proofing on / off」
 「Mark out of gamut colors on / off」。顯示設定是全應用共用(`DISPLAY`,像 GIMP 放在偏好設定),變更時套用到所有分頁、新文件開啟時也套用。
-**未做**:轉換的顯色對應目標與黑點補償選項(目前固定預設值,需要對話方塊)、顯示的顯色對應目標選項、目前用了哪個描述檔的顯示、選單項目的勾選狀態。
+**未做**:顯示(螢幕)的顯色對應目標與黑點補償選項、目前用了哪個描述檔的顯示、選單項目的勾選狀態。
 
 ## 4. 建議順序與對話方塊的對應
 
