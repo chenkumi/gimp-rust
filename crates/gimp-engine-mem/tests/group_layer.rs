@@ -389,3 +389,32 @@ fn fill_paints_the_group_mask_when_the_mask_is_the_edit_target() {
     e.execute(Command::SetMaskState { doc: d, layer: g, show: None, edit: Some(false), apply: None }).unwrap();
     assert!(e.execute(Command::Fill { doc: d, layer: g, color: RED }).is_err());
 }
+
+#[test]
+fn merge_visible_and_flatten_keep_what_a_pass_through_group_does_with_the_layers_below() {
+    use gimp_engine::command::MergeType;
+    use gimp_engine::BlendMode;
+    let build = || {
+        let e = MemEngine::new();
+        let d = doc(&e);
+        let bg = e.document(d).unwrap().layers[0].id;
+        fill(&e, d, bg, RED);
+        let g = add(&e, d, "Group", LayerKind::Group, LayerPosition::Top);
+        let child = add(&e, d, "Blue", LayerKind::Raster, LayerPosition::IntoGroup(g));
+        fill(&e, d, child, BLUE);
+        set(&e, d, child, LayerPatch { blend: Some(BlendMode::Multiply), ..Default::default() });
+        set(&e, d, g, LayerPatch { blend: Some(BlendMode::PassThrough), ..Default::default() });
+        // Half opaque so the group is not simply expanded into its children.
+        set(&e, d, g, LayerPatch { opacity: Some(0.5), ..Default::default() });
+        (e, d)
+    };
+    let (e, d) = build();
+    let shown = flat_px(&e, d);
+    assert!(near(shown, [128, 0, 0]), "{shown:?}");
+    e.execute(Command::MergeVisibleLayers { doc: d, merge: MergeType::ExpandAsNecessary, discard_invisible: false }).unwrap();
+    assert_eq!(e.document(d).unwrap().layers.len(), 1);
+    assert!(near(flat_px(&e, d), shown), "merged: {:?}", flat_px(&e, d));
+    let (e, d) = build();
+    e.execute(Command::FlattenImage { doc: d, background: Rgba { r: 1.0, g: 1.0, b: 1.0, a: 1.0 } }).unwrap();
+    assert!(near(flat_px(&e, d), shown), "flattened: {:?}", flat_px(&e, d));
+}

@@ -13,7 +13,9 @@
 //!   GIMP 是在 GEGL 的浮點管線合成,8 位元結果可能與我們差一個色階。
 //! - Flatten 的結果沒有「不帶 Alpha 色版」的型態:圖層仍是 RGBA,但因為墊了不透明的背景色,每個像素的 Alpha 都是 255。
 //! - *Open as Layers* 不做色彩描述檔轉換(GIMP 會把來源轉到影像的描述檔),所以來源的像素格式與儲存的編碼(線性或 sRGB)必須與影像相同;混合空間不同無妨(圖層會跟著影像的混合空間)。
-//! - 效果堆疊、圖層遮罩、群組圖層、Pass-through 模式:引擎還沒有,不處理。
+//! - *Merge Visible* 與 *Flatten* 的穿透群組照 `gimp_image_merge_layers` 的 mode node:內容與下方圖層混合(合成用顯示的投影);
+//!   *Merge Down* 則與 GIMP 一樣拒絕穿透群組。合併結果的範圍用群組的邊界,GIMP 用 mode node 的 bounding box。
+//! - 效果堆疊:引擎還沒有,不處理。
 
 use gimp_engine::command::{LayerPosition, MergeType};
 use gimp_engine::{CommandOutcome, DocId, EngineError, LayerId, Point, Rect, Result, Rgba, Size};
@@ -139,19 +141,18 @@ pub fn merge_down(work: &mut Work, doc: DocId, layer: LayerId, out: &mut Command
 /// 在下方還有圖層時看起來會算到更下面;這裡採「原位」,未與 GIMP 實測核對。
 pub fn merge_visible(work: &mut Work, merge: MergeType, discard_invisible: bool, out: &mut CommandOutcome) -> Result<()> {
     check_supported(&work.state)?;
-    // 只合併最上層(`merge_active_group` = FALSE);群組當成一個圖層,先原地換成合成後的圖層。
-    let groups: Vec<LayerId> = work.state.layers.iter().filter(|l| l.parent.is_none() && l.visible && l.kind == gimp_engine::LayerKind::Group).map(|l| l.id).collect();
-    for id in groups {
-        let idx = work.state.index_of(id).expect("listed");
-        collapse_group(work, idx);
-    }
+    // 只合併最上層(`merge_active_group` = FALSE);群組當成一個圖層。穿透群組的內容會跟下方的圖層混合
+    // (GIMP 的 `gimp_image_merge_layers` 取群組的 mode node,連同下方姊妹圖層一起合成),所以合成用投影後的狀態
+    // (與顯示相同:穿透群組不隔離),移除的圖層則照原本的最上層可見圖層。
+    let proj = work.state.projected().into_owned();
     let st = &work.state;
     let visible: Vec<&Layer> = st.layers.iter().rev().filter(|l| l.parent.is_none() && l.visible && l.floating_of.is_none()).collect();
     let Some(bottom) = visible.first() else {
         return Err(EngineError::NotAllowed("There are no visible layers to merge.".into()));
     };
+    let composed: Vec<&Layer> = proj.layers.iter().rev().filter(|l| l.parent.is_none() && l.visible && l.floating_of.is_none()).collect();
     let mut all: Option<Rect> = None;
-    for l in &visible {
+    for l in &composed {
         all = union(all, l.doc_rect());
     }
     let canvas = Rect::new(0, 0, st.size.w, st.size.h);
@@ -162,6 +163,7 @@ pub fn merge_visible(work: &mut Work, merge: MergeType, discard_invisible: bool,
     };
     let rect = rect.filter(|r| !r.is_empty()).ok_or_else(|| EngineError::NotAllowed("there is nothing to merge".into()))?;
     let ids: Vec<LayerId> = visible.iter().map(|l| l.id).collect();
+    let composed_ids: Vec<LayerId> = composed.iter().map(|l| l.id).collect();
     let (name, bottom_idx) = (bottom.name.clone(), st.index_of(bottom.id).expect("a listed layer"));
     // 要拿掉的圖層:合併的、(要求時)看不見的最上層圖層,以及被拿掉的群組的後代。
     let mut gone: Vec<LayerId> = Vec::new();
@@ -174,7 +176,7 @@ pub fn merge_visible(work: &mut Work, merge: MergeType, discard_invisible: bool,
     let drops = |l: &Layer| gone.contains(&l.id);
     let above = st.layers[..bottom_idx].iter().filter(|l| !drops(l)).count();
     let id = work.new_layer_id();
-    let merged = compose(&work.state, &ids, rect, None, name, id);
+    let merged = compose(&proj, &composed_ids, rect, None, name, id);
     let dropped: Vec<Rect> = work.state.layers.iter().filter(|l| drops(l)).map(|l| l.doc_rect()).collect();
     dropped.into_iter().for_each(|r| work.mark_dirty(r));
     work.state.layers.retain(|l| !gone.contains(&l.id));
@@ -217,7 +219,7 @@ pub fn flatten_image(work: &mut Work, background: Rgba, out: &mut CommandOutcome
     check_supported(&work.state)?;
     // 群組先各自合成成一個圖層(整平之後本來就沒有結構了)。
     if work.state.has_groups() {
-        let layers = work.state.projected_with(false).into_owned().layers;
+        let layers = work.state.projected().into_owned().layers;
         work.state.layers = layers;
     }
     let st = &work.state;
