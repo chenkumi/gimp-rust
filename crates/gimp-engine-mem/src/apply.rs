@@ -220,6 +220,8 @@ fn shape_label(shape: &SelectionShape) -> &'static str {
 pub fn label_of(cmd: &Command) -> String {
     match cmd {
         Command::AddLayer { .. } => "Add Layer",
+        Command::AddTextLayer { .. } => "Add Text Layer",
+        Command::SetText { .. } => "Edit Text",
         Command::RemoveLayer { .. } => "Remove Layer",
         Command::DuplicateLayer { .. } => "Duplicate Layer",
         Command::MoveLayer { .. } => "Move Layer",
@@ -313,6 +315,8 @@ pub fn label_of(cmd: &Command) -> String {
 fn supports_16_bit(cmd: &Command) -> bool {
     match cmd {
         Command::AddLayer { .. }
+        | Command::AddTextLayer { .. }
+        | Command::SetText { .. }
         | Command::SetLayerMask { .. }
         | Command::ApplyLayerMask { .. }
         | Command::SetMaskState { .. }
@@ -514,6 +518,48 @@ fn apply_inner(work: &mut Work, cmd: Command, env: &Env<'_>) -> Result<CommandOu
             out.created_layers.push(layer.id);
             work.state.active = Some(layer.id);
             work.insert_at(layer, at, env.doc)?;
+            work.mark_structure();
+        }
+        Command::AddTextLayer { text, at, .. } => {
+            let r = crate::text::render(&text)?;
+            let name: String = text.text.lines().next().unwrap_or("Text").chars().take(48).collect();
+            let (format, light) = (work.state.format, work.state.light());
+            let mut layer = Layer::new(work.new_layer_id(), name, r.size).with_format(format, light);
+            layer.kind = LayerKind::Text;
+            layer.offset = at;
+            crate::text::paint(&mut layer, &r, text.color, format, light);
+            layer.text = Some(std::sync::Arc::new(text));
+            out.created_layers.push(layer.id);
+            // GIMP 把新圖層放在目前圖層的上面。
+            let position = match work.state.active.filter(|&a| work.state.index_of(a).is_some()) {
+                Some(above) => gimp_engine::command::LayerPosition::Above(above),
+                None => gimp_engine::command::LayerPosition::Top,
+            };
+            work.state.active = Some(layer.id);
+            work.mark_dirty(layer.doc_rect());
+            work.insert_at(layer, position, env.doc)?;
+            work.mark_structure();
+        }
+        Command::SetText { layer, text, .. } => {
+            let (format, light) = (work.state.format, work.state.light());
+            let before = {
+                let l = work.layer(layer, env.doc)?;
+                if l.text.is_none() {
+                    return Err(EngineError::NotAllowed("the layer is not a text layer".into()));
+                }
+                if l.locked {
+                    return Err(EngineError::NotAllowed("layer is locked".into()));
+                }
+                l.doc_rect()
+            };
+            let r = crate::text::render(&text)?;
+            let l = work.state.layer_mut(layer).expect("checked");
+            crate::text::paint(l, &r, text.color, format, light);
+            l.name = text.text.lines().next().unwrap_or("Text").chars().take(48).collect();
+            l.text = Some(std::sync::Arc::new(text));
+            let after = l.doc_rect();
+            work.mark_dirty(before);
+            work.mark_dirty(after);
             work.mark_structure();
         }
         Command::RemoveLayer { layer, .. } => {

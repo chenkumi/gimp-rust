@@ -75,6 +75,8 @@ pub struct Layer {
     pub float_origin: Option<Arc<FloatOrigin>>,
     /// 圖層遮罩(見 `layermask.rs`)。
     pub mask: Option<LayerMask>,
+    /// 文字圖層的內容(`kind == Text`),見 `text.rs`。
+    pub text: Option<Arc<gimp_engine::TextParams>>,
 }
 
 /// 圖層遮罩:8 位元灰階,稀疏分塊(沒配置的分塊 = 0)。
@@ -155,6 +157,7 @@ impl Layer {
             floating_of: None,
             float_origin: None,
             mask: None,
+            text: None,
         }
     }
 
@@ -217,6 +220,7 @@ impl Layer {
             effects: self.effects.clone(),
             floating: self.floating_of.is_some(),
             children: Vec::new(),
+            text: self.text.clone(),
         }
     }
 }

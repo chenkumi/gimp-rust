@@ -1,0 +1,77 @@
+//! The Text tool through `Session`: a click puts a text layer, the panel's text and the options restyle it.
+
+use app_core::tool::builtin::text_tool::TEXT;
+use app_core::tool::{Button, RawPointer, ToolId};
+use app_core::Intent;
+use gimp_engine::{ColorSpace, PixelFormat, Resolution, Rgba, Unit, Value};
+
+fn blank() -> app_core::Session {
+    let white = Rgba { r: 1.0, g: 1.0, b: 1.0, a: 1.0 };
+    app_core::Session::new_blank((400, 300), Resolution::default(), Unit::Pixel, Some(white), PixelFormat::RGBA8, ColorSpace::SRGB, None)
+}
+
+fn settle(s: &app_core::Session) {
+    let t = std::time::Instant::now();
+    loop {
+        s.host().executor().flush();
+        s.pump();
+        if s.model().task.is_none() && s.host().executor().in_flight() == 0 {
+            return;
+        }
+        assert!(t.elapsed().as_secs() < 10, "the task did not finish");
+    }
+}
+
+fn click(s: &app_core::Session, p: (f32, f32), n: u64) {
+    s.pointer_down(&RawPointer::mouse(p.0, p.1, n * 2_000_000), Button::Primary);
+    s.pointer_up(&RawPointer::mouse(p.0, p.1, n * 2_000_000 + 30_000), Button::Primary);
+    settle(s);
+}
+
+fn active_text(s: &app_core::Session) -> Option<String> {
+    s.model().layers.iter().find(|l| l.active).and_then(|l| l.text.as_ref().map(|t| t.text.clone()))
+}
+
+#[test]
+fn a_click_starts_a_text_layer_and_a_click_inside_it_does_not_start_another() {
+    let s = blank();
+    s.set_tool(&ToolId::new(TEXT));
+    click(&s, (50.0, 60.0), 1);
+    let m = s.model();
+    assert_eq!(m.layers.len(), 2);
+    let layer = m.layers.iter().find(|l| l.active).unwrap();
+    assert_eq!((layer.offset.x, layer.offset.y), (50, 60));
+    assert_eq!(active_text(&s).as_deref(), Some("Text"));
+    // Foreground colour (black by default) and the default size.
+    let t = layer.text.as_ref().unwrap();
+    assert_eq!((t.size, t.color.r), (24.0, 0.0));
+    click(&s, (55.0, 70.0), 2);
+    assert_eq!(s.model().layers.len(), 2, "inside the active text layer: keeps editing it");
+    click(&s, (250.0, 200.0), 3);
+    assert_eq!(s.model().layers.len(), 3);
+}
+
+#[test]
+fn the_panel_text_and_the_options_restyle_the_active_text_layer() {
+    let s = blank();
+    s.set_tool(&ToolId::new(TEXT));
+    click(&s, (10.0, 10.0), 1);
+    let before = s.model().layers.iter().find(|l| l.active).unwrap().size;
+    s.dispatch(Intent::SetLayerText("A much longer line of text".into()));
+    settle(&s);
+    assert_eq!(active_text(&s).as_deref(), Some("A much longer line of text"));
+    assert_eq!(s.model().undo_label.as_deref(), Some("Edit Text"));
+    let wide = s.model().layers.iter().find(|l| l.active).unwrap().size;
+    assert!(wide.w > before.w * 3, "{wide:?} {before:?}");
+    // A bigger size from the options redraws the layer; the text stays.
+    s.set_tool_option("font-size", Value::Float(48.0));
+    settle(&s);
+    let m = s.model();
+    let big = m.layers.iter().find(|l| l.active).unwrap();
+    assert_eq!(big.text.as_ref().unwrap().size, 48.0);
+    assert!(big.size.w > wide.w + wide.w / 2, "{:?} {wide:?}", big.size);
+    // Another font name restyles it too; an unknown family falls back to the system's sans-serif.
+    s.dispatch(Intent::SelectFont("Serif".into()));
+    settle(&s);
+    assert_eq!(s.model().layers.iter().find(|l| l.active).unwrap().text.as_ref().unwrap().font, "Serif");
+}

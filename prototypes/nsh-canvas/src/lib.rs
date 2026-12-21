@@ -18,7 +18,7 @@ use std::time::{Duration, Instant};
 
 use app_core::tool::action::clamp_pan;
 use app_core::tool::builtin::magnify::MAGNIFY;
-use app_core::tool::builtin::{bucket_fill, color_picker, crop_tool, flip_tool, free_select, gradient, magnify, move_tool, paint, path_tool, select, transform_tool};
+use app_core::tool::builtin::{bucket_fill, color_picker, crop_tool, flip_tool, free_select, gradient, magnify, move_tool, paint, path_tool, select, text_tool, transform_tool};
 use app_core::tool::{ToolId, ViewAction};
 use app_core::{Intent, LayerRow, Model, Scenario, Session, StabilizerKind, Tab, Viewport, Workspace, image_size_from_env};
 use icons::icon;
@@ -507,15 +507,15 @@ fn no_document() -> bool {
 /// The tools that paint with the colours: their panel has a Color tab next to Settings.
 fn uses_color() -> bool {
     !global::<Hand>().get().0
-        && model().tool_id.as_ref().is_some_and(|t| matches!(t.0.as_str(), paint::PAINTBRUSH | paint::PENCIL | bucket_fill::BUCKET_FILL | gradient::GRADIENT | color_picker::COLOR_PICKER))
+        && model().tool_id.as_ref().is_some_and(|t| matches!(t.0.as_str(), paint::PAINTBRUSH | paint::PENCIL | bucket_fill::BUCKET_FILL | gradient::GRADIENT | text_tool::TEXT | color_picker::COLOR_PICKER))
 }
 
 /// The tool each toolbox group last showed (index into its tools).
 #[derive(Clone, Default, PartialEq)]
-struct Recent([usize; 14]);
+struct Recent([usize; 15]);
 
 /// Toolbox groups: one button each, showing the tool used last; the property bar's first slot switches within a group.
-const GROUPS: [&[&str]; 14] = [
+const GROUPS: [&[&str]; 15] = [
     // Fixed shapes (rectangle, ellipse; later polygon and the like), then the region selects (wand, by colour; later others).
     &[select::RECT_SELECT, select::ELLIPSE_SELECT, free_select::FREE_SELECT],
     &[select::FUZZY_SELECT, select::BY_COLOR_SELECT],
@@ -529,6 +529,7 @@ const GROUPS: [&[&str]; 14] = [
     &[paint::ERASER],
     &[bucket_fill::BUCKET_FILL, gradient::GRADIENT],
     &[path_tool::PATH],
+    &[text_tool::TEXT],
     &[color_picker::COLOR_PICKER],
     &[magnify::MAGNIFY],
 ];
@@ -551,6 +552,7 @@ fn tool_icon(id: &str) -> &'static str {
         bucket_fill::BUCKET_FILL => "bucket",
         gradient::GRADIENT => "gradient",
         path_tool::PATH => "path",
+        text_tool::TEXT => "text",
         color_picker::COLOR_PICKER => "picker",
         _ => "zoom",
     }
@@ -1212,6 +1214,30 @@ const PALETTE: [u32; 20] = [
     0x22b14c, 0xb5e61d, 0x00a2e8, 0x99d9ea, 0x3f48cc, 0x7092be, 0xa349a4, 0xc8bfe7, 0xffaec9, 0xefe4b0,
 ];
 
+/// The text of the active text layer, `None` when the active layer is not one.
+fn active_text() -> Option<String> {
+    model().layers.iter().find(|l| l.active).and_then(|l| l.text.as_ref().map(|t| t.text.clone()))
+}
+
+/// The Text tool's text: typed into this input and applied to the layer as it changes (the engine merges the steps of one
+/// editing run into one undo step).
+fn text_input() -> impl IntoElement {
+    nsh_core::element::input()
+        .placeholder("Layer text")
+        .multiline(true)
+        .value(|| active_text().unwrap_or_default())
+        .on_change(|t: &str| dispatch(Intent::SetLayerText(t.to_owned())))
+        .on_focus(|| global::<ChooserOpen>().set(ChooserOpen(true)))
+        .on_blur(|| global::<ChooserOpen>().set(ChooserOpen(false)))
+        .w_full()
+        .min_h(px(FIELD_H * 2.0))
+        .p_2()
+        .bg(rgb(BTN))
+        .border_1()
+        .border_color(rgb(BORDER))
+        .text_color(rgb(TEXT))
+}
+
 /// The Color tab: saturation / brightness area with the hue slider, the common colours, the two colours with a hex field
 /// and the picker, and the alpha. It edits the foreground colour, or the background after pressing that swatch. The alpha
 /// belongs to the colour (painting multiplies it with the brush), so the painting tools have no opacity option of their own.
@@ -1332,6 +1358,7 @@ fn settings_panel(labels: Rc<HashMap<String, String>>) -> impl IntoElement {
         .child(when(|| global::<Hand>().get().0, || text(|| "Pan").text_color(rgb(TEXT))))
         .child(tool_switcher(labels))
         .child(when(|| !global::<Hand>().get().0 && model().has_brush, brush_fields))
+        .child(when(|| !global::<Hand>().get().0 && active_text().is_some() && model().tool_id.as_ref().is_some_and(|t| t.0 == text_tool::TEXT), text_input))
         .child(view().flex_col().gap(px(GAP)).child(each(
             || if global::<Hand>().get().0 { vec![] } else { model().tool_options },
             |o: &app_core::OptionRow| o.name.clone(),

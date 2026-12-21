@@ -1,0 +1,103 @@
+//! 文字圖層:新增、改文字、Undo、複製與位置(排版細節見 `src/text.rs` 的測試)。
+
+use gimp_engine::{BlendSpace, ColorSpace, Command, DocId, Engine, LayerKind, PixelFormat, Point, Rect, Rgba, Size, TextParams};
+use gimp_engine_mem::MemEngine;
+
+fn doc(e: &MemEngine) -> DocId {
+    e.execute(Command::NewDocument {
+        size: Size { w: 300, h: 200 },
+        format: PixelFormat::RGBA8,
+        color_space: ColorSpace::SRGB,
+        blend_space: BlendSpace::Perceptual,
+        background: Some(Rgba { r: 1.0, g: 1.0, b: 1.0, a: 1.0 }),
+        resolution: Default::default(),
+        unit: Default::default(),
+        icc_profile: None,
+    })
+    .unwrap()
+    .created_docs[0]
+}
+
+fn text(s: &str) -> TextParams {
+    TextParams { text: s.into(), size: 40.0, color: Rgba { r: 1.0, g: 0.0, b: 0.0, a: 1.0 }, ..Default::default() }
+}
+
+#[test]
+fn a_text_layer_is_added_above_the_active_layer_with_the_text_drawn() {
+    let e = MemEngine::new();
+    let d = doc(&e);
+    let out = e.execute(Command::AddTextLayer { doc: d, text: text("Hello\nworld"), at: Point { x: 20, y: 30 } }).expect("a system font is needed");
+    let id = out.created_layers[0];
+    let info = e.document(d).unwrap();
+    let layer = info.layers.iter().find(|l| l.id == id).unwrap();
+    assert_eq!((layer.kind.clone(), layer.name.as_str(), layer.offset), (LayerKind::Text, "Hello", Point { x: 20, y: 30 }));
+    assert_eq!(info.active_layer, Some(id));
+    assert_eq!(info.layers[0].id, id, "above the background");
+    assert_eq!(layer.text.as_ref().unwrap().text, "Hello\nworld");
+    // 像素是文字顏色(紅),其餘透明。
+    let (px, _) = e.read_layer(d, id, Rect::new(0, 0, layer.size.w, layer.size.h)).unwrap();
+    let red = px.data.chunks_exact(4).filter(|p| p[0] > 200 && p[1] < 60 && p[3] > 200).count();
+    let clear = px.data.chunks_exact(4).filter(|p| p[3] == 0).count();
+    assert!(red > 100 && clear > red, "{red} {clear}");
+    assert!(e.undo_state(d).unwrap().steps.last().unwrap().label == "Add Text Layer");
+}
+
+#[test]
+fn editing_the_text_redraws_the_layer_in_place_and_undo_restores_it() {
+    let e = MemEngine::new();
+    let d = doc(&e);
+    let out = e.execute(Command::AddTextLayer { doc: d, text: text("Hi"), at: Point { x: 5, y: 6 } }).expect("a system font is needed");
+    let id = out.created_layers[0];
+    let before = e.document(d).unwrap().layers[0].size;
+    e.execute(Command::SetText { doc: d, layer: id, text: text("Hi there, a longer line") }).unwrap();
+    let info = e.document(d).unwrap();
+    let layer = &info.layers[0];
+    assert!(layer.size.w > before.w * 3, "{:?} vs {before:?}", layer.size);
+    assert_eq!((layer.offset, layer.name.as_str()), (Point { x: 5, y: 6 }, "Hi there, a longer line"));
+    e.undo(d).unwrap();
+    let back = &e.document(d).unwrap().layers[0];
+    assert_eq!((back.size, back.text.as_ref().unwrap().text.as_str()), (before, "Hi"));
+}
+
+#[test]
+fn bad_text_is_refused_and_only_text_layers_can_be_edited() {
+    let e = MemEngine::new();
+    let d = doc(&e);
+    assert!(e.execute(Command::AddTextLayer { doc: d, text: text("  "), at: Point { x: 0, y: 0 } }).is_err());
+    let background = e.document(d).unwrap().layers[0].id;
+    assert!(e.execute(Command::SetText { doc: d, layer: background, text: text("x") }).is_err());
+    assert_eq!(e.document(d).unwrap().layers.len(), 1);
+}
+
+#[test]
+fn a_duplicated_text_layer_keeps_its_text() {
+    let e = MemEngine::new();
+    let d = doc(&e);
+    let out = e.execute(Command::AddTextLayer { doc: d, text: text("Copy me"), at: Point { x: 0, y: 0 } }).expect("a system font is needed");
+    e.execute(Command::DuplicateLayer { doc: d, layer: out.created_layers[0] }).unwrap();
+    let info = e.document(d).unwrap();
+    assert!(info.layers[0].text.is_some() && info.layers[1].text.is_some());
+    assert_eq!(info.layers[0].kind, LayerKind::Text);
+}
+
+#[test]
+fn consecutive_text_edits_of_one_layer_are_one_undo_step() {
+    let e = MemEngine::new();
+    let d = doc(&e);
+    let out = e.execute(Command::AddTextLayer { doc: d, text: text("a"), at: Point { x: 0, y: 0 } }).expect("a system font is needed");
+    let id = out.created_layers[0];
+    let steps = || e.undo_state(d).unwrap().steps.len();
+    let base = steps();
+    for t in ["ab", "abc", "abcd"] {
+        e.execute(Command::SetText { doc: d, layer: id, text: text(t) }).unwrap();
+    }
+    assert_eq!(steps(), base + 1, "three edits, one step");
+    // The merged step has its own history id (a document saved before it is dirty), and Undo goes back to "a".
+    e.undo(d).unwrap();
+    assert_eq!(e.document(d).unwrap().layers[0].text.as_ref().unwrap().text, "a");
+    // After an Undo the next edit starts a new step instead of merging into the past.
+    e.execute(Command::SetText { doc: d, layer: id, text: text("z") }).unwrap();
+    assert_eq!(steps(), base + 1);
+    e.undo(d).unwrap();
+    assert_eq!(e.document(d).unwrap().layers[0].text.as_ref().unwrap().text, "a");
+}

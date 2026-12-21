@@ -12,6 +12,7 @@ pub mod options;
 pub mod paint;
 pub mod path_tool;
 pub mod select;
+pub mod text_tool;
 pub mod transform_frame;
 pub mod transform_tool;
 
@@ -35,6 +36,7 @@ pub fn register_all(reg: &mut ToolRegistry) {
     reg.register(crop_tool::crop_info(), Box::new(|| Box::new(crop_tool::CropTool::new()))).expect("unique id");
     reg.register(flip_tool::flip_info(), Box::new(|| Box::new(flip_tool::FlipTool::new()))).expect("unique id");
     reg.register(bucket_fill::bucket_fill_info(), Box::new(|| Box::new(bucket_fill::BucketFillTool::new()))).expect("unique id");
+    reg.register(text_tool::text_info(), Box::new(|| Box::new(text_tool::TextTool::new()))).expect("unique id");
     reg.register(gradient::gradient_info(), Box::new(|| Box::new(gradient::GradientTool::new()))).expect("unique id");
     reg.register(paint::paintbrush_info(), Box::new(|| Box::new(paint::PaintTool::paintbrush()))).expect("unique id");
     reg.register(paint::pencil_info(), Box::new(|| Box::new(paint::PaintTool::pencil()))).expect("unique id");

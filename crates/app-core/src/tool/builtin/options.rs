@@ -119,6 +119,21 @@ pub fn gradient_options() -> Vec<ToolOptionSpec> {
     ]
 }
 
+/// Text: GIMP `gimptext.c` defaults (size 24 px 0..8192, antialias on, left justified, line and letter spacing 0).
+pub fn text_options() -> Vec<ToolOptionSpec> {
+    let choices = [("left", "Left"), ("right", "Right"), ("center", "Centered")]
+        .into_iter()
+        .map(|(v, l)| OptionChoice { value: Value::String(v.into()), label: l.into() })
+        .collect();
+    vec![
+        spec("font-size", "Size", ParamType::Float, Value::Float(24.0), Some((1.0, 1000.0)), OptionWidget::Slider, "Text"),
+        spec("justify", "Justify", ParamType::String, Value::String("left".into()), None, OptionWidget::Choice(choices), "Text"),
+        spec("antialias", "Antialiasing", ParamType::Bool, Value::Bool(true), None, OptionWidget::Checkbox, "Text"),
+        spec("line-spacing", "Line spacing", ParamType::Float, Value::Float(0.0), Some((-100.0, 100.0)), OptionWidget::Slider, "Text"),
+        spec("letter-spacing", "Letter spacing", ParamType::Float, Value::Float(0.0), Some((-100.0, 100.0)), OptionWidget::Slider, "Text"),
+    ]
+}
+
 /// Brush and eraser.
 pub fn paint_options() -> Vec<ToolOptionSpec> {
     let choices = StabilizerKind::ALL

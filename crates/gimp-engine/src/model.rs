@@ -33,6 +33,47 @@ pub enum LayerKind {
     Text,
 }
 
+/// 文字圖層的對齊(`GimpTextJustification`,順序同 GIMP)。
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum TextJustify {
+    #[default]
+    Left,
+    Right,
+    Center,
+    Fill,
+}
+
+/// 文字圖層的內容(GIMP `GimpText` 的一部分)。預設值取自 `gimptext.c`:大小 24 px、反鋸齒開、靠左、行距與字距 0、黑色。
+#[derive(Clone, Debug, PartialEq)]
+pub struct TextParams {
+    pub text: String,
+    /// 字型家族名稱;`Sans-serif`、`Serif`、`Monospace` 取系統的對應字型。
+    pub font: String,
+    /// 像素。
+    pub size: f32,
+    pub color: Rgba,
+    pub antialias: bool,
+    pub justify: TextJustify,
+    /// 行距與字距的增量(像素)。
+    pub line_spacing: f32,
+    pub letter_spacing: f32,
+}
+
+impl Default for TextParams {
+    fn default() -> Self {
+        Self {
+            text: String::new(),
+            font: "Sans-serif".into(),
+            size: 24.0,
+            color: Rgba { r: 0.0, g: 0.0, b: 0.0, a: 1.0 },
+            antialias: true,
+            justify: TextJustify::Left,
+            line_spacing: 0.0,
+            letter_spacing: 0.0,
+        }
+    }
+}
+
 /// 圖層上的一個非破壞性濾鏡。圖層的 `effects` 由下到上依序套用。
 /// 這是 GIMP 3 的模型(每個圖層一串有序濾鏡,可隨時改參數、停用,或「合併」進像素),
 /// **不是**任意節點圖。通用運算圖若有需要,是在這個模型之上的擴充。
@@ -165,6 +206,8 @@ pub struct LayerInfo {
     pub floating: bool,
     /// 只有群組圖層有子層;由上到下排列。
     pub children: Vec<LayerInfo>,
+    /// 文字圖層的內容(`kind == Text`);改過像素之後不再保證與畫面一致,下一次改文字會重畫。
+    pub text: Option<std::sync::Arc<TextParams>>,
 }
 
 /// 影像的軟校樣設定(`simulation-icc-profile`、`image-simulation-intent`、`image-simulation-bpc`):

@@ -1,0 +1,42 @@
+//! Text 工具:點畫布建立文字圖層,面板的輸入欄改文字(邊打邊套用)。一個測試檔一個行程。
+
+use std::time::Duration;
+
+use app_core::tool::builtin::text_tool::TEXT;
+use app_core::tool::{Button, RawPointer, ToolId};
+use nsh_core::{Size, prelude::*};
+use nsh_engine::EngineConfig;
+use nsh_testing::Headless;
+
+fn wait(app: &mut Headless, what: &str, done: impl Fn() -> bool) {
+    app.wait_until(what, Duration::from_secs(5), |_| done()).unwrap();
+}
+
+#[test]
+fn a_text_layer_is_made_by_a_click_and_edited_in_the_panel() {
+    let config = EngineConfig { viewport: Size::new(px(1280.0), px(800.0)), ..EngineConfig::new(nsh_testing::windowed_root::<nsh_canvas::App>()) };
+    let mut app = Headless::start(config).unwrap();
+    app.first_render().unwrap();
+    app.press("File").unwrap();
+    app.press("New…").unwrap();
+    app.wait_for("Advanced Options").unwrap();
+    app.press("Create").unwrap();
+    app.wait_for("Background").unwrap();
+    let s = nsh_canvas::session();
+    let model = || nsh_canvas::session().model();
+    let text = || model().layers.iter().find(|l| l.active).and_then(|l| l.text.as_ref().map(|t| t.text.clone()));
+
+    s.set_tool(&ToolId::new(TEXT));
+    s.pointer_down(&RawPointer::mouse(40.0, 40.0, 1_000_000), Button::Primary);
+    s.pointer_up(&RawPointer::mouse(40.0, 40.0, 1_030_000), Button::Primary);
+    wait(&mut app, "text layer", || text().as_deref() == Some("Text"));
+
+    // 面板出現輸入欄;輸入的文字邊打邊套用到圖層。
+    // 測試直接操作 Session,畫面在下一個意圖(這裡是 Select > None)之後才刷新,真實的前端每次輸入都會刷新。
+    app.press("Select").unwrap();
+    app.press("None").unwrap();
+    app.press("Settings").unwrap();
+    app.clear("text:Text").unwrap();
+    app.type_text("text:Layer text", "Hello").unwrap();
+    wait(&mut app, "text applied", || text().as_deref() == Some("Hello"));
+}

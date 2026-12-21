@@ -541,6 +541,10 @@ pub enum Command {
     /// 同 `BucketFill`,但填的是平鋪的圖樣(對齊影像原點);`opacity` 乘上圖樣自己的 alpha。
     PatternFill { doc: DocId, layer: LayerId, at: Option<Point>, pattern: std::sync::Arc<crate::pattern::Pattern>, opacity: f32, options: WandOptions },
 
+    /// 文字圖層:`at` 是圖層左上角(文件座標);圖層大小由排版結果決定,名稱取文字的第一行。內容不能是空的。
+    AddTextLayer { doc: DocId, text: crate::model::TextParams, at: Point },
+    /// 改文字圖層的內容(重畫像素,左上角不動)。
+    SetText { doc: DocId, layer: LayerId, text: crate::model::TextParams },
     /// 漸層:在 `start`、`end`(文件座標)之間以 `gradient` 畫滿圖層(受選取範圍限制),`opacity` 為 0–1,以 Normal 模式疊上。
     /// `fg` / `bg` 給片段端點的「前景 / 背景色」;`offset` 為 0–100(GIMP 的 Offset 選項)。
     Gradient { doc: DocId, layer: LayerId, gradient: std::sync::Arc<crate::gradient::Gradient>, start: (f64, f64), end: (f64, f64), options: GradientOptions, fg: Rgba, bg: Rgba, opacity: f32 },

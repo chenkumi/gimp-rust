@@ -77,6 +77,7 @@ impl EnvSource for EngineEnvSource {
                     mask_edit: l.mask_edit,
                     mask_apply: l.mask_apply,
                     floating: l.floating,
+                    text: l.text.clone(),
                 })
                 .collect(),
             selection_bounds: info.selection_bounds,
@@ -114,6 +115,7 @@ pub struct ToolHost {
     bg: Rgba,
     gradient: Option<Arc<gimp_engine::Gradient>>,
     pattern: Option<Arc<gimp_engine::Pattern>>,
+    font: String,
     /// Mirror symmetry for new paint strokes.
     mirror: gimp_engine::command::Mirror,
     /// Guides are hidden (View > Show Guides off): the Move tool cannot grab them.
@@ -148,6 +150,7 @@ impl ToolHost {
             bg: Rgba { r: 1.0, g: 1.0, b: 1.0, a: 1.0 },
             gradient: None,
             pattern: None,
+            font: "Sans-serif".into(),
             mirror: Default::default(),
             hide_guides: false,
             snap: Default::default(),
@@ -259,6 +262,7 @@ impl ToolHost {
             path: data.path.as_ref(),
             gradient: self.gradient.as_ref(),
             pattern: self.pattern.as_ref(),
+            font: &self.font,
             in_flight,
             image_per_screen: self.view_scale,
             fg,
@@ -615,6 +619,14 @@ impl ToolHost {
 
     pub fn set_pattern(&mut self, p: Option<Arc<gimp_engine::Pattern>>) {
         self.pattern = p;
+    }
+
+    pub fn set_font(&mut self, font: &str) {
+        self.font = font.to_owned();
+    }
+
+    pub fn font_name(&self) -> String {
+        self.font.clone()
     }
 
     /// GIMP's "swap colors" (X).

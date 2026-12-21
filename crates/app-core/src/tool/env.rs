@@ -33,6 +33,8 @@ pub struct ToolEnv<'a> {
     pub gradient: Option<&'a std::sync::Arc<gimp_engine::Gradient>>,
     /// The active pattern (what Bucket Fill's pattern mode fills with).
     pub pattern: Option<&'a std::sync::Arc<gimp_engine::Pattern>>,
+    /// The active font family (what the Text tool writes in).
+    pub font: &'a str,
     /// Commands of this document that have not finished yet. The environment may be older than the commands the tool
     /// just sent.
     pub in_flight: usize,

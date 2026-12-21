@@ -15,7 +15,7 @@ use gimp_engine::command::{BrushSettings, LayerPatch, LayerPosition, SelectionSh
 use gimp_engine::render::{DisplayTileKey, RenderRequest, TilePixels, TileVersion};
 use gimp_engine::{Point, 
     BlendSpace, ColorSpace, Command, DisplayFormat, DocId, Engine, EngineEvent, LayerId, LayerKind, PixelFormat,
-    ProcedureCall, Rect, Rgba, Size, SubscribeOptions, TaskId, TaskState, Value,
+    ProcedureCall, Rect, Rgba, Size, SubscribeOptions, TaskId, TaskState, TextParams, Value,
 };
 use gimp_engine_mem::MemEngine;
 pub use gimp_engine_mem::{Histogram, HistogramChannel, HISTOGRAM_BINS};
@@ -58,6 +58,8 @@ pub struct LayerRow {
     pub mask_apply: bool,
     /// Floating selection, not anchored yet.
     pub floating: bool,
+    /// The content of a text layer.
+    pub text: Option<Arc<gimp_engine::TextParams>>,
 }
 
 /// Which layer mask switch `Intent::ToggleMask` flips.
@@ -392,6 +394,8 @@ pub enum Intent {
     SelectPalette(String),
     SelectPattern(String),
     SelectFont(String),
+    /// The content of the active text layer, from the Text tool's panel.
+    SetLayerText(String),
     /// Edit > Fill with Pattern: the selection (the whole layer without one) of the active layer.
     FillWithPattern,
     /// Select > From Path (replace) and the Paths panel's Path to Selection (with the operation).
@@ -496,6 +500,7 @@ impl Intent {
             Intent::SelectPalette(_) => "select-palette",
             Intent::SelectPattern(_) => "select-pattern",
             Intent::SelectFont(_) => "select-font",
+            Intent::SetLayerText(_) => "set-layer-text",
             Intent::FillWithPattern => "fill-with-pattern",
             Intent::PathToSelection(..) => "path-to-selection",
             Intent::SelectPath(_) => "select-path",
@@ -964,6 +969,7 @@ impl Session {
                     mask_edit: l.mask_edit,
                     mask_apply: l.mask_apply,
                     floating: l.floating,
+                    text: l.text.clone(),
                 })
                 .collect(),
             channels: info
@@ -1494,6 +1500,31 @@ impl Session {
             self.fail(e);
         }
         self.sync_tool_state();
+        self.restyle_text();
+    }
+
+    /// The Text tool's options and the active font style the active text layer (GIMP: the options are the layer's
+    /// properties while a text layer is being edited).
+    fn restyle_text(&self) {
+        let Some(base) = self.model().layers.iter().find(|l| l.active).and_then(|l| l.text.clone()) else { return };
+        let params = {
+            let h = self.host();
+            if h.active_tool().map(|t| t.0.as_str()) != Some(tool::builtin::text_tool::TEXT) {
+                return;
+            }
+            let Some((_, options)) = h.option_values() else { return };
+            // The colour stays the layer's own.
+            tool::builtin::text_tool::params_from(&options, base.text.clone(), &h.font_name(), base.color)
+        };
+        if params != *base {
+            self.set_text(params);
+        }
+    }
+
+    fn set_text(&self, text: TextParams) {
+        let Some(layer) = self.model().layers.iter().find(|l| l.active).map(|l| l.id) else { return };
+        let doc = self.0.doc;
+        self.host().edit("Edit Text", Command::SetText { doc, layer, text });
     }
 
     /// Pointer input for the active tool. The front end must also keep calling `pump`.
@@ -1976,7 +2007,17 @@ impl Session {
                 self.host().set_pattern(Some(p));
                 self.edit_model(|m| m.pattern = name);
             }
-            Intent::SelectFont(name) => self.edit_model(|m| m.font = name),
+            Intent::SelectFont(name) => {
+                self.host().set_font(&name);
+                self.edit_model(|m| m.font = name);
+                self.restyle_text();
+            }
+            Intent::SetLayerText(text) => {
+                let Some(base) = m.layers.iter().find(|l| l.active).and_then(|l| l.text.clone()) else { return };
+                if base.text != text {
+                    self.set_text(TextParams { text, ..(*base).clone() });
+                }
+            }
             Intent::FillWithPattern => {
                 let Some(layer) = active else { return };
                 let Some(pattern) = resources::all().pattern(&m.pattern).cloned() else { return };
