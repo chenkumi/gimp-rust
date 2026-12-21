@@ -3,7 +3,7 @@
 //! Sources (GPL-3.0-or-later): `app/tools/gimpwarptool.c` (`button_press`: a stroke is a new `gegl:warp` on the displacement
 //! buffer, spacing fixed to 10 because the tool spaces the points itself; `motion`: a point every
 //! `effect_size * stroke_spacing / 100` of cursor travel, path coordinates minus the layer offset; `button_release`;
-//! `can_stroke` refusals; `undo` / `redo` of whole strokes; Enter commits, Escape halts), `gimpwarpoptions.c` (defaults:
+//! `can_stroke` refusals; option names `effect-size` etc. are GIMP's, so the front end does not mistake the tool for a brush; `undo` / `redo` of whole strokes; Enter commits, Escape halts), `gimpwarpoptions.c` (defaults:
 //! behavior Move, size 40, hardness 50, strength 50, stroke spacing 10, interpolation cubic). The displacement map and the
 //! stroke algorithm are `gimp_engine::warp` (`gegl:warp`); committing is `Command::Warp` (`gegl:map-relative`).
 //!
@@ -51,10 +51,10 @@ pub fn warp_info() -> ToolInfo {
         shortcut: Some(Shortcut { key: Key::Char('w'), mods: Mods::default() }),
         options: vec![
             spec("behavior", "Behavior", ParamType::String, Value::String("move".into()), None, OptionWidget::Choice(behaviors.iter().map(|(v, l)| choice(v, l)).collect())),
-            spec("size", "Size", ParamType::Float, Value::Float(40.0), Some((1.0, 10000.0)), OptionWidget::Slider),
-            spec("hardness", "Hardness", ParamType::Float, Value::Float(50.0), Some((0.0, 100.0)), OptionWidget::Slider),
-            spec("strength", "Strength", ParamType::Float, Value::Float(50.0), Some((1.0, 100.0)), OptionWidget::Slider),
-            spec("spacing", "Spacing", ParamType::Float, Value::Float(10.0), Some((1.0, 100.0)), OptionWidget::Slider),
+            spec("effect-size", "Size", ParamType::Float, Value::Float(40.0), Some((1.0, 10000.0)), OptionWidget::Slider),
+            spec("effect-hardness", "Hardness", ParamType::Float, Value::Float(50.0), Some((0.0, 100.0)), OptionWidget::Slider),
+            spec("effect-strength", "Strength", ParamType::Float, Value::Float(50.0), Some((1.0, 100.0)), OptionWidget::Slider),
+            spec("stroke-spacing", "Spacing", ParamType::Float, Value::Float(10.0), Some((1.0, 100.0)), OptionWidget::Slider),
             spec("interpolation", "Interpolation", ParamType::String, Value::String("cubic".into()), None, OptionWidget::Choice(interpolations.iter().map(|(v, l)| choice(v, l)).collect())),
             spec("high-quality-preview", "High quality preview", ParamType::Bool, Value::Bool(false), None, OptionWidget::Checkbox),
         ],
@@ -82,10 +82,10 @@ fn params(env: &ToolEnv) -> (WarpParams, f64) {
         },
         _ => WarpBehavior::Move,
     };
-    let size = f("size", 40.0).clamp(1.0, 10000.0);
+    let size = f("effect-size", 40.0).clamp(1.0, 10000.0);
     // `spacing` 10: the tool spaces the points itself (see the header).
-    let p = WarpParams { behavior, size, hardness: f("hardness", 50.0).clamp(0.0, 100.0) / 100.0, strength: f("strength", 50.0).clamp(1.0, 100.0), spacing: 10.0 };
-    (p, size * f("spacing", 10.0).clamp(1.0, 100.0) / 100.0)
+    let p = WarpParams { behavior, size, hardness: f("effect-hardness", 50.0).clamp(0.0, 100.0) / 100.0, strength: f("effect-strength", 50.0).clamp(1.0, 100.0), spacing: 10.0 };
+    (p, size * f("stroke-spacing", 10.0).clamp(1.0, 100.0) / 100.0)
 }
 
 fn interpolation(env: &ToolEnv) -> Interpolation {

@@ -44,8 +44,8 @@ fn bar_session() -> Session {
     e.execute(Command::Select { doc, op: SelectionOp::Replace, shape: SelectionShape::None }).unwrap();
     settle(&s);
     s.set_tool(&ToolId::new(WARP));
-    s.set_tool_option("size", Value::Float(60.0));
-    s.set_tool_option("strength", Value::Float(100.0));
+    s.set_tool_option("effect-size", Value::Float(60.0));
+    s.set_tool_option("effect-strength", Value::Float(100.0));
     s
 }
 
