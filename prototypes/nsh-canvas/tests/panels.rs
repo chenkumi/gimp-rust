@@ -23,7 +23,7 @@ fn the_navigation_pointer_and_sample_points_panels_open_from_the_window_menu() {
     app.wait_for("Background").unwrap();
     let model = || nsh_canvas::session().model();
 
-    for panel in ["Navigation", "Pointer", "Sample Points"] {
+    for panel in ["Selection Editor", "Navigation", "Pointer", "Sample Points"] {
         app.press("Window").unwrap();
         app.press(panel).unwrap();
     }
@@ -38,6 +38,12 @@ fn the_navigation_pointer_and_sample_points_panels_open_from_the_window_menu() {
     wait(&mut app, "mode changed", || model().sample_points[0].mode == gimp_engine::ColorPickMode::Hsv);
     app.press("label:Remove sample point").unwrap();
     wait(&mut app, "sample point removed", || model().sample_points.is_empty());
+
+    // Selection Editor:按鈕作用在選取範圍上。
+    app.press("All").unwrap();
+    wait(&mut app, "all selected", || model().selection_bounds.is_some());
+    app.press("To Path").unwrap();
+    wait(&mut app, "selection to path", || model().paths.len() == 1);
 
     // 導覽:按 100% 與 Fit 不會出錯,畫面仍在。
     app.press("100%").unwrap();

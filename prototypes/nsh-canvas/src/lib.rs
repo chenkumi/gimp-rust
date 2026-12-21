@@ -402,12 +402,13 @@ struct Chrome {
     navigation: bool,
     pointer: bool,
     sample_points: bool,
+    selection_editor: bool,
     hide_docks: bool,
 }
 
 impl Default for Chrome {
     fn default() -> Self {
-        Self { rulers: true, statusbar: true, toolbox: true, tool_options: true, layers: true, undo_history: false, histogram: false, navigation: false, pointer: false, sample_points: false, hide_docks: false }
+        Self { rulers: true, statusbar: true, toolbox: true, tool_options: true, layers: true, undo_history: false, histogram: false, navigation: false, pointer: false, sample_points: false, selection_editor: false, hide_docks: false }
     }
 }
 
@@ -429,6 +430,7 @@ fn window_entries() -> Vec<Entry> {
         chrome_check("Toolbox", |c| c.toolbox, |c| c.toolbox = !c.toolbox),
         chrome_check("Tool Options", |c| c.tool_options, |c| c.tool_options = !c.tool_options),
         chrome_check("Layers", |c| c.layers, |c| c.layers = !c.layers),
+        chrome_check("Selection Editor", |c| c.selection_editor, |c| c.selection_editor = !c.selection_editor),
         chrome_check("Navigation", |c| c.navigation, |c| c.navigation = !c.navigation),
         chrome_check("Pointer", |c| c.pointer, |c| c.pointer = !c.pointer),
         chrome_check("Sample Points", |c| c.sample_points, |c| c.sample_points = !c.sample_points),
@@ -2309,6 +2311,76 @@ fn navigation_section() -> impl IntoElement {
                         .child(step("+", ViewAction::Step { out: false }))
                         .child(step("Fit", ViewAction::FitImage))
                         .child(step("100%", ViewAction::ActualSize)),
+                )
+        }))
+}
+
+thread_local! {
+    /// The Selection Editor's picture with what it was made for: the selection, the document revision and the size.
+    static SELECTION_SRC: RefCell<Option<((u64, u64, u32, u32), ImageSrc)>> = const { RefCell::new(None) };
+}
+
+fn selection_src() -> ImageSrc {
+    let (w, h) = nav_box();
+    let (w, h) = (w.round() as u32, h.round() as u32);
+    let key = (model().selection_gen, model().revision, w, h);
+    SELECTION_SRC.with(|c| {
+        let mut c = c.borrow_mut();
+        if c.as_ref().is_none_or(|(k, _)| *k != key) {
+            let pixels = session().selection_preview(w, h).unwrap_or_else(|_| vec![0; (w * h * 4) as usize]);
+            *c = Some((key, ImageSrc::rgba(w, h, pixels)));
+        }
+        c.as_ref().map(|(_, s)| s.clone()).expect("just set")
+    })
+}
+
+/// Selection Editor: the selection mask as a picture (click to select by colour: Shift adds, Ctrl subtracts, both
+/// intersect) and the buttons that act on the selection.
+fn selection_editor_section() -> impl IntoElement {
+    let action = |label: &'static str, press: fn()| chip(move || label.to_owned(), || false, press);
+    view()
+        .flex_col()
+        .child(hairline())
+        .child(section_header("Selection Editor", 512))
+        .child(when(|| !folded(512), move || {
+            let picture = view()
+                .w(move || px(nav_box().0))
+                .h(move || px(nav_box().1))
+                .bg(rgb(BG))
+                .child(image(selection_src).w_full().h_full())
+                .on_touch(|e: &nsh_core::TouchEvent| {
+                    if e.phase != nsh_core::TouchPhase::Start {
+                        return;
+                    }
+                    let Some(p) = e.points.iter().find(|p| p.changed).or(e.points.first()) else { return };
+                    let (bw, bh) = nav_box();
+                    let (iw, ih) = session().image_size();
+                    let x = ((p.location.x.0 / bw).clamp(0.0, 1.0) * iw as f32).floor().min(iw as f32 - 1.0) as i32;
+                    let y = ((p.location.y.0 / bh).clamp(0.0, 1.0) * ih as f32).floor().min(ih as f32 - 1.0) as i32;
+                    let op = match (e.modifiers.shift, e.modifiers.ctrl) {
+                        (false, false) => app_core::SelectionOp::Replace,
+                        (true, false) => app_core::SelectionOp::Add,
+                        (false, true) => app_core::SelectionOp::Subtract,
+                        (true, true) => app_core::SelectionOp::Intersect,
+                    };
+                    dispatch(Intent::SelectByColorAt { x, y, op });
+                });
+            view()
+                .flex_col()
+                .gap(px(GAP))
+                .p(px(PAD))
+                .child(view().flex_row().justify_center().child(picture))
+                .child(
+                    view()
+                        .flex_row()
+                        .flex_wrap()
+                        .gap(px(GAP))
+                        .child(action("All", || dispatch(Intent::SelectAll)))
+                        .child(action("None", || dispatch(Intent::SelectNone)))
+                        .child(action("Invert", || dispatch(Intent::SelectInvert)))
+                        .child(action("Save to Channel", || dispatch(Intent::SaveToChannel)))
+                        .child(action("To Path", || dispatch(Intent::SelectionToPath)))
+                        .child(action("Stroke", || dispatch(Intent::StrokeSelection { width: color_value("stroke", "width", 6.0) as u32 }))),
                 )
         }))
 }
@@ -4476,6 +4548,7 @@ pub fn App() -> impl IntoElement {
             }))
             .child(channels_section())
             .child(paths_section())
+            .child(when(|| global::<Chrome>().get().selection_editor, selection_editor_section))
             .child(when(|| global::<Chrome>().get().navigation, navigation_section))
             .child(when(|| global::<Chrome>().get().pointer, pointer_section))
             .child(when(|| global::<Chrome>().get().sample_points, sample_points_section))
@@ -4623,7 +4696,7 @@ pub fn App() -> impl IntoElement {
                             .child(when(|| !no_document(), move || document.clone())),
                     )
                     .child(when(
-                        || docks_shown() && { let c = global::<Chrome>().get(); c.tool_options || c.layers || c.histogram || c.undo_history || c.navigation || c.pointer || c.sample_points },
+                        || docks_shown() && { let c = global::<Chrome>().get(); c.tool_options || c.layers || c.histogram || c.undo_history || c.navigation || c.pointer || c.sample_points || c.selection_editor },
                         move || view().flex_row().child(view().w(px(1.0)).bg(rgb(BORDER))).child(side.clone()),
                     )),
             )

@@ -68,3 +68,23 @@ fn sample_point_intents_reach_the_model() {
     settle(&s);
     assert!(s.model().sample_points.is_empty());
 }
+
+#[test]
+fn the_selection_editor_previews_the_mask_and_selects_by_colour() {
+    let s = app_core::Session::new(400, 300);
+    // No selection: an empty (black) mask.
+    let none = s.selection_preview(8, 6).unwrap();
+    assert!(none.chunks_exact(4).all(|p| p == [0, 0, 0, 255]));
+    // A click selects the pixels of the layer that have the colour under it.
+    s.dispatch(Intent::SelectByColorAt { x: 5, y: 5, op: app_core::SelectionOp::Replace });
+    settle(&s);
+    // The picture is the mask: white where selected (the clicked pixel maps to its first pixel), black elsewhere.
+    let picked = s.selection_preview(8, 6).unwrap();
+    assert_eq!(&picked[..4], [255, 255, 255, 255]);
+    assert!(s.model().selection_bounds.is_some());
+    assert_eq!(s.model().undo_label.as_deref(), Some("Select by Color"));
+    // Subtracting the same colour takes the clicked pixel out again.
+    s.dispatch(Intent::SelectByColorAt { x: 5, y: 5, op: app_core::SelectionOp::Subtract });
+    settle(&s);
+    assert_eq!(&s.selection_preview(8, 6).unwrap()[..4], [0, 0, 0, 255]);
+}

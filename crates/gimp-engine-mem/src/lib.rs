@@ -371,6 +371,29 @@ impl MemEngine {
         Ok(pixels)
     }
 
+    /// 選取遮罩縮成 `w` × `h` 的灰階圖(RGBA8,R = G = B = 選取程度,不透明):Selection Editor 的預覽。
+    /// 取樣是最近點;沒有選取範圍時全黑(`gimp_selection_editor` 顯示的是空的遮罩通道)。
+    pub fn selection_preview(&self, doc: DocId, w: u32, h: u32) -> Result<Vec<u8>> {
+        if w == 0 || h == 0 {
+            return Err(EngineError::NotAllowed("the preview size must not be zero".into()));
+        }
+        let len = (w as usize).checked_mul(h as usize).and_then(|n| n.checked_mul(4)).filter(|&n| n <= MAX_READ_BYTES);
+        let len = len.ok_or_else(|| EngineError::NotAllowed("the preview is too large".into()))?;
+        let slot = self.inner.slot(doc)?;
+        let st = slot.core.lock().unwrap().state().clone();
+        let mut pixels = vec![255u8; len];
+        for y in 0..h {
+            for x in 0..w {
+                let sx = ((2 * x as u64 + 1) * st.size.w as u64 / (2 * w as u64)) as i32;
+                let sy = ((2 * y as u64 + 1) * st.size.h as u64 / (2 * h as u64)) as i32;
+                let v = st.selection.as_ref().map_or(0, |s| s.get(sx, sy));
+                let at = ((y * w + x) * 4) as usize;
+                pixels[at..at + 3].fill(v);
+            }
+        }
+        Ok(pixels)
+    }
+
     /// 單一圖層在 `region`(文件座標)內的像素(RGBA8 非預乘,圖層外為全透明)與圖層在文件中的範圍。成本只與
     /// `region` 成正比,給檢色用。讀的是已提交的內容。
     pub fn read_layer(&self, doc: DocId, layer: LayerId, region: Rect) -> Result<(PixelBuffer, Rect)> {

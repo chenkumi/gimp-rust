@@ -373,6 +373,9 @@ pub enum Intent {
     AddSamplePoint { x: i32, y: i32 },
     RemoveSamplePoint(gimp_engine::SamplePointId),
     SetSamplePointMode(gimp_engine::SamplePointId, gimp_engine::ColorPickMode),
+    /// A click in the Selection Editor's picture: selects the pixels of the active layer that have the colour at the
+    /// image pixel (the By Color tool with its default options), combined by the operation.
+    SelectByColorAt { x: i32, y: i32, op: gimp_engine::command::SelectionOp },
     /// Select > To Path: the selection's outline becomes a new path.
     SelectionToPath,
     /// Select > From Path (replace) and the Paths panel's Path to Selection (with the operation).
@@ -471,6 +474,7 @@ impl Intent {
             Intent::AddSamplePoint { .. } => "add-sample-point",
             Intent::RemoveSamplePoint(_) => "remove-sample-point",
             Intent::SetSamplePointMode(..) => "set-sample-point-mode",
+            Intent::SelectByColorAt { .. } => "select-by-color-at",
             Intent::SelectionToPath => "selection-to-path",
             Intent::PathToSelection(..) => "path-to-selection",
             Intent::SelectPath(_) => "select-path",
@@ -812,6 +816,11 @@ impl Session {
 
     pub fn layer_preview(&self, layer: LayerId, w: u32, h: u32) -> gimp_engine::Result<Vec<u8>> {
         self.0.engine.layer_preview(self.0.doc, layer, w, h)
+    }
+
+    /// The selection mask as a grey picture (the Selection Editor's preview), see `MemEngine::selection_preview`.
+    pub fn selection_preview(&self, w: u32, h: u32) -> gimp_engine::Result<Vec<u8>> {
+        self.0.engine.selection_preview(self.0.doc, w, h)
     }
 
     fn from_document(engine: MemEngine, doc: DocId, events: Receiver<EngineEvent>, size: (u32, u32)) -> Self {
@@ -1893,6 +1902,11 @@ impl Session {
             Intent::AddSamplePoint { x, y } => self.host().edit("Add Sample Point", Command::AddSamplePoint { doc, x, y }),
             Intent::RemoveSamplePoint(id) => self.host().edit("Remove Sample Point", Command::RemoveSamplePoint { doc, id }),
             Intent::SetSamplePointMode(id, mode) => self.host().edit("Change Sample Point Mode", Command::SetSamplePointMode { doc, id, mode }),
+            Intent::SelectByColorAt { x, y, op } => {
+                let Some(layer) = active else { return };
+                let options = gimp_engine::command::WandOptions { contiguous: false, ..Default::default() };
+                self.host().edit("Select by Color", Command::Select { doc, op, shape: SelectionShape::Wand { layer, at: gimp_engine::Point { x, y }, options } });
+            }
             Intent::SelectionToPath => self.host().edit("Selection to Path", Command::SelectionToPath { doc }),
             Intent::PathToSelection(path, op) => self.host().edit("Path to Selection", Command::Select { doc, op, shape: SelectionShape::FromPath(path) }),
             Intent::SelectPath(path) => sync(Command::SetActivePath { doc, path }),
