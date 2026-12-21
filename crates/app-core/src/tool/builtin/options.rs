@@ -76,19 +76,47 @@ pub fn flip_options() -> Vec<ToolOptionSpec> {
 /// Bucket fill: GIMP `gimpbucketfilloptions.c` (fill foreground, similar colours, threshold 15, antialiasing and
 /// transparent areas on, sample merged and diagonal neighbours off). Opacity is in percent for the option bar.
 pub fn bucket_fill_options() -> Vec<ToolOptionSpec> {
-    let choice = |values: [(&str, &str); 2]| {
+    let choice = |values: &[(&str, &str)]| {
         let choices = values.iter().map(|(v, l)| OptionChoice { value: Value::String((*v).into()), label: (*l).into() });
         OptionWidget::Choice(choices.collect())
     };
     let text = |v: &str| Value::String(v.into());
     let mut v = vec![
-        spec("fill-mode", "Fill", ParamType::String, text("fg"), None, choice([("fg", "FG color"), ("bg", "BG color")]), "Fill"),
-        spec("fill-area", "Area", ParamType::String, text("similar"), None, choice([("similar", "Similar colors"), ("selection", "Selection")]), "Fill"),
+        spec("fill-mode", "Fill", ParamType::String, text("fg"), None, choice(&[("fg", "FG color"), ("bg", "BG color"), ("pattern", "Pattern")]), "Fill"),
+        spec("fill-area", "Area", ParamType::String, text("similar"), None, choice(&[("similar", "Similar colors"), ("selection", "Selection")]), "Fill"),
         spec("opacity", "Opacity", ParamType::Float, Value::Float(100.0), Some((0.0, 100.0)), OptionWidget::Slider, "Fill"),
     ];
     v.extend(region_options());
     v.push(spec("diagonal", "Diagonal neighbors", ParamType::Bool, Value::Bool(false), None, OptionWidget::Checkbox, "Region"));
     v
+}
+
+/// Gradient: GIMP `gimpgradientoptions.c` (shape linear, repeat none, offset 0..100 default 0, reverse off). Opacity is in
+/// percent. GIMP's Shapeburst shapes, dither and supersampling are not offered.
+pub fn gradient_options() -> Vec<ToolOptionSpec> {
+    let choice = |values: &[(&str, &str)]| {
+        let choices = values.iter().map(|(v, l)| OptionChoice { value: Value::String((*v).into()), label: (*l).into() });
+        OptionWidget::Choice(choices.collect())
+    };
+    let text = |v: &str| Value::String(v.into());
+    let shapes = [
+        ("linear", "Linear"),
+        ("bilinear", "Bi-linear"),
+        ("radial", "Radial"),
+        ("square", "Square"),
+        ("conical-symmetric", "Conical (sym)"),
+        ("conical-asymmetric", "Conical (asym)"),
+        ("spiral-clockwise", "Spiral (cw)"),
+        ("spiral-anticlockwise", "Spiral (ccw)"),
+    ];
+    let repeats = [("none", "None"), ("sawtooth", "Sawtooth wave"), ("triangular", "Triangular wave"), ("truncate", "Truncate")];
+    vec![
+        spec("shape", "Shape", ParamType::String, text("linear"), None, choice(&shapes), "Gradient"),
+        spec("repeat", "Repeat", ParamType::String, text("none"), None, choice(&repeats), "Gradient"),
+        spec("reverse", "Reverse", ParamType::Bool, Value::Bool(false), None, OptionWidget::Checkbox, "Gradient"),
+        spec("offset", "Offset", ParamType::Float, Value::Float(0.0), Some((0.0, 100.0)), OptionWidget::Slider, "Gradient"),
+        spec("opacity", "Opacity", ParamType::Float, Value::Float(100.0), Some((0.0, 100.0)), OptionWidget::Slider, "Gradient"),
+    ]
 }
 
 /// Brush and eraser.

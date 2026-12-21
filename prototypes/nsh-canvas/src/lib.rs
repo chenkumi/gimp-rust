@@ -18,7 +18,7 @@ use std::time::{Duration, Instant};
 
 use app_core::tool::action::clamp_pan;
 use app_core::tool::builtin::magnify::MAGNIFY;
-use app_core::tool::builtin::{bucket_fill, color_picker, crop_tool, flip_tool, free_select, magnify, move_tool, paint, path_tool, select, transform_tool};
+use app_core::tool::builtin::{bucket_fill, color_picker, crop_tool, flip_tool, free_select, gradient, magnify, move_tool, paint, path_tool, select, transform_tool};
 use app_core::tool::{ToolId, ViewAction};
 use app_core::{Intent, LayerRow, Model, Scenario, Session, StabilizerKind, Tab, Viewport, Workspace, image_size_from_env};
 use icons::icon;
@@ -403,12 +403,16 @@ struct Chrome {
     pointer: bool,
     sample_points: bool,
     selection_editor: bool,
+    gradients: bool,
+    palettes: bool,
+    patterns: bool,
+    fonts: bool,
     hide_docks: bool,
 }
 
 impl Default for Chrome {
     fn default() -> Self {
-        Self { rulers: true, statusbar: true, toolbox: true, tool_options: true, layers: true, undo_history: false, histogram: false, navigation: false, pointer: false, sample_points: false, selection_editor: false, hide_docks: false }
+        Self { rulers: true, statusbar: true, toolbox: true, tool_options: true, layers: true, undo_history: false, histogram: false, navigation: false, pointer: false, sample_points: false, selection_editor: false, gradients: false, palettes: false, patterns: false, fonts: false, hide_docks: false }
     }
 }
 
@@ -431,6 +435,10 @@ fn window_entries() -> Vec<Entry> {
         chrome_check("Tool Options", |c| c.tool_options, |c| c.tool_options = !c.tool_options),
         chrome_check("Layers", |c| c.layers, |c| c.layers = !c.layers),
         chrome_check("Selection Editor", |c| c.selection_editor, |c| c.selection_editor = !c.selection_editor),
+        chrome_check("Gradients", |c| c.gradients, |c| c.gradients = !c.gradients),
+        chrome_check("Palettes", |c| c.palettes, |c| c.palettes = !c.palettes),
+        chrome_check("Patterns", |c| c.patterns, |c| c.patterns = !c.patterns),
+        chrome_check("Fonts", |c| c.fonts, |c| c.fonts = !c.fonts),
         chrome_check("Navigation", |c| c.navigation, |c| c.navigation = !c.navigation),
         chrome_check("Pointer", |c| c.pointer, |c| c.pointer = !c.pointer),
         chrome_check("Sample Points", |c| c.sample_points, |c| c.sample_points = !c.sample_points),
@@ -499,7 +507,7 @@ fn no_document() -> bool {
 /// The tools that paint with the colours: their panel has a Color tab next to Settings.
 fn uses_color() -> bool {
     !global::<Hand>().get().0
-        && model().tool_id.as_ref().is_some_and(|t| matches!(t.0.as_str(), paint::PAINTBRUSH | paint::PENCIL | bucket_fill::BUCKET_FILL | color_picker::COLOR_PICKER))
+        && model().tool_id.as_ref().is_some_and(|t| matches!(t.0.as_str(), paint::PAINTBRUSH | paint::PENCIL | bucket_fill::BUCKET_FILL | gradient::GRADIENT | color_picker::COLOR_PICKER))
 }
 
 /// The tool each toolbox group last showed (index into its tools).
@@ -519,7 +527,7 @@ const GROUPS: [&[&str]; 14] = [
     &[paint::PAINTBRUSH],
     &[paint::PENCIL],
     &[paint::ERASER],
-    &[bucket_fill::BUCKET_FILL],
+    &[bucket_fill::BUCKET_FILL, gradient::GRADIENT],
     &[path_tool::PATH],
     &[color_picker::COLOR_PICKER],
     &[magnify::MAGNIFY],
@@ -541,6 +549,7 @@ fn tool_icon(id: &str) -> &'static str {
         paint::PENCIL => "pencil",
         paint::ERASER => "eraser",
         bucket_fill::BUCKET_FILL => "bucket",
+        gradient::GRADIENT => "gradient",
         path_tool::PATH => "path",
         color_picker::COLOR_PICKER => "picker",
         _ => "zoom",
@@ -2385,6 +2394,154 @@ fn selection_editor_section() -> impl IntoElement {
         }))
 }
 
+thread_local! {
+    /// Gradient previews with the colours they were drawn with.
+    static STRIPS: RefCell<HashMap<(String, [u8; 8]), ImageSrc>> = RefCell::new(HashMap::new());
+    /// Pattern previews by name.
+    static TILES: RefCell<HashMap<String, ImageSrc>> = RefCell::new(HashMap::new());
+}
+
+fn gradient_row(item: ReadSignal<String>, _index: ReadSignal<usize>) -> impl IntoElement {
+    let name = item.get_untracked();
+    let picked = name.clone();
+    let src = move || {
+        let m = model();
+        let (fg, bg) = (m.foreground, m.background);
+        let key = [fg[0], fg[1], fg[2], (m.foreground_alpha * 255.0) as u8, bg[0], bg[1], bg[2], (m.background_alpha * 255.0) as u8];
+        let name = item.get();
+        STRIPS.with(|c| {
+            c.borrow_mut()
+                .entry((name.clone(), key))
+                .or_insert_with(|| {
+                    let Some(g) = app_core::resources::all().gradient(&name) else { return ImageSrc::rgba(1, 1, vec![0; 4]) };
+                    let color = |c: [u8; 3], a: f32| gimp_engine::Rgba { r: c[0] as f32 / 255.0, g: c[1] as f32 / 255.0, b: c[2] as f32 / 255.0, a };
+                    ImageSrc::rgba(96, 16, app_core::resources::gradient_strip(g, 96, 16, color(fg, m.foreground_alpha), color(bg, m.background_alpha)))
+                })
+                .clone()
+        })
+    };
+    view()
+        .flex_row()
+        .items_center()
+        .gap(px(GAP))
+        .px(px(PAD))
+        .h(px(28.0))
+        .bg(move || rgb(if model().gradient == item.get() { BTN_ON } else { PANEL }))
+        .on_press(move || dispatch(Intent::SelectGradient(picked.clone())))
+        .child(image(src).w(px(96.0)).h(px(16.0)))
+        .child(text(move || item.get()).text_color(rgb(TEXT)))
+}
+
+/// Gradients: the list with a preview in the current colours; the chosen one is what the Gradient tool draws.
+fn gradients_section() -> impl IntoElement {
+    view().flex_col().child(hairline()).child(section_header("Gradients", 1024)).child(when(
+        || !folded(1024),
+        || scroll().h(px(200.0)).child(each(|| app_core::resources::all().gradients.iter().map(|g| g.name.clone()).collect::<Vec<_>>(), |n: &String| n.clone(), gradient_row)),
+    ))
+}
+
+/// Palettes: pick a palette, press a colour to make it the foreground (with Ctrl, the background).
+fn palettes_section() -> impl IntoElement {
+    let entries = || {
+        app_core::resources::all()
+            .palettes
+            .iter()
+            .map(|p| {
+                let name = p.name.clone();
+                let on = name.clone();
+                check_entry(&p.name, move || model().palette == on, move || dispatch(Intent::SelectPalette(name.clone())))
+            })
+            .collect::<Vec<_>>()
+    };
+    let colors = || {
+        let m = model();
+        app_core::resources::all().palette(&m.palette).map_or(Vec::new(), |p| p.colors.iter().enumerate().map(|(i, c)| (i, c.rgb)).collect())
+    };
+    let swatch = |item: ReadSignal<(usize, [u8; 3])>, _index: ReadSignal<usize>| {
+        view().w(px(20.0)).h(px(20.0)).bg(move || {
+            let [r, g, b] = item.get().1;
+            rgb(u32::from_be_bytes([0, r, g, b]))
+        }).on_touch(move |e: &nsh_core::TouchEvent| {
+            if e.phase != nsh_core::TouchPhase::Start {
+                return;
+            }
+            let [r, g, b] = item.get_untracked().1;
+            let a = |v: f32| v / 255.0;
+            session().set_color(e.modifiers.ctrl, gimp_engine::Rgba { r: a(r as f32), g: a(g as f32), b: a(b as f32), a: if e.modifiers.ctrl { model().background_alpha } else { model().foreground_alpha } });
+            refresh_model();
+        })
+    };
+    view().flex_col().child(hairline()).child(section_header("Palettes", 2048)).child(when(
+        || !folded(2048),
+        move || {
+            view().flex_col().gap(px(GAP)).p(px(PAD)).child(native_dropdown(
+                button().accessibility_label("Palette").h(px(FIELD_H)).px_2().flex_row().items_center().bg(rgb(BTN)).child(text(|| model().palette).text_color(rgb(TEXT))),
+                entries(),
+            )).child(view().flex_row().flex_wrap().gap(px(SWATCH_GAP)).child(each(colors, |c: &(usize, [u8; 3])| c.0, swatch)))
+        },
+    ))
+}
+
+/// Patterns: tiles to choose from; Bucket Fill (Pattern) and Edit > Fill with pattern use the chosen one.
+fn patterns_section() -> impl IntoElement {
+    let tile = |item: ReadSignal<String>, _index: ReadSignal<usize>| {
+        let picked = item.get_untracked();
+        let src = move || {
+            let name = item.get();
+            TILES.with(|c| {
+                c.borrow_mut()
+                    .entry(name.clone())
+                    .or_insert_with(|| match app_core::resources::all().pattern(&name) {
+                        Some(p) => ImageSrc::rgba(p.w, p.h, p.rgba.clone()),
+                        None => ImageSrc::rgba(1, 1, vec![0; 4]),
+                    })
+                    .clone()
+            })
+        };
+        view()
+            .w(px(48.0))
+            .h(px(48.0))
+            .border_2()
+            .border_color(move || rgb(if model().pattern == item.get() { 0xffffff } else { BORDER }))
+            .on_press(move || dispatch(Intent::SelectPattern(picked.clone())))
+            .child(image(src).w_full().h_full())
+    };
+    view().flex_col().child(hairline()).child(section_header("Patterns", 4096)).child(when(
+        || !folded(4096),
+        move || {
+            view().flex_row().flex_wrap().gap(px(GAP)).p(px(PAD)).child(each(|| app_core::resources::all().patterns.iter().map(|p| p.name.clone()).collect::<Vec<_>>(), |n: &String| n.clone(), tile))
+        },
+    ))
+}
+
+/// Fonts: the installed font families (read in the background); the chosen one is for the Text tool.
+fn fonts_section() -> impl IntoElement {
+    let row = |item: ReadSignal<String>, _index: ReadSignal<usize>| {
+        let picked = item.get_untracked();
+        view()
+            .px(px(PAD))
+            .h(px(28.0))
+            .flex_row()
+            .items_center()
+            .bg(move || rgb(if model().font == item.get() { BTN_ON } else { PANEL }))
+            .on_press(move || dispatch(Intent::SelectFont(picked.clone())))
+            .child(text(move || item.get()).text_color(rgb(TEXT)))
+    };
+    view().flex_col().child(hairline()).child(section_header("Fonts", 8192)).child(when(
+        || !folded(8192),
+        move || {
+            scroll().h(px(200.0)).child(each(
+                || {
+                    let _ = model().fonts_serial;
+                    session().fonts().map(<[String]>::to_vec).unwrap_or_default()
+                },
+                |n: &String| n.clone(),
+                row,
+            ))
+        },
+    ))
+}
+
 /// The image pixel under the pointer, `None` off the image or without a document.
 fn pointer_pixel() -> Option<(i32, i32)> {
     let [x, y] = global::<Hover>().get().0?;
@@ -4159,6 +4316,7 @@ fn menu_bar() -> impl IntoElement {
                 intent_entry("Clear", Intent::Clear),
                 intent_entry("Fill with foreground color", Intent::FillWithColor { foreground: true }),
                 intent_entry("Fill with background color", Intent::FillWithColor { foreground: false }),
+                intent_entry("Fill with pattern", Intent::FillWithPattern),
                 Entry::Sub(
                     "Stroke Selection".into(),
                     vec![
@@ -4549,6 +4707,10 @@ pub fn App() -> impl IntoElement {
             .child(channels_section())
             .child(paths_section())
             .child(when(|| global::<Chrome>().get().selection_editor, selection_editor_section))
+            .child(when(|| global::<Chrome>().get().gradients, gradients_section))
+            .child(when(|| global::<Chrome>().get().palettes, palettes_section))
+            .child(when(|| global::<Chrome>().get().patterns, patterns_section))
+            .child(when(|| global::<Chrome>().get().fonts, fonts_section))
             .child(when(|| global::<Chrome>().get().navigation, navigation_section))
             .child(when(|| global::<Chrome>().get().pointer, pointer_section))
             .child(when(|| global::<Chrome>().get().sample_points, sample_points_section))
@@ -4696,7 +4858,7 @@ pub fn App() -> impl IntoElement {
                             .child(when(|| !no_document(), move || document.clone())),
                     )
                     .child(when(
-                        || docks_shown() && { let c = global::<Chrome>().get(); c.tool_options || c.layers || c.histogram || c.undo_history || c.navigation || c.pointer || c.sample_points || c.selection_editor },
+                        || docks_shown() && { let c = global::<Chrome>().get(); c.tool_options || c.layers || c.histogram || c.undo_history || c.navigation || c.pointer || c.sample_points || c.selection_editor || c.gradients || c.palettes || c.patterns || c.fonts },
                         move || view().flex_row().child(view().w(px(1.0)).bg(rgb(BORDER))).child(side.clone()),
                     )),
             )

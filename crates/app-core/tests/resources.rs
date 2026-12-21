@@ -1,0 +1,115 @@
+//! Resources (gradients, palettes, patterns, fonts), the Gradient tool and pattern fills through `Session`.
+
+use app_core::tool::builtin::{bucket_fill::BUCKET_FILL, gradient::GRADIENT};
+use app_core::tool::{Button, RawPointer, ToolId};
+use gimp_engine::Value;
+use app_core::Intent;
+
+/// A white single-layer image (`Session::new` makes a demo scene with several layers).
+fn blank(w: u32, h: u32) -> app_core::Session {
+    use gimp_engine::{ColorSpace, PixelFormat, Resolution, Rgba, Unit};
+    let white = Rgba { r: 1.0, g: 1.0, b: 1.0, a: 1.0 };
+    app_core::Session::new_blank((w, h), Resolution::default(), Unit::Pixel, Some(white), PixelFormat::RGBA8, ColorSpace::SRGB, None)
+}
+
+fn at(x: f32, y: f32, t_ms: u64) -> RawPointer {
+    RawPointer::mouse(x, y, t_ms * 1000)
+}
+
+/// Waits for the background task (the tool's command) to finish.
+fn settle(s: &app_core::Session) {
+    let t = std::time::Instant::now();
+    loop {
+        s.host().executor().flush();
+        s.pump();
+        if s.model().task.is_none() && s.host().executor().in_flight() == 0 {
+            return;
+        }
+        assert!(t.elapsed().as_secs() < 10, "the task did not finish");
+    }
+}
+
+fn drag(s: &app_core::Session, from: (f32, f32), to: (f32, f32)) {
+    s.pointer_down(&at(from.0, from.1, 0), Button::Primary);
+    s.pointer_moved(&at((from.0 + to.0) / 2.0, (from.1 + to.1) / 2.0, 20));
+    s.pointer_moved(&at(to.0, to.1, 40));
+    s.pointer_up(&at(to.0, to.1, 60), Button::Primary);
+    settle(s);
+}
+
+fn red(s: &app_core::Session, x: i32) -> f32 {
+    s.color_at((x, 10)).unwrap().r
+}
+
+#[test]
+fn the_gradient_tool_draws_the_active_gradient_between_the_drag_ends() {
+    let s = blank(200, 100);
+    s.set_tool(&ToolId::new(GRADIENT));
+    // Black foreground to white background (the defaults), left to right.
+    drag(&s, (20.0, 10.0), (180.0, 10.0));
+    assert_eq!(s.model().undo_label.as_deref(), Some("Gradient"));
+    assert!(red(&s, 5) < 0.02 && red(&s, 195) > 0.98, "{} {}", red(&s, 5), red(&s, 195));
+    let mid = red(&s, 100);
+    assert!((mid - 0.5).abs() < 0.05, "{mid}");
+
+    // A plain click draws nothing; Undo takes the gradient away.
+    let before = s.model().history_current;
+    s.pointer_down(&at(50.0, 50.0, 100), Button::Primary);
+    s.pointer_up(&at(50.0, 50.0, 130), Button::Primary);
+    settle(&s);
+    assert_eq!(s.model().history_current, before);
+    s.dispatch(Intent::Undo);
+    settle(&s);
+    assert_eq!(red(&s, 5), 1.0, "back to the white background");
+}
+
+#[test]
+fn another_gradient_and_the_reverse_option_change_the_result() {
+    let s = blank(200, 100);
+    s.set_tool(&ToolId::new(GRADIENT));
+    s.set_tool_option("reverse", Value::Bool(true));
+    drag(&s, (20.0, 10.0), (180.0, 10.0));
+    assert!(red(&s, 5) > 0.98 && red(&s, 195) < 0.02, "reverse swaps the ends");
+    // "Default" in GIMP's gradient list is a fixed-colour gradient from the data folder, not FG to BG.
+    s.dispatch(Intent::SelectGradient("Default".into()));
+    assert_eq!(s.model().gradient, "Default");
+    s.dispatch(Intent::SelectGradient("No such gradient".into()));
+    assert_eq!(s.model().gradient, "Default", "an unknown name changes nothing");
+}
+
+#[test]
+fn bucket_fill_in_pattern_mode_and_fill_with_pattern_tile_the_active_pattern() {
+    let s = blank(64, 64);
+    s.dispatch(Intent::SelectPattern("Stripes".into()));
+    assert_eq!(s.model().pattern, "Stripes");
+    s.dispatch(Intent::FillWithPattern);
+    settle(&s);
+    assert_eq!(s.model().undo_label.as_deref(), Some("Fill with Pattern"));
+    // "Stripes": 8 light columns then 8 dark ones, repeating from the image origin.
+    let (light, dark) = (s.color_at((2, 3)).unwrap().r, s.color_at((10, 3)).unwrap().r);
+    assert!(light > 0.95 && dark < 0.5, "{light} {dark}");
+    assert!((s.color_at((18, 3)).unwrap().r - light).abs() < 0.01);
+
+    s.set_tool(&ToolId::new(BUCKET_FILL));
+    s.set_tool_option("fill-mode", Value::String("pattern".into()));
+    s.dispatch(Intent::SelectPattern("Lines".into()));
+    s.pointer_down(&at(5.0, 5.0, 0), Button::Primary);
+    s.pointer_up(&at(5.0, 5.0, 30), Button::Primary);
+    settle(&s);
+    assert_eq!(s.model().undo_label.as_deref(), Some("Fill with Pattern"));
+}
+
+#[test]
+fn the_font_list_arrives_in_the_background() {
+    let s = app_core::Session::new(10, 10);
+    let t = std::time::Instant::now();
+    let fonts = loop {
+        if let Some(f) = s.fonts() {
+            break f;
+        }
+        assert!(t.elapsed().as_secs() < 20, "no font list came");
+        std::thread::sleep(std::time::Duration::from_millis(20));
+    };
+    assert!(fonts.windows(2).all(|w| w[0].to_lowercase() <= w[1].to_lowercase()), "sorted without case");
+    assert!(s.model().fonts_serial >= 1);
+}

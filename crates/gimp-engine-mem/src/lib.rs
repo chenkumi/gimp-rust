@@ -9,6 +9,7 @@ mod colormgmt;
 mod brush;
 mod interpolate;
 mod bucket;
+mod gradient;
 mod flip;
 mod fcomp;
 mod float;
@@ -948,7 +949,7 @@ fn doc_of(cmd: &Command) -> Option<DocId> {
         AddLayer { doc, .. } | RemoveLayer { doc, .. } | DuplicateLayer { doc, .. } | MoveLayer { doc, .. }
         | MergeDown { doc, .. } | SetLayer { doc, .. } | SetActiveLayer { doc, .. } | SetLayerMask { doc, .. } | ApplyLayerMask { doc, .. } | SetMaskState { doc, .. } | FillMask { doc, .. }
         | AddEffect { doc, .. } | SetEffect { doc, .. } | RemoveEffect { doc, .. } | MoveEffect { doc, .. }
-        | MergeEffects { doc, .. } | Select { doc, .. } | ApplyFilter { doc, .. } | Transform { doc, .. } | Flip { doc, .. } | FloatSelection { doc, .. } | Paste { doc, .. } | Copy { doc, .. } | AnchorFloating { doc } | FloatingToLayer { doc } | CancelFloating { doc } | BucketFill { doc, .. } | StrokeSelection { doc, .. } | AddSamplePoint { doc, .. } | MoveSamplePoint { doc, .. } | RemoveSamplePoint { doc, .. } | SetSamplePointMode { doc, .. } | EditPath { doc, .. } | SetActivePath { doc, .. } | SetPathVisible { doc, .. } | DeletePath { doc, .. } | RenamePath { doc, .. } | DuplicatePath { doc, .. } | SelectionToPath { doc } | FillPath { doc, .. } | StrokePath { doc, .. } | SaveSelectionToChannel { doc } | SetActiveChannel { doc, .. } | SetChannelProps { doc, .. } | FillChannel { doc, .. } | SetQuickMask { doc, .. } | SetQuickMaskInverted { doc, .. } | DeleteChannel { doc, .. } | RenameChannel { doc, .. } | DuplicateChannel { doc, .. }
+        | MergeEffects { doc, .. } | Select { doc, .. } | ApplyFilter { doc, .. } | Transform { doc, .. } | Flip { doc, .. } | FloatSelection { doc, .. } | Paste { doc, .. } | Copy { doc, .. } | AnchorFloating { doc } | FloatingToLayer { doc } | CancelFloating { doc } | BucketFill { doc, .. } | Gradient { doc, .. } | PatternFill { doc, .. } | StrokeSelection { doc, .. } | AddSamplePoint { doc, .. } | MoveSamplePoint { doc, .. } | RemoveSamplePoint { doc, .. } | SetSamplePointMode { doc, .. } | EditPath { doc, .. } | SetActivePath { doc, .. } | SetPathVisible { doc, .. } | DeletePath { doc, .. } | RenamePath { doc, .. } | DuplicatePath { doc, .. } | SelectionToPath { doc } | FillPath { doc, .. } | StrokePath { doc, .. } | SaveSelectionToChannel { doc } | SetActiveChannel { doc, .. } | SetChannelProps { doc, .. } | FillChannel { doc, .. } | SetQuickMask { doc, .. } | SetQuickMaskInverted { doc, .. } | DeleteChannel { doc, .. } | RenameChannel { doc, .. } | DuplicateChannel { doc, .. }
         | Fill { doc, .. } | StrokeBegin { doc, .. } | StrokeSegment { doc, .. } | StrokeEnd { doc, .. }
         | ResizeLayer { doc, .. } | FlipImage { doc, .. } | RotateImage { doc, .. } | FlipLayer { doc, .. } | RotateLayer { doc, .. } | FlattenImage { doc, .. } | AddAlphaChannel { doc, .. } | RemoveAlphaChannel { doc, .. } | MergeVisibleLayers { doc, .. }
         | ResizeCanvas { doc, .. } | Crop { doc, .. } | ImportLayers { doc, .. } | AddGuide { doc, .. } | SetGrid { doc, .. } | SetResolution { doc, .. } | AssignProfile { doc, .. } | ConvertProfile { doc, .. } | MoveGuide { doc, .. } | RemoveGuide { doc, .. } => Some(*doc),

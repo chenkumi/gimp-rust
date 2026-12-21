@@ -9,3 +9,4 @@ publish.workspace = true
 gimp-engine = { path = "../gimp-engine" }
 gimp-engine-mem = { path = "../gimp-engine-mem" }
 proto-common = { path = "../proto-common" }
+fontdb = "0.24"

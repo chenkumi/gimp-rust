@@ -19,6 +19,7 @@ fn body(name: &str) -> &'static str {
         "pencil" => r#"<path d="M4 20l1-4L16 5l3 3L8 19l-4 1zM14 7l3 3"/>"#,
         "eraser" => r#"<path d="M9 20h11M5 15l9-9 5 5-7 7H8zM9 11l5 5"/>"#,
         "bucket" => r#"<path d="M5 11l7-7 7 7-6 6a2 2 0 0 1-3 0zM4 11h15M20 15c1 1.5 1.5 2.5 1.5 3.5a1.5 1.5 0 0 1-3 0c0-1 .5-2 1.5-3.5z"/>"#,
+        "gradient" => r#"<path d="M3 5h18v14H3zM8 5v14M13 5v14M18 5v14"/>"#,
         "path" => r#"<path d="M4 19C6 9 10 5 12 5s6 4 8 14M12 5V2M4 19h.01M20 19h.01"/>"#,
         "picker" => r#"<path d="M15 4l5 5-3 1-1-1-8 8v2H5v-2l8-8-1-1zM13 8l3 3"/>"#,
         "hand" => r#"<path d="M6 13V6a1.5 1.5 0 013 0v5-8a1.5 1.5 0 013 0v8-7a1.5 1.5 0 013 0v7-5a1.5 1.5 0 013 0v8q0 7-6 7h-2q-3 0-5-4l-3-5q0-3 4 1z"/>"#,

@@ -33,15 +33,17 @@ pub mod error;
 pub mod event;
 pub mod extension;
 pub mod geometry;
+pub mod gradient;
 pub mod ids;
 pub mod model;
+pub mod pattern;
 pub mod render;
 pub mod task;
 pub mod transaction;
 pub mod undo;
 
 pub use color::{AlphaMode, BlendSpace, ColorModel, ColorSpace, PixelFormat, Precision, Primaries, TransferFunction};
-pub use command::{Command, CommandOutcome, DisplayColor, Interpolation, ProcedureCall, RenderingIntent, SoftProof, Value};
+pub use command::{GradientOptions, GradientRepeat, GradientShape, Command, CommandOutcome, DisplayColor, Interpolation, ProcedureCall, RenderingIntent, SoftProof, Value};
 pub use config::EngineConfig;
 pub use engine::{Engine, FormatInfo};
 pub use error::{EngineError, Result};
@@ -50,6 +52,8 @@ pub use extension::{
     FileFormat, FormatCapabilities, ImageAccess, LossWarning, PixelTile, Procedure, ProcedureInfo,
     ProcedureRegistry,
 };
+pub use pattern::Pattern;
+pub use gradient::{EndColor, Gradient, Segment, SegmentColor, SegmentType};
 pub use geometry::{Affine, Point, Rect, Rgba, Size, TileCoord};
 pub use ids::{SamplePointId, PathId, ChannelId, DocId, EffectId, GuideId, HistoryId, LayerId, Revision, TaskId, TransactionId};
 pub use model::{ColorPickMode, SamplePoint, PathInfo, PathNode, PathStroke, BlendMode, ChannelInfo, DocumentInfo, Simulation, EffectInfo, Grid, GridStyle, Resolution, Unit, Guide, GuideStyle, LayerInfo, Orientation, Rotation, LayerKind, SelectionOutline};

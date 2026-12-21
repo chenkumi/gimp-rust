@@ -277,6 +277,8 @@ pub fn label_of(cmd: &Command) -> String {
         Command::FillPath { .. } => "Fill Path",
         Command::StrokePath { .. } => "Stroke Path",
         Command::BucketFill { .. } => "Bucket Fill",
+        Command::Gradient { .. } => "Gradient",
+        Command::PatternFill { .. } => "Fill with Pattern",
         // 沒有非對角項時是縮放與平移;但兩軸等量反向(a == d < 0)就是 180° 旋轉。
         Command::Transform { matrix, .. } if matrix[1] == 0.0 && matrix[2] == 0.0 && !(matrix[0] < 0.0 && matrix[0] == matrix[3]) => {
             "Scale"
@@ -341,6 +343,8 @@ fn supports_16_bit(cmd: &Command) -> bool {
         | Command::RenameChannel { .. }
         | Command::DuplicateChannel { .. }
         | Command::BucketFill { .. }
+        | Command::Gradient { .. }
+        | Command::PatternFill { .. }
         | Command::Transform { .. }
         | Command::ApplyFilter { .. }
         | Command::Call(_)
@@ -413,6 +417,8 @@ fn supports_float(cmd: &Command) -> bool {
             | Command::RenameChannel { .. }
             | Command::DuplicateChannel { .. }
             | Command::BucketFill { .. }
+            | Command::Gradient { .. }
+            | Command::PatternFill { .. }
             | Command::Transform { .. }
             | Command::ApplyFilter { .. }
             | Command::Call(_)
@@ -843,6 +849,25 @@ fn apply_inner(work: &mut Work, cmd: Command, env: &Env<'_>) -> Result<CommandOu
                 px[3] = (px[3] as f32 * opacity + 0.5) as u8;
             }
             if let Some(changed) = crate::bucket::bucket_fill(&mut work.state, layer, at, &px, &options)? {
+                work.mark_dirty(changed);
+            }
+        }
+        Command::PatternFill { layer, at, pattern, opacity, options, .. } => {
+            let bpp = work.layer(layer, env.doc)?.bpp;
+            let (format, light) = (work.state.format, work.state.light());
+            let mut table = Vec::with_capacity(pattern.w as usize * pattern.h as usize * bpp);
+            for p in pattern.rgba.chunks_exact(4) {
+                let c = Rgba { r: p[0] as f32 / 255.0, g: p[1] as f32 / 255.0, b: p[2] as f32 / 255.0, a: p[3] as f32 / 255.0 * opacity.clamp(0.0, 1.0) };
+                table.extend(color_px(format, light, c));
+            }
+            let source = crate::bucket::Source::Pattern { w: pattern.w, h: pattern.h, table: &table };
+            if let Some(changed) = crate::bucket::fill_with(&mut work.state, layer, at, source, &options)? {
+                work.mark_dirty(changed);
+            }
+        }
+        Command::Gradient { layer, gradient, start, end, options, fg, bg, opacity, .. } => {
+            work.layer(layer, env.doc)?;
+            if let Some(changed) = crate::gradient::gradient_fill(&mut work.state, layer, &gradient, start, end, &options, fg, bg, opacity)? {
                 work.mark_dirty(changed);
             }
         }

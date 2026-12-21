@@ -5,7 +5,7 @@
 //! swaps "similar colors" / "selection"); defaults from `gimpbucketfilloptions.c`.
 //!
 //! Not aligned: the fill happens on release, without the live preview, and dragging does not add further areas; no
-//! Ctrl colour picking, pattern fill, line art, fill criterion (composite only) or paint modes. GIMP offers feathering only for line art fill; here it is also
+//! Ctrl colour picking, line art, fill criterion (composite only) or paint modes. GIMP offers feathering only for line art fill; here it is also
 //! available for similar colours, as in the selection tools.
 
 use gimp_engine::{Command, Point, Value};
@@ -48,11 +48,15 @@ impl BucketFillTool {
         };
         let is = |name: &str, value: &str| matches!(env.options.get(name), Some(Value::String(s)) if s == value);
         let color = if is("fill-mode", "bg") != mods.alt { env.bg } else { env.fg };
+        let pattern = if is("fill-mode", "pattern") { env.pattern.cloned() } else { None };
         let at = (is("fill-area", "selection") == mods.shift)
             .then(|| Point { x: at.0.floor() as i32, y: at.1.floor() as i32 });
         let opacity = (env.options.float("opacity").unwrap_or(100.0) / 100.0) as f32;
         let options = wand_options(env.options, true);
-        let command = Command::BucketFill { doc: env.doc, layer, at, color, opacity, options };
+        let command = match pattern {
+            Some(pattern) => Command::PatternFill { doc: env.doc, layer, at, pattern, opacity, options },
+            None => Command::BucketFill { doc: env.doc, layer, at, color, opacity, options },
+        };
         ToolOutput::action(Action::Task { label: "Bucket Fill".into(), command })
     }
 }

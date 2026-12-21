@@ -112,6 +112,8 @@ pub struct ToolHost {
     view_scale: f32,
     fg: Rgba,
     bg: Rgba,
+    gradient: Option<Arc<gimp_engine::Gradient>>,
+    pattern: Option<Arc<gimp_engine::Pattern>>,
     /// Mirror symmetry for new paint strokes.
     mirror: gimp_engine::command::Mirror,
     /// Guides are hidden (View > Show Guides off): the Move tool cannot grab them.
@@ -144,6 +146,8 @@ impl ToolHost {
             view_scale: 1.0,
             fg: Rgba { r: 0.0, g: 0.0, b: 0.0, a: 1.0 },
             bg: Rgba { r: 1.0, g: 1.0, b: 1.0, a: 1.0 },
+            gradient: None,
+            pattern: None,
             mirror: Default::default(),
             hide_guides: false,
             snap: Default::default(),
@@ -253,6 +257,8 @@ impl ToolHost {
             selection_bounds: data.selection_bounds,
             selection_gen: data.selection_gen,
             path: data.path.as_ref(),
+            gradient: self.gradient.as_ref(),
+            pattern: self.pattern.as_ref(),
             in_flight,
             image_per_screen: self.view_scale,
             fg,
@@ -600,6 +606,15 @@ impl ToolHost {
 
     pub fn set_background(&mut self, c: Rgba) {
         self.bg = c;
+    }
+
+    /// The gradient the Gradient tool draws and the pattern Bucket Fill's pattern mode fills with.
+    pub fn set_gradient(&mut self, g: Option<Arc<gimp_engine::Gradient>>) {
+        self.gradient = g;
+    }
+
+    pub fn set_pattern(&mut self, p: Option<Arc<gimp_engine::Pattern>>) {
+        self.pattern = p;
     }
 
     /// GIMP's "swap colors" (X).

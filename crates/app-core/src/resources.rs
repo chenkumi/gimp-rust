@@ -1,0 +1,211 @@
+//! 資源:漸層、調色盤、圖樣、字型(GIMP 的 Gradients / Palettes / Patterns / Fonts 對話框背後的資料)。
+//!
+//! 漸層與調色盤是 GIMP 隨附的檔案(`data/gradients`、`data/palettes`,GPL-3.0-or-later),編進程式裡。
+//! 調色盤載入移植自 `app/core/gimppalette-load.c` 的 `gimp_palette_load`(.gpl)。
+//!
+//! 未對齊:GIMP 隨附的圖樣在另一個資料庫、這裡沒有,所以內建圖樣是程式產生的幾張基本圖;不掃描使用者資料夾,
+//! 也不能新增、編輯或刪除資源(Gradient Editor、Palette Editor 沒做)。
+
+use std::sync::Arc;
+
+use gimp_engine::{Gradient, Pattern, Rgba};
+
+use crate::builtin_data;
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct PaletteColor {
+    pub rgb: [u8; 3],
+    pub name: String,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct Palette {
+    pub name: String,
+    /// 面板每列幾格;0 = 由面板決定。
+    pub columns: u32,
+    pub colors: Vec<PaletteColor>,
+}
+
+impl Palette {
+    /// `gimp_palette_load`:第一行 `GIMP Palette`,可有 `Name:` 與 `Columns:`,其後每行 `R G B 名稱`,`#` 開頭與空行略過。
+    pub fn parse_gpl(text: &str, file_name: &str) -> Result<Self, String> {
+        let mut lines = text.lines().peekable();
+        if !lines.next().is_some_and(|l| l.starts_with("GIMP Palette")) {
+            return Err("Missing magic header.".into());
+        }
+        let mut name = file_name.to_owned();
+        let mut columns = 0;
+        if let Some(n) = lines.peek().and_then(|l| l.strip_prefix("Name: ")) {
+            name = n.trim().to_owned();
+            lines.next();
+            if let Some(c) = lines.peek().and_then(|l| l.strip_prefix("Columns: ")) {
+                let c: i32 = c.trim().parse().map_err(|_| "Invalid column count.".to_owned())?;
+                columns = if (0..=256).contains(&c) { c as u32 } else { 0 };
+                lines.next();
+            }
+        }
+        let mut colors = Vec::new();
+        for line in lines {
+            if line.is_empty() || line.starts_with('#') {
+                continue;
+            }
+            let mut rest = line;
+            let mut rgb = [0u8; 3];
+            for c in &mut rgb {
+                // strtok(" \t") + atoi:缺少的分量是 0,超出範圍夾到 0..255。
+                rest = rest.trim_start_matches([' ', '\t']);
+                let end = rest.find([' ', '\t']).unwrap_or(rest.len());
+                *c = atoi(&rest[..end]).clamp(0, 255) as u8;
+                rest = &rest[end..];
+            }
+            let name = rest.trim();
+            colors.push(PaletteColor { rgb, name: if name.is_empty() { "Untitled".into() } else { name.into() } });
+        }
+        Ok(Self { name, columns, colors })
+    }
+}
+
+/// C 的 `atoi`:前導空白、可有正負號、取開頭的數字,沒有就是 0。
+fn atoi(s: &str) -> i32 {
+    let s = s.trim_start();
+    let (neg, digits) = match s.strip_prefix('-') {
+        Some(d) => (true, d),
+        None => (false, s.strip_prefix('+').unwrap_or(s)),
+    };
+    let n = digits.chars().take_while(char::is_ascii_digit).fold(0i64, |n, c| (n * 10 + c as i64 - '0' as i64).min(i32::MAX as i64));
+    (if neg { -n } else { n }) as i32
+}
+
+/// 一次載入、之後唯讀的資源。
+pub struct Resources {
+    pub gradients: Vec<Arc<Gradient>>,
+    pub palettes: Vec<Arc<Palette>>,
+    pub patterns: Vec<Arc<Pattern>>,
+}
+
+pub const DEFAULT_GRADIENT: &str = "FG to BG (RGB)";
+pub const DEFAULT_PALETTE: &str = "Default";
+/// GIMP 的預設圖樣是 "Pine"(不在這裡),取第一張內建圖樣。
+pub const DEFAULT_PATTERN: &str = "Checks";
+
+impl Resources {
+    pub fn builtin() -> Self {
+        let stem = |f: &str| f.rsplit_once('.').map_or(f, |(s, _)| s).replace('_', " ");
+        let mut gradients = vec![Arc::new(Gradient::fg_to_bg()), Arc::new(Gradient::fg_to_transparent())];
+        gradients.extend(builtin_data::GRADIENTS.iter().filter_map(|(f, t)| Gradient::parse_ggr(t, &stem(f)).ok()).map(Arc::new));
+        let palettes = builtin_data::PALETTES.iter().filter_map(|(f, t)| Palette::parse_gpl(t, &stem(f)).ok()).map(Arc::new).collect();
+        Self { gradients, palettes, patterns: builtin_patterns().into_iter().map(Arc::new).collect() }
+    }
+
+    pub fn gradient(&self, name: &str) -> Option<&Arc<Gradient>> {
+        self.gradients.iter().find(|g| g.name == name)
+    }
+
+    pub fn palette(&self, name: &str) -> Option<&Arc<Palette>> {
+        self.palettes.iter().find(|p| p.name == name)
+    }
+
+    pub fn pattern(&self, name: &str) -> Option<&Arc<Pattern>> {
+        self.patterns.iter().find(|p| p.name == name)
+    }
+}
+
+/// 漸層在位置 0..1 排成 `n` 格的 RGBA8 預覽(前景 / 背景色端點用 `fg` / `bg`;透明部分疊在棋盤格上)。
+pub fn gradient_strip(g: &Gradient, n: usize, h: usize, fg: Rgba, bg: Rgba) -> Vec<u8> {
+    let mut out = Vec::with_capacity(n * h * 4);
+    for y in 0..h {
+        for x in 0..n {
+            let c = g.color_at((x as f64 + 0.5) / n as f64, false, fg, bg);
+            let check = if ((x / 4) + (y / 4)) % 2 == 0 { 0.8 } else { 0.55 };
+            let mix = |v: f32| ((v * c.a + check * (1.0 - c.a)).clamp(0.0, 1.0) * 255.0).round() as u8;
+            out.extend([mix(c.r), mix(c.g), mix(c.b), 255]);
+        }
+    }
+    out
+}
+
+fn tile(name: &str, w: u32, h: u32, f: impl Fn(u32, u32) -> [u8; 4]) -> Pattern {
+    let mut rgba = Vec::with_capacity((w * h * 4) as usize);
+    for y in 0..h {
+        for x in 0..w {
+            rgba.extend(f(x, y));
+        }
+    }
+    Pattern { name: name.into(), w, h, rgba }
+}
+
+fn builtin_patterns() -> Vec<Pattern> {
+    let grey = |v: u8| [v, v, v, 255];
+    vec![
+        tile("Checks", 32, 32, |x, y| grey(if (x / 16 + y / 16) % 2 == 0 { 255 } else { 128 })),
+        tile("Stripes", 16, 16, |x, _| grey(if x < 8 { 255 } else { 90 })),
+        tile("Lines", 16, 16, |_, y| grey(if y < 8 { 255 } else { 90 })),
+        tile("Dots", 16, 16, |x, y| {
+            let (dx, dy) = (x as f32 - 7.5, y as f32 - 7.5);
+            grey(if dx * dx + dy * dy < 25.0 { 60 } else { 235 })
+        }),
+        tile("Grid", 16, 16, |x, y| grey(if x == 0 || y == 0 { 100 } else { 245 })),
+        tile("Diagonal", 16, 16, |x, y| grey(if (x + y) % 16 < 4 { 80 } else { 240 })),
+    ]
+}
+
+/// 系統安裝的字型家族名稱(排序、不重複)。要掃描字型資料夾,放在背景執行緒做。
+pub fn system_fonts() -> Vec<String> {
+    let mut db = fontdb::Database::new();
+    db.load_system_fonts();
+    let mut names: Vec<String> = db.faces().filter_map(|f| f.families.first().map(|(n, _)| n.clone())).collect();
+    names.sort_by_key(|n| n.to_lowercase());
+    names.dedup();
+    names
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_bundled_data_all_loads() {
+        let r = Resources::builtin();
+        assert_eq!(r.gradients.len(), 2 + builtin_data::GRADIENTS.len(), "every gradient file parses");
+        assert_eq!(r.palettes.len(), builtin_data::PALETTES.len(), "every palette file parses");
+        assert!(r.gradient(DEFAULT_GRADIENT).is_some() && r.palette(DEFAULT_PALETTE).is_some() && r.pattern(DEFAULT_PATTERN).is_some());
+    }
+
+    #[test]
+    fn a_gpl_file_is_read_like_gimp_does() {
+        let p = Palette::parse_gpl("GIMP Palette\nName: Mine\nColumns: 4\n# comment\n255 0 0\tRed\n  0 300 -5 \n\n10 20\n", "f").unwrap();
+        assert_eq!((p.name.as_str(), p.columns), ("Mine", 4));
+        // 超出範圍夾到 0..255、沒有名稱是 Untitled、缺少的分量是 0。
+        let got: Vec<_> = p.colors.iter().map(|c| (c.rgb, c.name.as_str())).collect();
+        assert_eq!(got, [([255, 0, 0], "Red"), ([0, 255, 0], "Untitled"), ([10, 20, 0], "Untitled")]);
+        assert!(Palette::parse_gpl("nope", "f").is_err());
+        // 舊格式沒有 Name:,用檔名;欄數超出 0..256 退回 0。
+        let old = Palette::parse_gpl("GIMP Palette\n1 2 3 x\n", "old").unwrap();
+        assert_eq!(old.name, "old");
+        assert_eq!(Palette::parse_gpl("GIMP Palette\nName: a\nColumns: 999\n", "f").unwrap().columns, 0);
+    }
+
+    #[test]
+    fn the_default_palette_starts_with_gimps_colours() {
+        let r = Resources::builtin();
+        let d = r.palette(DEFAULT_PALETTE).unwrap();
+        assert_eq!((d.colors[0].rgb, d.colors[0].name.as_str()), ([255, 0, 0], "Red"));
+    }
+
+    #[test]
+    fn a_gradient_strip_runs_across_and_shows_transparency_as_a_checkerboard() {
+        let (fg, bg) = (Rgba { r: 1.0, g: 0.0, b: 0.0, a: 1.0 }, Rgba { r: 0.0, g: 0.0, b: 1.0, a: 1.0 });
+        let s = gradient_strip(&Gradient::fg_to_bg(), 8, 1, fg, bg);
+        assert!(s[0] > 200 && s[2] < 60 && s[28] < 60 && s[30] > 200, "{s:?}");
+        let t = gradient_strip(&Gradient::fg_to_transparent(), 64, 8, fg, bg);
+        // 右端完全透明:看到的是棋盤格的灰,相鄰格不同。
+        let last_row = &t[..64 * 4];
+        assert!(last_row[(60) * 4 + 1] > 100 && last_row[(60) * 4 + 1] != last_row[(56) * 4 + 1]);
+    }
+}
+
+/// 程式內建的資源,第一次用到時載入。
+pub fn all() -> &'static Resources {
+    static ALL: std::sync::OnceLock<Resources> = std::sync::OnceLock::new();
+    ALL.get_or_init(Resources::builtin)
+}

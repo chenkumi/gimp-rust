@@ -25,6 +25,8 @@ pub mod new_image;
 pub mod workspace;
 pub use workspace::{Tab, Workspace};
 pub mod ants;
+mod builtin_data;
+pub mod resources;
 mod sample;
 pub mod stabilizer;
 pub mod tool;
@@ -158,6 +160,13 @@ pub struct Model {
     pub histogram_serial: u64,
     /// Bumped when a background overview (the Navigation panel's picture) finishes.
     pub overview_serial: u64,
+    /// The active gradient, palette, pattern and font (by name; GIMP's context). Fonts load in the background.
+    pub gradient: String,
+    pub palette: String,
+    pub pattern: String,
+    pub font: String,
+    /// Bumped when the system font list has been read.
+    pub fonts_serial: u64,
     pub task: Option<TaskView>,
     /// The active framework tool.
     pub tool_id: Option<tool::ToolId>,
@@ -378,6 +387,13 @@ pub enum Intent {
     SelectByColorAt { x: i32, y: i32, op: gimp_engine::command::SelectionOp },
     /// Select > To Path: the selection's outline becomes a new path.
     SelectionToPath,
+    /// Choose the active gradient / palette / pattern / font by name (GIMP's context).
+    SelectGradient(String),
+    SelectPalette(String),
+    SelectPattern(String),
+    SelectFont(String),
+    /// Edit > Fill with Pattern: the selection (the whole layer without one) of the active layer.
+    FillWithPattern,
     /// Select > From Path (replace) and the Paths panel's Path to Selection (with the operation).
     PathToSelection(gimp_engine::PathId, gimp_engine::command::SelectionOp),
     /// Paths panel: the path the Paths tool edits (`None` = no path), eye, rename, duplicate, delete.
@@ -476,6 +492,11 @@ impl Intent {
             Intent::SetSamplePointMode(..) => "set-sample-point-mode",
             Intent::SelectByColorAt { .. } => "select-by-color-at",
             Intent::SelectionToPath => "selection-to-path",
+            Intent::SelectGradient(_) => "select-gradient",
+            Intent::SelectPalette(_) => "select-palette",
+            Intent::SelectPattern(_) => "select-pattern",
+            Intent::SelectFont(_) => "select-font",
+            Intent::FillWithPattern => "fill-with-pattern",
             Intent::PathToSelection(..) => "path-to-selection",
             Intent::SelectPath(_) => "select-path",
             Intent::SetPathVisible(..) => "set-path-visible",
@@ -830,14 +851,17 @@ impl Session {
             tool::builtin::register_all(&mut registry);
             let env = tool::EngineEnvSource { engine: e.clone(), doc, selection_gen: Arc::new(std::sync::atomic::AtomicU64::new(0)) };
             let pixels = sample::EnginePixels { engine: engine.clone(), doc };
-            tool::ToolHost::new(registry, tool::Executor::threaded(e, doc), Arc::new(env), Arc::new(pixels))
+            let mut host = tool::ToolHost::new(registry, tool::Executor::threaded(e, doc), Arc::new(env), Arc::new(pixels));
+            host.set_gradient(resources::all().gradient(resources::DEFAULT_GRADIENT).cloned());
+            host.set_pattern(resources::all().pattern(resources::DEFAULT_PATTERN).cloned());
+            host
         };
         let s = Session(Arc::new(Shared {
             engine,
             doc,
             size: Mutex::new(size),
             events: Mutex::new(events),
-            model: Mutex::new(Model { brush_size: 24.0, brush_opacity: 1.0, brush_hardness: 0.5, brush_spacing: 0.1, brush_name: "round".into(), brush_names: vec!["round".into()], blur_radius: 12.0, select_radius: 5, snap_to_guides: true, show_selection: true, foreground_alpha: 1.0, background_alpha: 1.0, ..Default::default() }), // stabilizer: StabilizerKind::default() = Smooth
+            model: Mutex::new(Model { brush_size: 24.0, brush_opacity: 1.0, brush_hardness: 0.5, brush_spacing: 0.1, brush_name: "round".into(), brush_names: vec!["round".into()], blur_radius: 12.0, select_radius: 5, snap_to_guides: true, show_selection: true, foreground_alpha: 1.0, background_alpha: 1.0, gradient: resources::DEFAULT_GRADIENT.into(), palette: resources::DEFAULT_PALETTE.into(), pattern: resources::DEFAULT_PATTERN.into(), font: "Sans-serif".into(), ..Default::default() }), // stabilizer: StabilizerKind::default() = Smooth
             task: Mutex::new(None),
             task_label: Mutex::new(String::new()),
             pending_save: Mutex::new(None),
@@ -961,6 +985,11 @@ impl Session {
             history_current: us.current,
             histogram_serial: m.histogram_serial,
             overview_serial: m.overview_serial,
+            gradient: m.gradient.clone(),
+            palette: m.palette.clone(),
+            pattern: m.pattern.clone(),
+            font: m.font.clone(),
+            fonts_serial: m.fonts_serial,
             task: m.task.clone(),
             tool_id: m.tool_id.clone(),
             has_brush: m.has_brush,
@@ -1653,6 +1682,30 @@ impl Session {
         stale
     }
 
+    /// The installed font families. The first call starts reading them on a thread and returns `None`;
+    /// `Model::fonts_serial` changes (and the wakers run) when the list is there.
+    pub fn fonts(&self) -> Option<&'static [String]> {
+        static FONTS: std::sync::OnceLock<Vec<String>> = std::sync::OnceLock::new();
+        static STARTED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+        if let Some(f) = FONTS.get() {
+            return Some(f);
+        }
+        if !STARTED.swap(true, std::sync::atomic::Ordering::SeqCst) {
+            let sh = self.0.clone();
+            std::thread::spawn(move || {
+                let _ = FONTS.set(resources::system_fonts());
+                let mut m = sh.model.lock().unwrap();
+                m.fonts_serial += 1;
+                m.serial += 1;
+                drop(m);
+                for f in sh.wakers.lock().unwrap().iter() {
+                    f();
+                }
+            });
+        }
+        None
+    }
+
     /// The merged colour at an image pixel (`None` outside the image): what the Pointer and Sample Points panels show.
     pub fn color_at(&self, at: (i32, i32)) -> Option<gimp_engine::Rgba> {
         use tool::ToolQuery;
@@ -1908,6 +1961,28 @@ impl Session {
                 self.host().edit("Select by Color", Command::Select { doc, op, shape: SelectionShape::Wand { layer, at: gimp_engine::Point { x, y }, options } });
             }
             Intent::SelectionToPath => self.host().edit("Selection to Path", Command::SelectionToPath { doc }),
+            Intent::SelectGradient(name) => {
+                let Some(g) = resources::all().gradient(&name).cloned() else { return };
+                self.host().set_gradient(Some(g));
+                self.edit_model(|m| m.gradient = name);
+            }
+            Intent::SelectPalette(name) => {
+                if resources::all().palette(&name).is_some() {
+                    self.edit_model(|m| m.palette = name);
+                }
+            }
+            Intent::SelectPattern(name) => {
+                let Some(p) = resources::all().pattern(&name).cloned() else { return };
+                self.host().set_pattern(Some(p));
+                self.edit_model(|m| m.pattern = name);
+            }
+            Intent::SelectFont(name) => self.edit_model(|m| m.font = name),
+            Intent::FillWithPattern => {
+                let Some(layer) = active else { return };
+                let Some(pattern) = resources::all().pattern(&m.pattern).cloned() else { return };
+                let fill = Command::PatternFill { doc, layer, at: None, pattern, opacity: 1.0, options: Default::default() };
+                self.host().edit("Fill with Pattern", fill);
+            }
             Intent::PathToSelection(path, op) => self.host().edit("Path to Selection", Command::Select { doc, op, shape: SelectionShape::FromPath(path) }),
             Intent::SelectPath(path) => sync(Command::SetActivePath { doc, path }),
             Intent::SetPathVisible(path, visible) => self.host().edit("Path Visibility", Command::SetPathVisible { doc, path, visible }),

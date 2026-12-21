@@ -192,6 +192,39 @@ impl Default for WandOptions {
     }
 }
 
+/// 漸層的形狀(`GimpGradientType`;陰影爆發三種要先算距離圖,尚未支援)。
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum GradientShape {
+    #[default]
+    Linear,
+    BiLinear,
+    Radial,
+    Square,
+    ConicalSymmetric,
+    ConicalAsymmetric,
+    SpiralClockwise,
+    SpiralAnticlockwise,
+}
+
+/// 超出 0..1 時的重複方式(`GimpRepeatMode`)。
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum GradientRepeat {
+    #[default]
+    None,
+    Sawtooth,
+    Triangular,
+    Truncate,
+}
+
+/// 漸層工具的選項(`gimpgradientoptions.c`:形狀線性、重複無、位移 0、不反轉)。
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct GradientOptions {
+    pub shape: GradientShape,
+    pub repeat: GradientRepeat,
+    pub reverse: bool,
+    pub offset: f64,
+}
+
 /// 合併圖層的範圍(GIMP `GimpMergeType`;整平另有 `FlattenImage`)。
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum MergeType {
@@ -505,6 +538,12 @@ pub enum Command {
     /// 油漆桶:填入與 `at`(文件座標)相連、顏色相近的區域(判定同 [`WandOptions`]),受選取範圍限制;
     /// `at = None` 填整個選取範圍。`opacity` 為 0–1,以 Normal 模式疊上。
     BucketFill { doc: DocId, layer: LayerId, at: Option<Point>, color: Rgba, opacity: f32, options: WandOptions },
+    /// 同 `BucketFill`,但填的是平鋪的圖樣(對齊影像原點);`opacity` 乘上圖樣自己的 alpha。
+    PatternFill { doc: DocId, layer: LayerId, at: Option<Point>, pattern: std::sync::Arc<crate::pattern::Pattern>, opacity: f32, options: WandOptions },
+
+    /// 漸層:在 `start`、`end`(文件座標)之間以 `gradient` 畫滿圖層(受選取範圍限制),`opacity` 為 0–1,以 Normal 模式疊上。
+    /// `fg` / `bg` 給片段端點的「前景 / 背景色」;`offset` 為 0–100(GIMP 的 Offset 選項)。
+    Gradient { doc: DocId, layer: LayerId, gradient: std::sync::Arc<crate::gradient::Gradient>, start: (f64, f64), end: (f64, f64), options: GradientOptions, fg: Rgba, bg: Rgba, opacity: f32 },
 
     // ── 筆刷:一筆劃 = StrokeBegin + 多個 StrokeSegment + StrokeEnd,在同一個交易內 ──
     StrokeBegin { doc: DocId, layer: LayerId, brush: BrushSettings },

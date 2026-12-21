@@ -1,0 +1,329 @@
+//! 漸層資料與取色。
+//!
+//! 移植自 GIMP(GPL-3.0-or-later):`app/core/gimpgradient.c` 的 `gimp_gradient_get_color_at`、各 `gimp_gradient_calc_*_factor`、
+//! `gimp_gradient_get_flat_color`、`gimp_gradient_segment_get_*_flat_color`;`app/core/gimpgradient-load.c` 的 `gimp_gradient_load`(.ggr)。
+//!
+//! 未對齊:混色空間只有 GIMP 預設的「感知 RGB」(R'G'B',也就是直接用編碼值內插;`Blend color space` 的線性 RGB 與 CIE Lab 沒做)。
+
+use crate::geometry::Rgba;
+
+const EPSILON: f64 = 1e-10;
+
+/// 片段內的內插曲線(`GimpGradientSegmentType`,順序同 .ggr 檔的數字)。
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum SegmentType {
+    Linear,
+    Curved,
+    Sine,
+    SphereIncreasing,
+    SphereDecreasing,
+    Step,
+}
+
+/// 片段的混色方式(`GimpGradientSegmentColor`)。
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum SegmentColor {
+    Rgb,
+    HsvCcw,
+    HsvCw,
+}
+
+/// 片段端點顏色的來源(`GimpGradientColor`)。
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum EndColor {
+    Fixed,
+    Foreground,
+    ForegroundTransparent,
+    Background,
+    BackgroundTransparent,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct Segment {
+    pub left: f64,
+    pub middle: f64,
+    pub right: f64,
+    /// 固定色(`Fixed` 時使用)。
+    pub left_color: Rgba,
+    pub right_color: Rgba,
+    pub left_type: EndColor,
+    pub right_type: EndColor,
+    pub kind: SegmentType,
+    pub color: SegmentColor,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct Gradient {
+    pub name: String,
+    /// 由左到右,首尾相接、涵蓋 0..1。
+    pub segments: Vec<Segment>,
+}
+
+impl Gradient {
+    /// 「FG to BG (RGB)」:GIMP 的預設漸層(`GIMP_DEFAULT_GRADIENT`,內建、不是檔案):一個線性片段,左端前景、右端背景。
+    pub fn fg_to_bg() -> Self {
+        let seg = Segment {
+            left: 0.0,
+            middle: 0.5,
+            right: 1.0,
+            left_color: Rgba { r: 0.0, g: 0.0, b: 0.0, a: 1.0 },
+            right_color: Rgba { r: 1.0, g: 1.0, b: 1.0, a: 1.0 },
+            left_type: EndColor::Foreground,
+            right_type: EndColor::Background,
+            kind: SegmentType::Linear,
+            color: SegmentColor::Rgb,
+        };
+        Self { name: "FG to BG (RGB)".into(), segments: vec![seg] }
+    }
+
+    /// 「FG to Transparent」:前景到同色的透明。
+    pub fn fg_to_transparent() -> Self {
+        let mut g = Self::fg_to_bg();
+        g.name = "FG to Transparent".into();
+        g.segments[0].right_type = EndColor::ForegroundTransparent;
+        g
+    }
+
+    /// 解析 .ggr(`gimp_gradient_load`):第一行 `GIMP Gradient`,可有 `Name:`,接著片段數與每片段一行。
+    pub fn parse_ggr(text: &str, file_name: &str) -> Result<Self, String> {
+        let mut lines = text.lines();
+        if !lines.next().is_some_and(|l| l.starts_with("GIMP Gradient")) {
+            return Err("Not a GIMP gradient file.".into());
+        }
+        let mut line = lines.next().ok_or("File is corrupt.")?;
+        let mut name = file_name.to_owned();
+        if let Some(n) = line.strip_prefix("Name: ") {
+            name = n.trim().to_owned();
+            line = lines.next().ok_or("File is corrupt.")?;
+        }
+        let count: i32 = line.trim().split_whitespace().next().and_then(|s| s.parse().ok()).unwrap_or(0);
+        if count < 1 {
+            return Err("File is corrupt.".into());
+        }
+        let mut segments = Vec::new();
+        for i in 0..count {
+            let corrupt = || format!("Corrupt segment {i}.");
+            let line = lines.next().ok_or_else(corrupt)?;
+            let mut it = line.split_whitespace();
+            let mut num = || -> Result<f64, String> { it.next().and_then(|s| s.parse().ok()).ok_or_else(corrupt) };
+            let (left, middle, right) = (num()?, num()?, num()?);
+            let l = [num()?, num()?, num()?, num()?];
+            let r = [num()?, num()?, num()?, num()?];
+            let rest: Vec<i32> = it.map_while(|s| s.parse().ok()).collect();
+            let kind = match rest.first() {
+                Some(0) => SegmentType::Linear,
+                Some(1) => SegmentType::Curved,
+                Some(2) => SegmentType::Sine,
+                Some(3) => SegmentType::SphereIncreasing,
+                Some(4) => SegmentType::SphereDecreasing,
+                Some(5) => SegmentType::Step,
+                _ => return Err(corrupt()),
+            };
+            let color = match rest.get(1) {
+                Some(0) => SegmentColor::Rgb,
+                Some(1) => SegmentColor::HsvCcw,
+                Some(2) => SegmentColor::HsvCw,
+                _ => return Err(corrupt()),
+            };
+            let end = |v: Option<&i32>| match v {
+                None | Some(0) => Ok(EndColor::Fixed),
+                Some(1) => Ok(EndColor::Foreground),
+                Some(2) => Ok(EndColor::ForegroundTransparent),
+                Some(3) => Ok(EndColor::Background),
+                Some(4) => Ok(EndColor::BackgroundTransparent),
+                _ => Err(corrupt()),
+            };
+            // 舊格式只有兩個數字(沒有端點類型),端點就是固定色。
+            let (left_type, right_type) = if rest.len() >= 4 { (end(rest.get(2))?, end(rest.get(3))?) } else { (EndColor::Fixed, EndColor::Fixed) };
+            let c = |v: [f64; 4]| Rgba { r: v[0] as f32, g: v[1] as f32, b: v[2] as f32, a: v[3] as f32 };
+            segments.push(Segment { left, middle, right, left_color: c(l), right_color: c(r), left_type, right_type, kind, color });
+        }
+        Ok(Self { name, segments })
+    }
+
+    /// 位置 `pos`(0..1)的顏色(`gimp_gradient_get_color_at`,有 `context` 的版本:前景 / 背景端點換成 `fg` / `bg`)。
+    pub fn color_at(&self, pos: f64, reverse: bool, fg: Rgba, bg: Rgba) -> Rgba {
+        let mut pos = pos.clamp(0.0, 1.0);
+        if reverse {
+            pos = 1.0 - pos;
+        }
+        let seg = self.segment_at(pos);
+        let len = seg.right - seg.left;
+        let (middle, pos) = if len < EPSILON { (0.5, 0.5) } else { ((seg.middle - seg.left) / len, (pos - seg.left) / len) };
+        let factor = match seg.kind {
+            SegmentType::Linear => linear_factor(middle, pos),
+            SegmentType::Curved => curved_factor(middle, pos),
+            SegmentType::Sine => (((-std::f64::consts::FRAC_PI_2) + std::f64::consts::PI * linear_factor(middle, pos)).sin() + 1.0) / 2.0,
+            SegmentType::SphereIncreasing => {
+                let p = linear_factor(middle, pos) - 1.0;
+                (1.0 - p * p).sqrt()
+            }
+            SegmentType::SphereDecreasing => {
+                let p = linear_factor(middle, pos);
+                1.0 - (1.0 - p * p).sqrt()
+            }
+            SegmentType::Step => f64::from(pos >= middle),
+        };
+        let flat = |c: Rgba, t: EndColor| match t {
+            EndColor::Fixed => c,
+            EndColor::Foreground => fg,
+            EndColor::ForegroundTransparent => Rgba { a: 0.0, ..fg },
+            EndColor::Background => bg,
+            EndColor::BackgroundTransparent => Rgba { a: 0.0, ..bg },
+        };
+        let (l, r) = (flat(seg.left_color, seg.left_type), flat(seg.right_color, seg.right_type));
+        let lerp = |a: f32, b: f32| (a as f64 + (b as f64 - a as f64) * factor) as f32;
+        let alpha = lerp(l.a, r.a);
+        match seg.color {
+            SegmentColor::Rgb => Rgba { r: lerp(l.r, r.r), g: lerp(l.g, r.g), b: lerp(l.b, r.b), a: alpha },
+            mode => {
+                let (mut lh, rh) = (to_hsv(l), to_hsv(r));
+                lh[1] += (rh[1] - lh[1]) * factor;
+                lh[2] += (rh[2] - lh[2]) * factor;
+                if mode == SegmentColor::HsvCcw {
+                    if lh[0] < rh[0] {
+                        lh[0] += (rh[0] - lh[0]) * factor;
+                    } else {
+                        lh[0] += (1.0 - (lh[0] - rh[0])) * factor;
+                        if lh[0] > 1.0 {
+                            lh[0] -= 1.0;
+                        }
+                    }
+                } else if rh[0] < lh[0] {
+                    lh[0] -= (lh[0] - rh[0]) * factor;
+                } else {
+                    lh[0] -= (1.0 - (rh[0] - lh[0])) * factor;
+                    if lh[0] < 0.0 {
+                        lh[0] += 1.0;
+                    }
+                }
+                let [r, g, b] = from_hsv(lh);
+                Rgba { r, g, b, a: alpha }
+            }
+        }
+    }
+
+    /// `gimp_gradient_get_segment_at_internal`:`pos` 落在哪個片段(含右端點屬於下一段,最後一段收尾)。
+    fn segment_at(&self, pos: f64) -> &Segment {
+        let last = self.segments.len() - 1;
+        let i = self.segments.iter().position(|s| pos < s.right).unwrap_or(last);
+        &self.segments[i]
+    }
+}
+
+fn linear_factor(middle: f64, pos: f64) -> f64 {
+    if pos <= middle {
+        if middle < EPSILON { 0.0 } else { 0.5 * pos / middle }
+    } else {
+        let (pos, middle) = (pos - middle, 1.0 - middle);
+        if middle < EPSILON { 1.0 } else { 0.5 + 0.5 * pos / middle }
+    }
+}
+
+fn curved_factor(middle: f64, pos: f64) -> f64 {
+    if middle < EPSILON {
+        1.0
+    } else if 1.0 - middle < EPSILON {
+        0.0
+    } else {
+        (-std::f64::consts::LN_2 * pos.ln() / middle.ln()).exp()
+    }
+}
+
+/// R'G'B' → HSV(都在 0..1,色相也是)。
+fn to_hsv(c: Rgba) -> [f64; 3] {
+    let (r, g, b) = (c.r as f64, c.g as f64, c.b as f64);
+    let max = r.max(g).max(b);
+    let min = r.min(g).min(b);
+    let d = max - min;
+    let v = max;
+    let s = if max > 0.0 { d / max } else { 0.0 };
+    let h = if d == 0.0 {
+        0.0
+    } else if max == r {
+        ((g - b) / d).rem_euclid(6.0) / 6.0
+    } else if max == g {
+        ((b - r) / d + 2.0) / 6.0
+    } else {
+        ((r - g) / d + 4.0) / 6.0
+    };
+    [h, s, v]
+}
+
+fn from_hsv([h, s, v]: [f64; 3]) -> [f32; 3] {
+    let h = h.rem_euclid(1.0) * 6.0;
+    let (i, f) = (h.floor(), h - h.floor());
+    let (p, q, t) = (v * (1.0 - s), v * (1.0 - s * f), v * (1.0 - s * (1.0 - f)));
+    let (r, g, b) = match i as i32 % 6 {
+        0 => (v, t, p),
+        1 => (q, v, p),
+        2 => (p, v, t),
+        3 => (p, q, v),
+        4 => (t, p, v),
+        _ => (v, p, q),
+    };
+    [r as f32, g as f32, b as f32]
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const BLACK: Rgba = Rgba { r: 0.0, g: 0.0, b: 0.0, a: 1.0 };
+    const WHITE: Rgba = Rgba { r: 1.0, g: 1.0, b: 1.0, a: 1.0 };
+
+    fn ggr(kind: i32) -> Gradient {
+        Gradient::parse_ggr(&format!("GIMP Gradient\nName: t\n1\n0.0 0.5 1.0 0 0 0 1 1 1 1 1 {kind} 0 0 0\n"), "f").unwrap()
+    }
+
+    #[test]
+    fn the_default_gradient_runs_from_foreground_to_background() {
+        let g = Gradient::fg_to_bg();
+        let (fg, bg) = (Rgba { r: 1.0, g: 0.0, b: 0.0, a: 1.0 }, Rgba { r: 0.0, g: 0.0, b: 1.0, a: 1.0 });
+        assert_eq!(g.color_at(0.0, false, fg, bg), fg);
+        assert_eq!(g.color_at(1.0, false, fg, bg), bg);
+        assert_eq!(g.color_at(0.5, false, fg, bg).r, 0.5);
+        // reverse swaps the ends; the transparent variant keeps the colour and drops alpha towards the end.
+        assert_eq!(g.color_at(0.0, true, fg, bg), bg);
+        let t = Gradient::fg_to_transparent().color_at(1.0, false, fg, bg);
+        assert_eq!((t.r, t.a), (1.0, 0.0));
+    }
+
+    #[test]
+    fn segment_curves_follow_the_gimp_factors() {
+        // Linear, middle 0.5: the midpoint is half way; with the middle moved the half-way point moves with it.
+        assert_eq!(ggr(0).color_at(0.25, false, BLACK, WHITE).r, 0.25);
+        let g = Gradient::parse_ggr("GIMP Gradient\n1\n0 0.25 1 0 0 0 1 1 1 1 1 0 0\n", "f").unwrap();
+        assert_eq!(g.color_at(0.25, false, BLACK, WHITE).r, 0.5);
+        // Step: black until the middle, white from it.
+        assert_eq!(ggr(5).color_at(0.49, false, BLACK, WHITE).r, 0.0);
+        assert_eq!(ggr(5).color_at(0.5, false, BLACK, WHITE).r, 1.0);
+        // Sine: (sin(-pi/2 + pi * 0.25) + 1) / 2.
+        let sine = ggr(2).color_at(0.25, false, BLACK, WHITE).r as f64;
+        assert!((sine - ((-std::f64::consts::FRAC_PI_2 + std::f64::consts::FRAC_PI_4).sin() + 1.0) / 2.0).abs() < 1e-6);
+        // Curved with middle 0.5: exp(-ln2 * ln(pos) / ln(0.5)) = pos.
+        assert!((ggr(1).color_at(0.3, false, BLACK, WHITE).r - 0.3).abs() < 1e-6);
+        // Sphere increasing at 0.5: sqrt(1 - 0.5²).
+        assert!((ggr(3).color_at(0.5, false, BLACK, WHITE).r - 0.75f32.sqrt()).abs() < 1e-6);
+    }
+
+    #[test]
+    fn hsv_segments_go_round_the_hue_circle_the_requested_way() {
+        let red = "1 0 0 1";
+        let blue = "0 0 1 1";
+        let line = |dir: i32| format!("GIMP Gradient\n1\n0 0.5 1 {red} {blue} 0 {dir}\n");
+        // Red (hue 0) to blue (hue 2/3): counter-clockwise goes up through green, clockwise down through magenta.
+        let ccw = Gradient::parse_ggr(&line(1), "f").unwrap().color_at(0.5, false, BLACK, WHITE);
+        let cw = Gradient::parse_ggr(&line(2), "f").unwrap().color_at(0.5, false, BLACK, WHITE);
+        assert!(ccw.g > 0.99 && ccw.r < 0.01 && ccw.b < 0.01, "{ccw:?}");
+        assert!(cw.g < 0.1 && cw.r > 0.9 && cw.b > 0.9, "{cw:?}");
+    }
+
+    #[test]
+    fn a_ggr_file_is_checked() {
+        assert!(Gradient::parse_ggr("nope", "f").is_err());
+        assert!(Gradient::parse_ggr("GIMP Gradient\n0\n", "f").is_err());
+        let g = Gradient::parse_ggr("GIMP Gradient\n1\n0 0.5 1 0 0 0 1 1 1 1 1 0 0\n", "file.ggr").unwrap();
+        assert_eq!(g.name, "file.ggr");
+    }
+}

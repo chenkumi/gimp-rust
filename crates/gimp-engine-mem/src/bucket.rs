@@ -4,7 +4,9 @@
 //! (以種子求相連區域,和模糊選取同一個 `gimp_pickable_contiguous_region_by_seed`,再與選取範圍相乘)與
 //! `gimp_drawable_bucket_fill`(以 Normal 模式疊上顏色);「填滿整個選取」是 `gimp_drawable_edit_fill`。
 //!
-//! 未對齊:只有 Normal 模式、沒有圖樣與線稿填充。羽化(GIMP 只給線稿填充)在這裡也用於相似色。選取遮罩只有畫布大小,所以圖層超出畫布的部分在依相似顏色
+//! 圖樣填充(`GIMP_FILL_PATTERN`)以影像原點為平鋪起點。
+//!
+//! 未對齊:只有 Normal 模式、沒有線稿填充。羽化(GIMP 只給線稿填充)在這裡也用於相似色。選取遮罩只有畫布大小,所以圖層超出畫布的部分在依相似顏色
 //! 填充時不會填到。
 
 use std::sync::Arc;
@@ -18,6 +20,26 @@ use crate::flip::paste;
 use crate::selection::{FlatPixels, LayerPixels, Selection};
 use crate::state::{Layer, State, TileData, STORE_TILE};
 
+/// 填入的內容:單一顏色,或對齊影像原點平鋪的圖樣。像素都是儲存位元組(非預乘 RGBA8 或小端 RGBA16,alpha 已含不透明度)。
+pub enum Source<'a> {
+    Color(&'a [u8]),
+    /// `table` 是圖樣每個像素的儲存位元組(`w * h * bpp`)。
+    Pattern { w: u32, h: u32, table: &'a [u8] },
+}
+
+impl Source<'_> {
+    fn at(&self, x: i32, y: i32, bpp: usize) -> &[u8] {
+        match self {
+            Source::Color(c) => c,
+            Source::Pattern { w, h, table } => {
+                let (x, y) = (x.rem_euclid(*w as i32) as usize, y.rem_euclid(*h as i32) as usize);
+                let i = (y * *w as usize + x) * bpp;
+                &table[i..i + bpp]
+            }
+        }
+    }
+}
+
 /// 把 `color`(一個像素的儲存位元組:非預乘 RGBA8 或小端 RGBA16,alpha 已含不透明度)填進圖層。`at = None` 填整個選取範圍(沒有選取 = 整個圖層)。
 /// 回傳改變的文件範圍;沒有任何像素要填時回傳 `None`。
 pub fn bucket_fill(
@@ -25,6 +47,17 @@ pub fn bucket_fill(
     id: LayerId,
     at: Option<Point>,
     color: &[u8],
+    options: &WandOptions,
+) -> Result<Option<Rect>> {
+    fill_with(state, id, at, Source::Color(color), options)
+}
+
+/// [`bucket_fill`],內容可以是圖樣。
+pub fn fill_with(
+    state: &mut State,
+    id: LayerId,
+    at: Option<Point>,
+    source: Source,
     options: &WandOptions,
 ) -> Result<Option<Rect>> {
     let light = state.light();
@@ -57,7 +90,7 @@ pub fn bucket_fill(
         area = intersect(area, Rect::new(b.x - layer.offset.x, b.y - layer.offset.y, b.w, b.h));
     }
     let bpp = layer.bpp;
-    if area.is_empty() || color[bpp - bpp / 4..].iter().all(|&b| b == 0) {
+    if area.is_empty() || matches!(source, Source::Color(color) if color[bpp - bpp / 4..].iter().all(|&b| b == 0)) {
         return Ok(None);
     }
     let coords: Vec<TileCoord> = Layer::coords_in(area).collect();
@@ -87,7 +120,7 @@ pub fn bucket_fill(
                         continue;
                     }
                     let out = out.get_or_insert_with(|| layer.tiles.get(&c).map_or_else(|| vec![0; n * bpp], |d| d.to_vec()));
-                    paste(&mut out[i * bpp..i * bpp + bpp], color, mask[i], 0, light);
+                    paste(&mut out[i * bpp..i * bpp + bpp], source.at(x + layer.offset.x, y + layer.offset.y, bpp), mask[i], 0, light);
                 }
             }
             let doc = Rect::new(part.x + layer.offset.x, part.y + layer.offset.y, part.w, part.h);
