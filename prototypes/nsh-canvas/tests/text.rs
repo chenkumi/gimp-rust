@@ -38,6 +38,8 @@ fn a_text_layer_is_made_by_a_click_and_edited_in_the_panel() {
     // The menu closes a frame later; pressing "Settings" while it is still up hits the popup instead.
     app.wait_for_gone("Invert", Duration::from_secs(5)).unwrap();
     app.press("Settings").unwrap();
+    // The Outline options (GIMP's "Filled" is the default of the Outline choice) are on the panel.
+    assert!(app.shows("Filled"), "outline option missing");
     app.clear("text:Text").unwrap();
     app.type_text("text:Layer text", "Hello").unwrap();
     wait(&mut app, "text applied", || text().as_deref() == Some("Hello"));

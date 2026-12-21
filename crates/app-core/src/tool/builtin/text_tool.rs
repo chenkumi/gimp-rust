@@ -7,12 +7,17 @@
 //! A click on another text layer picks it (`gimp_image_pick_text_layer`); changing the foreground colour while a text layer
 //! is active recolours it.
 //!
-//! Not aligned: no on-canvas editor with a selection, markup and style box; the text is typed on the canvas (keys go to the
-//! active text layer, see `Session::text_key`) or in the tool panel; a click starts a layer with the text "Text"; picking
-//! a layer does not load its font and size into the tool options; no box mode, indentation, hinting, outline or text
-//! along a path.
+//! Dragging a rectangle instead of clicking makes a fixed text box (`gimp_text_tool_button_release`: a click, or a rectangle
+//! under `MIN_DRAG_SIZE` = 3 screen pixels, is a dynamic box); the text wraps at its width. The Outline options are
+//! `outline`, `outline-width`, `outline-direction` and `outline-join-style` of `gimptextoptions.c`.
+//!
+//! Not aligned: no on-canvas editor with a selection, markup and style box (markup in a file is drawn, but cannot be
+//! edited here); the text is typed on the canvas (keys go to the active text layer, see `Session::text_key`) or in the
+//! tool panel; a click starts a layer with the text "Text"; picking a layer does not load its font and size into the
+//! tool options; the box of an existing layer cannot be resized with the pointer; no indentation option, hinting, outline
+//! colour / cap / dash / pattern options or text along a path.
 
-use gimp_engine::{Command, Point, Rgba, TextJustify, TextParams, Value};
+use gimp_engine::{Command, Point, Rgba, TextJoin, TextJustify, TextOutline, TextOutlineDirection, TextOutlineMode, TextParams, Value};
 
 use crate::tool::{
     Action, ControlAction, ControlReason, CursorHint, Key, KeyEvent, Mods, PointerEvent, PointerPhase, ReleaseKind, Shortcut,
@@ -43,7 +48,31 @@ pub fn params_from(options: &ToolOptions, text: String, font: &str, color: Rgba)
         Some(Value::String(s)) if s == "center" => TextJustify::Center,
         _ => TextJustify::Left,
     };
+    let name = |key: &str| match options.get(key) {
+        Some(Value::String(s)) => s.clone(),
+        _ => String::new(),
+    };
+    let outline = TextOutline {
+        mode: match name("outline").as_str() {
+            "stroke-only" => TextOutlineMode::StrokeOnly,
+            "stroke-fill" => TextOutlineMode::StrokeFill,
+            _ => TextOutlineMode::None,
+        },
+        direction: match name("outline-direction").as_str() {
+            "inner" => TextOutlineDirection::Inner,
+            "centered" => TextOutlineDirection::Centered,
+            _ => TextOutlineDirection::Outer,
+        },
+        join: match name("outline-join-style").as_str() {
+            "round" => TextJoin::Round,
+            "bevel" => TextJoin::Bevel,
+            _ => TextJoin::Miter,
+        },
+        width: options.float("outline-width").unwrap_or(4.0) as f32,
+        ..Default::default()
+    };
     TextParams {
+        outline,
         text,
         font: font.to_owned(),
         size: options.float("font-size").unwrap_or(24.0) as f32,
@@ -58,7 +87,8 @@ pub fn params_from(options: &ToolOptions, text: String, font: &str, color: Rgba)
 
 pub struct TextTool {
     info: ToolInfo,
-    pressed: Option<(f32, f32)>,
+    /// The press: image position and screen position.
+    pressed: Option<((f32, f32), (f32, f32))>,
 }
 
 impl TextTool {
@@ -85,13 +115,21 @@ impl Tool for TextTool {
 
     fn pointer(&mut self, e: &PointerEvent, env: &ToolEnv) -> ToolOutput {
         match e.phase {
-            PointerPhase::Down => self.pressed = Some(e.pos),
+            PointerPhase::Down => self.pressed = Some((e.pos, e.screen_pos)),
             PointerPhase::Up => {
-                let Some(at) = self.pressed.take() else { return ToolOutput::none() };
+                let Some((at, press_screen)) = self.pressed.take() else { return ToolOutput::none() };
                 if e.release == Some(ReleaseKind::Cancel) {
                     return ToolOutput::none();
                 }
-                let at = Point { x: at.0.floor() as i32, y: at.1.floor() as i32 };
+                // A rectangle dragged out (at least `MIN_DRAG_SIZE` = 3 screen pixels each way) is a fixed box.
+                let dragged = e.release == Some(ReleaseKind::Normal)
+                    && (e.screen_pos.0 - press_screen.0).abs() >= 3.0
+                    && (e.screen_pos.1 - press_screen.1).abs() >= 3.0
+                    && (e.pos.0 - at.0).abs() >= 1.0
+                    && (e.pos.1 - at.1).abs() >= 1.0;
+                let corner = if dragged { (at.0.min(e.pos.0), at.1.min(e.pos.1)) } else { at };
+                let box_size = dragged.then(|| ((e.pos.0 - at.0).abs(), (e.pos.1 - at.1).abs()));
+                let at = Point { x: corner.0.floor() as i32, y: corner.1.floor() as i32 };
                 // A click on the active text layer keeps editing it.
                 let inside = env.layers.iter().any(|l| {
                     l.active && l.text.is_some() && at.x >= l.offset.x && at.y >= l.offset.y && at.x < l.offset.x + l.size.w as i32 && at.y < l.offset.y + l.size.h as i32
@@ -107,7 +145,7 @@ impl Tool for TextTool {
                 if let Some(l) = hit {
                     return ToolOutput::action(Action::Execute(Command::SetActiveLayer { doc: env.doc, layer: l.id }));
                 }
-                let text = params_from(env.options, "Text".into(), env.font, env.fg);
+                let text = TextParams { box_size, ..params_from(env.options, "Text".into(), env.font, env.fg) };
                 return ToolOutput::action(Action::Execute(Command::AddTextLayer { doc: env.doc, text, at }));
             }
             PointerPhase::Cancel => self.pressed = None,

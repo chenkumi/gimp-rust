@@ -15,7 +15,7 @@
 //! 未對齊:字距調整(`kerning`)、提示、語言、文字方向、文字框(`box-*`)、外框(`outline*`)、變形矩陣與偏移不影響排版;
 //! 它們原樣存在 `extra`,存檔時寫回,所以經過這裡不會遺失。GIMP 開檔後文字圖層的像素沿用檔案裡的,改文字時才用這裡的字型重排。
 
-use gimp_engine::{Rgba, TextJustify, TextParams};
+use gimp_engine::{Rgba, TextJoin, TextJustify, TextOutlineDirection, TextOutlineMode, TextParams};
 
 #[derive(Debug, PartialEq)]
 enum Node {
@@ -138,6 +138,28 @@ pub(crate) fn to_config(t: &TextParams) -> String {
     if t.indent != 0.0 {
         s.push_str(&format!("(indent {})\n", t.indent as f64));
     }
+    if let Some((w, h)) = t.box_size {
+        s.push_str(&format!("(box-mode fixed)\n(box-width {})\n(box-height {})\n", w as f64, h as f64));
+    }
+    let (o, d) = (&t.outline, gimp_engine::TextOutline::default());
+    if o.mode != d.mode {
+        s.push_str(&format!("(outline {})\n", if o.mode == TextOutlineMode::StrokeOnly { "stroke-only" } else { "stroke-fill" }));
+    }
+    if o.width != d.width {
+        s.push_str(&format!("(outline-width {})\n", o.width as f64));
+    }
+    if o.direction != d.direction {
+        s.push_str(&format!("(outline-direction {})\n", if o.direction == TextOutlineDirection::Inner { "inner" } else { "centered" }));
+    }
+    if o.join != d.join {
+        s.push_str(&format!("(outline-join-style {})\n", if o.join == TextJoin::Round { "round" } else { "bevel" }));
+    }
+    if o.miter_limit != d.miter_limit {
+        s.push_str(&format!("(outline-miter-limit {})\n", o.miter_limit as f64));
+    }
+    if o.color != d.color {
+        s.push_str(&format!("(outline-foreground (color-rgba {} {} {} {}))\n", o.color.r as f64, o.color.g as f64, o.color.b as f64, o.color.a as f64));
+    }
     // 標記只在文字沒被改過時有效。
     if let Some(m) = t.markup.as_deref().filter(|m| strip_markup(m) == t.text) {
         s.push_str(&format!("(markup {})\n", escape(m)));
@@ -196,7 +218,7 @@ fn number(n: &Node) -> Option<f64> {
 }
 
 /// Pango 標記 → 純文字:去掉標籤,還原五個實體。
-fn strip_markup(m: &str) -> String {
+pub(crate) fn strip_markup(m: &str) -> String {
     let mut out = String::new();
     let mut in_tag = false;
     for c in m.chars() {
@@ -274,11 +296,28 @@ fn color(items: &[Node]) -> Option<Rgba> {
     }
 }
 
+/// 引擎不認得的屬性原樣留著。
+fn keep(extra: &mut String, items: Vec<Node>) {
+    write_node(&Node::List(items), extra);
+    extra.push('\n');
+}
+
 /// `gimp_text_from_parasite`。`dpi_y` 用來把非像素的字級單位換成像素。沒有 `text` 也沒有 `markup` 時是 `None`。
 pub(crate) fn from_config(data: &[u8], dpi_y: f32) -> Option<TextParams> {
     let mut t = TextParams::default();
     let (mut text, mut markup) = (None, None);
     let mut unit_scale = 1.0f32;
+    // 文字框與外框的單位另外換算;文字框要寬高都有才算固定框,否則原樣留在 `extra`。
+    let (mut box_unit, mut outline_unit) = (1.0f32, 1.0f32);
+    let (mut box_fixed, mut box_w, mut box_h) = (false, 0.0f32, 0.0f32);
+    let mut box_nodes: Vec<Node> = Vec::new();
+    let to_pixels = |unit: Option<&str>| match unit {
+        Some("points") => dpi_y / 72.0,
+        Some("inches") => dpi_y,
+        Some("millimeters") => dpi_y / 25.4,
+        Some("picas") => dpi_y / 6.0,
+        _ => 1.0,
+    };
     for node in parse(data) {
         let Node::List(items) = node else { continue };
         let Some(name) = items.first().and_then(atom) else { continue };
@@ -296,15 +335,41 @@ pub(crate) fn from_config(data: &[u8], dpi_y: f32) -> Option<TextParams> {
                     t.size = v as f32;
                 }
             }
-            "font-size-unit" => {
-                unit_scale = match value.and_then(atom) {
-                    Some("points") => dpi_y / 72.0,
-                    Some("inches") => dpi_y,
-                    Some("millimeters") => dpi_y / 25.4,
-                    Some("picas") => dpi_y / 6.0,
-                    _ => 1.0,
+            "font-size-unit" => unit_scale = to_pixels(value.and_then(atom)),
+            "box-mode" | "box-width" | "box-height" | "box-unit" => {
+                match name {
+                    "box-mode" => box_fixed = value.and_then(atom) == Some("fixed"),
+                    "box-width" => box_w = value.and_then(number).unwrap_or(0.0) as f32,
+                    "box-height" => box_h = value.and_then(number).unwrap_or(0.0) as f32,
+                    _ => box_unit = to_pixels(value.and_then(atom)),
                 }
+                box_nodes.push(Node::List(items));
             }
+            "outline" => match value.and_then(atom) {
+                Some("none") => {}
+                Some("stroke-only") => t.outline.mode = TextOutlineMode::StrokeOnly,
+                Some("stroke-fill") => t.outline.mode = TextOutlineMode::StrokeFill,
+                _ => keep(&mut t.extra, items),
+            },
+            "outline-width" => t.outline.width = value.and_then(number).unwrap_or(4.0) as f32,
+            "outline-unit" => outline_unit = to_pixels(value.and_then(atom)),
+            "outline-direction" => match value.and_then(atom) {
+                Some("outer") => {}
+                Some("inner") => t.outline.direction = TextOutlineDirection::Inner,
+                Some("centered") => t.outline.direction = TextOutlineDirection::Centered,
+                _ => keep(&mut t.extra, items),
+            },
+            "outline-join-style" => match value.and_then(atom) {
+                Some("miter") => {}
+                Some("round") => t.outline.join = TextJoin::Round,
+                Some("bevel") => t.outline.join = TextJoin::Bevel,
+                _ => keep(&mut t.extra, items),
+            },
+            "outline-miter-limit" => t.outline.miter_limit = value.and_then(number).unwrap_or(2.0) as f32,
+            "outline-foreground" => match color(&items) {
+                Some(c) => t.outline.color = c,
+                None => keep(&mut t.extra, items),
+            },
             "antialias" => t.antialias = value.and_then(atom) == Some("yes"),
             "justify" => {
                 t.justify = match value.and_then(atom) {
@@ -322,14 +387,21 @@ pub(crate) fn from_config(data: &[u8], dpi_y: f32) -> Option<TextParams> {
                     t.color = c;
                 }
             }
-            _ => {
-                // 引擎不認得的屬性原樣留著。
-                write_node(&Node::List(items), &mut t.extra);
-                t.extra.push('\n');
-            }
+            _ => keep(&mut t.extra, items),
         }
     }
     t.size *= unit_scale;
+    t.outline.width *= outline_unit;
+    t.dpi = dpi_y;
+    if box_fixed && box_w * box_unit >= 1.0 && box_h * box_unit >= 1.0 {
+        t.box_size = Some((box_w * box_unit, box_h * box_unit));
+    } else {
+        for n in box_nodes {
+            if let Node::List(items) = n {
+                keep(&mut t.extra, items);
+            }
+        }
+    }
     t.text = text.or_else(|| markup.as_deref().map(strip_markup))?;
     t.markup = markup;
     Some(t)
@@ -350,8 +422,11 @@ mod tests {
             line_spacing: 2.5,
             letter_spacing: -1.0,
             indent: 12.0,
+            box_size: Some((200.0, 80.0)),
+            outline: gimp_engine::TextOutline { mode: TextOutlineMode::StrokeFill, direction: TextOutlineDirection::Centered, width: 2.5, join: TextJoin::Round, ..Default::default() },
+            dpi: 96.0,
             markup: None,
-            extra: "(box-mode fixed)\n(box-width 200.0)\n(outline hard)\n".into(),
+            extra: "(outline-style hard)\n".into(),
         }
     }
 

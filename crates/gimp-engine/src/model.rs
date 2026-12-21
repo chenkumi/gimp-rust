@@ -45,6 +45,61 @@ pub enum TextJustify {
     Fill,
 }
 
+/// 文字外框的模式(`GimpTextOutline`)。
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum TextOutlineMode {
+    /// Filled:只填色,沒有外框。
+    #[default]
+    None,
+    /// Outlined:只畫外框。
+    StrokeOnly,
+    /// Outlined and filled。
+    StrokeFill,
+}
+
+/// 外框相對字形邊緣的位置(`GimpTextOutlineDirection`)。
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum TextOutlineDirection {
+    #[default]
+    Outer,
+    Inner,
+    Centered,
+}
+
+/// 外框的轉角(`GimpJoinStyle`)。
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum TextJoin {
+    #[default]
+    Miter,
+    Round,
+    Bevel,
+}
+
+/// 文字的外框(`GimpText` 的 `outline*`)。預設值取自 `gimptext.c`:寬 4 px、外側、灰色、斜接(上限 2)。
+/// 寬度是離字形邊緣的距離(GIMP 以 2 倍寬度描線再裁切)。
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct TextOutline {
+    pub mode: TextOutlineMode,
+    pub direction: TextOutlineDirection,
+    pub width: f32,
+    pub color: Rgba,
+    pub join: TextJoin,
+    pub miter_limit: f32,
+}
+
+impl Default for TextOutline {
+    fn default() -> Self {
+        Self {
+            mode: TextOutlineMode::None,
+            direction: TextOutlineDirection::Outer,
+            width: 4.0,
+            color: Rgba { r: 0.5, g: 0.5, b: 0.5, a: 1.0 },
+            join: TextJoin::Miter,
+            miter_limit: 2.0,
+        }
+    }
+}
+
 /// 文字圖層的內容(GIMP `GimpText` 的一部分)。預設值取自 `gimptext.c`:大小 24 px、反鋸齒開、靠左、行距與字距 0、黑色。
 #[derive(Clone, Debug, PartialEq)]
 pub struct TextParams {
@@ -61,6 +116,11 @@ pub struct TextParams {
     pub letter_spacing: f32,
     /// 每行起頭的縮排(像素,`GimpText` 的 `indent`)。
     pub indent: f32,
+    /// 固定文字框的寬與高(像素;`box-mode fixed`):文字依寬度折行,圖層就是這個大小。`None` = 動態(`box-mode dynamic`)。
+    pub box_size: Option<(f32, f32)>,
+    pub outline: TextOutline,
+    /// 影像的垂直解析度(ppi):Pango 標記裡的絕對字級(1/1024 點)換成像素要用。引擎在 `AddTextLayer` / `SetText` 時以文件的為準。
+    pub dpi: f32,
     /// GIMP 的 Pango 標記(粗體、斜體、字級等)。引擎只畫純文字 `text`,這裡原樣帶著,存檔時文字沒變才寫回。
     pub markup: Option<String>,
     /// GIMP 檔裡引擎還不認得的 `GimpText` 屬性(文字框、外框、變形等),原樣的 GimpConfig 文字,存檔時寫回,不讓開關一次檔案就丟資料。
@@ -79,6 +139,9 @@ impl Default for TextParams {
             line_spacing: 0.0,
             letter_spacing: 0.0,
             indent: 0.0,
+            box_size: None,
+            outline: TextOutline::default(),
+            dpi: 72.0,
             markup: None,
             extra: String::new(),
         }

@@ -120,7 +120,8 @@ fn a_text_layer_keeps_its_text_through_xcf() {
     let info = e2.document(n).unwrap();
     let layer = &info.layers[0];
     assert_eq!(layer.kind, LayerKind::Text);
-    assert_eq!(layer.text.as_deref(), Some(&params));
+    // The engine records the document's resolution (300 ppi here) in the parameters.
+    assert_eq!(layer.text.as_deref(), Some(&TextParams { dpi: 300.0, ..params.clone() }));
     // Still editable: the pixels are redrawn from the restored parameters.
     e2.execute(Command::SetText { doc: n, layer: layer.id, text: TextParams { text: "New".into(), ..params } }).unwrap();
 }

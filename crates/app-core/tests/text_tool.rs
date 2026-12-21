@@ -136,3 +136,27 @@ fn a_point_on_the_text_gives_the_nearest_insertion_point_and_up_down_keep_the_co
     assert_eq!(s.text_index_vertical(3, false), Some(0));
     assert_eq!(s.text_index_vertical(9, true), Some(11));
 }
+
+#[test]
+fn dragging_a_rectangle_makes_a_fixed_box_and_the_outline_options_reach_the_layer() {
+    let s = blank();
+    s.set_tool(&ToolId::new(TEXT));
+    s.set_tool_option("outline", Value::String("stroke-fill".into()));
+    s.set_tool_option("outline-direction", Value::String("inner".into()));
+    // Press at (200, 150), drag to (120, 90): the box is the rectangle between them, whichever corner the drag starts from.
+    let at = |p: (f32, f32), t: u64| RawPointer::mouse(p.0, p.1, t);
+    s.pointer_down(&at((200.0, 150.0), 2_000_000), Button::Primary);
+    s.pointer_moved(&at((160.0, 120.0), 2_020_000));
+    s.pointer_moved(&at((120.0, 90.0), 2_040_000));
+    s.pointer_up(&at((120.0, 90.0), 2_060_000), Button::Primary);
+    settle(&s);
+    let m = s.model();
+    let layer = m.layers.iter().find(|l| l.active).unwrap();
+    let t = layer.text.as_ref().unwrap();
+    assert_eq!(t.box_size, Some((80.0, 60.0)));
+    assert_eq!((layer.offset.x, layer.offset.y, layer.size.w, layer.size.h), (120, 90, 80, 60));
+    assert_eq!((t.outline.mode, t.outline.direction), (gimp_engine::TextOutlineMode::StrokeFill, gimp_engine::TextOutlineDirection::Inner));
+    // A plain click makes a dynamic box.
+    click(&s, (300.0, 250.0), 3);
+    assert_eq!(s.model().layers.iter().find(|l| l.active).unwrap().text.as_ref().unwrap().box_size, None);
+}

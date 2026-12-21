@@ -4,23 +4,38 @@
 //! 圖層取邏輯範圍)、`gimptextlayout-render.c`(以 cairo 畫字)。GIMP 用 Pango 排版;這裡用 skrifa 取字型輪廓與字寬,自己做
 //! 面積累積的點陣化(反鋸齒)。
 //!
-//! 未對齊:沒有字距調整(kerning,GIMP 預設也是關)、連字與複雜文字的塑形、雙向文字、標記(粗體、斜體、各段不同顏色)、
-//! Fill 對齊(當作靠左)、固定框、描邊、微調(hinting);縮排(`indent`)每行都加;字型找不到時換成系統的 sans-serif,再不行就報錯。
+//! 固定框(`box-mode fixed`):依框寬折行(Pango `WORD_CHAR`:優先在空白、連字號、CJK 字元之間斷,太長的字再逐字元斷),
+//! 圖層就是框的大小(超出框的文字被裁掉,同 GIMP);縮排只加在每一段(以換行分)的第一行。Fill 對齊在固定框裡把折行的行
+//! 撐滿(平均分給行內空白);動態框沒有折行,Fill 等於靠左。
+//! 外框(`outline*`):寬度是離字形邊緣的距離(GIMP 以 2 倍寬度描線再依方向裁切),方向外側 / 內側 / 置中,轉角斜接 / 圓 / 削平。
+//! 標記(`markup`):畫出粗體、斜體、底線、刪除線、字級(`big` `small` `sub` `sup` 與 `span` 的 `size`)、前景色與 `rise`;
+//! 粗體、斜體取同家族的對應字型(沒有就用一般字型,不做合成)。
+//!
+//! 未對齊:沒有字距調整(kerning,GIMP 預設也是關)、連字與複雜文字的塑形、雙向文字與直排、微調(hinting);Pango 的
+//! 其他標記(`tt`、`span` 的字型家族、背景色、透明度、字距等)當作沒有;斷行規則只是 UAX #14 的近似(不處理禁則);
+//! 外框的端點樣式、虛線、圖樣填色與 `outline-antialias` 不畫(原樣留在 `extra`);底線與刪除線一律用文字顏色;
+//! 對齊與外框的位置沒有逐像素對照過 Pango;字型找不到時換成系統的 sans-serif,再不行就報錯。
 //! 改了文字圖層的像素(畫筆、濾鏡等)之後,圖層仍標著文字;下一次 `SetText` 會把像素重畫掉。
 //! XCF:文字參數存成 GIMP 的 `gimp-text-layer` parasite(格式與未保留的部分見 `gimptext.rs`),GIMP 開啟後仍可編輯;
 //! GIMP 存的文字圖層在這裡也是文字圖層(Pango 標記只取純文字)。舊版自己的 `gimp-rust-text-layer` 仍讀得進來。
 
 use std::sync::OnceLock;
 
-use gimp_engine::{EngineError, Result, Rgba, Size, TextJustify, TextParams};
+use gimp_engine::{EngineError, Result, Rgba, Size, TextJoin, TextJustify, TextOutlineDirection, TextOutlineMode, TextParams};
 use skrifa::instance::{LocationRef, Size as FontSize};
 use skrifa::outline::{DrawSettings, OutlinePen};
 use skrifa::{FontRef, GlyphId, MetadataProvider};
 
-/// 排好、畫好的文字:`coverage` 是每像素 0–255 的覆蓋率(`w` × `h`)。
+/// 一組覆蓋率:每像素 0–255(`w` × `h`),`color` 是 `None` 時用文字圖層的顏色。
+pub struct Plane {
+    pub color: Option<Rgba>,
+    pub coverage: Vec<u8>,
+}
+
+/// 排好、畫好的文字:由下往上疊的覆蓋率組(只填色時一組;有外框或多色時多組)。
 pub struct Rendered {
     pub size: Size,
-    pub coverage: Vec<u8>,
+    pub planes: Vec<Plane>,
 }
 
 fn database() -> &'static fontdb::Database {
@@ -120,9 +135,9 @@ impl Accum {
     }
 }
 
-/// 把字型輪廓(y 向上)變成累積表的邊(y 向下),平移 `(ox, oy)`。
+/// 把字型輪廓(y 向上)記成閉合折線(y 向下),平移 `origin`。
 struct Pen<'a> {
-    acc: &'a mut Accum,
+    out: &'a mut Vec<Vec<(f32, f32)>>,
     origin: (f32, f32),
     start: (f32, f32),
     at: (f32, f32),
@@ -133,7 +148,9 @@ impl Pen<'_> {
         (self.origin.0 + x, self.origin.1 - y)
     }
     fn to(&mut self, p: (f32, f32)) {
-        self.acc.line(self.at, p);
+        if let Some(c) = self.out.last_mut() {
+            c.push(p);
+        }
         self.at = p;
     }
 }
@@ -142,6 +159,7 @@ impl OutlinePen for Pen<'_> {
     fn move_to(&mut self, x: f32, y: f32) {
         self.start = self.map(x, y);
         self.at = self.start;
+        self.out.push(vec![self.start]);
     }
     fn line_to(&mut self, x: f32, y: f32) {
         let p = self.map(x, y);
@@ -179,6 +197,508 @@ fn flatten_steps(p0: (f32, f32), c0: (f32, f32), c1: (f32, f32), p1: (f32, f32))
     ((len / 2.0).ceil() as usize).clamp(4, 64)
 }
 
+// ───────────────────────────── 標記 ─────────────────────────────
+
+/// 一個字元的樣式。`size` 是像素;`rise` 往上為正(像素)。
+#[derive(Clone, Copy, Debug, PartialEq)]
+struct Style {
+    bold: bool,
+    italic: bool,
+    underline: bool,
+    strike: bool,
+    size: f32,
+    color: Option<Rgba>,
+    rise: f32,
+}
+
+/// Pango 命名顏色(`pango_color_parse`)裡常用的幾個,和 `#rgb`、`#rrggbb`、`#rrrrggggbbbb`。
+fn parse_color(s: &str) -> Option<Rgba> {
+    let named = |r: u8, g: u8, b: u8| Rgba { r: r as f32 / 255.0, g: g as f32 / 255.0, b: b as f32 / 255.0, a: 1.0 };
+    if let Some(h) = s.strip_prefix('#') {
+        let n = h.len() / 3;
+        if h.len() % 3 != 0 || !(1..=4).contains(&n) || !h.is_ascii() {
+            return None;
+        }
+        let v = |i: usize| u32::from_str_radix(&h[i * n..(i + 1) * n], 16).ok().map(|v| v as f32 / ((1u32 << (4 * n)) - 1) as f32);
+        return Some(Rgba { r: v(0)?, g: v(1)?, b: v(2)?, a: 1.0 });
+    }
+    Some(match s.to_ascii_lowercase().as_str() {
+        "black" => named(0, 0, 0),
+        "white" => named(255, 255, 255),
+        "red" => named(255, 0, 0),
+        "green" => named(0, 128, 0),
+        "blue" => named(0, 0, 255),
+        "yellow" => named(255, 255, 0),
+        "cyan" => named(0, 255, 255),
+        "magenta" => named(255, 0, 255),
+        "gray" | "grey" => named(190, 190, 190),
+        "orange" => named(255, 165, 0),
+        "purple" => named(160, 32, 240),
+        "brown" => named(165, 42, 42),
+        "pink" => named(255, 192, 203),
+        _ => return None,
+    })
+}
+
+/// `<span>` 的屬性。`dpi` 把 1/1024 點的絕對字級換成像素。
+fn apply_span(mut s: Style, attrs: &[(String, String)], dpi: f32) -> Style {
+    for (k, v) in attrs {
+        match k.as_str() {
+            "foreground" | "fgcolor" | "color" => s.color = parse_color(v).or(s.color),
+            "size" => {
+                let base = s.size;
+                s.size = match v.as_str() {
+                    "xx-small" => base * 0.5787,
+                    "x-small" => base * 0.6944,
+                    "small" => base * 0.8333,
+                    "medium" => base,
+                    "large" => base * 1.2,
+                    "x-large" => base * 1.44,
+                    "xx-large" => base * 1.728,
+                    "smaller" => base / 1.2,
+                    "larger" => base * 1.2,
+                    n => match n.strip_suffix("pt").map(str::parse::<f32>).unwrap_or_else(|| n.parse::<f32>().map(|u| u / 1024.0)) {
+                        Ok(pt) => pt * dpi / 72.0,
+                        Err(_) => base,
+                    },
+                };
+            }
+            "font_weight" | "weight" => s.bold = matches!(v.as_str(), "bold" | "ultrabold" | "heavy") || v.parse::<u32>().is_ok_and(|n| n >= 600),
+            "font_style" | "style" => s.italic = matches!(v.as_str(), "italic" | "oblique"),
+            "underline" => s.underline = v != "none",
+            "strikethrough" => s.strike = v == "true",
+            "rise" => s.rise = v.parse::<f32>().map(|u| u / 1024.0 * dpi / 72.0).unwrap_or(s.rise),
+            _ => {}
+        }
+    }
+    s
+}
+
+/// 標籤名稱與屬性(`name a="1" b='2'`)。
+fn split_tag(tag: &str) -> (String, Vec<(String, String)>) {
+    let tag = tag.trim_end_matches('/').trim();
+    let (name, mut rest) = tag.split_once(char::is_whitespace).unwrap_or((tag, ""));
+    let mut attrs = Vec::new();
+    while let Some((k, after)) = rest.split_once('=') {
+        let after = after.trim_start();
+        let Some(q) = after.chars().next().filter(|c| *c == '"' || *c == '\'') else { break };
+        let Some(end) = after[1..].find(q) else { break };
+        attrs.push((k.trim().to_owned(), after[1..1 + end].to_owned()));
+        rest = &after[end + 2..];
+    }
+    (name.to_owned(), attrs)
+}
+
+/// Pango 標記 → 每個字元與它的樣式。認得 `b i u s big small sub sup span`(`span` 的前景色、字級、粗細、斜體、底線、刪除線、`rise`);
+/// 其他標籤當作沒有。`m` 的純文字要等於 `text`,否則是 `None`(標記是舊的,文字已被改過)。
+fn parse_markup(m: &str, base: Style, dpi: f32, text: &str) -> Option<Vec<(char, Style)>> {
+    let mut stack = vec![base];
+    let mut out: Vec<(char, Style)> = Vec::new();
+    let mut it = m.char_indices().peekable();
+    while let Some((i, c)) = it.next() {
+        let top = *stack.last().expect("never empty");
+        match c {
+            '<' => {
+                let end = m[i..].find('>')? + i;
+                let tag = &m[i + 1..end];
+                while it.peek().is_some_and(|(j, _)| *j <= end) {
+                    it.next();
+                }
+                if tag.starts_with('/') {
+                    if stack.len() > 1 {
+                        stack.pop();
+                    }
+                } else if !tag.ends_with('/') {
+                    let (name, attrs) = split_tag(tag);
+                    let mut s = top;
+                    match name.as_str() {
+                        "b" => s.bold = true,
+                        "i" => s.italic = true,
+                        "u" => s.underline = true,
+                        "s" => s.strike = true,
+                        "big" => s.size *= 1.2,
+                        "small" => s.size /= 1.2,
+                        // Pango 的上下標是縮小一級、升降約四分之一字級(近似)。
+                        "sub" => {
+                            s.rise -= s.size * 0.25;
+                            s.size /= 1.2;
+                        }
+                        "sup" => {
+                            s.rise += s.size * 0.4;
+                            s.size /= 1.2;
+                        }
+                        "span" => s = apply_span(s, &attrs, dpi),
+                        _ => {}
+                    }
+                    stack.push(s);
+                }
+            }
+            '&' => {
+                let end = m[i..].find(';')? + i;
+                let name = &m[i + 1..end];
+                let ch = match name {
+                    "lt" => '<',
+                    "gt" => '>',
+                    "amp" => '&',
+                    "quot" => '"',
+                    "apos" => '\'',
+                    n => {
+                        let n = n.strip_prefix('#')?;
+                        char::from_u32(n.strip_prefix('x').map_or_else(|| n.parse().ok(), |h| u32::from_str_radix(h, 16).ok())?)?
+                    }
+                };
+                while it.peek().is_some_and(|(j, _)| *j <= end) {
+                    it.next();
+                }
+                out.push((ch, top));
+            }
+            c => out.push((c, top)),
+        }
+    }
+    (out.iter().map(|(c, _)| *c).eq(text.chars())).then_some(out)
+}
+
+/// 文字的每個字元與樣式:有有效的標記就依標記,否則全用基本樣式。
+fn styled_chars(params: &TextParams) -> Vec<(char, Style)> {
+    let base = Style { bold: false, italic: false, underline: false, strike: false, size: params.size, color: None, rise: 0.0 };
+    params
+        .markup
+        .as_deref()
+        .and_then(|m| parse_markup(m, base, params.dpi, &params.text))
+        .unwrap_or_else(|| params.text.chars().map(|c| (c, base)).collect())
+}
+
+// ───────────────────────────── 字型 ─────────────────────────────
+
+fn variant(base: fontdb::ID, bold: bool, italic: bool) -> fontdb::ID {
+    let db = database();
+    let Some(info) = db.face(base) else { return base };
+    if !bold && !italic {
+        return base;
+    }
+    let Some((family, _)) = info.families.first() else { return base };
+    let families = [fontdb::Family::Name(family)];
+    let weight = if bold { fontdb::Weight::BOLD } else { info.weight };
+    let style = if italic { fontdb::Style::Italic } else { info.style };
+    db.query(&fontdb::Query { families: &families, weight, style, ..Default::default() }).unwrap_or(base)
+}
+
+/// 依序載入四個字型(一般、粗、斜、粗斜;沒用到的是 `None`),全部載入後呼叫 `f`。
+fn with_fonts<R>(ids: [Option<fontdb::ID>; 4], k: usize, fonts: Vec<Option<FontRef<'_>>>, f: &mut dyn FnMut(&[Option<FontRef<'_>>]) -> R) -> Option<R> {
+    if k == 4 {
+        return Some(f(&fonts));
+    }
+    match ids[k] {
+        None => {
+            let mut v = fonts;
+            v.push(None);
+            with_fonts(ids, k + 1, v, f)
+        }
+        Some(id) => database().with_face_data(id, |data, index| {
+            let mut v: Vec<Option<FontRef<'_>>> = fonts;
+            v.push(FontRef::from_index(data, index).ok());
+            with_fonts(ids, k + 1, v, f)
+        })?,
+    }
+}
+
+/// 載入 `params` 用到的字型,呼叫 `f`;字型讀不到時是 `None`。
+fn with_params_fonts<R>(params: &TextParams, chars: &[(char, Style)], f: &mut dyn FnMut(&[Option<FontRef<'_>>]) -> R) -> Option<R> {
+    let base = find_face(&params.font)?;
+    let mut used = [false; 4];
+    used[0] = true;
+    for (_, s) in chars {
+        used[s.bold as usize + 2 * s.italic as usize] = true;
+    }
+    let ids = std::array::from_fn(|i| used[i].then(|| variant(base, i & 1 == 1, i & 2 == 2)));
+    let fonts = with_fonts(ids, 0, Vec::new(), &mut |fonts| {
+        // 一般字型一定要讀得到。
+        fonts[0].is_some().then(|| f(fonts))
+    })?;
+    fonts
+}
+
+// ───────────────────────────── 排版 ─────────────────────────────
+
+struct Glyph {
+    /// 在 `text` 裡的字元序號(換行也算一個)。
+    index: usize,
+    gid: GlyphId,
+    style: Style,
+    face: usize,
+    /// 行內位置(含縮排,不含對齊)與前進量(含字距)。
+    x: f32,
+    adv: f32,
+    space: bool,
+}
+
+struct Line {
+    /// `[first, last)` 是這一行的字元;`wrapped` = 下一行接著同一段(`last` 同時是下一行的 `first`)。
+    first: usize,
+    last: usize,
+    wrapped: bool,
+    glyphs: Vec<Glyph>,
+    /// 內容寬(含縮排,不含行尾空白)。
+    width: f32,
+    ascent: f32,
+    height: f32,
+    y: f32,
+    /// 對齊造成的位移。
+    dx: f32,
+}
+
+struct Layout {
+    lines: Vec<Line>,
+    /// 圖層的大小。
+    size: (u32, u32),
+    /// 文字相對圖層左上角的位移(外框的寬度)。
+    border: f32,
+}
+
+/// 可以在這個字元後斷行:空白、連字號,以及 CJK(Pango 依 UAX #14,中日韓字元之間都能斷)。
+fn break_after(c: char) -> bool {
+    c == ' ' || c == '\t' || c == '-' || ('\u{2E80}'..='\u{9FFF}').contains(&c) || ('\u{AC00}'..='\u{D7AF}').contains(&c) || ('\u{F900}'..='\u{FAFF}').contains(&c) || ('\u{FF00}'..='\u{FFEF}').contains(&c)
+}
+
+fn layout(fonts: &[Option<FontRef<'_>>], params: &TextParams, chars: &[(char, Style)]) -> Result<Layout> {
+    let bad = |reason: &str| EngineError::InvalidArgument { name: "text".into(), reason: reason.into() };
+    let face_of = |s: &Style| {
+        let i = s.bold as usize + 2 * s.italic as usize;
+        if fonts[i].is_some() { i } else { 0 }
+    };
+    let font = |i: usize| fonts[i].as_ref().expect("the regular face is always loaded");
+    let metrics_of = |face: usize, size: f32| font(face).metrics(FontSize::new(size), LocationRef::default());
+    let wrap = params.box_size.map(|b| b.0);
+    let mut lines: Vec<Line> = Vec::new();
+    let mut para_first = 0usize;
+    for para in chars.split(|(c, _)| *c == '\n') {
+        let n = para.len();
+        // 每個字元的前進量。
+        let glyphs: Vec<Glyph> = para
+            .iter()
+            .enumerate()
+            .map(|(k, (ch, style))| {
+                let face = face_of(style);
+                let f = font(face);
+                let gid = f.charmap().map(*ch).unwrap_or_default();
+                let adv = if *ch == '\r' { 0.0 } else { f.glyph_metrics(FontSize::new(style.size), LocationRef::default()).advance_width(gid).unwrap_or(0.0) + params.letter_spacing };
+                Glyph { index: para_first + k, gid, style: *style, face, x: 0.0, adv, space: *ch == ' ' || *ch == '\t' }
+            })
+            .collect();
+        let mut start = 0usize;
+        let mut first_line = true;
+        loop {
+            let x0 = if first_line { params.indent } else { 0.0 };
+            let avail = wrap.map(|w| w - x0);
+            // 往右累積,找出這一行到哪裡為止。
+            let (mut x, mut i, mut last_break) = (0.0f32, start, None::<usize>);
+            let mut end = n;
+            while i < n {
+                let a = glyphs[i].adv;
+                if glyphs[i].space {
+                    // 空白可以掛在行尾,不算超出。
+                    x += a;
+                    i += 1;
+                    last_break = Some(i);
+                    continue;
+                }
+                if avail.is_some_and(|w| x + a > w + 1e-3) && i > start {
+                    end = last_break.filter(|b| *b > start).unwrap_or(i);
+                    break;
+                }
+                x += a;
+                i += 1;
+                if break_after(para[i - 1].0) {
+                    last_break = Some(i);
+                }
+            }
+            let wrapped = end < n;
+            let mut line_glyphs: Vec<Glyph> = Vec::with_capacity(end - start);
+            let mut pen = x0;
+            for g in &glyphs[start..end] {
+                line_glyphs.push(Glyph { x: pen, ..*g });
+                pen += g.adv;
+            }
+            let trailing: f32 = line_glyphs.iter().rev().take_while(|g| g.space).map(|g| g.adv).sum();
+            let (mut ascent, mut descent, mut leading) = (f32::MIN, f32::MAX, 0.0f32);
+            for g in &line_glyphs {
+                let m = metrics_of(g.face, g.style.size);
+                ascent = ascent.max(m.ascent);
+                descent = descent.min(m.descent);
+                leading = leading.max(m.leading);
+            }
+            if line_glyphs.is_empty() {
+                let m = metrics_of(0, params.size);
+                (ascent, descent, leading) = (m.ascent, m.descent, m.leading);
+            }
+            lines.push(Line {
+                first: para_first + start,
+                last: para_first + end,
+                wrapped,
+                glyphs: line_glyphs,
+                width: pen - trailing,
+                ascent,
+                height: ascent - descent + leading + params.line_spacing,
+                y: 0.0,
+                dx: 0.0,
+            });
+            if !wrapped {
+                break;
+            }
+            start = end;
+            first_line = false;
+        }
+        para_first += n + 1;
+    }
+    // 垂直位置與圖層大小。
+    let mut y = 0.0;
+    for l in &mut lines {
+        l.y = y;
+        y += l.height;
+    }
+    let o = &params.outline;
+    let border = if o.mode != TextOutlineMode::None && o.direction != TextOutlineDirection::Inner { o.width.max(0.0) } else { 0.0 };
+    let widest = lines.iter().map(|l| l.width).fold(0.0, f32::max);
+    let (align_w, size) = match params.box_size {
+        Some((w, h)) => (w, (w.ceil().max(1.0), h.ceil().max(1.0))),
+        None => (widest.ceil().max(1.0), ((widest.ceil() + 2.0 * border).max(1.0), (y.ceil() + 2.0 * border).max(1.0))),
+    };
+    if size.0 * size.1 > 64_000_000.0 {
+        return Err(bad("the text is too large"));
+    }
+    for l in &mut lines {
+        l.dx = match params.justify {
+            TextJustify::Right => align_w - l.width,
+            TextJustify::Center => (align_w - l.width) / 2.0,
+            TextJustify::Left | TextJustify::Fill => 0.0,
+        };
+        // Fill:折了行的行把多出來的寬度平均分給行內的空白(最後一行與動態框不動)。
+        if params.justify == TextJustify::Fill && l.wrapped && params.box_size.is_some() {
+            let content = l.glyphs.iter().rposition(|g| !g.space).map_or(0, |p| p + 1);
+            let gaps = l.glyphs[..content].iter().filter(|g| g.space).count();
+            let extra = align_w - l.width;
+            if gaps > 0 && extra > 0.0 {
+                let mut seen = 0;
+                for g in &mut l.glyphs[..content] {
+                    g.x += extra * seen as f32 / gaps as f32;
+                    if g.space {
+                        seen += 1;
+                    }
+                }
+                for g in &mut l.glyphs[content..] {
+                    g.x += extra;
+                }
+            }
+        }
+    }
+    Ok(Layout { lines, size: (size.0 as u32, size.1 as u32), border })
+}
+
+// ───────────────────────────── 點陣化 ─────────────────────────────
+
+/// 一組輪廓(閉合的折線)。
+type Contours = Vec<Vec<(f32, f32)>>;
+
+fn fill_accum(w: usize, h: usize, contours: &Contours) -> Accum {
+    let mut acc = Accum::new(w, h);
+    for c in contours {
+        for i in 0..c.len() {
+            acc.line(c[i], c[(i + 1) % c.len()]);
+        }
+    }
+    acc
+}
+
+fn polygon_area(p: &[(f32, f32)]) -> f32 {
+    (0..p.len()).map(|i| p[i].0 * p[(i + 1) % p.len()].1 - p[(i + 1) % p.len()].0 * p[i].1).sum::<f32>() / 2.0
+}
+
+/// 加一個多邊形,方向一律取正,重疊的筆劃才會相加而不是抵消。
+fn add_polygon(acc: &mut Accum, mut p: Vec<(f32, f32)>) {
+    if polygon_area(&p) < 0.0 {
+        p.reverse();
+    }
+    for i in 0..p.len() {
+        acc.line(p[i], p[(i + 1) % p.len()]);
+    }
+}
+
+/// 沿輪廓描線:寬 `2 * half`(`half` 是離邊緣的距離),轉角依 `join`。每一段是一個矩形,每個轉角補一個多邊形
+/// (`gimptextlayer.c` 以 cairo 描 `2 * outline_width` 的線)。
+fn stroke_accum(w: usize, h: usize, contours: &Contours, half: f32, join: TextJoin, miter_limit: f32) -> Accum {
+    let mut acc = Accum::new(w, h);
+    let normal = |d: (f32, f32)| (-d.1, d.0);
+    for c in contours {
+        // 去掉重複點。
+        let mut pts: Vec<(f32, f32)> = Vec::with_capacity(c.len());
+        for &p in c {
+            if pts.last().is_none_or(|q| (q.0 - p.0).abs() > 1e-4 || (q.1 - p.1).abs() > 1e-4) {
+                pts.push(p);
+            }
+        }
+        if pts.len() > 1 && pts[0] == *pts.last().expect("non-empty") {
+            pts.pop();
+        }
+        let n = pts.len();
+        if n < 2 {
+            continue;
+        }
+        let dir = |i: usize| {
+            let (a, b) = (pts[i], pts[(i + 1) % n]);
+            let l = ((b.0 - a.0).powi(2) + (b.1 - a.1).powi(2)).sqrt().max(1e-9);
+            ((b.0 - a.0) / l, (b.1 - a.1) / l)
+        };
+        for i in 0..n {
+            let (a, b, d) = (pts[i], pts[(i + 1) % n], dir(i));
+            let nm = normal(d);
+            let off = |p: (f32, f32), s: f32| (p.0 + nm.0 * half * s, p.1 + nm.1 * half * s);
+            add_polygon(&mut acc, vec![off(a, 1.0), off(b, 1.0), off(b, -1.0), off(a, -1.0)]);
+            // 轉角:在 `b` 接上下一段。
+            let d1 = dir((i + 1) % n);
+            let cross = d.0 * d1.1 - d.1 * d1.0;
+            let dot = d.0 * d1.0 + d.1 * d1.1;
+            if cross.abs() < 1e-5 && dot > 0.0 {
+                continue;
+            }
+            // 轉向的另一側是外側。
+            let side = if cross > 0.0 { -1.0 } else { 1.0 };
+            let (n0, n1) = (normal(d), normal(d1));
+            let p0 = (b.0 + n0.0 * half * side, b.1 + n0.1 * half * side);
+            let p1 = (b.0 + n1.0 * half * side, b.1 + n1.1 * half * side);
+            match join {
+                TextJoin::Round => {
+                    let steps = 12;
+                    let circle: Vec<(f32, f32)> = (0..steps)
+                        .map(|k| {
+                            let t = k as f32 / steps as f32 * std::f32::consts::TAU;
+                            (b.0 + half * t.cos(), b.1 + half * t.sin())
+                        })
+                        .collect();
+                    add_polygon(&mut acc, circle);
+                }
+                TextJoin::Miter | TextJoin::Bevel => {
+                    let mut poly = vec![b, p0, p1];
+                    // 斜接:尖角長度比不超過上限才補尖角,否則削平(cairo 的 miter limit)。
+                    let cos_half = ((1.0 + dot) / 2.0).max(0.0).sqrt();
+                    if join == TextJoin::Miter && cos_half > 1e-6 && 1.0 / cos_half <= miter_limit {
+                        let (u0, u1) = ((p0.0 - b.0) / half, (p0.1 - b.1) / half);
+                        let (v0, v1) = ((p1.0 - b.0) / half, (p1.1 - b.1) / half);
+                        let k = half / (1.0 + u0 * v0 + u1 * v1);
+                        poly = vec![b, p0, (b.0 + (u0 + v0) * k, b.1 + (u1 + v1) * k), p1];
+                    }
+                    add_polygon(&mut acc, poly);
+                }
+            }
+        }
+    }
+    acc
+}
+
+/// 兩個覆蓋率的聯集。
+fn union(a: &[u8], b: &[u8]) -> Vec<u8> {
+    a.iter().zip(b).map(|(&a, &b)| (255 - (255 - a as u32) * (255 - b as u32) / 255) as u8).collect()
+}
+
 /// 排版並畫出 `params.text`。文字是空的、字型讀不到或大小為 0 時是錯誤。
 pub fn render(params: &TextParams) -> Result<Rendered> {
     let bad = |reason: &str| EngineError::InvalidArgument { name: "text".into(), reason: reason.into() };
@@ -188,140 +708,206 @@ pub fn render(params: &TextParams) -> Result<Rendered> {
     if !(params.size > 0.0 && params.size <= 8192.0) {
         return Err(bad("the font size is out of range"));
     }
-    let id = find_face(&params.font).ok_or_else(|| bad("no font is available"))?;
-    database()
-        .with_face_data(id, |data, index| -> Result<Rendered> {
-            let font = FontRef::from_index(data, index).map_err(|_| bad("the font cannot be read"))?;
-            let size = FontSize::new(params.size);
-            let metrics = font.metrics(size, LocationRef::default());
-            let glyphs = font.glyph_metrics(size, LocationRef::default());
-            let charmap = font.charmap();
-            let outlines = font.outline_glyphs();
-            let line_h = metrics.ascent - metrics.descent + metrics.leading + params.line_spacing;
-
-            // 排版:每行逐字前進,記下每個字的位置。
-            let mut lines: Vec<(f32, Vec<(GlyphId, f32)>)> = Vec::new();
-            for line in params.text.split('\n') {
-                let mut x = params.indent;
-                let mut placed = Vec::new();
-                for ch in line.chars().filter(|c| *c != '\r') {
-                    let gid = charmap.map(ch).unwrap_or_default();
-                    placed.push((gid, x));
-                    x += glyphs.advance_width(gid).unwrap_or(0.0) + params.letter_spacing;
-                }
-                lines.push((x, placed));
-            }
-            let width = lines.iter().map(|l| l.0).fold(0.0, f32::max).ceil().max(1.0);
-            let height = (lines.len() as f32 * line_h).ceil().max(1.0);
-            if width * height > 64_000_000.0 {
-                return Err(bad("the text is too large"));
-            }
-            let (w, h) = (width as usize, height as usize);
-            let mut acc = Accum::new(w, h);
-            for (i, (line_w, placed)) in lines.iter().enumerate() {
-                let dx = match params.justify {
-                    TextJustify::Right => width - line_w,
-                    TextJustify::Center => (width - line_w) / 2.0,
-                    TextJustify::Left | TextJustify::Fill => 0.0,
+    if params.box_size.is_some_and(|(w, h)| !(w >= 1.0 && h >= 1.0)) {
+        return Err(bad("the text box is too small"));
+    }
+    let chars = styled_chars(params);
+    with_params_fonts(params, &chars, &mut |fonts| -> Result<Rendered> {
+        let lay = layout(fonts, params, &chars)?;
+        let (w, h) = (lay.size.0 as usize, lay.size.1 as usize);
+        // 每種顏色一組輪廓(依出現順序;`None` = 文字圖層的顏色),裝飾線(底線、刪除線)另外收。
+        let mut groups: Vec<(Option<[u32; 4]>, Option<Rgba>, Contours)> = Vec::new();
+        let mut deco: Contours = Vec::new();
+        for l in &lay.lines {
+            let baseline = lay.border + l.y + l.ascent;
+            for g in &l.glyphs {
+                let font = fonts[g.face].as_ref().expect("loaded");
+                let key = g.style.color.map(|c| [c.r.to_bits(), c.g.to_bits(), c.b.to_bits(), c.a.to_bits()]);
+                let at = match groups.iter().position(|(k, _, _)| *k == key) {
+                    Some(p) => p,
+                    None => {
+                        groups.push((key, g.style.color, Vec::new()));
+                        groups.len() - 1
+                    }
                 };
-                let baseline = i as f32 * line_h + metrics.ascent;
-                for &(gid, x) in placed {
-                    let Some(outline) = outlines.get(gid) else { continue };
-                    let mut pen = Pen { acc: &mut acc, origin: (dx + x, baseline), start: (0.0, 0.0), at: (0.0, 0.0) };
+                let origin = (lay.border + l.dx + g.x, baseline - g.style.rise);
+                if let Some(outline) = font.outline_glyphs().get(g.gid) {
+                    let mut pen = Pen { out: &mut groups[at].2, origin, start: (0.0, 0.0), at: (0.0, 0.0) };
                     // 輪廓以像素大小取得(skrifa 已縮放)。
-                    let _ = outline.draw(DrawSettings::unhinted(size, LocationRef::default()), &mut pen);
+                    let _ = outline.draw(DrawSettings::unhinted(FontSize::new(g.style.size), LocationRef::default()), &mut pen);
+                }
+                let m = font.metrics(FontSize::new(g.style.size), LocationRef::default());
+                let mut bar = |d: Option<skrifa::metrics::Decoration>| {
+                    if let Some(d) = d {
+                        let (y0, y1) = (origin.1 - d.offset, origin.1 - d.offset + d.thickness.max(1.0));
+                        deco.push(vec![(origin.0, y0), (origin.0 + g.adv, y0), (origin.0 + g.adv, y1), (origin.0, y1)]);
+                    }
+                };
+                if g.style.underline {
+                    bar(m.underline);
+                }
+                if g.style.strike {
+                    bar(m.strikeout);
                 }
             }
-            Ok(Rendered { size: Size { w: w as u32, h: h as u32 }, coverage: acc.coverage(params.antialias) })
-        })
-        .ok_or_else(|| bad("the font cannot be read"))?
+        }
+        // 預設顏色的組永遠在最前面(沒有字時也有一個空的)。
+        if let Some(p) = groups.iter().position(|(k, _, _)| k.is_none()) {
+            groups.swap(0, p);
+        } else {
+            groups.insert(0, (None, None, Vec::new()));
+        }
+        let mut fills: Vec<Plane> = groups
+            .iter()
+            .map(|(_, color, contours)| Plane { color: *color, coverage: fill_accum(w, h, contours).coverage(params.antialias) })
+            .collect();
+        // 裝飾線併進文字顏色那組(不同色的字有線時近似成文字顏色)。
+        if !deco.is_empty() {
+            let d = fill_accum(w, h, &deco).coverage(params.antialias);
+            fills[0].coverage = union(&fills[0].coverage, &d);
+        }
+        let o = &params.outline;
+        if o.mode == TextOutlineMode::None || o.width <= 0.0 {
+            return Ok(Rendered { size: Size { w: lay.size.0, h: lay.size.1 }, planes: fills });
+        }
+        let all: Contours = groups.iter().flat_map(|g| g.2.iter().cloned()).chain(deco.iter().cloned()).collect();
+        let stroke = stroke_accum(w, h, &all, o.width, o.join, o.miter_limit).coverage(true);
+        let ink = fills.iter().skip(1).fold(fills[0].coverage.clone(), |a, p| union(&a, &p.coverage));
+        let mul = |s: &[u8], f: &dyn Fn(u8) -> u32| -> Vec<u8> { s.iter().zip(&ink).map(|(&s, &i)| (s as u32 * f(i) / 255) as u8).collect() };
+        let color = Rgba { a: 1.0, ..o.color };
+        // `gimp_text_layer_render_layout`:內側 = 描線裁在字形裡;外側 = 描線蓋掉字形內部(只描邊時)或字形畫在描線上面。
+        let (stroke_cov, under) = match o.direction {
+            TextOutlineDirection::Inner => (mul(&stroke, &|f| f as u32), false),
+            TextOutlineDirection::Centered => (stroke, false),
+            TextOutlineDirection::Outer if o.mode == TextOutlineMode::StrokeOnly => (mul(&stroke, &|f| 255 - f as u32), false),
+            TextOutlineDirection::Outer => (stroke, true),
+        };
+        let stroke_plane = Plane { color: Some(color), coverage: stroke_cov };
+        let planes = match (o.mode, under) {
+            (TextOutlineMode::StrokeOnly, _) => vec![stroke_plane],
+            (_, true) => std::iter::once(stroke_plane).chain(fills).collect(),
+            _ => fills.into_iter().chain(std::iter::once(stroke_plane)).collect(),
+        };
+        Ok(Rendered { size: Size { w: lay.size.0, h: lay.size.1 }, planes })
+    })
+    .ok_or_else(|| bad("the font cannot be read"))?
+}
+
+// ───────────────────────────── 插入點 ─────────────────────────────
+
+/// 這一行裡第 `index` 個字元前面的 x(不含外框位移)。
+fn line_x(l: &Line, index: usize) -> f32 {
+    match l.glyphs.iter().find(|g| g.index == index) {
+        Some(g) => l.dx + g.x,
+        None => l.dx + l.glyphs.last().map_or(l.width, |g| g.x + g.adv),
+    }
+}
+
+fn line_of(lay: &Layout, index: usize) -> &Line {
+    lay.lines
+        .iter()
+        .find(|l| index >= l.first && (index < l.last || (index == l.last && !l.wrapped)))
+        .unwrap_or_else(|| lay.lines.last().expect("at least one line"))
 }
 
 /// 第 `index` 個字元(從 0 算,換行也算一個字元)前面的插入點:`(x, y, 高)`,圖層座標。`index` 超過字數時在最後。
 /// 排版規則與 `render` 相同;讀不到字型時是 `None`。
 pub fn caret_position(params: &TextParams, index: usize) -> Option<(f32, f32, f32)> {
-    let id = find_face(&params.font)?;
-    database().with_face_data(id, |data, i| -> Option<(f32, f32, f32)> {
-        let font = FontRef::from_index(data, i).ok()?;
-        let size = FontSize::new(params.size);
-        let metrics = font.metrics(size, LocationRef::default());
-        let glyphs = font.glyph_metrics(size, LocationRef::default());
-        let charmap = font.charmap();
-        let line_h = metrics.ascent - metrics.descent + metrics.leading + params.line_spacing;
-        let advance = |ch: char| glyphs.advance_width(charmap.map(ch).unwrap_or_default()).unwrap_or(0.0) + params.letter_spacing;
-        let line_w = |l: &str| params.indent + l.chars().filter(|c| *c != '\r').map(advance).sum::<f32>();
-        let width = params.text.split('\n').map(line_w).fold(0.0, f32::max).ceil().max(1.0);
-        let (mut row, mut left) = (0usize, index);
-        let lines: Vec<&str> = params.text.split('\n').collect();
-        while row + 1 < lines.len() && left > lines[row].chars().count() {
-            left -= lines[row].chars().count() + 1;
-            row += 1;
-        }
-        let line = lines[row];
-        let x: f32 = params.indent + line.chars().take(left).filter(|c| *c != '\r').map(advance).sum::<f32>();
-        let dx = match params.justify {
-            TextJustify::Right => width - line_w(line),
-            TextJustify::Center => (width - line_w(line)) / 2.0,
-            TextJustify::Left | TextJustify::Fill => 0.0,
-        };
-        Some((dx + x, row as f32 * line_h, line_h))
+    let chars = styled_chars(params);
+    with_params_fonts(params, &chars, &mut |fonts| {
+        let lay = layout(fonts, params, &chars).ok()?;
+        let l = line_of(&lay, index);
+        Some((lay.border + line_x(l, index), lay.border + l.y, l.height))
     })?
 }
 
 /// `caret_position` 的反函數:圖層座標 `(x, y)` 最近的插入點是第幾個字元之前。`y` 取所在的行(超出就取最前或最後一行),
 /// 行內取離 `x` 最近的字元邊界。讀不到字型時是 `None`。
 pub fn caret_index_at(params: &TextParams, x: f32, y: f32) -> Option<usize> {
-    let id = find_face(&params.font)?;
-    database().with_face_data(id, |data, i| -> Option<usize> {
-        let font = FontRef::from_index(data, i).ok()?;
-        let size = FontSize::new(params.size);
-        let metrics = font.metrics(size, LocationRef::default());
-        let glyphs = font.glyph_metrics(size, LocationRef::default());
-        let charmap = font.charmap();
-        let line_h = metrics.ascent - metrics.descent + metrics.leading + params.line_spacing;
-        let advance = |ch: char| glyphs.advance_width(charmap.map(ch).unwrap_or_default()).unwrap_or(0.0) + params.letter_spacing;
-        let line_w = |l: &str| params.indent + l.chars().filter(|c| *c != '\r').map(advance).sum::<f32>();
-        let width = params.text.split('\n').map(line_w).fold(0.0, f32::max).ceil().max(1.0);
-        let lines: Vec<&str> = params.text.split('\n').collect();
-        let row = ((y / line_h).floor().max(0.0) as usize).min(lines.len() - 1);
-        let line = lines[row];
-        let dx = match params.justify {
-            TextJustify::Right => width - line_w(line),
-            TextJustify::Center => (width - line_w(line)) / 2.0,
-            TextJustify::Left | TextJustify::Fill => 0.0,
-        };
-        let (mut best, mut best_d, mut edge) = (0usize, f32::MAX, dx + params.indent);
-        for (col, ch) in std::iter::once(None).chain(line.chars().map(Some)).enumerate() {
-            if let Some(ch) = ch.filter(|c| *c != '\r') {
-                edge += advance(ch);
-            }
-            let d = (x - edge).abs();
+    let chars = styled_chars(params);
+    with_params_fonts(params, &chars, &mut |fonts| {
+        let lay = layout(fonts, params, &chars).ok()?;
+        let (x, y) = (x - lay.border, y - lay.border);
+        let l = lay.lines.iter().find(|l| y < l.y + l.height).unwrap_or_else(|| lay.lines.last().expect("at least one line"));
+        // 折行的行尾邊界同時是下一行的開頭,不收。
+        let top = if l.wrapped { l.last.saturating_sub(1).max(l.first) } else { l.last };
+        let (mut best, mut best_d) = (l.first, f32::MAX);
+        for index in l.first..=top {
+            let d = (x - line_x(l, index)).abs();
             if d < best_d {
-                (best, best_d) = (col, d);
+                (best, best_d) = (index, d);
             }
         }
-        let before: usize = lines[..row].iter().map(|l| l.chars().count() + 1).sum();
-        Some(before + best)
+        Some(best)
     })?
 }
 
-/// 把排好的文字畫進圖層(圖層先清空、改成排版後的大小):每個像素是文字顏色,alpha 乘上覆蓋率。
+/// 上一行(`down == false`)或下一行與 `index` 同一水平位置的插入點;第一行再往上是開頭,最後一行再往下是結尾。
+pub fn caret_vertical(params: &TextParams, index: usize, down: bool) -> Option<usize> {
+    let chars = styled_chars(params);
+    let total = chars.len();
+    let at: std::result::Result<(f32, f32), usize> = with_params_fonts(params, &chars, &mut |fonts| {
+        let lay = layout(fonts, params, &chars).ok()?;
+        let here = line_of(&lay, index);
+        let row = lay.lines.iter().position(|l| std::ptr::eq(l, here))?;
+        let Some(target) = (if down { Some(row + 1) } else { row.checked_sub(1) }) else { return Some(Err(0)) };
+        let Some(t) = lay.lines.get(target) else { return Some(Err(total)) };
+        Some(Ok((line_x(here, index) + lay.border, lay.border + t.y + t.height / 2.0)))
+    })??;
+    match at {
+        Ok((x, y)) => caret_index_at(params, x, y),
+        Err(end) => Some(end),
+    }
+}
+
+/// 把排好的文字畫進圖層(圖層先清空、改成排版後的大小):依序疊上每組覆蓋率,每個像素是該組的顏色
+/// (`None` = `color`),alpha 乘上覆蓋率。
 pub fn paint(layer: &mut crate::state::Layer, r: &Rendered, color: Rgba, format: gimp_engine::PixelFormat, light: crate::linear::Light) {
     use crate::state::STORE_TILE;
     layer.size = r.size;
     layer.tiles.clear();
-    // 覆蓋率 0..255 對應的儲存位元組,只算一次。
-    let table: Vec<Vec<u8>> = (0..=255u32).map(|c| crate::apply::color_px(format, light, Rgba { a: color.a * c as f32 / 255.0, ..color })).collect();
     let bpp = layer.bpp;
+    // 單一組(沒有外框、沒有多色):覆蓋率 0..255 對應的儲存位元組,只算一次。
+    let table: Option<Vec<Vec<u8>>> = (r.planes.len() == 1).then(|| {
+        let c = r.planes[0].color.unwrap_or(color);
+        (0..=255u32).map(|v| crate::apply::color_px(format, light, Rgba { a: c.a * v as f32 / 255.0, ..c })).collect()
+    });
     for y in 0..r.size.h as i32 {
         for x in 0..r.size.w as i32 {
-            let c = r.coverage[(y as u32 * r.size.w + x as u32) as usize];
-            if c == 0 {
-                continue;
-            }
+            let at_px = (y as u32 * r.size.w + x as u32) as usize;
+            let bytes: Vec<u8>;
+            let px: &[u8] = match &table {
+                Some(t) => {
+                    let c = r.planes[0].coverage[at_px];
+                    if c == 0 {
+                        continue;
+                    }
+                    &t[c as usize]
+                }
+                None => {
+                    // 由下往上 source-over(非預乘)。
+                    let mut acc = Rgba { r: 0.0, g: 0.0, b: 0.0, a: 0.0 };
+                    for p in &r.planes {
+                        let cov = p.coverage[at_px];
+                        if cov == 0 {
+                            continue;
+                        }
+                        let c = p.color.unwrap_or(color);
+                        let a = c.a * cov as f32 / 255.0;
+                        let out_a = a + acc.a * (1.0 - a);
+                        let mix = |s: f32, d: f32| (s * a + d * acc.a * (1.0 - a)) / out_a;
+                        acc = Rgba { r: mix(c.r, acc.r), g: mix(c.g, acc.g), b: mix(c.b, acc.b), a: out_a };
+                    }
+                    if acc.a <= 0.0 {
+                        continue;
+                    }
+                    bytes = crate::apply::color_px(format, light, acc);
+                    &bytes
+                }
+            };
             let coord = gimp_engine::TileCoord { tx: x / STORE_TILE as i32, ty: y / STORE_TILE as i32 };
             let at = ((y % STORE_TILE as i32) * STORE_TILE as i32 + x % STORE_TILE as i32) as usize * bpp;
-            layer.tile_for_write(coord)[at..at + bpp].copy_from_slice(&table[c as usize]);
+            layer.tile_for_write(coord)[at..at + bpp].copy_from_slice(px);
         }
     }
 }
@@ -342,7 +928,7 @@ mod tests {
         let w = indented.size.w as usize;
         // Nothing is drawn in the indent, on either line.
         for row in 0..indented.size.h as usize {
-            assert!(indented.coverage[row * w..row * w + 10].iter().all(|&c| c == 0), "row {row}");
+            assert!(indented.planes[0].coverage[row * w..row * w + 10].iter().all(|&c| c == 0), "row {row}");
         }
         // The caret follows: the position after the first character moved by the same amount.
         let a = caret_position(&params("I\nI"), 1).unwrap().0;
@@ -379,7 +965,7 @@ mod tests {
         let two = render(&TextParams { size: 40.0, ..params("Hi\nHi") }).unwrap();
         assert_eq!(two.size.w, one.size.w);
         assert!(two.size.h >= 2 * one.size.h - 1 && two.size.h <= 2 * one.size.h + 1, "{:?} {:?}", one.size, two.size);
-        assert!(one.coverage.iter().any(|&c| c > 200) && one.coverage.iter().any(|&c| c == 0));
+        assert!(one.planes[0].coverage.iter().any(|&c| c > 200) && one.planes[0].coverage.iter().any(|&c| c == 0));
         let wide = render(&TextParams { size: 40.0, letter_spacing: 10.0, ..params("Hi") }).unwrap();
         assert!(wide.size.w >= one.size.w + 19);
     }
@@ -390,8 +976,93 @@ mod tests {
         let right = render(&TextParams { size: 30.0, justify: TextJustify::Right, ..params("WWWWWW\ni") }).unwrap();
         let ink_x = |r: &Rendered| {
             let row = r.size.h as usize * 3 / 4; // 第二行中間
-            (0..r.size.w as usize).find(|&x| r.coverage[row * r.size.w as usize + x] > 128)
+            (0..r.size.w as usize).find(|&x| r.planes[0].coverage[row * r.size.w as usize + x] > 128)
         };
         assert!(ink_x(&right).unwrap() > ink_x(&left).unwrap() + 20, "{:?} {:?}", ink_x(&left), ink_x(&right));
+    }
+
+    fn ink(r: &Rendered, plane: usize) -> usize {
+        r.planes[plane].coverage.iter().filter(|&&c| c > 0).count()
+    }
+
+    #[test]
+    fn a_fixed_box_wraps_at_its_width_and_the_layer_is_the_box() {
+        let boxed = TextParams { size: 20.0, box_size: Some((60.0, 120.0)), ..params("aaa bbb ccc") };
+        let Ok(r) = render(&boxed) else { return };
+        assert_eq!((r.size.w, r.size.h), (60, 120));
+        // "bbb" starts the second line; in a dynamic box everything is on the first line.
+        assert!(caret_position(&boxed, 4).unwrap().1 > 0.0);
+        assert_eq!(caret_position(&TextParams { box_size: None, ..boxed.clone() }, 4).unwrap().1, 0.0);
+        // Down from the start goes to the next line; the end of the text is the last stop.
+        let down = caret_vertical(&boxed, 0, true).unwrap();
+        assert!(down >= 4 && down <= 8, "{down}");
+        assert_eq!(caret_vertical(&boxed, 9, true), Some(11));
+        assert_eq!(caret_vertical(&boxed, 1, false), Some(0));
+        // A word longer than the box is broken between characters.
+        let long = TextParams { box_size: Some((30.0, 200.0)), ..params("abcdefghijkl") };
+        assert!(caret_position(&TextParams { size: 20.0, ..long }, 11).unwrap().1 > 0.0);
+    }
+
+    #[test]
+    fn right_alignment_in_a_fixed_box_ends_at_the_box_edge() {
+        let t = TextParams { size: 20.0, box_size: Some((200.0, 40.0)), justify: TextJustify::Right, ..params("ab") };
+        let Ok(r) = render(&t) else { return };
+        let w = r.size.w as usize;
+        let last_ink = (0..w).rev().find(|&x| (0..r.size.h as usize).any(|y| r.planes[0].coverage[y * w + x] > 0)).unwrap();
+        assert!(last_ink > 170, "{last_ink}");
+    }
+
+    #[test]
+    fn an_outer_outline_grows_the_layer_by_its_width_and_leaves_the_inside_to_the_fill() {
+        use gimp_engine::TextOutline;
+        let plain = TextParams { size: 60.0, ..params("I") };
+        let Ok(p) = render(&plain) else { return };
+        let only = TextParams { outline: TextOutline { mode: TextOutlineMode::StrokeOnly, width: 4.0, ..Default::default() }, ..plain.clone() };
+        let r = render(&only).unwrap();
+        assert_eq!((r.size.w, r.size.h), (p.size.w + 8, p.size.h + 8));
+        assert_eq!(r.planes.len(), 1);
+        // Pick a row through the stem: just outside its left edge the outline is solid, inside it nothing is drawn.
+        let (pw, rw) = (p.size.w as usize, r.size.w as usize);
+        let row = p.size.h as usize / 2;
+        let left = (0..pw).find(|&x| p.planes[0].coverage[row * pw + x] == 255).unwrap();
+        let at = |x: usize| r.planes[0].coverage[(row + 4) * rw + x + 4];
+        assert!(at(left - 2) > 200, "{}", at(left - 2));
+        assert_eq!(at(left + 1), 0);
+        // Outlined and filled: the fill is on top of the outline, the colour is the outline's.
+        let both = render(&TextParams { outline: TextOutline { mode: TextOutlineMode::StrokeFill, ..only.outline }, ..plain }).unwrap();
+        assert_eq!(both.planes.len(), 2);
+        assert!(both.planes[0].color.is_some() && both.planes[1].color.is_none());
+    }
+
+    #[test]
+    fn an_inner_outline_stays_inside_the_glyph_and_adds_no_border() {
+        use gimp_engine::TextOutline;
+        let plain = TextParams { size: 60.0, ..params("I") };
+        let Ok(p) = render(&plain) else { return };
+        let inner = TextParams { outline: TextOutline { mode: TextOutlineMode::StrokeOnly, direction: TextOutlineDirection::Inner, width: 4.0, ..Default::default() }, ..plain };
+        let r = render(&inner).unwrap();
+        assert_eq!(r.size, p.size);
+        // Nothing outside the fill, something inside.
+        assert!(r.planes[0].coverage.iter().zip(&p.planes[0].coverage).all(|(&s, &f)| s <= f));
+        assert!(ink(&r, 0) > 0 && ink(&r, 0) <= ink(&p, 0));
+    }
+
+    #[test]
+    fn markup_colours_sizes_and_underlines_are_drawn_and_stale_markup_is_not() {
+        let plain = TextParams { size: 30.0, ..params("ab") };
+        let Ok(p) = render(&plain) else { return };
+        let marked = |m: &str| TextParams { markup: Some(format!("<markup>{m}</markup>")), ..plain.clone() };
+        // A coloured span gets its own plane.
+        let c = render(&marked("a<span foreground=\"#ff0000\">b</span>")).unwrap();
+        assert_eq!(c.planes.len(), 2);
+        assert_eq!(c.planes[1].color.map(|c| (c.r, c.g, c.b)), Some((1.0, 0.0, 0.0)));
+        assert_eq!(c.size, p.size);
+        // Bigger letters make a bigger layer, an underline adds ink.
+        assert!(render(&marked("<big>ab</big>")).unwrap().size.h > p.size.h);
+        assert!(ink(&render(&marked("<u>ab</u>")).unwrap(), 0) > ink(&p, 0));
+        // Markup whose plain text is not the text any more (it was edited) is ignored.
+        let stale = TextParams { markup: Some("<markup><b>zz</b></markup>".into()), ..plain };
+        let s = render(&stale).unwrap();
+        assert_eq!(s.planes[0].coverage, p.planes[0].coverage);
     }
 }

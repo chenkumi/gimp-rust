@@ -137,12 +137,20 @@ pub fn text_options() -> Vec<ToolOptionSpec> {
         .into_iter()
         .map(|(v, l)| OptionChoice { value: Value::String(v.into()), label: l.into() })
         .collect();
+    let choice = |items: &[(&str, &str)]| -> OptionWidget {
+        OptionWidget::Choice(items.iter().map(|(v, l)| OptionChoice { value: Value::String((*v).into()), label: (*l).into() }).collect())
+    };
     vec![
         spec("font-size", "Size", ParamType::Float, Value::Float(24.0), Some((1.0, 1000.0)), OptionWidget::Slider, "Text"),
         spec("justify", "Justify", ParamType::String, Value::String("left".into()), None, OptionWidget::Choice(choices), "Text"),
         spec("antialias", "Antialiasing", ParamType::Bool, Value::Bool(true), None, OptionWidget::Checkbox, "Text"),
         spec("line-spacing", "Line spacing", ParamType::Float, Value::Float(0.0), Some((-100.0, 100.0)), OptionWidget::Slider, "Text"),
         spec("letter-spacing", "Letter spacing", ParamType::Float, Value::Float(0.0), Some((-100.0, 100.0)), OptionWidget::Slider, "Text"),
+        // `gimptextoptions.c`: outline (GimpTextOutline), outline-width (default 4), outline-direction, outline-join-style.
+        spec("outline", "Outline", ParamType::String, Value::String("none".into()), None, choice(&[("none", "Filled"), ("stroke-only", "Outlined"), ("stroke-fill", "Outlined and filled")]), "Outline"),
+        spec("outline-width", "Width", ParamType::Float, Value::Float(4.0), Some((0.0, 100.0)), OptionWidget::Slider, "Outline"),
+        spec("outline-direction", "Direction", ParamType::String, Value::String("outer".into()), None, choice(&[("outer", "Outer"), ("inner", "Inner"), ("centered", "Centered")]), "Outline"),
+        spec("outline-join-style", "Join style", ParamType::String, Value::String("miter".into()), None, choice(&[("miter", "Miter"), ("round", "Round"), ("bevel", "Bevel")]), "Outline"),
     ]
 }
 

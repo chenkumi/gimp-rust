@@ -1659,17 +1659,7 @@ impl Session {
     pub fn text_index_vertical(&self, index: usize, down: bool) -> Option<usize> {
         let m = self.model();
         let l = m.layers.iter().find(|l| l.active && l.text.is_some())?;
-        let params = l.text.as_ref()?;
-        let (x, y, h) = gimp_engine_mem::text_caret_position(params, index)?;
-        let target = y + h / 2.0 + if down { h } else { -h };
-        let rows = params.text.split('\n').count() as f32;
-        if target < 0.0 {
-            return Some(0);
-        }
-        if target >= rows * h {
-            return Some(params.text.chars().count());
-        }
-        gimp_engine_mem::text_caret_index_at(params, x, target)
+        gimp_engine_mem::text_caret_vertical(l.text.as_ref()?, index, down)
     }
 
     /// The Text tool's options and the active font style the active text layer (GIMP: the options are the layer's
@@ -1690,13 +1680,19 @@ impl Session {
             let Some((_, options)) = h.option_values() else { return };
             // The colour stays the layer's own unless the foreground colour just changed.
             let color = if follow_foreground { h.foreground() } else { base.color };
-            // The options do not cover indent, markup or the GIMP properties the engine only carries.
-            TextParams {
+            // The options do not cover indent, the box, markup or the GIMP properties the engine only carries.
+            let mut params = TextParams {
                 indent: base.indent,
+                box_size: base.box_size,
+                dpi: base.dpi,
                 markup: base.markup.clone(),
                 extra: base.extra.clone(),
                 ..tool::builtin::text_tool::params_from(&options, base.text.clone(), &h.font_name(), color)
-            }
+            };
+            // The Outline options do not cover its colour and miter limit.
+            params.outline.color = base.outline.color;
+            params.outline.miter_limit = base.outline.miter_limit;
+            params
         };
         if params != *base {
             self.set_text(params);

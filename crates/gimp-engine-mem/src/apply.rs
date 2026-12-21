@@ -697,7 +697,8 @@ fn apply_inner(work: &mut Work, cmd: Command, env: &Env<'_>) -> Result<CommandOu
             work.insert_at(layer, at, env.doc)?;
             work.mark_structure();
         }
-        Command::AddTextLayer { text, at, .. } => {
+        Command::AddTextLayer { mut text, at, .. } => {
+            text.dpi = work.state.resolution.y as f32;
             let r = crate::text::render(&text)?;
             let name: String = text.text.lines().next().unwrap_or("Text").chars().take(48).collect();
             let (format, light) = (work.state.format, work.state.light());
@@ -717,7 +718,8 @@ fn apply_inner(work: &mut Work, cmd: Command, env: &Env<'_>) -> Result<CommandOu
             work.insert_at(layer, position, env.doc)?;
             work.mark_structure();
         }
-        Command::SetText { layer, text, .. } => {
+        Command::SetText { layer, mut text, .. } => {
+            text.dpi = work.state.resolution.y as f32;
             let (format, light) = (work.state.format, work.state.light());
             let before = {
                 let l = work.layer(layer, env.doc)?;

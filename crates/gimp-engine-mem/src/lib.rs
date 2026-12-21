@@ -74,7 +74,7 @@ use composite::{composite_l0, CompositeCache};
 use state::{Layer, State, STORE_TILE};
 
 pub use composite::{profile, DISPLAY_TILE};
-pub use text::{caret_index_at as text_caret_index_at, caret_position as text_caret_position};
+pub use text::{caret_index_at as text_caret_index_at, caret_position as text_caret_position, caret_vertical as text_caret_vertical};
 pub use colorprocs::curve_samples;
 pub use histogram::{Histogram, HistogramChannel, BINS as HISTOGRAM_BINS};
 
