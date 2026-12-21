@@ -398,12 +398,16 @@ struct Chrome {
     /// Window menu: the Undo History and Histogram sections (off until asked for).
     undo_history: bool,
     histogram: bool,
+    /// Window menu: the Navigation, Pointer and Sample Points sections (off until asked for).
+    navigation: bool,
+    pointer: bool,
+    sample_points: bool,
     hide_docks: bool,
 }
 
 impl Default for Chrome {
     fn default() -> Self {
-        Self { rulers: true, statusbar: true, toolbox: true, tool_options: true, layers: true, undo_history: false, histogram: false, hide_docks: false }
+        Self { rulers: true, statusbar: true, toolbox: true, tool_options: true, layers: true, undo_history: false, histogram: false, navigation: false, pointer: false, sample_points: false, hide_docks: false }
     }
 }
 
@@ -425,6 +429,9 @@ fn window_entries() -> Vec<Entry> {
         chrome_check("Toolbox", |c| c.toolbox, |c| c.toolbox = !c.toolbox),
         chrome_check("Tool Options", |c| c.tool_options, |c| c.tool_options = !c.tool_options),
         chrome_check("Layers", |c| c.layers, |c| c.layers = !c.layers),
+        chrome_check("Navigation", |c| c.navigation, |c| c.navigation = !c.navigation),
+        chrome_check("Pointer", |c| c.pointer, |c| c.pointer = !c.pointer),
+        chrome_check("Sample Points", |c| c.sample_points, |c| c.sample_points = !c.sample_points),
         chrome_check("Histogram", |c| c.histogram, |c| c.histogram = !c.histogram),
         chrome_check("Undo History", |c| c.undo_history, |c| c.undo_history = !c.undo_history),
         Entry::Sep,
@@ -558,7 +565,7 @@ struct FileStatus(String);
 
 /// Which side panel sections are folded: the layers (mask 2).
 #[derive(Clone, Default, PartialEq)]
-struct Folded(u8);
+struct Folded(u16);
 
 /// The "discard changes?" question is showing.
 #[derive(Clone, Default, PartialEq)]
@@ -1912,6 +1919,21 @@ fn ruler(orientation: gimp_engine::Orientation) -> impl IntoElement {
             };
             let img = effective_vp().screen_to_image(at.0, at.1);
             let s = session();
+            if e.phase == TouchPhase::Start {
+                SAMPLE_DRAG.set(e.modifiers.shift);
+            }
+            if SAMPLE_DRAG.get() {
+                // Shift-drag from a ruler drops a sample point where it is released (`gimp_sample_point_tool`).
+                if e.phase == TouchPhase::End {
+                    let (w, h) = s.image_size();
+                    let (x, y) = (img.0.floor() as i32, img.1.floor() as i32);
+                    if x >= 0 && y >= 0 && x < w as i32 && y < h as i32 {
+                        set_chrome(|c| c.sample_points = true);
+                        dispatch(Intent::AddSamplePoint { x, y });
+                    }
+                }
+                return;
+            }
             match e.phase {
                 TouchPhase::Start => {
                     s.guide_new_begin(orientation);
@@ -2171,7 +2193,7 @@ fn layers_panel() -> impl IntoElement {
         )
 }
 
-fn folded(bit: u8) -> bool {
+fn folded(bit: u16) -> bool {
     global::<Folded>().get().0 & bit != 0
 }
 
@@ -2191,6 +2213,192 @@ impl Default for HistoView {
 
 const HISTO_COLUMNS: usize = 64;
 const HISTO_H: f32 = 96.0;
+/// The Navigation picture fits a square of this side.
+const NAV_SIDE: f32 = 200.0;
+
+thread_local! {
+    /// The Navigation picture as an image source, kept while the overview it was made from stays the same.
+    static OVERVIEW_SRC: RefCell<Option<(usize, ImageSrc)>> = const { RefCell::new(None) };
+    /// The ruler drag in progress makes a sample point (Shift held when it started) instead of a guide.
+    static SAMPLE_DRAG: Cell<bool> = const { Cell::new(false) };
+}
+
+fn overview_src() -> Option<ImageSrc> {
+    let o = session().overview()?;
+    let key = std::sync::Arc::as_ptr(&o) as usize;
+    OVERVIEW_SRC.with(|c| {
+        let mut c = c.borrow_mut();
+        if c.as_ref().is_none_or(|(k, _)| *k != key) {
+            *c = Some((key, ImageSrc::rgba(o.w, o.h, o.rgba.clone())));
+        }
+        c.as_ref().map(|(_, s)| s.clone())
+    })
+}
+
+/// The picture's size on screen: the image's aspect inside `NAV_SIDE`.
+fn nav_box() -> (f32, f32) {
+    let (w, h) = session().image_size();
+    let scale = NAV_SIDE / w.max(h).max(1) as f32;
+    ((w as f32 * scale).max(1.0), (h as f32 * scale).max(1.0))
+}
+
+/// The part of the image the view shows, as fractions of the image (left, top, right, bottom), clipped to the image.
+fn view_fractions() -> [f32; 4] {
+    let (iw, ih) = session().image_size();
+    let size = global::<ViewSize>().get();
+    let vp = effective_vp();
+    let (x0, y0) = vp.screen_to_image(0.0, 0.0);
+    let (x1, y1) = vp.screen_to_image(size.0, size.1);
+    let f = |v: f32, of: u32| (v / of.max(1) as f32).clamp(0.0, 1.0);
+    [f(x0, iw), f(y0, ih), f(x1, iw), f(y1, ih)]
+}
+
+/// Navigation: the whole image with a frame around what the view shows; touching it centres the view there.
+fn navigation_section() -> impl IntoElement {
+    let step = |label: &'static str, action: ViewAction| chip(move || label.to_owned(), || false, move || apply_view_action(action));
+    view()
+        .flex_col()
+        .child(hairline())
+        .child(section_header("Navigation", 64))
+        .child(when(|| !folded(64), move || {
+            let picture = view()
+                .relative()
+                .w(move || px(nav_box().0))
+                .h(move || px(nav_box().1))
+                .bg(rgb(BG))
+                .child(image(move || {
+                    let _ = model().overview_serial;
+                    overview_src().unwrap_or_else(|| ImageSrc::rgba(1, 1, vec![0; 4]))
+                }).w_full().h_full())
+                .child(
+                    view()
+                        .absolute()
+                        .border_1()
+                        .border_color(rgb(TEXT))
+                        .pointer_events(nsh_core::PointerEvents::None)
+                        .left(move || px(view_fractions()[0] * nav_box().0))
+                        .top(move || px(view_fractions()[1] * nav_box().1))
+                        .w(move || { let f = view_fractions(); px(((f[2] - f[0]) * nav_box().0).max(2.0)) })
+                        .h(move || { let f = view_fractions(); px(((f[3] - f[1]) * nav_box().1).max(2.0)) }),
+                )
+                .on_touch(|e: &nsh_core::TouchEvent| {
+                    use nsh_core::TouchPhase;
+                    if !matches!(e.phase, TouchPhase::Start | TouchPhase::Move) {
+                        return;
+                    }
+                    let Some(p) = e.points.iter().find(|p| p.changed).or(e.points.first()) else { return };
+                    let (bw, bh) = nav_box();
+                    let (iw, ih) = session().image_size();
+                    let (ix, iy) = ((p.location.x.0 / bw).clamp(0.0, 1.0) * iw as f32, (p.location.y.0 / bh).clamp(0.0, 1.0) * ih as f32);
+                    let size = global::<ViewSize>().get();
+                    let mut v = effective_vp();
+                    (v.pan_x, v.pan_y) = (size.0 / 2.0 - ix * v.zoom, size.1 / 2.0 - iy * v.zoom);
+                    store_user_vp(v);
+                });
+            view()
+                .flex_col()
+                .gap(px(GAP))
+                .p(px(PAD))
+                .child(view().flex_row().justify_center().child(picture))
+                .child(
+                    view()
+                        .flex_row()
+                        .flex_wrap()
+                        .gap(px(GAP))
+                        .child(step("−", ViewAction::Step { out: true }))
+                        .child(step("+", ViewAction::Step { out: false }))
+                        .child(step("Fit", ViewAction::FitImage))
+                        .child(step("100%", ViewAction::ActualSize)),
+                )
+        }))
+}
+
+/// The image pixel under the pointer, `None` off the image or without a document.
+fn pointer_pixel() -> Option<(i32, i32)> {
+    let [x, y] = global::<Hover>().get().0?;
+    if no_document() {
+        return None;
+    }
+    let (ix, iy) = effective_vp().screen_to_image(x, y);
+    let (w, h) = session().image_size();
+    let (px, py) = (ix.floor() as i32, iy.floor() as i32);
+    (px >= 0 && py >= 0 && px < w as i32 && py < h as i32).then_some((px, py))
+}
+
+/// Pointer: the pixel under the cursor and its colour.
+fn pointer_section() -> impl IntoElement {
+    view()
+        .flex_col()
+        .child(hairline())
+        .child(section_header("Pointer", 128))
+        .child(when(|| !folded(128), || {
+            view()
+                .flex_col()
+                .gap(px(GAP))
+                .p(px(PAD))
+                .child(text(|| pointer_pixel().map_or(String::new(), |(x, y)| format!("{x}, {y} px"))).text_color(rgb(TEXT)))
+                .child(text(|| {
+                    let Some(c) = pointer_pixel().and_then(|at| session().color_at(at)) else { return String::new() };
+                    let byte = |v: f32| (v.clamp(0.0, 1.0) * 255.0).round() as u32;
+                    format!("{}   #{:02X}{:02X}{:02X}", app_core::pick_text(gimp_engine::ColorPickMode::RgbU8, c), byte(c.r), byte(c.g), byte(c.b))
+                }).text_color(rgb(MUTED)))
+        }))
+}
+
+/// One sample point: its number and position, its colour in the chosen mode, a menu for the mode and a button to remove it.
+fn sample_point_row(item: ReadSignal<app_core::SamplePointRow>, index: ReadSignal<usize>) -> impl IntoElement {
+    let id = item.get_untracked().id;
+    let modes = [
+        ("Pixel", gimp_engine::ColorPickMode::Pixel),
+        ("RGB (%)", gimp_engine::ColorPickMode::RgbPercent),
+        ("RGB (0..255)", gimp_engine::ColorPickMode::RgbU8),
+        ("Grayscale (%)", gimp_engine::ColorPickMode::Grayscale),
+        ("HSV", gimp_engine::ColorPickMode::Hsv),
+    ];
+    let entries = modes
+        .iter()
+        .map(|&(label, mode)| check_entry(label, move || item.get().mode == mode, move || dispatch(Intent::SetSamplePointMode(id, mode))))
+        .collect();
+    view()
+        .flex_col()
+        .px(px(PAD))
+        .py(px(GAP))
+        .child(
+            view()
+                .flex_row()
+                .items_center()
+                .gap(px(GAP))
+                .child(text(move || format!("{}   {}, {} px", index.get() + 1, item.get().x, item.get().y)).text_color(rgb(TEXT)).flex_1())
+                .child(native_dropdown(
+                    button().accessibility_label("Sample point mode").w(px(HIT)).h(px(FIELD_H)).flex_row().items_center().justify_center().bg(rgb(BTN)).child(icon("chevron", 16.0)),
+                    entries,
+                ))
+                .child(
+                    button()
+                        .accessibility_label("Remove sample point")
+                        .w(px(HIT))
+                        .h(px(FIELD_H))
+                        .flex_row()
+                        .items_center()
+                        .justify_center()
+                        .on_press(move || dispatch(Intent::RemoveSamplePoint(id)))
+                        .child(icon("trash", 16.0)),
+                ),
+        )
+        .child(text(move || {
+            let (p, _) = (item.get(), model().revision);
+            session().color_at((p.x, p.y)).map_or(String::new(), |c| app_core::pick_text(p.mode, c))
+        }).text_color(rgb(MUTED)))
+}
+
+/// Sample Points: the points Shift-dragged out of a ruler, each with its colour.
+fn sample_points_section() -> impl IntoElement {
+    view()
+        .flex_col()
+        .child(hairline())
+        .child(section_header("Sample Points", 256))
+        .child(when(|| !folded(256), || view().flex_col().child(each(|| model().sample_points, |p: &app_core::SamplePointRow| p.id.0, sample_point_row))))
+}
 
 /// The graph's columns: each takes four bins (their maximum), as a height in 0..1 of the channel's maximum.
 fn histogram_columns() -> Vec<(usize, f32)> {
@@ -2479,7 +2687,7 @@ fn channels_section() -> impl IntoElement {
     )
 }
 
-fn section_header(label: &'static str, bit: u8) -> impl IntoElement {
+fn section_header(label: &'static str, bit: u16) -> impl IntoElement {
     button()
         .flex_row()
         .items_center()
@@ -4268,6 +4476,9 @@ pub fn App() -> impl IntoElement {
             }))
             .child(channels_section())
             .child(paths_section())
+            .child(when(|| global::<Chrome>().get().navigation, navigation_section))
+            .child(when(|| global::<Chrome>().get().pointer, pointer_section))
+            .child(when(|| global::<Chrome>().get().sample_points, sample_points_section))
             .child(when(|| global::<Chrome>().get().histogram, histogram_section))
             .child(when(|| global::<Chrome>().get().undo_history, history_section));
 
@@ -4412,7 +4623,7 @@ pub fn App() -> impl IntoElement {
                             .child(when(|| !no_document(), move || document.clone())),
                     )
                     .child(when(
-                        || docks_shown() && { let c = global::<Chrome>().get(); c.tool_options || c.layers || c.histogram || c.undo_history },
+                        || docks_shown() && { let c = global::<Chrome>().get(); c.tool_options || c.layers || c.histogram || c.undo_history || c.navigation || c.pointer || c.sample_points },
                         move || view().flex_row().child(view().w(px(1.0)).bg(rgb(BORDER))).child(side.clone()),
                     )),
             )

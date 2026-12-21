@@ -62,6 +62,8 @@ const PROP_SHOW_MASK: u32 = 13;
 const PROP_OFFSETS: u32 = 15;
 const PROP_COMPRESSION: u32 = 17;
 const PROP_GUIDES: u32 = 18;
+const PROP_OLD_SAMPLE_POINTS: u32 = 27;
+const PROP_SAMPLE_POINTS: u32 = 39;
 const PROP_RESOLUTION: u32 = 19;
 const PROP_PARASITES: u32 = 21;
 /// `GIMP_ICC_PROFILE_PARASITE_NAME`(`app/core/gimpimage-color-profile.h`)。
@@ -492,6 +494,20 @@ impl FileFormat for XcfFormat {
             }
             o.prop(PROP_GUIDES, &d);
         }
+        if !info.sample_points.is_empty() {
+            // 先寫新屬性(x、y、顯示模式、兩個保留的 0),再寫舊屬性(x、y),載入時看到新的就略過舊的。
+            let (mut new, mut old) = (Vec::new(), Vec::new());
+            for p in &info.sample_points {
+                for v in [p.x as u32, p.y as u32, p.pick_mode.index(), 0, 0] {
+                    new.extend_from_slice(&v.to_be_bytes());
+                }
+                for v in [p.x as u32, p.y as u32] {
+                    old.extend_from_slice(&v.to_be_bytes());
+                }
+            }
+            o.prop(PROP_SAMPLE_POINTS, &new);
+            o.prop(PROP_OLD_SAMPLE_POINTS, &old);
+        }
         let mut res = Vec::new();
         res.extend_from_slice(&(info.resolution.x as f32).to_be_bytes());
         res.extend_from_slice(&(info.resolution.y as f32).to_be_bytes());
@@ -741,6 +757,7 @@ struct Header {
 struct ImageProps {
     compression: u8,
     guides: Vec<(Orientation, i32)>,
+    sample_points: Vec<gimp_engine::SamplePoint>,
     resolution: Option<Resolution>,
     unit: Option<Unit>,
     grid: Option<Grid>,
@@ -871,6 +888,7 @@ fn load(bytes: &[u8]) -> Result<LoadedImage> {
         channels,
         paths,
         active_path,
+        sample_points: props.sample_points,
         metadata: BTreeMap::new(),
         extra: vec![],
         resolution: props.resolution,
@@ -882,13 +900,27 @@ fn load(bytes: &[u8]) -> Result<LoadedImage> {
 
 /// `xcf_load_image_props`:認得的屬性取值,其餘依大小略過。
 fn read_image_props(r: &mut In, head: &Header) -> Result<ImageProps> {
-    let mut p = ImageProps { compression: COMPRESS_NONE, guides: vec![], resolution: None, unit: None, grid: None, icc_profile: None, simulation: Default::default() };
+    let mut p = ImageProps { compression: COMPRESS_NONE, guides: vec![], sample_points: vec![], resolution: None, unit: None, grid: None, icc_profile: None, simulation: Default::default() };
     loop {
         let (kind, size) = (r.u32()?, r.u32()? as usize);
         let end = r.p + size;
         match kind {
             PROP_END => break,
             PROP_COMPRESSION => p.compression = r.u8()?,
+            PROP_SAMPLE_POINTS => {
+                for _ in 0..size / 20 {
+                    let (x, y, mode) = (r.i32()?, r.i32()?, r.u32()?);
+                    r.take(8)?;
+                    p.sample_points.push(gimp_engine::SamplePoint { id: gimp_engine::SamplePointId(0), x, y, pick_mode: gimp_engine::ColorPickMode::from_index(mode) });
+                }
+            }
+            // 舊屬性只在沒有新屬性時才讀(新的先寫)。
+            PROP_OLD_SAMPLE_POINTS if p.sample_points.is_empty() => {
+                for _ in 0..size / 8 {
+                    let (x, y) = (r.i32()?, r.i32()?);
+                    p.sample_points.push(gimp_engine::SamplePoint { id: gimp_engine::SamplePointId(0), x, y, pick_mode: Default::default() });
+                }
+            }
             PROP_GUIDES => {
                 for _ in 0..size / 5 {
                     let (pos, o) = (r.i32()?, r.u8()?);

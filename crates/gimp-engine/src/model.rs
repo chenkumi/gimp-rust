@@ -9,7 +9,7 @@ use std::sync::Arc;
 use crate::color::{BlendSpace, ColorSpace, PixelFormat};
 use crate::command::Value;
 use crate::geometry::{Point, Rect, Rgba, Size};
-use crate::ids::{PathId, ChannelId, DocId, EffectId, GuideId, HistoryId, LayerId, Revision};
+use crate::ids::{SamplePointId, PathId, ChannelId, DocId, EffectId, GuideId, HistoryId, LayerId, Revision};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Default)]
 #[non_exhaustive]
@@ -209,6 +209,8 @@ pub struct DocumentInfo {
     /// 路徑,依建立順序;`active_path` 是目前的路徑(路徑工具編輯它)。
     pub paths: Vec<PathInfo>,
     pub active_path: Option<PathId>,
+    /// 取樣點,依建立順序。
+    pub sample_points: Vec<SamplePoint>,
     pub active_layer: Option<LayerId>,
     /// 選取範圍外框;`None` = 沒有選取。
     pub selection_bounds: Option<Rect>,
@@ -401,6 +403,44 @@ pub const MAX_GRID: f64 = 524_288.0;
 pub enum GuideStyle {
     Normal,
     Mirror,
+}
+
+/// 取樣點的顯示模式(`GimpColorPickMode`,檔案裡的編號就是列舉順序)。
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum ColorPickMode {
+    #[default]
+    Pixel,
+    RgbPercent,
+    RgbU8,
+    Grayscale,
+    Hsv,
+    Lch,
+    Lab,
+    Cmyk,
+    Xyy,
+    Yuv,
+}
+
+impl ColorPickMode {
+    pub const ALL: [ColorPickMode; 10] = [Self::Pixel, Self::RgbPercent, Self::RgbU8, Self::Grayscale, Self::Hsv, Self::Lch, Self::Lab, Self::Cmyk, Self::Xyy, Self::Yuv];
+
+    /// 檔案裡的編號;不認得的當 `Pixel`(`xcf_load_image_props` 的做法)。
+    pub fn from_index(i: u32) -> Self {
+        Self::ALL.get(i as usize).copied().unwrap_or_default()
+    }
+
+    pub fn index(self) -> u32 {
+        Self::ALL.iter().position(|m| *m == self).unwrap_or(0) as u32
+    }
+}
+
+/// 取樣點(`GimpSamplePoint`):影像裡的一個像素位置,面板持續顯示它的顏色。
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct SamplePoint {
+    pub id: SamplePointId,
+    pub x: i32,
+    pub y: i32,
+    pub pick_mode: ColorPickMode,
 }
 
 /// 參考線(`GimpGuide`):水平線的位置是 y、垂直線是 x,單位是影像像素(整數)。

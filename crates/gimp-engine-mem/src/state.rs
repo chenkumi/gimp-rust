@@ -110,6 +110,8 @@ pub struct State {
     /// 路徑(`path.rs`),依建立順序;`active_path` 是路徑工具編輯的那一條。
     pub paths: Vec<gimp_engine::PathInfo>,
     pub active_path: Option<gimp_engine::PathId>,
+    /// 取樣點(`gimp_image_add_sample_point_at_pos`),依建立順序。
+    pub sample_points: Vec<gimp_engine::SamplePoint>,
     pub active: Option<LayerId>,
     /// `None` = 沒有選取(寫入不受限)。Undo 快照以 `Arc` 共享遮罩。
     pub selection: Option<Arc<Selection>>,
@@ -267,6 +269,7 @@ impl State {
             quick_mask_inverted: self.quick_mask_inverted,
             paths: self.paths.clone(),
             active_path: self.active_path,
+            sample_points: self.sample_points.clone(),
             active_layer: self.active,
             selection_bounds: self.selection.as_ref().map(|s| s.bounds()),
             revision,

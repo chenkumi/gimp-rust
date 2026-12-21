@@ -10,7 +10,7 @@
 //!   不看選取;旋轉後的位移用 `RINT`(四捨六入五成雙)。
 //!
 //! 路徑的錨點與控制柄跟著變換(`gimp_item_flip` / `gimp_item_rotate` 對路徑的結果),落在畫布外的保留。
-//! 未對齊:取樣點(我們沒有)。
+//! 取樣點同樣跟著變換(`gimp_image_flip_sample_points` / `gimp_image_rotate_sample_points`)。
 
 use std::sync::Arc;
 
@@ -200,6 +200,14 @@ pub fn transform_image(work: &mut Work, op: ImageOp) -> Result<()> {
     });
     map_guides(&mut work.state.guides, op, old);
     crate::path::map_all(&mut work.state.paths, |p| op.map_point(old, p));
+    // 取樣點:翻轉時落在畫布外的移除(`gimp_image_flip_sample_points`),旋轉不移除(`gimp_image_rotate_sample_points`)。
+    for p in &mut work.state.sample_points {
+        let (x, y) = op.map_point(old, (p.x as f32, p.y as f32));
+        (p.x, p.y) = (x as i32, y as i32);
+    }
+    if matches!(op, ImageOp::FlipH | ImageOp::FlipV) {
+        work.state.sample_points.retain(|p| p.x >= 0 && p.y >= 0 && p.x < old.w as i32 && p.y < old.h as i32);
+    }
     if op.swaps_axes() {
         work.state.size = new;
         let r = &mut work.state.resolution;

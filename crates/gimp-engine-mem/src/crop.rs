@@ -70,6 +70,11 @@ pub fn crop_image(work: &mut Work, doc: DocId, rect: Rect, delete_pixels: bool) 
         };
         (0..=max).contains(&g.position)
     });
+    // `gimp_image_crop`:移到新原點,落在新畫布外(超過邊長才算,同 GIMP 的 `> width`)的取樣點移除。
+    for p in &mut work.state.sample_points {
+        (p.x, p.y) = (p.x - rect.x, p.y - rect.y);
+    }
+    work.state.sample_points.retain(|p| (0..=w).contains(&p.x) && (0..=h).contains(&p.y));
     work.resized = true;
     work.cropped = Some(rect);
     work.mark_dirty(Rect::new(0, 0, rect.w, rect.h));

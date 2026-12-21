@@ -265,6 +265,8 @@ pub struct LoadedImage {
     /// 檔案裡的路徑(`id` 由引擎重新配發)與目前路徑在清單裡的位置。
     pub paths: Vec<crate::PathInfo>,
     pub active_path: Option<usize>,
+    /// 檔案裡的取樣點(`id` 由引擎重新配發)。
+    pub sample_points: Vec<crate::SamplePoint>,
     pub metadata: BTreeMap<String, String>,
     pub extra: Vec<ExtraBlock>,
     /// 檔案帶來的版面資訊;檔案沒有就維持預設(解析度 300 ppi、英吋、沒有輔助線、預設格線)。

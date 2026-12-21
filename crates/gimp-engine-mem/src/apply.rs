@@ -254,6 +254,10 @@ pub fn label_of(cmd: &Command) -> String {
         Command::ConvertProfile { .. } => "Color profile conversion",
         Command::MoveGuide { .. } => "Move Guide",
         Command::RemoveGuide { .. } => "Remove Guide",
+        Command::AddSamplePoint { .. } => "Add Sample Point",
+        Command::MoveSamplePoint { .. } => "Move Sample Point",
+        Command::RemoveSamplePoint { .. } => "Remove Sample Point",
+        Command::SetSamplePointMode { .. } => "Change Sample Point Mode",
         Command::Crop { delete_pixels: true, .. } => "Crop Image",
         Command::ResizeCanvas { .. } => "Resize Image",
         Command::Crop { .. } => "Resize Image",
@@ -356,6 +360,10 @@ fn supports_16_bit(cmd: &Command) -> bool {
         | Command::AddGuide { .. }
         | Command::MoveGuide { .. }
         | Command::RemoveGuide { .. }
+        | Command::AddSamplePoint { .. }
+        | Command::MoveSamplePoint { .. }
+        | Command::RemoveSamplePoint { .. }
+        | Command::SetSamplePointMode { .. }
         | Command::SetGrid { .. }
         | Command::SetResolution { .. }
         | Command::AssignProfile { .. }
@@ -427,6 +435,10 @@ fn supports_float(cmd: &Command) -> bool {
             | Command::AddGuide { .. }
             | Command::MoveGuide { .. }
             | Command::RemoveGuide { .. }
+            | Command::AddSamplePoint { .. }
+            | Command::MoveSamplePoint { .. }
+            | Command::RemoveSamplePoint { .. }
+            | Command::SetSamplePointMode { .. }
             | Command::SetGrid { .. }
             | Command::SetResolution { .. }
             | Command::AssignProfile { .. }
@@ -747,8 +759,35 @@ fn apply_inner(work: &mut Work, cmd: Command, env: &Env<'_>) -> Result<CommandOu
                 work.structure_changed = true;
             }
         }
-        Command::MoveGuide { guide, position, .. } => {
-            let g = work.state.guides.iter_mut().find(|g| g.id == guide).ok_or_else(|| no_guide(guide))?;
+        Command::AddSamplePoint { x, y, .. } => {
+            let size = work.state.size;
+            if x < 0 || y < 0 || x >= size.w as i32 || y >= size.h as i32 {
+                return Err(EngineError::NotAllowed("a sample point must be inside the image".into()));
+            }
+            let id = gimp_engine::SamplePointId(work.state.sample_points.iter().map(|p| p.id.0).max().map_or(1, |m| m + 1));
+            work.state.sample_points.push(gimp_engine::SamplePoint { id, x, y, pick_mode: Default::default() });
+            work.structure_changed = true;
+        }
+        Command::MoveSamplePoint { id, x, y, .. } => {
+            let size = work.state.size;
+            if x < 0 || y < 0 || x >= size.w as i32 || y >= size.h as i32 {
+                return Err(EngineError::NotAllowed("a sample point must be inside the image".into()));
+            }
+            let p = work.state.sample_points.iter_mut().find(|p| p.id == id).ok_or_else(|| EngineError::NotAllowed("the sample point does not exist".into()))?;
+            (p.x, p.y) = (x, y);
+            work.structure_changed = true;
+        }
+        Command::SetSamplePointMode { id, mode, .. } => {
+            let p = work.state.sample_points.iter_mut().find(|p| p.id == id).ok_or_else(|| EngineError::NotAllowed("the sample point does not exist".into()))?;
+            p.pick_mode = mode;
+            work.structure_changed = true;
+        }
+        Command::RemoveSamplePoint { id, .. } => {
+            let at = work.state.sample_points.iter().position(|p| p.id == id).ok_or_else(|| EngineError::NotAllowed("the sample point does not exist".into()))?;
+            work.state.sample_points.remove(at);
+            work.structure_changed = true;
+        }
+        Command::MoveGuide { guide, position, .. } => {            let g = work.state.guides.iter_mut().find(|g| g.id == guide).ok_or_else(|| no_guide(guide))?;
             g.position = position;
             work.structure_changed = true;
         }

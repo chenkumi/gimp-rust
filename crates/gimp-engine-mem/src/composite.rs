@@ -927,6 +927,7 @@ mod tests {
             quick_mask_inverted: false,
             paths: vec![],
             active_path: None,
+            sample_points: vec![],
             active: None,
             selection: None,
             guides: vec![],

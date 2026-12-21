@@ -483,6 +483,11 @@ pub enum Command {
     RenameChannel { doc: DocId, channel: ChannelId, name: String },
     /// 複製通道;副本叫「原名 copy」,排在原通道之後。
     DuplicateChannel { doc: DocId, channel: ChannelId },
+    /// 在影像的 `(x, y)` 加一個取樣點(`gimp_image_add_sample_point_at_pos`);落在影像外失敗。
+    AddSamplePoint { doc: DocId, x: i32, y: i32 },
+    MoveSamplePoint { doc: DocId, id: crate::SamplePointId, x: i32, y: i32 },
+    RemoveSamplePoint { doc: DocId, id: crate::SamplePointId },
+    SetSamplePointMode { doc: DocId, id: crate::SamplePointId, mode: crate::ColorPickMode },
     /// 路徑工具的編輯:把目前路徑的筆劃換成 `strokes`;沒有目前路徑時先建立一條(名稱 "Unnamed")並設為目前。
     EditPath { doc: DocId, strokes: Vec<crate::PathStroke> },
     SetActivePath { doc: DocId, path: Option<crate::PathId> },

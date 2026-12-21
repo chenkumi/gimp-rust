@@ -28,6 +28,7 @@ pub mod ants;
 mod sample;
 pub mod stabilizer;
 pub mod tool;
+pub use sample::pick_text;
 pub use stabilizer::{StabilizerKind, StrokeStabilizer};
 
 pub const TILE: u32 = gimp_engine_mem::DISPLAY_TILE;
@@ -111,6 +112,23 @@ pub struct PathRow {
     pub strokes: Vec<gimp_engine::PathStroke>,
 }
 
+/// One sample point in the Sample Points panel.
+#[derive(Clone, Debug, PartialEq)]
+pub struct SamplePointRow {
+    pub id: gimp_engine::SamplePointId,
+    pub x: i32,
+    pub y: i32,
+    pub mode: gimp_engine::ColorPickMode,
+}
+
+/// The Navigation panel's picture of the whole image: straight-alpha RGBA8, at most 512 px on a side.
+#[derive(Debug, PartialEq)]
+pub struct Overview {
+    pub w: u32,
+    pub h: u32,
+    pub rgba: Vec<u8>,
+}
+
 /// Everything a UI needs to draw its panels. Cheap to clone (a handful of rows).
 #[derive(Clone, Debug, PartialEq, Default)]
 pub struct Model {
@@ -125,6 +143,7 @@ pub struct Model {
     pub quick_mask_inverted: bool,
     /// The paths (Select > To Path, the Paths tool), in creation order.
     pub paths: Vec<PathRow>,
+    pub sample_points: Vec<SamplePointRow>,
     pub revision: u64,
     pub can_undo: bool,
     /// Unsaved changes (`DocumentInfo::is_dirty`: undoing back to the saved state is clean).
@@ -137,6 +156,8 @@ pub struct Model {
     pub history_current: usize,
     /// Bumped when a background histogram finishes, so a panel showing it redraws.
     pub histogram_serial: u64,
+    /// Bumped when a background overview (the Navigation panel's picture) finishes.
+    pub overview_serial: u64,
     pub task: Option<TaskView>,
     /// The active framework tool.
     pub tool_id: Option<tool::ToolId>,
@@ -348,6 +369,10 @@ pub enum Intent {
     DeleteChannel(gimp_engine::ChannelId),
     RenameChannel(gimp_engine::ChannelId, String),
     DuplicateChannel(gimp_engine::ChannelId),
+    /// A sample point dropped on the image (Shift-drag from a ruler), removed or shown in another mode (Sample Points panel).
+    AddSamplePoint { x: i32, y: i32 },
+    RemoveSamplePoint(gimp_engine::SamplePointId),
+    SetSamplePointMode(gimp_engine::SamplePointId, gimp_engine::ColorPickMode),
     /// Select > To Path: the selection's outline becomes a new path.
     SelectionToPath,
     /// Select > From Path (replace) and the Paths panel's Path to Selection (with the operation).
@@ -443,6 +468,9 @@ impl Intent {
             Intent::DeleteChannel(_) => "delete-channel",
             Intent::RenameChannel(..) => "rename-channel",
             Intent::DuplicateChannel(_) => "duplicate-channel",
+            Intent::AddSamplePoint { .. } => "add-sample-point",
+            Intent::RemoveSamplePoint(_) => "remove-sample-point",
+            Intent::SetSamplePointMode(..) => "set-sample-point-mode",
             Intent::SelectionToPath => "selection-to-path",
             Intent::PathToSelection(..) => "path-to-selection",
             Intent::SelectPath(_) => "select-path",
@@ -624,6 +652,9 @@ struct Shared {
     /// The Histogram panel's last result with the state it was computed for, and the state a background job runs for.
     histogram: Mutex<Option<(HistogramKey, Arc<gimp_engine_mem::Histogram>)>>,
     histogram_job: Mutex<Option<HistogramKey>>,
+    /// The Navigation panel's picture with the revision it shows, and the revision a background job runs for.
+    overview: Mutex<Option<(u64, Arc<Overview>)>>,
+    overview_job: Mutex<Option<u64>>,
     /// The selection changed and the tool has not been told yet (it is told once the new outline is ready).
     selection_unannounced: std::sync::atomic::AtomicBool,
     /// The tool framework: the active tool, the document executor and the tool options. Lock order: `host` before
@@ -808,6 +839,8 @@ impl Session {
             outline_job: Mutex::new(None),
             histogram: Mutex::new(None),
             histogram_job: Mutex::new(None),
+            overview: Mutex::new(None),
+            overview_job: Mutex::new(None),
             region: Mutex::new(None),
             region_job: Default::default(),
             selection_unannounced: std::sync::atomic::AtomicBool::new(false),
@@ -907,6 +940,7 @@ impl Session {
                 .collect(),
             quick_mask: info.quick_mask,
             quick_mask_inverted: info.quick_mask_inverted,
+            sample_points: info.sample_points.iter().map(|p| SamplePointRow { id: p.id, x: p.x, y: p.y, mode: p.pick_mode }).collect(),
             paths: info.paths.iter().map(|p| PathRow { id: p.id, name: p.name.clone(), visible: p.visible, active: info.active_path == Some(p.id), strokes: p.strokes.clone() }).collect(),
             revision: info.revision.0,
             can_undo: us.current > 0,
@@ -917,6 +951,7 @@ impl Session {
             history_initial: us.initial_id,
             history_current: us.current,
             histogram_serial: m.histogram_serial,
+            overview_serial: m.overview_serial,
             task: m.task.clone(),
             tool_id: m.tool_id.clone(),
             has_brush: m.has_brush,
@@ -1572,6 +1607,49 @@ impl Session {
         stale
     }
 
+    /// The whole image as a small picture for the Navigation panel. Never computes on the calling thread: the picture of
+    /// an older revision is returned until a background job for the current one is done; then
+    /// `Model::overview_serial` changes and the wakers run.
+    pub fn overview(&self) -> Option<Arc<Overview>> {
+        let s = &self.0;
+        let revision = s.model.lock().unwrap().revision;
+        let stale = match s.overview.lock().unwrap().as_ref() {
+            Some((r, o)) if *r == revision => return Some(o.clone()),
+            Some((_, o)) => Some(o.clone()),
+            None => None,
+        };
+        let mut job = s.overview_job.lock().unwrap();
+        if *job != Some(revision) {
+            *job = Some(revision);
+            let sh = self.0.clone();
+            std::thread::spawn(move || {
+                let picture = sample::overview(&sh.engine, sh.doc).map(|(w, h, rgba)| Arc::new(Overview { w, h, rgba }));
+                if let Some(p) = picture {
+                    *sh.overview.lock().unwrap() = Some((revision, p));
+                }
+                let mut job = sh.overview_job.lock().unwrap();
+                if *job == Some(revision) {
+                    *job = None;
+                }
+                drop(job);
+                let mut m = sh.model.lock().unwrap();
+                m.overview_serial += 1;
+                m.serial += 1;
+                drop(m);
+                for f in sh.wakers.lock().unwrap().iter() {
+                    f();
+                }
+            });
+        }
+        stale
+    }
+
+    /// The merged colour at an image pixel (`None` outside the image): what the Pointer and Sample Points panels show.
+    pub fn color_at(&self, at: (i32, i32)) -> Option<gimp_engine::Rgba> {
+        use tool::ToolQuery;
+        sample::EnginePixels { engine: self.0.engine.clone(), doc: self.0.doc }.sample_pixel(at, true, 0)
+    }
+
     /// The outline of the region the active tool is previewing (the wand's threshold drag), `None` without one. Never
     /// computes on the calling thread: one background computation runs at a time, always for the newest request, and
     /// until it finishes the previous threshold's outline is returned.
@@ -1812,6 +1890,9 @@ impl Session {
             Intent::RenameChannel(channel, name) => self.host().edit("Rename Channel", Command::RenameChannel { doc, channel, name }),
             Intent::DuplicateChannel(channel) => self.host().edit("Duplicate Channel", Command::DuplicateChannel { doc, channel }),
             Intent::DeleteChannel(channel) => self.host().edit("Delete Channel", Command::DeleteChannel { doc, channel }),
+            Intent::AddSamplePoint { x, y } => self.host().edit("Add Sample Point", Command::AddSamplePoint { doc, x, y }),
+            Intent::RemoveSamplePoint(id) => self.host().edit("Remove Sample Point", Command::RemoveSamplePoint { doc, id }),
+            Intent::SetSamplePointMode(id, mode) => self.host().edit("Change Sample Point Mode", Command::SetSamplePointMode { doc, id, mode }),
             Intent::SelectionToPath => self.host().edit("Selection to Path", Command::SelectionToPath { doc }),
             Intent::PathToSelection(path, op) => self.host().edit("Path to Selection", Command::Select { doc, op, shape: SelectionShape::FromPath(path) }),
             Intent::SelectPath(path) => sync(Command::SetActivePath { doc, path }),

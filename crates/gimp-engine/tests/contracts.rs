@@ -17,6 +17,7 @@ fn doc(history: u64, saved: Option<u64>, revision: u64) -> DocumentInfo {
         active_channel: None,
         paths: vec![],
         active_path: None,
+        sample_points: vec![],
         quick_mask: false,
         quick_mask_inverted: false,
         active_layer: None,

@@ -98,6 +98,7 @@ impl FileFormat for PngFormat {
             channels: vec![],
             paths: vec![],
             active_path: None,
+            sample_points: vec![],
             metadata: BTreeMap::new(),
             extra: Vec::<ExtraBlock>::new(),
             resolution: None,

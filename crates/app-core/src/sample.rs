@@ -116,3 +116,76 @@ impl ToolQuery for EnginePixels {
         Some(Rgba { r: color(0), g: color(1), b: color(2), a: (sum[3] / n) as f32 })
     }
 }
+
+/// The whole image at the smallest mip level that is at most 512 px on a side, as straight-alpha RGBA8 (the Navigation
+/// panel's thumbnail). Reads cached display tiles, so only the tiles that changed are recomposed.
+pub(crate) fn overview(engine: &MemEngine, doc: DocId) -> Option<(u32, u32, Vec<u8>)> {
+    let info = engine.document(doc).ok()?;
+    let mut level = 0u8;
+    while (info.size.w.max(info.size.h) >> level) > 512 {
+        level += 1;
+    }
+    let request = RenderRequest {
+        doc,
+        level,
+        region: Rect::new(0, 0, info.size.w, info.size.h),
+        output: ColorSpace::SRGB,
+        format: DisplayFormat::Bgra8,
+        prefer_gpu: false,
+        include_pending: false,
+    };
+    let batch = engine.render_tiles(&request, &[]).ok()?;
+    let (mut w, mut h) = (0u32, 0u32);
+    for t in &batch.tiles {
+        w = w.max(t.key.tx * t.tile_size + t.width);
+        h = h.max(t.key.ty * t.tile_size + t.height);
+    }
+    let mut out = vec![0u8; (w * h * 4) as usize];
+    for t in batch.tiles {
+        let TilePixels::Cpu(data) = t.pixels else { return None };
+        for y in 0..t.height {
+            for x in 0..t.width {
+                let s = ((y * t.width + x) * 4) as usize;
+                let d = (((t.key.ty * t.tile_size + y) * w + t.key.tx * t.tile_size + x) * 4) as usize;
+                let a = data[s + 3];
+                let un = |v: u8| if a > 0 { (v as f32 * 255.0 / a as f32).min(255.0).round() as u8 } else { 0 };
+                out[d..d + 4].copy_from_slice(&[un(data[s + 2]), un(data[s + 1]), un(data[s]), a]);
+            }
+        }
+    }
+    Some((w, h, out))
+}
+
+/// `gimp_rgb_to_hsv`: hue in 0..1, saturation and value in 0..1.
+fn to_hsv(c: Rgba) -> (f32, f32, f32) {
+    let (max, min) = (c.r.max(c.g).max(c.b), c.r.min(c.g).min(c.b));
+    let v = max;
+    let delta = max - min;
+    if max <= 0.0 || delta <= 0.0 {
+        return (0.0, 0.0, v);
+    }
+    let s = delta / max;
+    let h = if c.r >= max { (c.g - c.b) / delta } else if c.g >= max { 2.0 + (c.b - c.r) / delta } else { 4.0 + (c.r - c.g) / delta };
+    ((h / 6.0).rem_euclid(1.0), s, v)
+}
+
+/// A colour as the Pointer and Sample Points panels show it (`gimp_color_frame_update`, the modes the front end offers).
+///
+/// Not aligned: the pixel value is the 8-bit sRGB display value whatever the image's precision (GIMP prints the image's
+/// own values); the modes LCh, LAB, CMYK, xyY and Yu'v' need colour management and show as Pixel.
+pub fn pick_text(mode: gimp_engine::ColorPickMode, c: Rgba) -> String {
+    use gimp_engine::ColorPickMode as M;
+    let u8s = |v: f32| (v.clamp(0.0, 1.0) * 255.0).round() as u32;
+    let pct = |v: f32| v.clamp(0.0, 1.0) * 100.0;
+    match mode {
+        M::RgbPercent => format!("R {:.1}  G {:.1}  B {:.1}  A {:.1}  %", pct(c.r), pct(c.g), pct(c.b), pct(c.a)),
+        M::Grayscale => format!("Gray {:.1}%  A {:.1}%", pct(0.2126 * c.r + 0.7152 * c.g + 0.0722 * c.b), pct(c.a)),
+        M::Hsv => {
+            let (h, s, v) = to_hsv(c);
+            format!("H {:.1}°  S {:.1}%  V {:.1}%  A {:.1}%", h * 360.0, pct(s), pct(v), pct(c.a))
+        }
+        M::RgbU8 | M::Pixel | M::Lch | M::Lab | M::Cmyk | M::Xyy | M::Yuv => {
+            format!("R {}  G {}  B {}  A {}", u8s(c.r), u8s(c.g), u8s(c.b), u8s(c.a))
+        }
+    }
+}
