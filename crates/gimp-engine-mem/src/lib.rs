@@ -20,6 +20,7 @@ mod crop;
 mod imgxform;
 mod colorprocs;
 mod channel;
+mod histogram;
 mod nbhd;
 mod merge;
 mod linear;
@@ -63,6 +64,7 @@ use composite::{composite_l0, CompositeCache};
 use state::{Layer, State, STORE_TILE};
 
 pub use composite::{profile, DISPLAY_TILE};
+pub use histogram::{Histogram, HistogramChannel, BINS as HISTOGRAM_BINS};
 
 /// 檢查描述檔位元組能不能當作軟校樣的模擬描述檔(只要是有效的 ICC)。
 pub fn check_simulation_profile(bytes: &[u8]) -> gimp_engine::Result<()> {
@@ -916,7 +918,7 @@ fn doc_of(cmd: &Command) -> Option<DocId> {
         AddLayer { doc, .. } | RemoveLayer { doc, .. } | DuplicateLayer { doc, .. } | MoveLayer { doc, .. }
         | MergeDown { doc, .. } | SetLayer { doc, .. } | SetActiveLayer { doc, .. } | SetLayerMask { doc, .. } | ApplyLayerMask { doc, .. } | SetMaskState { doc, .. } | FillMask { doc, .. }
         | AddEffect { doc, .. } | SetEffect { doc, .. } | RemoveEffect { doc, .. } | MoveEffect { doc, .. }
-        | MergeEffects { doc, .. } | Select { doc, .. } | ApplyFilter { doc, .. } | Transform { doc, .. } | Flip { doc, .. } | FloatSelection { doc, .. } | Paste { doc, .. } | Copy { doc, .. } | AnchorFloating { doc } | FloatingToLayer { doc } | CancelFloating { doc } | BucketFill { doc, .. } | StrokeSelection { doc, .. } | SaveSelectionToChannel { doc } | DeleteChannel { doc, .. }
+        | MergeEffects { doc, .. } | Select { doc, .. } | ApplyFilter { doc, .. } | Transform { doc, .. } | Flip { doc, .. } | FloatSelection { doc, .. } | Paste { doc, .. } | Copy { doc, .. } | AnchorFloating { doc } | FloatingToLayer { doc } | CancelFloating { doc } | BucketFill { doc, .. } | StrokeSelection { doc, .. } | SaveSelectionToChannel { doc } | DeleteChannel { doc, .. } | RenameChannel { doc, .. } | DuplicateChannel { doc, .. }
         | Fill { doc, .. } | StrokeBegin { doc, .. } | StrokeSegment { doc, .. } | StrokeEnd { doc, .. }
         | ResizeLayer { doc, .. } | FlipImage { doc, .. } | RotateImage { doc, .. } | FlipLayer { doc, .. } | RotateLayer { doc, .. } | FlattenImage { doc, .. } | AddAlphaChannel { doc, .. } | RemoveAlphaChannel { doc, .. } | MergeVisibleLayers { doc, .. }
         | ResizeCanvas { doc, .. } | Crop { doc, .. } | ImportLayers { doc, .. } | AddGuide { doc, .. } | SetGrid { doc, .. } | SetResolution { doc, .. } | AssignProfile { doc, .. } | ConvertProfile { doc, .. } | MoveGuide { doc, .. } | RemoveGuide { doc, .. } => Some(*doc),
@@ -1439,6 +1441,7 @@ impl Engine for MemEngine {
             steps: core.steps.iter().map(|s| HistoryStep { id: s.id, label: s.label.clone() }).collect(),
             current: core.current,
             current_id: core.history_id(),
+            initial_id: core.initial_id,
         })
     }
 

@@ -18,6 +18,7 @@ use gimp_engine::{Point,
     ProcedureCall, Rect, Rgba, Size, SubscribeOptions, TaskId, TaskState, Value,
 };
 use gimp_engine_mem::MemEngine;
+pub use gimp_engine_mem::{Histogram, HistogramChannel, HISTOGRAM_BINS};
 pub use proto_common::Viewport;
 
 pub mod new_image;
@@ -102,6 +103,12 @@ pub struct Model {
     pub dirty: bool,
     pub can_redo: bool,
     pub undo_label: Option<String>,
+    /// Undo History panel: the initial state's id, every step (oldest first) and how many are applied.
+    pub history: Vec<(gimp_engine::HistoryId, String)>,
+    pub history_initial: gimp_engine::HistoryId,
+    pub history_current: usize,
+    /// Bumped when a background histogram finishes, so a panel showing it redraws.
+    pub histogram_serial: u64,
     pub task: Option<TaskView>,
     /// The active framework tool.
     pub tool_id: Option<tool::ToolId>,
@@ -300,8 +307,12 @@ pub enum Intent {
     MaskToSelection(gimp_engine::command::SelectionOp),
     /// Select > Save to Channel / Channels panel: Channel to Selection (with the operation) and Delete Channel.
     SaveToChannel,
+    /// Undo History panel: jump to a state.
+    GotoHistory(gimp_engine::HistoryId),
     ChannelToSelection(gimp_engine::ChannelId, gimp_engine::command::SelectionOp),
     DeleteChannel(gimp_engine::ChannelId),
+    RenameChannel(gimp_engine::ChannelId, String),
+    DuplicateChannel(gimp_engine::ChannelId),
     /// Edit > Copy / Cut: the selection (the whole layer without one) of the active layer goes to the clipboard.
     Copy,
     Cut,
@@ -375,8 +386,11 @@ impl Intent {
             Intent::ToggleMask(_) => "toggle-mask",
             Intent::MaskToSelection(_) => "mask-to-selection",
             Intent::SaveToChannel => "save-to-channel",
+            Intent::GotoHistory(_) => "goto-history",
             Intent::ChannelToSelection(..) => "channel-to-selection",
             Intent::DeleteChannel(_) => "delete-channel",
+            Intent::RenameChannel(..) => "rename-channel",
+            Intent::DuplicateChannel(_) => "duplicate-channel",
             Intent::SelectEditTarget { .. } => "select-edit-target",
             Intent::Copy => "copy",
             Intent::Cut => "cut",
@@ -513,6 +527,14 @@ impl Metrics {
 
 // ───────────────────────────── session ─────────────────────────────
 
+/// What a histogram was computed for.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+struct HistogramKey {
+    revision: u64,
+    selection_gen: u64,
+    layer: LayerId,
+}
+
 struct Shared {
     engine: MemEngine,
     doc: DocId,
@@ -538,6 +560,9 @@ struct Shared {
     region_job: std::sync::atomic::AtomicBool,
     /// The `selection_gen` a background outline computation is running for.
     outline_job: Mutex<Option<u64>>,
+    /// The Histogram panel's last result with the state it was computed for, and the state a background job runs for.
+    histogram: Mutex<Option<(HistogramKey, Arc<gimp_engine_mem::Histogram>)>>,
+    histogram_job: Mutex<Option<HistogramKey>>,
     /// The selection changed and the tool has not been told yet (it is told once the new outline is ready).
     selection_unannounced: std::sync::atomic::AtomicBool,
     /// The tool framework: the active tool, the document executor and the tool options. Lock order: `host` before
@@ -720,6 +745,8 @@ impl Session {
             metrics: Mutex::new(Metrics::default()),
             outline: Mutex::new(None),
             outline_job: Mutex::new(None),
+            histogram: Mutex::new(None),
+            histogram_job: Mutex::new(None),
             region: Mutex::new(None),
             region_job: Default::default(),
             selection_unannounced: std::sync::atomic::AtomicBool::new(false),
@@ -818,6 +845,10 @@ impl Session {
             dirty: info.is_dirty(),
             can_redo: us.current < us.steps.len(),
             undo_label: (us.current > 0).then(|| us.steps[us.current - 1].label.clone()),
+            history: us.steps.iter().map(|s| (s.id, s.label.clone())).collect(),
+            history_initial: us.initial_id,
+            history_current: us.current,
+            histogram_serial: m.histogram_serial,
             task: m.task.clone(),
             tool_id: m.tool_id.clone(),
             has_brush: m.has_brush,
@@ -1427,6 +1458,52 @@ impl Session {
         stale
     }
 
+    /// The histogram of the active layer (inside the selection, if any). Never computes on the calling thread: when
+    /// the cached one is for an older state, a background job starts and the older one (if any) is returned until it
+    /// is done; then `Model::histogram_serial` changes and the wakers run.
+    pub fn histogram(&self) -> Option<Arc<gimp_engine_mem::Histogram>> {
+        let s = &self.0;
+        let (layer, key) = {
+            let m = s.model.lock().unwrap();
+            let layer = m.layers.iter().find(|l| l.active)?.id;
+            (layer, HistogramKey { revision: m.revision, selection_gen: m.selection_gen, layer })
+        };
+        let stale = {
+            let cache = s.histogram.lock().unwrap();
+            match cache.as_ref() {
+                Some((k, h)) if *k == key => return Some(h.clone()),
+                Some((_, h)) => Some(h.clone()),
+                None => None,
+            }
+        };
+        let mut job = s.histogram_job.lock().unwrap();
+        if *job != Some(key) {
+            *job = Some(key);
+            let sh = self.0.clone();
+            std::thread::spawn(move || {
+                if let Ok(h) = sh.engine.histogram(sh.doc, layer) {
+                    *sh.histogram.lock().unwrap() = Some((key, Arc::new(h)));
+                } else {
+                    // The layer is gone or unreadable: remember an empty result so no new job starts for this state.
+                    *sh.histogram.lock().unwrap() = Some((key, Arc::new(Default::default())));
+                }
+                let mut job = sh.histogram_job.lock().unwrap();
+                if *job == Some(key) {
+                    *job = None;
+                }
+                drop(job);
+                let mut m = sh.model.lock().unwrap();
+                m.histogram_serial += 1;
+                m.serial += 1;
+                drop(m);
+                for f in sh.wakers.lock().unwrap().iter() {
+                    f();
+                }
+            });
+        }
+        stale
+    }
+
     /// The outline of the region the active tool is previewing (the wand's threshold drag), `None` without one. Never
     /// computes on the calling thread: one background computation runs at a time, always for the newest request, and
     /// until it finishes the previous threshold's outline is returned.
@@ -1550,6 +1627,7 @@ impl Session {
             // Queued behind whatever is still running, so they apply to what the user saw them follow.
             Intent::Undo => self.measure_commit(name, || self.host().undo()),
             Intent::Redo => self.measure_commit(name, || self.host().redo()),
+            Intent::GotoHistory(id) => self.measure_commit(name, || self.host().goto_history(id)),
             Intent::Blur | Intent::Invert => {
                 let Some(layer) = active else { return };
                 if s.task.lock().unwrap().is_some() {
@@ -1663,6 +1741,8 @@ impl Session {
             }
             Intent::SaveToChannel => self.host().edit("Selection to Channel", Command::SaveSelectionToChannel { doc }),
             Intent::ChannelToSelection(channel, op) => self.host().edit("Channel to Selection", Command::Select { doc, op, shape: SelectionShape::FromChannel(channel) }),
+            Intent::RenameChannel(channel, name) => self.host().edit("Rename Channel", Command::RenameChannel { doc, channel, name }),
+            Intent::DuplicateChannel(channel) => self.host().edit("Duplicate Channel", Command::DuplicateChannel { doc, channel }),
             Intent::DeleteChannel(channel) => self.host().edit("Delete Channel", Command::DeleteChannel { doc, channel }),
             Intent::MaskToSelection(op) => {
                 let Some(layer) = active else { return };

@@ -1,0 +1,181 @@
+//! 圖層的色階分佈圖(Windows > Dockable Dialogs > Histogram)。
+//!
+//! 移植自 GIMP(GPL-3.0-or-later)`app/core/gimphistogram.c`(`gimp_histogram_calculate_area`、
+//! `gimp_histogram_get_count / mean / median / std_dev / maximum / value`)與 `gimpdrawable-histogram.c`:
+//! 算的是圖層自己的像素(不含圖層遮罩、不含效果堆疊),範圍受選取範圍限制,選取值當權重;
+//! 色版 Value / Red / Green / Blue / Luminance 以 Alpha 加權,Alpha 色版本身不加權。
+//!
+//! 未對齊:
+//! - 一律 256 格。GIMP 對 8 位元以外的精度用 1024 格;這裡讀的是 `read_layer` 的 RGBA8,所以高精度文件被量化成 8 位元。
+//! - Luminance 以 sRGB 解碼後的 Rec.709 係數算(babl 的 `Y`),假設色彩空間是 sRGB。
+//! - 灰階影像當成 R = G = B 的 RGB 處理(GIMP 只有 Value 與 Alpha 兩個色版)。
+//! - 沒有拖曳選取分佈圖範圍(`view->start / end`):統計一律算整個範圍。
+
+use gimp_engine::{DocId, LayerId, Rect, Result};
+
+use crate::MemEngine;
+
+pub const BINS: usize = 256;
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum HistogramChannel {
+    Value,
+    Red,
+    Green,
+    Blue,
+    Alpha,
+    Luminance,
+    /// 三色版疊在一起(`GIMP_HISTOGRAM_RGB`)。
+    Rgb,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct Histogram {
+    /// 依 Value、Red、Green、Blue、Alpha、Luminance 順序,各 `BINS` 格。
+    bins: [Vec<f64>; 6],
+}
+
+impl Default for Histogram {
+    fn default() -> Self {
+        Histogram { bins: std::array::from_fn(|_| vec![0.0; BINS]) }
+    }
+}
+
+fn srgb_to_linear(c: f32) -> f32 {
+    if c <= 0.04045 { c / 12.92 } else { ((c + 0.055) / 1.055).powf(2.4) }
+}
+
+impl Histogram {
+    /// 一個像素(非預乘 RGBA8),權重 `mask`(0..1)。
+    fn add(&mut self, p: [u8; 4], mask: f64) {
+        let w = p[3] as f64 / 255.0 * mask;
+        let max = p[0].max(p[1]).max(p[2]);
+        self.bins[0][max as usize] += w;
+        self.bins[1][p[0] as usize] += w;
+        self.bins[2][p[1] as usize] += w;
+        self.bins[3][p[2] as usize] += w;
+        self.bins[4][p[3] as usize] += mask;
+        let [r, g, b] = [p[0], p[1], p[2]].map(|v| srgb_to_linear(v as f32 / 255.0));
+        let y = 0.2126 * r + 0.7152 * g + 0.0722 * b;
+        self.bins[5][((y * 255.0).round().clamp(0.0, 255.0)) as usize] += w;
+    }
+
+    fn rgb_sum(&self, bin: usize) -> f64 {
+        self.bins[1][bin] + self.bins[2][bin] + self.bins[3][bin]
+    }
+
+    fn slot(ch: HistogramChannel) -> usize {
+        match ch {
+            HistogramChannel::Value | HistogramChannel::Rgb => 0,
+            HistogramChannel::Red => 1,
+            HistogramChannel::Green => 2,
+            HistogramChannel::Blue => 3,
+            HistogramChannel::Alpha => 4,
+            HistogramChannel::Luminance => 5,
+        }
+    }
+
+    /// `gimp_histogram_get_value`:Rgb 取三色版在該格的最小值。
+    pub fn value(&self, ch: HistogramChannel, bin: usize) -> f64 {
+        if bin >= BINS {
+            return 0.0;
+        }
+        match ch {
+            HistogramChannel::Rgb => self.bins[1][bin].min(self.bins[2][bin]).min(self.bins[3][bin]),
+            _ => self.bins[Self::slot(ch)][bin],
+        }
+    }
+
+    /// 該格在「統計」裡的量(Rgb 是三色版相加)。
+    fn weight(&self, ch: HistogramChannel, bin: usize) -> f64 {
+        if ch == HistogramChannel::Rgb { self.rgb_sum(bin) } else { self.bins[Self::slot(ch)][bin] }
+    }
+
+    /// `gimp_histogram_get_maximum`:圖形縱軸的上限。
+    pub fn maximum(&self, ch: HistogramChannel) -> f64 {
+        if ch == HistogramChannel::Rgb {
+            return (0..BINS).flat_map(|i| [self.bins[1][i], self.bins[2][i], self.bins[3][i]]).fold(0.0, f64::max);
+        }
+        self.bins[Self::slot(ch)].iter().copied().fold(0.0, f64::max)
+    }
+
+    /// `gimp_histogram_get_count`(Rgb 是三個色版的總和)。
+    pub fn count(&self, ch: HistogramChannel, start: usize, end: usize) -> f64 {
+        let end = end.min(BINS - 1);
+        (start..=end).map(|i| self.weight(ch, i)).sum()
+    }
+
+    /// `gimp_histogram_get_mean`:0..1。
+    pub fn mean(&self, ch: HistogramChannel, start: usize, end: usize) -> f64 {
+        let end = end.min(BINS - 1);
+        let sum: f64 = (start..=end).map(|i| i as f64 / (BINS - 1) as f64 * self.weight(ch, i)).sum();
+        let count = self.count(ch, start, end);
+        if count > 0.0 { sum / count } else { sum }
+    }
+
+    /// `gimp_histogram_get_median`:0..1;沒有像素時 -1(GIMP 的回傳值)。
+    pub fn median(&self, ch: HistogramChannel, start: usize, end: usize) -> f64 {
+        let end = end.min(BINS - 1);
+        let count = self.count(ch, start, end);
+        let mut sum = 0.0;
+        for i in start..=end {
+            sum += self.weight(ch, i);
+            if sum * 2.0 > count {
+                return i as f64 / (BINS - 1) as f64;
+            }
+        }
+        -1.0
+    }
+
+    /// `gimp_histogram_get_std_dev`:0..1。
+    pub fn std_dev(&self, ch: HistogramChannel, start: usize, end: usize) -> f64 {
+        let end = end.min(BINS - 1);
+        let mean = self.mean(ch, start, end);
+        let count = self.count(ch, start, end);
+        let count = if count == 0.0 { 1.0 } else { count };
+        let dev: f64 = (start..=end).map(|i| self.weight(ch, i) * ((i as f64 / (BINS - 1) as f64) - mean).powi(2)).sum();
+        (dev / count).sqrt()
+    }
+}
+
+impl MemEngine {
+    /// 圖層的色階分佈圖;有選取範圍時只算選取內,選取值當權重。讀的是已提交的內容。
+    pub fn histogram(&self, doc: DocId, layer: LayerId) -> Result<Histogram> {
+        let selection = self.inner.slot(doc)?.core.lock().unwrap().state().selection.clone();
+        let (_, bounds) = self.read_layer(doc, layer, Rect::new(0, 0, 1, 1))?;
+        let area = match &selection {
+            Some(s) => {
+                let b = s.bounds();
+                let (x0, y0) = (bounds.x.max(b.x), bounds.y.max(b.y));
+                let (x1, y1) = ((bounds.x + bounds.w as i32).min(b.x + b.w as i32), (bounds.y + bounds.h as i32).min(b.y + b.h as i32));
+                if x1 <= x0 || y1 <= y0 {
+                    return Ok(Histogram::default());
+                }
+                Rect::new(x0, y0, (x1 - x0) as u32, (y1 - y0) as u32)
+            }
+            None => bounds,
+        };
+        let mut h = Histogram::default();
+        // 分成不超過約 4 MB 的橫條讀,免得整層一次配置。
+        let rows = (1_000_000 / area.w.max(1)).clamp(1, area.h.max(1));
+        let mut y = 0;
+        while y < area.h {
+            let band = Rect::new(area.x, area.y + y as i32, area.w, rows.min(area.h - y));
+            let (buf, _) = self.read_layer(doc, layer, band)?;
+            for by in 0..band.h as usize {
+                for bx in 0..band.w as usize {
+                    let i = (by * band.w as usize + bx) * 4;
+                    let mask = match &selection {
+                        Some(s) => s.get(band.x + bx as i32, band.y + by as i32) as f64 / 255.0,
+                        None => 1.0,
+                    };
+                    if mask > 0.0 {
+                        h.add([buf.data[i], buf.data[i + 1], buf.data[i + 2], buf.data[i + 3]], mask);
+                    }
+                }
+            }
+            y += band.h;
+        }
+        Ok(h)
+    }
+}

@@ -46,6 +46,7 @@ enum Kind {
     Abort,
     Undo,
     Redo,
+    Goto(gimp_engine::HistoryId),
     Preview(Option<(LayerId, Affine, Interpolation)>),
     /// The interaction is over: roll back a transaction it left open, forget its failure mark, run what it blocked.
     End,
@@ -157,7 +158,7 @@ impl Worker {
     /// Whether the message has to wait for the open transaction (it belongs to another interaction).
     fn must_wait(&self, interaction: InteractionId, kind: &Kind) -> bool {
         match (&self.tx, kind) {
-            (Some((owner, _)), Kind::Execute(_) | Kind::Begin(_) | Kind::Undo | Kind::Redo) => *owner != interaction,
+            (Some((owner, _)), Kind::Execute(_) | Kind::Begin(_) | Kind::Undo | Kind::Redo | Kind::Goto(_)) => *owner != interaction,
             _ => false,
         }
     }
@@ -196,6 +197,7 @@ impl Worker {
             Kind::Execute(c) => self.engine.execute(c).map(|_| ()).map_err(|e| e.to_string()),
             Kind::Undo => self.engine.undo(doc).map_err(|e| e.to_string()),
             Kind::Redo => self.engine.redo(doc).map_err(|e| e.to_string()),
+            Kind::Goto(id) => self.engine.goto_history(doc, id).map_err(|e| e.to_string()),
             Kind::Begin(label) => {
                 if self.tx.is_some() {
                     Err("a transaction is already open".to_string())
@@ -347,6 +349,10 @@ impl Executor {
 
     pub fn undo(&self, interaction: InteractionId) -> CommandId {
         self.submit(interaction, "Undo", Kind::Undo)
+    }
+
+    pub fn goto_history(&self, interaction: InteractionId, state: gimp_engine::HistoryId) -> CommandId {
+        self.submit(interaction, "Undo History", Kind::Goto(state))
     }
 
     pub fn redo(&self, interaction: InteractionId) -> CommandId {

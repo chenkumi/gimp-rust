@@ -74,3 +74,26 @@ fn channels_survive_an_xcf_round_trip_but_the_selection_is_not_one() {
     select(&e, n, SelectionShape::FromChannel(info.channels[0].id));
     assert_eq!(bounds(&e, n), Some(Rect::new(1, 1, 6, 3)));
 }
+
+#[test]
+fn channels_can_be_renamed_and_duplicated() {
+    let e = MemEngine::new();
+    let d = doc(&e);
+    select(&e, d, SelectionShape::Rect(Rect::new(1, 1, 4, 4)));
+    e.execute(Command::SaveSelectionToChannel { doc: d }).unwrap();
+    e.execute(Command::SaveSelectionToChannel { doc: d }).unwrap();
+    let first = e.document(d).unwrap().channels[0].id;
+    assert!(e.execute(Command::RenameChannel { doc: d, channel: first, name: "  ".into() }).is_err());
+    e.execute(Command::RenameChannel { doc: d, channel: first, name: "Sky".into() }).unwrap();
+    e.execute(Command::DuplicateChannel { doc: d, channel: first }).unwrap();
+    let info = e.document(d).unwrap();
+    let names: Vec<_> = info.channels.iter().map(|c| c.name.as_str()).collect();
+    assert_eq!(names, ["Sky", "Sky copy", "Selection Mask copy"], "the copy sits right after its original");
+    select(&e, d, SelectionShape::None);
+    e.execute(Command::Select { doc: d, op: SelectionOp::Replace, shape: SelectionShape::FromChannel(info.channels[1].id) }).unwrap();
+    assert_eq!(bounds(&e, d), Some(Rect::new(1, 1, 4, 4)));
+    for _ in 0..3 {
+        e.undo(d).unwrap(); // Channel to Selection, Select None, Duplicate Channel
+    }
+    assert_eq!(e.document(d).unwrap().channels.len(), 2);
+}

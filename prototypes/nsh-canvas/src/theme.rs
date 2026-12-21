@@ -15,6 +15,10 @@ pub const TEXT: u32 = 0xe7e9ec;
 /// 次要文字與停用的圖示。
 pub const MUTED: u32 = 0x9ba3ae;
 pub const BORDER: u32 = 0x3d444f;
+/// The Histogram's colour channels.
+pub const CH_RED: u32 = 0xe5534b;
+pub const CH_GREEN: u32 = 0x57ab5a;
+pub const CH_BLUE: u32 = 0x539bf5;
 
 pub const MENU_H: f32 = 36.0;
 pub const TAB_H: f32 = 36.0;

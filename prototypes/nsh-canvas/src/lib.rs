@@ -395,12 +395,15 @@ struct Chrome {
     toolbox: bool,
     tool_options: bool,
     layers: bool,
+    /// Window menu: the Undo History and Histogram sections (off until asked for).
+    undo_history: bool,
+    histogram: bool,
     hide_docks: bool,
 }
 
 impl Default for Chrome {
     fn default() -> Self {
-        Self { rulers: true, statusbar: true, toolbox: true, tool_options: true, layers: true, hide_docks: false }
+        Self { rulers: true, statusbar: true, toolbox: true, tool_options: true, layers: true, undo_history: false, histogram: false, hide_docks: false }
     }
 }
 
@@ -422,6 +425,8 @@ fn window_entries() -> Vec<Entry> {
         chrome_check("Toolbox", |c| c.toolbox, |c| c.toolbox = !c.toolbox),
         chrome_check("Tool Options", |c| c.tool_options, |c| c.tool_options = !c.tool_options),
         chrome_check("Layers", |c| c.layers, |c| c.layers = !c.layers),
+        chrome_check("Histogram", |c| c.histogram, |c| c.histogram = !c.histogram),
+        chrome_check("Undo History", |c| c.undo_history, |c| c.undo_history = !c.undo_history),
         Entry::Sep,
         chrome_check("Hide Docks", |c| c.hide_docks, |c| c.hide_docks = !c.hide_docks),
     ]
@@ -2160,25 +2165,171 @@ fn folded(bit: u8) -> bool {
 }
 
 /// A section title that folds its section when pressed.
-/// One custom channel: its name (press = Channel to Selection) and a delete button.
+/// The Histogram panel's channel and scale (Windows > Dockable Dialogs > Histogram).
+#[derive(Clone, PartialEq)]
+struct HistoView {
+    channel: app_core::HistogramChannel,
+    log: bool,
+}
+
+impl Default for HistoView {
+    fn default() -> Self {
+        Self { channel: app_core::HistogramChannel::Value, log: false }
+    }
+}
+
+const HISTO_COLUMNS: usize = 64;
+const HISTO_H: f32 = 96.0;
+
+/// The graph's columns: each takes four bins (their maximum), as a height in 0..1 of the channel's maximum.
+fn histogram_columns() -> Vec<(usize, f32)> {
+    let _ = model().histogram_serial;
+    let ch = global::<HistoView>().get();
+    let Some(h) = session().histogram() else { return Vec::new() };
+    let max = h.maximum(ch.channel);
+    if max <= 0.0 {
+        return (0..HISTO_COLUMNS).map(|i| (i, 0.0)).collect();
+    }
+    let per = app_core::HISTOGRAM_BINS / HISTO_COLUMNS;
+    // `gimphistogramview.c`: the logarithmic scale draws log(value) against log(max).
+    let scale = |v: f64| if ch.log { if v > 1.0 { v.ln() / max.ln().max(f64::MIN_POSITIVE) } else { 0.0 } } else { v / max };
+    (0..HISTO_COLUMNS)
+        .map(|i| {
+            let v = (i * per..(i + 1) * per).map(|b| h.value(ch.channel, b)).fold(0.0, f64::max);
+            (i, scale(v).clamp(0.0, 1.0) as f32)
+        })
+        .collect()
+}
+
+fn histogram_stats() -> String {
+    let _ = model().histogram_serial;
+    let ch = global::<HistoView>().get().channel;
+    let Some(h) = session().histogram() else { return String::new() };
+    let last = app_core::HISTOGRAM_BINS - 1;
+    let rgb = ch == app_core::HistogramChannel::Rgb;
+    // As the editor: RGB combines three histograms, so pixel counts are divided by three.
+    let div = if rgb { 3.0 } else { 1.0 };
+    let (pixels, count) = (h.count(ch, 0, last) / div, h.count(ch, 0, last) / div);
+    format!(
+        "Mean {:.3}   Std dev {:.3}   Median {:.3}\nPixels {}   Count {}   Percentile {:.1}",
+        h.mean(ch, 0, last),
+        h.std_dev(ch, 0, last),
+        h.median(ch, 0, last),
+        pixels as u64,
+        count as u64,
+        if pixels > 0.0 { 100.0 * count / pixels } else { 0.0 },
+    )
+}
+
+fn histogram_section() -> impl IntoElement {
+    use app_core::HistogramChannel as Ch;
+    let channels: [(&'static str, Ch); 7] = [("Value", Ch::Value), ("R", Ch::Red), ("G", Ch::Green), ("B", Ch::Blue), ("A", Ch::Alpha), ("Lum", Ch::Luminance), ("RGB", Ch::Rgb)];
+    let mut chips = view().flex_row().flex_wrap().gap(px(GAP));
+    for (label, ch) in channels {
+        let shown = move || ch != Ch::Alpha || active_layer().is_some_and(|l| l.has_alpha);
+        chips = chips.child(when(shown, move || {
+            chip(move || label.to_owned(), move || global::<HistoView>().get().channel == ch, move || global::<HistoView>().set(HistoView { channel: ch, ..global::<HistoView>().get() }))
+        }));
+    }
+    let tint = || match global::<HistoView>().get().channel {
+        Ch::Red => CH_RED,
+        Ch::Green => CH_GREEN,
+        Ch::Blue => CH_BLUE,
+        _ => MUTED,
+    };
+    view()
+        .flex_col()
+        .child(hairline())
+        .child(section_header("Histogram", 16))
+        .child(when(|| !folded(16), move || {
+            view()
+                .flex_col()
+                .gap(px(GAP))
+                .p(px(PAD))
+                .child(chips.clone())
+                .child(
+                    view()
+                        .flex_row()
+                        .items_end()
+                        .h(px(HISTO_H))
+                        .bg(rgb(BG))
+                        .child(each(histogram_columns, |c: &(usize, f32)| c.0, move |item: ReadSignal<(usize, f32)>, _| {
+                            view().flex_1().h(move || px((item.get().1 * HISTO_H).max(0.0))).bg(move || rgb(tint()))
+                        })),
+                )
+                .child(toggle_chip(|| "Logarithmic".to_owned(), || global::<HistoView>().get().log, || global::<HistoView>().set(HistoView { log: !global::<HistoView>().get().log, ..global::<HistoView>().get() })))
+                .child(text(histogram_stats).text_color(rgb(MUTED)))
+        }))
+}
+
+/// One Undo History row: the state's name, dimmed once undone, highlighted while current.
+fn history_row(item: ReadSignal<(usize, gimp_engine::HistoryId, String)>, _index: ReadSignal<usize>) -> impl IntoElement {
+    let at = move || item.get().0;
+    button()
+        .flex_row()
+        .items_center()
+        .px(px(PAD))
+        .h(px(28.0))
+        .bg(move || rgb(if model().history_current == at() { BTN_ON } else { PANEL }))
+        .on_press(move || dispatch(Intent::GotoHistory(item.get().1)))
+        .child(text(move || item.get().2).text_color(move || rgb(if at() <= model().history_current { TEXT } else { MUTED })))
+}
+
+/// Rows of the Undo History: the initial state (index 0), then every step with its 1-based position.
+fn history_rows() -> Vec<(usize, gimp_engine::HistoryId, String)> {
+    let m = model();
+    std::iter::once((0, m.history_initial, "Original".to_owned())).chain(m.history.iter().enumerate().map(|(i, (id, label))| (i + 1, *id, label.clone()))).collect()
+}
+
+fn history_section() -> impl IntoElement {
+    view()
+        .flex_col()
+        .child(hairline())
+        .child(section_header("Undo History", 8))
+        .child(when(|| !folded(8), || {
+            scroll().h(px(160.0)).child(each(|| if no_document() { Vec::new() } else { history_rows() }, |r: &(usize, gimp_engine::HistoryId, String)| r.0, history_row))
+        }))
+}
+
+/// One custom channel: its name (edit it and press Enter to rename) and a menu with the selection operations,
+/// Duplicate and Delete.
 fn channel_row(item: ReadSignal<(gimp_engine::ChannelId, String)>, _index: ReadSignal<usize>) -> impl IntoElement {
     let id = item.get_untracked().0;
+    let to_selection = move |label: &str, op: app_core::SelectionOp| intent_entry(label, Intent::ChannelToSelection(id, op));
+    let entries = vec![
+        to_selection("Channel to Selection", app_core::SelectionOp::Replace),
+        to_selection("Add to Selection", app_core::SelectionOp::Add),
+        to_selection("Subtract from Selection", app_core::SelectionOp::Subtract),
+        to_selection("Intersect with Selection", app_core::SelectionOp::Intersect),
+        Entry::Sep,
+        intent_entry("Duplicate Channel", Intent::DuplicateChannel(id)),
+        intent_entry("Delete Channel", Intent::DeleteChannel(id)),
+    ];
     view()
         .flex_row()
         .items_center()
         .gap(px(GAP))
         .px(px(PAD))
-        .h(px(36.0))
+        .h(px(40.0))
         .child(
-            button()
+            nsh_core::element::input()
+                .value(move || item.get().1)
+                .placeholder("Channel name")
+                .on_submit(move |name: &str| dispatch(Intent::RenameChannel(id, name.to_owned())))
+                .on_focus(|| global::<ChooserOpen>().set(ChooserOpen(true)))
+                .on_blur(|| global::<ChooserOpen>().set(ChooserOpen(false)))
                 .flex_1()
-                .h(px(32.0))
-                .flex_row()
-                .items_center()
-                .on_press(move || dispatch(Intent::ChannelToSelection(id, app_core::SelectionOp::Replace)))
-                .child(text(move || item.get().1).text_color(rgb(TEXT))),
+                .h(px(FIELD_H))
+                .px_2()
+                .bg(rgb(BTN))
+                .border_1()
+                .border_color(rgb(BORDER))
+                .text_color(rgb(TEXT)),
         )
-        .child(icon_button("trash", || true, move || dispatch(Intent::DeleteChannel(id))))
+        .child(native_dropdown(
+            button().accessibility_label("Channel menu").w(px(HIT)).h(px(FIELD_H)).flex_row().items_center().justify_center().bg(rgb(BTN)).child(icon("chevron", 16.0)),
+            entries,
+        ))
 }
 
 /// The Channels section; it only exists while the document has custom channels.
@@ -3957,7 +4108,9 @@ pub fn App() -> impl IntoElement {
                     .child(section_header("Layers", 2))
                     .child(view().flex_1().flex_col().min_h(px(0.0)).child(when(|| !folded(2), layers_panel)))
             }))
-            .child(channels_section());
+            .child(channels_section())
+            .child(when(|| global::<Chrome>().get().histogram, histogram_section))
+            .child(when(|| global::<Chrome>().get().undo_history, history_section));
 
         let canvas = view()
             .flex_1()
@@ -4100,7 +4253,7 @@ pub fn App() -> impl IntoElement {
                             .child(when(|| !no_document(), move || document.clone())),
                     )
                     .child(when(
-                        || docks_shown() && (global::<Chrome>().get().tool_options || global::<Chrome>().get().layers),
+                        || docks_shown() && { let c = global::<Chrome>().get(); c.tool_options || c.layers || c.histogram || c.undo_history },
                         move || view().flex_row().child(view().w(px(1.0)).bg(rgb(BORDER))).child(side.clone()),
                     )),
             )

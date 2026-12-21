@@ -468,6 +468,9 @@ pub enum Command {
     /// *Select > Save to Channel*:把目前的選取範圍存成一個新的自訂通道(沒有選取範圍 = 全黑的通道)。
     SaveSelectionToChannel { doc: DocId },
     DeleteChannel { doc: DocId, channel: ChannelId },
+    RenameChannel { doc: DocId, channel: ChannelId, name: String },
+    /// 複製通道;副本叫「原名 copy」,排在原通道之後。
+    DuplicateChannel { doc: DocId, channel: ChannelId },
     /// 油漆桶:填入與 `at`(文件座標)相連、顏色相近的區域(判定同 [`WandOptions`]),受選取範圍限制;
     /// `at = None` 填整個選取範圍。`opacity` 為 0–1,以 Normal 模式疊上。
     BucketFill { doc: DocId, layer: LayerId, at: Option<Point>, color: Rgba, opacity: f32, options: WandOptions },

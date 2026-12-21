@@ -66,7 +66,7 @@ fn event_delivery_policy() {
 #[test]
 fn undo_labels() {
     let step = |i, l: &str| undo::HistoryStep { id: HistoryId(i), label: l.into() };
-    let mut s = UndoState { steps: vec![step(1, "Fill"), step(2, "Gaussian Blur")], current: 2, current_id: HistoryId(2) };
+    let mut s = UndoState { steps: vec![step(1, "Fill"), step(2, "Gaussian Blur")], current: 2, current_id: HistoryId(2), initial_id: HistoryId(0) };
     assert!(s.can_undo() && !s.can_redo());
     assert_eq!(s.undo_label(), Some("Gaussian Blur"));
     s.current = 0;

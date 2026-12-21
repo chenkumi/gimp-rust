@@ -805,6 +805,13 @@ impl ToolHost {
         self.executor.end_interaction(i);
     }
 
+    /// Undo History panel: jump to any state. A pending tool operation is dropped first, like for Undo.
+    pub fn goto_history(&mut self, state: gimp_engine::HistoryId) {
+        let i = self.executor.new_interaction();
+        self.executor.goto_history(i, state);
+        self.executor.end_interaction(i);
+    }
+
     pub fn redo(&mut self) {
         if let Some(Some(out)) = self.with_tool(|t, env| t.redo(env)) {
             self.apply(out);

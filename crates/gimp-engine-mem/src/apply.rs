@@ -252,6 +252,8 @@ pub fn label_of(cmd: &Command) -> String {
         Command::StrokeSelection { .. } => "Stroke Selection",
         Command::SaveSelectionToChannel { .. } => "Selection to Channel",
         Command::DeleteChannel { .. } => "Delete Channel",
+        Command::RenameChannel { .. } => "Rename Channel",
+        Command::DuplicateChannel { .. } => "Duplicate Channel",
         Command::BucketFill { .. } => "Bucket Fill",
         // 沒有非對角項時是縮放與平移;但兩軸等量反向(a == d < 0)就是 180° 旋轉。
         Command::Transform { matrix, .. } if matrix[1] == 0.0 && matrix[2] == 0.0 && !(matrix[0] < 0.0 && matrix[0] == matrix[3]) => {
@@ -298,6 +300,10 @@ fn supports_16_bit(cmd: &Command) -> bool {
         | Command::SetActiveLayer { .. }
         | Command::Fill { .. }
         | Command::StrokeSelection { .. }
+        | Command::SaveSelectionToChannel { .. }
+        | Command::DeleteChannel { .. }
+        | Command::RenameChannel { .. }
+        | Command::DuplicateChannel { .. }
         | Command::BucketFill { .. }
         | Command::Transform { .. }
         | Command::ApplyFilter { .. }
@@ -348,6 +354,10 @@ fn supports_float(cmd: &Command) -> bool {
             | Command::SetActiveLayer { .. }
             | Command::Fill { .. }
             | Command::StrokeSelection { .. }
+            | Command::SaveSelectionToChannel { .. }
+            | Command::DeleteChannel { .. }
+            | Command::RenameChannel { .. }
+            | Command::DuplicateChannel { .. }
             | Command::BucketFill { .. }
             | Command::Transform { .. }
             | Command::ApplyFilter { .. }
@@ -391,6 +401,10 @@ fn may_leave_transparency(cmd: &Command) -> bool {
             | Command::Call(_)
             | Command::Fill { .. }
             | Command::StrokeSelection { .. }
+            | Command::SaveSelectionToChannel { .. }
+            | Command::DeleteChannel { .. }
+            | Command::RenameChannel { .. }
+            | Command::DuplicateChannel { .. }
             | Command::FloatSelection { .. }
             | Command::AnchorFloating { .. }
             | Command::CancelFloating { .. }
@@ -738,6 +752,22 @@ fn apply_inner(work: &mut Work, cmd: Command, env: &Env<'_>) -> Result<CommandOu
             // GIMP 的名稱是 "Selection Mask copy"(`gimp_selection_save`)。
             let mask = work.state.selection.clone();
             work.state.channels.push(crate::channel::Channel { id, name: "Selection Mask copy".into(), mask });
+            work.mark_structure();
+        }
+        Command::RenameChannel { channel, name, .. } => {
+            if name.trim().is_empty() {
+                return Err(EngineError::NotAllowed("a channel needs a name".into()));
+            }
+            let c = work.state.channels.iter_mut().find(|c| c.id == channel).ok_or_else(|| EngineError::NotAllowed("the channel does not exist".into()))?;
+            c.name = name;
+            work.mark_structure();
+        }
+        Command::DuplicateChannel { channel, .. } => {
+            let at = work.state.channels.iter().position(|c| c.id == channel).ok_or_else(|| EngineError::NotAllowed("the channel does not exist".into()))?;
+            let mut copy = work.state.channels[at].clone();
+            copy.id = crate::channel::next_id(&work.state.channels);
+            copy.name = format!("{} copy", copy.name);
+            work.state.channels.insert(at + 1, copy);
             work.mark_structure();
         }
         Command::DeleteChannel { channel, .. } => {

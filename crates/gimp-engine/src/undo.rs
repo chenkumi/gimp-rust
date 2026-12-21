@@ -21,6 +21,8 @@ pub struct UndoState {
     pub current: usize,
     /// 目前狀態的 ID;`current == 0` 時是初始狀態的 ID。
     pub current_id: HistoryId,
+    /// 初始狀態(尚未套用任何步驟)的 ID,歷史面板的「第 0 列」用它跳回去。
+    pub initial_id: HistoryId,
 }
 
 impl UndoState {

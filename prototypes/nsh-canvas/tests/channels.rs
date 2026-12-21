@@ -29,8 +29,7 @@ fn a_selection_is_saved_to_a_channel_listed_in_the_panel_and_stroked() {
     app.press("Select").unwrap();
     app.press("Save to Channel").unwrap();
     app.wait_for_gone("Save to Channel", gone).unwrap();
-    app.wait_for("Selection Mask copy").unwrap();
-    assert_eq!(model().channels.len(), 1);
+    wait(&mut app, "channel listed", || model().channels.len() == 1);
 
     // 描邊:整張選取的邊界,走 Edit 選單的欄位與按鈕。
     app.press("Edit").unwrap();
@@ -39,11 +38,36 @@ fn a_selection_is_saved_to_a_channel_listed_in_the_panel_and_stroked() {
     wait(&mut app, "stroke applied", || model().undo_label.is_some_and(|l| l.contains("Stroke Selection")));
     app.wait_for_gone("Stroke", gone).unwrap();
 
-    // 取消選取,再按面板上的通道 = Channel to Selection。
+    // 取消選取,再用通道列的選單做 Channel to Selection。
     app.press("Select").unwrap();
     app.press("None").unwrap();
     app.wait_for_gone("None", gone).unwrap();
     wait(&mut app, "selection cleared", || model().selection_bounds.is_none());
-    app.press("Selection Mask copy").unwrap();
+    app.press("Channel menu").unwrap();
+    app.press("Channel to Selection").unwrap();
+    app.wait_for_gone("Channel to Selection", gone).unwrap();
     wait(&mut app, "channel to selection", || model().selection_bounds.is_some());
+
+    // 改名:在名稱欄輸入後按 Enter。
+    app.clear("text:Selection Mask copy").unwrap();
+    app.type_text("text:Channel name", "Sky").unwrap();
+    app.press_key("Enter").unwrap();
+    wait(&mut app, "renamed", || model().channels[0].1 == "Sky");
+
+    // 複製。
+    app.press("Channel menu").unwrap();
+    app.press("Duplicate Channel").unwrap();
+    app.wait_for_gone("Duplicate Channel", gone).unwrap();
+    wait(&mut app, "duplicated", || model().channels.len() == 2 && model().channels[1].1 == "Sky copy");
+
+    // Histogram 與 Undo History 從 Window 選單打開;按歷史的第一列跳回最初狀態。
+    app.press("Window").unwrap();
+    app.press("Histogram").unwrap();
+    app.wait_for("Logarithmic").unwrap();
+    app.press("Window").unwrap();
+    app.press("Undo History").unwrap();
+    app.wait_for("Original").unwrap();
+    wait(&mut app, "history listed", || model().history.len() >= 4);
+    app.press("Original").unwrap();
+    wait(&mut app, "back to the first state", || model().history_current == 0 && model().channels.is_empty());
 }
