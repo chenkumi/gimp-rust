@@ -75,3 +75,22 @@ fn the_panel_text_and_the_options_restyle_the_active_text_layer() {
     settle(&s);
     assert_eq!(s.model().layers.iter().find(|l| l.active).unwrap().text.as_ref().unwrap().font, "Serif");
 }
+
+#[test]
+fn a_click_on_another_text_layer_activates_it_and_the_foreground_colour_recolours_the_active_one() {
+    let s = blank();
+    s.set_tool(&ToolId::new(TEXT));
+    click(&s, (10.0, 10.0), 1);
+    let first = s.model().layers.iter().find(|l| l.active).unwrap().id;
+    click(&s, (250.0, 200.0), 2);
+    assert_ne!(s.model().layers.iter().find(|l| l.active).unwrap().id, first);
+    // Back on the first one: it becomes the active layer instead of starting a third.
+    click(&s, (12.0, 12.0), 3);
+    let m = s.model();
+    assert_eq!((m.layers.len(), m.layers.iter().find(|l| l.active).unwrap().id), (3, first));
+    // Setting the foreground colour recolours it.
+    s.set_color(false, Rgba { r: 1.0, g: 0.0, b: 0.0, a: 1.0 });
+    settle(&s);
+    let c = s.model().layers.iter().find(|l| l.active).unwrap().text.as_ref().unwrap().color;
+    assert_eq!((c.r, c.g, c.b), (1.0, 0.0, 0.0));
+}

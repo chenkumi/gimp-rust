@@ -92,6 +92,7 @@ impl FileFormat for PngFormat {
                 mask_apply: true,
                 effects: vec![],
                 active: false,
+                text: None,
                 content: LoadedContent::Raster(PixelBuffer { size, format, data: rgba }),
             }],
             selection: None,

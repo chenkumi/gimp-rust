@@ -1022,9 +1022,9 @@ fn stroke_selection_draws_a_band_on_the_boundary_and_keeps_the_selection() {
     let e = MemEngine::new();
     let (doc, layer) = new_doc(&e, 60, 60, Some(Rgba { r: 1.0, g: 1.0, b: 1.0, a: 1.0 }));
     // 沒有選取範圍:失敗。
-    assert!(e.execute(Command::StrokeSelection { doc, layer, width: 4, color: RED }).is_err());
+    assert!(e.execute(Command::StrokeSelection { doc, layer, width: 4, color: RED, style: Default::default() }).is_err());
     select(&e, doc, SelectionOp::Replace, SelectionShape::Rect(Rect::new(20, 20, 20, 20)));
-    e.execute(Command::StrokeSelection { doc, layer, width: 4, color: RED }).unwrap();
+    e.execute(Command::StrokeSelection { doc, layer, width: 4, color: RED, style: Default::default() }).unwrap();
     // width 4 → 半徑 2 的 Smooth 帶:邊界兩側各兩格(18..22),中心與遠處沒動。
     for (x, y) in [(18, 30), (19, 30), (20, 30), (21, 30), (38, 30), (41, 30)] {
         assert_eq!(px(&e, doc, x, y), [255, 0, 0, 255], "({x}, {y}) is on the band");

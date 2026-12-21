@@ -101,3 +101,22 @@ fn consecutive_text_edits_of_one_layer_are_one_undo_step() {
     e.undo(d).unwrap();
     assert_eq!(e.document(d).unwrap().layers[0].text.as_ref().unwrap().text, "a");
 }
+
+#[test]
+fn a_text_layer_keeps_its_text_through_xcf() {
+    let e = MemEngine::new();
+    let d = doc(&e);
+    let params = TextParams { justify: gimp_engine::TextJustify::Center, line_spacing: 3.0, ..text("Hi\\there\nline two") };
+    e.execute(Command::AddTextLayer { doc: d, text: params.clone(), at: Point { x: 5, y: 6 } }).expect("a system font is needed");
+    let path = std::env::temp_dir().join(format!("gimp-rust-text-{}.xcf", std::process::id()));
+    e.execute(Command::SaveDocument { doc: d, path: path.clone() }).unwrap();
+    let e2 = MemEngine::new();
+    let n = e2.execute(Command::OpenDocument { path: path.clone() }).unwrap().created_docs[0];
+    let _ = std::fs::remove_file(&path);
+    let info = e2.document(n).unwrap();
+    let layer = &info.layers[0];
+    assert_eq!(layer.kind, LayerKind::Text);
+    assert_eq!(layer.text.as_deref(), Some(&params));
+    // Still editable: the pixels are redrawn from the restored parameters.
+    e2.execute(Command::SetText { doc: n, layer: layer.id, text: TextParams { text: "New".into(), ..params } }).unwrap();
+}

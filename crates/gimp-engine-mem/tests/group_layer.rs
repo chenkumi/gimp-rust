@@ -116,7 +116,7 @@ fn a_group_has_no_pixels_of_its_own() {
     for cmd in [
         Command::Fill { doc: d, layer: g, color: BLUE },
         Command::FlipLayer { doc: d, layer: g, horizontal: true },
-        Command::MergeDown { doc: d, layer: g },
+        Command::ApplyLayerMask { doc: d, layer: g },
     ] {
         assert!(matches!(e.execute(cmd), Err(gimp_engine::EngineError::NotAllowed(_))));
     }
@@ -187,12 +187,10 @@ fn merging_a_group_makes_one_raster_layer_that_keeps_the_group_attributes() {
 }
 
 #[test]
-fn flatten_image_flattens_groups_and_merge_down_refuses_them() {
+fn flatten_image_flattens_groups() {
     let e = MemEngine::new();
     let (d, g, _) = red_group(&e);
     set(&e, d, g, LayerPatch { opacity: Some(0.5), ..Default::default() });
-    let extra = add(&e, d, "Extra", LayerKind::Raster, LayerPosition::Top);
-    assert!(e.execute(Command::MergeDown { doc: d, layer: extra }).is_err(), "merge down does not know groups yet");
     let before = flat_px(&e, d);
     e.execute(Command::FlattenImage { doc: d, background: Rgba { r: 1.0, g: 1.0, b: 1.0, a: 1.0 } }).unwrap();
     let info = e.document(d).unwrap();
@@ -244,4 +242,98 @@ fn groups_round_trip_through_xcf_with_their_tree_and_attributes() {
     // 合成結果與存檔前相同(紅色在群組內,50% 疊在白底上)。
     assert!(near(flat_px(&e2, n), flat_px(&e, d)), "{:?} vs {:?}", flat_px(&e2, n), flat_px(&e, d));
     let _ = empty;
+}
+
+#[test]
+fn a_pass_through_group_blends_its_children_with_the_layers_below() {
+    use gimp_engine::BlendMode;
+    let e = MemEngine::new();
+    let d = doc(&e);
+    let bg = e.document(d).unwrap().layers[0].id;
+    fill(&e, d, bg, RED);
+    let g = add(&e, d, "Group", LayerKind::Group, LayerPosition::Top);
+    let child = add(&e, d, "Blue", LayerKind::Raster, LayerPosition::IntoGroup(g));
+    fill(&e, d, child, BLUE);
+    set(&e, d, child, LayerPatch { blend: Some(BlendMode::Multiply), ..Default::default() });
+    // Multiply clips to the backdrop (GIMP's composite mode for it): inside an isolated group the backdrop is empty.
+    assert!(near(flat_px(&e, d), [255, 0, 0]), "an isolated group hides the backdrop from its children: {:?}", flat_px(&e, d));
+    set(&e, d, g, LayerPatch { blend: Some(BlendMode::PassThrough), ..Default::default() });
+    assert!(near(flat_px(&e, d), [0, 0, 0]), "red × blue");
+    assert!(near(shown_px(&e, d), [0, 0, 0]));
+    // A mask (or an opacity below 100%) makes it an isolated group again.
+    set(&e, d, g, LayerPatch { opacity: Some(0.5), ..Default::default() });
+    assert!(near(flat_px(&e, d), [255, 0, 0]), "{:?}", flat_px(&e, d));
+    // Only a group can pass through.
+    assert!(e.execute(Command::SetLayer { doc: d, layer: child, patch: LayerPatch { blend: Some(BlendMode::PassThrough), ..Default::default() } }).is_err());
+}
+
+#[test]
+fn a_group_mask_hides_the_group_and_follows_the_group_when_it_grows() {
+    use gimp_engine::command::MaskInit;
+    let e = MemEngine::new();
+    let (d, g, r) = red_group(&e);
+    e.execute(Command::SetLayerMask { doc: d, layer: g, mask: Some(MaskInit::Black) }).unwrap();
+    assert!(near(flat_px(&e, d), [255, 255, 255]), "a black mask hides the group");
+    assert!(near(shown_px(&e, d), [255, 255, 255]));
+    e.execute(Command::FillMask { doc: d, layer: g, value: 255 }).unwrap();
+    assert!(near(flat_px(&e, d), [255, 0, 0]));
+    e.execute(Command::SetMaskState { doc: d, layer: g, show: None, edit: None, apply: Some(false) }).unwrap();
+    assert!(near(flat_px(&e, d), [255, 0, 0]), "a disabled mask does nothing");
+    assert!(e.execute(Command::ApplyLayerMask { doc: d, layer: g }).is_err(), "a group has no pixels to apply it to");
+    // Moving the child so the group's rectangle changes keeps the mask where it was in the document.
+    e.execute(Command::FillMask { doc: d, layer: g, value: 0 }).unwrap();
+    set(&e, d, r, LayerPatch { offset: Some(Point { x: 10, y: 0 }), ..Default::default() });
+    e.execute(Command::SetMaskState { doc: d, layer: g, show: None, edit: None, apply: Some(true) }).unwrap();
+    assert!(near(flat_px(&e, d), [255, 255, 255]), "the black mask still covers the group");
+}
+
+
+#[test]
+fn merge_down_and_merge_visible_treat_a_group_as_one_layer() {
+    use gimp_engine::command::MergeType;
+    let e = MemEngine::new();
+    let (d, g, _) = red_group(&e);
+    let before = flat_px(&e, d);
+    // Merge down the group onto the background: one raster layer, the same picture.
+    e.execute(Command::MergeDown { doc: d, layer: g }).unwrap();
+    let info = e.document(d).unwrap();
+    assert_eq!((info.layers.len(), info.layers[0].kind.clone()), (1, LayerKind::Raster));
+    assert!(near(flat_px(&e, d), before));
+    // A group above a raster layer: merge visible takes the whole top level, children included.
+    let (d, g, _) = red_group(&e);
+    let blue = add(&e, d, "Blue", LayerKind::Raster, LayerPosition::Top);
+    fill(&e, d, blue, BLUE);
+    e.execute(Command::MoveLayer { doc: d, layer: blue, to: LayerPosition::Above(g) }).unwrap();
+    let before = flat_px(&e, d);
+    e.execute(Command::MergeVisibleLayers { doc: d, merge: MergeType::ExpandAsNecessary, discard_invisible: false }).unwrap();
+    let info = e.document(d).unwrap();
+    assert_eq!(info.layers.len(), 1);
+    assert!(near(flat_px(&e, d), before));
+    // A pass-through group cannot be merged down (GIMP says so too).
+    let (d, g, _) = red_group(&e);
+    set(&e, d, g, LayerPatch { blend: Some(gimp_engine::BlendMode::PassThrough), ..Default::default() });
+    assert!(e.execute(Command::MergeDown { doc: d, layer: g }).is_err());
+}
+
+#[test]
+fn a_group_mask_and_the_pass_through_mode_survive_xcf() {
+    use gimp_engine::command::MaskInit;
+    let e = MemEngine::new();
+    let (d, g, _) = red_group(&e);
+    e.execute(Command::SetLayerMask { doc: d, layer: g, mask: Some(MaskInit::Black) }).unwrap();
+    let path = std::env::temp_dir().join(format!("gimp-rust-group-mask-{}.xcf", std::process::id()));
+    e.execute(Command::SaveDocument { doc: d, path: path.clone() }).unwrap();
+    let e2 = MemEngine::new();
+    let n = e2.execute(Command::OpenDocument { path: path.clone() }).unwrap().created_docs[0];
+    let _ = std::fs::remove_file(&path);
+    assert!(near(flat_px(&e2, n), [255, 255, 255]), "the black mask is still there: {:?}", flat_px(&e2, n));
+    let g2 = e2.document(n).unwrap().layers[0].id;
+    e2.execute(Command::SetLayer { doc: n, layer: g2, patch: LayerPatch { blend: Some(gimp_engine::BlendMode::PassThrough), ..Default::default() } }).unwrap();
+    e2.execute(Command::SetLayerMask { doc: n, layer: g2, mask: None }).unwrap();
+    let path = std::env::temp_dir().join(format!("gimp-rust-group-pt-{}.xcf", std::process::id()));
+    e2.execute(Command::SaveDocument { doc: n, path: path.clone() }).unwrap();
+    let e3 = MemEngine::new();
+    let n3 = e3.execute(Command::OpenDocument { path: path.clone() }).unwrap().created_docs[0];
+    let _ = std::fs::remove_file(&path);
+    assert_eq!(e3.document(n3).unwrap().layers[0].blend, gimp_engine::BlendMode::PassThrough);
 }

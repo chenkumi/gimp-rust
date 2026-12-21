@@ -9,10 +9,14 @@
 //!
 //! **未能對齊 GIMP 之處**:
 //! - 只支援 8 位元、像素存 sRGB 編碼值的文件(與合併圖層相同的限制,因為投影的結果要原樣存回圖層)。
-//! - 群組沒有圖層遮罩、也沒有「穿透」(pass-through)模式;群組內的圖層不能與群組外的圖層混合。
+//! - 群組的圖層遮罩:可以新增、顯示/停用、用筆刷在遮罩上畫(編輯目標是遮罩時);不能 Apply(群組沒有像素)、不能用
+//!   填色/漸層等其他工具畫在群組遮罩上。群組範圍改變時,遮罩依文件座標對齊重新取樣,新增的範圍是白(可見)。
+//! - 穿透(pass-through)只在群組不透明度 100%、沒有遮罩、可見、混合模式 Normal 時成立:這時群組沒有自己的合成,
+//!   內部圖層直接與下方的圖層混合(`projected` 把它們展開成同層圖層);群組有遮罩或不透明度不到 100% 時 GIMP 會把
+//!   穿透的結果與背景依遮罩 × 不透明度混合,這裡改當 Normal 隔離群組(結果不同)。新群組的預設仍是 Normal(GIMP 是穿透)。
 //! - 投影以整個群組範圍為單位快取:改動群組內的圖層,會重算整個群組(不是只重算被改的分塊)。
 //! - 投影經「預乘 → 非預乘」轉換,半透明邊緣的顏色可能與逐層合成差 1 個色階。
-//! - 合併向下與合併可見圖層在有群組時不可用(`Merge Layer Group` 與 `Flatten Image` 可用)。
+//! - 合併向下與合併可見圖層把群組當成一個圖層(穿透群組不能合併向下);合併可見只處理最上層,沒有 `merge_active_group`。開啟為圖層在有群組時仍不可用。
 
 use std::borrow::Cow;
 use std::collections::{hash_map::DefaultHasher, HashMap};
@@ -20,7 +24,7 @@ use std::hash::{Hash, Hasher};
 use std::sync::{Arc, Mutex, OnceLock};
 
 use gimp_engine::command::LayerPosition;
-use gimp_engine::{Command, CommandOutcome, DocId, EngineError, LayerId, LayerInfo, LayerKind, Point, Result, Size, TileCoord};
+use gimp_engine::{BlendMode, Command, CommandOutcome, DocId, EngineError, LayerId, LayerInfo, LayerKind, Point, Result, Size, TileCoord};
 
 use crate::apply::{union, Work};
 use crate::state::{next_gen, Layer, State, TileData};
@@ -97,6 +101,9 @@ impl State {
             let (offset, size) = rect.map_or((Point { x: 0, y: 0 }, Size { w: 0, h: 0 }), |r| (Point { x: r.x, y: r.y }, Size { w: r.w, h: r.h }));
             let g = &mut self.layers[i];
             if g.offset != offset || g.size != size {
+                if g.mask.is_some() {
+                    realign_mask(g, offset, size);
+                }
                 g.offset = offset;
                 g.size = size;
                 g.generation = next_gen();
@@ -134,13 +141,28 @@ impl State {
         }
         let mut out = self.clone();
         out.layers.clear();
-        let mut i = 0;
-        while i < self.layers.len() {
+        self.project_range(0, self.layers.len(), &mut out.layers);
+        Cow::Owned(out)
+    }
+
+    /// `[from, to)` 這一段同層的圖層:群組換成投影後的普通圖層;可見、不透明度 100%、沒有遮罩的穿透群組不投影,
+    /// 直接把內容展開成同層的圖層(與下方圖層混合)。
+    fn project_range(&self, from: usize, to: usize, out: &mut Vec<Layer>) {
+        let mut i = from;
+        while i < to {
             let n = self.subtree_len(i);
-            out.layers.push(if self.layers[i].kind == LayerKind::Group { self.project_group(i, n, false) } else { self.layers[i].clone() });
+            let l = &self.layers[i];
+            if l.kind != LayerKind::Group {
+                out.push(l.clone());
+            } else if l.blend == BlendMode::PassThrough && l.mask.is_none() && l.opacity >= 1.0 {
+                if l.visible {
+                    self.project_range(i + 1, i + n, out);
+                }
+            } else {
+                out.push(self.project_group(i, n, false));
+            }
             i += n;
         }
-        Cow::Owned(out)
     }
 
     /// 群組(索引 `i`,連同後代共 `n` 格)合成後的普通圖層:保有群組的 ID 與屬性,像素是後代合成的結果。
@@ -151,9 +173,11 @@ impl State {
         out.visible = g.visible;
         out.locked = g.locked;
         out.opacity = g.opacity;
-        out.blend = g.blend;
+        // 沒有資格穿透的群組(有遮罩或不透明度不到 100%)當 Normal 隔離群組合成。
+        out.blend = if g.blend == BlendMode::PassThrough { BlendMode::Normal } else { g.blend };
         out.offset = g.offset;
         out.generation = g.generation;
+        out.mask = g.mask.clone();
         if g.size.w == 0 || g.size.h == 0 || (!force && (!g.visible || g.opacity <= 0.0)) {
             return out;
         }
@@ -196,6 +220,24 @@ impl State {
     }
 }
 
+/// 群組範圍改變時,讓遮罩維持在同一個文件座標上:新範圍內舊遮罩涵蓋之外的部分填白(255,可見)。
+fn realign_mask(g: &mut Layer, offset: Point, size: Size) {
+    let Some(old) = crate::layermask::pixels(g) else { return };
+    let (nw, nh) = (size.w as usize, size.h as usize);
+    let mut data = vec![255u8; nw * nh];
+    let (dx, dy) = (g.offset.x - offset.x, g.offset.y - offset.y);
+    for y in 0..g.size.h as i32 {
+        for x in 0..g.size.w as i32 {
+            let (nx, ny) = (x + dx, y + dy);
+            if nx >= 0 && ny >= 0 && (nx as usize) < nw && (ny as usize) < nh {
+                data[ny as usize * nw + nx as usize] = old.data[y as usize * g.size.w as usize + x as usize];
+            }
+        }
+    }
+    let m = g.mask.as_ref().map(|m| (m.show, m.edit, m.apply)).unwrap_or((false, false, true));
+    g.mask = Some(crate::layermask::from_pixels(&gimp_engine::extension::PixelBuffer { size, format: gimp_engine::PixelFormat::GRAY8, data }, m));
+}
+
 /// 群組只有 8 位元、像素存 sRGB 編碼值的文件才支援(投影的結果要原樣存成圖層)。
 pub fn check_supported(st: &State) -> Result<()> {
     if st.format.precision != gimp_engine::Precision::U8 || st.light().raw() {
@@ -212,11 +254,7 @@ pub fn pixel_target(cmd: &Command) -> Option<LayerId> {
         | Command::RotateLayer { layer, .. }
         | Command::AddAlphaChannel { layer, .. }
         | Command::RemoveAlphaChannel { layer, .. }
-        | Command::MergeDown { layer, .. }
-        | Command::SetLayerMask { layer, .. }
         | Command::ApplyLayerMask { layer, .. }
-        | Command::SetMaskState { layer, .. }
-        | Command::FillMask { layer, .. }
         | Command::AddEffect { layer, .. }
         | Command::ApplyFilter { layer, .. }
         | Command::Transform { layer, .. }
@@ -227,6 +265,7 @@ pub fn pixel_target(cmd: &Command) -> Option<LayerId> {
         | Command::StrokeSelection { layer, .. }
         | Command::FillPath { layer, .. }
         | Command::StrokePath { layer, .. }
+        | Command::StrokeWithBrush { layer, .. }
         | Command::BucketFill { layer, .. }
         | Command::PatternFill { layer, .. }
         | Command::SetText { layer, .. }

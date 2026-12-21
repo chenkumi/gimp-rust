@@ -172,7 +172,7 @@ fn edit_mode_shift_on_a_segment_opens_a_closed_component_and_splits_an_open_one(
 }
 
 #[test]
-fn edit_mode_shift_on_a_handle_collapses_it_and_a_press_on_an_anchor_pulls_a_handle_out() {
+fn edit_mode_shift_on_a_handle_collapses_it_and_dragging_an_anchor_moves_it_with_its_handles() {
     let s = session();
     // An anchor with handles: press, drag, release.
     drag(&s, (100.0, 100.0), (130.0, 100.0), false, 0);
@@ -182,10 +182,10 @@ fn edit_mode_shift_on_a_handle_collapses_it_and_a_press_on_an_anchor_pulls_a_han
     shift_click(&s, (130.0, 100.0), 1);
     let n = s.model().paths[0].strokes[0].nodes[0];
     assert_eq!((n.handle_in, n.handle_out), ((70.0, 100.0), (100.0, 100.0)));
-    // The in-handle is out and the out-handle is not: a drag from the anchor pulls the out-handle.
+    // `VECTORS_MOVE_HANDLE` on an anchor moves the anchor itself, handles and all.
     drag(&s, (100.0, 100.0), (100.0, 160.0), false, 2);
     let n = s.model().paths[0].strokes[0].nodes[0];
-    assert_eq!((n.pos, n.handle_in, n.handle_out), ((100.0, 100.0), (70.0, 100.0), (100.0, 160.0)));
+    assert_eq!((n.pos, n.handle_in, n.handle_out), ((100.0, 160.0), (70.0, 160.0), (100.0, 160.0)));
 }
 
 #[test]

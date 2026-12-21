@@ -13,6 +13,8 @@ pub enum OverlayStyle {
 pub enum HandleKind {
     Square,
     Circle,
+    /// 被選取的錨點(路徑工具):方形外再框一圈。
+    Selected,
 }
 
 /// Coordinates are image coordinates.

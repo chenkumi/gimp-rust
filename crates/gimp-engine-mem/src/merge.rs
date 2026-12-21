@@ -30,12 +30,28 @@ fn check_supported(st: &State) -> Result<()> {
     Ok(())
 }
 
-/// 合併(向下、可見圖層)與開啟為圖層還不認得群組,有群組時直接拒絕,不默默攤平。
+/// 開啟為圖層還不認得群組,有群組時直接拒絕,不默默攤平。
 fn no_groups(st: &State) -> Result<()> {
     if st.has_groups() {
         return Err(EngineError::NotAllowed("this operation is not available with layer groups yet; merge or flatten the groups first".into()));
     }
     Ok(())
+}
+
+/// 把群組(索引 `idx`)原地換成它合成後的普通圖層(同一個 ID 與屬性),合併時群組當成一個圖層。
+/// 穿透群組在這裡也當隔離群組合成(`merge_down` 會先拒絕穿透群組,與 GIMP 相同)。
+fn collapse_group(work: &mut Work, idx: usize) {
+    let n = work.state.subtree_len(idx);
+    let mut merged = work.state.project_group(idx, n, true);
+    merged.kind = gimp_engine::LayerKind::Raster;
+    merged.parent = work.state.layers[idx].parent;
+    merged.generation = crate::state::next_gen();
+    merged.blend = if work.state.layers[idx].blend == gimp_engine::BlendMode::PassThrough { gimp_engine::BlendMode::Normal } else { work.state.layers[idx].blend };
+    let removed: Vec<Layer> = work.state.layers.drain(idx..idx + n).collect();
+    for l in &removed {
+        work.mark_dirty(l.doc_rect());
+    }
+    work.state.layers.insert(idx, merged);
 }
 
 /// 把 `ids`(由下到上)合成進 `rect`(文件座標)大小的新圖層;`backdrop` 是墊在最底的不透明顏色。
@@ -71,7 +87,6 @@ fn compose(st: &State, ids: &[LayerId], rect: Rect, backdrop: Option<Rgba>, name
 /// Layer > Merge Down。
 pub fn merge_down(work: &mut Work, doc: DocId, layer: LayerId, out: &mut CommandOutcome) -> Result<()> {
     check_supported(&work.state)?;
-    no_groups(&work.state)?;
     let st = &work.state;
     let top_idx = st.index_of(layer).ok_or(EngineError::LayerNotFound(doc, layer))?;
     let top = &st.layers[top_idx];
@@ -79,20 +94,44 @@ pub fn merge_down(work: &mut Work, doc: DocId, layer: LayerId, out: &mut Command
     if top.floating_of.is_some() {
         return fail("Cannot merge down a floating selection.");
     }
+    if top.blend == gimp_engine::BlendMode::PassThrough {
+        return fail("Cannot merge down a pass through layer group.");
+    }
     if !top.visible {
         return fail("Cannot merge down an invisible layer.");
     }
-    let Some(bottom_idx) = (top_idx + 1..st.layers.len()).find(|&i| st.layers[i].visible) else {
+    // 下面的同層圖層(同一個群組裡、跳過看不見的與整個子樹)。
+    let mut j = top_idx + st.subtree_len(top_idx);
+    let mut found = None;
+    while j < st.layers.len() && st.layers[j].parent == top.parent {
+        if st.layers[j].visible {
+            found = Some(j);
+            break;
+        }
+        j += st.subtree_len(j);
+    }
+    let Some(bottom_idx) = found else {
         return fail("There is no visible layer to merge down to.");
     };
-    let bottom = &st.layers[bottom_idx];
-    if bottom.locked {
+    if st.layers[bottom_idx].locked {
         return fail("The layer to merge down to is locked.");
     }
+    let (top_id, bottom_id) = (top.id, st.layers[bottom_idx].id);
+    // 群組當成一個圖層:先把它們原地換成合成後的圖層(後面的先換,前面的索引不變)。
+    for id in [bottom_id, top_id] {
+        let idx = work.state.index_of(id).expect("listed");
+        if work.state.layers[idx].kind == gimp_engine::LayerKind::Group {
+            collapse_group(work, idx);
+        }
+    }
+    let st = &work.state;
+    let (top_idx, bottom_idx) = (st.index_of(top_id).expect("kept"), st.index_of(bottom_id).expect("kept"));
+    let (top, bottom) = (&st.layers[top_idx], &st.layers[bottom_idx]);
     let rect = union(Some(top.doc_rect()), bottom.doc_rect()).filter(|r| !r.is_empty()).ok_or_else(|| EngineError::NotAllowed("there is nothing to merge".into()))?;
-    let (top_id, bottom_id, name) = (top.id, bottom.id, bottom.name.clone());
+    let (name, parent) = (bottom.name.clone(), bottom.parent);
     let id = work.new_layer_id();
-    let merged = compose(&work.state, &[bottom_id, top_id], rect, None, name, id);
+    let mut merged = compose(&work.state, &[bottom_id, top_id], rect, None, name, id);
+    merged.parent = parent;
     work.state.layers.remove(top_idx);
     // 上層拿掉後,下層的索引少一。
     work.state.layers[bottom_idx - 1] = merged;
@@ -103,14 +142,19 @@ pub fn merge_down(work: &mut Work, doc: DocId, layer: LayerId, out: &mut Command
     Ok(())
 }
 
-/// Image > Merge Visible Layers(`gimp_image_merge_visible_layers`,不分群組:引擎還沒有群組)。
+/// Image > Merge Visible Layers(`gimp_image_merge_visible_layers`,`merge_active_group` = FALSE:只合併最上層,群組當成一個圖層)。
 /// 結果放在最下面那個可見圖層原來的位置(以上方剩下的圖層數決定)。GIMP 以 `n_children - index` 當位置,
 /// 在下方還有圖層時看起來會算到更下面;這裡採「原位」,未與 GIMP 實測核對。
 pub fn merge_visible(work: &mut Work, merge: MergeType, discard_invisible: bool, out: &mut CommandOutcome) -> Result<()> {
     check_supported(&work.state)?;
-    no_groups(&work.state)?;
+    // 只合併最上層(`merge_active_group` = FALSE);群組當成一個圖層,先原地換成合成後的圖層。
+    let groups: Vec<LayerId> = work.state.layers.iter().filter(|l| l.parent.is_none() && l.visible && l.kind == gimp_engine::LayerKind::Group).map(|l| l.id).collect();
+    for id in groups {
+        let idx = work.state.index_of(id).expect("listed");
+        collapse_group(work, idx);
+    }
     let st = &work.state;
-    let visible: Vec<&Layer> = st.layers.iter().rev().filter(|l| l.visible && l.floating_of.is_none()).collect();
+    let visible: Vec<&Layer> = st.layers.iter().rev().filter(|l| l.parent.is_none() && l.visible && l.floating_of.is_none()).collect();
     let Some(bottom) = visible.first() else {
         return Err(EngineError::NotAllowed("There are no visible layers to merge.".into()));
     };
@@ -127,13 +171,21 @@ pub fn merge_visible(work: &mut Work, merge: MergeType, discard_invisible: bool,
     let rect = rect.filter(|r| !r.is_empty()).ok_or_else(|| EngineError::NotAllowed("there is nothing to merge".into()))?;
     let ids: Vec<LayerId> = visible.iter().map(|l| l.id).collect();
     let (name, bottom_idx) = (bottom.name.clone(), st.index_of(bottom.id).expect("a listed layer"));
-    let drops = |l: &Layer| ids.contains(&l.id) || (discard_invisible && !l.visible && l.floating_of.is_none());
+    // 要拿掉的圖層:合併的、(要求時)看不見的最上層圖層,以及被拿掉的群組的後代。
+    let mut gone: Vec<LayerId> = Vec::new();
+    for l in &st.layers {
+        let invisible_top = discard_invisible && l.parent.is_none() && !l.visible && l.floating_of.is_none();
+        if ids.contains(&l.id) || invisible_top || l.parent.is_some_and(|p| gone.contains(&p)) {
+            gone.push(l.id);
+        }
+    }
+    let drops = |l: &Layer| gone.contains(&l.id);
     let above = st.layers[..bottom_idx].iter().filter(|l| !drops(l)).count();
     let id = work.new_layer_id();
     let merged = compose(&work.state, &ids, rect, None, name, id);
     let dropped: Vec<Rect> = work.state.layers.iter().filter(|l| drops(l)).map(|l| l.doc_rect()).collect();
     dropped.into_iter().for_each(|r| work.mark_dirty(r));
-    work.state.layers.retain(|l| !drops(l));
+    work.state.layers.retain(|l| !gone.contains(&l.id));
     work.state.layers.insert(above, merged);
     work.state.active = Some(id);
     out.created_layers.push(id);
@@ -141,8 +193,6 @@ pub fn merge_visible(work: &mut Work, merge: MergeType, discard_invisible: bool,
     work.mark_structure();
     Ok(())
 }
-
-/// Layer > Transparency > Remove Alpha Channel(`gimp_layer_remove_alpha`):圖層墊上背景色合成成不透明
 /// (GIMP 用 `gimp_gegl_apply_flatten`,與圖層不透明度和混合模式無關)。
 pub fn remove_alpha(work: &mut Work, doc: DocId, layer: LayerId) -> Result<()> {
     check_supported(&work.state)?;

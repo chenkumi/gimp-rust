@@ -398,7 +398,7 @@ pub enum Intent {
     /// Edit > Clear: erases the selection (the whole layer without one) of the active layer.
     Clear,
     /// Edit > Stroke Selection: a line `width` pixels wide in the foreground colour along the selection's boundary, on the active layer.
-    StrokeSelection { width: u32 },
+    StrokeSelection { width: u32, style: gimp_engine::StrokeStyle },
     /// Layer > Mask > Add Layer Mask (initialised from white, black, the selection or the layer's alpha) / Apply / Delete.
     AddLayerMask(gimp_engine::command::MaskInit),
     ApplyLayerMask,
@@ -427,12 +427,13 @@ pub enum Intent {
     /// A sample point dropped on the image (Shift-drag from a ruler), removed or shown in another mode (Sample Points panel).
     AddSamplePoint { x: i32, y: i32 },
     RemoveSamplePoint(gimp_engine::SamplePointId),
+    MoveSamplePoint(gimp_engine::SamplePointId, i32, i32),
     SetSamplePointMode(gimp_engine::SamplePointId, gimp_engine::ColorPickMode),
     /// A click in the Selection Editor's picture: selects the pixels of the active layer that have the colour at the
     /// image pixel (the By Color tool with its default options), combined by the operation.
     SelectByColorAt { x: i32, y: i32, op: gimp_engine::command::SelectionOp },
     /// Select > To Path: the selection's outline becomes a new path.
-    SelectionToPath,
+    SelectionToPath(gimp_engine::TraceOptions),
     /// Choose the active gradient / palette / pattern / font by name (GIMP's context).
     SelectGradient(String),
     SelectPalette(String),
@@ -453,6 +454,8 @@ pub enum Intent {
     /// Edit > Fill Path (foreground colour) and Stroke Path (a line `width` pixels wide in the foreground colour), on the active layer.
     FillPath(gimp_engine::PathId),
     StrokePath(gimp_engine::PathId, u32, gimp_engine::StrokeStyle),
+    /// Stroke > Paint tool:用 Paintbrush 目前的選項沿選取邊界或路徑描。
+    StrokeWithPaint(gimp_engine::StrokeSource),
     /// Edit > Copy / Cut: the selection (the whole layer without one) of the active layer goes to the clipboard.
     Copy,
     Cut,
@@ -539,9 +542,10 @@ impl Intent {
             Intent::DuplicateChannel(_) => "duplicate-channel",
             Intent::AddSamplePoint { .. } => "add-sample-point",
             Intent::RemoveSamplePoint(_) => "remove-sample-point",
+            Intent::MoveSamplePoint(..) => "move-sample-point",
             Intent::SetSamplePointMode(..) => "set-sample-point-mode",
             Intent::SelectByColorAt { .. } => "select-by-color-at",
-            Intent::SelectionToPath => "selection-to-path",
+            Intent::SelectionToPath(..) => "selection-to-path",
             Intent::SelectGradient(_) => "select-gradient",
             Intent::SelectPalette(_) => "select-palette",
             Intent::SelectPattern(_) => "select-pattern",
@@ -556,6 +560,7 @@ impl Intent {
             Intent::DeletePath(_) => "delete-path",
             Intent::FillPath(_) => "fill-path",
             Intent::StrokePath(..) => "stroke-path",
+            Intent::StrokeWithPaint(..) => "stroke-with-paint",
             Intent::SelectEditTarget { .. } => "select-edit-target",
             Intent::Copy => "copy",
             Intent::Cut => "cut",
@@ -1198,18 +1203,23 @@ impl Session {
             if background { h.set_background(color) } else { h.set_foreground(color) }
         }
         self.sync_tool_state();
+        if !background {
+            self.restyle_text_with(true);
+        }
     }
 
     /// GIMP's "swap colors" (X).
     pub fn swap_colors(&self) {
         self.host().swap_colors();
         self.sync_tool_state();
+        self.restyle_text_with(true);
     }
 
     /// GIMP's "default colors" (D).
     pub fn reset_colors(&self) {
         self.host().reset_colors();
         self.sync_tool_state();
+        self.restyle_text_with(true);
     }
 
     /// Mirrors the host's state into the model (a stroke is open, the active tool's size and stabilizer).
@@ -1545,6 +1555,12 @@ impl Session {
     /// The Text tool's options and the active font style the active text layer (GIMP: the options are the layer's
     /// properties while a text layer is being edited).
     fn restyle_text(&self) {
+        self.restyle_text_with(false);
+    }
+
+    /// `follow_foreground`: the foreground colour just changed, so the text takes it (GIMP's text colour option is the
+    /// foreground colour while a text layer is being edited).
+    fn restyle_text_with(&self, follow_foreground: bool) {
         let Some(base) = self.model().layers.iter().find(|l| l.active).and_then(|l| l.text.clone()) else { return };
         let params = {
             let h = self.host();
@@ -1552,8 +1568,9 @@ impl Session {
                 return;
             }
             let Some((_, options)) = h.option_values() else { return };
-            // The colour stays the layer's own.
-            tool::builtin::text_tool::params_from(&options, base.text.clone(), &h.font_name(), base.color)
+            // The colour stays the layer's own unless the foreground colour just changed.
+            let color = if follow_foreground { h.foreground() } else { base.color };
+            tool::builtin::text_tool::params_from(&options, base.text.clone(), &h.font_name(), color)
         };
         if params != *base {
             self.set_text(params);
@@ -2038,13 +2055,14 @@ impl Session {
             Intent::DeleteChannel(channel) => self.host().edit("Delete Channel", Command::DeleteChannel { doc, channel }),
             Intent::AddSamplePoint { x, y } => self.host().edit("Add Sample Point", Command::AddSamplePoint { doc, x, y }),
             Intent::RemoveSamplePoint(id) => self.host().edit("Remove Sample Point", Command::RemoveSamplePoint { doc, id }),
+            Intent::MoveSamplePoint(id, x, y) => self.host().edit("Move Sample Point", Command::MoveSamplePoint { doc, id, x, y }),
             Intent::SetSamplePointMode(id, mode) => self.host().edit("Change Sample Point Mode", Command::SetSamplePointMode { doc, id, mode }),
             Intent::SelectByColorAt { x, y, op } => {
                 let Some(layer) = active else { return };
                 let options = gimp_engine::command::WandOptions { contiguous: false, ..Default::default() };
                 self.host().edit("Select by Color", Command::Select { doc, op, shape: SelectionShape::Wand { layer, at: gimp_engine::Point { x, y }, options } });
             }
-            Intent::SelectionToPath => self.host().edit("Selection to Path", Command::SelectionToPath { doc }),
+            Intent::SelectionToPath(options) => self.host().edit("Selection to Path", Command::SelectionToPath { doc, options }),
             Intent::SelectGradient(name) => {
                 let Some(g) = resources::all().gradient(&name).cloned() else { return };
                 self.host().set_gradient(Some(g));
@@ -2087,6 +2105,33 @@ impl Session {
                 let Some(layer) = active else { return };
                 let color = self.host().foreground();
                 self.host().edit("Fill Path", Command::FillPath { doc, layer, path, color });
+            }
+            Intent::StrokeWithPaint(source) => {
+                let Some(layer) = active else { return };
+                let (fg, o) = {
+                    let h = self.host();
+                    (h.foreground(), h.options(&tool::ToolId::new(tool::builtin::paint::PAINTBRUSH)).cloned().unwrap_or_default())
+                };
+                let float = |k: &str, d: f64| o.float(k).unwrap_or(d) as f32;
+                let name = match o.get("brush") {
+                    Some(Value::String(n)) => n.clone(),
+                    _ => "round".into(),
+                };
+                let brush = BrushSettings {
+                    mirror: Default::default(),
+                    aspect_ratio: float("aspect-ratio", 0.0),
+                    angle: float("angle", 0.0),
+                    brush: name,
+                    size: float("size", 20.0),
+                    hardness: float("hardness", 0.5),
+                    spacing: float("spacing", 0.1),
+                    opacity: 1.0,
+                    incremental: matches!(o.get("incremental"), Some(Value::Bool(true))),
+                    hard: false,
+                    color: fg,
+                    erase: false,
+                };
+                self.host().edit("Stroke", Command::StrokeWithBrush { doc, layer, source, brush });
             }
             Intent::StrokePath(path, width, style) => {
                 let Some(layer) = active else { return };
@@ -2155,10 +2200,10 @@ impl Session {
                 let color = gimp_engine::Rgba { r: 0.0, g: 0.0, b: 0.0, a: 0.0 };
                 self.host().edit("Clear", Command::Fill { doc, layer, color });
             }
-            Intent::StrokeSelection { width } => {
+            Intent::StrokeSelection { width, style } => {
                 let Some(layer) = active else { return };
                 let color = self.host().foreground();
-                self.host().edit("Stroke Selection", Command::StrokeSelection { doc, layer, width, color });
+                self.host().edit("Stroke Selection", Command::StrokeSelection { doc, layer, width, color, style });
             }
             Intent::AddAlphaChannel => {
                 let Some(layer) = active else { return };

@@ -39,10 +39,10 @@ fn edit(e: &MemEngine, d: DocId, strokes: Vec<PathStroke>) {
 fn a_selection_becomes_a_path_and_back() {
     let e = MemEngine::new();
     let d = doc(&e);
-    assert!(e.execute(Command::SelectionToPath { doc: d }).is_err(), "nothing to convert");
+    assert!(e.execute(Command::SelectionToPath { doc: d, options: Default::default() }).is_err(), "nothing to convert");
     let shape = SelectionShape::Rect(Rect::new(2, 3, 5, 4));
     e.execute(Command::Select { doc: d, op: SelectionOp::Replace, shape }).unwrap();
-    e.execute(Command::SelectionToPath { doc: d }).unwrap();
+    e.execute(Command::SelectionToPath { doc: d, options: Default::default() }).unwrap();
     let info = e.document(d).unwrap();
     assert_eq!(info.paths.len(), 1);
     let p = &info.paths[0];
@@ -61,7 +61,7 @@ fn a_selection_with_a_hole_gives_two_strokes_that_fill_even_odd() {
     let d = doc(&e);
     e.execute(Command::Select { doc: d, op: SelectionOp::Replace, shape: SelectionShape::Rect(Rect::new(0, 0, 10, 10)) }).unwrap();
     e.execute(Command::Select { doc: d, op: SelectionOp::Subtract, shape: SelectionShape::Rect(Rect::new(3, 3, 4, 4)) }).unwrap();
-    e.execute(Command::SelectionToPath { doc: d }).unwrap();
+    e.execute(Command::SelectionToPath { doc: d, options: Default::default() }).unwrap();
     let p = e.document(d).unwrap().paths[0].clone();
     assert_eq!(p.strokes.len(), 2);
     e.execute(Command::Select { doc: d, op: SelectionOp::Replace, shape: SelectionShape::None }).unwrap();
@@ -261,7 +261,7 @@ fn a_round_selection_becomes_a_few_curved_anchors_that_trace_the_disc() {
         .unwrap()
         .created_docs[0];
     e.execute(Command::Select { doc: d, op: SelectionOp::Replace, shape: SelectionShape::Ellipse { rect: Rect::new(10, 10, 60, 60), antialias: false } }).unwrap();
-    e.execute(Command::SelectionToPath { doc: d }).unwrap();
+    e.execute(Command::SelectionToPath { doc: d, options: Default::default() }).unwrap();
     let p = e.document(d).unwrap().paths[0].clone();
     assert_eq!(p.strokes.len(), 1);
     let st = &p.strokes[0];
@@ -273,4 +273,25 @@ fn a_round_selection_becomes_a_few_curved_anchors_that_trace_the_disc() {
         let r = ((x - 40.0).powi(2) + (y - 40.0).powi(2)).sqrt();
         assert!((r - 30.0).abs() < 1.5, "({x}, {y}) is {r} from the centre");
     }
+}
+
+#[test]
+fn stroking_with_the_paint_tool_paints_dabs_along_a_path_and_a_selection_in_one_undo_step() {
+    use gimp_engine::command::BrushSettings;
+    use gimp_engine::StrokeSource;
+    let e = MemEngine::new();
+    let d = doc(&e);
+    let layer = e.document(d).unwrap().layers[0].id;
+    let brush = BrushSettings { mirror: Default::default(), aspect_ratio: 0.0, angle: 0.0, brush: "round".into(), size: 3.0, hardness: 1.0, spacing: 0.1, opacity: 1.0, incremental: false, hard: false, color: RED, erase: false };
+    assert!(e.execute(Command::StrokeWithBrush { doc: d, layer, source: StrokeSource::Selection, brush: brush.clone() }).is_err(), "no selection");
+    edit(&e, d, vec![PathStroke { nodes: vec![PathNode::corner((2.0, 5.0)), PathNode::corner((18.0, 5.0))], closed: false }]);
+    let path = e.document(d).unwrap().paths[0].id;
+    e.execute(Command::StrokeWithBrush { doc: d, layer, source: StrokeSource::Path(path), brush: brush.clone() }).unwrap();
+    assert_eq!(px(&e, d, 10, 5), RED8);
+    assert_eq!(px(&e, d, 10, 9), WHITE);
+    e.undo(d).unwrap();
+    assert_eq!(px(&e, d, 10, 5), WHITE);
+    e.execute(Command::Select { doc: d, op: SelectionOp::Replace, shape: SelectionShape::Rect(Rect::new(4, 2, 10, 6)) }).unwrap();
+    e.execute(Command::StrokeWithBrush { doc: d, layer, source: StrokeSource::Selection, brush }).unwrap();
+    assert_eq!((px(&e, d, 9, 2), px(&e, d, 9, 7), px(&e, d, 9, 5)), (RED8, RED8, WHITE), "the boundary is painted, the middle is not");
 }

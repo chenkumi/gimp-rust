@@ -43,7 +43,7 @@ pub mod transaction;
 pub mod undo;
 
 pub use color::{AlphaMode, BlendSpace, ColorModel, ColorSpace, PixelFormat, Precision, Primaries, TransferFunction};
-pub use command::{StrokeCap, StrokeJoin, StrokeStyle, GradientOptions, GradientRepeat, GradientShape, Command, CommandOutcome, DisplayColor, Interpolation, ProcedureCall, RenderingIntent, SoftProof, Value};
+pub use command::{TraceOptions, StrokeSource, StrokeCap, StrokeJoin, StrokeStyle, GradientOptions, GradientRepeat, GradientShape, Command, CommandOutcome, DisplayColor, Interpolation, ProcedureCall, RenderingIntent, SoftProof, Value};
 pub use config::EngineConfig;
 pub use engine::{Engine, FormatInfo};
 pub use error::{EngineError, Result};

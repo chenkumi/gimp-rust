@@ -126,6 +126,53 @@ impl From<f32> for Value {
     }
 }
 
+/// Select > To Path 的進階選項(`plug-ins/selection-to-path` 的同名參數,預設值同它)。
+#[derive(Clone, Debug, PartialEq)]
+pub struct TraceOptions {
+    pub align_threshold: f32,
+    pub corner_always_threshold: f32,
+    pub corner_surround: u32,
+    pub corner_threshold: f32,
+    pub error_threshold: f32,
+    pub filter_alternative_surround: u32,
+    pub filter_epsilon: f32,
+    pub filter_iteration_count: u32,
+    pub filter_percent: f32,
+    pub filter_surround: u32,
+    pub keep_knees: bool,
+    pub line_reversion_threshold: f32,
+    pub line_threshold: f32,
+    pub tangent_surround: u32,
+}
+
+impl Default for TraceOptions {
+    fn default() -> Self {
+        Self {
+            align_threshold: 0.5,
+            corner_always_threshold: 60.0,
+            corner_surround: 4,
+            corner_threshold: 100.0,
+            error_threshold: 0.4,
+            filter_alternative_surround: 1,
+            filter_epsilon: 10.0,
+            filter_iteration_count: 4,
+            filter_percent: 0.33,
+            filter_surround: 2,
+            keep_knees: false,
+            line_reversion_threshold: 0.01,
+            line_threshold: 0.5,
+            tangent_surround: 3,
+        }
+    }
+}
+
+/// `StrokeWithBrush` 描的對象。
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum StrokeSource {
+    Selection,
+    Path(crate::PathId),
+}
+
 /// 線的端點(`GimpCapStyle`)。
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum StrokeCap {
@@ -548,7 +595,7 @@ pub enum Command {
     Fill { doc: DocId, layer: LayerId, color: Rgba },
     /// *Edit > Stroke Selection*:沿選取範圍的邊界畫一條寬 `width` 像素、顏色 `color` 的線(畫在 `layer`,不改選取)。
     /// 沒有選取範圍時失敗。邊界帶用 *Select > Border* 的 Smooth 樣式求得,與 GIMP 以 cairo 描路徑的結果不完全相同(見 `apply.rs`)。
-    StrokeSelection { doc: DocId, layer: LayerId, width: u32, color: Rgba },
+    StrokeSelection { doc: DocId, layer: LayerId, width: u32, color: Rgba, style: StrokeStyle },
     /// *Select > Save to Channel*:把目前的選取範圍存成一個新的自訂通道(沒有選取範圍 = 全黑的通道)。
     SaveSelectionToChannel { doc: DocId },
     DeleteChannel { doc: DocId, channel: ChannelId },
@@ -569,11 +616,13 @@ pub enum Command {
     /// 複製路徑;副本叫「原名 copy」,排在原路徑之後並成為目前路徑。
     DuplicatePath { doc: DocId, path: crate::PathId },
     /// *Select > To Path*:把選取範圍的輪廓轉成新路徑(見 `path.rs` 的未對齊說明)。沒有選取範圍時失敗。
-    SelectionToPath { doc: DocId },
+    SelectionToPath { doc: DocId, options: TraceOptions },
     /// *Edit > Fill Path*:用 `color` 填路徑圍成的區域(even-odd),受選取範圍限制。
     FillPath { doc: DocId, layer: LayerId, path: crate::PathId, color: Rgba },
     /// *Edit > Stroke Path*:沿路徑畫一條寬 `width` 像素、顏色 `color` 的線,受選取範圍限制。
     StrokePath { doc: DocId, layer: LayerId, path: crate::PathId, width: u32, color: Rgba, style: StrokeStyle },
+    /// Stroke 的「用繪圖工具描」:沿選取邊界或路徑畫一筆(每條輪廓一筆,同一個復原步驟),筆刷參數同 `StrokeBegin`。
+    StrokeWithBrush { doc: DocId, layer: LayerId, source: StrokeSource, brush: BrushSettings },
     /// 油漆桶:填入與 `at`(文件座標)相連、顏色相近的區域(判定同 [`WandOptions`]),受選取範圍限制;
     /// `at = None` 填整個選取範圍。`opacity` 為 0–1,以 Normal 模式疊上。
     BucketFill { doc: DocId, layer: LayerId, at: Option<Point>, color: Rgba, opacity: f32, options: WandOptions },

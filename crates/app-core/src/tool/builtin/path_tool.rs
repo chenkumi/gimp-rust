@@ -23,9 +23,11 @@
 //!   selection from the path (Shift add, Ctrl subtract, both intersect), Esc deselects, a second Esc leaves the path.
 //! - Handles show for the selected anchors only; the grab radius is half the 13 px circle handle.
 //!
-//! Not aligned: Edit mode's press on an anchor grabs its in-handle (or the out-handle when only the in-handle is out), which
-//! is read off the order of GIMP's anchor list, not tried against GIMP. The overlay does not tell selected anchors from the
-//! others. Every edit is one undo step when the button is released (GIMP records the same).
+//! - Edit mode: dragging an anchor moves it with its handles (`VECTORS_MOVE_HANDLE` on an anchor), selected anchors are drawn
+//!   with an inner square and control handles as circles.
+//!
+//! Not aligned: in Move mode a click on empty canvas over another path does not pick it. Every edit is one undo step when the
+//! button is released (GIMP records the same).
 
 use gimp_engine::command::SelectionShape;
 use gimp_engine::{Command, PathId, PathNode, PathStroke, Value};
@@ -188,8 +190,10 @@ impl PathTool {
                 shapes.push((OverlayStyle::Guide, OverlayShape::Polyline { points: line, closed: stroke.closed }));
             }
             for (n, node) in stroke.nodes.iter().enumerate() {
-                shapes.push((OverlayStyle::Handle, OverlayShape::Handle { at: node.pos, kind: HandleKind::Square }));
-                if self.set.contains(&(s, n)) {
+                let selected = self.set.contains(&(s, n));
+                let kind = if selected { HandleKind::Selected } else { HandleKind::Square };
+                shapes.push((OverlayStyle::Handle, OverlayShape::Handle { at: node.pos, kind }));
+                if selected {
                     for h in [node.handle_in, node.handle_out].into_iter().filter(|&h| h != node.pos) {
                         shapes.push((OverlayStyle::Guide, OverlayShape::Polyline { points: vec![node.pos, h], closed: false }));
                         shapes.push((OverlayStyle::Handle, OverlayShape::Handle { at: h, kind: HandleKind::Circle }));
@@ -522,14 +526,10 @@ impl PathTool {
                     self.deselect();
                     return self.commit(env);
                 }
+                // `VECTORS_MOVE_HANDLE` / `VECTORS_MOVE_ANCHOR`:拖錨點是移動它(連同控制柄),`polygonal` 與否都一樣;
+                // 控制柄要選取錨點後從控制柄拖。
                 self.select_only(s, n);
-                let node = self.strokes[s].nodes[n];
-                self.drag = Some(if polygonal {
-                    Drag::Anchors { last: e.pos }
-                } else {
-                    // The in-handle first, as GIMP's anchor list; the out-handle when only the in-handle is out already.
-                    Drag::Handle { out: node.handle_in != node.pos && node.handle_out == node.pos, symmetric: false }
-                });
+                self.drag = Some(Drag::Anchors { last: e.pos });
             }
             Hit::Curve { s, i, t } => {
                 if shift {

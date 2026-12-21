@@ -349,7 +349,7 @@ struct Rubber(Option<[f32; 6]>);
 #[derive(Clone, Default, PartialEq)]
 struct Guides {
     lines: Vec<Vec<[f32; 2]>>,
-    handles: Vec<[f32; 2]>,
+    handles: Vec<[f32; 3]>,
     /// The rectangle that is not darkened (`[x0, y0, x1, y1]`), image coordinates.
     shade: Option<[f32; 4]>,
 }
@@ -407,12 +407,14 @@ struct Chrome {
     palettes: bool,
     patterns: bool,
     fonts: bool,
+    /// Window menu: the Images section (the open documents).
+    images: bool,
     hide_docks: bool,
 }
 
 impl Default for Chrome {
     fn default() -> Self {
-        Self { rulers: true, statusbar: true, toolbox: true, tool_options: true, layers: true, undo_history: false, histogram: false, navigation: false, pointer: false, sample_points: false, selection_editor: false, gradients: false, palettes: false, patterns: false, fonts: false, hide_docks: false }
+        Self { rulers: true, statusbar: true, toolbox: true, tool_options: true, layers: true, undo_history: false, histogram: false, navigation: false, pointer: false, sample_points: false, selection_editor: false, gradients: false, palettes: false, patterns: false, fonts: false, images: false, hide_docks: false }
     }
 }
 
@@ -427,7 +429,7 @@ fn set_chrome(f: impl FnOnce(&mut Chrome)) {
 }
 
 /// Window menu: the dockable panels (only the ones this front end has) and "Hide Docks". GIMP also lists the open images here;
-/// menus are static and the tab strip already is that list, so it is left out.
+/// menus are static, so that list is the Images panel.
 fn window_entries() -> Vec<Entry> {
     let chrome_check = |label: &str, get: fn(&Chrome) -> bool, flip: fn(&mut Chrome)| check_entry(label, move || get(&global::<Chrome>().get()), move || set_chrome(flip));
     vec![
@@ -439,6 +441,7 @@ fn window_entries() -> Vec<Entry> {
         chrome_check("Palettes", |c| c.palettes, |c| c.palettes = !c.palettes),
         chrome_check("Patterns", |c| c.patterns, |c| c.patterns = !c.patterns),
         chrome_check("Fonts", |c| c.fonts, |c| c.fonts = !c.fonts),
+        chrome_check("Images", |c| c.images, |c| c.images = !c.images),
         chrome_check("Navigation", |c| c.navigation, |c| c.navigation = !c.navigation),
         chrome_check("Pointer", |c| c.pointer, |c| c.pointer = !c.pointer),
         chrome_check("Sample Points", |c| c.sample_points, |c| c.sample_points = !c.sample_points),
@@ -572,6 +575,10 @@ struct Hand(bool);
 
 #[derive(Clone, Default, PartialEq)]
 struct Hover(Option<[f32; 2]>);
+
+/// A sample point the Move tool is dragging: its id and where it is now (image coordinates, pixel centre).
+#[derive(Clone, Default, PartialEq)]
+struct SampleDrag(Option<(gimp_engine::SamplePointId, f32, f32)>);
 
 #[derive(Clone, Default, PartialEq)]
 struct FileStatus(String);
@@ -896,6 +903,40 @@ fn tool_touch(e: &nsh_core::TouchEvent) {
     };
     let arrived = Instant::now();
     let s = session();
+    // The Move tool also grabs sample points (`gimp_move_tool`: guides and sample points near the pointer); dropping one
+    // outside the image removes it.
+    if model().tool_id.as_ref().is_some_and(|t| t.0 == app_core::tool::builtin::move_tool::MOVE) {
+        let drag = global::<SampleDrag>();
+        match (e.phase, drag.get().0) {
+            (TouchPhase::Start, _) => {
+                let points = model().sample_points;
+                let grab = points.iter().find(|sp| {
+                    let (dx, dy) = ((sp.x as f32 + 0.5 - raw.pos.0) * vp.zoom, (sp.y as f32 + 0.5 - raw.pos.1) * vp.zoom);
+                    (dx * dx + dy * dy).sqrt() <= 8.0
+                });
+                if let Some(sp) = grab {
+                    drag.set(SampleDrag(Some((sp.id, sp.x as f32 + 0.5, sp.y as f32 + 0.5))));
+                    return;
+                }
+            }
+            (TouchPhase::Move, Some((id, _, _))) => {
+                drag.set(SampleDrag(Some((id, raw.pos.0, raw.pos.1))));
+                return;
+            }
+            (TouchPhase::End, Some((id, _, _))) => {
+                drag.set(SampleDrag(None));
+                let (w, h) = s.image_size();
+                let (x, y) = (raw.pos.0.floor() as i32, raw.pos.1.floor() as i32);
+                dispatch(if x >= 0 && y >= 0 && x < w as i32 && y < h as i32 { Intent::MoveSamplePoint(id, x, y) } else { Intent::RemoveSamplePoint(id) });
+                return;
+            }
+            (TouchPhase::Cancel, Some(_)) => {
+                drag.set(SampleDrag(None));
+                return;
+            }
+            _ => {}
+        }
+    }
     match e.phase {
         TouchPhase::Start => {
             if trace_on() {
@@ -1003,6 +1044,31 @@ fn handle_key(e: &nsh_core::KeyEvent) {
     if m.ctrl || m.alt || m.cmd || global::<ChooserOpen>().get().0 {
         return;
     }
+    // The Text tool types into the active text layer (on-canvas editing without a caret: keys append, Backspace removes the
+    // last character, Enter starts a line).
+    if model().tool_id.as_ref().is_some_and(|t| t.0 == app_core::tool::builtin::text_tool::TEXT) {
+        if let Some(text) = active_layer().and_then(|l| l.text.map(|t| t.text.clone())) {
+            let typed = match &*e.key {
+                "Backspace" => Some({
+                    let mut t = text;
+                    t.pop();
+                    t
+                }),
+                "Enter" => Some(text + "\n"),
+                k if k.chars().count() == 1 && !k.chars().all(char::is_control) => Some(text + k),
+                _ => None,
+            };
+            if let Some(t) = typed {
+                dispatch(Intent::SetLayerText(t));
+                return;
+            }
+        }
+    }
+    // GIMP: Shift+Q toggles the Quick Mask (`quick-mask-toggle`).
+    if m.shift && &*e.code == "KeyQ" {
+        dispatch(Intent::ToggleQuickMask);
+        return;
+    }
     // Applies what the active tool holds (rotate, scale).
     if &*e.key == "Enter" {
         let ev = KeyEvent { key: Key::Enter, mods: Mods { shift: m.shift, ctrl: false, alt: false }, pressed: true };
@@ -1067,10 +1133,24 @@ fn publish_rubber() {
                 line.extend(closed.then(|| line.first().copied()).flatten());
                 guides.lines.push(line);
             }
-            OverlayShape::Handle { at, .. } | OverlayShape::Crosshair { at } => guides.handles.push([at.0, at.1]),
+            OverlayShape::Handle { at, kind } => guides.handles.push([at.0, at.1, match kind {
+                app_core::tool::HandleKind::Square => 0.0,
+                app_core::tool::HandleKind::Circle => 1.0,
+                app_core::tool::HandleKind::Selected => 2.0,
+            }]),
+            OverlayShape::Crosshair { at } => guides.handles.push([at.0, at.1, 0.0]),
             OverlayShape::Shade { keep } => guides.shade = Some([keep.0 .0, keep.0 .1, keep.1 .0, keep.1 .1]),
             _ => {}
         }
+    }
+    // The sample points (a point being dragged follows the pointer).
+    let dragged = global::<SampleDrag>().get().0;
+    for sp in model().sample_points {
+        let (x, y) = match dragged {
+            Some((id, x, y)) if id == sp.id => (x, y),
+            _ => (sp.x as f32 + 0.5, sp.y as f32 + 0.5),
+        };
+        guides.handles.push([x, y, 3.0]);
     }
     // The visible paths; the Paths tool draws the one it edits itself.
     let editing = model().tool_id.as_ref().is_some_and(|t| t.0 == path_tool::PATH);
@@ -2191,7 +2271,8 @@ fn layer_row(item: ReadSignal<LayerRow>, _index: ReadSignal<usize>) -> impl Into
         )
 }
 
-const BLENDS: [(gimp_engine::BlendMode, &str); 7] = [
+/// "Pass through" only works on a layer group (the engine refuses it for anything else).
+const BLENDS: [(gimp_engine::BlendMode, &str); 8] = [
     (gimp_engine::BlendMode::Normal, "Normal"),
     (gimp_engine::BlendMode::Multiply, "Multiply"),
     (gimp_engine::BlendMode::Screen, "Screen"),
@@ -2199,6 +2280,7 @@ const BLENDS: [(gimp_engine::BlendMode, &str); 7] = [
     (gimp_engine::BlendMode::Darken, "Darken"),
     (gimp_engine::BlendMode::Lighten, "Lighten"),
     (gimp_engine::BlendMode::Difference, "Difference"),
+    (gimp_engine::BlendMode::PassThrough, "Pass through"),
 ];
 
 /// Blend mode and opacity of the active layer, the scrolling layer list, and the layer buttons that stay at the bottom.
@@ -2286,11 +2368,14 @@ fn folded(bit: u16) -> bool {
 struct HistoView {
     channel: app_core::HistogramChannel,
     log: bool,
+    /// The bins the statistics cover (`gimphistogramview.c` start / end, both inclusive); `None` = all of them.
+    /// Dragging over the graph sets it; choosing a channel resets it.
+    range: Option<(usize, usize)>,
 }
 
 impl Default for HistoView {
     fn default() -> Self {
-        Self { channel: app_core::HistogramChannel::Value, log: false }
+        Self { channel: app_core::HistogramChannel::Value, log: false, range: None }
     }
 }
 
@@ -2460,8 +2545,8 @@ fn selection_editor_section() -> impl IntoElement {
                         .child(action("None", || dispatch(Intent::SelectNone)))
                         .child(action("Invert", || dispatch(Intent::SelectInvert)))
                         .child(action("Save to Channel", || dispatch(Intent::SaveToChannel)))
-                        .child(action("To Path", || dispatch(Intent::SelectionToPath)))
-                        .child(action("Stroke", || dispatch(Intent::StrokeSelection { width: color_value("stroke", "width", 6.0) as u32 }))),
+                        .child(action("To Path", || dispatch(Intent::SelectionToPath(trace_options()))))
+                        .child(action("Stroke", || dispatch(Intent::StrokeSelection { width: color_value("stroke", "width", 6.0) as u32, style: stroke_style() }))),
                 )
         }))
 }
@@ -2693,6 +2778,49 @@ fn sample_point_row(item: ReadSignal<app_core::SamplePointRow>, index: ReadSigna
 }
 
 /// Sample Points: the points Shift-dragged out of a ruler, each with its colour.
+/// Images: the open documents (GIMP's Images dockable); pressing one makes it the active document, the button closes it.
+/// Not aligned: no thumbnails, no "new view" or "raise".
+fn images_section() -> impl IntoElement {
+    let row = |item: ReadSignal<(usize, Tab)>, _i: ReadSignal<usize>| {
+        let active = move || global::<Tabs>().get().1 == item.get().0;
+        button()
+            .accessibility_label("Image")
+            .flex_row()
+            .items_center()
+            .gap(px(GAP))
+            .px(px(PAD))
+            .h(px(FIELD_H))
+            .bg(move || rgb(if active() { BTN_ON } else { PANEL }))
+            .on_press(move || {
+                workspace().activate(item.get_untracked().0);
+                refresh_model();
+            })
+            .child(
+                text(move || {
+                    let t = item.get().1;
+                    if t.dirty { format!("• {}", t.name) } else { t.name }
+                })
+                .text_color(rgb(TEXT))
+                .flex_1(),
+            )
+            .child(
+                button()
+                    .accessibility_label("Close image")
+                    .w(px(24.0))
+                    .h(px(24.0))
+                    .flex_row()
+                    .items_center()
+                    .justify_center()
+                    .on_press(move || close_tab(item.get_untracked().0))
+                    .child(icon("close", 16.0)),
+            )
+    };
+    view().flex_col().child(hairline()).child(section_header("Images", 16384)).child(when(
+        || !folded(16384),
+        move || view().flex_col().child(each(|| global::<Tabs>().get().0.into_iter().enumerate().collect::<Vec<_>>(), |t: &(usize, Tab)| t.0, row)),
+    ))
+}
+
 fn sample_points_section() -> impl IntoElement {
     view()
         .flex_col()
@@ -2729,12 +2857,13 @@ fn histogram_stats() -> String {
     let rgb = ch == app_core::HistogramChannel::Rgb;
     // As the editor: RGB combines three histograms, so pixel counts are divided by three.
     let div = if rgb { 3.0 } else { 1.0 };
-    let (pixels, count) = (h.count(ch, 0, last) / div, h.count(ch, 0, last) / div);
+    let (start, end) = global::<HistoView>().get().range.unwrap_or((0, last));
+    let (pixels, count) = (h.count(ch, 0, last) / div, h.count(ch, start, end) / div);
     format!(
         "Mean {:.3}   Std dev {:.3}   Median {:.3}\nPixels {}   Count {}   Percentile {:.1}",
-        h.mean(ch, 0, last),
-        h.std_dev(ch, 0, last),
-        h.median(ch, 0, last),
+        h.mean(ch, start, end),
+        h.std_dev(ch, start, end),
+        h.median(ch, start, end),
         pixels as u64,
         count as u64,
         if pixels > 0.0 { 100.0 * count / pixels } else { 0.0 },
@@ -2748,7 +2877,7 @@ fn histogram_section() -> impl IntoElement {
     for (label, ch) in channels {
         let shown = move || ch != Ch::Alpha || active_layer().is_some_and(|l| l.has_alpha);
         chips = chips.child(when(shown, move || {
-            chip(move || label.to_owned(), move || global::<HistoView>().get().channel == ch, move || global::<HistoView>().set(HistoView { channel: ch, ..global::<HistoView>().get() }))
+            chip(move || label.to_owned(), move || global::<HistoView>().get().channel == ch, move || global::<HistoView>().set(HistoView { channel: ch, range: None, ..global::<HistoView>().get() }))
         }));
     }
     let tint = || match global::<HistoView>().get().channel {
@@ -2773,8 +2902,32 @@ fn histogram_section() -> impl IntoElement {
                         .items_end()
                         .h(px(HISTO_H))
                         .bg(rgb(BG))
+                        // Dragging over the graph picks the bins the statistics cover (`gimp_histogram_view_button_press` / motion / release).
+                        .on_touch(|e: &nsh_core::TouchEvent| {
+                            use nsh_core::TouchPhase;
+                            let Some(p) = e.points.iter().find(|p| p.changed).or(e.points.first()) else { return };
+                            let bins = app_core::HISTOGRAM_BINS;
+                            let bin = ((p.location.x.0 / (SIDE_W - 2.0 * PAD) * bins as f32) as i64).clamp(0, bins as i64 - 1) as usize;
+                            let v = global::<HistoView>().get();
+                            let range = match (e.phase, v.range) {
+                                (TouchPhase::Start, _) => Some((bin, bin)),
+                                (TouchPhase::Move, Some((s, _))) => Some((s, bin)),
+                                (TouchPhase::End, Some((s, _))) => Some((s.min(bin), s.max(bin))),
+                                (TouchPhase::Cancel, _) => None,
+                                (_, r) => r,
+                            };
+                            global::<HistoView>().set(HistoView { range, ..v });
+                        })
                         .child(each(histogram_columns, |c: &(usize, f32)| c.0, move |item: ReadSignal<(usize, f32)>, _| {
-                            view().flex_1().h(move || px((item.get().1 * HISTO_H).max(0.0))).bg(move || rgb(tint()))
+                            let col = move || item.get().0;
+                            let inside = move || {
+                                let per = app_core::HISTOGRAM_BINS / HISTO_COLUMNS;
+                                global::<HistoView>().get().range.is_none_or(|(a, b)| {
+                                    let (a, b) = (a.min(b), a.max(b));
+                                    col() * per <= b && (col() + 1) * per > a
+                                })
+                            };
+                            view().flex_1().h(move || px((item.get().1 * HISTO_H).max(0.0))).bg(move || rgb(if inside() { tint() } else { BORDER }))
                         })),
                 )
                 .child(toggle_chip(|| "Logarithmic".to_owned(), || global::<HistoView>().get().log, || global::<HistoView>().set(HistoView { log: !global::<HistoView>().get().log, ..global::<HistoView>().get() })))
@@ -3781,6 +3934,52 @@ fn stroke_style() -> gimp_engine::StrokeStyle {
     }
 }
 
+/// Select > To Path's advanced options from the draft (the plug-in's defaults when untouched).
+fn trace_options() -> gimp_engine::TraceOptions {
+    let d = gimp_engine::TraceOptions::default();
+    let f = |k: &'static str, v: f32| color_value("trace", k, v as f64) as f32;
+    let u = |k: &'static str, v: u32| color_value("trace", k, v as f64) as u32;
+    gimp_engine::TraceOptions {
+        align_threshold: f("align", d.align_threshold),
+        corner_always_threshold: f("corner-always", d.corner_always_threshold),
+        corner_surround: u("corner-surround", d.corner_surround),
+        corner_threshold: f("corner", d.corner_threshold),
+        error_threshold: f("error", d.error_threshold),
+        filter_alternative_surround: u("filter-alt", d.filter_alternative_surround),
+        filter_epsilon: f("filter-epsilon", d.filter_epsilon),
+        filter_iteration_count: u("filter-iterations", d.filter_iteration_count),
+        filter_percent: f("filter-percent", d.filter_percent),
+        filter_surround: u("filter-surround", d.filter_surround),
+        keep_knees: color_value("trace", "keep-knees", 0.0) == 1.0,
+        line_reversion_threshold: f("line-reversion", d.line_reversion_threshold),
+        line_threshold: f("line", d.line_threshold),
+        tangent_surround: u("tangent-surround", d.tangent_surround),
+    }
+}
+
+fn trace_entries() -> Vec<Entry> {
+    let d = gimp_engine::TraceOptions::default();
+    let field = |label: &'static str, key: &'static str, default: f32, range: (f64, f64)| {
+        Entry::Field(label, Rc::new(move || color_value("trace", key, default as f64)), Rc::new(move |v| set_color_value("trace", key, v)), range)
+    };
+    vec![
+        field("Align threshold", "align", d.align_threshold, (0.0, 2.0)),
+        field("Corner always threshold", "corner-always", d.corner_always_threshold, (0.0, 180.0)),
+        field("Corner surround", "corner-surround", d.corner_surround as f32, (1.0, 8.0)),
+        field("Corner threshold", "corner", d.corner_threshold, (0.0, 180.0)),
+        field("Error threshold", "error", d.error_threshold, (0.2, 1.0)),
+        field("Filter alternative surround", "filter-alt", d.filter_alternative_surround as f32, (1.0, 10.0)),
+        field("Filter epsilon", "filter-epsilon", d.filter_epsilon, (0.0, 1000.0)),
+        field("Filter iteration count", "filter-iterations", d.filter_iteration_count as f32, (0.0, 100.0)),
+        field("Filter percent", "filter-percent", d.filter_percent, (0.0, 1.0)),
+        field("Filter surround", "filter-surround", d.filter_surround as f32, (1.0, 10.0)),
+        check_entry("Keep knees", || color_value("trace", "keep-knees", 0.0) == 1.0, || set_color_value("trace", "keep-knees", 1.0 - color_value("trace", "keep-knees", 0.0))),
+        field("Line reversion threshold", "line-reversion", d.line_reversion_threshold, (0.0, 1.0)),
+        field("Line threshold", "line", d.line_threshold, (0.0, 2.0)),
+        field("Tangent surround", "tangent-surround", d.tangent_surround as f32, (1.0, 10.0)),
+    ]
+}
+
 fn set_color_value(filter: &'static str, key: &'static str, v: f64) {
     let mut d = global::<ColorDraft>().get();
     d.0.insert(color_key(filter, key), v);
@@ -3796,12 +3995,13 @@ fn stroke_choices(key: &'static str, labels: &[&str]) -> Vec<Entry> {
         .collect()
 }
 
-/// The Edit > Stroke Path submenu: line width, cap, join, miter limit, dash pattern and offset, then the stroke itself.
-fn stroke_path_entries() -> Vec<Entry> {
+/// The Edit > Stroke Selection / Stroke Path submenus: line width, cap, join, miter limit, dash pattern and offset, then `run`.
+fn stroke_entries(run: fn()) -> Vec<Entry> {
     let field = |label: &'static str, key: &'static str, default: f64, range: (f64, f64)| {
         Entry::Field(label, Rc::new(move || color_value("stroke", key, default)), Rc::new(move |v| set_color_value("stroke", key, v)), range)
     };
-    let mut v = vec![field("Line width", "width", 6.0, (1.0, 1000.0)), Entry::Sep];
+    let mut v = vec![Entry::Sub("Stroke with".into(), stroke_choices("paint", &["Line", "Paint tool"])), Entry::Sep];
+    v.push(field("Line width", "width", 6.0, (1.0, 1000.0)));
     v.push(Entry::Sub("Cap style".into(), stroke_choices("cap", &["Butt", "Round", "Square"])));
     v.push(Entry::Sub("Join style".into(), stroke_choices("join", &["Miter", "Round", "Bevel"])));
     v.push(field("Miter limit", "miter", 10.0, (0.0, 100.0)));
@@ -3809,11 +4009,7 @@ fn stroke_path_entries() -> Vec<Entry> {
     v.push(Entry::Sub("Dash pattern".into(), stroke_choices("dash", &names)));
     v.push(field("Dash offset", "dash-offset", 0.0, (0.0, 2000.0)));
     v.push(Entry::Sep);
-    v.push(entry("Stroke", || {
-        if let Some(p) = model().paths.iter().find(|p| p.active) {
-            dispatch(Intent::StrokePath(p.id, color_value("stroke", "width", 6.0) as u32, stroke_style()));
-        }
-    }));
+    v.push(entry("Stroke", run));
     v
 }
 
@@ -4448,29 +4644,30 @@ fn menu_bar() -> impl IntoElement {
                 intent_entry("Fill with foreground color", Intent::FillWithColor { foreground: true }),
                 intent_entry("Fill with background color", Intent::FillWithColor { foreground: false }),
                 intent_entry("Fill with pattern", Intent::FillWithPattern),
-                Entry::Sub(
-                    "Stroke Selection".into(),
-                    vec![
-                        Entry::Field(
-                            "Line width",
-                            Rc::new(|| color_value("stroke", "width", 6.0)),
-                            Rc::new(|v| {
-                                let mut d = global::<ColorDraft>().get();
-                                d.0.insert(color_key("stroke", "width"), v);
-                                global::<ColorDraft>().set(d);
-                            }),
-                            (1.0, 1000.0),
-                        ),
-                        Entry::Sep,
-                        entry("Stroke", || dispatch(Intent::StrokeSelection { width: color_value("stroke", "width", 6.0) as u32 })),
-                    ],
-                ),
+                Entry::Sub("Stroke Selection".into(), stroke_entries(|| {
+                    if color_value("stroke", "paint", 0.0) == 1.0 {
+                        dispatch(Intent::StrokeWithPaint(gimp_engine::StrokeSource::Selection));
+                    } else {
+                        dispatch(Intent::StrokeSelection { width: color_value("stroke", "width", 6.0) as u32, style: stroke_style() });
+                    }
+                })),
                 entry("Fill Path", || {
                     if let Some(p) = model().paths.iter().find(|p| p.active) {
                         dispatch(Intent::FillPath(p.id));
                     }
                 }),
-                Entry::Sub("Stroke Path".into(), stroke_path_entries()),
+                Entry::Sub(
+                    "Stroke Path".into(),
+                    stroke_entries(|| {
+                        if let Some(p) = model().paths.iter().find(|p| p.active) {
+                            if color_value("stroke", "paint", 0.0) == 1.0 {
+                                dispatch(Intent::StrokeWithPaint(gimp_engine::StrokeSource::Path(p.id)));
+                            } else {
+                                dispatch(Intent::StrokePath(p.id, color_value("stroke", "width", 6.0) as u32, stroke_style()));
+                            }
+                        }
+                    }),
+                ),
                 Entry::Sep,
                 entry("Settings…", || {
                     global::<LayoutDraft>().set(LayoutDraft::default());
@@ -4514,7 +4711,8 @@ fn menu_bar() -> impl IntoElement {
                 intent_entry("Floating selection to layer", Intent::FloatingToLayer),
                 Entry::Sep,
                 intent_entry("Save to Channel", Intent::SaveToChannel),
-                intent_entry("To Path", Intent::SelectionToPath),
+                entry("To Path", || dispatch(Intent::SelectionToPath(trace_options()))),
+                Entry::Sub("To Path Options".into(), trace_entries()),
                 entry("From Path", || {
                     if let Some(p) = model().paths.iter().find(|p| p.active) {
                         dispatch(Intent::PathToSelection(p.id, app_core::SelectionOp::Replace));
@@ -4841,6 +5039,7 @@ pub fn App() -> impl IntoElement {
             .child(when(|| global::<Chrome>().get().patterns, patterns_section))
             .child(when(|| global::<Chrome>().get().fonts, fonts_section))
             .child(when(|| global::<Chrome>().get().navigation, navigation_section))
+            .child(when(|| global::<Chrome>().get().images, images_section))
             .child(when(|| global::<Chrome>().get().pointer, pointer_section))
             .child(when(|| global::<Chrome>().get().sample_points, sample_points_section))
             .child(when(|| global::<Chrome>().get().histogram, histogram_section))
@@ -4954,7 +5153,20 @@ pub fn App() -> impl IntoElement {
             .flex_col()
             .child(when(
                 || global::<Chrome>().get().rulers,
-                || view().flex_row().child(view().w(px(RULER)).h(px(RULER)).bg(rgb(PANEL))).child(ruler(gimp_engine::Orientation::Horizontal)),
+                || {
+                    // The corner holds the Quick Mask toggle (GIMP puts it at the bottom left; Shift+Q does the same).
+                    let toggle = button()
+                        .accessibility_label("Quick Mask")
+                        .w(px(RULER))
+                        .h(px(RULER))
+                        .flex_row()
+                        .items_center()
+                        .justify_center()
+                        .bg(move || rgb(if model().quick_mask { BTN_ON } else { PANEL }))
+                        .on_press(|| dispatch(Intent::ToggleQuickMask))
+                        .child(icon("quickmask", 14.0));
+                    view().flex_row().child(toggle).child(ruler(gimp_engine::Orientation::Horizontal))
+                },
             ))
             .child(
                 view()
@@ -4987,7 +5199,7 @@ pub fn App() -> impl IntoElement {
                             .child(when(|| !no_document(), move || document.clone())),
                     )
                     .child(when(
-                        || docks_shown() && { let c = global::<Chrome>().get(); c.tool_options || c.layers || c.histogram || c.undo_history || c.navigation || c.pointer || c.sample_points || c.selection_editor || c.gradients || c.palettes || c.patterns || c.fonts },
+                        || docks_shown() && { let c = global::<Chrome>().get(); c.tool_options || c.layers || c.histogram || c.undo_history || c.navigation || c.images || c.pointer || c.sample_points || c.selection_editor || c.gradients || c.palettes || c.patterns || c.fonts },
                         move || view().flex_row().child(view().w(px(1.0)).bg(rgb(BORDER))).child(side.clone()),
                     )),
             )

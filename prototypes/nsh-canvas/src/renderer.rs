@@ -104,7 +104,7 @@ pub struct CanvasRenderer {
     brush_cursor: Option<[f32; 3]>,
     rubber: Option<[f32; 6]>,
     /// Outline and handle positions of the active tool, image coordinates.
-    guides: (Vec<Vec<(f32, f32)>>, Vec<(f32, f32)>),
+    guides: (Vec<Vec<(f32, f32)>>, Vec<(f32, f32, f32)>),
     /// The image grid when shown: style (0 intersections, 1 dots, 2.. lines), x / y spacing, x / y offset.
     grid: Option<[f32; 5]>,
     /// The part of the image the crop frame keeps; the rest is darkened.
@@ -322,7 +322,13 @@ impl GpuRenderer for CanvasRenderer {
                 let lines = value.as_ref().and_then(|v| v.get(0)).and_then(JsonValue::as_array);
                 self.guides = (
                     lines.map(|a| a.iter().map(points).collect()).unwrap_or_default(),
-                    value.as_ref().and_then(|v| v.get(1)).map(points).unwrap_or_default(),
+                    // 手柄:x、y、形狀(0 方形、1 圓、2 被選取的錨點)。
+                    value
+                        .as_ref()
+                        .and_then(|v| v.get(1))
+                        .and_then(JsonValue::as_array)
+                        .map(|a| a.iter().filter_map(|p| Some((p.get(0)?.as_f64()? as f32, p.get(1)?.as_f64()? as f32, p.get(2).and_then(JsonValue::as_f64).unwrap_or(0.0) as f32))).collect())
+                        .unwrap_or_default(),
                 );
                 self.shade = value.as_ref().and_then(|v| v.get(2)).and_then(JsonValue::as_array).and_then(|a| {
                     let f = |i: usize| a.get(i).and_then(JsonValue::as_f64).map(|x| x as f32);
@@ -546,8 +552,23 @@ impl GpuRenderer for CanvasRenderer {
         for at in &self.guides.1 {
             let (x, y) = to_px(at.0, at.1);
             let r = 5.0 * scale.max(1.0);
-            let pts = [(x - r, y - r), (x - r, y + r), (x + r, y + r), (x + r, y - r), (x - r, y - r)];
-            push_dashes(&mut lines, &pts, phase, half, (vw, vh), MAX_LINE_VERTICES);
+            let square = |r: f32| [(x - r, y - r), (x - r, y + r), (x + r, y + r), (x + r, y - r), (x - r, y - r)];
+            let circle = |r: f32| -> Vec<(f32, f32)> { (0..=16).map(|i| { let a = i as f32 * std::f32::consts::TAU / 16.0; (x + r * a.cos(), y + r * a.sin()) }).collect() };
+            match at.2 as u32 {
+                // A sample point: a cross with a small square at its centre.
+                3 => {
+                    let arm = 9.0 * scale.max(1.0);
+                    push_dashes(&mut lines, &[(x - arm, y), (x + arm, y)], phase, half, (vw, vh), MAX_LINE_VERTICES);
+                    push_dashes(&mut lines, &[(x, y - arm), (x, y + arm)], phase, half, (vw, vh), MAX_LINE_VERTICES);
+                    push_dashes(&mut lines, &square(2.0), phase, half, (vw, vh), MAX_LINE_VERTICES);
+                }
+                1 => push_dashes(&mut lines, &circle(r), phase, half, (vw, vh), MAX_LINE_VERTICES),
+                2 => {
+                    push_dashes(&mut lines, &square(r), phase, half, (vw, vh), MAX_LINE_VERTICES);
+                    push_dashes(&mut lines, &square(r * 0.5), phase, half, (vw, vh), MAX_LINE_VERTICES);
+                }
+                _ => push_dashes(&mut lines, &square(r), phase, half, (vw, vh), MAX_LINE_VERTICES),
+            }
         }
         if let Some([x, y, r]) = self.brush_cursor {
             let circle: Vec<_> = (0..128).map(|i| {

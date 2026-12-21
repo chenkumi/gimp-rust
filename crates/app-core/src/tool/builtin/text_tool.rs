@@ -4,10 +4,13 @@
 //! text at that point; a click on the active text layer keeps editing it) and the defaults of `gimptext.c` / `gimptextoptions.c`
 //! (size 24 px, antialias on, left justified, no extra spacing). The colour is the foreground colour.
 //!
-//! Not aligned: the text is not typed on the canvas (GIMP's on-canvas editor with its selection, markup and style
-//! box) but in an input of the tool panel; a click starts a layer with the text "Text"; clicking another text layer does
-//! not pick it for editing (select it in the Layers panel); the colour of an existing text layer does not follow the
-//! foreground colour; no box mode, indentation, hinting, outline or text along a path.
+//! A click on another text layer picks it (`gimp_image_pick_text_layer`); changing the foreground colour while a text layer
+//! is active recolours it.
+//!
+//! Not aligned: no on-canvas editor with a selection, markup and style box; the text is typed on the canvas (keys go to the
+//! active text layer, see `Session::text_key`) or in the tool panel; a click starts a layer with the text "Text"; picking
+//! a layer does not load its font and size into the tool options; no box mode, indentation, hinting, outline or text
+//! along a path.
 
 use gimp_engine::{Command, Point, Rgba, TextJustify, TextParams, Value};
 
@@ -94,6 +97,14 @@ impl Tool for TextTool {
                 });
                 if inside {
                     return ToolOutput::none();
+                }
+                // A click on another text layer picks it (`gimp_image_pick_text_layer`: the topmost visible text layer whose
+                // bounds hold the point).
+                let hit = env.layers.iter().find(|l| {
+                    l.visible && l.text.is_some() && at.x >= l.offset.x && at.y >= l.offset.y && at.x < l.offset.x + l.size.w as i32 && at.y < l.offset.y + l.size.h as i32
+                });
+                if let Some(l) = hit {
+                    return ToolOutput::action(Action::Execute(Command::SetActiveLayer { doc: env.doc, layer: l.id }));
                 }
                 let text = params_from(env.options, "Text".into(), env.font, env.fg);
                 return ToolOutput::action(Action::Execute(Command::AddTextLayer { doc: env.doc, text, at }));

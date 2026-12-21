@@ -102,7 +102,8 @@ const COMPRESS_RLE: u8 = 1;
 const COMPRESS_ZLIB: u8 = 2;
 
 /// `GIMP_LAYER_MODE_*`(operations-enums.h)與引擎的 `BlendMode`:新舊兩組編號都認得。
-const MODES: [(BlendMode, u32, u32); 7] = [
+const MODES: [(BlendMode, u32, u32); 8] = [
+    (BlendMode::PassThrough, 61, u32::MAX),
     (BlendMode::Normal, 28, 0),
     (BlendMode::Multiply, 30, 3),
     (BlendMode::Screen, 31, 4),
@@ -116,6 +117,74 @@ const MODES: [(BlendMode, u32, u32); 7] = [
 const COLOR_SPACE_PERCEPTUAL: i32 = 4;
 
 const GRID_PARASITE: &str = "gimp-image-grid";
+/// 文字圖層的文字參數:自己的 parasite(不是 GIMP 的 `gimp-text-layer`,那是 GimpConfig 序列化);GIMP 開啟時不認得它,
+/// 圖層就是一般的點陣圖層(像素照存)。
+const TEXT_PARASITE: &str = "gimp-rust-text-layer";
+
+fn text_to_parasite(t: &gimp_engine::TextParams) -> String {
+    let esc = |s: &str| s.replace('\\', "\\\\").replace('\n', "\\n");
+    let justify = match t.justify {
+        gimp_engine::TextJustify::Left => "left",
+        gimp_engine::TextJustify::Right => "right",
+        gimp_engine::TextJustify::Center => "center",
+        gimp_engine::TextJustify::Fill => "fill",
+    };
+    format!(
+        "text={}\nfont={}\nsize={}\ncolor={},{},{},{}\nantialias={}\njustify={}\nline-spacing={}\nletter-spacing={}\n",
+        esc(&t.text), esc(&t.font), t.size, t.color.r, t.color.g, t.color.b, t.color.a, t.antialias, justify, t.line_spacing, t.letter_spacing
+    )
+}
+
+fn text_from_parasite(data: &str) -> Option<gimp_engine::TextParams> {
+    let unesc = |s: &str| {
+        let mut out = String::new();
+        let mut it = s.chars();
+        while let Some(c) = it.next() {
+            if c == '\\' {
+                match it.next() {
+                    Some('n') => out.push('\n'),
+                    Some(o) => out.push(o),
+                    None => {}
+                }
+            } else {
+                out.push(c);
+            }
+        }
+        out
+    };
+    let mut t = gimp_engine::TextParams::default();
+    let mut seen = false;
+    for line in data.lines() {
+        let Some((k, v)) = line.split_once('=') else { continue };
+        match k {
+            "text" => {
+                t.text = unesc(v);
+                seen = true;
+            }
+            "font" => t.font = unesc(v),
+            "size" => t.size = v.parse().ok()?,
+            "color" => {
+                let c: Vec<f32> = v.split(',').filter_map(|x| x.parse().ok()).collect();
+                if let [r, g, b, a] = c[..] {
+                    t.color = gimp_engine::Rgba { r, g, b, a };
+                }
+            }
+            "antialias" => t.antialias = v == "true",
+            "justify" => {
+                t.justify = match v {
+                    "right" => gimp_engine::TextJustify::Right,
+                    "center" => gimp_engine::TextJustify::Center,
+                    "fill" => gimp_engine::TextJustify::Fill,
+                    _ => gimp_engine::TextJustify::Left,
+                }
+            }
+            "line-spacing" => t.line_spacing = v.parse().ok()?,
+            "letter-spacing" => t.letter_spacing = v.parse().ok()?,
+            _ => {}
+        }
+    }
+    seen.then_some(t)
+}
 
 // ───────────────────────── 寫出 ─────────────────────────
 
@@ -348,6 +417,16 @@ fn write_layer(o: &mut Out, l: &gimp_engine::LayerInfo, rgba: &PixelBuffer, mask
     o.prop_u32(PROP_MODE, mode_id(l.blend));
     if perceptual {
         o.prop(PROP_BLEND_SPACE, &COLOR_SPACE_PERCEPTUAL.to_be_bytes());
+    }
+    if let Some(t) = &l.text {
+        let data = text_to_parasite(t);
+        let mut para = Out { b: Vec::new() };
+        para.string(TEXT_PARASITE);
+        para.u32(1);
+        para.u32(data.len() as u32 + 1);
+        para.b.extend_from_slice(data.as_bytes());
+        para.b.push(0);
+        o.prop(PROP_PARASITES, &para.b);
     }
     o.prop(PROP_END, &[]);
     // 階層、遮罩、效果的偏移(版本 20 以上有效果偏移;沒有效果時只有一個結尾的 0):階層緊接在三個欄位之後。
@@ -1068,6 +1147,7 @@ fn read_layer(r: &mut In, head: &Header, compression: u8) -> Result<(LoadedLayer
     let mut active = false;
     let (mut mask_apply, mut mask_edit, mut mask_show) = (false, false, false);
     let (mut group, mut path) = (false, Vec::new());
+    let mut text = None;
     loop {
         let (prop, size) = (r.u32()?, r.u32()? as usize);
         let end = r.p + size;
@@ -1095,11 +1175,26 @@ fn read_layer(r: &mut In, head: &Header, compression: u8) -> Result<(LoadedLayer
             }
             PROP_BLEND_SPACE => perceptual |= r.i32()? == COLOR_SPACE_PERCEPTUAL,
             PROP_GROUP_ITEM => group = true,
+            PROP_PARASITES => {
+                while r.p < end {
+                    let name = r.string()?;
+                    let _flags = r.u32()?;
+                    let n = r.u32()? as usize;
+                    let data = r.take(n)?;
+                    if name == TEXT_PARASITE {
+                        text = text_from_parasite(&String::from_utf8_lossy(data.strip_suffix(&[0]).unwrap_or(data)));
+                    }
+                }
+            }
             _ => {}
         }
         r.seek(end as u64)?;
     }
     if group {
+        // 群組也有遮罩(階層偏移之後的第二個偏移);範圍是檔案裡群組的矩形。
+        let _hierarchy = r.offset()?;
+        let mask_offset = r.offset()?;
+        let mask = if mask_offset != 0 { Some(read_mask(r, head, mask_offset, w, h, compression)?) } else { None };
         let layer = LoadedLayer {
             name,
             visible,
@@ -1108,12 +1203,13 @@ fn read_layer(r: &mut In, head: &Header, compression: u8) -> Result<(LoadedLayer
             blend,
             offset,
             has_alpha: true,
-            mask: None,
-            mask_show: false,
-            mask_edit: false,
-            mask_apply: true,
+            mask,
+            mask_show,
+            mask_edit,
+            mask_apply,
             effects: vec![],
             active,
+            text: None,
             content: LoadedContent::Group(Vec::new()),
         };
         return Ok((layer, perceptual, path));
@@ -1261,6 +1357,7 @@ fn read_layer(r: &mut In, head: &Header, compression: u8) -> Result<(LoadedLayer
         mask_apply,
         effects: vec![],
         active,
+        text,
         content: LoadedContent::Raster(PixelBuffer { size, format: if head.float { PixelFormat::RGBA_F32 } else if head.deep { PixelFormat::RGBA16 } else { PixelFormat::RGBA8 }, data: rgba }),
     };
     let _ = head.base;

@@ -223,6 +223,8 @@ pub struct LoadedLayer {
     pub effects: Vec<(String, Args)>,
     /// 檔案指定它為作用中圖層(整張圖最多一個;都沒有時引擎選最上面的)。
     pub active: bool,
+    /// 文字圖層的文字參數(檔案帶有文字資料時)。
+    pub text: Option<crate::TextParams>,
     pub content: LoadedContent,
 }
 

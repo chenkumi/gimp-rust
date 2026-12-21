@@ -22,6 +22,8 @@ pub enum BlendMode {
     Darken,
     Lighten,
     Difference,
+    /// 穿透(`GIMP_LAYER_MODE_PASS_THROUGH`):只對群組有意義,群組內的圖層直接與下方圖層混合。
+    PassThrough,
     // …依 GIMP 清單補齊;每個模式用 golden image 對照驗證。
 }
 

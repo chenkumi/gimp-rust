@@ -276,6 +276,8 @@ pub fn label_of(cmd: &Command) -> String {
         Command::SelectionToPath { .. } => "Selection to Path",
         Command::FillPath { .. } => "Fill Path",
         Command::StrokePath { .. } => "Stroke Path",
+        Command::StrokeWithBrush { source: gimp_engine::StrokeSource::Selection, .. } => "Stroke Selection",
+        Command::StrokeWithBrush { .. } => "Stroke Path",
         Command::BucketFill { .. } => "Bucket Fill",
         Command::Gradient { .. } => "Gradient",
         Command::PatternFill { .. } => "Fill with Pattern",
@@ -341,6 +343,7 @@ fn supports_16_bit(cmd: &Command) -> bool {
         | Command::SelectionToPath { .. }
         | Command::FillPath { .. }
         | Command::StrokePath { .. }
+        | Command::StrokeWithBrush { .. }
         | Command::SaveSelectionToChannel { .. }
         | Command::DeleteChannel { .. }
         | Command::RenameChannel { .. }
@@ -415,6 +418,7 @@ fn supports_float(cmd: &Command) -> bool {
             | Command::SelectionToPath { .. }
             | Command::FillPath { .. }
             | Command::StrokePath { .. }
+            | Command::StrokeWithBrush { .. }
             | Command::SaveSelectionToChannel { .. }
             | Command::DeleteChannel { .. }
             | Command::RenameChannel { .. }
@@ -488,7 +492,9 @@ pub fn apply(work: &mut Work, cmd: Command, env: &Env<'_>) -> Result<CommandOutc
     let watch = may_leave_transparency(&cmd) && work.state.layers.iter().any(|l| !l.has_alpha);
     let before: Vec<(LayerId, u64)> = if watch { work.state.layers.iter().filter(|l| !l.has_alpha).map(|l| (l.id, l.generation)).collect() } else { Vec::new() };
     if let Some(id) = crate::group::pixel_target(&cmd) {
-        if work.state.layer(id).is_some_and(|l| l.kind == LayerKind::Group) {
+        // 群組的遮罩可以用筆刷畫(編輯目標是遮罩時)。
+        let mask_brush = matches!(cmd, Command::StrokeBegin { .. }) && work.state.layer(id).is_some_and(|l| l.mask.as_ref().is_some_and(|m| m.edit));
+        if !mask_brush && work.state.layer(id).is_some_and(|l| l.kind == LayerKind::Group) {
             return Err(EngineError::NotAllowed("a layer group has no pixels of its own".into()));
         }
     }
@@ -623,6 +629,9 @@ fn apply_inner(work: &mut Work, cmd: Command, env: &Env<'_>) -> Result<CommandOu
                 l.opacity = v.clamp(0.0, 1.0);
             }
             if let Some(v) = patch.blend {
+                if v == gimp_engine::BlendMode::PassThrough && l.kind != LayerKind::Group {
+                    return Err(EngineError::NotAllowed("only a layer group can use the pass through mode".into()));
+                }
                 l.blend = v;
             }
             if let Some(v) = patch.offset {
@@ -946,9 +955,10 @@ fn apply_inner(work: &mut Work, cmd: Command, env: &Env<'_>) -> Result<CommandOu
             fill_layer(work.state.layer_mut(layer).expect("checked"), &px, sel.as_deref(), light);
             work.mark_dirty(rect);
         }
-        // GIMP 用 cairo 沿邊界向量描線(預設寬 6 px、對接端點、斜接轉角、Antialias、單色);這裡用 Select > Border 的 Smooth 帶
-        // (`grow(r) − shrink(r + 1)`,r = width / 2、至少 1)填色:寬度是 2r + 1 像素左右,轉角是圓的,沒有端點、虛線與斜接上限。
-        Command::StrokeSelection { layer, width, color, .. } => {
+        // GIMP 沿選取邊界向量描線(`gimp_drawable_stroke_boundary`,cairo)。這裡取 `Selection::outline` 的封閉迴圈,
+        // 與 Stroke Path 共用 `stroke_mask` 的線型(端點、轉角、斜接上限、虛線);邊界貼齊像素邊緣、不做 `gimp_boundary_simplify`,
+        // 一律抗鋸齒,不裁在選取範圍內(兩側都畫)。
+        Command::StrokeSelection { layer, width, color, style, .. } => {
             let rect = {
                 let l = work.layer(layer, env.doc)?;
                 if l.locked {
@@ -957,7 +967,12 @@ fn apply_inner(work: &mut Work, cmd: Command, env: &Env<'_>) -> Result<CommandOu
                 l.doc_rect()
             };
             let sel = work.state.selection.clone().ok_or_else(|| EngineError::NotAllowed("there is no selection to stroke".into()))?;
-            if let Some(band) = sel.border((width / 2).max(1), gimp_engine::command::BorderStyle::Smooth, false) {
+            let strokes: Vec<gimp_engine::PathStroke> = sel
+                .outline()
+                .iter()
+                .map(|l| gimp_engine::PathStroke { nodes: l.iter().map(|p| gimp_engine::PathNode::corner((p.x as f32, p.y as f32))).collect(), closed: true })
+                .collect();
+            if let Some(band) = crate::path::stroke_mask(work.state.size, &strokes, width as f32, &style) {
                 let light = work.state.light();
                 let px = color_px(work.state.format, light, color);
                 fill_layer(work.state.layer_mut(layer).expect("checked"), &px, Some(&band), light);
@@ -1051,9 +1066,9 @@ fn apply_inner(work: &mut Work, cmd: Command, env: &Env<'_>) -> Result<CommandOu
             }
             work.mark_structure();
         }
-        Command::SelectionToPath { .. } => {
+        Command::SelectionToPath { options, .. } => {
             let sel = work.state.selection.clone().ok_or_else(|| EngineError::NotAllowed("there is no selection to convert".into()))?;
-            let strokes = crate::path::from_selection(&sel);
+            let strokes = crate::path::from_selection(&sel, &options);
             if strokes.is_empty() {
                 return Err(EngineError::NotAllowed("the selection has no outline".into()));
             }
@@ -1170,6 +1185,39 @@ fn apply_inner(work: &mut Work, cmd: Command, env: &Env<'_>) -> Result<CommandOu
             let l = work.state.layer_mut(layer).ok_or(EngineError::LayerNotFound(env.doc, layer))?;
             let rect = layermask::fill(l, value, sel.as_deref())?;
             work.mark_dirty(rect);
+        }
+        // 用繪圖工具描(`gimp_drawable_stroke_boundary` / `gimp_drawable_stroke_vectors` 的 PAINT_METHOD):沿折線的頂點送出
+        // 筆劃樣本,間距、動態由筆刷決定;每條輪廓一筆。未對齊:壓力固定 1、沒有 Emulate brush dynamics。
+        Command::StrokeWithBrush { layer, source, brush, .. } => {
+            let lines: Vec<Vec<(f32, f32)>> = match source {
+                gimp_engine::StrokeSource::Selection => {
+                    let sel = work.state.selection.clone().ok_or_else(|| EngineError::NotAllowed("there is no selection to stroke".into()))?;
+                    sel.outline().iter().map(|l| l.iter().map(|p| (p.x as f32, p.y as f32)).chain(std::iter::once((l[0].x as f32, l[0].y as f32))).collect()).collect()
+                }
+                gimp_engine::StrokeSource::Path(id) => find_path_mut(&mut work.state, id)?
+                    .strokes
+                    .iter()
+                    .map(|s| {
+                        let mut pts = s.flatten();
+                        if s.closed {
+                            pts.extend(pts.first().copied());
+                        }
+                        pts
+                    })
+                    .collect(),
+            };
+            let lines: Vec<_> = lines.into_iter().filter(|l| !l.is_empty()).collect();
+            if lines.is_empty() {
+                return Err(EngineError::NotAllowed("nothing to stroke".into()));
+            }
+            for pts in lines {
+                apply_inner(work, Command::StrokeBegin { doc: env.doc, layer, brush: brush.clone() }, env)?;
+                let samples: Vec<StrokeSample> =
+                    pts.iter().enumerate().map(|(i, &pos)| StrokeSample { pos, pressure: 1.0, tilt: (0.0, 0.0), time_ms: i as u32 * 10 }).collect();
+                let r = stroke_segment(work, &samples, env.doc);
+                work.stroke = None;
+                r?;
+            }
         }
         Command::StrokeSegment { samples, .. } => stroke_segment(work, &samples, env.doc)?,
         Command::StrokeEnd { .. } => {

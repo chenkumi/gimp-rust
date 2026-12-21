@@ -281,8 +281,8 @@ pub fn stroke_mask(size: Size, strokes: &[PathStroke], width: f32, style: &gimp_
 }
 
 /// Select > To Path:選取範圍的輪廓擬合成封閉的貝茲筆劃(外圈與洞各一條),見 [`crate::trace`]。
-pub fn from_selection(sel: &Selection) -> Vec<PathStroke> {
-    sel.outline().iter().filter_map(|l| crate::trace::trace_loop(l)).collect()
+pub fn from_selection(sel: &Selection, o: &gimp_engine::command::TraceOptions) -> Vec<PathStroke> {
+    sel.outline().iter().filter_map(|l| crate::trace::trace_loop(l, o)).collect()
 }
 
 pub fn next_id(paths: &[gimp_engine::PathInfo]) -> gimp_engine::PathId {
