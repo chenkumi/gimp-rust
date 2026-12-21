@@ -94,3 +94,34 @@ fn erase_and_smooth_need_an_existing_warp() {
     drag(&s, (100.0, 100.0), (140.0, 100.0));
     assert_eq!(s.model().message.as_deref(), Some("No warp to smooth."));
 }
+
+#[test]
+fn the_stroke_options_decide_when_points_are_put_down() {
+    let changed = |s: &Session, before: &[u8]| flat(s).iter().zip(before).filter(|(a, b)| a != b).count();
+    // Neither stroke event: a press is refused.
+    let s = bar_session();
+    let before = flat(&s);
+    s.set_tool_option("stroke-during-motion", Value::Bool(false));
+    drag(&s, (100.0, 100.0), (140.0, 100.0));
+    enter(&s);
+    assert_eq!(flat(&s), before, "no stroke events selected");
+    // Periodically only, with Grow (Move is not timed while stroking during motion): the held press keeps stroking.
+    let hold = |ticks: u64| {
+        let s = bar_session();
+        let before = flat(&s);
+        s.set_tool_option("behavior", Value::String("grow".into()));
+        s.set_tool_option("stroke-during-motion", Value::Bool(false));
+        s.set_tool_option("stroke-periodically", Value::Bool(true));
+        s.set_tool_option("stroke-periodically-rate", Value::Float(100.0));
+        s.pointer_down(&RawPointer::mouse(100.0, 100.0, 1_000_000), Button::Primary);
+        // Rate 100 = 20 points a second: one every 50 ms.
+        for i in 0..=ticks {
+            s.tool_tick(i * 50);
+        }
+        s.pointer_up(&RawPointer::mouse(100.0, 100.0, 2_000_000), Button::Primary);
+        enter(&s);
+        changed(&s, &before)
+    };
+    let (few, many) = (hold(0), hold(10));
+    assert!(many > few, "the timer kept growing the area ({few} -> {many})");
+}

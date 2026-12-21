@@ -1722,6 +1722,13 @@ impl Session {
     }
 
     /// A modifier key went down or up (the tools that react, like Measure's orientation toggle, hear it).
+    /// The front end's clock for tools with a timer (Warp's periodic stroke).
+    pub fn tool_tick(&self, now_ms: u64) {
+        if self.0.host.lock().unwrap().tick(now_ms) {
+            self.sync_tool_state();
+        }
+    }
+
     pub fn modifier_changed(&self, changed: tool::ModKey, pressed: bool, mods: tool::Mods) {
         self.0.host.lock().unwrap().modifiers_changed(&tool::ModifierChange { mods, changed, pressed });
         self.sync_tool_state();

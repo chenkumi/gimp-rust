@@ -751,6 +751,10 @@ fn refresh_model() {
     }
     let s = session();
     s.pump();
+    thread_local! {
+        static CLOCK: Instant = Instant::now();
+    }
+    s.tool_tick(CLOCK.with(|c| c.elapsed().as_millis() as u64));
     // The documents in the background: their events (a task that finishes after the tab was switched away) still have
     // to be applied, and the Images panel redraws a thumbnail when any of them changed.
     let others: Vec<(u64, u64)> = ws

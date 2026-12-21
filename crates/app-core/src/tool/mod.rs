@@ -205,6 +205,12 @@ pub trait Tool: Send {
         ToolOutput::none()
     }
 
+    /// The front end's clock (milliseconds since it started), for tools that act on a timer while a press is held
+    /// (GIMP's `g_timeout_add`). Only called while the tool is `busy()`.
+    fn tick(&mut self, _now_ms: u64, _env: &ToolEnv) -> ToolOutput {
+        ToolOutput::none()
+    }
+
     fn key(&mut self, _e: &KeyEvent, _env: &ToolEnv) -> ToolOutput {
         ToolOutput::none()
     }

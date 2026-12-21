@@ -7,8 +7,12 @@
 //! behavior Move, size 40, hardness 50, strength 50, stroke spacing 10, interpolation cubic). The displacement map and the
 //! stroke algorithm are `gimp_engine::warp` (`gegl:warp`); committing is `Command::Warp` (`gegl:map-relative`).
 //!
-//! Not aligned: no "stroke during motion off", "periodic stroke" and "animate" options (the stroke always follows the
-//! cursor and the commit has no frames); no real-time preview option (the preview is always updated while dragging);
+//! The Stroke options are GIMP's: `stroke-during-motion` (a point per step of cursor travel), `stroke-periodically` with
+//! `stroke-periodically-rate` (a point at the last stepped position every `1000 / (20 * rate / 100)` ms, via `Tool::tick`;
+//! not with Move while stroking during motion, as in `gimp_warp_tool_start_stroke_timer`); with neither, a press is refused
+//! ("No stroke events selected.").
+//!
+//! Not aligned: no "animate" (Create Animation) and no abyss policy (only None); no real-time preview option (the preview is always updated while dragging);
 //! "high quality preview" off draws the preview with nearest sampling, on with the chosen interpolation, as
 //! `gimp_warp_tool_update_stroke` does; the map of a layer that is not inside the selection is not extended (GIMP too).
 
@@ -57,6 +61,9 @@ pub fn warp_info() -> ToolInfo {
             spec("stroke-spacing", "Spacing", ParamType::Float, Value::Float(10.0), Some((1.0, 100.0)), OptionWidget::Slider),
             spec("interpolation", "Interpolation", ParamType::String, Value::String("cubic".into()), None, OptionWidget::Choice(interpolations.iter().map(|(v, l)| choice(v, l)).collect())),
             spec("high-quality-preview", "High quality preview", ParamType::Bool, Value::Bool(false), None, OptionWidget::Checkbox),
+            ToolOptionSpec { group: "Stroke".into(), ..spec("stroke-during-motion", "During motion", ParamType::Bool, Value::Bool(true), None, OptionWidget::Checkbox) },
+            ToolOptionSpec { group: "Stroke".into(), ..spec("stroke-periodically", "Periodically", ParamType::Bool, Value::Bool(false), None, OptionWidget::Checkbox) },
+            ToolOptionSpec { group: "Stroke".into(), ..spec("stroke-periodically-rate", "Rate", ParamType::Float, Value::Float(50.0), Some((0.0, 100.0)), OptionWidget::Slider) },
         ],
         traits: ToolTraits {
             on_dirty: [DirtyKind::ImageSize, DirtyKind::ImageStructure, DirtyKind::LayerPixels, DirtyKind::ActiveLayer]
@@ -116,7 +123,11 @@ struct Session {
 struct Drag {
     stroke: WarpStroke,
     last: (f32, f32),
+    /// `wt->last_pos`: where the last point was (or would be) put.
+    last_pos: (f32, f32),
     total: f64,
+    /// The clock of the previous periodic point (`None` until the first tick after the press).
+    timer: Option<u64>,
 }
 
 pub struct WarpTool {
@@ -169,6 +180,8 @@ impl WarpTool {
             Some("The selected item's pixels are locked.")
         } else if !layer.visible {
             Some("The selected item is not visible.")
+        } else if !env.options.bool("stroke-during-motion").unwrap_or(true) && !env.options.bool("stroke-periodically").unwrap_or(false) {
+            Some("No stroke events selected.")
         } else {
             None
         }
@@ -229,7 +242,7 @@ impl Tool for WarpTool {
                 s.redo.clear();
                 let mut stroke = WarpStroke::new(p);
                 s.map.stroke(&mut stroke, &[(at.0 as f64 - s.offset.x as f64, at.1 as f64 - s.offset.y as f64)]);
-                self.drag = Some(Drag { stroke, last: at, total: 0.0 });
+                self.drag = Some(Drag { stroke, last: at, last_pos: at, total: 0.0, timer: None });
                 ToolOutput { cursor: Some(CursorHint::Brush), ..Default::default() }
             }
             PointerPhase::Move => {
@@ -244,7 +257,11 @@ impl Tool for WarpTool {
                     from = (from.0 + (at.0 - from.0) * k, from.1 + (at.1 - from.1) * k);
                     dist -= diff;
                     drag.total = 0.0;
+                    drag.last_pos = from;
                     points.push((from.0 as f64 - s.offset.x as f64, from.1 as f64 - s.offset.y as f64));
+                }
+                if env.options.bool("stroke-during-motion") == Some(false) {
+                    points.clear();
                 }
                 drag.total += dist;
                 drag.last = at;
@@ -279,6 +296,27 @@ impl Tool for WarpTool {
             out.actions.push(self.preview(env));
         }
         out
+    }
+
+    /// `gimp_warp_tool_stroke_timer`: a point at the last stepped position every `1000 / fps` ms.
+    fn tick(&mut self, now_ms: u64, env: &ToolEnv) -> ToolOutput {
+        let (Some(drag), Some(s)) = (self.drag.as_mut(), self.session.as_mut()) else { return ToolOutput::none() };
+        let rate = env.options.float("stroke-periodically-rate").unwrap_or(50.0);
+        let during_motion = env.options.bool("stroke-during-motion").unwrap_or(true);
+        let move_only = matches!(env.options.get("behavior"), Some(Value::String(b)) if b == "move" ) && during_motion;
+        if env.options.bool("stroke-periodically") != Some(true) || rate <= 0.0 || move_only {
+            return ToolOutput::none();
+        }
+        let interval = (1000.0 / (20.0 * rate / 100.0)) as u64;
+        let last = *drag.timer.get_or_insert(now_ms);
+        if now_ms < last + interval {
+            return ToolOutput::none();
+        }
+        drag.timer = Some(now_ms);
+        let p = (drag.last_pos.0 as f64 - s.offset.x as f64, drag.last_pos.1 as f64 - s.offset.y as f64);
+        s.map.stroke(&mut drag.stroke, &[p]);
+        let _ = (drag, s);
+        ToolOutput::action(self.preview(env))
     }
 
     fn key(&mut self, e: &KeyEvent, env: &ToolEnv) -> ToolOutput {

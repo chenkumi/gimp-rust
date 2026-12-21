@@ -745,6 +745,15 @@ impl ToolHost {
         self.call(|t, env| t.command(name, env));
     }
 
+    /// Drives the timers of the active tool; true when the tool is mid-interaction (so the caller may want to call again).
+    pub fn tick(&mut self, now_ms: u64) -> bool {
+        if !self.active.as_ref().is_some_and(|a| a.tool.busy()) {
+            return false;
+        }
+        self.call(|t, env| t.tick(now_ms, env));
+        true
+    }
+
     pub fn modifiers_changed(&mut self, c: &ModifierChange) {
         self.call(|t, env| t.modifiers_changed(c, env));
     }
