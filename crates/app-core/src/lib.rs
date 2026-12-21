@@ -60,6 +60,46 @@ pub struct LayerRow {
     pub floating: bool,
     /// The content of a text layer.
     pub text: Option<Arc<gimp_engine::TextParams>>,
+    /// Layer group: the rows that follow it with a larger `depth` are its children (pre-order, top to bottom).
+    pub group: bool,
+    /// Nesting depth (0 = top level) and the group the layer is in.
+    pub depth: u32,
+    pub parent: Option<LayerId>,
+}
+
+impl LayerRow {
+    /// The rows of the document's layer tree in pre-order (a group, then its children), as the layers panel lists them.
+    pub fn rows_of(info: &gimp_engine::DocumentInfo) -> Vec<LayerRow> {
+        fn walk(layers: &[gimp_engine::LayerInfo], active: Option<LayerId>, depth: u32, parent: Option<LayerId>, out: &mut Vec<LayerRow>) {
+            for l in layers {
+                out.push(LayerRow {
+                    id: l.id,
+                    name: l.name.clone(),
+                    visible: l.visible,
+                    opacity: l.opacity,
+                    blend: l.blend,
+                    active: active == Some(l.id),
+                    locked: l.locked,
+                    offset: l.offset,
+                    size: l.size,
+                    has_alpha: l.has_alpha,
+                    has_mask: l.has_mask,
+                    mask_show: l.mask_show,
+                    mask_edit: l.mask_edit,
+                    mask_apply: l.mask_apply,
+                    floating: l.floating,
+                    text: l.text.clone(),
+                    group: l.kind == LayerKind::Group,
+                    depth,
+                    parent,
+                });
+                walk(&l.children, active, depth + 1, Some(l.id), out);
+            }
+        }
+        let mut out = Vec::new();
+        walk(&info.layers, info.active_layer, 0, None, &mut out);
+        out
+    }
 }
 
 /// Which layer mask switch `Intent::ToggleMask` flips.
@@ -253,6 +293,10 @@ pub enum Intent {
     SetOpacity(LayerId, f32),
     SetBlend(LayerId, gimp_engine::BlendMode),
     AddLayer,
+    /// Layer > New Layer Group.
+    AddLayerGroup,
+    /// Layer > Merge Layer Group (the active layer must be a group).
+    MergeGroup,
     RemoveLayer(LayerId),
     DuplicateLayer(LayerId),
     /// Gaussian blur on the active layer, runs as a background task.
@@ -436,6 +480,8 @@ impl Intent {
             Intent::SetBlend(..) => "set-blend",
             Intent::SetOpacity(..) => "set-opacity",
             Intent::AddLayer => "add-layer",
+            Intent::AddLayerGroup => "add-layer-group",
+            Intent::MergeGroup => "merge-group",
             Intent::RemoveLayer(_) => "remove-layer",
             Intent::DuplicateLayer(_) => "duplicate-layer",
             Intent::Blur => "blur (background task)",
@@ -950,28 +996,7 @@ impl Session {
         let next = Model {
             serial: m.serial,
             doc_name: info.name.clone(),
-            layers: info
-                .layers
-                .iter()
-                .map(|l| LayerRow {
-                    id: l.id,
-                    name: l.name.clone(),
-                    visible: l.visible,
-                    opacity: l.opacity,
-                    blend: l.blend,
-                    active: info.active_layer == Some(l.id),
-                    locked: l.locked,
-                    offset: l.offset,
-                    size: l.size,
-                    has_alpha: l.has_alpha,
-                    has_mask: l.has_mask,
-                    mask_show: l.mask_show,
-                    mask_edit: l.mask_edit,
-                    mask_apply: l.mask_apply,
-                    floating: l.floating,
-                    text: l.text.clone(),
-                })
-                .collect(),
+            layers: LayerRow::rows_of(&info),
             channels: info
                 .channels
                 .iter()
@@ -1855,12 +1880,23 @@ impl Session {
             Intent::SetOpacity(layer, v) => {
                 sync(Command::SetLayer { doc, layer, patch: LayerPatch { opacity: Some(v), ..Default::default() } })
             }
-            Intent::AddLayer => sync(Command::AddLayer {
-                doc,
-                name: format!("Layer {}", m.layers.len() + 1),
-                kind: LayerKind::Raster,
-                at: LayerPosition::Top,
-            }),
+            Intent::AddLayer | Intent::AddLayerGroup => {
+                let group = matches!(intent, Intent::AddLayerGroup);
+                // `gimp_item_tree_get_insert_pos` with the active parent: into the active group (at its top), above the
+                // active layer when that is inside a group. At the top level the new layer goes above everything
+                // (GIMP puts it above the active layer; this app has always put it on top).
+                let at = match m.layers.iter().find(|l| l.active) {
+                    Some(l) if l.group => LayerPosition::IntoGroup(l.id),
+                    Some(l) if l.parent.is_some() => LayerPosition::Above(l.id),
+                    _ => LayerPosition::Top,
+                };
+                let name = if group { format!("Layer Group {}", m.layers.iter().filter(|l| l.group).count() + 1) } else { format!("Layer {}", m.layers.len() + 1) };
+                sync(Command::AddLayer { doc, name, kind: if group { LayerKind::Group } else { LayerKind::Raster }, at })
+            }
+            Intent::MergeGroup => {
+                let Some(layer) = active else { return };
+                self.host().edit("Merge Layer Group", Command::MergeGroup { doc, layer });
+            }
             Intent::RemoveLayer(layer) => sync(Command::RemoveLayer { doc, layer }),
             Intent::DuplicateLayer(layer) => sync(Command::DuplicateLayer { doc, layer }),
             // Queued behind whatever is still running, so they apply to what the user saw them follow.
@@ -1927,13 +1963,16 @@ impl Session {
             }
             Intent::RaiseLayer | Intent::LowerLayer | Intent::LayerToTop | Intent::LayerToBottom => {
                 let Some(layer) = active else { return };
-                let Some(i) = m.layers.iter().position(|l| l.id == layer) else { return };
-                let last = m.layers.len() - 1;
+                // Layers only move among their siblings (the layers in the same group).
+                let Some(me) = m.layers.iter().find(|l| l.id == layer) else { return };
+                let siblings: Vec<LayerId> = m.layers.iter().filter(|l| l.parent == me.parent).map(|l| l.id).collect();
+                let Some(i) = siblings.iter().position(|&id| id == layer) else { return };
+                let last = siblings.len() - 1;
                 let to = match intent {
-                    Intent::RaiseLayer if i > 0 => LayerPosition::Above(m.layers[i - 1].id),
-                    Intent::LowerLayer if i < last => LayerPosition::Below(m.layers[i + 1].id),
-                    Intent::LayerToTop if i > 0 => LayerPosition::Top,
-                    Intent::LayerToBottom if i < last => LayerPosition::Below(m.layers[last].id),
+                    Intent::RaiseLayer if i > 0 => LayerPosition::Above(siblings[i - 1]),
+                    Intent::LowerLayer if i < last => LayerPosition::Below(siblings[i + 1]),
+                    Intent::LayerToTop if i > 0 => LayerPosition::Above(siblings[0]),
+                    Intent::LayerToBottom if i < last => LayerPosition::Below(siblings[last]),
                     _ => return, // already as far as it goes
                 };
                 self.host().edit("Move Layer", Command::MoveLayer { doc, layer, to });

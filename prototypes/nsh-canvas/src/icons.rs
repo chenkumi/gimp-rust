@@ -34,6 +34,7 @@ fn body(name: &str) -> &'static str {
         "plus" => r#"<path d="M12 5v14M5 12h14"/>"#,
         "minus" => r#"<path d="M5 12h14"/>"#,
         "duplicate" => r#"<rect x="8" y="8" width="12" height="12"/><path d="M16 8V4H4v12h4"/>"#,
+        "folder" => r#"<path d="M3 6h7l2 2h9v11H3z"/>"#,
         "chevron-right" => r#"<path d="M9 6l6 6-6 6"/>"#,
         "triangle" => r#"<path d="M4 4h16L12 20z" fill="currentColor"/>"#,
         "export" => r#"<path d="M12 15V4M8 8l4-4 4 4M5 14v6h14v-6"/>"#,

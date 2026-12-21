@@ -450,6 +450,8 @@ pub enum Command {
     DuplicateLayer { doc: DocId, layer: LayerId },
     MoveLayer { doc: DocId, layer: LayerId, to: LayerPosition },
     MergeDown { doc: DocId, layer: LayerId },
+    /// Layer > Merge Layer Group:群組換成一個普通圖層。
+    MergeGroup { doc: DocId, layer: LayerId },
     SetLayer { doc: DocId, layer: LayerId, patch: LayerPatch },
     SetActiveLayer { doc: DocId, layer: LayerId },
     /// 選一個通道當編輯目標(`None` = 回到圖層);筆刷與填色畫在通道上。

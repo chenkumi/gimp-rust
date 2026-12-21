@@ -9,6 +9,7 @@ mod colormgmt;
 mod brush;
 mod interpolate;
 mod bucket;
+mod group;
 mod text;
 mod gradient;
 mod flip;
@@ -48,7 +49,7 @@ const MAX_READ_BYTES: usize = 256 << 20;
 use gimp_engine::command::{CommandOutcome, ProcedureCall};
 use gimp_engine::Rgba;
 use gimp_engine::engine::{FormatInfo, RecoverableDocument};
-use gimp_engine::extension::{LoadedContent, LoadedImage, LossKind, LossWarning, PixelBuffer, SaveInput};
+use gimp_engine::extension::{LoadedContent, LoadedImage, LoadedLayer, LossKind, LossWarning, PixelBuffer, SaveInput};
 use gimp_engine::model::DocumentSnapshot;
 use gimp_engine::render::{DisplayFormat, RenderBatch, RenderRequest, TileVersion};
 use gimp_engine::undo::HistoryStep;
@@ -262,7 +263,9 @@ impl MemEngine {
                         let core = slot.core.lock().unwrap();
                         (core.state().clone(), core.revision)
                     };
-                    return Ok(t.render(&committed, revision, request, known));
+                    if !committed.has_groups() {
+                        return Ok(t.render(&committed, revision, request, known));
+                    }
                 }
             }
         }
@@ -289,7 +292,8 @@ impl MemEngine {
                 let core = slot.core.lock().unwrap();
                 (core.state().clone(), core.revision)
             };
-            if committed.format.precision == gimp_engine::Precision::U8 && preview::only_offsets_differ(&committed, &p.state) {
+            // 有群組時不走這條捷徑:群組的投影圖層不能以(圖層, 層級)為鍵重用。
+            if committed.format.precision == gimp_engine::Precision::U8 && !committed.has_groups() && preview::only_offsets_differ(&committed, &p.state) {
                 let state = p.state.clone();
                 return Ok(Some(p.moving.render(&state, revision, request, known)));
             }
@@ -818,7 +822,7 @@ impl Inner {
                         None => Ok(flatten(&st)),
                         Some(id) => {
                             let l = st.layer(id).ok_or(EngineError::LayerNotFound(doc, id))?;
-                            Ok(layer_pixels(l))
+                            Ok(layer_pixels(&group_or_layer(&st, l)))
                         }
                     }
                 };
@@ -852,7 +856,7 @@ impl Inner {
                         None => Ok(flatten(&st)),
                         Some(id) => {
                             let l = st.layer(id).ok_or(EngineError::LayerNotFound(doc, id))?;
-                            Ok(layer_pixels(l))
+                            Ok(layer_pixels(&group_or_layer(&st, l)))
                         }
                     }
                 };
@@ -953,7 +957,7 @@ impl Inner {
 fn doc_of(cmd: &Command) -> Option<DocId> {
     use Command::*;
     match cmd {
-        AddLayer { doc, .. } | RemoveLayer { doc, .. } | DuplicateLayer { doc, .. } | MoveLayer { doc, .. }
+        AddLayer { doc, .. } | RemoveLayer { doc, .. } | DuplicateLayer { doc, .. } | MoveLayer { doc, .. } | MergeGroup { doc, .. }
         | MergeDown { doc, .. } | SetLayer { doc, .. } | SetActiveLayer { doc, .. } | SetLayerMask { doc, .. } | ApplyLayerMask { doc, .. } | SetMaskState { doc, .. } | FillMask { doc, .. }
         | AddEffect { doc, .. } | SetEffect { doc, .. } | RemoveEffect { doc, .. } | MoveEffect { doc, .. }
         | MergeEffects { doc, .. } | Select { doc, .. } | ApplyFilter { doc, .. } | Transform { doc, .. } | Flip { doc, .. } | FloatSelection { doc, .. } | Paste { doc, .. } | Copy { doc, .. } | AnchorFloating { doc } | FloatingToLayer { doc } | CancelFloating { doc } | BucketFill { doc, .. } | Gradient { doc, .. } | AddTextLayer { doc, .. } | SetText { doc, .. } | PatternFill { doc, .. } | StrokeSelection { doc, .. } | AddSamplePoint { doc, .. } | MoveSamplePoint { doc, .. } | RemoveSamplePoint { doc, .. } | SetSamplePointMode { doc, .. } | EditPath { doc, .. } | SetActivePath { doc, .. } | SetPathVisible { doc, .. } | DeletePath { doc, .. } | RenamePath { doc, .. } | DuplicatePath { doc, .. } | SelectionToPath { doc } | FillPath { doc, .. } | StrokePath { doc, .. } | SaveSelectionToChannel { doc } | SetActiveChannel { doc, .. } | SetChannelProps { doc, .. } | FillChannel { doc, .. } | SetQuickMask { doc, .. } | SetQuickMaskInverted { doc, .. } | DeleteChannel { doc, .. } | RenameChannel { doc, .. } | DuplicateChannel { doc, .. }
@@ -1021,12 +1025,26 @@ pub(crate) fn px8(p: &[u8], raw: bool) -> [u8; 4] {
 }
 
 /// 存檔與匯出把每張圖層與整張圖攤成 RGBA8 緩衝區,位元組數用 `u32` 計(XCF 的寫入端也是):放不下就先報錯。
+/// 圖層樹裡的圖層總數(群組與子層都算)。
+fn count_layers(layers: &[gimp_engine::LayerInfo]) -> usize {
+    layers.iter().map(|l| 1 + count_layers(&l.children)).sum()
+}
+
 fn check_size_fits(info: &gimp_engine::model::DocumentInfo) -> Result<()> {
     let too_big = |s: Size| (s.w as u64) * (s.h as u64) * 16 > u32::MAX as u64;
     if too_big(info.size) || info.layers.iter().any(|l| too_big(l.size)) {
         return Err(EngineError::InvalidArgument { name: "size".into(), reason: "the image or a layer is too large to save or export".into() });
     }
     Ok(())
+}
+
+/// 存檔時圖層的像素:群組存它子層合成的結果(其他軟體當作圖層讀時看得到),其餘原樣。
+fn group_or_layer(st: &State, l: &Layer) -> Layer {
+    if l.kind != gimp_engine::LayerKind::Group {
+        return l.clone();
+    }
+    let i = st.index_of(l.id).expect("a listed layer");
+    st.project_group(i, st.subtree_len(i), true)
 }
 
 /// 圖層的完整像素,格式是圖層儲存的格式(RGBA8 或 RGBA16)。
@@ -1110,6 +1128,8 @@ pub(crate) fn flatten8(st: &State) -> PixelBuffer {
 
 /// 合成整張圖 → RGBA8 非預乘。
 fn flatten(st: &State) -> PixelBuffer {
+    let projected = st.projected();
+    let st = &*projected;
     if st.format.precision == gimp_engine::Precision::U16 {
         return flatten16(st);
     }
@@ -1165,15 +1185,40 @@ fn state_from_loaded(img: LoadedImage) -> Result<State> {
         resolution: img.resolution.unwrap_or_default(),
         unit: img.unit.unwrap_or_default(),
     };
-    let mut active = None;
-    for (i, l) in img.layers.into_iter().enumerate() {
+    let (mut active, mut next) = (None, 1u64);
+    add_loaded(&mut st, img.layers, None, &mut next, &mut active)?;
+    st.refresh_groups();
+    st.active = active.or_else(|| st.layers.first().map(|l| l.id));
+    Ok(st)
+}
+
+/// 把載入的圖層樹依前序加進 `st`(群組在前、子層在後),ID 依序編號。
+fn add_loaded(st: &mut State, layers: Vec<LoadedLayer>, parent: Option<LayerId>, next: &mut u64, active: &mut Option<LayerId>) -> Result<()> {
+    for l in layers {
+        let id = LayerId(*next);
+        *next += 1;
         if l.active && active.is_none() {
-            active = Some(LayerId(i as u64 + 1));
+            *active = Some(id);
         }
-        let LoadedContent::Raster(buf) = l.content else {
-            return Err(EngineError::NotAllowed("the in-memory engine only supports raster layers".into()));
+        let buf = match l.content {
+            LoadedContent::Raster(buf) => buf,
+            LoadedContent::Group(children) => {
+                group::check_supported(st)?;
+                let mut g = Layer::new(id, l.name, Size { w: 0, h: 0 }).with_format(st.format, st.light());
+                g.kind = gimp_engine::LayerKind::Group;
+                g.visible = l.visible;
+                g.locked = l.locked;
+                g.opacity = l.opacity;
+                g.blend = l.blend as BlendMode;
+                g.parent = parent;
+                st.layers.push(g);
+                add_loaded(st, children, Some(id), next, active)?;
+                continue;
+            }
+            _ => return Err(EngineError::NotAllowed("the in-memory engine only supports raster layers and layer groups".into())),
         };
-        let mut layer = Layer::new(LayerId(i as u64 + 1), l.name, buf.size).with_format(st.format, st.light());
+        let mut layer = Layer::new(id, l.name, buf.size).with_format(st.format, st.light());
+        layer.parent = parent;
         layer.has_alpha = l.has_alpha;
         layer.visible = l.visible;
         layer.locked = l.locked;
@@ -1214,8 +1259,7 @@ fn state_from_loaded(img: LoadedImage) -> Result<State> {
         }
         st.layers.push(layer);
     }
-    st.active = active.or_else(|| st.layers.first().map(|l| l.id));
-    Ok(st)
+    Ok(())
 }
 
 // ───────────────────────── 交易 ─────────────────────────
@@ -1631,7 +1675,7 @@ impl Engine for MemEngine {
         let info = self.document(doc)?;
         let mut w = Vec::new();
         let mut warn = |kind, detail: &str| w.push(LossWarning { kind, detail: detail.into() });
-        if info.layers.len() > 1 && !caps.layers {
+        if count_layers(&info.layers) > 1 && !caps.layers {
             warn(LossKind::LayersFlattened, "multiple layers will be flattened into one image");
         }
         if info.layers.iter().any(|l| l.blend != BlendMode::Normal) && !caps.blend_modes {

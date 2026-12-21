@@ -123,12 +123,9 @@ impl Work {
     }
 
     pub(crate) fn insert_at(&mut self, layer: Layer, at: LayerPosition, doc: DocId) -> Result<()> {
-        let idx = match at {
-            LayerPosition::Top => 0,
-            LayerPosition::Above(id) => self.state.index_of(id).ok_or(EngineError::LayerNotFound(doc, id))?,
-            LayerPosition::Below(id) => self.state.index_of(id).ok_or(EngineError::LayerNotFound(doc, id))? + 1,
-            LayerPosition::IntoGroup(_) => return Err(EngineError::NotAllowed("group layers are not implemented".into())),
-        };
+        let (idx, parent) = self.state.slot_for(at, doc)?;
+        let mut layer = layer;
+        layer.parent = parent;
         self.state.layers.insert(idx, layer);
         Ok(())
     }
@@ -225,6 +222,7 @@ pub fn label_of(cmd: &Command) -> String {
         Command::RemoveLayer { .. } => "Remove Layer",
         Command::DuplicateLayer { .. } => "Duplicate Layer",
         Command::MoveLayer { .. } => "Move Layer",
+        Command::MergeGroup { .. } => "Merge Layer Group",
         Command::MergeDown { .. } => "Merge Down",
         Command::ResizeLayer { .. } => "Resize Layer",
         Command::FlattenImage { .. } => "Flatten Image",
@@ -324,6 +322,7 @@ fn supports_16_bit(cmd: &Command) -> bool {
         | Command::RemoveLayer { .. }
         | Command::DuplicateLayer { .. }
         | Command::MoveLayer { .. }
+        | Command::MergeGroup { .. }
         | Command::SetLayer { .. }
         | Command::SetActiveLayer { .. }
         | Command::SetActiveChannel { .. }
@@ -488,7 +487,15 @@ fn may_leave_transparency(cmd: &Command) -> bool {
 pub fn apply(work: &mut Work, cmd: Command, env: &Env<'_>) -> Result<CommandOutcome> {
     let watch = may_leave_transparency(&cmd) && work.state.layers.iter().any(|l| !l.has_alpha);
     let before: Vec<(LayerId, u64)> = if watch { work.state.layers.iter().filter(|l| !l.has_alpha).map(|l| (l.id, l.generation)).collect() } else { Vec::new() };
+    if let Some(id) = crate::group::pixel_target(&cmd) {
+        if work.state.layer(id).is_some_and(|l| l.kind == LayerKind::Group) {
+            return Err(EngineError::NotAllowed("a layer group has no pixels of its own".into()));
+        }
+    }
     let out = apply_inner(work, cmd, env)?;
+    if work.state.has_groups() {
+        work.state.refresh_groups();
+    }
     for (id, generation) in before {
         let Some(l) = work.state.layer(id) else { continue };
         if l.generation != generation && !l.has_alpha {
@@ -511,10 +518,15 @@ fn apply_inner(work: &mut Work, cmd: Command, env: &Env<'_>) -> Result<CommandOu
     let mut out = CommandOutcome::default();
     match cmd {
         Command::AddLayer { name, kind, at, .. } => {
-            if kind != LayerKind::Raster {
-                return Err(EngineError::NotAllowed("only raster layers are implemented".into()));
+            if !matches!(kind, LayerKind::Raster | LayerKind::Group) {
+                return Err(EngineError::NotAllowed("only raster layers and layer groups can be added this way".into()));
             }
-            let layer = Layer::new(work.new_layer_id(), name, work.state.size).with_format(work.state.format, work.state.light());
+            let mut layer = Layer::new(work.new_layer_id(), name, work.state.size).with_format(work.state.format, work.state.light());
+            if kind == LayerKind::Group {
+                crate::group::check_supported(&work.state)?;
+                layer.kind = LayerKind::Group;
+                layer.size = Size { w: 0, h: 0 };
+            }
             out.created_layers.push(layer.id);
             work.state.active = Some(layer.id);
             work.insert_at(layer, at, env.doc)?;
@@ -563,36 +575,39 @@ fn apply_inner(work: &mut Work, cmd: Command, env: &Env<'_>) -> Result<CommandOu
             work.mark_structure();
         }
         Command::RemoveLayer { layer, .. } => {
-            let idx = work.state.index_of(layer).ok_or(EngineError::LayerNotFound(env.doc, layer))?;
-            let removed = work.state.layers.remove(idx);
-            crate::float::detach_from(&mut work.state, layer);
-            if work.state.active == Some(layer) {
-                work.state.active = work.state.layers.first().map(|l| l.id);
-            }
-            work.mark_dirty(removed.doc_rect());
+            crate::group::remove_layer(work, layer, env.doc)?;
             work.mark_structure();
         }
         Command::DuplicateLayer { layer, .. } => {
-            let idx = work.state.index_of(layer).ok_or(EngineError::LayerNotFound(env.doc, layer))?;
-            let mut copy = work.state.layers[idx].clone(); // 分塊以 Arc 共享,幾乎不花記憶體
-            copy.id = work.new_layer_id();
-            copy.floating_of = None;
-            copy.float_origin = None;
-            copy.name = format!("{} copy", copy.name);
-            out.created_layers.push(copy.id);
-            work.mark_dirty(copy.doc_rect());
-            work.state.layers.insert(idx, copy);
+            crate::group::duplicate_layer(work, layer, env.doc, &mut out)?;
             work.mark_structure();
         }
         Command::MoveLayer { layer, to, .. } => {
-            let idx = work.state.index_of(layer).ok_or(EngineError::LayerNotFound(env.doc, layer))?;
-            let l = work.state.layers.remove(idx);
-            let rect = l.doc_rect();
-            work.insert_at(l, to, env.doc)?;
-            work.mark_dirty(rect);
+            crate::group::move_layer(work, layer, to, env.doc)?;
             work.mark_structure();
         }
-        Command::SetLayer { layer, patch, .. } => {
+        Command::MergeGroup { layer, .. } => {
+            crate::group::merge_group(work, layer, env.doc, &mut out)?;
+            work.mark_structure();
+        }
+        Command::SetLayer { layer, mut patch, .. } => {
+            // 群組的位置由子層決定:移動群組 = 把所有後代平移同樣的距離。
+            let group = work.state.layer(layer).filter(|l| l.kind == LayerKind::Group).map(|l| l.offset);
+            if let (Some(from), Some(to)) = (group, patch.offset.filter(|_| group.is_some())) {
+                patch.offset = None;
+                let idx = work.state.index_of(layer).expect("found above");
+                let n = work.state.subtree_len(idx);
+                let (dx, dy) = (to.x - from.x, to.y - from.y);
+                for i in idx + 1..idx + n {
+                    let id = work.state.layers[i].id;
+                    let before = work.state.layers[i].doc_rect();
+                    let l = work.state.layer_mut(id).expect("listed");
+                    l.offset = Point { x: l.offset.x + dx, y: l.offset.y + dy };
+                    let after = l.doc_rect();
+                    work.mark_dirty(before);
+                    work.mark_dirty(after);
+                }
+            }
             let l = work.state.layer_mut(layer).ok_or(EngineError::LayerNotFound(env.doc, layer))?;
             let before = l.doc_rect();
             if let Some(v) = patch.name {

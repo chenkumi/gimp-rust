@@ -77,6 +77,8 @@ pub struct Layer {
     pub mask: Option<LayerMask>,
     /// 文字圖層的內容(`kind == Text`),見 `text.rs`。
     pub text: Option<Arc<gimp_engine::TextParams>>,
+    /// 所在的群組(`kind == Group` 的圖層)。`State.layers` 是依樹狀前序攤平的清單:群組後面緊接著它的所有後代,見 `group.rs`。
+    pub parent: Option<LayerId>,
 }
 
 /// 圖層遮罩:8 位元灰階,稀疏分塊(沒配置的分塊 = 0)。
@@ -158,6 +160,7 @@ impl Layer {
             float_origin: None,
             mask: None,
             text: None,
+            parent: None,
         }
     }
 
@@ -266,7 +269,7 @@ impl State {
             icc_profile: self.icc_profile.clone(),
             simulation: Default::default(),
             blend_space: self.blend_space,
-            layers: self.layers.iter().map(Layer::info).collect(),
+            layers: self.layer_tree(),
             channels: self.channels.iter().map(crate::channel::Channel::info).collect(),
             active_channel: self.active_channel,
             quick_mask: self.quick_mask,

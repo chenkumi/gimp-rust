@@ -30,6 +30,14 @@ fn check_supported(st: &State) -> Result<()> {
     Ok(())
 }
 
+/// 合併(向下、可見圖層)與開啟為圖層還不認得群組,有群組時直接拒絕,不默默攤平。
+fn no_groups(st: &State) -> Result<()> {
+    if st.has_groups() {
+        return Err(EngineError::NotAllowed("this operation is not available with layer groups yet; merge or flatten the groups first".into()));
+    }
+    Ok(())
+}
+
 /// 把 `ids`(由下到上)合成進 `rect`(文件座標)大小的新圖層;`backdrop` 是墊在最底的不透明顏色。
 /// 新圖層取 `name`、位移 `rect` 左上角、不透明度 100%、Normal、可見。
 fn compose(st: &State, ids: &[LayerId], rect: Rect, backdrop: Option<Rgba>, name: String, id: LayerId) -> Layer {
@@ -63,6 +71,7 @@ fn compose(st: &State, ids: &[LayerId], rect: Rect, backdrop: Option<Rgba>, name
 /// Layer > Merge Down。
 pub fn merge_down(work: &mut Work, doc: DocId, layer: LayerId, out: &mut CommandOutcome) -> Result<()> {
     check_supported(&work.state)?;
+    no_groups(&work.state)?;
     let st = &work.state;
     let top_idx = st.index_of(layer).ok_or(EngineError::LayerNotFound(doc, layer))?;
     let top = &st.layers[top_idx];
@@ -99,6 +108,7 @@ pub fn merge_down(work: &mut Work, doc: DocId, layer: LayerId, out: &mut Command
 /// 在下方還有圖層時看起來會算到更下面;這裡採「原位」,未與 GIMP 實測核對。
 pub fn merge_visible(work: &mut Work, merge: MergeType, discard_invisible: bool, out: &mut CommandOutcome) -> Result<()> {
     check_supported(&work.state)?;
+    no_groups(&work.state)?;
     let st = &work.state;
     let visible: Vec<&Layer> = st.layers.iter().rev().filter(|l| l.visible && l.floating_of.is_none()).collect();
     let Some(bottom) = visible.first() else {
@@ -163,6 +173,11 @@ pub fn remove_alpha(work: &mut Work, doc: DocId, layer: LayerId) -> Result<()> {
 /// Image > Flatten Image。
 pub fn flatten_image(work: &mut Work, background: Rgba, out: &mut CommandOutcome) -> Result<()> {
     check_supported(&work.state)?;
+    // 群組先各自合成成一個圖層(整平之後本來就沒有結構了)。
+    if work.state.has_groups() {
+        let layers = work.state.projected().into_owned().layers;
+        work.state.layers = layers;
+    }
     let st = &work.state;
     // 由下到上的可見圖層(浮動選取呼叫端已先錨定)。
     let visible: Vec<&Layer> = st.layers.iter().rev().filter(|l| l.visible && l.floating_of.is_none()).collect();
@@ -188,6 +203,7 @@ pub fn flatten_image(work: &mut Work, background: Rgba, out: &mut CommandOutcome
 /// File > Open as Layers:`src` 是剛載入的檔案;它的圖層(格式必須與影像相同)置中後放在 `at`。
 pub fn import_layers(work: &mut Work, doc: DocId, src: State, at: LayerPosition, out: &mut CommandOutcome) -> Result<()> {
     check_supported(&work.state)?;
+    no_groups(&src)?;
     if src.format != work.state.format || src.light().raw() != work.state.light().raw() {
         return Err(EngineError::NotAllowed("the file's pixel format or color space differs from the image's; converting is not implemented".into()));
     }

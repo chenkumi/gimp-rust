@@ -58,28 +58,7 @@ impl EnvSource for EngineEnvSource {
             revision: info.revision.0,
             doc_size: info.size,
             active_layer: info.active_layer,
-            layers: info
-                .layers
-                .iter()
-                .map(|l| LayerRow {
-                    id: l.id,
-                    name: l.name.clone(),
-                    visible: l.visible,
-                    opacity: l.opacity,
-                    blend: l.blend,
-                    active: Some(l.id) == info.active_layer,
-                    locked: l.locked,
-                    offset: l.offset,
-                    size: l.size,
-                    has_alpha: l.has_alpha,
-                    has_mask: l.has_mask,
-                    mask_show: l.mask_show,
-                    mask_edit: l.mask_edit,
-                    mask_apply: l.mask_apply,
-                    floating: l.floating,
-                    text: l.text.clone(),
-                })
-                .collect(),
+            layers: LayerRow::rows_of(&info),
             selection_bounds: info.selection_bounds,
             selection_gen: self.selection_gen.load(std::sync::atomic::Ordering::SeqCst),
             path: info.active_path.and_then(|id| info.paths.iter().find(|p| p.id == id)).cloned(),

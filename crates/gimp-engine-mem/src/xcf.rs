@@ -91,6 +91,8 @@ fn intent_byte(i: gimp_engine::RenderingIntent) -> u8 {
 const PROP_UNIT: u32 = 22;
 const PROP_USER_UNIT: u32 = 24;
 const PROP_GROUP_ITEM: u32 = 29;
+const PROP_ITEM_PATH: u32 = 30;
+const PROP_GROUP_ITEM_FLAGS: u32 = 31;
 const PROP_FLOAT_OPACITY: u32 = 33;
 const PROP_LOCK_CONTENT: u32 = 28;
 const PROP_BLEND_SPACE: u32 = 37;
@@ -285,7 +287,24 @@ fn mask_bytes(data: &[u8], precision: gimp_engine::Precision) -> (Vec<u8>, u32) 
     }
 }
 
-fn write_layer(o: &mut Out, l: &gimp_engine::LayerInfo, rgba: &PixelBuffer, mask: Option<(Vec<u8>, u32)>, active: bool, perceptual: bool, gray: bool, sample: usize) -> Result<()> {
+/// 圖層在樹裡的位置:從最上層起每一層在同層圖層裡的索引(`gimp_item_get_path`);`group` 是群組圖層。
+struct Place {
+    path: Vec<u32>,
+    group: bool,
+}
+
+/// 依前序(群組在前、子層在後)攤平圖層樹;檔案裡的圖層就是這個順序(`gimp_image_get_layer_list`)。
+fn walk<'a>(layers: &'a [gimp_engine::LayerInfo], path: &mut Vec<u32>, out: &mut Vec<(&'a gimp_engine::LayerInfo, Place)>) {
+    for (i, l) in layers.iter().enumerate() {
+        path.push(i as u32);
+        let group = l.kind == gimp_engine::LayerKind::Group;
+        out.push((l, Place { path: path.clone(), group }));
+        walk(&l.children, path, out);
+        path.pop();
+    }
+}
+
+fn write_layer(o: &mut Out, l: &gimp_engine::LayerInfo, rgba: &PixelBuffer, mask: Option<(Vec<u8>, u32)>, active: bool, place: &Place, perceptual: bool, gray: bool, sample: usize) -> Result<()> {
     let (w, h) = (l.size.w, l.size.h);
     let stored = 4 * sample;
     if rgba.size != l.size || rgba.data.len() != (w * h) as usize * stored {
@@ -302,6 +321,15 @@ fn write_layer(o: &mut Out, l: &gimp_engine::LayerInfo, rgba: &PixelBuffer, mask
     });
     o.string(&l.name);
     // `xcf_save_layer_props`
+    if place.group {
+        o.prop(PROP_GROUP_ITEM, &[]);
+    }
+    if place.path.len() > 1 {
+        o.prop(PROP_ITEM_PATH, &place.path.iter().flat_map(|i| i.to_be_bytes()).collect::<Vec<u8>>());
+    }
+    if place.group {
+        o.prop_u32(PROP_GROUP_ITEM_FLAGS, 0);
+    }
     if active {
         o.prop(PROP_ACTIVE_LAYER, &[]);
     }
@@ -569,16 +597,32 @@ impl FileFormat for XcfFormat {
         o.prop(PROP_END, &[]);
 
         // 圖層偏移表:圖層 + 結尾的 0,通道結尾的 0,路徑結尾的 0(版本 18 以上有路徑表)。
-        let n = info.layers.len();
+        let mut flat = Vec::new();
+        walk(&info.layers, &mut Vec::new(), &mut flat);
+        let n = flat.len();
         let table = o.pos();
         for _ in 0..n + info.channels.len() + info.paths.len() + 3 {
             o.offset(0);
         }
         let perceptual = info.blend_space == BlendSpace::Perceptual;
-        for (i, l) in info.layers.iter().enumerate() {
+        for (i, (l, place)) in flat.iter().enumerate() {
             let at = o.pos();
             o.patch_offset(table + i as u64 * 8, at);
             let mut pixels = (input.read_layer)(Some(l.id))?;
+            // 空的群組沒有像素:寫一個 1×1 的透明緩衝(讀回來時群組的像素不看)。
+            let sized;
+            let l = if place.group && l.size.w == 0 {
+                let sample = match info.format.precision {
+                    gimp_engine::Precision::F32 => 4,
+                    gimp_engine::Precision::F16 | gimp_engine::Precision::U16 => 2,
+                    _ => 1,
+                };
+                pixels = PixelBuffer { size: Size { w: 1, h: 1 }, format: pixels.format, data: vec![0; 4 * sample] };
+                sized = gimp_engine::LayerInfo { size: Size { w: 1, h: 1 }, ..(*l).clone() };
+                &sized
+            } else {
+                *l
+            };
             // 非線性浮點:記憶體裡是線性值,檔案裡是 sRGB 編碼值(`State::float_storage_is_encoded`)。
             if info.format.is_float() && info.color_space.transfer != gimp_engine::TransferFunction::Linear {
                 crate::fcomp::map_rgb_f32(&mut pixels.data, crate::fcomp::encode_ext);
@@ -588,7 +632,7 @@ impl FileFormat for XcfFormat {
                 pixels.data = pixels.data.chunks_exact(4).flat_map(|b| crate::fcomp::f32_to_half(f32::from_le_bytes([b[0], b[1], b[2], b[3]])).to_le_bytes()).collect();
             }
             let mask = if l.has_mask { (input.read_mask)(l.id)?.map(|m| mask_bytes(&m.data, info.format.precision)) } else { None };
-            write_layer(&mut o, l, &pixels, mask, info.active_layer == Some(l.id), perceptual, info.format.is_gray(), match info.format.precision {
+            write_layer(&mut o, l, &pixels, mask, info.active_layer == Some(l.id), place, perceptual, info.format.is_gray(), match info.format.precision {
                 gimp_engine::Precision::F32 => 4,
                 gimp_engine::Precision::F16 | gimp_engine::Precision::U16 => 2,
                 _ => 1,
@@ -830,9 +874,17 @@ fn load(bytes: &[u8]) -> Result<LoadedImage> {
     let mut perceptual = false;
     for o in layer_offsets {
         r.seek(o)?;
-        let (layer, p) = read_layer(&mut r, &head, props.compression)?;
+        let (layer, p, path) = read_layer(&mut r, &head, props.compression)?;
         perceptual |= p;
-        layers.push(layer);
+        // 檔案是前序:群組一定在它的子層前面。`PROP_ITEM_PATH` 的最後一個索引是它在同層的位置,前面的是各層祖先。
+        let mut list: &mut Vec<LoadedLayer> = &mut layers;
+        for &i in path.split_last().map_or(&[][..], |(_, parents)| parents) {
+            match list.get_mut(i as usize).map(|l| &mut l.content) {
+                Some(LoadedContent::Group(children)) => list = children,
+                _ => return Err(err("a layer's group is missing")),
+            }
+        }
+        list.push(layer);
     }
     let size = Size { w: head.width, h: head.height };
     // 自訂通道;影像的選取範圍(`PROP_SELECTION`)也存成通道,這裡不載入。
@@ -1004,7 +1056,8 @@ fn read_image_props(r: &mut In, head: &Header) -> Result<ImageProps> {
 }
 
 /// `xcf_load_layer`:回傳圖層與它是否用感知混合空間。
-fn read_layer(r: &mut In, head: &Header, compression: u8) -> Result<(LoadedLayer, bool)> {
+/// 回傳圖層、是否用感知混合空間,以及 `PROP_ITEM_PATH`(最上層的圖層沒有)。群組只讀屬性,像素是子層的合成結果,不看。
+fn read_layer(r: &mut In, head: &Header, compression: u8) -> Result<(LoadedLayer, bool, Vec<u32>)> {
     let (w, h, kind) = (r.u32()?, r.u32()?, r.u32()?);
     let name = r.string()?;
     if kind > 3 {
@@ -1014,12 +1067,18 @@ fn read_layer(r: &mut In, head: &Header, compression: u8) -> Result<(LoadedLayer
     let (mut blend, mut offset, mut perceptual) = (BlendMode::Normal, Point { x: 0, y: 0 }, false);
     let mut active = false;
     let (mut mask_apply, mut mask_edit, mut mask_show) = (false, false, false);
+    let (mut group, mut path) = (false, Vec::new());
     loop {
         let (prop, size) = (r.u32()?, r.u32()? as usize);
         let end = r.p + size;
         match prop {
             PROP_END => break,
             PROP_ACTIVE_LAYER => active = true,
+            PROP_ITEM_PATH => {
+                while r.p + 4 <= end {
+                    path.push(r.u32()?);
+                }
+            }
             PROP_APPLY_MASK => mask_apply = r.u32()? != 0,
             PROP_EDIT_MASK => mask_edit = r.u32()? != 0,
             PROP_SHOW_MASK => mask_show = r.u32()? != 0,
@@ -1035,10 +1094,29 @@ fn read_layer(r: &mut In, head: &Header, compression: u8) -> Result<(LoadedLayer
                 blend = MODES.iter().find(|x| x.1 == m || x.2 == m).map_or(BlendMode::Normal, |x| x.0);
             }
             PROP_BLEND_SPACE => perceptual |= r.i32()? == COLOR_SPACE_PERCEPTUAL,
-            PROP_GROUP_ITEM => return Err(err("layer groups cannot be opened yet")),
+            PROP_GROUP_ITEM => group = true,
             _ => {}
         }
         r.seek(end as u64)?;
+    }
+    if group {
+        let layer = LoadedLayer {
+            name,
+            visible,
+            locked,
+            opacity: float_opacity.unwrap_or(opacity),
+            blend,
+            offset,
+            has_alpha: true,
+            mask: None,
+            mask_show: false,
+            mask_edit: false,
+            mask_apply: true,
+            effects: vec![],
+            active,
+            content: LoadedContent::Group(Vec::new()),
+        };
+        return Ok((layer, perceptual, path));
     }
     let hierarchy = r.offset()?;
     let mask_offset = r.offset()?;
@@ -1187,7 +1265,7 @@ fn read_layer(r: &mut In, head: &Header, compression: u8) -> Result<(LoadedLayer
     };
     let _ = head.base;
     let _ = head.height;
-    Ok((layer, perceptual))
+    Ok((layer, perceptual, path))
 }
 
 /// `xcf_load_path`:名稱、內容大小、屬性、版本、各筆劃。認不得的版本或筆劃類型略過(`None` / 略過該筆劃)。

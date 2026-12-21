@@ -580,6 +580,25 @@ struct FileStatus(String);
 #[derive(Clone, Default, PartialEq)]
 struct Folded(u16);
 
+/// The layer groups the layers panel shows collapsed (layer ids).
+#[derive(Clone, Default, PartialEq)]
+struct Collapsed(Vec<u64>);
+
+/// The layer rows the panel lists: all rows except those inside a collapsed group.
+fn visible_layer_rows() -> Vec<LayerRow> {
+    let collapsed = global::<Collapsed>().get().0;
+    let mut hide_below: Option<u32> = None;
+    let mut out = Vec::new();
+    for row in model().layers {
+        if hide_below.is_some_and(|d| row.depth > d) {
+            continue;
+        }
+        hide_below = if row.group && collapsed.contains(&row.id.0) { Some(row.depth) } else { None };
+        out.push(row);
+    }
+    out
+}
+
 /// The "discard changes?" question is showing.
 #[derive(Clone, Default, PartialEq)]
 struct CloseOpen(bool);
@@ -2087,7 +2106,8 @@ fn layer_row(item: ReadSignal<LayerRow>, _index: ReadSignal<usize>) -> impl Into
         when(move || shown(&item.get()), move || icon(name, 20.0))
     };
     let now = item.get_untracked();
-    let (_, tw, th) = thumbnail(&now);
+    let (_, tw, th) = if now.group { (ImageSrc::rgba(1, 1, vec![0; 4]), 0.0, 0.0) } else { thumbnail(&now) };
+    let is_group = move || item.get().group;
     view()
         .flex_row()
         .items_center()
@@ -2096,6 +2116,29 @@ fn layer_row(item: ReadSignal<LayerRow>, _index: ReadSignal<usize>) -> impl Into
         .h(px(48.0))
         .bg(move || rgb(if item.get().active { BTN_ON } else { PANEL }))
         .text_color(rgb(TEXT))
+        .child(view().w(px(16.0 * now.depth as f32)).h(px(1.0)))
+        .child(when(is_group, move || {
+            let id = item.get_untracked().id.0;
+            button()
+                .accessibility_label("Expand or collapse the layer group")
+                .flex_row()
+                .items_center()
+                .justify_center()
+                .w(px(20.0))
+                .h(px(28.0))
+                .on_press(move || {
+                    let mut c = global::<Collapsed>().get().0;
+                    match c.iter().position(|&x| x == id) {
+                        Some(i) => {
+                            c.remove(i);
+                        }
+                        None => c.push(id),
+                    }
+                    global::<Collapsed>().set(Collapsed(c));
+                })
+                .child(when(move || global::<Collapsed>().get().0.contains(&id), || icon("chevron-right", 16.0)))
+                .child(when(move || !global::<Collapsed>().get().0.contains(&id), || icon("chevron", 16.0)))
+        }))
         .child(
             button()
                 .flex_row()
@@ -2119,7 +2162,8 @@ fn layer_row(item: ReadSignal<LayerRow>, _index: ReadSignal<usize>) -> impl Into
                 .border_2()
                 .border_color(move || rgb(if item.get().has_mask && !item.get().mask_edit && item.get().active { BTN_ON } else { BG }))
                 .on_press(move || dispatch(Intent::SelectEditTarget { layer: item.get().id, mask: false }))
-                .child(image(move || thumbnail(&item.get()).0).w(px(tw)).h(px(th))),
+                .child(when(move || !item.get().group, move || image(move || thumbnail(&item.get()).0).w(px(tw)).h(px(th))))
+                .child(when(is_group, || icon("folder", 24.0))),
         )
         .child(when(move || item.get().has_mask, move || {
             button()
@@ -2211,13 +2255,14 @@ fn layers_panel() -> impl IntoElement {
         .gap(px(GAP))
         .p(px(PAD))
         .child(view().flex_row().items_center().justify_between().child(blend).child(opacity))
-        .child(scroll().flex_1().min_h(px(0.0)).child(each(move || if no_document() { Vec::new() } else { model().layers }, |l: &LayerRow| l.id.0, layer_row)))
+        .child(scroll().flex_1().min_h(px(0.0)).child(each(move || if no_document() { Vec::new() } else { visible_layer_rows() }, |l: &LayerRow| l.id.0, layer_row)))
         .child(
             view()
                 .flex_row()
                 .justify_end()
                 .gap(px(GAP))
                 .child(icon_button("plus", || true, || dispatch(Intent::AddLayer)))
+                .child(icon_button("folder", || true, || dispatch(Intent::AddLayerGroup)))
                 .child(icon_button("duplicate", has_layer, || {
                     if let Some(l) = active_layer() {
                         dispatch(Intent::DuplicateLayer(l.id));
@@ -4487,6 +4532,7 @@ fn menu_bar() -> impl IntoElement {
             title("Layer"),
             needs_doc(vec![
                 intent_entry("New layer", Intent::AddLayer),
+                intent_entry("New layer group", Intent::AddLayerGroup),
                 entry("Duplicate layer", || {
                     if let Some(l) = active_layer() {
                         dispatch(Intent::DuplicateLayer(l.id));
@@ -4498,6 +4544,7 @@ fn menu_bar() -> impl IntoElement {
                     }
                 }),
                 intent_entry("Merge down", Intent::MergeDown),
+                intent_entry("Merge layer group", Intent::MergeGroup),
                 Entry::Sep,
                 Entry::Sub(
                     "Mask".into(),

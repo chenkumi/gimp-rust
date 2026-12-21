@@ -74,6 +74,8 @@ impl MovePreview {
     }
 
     pub fn render(&mut self, st: &State, revision: Revision, req: &RenderRequest, known: &[TileVersion]) -> RenderBatch {
+        let projected = st.projected();
+        let st = &*projected;
         let level = req.level;
         let mut batch = RenderBatch { revision, format: DisplayFormat::Bgra8, tiles: vec![], unchanged: vec![], pending: true };
         let r = intersect(req.region, Rect::new(0, 0, st.size.w, st.size.h));

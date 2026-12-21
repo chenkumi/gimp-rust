@@ -69,11 +69,17 @@ impl ToolQuery for EnginePixels {
     fn pick_layer(&self, at: (i32, i32)) -> Option<LayerId> {
         let info = self.engine.document(self.doc).ok()?;
         let pixel = Rect::new(at.0, at.1, 1, 1);
-        info.layers
-            .iter()
-            .filter(|l| l.visible)
-            .find(|l| self.engine.read_layer(self.doc, l.id, pixel).is_ok_and(|(p, _)| p.data[3] > 0))
-            .map(|l| l.id)
+        // Layer groups are looked into, not picked (GIMP lists a group before its children, so it can win itself;
+        // picking the layer under the pointer is what the user means). A hidden group hides its children.
+        fn pick(engine: &MemEngine, doc: DocId, layers: &[gimp_engine::LayerInfo], pixel: Rect) -> Option<LayerId> {
+            layers.iter().filter(|l| l.visible).find_map(|l| {
+                if l.kind == gimp_engine::LayerKind::Group {
+                    return pick(engine, doc, &l.children, pixel);
+                }
+                engine.read_layer(doc, l.id, pixel).is_ok_and(|(p, _)| p.data[3] > 0).then_some(l.id)
+            })
+        }
+        pick(&self.engine, self.doc, &info.layers, pixel)
     }
 
     fn sample_pixel(&self, at: (i32, i32), merged: bool, radius: u32) -> Option<Rgba> {

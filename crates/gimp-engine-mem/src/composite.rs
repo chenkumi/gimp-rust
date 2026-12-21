@@ -226,6 +226,9 @@ impl CompositeCache {
         if req.format != DisplayFormat::Bgra8 {
             return Err(EngineError::UnsupportedFormat("the in-memory engine only renders Bgra8".into()));
         }
+        // 群組先投影成普通圖層,之後的逐分塊合成與前綴快取都只看得到普通圖層。
+        let projected = st.projected();
+        let st = &*projected;
         let level = req.level;
         let (lw, lh) = (level_dim(st.size.w, level), level_dim(st.size.h, level));
         // 請求範圍(文件座標)→ 該層像素範圍 → 分塊格範圍。
