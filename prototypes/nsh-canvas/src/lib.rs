@@ -233,6 +233,10 @@ struct CurvesOpen(bool);
 #[derive(Clone, Default, PartialEq)]
 struct CurvesDraft(app_core::curve_editor::CurveEditor);
 
+/// The pointer's place on the curve graph (0..1, y up) while it is pressed; the readout shows it.
+#[derive(Clone, Default, PartialEq)]
+struct CurvesCursor(Option<(f64, f64)>);
+
 /// File > New fields. The size is kept in pixels; the fields show it in `unit` (a resolution change keeps the pixels,
 /// as GIMP's template editor does).
 #[derive(Clone, PartialEq)]
@@ -3599,16 +3603,26 @@ const CURVE_SIZE: u32 = 256;
 /// Half the side of a control point's square.
 const CURVE_HANDLE: f32 = 4.0;
 
-/// The graph as a picture: the quarter grid, then the selected channel's curve.
+/// The graph as a picture: the channel's histogram behind (`GimpCurveView` is a `GimpHistogramView`, linear scale),
+/// the quarter grid, then the selected channel's curve.
 fn curve_picture() -> ImageSrc {
     let n = CURVE_SIZE as usize;
     let editor = global::<CurvesDraft>().get().0;
     let rgb8 = |c: u32| [(c >> 16) as u8, (c >> 8) as u8, c as u8, 255];
+    let histogram = session().histogram();
+    use app_core::HistogramChannel as H;
+    let channel = [H::Value, H::Red, H::Green, H::Blue, H::Alpha][editor.channel().min(4)];
+    let max = histogram.as_ref().map_or(0.0, |h| h.maximum(channel));
     let mut px = vec![0u8; n * n * 4];
     for (i, p) in px.chunks_exact_mut(4).enumerate() {
         let (x, y) = (i % n, i / n);
         let on_grid = x % (n / 4) == 0 || y % (n / 4) == 0 || x == n - 1 || y == n - 1;
-        p.copy_from_slice(&rgb8(if on_grid { BORDER } else { BG }));
+        let filled = max > 0.0
+            && histogram.as_ref().is_some_and(|h| {
+                let bin = x * app_core::HISTOGRAM_BINS / n;
+                (n - 1 - y) as f64 <= h.value(channel, bin) / max * (n - 1) as f64
+            });
+        p.copy_from_slice(&rgb8(if on_grid { BORDER } else if filled { BTN } else { BG }));
     }
     let tint = match editor.channel() {
         1 => CH_RED,
@@ -3635,13 +3649,29 @@ fn curves_dialog() -> impl IntoElement {
     use app_core::curve_editor::{CurveKey, CHANNELS};
     let edit = |f: &dyn Fn(&mut app_core::curve_editor::CurveEditor)| {
         let mut d = global::<CurvesDraft>().get();
+        let before = d.0.serial;
         f(&mut d.0);
+        // A changed curve shows on the canvas at once (inside a transaction; Cancel rolls it back).
+        if d.0.serial != before {
+            session().preview_procedure("Curves", "gimp:curves", Some(d.0.args()));
+        }
         global::<CurvesDraft>().set(d);
+    };
+    let close = || {
+        session().preview_procedure("Curves", "gimp:curves", None);
+        global::<CurvesOpen>().set(CurvesOpen(false));
     };
     let to_unit = |e: &nsh_core::TouchEvent| {
         let p = e.points.iter().find(|p| p.changed).or(e.points.first())?;
         let s = CURVE_SIZE as f64;
         Some((p.location.x.0 as f64 / s, 1.0 - p.location.y.0 as f64 / s))
+    };
+    let readout = || {
+        let (x, y) = global::<CurvesCursor>().get().0.or_else(|| {
+            let e = global::<CurvesDraft>().get().0;
+            e.selected().and_then(|i| e.points().get(i).copied())
+        })?;
+        Some(format!("x: {}  y: {}", (x.clamp(0.0, 1.0) * 255.0).round(), (y.clamp(0.0, 1.0) * 255.0).round()))
     };
     let mut channels = radio_row();
     for (i, (_, label)) in CHANNELS.iter().enumerate() {
@@ -3674,6 +3704,8 @@ fn curves_dialog() -> impl IntoElement {
         .on_touch(move |e: &nsh_core::TouchEvent| {
             use nsh_core::TouchPhase;
             let Some((x, y)) = to_unit(e) else { return };
+            let pressed = matches!(e.phase, TouchPhase::Start | TouchPhase::Move);
+            global::<CurvesCursor>().set(CurvesCursor(pressed.then_some((x, y))));
             match e.phase {
                 TouchPhase::Start => edit(&|d| d.press(x, y, CURVE_SIZE as f64, e.modifiers.ctrl)),
                 TouchPhase::Move => edit(&|d| d.drag(x, y, e.modifiers.ctrl)),
@@ -3697,34 +3729,37 @@ fn curves_dialog() -> impl IntoElement {
         .child(text(|| "Curves").text_color(rgb(MUTED)))
         .child(channels)
         .child(graph)
+        .child(text(move || readout().unwrap_or_default()).text_color(rgb(MUTED)))
         .child(
             view()
                 .flex_row()
                 .justify_end()
                 .gap(px(GAP))
                 .child(chip(|| "Reset Channel".into(), || false, move || edit(&|d| d.reset_channel())))
-                .child(chip(|| "Cancel".into(), || false, || global::<CurvesOpen>().set(CurvesOpen(false))))
+                .child(chip(|| "Cancel".into(), || false, close))
                 .child(chip(
                     || "Apply".into(),
                     || false,
                     || {
                         let args = global::<CurvesDraft>().get().0.args();
+                        session().preview_procedure("Curves", "gimp:curves", Some(args));
+                        session().commit_procedure_preview();
                         global::<CurvesOpen>().set(CurvesOpen(false));
-                        dispatch(Intent::ApplyProcedure { label: "Curves", name: "gimp:curves", args });
                     },
                 )),
         );
-    overlay(|| global::<CurvesOpen>().get().0, "Curves", || global::<CurvesOpen>().set(CurvesOpen(false)), content)
+    overlay(|| global::<CurvesOpen>().get().0, "Curves", close, content)
 }
 
 thread_local! {
     /// The graph's picture with the editor state it was drawn for.
-    static CURVE_SRC: RefCell<Option<((usize, u64), ImageSrc)>> = const { RefCell::new(None) };
+    static CURVE_SRC: RefCell<Option<((usize, u64, u64), ImageSrc)>> = const { RefCell::new(None) };
 }
 
 fn curve_picture_cached() -> ImageSrc {
     let e = global::<CurvesDraft>().get().0;
-    let key = (e.channel(), e.serial);
+    let _ = model().histogram_serial;
+    let key = (e.channel(), e.serial, model().histogram_serial);
     CURVE_SRC.with(|c| {
         let mut c = c.borrow_mut();
         if c.as_ref().is_none_or(|(k, _)| *k != key) {
@@ -4452,7 +4487,11 @@ fn colors_entries() -> Vec<Entry> {
             &[("brightness", "Brightness", 0.0, (-127.0, 127.0)), ("contrast", "Contrast", 0.0, (-127.0, 127.0))],
             vec![],
         ),
-        entry("Curves…", || global::<CurvesOpen>().set(CurvesOpen(true))),
+        entry("Curves…", || {
+            // The curves kept from last time show at once.
+            session().preview_procedure("Curves", "gimp:curves", Some(global::<CurvesDraft>().get().0.args()));
+            global::<CurvesOpen>().set(CurvesOpen(true));
+        }),
         color_filter("Levels", "levels", "gimp:levels", &[
             ("low-input", "Low input", 0.0, (0.0, 255.0)),
             ("high-input", "High input", 255.0, (0.0, 255.0)),

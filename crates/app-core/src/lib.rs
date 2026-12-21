@@ -1205,6 +1205,32 @@ impl Session {
         self.0.host.lock().unwrap()
     }
 
+    /// 對作用中圖層套用程序的命令。
+    fn procedure_command(&self, proc: &'static str, args: Vec<(&'static str, f64)>) -> Option<Command> {
+        let layer = self.model().layers.iter().find(|l| l.active)?.id;
+        let mut filter = ProcedureCall::new(proc);
+        // 參數 `color` 是選單的四選一:0 黑、1 白、2 前景色、3 背景色。
+        let color = |v: f64| match v as i64 {
+            1 => Rgba { r: 1.0, g: 1.0, b: 1.0, a: 1.0 },
+            2 => self.host().foreground(),
+            3 => self.host().background(),
+            _ => Rgba { r: 0.0, g: 0.0, b: 0.0, a: 1.0 },
+        };
+        filter.args = args.into_iter().map(|(k, v)| (k.into(), if k == "color" { Value::Color(color(v)) } else { Value::Float(v) })).collect();
+        Some(Command::ApplyFilter { doc: self.0.doc, layer, filter, region: None })
+    }
+
+    /// 對話框的即時預覽:把程序套用在作用中圖層的一份交易裡給畫面看(`None` = 取消預覽,文件回到原樣)。
+    pub fn preview_procedure(&self, label: &str, proc: &'static str, args: Option<Vec<(&'static str, f64)>>) {
+        let command = args.and_then(|a| self.procedure_command(proc, a));
+        self.host().preview_filter(label, command);
+    }
+
+    /// 把目前的預覽提交成一個 Undo 步驟。
+    pub fn commit_procedure_preview(&self) {
+        self.host().commit_filter_preview();
+    }
+
     /// Sets the foreground (`background = false`) or background colour, as the colour chooser does.
     pub fn set_color(&self, background: bool, color: Rgba) {
         {
@@ -2051,17 +2077,8 @@ impl Session {
                 self.start_task(label, Command::ApplyFilter { doc, layer, filter, region: None }, name, t0);
             }
             Intent::ApplyProcedure { label, name: proc, args } => {
-                let Some(layer) = active else { return };
-                let mut filter = ProcedureCall::new(proc);
-                // 參數 `color` 是選單的四選一:0 黑、1 白、2 前景色、3 背景色。
-                let color = |v: f64| match v as i64 {
-                    1 => Rgba { r: 1.0, g: 1.0, b: 1.0, a: 1.0 },
-                    2 => self.host().foreground(),
-                    3 => self.host().background(),
-                    _ => Rgba { r: 0.0, g: 0.0, b: 0.0, a: 1.0 },
-                };
-                filter.args = args.into_iter().map(|(k, v)| (k.into(), if k == "color" { Value::Color(color(v)) } else { Value::Float(v) })).collect();
-                self.start_task(label, Command::ApplyFilter { doc, layer, filter, region: None }, name, t0);
+                let Some(command) = self.procedure_command(proc, args) else { return };
+                self.start_task(label, command, name, t0);
             }
             Intent::ResizeCanvas { width, height, offset_x, offset_y } => {
                 let (size, offset) = (Size { w: width, h: height }, Point { x: offset_x, y: offset_y });

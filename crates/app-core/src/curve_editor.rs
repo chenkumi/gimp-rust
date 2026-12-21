@@ -6,7 +6,7 @@
 //! `app/core/gimpcurve.c`(`get_closest_point`:距離相同取索引小的、`add_point`、`set_point` 夾在鄰點 x 之間)。
 //!
 //! 未對齊:只有平滑曲線(沒有角點型控制點與自由繪製);控制點上限 16 個(引擎的 `curve_points`),GIMP 沒有上限;
-//! 沒有背景直方圖與游標座標讀數。
+//! 游標座標讀數只在按住時顯示(沒有懸停讀數);背景直方圖只有線性刻度(對話框裡)。
 
 use gimp_engine_mem::curve_samples;
 

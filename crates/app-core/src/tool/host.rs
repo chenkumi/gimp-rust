@@ -95,6 +95,8 @@ pub struct ToolHost {
     synth: PointerSynth,
     last_raw: RawPointer,
     interaction: Option<InteractionId>,
+    /// 對話框的濾鏡預覽:開著的交易所屬的互動,與一個尚未送出的更新(外層 `Some` = 有待送出,內層 `None` = 取消預覽)。
+    filter_preview: (Option<InteractionId>, Option<Option<(String, Command)>>),
     view_scale: f32,
     fg: Rgba,
     bg: Rgba,
@@ -130,6 +132,7 @@ impl ToolHost {
             synth: PointerSynth::default(),
             last_raw: RawPointer::mouse(0.0, 0.0, 0),
             interaction: None,
+            filter_preview: (None, None),
             view_scale: 1.0,
             fg: Rgba { r: 0.0, g: 0.0, b: 0.0, a: 1.0 },
             bg: Rgba { r: 1.0, g: 1.0, b: 1.0, a: 1.0 },
@@ -858,10 +861,46 @@ impl ToolHost {
         self.executor.end_interaction(i);
     }
 
+    // ───────────── 對話框的濾鏡預覽 ─────────────
+
+    /// 預覽 `command`(`None` = 取消預覽):在一個交易裡執行,畫面走 `include_pending`;每次更新先回復上一次再重算。
+    /// 背景還在算上一次時只記下最新的一份,等閒下來再送(`pump`),拖曳時不會堆出一長串工作。
+    pub fn preview_filter(&mut self, label: &str, command: Option<Command>) {
+        self.filter_preview.1 = Some(command.map(|c| (label.to_owned(), c)));
+        self.flush_filter_preview(false);
+    }
+
+    /// 把目前的預覽提交成一個 Undo 步驟(沒有預覽就什麼都不做)。
+    pub fn commit_filter_preview(&mut self) {
+        self.flush_filter_preview(true);
+        if let Some(i) = self.filter_preview.0.take() {
+            self.executor.commit_transaction(i);
+            self.executor.end_interaction(i);
+        }
+    }
+
+    fn flush_filter_preview(&mut self, force: bool) {
+        if self.filter_preview.1.is_none() || (!force && self.executor.in_flight() > 0) {
+            return;
+        }
+        let update = self.filter_preview.1.take().expect("checked");
+        if let Some(i) = self.filter_preview.0.take() {
+            self.executor.abort_transaction(i);
+            self.executor.end_interaction(i);
+        }
+        if let Some((label, command)) = update {
+            let i = self.executor.new_interaction();
+            self.executor.begin_transaction(i, &label);
+            self.executor.tx_execute(i, command);
+            self.filter_preview.0 = Some(i);
+        }
+    }
+
     // ───────────── results ─────────────
 
     /// Routes finished commands to the tool. Returns whether anything the front end shows may have changed.
     pub fn pump(&mut self) -> bool {
+        self.flush_filter_preview(false);
         let done = self.executor.poll();
         let changed = !done.is_empty();
         for c in done {
