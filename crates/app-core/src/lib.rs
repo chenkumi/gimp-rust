@@ -29,6 +29,7 @@ mod builtin_data;
 pub mod resources;
 mod sample;
 pub mod stabilizer;
+pub mod text_edit;
 pub mod tool;
 pub use sample::pick_text;
 pub use stabilizer::{StabilizerKind, StrokeStabilizer};
@@ -738,6 +739,8 @@ struct Shared {
     overview_job: Mutex<Option<u64>>,
     /// The selection changed and the tool has not been told yet (it is told once the new outline is ready).
     selection_unannounced: std::sync::atomic::AtomicBool,
+    /// The text layer whose font, size and so on the Text tool options last took over.
+    text_loaded: Mutex<Option<gimp_engine::LayerId>>,
     /// The tool framework: the active tool, the document executor and the tool options. Lock order: `host` before
     /// `model`.
     host: Mutex<tool::ToolHost>,
@@ -947,6 +950,7 @@ impl Session {
             region: Mutex::new(None),
             region_job: Default::default(),
             selection_unannounced: std::sync::atomic::AtomicBool::new(false),
+            text_loaded: Mutex::new(None),
             host: Mutex::new(host),
             before_eraser: Mutex::new(None),
         }));
@@ -1183,6 +1187,7 @@ impl Session {
         };
         // Every frame: the executor's running label appears and disappears without any pointer event.
         let _ = routed;
+        self.load_text_options();
         self.sync_tool_state();
         if let Some(m) = messages.last() {
             self.fail(m);
@@ -1550,6 +1555,55 @@ impl Session {
         }
         self.sync_tool_state();
         self.restyle_text();
+    }
+
+    /// Picking another text layer with the Text tool makes its font, size and so on the tool options
+    /// (`gimp_text_tool_connect`: the options follow the layer being edited).
+    fn load_text_options(&self) {
+        let m = self.model();
+        let on_text_tool = m.tool_id.as_ref().is_some_and(|t| t.0 == tool::builtin::text_tool::TEXT);
+        let layer = m.layers.iter().find(|l| l.active && l.text.is_some());
+        let mut loaded = self.0.text_loaded.lock().unwrap();
+        let Some(l) = layer.filter(|_| on_text_tool) else {
+            if !on_text_tool {
+                *loaded = None;
+            }
+            return;
+        };
+        if *loaded == Some(l.id) {
+            return;
+        }
+        *loaded = Some(l.id);
+        let t = l.text.clone().unwrap();
+        drop(m);
+        {
+            let mut h = self.host();
+            h.set_font(&t.font);
+            let justify = match t.justify {
+                gimp_engine::TextJustify::Right => "right",
+                gimp_engine::TextJustify::Center => "center",
+                _ => "left",
+            };
+            for (name, v) in [
+                ("font-size", Value::Float(t.size as f64)),
+                ("antialias", Value::Bool(t.antialias)),
+                ("justify", Value::String(justify.into())),
+                ("line-spacing", Value::Float(t.line_spacing as f64)),
+                ("letter-spacing", Value::Float(t.letter_spacing as f64)),
+            ] {
+                let _ = h.set_option(name, v);
+            }
+        }
+        self.sync_tool_state();
+    }
+
+    /// Where the insertion point before character `index` of the active text layer is, in image coordinates:
+    /// `(x, y, height)`.
+    pub fn text_caret_rect(&self, index: usize) -> Option<(f32, f32, f32)> {
+        let m = self.model();
+        let l = m.layers.iter().find(|l| l.active && l.text.is_some())?;
+        let (x, y, h) = gimp_engine_mem::text_caret_position(l.text.as_ref()?, index)?;
+        Some((l.offset.x as f32 + x, l.offset.y as f32 + y, h))
     }
 
     /// The Text tool's options and the active font style the active text layer (GIMP: the options are the layer's

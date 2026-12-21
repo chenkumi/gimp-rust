@@ -94,3 +94,19 @@ fn a_click_on_another_text_layer_activates_it_and_the_foreground_colour_recolour
     let c = s.model().layers.iter().find(|l| l.active).unwrap().text.as_ref().unwrap().color;
     assert_eq!((c.r, c.g, c.b), (1.0, 0.0, 0.0));
 }
+
+#[test]
+fn picking_a_text_layer_loads_its_size_into_the_options() {
+    let s = blank();
+    s.set_tool(&ToolId::new(TEXT));
+    click(&s, (10.0, 10.0), 1);
+    s.set_tool_option("font-size", Value::Float(48.0));
+    settle(&s);
+    click(&s, (250.0, 200.0), 2);
+    s.set_tool_option("font-size", Value::Float(12.0));
+    settle(&s);
+    // Back to the first layer: the options show its 48 px again.
+    click(&s, (12.0, 12.0), 3);
+    s.pump();
+    assert_eq!(s.host().options(&ToolId::new(TEXT)).and_then(|o| o.float("font-size")), Some(48.0));
+}

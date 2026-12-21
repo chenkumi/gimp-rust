@@ -997,6 +997,19 @@ fn handle_key_up(e: &nsh_core::KeyEvent) {
     }
 }
 
+thread_local! {
+    /// The Text tool's insertion point and selection, with the layer they belong to.
+    static TEXT_CARET: Cell<Option<(gimp_engine::LayerId, app_core::text_edit::Caret)>> = const { Cell::new(None) };
+}
+
+/// The insertion point of text layer `id`; a layer that has none yet gets one at the end of its text.
+fn text_caret(id: gimp_engine::LayerId, text: &str) -> app_core::text_edit::Caret {
+    match TEXT_CARET.get() {
+        Some((l, c)) if l == id => c,
+        _ => app_core::text_edit::Caret::at(text.chars().count()),
+    }
+}
+
 /// Keyboard: the active tool gets the key first (Escape cancels a stroke); otherwise GIMP's default shortcuts: each
 /// tool's own (from the registry), X swap colours, D default colours (`context-actions.c`).
 fn handle_key(e: &nsh_core::KeyEvent) {
@@ -1044,22 +1057,18 @@ fn handle_key(e: &nsh_core::KeyEvent) {
     if m.ctrl || m.alt || m.cmd || global::<ChooserOpen>().get().0 {
         return;
     }
-    // The Text tool types into the active text layer (on-canvas editing without a caret: keys append, Backspace removes the
-    // last character, Enter starts a line).
+    // The Text tool edits the active text layer (insertion point, selection with Shift+arrows; see `app_core::text_edit`).
     if model().tool_id.as_ref().is_some_and(|t| t.0 == app_core::tool::builtin::text_tool::TEXT) {
-        if let Some(text) = active_layer().and_then(|l| l.text.map(|t| t.text.clone())) {
-            let typed = match &*e.key {
-                "Backspace" => Some({
-                    let mut t = text;
-                    t.pop();
-                    t
-                }),
-                "Enter" => Some(text + "\n"),
-                k if k.chars().count() == 1 && !k.chars().all(char::is_control) => Some(text + k),
-                _ => None,
-            };
-            if let Some(t) = typed {
-                dispatch(Intent::SetLayerText(t));
+        if let Some(layer) = active_layer().filter(|l| l.text.is_some()) {
+            let text = layer.text.as_ref().map(|t| t.text.clone()).unwrap_or_default();
+            let state = text_caret(layer.id, &text);
+            if let Some((t, c)) = app_core::text_edit::apply_key(&text, state, &e.key, m.shift) {
+                TEXT_CARET.set(Some((layer.id, c)));
+                if t != text {
+                    dispatch(Intent::SetLayerText(t));
+                } else {
+                    refresh_model();
+                }
                 return;
             }
         }
@@ -1141,6 +1150,30 @@ fn publish_rubber() {
             OverlayShape::Crosshair { at } => guides.handles.push([at.0, at.1, 0.0]),
             OverlayShape::Shade { keep } => guides.shade = Some([keep.0 .0, keep.0 .1, keep.1 .0, keep.1 .1]),
             _ => {}
+        }
+    }
+    // The Text tool's insertion point (a line) and selection (a box per row), on the active text layer.
+    if model().tool_id.as_ref().is_some_and(|t| t.0 == app_core::tool::builtin::text_tool::TEXT) {
+        if let Some(layer) = active_layer().filter(|l| l.text.is_some()) {
+            let text = layer.text.as_ref().map(|t| t.text.clone()).unwrap_or_default();
+            let c = text_caret(layer.id, &text);
+            let s = session();
+            if let Some((x, y, h)) = s.text_caret_rect(c.caret) {
+                guides.lines.push(vec![[x, y], [x, y + h]]);
+            }
+            let (lo, hi) = c.range();
+            if lo != hi {
+                // Row by row: from the start of the selection to the end of its row, and so on.
+                let chars: Vec<char> = text.chars().collect();
+                let mut from = lo;
+                while from < hi {
+                    let to = chars[from..hi].iter().position(|ch| *ch == '\n').map_or(hi, |p| from + p);
+                    if let (Some(a), Some(b)) = (s.text_caret_rect(from), s.text_caret_rect(to)) {
+                        guides.lines.push(vec![[a.0, a.1], [b.0, b.1], [b.0, b.1 + b.2], [a.0, a.1 + a.2], [a.0, a.1]]);
+                    }
+                    from = to + 1;
+                }
+            }
         }
     }
     // The sample points (a point being dragged follows the pointer).
@@ -2391,6 +2424,28 @@ thread_local! {
     static SAMPLE_DRAG: Cell<bool> = const { Cell::new(false) };
 }
 
+thread_local! {
+    /// The Images panel's thumbnails, by document index, kept while the overview they were made from stays the same.
+    static DOC_THUMBS: RefCell<std::collections::HashMap<usize, (usize, ImageSrc)>> = RefCell::new(Default::default());
+}
+
+/// Thumbnail of document `index` and its size on screen (the image's aspect inside `THUMB_SIDE`).
+fn doc_thumbnail(index: usize) -> Option<(ImageSrc, f32, f32)> {
+    let o = workspace().sessions().get(index)?.overview()?;
+    let key = std::sync::Arc::as_ptr(&o) as usize;
+    let scale = THUMB_SIDE / o.w.max(o.h).max(1) as f32;
+    let src = DOC_THUMBS.with(|c| {
+        let mut c = c.borrow_mut();
+        if c.get(&index).is_none_or(|(k, _)| *k != key) {
+            c.insert(index, (key, ImageSrc::rgba(o.w, o.h, o.rgba.clone())));
+        }
+        c[&index].1.clone()
+    });
+    Some((src, (o.w as f32 * scale).max(1.0), (o.h as f32 * scale).max(1.0)))
+}
+
+const THUMB_SIDE: f32 = 40.0;
+
 fn overview_src() -> Option<ImageSrc> {
     let o = session().overview()?;
     let key = std::sync::Arc::as_ptr(&o) as usize;
@@ -2779,7 +2834,7 @@ fn sample_point_row(item: ReadSignal<app_core::SamplePointRow>, index: ReadSigna
 
 /// Sample Points: the points Shift-dragged out of a ruler, each with its colour.
 /// Images: the open documents (GIMP's Images dockable); pressing one makes it the active document, the button closes it.
-/// Not aligned: no thumbnails, no "new view" or "raise".
+/// Not aligned: no "new view" or "raise"; a thumbnail of a document in the background refreshes when the panel redraws.
 fn images_section() -> impl IntoElement {
     let row = |item: ReadSignal<(usize, Tab)>, _i: ReadSignal<usize>| {
         let active = move || global::<Tabs>().get().1 == item.get().0;
@@ -2789,12 +2844,18 @@ fn images_section() -> impl IntoElement {
             .items_center()
             .gap(px(GAP))
             .px(px(PAD))
-            .h(px(FIELD_H))
+            .h(px(THUMB_SIDE + GAP * 2.0))
             .bg(move || rgb(if active() { BTN_ON } else { PANEL }))
             .on_press(move || {
                 workspace().activate(item.get_untracked().0);
                 refresh_model();
             })
+            .child(
+                view().w(px(THUMB_SIDE)).h(px(THUMB_SIDE)).flex_row().items_center().justify_center().child(image(move || {
+                    let _ = model().overview_serial;
+                    doc_thumbnail(item.get().0).map(|t| t.0).unwrap_or_else(|| ImageSrc::rgba(1, 1, vec![0; 4]))
+                }).w(move || px(doc_thumbnail(item.get().0).map_or(1.0, |t| t.1))).h(move || px(doc_thumbnail(item.get().0).map_or(1.0, |t| t.2)))),
+            )
             .child(
                 text(move || {
                     let t = item.get().1;

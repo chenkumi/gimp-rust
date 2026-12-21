@@ -493,7 +493,7 @@ pub fn apply(work: &mut Work, cmd: Command, env: &Env<'_>) -> Result<CommandOutc
     let before: Vec<(LayerId, u64)> = if watch { work.state.layers.iter().filter(|l| !l.has_alpha).map(|l| (l.id, l.generation)).collect() } else { Vec::new() };
     if let Some(id) = crate::group::pixel_target(&cmd) {
         // 群組的遮罩可以用筆刷畫(編輯目標是遮罩時)。
-        let mask_brush = matches!(cmd, Command::StrokeBegin { .. }) && work.state.layer(id).is_some_and(|l| l.mask.as_ref().is_some_and(|m| m.edit));
+        let mask_brush = matches!(cmd, Command::StrokeBegin { .. } | Command::StrokeWithBrush { .. }) && work.state.layer(id).is_some_and(|l| l.mask.as_ref().is_some_and(|m| m.edit));
         if !mask_brush && work.state.layer(id).is_some_and(|l| l.kind == LayerKind::Group) {
             return Err(EngineError::NotAllowed("a layer group has no pixels of its own".into()));
         }

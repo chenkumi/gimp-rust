@@ -337,3 +337,19 @@ fn a_group_mask_and_the_pass_through_mode_survive_xcf() {
     let _ = std::fs::remove_file(&path);
     assert_eq!(e3.document(n3).unwrap().layers[0].blend, gimp_engine::BlendMode::PassThrough);
 }
+
+#[test]
+fn open_as_layers_keeps_the_groups_of_the_file() {
+    let e = MemEngine::new();
+    let (src, _, _) = red_group(&e);
+    let path = std::env::temp_dir().join(format!("gimp-rust-group-import-{}.xcf", std::process::id()));
+    e.execute(Command::SaveDocument { doc: src, path: path.clone() }).unwrap();
+    let d = doc(&e);
+    let below = e.document(d).unwrap().layers[0].id;
+    e.execute(Command::ImportLayers { doc: d, path: path.clone(), at: LayerPosition::Above(below) }).unwrap();
+    let _ = std::fs::remove_file(path);
+    let info = e.document(d).unwrap();
+    let group = info.layers.iter().find(|l| l.kind == LayerKind::Group).expect("the group came along");
+    assert_eq!(group.children.iter().map(|c| c.name.as_str()).collect::<Vec<_>>(), vec!["Red"]);
+    assert!(near(flat_px(&e, d), [255, 0, 0]));
+}

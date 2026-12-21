@@ -30,14 +30,6 @@ fn check_supported(st: &State) -> Result<()> {
     Ok(())
 }
 
-/// 開啟為圖層還不認得群組,有群組時直接拒絕,不默默攤平。
-fn no_groups(st: &State) -> Result<()> {
-    if st.has_groups() {
-        return Err(EngineError::NotAllowed("this operation is not available with layer groups yet; merge or flatten the groups first".into()));
-    }
-    Ok(())
-}
-
 /// 把群組(索引 `idx`)原地換成它合成後的普通圖層(同一個 ID 與屬性),合併時群組當成一個圖層。
 /// 穿透群組在這裡也當隔離群組合成(`merge_down` 會先拒絕穿透群組,與 GIMP 相同)。
 fn collapse_group(work: &mut Work, idx: usize) {
@@ -253,7 +245,6 @@ pub fn flatten_image(work: &mut Work, background: Rgba, out: &mut CommandOutcome
 /// File > Open as Layers:`src` 是剛載入的檔案;它的圖層(格式必須與影像相同)置中後放在 `at`。
 pub fn import_layers(work: &mut Work, doc: DocId, src: State, at: LayerPosition, out: &mut CommandOutcome) -> Result<()> {
     check_supported(&work.state)?;
-    no_groups(&src)?;
     if src.format != work.state.format || src.light().raw() != work.state.light().raw() {
         return Err(EngineError::NotAllowed("the file's pixel format or color space differs from the image's; converting is not implemented".into()));
     }
@@ -267,20 +258,26 @@ pub fn import_layers(work: &mut Work, doc: DocId, src: State, at: LayerPosition,
     let dx = (iw - b.w as i32) / 2 - b.x;
     let dy = (ih - b.h as i32) / 2 - b.y;
     let mut layers = src.layers;
+    let mut renamed = std::collections::HashMap::new();
     for l in &mut layers {
-        l.id = work.new_layer_id();
+        let id = work.new_layer_id();
+        renamed.insert(l.id, id);
+        l.id = id;
         l.offset = Point { x: l.offset.x + dx, y: l.offset.y + dy };
         out.created_layers.push(l.id);
         work.mark_dirty(l.doc_rect());
     }
-    // 檔案裡的圖層由上到下;「放在某層上方」一個個插入會保持順序,放在最上或某層下方則要倒著插。
+    // 群組連同後代一起放(圖層樹是先序、由上到下):最上層的圖層掛到插入位置的父層,其餘的父層換成新 ID。
+    let (idx, parent) = work.state.slot_for(at, doc)?;
+    for l in &mut layers {
+        l.parent = match l.parent {
+            Some(p) => renamed.get(&p).copied(),
+            None => parent,
+        };
+    }
     work.state.active = layers.first().map(|l| l.id);
-    if !matches!(at, LayerPosition::Above(_)) {
-        layers.reverse();
-    }
-    for l in layers {
-        work.insert_at(l, at, doc)?;
-    }
+    work.state.layers.splice(idx..idx, layers);
+    work.state.refresh_groups();
     work.mark_structure();
     Ok(())
 }

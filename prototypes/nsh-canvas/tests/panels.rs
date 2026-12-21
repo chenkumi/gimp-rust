@@ -26,6 +26,8 @@ fn the_navigation_pointer_and_sample_points_panels_open_from_the_window_menu() {
     for panel in ["Selection Editor", "Navigation", "Pointer", "Sample Points"] {
         app.press("Window").unwrap();
         app.press(panel).unwrap();
+        // The menu closes after the press; the next "Window" press would hit its backdrop until it is gone.
+        app.wait_for_gone("Hide Docks", std::time::Duration::from_secs(5)).unwrap();
     }
     app.wait_for("Fit").unwrap();
 

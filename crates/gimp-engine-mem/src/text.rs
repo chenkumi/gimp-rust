@@ -237,6 +237,37 @@ pub fn render(params: &TextParams) -> Result<Rendered> {
         .ok_or_else(|| bad("the font cannot be read"))?
 }
 
+/// 第 `index` 個字元(從 0 算,換行也算一個字元)前面的插入點:`(x, y, 高)`,圖層座標。`index` 超過字數時在最後。
+/// 排版規則與 `render` 相同;讀不到字型時是 `None`。
+pub fn caret_position(params: &TextParams, index: usize) -> Option<(f32, f32, f32)> {
+    let id = find_face(&params.font)?;
+    database().with_face_data(id, |data, i| -> Option<(f32, f32, f32)> {
+        let font = FontRef::from_index(data, i).ok()?;
+        let size = FontSize::new(params.size);
+        let metrics = font.metrics(size, LocationRef::default());
+        let glyphs = font.glyph_metrics(size, LocationRef::default());
+        let charmap = font.charmap();
+        let line_h = metrics.ascent - metrics.descent + metrics.leading + params.line_spacing;
+        let advance = |ch: char| glyphs.advance_width(charmap.map(ch).unwrap_or_default()).unwrap_or(0.0) + params.letter_spacing;
+        let line_w = |l: &str| l.chars().filter(|c| *c != '\r').map(advance).sum::<f32>();
+        let width = params.text.split('\n').map(line_w).fold(0.0, f32::max).ceil().max(1.0);
+        let (mut row, mut left) = (0usize, index);
+        let lines: Vec<&str> = params.text.split('\n').collect();
+        while row + 1 < lines.len() && left > lines[row].chars().count() {
+            left -= lines[row].chars().count() + 1;
+            row += 1;
+        }
+        let line = lines[row];
+        let x: f32 = line.chars().take(left).filter(|c| *c != '\r').map(advance).sum();
+        let dx = match params.justify {
+            TextJustify::Right => width - line_w(line),
+            TextJustify::Center => (width - line_w(line)) / 2.0,
+            TextJustify::Left | TextJustify::Fill => 0.0,
+        };
+        Some((dx + x, row as f32 * line_h, line_h))
+    })?
+}
+
 /// 把排好的文字畫進圖層(圖層先清空、改成排版後的大小):每個像素是文字顏色,alpha 乘上覆蓋率。
 pub fn paint(layer: &mut crate::state::Layer, r: &Rendered, color: Rgba, format: gimp_engine::PixelFormat, light: crate::linear::Light) {
     use crate::state::STORE_TILE;
