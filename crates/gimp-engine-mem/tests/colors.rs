@@ -182,3 +182,22 @@ fn color_to_gray_and_white_balance_run_through_the_engine() {
     apply(&e, d2, l2, "gimp:white-balance", &[]);
     assert_eq!(px(&e, d2, 0, 0)[3], 255);
 }
+
+#[test]
+fn the_tone_mapping_filters_run_through_the_engine_and_undo() {
+    let e = MemEngine::new();
+    // Stress on a flat colour has no envelope range: each channel is pixel / max = 1.
+    let (d, l) = doc(&e, Rgba { r: 0.6, g: 0.3, b: 0.1, a: 1.0 });
+    apply(&e, d, l, "gegl:stress", &[("radius", 3.0), ("iterations", 2.0)]);
+    assert_eq!(px(&e, d, 3, 1), [255, 255, 255, 255]);
+    e.undo(d).unwrap();
+    // Mantiuk and Fattal take the whole layer (too small for Fattal's pyramid: it still finishes) and leave one undo step.
+    for name in ["gegl:mantiuk06", "gegl:fattal02"] {
+        let (d, l) = doc(&e, Rgba { r: 0.6, g: 0.3, b: 0.1, a: 1.0 });
+        let before = e.undo_state(d).unwrap().steps.len();
+        apply(&e, d, l, name, &[]);
+        assert_eq!(e.undo_state(d).unwrap().steps.len(), before + 1, "{name}");
+        e.undo(d).unwrap();
+        assert_eq!(px(&e, d, 3, 1)[..3], [153, 77, 26], "{name} undone");
+    }
+}

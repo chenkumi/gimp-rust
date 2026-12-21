@@ -4605,6 +4605,17 @@ fn colors_entries() -> Vec<Entry> {
         Entry::Sub(
             "Tone Mapping".to_owned(),
             vec![
+                color_filter("Fattal 2002", "fattal02", "gegl:fattal02", &[
+                    ("alpha", "Alpha", 1.0, (0.0, 2.0)),
+                    ("beta", "Beta", 0.9, (0.1, 2.0)),
+                    ("saturation", "Saturation", 0.8, (0.0, 1.0)),
+                    ("noise", "Noise", 0.0, (0.0, 1.0)),
+                ], vec![]),
+                color_filter("Mantiuk 2006", "mantiuk06", "gegl:mantiuk06", &[
+                    ("contrast", "Contrast", 0.1, (0.0, 1.0)),
+                    ("saturation", "Saturation", 0.8, (0.0, 2.0)),
+                    ("detail", "Detail", 1.0, (1.0, 99.0)),
+                ], vec![]),
                 color_filter("Reinhard 2005", "reinhard", "gegl:reinhard05", &[
                     ("brightness", "Brightness", 0.0, (-100.0, 100.0)),
                     ("chromatic", "Chromatic adaptation", 0.0, (0.0, 1.0)),
