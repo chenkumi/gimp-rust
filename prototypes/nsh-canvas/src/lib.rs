@@ -903,6 +903,21 @@ fn tool_touch(e: &nsh_core::TouchEvent) {
     };
     let arrived = Instant::now();
     let s = session();
+    // The Text tool: pressing on the active text layer puts the insertion point there (Shift extends the selection),
+    // dragging selects.
+    if model().tool_id.as_ref().is_some_and(|t| t.0 == app_core::tool::builtin::text_tool::TEXT)
+        && matches!(e.phase, TouchPhase::Start | TouchPhase::Move)
+    {
+        if let (Some(layer), Some(i)) = (active_layer().filter(|l| l.text.is_some()), s.text_index_at(raw.pos.0, raw.pos.1)) {
+            let anchor = match (e.phase, TEXT_CARET.get()) {
+                (TouchPhase::Start, Some((l, c))) if l == layer.id && e.modifiers.shift => c.anchor,
+                (TouchPhase::Start, _) => i,
+                (_, Some((l, c))) if l == layer.id => c.anchor,
+                _ => i,
+            };
+            TEXT_CARET.set(Some((layer.id, app_core::text_edit::Caret { anchor, caret: i })));
+        }
+    }
     // The Move tool also grabs sample points (`gimp_move_tool`: guides and sample points near the pointer); dropping one
     // outside the image removes it.
     if model().tool_id.as_ref().is_some_and(|t| t.0 == app_core::tool::builtin::move_tool::MOVE) {
@@ -1062,6 +1077,17 @@ fn handle_key(e: &nsh_core::KeyEvent) {
         if let Some(layer) = active_layer().filter(|l| l.text.is_some()) {
             let text = layer.text.as_ref().map(|t| t.text.clone()).unwrap_or_default();
             let state = text_caret(layer.id, &text);
+            // Up and Down keep the horizontal position, which the character columns of `apply_key` cannot.
+            let vertical = match &*e.key {
+                "ArrowUp" => s.text_index_vertical(state.caret, false),
+                "ArrowDown" => s.text_index_vertical(state.caret, true),
+                _ => None,
+            };
+            if let Some(i) = vertical {
+                TEXT_CARET.set(Some((layer.id, app_core::text_edit::Caret { anchor: if m.shift { state.anchor } else { i }, caret: i })));
+                refresh_model();
+                return;
+            }
             if let Some((t, c)) = app_core::text_edit::apply_key(&text, state, &e.key, m.shift) {
                 TEXT_CARET.set(Some((layer.id, c)));
                 if t != text {
@@ -4219,6 +4245,28 @@ fn colors_entries() -> Vec<Entry> {
         .iter()
         .flat_map(|&(k, l)| (0..5).map(move |i| (leak_str(format!("{k}-y{i}")), leak_str(format!("{l} at {}%", i * 25)), i as f64 * 0.25, (0.0, 1.0))))
         .collect();
+    // Hue-Saturation's per-range controls (GimpHueRange 1–6; the engine's `hue-N` / `saturation-N` / `lightness-N`).
+    let hue_ranges: Vec<ColorParam> = ["Red", "Yellow", "Green", "Cyan", "Blue", "Magenta"]
+        .iter()
+        .enumerate()
+        .flat_map(|(i, &range)| {
+            [("hue", "hue", 180.0), ("saturation", "saturation", 100.0), ("lightness", "lightness", 100.0)]
+                .map(|(key, label, limit)| (leak_str(format!("{key}-{}", i + 1)), color_label(range, label), 0.0, (-limit, limit)))
+        })
+        .collect();
+    let dither_method = [
+        ("None", 0.0),
+        ("Floyd-Steinberg", 1.0),
+        ("Bayer", 2.0),
+        ("Arithmetic Add", 3.0),
+        ("Arithmetic Add (covariant)", 4.0),
+        ("Arithmetic XOR", 5.0),
+        ("Arithmetic XOR (covariant)", 6.0),
+    ];
+    let exchange: Vec<ColorParam> = [("from", "From", 255.0), ("to", "To", 0.0)]
+        .iter()
+        .flat_map(|&(k, l, d)| [("red", "red"), ("green", "green"), ("blue", "blue")].map(|(c, cl)| (leak_str(format!("{k}-{c}")), color_label(l, cl), d, (0.0, 255.0))))
+        .collect();
     vec![
         color_filter("Color Balance", "cb", "gimp:color-balance", &balance, vec![color_toggle("cb", "preserve-luminosity", "Preserve luminosity", true)]),
         color_filter("Color Temperature", "ct", "gimp:color-temperature", &[
@@ -4235,7 +4283,7 @@ fn colors_entries() -> Vec<Entry> {
             ("saturation", "Saturation", 0.0, (-100.0, 100.0)),
             ("lightness", "Lightness", 0.0, (-100.0, 100.0)),
             ("overlap", "Overlap", 0.0, (0.0, 100.0)),
-        ], vec![]),
+        ].iter().copied().chain(hue_ranges.iter().copied()).collect::<Vec<_>>(), vec![]),
         color_filter("Saturation", "sat", "gegl:saturation", &[("scale", "Scale", 1.0, (0.0, 10.0))], vec![color_choice("sat", "colorspace", "Interpolation color space", 0.0, &[("Native", 0.0), ("CIE Lab", 1.0), ("CIE LCH(ab)", 2.0)])]),
         color_filter("Exposure", "exposure", "gimp:exposure", &[("black-level", "Black level", 0.0, (-0.1, 0.1)), ("exposure", "Exposure", 0.0, (-10.0, 10.0))], vec![]),
         color_filter("Shadows-Highlights", "shadows", "gimp:shadows-highlights", &[
@@ -4275,11 +4323,31 @@ fn colors_entries() -> Vec<Entry> {
                     color_toggle("stretch", "keep-colors", "Keep colors", true),
                     color_toggle("stretch", "perceptual", "Non-linear components", false),
                 ]),
+                color_action("Stretch Contrast HSV", "gegl:stretch-contrast-hsv"),
+                color_action("Color Enhance", "gegl:color-enhance"),
             ],
         ),
         Entry::Sub(
             "Map".to_owned(),
-            vec![color_filter("Alien Map", "alien", "gegl:alien-map", &[
+            vec![color_filter("Color Exchange", "exchange", "gegl:color-exchange", &exchange.iter().copied().chain([
+                ("red-threshold", "Red threshold", 0.0, (0.0, 1.0)),
+                ("green-threshold", "Green threshold", 0.0, (0.0, 1.0)),
+                ("blue-threshold", "Blue threshold", 0.0, (0.0, 1.0)),
+            ]).collect::<Vec<_>>(), vec![]),
+            color_filter("Rotate Colors", "rotate", "gegl:color-rotate", &[
+                ("src-from", "Source from", 0.0, (0.0, 360.0)),
+                ("src-to", "Source to", 90.0, (0.0, 360.0)),
+                ("dest-from", "Destination from", 0.0, (0.0, 360.0)),
+                ("dest-to", "Destination to", 90.0, (0.0, 360.0)),
+                ("threshold", "Gray threshold", 0.0, (0.0, 1.0)),
+                ("hue", "Hue", 0.0, (0.0, 360.0)),
+                ("saturation", "Saturation", 0.0, (0.0, 1.0)),
+            ], vec![
+                color_toggle("rotate", "src-clockwise", "Source clockwise", false),
+                color_toggle("rotate", "dest-clockwise", "Destination clockwise", false),
+                color_choice("rotate", "gray-mode", "Gray mode", 1.0, &[("Treat as this", 0.0), ("Change to this", 1.0)]),
+            ]),
+            color_filter("Alien Map", "alien", "gegl:alien-map", &[
                 ("cpn-1-frequency", "Component 1 frequency", 1.0, (0.0, 20.0)),
                 ("cpn-2-frequency", "Component 2 frequency", 1.0, (0.0, 20.0)),
                 ("cpn-3-frequency", "Component 3 frequency", 1.0, (0.0, 20.0)),
@@ -4308,6 +4376,14 @@ fn colors_entries() -> Vec<Entry> {
                     ("blue", "Blue channel multiplier", 0.333, (-5.0, 5.0)),
                 ], vec![color_toggle("mono", "preserve-luminosity", "Preserve luminosity", false)]),
             ],
+        ),
+        Entry::Sub(
+            "Tone Mapping".to_owned(),
+            vec![color_filter("Reinhard 2005", "reinhard", "gegl:reinhard05", &[
+                ("brightness", "Brightness", 0.0, (-100.0, 100.0)),
+                ("chromatic", "Chromatic adaptation", 0.0, (0.0, 1.0)),
+                ("light", "Light adaptation", 1.0, (0.0, 1.0)),
+            ], vec![])],
         ),
         color_filter("Sepia", "sepia", "gegl:sepia", &[("scale", "Effect strength", 1.0, (0.0, 1.0))], vec![color_toggle("sepia", "srgb", "sRGB", true)]),
         Entry::Sub(
@@ -4340,6 +4416,16 @@ fn colors_entries() -> Vec<Entry> {
             ("transparency-threshold", "Transparency threshold", 0.0, (0.0, 1.0)),
             ("opacity-threshold", "Opacity threshold", 1.0, (0.0, 1.0)),
         ], vec![]),
+        color_filter("Dither", "dither", "gegl:dither", &[
+            ("red-levels", "Red levels", 6.0, (2.0, 256.0)),
+            ("green-levels", "Green levels", 6.0, (2.0, 256.0)),
+            ("blue-levels", "Blue levels", 6.0, (2.0, 256.0)),
+            ("alpha-levels", "Alpha levels", 256.0, (2.0, 256.0)),
+        ], vec![color_choice("dither", "method", "Dithering method", 1.0, &dither_method)]),
+        color_filter("Clip RGB", "clip", "gegl:rgb-clip", &[("low-limit", "Low limit", 0.0, (-1.0, 1.0)), ("high-limit", "High limit", 1.0, (0.0, 2.0))], vec![
+            color_toggle("clip", "clip-low", "Clip low pixel values", true),
+            color_toggle("clip", "clip-high", "Clip high pixel values", true),
+        ]),
     ]
 }
 

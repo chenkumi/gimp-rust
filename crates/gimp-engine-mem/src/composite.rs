@@ -590,31 +590,7 @@ pub(crate) fn compose_tile(
             snapshot = Some(acc.clone());
             snap_ns += t.elapsed().as_nanos() as u64;
         }
-        if !layer.visible || layer.opacity <= 0.0 {
-            continue;
-        }
-        let part = intersect(region, layer.doc_rect());
-        if part.is_empty() {
-            continue;
-        }
-        blends += 1;
-        // 只走這個圖層確實有配置的分塊(稀疏圖層幾乎免費)。
-        let local = Rect::new(part.x - layer.offset.x, part.y - layer.offset.y, part.w, part.h);
-        for coord in Layer::coords_in(local) {
-            let masked;
-            let tile: &[u8] = match &layer.mask {
-                Some(m) if m.show || m.apply => {
-                    let Some(t) = crate::layermask::composite_tile(layer, m, coord, layer.tiles.get(&coord).map(|t| &t[..])) else { continue };
-                    masked = t;
-                    &masked
-                }
-                _ => match layer.tiles.get(&coord) {
-                    Some(t) => t,
-                    None => continue,
-                },
-            };
-            blend_tile(&mut acc, region, layer, coord, tile, local, force_general, light);
-        }
+        blends += blend_layer(&mut acc, region, layer, force_general, light);
     }
     if snapshot_at == Some(st.layers.len()) {
         snapshot = Some(acc.clone());
@@ -637,6 +613,89 @@ pub(crate) fn compose_tile(
     SCRATCH.with(|s| *s.borrow_mut() = acc);
     Composed { w, h, bgra, snapshot, blends }
 }
+/// 把一個圖層疊到累加器上;回傳實際混合了幾個圖層(統計用)。穿透群組(`Layer::pass`)先存下下方的累加結果,
+/// 疊完內容後依「不透明度 × 遮罩」在兩者之間內插。
+fn blend_layer(acc: &mut Vec<u8>, region: Rect, layer: &Layer, force_general: bool, light: Light) -> u32 {
+    if !layer.visible || layer.opacity <= 0.0 {
+        return 0;
+    }
+    let part = intersect(region, layer.doc_rect());
+    if part.is_empty() {
+        return 0;
+    }
+    if let Some(children) = &layer.pass {
+        let backdrop = acc.clone();
+        let mut n = 1;
+        for child in children.iter().rev() {
+            n += blend_layer(acc, region, child, force_general, light);
+        }
+        lerp_pass_through(acc, &backdrop, region, part, layer, light);
+        return n;
+    }
+    // 只走這個圖層確實有配置的分塊(稀疏圖層幾乎免費)。
+    let local = Rect::new(part.x - layer.offset.x, part.y - layer.offset.y, part.w, part.h);
+    for coord in Layer::coords_in(local) {
+        let masked;
+        let tile: &[u8] = match &layer.mask {
+            Some(m) if m.show || m.apply => {
+                let Some(t) = crate::layermask::composite_tile(layer, m, coord, layer.tiles.get(&coord).map(|t| &t[..])) else { continue };
+                masked = t;
+                &masked
+            }
+            _ => match layer.tiles.get(&coord) {
+                Some(t) => t,
+                None => continue,
+            },
+        };
+        blend_tile(acc, region, layer, coord, tile, local, force_general, light);
+    }
+    1
+}
+
+/// 穿透群組的最後一步(`gimp:pass-through` = REPLACE):`acc = backdrop + (acc − backdrop) · w`,
+/// `w` = 群組不透明度 × 遮罩(沒有遮罩或遮罩停用時只有不透明度)。預乘值逐通道內插,結果與 REPLACE 的 alpha/顏色公式相同。
+/// 只處理群組範圍內的像素(範圍外內容沒有變)。
+fn lerp_pass_through(acc: &mut [u8], backdrop: &[u8], region: Rect, part: Rect, group: &Layer, light: Light) {
+    let bpp = if light.on() { linear::BPP } else { 4 };
+    let opacity = group.opacity.clamp(0.0, 1.0);
+    let mask = group.mask.as_ref().filter(|m| m.apply);
+    let mut cached: Option<(gimp_engine::TileCoord, Option<&crate::state::TileData>)> = None;
+    for y in part.y..part.y + part.h as i32 {
+        for x in part.x..part.x + part.w as i32 {
+            let w = match mask {
+                None => opacity,
+                Some(m) => {
+                    let (lx, ly) = (x - group.offset.x, y - group.offset.y);
+                    let coord = gimp_engine::TileCoord { tx: lx.div_euclid(STORE_TILE as i32), ty: ly.div_euclid(STORE_TILE as i32) };
+                    let tile = match cached {
+                        Some((c, t)) if c == coord => t,
+                        _ => {
+                            let t = m.tiles.get(&coord);
+                            cached = Some((coord, t));
+                            t
+                        }
+                    };
+                    let v = tile.map_or(0, |t| t[(ly.rem_euclid(STORE_TILE as i32) as usize) * STORE_TILE as usize + lx.rem_euclid(STORE_TILE as i32) as usize]);
+                    opacity * v as f32 / 255.0
+                }
+            };
+            let at = ((y - region.y) as usize * region.w as usize + (x - region.x) as usize) * bpp;
+            if bpp == 4 {
+                for c in 0..4 {
+                    let (b, a) = (backdrop[at + c] as f32, acc[at + c] as f32);
+                    acc[at + c] = (b + (a - b) * w + 0.5) as u8;
+                }
+            } else {
+                for c in 0..4 {
+                    let i = at + c * 2;
+                    let (b, a) = (u16::from_le_bytes([backdrop[i], backdrop[i + 1]]) as f32, u16::from_le_bytes([acc[i], acc[i + 1]]) as f32);
+                    acc[i..i + 2].copy_from_slice(&((b + (a - b) * w + 0.5) as u16).to_le_bytes());
+                }
+            }
+        }
+    }
+}
+
 /// 配置 `n` 個零位元組的 `Arc<[u8]>`(唯一擁有者,可用 `Arc::get_mut` 寫入),不經過 `Vec` 的額外複製。
 fn zeroed_arc(n: usize) -> Arc<[u8]> {
     // SAFETY: 全零位元組是 `u8` 的有效值。

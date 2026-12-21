@@ -217,7 +217,7 @@ pub fn flatten_image(work: &mut Work, background: Rgba, out: &mut CommandOutcome
     check_supported(&work.state)?;
     // 群組先各自合成成一個圖層(整平之後本來就沒有結構了)。
     if work.state.has_groups() {
-        let layers = work.state.projected().into_owned().layers;
+        let layers = work.state.projected_with(false).into_owned().layers;
         work.state.layers = layers;
     }
     let st = &work.state;

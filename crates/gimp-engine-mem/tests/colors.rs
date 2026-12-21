@@ -142,3 +142,27 @@ fn sepia_and_saturation_run_through_the_engine() {
     let p = px(&e, d, 3, 1);
     assert!(p[0] == p[1] && p[1] == p[2] && p[0] > 0);
 }
+
+#[test]
+fn color_exchange_and_dither_run_through_the_engine() {
+    let e = MemEngine::new();
+    let (d, l) = doc(&e, Rgba { r: 1.0, g: 1.0, b: 1.0, a: 1.0 });
+    // White → black (the defaults), alpha untouched; Undo restores.
+    apply(&e, d, l, "gegl:color-exchange", &[]);
+    assert_eq!(px(&e, d, 2, 2), [0, 0, 0, 255]);
+    e.undo(d).unwrap();
+    assert_eq!(px(&e, d, 2, 2), [255, 255, 255, 255]);
+    // Dither a grey to two levels per channel: only 0 and 255 remain, and (the quantiser works on linear values for
+    // 2 levels) about 22 % of the 32 pixels end up white (sRGB 128 = 21.6 % linear).
+    let (d2, l2) = doc(&e, Rgba { r: 128.0 / 255.0, g: 128.0 / 255.0, b: 128.0 / 255.0, a: 1.0 });
+    apply(&e, d2, l2, "gegl:dither", &[("red-levels", 2.0), ("green-levels", 2.0), ("blue-levels", 2.0)]);
+    let mut white = 0;
+    for y in 0..4 {
+        for x in 0..8 {
+            let p = px(&e, d2, x, y);
+            assert!(p[0] == 0 || p[0] == 255, "{p:?}");
+            white += (p[0] == 255) as u32;
+        }
+    }
+    assert!((3..=12).contains(&white), "{white} of 32 pixels are white");
+}

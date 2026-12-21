@@ -110,3 +110,29 @@ fn picking_a_text_layer_loads_its_size_into_the_options() {
     s.pump();
     assert_eq!(s.host().options(&ToolId::new(TEXT)).and_then(|o| o.float("font-size")), Some(48.0));
 }
+
+#[test]
+fn a_point_on_the_text_gives_the_nearest_insertion_point_and_up_down_keep_the_column() {
+    let s = blank();
+    s.set_tool(&ToolId::new(TEXT));
+    click(&s, (50.0, 60.0), 1);
+    s.dispatch(Intent::SetLayerText("Hello\nWorld".into()));
+    settle(&s);
+    let (_, _, h) = s.text_caret_rect(0).unwrap();
+    let (x3, y1, _) = s.text_caret_rect(3).unwrap();
+    // The insertion point is where `text_caret_rect` puts it: a point on it maps back to the same index, on either line.
+    assert_eq!(s.text_index_at(x3 + 0.4, y1 + h / 2.0), Some(3));
+    let (x9, y2, _) = s.text_caret_rect(9).unwrap();
+    assert_eq!(s.text_index_at(x9 - 0.4, y2 + h / 2.0), Some(9));
+    // Left of the text snaps to the line start, beyond the line's end to its end (index 5 is the newline's position).
+    assert_eq!(s.text_index_at(50.0, y1 + 1.0), Some(0));
+    assert_eq!(s.text_index_at(50.0 + 1000.0 - 1.0, y2 + 1.0).is_some(), false, "outside the layer is not a hit");
+    // Up and Down move one line at the same horizontal position; the first line's Up goes to the start, the last line's Down to the end.
+    // (The font is proportional, so "same horizontal position" is the nearest boundary, not always the same column.)
+    let down = s.text_index_vertical(3, true).unwrap();
+    assert!((6..=11).contains(&down) && Some(down) == s.text_index_at(x3, y2 + h / 2.0), "{down}");
+    let up = s.text_index_vertical(9, false).unwrap();
+    assert!(up <= 5 && Some(up) == s.text_index_at(x9, y1 + h / 2.0), "{up}");
+    assert_eq!(s.text_index_vertical(3, false), Some(0));
+    assert_eq!(s.text_index_vertical(9, true), Some(11));
+}

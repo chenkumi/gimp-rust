@@ -1609,6 +1609,36 @@ impl Session {
         Some((l.offset.x as f32 + x, l.offset.y as f32 + y, h))
     }
 
+    /// The insertion point nearest to the image point `(x, y)` when the point lies inside the active text layer
+    /// (a click or drag on the text puts the caret there); `None` outside it.
+    pub fn text_index_at(&self, x: f32, y: f32) -> Option<usize> {
+        let m = self.model();
+        let l = m.layers.iter().find(|l| l.active && l.text.is_some())?;
+        let (lx, ly) = (x - l.offset.x as f32, y - l.offset.y as f32);
+        if lx < 0.0 || ly < 0.0 || lx >= l.size.w as f32 || ly >= l.size.h as f32 {
+            return None;
+        }
+        gimp_engine_mem::text_caret_index_at(l.text.as_ref()?, lx, ly)
+    }
+
+    /// The insertion point one line above (`down == false`) or below `index`, at the same horizontal position; on the
+    /// first line Up goes to the start and on the last line Down to the end of the text.
+    pub fn text_index_vertical(&self, index: usize, down: bool) -> Option<usize> {
+        let m = self.model();
+        let l = m.layers.iter().find(|l| l.active && l.text.is_some())?;
+        let params = l.text.as_ref()?;
+        let (x, y, h) = gimp_engine_mem::text_caret_position(params, index)?;
+        let target = y + h / 2.0 + if down { h } else { -h };
+        let rows = params.text.split('\n').count() as f32;
+        if target < 0.0 {
+            return Some(0);
+        }
+        if target >= rows * h {
+            return Some(params.text.chars().count());
+        }
+        gimp_engine_mem::text_caret_index_at(params, x, target)
+    }
+
     /// The Text tool's options and the active font style the active text layer (GIMP: the options are the layer's
     /// properties while a text layer is being edited).
     fn restyle_text(&self) {

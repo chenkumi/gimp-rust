@@ -13,16 +13,20 @@
 //! 未對齊:
 //! - 數值參數用對話框的單位(Threshold 0–255、Brightness/Contrast -127–127、Hue -180–180、Saturation/Lightness -100–100),
 //!   GIMP 的運算內部是 0–1;換算寫在各程序裡。
-//! - Hue-Saturation 只開放主控(Master)的色相、飽和度、明度與重疊;六個色域各自的調整還沒有介面
-//!   (運算本身依 GIMP 完整移植,色域陣列在這裡固定為 0)。
+//! - Hue-Saturation 的六個色域各自的調整用 `hue-N` / `saturation-N` / `lightness-N`(N = 1–6,紅黃綠青藍洋紅),
+//!   介面是平的滑桿,不是 GIMP 的「選色域再調」。
+//! - GEGL 的 `gegl:` 程序(Saturation、Sepia、Alien Map、Hue-Chroma、Stretch Contrast HSV、Color Enhance、Color Rotate、
+//!   Color Exchange、Clip RGB、Reinhard 2005、Dither)依 `D:\GitHub\gegl\operations` 的公式;沒做的:Color to Gray(C2G,要
+//!   `GeglRandom` 的查表)、Fattal 2002、Mantiuk 2006、Stress、Dither 的 Random 與 Blue Noise 系列、White Balance、Normalize。
+//!   Curves 的控制點固定在 x = 0、¼、½、¾、1。
 //! - Levels 只開放主控通道(輸入上下限、Gamma、輸出上下限、兩個 Clamp);紅綠藍 Alpha 各自的通道與直方圖、自動色階沒有做。
 //! - Colorize 保留 GIMP 的老行為:在線性值上算亮度,卻把非線性的 HSL 轉換結果直接當線性值寫回(原始碼註解自己承認)。
 //! - 單位換算與取整:8 位元存回時四捨五入(GIMP 經 float 再轉 u8,同樣是最近值)。
 
 use std::sync::Arc;
 
-use gimp_engine::extension::{Args, ParamSpec, ParamType, PixelTile, ProcedureContext, ProcedureVersion, ResourceLimits};
-use gimp_engine::{EngineError, PixelFormat, Procedure, ProcedureInfo, Result, TileCoord, TransferFunction, Value};
+use gimp_engine::extension::{Args, ParamSpec, ParamType, PixelBuffer, PixelTile, ProcedureContext, ProcedureVersion, ResourceLimits};
+use gimp_engine::{EngineError, PixelFormat, Point, Procedure, ProcedureInfo, Result, TileCoord, TransferFunction, Value};
 
 /// 運算工作的色彩空間;`Stored` = 不轉換(只動 alpha 或整個像素原樣搬動的運算)。
 #[derive(Clone, Copy, PartialEq)]
@@ -405,6 +409,82 @@ pub fn register(r: &mut gimp_engine::ProcedureRegistry) {
             build: |a, _, _| color_to_alpha(a),
         },
         PointProc {
+            info: info(
+                "gegl:stretch-contrast-hsv",
+                "Stretch Contrast HSV",
+                vec![],
+            ),
+            space: |_| Space::NonLinear,
+            build: stretch_contrast_hsv,
+        },
+        PointProc { info: info("gegl:color-enhance", "Color Enhance", vec![]), space: |_| Space::Linear, build: color_enhance },
+        PointProc {
+            info: info(
+                "gegl:color-rotate",
+                "Rotate Colors",
+                vec![
+                    bool_param("src-clockwise", "Source clockwise", false),
+                    float_param("src-from", "Source from", 0.0, (0.0, 360.0)),
+                    float_param("src-to", "Source to", 90.0, (0.0, 360.0)),
+                    bool_param("dest-clockwise", "Destination clockwise", false),
+                    float_param("dest-from", "Destination from", 0.0, (0.0, 360.0)),
+                    float_param("dest-to", "Destination to", 90.0, (0.0, 360.0)),
+                    float_param("threshold", "Gray threshold", 0.0, (0.0, 1.0)),
+                    int_param("gray-mode", "Gray mode", 1, (0.0, 1.0)),
+                    float_param("hue", "Hue", 0.0, (0.0, 360.0)),
+                    float_param("saturation", "Saturation", 0.0, (0.0, 1.0)),
+                ],
+            ),
+            space: |_| Space::NonLinear,
+            build: |a, _, _| color_rotate(a),
+        },
+        PointProc {
+            info: info(
+                "gegl:color-exchange",
+                "Color Exchange",
+                vec![
+                    float_param("from-red", "From red", 255.0, (0.0, 255.0)),
+                    float_param("from-green", "From green", 255.0, (0.0, 255.0)),
+                    float_param("from-blue", "From blue", 255.0, (0.0, 255.0)),
+                    float_param("to-red", "To red", 0.0, (0.0, 255.0)),
+                    float_param("to-green", "To green", 0.0, (0.0, 255.0)),
+                    float_param("to-blue", "To blue", 0.0, (0.0, 255.0)),
+                    float_param("red-threshold", "Red threshold", 0.0, (0.0, 1.0)),
+                    float_param("green-threshold", "Green threshold", 0.0, (0.0, 1.0)),
+                    float_param("blue-threshold", "Blue threshold", 0.0, (0.0, 1.0)),
+                ],
+            ),
+            space: |_| Space::NonLinear,
+            build: |a, _, _| color_exchange(a),
+        },
+        PointProc {
+            info: info(
+                "gegl:rgb-clip",
+                "Clip RGB",
+                vec![
+                    bool_param("clip-low", "Clip low pixel values", true),
+                    float_param("low-limit", "Low limit", 0.0, (-1.0, 1.0)),
+                    bool_param("clip-high", "Clip high pixel values", true),
+                    float_param("high-limit", "High limit", 1.0, (0.0, 2.0)),
+                ],
+            ),
+            space: |_| Space::Stored,
+            build: |a, _, _| rgb_clip(a),
+        },
+        PointProc {
+            info: info(
+                "gegl:reinhard05",
+                "Reinhard 2005",
+                vec![
+                    float_param("brightness", "Brightness", 0.0, (-100.0, 100.0)),
+                    float_param("chromatic", "Chromatic adaptation", 0.0, (0.0, 1.0)),
+                    float_param("light", "Light adaptation", 1.0, (0.0, 1.0)),
+                ],
+            ),
+            space: |_| Space::Linear,
+            build: reinhard05,
+        },
+        PointProc {
             info: {
                 let mut i = info("gimp:threshold-alpha", "Threshold Alpha", vec![float_param("value", "Value", 0.5, (0.0, 1.0))]);
                 i.menu_path = vec!["Layer".into(), "Transparency".into(), "Threshold Alpha".into()];
@@ -416,6 +496,398 @@ pub fn register(r: &mut gimp_engine::ProcedureRegistry) {
     ];
     for p in procs {
         r.register(Arc::new(p)).expect("unique");
+    }
+    r.register(Arc::new(Dither { info: dither_info() })).expect("unique");
+}
+
+/// HSV(babl 的 `HSVA`,色相 0–1):`gegl:color-rotate` 內的轉換,與 babl 相同。
+fn rgb_to_hsv(rgb: [f32; 3]) -> [f32; 3] {
+    let [r, g, b] = rgb;
+    let v = r.max(g).max(b);
+    let delta = v - r.min(g).min(b);
+    if delta == 0.0 {
+        return [0.0, 0.0, v];
+    }
+    let h = if r == v {
+        let h = (g - b) / delta;
+        if h < 0.0 { h + 6.0 } else { h }
+    } else if g == v {
+        2.0 + (b - r) / delta
+    } else {
+        4.0 + (r - g) / delta
+    };
+    [h / 6.0, delta / v, v]
+}
+
+fn hsv_to_rgb(hsv: [f32; 3]) -> [f32; 3] {
+    let [h, s, v] = hsv;
+    if s == 0.0 {
+        return [v; 3];
+    }
+    let mut h = h * 6.0;
+    if h >= 6.0 {
+        h -= 6.0;
+    }
+    let hi = h as i32;
+    let frac = h - hi as f32;
+    let (w, q, t) = (v * (1.0 - s), v * (1.0 - s * frac), v * (1.0 - s * (1.0 - frac)));
+    match hi {
+        0 => [v, t, w],
+        1 => [q, v, w],
+        2 => [w, v, t],
+        3 => [w, q, v],
+        4 => [t, w, v],
+        _ => [v, w, q],
+    }
+}
+
+/// `gegl:stretch-contrast-hsv`:飽和度與明度(HSV 的 S、V,非線性值)各自拉到 0..1,色相與 alpha 不動;
+/// 範圍小於 `GEGL_FLOAT_EPSILON`(1e-5)時該軸不動。統計涵蓋整層。
+fn stretch_contrast_hsv(_args: &Args, scan: Scan<'_>, _bins: usize) -> PixelFn {
+    let (mut lo, mut hi) = ([f32::MAX; 2], [f32::MIN; 2]);
+    scan(&mut |p| {
+        let hsv = rgb_to_hsv([p[0], p[1], p[2]]);
+        for i in 0..2 {
+            lo[i] = lo[i].min(hsv[i + 1]);
+            hi[i] = hi[i].max(hsv[i + 1]);
+        }
+    });
+    let mut diff = [hi[0] - lo[0], hi[1] - lo[1]];
+    for i in 0..2 {
+        if diff[i] < 1e-5 {
+            diff[i] = 1.0;
+            lo[i] = 0.0;
+        }
+    }
+    Box::new(move |p| {
+        let hsv = rgb_to_hsv([p[0], p[1], p[2]]);
+        let rgb = hsv_to_rgb([hsv[0], (hsv[1] - lo[0]) / diff[0], (hsv[2] - lo[1]) / diff[1]]);
+        [rgb[0], rgb[1], rgb[2], p[3]]
+    })
+}
+
+/// `gegl:color-enhance`:CIE LCH(ab) 的色度(C 即 Lab 的 a、b)與色相不動,把「色度」最小最大值拉到 0..100。
+/// 注意:GEGL 的程式碼取的是 `buf[1]`(LCH 的 C),寫回的也是 `out[1]`,所以被拉伸的是 C,不是明度。
+/// 範圍為零時整層不動。
+fn color_enhance(_args: &Args, scan: Scan<'_>, _bins: usize) -> PixelFn {
+    let chroma = |p: [f32; 4]| {
+        let lab = crate::nbhd::rgb_to_lab([p[0], p[1], p[2]]);
+        (lab[1] * lab[1] + lab[2] * lab[2]).sqrt()
+    };
+    let (mut min, mut max) = (f32::MAX, f32::MIN);
+    scan(&mut |p| {
+        let c = chroma(p);
+        min = min.min(c);
+        max = max.max(c);
+    });
+    let delta = max - min;
+    if delta == 0.0 {
+        return Box::new(|p| p);
+    }
+    Box::new(move |p| {
+        let lab = crate::nbhd::rgb_to_lab([p[0], p[1], p[2]]);
+        let c = (lab[1] * lab[1] + lab[2] * lab[2]).sqrt();
+        let c2 = (c - min) / delta * 100.0;
+        let k = if c > 0.0 { c2 / c } else { 0.0 };
+        let rgb = crate::nbhd::lab_to_rgb([lab[0], lab[1] * k, lab[2] * k]);
+        [rgb[0], rgb[1], rgb[2], p[3]]
+    })
+}
+
+const TWO_PI: f32 = 2.0 * std::f32::consts::PI;
+
+fn angle_mod_2pi(a: f32) -> f32 {
+    if a < 0.0 { a + TWO_PI } else if a > TWO_PI { a - TWO_PI } else { a }
+}
+
+/// `gegl:color-rotate`(`color-rotate.c`):在 HSV 色相環上把來源角度範圍線性對應到目標範圍;
+/// 飽和度不大於門檻的像素視為灰:`gray-mode` 0 = 「當作」(落在來源範圍內才改成指定的色相與飽和度並照常旋轉),
+/// 1 = 「改成」(直接改成指定的色相與飽和度,不再旋轉)。
+fn color_rotate(args: &Args) -> PixelFn {
+    let flag = |n: &str| arg(args, n, 0.0) != 0.0;
+    let f = |n: &str, d: f64| arg(args, n, d) as f32;
+    let (src_cw, dest_cw) = (flag("src-clockwise"), flag("dest-clockwise"));
+    let (src_from, src_to, dest_from, dest_to) = (f("src-from", 0.0), f("src-to", 90.0), f("dest-from", 0.0), f("dest-to", 90.0));
+    let (threshold, gray_mode, gray_hue, gray_sat) = (arg(args, "threshold", 0.0) as f32, arg(args, "gray-mode", 1.0) as i64, f("hue", 0.0), f("saturation", 0.0));
+    let rad = |d: f32| d * std::f32::consts::PI / 180.0;
+    let left = |from: f32, to: f32, cw: bool| if cw && rad(from) < rad(to) { rad(from) + TWO_PI } else { rad(from) };
+    let right = |from: f32, to: f32, cw: bool| if !cw && rad(to) < rad(from) { rad(to) + TWO_PI } else { rad(to) };
+    let (a, b, c, d) = (left(src_from, src_to, src_cw), right(src_from, src_to, src_cw), left(dest_from, dest_to, dest_cw), right(dest_from, dest_to, dest_cw));
+    let linear = move |x: f32| {
+        let k = (d - c) / (b - a);
+        let (lo, hi) = if b > a { (a, b) } else { (b, a) };
+        if lo <= x && x <= hi {
+            c + k * (x - a)
+        } else if lo <= x + TWO_PI && x + TWO_PI <= hi {
+            c + k * (x + TWO_PI - a)
+        } else {
+            x
+        }
+    };
+    let inside_slice = move |hue: f32| {
+        let sign = if src_cw { -1.0 } else { 1.0 };
+        angle_mod_2pi(sign * rad(src_to - hue)) / angle_mod_2pi(sign * rad(src_from - src_to))
+    };
+    Box::new(move |p| {
+        let [mut h, mut s, v] = rgb_to_hsv([p[0], p[1], p[2]]);
+        let mut skip = false;
+        if s <= threshold {
+            if gray_mode == 0 {
+                if inside_slice(gray_hue) <= 1.0 {
+                    h = rad(gray_hue) / TWO_PI;
+                    s = gray_sat;
+                } else {
+                    skip = true;
+                }
+            } else {
+                skip = true;
+                h = rad(gray_hue) / TWO_PI;
+                s = gray_sat;
+            }
+        }
+        if !skip {
+            h = angle_mod_2pi(linear(h * TWO_PI)) / TWO_PI;
+        }
+        let rgb = hsv_to_rgb([h, s, v]);
+        [rgb[0], rgb[1], rgb[2], p[3]]
+    })
+}
+
+/// `gegl:color-exchange`(`color-exchange.c`,非線性 R'G'B'):三個通道都落在「來源色 ± 門檻」(開區間,
+/// 兩端各再放寬一個 `GEGL_FLOAT_EPSILON`)內的像素,加上(目標色 − 來源色)並夾在 0..1。
+fn color_exchange(args: &Args) -> PixelFn {
+    let eps = 1e-5f32;
+    let from: [f32; 3] = std::array::from_fn(|i| (arg(args, ["from-red", "from-green", "from-blue"][i], 255.0) / 255.0) as f32);
+    let to: [f32; 3] = std::array::from_fn(|i| (arg(args, ["to-red", "to-green", "to-blue"][i], 0.0) / 255.0) as f32);
+    let th: [f32; 3] = std::array::from_fn(|i| arg(args, ["red-threshold", "green-threshold", "blue-threshold"][i], 0.0) as f32);
+    let min: [f32; 3] = std::array::from_fn(|i| (from[i] - th[i]).clamp(0.0, 1.0) - eps);
+    let max: [f32; 3] = std::array::from_fn(|i| (from[i] + th[i]).clamp(0.0, 1.0) + eps);
+    Box::new(move |p| {
+        if (0..3).all(|i| p[i] > min[i] && p[i] < max[i]) {
+            [(p[0] + to[0] - from[0]).clamp(0.0, 1.0), (p[1] + to[1] - from[1]).clamp(0.0, 1.0), (p[2] + to[2] - from[2]).clamp(0.0, 1.0), p[3]]
+        } else {
+            p
+        }
+    })
+}
+
+/// `gegl:rgb-clip`:RGB 值夾進 [low, high](可只夾一邊);alpha 不動。
+fn rgb_clip(args: &Args) -> PixelFn {
+    let (clip_low, clip_high) = (arg(args, "clip-low", 1.0) != 0.0, arg(args, "clip-high", 1.0) != 0.0);
+    let (low, high) = (arg(args, "low-limit", 0.0) as f32, arg(args, "high-limit", 1.0) as f32);
+    Box::new(move |p| {
+        let f = |v: f32| match (clip_low, clip_high) {
+            (true, true) => v.clamp(low, high),
+            (false, true) => if v > high { high } else { v },
+            (true, false) => if v < low { low } else { v },
+            _ => v,
+        };
+        [f(p[0]), f(p[1]), f(p[2]), p[3]]
+    })
+}
+
+/// `gegl:reinhard05`(Reinhard 與 Devlin 2005):以整層的亮度(線性)統計算出 key 與對比,每個通道
+/// `p / (p + (intensity · adapt)^contrast)`,最後整層重新正規化到 0..1。亮度為 0 的像素不經過算子(只參與正規化)。
+/// 未對齊:GEGL 的最後一步連 alpha 也一併正規化(非預期行為),這裡保持 alpha 不動;沒配置的分塊只算一個像素。
+fn reinhard05(args: &Args, scan: Scan<'_>, _bins: usize) -> PixelFn {
+    let (brightness, chrom, light) = (arg(args, "brightness", 0.0) as f32, arg(args, "chromatic", 0.0) as f32, arg(args, "light", 1.0) as f32);
+    let (chrom_comp, light_comp) = (1.0 - chrom, 1.0 - light);
+    let lum = |p: [f32; 4]| LUMA_RED * p[0] + LUMA_GREEN * p[1] + LUMA_BLUE * p[2];
+    let (mut lin_min, mut lin_max, mut lin_sum, mut log_sum, mut n) = (f32::MAX, f32::MIN_POSITIVE, 0.0f64, 0.0f64, 0usize);
+    let (mut ch_sum, ) = ([0.0f64; 3],);
+    scan(&mut |p| {
+        let y = lum(p);
+        lin_min = lin_min.min(y);
+        lin_max = lin_max.max(y);
+        lin_sum += y as f64;
+        log_sum += (2.3e-5f32 + y).ln() as f64;
+        for c in 0..3 {
+            ch_sum[c] += p[c] as f64;
+        }
+        n += 1;
+    });
+    if n == 0 || lin_max <= lin_min {
+        return Box::new(|p| p);
+    }
+    let (lin_avg, log_avg) = ((lin_sum / n as f64) as f32, (log_sum / n as f64) as f32);
+    let ch_avg: [f32; 3] = std::array::from_fn(|c| (ch_sum[c] / n as f64) as f32);
+    let key = (lin_max.ln() - log_avg) / (lin_max.ln() - (2.3e-5f32 + lin_min).ln());
+    let contrast = 0.3 + 0.7 * key.powf(1.4);
+    let intensity = (-brightness).exp();
+    let operate = move |p: [f32; 4]| -> [f32; 4] {
+        let y = lum(p);
+        if y == 0.0 {
+            return p;
+        }
+        let mut o = p;
+        for c in 0..3 {
+            let local = chrom * p[c] + chrom_comp * y;
+            let global = chrom * ch_avg[c] + chrom_comp * lin_avg;
+            let adapt = light * local + light_comp * global;
+            o[c] = p[c] / (p[c] + (intensity * adapt).powf(contrast));
+        }
+        o
+    };
+    let (mut nmin, mut nmax) = (f32::MAX, f32::MIN);
+    scan(&mut |p| {
+        if lum(p) == 0.0 {
+            return;
+        }
+        let o = operate(p);
+        for c in 0..3 {
+            nmin = nmin.min(o[c]);
+            nmax = nmax.max(o[c]);
+        }
+    });
+    let range = nmax - nmin;
+    if !(range > 0.0) {
+        return Box::new(operate);
+    }
+    Box::new(move |p| {
+        let o = operate(p);
+        [(o[0] - nmin) / range, (o[1] - nmin) / range, (o[2] - nmin) / range, p[3]]
+    })
+}
+
+const BAYER_8X8: [f64; 64] = [
+    1.0, 49.0, 13.0, 61.0, 4.0, 52.0, 16.0, 64.0, 33.0, 17.0, 45.0, 29.0, 36.0, 20.0, 48.0, 32.0, 9.0, 57.0, 5.0, 53.0, 12.0, 60.0, 8.0, 56.0, 41.0, 25.0, 37.0, 21.0, 44.0, 28.0, 40.0, 24.0,
+    3.0, 51.0, 15.0, 63.0, 2.0, 50.0, 14.0, 62.0, 35.0, 19.0, 47.0, 31.0, 34.0, 18.0, 46.0, 30.0, 11.0, 59.0, 7.0, 55.0, 10.0, 58.0, 6.0, 54.0, 43.0, 27.0, 39.0, 23.0, 42.0, 26.0, 38.0, 22.0,
+];
+
+struct Dither {
+    info: ProcedureInfo,
+}
+
+fn dither_info() -> ProcedureInfo {
+    // method:0 None、1 Floyd-Steinberg、2 Bayer、3 Arithmetic Add、4 Arithmetic Add (covariant)、5 Arithmetic XOR、6 Arithmetic XOR (covariant)
+    let mut i = info(
+        "gegl:dither",
+        "Dither",
+        vec![
+            int_param("red-levels", "Red levels", 6, (2.0, 65536.0)),
+            int_param("green-levels", "Green levels", 6, (2.0, 65536.0)),
+            int_param("blue-levels", "Blue levels", 6, (2.0, 65536.0)),
+            int_param("alpha-levels", "Alpha levels", 256, (2.0, 65536.0)),
+            int_param("method", "Dithering method", 1, (0.0, 6.0)),
+        ],
+    );
+    // 誤差擴散要依序走過整層,不能只算一個區域。
+    i.effect_capable = false;
+    i
+}
+
+/// `dither.c` 的 `quantize_value`:`(int)(value / recip) · recip`,`recip = 65535 / levels`(levels 已減 1)。
+fn dither_quantize(value: u32, levels: u32) -> u32 {
+    let recip = 65535.0f32 / levels as f32;
+    ((value as f32 / recip) as i32 as f32 * recip) as u32
+}
+
+/// 一個通道加上抖動值後量化(`value_clamped + 65536 · 0.5 / levels` 再量化,與 GEGL 相同)。
+fn dither_channel(value: f64, levels: u32) -> u16 {
+    let clamped = value.clamp(0.0, 65535.0);
+    dither_quantize((clamped + 0.5 * 65536.0 / levels as f64) as u32, levels) as u16
+}
+
+/// 對 u16 的 RGBA(長度 w·h·4)就地抖動。座標用圖層內座標(GEGL 用緩衝區座標,圖層偏移在這裡不影響圖樣的相位,
+/// 與 GIMP 的差別只在圖層原點不是 8 的倍數時)。
+fn dither_pixels(px: &mut [u16], w: usize, h: usize, levels: [u32; 4], method: i64) {
+    match method {
+        1 => {
+            let mut err = [vec![0.0f64; w * 4], vec![0.0f64; w * 4]];
+            for y in 0..h {
+                let (start, step): (i64, i64) = if y & 1 == 1 { (w as i64 - 1, -1) } else { (0, 1) };
+                let mut x = start;
+                while x >= 0 && x < w as i64 {
+                    let xu = x as usize;
+                    for ch in 0..4 {
+                        let i = (y * w + xu) * 4 + ch;
+                        let value = px[i] as f64 + err[0][xu * 4 + ch];
+                        let clamped = value.clamp(0.0, 65535.0);
+                        let quantized = dither_quantize((clamped + 0.5 * 65536.0 / levels[ch] as f64) as u32, levels[ch]) as f64;
+                        let qerror = value - quantized;
+                        px[i] = quantized as u16;
+                        err[1][xu * 4 + ch] += qerror * 5.0 / 16.0;
+                        let ahead = x + step;
+                        if ahead >= 0 && ahead < w as i64 {
+                            err[0][ahead as usize * 4 + ch] += qerror * 6.0 / 16.0;
+                            err[1][ahead as usize * 4 + ch] += qerror / 16.0;
+                        }
+                        let behind = x - step;
+                        if behind >= 0 && behind < w as i64 {
+                            err[1][behind as usize * 4 + ch] += qerror * 3.0 / 16.0;
+                        }
+                    }
+                    x += step;
+                }
+                err.swap(0, 1);
+                err[1].iter_mut().for_each(|e| *e = 0.0);
+            }
+        }
+        0 => {
+            for (i, v) in px.iter_mut().enumerate() {
+                let l = levels[i % 4];
+                *v = dither_quantize((*v as f64 + 65536.0 * 0.5 / l as f64) as u32, l) as u16;
+            }
+        }
+        _ => {
+            for y in 0..h {
+                for x in 0..w {
+                    for ch in 0..4 {
+                        let i = (y * w + x) * 4 + ch;
+                        let (u, v) = (x as i64, y as i64);
+                        let covariant = matches!(method, 4 | 6) as i64;
+                        let offset = match method {
+                            2 => (BAYER_8X8[(y & 7) * 8 + (x & 7)] - 32.0) * 65536.0 / 65.0 / levels[ch] as f64,
+                            3 | 4 => {
+                                let mask = (((u + ch as i64 * covariant * 67) + v * 236) * 119) & 255;
+                                (mask as f64 - 128.0) * 65536.0 / 256.0 / levels[ch] as f64
+                            }
+                            _ => {
+                                let mask = (((u + ch as i64 * covariant * 17) ^ (v * 149)) * 1234) & 511;
+                                (mask as f64 - 257.0) * 65536.0 / 512.0 / levels[ch] as f64
+                            }
+                        };
+                        px[i] = dither_channel(px[i] as f64 + offset, levels[ch]);
+                    }
+                }
+            }
+        }
+    }
+}
+
+/// `gegl:dither`:把每個通道量化成指定的階數。未對齊:沒有 Random 與 Blue Noise 系列
+/// (前者要 `GeglRandom` 的查表,後者要 256×256 的雜訊表)。紅綠藍都是 2 階且有抖動時,GEGL 在線性值上量化,其餘在非線性值上。
+impl Procedure for Dither {
+    fn info(&self) -> &ProcedureInfo {
+        &self.info
+    }
+
+    fn run(&self, cx: &mut ProcedureContext<'_>, args: &Args) -> Result<Vec<Value>> {
+        let layer = cx.layer.ok_or_else(|| EngineError::NotAllowed("a layer is required".into()))?;
+        let stored = if cx.image.layer_color_space(layer)?.transfer == TransferFunction::Linear { Space::Linear } else { Space::NonLinear };
+        let levels: [u32; 4] = std::array::from_fn(|i| (arg(args, ["red-levels", "green-levels", "blue-levels", "alpha-levels"][i], if i == 3 { 256.0 } else { 6.0 }) as i64).clamp(2, 65536) as u32 - 1);
+        let method = arg(args, "method", 1.0) as i64;
+        let space = if levels[..3].iter().all(|&l| l == 1) && method != 0 { Space::Linear } else { Space::NonLinear };
+        let bounds = cx.image.layer_rect(layer)?;
+        let buf = cx.image.read_region(layer, bounds)?;
+        let mut px: Vec<u16> = decode_bytes(buf.format, &buf.data)
+            .into_iter()
+            .flat_map(|p| {
+                let rgb = convert([p[0], p[1], p[2]], stored, space);
+                [rgb[0], rgb[1], rgb[2], p[3]].map(|v| (v.clamp(0.0, 1.0) * 65535.0 + 0.5) as u16)
+            })
+            .collect();
+        dither_pixels(&mut px, bounds.w as usize, bounds.h as usize, levels, method);
+        let back: Vec<[f32; 4]> = px
+            .chunks_exact(4)
+            .map(|p| {
+                let rgb = convert([p[0] as f32 / 65535.0, p[1] as f32 / 65535.0, p[2] as f32 / 65535.0], space, stored);
+                [rgb[0], rgb[1], rgb[2], p[3] as f32 / 65535.0]
+            })
+            .collect();
+        let out = PixelBuffer { size: gimp_engine::Size { w: bounds.w, h: bounds.h }, format: buf.format, data: encode_tile(buf.format, &back) };
+        cx.image.write_region(layer, Point { x: bounds.x, y: bounds.y }, &out)?;
+        Ok(vec![])
     }
 }
 
@@ -697,7 +1169,8 @@ fn hue_saturation(args: &Args) -> PixelFn {
     );
     let overlap = (arg(args, "overlap", 0.0) / 100.0) as f32 / 2.0;
     // 各色域的調整(索引 1–6);主控在 `master`。
-    let (hue, sat, light) = ([0.0f32; 7], [0.0f32; 7], [0.0f32; 7]);
+    let range_arg = |name: &str, div: f64| -> [f32; 7] { std::array::from_fn(|i| if i == 0 { 0.0 } else { (arg(args, &format!("{name}-{i}"), 0.0) / div) as f32 }) };
+    let (hue, sat, light) = (range_arg("hue", 180.0), range_arg("saturation", 100.0), range_arg("lightness", 100.0));
     let map_hue = move |range: usize, v: f32| {
         let v = v + (master.0 + hue[range]) / 2.0;
         if v < 0.0 { v + 1.0 } else if v > 1.0 { v - 1.0 } else { v }
@@ -1157,6 +1630,96 @@ mod tests {
         // 無彩色只受明度影響。
         let l = hue_saturation(&args(&[("lightness", 50.0), ("hue", 90.0)]))([0.4, 0.4, 0.4, 1.0]);
         assert!(l.iter().take(3).all(|v| (v - 0.7).abs() < 1e-5));
+    }
+
+    #[test]
+    fn hue_saturation_range_controls_only_touch_their_own_hues() {
+        // 紅色域飽和度 -100:純紅變灰,純綠不動。
+        let f = hue_saturation(&args(&[("saturation-1", -100.0)]));
+        let red = f([1.0, 0.0, 0.0, 1.0]);
+        assert!(red[..3].iter().all(|v| (v - 0.5).abs() < 1e-5), "{red:?}");
+        let green = f([0.0, 1.0, 0.0, 1.0]);
+        assert!(green.iter().zip([0.0, 1.0, 0.0, 1.0]).all(|(a, b)| (a - b).abs() < 1e-6), "{green:?}");
+    }
+
+    #[test]
+    fn stretch_contrast_hsv_stretches_saturation_and_value_and_keeps_hue() {
+        let px = vec![[0.2, 0.2, 0.2, 1.0], [0.8, 0.4, 0.4, 1.0]]; // S 0..0.5,V 0.2..0.8
+        let f = stretch_contrast_hsv(&args(&[]), &mut scan_of(px), 256);
+        let o = f([0.8, 0.4, 0.4, 1.0]);
+        assert!((o[0] - 1.0).abs() < 1e-5 && o[1].abs() < 1e-5 && o[2].abs() < 1e-5, "{o:?}");
+        let flat = stretch_contrast_hsv(&args(&[]), &mut scan_of(vec![[0.5, 0.25, 0.25, 1.0]; 3]), 256);
+        assert_eq!(flat([0.5, 0.25, 0.25, 1.0]), [0.5, 0.25, 0.25, 1.0], "a flat axis is left alone");
+    }
+
+    #[test]
+    fn color_enhance_stretches_the_chroma_range_to_0_100_and_keeps_grey() {
+        let colour = [0.8, 0.3, 0.2, 1.0];
+        let f = color_enhance(&args(&[]), &mut scan_of(vec![[0.5, 0.5, 0.5, 1.0], colour]), 256);
+        let lab = crate::nbhd::rgb_to_lab(f(colour)[..3].try_into().unwrap());
+        assert!(((lab[1] * lab[1] + lab[2] * lab[2]).sqrt() - 100.0).abs() < 0.05, "{lab:?}");
+        let grey = f([0.5, 0.5, 0.5, 1.0]);
+        assert!(grey[..3].iter().all(|v| (v - 0.5).abs() < 1e-3));
+        let same = color_enhance(&args(&[]), &mut scan_of(vec![colour; 2]), 256);
+        assert_eq!(same(colour), colour, "no chroma range, no change");
+    }
+
+    #[test]
+    fn color_rotate_maps_the_source_hue_range_to_the_destination_and_handles_gray() {
+        // 來源 0–90°、目標 90–180°:紅(0°)→ 90°。
+        let f = color_rotate(&args(&[("src-from", 0.0), ("src-to", 90.0), ("dest-from", 90.0), ("dest-to", 180.0)]));
+        let o = f([1.0, 0.0, 0.0, 1.0]);
+        assert!((o[0] - 0.5).abs() < 1e-4 && (o[1] - 1.0).abs() < 1e-4 && o[2].abs() < 1e-4, "{o:?}");
+        // 範圍外(藍 240°)不動。
+        assert_eq!(f([0.0, 0.0, 1.0, 1.0]), [0.0, 0.0, 1.0, 1.0]);
+        // 灰色「改成」指定的色相與飽和度(預設色相 0、飽和度 0 還是灰);threshold 0.1、飽和度 1 → 暗紅。
+        let g = color_rotate(&args(&[("threshold", 0.1), ("saturation", 1.0)]))([0.5, 0.5, 0.5, 1.0]);
+        assert!((g[0] - 0.5).abs() < 1e-5 && g[1].abs() < 1e-5 && g[2].abs() < 1e-5, "{g:?}");
+    }
+
+    #[test]
+    fn color_exchange_swaps_only_colors_inside_the_threshold_box() {
+        let f = color_exchange(&args(&[("from-red", 255.0), ("from-green", 255.0), ("from-blue", 255.0), ("to-red", 0.0), ("to-green", 0.0), ("to-blue", 255.0)]));
+        assert_eq!(f([1.0, 1.0, 1.0, 0.5]), [0.0, 0.0, 1.0, 0.5]);
+        assert_eq!(f([0.9, 1.0, 1.0, 1.0]), [0.9, 1.0, 1.0, 1.0], "outside the box with threshold 0");
+        let wide = color_exchange(&args(&[("red-threshold", 0.2), ("green-threshold", 0.2), ("blue-threshold", 0.2)]));
+        assert_eq!(wide([0.9, 0.9, 0.9, 1.0]), [0.0, 0.0, 0.0, 1.0], "0.9 + (0 − 1) clamps to 0");
+        assert_eq!(wide([0.7, 0.9, 0.9, 1.0]), [0.7, 0.9, 0.9, 1.0]);
+    }
+
+    #[test]
+    fn rgb_clip_clamps_either_side_and_keeps_alpha() {
+        let p = [1.5, -0.5, 0.5, 0.25];
+        assert_eq!(rgb_clip(&args(&[]))(p), [1.0, 0.0, 0.5, 0.25]);
+        assert_eq!(rgb_clip(&args(&[("clip-low", 0.0)]))(p), [1.0, -0.5, 0.5, 0.25]);
+        assert_eq!(rgb_clip(&args(&[("clip-high", 0.0), ("low-limit", 0.25)]))(p), [1.5, 0.25, 0.5, 0.25]);
+    }
+
+    #[test]
+    fn reinhard05_normalises_the_result_to_the_full_range() {
+        let px = vec![[0.05, 0.05, 0.05, 1.0], [0.3, 0.2, 0.1, 1.0], [0.9, 0.8, 0.7, 1.0]];
+        let f = reinhard05(&args(&[]), &mut scan_of(px.clone()), 256);
+        let out: Vec<_> = px.iter().map(|&p| f(p)).collect();
+        let all: Vec<f32> = out.iter().flat_map(|p| p[..3].iter().copied()).collect();
+        assert!(all.iter().cloned().fold(f32::MAX, f32::min).abs() < 1e-6 && (all.iter().cloned().fold(f32::MIN, f32::max) - 1.0).abs() < 1e-6);
+        assert!(out.iter().all(|p| p[3] == 1.0));
+    }
+
+    #[test]
+    fn dither_quantises_to_the_requested_levels() {
+        let mid = vec![32768u16; 8 * 8 * 4];
+        // 無抖動:6 階(levels = 5),0.5 → (int)(39321 / 13107) · 13107 = 39321(捨去在四捨五入之後)。
+        let mut none = mid.clone();
+        dither_pixels(&mut none, 8, 8, [5, 5, 5, 255], 0);
+        assert!(none.chunks(4).all(|p| p[0] == 39321));
+        // 2 階:Floyd-Steinberg 與 Bayer 的結果只有 0 / 65535,平均亮度接近一半。
+        for method in [1, 2, 3, 5] {
+            let mut px = mid.clone();
+            dither_pixels(&mut px, 8, 8, [1, 1, 1, 255], method);
+            let on = px.chunks(4).filter(|p| p[0] == 65535).count();
+            assert!(px.chunks(4).all(|p| p[0] == 0 || p[0] == 65535), "method {method}");
+            assert!((20..=44).contains(&on), "method {method}: {on} of 64");
+        }
     }
 
     #[test]

@@ -268,6 +268,43 @@ pub fn caret_position(params: &TextParams, index: usize) -> Option<(f32, f32, f3
     })?
 }
 
+/// `caret_position` 的反函數:圖層座標 `(x, y)` 最近的插入點是第幾個字元之前。`y` 取所在的行(超出就取最前或最後一行),
+/// 行內取離 `x` 最近的字元邊界。讀不到字型時是 `None`。
+pub fn caret_index_at(params: &TextParams, x: f32, y: f32) -> Option<usize> {
+    let id = find_face(&params.font)?;
+    database().with_face_data(id, |data, i| -> Option<usize> {
+        let font = FontRef::from_index(data, i).ok()?;
+        let size = FontSize::new(params.size);
+        let metrics = font.metrics(size, LocationRef::default());
+        let glyphs = font.glyph_metrics(size, LocationRef::default());
+        let charmap = font.charmap();
+        let line_h = metrics.ascent - metrics.descent + metrics.leading + params.line_spacing;
+        let advance = |ch: char| glyphs.advance_width(charmap.map(ch).unwrap_or_default()).unwrap_or(0.0) + params.letter_spacing;
+        let line_w = |l: &str| l.chars().filter(|c| *c != '\r').map(advance).sum::<f32>();
+        let width = params.text.split('\n').map(line_w).fold(0.0, f32::max).ceil().max(1.0);
+        let lines: Vec<&str> = params.text.split('\n').collect();
+        let row = ((y / line_h).floor().max(0.0) as usize).min(lines.len() - 1);
+        let line = lines[row];
+        let dx = match params.justify {
+            TextJustify::Right => width - line_w(line),
+            TextJustify::Center => (width - line_w(line)) / 2.0,
+            TextJustify::Left | TextJustify::Fill => 0.0,
+        };
+        let (mut best, mut best_d, mut edge) = (0usize, f32::MAX, dx);
+        for (col, ch) in std::iter::once(None).chain(line.chars().map(Some)).enumerate() {
+            if let Some(ch) = ch.filter(|c| *c != '\r') {
+                edge += advance(ch);
+            }
+            let d = (x - edge).abs();
+            if d < best_d {
+                (best, best_d) = (col, d);
+            }
+        }
+        let before: usize = lines[..row].iter().map(|l| l.chars().count() + 1).sum();
+        Some(before + best)
+    })?
+}
+
 /// 把排好的文字畫進圖層(圖層先清空、改成排版後的大小):每個像素是文字顏色,alpha 乘上覆蓋率。
 pub fn paint(layer: &mut crate::state::Layer, r: &Rendered, color: Rgba, format: gimp_engine::PixelFormat, light: crate::linear::Light) {
     use crate::state::STORE_TILE;

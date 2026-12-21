@@ -79,6 +79,9 @@ pub struct Layer {
     pub text: Option<Arc<gimp_engine::TextParams>>,
     /// 所在的群組(`kind == Group` 的圖層)。`State.layers` 是依樹狀前序攤平的清單:群組後面緊接著它的所有後代,見 `group.rs`。
     pub parent: Option<LayerId>,
+    /// 只出現在 `projected()` 的結果裡:要和下方圖層一起合成的穿透群組內容(由上到下)。合成時先存下群組下方的累加結果,
+    /// 疊完內容後依「不透明度 × 遮罩」在兩者之間內插(`gimp:pass-through`,見 `group.rs` 檔頭)。
+    pub pass: Option<Arc<Vec<Layer>>>,
 }
 
 /// 圖層遮罩:8 位元灰階,稀疏分塊(沒配置的分塊 = 0)。
@@ -161,6 +164,7 @@ impl Layer {
             mask: None,
             text: None,
             parent: None,
+            pass: None,
         }
     }
 

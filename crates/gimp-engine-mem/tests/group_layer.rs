@@ -260,9 +260,23 @@ fn a_pass_through_group_blends_its_children_with_the_layers_below() {
     set(&e, d, g, LayerPatch { blend: Some(BlendMode::PassThrough), ..Default::default() });
     assert!(near(flat_px(&e, d), [0, 0, 0]), "red × blue");
     assert!(near(shown_px(&e, d), [0, 0, 0]));
-    // A mask (or an opacity below 100%) makes it an isolated group again.
+    // Opacity or a mask scales how much of the passed-through result replaces the backdrop (`gimp:pass-through` = REPLACE):
+    // 50 % of (red → red × blue = black) over red is half red; a black mask keeps the backdrop; a white mask is just the opacity.
     set(&e, d, g, LayerPatch { opacity: Some(0.5), ..Default::default() });
+    assert!(near(flat_px(&e, d), [128, 0, 0]), "{:?}", flat_px(&e, d));
+    assert!(near(shown_px(&e, d), [128, 0, 0]), "{:?}", shown_px(&e, d));
+    e.execute(Command::SetLayerMask { doc: d, layer: g, mask: Some(gimp_engine::command::MaskInit::White) }).unwrap();
+    assert!(near(flat_px(&e, d), [128, 0, 0]), "{:?}", flat_px(&e, d));
+    set(&e, d, g, LayerPatch { opacity: Some(1.0), ..Default::default() });
+    e.execute(Command::SetLayerMask { doc: d, layer: g, mask: None }).unwrap();
+    e.execute(Command::SetLayerMask { doc: d, layer: g, mask: Some(gimp_engine::command::MaskInit::Black) }).unwrap();
     assert!(near(flat_px(&e, d), [255, 0, 0]), "{:?}", flat_px(&e, d));
+    assert!(near(shown_px(&e, d), [255, 0, 0]), "{:?}", shown_px(&e, d));
+    // Children that are all Normal give the same result as an isolated group (GIMP strength-reduces it to one).
+    set(&e, d, child, LayerPatch { blend: Some(BlendMode::Normal), ..Default::default() });
+    e.execute(Command::SetLayerMask { doc: d, layer: g, mask: None }).unwrap();
+    set(&e, d, g, LayerPatch { opacity: Some(0.5), ..Default::default() });
+    assert!(near(flat_px(&e, d), [128, 0, 128]), "{:?}", flat_px(&e, d));
     // Only a group can pass through.
     assert!(e.execute(Command::SetLayer { doc: d, layer: child, patch: LayerPatch { blend: Some(BlendMode::PassThrough), ..Default::default() } }).is_err());
 }

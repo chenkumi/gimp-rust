@@ -11,9 +11,13 @@
 //! - 只支援 8 位元、像素存 sRGB 編碼值的文件(與合併圖層相同的限制,因為投影的結果要原樣存回圖層)。
 //! - 群組的圖層遮罩:可以新增、顯示/停用、用筆刷在遮罩上畫(編輯目標是遮罩時);不能 Apply(群組沒有像素)、不能用
 //!   填色/漸層等其他工具畫在群組遮罩上。群組範圍改變時,遮罩依文件座標對齊重新取樣,新增的範圍是白(可見)。
-//! - 穿透(pass-through)只在群組不透明度 100%、沒有遮罩、可見、混合模式 Normal 時成立:這時群組沒有自己的合成,
-//!   內部圖層直接與下方的圖層混合(`projected` 把它們展開成同層圖層);群組有遮罩或不透明度不到 100% 時 GIMP 會把
-//!   穿透的結果與背景依遮罩 × 不透明度混合,這裡改當 Normal 隔離群組(結果不同)。新群組的預設仍是 Normal(GIMP 是穿透)。
+//! - 穿透(pass-through,`gimpoperationpassthrough.c`,行為同 REPLACE):群組沒有自己的合成,內部圖層直接與下方圖層混合。
+//!   群組不透明度 100% 且沒有遮罩時,`projected` 把內容展開成同層圖層;有遮罩或不透明度不到 100% 時,結果是
+//!   「下方的累加結果」與「疊上內容後的累加結果」依「不透明度 × 遮罩」逐像素內插(預乘值直接內插,與 REPLACE 的
+//!   `new_alpha`/`ratio` 公式代數上相同)。可見內容全是 Normal 模式時這與隔離群組的 Normal 合成結果相同(GIMP 的
+//!   `gimp_group_layer_get_effective_mode` 也在這個條件下化簡成 Normal),所以只在內容有非 Normal 的混合模式時才走內插路徑
+//!   (`Layer::pass`,`composite.rs`)。內插路徑未對齊:遮罩「顯示遮罩本身」(`show`)不處理;合併向下/合併可見/整平改用隔離群組。
+//!   新群組的預設是影像的預設圖層模式 Normal(與 GIMP 相同,見 `Command::NewLayerGroup` 的實作)。
 //! - 投影以整個群組範圍為單位快取:改動群組內的圖層,會重算整個群組(不是只重算被改的分塊)。
 //! - 投影經「預乘 → 非預乘」轉換,半透明邊緣的顏色可能與逐層合成差 1 個色階。
 //! - 合併向下與合併可見圖層把群組當成一個圖層(穿透群組不能合併向下);合併可見只處理最上層,沒有 `merge_active_group`。開啟為圖層在有群組時仍不可用。
@@ -136,18 +140,24 @@ impl State {
     /// 合成用的狀態:每個最上層的群組換成一個已經合成好的普通圖層(沒有群組時原樣借用)。
     /// 呼叫端應該在逐分塊合成**之前**呼叫一次,不要在分塊迴圈裡呼叫。
     pub fn projected(&self) -> Cow<'_, State> {
+        self.projected_with(true)
+    }
+
+    /// `true_pass` 為假時,有遮罩或不透明度不到 100% 的穿透群組一律當 Normal 隔離群組投影成像素(合併、整平用,
+    /// 因為結果要原樣存成一個圖層)。
+    pub fn projected_with(&self, true_pass: bool) -> Cow<'_, State> {
         if !self.has_groups() {
             return Cow::Borrowed(self);
         }
         let mut out = self.clone();
         out.layers.clear();
-        self.project_range(0, self.layers.len(), &mut out.layers);
+        self.project_range(0, self.layers.len(), &mut out.layers, true_pass);
         Cow::Owned(out)
     }
 
     /// `[from, to)` 這一段同層的圖層:群組換成投影後的普通圖層;可見、不透明度 100%、沒有遮罩的穿透群組不投影,
     /// 直接把內容展開成同層的圖層(與下方圖層混合)。
-    fn project_range(&self, from: usize, to: usize, out: &mut Vec<Layer>) {
+    fn project_range(&self, from: usize, to: usize, out: &mut Vec<Layer>, true_pass: bool) {
         let mut i = from;
         while i < to {
             let n = self.subtree_len(i);
@@ -156,13 +166,35 @@ impl State {
                 out.push(l.clone());
             } else if l.blend == BlendMode::PassThrough && l.mask.is_none() && l.opacity >= 1.0 {
                 if l.visible {
-                    self.project_range(i + 1, i + n, out);
+                    self.project_range(i + 1, i + n, out, true_pass);
+                }
+            } else if true_pass && l.blend == BlendMode::PassThrough && self.needs_backdrop(i, n) {
+                if l.visible && l.opacity > 0.0 && l.size.w > 0 && l.size.h > 0 {
+                    let mut children = Vec::new();
+                    self.project_range(i + 1, i + n, &mut children, true_pass);
+                    let mut h = DefaultHasher::new();
+                    l.generation.hash(&mut h);
+                    for c in &children {
+                        (c.id.0, c.generation).hash(&mut h);
+                    }
+                    let mut layer = Layer::new(l.id, l.name.clone(), l.size).with_format(self.format, self.light());
+                    layer.opacity = l.opacity;
+                    layer.offset = l.offset;
+                    layer.mask = l.mask.clone();
+                    layer.generation = h.finish();
+                    layer.pass = Some(Arc::new(children));
+                    out.push(layer);
                 }
             } else {
                 out.push(self.project_group(i, n, false));
             }
             i += n;
         }
+    }
+
+    /// 穿透群組(索引 `i`,連同後代共 `n` 格)的可見內容有沒有非 Normal 的混合模式(有的話結果取決於下方的圖層)。
+    fn needs_backdrop(&self, i: usize, n: usize) -> bool {
+        self.layers[i + 1..i + n].iter().any(|l| l.visible && l.opacity > 0.0 && !matches!(l.blend, BlendMode::Normal))
     }
 
     /// 群組(索引 `i`,連同後代共 `n` 格)合成後的普通圖層:保有群組的 ID 與屬性,像素是後代合成的結果。
