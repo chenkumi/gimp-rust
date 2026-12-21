@@ -45,6 +45,13 @@ pub struct EffectInfo {
     pub enabled: bool,
 }
 
+/// 一個自訂通道:與影像同大的 8 位元灰階遮罩(值 = 選取程度)。
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ChannelInfo {
+    pub id: crate::ChannelId,
+    pub name: String,
+}
+
 #[derive(Clone, Debug, PartialEq)]
 pub struct LayerInfo {
     pub id: LayerId,
@@ -103,6 +110,8 @@ pub struct DocumentInfo {
     pub blend_space: BlendSpace,
     /// 頂層圖層,由上到下。
     pub layers: Vec<LayerInfo>,
+    /// 自訂通道(Select > Save to Channel 存下來的選取範圍),依建立順序。
+    pub channels: Vec<ChannelInfo>,
     pub active_layer: Option<LayerId>,
     /// 選取範圍外框;`None` = 沒有選取。
     pub selection_bounds: Option<Rect>,

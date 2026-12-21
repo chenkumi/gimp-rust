@@ -269,6 +269,8 @@ pub struct SaveInput<'a> {
     pub read_layer: &'a dyn Fn(Option<LayerId>) -> Result<PixelBuffer>,
     /// 取某個圖層的遮罩(`PixelFormat::GRAY8`),沒有遮罩為 `None`。
     pub read_mask: &'a dyn Fn(LayerId) -> Result<Option<PixelBuffer>>,
+    /// 取某個自訂通道(`PixelFormat::GRAY8`,與影像同大)。
+    pub read_channel: &'a dyn Fn(crate::ChannelId) -> Result<PixelBuffer>,
     /// 載入時保留下來、要原樣寫回的資料。
     pub extra: &'a [ExtraBlock],
 }

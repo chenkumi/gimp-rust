@@ -914,6 +914,7 @@ mod tests {
             icc_profile: None,
             blend_space: BlendSpace::Perceptual,
             layers,
+            channels: vec![],
             active: None,
             selection: None,
             guides: vec![],

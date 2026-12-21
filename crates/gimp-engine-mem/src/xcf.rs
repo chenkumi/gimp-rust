@@ -47,6 +47,7 @@ const MAX_SIDE: u32 = 524_288;
 // `PropType`(xcf-private.h)
 const PROP_END: u32 = 0;
 const PROP_ACTIVE_LAYER: u32 = 2;
+const PROP_SELECTION: u32 = 4;
 const PROP_OPACITY: u32 = 6;
 const PROP_MODE: u32 = 7;
 const PROP_VISIBLE: u32 = 8;
@@ -338,19 +339,24 @@ fn write_layer(o: &mut Out, l: &gimp_engine::LayerInfo, rgba: &PixelBuffer, mask
     if let Some((data, bpp)) = mask {
         let at = o.pos();
         o.patch_offset(slot + 8, at);
-        o.u32(w);
-        o.u32(h);
-        o.string(&format!("{} mask", l.name));
-        o.prop_u32(PROP_OPACITY, 255);
-        o.prop(PROP_FLOAT_OPACITY, &1.0f32.to_be_bytes());
-        o.prop_u32(PROP_VISIBLE, 1);
-        o.prop(PROP_END, &[]);
-        let here = o.pos();
-        o.offset(here + 16);
-        o.offset(0);
-        write_hierarchy(o, w, h, &data, bpp)?;
+        write_channel(o, w, h, &format!("{} mask", l.name), (1.0, true), &data, bpp)?;
     }
     Ok(())
+}
+
+/// 一個通道(`xcf_save_channel`):寬、高、名稱、屬性、階層偏移、一個 0(沒有效果)、階層。`look` = (不透明度, 可見)。
+fn write_channel(o: &mut Out, w: u32, h: u32, name: &str, look: (f32, bool), data: &[u8], bpp: u32) -> Result<()> {
+    o.u32(w);
+    o.u32(h);
+    o.string(name);
+    o.prop_u32(PROP_OPACITY, (look.0 * 255.0 + 0.5) as u32);
+    o.prop(PROP_FLOAT_OPACITY, &look.0.to_be_bytes());
+    o.prop_u32(PROP_VISIBLE, look.1 as u32);
+    o.prop(PROP_END, &[]);
+    let here = o.pos();
+    o.offset(here + 16);
+    o.offset(0);
+    write_hierarchy(o, w, h, data, bpp)
 }
 
 impl FormatCapabilities_ {
@@ -489,7 +495,7 @@ impl FileFormat for XcfFormat {
         // 圖層偏移表:圖層 + 結尾的 0,通道結尾的 0,路徑結尾的 0(版本 18 以上有路徑表)。
         let n = info.layers.len();
         let table = o.pos();
-        for _ in 0..n + 3 {
+        for _ in 0..n + info.channels.len() + 3 {
             o.offset(0);
         }
         let perceptual = info.blend_space == BlendSpace::Perceptual;
@@ -511,6 +517,13 @@ impl FileFormat for XcfFormat {
                 gimp_engine::Precision::F16 | gimp_engine::Precision::U16 => 2,
                 _ => 1,
             })?;
+        }
+        // 自訂通道接在圖層後面(偏移表裡圖層的 0 之後);GIMP 新存的通道預設不顯示、不透明度 50%。
+        for (i, c) in info.channels.iter().enumerate() {
+            let at = o.pos();
+            o.patch_offset(table + (n + 1 + i) as u64 * 8, at);
+            let (data, bpp) = mask_bytes(&(input.read_channel)(c.id)?.data, info.format.precision);
+            write_channel(&mut o, info.size.w, info.size.h, &c.name, (0.5, false), &data, bpp)?;
         }
         sink.write_all(&o.b).map_err(err)?;
         Ok(())
@@ -709,6 +722,14 @@ fn load(bytes: &[u8]) -> Result<LoadedImage> {
         }
         layer_offsets.push(o);
     }
+    let mut channel_offsets = Vec::new();
+    loop {
+        let o = r.offset()?;
+        if o == 0 {
+            break;
+        }
+        channel_offsets.push(o);
+    }
     let mut layers = Vec::new();
     let mut perceptual = false;
     for o in layer_offsets {
@@ -718,6 +739,14 @@ fn load(bytes: &[u8]) -> Result<LoadedImage> {
         layers.push(layer);
     }
     let size = Size { w: head.width, h: head.height };
+    // 自訂通道;影像的選取範圍(`PROP_SELECTION`)也存成通道,這裡不載入。
+    let mut channels = Vec::new();
+    for o in channel_offsets {
+        let (name, is_selection, buf) = read_channel(&mut r, &head, o, head.width, head.height, props.compression)?;
+        if !is_selection {
+            channels.push((name, buf));
+        }
+    }
     if (head.deep || head.float) && perceptual {
         return Err(err("16-bit and floating point images with perceptual blending cannot be opened yet"));
     }
@@ -743,7 +772,7 @@ fn load(bytes: &[u8]) -> Result<LoadedImage> {
         blend_space: if perceptual { BlendSpace::Perceptual } else { BlendSpace::Linear },
         layers,
         selection: None,
-        channels: vec![],
+        channels,
         metadata: BTreeMap::new(),
         extra: vec![],
         resolution: props.resolution,
@@ -1033,16 +1062,23 @@ fn read_layer(r: &mut In, head: &Header, compression: u8) -> Result<(LoadedLayer
 
 /// `xcf_load_channel`(圖層遮罩):8 位元灰階的第一層級分塊 → `GRAY8`。
 fn read_mask(r: &mut In, head: &Header, at: u64, w: u32, h: u32, compression: u8) -> Result<PixelBuffer> {
+    read_channel(r, head, at, w, h, compression).map(|(_, _, buf)| buf)
+}
+
+/// 同 `read_mask`,另回傳通道名稱與它是不是影像的選取範圍(`PROP_SELECTION`)。
+fn read_channel(r: &mut In, head: &Header, at: u64, w: u32, h: u32, compression: u8) -> Result<(String, bool, PixelBuffer)> {
     r.seek(at)?;
     if (r.u32()?, r.u32()?) != (w, h) {
-        return Err(err("a layer mask does not match its layer's size"));
+        return Err(err("a channel does not match its image's or layer's size"));
     }
-    r.string()?;
+    let name = r.string()?;
+    let mut is_selection = false;
     loop {
         let (prop, size) = (r.u32()?, r.u32()? as usize);
         if prop == PROP_END {
             break;
         }
+        is_selection |= prop == PROP_SELECTION;
         let end = r.p + size;
         r.seek(end as u64)?;
     }
@@ -1113,7 +1149,7 @@ fn read_mask(r: &mut In, head: &Header, at: u64, w: u32, h: u32, compression: u8
             }
         }
     }
-    Ok(PixelBuffer { size: Size { w, h }, format: PixelFormat::GRAY8, data })
+    Ok((name, is_selection, PixelBuffer { size: Size { w, h }, format: PixelFormat::GRAY8, data }))
 }
 
 fn bytes_len(r: &In) -> usize {

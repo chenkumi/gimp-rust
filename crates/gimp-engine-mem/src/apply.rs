@@ -207,6 +207,7 @@ fn shape_label(shape: &SelectionShape) -> &'static str {
         SelectionShape::Feathered { shape, .. } => shape_label(shape),
         SelectionShape::FromLayerAlpha(_) => "Alpha to Selection",
         SelectionShape::FromLayerMask(_) => "Mask to Selection",
+        SelectionShape::FromChannel(_) => "Channel to Selection",
         SelectionShape::Wand { options, .. } if !options.contiguous => "Select by Color",
         SelectionShape::Wand { .. } => "Fuzzy Select",
     }
@@ -248,6 +249,9 @@ pub fn label_of(cmd: &Command) -> String {
         Command::ResizeCanvas { .. } => "Resize Image",
         Command::Crop { .. } => "Resize Image",
         Command::Fill { .. } => "Fill",
+        Command::StrokeSelection { .. } => "Stroke Selection",
+        Command::SaveSelectionToChannel { .. } => "Selection to Channel",
+        Command::DeleteChannel { .. } => "Delete Channel",
         Command::BucketFill { .. } => "Bucket Fill",
         // 沒有非對角項時是縮放與平移;但兩軸等量反向(a == d < 0)就是 180° 旋轉。
         Command::Transform { matrix, .. } if matrix[1] == 0.0 && matrix[2] == 0.0 && !(matrix[0] < 0.0 && matrix[0] == matrix[3]) => {
@@ -293,6 +297,7 @@ fn supports_16_bit(cmd: &Command) -> bool {
         | Command::SetLayer { .. }
         | Command::SetActiveLayer { .. }
         | Command::Fill { .. }
+        | Command::StrokeSelection { .. }
         | Command::BucketFill { .. }
         | Command::Transform { .. }
         | Command::ApplyFilter { .. }
@@ -342,6 +347,7 @@ fn supports_float(cmd: &Command) -> bool {
             | Command::SetLayer { .. }
             | Command::SetActiveLayer { .. }
             | Command::Fill { .. }
+            | Command::StrokeSelection { .. }
             | Command::BucketFill { .. }
             | Command::Transform { .. }
             | Command::ApplyFilter { .. }
@@ -384,6 +390,7 @@ fn may_leave_transparency(cmd: &Command) -> bool {
             | Command::ApplyFilter { .. }
             | Command::Call(_)
             | Command::Fill { .. }
+            | Command::StrokeSelection { .. }
             | Command::FloatSelection { .. }
             | Command::AnchorFloating { .. }
             | Command::CancelFloating { .. }
@@ -708,6 +715,36 @@ fn apply_inner(work: &mut Work, cmd: Command, env: &Env<'_>) -> Result<CommandOu
             fill_layer(work.state.layer_mut(layer).expect("checked"), &px, sel.as_deref(), light);
             work.mark_dirty(rect);
         }
+        // GIMP 用 cairo 沿邊界向量描線(預設寬 6 px、對接端點、斜接轉角、Antialias、單色);這裡用 Select > Border 的 Smooth 帶
+        // (`grow(r) − shrink(r + 1)`,r = width / 2、至少 1)填色:寬度是 2r + 1 像素左右,轉角是圓的,沒有端點、虛線與斜接上限。
+        Command::StrokeSelection { layer, width, color, .. } => {
+            let rect = {
+                let l = work.layer(layer, env.doc)?;
+                if l.locked {
+                    return Err(EngineError::NotAllowed("layer is locked".into()));
+                }
+                l.doc_rect()
+            };
+            let sel = work.state.selection.clone().ok_or_else(|| EngineError::NotAllowed("there is no selection to stroke".into()))?;
+            if let Some(band) = sel.border((width / 2).max(1), gimp_engine::command::BorderStyle::Smooth, false) {
+                let light = work.state.light();
+                let px = color_px(work.state.format, light, color);
+                fill_layer(work.state.layer_mut(layer).expect("checked"), &px, Some(&band), light);
+                work.mark_dirty(rect);
+            }
+        }
+        Command::SaveSelectionToChannel { .. } => {
+            let id = crate::channel::next_id(&work.state.channels);
+            // GIMP 的名稱是 "Selection Mask copy"(`gimp_selection_save`)。
+            let mask = work.state.selection.clone();
+            work.state.channels.push(crate::channel::Channel { id, name: "Selection Mask copy".into(), mask });
+            work.mark_structure();
+        }
+        Command::DeleteChannel { channel, .. } => {
+            let at = work.state.channels.iter().position(|c| c.id == channel).ok_or_else(|| EngineError::NotAllowed("the channel does not exist".into()))?;
+            work.state.channels.remove(at);
+            work.mark_structure();
+        }
         Command::ApplyFilter { layer, filter, region, .. } => {
             run_procedure(work, env, &filter, Some(layer), region)?;
         }
@@ -855,7 +892,7 @@ fn new_selection(work: &Work, env: &Env<'_>, shape: SelectionShape) -> Result<Op
                 *shape,
                 SelectionShape::Rect(_) | SelectionShape::Ellipse { .. } | SelectionShape::RoundRect { .. } | SelectionShape::All
                     | SelectionShape::Polygon { .. }
-                    | SelectionShape::FromLayerAlpha(_) | SelectionShape::FromLayerMask(_) | SelectionShape::Wand { .. }
+                    | SelectionShape::FromLayerAlpha(_) | SelectionShape::FromLayerMask(_) | SelectionShape::FromChannel(_) | SelectionShape::Wand { .. }
             ) {
                 return Err(EngineError::NotAllowed("only a new shape can be feathered".into()));
             }
@@ -868,6 +905,10 @@ fn new_selection(work: &Work, env: &Env<'_>, shape: SelectionShape) -> Result<Op
             if l.has_alpha { Selection::from_layer_alpha(size, l) } else { Selection::rect(size, l.doc_rect()) }
         }
         SelectionShape::FromLayerMask(id) => layermask::to_selection(size, work.layer(id, env.doc)?)?,
+        SelectionShape::FromChannel(id) => {
+            let c = work.state.channels.iter().find(|c| c.id == id).ok_or_else(|| EngineError::NotAllowed("the channel does not exist".into()))?;
+            c.mask.as_deref().cloned()
+        }
         SelectionShape::Wand { at, options, .. } if options.sample_merged => {
             let flat = crate::flatten8(&work.state);
             let mut src = FlatPixels { w: flat.size.w as i32, h: flat.size.h as i32, data: &flat.data };

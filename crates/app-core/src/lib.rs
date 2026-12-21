@@ -94,6 +94,8 @@ pub struct Model {
     pub serial: u64,
     pub doc_name: String,
     pub layers: Vec<LayerRow>,
+    /// The custom channels (Select > Save to Channel), in creation order.
+    pub channels: Vec<(gimp_engine::ChannelId, String)>,
     pub revision: u64,
     pub can_undo: bool,
     /// Unsaved changes (`DocumentInfo::is_dirty`: undoing back to the saved state is clean).
@@ -284,6 +286,8 @@ pub enum Intent {
     FillWithColor { foreground: bool },
     /// Edit > Clear: erases the selection (the whole layer without one) of the active layer.
     Clear,
+    /// Edit > Stroke Selection: a line `width` pixels wide in the foreground colour along the selection's boundary, on the active layer.
+    StrokeSelection { width: u32 },
     /// Layer > Mask > Add Layer Mask (initialised from white, black, the selection or the layer's alpha) / Apply / Delete.
     AddLayerMask(gimp_engine::command::MaskInit),
     ApplyLayerMask,
@@ -294,6 +298,10 @@ pub enum Intent {
     SelectEditTarget { layer: gimp_engine::LayerId, mask: bool },
     /// Layer > Mask > Mask to Selection.
     MaskToSelection(gimp_engine::command::SelectionOp),
+    /// Select > Save to Channel / Channels panel: Channel to Selection (with the operation) and Delete Channel.
+    SaveToChannel,
+    ChannelToSelection(gimp_engine::ChannelId, gimp_engine::command::SelectionOp),
+    DeleteChannel(gimp_engine::ChannelId),
     /// Edit > Copy / Cut: the selection (the whole layer without one) of the active layer goes to the clipboard.
     Copy,
     Cut,
@@ -366,6 +374,9 @@ impl Intent {
             Intent::DeleteLayerMask => "delete-layer-mask",
             Intent::ToggleMask(_) => "toggle-mask",
             Intent::MaskToSelection(_) => "mask-to-selection",
+            Intent::SaveToChannel => "save-to-channel",
+            Intent::ChannelToSelection(..) => "channel-to-selection",
+            Intent::DeleteChannel(_) => "delete-channel",
             Intent::SelectEditTarget { .. } => "select-edit-target",
             Intent::Copy => "copy",
             Intent::Cut => "cut",
@@ -390,6 +401,7 @@ impl Intent {
             Intent::AlphaToSelection(_) => "alpha-to-selection",
             Intent::FillWithColor { .. } => "fill-with-color",
             Intent::Clear => "clear",
+            Intent::StrokeSelection { .. } => "stroke-selection",
             Intent::AddAlphaChannel => "add-alpha-channel",
             Intent::RemoveAlphaChannel => "remove-alpha-channel",
             Intent::ResizeLayer { .. } => "resize-layer",
@@ -800,6 +812,7 @@ impl Session {
                     floating: l.floating,
                 })
                 .collect(),
+            channels: info.channels.iter().map(|c| (c.id, c.name.clone())).collect(),
             revision: info.revision.0,
             can_undo: us.current > 0,
             dirty: info.is_dirty(),
@@ -1648,6 +1661,9 @@ impl Session {
                     Err(e) => self.fail(e),
                 }
             }
+            Intent::SaveToChannel => self.host().edit("Selection to Channel", Command::SaveSelectionToChannel { doc }),
+            Intent::ChannelToSelection(channel, op) => self.host().edit("Channel to Selection", Command::Select { doc, op, shape: SelectionShape::FromChannel(channel) }),
+            Intent::DeleteChannel(channel) => self.host().edit("Delete Channel", Command::DeleteChannel { doc, channel }),
             Intent::MaskToSelection(op) => {
                 let Some(layer) = active else { return };
                 self.host().edit("Mask to Selection", Command::Select { doc, op, shape: SelectionShape::FromLayerMask(layer) });
@@ -1694,6 +1710,11 @@ impl Session {
                 }
                 let color = gimp_engine::Rgba { r: 0.0, g: 0.0, b: 0.0, a: 0.0 };
                 self.host().edit("Clear", Command::Fill { doc, layer, color });
+            }
+            Intent::StrokeSelection { width } => {
+                let Some(layer) = active else { return };
+                let color = self.host().foreground();
+                self.host().edit("Stroke Selection", Command::StrokeSelection { doc, layer, width, color });
             }
             Intent::AddAlphaChannel => {
                 let Some(layer) = active else { return };

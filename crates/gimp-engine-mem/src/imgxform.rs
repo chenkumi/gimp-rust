@@ -178,6 +178,13 @@ pub fn transform_image(work: &mut Work, op: ImageOp) -> Result<()> {
         .map(Arc::new);
         work.selection_changed = true;
     }
+    crate::channel::map_all(&mut work.state.channels, |sel| {
+        let area = op.map_rect(old, sel.bounds());
+        Selection::from_fn(new, area, |x, y| {
+            let (sx, sy) = op.source_of(old, x, y);
+            sel.get(sx, sy)
+        })
+    });
     map_guides(&mut work.state.guides, op, old);
     if op.swaps_axes() {
         work.state.size = new;

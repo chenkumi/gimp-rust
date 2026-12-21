@@ -13,6 +13,8 @@ id_type!(/// 一份開啟中的文件(對應 GIMP 的 image)。
     DocId);
 id_type!(/// 圖層或圖層群組。
     LayerId);
+id_type!(/// 影像的一個自訂通道(儲存的選取範圍,`GimpChannel`)。
+    ChannelId);
 id_type!(/// 影像的一條參考線(`GimpGuide`)。
     GuideId);
 id_type!(/// 圖層上的一個濾鏡效果(非破壞性濾鏡堆疊的元素)。

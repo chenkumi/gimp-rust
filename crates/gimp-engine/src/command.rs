@@ -9,7 +9,7 @@ use std::path::PathBuf;
 
 use crate::color::{BlendSpace, ColorSpace, PixelFormat};
 use crate::geometry::{Affine, Point, Rect, Rgba, Size};
-use crate::ids::{DocId, EffectId, GuideId, LayerId, Revision};
+use crate::ids::{ChannelId, DocId, EffectId, GuideId, LayerId, Revision};
 use crate::model::{BlendMode, LayerKind, Orientation, Rotation};
 
 /// 顯示的色彩管理設定(GIMP 的 View › Color Management 與偏好設定的 Color Management 頁)。
@@ -249,6 +249,8 @@ pub enum SelectionShape {
     FromLayerAlpha(LayerId),
     /// Layer > Mask > Mask to Selection:圖層遮罩的值。
     FromLayerMask(LayerId),
+    /// Channel to Selection:自訂通道的值。
+    FromChannel(ChannelId),
     /// 魔術棒(GIMP 的「模糊選取」/「依顏色選取」):取文件座標 `at` 的像素當種子,行為與選項見 [`WandOptions`]。
     /// `layer` 是取樣的圖層(`sample_merged` 時忽略)。
     /// 與其做成程序,不如內建:它需要隨機存取像素與回傳遮罩,而程序介面只有分塊讀寫與像素輸出。
@@ -460,6 +462,12 @@ pub enum Command {
     /// 浮動選取變成一般圖層(GIMP 的「浮動選取轉為新圖層」)。
     FloatingToLayer { doc: DocId },
     Fill { doc: DocId, layer: LayerId, color: Rgba },
+    /// *Edit > Stroke Selection*:沿選取範圍的邊界畫一條寬 `width` 像素、顏色 `color` 的線(畫在 `layer`,不改選取)。
+    /// 沒有選取範圍時失敗。邊界帶用 *Select > Border* 的 Smooth 樣式求得,與 GIMP 以 cairo 描路徑的結果不完全相同(見 `apply.rs`)。
+    StrokeSelection { doc: DocId, layer: LayerId, width: u32, color: Rgba },
+    /// *Select > Save to Channel*:把目前的選取範圍存成一個新的自訂通道(沒有選取範圍 = 全黑的通道)。
+    SaveSelectionToChannel { doc: DocId },
+    DeleteChannel { doc: DocId, channel: ChannelId },
     /// 油漆桶:填入與 `at`(文件座標)相連、顏色相近的區域(判定同 [`WandOptions`]),受選取範圍限制;
     /// `at = None` 填整個選取範圍。`opacity` 為 0–1,以 Normal 模式疊上。
     BucketFill { doc: DocId, layer: LayerId, at: Option<Point>, color: Rgba, opacity: f32, options: WandOptions },

@@ -19,6 +19,7 @@ mod composite;
 mod crop;
 mod imgxform;
 mod colorprocs;
+mod channel;
 mod nbhd;
 mod merge;
 mod linear;
@@ -706,6 +707,7 @@ impl Inner {
                     icc_profile: icc_profile.map(Arc::new),
                     blend_space,
                     layers: vec![],
+                    channels: vec![],
                     active: None,
                     selection: None,
                     guides: vec![],
@@ -770,6 +772,7 @@ impl Inner {
                 };
                 check_size_fits(&info)?;
                 let read_mask = |id: LayerId| -> Result<Option<PixelBuffer>> { Ok(st.layer(id).and_then(layermask::pixels)) };
+                let read_channel = |id: gimp_engine::ChannelId| -> Result<PixelBuffer> { st.channels.iter().find(|c| c.id == id).map(|c| channel::pixels(st.size, c)).ok_or_else(|| EngineError::NotAllowed("the channel does not exist".into())) };
                 let read_layer = |layer: Option<LayerId>| -> Result<PixelBuffer> {
                     match layer {
                         None => Ok(flatten(&st)),
@@ -781,7 +784,7 @@ impl Inner {
                 };
                 let mut out = std::fs::File::create(&path)?;
                 let args = options.into_iter().collect();
-                fmt.save(&SaveInput { info: &info, read_layer: &read_layer, read_mask: &read_mask, extra: &[] }, &mut out, &args)?;
+                fmt.save(&SaveInput { info: &info, read_layer: &read_layer, read_mask: &read_mask, read_channel: &read_channel, extra: &[] }, &mut out, &args)?;
                 Ok(CommandOutcome { revision: info.revision, ..Default::default() })
             }
             Command::SaveDocument { doc, path } => {
@@ -803,6 +806,7 @@ impl Inner {
                 // 鏡射軸是自訂參考線,不存進檔案(`gimp_guide_is_custom`)。
                 info.guides.retain(|g| g.style != GuideStyle::Mirror);
                 let read_mask = |id: LayerId| -> Result<Option<PixelBuffer>> { Ok(st.layer(id).and_then(layermask::pixels)) };
+                let read_channel = |id: gimp_engine::ChannelId| -> Result<PixelBuffer> { st.channels.iter().find(|c| c.id == id).map(|c| channel::pixels(st.size, c)).ok_or_else(|| EngineError::NotAllowed("the channel does not exist".into())) };
                 let read_layer = |layer: Option<LayerId>| -> Result<PixelBuffer> {
                     match layer {
                         None => Ok(flatten(&st)),
@@ -816,7 +820,7 @@ impl Inner {
                 let tmp = path.with_extension("xcf.tmp");
                 {
                     let mut out = std::io::BufWriter::new(std::fs::File::create(&tmp)?);
-                    let result = fmt.save(&SaveInput { info: &info, read_layer: &read_layer, read_mask: &read_mask, extra: &[] }, &mut out, &Default::default());
+                    let result = fmt.save(&SaveInput { info: &info, read_layer: &read_layer, read_mask: &read_mask, read_channel: &read_channel, extra: &[] }, &mut out, &Default::default());
                     if let Err(e) = result.and_then(|_| out.flush().map_err(Into::into)) {
                         drop(out);
                         let _ = std::fs::remove_file(&tmp);
@@ -912,7 +916,7 @@ fn doc_of(cmd: &Command) -> Option<DocId> {
         AddLayer { doc, .. } | RemoveLayer { doc, .. } | DuplicateLayer { doc, .. } | MoveLayer { doc, .. }
         | MergeDown { doc, .. } | SetLayer { doc, .. } | SetActiveLayer { doc, .. } | SetLayerMask { doc, .. } | ApplyLayerMask { doc, .. } | SetMaskState { doc, .. } | FillMask { doc, .. }
         | AddEffect { doc, .. } | SetEffect { doc, .. } | RemoveEffect { doc, .. } | MoveEffect { doc, .. }
-        | MergeEffects { doc, .. } | Select { doc, .. } | ApplyFilter { doc, .. } | Transform { doc, .. } | Flip { doc, .. } | FloatSelection { doc, .. } | Paste { doc, .. } | Copy { doc, .. } | AnchorFloating { doc } | FloatingToLayer { doc } | CancelFloating { doc } | BucketFill { doc, .. }
+        | MergeEffects { doc, .. } | Select { doc, .. } | ApplyFilter { doc, .. } | Transform { doc, .. } | Flip { doc, .. } | FloatSelection { doc, .. } | Paste { doc, .. } | Copy { doc, .. } | AnchorFloating { doc } | FloatingToLayer { doc } | CancelFloating { doc } | BucketFill { doc, .. } | StrokeSelection { doc, .. } | SaveSelectionToChannel { doc } | DeleteChannel { doc, .. }
         | Fill { doc, .. } | StrokeBegin { doc, .. } | StrokeSegment { doc, .. } | StrokeEnd { doc, .. }
         | ResizeLayer { doc, .. } | FlipImage { doc, .. } | RotateImage { doc, .. } | FlipLayer { doc, .. } | RotateLayer { doc, .. } | FlattenImage { doc, .. } | AddAlphaChannel { doc, .. } | RemoveAlphaChannel { doc, .. } | MergeVisibleLayers { doc, .. }
         | ResizeCanvas { doc, .. } | Crop { doc, .. } | ImportLayers { doc, .. } | AddGuide { doc, .. } | SetGrid { doc, .. } | SetResolution { doc, .. } | AssignProfile { doc, .. } | ConvertProfile { doc, .. } | MoveGuide { doc, .. } | RemoveGuide { doc, .. } => Some(*doc),
@@ -1103,6 +1107,7 @@ fn state_from_loaded(img: LoadedImage) -> Result<State> {
         icc_profile: img.icc_profile.map(Arc::new),
         blend_space: img.blend_space,
         layers: vec![],
+        channels: img.channels.iter().enumerate().map(|(i, (name, buf))| channel::Channel { id: gimp_engine::ChannelId(i as u64 + 1), name: name.clone(), mask: channel::from_pixels(buf) }).collect(),
         active: None,
         selection: None,
         guides: img

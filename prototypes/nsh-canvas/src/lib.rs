@@ -2160,6 +2160,41 @@ fn folded(bit: u8) -> bool {
 }
 
 /// A section title that folds its section when pressed.
+/// One custom channel: its name (press = Channel to Selection) and a delete button.
+fn channel_row(item: ReadSignal<(gimp_engine::ChannelId, String)>, _index: ReadSignal<usize>) -> impl IntoElement {
+    let id = item.get_untracked().0;
+    view()
+        .flex_row()
+        .items_center()
+        .gap(px(GAP))
+        .px(px(PAD))
+        .h(px(36.0))
+        .child(
+            button()
+                .flex_1()
+                .h(px(32.0))
+                .flex_row()
+                .items_center()
+                .on_press(move || dispatch(Intent::ChannelToSelection(id, app_core::SelectionOp::Replace)))
+                .child(text(move || item.get().1).text_color(rgb(TEXT))),
+        )
+        .child(icon_button("trash", || true, move || dispatch(Intent::DeleteChannel(id))))
+}
+
+/// The Channels section; it only exists while the document has custom channels.
+fn channels_section() -> impl IntoElement {
+    when(
+        || !no_document() && !model().channels.is_empty(),
+        || {
+            view()
+                .flex_col()
+                .child(hairline())
+                .child(section_header("Channels", 4))
+                .child(when(|| !folded(4), || view().flex_col().child(each(|| model().channels, |c: &(gimp_engine::ChannelId, String)| c.0 .0, channel_row))))
+        },
+    )
+}
+
 fn section_header(label: &'static str, bit: u8) -> impl IntoElement {
     button()
         .flex_row()
@@ -3560,6 +3595,23 @@ fn menu_bar() -> impl IntoElement {
                 intent_entry("Clear", Intent::Clear),
                 intent_entry("Fill with foreground color", Intent::FillWithColor { foreground: true }),
                 intent_entry("Fill with background color", Intent::FillWithColor { foreground: false }),
+                Entry::Sub(
+                    "Stroke Selection".into(),
+                    vec![
+                        Entry::Field(
+                            "Line width",
+                            Rc::new(|| color_value("stroke", "width", 6.0)),
+                            Rc::new(|v| {
+                                let mut d = global::<ColorDraft>().get();
+                                d.0.insert(color_key("stroke", "width"), v);
+                                global::<ColorDraft>().set(d);
+                            }),
+                            (1.0, 1000.0),
+                        ),
+                        Entry::Sep,
+                        entry("Stroke", || dispatch(Intent::StrokeSelection { width: color_value("stroke", "width", 6.0) as u32 })),
+                    ],
+                ),
                 Entry::Sep,
                 entry("Settings…", || {
                     global::<LayoutDraft>().set(LayoutDraft::default());
@@ -3601,6 +3653,8 @@ fn menu_bar() -> impl IntoElement {
                 intent_entry("Anchor floating selection", Intent::AnchorFloating),
                 intent_entry("Cancel floating selection", Intent::CancelFloating),
                 intent_entry("Floating selection to layer", Intent::FloatingToLayer),
+                Entry::Sep,
+                intent_entry("Save to Channel", Intent::SaveToChannel),
             ]),
         ))
         .child(native_dropdown(
@@ -3902,7 +3956,8 @@ pub fn App() -> impl IntoElement {
                     .min_h(px(0.0))
                     .child(section_header("Layers", 2))
                     .child(view().flex_1().flex_col().min_h(px(0.0)).child(when(|| !folded(2), layers_panel)))
-            }));
+            }))
+            .child(channels_section());
 
         let canvas = view()
             .flex_1()

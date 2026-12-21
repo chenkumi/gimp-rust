@@ -13,6 +13,7 @@ fn doc(history: u64, saved: Option<u64>, revision: u64) -> DocumentInfo {
         simulation: Default::default(),
         blend_space: BlendSpace::Perceptual,
         layers: vec![],
+        channels: vec![],
         active_layer: None,
         selection_bounds: None,
         revision: Revision(revision),

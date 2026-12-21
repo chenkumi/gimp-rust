@@ -100,6 +100,8 @@ pub struct State {
     pub blend_space: BlendSpace,
     /// 由上到下。
     pub layers: Vec<Layer>,
+    /// 自訂通道(`channel.rs`),依建立順序;Undo 快照以 `Arc` 共享遮罩。
+    pub channels: Vec<crate::channel::Channel>,
     pub active: Option<LayerId>,
     /// `None` = 沒有選取(寫入不受限)。Undo 快照以 `Arc` 共享遮罩。
     pub selection: Option<Arc<Selection>>,
@@ -251,6 +253,7 @@ impl State {
             simulation: Default::default(),
             blend_space: self.blend_space,
             layers: self.layers.iter().map(Layer::info).collect(),
+            channels: self.channels.iter().map(crate::channel::Channel::info).collect(),
             active_layer: self.active,
             selection_bounds: self.selection.as_ref().map(|s| s.bounds()),
             revision,
