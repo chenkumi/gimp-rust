@@ -55,6 +55,16 @@ fn colors_menu_applies_filters_as_undoable_tasks() {
     wait(&mut app, "laplace applied", || undo().is_some_and(|l| l.contains("gimp:edge-laplace")));
     app.wait_for_gone("Laplace", Duration::from_secs(5)).unwrap();
 
+    // 第二批:Noise › Hurl、Distorts › Spherize(整層窗口)、Light and Shadow › Vignette。
+    for (menu, item, name) in [("Noise", "Hurl", "gimp:noise-hurl"), ("Distorts", "Spherize", "gimp:spherize"), ("Light and Shadow", "Vignette", "gimp:vignette")] {
+        app.press("Filters").unwrap();
+        app.press(menu).unwrap();
+        app.press(item).unwrap();
+        app.press("Apply").unwrap();
+        wait(&mut app, item, || undo().is_some_and(|l| l.contains(name)));
+        app.wait_for_gone("Apply", Duration::from_secs(5)).unwrap();
+    }
+
     // Auto › Equalize(沒有選項,直接套用)。
     app.press("Colors").unwrap();
     app.press("Auto").unwrap();

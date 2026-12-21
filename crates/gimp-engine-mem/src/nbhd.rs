@@ -1,5 +1,5 @@
 //! Filters 選單的鄰域運算:Gaussian Blur(`gaussian-blur.c`,X / Y 分開)、Pixelize、Median Blur、Linear Motion Blur、Unsharp Mask、Emboss、Edge、Sobel、Laplace、
-//! Dilate / Erode、RGB Noise。
+//! Dilate / Erode、RGB Noise。第二批(其他 Noise、High Pass、Noise Reduction、放射模糊、Distorts、Light and Shadow)在子模組 `more.rs`。
 //!
 //! 移植自 GEGL(LGPL-3.0-or-later / GPL-3.0-or-later,依各檔授權)`operations/common/`、`common-gpl3+/`:
 //! `pixelize.c`、`median-blur.c`、`motion-blur-linear.c`、`unsharp-mask.c`、`emboss.c`、`edge.c`、`edge-sobel.c`、
@@ -22,6 +22,8 @@ use gimp_engine::extension::{Args, ParamSpec, ParamType, PixelBuffer, ProcedureC
 use gimp_engine::{EngineError, Point, Procedure, ProcedureInfo, Rect, Result, TileCoord, TransferFunction, Value};
 
 use crate::colorprocs::{convert, decode_bytes, encode_tile, Space};
+
+mod more;
 
 /// 讀窗口以外(圖層以外)時怎麼取值,數值同 `GeglAbyssPolicy`(沒有 Loop)。
 #[derive(Clone, Copy, PartialEq)]
@@ -47,7 +49,7 @@ impl Abyss {
 pub(crate) struct Win {
     layer: Rect,
     rect: Rect,
-    px: Vec<[f32; 4]>,
+    px: Arc<Vec<[f32; 4]>>,
 }
 
 impl Win {
@@ -138,6 +140,7 @@ impl Procedure for NbhdProc {
         }
         // 先把每個分塊的輸入窗口讀好(讀到的永遠是原始像素),再平行運算,最後逐塊寫回。
         let mut jobs: Vec<(Rect, Win, gimp_engine::PixelFormat)> = Vec::with_capacity(coords.len());
+        let mut whole: Option<(Arc<Vec<[f32; 4]>>, gimp_engine::PixelFormat)> = None;
         for c in &coords {
             if (cx.is_cancelled)() {
                 return Err(EngineError::Cancelled);
@@ -147,15 +150,27 @@ impl Procedure for NbhdProc {
                 continue;
             }
             let input_rect = intersect(self.required_input_region(out, args), bounds);
-            let buf = cx.image.read_region(layer, input_rect)?;
-            let px = decode_bytes(buf.format, &buf.data)
-                .into_iter()
-                .map(|p| {
-                    let rgb = convert([p[0], p[1], p[2]], stored, space);
-                    [rgb[0], rgb[1], rgb[2], p[3]]
-                })
-                .collect();
-            jobs.push((out, Win { layer: bounds, rect: input_rect, px }, buf.format));
+            // 窗口是整個圖層的運算(扭曲、放射模糊)讓所有分塊共用同一份,不然記憶體是 分塊數 × 圖層大小。
+            let (px, format) = match &whole {
+                Some((px, format)) if input_rect == bounds => (px.clone(), *format),
+                _ => {
+                    let buf = cx.image.read_region(layer, input_rect)?;
+                    let px: Arc<Vec<[f32; 4]>> = Arc::new(
+                        decode_bytes(buf.format, &buf.data)
+                            .into_iter()
+                            .map(|p| {
+                                let rgb = convert([p[0], p[1], p[2]], stored, space);
+                                [rgb[0], rgb[1], rgb[2], p[3]]
+                            })
+                            .collect(),
+                    );
+                    if input_rect == bounds {
+                        whole = Some((px.clone(), buf.format));
+                    }
+                    (px, buf.format)
+                }
+            };
+            jobs.push((out, Win { layer: bounds, rect: input_rect, px }, format));
         }
         let total = jobs.len().max(1);
         let done = std::sync::atomic::AtomicUsize::new(0);
@@ -381,7 +396,7 @@ pub fn register(r: &mut gimp_engine::ProcedureRegistry) {
             build: noise_rgb,
         },
     ];
-    for p in procs {
+    for p in procs.into_iter().chain(more::procs()) {
         r.register(Arc::new(p)).expect("unique");
     }
 }
@@ -1009,7 +1024,7 @@ mod tests {
     fn run(f: &TileFn, w: u32, h: u32, px: impl Fn(i32, i32) -> [f32; 4]) -> Vec<[f32; 4]> {
         let rect = Rect::new(0, 0, w, h);
         let data = (0..h as i32).flat_map(|y| (0..w as i32).map(move |x| (x, y))).map(|(x, y)| px(x, y)).collect();
-        f(&Win { layer: rect, rect, px: data }, rect)
+        f(&Win { layer: rect, rect, px: Arc::new(data) }, rect)
     }
 
     fn at(v: &[[f32; 4]], w: u32, x: u32, y: u32) -> [f32; 4] {

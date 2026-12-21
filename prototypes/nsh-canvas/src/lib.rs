@@ -3122,6 +3122,13 @@ fn filters_entries() -> Vec<Entry> {
     let emboss = [("Emboss", 0.0), ("Bumpmap (preserve original colors)", 1.0)];
     let algorithm = [("Sobel", 0.0), ("Prewitt compass", 1.0), ("Gradient", 2.0), ("Roberts", 3.0), ("Differential", 4.0), ("Laplace", 5.0)];
     let border = [("None", 0.0), ("Clamp", 1.0), ("Black", 3.0), ("White", 4.0)];
+    let wave = [("Sine", 0.0), ("Triangle", 1.0), ("Sawtooth", 2.0)];
+    let sampler = [("Nearest", 0.0), ("Linear", 1.0), ("Cubic", 2.0)];
+    let spherize = [("Radial", 0.0), ("Horizontal", 1.0), ("Vertical", 2.0)];
+    let vignette = [("Circle", 0.0), ("Square", 1.0), ("Diamond", 2.0), ("Horizontal", 3.0), ("Vertical", 4.0)];
+    let long_style = [("Finite", 0.0), ("Infinite", 1.0), ("Fading", 2.0), ("Fading (fixed length)", 3.0)];
+    let composition = [("Shadow plus image", 0.0), ("Shadow only", 1.0), ("Shadow minus image", 2.0)];
+    let seed = ("seed", "Random seed", 0.0, (0.0, 999_999.0));
     vec![
         Entry::Sub(
             "Blur".to_owned(),
@@ -3139,23 +3146,131 @@ fn filters_entries() -> Vec<Entry> {
                 ], vec![color_choice("median", "neighborhood", "Neighborhood", 1.0, &neighborhood)]),
                 color_filter("Linear Motion Blur", "motion", "gimp:motion-blur-linear", &[("length", "Length", 10.0, (0.0, 1000.0)), ("angle", "Angle", 0.0, (-180.0, 180.0))], vec![]),
                 color_filter("Gaussian Blur", "gaussian", "gimp:gaussian-blur-fir", &[("std-dev-x", "Size X", 1.5, (0.0, 200.0)), ("std-dev-y", "Size Y", 1.5, (0.0, 200.0))], vec![]),
+                color_filter("Mean Curvature Blur", "curvature", "gimp:mean-curvature-blur", &[("iterations", "Iterations", 20.0, (0.0, 500.0))], vec![]),
+                color_filter("Circular Motion Blur", "circular", "gimp:motion-blur-circular", &[
+                    ("center-x", "Center X", 0.5, (0.0, 1.0)),
+                    ("center-y", "Center Y", 0.5, (0.0, 1.0)),
+                    ("angle", "Angle", 5.0, (0.0, 360.0)),
+                ], vec![]),
+                color_filter("Zoom Motion Blur", "zoom", "gimp:motion-blur-zoom", &[
+                    ("center-x", "Center X", 0.5, (-10.0, 10.0)),
+                    ("center-y", "Center Y", 0.5, (-10.0, 10.0)),
+                    ("factor", "Blurring factor", 0.1, (-10.0, 1.0)),
+                ], vec![]),
             ],
         ),
         Entry::Sub(
             "Enhance".to_owned(),
-            vec![color_filter("Unsharp Mask", "unsharp", "gimp:unsharp-mask", &[("std-dev", "Radius", 3.0, (0.0, 1500.0)), ("scale", "Amount", 0.5, (0.0, 300.0))], vec![])],
+            vec![
+                color_filter("Unsharp Mask", "unsharp", "gimp:unsharp-mask", &[("std-dev", "Radius", 3.0, (0.0, 1500.0)), ("scale", "Amount", 0.5, (0.0, 300.0))], vec![]),
+                color_filter("High Pass", "highpass", "gimp:high-pass", &[("std-dev", "Standard deviation", 4.0, (0.0, 200.0)), ("contrast", "Contrast", 1.0, (0.0, 5.0))], vec![]),
+                color_filter("Noise Reduction", "denoise", "gimp:noise-reduction", &[("iterations", "Strength", 4.0, (0.0, 32.0))], vec![]),
+            ],
         ),
         Entry::Sub(
             "Distorts".to_owned(),
-            vec![color_filter("Emboss", "emboss", "gimp:emboss", &[
-                ("azimuth", "Azimuth", 30.0, (0.0, 360.0)),
-                ("elevation", "Elevation", 45.0, (0.0, 180.0)),
-                ("depth", "Depth", 20.0, (1.0, 100.0)),
-            ], vec![color_choice("emboss", "type", "Emboss type", 0.0, &emboss)])],
+            vec![
+                color_filter("Emboss", "emboss", "gimp:emboss", &[
+                    ("azimuth", "Azimuth", 30.0, (0.0, 360.0)),
+                    ("elevation", "Elevation", 45.0, (0.0, 180.0)),
+                    ("depth", "Depth", 20.0, (1.0, 100.0)),
+                ], vec![color_choice("emboss", "type", "Emboss type", 0.0, &emboss)]),
+                color_filter("Ripple", "ripple", "gimp:ripple", &[
+                    ("amplitude", "Amplitude", 25.0, (0.0, 1000.0)),
+                    ("period", "Period", 200.0, (0.0, 1000.0)),
+                    ("phi", "Phase shift", 0.0, (-1.0, 1.0)),
+                    ("angle", "Angle", 0.0, (-180.0, 180.0)),
+                ], vec![
+                    color_choice("ripple", "wave-type", "Wave type", 0.0, &wave),
+                    color_choice("ripple", "sampler-type", "Resampling method", 2.0, &sampler),
+                    color_toggle("ripple", "tileable", "Tileable", false),
+                ]),
+                color_filter("Waves", "waves", "gimp:waves", &[
+                    ("x", "Center X", 0.5, (-10.0, 10.0)),
+                    ("y", "Center Y", 0.5, (-10.0, 10.0)),
+                    ("amplitude", "Amplitude", 25.0, (0.0, 1000.0)),
+                    ("period", "Period", 100.0, (0.1, 1000.0)),
+                    ("phi", "Phase shift", 0.0, (-1.0, 1.0)),
+                    ("aspect", "Aspect ratio", 1.0, (0.1, 10.0)),
+                ], vec![
+                    color_choice("waves", "sampler-type", "Resampling method", 2.0, &sampler),
+                    color_toggle("waves", "clamp", "Clamp deformation", false),
+                ]),
+                color_filter("Whirl and Pinch", "whirl", "gimp:whirl-pinch", &[
+                    ("whirl", "Whirl", 90.0, (-720.0, 720.0)),
+                    ("pinch", "Pinch", 0.0, (-1.0, 1.0)),
+                    ("radius", "Radius", 1.0, (0.0, 2.0)),
+                ], vec![]),
+                color_filter("Spherize", "spherize", "gimp:spherize", &[
+                    ("angle-of-view", "Angle of view", 0.0, (0.0, 180.0)),
+                    ("curvature", "Curvature", 1.0, (0.0, 1.0)),
+                    ("amount", "Amount", 1.0, (-1.0, 1.0)),
+                ], vec![
+                    color_choice("spherize", "mode", "Mode", 0.0, &spherize),
+                    color_choice("spherize", "sampler-type", "Resampling method", 1.0, &sampler),
+                ]),
+                color_filter("Polar Coordinates", "polar", "gimp:polar-coordinates", &[
+                    ("depth", "Circle depth in percent", 100.0, (0.0, 100.0)),
+                    ("angle", "Offset angle", 0.0, (0.0, 360.0)),
+                ], vec![
+                    color_toggle("polar", "bw", "Map backwards", false),
+                    color_toggle("polar", "top", "Map from top", true),
+                    color_toggle("polar", "polar", "To polar", true),
+                ]),
+            ],
+        ),
+        Entry::Sub(
+            "Light and Shadow".to_owned(),
+            vec![
+                color_filter("Vignette", "vignette", "gimp:vignette", &[
+                    ("radius", "Radius", 1.2, (0.0, 3.0)),
+                    ("softness", "Softness", 0.8, (0.0, 1.0)),
+                    ("gamma", "Gamma", 2.0, (0.0, 20.0)),
+                    ("proportion", "Proportion", 1.0, (0.0, 1.0)),
+                    ("squeeze", "Squeeze", 0.0, (-1.0, 1.0)),
+                    ("x", "Center X", 0.5, (-10.0, 10.0)),
+                    ("y", "Center Y", 0.5, (-10.0, 10.0)),
+                    ("rotation", "Rotation", 0.0, (0.0, 360.0)),
+                ], vec![color_choice("vignette", "shape", "Shape", 0.0, &vignette)]),
+                color_filter("Drop Shadow", "dropshadow", "gimp:drop-shadow", &[
+                    ("x", "X", 20.0, (-400.0, 400.0)),
+                    ("y", "Y", 20.0, (-400.0, 400.0)),
+                    ("radius", "Blur radius", 10.0, (0.0, 200.0)),
+                    ("grow-radius", "Grow radius", 0.0, (-100.0, 100.0)),
+                    ("opacity", "Opacity", 0.5, (0.0, 1.0)),
+                ], vec![color_choice("dropshadow", "grow-shape", "Grow shape", 1.0, &neighborhood)]),
+                color_filter("Long Shadow", "longshadow", "gimp:long-shadow", &[
+                    ("angle", "Angle", 45.0, (-180.0, 180.0)),
+                    ("length", "Length", 100.0, (0.0, 4000.0)),
+                    ("midpoint", "Midpoint", 100.0, (0.0, 4000.0)),
+                    ("midpoint-rel", "Midpoint (relative)", 0.5, (0.0, 1.0)),
+                ], vec![
+                    color_choice("longshadow", "style", "Style", 0.0, &long_style),
+                    color_choice("longshadow", "composition", "Composition", 0.0, &composition),
+                ]),
+            ],
         ),
         Entry::Sub(
             "Noise".to_owned(),
-            vec![color_filter("RGB Noise", "noise", "gimp:noise-rgb", &[
+            vec![
+                color_filter("Hurl", "hurl", "gimp:noise-hurl", &[("pct-random", "Randomization (%)", 50.0, (0.0, 100.0)), ("repeat", "Repeat", 1.0, (1.0, 100.0)), seed], vec![]),
+                color_filter("Pick", "pick", "gimp:noise-pick", &[("pct-random", "Randomization (%)", 50.0, (0.0, 100.0)), ("repeat", "Repeat", 1.0, (1.0, 100.0)), seed], vec![]),
+                color_filter("Spread", "spread", "gimp:noise-spread", &[("amount-x", "Horizontal", 5.0, (0.0, 512.0)), ("amount-y", "Vertical", 5.0, (0.0, 512.0)), seed], vec![]),
+                color_filter("HSV Noise", "hsvnoise", "gimp:noise-hsv", &[
+                    ("holdness", "Dulling", 2.0, (1.0, 8.0)),
+                    ("hue-distance", "Hue", 3.0, (0.0, 180.0)),
+                    ("saturation-distance", "Saturation", 0.04, (0.0, 1.0)),
+                    ("value-distance", "Value", 0.04, (0.0, 1.0)),
+                    seed,
+                ], vec![]),
+                color_filter("CIE lch Noise", "lchnoise", "gimp:noise-cie-lch", &[
+                    ("holdness", "Dulling", 2.0, (1.0, 8.0)),
+                    ("lightness-distance", "Lightness", 40.0, (0.0, 100.0)),
+                    ("chroma-distance", "Chroma", 40.0, (0.0, 100.0)),
+                    ("hue-distance", "Hue", 3.0, (0.0, 180.0)),
+                    seed,
+                ], vec![]),
+                color_filter("RGB Noise", "noise", "gimp:noise-rgb", &[
                 ("red", "Red", 0.2, (0.0, 1.0)),
                 ("green", "Green", 0.2, (0.0, 1.0)),
                 ("blue", "Blue", 0.2, (0.0, 1.0)),
@@ -3166,7 +3281,8 @@ fn filters_entries() -> Vec<Entry> {
                 color_toggle("noise", "independent", "Independent RGB", true),
                 color_toggle("noise", "linear", "Linear RGB", true),
                 color_toggle("noise", "gaussian", "Gaussian distribution", true),
-            ])],
+            ]),
+            ],
         ),
         Entry::Sub(
             "Edge-Detect".to_owned(),
