@@ -579,6 +579,8 @@ pub enum Command {
     ApplyFilter { doc: DocId, layer: LayerId, filter: ProcedureCall, region: Option<Rect> },
     /// 仿射變形並重新取樣(文件座標,正向矩陣)。沒有選取時圖層換成變形後的外框。
     Transform { doc: DocId, layer: LayerId, matrix: Affine, interpolation: Interpolation },
+    /// Warp 工具提交(`gegl:map-relative`):依位移圖(圖層座標)重新取樣圖層,受選取限制;圖層大小不變。
+    Warp { doc: DocId, layer: LayerId, map: std::sync::Arc<crate::warp::WarpMap>, interpolation: Interpolation },
     /// 水平(左右)或垂直(上下)翻轉,軸是圖層(或選取與圖層交集)的中心;不重採樣。
     Flip { doc: DocId, layer: LayerId, horizontal: bool },
     /// 把 `layer` 上選取的像素(沒有選取時整層)剪成浮動選取並清除選取(GIMP 的「浮動選取」)。

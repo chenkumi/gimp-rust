@@ -97,6 +97,12 @@ pub trait Engine: Send + Sync {
     /// 都會清掉它。`None` 取消。畫面是顯示解析度的近似值。
     fn preview_transform(&self, doc: DocId, transform: Option<(LayerId, Affine, Interpolation)>) -> Result<()>;
 
+    /// Warp 工具尚未提交的位移圖預覽(語意同 [`preview_transform`](Self::preview_transform)):畫面是顯示解析度的近似值,
+    /// 取樣依傳入的內插方式(GIMP 的預覽固定用 Nearest,除非開了高品質預覽)。預設實作什麼都不做。
+    fn preview_warp(&self, _doc: DocId, _warp: Option<(LayerId, std::sync::Arc<crate::warp::WarpMap>, Interpolation)>) -> Result<()> {
+        Ok(())
+    }
+
     // ── 顯示 ──────────────────────────────────────────────
 
     /// 取得涵蓋 `request.region` 的已合成分塊。`known` 是呼叫端已持有的分塊版本:

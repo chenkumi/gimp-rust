@@ -291,6 +291,7 @@ pub fn pixel_target(cmd: &Command) -> Option<LayerId> {
         | Command::AddEffect { layer, .. }
         | Command::ApplyFilter { layer, .. }
         | Command::Transform { layer, .. }
+        | Command::Warp { layer, .. }
         | Command::Flip { layer, .. }
         | Command::FloatSelection { layer, .. }
         | Command::Copy { layer, .. }

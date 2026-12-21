@@ -1,0 +1,316 @@
+//! Warp: drag to push, grow, shrink, swirl, erase or smooth the pixels under the brush; Enter commits.
+//!
+//! Sources (GPL-3.0-or-later): `app/tools/gimpwarptool.c` (`button_press`: a stroke is a new `gegl:warp` on the displacement
+//! buffer, spacing fixed to 10 because the tool spaces the points itself; `motion`: a point every
+//! `effect_size * stroke_spacing / 100` of cursor travel, path coordinates minus the layer offset; `button_release`;
+//! `can_stroke` refusals; `undo` / `redo` of whole strokes; Enter commits, Escape halts), `gimpwarpoptions.c` (defaults:
+//! behavior Move, size 40, hardness 50, strength 50, stroke spacing 10, interpolation cubic). The displacement map and the
+//! stroke algorithm are `gimp_engine::warp` (`gegl:warp`); committing is `Command::Warp` (`gegl:map-relative`).
+//!
+//! Not aligned: no "stroke during motion off", "periodic stroke" and "animate" options (the stroke always follows the
+//! cursor and the commit has no frames); no real-time preview option (the preview is always updated while dragging);
+//! "high quality preview" off draws the preview with nearest sampling, on with the chosen interpolation, as
+//! `gimp_warp_tool_update_stroke` does; the map of a layer that is not inside the selection is not extended (GIMP too).
+
+use std::sync::Arc;
+
+use crate::tool::{
+    Action, ControlAction, ControlReason, CursorHint, DirtyKind, Key, KeyEvent, Mods, OptionChoice, OptionScope, OptionWidget, Overlay,
+    OverlayShape, OverlayStyle, PointerEvent, PointerPhase, Shortcut, Tool, ToolEnv, ToolId, ToolInfo, ToolOptionSpec, ToolOutput, ToolTraits,
+};
+use gimp_engine::extension::{ParamSpec, ParamType};
+use gimp_engine::warp::{WarpBehavior, WarpMap, WarpParams, WarpStroke};
+use gimp_engine::{Command, Interpolation, LayerId, Point, Rect, Value};
+
+pub const WARP: &str = "gimp:warp";
+
+pub fn warp_info() -> ToolInfo {
+    let choice = |value: &str, label: &str| OptionChoice { value: Value::String(value.into()), label: label.into() };
+    let spec = |name: &str, label: &str, ty, default, range, widget| ToolOptionSpec {
+        param: ParamSpec { name: name.into(), label: label.into(), ty, default: Some(default), range },
+        group: "Warp".into(),
+        widget,
+        scope: OptionScope::PerTool,
+        when: vec![],
+    };
+    let behaviors = [
+        ("move", "Move pixels"),
+        ("grow", "Grow area"),
+        ("shrink", "Shrink area"),
+        ("swirl-cw", "Swirl clockwise"),
+        ("swirl-ccw", "Swirl counter-clockwise"),
+        ("erase", "Erase warping"),
+        ("smooth", "Smooth warping"),
+    ];
+    let interpolations = [("none", "None"), ("linear", "Linear"), ("cubic", "Cubic"), ("nohalo", "NoHalo"), ("lohalo", "LoHalo")];
+    ToolInfo {
+        id: ToolId::new(WARP),
+        label: "Warp Transform".into(),
+        group: "Transform".into(),
+        icon: "warp".into(),
+        shortcut: Some(Shortcut { key: Key::Char('w'), mods: Mods::default() }),
+        options: vec![
+            spec("behavior", "Behavior", ParamType::String, Value::String("move".into()), None, OptionWidget::Choice(behaviors.iter().map(|(v, l)| choice(v, l)).collect())),
+            spec("size", "Size", ParamType::Float, Value::Float(40.0), Some((1.0, 10000.0)), OptionWidget::Slider),
+            spec("hardness", "Hardness", ParamType::Float, Value::Float(50.0), Some((0.0, 100.0)), OptionWidget::Slider),
+            spec("strength", "Strength", ParamType::Float, Value::Float(50.0), Some((1.0, 100.0)), OptionWidget::Slider),
+            spec("spacing", "Spacing", ParamType::Float, Value::Float(10.0), Some((1.0, 100.0)), OptionWidget::Slider),
+            spec("interpolation", "Interpolation", ParamType::String, Value::String("cubic".into()), None, OptionWidget::Choice(interpolations.iter().map(|(v, l)| choice(v, l)).collect())),
+            spec("high-quality-preview", "High quality preview", ParamType::Bool, Value::Bool(false), None, OptionWidget::Checkbox),
+        ],
+        traits: ToolTraits {
+            on_dirty: [DirtyKind::ImageSize, DirtyKind::ImageStructure, DirtyKind::LayerPixels, DirtyKind::ActiveLayer]
+                .into_iter()
+                .map(|k| (k, ControlAction::Halt))
+                .collect(),
+            ..Default::default()
+        },
+    }
+}
+
+fn params(env: &ToolEnv) -> (WarpParams, f64) {
+    let f = |name: &str, default: f64| env.options.float(name).unwrap_or(default);
+    let behavior = match env.options.get("behavior") {
+        Some(Value::String(s)) => match s.as_str() {
+            "grow" => WarpBehavior::Grow,
+            "shrink" => WarpBehavior::Shrink,
+            "swirl-cw" => WarpBehavior::SwirlCw,
+            "swirl-ccw" => WarpBehavior::SwirlCcw,
+            "erase" => WarpBehavior::Erase,
+            "smooth" => WarpBehavior::Smooth,
+            _ => WarpBehavior::Move,
+        },
+        _ => WarpBehavior::Move,
+    };
+    let size = f("size", 40.0).clamp(1.0, 10000.0);
+    // `spacing` 10: the tool spaces the points itself (see the header).
+    let p = WarpParams { behavior, size, hardness: f("hardness", 50.0).clamp(0.0, 100.0) / 100.0, strength: f("strength", 50.0).clamp(1.0, 100.0), spacing: 10.0 };
+    (p, size * f("spacing", 10.0).clamp(1.0, 100.0) / 100.0)
+}
+
+fn interpolation(env: &ToolEnv) -> Interpolation {
+    match env.options.get("interpolation") {
+        Some(Value::String(s)) if s == "none" => Interpolation::None,
+        Some(Value::String(s)) if s == "linear" => Interpolation::Linear,
+        Some(Value::String(s)) if s == "nohalo" => Interpolation::NoHalo,
+        Some(Value::String(s)) if s == "lohalo" => Interpolation::LoHalo,
+        _ => Interpolation::Cubic,
+    }
+}
+
+/// The preview's interpolation: nearest unless "high quality preview" (`gimp_warp_tool_update_stroke`).
+fn preview_interpolation(env: &ToolEnv) -> Interpolation {
+    if env.options.bool("high-quality-preview") == Some(true) { interpolation(env) } else { Interpolation::None }
+}
+
+/// The map being drawn: one snapshot per finished stroke so a stroke can be undone (the tiles are shared, so a
+/// snapshot costs only the tiles the next stroke touches).
+struct Session {
+    layer: LayerId,
+    offset: Point,
+    map: WarpMap,
+    undo: Vec<WarpMap>,
+    redo: Vec<WarpMap>,
+}
+
+struct Drag {
+    stroke: WarpStroke,
+    last: (f32, f32),
+    total: f64,
+}
+
+pub struct WarpTool {
+    info: ToolInfo,
+    session: Option<Session>,
+    drag: Option<Drag>,
+}
+
+impl WarpTool {
+    pub fn new() -> Self {
+        Self { info: warp_info(), session: None, drag: None }
+    }
+
+    /// The brush outline: a circle of the effect size at `at`.
+    fn outline(env: &ToolEnv, at: (f32, f32)) -> Overlay {
+        let r = params(env).0.size as f32 / 2.0;
+        Overlay::single(OverlayStyle::Rubber, OverlayShape::Ellipse { from: (at.0 - r, at.1 - r), to: (at.0 + r, at.1 + r) })
+    }
+
+    fn preview(&self, env: &ToolEnv) -> Action {
+        Action::PreviewWarp(self.session.as_ref().filter(|s| !s.map.is_blank()).map(|s| (s.layer, Arc::new(s.map.clone()), preview_interpolation(env))))
+    }
+
+    fn discard(&mut self) -> ToolOutput {
+        let had = self.session.take().is_some_and(|s| !s.map.is_blank() || !s.undo.is_empty());
+        self.drag = None;
+        let mut out = ToolOutput { overlay: Some(Overlay::empty()), ..Default::default() };
+        if had {
+            out.actions.push(Action::PreviewWarp(None));
+        }
+        out
+    }
+
+    fn commit(&mut self, env: &ToolEnv) -> ToolOutput {
+        let Some(s) = self.session.take().filter(|s| !s.map.is_blank()) else { return self.discard() };
+        self.drag = None;
+        ToolOutput {
+            actions: vec![Action::PreviewWarp(None), Action::Execute(Command::Warp { doc: env.doc, layer: s.layer, map: Arc::new(s.map), interpolation: interpolation(env) })],
+            overlay: Some(Overlay::empty()),
+            ..Default::default()
+        }
+    }
+
+    /// `gimp_warp_tool_can_stroke`: why the active layer cannot be warped, if it cannot.
+    fn refusal(env: &ToolEnv) -> Option<&'static str> {
+        let Some(layer) = env.active_layer.and_then(|id| env.layers.iter().find(|l| l.id == id)) else { return Some("No active drawables.") };
+        if layer.group {
+            Some("Cannot warp layer groups.")
+        } else if layer.locked {
+            Some("The selected item's pixels are locked.")
+        } else if !layer.visible {
+            Some("The selected item is not visible.")
+        } else {
+            None
+        }
+    }
+}
+
+impl Default for WarpTool {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+impl Tool for WarpTool {
+    fn info(&self) -> &ToolInfo {
+        &self.info
+    }
+
+    fn busy(&self) -> bool {
+        self.drag.is_some()
+    }
+
+    fn control(&mut self, action: ControlAction, _: ControlReason, env: &ToolEnv) -> ToolOutput {
+        match action {
+            ControlAction::Commit => self.commit(env),
+            ControlAction::Halt => self.discard(),
+        }
+    }
+
+    fn pointer(&mut self, e: &PointerEvent, env: &ToolEnv) -> ToolOutput {
+        let at = e.pos;
+        let mut out = match e.phase {
+            PointerPhase::Down => {
+                if let Some(why) = Self::refusal(env) {
+                    return ToolOutput::action(Action::Message(why.into()));
+                }
+                let layer = env.layers.iter().find(|l| Some(l.id) == env.active_layer).expect("checked by refusal");
+                // A press on another layer ends the pending warp (`gimp_tool_control (HALT)` for another display).
+                if self.session.as_ref().is_some_and(|s| s.layer != layer.id) {
+                    self.session = None;
+                }
+                let (p, _) = params(env);
+                if self.session.is_none() {
+                    // The map covers the layer inside the selection (`gimp_item_mask_intersect`).
+                    let layer_rect = Rect::new(layer.offset.x, layer.offset.y, layer.size.w, layer.size.h);
+                    let area = env.selection_bounds.map_or(layer_rect, |b| intersect(layer_rect, b));
+                    if area.is_empty() {
+                        return ToolOutput::action(Action::Message("The selection does not intersect the layer.".into()));
+                    }
+                    let bounds = Rect::new(area.x - layer.offset.x, area.y - layer.offset.y, area.w, area.h);
+                    self.session = Some(Session { layer: layer.id, offset: layer.offset, map: WarpMap::new(bounds), undo: Vec::new(), redo: Vec::new() });
+                }
+                let s = self.session.as_mut().expect("just created");
+                if matches!(p.behavior, WarpBehavior::Erase | WarpBehavior::Smooth) && s.map.is_blank() {
+                    let what = if p.behavior == WarpBehavior::Erase { "No warp to erase." } else { "No warp to smooth." };
+                    return ToolOutput::action(Action::Message(what.into()));
+                }
+                s.undo.push(s.map.clone());
+                s.redo.clear();
+                let mut stroke = WarpStroke::new(p);
+                s.map.stroke(&mut stroke, &[(at.0 as f64 - s.offset.x as f64, at.1 as f64 - s.offset.y as f64)]);
+                self.drag = Some(Drag { stroke, last: at, total: 0.0 });
+                ToolOutput { cursor: Some(CursorHint::Brush), ..Default::default() }
+            }
+            PointerPhase::Move => {
+                let (Some(drag), Some(s)) = (self.drag.as_mut(), self.session.as_mut()) else { return ToolOutput::none() };
+                let step = params(env).1;
+                // `gimp_warp_tool_motion`: a point every `step` of travel along the cursor path.
+                let (mut from, mut dist) = (drag.last, ((at.0 - drag.last.0).powi(2) + (at.1 - drag.last.1).powi(2)).sqrt() as f64);
+                let mut points = Vec::new();
+                while drag.total + dist >= step && dist > 0.0 {
+                    let diff = step - drag.total;
+                    let k = (diff / dist) as f32;
+                    from = (from.0 + (at.0 - from.0) * k, from.1 + (at.1 - from.1) * k);
+                    dist -= diff;
+                    drag.total = 0.0;
+                    points.push((from.0 as f64 - s.offset.x as f64, from.1 as f64 - s.offset.y as f64));
+                }
+                drag.total += dist;
+                drag.last = at;
+                if !points.is_empty() {
+                    s.map.stroke(&mut drag.stroke, &points);
+                }
+                ToolOutput::none()
+            }
+            PointerPhase::Up => {
+                // A refused press started no stroke, so there is nothing to announce.
+                match self.drag.take() {
+                    Some(_) => ToolOutput::action(Action::Message("Press ENTER to commit the transform".into())),
+                    None => ToolOutput::none(),
+                }
+            }
+            PointerPhase::Cancel => {
+                // `gimp_warp_tool_button_release (CANCEL)`: the stroke is undone and does not reach the redo stack.
+                self.drag = None;
+                if let Some(s) = self.session.as_mut() {
+                    if let Some(before) = s.undo.pop() {
+                        s.map = before;
+                    }
+                }
+                ToolOutput::none()
+            }
+            PointerPhase::Hover => ToolOutput::none(),
+        };
+        if e.phase != PointerPhase::Down || self.drag.is_some() {
+            out.overlay = Some(Self::outline(env, at));
+        }
+        if matches!(e.phase, PointerPhase::Down | PointerPhase::Move | PointerPhase::Cancel) && self.session.is_some() && !out.actions.iter().any(|a| matches!(a, Action::Message(_))) {
+            out.actions.push(self.preview(env));
+        }
+        out
+    }
+
+    fn key(&mut self, e: &KeyEvent, env: &ToolEnv) -> ToolOutput {
+        if !e.pressed || self.session.is_none() {
+            return ToolOutput::none();
+        }
+        match e.key {
+            Key::Enter => self.commit(env).consumed(),
+            Key::Escape => self.discard().consumed(),
+            Key::Backspace => ToolOutput::none().consumed(),
+            _ => ToolOutput::none(),
+        }
+    }
+
+    /// Undo / redo remove and restore the last stroke (`gimp_warp_tool_undo` / `redo`).
+    fn undo(&mut self, env: &ToolEnv) -> Option<ToolOutput> {
+        let s = self.session.as_mut()?;
+        let before = s.undo.pop()?;
+        s.redo.push(std::mem::replace(&mut s.map, before));
+        Some(ToolOutput::action(self.preview(env)))
+    }
+
+    fn redo(&mut self, env: &ToolEnv) -> Option<ToolOutput> {
+        let s = self.session.as_mut()?;
+        let after = s.redo.pop()?;
+        s.undo.push(std::mem::replace(&mut s.map, after));
+        Some(ToolOutput::action(self.preview(env)))
+    }
+}
+
+fn intersect(a: Rect, b: Rect) -> Rect {
+    let (x0, y0) = (a.x.max(b.x), a.y.max(b.y));
+    let (x1, y1) = ((a.x + a.w as i32).min(b.x + b.w as i32), (a.y + a.h as i32).min(b.y + b.h as i32));
+    Rect::new(x0, y0, (x1 - x0).max(0) as u32, (y1 - y0).max(0) as u32)
+}

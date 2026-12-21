@@ -41,6 +41,7 @@ pub mod render;
 pub mod task;
 pub mod transaction;
 pub mod undo;
+pub mod warp;
 
 pub use color::{AlphaMode, BlendSpace, ColorModel, ColorSpace, PixelFormat, Precision, Primaries, TransferFunction};
 pub use command::{TraceOptions, StrokeSource, StrokeCap, StrokeJoin, StrokeStyle, GradientOptions, GradientRepeat, GradientShape, Command, CommandOutcome, DisplayColor, Interpolation, ProcedureCall, RenderingIntent, SoftProof, Value};

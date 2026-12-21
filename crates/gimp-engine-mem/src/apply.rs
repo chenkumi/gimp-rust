@@ -287,6 +287,7 @@ pub fn label_of(cmd: &Command) -> String {
             "Scale"
         }
         Command::Transform { .. } => "Rotate",
+        Command::Warp { .. } => "Warp transform",
         Command::Flip { horizontal: true, .. } => "Flip horizontally",
         Command::Flip { horizontal: false, .. } => "Flip vertically",
         Command::SetLayerMask { mask: Some(_), .. } => "Add Layer Mask",
@@ -353,6 +354,7 @@ fn supports_16_bit(cmd: &Command) -> bool {
         | Command::Gradient { .. }
         | Command::PatternFill { .. }
         | Command::Transform { .. }
+        | Command::Warp { .. }
         | Command::ApplyFilter { .. }
         | Command::Call(_)
         | Command::Flip { .. }
@@ -428,6 +430,7 @@ fn supports_float(cmd: &Command) -> bool {
             | Command::Gradient { .. }
             | Command::PatternFill { .. }
             | Command::Transform { .. }
+            | Command::Warp { .. }
             | Command::ApplyFilter { .. }
             | Command::Call(_)
             | Command::StrokeBegin { .. }
@@ -468,6 +471,7 @@ fn may_leave_transparency(cmd: &Command) -> bool {
     matches!(
         cmd,
         Command::Transform { .. }
+            | Command::Warp { .. }
             | Command::Flip { .. }
             | Command::ApplyFilter { .. }
             | Command::Call(_)
@@ -892,6 +896,20 @@ fn apply_inner(work: &mut Work, cmd: Command, env: &Env<'_>) -> Result<CommandOu
             if !changed.is_empty() {
                 // 圖層大小與位置可能改變。
                 work.structure_changed = true;
+                work.mark_dirty(changed);
+            }
+        }
+        // Warp 是 `GimpDrawableFilter`:不浮動,結果依選取值與原圖層混合。
+        Command::Warp { layer, map, interpolation, .. } => {
+            let light = work.state.light();
+            let selection = work.state.selection.clone();
+            let l = work.state.layer_mut(layer).ok_or(EngineError::LayerNotFound(env.doc, layer))?;
+            let changed = {
+                let (ox, oy) = (l.offset.x, l.offset.y);
+                let mask = selection.as_deref().map(|s| move |x: i32, y: i32| s.get(x + ox, y + oy));
+                crate::warp::warp_layer(l, &*map, interpolation, light, mask.as_ref().map(|m| m as crate::warp::MaskFn), None)?
+            };
+            if !changed.is_empty() {
                 work.mark_dirty(changed);
             }
         }

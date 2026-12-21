@@ -19,7 +19,7 @@ use std::time::{Duration, Instant};
 
 use app_core::tool::action::clamp_pan;
 use app_core::tool::builtin::magnify::MAGNIFY;
-use app_core::tool::builtin::{bucket_fill, color_picker, crop_tool, flip_tool, free_select, gradient, magnify, measure_tool, move_tool, paint, path_tool, select, text_tool, transform_tool};
+use app_core::tool::builtin::{bucket_fill, color_picker, crop_tool, flip_tool, free_select, gradient, magnify, measure_tool, move_tool, paint, path_tool, select, text_tool, transform_tool, warp_tool};
 use app_core::tool::{ToolId, ViewAction};
 use app_core::{Intent, LayerRow, Model, Scenario, Session, StabilizerKind, Tab, Viewport, Workspace, image_size_from_env};
 use icons::icon;
@@ -523,10 +523,10 @@ fn uses_color() -> bool {
 
 /// The tool each toolbox group last showed (index into its tools).
 #[derive(Clone, Default, PartialEq)]
-struct Recent([usize; 15]);
+struct Recent([usize; 16]);
 
 /// Toolbox groups: one button each, showing the tool used last; the property bar's first slot switches within a group.
-const GROUPS: [&[&str]; 15] = [
+const GROUPS: [&[&str]; 16] = [
     // Fixed shapes (rectangle, ellipse; later polygon and the like), then the region selects (wand, by colour; later others).
     &[select::RECT_SELECT, select::ELLIPSE_SELECT, free_select::FREE_SELECT],
     &[select::FUZZY_SELECT, select::BY_COLOR_SELECT],
@@ -534,6 +534,7 @@ const GROUPS: [&[&str]; 15] = [
     &[transform_tool::ROTATE],
     &[transform_tool::SCALE],
     &[flip_tool::FLIP],
+    &[warp_tool::WARP],
     &[crop_tool::CROP],
     &[paint::PAINTBRUSH],
     &[paint::PENCIL],
@@ -556,6 +557,7 @@ fn tool_icon(id: &str) -> &'static str {
         transform_tool::ROTATE => "rotate",
         transform_tool::SCALE => "scale",
         flip_tool::FLIP => "flip",
+        warp_tool::WARP => "warp",
         crop_tool::CROP => "crop",
         paint::PAINTBRUSH => "brush",
         paint::PENCIL => "pencil",

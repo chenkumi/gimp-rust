@@ -48,6 +48,7 @@ enum Kind {
     Redo,
     Goto(gimp_engine::HistoryId),
     Preview(Option<(LayerId, Affine, Interpolation)>),
+    PreviewWarp(Option<(LayerId, std::sync::Arc<gimp_engine::warp::WarpMap>, Interpolation)>),
     /// The interaction is over: roll back a transaction it left open, forget its failure mark, run what it blocked.
     End,
 }
@@ -224,6 +225,7 @@ impl Worker {
                 }
             },
             Kind::Preview(t) => self.engine.preview_transform(doc, t).map_err(|e| e.to_string()),
+            Kind::PreviewWarp(w) => self.engine.preview_warp(doc, w).map_err(|e| e.to_string()),
             Kind::End => unreachable!(),
         };
         *self.shared.running.lock().unwrap() = None;
@@ -345,6 +347,10 @@ impl Executor {
 
     pub fn preview_transform(&self, interaction: InteractionId, transform: Option<(LayerId, Affine, Interpolation)>) -> CommandId {
         self.submit(interaction, "Preview", Kind::Preview(transform))
+    }
+
+    pub fn preview_warp(&self, interaction: InteractionId, warp: Option<(LayerId, std::sync::Arc<gimp_engine::warp::WarpMap>, Interpolation)>) -> CommandId {
+        self.submit(interaction, "Preview", Kind::PreviewWarp(warp))
     }
 
     pub fn undo(&self, interaction: InteractionId) -> CommandId {

@@ -14,6 +14,7 @@ fn body(name: &str) -> &'static str {
         "select-color" => r#"<path d="M12 3c3 4 6 7 6 10a6 6 0 0 1-12 0c0-3 3-6 6-10z"/>"#,
         "rotate" => r#"<path d="M20 12a8 8 0 1 1-3-6.2M20 4v5h-5"/>"#,
         "scale" => r#"<path d="M4 20l7-7M4 20v-6M4 20h6M20 4l-7 7M20 4v6M20 4h-6"/>"#,
+        "warp" => r#"<path d="M3 9c3-4 6 4 9 0s6 4 9 0M3 15c3-4 6 4 9 0s6 4 9 0"/>"#,
         "flip" => r#"<path d="M12 3v18M8 7l-5 5 5 5zM16 7l5 5-5 5z"/>"#,
         "brush" => r#"<path d="M20 4l-9 9M9 13c-2.5 0-4 1.5-4 4 0 1.5-1 2.5-2 3 3 1 7 0 8-3 .5-1.5 0-3-2-4z"/>"#,
         "pencil" => r#"<path d="M4 20l1-4L16 5l3 3L8 19l-4 1zM14 7l3 3"/>"#,

@@ -381,6 +381,10 @@ impl ToolHost {
                     let i = self.ensure_interaction();
                     self.executor.preview_transform(i, t);
                 }
+                Action::PreviewWarp(w) => {
+                    let i = self.ensure_interaction();
+                    self.executor.preview_warp(i, w);
+                }
                 Action::SetForeground(c) => self.fg = c,
                 Action::SetBackground(c) => self.bg = c,
                 Action::View(v) => self.view_actions.push(v),

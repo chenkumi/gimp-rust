@@ -34,6 +34,8 @@ pub struct MovePreview {
     tiles: HashMap<DisplayTileKey, CachedTile>,
     /// 尚未套用的變形(只用於變形預覽);有值時第 0 層也走這條路徑。
     transform: Option<(LayerId, [f64; 6], Interpolation)>,
+    /// 尚未提交的 Warp(位移圖);與 `transform` 一樣讓第 0 層也走這條路徑。
+    warp: Option<(LayerId, Arc<gimp_engine::warp::WarpMap>, Interpolation)>,
     /// 目前 `tiles` 涵蓋的請求範圍:變形只算看得到的部分,範圍變了要重算。
     viewed: Option<(Rect, u8)>,
 }
@@ -68,6 +70,21 @@ impl MovePreview {
         }
     }
 
+    /// 設定要預覽的位移圖;`None` 取消。回傳是否有變。
+    pub fn set_warp(&mut self, warp: Option<(LayerId, Arc<gimp_engine::warp::WarpMap>, Interpolation)>) -> bool {
+        if self.warp == warp {
+            return false;
+        }
+        self.warp = warp;
+        self.tiles.clear();
+        true
+    }
+
+    /// 沒有任何預覽內容了(可以丟掉整個預覽狀態)。
+    pub fn is_idle(&self) -> bool {
+        self.transform.is_none() && self.warp.is_none()
+    }
+
     /// 位置改變了:合成好的分塊作廢,縮小過的圖層保留。
     pub fn moved(&mut self) {
         self.tiles.clear();
@@ -82,7 +99,7 @@ impl MovePreview {
         if r.is_empty() {
             return batch;
         }
-        if self.transform.is_some() && self.viewed != Some((r, level)) {
+        if (self.transform.is_some() || self.warp.is_some()) && self.viewed != Some((r, level)) {
             self.viewed = Some((r, level));
             self.tiles.clear();
         }
@@ -99,6 +116,9 @@ impl MovePreview {
             let mut shadow = self.shadow(st, level);
             if let Some((layer, m, interpolation)) = self.transform {
                 apply_transform(st, &mut shadow, layer, m, interpolation, level, r);
+            }
+            if let Some((layer, map, interpolation)) = &self.warp {
+                apply_warp(st, &mut shadow, *layer, map, *interpolation, level, r);
             }
             let done: Vec<(DisplayTileKey, CachedTile)> = pool().install(|| {
                 missing
@@ -208,6 +228,25 @@ fn apply_transform(
     if let Ok((_, Some(floated))) = transform_layer(l, mask, &m, interpolation, light, Some(clip)) {
         shadow.layers.insert(at, floated);
     }
+}
+
+/// 把縮小後狀態裡的一個圖層換成位移後的樣子,只算 `region`(文件座標)涵蓋的部分。縮小層級的位移是原位移除以
+/// `2^level`,查詢位置取該縮小像素的中心,所以是近似值;第 0 層與提交的結果相同。
+fn apply_warp(full: &State, shadow: &mut State, layer: LayerId, map: &gimp_engine::warp::WarpMap, interpolation: Interpolation, level: u8, region: Rect) {
+    let factor = 1i32 << level;
+    let light = full.light();
+    let Some(original) = full.layers.iter().find(|l| l.id == layer) else { return };
+    let Some(l) = shadow.layers.iter_mut().find(|l| l.id == layer) else { return };
+    let (shadow_off, orig_off) = (l.offset, original.offset);
+    // 縮小圖層的本地座標對到原圖層本地座標:`x' · f + f / 2 + shift`。
+    let shift = (shadow_off.x * factor - orig_off.x, shadow_off.y * factor - orig_off.y);
+    let clip = Rect::new(region.x / factor - shadow_off.x, region.y / factor - shadow_off.y, level_dim(region.w, level) + 2, level_dim(region.h, level) + 2);
+    let selection = full.selection.as_deref();
+    let half = factor / 2;
+    let mask = selection.map(|s| move |x: i32, y: i32| s.get((x + shadow_off.x) * factor + half, (y + shadow_off.y) * factor + half));
+    let scaled = crate::warp::Scaled { map, factor, shift };
+    // 失敗(鎖定、不可見…)就照原樣顯示;提交時引擎會回報原因。
+    let _ = crate::warp::warp_layer(l, &scaled, interpolation, light, mask.as_ref().map(|m| m as crate::warp::MaskFn), Some(clip));
 }
 
 /// 圖層的分塊以 `factor`×`factor` 平均縮小(非預乘 RGBA8;顏色依 alpha 加權,線性光文件在線性值上平均)。

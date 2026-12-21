@@ -16,6 +16,7 @@ pub mod select;
 pub mod text_tool;
 pub mod transform_frame;
 pub mod transform_tool;
+pub mod warp_tool;
 
 use crate::tool::ToolRegistry;
 
@@ -35,6 +36,7 @@ pub fn register_all(reg: &mut ToolRegistry) {
     reg.register(move_tool::move_info(), { let f = frame.clone(); Box::new(move || Box::new(move_tool::MoveTool::new(f.clone()))) }).expect("unique id");
     reg.register(transform_tool::rotate_info(), { let f = frame.clone(); Box::new(move || Box::new(transform_tool::TransformTool::rotate(f.clone()))) }).expect("unique id");
     reg.register(transform_tool::scale_info(), { let f = frame.clone(); Box::new(move || Box::new(transform_tool::TransformTool::scale(f.clone()))) }).expect("unique id");
+    reg.register(warp_tool::warp_info(), Box::new(|| Box::new(warp_tool::WarpTool::new()))).expect("unique id");
     reg.register(crop_tool::crop_info(), Box::new(|| Box::new(crop_tool::CropTool::new()))).expect("unique id");
     reg.register(flip_tool::flip_info(), Box::new(|| Box::new(flip_tool::FlipTool::new()))).expect("unique id");
     reg.register(bucket_fill::bucket_fill_info(), Box::new(|| Box::new(bucket_fill::BucketFillTool::new()))).expect("unique id");

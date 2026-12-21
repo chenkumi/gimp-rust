@@ -61,7 +61,7 @@ fn invert(m: &[f64; 6]) -> Option<[f64; 6]> {
 }
 
 /// 取樣來源:一塊連續的 RGBA8 或小端 RGBA16(非預乘)。
-struct Source {
+pub(crate) struct Source {
     /// 每像素位元組數(4 或 8)。
     bpp: usize,
     /// 16 位元來源是否解碼成線性光。
@@ -153,7 +153,7 @@ fn cubic_kernel(x: f32) -> f32 {
 }
 
 /// 把 `layer` 的 `area`(圖層座標)讀成連續緩衝區;有遮罩時 alpha 乘上遮罩。
-fn read_source(layer: &Layer, area: Rect, mask: Option<&Mask>, light: Light) -> Source {
+pub(crate) fn read_source(layer: &Layer, area: Rect, mask: Option<&Mask>, light: Light) -> Source {
     let (w, h) = (area.w as usize, area.h as usize);
     let bpp = layer.bpp;
     let mut data = vec![0u8; w * h * bpp];
@@ -193,7 +193,7 @@ fn read_source(layer: &Layer, area: Rect, mask: Option<&Mask>, light: Light) -> 
 
 /// 目的像素(文件座標)的顏色;`m` 把文件座標映到來源緩衝區座標。
 /// 回傳的 `[u8; 16]` 只有前 `src.bpp` 個位元組有意義。
-fn render(src: &Source, m: &[f64; 6], x: i32, y: i32, interpolation: Interpolation, light: Light) -> [u8; 16] {
+pub(crate) fn render(src: &Source, m: &[f64; 6], x: i32, y: i32, interpolation: Interpolation, light: Light) -> [u8; 16] {
     let (dx, dy) = (x as f64 + 0.5, y as f64 + 0.5);
     let (sx, sy) = (m[0] * dx + m[2] * dy + m[4], m[1] * dx + m[3] * dy + m[5]);
     let (u2, v2) = (m[0] * m[0] + m[1] * m[1], m[2] * m[2] + m[3] * m[3]);
