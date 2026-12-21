@@ -290,6 +290,8 @@ pub enum Intent {
     DeleteLayerMask,
     /// Layer > Mask > Show / Edit / Disable Layer Mask: flips the one that is given.
     ToggleMask(MaskFlag),
+    /// A click on a layer's thumbnail (`mask: false`) or mask chip: selects the layer and makes it (or its mask) the edit target.
+    SelectEditTarget { layer: gimp_engine::LayerId, mask: bool },
     /// Layer > Mask > Mask to Selection.
     MaskToSelection(gimp_engine::command::SelectionOp),
     /// Edit > Copy / Cut: the selection (the whole layer without one) of the active layer goes to the clipboard.
@@ -364,6 +366,7 @@ impl Intent {
             Intent::DeleteLayerMask => "delete-layer-mask",
             Intent::ToggleMask(_) => "toggle-mask",
             Intent::MaskToSelection(_) => "mask-to-selection",
+            Intent::SelectEditTarget { .. } => "select-edit-target",
             Intent::Copy => "copy",
             Intent::Cut => "cut",
             Intent::Paste { .. } => "paste",
@@ -1623,6 +1626,20 @@ impl Session {
                     MaskFlag::Disable => (None, None, Some(!l.mask_apply)),
                 };
                 sync(Command::SetMaskState { doc, layer, show, edit, apply })
+            }
+            Intent::SelectEditTarget { layer, mask } => {
+                let has_mask = m.layers.iter().any(|l| l.id == layer && l.has_mask);
+                let result = s.engine.execute(Command::SetActiveLayer { doc, layer }).and_then(|_| {
+                    if has_mask {
+                        s.engine.execute(Command::SetMaskState { doc, layer, show: None, edit: Some(mask), apply: None })
+                    } else {
+                        Ok(Default::default())
+                    }
+                });
+                match result {
+                    Ok(_) => self.sync_done(name, t0),
+                    Err(e) => self.fail(e),
+                }
             }
             Intent::MaskToSelection(op) => {
                 let Some(layer) = active else { return };

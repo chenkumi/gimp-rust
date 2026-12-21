@@ -266,7 +266,19 @@ fn write_hierarchy(o: &mut Out, w: u32, h: u32, pixels: &[u8], bpp: u32) -> Resu
     Ok(())
 }
 
-fn write_layer(o: &mut Out, l: &gimp_engine::LayerInfo, rgba: &PixelBuffer, mask: Option<&PixelBuffer>, active: bool, perceptual: bool, gray: bool, sample: usize) -> Result<()> {
+/// 遮罩(8 位元灰階)寫成文件精度的 `Y`(`gimp_babl_mask_format`:線性,16 位元與浮點都是大端):回傳位元組與每像素大小。
+/// 8 位元以外的遮罩精度是依 GIMP 原始碼推得,沒有與 GIMP 實際存的檔比對過。
+fn mask_bytes(data: &[u8], precision: gimp_engine::Precision) -> (Vec<u8>, u32) {
+    use gimp_engine::Precision;
+    match precision {
+        Precision::U16 => (data.iter().flat_map(|&v| (v as u16 * 257).to_be_bytes()).collect(), 2),
+        Precision::F16 => (data.iter().flat_map(|&v| crate::fcomp::f32_to_half(v as f32 / 255.0).to_be_bytes()).collect(), 2),
+        Precision::F32 => (data.iter().flat_map(|&v| (v as f32 / 255.0).to_be_bytes()).collect(), 4),
+        _ => (data.to_vec(), 1),
+    }
+}
+
+fn write_layer(o: &mut Out, l: &gimp_engine::LayerInfo, rgba: &PixelBuffer, mask: Option<(Vec<u8>, u32)>, active: bool, perceptual: bool, gray: bool, sample: usize) -> Result<()> {
     let (w, h) = (l.size.w, l.size.h);
     let stored = 4 * sample;
     if rgba.size != l.size || rgba.data.len() != (w * h) as usize * stored {
@@ -323,7 +335,7 @@ fn write_layer(o: &mut Out, l: &gimp_engine::LayerInfo, rgba: &PixelBuffer, mask
     };
     write_hierarchy(o, w, h, &data, (comps.len() * sample) as u32)?;
     // 遮罩是圖層結尾的一個通道(`xcf_save_channel`):寬、高、名稱、屬性、階層偏移、一個 0(沒有效果)、階層。
-    if let Some(m) = mask {
+    if let Some((data, bpp)) = mask {
         let at = o.pos();
         o.patch_offset(slot + 8, at);
         o.u32(w);
@@ -336,7 +348,7 @@ fn write_layer(o: &mut Out, l: &gimp_engine::LayerInfo, rgba: &PixelBuffer, mask
         let here = o.pos();
         o.offset(here + 16);
         o.offset(0);
-        write_hierarchy(o, w, h, &m.data, 1)?;
+        write_hierarchy(o, w, h, &data, bpp)?;
     }
     Ok(())
 }
@@ -493,15 +505,8 @@ impl FileFormat for XcfFormat {
             if info.format.precision == gimp_engine::Precision::F16 {
                 pixels.data = pixels.data.chunks_exact(4).flat_map(|b| crate::fcomp::f32_to_half(f32::from_le_bytes([b[0], b[1], b[2], b[3]])).to_le_bytes()).collect();
             }
-            let mask = if l.has_mask {
-                if info.format.precision != gimp_engine::Precision::U8 {
-                    return Err(err("layer masks can only be saved in 8-bit images yet; apply or delete them first"));
-                }
-                (input.read_mask)(l.id)?
-            } else {
-                None
-            };
-            write_layer(&mut o, l, &pixels, mask.as_ref(), info.active_layer == Some(l.id), perceptual, info.format.is_gray(), match info.format.precision {
+            let mask = if l.has_mask { (input.read_mask)(l.id)?.map(|m| mask_bytes(&m.data, info.format.precision)) } else { None };
+            write_layer(&mut o, l, &pixels, mask, info.active_layer == Some(l.id), perceptual, info.format.is_gray(), match info.format.precision {
                 gimp_engine::Precision::F32 => 4,
                 gimp_engine::Precision::F16 | gimp_engine::Precision::U16 => 2,
                 _ => 1,
@@ -1004,7 +1009,7 @@ fn read_layer(r: &mut In, head: &Header, compression: u8) -> Result<(LoadedLayer
     }
     let size = Size { w, h };
     // 遮罩只讀 8 位元的文件(更深的精度,遮罩的儲存格式還沒對照過,維持以前的行為:略過)。
-    let mask = if mask_offset != 0 && !head.deep && !head.float { Some(read_mask(r, mask_offset, w, h, compression)?) } else { None };
+    let mask = if mask_offset != 0 { Some(read_mask(r, head, mask_offset, w, h, compression)?) } else { None };
     let layer = LoadedLayer {
         name,
         visible,
@@ -1027,7 +1032,7 @@ fn read_layer(r: &mut In, head: &Header, compression: u8) -> Result<(LoadedLayer
 }
 
 /// `xcf_load_channel`(圖層遮罩):8 位元灰階的第一層級分塊 → `GRAY8`。
-fn read_mask(r: &mut In, at: u64, w: u32, h: u32, compression: u8) -> Result<PixelBuffer> {
+fn read_mask(r: &mut In, head: &Header, at: u64, w: u32, h: u32, compression: u8) -> Result<PixelBuffer> {
     r.seek(at)?;
     if (r.u32()?, r.u32()?) != (w, h) {
         return Err(err("a layer mask does not match its layer's size"));
@@ -1044,7 +1049,8 @@ fn read_mask(r: &mut In, at: u64, w: u32, h: u32, compression: u8) -> Result<Pix
     let hierarchy = r.offset()?;
     r.seek(hierarchy)?;
     let (hw, hh, bpp) = (r.u32()?, r.u32()?, r.u32()? as usize);
-    if (hw, hh) != (w, h) || bpp != 1 {
+    let sample = if head.float && !head.half { 4 } else if head.deep || head.half { 2 } else { 1 };
+    if (hw, hh) != (w, h) || bpp != sample {
         return Err(err("a layer mask's hierarchy does not match"));
     }
     let level = r.offset()?;
@@ -1065,7 +1071,7 @@ fn read_mask(r: &mut In, at: u64, w: u32, h: u32, compression: u8) -> Result<Pix
         }
         offsets.push(o);
     }
-    let max_len = (TILE * TILE) as usize * 3 / 2;
+    let max_len = (TILE * TILE) as usize * sample * 3 / 2;
     let mut data = vec![0u8; (w as usize) * (h as usize)];
     for t in 0..n_tiles {
         let start = offsets[t] as usize;
@@ -1077,12 +1083,12 @@ fn read_mask(r: &mut In, at: u64, w: u32, h: u32, compression: u8) -> Result<Pix
         let (tx, ty) = ((t as u32 % cols) * TILE, (t as u32 / cols) * TILE);
         let (tw, th) = (TILE.min(w - tx) as usize, TILE.min(h - ty) as usize);
         let tile = match compression {
-            COMPRESS_NONE => src.get(..tw * th).ok_or_else(|| err("truncated tile"))?.to_vec(),
-            COMPRESS_RLE => rle_tile(src, 1, tw * th)?,
+            COMPRESS_NONE => src.get(..tw * th * sample).ok_or_else(|| err("truncated tile"))?.to_vec(),
+            COMPRESS_RLE => rle_tile(src, sample, tw * th)?,
             COMPRESS_ZLIB => {
-                let mut out = Vec::with_capacity(tw * th);
-                ZlibDecoder::new(src).take((tw * th) as u64).read_to_end(&mut out).map_err(err)?;
-                if out.len() != tw * th {
+                let mut out = Vec::with_capacity(tw * th * sample);
+                ZlibDecoder::new(src).take((tw * th * sample) as u64).read_to_end(&mut out).map_err(err)?;
+                if out.len() != tw * th * sample {
                     return Err(err("a zlib tile is shorter than its size"));
                 }
                 out
@@ -1091,7 +1097,20 @@ fn read_mask(r: &mut In, at: u64, w: u32, h: u32, compression: u8) -> Result<Pix
         };
         for y in 0..th {
             let d = (ty as usize + y) * w as usize + tx as usize;
-            data[d..d + tw].copy_from_slice(&tile[y * tw..(y + 1) * tw]);
+            for x in 0..tw {
+                let p = &tile[(y * tw + x) * sample..(y * tw + x + 1) * sample];
+                let be = head.version >= 12;
+                let v = match (head.float, head.half, sample) {
+                    (true, false, _) => {
+                        let b = [p[0], p[1], p[2], p[3]];
+                        (if be { f32::from_be_bytes(b) } else { f32::from_le_bytes(b) }).clamp(0.0, 1.0)
+                    }
+                    (true, true, _) => crate::fcomp::half_to_f32(if be { u16::from_be_bytes([p[0], p[1]]) } else { u16::from_le_bytes([p[0], p[1]]) }).clamp(0.0, 1.0),
+                    (false, _, 2) => (if be { u16::from_be_bytes([p[0], p[1]]) } else { u16::from_le_bytes([p[0], p[1]]) }) as f32 / 65535.0,
+                    _ => p[0] as f32 / 255.0,
+                };
+                data[d + x] = (v * 255.0 + 0.5) as u8;
+            }
         }
     }
     Ok(PixelBuffer { size: Size { w, h }, format: PixelFormat::GRAY8, data })

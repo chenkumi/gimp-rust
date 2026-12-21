@@ -26,6 +26,13 @@ fn layer_mask_menu_adds_toggles_and_applies() {
     app.wait_until("mask added", Duration::from_secs(5), |_| layer().has_mask).unwrap();
     app.wait_for_gone("Black (full transparency)", Duration::from_secs(5)).unwrap();
 
+    // The layer thumbnail and the mask chip choose the edit target.
+    assert!(layer().mask_edit);
+    nsh_canvas::session().dispatch(app_core::Intent::SelectEditTarget { layer: layer().id, mask: false });
+    app.wait_until("layer is the target", Duration::from_secs(5), |_| !layer().mask_edit).unwrap();
+    nsh_canvas::session().dispatch(app_core::Intent::SelectEditTarget { layer: layer().id, mask: true });
+    app.wait_until("mask is the target", Duration::from_secs(5), |_| layer().mask_edit).unwrap();
+
     app.press("Layer").unwrap();
     app.press("Mask").unwrap();
     app.press("Disable layer mask").unwrap();

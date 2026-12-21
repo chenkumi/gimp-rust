@@ -67,8 +67,12 @@ fn a_mask_hides_shows_applies_and_converts_to_a_selection() {
     assert_eq!(px(&e, d, 0, 0), [0, 0, 255, 255]);
     assert_eq!(px(&e, d, 7, 0), CLEAR);
 
-    // 變形類運算會重建分塊,還不會處理遮罩:拒絕,而不是默默丟掉。
-    assert!(e.execute(Command::Flip { doc: d, layer: l, horizontal: true }).is_err());
+    // 翻轉:遮罩跟著圖層一起翻(左半邊的藍色換到右半邊)。
+    e.execute(Command::Flip { doc: d, layer: l, horizontal: true }).unwrap();
+    assert_eq!(px(&e, d, 7, 0), [0, 0, 255, 255]);
+    assert_eq!(px(&e, d, 0, 0), CLEAR);
+    e.execute(Command::Flip { doc: d, layer: l, horizontal: true }).unwrap();
+    assert_eq!(px(&e, d, 0, 0), [0, 0, 255, 255]);
 
     // 套用:遮罩乘進 Alpha 後移除,外觀不變、圖層有了 Alpha 色版。
     e.execute(Command::ApplyLayerMask { doc: d, layer: l }).unwrap();
@@ -133,7 +137,7 @@ fn masks_survive_an_xcf_round_trip() {
 }
 
 #[test]
-fn masks_work_in_16_bit_images_but_are_not_saved_there_yet() {
+fn masks_work_and_round_trip_in_16_bit_images() {
     let e = MemEngine::new();
     let d = e
         .execute(Command::NewDocument {
@@ -161,6 +165,121 @@ fn masks_work_in_16_bit_images_but_are_not_saved_there_yet() {
     assert!((alpha(0) as i32 - 128 * 257).abs() <= 257, "{}", alpha(0));
     assert_eq!(alpha(3), 0);
     let path = std::env::temp_dir().join(format!("gimp-rust-mask16-{}.xcf", std::process::id()));
-    assert!(e.execute(Command::SaveDocument { doc: d, path: path.clone() }).is_err());
+    e.execute(Command::SaveDocument { doc: d, path: path.clone() }).unwrap();
+    let n = e.execute(Command::OpenDocument { path: path.clone() }).unwrap().created_docs[0];
     std::fs::remove_file(&path).ok();
+    assert!(e.document(n).unwrap().layers[0].has_mask);
+    let f = e.flatten(n).unwrap();
+    let a = |x: usize| u16::from_le_bytes([f.data[x * 8 + 6], f.data[x * 8 + 7]]);
+    assert!((a(0) as i32 - 128 * 257).abs() <= 257 && a(3) == 0, "{} {}", a(0), a(3));
+}
+
+#[test]
+fn geometry_and_merges_carry_the_mask() {
+    let e = MemEngine::new();
+    let (d, l) = doc(&e); // 8×4
+    e.execute(Command::SetLayerMask { doc: d, layer: l, mask: Some(MaskInit::Black) }).unwrap();
+    select(&e, d, SelectionShape::Rect(Rect::new(0, 0, 4, 4)));
+    e.execute(Command::FillMask { doc: d, layer: l, value: 255 }).unwrap();
+    select(&e, d, SelectionShape::None);
+    // 旋轉圖層 180°:可見的一半換到右邊。
+    e.execute(Command::RotateLayer { doc: d, layer: l, rotation: gimp_engine::Rotation::Half }).unwrap();
+    assert_eq!(px(&e, d, 7, 3), RED);
+    assert_eq!(px(&e, d, 0, 0), CLEAR);
+    // 旋轉整張影像 90°(8×4 → 4×8):遮罩跟著轉,可見區仍是原本那一半。
+    e.execute(Command::RotateImage { doc: d, rotation: gimp_engine::Rotation::Cw90 }).unwrap();
+    let visible = (0..8).filter(|&y| px(&e, d, 0, y) == RED).count();
+    assert_eq!(visible, 4);
+    assert_eq!(px(&e, d, 0, 0), CLEAR);
+    // 縮放圖層的畫布(右下加 2 欄):遮罩範圍跟著延伸,新增部分是透明。
+    e.execute(Command::ResizeLayer { doc: d, layer: l, size: Size { w: 6, h: 8 }, offset: gimp_engine::Point { x: 0, y: 0 } }).unwrap();
+    assert_eq!(e.document(d).unwrap().layers[0].size, Size { w: 6, h: 8 });
+    assert_eq!((0..8).filter(|&y| px(&e, d, 0, y) == RED).count(), 4, "the old mask still lines up");
+    // 與下層合併:結果沒有遮罩,外觀不變。
+    e.execute(Command::AddLayer { doc: d, name: "bg".into(), kind: gimp_engine::LayerKind::Raster, at: gimp_engine::command::LayerPosition::Top }).unwrap();
+    let top = e.document(d).unwrap().layers[0].id;
+    e.execute(Command::MoveLayer { doc: d, layer: top, to: gimp_engine::command::LayerPosition::Below(l) }).unwrap();
+    let before: Vec<[u8; 4]> = (0..8).map(|y| px(&e, d, 0, y)).collect();
+    e.execute(Command::MergeDown { doc: d, layer: l }).unwrap();
+    assert!(e.document(d).unwrap().layers.iter().all(|x| !x.has_mask));
+    let after: Vec<[u8; 4]> = (0..8).map(|y| px(&e, d, 0, y)).collect();
+    assert_eq!(before, after);
+}
+
+fn paint(e: &MemEngine, d: DocId, l: LayerId, color: Rgba, erase: bool, x: f32) {
+    use gimp_engine::command::{BrushSettings, StrokeSample};
+    let brush = BrushSettings {
+        mirror: Default::default(),
+        aspect_ratio: 0.0,
+        angle: 0.0,
+        brush: "round".into(),
+        size: 3.0,
+        hardness: 1.0,
+        spacing: 0.1,
+        opacity: 1.0,
+        incremental: false,
+        hard: true,
+        color,
+        erase,
+    };
+    let mut tx = e.transaction(d, "Stroke").unwrap();
+    tx.execute(Command::StrokeBegin { doc: d, layer: l, brush }).unwrap();
+    let at = |x: f32| StrokeSample { pos: (x, 2.0), pressure: 1.0, tilt: (0.0, 0.0), time_ms: 0 };
+    tx.execute(Command::StrokeSegment { doc: d, samples: vec![at(x)] }).unwrap();
+    tx.execute(Command::StrokeEnd { doc: d }).unwrap();
+    tx.commit().unwrap();
+}
+
+#[test]
+fn the_brush_paints_the_mask_when_it_is_the_edit_target() {
+    let e = MemEngine::new();
+    let (d, l) = doc(&e);
+    e.execute(Command::SetLayerMask { doc: d, layer: l, mask: Some(MaskInit::Black) }).unwrap();
+    // 白色畫在遮罩上:圖層在那裡出現,圖層本身的像素沒被畫。
+    paint(&e, d, l, Rgba { r: 1.0, g: 1.0, b: 1.0, a: 1.0 }, false, 4.0);
+    assert_eq!(px(&e, d, 4, 2), RED);
+    assert_eq!(px(&e, d, 0, 2), CLEAR);
+    // 橡皮擦在遮罩上 = 畫黑:圖層又被藏起來。
+    paint(&e, d, l, Rgba { r: 1.0, g: 1.0, b: 1.0, a: 1.0 }, true, 4.0);
+    assert_eq!(px(&e, d, 4, 2), CLEAR);
+    // 編輯目標改回圖層:筆刷畫在圖層上(遮罩不動,所以仍看不到)。
+    e.execute(Command::SetMaskState { doc: d, layer: l, show: None, edit: Some(false), apply: None }).unwrap();
+    paint(&e, d, l, Rgba { r: 0.0, g: 1.0, b: 0.0, a: 1.0 }, false, 4.0);
+    assert_eq!(px(&e, d, 4, 2), CLEAR);
+    e.execute(Command::SetMaskState { doc: d, layer: l, show: None, edit: None, apply: Some(false) }).unwrap();
+    assert_eq!(px(&e, d, 4, 2), [0, 255, 0, 255]);
+}
+
+#[test]
+fn masks_round_trip_in_float_images() {
+    for (format, name) in [(PixelFormat::RGBA_F32, "f32"), (PixelFormat::new(gimp_engine::ColorModel::Rgb, gimp_engine::Precision::F16, gimp_engine::AlphaMode::Straight), "f16")] {
+        let e = MemEngine::new();
+        let d = e
+            .execute(Command::NewDocument {
+                size: Size { w: 4, h: 4 },
+                format,
+                color_space: ColorSpace::LINEAR_SRGB,
+                blend_space: BlendSpace::Linear,
+                background: Some(Rgba { r: 0.5, g: 0.5, b: 0.5, a: 1.0 }),
+                resolution: Default::default(),
+                unit: Default::default(),
+                icc_profile: None,
+            })
+            .unwrap()
+            .created_docs[0];
+        let l = e.document(d).unwrap().layers[0].id;
+        e.execute(Command::SetLayerMask { doc: d, layer: l, mask: Some(MaskInit::Black) }).unwrap();
+        select(&e, d, SelectionShape::Rect(Rect::new(0, 0, 2, 4)));
+        e.execute(Command::FillMask { doc: d, layer: l, value: 255 }).unwrap();
+        let path = std::env::temp_dir().join(format!("gimp-rust-mask-{name}-{}.xcf", std::process::id()));
+        e.execute(Command::SaveDocument { doc: d, path: path.clone() }).unwrap();
+        let n = e.execute(Command::OpenDocument { path: path.clone() }).unwrap().created_docs[0];
+        std::fs::remove_file(&path).ok();
+        assert!(e.document(n).unwrap().layers[0].has_mask, "{name}");
+        let alpha = |doc: DocId, x: usize| {
+            let f = e.flatten(doc).unwrap();
+            f32::from_le_bytes(f.data[x * 16 + 12..x * 16 + 16].try_into().unwrap())
+        };
+        assert!(alpha(n, 0) > 0.99 && alpha(n, 3) < 0.01, "{name}: {} {}", alpha(n, 0), alpha(n, 3));
+    }
 }

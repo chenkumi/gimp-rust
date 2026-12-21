@@ -36,6 +36,10 @@ fn compose(st: &State, ids: &[LayerId], rect: Rect, backdrop: Option<Rgba>, name
     let shift = |mut l: Layer| {
         l.offset = Point { x: l.offset.x - rect.x, y: l.offset.y - rect.y };
         l.visible = true;
+        // 「顯示遮罩」只是檢視方式,合併的結果要的是套了遮罩的圖層。
+        if let Some(m) = l.mask.as_mut() {
+            m.show = false;
+        }
         l
     };
     // 暫時的文件:只有要合併的圖層(平移到以 `rect` 為原點),墊底的顏色是一個填滿的圖層。

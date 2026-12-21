@@ -158,11 +158,14 @@ pub fn transform_image(work: &mut Work, op: ImageOp) -> Result<()> {
     let new = if op.swaps_axes() { Size { w: old.h, h: old.w } } else { old };
     for layer in &mut work.state.layers {
         let target = op.map_rect(old, layer.doc_rect());
-        match op {
-            ImageOp::FlipH => drop(flip_any(layer, true)?),
-            ImageOp::FlipV => drop(flip_any(layer, false)?),
-            ImageOp::Rot(r) => rotate_pixels(layer, r),
-        }
+        crate::layermask::both(layer, |l, _| {
+            match op {
+                ImageOp::FlipH => drop(flip_any(l, true)?),
+                ImageOp::FlipV => drop(flip_any(l, false)?),
+                ImageOp::Rot(r) => rotate_pixels(l, r),
+            }
+            Ok(())
+        })?;
         layer.offset = Point { x: target.x, y: target.y };
         layer.generation = next_gen();
     }

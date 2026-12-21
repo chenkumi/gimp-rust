@@ -24,6 +24,8 @@ use crate::state::{tile_mut, Layer, State, TileData, STORE_TILE};
 /// 一筆進行中的筆劃。
 struct Stroke {
     layer: LayerId,
+    /// 編輯目標是圖層遮罩:筆劃畫在遮罩的替身圖層上(見 `layermask::both`),每個 segment 之後把動到的分塊寫回遮罩。
+    stand_in: Option<Layer>,
     brush: BrushSettings,
     /// 筆刷遮罩的來源(`BrushSettings::brush` 的名稱在落筆時解析,中途換筆刷不影響這一筆)。
     source: BrushSource,
@@ -389,23 +391,6 @@ fn may_leave_transparency(cmd: &Command) -> bool {
     )
 }
 
-/// 還不會處理遮罩的運算(它們會重建圖層的分塊):作用在帶遮罩的圖層上就拒絕,不能默默丟掉遮罩。
-fn reject_masked(state: &State, cmd: &Command) -> Result<()> {
-    let layer_with_mask = |id: &LayerId| state.layer(*id).is_some_and(|l| l.mask.is_some());
-    let any_mask = || state.layers.iter().any(|l| l.mask.is_some());
-    let masked = match cmd {
-        Command::Transform { layer, .. } | Command::Flip { layer, .. } | Command::ResizeLayer { layer, .. } | Command::FlipLayer { layer, .. }
-        | Command::RotateLayer { layer, .. } | Command::MergeDown { layer, .. } | Command::FloatSelection { layer, .. } => layer_with_mask(layer),
-        Command::FlipImage { .. } | Command::RotateImage { .. } | Command::Crop { .. } | Command::ResizeCanvas { .. } | Command::FlattenImage { .. }
-        | Command::MergeVisibleLayers { .. } | Command::ConvertProfile { .. } => any_mask(),
-        _ => false,
-    };
-    if masked {
-        return Err(EngineError::NotAllowed("this operation does not support layer masks yet; apply or delete the mask first".into()));
-    }
-    Ok(())
-}
-
 /// 執行一個命令。對沒有 Alpha 色版的圖層(GIMP 的圖層緩衝區沒有 alpha 分量),運算寫出的透明像素在這裡統一
 /// 處理:完全透明 = 背景色(清除、變形露出的邊緣、浮動選取剪掉的洞),其餘半透明的只是把 alpha 設成不透明
 /// (濾鏡邊緣的殘值)。GIMP 在各個運算裡各自處理,結果相同,只在半透明邊緣的顏色上可能差一點點。
@@ -426,7 +411,6 @@ pub fn apply(work: &mut Work, cmd: Command, env: &Env<'_>) -> Result<CommandOutc
 }
 
 fn apply_inner(work: &mut Work, cmd: Command, env: &Env<'_>) -> Result<CommandOutcome> {
-    reject_masked(&work.state, &cmd)?;
     if work.state.format.precision != gimp_engine::Precision::U8 && !supports_16_bit(&cmd) {
         return Err(EngineError::NotAllowed("this operation does not support 16-bit images yet".into()));
     }
@@ -545,7 +529,10 @@ fn apply_inner(work: &mut Work, cmd: Command, env: &Env<'_>) -> Result<CommandOu
             let layer = float_if_selected(work, env, layer, &mut out)?;
             let light = work.state.light();
             let l = work.state.layer_mut(layer).ok_or(EngineError::LayerNotFound(env.doc, layer))?;
-            let changed = crate::transform::transform_layer(l, None, &crate::transform::widen(matrix), interpolation, light, None)?.0;
+            let m = crate::transform::widen(matrix);
+            let changed = layermask::both(l, |lay, is_mask| {
+                crate::transform::transform_layer(lay, None, &m, interpolation, if is_mask { Light::Off } else { light }, None).map(|r| r.0)
+            })?;
             if !changed.is_empty() {
                 // 圖層大小與位置可能改變。
                 work.structure_changed = true;
@@ -555,7 +542,7 @@ fn apply_inner(work: &mut Work, cmd: Command, env: &Env<'_>) -> Result<CommandOu
         Command::Flip { layer, horizontal, .. } => {
             let layer = float_if_selected(work, env, layer, &mut out)?;
             let l = work.state.layer_mut(layer).ok_or(EngineError::LayerNotFound(env.doc, layer))?;
-            let changed = crate::flip::flip_layer(l, horizontal)?;
+            let changed = layermask::both(l, |lay, _| crate::flip::flip_layer(lay, horizontal))?;
             work.mark_dirty(changed);
         }
         Command::FlipImage { horizontal, .. } => {
@@ -568,12 +555,12 @@ fn apply_inner(work: &mut Work, cmd: Command, env: &Env<'_>) -> Result<CommandOu
         }
         Command::FlipLayer { layer, horizontal, .. } => {
             let l = work.state.layer_mut(layer).ok_or(EngineError::LayerNotFound(env.doc, layer))?;
-            let changed = crate::imgxform::flip_whole_layer(l, horizontal)?;
+            let changed = layermask::both(l, |lay, _| crate::imgxform::flip_whole_layer(lay, horizontal))?;
             work.mark_dirty(changed);
         }
         Command::RotateLayer { layer, rotation, .. } => {
             let l = work.state.layer_mut(layer).ok_or(EngineError::LayerNotFound(env.doc, layer))?;
-            let changed = crate::imgxform::rotate_whole_layer(l, rotation)?;
+            let changed = layermask::both(l, |lay, _| crate::imgxform::rotate_whole_layer(lay, rotation))?;
             work.structure_changed = true;
             work.mark_dirty(changed);
         }
@@ -589,7 +576,8 @@ fn apply_inner(work: &mut Work, cmd: Command, env: &Env<'_>) -> Result<CommandOu
             let fill = (!l.has_alpha).then(|| color_px(work.state.format, work.state.light(), Rgba { a: 1.0, ..work.background }));
             let l = work.state.layer_mut(layer).expect("checked above");
             // 保留區(舊圖層座標):新圖層左上角對到舊圖層的 `-offset`。
-            crate::crop::resize_layer(l, Rect::new(offset.x.saturating_neg(), offset.y.saturating_neg(), size.w, size.h));
+            let keep = Rect::new(offset.x.saturating_neg(), offset.y.saturating_neg(), size.w, size.h);
+            layermask::both(l, |lay, _| Ok(crate::crop::resize_layer(lay, keep)))?;
             if let Some(px) = fill {
                 crate::crop::make_opaque(l, &px);
             }
@@ -736,8 +724,16 @@ fn apply_inner(work: &mut Work, cmd: Command, env: &Env<'_>) -> Result<CommandOu
             if l.locked {
                 return Err(EngineError::NotAllowed("layer is locked".into()));
             }
+            // 編輯目標是遮罩:畫的是灰階值(顏色的亮度 × 顏色的 Alpha),橡皮擦畫黑(0),都用 Normal。
+            let stand_in = l.mask.as_ref().filter(|m| m.edit).and_then(|_| layermask::stand_in(l));
+            if stand_in.is_some() {
+                if brush.erase {
+                    brush.color = Rgba { r: 0.0, g: 0.0, b: 0.0, a: 1.0 };
+                }
+                brush.erase = false;
+            }
             // `gimp_eraser_get_paint_params`:沒有 Alpha 色版的圖層上,橡皮擦等於用背景色畫(Normal)。
-            if brush.erase && !l.has_alpha {
+            else if brush.erase && !l.has_alpha {
                 brush.erase = false;
                 brush.color = work.background;
             }
@@ -749,7 +745,7 @@ fn apply_inner(work: &mut Work, cmd: Command, env: &Env<'_>) -> Result<CommandOu
                 BrushSource::Pipe(p) => Some((p.clone(), p.new_state(), None)),
                 _ => None,
             };
-            work.stroke = Some(Stroke { layer, brush, source, interp: None, last_pressure: 1.0, tiles: HashMap::new(), stamps: Default::default(), pipe });
+            work.stroke = Some(Stroke { layer, stand_in, brush, source, interp: None, last_pressure: 1.0, tiles: HashMap::new(), stamps: Default::default(), pipe });
         }
         Command::SetLayerMask { layer, mask, .. } => {
             let sel = work.state.selection.clone();
@@ -1204,11 +1200,16 @@ fn stroke_segment(work: &mut Work, samples: &[StrokeSample], doc: DocId) -> Resu
     let sel = work.state.selection.clone();
     let light_doc = work.state.light();
     let format = work.state.format;
+    let mut stand_in = stroke.stand_in.take();
+    let on_mask = stand_in.is_some();
     let result = (|| -> Result<()> {
-        let layer = work.state.layer_mut(stroke.layer).ok_or(EngineError::LayerNotFound(doc, stroke.layer))?;
+        let layer = match stand_in.as_mut() {
+            Some(l) => l,
+            None => work.state.layer_mut(stroke.layer).ok_or(EngineError::LayerNotFound(doc, stroke.layer))?,
+        };
         let off = layer.offset;
         let mut dirty: Option<Rect> = None;
-        let rgba = color_u8_in(format, light_doc, stroke.brush.color);
+        let rgba = if on_mask { layermask::gray_u8(stroke.brush.color) } else { color_u8_in(format, light_doc, stroke.brush.color) };
         // 16 位元圖層的顏色(8 位元圖層不用)。
         let rgba16: [u16; 4] = {
             let px = color_px(format, light_doc, stroke.brush.color);
@@ -1219,7 +1220,7 @@ fn stroke_segment(work: &mut Work, samples: &[StrokeSample], doc: DocId) -> Resu
             let px = color_px(format, light_doc, stroke.brush.color);
             std::array::from_fn(|c| px.get(c * 4..c * 4 + 4).map_or(0.0, |b| f32::from_le_bytes([b[0], b[1], b[2], b[3]])))
         };
-        let light = light_doc;
+        let light = if on_mask { Light::Off } else { light_doc };
         for s in samples {
             let (x, y) = (s.pos.0 - off.x as f32, s.pos.1 - off.y as f32);
             let pressure = s.pressure.clamp(0.0, 1.0);
@@ -1301,10 +1302,16 @@ fn stroke_segment(work: &mut Work, samples: &[StrokeSample], doc: DocId) -> Resu
             }
         }
         if let Some(r) = dirty {
+            if on_mask {
+                let stand = stand_in.as_ref().expect("on_mask");
+                let l = work.state.layer_mut(stroke.layer).ok_or(EngineError::LayerNotFound(doc, stroke.layer))?;
+                layermask::sync_tiles(l, stand, r);
+            }
             work.mark_dirty(Rect::new(r.x + off.x, r.y + off.y, r.w, r.h));
         }
         Ok(())
     })();
+    stroke.stand_in = stand_in;
     work.stroke = Some(stroke);
     result
 }

@@ -6,10 +6,10 @@
 //! 合成時圖層的 Alpha 乘上遮罩(`gimp_layer_get_mask` 在 `gimp_drawable_get_buffer` 之後的 apply-mask 運算)。
 //!
 //! 未對齊:
-//! - 遮罩一律存 8 位元,16 位元與浮點文件也一樣(精度比 GIMP 低);
+//! - 遮罩一律存 8 位元,16 位元與浮點文件也一樣(精度比 GIMP 低;XCF 存成文件精度的 Y,與 GIMP 實際檔案的對照只讀過原始碼);
 //! - 「Add Layer Mask」沒有「反相」選項,也沒有 Grayscale copy / Channel 兩種初始內容;
 //! - 沒有筆刷畫在遮罩上;編輯遮罩只經「填滿 / 清除」(填入顏色的亮度,受選取限制);
-//! - 變形、翻轉、旋轉、縮放圖層、合併、拼合還不會處理帶遮罩的圖層,會被拒絕(先套用或刪除遮罩)。
+//! - 變形、翻轉、旋轉、縮放圖層、裁切會讓遮罩跟著動(見 `both`);合併與拼合把遮罩併進結果(停用的遮罩不算)。
 
 use std::collections::HashMap;
 
@@ -258,4 +258,78 @@ pub fn from_pixels(buf: &gimp_engine::extension::PixelBuffer, state: (bool, bool
         }
     }
     LayerMask { tiles, show: state.0, edit: state.1, apply: state.2 }
+}
+
+/// 幾何運算(翻轉、旋轉、縮放、變形、裁切)要讓遮罩跟著圖層:把遮罩當成一個 RGBA8 圖層(R = G = B = 遮罩值,
+/// 圖層範圍內不透明),對它做同樣的運算,再換回遮罩。`f(圖層, 是否為遮罩)` 會先後對真正的圖層與遮罩各呼叫一次,
+/// 回傳圖層那一次的結果。
+/// 未對齊:重採樣(變形)時遮罩依 RGBA8 圖層的規則內插(不在線性光下),超出來源的邊緣值維持內側的值,
+/// 邊緣的透明度由圖層自己的 Alpha 負責。
+pub fn both<R>(layer: &mut Layer, f: impl Fn(&mut Layer, bool) -> Result<R>) -> Result<R> {
+    let mut stand_in = as_layer(layer);
+    let r = f(layer, false)?;
+    if let Some(ml) = stand_in.as_mut() {
+        f(ml, true)?;
+        let (show, edit, apply) = layer.mask.as_ref().map_or((false, true, true), |m| (m.show, m.edit, m.apply));
+        let tiles = ml
+            .tiles
+            .iter()
+            .filter_map(|(c, t)| {
+                let v: Vec<u8> = t.chunks_exact(4).map(|p| p[0]).collect();
+                v.iter().any(|&b| b != 0).then(|| (*c, TileData::from(v)))
+            })
+            .collect();
+        layer.mask = Some(LayerMask { tiles, show, edit, apply });
+    }
+    Ok(r)
+}
+
+fn as_layer(layer: &Layer) -> Option<Layer> {
+    let mask = layer.mask.as_ref()?;
+    let mut ml = Layer::new(layer.id, "mask".into(), layer.size);
+    ml.offset = layer.offset;
+    let (w, h) = (layer.size.w as i32, layer.size.h as i32);
+    let t = STORE_TILE as i32;
+    for c in Layer::coords_in(layer.local_rect()) {
+        let mut tile = vec![0u8; T * 4];
+        let m = mask.tiles.get(&c);
+        for y in 0..t.min(h - c.ty * t) {
+            for x in 0..t.min(w - c.tx * t) {
+                let i = (y * t + x) as usize;
+                let v = m.map_or(0, |m| m[i]);
+                tile[i * 4..i * 4 + 4].copy_from_slice(&[v, v, v, 255]);
+            }
+        }
+        ml.tiles.insert(c, TileData::from(tile));
+    }
+    Some(ml)
+}
+
+/// 筆劃用的替身圖層(遮罩當成 RGBA8 圖層,見 `both`)。
+pub fn stand_in(layer: &Layer) -> Option<Layer> {
+    as_layer(layer)
+}
+
+/// 顏色在遮罩上的值:亮度(Rec. 709,對儲存值)× Alpha,存成 RGBA8 的 [v, v, v, 255 × Alpha]。
+/// 筆劃的顏色 Alpha 留在 Alpha 位置,印章會依它把遮罩值混向 v。
+pub fn gray_u8(c: gimp_engine::Rgba) -> [u8; 4] {
+    let v = ((0.2126 * c.r + 0.7152 * c.g + 0.0722 * c.b).clamp(0.0, 1.0) * 255.0 + 0.5) as u8;
+    [v, v, v, (c.a.clamp(0.0, 1.0) * 255.0 + 0.5) as u8]
+}
+
+/// 把替身圖層在 `area`(圖層座標)內的分塊寫回遮罩。
+pub fn sync_tiles(layer: &mut Layer, stand_in: &Layer, area: Rect) {
+    let Some(mask) = layer.mask.as_mut() else { return };
+    for c in Layer::coords_in(area) {
+        let v: Option<Vec<u8>> = stand_in.tiles.get(&c).map(|t| t.chunks_exact(4).map(|p| p[0]).collect());
+        match v {
+            Some(v) if v.iter().any(|&b| b != 0) => {
+                mask.tiles.insert(c, TileData::from(v));
+            }
+            _ => {
+                mask.tiles.remove(&c);
+            }
+        }
+    }
+    layer.generation = crate::state::next_gen();
 }

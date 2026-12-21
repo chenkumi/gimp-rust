@@ -2004,15 +2004,32 @@ fn layer_row(item: ReadSignal<LayerRow>, _index: ReadSignal<usize>) -> impl Into
                 .child(eye("eye-off", |l| !l.visible)),
         )
         .child(
-            view()
+            // The frame marks the edit target: the layer's thumbnail, or (with a mask) the mask's chip beside it.
+            button()
                 .flex_row()
                 .items_center()
                 .justify_center()
                 .w(px(THUMB + 4.0))
                 .h(px(THUMB + 4.0))
                 .bg(rgb(BG))
+                .border_2()
+                .border_color(move || rgb(if item.get().has_mask && !item.get().mask_edit && item.get().active { BTN_ON } else { BG }))
+                .on_press(move || dispatch(Intent::SelectEditTarget { layer: item.get().id, mask: false }))
                 .child(image(move || thumbnail(&item.get()).0).w(px(tw)).h(px(th))),
         )
+        .child(when(move || item.get().has_mask, move || {
+            button()
+                .flex_row()
+                .items_center()
+                .justify_center()
+                .w(px(THUMB + 4.0))
+                .h(px(THUMB + 4.0))
+                .bg(rgb(BG))
+                .border_2()
+                .border_color(move || rgb(if item.get().mask_edit && item.get().active { BTN_ON } else { BG }))
+                .on_press(move || dispatch(Intent::SelectEditTarget { layer: item.get().id, mask: true }))
+                .child(view().w(px(THUMB - 8.0)).h(px(THUMB - 8.0)).bg(move || rgb(if item.get().mask_apply { MUTED } else { BORDER })))
+        }))
         .child(
             button()
                 .flex_1()
