@@ -1160,3 +1160,27 @@ fn layer_reads_reject_degenerate_sizes() {
     assert!(e.read_layer(doc, layer, Rect::new(0, 0, 40_000, 40_000)).is_err());
     assert_eq!(e.read_layer(doc, layer, Rect::new(0, 0, 4, 4)).unwrap().0.data.len(), 64);
 }
+
+/// NoHalo and LoHalo (GEGL samplers with their own downsampling): a flat red layer stays flat red when it is enlarged or
+/// shrunk, and a shrunk layer loses no area (the edge is only partly covered).
+#[test]
+fn nohalo_and_lohalo_resample_a_flat_layer_without_changing_its_colour() {
+    for interpolation in [Interpolation::NoHalo, Interpolation::LoHalo] {
+        let e = MemEngine::new();
+        let doc = new_doc(&e, 64, 64, None);
+        let layer = e.document(doc).unwrap().layers[0].id;
+        e.execute(Command::Fill { doc, layer, color: RED }).unwrap();
+        let px = |x: u32, y: u32| {
+            let f = e.flatten(doc).unwrap();
+            let i = ((y * 64 + x) * 4) as usize;
+            [f.data[i], f.data[i + 1], f.data[i + 2], f.data[i + 3]]
+        };
+        transform(&e, doc, layer, [0.25, 0.0, 0.0, 0.25, 0.0, 0.0], interpolation);
+        let inside = px(8, 8);
+        assert!(inside[3] == 255 && inside[0] >= 253 && inside[1] <= 2 && inside[2] <= 2, "{interpolation:?} shrunk: {inside:?}");
+        e.undo(doc).unwrap();
+        transform(&e, doc, layer, [1.0, 0.0, 0.0, 1.0, 0.5, 0.25], interpolation);
+        let shifted = px(30, 30);
+        assert!(shifted[3] == 255 && shifted[0] >= 253 && shifted[1] <= 2, "{interpolation:?} shifted: {shifted:?}");
+    }
+}

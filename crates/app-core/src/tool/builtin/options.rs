@@ -46,7 +46,7 @@ pub fn move_options() -> Vec<ToolOptionSpec> {
 /// Rotate / Scale: GIMP `gimptransformoptions.c` `interpolation` (linear) and `gimptransformgridoptions.c`
 /// `constrain-rotate` (off) / `constrain-scale` (on).
 pub fn transform_options(rotate: bool) -> Vec<ToolOptionSpec> {
-    let choices = [("none", "None"), ("linear", "Linear"), ("cubic", "Cubic")]
+    let choices = [("none", "None"), ("linear", "Linear"), ("cubic", "Cubic"), ("nohalo", "NoHalo"), ("lohalo", "LoHalo")]
         .into_iter()
         .map(|(value, label)| OptionChoice { value: Value::String(value.into()), label: label.into() })
         .collect();

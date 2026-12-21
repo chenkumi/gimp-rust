@@ -10,7 +10,8 @@
 //!
 //! 有選取時,引擎先把選取剪成浮動選取(見 `float.rs`),變形的是浮動圖層(GIMP 的 `gimp_drawable_transform_paste`)。
 //! `Mask` 路徑只給預覽用:在縮小後的影子狀態上原地剪下,變形後的像素放進另一個浮動圖層(外框不受原圖層限制),畫面與浮動後相同。
-//! 未對齊:裁切方式只有「調整」;沒有 NoHalo / LoHalo。
+//! NoHalo / LoHalo 見 `halo.rs`:取樣器自己處理縮小(EWA),所以不走上面的超取樣。
+//! 未對齊:裁切方式只有「調整」。
 
 use std::collections::HashMap;
 
@@ -95,9 +96,18 @@ impl Source {
         [self.decode[p[0] as usize] * a, self.decode[p[1] as usize] * a, self.decode[p[2] as usize] * a, a]
     }
 
+    /// NoHalo / LoHalo;`jinv` 是縮小時的反 Jacobian `[a, b, c, d]`。
+    fn halo(&self, x: f64, y: f64, interpolation: Interpolation, jinv: Option<[f64; 4]>) -> [f32; 4] {
+        let get = |i: i32, j: i32| self.get(i, j);
+        if interpolation == Interpolation::NoHalo { crate::halo::nohalo(&get, x, y, jinv) } else { crate::halo::lohalo(&get, x, y, jinv) }
+    }
+
     fn interpolate(&self, x: f64, y: f64, interpolation: Interpolation) -> [f32; 4] {
         if interpolation == Interpolation::None {
             return self.get(x.floor() as i32, y.floor() as i32);
+        }
+        if matches!(interpolation, Interpolation::NoHalo | Interpolation::LoHalo) {
+            return self.halo(x, y, interpolation, None);
         }
         let (x, y) = (x - 0.5, y - 0.5);
         let (ix, iy) = (x.floor() as i32, y.floor() as i32);
@@ -188,7 +198,9 @@ fn render(src: &Source, m: &[f64; 6], x: i32, y: i32, interpolation: Interpolati
     let (sx, sy) = (m[0] * dx + m[2] * dy + m[4], m[1] * dx + m[3] * dy + m[5]);
     let (u2, v2) = (m[0] * m[0] + m[1] * m[1], m[2] * m[2] + m[3] * m[3]);
     let max = if interpolation == Interpolation::Cubic { 5 } else { 4 };
-    let p = if interpolation != Interpolation::None && (u2 >= 4.0 || v2 >= 4.0) {
+    let p = if matches!(interpolation, Interpolation::NoHalo | Interpolation::LoHalo) {
+        src.halo(sx, sy, interpolation, Some([m[0], m[2], m[1], m[3]]))
+    } else if interpolation != Interpolation::None && (u2 >= 4.0 || v2 >= 4.0) {
         // `_gegl_sampler_box_get`:在目的像素對應的平行四邊形上均勻取樣後平均。
         let samples = |n2: f64| (n2.sqrt().floor() as i32).clamp(1, max);
         let (us, vs) = (samples(u2), samples(v2));

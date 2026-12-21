@@ -24,6 +24,7 @@ mod imgxform;
 mod colorprocs;
 mod gegl_random;
 mod gimptext;
+mod halo;
 mod c2g;
 mod channel;
 mod path;

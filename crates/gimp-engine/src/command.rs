@@ -67,6 +67,10 @@ pub enum Interpolation {
     #[default]
     Linear,
     Cubic,
+    /// GEGL 的 NoHalo(`gegl-sampler-nohalo.c`):LBB 非線性內插,縮小時與 EWA 混合。
+    NoHalo,
+    /// GEGL 的 LoHalo(`gegl-sampler-lohalo.c`):sigmoidal 化的三次內插,縮小時與 Robidoux 核的 EWA 混合。
+    LoHalo,
 }
 
 /// 動態參數值(給 [`ProcedureCall`] 與外掛用)。

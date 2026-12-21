@@ -234,6 +234,8 @@ fn interpolation(env: &ToolEnv) -> Interpolation {
     match env.options.get("interpolation") {
         Some(Value::String(s)) if s == "none" => Interpolation::None,
         Some(Value::String(s)) if s == "cubic" => Interpolation::Cubic,
+        Some(Value::String(s)) if s == "nohalo" => Interpolation::NoHalo,
+        Some(Value::String(s)) if s == "lohalo" => Interpolation::LoHalo,
         _ => Interpolation::Linear,
     }
 }

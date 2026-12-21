@@ -10,8 +10,8 @@
 //! 未對齊(寫在這裡,不默默簡化):
 //! - 亂數:`gegl_random` 的數列沒有移植(GIMP 預設種子是隨機的,沒有可重現的輸出可對照),用 `nbhd.rs` 的 splitmix64 雜湊;
 //!   分佈與取用的順序照原始碼。
-//! - 取樣器:Cubic 是 GEGL 預設的 B = 0.5、C = 0.25;Nohalo / Lohalo 沒有移植,改用 Catmull-Rom(B = 0、C = ½)。Whirl and Pinch 與
-//!   Polar Coordinates 在 GEGL 固定用 Nohalo,所以結果略有差異。取樣都在預乘的線性值上內插。
+//! - 取樣器:Cubic 是 GEGL 預設的 B = 0.5、C = 0.25;Nohalo / Lohalo 見 `halo.rs`(Whirl and Pinch 與 Polar Coordinates 在 GEGL 固定用
+//!   Nohalo)。取樣都在預乘的線性值上內插。
 //! - 色彩:HSV 假設 babl 的 `HSVA` 以非線性 R'G'B' 為基底(沒有 babl 原始碼可核對)。Vignette / Drop Shadow / Long Shadow 的顏色
 //!   視為非線性(sRGB)值,再轉成線性運算;選單目前只用預設的黑色。
 //! - Noise Reduction:原始碼預設走 `INPLACE` 的路徑(原地更新、視窗只從右下縮小),結果會隨分塊而不同、分塊邊緣少做幾次迭代;
@@ -525,18 +525,20 @@ enum Sampler {
     Linear,
     /// BC 三次(B、C)。
     Cubic(f32, f32),
+    /// `crate::halo`(沒有 Jacobian:這些運算呼叫取樣器時 `scale` 是 NULL)。
+    NoHalo,
+    LoHalo,
 }
 
 const CUBIC: Sampler = Sampler::Cubic(0.5, 0.25);
-/// Nohalo / Lohalo 沒有移植,用 Catmull-Rom 代替。
-const HALO_SUBSTITUTE: Sampler = Sampler::Cubic(0.0, 0.5);
 
 /// `GeglSamplerType`:nearest 0、linear 1、cubic 2、nohalo 3、lohalo 4。
 fn sampler_of(v: f64) -> Sampler {
     match v as i64 {
         0 => Sampler::Nearest,
         1 => Sampler::Linear,
-        3 | 4 => HALO_SUBSTITUTE,
+        3 => Sampler::NoHalo,
+        4 => Sampler::LoHalo,
         _ => CUBIC,
     }
 }
@@ -565,6 +567,11 @@ fn sample(win: &Win, x: f64, y: f64, s: Sampler, abyss: Abyss) -> [f32; 4] {
         Sampler::Linear => {
             let (wx, wy) = (weights(tx, &[0, 1], &|d| 1.0 - d.abs()), weights(ty, &[0, 1], &|d| 1.0 - d.abs()));
             unpremultiply(combine(win, ix, iy, &wx, &wy, abyss))
+        }
+        Sampler::NoHalo | Sampler::LoHalo => {
+            let get = |i: i32, j: i32| premultiply(win.get(i, j, abyss));
+            let p = if matches!(s, Sampler::NoHalo) { crate::halo::nohalo(&get, x, y, None) } else { crate::halo::lohalo(&get, x, y, None) };
+            unpremultiply(p)
         }
         Sampler::Cubic(b, c) => {
             let (wx, wy) = (weights(tx, &[-1, 0, 1, 2], &|d| cubic_kernel(d, b, c)), weights(ty, &[-1, 0, 1, 2], &|d| cubic_kernel(d, b, c)));
@@ -696,7 +703,7 @@ fn whirl_pinch(args: &Args) -> TileFn {
         let center = (l.w as f64 / 2.0, l.h as f64 / 2.0);
         let scale = (1.0, l.w as f64 / l.h as f64);
         let (ux, uy) = whirl_pinch_coords((x - l.x) as f64, (y - l.y) as f64, center, scale, whirl, pinch, radius);
-        sample(win, ux + l.x as f64, uy + l.y as f64, HALO_SUBSTITUTE, Abyss::Clamp)
+        sample(win, ux + l.x as f64, uy + l.y as f64, Sampler::NoHalo, Abyss::Clamp)
     })
 }
 
@@ -863,7 +870,7 @@ fn polar_coordinates(args: &Args) -> TileFn {
         let l = win.layer;
         let center = if arg(&args, "middle", 1.0) != 0.0 { ((l.w / 2) as f64, (l.h / 2) as f64) } else { (arg(&args, "pole-x", 0.0), arg(&args, "pole-y", 0.0)) };
         match polar_coords(&args, (l.w, l.h), (x - l.x) as f64, (y - l.y) as f64, center) {
-            Some((px, py)) => sample(win, px + l.x as f64, py + l.y as f64, HALO_SUBSTITUTE, Abyss::None),
+            Some((px, py)) => sample(win, px + l.x as f64, py + l.y as f64, Sampler::NoHalo, Abyss::None),
             None => [0.0; 4],
         }
     })
