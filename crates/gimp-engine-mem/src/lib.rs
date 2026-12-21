@@ -24,6 +24,7 @@ mod imgxform;
 mod colorprocs;
 mod channel;
 mod path;
+mod trace;
 mod histogram;
 mod nbhd;
 mod merge;

@@ -452,7 +452,7 @@ pub enum Intent {
     DeletePath(gimp_engine::PathId),
     /// Edit > Fill Path (foreground colour) and Stroke Path (a line `width` pixels wide in the foreground colour), on the active layer.
     FillPath(gimp_engine::PathId),
-    StrokePath(gimp_engine::PathId, u32),
+    StrokePath(gimp_engine::PathId, u32, gimp_engine::StrokeStyle),
     /// Edit > Copy / Cut: the selection (the whole layer without one) of the active layer goes to the clipboard.
     Copy,
     Cut,
@@ -756,6 +756,20 @@ fn samples(points: &[(f32, f32)]) -> Vec<StrokeSample> {
         .map(|(i, &pos)| StrokeSample { pos, pressure: 1.0, tilt: (0.0, 0.0), time_ms: i as u32 * 8 })
         .collect()
 }
+
+/// Stroke Path 的虛線預設(`gimp_dash_pattern_new_from_preset`);長度以線寬為單位,`None` = 實線。
+pub const DASH_PRESETS: [(&str, &[f32]); 10] = [
+    ("Line", &[]),
+    ("Long dashes", &[9.0, 3.0]),
+    ("Medium dashes", &[6.0, 6.0]),
+    ("Short dashes", &[3.0, 9.0]),
+    ("Sparse dots", &[1.0, 5.0, 1.0, 5.0]),
+    ("Normal dots", &[1.0, 3.0, 1.0, 3.0, 1.0, 3.0]),
+    ("Dense dots", &[1.0; 12]),
+    ("Stipples", &[0.5; 24]),
+    ("Dash, dot", &[7.0, 2.0, 1.0, 2.0]),
+    ("Dash, dot, dot", &[7.0, 1.0, 1.0, 1.0, 1.0, 1.0]),
+];
 
 pub fn image_size_from_env() -> (u32, u32) {
     std::env::var("CANVAS_SIZE")
@@ -2074,10 +2088,10 @@ impl Session {
                 let color = self.host().foreground();
                 self.host().edit("Fill Path", Command::FillPath { doc, layer, path, color });
             }
-            Intent::StrokePath(path, width) => {
+            Intent::StrokePath(path, width, style) => {
                 let Some(layer) = active else { return };
                 let color = self.host().foreground();
-                self.host().edit("Stroke Path", Command::StrokePath { doc, layer, path, width, color });
+                self.host().edit("Stroke Path", Command::StrokePath { doc, layer, path, width, color, style });
             }
             Intent::MaskToSelection(op) => {
                 let Some(layer) = active else { return };

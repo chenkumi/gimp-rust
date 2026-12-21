@@ -29,6 +29,8 @@ pub struct ToolEnv<'a> {
     pub selection_gen: u64,
     /// The path the Paths tool edits (`None` = there is none yet).
     pub path: Option<&'a gimp_engine::PathInfo>,
+    /// All the document's paths (the Paths tool picks one by clicking on it).
+    pub paths: &'a [gimp_engine::PathInfo],
     /// The active gradient (what the Gradient tool draws).
     pub gradient: Option<&'a std::sync::Arc<gimp_engine::Gradient>>,
     /// The active pattern (what Bucket Fill's pattern mode fills with).

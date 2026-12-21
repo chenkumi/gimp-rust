@@ -119,6 +119,18 @@ pub fn gradient_options() -> Vec<ToolOptionSpec> {
     ]
 }
 
+/// Paths: GIMP `gimppathoptions.c` / `gimptoolpath.c`: `path-edit-mode` (Design by default) and `path-polygonal` (off).
+pub fn path_options() -> Vec<ToolOptionSpec> {
+    let modes = [("design", "Design"), ("edit", "Edit"), ("move", "Move")]
+        .into_iter()
+        .map(|(v, l)| OptionChoice { value: Value::String(v.into()), label: l.into() })
+        .collect();
+    vec![
+        spec("path-mode", "Edit mode", ParamType::String, Value::String("design".into()), None, OptionWidget::Choice(modes), "Paths"),
+        spec("polygonal", "Polygonal", ParamType::Bool, Value::Bool(false), None, OptionWidget::Checkbox, "Paths"),
+    ]
+}
+
 /// Text: GIMP `gimptext.c` defaults (size 24 px 0..8192, antialias on, left justified, line and letter spacing 0).
 pub fn text_options() -> Vec<ToolOptionSpec> {
     let choices = [("left", "Left"), ("right", "Right"), ("center", "Centered")]

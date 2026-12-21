@@ -126,6 +126,43 @@ impl From<f32> for Value {
     }
 }
 
+/// 線的端點(`GimpCapStyle`)。
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum StrokeCap {
+    #[default]
+    Butt,
+    Round,
+    Square,
+}
+
+/// 線的轉角(`GimpJoinStyle`)。
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum StrokeJoin {
+    #[default]
+    Miter,
+    Round,
+    Bevel,
+}
+
+/// 描線的線型(`GimpStrokeOptions`;預設值同它:對接端點、斜接轉角、斜接上限 10、實線)。
+#[derive(Clone, Debug, PartialEq)]
+pub struct StrokeStyle {
+    pub cap: StrokeCap,
+    pub join: StrokeJoin,
+    /// 斜接超過線寬的這個倍數就改成斜切(`miter-limit`)。
+    pub miter_limit: f32,
+    /// 虛線:實、虛交替的長度,以**線寬**為單位(`GimpDashPattern`);空 = 實線。
+    pub dashes: Vec<f32>,
+    /// 虛線起點的位移,同樣以線寬為單位(`dash-offset`)。
+    pub dash_offset: f32,
+}
+
+impl Default for StrokeStyle {
+    fn default() -> Self {
+        Self { cap: StrokeCap::Butt, join: StrokeJoin::Miter, miter_limit: 10.0, dashes: Vec::new(), dash_offset: 0.0 }
+    }
+}
+
 /// 圖層要插在哪裡。
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum LayerPosition {
@@ -536,7 +573,7 @@ pub enum Command {
     /// *Edit > Fill Path*:用 `color` 填路徑圍成的區域(even-odd),受選取範圍限制。
     FillPath { doc: DocId, layer: LayerId, path: crate::PathId, color: Rgba },
     /// *Edit > Stroke Path*:沿路徑畫一條寬 `width` 像素、顏色 `color` 的線,受選取範圍限制。
-    StrokePath { doc: DocId, layer: LayerId, path: crate::PathId, width: u32, color: Rgba },
+    StrokePath { doc: DocId, layer: LayerId, path: crate::PathId, width: u32, color: Rgba, style: StrokeStyle },
     /// 油漆桶:填入與 `at`(文件座標)相連、顏色相近的區域(判定同 [`WandOptions`]),受選取範圍限制;
     /// `at = None` 填整個選取範圍。`opacity` 為 0–1,以 Normal 模式疊上。
     BucketFill { doc: DocId, layer: LayerId, at: Option<Point>, color: Rgba, opacity: f32, options: WandOptions },

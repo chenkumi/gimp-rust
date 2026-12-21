@@ -9,18 +9,15 @@
 //! 曲線攤平的容差用 cairo 預設的 0.1 像素。
 //!
 //! **未對齊**:
-//! - To Path:GIMP 的 `selection-to-path` 外掛把像素輪廓擬合成樣條曲線;這裡取 `Selection::outline` 的封閉迴圈,
-//!   以 Douglas–Peucker(容差 [`TRACE_TOLERANCE`] 像素)簡化成直線段的錨點(沒有控制柄),所以弧形選取範圍會變成多邊形;
-//!   矩形等直邊選取範圍的往返是精確的。
-//! - Stroke Path:GIMP 的線型預設是對接端點、斜接轉角(`GimpStrokeOptions`),這裡用「到線段的距離」求覆蓋,端點與轉角都是圓的;
-//!   沒有虛線、端點與轉角的選項,也沒有「用繪圖工具描」。
+//! - To Path:曲線擬合在 `trace.rs`(移植 `selection-to-path/fit.c` 的轉角偵測與平滑,擬合本身是自己的 Schneider 版本;
+//!   差異寫在該檔頭)。
+//! - Stroke Path:線型(端點、轉角、斜接上限、虛線,預設同 `GimpStrokeOptions`:對接端點、斜接轉角、上限 10、實線)取自
+//!   `gimp_scan_convert_stroke` 與 cairo 的描線規則,但覆蓋是自己算的(每塊幾何取到邊界的距離,半像素過渡,重疊處取最大),
+//!   與 cairo 的邊緣灰階可能差 1–2 級;一律抗鋸齒、像素長寬比固定 1,沒有「用繪圖工具描」。
 
-use gimp_engine::{PathNode, PathStroke, Rect, Size};
+use gimp_engine::{PathStroke, Rect, Size};
 
 use crate::selection::Selection;
-
-/// 選取範圍轉路徑時輪廓簡化的容差(像素)。
-pub const TRACE_TOLERANCE: f32 = 1.0;
 
 type P = (f32, f32);
 
@@ -30,56 +27,248 @@ pub fn to_selection(size: Size, strokes: &[PathStroke]) -> Option<Selection> {
     Selection::polygons(size, &polys, true)
 }
 
-/// 沿路徑畫線的覆蓋(寬 `width` 像素),0–255。沒有可畫的線段或結果為空時 `None`。
-pub fn stroke_mask(size: Size, strokes: &[PathStroke], width: f32) -> Option<Selection> {
-    let hw = (width / 2.0).max(0.5);
-    let mut segs: Vec<(P, P)> = Vec::new();
-    for s in strokes {
-        let pts = s.flatten();
-        for w in pts.windows(2) {
-            segs.push((w[0], w[1]));
+/// 描線的一塊幾何:凸多邊形(線段、斜接/斜切的轉角、方形端點)或圓盤(圓形轉角與端點,半徑是半線寬)。
+enum Prim {
+    Poly(Vec<P>),
+    Disc(P),
+}
+
+impl Prim {
+    /// 外框 `(x0, y0, x1, y1)`。
+    fn bounds(&self, hw: f32) -> (f32, f32, f32, f32) {
+        match self {
+            Prim::Disc(c) => (c.0 - hw, c.1 - hw, c.0 + hw, c.1 + hw),
+            Prim::Poly(v) => v.iter().fold((f32::MAX, f32::MAX, f32::MIN, f32::MIN), |b, p| (b.0.min(p.0), b.1.min(p.1), b.2.max(p.0), b.3.max(p.1))),
         }
-        if s.closed && pts.len() > 1 {
-            segs.push((pts[pts.len() - 1], pts[0]));
-        } else if pts.len() == 1 {
-            segs.push((pts[0], pts[0]));
+    }
+
+    /// 像素中心 `p` 的覆蓋(0–1):到邊界的帶號距離(內為負),半個像素的過渡。凸多邊形的距離取各邊所在直線距離的最大值
+    /// (轉角外側比真正的歐氏距離小,所以尖角的抗鋸齒稍胖,不影響內部與直邊)。
+    fn coverage(&self, p: P, hw: f32) -> f32 {
+        let sd = match self {
+            Prim::Disc(c) => ((p.0 - c.0).powi(2) + (p.1 - c.1).powi(2)).sqrt() - hw,
+            Prim::Poly(v) => {
+                let area: f32 = (0..v.len()).map(|i| v[i].0 * v[(i + 1) % v.len()].1 - v[(i + 1) % v.len()].0 * v[i].1).sum();
+                let sign = if area >= 0.0 { 1.0 } else { -1.0 };
+                (0..v.len())
+                    .map(|i| {
+                        let (a, b) = (v[i], v[(i + 1) % v.len()]);
+                        let e = (b.0 - a.0, b.1 - a.1);
+                        let len = (e.0 * e.0 + e.1 * e.1).sqrt().max(1e-9);
+                        sign * (e.1 * (p.0 - a.0) - e.0 * (p.1 - a.1)) / len
+                    })
+                    .fold(f32::MIN, f32::max)
+            }
+        };
+        (0.5 - sd).clamp(0.0, 1.0)
+    }
+}
+
+fn unit(a: P, b: P) -> Option<P> {
+    let (dx, dy) = (b.0 - a.0, b.1 - a.1);
+    let len = (dx * dx + dy * dy).sqrt();
+    (len > 1e-6).then(|| (dx / len, dy / len))
+}
+
+/// 一條線段:`a`、`b` 之間寬 `2 hw` 的長方形。
+fn segment_prim(a: P, b: P, d: P, hw: f32) -> Prim {
+    let n = (-d.1 * hw, d.0 * hw);
+    Prim::Poly(vec![(a.0 + n.0, a.1 + n.1), (b.0 + n.0, b.1 + n.1), (b.0 - n.0, b.1 - n.1), (a.0 - n.0, a.1 - n.1)])
+}
+
+/// 頂點 `v` 的轉角(`d0` 進、`d1` 出):圓形 = 圓盤;斜接 = 外側的四邊形,超過斜接上限(斜接長 / 線寬
+/// = 1 / sin(夾角 / 2))改成斜切(三角形)。幾乎同向的轉角不需要。
+fn join_prim(v: P, d0: P, d1: P, hw: f32, style: &gimp_engine::StrokeStyle) -> Option<Prim> {
+    use gimp_engine::StrokeJoin;
+    let cross = d0.0 * d1.1 - d0.1 * d1.0;
+    let dot = d0.0 * d1.0 + d0.1 * d1.1;
+    if cross.abs() < 1e-6 && dot > 0.0 {
+        return None;
+    }
+    if style.join == StrokeJoin::Round {
+        return Some(Prim::Disc(v));
+    }
+    // 向左轉時外側在右邊(法向的反側)。
+    let s = if cross > 0.0 { -hw } else { hw };
+    let (n0, n1) = ((-d0.1, d0.0), (-d1.1, d1.0));
+    let (o0, o1) = ((v.0 + n0.0 * s, v.1 + n0.1 * s), (v.0 + n1.0 * s, v.1 + n1.1 * s));
+    let denom = 1.0 + dot;
+    if style.join == StrokeJoin::Miter && denom > 1e-6 && 1.0 / ((denom / 2.0).sqrt()) <= style.miter_limit {
+        let k = s / denom;
+        return Some(Prim::Poly(vec![v, o0, (v.0 + (n0.0 + n1.0) * k, v.1 + (n0.1 + n1.1) * k), o1]));
+    }
+    Some(Prim::Poly(vec![v, o0, o1]))
+}
+
+/// 開放線段末端的端點;`d` 是指向線外的方向。
+fn cap_prim(e: P, d: P, hw: f32, cap: gimp_engine::StrokeCap) -> Option<Prim> {
+    use gimp_engine::StrokeCap;
+    match cap {
+        StrokeCap::Butt => None,
+        StrokeCap::Round => Some(Prim::Disc(e)),
+        StrokeCap::Square => {
+            let n = (-d.1 * hw, d.0 * hw);
+            let f = (e.0 + d.0 * hw, e.1 + d.1 * hw);
+            Some(Prim::Poly(vec![(e.0 + n.0, e.1 + n.1), (f.0 + n.0, f.1 + n.1), (f.0 - n.0, f.1 - n.1), (e.0 - n.0, e.1 - n.1)]))
+        }
+    }
+}
+
+/// 一條折線的描線幾何;`closed` 時最後一點接回第一點(沒有端點,頭尾也有轉角)。
+fn line_prims(pts: &[P], closed: bool, hw: f32, style: &gimp_engine::StrokeStyle, out: &mut Vec<Prim>) {
+    let n = pts.len();
+    let segs: Vec<(P, P, P)> = (0..if closed { n } else { n - 1 }).filter_map(|i| {
+        let (a, b) = (pts[i], pts[(i + 1) % n]);
+        unit(a, b).map(|d| (a, b, d))
+    }).collect();
+    let Some(first) = segs.first() else { return };
+    for &(a, b, d) in &segs {
+        out.push(segment_prim(a, b, d, hw));
+    }
+    for w in segs.windows(2) {
+        out.extend(join_prim(w[0].1, w[0].2, w[1].2, hw, style));
+    }
+    let last = segs[segs.len() - 1];
+    if closed {
+        out.extend(join_prim(last.1, last.2, first.2, hw, style));
+    } else {
+        out.extend(cap_prim(first.0, (-first.2.0, -first.2.1), hw, style.cap));
+        out.extend(cap_prim(last.1, last.2, hw, style.cap));
+    }
+}
+
+/// 把折線依虛線樣式(實、虛交替的長度,像素)切成許多開放的小段;`closed` 時當作從第一點出發、回到第一點的線。
+/// 樣式無效或會切出太多段時回傳 `None`(照實線畫)。
+fn dash_pieces(pts: &[P], closed: bool, pattern: &[f32], offset: f32) -> Option<Vec<Vec<P>>> {
+    let mut pat = pattern.to_vec();
+    if pat.len() % 2 == 1 {
+        pat.extend_from_slice(pattern); // cairo:長度是奇數的樣式重複一次
+    }
+    let total: f32 = pat.iter().sum();
+    if pat.iter().any(|v| !v.is_finite() || *v < 0.0) || !(total > 0.0) {
+        return None;
+    }
+    let mut line = pts.to_vec();
+    if closed {
+        line.push(pts[0]);
+    }
+    let length: f32 = line.windows(2).map(|w| ((w[1].0 - w[0].0).powi(2) + (w[1].1 - w[0].1).powi(2)).sqrt()).sum();
+    if length / total * pat.len() as f32 > 200_000.0 {
+        return None;
+    }
+    // 位移:先跳進樣式裡。
+    let mut idx = 0;
+    let mut left = pat[0];
+    let mut skip = offset.rem_euclid(total);
+    while skip > 0.0 {
+        if skip >= left {
+            skip -= left;
+            idx = (idx + 1) % pat.len();
+            left = pat[idx];
+        } else {
+            left -= skip;
+            skip = 0.0;
+        }
+    }
+    let mut pieces: Vec<Vec<P>> = Vec::new();
+    let mut cur: Vec<P> = Vec::new();
+    for w in line.windows(2) {
+        let (a, b) = (w[0], w[1]);
+        let Some(d) = unit(a, b) else { continue };
+        let len = ((b.0 - a.0).powi(2) + (b.1 - a.1).powi(2)).sqrt();
+        let mut pos = 0.0;
+        while pos < len {
+            let step = left.min(len - pos);
+            let on = idx % 2 == 0;
+            if on && cur.is_empty() {
+                cur.push((a.0 + d.0 * pos, a.1 + d.1 * pos));
+            }
+            pos += step;
+            left -= step;
+            if on {
+                cur.push((a.0 + d.0 * pos, a.1 + d.1 * pos));
+            }
+            if left <= 0.0 {
+                if on && !cur.is_empty() {
+                    pieces.push(std::mem::take(&mut cur));
+                }
+                idx = (idx + 1) % pat.len();
+                left = pat[idx];
+            }
+        }
+    }
+    if !cur.is_empty() {
+        pieces.push(cur);
+    }
+    Some(pieces)
+}
+
+/// 沿路徑畫線的覆蓋(寬 `width` 像素),0–255。沒有可畫的線段或結果為空時 `None`。
+/// 線型見 [`gimp_engine::StrokeStyle`](端點、轉角、斜接上限、虛線);虛線長度以線寬為單位,且至少以 1 像素計(`gimp_scan_convert_stroke`)。
+pub fn stroke_mask(size: Size, strokes: &[PathStroke], width: f32, style: &gimp_engine::StrokeStyle) -> Option<Selection> {
+    use gimp_engine::StrokeCap;
+    let hw = (width / 2.0).max(0.5);
+    let unit_len = width.max(1.0);
+    let pattern: Vec<f32> = style.dashes.iter().map(|d| d * unit_len).collect();
+    let mut prims: Vec<Prim> = Vec::new();
+    for s in strokes {
+        let mut pts: Vec<P> = Vec::new();
+        for p in s.flatten() {
+            if pts.last().is_none_or(|l| (l.0 - p.0).abs() > 1e-4 || (l.1 - p.1).abs() > 1e-4) {
+                pts.push(p);
+            }
+        }
+        match pts.len() {
+            0 => {}
+            // 一個點:圓形端點畫圓點、方形畫方塊(cairo),對接端點什麼也不畫。
+            1 => {
+                let c = pts[0];
+                match style.cap {
+                    StrokeCap::Round => prims.push(Prim::Disc(c)),
+                    StrokeCap::Square => prims.push(Prim::Poly(vec![(c.0 - hw, c.1 - hw), (c.0 + hw, c.1 - hw), (c.0 + hw, c.1 + hw), (c.0 - hw, c.1 + hw)])),
+                    StrokeCap::Butt => {}
+                }
+            }
+            n => {
+                let closed = s.closed && n > 2;
+                match dash_pieces(&pts, closed, &pattern, style.dash_offset * unit_len).filter(|_| !pattern.is_empty()) {
+                    Some(pieces) => {
+                        for piece in pieces.iter().filter(|p| p.len() > 1) {
+                            line_prims(piece, false, hw, style, &mut prims);
+                        }
+                    }
+                    None => line_prims(&pts, closed, hw, style, &mut prims),
+                }
+            }
         }
     }
     let (mut x0, mut y0, mut x1, mut y1) = (f32::MAX, f32::MAX, f32::MIN, f32::MIN);
-    for (a, b) in &segs {
-        for p in [a, b] {
-            x0 = x0.min(p.0);
-            y0 = y0.min(p.1);
-            x1 = x1.max(p.0);
-            y1 = y1.max(p.1);
-        }
+    for p in &prims {
+        let b = p.bounds(hw);
+        x0 = x0.min(b.0);
+        y0 = y0.min(b.1);
+        x1 = x1.max(b.2);
+        y1 = y1.max(b.3);
     }
-    if segs.is_empty() || ![x0, y0, x1, y1].iter().all(|v| v.is_finite()) {
+    if prims.is_empty() || ![x0, y0, x1, y1].iter().all(|v| v.is_finite()) {
         return None;
     }
-    let reach = hw + 1.0;
     let clip = |v: f32, hi: u32| v.clamp(0.0, hi as f32) as i32;
-    let area = Rect::new(clip((x0 - reach).floor(), size.w), clip((y0 - reach).floor(), size.h), 0, 0);
-    let (ax1, ay1) = (clip((x1 + reach).ceil(), size.w), clip((y1 + reach).ceil(), size.h));
-    if ax1 <= area.x || ay1 <= area.y {
+    let (ax0, ay0) = (clip((x0 - 1.0).floor(), size.w), clip((y0 - 1.0).floor(), size.h));
+    let (ax1, ay1) = (clip((x1 + 1.0).ceil(), size.w), clip((y1 + 1.0).ceil(), size.h));
+    if ax1 <= ax0 || ay1 <= ay0 {
         return None;
     }
-    let area = Rect::new(area.x, area.y, (ax1 - area.x) as u32, (ay1 - area.y) as u32);
+    let area = Rect::new(ax0, ay0, (ax1 - ax0) as u32, (ay1 - ay0) as u32);
     let w = area.w as usize;
     let mut buf = vec![0u8; w * area.h as usize];
-    for &(a, b) in &segs {
-        let (sx0, sy0) = (a.0.min(b.0) - reach, a.1.min(b.1) - reach);
-        let (sx1, sy1) = (a.0.max(b.0) + reach, a.1.max(b.1) + reach);
-        let (px0, px1) = ((sx0.floor() as i32).max(area.x), (sx1.ceil() as i32).min(ax1));
-        let (py0, py1) = ((sy0.floor() as i32).max(area.y), (sy1.ceil() as i32).min(ay1));
-        let (dx, dy) = (b.0 - a.0, b.1 - a.1);
-        let len2 = dx * dx + dy * dy;
+    for prim in &prims {
+        let b = prim.bounds(hw);
+        let (px0, px1) = (((b.0 - 1.0).floor() as i32).max(area.x), ((b.2 + 1.0).ceil() as i32).min(ax1));
+        let (py0, py1) = (((b.1 - 1.0).floor() as i32).max(area.y), ((b.3 + 1.0).ceil() as i32).min(ay1));
         for y in py0..py1 {
             for x in px0..px1 {
-                let (cx, cy) = (x as f32 + 0.5, y as f32 + 0.5);
-                let t = if len2 < 1e-12 { 0.0 } else { (((cx - a.0) * dx + (cy - a.1) * dy) / len2).clamp(0.0, 1.0) };
-                let d = ((cx - (a.0 + t * dx)).powi(2) + (cy - (a.1 + t * dy)).powi(2)).sqrt();
-                let cov = ((hw + 0.5 - d).clamp(0.0, 1.0) * 255.0 + 0.5) as u8;
+                let cov = (prim.coverage((x as f32 + 0.5, y as f32 + 0.5), hw) * 255.0 + 0.5) as u8;
                 let at = (y - area.y) as usize * w + (x - area.x) as usize;
                 buf[at] = buf[at].max(cov);
             }
@@ -91,61 +280,9 @@ pub fn stroke_mask(size: Size, strokes: &[PathStroke], width: f32) -> Option<Sel
     })
 }
 
-/// Douglas–Peucker(開放折線,保留首尾)。
-fn simplify(pts: &[P], tol: f32) -> Vec<P> {
-    if pts.len() < 3 {
-        return pts.to_vec();
-    }
-    let (a, b) = (pts[0], pts[pts.len() - 1]);
-    let (dx, dy) = (b.0 - a.0, b.1 - a.1);
-    let len = (dx * dx + dy * dy).sqrt();
-    let dist = |p: P| {
-        if len < 1e-6 {
-            ((p.0 - a.0).powi(2) + (p.1 - a.1).powi(2)).sqrt()
-        } else {
-            ((p.0 - a.0) * dy - (p.1 - a.1) * dx).abs() / len
-        }
-    };
-    let (at, far) = pts[1..pts.len() - 1].iter().enumerate().map(|(i, &p)| (i + 1, dist(p))).fold((0, 0.0), |m, c| if c.1 > m.1 { c } else { m });
-    if far <= tol {
-        return vec![a, b];
-    }
-    let mut left = simplify(&pts[..=at], tol);
-    left.pop();
-    left.extend(simplify(&pts[at..], tol));
-    left
-}
-
-/// 封閉迴圈的簡化:從離第一點最遠的點切成兩條鏈各自簡化。
-fn simplify_loop(pts: &[P], tol: f32) -> Vec<P> {
-    if pts.len() <= 4 {
-        return pts.to_vec();
-    }
-    let far = (1..pts.len()).max_by(|&i, &j| {
-        let d = |k: usize| (pts[k].0 - pts[0].0).powi(2) + (pts[k].1 - pts[0].1).powi(2);
-        d(i).total_cmp(&d(j))
-    });
-    let far = far.expect("more than one point");
-    let mut first = simplify(&pts[..=far], tol);
-    first.pop();
-    let mut second: Vec<P> = pts[far..].to_vec();
-    second.push(pts[0]);
-    let mut second = simplify(&second, tol);
-    second.pop();
-    first.extend(second);
-    first
-}
-
-/// Select > To Path:選取範圍的輪廓變成封閉的直線筆劃(外圈與洞各一條)。
+/// Select > To Path:選取範圍的輪廓擬合成封閉的貝茲筆劃(外圈與洞各一條),見 [`crate::trace`]。
 pub fn from_selection(sel: &Selection) -> Vec<PathStroke> {
-    sel.outline()
-        .iter()
-        .filter_map(|l| {
-            let pts: Vec<P> = l.iter().map(|p| (p.x as f32, p.y as f32)).collect();
-            let pts = simplify_loop(&pts, TRACE_TOLERANCE);
-            (pts.len() >= 3).then(|| PathStroke { nodes: pts.into_iter().map(PathNode::corner).collect(), closed: true })
-        })
-        .collect()
+    sel.outline().iter().filter_map(|l| crate::trace::trace_loop(l)).collect()
 }
 
 pub fn next_id(paths: &[gimp_engine::PathInfo]) -> gimp_engine::PathId {

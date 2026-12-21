@@ -2912,7 +2912,7 @@ fn path_row(item: ReadSignal<app_core::PathRow>, _index: ReadSignal<usize>) -> i
         to_selection("Intersect with Selection", app_core::SelectionOp::Intersect),
         Entry::Sep,
         intent_entry("Fill Path", Intent::FillPath(id)),
-        entry("Stroke Path", move || dispatch(Intent::StrokePath(id, color_value("stroke", "width", 6.0) as u32))),
+        entry("Stroke Path", move || dispatch(Intent::StrokePath(id, color_value("stroke", "width", 6.0) as u32, stroke_style()))),
         Entry::Sep,
         intent_entry("Duplicate Path", Intent::DuplicatePath(id)),
         intent_entry("Delete Path", Intent::DeletePath(id)),
@@ -3758,6 +3758,65 @@ fn template_picker() -> impl IntoElement {
 /// One Colors filter: parameter key, label, default and range (the same defaults and ranges as the engine procedure).
 type ColorParam = (&'static str, &'static str, f64, (f64, f64));
 
+/// Stroke Path's line style from the draft (`GimpStrokeOptions` defaults: butt cap, miter join, limit 10, solid).
+fn stroke_style() -> gimp_engine::StrokeStyle {
+    use gimp_engine::{StrokeCap, StrokeJoin};
+    let cap = match color_value("stroke", "cap", 0.0) as u32 {
+        1 => StrokeCap::Round,
+        2 => StrokeCap::Square,
+        _ => StrokeCap::Butt,
+    };
+    let join = match color_value("stroke", "join", 0.0) as u32 {
+        1 => StrokeJoin::Round,
+        2 => StrokeJoin::Bevel,
+        _ => StrokeJoin::Miter,
+    };
+    let dash = color_value("stroke", "dash", 0.0) as usize;
+    gimp_engine::StrokeStyle {
+        cap,
+        join,
+        miter_limit: color_value("stroke", "miter", 10.0) as f32,
+        dashes: app_core::DASH_PRESETS.get(dash).map(|d| d.1.to_vec()).unwrap_or_default(),
+        dash_offset: color_value("stroke", "dash-offset", 0.0) as f32,
+    }
+}
+
+fn set_color_value(filter: &'static str, key: &'static str, v: f64) {
+    let mut d = global::<ColorDraft>().get();
+    d.0.insert(color_key(filter, key), v);
+    global::<ColorDraft>().set(d);
+}
+
+/// One check entry per choice of a draft value.
+fn stroke_choices(key: &'static str, labels: &[&str]) -> Vec<Entry> {
+    labels
+        .iter()
+        .enumerate()
+        .map(|(i, l)| check_entry(l, move || color_value("stroke", key, 0.0) as usize == i, move || set_color_value("stroke", key, i as f64)))
+        .collect()
+}
+
+/// The Edit > Stroke Path submenu: line width, cap, join, miter limit, dash pattern and offset, then the stroke itself.
+fn stroke_path_entries() -> Vec<Entry> {
+    let field = |label: &'static str, key: &'static str, default: f64, range: (f64, f64)| {
+        Entry::Field(label, Rc::new(move || color_value("stroke", key, default)), Rc::new(move |v| set_color_value("stroke", key, v)), range)
+    };
+    let mut v = vec![field("Line width", "width", 6.0, (1.0, 1000.0)), Entry::Sep];
+    v.push(Entry::Sub("Cap style".into(), stroke_choices("cap", &["Butt", "Round", "Square"])));
+    v.push(Entry::Sub("Join style".into(), stroke_choices("join", &["Miter", "Round", "Bevel"])));
+    v.push(field("Miter limit", "miter", 10.0, (0.0, 100.0)));
+    let names: Vec<&str> = app_core::DASH_PRESETS.iter().map(|d| d.0).collect();
+    v.push(Entry::Sub("Dash pattern".into(), stroke_choices("dash", &names)));
+    v.push(field("Dash offset", "dash-offset", 0.0, (0.0, 2000.0)));
+    v.push(Entry::Sep);
+    v.push(entry("Stroke", || {
+        if let Some(p) = model().paths.iter().find(|p| p.active) {
+            dispatch(Intent::StrokePath(p.id, color_value("stroke", "width", 6.0) as u32, stroke_style()));
+        }
+    }));
+    v
+}
+
 fn color_value(filter: &'static str, key: &'static str, default: f64) -> f64 {
     global::<ColorDraft>().get().0.get(&*format!("{filter}.{key}")).copied().unwrap_or(default)
 }
@@ -4411,11 +4470,7 @@ fn menu_bar() -> impl IntoElement {
                         dispatch(Intent::FillPath(p.id));
                     }
                 }),
-                entry("Stroke Path", || {
-                    if let Some(p) = model().paths.iter().find(|p| p.active) {
-                        dispatch(Intent::StrokePath(p.id, color_value("stroke", "width", 6.0) as u32));
-                    }
-                }),
+                Entry::Sub("Stroke Path".into(), stroke_path_entries()),
                 Entry::Sep,
                 entry("Settings…", || {
                     global::<LayoutDraft>().set(LayoutDraft::default());

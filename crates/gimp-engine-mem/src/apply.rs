@@ -1070,12 +1070,12 @@ fn apply_inner(work: &mut Work, cmd: Command, env: &Env<'_>) -> Result<CommandOu
             let mask = crate::path::to_selection(work.state.size, &strokes);
             paint_path_mask(work, env, layer, color, mask)?;
         }
-        Command::StrokePath { layer, path, width, color, .. } => {
+        Command::StrokePath { layer, path, width, color, style, .. } => {
             let strokes = find_path_mut(&mut work.state, path)?.strokes.clone();
             if strokes.is_empty() {
                 return Err(EngineError::NotAllowed("not enough points to stroke".into()));
             }
-            let mask = crate::path::stroke_mask(work.state.size, &strokes, width as f32);
+            let mask = crate::path::stroke_mask(work.state.size, &strokes, width as f32, &style);
             paint_path_mask(work, env, layer, color, mask)?;
         }
         Command::ApplyFilter { layer, filter, region, .. } => {

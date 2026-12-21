@@ -115,7 +115,7 @@ fn stroking_an_open_path_draws_a_line_of_the_given_width() {
     let d = doc(&e);
     edit(&e, d, vec![PathStroke { nodes: vec![PathNode::corner((2.0, 5.0)), PathNode::corner((18.0, 5.0))], closed: false }]);
     let (layer, path) = (e.document(d).unwrap().layers[0].id, e.document(d).unwrap().paths[0].id);
-    e.execute(Command::StrokePath { doc: d, layer, path, width: 2, color: RED }).unwrap();
+    e.execute(Command::StrokePath { doc: d, layer, path, width: 2, color: RED, style: Default::default() }).unwrap();
     assert_eq!(px(&e, d, 10, 4), [255, 0, 0, 255]);
     assert_eq!(px(&e, d, 10, 5), [255, 0, 0, 255]);
     assert_eq!(px(&e, d, 10, 3), [255, 255, 255, 255]);
@@ -123,7 +123,7 @@ fn stroking_an_open_path_draws_a_line_of_the_given_width() {
     assert_eq!(px(&e, d, 0, 5), [255, 255, 255, 255], "nothing before the start");
     // 沒有筆劃的路徑不能填也不能描。
     edit(&e, d, vec![]);
-    assert!(e.execute(Command::StrokePath { doc: d, layer, path, width: 2, color: RED }).is_err());
+    assert!(e.execute(Command::StrokePath { doc: d, layer, path, width: 2, color: RED, style: Default::default() }).is_err());
     assert!(e.execute(Command::FillPath { doc: d, layer, path, color: RED }).is_err());
 }
 
@@ -186,4 +186,91 @@ fn paths_survive_an_xcf_round_trip() {
     assert_eq!(info.active_path, Some(info.paths[0].id));
     assert_eq!(info.paths[0].strokes[0], s, "handles, order and openness are kept");
     assert!(info.paths[0].strokes[1].closed);
+}
+
+fn stroke_with(width: u32, line: &[(f32, f32)], style: gimp_engine::StrokeStyle) -> (MemEngine, DocId) {
+    let e = MemEngine::new();
+    let d = doc(&e);
+    edit(&e, d, vec![PathStroke { nodes: line.iter().copied().map(PathNode::corner).collect(), closed: false }]);
+    let (layer, path) = (e.document(d).unwrap().layers[0].id, e.document(d).unwrap().paths[0].id);
+    e.execute(Command::StrokePath { doc: d, layer, path, width, color: RED, style }).unwrap();
+    (e, d)
+}
+
+const WHITE: [u8; 4] = [255, 255, 255, 255];
+const RED8: [u8; 4] = [255, 0, 0, 255];
+
+#[test]
+fn stroke_caps_default_to_butt_and_square_and_round_extend_the_line() {
+    use gimp_engine::{StrokeCap, StrokeStyle};
+    let line = [(5.0, 5.0), (15.0, 5.0)];
+    let (e, d) = stroke_with(4, &line, StrokeStyle::default());
+    assert_eq!((px(&e, d, 4, 5), px(&e, d, 5, 5)), (WHITE, RED8), "butt ends at the anchor");
+    let (e, d) = stroke_with(4, &line, StrokeStyle { cap: StrokeCap::Square, ..Default::default() });
+    assert_eq!((px(&e, d, 3, 3), px(&e, d, 3, 6), px(&e, d, 2, 5)), (RED8, RED8, WHITE), "square extends half the width, corners included");
+    let (e, d) = stroke_with(4, &line, StrokeStyle { cap: StrokeCap::Round, ..Default::default() });
+    assert_ne!(px(&e, d, 3, 5), WHITE, "round reaches half a width past the anchor");
+    assert_eq!(px(&e, d, 2, 5), WHITE);
+    assert_ne!(px(&e, d, 3, 3), RED8, "round leaves the corner out");
+}
+
+#[test]
+fn stroke_joins_miter_bevel_round_and_the_miter_limit() {
+    use gimp_engine::{StrokeJoin, StrokeStyle};
+    let line = [(3.0, 7.0), (10.0, 7.0), (10.0, 0.0)];
+    let outer = |style| {
+        let (e, d) = stroke_with(4, &line, style);
+        px(&e, d, 11, 8)
+    };
+    assert_eq!(outer(StrokeStyle::default()), RED8, "miter fills the outer corner");
+    assert_eq!(outer(StrokeStyle { join: StrokeJoin::Bevel, ..Default::default() }), WHITE);
+    assert_ne!(outer(StrokeStyle { join: StrokeJoin::Round, ..Default::default() }), RED8);
+    // A right angle's miter is 1.414 line widths long: a limit of 1 turns it into a bevel, 1.5 keeps it.
+    assert_eq!(outer(StrokeStyle { miter_limit: 1.0, ..Default::default() }), WHITE);
+    assert_eq!(outer(StrokeStyle { miter_limit: 1.5, ..Default::default() }), RED8);
+}
+
+#[test]
+fn stroke_dashes_are_in_line_widths_and_the_offset_shifts_them() {
+    use gimp_engine::StrokeStyle;
+    let line = [(0.0, 5.0), (20.0, 5.0)];
+    // Width 2, dash 1 / gap 1 line widths = 2 px on, 2 px off.
+    let (e, d) = stroke_with(2, &line, StrokeStyle { dashes: vec![1.0, 1.0], ..Default::default() });
+    let row: Vec<bool> = (0..8).map(|x| px(&e, d, x, 5) == RED8).collect();
+    assert_eq!(row, [true, true, false, false, true, true, false, false]);
+    // Offset 1 line width = 2 px: the pattern starts in the gap's place.
+    let (e, d) = stroke_with(2, &line, StrokeStyle { dashes: vec![1.0, 1.0], dash_offset: 1.0, ..Default::default() });
+    let row: Vec<bool> = (0..8).map(|x| px(&e, d, x, 5) == RED8).collect();
+    assert_eq!(row, [false, false, true, true, false, false, true, true]);
+}
+
+#[test]
+fn a_round_selection_becomes_a_few_curved_anchors_that_trace_the_disc() {
+    let e = MemEngine::new();
+    let d = e
+        .execute(Command::NewDocument {
+            size: Size { w: 80, h: 80 },
+            format: PixelFormat::RGBA8,
+            color_space: ColorSpace::SRGB,
+            blend_space: BlendSpace::Perceptual,
+            background: Some(Rgba { r: 1.0, g: 1.0, b: 1.0, a: 1.0 }),
+            resolution: Default::default(),
+            unit: Default::default(),
+            icc_profile: None,
+        })
+        .unwrap()
+        .created_docs[0];
+    e.execute(Command::Select { doc: d, op: SelectionOp::Replace, shape: SelectionShape::Ellipse { rect: Rect::new(10, 10, 60, 60), antialias: false } }).unwrap();
+    e.execute(Command::SelectionToPath { doc: d }).unwrap();
+    let p = e.document(d).unwrap().paths[0].clone();
+    assert_eq!(p.strokes.len(), 1);
+    let st = &p.strokes[0];
+    // The pixel outline has ~240 steps; the fit keeps a handful of anchors with handles.
+    assert!(st.nodes.len() >= 4 && st.nodes.len() <= 40, "{} anchors", st.nodes.len());
+    assert!(st.nodes.iter().any(|n| n.handle_in != n.pos && n.handle_out != n.pos), "the arcs are curves");
+    // Every point of the curve stays within a pixel of the circle (centre 40,40; radius 30).
+    for (x, y) in st.flatten() {
+        let r = ((x - 40.0).powi(2) + (y - 40.0).powi(2)).sqrt();
+        assert!((r - 30.0).abs() < 1.5, "({x}, {y}) is {r} from the centre");
+    }
 }
