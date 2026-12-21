@@ -107,6 +107,9 @@ pub struct State {
     /// Quick Mask 開著,與它標記被選取的區域(`GimpImage` 的 `quick_mask_state` / `quick_mask_inverted`)。
     pub quick_mask: bool,
     pub quick_mask_inverted: bool,
+    /// 路徑(`path.rs`),依建立順序;`active_path` 是路徑工具編輯的那一條。
+    pub paths: Vec<gimp_engine::PathInfo>,
+    pub active_path: Option<gimp_engine::PathId>,
     pub active: Option<LayerId>,
     /// `None` = 沒有選取(寫入不受限)。Undo 快照以 `Arc` 共享遮罩。
     pub selection: Option<Arc<Selection>>,
@@ -262,6 +265,8 @@ impl State {
             active_channel: self.active_channel,
             quick_mask: self.quick_mask,
             quick_mask_inverted: self.quick_mask_inverted,
+            paths: self.paths.clone(),
+            active_path: self.active_path,
             active_layer: self.active,
             selection_bounds: self.selection.as_ref().map(|s| s.bounds()),
             revision,

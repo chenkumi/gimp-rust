@@ -210,6 +210,7 @@ fn shape_label(shape: &SelectionShape) -> &'static str {
         SelectionShape::FromLayerAlpha(_) => "Alpha to Selection",
         SelectionShape::FromLayerMask(_) => "Mask to Selection",
         SelectionShape::FromChannel(_) => "Channel to Selection",
+        SelectionShape::FromPath(_) => "Path to Selection",
         SelectionShape::Wand { options, .. } if !options.contiguous => "Select by Color",
         SelectionShape::Wand { .. } => "Fuzzy Select",
     }
@@ -262,6 +263,15 @@ pub fn label_of(cmd: &Command) -> String {
         Command::DeleteChannel { .. } => "Delete Channel",
         Command::RenameChannel { .. } => "Rename Channel",
         Command::DuplicateChannel { .. } => "Duplicate Channel",
+        Command::EditPath { .. } => "Edit Path",
+        Command::SetActivePath { .. } => "Select Path",
+        Command::SetPathVisible { .. } => "Path Visibility",
+        Command::DeletePath { .. } => "Delete Path",
+        Command::RenamePath { .. } => "Rename Path",
+        Command::DuplicatePath { .. } => "Duplicate Path",
+        Command::SelectionToPath { .. } => "Selection to Path",
+        Command::FillPath { .. } => "Fill Path",
+        Command::StrokePath { .. } => "Stroke Path",
         Command::BucketFill { .. } => "Bucket Fill",
         // 沒有非對角項時是縮放與平移;但兩軸等量反向(a == d < 0)就是 180° 旋轉。
         Command::Transform { matrix, .. } if matrix[1] == 0.0 && matrix[2] == 0.0 && !(matrix[0] < 0.0 && matrix[0] == matrix[3]) => {
@@ -313,6 +323,15 @@ fn supports_16_bit(cmd: &Command) -> bool {
         | Command::SetQuickMaskInverted { .. }
         | Command::Fill { .. }
         | Command::StrokeSelection { .. }
+        | Command::EditPath { .. }
+        | Command::SetActivePath { .. }
+        | Command::SetPathVisible { .. }
+        | Command::DeletePath { .. }
+        | Command::RenamePath { .. }
+        | Command::DuplicatePath { .. }
+        | Command::SelectionToPath { .. }
+        | Command::FillPath { .. }
+        | Command::StrokePath { .. }
         | Command::SaveSelectionToChannel { .. }
         | Command::DeleteChannel { .. }
         | Command::RenameChannel { .. }
@@ -372,6 +391,15 @@ fn supports_float(cmd: &Command) -> bool {
             | Command::SetQuickMaskInverted { .. }
             | Command::Fill { .. }
             | Command::StrokeSelection { .. }
+            | Command::EditPath { .. }
+            | Command::SetActivePath { .. }
+            | Command::SetPathVisible { .. }
+            | Command::DeletePath { .. }
+            | Command::RenamePath { .. }
+            | Command::DuplicatePath { .. }
+            | Command::SelectionToPath { .. }
+            | Command::FillPath { .. }
+            | Command::StrokePath { .. }
             | Command::SaveSelectionToChannel { .. }
             | Command::DeleteChannel { .. }
             | Command::RenameChannel { .. }
@@ -419,6 +447,8 @@ fn may_leave_transparency(cmd: &Command) -> bool {
             | Command::Call(_)
             | Command::Fill { .. }
             | Command::StrokeSelection { .. }
+            | Command::FillPath { .. }
+            | Command::StrokePath { .. }
             | Command::SaveSelectionToChannel { .. }
             | Command::DeleteChannel { .. }
             | Command::RenameChannel { .. }
@@ -848,6 +878,81 @@ fn apply_inner(work: &mut Work, cmd: Command, env: &Env<'_>) -> Result<CommandOu
             }
             work.mark_structure();
         }
+        Command::EditPath { strokes, .. } => {
+            let id = match work.state.active_path.filter(|id| work.state.paths.iter().any(|p| p.id == *id)) {
+                Some(id) => id,
+                None => {
+                    let id = crate::path::next_id(&work.state.paths);
+                    work.state.paths.push(gimp_engine::PathInfo { id, name: "Unnamed".into(), visible: true, strokes: vec![] });
+                    work.state.active_path = Some(id);
+                    id
+                }
+            };
+            find_path_mut(&mut work.state, id)?.strokes = strokes;
+            work.mark_structure();
+        }
+        Command::SetActivePath { path, .. } => {
+            if let Some(id) = path {
+                find_path_mut(&mut work.state, id)?;
+            }
+            work.state.active_path = path;
+            work.mark_structure();
+        }
+        Command::SetPathVisible { path, visible, .. } => {
+            find_path_mut(&mut work.state, path)?.visible = visible;
+            work.mark_structure();
+        }
+        Command::RenamePath { path, name, .. } => {
+            if name.trim().is_empty() {
+                return Err(EngineError::NotAllowed("a path needs a name".into()));
+            }
+            find_path_mut(&mut work.state, path)?.name = name;
+            work.mark_structure();
+        }
+        Command::DuplicatePath { path, .. } => {
+            let at = work.state.paths.iter().position(|p| p.id == path).ok_or_else(|| EngineError::NotAllowed("the path does not exist".into()))?;
+            let mut copy = work.state.paths[at].clone();
+            copy.id = crate::path::next_id(&work.state.paths);
+            copy.name = format!("{} copy", copy.name);
+            work.state.active_path = Some(copy.id);
+            work.state.paths.insert(at + 1, copy);
+            work.mark_structure();
+        }
+        Command::DeletePath { path, .. } => {
+            let at = work.state.paths.iter().position(|p| p.id == path).ok_or_else(|| EngineError::NotAllowed("the path does not exist".into()))?;
+            work.state.paths.remove(at);
+            if work.state.active_path == Some(path) {
+                work.state.active_path = None;
+            }
+            work.mark_structure();
+        }
+        Command::SelectionToPath { .. } => {
+            let sel = work.state.selection.clone().ok_or_else(|| EngineError::NotAllowed("there is no selection to convert".into()))?;
+            let strokes = crate::path::from_selection(&sel);
+            if strokes.is_empty() {
+                return Err(EngineError::NotAllowed("the selection has no outline".into()));
+            }
+            let id = crate::path::next_id(&work.state.paths);
+            work.state.paths.push(gimp_engine::PathInfo { id, name: "Selection".into(), visible: true, strokes });
+            work.state.active_path = Some(id);
+            work.mark_structure();
+        }
+        Command::FillPath { layer, path, color, .. } => {
+            let strokes = find_path_mut(&mut work.state, path)?.strokes.clone();
+            if strokes.is_empty() {
+                return Err(EngineError::NotAllowed("not enough points to fill".into()));
+            }
+            let mask = crate::path::to_selection(work.state.size, &strokes);
+            paint_path_mask(work, env, layer, color, mask)?;
+        }
+        Command::StrokePath { layer, path, width, color, .. } => {
+            let strokes = find_path_mut(&mut work.state, path)?.strokes.clone();
+            if strokes.is_empty() {
+                return Err(EngineError::NotAllowed("not enough points to stroke".into()));
+            }
+            let mask = crate::path::stroke_mask(work.state.size, &strokes, width as f32);
+            paint_path_mask(work, env, layer, color, mask)?;
+        }
         Command::ApplyFilter { layer, filter, region, .. } => {
             run_procedure(work, env, &filter, Some(layer), region)?;
         }
@@ -1000,7 +1105,7 @@ fn new_selection(work: &Work, env: &Env<'_>, shape: SelectionShape) -> Result<Op
                 *shape,
                 SelectionShape::Rect(_) | SelectionShape::Ellipse { .. } | SelectionShape::RoundRect { .. } | SelectionShape::All
                     | SelectionShape::Polygon { .. }
-                    | SelectionShape::FromLayerAlpha(_) | SelectionShape::FromLayerMask(_) | SelectionShape::FromChannel(_) | SelectionShape::Wand { .. }
+                    | SelectionShape::FromLayerAlpha(_) | SelectionShape::FromLayerMask(_) | SelectionShape::FromChannel(_) | SelectionShape::FromPath(_) | SelectionShape::Wand { .. }
             ) {
                 return Err(EngineError::NotAllowed("only a new shape can be feathered".into()));
             }
@@ -1013,6 +1118,13 @@ fn new_selection(work: &Work, env: &Env<'_>, shape: SelectionShape) -> Result<Op
             if l.has_alpha { Selection::from_layer_alpha(size, l) } else { Selection::rect(size, l.doc_rect()) }
         }
         SelectionShape::FromLayerMask(id) => layermask::to_selection(size, work.layer(id, env.doc)?)?,
+        SelectionShape::FromPath(id) => {
+            let p = work.state.paths.iter().find(|p| p.id == id).ok_or_else(|| EngineError::NotAllowed("the path does not exist".into()))?;
+            if p.strokes.is_empty() {
+                return Err(EngineError::NotAllowed("not enough points to select".into()));
+            }
+            crate::path::to_selection(size, &p.strokes)
+        }
         SelectionShape::FromChannel(id) => {
             let c = work.state.channels.iter().find(|c| c.id == id).ok_or_else(|| EngineError::NotAllowed("the channel does not exist".into()))?;
             c.mask.as_deref().cloned()
@@ -1338,6 +1450,32 @@ pub fn intersect(a: Rect, b: Rect) -> Rect {
     } else {
         Rect::new(x0, y0, (x1 - x0) as u32, (y1 - y0) as u32)
     }
+}
+
+fn find_path_mut(state: &mut State, id: gimp_engine::PathId) -> Result<&mut gimp_engine::PathInfo> {
+    state.paths.iter_mut().find(|p| p.id == id).ok_or_else(|| EngineError::NotAllowed("the path does not exist".into()))
+}
+
+/// 用 `color` 畫 `mask`(路徑的填色或描線範圍),再受目前的選取範圍限制(`gimp_drawable_fill_path` / `stroke_path`)。
+fn paint_path_mask(work: &mut Work, env: &Env, layer: LayerId, color: Rgba, mask: Option<Selection>) -> Result<()> {
+    let rect = {
+        let l = work.layer(layer, env.doc)?;
+        if l.locked {
+            return Err(EngineError::NotAllowed("layer is locked".into()));
+        }
+        l.doc_rect()
+    };
+    let mask = match work.state.selection.as_deref() {
+        Some(sel) => Selection::combine(Some(sel), gimp_engine::command::SelectionOp::Intersect, mask),
+        None => mask,
+    };
+    if let Some(mask) = mask {
+        let light = work.state.light();
+        let px = color_px(work.state.format, light, color);
+        fill_layer(work.state.layer_mut(layer).expect("checked"), &px, Some(&mask), light);
+        work.mark_dirty(rect);
+    }
+    Ok(())
 }
 
 fn find_channel(state: &State, id: gimp_engine::ChannelId) -> Result<&crate::channel::Channel> {

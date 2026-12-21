@@ -9,6 +9,7 @@ pub mod magnify;
 pub mod move_tool;
 pub mod options;
 pub mod paint;
+pub mod path_tool;
 pub mod select;
 pub mod transform_frame;
 pub mod transform_tool;
@@ -24,6 +25,7 @@ pub fn register_all(reg: &mut ToolRegistry) {
     reg.register(free_select::free_select_info(), Box::new(|| Box::new(free_select::FreeSelectTool::new()))).expect("unique id");
     reg.register(select::fuzzy_select_info(), Box::new(|| Box::new(select::FuzzySelectTool::new()))).expect("unique id");
     reg.register(select::by_color_select_info(), Box::new(|| Box::new(select::FuzzySelectTool::by_color()))).expect("unique id");
+    reg.register(path_tool::path_info(), Box::new(|| Box::new(path_tool::PathTool::new()))).expect("unique id");
     reg.register(color_picker::color_picker_info(), Box::new(|| Box::new(color_picker::ColorPickerTool::new()))).expect("unique id");
     reg.register(magnify::magnify_info(), Box::new(|| Box::new(magnify::MagnifyTool::new()))).expect("unique id");
     reg.register(move_tool::move_info(), { let f = frame.clone(); Box::new(move || Box::new(move_tool::MoveTool::new(f.clone()))) }).expect("unique id");

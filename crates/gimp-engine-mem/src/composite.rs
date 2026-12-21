@@ -925,6 +925,8 @@ mod tests {
             active_channel: None,
             quick_mask: false,
             quick_mask_inverted: false,
+            paths: vec![],
+            active_path: None,
             active: None,
             selection: None,
             guides: vec![],

@@ -251,6 +251,8 @@ pub enum SelectionShape {
     FromLayerMask(LayerId),
     /// Channel to Selection:自訂通道的值。
     FromChannel(ChannelId),
+    /// Select > From Path / Path to Selection:路徑的填色範圍(`gimp_channel_select_path`,even-odd)。
+    FromPath(crate::PathId),
     /// 魔術棒(GIMP 的「模糊選取」/「依顏色選取」):取文件座標 `at` 的像素當種子,行為與選項見 [`WandOptions`]。
     /// `layer` 是取樣的圖層(`sample_merged` 時忽略)。
     /// 與其做成程序,不如內建:它需要隨機存取像素與回傳遮罩,而程序介面只有分塊讀寫與像素輸出。
@@ -481,6 +483,20 @@ pub enum Command {
     RenameChannel { doc: DocId, channel: ChannelId, name: String },
     /// 複製通道;副本叫「原名 copy」,排在原通道之後。
     DuplicateChannel { doc: DocId, channel: ChannelId },
+    /// 路徑工具的編輯:把目前路徑的筆劃換成 `strokes`;沒有目前路徑時先建立一條(名稱 "Unnamed")並設為目前。
+    EditPath { doc: DocId, strokes: Vec<crate::PathStroke> },
+    SetActivePath { doc: DocId, path: Option<crate::PathId> },
+    SetPathVisible { doc: DocId, path: crate::PathId, visible: bool },
+    DeletePath { doc: DocId, path: crate::PathId },
+    RenamePath { doc: DocId, path: crate::PathId, name: String },
+    /// 複製路徑;副本叫「原名 copy」,排在原路徑之後並成為目前路徑。
+    DuplicatePath { doc: DocId, path: crate::PathId },
+    /// *Select > To Path*:把選取範圍的輪廓轉成新路徑(見 `path.rs` 的未對齊說明)。沒有選取範圍時失敗。
+    SelectionToPath { doc: DocId },
+    /// *Edit > Fill Path*:用 `color` 填路徑圍成的區域(even-odd),受選取範圍限制。
+    FillPath { doc: DocId, layer: LayerId, path: crate::PathId, color: Rgba },
+    /// *Edit > Stroke Path*:沿路徑畫一條寬 `width` 像素、顏色 `color` 的線,受選取範圍限制。
+    StrokePath { doc: DocId, layer: LayerId, path: crate::PathId, width: u32, color: Rgba },
     /// 油漆桶:填入與 `at`(文件座標)相連、顏色相近的區域(判定同 [`WandOptions`]),受選取範圍限制;
     /// `at = None` 填整個選取範圍。`opacity` 為 0–1,以 Normal 模式疊上。
     BucketFill { doc: DocId, layer: LayerId, at: Option<Point>, color: Rgba, opacity: f32, options: WandOptions },

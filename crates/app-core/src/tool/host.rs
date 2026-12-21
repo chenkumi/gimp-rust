@@ -33,6 +33,7 @@ pub struct EnvData {
     pub layers: Vec<LayerRow>,
     pub selection_bounds: Option<Rect>,
     pub selection_gen: u64,
+    pub path: Option<gimp_engine::PathInfo>,
     pub guides: Vec<gimp_engine::Guide>,
     pub grid: gimp_engine::Grid,
 }
@@ -80,6 +81,7 @@ impl EnvSource for EngineEnvSource {
                 .collect(),
             selection_bounds: info.selection_bounds,
             selection_gen: self.selection_gen.load(std::sync::atomic::Ordering::SeqCst),
+            path: info.active_path.and_then(|id| info.paths.iter().find(|p| p.id == id)).cloned(),
             guides: info.guides.clone(),
             grid: info.grid,
         }
@@ -250,6 +252,7 @@ impl ToolHost {
             layers: &data.layers,
             selection_bounds: data.selection_bounds,
             selection_gen: data.selection_gen,
+            path: data.path.as_ref(),
             in_flight,
             image_per_screen: self.view_scale,
             fg,

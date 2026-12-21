@@ -22,13 +22,22 @@ type Edge = (f64, f64, f64, f64);
 impl Selection {
     /// 以 even-odd 規則填滿 `points` 圍成的封閉多邊形。少於 3 個有效點、或結果為空時回傳 `None`。
     pub fn polygon(size: Size, points: &[(f32, f32)], antialias: bool) -> Option<Selection> {
-        let pts: Vec<(f64, f64)> =
-            points.iter().filter(|p| p.0.is_finite() && p.1.is_finite()).map(|p| (p.0 as f64, p.1 as f64)).collect();
-        if pts.len() < 3 {
+        Self::polygons(size, &[points.to_vec()], antialias)
+    }
+
+    /// 同 [`polygon`](Self::polygon),但一次填多個封閉輪廓(同一個 even-odd 規則,輪廓可以互為洞;路徑的多個筆劃)。
+    /// 少於 3 個有效點的輪廓略過。
+    pub fn polygons(size: Size, polys: &[Vec<(f32, f32)>], antialias: bool) -> Option<Selection> {
+        let polys: Vec<Vec<(f64, f64)>> = polys
+            .iter()
+            .map(|p| p.iter().filter(|p| p.0.is_finite() && p.1.is_finite()).map(|p| (p.0 as f64, p.1 as f64)).collect::<Vec<_>>())
+            .filter(|p| p.len() >= 3)
+            .collect();
+        if polys.is_empty() {
             return None;
         }
         let (mut min_x, mut min_y, mut max_x, mut max_y) = (f64::MAX, f64::MAX, f64::MIN, f64::MIN);
-        for p in &pts {
+        for p in polys.iter().flatten() {
             min_x = min_x.min(p.0);
             min_y = min_y.min(p.1);
             max_x = max_x.max(p.0);
@@ -45,13 +54,15 @@ impl Selection {
         }
         let area = Rect::new(x0, y0, (x1 - x0) as u32, (y1 - y0) as u32);
 
-        let mut edges: Vec<Edge> = Vec::with_capacity(pts.len());
-        for i in 0..pts.len() {
-            let (a, b) = (pts[i], pts[(i + 1) % pts.len()]);
-            if a.1 == b.1 {
-                continue;
+        let mut edges: Vec<Edge> = Vec::new();
+        for pts in &polys {
+            for i in 0..pts.len() {
+                let (a, b) = (pts[i], pts[(i + 1) % pts.len()]);
+                if a.1 == b.1 {
+                    continue;
+                }
+                edges.push(if a.1 < b.1 { (a.0, a.1, b.0, b.1) } else { (b.0, b.1, a.0, a.1) });
             }
-            edges.push(if a.1 < b.1 { (a.0, a.1, b.0, b.1) } else { (b.0, b.1, a.0, a.1) });
         }
         // 每個像素列碰到的邊。
         let mut rows: Vec<Vec<u32>> = vec![Vec::new(); area.h as usize];

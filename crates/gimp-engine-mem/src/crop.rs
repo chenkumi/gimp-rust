@@ -28,6 +28,7 @@ pub fn crop_image(work: &mut Work, doc: DocId, rect: Rect, delete_pixels: bool) 
     work.state.size = Size { w: rect.w, h: rect.h };
     work.state.selection = work.state.selection.take().and_then(|s| s.cropped(rect)).map(std::sync::Arc::new);
     crate::channel::map_all(&mut work.state.channels, |s| s.cropped(rect));
+    crate::path::map_all(&mut work.state.paths, |p| (p.0 - rect.x as f32, p.1 - rect.y as f32));
     work.selection_changed = true;
 
     let mut removed = Vec::new();

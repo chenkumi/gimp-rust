@@ -54,6 +54,7 @@ const PROP_COLOR: u32 = 16;
 const PROP_OPACITY: u32 = 6;
 const PROP_MODE: u32 = 7;
 const PROP_VISIBLE: u32 = 8;
+const PROP_SELECTED_PATH: u32 = 43;
 const PROP_LOCK_ALPHA: u32 = 10;
 const PROP_APPLY_MASK: u32 = 11;
 const PROP_EDIT_MASK: u32 = 12;
@@ -361,6 +362,41 @@ impl Default for ChannelLook {
     }
 }
 
+/// 錨點類型(`GimpAnchorType`):0 = 錨點,1 = 控制柄。
+const ANCHOR_POINT: u32 = 0;
+const ANCHOR_CONTROL: u32 = 1;
+
+/// 一條路徑(`xcf_save_path`):名稱、內容大小、屬性、版本 1、筆劃數、各筆劃(貝茲 = 1、封閉、2 軸、控制點數)與控制點
+/// (類型 + x、y)。控制點是 handle / anchor / handle 三元組。
+fn write_path(o: &mut Out, p: &gimp_engine::PathInfo, active: bool) {
+    o.string(&p.name);
+    let size_at = o.pos();
+    o.u32(0);
+    let base = o.pos();
+    if active {
+        o.prop(PROP_SELECTED_PATH, &[]);
+    }
+    o.prop_u32(PROP_VISIBLE, p.visible as u32);
+    o.prop(PROP_END, &[]);
+    o.u32(1);
+    o.u32(p.strokes.len() as u32);
+    for s in &p.strokes {
+        o.u32(1);
+        o.u32(s.closed as u32);
+        o.u32(2);
+        o.u32(s.nodes.len() as u32 * 3);
+        for n in &s.nodes {
+            for (kind, at) in [(ANCHOR_CONTROL, n.handle_in), (ANCHOR_POINT, n.pos), (ANCHOR_CONTROL, n.handle_out)] {
+                o.u32(kind);
+                o.f32(at.0);
+                o.f32(at.1);
+            }
+        }
+    }
+    let size = (o.pos() - base) as u32;
+    o.b[size_at as usize..size_at as usize + 4].copy_from_slice(&size.to_be_bytes());
+}
+
 /// 一個通道(`xcf_save_channel`):寬、高、名稱、屬性、階層偏移、一個 0(沒有效果)、階層。
 fn write_channel(o: &mut Out, w: u32, h: u32, name: &str, look: &ChannelLook, data: &[u8], bpp: u32) -> Result<()> {
     o.u32(w);
@@ -519,7 +555,7 @@ impl FileFormat for XcfFormat {
         // 圖層偏移表:圖層 + 結尾的 0,通道結尾的 0,路徑結尾的 0(版本 18 以上有路徑表)。
         let n = info.layers.len();
         let table = o.pos();
-        for _ in 0..n + info.channels.len() + 3 {
+        for _ in 0..n + info.channels.len() + info.paths.len() + 3 {
             o.offset(0);
         }
         let perceptual = info.blend_space == BlendSpace::Perceptual;
@@ -550,6 +586,12 @@ impl FileFormat for XcfFormat {
             let rgb = [c.color.r, c.color.g, c.color.b].map(|v| (v.clamp(0.0, 1.0) * 255.0 + 0.5) as u8);
             let look = ChannelLook { opacity: c.color.a.clamp(0.0, 1.0), visible: c.visible, custom: Some((rgb, c.show_masked, info.active_channel == Some(c.id))) };
             write_channel(&mut o, info.size.w, info.size.h, &c.name, &look, &data, bpp)?;
+        }
+        // 路徑接在通道後面(通道結尾的 0 之後)。
+        for (i, p) in info.paths.iter().enumerate() {
+            let at = o.pos();
+            o.patch_offset(table + (n + 2 + info.channels.len() + i) as u64 * 8, at);
+            write_path(&mut o, p, info.active_path == Some(p.id));
         }
         sink.write_all(&o.b).map_err(err)?;
         Ok(())
@@ -756,6 +798,17 @@ fn load(bytes: &[u8]) -> Result<LoadedImage> {
         }
         channel_offsets.push(o);
     }
+    // 版本 18 以上,通道後面還有路徑偏移表。
+    let mut path_offsets = Vec::new();
+    if version >= 18 {
+        loop {
+            let o = r.offset()?;
+            if o == 0 {
+                break;
+            }
+            path_offsets.push(o);
+        }
+    }
     let mut layers = Vec::new();
     let mut perceptual = false;
     for o in layer_offsets {
@@ -778,6 +831,16 @@ fn load(bytes: &[u8]) -> Result<LoadedImage> {
                 show_masked: look.show_masked,
                 active: look.active,
             });
+        }
+    }
+    let mut paths = Vec::new();
+    let mut active_path = None;
+    for o in path_offsets {
+        if let Some((path, active)) = read_path(&mut r, o)? {
+            if active {
+                active_path = Some(paths.len());
+            }
+            paths.push(path);
         }
     }
     if (head.deep || head.float) && perceptual {
@@ -806,6 +869,8 @@ fn load(bytes: &[u8]) -> Result<LoadedImage> {
         layers,
         selection: None,
         channels,
+        paths,
+        active_path,
         metadata: BTreeMap::new(),
         extra: vec![],
         resolution: props.resolution,
@@ -1091,6 +1156,54 @@ fn read_layer(r: &mut In, head: &Header, compression: u8) -> Result<(LoadedLayer
     let _ = head.base;
     let _ = head.height;
     Ok((layer, perceptual))
+}
+
+/// `xcf_load_path`:名稱、內容大小、屬性、版本、各筆劃。認不得的版本或筆劃類型略過(`None` / 略過該筆劃)。
+fn read_path(r: &mut In, at: u64) -> Result<Option<(gimp_engine::PathInfo, bool)>> {
+    r.seek(at)?;
+    let name = r.string()?;
+    let len = r.u32()? as usize;
+    let base = r.p;
+    let (mut visible, mut active) = (true, false);
+    loop {
+        let (prop, size) = (r.u32()?, r.u32()? as usize);
+        if prop == PROP_END {
+            break;
+        }
+        let end = r.p + size;
+        match prop {
+            PROP_SELECTED_PATH => active = true,
+            PROP_VISIBLE if size >= 4 => visible = r.u32()? != 0,
+            _ => {}
+        }
+        r.seek(end as u64)?;
+    }
+    if r.u32()? != 1 {
+        return Ok(None);
+    }
+    let mut strokes = Vec::new();
+    for _ in 0..r.u32()? {
+        let (kind, closed, axes, count) = (r.u32()?, r.u32()? != 0, r.u32()? as usize, r.u32()? as usize);
+        if !(2..=6).contains(&axes) {
+            return Err(err("bad number of axes in a path stroke"));
+        }
+        let mut points = Vec::with_capacity(count);
+        for _ in 0..count {
+            let _anchor_type = r.u32()?;
+            let mut v = [0f32; 6];
+            for a in v.iter_mut().take(axes) {
+                *a = r.f32()?;
+            }
+            points.push((v[0], v[1]));
+        }
+        // 只認貝茲筆劃;控制點是 handle / anchor / handle 三元組。
+        if kind == 1 {
+            let nodes = points.chunks_exact(3).map(|t| gimp_engine::PathNode { handle_in: t[0], pos: t[1], handle_out: t[2] }).collect();
+            strokes.push(gimp_engine::PathStroke { nodes, closed });
+        }
+    }
+    r.seek((base + len) as u64)?;
+    Ok(Some((gimp_engine::PathInfo { id: gimp_engine::PathId(0), name, visible, strokes }, active)))
 }
 
 /// `xcf_load_channel`(圖層遮罩):8 位元灰階的第一層級分塊 → `GRAY8`。

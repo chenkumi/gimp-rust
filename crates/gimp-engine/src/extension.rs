@@ -262,6 +262,9 @@ pub struct LoadedImage {
     /// 選取遮罩(灰階)與自訂通道。
     pub selection: Option<PixelBuffer>,
     pub channels: Vec<LoadedChannel>,
+    /// 檔案裡的路徑(`id` 由引擎重新配發)與目前路徑在清單裡的位置。
+    pub paths: Vec<crate::PathInfo>,
+    pub active_path: Option<usize>,
     pub metadata: BTreeMap<String, String>,
     pub extra: Vec<ExtraBlock>,
     /// 檔案帶來的版面資訊;檔案沒有就維持預設(解析度 300 ppi、英吋、沒有輔助線、預設格線)。

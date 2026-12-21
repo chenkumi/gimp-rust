@@ -100,6 +100,17 @@ pub struct ChannelRow {
     pub active: bool,
 }
 
+/// One path in the Paths panel, with its strokes for drawing.
+#[derive(Clone, Debug, PartialEq)]
+pub struct PathRow {
+    pub id: gimp_engine::PathId,
+    pub name: String,
+    pub visible: bool,
+    /// The path the Paths tool edits.
+    pub active: bool,
+    pub strokes: Vec<gimp_engine::PathStroke>,
+}
+
 /// Everything a UI needs to draw its panels. Cheap to clone (a handful of rows).
 #[derive(Clone, Debug, PartialEq, Default)]
 pub struct Model {
@@ -112,6 +123,8 @@ pub struct Model {
     /// Quick Mask is on, and whether it marks the selected areas (default: the masked ones).
     pub quick_mask: bool,
     pub quick_mask_inverted: bool,
+    /// The paths (Select > To Path, the Paths tool), in creation order.
+    pub paths: Vec<PathRow>,
     pub revision: u64,
     pub can_undo: bool,
     /// Unsaved changes (`DocumentInfo::is_dirty`: undoing back to the saved state is clean).
@@ -335,6 +348,19 @@ pub enum Intent {
     DeleteChannel(gimp_engine::ChannelId),
     RenameChannel(gimp_engine::ChannelId, String),
     DuplicateChannel(gimp_engine::ChannelId),
+    /// Select > To Path: the selection's outline becomes a new path.
+    SelectionToPath,
+    /// Select > From Path (replace) and the Paths panel's Path to Selection (with the operation).
+    PathToSelection(gimp_engine::PathId, gimp_engine::command::SelectionOp),
+    /// Paths panel: the path the Paths tool edits (`None` = no path), eye, rename, duplicate, delete.
+    SelectPath(Option<gimp_engine::PathId>),
+    SetPathVisible(gimp_engine::PathId, bool),
+    RenamePath(gimp_engine::PathId, String),
+    DuplicatePath(gimp_engine::PathId),
+    DeletePath(gimp_engine::PathId),
+    /// Edit > Fill Path (foreground colour) and Stroke Path (a line `width` pixels wide in the foreground colour), on the active layer.
+    FillPath(gimp_engine::PathId),
+    StrokePath(gimp_engine::PathId, u32),
     /// Edit > Copy / Cut: the selection (the whole layer without one) of the active layer goes to the clipboard.
     Copy,
     Cut,
@@ -417,6 +443,15 @@ impl Intent {
             Intent::DeleteChannel(_) => "delete-channel",
             Intent::RenameChannel(..) => "rename-channel",
             Intent::DuplicateChannel(_) => "duplicate-channel",
+            Intent::SelectionToPath => "selection-to-path",
+            Intent::PathToSelection(..) => "path-to-selection",
+            Intent::SelectPath(_) => "select-path",
+            Intent::SetPathVisible(..) => "set-path-visible",
+            Intent::RenamePath(..) => "rename-path",
+            Intent::DuplicatePath(_) => "duplicate-path",
+            Intent::DeletePath(_) => "delete-path",
+            Intent::FillPath(_) => "fill-path",
+            Intent::StrokePath(..) => "stroke-path",
             Intent::SelectEditTarget { .. } => "select-edit-target",
             Intent::Copy => "copy",
             Intent::Cut => "cut",
@@ -872,6 +907,7 @@ impl Session {
                 .collect(),
             quick_mask: info.quick_mask,
             quick_mask_inverted: info.quick_mask_inverted,
+            paths: info.paths.iter().map(|p| PathRow { id: p.id, name: p.name.clone(), visible: p.visible, active: info.active_path == Some(p.id), strokes: p.strokes.clone() }).collect(),
             revision: info.revision.0,
             can_undo: us.current > 0,
             dirty: info.is_dirty(),
@@ -1776,6 +1812,23 @@ impl Session {
             Intent::RenameChannel(channel, name) => self.host().edit("Rename Channel", Command::RenameChannel { doc, channel, name }),
             Intent::DuplicateChannel(channel) => self.host().edit("Duplicate Channel", Command::DuplicateChannel { doc, channel }),
             Intent::DeleteChannel(channel) => self.host().edit("Delete Channel", Command::DeleteChannel { doc, channel }),
+            Intent::SelectionToPath => self.host().edit("Selection to Path", Command::SelectionToPath { doc }),
+            Intent::PathToSelection(path, op) => self.host().edit("Path to Selection", Command::Select { doc, op, shape: SelectionShape::FromPath(path) }),
+            Intent::SelectPath(path) => sync(Command::SetActivePath { doc, path }),
+            Intent::SetPathVisible(path, visible) => self.host().edit("Path Visibility", Command::SetPathVisible { doc, path, visible }),
+            Intent::RenamePath(path, name) => self.host().edit("Rename Path", Command::RenamePath { doc, path, name }),
+            Intent::DuplicatePath(path) => self.host().edit("Duplicate Path", Command::DuplicatePath { doc, path }),
+            Intent::DeletePath(path) => self.host().edit("Delete Path", Command::DeletePath { doc, path }),
+            Intent::FillPath(path) => {
+                let Some(layer) = active else { return };
+                let color = self.host().foreground();
+                self.host().edit("Fill Path", Command::FillPath { doc, layer, path, color });
+            }
+            Intent::StrokePath(path, width) => {
+                let Some(layer) = active else { return };
+                let color = self.host().foreground();
+                self.host().edit("Stroke Path", Command::StrokePath { doc, layer, path, width, color });
+            }
             Intent::MaskToSelection(op) => {
                 let Some(layer) = active else { return };
                 self.host().edit("Mask to Selection", Command::Select { doc, op, shape: SelectionShape::FromLayerMask(layer) });

@@ -9,7 +9,7 @@ use std::sync::Arc;
 use crate::color::{BlendSpace, ColorSpace, PixelFormat};
 use crate::command::Value;
 use crate::geometry::{Point, Rect, Rgba, Size};
-use crate::ids::{ChannelId, DocId, EffectId, GuideId, HistoryId, LayerId, Revision};
+use crate::ids::{PathId, ChannelId, DocId, EffectId, GuideId, HistoryId, LayerId, Revision};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Default)]
 #[non_exhaustive]
@@ -55,6 +55,89 @@ pub struct ChannelInfo {
     pub visible: bool,
     /// `true`:顏色蓋在遮罩值低(未選取)的地方(Quick Mask 與存下來的選取範圍),`false`:蓋在遮罩值高的地方。
     pub show_masked: bool,
+}
+
+/// 貝茲筆劃的一個錨點與它的兩個控制柄(`GimpAnchor` 的 handle / anchor / handle 三元組),座標是影像座標。
+/// 沒有控制柄(直線)時控制柄與錨點同位置。
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct PathNode {
+    pub pos: (f32, f32),
+    pub handle_in: (f32, f32),
+    pub handle_out: (f32, f32),
+}
+
+impl PathNode {
+    /// 沒有控制柄的錨點。
+    pub fn corner(pos: (f32, f32)) -> Self {
+        PathNode { pos, handle_in: pos, handle_out: pos }
+    }
+}
+
+/// 一條貝茲筆劃(`GimpBezierStroke`);`closed` 時最後一個錨點接回第一個。
+#[derive(Clone, Debug, PartialEq)]
+pub struct PathStroke {
+    pub nodes: Vec<PathNode>,
+    pub closed: bool,
+}
+
+/// 曲線攤平容差(像素);cairo 的預設值。
+const FLATNESS: f32 = 0.1;
+
+fn mid(a: (f32, f32), b: (f32, f32)) -> (f32, f32) {
+    ((a.0 + b.0) / 2.0, (a.1 + b.1) / 2.0)
+}
+
+/// 兩個控制點到弦的距離都在容差內就當直線。
+fn flat_enough(p0: (f32, f32), c1: (f32, f32), c2: (f32, f32), p1: (f32, f32)) -> bool {
+    let (dx, dy) = (p1.0 - p0.0, p1.1 - p0.1);
+    let len = (dx * dx + dy * dy).sqrt();
+    let d = |c: (f32, f32)| {
+        if len < 1e-6 {
+            ((c.0 - p0.0).powi(2) + (c.1 - p0.1).powi(2)).sqrt()
+        } else {
+            ((c.0 - p0.0) * dy - (c.1 - p0.1) * dx).abs() / len
+        }
+    };
+    d(c1).max(d(c2)) <= FLATNESS
+}
+
+fn subdivide(p0: (f32, f32), c1: (f32, f32), c2: (f32, f32), p1: (f32, f32), depth: u32, out: &mut Vec<(f32, f32)>) {
+    if depth == 0 || flat_enough(p0, c1, c2, p1) {
+        out.push(p1);
+        return;
+    }
+    let (a, b, c) = (mid(p0, c1), mid(c1, c2), mid(c2, p1));
+    let (d, e) = (mid(a, b), mid(b, c));
+    let m = mid(d, e);
+    subdivide(p0, a, d, m, depth - 1, out);
+    subdivide(m, e, c, p1, depth - 1, out);
+}
+
+impl PathStroke {
+    /// 攤平成折線;封閉時最後一段接回第一個錨點(終點與起點重合,不重複列出)。
+    pub fn flatten(&self) -> Vec<(f32, f32)> {
+        let n = &self.nodes;
+        let mut out = Vec::new();
+        let Some(first) = n.first() else { return out };
+        out.push(first.pos);
+        for i in 0..n.len() - 1 + usize::from(self.closed && n.len() > 1) {
+            let (a, b) = (n[i], n[(i + 1) % n.len()]);
+            subdivide(a.pos, a.handle_out, b.handle_in, b.pos, 16, &mut out);
+        }
+        if self.closed && out.len() > 1 {
+            out.pop();
+        }
+        out
+    }
+}
+
+/// 一條路徑(`GimpPath`):若干筆劃。
+#[derive(Clone, Debug, PartialEq)]
+pub struct PathInfo {
+    pub id: PathId,
+    pub name: String,
+    pub visible: bool,
+    pub strokes: Vec<PathStroke>,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -123,6 +206,9 @@ pub struct DocumentInfo {
     pub quick_mask: bool,
     /// Quick Mask 標記的是被選取的區域(GIMP 的 `quick_mask_inverted`);預設標記被遮住(未選取)的區域。
     pub quick_mask_inverted: bool,
+    /// 路徑,依建立順序;`active_path` 是目前的路徑(路徑工具編輯它)。
+    pub paths: Vec<PathInfo>,
+    pub active_path: Option<PathId>,
     pub active_layer: Option<LayerId>,
     /// 選取範圍外框;`None` = 沒有選取。
     pub selection_bounds: Option<Rect>,

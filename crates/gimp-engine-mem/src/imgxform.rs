@@ -9,7 +9,8 @@
 //!   與 `app/core/gimpdrawable-transform.c` 的 `gimp_drawable_transform_rotate_point`:圖層翻轉、旋轉以圖層中心為軸,
 //!   不看選取;旋轉後的位移用 `RINT`(四捨六入五成雙)。
 //!
-//! 未對齊:取樣點、通道與路徑(我們沒有)。
+//! 路徑的錨點與控制柄跟著變換(`gimp_item_flip` / `gimp_item_rotate` 對路徑的結果),落在畫布外的保留。
+//! 未對齊:取樣點(我們沒有)。
 
 use std::sync::Arc;
 
@@ -61,6 +62,18 @@ impl ImageOp {
             ImageOp::Rot(Rotation::Cw90) => (y, h - 1 - x),
             ImageOp::Rot(Rotation::Ccw90) => (w - 1 - y, x),
             ImageOp::Rot(Rotation::Half) => (w - 1 - x, h - 1 - y),
+        }
+    }
+
+    /// 舊影像座標的一點(連續座標)變換後的位置。
+    fn map_point(self, size: Size, p: (f32, f32)) -> (f32, f32) {
+        let (w, h) = (size.w as f32, size.h as f32);
+        match self {
+            ImageOp::FlipH => (w - p.0, p.1),
+            ImageOp::FlipV => (p.0, h - p.1),
+            ImageOp::Rot(Rotation::Cw90) => (h - p.1, p.0),
+            ImageOp::Rot(Rotation::Ccw90) => (p.1, w - p.0),
+            ImageOp::Rot(Rotation::Half) => (w - p.0, h - p.1),
         }
     }
 
@@ -186,6 +199,7 @@ pub fn transform_image(work: &mut Work, op: ImageOp) -> Result<()> {
         })
     });
     map_guides(&mut work.state.guides, op, old);
+    crate::path::map_all(&mut work.state.paths, |p| op.map_point(old, p));
     if op.swaps_axes() {
         work.state.size = new;
         let r = &mut work.state.resolution;

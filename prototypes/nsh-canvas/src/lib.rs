@@ -18,7 +18,7 @@ use std::time::{Duration, Instant};
 
 use app_core::tool::action::clamp_pan;
 use app_core::tool::builtin::magnify::MAGNIFY;
-use app_core::tool::builtin::{bucket_fill, color_picker, crop_tool, flip_tool, free_select, magnify, move_tool, paint, select, transform_tool};
+use app_core::tool::builtin::{bucket_fill, color_picker, crop_tool, flip_tool, free_select, magnify, move_tool, paint, path_tool, select, transform_tool};
 use app_core::tool::{ToolId, ViewAction};
 use app_core::{Intent, LayerRow, Model, Scenario, Session, StabilizerKind, Tab, Viewport, Workspace, image_size_from_env};
 use icons::icon;
@@ -495,10 +495,10 @@ fn uses_color() -> bool {
 
 /// The tool each toolbox group last showed (index into its tools).
 #[derive(Clone, Default, PartialEq)]
-struct Recent([usize; 13]);
+struct Recent([usize; 14]);
 
 /// Toolbox groups: one button each, showing the tool used last; the property bar's first slot switches within a group.
-const GROUPS: [&[&str]; 13] = [
+const GROUPS: [&[&str]; 14] = [
     // Fixed shapes (rectangle, ellipse; later polygon and the like), then the region selects (wand, by colour; later others).
     &[select::RECT_SELECT, select::ELLIPSE_SELECT, free_select::FREE_SELECT],
     &[select::FUZZY_SELECT, select::BY_COLOR_SELECT],
@@ -511,6 +511,7 @@ const GROUPS: [&[&str]; 13] = [
     &[paint::PENCIL],
     &[paint::ERASER],
     &[bucket_fill::BUCKET_FILL],
+    &[path_tool::PATH],
     &[color_picker::COLOR_PICKER],
     &[magnify::MAGNIFY],
 ];
@@ -531,6 +532,7 @@ fn tool_icon(id: &str) -> &'static str {
         paint::PENCIL => "pencil",
         paint::ERASER => "eraser",
         bucket_fill::BUCKET_FILL => "bucket",
+        path_tool::PATH => "path",
         color_picker::COLOR_PICKER => "picker",
         _ => "zoom",
     }
@@ -1029,6 +1031,15 @@ fn publish_rubber() {
             OverlayShape::Handle { at, .. } | OverlayShape::Crosshair { at } => guides.handles.push([at.0, at.1]),
             OverlayShape::Shade { keep } => guides.shade = Some([keep.0 .0, keep.0 .1, keep.1 .0, keep.1 .1]),
             _ => {}
+        }
+    }
+    // The visible paths; the Paths tool draws the one it edits itself.
+    let editing = model().tool_id.as_ref().is_some_and(|t| t.0 == path_tool::PATH);
+    for p in model().paths.iter().filter(|p| p.visible && !(p.active && editing)) {
+        for stroke in &p.strokes {
+            let mut line: Vec<[f32; 2]> = stroke.flatten().into_iter().map(|p| [p.0, p.1]).collect();
+            line.extend(stroke.closed.then(|| line.first().copied()).flatten());
+            guides.lines.push(line);
         }
     }
     // The image's guides; the ones a drag holds are drawn from the drag's own overlay.
@@ -2378,6 +2389,80 @@ fn channel_row(item: ReadSignal<app_core::ChannelRow>, _index: ReadSignal<usize>
             button().accessibility_label("Channel menu").w(px(HIT)).h(px(FIELD_H)).flex_row().items_center().justify_center().bg(rgb(BTN)).child(icon("chevron", 16.0)),
             entries,
         ))
+}
+
+/// One path: the eye, its name (focusing it makes it the path the Paths tool edits; edit the name and press Enter to
+/// rename) and a menu with Path to Selection, Fill Path, Stroke Path, Duplicate and Delete.
+fn path_row(item: ReadSignal<app_core::PathRow>, _index: ReadSignal<usize>) -> impl IntoElement {
+    let id = item.get_untracked().id;
+    let to_selection = move |label: &str, op: app_core::SelectionOp| intent_entry(label, Intent::PathToSelection(id, op));
+    let entries = vec![
+        to_selection("Path to Selection", app_core::SelectionOp::Replace),
+        to_selection("Add to Selection", app_core::SelectionOp::Add),
+        to_selection("Subtract from Selection", app_core::SelectionOp::Subtract),
+        to_selection("Intersect with Selection", app_core::SelectionOp::Intersect),
+        Entry::Sep,
+        intent_entry("Fill Path", Intent::FillPath(id)),
+        entry("Stroke Path", move || dispatch(Intent::StrokePath(id, color_value("stroke", "width", 6.0) as u32))),
+        Entry::Sep,
+        intent_entry("Duplicate Path", Intent::DuplicatePath(id)),
+        intent_entry("Delete Path", Intent::DeletePath(id)),
+    ];
+    view()
+        .flex_row()
+        .items_center()
+        .gap(px(GAP))
+        .px(px(PAD))
+        .h(px(48.0))
+        .bg(move || rgb(if item.get().active { BTN_ON } else { PANEL }))
+        .child(
+            button()
+                .accessibility_label("Path visibility")
+                .w(px(HIT))
+                .h(px(FIELD_H))
+                .flex_row()
+                .items_center()
+                .justify_center()
+                .on_press(move || dispatch(Intent::SetPathVisible(id, !item.get().visible)))
+                .child(when(move || item.get().visible, || icon("eye", 20.0)))
+                .child(when(move || !item.get().visible, || icon("eye-off", 20.0))),
+        )
+        .child(
+            nsh_core::element::input()
+                .value(move || item.get().name)
+                .placeholder("Path name")
+                .on_submit(move |name: &str| dispatch(Intent::RenamePath(id, name.to_owned())))
+                .on_focus(move || {
+                    global::<ChooserOpen>().set(ChooserOpen(true));
+                    dispatch(Intent::SelectPath(Some(id)));
+                })
+                .on_blur(|| global::<ChooserOpen>().set(ChooserOpen(false)))
+                .flex_1()
+                .h(px(FIELD_H))
+                .px_2()
+                .bg(rgb(BTN))
+                .border_1()
+                .border_color(rgb(BORDER))
+                .text_color(rgb(TEXT)),
+        )
+        .child(native_dropdown(
+            button().accessibility_label("Path menu").w(px(HIT)).h(px(FIELD_H)).flex_row().items_center().justify_center().bg(rgb(BTN)).child(icon("chevron", 16.0)),
+            entries,
+        ))
+}
+
+/// The Paths section; it only exists while the document has paths.
+fn paths_section() -> impl IntoElement {
+    when(
+        || !no_document() && !model().paths.is_empty(),
+        || {
+            view()
+                .flex_col()
+                .child(hairline())
+                .child(section_header("Paths", 32))
+                .child(when(|| !folded(32), || view().flex_col().child(each(|| model().paths, |p: &app_core::PathRow| p.id.0, path_row))))
+        },
+    )
 }
 
 /// The Channels section; it only exists while the document has custom channels.
@@ -3811,6 +3896,16 @@ fn menu_bar() -> impl IntoElement {
                         entry("Stroke", || dispatch(Intent::StrokeSelection { width: color_value("stroke", "width", 6.0) as u32 })),
                     ],
                 ),
+                entry("Fill Path", || {
+                    if let Some(p) = model().paths.iter().find(|p| p.active) {
+                        dispatch(Intent::FillPath(p.id));
+                    }
+                }),
+                entry("Stroke Path", || {
+                    if let Some(p) = model().paths.iter().find(|p| p.active) {
+                        dispatch(Intent::StrokePath(p.id, color_value("stroke", "width", 6.0) as u32));
+                    }
+                }),
                 Entry::Sep,
                 entry("Settings…", || {
                     global::<LayoutDraft>().set(LayoutDraft::default());
@@ -3854,6 +3949,12 @@ fn menu_bar() -> impl IntoElement {
                 intent_entry("Floating selection to layer", Intent::FloatingToLayer),
                 Entry::Sep,
                 intent_entry("Save to Channel", Intent::SaveToChannel),
+                intent_entry("To Path", Intent::SelectionToPath),
+                entry("From Path", || {
+                    if let Some(p) = model().paths.iter().find(|p| p.active) {
+                        dispatch(Intent::PathToSelection(p.id, app_core::SelectionOp::Replace));
+                    }
+                }),
                 Entry::Sep,
                 check_entry("Toggle Quick Mask", || model().quick_mask, || dispatch(Intent::ToggleQuickMask)),
                 Entry::Sub(
@@ -4166,6 +4267,7 @@ pub fn App() -> impl IntoElement {
                     .child(view().flex_1().flex_col().min_h(px(0.0)).child(when(|| !folded(2), layers_panel)))
             }))
             .child(channels_section())
+            .child(paths_section())
             .child(when(|| global::<Chrome>().get().histogram, histogram_section))
             .child(when(|| global::<Chrome>().get().undo_history, history_section));
 
