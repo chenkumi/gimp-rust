@@ -7,8 +7,8 @@
 //! 未對齊:沒有字距調整(kerning,GIMP 預設也是關)、連字與複雜文字的塑形、雙向文字、標記(粗體、斜體、各段不同顏色)、
 //! 縮排、Fill 對齊(當作靠左)、固定框、描邊、微調(hinting);字型找不到時換成系統的 sans-serif,再不行就報錯。
 //! 改了文字圖層的像素(畫筆、濾鏡等)之後,圖層仍標著文字;下一次 `SetText` 會把像素重畫掉。
-//! XCF:文字參數存在自己的 parasite(`gimp-rust-text-layer`),不是 GIMP 的 `gimp-text-layer`(GimpConfig 序列化),所以
-//! GIMP 開啟時是一般點陣圖層,而 GIMP 存的文字圖層在這裡也是一般點陣圖層。
+//! XCF:文字參數存成 GIMP 的 `gimp-text-layer` parasite(格式與未保留的部分見 `gimptext.rs`),GIMP 開啟後仍可編輯;
+//! GIMP 存的文字圖層在這裡也是文字圖層(Pango 標記只取純文字)。舊版自己的 `gimp-rust-text-layer` 仍讀得進來。
 
 use std::sync::OnceLock;
 

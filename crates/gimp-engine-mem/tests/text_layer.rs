@@ -110,6 +110,10 @@ fn a_text_layer_keeps_its_text_through_xcf() {
     e.execute(Command::AddTextLayer { doc: d, text: params.clone(), at: Point { x: 5, y: 6 } }).expect("a system font is needed");
     let path = std::env::temp_dir().join(format!("gimp-rust-text-{}.xcf", std::process::id()));
     e.execute(Command::SaveDocument { doc: d, path: path.clone() }).unwrap();
+    // GIMP keeps text layers editable through its own parasite (`gimp-text-layer`, a GimpConfig text), not a private one.
+    let bytes = std::fs::read(&path).unwrap();
+    let has = |needle: &[u8]| bytes.windows(needle.len()).any(|w| w == needle);
+    assert!(has(b"gimp-text-layer") && has(b"(font-size-unit pixels)") && !has(b"gimp-rust-text-layer"));
     let e2 = MemEngine::new();
     let n = e2.execute(Command::OpenDocument { path: path.clone() }).unwrap().created_docs[0];
     let _ = std::fs::remove_file(&path);

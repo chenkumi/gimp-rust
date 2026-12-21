@@ -117,23 +117,12 @@ const MODES: [(BlendMode, u32, u32); 8] = [
 const COLOR_SPACE_PERCEPTUAL: i32 = 4;
 
 const GRID_PARASITE: &str = "gimp-image-grid";
-/// 文字圖層的文字參數:自己的 parasite(不是 GIMP 的 `gimp-text-layer`,那是 GimpConfig 序列化);GIMP 開啟時不認得它,
-/// 圖層就是一般的點陣圖層(像素照存)。
+/// 文字圖層的文字參數:GIMP 的 `gimp-text-layer`(GimpConfig 序列化,見 `gimptext.rs`),GIMP 開啟後仍是可編輯的文字圖層。
+const GIMP_TEXT_PARASITE: &str = "gimp-text-layer";
+/// `PROP_TEXT_LAYER_FLAGS`(`xcf-private.h`):GIMP 為文字圖層另存的旗標(1 = 不自動改名、2 = 已點陣化)。
+const PROP_TEXT_LAYER_FLAGS: u32 = 26;
+/// 舊版本自己用的 parasite;GIMP 不認得。只讀,不再寫。
 const TEXT_PARASITE: &str = "gimp-rust-text-layer";
-
-fn text_to_parasite(t: &gimp_engine::TextParams) -> String {
-    let esc = |s: &str| s.replace('\\', "\\\\").replace('\n', "\\n");
-    let justify = match t.justify {
-        gimp_engine::TextJustify::Left => "left",
-        gimp_engine::TextJustify::Right => "right",
-        gimp_engine::TextJustify::Center => "center",
-        gimp_engine::TextJustify::Fill => "fill",
-    };
-    format!(
-        "text={}\nfont={}\nsize={}\ncolor={},{},{},{}\nantialias={}\njustify={}\nline-spacing={}\nletter-spacing={}\n",
-        esc(&t.text), esc(&t.font), t.size, t.color.r, t.color.g, t.color.b, t.color.a, t.antialias, justify, t.line_spacing, t.letter_spacing
-    )
-}
 
 fn text_from_parasite(data: &str) -> Option<gimp_engine::TextParams> {
     let unesc = |s: &str| {
@@ -419,9 +408,10 @@ fn write_layer(o: &mut Out, l: &gimp_engine::LayerInfo, rgba: &PixelBuffer, mask
         o.prop(PROP_BLEND_SPACE, &COLOR_SPACE_PERCEPTUAL.to_be_bytes());
     }
     if let Some(t) = &l.text {
-        let data = text_to_parasite(t);
+        o.prop_u32(PROP_TEXT_LAYER_FLAGS, 0);
+        let data = crate::gimptext::to_config(t);
         let mut para = Out { b: Vec::new() };
-        para.string(TEXT_PARASITE);
+        para.string(GIMP_TEXT_PARASITE);
         para.u32(1);
         para.u32(data.len() as u32 + 1);
         para.b.extend_from_slice(data.as_bytes());
@@ -953,7 +943,7 @@ fn load(bytes: &[u8]) -> Result<LoadedImage> {
     let mut perceptual = false;
     for o in layer_offsets {
         r.seek(o)?;
-        let (layer, p, path) = read_layer(&mut r, &head, props.compression)?;
+        let (layer, p, path) = read_layer(&mut r, &head, props.compression, props.resolution.map_or(72.0, |res| res.y as f32))?;
         perceptual |= p;
         // 檔案是前序:群組一定在它的子層前面。`PROP_ITEM_PATH` 的最後一個索引是它在同層的位置,前面的是各層祖先。
         let mut list: &mut Vec<LoadedLayer> = &mut layers;
@@ -1136,7 +1126,7 @@ fn read_image_props(r: &mut In, head: &Header) -> Result<ImageProps> {
 
 /// `xcf_load_layer`:回傳圖層與它是否用感知混合空間。
 /// 回傳圖層、是否用感知混合空間,以及 `PROP_ITEM_PATH`(最上層的圖層沒有)。群組只讀屬性,像素是子層的合成結果,不看。
-fn read_layer(r: &mut In, head: &Header, compression: u8) -> Result<(LoadedLayer, bool, Vec<u32>)> {
+fn read_layer(r: &mut In, head: &Header, compression: u8, dpi_y: f32) -> Result<(LoadedLayer, bool, Vec<u32>)> {
     let (w, h, kind) = (r.u32()?, r.u32()?, r.u32()?);
     let name = r.string()?;
     if kind > 3 {
@@ -1181,7 +1171,10 @@ fn read_layer(r: &mut In, head: &Header, compression: u8) -> Result<(LoadedLayer
                     let _flags = r.u32()?;
                     let n = r.u32()? as usize;
                     let data = r.take(n)?;
-                    if name == TEXT_PARASITE {
+                    let body = data.strip_suffix(&[0]).unwrap_or(data);
+                    if name == GIMP_TEXT_PARASITE {
+                        text = crate::gimptext::from_config(body, dpi_y);
+                    } else if name == TEXT_PARASITE && text.is_none() {
                         text = text_from_parasite(&String::from_utf8_lossy(data.strip_suffix(&[0]).unwrap_or(data)));
                     }
                 }

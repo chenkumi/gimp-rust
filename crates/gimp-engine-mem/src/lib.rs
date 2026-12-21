@@ -23,6 +23,7 @@ mod crop;
 mod imgxform;
 mod colorprocs;
 mod gegl_random;
+mod gimptext;
 mod c2g;
 mod channel;
 mod path;

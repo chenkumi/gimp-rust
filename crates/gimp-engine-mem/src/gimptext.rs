@@ -1,0 +1,355 @@
+//! `gimp-text-layer` parasite:GIMP 文字圖層的文字參數(`GimpText` 的 GimpConfig 序列化)。
+//!
+//! 對照 GIMP(GPL-3.0-or-later):`app/text/gimptext-parasite.c`(`gimp_text_to_parasite` / `gimp_text_from_parasite`)、
+//! `app/text/gimptext.c`(屬性與預設值)、`app/text/gimpfont.c`、`libgimpconfig/gimpconfig-serialize.c` / `gimpscanner.c`
+//! (字串轉義、顏色格式)。格式是一串 `(屬性 值…)`,屬性缺漏時 GIMP 用預設值,所以寫出時只寫這裡有的欄位。
+//!
+//! 寫出(GIMP 讀得進來的最小集合):`text`、`font`(`(font "GimpFont" "名稱")`,GIMP 讀到字串就當舊式的字型名稱去比對)、
+//! `font-size`(像素)、`font-size-unit pixels`、`antialias`、`color`(用 `gimp_scanner_parse_color` 仍接受的 `color-rgba` 舊格式)、
+//! `justify`、`line-spacing`、`letter-spacing`。
+//!
+//! 讀入(GIMP 寫的檔):上列欄位;`markup`(Pango 標記)只取純文字,粗體、斜體、字級等標記**不保留**;`font` 是物件格式時取
+//! `family`(沒有就取 `fullname`);`font-size-unit` 不是像素時依影像解析度換成像素;`color` 認得新格式
+//! (`(color "R'G'B'A float" 16 "…" 0)` 與 u8、u16、double 變體、線性的 `RGBA`)與舊的 `color-rgb(a)`。
+//! 未對齊:縮排(`indent`)、字距調整(`kerning`)、提示、語言、文字方向、文字框(`box-*`)、外框(`outline*`)、
+//! 變形矩陣與偏移都忽略;GIMP 開檔後文字圖層的像素沿用檔案裡的,改文字時才用這裡的字型重排。
+
+use gimp_engine::{Rgba, TextJustify, TextParams};
+
+#[derive(Debug, PartialEq)]
+enum Node {
+    List(Vec<Node>),
+    /// 帶引號的字串(位元組:顏色資料可能不是 UTF-8)。
+    Str(Vec<u8>),
+    /// 不帶引號的記號(數字、`yes`、`pixels`、屬性名稱)。
+    Atom(String),
+}
+
+fn parse(data: &[u8]) -> Vec<Node> {
+    fn nodes(d: &[u8], i: &mut usize, nested: bool) -> Vec<Node> {
+        let mut out = Vec::new();
+        while *i < d.len() {
+            match d[*i] {
+                b'(' => {
+                    *i += 1;
+                    out.push(Node::List(nodes(d, i, true)));
+                }
+                b')' => {
+                    *i += 1;
+                    if nested {
+                        return out;
+                    }
+                }
+                b'"' => {
+                    *i += 1;
+                    let mut s = Vec::new();
+                    while *i < d.len() && d[*i] != b'"' {
+                        if d[*i] == b'\\' && *i + 1 < d.len() {
+                            *i += 1;
+                            match d[*i] {
+                                b'n' => s.push(b'\n'),
+                                b't' => s.push(b'\t'),
+                                b'r' => s.push(b'\r'),
+                                b'b' => s.push(8),
+                                b'f' => s.push(12),
+                                // 八進位(`gimp_config_writer_data`):最多三位。
+                                b'0'..=b'7' => {
+                                    let mut v = 0u32;
+                                    let mut n = 0;
+                                    while n < 3 && *i < d.len() && (b'0'..=b'7').contains(&d[*i]) {
+                                        v = v * 8 + (d[*i] - b'0') as u32;
+                                        *i += 1;
+                                        n += 1;
+                                    }
+                                    s.push(v as u8);
+                                    continue;
+                                }
+                                c => s.push(c),
+                            }
+                        } else {
+                            s.push(d[*i]);
+                        }
+                        *i += 1;
+                    }
+                    *i += 1;
+                    out.push(Node::Str(s));
+                }
+                c if c.is_ascii_whitespace() => *i += 1,
+                _ => {
+                    let start = *i;
+                    while *i < d.len() && !d[*i].is_ascii_whitespace() && !matches!(d[*i], b'(' | b')' | b'"') {
+                        *i += 1;
+                    }
+                    out.push(Node::Atom(String::from_utf8_lossy(&d[start..*i]).into_owned()));
+                }
+            }
+        }
+        out
+    }
+    nodes(data, &mut 0, false)
+}
+
+fn escape(s: &str) -> String {
+    let mut out = String::from("\"");
+    for c in s.chars() {
+        match c {
+            '\u{8}' => out.push_str("\\b"),
+            '\u{c}' => out.push_str("\\f"),
+            '\n' => out.push_str("\\n"),
+            '\r' => out.push_str("\\r"),
+            '\t' => out.push_str("\\t"),
+            '\\' => out.push_str("\\\\"),
+            '"' => out.push_str("\\\""),
+            c if (c as u32) < 0x20 => out.push_str(&format!("\\{:o}", c as u32)),
+            c => out.push(c),
+        }
+    }
+    out.push('"');
+    out
+}
+
+/// `gimp_text_to_parasite` 的內容(不含結尾的 NUL)。
+pub(crate) fn to_config(t: &TextParams) -> String {
+    let justify = match t.justify {
+        TextJustify::Left => "left",
+        TextJustify::Right => "right",
+        TextJustify::Center => "center",
+        TextJustify::Fill => "fill",
+    };
+    let mut s = format!(
+        "(text {})\n(font \"GimpFont\" {})\n(font-size {})\n(font-size-unit pixels)\n(antialias {})\n(color (color-rgba {} {} {} {}))\n(justify {})\n",
+        escape(&t.text),
+        escape(&t.font),
+        t.size as f64,
+        if t.antialias { "yes" } else { "no" },
+        t.color.r as f64,
+        t.color.g as f64,
+        t.color.b as f64,
+        t.color.a as f64,
+        justify
+    );
+    if t.line_spacing != 0.0 {
+        s.push_str(&format!("(line-spacing {})\n", t.line_spacing as f64));
+    }
+    if t.letter_spacing != 0.0 {
+        s.push_str(&format!("(letter-spacing {})\n", t.letter_spacing as f64));
+    }
+    s
+}
+
+fn atom(n: &Node) -> Option<&str> {
+    match n {
+        Node::Atom(a) => Some(a),
+        _ => None,
+    }
+}
+
+fn string(n: &Node) -> Option<String> {
+    match n {
+        Node::Str(s) => Some(String::from_utf8_lossy(s).into_owned()),
+        _ => None,
+    }
+}
+
+fn number(n: &Node) -> Option<f64> {
+    atom(n)?.parse().ok()
+}
+
+/// Pango 標記 → 純文字:去掉標籤,還原五個實體。
+fn strip_markup(m: &str) -> String {
+    let mut out = String::new();
+    let mut in_tag = false;
+    for c in m.chars() {
+        match c {
+            '<' => in_tag = true,
+            '>' if in_tag => in_tag = false,
+            c if !in_tag => out.push(c),
+            _ => {}
+        }
+    }
+    out.replace("&lt;", "<").replace("&gt;", ">").replace("&quot;", "\"").replace("&apos;", "'").replace("&amp;", "&")
+}
+
+fn font_name(items: &[Node]) -> Option<String> {
+    let mut rest = items.iter().skip(1).peekable();
+    // `"GimpFont"` 是型別名稱。
+    if matches!(rest.peek(), Some(Node::Str(s)) if s == b"GimpFont") {
+        rest.next();
+    }
+    if let Some(n) = rest.peek().and_then(|n| string(n)) {
+        return Some(n);
+    }
+    let sub = |key: &str| {
+        items.iter().find_map(|n| match n {
+            Node::List(l) if l.first().and_then(atom) == Some(key) => l.get(1).and_then(string),
+            _ => None,
+        })
+    };
+    sub("family").or_else(|| sub("fullname"))
+}
+
+fn color(items: &[Node]) -> Option<Rgba> {
+    let Some(Node::List(c)) = items.get(1) else { return None };
+    match c.first().and_then(atom)? {
+        "color-rgb" | "color-rgba" => {
+            let v: Vec<f32> = c[1..].iter().filter_map(number).map(|v| v as f32).collect();
+            (v.len() >= 3).then(|| Rgba { r: v[0], g: v[1], b: v[2], a: v.get(3).copied().unwrap_or(1.0) })
+        }
+        "color" => {
+            // (color "編碼" 位元組數 "資料" 描述檔長度 ["描述檔"])
+            let encoding = string(c.get(1)?)?;
+            let Node::Str(data) = c.get(3)? else { return None };
+            let (model, ty) = encoding.split_once(' ')?;
+            let (linear, alpha) = match model {
+                "R'G'B'A" | "R~G~B~A" => (false, true),
+                "R'G'B'" | "R~G~B~" => (false, false),
+                "RGBA" => (true, true),
+                "RGB" => (true, false),
+                _ => return None,
+            };
+            let n = if alpha { 4 } else { 3 };
+            let size = match ty {
+                "u8" => 1,
+                "u16" => 2,
+                "float" => 4,
+                "double" => 8,
+                _ => return None,
+            };
+            if data.len() < n * size {
+                return None;
+            }
+            let comp = |i: usize| -> f32 {
+                let b = &data[i * size..(i + 1) * size];
+                match ty {
+                    "u8" => b[0] as f32 / 255.0,
+                    "u16" => u16::from_le_bytes([b[0], b[1]]) as f32 / 65535.0,
+                    "float" => f32::from_le_bytes([b[0], b[1], b[2], b[3]]),
+                    _ => f64::from_le_bytes(b.try_into().unwrap()) as f32,
+                }
+            };
+            let enc = |v: f32| if linear { crate::colorprocs::oetf(v) } else { v };
+            Some(Rgba { r: enc(comp(0)), g: enc(comp(1)), b: enc(comp(2)), a: if alpha { comp(3) } else { 1.0 } })
+        }
+        _ => None,
+    }
+}
+
+/// `gimp_text_from_parasite`。`dpi_y` 用來把非像素的字級單位換成像素。沒有 `text` 也沒有 `markup` 時是 `None`。
+pub(crate) fn from_config(data: &[u8], dpi_y: f32) -> Option<TextParams> {
+    let mut t = TextParams::default();
+    let (mut text, mut markup) = (None, None);
+    let mut unit_scale = 1.0f32;
+    for node in parse(data) {
+        let Node::List(items) = node else { continue };
+        let Some(name) = items.first().and_then(atom) else { continue };
+        let value = items.get(1);
+        match name {
+            "text" => text = value.and_then(string),
+            "markup" => markup = value.and_then(string),
+            "font" => {
+                if let Some(f) = font_name(&items) {
+                    t.font = f;
+                }
+            }
+            "font-size" => {
+                if let Some(v) = value.and_then(number) {
+                    t.size = v as f32;
+                }
+            }
+            "font-size-unit" => {
+                unit_scale = match value.and_then(atom) {
+                    Some("points") => dpi_y / 72.0,
+                    Some("inches") => dpi_y,
+                    Some("millimeters") => dpi_y / 25.4,
+                    Some("picas") => dpi_y / 6.0,
+                    _ => 1.0,
+                }
+            }
+            "antialias" => t.antialias = value.and_then(atom) == Some("yes"),
+            "justify" => {
+                t.justify = match value.and_then(atom) {
+                    Some("right") => TextJustify::Right,
+                    Some("center") => TextJustify::Center,
+                    Some("fill") => TextJustify::Fill,
+                    _ => TextJustify::Left,
+                }
+            }
+            "line-spacing" => t.line_spacing = value.and_then(number).unwrap_or(0.0) as f32,
+            "letter-spacing" => t.letter_spacing = value.and_then(number).unwrap_or(0.0) as f32,
+            "color" => {
+                if let Some(c) = color(&items) {
+                    t.color = c;
+                }
+            }
+            _ => {}
+        }
+    }
+    t.size *= unit_scale;
+    t.text = text.or_else(|| markup.as_deref().map(strip_markup))?;
+    Some(t)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn sample() -> TextParams {
+        TextParams {
+            text: "Hello \"quoted\"\nsecond \\ line 中文".into(),
+            font: "Sans-serif".into(),
+            size: 31.5,
+            color: Rgba { r: 0.25, g: 0.5, b: 0.75, a: 0.5 },
+            antialias: false,
+            justify: TextJustify::Center,
+            line_spacing: 2.5,
+            letter_spacing: -1.0,
+        }
+    }
+
+    #[test]
+    fn what_we_write_is_what_we_read_and_has_gimps_property_names() {
+        let t = sample();
+        let s = to_config(&t);
+        assert!(s.starts_with("(text \"Hello \\\"quoted\\\"\\nsecond \\\\ line 中文\")\n(font \"GimpFont\" \"Sans-serif\")\n(font-size 31.5)\n(font-size-unit pixels)\n(antialias no)\n"), "{s}");
+        assert_eq!(from_config(s.as_bytes(), 96.0), Some(t));
+        // 預設值的間距不寫。
+        assert!(!to_config(&TextParams { text: "a".into(), ..TextParams::default() }).contains("spacing"));
+    }
+
+    #[test]
+    fn a_file_written_by_gimp_with_markup_object_font_points_and_a_binary_color_is_understood() {
+        // 紅色 R'G'B'A float(1, 0, 0, 1)的資料:`gimp_config_writer_data` 把非英文字母的位元組寫成 `\八進位`。
+        let red: Vec<u8> = [1.0f32, 0.0, 0.0, 1.0].iter().flat_map(|v| v.to_le_bytes()).collect();
+        let data: String = red.iter().map(|&b| if b.is_ascii_alphabetic() { (b as char).to_string() } else { format!("\\{b:o}") }).collect();
+        let src = format!(
+            "(markup \"<markup>Hi <b>there</b> &amp; &lt;you&gt;</markup>\")\n(font \"GimpFont\" (fonthash \"abc\") (fullname \"DejaVu Sans Bold\") (family \"DejaVu Sans\") (style \"Bold\"))\n(font-size 12.0)\n(font-size-unit points)\n(antialias yes)\n(color (color \"R'G'B'A float\" 16 \"{data}\" 0))\n(justify right)\n(box-mode dynamic)\n(unknown-thing (nested 1 2))\n"
+        );
+        let t = from_config(src.as_bytes(), 144.0).unwrap();
+        assert_eq!(t.text, "Hi there & <you>");
+        assert_eq!(t.font, "DejaVu Sans");
+        assert!((t.size - 24.0).abs() < 1e-4, "12 pt at 144 dpi is 24 px: {}", t.size);
+        assert_eq!((t.color.r, t.color.g, t.color.b, t.color.a), (1.0, 0.0, 0.0, 1.0));
+        assert_eq!(t.justify, TextJustify::Right);
+        assert!(t.antialias);
+    }
+
+    #[test]
+    fn legacy_colors_linear_colors_and_u8_colors() {
+        let legacy = from_config(b"(text \"a\")\n(color (color-rgb 0.1 0.2 0.3))\n", 72.0).unwrap();
+        assert_eq!((legacy.color.r, legacy.color.g, legacy.color.b, legacy.color.a), (0.1, 0.2, 0.3, 1.0));
+        let u8c = from_config(b"(text \"a\")\n(color (color \"R'G'B'A u8\" 4 \"\\377\\0\\0\\377\" 0))\n", 72.0).unwrap();
+        assert_eq!((u8c.color.r, u8c.color.g, u8c.color.a), (1.0, 0.0, 1.0));
+        // 線性 0.5 → sRGB 編碼約 0.735。
+        let half: Vec<u8> = [0.5f32, 0.5, 0.5, 1.0].iter().flat_map(|v| v.to_le_bytes()).collect();
+        let lin: String = half.iter().map(|&b| if b.is_ascii_alphabetic() { (b as char).to_string() } else { format!("\\{b:o}") }).collect();
+        let l = from_config(format!("(text \"a\")\n(color (color \"RGBA float\" 16 \"{lin}\" 0))\n").as_bytes(), 72.0).unwrap();
+        assert!((l.color.r - 0.735).abs() < 0.001, "{}", l.color.r);
+    }
+
+    #[test]
+    fn a_parasite_without_text_is_not_a_text_layer_and_an_old_style_font_string_works() {
+        assert_eq!(from_config(b"(font-size 10.0)\n", 72.0), None);
+        let t = from_config(b"(text \"x\")\n(font \"Arial Bold\")\n", 72.0).unwrap();
+        assert_eq!(t.font, "Arial Bold");
+    }
+}
