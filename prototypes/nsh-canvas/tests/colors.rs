@@ -65,6 +65,20 @@ fn colors_menu_applies_filters_as_undoable_tasks() {
         app.wait_for_gone("Apply", Duration::from_secs(5)).unwrap();
     }
 
+    // Hue-Saturation:先選色域(Red),滑桿改的是那個色域,Apply 把七個色域一起送出。
+    app.press("Colors").unwrap();
+    app.press("Hue-Saturation").unwrap();
+    app.press("Range").unwrap();
+    app.press("Red").unwrap();
+    app.wait_for_gone("Magenta", Duration::from_secs(5)).unwrap();
+    app.press("Colors").unwrap();
+    app.press("Hue-Saturation").unwrap();
+    app.clear("role:spinbutton >> nth=0").unwrap();
+    app.type_text("role:spinbutton >> nth=0", "30").unwrap();
+    app.press("Apply").unwrap();
+    wait(&mut app, "hue-saturation applied", || undo().is_some_and(|l| l.contains("gimp:hue-saturation")));
+    app.wait_for_gone("Apply", Duration::from_secs(5)).unwrap();
+
     // Auto › Equalize(沒有選項,直接套用)。
     app.press("Colors").unwrap();
     app.press("Auto").unwrap();

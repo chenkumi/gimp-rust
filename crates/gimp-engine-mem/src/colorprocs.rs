@@ -13,13 +13,12 @@
 //! 未對齊:
 //! - 數值參數用對話框的單位(Threshold 0–255、Brightness/Contrast -127–127、Hue -180–180、Saturation/Lightness -100–100),
 //!   GIMP 的運算內部是 0–1;換算寫在各程序裡。
-//! - Hue-Saturation 的六個色域各自的調整用 `hue-N` / `saturation-N` / `lightness-N`(N = 1–6,紅黃綠青藍洋紅),
-//!   介面是平的滑桿,不是 GIMP 的「選色域再調」。
+//! - Hue-Saturation 的六個色域各自的調整用 `hue-N` / `saturation-N` / `lightness-N`(N = 1–6,紅黃綠青藍洋紅);
+//!   介面像 GIMP:先選色域(Master 或六色之一),滑桿改的就是那個色域。
 //! - GEGL 的 `gegl:` 程序(Saturation、Sepia、Alien Map、Hue-Chroma、Stretch Contrast HSV、Color Enhance、Color Rotate、
 //!   Color Exchange、Clip RGB、Reinhard 2005、Dither)依 `D:\GitHub\gegl\operations` 的公式,White Balance 依
-//!   `gimp_levels_config_stretch`;Color to Grayscale 在 `c2g.rs`,亂數在 `gegl_random.rs`。沒做的:Fattal 2002、Mantiuk 2006、Stress、
-//!   Dither 的 Blue Noise 系列。GIMP 3 的選單沒有 Normalize(它是 Stretch Contrast)。
-//!   Curves 的控制點固定在 x = 0、¼、½、¾、1。
+//!   `gimp_levels_config_stretch`;Color to Grayscale 在 `c2g.rs`,亂數在 `gegl_random.rs`。沒做的:Fattal 2002、Mantiuk 2006、Stress。GIMP 3 的選單沒有 Normalize(它是 Stretch Contrast)。
+//!   Curves 的控制點最多 16 個;選單介面只放預設五個點的高度(x 固定在 0、¼、½、¾、1),沒有曲線編輯器。
 //! - Levels 只開放主控通道(輸入上下限、Gamma、輸出上下限、兩個 Clamp);紅綠藍 Alpha 各自的通道與直方圖、自動色階沒有做。
 //! - Colorize 保留 GIMP 的老行為:在線性值上算亮度,卻把非線性的 HSL 轉換結果直接當線性值寫回(原始碼註解自己承認)。
 //! - 單位換算與取整:8 位元存回時四捨五入(GIMP 經 float 再轉 u8,同樣是最近值)。
@@ -809,7 +808,7 @@ struct Dither {
 }
 
 fn dither_info() -> ProcedureInfo {
-    // method:0 None、1 Floyd-Steinberg、2 Bayer、3 Arithmetic Add、4 Arithmetic Add (covariant)、5 Arithmetic XOR、6 Arithmetic XOR (covariant)、7 Random、8 Random (covariant)
+    // method:0 None、1 Floyd-Steinberg、2 Bayer、3 Arithmetic Add、4 Arithmetic Add (covariant)、5 Arithmetic XOR、6 Arithmetic XOR (covariant)、7 Random、8 Random (covariant)、9 Blue Noise、10 Blue Noise (covariant)
     let mut i = info(
         "gegl:dither",
         "Dither",
@@ -818,7 +817,7 @@ fn dither_info() -> ProcedureInfo {
             int_param("green-levels", "Green levels", 6, (2.0, 65536.0)),
             int_param("blue-levels", "Blue levels", 6, (2.0, 65536.0)),
             int_param("alpha-levels", "Alpha levels", 256, (2.0, 65536.0)),
-            int_param("method", "Dithering method", 1, (0.0, 8.0)),
+            int_param("method", "Dithering method", 1, (0.0, 10.0)),
             int_param("seed", "Random seed", 0, (0.0, 999_999.0)),
         ],
     );
@@ -838,6 +837,10 @@ fn dither_channel(value: f64, levels: u32) -> u16 {
     let clamped = value.clamp(0.0, 65535.0);
     dither_quantize((clamped + 0.5 * 65536.0 / levels as f64) as u32, levels) as u16
 }
+
+/// `blue-noise-data.inc`(GEGL,來源是 momentsingraphics.de 預先產生的 256_256/LDR_LL1_1-4.png,公有領域):4 張 256 × 256 的表,
+/// 依序排成 4 × 65536 個位元組。
+static BLUE_NOISE: &[u8; 4 * 65536] = include_bytes!("blue_noise.bin");
 
 /// 對 u16 的 RGBA(長度 w·h·4)就地抖動。座標用圖層內座標(GEGL 用緩衝區座標,圖層偏移在這裡不影響圖樣的相位,
 /// 與 GIMP 的差別只在圖層原點不是 8 的倍數時)。
@@ -888,12 +891,17 @@ fn dither_pixels(px: &mut [u16], w: usize, h: usize, levels: [u32; 4], method: i
                         let i = (y * w + x) * 4 + ch;
                         let (u, v) = (x as i64, y as i64);
                         // GEGL 的 `covariant = covariant ? 0 : 1`:非 covariant 的方法才每個通道各偏移一個量,covariant 的四個通道用同一個值。
-                        let per_channel = !matches!(method, 4 | 6 | 8) as i64;
+                        let per_channel = !matches!(method, 4 | 6 | 8 | 10) as i64;
                         let offset = match method {
                             2 => (BAYER_8X8[(y & 7) * 8 + (x & 7)] - 32.0) * 65536.0 / 65.0 / levels[ch] as f64,
                             3 | 4 => {
                                 let mask = (((u + ch as i64 * per_channel * 67) + v * 236) * 119) & 255;
                                 (mask as f64 - 128.0) * 65536.0 / 256.0 / levels[ch] as f64
+                            }
+                            9 | 10 => {
+                                // `process_row_blue_noise`:256 × 256 的表,每個通道一張(covariant 時四個通道都用第 0 張)。
+                                let n = BLUE_NOISE[ch * per_channel as usize * 65536 + (y & 255) * 256 + (x & 255)] as f64;
+                                (n - 128.0) * 65536.0 / 257.0 / levels[ch] as f64
                             }
                             7 | 8 => {
                                 // `REDUCE_16B (random) − (1 << 15)`:無號運算,結果落在 [−98304, 32767](GEGL 的不對稱,照搬)。
@@ -913,7 +921,7 @@ fn dither_pixels(px: &mut [u16], w: usize, h: usize, levels: [u32; 4], method: i
     }
 }
 
-/// `gegl:dither`:把每個通道量化成指定的階數。未對齊:沒有 Blue Noise 系列(要 256×256 的雜訊表)。紅綠藍都是 2 階且有抖動時,GEGL 在線性值上量化,其餘在非線性值上。
+/// `gegl:dither`:把每個通道量化成指定的階數。紅綠藍都是 2 階且有抖動時,GEGL 在線性值上量化,其餘在非線性值上。
 impl Procedure for Dither {
     fn info(&self) -> &ProcedureInfo {
         &self.info
@@ -1050,15 +1058,47 @@ fn hue_chroma(args: &Args) -> PixelFn {
     })
 }
 
-/// 曲線的固定控制點 x(0、¼、½、¾、1);GIMP 的曲線可有任意多個點,這裡的介面用五個固定的 x(見 `curves`)。
+/// 曲線的預設控制點 x(0、¼、½、¾、1)。每條曲線最多 `CURVE_MAX_POINTS` 個點:`{key}-n` 是點數,`{key}-x{i}` / `{key}-y{i}` 是第 i 點
+/// (x 不必排序,算之前會依 x 排序)。預設五個點在對角線上;點數不是 5 時要自己給 x。
 const CURVE_X: [f64; 5] = [0.0, 0.25, 0.5, 0.75, 1.0];
+const CURVE_MAX_POINTS: usize = 16;
 const CURVE_CHANNELS: [(&str, &str); 5] = [("value", "Value"), ("red", "Red"), ("green", "Green"), ("blue", "Blue"), ("alpha", "Alpha")];
 
 fn curve_params() -> Vec<ParamSpec> {
+    let default = |i: usize| CURVE_X.get(i).copied().unwrap_or(1.0);
     CURVE_CHANNELS
         .iter()
-        .flat_map(|(key, label)| (0..5).map(move |i| float_param(&format!("{key}-y{i}"), &format!("{label} curve at {}", CURVE_X[i]), CURVE_X[i], (0.0, 1.0))))
+        .flat_map(|(key, label)| {
+            let n = int_param(&format!("{key}-n"), &format!("{label} curve points"), 5, (2.0, CURVE_MAX_POINTS as f64));
+            let xy = (0..CURVE_MAX_POINTS).flat_map(move |i| {
+                [
+                    float_param(&format!("{key}-x{i}"), &format!("{label} point {i} x"), default(i), (0.0, 1.0)),
+                    float_param(&format!("{key}-y{i}"), &format!("{label} point {i} y"), default(i), (0.0, 1.0)),
+                ]
+            });
+            std::iter::once(n).chain(xy)
+        })
         .collect()
+}
+
+/// 一條曲線的控制點:依 x 排序、x 相同的留後面那個(GIMP 的曲線不允許同一個 x 兩點)。
+fn curve_points(args: &Args, key: &str) -> Vec<(f64, f64)> {
+    let n = (arg(args, &format!("{key}-n"), 5.0).round() as usize).clamp(2, CURVE_MAX_POINTS);
+    let mut pts: Vec<(f64, f64)> = (0..n)
+        .map(|i| {
+            let d = CURVE_X.get(i).copied().unwrap_or(1.0);
+            (arg(args, &format!("{key}-x{i}"), d).clamp(0.0, 1.0), arg(args, &format!("{key}-y{i}"), d).clamp(0.0, 1.0))
+        })
+        .collect();
+    pts.sort_by(|a, b| a.0.total_cmp(&b.0));
+    pts.dedup_by(|later, earlier| {
+        let same = later.0 == earlier.0;
+        if same {
+            *earlier = *later;
+        }
+        same
+    });
+    pts
 }
 
 /// `gimp_curve_calculate`(`app/core/gimpcurve.c`,平滑曲線):每兩個控制點之間一段三次貝茲,內側控制點的 x 固定在三分點,
@@ -1131,17 +1171,14 @@ fn curve_map(samples: &[f64], v: f32) -> f32 {
 
 /// `gimp:curves`(`gimpoperationcurves.c`、`gimpcurve-map.c`):五條曲線(Value、Red、Green、Blue、Alpha),
 /// 非線性值上算。全不是恆等曲線時 `dest = value(red(v))`、Alpha 走自己的曲線;只動 Value 時 Alpha 不變(同 `CURVE_COLORS`)。
-/// 未對齊:控制點固定在 x = 0、¼、½、¾、1(介面只有這五個高度),沒有角點型控制點與自由繪製曲線。
+/// 控制點可有 2–16 個(`curve_points`)。未對齊:沒有角點型控制點與自由繪製曲線;GIMP 的 `GimpCurve` 沒有點數上限,這裡是 16。
 fn curves(args: &Args) -> PixelFn {
     let table: Vec<Vec<f64>> = CURVE_CHANNELS
         .iter()
-        .map(|(key, _)| {
-            let pts: Vec<(f64, f64)> = (0..5).map(|i| (CURVE_X[i], arg(args, &format!("{key}-y{i}"), CURVE_X[i]).clamp(0.0, 1.0))).collect();
-            curve_samples(&pts)
-        })
+        .map(|(key, _)| curve_samples(&curve_points(args, key)))
         .collect();
     // `curve->identity`:控制點都在預設位置(對角線)的曲線不動值,只夾到 0..1。
-    let identity: Vec<bool> = CURVE_CHANNELS.iter().map(|(key, _)| (0..5).all(|i| arg(args, &format!("{key}-y{i}"), CURVE_X[i]) == CURVE_X[i])).collect();
+    let identity: Vec<bool> = CURVE_CHANNELS.iter().map(|(key, _)| curve_points(args, key).iter().all(|&(x, y)| x == y)).collect();
     Box::new(move |p| {
         let m = |c: usize, v: f32| if identity[c] { v.clamp(0.0, 1.0) } else { curve_map(&table[c], v) };
         [m(0, m(1, p[0])), m(0, m(2, p[1])), m(0, m(3, p[2])), if identity[4] { p[3] } else { curve_map(&table[4], p[3]) }]
@@ -1668,6 +1705,23 @@ mod tests {
     }
 
     #[test]
+    fn curves_take_any_number_of_points_in_any_order() {
+        // Three points (the third given first): (0,0), (0.2, 0.6), (1,1). The sample at 0.2 hits the point.
+        let f = curves(&args(&[("value-n", 3.0), ("value-x0", 1.0), ("value-y0", 1.0), ("value-x1", 0.0), ("value-y1", 0.0), ("value-x2", 0.2), ("value-y2", 0.6)]));
+        assert!((f([0.2, 0.2, 0.2, 1.0])[0] - 0.6).abs() < 0.005, "{}", f([0.2, 0.2, 0.2, 1.0])[0]);
+        assert_eq!(f([0.0, 0.0, 0.0, 1.0])[0], 0.0);
+        assert_eq!(f([1.0, 1.0, 1.0, 1.0])[0], 1.0);
+        // Two points on the diagonal are the identity (a clamp only); a second point at the same x replaces the first.
+        let id = curves(&args(&[("value-n", 2.0), ("value-x0", 0.0), ("value-y0", 0.0), ("value-x1", 1.0), ("value-y1", 1.0)]));
+        assert_eq!(id([0.37, 0.5, 0.9, 0.2]), [0.37, 0.5, 0.9, 0.2]);
+        let pts = curve_points(&args(&[("value-n", 3.0), ("value-x0", 0.5), ("value-y0", 0.1), ("value-x1", 0.5), ("value-y1", 0.9), ("value-x2", 0.0), ("value-y2", 0.0)]), "value");
+        assert_eq!(pts, vec![(0.0, 0.0), (0.5, 0.9)]);
+        // Sixteen points at most (the unset ones sit at x = 1 and collapse into one).
+        let many: Vec<(&str, f64)> = (0..16).flat_map(|i| [(Box::leak(format!("value-x{i}").into_boxed_str()) as &str, i as f64 / 15.0), (Box::leak(format!("value-y{i}").into_boxed_str()) as &str, i as f64 / 15.0)]).chain([("value-n", 99.0)]).collect();
+        assert_eq!(curve_points(&args(&many), "value").len(), 16);
+    }
+
+    #[test]
     fn desaturate_modes() {
         let p = [0.8, 0.2, 0.4, 1.0];
         assert_eq!(desaturate(&args(&[("mode", 0.0)]))(p)[0], 0.5);
@@ -1792,6 +1846,28 @@ mod tests {
             // Random 的雜訊落在 [−98304, 32767](GEGL 的不對稱),只有約四分之一超過門檻;其餘方法約一半。
             assert!(if method == 7 { (4..=30).contains(&on) } else { (20..=44).contains(&on) }, "method {method}: {on} of 64");
         }
+    }
+
+    #[test]
+    fn blue_noise_dither_uses_the_tables_and_covariant_shares_one() {
+        // 表的第一個位元組(GEGL 的 `blue_noise_data_u8[0][0]`)是 32;最後一張表也在。
+        assert_eq!((BLUE_NOISE[0], BLUE_NOISE.len()), (32, 4 * 65536));
+        let mid = vec![32768u16; 16 * 16 * 4];
+        let (mut plain, mut cov) = (mid.clone(), mid.clone());
+        dither_pixels(&mut plain, 16, 16, [1, 1, 1, 255], 9, 0);
+        dither_pixels(&mut cov, 16, 16, [1, 1, 1, 255], 10, 0);
+        for px in [&plain, &cov] {
+            let on = px.chunks(4).filter(|p| p[0] == 65535).count();
+            assert!(px.chunks(4).all(|p| p[..3].iter().all(|&v| v == 0 || v == 65535)) && (80..=176).contains(&on), "{on} of 256");
+        }
+        // Covariant:紅綠藍用同一個雜訊,灰色仍是灰色;一般的每個通道各用一張表,會分開。
+        assert!(cov.chunks(4).all(|p| p[0] == p[1] && p[1] == p[2]));
+        assert!(plain.chunks(4).any(|p| p[0] != p[1] || p[1] != p[2]));
+        // 值是 (表值 − 128) · 65536 / 257 / 階數 加上去:位置 (0,0) 的紅色表值 32 → −24480(2 階時除以 1)。
+        let mut one = vec![40000u16, 40000, 40000, 65535];
+        dither_pixels(&mut one, 1, 1, [1, 1, 1, 1], 9, 0);
+        let noise = (BLUE_NOISE[0] as f64 - 128.0) * 65536.0 / 257.0;
+        assert_eq!(one[0], dither_channel(40000.0 + noise, 1));
     }
 
     #[test]

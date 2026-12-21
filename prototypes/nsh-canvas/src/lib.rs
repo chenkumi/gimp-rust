@@ -4172,6 +4172,42 @@ fn color_toggle(filter: &'static str, key: &'static str, label: &str, default: b
     (key, default, entry)
 }
 
+/// Colors > Hue-Saturation like GIMP's dialog: pick the range (Master or one of the six colours), then the three sliders
+/// act on that range (the engine's `hue` / `hue-N`, `saturation` / `saturation-N`, `lightness` / `lightness-N`; N = 1–6),
+/// plus the overlap. Switching the range shows that range's values; the other ranges keep theirs until Apply.
+fn hue_saturation_entry() -> Entry {
+    const RANGES: [&str; 7] = ["Master", "Red", "Yellow", "Green", "Cyan", "Blue", "Magenta"];
+    const SLIDERS: [(&str, &str, f64); 3] = [("hue", "Hue", 180.0), ("saturation", "Saturation", 100.0), ("lightness", "Lightness", 100.0)];
+    let key = |range: usize, name: &'static str| -> &'static str { if range == 0 { name } else { leak_str(format!("{name}-{range}")) } };
+    let range = || color_value("hs", "range", 0.0) as usize;
+    let mut entries = vec![Entry::Sub("Range".into(), stroke_choices_for("hs", "range", &RANGES))];
+    for (name, label, limit) in SLIDERS {
+        entries.push(Entry::Field(
+            label,
+            Rc::new(move || color_value("hs", key(range(), name), 0.0)),
+            Rc::new(move |v| set_color_value("hs", key(range(), name), v)),
+            (-limit, limit),
+        ));
+    }
+    entries.push(Entry::Field("Overlap", Rc::new(|| color_value("hs", "overlap", 0.0)), Rc::new(|v| set_color_value("hs", "overlap", v)), (0.0, 100.0)));
+    entries.push(Entry::Sep);
+    entries.push(entry("Apply", move || {
+        let mut args: Vec<(&'static str, f64)> = vec![("overlap", color_value("hs", "overlap", 0.0))];
+        for r in 0..RANGES.len() {
+            for (name, _, _) in SLIDERS {
+                args.push((key(r, name), color_value("hs", key(r, name), 0.0)));
+            }
+        }
+        dispatch(Intent::ApplyProcedure { label: "Hue-Saturation", name: "gimp:hue-saturation", args });
+    }));
+    Entry::Sub("Hue-Saturation".into(), entries)
+}
+
+/// One check entry per choice of a draft value of `filter` (the number of the chosen one).
+fn stroke_choices_for(filter: &'static str, key: &'static str, labels: &[&str]) -> Vec<Entry> {
+    labels.iter().enumerate().map(|(i, l)| check_entry(l, move || color_value(filter, key, 0.0) as usize == i, move || set_color_value(filter, key, i as f64))).collect()
+}
+
 /// A filter without options: applies right away.
 fn color_action(label: &'static str, name: &'static str) -> Entry {
     entry(label, move || dispatch(Intent::ApplyProcedure { label, name, args: vec![] }))
@@ -4215,15 +4251,6 @@ fn colors_entries() -> Vec<Entry> {
         .iter()
         .flat_map(|&(k, l)| (0..5).map(move |i| (leak_str(format!("{k}-y{i}")), leak_str(format!("{l} at {}%", i * 25)), i as f64 * 0.25, (0.0, 1.0))))
         .collect();
-    // Hue-Saturation's per-range controls (GimpHueRange 1–6; the engine's `hue-N` / `saturation-N` / `lightness-N`).
-    let hue_ranges: Vec<ColorParam> = ["Red", "Yellow", "Green", "Cyan", "Blue", "Magenta"]
-        .iter()
-        .enumerate()
-        .flat_map(|(i, &range)| {
-            [("hue", "hue", 180.0), ("saturation", "saturation", 100.0), ("lightness", "lightness", 100.0)]
-                .map(|(key, label, limit)| (leak_str(format!("{key}-{}", i + 1)), color_label(range, label), 0.0, (-limit, limit)))
-        })
-        .collect();
     let dither_method = [
         ("None", 0.0),
         ("Floyd-Steinberg", 1.0),
@@ -4234,6 +4261,8 @@ fn colors_entries() -> Vec<Entry> {
         ("Arithmetic XOR (covariant)", 6.0),
         ("Random", 7.0),
         ("Random (covariant)", 8.0),
+        ("Blue Noise", 9.0),
+        ("Blue Noise (covariant)", 10.0),
     ];
     let exchange: Vec<ColorParam> = [("from", "From", 255.0), ("to", "To", 0.0)]
         .iter()
@@ -4250,12 +4279,7 @@ fn colors_entries() -> Vec<Entry> {
             ("chroma", "Chroma", 0.0, (-100.0, 100.0)),
             ("lightness", "Lightness", 0.0, (-100.0, 100.0)),
         ], vec![]),
-        color_filter("Hue-Saturation", "hs", "gimp:hue-saturation", &[
-            ("hue", "Hue", 0.0, (-180.0, 180.0)),
-            ("saturation", "Saturation", 0.0, (-100.0, 100.0)),
-            ("lightness", "Lightness", 0.0, (-100.0, 100.0)),
-            ("overlap", "Overlap", 0.0, (0.0, 100.0)),
-        ].iter().copied().chain(hue_ranges.iter().copied()).collect::<Vec<_>>(), vec![]),
+        hue_saturation_entry(),
         color_filter("Saturation", "sat", "gegl:saturation", &[("scale", "Scale", 1.0, (0.0, 10.0))], vec![color_choice("sat", "colorspace", "Interpolation color space", 0.0, &[("Native", 0.0), ("CIE Lab", 1.0), ("CIE LCH(ab)", 2.0)])]),
         color_filter("Exposure", "exposure", "gimp:exposure", &[("black-level", "Black level", 0.0, (-0.1, 0.1)), ("exposure", "Exposure", 0.0, (-10.0, 10.0))], vec![]),
         color_filter("Shadows-Highlights", "shadows", "gimp:shadows-highlights", &[
