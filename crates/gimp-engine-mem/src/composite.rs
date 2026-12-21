@@ -473,6 +473,13 @@ fn signature(st: &State) -> Vec<(LayerId, u64)> {
 /// - `j < k`:被改的層在快照之下,快照作廢,從頭疊並把新快照放在 `j`。
 /// - 沒有快取:快照放在作用中圖層之前(最常被編輯的那一層)。
 fn compose_with_prefix(st: &State, tx: u32, ty: u32, prev: Option<&Prefix>) -> (Composed, Option<Prefix>) {
+    let (mut c, prefix) = compose_with_prefix_layers(st, tx, ty, prev);
+    // 通道疊在圖層之上,不進前綴快取(快取只含圖層)。
+    crate::channel::overlay_tile(st, tx, ty, &mut c);
+    (c, prefix)
+}
+
+fn compose_with_prefix_layers(st: &State, tx: u32, ty: u32, prev: Option<&Prefix>) -> (Composed, Option<Prefix>) {
     let sig = signature(st);
     let n = sig.len();
     let size = (st.size.w, st.size.h);
@@ -915,6 +922,9 @@ mod tests {
             blend_space: BlendSpace::Perceptual,
             layers,
             channels: vec![],
+            active_channel: None,
+            quick_mask: false,
+            quick_mask_inverted: false,
             active: None,
             selection: None,
             guides: vec![],

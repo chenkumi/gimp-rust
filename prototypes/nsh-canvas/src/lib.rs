@@ -2291,17 +2291,49 @@ fn history_section() -> impl IntoElement {
         }))
 }
 
-/// One custom channel: its name (edit it and press Enter to rename) and a menu with the selection operations,
-/// Duplicate and Delete.
-fn channel_row(item: ReadSignal<(gimp_engine::ChannelId, String)>, _index: ReadSignal<usize>) -> impl IntoElement {
-    let id = item.get_untracked().0;
+/// One custom channel: the eye, its name (focusing it makes the channel the edit target; edit the name and press Enter
+/// to rename) and a menu with the selection operations, the overlay attributes, Duplicate and Delete.
+fn channel_row(item: ReadSignal<app_core::ChannelRow>, _index: ReadSignal<usize>) -> impl IntoElement {
+    let id = item.get_untracked().id;
+    let row = move || model().channels.into_iter().find(|c| c.id == id);
     let to_selection = move |label: &str, op: app_core::SelectionOp| intent_entry(label, Intent::ChannelToSelection(id, op));
+    let set_color = move |label: &str, (r, g, b): (f32, f32, f32)| {
+        entry(label, move || {
+            let a = row().map_or(0.5, |c| c.color.a);
+            dispatch(Intent::SetChannelProps { channel: id, visible: None, color: Some(gimp_engine::Rgba { r, g, b, a }), show_masked: None });
+        })
+    };
+    let attributes = vec![
+        Entry::Field(
+            "Opacity (%)",
+            Rc::new(move || row().map_or(50.0, |c| (c.color.a as f64 * 100.0).round())),
+            Rc::new(move |v| {
+                if let Some(c) = row() {
+                    dispatch(Intent::SetChannelProps { channel: id, visible: None, color: Some(gimp_engine::Rgba { a: (v / 100.0) as f32, ..c.color }), show_masked: None });
+                }
+            }),
+            (0.0, 100.0),
+        ),
+        check_entry(
+            "Color covers unselected areas",
+            move || row().is_some_and(|c| c.show_masked),
+            move || dispatch(Intent::SetChannelProps { channel: id, visible: None, color: None, show_masked: Some(!row().is_some_and(|c| c.show_masked)) }),
+        ),
+        Entry::Sep,
+        set_color("Black", (0.0, 0.0, 0.0)),
+        set_color("White", (1.0, 1.0, 1.0)),
+        set_color("Red", (1.0, 0.0, 0.0)),
+        set_color("Green", (0.0, 1.0, 0.0)),
+        set_color("Blue", (0.0, 0.0, 1.0)),
+        set_color("Yellow", (1.0, 1.0, 0.0)),
+    ];
     let entries = vec![
         to_selection("Channel to Selection", app_core::SelectionOp::Replace),
         to_selection("Add to Selection", app_core::SelectionOp::Add),
         to_selection("Subtract from Selection", app_core::SelectionOp::Subtract),
         to_selection("Intersect with Selection", app_core::SelectionOp::Intersect),
         Entry::Sep,
+        Entry::Sub("Channel Attributes".into(), attributes),
         intent_entry("Duplicate Channel", Intent::DuplicateChannel(id)),
         intent_entry("Delete Channel", Intent::DeleteChannel(id)),
     ];
@@ -2310,13 +2342,29 @@ fn channel_row(item: ReadSignal<(gimp_engine::ChannelId, String)>, _index: ReadS
         .items_center()
         .gap(px(GAP))
         .px(px(PAD))
-        .h(px(40.0))
+        .h(px(48.0))
+        .bg(move || rgb(if item.get().active { BTN_ON } else { PANEL }))
+        .child(
+            button()
+                .accessibility_label("Channel visibility")
+                .w(px(HIT))
+                .h(px(FIELD_H))
+                .flex_row()
+                .items_center()
+                .justify_center()
+                .on_press(move || dispatch(Intent::SetChannelProps { channel: id, visible: Some(!item.get().visible), color: None, show_masked: None }))
+                .child(when(move || item.get().visible, || icon("eye", 20.0)))
+                .child(when(move || !item.get().visible, || icon("eye-off", 20.0))),
+        )
         .child(
             nsh_core::element::input()
-                .value(move || item.get().1)
+                .value(move || item.get().name)
                 .placeholder("Channel name")
                 .on_submit(move |name: &str| dispatch(Intent::RenameChannel(id, name.to_owned())))
-                .on_focus(|| global::<ChooserOpen>().set(ChooserOpen(true)))
+                .on_focus(move || {
+                    global::<ChooserOpen>().set(ChooserOpen(true));
+                    dispatch(Intent::SelectChannel(Some(id)));
+                })
                 .on_blur(|| global::<ChooserOpen>().set(ChooserOpen(false)))
                 .flex_1()
                 .h(px(FIELD_H))
@@ -2341,7 +2389,7 @@ fn channels_section() -> impl IntoElement {
                 .flex_col()
                 .child(hairline())
                 .child(section_header("Channels", 4))
-                .child(when(|| !folded(4), || view().flex_col().child(each(|| model().channels, |c: &(gimp_engine::ChannelId, String)| c.0 .0, channel_row))))
+                .child(when(|| !folded(4), || view().flex_col().child(each(|| model().channels, |c: &app_core::ChannelRow| c.id.0, channel_row))))
         },
     )
 }
@@ -3806,6 +3854,15 @@ fn menu_bar() -> impl IntoElement {
                 intent_entry("Floating selection to layer", Intent::FloatingToLayer),
                 Entry::Sep,
                 intent_entry("Save to Channel", Intent::SaveToChannel),
+                Entry::Sep,
+                check_entry("Toggle Quick Mask", || model().quick_mask, || dispatch(Intent::ToggleQuickMask)),
+                Entry::Sub(
+                    "Quick Mask Marks".into(),
+                    vec![
+                        check_entry("Masked areas", || !model().quick_mask_inverted, || dispatch(Intent::SetQuickMaskInverted(false))),
+                        check_entry("Selected areas", || model().quick_mask_inverted, || dispatch(Intent::SetQuickMaskInverted(true))),
+                    ],
+                ),
             ]),
         ))
         .child(native_dropdown(

@@ -240,6 +240,17 @@ pub struct ExtraBlock {
     pub data: Vec<u8>,
 }
 
+/// 載入的自訂通道(8 位元灰階遮罩,與影像同大)與它的疊色屬性。
+pub struct LoadedChannel {
+    pub name: String,
+    pub mask: PixelBuffer,
+    pub color: crate::Rgba,
+    pub visible: bool,
+    pub show_masked: bool,
+    /// 檔案指定它為編輯目標。
+    pub active: bool,
+}
+
 pub struct LoadedImage {
     pub size: Size,
     pub format: PixelFormat,
@@ -250,7 +261,7 @@ pub struct LoadedImage {
     pub layers: Vec<LoadedLayer>,
     /// 選取遮罩(灰階)與自訂通道。
     pub selection: Option<PixelBuffer>,
-    pub channels: Vec<(String, PixelBuffer)>,
+    pub channels: Vec<LoadedChannel>,
     pub metadata: BTreeMap<String, String>,
     pub extra: Vec<ExtraBlock>,
     /// 檔案帶來的版面資訊;檔案沒有就維持預設(解析度 300 ppi、英吋、沒有輔助線、預設格線)。

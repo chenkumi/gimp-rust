@@ -417,6 +417,16 @@ pub enum Command {
     MergeDown { doc: DocId, layer: LayerId },
     SetLayer { doc: DocId, layer: LayerId, patch: LayerPatch },
     SetActiveLayer { doc: DocId, layer: LayerId },
+    /// 選一個通道當編輯目標(`None` = 回到圖層);筆刷與填色畫在通道上。
+    SetActiveChannel { doc: DocId, channel: Option<ChannelId> },
+    /// 通道的疊色屬性(`gimp_channel_set_color`、`gimp_item_set_visible`、`gimp_channel_set_show_masked`)。
+    SetChannelProps { doc: DocId, channel: ChannelId, visible: Option<bool>, color: Option<Rgba>, show_masked: Option<bool> },
+    /// 把通道在選取範圍內的值設成 `value`(沒有選取時整個通道),Edit > Fill / Clear 在通道上用。
+    FillChannel { doc: DocId, channel: ChannelId, value: u8 },
+    /// Select > Toggle Quick Mask。
+    SetQuickMask { doc: DocId, enabled: bool },
+    /// Quick Mask 標記被選取的區域(`true`)或被遮住的區域(`false`);Quick Mask 開著時通道當場反相。
+    SetQuickMaskInverted { doc: DocId, inverted: bool },
     /// 新增或移除圖層遮罩。
     SetLayerMask { doc: DocId, layer: LayerId, mask: Option<MaskInit> },
     /// Layer > Mask > Apply Layer Mask:遮罩乘進 Alpha 色版後移除(沒有 Alpha 色版時先加上)。

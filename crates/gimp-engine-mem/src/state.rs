@@ -102,6 +102,11 @@ pub struct State {
     pub layers: Vec<Layer>,
     /// 自訂通道(`channel.rs`),依建立順序;Undo 快照以 `Arc` 共享遮罩。
     pub channels: Vec<crate::channel::Channel>,
+    /// 編輯目標是通道時它的 ID(筆刷與填色畫在它上面);`None` = 編輯目標是圖層。
+    pub active_channel: Option<gimp_engine::ChannelId>,
+    /// Quick Mask 開著,與它標記被選取的區域(`GimpImage` 的 `quick_mask_state` / `quick_mask_inverted`)。
+    pub quick_mask: bool,
+    pub quick_mask_inverted: bool,
     pub active: Option<LayerId>,
     /// `None` = 沒有選取(寫入不受限)。Undo 快照以 `Arc` 共享遮罩。
     pub selection: Option<Arc<Selection>>,
@@ -254,6 +259,9 @@ impl State {
             blend_space: self.blend_space,
             layers: self.layers.iter().map(Layer::info).collect(),
             channels: self.channels.iter().map(crate::channel::Channel::info).collect(),
+            active_channel: self.active_channel,
+            quick_mask: self.quick_mask,
+            quick_mask_inverted: self.quick_mask_inverted,
             active_layer: self.active,
             selection_bounds: self.selection.as_ref().map(|s| s.bounds()),
             revision,

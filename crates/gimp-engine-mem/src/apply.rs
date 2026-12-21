@@ -24,6 +24,8 @@ use crate::state::{tile_mut, Layer, State, TileData, STORE_TILE};
 /// 一筆進行中的筆劃。
 struct Stroke {
     layer: LayerId,
+    /// 編輯目標是通道:筆劃畫在它的替身圖層上(`channel::stand_in`),寫回通道而不是圖層遮罩。
+    channel: Option<gimp_engine::ChannelId>,
     /// 編輯目標是圖層遮罩:筆劃畫在遮罩的替身圖層上(見 `layermask::both`),每個 segment 之後把動到的分塊寫回遮罩。
     stand_in: Option<Layer>,
     brush: BrushSettings,
@@ -236,6 +238,12 @@ pub fn label_of(cmd: &Command) -> String {
         Command::RotateLayer { .. } => "Rotate Layer 180°",
         Command::SetLayer { .. } => "Layer Attributes",
         Command::SetActiveLayer { .. } => "Select Layer",
+        Command::SetActiveChannel { .. } => "Select Channel",
+        Command::SetChannelProps { .. } => "Edit Channel Attributes",
+        Command::FillChannel { .. } => "Fill Channel",
+        Command::SetQuickMask { enabled: true, .. } => "Enable Quick Mask",
+        Command::SetQuickMask { enabled: false, .. } => "Disable Quick Mask",
+        Command::SetQuickMaskInverted { .. } => "Configure Quick Mask",
         Command::AddGuide { orientation: Orientation::Horizontal, .. } => "Add Horizontal Guide",
         Command::AddGuide { .. } => "Add Vertical Guide",
         Command::SetGrid { .. } => "Grid",
@@ -298,6 +306,11 @@ fn supports_16_bit(cmd: &Command) -> bool {
         | Command::MoveLayer { .. }
         | Command::SetLayer { .. }
         | Command::SetActiveLayer { .. }
+        | Command::SetActiveChannel { .. }
+        | Command::SetChannelProps { .. }
+        | Command::FillChannel { .. }
+        | Command::SetQuickMask { .. }
+        | Command::SetQuickMaskInverted { .. }
         | Command::Fill { .. }
         | Command::StrokeSelection { .. }
         | Command::SaveSelectionToChannel { .. }
@@ -352,6 +365,11 @@ fn supports_float(cmd: &Command) -> bool {
             | Command::MoveLayer { .. }
             | Command::SetLayer { .. }
             | Command::SetActiveLayer { .. }
+            | Command::SetActiveChannel { .. }
+            | Command::SetChannelProps { .. }
+            | Command::FillChannel { .. }
+            | Command::SetQuickMask { .. }
+            | Command::SetQuickMaskInverted { .. }
             | Command::Fill { .. }
             | Command::StrokeSelection { .. }
             | Command::SaveSelectionToChannel { .. }
@@ -509,6 +527,50 @@ fn apply_inner(work: &mut Work, cmd: Command, env: &Env<'_>) -> Result<CommandOu
         Command::SetActiveLayer { layer, .. } => {
             work.layer(layer, env.doc)?;
             work.state.active = Some(layer);
+            work.state.active_channel = None;
+            work.mark_structure();
+        }
+        Command::SetActiveChannel { channel, .. } => {
+            if let Some(id) = channel {
+                find_channel(&work.state, id)?;
+            }
+            work.state.active_channel = channel;
+            work.mark_structure();
+        }
+        Command::SetChannelProps { channel, visible, color, show_masked, .. } => {
+            let c = work.state.channels.iter_mut().find(|c| c.id == channel).ok_or_else(|| EngineError::NotAllowed("the channel does not exist".into()))?;
+            let before = c.visible;
+            c.visible = visible.unwrap_or(c.visible);
+            c.color = color.unwrap_or(c.color);
+            c.show_masked = show_masked.unwrap_or(c.show_masked);
+            if before || c.visible {
+                let full = Rect::new(0, 0, work.state.size.w, work.state.size.h);
+                work.mark_dirty(full);
+            }
+            work.mark_structure();
+        }
+        Command::FillChannel { channel, value, .. } => {
+            let size = work.state.size;
+            let sel = work.state.selection.clone();
+            let filled = crate::channel::filled(size, find_channel(&work.state, channel)?, value, sel.as_deref());
+            let c = work.state.channels.iter_mut().find(|c| c.id == channel).expect("found above");
+            c.mask = filled;
+            if c.visible {
+                work.mark_dirty(Rect::new(0, 0, size.w, size.h));
+            }
+            work.mark_structure();
+        }
+        Command::SetQuickMask { enabled, .. } => set_quick_mask(work, enabled)?,
+        Command::SetQuickMaskInverted { inverted, .. } => {
+            if work.state.quick_mask && inverted != work.state.quick_mask_inverted {
+                // 通道當場反相,畫面上標記的區域才會對調(`gimp_image_quick_mask_invert`)。
+                if let Some(c) = work.state.channels.iter_mut().find(|c| c.name == crate::channel::QUICK_MASK_NAME) {
+                    c.mask = c.mask.as_deref().map_or_else(|| Some(Selection::all(work.state.size)), Selection::invert).map(std::sync::Arc::new);
+                }
+                let size = work.state.size;
+                work.mark_dirty(Rect::new(0, 0, size.w, size.h));
+            }
+            work.state.quick_mask_inverted = inverted;
             work.mark_structure();
         }
         Command::Select { op, shape, .. } => {
@@ -751,7 +813,7 @@ fn apply_inner(work: &mut Work, cmd: Command, env: &Env<'_>) -> Result<CommandOu
             let id = crate::channel::next_id(&work.state.channels);
             // GIMP 的名稱是 "Selection Mask copy"(`gimp_selection_save`)。
             let mask = work.state.selection.clone();
-            work.state.channels.push(crate::channel::Channel { id, name: "Selection Mask copy".into(), mask });
+            work.state.channels.push(crate::channel::Channel::saved(id, "Selection Mask copy".into(), mask));
             work.mark_structure();
         }
         Command::RenameChannel { channel, name, .. } => {
@@ -772,7 +834,18 @@ fn apply_inner(work: &mut Work, cmd: Command, env: &Env<'_>) -> Result<CommandOu
         }
         Command::DeleteChannel { channel, .. } => {
             let at = work.state.channels.iter().position(|c| c.id == channel).ok_or_else(|| EngineError::NotAllowed("the channel does not exist".into()))?;
-            work.state.channels.remove(at);
+            let gone = work.state.channels.remove(at);
+            if work.state.active_channel == Some(channel) {
+                work.state.active_channel = None;
+            }
+            // 刪掉 Quick Mask 通道就等於關掉 Quick Mask(選取範圍維持目前的樣子)。
+            if gone.name == crate::channel::QUICK_MASK_NAME {
+                work.state.quick_mask = false;
+            }
+            if gone.visible {
+                let size = work.state.size;
+                work.mark_dirty(Rect::new(0, 0, size.w, size.h));
+            }
             work.mark_structure();
         }
         Command::ApplyFilter { layer, filter, region, .. } => {
@@ -788,11 +861,16 @@ fn apply_inner(work: &mut Work, cmd: Command, env: &Env<'_>) -> Result<CommandOu
         }
         Command::StrokeBegin { layer, mut brush, .. } => {
             let l = work.layer(layer, env.doc)?;
-            if l.locked {
+            let target_channel = work.state.active_channel.and_then(|id| work.state.channels.iter().find(|c| c.id == id));
+            if l.locked && target_channel.is_none() {
                 return Err(EngineError::NotAllowed("layer is locked".into()));
             }
-            // 編輯目標是遮罩:畫的是灰階值(顏色的亮度 × 顏色的 Alpha),橡皮擦畫黑(0),都用 Normal。
-            let stand_in = l.mask.as_ref().filter(|m| m.edit).and_then(|_| layermask::stand_in(l));
+            let channel = target_channel.map(|c| c.id);
+            // 編輯目標是遮罩或通道:畫的是灰階值(顏色的亮度 × 顏色的 Alpha),橡皮擦畫黑(0),都用 Normal。
+            let stand_in = match target_channel {
+                Some(c) => Some(crate::channel::stand_in(work.state.size, c)),
+                None => l.mask.as_ref().filter(|m| m.edit).and_then(|_| layermask::stand_in(l)),
+            };
             if stand_in.is_some() {
                 if brush.erase {
                     brush.color = Rgba { r: 0.0, g: 0.0, b: 0.0, a: 1.0 };
@@ -812,7 +890,7 @@ fn apply_inner(work: &mut Work, cmd: Command, env: &Env<'_>) -> Result<CommandOu
                 BrushSource::Pipe(p) => Some((p.clone(), p.new_state(), None)),
                 _ => None,
             };
-            work.stroke = Some(Stroke { layer, stand_in, brush, source, interp: None, last_pressure: 1.0, tiles: HashMap::new(), stamps: Default::default(), pipe });
+            work.stroke = Some(Stroke { layer, channel, stand_in, brush, source, interp: None, last_pressure: 1.0, tiles: HashMap::new(), stamps: Default::default(), pipe });
         }
         Command::SetLayerMask { layer, mask, .. } => {
             let sel = work.state.selection.clone();
@@ -1262,6 +1340,58 @@ pub fn intersect(a: Rect, b: Rect) -> Rect {
     }
 }
 
+fn find_channel(state: &State, id: gimp_engine::ChannelId) -> Result<&crate::channel::Channel> {
+    state.channels.iter().find(|c| c.id == id).ok_or_else(|| EngineError::NotAllowed("the channel does not exist".into()))
+}
+
+/// `gimp_image_set_quick_mask_state`:開啟時把選取範圍複製成「Quick Mask」通道(沒有同名通道才建立)、清掉選取範圍、
+/// 讓它成為編輯目標;關閉時把通道變成選取範圍並刪掉通道。
+/// 未對齊:開啟時有浮動選取會被拒絕(GIMP 先把它轉成圖層);沒有記住開啟前選的是哪些圖層。
+fn set_quick_mask(work: &mut Work, enabled: bool) -> Result<()> {
+    use crate::channel::{Channel, QUICK_MASK_COLOR, QUICK_MASK_NAME};
+    if work.state.quick_mask == enabled {
+        return Ok(());
+    }
+    let size = work.state.size;
+    let full = Rect::new(0, 0, size.w, size.h);
+    let at = work.state.channels.iter().position(|c| c.name == QUICK_MASK_NAME);
+    let inverted = work.state.quick_mask_inverted;
+    let invert = |m: Option<std::sync::Arc<Selection>>| m.as_deref().map_or_else(|| Some(Selection::all(size)), Selection::invert).map(std::sync::Arc::new);
+    if enabled {
+        if work.state.layers.iter().any(|l| l.floating_of.is_some()) {
+            return Err(EngineError::NotAllowed("anchor the floating selection before turning on Quick Mask".into()));
+        }
+        let id = match at {
+            Some(i) => work.state.channels[i].id,
+            None => {
+                let id = crate::channel::next_id(&work.state.channels);
+                let mut mask = work.state.selection.take();
+                if inverted {
+                    mask = invert(mask);
+                }
+                let mut c = Channel::saved(id, QUICK_MASK_NAME.into(), mask);
+                c.color = QUICK_MASK_COLOR;
+                c.visible = true;
+                work.state.channels.push(c);
+                id
+            }
+        };
+        work.state.active_channel = Some(id);
+    } else if let Some(i) = at {
+        let mut c = work.state.channels.remove(i);
+        if inverted {
+            c.mask = invert(c.mask);
+        }
+        work.state.selection = c.mask;
+        work.state.active_channel = None;
+    }
+    work.state.quick_mask = enabled;
+    work.selection_changed = true;
+    work.mark_dirty(full);
+    work.mark_structure();
+    Ok(())
+}
+
 // ───────────────────────── 筆刷 ─────────────────────────
 
 fn stroke_segment(work: &mut Work, samples: &[StrokeSample], doc: DocId) -> Result<()> {
@@ -1375,8 +1505,14 @@ fn stroke_segment(work: &mut Work, samples: &[StrokeSample], doc: DocId) -> Resu
         if let Some(r) = dirty {
             if on_mask {
                 let stand = stand_in.as_ref().expect("on_mask");
-                let l = work.state.layer_mut(stroke.layer).ok_or(EngineError::LayerNotFound(doc, stroke.layer))?;
-                layermask::sync_tiles(l, stand, r);
+                if let Some(id) = stroke.channel {
+                    let size = work.state.size;
+                    let c = work.state.channels.iter_mut().find(|c| c.id == id).ok_or_else(|| EngineError::NotAllowed("the channel does not exist".into()))?;
+                    crate::channel::sync(size, c, stand, r);
+                } else {
+                    let l = work.state.layer_mut(stroke.layer).ok_or(EngineError::LayerNotFound(doc, stroke.layer))?;
+                    layermask::sync_tiles(l, stand, r);
+                }
             }
             work.mark_dirty(Rect::new(r.x + off.x, r.y + off.y, r.w, r.h));
         }

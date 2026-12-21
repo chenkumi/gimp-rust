@@ -8,8 +8,8 @@ use std::sync::Arc;
 
 use crate::color::{BlendSpace, ColorSpace, PixelFormat};
 use crate::command::Value;
-use crate::geometry::{Point, Rect, Size};
-use crate::ids::{DocId, EffectId, GuideId, HistoryId, LayerId, Revision};
+use crate::geometry::{Point, Rect, Rgba, Size};
+use crate::ids::{ChannelId, DocId, EffectId, GuideId, HistoryId, LayerId, Revision};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Default)]
 #[non_exhaustive]
@@ -46,10 +46,15 @@ pub struct EffectInfo {
 }
 
 /// 一個自訂通道:與影像同大的 8 位元灰階遮罩(值 = 選取程度)。
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq)]
 pub struct ChannelInfo {
-    pub id: crate::ChannelId,
+    pub id: ChannelId,
     pub name: String,
+    /// 疊在畫布上的顏色與不透明度(Alpha),`gimp_channel_get_color`。
+    pub color: Rgba,
+    pub visible: bool,
+    /// `true`:顏色蓋在遮罩值低(未選取)的地方(Quick Mask 與存下來的選取範圍),`false`:蓋在遮罩值高的地方。
+    pub show_masked: bool,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -112,6 +117,12 @@ pub struct DocumentInfo {
     pub layers: Vec<LayerInfo>,
     /// 自訂通道(Select > Save to Channel 存下來的選取範圍),依建立順序。
     pub channels: Vec<ChannelInfo>,
+    /// 編輯目標是這個通道時(筆刷、填色畫在它上面);`None` = 編輯目標是圖層。
+    pub active_channel: Option<ChannelId>,
+    /// Quick Mask 開著(選取範圍暫時變成一個通道,用筆刷編輯)。
+    pub quick_mask: bool,
+    /// Quick Mask 標記的是被選取的區域(GIMP 的 `quick_mask_inverted`);預設標記被遮住(未選取)的區域。
+    pub quick_mask_inverted: bool,
     pub active_layer: Option<LayerId>,
     /// 選取範圍外框;`None` = 沒有選取。
     pub selection_bounds: Option<Rect>,

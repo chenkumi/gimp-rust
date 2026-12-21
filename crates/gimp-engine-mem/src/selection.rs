@@ -348,6 +348,18 @@ impl Selection {
     }
 
     /// 逐列計算:`row(y, x0, out)` 填入文件座標 `(x0.., y)` 的遮罩值。範圍外為 0。
+    /// 以 `base` 為底,換掉 `updates` 的分塊(每塊 `STORE_TILE`² 個位元組);筆劃寫回通道用,只重算動到的分塊。
+    pub fn with_tiles(base: Option<&Selection>, size: Size, updates: Vec<(TileCoord, Vec<u8>)>) -> Option<Selection> {
+        let mut b = Builder::new(size, base.map_or(0, |s| s.outside));
+        if let Some(s) = base {
+            b.tiles = s.tiles.clone();
+        }
+        for (c, d) in updates {
+            b.set(c, MaskTile::Data(Arc::from(d)));
+        }
+        b.finish()
+    }
+
     pub fn from_rows(size: Size, area: Rect, mut row: impl FnMut(i32, i32, &mut [u8])) -> Option<Selection> {
         let area = intersect(area, Rect::new(0, 0, size.w, size.h));
         if area.is_empty() {

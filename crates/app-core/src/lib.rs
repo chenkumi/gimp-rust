@@ -88,6 +88,18 @@ pub struct TaskView {
     pub label: String,
 }
 
+/// One custom channel in the Channels panel.
+#[derive(Clone, Debug, PartialEq)]
+pub struct ChannelRow {
+    pub id: gimp_engine::ChannelId,
+    pub name: String,
+    pub color: gimp_engine::Rgba,
+    pub visible: bool,
+    pub show_masked: bool,
+    /// The edit target: brushes and Fill / Clear paint it.
+    pub active: bool,
+}
+
 /// Everything a UI needs to draw its panels. Cheap to clone (a handful of rows).
 #[derive(Clone, Debug, PartialEq, Default)]
 pub struct Model {
@@ -96,7 +108,10 @@ pub struct Model {
     pub doc_name: String,
     pub layers: Vec<LayerRow>,
     /// The custom channels (Select > Save to Channel), in creation order.
-    pub channels: Vec<(gimp_engine::ChannelId, String)>,
+    pub channels: Vec<ChannelRow>,
+    /// Quick Mask is on, and whether it marks the selected areas (default: the masked ones).
+    pub quick_mask: bool,
+    pub quick_mask_inverted: bool,
     pub revision: u64,
     pub can_undo: bool,
     /// Unsaved changes (`DocumentInfo::is_dirty`: undoing back to the saved state is clean).
@@ -307,6 +322,13 @@ pub enum Intent {
     MaskToSelection(gimp_engine::command::SelectionOp),
     /// Select > Save to Channel / Channels panel: Channel to Selection (with the operation) and Delete Channel.
     SaveToChannel,
+    /// Channels panel: the edit target (`None` = back to the layers).
+    SelectChannel(Option<gimp_engine::ChannelId>),
+    /// Channels panel: the eye, the overlay colour and opacity, and which side the colour covers.
+    SetChannelProps { channel: gimp_engine::ChannelId, visible: Option<bool>, color: Option<gimp_engine::Rgba>, show_masked: Option<bool> },
+    /// Select > Toggle Quick Mask, and Quick Mask Marks (selected / masked areas).
+    ToggleQuickMask,
+    SetQuickMaskInverted(bool),
     /// Undo History panel: jump to a state.
     GotoHistory(gimp_engine::HistoryId),
     ChannelToSelection(gimp_engine::ChannelId, gimp_engine::command::SelectionOp),
@@ -386,6 +408,10 @@ impl Intent {
             Intent::ToggleMask(_) => "toggle-mask",
             Intent::MaskToSelection(_) => "mask-to-selection",
             Intent::SaveToChannel => "save-to-channel",
+            Intent::SelectChannel(_) => "select-channel",
+            Intent::SetChannelProps { .. } => "set-channel-props",
+            Intent::ToggleQuickMask => "toggle-quick-mask",
+            Intent::SetQuickMaskInverted(_) => "set-quick-mask-inverted",
             Intent::GotoHistory(_) => "goto-history",
             Intent::ChannelToSelection(..) => "channel-to-selection",
             Intent::DeleteChannel(_) => "delete-channel",
@@ -839,7 +865,13 @@ impl Session {
                     floating: l.floating,
                 })
                 .collect(),
-            channels: info.channels.iter().map(|c| (c.id, c.name.clone())).collect(),
+            channels: info
+                .channels
+                .iter()
+                .map(|c| ChannelRow { id: c.id, name: c.name.clone(), color: c.color, visible: c.visible, show_masked: c.show_masked, active: info.active_channel == Some(c.id) })
+                .collect(),
+            quick_mask: info.quick_mask,
+            quick_mask_inverted: info.quick_mask_inverted,
             revision: info.revision.0,
             can_undo: us.current > 0,
             dirty: info.is_dirty(),
@@ -1747,6 +1779,21 @@ impl Session {
             Intent::MaskToSelection(op) => {
                 let Some(layer) = active else { return };
                 self.host().edit("Mask to Selection", Command::Select { doc, op, shape: SelectionShape::FromLayerMask(layer) });
+            }
+            Intent::SelectChannel(channel) => sync(Command::SetActiveChannel { doc, channel }),
+            Intent::SetChannelProps { channel, visible, color, show_masked } => self.host().edit("Edit Channel Attributes", Command::SetChannelProps { doc, channel, visible, color, show_masked }),
+            Intent::ToggleQuickMask => self.host().edit("Toggle Quick Mask", Command::SetQuickMask { doc, enabled: !m.quick_mask }),
+            Intent::SetQuickMaskInverted(inverted) => self.host().edit("Configure Quick Mask", Command::SetQuickMaskInverted { doc, inverted }),
+            // With a channel as the edit target, filling and clearing paint the channel like they paint a mask.
+            Intent::FillWithColor { foreground } if m.channels.iter().any(|c| c.active) => {
+                let Some(channel) = m.channels.iter().find(|c| c.active).map(|c| c.id) else { return };
+                let c = if foreground { self.host().foreground() } else { self.host().background() };
+                let value = ((0.2126 * c.r + 0.7152 * c.g + 0.0722 * c.b).clamp(0.0, 1.0) * c.a.clamp(0.0, 1.0) * 255.0 + 0.5) as u8;
+                sync(Command::FillChannel { doc, channel, value })
+            }
+            Intent::Clear if m.channels.iter().any(|c| c.active) => {
+                let Some(channel) = m.channels.iter().find(|c| c.active).map(|c| c.id) else { return };
+                sync(Command::FillChannel { doc, channel, value: 0 })
             }
             // With the mask as the edit target, filling and clearing paint the mask: the colour's luminance, 0 for Clear.
             Intent::FillWithColor { foreground } if m.layers.iter().any(|l| l.active && l.has_mask && l.mask_edit) => {

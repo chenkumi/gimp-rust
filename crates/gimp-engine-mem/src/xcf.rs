@@ -47,7 +47,10 @@ const MAX_SIDE: u32 = 524_288;
 // `PropType`(xcf-private.h)
 const PROP_END: u32 = 0;
 const PROP_ACTIVE_LAYER: u32 = 2;
+const PROP_ACTIVE_CHANNEL: u32 = 3;
 const PROP_SELECTION: u32 = 4;
+const PROP_SHOW_MASKED: u32 = 14;
+const PROP_COLOR: u32 = 16;
 const PROP_OPACITY: u32 = 6;
 const PROP_MODE: u32 = 7;
 const PROP_VISIBLE: u32 = 8;
@@ -339,19 +342,40 @@ fn write_layer(o: &mut Out, l: &gimp_engine::LayerInfo, rgba: &PixelBuffer, mask
     if let Some((data, bpp)) = mask {
         let at = o.pos();
         o.patch_offset(slot + 8, at);
-        write_channel(o, w, h, &format!("{} mask", l.name), (1.0, true), &data, bpp)?;
+        write_channel(o, w, h, &format!("{} mask", l.name), &ChannelLook::default(), &data, bpp)?;
     }
     Ok(())
 }
 
-/// 一個通道(`xcf_save_channel`):寬、高、名稱、屬性、階層偏移、一個 0(沒有效果)、階層。`look` = (不透明度, 可見)。
-fn write_channel(o: &mut Out, w: u32, h: u32, name: &str, look: (f32, bool), data: &[u8], bpp: u32) -> Result<()> {
+/// 通道的疊色屬性(`xcf_save_channel_props`);圖層遮罩用預設值,只有自訂通道寫顏色與 `show_masked`。
+struct ChannelLook {
+    opacity: f32,
+    visible: bool,
+    /// 自訂通道才有:(顏色 RGB, show_masked, 是編輯目標)。
+    custom: Option<([u8; 3], bool, bool)>,
+}
+
+impl Default for ChannelLook {
+    fn default() -> Self {
+        ChannelLook { opacity: 1.0, visible: true, custom: None }
+    }
+}
+
+/// 一個通道(`xcf_save_channel`):寬、高、名稱、屬性、階層偏移、一個 0(沒有效果)、階層。
+fn write_channel(o: &mut Out, w: u32, h: u32, name: &str, look: &ChannelLook, data: &[u8], bpp: u32) -> Result<()> {
     o.u32(w);
     o.u32(h);
     o.string(name);
-    o.prop_u32(PROP_OPACITY, (look.0 * 255.0 + 0.5) as u32);
-    o.prop(PROP_FLOAT_OPACITY, &look.0.to_be_bytes());
-    o.prop_u32(PROP_VISIBLE, look.1 as u32);
+    if let Some((_, _, true)) = look.custom {
+        o.prop(PROP_ACTIVE_CHANNEL, &[]);
+    }
+    o.prop_u32(PROP_OPACITY, (look.opacity * 255.0 + 0.5) as u32);
+    o.prop(PROP_FLOAT_OPACITY, &look.opacity.to_be_bytes());
+    o.prop_u32(PROP_VISIBLE, look.visible as u32);
+    if let Some((rgb, show_masked, _)) = look.custom {
+        o.prop_u32(PROP_SHOW_MASKED, show_masked as u32);
+        o.prop(PROP_COLOR, &rgb);
+    }
     o.prop(PROP_END, &[]);
     let here = o.pos();
     o.offset(here + 16);
@@ -518,12 +542,14 @@ impl FileFormat for XcfFormat {
                 _ => 1,
             })?;
         }
-        // 自訂通道接在圖層後面(偏移表裡圖層的 0 之後);GIMP 新存的通道預設不顯示、不透明度 50%。
+        // 自訂通道接在圖層後面(偏移表裡圖層的 0 之後)。
         for (i, c) in info.channels.iter().enumerate() {
             let at = o.pos();
             o.patch_offset(table + (n + 1 + i) as u64 * 8, at);
             let (data, bpp) = mask_bytes(&(input.read_channel)(c.id)?.data, info.format.precision);
-            write_channel(&mut o, info.size.w, info.size.h, &c.name, (0.5, false), &data, bpp)?;
+            let rgb = [c.color.r, c.color.g, c.color.b].map(|v| (v.clamp(0.0, 1.0) * 255.0 + 0.5) as u8);
+            let look = ChannelLook { opacity: c.color.a.clamp(0.0, 1.0), visible: c.visible, custom: Some((rgb, c.show_masked, info.active_channel == Some(c.id))) };
+            write_channel(&mut o, info.size.w, info.size.h, &c.name, &look, &data, bpp)?;
         }
         sink.write_all(&o.b).map_err(err)?;
         Ok(())
@@ -742,9 +768,16 @@ fn load(bytes: &[u8]) -> Result<LoadedImage> {
     // 自訂通道;影像的選取範圍(`PROP_SELECTION`)也存成通道,這裡不載入。
     let mut channels = Vec::new();
     for o in channel_offsets {
-        let (name, is_selection, buf) = read_channel(&mut r, &head, o, head.width, head.height, props.compression)?;
-        if !is_selection {
-            channels.push((name, buf));
+        let (look, buf) = read_channel(&mut r, &head, o, head.width, head.height, props.compression)?;
+        if !look.is_selection {
+            channels.push(gimp_engine::extension::LoadedChannel {
+                name: look.name,
+                mask: buf,
+                color: gimp_engine::Rgba { r: look.rgb[0] as f32 / 255.0, g: look.rgb[1] as f32 / 255.0, b: look.rgb[2] as f32 / 255.0, a: look.opacity },
+                visible: look.visible,
+                show_masked: look.show_masked,
+                active: look.active,
+            });
         }
     }
     if (head.deep || head.float) && perceptual {
@@ -1062,25 +1095,49 @@ fn read_layer(r: &mut In, head: &Header, compression: u8) -> Result<(LoadedLayer
 
 /// `xcf_load_channel`(圖層遮罩):8 位元灰階的第一層級分塊 → `GRAY8`。
 fn read_mask(r: &mut In, head: &Header, at: u64, w: u32, h: u32, compression: u8) -> Result<PixelBuffer> {
-    read_channel(r, head, at, w, h, compression).map(|(_, _, buf)| buf)
+    read_channel(r, head, at, w, h, compression).map(|(_, buf)| buf)
+}
+
+/// 讀到的通道屬性(`xcf_load_channel_props`);沒寫的用 GIMP 的預設:黑色、不透明、不可見。
+struct ChannelProps {
+    name: String,
+    is_selection: bool,
+    rgb: [u8; 3],
+    opacity: f32,
+    visible: bool,
+    show_masked: bool,
+    active: bool,
 }
 
 /// 同 `read_mask`,另回傳通道名稱與它是不是影像的選取範圍(`PROP_SELECTION`)。
-fn read_channel(r: &mut In, head: &Header, at: u64, w: u32, h: u32, compression: u8) -> Result<(String, bool, PixelBuffer)> {
+fn read_channel(r: &mut In, head: &Header, at: u64, w: u32, h: u32, compression: u8) -> Result<(ChannelProps, PixelBuffer)> {
     r.seek(at)?;
     if (r.u32()?, r.u32()?) != (w, h) {
         return Err(err("a channel does not match its image's or layer's size"));
     }
     let name = r.string()?;
-    let mut is_selection = false;
+    let mut p = ChannelProps { name, is_selection: false, rgb: [0; 3], opacity: 1.0, visible: false, show_masked: false, active: false };
+    let mut float_opacity = None;
     loop {
         let (prop, size) = (r.u32()?, r.u32()? as usize);
         if prop == PROP_END {
             break;
         }
-        is_selection |= prop == PROP_SELECTION;
         let end = r.p + size;
+        match prop {
+            PROP_SELECTION => p.is_selection = true,
+            PROP_ACTIVE_CHANNEL => p.active = true,
+            PROP_OPACITY if size >= 4 => p.opacity = r.u32()?.min(255) as f32 / 255.0,
+            PROP_FLOAT_OPACITY if size >= 4 => float_opacity = Some(r.f32()?.clamp(0.0, 1.0)),
+            PROP_VISIBLE if size >= 4 => p.visible = r.u32()? != 0,
+            PROP_SHOW_MASKED if size >= 4 => p.show_masked = r.u32()? != 0,
+            PROP_COLOR if size >= 3 => p.rgb = [r.u8()?, r.u8()?, r.u8()?],
+            _ => {}
+        }
         r.seek(end as u64)?;
+    }
+    if let Some(f) = float_opacity {
+        p.opacity = f;
     }
     let hierarchy = r.offset()?;
     r.seek(hierarchy)?;
@@ -1149,7 +1206,7 @@ fn read_channel(r: &mut In, head: &Header, at: u64, w: u32, h: u32, compression:
             }
         }
     }
-    Ok((name, is_selection, PixelBuffer { size: Size { w, h }, format: PixelFormat::GRAY8, data }))
+    Ok((p, PixelBuffer { size: Size { w, h }, format: PixelFormat::GRAY8, data }))
 }
 
 fn bytes_len(r: &In) -> usize {

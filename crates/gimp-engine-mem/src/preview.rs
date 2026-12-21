@@ -102,7 +102,8 @@ impl MovePreview {
                 missing
                     .par_iter()
                     .map(|&key| {
-                        let c = compose_tile(&shadow, key.tx, key.ty, false, None, None);
+                        let mut c = compose_tile(&shadow, key.tx, key.ty, false, None, None);
+                        crate::channel::overlay_tile(&shadow, key.tx, key.ty, &mut c);
                         (key, CachedTile { version: next_version(), width: c.w, height: c.h, data: c.bgra, used: 0 })
                     })
                     .collect()
@@ -161,6 +162,8 @@ impl MovePreview {
             size: Size { w: level_dim(st.size.w, level), h: level_dim(st.size.h, level) },
             layers,
             selection: None,
+            // 縮小後的座標與通道遮罩對不上:縮小的預覽不疊通道。
+            channels: if level == 0 { st.channels.clone() } else { Vec::new() },
             ..st.clone()
         }
     }

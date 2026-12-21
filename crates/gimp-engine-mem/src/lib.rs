@@ -710,6 +710,9 @@ impl Inner {
                     blend_space,
                     layers: vec![],
                     channels: vec![],
+                    active_channel: None,
+                    quick_mask: false,
+                    quick_mask_inverted: false,
                     active: None,
                     selection: None,
                     guides: vec![],
@@ -918,7 +921,7 @@ fn doc_of(cmd: &Command) -> Option<DocId> {
         AddLayer { doc, .. } | RemoveLayer { doc, .. } | DuplicateLayer { doc, .. } | MoveLayer { doc, .. }
         | MergeDown { doc, .. } | SetLayer { doc, .. } | SetActiveLayer { doc, .. } | SetLayerMask { doc, .. } | ApplyLayerMask { doc, .. } | SetMaskState { doc, .. } | FillMask { doc, .. }
         | AddEffect { doc, .. } | SetEffect { doc, .. } | RemoveEffect { doc, .. } | MoveEffect { doc, .. }
-        | MergeEffects { doc, .. } | Select { doc, .. } | ApplyFilter { doc, .. } | Transform { doc, .. } | Flip { doc, .. } | FloatSelection { doc, .. } | Paste { doc, .. } | Copy { doc, .. } | AnchorFloating { doc } | FloatingToLayer { doc } | CancelFloating { doc } | BucketFill { doc, .. } | StrokeSelection { doc, .. } | SaveSelectionToChannel { doc } | DeleteChannel { doc, .. } | RenameChannel { doc, .. } | DuplicateChannel { doc, .. }
+        | MergeEffects { doc, .. } | Select { doc, .. } | ApplyFilter { doc, .. } | Transform { doc, .. } | Flip { doc, .. } | FloatSelection { doc, .. } | Paste { doc, .. } | Copy { doc, .. } | AnchorFloating { doc } | FloatingToLayer { doc } | CancelFloating { doc } | BucketFill { doc, .. } | StrokeSelection { doc, .. } | SaveSelectionToChannel { doc } | SetActiveChannel { doc, .. } | SetChannelProps { doc, .. } | FillChannel { doc, .. } | SetQuickMask { doc, .. } | SetQuickMaskInverted { doc, .. } | DeleteChannel { doc, .. } | RenameChannel { doc, .. } | DuplicateChannel { doc, .. }
         | Fill { doc, .. } | StrokeBegin { doc, .. } | StrokeSegment { doc, .. } | StrokeEnd { doc, .. }
         | ResizeLayer { doc, .. } | FlipImage { doc, .. } | RotateImage { doc, .. } | FlipLayer { doc, .. } | RotateLayer { doc, .. } | FlattenImage { doc, .. } | AddAlphaChannel { doc, .. } | RemoveAlphaChannel { doc, .. } | MergeVisibleLayers { doc, .. }
         | ResizeCanvas { doc, .. } | Crop { doc, .. } | ImportLayers { doc, .. } | AddGuide { doc, .. } | SetGrid { doc, .. } | SetResolution { doc, .. } | AssignProfile { doc, .. } | ConvertProfile { doc, .. } | MoveGuide { doc, .. } | RemoveGuide { doc, .. } => Some(*doc),
@@ -1109,7 +1112,10 @@ fn state_from_loaded(img: LoadedImage) -> Result<State> {
         icc_profile: img.icc_profile.map(Arc::new),
         blend_space: img.blend_space,
         layers: vec![],
-        channels: img.channels.iter().enumerate().map(|(i, (name, buf))| channel::Channel { id: gimp_engine::ChannelId(i as u64 + 1), name: name.clone(), mask: channel::from_pixels(buf) }).collect(),
+        channels: img.channels.iter().enumerate().map(|(i, c)| channel::Channel { id: gimp_engine::ChannelId(i as u64 + 1), name: c.name.clone(), mask: channel::from_pixels(&c.mask), color: c.color, visible: c.visible, show_masked: c.show_masked }).collect(),
+        active_channel: img.channels.iter().position(|c| c.active).map(|i| gimp_engine::ChannelId(i as u64 + 1)),
+        quick_mask: false,
+        quick_mask_inverted: false,
         active: None,
         selection: None,
         guides: img
