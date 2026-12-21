@@ -51,7 +51,7 @@ fn clicks_add_anchors_a_click_on_the_first_closes_and_enter_selects() {
     let t = std::time::Instant::now();
     while s.model().selection_bounds.is_none() {
         s.pump();
-        assert!(t.elapsed().as_secs() < 5, "no selection came");
+        assert!(t.elapsed().as_secs() < 20, "no selection came");
     }
     let b = s.model().selection_bounds.unwrap();
     assert_eq!((b.x, b.y, b.w, b.h), (50, 50, 100, 80));

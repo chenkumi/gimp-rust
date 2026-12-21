@@ -4604,11 +4604,18 @@ fn colors_entries() -> Vec<Entry> {
         ),
         Entry::Sub(
             "Tone Mapping".to_owned(),
-            vec![color_filter("Reinhard 2005", "reinhard", "gegl:reinhard05", &[
-                ("brightness", "Brightness", 0.0, (-100.0, 100.0)),
-                ("chromatic", "Chromatic adaptation", 0.0, (0.0, 1.0)),
-                ("light", "Light adaptation", 1.0, (0.0, 1.0)),
-            ], vec![])],
+            vec![
+                color_filter("Reinhard 2005", "reinhard", "gegl:reinhard05", &[
+                    ("brightness", "Brightness", 0.0, (-100.0, 100.0)),
+                    ("chromatic", "Chromatic adaptation", 0.0, (0.0, 1.0)),
+                    ("light", "Light adaptation", 1.0, (0.0, 1.0)),
+                ], vec![]),
+                color_filter("Stress", "stress", "gegl:stress", &[
+                    ("radius", "Radius", 300.0, (2.0, 1000.0)),
+                    ("samples", "Samples", 5.0, (2.0, 100.0)),
+                    ("iterations", "Iterations", 5.0, (1.0, 100.0)),
+                ], vec![color_toggle("stress", "enhance-shadows", "Enhance shadows", false)]),
+            ],
         ),
         color_filter("Sepia", "sepia", "gegl:sepia", &[("scale", "Effect strength", 1.0, (0.0, 1.0))], vec![color_toggle("sepia", "srgb", "sRGB", true)]),
         Entry::Sub(

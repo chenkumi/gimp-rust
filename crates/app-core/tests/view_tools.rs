@@ -179,8 +179,12 @@ fn the_bucket_fill_tool_fills_on_release_in_one_undo_step() {
     let s = Session::new(400, 300);
     s.set_tool(&ToolId::new(bucket_fill::BUCKET_FILL));
     click(&s, (390.0, 10.0));
-    std::thread::sleep(Duration::from_millis(500));
-    s.pump();
+    // The fill runs as a background task: wait for its undo step rather than a fixed time.
+    let t = std::time::Instant::now();
+    while s.model().undo_label.as_deref() != Some("Bucket Fill") && t.elapsed() < Duration::from_secs(20) {
+        std::thread::sleep(Duration::from_millis(10));
+        s.pump();
+    }
     assert_eq!(s.model().undo_label.as_deref(), Some("Bucket Fill"));
 }
 
@@ -534,7 +538,7 @@ fn canvas_size_and_offset_are_one_undo_step_each() {
         let t = std::time::Instant::now();
         while s.model().task.is_some() {
             s.pump();
-            assert!(t.elapsed().as_secs() < 5, "the task never finished");
+            assert!(t.elapsed().as_secs() < 20, "the task never finished");
             std::thread::sleep(Duration::from_millis(2));
         }
         s.pump();

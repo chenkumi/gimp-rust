@@ -27,6 +27,7 @@ mod gimptext;
 mod halo;
 mod warp;
 mod c2g;
+mod stress;
 mod channel;
 mod path;
 mod trace;

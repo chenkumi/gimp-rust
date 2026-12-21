@@ -17,7 +17,7 @@
 //!   介面像 GIMP:先選色域(Master 或六色之一),滑桿改的就是那個色域。
 //! - GEGL 的 `gegl:` 程序(Saturation、Sepia、Alien Map、Hue-Chroma、Stretch Contrast HSV、Color Enhance、Color Rotate、
 //!   Color Exchange、Clip RGB、Reinhard 2005、Dither)依 `D:\GitHub\gegl\operations` 的公式,White Balance 依
-//!   `gimp_levels_config_stretch`;Color to Grayscale 在 `c2g.rs`,亂數在 `gegl_random.rs`。沒做的:Fattal 2002、Mantiuk 2006、Stress。GIMP 3 的選單沒有 Normalize(它是 Stretch Contrast)。
+//!   `gimp_levels_config_stretch`;Color to Grayscale 在 `c2g.rs`,亂數在 `gegl_random.rs`。Stress 在 `stress.rs`。沒做的:Fattal 2002、Mantiuk 2006。GIMP 3 的選單沒有 Normalize(它是 Stretch Contrast)。
 //!   Curves 的控制點最多 16 個;前端有曲線編輯器(Colors > Curves…,`app_core::curve_editor`)。
 //! - Levels 只開放主控通道(輸入上下限、Gamma、輸出上下限、兩個 Clamp);紅綠藍 Alpha 各自的通道與直方圖、自動色階沒有做。
 //! - Colorize 保留 GIMP 的老行為:在線性值上算亮度,卻把非線性的 HSL 轉換結果直接當線性值寫回(原始碼註解自己承認)。
@@ -500,6 +500,7 @@ pub fn register(r: &mut gimp_engine::ProcedureRegistry) {
     }
     r.register(Arc::new(Dither { info: dither_info() })).expect("unique");
     r.register(Arc::new(crate::c2g::color_to_gray())).expect("unique");
+    r.register(Arc::new(crate::stress::stress())).expect("unique");
 }
 
 /// HSV(babl 的 `HSVA`,色相 0–1):`gegl:color-rotate` 內的轉換,與 babl 相同。

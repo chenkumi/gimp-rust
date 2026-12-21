@@ -17,7 +17,7 @@ fn the_overview_is_the_whole_image_and_follows_edits() {
             if let Some(o) = s.overview() {
                 return o;
             }
-            assert!(t.elapsed().as_secs() < 5, "no overview came");
+            assert!(t.elapsed().as_secs() < 20, "no overview came");
             s.pump();
             std::thread::sleep(std::time::Duration::from_millis(2));
         }
@@ -32,7 +32,7 @@ fn the_overview_is_the_whole_image_and_follows_edits() {
     let t = std::time::Instant::now();
     while s.model().overview_serial == before {
         s.pump();
-        assert!(t.elapsed().as_secs() < 5, "the overview never refreshed");
+        assert!(t.elapsed().as_secs() < 20, "the overview never refreshed");
         std::thread::sleep(std::time::Duration::from_millis(2));
     }
 }

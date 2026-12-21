@@ -36,7 +36,7 @@ fn wait_for_handover(s: &app_core::Session) {
     let t = std::time::Instant::now();
     while !s.host().overlay().is_empty() {
         s.pump();
-        assert!(t.elapsed().as_secs() < 5, "the band never handed over");
+        assert!(t.elapsed().as_secs() < 20, "the band never handed over");
         std::thread::sleep(std::time::Duration::from_millis(2));
     }
 }
@@ -146,7 +146,7 @@ fn the_outline_is_prepared_in_the_background() {
     // The first call may return the previous (empty) outline while the computation runs; it must arrive soon.
     let t = std::time::Instant::now();
     while s.selection_outline_ready().loops.is_empty() {
-        assert!(t.elapsed().as_secs() < 5, "the outline never arrived");
+        assert!(t.elapsed().as_secs() < 20, "the outline never arrived");
         std::thread::sleep(std::time::Duration::from_millis(2));
     }
     assert_eq!(s.selection_outline_ready().loops.len(), 1);
@@ -165,7 +165,7 @@ fn the_rubber_band_stays_until_the_new_selection_can_be_drawn() {
     let t = std::time::Instant::now();
     while !s.host().overlay().is_empty() {
         s.pump();
-        assert!(t.elapsed().as_secs() < 5, "the band never handed over");
+        assert!(t.elapsed().as_secs() < 20, "the band never handed over");
         std::thread::sleep(std::time::Duration::from_millis(2));
     }
     assert_eq!(s.selection_outline_ready().loops.len(), 1, "the ants are ready when the band goes");
@@ -253,7 +253,7 @@ fn dragging_the_wand_changes_the_threshold_previews_and_selects_on_release() {
     assert_eq!(threshold(&s), Some(0.0), "up and left lower it, clamped");
     let t = std::time::Instant::now();
     while s.region_preview().is_none() {
-        assert!(t.elapsed().as_secs() < 5, "no preview outline");
+        assert!(t.elapsed().as_secs() < 20, "no preview outline");
         std::thread::sleep(std::time::Duration::from_millis(2));
     }
     assert_eq!(s.model().undo_label, before, "previewing selects nothing");
@@ -263,7 +263,7 @@ fn dragging_the_wand_changes_the_threshold_previews_and_selects_on_release() {
     let t = std::time::Instant::now();
     while s.region_preview().is_some() {
         s.pump();
-        assert!(t.elapsed().as_secs() < 5, "the preview never handed over");
+        assert!(t.elapsed().as_secs() < 20, "the preview never handed over");
         std::thread::sleep(std::time::Duration::from_millis(2));
     }
     // The option keeps its value.

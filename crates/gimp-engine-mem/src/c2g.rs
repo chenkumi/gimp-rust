@@ -48,15 +48,15 @@ fn luts() -> &'static Luts {
 }
 
 /// 一列像素用的取樣計數器(GEGL 是全域的)。
-struct Spray {
-    angle_no: usize,
-    radius_no: usize,
+pub(crate) struct Spray {
+    pub(crate) angle_no: usize,
+    pub(crate) radius_no: usize,
 }
 
-struct Image<'a> {
-    w: i32,
-    h: i32,
-    px: &'a [[f32; 4]],
+pub(crate) struct Image<'a> {
+    pub(crate) w: i32,
+    pub(crate) h: i32,
+    pub(crate) px: &'a [[f32; 4]],
 }
 
 impl Image<'_> {
@@ -102,7 +102,7 @@ fn sample_min_max(img: &Image<'_>, spray: &mut Spray, x: i32, y: i32, radius: i3
 }
 
 /// `compute_envelopes`:`iterations` 次取樣的平均,得到最小與最大包絡。
-fn envelopes(img: &Image<'_>, spray: &mut Spray, x: i32, y: i32, radius: i32, samples: i32, iterations: i32) -> ([f32; 3], [f32; 3], [f32; 4]) {
+pub(crate) fn envelopes(img: &Image<'_>, spray: &mut Spray, x: i32, y: i32, radius: i32, samples: i32, iterations: i32) -> ([f32; 3], [f32; 3], [f32; 4]) {
     let pixel = img.at(x, y);
     let (mut range_sum, mut bright_sum) = ([0.0f32; 3], [0.0f32; 3]);
     for _ in 0..iterations {
@@ -163,7 +163,7 @@ pub(crate) fn color_to_gray() -> ColorToGray {
     }
 }
 
-fn int_arg(args: &Args, name: &str, default: i64) -> i64 {
+pub(crate) fn int_arg(args: &Args, name: &str, default: i64) -> i64 {
     match args.get(name) {
         Some(Value::Int(v)) => *v,
         Some(Value::Float(v)) => *v as i64,
@@ -177,9 +177,35 @@ impl Procedure for ColorToGray {
     }
 
     fn run(&self, cx: &mut ProcedureContext<'_>, args: &Args) -> Result<Vec<Value>> {
+        run_envelope(cx, args, "Color to Grayscale", (4, 10), |img, spray, x, y, o| {
+            let [g, a] = gray_at(img, spray, x, y, o.radius, o.samples, o.iterations, o.enhance_shadows);
+            [g, g, g, a]
+        })
+    }
+}
+
+/// 一個輸出像素用的參數。
+pub(crate) struct EnvelopeArgs {
+    pub radius: i32,
+    pub samples: i32,
+    pub iterations: i32,
+    pub enhance_shadows: bool,
+}
+
+/// 以包絡取樣為基礎的濾鏡(c2g、stress)共用的流程:讀整層、轉成線性 RGBA、逐列(各自重設取樣計數器)平行算
+/// 每個像素的線性 RGBA(`pixel` 回傳)、轉回圖層的編碼寫回。`defaults` 是 (samples, iterations)。
+pub(crate) fn run_envelope(
+    cx: &mut ProcedureContext<'_>,
+    args: &Args,
+    label: &str,
+    defaults: (i64, i64),
+    pixel: impl Fn(&Image<'_>, &mut Spray, i32, i32, &EnvelopeArgs) -> [f32; 4] + Sync,
+) -> Result<Vec<Value>> {
+    {
         let layer = cx.layer.ok_or_else(|| EngineError::NotAllowed("a layer is required".into()))?;
         let stored = if cx.image.layer_color_space(layer)?.transfer == TransferFunction::Linear { Space::Linear } else { Space::NonLinear };
-        let (radius, samples, iterations) = (int_arg(args, "radius", 300).clamp(2, 6000) as i32, int_arg(args, "samples", 4).clamp(1, 1000) as i32, int_arg(args, "iterations", 10).clamp(1, 1000) as i32);
+        let (radius, samples, iterations) = (int_arg(args, "radius", 300).clamp(2, 6000) as i32, int_arg(args, "samples", defaults.0).clamp(1, 1000) as i32, int_arg(args, "iterations", defaults.1).clamp(1, 1000) as i32);
+        let options = EnvelopeArgs { radius, samples, iterations, enhance_shadows: false };
         let enhance = matches!(args.get("enhance-shadows"), Some(Value::Bool(true))) || matches!(args.get("enhance-shadows"), Some(Value::Float(v)) if *v != 0.0);
         let bounds = cx.image.layer_rect(layer)?;
         if bounds.is_empty() {
@@ -197,7 +223,8 @@ impl Procedure for ColorToGray {
         let img = Image { w, h, px: &px };
         let done = std::sync::atomic::AtomicUsize::new(0);
         let (cancelled, progress) = (cx.is_cancelled, cx.progress);
-        let rows: Vec<Option<Vec<[f32; 2]>>> = crate::composite::pool().install(|| {
+        let options = EnvelopeArgs { enhance_shadows: enhance, ..options };
+        let rows: Vec<Option<Vec<[f32; 4]>>> = crate::composite::pool().install(|| {
             (0..h)
                 .into_par_iter()
                 .map(|y| {
@@ -206,9 +233,9 @@ impl Procedure for ColorToGray {
                     }
                     // 每一列從依列號決定的位置開始取樣(見檔頭的未對齊說明)。
                     let mut spray = Spray { angle_no: (y as usize * 7919) % ANGLE_PRIME, radius_no: (y as usize * 6007) % RADIUS_PRIME };
-                    let row = (0..w).map(|x| gray_at(&img, &mut spray, x, y, radius, samples, iterations, enhance)).collect();
+                    let row = (0..w).map(|x| pixel(&img, &mut spray, x, y, &options)).collect();
                     let n = done.fetch_add(1, std::sync::atomic::Ordering::Relaxed) + 1;
-                    progress(n as f32 / h as f32, "Color to Grayscale");
+                    progress(n as f32 / h as f32, label);
                     Some(row)
                 })
                 .collect()
@@ -220,8 +247,8 @@ impl Procedure for ColorToGray {
             .into_iter()
             .flatten()
             .flatten()
-            .map(|[y, a]| {
-                let rgb = convert([y, y, y], Space::Linear, stored);
+            .map(|[r, g, b, a]| {
+                let rgb = convert([r, g, b], Space::Linear, stored);
                 [rgb[0], rgb[1], rgb[2], a]
             })
             .collect();
