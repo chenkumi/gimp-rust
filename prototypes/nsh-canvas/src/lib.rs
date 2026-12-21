@@ -31,6 +31,30 @@ use nsh_core::{JsonValue, element::desktop::window as app_window, prelude::*};
 use nsh_gpu::GpuViewExt;
 use renderer::CanvasRenderer;
 
+/// The look every button-like control shares (text, choice, icon and toolbar buttons): `$bg` is the resting fill (a
+/// `Fn() -> u32`, so the selected state shows in it), the 1 px edge follows the fill, and the states are the same
+/// everywhere: hover raises the edge, a press darkens fill and edge, the keyboard focus draws the edge in `TEXT`.
+macro_rules! control_look {
+    ($b:expr, $bg:expr) => {{
+        let bg = $bg;
+        let edge = bg.clone();
+        $b.rounded(px(RADIUS))
+            .border_1()
+            .bg(move || rgb(bg()))
+            .border_color(move || rgb(edge()))
+            .hover(|s| s.border_color(rgb(MUTED)))
+            .active(|s| s.bg(rgb(PRESSED)).border_color(rgb(PRESSED)))
+            .focus_visible(|s| s.border_color(rgb(TEXT)))
+    }};
+}
+
+/// `control_look!` plus the text button's padding.
+macro_rules! control {
+    ($b:expr, $bg:expr) => {
+        control_look!($b.px(px(CTL_PX)).py(px(CTL_PY)), $bg)
+    };
+}
+
 static WORKSPACE: OnceLock<Workspace> = OnceLock::new();
 /// Why `--open` fell back to the demo document.
 static OPEN_ERROR: OnceLock<String> = OnceLock::new();
@@ -1273,11 +1297,7 @@ fn pending_fields() -> impl IntoElement {
         refresh_model();
     };
     let action = move |label: &'static str, key: app_core::tool::Key| {
-        button()
-            .px(px(8.0))
-            .py(px(4.0))
-            .rounded(px(4.0))
-            .bg(rgb(BTN))
+        control!(button(), || BTN)
             .on_press(move || send(key))
             .child(text(move || label.to_string()).text_color(rgb(TEXT)))
     };
@@ -1295,11 +1315,7 @@ fn pending_fields() -> impl IntoElement {
 fn option_widget(item: ReadSignal<app_core::OptionRow>, _index: ReadSignal<usize>) -> impl IntoElement {
     use app_core::OptionValue;
     let toggle = view().child(
-        button()
-            .px(px(8.0))
-            .py(px(4.0))
-            .rounded(px(4.0))
-            .bg(move || rgb(if matches!(item.get().value, OptionValue::Bool(true)) { BTN_ON } else { BTN }))
+        control!(button(), move || if matches!(item.get().value, OptionValue::Bool(true)) { BTN_ON } else { BTN })
             .on_press(move || {
                 if let OptionValue::Bool(b) = item.get().value {
                     session().set_tool_option(&item.get().name, gimp_engine::Value::Bool(!b));
@@ -1356,14 +1372,11 @@ fn option_widget(item: ReadSignal<app_core::OptionRow>, _index: ReadSignal<usize
 
 /// One value of a choice option: `(option, value, label, selected)`.
 fn choice_button(item: ReadSignal<(String, String, String, bool)>, _index: ReadSignal<usize>) -> impl IntoElement {
-    nsh_base::radio()
-        .checked(move || item.get().3)
-        .on_change(move |_: &bool| set_option(&item.get().0, gimp_engine::Value::String(item.get().1)))
-        .px(px(8.0))
-        .py(px(4.0))
-        .rounded(px(4.0))
-        .bg(move || rgb(if item.get().3 { BTN_ON } else { BTN }))
-        .child(text(move || item.get().2).text_color(rgb(TEXT)))
+    control!(
+        nsh_base::radio().checked(move || item.get().3).on_change(move |_: &bool| set_option(&item.get().0, gimp_engine::Value::String(item.get().1))),
+        move || if item.get().3 { BTN_ON } else { BTN }
+    )
+    .child(text(move || item.get().2).text_color(rgb(TEXT)))
 }
 
 /// Twenty common colours, two rows of ten.
@@ -1416,7 +1429,7 @@ fn color_panel() -> impl IntoElement {
             .w(px(FIELD_H))
             .h(px(FIELD_H))
             .border_2()
-            .border_color(move || rgb(if editing_bg() == background { 0xffffff } else { BORDER }))
+            .border_color(move || rgb(if editing_bg() == background { ON_ACCENT } else { BORDER }))
             .bg(move || color_of(background))
             .on_press(move || global::<EditBg>().set(EditBg(background)))
     };
@@ -1456,7 +1469,7 @@ fn color_panel() -> impl IntoElement {
                         .flex_row()
                         .gap(px(GAP))
                         .mb(px(6.0 + PAD - GAP))
-                        .child(color_area().accessibility_label("Saturation and brightness").flex_1().h(px(150.0)).thumb_style(|s| s.size(px(12.0)).rounded(px(6.0)).border_2().border_color(rgb(0xffffff))))
+                        .child(color_area().accessibility_label("Saturation and brightness").flex_1().h(px(150.0)).thumb_style(|s| s.size(px(12.0)).rounded(px(6.0)).border_2().border_color(rgb(ON_ACCENT))))
                         .child(
                             color_slider()
                                 .color_space(ColorSpace::Hsb)
@@ -1467,7 +1480,7 @@ fn color_panel() -> impl IntoElement {
                                 .h(px(150.0))
                                 .items_center()
                                 .track_style(|s| s.w(px(10.0)).h(px(150.0)).rounded(px(5.0)))
-                                .thumb_style(|s| s.size(px(14.0)).rounded(px(7.0)).border_2().border_color(rgb(0xffffff))),
+                                .thumb_style(|s| s.size(px(14.0)).rounded(px(7.0)).border_2().border_color(rgb(ON_ACCENT))),
                         ),
                 )
                 .child(swatches)
@@ -1479,11 +1492,11 @@ fn color_panel() -> impl IntoElement {
                         .child(swatch(false))
                         .child(swatch(true))
                         .child(
-                            color_field().accessibility_label("Hex colour").flex_1().h(px(FIELD_H)).px_2().bg(rgb(BTN)).border_1().border_color(rgb(BORDER)).text_color(rgb(TEXT)),
+                            color_field().accessibility_label("Hex colour").flex_1().h(px(FIELD_H)).px_2().rounded(px(RADIUS)).bg(rgb(BTN)).border_1().border_color(rgb(BORDER)).text_color(rgb(TEXT)),
                         )
                         .child(button()
                             .w(px(HIT))
-                            .h(px(32.0))
+                            .h(px(FIELD_H))
                             .flex_row()
                             .items_center()
                             .justify_center()
@@ -1530,13 +1543,7 @@ fn settings_panel(labels: Rc<HashMap<String, String>>) -> impl IntoElement {
 /// The panel of the active tool: Color and Settings tabs for a tool that paints, else just its settings.
 fn tool_panel(labels: Rc<HashMap<String, String>>) -> impl IntoElement {
     let tab = |label: &'static str, settings: bool| {
-        button()
-            .flex_1()
-            .h(px(32.0))
-            .flex_row()
-            .items_center()
-            .justify_center()
-            .bg(move || rgb(if global::<ShowSettings>().get().0 == settings { BTN } else { PANEL }))
+        control_look!(button().flex_1().h(px(FIELD_H)).flex_row().items_center().justify_center(), move || if global::<ShowSettings>().get().0 == settings { BTN } else { PANEL })
             .on_press(move || global::<ShowSettings>().set(ShowSettings(settings)))
             .child(text(move || label).text_color(rgb(TEXT)))
     };
@@ -1560,13 +1567,14 @@ fn model() -> Model {
     global::<ModelSig>().get().0
 }
 
+/// The fill of a control that is selected or not.
+fn on_off(on: impl Fn() -> bool + Clone + 'static) -> impl Fn() -> u32 + Clone + 'static {
+    move || if on() { BTN_ON } else { BTN }
+}
+
 /// A small text button; `active` highlights it.
-fn chip(label: impl Fn() -> String + 'static, active: impl Fn() -> bool + 'static, press: impl Fn() + 'static) -> impl IntoElement {
-    button()
-        .px(px(10.0))
-        .py(px(5.0))
-        .rounded(px(2.0))
-        .bg(move || rgb(if active() { BTN_ON } else { BTN }))
+fn chip(label: impl Fn() -> String + 'static, active: impl Fn() -> bool + Clone + 'static, press: impl Fn() + 'static) -> impl IntoElement {
+    control!(button(), on_off(active))
         .on_press(press)
         .child(text(move || label()).text_color(rgb(TEXT)))
 }
@@ -1574,28 +1582,14 @@ fn chip(label: impl Fn() -> String + 'static, active: impl Fn() -> bool + 'stati
 /// A chip that is on or off (NSH's `toggle`: pressed state for screen readers, Space/Return). Looks like [`chip`].
 fn toggle_chip(label: impl Fn() -> String + 'static, active: impl Fn() -> bool + Clone + 'static, press: impl Fn() + 'static) -> impl IntoElement {
     let on = active.clone();
-    nsh_base::toggle()
-        .pressed(active)
-        .on_change(move |_: &bool| press())
-        .self_start()
-        .px(px(10.0))
-        .py(px(5.0))
-        .rounded(px(2.0))
-        .bg(move || rgb(if on() { BTN_ON } else { BTN }))
+    control!(nsh_base::toggle().pressed(active).on_change(move |_: &bool| press()).self_start(), on_off(on))
         .child(text(move || label()).text_color(rgb(TEXT)))
 }
 
 /// One choice of a [`radio_row`] (NSH's `radio`: the arrow keys move between the choices and choose). Looks like [`chip`].
 fn radio_chip(label: impl Fn() -> String + 'static, active: impl Fn() -> bool + Clone + 'static, press: impl Fn() + 'static) -> impl IntoElement {
     let on = active.clone();
-    nsh_base::radio()
-        .checked(active)
-        .on_change(move |_: &bool| press())
-        .self_start()
-        .px(px(10.0))
-        .py(px(5.0))
-        .rounded(px(2.0))
-        .bg(move || rgb(if on() { BTN_ON } else { BTN }))
+    control!(nsh_base::radio().checked(active).on_change(move |_: &bool| press()).self_start(), on_off(on))
         .child(text(move || label()).text_color(rgb(TEXT)))
 }
 
@@ -1607,14 +1601,7 @@ fn radio_row() -> nsh_base::RadioGroupElement {
 /// A square button with an icon; `enabled` false dims it and ignores presses.
 fn icon_button(name: &'static str, enabled: impl Fn() -> bool + Clone + 'static, press: impl Fn() + 'static) -> impl IntoElement {
     let on = enabled.clone();
-    button()
-        .w(px(HIT))
-        .h(px(HIT))
-        .flex_row()
-        .items_center()
-        .justify_center()
-        .rounded(px(2.0))
-        .bg(rgb(BTN))
+    control_look!(button().w(px(HIT)).h(px(HIT)).flex_row().items_center().justify_center(), || BTN)
         .on_press(move || {
             if enabled() {
                 press()
@@ -1630,7 +1617,7 @@ fn number_field(width: f32, value: impl Fn() -> Option<f64> + 'static, min: Opti
         .value(value)
         .min(min)
         .max(max)
-        .input_style(move |s| s.w(px(width)).h(px(FIELD_H)).px_2().text_color(rgb(TEXT)).bg(rgb(BTN)).border_1().border_color(rgb(BORDER)))
+        .input_style(move |s| s.w(px(width)).h(px(FIELD_H)).px_2().rounded(px(RADIUS)).text_color(rgb(TEXT)).bg(rgb(BTN)).border_1().border_color(rgb(BORDER)))
         .on_change(move |v: &Option<f64>| {
             if let Some(v) = *v {
                 set(v);
@@ -1668,7 +1655,7 @@ fn value_field(
                 .justify_center()
                 .track_style(|s| s.h(px(4.0)).rounded(px(2.0)).bg(rgb(BORDER)))
                 .range_style(|s| s.bg(rgb(BTN_ON)))
-                .thumb_style(|s| s.size(px(12.0)).rounded(px(6.0)).bg(rgb(0xffffff))),
+                .thumb_style(|s| s.size(px(12.0)).rounded(px(6.0)).bg(rgb(ON_ACCENT))),
         )
         .child(
             number_field(FIELD_S, move || Some(shown()), Some(range.0), Some(range.1), set_field),
@@ -1742,7 +1729,7 @@ fn dropdown_with(open: Signal<bool>, trigger: impl IntoElement + 'static, entrie
             Entry::Item(label, run) => {
                 let row = move |hover: bool| {
                     let (label, run) = (label.clone(), run.clone());
-                    let b = button().flex_row().px(px(12.0)).py(px(6.0)).on_press(move || {
+                    let b = button().flex_row().px(px(MENU_ITEM_PX)).py(px(MENU_ITEM_PY)).on_press(move || {
                         if usable() {
                             run();
                             open.set(false);
@@ -1758,7 +1745,7 @@ fn dropdown_with(open: Signal<bool>, trigger: impl IntoElement + 'static, entrie
             Entry::Check(label, checked, run) => {
                 let row = move |hover: bool| {
                     let (label, checked, run) = (label.clone(), checked.clone(), run.clone());
-                    let b = button().flex_row().items_center().gap(px(GAP)).px(px(12.0)).py(px(6.0)).on_press(move || {
+                    let b = button().flex_row().items_center().gap(px(GAP)).px(px(MENU_ITEM_PX)).py(px(MENU_ITEM_PY)).on_press(move || {
                         if usable() {
                             run();
                             open.set(false);
@@ -1779,7 +1766,7 @@ fn dropdown_with(open: Signal<bool>, trigger: impl IntoElement + 'static, entrie
                     .items_center()
                     .justify_between()
                     .gap(px(GAP))
-                    .px(px(12.0))
+                    .px(px(MENU_ITEM_PX))
                     .py(px(4.0))
                     .child(text(move || label).text_color(rgb(MUTED)))
                     // Without a document there is nothing to edit: an empty slot keeps the row's width.
@@ -1806,7 +1793,7 @@ fn native_dropdown(trigger: impl IntoElement + 'static, entries: Vec<Entry>) -> 
 fn menu_rows(entries: Vec<Entry>) -> Vec<AnyElement> {
     macro_rules! row {
         ($item:expr) => {
-            $item.flex_row().items_center().gap(px(GAP)).px(px(12.0)).py(px(6.0)).hover(|s| s.bg(rgb(HOVER)))
+            $item.flex_row().items_center().gap(px(GAP)).px(px(MENU_ITEM_PX)).py(px(MENU_ITEM_PY)).hover(|s| s.bg(rgb(HOVER)))
         };
     }
     entries
@@ -1838,7 +1825,7 @@ fn menu_rows(entries: Vec<Entry>) -> Vec<AnyElement> {
                         .items_center()
                         .justify_between()
                         .gap(px(GAP))
-                        .px(px(12.0))
+                        .px(px(MENU_ITEM_PX))
                         .py(px(4.0))
                         .child(text(move || label).text_color(rgb(MUTED)))
                         .child(number_field(FIELD_L, { let get = get.clone(); move || Some(get()) }, Some(range.0), Some(range.1), move |v| set(v)))
@@ -1853,7 +1840,7 @@ fn menu_rows(entries: Vec<Entry>) -> Vec<AnyElement> {
                             .items_center()
                             .justify_between()
                             .gap(px(GAP))
-                            .px(px(12.0))
+                            .px(px(MENU_ITEM_PX))
                             .py(px(6.0))
                             .hover(|s| s.bg(rgb(HOVER)))
                             .child(text(label.clone()).text_color(color))
@@ -2153,14 +2140,7 @@ fn rail_button(g: usize, labels: &HashMap<String, String>) -> impl IntoElement {
     }
     let shown = move || tools[global::<Recent>().get().0[g]];
     let open = signal(false);
-    let main = button()
-        .w(px(HIT))
-        .h(px(HIT))
-        .flex_row()
-        .items_center()
-        .justify_center()
-        .rounded(px(2.0))
-        .bg(move || rgb(if active_group() == Some(g) { BTN_ON } else { PANEL }))
+    let main = control_look!(button().w(px(HIT)).h(px(HIT)).flex_row().items_center().justify_center(), move || if active_group() == Some(g) { BTN_ON } else { PANEL })
         .text_color(rgb(TEXT))
         .on_press(move || set_tool(&ToolId::new(shown())))
         .child(icons);
@@ -2187,11 +2167,7 @@ fn rail_button(g: usize, labels: &HashMap<String, String>) -> impl IntoElement {
 /// The zoom tool's buttons that act on the whole view at once, set apart from the direction option of click / drag.
 fn zoom_controls() -> impl IntoElement {
     let step = |label: &'static str, action: ViewAction| {
-        button()
-            .px(px(8.0))
-            .py(px(4.0))
-            .rounded(px(4.0))
-            .bg(rgb(BTN))
+        control!(button(), || BTN)
             .on_press(move || apply_view_action(action))
             .child(text(move || label.to_string()).text_color(rgb(TEXT)))
     };
@@ -2366,7 +2342,7 @@ fn layers_panel() -> impl IntoElement {
             .justify_between()
             .gap(px(GAP))
             .w(px(130.0))
-            .h(px(32.0))
+            .h(px(FIELD_H))
             .px_2()
             .bg(rgb(BTN))
             .border_1()
@@ -2740,7 +2716,7 @@ fn patterns_section() -> impl IntoElement {
             .w(px(48.0))
             .h(px(48.0))
             .border_2()
-            .border_color(move || rgb(if model().pattern == item.get() { 0xffffff } else { BORDER }))
+            .border_color(move || rgb(if model().pattern == item.get() { ON_ACCENT } else { BORDER }))
             .on_press(move || dispatch(Intent::SelectPattern(picked.clone())))
             .child(image(src).w_full().h_full())
     };
@@ -3448,7 +3424,7 @@ fn doc_tab() -> impl IntoElement {
             .flex_row()
             .items_center()
             .justify_center()
-            .text_color(rgb(0xffffff))
+            .text_color(rgb(ON_ACCENT))
             .on_press(move || close_tab(item.get_untracked().0))
             .child(icon("close", 16.0));
         // The current tab scrolls into view (a new or switched-to tab may be past the edge of the tab list).
@@ -3961,7 +3937,7 @@ fn template_picker() -> impl IntoElement {
         categories = categories.child(
             button()
                 .flex_row()
-                .px(px(12.0))
+                .px(px(MENU_ITEM_PX))
                 .py(px(6.0))
                 .bg(move || rgb(if category.get() == i { BTN } else { PANEL }))
                 .on_press(move || category.set(i))
@@ -3976,7 +3952,7 @@ fn template_picker() -> impl IntoElement {
             move || {
                 button()
                     .flex_row()
-                    .px(px(12.0))
+                    .px(px(MENU_ITEM_PX))
                     .py(px(6.0))
                     .on_press(move || {
                         let t = TEMPLATES[i];
@@ -4641,7 +4617,7 @@ fn color_label(group: &str, item: &str) -> &'static str {
 /// The menu bar. Entries call the same intents the rest of the UI does.
 fn menu_bar() -> impl IntoElement {
     let title = |label: &'static str| {
-        view().focusable(true).flex_row().items_center().px(px(12.0)).h(px(MENU_H)).hover(|s| s.bg(rgb(HOVER))).child(text(move || label).text_color(rgb(TEXT)))
+        view().focusable(true).flex_row().items_center().px(px(MENU_ITEM_PX)).h(px(MENU_H)).hover(|s| s.bg(rgb(HOVER))).child(text(move || label).text_color(rgb(TEXT)))
     };
     let radius = Entry::Field(
         "Radius",
@@ -5118,12 +5094,12 @@ fn menu_bar() -> impl IntoElement {
                 .items_center()
                 .gap(px(GAP))
                 .px(px(14.0))
-                .h(px(32.0))
+                .h(px(FIELD_H))
                 .bg(rgb(BTN_ON))
-                .text_color(rgb(0xffffff))
+                .text_color(rgb(ON_ACCENT))
                 .on_press(export_png)
                 .child(icon("export", 18.0))
-                .child(text(|| "Export PNG").text_color(rgb(0xffffff))),
+                .child(text(|| "Export PNG").text_color(rgb(ON_ACCENT))),
         )
 }
 
@@ -5358,7 +5334,7 @@ pub fn App() -> impl IntoElement {
                     .on_touch(|e: &nsh_core::TouchEvent| tool_touch(e)),
             )
             .child(when(trace_on, || {
-                text(move || global::<Hud>().get().0).text_color(rgb(0xffffff)).absolute().top_2().left_2()
+                text(move || global::<Hud>().get().0).text_color(rgb(ON_ACCENT)).absolute().top_2().left_2()
             }));
 
         let document = view()

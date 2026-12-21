@@ -11,6 +11,10 @@ pub const BTN: u32 = 0x303640;
 pub const HOVER: u32 = 0x3b4350;
 /// 選取狀態。
 pub const BTN_ON: u32 = 0x1f6fe5;
+/// 按下去的瞬間(比 `HOVER` 更深,選取與未選取的控制項共用)。
+pub const PRESSED: u32 = 0x161a20;
+/// 選取色上的文字,以及滑桿與色彩拉把的白色。
+pub const ON_ACCENT: u32 = 0xffffff;
 pub const TEXT: u32 = 0xe7e9ec;
 /// 次要文字與停用的圖示。
 pub const MUTED: u32 = 0x9ba3ae;
@@ -39,6 +43,14 @@ pub const GAP: f32 = 8.0;
 pub const SWATCH_GAP: f32 = 4.0;
 /// 選單彈出視窗的內距(不用區塊的 `PAD`)。
 pub const MENU_PAD: f32 = 4.0;
+
+/// 按鈕類控制項(文字鈕、選項鈕、圖示鈕、工具列鈕)共用的圓角與文字鈕內距;狀態外觀在 `lib.rs` 的 `control_look!`。
+pub const RADIUS: f32 = 2.0;
+pub const CTL_PX: f32 = 10.0;
+pub const CTL_PY: f32 = 4.0;
+/// 選單項目的內距。
+pub const MENU_ITEM_PX: f32 = 12.0;
+pub const MENU_ITEM_PY: f32 = 6.0;
 
 /// 分頁選中時底線的粗細。
 pub const UNDERLINE: f32 = 2.0;
