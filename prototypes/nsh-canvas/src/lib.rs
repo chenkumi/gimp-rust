@@ -226,6 +226,13 @@ struct ConvertOpen(bool);
 #[derive(Clone, Default, PartialEq)]
 struct DisplayOpen(bool);
 
+/// Colors > Curves: whether the dialog is open, and the curves being edited (kept between openings).
+#[derive(Clone, Default, PartialEq)]
+struct CurvesOpen(bool);
+
+#[derive(Clone, Default, PartialEq)]
+struct CurvesDraft(app_core::curve_editor::CurveEditor);
+
 /// File > New fields. The size is kept in pixels; the fields show it in `unit` (a resolution change keeps the pixels,
 /// as GIMP's template editor does).
 #[derive(Clone, PartialEq)]
@@ -1070,6 +1077,10 @@ fn handle_key(e: &nsh_core::KeyEvent) {
     }
     // Held arrows keep moving; every other key acts once.
     if (e.repeat && !e.code.starts_with("Arrow")) || LAST_KEY.replace(e.timestamp) == e.timestamp {
+        return;
+    }
+    // The Curves dialog takes the arrow keys and Delete for its selected point.
+    if global::<CurvesOpen>().get().0 {
         return;
     }
     // Pan mode: the tool must not receive keys.
@@ -3583,6 +3594,146 @@ fn settings_dialog() -> impl IntoElement {
 }
 
 /// View > Display color management: rendering intents and black point compensation of the display transform.
+/// The curve graph's side in pixels.
+const CURVE_SIZE: u32 = 256;
+/// Half the side of a control point's square.
+const CURVE_HANDLE: f32 = 4.0;
+
+/// The graph as a picture: the quarter grid, then the selected channel's curve.
+fn curve_picture() -> ImageSrc {
+    let n = CURVE_SIZE as usize;
+    let editor = global::<CurvesDraft>().get().0;
+    let rgb8 = |c: u32| [(c >> 16) as u8, (c >> 8) as u8, c as u8, 255];
+    let mut px = vec![0u8; n * n * 4];
+    for (i, p) in px.chunks_exact_mut(4).enumerate() {
+        let (x, y) = (i % n, i / n);
+        let on_grid = x % (n / 4) == 0 || y % (n / 4) == 0 || x == n - 1 || y == n - 1;
+        p.copy_from_slice(&rgb8(if on_grid { BORDER } else { BG }));
+    }
+    let tint = match editor.channel() {
+        1 => CH_RED,
+        2 => CH_GREEN,
+        3 => CH_BLUE,
+        _ => TEXT,
+    };
+    let samples = editor.samples();
+    let row = |v: f64| (n - 1) - (v.clamp(0.0, 1.0) * (n - 1) as f64).round() as usize;
+    let mut prev = row(samples[0]);
+    for x in 0..n {
+        let cur = row(samples[x * (samples.len() - 1) / (n - 1)]);
+        for y in prev.min(cur)..=prev.max(cur) {
+            px[(y * n + x) * 4..][..4].copy_from_slice(&rgb8(tint));
+        }
+        prev = cur;
+    }
+    ImageSrc::rgba(CURVE_SIZE, CURVE_SIZE, px)
+}
+
+/// Colors > Curves…: one graph per channel (press adds or grabs a point, drag moves it, dragging it past a neighbour
+/// removes it; Ctrl keeps it on the curve; arrow keys and Delete act on the selected point).
+fn curves_dialog() -> impl IntoElement {
+    use app_core::curve_editor::{CurveKey, CHANNELS};
+    let edit = |f: &dyn Fn(&mut app_core::curve_editor::CurveEditor)| {
+        let mut d = global::<CurvesDraft>().get();
+        f(&mut d.0);
+        global::<CurvesDraft>().set(d);
+    };
+    let to_unit = |e: &nsh_core::TouchEvent| {
+        let p = e.points.iter().find(|p| p.changed).or(e.points.first())?;
+        let s = CURVE_SIZE as f64;
+        Some((p.location.x.0 as f64 / s, 1.0 - p.location.y.0 as f64 / s))
+    };
+    let mut channels = radio_row();
+    for (i, (_, label)) in CHANNELS.iter().enumerate() {
+        channels = channels.child(radio_chip(move || (*label).into(), move || global::<CurvesDraft>().get().0.channel() == i, move || edit(&|e| e.set_channel(i))));
+    }
+    let handles = each(
+        || global::<CurvesDraft>().get().0.points().iter().enumerate().map(|(i, p)| (i, *p)).collect::<Vec<_>>(),
+        |h: &(usize, (f64, f64))| h.0,
+        |item: ReadSignal<(usize, (f64, f64))>, _| {
+            let selected = move || global::<CurvesDraft>().get().0.selected() == Some(item.get().0);
+            view()
+                .absolute()
+                .w(px(CURVE_HANDLE * 2.0))
+                .h(px(CURVE_HANDLE * 2.0))
+                .left(move || px(item.get().1.0 as f32 * CURVE_SIZE as f32 - CURVE_HANDLE))
+                .top(move || px((1.0 - item.get().1.1) as f32 * CURVE_SIZE as f32 - CURVE_HANDLE))
+                .border_1()
+                .border_color(rgb(TEXT))
+                .bg(move || rgb(if selected() { TEXT } else { BG }))
+                .pointer_events(nsh_core::PointerEvents::None)
+        },
+    );
+    let graph = view()
+        .relative()
+        .w(px(CURVE_SIZE as f32))
+        .h(px(CURVE_SIZE as f32))
+        .test_id("curve-graph")
+        .child(image(curve_picture_cached).w_full().h_full())
+        .child(handles)
+        .on_touch(move |e: &nsh_core::TouchEvent| {
+            use nsh_core::TouchPhase;
+            let Some((x, y)) = to_unit(e) else { return };
+            match e.phase {
+                TouchPhase::Start => edit(&|d| d.press(x, y, CURVE_SIZE as f64, e.modifiers.ctrl)),
+                TouchPhase::Move => edit(&|d| d.drag(x, y, e.modifiers.ctrl)),
+                _ => edit(&|d| d.release()),
+            }
+        });
+    let content = panel()
+        .on_key_down(move |e: &nsh_core::KeyEvent| {
+            let key = match e.code.as_ref() {
+                "ArrowLeft" => CurveKey::Left,
+                "ArrowRight" => CurveKey::Right,
+                "ArrowUp" => CurveKey::Up,
+                "ArrowDown" => CurveKey::Down,
+                "Delete" => CurveKey::Delete,
+                _ => return,
+            };
+            edit(&|d| {
+                d.key(key, e.modifiers.shift);
+            });
+        })
+        .child(text(|| "Curves").text_color(rgb(MUTED)))
+        .child(channels)
+        .child(graph)
+        .child(
+            view()
+                .flex_row()
+                .justify_end()
+                .gap(px(GAP))
+                .child(chip(|| "Reset Channel".into(), || false, move || edit(&|d| d.reset_channel())))
+                .child(chip(|| "Cancel".into(), || false, || global::<CurvesOpen>().set(CurvesOpen(false))))
+                .child(chip(
+                    || "Apply".into(),
+                    || false,
+                    || {
+                        let args = global::<CurvesDraft>().get().0.args();
+                        global::<CurvesOpen>().set(CurvesOpen(false));
+                        dispatch(Intent::ApplyProcedure { label: "Curves", name: "gimp:curves", args });
+                    },
+                )),
+        );
+    overlay(|| global::<CurvesOpen>().get().0, "Curves", || global::<CurvesOpen>().set(CurvesOpen(false)), content)
+}
+
+thread_local! {
+    /// The graph's picture with the editor state it was drawn for.
+    static CURVE_SRC: RefCell<Option<((usize, u64), ImageSrc)>> = const { RefCell::new(None) };
+}
+
+fn curve_picture_cached() -> ImageSrc {
+    let e = global::<CurvesDraft>().get().0;
+    let key = (e.channel(), e.serial);
+    CURVE_SRC.with(|c| {
+        let mut c = c.borrow_mut();
+        if c.as_ref().is_none_or(|(k, _)| *k != key) {
+            *c = Some((key, curve_picture()));
+        }
+        c.as_ref().map(|(_, s)| s.clone()).expect("just set")
+    })
+}
+
 fn display_dialog() -> impl IntoElement {
     use gimp_engine::RenderingIntent as I;
     const INTENTS: [(&str, I); 4] = [("Perceptual", I::Perceptual), ("Relative colorimetric", I::RelativeColorimetric), ("Saturation", I::Saturation), ("Absolute colorimetric", I::AbsoluteColorimetric)];
@@ -4254,11 +4405,6 @@ fn colors_entries() -> Vec<Entry> {
                 .map(|(i, il)| (leak_str(format!("{o}{i}-gain")), color_label(&format!("{ol} channel"), il), if i == o { 1.0 } else { 0.0 }, (-2.0, 2.0)))
         })
         .collect();
-    // Curves: the height of each channel's curve at x = 0, 25, 50, 75 and 100 % (the engine's five fixed control points).
-    let curve: Vec<ColorParam> = [("value", "Value"), ("red", "Red"), ("green", "Green"), ("blue", "Blue")]
-        .iter()
-        .flat_map(|&(k, l)| (0..5).map(move |i| (leak_str(format!("{k}-y{i}")), leak_str(format!("{l} at {}%", i * 25)), i as f64 * 0.25, (0.0, 1.0))))
-        .collect();
     let dither_method = [
         ("None", 0.0),
         ("Floyd-Steinberg", 1.0),
@@ -4306,7 +4452,7 @@ fn colors_entries() -> Vec<Entry> {
             &[("brightness", "Brightness", 0.0, (-127.0, 127.0)), ("contrast", "Contrast", 0.0, (-127.0, 127.0))],
             vec![],
         ),
-        color_filter("Curves", "curves", "gimp:curves", &curve, vec![]),
+        entry("Curves…", || global::<CurvesOpen>().set(CurvesOpen(true))),
         color_filter("Levels", "levels", "gimp:levels", &[
             ("low-input", "Low input", 0.0, (0.0, 255.0)),
             ("high-input", "High input", 255.0, (0.0, 255.0)),
@@ -5424,6 +5570,7 @@ pub fn App() -> impl IntoElement {
             .child(settings_dialog())
             .child(convert_dialog())
             .child(display_dialog())
+            .child(curves_dialog())
             .child(new_dialog())
     })
 }

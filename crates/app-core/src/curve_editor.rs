@@ -1,0 +1,294 @@
+//! Curves 對話框背後的編輯模型:五條曲線(Value、Red、Green、Blue、Alpha)的控制點與滑鼠編輯規則。
+//!
+//! 來源(GPL-3.0-or-later):`app/widgets/gimpcurveview.c`(`button_press`:按下時取 16 像素內最近的點,沒有就在該處加點、
+//! 並記下左右鄰點的 x 當作拖曳界線與抓取偏移;`motion_notify`:拖曳中的點 x 必須嚴格落在左右鄰點之間,否則刪掉該點;
+//! `constrain` 把 y 吸到曲線上;`key_press`:左右選鄰點、上下以 1/255(Shift 16/255)移動、Delete 刪除),
+//! `app/core/gimpcurve.c`(`get_closest_point`:距離相同取索引小的、`add_point`、`set_point` 夾在鄰點 x 之間)。
+//!
+//! 未對齊:只有平滑曲線(沒有角點型控制點與自由繪製);控制點上限 16 個(引擎的 `curve_points`),GIMP 沒有上限;
+//! 沒有背景直方圖與游標座標讀數。
+
+use gimp_engine_mem::curve_samples;
+
+pub const CHANNELS: [(&str, &str); 5] = [("value", "Value"), ("red", "Red"), ("green", "Green"), ("blue", "Blue"), ("alpha", "Alpha")];
+/// 引擎 `gimp:curves` 每條曲線的控制點上限。
+pub const MAX_POINTS: usize = 16;
+/// `POINT_MAX_DISTANCE`:抓取控制點的螢幕像素距離。
+pub const GRAB_DISTANCE: f64 = 16.0;
+
+type Curve = Vec<(f64, f64)>;
+
+fn identity() -> Curve {
+    vec![(0.0, 0.0), (1.0, 1.0)]
+}
+
+/// 正在拖曳的點:抓取偏移與左右鄰點的 x(`view->leftmost` / `rightmost`,端點用 −1 與 2)。
+#[derive(Clone, Copy, Debug, PartialEq)]
+struct Grab {
+    offset: (f64, f64),
+    left: f64,
+    right: f64,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct CurveEditor {
+    curves: [Curve; 5],
+    channel: usize,
+    selected: Option<usize>,
+    grab: Option<Grab>,
+    /// 曲線有改過就加一,畫面用它判斷何時重畫。
+    pub serial: u64,
+}
+
+impl Default for CurveEditor {
+    fn default() -> Self {
+        Self { curves: std::array::from_fn(|_| identity()), channel: 0, selected: None, grab: None, serial: 0 }
+    }
+}
+
+impl CurveEditor {
+    pub fn channel(&self) -> usize {
+        self.channel
+    }
+
+    pub fn set_channel(&mut self, channel: usize) {
+        if channel < 5 && channel != self.channel {
+            self.channel = channel;
+            self.selected = None;
+            self.grab = None;
+            self.serial += 1;
+        }
+    }
+
+    pub fn points(&self) -> &[(f64, f64)] {
+        &self.curves[self.channel]
+    }
+
+    pub fn selected(&self) -> Option<usize> {
+        self.selected
+    }
+
+    /// 目前這條曲線的 256 個取樣(畫曲線用)。
+    pub fn samples(&self) -> Vec<f64> {
+        curve_samples(self.points())
+    }
+
+    /// 這條曲線是否和預設(對角線)不同。
+    pub fn changed(&self, channel: usize) -> bool {
+        self.curves[channel] != identity()
+    }
+
+    pub fn reset_channel(&mut self) {
+        self.curves[self.channel] = identity();
+        self.selected = None;
+        self.grab = None;
+        self.serial += 1;
+    }
+
+    /// `gimp:curves` 的參數:每條曲線的點數與座標。
+    pub fn args(&self) -> Vec<(&'static str, f64)> {
+        let mut out = Vec::new();
+        for (c, (key, _)) in CHANNELS.iter().enumerate() {
+            let pts = &self.curves[c];
+            out.push((arg_key(key, "n", 0), pts.len() as f64));
+            for (i, &(x, y)) in pts.iter().enumerate() {
+                out.push((arg_key(key, "x", i), x));
+                out.push((arg_key(key, "y", i), y));
+            }
+        }
+        out
+    }
+
+    /// `gimp_curve_get_closest_point`:距離不超過 `max` 的最近一點,距離相同取索引小的。
+    fn closest(&self, x: f64, y: f64, max: f64) -> Option<usize> {
+        let mut best = None;
+        let mut d2 = max * max;
+        for (i, &(px, py)) in self.points().iter().enumerate().rev() {
+            let p = (x - px).powi(2) + (y - py).powi(2);
+            if p <= d2 {
+                best = Some(i);
+                d2 = p;
+            }
+        }
+        best
+    }
+
+    /// 按下(`x`、`y` 為 0..1,y 向上,`size` 是圖的像素邊長,`constrain` = Ctrl)。
+    pub fn press(&mut self, x: f64, y: f64, size: f64, constrain: bool) {
+        let (x, y) = (x.clamp(0.0, 1.0), y.clamp(0.0, 1.0));
+        let near = self.closest(x, y, GRAB_DISTANCE / size.max(1.0));
+        let i = match near {
+            Some(i) => i,
+            None if self.points().len() >= MAX_POINTS => return,
+            None => {
+                let y = if constrain { curve_samples_at(self.points(), x) } else { y };
+                let pts = &mut self.curves[self.channel];
+                let i = pts.iter().position(|p| p.0 > x).unwrap_or(pts.len());
+                pts.insert(i, (x, y));
+                i
+            }
+        };
+        let pts = self.points();
+        let left = if i > 0 { pts[i - 1].0 } else { -1.0 };
+        let right = pts.get(i + 1).map_or(2.0, |p| p.0);
+        let (px, py) = pts[i];
+        self.grab = Some(Grab { offset: (px - x, py - y), left, right });
+        self.selected = Some(i);
+        self.serial += 1;
+    }
+
+    /// 拖曳:點的 x 要嚴格落在左右鄰點之間,否則刪掉它。
+    pub fn drag(&mut self, x: f64, y: f64, constrain: bool) {
+        let (Some(g), Some(i)) = (self.grab, self.selected) else { return };
+        let x = (x + g.offset.0).clamp(0.0, 1.0);
+        let mut y = (y + g.offset.1).clamp(0.0, 1.0);
+        if constrain {
+            y = curve_samples_at(&self.curves[self.channel], x);
+        }
+        if x > g.left && x < g.right {
+            let pts = &mut self.curves[self.channel];
+            // `gimp_curve_set_point`:夾在相鄰點的 x 之間。
+            let lo = if i > 0 { pts[i - 1].0 } else { 0.0 };
+            let hi = pts.get(i + 1).map_or(1.0, |p| p.0);
+            pts[i] = (x.clamp(lo, hi), y);
+        } else {
+            self.curves[self.channel].remove(i);
+            self.selected = None;
+            self.grab = None;
+        }
+        self.serial += 1;
+    }
+
+    pub fn release(&mut self) {
+        self.grab = None;
+    }
+
+    /// 方向鍵與 Delete(`gimp_curve_view_key_press`):左右換選取點,上下移動 y,Delete 刪除。回傳是否處理。
+    pub fn key(&mut self, key: CurveKey, shift: bool) -> bool {
+        let (Some(i), None) = (self.selected, self.grab) else { return false };
+        let n = self.points().len();
+        match key {
+            CurveKey::Left if i > 0 => self.selected = Some(i - 1),
+            CurveKey::Right if i + 1 < n => self.selected = Some(i + 1),
+            CurveKey::Up | CurveKey::Down => {
+                let step = if shift { 16.0 / 255.0 } else { 1.0 / 255.0 };
+                let p = &mut self.curves[self.channel][i];
+                p.1 = (p.1 + if key == CurveKey::Up { step } else { -step }).clamp(0.0, 1.0);
+            }
+            CurveKey::Delete => {
+                self.curves[self.channel].remove(i);
+                self.selected = None;
+            }
+            _ => return false,
+        }
+        self.serial += 1;
+        true
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum CurveKey {
+    Left,
+    Right,
+    Up,
+    Down,
+    Delete,
+}
+
+/// 曲線在 `x` 的高度(`gimp_curve_map_value`)。
+fn curve_samples_at(points: &[(f64, f64)], x: f64) -> f64 {
+    let s = curve_samples(points);
+    let t = x.clamp(0.0, 1.0) * (s.len() - 1) as f64;
+    let (i, f) = (t.floor() as usize, t.fract());
+    if i + 1 >= s.len() { s[s.len() - 1] } else { s[i] * (1.0 - f) + s[i + 1] * f }
+}
+
+/// `ApplyProcedure` 的參數名要 `&'static str`:`value-n`、`red-x3` 這幾十個名字各只配置一次。
+fn arg_key(channel: &str, axis: &str, i: usize) -> &'static str {
+    use std::collections::BTreeMap;
+    use std::sync::{Mutex, OnceLock};
+    static KEYS: OnceLock<Mutex<BTreeMap<String, &'static str>>> = OnceLock::new();
+    let name = if axis == "n" { format!("{channel}-n") } else { format!("{channel}-{axis}{i}") };
+    let mut keys = KEYS.get_or_init(Default::default).lock().unwrap();
+    keys.entry(name.clone()).or_insert_with(|| Box::leak(name.into_boxed_str()))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn editor() -> CurveEditor {
+        CurveEditor::default()
+    }
+
+    #[test]
+    fn pressing_away_from_the_points_adds_one_at_that_height() {
+        let mut e = editor();
+        e.press(0.5, 0.8, 256.0, false);
+        assert_eq!(e.points(), &[(0.0, 0.0), (0.5, 0.8), (1.0, 1.0)]);
+        assert_eq!(e.selected(), Some(1));
+    }
+
+    #[test]
+    fn pressing_within_16_pixels_of_a_point_grabs_it_without_adding() {
+        let mut e = editor();
+        e.press(0.03, 0.03, 256.0, false); // 約 11 像素
+        assert_eq!((e.points().len(), e.selected()), (2, Some(0)));
+        e.drag(0.0, 0.4, false);
+        // 抓取偏移:點原本在 (0, 0),按下在 (0.03, 0.03),所以拖到 (0, 0.4) 時點在 (−0.03 → 0, 0.37)。
+        assert_eq!(e.points()[0].0, 0.0);
+        assert!((e.points()[0].1 - 0.37).abs() < 1e-9);
+    }
+
+    #[test]
+    fn dragging_a_point_onto_or_past_its_neighbour_deletes_it() {
+        let mut e = editor();
+        e.press(0.5, 0.5, 256.0, false);
+        e.release();
+        e.press(0.25, 0.25, 256.0, false);
+        e.drag(0.5, 0.25, false); // x 等於右鄰點:不是嚴格小於,所以刪除
+        assert_eq!(e.points(), &[(0.0, 0.0), (0.5, 0.5), (1.0, 1.0)]);
+        assert_eq!(e.selected(), None);
+    }
+
+    #[test]
+    fn the_end_points_are_never_deleted_by_moving_sideways_inside_the_range() {
+        let mut e = editor();
+        e.press(0.0, 0.0, 256.0, false);
+        e.drag(0.0, 0.3, false);
+        assert_eq!(e.points(), &[(0.0, 0.3), (1.0, 1.0)]);
+    }
+
+    #[test]
+    fn arrow_keys_move_the_selected_point_and_delete_removes_it() {
+        let mut e = editor();
+        e.press(0.5, 0.5, 256.0, false);
+        e.release();
+        assert!(e.key(CurveKey::Up, false));
+        assert!((e.points()[1].1 - (0.5 + 1.0 / 255.0)).abs() < 1e-12);
+        assert!(e.key(CurveKey::Right, false) && e.selected() == Some(2));
+        assert!(e.key(CurveKey::Left, false) && e.key(CurveKey::Delete, false));
+        assert_eq!(e.points().len(), 2);
+        assert!(!e.key(CurveKey::Up, false), "nothing selected");
+    }
+
+    #[test]
+    fn the_arguments_carry_every_channel_so_the_engine_sees_the_edited_curve() {
+        let mut e = editor();
+        e.press(0.5, 0.8, 256.0, false);
+        let args = e.args();
+        let get = |k: &str| args.iter().find(|a| a.0 == k).map(|a| a.1);
+        assert_eq!((get("value-n"), get("value-x1"), get("value-y1")), (Some(3.0), Some(0.5), Some(0.8)));
+        assert_eq!((get("alpha-n"), get("alpha-y1")), (Some(2.0), Some(1.0)));
+    }
+
+    #[test]
+    fn at_most_16_points() {
+        let mut e = editor();
+        for i in 1..30 {
+            e.press(i as f64 / 31.0, 0.5, 1000.0, false);
+            e.release();
+        }
+        assert_eq!(e.points().len(), MAX_POINTS);
+    }
+}

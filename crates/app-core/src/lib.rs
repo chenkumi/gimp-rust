@@ -25,6 +25,7 @@ pub mod new_image;
 pub mod workspace;
 pub use workspace::{Tab, Workspace};
 pub mod ants;
+pub mod curve_editor;
 mod builtin_data;
 pub mod resources;
 mod sample;

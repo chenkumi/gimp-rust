@@ -18,7 +18,7 @@
 //! - GEGL 的 `gegl:` 程序(Saturation、Sepia、Alien Map、Hue-Chroma、Stretch Contrast HSV、Color Enhance、Color Rotate、
 //!   Color Exchange、Clip RGB、Reinhard 2005、Dither)依 `D:\GitHub\gegl\operations` 的公式,White Balance 依
 //!   `gimp_levels_config_stretch`;Color to Grayscale 在 `c2g.rs`,亂數在 `gegl_random.rs`。沒做的:Fattal 2002、Mantiuk 2006、Stress。GIMP 3 的選單沒有 Normalize(它是 Stretch Contrast)。
-//!   Curves 的控制點最多 16 個;選單介面只放預設五個點的高度(x 固定在 0、¼、½、¾、1),沒有曲線編輯器。
+//!   Curves 的控制點最多 16 個;前端有曲線編輯器(Colors > Curves…,`app_core::curve_editor`)。
 //! - Levels 只開放主控通道(輸入上下限、Gamma、輸出上下限、兩個 Clamp);紅綠藍 Alpha 各自的通道與直方圖、自動色階沒有做。
 //! - Colorize 保留 GIMP 的老行為:在線性值上算亮度,卻把非線性的 HSL 轉換結果直接當線性值寫回(原始碼註解自己承認)。
 //! - 單位換算與取整:8 位元存回時四捨五入(GIMP 經 float 再轉 u8,同樣是最近值)。
@@ -1103,7 +1103,7 @@ fn curve_points(args: &Args, key: &str) -> Vec<(f64, f64)> {
 
 /// `gimp_curve_calculate`(`app/core/gimpcurve.c`,平滑曲線):每兩個控制點之間一段三次貝茲,內側控制點的 x 固定在三分點,
 /// y 由相鄰點的斜率決定;256 個取樣,控制點處的取樣值就是控制點本身。`points` 的 x 遞增。
-fn curve_samples(points: &[(f64, f64)]) -> Vec<f64> {
+pub fn curve_samples(points: &[(f64, f64)]) -> Vec<f64> {
     const N: usize = 256;
     let mut samples: Vec<f64> = (0..N).map(|i| i as f64 / (N - 1) as f64).collect();
     let round = |x: f64| (x * (N - 1) as f64).round() as usize;
