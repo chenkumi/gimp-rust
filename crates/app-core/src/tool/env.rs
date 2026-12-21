@@ -46,5 +46,8 @@ pub struct ToolEnv<'a> {
     pub bg: Rgba,
     /// This tool's current option values.
     pub options: &'a ToolOptions,
+    /// The document's unit and resolution (the rulers' unit; Measure reads lengths in it).
+    pub unit: gimp_engine::Unit,
+    pub resolution: gimp_engine::Resolution,
     pub query: &'a dyn ToolQuery,
 }

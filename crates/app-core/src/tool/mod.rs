@@ -243,6 +243,11 @@ pub trait Tool: Send {
         None
     }
 
+    /// A button of the tool's option bar (GIMP Measure's "Straighten"); `name` says which. The tool may ignore it.
+    fn command(&mut self, _name: &str, _env: &ToolEnv) -> ToolOutput {
+        ToolOutput::none()
+    }
+
     /// Whether an interaction is in progress. For display and tests only; it never blocks switching tools.
     fn busy(&self) -> bool {
         false

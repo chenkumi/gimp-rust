@@ -524,6 +524,7 @@ mod tests {
             fg: Rgba { r: 0.0, g: 0.0, b: 0.0, a: 1.0 },
             bg: Rgba { r: 1.0, g: 1.0, b: 1.0, a: 1.0 },
             options: &options,
+            unit: gimp_engine::Unit::Pixel, resolution: gimp_engine::Resolution::default(),
             query: &NoQuery,
         };
         f(&env)
@@ -608,7 +609,7 @@ mod tests {
         let env = ToolEnv {
             doc: DocId(1), revision: 0, doc_size: Size { w: 1, h: 1 }, active_layer: None, layers: &[], selection_bounds: None,
             selection_gen: 0, path: None, paths: &[], gradient: None, pattern: None, font: "Sans-serif", in_flight: 0, image_per_screen: 1.0, fg: Rgba { r: 0.0, g: 0.0, b: 0.0, a: 1.0 }, bg: Rgba { r: 1.0, g: 1.0, b: 1.0, a: 1.0 },
-            options: &options, query: &NoQuery,
+            options: &options, unit: gimp_engine::Unit::Pixel, resolution: gimp_engine::Resolution::default(), query: &NoQuery,
         };
         let out = drag(&mut ShapeSelectTool::ellipse(), &env, (0.0, 0.0), (10.0, 10.0), Mods::default());
         assert!(matches!(select_cmd(&out).1, SelectionShape::Ellipse { antialias: false, .. }));
@@ -623,7 +624,7 @@ mod tests {
         let env = ToolEnv {
             doc: DocId(1), revision: 0, doc_size: Size { w: 100, h: 100 }, active_layer: None, layers: &[], selection_bounds: None,
             selection_gen: 0, path: None, paths: &[], gradient: None, pattern: None, font: "Sans-serif", in_flight: 0, image_per_screen: 1.0, fg: Rgba { r: 0.0, g: 0.0, b: 0.0, a: 1.0 }, bg: Rgba { r: 1.0, g: 1.0, b: 1.0, a: 1.0 },
-            options: &options, query: &NoQuery,
+            options: &options, unit: gimp_engine::Unit::Pixel, resolution: gimp_engine::Resolution::default(), query: &NoQuery,
         };
         f(&env)
     }

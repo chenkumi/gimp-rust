@@ -37,6 +37,8 @@ pub struct EnvData {
     pub paths: Vec<gimp_engine::PathInfo>,
     pub guides: Vec<gimp_engine::Guide>,
     pub grid: gimp_engine::Grid,
+    pub unit: gimp_engine::Unit,
+    pub resolution: gimp_engine::Resolution,
 }
 
 pub trait EnvSource: Send + Sync {
@@ -66,6 +68,8 @@ impl EnvSource for EngineEnvSource {
             paths: info.paths.clone(),
             guides: info.guides.clone(),
             grid: info.grid,
+            unit: info.unit,
+            resolution: info.resolution,
         }
     }
 }
@@ -250,6 +254,8 @@ impl ToolHost {
             fg,
             bg,
             options,
+            unit: data.unit,
+            resolution: data.resolution,
             query,
         };
         let tool = &mut self.active.as_mut()?.tool;
@@ -717,6 +723,11 @@ impl ToolHost {
     /// Returns whether the tool consumed the key.
     pub fn key(&mut self, e: &KeyEvent) -> bool {
         self.call(|t, env| t.key(e, env))
+    }
+
+    /// A button of the active tool's option bar.
+    pub fn command(&mut self, name: &str) {
+        self.call(|t, env| t.command(name, env));
     }
 
     pub fn modifiers_changed(&mut self, c: &ModifierChange) {

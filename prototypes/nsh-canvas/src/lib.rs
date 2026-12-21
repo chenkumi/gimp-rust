@@ -1545,6 +1545,7 @@ fn settings_panel(labels: Rc<HashMap<String, String>>) -> impl IntoElement {
             option_widget,
         )))
         .child(when(|| !global::<Hand>().get().0 && model().tool_id.as_ref().is_some_and(|t| t.0 == MAGNIFY), zoom_controls))
+        .child(when(|| !global::<Hand>().get().0 && model().tool_id.as_ref().is_some_and(|t| t.0 == measure_tool::MEASURE), straighten_button))
         .child(when(|| !global::<Fields>().get().0.is_empty(), pending_fields))
         .child(when(|| model().layers.iter().any(|l| l.floating), move || float_controls.clone()))
 }
@@ -2151,6 +2152,11 @@ fn rail_button(g: usize, labels: &HashMap<String, String>) -> impl IntoElement {
 }
 
 /// The zoom tool's buttons that act on the whole view at once, set apart from the direction option of click / drag.
+/// Measure's "Straighten": rotates the active layer by the measured angle (`gimpmeasureoptions.c`).
+fn straighten_button() -> impl IntoElement {
+    view().flex_row().child(chip(|| "Straighten".into(), || false, || session().tool_command("straighten")))
+}
+
 fn zoom_controls() -> impl IntoElement {
     let step = |label: &'static str, action: ViewAction| {
         control!(button(), || BTN)

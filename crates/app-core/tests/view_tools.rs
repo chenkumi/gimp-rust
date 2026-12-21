@@ -595,10 +595,27 @@ fn the_measure_tool_reports_the_length_and_angle_of_the_dragged_line() {
     use app_core::tool::builtin::measure_tool::MEASURE;
     use app_core::tool::{Button, RawPointer, ToolId};
     let s = app_core::Session::new(200, 200);
-    s.set_tool(&ToolId::new(MEASURE));
-    s.pointer_down(&RawPointer::mouse(10.0, 10.0, 1_000_000), Button::Primary);
-    s.pointer_moved(&RawPointer::mouse(40.0, 50.0, 2_000_000));
-    s.pointer_up(&RawPointer::mouse(40.0, 50.0, 3_000_000), Button::Primary);
+    s.dispatch(app_core::Intent::SetResolution(gimp_engine::Resolution { x: 72.0, y: 72.0 }, gimp_engine::Unit::Pixel));
     s.pump();
-    assert_eq!(s.model().message.as_deref(), Some("50.0 pixels, 53.13\u{b0} (30 \u{d7} 40)"));
+    s.set_tool(&ToolId::new(MEASURE));
+    let drag = |to: (f32, f32)| {
+        s.pointer_down(&RawPointer::mouse(10.0, 10.0, 1_000_000), Button::Primary);
+        s.pointer_moved(&RawPointer::mouse(to.0, to.1, 2_000_000));
+        s.pointer_up(&RawPointer::mouse(to.0, to.1, 3_000_000), Button::Primary);
+        s.pump();
+    };
+    drag((40.0, 50.0));
+    // Auto orientation: 53.13° from the horizontal is 36.87° from the vertical.
+    assert_eq!(s.model().message.as_deref(), Some("50.0 pixels, 36.87\u{b0} (30 \u{d7} 40)"));
+    // Straighten rotates the active layer by that angle about the first point and the tool lets go of the line.
+    let size = |s: &app_core::Session| s.model().layers.iter().find(|l| l.active).unwrap().size;
+    let before = size(&s);
+    drag((110.0, 20.0));
+    s.tool_command("straighten");
+    let t = std::time::Instant::now();
+    while size(&s) == before && t.elapsed().as_secs() < 10 {
+        s.pump();
+        std::thread::sleep(std::time::Duration::from_millis(10));
+    }
+    assert_ne!(size(&s), before, "the layer was turned by the angle of the line (5.71°), so its bounds grow");
 }

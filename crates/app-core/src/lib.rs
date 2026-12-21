@@ -1551,6 +1551,12 @@ impl Session {
     }
 
     /// Sets an option of the active tool (checkbox / number in the option bar).
+    /// A button of the active tool's option bar (Measure's "Straighten").
+    pub fn tool_command(&self, name: &str) {
+        self.0.host.lock().unwrap().command(name);
+        self.sync_tool_state();
+    }
+
     pub fn set_tool_option(&self, name: &str, value: Value) {
         let r = self.0.host.lock().unwrap().set_option(name, value);
         if let Err(e) = r {
