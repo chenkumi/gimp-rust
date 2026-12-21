@@ -24,6 +24,12 @@ fn the_images_panel_switches_and_closes_documents() {
     let ws = nsh_canvas::workspace();
     assert_eq!((ws.len(), ws.active_index()), (2, 1));
 
+    // A change to a document in the background is applied by the front end's own refresh (nothing here pumps it).
+    let background = ws.sessions()[0].clone();
+    let before = background.model().revision;
+    background.dispatch(app_core::Intent::FillWithColor { foreground: true });
+    app.wait_until("background document changed", Duration::from_secs(5), |_| background.model().revision != before).unwrap();
+
     app.press("Window").unwrap();
     app.press("Images").unwrap();
     app.wait_for("label:Close image").unwrap();
@@ -31,5 +37,7 @@ fn the_images_panel_switches_and_closes_documents() {
     app.press("label:Image >> nth=0").unwrap();
     app.wait_until("first document active", Duration::from_secs(5), |_| nsh_canvas::workspace().active_index() == 0).unwrap();
     app.press("label:Close image >> nth=0").unwrap();
+    // The background change made that document dirty, so closing it asks first.
+    app.press("Discard and close").unwrap();
     app.wait_until("one document left", Duration::from_secs(5), |_| nsh_canvas::workspace().len() == 1).unwrap();
 }

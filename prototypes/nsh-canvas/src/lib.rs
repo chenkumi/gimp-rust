@@ -634,6 +634,10 @@ enum CloseTarget {
     Window,
 }
 
+/// The revision and overview serial of every document that is not the active one (the Images panel's thumbnails).
+#[derive(Clone, Default, PartialEq)]
+struct BackgroundDocs(Vec<(u64, u64)>);
+
 /// The tab strip: every document and the index of the active one.
 #[derive(Clone, Default, PartialEq)]
 struct Tabs(Vec<Tab>, usize);
@@ -734,6 +738,22 @@ fn refresh_model() {
     }
     let s = session();
     s.pump();
+    // The documents in the background: their events (a task that finishes after the tab was switched away) still have
+    // to be applied, and the Images panel redraws a thumbnail when any of them changed.
+    let others: Vec<(u64, u64)> = ws
+        .sessions()
+        .iter()
+        .enumerate()
+        .filter(|(i, _)| *i != ws.active_index())
+        .map(|(_, o)| {
+            o.pump();
+            let m = o.model();
+            (m.revision, m.overview_serial)
+        })
+        .collect();
+    if global::<BackgroundDocs>().get().0 != others {
+        global::<BackgroundDocs>().set(BackgroundDocs(others));
+    }
     // A crop changes the image size: show the whole image again instead of an arbitrary part of the old one.
     thread_local! {
         static LAST_SIZE: Cell<(u32, u32)> = const { Cell::new((0, 0)) };
@@ -2399,6 +2419,8 @@ thread_local! {
 
 /// Thumbnail of document `index` and its size on screen (the image's aspect inside `THUMB_SIDE`).
 fn doc_thumbnail(index: usize) -> Option<(ImageSrc, f32, f32)> {
+    // Redraws when a document in the background changes.
+    let _ = global::<BackgroundDocs>().get();
     let o = workspace().sessions().get(index)?.overview()?;
     let key = std::sync::Arc::as_ptr(&o) as usize;
     let scale = THUMB_SIDE / o.w.max(o.h).max(1) as f32;
@@ -2802,7 +2824,7 @@ fn sample_point_row(item: ReadSignal<app_core::SamplePointRow>, index: ReadSigna
 
 /// Sample Points: the points Shift-dragged out of a ruler, each with its colour.
 /// Images: the open documents (GIMP's Images dockable); pressing one makes it the active document, the button closes it.
-/// Not aligned: no "new view" or "raise"; a thumbnail of a document in the background refreshes when the panel redraws.
+/// Not aligned: no "new view" or "raise".
 fn images_section() -> impl IntoElement {
     let row = |item: ReadSignal<(usize, Tab)>, _i: ReadSignal<usize>| {
         let active = move || global::<Tabs>().get().1 == item.get().0;
