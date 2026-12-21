@@ -391,12 +391,40 @@ fn layer_bounds_size(d: &LayerBoundsDraft) -> (i64, i64) {
 struct Chrome {
     rulers: bool,
     statusbar: bool,
+    /// Window menu: the toolbox column, the tool options and layers panels, and "Hide Docks" (all three at once).
+    toolbox: bool,
+    tool_options: bool,
+    layers: bool,
+    hide_docks: bool,
 }
 
 impl Default for Chrome {
     fn default() -> Self {
-        Self { rulers: true, statusbar: true }
+        Self { rulers: true, statusbar: true, toolbox: true, tool_options: true, layers: true, hide_docks: false }
     }
+}
+
+fn docks_shown() -> bool {
+    !global::<Chrome>().get().hide_docks
+}
+
+fn set_chrome(f: impl FnOnce(&mut Chrome)) {
+    let mut c = global::<Chrome>().get();
+    f(&mut c);
+    global::<Chrome>().set(c);
+}
+
+/// Window menu: the dockable panels (only the ones this front end has) and "Hide Docks". GIMP also lists the open images here;
+/// menus are static and the tab strip already is that list, so it is left out.
+fn window_entries() -> Vec<Entry> {
+    let chrome_check = |label: &str, get: fn(&Chrome) -> bool, flip: fn(&mut Chrome)| check_entry(label, move || get(&global::<Chrome>().get()), move || set_chrome(flip));
+    vec![
+        chrome_check("Toolbox", |c| c.toolbox, |c| c.toolbox = !c.toolbox),
+        chrome_check("Tool Options", |c| c.tool_options, |c| c.tool_options = !c.tool_options),
+        chrome_check("Layers", |c| c.layers, |c| c.layers = !c.layers),
+        Entry::Sep,
+        chrome_check("Hide Docks", |c| c.hide_docks, |c| c.hide_docks = !c.hide_docks),
+    ]
 }
 
 /// The canvas size the fields show: the typed one, or the image's.
@@ -3128,6 +3156,7 @@ fn filters_entries() -> Vec<Entry> {
     let vignette = [("Circle", 0.0), ("Square", 1.0), ("Diamond", 2.0), ("Horizontal", 3.0), ("Vertical", 4.0)];
     let long_style = [("Finite", 0.0), ("Infinite", 1.0), ("Fading", 2.0), ("Fading (fixed length)", 3.0)];
     let composition = [("Shadow plus image", 0.0), ("Shadow only", 1.0), ("Shadow minus image", 2.0)];
+    let colors = [("Black", 0.0), ("White", 1.0), ("Foreground color", 2.0), ("Background color", 3.0)];
     let seed = ("seed", "Random seed", 0.0, (0.0, 999_999.0));
     vec![
         Entry::Sub(
@@ -3231,14 +3260,14 @@ fn filters_entries() -> Vec<Entry> {
                     ("x", "Center X", 0.5, (-10.0, 10.0)),
                     ("y", "Center Y", 0.5, (-10.0, 10.0)),
                     ("rotation", "Rotation", 0.0, (0.0, 360.0)),
-                ], vec![color_choice("vignette", "shape", "Shape", 0.0, &vignette)]),
+                ], vec![color_choice("vignette", "shape", "Shape", 0.0, &vignette), color_choice("vignette", "color", "Color", 0.0, &colors)]),
                 color_filter("Drop Shadow", "dropshadow", "gimp:drop-shadow", &[
                     ("x", "X", 20.0, (-400.0, 400.0)),
                     ("y", "Y", 20.0, (-400.0, 400.0)),
                     ("radius", "Blur radius", 10.0, (0.0, 200.0)),
                     ("grow-radius", "Grow radius", 0.0, (-100.0, 100.0)),
                     ("opacity", "Opacity", 0.5, (0.0, 1.0)),
-                ], vec![color_choice("dropshadow", "grow-shape", "Grow shape", 1.0, &neighborhood)]),
+                ], vec![color_choice("dropshadow", "grow-shape", "Grow shape", 1.0, &neighborhood), color_choice("dropshadow", "color", "Color", 0.0, &colors)]),
                 color_filter("Long Shadow", "longshadow", "gimp:long-shadow", &[
                     ("angle", "Angle", 45.0, (-180.0, 180.0)),
                     ("length", "Length", 100.0, (0.0, 4000.0)),
@@ -3246,6 +3275,7 @@ fn filters_entries() -> Vec<Entry> {
                     ("midpoint-rel", "Midpoint (relative)", 0.5, (0.0, 1.0)),
                 ], vec![
                     color_choice("longshadow", "style", "Style", 0.0, &long_style),
+                    color_choice("longshadow", "color", "Color", 0.0, &colors),
                     color_choice("longshadow", "composition", "Composition", 0.0, &composition),
                 ]),
             ],
@@ -3739,6 +3769,7 @@ fn menu_bar() -> impl IntoElement {
         ))
         .child(native_dropdown(title("Colors"), needs_doc(colors_entries())))
         .child(native_dropdown(title("Filters"), needs_doc(filters_entries())))
+        .child(native_dropdown(title("Window"), window_entries()))
         .child(view().flex_1())
         .child(
             button()
@@ -3859,10 +3890,19 @@ pub fn App() -> impl IntoElement {
             .flex_col()
             .w(px(SIDE_W))
             .bg(rgb(PANEL))
-            .child(tool_panel(labels.clone()))
-            .child(hairline())
-            .child(section_header("Layers", 2))
-            .child(view().flex_1().flex_col().min_h(px(0.0)).child(when(|| !folded(2), layers_panel)));
+            .child(when(|| global::<Chrome>().get().tool_options, {
+                let labels = labels.clone();
+                move || tool_panel(labels.clone())
+            }))
+            .child(when(|| global::<Chrome>().get().tool_options && global::<Chrome>().get().layers, hairline))
+            .child(when(|| global::<Chrome>().get().layers, || {
+                view()
+                    .flex_1()
+                    .flex_col()
+                    .min_h(px(0.0))
+                    .child(section_header("Layers", 2))
+                    .child(view().flex_1().flex_col().min_h(px(0.0)).child(when(|| !folded(2), layers_panel)))
+            }));
 
         let canvas = view()
             .flex_1()
@@ -3995,8 +4035,7 @@ pub fn App() -> impl IntoElement {
                 view()
                     .flex_1()
                     .flex_row()
-                    .child(rail)
-                    .child(view().w(px(1.0)).bg(rgb(BORDER)))
+                    .child(when(|| docks_shown() && global::<Chrome>().get().toolbox, move || view().flex_row().child(rail.clone()).child(view().w(px(1.0)).bg(rgb(BORDER)))))
                     .child(
                         view()
                             .flex_1()
@@ -4005,8 +4044,10 @@ pub fn App() -> impl IntoElement {
                             // The rulers and the canvas belong to a document's tab: without one there is no such block.
                             .child(when(|| !no_document(), move || document.clone())),
                     )
-                    .child(view().w(px(1.0)).bg(rgb(BORDER)))
-                    .child(side),
+                    .child(when(
+                        || docks_shown() && (global::<Chrome>().get().tool_options || global::<Chrome>().get().layers),
+                        move || view().flex_row().child(view().w(px(1.0)).bg(rgb(BORDER))).child(side.clone()),
+                    )),
             )
             .child(when(|| global::<Chrome>().get().statusbar, || view().flex_col().child(hairline()).child(status_bar())))
             .child(close_dialog())

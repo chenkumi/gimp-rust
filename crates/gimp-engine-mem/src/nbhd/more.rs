@@ -1044,7 +1044,7 @@ fn long_shadow(args: &Args) -> TileFn {
                         2 => rate.powi(k),
                         _ => 1.0,
                     } as f32;
-                    if fade <= 1e-6 {
+                    if fade <= 1e-6 || shadow >= 1.0 {
                         break;
                     }
                     let along = k as f64 * minor_step;

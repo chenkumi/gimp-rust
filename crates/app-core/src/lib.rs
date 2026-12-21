@@ -1556,7 +1556,14 @@ impl Session {
             Intent::ApplyProcedure { label, name: proc, args } => {
                 let Some(layer) = active else { return };
                 let mut filter = ProcedureCall::new(proc);
-                filter.args = args.into_iter().map(|(k, v)| (k.into(), Value::Float(v))).collect();
+                // 參數 `color` 是選單的四選一:0 黑、1 白、2 前景色、3 背景色。
+                let color = |v: f64| match v as i64 {
+                    1 => Rgba { r: 1.0, g: 1.0, b: 1.0, a: 1.0 },
+                    2 => self.host().foreground(),
+                    3 => self.host().background(),
+                    _ => Rgba { r: 0.0, g: 0.0, b: 0.0, a: 1.0 },
+                };
+                filter.args = args.into_iter().map(|(k, v)| (k.into(), if k == "color" { Value::Color(color(v)) } else { Value::Float(v) })).collect();
                 self.start_task(label, Command::ApplyFilter { doc, layer, filter, region: None }, name, t0);
             }
             Intent::ResizeCanvas { width, height, offset_x, offset_y } => {
