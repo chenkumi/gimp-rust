@@ -22,6 +22,8 @@ mod composite;
 mod crop;
 mod imgxform;
 mod colorprocs;
+mod gegl_random;
+mod c2g;
 mod channel;
 mod path;
 mod trace;

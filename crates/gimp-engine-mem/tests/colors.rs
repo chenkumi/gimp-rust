@@ -166,3 +166,19 @@ fn color_exchange_and_dither_run_through_the_engine() {
     }
     assert!((3..=12).contains(&white), "{white} of 32 pixels are white");
 }
+
+#[test]
+fn color_to_gray_and_white_balance_run_through_the_engine() {
+    let e = MemEngine::new();
+    // A flat colour has no envelope range: the grey is the distance from black over itself (1), alpha stays.
+    let (d, l) = doc(&e, Rgba { r: 0.6, g: 0.3, b: 0.1, a: 1.0 });
+    apply(&e, d, l, "gegl:c2g", &[("radius", 3.0), ("iterations", 2.0)]);
+    let p = px(&e, d, 3, 1);
+    assert!(p[0] == p[1] && p[1] == p[2] && p[3] == 255, "{p:?}");
+    e.undo(d).unwrap();
+    assert_ne!(px(&e, d, 3, 1)[0], px(&e, d, 3, 1)[2], "undo restores the colour");
+    // White balance on a flat colour: every channel has a single value, so the range is empty and it is only shifted to 0.
+    let (d2, l2) = doc(&e, Rgba { r: 0.5, g: 0.5, b: 0.5, a: 1.0 });
+    apply(&e, d2, l2, "gimp:white-balance", &[]);
+    assert_eq!(px(&e, d2, 0, 0)[3], 255);
+}

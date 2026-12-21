@@ -16,8 +16,9 @@
 //! - Hue-Saturation 的六個色域各自的調整用 `hue-N` / `saturation-N` / `lightness-N`(N = 1–6,紅黃綠青藍洋紅),
 //!   介面是平的滑桿,不是 GIMP 的「選色域再調」。
 //! - GEGL 的 `gegl:` 程序(Saturation、Sepia、Alien Map、Hue-Chroma、Stretch Contrast HSV、Color Enhance、Color Rotate、
-//!   Color Exchange、Clip RGB、Reinhard 2005、Dither)依 `D:\GitHub\gegl\operations` 的公式;沒做的:Color to Gray(C2G,要
-//!   `GeglRandom` 的查表)、Fattal 2002、Mantiuk 2006、Stress、Dither 的 Random 與 Blue Noise 系列、White Balance、Normalize。
+//!   Color Exchange、Clip RGB、Reinhard 2005、Dither)依 `D:\GitHub\gegl\operations` 的公式,White Balance 依
+//!   `gimp_levels_config_stretch`;Color to Grayscale 在 `c2g.rs`,亂數在 `gegl_random.rs`。沒做的:Fattal 2002、Mantiuk 2006、Stress、
+//!   Dither 的 Blue Noise 系列。GIMP 3 的選單沒有 Normalize(它是 Stretch Contrast)。
 //!   Curves 的控制點固定在 x = 0、¼、½、¾、1。
 //! - Levels 只開放主控通道(輸入上下限、Gamma、輸出上下限、兩個 Clamp);紅綠藍 Alpha 各自的通道與直方圖、自動色階沒有做。
 //! - Colorize 保留 GIMP 的老行為:在線性值上算亮度,卻把非線性的 HSL 轉換結果直接當線性值寫回(原始碼註解自己承認)。
@@ -418,6 +419,7 @@ pub fn register(r: &mut gimp_engine::ProcedureRegistry) {
             build: stretch_contrast_hsv,
         },
         PointProc { info: info("gegl:color-enhance", "Color Enhance", vec![]), space: |_| Space::Linear, build: color_enhance },
+        PointProc { info: info("gimp:white-balance", "White Balance", vec![]), space: |_| Space::Linear, build: white_balance },
         PointProc {
             info: info(
                 "gegl:color-rotate",
@@ -498,6 +500,7 @@ pub fn register(r: &mut gimp_engine::ProcedureRegistry) {
         r.register(Arc::new(p)).expect("unique");
     }
     r.register(Arc::new(Dither { info: dither_info() })).expect("unique");
+    r.register(Arc::new(crate::c2g::color_to_gray())).expect("unique");
 }
 
 /// HSV(babl 的 `HSVA`,色相 0–1):`gegl:color-rotate` 內的轉換,與 babl 相同。
@@ -563,6 +566,53 @@ fn stretch_contrast_hsv(_args: &Args, scan: Scan<'_>, _bins: usize) -> PixelFn {
         let hsv = rgb_to_hsv([p[0], p[1], p[2]]);
         let rgb = hsv_to_rgb([hsv[0], (hsv[1] - lo[0]) / diff[0], (hsv[2] - lo[1]) / diff[1]]);
         [rgb[0], rgb[1], rgb[2], p[3]]
+    })
+}
+
+/// `gimp_drawable_levels_stretch`(White Balance):線性值的 R、G、B 直方圖(以 alpha 加權),各通道把「累積比例最接近
+/// 0.6%」的 bin 當輸入下限、從高端數來同樣的當輸入上限(`gimp_levels_config_stretch_channel`,bias 0.006),
+/// 再套 Levels(Gamma 1、輸出 0..1、不夾住)。沒有像素時(總權重 0)不動。
+fn white_balance(_args: &Args, scan: Scan<'_>, bins: usize) -> PixelFn {
+    let mut hist = vec![[0.0f64; 3]; bins];
+    scan(&mut |p| {
+        for c in 0..3 {
+            let bin = (p[c] * (bins - 1) as f32).clamp(0.0, (bins - 1) as f32).round() as usize;
+            hist[bin][c] += p[3] as f64;
+        }
+    });
+    const BIAS: f64 = 0.006;
+    let mut range = [(0.0f64, 0.0f64); 3];
+    for c in 0..3 {
+        let count: f64 = hist.iter().map(|h| h[c]).sum();
+        if count == 0.0 {
+            continue;
+        }
+        let last = (bins - 1) as f64;
+        let mut acc = 0.0;
+        for i in 0..bins - 1 {
+            acc += hist[i][c];
+            let (pct, next) = (acc / count, (acc + hist[i + 1][c]) / count);
+            if (pct - BIAS).abs() < (next - BIAS).abs() {
+                range[c].0 = (i + 1) as f64 / last;
+                break;
+            }
+        }
+        acc = 0.0;
+        for i in (1..bins).rev() {
+            acc += hist[i][c];
+            let (pct, next) = (acc / count, (acc + hist[i - 1][c]) / count);
+            if (pct - BIAS).abs() < (next - BIAS).abs() {
+                range[c].1 = (i - 1) as f64 / last;
+                break;
+            }
+        }
+    }
+    Box::new(move |p| {
+        let map = |c: usize| {
+            let (lo, hi) = range[c];
+            (if hi != lo { (p[c] as f64 - lo) / (hi - lo) } else { p[c] as f64 - lo }) as f32
+        };
+        [map(0), map(1), map(2), p[3]]
     })
 }
 
@@ -759,7 +809,7 @@ struct Dither {
 }
 
 fn dither_info() -> ProcedureInfo {
-    // method:0 None、1 Floyd-Steinberg、2 Bayer、3 Arithmetic Add、4 Arithmetic Add (covariant)、5 Arithmetic XOR、6 Arithmetic XOR (covariant)
+    // method:0 None、1 Floyd-Steinberg、2 Bayer、3 Arithmetic Add、4 Arithmetic Add (covariant)、5 Arithmetic XOR、6 Arithmetic XOR (covariant)、7 Random、8 Random (covariant)
     let mut i = info(
         "gegl:dither",
         "Dither",
@@ -768,7 +818,8 @@ fn dither_info() -> ProcedureInfo {
             int_param("green-levels", "Green levels", 6, (2.0, 65536.0)),
             int_param("blue-levels", "Blue levels", 6, (2.0, 65536.0)),
             int_param("alpha-levels", "Alpha levels", 256, (2.0, 65536.0)),
-            int_param("method", "Dithering method", 1, (0.0, 6.0)),
+            int_param("method", "Dithering method", 1, (0.0, 8.0)),
+            int_param("seed", "Random seed", 0, (0.0, 999_999.0)),
         ],
     );
     // 誤差擴散要依序走過整層,不能只算一個區域。
@@ -790,7 +841,8 @@ fn dither_channel(value: f64, levels: u32) -> u16 {
 
 /// 對 u16 的 RGBA(長度 w·h·4)就地抖動。座標用圖層內座標(GEGL 用緩衝區座標,圖層偏移在這裡不影響圖樣的相位,
 /// 與 GIMP 的差別只在圖層原點不是 8 的倍數時)。
-fn dither_pixels(px: &mut [u16], w: usize, h: usize, levels: [u32; 4], method: i64) {
+fn dither_pixels(px: &mut [u16], w: usize, h: usize, levels: [u32; 4], method: i64, seed: u32) {
+    let rand = crate::gegl_random::GeglRandom::new(seed);
     match method {
         1 => {
             let mut err = [vec![0.0f64; w * 4], vec![0.0f64; w * 4]];
@@ -835,15 +887,21 @@ fn dither_pixels(px: &mut [u16], w: usize, h: usize, levels: [u32; 4], method: i
                     for ch in 0..4 {
                         let i = (y * w + x) * 4 + ch;
                         let (u, v) = (x as i64, y as i64);
-                        let covariant = matches!(method, 4 | 6) as i64;
+                        // GEGL 的 `covariant = covariant ? 0 : 1`:非 covariant 的方法才每個通道各偏移一個量,covariant 的四個通道用同一個值。
+                        let per_channel = !matches!(method, 4 | 6 | 8) as i64;
                         let offset = match method {
                             2 => (BAYER_8X8[(y & 7) * 8 + (x & 7)] - 32.0) * 65536.0 / 65.0 / levels[ch] as f64,
                             3 | 4 => {
-                                let mask = (((u + ch as i64 * covariant * 67) + v * 236) * 119) & 255;
+                                let mask = (((u + ch as i64 * per_channel * 67) + v * 236) * 119) & 255;
                                 (mask as f64 - 128.0) * 65536.0 / 256.0 / levels[ch] as f64
                             }
+                            7 | 8 => {
+                                // `REDUCE_16B (random) − (1 << 15)`:無號運算,結果落在 [−98304, 32767](GEGL 的不對稱,照搬)。
+                                let r = ((rand.int(x as i32, y as i32, ch as i32 * per_channel as i32) & 0x1ffff) as i32 - 65536 - 32768) as f64;
+                                r / levels[ch] as f64
+                            }
                             _ => {
-                                let mask = (((u + ch as i64 * covariant * 17) ^ (v * 149)) * 1234) & 511;
+                                let mask = (((u + ch as i64 * per_channel * 17) ^ (v * 149)) * 1234) & 511;
                                 (mask as f64 - 257.0) * 65536.0 / 512.0 / levels[ch] as f64
                             }
                         };
@@ -855,8 +913,7 @@ fn dither_pixels(px: &mut [u16], w: usize, h: usize, levels: [u32; 4], method: i
     }
 }
 
-/// `gegl:dither`:把每個通道量化成指定的階數。未對齊:沒有 Random 與 Blue Noise 系列
-/// (前者要 `GeglRandom` 的查表,後者要 256×256 的雜訊表)。紅綠藍都是 2 階且有抖動時,GEGL 在線性值上量化,其餘在非線性值上。
+/// `gegl:dither`:把每個通道量化成指定的階數。未對齊:沒有 Blue Noise 系列(要 256×256 的雜訊表)。紅綠藍都是 2 階且有抖動時,GEGL 在線性值上量化,其餘在非線性值上。
 impl Procedure for Dither {
     fn info(&self) -> &ProcedureInfo {
         &self.info
@@ -867,6 +924,7 @@ impl Procedure for Dither {
         let stored = if cx.image.layer_color_space(layer)?.transfer == TransferFunction::Linear { Space::Linear } else { Space::NonLinear };
         let levels: [u32; 4] = std::array::from_fn(|i| (arg(args, ["red-levels", "green-levels", "blue-levels", "alpha-levels"][i], if i == 3 { 256.0 } else { 6.0 }) as i64).clamp(2, 65536) as u32 - 1);
         let method = arg(args, "method", 1.0) as i64;
+        let seed = arg(args, "seed", 0.0) as u32;
         let space = if levels[..3].iter().all(|&l| l == 1) && method != 0 { Space::Linear } else { Space::NonLinear };
         let bounds = cx.image.layer_rect(layer)?;
         let buf = cx.image.read_region(layer, bounds)?;
@@ -877,7 +935,7 @@ impl Procedure for Dither {
                 [rgb[0], rgb[1], rgb[2], p[3]].map(|v| (v.clamp(0.0, 1.0) * 65535.0 + 0.5) as u16)
             })
             .collect();
-        dither_pixels(&mut px, bounds.w as usize, bounds.h as usize, levels, method);
+        dither_pixels(&mut px, bounds.w as usize, bounds.h as usize, levels, method, seed);
         let back: Vec<[f32; 4]> = px
             .chunks_exact(4)
             .map(|p| {
@@ -1706,19 +1764,33 @@ mod tests {
     }
 
     #[test]
+    fn white_balance_stretches_each_channel_between_the_0_6_percent_points() {
+        // 256 個灰階各一個像素(線性值 i/255)的 R 通道,G、B 固定在 0.5:R 的 0.6% 點約在 bin 2 與 253。
+        let px: Vec<[f32; 4]> = (0..256).map(|i| [i as f32 / 255.0, 0.5, 0.5, 1.0]).collect();
+        let f = white_balance(&args(&[]), &mut scan_of(px), 256);
+        let (lo, hi) = (f([2.0 / 255.0, 0.5, 0.5, 1.0])[0], f([253.0 / 255.0, 0.5, 0.5, 1.0])[0]);
+        assert!(lo.abs() < 0.02 && (hi - 1.0).abs() < 0.02, "{lo} {hi}");
+        // 單一值的通道(範圍 0)只被平移到 0。
+        assert_eq!(f([0.1, 0.5, 0.5, 0.25])[3], 0.25, "alpha is kept");
+        let empty = white_balance(&args(&[]), &mut scan_of(vec![[0.2, 0.3, 0.4, 0.0]; 3]), 256);
+        assert_eq!(empty([0.2, 0.3, 0.4, 1.0]), [0.2, 0.3, 0.4, 1.0], "no weight: identity");
+    }
+
+    #[test]
     fn dither_quantises_to_the_requested_levels() {
         let mid = vec![32768u16; 8 * 8 * 4];
         // 無抖動:6 階(levels = 5),0.5 → (int)(39321 / 13107) · 13107 = 39321(捨去在四捨五入之後)。
         let mut none = mid.clone();
-        dither_pixels(&mut none, 8, 8, [5, 5, 5, 255], 0);
+        dither_pixels(&mut none, 8, 8, [5, 5, 5, 255], 0, 0);
         assert!(none.chunks(4).all(|p| p[0] == 39321));
         // 2 階:Floyd-Steinberg 與 Bayer 的結果只有 0 / 65535,平均亮度接近一半。
-        for method in [1, 2, 3, 5] {
+        for method in [1, 2, 3, 5, 7] {
             let mut px = mid.clone();
-            dither_pixels(&mut px, 8, 8, [1, 1, 1, 255], method);
+            dither_pixels(&mut px, 8, 8, [1, 1, 1, 255], method, 3);
             let on = px.chunks(4).filter(|p| p[0] == 65535).count();
             assert!(px.chunks(4).all(|p| p[0] == 0 || p[0] == 65535), "method {method}");
-            assert!((20..=44).contains(&on), "method {method}: {on} of 64");
+            // Random 的雜訊落在 [−98304, 32767](GEGL 的不對稱),只有約四分之一超過門檻;其餘方法約一半。
+            assert!(if method == 7 { (4..=30).contains(&on) } else { (20..=44).contains(&on) }, "method {method}: {on} of 64");
         }
     }
 

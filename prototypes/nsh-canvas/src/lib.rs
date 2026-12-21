@@ -4262,6 +4262,8 @@ fn colors_entries() -> Vec<Entry> {
         ("Arithmetic Add (covariant)", 4.0),
         ("Arithmetic XOR", 5.0),
         ("Arithmetic XOR (covariant)", 6.0),
+        ("Random", 7.0),
+        ("Random (covariant)", 8.0),
     ];
     let exchange: Vec<ColorParam> = [("from", "From", 255.0), ("to", "To", 0.0)]
         .iter()
@@ -4325,6 +4327,7 @@ fn colors_entries() -> Vec<Entry> {
                 ]),
                 color_action("Stretch Contrast HSV", "gegl:stretch-contrast-hsv"),
                 color_action("Color Enhance", "gegl:color-enhance"),
+                color_action("White Balance", "gimp:white-balance"),
             ],
         ),
         Entry::Sub(
@@ -4393,6 +4396,11 @@ fn colors_entries() -> Vec<Entry> {
                 .map(|&(label, mode)| {
                     entry(label, move || dispatch(Intent::ApplyProcedure { label: "Desaturate", name: "gimp:desaturate", args: vec![("mode", mode)] }))
                 })
+                .chain([color_filter("Color to Grayscale", "c2g", "gegl:c2g", &[
+                    ("radius", "Radius", 300.0, (2.0, 1000.0)),
+                    ("samples", "Samples", 4.0, (1.0, 100.0)),
+                    ("iterations", "Iterations", 10.0, (1.0, 100.0)),
+                ], vec![color_toggle("c2g", "enhance-shadows", "Enhance shadows", false)])])
                 .collect(),
         ),
         Entry::Sep,
@@ -4421,6 +4429,7 @@ fn colors_entries() -> Vec<Entry> {
             ("green-levels", "Green levels", 6.0, (2.0, 256.0)),
             ("blue-levels", "Blue levels", 6.0, (2.0, 256.0)),
             ("alpha-levels", "Alpha levels", 256.0, (2.0, 256.0)),
+            ("seed", "Random seed", 0.0, (0.0, 999_999.0)),
         ], vec![color_choice("dither", "method", "Dithering method", 1.0, &dither_method)]),
         color_filter("Clip RGB", "clip", "gegl:rgb-clip", &[("low-limit", "Low limit", 0.0, (-1.0, 1.0)), ("high-limit", "High limit", 1.0, (0.0, 2.0))], vec![
             color_toggle("clip", "clip-low", "Clip low pixel values", true),
