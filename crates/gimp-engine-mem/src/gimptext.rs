@@ -8,11 +8,12 @@
 //! `font-size`(像素)、`font-size-unit pixels`、`antialias`、`color`(用 `gimp_scanner_parse_color` 仍接受的 `color-rgba` 舊格式)、
 //! `justify`、`line-spacing`、`letter-spacing`。
 //!
-//! 讀入(GIMP 寫的檔):上列欄位;`markup`(Pango 標記)只取純文字,粗體、斜體、字級等標記**不保留**;`font` 是物件格式時取
+//! 讀入(GIMP 寫的檔):上列欄位與 `indent`(負值當 0);`markup`(Pango 標記)畫的是純文字,但標記原樣存在 `markup`,
+//! 存檔時文字沒變就寫回(粗體、斜體、字級等**不會畫出來**);`font` 是物件格式時取
 //! `family`(沒有就取 `fullname`);`font-size-unit` 不是像素時依影像解析度換成像素;`color` 認得新格式
 //! (`(color "R'G'B'A float" 16 "…" 0)` 與 u8、u16、double 變體、線性的 `RGBA`)與舊的 `color-rgb(a)`。
-//! 未對齊:縮排(`indent`)、字距調整(`kerning`)、提示、語言、文字方向、文字框(`box-*`)、外框(`outline*`)、
-//! 變形矩陣與偏移都忽略;GIMP 開檔後文字圖層的像素沿用檔案裡的,改文字時才用這裡的字型重排。
+//! 未對齊:字距調整(`kerning`)、提示、語言、文字方向、文字框(`box-*`)、外框(`outline*`)、變形矩陣與偏移不影響排版;
+//! 它們原樣存在 `extra`,存檔時寫回,所以經過這裡不會遺失。GIMP 開檔後文字圖層的像素沿用檔案裡的,改文字時才用這裡的字型重排。
 
 use gimp_engine::{Rgba, TextJustify, TextParams};
 
@@ -134,7 +135,46 @@ pub(crate) fn to_config(t: &TextParams) -> String {
     if t.letter_spacing != 0.0 {
         s.push_str(&format!("(letter-spacing {})\n", t.letter_spacing as f64));
     }
+    if t.indent != 0.0 {
+        s.push_str(&format!("(indent {})\n", t.indent as f64));
+    }
+    // 標記只在文字沒被改過時有效。
+    if let Some(m) = t.markup.as_deref().filter(|m| strip_markup(m) == t.text) {
+        s.push_str(&format!("(markup {})\n", escape(m)));
+    }
+    s.push_str(&t.extra);
     s
+}
+
+/// 把節點寫回 GimpConfig 文字(帶引號的字串:UTF-8 照寫,其餘位元組用 `\八進位`)。
+fn write_node(n: &Node, out: &mut String) {
+    match n {
+        Node::Atom(a) => out.push_str(a),
+        Node::Str(s) => match std::str::from_utf8(s) {
+            Ok(u) => out.push_str(&escape(u)),
+            Err(_) => {
+                out.push('"');
+                for &b in s {
+                    if b.is_ascii_alphabetic() {
+                        out.push(b as char);
+                    } else {
+                        out.push_str(&format!("\\{b:o}"));
+                    }
+                }
+                out.push('"');
+            }
+        },
+        Node::List(items) => {
+            out.push('(');
+            for (i, it) in items.iter().enumerate() {
+                if i > 0 {
+                    out.push(' ');
+                }
+                write_node(it, out);
+            }
+            out.push(')');
+        }
+    }
 }
 
 fn atom(n: &Node) -> Option<&str> {
@@ -276,16 +316,22 @@ pub(crate) fn from_config(data: &[u8], dpi_y: f32) -> Option<TextParams> {
             }
             "line-spacing" => t.line_spacing = value.and_then(number).unwrap_or(0.0) as f32,
             "letter-spacing" => t.letter_spacing = value.and_then(number).unwrap_or(0.0) as f32,
+            "indent" => t.indent = value.and_then(number).unwrap_or(0.0).max(0.0) as f32,
             "color" => {
                 if let Some(c) = color(&items) {
                     t.color = c;
                 }
             }
-            _ => {}
+            _ => {
+                // 引擎不認得的屬性原樣留著。
+                write_node(&Node::List(items), &mut t.extra);
+                t.extra.push('\n');
+            }
         }
     }
     t.size *= unit_scale;
     t.text = text.or_else(|| markup.as_deref().map(strip_markup))?;
+    t.markup = markup;
     Some(t)
 }
 
@@ -303,6 +349,9 @@ mod tests {
             justify: TextJustify::Center,
             line_spacing: 2.5,
             letter_spacing: -1.0,
+            indent: 12.0,
+            markup: None,
+            extra: "(box-mode fixed)\n(box-width 200.0)\n(outline hard)\n".into(),
         }
     }
 
@@ -331,6 +380,20 @@ mod tests {
         assert_eq!((t.color.r, t.color.g, t.color.b, t.color.a), (1.0, 0.0, 0.0, 1.0));
         assert_eq!(t.justify, TextJustify::Right);
         assert!(t.antialias);
+    }
+
+    #[test]
+    fn what_the_engine_does_not_draw_survives_a_load_and_save() {
+        let src = "(markup \"<markup>a<b>b</b></markup>\")\n(font-size 20.0)\n(indent 6.5)\n(box-mode fixed)\n(box-width 300.0)\n(transformation (matrix 1 0 0 1))\n(outline-style hard)\n";
+        let t = from_config(src.as_bytes(), 72.0).unwrap();
+        assert_eq!((t.text.as_str(), t.indent), ("ab", 6.5));
+        let back = to_config(&t);
+        for kept in ["(markup \"<markup>a<b>b</b></markup>\")", "(indent 6.5)", "(box-mode fixed)", "(box-width 300.0)", "(transformation (matrix 1 0 0 1))", "(outline-style hard)"] {
+            assert!(back.contains(kept), "{kept} lost: {back}");
+        }
+        // The text was edited: the old markup would describe other characters, so it is dropped.
+        let edited = TextParams { text: "changed".into(), ..t };
+        assert!(!to_config(&edited).contains("markup"));
     }
 
     #[test]

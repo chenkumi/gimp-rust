@@ -5,7 +5,7 @@
 //! 面積累積的點陣化(反鋸齒)。
 //!
 //! 未對齊:沒有字距調整(kerning,GIMP 預設也是關)、連字與複雜文字的塑形、雙向文字、標記(粗體、斜體、各段不同顏色)、
-//! 縮排、Fill 對齊(當作靠左)、固定框、描邊、微調(hinting);字型找不到時換成系統的 sans-serif,再不行就報錯。
+//! Fill 對齊(當作靠左)、固定框、描邊、微調(hinting);縮排(`indent`)每行都加;字型找不到時換成系統的 sans-serif,再不行就報錯。
 //! 改了文字圖層的像素(畫筆、濾鏡等)之後,圖層仍標著文字;下一次 `SetText` 會把像素重畫掉。
 //! XCF:文字參數存成 GIMP 的 `gimp-text-layer` parasite(格式與未保留的部分見 `gimptext.rs`),GIMP 開啟後仍可編輯;
 //! GIMP 存的文字圖層在這裡也是文字圖層(Pango 標記只取純文字)。舊版自己的 `gimp-rust-text-layer` 仍讀得進來。
@@ -202,7 +202,7 @@ pub fn render(params: &TextParams) -> Result<Rendered> {
             // 排版:每行逐字前進,記下每個字的位置。
             let mut lines: Vec<(f32, Vec<(GlyphId, f32)>)> = Vec::new();
             for line in params.text.split('\n') {
-                let mut x = 0.0f32;
+                let mut x = params.indent;
                 let mut placed = Vec::new();
                 for ch in line.chars().filter(|c| *c != '\r') {
                     let gid = charmap.map(ch).unwrap_or_default();
@@ -249,7 +249,7 @@ pub fn caret_position(params: &TextParams, index: usize) -> Option<(f32, f32, f3
         let charmap = font.charmap();
         let line_h = metrics.ascent - metrics.descent + metrics.leading + params.line_spacing;
         let advance = |ch: char| glyphs.advance_width(charmap.map(ch).unwrap_or_default()).unwrap_or(0.0) + params.letter_spacing;
-        let line_w = |l: &str| l.chars().filter(|c| *c != '\r').map(advance).sum::<f32>();
+        let line_w = |l: &str| params.indent + l.chars().filter(|c| *c != '\r').map(advance).sum::<f32>();
         let width = params.text.split('\n').map(line_w).fold(0.0, f32::max).ceil().max(1.0);
         let (mut row, mut left) = (0usize, index);
         let lines: Vec<&str> = params.text.split('\n').collect();
@@ -258,7 +258,7 @@ pub fn caret_position(params: &TextParams, index: usize) -> Option<(f32, f32, f3
             row += 1;
         }
         let line = lines[row];
-        let x: f32 = line.chars().take(left).filter(|c| *c != '\r').map(advance).sum();
+        let x: f32 = params.indent + line.chars().take(left).filter(|c| *c != '\r').map(advance).sum::<f32>();
         let dx = match params.justify {
             TextJustify::Right => width - line_w(line),
             TextJustify::Center => (width - line_w(line)) / 2.0,
@@ -280,7 +280,7 @@ pub fn caret_index_at(params: &TextParams, x: f32, y: f32) -> Option<usize> {
         let charmap = font.charmap();
         let line_h = metrics.ascent - metrics.descent + metrics.leading + params.line_spacing;
         let advance = |ch: char| glyphs.advance_width(charmap.map(ch).unwrap_or_default()).unwrap_or(0.0) + params.letter_spacing;
-        let line_w = |l: &str| l.chars().filter(|c| *c != '\r').map(advance).sum::<f32>();
+        let line_w = |l: &str| params.indent + l.chars().filter(|c| *c != '\r').map(advance).sum::<f32>();
         let width = params.text.split('\n').map(line_w).fold(0.0, f32::max).ceil().max(1.0);
         let lines: Vec<&str> = params.text.split('\n').collect();
         let row = ((y / line_h).floor().max(0.0) as usize).min(lines.len() - 1);
@@ -290,7 +290,7 @@ pub fn caret_index_at(params: &TextParams, x: f32, y: f32) -> Option<usize> {
             TextJustify::Center => (width - line_w(line)) / 2.0,
             TextJustify::Left | TextJustify::Fill => 0.0,
         };
-        let (mut best, mut best_d, mut edge) = (0usize, f32::MAX, dx);
+        let (mut best, mut best_d, mut edge) = (0usize, f32::MAX, dx + params.indent);
         for (col, ch) in std::iter::once(None).chain(line.chars().map(Some)).enumerate() {
             if let Some(ch) = ch.filter(|c| *c != '\r') {
                 edge += advance(ch);
@@ -332,6 +332,22 @@ mod tests {
 
     fn params(text: &str) -> TextParams {
         TextParams { text: text.into(), ..Default::default() }
+    }
+
+    #[test]
+    fn indent_pushes_every_line_right_and_widens_the_layer() {
+        let Ok(plain) = render(&params("I\nI")) else { return };
+        let indented = render(&TextParams { indent: 10.0, ..params("I\nI") }).unwrap();
+        assert_eq!(indented.size.w, plain.size.w + 10);
+        let w = indented.size.w as usize;
+        // Nothing is drawn in the indent, on either line.
+        for row in 0..indented.size.h as usize {
+            assert!(indented.coverage[row * w..row * w + 10].iter().all(|&c| c == 0), "row {row}");
+        }
+        // The caret follows: the position after the first character moved by the same amount.
+        let a = caret_position(&params("I\nI"), 1).unwrap().0;
+        let b = caret_position(&TextParams { indent: 10.0, ..params("I\nI") }, 1).unwrap().0;
+        assert!((b - a - 10.0).abs() < 1e-3);
     }
 
     #[test]

@@ -9,6 +9,7 @@
 mod icons;
 mod renderer;
 mod theme;
+mod ui;
 
 use std::cell::{Cell, RefCell};
 use std::collections::HashMap;
@@ -24,36 +25,13 @@ use app_core::{Intent, LayerRow, Model, Scenario, Session, StabilizerKind, Tab, 
 use icons::icon;
 use nsh_base::{ColorChannel, ColorPickerEvent, ColorSpace, SliderValue, button, color_area, color_field, color_picker as color_picker_widget, color_slider, number_input, popover, slider};
 use theme::*;
+use ui::*;
 use nsh_core::element::ImageSrc;
 use nsh_core::geometry::{Axis, Bounds, Points};
 use nsh_core::file_dialog::FileFilter;
 use nsh_core::{JsonValue, element::desktop::window as app_window, prelude::*};
 use nsh_gpu::GpuViewExt;
 use renderer::CanvasRenderer;
-
-/// The look every button-like control shares (text, choice, icon and toolbar buttons): `$bg` is the resting fill (a
-/// `Fn() -> u32`, so the selected state shows in it), the 1 px edge follows the fill, and the states are the same
-/// everywhere: hover raises the edge, a press darkens fill and edge, the keyboard focus draws the edge in `TEXT`.
-macro_rules! control_look {
-    ($b:expr, $bg:expr) => {{
-        let bg = $bg;
-        let edge = bg.clone();
-        $b.rounded(px(RADIUS))
-            .border_1()
-            .bg(move || rgb(bg()))
-            .border_color(move || rgb(edge()))
-            .hover(|s| s.border_color(rgb(MUTED)))
-            .active(|s| s.bg(rgb(PRESSED)).border_color(rgb(PRESSED)))
-            .focus_visible(|s| s.border_color(rgb(TEXT)))
-    }};
-}
-
-/// `control_look!` plus the text button's padding.
-macro_rules! control {
-    ($b:expr, $bg:expr) => {
-        control_look!($b.px(px(CTL_PX)).py(px(CTL_PY)), $bg)
-    };
-}
 
 static WORKSPACE: OnceLock<Workspace> = OnceLock::new();
 /// Why `--open` fell back to the demo document.
@@ -456,7 +434,7 @@ fn set_chrome(f: impl FnOnce(&mut Chrome)) {
 /// menus are static, so that list is the Images panel.
 fn window_entries() -> Vec<Entry> {
     let chrome_check = |label: &str, get: fn(&Chrome) -> bool, flip: fn(&mut Chrome)| check_entry(label, move || get(&global::<Chrome>().get()), move || set_chrome(flip));
-    vec![
+    let mut entries = vec![
         chrome_check("Toolbox", |c| c.toolbox, |c| c.toolbox = !c.toolbox),
         chrome_check("Tool Options", |c| c.tool_options, |c| c.tool_options = !c.tool_options),
         chrome_check("Layers", |c| c.layers, |c| c.layers = !c.layers),
@@ -473,7 +451,13 @@ fn window_entries() -> Vec<Entry> {
         chrome_check("Undo History", |c| c.undo_history, |c| c.undo_history = !c.undo_history),
         Entry::Sep,
         chrome_check("Hide Docks", |c| c.hide_docks, |c| c.hide_docks = !c.hide_docks),
-    ]
+    ];
+    // A development page: every `ui` control in every state.
+    if std::env::var_os("CANVAS_GALLERY").is_some() {
+        entries.push(Entry::Sep);
+        entries.push(entry("UI Gallery", || global::<GalleryOpen>().set(GalleryOpen(true))));
+    }
+    entries
 }
 
 /// The canvas size the fields show: the typed one, or the image's.
@@ -629,6 +613,10 @@ fn visible_layer_rows() -> Vec<LayerRow> {
     }
     out
 }
+
+/// The UI gallery (a development page, see `ui::gallery`) is showing.
+#[derive(Clone, Default, PartialEq)]
+struct GalleryOpen(bool);
 
 /// The "discard changes?" question is showing.
 #[derive(Clone, Default, PartialEq)]
@@ -1314,16 +1302,17 @@ fn pending_fields() -> impl IntoElement {
 /// One option of the active tool in the property bar: a toggle, a choice, or a number typed into an input.
 fn option_widget(item: ReadSignal<app_core::OptionRow>, _index: ReadSignal<usize>) -> impl IntoElement {
     use app_core::OptionValue;
-    let toggle = view().child(
-        control!(button(), move || if matches!(item.get().value, OptionValue::Bool(true)) { BTN_ON } else { BTN })
-            .on_press(move || {
-                if let OptionValue::Bool(b) = item.get().value {
-                    session().set_tool_option(&item.get().name, gimp_engine::Value::Bool(!b));
-                    refresh_model();
-                }
-            })
-            .child(text(move || item.get().label).text_color(rgb(TEXT))),
-    );
+    // NSH's `toggle` (through `toggle_chip`): the pressed state is exposed to screen readers, Space / Return flip it.
+    let toggle = view().child(toggle_chip(
+        move || item.get().label.to_string(),
+        move || matches!(item.get().value, OptionValue::Bool(true)),
+        move || {
+            if let OptionValue::Bool(b) = item.get().value {
+                session().set_tool_option(&item.get().name, gimp_engine::Value::Bool(!b));
+                refresh_model();
+            }
+        },
+    ));
     // A number is typed into an input (the value is clamped to the option's range, decimals are allowed).
     let number = view()
         .flex_row()
@@ -1542,18 +1531,38 @@ fn settings_panel(labels: Rc<HashMap<String, String>>) -> impl IntoElement {
 
 /// The panel of the active tool: Color and Settings tabs for a tool that paints, else just its settings.
 fn tool_panel(labels: Rc<HashMap<String, String>>) -> impl IntoElement {
+    // NSH's `tabs` / `tab`: the selected state and the arrow keys are the component's; the underline slides like the
+    // document tabs'.
     let tab = |label: &'static str, settings: bool| {
-        control_look!(button().flex_1().h(px(FIELD_H)).flex_row().items_center().justify_center(), move || if global::<ShowSettings>().get().0 == settings { BTN } else { PANEL })
-            .on_press(move || global::<ShowSettings>().set(ShowSettings(settings)))
-            .child(text(move || label).text_color(rgb(TEXT)))
+        let on = move || global::<ShowSettings>().get().0 == settings;
+        nsh_base::tab()
+            .selected(on)
+            .flex_1()
+            .h(px(FIELD_H))
+            .flex_row()
+            .items_center()
+            .justify_center()
+            .hover(|s| s.bg(rgb(HOVER)))
+            .active(|s| s.bg(rgb(PRESSED)))
+            .focus_visible(|s| s.bg(rgb(HOVER)))
+            .on_press(move |_: &()| global::<ShowSettings>().set(ShowSettings(settings)))
+            .child(text(move || label).text_color(move || rgb(if on() { TEXT } else { MUTED })))
     };
-    let tabs = view().flex_row().child(tab("Color", false)).child(tab("Settings", true));
+    let tabs = move || {
+        nsh_base::tabs()
+            .orientation(Axis::Horizontal)
+            .accessibility_label("Tool panel")
+            .flex_row()
+            .indicator_style(|s| s.bottom_0().h(px(UNDERLINE)).bg(rgb(BTN_ON)))
+            .child(tab("Color", false))
+            .child(tab("Settings", true))
+    };
     let settings_shown = || !uses_color() || global::<ShowSettings>().get().0;
     view()
         .flex_1()
         .flex_col()
         .min_h(px(0.0))
-        .child(when(uses_color, move || tabs.clone()))
+        .child(when(uses_color, move || tabs()))
         .child(
             scroll()
                 .flex_1()
@@ -1565,49 +1574,6 @@ fn tool_panel(labels: Rc<HashMap<String, String>>) -> impl IntoElement {
 
 fn model() -> Model {
     global::<ModelSig>().get().0
-}
-
-/// The fill of a control that is selected or not.
-fn on_off(on: impl Fn() -> bool + Clone + 'static) -> impl Fn() -> u32 + Clone + 'static {
-    move || if on() { BTN_ON } else { BTN }
-}
-
-/// A small text button; `active` highlights it.
-fn chip(label: impl Fn() -> String + 'static, active: impl Fn() -> bool + Clone + 'static, press: impl Fn() + 'static) -> impl IntoElement {
-    control!(button(), on_off(active))
-        .on_press(press)
-        .child(text(move || label()).text_color(rgb(TEXT)))
-}
-
-/// A chip that is on or off (NSH's `toggle`: pressed state for screen readers, Space/Return). Looks like [`chip`].
-fn toggle_chip(label: impl Fn() -> String + 'static, active: impl Fn() -> bool + Clone + 'static, press: impl Fn() + 'static) -> impl IntoElement {
-    let on = active.clone();
-    control!(nsh_base::toggle().pressed(active).on_change(move |_: &bool| press()).self_start(), on_off(on))
-        .child(text(move || label()).text_color(rgb(TEXT)))
-}
-
-/// One choice of a [`radio_row`] (NSH's `radio`: the arrow keys move between the choices and choose). Looks like [`chip`].
-fn radio_chip(label: impl Fn() -> String + 'static, active: impl Fn() -> bool + Clone + 'static, press: impl Fn() + 'static) -> impl IntoElement {
-    let on = active.clone();
-    control!(nsh_base::radio().checked(active).on_change(move |_: &bool| press()).self_start(), on_off(on))
-        .child(text(move || label()).text_color(rgb(TEXT)))
-}
-
-/// The row that holds [`radio_chip`]s: they are one set, one stop of the keyboard focus.
-fn radio_row() -> nsh_base::RadioGroupElement {
-    nsh_base::radio_group().flex_row().flex_wrap().gap(px(GAP))
-}
-
-/// A square button with an icon; `enabled` false dims it and ignores presses.
-fn icon_button(name: &'static str, enabled: impl Fn() -> bool + Clone + 'static, press: impl Fn() + 'static) -> impl IntoElement {
-    let on = enabled.clone();
-    control_look!(button().w(px(HIT)).h(px(HIT)).flex_row().items_center().justify_center(), || BTN)
-        .on_press(move || {
-            if enabled() {
-                press()
-            }
-        })
-        .child(view().text_color(move || rgb(if on() { TEXT } else { MUTED })).child(icon(name, ICON)))
 }
 
 /// The standard number field (`FIELD_S` or `FIELD_L` wide; the height, padding, colours and border are `theme`'s field
@@ -3470,6 +3436,12 @@ fn doc_tab() -> impl IntoElement {
 }
 
 /// The close question, centred over the whole window; it covers the window so nothing underneath takes clicks.
+fn gallery_dialog() -> impl IntoElement {
+    let close = || global::<GalleryOpen>().set(GalleryOpen(false));
+    let panel = panel().child(text(|| "UI Gallery").text_color(rgb(TEXT))).child(gallery()).child(view().flex_row().justify_end().child(chip(|| "Close".into(), || false, close)));
+    overlay(|| global::<GalleryOpen>().get().0, "UI Gallery", close, panel)
+}
+
 fn close_dialog() -> impl IntoElement {
     let open = || global::<CloseOpen>().get().0;
     let panel = view()
@@ -5394,6 +5366,7 @@ pub fn App() -> impl IntoElement {
             )
             .child(when(|| global::<Chrome>().get().statusbar, || view().flex_col().child(hairline()).child(status_bar())))
             .child(close_dialog())
+            .child(gallery_dialog())
             .child(settings_dialog())
             .child(convert_dialog())
             .child(display_dialog())

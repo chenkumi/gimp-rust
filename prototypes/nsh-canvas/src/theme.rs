@@ -13,6 +13,8 @@ pub const HOVER: u32 = 0x3b4350;
 pub const BTN_ON: u32 = 0x1f6fe5;
 /// 按下去的瞬間(比 `HOVER` 更深,選取與未選取的控制項共用)。
 pub const PRESSED: u32 = 0x161a20;
+/// 按鈕類控制項 hover 時的邊框(比鍵盤焦點的 `TEXT` 暗,兩者分得出來)。
+pub const HOVER_EDGE: u32 = 0x6b7482;
 /// 選取色上的文字,以及滑桿與色彩拉把的白色。
 pub const ON_ACCENT: u32 = 0xffffff;
 pub const TEXT: u32 = 0xe7e9ec;

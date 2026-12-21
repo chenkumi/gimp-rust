@@ -59,6 +59,12 @@ pub struct TextParams {
     /// 行距與字距的增量(像素)。
     pub line_spacing: f32,
     pub letter_spacing: f32,
+    /// 每行起頭的縮排(像素,`GimpText` 的 `indent`)。
+    pub indent: f32,
+    /// GIMP 的 Pango 標記(粗體、斜體、字級等)。引擎只畫純文字 `text`,這裡原樣帶著,存檔時文字沒變才寫回。
+    pub markup: Option<String>,
+    /// GIMP 檔裡引擎還不認得的 `GimpText` 屬性(文字框、外框、變形等),原樣的 GimpConfig 文字,存檔時寫回,不讓開關一次檔案就丟資料。
+    pub extra: String,
 }
 
 impl Default for TextParams {
@@ -72,6 +78,9 @@ impl Default for TextParams {
             justify: TextJustify::Left,
             line_spacing: 0.0,
             letter_spacing: 0.0,
+            indent: 0.0,
+            markup: None,
+            extra: String::new(),
         }
     }
 }

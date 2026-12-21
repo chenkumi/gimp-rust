@@ -1657,7 +1657,13 @@ impl Session {
             let Some((_, options)) = h.option_values() else { return };
             // The colour stays the layer's own unless the foreground colour just changed.
             let color = if follow_foreground { h.foreground() } else { base.color };
-            tool::builtin::text_tool::params_from(&options, base.text.clone(), &h.font_name(), color)
+            // The options do not cover indent, markup or the GIMP properties the engine only carries.
+            TextParams {
+                indent: base.indent,
+                markup: base.markup.clone(),
+                extra: base.extra.clone(),
+                ..tool::builtin::text_tool::params_from(&options, base.text.clone(), &h.font_name(), color)
+            }
         };
         if params != *base {
             self.set_text(params);

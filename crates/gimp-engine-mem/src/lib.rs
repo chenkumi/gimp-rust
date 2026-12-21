@@ -645,7 +645,7 @@ impl Inner {
     /// 新文件沒有歷史,視為有未存檔修改(GIMP 複製後 `gimp_image_dirty`),保留名稱與軟校樣設定。
     fn duplicate_from(&self, src: &Inner, doc: DocId) -> Result<DocId> {
         let slot = src.slot(doc)?;
-        let (mut st, simulation) = {
+        let (st, simulation) = {
             let core = slot.core.lock().unwrap();
             let mut st: State = (**core.state()).clone();
             if let Some(n) = &core.name {

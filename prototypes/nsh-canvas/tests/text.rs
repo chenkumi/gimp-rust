@@ -35,6 +35,8 @@ fn a_text_layer_is_made_by_a_click_and_edited_in_the_panel() {
     // 測試直接操作 Session,畫面在下一個意圖(這裡是 Select > None)之後才刷新,真實的前端每次輸入都會刷新。
     app.press("Select").unwrap();
     app.press("None").unwrap();
+    // The menu closes a frame later; pressing "Settings" while it is still up hits the popup instead.
+    app.wait_for_gone("Invert", Duration::from_secs(5)).unwrap();
     app.press("Settings").unwrap();
     app.clear("text:Text").unwrap();
     app.type_text("text:Layer text", "Hello").unwrap();
