@@ -195,6 +195,7 @@ fn shape_label(shape: &SelectionShape) -> &'static str {
         SelectionShape::Feather { .. } => "Feather Selection",
         SelectionShape::Grow { .. } => "Grow Selection",
         SelectionShape::Translate { .. } => "Move Selection",
+        SelectionShape::Transform { .. } => "Transform Selection",
         SelectionShape::Shrink { .. } => "Shrink Selection",
         SelectionShape::Border { .. } => "Border Selection",
         SelectionShape::Sharpen => "Sharpen Selection",
@@ -268,6 +269,7 @@ pub fn label_of(cmd: &Command) -> String {
         Command::RenameChannel { .. } => "Rename Channel",
         Command::DuplicateChannel { .. } => "Duplicate Channel",
         Command::EditPath { .. } => "Edit Path",
+        Command::TransformPath { .. } => "Transform Path",
         Command::SetActivePath { .. } => "Select Path",
         Command::SetPathVisible { .. } => "Path Visibility",
         Command::DeletePath { .. } => "Delete Path",
@@ -871,6 +873,9 @@ fn apply_inner(work: &mut Work, cmd: Command, env: &Env<'_>) -> Result<CommandOu
                 SelectionShape::Grow { radius } => old.as_deref().and_then(|s| s.grow(radius)),
                 SelectionShape::Translate { dx: 0, dy: 0 } => return Ok(out),
                 SelectionShape::Translate { dx, dy } => old.as_deref().and_then(|s| s.translate(dx, dy)),
+                SelectionShape::Transform { matrix, interpolation } => {
+                    old.as_deref().and_then(|s| s.transformed(&crate::transform::widen(matrix), interpolation == gimp_engine::Interpolation::None))
+                }
                 SelectionShape::Shrink { radius } => old.as_deref().and_then(|s| s.shrink(radius, false)),
                 SelectionShape::Border { radius, style, edge_lock } => old.as_deref().and_then(|s| s.border(radius, style, edge_lock)),
                 SelectionShape::Sharpen => old.as_deref().and_then(|s| s.sharpen()),
@@ -1255,6 +1260,17 @@ fn apply_inner(work: &mut Work, cmd: Command, env: &Env<'_>) -> Result<CommandOu
             work.state.active_path = Some(id);
             work.mark_structure();
         }
+        Command::TransformPath { matrix, .. } => {
+            let id = work.state.active_path.ok_or_else(|| EngineError::NotAllowed("there is no active path".into()))?;
+            let m = matrix.map(|v| v as f32);
+            let map = |p: (f32, f32)| (m[0] * p.0 + m[2] * p.1 + m[4], m[1] * p.0 + m[3] * p.1 + m[5]);
+            for stroke in &mut find_path_mut(&mut work.state, id)?.strokes {
+                for n in &mut stroke.nodes {
+                    (n.pos, n.handle_in, n.handle_out) = (map(n.pos), map(n.handle_in), map(n.handle_out));
+                }
+            }
+            work.mark_structure();
+        }
         Command::FillPath { layer, path, color, .. } => {
             let strokes = find_path_mut(&mut work.state, path)?.strokes.clone();
             if strokes.is_empty() {
@@ -1494,6 +1510,7 @@ fn new_selection(work: &Work, env: &Env<'_>, shape: SelectionShape) -> Result<Op
         | SelectionShape::Feather { .. }
         | SelectionShape::Grow { .. }
         | SelectionShape::Translate { .. }
+        | SelectionShape::Transform { .. }
         | SelectionShape::Border { .. }
         | SelectionShape::Sharpen
         | SelectionShape::RemoveHoles

@@ -116,6 +116,7 @@ pub struct ToolHost {
     cursor: CursorHint,
     view_actions: Vec<ViewAction>,
     messages: Vec<String>,
+    info: Vec<(String, String)>,
 }
 
 impl ToolHost {
@@ -149,6 +150,7 @@ impl ToolHost {
             cursor: CursorHint::Default,
             view_actions: Vec::new(),
             messages: Vec::new(),
+            info: Vec::new(),
         }
     }
 
@@ -223,6 +225,11 @@ impl ToolHost {
     }
 
     /// Messages for the user (errors, hints).
+    /// The rows of the active tool's info window.
+    pub fn info(&self) -> &[(String, String)] {
+        &self.info
+    }
+
     pub fn take_messages(&mut self) -> Vec<String> {
         std::mem::take(&mut self.messages)
     }
@@ -392,6 +399,7 @@ impl ToolHost {
                 Action::SetBackground(c) => self.bg = c,
                 Action::View(v) => self.view_actions.push(v),
                 Action::Message(m) => self.messages.push(m),
+                Action::Info(rows) => self.info = rows,
             }
         }
     }

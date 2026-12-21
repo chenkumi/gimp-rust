@@ -264,6 +264,8 @@ pub struct Model {
     pub selection_gen: u64,
     /// The active tool's options for the option bar.
     pub tool_options: Vec<OptionRow>,
+    /// The active tool's info window: (label, value) rows, empty when it has none.
+    pub tool_info: Vec<(String, String)>,
     /// Foreground and background colour (8-bit RGB).
     pub foreground: [u8; 3],
     /// Image size in pixels, resolution (ppi) and unit: the layout settings (XCF stores all three).
@@ -1082,6 +1084,7 @@ impl Session {
             selection_bounds: info.selection_bounds,
             selection_gen: m.selection_gen,
             tool_options: m.tool_options.clone(),
+            tool_info: m.tool_info.clone(),
             foreground: m.foreground,
             image_size: (info.size.w, info.size.h),
             resolution: info.resolution,
@@ -1259,7 +1262,7 @@ impl Session {
 
     /// Mirrors the host's state into the model (a stroke is open, the active tool's size and stabilizer).
     fn sync_tool_state(&self) {
-        let (busy, size, opacity, tip, shape, stab, rows, running, colors, alphas) = {
+        let (busy, size, opacity, tip, shape, stab, rows, running, colors, alphas, info) = {
             let h = self.0.host.lock().unwrap();
             let opts = h.option_values().map(|(_, o)| o);
             let rows: Vec<OptionRow> = h
@@ -1314,7 +1317,7 @@ impl Session {
                     _ => None,
                 });
             let rgb = |c: Rgba| [c.r, c.g, c.b].map(|v| (v.clamp(0.0, 1.0) * 255.0).round() as u8);
-            (h.busy(), size, opacity, tip, shape, stab, rows, running, (rgb(h.foreground()), rgb(h.background())), (h.foreground().a, h.background().a))
+            (h.busy(), size, opacity, tip, shape, stab, rows, running, (rgb(h.foreground()), rgb(h.background())), (h.foreground().a, h.background().a), h.info().to_vec())
         };
         // The engine paints the background colour where a layer without alpha is cleared, erased or grown.
         let background = self.host().background();
@@ -1324,6 +1327,7 @@ impl Session {
         self.edit_model(|m| {
             m.stroking = busy;
             m.tool_options = rows;
+            m.tool_info = info;
             (m.foreground, m.background) = colors;
             (m.foreground_alpha, m.background_alpha) = alphas;
             m.has_brush = size.is_some();
@@ -1714,6 +1718,12 @@ impl Session {
 
     pub fn pointer_moved(&self, raw: &tool::RawPointer) {
         self.0.host.lock().unwrap().moved(raw);
+        self.sync_tool_state();
+    }
+
+    /// A modifier key went down or up (the tools that react, like Measure's orientation toggle, hear it).
+    pub fn modifier_changed(&self, changed: tool::ModKey, pressed: bool, mods: tool::Mods) {
+        self.0.host.lock().unwrap().modifiers_changed(&tool::ModifierChange { mods, changed, pressed });
         self.sync_tool_state();
     }
 

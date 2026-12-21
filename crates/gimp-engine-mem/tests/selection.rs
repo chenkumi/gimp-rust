@@ -1057,3 +1057,24 @@ fn distort_selection_roughens_the_outline_in_one_undo_step() {
     select(&e, d, SelectionOp::Replace, SelectionShape::None);
     assert!(e.execute(cmd(1)).is_err());
 }
+
+#[test]
+fn a_selection_is_transformed_by_the_matrix_and_clipped_to_the_canvas() {
+    let e = MemEngine::new();
+    let (d, _) = new_doc(&e, 40, 40, Some(RED));
+    let shape = |matrix| SelectionShape::Transform { matrix, interpolation: gimp_engine::Interpolation::Linear };
+    // Nothing selected: nothing happens and no history step is added.
+    let steps = || e.undo_state(d).unwrap().steps.len();
+    let before = steps();
+    select(&e, d, SelectionOp::Replace, shape([2.0, 0.0, 0.0, 2.0, 0.0, 0.0]));
+    assert_eq!(steps(), before);
+    select(&e, d, SelectionOp::Replace, SelectionShape::Rect(Rect::new(5, 5, 10, 10)));
+    // Twice as large about the origin: (10, 10, 20, 20).
+    select(&e, d, SelectionOp::Replace, shape([2.0, 0.0, 0.0, 2.0, 0.0, 0.0]));
+    assert_eq!(e.document(d).unwrap().selection_bounds, Some(Rect::new(10, 10, 20, 20)));
+    // Moved so far that a part leaves the canvas: only the part inside stays.
+    select(&e, d, SelectionOp::Replace, shape([1.0, 0.0, 0.0, 1.0, 20.0, 0.0]));
+    assert_eq!(e.document(d).unwrap().selection_bounds, Some(Rect::new(30, 10, 10, 20)));
+    e.undo(d).unwrap();
+    assert_eq!(e.document(d).unwrap().selection_bounds, Some(Rect::new(10, 10, 20, 20)));
+}

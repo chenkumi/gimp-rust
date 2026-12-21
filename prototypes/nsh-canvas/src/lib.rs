@@ -1045,10 +1045,20 @@ fn send_arrow(dir: app_core::tool::Dir, shift: bool, pressed: bool) {
     refresh_model();
 }
 
+/// The toggle key (Ctrl) went down or up: the tools that react to it (Measure's orientation) hear it.
+fn send_modifier(pressed: bool, e: &nsh_core::KeyEvent) {
+    use app_core::tool::{ModKey, Mods};
+    session().modifier_changed(ModKey::Ctrl, pressed, Mods { shift: e.modifiers.shift, ctrl: pressed, alt: e.modifiers.alt });
+    refresh_model();
+}
+
 /// Releasing an arrow ends the move it started.
 fn handle_key_up(e: &nsh_core::KeyEvent) {
     thread_local! {
         static LAST_UP: Cell<f64> = const { Cell::new(-1.0) };
+    }
+    if matches!(&*e.code, "ControlLeft" | "ControlRight") && LAST_UP.replace(e.timestamp) != e.timestamp {
+        send_modifier(false, e);
     }
     if let Some(dir) = arrow_dir(&e.code)
         && LAST_UP.replace(e.timestamp) != e.timestamp
@@ -1081,6 +1091,10 @@ fn handle_key(e: &nsh_core::KeyEvent) {
     }
     // Held arrows keep moving; every other key acts once.
     if (e.repeat && !e.code.starts_with("Arrow")) || LAST_KEY.replace(e.timestamp) == e.timestamp {
+        return;
+    }
+    if matches!(&*e.code, "ControlLeft" | "ControlRight") && !e.repeat {
+        send_modifier(true, e);
         return;
     }
     // The Curves dialog takes the arrow keys and Delete for its selected point.
@@ -1563,8 +1577,25 @@ fn settings_panel(labels: Rc<HashMap<String, String>>) -> impl IntoElement {
         )))
         .child(when(|| !global::<Hand>().get().0 && model().tool_id.as_ref().is_some_and(|t| t.0 == MAGNIFY), zoom_controls))
         .child(when(|| !global::<Hand>().get().0 && model().tool_id.as_ref().is_some_and(|t| t.0 == measure_tool::MEASURE), straighten_button))
+        .child(when(|| !global::<Hand>().get().0 && !model().tool_info.is_empty(), info_window))
         .child(when(|| !global::<Fields>().get().0.is_empty(), pending_fields))
         .child(when(|| model().layers.iter().any(|l| l.floating), move || float_controls.clone()))
+}
+
+/// The tool's info window (the Measure tool's Distance, Angle, Width, Height): label and value, one row each.
+fn info_window() -> impl IntoElement {
+    view().flex_col().gap(px(GAP)).child(each(
+        || model().tool_info,
+        |r: &(String, String)| r.0.clone(),
+        |item: ReadSignal<(String, String)>, _| {
+            view()
+                .flex_row()
+                .justify_between()
+                .gap(px(GAP))
+                .child(text(move || item.get().0).text_color(rgb(MUTED)))
+                .child(text(move || item.get().1).text_color(rgb(TEXT)))
+        },
+    ))
 }
 
 /// The panel of the active tool: Color and Settings tabs for a tool that paints, else just its settings.

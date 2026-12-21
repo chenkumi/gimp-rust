@@ -619,3 +619,46 @@ fn the_measure_tool_reports_the_length_and_angle_of_the_dragged_line() {
     }
     assert_ne!(size(&s), before, "the layer was turned by the angle of the line (5.71°), so its bounds grow");
 }
+
+#[test]
+fn straighten_follows_the_transform_option_selection_and_path() {
+    use app_core::tool::builtin::measure_tool::MEASURE;
+    use app_core::tool::{Button, RawPointer, ToolId};
+    use gimp_engine::command::{SelectionOp, SelectionShape};
+    let s = app_core::Session::new(200, 200);
+    let settle = || {
+        let t = std::time::Instant::now();
+        loop {
+            s.host().executor().flush();
+            s.pump();
+            if s.host().executor().in_flight() == 0 || t.elapsed().as_secs() > 10 {
+                return;
+            }
+        }
+    };
+    let doc = s.engine().documents()[0];
+    s.engine().execute(gimp_engine::Command::Select { doc, op: SelectionOp::Replace, shape: SelectionShape::Rect(gimp_engine::Rect::new(60, 60, 40, 20)) }).unwrap();
+    s.engine().execute(gimp_engine::Command::EditPath { doc, strokes: vec![gimp_engine::PathStroke { nodes: vec![(60.0, 60.0), (100.0, 60.0), (100.0, 80.0)].into_iter().map(gimp_engine::PathNode::corner).collect(), closed: true }] }).unwrap();
+    s.pump();
+    s.set_tool(&ToolId::new(MEASURE));
+    // A line 10 units long going up 5: 26.57° from the horizontal, about its first point (10, 10).
+    let line = || {
+        s.pointer_down(&RawPointer::mouse(10.0, 10.0, 1_000_000), Button::Primary);
+        s.pointer_moved(&RawPointer::mouse(30.0, 20.0, 2_000_000));
+        s.pointer_up(&RawPointer::mouse(30.0, 20.0, 3_000_000), Button::Primary);
+    };
+    let first_node = || s.engine().document(doc).unwrap().paths[0].strokes[0].nodes[0].pos;
+    s.set_tool_option("transform-type", gimp_engine::Value::String("selection".into()));
+    line();
+    s.tool_command("straighten");
+    settle();
+    let b = s.engine().document(doc).unwrap().selection_bounds.unwrap();
+    assert_ne!(b, gimp_engine::Rect::new(60, 60, 40, 20), "the selection was turned");
+    assert_eq!(first_node(), (60.0, 60.0), "the path was left alone");
+    s.set_tool_option("transform-type", gimp_engine::Value::String("path".into()));
+    line();
+    s.tool_command("straighten");
+    settle();
+    assert_ne!(first_node(), (60.0, 60.0), "the path was turned");
+    assert_eq!(s.engine().document(doc).unwrap().selection_bounds.unwrap(), b, "the selection stayed");
+}

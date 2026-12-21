@@ -323,6 +323,43 @@ impl Selection {
         })
     }
 
+    /// 以 `m`(文件座標,正向)變形遮罩:目的像素中心反推回來源取樣(`Nearest` 取最近的像素,其餘雙線性),
+    /// 畫布外為 0,結果只算變形後外框與畫布的交集。結果為空時回傳 `None`。
+    pub fn transformed(&self, m: &[f64; 6], nearest: bool) -> Option<Selection> {
+        let det = m[0] * m[3] - m[2] * m[1];
+        if !det.is_finite() || det.abs() < 1e-9 {
+            return None;
+        }
+        let inv = [m[3] / det, -m[1] / det, -m[2] / det, m[0] / det, 0.0, 0.0];
+        let inv = [inv[0], inv[1], inv[2], inv[3], -(inv[0] * m[4] + inv[2] * m[5]), -(inv[1] * m[4] + inv[3] * m[5])];
+        let b = self.bounds;
+        let corners = [(b.x, b.y), (b.x + b.w as i32, b.y), (b.x, b.y + b.h as i32), (b.x + b.w as i32, b.y + b.h as i32)].map(|(x, y)| (m[0] * x as f64 + m[2] * y as f64 + m[4], m[1] * x as f64 + m[3] * y as f64 + m[5]));
+        let (x0, x1) = corners.iter().fold((f64::MAX, f64::MIN), |a, c| (a.0.min(c.0), a.1.max(c.0)));
+        let (y0, y1) = corners.iter().fold((f64::MAX, f64::MIN), |a, c| (a.0.min(c.1), a.1.max(c.1)));
+        let canvas = Rect::new(0, 0, self.size.w, self.size.h);
+        let (x0, y0) = (x0.floor().max(0.0) as i32, y0.floor().max(0.0) as i32);
+        let (x1, y1) = ((x1.ceil() as i64).min(self.size.w as i64) as i32, (y1.ceil() as i64).min(self.size.h as i64) as i32);
+        if x1 <= x0 || y1 <= y0 {
+            return None;
+        }
+        let area = intersect(Rect::new(x0, y0, (x1 - x0) as u32, (y1 - y0) as u32), canvas);
+        let at = |x: i32, y: i32| if x >= 0 && y >= 0 && x < self.size.w as i32 && y < self.size.h as i32 { self.get(x, y) as f64 } else { 0.0 };
+        Self::from_fn(self.size, area, |x, y| {
+            let (cx, cy) = (x as f64 + 0.5, y as f64 + 0.5);
+            let (sx, sy) = (inv[0] * cx + inv[2] * cy + inv[4], inv[1] * cx + inv[3] * cy + inv[5]);
+            if nearest {
+                return at(sx.floor() as i32, sy.floor() as i32) as u8;
+            }
+            // 雙線性:像素中心在整數 + 0.5。
+            let (fx, fy) = (sx - 0.5, sy - 0.5);
+            let (ix, iy) = (fx.floor() as i32, fy.floor() as i32);
+            let (tx, ty) = (fx - ix as f64, fy - iy as f64);
+            let top = at(ix, iy) * (1.0 - tx) + at(ix + 1, iy) * tx;
+            let bottom = at(ix, iy + 1) * (1.0 - tx) + at(ix + 1, iy + 1) * tx;
+            (top * (1.0 - ty) + bottom * ty + 0.5) as u8
+        })
+    }
+
     /// 換成新的畫布 `rect`(舊文件座標,可超出舊畫布):新座標 `(x, y)` 取舊座標 `(x + rect.x, y + rect.y)` 的值,
     /// 舊畫布之外是 0。對應 `gimp_image_crop` 對選取遮罩做的 `gimp_item_resize(..., -x, -y)`。結果為空時回傳 `None`。
     pub fn cropped(&self, rect: Rect) -> Option<Selection> {

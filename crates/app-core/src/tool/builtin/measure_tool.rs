@@ -10,15 +10,20 @@
 //! `gimpmeasuretool.c` `recalc_matrix` / `straighten_button_clicked` (rotate by the compass angle about the first point),
 //! `gimp_unit_get_scaled_digits` (digits of the readout in a unit).
 //!
-//! Not aligned: no info window (its numbers are the status text only); Straighten rotates the active layer only (GIMP
-//! follows the transform options: layer, selection or path); the Shift-toggle of the orientation; the compass is not
-//! drawn rotated by the view (the canvas is never rotated here).
+//! The info window (`gimp_measure_tool_dialog_update`: Distance, Angle, Width, Height, each in pixels and, when the unit is
+//! not pixels, in the unit) is `Action::Info`, shown when `use-info-window` is on (`gimpmeasureoptions.c`, default off).
+//! Straighten follows the Transform option of `gimp_transform_options_gui` (Layer, Selection or Path). `gimp_measure_tool_modifier_key`: pressing or releasing the toggle key (Ctrl)
+//! swaps Horizontal and Vertical (Auto stays); here that holds while the key is down.
+//!
+//! Not aligned: Straighten always uses linear interpolation and the Adjust clipping (the transform options of GIMP's other
+//! two rows are not offered); the compass is not drawn rotated by the view (the canvas is never rotated here).
 
 use crate::tool::{
-    Action, ControlAction, ControlReason, CursorHint, HandleKind, Key, KeyEvent, Mods, OptionChoice, OptionScope, OptionWidget, Overlay,
+    Action, ControlAction, ControlReason, CursorHint, HandleKind, Key, KeyEvent, ModKey, ModifierChange, Mods, OptionChoice, OptionScope, OptionWidget, Overlay,
     OverlayShape, OverlayStyle, PointerEvent, PointerPhase, Shortcut, Tool, ToolEnv, ToolId, ToolInfo, ToolOptionSpec, ToolOutput, ToolTraits,
 };
 use gimp_engine::extension::{ParamSpec, ParamType};
+use gimp_engine::command::{SelectionOp, SelectionShape};
 use gimp_engine::{Command, Interpolation, Unit, Value};
 
 pub const MEASURE: &str = "gimp:measure";
@@ -37,19 +42,41 @@ pub fn measure_info() -> ToolInfo {
         group: "View".into(),
         icon: "measure".into(),
         shortcut: Some(Shortcut { key: Key::Char('m'), mods: Mods { shift: true, ..Mods::default() } }),
-        options: vec![ToolOptionSpec {
-            param: ParamSpec {
-                name: "orientation".into(),
-                label: "Orientation".into(),
-                ty: ParamType::String,
-                default: Some(Value::String("auto".into())),
-                range: None,
+        options: vec![
+            ToolOptionSpec {
+                param: ParamSpec {
+                    name: "orientation".into(),
+                    label: "Orientation".into(),
+                    ty: ParamType::String,
+                    default: Some(Value::String("auto".into())),
+                    range: None,
+                },
+                group: "Measure".into(),
+                widget: OptionWidget::Choice(vec![choice("auto", "Auto"), choice("horizontal", "Horizontal"), choice("vertical", "Vertical")]),
+                scope: OptionScope::PerTool,
+                when: vec![],
             },
-            group: "Measure".into(),
-            widget: OptionWidget::Choice(vec![choice("auto", "Auto"), choice("horizontal", "Horizontal"), choice("vertical", "Vertical")]),
-            scope: OptionScope::PerTool,
-            when: vec![],
-        }],
+            ToolOptionSpec {
+                param: ParamSpec { name: "use-info-window".into(), label: "Use info window".into(), ty: ParamType::Bool, default: Some(Value::Bool(false)), range: None },
+                group: "Measure".into(),
+                widget: OptionWidget::Checkbox,
+                scope: OptionScope::PerTool,
+                when: vec![],
+            },
+            ToolOptionSpec {
+                param: ParamSpec {
+                    name: "transform-type".into(),
+                    label: "Transform".into(),
+                    ty: ParamType::String,
+                    default: Some(Value::String("layer".into())),
+                    range: None,
+                },
+                group: "Straighten".into(),
+                widget: OptionWidget::Choice(vec![choice("layer", "Layer"), choice("selection", "Selection"), choice("path", "Path")]),
+                scope: OptionScope::PerTool,
+                when: vec![],
+            },
+        ],
         traits: ToolTraits { wants_click: false, preserve: true, ..Default::default() },
     }
 }
@@ -62,10 +89,13 @@ pub enum Orientation {
 }
 
 impl Orientation {
-    fn of(env: &ToolEnv) -> Self {
-        match env.options.get("orientation") {
-            Some(Value::String(s)) if s == "horizontal" => Orientation::Horizontal,
-            Some(Value::String(s)) if s == "vertical" => Orientation::Vertical,
+    /// The option's value; `flipped` (the toggle key is held) swaps Horizontal and Vertical.
+    fn of(env: &ToolEnv, flipped: bool) -> Self {
+        match (env.options.get("orientation"), flipped) {
+            (Some(Value::String(s)), false) if s == "horizontal" => Orientation::Horizontal,
+            (Some(Value::String(s)), true) if s == "horizontal" => Orientation::Vertical,
+            (Some(Value::String(s)), false) if s == "vertical" => Orientation::Vertical,
+            (Some(Value::String(s)), true) if s == "vertical" => Orientation::Horizontal,
             _ => Orientation::Auto,
         }
     }
@@ -110,6 +140,35 @@ fn scaled_digits(unit: Unit, ppi: f64) -> usize {
     ((1.0 / one_pixel).log10().ceil().max(0.0) as usize).max(unit.digits())
 }
 
+/// The info window's rows (`gimp_measure_tool_dialog_update`): pixels first, then the value in the unit when it is not pixels;
+/// empty with fewer than 2 points. The angle in the unit equals the pixel angle here (the window shows it only when they differ).
+pub fn info_rows(points: &[(i32, i32)], orientation: Orientation, unit: Unit, res: gimp_engine::Resolution) -> Vec<(String, String)> {
+    let [p0, p1, rest @ ..] = points else { return Vec::new() };
+    let (ax, ay) = ((p1.0 - p0.0) as f64, (p1.1 - p0.1) as f64);
+    let (bx, by) = match rest.first() {
+        Some(p2) => ((p2.0 - p0.0) as f64, (p2.1 - p0.1) as f64),
+        None => (0.0, 0.0),
+    };
+    let (w, h) = ((ax - bx).abs(), (ay - by).abs());
+    let pixel_distance = ((ax - bx).powi(2) + (ay - by).powi(2)).sqrt();
+    let mut rows = vec![
+        ("Distance".to_owned(), format!("{pixel_distance:.1} pixels")),
+        ("Angle".to_owned(), format!("{:.2}\u{b0}", angle(points, orientation))),
+        ("Width".to_owned(), format!("{} pixels", w as i32)),
+        ("Height".to_owned(), format!("{} pixels", h as i32)),
+    ];
+    if unit != Unit::Pixel {
+        let inch_distance = ((ax - bx) / res.x).hypot((ay - by) / res.y);
+        let digits = if inch_distance > 0.0 { scaled_digits(unit, pixel_distance / inch_distance) } else { 0 };
+        let (dw, dh) = (scaled_digits(unit, res.x), scaled_digits(unit, res.y));
+        let name = unit.abbreviation();
+        rows[0].1 += &format!("  {:.digits$} {name}", inch_distance / unit.inches().unwrap_or(1.0));
+        rows[2].1 += &format!("  {:.dw$} {name}", unit.from_pixels(w, res.x));
+        rows[3].1 += &format!("  {:.dh$} {name}", unit.from_pixels(h, res.y));
+    }
+    rows
+}
+
 /// The readout for 2 or 3 points (`gimp_measure_tool_dialog_update`); `None` with fewer than 2. In pixels it is
 /// `"%.1f pixels, %.2f° (%d × %d)"`, in another unit `"%.Nf <unit>, %.2f° (%.Nf × %.Nf)"`.
 pub fn measure_text(points: &[(i32, i32)], orientation: Orientation, unit: Unit, res: gimp_engine::Resolution) -> Option<String> {
@@ -143,11 +202,13 @@ pub struct MeasureTool {
     points: Vec<(i32, i32)>,
     /// The point being dragged.
     grab: Option<usize>,
+    /// The orientation toggle key is held.
+    flipped: bool,
 }
 
 impl MeasureTool {
     pub fn new() -> Self {
-        Self { info: measure_info(), points: Vec::new(), grab: None }
+        Self { info: measure_info(), points: Vec::new(), grab: None, flipped: false }
     }
 
     fn output(&self, env: &ToolEnv) -> ToolOutput {
@@ -160,8 +221,12 @@ impl MeasureTool {
             shapes.push((OverlayStyle::Handle, OverlayShape::Handle { at: at(p), kind: HandleKind::Square }));
         }
         let mut out = ToolOutput::none().with_overlay(Overlay { shapes });
-        if let Some(t) = measure_text(&self.points, Orientation::of(env), env.unit, env.resolution) {
+        let orientation = Orientation::of(env, self.flipped);
+        if let Some(t) = measure_text(&self.points, orientation, env.unit, env.resolution) {
             out.actions.push(Action::Message(t));
+        }
+        if env.options.bool("use-info-window").unwrap_or(false) {
+            out.actions.push(Action::Info(info_rows(&self.points, orientation, env.unit, env.resolution)));
         }
         out
     }
@@ -170,7 +235,7 @@ impl MeasureTool {
         let had = !self.points.is_empty();
         self.points.clear();
         self.grab = None;
-        ToolOutput { overlay: had.then(Overlay::empty), ..Default::default() }
+        ToolOutput { overlay: had.then(Overlay::empty), actions: if had { vec![Action::Info(Vec::new())] } else { Vec::new() }, ..Default::default() }
     }
 }
 
@@ -226,6 +291,14 @@ impl Tool for MeasureTool {
         }
     }
 
+    fn modifiers_changed(&mut self, c: &ModifierChange, env: &ToolEnv) -> ToolOutput {
+        if c.changed != ModKey::Ctrl || self.flipped == c.pressed {
+            return ToolOutput::none();
+        }
+        self.flipped = c.pressed;
+        if self.points.len() < 2 { ToolOutput::none() } else { self.output(env) }
+    }
+
     fn key(&mut self, e: &KeyEvent, _: &ToolEnv) -> ToolOutput {
         if e.pressed && e.key == Key::Escape && !self.points.is_empty() {
             return self.clear().consumed();
@@ -237,13 +310,18 @@ impl Tool for MeasureTool {
     /// first point, then the tool halts. The interpolation and clipping are the transform defaults (linear, adjust).
     fn command(&mut self, name: &str, env: &ToolEnv) -> ToolOutput {
         let (true, Some(layer)) = (name == "straighten" && self.points.len() >= 2, env.active_layer) else { return ToolOutput::none() };
-        let theta = compass_angle(&self.points, Orientation::of(env));
+        let theta = compass_angle(&self.points, Orientation::of(env, self.flipped));
         let (sin, cos) = theta.sin_cos();
         let (cx, cy) = (self.points[0].0 as f64, self.points[0].1 as f64);
         // `gimp_transform_matrix_rotate_center`: x' = R (x − c) + c.
         let matrix = [cos as f32, sin as f32, -sin as f32, cos as f32, (cx - cos * cx + sin * cy) as f32, (cy - sin * cx - cos * cy) as f32];
         let mut out = self.clear();
-        out.actions.push(Action::Execute(Command::Transform { doc: env.doc, layer, matrix, interpolation: Interpolation::Linear }));
+        let (doc, interpolation) = (env.doc, Interpolation::Linear);
+        out.actions.push(Action::Execute(match env.options.get("transform-type") {
+            Some(Value::String(s)) if s == "selection" => Command::Select { doc, op: SelectionOp::Replace, shape: SelectionShape::Transform { matrix, interpolation } },
+            Some(Value::String(s)) if s == "path" => Command::TransformPath { doc, matrix },
+            _ => Command::Transform { doc, layer, matrix, interpolation },
+        }));
         out
     }
 
@@ -268,6 +346,17 @@ mod tests {
         assert_eq!(measure_text(&[(0, 0), (30, 40)], Auto, PX, RES).unwrap(), "50.0 pixels, 36.87\u{b0} (30 \u{d7} 40)");
         assert_eq!(measure_text(&[(0, 0), (30, 40)], Horizontal, PX, RES).unwrap(), "50.0 pixels, 53.13\u{b0} (30 \u{d7} 40)");
         assert_eq!(measure_text(&[(0, 0), (30, 40)], Vertical, PX, RES).unwrap(), "50.0 pixels, 36.87\u{b0} (30 \u{d7} 40)");
+    }
+
+    #[test]
+    fn the_info_window_rows_give_pixels_and_then_the_unit() {
+        assert!(info_rows(&[(0, 0)], Auto, PX, RES).is_empty());
+        let rows = info_rows(&[(0, 0), (30, 40)], Horizontal, PX, RES);
+        let text: Vec<_> = rows.iter().map(|(k, v)| format!("{k}: {v}")).collect();
+        assert_eq!(text, ["Distance: 50.0 pixels", "Angle: 53.13\u{b0}", "Width: 30 pixels", "Height: 40 pixels"]);
+        // In inches at 300 ppi: 50 px = 0.1667 in; every row keeps its pixel value first.
+        let inch = info_rows(&[(0, 0), (30, 40)], Horizontal, Unit::Inch, RES);
+        assert!(inch[0].1.starts_with("50.0 pixels  0.") && inch[2].1.starts_with("30 pixels  0.1"), "{inch:?}");
     }
 
     #[test]

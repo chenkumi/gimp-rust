@@ -31,6 +31,9 @@ pub enum Action {
     /// View changes are executed by the front end's viewport and never enter the document's undo history.
     View(ViewAction),
     Message(String),
+    /// The rows (label, value) of the tool's info window (`GimpToolGui`, e.g. the Measure tool's Distance / Angle / Width /
+    /// Height); empty closes it.
+    Info(Vec<(String, String)>),
 }
 
 #[derive(Clone, Copy, Debug, PartialEq)]

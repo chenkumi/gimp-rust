@@ -358,6 +358,10 @@ pub enum SelectionShape {
     /// 修改現有選取:整個遮罩平移 `(dx, dy)` 像素(GIMP 移動工具的「選取範圍」模式,`gimp_channel_translate`)。
     /// 超出畫布的部分被裁掉(不會在移回來時恢復),空出來的地方是未選取。沒有選取時不做事。
     Translate { dx: i32, dy: i32 },
+    /// 修改現有選取:以 `matrix`(文件座標,正向)變形遮罩(GIMP 變形工具的 *Transform: Selection*,`gimp_item_transform`
+    /// 作用在選取通道);畫布外的部分被裁掉。`Nearest` 取最近的像素,其餘一律雙線性(未對齊:沒有三次與 NoHalo / LoHalo)。
+    /// 沒有選取時不做事。
+    Transform { matrix: Affine, interpolation: Interpolation },
     /// 修改現有選取:向內收縮 `radius` 像素(圓形);畫布外視為未選取。
     Shrink { radius: u32 },
     /// 修改現有選取:只留邊緣的一圈(GIMP *Select > Border*,`gimp_channel_border`)。`radius` 是邊緣兩側各取的寬度。
@@ -615,6 +619,8 @@ pub enum Command {
     SetSamplePointMode { doc: DocId, id: crate::SamplePointId, mode: crate::ColorPickMode },
     /// 路徑工具的編輯:把目前路徑的筆劃換成 `strokes`;沒有目前路徑時先建立一條(名稱 "Unnamed")並設為目前。
     EditPath { doc: DocId, strokes: Vec<crate::PathStroke> },
+    /// 以 `matrix`(文件座標,正向)變形目前路徑的所有錨點與控制柄(GIMP 變形工具的 *Transform: Path*)。沒有目前路徑時失敗。
+    TransformPath { doc: DocId, matrix: Affine },
     SetActivePath { doc: DocId, path: Option<crate::PathId> },
     SetPathVisible { doc: DocId, path: crate::PathId, visible: bool },
     DeletePath { doc: DocId, path: crate::PathId },
