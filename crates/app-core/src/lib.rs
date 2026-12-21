@@ -419,6 +419,8 @@ pub enum Intent {
     /// Select > Toggle Quick Mask, and Quick Mask Marks (selected / masked areas).
     ToggleQuickMask,
     SetQuickMaskInverted(bool),
+    /// Select > Distort: threshold, spread, granularity, smooth, smooth horizontally, smooth vertically.
+    DistortSelection { threshold: f32, spread: u32, granularity: u32, smooth: f32, smooth_h: bool, smooth_v: bool },
     /// Undo History panel: jump to a state.
     GotoHistory(gimp_engine::HistoryId),
     ChannelToSelection(gimp_engine::ChannelId, gimp_engine::command::SelectionOp),
@@ -536,6 +538,7 @@ impl Intent {
             Intent::SetChannelProps { .. } => "set-channel-props",
             Intent::ToggleQuickMask => "toggle-quick-mask",
             Intent::SetQuickMaskInverted(_) => "set-quick-mask-inverted",
+            Intent::DistortSelection { .. } => "distort-selection",
             Intent::GotoHistory(_) => "goto-history",
             Intent::ChannelToSelection(..) => "channel-to-selection",
             Intent::DeleteChannel(_) => "delete-channel",
@@ -2115,6 +2118,11 @@ impl Session {
                 let Some(layer) = active else { return };
                 let options = gimp_engine::command::WandOptions { contiguous: false, ..Default::default() };
                 self.host().edit("Select by Color", Command::Select { doc, op, shape: SelectionShape::Wand { layer, at: gimp_engine::Point { x, y }, options } });
+            }
+            Intent::DistortSelection { threshold, spread, granularity, smooth, smooth_h, smooth_v } => {
+                // The script draws its noise from `msrg-rand`; the seed comes from the clock.
+                let seed = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.subsec_nanos());
+                self.host().edit("Distort Selection", Command::DistortSelection { doc, threshold, spread, granularity, smooth, smooth_h, smooth_v, seed })
             }
             Intent::SelectionToPath(options) => self.host().edit("Selection to Path", Command::SelectionToPath { doc, options }),
             Intent::SelectGradient(name) => {

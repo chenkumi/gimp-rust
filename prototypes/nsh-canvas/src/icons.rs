@@ -24,6 +24,7 @@ fn body(name: &str) -> &'static str {
         "path" => r#"<path d="M4 19C6 9 10 5 12 5s6 4 8 14M12 5V2M4 19h.01M20 19h.01"/>"#,
         "picker" => r#"<path d="M15 4l5 5-3 1-1-1-8 8v2H5v-2l8-8-1-1zM13 8l3 3"/>"#,
         "hand" => r#"<path d="M6 13V6a1.5 1.5 0 013 0v5-8a1.5 1.5 0 013 0v8-7a1.5 1.5 0 013 0v7-5a1.5 1.5 0 013 0v8q0 7-6 7h-2q-3 0-5-4l-3-5q0-3 4 1z"/>"#,
+        "measure" => r#"<path d="M3 17L17 3l4 4L7 21z"/><path d="M7 13l2 2M10 10l2 2M13 7l2 2"/>"#,
         "zoom" => r#"<circle cx="10.5" cy="10.5" r="6"/><path d="M15 15l5 5"/>"#,
         "check" => r#"<path d="M5 12l5 5L20 7"/>"#,
         "eye" => r#"<path d="M2 12s4-7 10-7 10 7 10 7-4 7-10 7S2 12 2 12z"/><circle cx="12" cy="12" r="3"/>"#,

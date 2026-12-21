@@ -617,6 +617,9 @@ pub enum Command {
     DuplicatePath { doc: DocId, path: crate::PathId },
     /// *Select > To Path*:把選取範圍的輪廓轉成新路徑(見 `path.rs` 的未對齊說明)。沒有選取範圍時失敗。
     SelectionToPath { doc: DocId, options: TraceOptions },
+    /// Select > Distort(`distress-selection.scm`):選取的 Alpha 縮小、打散、模糊、放大、以門檻取回。
+    /// `granularity` = 縮小的倍數,`spread` = 打散的距離,`smooth` = 模糊強度(× 0.32 為標準差)。
+    DistortSelection { doc: DocId, threshold: f32, spread: u32, granularity: u32, smooth: f32, smooth_h: bool, smooth_v: bool, seed: u32 },
     /// *Edit > Fill Path*:用 `color` 填路徑圍成的區域(even-odd),受選取範圍限制。
     FillPath { doc: DocId, layer: LayerId, path: crate::PathId, color: Rgba },
     /// *Edit > Stroke Path*:沿路徑畫一條寬 `width` 像素、顏色 `color` 的線,受選取範圍限制。

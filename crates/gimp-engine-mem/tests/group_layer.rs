@@ -353,3 +353,19 @@ fn open_as_layers_keeps_the_groups_of_the_file() {
     assert_eq!(group.children.iter().map(|c| c.name.as_str()).collect::<Vec<_>>(), vec!["Red"]);
     assert!(near(flat_px(&e, d), [255, 0, 0]));
 }
+
+#[test]
+fn fill_paints_the_group_mask_when_the_mask_is_the_edit_target() {
+    use gimp_engine::command::MaskInit;
+    let e = MemEngine::new();
+    let (d, g, _) = red_group(&e);
+    e.execute(Command::SetLayerMask { doc: d, layer: g, mask: Some(MaskInit::Black) }).unwrap();
+    assert!(near(flat_px(&e, d), [255, 255, 255]));
+    e.execute(Command::Fill { doc: d, layer: g, color: Rgba { r: 1.0, g: 1.0, b: 1.0, a: 1.0 } }).unwrap();
+    assert!(near(flat_px(&e, d), [255, 0, 0]), "a white fill on the mask shows the group");
+    e.undo(d).unwrap();
+    assert!(near(flat_px(&e, d), [255, 255, 255]));
+    // With the edit target back on the pixels a group refuses the fill again.
+    e.execute(Command::SetMaskState { doc: d, layer: g, show: None, edit: Some(false), apply: None }).unwrap();
+    assert!(e.execute(Command::Fill { doc: d, layer: g, color: RED }).is_err());
+}

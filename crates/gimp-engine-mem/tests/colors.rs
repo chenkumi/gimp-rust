@@ -128,3 +128,17 @@ fn neighbourhood_filters_have_no_seams_between_storage_tiles() {
     e.undo(d).unwrap();
     assert_eq!(px(&e, d, 10, 1), [255, 255, 255, 255]);
 }
+
+#[test]
+fn sepia_and_saturation_run_through_the_engine() {
+    let e = MemEngine::new();
+    let (d, l) = doc(&e, Rgba { r: 1.0, g: 0.0, b: 0.0, a: 1.0 });
+    // Sepia in sRGB values: red (1, 0, 0) → (0.393, 0.349, 0.272) · 255.
+    apply(&e, d, l, "gegl:sepia", &[]);
+    assert_eq!(px(&e, d, 3, 1), [100, 89, 69, 255]);
+    e.undo(d).unwrap();
+    // Saturation 0 (native, linear light) makes red a grey: all channels equal.
+    apply(&e, d, l, "gegl:saturation", &[("scale", 0.0)]);
+    let p = px(&e, d, 3, 1);
+    assert!(p[0] == p[1] && p[1] == p[2] && p[0] > 0);
+}

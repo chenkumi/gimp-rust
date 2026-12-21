@@ -1035,3 +1035,25 @@ fn stroke_selection_draws_a_band_on_the_boundary_and_keeps_the_selection() {
     e.undo(doc).unwrap();
     assert_eq!(px(&e, doc, 19, 30), [255, 255, 255, 255]);
 }
+
+#[test]
+fn distort_selection_roughens_the_outline_in_one_undo_step() {
+    let e = MemEngine::new();
+    let (d, layer) = new_doc(&e, 120, 120, Some(Rgba { r: 1.0, g: 1.0, b: 1.0, a: 1.0 }));
+    select(&e, d, SelectionOp::Replace, SelectionShape::Rect(Rect::new(30, 30, 60, 60)));
+    let before = e.document(d).unwrap().selection_bounds.unwrap();
+    let cmd = |seed| Command::DistortSelection { doc: d, threshold: 0.5, spread: 8, granularity: 4, smooth: 2.0, smooth_h: true, smooth_v: true, seed };
+    e.execute(cmd(1)).unwrap();
+    let info = e.document(d).unwrap();
+    let after = info.selection_bounds.expect("a selection is left");
+    assert!(after != before && (after.x - before.x).abs() <= 12 && (after.w as i32 - before.w as i32).abs() <= 24, "{before:?} {after:?}");
+    assert_eq!((info.layers.len(), info.active_layer), (1, Some(layer)), "the scratch layer is gone and the active layer is kept");
+    // The same seed gives the same selection; another seed another one.
+    e.undo(d).unwrap();
+    assert_eq!(e.document(d).unwrap().selection_bounds, Some(before));
+    e.execute(cmd(1)).unwrap();
+    assert_eq!(e.document(d).unwrap().selection_bounds, Some(after));
+    // Without a selection there is nothing to distort.
+    select(&e, d, SelectionOp::Replace, SelectionShape::None);
+    assert!(e.execute(cmd(1)).is_err());
+}

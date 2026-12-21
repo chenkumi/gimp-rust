@@ -234,6 +234,50 @@ pub fn register(r: &mut gimp_engine::ProcedureRegistry) {
             build: |a, _, _| hue_saturation(a),
         },
         PointProc {
+            info: info("gimp:curves", "Curves", curve_params()),
+            space: |_| Space::NonLinear,
+            build: |a, _, _| curves(a),
+        },
+        PointProc {
+            info: info("gegl:saturation", "Saturation", vec![float_param("scale", "Scale", 1.0, (0.0, 10.0)), int_param("colorspace", "Interpolation Color Space", 0, (0.0, 2.0))]),
+            space: |_| Space::Linear,
+            build: |a, _, _| saturation(a),
+        },
+        PointProc {
+            info: info("gegl:sepia", "Sepia", vec![float_param("scale", "Effect strength", 1.0, (0.0, 1.0)), bool_param("srgb", "sRGB", true)]),
+            space: |a| if arg(a, "srgb", 1.0) != 0.0 { Space::NonLinear } else { Space::Linear },
+            build: |a, _, _| sepia(a),
+        },
+        PointProc {
+            info: info(
+                "gegl:alien-map",
+                "Alien Map",
+                vec![
+                    int_param("color-model", "Color model", 0, (0.0, 1.0)),
+                    float_param("cpn-1-frequency", "Component 1 frequency", 1.0, (0.0, 20.0)),
+                    float_param("cpn-2-frequency", "Component 2 frequency", 1.0, (0.0, 20.0)),
+                    float_param("cpn-3-frequency", "Component 3 frequency", 1.0, (0.0, 20.0)),
+                    float_param("cpn-1-phaseshift", "Component 1 phase shift", 0.0, (0.0, 360.0)),
+                    float_param("cpn-2-phaseshift", "Component 2 phase shift", 0.0, (0.0, 360.0)),
+                    float_param("cpn-3-phaseshift", "Component 3 phase shift", 0.0, (0.0, 360.0)),
+                    bool_param("cpn-1-keep", "Keep component 1", false),
+                    bool_param("cpn-2-keep", "Keep component 2", false),
+                    bool_param("cpn-3-keep", "Keep component 3", false),
+                ],
+            ),
+            space: |_| Space::NonLinear,
+            build: |a, _, _| alien_map(a),
+        },
+        PointProc {
+            info: info(
+                "gegl:hue-chroma",
+                "Hue-Chroma",
+                vec![float_param("hue", "Hue", 0.0, (-180.0, 180.0)), float_param("chroma", "Chroma", 0.0, (-100.0, 100.0)), float_param("lightness", "Lightness", 0.0, (-100.0, 100.0))],
+            ),
+            space: |_| Space::Linear,
+            build: |a, _, _| hue_chroma(a),
+        },
+        PointProc {
             info: info(
                 "gimp:colorize",
                 "Colorize",
@@ -409,6 +453,169 @@ fn brightness_contrast(args: &Args) -> PixelFn {
         ((v - 0.5) * slant + 0.5) as f32
     };
     Box::new(move |p| [map(p[0]), map(p[1]), map(p[2]), p[3]])
+}
+
+/// `gegl:saturation`(`operations/common/saturation.c`):colorspace 0 = Native(線性 RGB:`亮度 · (1 − scale) + 像素 · scale`,
+/// 亮度係數同 Desaturate 的 Luminance)、1 = CIE Lab(a、b 乘 scale)、2 = CIE LCH(ab)(C 乘 scale,與 Lab 的結果相同)。
+/// 未對齊:沒有 CIE Yuv 與 CMYK 的路徑;Lab 的轉換用 `nbhd.rs` 的矩陣(D50,babl 的 sRGB 色域適應)。
+fn saturation(args: &Args) -> PixelFn {
+    let scale = arg(args, "scale", 1.0) as f32;
+    let space = arg(args, "colorspace", 0.0) as i64;
+    Box::new(move |p| {
+        if space == 0 {
+            let y = (LUMA_RED * p[0] + LUMA_GREEN * p[1] + LUMA_BLUE * p[2]) * (1.0 - scale);
+            [y + p[0] * scale, y + p[1] * scale, y + p[2] * scale, p[3]]
+        } else {
+            let lab = crate::nbhd::rgb_to_lab([p[0], p[1], p[2]]);
+            let rgb = crate::nbhd::lab_to_rgb([lab[0], lab[1] * scale, lab[2] * scale]);
+            [rgb[0], rgb[1], rgb[2], p[3]]
+        }
+    })
+}
+
+/// `gegl:sepia`(`operations/common/sepia.c`):3×3 矩陣依 `scale` 在單位矩陣與棕褐矩陣之間;`srgb` 為真時在非線性值上算。
+fn sepia(args: &Args) -> PixelFn {
+    let r = 1.0 - arg(args, "scale", 1.0);
+    let m = [
+        [0.393 + 0.607 * r, 0.769 - 0.769 * r, 0.189 - 0.189 * r],
+        [0.349 - 0.349 * r, 0.686 + 0.314 * r, 0.168 - 0.168 * r],
+        [0.272 - 0.272 * r, 0.534 - 0.534 * r, 0.131 + 0.869 * r],
+    ]
+    .map(|row| row.map(|v| v as f32));
+    Box::new(move |p| {
+        let o = |i: usize| m[i][0] * p[0] + m[i][1] * p[1] + m[i][2] * p[2];
+        [o(0), o(1), o(2), p[3]]
+    })
+}
+
+/// `gegl:alien-map`(`operations/common/alien-map.c`):每個分量 `0.5 · (1 + sin((2v − 1) · 頻率 · π + 相位))`;
+/// color-model 0 = RGB(R'G'B')、1 = HSL(HSLA,色相 0–1)。`keep` 的分量不動。
+fn alien_map(args: &Args) -> PixelFn {
+    let hsl = arg(args, "color-model", 0.0) as i64 == 1;
+    let pi = std::f32::consts::PI;
+    let freq: [f32; 3] = std::array::from_fn(|i| arg(args, &format!("cpn-{}-frequency", i + 1), 1.0) as f32 * pi);
+    let phase: [f32; 3] = std::array::from_fn(|i| pi * arg(args, &format!("cpn-{}-phaseshift", i + 1), 0.0) as f32 / 180.0);
+    let keep: [bool; 3] = std::array::from_fn(|i| arg(args, &format!("cpn-{}-keep", i + 1), 0.0) != 0.0);
+    Box::new(move |p| {
+        let v = if hsl { rgb_to_hsl([p[0], p[1], p[2]]) } else { [p[0], p[1], p[2]] };
+        let o: [f32; 3] = std::array::from_fn(|i| if keep[i] { v[i] } else { 0.5 * (1.0 + ((2.0 * v[i] - 1.0) * freq[i] + phase[i]).sin()) });
+        let rgb = if hsl { hsl_to_rgb(o) } else { o };
+        [rgb[0], rgb[1], rgb[2], p[3]]
+    })
+}
+
+/// `gegl:hue-chroma`(`operations/common/hue-chroma.c`):在 CIE LCH(ab) 上加 L、C(0–300 夾住)、H(度);
+/// 色度小於 1e-4 的像素(灰)只動明度。
+fn hue_chroma(args: &Args) -> PixelFn {
+    let (hue, chroma, lightness) = (arg(args, "hue", 0.0) as f32, arg(args, "chroma", 0.0) as f32, arg(args, "lightness", 0.0) as f32);
+    Box::new(move |p| {
+        let lab = crate::nbhd::rgb_to_lab([p[0], p[1], p[2]]);
+        let c = (lab[1] * lab[1] + lab[2] * lab[2]).sqrt();
+        let h = lab[2].atan2(lab[1]).to_degrees();
+        let (c, h) = if c.abs() > 1e-4 { (c + chroma, h + hue) } else { (c, h) };
+        let c = c.clamp(0.0, 300.0);
+        let (sin, cos) = h.to_radians().sin_cos();
+        let rgb = crate::nbhd::lab_to_rgb([lab[0] + lightness, c * cos, c * sin]);
+        [rgb[0], rgb[1], rgb[2], p[3]]
+    })
+}
+
+/// 曲線的固定控制點 x(0、¼、½、¾、1);GIMP 的曲線可有任意多個點,這裡的介面用五個固定的 x(見 `curves`)。
+const CURVE_X: [f64; 5] = [0.0, 0.25, 0.5, 0.75, 1.0];
+const CURVE_CHANNELS: [(&str, &str); 5] = [("value", "Value"), ("red", "Red"), ("green", "Green"), ("blue", "Blue"), ("alpha", "Alpha")];
+
+fn curve_params() -> Vec<ParamSpec> {
+    CURVE_CHANNELS
+        .iter()
+        .flat_map(|(key, label)| (0..5).map(move |i| float_param(&format!("{key}-y{i}"), &format!("{label} curve at {}", CURVE_X[i]), CURVE_X[i], (0.0, 1.0))))
+        .collect()
+}
+
+/// `gimp_curve_calculate`(`app/core/gimpcurve.c`,平滑曲線):每兩個控制點之間一段三次貝茲,內側控制點的 x 固定在三分點,
+/// y 由相鄰點的斜率決定;256 個取樣,控制點處的取樣值就是控制點本身。`points` 的 x 遞增。
+fn curve_samples(points: &[(f64, f64)]) -> Vec<f64> {
+    const N: usize = 256;
+    let mut samples: Vec<f64> = (0..N).map(|i| i as f64 / (N - 1) as f64).collect();
+    let round = |x: f64| (x * (N - 1) as f64).round() as usize;
+    let n = points.len();
+    if n == 0 {
+        return samples;
+    }
+    for s in samples.iter_mut().take(round(points[0].0)) {
+        *s = points[0].1;
+    }
+    for s in samples.iter_mut().skip(round(points[n - 1].0)) {
+        *s = points[n - 1].1;
+    }
+    for i in 0..n.saturating_sub(1) {
+        let (p1, p2, p3, p4) = (i.saturating_sub(1), i, i + 1, (i + 2).min(n - 1));
+        let ((x0, y0), (x3, y3)) = (points[p2], points[p3]);
+        let (dx, dy) = (x3 - x0, y3 - y0);
+        if dx <= 1e-6 {
+            samples[round(x0)] = y3;
+            continue;
+        }
+        let (y1, y2) = match (p1 == p2, p3 == p4) {
+            (true, true) => (y0 + dy / 3.0, y0 + dy * 2.0 / 3.0),
+            (true, false) => {
+                let slope = (points[p4].1 - y0) / (points[p4].0 - x0);
+                let y2 = y3 - slope * dx / 3.0;
+                (y0 + (y2 - y0) / 2.0, y2)
+            }
+            (false, true) => {
+                let slope = (y3 - points[p1].1) / (x3 - points[p1].0);
+                let y1 = y0 + slope * dx / 3.0;
+                (y1, y3 + (y1 - y3) / 2.0)
+            }
+            (false, false) => (y0 + (y3 - points[p1].1) / (x3 - points[p1].0) * dx / 3.0, y3 - (points[p4].1 - y0) / (points[p4].0 - x0) * dx / 3.0),
+        };
+        for k in 0..=round(dx) {
+            let t = k as f64 / dx / (N - 1) as f64;
+            let u = 1.0 - t;
+            let y = y0 * u * u * u + 3.0 * y1 * u * u * t + 3.0 * y2 * u * t * t + y3 * t * t * t;
+            let index = k + round(x0);
+            if index < N {
+                samples[index] = y.clamp(0.0, 1.0);
+            }
+        }
+    }
+    for &(x, y) in points {
+        samples[round(x)] = y;
+    }
+    samples
+}
+
+/// `gimp_curve_map_value_inline`:取樣表上的線性內插;≤ 0 取第一個取樣、≥ 1 取最後一個。
+fn curve_map(samples: &[f64], v: f32) -> f32 {
+    let v = v as f64;
+    if v > 0.0 && v < 1.0 {
+        let x = v * (samples.len() - 1) as f64;
+        let (i, f) = (x as usize, x - x.floor());
+        ((1.0 - f) * samples[i] + f * samples[i + 1]) as f32
+    } else if v >= 1.0 {
+        samples[samples.len() - 1] as f32
+    } else {
+        samples[0] as f32
+    }
+}
+
+/// `gimp:curves`(`gimpoperationcurves.c`、`gimpcurve-map.c`):五條曲線(Value、Red、Green、Blue、Alpha),
+/// 非線性值上算。全不是恆等曲線時 `dest = value(red(v))`、Alpha 走自己的曲線;只動 Value 時 Alpha 不變(同 `CURVE_COLORS`)。
+/// 未對齊:控制點固定在 x = 0、¼、½、¾、1(介面只有這五個高度),沒有角點型控制點與自由繪製曲線。
+fn curves(args: &Args) -> PixelFn {
+    let table: Vec<Vec<f64>> = CURVE_CHANNELS
+        .iter()
+        .map(|(key, _)| {
+            let pts: Vec<(f64, f64)> = (0..5).map(|i| (CURVE_X[i], arg(args, &format!("{key}-y{i}"), CURVE_X[i]).clamp(0.0, 1.0))).collect();
+            curve_samples(&pts)
+        })
+        .collect();
+    // `curve->identity`:控制點都在預設位置(對角線)的曲線不動值,只夾到 0..1。
+    let identity: Vec<bool> = CURVE_CHANNELS.iter().map(|(key, _)| (0..5).all(|i| arg(args, &format!("{key}-y{i}"), CURVE_X[i]) == CURVE_X[i])).collect();
+    Box::new(move |p| {
+        let m = |c: usize, v: f32| if identity[c] { v.clamp(0.0, 1.0) } else { curve_map(&table[c], v) };
+        [m(0, m(1, p[0])), m(0, m(2, p[1])), m(0, m(3, p[2])), if identity[4] { p[3] } else { curve_map(&table[4], p[3]) }]
+    })
 }
 
 /// `gimpoperationposterize.c`:`RINT(v · (levels − 1)) / (levels − 1)`,連 alpha 一起(RINT = 四捨六入五取偶)。
@@ -884,6 +1091,49 @@ mod tests {
         let f = posterize(&args(&[("levels", 3.0)]));
         assert_eq!(f([0.24, 0.26, 0.75, 1.0]), [0.0, 0.5, 1.0, 1.0]);
         assert_eq!(f([0.25, 0.75, 0.5, 0.0])[..2], [0.0, 1.0], "ties go to even: 0.5 → 0, 1.5 → 2");
+    }
+
+    #[test]
+    fn saturation_sepia_alien_map_and_hue_chroma_follow_the_gegl_formulas() {
+        let p = [0.8, 0.2, 0.4, 0.5];
+        // Native: scale 0 = the luminance, scale 1 = unchanged; alpha stays.
+        let y = LUMA_RED * 0.8 + LUMA_GREEN * 0.2 + LUMA_BLUE * 0.4;
+        let g = saturation(&args(&[("scale", 0.0)]))(p);
+        assert!(g[..3].iter().all(|v| (v - y).abs() < 1e-6) && g[3] == 0.5);
+        assert_eq!(saturation(&args(&[("scale", 1.0)]))(p), p);
+        // Lab: scale 0 leaves a grey of the same lightness (equal channels).
+        let l = saturation(&args(&[("scale", 0.0), ("colorspace", 1.0)]))(p);
+        assert!((l[0] - l[1]).abs() < 1e-4 && (l[1] - l[2]).abs() < 1e-4);
+        // Sepia strength 1 is the fixed matrix; strength 0 is the identity.
+        let s = sepia(&args(&[("scale", 1.0)]))([1.0, 0.0, 0.0, 1.0]);
+        assert!((s[0] - 0.393).abs() < 1e-6 && (s[1] - 0.349).abs() < 1e-6 && (s[2] - 0.272).abs() < 1e-6);
+        assert_eq!(sepia(&args(&[("scale", 0.0)]))(p), p);
+        // Alien Map with frequency 1, no phase: v = 0.5 maps to 0.5, v = 0 / 1 to 0.5 · (1 − sin(π)) ... = 0.5 · (1 + sin(∓π)) = 0.5.
+        let a = alien_map(&args(&[]))([0.5, 0.25, 1.0, 1.0]);
+        assert!((a[0] - 0.5).abs() < 1e-6 && (a[1] - 0.5 * (1.0 + (-0.5f32 * std::f32::consts::PI).sin())).abs() < 1e-6);
+        let kept = alien_map(&args(&[("cpn-1-keep", 1.0)]))([0.9, 0.25, 1.0, 1.0]);
+        assert_eq!(kept[0], 0.9);
+        // Hue-Chroma: a grey only changes in lightness; zero adjustments are the identity (up to the Lab round trip).
+        let grey = hue_chroma(&args(&[("hue", 90.0), ("chroma", 50.0)]))([0.5, 0.5, 0.5, 1.0]);
+        assert!(grey[..3].iter().all(|v| (v - 0.5).abs() < 1e-3), "{grey:?}");
+        let same = hue_chroma(&args(&[]))(p);
+        assert!(same.iter().zip(p).all(|(a, b)| (a - b).abs() < 1e-3), "{same:?}");
+    }
+
+    #[test]
+    fn curves_pass_through_their_control_points_and_identity_is_a_no_op() {
+        let id = curves(&args(&[]));
+        assert_eq!(id([0.3, 0.6, 0.9, 0.5]), [0.3, 0.6, 0.9, 0.5]);
+        // Raise the middle point: the control point is hit exactly (sample 128 is 0.5 · 255 rounded), the ends stay.
+        let f = curves(&args(&[("value-y2", 0.75)]));
+        let at = |v: f32| f([v, v, v, 1.0])[0];
+        assert_eq!(at(0.0), 0.0);
+        assert_eq!(at(1.0), 1.0);
+        assert!((at(128.0 / 255.0) - 0.75).abs() < 1e-6);
+        assert!(at(0.4) > 0.4 && at(0.6) > 0.6, "the curve bulges up around the middle");
+        // A red-only curve leaves green and blue alone; alpha is untouched without an alpha curve.
+        let r = curves(&args(&[("red-y1", 0.5), ("red-y2", 0.75)]))([0.5, 0.5, 0.5, 0.3]);
+        assert!(r[0] > 0.5 && r[1] == 0.5 && r[2] == 0.5 && r[3] == 0.3);
     }
 
     #[test]

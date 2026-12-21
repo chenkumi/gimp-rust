@@ -62,6 +62,8 @@ fn a_mask_hides_shows_applies_and_converts_to_a_selection() {
 
     // 遮罩轉成選取:左半邊;選取內填色只影響那裡。
     select(&e, d, SelectionShape::FromLayerMask(l));
+    // 編輯目標是遮罩時填色畫在遮罩上(GIMP 的 `gimp_drawable_edit_fill` 對編輯目標);這裡要填圖層的像素。
+    e.execute(Command::SetMaskState { doc: d, layer: l, show: None, edit: Some(false), apply: None }).unwrap();
     e.execute(Command::Fill { doc: d, layer: l, color: Rgba { r: 0.0, g: 0.0, b: 1.0, a: 1.0 } }).unwrap();
     select(&e, d, SelectionShape::None);
     assert_eq!(px(&e, d, 0, 0), [0, 0, 255, 255]);

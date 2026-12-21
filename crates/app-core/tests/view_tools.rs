@@ -589,3 +589,16 @@ fn canvas_size_and_offset_are_one_undo_step_each() {
     settle();
     assert_eq!(steps(), before, "a whole turn is no change");
 }
+
+#[test]
+fn the_measure_tool_reports_the_length_and_angle_of_the_dragged_line() {
+    use app_core::tool::builtin::measure_tool::MEASURE;
+    use app_core::tool::{Button, RawPointer, ToolId};
+    let s = app_core::Session::new(200, 200);
+    s.set_tool(&ToolId::new(MEASURE));
+    s.pointer_down(&RawPointer::mouse(10.0, 10.0, 1_000_000), Button::Primary);
+    s.pointer_moved(&RawPointer::mouse(40.0, 50.0, 2_000_000));
+    s.pointer_up(&RawPointer::mouse(40.0, 50.0, 3_000_000), Button::Primary);
+    s.pump();
+    assert_eq!(s.model().message.as_deref(), Some("50.0 pixels, 53.13\u{b0} (30 \u{d7} 40)"));
+}

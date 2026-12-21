@@ -7,6 +7,7 @@ pub mod free_select;
 pub mod gradient;
 pub mod flip_tool;
 pub mod magnify;
+pub mod measure_tool;
 pub mod move_tool;
 pub mod options;
 pub mod paint;
@@ -30,6 +31,7 @@ pub fn register_all(reg: &mut ToolRegistry) {
     reg.register(path_tool::path_info(), Box::new(|| Box::new(path_tool::PathTool::new()))).expect("unique id");
     reg.register(color_picker::color_picker_info(), Box::new(|| Box::new(color_picker::ColorPickerTool::new()))).expect("unique id");
     reg.register(magnify::magnify_info(), Box::new(|| Box::new(magnify::MagnifyTool::new()))).expect("unique id");
+    reg.register(measure_tool::measure_info(), Box::new(|| Box::new(measure_tool::MeasureTool::new()))).expect("unique id");
     reg.register(move_tool::move_info(), { let f = frame.clone(); Box::new(move || Box::new(move_tool::MoveTool::new(f.clone()))) }).expect("unique id");
     reg.register(transform_tool::rotate_info(), { let f = frame.clone(); Box::new(move || Box::new(transform_tool::TransformTool::rotate(f.clone()))) }).expect("unique id");
     reg.register(transform_tool::scale_info(), { let f = frame.clone(); Box::new(move || Box::new(transform_tool::TransformTool::scale(f.clone()))) }).expect("unique id");

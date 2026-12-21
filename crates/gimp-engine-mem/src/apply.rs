@@ -274,6 +274,7 @@ pub fn label_of(cmd: &Command) -> String {
         Command::RenamePath { .. } => "Rename Path",
         Command::DuplicatePath { .. } => "Duplicate Path",
         Command::SelectionToPath { .. } => "Selection to Path",
+        Command::DistortSelection { .. } => "Distort Selection",
         Command::FillPath { .. } => "Fill Path",
         Command::StrokePath { .. } => "Stroke Path",
         Command::StrokeWithBrush { source: gimp_engine::StrokeSource::Selection, .. } => "Stroke Selection",
@@ -492,6 +493,12 @@ pub fn apply(work: &mut Work, cmd: Command, env: &Env<'_>) -> Result<CommandOutc
     let watch = may_leave_transparency(&cmd) && work.state.layers.iter().any(|l| !l.has_alpha);
     let before: Vec<(LayerId, u64)> = if watch { work.state.layers.iter().filter(|l| !l.has_alpha).map(|l| (l.id, l.generation)).collect() } else { Vec::new() };
     if let Some(id) = crate::group::pixel_target(&cmd) {
+        // 填色類命令的編輯目標是通道或圖層遮罩:畫在灰階替身上,再寫回(群組的遮罩也一樣)。
+        if matches!(cmd, Command::Fill { .. } | Command::BucketFill { .. } | Command::PatternFill { .. } | Command::Gradient { .. } | Command::StrokeSelection { .. } | Command::FillPath { .. } | Command::StrokePath { .. }) {
+            if let Some(target) = gray_target(work, id) {
+                return apply_on_gray(work, cmd, env, id, target);
+            }
+        }
         // 群組的遮罩可以用筆刷畫(編輯目標是遮罩時)。
         let mask_brush = matches!(cmd, Command::StrokeBegin { .. } | Command::StrokeWithBrush { .. }) && work.state.layer(id).is_some_and(|l| l.mask.as_ref().is_some_and(|m| m.edit));
         if !mask_brush && work.state.layer(id).is_some_and(|l| l.kind == LayerKind::Group) {
@@ -509,6 +516,111 @@ pub fn apply(work: &mut Work, cmd: Command, env: &Env<'_>) -> Result<CommandOutc
             // 世代號不變:運算已經換過了,浮動選取靠它判斷「圖層在浮動後有沒有被改過」。
             let l = work.state.layers.iter_mut().find(|l| l.id == id).expect("just found");
             crate::crop::make_opaque(l, &px);
+        }
+    }
+    Ok(out)
+}
+
+/// `distress-selection.scm` 的流程:選取的 Alpha 放在一張暫存圖層上 → 縮小 `granularity` 倍 → noise-spread →
+/// 高斯模糊(標準差 `0.32 · smooth`,不平滑的方向為 0)→ 放大回原尺寸 → threshold-alpha → 高斯模糊 0.32 → 圖層 Alpha 變成選取。
+/// 縮放用三次內插(`gimp-context-set-defaults` 的預設)。未對齊:`gegl:gaussian-blur` 的 `filter = auto` 用這裡的 FIR 模糊;
+/// 暫存圖層的尺寸是 `round(寬 / granularity)`(script 傳浮點數,GIMP 取整數),所以放大回來的邊界可能差一個像素。
+#[allow(clippy::too_many_arguments)]
+fn distort_selection(work: &mut Work, env: &Env<'_>, threshold: f32, spread: u32, granularity: u32, smooth: f32, smooth_h: bool, smooth_v: bool, seed: u32) -> Result<()> {
+    use gimp_engine::command::{LayerPosition, SelectionOp, SelectionShape};
+    if work.state.selection.is_none() {
+        return Err(EngineError::NotAllowed("there is no selection to distort".into()));
+    }
+    let doc = env.doc;
+    let (w, h) = (work.state.size.w as f32, work.state.size.h as f32);
+    let filter = |name: &str, args: Vec<(&str, f64)>| {
+        let mut c = gimp_engine::command::ProcedureCall::new(name);
+        c.args = args.into_iter().map(|(k, v)| (k.to_string(), Value::Float(v))).collect();
+        c
+    };
+    // 暫存圖層:選取內填色(Alpha = 選取的覆蓋率),選取外保持透明。
+    let previous = work.state.active;
+    let id = apply_inner(work, Command::AddLayer { doc, name: "Distress Scratch Layer".into(), kind: LayerKind::Raster, at: LayerPosition::Top }, env)?.created_layers[0];
+    let bg = Rgba { a: 1.0, ..work.background };
+    let result = (|| -> Result<()> {
+        apply_inner(work, Command::Fill { doc, layer: id, color: bg }, env)?;
+        apply_inner(work, Command::Select { doc, op: SelectionOp::Replace, shape: SelectionShape::None }, env)?;
+        let scale = |work: &mut Work, sx: f32, sy: f32| apply_inner(work, Command::Transform { doc, layer: id, matrix: [sx, 0.0, 0.0, sy, 0.0, 0.0], interpolation: gimp_engine::Interpolation::Cubic }, env);
+        let g = granularity as f32;
+        scale(work, (w / g).round().max(1.0) / w, (h / g).round().max(1.0) / h)?;
+        apply_inner(work, Command::ApplyFilter { doc, layer: id, filter: filter("gimp:noise-spread", vec![("amount-x", spread as f64), ("amount-y", spread as f64), ("seed", seed as f64)]), region: None }, env)?;
+        let radius = |on: bool| if on { 0.32 * smooth as f64 } else { 0.0 };
+        apply_inner(work, Command::ApplyFilter { doc, layer: id, filter: filter("gimp:gaussian-blur-fir", vec![("std-dev-x", radius(smooth_h)), ("std-dev-y", radius(smooth_v))]), region: None }, env)?;
+        let size = work.state.layer(id).map(|l| l.size).ok_or(EngineError::LayerNotFound(doc, id))?;
+        scale(work, w / size.w.max(1) as f32, h / size.h.max(1) as f32)?;
+        apply_inner(work, Command::ApplyFilter { doc, layer: id, filter: filter("gimp:threshold-alpha", vec![("value", threshold as f64)]), region: None }, env)?;
+        apply_inner(work, Command::ApplyFilter { doc, layer: id, filter: filter("gimp:gaussian-blur-fir", vec![("std-dev-x", 0.32), ("std-dev-y", 0.32)]), region: None }, env)?;
+        apply_inner(work, Command::Select { doc, op: SelectionOp::Replace, shape: SelectionShape::FromLayerAlpha(id) }, env)?;
+        Ok(())
+    })();
+    apply_inner(work, Command::RemoveLayer { doc, layer: id }, env)?;
+    work.state.active = previous;
+    result
+}
+
+/// 填色類命令寫進的灰階目標:作用中的通道,或編輯目標為遮罩的圖層遮罩。
+#[derive(Clone, Copy)]
+enum GrayTarget {
+    Channel(gimp_engine::ChannelId),
+    Mask,
+}
+
+fn gray_target(work: &Work, layer: LayerId) -> Option<GrayTarget> {
+    if let Some(c) = work.state.active_channel.filter(|c| work.state.channels.iter().any(|x| x.id == *c)) {
+        return Some(GrayTarget::Channel(c));
+    }
+    work.state.layer(layer).and_then(|l| l.mask.as_ref().filter(|m| m.edit).map(|_| GrayTarget::Mask))
+}
+
+/// 填色、漸層、油漆桶、圖樣填色與描線畫在通道或圖層遮罩上(`GimpDrawable` 是通道 / 遮罩時 GIMP 直接對它的緩衝區運算,
+/// 灰階值就是像素亮度):命令照常對一個 RGBA8 的替身圖層運算(替身暫時換掉真正的圖層),完成後取每個像素的亮度
+/// (Rec. 709,對儲存值,同 `layermask::gray_u8`)寫回。顏色的 Alpha 因此是與原值的混合;替身不透明,透明區域不存在。
+/// 未對齊:彩色填色取亮度而不是 GIMP 的 Y 轉換(同筆刷在遮罩上的作法);只支援 8 位元整數的影像。
+fn apply_on_gray(work: &mut Work, cmd: Command, env: &Env<'_>, id: LayerId, target: GrayTarget) -> Result<CommandOutcome> {
+    if work.state.format.precision != gimp_engine::Precision::U8 {
+        return Err(EngineError::NotAllowed("painting on a mask or channel needs an 8-bit image".into()));
+    }
+    let size = work.state.size;
+    let idx = work.state.index_of(id).ok_or(EngineError::LayerNotFound(env.doc, id))?;
+    let mut stand = match target {
+        GrayTarget::Channel(c) => {
+            let ch = work.state.channels.iter().find(|x| x.id == c).expect("checked");
+            crate::channel::stand_in(size, ch)
+        }
+        GrayTarget::Mask => layermask::stand_in(&work.state.layers[idx]).ok_or_else(|| EngineError::NotAllowed("the layer has no mask".into()))?,
+    };
+    stand.id = id;
+    stand.parent = work.state.layers[idx].parent;
+    let real = std::mem::replace(&mut work.state.layers[idx], stand);
+    let result = apply_inner(work, cmd, env);
+    let mut stand = std::mem::replace(&mut work.state.layers[idx], real);
+    let out = result?;
+    // R = G = B = 亮度,寫回。
+    for t in stand.tiles.values_mut() {
+        let mut data = t.to_vec();
+        for p in data.chunks_exact_mut(4) {
+            let v = ((0.2126 * p[0] as f32 + 0.7152 * p[1] as f32 + 0.0722 * p[2] as f32) + 0.5) as u8;
+            p[..3].fill(v);
+        }
+        *t = TileData::from(data);
+    }
+    let area = stand.local_rect();
+    match target {
+        GrayTarget::Channel(c) => {
+            let ch = work.state.channels.iter_mut().find(|x| x.id == c).expect("checked");
+            crate::channel::sync(size, ch, &stand, area);
+            work.mark_dirty(Rect::new(0, 0, size.w, size.h));
+        }
+        GrayTarget::Mask => {
+            let l = work.state.layer_mut(id).ok_or(EngineError::LayerNotFound(env.doc, id))?;
+            layermask::sync_tiles(l, &stand, area);
+            let r = l.doc_rect();
+            work.mark_dirty(r);
         }
     }
     Ok(out)
@@ -1065,6 +1177,9 @@ fn apply_inner(work: &mut Work, cmd: Command, env: &Env<'_>) -> Result<CommandOu
                 work.state.active_path = None;
             }
             work.mark_structure();
+        }
+        Command::DistortSelection { threshold, spread, granularity, smooth, smooth_h, smooth_v, seed, .. } => {
+            distort_selection(work, env, threshold, spread, granularity.max(1), smooth, smooth_h, smooth_v, seed)?;
         }
         Command::SelectionToPath { options, .. } => {
             let sel = work.state.selection.clone().ok_or_else(|| EngineError::NotAllowed("there is no selection to convert".into()))?;

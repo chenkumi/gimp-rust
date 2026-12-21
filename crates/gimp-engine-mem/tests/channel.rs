@@ -211,3 +211,20 @@ fn channels_keep_their_look_and_edit_target_in_xcf_and_fill_works() {
     assert!((c.color.a - 0.25).abs() < 0.005, "opacity {}", c.color.a);
     assert_eq!(info.active_channel, Some(c.id));
 }
+
+#[test]
+fn fill_and_gradient_paint_the_active_channel() {
+    let e = MemEngine::new();
+    let d = doc(&e);
+    select(&e, d, SelectionShape::Rect(Rect::new(0, 0, 4, 4)));
+    e.execute(Command::SaveSelectionToChannel { doc: d }).unwrap();
+    let ch = e.document(d).unwrap().channels[0].id;
+    let layer = e.document(d).unwrap().layers[0].id;
+    e.execute(Command::SetActiveChannel { doc: d, channel: Some(ch) }).unwrap();
+    // A black fill with the channel as the target empties it (the layer's pixels stay as they were).
+    let before = e.flatten(d).unwrap().data;
+    e.execute(Command::Fill { doc: d, layer, color: Rgba { r: 0.0, g: 0.0, b: 0.0, a: 1.0 } }).unwrap();
+    assert_eq!(e.flatten(d).unwrap().data, before, "the layer was not painted");
+    select(&e, d, SelectionShape::FromChannel(ch));
+    assert_eq!(bounds(&e, d), None, "the channel was emptied by the fill");
+}

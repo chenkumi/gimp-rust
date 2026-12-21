@@ -18,7 +18,7 @@ use std::time::{Duration, Instant};
 
 use app_core::tool::action::clamp_pan;
 use app_core::tool::builtin::magnify::MAGNIFY;
-use app_core::tool::builtin::{bucket_fill, color_picker, crop_tool, flip_tool, free_select, gradient, magnify, move_tool, paint, path_tool, select, text_tool, transform_tool};
+use app_core::tool::builtin::{bucket_fill, color_picker, crop_tool, flip_tool, free_select, gradient, magnify, measure_tool, move_tool, paint, path_tool, select, text_tool, transform_tool};
 use app_core::tool::{ToolId, ViewAction};
 use app_core::{Intent, LayerRow, Model, Scenario, Session, StabilizerKind, Tab, Viewport, Workspace, image_size_from_env};
 use icons::icon;
@@ -534,7 +534,7 @@ const GROUPS: [&[&str]; 15] = [
     &[path_tool::PATH],
     &[text_tool::TEXT],
     &[color_picker::COLOR_PICKER],
-    &[magnify::MAGNIFY],
+    &[magnify::MAGNIFY, measure_tool::MEASURE],
 ];
 
 fn tool_icon(id: &str) -> &'static str {
@@ -4041,6 +4041,33 @@ fn trace_entries() -> Vec<Entry> {
     ]
 }
 
+/// Select > Distort: the script's fields (`distress-selection.scm`) and the button that runs it.
+fn distort_entries() -> Vec<Entry> {
+    let field = |label: &'static str, key: &'static str, default: f64, range: (f64, f64)| {
+        Entry::Field(label, Rc::new(move || color_value("distort", key, default)), Rc::new(move |v| set_color_value("distort", key, v)), range)
+    };
+    let toggle = |label: &'static str, key: &'static str| check_entry(label, move || color_value("distort", key, 1.0) != 0.0, move || set_color_value("distort", key, 1.0 - color_value("distort", key, 1.0)));
+    vec![
+        field("Threshold", "threshold", 0.5, (0.0, 1.0)),
+        field("Spread", "spread", 8.0, (0.0, 512.0)),
+        field("Granularity (1 is low)", "granularity", 4.0, (1.0, 25.0)),
+        field("Smooth", "smooth", 2.0, (1.0, 150.0)),
+        toggle("Smooth horizontally", "smooth-h"),
+        toggle("Smooth vertically", "smooth-v"),
+        Entry::Sep,
+        entry("Distort", || {
+            dispatch(Intent::DistortSelection {
+                threshold: color_value("distort", "threshold", 0.5) as f32,
+                spread: color_value("distort", "spread", 8.0) as u32,
+                granularity: color_value("distort", "granularity", 4.0) as u32,
+                smooth: color_value("distort", "smooth", 2.0) as f32,
+                smooth_h: color_value("distort", "smooth-h", 1.0) != 0.0,
+                smooth_v: color_value("distort", "smooth-v", 1.0) != 0.0,
+            })
+        }),
+    ]
+}
+
 fn set_color_value(filter: &'static str, key: &'static str, v: f64) {
     let mut d = global::<ColorDraft>().get();
     d.0.insert(color_key(filter, key), v);
@@ -4187,11 +4214,21 @@ fn colors_entries() -> Vec<Entry> {
                 .map(|(i, il)| (leak_str(format!("{o}{i}-gain")), color_label(&format!("{ol} channel"), il), if i == o { 1.0 } else { 0.0 }, (-2.0, 2.0)))
         })
         .collect();
+    // Curves: the height of each channel's curve at x = 0, 25, 50, 75 and 100 % (the engine's five fixed control points).
+    let curve: Vec<ColorParam> = [("value", "Value"), ("red", "Red"), ("green", "Green"), ("blue", "Blue")]
+        .iter()
+        .flat_map(|&(k, l)| (0..5).map(move |i| (leak_str(format!("{k}-y{i}")), leak_str(format!("{l} at {}%", i * 25)), i as f64 * 0.25, (0.0, 1.0))))
+        .collect();
     vec![
         color_filter("Color Balance", "cb", "gimp:color-balance", &balance, vec![color_toggle("cb", "preserve-luminosity", "Preserve luminosity", true)]),
         color_filter("Color Temperature", "ct", "gimp:color-temperature", &[
             ("original-temperature", "Original temperature", 6500.0, (1000.0, 12000.0)),
             ("intended-temperature", "Intended temperature", 6500.0, (1000.0, 12000.0)),
+        ], vec![]),
+        color_filter("Hue-Chroma", "hc", "gegl:hue-chroma", &[
+            ("hue", "Hue", 0.0, (-180.0, 180.0)),
+            ("chroma", "Chroma", 0.0, (-100.0, 100.0)),
+            ("lightness", "Lightness", 0.0, (-100.0, 100.0)),
         ], vec![]),
         color_filter("Hue-Saturation", "hs", "gimp:hue-saturation", &[
             ("hue", "Hue", 0.0, (-180.0, 180.0)),
@@ -4199,6 +4236,7 @@ fn colors_entries() -> Vec<Entry> {
             ("lightness", "Lightness", 0.0, (-100.0, 100.0)),
             ("overlap", "Overlap", 0.0, (0.0, 100.0)),
         ], vec![]),
+        color_filter("Saturation", "sat", "gegl:saturation", &[("scale", "Scale", 1.0, (0.0, 10.0))], vec![color_choice("sat", "colorspace", "Interpolation color space", 0.0, &[("Native", 0.0), ("CIE Lab", 1.0), ("CIE LCH(ab)", 2.0)])]),
         color_filter("Exposure", "exposure", "gimp:exposure", &[("black-level", "Black level", 0.0, (-0.1, 0.1)), ("exposure", "Exposure", 0.0, (-10.0, 10.0))], vec![]),
         color_filter("Shadows-Highlights", "shadows", "gimp:shadows-highlights", &[
             ("shadows", "Shadows", 0.0, (-100.0, 100.0)),
@@ -4216,6 +4254,7 @@ fn colors_entries() -> Vec<Entry> {
             &[("brightness", "Brightness", 0.0, (-127.0, 127.0)), ("contrast", "Contrast", 0.0, (-127.0, 127.0))],
             vec![],
         ),
+        color_filter("Curves", "curves", "gimp:curves", &curve, vec![]),
         color_filter("Levels", "levels", "gimp:levels", &[
             ("low-input", "Low input", 0.0, (0.0, 255.0)),
             ("high-input", "High input", 255.0, (0.0, 255.0)),
@@ -4239,6 +4278,22 @@ fn colors_entries() -> Vec<Entry> {
             ],
         ),
         Entry::Sub(
+            "Map".to_owned(),
+            vec![color_filter("Alien Map", "alien", "gegl:alien-map", &[
+                ("cpn-1-frequency", "Component 1 frequency", 1.0, (0.0, 20.0)),
+                ("cpn-2-frequency", "Component 2 frequency", 1.0, (0.0, 20.0)),
+                ("cpn-3-frequency", "Component 3 frequency", 1.0, (0.0, 20.0)),
+                ("cpn-1-phaseshift", "Component 1 phase shift", 0.0, (0.0, 360.0)),
+                ("cpn-2-phaseshift", "Component 2 phase shift", 0.0, (0.0, 360.0)),
+                ("cpn-3-phaseshift", "Component 3 phase shift", 0.0, (0.0, 360.0)),
+            ], vec![
+                color_choice("alien", "color-model", "Color model", 0.0, &[("RGB", 0.0), ("HSL", 1.0)]),
+                color_toggle("alien", "cpn-1-keep", "Keep component 1", false),
+                color_toggle("alien", "cpn-2-keep", "Keep component 2", false),
+                color_toggle("alien", "cpn-3-keep", "Keep component 3", false),
+            ])],
+        ),
+        Entry::Sub(
             "Components".to_owned(),
             vec![
                 color_filter("Channel Mixer", "cm", "gimp:channel-mixer", &mixer, vec![color_toggle("cm", "preserve-luminosity", "Preserve luminosity", false)]),
@@ -4254,6 +4309,7 @@ fn colors_entries() -> Vec<Entry> {
                 ], vec![color_toggle("mono", "preserve-luminosity", "Preserve luminosity", false)]),
             ],
         ),
+        color_filter("Sepia", "sepia", "gegl:sepia", &[("scale", "Effect strength", 1.0, (0.0, 1.0))], vec![color_toggle("sepia", "srgb", "sRGB", true)]),
         Entry::Sub(
             "Desaturate".to_owned(),
             desaturate
@@ -4765,6 +4821,7 @@ fn menu_bar() -> impl IntoElement {
                 ),
                 intent_entry("Sharpen", Intent::SharpenSelection),
                 intent_entry("Remove holes", Intent::RemoveHoles),
+                Entry::Sub("Distort".into(), distort_entries()),
                 Entry::Sep,
                 intent_entry("Float", Intent::FloatSelection),
                 intent_entry("Anchor floating selection", Intent::AnchorFloating),

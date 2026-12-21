@@ -876,13 +876,13 @@ fn lab_f_inv(f: f64) -> f64 {
     if f * f * f > 216.0 / 24389.0 { f * f * f } else { (116.0 * f - 16.0) * 27.0 / 24389.0 }
 }
 
-fn rgb_to_lab(rgb: [f32; 3]) -> [f32; 3] {
+pub(crate) fn rgb_to_lab(rgb: [f32; 3]) -> [f32; 3] {
     let xyz: [f64; 3] = std::array::from_fn(|i| (0..3).map(|j| RGB_TO_XYZ[i][j] * rgb[j] as f64).sum());
     let f: [f64; 3] = std::array::from_fn(|i| lab_f(xyz[i] / D50[i]));
     [(116.0 * f[1] - 16.0) as f32, (500.0 * (f[0] - f[1])) as f32, (200.0 * (f[1] - f[2])) as f32]
 }
 
-fn lab_to_rgb(lab: [f32; 3]) -> [f32; 3] {
+pub(crate) fn lab_to_rgb(lab: [f32; 3]) -> [f32; 3] {
     let fy = (lab[0] as f64 + 16.0) / 116.0;
     let (fx, fz) = (fy + lab[1] as f64 / 500.0, fy - lab[2] as f64 / 200.0);
     let xyz = [lab_f_inv(fx) * D50[0], lab_f_inv(fy) * D50[1], lab_f_inv(fz) * D50[2]];
