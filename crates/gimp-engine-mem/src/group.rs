@@ -16,7 +16,8 @@
 //!   「下方的累加結果」與「疊上內容後的累加結果」依「不透明度 × 遮罩」逐像素內插(預乘值直接內插,與 REPLACE 的
 //!   `new_alpha`/`ratio` 公式代數上相同)。可見內容全是 Normal 模式時這與隔離群組的 Normal 合成結果相同(GIMP 的
 //!   `gimp_group_layer_get_effective_mode` 也在這個條件下化簡成 Normal),所以只在內容有非 Normal 的混合模式時才走內插路徑
-//!   (`Layer::pass`,`composite.rs`)。內插路徑未對齊:遮罩「顯示遮罩本身」(`show`)不處理;合併向下/合併可見/整平改用隔離群組。
+//!   (`Layer::pass`,`composite.rs`)。內插路徑未對齊:合併向下對穿透群組直接拒絕(同 GIMP);合併可見/整平改用隔離群組(GIMP 的做法未逐項核對)。
+//!   「顯示遮罩」(`show`)的群組當 Normal 隔離群組顯示遮罩的灰階(`gimp_layer_update_effective_mode`:顯示遮罩時有效模式是 Normal)。
 //!   新群組的預設是影像的預設圖層模式 Normal(與 GIMP 相同,見 `Command::NewLayerGroup` 的實作)。
 //! - 投影以整個群組範圍為單位快取:改動群組內的圖層,會重算整個群組(不是只重算被改的分塊)。
 //! - 投影經「預乘 → 非預乘」轉換,半透明邊緣的顏色可能與逐層合成差 1 個色階。
@@ -168,7 +169,7 @@ impl State {
                 if l.visible {
                     self.project_range(i + 1, i + n, out, true_pass);
                 }
-            } else if true_pass && l.blend == BlendMode::PassThrough && self.needs_backdrop(i, n) {
+            } else if true_pass && l.blend == BlendMode::PassThrough && !l.mask.as_ref().is_some_and(|m| m.show) && self.needs_backdrop(i, n) {
                 if l.visible && l.opacity > 0.0 && l.size.w > 0 && l.size.h > 0 {
                     let mut children = Vec::new();
                     self.project_range(i + 1, i + n, &mut children, true_pass);

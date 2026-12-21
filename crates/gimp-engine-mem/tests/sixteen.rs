@@ -363,3 +363,25 @@ fn a_mirror_transform_moves_16_bit_pixels() {
         }
     }
 }
+
+#[test]
+fn painting_on_a_layer_mask_works_in_a_16_bit_document() {
+    use gimp_engine::command::MaskInit;
+    let e = MemEngine::new();
+    let doc = new_doc(&e, PixelFormat::RGBA16, BlendSpace::Linear, Some(Rgba { r: 1.0, g: 0.0, b: 0.0, a: 1.0 })).unwrap();
+    let l = e.document(doc).unwrap().layers[0].id;
+    e.execute(Command::SetLayerMask { doc: doc, layer: l, mask: Some(MaskInit::Black) }).unwrap();
+    let alpha = |x: usize| u16_at(&e.flatten(doc).unwrap().data, x, 3);
+    assert_eq!((alpha(0), alpha(299)), (0, 0), "a black mask hides the layer");
+
+    // Fill the left part of the mask white (the mask is the edit target), then the whole mask with mid-grey.
+    e.execute(Command::Select { doc, op: SelectionOp::Replace, shape: SelectionShape::Rect(Rect::new(0, 0, 150, 20)) }).unwrap();
+    e.execute(Command::Fill { doc, layer: l, color: gray(1.0) }).unwrap();
+    assert_eq!((alpha(0), alpha(149), alpha(150)), (65535, 65535, 0));
+    e.execute(Command::Select { doc, op: SelectionOp::Replace, shape: SelectionShape::None }).unwrap();
+    e.execute(Command::Fill { doc, layer: l, color: gray(0.5) }).unwrap();
+    // The mask stays 8-bit: 0.5 → 128 → 128 · 257 in the 16-bit result.
+    assert_eq!((alpha(0), alpha(299)), (128 * 257, 128 * 257));
+    e.undo(doc).unwrap();
+    assert_eq!((alpha(0), alpha(299)), (65535, 0));
+}

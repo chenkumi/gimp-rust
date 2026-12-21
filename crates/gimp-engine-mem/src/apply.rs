@@ -580,11 +580,11 @@ fn gray_target(work: &Work, layer: LayerId) -> Option<GrayTarget> {
 /// 填色、漸層、油漆桶、圖樣填色與描線畫在通道或圖層遮罩上(`GimpDrawable` 是通道 / 遮罩時 GIMP 直接對它的緩衝區運算,
 /// 灰階值就是像素亮度):命令照常對一個 RGBA8 的替身圖層運算(替身暫時換掉真正的圖層),完成後取每個像素的亮度
 /// (Rec. 709,對儲存值,同 `layermask::gray_u8`)寫回。顏色的 Alpha 因此是與原值的混合;替身不透明,透明區域不存在。
-/// 未對齊:彩色填色取亮度而不是 GIMP 的 Y 轉換(同筆刷在遮罩上的作法);只支援 8 位元整數的影像。
+/// 16 位元整數與浮點的影像:遮罩與通道仍存 8 位元,替身圖層換成文件的格式(值 v / 255 對應 v · 257 / 65535 / v / 255.0),
+/// 寫回前再取亮度(夾到 0–1)量化回 8 位元。
+/// 未對齊:彩色填色取亮度而不是 GIMP 的 Y 轉換(同筆刷在遮罩上的作法);線性光混合的文件裡,部分透明的顏色在線性值上混合
+/// (8 位元的感知文件是在編碼值上混合),與 GIMP 的 Y 緩衝區細節未逐項核對。
 fn apply_on_gray(work: &mut Work, cmd: Command, env: &Env<'_>, id: LayerId, target: GrayTarget) -> Result<CommandOutcome> {
-    if work.state.format.precision != gimp_engine::Precision::U8 {
-        return Err(EngineError::NotAllowed("painting on a mask or channel needs an 8-bit image".into()));
-    }
     let size = work.state.size;
     let idx = work.state.index_of(id).ok_or(EngineError::LayerNotFound(env.doc, id))?;
     let mut stand = match target {
@@ -596,18 +596,15 @@ fn apply_on_gray(work: &mut Work, cmd: Command, env: &Env<'_>, id: LayerId, targ
     };
     stand.id = id;
     stand.parent = work.state.layers[idx].parent;
+    let (format, light) = (work.state.format, work.state.light());
+    stand = stand_in_format(stand, format, light);
     let real = std::mem::replace(&mut work.state.layers[idx], stand);
     let result = apply_inner(work, cmd, env);
     let mut stand = std::mem::replace(&mut work.state.layers[idx], real);
     let out = result?;
-    // R = G = B = 亮度,寫回。
+    // R = G = B = 亮度,寫回(RGBA8)。
     for t in stand.tiles.values_mut() {
-        let mut data = t.to_vec();
-        for p in data.chunks_exact_mut(4) {
-            let v = ((0.2126 * p[0] as f32 + 0.7152 * p[1] as f32 + 0.0722 * p[2] as f32) + 0.5) as u8;
-            p[..3].fill(v);
-        }
-        *t = TileData::from(data);
+        *t = TileData::from(gray_tile_u8(t, format.precision));
     }
     let area = stand.local_rect();
     match target {
@@ -624,6 +621,52 @@ fn apply_on_gray(work: &mut Work, cmd: Command, env: &Env<'_>, id: LayerId, targ
         }
     }
     Ok(out)
+}
+
+/// RGBA8 的替身圖層換成文件的儲存格式。
+fn stand_in_format(mut stand: Layer, format: gimp_engine::PixelFormat, light: crate::linear::Light) -> Layer {
+    use gimp_engine::Precision;
+    if format.precision == Precision::U8 {
+        return stand;
+    }
+    stand = stand.with_format(format, light);
+    for t in stand.tiles.values_mut() {
+        let mut out = Vec::with_capacity(t.len() / 4 * crate::state::storage_bpp(format));
+        for p in t.chunks_exact(4) {
+            for &c in p {
+                if format.precision == Precision::U16 {
+                    out.extend_from_slice(&(c as u16 * 257).to_le_bytes());
+                } else {
+                    out.extend_from_slice(&(c as f32 / 255.0).to_le_bytes());
+                }
+            }
+        }
+        *t = TileData::from(out);
+    }
+    stand
+}
+
+/// 替身圖層的一個分塊(文件的格式)→ RGBA8,R = G = B = 亮度(Rec. 709,對儲存值)、Alpha 255。
+fn gray_tile_u8(tile: &[u8], precision: gimp_engine::Precision) -> Vec<u8> {
+    let rgb = |p: &[u8]| -> [f32; 3] {
+        match precision {
+            gimp_engine::Precision::U8 => [p[0] as f32 / 255.0, p[1] as f32 / 255.0, p[2] as f32 / 255.0],
+            gimp_engine::Precision::U16 => std::array::from_fn(|c| u16::from_le_bytes([p[c * 2], p[c * 2 + 1]]) as f32 / 65535.0),
+            _ => std::array::from_fn(|c| f32::from_le_bytes([p[c * 4], p[c * 4 + 1], p[c * 4 + 2], p[c * 4 + 3]])),
+        }
+    };
+    let bpp = match precision {
+        gimp_engine::Precision::U8 => 4,
+        gimp_engine::Precision::U16 => 8,
+        _ => 16,
+    };
+    tile.chunks_exact(bpp)
+        .flat_map(|p| {
+            let [r, g, b] = rgb(p);
+            let v = ((0.2126 * r + 0.7152 * g + 0.0722 * b).clamp(0.0, 1.0) * 255.0 + 0.5) as u8;
+            [v, v, v, 255]
+        })
+        .collect()
 }
 
 fn apply_inner(work: &mut Work, cmd: Command, env: &Env<'_>) -> Result<CommandOutcome> {

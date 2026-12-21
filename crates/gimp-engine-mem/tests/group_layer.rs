@@ -272,6 +272,12 @@ fn a_pass_through_group_blends_its_children_with_the_layers_below() {
     e.execute(Command::SetLayerMask { doc: d, layer: g, mask: Some(gimp_engine::command::MaskInit::Black) }).unwrap();
     assert!(near(flat_px(&e, d), [255, 0, 0]), "{:?}", flat_px(&e, d));
     assert!(near(shown_px(&e, d), [255, 0, 0]), "{:?}", shown_px(&e, d));
+    // Showing the mask turns the group into a plain Normal layer showing the mask's grey (`gimp_layer_update_effective_mode`):
+    // the black mask is drawn black, not the red backdrop it leaves visible.
+    e.execute(Command::SetMaskState { doc: d, layer: g, show: Some(true), edit: None, apply: None }).unwrap();
+    assert!(near(shown_px(&e, d), [0, 0, 0]), "{:?}", shown_px(&e, d));
+    e.execute(Command::SetMaskState { doc: d, layer: g, show: Some(false), edit: None, apply: None }).unwrap();
+    assert!(near(shown_px(&e, d), [255, 0, 0]), "{:?}", shown_px(&e, d));
     // Children that are all Normal give the same result as an isolated group (GIMP strength-reduces it to one).
     set(&e, d, child, LayerPatch { blend: Some(BlendMode::Normal), ..Default::default() });
     e.execute(Command::SetLayerMask { doc: d, layer: g, mask: None }).unwrap();

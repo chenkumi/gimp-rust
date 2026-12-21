@@ -392,3 +392,20 @@ fn editing_a_non_linear_float_document_gives_the_same_result_as_a_linear_one() {
     };
     assert_eq!(exported(docs[0]), exported(docs[1]), "the PNG export is the same colour");
 }
+
+#[test]
+fn filling_a_channel_works_in_a_32_bit_float_document() {
+    let e = MemEngine::new();
+    let doc = new_doc(&e, ColorSpace::LINEAR_SRGB, BlendSpace::Linear, gray(0.0)).unwrap();
+    let layer = e.document(doc).unwrap().layers[0].id;
+    // A channel holding the left third, made from a selection; then filled through the channel as the edit target.
+    e.execute(Command::Select { doc, op: SelectionOp::Replace, shape: SelectionShape::Rect(Rect::new(0, 0, 100, 20)) }).unwrap();
+    e.execute(Command::SaveSelectionToChannel { doc }).unwrap();
+    let channel = e.document(doc).unwrap().channels[0].id;
+    e.execute(Command::Select { doc, op: SelectionOp::Replace, shape: SelectionShape::None }).unwrap();
+    e.execute(Command::SetActiveChannel { doc, channel: Some(channel) }).unwrap();
+    e.execute(Command::Select { doc, op: SelectionOp::Replace, shape: SelectionShape::Rect(Rect::new(100, 0, 50, 20)) }).unwrap();
+    e.execute(Command::Fill { doc, layer, color: gray(1.0) }).unwrap();
+    e.execute(Command::Select { doc, op: SelectionOp::Replace, shape: SelectionShape::FromChannel(channel) }).unwrap();
+    assert_eq!(e.document(doc).unwrap().selection_bounds, Some(Rect::new(0, 0, 150, 20)), "the fill went into the channel");
+}
