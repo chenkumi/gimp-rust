@@ -34,7 +34,7 @@
 
 | 工具 | GIMP 原始檔 | 狀態 | 缺什麼 | 規模 |
 |---|---|---|---|---|
-| 檢色 | `gimpcolorpickertool.c`、`gimpcolortool.c` | ◐ | 取色、取樣合併、取樣平均已有。缺:資訊視窗、加入調色盤 | S |
+| 檢色 | `gimpcolorpickertool.c`、`gimpcolortool.c` | ◐ | 取色、取樣合併、取樣平均、資訊視窗(像素值、Hex、HSV)已有。缺:資訊視窗的 LCh / LAB / CMYK、加入調色盤(需要可寫入的使用者調色盤) | S |
 | 放大鏡 | `gimpmagnifytool.c` | ✔ | 點擊分級縮放、拖曳框選已有;「自動調整視窗」只適用多視窗模式 | — |
 | 測量 | `gimpmeasuretool.c` | ✓ | 距離、角度、第三點、資訊視窗、拉直;未對齊處見 `measure_tool.rs` 檔頭 | — |
 

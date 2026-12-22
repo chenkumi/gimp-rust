@@ -29,6 +29,25 @@ fn the_picker_sets_the_foreground_from_the_composite_without_an_undo_step() {
 }
 
 #[test]
+fn the_picker_fills_the_info_window_only_when_asked() {
+    let s = Session::new(400, 300);
+    s.set_tool(&ToolId::new(color_picker::COLOR_PICKER));
+    click(&s, (390.0, 10.0));
+    s.pump();
+    assert!(s.model().tool_info.is_empty());
+    s.set_tool_option("use-info-window", gimp_engine::Value::Bool(true));
+    click(&s, (390.0, 10.0));
+    s.pump();
+    let [r, g, b] = s.model().foreground;
+    let info = s.model().tool_info.clone();
+    assert_eq!(info[0], ("X, Y".to_string(), "390, 10".to_string()));
+    assert!(info.contains(&("Hex".to_string(), format!("{r:02x}{g:02x}{b:02x}"))), "{info:?}");
+    s.set_tool(&ToolId::new(magnify::MAGNIFY));
+    s.pump();
+    assert!(s.model().tool_info.is_empty());
+}
+
+#[test]
 fn a_zoom_click_keeps_the_point_and_a_drag_fills_the_view() {
     let s = Session::new(400, 300);
     s.set_tool(&ToolId::new(magnify::MAGNIFY));

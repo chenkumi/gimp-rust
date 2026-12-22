@@ -5,7 +5,11 @@
 //! FALSE, `pick-target` foreground), `gimpcoloroptions.c` (`sample-merged` TRUE, `average-radius` 3, 1..300),
 //! `app/core/gimpcontext.c` (`set_foreground` forces an opaque colour).
 //!
-//! Not aligned: the info window (`use-info-window`) and the "add to palette" target.
+//! The info window (`use-info-window`, default off) is `Action::Info`: the pixel position and the picked colour as 8-bit
+//! values and percentages, hex and HSV (GIMP's two colour frames default to Pixel and RGB percent).
+//!
+//! Not aligned: no LCh / LAB / CMYK in the info window, Shift does not toggle it, and there is no "add to palette" target
+//! (the bundled palettes are read-only and there are no user palettes).
 
 use gimp_engine::extension::{ParamSpec, ParamType};
 use gimp_engine::{Rgba, Value};
@@ -40,11 +44,30 @@ pub fn color_picker_info() -> ToolInfo {
             spec("sample_merged", "Sample merged", ParamType::Bool, Value::Bool(true), None, OptionWidget::Checkbox),
             spec("sample_average", "Sample average", ParamType::Bool, Value::Bool(false), None, OptionWidget::Checkbox),
             spec("average_radius", "Radius", ParamType::Float, Value::Float(3.0), Some((1.0, 300.0)), OptionWidget::Slider),
+            spec("use-info-window", "Use info window", ParamType::Bool, Value::Bool(false), None, OptionWidget::Checkbox),
             spec("pick_target", "Pick target", ParamType::String, Value::String("foreground".into()), None, OptionWidget::Choice(targets)),
         ],
         // GIMP: not destructive, so document changes leave it alone.
         traits: ToolTraits { preserve: true, ..Default::default() },
     }
+}
+
+/// The info window's rows for the pixel at `at`.
+fn info_rows(at: (i32, i32), c: Rgba) -> Vec<(String, String)> {
+    let byte = |v: f32| (v.clamp(0.0, 1.0) * 255.0).round() as u32;
+    let both = |v: f32| format!("{}  ({:.1}%)", byte(v), v.clamp(0.0, 1.0) * 100.0);
+    let (h, s, v) = crate::sample::to_hsv(c);
+    [
+        ("X, Y", format!("{}, {}", at.0, at.1)),
+        ("Red", both(c.r)),
+        ("Green", both(c.g)),
+        ("Blue", both(c.b)),
+        ("Alpha", both(c.a)),
+        ("Hex", format!("{:02x}{:02x}{:02x}", byte(c.r), byte(c.g), byte(c.b))),
+        ("HSV", format!("{:.0}°  {:.1}%  {:.1}%", h * 360.0, s * 100.0, v * 100.0)),
+    ]
+    .map(|(label, value)| (label.to_string(), value))
+    .to_vec()
 }
 
 pub struct ColorPickerTool {
@@ -64,14 +87,17 @@ impl ColorPickerTool {
         let Some(c) = env.query.sample_pixel(at, o.bool("sample_merged").unwrap_or(true), radius) else {
             return ToolOutput::none(); // outside the sampled image or layer
         };
+        let info = if o.bool("use-info-window").unwrap_or(false) { info_rows(at, c) } else { Vec::new() };
+        let info = Action::Info(info);
         let color = Rgba { a: 1.0, ..c };
         let background = match o.get("pick_target") {
-            Some(Value::String(t)) if t == "none" => return ToolOutput::none(),
+            Some(Value::String(t)) if t == "none" => return ToolOutput::action(info),
             Some(Value::String(t)) => t == "background",
             _ => false,
         };
         // Ctrl swaps foreground and background while held.
-        ToolOutput::action(if background != e.mods.ctrl { Action::SetBackground(color) } else { Action::SetForeground(color) })
+        let set = if background != e.mods.ctrl { Action::SetBackground(color) } else { Action::SetForeground(color) };
+        ToolOutput { actions: vec![set, info], ..Default::default() }
     }
 }
 
@@ -88,7 +114,8 @@ impl Tool for ColorPickerTool {
 
     fn control(&mut self, _: ControlAction, _: ControlReason, _: &ToolEnv) -> ToolOutput {
         self.pressed = false;
-        ToolOutput::none()
+        // The info window goes with the tool.
+        ToolOutput::action(Action::Info(Vec::new()))
     }
 
     fn pointer(&mut self, e: &PointerEvent, env: &ToolEnv) -> ToolOutput {

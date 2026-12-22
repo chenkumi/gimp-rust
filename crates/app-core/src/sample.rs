@@ -163,7 +163,7 @@ pub(crate) fn overview(engine: &MemEngine, doc: DocId) -> Option<(u32, u32, Vec<
 }
 
 /// `gimp_rgb_to_hsv`: hue in 0..1, saturation and value in 0..1.
-fn to_hsv(c: Rgba) -> (f32, f32, f32) {
+pub(crate) fn to_hsv(c: Rgba) -> (f32, f32, f32) {
     let (max, min) = (c.r.max(c.g).max(c.b), c.r.min(c.g).min(c.b));
     let v = max;
     let delta = max - min;
