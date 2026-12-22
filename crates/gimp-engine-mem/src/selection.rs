@@ -323,9 +323,11 @@ impl Selection {
         })
     }
 
-    /// 以 `m`(文件座標,正向)變形遮罩:目的像素中心反推回來源取樣(`Nearest` 取最近的像素,其餘雙線性),
-    /// 畫布外為 0,結果只算變形後外框與畫布的交集。結果為空時回傳 `None`。
-    pub fn transformed(&self, m: &[f64; 6], nearest: bool) -> Option<Selection> {
+    /// 以 `m`(文件座標,正向)變形遮罩:目的像素中心反推回來源取樣(`None` 取最近的像素,`Linear` 雙線性,
+    /// 其餘與圖層變形相同的取樣器),畫布外為 0,結果只算變形後外框與畫布的交集。結果為空時回傳 `None`。
+    pub fn transformed(&self, m: &[f64; 6], interpolation: gimp_engine::Interpolation) -> Option<Selection> {
+        use gimp_engine::Interpolation as I;
+        let nearest = interpolation == I::None;
         let det = m[0] * m[3] - m[2] * m[1];
         if !det.is_finite() || det.abs() < 1e-9 {
             return None;
@@ -343,6 +345,13 @@ impl Selection {
             return None;
         }
         let area = intersect(Rect::new(x0, y0, (x1 - x0) as u32, (y1 - y0) as u32), canvas);
+        if matches!(interpolation, I::Cubic | I::NoHalo | I::LoHalo) {
+            // 取樣器要的是連續的來源:取遮罩外框內的值,座標平移到以外框左上角為原點。
+            let values: Vec<u8> = (0..b.h as i32).flat_map(|y| (0..b.w as i32).map(move |x| (x, y))).map(|(x, y)| self.get(b.x + x, b.y + y)).collect();
+            let src = crate::transform::Source::from_mask(&values, b.w as i32, b.h as i32);
+            let inv = [inv[0], inv[1], inv[2], inv[3], inv[4] - b.x as f64, inv[5] - b.y as f64];
+            return Self::from_fn(self.size, area, |x, y| crate::transform::render(&src, &inv, x, y, interpolation, crate::linear::Light::Off)[3]);
+        }
         let at = |x: i32, y: i32| if x >= 0 && y >= 0 && x < self.size.w as i32 && y < self.size.h as i32 { self.get(x, y) as f64 } else { 0.0 };
         Self::from_fn(self.size, area, |x, y| {
             let (cx, cy) = (x as f64 + 0.5, y as f64 + 0.5);

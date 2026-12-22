@@ -15,8 +15,8 @@
 //! Straighten follows the Transform option of `gimp_transform_options_gui` (Layer, Selection or Path). `gimp_measure_tool_modifier_key`: pressing or releasing the toggle key (Ctrl)
 //! swaps Horizontal and Vertical (Auto stays); here that holds while the key is down.
 //!
-//! Not aligned: Straighten always uses linear interpolation and the Adjust clipping (the transform options of GIMP's other
-//! two rows are not offered); the compass is not drawn rotated by the view (the canvas is never rotated here).
+//! Not aligned: Straighten always uses the Adjust clipping (the other transform options are not offered); the interpolation option defaults to Cubic like GIMP's preference;
+//! the compass is not drawn rotated by the view (the canvas is never rotated here).
 
 use crate::tool::{
     Action, ControlAction, ControlReason, CursorHint, HandleKind, Key, KeyEvent, ModKey, ModifierChange, Mods, OptionChoice, OptionScope, OptionWidget, Overlay,
@@ -73,6 +73,19 @@ pub fn measure_info() -> ToolInfo {
                 },
                 group: "Straighten".into(),
                 widget: OptionWidget::Choice(vec![choice("layer", "Layer"), choice("selection", "Selection"), choice("path", "Path")]),
+                scope: OptionScope::PerTool,
+                when: vec![],
+            },
+            ToolOptionSpec {
+                param: ParamSpec {
+                    name: "interpolation".into(),
+                    label: "Interpolation".into(),
+                    ty: ParamType::String,
+                    default: Some(Value::String("cubic".into())),
+                    range: None,
+                },
+                group: "Straighten".into(),
+                widget: OptionWidget::Choice(vec![choice("none", "None"), choice("linear", "Linear"), choice("cubic", "Cubic"), choice("nohalo", "NoHalo"), choice("lohalo", "LoHalo")]),
                 scope: OptionScope::PerTool,
                 when: vec![],
             },
@@ -307,7 +320,7 @@ impl Tool for MeasureTool {
     }
 
     /// "Straighten" (`gimp_measure_tool_straighten_button_clicked`): rotates the active layer by the compass angle about the
-    /// first point, then the tool halts. The interpolation and clipping are the transform defaults (linear, adjust).
+    /// first point, then the tool halts. Clipping is Adjust; the interpolation is the option.
     fn command(&mut self, name: &str, env: &ToolEnv) -> ToolOutput {
         let (true, Some(layer)) = (name == "straighten" && self.points.len() >= 2, env.active_layer) else { return ToolOutput::none() };
         let theta = compass_angle(&self.points, Orientation::of(env, self.flipped));
@@ -316,7 +329,14 @@ impl Tool for MeasureTool {
         // `gimp_transform_matrix_rotate_center`: x' = R (x − c) + c.
         let matrix = [cos as f32, sin as f32, -sin as f32, cos as f32, (cx - cos * cx + sin * cy) as f32, (cy - sin * cx - cos * cy) as f32];
         let mut out = self.clear();
-        let (doc, interpolation) = (env.doc, Interpolation::Linear);
+        let doc = env.doc;
+        let interpolation = match env.options.get("interpolation") {
+            Some(Value::String(s)) if s == "none" => Interpolation::None,
+            Some(Value::String(s)) if s == "linear" => Interpolation::Linear,
+            Some(Value::String(s)) if s == "nohalo" => Interpolation::NoHalo,
+            Some(Value::String(s)) if s == "lohalo" => Interpolation::LoHalo,
+            _ => Interpolation::Cubic,
+        };
         out.actions.push(Action::Execute(match env.options.get("transform-type") {
             Some(Value::String(s)) if s == "selection" => Command::Select { doc, op: SelectionOp::Replace, shape: SelectionShape::Transform { matrix, interpolation } },
             Some(Value::String(s)) if s == "path" => Command::TransformPath { doc, matrix },

@@ -874,7 +874,7 @@ fn apply_inner(work: &mut Work, cmd: Command, env: &Env<'_>) -> Result<CommandOu
                 SelectionShape::Translate { dx: 0, dy: 0 } => return Ok(out),
                 SelectionShape::Translate { dx, dy } => old.as_deref().and_then(|s| s.translate(dx, dy)),
                 SelectionShape::Transform { matrix, interpolation } => {
-                    old.as_deref().and_then(|s| s.transformed(&crate::transform::widen(matrix), interpolation == gimp_engine::Interpolation::None))
+                    old.as_deref().and_then(|s| s.transformed(&crate::transform::widen(matrix), interpolation))
                 }
                 SelectionShape::Shrink { radius } => old.as_deref().and_then(|s| s.shrink(radius, false)),
                 SelectionShape::Border { radius, style, edge_lock } => old.as_deref().and_then(|s| s.border(radius, style, edge_lock)),

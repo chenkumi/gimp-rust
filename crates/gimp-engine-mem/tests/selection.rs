@@ -1078,3 +1078,19 @@ fn a_selection_is_transformed_by_the_matrix_and_clipped_to_the_canvas() {
     e.undo(d).unwrap();
     assert_eq!(e.document(d).unwrap().selection_bounds, Some(Rect::new(10, 10, 20, 20)));
 }
+
+#[test]
+fn a_transformed_selection_follows_the_interpolation() {
+    let e = MemEngine::new();
+    let (d, layer) = new_doc(&e, 40, 40, Some(RED));
+    for interpolation in [gimp_engine::Interpolation::Cubic, gimp_engine::Interpolation::NoHalo, gimp_engine::Interpolation::LoHalo] {
+        select(&e, d, SelectionOp::Replace, SelectionShape::Rect(Rect::new(5, 5, 10, 10)));
+        select(&e, d, SelectionOp::Replace, SelectionShape::Transform { matrix: [2.0, 0.0, 0.0, 2.0, 0.0, 0.0], interpolation });
+        let b = e.document(d).unwrap().selection_bounds.unwrap();
+        // Twice as large (10, 10, 20, 20); the sampler may blur the rim by a pixel but not move it.
+        assert!(b.x >= 9 && b.x <= 11 && b.w >= 19 && b.w <= 22, "{interpolation:?} {b:?}");
+        e.execute(Command::Fill { doc: d, layer, color: BLUE }).unwrap();
+        assert_eq!(px(&e, d, 20, 20), [0, 0, 255, 255], "{interpolation:?} the middle stays selected");
+        e.undo(d).unwrap();
+    }
+}

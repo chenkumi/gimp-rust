@@ -76,6 +76,12 @@ pub(crate) struct Source {
 }
 
 impl Source {
+    /// 只有 Alpha 有意義的 8 位元來源(選取遮罩的變形用):`values` 是 `w × h` 的遮罩值。
+    pub(crate) fn from_mask(values: &[u8], w: i32, h: i32) -> Source {
+        let data = values.iter().flat_map(|&v| [255, 255, 255, v]).collect();
+        Source { bpp: 4, light: Light::Off, data, w, h, decode: std::array::from_fn(|i| i as f32 / 255.0), abyss: Default::default() }
+    }
+
     #[inline]
     fn get(&self, x: i32, y: i32) -> [f32; 4] {
         let (x, y) = if x < 0 || y < 0 || x >= self.w || y >= self.h {
