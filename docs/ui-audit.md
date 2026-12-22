@@ -8,7 +8,7 @@
 - **已支援,View > Theme 可在執行中切換(Light / Dark / Follow system)。** `theme.rs` 的顏色是函式(`BG()`、`TEXT()`…),各有深色與淺色兩組值;預設淺色,環境變數 `CANVAS_THEME=dark` 用深色
  ,畫布周圍底色與 NSH 自己的元件(選單、彈出視窗)一起跟著換。切換時整個視窗內容重建(顏色在建構時讀取,文件與設定不受影響);跟隨系統是每 3 秒讀一次 Windows 登錄的 `AppsUseLightTheme`(其他系統一律淺色)。淺色與深色的實際畫面都已目視檢查。
 - 版面程式碼裡的原始十六進位值只有 `lib.rs` 的色票資料(Paint 風格的 20 色,屬資料不是主題);其餘顏色都走 `theme.rs`。
-- 透明棋盤格在 `renderer.rs` 的圖塊著色器裡畫(GIMP 預設:Mid-tone checks 0.6 / 0.4、Medium = 8 螢幕像素、固定在畫面上),兩種主題同一組顏色;View > Transparency 可選類型(Light / Mid-tone / Dark / White only / Gray only / Black only)與大小(Small / Medium / Large),圖層縮圖也畫棋盤格;自訂色(`transparency-custom-color1/2`)尚未做。GIMP 沒有「關閉棋盤格」的開關(用 White only 等類型代替)。
+- 透明棋盤格在 `renderer.rs` 的圖塊著色器裡畫(GIMP 預設:Mid-tone checks 0.6 / 0.4、Medium = 8 螢幕像素、固定在畫面上),兩種主題同一組顏色;View > Transparency 可選類型(Light / Mid-tone / Dark / White only / Gray only / Black only)與大小(Small / Medium / Large),圖層縮圖也畫棋盤格;自訂色(`transparency-custom-color1/2`):View > Transparency > Custom checks… 開 Edit > Settings,填兩個十六進位色碼(沒有色盤)。GIMP 沒有「關閉棋盤格」的開關(用 White only 等類型代替)。
 
 ## 2. 動態(motion inventory)
 

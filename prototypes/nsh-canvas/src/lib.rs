@@ -232,6 +232,20 @@ struct DisplayOpen(bool);
 #[derive(Clone, PartialEq)]
 struct Checks(usize, usize);
 
+/// `transparency-custom-color1/2` as 0xRRGGBB; the defaults are `GIMP_CHECKS_CUSTOM_COLOR1/2` (the mid-tone greys).
+#[derive(Clone, PartialEq)]
+struct CheckColors([u32; 2]);
+
+impl Default for CheckColors {
+    fn default() -> Self {
+        Self([0x999999, 0x666666])
+    }
+}
+
+fn check_rgb(c: [u32; 2]) -> [[f32; 3]; 2] {
+    c.map(|c| [(c >> 16 & 255) as f32 / 255.0, (c >> 8 & 255) as f32 / 255.0, (c & 255) as f32 / 255.0])
+}
+
 impl Default for Checks {
     fn default() -> Self {
         Self(1, 1)
@@ -2405,13 +2419,13 @@ thread_local! {
 const THUMB: f32 = 36.0;
 
 /// Composites straight-alpha RGBA8 `pixels` (`w` wide) over the transparency checkerboard (`checks`: two greys), in 4-pixel cells.
-fn over_checks(pixels: &mut [u8], w: u32, checks: &[f32; 3]) {
+fn over_checks(pixels: &mut [u8], w: u32, checks: &[f32; 7]) {
     for (i, p) in pixels.chunks_exact_mut(4).enumerate() {
         let (x, y) = (i as u32 % w, i as u32 / w);
-        let g = checks[((x / 4 + y / 4) & 1) as usize] * 255.0;
+        let at = ((x / 4 + y / 4) & 1) as usize * 3;
         let a = p[3] as f32 / 255.0;
-        for c in &mut p[..3] {
-            *c = (*c as f32 * a + g * (1.0 - a)).round() as u8;
+        for (k, c) in p[..3].iter_mut().enumerate() {
+            *c = (*c as f32 * a + checks[at + k] * 255.0 * (1.0 - a)).round() as u8;
         }
         p[3] = 255;
     }
@@ -2423,7 +2437,8 @@ fn thumbnail(layer: &LayerRow) -> (ImageSrc, f32, f32) {
     let (w, h) = (((layer.size.w as f32 * scale).round() as u32).max(1), ((layer.size.h as f32 * scale).round() as u32).max(1));
     // The thumbnail shows transparency as the canvas does, so a change of the checkerboard redraws it too.
     let checks = global::<Checks>().get();
-    let revision = model().revision.wrapping_mul(64).wrapping_add((checks.0 * 4 + checks.1) as u64);
+    let custom = global::<CheckColors>().get().0;
+    let revision = model().revision.wrapping_mul(64).wrapping_add((checks.0 * 4 + checks.1) as u64).wrapping_add(((custom[0] ^ custom[1].rotate_left(8)) as u64) << 32);
     let src = THUMBS.with(|t| {
         let mut t = t.borrow_mut();
         if t.0 != revision {
@@ -2432,7 +2447,7 @@ fn thumbnail(layer: &LayerRow) -> (ImageSrc, f32, f32) {
         t.1.entry(layer.id.0)
             .or_insert_with(|| {
                 let mut pixels = session().layer_preview(layer.id, w, h).unwrap_or_else(|_| vec![0; (w * h * 4) as usize]);
-                over_checks(&mut pixels, w, &renderer::checks_of(checks.0, 0));
+                over_checks(&mut pixels, w, &renderer::checks_of(checks.0, 0, check_rgb(custom)));
                 ImageSrc::rgba(w, h, pixels)
             })
             .clone()
@@ -3772,6 +3787,38 @@ fn edit_layout(f: impl FnOnce(&mut LayoutDraft)) {
 }
 
 /// Edit > Settings. The Layout tab holds what an XCF file stores about the page: size, resolution and unit.
+/// A labelled `#rrggbb` input: applied as soon as the text is a whole colour.
+fn hex_field(label: &'static str, value: impl Fn() -> u32 + 'static, set: impl Fn(u32) + 'static) -> impl IntoElement {
+    view()
+        .flex_row()
+        .items_center()
+        .gap(px(GAP))
+        .child(view().w(px(110.0)).child(text(move || label).text_color(rgb(MUTED()))))
+        .child(
+            nsh_core::element::input()
+                .label(label)
+                .value(move || format!("#{:06x}", value()))
+                .on_change(move |t: &str| {
+                    let h = t.trim().trim_start_matches('#');
+                    if h.len() == 6 {
+                        if let Ok(c) = u32::from_str_radix(h, 16) {
+                            set(c);
+                        }
+                    }
+                })
+                .on_focus(|| global::<ChooserOpen>().set(ChooserOpen(true)))
+                .on_blur(|| global::<ChooserOpen>().set(ChooserOpen(false)))
+                .flex_1()
+                .h(px(FIELD_H))
+                .px_2()
+                .rounded(px(RADIUS))
+                .bg(rgb(BTN()))
+                .border_1()
+                .border_color(rgb(BORDER()))
+                .text_color(rgb(TEXT())),
+        )
+}
+
 fn settings_dialog() -> impl IntoElement {
     let apply = || {
         let (w, h, xres, yres, unit) = layout_draft();
@@ -3806,6 +3853,13 @@ fn settings_dialog() -> impl IntoElement {
         .child(value_field("Resolution X", "ppi", || layout_draft().2, ppi, 1200.0, |v| edit_layout(|d| d.xres = Some(v))))
         .child(value_field("Resolution Y", "ppi", || layout_draft().3, ppi, 1200.0, |v| edit_layout(|d| d.yres = Some(v))))
         .child(unit_chips(|| layout_draft().4, |u| edit_layout(|d| d.unit = Some(u))))
+        .child(when(|| global::<Checks>().get().0 == 6, || {
+            view()
+                .flex_col()
+                .gap(px(GAP))
+                .child(hex_field("Checks color 1", || global::<CheckColors>().get().0[0], |c| global::<CheckColors>().set(CheckColors([c, global::<CheckColors>().get_untracked().0[1]]))))
+                .child(hex_field("Checks color 2", || global::<CheckColors>().get().0[1], |c| global::<CheckColors>().set(CheckColors([global::<CheckColors>().get_untracked().0[0], c]))))
+        }))
         .child(
             view()
                 .flex_row()
@@ -5407,12 +5461,18 @@ fn menu_bar() -> impl IntoElement {
                     check_entry("Follow system", || theme::mode() == theme::ThemeMode::System, || set_theme(theme::ThemeMode::System)),
                 ]),
                 Entry::Sub("Transparency".into(), {
-                    let kinds = ["Light checks", "Mid-tone checks", "Dark checks", "White only", "Gray only", "Black only"];
+                    let kinds = ["Light checks", "Mid-tone checks", "Dark checks", "White only", "Gray only", "Black only", "Custom checks…"];
                     let sizes = ["Small", "Medium", "Large"];
                     kinds
                         .iter()
                         .enumerate()
-                        .map(|(i, k)| check_entry(k, move || global::<Checks>().get().0 == i, move || global::<Checks>().set(Checks(i, global::<Checks>().get().1))))
+                        .map(|(i, k)| check_entry(k, move || global::<Checks>().get().0 == i, move || {
+                            global::<Checks>().set(Checks(i, global::<Checks>().get().1));
+                            // The custom colours are edited in Settings.
+                            if i == 6 {
+                                global::<SettingsOpen>().set(SettingsOpen(true));
+                            }
+                        }))
                         .chain([Entry::Sep])
                         .chain(sizes.iter().enumerate().map(|(i, s)| check_entry(s, move || global::<Checks>().get().1 == i, move || global::<Checks>().set(Checks(global::<Checks>().get().0, i)))))
                         .collect()
@@ -5765,7 +5825,10 @@ pub fn App() -> impl IntoElement {
                     .prop("serial", move || serde_json::json!(model().serial))
                     // 換文件(分頁新增、切換、關閉)與顯示設定(螢幕與軟校樣的色彩管理)都不改變 `Model`,
                     // 但畫面要重畫:否則畫布停在舊內容,直到下一次互動。
-                    .prop("checks", || serde_json::json!([global::<Checks>().get().0, global::<Checks>().get().1]))
+                    .prop("checks", || {
+                        let (c, k) = (global::<Checks>().get(), check_rgb(global::<CheckColors>().get().0));
+                        serde_json::json!([c.0, c.1, k[0][0], k[0][1], k[0][2], k[1][0], k[1][1], k[1][2]])
+                    })
                     .prop("redraw", move || serde_json::json!([global::<Tabs>().get().1, global::<Tabs>().get().0.len(), global::<DisplayRev>().get().0]))
                     .prop("scenario", move || JsonValue::Bool(scenario_mode))
                     .prop("brush_cursor", || {

@@ -8,7 +8,7 @@
 //! 透明棋盤格對應 GIMP(GPL-3.0-or-later):`libgimpbase/gimpchecks.c`(`gimp_checks_get_colors`,預設 `transparency-type`
 //! = Mid-tone checks:0.6 / 0.4,R'G'B')與 `app/display/gimpdisplayshell-draw.c`(`transparency-size` 預設 Medium =
 //! `1 << (size + 2)` = 8 螢幕像素,圖樣固定在畫面上)。類型與大小由 View > Transparency 選(`checks_of`);未對齊:
-//! 沒有自訂色(`transparency-custom-color1/2`);預設在兩種主題都是同一組顏色(GIMP 的預設不隨主題變)。
+//! 自訂色(`transparency-custom-color1/2`)在 Edit > Settings 填十六進位色碼、沒有色盤;預設在兩種主題都是同一組顏色(GIMP 的預設不隨主題變)。
 
 use std::collections::HashMap;
 use std::time::{Duration, Instant};
@@ -21,7 +21,7 @@ use nsh_core::JsonValue;
 use nsh_gpu::{GpuContext, GpuFrame, GpuRenderer, wgpu};
 
 const WGSL: &str = r#"
-struct U { rect: vec4<f32>, view: vec2<f32>, pad: vec2<f32>, checks: vec4<f32> };
+struct U { rect: vec4<f32>, view: vec2<f32>, pad: vec2<f32>, ca: vec4<f32>, cb: vec4<f32> };
 @group(0) @binding(0) var<uniform> u: U;
 @group(0) @binding(1) var tex: texture_2d<f32>;
 @group(0) @binding(2) var samp: sampler;
@@ -42,12 +42,12 @@ fn vs(@builtin(vertex_index) i: u32) -> VOut {
 
 @fragment
 fn fs(i: VOut) -> @location(0) vec4<f32> {
-    // Tiles are premultiplied; what is transparent shows the checkerboard (`u.checks`: the two greys and the size in
-    // screen pixels, from `transparency-type` / `transparency-size`), fixed to the view.
+    // Tiles are premultiplied; what is transparent shows the checkerboard (`u.ca` / `u.cb`: the two colours, the size in
+    // screen pixels in `ca.w`; from `transparency-type` / `transparency-size`), fixed to the view.
     let c = textureSample(tex, samp, i.uv);
-    let cell = floor(i.pos.xy / (u.checks.z * u.pad.x));
+    let cell = floor(i.pos.xy / (u.ca.w * u.pad.x));
     let dark = (i32(cell.x) + i32(cell.y)) & 1;
-    let g = select(u.checks.x, u.checks.y, dark == 1);
+    let g = select(u.ca.rgb, u.cb.rgb, dark == 1);
     return vec4<f32>(c.rgb + (1.0 - c.a) * g, 1.0);
 }
 "#;
@@ -122,7 +122,7 @@ pub struct CanvasRenderer {
     /// The image grid when shown: style (0 intersections, 1 dots, 2.. lines), x / y spacing, x / y offset.
     grid: Option<[f32; 5]>,
     /// The transparency checkerboard: the two greys and the size in screen pixels (GIMP's default: mid-tone, medium).
-    checks: Option<[f32; 3]>,
+    checks: Option<[f32; 7]>,
     /// The part of the image the crop frame keeps; the rest is darkened.
     shade: Option<[f32; 4]>,
     line_buffer: Option<(wgpu::Buffer, usize)>,
@@ -282,7 +282,7 @@ impl CanvasRenderer {
         });
         let uniform = device.create_buffer(&wgpu::BufferDescriptor {
             label: Some("tile uniform"),
-            size: 48,
+            size: 64,
             usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
             mapped_at_creation: false,
         });
@@ -361,10 +361,11 @@ impl GpuRenderer for CanvasRenderer {
                 self.touch();
             }
             "checks" => {
-                // [transparency-type, transparency-size] of `gimpdisplayconfig.c`.
+                // [transparency-type, transparency-size, custom colour 1 r g b, custom colour 2 r g b] of `gimpdisplayconfig.c`.
                 let a = value.and_then(|v| v.as_array().cloned()).unwrap_or_default();
                 let n = |i: usize| a.get(i).and_then(JsonValue::as_u64).unwrap_or(1) as usize;
-                self.checks = Some(checks_of(n(0), n(1)));
+                let f = |i: usize| a.get(i).and_then(JsonValue::as_f64).unwrap_or(0.5) as f32;
+                self.checks = Some(checks_of(n(0), n(1), [[f(2), f(3), f(4)], [f(5), f(6), f(7)]]));
                 self.touch();
             }
             "scenario" => self.scenario = value.and_then(JsonValue::as_bool).unwrap_or(false),
@@ -461,8 +462,8 @@ impl GpuRenderer for CanvasRenderer {
             let to_screen = |lx: f32, ly: f32| ((lx * step) * vp.zoom + vp.pan_x, (ly * step) * vp.zoom + vp.pan_y);
             let (sx, sy) = to_screen(ox, oy);
             let (ex, ey) = to_screen(ox + tile.w as f32, oy + tile.h as f32);
-            let checks = self.checks.unwrap_or_else(|| checks_of(1, 1));
-            let data: [f32; 12] = [sx, sy, ex - sx, ey - sy, vw, vh, scale, 0.0, checks[0], checks[1], checks[2], 0.0];
+            let checks = self.checks.unwrap_or_else(|| checks_of(1, 1, [[0.6; 3], [0.4; 3]]));
+            let data: [f32; 16] = [sx, sy, ex - sx, ey - sy, vw, vh, scale, 0.0, checks[0], checks[1], checks[2], checks[6], checks[3], checks[4], checks[5], 0.0];
             queue.write_buffer(&tile.uniform, 0, f32s_as_bytes(&data));
             drawn.push(*key);
         }
@@ -725,21 +726,23 @@ impl GpuRenderer for CanvasRenderer {
     }
 }
 
-/// 棋盤格的兩個灰階與格子邊長。顏色是 `gimp_checks_get_colors`(`gimpchecks.h`:Light 1.0 / 0.8、Mid-tone 0.6 / 0.4、
-/// Dark 0.2 / 0.0、White only 1.0、Gray only 0.5、Black only 0.0,R'G'B');邊長是 `1 << (size + 2)`(`gimpdisplayshell-draw.c`)。
-pub fn checks_of(kind: usize, size: usize) -> [f32; 3] {
+/// 棋盤格的兩個顏色(各 r g b)與格子邊長,排成 `[c1 r g b, c2 r g b, 邊長]`。顏色是 `gimp_checks_get_colors`(`gimpchecks.h`:
+/// Light 1.0 / 0.8、Mid-tone 0.6 / 0.4、Dark 0.2 / 0.0、White only 1.0、Gray only 0.5、Black only 0.0,R'G'B';Custom 用
+/// `transparency-custom-color1/2`,預設同 Mid-tone);邊長是 `1 << (size + 2)`(`gimpdisplayshell-draw.c`)。
+pub fn checks_of(kind: usize, size: usize, custom: [[f32; 3]; 2]) -> [f32; 7] {
     let (a, b) = match kind {
-        0 => (1.0, 0.8),
-        2 => (0.2, 0.0),
-        3 => (1.0, 1.0),
-        4 => (0.5, 0.5),
-        5 => (0.0, 0.0),
-        _ => (0.6, 0.4),
+        0 => ([1.0; 3], [0.8; 3]),
+        2 => ([0.2; 3], [0.0; 3]),
+        3 => ([1.0; 3], [1.0; 3]),
+        4 => ([0.5; 3], [0.5; 3]),
+        5 => ([0.0; 3], [0.0; 3]),
+        6 => (custom[0], custom[1]),
+        _ => ([0.6; 3], [0.4; 3]),
     };
-    [a, b, (1u32 << (size.min(2) + 2)) as f32]
+    [a[0], a[1], a[2], b[0], b[1], b[2], (1u32 << (size.min(2) + 2)) as f32]
 }
 
-fn f32s_as_bytes(v: &[f32; 12]) -> &[u8] {
+fn f32s_as_bytes(v: &[f32; 16]) -> &[u8] {
     // SAFETY: f32 has no padding and every bit pattern is a valid u8.
     unsafe { std::slice::from_raw_parts(v.as_ptr().cast::<u8>(), std::mem::size_of_val(v)) }
 }
