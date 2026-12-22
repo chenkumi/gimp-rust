@@ -22,7 +22,7 @@ use rayon::prelude::*;
 use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 
-use gimp_engine::command::{BorderStyle, SelectionOp, WandOptions};
+use gimp_engine::command::{BorderStyle, SelectCriterion, SelectionOp, WandOptions};
 use gimp_engine::{Point, Rect, Size, TileCoord};
 
 use crate::apply::intersect;
@@ -801,7 +801,7 @@ impl Selection {
         let mut threshold = o.threshold / 255.0;
         let (w, h) = src.size();
         let diff = |src: &mut dyn PixelSource, x: i32, y: i32, th: f32| {
-            src.get(x, y).map_or(0.0, |p| pixel_difference(start, p, o.antialias, th, select_transparent))
+            src.get(x, y).map_or(0.0, |p| pixel_difference(start, p, o.antialias, th, select_transparent, o.criterion))
         };
 
         if !o.contiguous {
@@ -1153,17 +1153,59 @@ impl EllipseGeom {
 
 // ───────────────────────── 魔術棒:像素差異(移植自 GIMP) ─────────────────────────
 
-/// 兩個顏色的差異,0..1。對應 GIMP `pixel_difference`(`GIMP_SELECT_CRITERION_COMPOSITE`):
+/// 兩個顏色的差異,0..1。對應 GIMP `pixel_difference`(`gimppickable-contiguous-region.cc`):
 /// - 候選像素完全透明、且不是「選透明區域」模式 → 永遠不選(0)。
-/// - 「選透明區域」模式(起點完全透明)→ 只比 alpha。
-/// - 否則取 RGB 各通道差的最大值,**不含 alpha**(顏色是非預乘、非線性的 R'G'B')。
+/// - 「選透明區域」模式(起點完全透明)→ 只比 alpha,不管比對準則。
+/// - 否則依準則取差值:Composite = RGB 各通道差的最大值,**不含 alpha**(顏色是非預乘、非線性的 R'G'B');
+///   色相是環狀的,其中一邊沒有彩度時視為差異無限大。
 /// - 抗鋸齒且門檻 > 0:差異在門檻內 = 1,到 1.5 倍門檻線性降到 0;否則超過門檻就是 0。
-fn pixel_difference(col1: [u8; 4], col2: [u8; 4], antialias: bool, threshold: f32, select_transparent: bool) -> f32 {
+fn pixel_difference(col1: [u8; 4], col2: [u8; 4], antialias: bool, threshold: f32, select_transparent: bool, criterion: SelectCriterion) -> f32 {
+    use SelectCriterion as C;
     if !select_transparent && col2[3] == 0 {
         return 0.0;
     }
-    let ch = |i: usize| (col1[i] as f32 / 255.0 - col2[i] as f32 / 255.0).abs();
-    let max = if select_transparent { ch(3) } else { ch(0).max(ch(1)).max(ch(2)) };
+    let v = |p: [u8; 4]| p.map(|c| c as f32 / 255.0);
+    let (a, b) = (v(col1), v(col2));
+    let d = |i: usize| (a[i] - b[i]).abs();
+    // 環狀色相(`turn` = 一圈);`grey` = 彩度低到色相沒有意義。
+    let hue = |h1: f32, c1: f32, h2: f32, c2: f32, turn: f32, grey: f32| match (c1 > grey, c2 > grey) {
+        (true, true) => {
+            let diff = (h1 - h2).abs() / turn;
+            diff.min(1.0 - diff)
+        }
+        (false, false) => 0.0,
+        _ => 10.0,
+    };
+    let hsv = |p: [f32; 4]| crate::colorprocs::rgb_to_hsv([p[0], p[1], p[2]]);
+    // LCH(ab):babl 的 `CIE LCH(ab)`,由線性 RGB 換成 D50 的 Lab 再轉極座標。
+    let lch = |p: [f32; 4]| {
+        let [l, a, b] = crate::nbhd::rgb_to_lab([p[0], p[1], p[2]].map(crate::fcomp::decode));
+        [l, a.hypot(b), b.atan2(a).to_degrees().rem_euclid(360.0)]
+    };
+    let max = if select_transparent {
+        d(3)
+    } else {
+        match criterion {
+            C::Composite => d(0).max(d(1)).max(d(2)),
+            C::Red => d(0),
+            C::Green => d(1),
+            C::Blue => d(2),
+            C::Alpha => d(3),
+            C::HsvHue => {
+                let (x, y) = (hsv(a), hsv(b));
+                hue(x[0], x[1], y[0], y[1], 1.0, f32::EPSILON)
+            }
+            C::HsvSaturation => (hsv(a)[1] - hsv(b)[1]).abs(),
+            C::HsvValue => (hsv(a)[2] - hsv(b)[2]).abs(),
+            C::LchLightness => (lch(a)[0] - lch(b)[0]).abs() / 100.0,
+            C::LchChroma => (lch(a)[1] - lch(b)[1]).abs() / 100.0,
+            C::LchHue => {
+                let (x, y) = (lch(a), lch(b));
+                // GIMP 的灰色門檻是 100 × EPSILON;這裡取 0.01,容許單精度矩陣換算讓灰色殘留的彩度。
+                hue(x[2], x[1], y[2], y[1], 360.0, 0.01)
+            }
+        }
+    };
     if antialias && threshold > 0.0 {
         let aa = 1.5 - (max / threshold);
         if aa <= 0.0 {
@@ -1421,6 +1463,23 @@ mod tests {
         WandOptions { threshold, antialias: false, ..WandOptions::default() }
     }
 
+    #[test]
+    fn each_select_criterion_compares_only_its_component() {
+        use SelectCriterion as C;
+        // `gimppickable-contiguous-region.cc` `pixel_difference`。
+        let hit = |a: [u8; 4], b: [u8; 4], c| pixel_difference(a, b, false, 15.0 / 255.0, false, c) == 1.0;
+        let (red, dark_red, green, grey) = ([200, 0, 0, 255], [100, 0, 0, 255], [0, 200, 0, 255], [128, 128, 128, 255]);
+        assert!(!hit(red, dark_red, C::Composite));
+        assert!(hit(red, dark_red, C::Green) && !hit(red, dark_red, C::Red));
+        assert!(hit(red, dark_red, C::HsvHue) && !hit(red, green, C::HsvHue));
+        assert!(hit(red, green, C::HsvValue) && hit(red, green, C::HsvSaturation));
+        // 沒有彩度的一邊:色相差異無限大;兩邊都是灰色:沒有差異。
+        assert!(!hit(red, grey, C::HsvHue) && !hit(red, grey, C::LchHue));
+        assert!(hit(grey, [250, 250, 250, 255], C::HsvHue) && hit(grey, [250, 250, 250, 255], C::LchHue));
+        assert!(hit(red, dark_red, C::LchHue) && !hit(red, dark_red, C::LchLightness) && !hit(red, dark_red, C::LchChroma));
+        assert!(hit(red, green, C::Alpha) && !hit(red, [200, 0, 0, 100], C::Alpha));
+    }
+
     fn wand_layer(l: &Layer, at: Point, o: &WandOptions) -> Option<Selection> {
         Selection::wand(SZ, &mut LayerPixels::new(l), l.offset, at, o)
     }
@@ -1577,21 +1636,21 @@ mod tests {
     fn pixel_difference_ignores_alpha_and_uses_the_largest_rgb_channel_difference() {
         let th = 15.0 / 255.0;
         // 只差 alpha(都不是透明):視為相同顏色。
-        assert_eq!(pixel_difference([200, 100, 50, 255], [200, 100, 50, 128], false, th, false), 1.0);
+        assert_eq!(pixel_difference([200, 100, 50, 255], [200, 100, 50, 128], false, th, false, SelectCriterion::Composite), 1.0);
         // 最大通道差恰好等於門檻 → 選;多 1 → 不選。
-        assert_eq!(pixel_difference([100, 100, 100, 255], [115, 100, 100, 255], false, th, false), 1.0);
-        assert_eq!(pixel_difference([100, 100, 100, 255], [116, 100, 100, 255], false, th, false), 0.0);
+        assert_eq!(pixel_difference([100, 100, 100, 255], [115, 100, 100, 255], false, th, false, SelectCriterion::Composite), 1.0);
+        assert_eq!(pixel_difference([100, 100, 100, 255], [116, 100, 100, 255], false, th, false, SelectCriterion::Composite), 0.0);
         // 候選像素完全透明 → 永遠不選(除非是選透明模式)。
-        assert_eq!(pixel_difference([0, 0, 0, 255], [0, 0, 0, 0], false, th, false), 0.0);
+        assert_eq!(pixel_difference([0, 0, 0, 255], [0, 0, 0, 0], false, th, false, SelectCriterion::Composite), 0.0);
         // 選透明模式:只比 alpha。
-        assert_eq!(pixel_difference([0, 0, 0, 0], [255, 255, 255, 0], false, th, true), 1.0);
-        assert_eq!(pixel_difference([0, 0, 0, 0], [255, 255, 255, 40], false, th, true), 0.0);
+        assert_eq!(pixel_difference([0, 0, 0, 0], [255, 255, 255, 0], false, th, true, SelectCriterion::Composite), 1.0);
+        assert_eq!(pixel_difference([0, 0, 0, 0], [255, 255, 255, 40], false, th, true, SelectCriterion::Composite), 0.0);
     }
 
     #[test]
     fn antialiased_difference_ramps_linearly_between_one_and_one_and_a_half_thresholds() {
         let th = 20.0 / 255.0;
-        let at = |d: u8| pixel_difference([100, 0, 0, 255], [100 + d, 0, 0, 255], true, th, false);
+        let at = |d: u8| pixel_difference([100, 0, 0, 255], [100 + d, 0, 0, 255], true, th, false, SelectCriterion::Composite);
         assert_eq!(at(0), 1.0);
         assert_eq!(at(20), 1.0, "up to the threshold: fully selected");
         assert!((at(25) - 0.5).abs() < 1e-5, "1.25x threshold is half selected, got {}", at(25));
@@ -1599,7 +1658,7 @@ mod tests {
         assert_eq!(at(30), 0.0, "1.5x threshold and beyond: not selected");
         assert_eq!(at(60), 0.0);
         // 門檻為 0 時抗鋸齒不生效,只選完全相同的顏色。
-        assert_eq!(pixel_difference([100, 0, 0, 255], [101, 0, 0, 255], true, 0.0, false), 0.0);
+        assert_eq!(pixel_difference([100, 0, 0, 255], [101, 0, 0, 255], true, 0.0, false, SelectCriterion::Composite), 0.0);
     }
 
     /// 在圖層上畫一個 100×100 的紅色方塊,背景透明,圖層左上角位移 (30, 20)。

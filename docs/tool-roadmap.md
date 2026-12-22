@@ -17,8 +17,8 @@
 | 矩形選取 | `gimprectangleselecttool.c` | ◐ | 拖曳與選項已有:抗鋸齒、羽化(先羽化新形狀再合併,同 `gimp_channel_select_rectangle`)、圓角(`gimp_channel_select_round_rect`,半徑上限為較短邊的一半)、從中心展開(`fixed-center`)。**擴充(GIMP 沒有,預設關)**:「Lock radius to view」讓圓角半徑以螢幕像素計(同畫筆的 lock-to-view),預覽框與選取用同一個換算。固定規則(`fixed-rule-active`、`fixed-rule`:比例 / 寬 / 高 / 大小,預設關)依 `gimp_tool_rectangle_apply_fixed_rule` 套用在拖曳上、不受影像範圍限制:比例讓太短的邊朝拖曳方向長大(從中心展開時對稱),寬或高固定並以按下的點為中心,大小固定且以指標為中心(點一下就放置)。大小規則共用寬高欄位(GIMP 另存 `desired-fixed-size-*`)。缺:位置與大小欄位(它們編輯的是 GIMP 放開後仍留著的矩形元件)、拖曳後可調整的控制點(GIMP 放開後矩形仍可編輯,Enter 才確認)、拖曳中用按鍵切換從中心展開、突顯與構圖參考線、自動縮小 | S–M |
 | 橢圓選取 | `gimpellipseselecttool.c` | ◐ | 同上(抗鋸齒、羽化、從中心展開已有;沒有圓角選項,與 GIMP 相同) | S |
 | 自由選取 | `gimpfreeselecttool.c`、`gimppolygonselecttool.c`、`gimptoolpolygon.c`、`gimpchannel-select.c` | ◐ | 引擎 `SelectionShape::Polygon`(`gimp_channel_select_polygon`:封閉、even-odd、抗鋸齒選項,羽化沿用 `Feathered`)。工具:點擊加頂點、拖曳畫手繪段(每個移動事件一個點,輕微晃動的點擊不留點)、在第一點附近放開或雙擊閉合(抓取半徑 6.5 螢幕像素)、點頂點可拖曳(相鄰手繪段以相似變換跟著動,閉合後也行)、Ctrl 以 15° 為單位限制、Backspace 刪最後一段或重新打開、Esc 取消、Enter 或在閉合形狀內雙擊確定;第一次按下的修飾鍵決定運算(Shift 加、Ctrl 減)。**未對齊**:GIMP 在閉合時與每次移動頂點後即時套用選取,這裡在確定、換工具時才套用一次(換工具時未閉合的形狀也會選);沒有滑鼠移動時的待定線段與狀態列提示(工具還收不到 hover);抗鋸齒是 15 條子掃描線加水平精確覆蓋,不是 cairo 的掃描轉換器,邊緣灰階可能差 1–2 級;頂點移動的相似變換未與 `fit_segment` 逐行比對。**不需要路徑模型** | M |
-| 模糊選取(魔術棒) | `gimpfuzzyselecttool.c`、`gimpregionselecttool.c` | ◐ | 引擎有 Composite 準則。按住拖曳調門檻已有(預覽在顯示解析度取樣,比一個螢幕像素細的線可能在預覽漏掉;縮小時距離以螢幕像素計)。缺:HSV/LCH/單通道準則、洪水填充優化(最壞 0.9 s)、可取消 | M |
-| 依顏色選取 | `gimpbycolorselecttool.c` | ◐ | 工具、選項與拖曳調門檻已有。缺:其他比較準則 | S |
+| 模糊選取(魔術棒) | `gimpfuzzyselecttool.c`、`gimpregionselecttool.c` | ◐ | 十一種比較準則(Select by)已有。按住拖曳調門檻已有(預覽在顯示解析度取樣,比一個螢幕像素細的線可能在預覽漏掉;縮小時距離以螢幕像素計)。缺:洪水填充優化(最壞 0.9 s)、可取消 | M |
+| 依顏色選取 | `gimpbycolorselecttool.c` | ◐ | 工具、選項、拖曳調門檻與比較準則已有 | — |
 | 智慧剪刀 | `gimpiscissorstool.c` | ✗ | 邊緣偵測成本圖 + 最短路徑 + 可編輯曲線,需路徑/曲線模型 | L |
 | 前景選取 | `gimpforegroundselecttool.c`、`gimpdrawable-foreground-extract.c` | ✗ | 影像摳圖演算法(SIOX / matting)+ 標記筆刷 UI | L |
 | 繪畫選取 | `gimppaintselecttool.c` | ✗ | GIMP 3 的新工具,需先讀其演算法 | L |

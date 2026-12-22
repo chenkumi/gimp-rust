@@ -12,7 +12,7 @@
 //! before this port (the user prefers it).
 
 use gimp_engine::extension::{ParamSpec, ParamType};
-use gimp_engine::command::WandOptions;
+use gimp_engine::command::{SelectCriterion, WandOptions};
 use gimp_engine::Value;
 
 use super::retouch_tool::Kind;
@@ -272,6 +272,16 @@ fn region_options() -> Vec<ToolOptionSpec> {
         spec("antialias", "Antialiasing", ParamType::Bool, Value::Bool(true), None, OptionWidget::Checkbox, g),
         spec("select_transparent", "Select transparent areas", ParamType::Bool, Value::Bool(true), None, OptionWidget::Checkbox, g),
         spec("sample_merged", "Sample merged", ParamType::Bool, Value::Bool(false), None, OptionWidget::Checkbox, g),
+        // `gimpregionselectoptions.c` `select-criterion`,預設 composite。
+        spec(
+            "select-criterion",
+            "Select by",
+            ParamType::String,
+            Value::String("composite".into()),
+            None,
+            OptionWidget::Choice(SELECT_CRITERIA.iter().map(|(v, l, _)| OptionChoice { value: Value::String((*v).into()), label: (*l).into() }).collect()),
+            g,
+        ),
         // GIMP `gimpselectionoptions.c`:預設關,半徑 0–100、預設 10。
         spec("feather", "Feather edges", ParamType::Bool, Value::Bool(false), None, OptionWidget::Checkbox, g),
         spec("feather-radius", "Radius", ParamType::Float, Value::Float(10.0), Some((0.0, 100.0)), OptionWidget::Slider, g),
@@ -364,6 +374,21 @@ pub fn by_color_select_options() -> Vec<ToolOptionSpec> {
     region_options()
 }
 
+/// The "Select by" choices: option value, label (GIMP's enum descriptions) and criterion.
+const SELECT_CRITERIA: [(&str, &str, SelectCriterion); 11] = [
+    ("composite", "Composite", SelectCriterion::Composite),
+    ("red", "Red", SelectCriterion::Red),
+    ("green", "Green", SelectCriterion::Green),
+    ("blue", "Blue", SelectCriterion::Blue),
+    ("hsv-hue", "HSV Hue", SelectCriterion::HsvHue),
+    ("hsv-saturation", "HSV Saturation", SelectCriterion::HsvSaturation),
+    ("hsv-value", "HSV Value", SelectCriterion::HsvValue),
+    ("lch-lightness", "LCh Lightness", SelectCriterion::LchLightness),
+    ("lch-chroma", "LCh Chroma", SelectCriterion::LchChroma),
+    ("lch-hue", "LCh Hue", SelectCriterion::LchHue),
+    ("alpha", "Alpha", SelectCriterion::Alpha),
+];
+
 /// The engine's wand options from the option values. `contiguous_when_unset` is the by-color tool's `false`.
 pub fn wand_options(o: &ToolOptions, contiguous_when_unset: bool) -> WandOptions {
     let d = WandOptions::default();
@@ -377,6 +402,10 @@ pub fn wand_options(o: &ToolOptions, contiguous_when_unset: bool) -> WandOptions
         feather_radius: match o.bool("feather") {
             Some(true) => o.float("feather-radius").map_or(10.0, |r| r as f32),
             _ => d.feather_radius,
+        },
+        criterion: match o.get("select-criterion") {
+            Some(Value::String(n)) => SELECT_CRITERIA.iter().find(|(v, ..)| v == n).map_or(d.criterion, |c| c.2),
+            _ => d.criterion,
         },
     }
 }

@@ -255,7 +255,7 @@ pub enum SelectionOp {
 ///
 /// 比較的是非預乘、非線性的 R'G'B' 通道(也就是儲存值 / 255),取三個通道差的最大值,**不含 alpha**。
 /// 完全透明的像素預設不選;起點本身完全透明且 `select_transparent` 為真時,改成只比 alpha。
-/// 目前只支援 GIMP 的「Composite」比對準則(HSV、LCH、單一通道尚未實作)。
+/// `criterion` 換成別的比對準則時只看那一個分量(見 [`SelectCriterion`])。
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct WandOptions {
     /// 0–255(GIMP 介面的單位),預設 15。
@@ -272,11 +272,30 @@ pub struct WandOptions {
     pub sample_merged: bool,
     /// 邊緣羽化半徑(像素;GIMP「Feather edges」的半徑,0–100),0 = 不羽化。預設 0。
     pub feather_radius: f32,
+    /// GIMP 的「Select by」。預設 Composite。
+    pub criterion: SelectCriterion,
+}
+
+/// 兩個顏色比什麼(`GimpSelectCriterion`)。差異值都換成 0..1 再與門檻比。
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum SelectCriterion {
+    #[default]
+    Composite,
+    Red,
+    Green,
+    Blue,
+    HsvHue,
+    HsvSaturation,
+    HsvValue,
+    LchLightness,
+    LchChroma,
+    LchHue,
+    Alpha,
 }
 
 impl Default for WandOptions {
     fn default() -> Self {
-        Self { threshold: 15.0, antialias: true, select_transparent: true, diagonal: false, contiguous: true, sample_merged: false, feather_radius: 0.0 }
+        Self { threshold: 15.0, antialias: true, select_transparent: true, diagonal: false, contiguous: true, sample_merged: false, feather_radius: 0.0, criterion: SelectCriterion::Composite }
     }
 }
 
