@@ -227,6 +227,16 @@ struct ConvertOpen(bool);
 #[derive(Clone, Default, PartialEq)]
 struct DisplayOpen(bool);
 
+/// The width of the right-hand panel column, which the user drags (`SIDE_W` at first).
+#[derive(Clone, PartialEq)]
+struct SideWidth(f32);
+
+impl Default for SideWidth {
+    fn default() -> Self {
+        Self(SIDE_W)
+    }
+}
+
 /// Colors > Curves: whether the dialog is open, and the curves being edited (kept between openings).
 #[derive(Clone, Default, PartialEq)]
 struct CurvesOpen(bool);
@@ -1587,6 +1597,7 @@ fn color_panel() -> impl IntoElement {
                             .bg(move || rgb(if model().tool_id.as_ref().is_some_and(|t| t.0 == color_picker::COLOR_PICKER) { BTN_ON() } else { BTN() }))
                             .text_color(rgb(TEXT()))
                             .on_press(|| set_tool(&ToolId::new(color_picker::COLOR_PICKER)))
+                            .tooltip(hint(|| "Color Picker".into()))
                             .child(icon("picker", 20.0))),
                 )
                 .child(value_field("", "%", move || (alpha() * 100.0).round() as f64, (0.0, 100.0), 100.0, move |v| {
@@ -2347,7 +2358,7 @@ fn layer_row(item: ReadSignal<LayerRow>, _index: ReadSignal<usize>) -> impl Into
         .child(when(is_group, move || {
             let id = item.get_untracked().id.0;
             button()
-                .accessibility_label("Expand or collapse the layer group")
+                .accessibility_label("Expand or collapse the layer group").tooltip(hint(|| "Expand or collapse the layer group".into()))
                 .flex_row()
                 .items_center()
                 .justify_center()
@@ -2927,12 +2938,12 @@ fn sample_point_row(item: ReadSignal<app_core::SamplePointRow>, index: ReadSigna
                 .gap(px(GAP))
                 .child(text(move || format!("{}   {}, {} px", index.get() + 1, item.get().x, item.get().y)).text_color(rgb(TEXT())).flex_1())
                 .child(native_dropdown(
-                    button().accessibility_label("Sample point mode").w(px(HIT)).h(px(FIELD_H)).flex_row().items_center().justify_center().bg(rgb(BTN())).child(icon("chevron", 16.0)),
+                    button().accessibility_label("Sample point mode").tooltip(hint(|| "Sample point mode".into())).w(px(HIT)).h(px(FIELD_H)).flex_row().items_center().justify_center().bg(rgb(BTN())).child(icon("chevron", 16.0)),
                     entries,
                 ))
                 .child(
                     button()
-                        .accessibility_label("Remove sample point")
+                        .accessibility_label("Remove sample point").tooltip(hint(|| "Remove sample point".into()))
                         .w(px(HIT))
                         .h(px(FIELD_H))
                         .flex_row()
@@ -2982,7 +2993,7 @@ fn images_section() -> impl IntoElement {
             )
             .child(
                 button()
-                    .accessibility_label("Close image")
+                    .accessibility_label("Close image").tooltip(hint(|| "Close image".into()))
                     .w(px(24.0))
                     .h(px(24.0))
                     .flex_row()
@@ -3084,7 +3095,7 @@ fn histogram_section() -> impl IntoElement {
                             use nsh_core::TouchPhase;
                             let Some(p) = e.points.iter().find(|p| p.changed).or(e.points.first()) else { return };
                             let bins = app_core::HISTOGRAM_BINS;
-                            let bin = ((p.location.x.0 / (SIDE_W - 2.0 * PAD) * bins as f32) as i64).clamp(0, bins as i64 - 1) as usize;
+                            let bin = ((p.location.x.0 / (global::<SideWidth>().get().0 - 2.0 * PAD) * bins as f32) as i64).clamp(0, bins as i64 - 1) as usize;
                             let v = global::<HistoView>().get();
                             let range = match (e.phase, v.range) {
                                 (TouchPhase::Start, _) => Some((bin, bin)),
@@ -3196,7 +3207,7 @@ fn channel_row(item: ReadSignal<app_core::ChannelRow>, _index: ReadSignal<usize>
         .bg(move || rgb(if item.get().active { BTN_ON() } else { PANEL() }))
         .child(
             button()
-                .accessibility_label("Channel visibility")
+                .accessibility_label("Channel visibility").tooltip(hint(|| "Channel visibility".into()))
                 .w(px(HIT))
                 .h(px(FIELD_H))
                 .flex_row()
@@ -3225,7 +3236,7 @@ fn channel_row(item: ReadSignal<app_core::ChannelRow>, _index: ReadSignal<usize>
                 .text_color(rgb(TEXT())),
         )
         .child(native_dropdown(
-            button().accessibility_label("Channel menu").w(px(HIT)).h(px(FIELD_H)).flex_row().items_center().justify_center().bg(rgb(BTN())).child(icon("chevron", 16.0)),
+            button().accessibility_label("Channel menu").tooltip(hint(|| "Channel menu".into())).w(px(HIT)).h(px(FIELD_H)).flex_row().items_center().justify_center().bg(rgb(BTN())).child(icon("chevron", 16.0)),
             entries,
         ))
 }
@@ -3256,7 +3267,7 @@ fn path_row(item: ReadSignal<app_core::PathRow>, _index: ReadSignal<usize>) -> i
         .bg(move || rgb(if item.get().active { BTN_ON() } else { PANEL() }))
         .child(
             button()
-                .accessibility_label("Path visibility")
+                .accessibility_label("Path visibility").tooltip(hint(|| "Path visibility".into()))
                 .w(px(HIT))
                 .h(px(FIELD_H))
                 .flex_row()
@@ -3285,7 +3296,7 @@ fn path_row(item: ReadSignal<app_core::PathRow>, _index: ReadSignal<usize>) -> i
                 .text_color(rgb(TEXT())),
         )
         .child(native_dropdown(
-            button().accessibility_label("Path menu").w(px(HIT)).h(px(FIELD_H)).flex_row().items_center().justify_center().bg(rgb(BTN())).child(icon("chevron", 16.0)),
+            button().accessibility_label("Path menu").tooltip(hint(|| "Path menu".into())).w(px(HIT)).h(px(FIELD_H)).flex_row().items_center().justify_center().bg(rgb(BTN())).child(icon("chevron", 16.0)),
             entries,
         ))
 }
@@ -3540,6 +3551,7 @@ fn doc_tab() -> impl IntoElement {
             .justify_center()
             .text_color(rgb(ON_ACCENT()))
             .on_press(move || close_tab(item.get_untracked().0))
+            .tooltip(hint(|| "Close image".into()))
             .child(icon("close", 16.0));
         // The current tab scrolls into view (a new or switched-to tab may be past the edge of the tab list).
         let me = element_ref();
@@ -5543,6 +5555,7 @@ pub fn App() -> impl IntoElement {
         rail = rail.child(button().size(px(HIT)).items_center().justify_center()
             .bg(|| rgb(if global::<Hand>().get().0 { BTN_ON() } else { PANEL() }))
             .text_color(rgb(TEXT())).child(icon("hand", ICON))
+            .tooltip(hint(|| "Pan".into()))
             .on_press(|| {
                 global::<Drag>().set(Drag(None));
                 let hand = !global::<Hand>().get().0;
@@ -5556,7 +5569,7 @@ pub fn App() -> impl IntoElement {
 
         let side = view()
             .flex_col()
-            .w(px(SIDE_W))
+            .size_full()
             .bg(rgb(PANEL()))
             .child(when(|| global::<Chrome>().get().tool_options, {
                 let labels = labels.clone();
@@ -5696,7 +5709,7 @@ pub fn App() -> impl IntoElement {
                 || {
                     // The corner holds the Quick Mask toggle (GIMP puts it at the bottom left; Shift+Q does the same).
                     let toggle = button()
-                        .accessibility_label("Quick Mask")
+                        .accessibility_label("Quick Mask").tooltip(hint(|| "Quick Mask".into()))
                         .w(px(RULER))
                         .h(px(RULER))
                         .flex_row()
@@ -5730,18 +5743,30 @@ pub fn App() -> impl IntoElement {
                     .flex_1()
                     .flex_row()
                     .child(when(|| docks_shown() && global::<Chrome>().get().toolbox, move || view().flex_row().child(rail.clone()).child(view().w(px(1.0)).bg(rgb(BORDER())))))
+                    // The right-hand column is NSH's `resizable`: its handle is the hairline and is dragged to widen it.
                     .child(
-                        view()
+                        nsh_base::h_resizable()
                             .flex_1()
-                            .flex_col()
-                            .child(doc_tab())
-                            // The rulers and the canvas belong to a document's tab: without one there is no such block.
-                            .child(when(|| !no_document(), move || document.clone())),
-                    )
-                    .child(when(
-                        || docks_shown() && { let c = global::<Chrome>().get(); c.tool_options || c.layers || c.histogram || c.undo_history || c.navigation || c.images || c.pointer || c.sample_points || c.selection_editor || c.gradients || c.palettes || c.patterns || c.fonts },
-                        move || view().flex_row().child(view().w(px(1.0)).bg(rgb(BORDER()))).child(side.clone()),
-                    )),
+                            .handle_style(|s| s.bg(rgb(BORDER())))
+                            .child(nsh_base::resizable_panel().child(
+                                view()
+                                    .size_full()
+                                    .flex_col()
+                                    .child(doc_tab())
+                                    // The rulers and the canvas belong to a document's tab: without one there is no such block.
+                                    .child(when(|| !no_document(), move || document.clone())),
+                            ))
+                            .child(when(
+                                || docks_shown() && { let c = global::<Chrome>().get(); c.tool_options || c.layers || c.histogram || c.undo_history || c.navigation || c.images || c.pointer || c.sample_points || c.selection_editor || c.gradients || c.palettes || c.patterns || c.fonts },
+                                move || {
+                                    nsh_base::resizable_panel()
+                                        .size(px(global::<SideWidth>().get_untracked().0))
+                                        .size_range(px(SIDE_MIN_W)..px(SIDE_MAX_W))
+                                        .on_resize(|w: &Points| global::<SideWidth>().set(SideWidth(w.0)))
+                                        .child(side.clone())
+                                },
+                            )),
+                    ),
             )
             .child(when(|| global::<Chrome>().get().statusbar, || view().flex_col().child(hairline()).child(status_bar())))
             .child(close_dialog())

@@ -69,6 +69,9 @@ pub const TAB_H: f32 = 36.0;
 pub const STATUS_H: f32 = 32.0;
 pub const RAIL_W: f32 = 56.0;
 pub const SIDE_W: f32 = 320.0;
+/// 右側欄可拖曳的寬度範圍。
+pub const SIDE_MIN_W: f32 = 240.0;
+pub const SIDE_MAX_W: f32 = 560.0;
 /// 工具列與屬性列上的圖示按鈕邊長。
 pub const HIT: f32 = 40.0;
 pub const ICON: f32 = 22.0;

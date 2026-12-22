@@ -18,7 +18,7 @@
 
 ## 3. 原生(`nsh_base`)元件盤點
 
-已用:`progress`(狀態列的背景工作)、`tooltip`(左側工具列按鈕,顯示工具名稱;其他圖示按鈕尚未加)、`button`、`toggle`、`radio` / `radio_group`、`select`、`menu` / `menu_item` / `menu_separator` / `submenu`、`tabs` / `tab`、`dialog`、
+已用:`progress`(狀態列的背景工作)、`tooltip`(工具列、顏色選取、平移、關閉、顯示/隱藏、選單與 Quick Mask 等圖示按鈕)、`resizable`(右側欄寬度 240–560 可拖曳,預設 320)、`button`、`toggle`、`radio` / `radio_group`、`select`、`menu` / `menu_item` / `menu_separator` / `submenu`、`tabs` / `tab`、`dialog`、
 `slider`、`number_input`、`color_picker` / `color_area` / `color_slider` / `color_field`、`popover`、`scroll`。
 
 可以套用但目前是自己組的:
@@ -26,7 +26,6 @@
 | 元件 | 現況 | 套用後的好處 |
 |---|---|---|
 | `switch` / `checkbox` | 布林選項用 `toggle_chip`(像按鈕的開關) | 對話框裡的勾選項目語意更清楚;工具選項維持 chip 較緊湊,可不換 |
-| `resizable` / `split_view` | 右側面板固定 `SIDE_W` = 320 | 面板寬度可拖曳調整 |
 | `toolbar` | 左側工具列自己排 | 方向鍵在工具間移動(roving focus) |
 | `status_line` | 狀態列自己排 | 與選單列同一套鍵盤與角色 |
 | `tree` / `listbox` | 圖層、漸層列等用 `each` + 自己的列 | 鍵盤上下選取與多選語意 |
