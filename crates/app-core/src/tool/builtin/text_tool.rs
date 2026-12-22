@@ -9,7 +9,7 @@
 //!
 //! Dragging a rectangle instead of clicking makes a fixed text box (`gimp_text_tool_button_release`: a click, or a rectangle
 //! under `MIN_DRAG_SIZE` = 3 screen pixels, is a dynamic box); the text wraps at its width. The Outline options are
-//! `outline`, `outline-width`, `outline-direction`, `outline-join-style`, `outline-foreground` (as `outline-color`), `outline-miter-limit` and `outline-antialias` of `gimptextoptions.c`.
+//! `outline`, `outline-width`, `outline-direction`, `outline-join-style`, `outline-foreground` (as `outline-color`), `outline-miter-limit`, `outline-antialias`, `outline-cap-style`, `outline-dash-preset` (GIMP's dash presets; no custom pattern) and `outline-dash-offset` of `gimptextoptions.c`.
 //!
 //! The bottom-right corner of the active fixed box can be dragged to resize it (the box handles of `gimptexttool.c`, corner only).
 //!
@@ -19,7 +19,7 @@
 //! tool options; no indentation option, hinting, outline
 //! cap / dash / pattern options; the outline colour is picked from the palette or the foreground colour, not freely; no text along a path.
 
-use gimp_engine::{Command, Point, Rgba, TextJoin, TextJustify, TextOutline, TextOutlineDirection, TextOutlineMode, TextParams, Value};
+use gimp_engine::{Command, Point, Rgba, TextCap, TextDash, TextJoin, TextJustify, TextOutline, TextOutlineDirection, TextOutlineMode, TextParams, Value};
 
 use crate::tool::{
     Action, ControlAction, ControlReason, CursorHint, Key, KeyEvent, Mods, Overlay, OverlayShape, OverlayStyle, PointerEvent, PointerPhase, ReleaseKind, Shortcut,
@@ -77,6 +77,24 @@ pub fn params_from(options: &ToolOptions, text: String, font: &str, color: Rgba)
         },
         miter_limit: options.float("outline-miter-limit").unwrap_or(2.0) as f32,
         antialias: options.bool("outline-antialias").unwrap_or(true),
+        cap: match name("outline-cap-style").as_str() {
+            "round" => TextCap::Round,
+            "square" => TextCap::Square,
+            _ => TextCap::Butt,
+        },
+        dash: match name("outline-dash-preset").as_str() {
+            "long-dash" => TextDash::LongDash,
+            "medium-dash" => TextDash::MediumDash,
+            "short-dash" => TextDash::ShortDash,
+            "sparse-dots" => TextDash::SparseDots,
+            "normal-dots" => TextDash::NormalDots,
+            "dense-dots" => TextDash::DenseDots,
+            "stipples" => TextDash::Stipples,
+            "dash-dot" => TextDash::DashDot,
+            "dash-dot-dot" => TextDash::DashDotDot,
+            _ => TextDash::Line,
+        },
+        dash_offset: options.float("outline-dash-offset").unwrap_or(0.0) as f32,
         ..Default::default()
     };
     TextParams {

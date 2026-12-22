@@ -75,6 +75,49 @@ pub enum TextJoin {
     Bevel,
 }
 
+/// 外框的線頭(`GimpCapStyle`),只在有虛線時看得到(字形輪廓是封閉的)。
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum TextCap {
+    #[default]
+    Butt,
+    Round,
+    Square,
+}
+
+/// 外框的虛線預設(`GimpDashPreset`,`gimpdashpattern.c`);`Line` 是實線。GIMP 還有自訂樣式,這裡沒有。
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum TextDash {
+    #[default]
+    Line,
+    LongDash,
+    MediumDash,
+    ShortDash,
+    SparseDots,
+    NormalDots,
+    DenseDots,
+    Stipples,
+    DashDot,
+    DashDotDot,
+}
+
+impl TextDash {
+    /// 樣式的「線 / 空」長度(線寬的倍數),`gimp_dash_pattern_new_from_preset`。
+    pub fn pattern(self) -> Vec<f32> {
+        match self {
+            Self::Line => vec![],
+            Self::LongDash => vec![9.0, 3.0],
+            Self::MediumDash => vec![6.0, 6.0],
+            Self::ShortDash => vec![3.0, 9.0],
+            Self::SparseDots => [1.0, 5.0].repeat(2),
+            Self::NormalDots => [1.0, 3.0].repeat(3),
+            Self::DenseDots => vec![1.0; 12],
+            Self::Stipples => vec![0.5; 24],
+            Self::DashDot => vec![7.0, 2.0, 1.0, 2.0],
+            Self::DashDotDot => vec![7.0, 1.0, 1.0, 1.0, 1.0, 1.0],
+        }
+    }
+}
+
 /// 文字的外框(`GimpText` 的 `outline*`)。預設值取自 `gimptext.c`:寬 4 px、外側、灰色、斜接(上限 2)。
 /// 寬度是離字形邊緣的距離(GIMP 以 2 倍寬度描線再裁切)。
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -87,6 +130,10 @@ pub struct TextOutline {
     pub miter_limit: f32,
     /// `outline-antialias`(預設開)。
     pub antialias: bool,
+    pub cap: TextCap,
+    pub dash: TextDash,
+    /// `outline-dash-offset`:虛線樣式起點的位移(線寬的倍數)。
+    pub dash_offset: f32,
 }
 
 impl Default for TextOutline {
@@ -99,6 +146,9 @@ impl Default for TextOutline {
             join: TextJoin::Miter,
             miter_limit: 2.0,
             antialias: true,
+            cap: TextCap::Butt,
+            dash: TextDash::Line,
+            dash_offset: 0.0,
         }
     }
 }

@@ -154,6 +154,17 @@ pub fn text_options() -> Vec<ToolOptionSpec> {
         spec("outline-color", "Color", ParamType::Color, Value::Color(gimp_engine::TextOutline::default().color), None, OptionWidget::ColorPicker, "Outline"),
         spec("outline-miter-limit", "Miter limit", ParamType::Float, Value::Float(2.0), Some((0.0, 100.0)), OptionWidget::Slider, "Outline"),
         spec("outline-antialias", "Antialiasing", ParamType::Bool, Value::Bool(true), None, OptionWidget::Checkbox, "Outline"),
+        spec("outline-cap-style", "Cap style", ParamType::String, Value::String("butt".into()), None, choice(&[("butt", "Butt"), ("round", "Round"), ("square", "Square")]), "Outline"),
+        spec(
+            "outline-dash-preset",
+            "Dash preset",
+            ParamType::String,
+            Value::String("line".into()),
+            None,
+            choice(&[("line", "Line"), ("long-dash", "Long dashes"), ("medium-dash", "Medium dashes"), ("short-dash", "Short dashes"), ("sparse-dots", "Sparse dots"), ("normal-dots", "Normal dots"), ("dense-dots", "Dense dots"), ("stipples", "Stipples"), ("dash-dot", "Dash, dot"), ("dash-dot-dot", "Dash, dot, dot")]),
+            "Outline",
+        ),
+        spec("outline-dash-offset", "Dash offset", ParamType::Float, Value::Float(0.0), Some((0.0, 20.0)), OptionWidget::Slider, "Outline"),
     ]
 }
 

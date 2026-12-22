@@ -15,7 +15,7 @@
 //! 未對齊:字距調整(`kerning`)、提示、語言、文字方向、文字框(`box-*`)、外框(`outline*`)、變形矩陣與偏移不影響排版;
 //! 它們原樣存在 `extra`,存檔時寫回,所以經過這裡不會遺失。GIMP 開檔後文字圖層的像素沿用檔案裡的,改文字時才用這裡的字型重排。
 
-use gimp_engine::{Rgba, TextJoin, TextJustify, TextOutlineDirection, TextOutlineMode, TextParams};
+use gimp_engine::{Rgba, TextCap, TextDash, TextJoin, TextJustify, TextOutlineDirection, TextOutlineMode, TextParams};
 
 #[derive(Debug, PartialEq)]
 enum Node {
@@ -159,6 +159,16 @@ pub(crate) fn to_config(t: &TextParams) -> String {
     }
     if o.antialias != d.antialias {
         s.push_str(&format!("(outline-antialias {})\n", if o.antialias { "yes" } else { "no" }));
+    }
+    if o.cap != d.cap {
+        s.push_str(&format!("(outline-cap-style {})\n", if o.cap == TextCap::Round { "round" } else { "square" }));
+    }
+    if o.dash != d.dash {
+        let p = o.dash.pattern();
+        s.push_str(&format!("(outline-dash-info {}{})\n", p.len(), p.iter().map(|v| format!(" {}", *v as f64)).collect::<String>()));
+    }
+    if o.dash_offset != d.dash_offset {
+        s.push_str(&format!("(outline-dash-offset {})\n", o.dash_offset as f64));
     }
     if o.color != d.color {
         s.push_str(&format!("(outline-foreground (color-rgba {} {} {} {}))\n", o.color.r as f64, o.color.g as f64, o.color.b as f64, o.color.a as f64));
@@ -368,6 +378,26 @@ pub(crate) fn from_config(data: &[u8], dpi_y: f32) -> Option<TextParams> {
                 Some("bevel") => t.outline.join = TextJoin::Bevel,
                 _ => keep(&mut t.extra, items),
             },
+            "outline-cap-style" => match value.and_then(atom) {
+                Some("butt") => {}
+                Some("round") => t.outline.cap = TextCap::Round,
+                Some("square") => t.outline.cap = TextCap::Square,
+                _ => keep(&mut t.extra, items),
+            },
+            // `(outline-dash-info 個數 長度…)`:是預設樣式之一才認得,自訂樣式原樣留著。
+            "outline-dash-info" => {
+                let v: Vec<f32> = items[1..].iter().filter_map(number).map(|v| v as f32).collect();
+                let all = [TextDash::LongDash, TextDash::MediumDash, TextDash::ShortDash, TextDash::SparseDots, TextDash::NormalDots, TextDash::DenseDots, TextDash::Stipples, TextDash::DashDot, TextDash::DashDotDot];
+                match v.split_first() {
+                    Some((_, p)) if p.is_empty() => {}
+                    Some((_, p)) => match all.into_iter().find(|d| d.pattern() == p) {
+                        Some(d) => t.outline.dash = d,
+                        None => keep(&mut t.extra, items),
+                    },
+                    None => {}
+                }
+            }
+            "outline-dash-offset" => t.outline.dash_offset = value.and_then(number).unwrap_or(0.0) as f32,
             "outline-antialias" => t.outline.antialias = value.and_then(atom) != Some("no"),
             "outline-miter-limit" => t.outline.miter_limit = value.and_then(number).unwrap_or(2.0) as f32,
             "outline-foreground" => match color(&items) {
@@ -486,6 +516,23 @@ mod tests {
         let lin: String = half.iter().map(|&b| if b.is_ascii_alphabetic() { (b as char).to_string() } else { format!("\\{b:o}") }).collect();
         let l = from_config(format!("(text \"a\")\n(color (color \"RGBA float\" 16 \"{lin}\" 0))\n").as_bytes(), 72.0).unwrap();
         assert!((l.color.r - 0.735).abs() < 0.001, "{}", l.color.r);
+    }
+
+    #[test]
+    fn the_outline_cap_dash_preset_and_offset_survive_a_round_trip_and_a_custom_pattern_is_kept() {
+        let mut t = TextParams { text: "a".into(), ..Default::default() };
+        t.outline.mode = TextOutlineMode::StrokeOnly;
+        t.outline.cap = TextCap::Round;
+        t.outline.dash = TextDash::DashDot;
+        t.outline.dash_offset = 1.5;
+        let s = to_config(&t);
+        assert!(s.contains("(outline-dash-info 4 7 2 1 2)"), "{s}");
+        let back = from_config(s.as_bytes(), 72.0).unwrap();
+        assert_eq!((back.outline.cap, back.outline.dash, back.outline.dash_offset), (TextCap::Round, TextDash::DashDot, 1.5));
+        // 不是預設樣式的圖樣引擎不認得,原樣留在 `extra`。
+        let custom = from_config(b"(text \"a\")\n(outline-dash-info 2 5.0 5.0)\n", 72.0).unwrap();
+        assert_eq!(custom.outline.dash, TextDash::Line);
+        assert!(custom.extra.contains("outline-dash-info"));
     }
 
     #[test]

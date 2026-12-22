@@ -13,7 +13,7 @@
 //!
 //! 未對齊:沒有字距調整(kerning,GIMP 預設也是關)、連字與複雜文字的塑形、雙向文字與直排、微調(hinting);Pango 的
 //! 其他標記(`tt`、`span` 的字型家族、背景色、透明度、字距等)當作沒有;斷行規則只是 UAX #14 的近似(不處理禁則);
-//! 外框的端點樣式、虛線與圖樣填色不畫(原樣留在 `extra`);底線與刪除線一律用文字顏色;
+//! 外框的自訂虛線與圖樣填色不畫(虛線只有 GIMP 的預設樣式,原樣留在 `extra`);虛線從各輪廓的第一個點起算,GIMP 是從 cairo 路徑的起點,字形輪廓的起點與字型引擎有關,所以樣式的相位可能和 GIMP 不同;底線與刪除線一律用文字顏色;
 //! 對齊與外框的位置沒有逐像素對照過 Pango;字型找不到時換成系統的 sans-serif,再不行就報錯。
 //! 改了文字圖層的像素(畫筆、濾鏡等)之後,圖層仍標著文字;下一次 `SetText` 會把像素重畫掉。
 //! XCF:文字參數存成 GIMP 的 `gimp-text-layer` parasite(格式與未保留的部分見 `gimptext.rs`),GIMP 開啟後仍可編輯;
@@ -21,7 +21,7 @@
 
 use std::sync::OnceLock;
 
-use gimp_engine::{EngineError, Result, Rgba, Size, TextJoin, TextJustify, TextOutlineDirection, TextOutlineMode, TextParams};
+use gimp_engine::{EngineError, Result, Rgba, Size, TextCap, TextJoin, TextJustify, TextOutline, TextOutlineDirection, TextOutlineMode, TextParams};
 use skrifa::instance::{LocationRef, Size as FontSize};
 use skrifa::outline::{DrawSettings, OutlinePen};
 use skrifa::{FontRef, GlyphId, MetadataProvider};
@@ -624,10 +624,12 @@ fn add_polygon(acc: &mut Accum, mut p: Vec<(f32, f32)>) {
 }
 
 /// 沿輪廓描線:寬 `2 * half`(`half` 是離邊緣的距離),轉角依 `join`。每一段是一個矩形,每個轉角補一個多邊形
-/// (`gimptextlayer.c` 以 cairo 描 `2 * outline_width` 的線)。
-fn stroke_accum(w: usize, h: usize, contours: &Contours, half: f32, join: TextJoin, miter_limit: f32) -> Accum {
+/// (`gimptextlayer.c` 以 cairo 描 `2 * outline_width` 的線)。有虛線時先把輪廓切成一段段開放的線,線頭依 `cap`
+/// (`gimp_text_layer_set_dash_info`:樣式長度是 `max(outline_width, 1)` 的倍數,`outline-dash-offset` 同樣乘上它)。
+fn stroke_accum(w: usize, h: usize, contours: &Contours, o: &TextOutline) -> Accum {
     let mut acc = Accum::new(w, h);
-    let normal = |d: (f32, f32)| (-d.1, d.0);
+    let unit = o.width.max(1.0);
+    let pattern: Vec<f32> = o.dash.pattern().iter().map(|d| d * unit).collect();
     for c in contours {
         // 去掉重複點。
         let mut pts: Vec<(f32, f32)> = Vec::with_capacity(c.len());
@@ -639,59 +641,138 @@ fn stroke_accum(w: usize, h: usize, contours: &Contours, half: f32, join: TextJo
         if pts.len() > 1 && pts[0] == *pts.last().expect("non-empty") {
             pts.pop();
         }
-        let n = pts.len();
-        if n < 2 {
+        if pts.len() < 2 {
             continue;
         }
-        let dir = |i: usize| {
-            let (a, b) = (pts[i], pts[(i + 1) % n]);
-            let l = ((b.0 - a.0).powi(2) + (b.1 - a.1).powi(2)).sqrt().max(1e-9);
-            ((b.0 - a.0) / l, (b.1 - a.1) / l)
-        };
-        for i in 0..n {
-            let (a, b, d) = (pts[i], pts[(i + 1) % n], dir(i));
-            let nm = normal(d);
-            let off = |p: (f32, f32), s: f32| (p.0 + nm.0 * half * s, p.1 + nm.1 * half * s);
-            add_polygon(&mut acc, vec![off(a, 1.0), off(b, 1.0), off(b, -1.0), off(a, -1.0)]);
-            // 轉角:在 `b` 接上下一段。
-            let d1 = dir((i + 1) % n);
-            let cross = d.0 * d1.1 - d.1 * d1.0;
-            let dot = d.0 * d1.0 + d.1 * d1.1;
-            if cross.abs() < 1e-5 && dot > 0.0 {
-                continue;
-            }
-            // 轉向的另一側是外側。
-            let side = if cross > 0.0 { -1.0 } else { 1.0 };
-            let (n0, n1) = (normal(d), normal(d1));
-            let p0 = (b.0 + n0.0 * half * side, b.1 + n0.1 * half * side);
-            let p1 = (b.0 + n1.0 * half * side, b.1 + n1.1 * half * side);
-            match join {
-                TextJoin::Round => {
-                    let steps = 12;
-                    let circle: Vec<(f32, f32)> = (0..steps)
-                        .map(|k| {
-                            let t = k as f32 / steps as f32 * std::f32::consts::TAU;
-                            (b.0 + half * t.cos(), b.1 + half * t.sin())
-                        })
-                        .collect();
-                    add_polygon(&mut acc, circle);
-                }
-                TextJoin::Miter | TextJoin::Bevel => {
-                    let mut poly = vec![b, p0, p1];
-                    // 斜接:尖角長度比不超過上限才補尖角,否則削平(cairo 的 miter limit)。
-                    let cos_half = ((1.0 + dot) / 2.0).max(0.0).sqrt();
-                    if join == TextJoin::Miter && cos_half > 1e-6 && 1.0 / cos_half <= miter_limit {
-                        let (u0, u1) = ((p0.0 - b.0) / half, (p0.1 - b.1) / half);
-                        let (v0, v1) = ((p1.0 - b.0) / half, (p1.1 - b.1) / half);
-                        let k = half / (1.0 + u0 * v0 + u1 * v1);
-                        poly = vec![b, p0, (b.0 + (u0 + v0) * k, b.1 + (u1 + v1) * k), p1];
-                    }
-                    add_polygon(&mut acc, poly);
-                }
+        if pattern.len() < 2 {
+            stroke_path(&mut acc, &pts, true, o);
+        } else {
+            for piece in dash_path(&pts, &pattern, o.dash_offset * unit) {
+                stroke_path(&mut acc, &piece, false, o);
             }
         }
     }
     acc
+}
+
+/// 把封閉的折線 `pts` 依虛線樣式切成開放的線段(樣式從起點開始,`offset` 是先跳過的長度;cairo 的 `cairo_set_dash`)。
+fn dash_path(pts: &[(f32, f32)], pattern: &[f32], offset: f32) -> Vec<Vec<(f32, f32)>> {
+    let total: f32 = pattern.iter().sum();
+    if total <= 1e-6 {
+        return vec![];
+    }
+    // 起點落在樣式的哪一格、該格還剩多少。
+    let mut at = offset.rem_euclid(total);
+    let mut idx = 0;
+    while at >= pattern[idx] {
+        at -= pattern[idx];
+        idx = (idx + 1) % pattern.len();
+    }
+    let mut left = pattern[idx] - at;
+    let mut pieces = Vec::new();
+    let mut cur: Vec<(f32, f32)> = if idx % 2 == 0 { vec![pts[0]] } else { vec![] };
+    let n = pts.len();
+    for i in 0..n {
+        let (a, b) = (pts[i], pts[(i + 1) % n]);
+        let len = ((b.0 - a.0).powi(2) + (b.1 - a.1).powi(2)).sqrt();
+        let mut pos = 0.0;
+        while len - pos > left {
+            pos += left;
+            let t = pos / len;
+            let p = (a.0 + (b.0 - a.0) * t, a.1 + (b.1 - a.1) * t);
+            if idx % 2 == 0 {
+                cur.push(p);
+                pieces.push(std::mem::take(&mut cur));
+            } else {
+                cur = vec![p];
+            }
+            idx = (idx + 1) % pattern.len();
+            left = pattern[idx];
+        }
+        left -= len - pos;
+        if idx % 2 == 0 {
+            cur.push(b);
+        }
+    }
+    if cur.len() > 1 {
+        pieces.push(cur);
+    }
+    // 長度為 0 的線(點)也畫:cairo 在圓或方頭時畫出一個點。
+    pieces
+}
+
+/// 描一條折線:封閉的每個轉角補 `join`;開放的兩端補 `cap`。
+fn stroke_path(acc: &mut Accum, pts: &[(f32, f32)], closed: bool, o: &TextOutline) {
+    let (half, join, miter_limit) = (o.width, o.join, o.miter_limit);
+    let normal = |d: (f32, f32)| (-d.1, d.0);
+    let n = pts.len();
+    let segs = if closed { n } else { n - 1 };
+    let dir = |i: usize| {
+        let (a, b) = (pts[i], pts[(i + 1) % n]);
+        let l = ((b.0 - a.0).powi(2) + (b.1 - a.1).powi(2)).sqrt().max(1e-9);
+        ((b.0 - a.0) / l, (b.1 - a.1) / l)
+    };
+    for i in 0..segs {
+        let (a, b, d) = (pts[i], pts[(i + 1) % n], dir(i));
+        let nm = normal(d);
+        let off = |p: (f32, f32), s: f32| (p.0 + nm.0 * half * s, p.1 + nm.1 * half * s);
+        add_polygon(acc, vec![off(a, 1.0), off(b, 1.0), off(b, -1.0), off(a, -1.0)]);
+        // 轉角:在 `b` 接上下一段(開放的線最後一段沒有下一段)。
+        if !closed && i + 1 == segs {
+            continue;
+        }
+        let d1 = dir((i + 1) % n);
+        let cross = d.0 * d1.1 - d.1 * d1.0;
+        let dot = d.0 * d1.0 + d.1 * d1.1;
+        if cross.abs() < 1e-5 && dot > 0.0 {
+            continue;
+        }
+        // 轉向的另一側是外側。
+        let side = if cross > 0.0 { -1.0 } else { 1.0 };
+        let (n0, n1) = (normal(d), normal(d1));
+        let p0 = (b.0 + n0.0 * half * side, b.1 + n0.1 * half * side);
+        let p1 = (b.0 + n1.0 * half * side, b.1 + n1.1 * half * side);
+        match join {
+            TextJoin::Round => add_polygon(acc, circle_at(b, half)),
+            TextJoin::Miter | TextJoin::Bevel => {
+                let mut poly = vec![b, p0, p1];
+                // 斜接:尖角長度比不超過上限才補尖角,否則削平(cairo 的 miter limit)。
+                let cos_half = ((1.0 + dot) / 2.0).max(0.0).sqrt();
+                if join == TextJoin::Miter && cos_half > 1e-6 && 1.0 / cos_half <= miter_limit {
+                    let (u0, u1) = ((p0.0 - b.0) / half, (p0.1 - b.1) / half);
+                    let (v0, v1) = ((p1.0 - b.0) / half, (p1.1 - b.1) / half);
+                    let k = half / (1.0 + u0 * v0 + u1 * v1);
+                    poly = vec![b, p0, (b.0 + (u0 + v0) * k, b.1 + (u1 + v1) * k), p1];
+                }
+                add_polygon(acc, poly);
+            }
+        }
+    }
+    if !closed {
+        for (end, d) in [(pts[0], {
+            let d = dir(0);
+            (-d.0, -d.1)
+        }), (pts[n - 1], dir(n - 2))] {
+            match o.cap {
+                TextCap::Butt => {}
+                TextCap::Round => add_polygon(acc, circle_at(end, half)),
+                TextCap::Square => {
+                    let nm = normal(d);
+                    let q = |s: f32, t: f32| (end.0 + d.0 * half * t + nm.0 * half * s, end.1 + d.1 * half * t + nm.1 * half * s);
+                    add_polygon(acc, vec![q(1.0, 0.0), q(1.0, 1.0), q(-1.0, 1.0), q(-1.0, 0.0)]);
+                }
+            }
+        }
+    }
+}
+
+fn circle_at(c: (f32, f32), r: f32) -> Vec<(f32, f32)> {
+    (0..12)
+        .map(|k| {
+            let t = k as f32 / 12.0 * std::f32::consts::TAU;
+            (c.0 + r * t.cos(), c.1 + r * t.sin())
+        })
+        .collect()
 }
 
 /// 兩個覆蓋率的聯集。
@@ -771,7 +852,7 @@ pub fn render(params: &TextParams) -> Result<Rendered> {
             return Ok(Rendered { size: Size { w: lay.size.0, h: lay.size.1 }, planes: fills });
         }
         let all: Contours = groups.iter().flat_map(|g| g.2.iter().cloned()).chain(deco.iter().cloned()).collect();
-        let stroke = stroke_accum(w, h, &all, o.width, o.join, o.miter_limit).coverage(o.antialias);
+        let stroke = stroke_accum(w, h, &all, o).coverage(o.antialias);
         let ink = fills.iter().skip(1).fold(fills[0].coverage.clone(), |a, p| union(&a, &p.coverage));
         let mul = |s: &[u8], f: &dyn Fn(u8) -> u32| -> Vec<u8> { s.iter().zip(&ink).map(|(&s, &i)| (s as u32 * f(i) / 255) as u8).collect() };
         let color = Rgba { a: 1.0, ..o.color };
@@ -1081,5 +1162,55 @@ mod outline_antialias_tests {
         let hard = TextParams { outline: TextOutline { antialias: false, ..soft.outline.clone() }, ..base };
         let partial = |p: &TextParams| render(p).unwrap().planes[0].coverage.iter().filter(|&&c| c != 0 && c != 255).count();
         assert!(partial(&soft) > 0 && partial(&hard) == 0);
+    }
+}
+
+#[cfg(test)]
+mod outline_dash_tests {
+    use super::*;
+    use gimp_engine::{TextCap, TextDash, TextOutline};
+
+    fn near(a: (f32, f32), b: (f32, f32)) -> bool {
+        (a.0 - b.0).abs() < 1e-3 && (a.1 - b.1).abs() < 1e-3
+    }
+
+    const SQUARE: [(f32, f32); 4] = [(0.0, 0.0), (100.0, 0.0), (100.0, 100.0), (0.0, 100.0)];
+
+    #[test]
+    fn the_pattern_starts_at_the_first_point_and_the_offset_skips_into_it() {
+        // 周長 400,樣式 30 線 / 10 空:每 40 一組,共 10 組;起點是線的開頭。
+        let p = dash_path(&SQUARE, &[30.0, 10.0], 0.0);
+        assert_eq!(p.len(), 10);
+        assert_eq!(p[0][0], (0.0, 0.0));
+        assert!(near(*p[0].last().unwrap(), (30.0, 0.0)));
+        // 位移 5:第一段只剩 25。
+        let q = dash_path(&SQUARE, &[30.0, 10.0], 5.0);
+        assert!(near(*q[0].last().unwrap(), (25.0, 0.0)));
+        // 位移落在空白裡(35):第一段從 5 之後的位置開始,即 (5, 0) 起 30。
+        let r = dash_path(&SQUARE, &[30.0, 10.0], 35.0);
+        assert!(near(r[0][0], (5.0, 0.0)));
+    }
+
+    #[test]
+    fn a_dash_goes_around_a_corner_in_one_piece() {
+        let p = dash_path(&SQUARE, &[60.0, 40.0], 0.0);
+        // 第一段 0..60;第二段從 100 起,正好是第一個轉角。
+        assert!(near(p[1][0], (100.0, 0.0)));
+        // 線 150:0..150 經過轉角 (100,0),終點在 (100,50)。
+        let long = dash_path(&SQUARE, &[150.0, 50.0], 0.0);
+        assert!(long[0].contains(&(100.0, 0.0)) && near(*long[0].last().unwrap(), (100.0, 50.0)));
+    }
+
+    #[test]
+    fn dashes_cover_less_than_a_solid_line_and_caps_lengthen_them() {
+        let contours: Contours = vec![SQUARE.to_vec()];
+        let area = |o: TextOutline| stroke_accum(140, 140, &contours.iter().map(|c| c.iter().map(|p| (p.0 + 20.0, p.1 + 20.0)).collect()).collect(), &o).coverage(true).iter().map(|&c| c as u64).sum::<u64>();
+        let base = TextOutline { width: 4.0, ..Default::default() };
+        let solid = area(base.clone());
+        let dashed = area(TextOutline { dash: TextDash::MediumDash, ..base.clone() });
+        let square = area(TextOutline { dash: TextDash::MediumDash, cap: TextCap::Square, ..base.clone() });
+        assert!(dashed < solid * 6 / 10 && dashed > solid * 4 / 10, "{dashed} vs {solid}");
+        // 方頭讓每段兩端各多半個線寬(`half` = 4):比平頭多。
+        assert!(square > dashed);
     }
 }
