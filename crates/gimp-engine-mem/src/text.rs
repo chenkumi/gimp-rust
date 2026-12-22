@@ -11,7 +11,11 @@
 //! 標記(`markup`):畫出粗體、斜體、底線、刪除線、字級(`big` `small` `sub` `sup` 與 `span` 的 `size`)、前景色與 `rise`;
 //! 粗體、斜體取同家族的對應字型(沒有就用一般字型,不做合成)。
 //!
-//! 未對齊:沒有字距調整(kerning,GIMP 預設也是關)、連字與複雜文字的塑形、雙向文字與直排、微調(hinting);Pango 的
+//! 塑形:每段同字型同字級的字用 harfrust(HarfBuzz 的 Rust 移植)排,與 Pango 一樣預設開字距調整(kerning)與連字(字距不為 0 時
+//! Pango 關連字,這裡同樣)。一個叢集的字形數等於字元數時各字用各自的前進量;連字(一個字形對多個字元)畫在第一個字元上,
+//! 其餘字元不畫、前進量 0;其他情況(組合記號等)退回每字元一個字形。
+//!
+//! 未對齊:字形的位移(`x_offset` / `y_offset`,組合記號靠它定位)沒用、雙向文字與阿拉伯文等需要重排的文字(一律由左到右)與直排、微調(hinting);Pango 的
 //! 其他標記(`tt`、`span` 的字型家族、背景色、透明度、字距等)當作沒有;斷行規則只是 UAX #14 的近似(不處理禁則);
 //! 外框的自訂虛線與圖樣填色不畫(虛線只有 GIMP 的預設樣式,原樣留在 `extra`);虛線從各輪廓的第一個點起算,GIMP 是從 cairo 路徑的起點,字形輪廓的起點與字型引擎有關,所以樣式的相位可能和 GIMP 不同;底線與刪除線一律用文字顏色;
 //! 對齊與外框的位置沒有逐像素對照過 Pango;字型找不到時換成系統的 sans-serif,再不行就報錯。
@@ -430,6 +434,8 @@ struct Glyph {
     x: f32,
     adv: f32,
     space: bool,
+    /// 連字裡第一個字元以外的字元:不畫。
+    hidden: bool,
 }
 
 struct Line {
@@ -460,6 +466,88 @@ fn break_after(c: char) -> bool {
     c == ' ' || c == '\t' || c == '-' || ('\u{2E80}'..='\u{9FFF}').contains(&c) || ('\u{AC00}'..='\u{D7AF}').contains(&c) || ('\u{F900}'..='\u{FAFF}').contains(&c) || ('\u{FF00}'..='\u{FFEF}').contains(&c)
 }
 
+/// 一段文字的字形:同字型同字級的連續字元一起塑形(見檔頭「塑形」);塑形失敗的字元退回查字元表。
+fn shape_paragraph(fonts: &[Option<FontRef<'_>>], params: &TextParams, para: &[(char, Style)], para_first: usize, face_of: &dyn Fn(&Style) -> usize) -> Vec<Glyph> {
+    let font = |i: usize| fonts[i].as_ref().expect("the regular face is always loaded");
+    let single = |k: usize| {
+        let (ch, style) = &para[k];
+        let face = face_of(style);
+        let f = font(face);
+        let gid = f.charmap().map(*ch).unwrap_or_default();
+        let adv = if *ch == '\r' { 0.0 } else { f.glyph_metrics(FontSize::new(style.size), LocationRef::default()).advance_width(gid).unwrap_or(0.0) + params.letter_spacing };
+        Glyph { index: para_first + k, gid, style: *style, face, x: 0.0, adv, space: *ch == ' ' || *ch == '\t', hidden: false }
+    };
+    let mut out: Vec<Glyph> = Vec::with_capacity(para.len());
+    let mut start = 0;
+    while start < para.len() {
+        let (face, size) = (face_of(&para[start].1), para[start].1.size);
+        let mut end = start + 1;
+        while end < para.len() && face_of(&para[end].1) == face && para[end].1.size == size {
+            end += 1;
+        }
+        let run = &para[start..end];
+        let f = font(face);
+        let text: String = run.iter().map(|(c, _)| *c).collect();
+        // 每個字元在 `text` 裡的位元組位置,叢集編號是它。
+        let offsets: Vec<usize> = run.iter().scan(0, |o, (c, _)| { let at = *o; *o += c.len_utf8(); Some(at) }).collect();
+        let upem = f.metrics(FontSize::unscaled(), LocationRef::default()).units_per_em.max(1) as f32;
+        let data = harfrust::ShaperData::new(f);
+        let shaper = data.shaper(f).build();
+        let mut buf = harfrust::UnicodeBuffer::new();
+        buf.push_str(&text);
+        buf.set_direction(harfrust::Direction::LeftToRight);
+        buf.guess_segment_properties();
+        buf.set_direction(harfrust::Direction::LeftToRight);
+        let features: Vec<harfrust::Feature> = if params.letter_spacing != 0.0 {
+            [b"liga", b"clig"].iter().map(|t| harfrust::Feature::new(harfrust::Tag::new(t), 0, ..)).collect()
+        } else {
+            Vec::new()
+        };
+        let shaped = shaper.shape(buf, harfrust::ShapeOptions::new().features(&features));
+        let (infos, pos) = (shaped.glyph_infos(), shaped.glyph_positions());
+        let scale = size / upem;
+        let mut i = 0;
+        while i < infos.len() {
+            let cluster = infos[i].cluster as usize;
+            let mut j = i + 1;
+            while j < infos.len() && infos[j].cluster as usize == cluster {
+                j += 1;
+            }
+            let first = offsets.partition_point(|&o| o < cluster);
+            // 這個叢集涵蓋的字元:到下一個叢集(沒有就到結尾)之前。
+            let next = infos.get(j).map_or(text.len(), |n| n.cluster as usize);
+            let last = offsets.partition_point(|&o| o < next);
+            let (chars, glyphs) = (last - first, j - i);
+            let fallback = |out: &mut Vec<Glyph>| (first..last).for_each(|k| out.push(single(start + k)));
+            if offsets.get(first) != Some(&cluster) || chars == 0 {
+                i = j;
+                continue;
+            }
+            if glyphs == chars {
+                for n in 0..chars {
+                    let k = start + first + n;
+                    let (ch, style) = &para[k];
+                    let adv = if *ch == '\r' { 0.0 } else { pos[i + n].x_advance as f32 * scale + params.letter_spacing };
+                    out.push(Glyph { index: para_first + k, gid: skrifa::GlyphId::new(infos[i + n].glyph_id), style: *style, face, x: 0.0, adv, space: *ch == ' ' || *ch == '\t', hidden: false });
+                }
+            } else if glyphs == 1 {
+                // 連字:第一個字元畫整個字形,其餘不畫。
+                let adv: f32 = pos[i].x_advance as f32 * scale + params.letter_spacing;
+                for n in 0..chars {
+                    let k = start + first + n;
+                    let (ch, style) = &para[k];
+                    out.push(Glyph { index: para_first + k, gid: skrifa::GlyphId::new(infos[i].glyph_id), style: *style, face, x: 0.0, adv: if n == 0 { adv } else { 0.0 }, space: *ch == ' ' || *ch == '\t', hidden: n > 0 });
+                }
+            } else {
+                fallback(&mut out);
+            }
+            i = j;
+        }
+        start = end;
+    }
+    out
+}
+
 fn layout(fonts: &[Option<FontRef<'_>>], params: &TextParams, chars: &[(char, Style)]) -> Result<Layout> {
     let bad = |reason: &str| EngineError::InvalidArgument { name: "text".into(), reason: reason.into() };
     let face_of = |s: &Style| {
@@ -473,18 +561,8 @@ fn layout(fonts: &[Option<FontRef<'_>>], params: &TextParams, chars: &[(char, St
     let mut para_first = 0usize;
     for para in chars.split(|(c, _)| *c == '\n') {
         let n = para.len();
-        // 每個字元的前進量。
-        let glyphs: Vec<Glyph> = para
-            .iter()
-            .enumerate()
-            .map(|(k, (ch, style))| {
-                let face = face_of(style);
-                let f = font(face);
-                let gid = f.charmap().map(*ch).unwrap_or_default();
-                let adv = if *ch == '\r' { 0.0 } else { f.glyph_metrics(FontSize::new(style.size), LocationRef::default()).advance_width(gid).unwrap_or(0.0) + params.letter_spacing };
-                Glyph { index: para_first + k, gid, style: *style, face, x: 0.0, adv, space: *ch == ' ' || *ch == '\t' }
-            })
-            .collect();
+        // 每個字元的字形與前進量。
+        let glyphs = shape_paragraph(fonts, params, para, para_first, &face_of);
         let mut start = 0usize;
         let mut first_line = true;
         loop {
@@ -812,7 +890,7 @@ pub fn render(params: &TextParams) -> Result<Rendered> {
                     }
                 };
                 let origin = (lay.border + l.dx + g.x, baseline - g.style.rise);
-                if let Some(outline) = font.outline_glyphs().get(g.gid) {
+                if let Some(outline) = font.outline_glyphs().get(g.gid).filter(|_| !g.hidden) {
                     let mut pen = Pen { out: &mut groups[at].2, origin, start: (0.0, 0.0), at: (0.0, 0.0) };
                     // 輪廓以像素大小取得(skrifa 已縮放)。
                     let _ = outline.draw(DrawSettings::unhinted(FontSize::new(g.style.size), LocationRef::default()), &mut pen);
@@ -1212,5 +1290,44 @@ mod outline_dash_tests {
         assert!(dashed < solid * 6 / 10 && dashed > solid * 4 / 10, "{dashed} vs {solid}");
         // 方頭讓每段兩端各多半個線寬(`half` = 4):比平頭多。
         assert!(square > dashed);
+    }
+}
+
+#[cfg(test)]
+mod shaping_tests {
+    use super::*;
+
+    fn with_font(font: &str, text: &str) -> TextParams {
+        TextParams { text: text.into(), font: font.into(), size: 48.0, ..Default::default() }
+    }
+
+    /// 插入點在第 `i` 個字元之後的 x。
+    fn x_at(p: &TextParams, i: usize) -> f32 {
+        caret_position(p, i).unwrap().0
+    }
+
+    #[test]
+    fn kerning_pulls_an_av_pair_closer_than_the_two_letters_apart() {
+        // 沒有 Arial 的環境略過。
+        let Ok(av) = render(&with_font("Arial", "AV")) else { return };
+        if find_face("Arial").is_none() {
+            return;
+        }
+        let width = |t: &str| x_at(&with_font("Arial", t), t.chars().count());
+        assert!(width("AV") < width("A") + width("V") - 1.0, "{} vs {}", width("AV"), width("A") + width("V"));
+        assert!(av.size.w > 0);
+    }
+
+    #[test]
+    fn a_ligature_is_one_glyph_on_the_first_character_and_letter_spacing_turns_it_off() {
+        if find_face("Calibri").is_none() {
+            return;
+        }
+        let lig = with_font("Calibri", "fi");
+        // `fi` 連字:第一個字元佔整個字形,第二個前進量 0,所以插入點在兩個字元之間與之後相同。
+        // 字距不為 0 時 Pango 關連字:`fi` 變回兩個字形,第二個字元有自己的前進量。
+        let spaced = TextParams { letter_spacing: 0.001, ..lig.clone() };
+        assert!(x_at(&spaced, 2) - x_at(&spaced, 1) > 1.0, "the second character has its own advance");
+        assert!(x_at(&lig, 2) - x_at(&lig, 1) < 1e-3, "the ligature leaves nothing for the second character");
     }
 }
