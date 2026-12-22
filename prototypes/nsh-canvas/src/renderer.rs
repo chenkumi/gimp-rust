@@ -53,6 +53,9 @@ fn vs(@location(0) p: vec2<f32>, @location(1) s: f32) -> VOut {
 }
 @fragment
 fn fs(i: VOut) -> @location(0) vec4<f32> {
+    // 2 and 3: the grid's black and white, half transparent.
+    if (i.shade > 2.5) { return vec4<f32>(1.0, 1.0, 1.0, 0.5); }
+    if (i.shade > 1.5) { return vec4<f32>(0.0, 0.0, 0.0, 0.5); }
     return vec4<f32>(i.shade, i.shade, i.shade, 1.0);
 }
 // The darkened area outside a crop frame: half transparent black.
@@ -216,7 +219,7 @@ impl CanvasRenderer {
                 module: &line_module,
                 entry_point: Some("fs"),
                 compilation_options: Default::default(),
-                targets: &[Some(wgpu::ColorTargetState { format, blend: None, write_mask: wgpu::ColorWrites::ALL })],
+                targets: &[Some(wgpu::ColorTargetState { format, blend: Some(wgpu::BlendState::ALPHA_BLENDING), write_mask: wgpu::ColorWrites::ALL })],
             }),
             multiview_mask: None,
             cache: None,
@@ -456,6 +459,7 @@ impl GpuRenderer for CanvasRenderer {
             // grid, and snapping uses the same ones.
             let min_px = GRID_MIN_PX * scale as f64;
             let (xs, ys) = (xs * app_core::tool::guides::grid_multiplier(xs as f64, vp.zoom as f64, min_px) as f32, ys * app_core::tool::guides::grid_multiplier(ys as f64, vp.zoom as f64, min_px) as f32);
+            let grid_start = lines.len();
             let (vert, horz) = (xs > 0.0, ys > 0.0);
             let (x0, y0) = (((-vp.pan_x) / vp.zoom).max(0.0), ((-vp.pan_y) / vp.zoom).max(0.0));
             let (x1, y1) = (((vw - vp.pan_x) / vp.zoom).min(iw as f32), ((vh - vp.pan_y) / vp.zoom).min(ih as f32));
@@ -503,6 +507,10 @@ impl GpuRenderer for CanvasRenderer {
                 for &y in &ys_at {
                     seg((x0, y), (x1, y), dashed);
                 }
+            }
+            // The grid is half transparent (shade 2 = black, 3 = white in the line shader).
+            for v in &mut lines[grid_start..] {
+                v.shade += 2.0;
             }
         }
         // The crop frame stands for the selection (it starts as the selection's bounds), so the ants are not drawn

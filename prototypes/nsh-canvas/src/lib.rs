@@ -1470,7 +1470,7 @@ fn choice_button(item: ReadSignal<(String, String, String, bool)>, _index: ReadS
         nsh_base::radio().checked(move || item.get().3).on_change(move |_: &bool| set_option(&item.get().0, gimp_engine::Value::String(item.get().1))),
         move || if item.get().3 { BTN_ON() } else { BTN() }
     )
-    .child(text(move || item.get().2).text_color(rgb(TEXT())))
+    .child(text(move || item.get().2).text_color(move || rgb(fg_on(item.get().3))))
 }
 
 /// Twenty common colours, two rows of ten.
@@ -1595,10 +1595,10 @@ fn color_panel() -> impl IntoElement {
                             .items_center()
                             .justify_center()
                             .bg(move || rgb(if model().tool_id.as_ref().is_some_and(|t| t.0 == color_picker::COLOR_PICKER) { BTN_ON() } else { BTN() }))
-                            .text_color(rgb(TEXT()))
+                            .text_color(move || rgb(fg_on(model().tool_id.as_ref().is_some_and(|t| t.0 == color_picker::COLOR_PICKER))))
                             .on_press(|| set_tool(&ToolId::new(color_picker::COLOR_PICKER)))
                             .tooltip(hint(|| "Color Picker".into()))
-                            .child(icon("picker", 20.0))),
+                            .child(icon_fg("picker", 20.0, || model().tool_id.as_ref().is_some_and(|t| t.0 == color_picker::COLOR_PICKER)))),
                 )
                 .child(value_field("", "%", move || (alpha() * 100.0).round() as f64, (0.0, 100.0), 100.0, move |v| {
                     let s = session();
@@ -2227,12 +2227,12 @@ fn rail_button(g: usize, labels: &HashMap<String, String>) -> impl IntoElement {
     let mut icons = view().flex_row().items_center().justify_center();
     for id in tools {
         let id = *id;
-        icons = icons.child(when(move || tools[global::<Recent>().get().0[g]] == id, move || icon(tool_icon(id), ICON)));
+        icons = icons.child(when(move || tools[global::<Recent>().get().0[g]] == id, move || icon_fg(tool_icon(id), ICON, move || active_group() == Some(g))));
     }
     let shown = move || tools[global::<Recent>().get().0[g]];
     let open = signal(false);
     let main = control_look!(button().w(px(HIT)).h(px(HIT)).flex_row().items_center().justify_center(), move || if active_group() == Some(g) { BTN_ON() } else { PANEL() })
-        .text_color(rgb(TEXT()))
+        .text_color(move || rgb(fg_on(active_group() == Some(g))))
         .on_press(move || set_tool(&ToolId::new(shown())))
         .tooltip(hint({
             let labels = labels.clone();
@@ -2341,7 +2341,7 @@ fn thumbnail(layer: &LayerRow) -> (ImageSrc, f32, f32) {
 
 fn layer_row(item: ReadSignal<LayerRow>, _index: ReadSignal<usize>) -> impl IntoElement {
     let eye = |name: &'static str, shown: fn(&LayerRow) -> bool| {
-        when(move || shown(&item.get()), move || icon(name, 20.0))
+        when(move || shown(&item.get()), move || icon_fg(name, 20.0, move || item.get().active))
     };
     let now = item.get_untracked();
     let (_, tw, th) = if now.group { (ImageSrc::rgba(1, 1, vec![0; 4]), 0.0, 0.0) } else { thumbnail(&now) };
@@ -2353,7 +2353,7 @@ fn layer_row(item: ReadSignal<LayerRow>, _index: ReadSignal<usize>) -> impl Into
         .px(px(PAD))
         .h(px(48.0))
         .bg(move || rgb(if item.get().active { BTN_ON() } else { PANEL() }))
-        .text_color(rgb(TEXT()))
+        .text_color(move || rgb(fg_on(item.get().active)))
         .child(view().w(px(16.0 * now.depth as f32)).h(px(1.0)))
         .child(when(is_group, move || {
             let id = item.get_untracked().id.0;
@@ -2374,8 +2374,8 @@ fn layer_row(item: ReadSignal<LayerRow>, _index: ReadSignal<usize>) -> impl Into
                     }
                     global::<Collapsed>().set(Collapsed(c));
                 })
-                .child(when(move || global::<Collapsed>().get().0.contains(&id), || icon("chevron-right", 16.0)))
-                .child(when(move || !global::<Collapsed>().get().0.contains(&id), || icon("chevron", 16.0)))
+                .child(when(move || global::<Collapsed>().get().0.contains(&id), move || icon_fg("chevron-right", 16.0, move || item.get().active)))
+                .child(when(move || !global::<Collapsed>().get().0.contains(&id), move || icon_fg("chevron", 16.0, move || item.get().active)))
         }))
         .child(
             button()
@@ -2401,7 +2401,7 @@ fn layer_row(item: ReadSignal<LayerRow>, _index: ReadSignal<usize>) -> impl Into
                 .border_color(move || rgb(if item.get().has_mask && !item.get().mask_edit && item.get().active { BTN_ON() } else { BG() }))
                 .on_press(move || dispatch(Intent::SelectEditTarget { layer: item.get().id, mask: false }))
                 .child(when(move || !item.get().group, move || image(move || thumbnail(&item.get()).0).w(px(tw)).h(px(th))))
-                .child(when(is_group, || icon("folder", 24.0))),
+                .child(when(is_group, || view().text_color(rgb(TEXT())).child(icon("folder", 24.0)))),
         )
         .child(when(move || item.get().has_mask, move || {
             button()
@@ -2424,7 +2424,7 @@ fn layer_row(item: ReadSignal<LayerRow>, _index: ReadSignal<usize>) -> impl Into
                 .gap(px(GAP))
                 .h(px(44.0))
                 .on_press(move || dispatch(Intent::SelectLayer(item.get().id)))
-                .child(text(move || item.get().name).text_color(rgb(TEXT())))
+                .child(text(move || item.get().name).text_color(move || rgb(fg_on(item.get().active))))
                 .child(when(move || item.get().floating, || text(|| "Floating").text_color(rgb(MUTED())))),
         )
 }
@@ -2768,7 +2768,7 @@ fn gradient_row(item: ReadSignal<String>, _index: ReadSignal<usize>) -> impl Int
         .bg(move || rgb(if model().gradient == item.get() { BTN_ON() } else { PANEL() }))
         .on_press(move || dispatch(Intent::SelectGradient(picked.clone())))
         .child(image(src).w(px(96.0)).h(px(16.0)))
-        .child(text(move || item.get()).text_color(rgb(TEXT())))
+        .child(text(move || item.get()).text_color(move || rgb(fg_on(model().gradient == item.get()))))
 }
 
 /// Gradients: the list with a preview in the current colours; the chosen one is what the Gradient tool draws.
@@ -2864,7 +2864,7 @@ fn fonts_section() -> impl IntoElement {
             .items_center()
             .bg(move || rgb(if model().font == item.get() { BTN_ON() } else { PANEL() }))
             .on_press(move || dispatch(Intent::SelectFont(picked.clone())))
-            .child(text(move || item.get()).text_color(rgb(TEXT())))
+            .child(text(move || item.get()).text_color(move || rgb(fg_on(model().font == item.get()))))
     };
     view().flex_col().child(hairline()).child(section_header("Fonts", 8192)).child(when(
         || !folded(8192),
@@ -2973,6 +2973,7 @@ fn images_section() -> impl IntoElement {
             .px(px(PAD))
             .h(px(THUMB_SIDE + GAP * 2.0))
             .bg(move || rgb(if active() { BTN_ON() } else { PANEL() }))
+            .text_color(move || rgb(fg_on(active())))
             .on_press(move || {
                 workspace().activate(item.get_untracked().0);
                 refresh_model();
@@ -2988,7 +2989,7 @@ fn images_section() -> impl IntoElement {
                     let t = item.get().1;
                     if t.dirty { format!("• {}", t.name) } else { t.name }
                 })
-                .text_color(rgb(TEXT()))
+                .text_color(move || rgb(fg_on(active())))
                 .flex_1(),
             )
             .child(
@@ -3133,7 +3134,7 @@ fn history_row(item: ReadSignal<(usize, gimp_engine::HistoryId, String)>, _index
         .h(px(28.0))
         .bg(move || rgb(if model().history_current == at() { BTN_ON() } else { PANEL() }))
         .on_press(move || dispatch(Intent::GotoHistory(item.get().1)))
-        .child(text(move || item.get().2).text_color(move || rgb(if at() <= model().history_current { TEXT() } else { MUTED() })))
+        .child(text(move || item.get().2).text_color(move || rgb(if at() == model().history_current { ON_ACCENT() } else if at() < model().history_current { TEXT() } else { MUTED() })))
 }
 
 /// Rows of the Undo History: the initial state (index 0), then every step with its 1-based position.
@@ -3208,14 +3209,15 @@ fn channel_row(item: ReadSignal<app_core::ChannelRow>, _index: ReadSignal<usize>
         .child(
             button()
                 .accessibility_label("Channel visibility").tooltip(hint(|| "Channel visibility".into()))
+                .text_color(move || rgb(fg_on(item.get().active)))
                 .w(px(HIT))
                 .h(px(FIELD_H))
                 .flex_row()
                 .items_center()
                 .justify_center()
                 .on_press(move || dispatch(Intent::SetChannelProps { channel: id, visible: Some(!item.get().visible), color: None, show_masked: None }))
-                .child(when(move || item.get().visible, || icon("eye", 20.0)))
-                .child(when(move || !item.get().visible, || icon("eye-off", 20.0))),
+                .child(when(move || item.get().visible, move || icon_fg("eye", 20.0, move || item.get().active)))
+                .child(when(move || !item.get().visible, move || icon_fg("eye-off", 20.0, move || item.get().active))),
         )
         .child(
             nsh_core::element::input()
@@ -3268,14 +3270,15 @@ fn path_row(item: ReadSignal<app_core::PathRow>, _index: ReadSignal<usize>) -> i
         .child(
             button()
                 .accessibility_label("Path visibility").tooltip(hint(|| "Path visibility".into()))
+                .text_color(move || rgb(fg_on(item.get().active)))
                 .w(px(HIT))
                 .h(px(FIELD_H))
                 .flex_row()
                 .items_center()
                 .justify_center()
                 .on_press(move || dispatch(Intent::SetPathVisible(id, !item.get().visible)))
-                .child(when(move || item.get().visible, || icon("eye", 20.0)))
-                .child(when(move || !item.get().visible, || icon("eye-off", 20.0))),
+                .child(when(move || item.get().visible, move || icon_fg("eye", 20.0, move || item.get().active)))
+                .child(when(move || !item.get().visible, move || icon_fg("eye-off", 20.0, move || item.get().active))),
         )
         .child(
             nsh_core::element::input()
@@ -3549,7 +3552,7 @@ fn doc_tab() -> impl IntoElement {
             .flex_row()
             .items_center()
             .justify_center()
-            .text_color(rgb(ON_ACCENT()))
+            .text_color(rgb(TEXT()))
             .on_press(move || close_tab(item.get_untracked().0))
             .tooltip(hint(|| "Close image".into()))
             .child(icon("close", 16.0));
@@ -5554,7 +5557,7 @@ pub fn App() -> impl IntoElement {
 
         rail = rail.child(button().size(px(HIT)).items_center().justify_center()
             .bg(|| rgb(if global::<Hand>().get().0 { BTN_ON() } else { PANEL() }))
-            .text_color(rgb(TEXT())).child(icon("hand", ICON))
+            .child(icon_fg("hand", ICON, || global::<Hand>().get().0))
             .tooltip(hint(|| "Pan".into()))
             .on_press(|| {
                 global::<Drag>().set(Drag(None));
@@ -5717,7 +5720,7 @@ pub fn App() -> impl IntoElement {
                         .justify_center()
                         .bg(move || rgb(if model().quick_mask { BTN_ON() } else { PANEL() }))
                         .on_press(|| dispatch(Intent::ToggleQuickMask))
-                        .child(icon("quickmask", 14.0));
+                        .child(icon_fg("quickmask", 14.0, || model().quick_mask));
                     view().flex_row().child(toggle).child(ruler(gimp_engine::Orientation::Horizontal))
                 },
             ))

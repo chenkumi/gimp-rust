@@ -1,7 +1,7 @@
 //! 應用自己的 `ui` 層:按鈕類控制項的外觀與狀態集中在這裡,功能程式碼只組合它們,不自己決定顏色、圓角與內距。
 //! 每個控制項都包在對應的 NSH 元件上(`toggle`、`radio`、`button`),行為、焦點與無障礙由元件提供。
 
-use crate::icons::icon;
+use crate::icons::{icon, icon_rgb};
 use crate::theme::*;
 use nsh_base::button;
 use nsh_core::prelude::*;
@@ -38,6 +38,20 @@ pub(crate) fn hint(label: impl Fn() -> String + 'static) -> View {
     view().px(px(MENU_ITEM_PX)).py(px(CTL_PY)).rounded(px(RADIUS)).bg(rgb(PANEL())).border_1().border_color(rgb(BORDER())).child(text(move || label()).text_color(rgb(TEXT())))
 }
 
+/// The text colour on a fill that is selected (`BTN_ON`, white on the accent) or not.
+pub(crate) fn fg_on(selected: bool) -> u32 {
+    if selected { ON_ACCENT() } else { TEXT() }
+}
+
+/// An icon in the text colour, or in white while `selected` (the icon's colour is fixed when it is made, so each
+/// state is its own icon and `selected` only picks one).
+pub(crate) fn icon_fg(name: &'static str, size: f32, selected: impl Fn() -> bool + Clone + 'static) -> impl IntoElement {
+    let on = selected.clone();
+    view()
+        .child(when(move || on(), move || icon_rgb(name, size, ON_ACCENT())))
+        .child(when(move || !selected(), move || icon_rgb(name, size, TEXT())))
+}
+
 /// The fill of a control that is selected or not.
 pub(crate) fn on_off(on: impl Fn() -> bool + Clone + 'static) -> impl Fn() -> u32 + Clone + 'static {
     move || if on() { BTN_ON() } else { BTN() }
@@ -45,23 +59,26 @@ pub(crate) fn on_off(on: impl Fn() -> bool + Clone + 'static) -> impl Fn() -> u3
 
 /// A small text button; `active` highlights it.
 pub(crate) fn chip(label: impl Fn() -> String + 'static, active: impl Fn() -> bool + Clone + 'static, press: impl Fn() + 'static) -> impl IntoElement {
+    let on = active.clone();
     control!(button(), on_off(active))
         .on_press(press)
-        .child(text(move || label()).text_color(rgb(TEXT())))
+        .child(text(move || label()).text_color(move || rgb(fg_on(on()))))
 }
 
 /// A chip that is on or off (NSH's `toggle`: pressed state for screen readers, Space/Return). Looks like [`chip`].
 pub(crate) fn toggle_chip(label: impl Fn() -> String + 'static, active: impl Fn() -> bool + Clone + 'static, press: impl Fn() + 'static) -> impl IntoElement {
     let on = active.clone();
+    let fg = active.clone();
     control!(nsh_base::toggle().pressed(active).on_change(move |_: &bool| press()).self_start(), on_off(on))
-        .child(text(move || label()).text_color(rgb(TEXT())))
+        .child(text(move || label()).text_color(move || rgb(fg_on(fg()))))
 }
 
 /// One choice of a [`radio_row`] (NSH's `radio`: the arrow keys move between the choices and choose). Looks like [`chip`].
 pub(crate) fn radio_chip(label: impl Fn() -> String + 'static, active: impl Fn() -> bool + Clone + 'static, press: impl Fn() + 'static) -> impl IntoElement {
     let on = active.clone();
+    let fg = active.clone();
     control!(nsh_base::radio().checked(active).on_change(move |_: &bool| press()).self_start(), on_off(on))
-        .child(text(move || label()).text_color(rgb(TEXT())))
+        .child(text(move || label()).text_color(move || rgb(fg_on(fg()))))
 }
 
 /// The row that holds [`radio_chip`]s: they are one set, one stop of the keyboard focus.

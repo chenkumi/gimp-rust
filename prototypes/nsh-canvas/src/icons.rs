@@ -50,9 +50,22 @@ fn body(name: &str) -> &'static str {
 
 /// 邊長 `size` 的圖示。
 pub fn icon(name: &str, size: f32) -> impl IntoElement {
+    icon_with(name, size, None)
+}
+
+/// 線條顏色寫死成 `rgb` 的圖示(不跟著文字顏色走,用在選取底色上的白色圖示)。
+pub fn icon_rgb(name: &str, size: f32, rgb: u32) -> impl IntoElement {
+    icon_with(name, size, Some(rgb))
+}
+
+fn icon_with(name: &str, size: f32, rgb: Option<u32>) -> impl IntoElement {
     let markup = format!(
         r#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round">{}</svg>"#,
         body(name)
     );
+    let markup = match rgb {
+        Some(c) => markup.replace("currentColor", &format!("#{c:06x}")),
+        None => markup,
+    };
     svg(ImageSrc::svg_markup(&markup)).w(px(size)).h(px(size))
 }
