@@ -292,6 +292,10 @@ impl PartialEq for AdjustOpen {
     }
 }
 
+/// A Levels picker is waiting for a click on the image (the dialog is hidden meanwhile).
+#[derive(Clone, Default, PartialEq)]
+struct AdjustPick(Option<app_core::levels_pick::Pick>);
+
 /// What a filter's option beyond the sliders is: a choice of one (title, choices) or an on / off switch (label).
 #[derive(Clone)]
 enum ExtraWidget {
@@ -320,6 +324,8 @@ struct DialogSpec {
     ranges: &'static [&'static str],
     extras: Vec<Extra>,
     histogram: Option<&'static [&'static str]>,
+    /// Levels: the Auto button and the black, gray and white point pickers.
+    levels_tools: bool,
 }
 
 fn range_key(range: usize, name: &'static str) -> &'static str {
@@ -1060,6 +1066,25 @@ fn tool_touch(e: &nsh_core::TouchEvent) {
         TouchPhase::End if !matches!(p.pointer_type, PointerType::Mouse) => None,
         _ => Some([p.location.x.0, p.location.y.0]),
     }));
+    // A Levels picker takes the next press on the image; the rest of that press never reaches the tool.
+    thread_local! {
+        static PICK_PRESS: Cell<bool> = const { Cell::new(false) };
+    }
+    if let (Some(kind), TouchPhase::Start) = (global::<AdjustPick>().get_untracked().0, e.phase) {
+        let (x, y) = vp.screen_to_image(p.location.x.0, p.location.y.0);
+        PICK_PRESS.set(true);
+        global::<AdjustPick>().set(AdjustPick(None));
+        if let (Some(a), Some(c)) = (global::<AdjustOpen>().get_untracked().0, session().layer_color_at((x.floor() as i32, y.floor() as i32))) {
+            levels_picked(&a, kind, c);
+        }
+        return;
+    }
+    if PICK_PRESS.get() {
+        if matches!(e.phase, TouchPhase::End | TouchPhase::Cancel) {
+            PICK_PRESS.set(false);
+        }
+        return;
+    }
     let mouse = p.pointer_type == PointerType::Mouse;
     // A device without pressure reports 0.5 while down (DOM convention); the engine wants 1.0 for those.
     let pressure = |v: f32| if mouse { 1.0 } else { v };
@@ -4476,6 +4501,60 @@ fn adjust_histogram(a: &DialogSpec, markers: &'static [&'static str]) -> ImageSr
     ImageSrc::rgba(W as u32, HT as u32, px)
 }
 
+/// Levels' Auto (`levels_stretch_callback`, `gimp_levels_config_stretch`): the Value channel back to its defaults, and each of red,
+/// green and blue stretched to the histogram's range (gamma 1, output 0–255).
+fn levels_auto(a: &DialogSpec) {
+    use app_core::HistogramChannel as H;
+    let Some(h) = session().histogram() else { return };
+    let mut d = global::<ColorDraft>().get();
+    let mut put = |ch: usize, name: &'static str, v: f64| {
+        d.0.insert(color_key(a.filter, range_key(ch, name)), v);
+    };
+    for (name, v) in [("low-input", 0.0), ("high-input", 255.0), ("gamma", 1.0), ("low-output", 0.0), ("high-output", 255.0)] {
+        put(0, name, v);
+    }
+    for (ch, hc) in [(1, H::Red), (2, H::Green), (3, H::Blue)] {
+        let (low, high) = h.stretch_range(hc);
+        for (name, v) in [("low-input", low * 255.0), ("high-input", high * 255.0), ("gamma", 1.0), ("low-output", 0.0), ("high-output", 255.0)] {
+            put(ch, name, v);
+        }
+    }
+    global::<ColorDraft>().set(d);
+    a.preview();
+}
+
+/// A click while a Levels picker waits (`gimp_levels_tool_color_picked`): on the Value channel the pick goes to red, green and
+/// blue (Value's own setting of that kind back to its default first); on another channel only to that channel.
+fn levels_picked(a: &DialogSpec, kind: app_core::levels_pick::Pick, color: gimp_engine::Rgba) {
+    use app_core::levels_pick::{adjust, Input, Pick};
+    let c = [color.r as f64, color.g as f64, color.b as f64, color.a as f64];
+    let mut d = global::<ColorDraft>().get();
+    let channel = a.range();
+    let get = |d: &ColorDraft, ch: usize, name: &'static str, default: f64| d.0.get(color_key(a.filter, range_key(ch, name))).copied().unwrap_or(default);
+    let mut put = |d: &mut ColorDraft, ch: usize, name: &'static str, v: f64| {
+        d.0.insert(color_key(a.filter, range_key(ch, name)), v);
+    };
+    let channels: Vec<usize> = if channel == 0 {
+        match kind {
+            Pick::Black => put(&mut d, 0, "low-input", 0.0),
+            Pick::Gray => put(&mut d, 0, "gamma", 1.0),
+            Pick::White => put(&mut d, 0, "high-input", 255.0),
+        }
+        vec![1, 2, 3]
+    } else {
+        vec![channel]
+    };
+    for ch in channels {
+        let input = Input { low: get(&d, ch, "low-input", 0.0) / 255.0, high: get(&d, ch, "high-input", 255.0) / 255.0, gamma: get(&d, ch, "gamma", 1.0) };
+        let out = adjust(input, kind, ch, c);
+        put(&mut d, ch, "low-input", out.low * 255.0);
+        put(&mut d, ch, "high-input", out.high * 255.0);
+        put(&mut d, ch, "gamma", out.gamma);
+    }
+    global::<ColorDraft>().set(d);
+    a.preview();
+}
+
 /// The panel of one filter's dialog.
 fn adjust_panel(a: Rc<DialogSpec>) -> View {
     let close = |a: &DialogSpec| {
@@ -4483,6 +4562,15 @@ fn adjust_panel(a: Rc<DialogSpec>) -> View {
         global::<AdjustOpen>().set(AdjustOpen(None));
     };
     let mut p = panel().min_w(px(420.0)).child(text({ let l = a.label; move || l }).text_color(rgb(MUTED())));
+    if a.levels_tools {
+        use app_core::levels_pick::Pick;
+        let auto = a.clone();
+        let mut row = view().flex_row().gap(px(GAP)).child(chip(|| "Auto".into(), || false, move || levels_auto(&auto)));
+        for (label, kind) in [("Black", Pick::Black), ("Gray", Pick::Gray), ("White", Pick::White)] {
+            row = row.child(chip(move || label.into(), || false, move || global::<AdjustPick>().set(AdjustPick(Some(kind)))));
+        }
+        p = p.child(row);
+    }
     if !a.ranges.is_empty() {
         let (mut row, filter, n) = (radio_row(), a.filter, a.ranges.len());
         for (i, label) in a.ranges.iter().enumerate() {
@@ -4545,8 +4633,9 @@ fn adjust_dialog() -> impl IntoElement {
         }
         global::<AdjustOpen>().set(AdjustOpen(None));
     };
-    let content = view().child(when(|| global::<AdjustOpen>().get().0.is_some(), || adjust_panel(global::<AdjustOpen>().get_untracked().0.expect("open"))));
-    overlay(|| global::<AdjustOpen>().get().0.is_some(), "Adjust colors", close, content)
+    let shown = || global::<AdjustOpen>().get().0.is_some() && global::<AdjustPick>().get().0.is_none();
+    let content = view().child(when(shown, || adjust_panel(global::<AdjustOpen>().get_untracked().0.expect("open"))));
+    overlay(shown, "Adjust colors", close, content)
 }
 
 /// A menu entry that opens `spec`'s dialog with its preview showing.
@@ -5225,7 +5314,7 @@ fn color_filter(label: &'static str, filter: &'static str, name: &'static str, p
         "threshold" => Some(&["low", "high"]),
         _ => None,
     };
-    adjust_entry(DialogSpec { label, filter, proc: name, params: params.to_vec(), ranged: vec![], ranges: &[], extras, histogram })
+    adjust_entry(DialogSpec { label, filter, proc: name, params: params.to_vec(), ranged: vec![], ranges: &[], extras, histogram, levels_tools: false })
 }
 
 /// A radio-like group of choices stored in the draft as a number (e.g. Threshold's channel).
@@ -5251,6 +5340,7 @@ fn hue_saturation_entry() -> Entry {
         ranges: &["Master", "Red", "Yellow", "Green", "Cyan", "Blue", "Magenta"],
         extras: vec![],
         histogram: None,
+        levels_tools: false,
     })
 }
 
@@ -5363,6 +5453,7 @@ fn colors_entries() -> Vec<Entry> {
             ranges: &["Value", "Red", "Green", "Blue", "Alpha"],
             extras: vec![],
             histogram: Some(&["low-input", "high-input"]),
+            levels_tools: true,
         }),
         Entry::Sep,
         intent_entry("Invert", Intent::Invert),
@@ -6527,6 +6618,9 @@ pub fn App() -> impl IntoElement {
                     // The I-beam over the text box (the active text layer's, or the pending frame).
                     .cursor(|| {
                         use nsh_core::Cursor;
+                        if global::<AdjustPick>().get().0.is_some() {
+                            return Cursor::Crosshair;
+                        }
                         // On a handle of the box: the arrows of that side, a hand on the centre (moves the box).
                         if let (Some([x, y]), Some(l)) = (global::<Hover>().get().0, active_layer().filter(|l| l.text.is_some() && !session().text_pending())) {
                             if model().tool_id.as_ref().is_some_and(|t| t.0 == text_tool::TEXT) {

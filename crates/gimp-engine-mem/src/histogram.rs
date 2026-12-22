@@ -105,6 +105,35 @@ impl Histogram {
         (start..=end).map(|i| self.weight(ch, i)).sum()
     }
 
+    /// `gimp_levels_config_stretch_channel`(Levels 的 Auto):輸入下限是「累積比例最接近 0.6%」的格的下一格,輸入上限是從高端數
+    /// 同樣比例的格的前一格,各以 0..1 表示(格 / 255)。沒有像素(總量 0)時兩者都是 0。
+    pub fn stretch_range(&self, ch: HistogramChannel) -> (f64, f64) {
+        const BIAS: f64 = 0.006;
+        let count = self.count(ch, 0, BINS - 1);
+        if count == 0.0 {
+            return (0.0, 0.0);
+        }
+        let last = (BINS - 1) as f64;
+        let (mut low, mut high) = (0.0, 0.0);
+        let mut acc = 0.0;
+        for i in 0..BINS - 1 {
+            acc += self.weight(ch, i);
+            if (acc / count - BIAS).abs() < ((acc + self.weight(ch, i + 1)) / count - BIAS).abs() {
+                low = (i + 1) as f64 / last;
+                break;
+            }
+        }
+        acc = 0.0;
+        for i in (1..BINS).rev() {
+            acc += self.weight(ch, i);
+            if (acc / count - BIAS).abs() < ((acc + self.weight(ch, i - 1)) / count - BIAS).abs() {
+                high = (i - 1) as f64 / last;
+                break;
+            }
+        }
+        (low, high)
+    }
+
     /// `gimp_histogram_get_mean`:0..1。
     pub fn mean(&self, ch: HistogramChannel, start: usize, end: usize) -> f64 {
         let end = end.min(BINS - 1);
@@ -177,5 +206,23 @@ impl MemEngine {
             y += band.h;
         }
         Ok(h)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// `gimp_levels_config_stretch_channel`:累積比例最接近 0.6% 的格,下限取它的下一格、上限取前一格。
+    #[test]
+    fn stretch_range_follows_the_closest_to_point_six_percent_rule() {
+        let mut h = Histogram::default();
+        for (bin, w) in [(5, 5.0), (6, 5.0), (100, 980.0), (250, 5.0), (251, 5.0)] {
+            h.bins[1][bin] = w;
+        }
+        let (low, high) = h.stretch_range(HistogramChannel::Red);
+        assert_eq!((low * 255.0).round(), 6.0, "5/1000 is nearer 0.6% than 10/1000, so bin 5 → the next bin");
+        assert_eq!((high * 255.0).round(), 250.0);
+        assert_eq!(h.stretch_range(HistogramChannel::Green), (0.0, 0.0), "no pixels in the channel");
     }
 }

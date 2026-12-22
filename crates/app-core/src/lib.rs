@@ -26,6 +26,7 @@ pub mod workspace;
 pub use workspace::{Tab, Workspace};
 pub mod ants;
 pub mod curve_editor;
+pub mod levels_pick;
 mod builtin_data;
 pub mod resources;
 mod sample;
@@ -1998,6 +1999,13 @@ impl Session {
             });
         }
         None
+    }
+
+    /// The active layer's colour at an image pixel (`None` outside it): what the Levels pickers read, the layer as it was
+    /// before the dialog's preview.
+    pub fn layer_color_at(&self, at: (i32, i32)) -> Option<gimp_engine::Rgba> {
+        use tool::ToolQuery;
+        sample::EnginePixels { engine: self.0.engine.clone(), doc: self.0.doc }.sample_pixel(at, false, 0)
     }
 
     /// The merged colour at an image pixel (`None` outside the image): what the Pointer and Sample Points panels show.
