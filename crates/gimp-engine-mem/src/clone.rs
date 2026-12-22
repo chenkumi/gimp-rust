@@ -1,0 +1,211 @@
+//! 仿製與修復:筆劃的像素取自別處。
+//!
+//! 移植自 GIMP(GPL-3.0-or-later):
+//! - `app/paint/gimpsourcecore.c`:`gimp_source_core_motion`(每個印章的來源偏移)、`gimp_source_core_real_get_source`
+//!   (畫在自己身上時取下筆前的像素;超出來源的部分不畫)。
+//! - `app/paint/gimpclone.c`:`gimp_clone_motion`(固定對齊用 incremental,其餘 constant)。
+//! - `app/paint/gimpheal.c`:`gimp_heal_motion`、`gimp_heal`、`gimp_heal_laplace_loop`(Georgiev 的修復筆刷:
+//!   解「目的地 − 來源」的 Laplace 方程,硬邊筆刷遮罩內是未知數,遮罩外是邊界條件,再加回來源)。
+//!
+//! 未對齊:來源只能是同一文件的圖層(不能是圖樣或另一個影像);不支援鏡射對稱;遮罩與通道不能當目標;
+//! 合併取樣的修復,目的地是「下筆前的合成影像,上面疊目前圖層」,不是即時重新合成。
+
+use gimp_engine::command::{CloneSource, SourceMap};
+use gimp_engine::extension::PixelBuffer;
+
+use crate::linear::{self, Light};
+use crate::state::{Layer, STORE_TILE};
+
+/// 下筆時取得的來源像素。
+pub(crate) enum Pixels {
+    /// 來源圖層下筆前的樣子(分塊以 `Arc` 共享)。
+    Layer(Box<Layer>),
+    /// 下筆前整張影像的合成(`sample_merged`):RGBA8 非預乘,sRGB 編碼值,原點是文件原點。
+    Merged(PixelBuffer),
+}
+
+pub(crate) struct Sampler {
+    pub pixels: Pixels,
+    pub spec: CloneSource,
+}
+
+impl Sampler {
+    /// 這個印章的「目的地 → 來源」偏移(文件座標);`dab` 是印章中心(文件座標)。
+    pub fn delta(&self, dab: (f32, f32)) -> (i32, i32) {
+        match self.spec.map {
+            SourceMap::Offset(dx, dy) => (dx, dy),
+            SourceMap::Fixed(x, y) => (x - dab.0.floor() as i32, y - dab.1.floor() as i32),
+        }
+    }
+
+    /// 文件座標 `(x, y)` 的來源像素,排成目標圖層的儲存格式(`bpp` 位元組,其餘為 0);超出來源回傳 `None`。
+    pub fn get(&self, x: i32, y: i32, bpp: usize, light: Light) -> Option<[u8; 16]> {
+        let mut out = [0; 16];
+        match &self.pixels {
+            Pixels::Layer(l) => {
+                let (lx, ly) = (x - l.offset.x, y - l.offset.y);
+                if lx < 0 || ly < 0 || lx >= l.size.w as i32 || ly >= l.size.h as i32 {
+                    return None;
+                }
+                read(l, lx, ly, &mut out[..bpp]);
+            }
+            Pixels::Merged(p) => {
+                if x < 0 || y < 0 || x >= p.size.w as i32 || y >= p.size.h as i32 {
+                    return None;
+                }
+                let i = (y as usize * p.size.w as usize + x as usize) * 4;
+                let px = &p.data[i..i + 4];
+                for c in 0..4 {
+                    let v = px[c];
+                    match bpp {
+                        4 => out[c] = if c < 3 { linear::stored8(light, v) } else { v },
+                        8 => out[c * 2..c * 2 + 2].copy_from_slice(&if c < 3 { linear::stored16(light, v) } else { v as u16 * 257 }.to_le_bytes()),
+                        _ => out[c * 4..c * 4 + 4].copy_from_slice(&if c < 3 { crate::fcomp::decode(v as f32 / 255.0) } else { v as f32 / 255.0 }.to_le_bytes()),
+                    }
+                }
+            }
+        }
+        Some(out)
+    }
+}
+
+/// 圖層座標的一個像素;沒有配置的分塊 = 透明。
+fn read(l: &Layer, x: i32, y: i32, out: &mut [u8]) {
+    let t = STORE_TILE as i32;
+    let coord = gimp_engine::TileCoord { tx: x.div_euclid(t), ty: y.div_euclid(t) };
+    if let Some(tile) = l.tiles.get(&coord) {
+        let k = (y.rem_euclid(t) * t + x.rem_euclid(t)) as usize * out.len();
+        out.copy_from_slice(&tile[k..k + out.len()]);
+    }
+}
+
+/// 儲存格式的像素 → 感知空間的非預乘 RGBA(GIMP 的 `R'G'B'A float`)。
+fn perceptual(px: &[u8], raw: bool) -> [f32; 4] {
+    std::array::from_fn(|c| {
+        let v = match px.len() {
+            4 => px[c] as f32 / 255.0,
+            8 => u16::from_le_bytes([px[c * 2], px[c * 2 + 1]]) as f32 / 65535.0,
+            _ => f32::from_le_bytes([px[c * 4], px[c * 4 + 1], px[c * 4 + 2], px[c * 4 + 3]]),
+        };
+        // 浮點圖層永遠存線性值。
+        if c < 3 && (raw || px.len() == 16) { crate::fcomp::encode_ext(v) } else { v }
+    })
+}
+
+fn store(p: [f32; 4], raw: bool, out: &mut [u8]) {
+    for c in 0..4 {
+        let v = if c < 3 && (raw || out.len() == 16) { crate::fcomp::decode_ext(p[c]) } else { p[c] };
+        match out.len() {
+            4 => out[c] = (v.clamp(0.0, 1.0) * 255.0 + 0.5) as u8,
+            8 => out[c * 2..c * 2 + 2].copy_from_slice(&((v.clamp(0.0, 1.0) * 65535.0 + 0.5) as u16).to_le_bytes()),
+            _ => out[c * 4..c * 4 + 4].copy_from_slice(&if c == 3 { v.clamp(0.0, 1.0) } else { v }.to_le_bytes()),
+        }
+    }
+}
+
+/// `gimp_heal_laplace_loop`:紅黑排序的 Gauss-Seidel 超鬆弛,原地解出 `mask` 內的值;`mask` 外的值是邊界條件。
+fn laplace(pixels: &mut [[f32; 4]], w: usize, h: usize, mask: &[bool]) {
+    // 8 位元下總偏差 0.1 LSB。
+    const EPSILON: f32 = 0.1 / 255.0;
+    const MAX_ITER: usize = 500;
+    let zero = w * h;
+    let mut cells: Vec<(f32, [usize; 5])> = Vec::new();
+    for parity in 0..2 {
+        for i in 0..h {
+            for j in (((i & 1) ^ parity)..w).step_by(2) {
+                if !mask[j + i * w] {
+                    continue;
+                }
+                let at = |outside: bool, i: usize, j: usize| if outside { zero } else { i * w + j };
+                let edges = (i == 0) as u8 + (j == 0) as u8 + (i == h - 1) as u8 + (j == w - 1) as u8;
+                cells.push((
+                    4.0 - edges as f32,
+                    [i * w + j, at(j == w - 1, i, j + 1), at(i == h - 1, i + 1, j), at(j == 0, i, j.wrapping_sub(1)), at(i == 0, i.wrapping_sub(1), j)],
+                ));
+            }
+        }
+    }
+    let omega = (2.0 - 1.0 / (0.1575 * (cells.len() as f32).sqrt() + 0.8)) * 0.25;
+    for c in &mut cells {
+        c.0 *= omega;
+    }
+    for _ in 0..MAX_ITER {
+        let mut err = 0.0;
+        for &(diag, [j0, j1, j2, j3, j4]) in &cells {
+            for k in 0..4 {
+                let diff = diag * pixels[j0][k] - omega * (pixels[j1][k] + pixels[j2][k] + pixels[j3][k] + pixels[j4][k]);
+                pixels[j0][k] -= diff;
+                err += diff * diff;
+            }
+        }
+        if err < EPSILON * EPSILON * omega * omega {
+            break;
+        }
+    }
+}
+
+/// 一個修復印章。`area` 是軟邊遮罩矩形與圖層的交集(圖層座標);`hard(x, y)` 是硬邊遮罩是否涵蓋,
+/// `soft(x, y)` 是貼回時的覆蓋率(都已含不透明度與選取)。來源沒有涵蓋整個 `area` 時什麼都不做(`gimp_heal_motion`)。
+pub(crate) fn heal_dab(
+    layer: &mut Layer,
+    sampler: &Sampler,
+    area: gimp_engine::Rect,
+    delta: (i32, i32),
+    hard: impl Fn(i32, i32) -> bool,
+    soft: impl Fn(i32, i32) -> f32,
+    light: Light,
+) -> bool {
+    let (w, h, bpp, raw, off) = (area.w as usize, area.h as usize, layer.bpp, layer.raw, layer.offset);
+    let mut src = Vec::with_capacity(w * h);
+    let mut dest = Vec::with_capacity(w * h);
+    for y in area.y..area.y + h as i32 {
+        for x in area.x..area.x + w as i32 {
+            let Some(s) = sampler.get(x + off.x + delta.0, y + off.y + delta.1, bpp, light) else { return false };
+            src.push(perceptual(&s[..bpp], raw));
+            let mut here = [0; 16];
+            read(layer, x, y, &mut here[..bpp]);
+            let mut d = perceptual(&here[..bpp], raw);
+            if matches!(sampler.pixels, Pixels::Merged(_)) && d[3] < 1.0 {
+                if let Some(under) = sampler.get(x + off.x, y + off.y, bpp, light) {
+                    let u = perceptual(&under[..bpp], raw);
+                    let a = d[3] + u[3] * (1.0 - d[3]);
+                    for c in 0..3 {
+                        d[c] = (d[c] * d[3] + u[c] * u[3] * (1.0 - d[3])) / a.max(1e-6);
+                    }
+                    d[3] = a;
+                }
+            }
+            dest.push(d);
+        }
+    }
+    let mut diff: Vec<[f32; 4]> = dest.iter().zip(&src).map(|(d, s)| std::array::from_fn(|c| d[c] - s[c])).collect();
+    diff.push([0.0; 4]);
+    let mask: Vec<bool> = (0..w * h).map(|i| hard(area.x + (i % w) as i32, area.y + (i / w) as i32)).collect();
+    laplace(&mut diff, w, h, &mask);
+    for coord in Layer::coords_in(area) {
+        let tr = Layer::tile_rect(coord);
+        let tile = layer.tile_for_write(coord);
+        for y in tr.y.max(area.y)..(tr.y + tr.h as i32).min(area.y + h as i32) {
+            for x in tr.x.max(area.x)..(tr.x + tr.w as i32).min(area.x + w as i32) {
+                let k = soft(x, y);
+                if k <= 0.0 {
+                    continue;
+                }
+                let i = (y - area.y) as usize * w + (x - area.x) as usize;
+                let at = ((y - tr.y) * STORE_TILE as i32 + (x - tr.x)) as usize * bpp;
+                let healed: [f32; 4] = std::array::from_fn(|c| diff[i][c] + src[i][c]);
+                // 取代模式(`GIMP_LAYER_MODE_REPLACE`)在線性光內插,顏色預乘。
+                let old = perceptual(&tile[at..at + bpp], raw);
+                let (oa, ha) = (old[3], healed[3].clamp(0.0, 1.0));
+                let a = oa + (ha - oa) * k;
+                let mut out = [0.0, 0.0, 0.0, a];
+                for c in 0..3 {
+                    let (o, n) = (crate::fcomp::decode_ext(old[c]) * oa, crate::fcomp::decode_ext(healed[c]) * ha);
+                    out[c] = crate::fcomp::encode_ext(if a > 0.0 { (o + (n - o) * k) / a } else { 0.0 });
+                }
+                store(out, raw, &mut tile[at..at + bpp]);
+            }
+        }
+    }
+    true
+}

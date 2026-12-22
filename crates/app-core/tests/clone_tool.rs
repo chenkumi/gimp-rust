@@ -1,0 +1,91 @@
+//! Clone and Heal through `Session`: setting the source with Ctrl+click and the alignments.
+
+use app_core::tool::builtin::clone_tool::CLONE;
+use app_core::tool::{Button, Mods, RawPointer, ToolId};
+use gimp_engine::{ColorSpace, PixelFormat, Resolution, Rgba, Unit, Value};
+
+/// White 200 × 40 with a black dab at x = 20.
+fn session() -> app_core::Session {
+    let white = Rgba { r: 1.0, g: 1.0, b: 1.0, a: 1.0 };
+    let s = app_core::Session::new_blank((200, 40), Resolution::default(), Unit::Pixel, Some(white), PixelFormat::RGBA8, ColorSpace::SRGB, None);
+    s.set_tool(&ToolId::new(app_core::tool::builtin::paint::PENCIL));
+    s.set_tool_option("size", Value::Float(9.0));
+    drag(&s, 20.0, 20.0);
+    s.set_tool(&ToolId::new(CLONE));
+    s.set_tool_option("size", Value::Float(9.0));
+    // A hard brush, so a copy of a copy is still black.
+    s.set_tool_option("hardness", Value::Float(1.0));
+    s
+}
+
+fn settle(s: &app_core::Session) {
+    let t = std::time::Instant::now();
+    loop {
+        s.host().executor().flush();
+        s.pump();
+        if s.model().task.is_none() && s.host().executor().in_flight() == 0 {
+            return;
+        }
+        assert!(t.elapsed().as_secs() < 10, "the task did not finish");
+    }
+}
+
+fn drag(s: &app_core::Session, from: f32, to: f32) {
+    s.pointer_down(&RawPointer::mouse(from, 20.0, 0), Button::Primary);
+    s.pointer_moved(&RawPointer::mouse(to, 20.0, 20_000));
+    s.pointer_up(&RawPointer::mouse(to, 20.0, 40_000), Button::Primary);
+    settle(s);
+}
+
+fn ctrl_click(s: &app_core::Session, x: f32) {
+    let p = RawPointer { mods: Mods { ctrl: true, ..Mods::default() }, ..RawPointer::mouse(x, 20.0, 0) };
+    s.pointer_down(&p, Button::Primary);
+    s.pointer_up(&p, Button::Primary);
+    settle(s);
+}
+
+fn black(s: &app_core::Session, x: i32) -> bool {
+    s.color_at((x, 20)).unwrap().r < 0.5
+}
+
+#[test]
+fn nothing_is_painted_before_a_source_is_set_and_ctrl_click_paints_nothing() {
+    let s = session();
+    let steps = s.model().history_current;
+    drag(&s, 60.0, 60.0);
+    ctrl_click(&s, 20.0);
+    assert_eq!(s.model().history_current, steps);
+    drag(&s, 60.0, 60.0);
+    assert_eq!(s.model().undo_label.as_deref(), Some("Clone"));
+    assert!(black(&s, 60) && !black(&s, 100));
+}
+
+#[test]
+fn none_alignment_restarts_at_the_source_and_aligned_keeps_the_offset() {
+    let s = session();
+    ctrl_click(&s, 20.0);
+    drag(&s, 60.0, 60.0);
+    drag(&s, 100.0, 100.0);
+    assert!(black(&s, 100), "every stroke starts at the source point again");
+
+    let s = session();
+    s.set_tool_option("align-mode", Value::String("aligned".into()));
+    ctrl_click(&s, 20.0);
+    drag(&s, 60.0, 60.0);
+    drag(&s, 100.0, 100.0);
+    // The offset stays -40: the second stroke reads x = 60, which the first one painted black.
+    assert!(black(&s, 100));
+    drag(&s, 150.0, 150.0);
+    assert!(!black(&s, 150), "x = 110 is white");
+}
+
+#[test]
+fn the_source_survives_switching_tools() {
+    let s = session();
+    ctrl_click(&s, 20.0);
+    s.set_tool(&ToolId::new(app_core::tool::builtin::paint::PAINTBRUSH));
+    s.set_tool(&ToolId::new(CLONE));
+    s.set_tool_option("size", Value::Float(9.0));
+    drag(&s, 60.0, 60.0);
+    assert!(black(&s, 60));
+}

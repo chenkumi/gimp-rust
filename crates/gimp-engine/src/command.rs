@@ -417,6 +417,26 @@ pub struct BrushSettings {
     pub mirror: Mirror,
 }
 
+/// 仿製 / 修復的來源(`gimpsourcecore.c`)。
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct CloneSource {
+    pub layer: LayerId,
+    pub map: SourceMap,
+    /// 取整張影像的合成(`sample-merged`)而不是 `layer`。
+    pub sample_merged: bool,
+    /// 修復(`gimpheal.c`):來源的紋理套到目的地的明暗與顏色上。
+    pub heal: bool,
+}
+
+/// 目的地像素對應到哪個來源像素(文件座標,整數像素)。
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum SourceMap {
+    /// 來源 = 目的地 + 偏移(`none` / `aligned` / `registered`)。
+    Offset(i32, i32),
+    /// 每個印章都取同一個來源點(`fixed`);印章彼此疊加(incremental)。
+    Fixed(i32, i32),
+}
+
 /// 鏡射對稱(`gimpsymmetry-mirror.c`):依軸位置把原筆畫複製到水平 / 垂直 / 中心對稱的位置。
 /// 軸的位置是**文件座標**,`0` = 尚未設定(GIMP:第一次啟用時放在畫布中央)。
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
@@ -659,6 +679,8 @@ pub enum Command {
 
     // ── 筆刷:一筆劃 = StrokeBegin + 多個 StrokeSegment + StrokeEnd,在同一個交易內 ──
     StrokeBegin { doc: DocId, layer: LayerId, brush: BrushSettings },
+    /// 仿製 / 修復的一筆:之後同樣接 `StrokeSegment` 與 `StrokeEnd`。不支援鏡射對稱。
+    CloneBegin { doc: DocId, layer: LayerId, brush: BrushSettings, source: CloneSource },
     StrokeSegment { doc: DocId, samples: Vec<StrokeSample> },
     StrokeEnd { doc: DocId },
 

@@ -20,7 +20,7 @@ use std::time::{Duration, Instant};
 
 use app_core::tool::action::clamp_pan;
 use app_core::tool::builtin::magnify::MAGNIFY;
-use app_core::tool::builtin::{bucket_fill, color_picker, crop_tool, flip_tool, free_select, gradient, magnify, measure_tool, move_tool, paint, path_tool, select, text_tool, transform_tool, warp_tool};
+use app_core::tool::builtin::{bucket_fill, clone_tool, color_picker, crop_tool, flip_tool, free_select, gradient, magnify, measure_tool, move_tool, paint, path_tool, select, text_tool, transform_tool, warp_tool};
 use app_core::tool::{ToolId, ViewAction};
 use app_core::{Intent, LayerRow, Model, Scenario, Session, StabilizerKind, Tab, Viewport, Workspace, image_size_from_env};
 use icons::icon;
@@ -682,7 +682,7 @@ fn uses_color() -> bool {
 struct Recent([usize; 16]);
 
 /// Toolbox groups: one button each, showing the tool used last; the property bar's first slot switches within a group.
-const GROUPS: [&[&str]; 16] = [
+const GROUPS: [&[&str]; 17] = [
     // Fixed shapes (rectangle, ellipse; later polygon and the like), then the region selects (wand, by colour; later others).
     &[select::RECT_SELECT, select::ELLIPSE_SELECT, free_select::FREE_SELECT],
     &[select::FUZZY_SELECT, select::BY_COLOR_SELECT],
@@ -695,6 +695,7 @@ const GROUPS: [&[&str]; 16] = [
     &[paint::PAINTBRUSH],
     &[paint::PENCIL],
     &[paint::ERASER],
+    &[clone_tool::CLONE, clone_tool::HEAL],
     &[bucket_fill::BUCKET_FILL, gradient::GRADIENT],
     &[path_tool::PATH],
     &[text_tool::TEXT],
@@ -718,6 +719,8 @@ fn tool_icon(id: &str) -> &'static str {
         paint::PAINTBRUSH => "brush",
         paint::PENCIL => "pencil",
         paint::ERASER => "eraser",
+        clone_tool::CLONE => "clone",
+        clone_tool::HEAL => "heal",
         bucket_fill::BUCKET_FILL => "bucket",
         gradient::GRADIENT => "gradient",
         path_tool::PATH => "path",
@@ -2671,7 +2674,6 @@ fn brush_fields() -> impl IntoElement {
         .child(brush_more())
 }
 
-/// The brush options below size and hardness.
 /// Moves a mirror axis (document pixels; GIMP ignores positions outside the image).
 fn set_mirror_axis(x: Option<f64>, y: Option<f64>) {
     let (w, h) = session().image_size();
@@ -2698,8 +2700,8 @@ fn mirror_chip(label: &'static str, field: fn(&mut gimp_engine::command::Mirror)
     )
 }
 
+/// The brush options below size and hardness.
 fn brush_more() -> impl IntoElement {
-    let stabilizer = |label: &'static str, k: StabilizerKind| radio_chip(move || label.to_string(), move || model().stabilizer == k, move || set_stabilizer(k));
     view()
         .flex_col()
         .gap(px(GAP))
@@ -2731,6 +2733,19 @@ fn brush_more() -> impl IntoElement {
             || model().brush_lock_to_view,
             || set_option("lock-to-view", gimp_engine::Value::Bool(!model().brush_lock_to_view)),
         ))
+        // Clone and Heal have no paint mode, symmetry or stabilizer (their source options are listed with the tool's options).
+        .child(when(|| !is_source_tool(), paint_more))
+}
+
+fn is_source_tool() -> bool {
+    model().tool_id.as_ref().is_some_and(|t| matches!(t.0.as_str(), clone_tool::CLONE | clone_tool::HEAL))
+}
+
+fn paint_more() -> impl IntoElement {
+    let stabilizer = |label: &'static str, k: StabilizerKind| radio_chip(move || label.to_string(), move || model().stabilizer == k, move || set_stabilizer(k));
+    view()
+        .flex_col()
+        .gap(px(GAP))
         .child(toggle_chip(
             || "Incremental".into(),
             || model().brush_incremental,

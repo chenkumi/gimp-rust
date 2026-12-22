@@ -1,6 +1,7 @@
 //! Built-in tools.
 
 pub mod bucket_fill;
+pub mod clone_tool;
 pub mod color_picker;
 pub mod crop_tool;
 pub mod free_select;
@@ -44,5 +45,10 @@ pub fn register_all(reg: &mut ToolRegistry) {
     reg.register(gradient::gradient_info(), Box::new(|| Box::new(gradient::GradientTool::new()))).expect("unique id");
     reg.register(paint::paintbrush_info(), Box::new(|| Box::new(paint::PaintTool::paintbrush()))).expect("unique id");
     reg.register(paint::pencil_info(), Box::new(|| Box::new(paint::PaintTool::pencil()))).expect("unique id");
+    for heal in [false, true] {
+        let source = std::sync::Arc::new(std::sync::Mutex::new(clone_tool::Source::default()));
+        let info = if heal { clone_tool::heal_info() } else { clone_tool::clone_info() };
+        reg.register(info, Box::new(move || Box::new(clone_tool::CloneTool::new(heal, source.clone())))).expect("unique id");
+    }
     reg.register(paint::eraser_info(), Box::new(|| Box::new(paint::PaintTool::eraser()))).expect("unique id");
 }

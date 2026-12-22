@@ -67,8 +67,8 @@
 | 噴槍 | `gimpairbrushtool.c` | ✗ | 流量與累積速率 | S–M |
 | 墨水 | `gimpinktool.c` | ✗ | 依速度與傾斜改變筆寬的專用筆刷 | M |
 | MyPaint 畫筆 | `gimpmybrushtool.c` | ✗ | 移植或綁定 libmypaint | L |
-| 仿製 | `gimpclonetool.c`、`gimpsourcetool.c` | ✗ | 來源取樣點、對齊模式、來源圖層 | M |
-| 修復 | `gimphealtool.c` | ✗ | 仿製 + 泊松式融合 | M–L |
+| 仿製 | `gimpclonetool.c`、`gimpsourcetool.c` | ◐ | 已有:Ctrl+點擊設來源、四種對齊模式、合併取樣、下筆前像素取樣。缺:圖樣來源、跨影像來源、鏡射對稱、繪圖模式 | S |
+| 修復 | `gimphealtool.c` | ◐ | 已有:`gimpheal.c` 的 Laplace 解算,操作與選項同仿製。缺:同仿製;合併取樣的目的地不即時重新合成(見 `clone.rs` 檔頭) | S |
 | 透視仿製 | `gimpperspectiveclonetool.c` | ✗ | 仿製 + 透視變形 | L |
 | 模糊 / 銳利化(畫) | `gimpconvolvetool.c` | ✗ | 局部卷積筆刷 | M |
 | 塗抹 | `gimpsmudgetool.c` | ✗ | 筆刷內推移像素 | M |

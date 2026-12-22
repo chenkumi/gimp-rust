@@ -304,7 +304,8 @@ pub fn pixel_target(cmd: &Command) -> Option<LayerId> {
         | Command::PatternFill { layer, .. }
         | Command::SetText { layer, .. }
         | Command::Gradient { layer, .. }
-        | Command::StrokeBegin { layer, .. } => Some(*layer),
+        | Command::StrokeBegin { layer, .. }
+        | Command::CloneBegin { layer, .. } => Some(*layer),
         _ => None,
     }
 }

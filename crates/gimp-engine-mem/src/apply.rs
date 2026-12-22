@@ -40,6 +40,8 @@ struct Stroke {
     /// 目前大小的筆刷遮罩與子像素快取(大小隨壓力變,變了才重算)。
     /// 每個對稱筆畫(原筆畫、水平、垂直、中心)各一份,因為各自有自己的翻轉 / 旋轉。
     stamps: [Option<(f32, StampBrush)>; 4],
+    /// 仿製 / 修復的來源;`None` = 一般筆刷。
+    clone: Option<Arc<crate::clone::Sampler>>,
     /// 筆刷管線:管線本身、選取狀態與上一個指標座標(算方向用)。`source` 是管線的代表筆刷(縮放比與軸取自它),
     /// 實際蓋印章的是 `state.current` 那一支。
     pipe: Option<(Arc<BrushPipe>, PipeState, Option<PipeCoords>)>,
@@ -305,6 +307,7 @@ pub fn label_of(cmd: &Command) -> String {
         Command::FloatingToLayer { .. } => "Floating Selection to Layer",
         Command::CancelFloating { .. } => "Cancel Floating Selection",
         Command::ApplyFilter { filter, .. } => return format!("Filter {}", filter.name),
+        Command::CloneBegin { source, .. } => if source.heal { "Heal" } else { "Clone" },
         Command::StrokeBegin { .. } | Command::StrokeSegment { .. } | Command::StrokeEnd { .. } => "Paint Stroke",
         Command::Call(c) => return c.name.clone(),
         Command::Select { shape, .. } => shape_label(shape),
@@ -385,6 +388,7 @@ fn supports_16_bit(cmd: &Command) -> bool {
         | Command::SetResolution { .. }
         | Command::AssignProfile { .. }
         | Command::ConvertProfile { .. }
+        | Command::CloneBegin { .. }
         | Command::StrokeBegin { .. }
         | Command::StrokeSegment { .. }
         | Command::StrokeEnd { .. }
@@ -438,6 +442,7 @@ fn supports_float(cmd: &Command) -> bool {
             | Command::Warp { .. }
             | Command::ApplyFilter { .. }
             | Command::Call(_)
+            | Command::CloneBegin { .. }
             | Command::StrokeBegin { .. }
             | Command::StrokeSegment { .. }
             | Command::StrokeEnd { .. }
@@ -1365,7 +1370,26 @@ fn apply_inner(work: &mut Work, cmd: Command, env: &Env<'_>) -> Result<CommandOu
                 BrushSource::Pipe(p) => Some((p.clone(), p.new_state(), None)),
                 _ => None,
             };
-            work.stroke = Some(Stroke { layer, channel, stand_in, brush, source, interp: None, last_pressure: 1.0, tiles: HashMap::new(), stamps: Default::default(), pipe });
+            work.stroke = Some(Stroke { layer, channel, stand_in, brush, source, interp: None, last_pressure: 1.0, tiles: HashMap::new(), stamps: Default::default(), pipe, clone: None });
+        }
+        Command::CloneBegin { layer, mut brush, source, .. } => {
+            let l = work.layer(layer, env.doc)?;
+            if work.state.active_channel.is_some() || l.mask.as_ref().is_some_and(|m| m.edit) {
+                return Err(EngineError::NotAllowed("cannot clone onto a mask or a channel".into()));
+            }
+            // 在下筆前取得來源,畫在自己身上時不會取到剛畫的像素。
+            let pixels = if source.sample_merged {
+                crate::clone::Pixels::Merged(crate::flatten(&work.state))
+            } else {
+                crate::clone::Pixels::Layer(Box::new(work.layer(source.layer, env.doc)?.clone()))
+            };
+            brush.mirror = Default::default();
+            brush.erase = false;
+            brush.incremental = matches!(source.map, gimp_engine::command::SourceMap::Fixed(..));
+            apply_inner(work, Command::StrokeBegin { doc: env.doc, layer, brush }, env)?;
+            if let Some(s) = work.stroke.as_mut() {
+                s.clone = Some(Arc::new(crate::clone::Sampler { pixels, spec: source }));
+            }
         }
         Command::SetLayerMask { layer, mask, .. } => {
             let sel = work.state.selection.clone();
@@ -2039,7 +2063,11 @@ fn stroke_segment(work: &mut Work, samples: &[StrokeSample], doc: DocId) -> Resu
                         }
                     };
                     let tiles = &mut stroke.tiles;
-                    dirty = union(dirty, stamp(layer, tiles, cx as f32, cy as f32, &mut cache.1, &stroke.brush, rgba, rgba16, rgbaf, sel.as_deref(), light));
+                    let clone = stroke.clone.as_deref().map(|s| (s, s.delta((cx as f32 + off.x as f32, cy as f32 + off.y as f32))));
+                    dirty = union(dirty, match clone {
+                        Some((s, delta)) if s.spec.heal => heal_stamp(layer, cx as f32, cy as f32, &mut cache.1, &stroke.brush, sel.as_deref(), light, s, delta),
+                        _ => stamp(layer, tiles, cx as f32, cy as f32, &mut cache.1, &stroke.brush, rgba, rgba16, rgbaf, sel.as_deref(), light, clone),
+                    });
                     stroke.stamps[slot] = Some(cache);
                 }
             }
@@ -2065,6 +2093,38 @@ fn stroke_segment(work: &mut Work, samples: &[StrokeSample], doc: DocId) -> Resu
     result
 }
 
+/// 一個修復印章(圖層座標):硬邊遮罩內解方程,軟邊遮罩貼回(`gimp_heal_motion`)。
+#[allow(clippy::too_many_arguments)]
+fn heal_stamp(
+    layer: &mut Layer,
+    cx: f32,
+    cy: f32,
+    brush_mask: &mut StampBrush,
+    brush: &BrushSettings,
+    sel: Option<&Selection>,
+    light: Light,
+    sampler: &crate::clone::Sampler,
+    delta: (i32, i32),
+) -> Option<Rect> {
+    let off = layer.offset;
+    let origin = |m: &BrushMask| (cx.floor() as i32 - (m.w >> 1) as i32, cy.floor() as i32 - (m.h >> 1) as i32);
+    let soft = brush_mask.mask_at(cx, cy, brush.hard);
+    let ((sx, sy), sw, sh, soft) = (origin(soft), soft.w, soft.h, soft.data.clone());
+    let area = intersect(Rect::new(sx, sy, sw as u32, sh as u32), layer.local_rect());
+    if area.is_empty() {
+        return None;
+    }
+    let hard = brush_mask.mask_at(cx, cy, true);
+    let (hx, hy) = origin(hard);
+    let inside = |x: i32, y: i32| {
+        let (i, j) = (x - hx, y - hy);
+        i >= 0 && j >= 0 && (i as usize) < hard.w && (j as usize) < hard.h && hard.data[j as usize * hard.w + i as usize] > 0.0
+    };
+    let opacity = brush.opacity.clamp(0.0, 1.0);
+    let cover = |x: i32, y: i32| soft[(y - sy) as usize * sw + (x - sx) as usize] * opacity * sel.map_or(255, |s| s.get(x + off.x, y + off.y)) as f32 / 255.0;
+    crate::clone::heal_dab(layer, sampler, area, delta, inside, cover, light).then_some(area)
+}
+
 /// 蓋一個印章(圖層座標),回傳受影響的矩形(圖層座標)。
 ///
 /// 位置 = `floor(座標) − 遮罩寬 / 2`(`gimp_brush_core_paste_canvas`),遮罩是依座標小數部分取樣的
@@ -2082,8 +2142,10 @@ fn stamp(
     rgbaf: [f32; 4],
     sel: Option<&Selection>,
     light: Light,
+    clone: Option<(&crate::clone::Sampler, (i32, i32))>,
 ) -> Option<Rect> {
     let off = layer.offset;
+    let bpp = layer.bpp;
     let deep = layer.bpp == 8;
     let float = layer.bpp == 16;
     // 彩色筆刷:顏色取自變形後的像素圖(`gimp_brush_core_color_area_with_pixmap`),左上角是 `floor(座標) − 寬 / 2`,
@@ -2102,8 +2164,8 @@ fn stamp(
     }
     // 整筆的不透明度(前景色本身的 alpha 也算在內;彩色筆刷沒有前景色)。
     let color_alpha = if float { rgbaf[3] } else if deep { rgba16[3] as f32 / 65535.0 } else { rgba[3] as f32 / 255.0 };
-    let opacity = brush.opacity.clamp(0.0, 1.0) * if pixmap.is_some() { 1.0 } else { color_alpha };
-    let incremental = brush.incremental || pixmap.is_some();
+    let opacity = brush.opacity.clamp(0.0, 1.0) * if pixmap.is_some() || clone.is_some() { 1.0 } else { color_alpha };
+    let incremental = brush.incremental || (pixmap.is_some() && clone.is_none());
     for coord in Layer::coords_in(bounds) {
         let tr = Layer::tile_rect(coord);
         let part = intersect(bounds, tr);
@@ -2124,6 +2186,14 @@ fn stamp(
                 if m == 0 {
                     continue;
                 }
+                // 仿製:超出來源的像素不畫,也不累積覆蓋率。來源的 Alpha 乘進覆蓋率。
+                let cloned = match clone {
+                    Some((s, d)) => match s.get(x + off.x + d.0, y + off.y + d.1, bpp, light) {
+                        Some(px) => Some(px),
+                        None => continue,
+                    },
+                    None => None,
+                };
                 let k = ((y - tr.y) * STORE_TILE as i32 + (x - tr.x)) as usize;
                 if float {
                     // 32 位元浮點:同一套算式,線性、非預乘的 f32(只在線性光合成,`NewDocument` 保證)。
@@ -2136,9 +2206,11 @@ fn stamp(
                         stroke_tile.mask[k] = (covered * 65535.0 + 0.5) as u16;
                         (covered, stroke_tile.original.as_ref().map_or([0.0; 4], |t| rd(t)))
                     };
-                    let a = covered * opacity * (m as f32 / 255.0);
+                    let f = |px: &[u8; 16], c: usize| f32::from_le_bytes([px[c * 4], px[c * 4 + 1], px[c * 4 + 2], px[c * 4 + 3]]);
+                    let a = covered * opacity * (m as f32 / 255.0) * cloned.as_ref().map_or(1.0, |px| f(px, 3));
                     let da = old[3];
                     let src: [f32; 4] = match (&pixmap, ul) {
+                        _ if cloned.is_some() => std::array::from_fn(|c| f(cloned.as_ref().unwrap(), c)),
                         (Some(p), Some((ux, uy))) => {
                             let (px, py) = ((x - ux).clamp(0, p.w as i32 - 1) as usize, (y - uy).clamp(0, p.h as i32 - 1) as usize);
                             let o = (py * p.w + px) * 3;
@@ -2172,9 +2244,11 @@ fn stamp(
                         stroke_tile.mask[k] = (covered * 65535.0 + 0.5) as u16;
                         (covered, stroke_tile.original.as_ref().map_or([0; 4], |t| rd(t)))
                     };
-                    let a = covered * opacity * (m as f32 / 255.0);
+                    let w = |px: &[u8; 16], c: usize| u16::from_le_bytes([px[c * 2], px[c * 2 + 1]]);
+                    let a = covered * opacity * (m as f32 / 255.0) * cloned.as_ref().map_or(1.0, |px| w(px, 3) as f32 / 65535.0);
                     let da = old[3] as f32 / 65535.0;
                     let src: [u16; 4] = match (&pixmap, ul) {
+                        _ if cloned.is_some() => std::array::from_fn(|c| w(cloned.as_ref().unwrap(), c)),
                         (Some(p), Some((ux, uy))) => {
                             let (px, py) = ((x - ux).clamp(0, p.w as i32 - 1) as usize, (y - uy).clamp(0, p.h as i32 - 1) as usize);
                             let o = (py * p.w + px) * 3;
@@ -2207,9 +2281,10 @@ fn stamp(
                     stroke_tile.mask[k] = (covered * 65535.0 + 0.5) as u16;
                     (covered, stroke_tile.original.as_ref().map_or([0; 4], |t| [t[i], t[i + 1], t[i + 2], t[i + 3]]))
                 };
-                let a = covered * opacity * (m as f32 / 255.0);
+                let a = covered * opacity * (m as f32 / 255.0) * cloned.as_ref().map_or(1.0, |px| px[3] as f32 / 255.0);
                 let da = old[3] as f32 / 255.0;
                 let rgba = match (&pixmap, ul) {
+                    _ if cloned.is_some() => cloned.as_ref().map(|px| [px[0], px[1], px[2], px[3]]).unwrap(),
                     (Some(p), Some((ux, uy))) => {
                         let (px, py) = ((x - ux).clamp(0, p.w as i32 - 1) as usize, (y - uy).clamp(0, p.h as i32 - 1) as usize);
                         let o = (py * p.w + px) * 3;
