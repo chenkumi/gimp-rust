@@ -437,6 +437,27 @@ pub enum SourceMap {
     Fixed(i32, i32),
 }
 
+/// 用畫面本身算出印章顏色的繪圖工具。數值都是 0..100,同 GIMP 的選項。
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum RetouchEffect {
+    /// `gimpsmudge.c`:`rate` 越高拖得越長;`flow` 混入前景色;`no_erasing` 不讓 Alpha 變小。
+    Smudge { rate: f32, flow: f32, no_erasing: bool },
+    /// `gimpconvolve.c`。
+    Blur { rate: f32 },
+    Sharpen { rate: f32 },
+    /// `gimpdodgeburn.c`。
+    Dodge { range: DodgeBurnRange, exposure: f32 },
+    Burn { range: DodgeBurnRange, exposure: f32 },
+}
+
+/// `GimpTransferMode`。
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum DodgeBurnRange {
+    Shadows,
+    Midtones,
+    Highlights,
+}
+
 /// 鏡射對稱(`gimpsymmetry-mirror.c`):依軸位置把原筆畫複製到水平 / 垂直 / 中心對稱的位置。
 /// 軸的位置是**文件座標**,`0` = 尚未設定(GIMP:第一次啟用時放在畫布中央)。
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
@@ -681,6 +702,9 @@ pub enum Command {
     StrokeBegin { doc: DocId, layer: LayerId, brush: BrushSettings },
     /// 仿製 / 修復的一筆:之後同樣接 `StrokeSegment` 與 `StrokeEnd`。不支援鏡射對稱。
     CloneBegin { doc: DocId, layer: LayerId, brush: BrushSettings, source: CloneSource },
+    /// 塗抹 / 模糊 / 銳利化 / 加深 / 加亮的一筆:之後同樣接 `StrokeSegment` 與 `StrokeEnd`。不支援鏡射對稱。
+    /// `brush.incremental` 是加深 / 加亮的繪圖模式,`brush.color` 是塗抹 `flow` 混入的顏色。
+    RetouchBegin { doc: DocId, layer: LayerId, brush: BrushSettings, effect: RetouchEffect },
     StrokeSegment { doc: DocId, samples: Vec<StrokeSample> },
     StrokeEnd { doc: DocId },
 

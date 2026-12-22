@@ -42,18 +42,20 @@ struct Stroke {
     stamps: [Option<(f32, StampBrush)>; 4],
     /// 仿製 / 修復的來源;`None` = 一般筆刷。
     clone: Option<Arc<crate::clone::Sampler>>,
+    /// 塗抹 / 模糊 / 加深之類的效果;`None` = 一般筆刷。
+    retouch: Option<crate::retouch::Retouch>,
     /// 筆刷管線:管線本身、選取狀態與上一個指標座標(算方向用)。`source` 是管線的代表筆刷(縮放比與軸取自它),
     /// 實際蓋印章的是 `state.current` 那一支。
     pipe: Option<(Arc<BrushPipe>, PipeState, Option<PipeCoords>)>,
 }
 
 /// 一筆進行中、一個儲存分塊的狀態(GIMP `GIMP_PAINT_CONSTANT`:`gimppaintcore.c` 的 `gimp_paint_core_paste`)。
-struct StrokeTile {
+pub(crate) struct StrokeTile {
     /// 下筆前的像素(`None` = 全透明)。
-    original: Option<TileData>,
+    pub original: Option<TileData>,
     /// 累積的覆蓋率(0..=65535),`m += (1 − m) × 印章覆蓋率`(`gimp-gegl-loops.cc` 的
     /// `gimp_gegl_combine_mask_weird`,沒有筆刷動態時 `paint_opacity` = 1)。
-    mask: Vec<u16>,
+    pub mask: Vec<u16>,
 }
 
 /// 交易的工作副本。`state` 是可變的整份狀態(分塊以 `Arc` 共享,所以複製很便宜)。
@@ -308,6 +310,13 @@ pub fn label_of(cmd: &Command) -> String {
         Command::CancelFloating { .. } => "Cancel Floating Selection",
         Command::ApplyFilter { filter, .. } => return format!("Filter {}", filter.name),
         Command::CloneBegin { source, .. } => if source.heal { "Heal" } else { "Clone" },
+        Command::RetouchBegin { effect, .. } => match effect {
+            gimp_engine::command::RetouchEffect::Smudge { .. } => "Smudge",
+            gimp_engine::command::RetouchEffect::Blur { .. } => "Blur",
+            gimp_engine::command::RetouchEffect::Sharpen { .. } => "Sharpen",
+            gimp_engine::command::RetouchEffect::Dodge { .. } => "Dodge",
+            gimp_engine::command::RetouchEffect::Burn { .. } => "Burn",
+        },
         Command::StrokeBegin { .. } | Command::StrokeSegment { .. } | Command::StrokeEnd { .. } => "Paint Stroke",
         Command::Call(c) => return c.name.clone(),
         Command::Select { shape, .. } => shape_label(shape),
@@ -389,6 +398,7 @@ fn supports_16_bit(cmd: &Command) -> bool {
         | Command::AssignProfile { .. }
         | Command::ConvertProfile { .. }
         | Command::CloneBegin { .. }
+        | Command::RetouchBegin { .. }
         | Command::StrokeBegin { .. }
         | Command::StrokeSegment { .. }
         | Command::StrokeEnd { .. }
@@ -443,6 +453,7 @@ fn supports_float(cmd: &Command) -> bool {
             | Command::ApplyFilter { .. }
             | Command::Call(_)
             | Command::CloneBegin { .. }
+            | Command::RetouchBegin { .. }
             | Command::StrokeBegin { .. }
             | Command::StrokeSegment { .. }
             | Command::StrokeEnd { .. }
@@ -1370,7 +1381,7 @@ fn apply_inner(work: &mut Work, cmd: Command, env: &Env<'_>) -> Result<CommandOu
                 BrushSource::Pipe(p) => Some((p.clone(), p.new_state(), None)),
                 _ => None,
             };
-            work.stroke = Some(Stroke { layer, channel, stand_in, brush, source, interp: None, last_pressure: 1.0, tiles: HashMap::new(), stamps: Default::default(), pipe, clone: None });
+            work.stroke = Some(Stroke { layer, channel, stand_in, brush, source, interp: None, last_pressure: 1.0, tiles: HashMap::new(), stamps: Default::default(), pipe, clone: None, retouch: None });
         }
         Command::CloneBegin { layer, mut brush, source, .. } => {
             let l = work.layer(layer, env.doc)?;
@@ -1389,6 +1400,18 @@ fn apply_inner(work: &mut Work, cmd: Command, env: &Env<'_>) -> Result<CommandOu
             apply_inner(work, Command::StrokeBegin { doc: env.doc, layer, brush }, env)?;
             if let Some(s) = work.stroke.as_mut() {
                 s.clone = Some(Arc::new(crate::clone::Sampler { pixels, spec: source }));
+            }
+        }
+        Command::RetouchBegin { layer, mut brush, effect, .. } => {
+            let l = work.layer(layer, env.doc)?;
+            if work.state.active_channel.is_some() || l.mask.as_ref().is_some_and(|m| m.edit) {
+                return Err(EngineError::NotAllowed("cannot retouch a mask or a channel".into()));
+            }
+            brush.mirror = Default::default();
+            brush.erase = false;
+            apply_inner(work, Command::StrokeBegin { doc: env.doc, layer, brush }, env)?;
+            if let Some(s) = work.stroke.as_mut() {
+                s.retouch = Some(crate::retouch::Retouch::new(effect));
             }
         }
         Command::SetLayerMask { layer, mask, .. } => {
@@ -1988,6 +2011,7 @@ fn stroke_segment(work: &mut Work, samples: &[StrokeSample], doc: DocId) -> Resu
             std::array::from_fn(|c| px.get(c * 4..c * 4 + 4).map_or(0.0, |b| f32::from_le_bytes([b[0], b[1], b[2], b[3]])))
         };
         let light = if on_mask { Light::Off } else { light_doc };
+        let rgbaf_perceptual = [stroke.brush.color.r, stroke.brush.color.g, stroke.brush.color.b, stroke.brush.color.a];
         for s in samples {
             let (x, y) = (s.pos.0 - off.x as f32, s.pos.1 - off.y as f32);
             let pressure = s.pressure.clamp(0.0, 1.0);
@@ -2064,7 +2088,9 @@ fn stroke_segment(work: &mut Work, samples: &[StrokeSample], doc: DocId) -> Resu
                     };
                     let tiles = &mut stroke.tiles;
                     let clone = stroke.clone.as_deref().map(|s| (s, s.delta((cx as f32 + off.x as f32, cy as f32 + off.y as f32))));
+                    let done = stroke.retouch.as_mut().map(|r| retouch_stamp(layer, tiles, cx as f32, cy as f32, &mut cache.1, &stroke.brush, sel.as_deref(), rgbaf_perceptual, r));
                     dirty = union(dirty, match clone {
+                        _ if done.is_some() => done.flatten(),
                         Some((s, delta)) if s.spec.heal => heal_stamp(layer, cx as f32, cy as f32, &mut cache.1, &stroke.brush, sel.as_deref(), light, s, delta),
                         _ => stamp(layer, tiles, cx as f32, cy as f32, &mut cache.1, &stroke.brush, rgba, rgba16, rgbaf, sel.as_deref(), light, clone),
                     });
@@ -2123,6 +2149,34 @@ fn heal_stamp(
     let opacity = brush.opacity.clamp(0.0, 1.0);
     let cover = |x: i32, y: i32| soft[(y - sy) as usize * sw + (x - sx) as usize] * opacity * sel.map_or(255, |s| s.get(x + off.x, y + off.y)) as f32 / 255.0;
     crate::clone::heal_dab(layer, sampler, area, delta, inside, cover, light).then_some(area)
+}
+
+/// 塗抹 / 模糊 / 加深之類的一個印章(圖層座標),見 `retouch.rs`。
+#[allow(clippy::too_many_arguments)]
+fn retouch_stamp(
+    layer: &mut Layer,
+    tiles: &mut HashMap<TileCoord, StrokeTile>,
+    cx: f32,
+    cy: f32,
+    brush_mask: &mut StampBrush,
+    brush: &BrushSettings,
+    sel: Option<&Selection>,
+    color: [f32; 4],
+    state: &mut crate::retouch::Retouch,
+) -> Option<Rect> {
+    use gimp_engine::command::RetouchEffect;
+    let off = layer.offset;
+    let mask = brush_mask.mask_at(cx, cy, brush.hard);
+    let (mx, my, mw, data) = (cx.floor() as i32 - (mask.w >> 1) as i32, cy.floor() as i32 - (mask.h >> 1) as i32, mask.w, mask.data.clone());
+    let area = intersect(Rect::new(mx, my, mw as u32, mask.h as u32), layer.local_rect());
+    if area.is_empty() {
+        return None;
+    }
+    let cover = |x: i32, y: i32| data[(y - my) as usize * mw + (x - mx) as usize] * sel.map_or(255, |s| s.get(x + off.x, y + off.y)) as f32 / 255.0;
+    // 只有加深 / 加亮有 constant 模式(`gimp_dodge_burn_motion` 依 `application_mode` 選來源)。
+    let constant = !brush.incremental && matches!(state.effect, RetouchEffect::Dodge { .. } | RetouchEffect::Burn { .. });
+    crate::retouch::dab(layer, state, area, (cx, cy), brush.size, color, brush.opacity.clamp(0.0, 1.0), cover, constant.then_some(tiles));
+    Some(area)
 }
 
 /// 蓋一個印章(圖層座標),回傳受影響的矩形(圖層座標)。

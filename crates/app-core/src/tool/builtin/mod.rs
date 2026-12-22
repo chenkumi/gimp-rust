@@ -17,6 +17,7 @@ pub mod select;
 pub mod text_tool;
 pub mod transform_frame;
 pub mod transform_tool;
+pub mod retouch_tool;
 pub mod warp_tool;
 
 use crate::tool::ToolRegistry;
@@ -51,4 +52,7 @@ pub fn register_all(reg: &mut ToolRegistry) {
         reg.register(info, Box::new(move || Box::new(clone_tool::CloneTool::new(heal, source.clone())))).expect("unique id");
     }
     reg.register(paint::eraser_info(), Box::new(|| Box::new(paint::PaintTool::eraser()))).expect("unique id");
+    for kind in [retouch_tool::Kind::Smudge, retouch_tool::Kind::Convolve, retouch_tool::Kind::DodgeBurn] {
+        reg.register(retouch_tool::info(kind), Box::new(move || Box::new(retouch_tool::RetouchTool::new(kind)))).expect("unique id");
+    }
 }

@@ -20,7 +20,7 @@ use std::time::{Duration, Instant};
 
 use app_core::tool::action::clamp_pan;
 use app_core::tool::builtin::magnify::MAGNIFY;
-use app_core::tool::builtin::{bucket_fill, clone_tool, color_picker, crop_tool, flip_tool, free_select, gradient, magnify, measure_tool, move_tool, paint, path_tool, select, text_tool, transform_tool, warp_tool};
+use app_core::tool::builtin::{bucket_fill, clone_tool, color_picker, crop_tool, flip_tool, free_select, gradient, magnify, measure_tool, move_tool, paint, path_tool, retouch_tool, select, text_tool, transform_tool, warp_tool};
 use app_core::tool::{ToolId, ViewAction};
 use app_core::{Intent, LayerRow, Model, Scenario, Session, StabilizerKind, Tab, Viewport, Workspace, image_size_from_env};
 use icons::icon;
@@ -679,10 +679,10 @@ fn uses_color() -> bool {
 
 /// The tool each toolbox group last showed (index into its tools).
 #[derive(Clone, Default, PartialEq)]
-struct Recent([usize; 16]);
+struct Recent([usize; GROUPS.len()]);
 
 /// Toolbox groups: one button each, showing the tool used last; the property bar's first slot switches within a group.
-const GROUPS: [&[&str]; 17] = [
+const GROUPS: [&[&str]; 18] = [
     // Fixed shapes (rectangle, ellipse; later polygon and the like), then the region selects (wand, by colour; later others).
     &[select::RECT_SELECT, select::ELLIPSE_SELECT, free_select::FREE_SELECT],
     &[select::FUZZY_SELECT, select::BY_COLOR_SELECT],
@@ -696,6 +696,7 @@ const GROUPS: [&[&str]; 17] = [
     &[paint::PENCIL],
     &[paint::ERASER],
     &[clone_tool::CLONE, clone_tool::HEAL],
+    &[retouch_tool::SMUDGE, retouch_tool::CONVOLVE, retouch_tool::DODGE_BURN],
     &[bucket_fill::BUCKET_FILL, gradient::GRADIENT],
     &[path_tool::PATH],
     &[text_tool::TEXT],
@@ -721,6 +722,9 @@ fn tool_icon(id: &str) -> &'static str {
         paint::ERASER => "eraser",
         clone_tool::CLONE => "clone",
         clone_tool::HEAL => "heal",
+        retouch_tool::SMUDGE => "smudge",
+        retouch_tool::CONVOLVE => "blur",
+        retouch_tool::DODGE_BURN => "dodge",
         bucket_fill::BUCKET_FILL => "bucket",
         gradient::GRADIENT => "gradient",
         path_tool::PATH => "path",
@@ -2738,7 +2742,7 @@ fn brush_more() -> impl IntoElement {
 }
 
 fn is_source_tool() -> bool {
-    model().tool_id.as_ref().is_some_and(|t| matches!(t.0.as_str(), clone_tool::CLONE | clone_tool::HEAL))
+    model().tool_id.as_ref().is_some_and(|t| matches!(t.0.as_str(), clone_tool::CLONE | clone_tool::HEAL | retouch_tool::SMUDGE | retouch_tool::CONVOLVE | retouch_tool::DODGE_BURN))
 }
 
 fn paint_more() -> impl IntoElement {
@@ -6707,7 +6711,7 @@ pub fn App() -> impl IntoElement {
                 view()
                     .flex_1()
                     .flex_row()
-                    .child(when(|| docks_shown() && global::<Chrome>().get().toolbox, move || view().flex_row().child(rail()).child(view().w(px(1.0)).bg(rgb(BORDER())))))
+                    .child(when(|| docks_shown() && global::<Chrome>().get().toolbox, move || view().flex_row().child(scroll().w(px(RAIL_W)).h_full().bg(rgb(PANEL())).child(rail())).child(view().w(px(1.0)).bg(rgb(BORDER())))))
                     // The right-hand column is NSH's `resizable`: its handle is the hairline and is dragged to widen it.
                     .child(
                         nsh_base::h_resizable()

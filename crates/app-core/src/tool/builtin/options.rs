@@ -15,6 +15,7 @@ use gimp_engine::extension::{ParamSpec, ParamType};
 use gimp_engine::command::WandOptions;
 use gimp_engine::Value;
 
+use super::retouch_tool::Kind;
 use crate::tool::{OptionChoice, OptionScope, OptionWidget, ToolOptionSpec, ToolOptions};
 use crate::StabilizerKind;
 
@@ -221,6 +222,33 @@ pub fn clone_options() -> Vec<ToolOptionSpec> {
         .collect();
     specs.push(spec("align-mode", "Alignment", ParamType::String, Value::String("none".into()), None, OptionWidget::Choice(choices), "Source"));
     specs.push(spec("sample-merged", "Sample merged", ParamType::Bool, Value::Bool(false), None, OptionWidget::Checkbox, "Source"));
+    specs
+}
+
+/// Smudge, Blur / Sharpen and Dodge / Burn: the brush's shape options plus each tool's own (`gimpsmudgeoptions.c`,
+/// `gimpconvolveoptions.c`, `gimpdodgeburnoptions.c`). Only Dodge / Burn has `incremental` (`gimppaintoptions-gui.c`).
+pub fn retouch_options(kind: Kind) -> Vec<ToolOptionSpec> {
+    let mut specs = paint_options();
+    specs.retain(|s| !matches!(s.param.name.as_str(), "incremental" | "stabilizer"));
+    let choice = |values: &[(&str, &str)]| {
+        OptionWidget::Choice(values.iter().map(|(v, l)| OptionChoice { value: Value::String((*v).into()), label: (*l).into() }).collect())
+    };
+    let text = |v: &str| Value::String(v.into());
+    let percent = |name: &str, label: &str, default: f64| spec(name, label, ParamType::Float, Value::Float(default), Some((0.0, 100.0)), OptionWidget::Slider, "Retouch");
+    let check = |name: &str, label: &str| spec(name, label, ParamType::Bool, Value::Bool(false), None, OptionWidget::Checkbox, "Retouch");
+    match kind {
+        Kind::Smudge => specs.extend([check("no-erasing", "No erasing effect"), percent("rate", "Rate", 50.0), percent("flow", "Flow", 0.0)]),
+        Kind::Convolve => specs.extend([
+            spec("type", "Convolve type", ParamType::String, text("blur"), None, choice(&[("blur", "Blur"), ("sharpen", "Sharpen")]), "Retouch"),
+            percent("rate", "Rate", 50.0),
+        ]),
+        Kind::DodgeBurn => specs.extend([
+            spec("type", "Type", ParamType::String, text("dodge"), None, choice(&[("dodge", "Dodge"), ("burn", "Burn")]), "Retouch"),
+            spec("range", "Range", ParamType::String, text("midtones"), None, choice(&[("shadows", "Shadows"), ("midtones", "Midtones"), ("highlights", "Highlights")]), "Retouch"),
+            percent("exposure", "Exposure", 50.0),
+            check("incremental", "Incremental"),
+        ]),
+    }
     specs
 }
 

@@ -70,7 +70,7 @@ impl Sampler {
 }
 
 /// 圖層座標的一個像素;沒有配置的分塊 = 透明。
-fn read(l: &Layer, x: i32, y: i32, out: &mut [u8]) {
+pub(crate) fn read(l: &Layer, x: i32, y: i32, out: &mut [u8]) {
     let t = STORE_TILE as i32;
     let coord = gimp_engine::TileCoord { tx: x.div_euclid(t), ty: y.div_euclid(t) };
     if let Some(tile) = l.tiles.get(&coord) {
@@ -80,7 +80,7 @@ fn read(l: &Layer, x: i32, y: i32, out: &mut [u8]) {
 }
 
 /// 儲存格式的像素 → 感知空間的非預乘 RGBA(GIMP 的 `R'G'B'A float`)。
-fn perceptual(px: &[u8], raw: bool) -> [f32; 4] {
+pub(crate) fn perceptual(px: &[u8], raw: bool) -> [f32; 4] {
     std::array::from_fn(|c| {
         let v = match px.len() {
             4 => px[c] as f32 / 255.0,
@@ -92,7 +92,7 @@ fn perceptual(px: &[u8], raw: bool) -> [f32; 4] {
     })
 }
 
-fn store(p: [f32; 4], raw: bool, out: &mut [u8]) {
+pub(crate) fn store(p: [f32; 4], raw: bool, out: &mut [u8]) {
     for c in 0..4 {
         let v = if c < 3 && (raw || out.len() == 16) { crate::fcomp::decode_ext(p[c]) } else { p[c] };
         match out.len() {
