@@ -6185,6 +6185,22 @@ pub fn App() -> impl IntoElement {
                     // The I-beam over the text box (the active text layer's, or the pending frame).
                     .cursor(|| {
                         use nsh_core::Cursor;
+                        // On a handle of the box: the arrows of that side, a hand on the centre (moves the box).
+                        if let (Some([x, y]), Some(l)) = (global::<Hover>().get().0, active_layer().filter(|l| l.text.is_some() && !session().text_pending())) {
+                            if model().tool_id.as_ref().is_some_and(|t| t.0 == text_tool::TEXT) {
+                                let vp = effective_vp();
+                                let rect = (l.offset.x as f32, l.offset.y as f32, (l.offset.x + l.size.w as i32) as f32, (l.offset.y + l.size.h as i32) as f32);
+                                use text_tool::BoxHandle::*;
+                                match text_tool::handle_at(rect, vp.screen_to_image(x, y), text_tool::handle_size(1.0 / vp.zoom.max(1e-4))) {
+                                    Some(NW | SE) => return Cursor::NwseResize,
+                                    Some(NE | SW) => return Cursor::NeswResize,
+                                    Some(N | S) => return Cursor::NsResize,
+                                    Some(W | E) => return Cursor::EwResize,
+                                    Some(Center) => return Cursor::Grab,
+                                    None => {}
+                                }
+                            }
+                        }
                         match (global::<Hover>().get().0, text_box_on_screen()) {
                             (Some([x, y]), Some((l, t, w, h, _))) if x >= l && y >= t && x < l + w && y < t + h => Cursor::Text,
                             _ => Cursor::Auto,

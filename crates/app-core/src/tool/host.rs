@@ -696,24 +696,28 @@ impl ToolHost {
     /// A press (touch path).
     pub fn down(&mut self, raw: &RawPointer, button: Button) {
         self.last_raw = raw.clone();
+        self.view_scale = raw.image_per_screen;
         let ev = self.synth.down(raw, button);
         self.deliver(ev);
     }
 
     pub fn moved(&mut self, raw: &RawPointer) {
         self.last_raw = raw.clone();
+        self.view_scale = raw.image_per_screen;
         let ev = self.synth.moved(raw);
         self.deliver(ev);
     }
 
     pub fn up(&mut self, raw: &RawPointer, button: Button) {
         self.last_raw = raw.clone();
+        self.view_scale = raw.image_per_screen;
         let ev = self.synth.up(raw, button);
         self.deliver(ev);
     }
 
     pub fn hover(&mut self, raw: &RawPointer) {
         self.last_raw = raw.clone();
+        self.view_scale = raw.image_per_screen;
         let ev = self.synth.hover(raw);
         self.deliver(ev);
     }
@@ -721,6 +725,7 @@ impl ToolHost {
     /// Capture or focus lost.
     pub fn pointer_lost(&mut self, raw: &RawPointer) {
         self.last_raw = raw.clone();
+        self.view_scale = raw.image_per_screen;
         let ev = self.synth.lost(raw);
         self.deliver(ev);
     }
@@ -728,12 +733,14 @@ impl ToolHost {
     /// Mouse-event path (front ends without a press event).
     pub fn mouse_pressed_move(&mut self, raw: &RawPointer, button: Button) {
         self.last_raw = raw.clone();
+        self.view_scale = raw.image_per_screen;
         let ev = self.synth.mouse_pressed_move(raw, button);
         self.deliver(ev);
     }
 
     pub fn mouse_released(&mut self, raw: &RawPointer, button: Button) {
         self.last_raw = raw.clone();
+        self.view_scale = raw.image_per_screen;
         let ev = self.synth.mouse_released(raw, button);
         self.deliver(ev);
     }

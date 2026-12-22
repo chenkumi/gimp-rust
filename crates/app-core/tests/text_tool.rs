@@ -293,6 +293,32 @@ fn a_click_inside_a_dragged_out_frame_keeps_it_and_a_click_outside_moves_it() {
 }
 
 #[test]
+fn the_handles_reach_as_far_as_they_are_drawn_when_zoomed_out() {
+    let s = blank();
+    s.set_tool(&ToolId::new(TEXT));
+    // Zoom 50%: a handle is 10 screen pixels = 20 image pixels. A fixed box (100, 100)-(300, 200).
+    let at = |p: (f32, f32), t: u64| {
+        let mut r = RawPointer::mouse(p.0, p.1, t);
+        r.image_per_screen = 2.0;
+        r
+    };
+    s.pointer_down(&at((100.0, 100.0), 2_000_000), Button::Primary);
+    s.pointer_moved(&at((200.0, 150.0), 2_020_000));
+    s.pointer_up(&at((300.0, 200.0), 2_040_000), Button::Primary);
+    type_first(&s, 'a');
+    s.dispatch(Intent::SetLayerText("a".into()));
+    settle(&s);
+    // The east handle spans x 300..320: 315 is on it only if the pointer's own scale is used.
+    s.pointer_down(&at((315.0, 150.0), 3_000_000), Button::Primary);
+    s.pointer_moved(&at((365.0, 150.0), 3_020_000));
+    s.pointer_up(&at((415.0, 150.0), 3_040_000), Button::Primary);
+    settle(&s);
+    let m = s.model();
+    let l = m.layers.iter().find(|l| l.active).unwrap();
+    assert_eq!(l.size.w, 300, "the box grew by the drag");
+}
+
+#[test]
 fn the_box_handles_resize_from_any_side_and_the_centre_moves_the_box() {
     let s = blank();
     s.set_tool(&ToolId::new(TEXT));
