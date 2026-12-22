@@ -1,30 +1,68 @@
 //! 設計變數:顏色與尺寸集中在這裡,版面程式碼不直接寫數值。
 //! 配色對應 `docs/ui-candidates/a-desktop.png`(炭黑底、電藍選取、直角)。
 
+/// 淺色主題:環境變數 `CANVAS_THEME=light`(預設深色)。啟動時決定一次,不支援執行中切換。
+pub fn is_light() -> bool {
+    static LIGHT: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *LIGHT.get_or_init(|| std::env::var("CANVAS_THEME").is_ok_and(|v| v.eq_ignore_ascii_case("light")))
+}
+
+fn pick(dark: u32, light: u32) -> u32 {
+    if is_light() { light } else { dark }
+}
+
 /// 視窗與畫布周圍的底色。
-pub const BG: u32 = 0x1b1e23;
+pub fn BG() -> u32 {
+    pick(0x1b1e23, 0xe9ebee)
+}
 /// 選單列、屬性列、工具列、右側面板。
-pub const PANEL: u32 = 0x23272d;
+pub fn PANEL() -> u32 {
+    pick(0x23272d, 0xf6f7f9)
+}
 /// 按鈕與欄位的底色。
-pub const BTN: u32 = 0x303640;
+pub fn BTN() -> u32 {
+    pick(0x303640, 0xe3e6ea)
+}
 /// A menu entry or title under the pointer.
-pub const HOVER: u32 = 0x3b4350;
+pub fn HOVER() -> u32 {
+    pick(0x3b4350, 0xd5d9df)
+}
 /// 選取狀態。
-pub const BTN_ON: u32 = 0x1f6fe5;
+pub fn BTN_ON() -> u32 {
+    pick(0x1f6fe5, 0x1f6fe5)
+}
 /// 按下去的瞬間(比 `HOVER` 更深,選取與未選取的控制項共用)。
-pub const PRESSED: u32 = 0x161a20;
+pub fn PRESSED() -> u32 {
+    pick(0x161a20, 0xc4c9d1)
+}
 /// 按鈕類控制項 hover 時的邊框(比鍵盤焦點的 `TEXT` 暗,兩者分得出來)。
-pub const HOVER_EDGE: u32 = 0x6b7482;
+pub fn HOVER_EDGE() -> u32 {
+    pick(0x6b7482, 0x8d96a3)
+}
 /// 選取色上的文字,以及滑桿與色彩拉把的白色。
-pub const ON_ACCENT: u32 = 0xffffff;
-pub const TEXT: u32 = 0xe7e9ec;
+pub fn ON_ACCENT() -> u32 {
+    pick(0xffffff, 0xffffff)
+}
+pub fn TEXT() -> u32 {
+    pick(0xe7e9ec, 0x1d2127)
+}
 /// 次要文字與停用的圖示。
-pub const MUTED: u32 = 0x9ba3ae;
-pub const BORDER: u32 = 0x3d444f;
+pub fn MUTED() -> u32 {
+    pick(0x9ba3ae, 0x5d6672)
+}
+pub fn BORDER() -> u32 {
+    pick(0x3d444f, 0xc8cdd5)
+}
 /// The Histogram's colour channels.
-pub const CH_RED: u32 = 0xe5534b;
-pub const CH_GREEN: u32 = 0x57ab5a;
-pub const CH_BLUE: u32 = 0x539bf5;
+pub fn CH_RED() -> u32 {
+    pick(0xe5534b, 0xc9372f)
+}
+pub fn CH_GREEN() -> u32 {
+    pick(0x57ab5a, 0x2f7d33)
+}
+pub fn CH_BLUE() -> u32 {
+    pick(0x539bf5, 0x2c6fcb)
+}
 
 pub const MENU_H: f32 = 36.0;
 pub const TAB_H: f32 = 36.0;

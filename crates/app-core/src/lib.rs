@@ -126,6 +126,7 @@ pub enum OptionValue {
     Choice { current: String, choices: Vec<(String, String)> },
     Bool(bool),
     Float { value: f64, min: f64, max: f64 },
+    Color(gimp_engine::Rgba),
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -1291,6 +1292,10 @@ impl Session {
                                     let d = match &p.default { Some(Value::Float(f)) => Some(*f), _ => None };
                                     OptionValue::Float { value: vals.float(&p.name).or(d)?, min, max }
                                 }
+                                gimp_engine::extension::ParamType::Color => match vals.get(&p.name).or(p.default.as_ref())? {
+                                    Value::Color(c) => OptionValue::Color(*c),
+                                    _ => return None,
+                                },
                                 gimp_engine::extension::ParamType::String => {
                                     let tool::OptionWidget::Choice(choices) = &sp.widget else { return None };
                                     let text = |v: &Value| match v {
@@ -1700,7 +1705,7 @@ impl Session {
             // The colour stays the layer's own unless the foreground colour just changed.
             let color = if follow_foreground { h.foreground() } else { base.color };
             // The options do not cover indent, the box, markup or the GIMP properties the engine only carries.
-            let mut params = TextParams {
+            let params = TextParams {
                 indent: base.indent,
                 box_size: base.box_size,
                 dpi: base.dpi,
@@ -1708,8 +1713,6 @@ impl Session {
                 extra: base.extra.clone(),
                 ..tool::builtin::text_tool::params_from(&options, base.text.clone(), &h.font_name(), color)
             };
-            // The Outline options do not cover its colour.
-            params.outline.color = base.outline.color;
             params
         };
         if params != *base {

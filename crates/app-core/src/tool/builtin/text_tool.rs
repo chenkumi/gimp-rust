@@ -9,7 +9,7 @@
 //!
 //! Dragging a rectangle instead of clicking makes a fixed text box (`gimp_text_tool_button_release`: a click, or a rectangle
 //! under `MIN_DRAG_SIZE` = 3 screen pixels, is a dynamic box); the text wraps at its width. The Outline options are
-//! `outline`, `outline-width`, `outline-direction`, `outline-join-style`, `outline-miter-limit` and `outline-antialias` of `gimptextoptions.c`.
+//! `outline`, `outline-width`, `outline-direction`, `outline-join-style`, `outline-foreground` (as `outline-color`), `outline-miter-limit` and `outline-antialias` of `gimptextoptions.c`.
 //!
 //! The bottom-right corner of the active fixed box can be dragged to resize it (the box handles of `gimptexttool.c`, corner only).
 //!
@@ -17,7 +17,7 @@
 //! edited here); the text is typed on the canvas (keys go to the active text layer, see `Session::text_key`) or in the
 //! tool panel; a click starts a layer with the text "Text"; picking a layer does not load its font and size into the
 //! tool options; no indentation option, hinting, outline
-//! colour / cap / dash / pattern options or text along a path.
+//! cap / dash / pattern options; the outline colour is picked from the palette or the foreground colour, not freely; no text along a path.
 
 use gimp_engine::{Command, Point, Rgba, TextJoin, TextJustify, TextOutline, TextOutlineDirection, TextOutlineMode, TextParams, Value};
 
@@ -71,6 +71,10 @@ pub fn params_from(options: &ToolOptions, text: String, font: &str, color: Rgba)
             _ => TextJoin::Miter,
         },
         width: options.float("outline-width").unwrap_or(4.0) as f32,
+        color: match options.get("outline-color") {
+            Some(Value::Color(c)) => *c,
+            _ => gimp_engine::TextOutline::default().color,
+        },
         miter_limit: options.float("outline-miter-limit").unwrap_or(2.0) as f32,
         antialias: options.bool("outline-antialias").unwrap_or(true),
         ..Default::default()

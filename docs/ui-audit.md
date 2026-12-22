@@ -5,10 +5,10 @@
 
 ## 1. 淺色主題
 
-- **不支援。** `theme.rs` 的顏色是 `pub const` 的十六進位常數(單一暗色調色盤),沒有 token 切換機制,也沒有跟隨系統外觀。
+- **已支援,啟動時決定一次。** `theme.rs` 的顏色是函式(`BG()`、`TEXT()`…),各有深色與淺色兩組值;環境變數 `CANVAS_THEME=light` 用淺色
+  (預設深色),畫布周圍底色與 NSH 自己的元件(選單、彈出視窗)一起跟著換。不支援執行中切換,也還沒跟隨系統外觀;淺色的實際畫面沒目視檢查過。
 - 版面程式碼裡的原始十六進位值只有 `lib.rs` 的色票資料(Paint 風格的 20 色,屬資料不是主題);其餘顏色都走 `theme.rs`。
-- 要支援淺色:把 `theme.rs` 的常數改成依外觀取值的函式(或 NSH 的 `theme` token),`rgb(BG)` 這類呼叫處不用動語意,只要改取值來源。
-  `renderer.rs` 的畫布底色與棋盤格也要跟著換。尚未做。
+- 棋盤格(透明背景)沒有跟著換。
 
 ## 2. 動態(motion inventory)
 
@@ -18,15 +18,13 @@
 
 ## 3. 原生(`nsh_base`)元件盤點
 
-已用:`button`、`toggle`、`radio` / `radio_group`、`select`、`menu` / `menu_item` / `menu_separator` / `submenu`、`tabs` / `tab`、`dialog`、
+已用:`progress`(狀態列的背景工作)、`tooltip`(左側工具列按鈕,顯示工具名稱;其他圖示按鈕尚未加)、`button`、`toggle`、`radio` / `radio_group`、`select`、`menu` / `menu_item` / `menu_separator` / `submenu`、`tabs` / `tab`、`dialog`、
 `slider`、`number_input`、`color_picker` / `color_area` / `color_slider` / `color_field`、`popover`、`scroll`。
 
 可以套用但目前是自己組的:
 
 | 元件 | 現況 | 套用後的好處 |
 |---|---|---|
-| `progress` | 狀態列的背景工作進度自己畫 | 進度條角色與數值給輔助技術 |
-| `tooltip` | 圖示按鈕只有 `accessibility_label`,沒有提示文字 | 工具列、圖示按鈕可看到名稱與快捷鍵 |
 | `switch` / `checkbox` | 布林選項用 `toggle_chip`(像按鈕的開關) | 對話框裡的勾選項目語意更清楚;工具選項維持 chip 較緊湊,可不換 |
 | `resizable` / `split_view` | 右側面板固定 `SIDE_W` = 320 | 面板寬度可拖曳調整 |
 | `toolbar` | 左側工具列自己排 | 方向鍵在工具間移動(roving focus) |

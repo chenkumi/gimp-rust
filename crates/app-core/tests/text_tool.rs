@@ -143,6 +143,8 @@ fn dragging_a_rectangle_makes_a_fixed_box_and_the_outline_options_reach_the_laye
     s.set_tool(&ToolId::new(TEXT));
     s.set_tool_option("outline", Value::String("stroke-fill".into()));
     s.set_tool_option("outline-direction", Value::String("inner".into()));
+    let red = gimp_engine::Rgba { r: 1.0, g: 0.0, b: 0.0, a: 1.0 };
+    s.set_tool_option("outline-color", Value::Color(red));
     // Press at (200, 150), drag to (120, 90): the box is the rectangle between them, whichever corner the drag starts from.
     let at = |p: (f32, f32), t: u64| RawPointer::mouse(p.0, p.1, t);
     s.pointer_down(&at((200.0, 150.0), 2_000_000), Button::Primary);
@@ -155,6 +157,7 @@ fn dragging_a_rectangle_makes_a_fixed_box_and_the_outline_options_reach_the_laye
     let t = layer.text.as_ref().unwrap();
     assert_eq!(t.box_size, Some((80.0, 60.0)));
     assert_eq!((layer.offset.x, layer.offset.y, layer.size.w, layer.size.h), (120, 90, 80, 60));
+    assert_eq!(t.outline.color, red);
     assert_eq!((t.outline.mode, t.outline.direction), (gimp_engine::TextOutlineMode::StrokeFill, gimp_engine::TextOutlineDirection::Inner));
     // Dragging the bottom-right corner of the active box resizes it; the outline options are the layer's own.
     s.set_tool_option("outline-antialias", Value::Bool(false));

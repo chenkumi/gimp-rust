@@ -635,7 +635,7 @@ impl GpuRenderer for CanvasRenderer {
                     depth_slice: None,
                     resolve_target: None,
                     ops: wgpu::Operations {
-                        load: wgpu::LoadOp::Clear(wgpu::Color { r: 0.17, g: 0.17, b: 0.17, a: 1.0 }),
+                        load: wgpu::LoadOp::Clear({ let v = if crate::theme::is_light() { 0.8 } else { 0.17 }; wgpu::Color { r: v, g: v, b: v, a: 1.0 } }),
                         store: wgpu::StoreOp::Store,
                     },
                 })],
