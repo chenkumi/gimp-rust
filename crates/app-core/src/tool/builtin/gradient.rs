@@ -4,16 +4,19 @@
 //! commits; the gradient is drawn in Normal mode over the selection), defaults from `gimpgradientoptions.c` (shape
 //! linear, repeat none, offset 0, no reverse). Colours come from the active gradient (`FG to BG (RGB)` by default).
 //!
-//! Not aligned: no editable start / end handles or stops after the drag (the gradient is committed on release);
-//! Shapeburst shapes, dithering and adaptive supersampling are not available.
+//! The gradient stays editable after the drag, as in GIMP 3: a live preview, a handle on each end that can be dragged,
+//! Enter (or leaving the tool) makes it one undo step, Escape drops it; changing an option updates the preview.
+//!
+//! Not aligned: no stops or colours editable on the canvas; Shapeburst shapes, dithering and adaptive supersampling are
+//! not available.
 
 use gimp_engine::command::{GradientOptions, GradientRepeat, GradientShape};
 use gimp_engine::{Command, Value};
 
 use super::options::gradient_options;
 use crate::tool::{
-    Action, ControlAction, ControlReason, CursorHint, Key, KeyEvent, Mods, Overlay, OverlayShape, OverlayStyle, PointerEvent,
-    PointerPhase, ReleaseKind, Shortcut, Tool, ToolEnv, ToolId, ToolInfo, ToolOutput, ToolTraits,
+    Action, ControlAction, ControlReason, CursorHint, HandleKind, Key, KeyEvent, Mods, Overlay, OverlayShape, OverlayStyle, PointerEvent,
+    PointerPhase, ReleaseKind, Shortcut, Tool, ToolEnv, ToolEvent, ToolId, ToolInfo, ToolOutput, ToolTraits,
 };
 
 pub const GRADIENT: &str = "gimp:gradient";
@@ -31,19 +34,92 @@ pub fn gradient_info() -> ToolInfo {
     }
 }
 
+/// The gradient being placed: the layer it is for and its two ends (image coordinates).
+struct Pending {
+    layer: gimp_engine::LayerId,
+    start: (f32, f32),
+    end: (f32, f32),
+}
+
+/// What a drag moves.
+#[derive(Clone, Copy, PartialEq)]
+enum Grab {
+    Start,
+    End,
+}
+
+/// Screen pixels around an end that grab it.
+const GRAB_PX: f32 = 8.0;
+
 pub struct GradientTool {
     info: ToolInfo,
-    start: Option<(f32, f32)>,
+    pending: Option<Pending>,
+    grab: Option<Grab>,
 }
 
 impl GradientTool {
     pub fn new() -> Self {
-        Self { info: gradient_info(), start: None }
+        Self { info: gradient_info(), pending: None, grab: None }
     }
 
-    fn line(&self, to: (f32, f32)) -> ToolOutput {
-        let shapes = self.start.map(|s| (OverlayStyle::Rubber, OverlayShape::Polyline { points: vec![s, to], closed: false }));
-        ToolOutput { overlay: Some(Overlay { shapes: shapes.into_iter().collect() }), cursor: Some(CursorHint::Crosshair), ..Default::default() }
+    /// The line with a handle on each end.
+    fn overlay(&self) -> Overlay {
+        let Some(p) = &self.pending else { return Overlay::empty() };
+        Overlay {
+            shapes: vec![
+                (OverlayStyle::Rubber, OverlayShape::Polyline { points: vec![p.start, p.end], closed: false }),
+                (OverlayStyle::Rubber, OverlayShape::Handle { at: p.start, kind: HandleKind::Circle }),
+                (OverlayStyle::Rubber, OverlayShape::Handle { at: p.end, kind: HandleKind::Square }),
+            ],
+        }
+    }
+
+    fn draw_command(&self, env: &ToolEnv) -> Option<Command> {
+        let p = self.pending.as_ref().filter(|p| p.start != p.end)?;
+        Some(Command::Gradient {
+            doc: env.doc,
+            layer: p.layer,
+            gradient: env.gradient.cloned()?,
+            start: (p.start.0 as f64, p.start.1 as f64),
+            end: (p.end.0 as f64, p.end.1 as f64),
+            options: options_of(env),
+            fg: env.fg,
+            bg: env.bg,
+            opacity: (env.options.float("opacity").unwrap_or(100.0) / 100.0) as f32,
+        })
+    }
+
+    /// The live preview of the gradient as it stands (nothing to show before the end is away from the start).
+    fn preview(&self, env: &ToolEnv) -> ToolOutput {
+        ToolOutput {
+            actions: vec![Action::PreviewCommand { label: "Gradient".into(), command: self.draw_command(env) }],
+            overlay: Some(self.overlay()),
+            cursor: Some(CursorHint::Crosshair),
+            ..Default::default()
+        }
+    }
+
+    /// Makes the gradient (Enter, or leaving the tool): one undo step.
+    fn commit(&mut self, env: &ToolEnv) -> ToolOutput {
+        let drawn = self.draw_command(env).is_some();
+        self.pending = None;
+        self.grab = None;
+        let mut out = ToolOutput::none().with_overlay(Overlay::empty());
+        if drawn {
+            out.actions.push(Action::CommitPreview);
+        }
+        out
+    }
+
+    /// Drops the gradient and its preview.
+    fn discard(&mut self) -> ToolOutput {
+        let had = self.pending.take().is_some();
+        self.grab = None;
+        let mut out = ToolOutput::none().with_overlay(Overlay::empty());
+        if had {
+            out.actions.push(Action::PreviewCommand { label: "Gradient".into(), command: None });
+        }
+        out
     }
 }
 
@@ -81,60 +157,79 @@ impl Tool for GradientTool {
         &self.info
     }
 
-    fn control(&mut self, _: ControlAction, _: ControlReason, _: &ToolEnv) -> ToolOutput {
-        self.start = None;
-        ToolOutput::none().with_overlay(Overlay::empty())
+    /// Leaving the tool or saving makes the gradient; anything else drops it.
+    fn control(&mut self, action: ControlAction, _: ControlReason, env: &ToolEnv) -> ToolOutput {
+        match action {
+            ControlAction::Commit => self.commit(env),
+            ControlAction::Halt => self.discard(),
+        }
+    }
+
+    fn option_changed(&mut self, _: &str, _: &Value, env: &ToolEnv) -> ToolOutput {
+        if self.pending.is_some() { self.preview(env) } else { ToolOutput::none() }
+    }
+
+    fn event(&mut self, e: &ToolEvent, _: &ToolEnv) -> ToolOutput {
+        // The document changed under the preview (Undo, another edit): the gradient no longer fits it.
+        if matches!(e, ToolEvent::DocumentChanged | ToolEvent::ActiveLayerChanged) && self.pending.is_some() {
+            return self.discard();
+        }
+        ToolOutput::none()
     }
 
     fn pointer(&mut self, e: &PointerEvent, env: &ToolEnv) -> ToolOutput {
         match e.phase {
             PointerPhase::Down => {
-                self.start = Some(e.pos);
-                self.line(e.pos)
-            }
-            PointerPhase::Move => self.line(e.pos),
-            PointerPhase::Up => {
-                let Some(start) = self.start.take() else { return ToolOutput::none() };
-                let clear = ToolOutput::none().with_overlay(Overlay::empty());
-                if e.release == Some(ReleaseKind::Cancel) {
-                    return clear;
-                }
                 let Some(layer) = env.active_layer else {
-                    return ToolOutput { actions: vec![Action::Message("No active layer".into())], ..clear };
+                    return ToolOutput::action(Action::Message("No active layer".into()));
                 };
-                let Some(gradient) = env.gradient.cloned() else {
-                    return ToolOutput { actions: vec![Action::Message("No gradient".into())], ..clear };
+                let reach = GRAB_PX * env.image_per_screen;
+                let near = |a: (f32, f32)| (a.0 - e.pos.0).hypot(a.1 - e.pos.1) <= reach;
+                // A press on an end of the gradient in place moves that end; anywhere else starts a new gradient.
+                self.grab = match &self.pending {
+                    Some(p) if p.layer == layer && near(p.end) => Some(Grab::End),
+                    Some(p) if p.layer == layer && near(p.start) => Some(Grab::Start),
+                    _ => {
+                        self.pending = Some(Pending { layer, start: e.pos, end: e.pos });
+                        Some(Grab::End)
+                    }
                 };
-                // A click without a drag draws nothing (GIMP waits for the end point).
-                if start == e.pos {
-                    return clear;
+                self.preview(env)
+            }
+            PointerPhase::Move => {
+                let (Some(p), Some(grab)) = (self.pending.as_mut(), self.grab) else { return ToolOutput::none() };
+                match grab {
+                    Grab::Start => p.start = e.pos,
+                    Grab::End => p.end = e.pos,
                 }
-                let opacity = (env.options.float("opacity").unwrap_or(100.0) / 100.0) as f32;
-                let command = Command::Gradient {
-                    doc: env.doc,
-                    layer,
-                    gradient,
-                    start: (start.0 as f64, start.1 as f64),
-                    end: (e.pos.0 as f64, e.pos.1 as f64),
-                    options: options_of(env),
-                    fg: env.fg,
-                    bg: env.bg,
-                    opacity,
-                };
-                ToolOutput { actions: vec![Action::Task { label: "Gradient".into(), command }], ..clear }
+                self.preview(env)
             }
-            PointerPhase::Cancel => {
-                self.start = None;
-                ToolOutput::none().with_overlay(Overlay::empty())
+            PointerPhase::Up => {
+                if self.grab.take().is_none() {
+                    return ToolOutput::none();
+                }
+                if e.release == Some(ReleaseKind::Cancel) {
+                    return self.discard();
+                }
+                // A click without a drag draws nothing (GIMP waits for the end point).
+                if self.pending.as_ref().is_some_and(|p| p.start == p.end) {
+                    return self.discard();
+                }
+                self.preview(env)
             }
+            PointerPhase::Cancel => self.discard(),
             PointerPhase::Hover => ToolOutput { cursor: Some(CursorHint::Crosshair), ..Default::default() },
         }
     }
 
-    fn key(&mut self, e: &KeyEvent, _: &ToolEnv) -> ToolOutput {
-        if e.pressed && e.key == Key::Escape && self.start.take().is_some() {
-            return ToolOutput { consumed: true, ..Default::default() }.with_overlay(Overlay::empty());
+    fn key(&mut self, e: &KeyEvent, env: &ToolEnv) -> ToolOutput {
+        if !e.pressed || self.pending.is_none() {
+            return ToolOutput::none();
         }
-        ToolOutput::none()
+        match e.key {
+            Key::Enter => self.commit(env).consumed(),
+            Key::Escape => self.discard().consumed(),
+            _ => ToolOutput::none(),
+        }
     }
 }

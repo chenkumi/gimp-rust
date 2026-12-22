@@ -37,6 +37,12 @@ fn drag(s: &app_core::Session, from: (f32, f32), to: (f32, f32)) {
     settle(s);
 }
 
+/// Enter makes the pending gradient.
+fn enter(s: &app_core::Session) {
+    s.tool_key(&app_core::tool::KeyEvent { key: app_core::tool::Key::Enter, mods: Default::default(), pressed: true });
+    settle(s);
+}
+
 fn red(s: &app_core::Session, x: i32) -> f32 {
     s.color_at((x, 10)).unwrap().r
 }
@@ -47,6 +53,7 @@ fn the_gradient_tool_draws_the_active_gradient_between_the_drag_ends() {
     s.set_tool(&ToolId::new(GRADIENT));
     // Black foreground to white background (the defaults), left to right.
     drag(&s, (20.0, 10.0), (180.0, 10.0));
+    enter(&s);
     assert_eq!(s.model().undo_label.as_deref(), Some("Gradient"));
     assert!(red(&s, 5) < 0.02 && red(&s, 195) > 0.98, "{} {}", red(&s, 5), red(&s, 195));
     let mid = red(&s, 100);
@@ -64,11 +71,41 @@ fn the_gradient_tool_draws_the_active_gradient_between_the_drag_ends() {
 }
 
 #[test]
+fn the_gradient_stays_adjustable_until_enter() {
+    let s = blank(200, 100);
+    s.set_tool(&ToolId::new(GRADIENT));
+    let history = s.model().history_current;
+    drag(&s, (20.0, 10.0), (180.0, 10.0));
+    // Previewed but not made: no undo step yet, and Escape drops it.
+    assert_eq!(s.model().history_current, history);
+    s.tool_key(&app_core::tool::KeyEvent { key: app_core::tool::Key::Escape, mods: Default::default(), pressed: true });
+    settle(&s);
+    assert_eq!(s.model().history_current, history);
+    assert_eq!(red(&s, 100), 1.0, "nothing was drawn");
+
+    // Dragging the end handle changes the line: the gradient now ends at x = 100.
+    drag(&s, (20.0, 10.0), (180.0, 10.0));
+    drag(&s, (180.0, 10.0), (100.0, 10.0));
+    enter(&s);
+    assert_eq!(s.model().undo_label.as_deref(), Some("Gradient"));
+    assert!(red(&s, 5) < 0.02 && red(&s, 150) > 0.98, "white from the new end on: {} {}", red(&s, 5), red(&s, 150));
+    assert!((red(&s, 60) - 0.5).abs() < 0.05, "the middle is at x = 60: {}", red(&s, 60));
+
+    // Leaving the tool makes a pending gradient too.
+    let steps = s.model().history_current;
+    drag(&s, (10.0, 50.0), (190.0, 50.0));
+    s.set_tool(&ToolId::new(BUCKET_FILL));
+    settle(&s);
+    assert_ne!(s.model().history_current, steps);
+}
+
+#[test]
 fn another_gradient_and_the_reverse_option_change_the_result() {
     let s = blank(200, 100);
     s.set_tool(&ToolId::new(GRADIENT));
     s.set_tool_option("reverse", Value::Bool(true));
     drag(&s, (20.0, 10.0), (180.0, 10.0));
+    enter(&s);
     assert!(red(&s, 5) > 0.98 && red(&s, 195) < 0.02, "reverse swaps the ends");
     // "Default" in GIMP's gradient list is a fixed-colour gradient from the data folder, not FG to BG.
     s.dispatch(Intent::SelectGradient("Default".into()));

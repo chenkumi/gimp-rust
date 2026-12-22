@@ -20,6 +20,12 @@ pub enum Action {
     CommitTransaction,
     AbortTransaction,
 
+    /// A command shown as a live preview that stays up between gestures (`None` removes it): the document does not change
+    /// until [`Action::CommitPreview`]. The dialogs' filter preview, for a tool whose operation is still being adjusted.
+    PreviewCommand { label: String, command: Option<Command> },
+    /// Makes the preview of [`Action::PreviewCommand`] one undo step.
+    CommitPreview,
+
     /// Shows a transformation that is not applied yet (`None` removes it). The document does not change.
     PreviewTransform(Option<(LayerId, Affine, Interpolation)>),
 

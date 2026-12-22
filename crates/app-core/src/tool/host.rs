@@ -394,6 +394,8 @@ impl ToolHost {
                     let i = self.ensure_interaction();
                     self.executor.abort_transaction(i);
                 }
+                Action::PreviewCommand { label, command } => self.preview_filter(&label, command),
+                Action::CommitPreview => self.commit_filter_preview(),
                 Action::PreviewTransform(t) => {
                     let i = self.ensure_interaction();
                     self.executor.preview_transform(i, t);
