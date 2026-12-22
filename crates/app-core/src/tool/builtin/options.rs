@@ -252,6 +252,20 @@ pub fn retouch_options(kind: Kind) -> Vec<ToolOptionSpec> {
     specs
 }
 
+/// Align: `gimpalignoptions.c`. The anchor (`pivot-x`, `pivot-y`) is one of three points per axis.
+pub fn align_options() -> Vec<ToolOptionSpec> {
+    let choice = |name: &str, label: &str, default: &str, values: &[(&str, &str)]| {
+        let choices = values.iter().map(|(v, l)| OptionChoice { value: Value::String((*v).into()), label: (*l).into() }).collect();
+        spec(name, label, ParamType::String, Value::String(default.into()), None, OptionWidget::Choice(choices), "Align")
+    };
+    vec![
+        choice("relative-to", "Relative to", "image", &[("image", "Image"), ("selection", "Selection"), ("picked", "Picked layer")]),
+        choice("anchor-x", "Anchor across", "middle", &[("start", "Left edge"), ("middle", "Center"), ("end", "Right edge")]),
+        choice("anchor-y", "Anchor down", "middle", &[("start", "Top edge"), ("middle", "Middle"), ("end", "Bottom edge")]),
+        spec("align-contents", "Use extents of layer contents", ParamType::Bool, Value::Bool(true), None, OptionWidget::Checkbox, "Align"),
+    ]
+}
+
 pub fn stabilizer_name(k: StabilizerKind) -> &'static str {
     match k {
         StabilizerKind::Raw => "raw",

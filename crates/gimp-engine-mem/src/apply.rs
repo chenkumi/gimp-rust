@@ -242,6 +242,7 @@ pub fn label_of(cmd: &Command) -> String {
         Command::RotateLayer { rotation: gimp_engine::Rotation::Cw90, .. } => "Rotate Layer 90° clockwise",
         Command::RotateLayer { rotation: gimp_engine::Rotation::Ccw90, .. } => "Rotate Layer 90° counter-clockwise",
         Command::RotateLayer { .. } => "Rotate Layer 180°",
+        Command::AlignLayers { .. } => "Arrange Objects",
         Command::SetLayer { .. } => "Layer Attributes",
         Command::SetActiveLayer { .. } => "Select Layer",
         Command::SetActiveChannel { .. } => "Select Channel",
@@ -777,6 +778,13 @@ fn apply_inner(work: &mut Work, cmd: Command, env: &Env<'_>) -> Result<CommandOu
         Command::MergeGroup { layer, .. } => {
             crate::group::merge_group(work, layer, env.doc, &mut out)?;
             work.mark_structure();
+        }
+        Command::AlignLayers { layers, kind, reference, anchor, contents, .. } => {
+            for (layer, dx, dy) in crate::align::translations(&work.state, env.doc, &layers, kind, reference, anchor, contents)? {
+                let o = work.state.layer(layer).expect("measured above").offset;
+                let patch = gimp_engine::command::LayerPatch { offset: Some(Point { x: o.x + dx, y: o.y + dy }), ..Default::default() };
+                apply_inner(work, Command::SetLayer { doc: env.doc, layer, patch }, env)?;
+            }
         }
         Command::SetLayer { layer, mut patch, .. } => {
             // 群組的位置由子層決定:移動群組 = 把所有後代平移同樣的距離。

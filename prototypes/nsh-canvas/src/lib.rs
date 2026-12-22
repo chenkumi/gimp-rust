@@ -20,7 +20,7 @@ use std::time::{Duration, Instant};
 
 use app_core::tool::action::clamp_pan;
 use app_core::tool::builtin::magnify::MAGNIFY;
-use app_core::tool::builtin::{bucket_fill, clone_tool, color_picker, crop_tool, flip_tool, free_select, gradient, magnify, measure_tool, move_tool, paint, path_tool, retouch_tool, select, text_tool, transform_tool, warp_tool};
+use app_core::tool::builtin::{align_tool, bucket_fill, clone_tool, color_picker, crop_tool, flip_tool, free_select, gradient, magnify, measure_tool, move_tool, paint, path_tool, retouch_tool, select, text_tool, transform_tool, warp_tool};
 use app_core::tool::{ToolId, ViewAction};
 use app_core::{Intent, LayerRow, Model, Scenario, Session, StabilizerKind, Tab, Viewport, Workspace, image_size_from_env};
 use icons::icon;
@@ -686,7 +686,7 @@ const GROUPS: [&[&str]; 18] = [
     // Fixed shapes (rectangle, ellipse; later polygon and the like), then the region selects (wand, by colour; later others).
     &[select::RECT_SELECT, select::ELLIPSE_SELECT, free_select::FREE_SELECT],
     &[select::FUZZY_SELECT, select::BY_COLOR_SELECT],
-    &[move_tool::MOVE],
+    &[move_tool::MOVE, align_tool::ALIGN],
     &[transform_tool::ROTATE],
     &[transform_tool::SCALE],
     &[flip_tool::FLIP],
@@ -722,6 +722,7 @@ fn tool_icon(id: &str) -> &'static str {
         paint::ERASER => "eraser",
         clone_tool::CLONE => "clone",
         clone_tool::HEAL => "heal",
+        align_tool::ALIGN => "align",
         retouch_tool::SMUDGE => "smudge",
         retouch_tool::CONVOLVE => "blur",
         retouch_tool::DODGE_BURN => "dodge",
@@ -2264,6 +2265,7 @@ fn settings_panel(labels: Rc<HashMap<String, String>>) -> impl IntoElement {
         .child(when(|| !global::<Hand>().get().0 && model().tool_id.as_ref().is_some_and(|t| t.0 == measure_tool::MEASURE), straighten_button))
         .child(when(|| !global::<Hand>().get().0 && model().tool_id.as_ref().is_some_and(|t| t.0 == warp_tool::WARP), animate_button))
         .child(when(|| !global::<Hand>().get().0 && !model().tool_info.is_empty(), info_window))
+        .child(when(|| !global::<Hand>().get().0 && model().tool_id.as_ref().is_some_and(|t| t.0 == align_tool::ALIGN), align_buttons))
         .child(when(|| !global::<Fields>().get().0.is_empty(), pending_fields))
         .child(when(|| model().layers.iter().any(|l| l.floating), move || float_controls.clone()))
 }
@@ -2947,6 +2949,27 @@ fn open_animation() {
         Some(Err(e)) => global::<FileStatus>().set(FileStatus(format!("Animation failed: {e}"))),
         None => {}
     }
+}
+
+/// The Align tool's buttons (`gimp_align_options_gui`): align, then distribute.
+fn align_buttons() -> impl IntoElement {
+    let row = |buttons: &[(&'static str, &'static str)]| {
+        let mut row = view().flex_row().flex_wrap().gap(px(GAP));
+        for &(label, command) in buttons {
+            row = row.child(chip(move || label.to_string(), || false, move || session().tool_command(command)));
+        }
+        row
+    };
+    let title = |label: &'static str| text(move || label.to_string()).text_color(rgb(MUTED()));
+    view()
+        .flex_col()
+        .gap(px(GAP))
+        .child(title("Align"))
+        .child(row(&[("Left", "align-left"), ("Center", "align-center"), ("Right", "align-right")]))
+        .child(row(&[("Top", "align-top"), ("Middle", "align-middle"), ("Bottom", "align-bottom")]))
+        .child(title("Distribute"))
+        .child(row(&[("Across", "distribute-horizontally"), ("Down", "distribute-vertically")]))
+        .child(row(&[("Even gaps across", "gap-horizontally"), ("Even gaps down", "gap-vertically")]))
 }
 
 fn straighten_button() -> impl IntoElement {

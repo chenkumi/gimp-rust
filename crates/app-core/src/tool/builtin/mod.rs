@@ -17,6 +17,7 @@ pub mod select;
 pub mod text_tool;
 pub mod transform_frame;
 pub mod transform_tool;
+pub mod align_tool;
 pub mod retouch_tool;
 pub mod warp_tool;
 
@@ -35,6 +36,7 @@ pub fn register_all(reg: &mut ToolRegistry) {
     reg.register(color_picker::color_picker_info(), Box::new(|| Box::new(color_picker::ColorPickerTool::new()))).expect("unique id");
     reg.register(magnify::magnify_info(), Box::new(|| Box::new(magnify::MagnifyTool::new()))).expect("unique id");
     reg.register(measure_tool::measure_info(), Box::new(|| Box::new(measure_tool::MeasureTool::new()))).expect("unique id");
+    reg.register(align_tool::align_info(), Box::new(|| Box::new(align_tool::AlignTool::new()))).expect("unique id");
     reg.register(move_tool::move_info(), { let f = frame.clone(); Box::new(move || Box::new(move_tool::MoveTool::new(f.clone()))) }).expect("unique id");
     reg.register(transform_tool::rotate_info(), { let f = frame.clone(); Box::new(move || Box::new(transform_tool::TransformTool::rotate(f.clone()))) }).expect("unique id");
     reg.register(transform_tool::scale_info(), { let f = frame.clone(); Box::new(move || Box::new(transform_tool::TransformTool::scale(f.clone()))) }).expect("unique id");
