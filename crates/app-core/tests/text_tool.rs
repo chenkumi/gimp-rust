@@ -176,3 +176,22 @@ fn dragging_a_rectangle_makes_a_fixed_box_and_the_outline_options_reach_the_laye
     click(&s, (300.0, 250.0), 3);
     assert_eq!(s.model().layers.iter().find(|l| l.active).unwrap().text.as_ref().unwrap().box_size, None);
 }
+
+#[test]
+fn styling_a_selection_writes_markup_and_typing_keeps_the_styles() {
+    use app_core::text_markup::StyleChange;
+    let s = blank();
+    s.set_tool(&ToolId::new(TEXT));
+    click(&s, (10.0, 10.0), 1);
+    s.dispatch(Intent::SetLayerText("abcd".into()));
+    settle(&s);
+    let markup = |s: &app_core::Session| s.model().layers.iter().find(|l| l.active).unwrap().text.as_ref().unwrap().markup.clone();
+    s.dispatch(Intent::StyleLayerText(1, 3, StyleChange::Bold));
+    settle(&s);
+    assert_eq!(markup(&s).as_deref(), Some("<markup>a<b>bc</b>d</markup>"));
+    // Typing inside the bold part is bold; the text and the markup stay in step.
+    s.dispatch(Intent::SetLayerText("abXcd".into()));
+    settle(&s);
+    assert_eq!(markup(&s).as_deref(), Some("<markup>a<b>bXc</b>d</markup>"));
+    assert_eq!(active_text(&s).as_deref(), Some("abXcd"));
+}

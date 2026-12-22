@@ -1463,6 +1463,35 @@ fn option_widget(item: ReadSignal<app_core::OptionRow>, _index: ReadSignal<usize
                     .child(text(move || item.get().label).text_color(rgb(TEXT())))
                     .child(chip(|| "Foreground".into(), || false, move || pick(session().host().foreground()))),
             )
+            // Any colour: the same area and hue slider as the Color tab.
+            .child(
+                color_picker_widget()
+                    .value(move || Some(Hsla::from(rgb(((current().r * 255.0).round() as u32) << 16 | ((current().g * 255.0).round() as u32) << 8 | (current().b * 255.0).round() as u32))))
+                    .on_change(move |e: &ColorPickerEvent| {
+                        if let ColorPickerEvent::Change(value, _) = e {
+                            let c = nsh_core::Rgba::from(*value);
+                            pick(gimp_engine::Rgba { r: c.r, g: c.g, b: c.b, a: 1.0 });
+                        }
+                    })
+                    .child(
+                        view()
+                            .flex_row()
+                            .gap(px(GAP))
+                            .child(color_area().accessibility_label("Saturation and brightness").flex_1().h(px(120.0)).thumb_style(|s| s.size(px(12.0)).rounded(px(6.0)).border_2().border_color(rgb(ON_ACCENT()))))
+                            .child(
+                                color_slider()
+                                    .color_space(ColorSpace::Hsb)
+                                    .channel(ColorChannel::Hue)
+                                    .axis(Axis::Vertical)
+                                    .accessibility_label("Hue")
+                                    .w(px(18.0))
+                                    .h(px(120.0))
+                                    .items_center()
+                                    .track_style(|s| s.w(px(10.0)).h(px(120.0)).rounded(px(5.0)))
+                                    .thumb_style(|s| s.size(px(14.0)).rounded(px(7.0)).border_2().border_color(rgb(ON_ACCENT()))),
+                            ),
+                    ),
+            )
             .child(grid)
     };
     view()
@@ -1621,6 +1650,32 @@ fn color_panel() -> impl IntoElement {
 }
 
 /// The Settings tab: the tool (and the others of its group), then its options one under the other.
+/// The Text tool's style buttons: bold, italic, underline, strike, the foreground colour and clear, on the characters selected
+/// on the canvas (Shift+arrows or a drag); without a selection, on the whole text (`app_core::text_markup`).
+fn text_style_row() -> impl IntoElement {
+    use app_core::text_markup::StyleChange;
+    fn style(change: impl Fn() -> StyleChange + 'static) -> impl Fn() {
+        move || {
+            let Some(layer) = active_layer().filter(|l| l.text.is_some()) else { return };
+            let text = layer.text.as_ref().map(|t| t.text.clone()).unwrap_or_default();
+            let (lo, hi) = text_caret(layer.id, &text).range();
+            let n = text.chars().count();
+            let (lo, hi) = if lo == hi { (0, n) } else { (lo, hi) };
+            dispatch(Intent::StyleLayerText(lo, hi, change()));
+        }
+    }
+    view()
+        .flex_row()
+        .flex_wrap()
+        .gap(px(GAP))
+        .child(chip(|| "Bold".into(), || false, style(|| StyleChange::Bold)))
+        .child(chip(|| "Italic".into(), || false, style(|| StyleChange::Italic)))
+        .child(chip(|| "Underline".into(), || false, style(|| StyleChange::Underline)))
+        .child(chip(|| "Strike".into(), || false, style(|| StyleChange::Strike)))
+        .child(chip(|| "Foreground".into(), || false, style(|| StyleChange::Color(model().foreground))))
+        .child(chip(|| "Clear".into(), || false, style(|| StyleChange::Clear)))
+}
+
 fn settings_panel(labels: Rc<HashMap<String, String>>) -> impl IntoElement {
     let float_controls = view()
         .flex_row()
@@ -1636,6 +1691,7 @@ fn settings_panel(labels: Rc<HashMap<String, String>>) -> impl IntoElement {
         .child(tool_switcher(labels))
         .child(when(|| !global::<Hand>().get().0 && model().has_brush, brush_fields))
         .child(when(|| !global::<Hand>().get().0 && active_text().is_some() && model().tool_id.as_ref().is_some_and(|t| t.0 == text_tool::TEXT), text_input))
+        .child(when(|| !global::<Hand>().get().0 && active_text().is_some() && model().tool_id.as_ref().is_some_and(|t| t.0 == text_tool::TEXT), text_style_row))
         .child(view().flex_col().gap(px(GAP)).child(each(
             || if global::<Hand>().get().0 { vec![] } else { model().tool_options },
             |o: &app_core::OptionRow| o.name.clone(),

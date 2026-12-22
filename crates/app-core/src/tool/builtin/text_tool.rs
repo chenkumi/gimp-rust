@@ -17,7 +17,7 @@
 //! edited here); the text is typed on the canvas (keys go to the active text layer, see `Session::text_key`) or in the
 //! tool panel; a click starts a layer with the text "Text"; picking a layer does not load its font and size into the
 //! tool options; no indentation option, hinting, outline
-//! cap / dash / pattern options; the outline colour is picked from the palette or the foreground colour, not freely; no text along a path.
+//! pattern fill or custom dash pattern; no text along a path.
 
 use gimp_engine::{Command, Point, Rgba, TextCap, TextDash, TextJoin, TextJustify, TextOutline, TextOutlineDirection, TextOutlineMode, TextParams, Value};
 

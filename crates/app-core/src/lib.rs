@@ -31,6 +31,7 @@ pub mod resources;
 mod sample;
 pub mod stabilizer;
 pub mod text_edit;
+pub mod text_markup;
 pub mod tool;
 pub use sample::pick_text;
 pub use stabilizer::{StabilizerKind, StrokeStabilizer};
@@ -448,6 +449,8 @@ pub enum Intent {
     SelectFont(String),
     /// The content of the active text layer, from the Text tool's panel.
     SetLayerText(String),
+    /// Style the characters `[from, to)` of the active text layer (bold, italic, underline, strike, colour; `text_markup`).
+    StyleLayerText(usize, usize, text_markup::StyleChange),
     /// Edit > Fill with Pattern: the selection (the whole layer without one) of the active layer.
     FillWithPattern,
     /// Select > From Path (replace) and the Paths panel's Path to Selection (with the operation).
@@ -559,6 +562,7 @@ impl Intent {
             Intent::SelectPattern(_) => "select-pattern",
             Intent::SelectFont(_) => "select-font",
             Intent::SetLayerText(_) => "set-layer-text",
+            Intent::StyleLayerText(..) => "style-layer-text",
             Intent::FillWithPattern => "fill-with-pattern",
             Intent::PathToSelection(..) => "path-to-selection",
             Intent::SelectPath(_) => "select-path",
@@ -2238,7 +2242,15 @@ impl Session {
             Intent::SetLayerText(text) => {
                 let Some(base) = m.layers.iter().find(|l| l.active).and_then(|l| l.text.clone()) else { return };
                 if base.text != text {
-                    self.set_text(TextParams { text, ..(*base).clone() });
+                    // The characters typed or kept take their styles along (see `text_markup`).
+                    let markup = text_markup::after_edit(&base.text, base.markup.as_deref(), &text);
+                    self.set_text(TextParams { text, markup, ..(*base).clone() });
+                }
+            }
+            Intent::StyleLayerText(from, to, change) => {
+                let Some(base) = m.layers.iter().find(|l| l.active).and_then(|l| l.text.clone()) else { return };
+                if let Some(markup) = text_markup::apply(&base.text, base.markup.as_deref(), from, to, change) {
+                    self.set_text(TextParams { markup, ..(*base).clone() });
                 }
             }
             Intent::FillWithPattern => {
