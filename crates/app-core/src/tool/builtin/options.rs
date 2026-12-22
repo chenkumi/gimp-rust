@@ -151,6 +151,8 @@ pub fn text_options() -> Vec<ToolOptionSpec> {
         spec("outline-width", "Width", ParamType::Float, Value::Float(4.0), Some((0.0, 100.0)), OptionWidget::Slider, "Outline"),
         spec("outline-direction", "Direction", ParamType::String, Value::String("outer".into()), None, choice(&[("outer", "Outer"), ("inner", "Inner"), ("centered", "Centered")]), "Outline"),
         spec("outline-join-style", "Join style", ParamType::String, Value::String("miter".into()), None, choice(&[("miter", "Miter"), ("round", "Round"), ("bevel", "Bevel")]), "Outline"),
+        spec("outline-miter-limit", "Miter limit", ParamType::Float, Value::Float(2.0), Some((0.0, 100.0)), OptionWidget::Slider, "Outline"),
+        spec("outline-antialias", "Antialiasing", ParamType::Bool, Value::Bool(true), None, OptionWidget::Checkbox, "Outline"),
     ]
 }
 

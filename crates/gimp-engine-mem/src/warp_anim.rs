@@ -6,8 +6,6 @@
 //! 未對齊:GIMP 先把工具的預覽提交,動畫之後工具仍留在原地;這裡只產生新影像,不動來源文件。選取範圍不帶進新影像,
 //! 所以每一格都是整個位移圖的結果(GIMP 的 `gimp_gegl_apply_operation` 也沒帶選取)。
 
-use std::sync::Arc;
-
 use gimp_engine::warp::WarpMap;
 use gimp_engine::{BlendMode, EngineError, Interpolation, LayerId, LayerKind, Point, Result};
 

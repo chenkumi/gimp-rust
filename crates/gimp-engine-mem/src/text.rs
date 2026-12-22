@@ -13,7 +13,7 @@
 //!
 //! 未對齊:沒有字距調整(kerning,GIMP 預設也是關)、連字與複雜文字的塑形、雙向文字與直排、微調(hinting);Pango 的
 //! 其他標記(`tt`、`span` 的字型家族、背景色、透明度、字距等)當作沒有;斷行規則只是 UAX #14 的近似(不處理禁則);
-//! 外框的端點樣式、虛線、圖樣填色與 `outline-antialias` 不畫(原樣留在 `extra`);底線與刪除線一律用文字顏色;
+//! 外框的端點樣式、虛線與圖樣填色不畫(原樣留在 `extra`;外框顏色沒有工具選項,讀得進也存得出);底線與刪除線一律用文字顏色;
 //! 對齊與外框的位置沒有逐像素對照過 Pango;字型找不到時換成系統的 sans-serif,再不行就報錯。
 //! 改了文字圖層的像素(畫筆、濾鏡等)之後,圖層仍標著文字;下一次 `SetText` 會把像素重畫掉。
 //! XCF:文字參數存成 GIMP 的 `gimp-text-layer` parasite(格式與未保留的部分見 `gimptext.rs`),GIMP 開啟後仍可編輯;
@@ -771,7 +771,7 @@ pub fn render(params: &TextParams) -> Result<Rendered> {
             return Ok(Rendered { size: Size { w: lay.size.0, h: lay.size.1 }, planes: fills });
         }
         let all: Contours = groups.iter().flat_map(|g| g.2.iter().cloned()).chain(deco.iter().cloned()).collect();
-        let stroke = stroke_accum(w, h, &all, o.width, o.join, o.miter_limit).coverage(true);
+        let stroke = stroke_accum(w, h, &all, o.width, o.join, o.miter_limit).coverage(o.antialias);
         let ink = fills.iter().skip(1).fold(fills[0].coverage.clone(), |a, p| union(&a, &p.coverage));
         let mul = |s: &[u8], f: &dyn Fn(u8) -> u32| -> Vec<u8> { s.iter().zip(&ink).map(|(&s, &i)| (s as u32 * f(i) / 255) as u8).collect() };
         let color = Rgba { a: 1.0, ..o.color };
@@ -782,6 +782,8 @@ pub fn render(params: &TextParams) -> Result<Rendered> {
             TextOutlineDirection::Outer if o.mode == TextOutlineMode::StrokeOnly => (mul(&stroke, &|f| 255 - f as u32), false),
             TextOutlineDirection::Outer => (stroke, true),
         };
+        // `outline-antialias` 關閉:整張描線平面二值化(cairo 的 ANTIALIAS_NONE)。
+        let stroke_cov = if o.antialias { stroke_cov } else { stroke_cov.into_iter().map(|c| if c >= 128 { 255 } else { 0 }).collect() };
         let stroke_plane = Plane { color: Some(color), coverage: stroke_cov };
         let planes = match (o.mode, under) {
             (TextOutlineMode::StrokeOnly, _) => vec![stroke_plane],
@@ -1064,5 +1066,20 @@ mod tests {
         let stale = TextParams { markup: Some("<markup><b>zz</b></markup>".into()), ..plain };
         let s = render(&stale).unwrap();
         assert_eq!(s.planes[0].coverage, p.planes[0].coverage);
+    }
+}
+
+#[cfg(test)]
+mod outline_antialias_tests {
+    use super::*;
+    use gimp_engine::TextOutline;
+
+    #[test]
+    fn a_hard_outline_has_only_full_or_no_coverage() {
+        let base = TextParams { text: "O".into(), size: 40.0, ..Default::default() };
+        let soft = TextParams { outline: TextOutline { mode: TextOutlineMode::StrokeOnly, width: 3.0, ..Default::default() }, ..base.clone() };
+        let hard = TextParams { outline: TextOutline { antialias: false, ..soft.outline.clone() }, ..base };
+        let partial = |p: &TextParams| render(p).unwrap().planes[0].coverage.iter().filter(|&&c| c != 0 && c != 255).count();
+        assert!(partial(&soft) > 0 && partial(&hard) == 0);
     }
 }

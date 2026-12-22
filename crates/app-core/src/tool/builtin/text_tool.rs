@@ -9,18 +9,20 @@
 //!
 //! Dragging a rectangle instead of clicking makes a fixed text box (`gimp_text_tool_button_release`: a click, or a rectangle
 //! under `MIN_DRAG_SIZE` = 3 screen pixels, is a dynamic box); the text wraps at its width. The Outline options are
-//! `outline`, `outline-width`, `outline-direction` and `outline-join-style` of `gimptextoptions.c`.
+//! `outline`, `outline-width`, `outline-direction`, `outline-join-style`, `outline-miter-limit` and `outline-antialias` of `gimptextoptions.c`.
+//!
+//! The bottom-right corner of the active fixed box can be dragged to resize it (the box handles of `gimptexttool.c`, corner only).
 //!
 //! Not aligned: no on-canvas editor with a selection, markup and style box (markup in a file is drawn, but cannot be
 //! edited here); the text is typed on the canvas (keys go to the active text layer, see `Session::text_key`) or in the
 //! tool panel; a click starts a layer with the text "Text"; picking a layer does not load its font and size into the
-//! tool options; the box of an existing layer cannot be resized with the pointer; no indentation option, hinting, outline
+//! tool options; no indentation option, hinting, outline
 //! colour / cap / dash / pattern options or text along a path.
 
 use gimp_engine::{Command, Point, Rgba, TextJoin, TextJustify, TextOutline, TextOutlineDirection, TextOutlineMode, TextParams, Value};
 
 use crate::tool::{
-    Action, ControlAction, ControlReason, CursorHint, Key, KeyEvent, Mods, PointerEvent, PointerPhase, ReleaseKind, Shortcut,
+    Action, ControlAction, ControlReason, CursorHint, Key, KeyEvent, Mods, Overlay, OverlayShape, OverlayStyle, PointerEvent, PointerPhase, ReleaseKind, Shortcut,
     Tool, ToolEnv, ToolId, ToolInfo, ToolOptions, ToolOutput, ToolTraits,
 };
 
@@ -69,6 +71,8 @@ pub fn params_from(options: &ToolOptions, text: String, font: &str, color: Rgba)
             _ => TextJoin::Miter,
         },
         width: options.float("outline-width").unwrap_or(4.0) as f32,
+        miter_limit: options.float("outline-miter-limit").unwrap_or(2.0) as f32,
+        antialias: options.bool("outline-antialias").unwrap_or(true),
         ..Default::default()
     };
     TextParams {
@@ -89,11 +93,13 @@ pub struct TextTool {
     info: ToolInfo,
     /// The press: image position and screen position.
     pressed: Option<((f32, f32), (f32, f32))>,
+    /// A drag of the bottom-right corner of the active fixed box: the layer, its text, its top-left corner.
+    resizing: Option<(gimp_engine::LayerId, TextParams, (f32, f32))>,
 }
 
 impl TextTool {
     pub fn new() -> Self {
-        Self { info: text_info(), pressed: None }
+        Self { info: text_info(), pressed: None, resizing: None }
     }
 }
 
@@ -110,12 +116,37 @@ impl Tool for TextTool {
 
     fn control(&mut self, _: ControlAction, _: ControlReason, _: &ToolEnv) -> ToolOutput {
         self.pressed = None;
-        ToolOutput::none()
+        self.resizing = None;
+        ToolOutput { overlay: Some(Overlay::empty()), ..Default::default() }
     }
 
     fn pointer(&mut self, e: &PointerEvent, env: &ToolEnv) -> ToolOutput {
         match e.phase {
-            PointerPhase::Down => self.pressed = Some((e.pos, e.screen_pos)),
+            PointerPhase::Down => {
+                // The bottom-right corner of the active fixed box is a handle (the box of an existing layer is resized with it).
+                let grab = 8.0 * env.image_per_screen;
+                self.resizing = env.layers.iter().filter(|l| l.active).find_map(|l| {
+                    let text = l.text.as_ref().filter(|t| t.box_size.is_some())?;
+                    let corner = ((l.offset.x + l.size.w as i32) as f32, (l.offset.y + l.size.h as i32) as f32);
+                    ((e.pos.0 - corner.0).abs() <= grab && (e.pos.1 - corner.1).abs() <= grab).then(|| (l.id, (**text).clone(), (l.offset.x as f32, l.offset.y as f32)))
+                });
+                if self.resizing.is_none() {
+                    self.pressed = Some((e.pos, e.screen_pos));
+                }
+            }
+            PointerPhase::Move if self.resizing.is_some() => {
+                let (_, _, origin) = self.resizing.as_ref().expect("checked");
+                return ToolOutput { overlay: Some(Overlay::single(OverlayStyle::Rubber, OverlayShape::Rect { from: *origin, to: e.pos })), ..Default::default() };
+            }
+            PointerPhase::Up if self.resizing.is_some() => {
+                let (layer, mut text, origin) = self.resizing.take().expect("checked");
+                let out = ToolOutput { overlay: Some(Overlay::empty()), ..Default::default() };
+                if e.release == Some(ReleaseKind::Cancel) {
+                    return out;
+                }
+                text.box_size = Some(((e.pos.0 - origin.0).max(1.0).round(), (e.pos.1 - origin.1).max(1.0).round()));
+                return ToolOutput { actions: vec![Action::Execute(Command::SetText { doc: env.doc, layer, text })], ..out };
+            }
             PointerPhase::Up => {
                 let Some((at, press_screen)) = self.pressed.take() else { return ToolOutput::none() };
                 if e.release == Some(ReleaseKind::Cancel) {
@@ -148,7 +179,11 @@ impl Tool for TextTool {
                 let text = TextParams { box_size, ..params_from(env.options, "Text".into(), env.font, env.fg) };
                 return ToolOutput::action(Action::Execute(Command::AddTextLayer { doc: env.doc, text, at }));
             }
-            PointerPhase::Cancel => self.pressed = None,
+            PointerPhase::Cancel => {
+                self.pressed = None;
+                self.resizing = None;
+                return ToolOutput { overlay: Some(Overlay::empty()), ..Default::default() };
+            }
             PointerPhase::Hover => return ToolOutput { cursor: Some(CursorHint::Crosshair), ..Default::default() },
             PointerPhase::Move => {}
         }

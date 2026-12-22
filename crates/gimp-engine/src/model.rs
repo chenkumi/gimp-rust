@@ -85,6 +85,8 @@ pub struct TextOutline {
     pub color: Rgba,
     pub join: TextJoin,
     pub miter_limit: f32,
+    /// `outline-antialias`(預設開)。
+    pub antialias: bool,
 }
 
 impl Default for TextOutline {
@@ -96,6 +98,7 @@ impl Default for TextOutline {
             color: Rgba { r: 0.5, g: 0.5, b: 0.5, a: 1.0 },
             join: TextJoin::Miter,
             miter_limit: 2.0,
+            antialias: true,
         }
     }
 }

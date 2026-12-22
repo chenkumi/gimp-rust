@@ -1708,9 +1708,8 @@ impl Session {
                 extra: base.extra.clone(),
                 ..tool::builtin::text_tool::params_from(&options, base.text.clone(), &h.font_name(), color)
             };
-            // The Outline options do not cover its colour and miter limit.
+            // The Outline options do not cover its colour.
             params.outline.color = base.outline.color;
-            params.outline.miter_limit = base.outline.miter_limit;
             params
         };
         if params != *base {

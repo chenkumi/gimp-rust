@@ -157,6 +157,9 @@ pub(crate) fn to_config(t: &TextParams) -> String {
     if o.miter_limit != d.miter_limit {
         s.push_str(&format!("(outline-miter-limit {})\n", o.miter_limit as f64));
     }
+    if o.antialias != d.antialias {
+        s.push_str(&format!("(outline-antialias {})\n", if o.antialias { "yes" } else { "no" }));
+    }
     if o.color != d.color {
         s.push_str(&format!("(outline-foreground (color-rgba {} {} {} {}))\n", o.color.r as f64, o.color.g as f64, o.color.b as f64, o.color.a as f64));
     }
@@ -365,6 +368,7 @@ pub(crate) fn from_config(data: &[u8], dpi_y: f32) -> Option<TextParams> {
                 Some("bevel") => t.outline.join = TextJoin::Bevel,
                 _ => keep(&mut t.extra, items),
             },
+            "outline-antialias" => t.outline.antialias = value.and_then(atom) != Some("no"),
             "outline-miter-limit" => t.outline.miter_limit = value.and_then(number).unwrap_or(2.0) as f32,
             "outline-foreground" => match color(&items) {
                 Some(c) => t.outline.color = c,

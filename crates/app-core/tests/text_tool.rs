@@ -156,6 +156,16 @@ fn dragging_a_rectangle_makes_a_fixed_box_and_the_outline_options_reach_the_laye
     assert_eq!(t.box_size, Some((80.0, 60.0)));
     assert_eq!((layer.offset.x, layer.offset.y, layer.size.w, layer.size.h), (120, 90, 80, 60));
     assert_eq!((t.outline.mode, t.outline.direction), (gimp_engine::TextOutlineMode::StrokeFill, gimp_engine::TextOutlineDirection::Inner));
+    // Dragging the bottom-right corner of the active box resizes it; the outline options are the layer's own.
+    s.set_tool_option("outline-antialias", Value::Bool(false));
+    s.pointer_down(&at((200.0, 150.0), 2_500_000), Button::Primary);
+    s.pointer_moved(&at((230.0, 170.0), 2_520_000));
+    s.pointer_up(&at((240.0, 180.0), 2_540_000), Button::Primary);
+    settle(&s);
+    let m = s.model();
+    let layer = m.layers.iter().find(|l| l.active).unwrap();
+    assert_eq!(layer.text.as_ref().unwrap().box_size, Some((120.0, 90.0)));
+    assert_eq!((layer.offset.x, layer.offset.y, layer.size.w, layer.size.h), (120, 90, 120, 90));
     // A plain click makes a dynamic box.
     click(&s, (300.0, 250.0), 3);
     assert_eq!(s.model().layers.iter().find(|l| l.active).unwrap().text.as_ref().unwrap().box_size, None);
