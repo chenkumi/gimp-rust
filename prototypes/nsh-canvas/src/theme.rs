@@ -1,10 +1,75 @@
 //! 設計變數:顏色與尺寸集中在這裡,版面程式碼不直接寫數值。
 //! 配色對應 `docs/ui-candidates/a-desktop.png`(炭黑底、電藍選取、直角)。
 
-/// 預設淺色;環境變數 `CANVAS_THEME=dark` 用深色。啟動時決定一次,不支援執行中切換。
+use std::sync::atomic::{AtomicBool, AtomicU8, Ordering};
+
+/// 布景:淺色、深色,或跟隨系統。預設淺色;環境變數 `CANVAS_THEME=dark` / `system` 改變啟動時的選擇,View > Theme 可在執行中切換。
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum ThemeMode {
+    Light,
+    Dark,
+    System,
+}
+
+static MODE: AtomicU8 = AtomicU8::new(u8::MAX);
+static SYSTEM_LIGHT: AtomicBool = AtomicBool::new(true);
+
+pub fn mode() -> ThemeMode {
+    match MODE.load(Ordering::Relaxed) {
+        0 => ThemeMode::Light,
+        1 => ThemeMode::Dark,
+        2 => ThemeMode::System,
+        _ => {
+            let m = match std::env::var("CANVAS_THEME").unwrap_or_default().to_ascii_lowercase().as_str() {
+                "dark" => ThemeMode::Dark,
+                "system" => ThemeMode::System,
+                _ => ThemeMode::Light,
+            };
+            set_mode(m);
+            m
+        }
+    }
+}
+
+pub fn set_mode(m: ThemeMode) {
+    MODE.store(m as u8, Ordering::Relaxed);
+    if m == ThemeMode::System {
+        SYSTEM_LIGHT.store(system_is_light(), Ordering::Relaxed);
+    }
+}
+
+/// 跟隨系統時,把系統目前的明暗記下來;回傳有沒有變。
+pub fn refresh_system() -> bool {
+    let now = system_is_light();
+    SYSTEM_LIGHT.swap(now, Ordering::Relaxed) != now && mode() == ThemeMode::System
+}
+
 pub fn is_light() -> bool {
-    static LIGHT: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
-    *LIGHT.get_or_init(|| !std::env::var("CANVAS_THEME").is_ok_and(|v| v.eq_ignore_ascii_case("dark")))
+    match mode() {
+        ThemeMode::Light => true,
+        ThemeMode::Dark => false,
+        ThemeMode::System => SYSTEM_LIGHT.load(Ordering::Relaxed),
+    }
+}
+
+/// 系統的應用程式布景(Windows:`AppsUseLightTheme`;讀不到或其他系統一律當淺色)。
+fn system_is_light() -> bool {
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        let out = std::process::Command::new("reg")
+            .args(["query", r"HKCU\Software\Microsoft\Windows\CurrentVersion\Themes\Personalize", "/v", "AppsUseLightTheme"])
+            .creation_flags(0x0800_0000)
+            .output();
+        if let Ok(o) = out {
+            // 輸出的最後一欄是 `0x0`(深色)或 `0x1`(淺色)。
+            let s = String::from_utf8_lossy(&o.stdout);
+            if let Some(v) = s.split_whitespace().last() {
+                return v != "0x0";
+            }
+        }
+    }
+    true
 }
 
 fn pick(dark: u32, light: u32) -> u32 {

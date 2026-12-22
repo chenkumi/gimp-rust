@@ -5382,6 +5382,11 @@ fn menu_bar() -> impl IntoElement {
                 check_entry("Snap to grid", || model().snap_to_grid, || dispatch(Intent::SnapToGrid(!model().snap_to_grid))),
                 check_entry("Snap to canvas edges", || model().snap_to_canvas, || dispatch(Intent::SnapToCanvas(!model().snap_to_canvas))),
                 check_entry("Snap to guides", || model().snap_to_guides, || dispatch(Intent::SnapToGuides(!model().snap_to_guides))),
+                Entry::Sub("Theme".into(), vec![
+                    check_entry("Light", || theme::mode() == theme::ThemeMode::Light, || set_theme(theme::ThemeMode::Light)),
+                    check_entry("Dark", || theme::mode() == theme::ThemeMode::Dark, || set_theme(theme::ThemeMode::Dark)),
+                    check_entry("Follow system", || theme::mode() == theme::ThemeMode::System, || set_theme(theme::ThemeMode::System)),
+                ]),
                 Entry::Sub("Transparency".into(), {
                     let kinds = ["Light checks", "Mid-tone checks", "Dark checks", "White only", "Gray only", "Black only"];
                     let sizes = ["Small", "Medium", "Large"];
@@ -5600,10 +5605,33 @@ fn native(registry: &mut Registry) {
     registry.register::<App>();
 }
 
+/// Rebuilds the window's content when the theme changes (the colours of the parts are read as they are built).
+#[derive(Clone, Default, PartialEq)]
+struct ThemeGen(u32);
+
+fn apply_color_scheme() {
+    set_color_scheme(if is_light() { nsh_core::platform::Appearance::Light } else { nsh_core::platform::Appearance::Dark });
+}
+
+fn set_theme(m: theme::ThemeMode) {
+    if theme::mode() != m {
+        theme::set_mode(m);
+        apply_color_scheme();
+        global::<ThemeGen>().set(ThemeGen(global::<ThemeGen>().get_untracked().0 + 1));
+    }
+}
+
 #[component]
 pub fn App() -> impl IntoElement {
     // NSH's own parts (menus, pop-ups) follow the app's theme (light by default, `CANVAS_THEME=dark`, see `theme::is_light`).
-    set_color_scheme(if is_light() { nsh_core::platform::Appearance::Light } else { nsh_core::platform::Appearance::Dark });
+    apply_color_scheme();
+    // Following the system: look at it every few seconds (a registry read, a few ms).
+    set_interval(Duration::from_secs(3), || {
+        if theme::refresh_system() {
+            apply_color_scheme();
+            global::<ThemeGen>().set(ThemeGen(global::<ThemeGen>().get_untracked().0 + 1));
+        }
+    });
     let scenario_mode = std::env::var_os("CANVAS_SCENARIO").is_some();
     let scenario: Rc<RefCell<Option<Scenario>>> = Rc::new(RefCell::new(scenario_mode.then(|| Scenario::new(&session()))));
     let start: Rc<Cell<Option<Instant>>> = Rc::default();
@@ -5640,6 +5668,8 @@ pub fn App() -> impl IntoElement {
         })
         .on_close_press(|_| request_close())
         .content(move || {
+        let on_ready = on_ready.clone();
+        each(|| vec![global::<ThemeGen>().get().0], |g: &u32| *g, move |_g, _i| {
         let on_ready = on_ready.clone();
 
         let labels: Rc<HashMap<String, String>> = Rc::new(session().tools().into_iter().map(|t| (t.id.0.clone(), t.label.clone())).collect());
@@ -5874,5 +5904,6 @@ pub fn App() -> impl IntoElement {
             .child(display_dialog())
             .child(curves_dialog())
             .child(new_dialog())
+        })
     })
 }
