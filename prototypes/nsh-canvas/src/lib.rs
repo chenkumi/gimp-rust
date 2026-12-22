@@ -277,6 +277,71 @@ struct CurvesOpen(bool);
 #[derive(Clone, Default, PartialEq)]
 struct CurvesDraft(app_core::curve_editor::CurveEditor);
 
+/// Colors > Brightness-Contrast / Levels / Threshold: which of [`ADJUSTMENTS`] the dialog shows (`None` = closed). The values
+/// are the Colors menu's draft, so they stay between openings.
+#[derive(Clone, Default, PartialEq)]
+struct AdjustOpen(Option<usize>);
+
+/// A Colors filter that has a dialog with a live preview: its draft prefix, procedure, label, sliders (key, label, default,
+/// range, slider step) and an optional choice (key, title, choices).
+struct Adjustment {
+    label: &'static str,
+    filter: &'static str,
+    proc: &'static str,
+    params: &'static [(&'static str, &'static str, f64, (f64, f64), f64)],
+    choice: Option<(&'static str, &'static [(&'static str, f64)])>,
+}
+
+const CHANNELS_ALL: &[(&str, f64)] = &[("Value", 0.0), ("Red", 1.0), ("Green", 2.0), ("Blue", 3.0), ("Alpha", 4.0), ("Luminance", 5.0), ("RGB", 6.0)];
+
+const ADJUSTMENTS: [Adjustment; 3] = [
+    Adjustment {
+        label: "Brightness-Contrast",
+        filter: "bc",
+        proc: "gimp:brightness-contrast",
+        params: &[("brightness", "Brightness", 0.0, (-127.0, 127.0), 1.0), ("contrast", "Contrast", 0.0, (-127.0, 127.0), 1.0)],
+        choice: None,
+    },
+    Adjustment {
+        label: "Levels",
+        filter: "levels",
+        proc: "gimp:levels",
+        params: &[
+            ("low-input", "Low input", 0.0, (0.0, 255.0), 1.0),
+            ("high-input", "High input", 255.0, (0.0, 255.0), 1.0),
+            ("gamma", "Gamma", 1.0, (0.1, 10.0), 0.01),
+            ("low-output", "Low output", 0.0, (0.0, 255.0), 1.0),
+            ("high-output", "High output", 255.0, (0.0, 255.0), 1.0),
+        ],
+        choice: None,
+    },
+    Adjustment {
+        label: "Threshold",
+        filter: "threshold",
+        proc: "gimp:threshold",
+        params: &[("low", "Low threshold", 127.0, (0.0, 255.0), 1.0), ("high", "High threshold", 255.0, (0.0, 255.0), 1.0)],
+        choice: Some(("channel", CHANNELS_ALL)),
+    },
+];
+
+impl Adjustment {
+    /// The procedure's arguments from the draft.
+    fn args(&self) -> Vec<(&'static str, f64)> {
+        let mut a: Vec<_> = self.params.iter().map(|&(k, _, d, _, _)| (k, color_value(self.filter, k, d))).collect();
+        a.extend(self.choice.map(|(k, _)| (k, color_value(self.filter, k, 0.0))));
+        a
+    }
+    fn preview(&self) {
+        session().preview_procedure(self.label, self.proc, Some(self.args()));
+    }
+    fn set(&self, key: &'static str, v: f64) {
+        let mut d = global::<ColorDraft>().get();
+        d.0.insert(color_key(self.filter, key), v);
+        global::<ColorDraft>().set(d);
+        self.preview();
+    }
+}
+
 /// The pointer's place on the curve graph (0..1, y up) while it is pressed; the readout shows it.
 #[derive(Clone, Default, PartialEq)]
 struct CurvesCursor(Option<(f64, f64)>);
@@ -2236,6 +2301,19 @@ fn value_field(
     slider_max: f64,
     set: impl Fn(f64) + Clone + 'static,
 ) -> impl IntoElement {
+    value_field_step(label, unit, value, range, slider_max, 1.0, set)
+}
+
+/// [`value_field`] whose slider moves in `step`s (a gamma needs finer ones than whole numbers).
+fn value_field_step(
+    label: &'static str,
+    unit: &'static str,
+    value: impl Fn() -> f64 + Clone + 'static,
+    range: (f64, f64),
+    slider_max: f64,
+    step: f64,
+    set: impl Fn(f64) + Clone + 'static,
+) -> impl IntoElement {
     let (shown, on_slider) = (value.clone(), value);
     let (set_field, set_slider) = (set.clone(), set);
     let label_name = label.to_owned();
@@ -2248,7 +2326,7 @@ fn value_field(
                 .accessibility_label(if label_name.is_empty() { "Alpha".to_owned() } else { label_name })
                 .min(range.0)
                 .max(slider_max)
-                .step(1.0)
+                .step(step)
                 .value(move || Some(SliderValue::Single(on_slider().min(slider_max))))
                 .on_change(move |v: &SliderValue| set_slider(v.start()))
                 .flex_1()
@@ -4338,6 +4416,69 @@ fn curve_picture() -> ImageSrc {
     ImageSrc::rgba(CURVE_SIZE, CURVE_SIZE, px)
 }
 
+/// The dialog of [`ADJUSTMENTS`]: sliders and a choice, and every change shows on the canvas at once (inside a transaction that
+/// Cancel rolls back and Apply commits as one undo step), as the Curves dialog does.
+fn adjust_dialog() -> impl IntoElement {
+    let open = || global::<AdjustOpen>().get().0;
+    let close = || {
+        if let Some(i) = global::<AdjustOpen>().get_untracked().0 {
+            session().preview_procedure(ADJUSTMENTS[i].label, ADJUSTMENTS[i].proc, None);
+        }
+        global::<AdjustOpen>().set(AdjustOpen(None));
+    };
+    let content_of = move |i: usize| {
+        let a = &ADJUSTMENTS[i];
+        let mut p = panel().min_w(px(420.0)).child(text(move || a.label).text_color(rgb(MUTED())));
+        if let Some((key, choices)) = a.choice {
+            let mut row = radio_row();
+            for &(label, v) in choices {
+                row = row.child(radio_chip(move || label.into(), move || color_value(a.filter, key, 0.0) == v, move || a.set(key, v)));
+            }
+            p = p.child(row);
+        }
+        for &(key, label, default, range, step) in a.params {
+            p = p.child(value_field_step(label, "", move || color_value(a.filter, key, default), range, range.1, step, move |v| a.set(key, v)));
+        }
+        p.child(
+            view()
+                .flex_row()
+                .justify_end()
+                .gap(px(GAP))
+                .child(chip(|| "Reset".into(), || false, move || {
+                    let mut d = global::<ColorDraft>().get();
+                    for &(k, _, default, _, _) in a.params {
+                        d.0.insert(color_key(a.filter, k), default);
+                    }
+                    if let Some((k, _)) = a.choice {
+                        d.0.insert(color_key(a.filter, k), 0.0);
+                    }
+                    global::<ColorDraft>().set(d);
+                    a.preview();
+                }))
+                .child(chip(|| "Cancel".into(), || false, close))
+                .child(chip(|| "Apply".into(), || false, move || {
+                    a.preview();
+                    session().commit_procedure_preview();
+                    global::<AdjustOpen>().set(AdjustOpen(None));
+                })),
+        )
+    };
+    // One panel per adjustment, the open one showing.
+    let mut content = view();
+    for i in 0..ADJUSTMENTS.len() {
+        content = content.child(when(move || open() == Some(i), move || content_of(i)));
+    }
+    overlay(move || open().is_some(), "Adjust colors", close, content)
+}
+
+/// A Colors menu entry that opens [`ADJUSTMENTS`]`[i]` with its preview showing.
+fn adjust_entry(i: usize) -> Entry {
+    entry(&format!("{}…", ADJUSTMENTS[i].label), move || {
+        ADJUSTMENTS[i].preview();
+        global::<AdjustOpen>().set(AdjustOpen(Some(i)));
+    })
+}
+
 /// Colors > Curves…: one graph per channel (press adds or grabs a point, drag moves it, dragging it past a neighbour
 /// removes it; Ctrl keeps it on the curve; arrow keys and Delete act on the selected point).
 fn curves_dialog() -> impl IntoElement {
@@ -5106,7 +5247,6 @@ fn color_action(label: &'static str, name: &'static str) -> Entry {
 
 /// The Colors menu: GIMP's Colors filters that need no curve editor or histogram dialog (see `colorprocs.rs` for what is not ported).
 fn colors_entries() -> Vec<Entry> {
-    let channel = [("Value", 0.0), ("Red", 1.0), ("Green", 2.0), ("Blue", 3.0), ("Alpha", 4.0), ("Luminance", 5.0), ("RGB", 6.0)];
     let desaturate = [("Lightness (HSL)", 0.0), ("Luma", 1.0), ("Average (HSI Intensity)", 2.0), ("Luminance", 3.0), ("Value (HSV)", 4.0)];
     let component = [
         ("Red", 0.0),
@@ -5177,25 +5317,13 @@ fn colors_entries() -> Vec<Entry> {
             ("shadows-ccorrect", "Shadows color adjustment", 100.0, (0.0, 100.0)),
             ("highlights-ccorrect", "Highlights color adjustment", 50.0, (0.0, 100.0)),
         ], vec![]),
-        color_filter(
-            "Brightness-Contrast",
-            "bc",
-            "gimp:brightness-contrast",
-            &[("brightness", "Brightness", 0.0, (-127.0, 127.0)), ("contrast", "Contrast", 0.0, (-127.0, 127.0))],
-            vec![],
-        ),
+        adjust_entry(0),
         entry("Curves…", || {
             // The curves kept from last time show at once.
             session().preview_procedure("Curves", "gimp:curves", Some(global::<CurvesDraft>().get().0.args()));
             global::<CurvesOpen>().set(CurvesOpen(true));
         }),
-        color_filter("Levels", "levels", "gimp:levels", &[
-            ("low-input", "Low input", 0.0, (0.0, 255.0)),
-            ("high-input", "High input", 255.0, (0.0, 255.0)),
-            ("gamma", "Gamma", 1.0, (0.1, 10.0)),
-            ("low-output", "Low output", 0.0, (0.0, 255.0)),
-            ("high-output", "High output", 255.0, (0.0, 255.0)),
-        ], vec![]),
+        adjust_entry(1),
         Entry::Sep,
         intent_entry("Invert", Intent::Invert),
         color_action("Linear Invert", "gimp:linear-invert"),
@@ -5306,13 +5434,7 @@ fn colors_entries() -> Vec<Entry> {
                 .collect(),
         ),
         Entry::Sep,
-        color_filter(
-            "Threshold",
-            "threshold",
-            "gimp:threshold",
-            &[("low", "Low threshold", 127.0, (0.0, 255.0)), ("high", "High threshold", 255.0, (0.0, 255.0))],
-            vec![color_choice("threshold", "channel", "Channel", 0.0, &channel)],
-        ),
+        adjust_entry(2),
         color_filter("Colorize", "colorize", "gimp:colorize", &[
             ("hue", "Hue", 180.0, (0.0, 360.0)),
             ("saturation", "Saturation", 50.0, (0.0, 100.0)),
@@ -6467,6 +6589,7 @@ pub fn App() -> impl IntoElement {
             .child(convert_dialog())
             .child(display_dialog())
             .child(curves_dialog())
+            .child(adjust_dialog())
             .child(new_dialog())
         })
     })

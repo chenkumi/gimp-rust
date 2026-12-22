@@ -58,7 +58,7 @@
 | 工具 | GIMP 原始檔 | 狀態 | 缺什麼 | 規模 |
 |---|---|---|---|---|
 | 無縫仿製 | `gimpseamlessclonetool.c` | ✗ | 泊松融合 + 浮動選取 | XL |
-| 文字 | `gimptexttool.c`、`gimptexttool-editor.c` | ◐ | 文字圖層、排版、畫布上的文字框(控制點、移動、選字、輸入法、快速樣式列)與 Text to Path 已有,與 GIMP 的對照與未對齊處見 `docs/text-tool.md`。缺:文字沿路徑、Padding 存進檔案 | M |
+| 文字 | `gimptexttool.c`、`gimptexttool-editor.c` | ◐ | 文字圖層、排版、畫布上的文字框(控制點、移動、選字、輸入法、快速樣式列)、Text to Path 與 Text along Path 已有,與 GIMP 的對照與未對齊處見 `docs/text-tool.md`。缺:組字文字插進文字內、直排、Padding 存進檔案 | M |
 | 油漆桶 | `gimpbucketfilltool.c`、`gimpdrawable-bucket-fill.c` | ✓ | 前景 / 背景色、相似色 / 選取、不透明度、門檻等判定選項;放開才填(沒有即時預覽與拖曳累加),沒有圖樣、線稿、混合模式、Ctrl 取色;羽化半徑和模糊選取 / 依顏色選取共用(GIMP 的油漆桶只給線稿填充) | S–M |
 | 漸層 | `gimpgradienttool.c`、`gimpdrawable-gradient.c` | ✗ | 漸層定義(資源)、形狀(線性、徑向、圓錐…)、重複與抖色、拖曳 UI、預覽 | M |
 | 鉛筆 | `gimppenciltool.c` | ✓ | 畫筆的遮罩非零即全滿(`gimp_brush_core_solidify_mask`);壓感與選項同畫筆 | S |
@@ -78,10 +78,10 @@
 
 | 工具 | GIMP 原始檔 | 狀態 | 缺什麼 | 規模 |
 |---|---|---|---|---|
-| 亮度–對比 | `gimpbrightnesscontrasttool.c` | ✗ | 濾鏡程序 + **濾鏡即時預覽**(目前只有筆劃有預覽,濾鏡是完成才提交) | M |
-| 臨界值 | `gimpthresholdtool.c` | ✗ | 程序 + 直方圖 + 預覽 | M |
-| 色階 | `gimplevelstool.c`、`gimpdrawable-levels.c` | ✗ | 程序 + 直方圖 + 預覽 + 通道選擇 | M |
-| 曲線 | `gimpcurvestool.c` | ✗ | 程序 + 曲線編輯 UI + 直方圖 + 預覽 | M |
+| 亮度–對比 | `gimpbrightnesscontrasttool.c` | ◐ | Colors 選單開對話框(`adjust_dialog`:滑桿加輸入框),每次變動即時預覽在畫布上(`preview_procedure`,交易內),Cancel 回復、Apply 提交成一步 Undo。缺:直方圖、拖曳影像調整 | S |
+| 臨界值 | `gimpthresholdtool.c` | ◐ | 同上(通道選擇、低 / 高臨界值、即時預覽)。缺:直方圖與在直方圖上拖曳 | S |
+| 色階 | `gimplevelstool.c`、`gimpdrawable-levels.c` | ◐ | 同上(輸入 / 輸出範圍與 Gamma、即時預覽)。缺:直方圖、通道選擇、自動、吸管 | M |
+| 曲線 | `gimpcurvestool.c` | ◐ | 各通道的曲線編輯、對數直方圖背景、即時預覽已有(`curves_dialog`)。缺:拖曳影像取值 | S |
 | 位移 | `gimpoffsettool.c`、`gimpdrawable-offset.c`、`gimpoperationoffset.c` | ◐ | 程序 `gimp:offset`(引擎內建,Layer 選單的 Offset 欄位 X / Y 與三個動作:Wrap around、Fill with background、Make transparent;型態值同 `GimpOffsetType` 0 / 1 / 2)。對齊 `gimp_operation_offset_get_offset`:環繞時位移對圖層寬高取模(負數補成正的),其他型態限制在 ±寬高,空出來的填背景色或透明,位移為 0 不產生步驟;整個圖層一起位移,選取只當結果的遮罩,在背景工作執行。**未對齊**:`gimp_drawable_offset` 有選取時先用選取範圍的寬高取模再交給運算子,這裡只用圖層寬高;沒有「位移 x/2、y/2」按鈕、沒有 Shift+Ctrl+O、沒有拖曳預覽的位移工具(`gimpoffsettool.c`,GIMP 3 是工具,拖曳時即時預覽) | S |
 | GEGL 工具 / 操作工具 | `gimpgegltool.c`、`gimpoperationtool.c` | ✗ | 通用「選一個濾鏡、依參數規格長出表單」。可由 `ProcedureInfo` 的參數規格自動產生,前提是有足夠多的程序 | M |
 | (模糊與反相) | — | ✔ | 目前以選單式按鈕提供,不是 GIMP 的工具 | — |
