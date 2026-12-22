@@ -220,6 +220,24 @@ pub struct BoxDrag {
     handle: BoxHandle,
     rect: BoxRect,
     start: (f32, f32),
+    /// The box the open transaction has last been given.
+    shown: BoxRect,
+}
+
+impl BoxDrag {
+    /// The commands that put the layer in box `r` (absolute, so repeating them is harmless).
+    fn commands(&self, doc: gimp_engine::DocId, r: BoxRect) -> Vec<Action> {
+        let mut actions = Vec::new();
+        if (r.0, r.1) != (self.rect.0, self.rect.1) {
+            actions.push(Action::TxExecute(Command::SetLayer { doc, layer: self.layer, patch: LayerPatch { offset: Some(Point { x: r.0 as i32, y: r.1 as i32 }), ..Default::default() } }));
+        }
+        if (r.2 - r.0, r.3 - r.1) != (self.rect.2 - self.rect.0, self.rect.3 - self.rect.1) {
+            let mut text = self.text.clone();
+            text.box_size = Some((r.2 - r.0, r.3 - r.1));
+            actions.push(Action::TxExecute(Command::SetText { doc, layer: self.layer, text }));
+        }
+        actions
+    }
 }
 
 pub struct TextTool {
@@ -251,9 +269,9 @@ impl Tool for TextTool {
 
     fn control(&mut self, _: ControlAction, _: ControlReason, _: &ToolEnv) -> ToolOutput {
         self.pressed = None;
-        self.resizing = None;
         self.pending = None;
-        ToolOutput { overlay: Some(Overlay::empty()), ..Default::default() }
+        let actions = self.resizing.take().map(|_| Action::AbortTransaction).into_iter().collect();
+        ToolOutput { actions, overlay: Some(Overlay::empty()), ..Default::default() }
     }
 
     fn pointer(&mut self, e: &PointerEvent, env: &ToolEnv) -> ToolOutput {
@@ -266,8 +284,13 @@ impl Tool for TextTool {
                     let rect = (l.offset.x as f32, l.offset.y as f32, (l.offset.x + l.size.w as i32) as f32, (l.offset.y + l.size.h as i32) as f32);
                     let inside = e.pos.0 >= rect.0 && e.pos.0 < rect.2 && e.pos.1 >= rect.1 && e.pos.1 < rect.3;
                     let handle = handle_at(rect, e.pos, grab).or((e.mods.alt && inside).then_some(BoxHandle::Center))?;
-                    Some(BoxDrag { layer: l.id, text: (**text).clone(), handle, rect, start: e.pos })
+                    Some(BoxDrag { layer: l.id, text: (**text).clone(), handle, rect, start: e.pos, shown: rect })
                 });
+                // The box follows the pointer while it is dragged: one transaction, one undo step.
+                if let Some(d) = &self.resizing {
+                    let label = if d.handle == BoxHandle::Center { "Move Text Layer" } else { "Reshape Text Layer" };
+                    return ToolOutput::action(Action::BeginTransaction { label: label.into() });
+                }
                 // A press inside the dragged-out pending box keeps it (only outside or Escape drops it).
                 let in_pending = self.pending.is_some_and(|(at, b)| {
                     b.is_some_and(|(w, h)| e.pos.0 >= at.x as f32 && e.pos.1 >= at.y as f32 && e.pos.0 < at.x as f32 + w && e.pos.1 < at.y as f32 + h)
@@ -277,9 +300,16 @@ impl Tool for TextTool {
                 }
             }
             PointerPhase::Move if self.resizing.is_some() => {
-                let d = self.resizing.as_ref().expect("checked");
+                let d = self.resizing.as_mut().expect("checked");
                 let r = reshaped(d.rect, d.handle, d.start, e.pos);
-                return ToolOutput { overlay: Some(Overlay::single(OverlayStyle::Rubber, OverlayShape::Rect { from: (r.0, r.1), to: (r.2, r.3) })), ..Default::default() };
+                if r == d.shown {
+                    return ToolOutput::none();
+                }
+                d.shown = r;
+                // The pixels follow through the open transaction's preview; the document's layer bounds (what the front end
+                // draws the frame from) only change at the commit, so the new box is also the overlay.
+                let overlay = Overlay::single(OverlayStyle::Rubber, OverlayShape::Rect { from: (r.0, r.1), to: (r.2, r.3) });
+                return ToolOutput { actions: d.commands(env.doc, r), overlay: Some(overlay), ..Default::default() };
             }
             // Dragging out a new box shows it as it grows (like the selection tools' rubber band); a press inside the active text
             // layer selects text instead.
@@ -297,29 +327,14 @@ impl Tool for TextTool {
             }
             PointerPhase::Up if self.resizing.is_some() => {
                 let d = self.resizing.take().expect("checked");
-                let out = ToolOutput { overlay: Some(Overlay::empty()), ..Default::default() };
                 if e.release == Some(ReleaseKind::Cancel) {
-                    return out;
+                    return ToolOutput { actions: vec![Action::AbortTransaction], overlay: Some(Overlay::empty()), ..Default::default() };
                 }
                 let r = reshaped(d.rect, d.handle, d.start, e.pos);
-                if r == d.rect {
-                    return out;
-                }
-                let doc = env.doc;
-                let mut actions = Vec::new();
-                let moved = (r.0, r.1) != (d.rect.0, d.rect.1);
-                let resized = (r.2 - r.0, r.3 - r.1) != (d.rect.2 - d.rect.0, d.rect.3 - d.rect.1);
-                actions.push(Action::BeginTransaction { label: if resized { "Reshape Text Layer".into() } else { "Move Text Layer".into() } });
-                if moved {
-                    actions.push(Action::TxExecute(Command::SetLayer { doc, layer: d.layer, patch: LayerPatch { offset: Some(Point { x: r.0 as i32, y: r.1 as i32 }), ..Default::default() } }));
-                }
-                if resized {
-                    let mut text = d.text;
-                    text.box_size = Some((r.2 - r.0, r.3 - r.1));
-                    actions.push(Action::TxExecute(Command::SetText { doc, layer: d.layer, text }));
-                }
-                actions.push(Action::CommitTransaction);
-                return ToolOutput { actions, ..out };
+                let mut actions = if r == d.shown { Vec::new() } else { d.commands(env.doc, r) };
+                // Nothing changed at all: no undo step.
+                actions.push(if r == d.rect { Action::AbortTransaction } else { Action::CommitTransaction });
+                return ToolOutput { actions, overlay: Some(Overlay::empty()), ..Default::default() };
             }
             PointerPhase::Up => {
                 let Some((at, press_screen)) = self.pressed.take() else { return ToolOutput::none() };
@@ -357,9 +372,9 @@ impl Tool for TextTool {
             }
             PointerPhase::Cancel => {
                 self.pressed = None;
-                self.resizing = None;
                 self.pending = None;
-                return ToolOutput { overlay: Some(Overlay::empty()), ..Default::default() };
+                let actions = self.resizing.take().map(|_| Action::AbortTransaction).into_iter().collect();
+                return ToolOutput { actions, overlay: Some(Overlay::empty()), ..Default::default() };
             }
             PointerPhase::Hover => return ToolOutput { cursor: Some(CursorHint::Crosshair), ..Default::default() },
             PointerPhase::Move => {}

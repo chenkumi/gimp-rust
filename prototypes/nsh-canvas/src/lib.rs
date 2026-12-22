@@ -1353,7 +1353,9 @@ fn publish_rubber() {
     }
     // The Text tool's insertion point (a line) and selection (a filled box per row), on the active text layer.
     if model().tool_id.as_ref().is_some_and(|t| t.0 == app_core::tool::builtin::text_tool::TEXT) {
-        if let Some(layer) = active_layer().filter(|l| l.text.is_some()).filter(|_| !session().text_pending()) {
+        // While the box is dragged its new bounds are the tool's overlay (drawn above), so the layer's own frame waits.
+        let dragging_box = session().host().overlay().shapes.iter().any(|(_, sh)| matches!(sh, app_core::tool::OverlayShape::Rect { .. }));
+        if let Some(layer) = active_layer().filter(|l| l.text.is_some()).filter(|_| !session().text_pending() && !dragging_box) {
             let text = layer.text.as_ref().map(|t| t.text.clone()).unwrap_or_default();
             let c = text_caret(layer.id, &text);
             let s = session();

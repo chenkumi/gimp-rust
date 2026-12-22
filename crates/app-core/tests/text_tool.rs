@@ -311,6 +311,9 @@ fn the_handles_reach_as_far_as_they_are_drawn_when_zoomed_out() {
     // The east handle spans x 300..320: 315 is on it only if the pointer's own scale is used.
     s.pointer_down(&at((315.0, 150.0), 3_000_000), Button::Primary);
     s.pointer_moved(&at((365.0, 150.0), 3_020_000));
+    settle(&s);
+    // The new box is shown while the pointer is still down, not only after the release.
+    assert!(s.host().overlay().shapes.iter().any(|(_, sh)| matches!(sh, app_core::tool::OverlayShape::Rect { from, to } if *from == (100.0, 100.0) && *to == (350.0, 200.0))));
     s.pointer_up(&at((415.0, 150.0), 3_040_000), Button::Primary);
     settle(&s);
     let m = s.model();
