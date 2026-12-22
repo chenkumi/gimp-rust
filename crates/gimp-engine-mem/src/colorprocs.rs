@@ -1362,26 +1362,51 @@ fn colorize(args: &Args) -> PixelFn {
 
 /// `gimpoperationlevels.c` 的 `gimp_operation_levels_map`,只有主控通道(套在 RGB,不動 alpha)。輸入輸出以 0–255 為單位。
 fn levels(args: &Args) -> PixelFn {
-    let (low_in, high_in) = (arg(args, "low-input", 0.0) / 255.0, arg(args, "high-input", 255.0) / 255.0);
-    let (low_out, high_out) = (arg(args, "low-output", 0.0) / 255.0, arg(args, "high-output", 255.0) / 255.0);
+    /// 一個通道的設定(`GimpLevelsConfig` 的 `low_input[c]` 等);`suffix` 空字串是 Value,`-1`..`-4` 是紅、綠、藍、Alpha。
+    #[derive(Clone, Copy)]
+    struct Channel {
+        low_in: f64,
+        high_in: f64,
+        inv_gamma: f64,
+        low_out: f64,
+        high_out: f64,
+    }
+    let channel = |suffix: &str| {
+        let get = |name: &str, d: f64| arg(args, &format!("{name}{suffix}"), d);
+        Channel {
+            low_in: get("low-input", 0.0) / 255.0,
+            high_in: get("high-input", 255.0) / 255.0,
+            inv_gamma: 1.0 / get("gamma", 1.0).clamp(0.1, 10.0),
+            low_out: get("low-output", 0.0) / 255.0,
+            high_out: get("high-output", 255.0) / 255.0,
+        }
+    };
     let (clamp_in, clamp_out) = (arg(args, "clamp-input", 0.0) != 0.0, arg(args, "clamp-output", 0.0) != 0.0);
-    let inv_gamma = 1.0 / arg(args, "gamma", 1.0).clamp(0.1, 10.0);
-    let map = move |v: f32| -> f32 {
-        let mut v = v as f64;
-        v = if high_in != low_in { (v - low_in) / (high_in - low_in) } else { v - low_in };
+    // `gimp_operation_levels_map`。
+    let map = move |c: Channel, v: f64| -> f64 {
+        let mut v = if c.high_in != c.low_in { (v - c.low_in) / (c.high_in - c.low_in) } else { v - c.low_in };
         if clamp_in {
             v = v.clamp(0.0, 1.0);
         }
-        if inv_gamma != 1.0 && v > 0.0 {
-            v = v.powf(inv_gamma);
+        if c.inv_gamma != 1.0 && v > 0.0 {
+            v = v.powf(c.inv_gamma);
         }
-        v = if high_out >= low_out { v * (high_out - low_out) + low_out } else { low_out - v * (low_out - high_out) };
+        v = if c.high_out >= c.low_out { v * (c.high_out - c.low_out) + c.low_out } else { c.low_out - v * (c.low_out - c.high_out) };
         if clamp_out {
             v = v.clamp(0.0, 1.0);
         }
-        v as f32
+        v
     };
-    Box::new(move |p| [map(p[0]), map(p[1]), map(p[2]), p[3]])
+    // `gimp_operation_levels_process`:每個通道先過自己的設定,再(Alpha 除外)過 Value 的設定。
+    let (value, per) = (channel(""), [channel("-1"), channel("-2"), channel("-3"), channel("-4")]);
+    Box::new(move |p| {
+        let mut out = [0.0f32; 4];
+        for c in 0..4 {
+            let v = map(per[c], p[c] as f64);
+            out[c] = (if c == 3 { v } else { map(value, v) }) as f32;
+        }
+        out
+    })
 }
 
 /// `color-temperature.c`(GEGL):普朗克軌跡的有理函數近似(線性 RGB),係數 = 原色溫的 RGB / 目標色溫的 RGB。
@@ -1920,6 +1945,20 @@ mod tests {
         assert!((g([0.25, 0.25, 0.25, 1.0])[0] - 0.5).abs() < 1e-6, "gamma 2 maps 0.25 to 0.5 (v^(1/2))");
         let inverted = levels(&args(&[("low-output", 255.0), ("high-output", 0.0)]));
         assert!((inverted([0.25, 0.0, 1.0, 1.0])[0] - 0.75).abs() < 1e-6);
+    }
+
+    /// `gimp_operation_levels_process`:每個通道先過自己的設定(`-1` 紅、`-2` 綠、`-3` 藍、`-4` Alpha)再過 Value 的;Alpha 不過 Value。
+    #[test]
+    fn levels_per_channel_then_value_and_alpha_skips_value() {
+        let red = levels(&args(&[("gamma-1", 2.0)]));
+        let out = red([0.25, 0.25, 0.25, 1.0]);
+        assert!((out[0] - 0.5).abs() < 1e-6 && out[1] == 0.25 && out[2] == 0.25, "only red changes: {out:?}");
+        let both = levels(&args(&[("gamma-1", 2.0), ("low-output", 255.0), ("high-output", 0.0)]));
+        let out = both([0.25, 0.25, 0.25, 0.25]);
+        assert!((out[0] - 0.5).abs() < 1e-6 && (out[1] - 0.75).abs() < 1e-6, "red's gamma first, then Value's inversion: {out:?}");
+        assert_eq!(out[3], 0.25, "alpha does not go through the Value settings");
+        let alpha = levels(&args(&[("low-output-4", 255.0), ("high-output-4", 0.0)]));
+        assert!((alpha([0.5, 0.5, 0.5, 0.25])[3] - 0.75).abs() < 1e-6);
     }
 
     /// 把整層像素當掃描來源,測需要統計的運算。

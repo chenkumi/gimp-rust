@@ -121,6 +121,9 @@ const GRID_PARASITE: &str = "gimp-image-grid";
 const GIMP_TEXT_PARASITE: &str = "gimp-text-layer";
 /// `PROP_TEXT_LAYER_FLAGS`(`xcf-private.h`):GIMP 為文字圖層另存的旗標(1 = 不自動改名、2 = 已點陣化)。
 const PROP_TEXT_LAYER_FLAGS: u32 = 26;
+/// 文字框的內距(`TextParams::padding`,本專案自己的擴充):GIMP 的 `gimp-text-layer` 沒有這個欄位,另存成這個 parasite(十進位文字)。
+/// GIMP 不認得它,會當一般圖層 parasite 保留;內距為 0 時不寫。
+const TEXT_PADDING_PARASITE: &str = "gimp-rust-text-padding";
 /// 舊版本自己用的 parasite;GIMP 不認得。只讀,不再寫。
 const TEXT_PARASITE: &str = "gimp-rust-text-layer";
 
@@ -416,6 +419,14 @@ fn write_layer(o: &mut Out, l: &gimp_engine::LayerInfo, rgba: &PixelBuffer, mask
         para.u32(data.len() as u32 + 1);
         para.b.extend_from_slice(data.as_bytes());
         para.b.push(0);
+        if t.padding != 0.0 {
+            let pad = t.padding.to_string();
+            para.string(TEXT_PADDING_PARASITE);
+            para.u32(1);
+            para.u32(pad.len() as u32 + 1);
+            para.b.extend_from_slice(pad.as_bytes());
+            para.b.push(0);
+        }
         o.prop(PROP_PARASITES, &para.b);
     }
     o.prop(PROP_END, &[]);
@@ -1138,6 +1149,7 @@ fn read_layer(r: &mut In, head: &Header, compression: u8, dpi_y: f32) -> Result<
     let (mut mask_apply, mut mask_edit, mut mask_show) = (false, false, false);
     let (mut group, mut path) = (false, Vec::new());
     let mut text = None;
+    let mut padding = None;
     loop {
         let (prop, size) = (r.u32()?, r.u32()? as usize);
         let end = r.p + size;
@@ -1174,6 +1186,8 @@ fn read_layer(r: &mut In, head: &Header, compression: u8, dpi_y: f32) -> Result<
                     let body = data.strip_suffix(&[0]).unwrap_or(data);
                     if name == GIMP_TEXT_PARASITE {
                         text = crate::gimptext::from_config(body, dpi_y);
+                    } else if name == TEXT_PADDING_PARASITE {
+                        padding = String::from_utf8_lossy(body).trim().parse::<f32>().ok();
                     } else if name == TEXT_PARASITE && text.is_none() {
                         text = text_from_parasite(&String::from_utf8_lossy(data.strip_suffix(&[0]).unwrap_or(data)));
                     }
@@ -1182,6 +1196,9 @@ fn read_layer(r: &mut In, head: &Header, compression: u8, dpi_y: f32) -> Result<
             _ => {}
         }
         r.seek(end as u64)?;
+    }
+    if let (Some(t), Some(p)) = (text.as_mut(), padding) {
+        t.padding = p;
     }
     if group {
         // 群組也有遮罩(階層偏移之後的第二個偏移);範圍是檔案裡群組的矩形。

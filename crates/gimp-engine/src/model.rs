@@ -192,8 +192,8 @@ pub struct TextParams {
     /// 每行起頭的縮排(像素,`GimpText` 的 `indent`)。
     pub indent: f32,
     /// 文字框內距(像素,四邊相同)。**本專案自己的擴充,GIMP 沒有**:圖層 = 文字範圍 + 兩邊內距,固定框則是整個框,文字區
-    /// 是框縮 2 倍內距。XCF 的 `gimp-text-layer` 沒有這個欄位,存檔時不寫,所以存成 XCF 再開會丟掉。
-    /// 因此介面暫時不提供(工具選項已拿掉);引擎仍支援,要開放時先決定怎麼存進檔案。
+    /// 是框縮 2 倍內距。XCF 的 `gimp-text-layer` 沒有這個欄位,所以另存成自己的圖層 parasite `gimp-rust-text-padding`(見 `xcf.rs`),
+    /// GIMP 開啟時當一般 parasite 保留、不認得內距。
     pub padding: f32,
     /// 固定文字框的寬與高(像素;`box-mode fixed`):文字依寬度折行,圖層就是這個大小。`None` = 動態(`box-mode dynamic`)。
     pub box_size: Option<(f32, f32)>,

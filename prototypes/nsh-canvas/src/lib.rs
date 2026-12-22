@@ -308,41 +308,37 @@ struct Extra {
 }
 
 /// A filter's dialog: label, draft prefix, procedure, sliders, choices and switches. `histogram` lists the parameters that are
-/// bins (0–255) to draw as lines over the layer's histogram (Levels, Threshold); `hue_saturation` swaps the sliders for
-/// Hue-Saturation's per-range ones.
+/// bins (0–255) to draw as lines over the layer's histogram (Levels, Threshold). `ranges` (Hue-Saturation's colour ranges,
+/// Levels' channels) make `ranged` sliders per range: the first range uses the plain key, range N the key `name-N`, and a
+/// choice of the range (draft key `range`) says which one the sliders show.
 struct DialogSpec {
     label: &'static str,
     filter: &'static str,
     proc: &'static str,
     params: Vec<ColorParam>,
+    ranged: Vec<ColorParam>,
+    ranges: &'static [&'static str],
     extras: Vec<Extra>,
     histogram: Option<&'static [&'static str]>,
-    hue_saturation: bool,
 }
 
-/// Hue-Saturation's ranges and sliders (name, label, limit); a range's engine keys are `hue-N` and so on, N = 1–6.
-const HS_RANGES: [&str; 7] = ["Master", "Red", "Yellow", "Green", "Cyan", "Blue", "Magenta"];
-const HS_SLIDERS: [(&str, &str, f64); 3] = [("hue", "Hue", 180.0), ("saturation", "Saturation", 100.0), ("lightness", "Lightness", 100.0)];
-
-fn hs_key(range: usize, name: &'static str) -> &'static str {
+fn range_key(range: usize, name: &'static str) -> &'static str {
     if range == 0 { name } else { leak_str(format!("{name}-{range}")) }
 }
 
 impl DialogSpec {
+    /// Every draft key with its default: the plain parameters, every range's sliders and the extras.
+    fn keys(&self) -> Vec<(&'static str, f64)> {
+        let mut k: Vec<_> = self.params.iter().map(|&(k, _, d, _)| (k, d)).collect();
+        for r in 0..self.ranges.len() {
+            k.extend(self.ranged.iter().map(|&(n, _, d, _)| (range_key(r, n), d)));
+        }
+        k.extend(self.extras.iter().map(|e| (e.key, e.default)));
+        k
+    }
     /// The procedure's arguments from the draft.
     fn args(&self) -> Vec<(&'static str, f64)> {
-        if self.hue_saturation {
-            let mut a = vec![("overlap", color_value("hs", "overlap", 0.0))];
-            for r in 0..HS_RANGES.len() {
-                for (name, _, _) in HS_SLIDERS {
-                    a.push((hs_key(r, name), color_value("hs", hs_key(r, name), 0.0)));
-                }
-            }
-            return a;
-        }
-        let mut a: Vec<_> = self.params.iter().map(|&(k, _, d, _)| (k, color_value(self.filter, k, d))).collect();
-        a.extend(self.extras.iter().map(|e| (e.key, color_value(self.filter, e.key, e.default))));
-        a
+        self.keys().into_iter().map(|(k, d)| (k, color_value(self.filter, k, d))).collect()
     }
     fn preview(&self) {
         session().preview_procedure(self.label, self.proc, Some(self.args()));
@@ -354,18 +350,15 @@ impl DialogSpec {
     }
     fn reset(&self) {
         let mut d = global::<ColorDraft>().get();
-        let keys: Vec<(&'static str, f64)> = if self.hue_saturation {
-            let mut k = vec![("overlap", 0.0)];
-            k.extend((0..HS_RANGES.len()).flat_map(|r| HS_SLIDERS.map(|(n, _, _)| (hs_key(r, n), 0.0))));
-            k
-        } else {
-            self.params.iter().map(|&(k, _, d, _)| (k, d)).chain(self.extras.iter().map(|e| (e.key, e.default))).collect()
-        };
-        for (k, v) in keys {
+        for (k, v) in self.keys() {
             d.0.insert(color_key(self.filter, k), v);
         }
         global::<ColorDraft>().set(d);
         self.preview();
+    }
+    /// The range the sliders show.
+    fn range(&self) -> usize {
+        (color_value(self.filter, "range", 0.0) as usize).min(self.ranges.len().saturating_sub(1))
     }
 }
 
@@ -4456,14 +4449,22 @@ fn adjust_histogram(a: &DialogSpec, markers: &'static [&'static str]) -> ImageSr
     const W: usize = 256;
     const HT: usize = 64;
     let _ = model().histogram_serial;
-    let channel = a.extras.iter().find(|e| e.key == "channel").map_or(0.0, |e| color_value(a.filter, e.key, e.default)) as usize;
+    let channel = if a.ranges.is_empty() {
+        a.extras.iter().find(|e| e.key == "channel").map_or(0.0, |e| color_value(a.filter, e.key, e.default)) as usize
+    } else {
+        // Levels' channels: Value, Red, Green, Blue, Alpha.
+        a.range()
+    };
     let channel = [H::Value, H::Red, H::Green, H::Blue, H::Alpha, H::Luminance, H::Rgb][channel.min(6)];
     let histogram = session().histogram();
     let max = histogram.as_ref().map_or(0.0, |h| h.maximum(channel));
     let lines: Vec<usize> = markers
         .iter()
-        .filter_map(|k| a.params.iter().find(|p| p.0 == *k))
-        .map(|&(k, _, d, _)| (color_value(a.filter, k, d).round().clamp(0.0, 255.0)) as usize)
+        .filter_map(|k| a.params.iter().chain(&a.ranged).find(|p| p.0 == *k))
+        .map(|&(k, _, d, _)| {
+            let key = if a.ranges.is_empty() || a.params.iter().any(|p| p.0 == k) { k } else { range_key(a.range(), k) };
+            color_value(a.filter, key, d).round().clamp(0.0, 255.0) as usize
+        })
         .collect();
     let rgb8 = |c: u32| [(c >> 16) as u8, (c >> 8) as u8, c as u8, 255];
     let mut px = vec![0u8; W * HT * 4];
@@ -4482,20 +4483,13 @@ fn adjust_panel(a: Rc<DialogSpec>) -> View {
         global::<AdjustOpen>().set(AdjustOpen(None));
     };
     let mut p = panel().min_w(px(420.0)).child(text({ let l = a.label; move || l }).text_color(rgb(MUTED())));
-    if a.hue_saturation {
-        let range = || color_value("hs", "range", 0.0) as usize;
-        let mut row = radio_row();
-        for (i, label) in HS_RANGES.iter().enumerate() {
+    if !a.ranges.is_empty() {
+        let (mut row, filter, n) = (radio_row(), a.filter, a.ranges.len());
+        for (i, label) in a.ranges.iter().enumerate() {
             let s = a.clone();
-            row = row.child(radio_chip(move || (*label).into(), move || range() == i, { let s = s.clone(); move || s.set("range", i as f64) }));
+            row = row.child(radio_chip(move || (*label).into(), move || (color_value(filter, "range", 0.0) as usize).min(n - 1) == i, move || s.set("range", i as f64)));
         }
         p = p.child(row);
-        for (name, label, limit) in HS_SLIDERS {
-            let s = a.clone();
-            p = p.child(value_field(label, "", move || color_value("hs", hs_key(range(), name), 0.0), (-limit, limit), limit, move |v| s.set(hs_key(range(), name), v)));
-        }
-        let s = a.clone();
-        p = p.child(value_field("Overlap", "", || color_value("hs", "overlap", 0.0), (0.0, 100.0), 100.0, move |v| s.set("overlap", v)));
     }
     for e in &a.extras {
         let (key, default, s) = (e.key, e.default, a.clone());
@@ -4518,11 +4512,13 @@ fn adjust_panel(a: Rc<DialogSpec>) -> View {
         let s = a.clone();
         p = p.child(view().w(px(256.0)).h(px(64.0)).border_1().border_color(rgb(BORDER())).child(image(move || adjust_histogram(&s, markers)).w_full().h_full()));
     }
-    if !a.hue_saturation {
-        for &(key, label, default, range) in &a.params {
-            let (s, filter) = (a.clone(), a.filter);
-            p = p.child(value_field_step(label, "", move || color_value(filter, key, default), range, range.1, slider_step(range), { let s = s.clone(); move |v| s.set(key, v) }));
-        }
+    let sliders: Vec<(ColorParam, bool)> = a.params.iter().map(|&q| (q, false)).chain(a.ranged.iter().map(|&q| (q, true))).collect();
+    for ((key, label, default, range), is_ranged) in sliders {
+        let (s, filter) = (a.clone(), a.filter);
+        let k = move || if is_ranged { range_key(s.range(), key) } else { key };
+        let (get, set) = (k.clone(), k.clone());
+        let s2 = a.clone();
+        p = p.child(value_field_step(label, "", move || color_value(filter, get(), default), range, range.1, slider_step(range), move |v| s2.set(set(), v)));
     }
     let (reset, cancel, apply) = (a.clone(), a.clone(), a.clone());
     p.child(
@@ -5226,11 +5222,10 @@ fn color_key(filter: &'static str, key: &'static str) -> &'static str {
 /// each sends its key with the value from the draft, `default` when untouched).
 fn color_filter(label: &'static str, filter: &'static str, name: &'static str, params: &[ColorParam], extras: Vec<Extra>) -> Entry {
     let histogram: Option<&'static [&'static str]> = match filter {
-        "levels" => Some(&["low-input", "high-input"]),
         "threshold" => Some(&["low", "high"]),
         _ => None,
     };
-    adjust_entry(DialogSpec { label, filter, proc: name, params: params.to_vec(), extras, histogram, hue_saturation: false })
+    adjust_entry(DialogSpec { label, filter, proc: name, params: params.to_vec(), ranged: vec![], ranges: &[], extras, histogram })
 }
 
 /// A radio-like group of choices stored in the draft as a number (e.g. Threshold's channel).
@@ -5247,7 +5242,16 @@ fn color_toggle(_filter: &'static str, key: &'static str, label: &str, default: 
 /// act on that range (the engine's `hue` / `hue-N`, `saturation` / `saturation-N`, `lightness` / `lightness-N`; N = 1–6),
 /// plus the overlap. Switching the range shows that range's values; the other ranges keep theirs until Apply.
 fn hue_saturation_entry() -> Entry {
-    adjust_entry(DialogSpec { label: "Hue-Saturation", filter: "hs", proc: "gimp:hue-saturation", params: vec![], extras: vec![], histogram: None, hue_saturation: true })
+    adjust_entry(DialogSpec {
+        label: "Hue-Saturation",
+        filter: "hs",
+        proc: "gimp:hue-saturation",
+        params: vec![("overlap", "Overlap", 0.0, (0.0, 100.0))],
+        ranged: [("hue", "Hue", 180.0), ("saturation", "Saturation", 100.0), ("lightness", "Lightness", 100.0)].map(|(n, l, lim)| (n, l, 0.0, (-lim, lim))).to_vec(),
+        ranges: &["Master", "Red", "Yellow", "Green", "Cyan", "Blue", "Magenta"],
+        extras: vec![],
+        histogram: None,
+    })
 }
 
 /// One check entry per choice of a draft value of `filter` (the number of the chosen one).
@@ -5344,13 +5348,22 @@ fn colors_entries() -> Vec<Entry> {
             session().preview_procedure("Curves", "gimp:curves", Some(global::<CurvesDraft>().get().0.args()));
             global::<CurvesOpen>().set(CurvesOpen(true));
         }),
-        color_filter("Levels", "levels", "gimp:levels", &[
-            ("low-input", "Low input", 0.0, (0.0, 255.0)),
-            ("high-input", "High input", 255.0, (0.0, 255.0)),
-            ("gamma", "Gamma", 1.0, (0.1, 10.0)),
-            ("low-output", "Low output", 0.0, (0.0, 255.0)),
-            ("high-output", "High output", 255.0, (0.0, 255.0)),
-        ], vec![]),
+        adjust_entry(DialogSpec {
+            label: "Levels",
+            filter: "levels",
+            proc: "gimp:levels",
+            params: vec![],
+            ranged: vec![
+                ("low-input", "Low input", 0.0, (0.0, 255.0)),
+                ("high-input", "High input", 255.0, (0.0, 255.0)),
+                ("gamma", "Gamma", 1.0, (0.1, 10.0)),
+                ("low-output", "Low output", 0.0, (0.0, 255.0)),
+                ("high-output", "High output", 255.0, (0.0, 255.0)),
+            ],
+            ranges: &["Value", "Red", "Green", "Blue", "Alpha"],
+            extras: vec![],
+            histogram: Some(&["low-input", "high-input"]),
+        }),
         Entry::Sep,
         intent_entry("Invert", Intent::Invert),
         color_action("Linear Invert", "gimp:linear-invert"),

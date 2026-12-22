@@ -127,6 +127,26 @@ fn a_text_layer_keeps_its_text_through_xcf() {
 }
 
 #[test]
+fn the_box_padding_survives_xcf_in_its_own_parasite_and_is_not_written_when_zero() {
+    let save_and_load = |padding: f32| {
+        let e = MemEngine::new();
+        let d = doc(&e);
+        let params = TextParams { padding, box_size: Some((120.0, 60.0)), ..text("Pad") };
+        e.execute(Command::AddTextLayer { doc: d, text: params, at: Point { x: 5, y: 6 } }).expect("a system font is needed");
+        let path = std::env::temp_dir().join(format!("gimp-rust-pad-{}-{}.xcf", std::process::id(), padding));
+        e.execute(Command::SaveDocument { doc: d, path: path.clone() }).unwrap();
+        let bytes = std::fs::read(&path).unwrap();
+        let e2 = MemEngine::new();
+        let n = e2.execute(Command::OpenDocument { path: path.clone() }).unwrap().created_docs[0];
+        let _ = std::fs::remove_file(&path);
+        let loaded = e2.document(n).unwrap().layers[0].text.as_ref().unwrap().padding;
+        (bytes.windows(22).any(|w| w == b"gimp-rust-text-padding"), loaded)
+    };
+    assert_eq!(save_and_load(7.0), (true, 7.0));
+    assert_eq!(save_and_load(0.0), (false, 0.0));
+}
+
+#[test]
 fn text_to_path_makes_closed_bezier_outlines_at_the_layer_position_and_undoes() {
     let e = MemEngine::new();
     let d = doc(&e);

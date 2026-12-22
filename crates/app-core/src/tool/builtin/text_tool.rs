@@ -125,6 +125,7 @@ pub fn params_from(options: &ToolOptions, text: String, font: &str, color: Rgba)
         justify,
         line_spacing: options.float("line-spacing").unwrap_or(0.0) as f32,
         letter_spacing: options.float("letter-spacing").unwrap_or(0.0) as f32,
+        padding: options.float("padding").unwrap_or(0.0) as f32,
         ..Default::default()
     }
 }
