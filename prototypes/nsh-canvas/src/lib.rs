@@ -1017,13 +1017,38 @@ fn tool_touch(e: &nsh_core::TouchEvent) {
         }
         if !ON_HANDLE.get() {
         if let (Some(layer), Some(i)) = (active_layer().filter(|l| l.text.is_some()), s.text_index_at(raw.pos.0, raw.pos.1)) {
-            let anchor = match (e.phase, TEXT_CARET.get()) {
-                (TouchPhase::Start, Some((l, c))) if l == layer.id && e.modifiers.shift => c.anchor,
-                (TouchPhase::Start, _) => i,
-                (_, Some((l, c))) if l == layer.id => c.anchor,
-                _ => i,
+            // Presses in quick succession on the same spot: the second selects the word, the third the line
+            // (`gimp_text_tool_editor_button_press`); the drag that follows leaves that selection alone.
+            thread_local! {
+                static CLICKS: Cell<(f64, (f32, f32), u8)> = const { Cell::new((-1e9, (0.0, 0.0), 0)) };
+            }
+            if e.phase == TouchPhase::Start {
+                let (t, at, n) = CLICKS.get();
+                let near = (raw.pos.0 - at.0).abs() <= 4.0 && (raw.pos.1 - at.1).abs() <= 4.0;
+                CLICKS.set((e.timestamp, raw.pos, if near && e.timestamp - t < 500.0 && n < 3 { n + 1 } else { 1 }));
+            }
+            let clicks = CLICKS.get().2;
+            let text = layer.text.as_ref().map_or("", |t| t.text.as_str());
+            let c = match (e.phase, clicks) {
+                (TouchPhase::Start, 2) => {
+                    let (lo, hi) = app_core::text_edit::word_at(text, i);
+                    app_core::text_edit::Caret { anchor: lo, caret: hi }
+                }
+                (TouchPhase::Start, 3) => {
+                    let (lo, hi) = app_core::text_edit::line_at(text, i);
+                    app_core::text_edit::Caret { anchor: lo, caret: hi }
+                }
+                (_, 2 | 3) => text_caret(layer.id, text),
+                _ => {
+                    let anchor = match (e.phase, TEXT_CARET.get()) {
+                        (TouchPhase::Start, Some((l, c))) if l == layer.id && e.modifiers.shift => c.anchor,
+                        (TouchPhase::Start, _) => i,
+                        (_, Some((l, c))) if l == layer.id => c.anchor,
+                        _ => i,
+                    };
+                    app_core::text_edit::Caret { anchor, caret: i }
+                }
             };
-            let c = app_core::text_edit::Caret { anchor, caret: i };
             TEXT_CARET.set(Some((layer.id, c)));
             // The transparent input holds the keyboard and the selection the typing replaces.
             focus_text_field(Some((layer.text.as_ref().map_or("", |t| t.text.as_str()), c)));
@@ -1140,6 +1165,8 @@ fn handle_key_up(e: &nsh_core::KeyEvent) {
 
 thread_local! {
     /// The Text tool's insertion point and selection, with the layer they belong to.
+    /// The Text tool's transparent input has the keyboard.
+    static TEXT_FOCUS: Cell<bool> = const { Cell::new(false) };
     static TEXT_CARET: Cell<Option<(gimp_engine::LayerId, app_core::text_edit::Caret)>> = const { Cell::new(None) };
 }
 
@@ -1731,6 +1758,55 @@ fn focus_text_field(select: Option<(&str, app_core::text_edit::Caret)>) {
     field.focus();
 }
 
+thread_local! {
+    static TEXT_KEYS: std::cell::RefCell<Vec<nsh_core::element::KeyBindingHandle>> = const { std::cell::RefCell::new(Vec::new()) };
+}
+
+/// The keys the transparent input would use for itself (its own undo, the arrows, ...) that the Text tool does differently, as
+/// `gimptexttool-editor.c`: Ctrl+Z / Y undo and redo the document, Ctrl+B / I / U style the selection, Up and Down follow the
+/// layout of the engine (wrapped lines, the same horizontal position). They fire inside the input (`When::Always`); while it has
+/// no focus they pass through, so the shortcuts keep working elsewhere.
+fn bind_text_keys() {
+    use app_core::text_markup::StyleChange;
+    use nsh_core::{element::KeyOptions, keymap::{OverFocused, When}};
+    let options = KeyOptions { when: When::Always, over_focused: OverFocused::Always, pass_through: true, repeat: true, ..Default::default() };
+    let mut handles = Vec::new();
+    let mut bind = |stroke: &'static str, action: fn()| {
+        handles.push(nsh_core::element::on_key_with_handle(stroke, options, move |_| {
+            if TEXT_FOCUS.get() {
+                action();
+            }
+        }));
+    };
+    bind("mod+z", || dispatch(Intent::Undo));
+    bind("mod+shift+z", || dispatch(Intent::Redo));
+    bind("mod+y", || dispatch(Intent::Redo));
+    bind("mod+b", || apply_text_style(StyleChange::Bold));
+    bind("mod+i", || apply_text_style(StyleChange::Italic));
+    bind("mod+u", || apply_text_style(StyleChange::Underline));
+    bind("up", || move_text_caret_vertically(false));
+    bind("down", || move_text_caret_vertically(true));
+    TEXT_KEYS.with(|k| *k.borrow_mut() = handles);
+}
+
+/// Whether the bindings of `bind_text_keys` take their keys (the input has the focus) or let them through.
+fn set_text_keys(focused: bool) {
+    TEXT_KEYS.with(|k| k.borrow().iter().for_each(|h| h.set_pass_through(!focused)));
+}
+
+/// Up / Down in the Text tool: the insertion point goes one line up or down in the engine's layout.
+fn move_text_caret_vertically(down: bool) {
+    let Some(layer) = active_layer().filter(|l| l.text.is_some()) else { return };
+    let text = layer.text.as_ref().map(|t| t.text.clone()).unwrap_or_default();
+    let state = text_caret(layer.id, &text);
+    if let Some(i) = session().text_index_vertical(state.caret, down) {
+        let c = app_core::text_edit::Caret::at(i);
+        TEXT_CARET.set(Some((layer.id, c)));
+        focus_text_field(Some((&text, c)));
+        refresh_model();
+    }
+}
+
 /// A transparent input over the canvas: the input method, the typing, the selection keys and copy / cut / paste of the Text tool
 /// come from it (as in `nsh_base::otp_input`: the input is there for the keyboard, what the user sees is drawn by the engine).
 /// GIMP does the same with a `GtkIMContext` (`gimptexttool-editor.c`: key presses go to the input method first). The text being
@@ -1738,6 +1814,7 @@ fn focus_text_field(select: Option<(&str, app_core::text_edit::Caret)>) {
 fn text_field() -> impl IntoElement {
     let field = nsh_core::element::element_ref();
     TEXT_FIELD.set(Some(field));
+    bind_text_keys();
     let geometry = || text_box_on_screen();
     nsh_core::element::input()
         .element_ref(&field)
@@ -1759,21 +1836,47 @@ fn text_field() -> impl IntoElement {
         .on_change(|t: &str| text_field_changed(t))
         .on_selection_change(caret_from_input)
         .on_composition_change(|c: &nsh_core::element::Composition| global::<Preedit>().set(Preedit(c.text.clone())))
-        .on_focus(|| global::<ChooserOpen>().set(ChooserOpen(true)))
-        .on_blur(|| global::<ChooserOpen>().set(ChooserOpen(false)))
+        // Up and Down follow the engine's layout (wrapped lines, the same horizontal position), not the input's own.
+        .on_focus(|| {
+            TEXT_FOCUS.set(true);
+            set_text_keys(true);
+            global::<ChooserOpen>().set(ChooserOpen(true));
+        })
+        .on_blur(|| {
+            TEXT_FOCUS.set(false);
+            set_text_keys(false);
+            global::<ChooserOpen>().set(ChooserOpen(false));
+        })
 }
 
-/// The text composed by the input method, at the insertion point.
+/// The insertion point on the screen: `(x, y, line height, font size)`.
+fn caret_on_screen() -> Option<(f32, f32, f32, f32)> {
+    let (vp, s) = (effective_vp(), session());
+    if s.text_pending() {
+        let (l, t, _, h, size) = text_box_on_screen()?;
+        return Some((l, t, h, size));
+    }
+    let layer = active_layer().filter(|l| l.text.is_some())?;
+    let text = layer.text.as_ref().map(|t| t.text.clone()).unwrap_or_default();
+    let (x, y, h) = s.text_caret_rect(text_caret(layer.id, &text).caret)?;
+    Some((x * vp.zoom + vp.pan_x, y * vp.zoom + vp.pan_y, h * vp.zoom, layer.text.as_ref().map_or(24.0, |t| t.size) * vp.zoom))
+}
+
+/// The text composed by the input method, at the insertion point, underlined. GIMP inserts it into the text buffer (underlined)
+/// and takes it out again at every change (`im_preedit_changed`); here the layer keeps its text until the composition is
+/// committed and the composed text is drawn over it.
 fn preedit_view() -> impl IntoElement {
     when(
         || !global::<Preedit>().get().0.is_empty(),
         || {
             text(|| global::<Preedit>().get().0)
                 .text_color(rgb(TEXT()))
+                .text_size(|| Length::from(px(caret_on_screen().map_or(14.0, |c| c.3))))
+                .underline()
                 .bg(rgb(PANEL()))
                 .absolute()
-                .left(|| Length::from(px(text_box_on_screen().map_or(0.0, |g| g.0))))
-                .top(|| Length::from(px(text_box_on_screen().map_or(0.0, |g| g.1))))
+                .left(|| Length::from(px(caret_on_screen().map_or(0.0, |c| c.0))))
+                .top(|| Length::from(px(caret_on_screen().map_or(0.0, |c| c.1))))
         },
     )
 }
@@ -1909,28 +2012,61 @@ fn color_panel() -> impl IntoElement {
 /// The Text tool's style buttons: bold, italic, underline, strike, bigger, smaller, sub- and superscript, the foreground colour and
 /// clear. On the characters selected on the canvas (Shift+arrows or a drag); without a selection they set the style of the next
 /// typed characters, as GIMP's do. A button shows as on when the whole selection has the style (`app_core::text_markup`).
+/// The selection `[from, to)` of the active text layer (`from == to`: none).
+fn text_selection() -> Option<(usize, usize)> {
+    let layer = active_layer().filter(|l| l.text.is_some())?;
+    let text = layer.text.as_ref().map(|t| t.text.clone()).unwrap_or_default();
+    Some(text_caret(layer.id, &text).range())
+}
+
+/// A style button or shortcut: the selection takes it, without a selection the next typed characters do.
+fn apply_text_style(change: app_core::text_markup::StyleChange) {
+    let Some((lo, hi)) = text_selection() else { return };
+    dispatch(if lo == hi { Intent::PendingTextStyle(change) } else { Intent::StyleLayerText(lo, hi, change) });
+    // A button press took the keyboard focus: typing goes on in the text.
+    focus_text_field(None);
+}
+
+/// A style button (lit while the selection, or the next typed characters, has the style).
+fn style_button(label: &'static str, change: impl Fn() -> app_core::text_markup::StyleChange + Clone + 'static) -> impl IntoElement {
+    let on = {
+        let change = change.clone();
+        move || model().layers.len() > 0 && text_selection().is_some_and(|(lo, hi)| session().text_style_active(lo, hi, change()))
+    };
+    chip(move || label.into(), on, move || apply_text_style(change()))
+}
+
+/// The quick style bar over the text box while the Text tool edits a text layer (the same buttons as the tool panel's).
+fn text_quick_bar() -> impl IntoElement {
+    use app_core::text_markup::StyleChange;
+    when(
+        || text_box_on_screen().is_some() && !session().text_pending() && active_layer().is_some_and(|l| l.text.is_some()),
+        || {
+            view()
+                .flex_row()
+                .gap(px(MENU_PAD))
+                .p(px(MENU_PAD))
+                .absolute()
+                .left(|| Length::from(px(text_box_on_screen().map_or(0.0, |g| g.0))))
+                .top(|| Length::from(px((text_box_on_screen().map_or(0.0, |g| g.1) - 48.0).max(0.0))))
+                .bg(rgb(PANEL()))
+                .border_1()
+                .border_color(rgb(BORDER()))
+                .child(style_button("Bold", || StyleChange::Bold))
+                .child(style_button("Italic", || StyleChange::Italic))
+                .child(style_button("Underline", || StyleChange::Underline))
+                .child(style_button("Strike", || StyleChange::Strike))
+                .child(style_button("Bigger", || StyleChange::Bigger))
+                .child(style_button("Smaller", || StyleChange::Smaller))
+        },
+    )
+}
+
 fn text_style_row() -> impl IntoElement {
     use app_core::text_markup::StyleChange;
     // The selection `[from, to)` of the active text layer (`from == to`: none).
-    fn selection() -> Option<(usize, usize)> {
-        let layer = active_layer().filter(|l| l.text.is_some())?;
-        let text = layer.text.as_ref().map(|t| t.text.clone()).unwrap_or_default();
-        Some(text_caret(layer.id, &text).range())
-    }
-    fn button(label: &'static str, change: impl Fn() -> StyleChange + Clone + 'static) -> impl IntoElement {
-        let on = {
-            let change = change.clone();
-            move || model().layers.len() > 0 && selection().is_some_and(|(lo, hi)| session().text_style_active(lo, hi, change()))
-        };
-        chip(
-            move || label.into(),
-            on,
-            move || {
-                let Some((lo, hi)) = selection() else { return };
-                dispatch(if lo == hi { Intent::PendingTextStyle(change()) } else { Intent::StyleLayerText(lo, hi, change()) });
-            },
-        )
-    }
+    use text_selection as selection;
+    use style_button as button;
     view()
         .flex_row()
         .flex_wrap()
@@ -6214,6 +6350,7 @@ pub fn App() -> impl IntoElement {
                 text(move || global::<Hud>().get().0).text_color(rgb(ON_ACCENT())).absolute().top_2().left_2()
             }))
             .child(text_field())
+            .child(text_quick_bar())
             .child(preedit_view());
 
         let document = view()

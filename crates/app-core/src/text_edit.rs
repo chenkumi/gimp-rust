@@ -77,3 +77,55 @@ pub fn apply_key(text: &str, state: Caret, key: &str, shift: bool) -> Option<(St
         _ => None,
     }
 }
+
+/// 雙擊選字(`gimptexttool-editor.c` 的 `gimp_text_tool_editor_button_press`:`gtk_text_iter_backward_word_start` /
+/// `forward_word_end`):`index` 所在的字,`[起, 止)`。字 = 同一類字元的連續一段(文字數字底線;空白;其他符號各算一類連續段)。
+/// GTK 用 Pango 的斷字規則,這裡是簡化版(中日韓文字整段算一個字,不查字典)。
+pub fn word_at(text: &str, index: usize) -> (usize, usize) {
+    let chars: Vec<char> = text.chars().collect();
+    let n = chars.len();
+    if n == 0 {
+        return (0, 0);
+    }
+    let class = |c: char| if c.is_alphanumeric() || c == '_' { 0 } else if c == '\n' { 1 } else if c.is_whitespace() { 2 } else { 3 };
+    // 插入點在字的右邊界上(左邊是字、右邊不是)時取它左邊的字,在最後時也是。
+    let index = index.min(n);
+    let i = if index > 0 && class(chars[index - 1]) == 0 && (index >= n || class(chars[index]) != 0) { index - 1 } else { index.min(n - 1) };
+    let k = class(chars[i]);
+    let (mut lo, mut hi) = (i, i + 1);
+    while lo > 0 && class(chars[lo - 1]) == k && k != 1 {
+        lo -= 1;
+    }
+    while hi < n && class(chars[hi]) == k && k != 1 {
+        hi += 1;
+    }
+    (lo, hi)
+}
+
+/// 三連擊選行:`index` 所在的一行(換行字元分隔的段落,不含換行字元),`[起, 止)`(`gtk_text_iter_set_line_offset 0` 到行尾)。
+pub fn line_at(text: &str, index: usize) -> (usize, usize) {
+    let chars: Vec<char> = text.chars().collect();
+    let i = index.min(chars.len());
+    let lo = chars[..i].iter().rposition(|c| *c == '\n').map_or(0, |p| p + 1);
+    let hi = chars[i..].iter().position(|c| *c == '\n').map_or(chars.len(), |p| i + p);
+    (lo, hi)
+}
+
+#[cfg(test)]
+mod select_tests {
+    use super::*;
+
+    #[test]
+    fn a_double_click_takes_the_word_and_a_triple_click_the_line() {
+        let t = "foo bar_1, baz\nsecond line";
+        assert_eq!(word_at(t, 5), (4, 9), "a word with a digit and an underscore");
+        assert_eq!(word_at(t, 3), (0, 3), "on a boundary: the word before");
+        assert_eq!(word_at(t, 9), (4, 9));
+        assert_eq!(word_at(t, 10), (10, 11), "a space");
+        assert_eq!(word_at(t, 15), (15, 21), "the second line's first word");
+        assert_eq!(word_at(t, 100), (22, 26), "past the end: the last word");
+        assert_eq!(line_at(t, 5), (0, 14));
+        assert_eq!(line_at(t, 20), (15, 26));
+        assert_eq!(line_at("", 0), (0, 0));
+    }
+}
