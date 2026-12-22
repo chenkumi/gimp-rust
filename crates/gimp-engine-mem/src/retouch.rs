@@ -10,7 +10,7 @@
 //!
 //! 貼回都是 `gimp_brush_core_replace_canvas`(取代模式,在線性光內插,顏色預乘)。
 //!
-//! 未對齊:沒有塗抹的合併取樣;不支援鏡射對稱;遮罩與通道不能當目標;沒有筆刷動態。
+//! 未對齊:不支援鏡射對稱;遮罩與通道不能當目標;沒有筆刷動態。
 
 use std::collections::HashMap;
 
@@ -136,6 +136,8 @@ pub(crate) fn dab(
     center: (f32, f32),
     brush_size: f32,
     color: Px,
+    // 塗抹的合併取樣:`area` 內合成影像的像素(線性、非預乘);`None` = 只看目前圖層。
+    merged: Option<&[Px]>,
     opacity: f32,
     cover: impl Fn(i32, i32) -> f32,
     // 加深 / 加亮 constant 模式:下筆前的分塊與累積覆蓋率;`None` = incremental 或其他工具。
@@ -146,20 +148,21 @@ pub(crate) fn dab(
     let paint: Option<Vec<Px>> = match state.effect {
         RetouchEffect::Blur { rate } => Some(convolve(&region(layer, area), w, h, center_weight(false, rate))),
         RetouchEffect::Sharpen { rate } => Some(convolve(&region(layer, area), w, h, center_weight(true, rate))),
-        RetouchEffect::Smudge { rate, flow, no_erasing } => {
+        RetouchEffect::Smudge { rate, flow, no_erasing, .. } => {
             // `gimp_smudge_accumulator_size`。
             let n = (2.0 * (brush_size as f64 + 1.0).powi(2)).sqrt() + 2.0;
             let n = state.accum.as_ref().map_or(n.ceil() as usize, |a| a.0);
             let (ax, ay) = (center.0 as i32 - (n / 2) as i32, center.1 as i32 - (n / 2) as i32);
+            let canvas = |x: i32, y: i32| merged.map_or_else(|| linear_at(layer, x, y), |m| m[(y - area.y) as usize * w + (x - area.x) as usize]);
             let (size, accum) = state.accum.get_or_insert_with(|| {
                 // 緩衝比印章大:先用指標下的顏色填滿,再把印章範圍抄進來。
-                let at = linear_at(layer, (center.0 as i32).clamp(0, layer.size.w as i32 - 1), (center.1 as i32).clamp(0, layer.size.h as i32 - 1));
+                let at = canvas((center.0 as i32).clamp(area.x, area.x + area.w as i32 - 1), (center.1 as i32).clamp(area.y, area.y + area.h as i32 - 1));
                 let mut buf = vec![at; n * n];
                 for y in area.y..area.y + h as i32 {
                     for x in area.x..area.x + w as i32 {
                         let (i, j) = (x - ax, y - ay);
                         if i >= 0 && j >= 0 && (i as usize) < n && (j as usize) < n {
-                            buf[j as usize * n + i as usize] = linear_at(layer, x, y);
+                            buf[j as usize * n + i as usize] = canvas(x, y);
                         }
                     }
                 }
@@ -174,7 +177,7 @@ pub(crate) fn dab(
                 for x in area.x..area.x + w as i32 {
                     let (i, j) = ((x - ax).clamp(0, n as i32 - 1) as usize, (y - ay).clamp(0, n as i32 - 1) as usize);
                     let k = j * n + i;
-                    accum[k] = blend(accum[k], rate, linear_at(layer, x, y), 1.0 - rate, no_erasing);
+                    accum[k] = blend(accum[k], rate, canvas(x, y), 1.0 - rate, no_erasing);
                     out.push(if flow * color[3] == 0.0 { accum[k] } else { blend(color, flow, accum[k], 1.0 - flow, no_erasing) });
                 }
             }

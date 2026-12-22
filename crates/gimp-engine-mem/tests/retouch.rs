@@ -10,10 +10,14 @@ fn gray(v: f32) -> Rgba {
 
 /// 100 × 40 的文件:左半(x < 50)灰階 `left`,右半灰階 `right`。
 fn doc(e: &MemEngine, left: f32, right: f32) -> (DocId, LayerId) {
+    doc_as(e, PixelFormat::RGBA8, left, right)
+}
+
+fn doc_as(e: &MemEngine, format: PixelFormat, left: f32, right: f32) -> (DocId, LayerId) {
     let doc = e
         .execute(Command::NewDocument {
             size: Size { w: 100, h: 40 },
-            format: PixelFormat::RGBA8,
+            format,
             color_space: ColorSpace::SRGB,
             blend_space: BlendSpace::Linear,
             background: Some(gray(right)),
@@ -71,7 +75,7 @@ fn smudge_drags_colour_and_rate_controls_how_far() {
     let reach = |rate| {
         let e = MemEngine::new();
         let (d, l) = doc(&e, 0.0, 1.0);
-        stroke(&e, d, l, RetouchEffect::Smudge { rate, flow: 0.0, no_erasing: false }, false, &[40.0, 70.0]);
+        stroke(&e, d, l, RetouchEffect::Smudge { rate, flow: 0.0, no_erasing: false, sample_merged: false }, false, &[40.0, 70.0]);
         px(&e, d, 60)[0]
     };
     assert_eq!(reach(0.0), 255, "rate 0 keeps only the pixels under the brush");
@@ -84,7 +88,7 @@ fn smudge_drags_colour_and_rate_controls_how_far() {
 fn smudge_flow_mixes_in_the_foreground() {
     let e = MemEngine::new();
     let (d, l) = doc(&e, 1.0, 1.0);
-    stroke(&e, d, l, RetouchEffect::Smudge { rate: 50.0, flow: 100.0, no_erasing: false }, false, &[20.0]);
+    stroke(&e, d, l, RetouchEffect::Smudge { rate: 50.0, flow: 100.0, no_erasing: false, sample_merged: false }, false, &[20.0]);
     assert_eq!(px(&e, d, 20), [255, 0, 0, 255]);
 }
 
@@ -139,4 +143,23 @@ fn dodge_applies_once_per_stroke_unless_incremental() {
     let once = (128.0f32 / 255.0).powf(1.0 / 1.5) * 255.0;
     assert!((value(false) as f32 - once).abs() <= 1.0, "constant: {}", value(false));
     assert!(value(true) as f32 > once + 20.0, "incremental builds up: {}", value(true));
+}
+
+#[test]
+fn smudge_with_sample_merged_drags_the_composite_onto_an_empty_layer() {
+    use gimp_engine::command::LayerPosition;
+    for format in [PixelFormat::RGBA8, PixelFormat::RGBA16, PixelFormat::RGBA_F32] {
+        let value = |sample_merged| {
+            let e = MemEngine::new();
+            let (d, _) = doc_as(&e, format, 0.0, 1.0);
+            let add = Command::AddLayer { doc: d, name: "Top".into(), kind: gimp_engine::LayerKind::Raster, at: LayerPosition::Top };
+            let top = e.execute(add).unwrap().created_layers[0];
+            stroke(&e, d, top, RetouchEffect::Smudge { rate: 90.0, flow: 0.0, no_erasing: false, sample_merged }, false, &[40.0, 60.0]);
+            let flat = e.flatten(d).unwrap();
+            let bpp = flat.data.len() / (100 * 40);
+            flat.data[(20 * 100 + 52) * bpp..][..bpp].to_vec()
+        };
+        let white = value(false);
+        assert_ne!(value(true), white, "{format:?}: the black half below is dragged onto the empty layer");
+    }
 }

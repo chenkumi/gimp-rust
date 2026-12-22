@@ -1134,6 +1134,55 @@ fn flatten_f32(st: &State) -> PixelBuffer {
     PixelBuffer { size: Size { w, h }, format: gimp_engine::PixelFormat::RGBA_F32, data }
 }
 
+/// 文件矩形 `area` 的合成結果,線性光、非預乘;超出畫布的部分是全透明。只合成碰到的顯示分塊(塗抹的合併取樣)。
+pub(crate) fn merged_linear(st: &State, area: Rect) -> Vec<[f32; 4]> {
+    let projected = st.projected();
+    let st = &*projected;
+    let mut out = vec![[0.0; 4]; area.w as usize * area.h as usize];
+    let inside = |v: i32, size: u32| v.clamp(0, size as i32) as u32;
+    let (x0, y0) = (inside(area.x, st.size.w), inside(area.y, st.size.h));
+    let (x1, y1) = (inside(area.x + area.w as i32, st.size.w), inside(area.y + area.h as i32, st.size.h));
+    if x0 >= x1 || y0 >= y1 {
+        return out;
+    }
+    let linear = |p: [f32; 4]| [fcomp::decode_ext(p[0]), fcomp::decode_ext(p[1]), fcomp::decode_ext(p[2]), p[3]];
+    for ty in y0 / DISPLAY_TILE..=(y1 - 1) / DISPLAY_TILE {
+        for tx in x0 / DISPLAY_TILE..=(x1 - 1) / DISPLAY_TILE {
+            let end = st.layers.len();
+            let (ox, oy) = (tx * DISPLAY_TILE, ty * DISPLAY_TILE);
+            let tw = DISPLAY_TILE.min(st.size.w - ox);
+            let pixel: Box<dyn Fn(usize) -> [f32; 4]> = match st.format.precision {
+                gimp_engine::Precision::U16 => {
+                    let c = composite::compose_tile(st, tx, ty, false, None, Some(end));
+                    let mut px = vec![0u8; (c.w * c.h * 8) as usize];
+                    linear::to_rgba16(linear::Light::Srgb, &mut px, &c.snapshot.expect("a snapshot was asked for"));
+                    Box::new(move |i| linear(std::array::from_fn(|k| u16::from_le_bytes([px[i * 8 + k * 2], px[i * 8 + k * 2 + 1]]) as f32 / 65535.0)))
+                }
+                gimp_engine::Precision::F16 | gimp_engine::Precision::F32 => {
+                    let c = fcomp::compose_tile(st, tx, ty, None, Some(end));
+                    let px = fcomp::unpremultiply(&c.snapshot.expect("a snapshot was asked for"));
+                    Box::new(move |i| std::array::from_fn(|k| f32::from_le_bytes(px[i * 16 + k * 4..i * 16 + k * 4 + 4].try_into().expect("4 bytes"))))
+                }
+                _ => {
+                    let (_, _, bgra) = composite_l0(st, tx, ty);
+                    Box::new(move |i| {
+                        let a = bgra[i * 4 + 3] as f32 / 255.0;
+                        let un = |v: u8| if a > 0.0 { (v as f32 / 255.0 / a).min(1.0) } else { 0.0 };
+                        linear([un(bgra[i * 4 + 2]), un(bgra[i * 4 + 1]), un(bgra[i * 4]), a])
+                    })
+                }
+            };
+            for y in y0.max(oy)..y1.min(oy + DISPLAY_TILE) {
+                for x in x0.max(ox)..x1.min(ox + DISPLAY_TILE) {
+                    let to = (y as i32 - area.y) as usize * area.w as usize + (x as i32 - area.x) as usize;
+                    out[to] = pixel(((y - oy) * tw + (x - ox)) as usize);
+                }
+            }
+        }
+    }
+    out
+}
+
 /// 合成整張圖的 8 位元視圖(魔術棒與油漆桶取樣用):16 位元文件降成 8 位元。
 /// **未對齊 GIMP**:16 位元影像的相似度比較在 8 位元量化後進行,門檻在 16 位元上的邊界可能差一個 8 位元色階。
 pub(crate) fn flatten8(st: &State) -> PixelBuffer {

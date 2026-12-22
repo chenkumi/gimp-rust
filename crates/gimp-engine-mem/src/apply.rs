@@ -1992,6 +1992,8 @@ fn stroke_segment(work: &mut Work, samples: &[StrokeSample], doc: DocId) -> Resu
     let format = work.state.format;
     let mut stand_in = stroke.stand_in.take();
     let on_mask = stand_in.is_some();
+    // 塗抹的合併取樣要看得到這一筆已經畫上去的部分:留一份狀態,每個印章後把目前圖層同步過去。
+    let mut merged_state = stroke.retouch.as_ref().is_some_and(|r| matches!(r.effect, gimp_engine::command::RetouchEffect::Smudge { sample_merged: true, .. })).then(|| work.state.clone());
     let result = (|| -> Result<()> {
         let layer = match stand_in.as_mut() {
             Some(l) => l,
@@ -2088,7 +2090,12 @@ fn stroke_segment(work: &mut Work, samples: &[StrokeSample], doc: DocId) -> Resu
                     };
                     let tiles = &mut stroke.tiles;
                     let clone = stroke.clone.as_deref().map(|s| (s, s.delta((cx as f32 + off.x as f32, cy as f32 + off.y as f32))));
-                    let done = stroke.retouch.as_mut().map(|r| retouch_stamp(layer, tiles, cx as f32, cy as f32, &mut cache.1, &stroke.brush, sel.as_deref(), rgbaf_perceptual, r));
+                    let done = stroke.retouch.as_mut().map(|r| retouch_stamp(layer, tiles, cx as f32, cy as f32, &mut cache.1, &stroke.brush, sel.as_deref(), rgbaf_perceptual, merged_state.as_ref(), r));
+                    if let Some(m) = merged_state.as_mut() {
+                        if let Some(l) = m.layer_mut(stroke.layer) {
+                            *l = layer.clone();
+                        }
+                    }
                     dirty = union(dirty, match clone {
                         _ if done.is_some() => done.flatten(),
                         Some((s, delta)) if s.spec.heal => heal_stamp(layer, cx as f32, cy as f32, &mut cache.1, &stroke.brush, sel.as_deref(), light, s, delta),
@@ -2162,6 +2169,7 @@ fn retouch_stamp(
     brush: &BrushSettings,
     sel: Option<&Selection>,
     color: [f32; 4],
+    merged: Option<&crate::state::State>,
     state: &mut crate::retouch::Retouch,
 ) -> Option<Rect> {
     use gimp_engine::command::RetouchEffect;
@@ -2175,7 +2183,8 @@ fn retouch_stamp(
     let cover = |x: i32, y: i32| data[(y - my) as usize * mw + (x - mx) as usize] * sel.map_or(255, |s| s.get(x + off.x, y + off.y)) as f32 / 255.0;
     // 只有加深 / 加亮有 constant 模式(`gimp_dodge_burn_motion` 依 `application_mode` 選來源)。
     let constant = !brush.incremental && matches!(state.effect, RetouchEffect::Dodge { .. } | RetouchEffect::Burn { .. });
-    crate::retouch::dab(layer, state, area, (cx, cy), brush.size, color, brush.opacity.clamp(0.0, 1.0), cover, constant.then_some(tiles));
+    let merged = merged.map(|st| crate::merged_linear(st, Rect::new(area.x + off.x, area.y + off.y, area.w, area.h)));
+    crate::retouch::dab(layer, state, area, (cx, cy), brush.size, color, merged.as_deref(), brush.opacity.clamp(0.0, 1.0), cover, constant.then_some(tiles));
     Some(area)
 }
 

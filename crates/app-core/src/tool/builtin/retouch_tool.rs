@@ -6,7 +6,7 @@
 //! defaults in `app/paint/gimpsmudgeoptions.c`, `gimpconvolveoptions.c`, `gimpdodgeburnoptions.c`. The pixels are painted
 //! by the engine (`Command::RetouchBegin`).
 //!
-//! Not aligned: Ctrl is read when the stroke starts, no Sample merged for Smudge, no symmetry painting, no stabilizer,
+//! Not aligned: Ctrl is read when the stroke starts, no symmetry painting, no stabilizer,
 //! no paint dynamics and no "Hard edge".
 
 use gimp_engine::command::{BrushSettings, DodgeBurnRange, RetouchEffect, StrokeSample};
@@ -66,6 +66,7 @@ impl RetouchTool {
                 rate: float("rate", 50.0),
                 flow: float("flow", 0.0),
                 no_erasing: matches!(env.options.get("no-erasing"), Some(Value::Bool(true))),
+                sample_merged: matches!(env.options.get("sample-merged"), Some(Value::Bool(true))),
             },
             Kind::Convolve => {
                 let rate = float("rate", 50.0);

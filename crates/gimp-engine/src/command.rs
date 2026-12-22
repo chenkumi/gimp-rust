@@ -459,8 +459,9 @@ pub enum SourceMap {
 /// 用畫面本身算出印章顏色的繪圖工具。數值都是 0..100,同 GIMP 的選項。
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum RetouchEffect {
-    /// `gimpsmudge.c`:`rate` 越高拖得越長;`flow` 混入前景色;`no_erasing` 不讓 Alpha 變小。
-    Smudge { rate: f32, flow: f32, no_erasing: bool },
+    /// `gimpsmudge.c`:`rate` 越高拖得越長;`flow` 混入前景色;`no_erasing` 不讓 Alpha 變小;`sample_merged` 從整張
+    /// 合成影像拿顏色(仍畫在目前圖層)。
+    Smudge { rate: f32, flow: f32, no_erasing: bool, sample_merged: bool },
     /// `gimpconvolve.c`。
     Blur { rate: f32 },
     Sharpen { rate: f32 },

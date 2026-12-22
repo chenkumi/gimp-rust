@@ -71,7 +71,7 @@
 | 修復 | `gimphealtool.c` | ◐ | 已有:`gimpheal.c` 的 Laplace 解算,操作與選項同仿製。缺:同仿製;合併取樣的目的地不即時重新合成(見 `clone.rs` 檔頭) | S |
 | 透視仿製 | `gimpperspectiveclonetool.c` | ✗ | 仿製 + 透視變形 | L |
 | 模糊 / 銳利化(畫) | `gimpconvolvetool.c` | ◐ | 已有:`gimpconvolve.c` 的 3×3 卷積(線性光、Alpha 加權)、類型與 Rate、Ctrl 切換類型。缺:鏡射對稱、筆刷動態、繪圖模式;Ctrl 只在下筆時讀 | S |
-| 塗抹 | `gimpsmudgetool.c` | ◐ | 已有:`gimpsmudge.c` 的累積緩衝、Rate、Flow(混入前景色)、No erasing effect。缺:合併取樣、漸層 / 彩色筆刷上色、鏡射對稱、筆刷動態 | S |
+| 塗抹 | `gimpsmudgetool.c` | ◐ | 已有:`gimpsmudge.c` 的累積緩衝、Rate、Flow(混入前景色)、No erasing effect、合併取樣。缺:漸層 / 彩色筆刷上色、鏡射對稱、筆刷動態 | S |
 | 加深 / 加亮 | `gimpdodgeburntool.c` | ◐ | 已有:三個範圍的公式、Exposure、Incremental、Ctrl 切換類型。缺:鏡射對稱、筆刷動態;Ctrl 只在下筆時讀 | S |
 
 ### 濾鏡工具

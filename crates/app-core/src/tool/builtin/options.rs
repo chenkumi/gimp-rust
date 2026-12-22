@@ -237,7 +237,7 @@ pub fn retouch_options(kind: Kind) -> Vec<ToolOptionSpec> {
     let percent = |name: &str, label: &str, default: f64| spec(name, label, ParamType::Float, Value::Float(default), Some((0.0, 100.0)), OptionWidget::Slider, "Retouch");
     let check = |name: &str, label: &str| spec(name, label, ParamType::Bool, Value::Bool(false), None, OptionWidget::Checkbox, "Retouch");
     match kind {
-        Kind::Smudge => specs.extend([check("no-erasing", "No erasing effect"), percent("rate", "Rate", 50.0), percent("flow", "Flow", 0.0)]),
+        Kind::Smudge => specs.extend([check("no-erasing", "No erasing effect"), check("sample-merged", "Sample merged"), percent("rate", "Rate", 50.0), percent("flow", "Flow", 0.0)]),
         Kind::Convolve => specs.extend([
             spec("type", "Convolve type", ParamType::String, text("blur"), None, choice(&[("blur", "Blur"), ("sharpen", "Sharpen")]), "Retouch"),
             percent("rate", "Rate", 50.0),
