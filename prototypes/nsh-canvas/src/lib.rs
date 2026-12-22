@@ -1003,6 +1003,19 @@ fn tool_touch(e: &nsh_core::TouchEvent) {
     if model().tool_id.as_ref().is_some_and(|t| t.0 == app_core::tool::builtin::text_tool::TEXT)
         && matches!(e.phase, TouchPhase::Start | TouchPhase::Move)
     {
+        // A press on one of the box's handles (or Alt inside the box) drags the box: no caret or selection from it.
+        thread_local! {
+            static ON_HANDLE: Cell<bool> = const { Cell::new(false) };
+        }
+        if e.phase == TouchPhase::Start {
+            let on = active_layer().filter(|l| l.text.is_some()).is_some_and(|l| {
+                let rect = (l.offset.x as f32, l.offset.y as f32, (l.offset.x + l.size.w as i32) as f32, (l.offset.y + l.size.h as i32) as f32);
+                let inside = raw.pos.0 >= rect.0 && raw.pos.0 < rect.2 && raw.pos.1 >= rect.1 && raw.pos.1 < rect.3;
+                text_tool::handle_at(rect, raw.pos, 8.0 / vp.zoom.max(1e-4)).is_some() || (e.modifiers.alt && inside)
+            });
+            ON_HANDLE.set(on);
+        }
+        if !ON_HANDLE.get() {
         if let (Some(layer), Some(i)) = (active_layer().filter(|l| l.text.is_some()), s.text_index_at(raw.pos.0, raw.pos.1)) {
             let anchor = match (e.phase, TEXT_CARET.get()) {
                 (TouchPhase::Start, Some((l, c))) if l == layer.id && e.modifiers.shift => c.anchor,
@@ -1011,6 +1024,7 @@ fn tool_touch(e: &nsh_core::TouchEvent) {
                 _ => i,
             };
             TEXT_CARET.set(Some((layer.id, app_core::text_edit::Caret { anchor, caret: i })));
+        }
         }
     }
     // The Move tool also grabs sample points (`gimp_move_tool`: guides and sample points near the pointer); dropping one
@@ -1339,6 +1353,10 @@ fn publish_rubber() {
             // The text box: the layer's bounds, dashed like a guide.
             let (x0, y0, x1, y1) = (layer.offset.x as f32, layer.offset.y as f32, (layer.offset.x + layer.size.w as i32) as f32, (layer.offset.y + layer.size.h as i32) as f32);
             guides.lines.push(vec![[x0, y0], [x1, y0], [x1, y1], [x0, y1], [x0, y0]]);
+            // The handles of the box (`text_tool::handle_points`): squares on the corners and edges, a crosshair in the middle.
+            for (h, p) in text_tool::handle_points((x0, y0, x1, y1)) {
+                guides.handles.push([p.0, p.1, if h == text_tool::BoxHandle::Center { 4.0 } else { 0.0 }]);
+            }
             if let Some((x, y, h)) = s.text_caret_rect(c.caret) {
                 guides.lines.push(vec![[x, y], [x, y + h]]);
             }

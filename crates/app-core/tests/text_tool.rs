@@ -262,3 +262,42 @@ fn a_click_only_leaves_a_frame_until_a_character_is_typed_and_the_next_click_mov
     assert!(!s.text_pending());
     assert_eq!(s.model().layers.len(), 2);
 }
+
+#[test]
+fn the_box_handles_resize_from_any_side_and_the_centre_moves_the_box() {
+    let s = blank();
+    s.set_tool(&ToolId::new(TEXT));
+    // A fixed box (120, 90)-(280, 210): 160 x 120.
+    let at = |p: (f32, f32), t: u64| RawPointer::mouse(p.0, p.1, t);
+    s.pointer_down(&at((120.0, 90.0), 2_000_000), Button::Primary);
+    s.pointer_moved(&at((200.0, 150.0), 2_020_000));
+    s.pointer_up(&at((280.0, 210.0), 2_040_000), Button::Primary);
+    type_first(&s, 'T');
+    let rect = |s: &app_core::Session| {
+        let m = s.model();
+        let l = m.layers.iter().find(|l| l.active).unwrap();
+        (l.offset.x, l.offset.y, l.size.w, l.size.h)
+    };
+    assert_eq!(rect(&s), (120, 90, 160, 120));
+    let mut t = 3_000_000;
+    let mut drag = |from: (f32, f32), to: (f32, f32)| {
+        t += 1_000_000;
+        s.pointer_down(&at(from, t), Button::Primary);
+        s.pointer_moved(&at(to, t + 10_000));
+        s.pointer_up(&at(to, t + 20_000), Button::Primary);
+        settle(&s);
+    };
+    // The west edge: the box's left side follows the pointer, the right side stays.
+    drag((120.0, 150.0), (100.0, 150.0));
+    assert_eq!(rect(&s), (100, 90, 180, 120));
+    // The north-east corner: top and right move.
+    drag((280.0, 90.0), (300.0, 110.0));
+    assert_eq!(rect(&s), (100, 110, 200, 100));
+    // The centre moves the whole box and keeps its size.
+    drag((200.0, 160.0), (210.0, 140.0));
+    assert_eq!(rect(&s), (110, 90, 200, 100));
+    assert_eq!(s.model().undo_label.as_deref(), Some("Move Text Layer"));
+    // Dragging a side past the opposite one flips the box instead of making it negative.
+    drag((110.0, 140.0), (330.0, 140.0));
+    assert_eq!(rect(&s), (310, 90, 20, 100));
+}

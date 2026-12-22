@@ -611,6 +611,13 @@ impl GpuRenderer for CanvasRenderer {
                     push_dashes(&mut lines, &square(2.0), phase, half, (vw, vh), MAX_LINE_VERTICES);
                 }
                 1 => push_dashes(&mut lines, &circle(r), phase, half, (vw, vh), MAX_LINE_VERTICES),
+                // The centre of a text box (drag to move it): a circle with a cross through it.
+                4 => {
+                    let arm = 9.0 * scale.max(1.0);
+                    push_dashes(&mut lines, &circle(r), phase, half, (vw, vh), MAX_LINE_VERTICES);
+                    push_dashes(&mut lines, &[(x - arm, y), (x + arm, y)], phase, half, (vw, vh), MAX_LINE_VERTICES);
+                    push_dashes(&mut lines, &[(x, y - arm), (x, y + arm)], phase, half, (vw, vh), MAX_LINE_VERTICES);
+                }
                 2 => {
                     push_dashes(&mut lines, &square(r), phase, half, (vw, vh), MAX_LINE_VERTICES);
                     push_dashes(&mut lines, &square(r * 0.5), phase, half, (vw, vh), MAX_LINE_VERTICES);

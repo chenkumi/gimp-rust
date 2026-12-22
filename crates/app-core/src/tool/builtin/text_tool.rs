@@ -16,7 +16,11 @@
 //! makes no layer and the next click just moves the frame. Escape drops it. The pending frame is the tool's overlay (a caret,
 //! and the box when it is fixed), which the front end reads to send typed characters here.
 //!
-//! The bottom-right corner of the active fixed box can be dragged to resize it (the box handles of `gimptexttool.c`, corner only).
+//! The active text layer's box has the handles of `GimpToolRectangle` (`gimp_tool_rectangle_calc_function`): four corners and four
+//! edges resize it (the box becomes fixed, `gimp_text_tool_rectangle_change_complete`: `box-mode` fixed with the new width and
+//! height, the layer moved to the new top-left corner, one undo step "Reshape Text Layer"), the centre moves it ("Move Text
+//! Layer"; `gimptexttool.c` also moves with Alt held inside the box). Not aligned: no snapping, no fixed-aspect / from-centre
+//! modifiers; a box under 4 handle widths shrinks its handles so a click still reaches the text; the box is rounded to whole pixels.
 //!
 //! Not aligned: no on-canvas editor with a selection, markup and style box (markup in a file is drawn, but cannot be
 //! edited here); the text is typed on the canvas (keys go to the active text layer, see `Session::text_key`) or in the
@@ -24,6 +28,7 @@
 //! tool options; no indentation option, hinting, outline
 //! pattern fill or custom dash pattern; no text along a path.
 
+use gimp_engine::command::LayerPatch;
 use gimp_engine::{Command, Point, Rgba, TextCap, TextDash, TextJoin, TextJustify, TextOutline, TextOutlineDirection, TextOutlineMode, TextParams, Value};
 
 use crate::tool::{
@@ -134,12 +139,78 @@ fn pending_overlay(at: Point, box_size: Option<(f32, f32)>, options: &ToolOption
     Overlay { shapes }
 }
 
+/// The handles of a text box: four corners, four edges and the centre that moves it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum BoxHandle {
+    NW,
+    N,
+    NE,
+    W,
+    E,
+    SW,
+    S,
+    SE,
+    Center,
+}
+
+/// A box as `(x0, y0, x1, y1)` in image coordinates.
+pub type BoxRect = (f32, f32, f32, f32);
+
+/// Where the box's handles are.
+pub fn handle_points(r: BoxRect) -> [(BoxHandle, (f32, f32)); 9] {
+    use BoxHandle::*;
+    let (cx, cy) = ((r.0 + r.2) / 2.0, (r.1 + r.3) / 2.0);
+    [(NW, (r.0, r.1)), (N, (cx, r.1)), (NE, (r.2, r.1)), (W, (r.0, cy)), (E, (r.2, cy)), (SW, (r.0, r.3)), (S, (cx, r.3)), (SE, (r.2, r.3)), (Center, (cx, cy))]
+}
+
+/// The handle of box `r` under `p`; `grab` is the reach in image pixels. A small box shrinks the reach so that the handles leave
+/// room to put the caret.
+pub fn handle_at(r: BoxRect, p: (f32, f32), grab: f32) -> Option<BoxHandle> {
+    let grab = grab.min((r.2 - r.0).min(r.3 - r.1) / 4.0).max(1.0);
+    handle_points(r).into_iter().find(|(_, h)| (p.0 - h.0).abs() <= grab && (p.1 - h.1).abs() <= grab).map(|(k, _)| k)
+}
+
+/// The box after `handle` was dragged from `start` to `now`: the sides the handle holds follow the pointer (a side dragged past
+/// the opposite one swaps), the centre moves all four; rounded to whole pixels, at least one pixel each way.
+fn reshaped(r: BoxRect, handle: BoxHandle, start: (f32, f32), now: (f32, f32)) -> BoxRect {
+    use BoxHandle::*;
+    let (dx, dy) = (now.0 - start.0, now.1 - start.1);
+    let (mut x0, mut y0, mut x1, mut y1) = r;
+    let left = matches!(handle, NW | W | SW | Center);
+    let right = matches!(handle, NE | E | SE | Center);
+    let top = matches!(handle, NW | N | NE | Center);
+    let bottom = matches!(handle, SW | S | SE | Center);
+    if left {
+        x0 += dx;
+    }
+    if right {
+        x1 += dx;
+    }
+    if top {
+        y0 += dy;
+    }
+    if bottom {
+        y1 += dy;
+    }
+    let (x0, x1) = (x0.min(x1).round(), x0.max(x1).round());
+    let (y0, y1) = (y0.min(y1).round(), y0.max(y1).round());
+    (x0, y0, x1.max(x0 + 1.0), y1.max(y0 + 1.0))
+}
+
+pub struct BoxDrag {
+    layer: gimp_engine::LayerId,
+    text: TextParams,
+    handle: BoxHandle,
+    rect: BoxRect,
+    start: (f32, f32),
+}
+
 pub struct TextTool {
     info: ToolInfo,
     /// The press: image position and screen position.
     pressed: Option<((f32, f32), (f32, f32))>,
-    /// A drag of the bottom-right corner of the active fixed box: the layer, its text, its top-left corner.
-    resizing: Option<(gimp_engine::LayerId, TextParams, (f32, f32))>,
+    /// A drag of one of the active box's handles.
+    resizing: Option<BoxDrag>,
     /// The empty frame waiting for the first character: where the layer goes, and the box when it was dragged out.
     pending: Option<(Point, Option<(f32, f32)>)>,
 }
@@ -171,29 +242,49 @@ impl Tool for TextTool {
     fn pointer(&mut self, e: &PointerEvent, env: &ToolEnv) -> ToolOutput {
         match e.phase {
             PointerPhase::Down => {
-                // The bottom-right corner of the active fixed box is a handle (the box of an existing layer is resized with it).
+                // A handle of the active text layer's box, or Alt held inside the box (moves it).
                 let grab = 8.0 * env.image_per_screen;
                 self.resizing = env.layers.iter().filter(|l| l.active).find_map(|l| {
-                    let text = l.text.as_ref().filter(|t| t.box_size.is_some())?;
-                    let corner = ((l.offset.x + l.size.w as i32) as f32, (l.offset.y + l.size.h as i32) as f32);
-                    ((e.pos.0 - corner.0).abs() <= grab && (e.pos.1 - corner.1).abs() <= grab).then(|| (l.id, (**text).clone(), (l.offset.x as f32, l.offset.y as f32)))
+                    let text = l.text.as_ref()?;
+                    let rect = (l.offset.x as f32, l.offset.y as f32, (l.offset.x + l.size.w as i32) as f32, (l.offset.y + l.size.h as i32) as f32);
+                    let inside = e.pos.0 >= rect.0 && e.pos.0 < rect.2 && e.pos.1 >= rect.1 && e.pos.1 < rect.3;
+                    let handle = handle_at(rect, e.pos, grab).or((e.mods.alt && inside).then_some(BoxHandle::Center))?;
+                    Some(BoxDrag { layer: l.id, text: (**text).clone(), handle, rect, start: e.pos })
                 });
                 if self.resizing.is_none() {
                     self.pressed = Some((e.pos, e.screen_pos));
                 }
             }
             PointerPhase::Move if self.resizing.is_some() => {
-                let (_, _, origin) = self.resizing.as_ref().expect("checked");
-                return ToolOutput { overlay: Some(Overlay::single(OverlayStyle::Rubber, OverlayShape::Rect { from: *origin, to: e.pos })), ..Default::default() };
+                let d = self.resizing.as_ref().expect("checked");
+                let r = reshaped(d.rect, d.handle, d.start, e.pos);
+                return ToolOutput { overlay: Some(Overlay::single(OverlayStyle::Rubber, OverlayShape::Rect { from: (r.0, r.1), to: (r.2, r.3) })), ..Default::default() };
             }
             PointerPhase::Up if self.resizing.is_some() => {
-                let (layer, mut text, origin) = self.resizing.take().expect("checked");
+                let d = self.resizing.take().expect("checked");
                 let out = ToolOutput { overlay: Some(Overlay::empty()), ..Default::default() };
                 if e.release == Some(ReleaseKind::Cancel) {
                     return out;
                 }
-                text.box_size = Some(((e.pos.0 - origin.0).max(1.0).round(), (e.pos.1 - origin.1).max(1.0).round()));
-                return ToolOutput { actions: vec![Action::Execute(Command::SetText { doc: env.doc, layer, text })], ..out };
+                let r = reshaped(d.rect, d.handle, d.start, e.pos);
+                if r == d.rect {
+                    return out;
+                }
+                let doc = env.doc;
+                let mut actions = Vec::new();
+                let moved = (r.0, r.1) != (d.rect.0, d.rect.1);
+                let resized = (r.2 - r.0, r.3 - r.1) != (d.rect.2 - d.rect.0, d.rect.3 - d.rect.1);
+                actions.push(Action::BeginTransaction { label: if resized { "Reshape Text Layer".into() } else { "Move Text Layer".into() } });
+                if moved {
+                    actions.push(Action::TxExecute(Command::SetLayer { doc, layer: d.layer, patch: LayerPatch { offset: Some(Point { x: r.0 as i32, y: r.1 as i32 }), ..Default::default() } }));
+                }
+                if resized {
+                    let mut text = d.text;
+                    text.box_size = Some((r.2 - r.0, r.3 - r.1));
+                    actions.push(Action::TxExecute(Command::SetText { doc, layer: d.layer, text }));
+                }
+                actions.push(Action::CommitTransaction);
+                return ToolOutput { actions, ..out };
             }
             PointerPhase::Up => {
                 let Some((at, press_screen)) = self.pressed.take() else { return ToolOutput::none() };
