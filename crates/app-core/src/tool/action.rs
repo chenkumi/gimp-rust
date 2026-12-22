@@ -43,6 +43,8 @@ pub enum Action {
     /// The rows (label, value) of the tool's info window (`GimpToolGui`, e.g. the Measure tool's Distance / Angle / Width /
     /// Height); empty closes it.
     Info(Vec<(String, String)>),
+    /// Choose the selected layers (the align tool picking on the canvas); `primary` becomes the active one.
+    SelectLayers { primary: gimp_engine::LayerId, layers: Vec<gimp_engine::LayerId> },
 }
 
 #[derive(Clone, Copy, Debug, PartialEq)]

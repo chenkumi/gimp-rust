@@ -4,9 +4,9 @@
 //! Sources (GPL-3.0-or-later): `app/tools/gimpaligntool.c` (shortcut Q) and `gimpalignoptions.c` (`align-reference`
 //! default image, `align-contents` TRUE, `pivot-x` / `pivot-y` 0.5).
 //!
-//! Not aligned: GIMP moves the layers selected in the layer list; the list here has one active layer, so the targets are
-//! picked on the canvas (click = one, Shift+click = add or remove) and the active layer is the target while none is
-//! picked. With "Picked layer" as the reference a plain click picks the reference. No paths, no guides, no rubber band.
+//! The targets are the layers selected in the layers panel; a click on the canvas selects one, Shift+click adds or
+//! removes. With "Picked layer" as the reference a plain click picks the reference instead. Not aligned: no paths, no
+//! guides, no rubber band.
 
 use gimp_engine::command::{AlignKind, AlignReference};
 use gimp_engine::{Command, DocId, LayerId, Value};
@@ -27,7 +27,7 @@ pub fn align_info() -> ToolInfo {
         icon: "align".into(),
         shortcut: Some(Shortcut { key: Key::Char('q'), mods: Mods::default() }),
         options: align_options(),
-        // The picked layers survive the edits this tool makes itself.
+        // The picked reference survives the edits this tool makes itself.
         traits: ToolTraits { preserve: true, ..Default::default() },
     }
 }
@@ -35,7 +35,6 @@ pub fn align_info() -> ToolInfo {
 pub struct AlignTool {
     info: ToolInfo,
     doc: Option<DocId>,
-    targets: Vec<LayerId>,
     reference: Option<LayerId>,
     shown: (Overlay, Vec<(String, String)>),
 }
@@ -48,21 +47,20 @@ impl Default for AlignTool {
 
 impl AlignTool {
     pub fn new() -> Self {
-        Self { info: align_info(), doc: None, targets: Vec::new(), reference: None, shown: Default::default() }
+        Self { info: align_info(), doc: None, reference: None, shown: Default::default() }
     }
 
     /// Forgets layers that are gone (or belong to another document).
     fn prune(&mut self, env: &ToolEnv) {
         if self.doc != Some(env.doc) {
-            (self.doc, self.targets, self.reference) = (Some(env.doc), Vec::new(), None);
+            (self.doc, self.reference) = (Some(env.doc), None);
         }
         let exists = |id: &LayerId| env.layers.iter().any(|l| l.id == *id);
-        self.targets.retain(exists);
         self.reference = self.reference.filter(exists);
     }
 
-    fn targets(&self, env: &ToolEnv) -> Vec<LayerId> {
-        if self.targets.is_empty() { env.active_layer.into_iter().collect() } else { self.targets.clone() }
+    fn targets(env: &ToolEnv) -> Vec<LayerId> {
+        crate::selected_roots(env.layers).iter().map(|l| l.id).collect()
     }
 
     fn picked_reference(env: &ToolEnv) -> bool {
@@ -81,7 +79,7 @@ impl AlignTool {
                 overlay.shapes.push((style, OverlayShape::Rect { from, to }));
             }
         };
-        let targets = self.targets(env);
+        let targets = Self::targets(env);
         for &id in &targets {
             outline(id, OverlayStyle::Rubber);
         }
@@ -103,7 +101,7 @@ impl AlignTool {
 
     fn arrange(&mut self, kind: AlignKind, env: &ToolEnv) -> ToolOutput {
         self.prune(env);
-        let layers = self.targets(env);
+        let layers = Self::targets(env);
         let distribute = matches!(
             kind,
             AlignKind::DistributeHorizontally | AlignKind::DistributeVertically | AlignKind::HorizontalGap | AlignKind::VerticalGap
@@ -158,17 +156,27 @@ impl Tool for AlignTool {
         let Some(id) = env.query.pick_layer((e.pos.0.floor() as i32, e.pos.1.floor() as i32)) else {
             return ToolOutput::none();
         };
-        if e.mods.shift {
-            match self.targets.iter().position(|&t| t == id) {
-                Some(i) => drop(self.targets.remove(i)),
-                None => self.targets.push(id),
+        let mut layers: Vec<LayerId> = env.layers.iter().filter(|l| l.selected).map(|l| l.id).collect();
+        let primary = if e.mods.shift {
+            match layers.iter().position(|&t| t == id) {
+                Some(_) if layers.len() == 1 => return ToolOutput::none(),
+                Some(i) => {
+                    layers.remove(i);
+                    env.active_layer.filter(|&a| a != id).unwrap_or(layers[0])
+                }
+                None => {
+                    layers.push(id);
+                    id
+                }
             }
         } else if Self::picked_reference(env) {
             self.reference = Some(id);
+            return ToolOutput { cursor: Some(CursorHint::Crosshair), ..self.show(env) };
         } else {
-            self.targets = vec![id];
-        }
-        ToolOutput { cursor: Some(CursorHint::Crosshair), ..self.show(env) }
+            layers = vec![id];
+            id
+        };
+        ToolOutput { cursor: Some(CursorHint::Crosshair), actions: vec![Action::SelectLayers { primary, layers }], ..Default::default() }
     }
 
     fn command(&mut self, name: &str, env: &ToolEnv) -> ToolOutput {

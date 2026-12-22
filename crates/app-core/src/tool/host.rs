@@ -51,6 +51,7 @@ pub struct EngineEnvSource {
     pub engine: Arc<dyn Engine>,
     pub doc: DocId,
     pub selection_gen: Arc<std::sync::atomic::AtomicU64>,
+    pub selected: crate::LayerSelection,
 }
 
 impl EnvSource for EngineEnvSource {
@@ -61,7 +62,7 @@ impl EnvSource for EngineEnvSource {
             revision: info.revision.0,
             doc_size: info.size,
             active_layer: info.active_layer,
-            layers: LayerRow::rows_of(&info),
+            layers: LayerRow::rows_of(&info, &self.selected.lock().unwrap()),
             selection_bounds: info.selection_bounds,
             selection_gen: self.selection_gen.load(std::sync::atomic::Ordering::SeqCst),
             path: info.active_path.and_then(|id| info.paths.iter().find(|p| p.id == id)).cloned(),
@@ -117,6 +118,7 @@ pub struct ToolHost {
     view_actions: Vec<ViewAction>,
     messages: Vec<String>,
     info: Vec<(String, String)>,
+    layer_request: Option<(LayerId, Vec<LayerId>)>,
     animation: Option<(LayerId, std::sync::Arc<gimp_engine::warp::WarpMap>, gimp_engine::Interpolation, u32)>,
 }
 
@@ -152,6 +154,7 @@ impl ToolHost {
             view_actions: Vec::new(),
             messages: Vec::new(),
             info: Vec::new(),
+            layer_request: None,
             animation: None,
         }
     }
@@ -233,6 +236,11 @@ impl ToolHost {
     }
 
     /// The rows of the active tool's info window.
+    /// The layer selection a tool asked for since the last call.
+    pub fn take_layer_selection(&mut self) -> Option<(LayerId, Vec<LayerId>)> {
+        self.layer_request.take()
+    }
+
     pub fn info(&self) -> &[(String, String)] {
         &self.info
     }
@@ -409,6 +417,7 @@ impl ToolHost {
                 Action::View(v) => self.view_actions.push(v),
                 Action::Message(m) => self.messages.push(m),
                 Action::Info(rows) => self.info = rows,
+                Action::SelectLayers { primary, layers } => self.layer_request = Some((primary, layers)),
                 Action::Animate(l, m, i, n) => self.animation = Some((l, m, i, n)),
             }
         }
@@ -1156,7 +1165,7 @@ mod tests {
             let i = info("t:picker", ToolTraits { preserve: true, on_dirty: vec![(DirtyKind::Selection, ControlAction::Halt)], ..Default::default() });
             let i2 = i.clone();
             reg.register(i, Box::new(move || Box::new(Rect2 { info: i2.clone(), log: log.clone() }))).unwrap();
-            let src = EngineEnvSource { engine: e, doc: self.doc, selection_gen: Arc::new(AtomicU64::new(0)) };
+            let src = EngineEnvSource { engine: e, doc: self.doc, selection_gen: Arc::new(AtomicU64::new(0)), selected: Default::default() };
             let mut host = ToolHost::new(reg, executor, Arc::new(src), Arc::new(NoQuery));
             host.set_tool(&ToolId::new("t:paint")).unwrap();
             self.log.lock().unwrap().clear();
@@ -1368,7 +1377,7 @@ mod tests {
         let i = info("t:misc", ToolTraits::default());
         let i2 = i.clone();
         reg.register(i, Box::new(move || Box::new(Misc(i2.clone())))).unwrap();
-        let src = EngineEnvSource { engine: e.clone(), doc: f.doc, selection_gen: Arc::new(AtomicU64::new(0)) };
+        let src = EngineEnvSource { engine: e.clone(), doc: f.doc, selection_gen: Arc::new(AtomicU64::new(0)), selected: Default::default() };
         let mut h = ToolHost::new(reg, Executor::inline(e, f.doc), Arc::new(src), Arc::new(NoQuery));
         h.set_tool(&ToolId::new("t:misc")).unwrap();
         let gen0 = h.overlay_gen();
@@ -1455,7 +1464,7 @@ mod tests {
             let log = f.log.clone();
             reg.register(i, Box::new(move || Box::new(OptTool { info: i2.clone(), log: log.clone(), down: false }))).unwrap();
         }
-        let src = EngineEnvSource { engine: e.clone(), doc: f.doc, selection_gen: Arc::new(AtomicU64::new(0)) };
+        let src = EngineEnvSource { engine: e.clone(), doc: f.doc, selection_gen: Arc::new(AtomicU64::new(0)), selected: Default::default() };
         ToolHost::new(reg, Executor::inline(e, f.doc), Arc::new(src), Arc::new(NoQuery))
     }
 

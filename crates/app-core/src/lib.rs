@@ -50,6 +50,8 @@ pub struct LayerRow {
     pub opacity: f32,
     pub blend: gimp_engine::BlendMode,
     pub active: bool,
+    /// Selected in the layers panel (GIMP's selected layers). The active layer is always among them.
+    pub selected: bool,
     pub locked: bool,
     pub offset: Point,
     pub size: Size,
@@ -71,9 +73,31 @@ pub struct LayerRow {
     pub parent: Option<LayerId>,
 }
 
+/// The layers selected in the panel, as last chosen. It only counts while it contains the engine's active layer:
+/// anything that activates a layer outside it (a new layer, undo) falls back to that layer alone.
+pub type LayerSelection = Arc<Mutex<Vec<LayerId>>>;
+
+/// The selected rows without those inside a selected group (`layers_delete_cmd_callback`): moving or removing the
+/// group already takes them along.
+pub fn selected_roots(rows: &[LayerRow]) -> Vec<&LayerRow> {
+    let mut out: Vec<&LayerRow> = Vec::new();
+    // Rows are in pre-order: everything deeper than the last kept group is inside it.
+    let mut inside: Option<u32> = None;
+    for row in rows {
+        if inside.is_some_and(|depth| row.depth > depth) {
+            continue;
+        }
+        inside = row.selected.then_some(row.depth);
+        if row.selected {
+            out.push(row);
+        }
+    }
+    out
+}
+
 impl LayerRow {
     /// The rows of the document's layer tree in pre-order (a group, then its children), as the layers panel lists them.
-    pub fn rows_of(info: &gimp_engine::DocumentInfo) -> Vec<LayerRow> {
+    pub fn rows_of(info: &gimp_engine::DocumentInfo, selected: &[LayerId]) -> Vec<LayerRow> {
         fn walk(layers: &[gimp_engine::LayerInfo], active: Option<LayerId>, depth: u32, parent: Option<LayerId>, out: &mut Vec<LayerRow>) {
             for l in layers {
                 out.push(LayerRow {
@@ -83,6 +107,7 @@ impl LayerRow {
                     opacity: l.opacity,
                     blend: l.blend,
                     active: active == Some(l.id),
+                    selected: active == Some(l.id),
                     locked: l.locked,
                     offset: l.offset,
                     size: l.size,
@@ -102,8 +127,56 @@ impl LayerRow {
         }
         let mut out = Vec::new();
         walk(&info.layers, info.active_layer, 0, None, &mut out);
+        if info.active_layer.is_some_and(|a| selected.contains(&a)) {
+            for row in &mut out {
+                row.selected = selected.contains(&row.id);
+            }
+        }
         out
     }
+}
+
+/// The moves of Raise / Lower / Raise to Top / Lower to Bottom for the selected layers, among their siblings. As in
+/// `layers_raise_cmd_callback`, nothing moves when one of them cannot go a step further.
+fn stack_moves(intent: &Intent, rows: &[LayerRow]) -> Vec<(LayerId, LayerPosition)> {
+    let mut parents: Vec<Option<LayerId>> = Vec::new();
+    for l in rows.iter().filter(|l| l.selected) {
+        if !parents.contains(&l.parent) {
+            parents.push(l.parent);
+        }
+    }
+    let mut moves = Vec::new();
+    for parent in parents {
+        let mut order: Vec<(LayerId, bool)> = rows.iter().filter(|l| l.parent == parent).map(|l| (l.id, l.selected)).collect();
+        let up = matches!(intent, Intent::RaiseLayer | Intent::LayerToTop);
+        let step = matches!(intent, Intent::RaiseLayer | Intent::LowerLayer);
+        let end = if up { order.first() } else { order.last() };
+        if step && end.is_some_and(|&(_, selected)| selected) {
+            return Vec::new();
+        }
+        let mut ids: Vec<LayerId> = order.iter().filter(|&&(_, selected)| selected).map(|&(id, _)| id).collect();
+        // Raise one by one from the top, to the top from the bottom (keeps their order); the reverse going down.
+        if matches!(intent, Intent::LowerLayer | Intent::LayerToTop) {
+            ids.reverse();
+        }
+        for id in ids {
+            let i = order.iter().position(|&(o, _)| o == id).expect("sibling");
+            let target = match intent {
+                Intent::RaiseLayer => i - 1,
+                Intent::LowerLayer => i + 1,
+                Intent::LayerToTop => 0,
+                _ => order.len() - 1,
+            };
+            if target == i {
+                continue;
+            }
+            let other = order[target].0;
+            moves.push((id, if up { LayerPosition::Above(other) } else { LayerPosition::Below(other) }));
+            let entry = order.remove(i);
+            order.insert(target, entry);
+        }
+    }
+    moves
 }
 
 /// Which layer mask switch `Intent::ToggleMask` flips.
@@ -297,6 +370,9 @@ pub enum OffsetEdge {
 #[derive(Clone, Debug)]
 pub enum Intent {
     SelectLayer(LayerId),
+    /// Ctrl+click / Shift+click on a row of the layers panel: add or remove one, or take the range from the active one.
+    ToggleLayerSelected(LayerId),
+    ExtendLayerSelection(LayerId),
     ToggleVisible(LayerId),
     SetOpacity(LayerId, f32),
     SetBlend(LayerId, gimp_engine::BlendMode),
@@ -496,7 +572,7 @@ pub enum Intent {
 impl Intent {
     fn name(&self) -> &'static str {
         match self {
-            Intent::SelectLayer(_) => "select-layer",
+            Intent::SelectLayer(_) | Intent::ToggleLayerSelected(_) | Intent::ExtendLayerSelection(_) => "select-layer",
             Intent::ToggleVisible(_) => "toggle-visibility",
             Intent::SetBlend(..) => "set-blend",
             Intent::SetOpacity(..) => "set-opacity",
@@ -735,6 +811,7 @@ struct Shared {
     size: Mutex<(u32, u32)>,
     events: Mutex<Receiver<EngineEvent>>,
     model: Mutex<Model>,
+    selected: LayerSelection,
     task: Mutex<Option<TaskId>>,
     /// Name of the running task: engine progress events carry no label of their own for state changes.
     task_label: Mutex<String>,
@@ -951,11 +1028,12 @@ impl Session {
     }
 
     fn from_document(engine: MemEngine, doc: DocId, events: Receiver<EngineEvent>, size: (u32, u32)) -> Self {
+        let selected = LayerSelection::default();
         let host = {
             let e: Arc<dyn Engine> = Arc::new(engine.clone());
             let mut registry = tool::ToolRegistry::new();
             tool::builtin::register_all(&mut registry);
-            let env = tool::EngineEnvSource { engine: e.clone(), doc, selection_gen: Arc::new(std::sync::atomic::AtomicU64::new(0)) };
+            let env = tool::EngineEnvSource { engine: e.clone(), doc, selection_gen: Arc::new(std::sync::atomic::AtomicU64::new(0)), selected: selected.clone() };
             let pixels = sample::EnginePixels { engine: engine.clone(), doc };
             let mut host = tool::ToolHost::new(registry, tool::Executor::threaded(e, doc), Arc::new(env), Arc::new(pixels));
             host.set_gradient(resources::all().gradient(resources::DEFAULT_GRADIENT).cloned());
@@ -968,6 +1046,7 @@ impl Session {
             size: Mutex::new(size),
             events: Mutex::new(events),
             model: Mutex::new(Model { brush_size: 24.0, brush_opacity: 1.0, brush_hardness: 0.5, brush_spacing: 0.1, brush_name: "round".into(), brush_names: vec!["round".into()], blur_radius: 12.0, select_radius: 5, snap_to_guides: true, show_selection: true, foreground_alpha: 1.0, background_alpha: 1.0, gradient: resources::DEFAULT_GRADIENT.into(), palette: resources::DEFAULT_PALETTE.into(), pattern: resources::DEFAULT_PATTERN.into(), font: "Sans-serif".into(), ..Default::default() }), // stabilizer: StabilizerKind::default() = Smooth
+            selected,
             task: Mutex::new(None),
             task_label: Mutex::new(String::new()),
             pending_save: Mutex::new(None),
@@ -1053,7 +1132,7 @@ impl Session {
         let next = Model {
             serial: m.serial,
             doc_name: info.name.clone(),
-            layers: LayerRow::rows_of(&info),
+            layers: LayerRow::rows_of(&info, &s.selected.lock().unwrap()),
             channels: info
                 .channels
                 .iter()
@@ -1290,6 +1369,11 @@ impl Session {
 
     /// Mirrors the host's state into the model (a stroke is open, the active tool's size and stabilizer).
     fn sync_tool_state(&self) {
+        // A tool that picked layers on the canvas.
+        let picked = self.0.host.lock().unwrap().take_layer_selection();
+        if let Some((primary, layers)) = picked {
+            self.select_layers(primary, layers);
+        }
         let (busy, size, opacity, tip, shape, stab, rows, running, colors, alphas, info) = {
             let h = self.0.host.lock().unwrap();
             let opts = h.option_values().map(|(_, o)| o);
@@ -1781,6 +1865,11 @@ impl Session {
     /// Pointer input for the active tool. The front end must also keep calling `pump`.
     pub fn pointer_down(&self, raw: &tool::RawPointer, button: tool::Button) {
         self.follow_pen_end(raw.source);
+        // `gimppainttool.c` and friends: "Cannot paint on multiple layers. Select only one layer."
+        let tool = self.host().active_tool().cloned();
+        if button == tool::Button::Primary && tool.is_some_and(|t| tool::builtin::needs_single_layer(&t.0)) && self.selected_ids().len() > 1 {
+            return self.fail("Select only one layer");
+        }
         self.0.host.lock().unwrap().down(raw, button);
         self.sync_tool_state();
     }
@@ -2103,6 +2192,107 @@ impl Session {
         self.edit_model(|m| m.message = Some(text));
     }
 
+    /// Selects `layers` in the panel with `primary` (one of them) as the active layer.
+    pub fn select_layers(&self, primary: LayerId, layers: Vec<LayerId>) {
+        *self.0.selected.lock().unwrap() = layers;
+        // The model may be behind an edit that has just been committed.
+        self.refresh();
+        if !self.model().layers.iter().any(|l| l.active && l.id == primary) {
+            if let Err(e) = self.0.engine.execute(Command::SetActiveLayer { doc: self.0.doc, layer: primary }) {
+                return self.fail(e);
+            }
+        }
+        self.refresh();
+        self.host().refresh_tool();
+        self.sync_tool_state();
+    }
+
+    fn selected_ids(&self) -> Vec<LayerId> {
+        self.model().layers.iter().filter(|l| l.selected).map(|l| l.id).collect()
+    }
+
+    /// Several layer commands as one undo step; returns the layers they created.
+    fn layer_batch(&self, name: &'static str, label: &str, commands: Vec<Command>) -> Option<Vec<LayerId>> {
+        let t0 = Instant::now();
+        let run = || -> Result<Vec<LayerId>, gimp_engine::EngineError> {
+            let mut tx = self.0.engine.transaction(self.0.doc, label)?;
+            let mut created = Vec::new();
+            for c in commands {
+                created.extend(tx.execute(c)?.created_layers);
+            }
+            // Activating a new layer belongs to the same step.
+            if let Some(&last) = created.last() {
+                tx.execute(Command::SetActiveLayer { doc: self.0.doc, layer: last })?;
+            }
+            tx.commit()?;
+            Ok(created)
+        };
+        match run() {
+            Ok(created) => {
+                self.sync_done(name, t0);
+                Some(created)
+            }
+            Err(e) => {
+                self.fail(e);
+                None
+            }
+        }
+    }
+
+    /// The layer intents that act on every selected layer (`layers-commands.c`); `false` = not one of those.
+    fn dispatch_to_selected(&self, intent: &Intent, m: &Model) -> bool {
+        let doc = self.0.doc;
+        let name = intent.name();
+        let rows: Vec<&LayerRow> = m.layers.iter().filter(|l| l.selected).collect();
+        let primary = |id: LayerId| rows.iter().any(|l| l.id == id);
+        let patch = |patch: LayerPatch| rows.iter().map(|l| Command::SetLayer { doc, layer: l.id, patch: patch.clone() }).collect::<Vec<_>>();
+        match *intent {
+            Intent::SetBlend(layer, mode) if primary(layer) => {
+                self.layer_batch(name, "Set Layers Mode", patch(LayerPatch { blend: Some(mode), ..Default::default() }));
+            }
+            Intent::SetOpacity(layer, v) if primary(layer) => {
+                self.layer_batch(name, "Set Layers Opacity", patch(LayerPatch { opacity: Some(v), ..Default::default() }));
+            }
+            Intent::RemoveLayer(layer) if primary(layer) => {
+                let commands = selected_roots(&m.layers).iter().map(|l| Command::RemoveLayer { doc, layer: l.id }).collect();
+                self.layer_batch(name, "Remove Layers", commands);
+            }
+            Intent::DuplicateLayer(layer) if primary(layer) => {
+                let commands = selected_roots(&m.layers).iter().map(|l| Command::DuplicateLayer { doc, layer: l.id }).collect();
+                // The copies become the selection.
+                if let Some(copies) = self.layer_batch(name, "Duplicate Layers", commands) {
+                    // The batch has made the last copy active.
+                    if let Some(&last) = copies.last() {
+                        self.select_layers(last, copies);
+                    }
+                }
+            }
+            Intent::RaiseLayer | Intent::LowerLayer | Intent::LayerToTop | Intent::LayerToBottom => {
+                let moves = stack_moves(intent, &m.layers);
+                if !moves.is_empty() {
+                    let commands = moves.into_iter().map(|(layer, to)| Command::MoveLayer { doc, layer, to }).collect();
+                    self.layer_batch(name, "Move Layers", commands);
+                }
+            }
+            // These work on one layer; doing them to the active one alone would be a surprise.
+            Intent::Blur
+            | Intent::Invert
+            | Intent::ApplyProcedure { .. }
+            | Intent::FlipLayer { .. }
+            | Intent::RotateLayer(_)
+            | Intent::MergeDown
+            | Intent::MergeGroup
+            | Intent::OffsetLayer { .. }
+            | Intent::ResizeLayer { .. }
+            | Intent::LayersToImageSize
+            | Intent::AddLayerMask(_)
+            | Intent::ApplyLayerMask
+            | Intent::DeleteLayerMask => self.fail("Select only one layer"),
+            _ => return false,
+        }
+        true
+    }
+
     pub fn dispatch(&self, intent: Intent) {
         let s = &self.0;
         let doc = s.doc;
@@ -2114,8 +2304,34 @@ impl Session {
             Ok(_) => self.sync_done(name, t0),
             Err(e) => self.fail(e),
         };
+        if m.layers.iter().filter(|l| l.selected).count() > 1 && self.dispatch_to_selected(&intent, &m) {
+            return;
+        }
         match intent {
-            Intent::SelectLayer(layer) => sync(Command::SetActiveLayer { doc, layer }),
+            Intent::SelectLayer(layer) => self.select_layers(layer, vec![layer]),
+            Intent::ToggleLayerSelected(layer) => {
+                let mut ids = self.selected_ids();
+                match ids.iter().position(|&id| id == layer) {
+                    // The last one stays selected.
+                    Some(_) if ids.len() == 1 => {}
+                    Some(i) => {
+                        ids.remove(i);
+                        let primary = active.filter(|a| *a != layer).unwrap_or(ids[0]);
+                        self.select_layers(primary, ids);
+                    }
+                    None => {
+                        ids.push(layer);
+                        self.select_layers(layer, ids);
+                    }
+                }
+            }
+            Intent::ExtendLayerSelection(layer) => {
+                // From the active layer to this one, in the order of the list.
+                let at = |id: Option<LayerId>| m.layers.iter().position(|l| Some(l.id) == id);
+                if let (Some(a), Some(b), Some(primary)) = (at(active), at(Some(layer)), active) {
+                    self.select_layers(primary, m.layers[a.min(b)..=a.max(b)].iter().map(|l| l.id).collect());
+                }
+            }
             Intent::ToggleVisible(layer) => {
                 let visible = m.layers.iter().find(|l| l.id == layer).is_some_and(|l| l.visible);
                 sync(Command::SetLayer { doc, layer, patch: LayerPatch { visible: Some(!visible), ..Default::default() } })

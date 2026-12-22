@@ -23,6 +23,17 @@ pub mod warp_tool;
 
 use crate::tool::ToolRegistry;
 
+/// Tools that change one layer's pixels or shape: they refuse to work while several layers are selected.
+pub fn needs_single_layer(id: &str) -> bool {
+    [
+        paint::PAINTBRUSH, paint::PENCIL, paint::AIRBRUSH, paint::ERASER,
+        clone_tool::CLONE, clone_tool::HEAL, retouch_tool::SMUDGE, retouch_tool::CONVOLVE, retouch_tool::DODGE_BURN,
+        bucket_fill::BUCKET_FILL, gradient::GRADIENT, warp_tool::WARP,
+        transform_tool::ROTATE, transform_tool::SCALE, flip_tool::FLIP,
+    ]
+    .contains(&id)
+}
+
 /// Registers the built-in tools in toolbox order (GIMP's order: selection tools first, then the paint tools).
 pub fn register_all(reg: &mut ToolRegistry) {
     // Move, Rotate and Scale share one pending transformation while there is a selection.

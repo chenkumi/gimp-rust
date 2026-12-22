@@ -3046,9 +3046,14 @@ fn thumbnail(layer: &LayerRow) -> (ImageSrc, f32, f32) {
     (src, w as f32, h as f32)
 }
 
+thread_local! {
+    /// Ctrl / Shift held when a layer's name was last touched: `button()` presses carry no modifiers.
+    static ROW_MODS: std::cell::Cell<(bool, bool)> = const { std::cell::Cell::new((false, false)) };
+}
+
 fn layer_row(item: ReadSignal<LayerRow>, _index: ReadSignal<usize>) -> impl IntoElement {
     let eye = |name: &'static str, shown: fn(&LayerRow) -> bool| {
-        when(move || shown(&item.get()), move || icon_fg(name, 20.0, move || item.get().active))
+        when(move || shown(&item.get()), move || icon_fg(name, 20.0, move || item.get().selected))
     };
     let now = item.get_untracked();
     let (_, tw, th) = if now.group { (ImageSrc::rgba(1, 1, vec![0; 4]), 0.0, 0.0) } else { thumbnail(&now) };
@@ -3059,8 +3064,8 @@ fn layer_row(item: ReadSignal<LayerRow>, _index: ReadSignal<usize>) -> impl Into
         .gap(px(GAP))
         .px(px(PAD))
         .h(px(48.0))
-        .bg(move || rgb(if item.get().active { BTN_ON() } else { PANEL() }))
-        .text_color(move || rgb(fg_on(item.get().active)))
+        .bg(move || rgb(if item.get().selected { BTN_ON() } else { PANEL() }))
+        .text_color(move || rgb(fg_on(item.get().selected)))
         .child(view().w(px(16.0 * now.depth as f32)).h(px(1.0)))
         .child(when(is_group, move || {
             let id = item.get_untracked().id.0;
@@ -3081,8 +3086,8 @@ fn layer_row(item: ReadSignal<LayerRow>, _index: ReadSignal<usize>) -> impl Into
                     }
                     global::<Collapsed>().set(Collapsed(c));
                 })
-                .child(when(move || global::<Collapsed>().get().0.contains(&id), move || icon_fg("chevron-right", 16.0, move || item.get().active)))
-                .child(when(move || !global::<Collapsed>().get().0.contains(&id), move || icon_fg("chevron", 16.0, move || item.get().active)))
+                .child(when(move || global::<Collapsed>().get().0.contains(&id), move || icon_fg("chevron-right", 16.0, move || item.get().selected)))
+                .child(when(move || !global::<Collapsed>().get().0.contains(&id), move || icon_fg("chevron", 16.0, move || item.get().selected)))
         }))
         .child(
             button()
@@ -3123,16 +3128,29 @@ fn layer_row(item: ReadSignal<LayerRow>, _index: ReadSignal<usize>) -> impl Into
                 .on_press(move || dispatch(Intent::SelectEditTarget { layer: item.get().id, mask: true }))
                 .child(view().w(px(THUMB - 8.0)).h(px(THUMB - 8.0)).bg(move || rgb(if item.get().mask_apply { MUTED() } else { BORDER() })))
         }))
-        .child(
+        .child(view().flex_1().flex_row()
+                .on_touch(|e: &nsh_core::TouchEvent| {
+                    if e.phase == nsh_core::TouchPhase::Start {
+                        ROW_MODS.set((e.modifiers.ctrl, e.modifiers.shift));
+                    }
+                })
+                .child(
             button()
                 .flex_1()
                 .flex_row()
                 .items_center()
                 .gap(px(GAP))
                 .h(px(44.0))
-                .on_press(move || dispatch(Intent::SelectLayer(item.get().id)))
-                .child(text(move || item.get().name).text_color(move || rgb(fg_on(item.get().active))))
-                .child(when(move || item.get().floating, || text(|| "Floating").text_color(rgb(MUTED())))),
+                .on_press(move || {
+                    let id = item.get().id;
+                    dispatch(match ROW_MODS.take() {
+                        (true, _) => Intent::ToggleLayerSelected(id),
+                        (_, true) => Intent::ExtendLayerSelection(id),
+                        _ => Intent::SelectLayer(id),
+                    })
+                })
+                .child(text(move || item.get().name).text_color(move || rgb(fg_on(item.get().selected))))
+                .child(when(move || item.get().floating, || text(|| "Floating").text_color(rgb(MUTED())))),)
         )
 }
 

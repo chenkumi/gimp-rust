@@ -16,7 +16,7 @@
 //! selection's bounds follows the pointer and the mask moves once on release; an arrow key is one step of the
 //! transaction that lasts until the key is released (as for a layer).
 //!
-//! Not aligned: only layers (no "selection" / "path" move type, no guides, no floating selection), one layer at a time;
+//! Not aligned: only layers (no "selection" / "path" move type, no guides, no floating selection), the selected layers move together;
 //! "move the active layer" is on by default (GIMP picks the layer under the pointer); a plain arrow moves one *screen*
 //! pixel when zoomed out (GIMP: always one image pixel, invisible on a large canvas); one undo step per key press and
 //! release (GIMP also groups separate consecutive presses).
@@ -63,9 +63,9 @@ struct SelDrag {
 
 struct Drag {
     doc: DocId,
-    layer: LayerId,
+    /// The layers that move and where they were.
+    layers: Vec<(LayerId, Point)>,
     start: (f32, f32),
-    origin: Point,
     delta: (i32, i32),
     /// A transaction is open (the pointer has moved at least a pixel).
     open: bool,
@@ -73,16 +73,16 @@ struct Drag {
 
 /// An arrow key is held: its transaction stays open until the release.
 struct Nudge {
-    layer: LayerId,
-    at: Point,
+    layers: Vec<(LayerId, Point)>,
 }
 
 pub struct MoveTool {
     info: ToolInfo,
     drag: Option<Drag>,
     nudge: Option<Nudge>,
-    /// Where the last drag or nudge put a layer, used while those commands are still queued (the environment is older).
-    moved: Option<(LayerId, Point)>,
+    /// Where the last drag or nudge put the layers, used while those commands are still queued (the environment is
+    /// older).
+    moved: Vec<(LayerId, Point)>,
     shared: Shared,
     frame_drag: Option<FrameDrag>,
     sel_drag: Option<SelDrag>,
@@ -109,7 +109,7 @@ fn constrain_45(d: (f32, f32)) -> (f32, f32) {
 
 impl MoveTool {
     pub fn new(shared: Shared) -> Self {
-        Self { info: move_info(), drag: None, nudge: None, moved: None, shared, frame_drag: None, sel_drag: None, sel_nudge: false }
+        Self { info: move_info(), drag: None, nudge: None, moved: Vec::new(), shared, frame_drag: None, sel_drag: None, sel_nudge: false }
     }
 
     /// Move: Selection is chosen (the option, or Alt held, `gimp_move_tool_modifier_key`).
@@ -255,7 +255,7 @@ impl MoveTool {
         match self.drag.take() {
             Some(d) if d.open && d.delta == (0, 0) => vec![Action::AbortTransaction],
             Some(d) if d.open => {
-                self.moved = Some((d.layer, Point { x: d.origin.x + d.delta.0, y: d.origin.y + d.delta.1 }));
+                self.moved = d.layers.iter().map(|&(id, at)| (id, Point { x: at.x + d.delta.0, y: at.y + d.delta.1 })).collect();
                 vec![Action::CommitTransaction]
             }
             _ => vec![],
@@ -267,7 +267,7 @@ impl MoveTool {
             return vec![Action::CommitTransaction];
         }
         let Some(n) = self.nudge.take() else { return vec![] };
-        self.moved = Some((n.layer, n.at));
+        self.moved = n.layers;
         vec![Action::CommitTransaction]
     }
 
@@ -287,10 +287,16 @@ impl MoveTool {
 
     /// The layer's position, counting commands that have not finished yet.
     fn offset_of(&self, row: &LayerRow, env: &ToolEnv) -> Point {
-        match self.moved {
-            Some((layer, at)) if layer == row.id && env.in_flight > 0 => at,
+        match self.moved.iter().find(|&&(layer, _)| layer == row.id) {
+            Some(&(_, at)) if env.in_flight > 0 => at,
             _ => row.offset,
         }
+    }
+
+    /// What moving `row` moves: all selected layers when it is one of them, else just it. `None` = one is locked.
+    fn movers(&self, row: &LayerRow, env: &ToolEnv) -> Option<Vec<(LayerId, Point)>> {
+        let rows = if row.selected { crate::selected_roots(env.layers) } else { vec![row] };
+        rows.iter().all(|l| !l.locked).then(|| rows.iter().map(|l| (l.id, self.offset_of(l, env))).collect())
     }
 
     fn press(&mut self, e: &PointerEvent, env: &ToolEnv) -> Vec<Action> {
@@ -306,14 +312,15 @@ impl MoveTool {
         // Nothing under the pointer: GIMP does nothing.
         let Some(row) = layer.and_then(|id| env.layers.iter().find(|l| l.id == id)) else { return vec![] };
         let mut out = Vec::new();
-        if env.active_layer != Some(row.id) {
+        // A selected layer keeps the selection; picking another one selects it alone.
+        if env.active_layer != Some(row.id) && !row.selected {
             out.push(Action::Execute(Command::SetActiveLayer { doc: env.doc, layer: row.id }));
         }
-        if row.locked {
+        let Some(layers) = self.movers(row, env) else {
             out.push(Action::Message("The layer's position is locked".into()));
             return out;
-        }
-        self.drag = Some(Drag { doc: env.doc, layer: row.id, start: e.pos, origin: self.offset_of(row, env), delta: (0, 0), open: false });
+        };
+        self.drag = Some(Drag { doc: env.doc, layers, start: e.pos, delta: (0, 0), open: false });
         out
     }
 
@@ -333,40 +340,41 @@ impl MoveTool {
             d.open = true;
             out.push(Action::BeginTransaction { label: "Move Layer".into() });
         }
-        out.push(set_offset(d.doc, d.layer, Point { x: d.origin.x + delta.0, y: d.origin.y + delta.1 }));
+        out.extend(d.layers.iter().map(|&(id, at)| set_offset(d.doc, id, Point { x: at.x + delta.0, y: at.y + delta.1 })));
         out
     }
 
     fn arrow(&mut self, dir: Dir, shift: bool, env: &ToolEnv) -> ToolOutput {
         let mut actions = Vec::new();
-        let (layer, from) = match &self.nudge {
-            Some(n) => (n.layer, n.at),
+        let from = match &self.nudge {
+            Some(n) => n.layers.clone(),
             None => {
                 // While the last move is still queued the environment may not show its layer as the active one yet.
-                let target = match self.moved {
-                    Some((layer, _)) if env.in_flight > 0 => Some(layer),
+                let target = match self.moved.first() {
+                    Some(&(layer, _)) if env.in_flight > 0 => Some(layer),
                     _ => env.active_layer,
                 };
                 let Some(row) = target.and_then(|id| env.layers.iter().find(|l| l.id == id)) else {
                     return ToolOutput::none();
                 };
-                if row.locked {
+                let Some(layers) = self.movers(row, env) else {
                     return ToolOutput::action(Action::Message("The layer's position is locked".into()));
-                }
+                };
                 actions.push(Action::BeginTransaction { label: "Move Layer".into() });
-                (row.id, self.offset_of(row, env))
+                layers
             }
         };
         let screen = if shift { 25.0 } else { 1.0 };
         let step = (screen * env.image_per_screen).max(1.0).round() as i32;
-        let at = match dir {
-            Dir::Left => Point { x: from.x - step, y: from.y },
-            Dir::Right => Point { x: from.x + step, y: from.y },
-            Dir::Up => Point { x: from.x, y: from.y - step },
-            Dir::Down => Point { x: from.x, y: from.y + step },
+        let (dx, dy) = match dir {
+            Dir::Left => (-step, 0),
+            Dir::Right => (step, 0),
+            Dir::Up => (0, -step),
+            Dir::Down => (0, step),
         };
-        self.nudge = Some(Nudge { layer, at });
-        actions.push(set_offset(env.doc, layer, at));
+        let layers: Vec<(LayerId, Point)> = from.iter().map(|&(id, at)| (id, Point { x: at.x + dx, y: at.y + dy })).collect();
+        actions.extend(layers.iter().map(|&(id, at)| set_offset(env.doc, id, at)));
+        self.nudge = Some(Nudge { layers });
         ToolOutput { actions, consumed: true, ..Default::default() }
     }
 }
