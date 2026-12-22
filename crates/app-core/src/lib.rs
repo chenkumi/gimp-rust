@@ -1664,6 +1664,7 @@ impl Session {
                 ("justify", Value::String(justify.into())),
                 ("line-spacing", Value::Float(t.line_spacing as f64)),
                 ("letter-spacing", Value::Float(t.letter_spacing as f64)),
+                ("padding", Value::Float(t.padding as f64)),
             ] {
                 let _ = h.set_option(name, v);
             }

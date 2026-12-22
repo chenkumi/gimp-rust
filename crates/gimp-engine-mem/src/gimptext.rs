@@ -462,6 +462,7 @@ mod tests {
             line_spacing: 2.5,
             letter_spacing: -1.0,
             indent: 12.0,
+            padding: 0.0,
             box_size: Some((200.0, 80.0)),
             outline: gimp_engine::TextOutline { mode: TextOutlineMode::StrokeFill, direction: TextOutlineDirection::Centered, width: 2.5, join: TextJoin::Round, ..Default::default() },
             dpi: 96.0,

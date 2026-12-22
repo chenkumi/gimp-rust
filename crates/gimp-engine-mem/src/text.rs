@@ -24,6 +24,7 @@
 //! 外框的圖樣填色不畫;虛線的自訂樣式最多 8 個長度,更長的原樣留在 `extra`;虛線從各輪廓的第一個點起算,GIMP 是從 cairo 路徑的起點,字形輪廓的起點與字型引擎有關,所以樣式的相位可能和 GIMP 不同;底線與刪除線一律用文字顏色;
 //! 對齊與外框的位置沒有逐像素對照過 Pango;字型找不到時換成系統的 sans-serif,再不行就報錯。
 //! 改了文字圖層的像素(畫筆、濾鏡等)之後,圖層仍標著文字;下一次 `SetText` 會把像素重畫掉。
+//! 內距(`TextParams::padding`)是本專案自己的擴充,GIMP 沒有:文字在框內縮進內距;XCF 不寫這個欄位,存成 XCF 再開會丟掉。
 //! XCF:文字參數存成 GIMP 的 `gimp-text-layer` parasite(格式與未保留的部分見 `gimptext.rs`),GIMP 開啟後仍可編輯;
 //! GIMP 存的文字圖層在這裡也是文字圖層(Pango 標記只取純文字)。舊版自己的 `gimp-rust-text-layer` 仍讀得進來。
 
@@ -959,6 +960,41 @@ fn union(a: &[u8], b: &[u8]) -> Vec<u8> {
 
 /// 排版並畫出 `params.text`。文字是空的、字型讀不到或大小為 0 時是錯誤。
 pub fn render(params: &TextParams) -> Result<Rendered> {
+    let p = padding_of(params);
+    if p == 0 {
+        return render_inner(params);
+    }
+    let r = render_inner(&unpadded(params, p))?;
+    // 文字畫在內距之內:每組覆蓋率放進加大兩邊內距的空白畫布。
+    let (w, h) = (r.size.w as usize, r.size.h as usize);
+    let (nw, nh) = (w + 2 * p as usize, h + 2 * p as usize);
+    let planes = r
+        .planes
+        .into_iter()
+        .map(|pl| {
+            let mut cov = vec![0u8; nw * nh];
+            for y in 0..h {
+                let dst = (y + p as usize) * nw + p as usize;
+                cov[dst..dst + w].copy_from_slice(&pl.coverage[y * w..(y + 1) * w]);
+            }
+            Plane { color: pl.color, coverage: cov }
+        })
+        .collect();
+    Ok(Rendered { size: Size { w: nw as u32, h: nh as u32 }, planes })
+}
+
+/// 內距取整數像素(圖層是整數像素),負值與非數字當 0。
+fn padding_of(params: &TextParams) -> u32 {
+    if params.padding.is_finite() { params.padding.max(0.0).round().min(4096.0) as u32 } else { 0 }
+}
+
+/// 去掉內距的參數:固定框縮掉兩邊內距(至少留 1 像素),文字照這個排。
+fn unpadded(params: &TextParams, p: u32) -> TextParams {
+    let p2 = 2.0 * p as f32;
+    TextParams { padding: 0.0, box_size: params.box_size.map(|(w, h)| ((w - p2).max(1.0), (h - p2).max(1.0))), ..params.clone() }
+}
+
+fn render_inner(params: &TextParams) -> Result<Rendered> {
     let bad = |reason: &str| EngineError::InvalidArgument { name: "text".into(), reason: reason.into() };
     if params.text.trim().is_empty() {
         return Err(bad("the text is empty"));
@@ -1075,6 +1111,11 @@ fn line_of(lay: &Layout, index: usize) -> &Line {
 /// 第 `index` 個字元(從 0 算,換行也算一個字元)前面的插入點:`(x, y, 高)`,圖層座標。`index` 超過字數時在最後。
 /// 排版規則與 `render` 相同;讀不到字型時是 `None`。
 pub fn caret_position(params: &TextParams, index: usize) -> Option<(f32, f32, f32)> {
+    let p = padding_of(params);
+    if p > 0 {
+        let (x, y, h) = caret_position(&unpadded(params, p), index)?;
+        return Some((x + p as f32, y + p as f32, h));
+    }
     let chars = styled_chars(params);
     with_params_fonts(params, &chars, &mut |fonts| {
         let lay = layout(fonts, params, &chars).ok()?;
@@ -1086,6 +1127,10 @@ pub fn caret_position(params: &TextParams, index: usize) -> Option<(f32, f32, f3
 /// `caret_position` 的反函數:圖層座標 `(x, y)` 最近的插入點是第幾個字元之前。`y` 取所在的行(超出就取最前或最後一行),
 /// 行內取離 `x` 最近的字元邊界。讀不到字型時是 `None`。
 pub fn caret_index_at(params: &TextParams, x: f32, y: f32) -> Option<usize> {
+    let p = padding_of(params);
+    if p > 0 {
+        return caret_index_at(&unpadded(params, p), x - p as f32, y - p as f32);
+    }
     let chars = styled_chars(params);
     with_params_fonts(params, &chars, &mut |fonts| {
         let lay = layout(fonts, params, &chars).ok()?;
@@ -1106,6 +1151,10 @@ pub fn caret_index_at(params: &TextParams, x: f32, y: f32) -> Option<usize> {
 
 /// 上一行(`down == false`)或下一行與 `index` 同一水平位置的插入點;第一行再往上是開頭,最後一行再往下是結尾。
 pub fn caret_vertical(params: &TextParams, index: usize, down: bool) -> Option<usize> {
+    let p = padding_of(params);
+    if p > 0 {
+        return caret_vertical(&unpadded(params, p), index, down);
+    }
     let chars = styled_chars(params);
     let total = chars.len();
     let at: std::result::Result<(f32, f32), usize> = with_params_fonts(params, &chars, &mut |fonts| {
@@ -1469,5 +1518,30 @@ mod shaping_tests {
         let r = render(&with_font("Arial", "\u{4e2d}\u{6587}")).unwrap();
         assert!(r.planes[0].coverage.iter().any(|c| *c > 0), "the Chinese characters have ink");
         assert!(x_at(&with_font("Arial", "\u{4e2d}"), 1) > 10.0, "and a width of their own");
+    }
+
+    #[test]
+    fn padding_surrounds_the_text_and_a_fixed_box_keeps_its_size() {
+        let params = |t: &str| TextParams { text: t.into(), ..Default::default() };
+        let plain = render(&params("I")).unwrap();
+        let padded = render(&TextParams { padding: 7.0, ..params("I") }).unwrap();
+        assert_eq!((padded.size.w, padded.size.h), (plain.size.w + 14, plain.size.h + 14));
+        // The padding is empty; the text is the plain rendering moved by 7 px each way.
+        let (w, pw) = (plain.size.w as usize, padded.size.w as usize);
+        for y in 0..padded.size.h as usize {
+            for x in 0..pw {
+                let inside = x >= 7 && y >= 7 && x < 7 + w && y < 7 + plain.size.h as usize;
+                let want = if inside { plain.planes[0].coverage[(y - 7) * w + (x - 7)] } else { 0 };
+                assert_eq!(padded.planes[0].coverage[y * pw + x], want, "({x}, {y})");
+            }
+        }
+        // A fixed box is the whole box: the text area is the box less the padding on every side.
+        let boxed = TextParams { padding: 10.0, box_size: Some((100.0, 60.0)), ..params("I") };
+        let r = render(&boxed).unwrap();
+        assert_eq!((r.size.w, r.size.h), (100, 60));
+        let (x0, y0, _) = caret_position(&TextParams { padding: 0.0, box_size: Some((80.0, 40.0)), ..params("I") }, 0).unwrap();
+        let (x1, y1, _) = caret_position(&boxed, 0).unwrap();
+        assert_eq!((x1, y1), (x0 + 10.0, y0 + 10.0), "the caret moves with the text");
+        assert_eq!(caret_index_at(&boxed, x1 + 1.0, y1 + 1.0), Some(0));
     }
 }

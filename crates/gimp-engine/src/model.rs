@@ -191,6 +191,9 @@ pub struct TextParams {
     pub letter_spacing: f32,
     /// 每行起頭的縮排(像素,`GimpText` 的 `indent`)。
     pub indent: f32,
+    /// 文字框內距(像素,四邊相同)。**本專案自己的擴充,GIMP 沒有**:圖層 = 文字範圍 + 兩邊內距,固定框則是整個框,文字區
+    /// 是框縮 2 倍內距。XCF 的 `gimp-text-layer` 沒有這個欄位,存檔時不寫,所以存成 XCF 再開會丟掉。
+    pub padding: f32,
     /// 固定文字框的寬與高(像素;`box-mode fixed`):文字依寬度折行,圖層就是這個大小。`None` = 動態(`box-mode dynamic`)。
     pub box_size: Option<(f32, f32)>,
     pub outline: TextOutline,
@@ -214,6 +217,7 @@ impl Default for TextParams {
             line_spacing: 0.0,
             letter_spacing: 0.0,
             indent: 0.0,
+            padding: 0.0,
             box_size: None,
             outline: TextOutline::default(),
             dpi: 72.0,
