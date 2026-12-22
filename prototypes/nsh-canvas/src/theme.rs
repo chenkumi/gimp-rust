@@ -1,10 +1,10 @@
 //! 設計變數:顏色與尺寸集中在這裡,版面程式碼不直接寫數值。
 //! 配色對應 `docs/ui-candidates/a-desktop.png`(炭黑底、電藍選取、直角)。
 
-/// 淺色主題:環境變數 `CANVAS_THEME=light`(預設深色)。啟動時決定一次,不支援執行中切換。
+/// 預設淺色;環境變數 `CANVAS_THEME=dark` 用深色。啟動時決定一次,不支援執行中切換。
 pub fn is_light() -> bool {
     static LIGHT: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
-    *LIGHT.get_or_init(|| std::env::var("CANVAS_THEME").is_ok_and(|v| v.eq_ignore_ascii_case("light")))
+    *LIGHT.get_or_init(|| !std::env::var("CANVAS_THEME").is_ok_and(|v| v.eq_ignore_ascii_case("dark")))
 }
 
 fn pick(dark: u32, light: u32) -> u32 {

@@ -5508,7 +5508,7 @@ fn native(registry: &mut Registry) {
 
 #[component]
 pub fn App() -> impl IntoElement {
-    // NSH's own parts (menus, pop-ups) follow the app's theme (`CANVAS_THEME=light`, see `theme::is_light`).
+    // NSH's own parts (menus, pop-ups) follow the app's theme (light by default, `CANVAS_THEME=dark`, see `theme::is_light`).
     set_color_scheme(if is_light() { nsh_core::platform::Appearance::Light } else { nsh_core::platform::Appearance::Dark });
     let scenario_mode = std::env::var_os("CANVAS_SCENARIO").is_some();
     let scenario: Rc<RefCell<Option<Scenario>>> = Rc::new(RefCell::new(scenario_mode.then(|| Scenario::new(&session()))));
