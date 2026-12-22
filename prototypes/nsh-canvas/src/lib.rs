@@ -1770,7 +1770,7 @@ fn option_widget(item: ReadSignal<app_core::OptionRow>, _index: ReadSignal<usize
         .flex_wrap()
         .gap(px(GAP))
         .child(when(move || matches!(item.get().value, OptionValue::Color(_)), move || color.clone()))
-        .child(radio_row().child(each(choices, |c: &(String, String, String, bool)| c.1.clone(), choice_button)))
+        .child(radio_row().max_w_full().child(each(choices, |c: &(String, String, String, bool)| c.1.clone(), choice_button)))
         .child(when(move || matches!(item.get().value, OptionValue::Bool(_)), move || toggle.clone()))
         .child(when(move || matches!(item.get().value, OptionValue::Text(_)), move || line.clone()))
         .child(when(move || matches!(item.get().value, OptionValue::Float { .. }), move || number.clone()))
