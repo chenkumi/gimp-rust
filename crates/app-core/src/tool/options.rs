@@ -20,6 +20,8 @@ pub enum OptionWidget {
     Choice(Vec<OptionChoice>),
     ColorPicker,
     ResourcePicker,
+    /// A line of text typed in (the custom dash pattern).
+    Text,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]

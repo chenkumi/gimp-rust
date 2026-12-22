@@ -98,7 +98,12 @@ pub enum TextDash {
     Stipples,
     DashDot,
     DashDotDot,
+    /// 用 `TextOutline::custom_dash` 的長度(GIMP 的自訂樣式)。
+    Custom,
 }
+
+/// 自訂虛線最多幾個長度。
+pub const MAX_CUSTOM_DASH: usize = 8;
 
 impl TextDash {
     /// 樣式的「線 / 空」長度(線寬的倍數),`gimp_dash_pattern_new_from_preset`。
@@ -114,6 +119,8 @@ impl TextDash {
             Self::Stipples => vec![0.5; 24],
             Self::DashDot => vec![7.0, 2.0, 1.0, 2.0],
             Self::DashDotDot => vec![7.0, 1.0, 1.0, 1.0, 1.0, 1.0],
+            // 自訂樣式的長度在 `TextOutline` 裡(`TextOutline::dash_pattern`)。
+            Self::Custom => vec![],
         }
     }
 }
@@ -134,6 +141,19 @@ pub struct TextOutline {
     pub dash: TextDash,
     /// `outline-dash-offset`:虛線樣式起點的位移(線寬的倍數)。
     pub dash_offset: f32,
+    /// `dash` 是 `Custom` 時的「線 / 空」長度(線寬的倍數),前 `custom_dash_len` 個有效。
+    pub custom_dash: [f32; MAX_CUSTOM_DASH],
+    pub custom_dash_len: u8,
+}
+
+impl TextOutline {
+    /// 目前虛線樣式的「線 / 空」長度。
+    pub fn dash_pattern(&self) -> Vec<f32> {
+        match self.dash {
+            TextDash::Custom => self.custom_dash[..(self.custom_dash_len as usize).min(MAX_CUSTOM_DASH)].to_vec(),
+            d => d.pattern(),
+        }
+    }
 }
 
 impl Default for TextOutline {
@@ -149,6 +169,8 @@ impl Default for TextOutline {
             cap: TextCap::Butt,
             dash: TextDash::Line,
             dash_offset: 0.0,
+            custom_dash: [0.0; MAX_CUSTOM_DASH],
+            custom_dash_len: 0,
         }
     }
 }

@@ -1412,6 +1412,34 @@ fn option_widget(item: ReadSignal<app_core::OptionRow>, _index: ReadSignal<usize
             }
         },
     ));
+    // A line of text typed in, applied as it changes.
+    let line = view()
+        .flex_row()
+        .items_center()
+        .gap(px(GAP))
+        .child(text(move || item.get().label).text_color(rgb(TEXT())))
+        .child(
+            nsh_core::element::input()
+                .label(move || item.get().label)
+                .value(move || match item.get().value {
+                    OptionValue::Text(t) => t,
+                    _ => String::new(),
+                })
+                .on_change(move |t: &str| {
+                    session().set_tool_option(&item.get_untracked().name, gimp_engine::Value::String(t.to_owned()));
+                    refresh_model();
+                })
+                .on_focus(|| global::<ChooserOpen>().set(ChooserOpen(true)))
+                .on_blur(|| global::<ChooserOpen>().set(ChooserOpen(false)))
+                .flex_1()
+                .h(px(FIELD_H))
+                .px_2()
+                .rounded(px(RADIUS))
+                .bg(rgb(BTN()))
+                .border_1()
+                .border_color(rgb(BORDER()))
+                .text_color(rgb(TEXT())),
+        );
     // A number is typed into an input (the value is clamped to the option's range, decimals are allowed).
     let number = view()
         .flex_row()
@@ -1523,6 +1551,7 @@ fn option_widget(item: ReadSignal<app_core::OptionRow>, _index: ReadSignal<usize
         .child(when(move || matches!(item.get().value, OptionValue::Color(_)), move || color.clone()))
         .child(radio_row().child(each(choices, |c: &(String, String, String, bool)| c.1.clone(), choice_button)))
         .child(when(move || matches!(item.get().value, OptionValue::Bool(_)), move || toggle.clone()))
+        .child(when(move || matches!(item.get().value, OptionValue::Text(_)), move || line.clone()))
         .child(when(move || matches!(item.get().value, OptionValue::Float { .. }), move || number.clone()))
 }
 
@@ -1672,30 +1701,53 @@ fn color_panel() -> impl IntoElement {
 }
 
 /// The Settings tab: the tool (and the others of its group), then its options one under the other.
-/// The Text tool's style buttons: bold, italic, underline, strike, the foreground colour and clear, on the characters selected
-/// on the canvas (Shift+arrows or a drag); without a selection, on the whole text (`app_core::text_markup`).
+/// The Text tool's style buttons: bold, italic, underline, strike, bigger, smaller, sub- and superscript, the foreground colour and
+/// clear. On the characters selected on the canvas (Shift+arrows or a drag); without a selection they set the style of the next
+/// typed characters, as GIMP's do. A button shows as on when the whole selection has the style (`app_core::text_markup`).
 fn text_style_row() -> impl IntoElement {
     use app_core::text_markup::StyleChange;
-    fn style(change: impl Fn() -> StyleChange + 'static) -> impl Fn() {
-        move || {
-            let Some(layer) = active_layer().filter(|l| l.text.is_some()) else { return };
-            let text = layer.text.as_ref().map(|t| t.text.clone()).unwrap_or_default();
-            let (lo, hi) = text_caret(layer.id, &text).range();
-            let n = text.chars().count();
-            let (lo, hi) = if lo == hi { (0, n) } else { (lo, hi) };
-            dispatch(Intent::StyleLayerText(lo, hi, change()));
-        }
+    // The selection `[from, to)` of the active text layer (`from == to`: none).
+    fn selection() -> Option<(usize, usize)> {
+        let layer = active_layer().filter(|l| l.text.is_some())?;
+        let text = layer.text.as_ref().map(|t| t.text.clone()).unwrap_or_default();
+        Some(text_caret(layer.id, &text).range())
+    }
+    fn button(label: &'static str, change: impl Fn() -> StyleChange + Clone + 'static) -> impl IntoElement {
+        let on = {
+            let change = change.clone();
+            move || selection().is_some_and(|(lo, hi)| session().text_style_active(lo, hi, change()))
+        };
+        chip(
+            move || label.into(),
+            on,
+            move || {
+                let Some((lo, hi)) = selection() else { return };
+                dispatch(if lo == hi { Intent::PendingTextStyle(change()) } else { Intent::StyleLayerText(lo, hi, change()) });
+            },
+        )
     }
     view()
         .flex_row()
         .flex_wrap()
         .gap(px(GAP))
-        .child(chip(|| "Bold".into(), || false, style(|| StyleChange::Bold)))
-        .child(chip(|| "Italic".into(), || false, style(|| StyleChange::Italic)))
-        .child(chip(|| "Underline".into(), || false, style(|| StyleChange::Underline)))
-        .child(chip(|| "Strike".into(), || false, style(|| StyleChange::Strike)))
-        .child(chip(|| "Foreground".into(), || false, style(|| StyleChange::Color(model().foreground))))
-        .child(chip(|| "Clear".into(), || false, style(|| StyleChange::Clear)))
+        .child(button("Bold", || StyleChange::Bold))
+        .child(button("Italic", || StyleChange::Italic))
+        .child(button("Underline", || StyleChange::Underline))
+        .child(button("Strike", || StyleChange::Strike))
+        .child(button("Bigger", || StyleChange::Bigger))
+        .child(button("Smaller", || StyleChange::Smaller))
+        .child(button("Subscript", || StyleChange::Subscript))
+        .child(button("Superscript", || StyleChange::Superscript))
+        .child(button("Foreground", || StyleChange::Color(model().foreground)))
+        .child(chip(
+            || "Clear".into(),
+            || false,
+            || {
+                if let Some((lo, hi)) = selection().filter(|(lo, hi)| lo != hi) {
+                    dispatch(Intent::StyleLayerText(lo, hi, StyleChange::Clear));
+                }
+            },
+        ))
 }
 
 fn settings_panel(labels: Rc<HashMap<String, String>>) -> impl IntoElement {

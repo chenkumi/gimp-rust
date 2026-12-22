@@ -15,9 +15,13 @@
 //! Pango 關連字,這裡同樣)。一個叢集的字形數等於字元數時各字用各自的前進量;連字(一個字形對多個字元)畫在第一個字元上,
 //! 其餘字元不畫、前進量 0;其他情況(組合記號等)退回每字元一個字形。
 //!
-//! 未對齊:字形的位移(`x_offset` / `y_offset`,組合記號靠它定位)沒用、雙向文字與阿拉伯文等需要重排的文字(一律由左到右)與直排、微調(hinting);Pango 的
+//! 雙向文字:每段依 UAX #9(`unicode-bidi`,基準方向由左到右)分層級,奇數層級的字用由右到左塑形,每一行再依 L1 / L2 排成畫面順序;
+//! 字形仍是每個字元一個(邏輯順序),插入點與選取靠字形的層級找左右邊緣。
+//!
+//! 未對齊:基準方向固定由左到右(沒有 `base-direction` / 自動偵測、右對齊的預設)、雙向的括號配對(UAX #9 的 BD16 / N0 由函式庫處理,沒另外驗證)、
+//! 阿拉伯文的字形選擇沒目視驗證、直排、微調(hinting);Pango 的
 //! 其他標記(`tt`、`span` 的字型家族、背景色、透明度、字距等)當作沒有;斷行規則只是 UAX #14 的近似(不處理禁則);
-//! 外框的自訂虛線與圖樣填色不畫(虛線只有 GIMP 的預設樣式,原樣留在 `extra`);虛線從各輪廓的第一個點起算,GIMP 是從 cairo 路徑的起點,字形輪廓的起點與字型引擎有關,所以樣式的相位可能和 GIMP 不同;底線與刪除線一律用文字顏色;
+//! 外框的圖樣填色不畫;虛線的自訂樣式最多 8 個長度,更長的原樣留在 `extra`;虛線從各輪廓的第一個點起算,GIMP 是從 cairo 路徑的起點,字形輪廓的起點與字型引擎有關,所以樣式的相位可能和 GIMP 不同;底線與刪除線一律用文字顏色;
 //! 對齊與外框的位置沒有逐像素對照過 Pango;字型找不到時換成系統的 sans-serif,再不行就報錯。
 //! 改了文字圖層的像素(畫筆、濾鏡等)之後,圖層仍標著文字;下一次 `SetText` 會把像素重畫掉。
 //! XCF:文字參數存成 GIMP 的 `gimp-text-layer` parasite(格式與未保留的部分見 `gimptext.rs`),GIMP 開啟後仍可編輯;
@@ -424,6 +428,7 @@ fn with_params_fonts<R>(params: &TextParams, chars: &[(char, Style)], f: &mut dy
 
 // ───────────────────────────── 排版 ─────────────────────────────
 
+#[derive(Clone, Copy)]
 struct Glyph {
     /// 在 `text` 裡的字元序號(換行也算一個)。
     index: usize,
@@ -436,6 +441,10 @@ struct Glyph {
     space: bool,
     /// 連字裡第一個字元以外的字元:不畫。
     hidden: bool,
+    /// 塑形給的字形位移(組合記號靠它定位),向右、向上為正。
+    off: (f32, f32),
+    /// 雙向文字的嵌入層級(偶數由左到右,奇數由右到左)。
+    level: u8,
 }
 
 struct Line {
@@ -466,8 +475,53 @@ fn break_after(c: char) -> bool {
     c == ' ' || c == '\t' || c == '-' || ('\u{2E80}'..='\u{9FFF}').contains(&c) || ('\u{AC00}'..='\u{D7AF}').contains(&c) || ('\u{F900}'..='\u{FAFF}').contains(&c) || ('\u{FF00}'..='\u{FFEF}').contains(&c)
 }
 
-/// 一段文字的字形:同字型同字級的連續字元一起塑形(見檔頭「塑形」);塑形失敗的字元退回查字元表。
-fn shape_paragraph(fonts: &[Option<FontRef<'_>>], params: &TextParams, para: &[(char, Style)], para_first: usize, face_of: &dyn Fn(&Style) -> usize) -> Vec<Glyph> {
+/// 一行的字形(邏輯順序)依 UAX #9 的 L1、L2 排成由左到右的畫面順序:行尾的空白回到基準層級,再由最高層級往下,
+/// 每遇到連續一段不低於該層級的字形就反轉。
+fn visual_order(line: &[Glyph]) -> Vec<Glyph> {
+    let mut v: Vec<Glyph> = line.to_vec();
+    if v.iter().all(|g| g.level == 0) {
+        return v;
+    }
+    for g in v.iter_mut().rev().take_while(|g| g.space) {
+        g.level = 0;
+    }
+    let (max, min_odd) = (v.iter().map(|g| g.level).max().unwrap_or(0), v.iter().map(|g| g.level).filter(|l| l % 2 == 1).min().unwrap_or(1));
+    for lvl in (min_odd..=max).rev() {
+        let mut i = 0;
+        while i < v.len() {
+            if v[i].level >= lvl {
+                let mut j = i;
+                while j < v.len() && v[j].level >= lvl {
+                    j += 1;
+                }
+                v[i..j].reverse();
+                i = j;
+            } else {
+                i += 1;
+            }
+        }
+    }
+    v
+}
+
+/// 一段文字每個字元的雙向層級(UAX #9,基準方向由左到右,同 GIMP 預設);沒有由右到左的字元時全是 0。
+fn bidi_levels(para: &[(char, Style)]) -> Vec<u8> {
+    if !para.iter().any(|(c, _)| *c >= '\u{0590}' && matches!(unicode_bidi::bidi_class(*c), unicode_bidi::BidiClass::R | unicode_bidi::BidiClass::AL | unicode_bidi::BidiClass::AN)) {
+        return vec![0; para.len()];
+    }
+    let text: String = para.iter().map(|(c, _)| *c).collect();
+    let info = unicode_bidi::BidiInfo::new(&text, Some(unicode_bidi::Level::ltr()));
+    let mut out = Vec::with_capacity(para.len());
+    let mut at = 0;
+    for (c, _) in para {
+        out.push(info.levels.get(at).map_or(0, |l| l.number()));
+        at += c.len_utf8();
+    }
+    out
+}
+
+/// 一段文字的字形(邏輯順序,每個字元一個):同字型、同字級、同方向的連續字元一起塑形(見檔頭「塑形」);塑形失敗的字元退回查字元表。
+fn shape_paragraph(fonts: &[Option<FontRef<'_>>], params: &TextParams, para: &[(char, Style)], levels: &[u8], para_first: usize, face_of: &dyn Fn(&Style) -> usize) -> Vec<Glyph> {
     let font = |i: usize| fonts[i].as_ref().expect("the regular face is always loaded");
     let single = |k: usize| {
         let (ch, style) = &para[k];
@@ -475,16 +529,17 @@ fn shape_paragraph(fonts: &[Option<FontRef<'_>>], params: &TextParams, para: &[(
         let f = font(face);
         let gid = f.charmap().map(*ch).unwrap_or_default();
         let adv = if *ch == '\r' { 0.0 } else { f.glyph_metrics(FontSize::new(style.size), LocationRef::default()).advance_width(gid).unwrap_or(0.0) + params.letter_spacing };
-        Glyph { index: para_first + k, gid, style: *style, face, x: 0.0, adv, space: *ch == ' ' || *ch == '\t', hidden: false }
+        Glyph { index: para_first + k, gid, style: *style, face, x: 0.0, adv, space: *ch == ' ' || *ch == '\t', hidden: false, off: (0.0, 0.0), level: levels[k] }
     };
     let mut out: Vec<Glyph> = Vec::with_capacity(para.len());
     let mut start = 0;
     while start < para.len() {
-        let (face, size) = (face_of(&para[start].1), para[start].1.size);
+        let (face, size, level) = (face_of(&para[start].1), para[start].1.size, levels[start]);
         let mut end = start + 1;
-        while end < para.len() && face_of(&para[end].1) == face && para[end].1.size == size {
+        while end < para.len() && face_of(&para[end].1) == face && para[end].1.size == size && levels[end] % 2 == level % 2 {
             end += 1;
         }
+        let rtl = level % 2 == 1;
         let run = &para[start..end];
         let f = font(face);
         let text: String = run.iter().map(|(c, _)| *c).collect();
@@ -495,9 +550,8 @@ fn shape_paragraph(fonts: &[Option<FontRef<'_>>], params: &TextParams, para: &[(
         let shaper = data.shaper(f).build();
         let mut buf = harfrust::UnicodeBuffer::new();
         buf.push_str(&text);
-        buf.set_direction(harfrust::Direction::LeftToRight);
         buf.guess_segment_properties();
-        buf.set_direction(harfrust::Direction::LeftToRight);
+        buf.set_direction(if rtl { harfrust::Direction::RightToLeft } else { harfrust::Direction::LeftToRight });
         let features: Vec<harfrust::Feature> = if params.letter_spacing != 0.0 {
             [b"liga", b"clig"].iter().map(|t| harfrust::Feature::new(harfrust::Tag::new(t), 0, ..)).collect()
         } else {
@@ -506,6 +560,12 @@ fn shape_paragraph(fonts: &[Option<FontRef<'_>>], params: &TextParams, para: &[(
         let shaped = shaper.shape(buf, harfrust::ShapeOptions::new().features(&features));
         let (infos, pos) = (shaped.glyph_infos(), shaped.glyph_positions());
         let scale = size / upem;
+        // 叢集的邊界(由小到大):由右到左時字形的順序是反的,字元範圍要靠邊界找。
+        let mut bounds: Vec<usize> = infos.iter().map(|g| g.cluster as usize).collect();
+        bounds.sort_unstable();
+        bounds.dedup();
+        // 這一段的字形,以第一個字元排序後接到 `out`(邏輯順序)。
+        let mut groups: Vec<(usize, Vec<Glyph>)> = Vec::new();
         let mut i = 0;
         while i < infos.len() {
             let cluster = infos[i].cluster as usize;
@@ -514,21 +574,23 @@ fn shape_paragraph(fonts: &[Option<FontRef<'_>>], params: &TextParams, para: &[(
                 j += 1;
             }
             let first = offsets.partition_point(|&o| o < cluster);
-            // 這個叢集涵蓋的字元:到下一個叢集(沒有就到結尾)之前。
-            let next = infos.get(j).map_or(text.len(), |n| n.cluster as usize);
+            // 這個叢集涵蓋的字元:到下一個更大的叢集(沒有就到結尾)之前。
+            let next = bounds.iter().find(|&&b| b > cluster).copied().unwrap_or(text.len());
             let last = offsets.partition_point(|&o| o < next);
             let (chars, glyphs) = (last - first, j - i);
-            let fallback = |out: &mut Vec<Glyph>| (first..last).for_each(|k| out.push(single(start + k)));
             if offsets.get(first) != Some(&cluster) || chars == 0 {
                 i = j;
                 continue;
             }
+            let mut g: Vec<Glyph> = Vec::with_capacity(chars);
             if glyphs == chars {
+                // RTL 時同一叢集內的字形是反的:第 n 個字元對應倒數第 n 個字形。
                 for n in 0..chars {
                     let k = start + first + n;
+                    let at = if rtl { i + chars - 1 - n } else { i + n };
                     let (ch, style) = &para[k];
-                    let adv = if *ch == '\r' { 0.0 } else { pos[i + n].x_advance as f32 * scale + params.letter_spacing };
-                    out.push(Glyph { index: para_first + k, gid: skrifa::GlyphId::new(infos[i + n].glyph_id), style: *style, face, x: 0.0, adv, space: *ch == ' ' || *ch == '\t', hidden: false });
+                    let adv = if *ch == '\r' { 0.0 } else { pos[at].x_advance as f32 * scale + params.letter_spacing };
+                    g.push(Glyph { index: para_first + k, gid: skrifa::GlyphId::new(infos[at].glyph_id), style: *style, face, x: 0.0, adv, space: *ch == ' ' || *ch == '\t', hidden: false, off: (pos[at].x_offset as f32 * scale, pos[at].y_offset as f32 * scale), level: levels[k] });
                 }
             } else if glyphs == 1 {
                 // 連字:第一個字元畫整個字形,其餘不畫。
@@ -536,13 +598,16 @@ fn shape_paragraph(fonts: &[Option<FontRef<'_>>], params: &TextParams, para: &[(
                 for n in 0..chars {
                     let k = start + first + n;
                     let (ch, style) = &para[k];
-                    out.push(Glyph { index: para_first + k, gid: skrifa::GlyphId::new(infos[i].glyph_id), style: *style, face, x: 0.0, adv: if n == 0 { adv } else { 0.0 }, space: *ch == ' ' || *ch == '\t', hidden: n > 0 });
+                    g.push(Glyph { index: para_first + k, gid: skrifa::GlyphId::new(infos[i].glyph_id), style: *style, face, x: 0.0, adv: if n == 0 { adv } else { 0.0 }, space: *ch == ' ' || *ch == '\t', hidden: n > 0, off: (0.0, 0.0), level: levels[k] });
                 }
             } else {
-                fallback(&mut out);
+                g.extend((first..last).map(|k| single(start + k)));
             }
+            groups.push((first, g));
             i = j;
         }
+        groups.sort_by_key(|(first, _)| *first);
+        out.extend(groups.into_iter().flat_map(|(_, g)| g));
         start = end;
     }
     out
@@ -562,7 +627,8 @@ fn layout(fonts: &[Option<FontRef<'_>>], params: &TextParams, chars: &[(char, St
     for para in chars.split(|(c, _)| *c == '\n') {
         let n = para.len();
         // 每個字元的字形與前進量。
-        let glyphs = shape_paragraph(fonts, params, para, para_first, &face_of);
+        let levels = bidi_levels(para);
+        let glyphs = shape_paragraph(fonts, params, para, &levels, para_first, &face_of);
         let mut start = 0usize;
         let mut first_line = true;
         loop {
@@ -593,8 +659,8 @@ fn layout(fonts: &[Option<FontRef<'_>>], params: &TextParams, chars: &[(char, St
             let wrapped = end < n;
             let mut line_glyphs: Vec<Glyph> = Vec::with_capacity(end - start);
             let mut pen = x0;
-            for g in &glyphs[start..end] {
-                line_glyphs.push(Glyph { x: pen, ..*g });
+            for g in visual_order(&glyphs[start..end]) {
+                line_glyphs.push(Glyph { x: pen, ..g });
                 pen += g.adv;
             }
             let trailing: f32 = line_glyphs.iter().rev().take_while(|g| g.space).map(|g| g.adv).sum();
@@ -707,7 +773,7 @@ fn add_polygon(acc: &mut Accum, mut p: Vec<(f32, f32)>) {
 fn stroke_accum(w: usize, h: usize, contours: &Contours, o: &TextOutline) -> Accum {
     let mut acc = Accum::new(w, h);
     let unit = o.width.max(1.0);
-    let pattern: Vec<f32> = o.dash.pattern().iter().map(|d| d * unit).collect();
+    let pattern: Vec<f32> = o.dash_pattern().iter().map(|d| d * unit).collect();
     for c in contours {
         // 去掉重複點。
         let mut pts: Vec<(f32, f32)> = Vec::with_capacity(c.len());
@@ -889,7 +955,7 @@ pub fn render(params: &TextParams) -> Result<Rendered> {
                         groups.len() - 1
                     }
                 };
-                let origin = (lay.border + l.dx + g.x, baseline - g.style.rise);
+                let origin = (lay.border + l.dx + g.x + g.off.0, baseline - g.style.rise - g.off.1);
                 if let Some(outline) = font.outline_glyphs().get(g.gid).filter(|_| !g.hidden) {
                     let mut pen = Pen { out: &mut groups[at].2, origin, start: (0.0, 0.0), at: (0.0, 0.0) };
                     // 輪廓以像素大小取得(skrifa 已縮放)。
@@ -958,9 +1024,11 @@ pub fn render(params: &TextParams) -> Result<Rendered> {
 
 /// 這一行裡第 `index` 個字元前面的 x(不含外框位移)。
 fn line_x(l: &Line, index: usize) -> f32 {
+    // 由右到左的字元,它「前面」(邏輯上)是畫面上的右邊緣;行尾是邏輯上最後一個字元的後面。
+    let edge = |g: &Glyph, after: bool| l.dx + g.x + if (g.level % 2 == 1) == after { 0.0 } else { g.adv };
     match l.glyphs.iter().find(|g| g.index == index) {
-        Some(g) => l.dx + g.x,
-        None => l.dx + l.glyphs.last().map_or(l.width, |g| g.x + g.adv),
+        Some(g) => edge(g, false),
+        None => l.glyphs.iter().max_by_key(|g| g.index).map_or(l.dx + l.width, |g| edge(g, true)),
     }
 }
 
@@ -1329,5 +1397,33 @@ mod shaping_tests {
         let spaced = TextParams { letter_spacing: 0.001, ..lig.clone() };
         assert!(x_at(&spaced, 2) - x_at(&spaced, 1) > 1.0, "the second character has its own advance");
         assert!(x_at(&lig, 2) - x_at(&lig, 1) < 1e-3, "the ligature leaves nothing for the second character");
+    }
+
+    #[test]
+    fn a_hebrew_run_is_laid_out_right_to_left_inside_left_to_right_text() {
+        if find_face("Arial").is_none() {
+            return;
+        }
+        // a0 b1 c2 ␠3 א4 ב5 ג6 ␠7 d8 e9 f10
+        let p = with_font("Arial", "abc \u{5d0}\u{5d1}\u{5d2} def");
+        let x: Vec<f32> = (0..=11).map(|i| x_at(&p, i)).collect();
+        // 左到右的部分照順序。
+        assert!(x[0] < x[1] && x[1] < x[2] && x[2] < x[3] && x[3] < x[4]);
+        // 希伯來字:第一個字元的「前面」在這一段的右邊緣,之後一路往左,都在前一個空白的右邊。
+        assert!(x[4] > x[5] && x[5] > x[6] && x[6] > x[3], "{x:?}");
+        // 後面的空白(邏輯上在 ג 之後)畫在這一段的右邊,所以它的「前面」與第一個希伯來字元的「前面」同一點。
+        assert!((x[7] - x[4]).abs() < 1e-3, "{x:?}");
+        assert!(x[8] > x[7] && x[8] < x[9] && x[9] < x[10]);
+    }
+
+    #[test]
+    fn a_combining_mark_is_placed_by_its_offset_not_by_its_own_advance() {
+        if find_face("Arial").is_none() {
+            return;
+        }
+        // e + U+0301:不論合成成一個字形或兩個字形,整體寬度不大於 e 加上一個全寬字元。
+        let plain = x_at(&with_font("Arial", "e"), 1);
+        let marked = x_at(&with_font("Arial", "e\u{301}"), 2);
+        assert!(marked < plain * 1.5, "the mark has no advance of its own: {marked} vs {plain}");
     }
 }

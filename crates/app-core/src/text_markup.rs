@@ -4,8 +4,8 @@
 //! 樣式用 `<b> <i> <u> <s>` 與 `<span foreground="#rrggbb">`。新打的字沿用插入點前一個字元的樣式
 //! (GtkTextBuffer 的行為,在開頭時用後一個)。
 //!
-//! 未對齊:前端的按鈕作用在畫布上選取的字元,沒有選取時作用在整段文字(GIMP 是改下一個字的樣式);只認得上面這幾種;檔案裡有別的標籤或屬性(字級、`rise`、粗細數值等)的標記讀不進來,
-//! `parse` 回傳 `None`,此時不能改樣式,打字時標記原樣留著(引擎會視為過期而不畫);沒有字級與字距(kerning)的樣式、
+//! 未對齊:只認得上面這幾種加 `<big> <small> <sub> <sup>`;檔案裡有別的標籤或屬性(`span` 的字級、`rise`、粗細數值等)的標記讀不進來,
+//! `parse` 回傳 `None`,此時不能改樣式,打字時標記原樣留著(引擎會視為過期而不畫);沒有任意字級(只有大一級 / 小一級)與字距的樣式、
 //! 沒有 `GimpTextStyleEditor` 的「清除樣式」以外的重設。
 
 /// 一個字元的樣式。
@@ -16,6 +16,10 @@ pub struct Span {
     pub underline: bool,
     pub strike: bool,
     pub color: Option<[u8; 3]>,
+    /// `<big>` 的層數減 `<small>` 的層數(每層一級,1.2 倍)。
+    pub size: i8,
+    /// -1 = `<sub>`,1 = `<sup>`。
+    pub script: i8,
 }
 
 /// 對選取範圍做的樣式變更。
@@ -25,6 +29,10 @@ pub enum StyleChange {
     Italic,
     Underline,
     Strike,
+    Bigger,
+    Smaller,
+    Subscript,
+    Superscript,
     Color([u8; 3]),
     /// 清除範圍內所有樣式。
     Clear,
@@ -63,6 +71,10 @@ pub fn parse(markup: &str, text: &str) -> Option<Vec<Span>> {
                     "i" => s.italic = true,
                     "u" => s.underline = true,
                     "s" => s.strike = true,
+                    "big" => s.size = s.size.saturating_add(1),
+                    "small" => s.size = s.size.saturating_sub(1),
+                    "sub" => s.script = -1,
+                    "sup" => s.script = 1,
                     "span" => {
                         // 只認得一個 `foreground="#rrggbb"`。
                         let attrs = tag["span".len()..].trim();
@@ -108,10 +120,13 @@ pub fn to_markup(text: &str, spans: &[Span]) -> Option<String> {
         while j < chars.len() && spans[j] == s {
             j += 1;
         }
+        let level = if s.size >= 0 { "big" } else { "small" };
         let tags: Vec<(&str, String)> = [(s.bold, "b"), (s.italic, "i"), (s.underline, "u"), (s.strike, "s")]
             .into_iter()
             .filter(|(on, _)| *on)
             .map(|(_, t)| (t, t.to_owned()))
+            .chain((0..s.size.unsigned_abs()).map(|_| (level, level.to_owned())))
+            .chain((s.script != 0).then(|| if s.script < 0 { ("sub", "sub".to_owned()) } else { ("sup", "sup".to_owned()) }))
             .chain(s.color.map(|[r, g, b]| ("span", format!("span foreground=\"#{r:02x}{g:02x}{b:02x}\""))))
             .collect();
         for (_, open) in &tags {
@@ -170,10 +185,50 @@ pub fn apply(text: &str, markup: Option<&str>, lo: usize, hi: usize, change: Sty
         StyleChange::Italic => toggle(range, |s| s.italic, |s, v| s.italic = v),
         StyleChange::Underline => toggle(range, |s| s.underline, |s, v| s.underline = v),
         StyleChange::Strike => toggle(range, |s| s.strike, |s, v| s.strike = v),
+        StyleChange::Bigger => range.iter_mut().for_each(|s| s.size = s.size.saturating_add(1)),
+        StyleChange::Smaller => range.iter_mut().for_each(|s| s.size = s.size.saturating_sub(1)),
+        StyleChange::Subscript => toggle(range, |s| s.script < 0, |s, v| s.script = if v { -1 } else { 0 }),
+        StyleChange::Superscript => toggle(range, |s| s.script > 0, |s, v| s.script = if v { 1 } else { 0 }),
         StyleChange::Color(c) => range.iter_mut().for_each(|s| s.color = Some(c)),
         StyleChange::Clear => range.iter_mut().for_each(|s| *s = Span::default()),
     }
     Some(to_markup(text, &spans))
+}
+
+/// 文字從 `old` 改成 `new` 時改動的範圍:新文字裡插入的是 `[lo, lo + inserted)`(去掉共同的前後綴)。
+pub fn inserted_range(old: &str, new: &str) -> (usize, usize) {
+    let (a, b): (Vec<char>, Vec<char>) = (old.chars().collect(), new.chars().collect());
+    let prefix = a.iter().zip(&b).take_while(|(x, y)| x == y).count();
+    let suffix = a[prefix..].iter().rev().zip(b[prefix..].iter().rev()).take_while(|(x, y)| x == y).count();
+    (prefix, b.len() - suffix - prefix)
+}
+
+/// `[lo, hi)` 的每個字元是不是都有 `change` 的樣式(按鈕的選取狀態);範圍是空的或標記讀不進來是 `false`。
+pub fn has_style(text: &str, markup: Option<&str>, lo: usize, hi: usize, change: StyleChange) -> bool {
+    let n = text.chars().count();
+    let (lo, hi) = (lo.min(n), hi.min(n));
+    if lo >= hi {
+        return false;
+    }
+    let spans = match markup {
+        Some(m) => match parse(m, text) {
+            Some(s) => s,
+            None => return false,
+        },
+        None => vec![Span::default(); n],
+    };
+    spans[lo..hi].iter().all(|s| match change {
+        StyleChange::Bold => s.bold,
+        StyleChange::Italic => s.italic,
+        StyleChange::Underline => s.underline,
+        StyleChange::Strike => s.strike,
+        StyleChange::Subscript => s.script < 0,
+        StyleChange::Superscript => s.script > 0,
+        StyleChange::Bigger => s.size > 0,
+        StyleChange::Smaller => s.size < 0,
+        StyleChange::Color(c) => s.color == Some(c),
+        StyleChange::Clear => *s == Span::default(),
+    })
 }
 
 #[cfg(test)]
@@ -219,8 +274,27 @@ mod tests {
     }
 
     #[test]
+    fn sizes_and_scripts_nest_and_come_back() {
+        let m = apply("abc", None, 0, 2, StyleChange::Bigger).unwrap().unwrap();
+        let m = apply("abc", Some(&m), 0, 1, StyleChange::Bigger).unwrap().unwrap();
+        assert_eq!(m, "<markup><big><big>a</big></big><big>b</big>c</markup>");
+        assert!(parse(&m, "abc").unwrap()[0].size == 2);
+        let m = apply("abc", Some(&m), 2, 3, StyleChange::Superscript).unwrap().unwrap();
+        assert!(m.ends_with("<sup>c</sup></markup>"), "{m}");
+        assert!(has_style("abc", Some(&m), 2, 3, StyleChange::Superscript) && !has_style("abc", Some(&m), 1, 3, StyleChange::Superscript));
+        let m = apply("abc", Some(&m), 0, 3, StyleChange::Smaller).unwrap().unwrap();
+        assert!(parse(&m, "abc").unwrap().iter().map(|s| s.size).eq([1, 0, -1]));
+    }
+
+    #[test]
+    fn the_inserted_range_is_what_the_edit_added() {
+        assert_eq!(inserted_range("abcd", "abXYcd"), (2, 2));
+        assert_eq!(inserted_range("abcd", "abd"), (2, 0));
+    }
+
+    #[test]
     fn markup_with_other_tags_cannot_be_edited_and_stays_as_it_is() {
-        let m = "<markup>a<big>b</big></markup>";
+        let m = "<markup>a<span size=\"large\">b</span></markup>";
         assert_eq!(parse(m, "ab"), None);
         assert_eq!(apply("ab", Some(m), 0, 1, StyleChange::Bold), None);
         assert_eq!(after_edit("ab", Some(m), "abc").as_deref(), Some(m));

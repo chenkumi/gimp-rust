@@ -164,7 +164,7 @@ pub(crate) fn to_config(t: &TextParams) -> String {
         s.push_str(&format!("(outline-cap-style {})\n", if o.cap == TextCap::Round { "round" } else { "square" }));
     }
     if o.dash != d.dash {
-        let p = o.dash.pattern();
+        let p = o.dash_pattern();
         s.push_str(&format!("(outline-dash-info {}{})\n", p.len(), p.iter().map(|v| format!(" {}", *v as f64)).collect::<String>()));
     }
     if o.dash_offset != d.dash_offset {
@@ -392,6 +392,12 @@ pub(crate) fn from_config(data: &[u8], dpi_y: f32) -> Option<TextParams> {
                     Some((_, p)) if p.is_empty() => {}
                     Some((_, p)) => match all.into_iter().find(|d| d.pattern() == p) {
                         Some(d) => t.outline.dash = d,
+                        // 不是預設樣式:最多 8 個長度的當自訂樣式,多的原樣留著。
+                        None if p.len() <= gimp_engine::MAX_CUSTOM_DASH => {
+                            t.outline.dash = TextDash::Custom;
+                            t.outline.custom_dash[..p.len()].copy_from_slice(p);
+                            t.outline.custom_dash_len = p.len() as u8;
+                        }
                         None => keep(&mut t.extra, items),
                     },
                     None => {}
@@ -529,10 +535,13 @@ mod tests {
         assert!(s.contains("(outline-dash-info 4 7 2 1 2)"), "{s}");
         let back = from_config(s.as_bytes(), 72.0).unwrap();
         assert_eq!((back.outline.cap, back.outline.dash, back.outline.dash_offset), (TextCap::Round, TextDash::DashDot, 1.5));
-        // 不是預設樣式的圖樣引擎不認得,原樣留在 `extra`。
-        let custom = from_config(b"(text \"a\")\n(outline-dash-info 2 5.0 5.0)\n", 72.0).unwrap();
-        assert_eq!(custom.outline.dash, TextDash::Line);
-        assert!(custom.extra.contains("outline-dash-info"));
+        // 自訂樣式(最多 8 個長度)讀得進來也寫得回去;更長的原樣留在 `extra`。
+        let custom = from_config(b"(text \"a\")\n(outline-dash-info 3 5.0 2.5 1.0)\n", 72.0).unwrap();
+        assert_eq!((custom.outline.dash, custom.outline.dash_pattern()), (TextDash::Custom, vec![5.0, 2.5, 1.0]));
+        assert!(to_config(&custom).contains("(outline-dash-info 3 5 2.5 1)"));
+        let long = from_config(b"(text \"a\")\n(outline-dash-info 10 1 1 1 1 1 1 1 1 1 2)\n", 72.0).unwrap();
+        assert_eq!(long.outline.dash, TextDash::Line);
+        assert!(long.extra.contains("outline-dash-info"));
     }
 
     #[test]

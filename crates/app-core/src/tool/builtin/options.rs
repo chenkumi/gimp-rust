@@ -161,9 +161,10 @@ pub fn text_options() -> Vec<ToolOptionSpec> {
             ParamType::String,
             Value::String("line".into()),
             None,
-            choice(&[("line", "Line"), ("long-dash", "Long dashes"), ("medium-dash", "Medium dashes"), ("short-dash", "Short dashes"), ("sparse-dots", "Sparse dots"), ("normal-dots", "Normal dots"), ("dense-dots", "Dense dots"), ("stipples", "Stipples"), ("dash-dot", "Dash, dot"), ("dash-dot-dot", "Dash, dot, dot")]),
+            choice(&[("line", "Line"), ("long-dash", "Long dashes"), ("medium-dash", "Medium dashes"), ("short-dash", "Short dashes"), ("sparse-dots", "Sparse dots"), ("normal-dots", "Normal dots"), ("dense-dots", "Dense dots"), ("stipples", "Stipples"), ("dash-dot", "Dash, dot"), ("dash-dot-dot", "Dash, dot, dot"), ("custom", "Custom")]),
             "Outline",
         ),
+        shown_when(spec("outline-dash-pattern", "Dash pattern", ParamType::String, Value::String("7 2 1 2".into()), None, OptionWidget::Text, "Outline"), [("outline-dash-preset", vec![Value::String("custom".into())])]),
         spec("outline-dash-offset", "Dash offset", ParamType::Float, Value::Float(0.0), Some((0.0, 20.0)), OptionWidget::Slider, "Outline"),
     ]
 }

@@ -128,6 +128,7 @@ pub enum OptionValue {
     Bool(bool),
     Float { value: f64, min: f64, max: f64 },
     Color(gimp_engine::Rgba),
+    Text(String),
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -451,6 +452,8 @@ pub enum Intent {
     SetLayerText(String),
     /// Style the characters `[from, to)` of the active text layer (bold, italic, underline, strike, colour; `text_markup`).
     StyleLayerText(usize, usize, text_markup::StyleChange),
+    /// The same without a selection: the style the next typed characters take.
+    PendingTextStyle(text_markup::StyleChange),
     /// Edit > Fill with Pattern: the selection (the whole layer without one) of the active layer.
     FillWithPattern,
     /// Select > From Path (replace) and the Paths panel's Path to Selection (with the operation).
@@ -563,6 +566,7 @@ impl Intent {
             Intent::SelectFont(_) => "select-font",
             Intent::SetLayerText(_) => "set-layer-text",
             Intent::StyleLayerText(..) => "style-layer-text",
+            Intent::PendingTextStyle(_) => "pending-text-style",
             Intent::FillWithPattern => "fill-with-pattern",
             Intent::PathToSelection(..) => "path-to-selection",
             Intent::SelectPath(_) => "select-path",
@@ -752,6 +756,8 @@ struct Shared {
     selection_unannounced: std::sync::atomic::AtomicBool,
     /// The text layer whose font, size and so on the Text tool options last took over.
     text_loaded: Mutex<Option<gimp_engine::LayerId>>,
+    /// 沒有選取時按下的樣式:套用在下一次打進去的字(`text_markup`)。
+    pending_text_style: Mutex<Vec<text_markup::StyleChange>>,
     /// The tool framework: the active tool, the document executor and the tool options. Lock order: `host` before
     /// `model`.
     host: Mutex<tool::ToolHost>,
@@ -971,6 +977,7 @@ impl Session {
             region_job: Default::default(),
             selection_unannounced: std::sync::atomic::AtomicBool::new(false),
             text_loaded: Mutex::new(None),
+            pending_text_style: Mutex::new(Vec::new()),
             host: Mutex::new(host),
             before_eraser: Mutex::new(None),
         }));
@@ -1301,11 +1308,14 @@ impl Session {
                                     _ => return None,
                                 },
                                 gimp_engine::extension::ParamType::String => {
-                                    let tool::OptionWidget::Choice(choices) = &sp.widget else { return None };
                                     let text = |v: &Value| match v {
                                         Value::String(s) => Some(s.clone()),
                                         _ => None,
                                     };
+                                    if matches!(sp.widget, tool::OptionWidget::Text) {
+                                        return Some(OptionRow { name: p.name.clone(), label: p.label.clone(), value: OptionValue::Text(vals.get(&p.name).and_then(text)?) });
+                                    }
+                                    let tool::OptionWidget::Choice(choices) = &sp.widget else { return None };
                                     let current = vals.get(&p.name).and_then(text)?;
                                     let choices = choices.iter().filter_map(|c| Some((text(&c.value)?, c.label.clone()))).collect();
                                     OptionValue::Choice { current, choices }
@@ -1688,6 +1698,17 @@ impl Session {
         let m = self.model();
         let l = m.layers.iter().find(|l| l.active && l.text.is_some())?;
         gimp_engine_mem::text_caret_vertical(l.text.as_ref()?, index, down)
+    }
+
+    /// Whether the style button for `change` shows as on: the characters `[from, to)` all have it, or without a selection the
+    /// next typed characters will.
+    pub fn text_style_active(&self, from: usize, to: usize, change: text_markup::StyleChange) -> bool {
+        if from == to {
+            return self.0.pending_text_style.lock().unwrap().contains(&change);
+        }
+        let m = self.model();
+        let Some(t) = m.layers.iter().find(|l| l.active).and_then(|l| l.text.as_ref()) else { return false };
+        text_markup::has_style(&t.text, t.markup.as_deref(), from, to, change)
     }
 
     /// The Text tool's options and the active font style the active text layer (GIMP: the options are the layer's
@@ -2243,7 +2264,16 @@ impl Session {
                 let Some(base) = m.layers.iter().find(|l| l.active).and_then(|l| l.text.clone()) else { return };
                 if base.text != text {
                     // The characters typed or kept take their styles along (see `text_markup`).
-                    let markup = text_markup::after_edit(&base.text, base.markup.as_deref(), &text);
+                    let mut markup = text_markup::after_edit(&base.text, base.markup.as_deref(), &text);
+                    let pending = std::mem::take(&mut *self.0.pending_text_style.lock().unwrap());
+                    let (lo, inserted) = text_markup::inserted_range(&base.text, &text);
+                    if inserted > 0 {
+                        for change in pending {
+                            if let Some(m) = text_markup::apply(&text, markup.as_deref(), lo, lo + inserted, change) {
+                                markup = m;
+                            }
+                        }
+                    }
                     self.set_text(TextParams { text, markup, ..(*base).clone() });
                 }
             }
@@ -2251,6 +2281,19 @@ impl Session {
                 let Some(base) = m.layers.iter().find(|l| l.active).and_then(|l| l.text.clone()) else { return };
                 if let Some(markup) = text_markup::apply(&base.text, base.markup.as_deref(), from, to, change) {
                     self.set_text(TextParams { markup, ..(*base).clone() });
+                }
+            }
+            Intent::PendingTextStyle(change) => {
+                use text_markup::StyleChange as C;
+                let mut p = self.0.pending_text_style.lock().unwrap();
+                // A toggle pressed twice is off again; a colour replaces the colour.
+                let same = |a: &C, b: &C| a == b || matches!((a, b), (C::Color(_), C::Color(_)));
+                match p.iter().position(|c| same(c, &change)) {
+                    Some(i) if !matches!(change, C::Color(_) | C::Bigger | C::Smaller) => {
+                        p.remove(i);
+                    }
+                    Some(i) if matches!(change, C::Color(_)) => p[i] = change,
+                    _ => p.push(change),
                 }
             }
             Intent::FillWithPattern => {

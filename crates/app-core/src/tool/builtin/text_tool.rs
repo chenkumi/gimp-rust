@@ -54,6 +54,10 @@ pub fn params_from(options: &ToolOptions, text: String, font: &str, color: Rgba)
         Some(Value::String(s)) => s.clone(),
         _ => String::new(),
     };
+    // `outline-dash-pattern`: up to 8 lengths in line widths ("7 2 1 2"), used by the Custom preset.
+    let pattern: Vec<f32> = name("outline-dash-pattern").split_whitespace().filter_map(|n| n.parse::<f32>().ok()).filter(|n| n.is_finite() && *n >= 0.0).take(gimp_engine::MAX_CUSTOM_DASH).collect();
+    let mut custom_dash = [0.0; gimp_engine::MAX_CUSTOM_DASH];
+    custom_dash[..pattern.len()].copy_from_slice(&pattern);
     let outline = TextOutline {
         mode: match name("outline").as_str() {
             "stroke-only" => TextOutlineMode::StrokeOnly,
@@ -92,8 +96,11 @@ pub fn params_from(options: &ToolOptions, text: String, font: &str, color: Rgba)
             "stipples" => TextDash::Stipples,
             "dash-dot" => TextDash::DashDot,
             "dash-dot-dot" => TextDash::DashDotDot,
+            "custom" => TextDash::Custom,
             _ => TextDash::Line,
         },
+        custom_dash,
+        custom_dash_len: pattern.len() as u8,
         dash_offset: options.float("outline-dash-offset").unwrap_or(0.0) as f32,
         ..Default::default()
     };
