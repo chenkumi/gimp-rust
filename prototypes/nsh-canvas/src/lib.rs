@@ -409,6 +409,8 @@ struct Guides {
     handles: Vec<[f32; 3]>,
     /// The rectangle that is not darkened (`[x0, y0, x1, y1]`), image coordinates.
     shade: Option<[f32; 4]>,
+    /// Translucent filled rectangles (`[x0, y0, x1, y1]`): the Text tool's selected characters.
+    fills: Vec<[f32; 4]>,
 }
 
 /// The typed values of the active tool's pending operation.
@@ -1310,7 +1312,7 @@ fn publish_rubber() {
             _ => {}
         }
     }
-    // The Text tool's insertion point (a line) and selection (a box per row), on the active text layer.
+    // The Text tool's insertion point (a line) and selection (a filled box per row), on the active text layer.
     if model().tool_id.as_ref().is_some_and(|t| t.0 == app_core::tool::builtin::text_tool::TEXT) {
         if let Some(layer) = active_layer().filter(|l| l.text.is_some()) {
             let text = layer.text.as_ref().map(|t| t.text.clone()).unwrap_or_default();
@@ -1330,7 +1332,7 @@ fn publish_rubber() {
                 while from < hi {
                     let to = chars[from..hi].iter().position(|ch| *ch == '\n').map_or(hi, |p| from + p);
                     if let (Some(a), Some(b)) = (s.text_caret_rect(from), s.text_caret_rect(to)) {
-                        guides.lines.push(vec![[a.0, a.1], [b.0, b.1], [b.0, b.1 + b.2], [a.0, a.1 + a.2], [a.0, a.1]]);
+                        guides.fills.push([a.0, a.1, b.0, b.1 + b.2]);
                     }
                     from = to + 1;
                 }
@@ -5961,7 +5963,7 @@ pub fn App() -> impl IntoElement {
                     })
                     .prop("guides", move || {
                         let g = global::<Guides>().get();
-                        serde_json::json!([g.lines, g.handles, g.shade])
+                        serde_json::json!([g.lines, g.handles, g.shade, g.fills])
                     })
                     .on_layout(|bounds: &Bounds<Points>| global::<ViewSize>().set(ViewSize(bounds.size.width.0, bounds.size.height.0)))
                     .on_native_event(move |e: &NativeEvent| match &*e.name {

@@ -65,6 +65,8 @@ fn vs(@location(0) p: vec2<f32>, @location(1) s: f32) -> VOut {
 @fragment
 fn fs(i: VOut) -> @location(0) vec4<f32> {
     // 2 and 3: the grid's black and white, half transparent.
+    // 4: the selected text's highlight, translucent blue (the characters stay readable).
+    if (i.shade > 3.5) { return vec4<f32>(0.15, 0.45, 1.0, 0.35); }
     if (i.shade > 2.5) { return vec4<f32>(1.0, 1.0, 1.0, 0.5); }
     if (i.shade > 1.5) { return vec4<f32>(0.0, 0.0, 0.0, 0.5); }
     return vec4<f32>(i.shade, i.shade, i.shade, 1.0);
@@ -125,6 +127,8 @@ pub struct CanvasRenderer {
     checks: Option<[f32; 7]>,
     /// The part of the image the crop frame keeps; the rest is darkened.
     shade: Option<[f32; 4]>,
+    /// Translucent filled rectangles in image coordinates (selected text).
+    fills: Vec<[f32; 4]>,
     line_buffer: Option<(wgpu::Buffer, usize)>,
     started: Option<Instant>,
     scenario: bool,
@@ -350,6 +354,12 @@ impl GpuRenderer for CanvasRenderer {
                     let f = |i: usize| a.get(i).and_then(JsonValue::as_f64).map(|x| x as f32);
                     Some([f(0)?, f(1)?, f(2)?, f(3)?])
                 });
+                self.fills = value
+                    .as_ref()
+                    .and_then(|v| v.get(3))
+                    .and_then(JsonValue::as_array)
+                    .map(|a| a.iter().filter_map(|r| { let f = |i: usize| r.get(i).and_then(JsonValue::as_f64).map(|x| x as f32); Some([f(0)?, f(1)?, f(2)?, f(3)?]) }).collect())
+                    .unwrap_or_default();
                 self.touch();
             }
             "grid" => {
@@ -474,6 +484,14 @@ impl GpuRenderer for CanvasRenderer {
         let mut lines: Vec<AntVertex> = Vec::new();
         let to_px = |x: f32, y: f32| (x * vp.zoom + vp.pan_x, y * vp.zoom + vp.pan_y);
         let half = 0.5 * scale.max(1.0);
+        for f in &self.fills {
+            let (a, b) = (to_px(f[0], f[1]), to_px(f[2], f[3]));
+            let ndc = |p: (f32, f32)| [p.0 / vw * 2.0 - 1.0, 1.0 - p.1 / vh * 2.0];
+            let q = [(a.0, a.1), (a.0, b.1), (b.0, a.1), (b.0, b.1)];
+            for i in [0, 1, 2, 2, 1, 3] {
+                lines.push(AntVertex { pos: ndc(q[i]), shade: 4.0 });
+            }
+        }
         // Bottom to top: layers, grid, then the selection, the rubber band and the guides, so a frame on a grid line stays visible.
         if let Some([style, xs, ys, xo, yo]) = self.grid {
             // Unlike GIMP (which stops drawing a direction below 2 screen pixels), a grid too dense for the zoom is drawn
