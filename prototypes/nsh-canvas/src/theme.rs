@@ -162,3 +162,6 @@ pub const MENU_ITEM_PY: f32 = 6.0;
 
 /// 分頁選中時底線的粗細。
 pub const UNDERLINE: f32 = 2.0;
+
+/// 動態的時長(毫秒):控制項狀態顏色的漸變。畫面其餘部分刻意不加動態(影像編輯器的畫布與面板要立即回應)。
+pub const MOTION_FAST: f32 = 120.0;

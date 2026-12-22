@@ -20,6 +20,10 @@ macro_rules! control_look {
             .hover(|s| s.border_color(rgb(HOVER_EDGE())))
             .active(|s| s.bg(rgb(PRESSED())).border_color(rgb(PRESSED())))
             .focus_visible(|s| s.border_color(rgb(TEXT())))
+            // 狀態顏色(懸停、按下、選取)漸變;NSH 在系統「減少動態」時自己讓它立刻到位。
+            .transition_colors()
+            .duration(MOTION_FAST)
+            .ease_out()
     }};
 }
 

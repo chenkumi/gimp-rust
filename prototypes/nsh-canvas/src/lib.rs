@@ -1441,7 +1441,7 @@ fn option_widget(item: ReadSignal<app_core::OptionRow>, _index: ReadSignal<usize
         for line in PALETTE.chunks(10) {
             let mut row = view().flex_row().gap(px(SWATCH_GAP));
             for &c in line {
-                row = row.child(view().focusable(true).flex_1().h(px(20.0)).bg(rgb(c)).on_press(move || {
+                row = row.child(view().focusable(true).label(format!("#{c:06x}")).flex_1().h(px(20.0)).bg(rgb(c)).on_press(move || {
                     let [_, r, g, b] = c.to_be_bytes();
                     pick(gimp_engine::Rgba { r: r as f32 / 255.0, g: g as f32 / 255.0, b: b as f32 / 255.0, a: 1.0 });
                 }));
@@ -1577,7 +1577,7 @@ fn color_panel() -> impl IntoElement {
     for line in PALETTE.chunks(10) {
         let mut row = view().flex_row().gap(px(SWATCH_GAP));
         for &c in line {
-            row = row.child(view().focusable(true).flex_1().h(px(24.0)).bg(rgb(c)).on_press(move || {
+            row = row.child(view().focusable(true).label(format!("#{c:06x}")).flex_1().h(px(24.0)).bg(rgb(c)).on_press(move || {
                 let [_, r, g, b] = c.to_be_bytes();
                 set_rgb(r as f32 / 255.0, g as f32 / 255.0, b as f32 / 255.0);
             }));
@@ -1796,12 +1796,14 @@ fn value_field(
 ) -> impl IntoElement {
     let (shown, on_slider) = (value.clone(), value);
     let (set_field, set_slider) = (set.clone(), set);
+    let label_name = label.to_owned();
     let mut row = view().flex_row().items_center().gap(px(GAP));
     if !label.is_empty() {
         row = row.child(view().w(px(84.0)).child(text(move || label).text_color(rgb(MUTED()))));
     }
     row.child(
             slider()
+                .accessibility_label(if label_name.is_empty() { "Alpha".to_owned() } else { label_name })
                 .min(range.0)
                 .max(slider_max)
                 .step(1.0)
@@ -2015,7 +2017,7 @@ fn menu_rows(entries: Vec<Entry>) -> Vec<AnyElement> {
 /// A form drop-down on NSH's `select` (a combobox for screen readers: typeahead, Up/Down, Return, Escape). `entries` are
 /// the same `Entry` items as [`dropdown_with`]'s; only items count here. The value stays unset (controlled, none) because the
 /// current choice lives in the caller's draft, so every choice is a change and runs its closure, the chosen row included.
-fn native_select(trigger: impl IntoElement + 'static, entries: Vec<Entry>) -> impl IntoElement {
+fn native_select(name: &'static str, trigger: impl IntoElement + 'static, entries: Vec<Entry>) -> impl IntoElement {
     let mut items = Vec::new();
     let mut runs: Vec<Rc<dyn Fn()>> = Vec::new();
     for e in entries {
@@ -2025,6 +2027,7 @@ fn native_select(trigger: impl IntoElement + 'static, entries: Vec<Entry>) -> im
         }
     }
     nsh_base::select()
+        .accessibility_label(name)
         .items(items)
         .value(None::<SharedString>)
         .popup_style(|s| s.bg(rgb(PANEL())).p(px(MENU_PAD)).border_1().border_color(rgb(BORDER())).min_w(px(200.0)))
@@ -2067,7 +2070,7 @@ fn switcher_for(g: usize, labels: Rc<HashMap<String, String>>) -> impl IntoEleme
                 entry(labels.get(id).map_or(id, String::as_str), move || set_tool(&ToolId::new(id)))
             })
             .collect();
-        holder.child(native_select(slot(Box::new(label_of)).child(icon("chevron", 16.0)), entries))
+        holder.child(native_select("Tool in group", slot(Box::new(label_of)).child(icon("chevron", 16.0)), entries))
     } else {
         holder.child(slot(Box::new(label_of)))
     }
@@ -2291,7 +2294,10 @@ fn ruler(orientation: gimp_engine::Orientation) -> impl IntoElement {
 /// triangle in its corner (or a long press) that lists them.
 fn rail_button(g: usize, labels: &HashMap<String, String>) -> impl IntoElement {
     let tools = GROUPS[g];
-    let mut icons = view().flex_row().items_center().justify_center();
+    let mut icons = view().flex_row().items_center().justify_center().label({
+        let labels = labels.clone();
+        move || labels.get(tools[global::<Recent>().get().0[g]]).cloned().unwrap_or_default()
+    });
     for id in tools {
         let id = *id;
         icons = icons.child(when(move || tools[global::<Recent>().get().0[g]] == id, move || icon_fg(tool_icon(id), ICON, move || active_group() == Some(g))));
@@ -2313,6 +2319,7 @@ fn rail_button(g: usize, labels: &HashMap<String, String>) -> impl IntoElement {
     let entries = tools.iter().map(|&id| entry(&labels[id], move || set_tool(&ToolId::new(id)))).collect();
     let corner = view()
         .focusable(true)
+        .label("Tools in group")
         .absolute()
         .bottom_0()
         .right_0()
@@ -2542,6 +2549,7 @@ fn layers_panel() -> impl IntoElement {
         })
         .collect();
     let blend = native_select(
+        "Layer mode",
         view()
             .flex_row()
             .items_center()
@@ -4032,7 +4040,7 @@ fn sim_intent_dropdown() -> impl IntoElement {
         .into_iter()
         .map(|intent| entry(intent_name(intent), move || edit_new(|d| d.sim_intent = intent)))
         .collect();
-    native_select(select_trigger(FILL_W, || intent_name(draft().sim_intent).to_owned()), entries)
+    native_select("Rendering intent", select_trigger(FILL_W, || intent_name(draft().sim_intent).to_owned()), entries)
 }
 
 fn convert_dialog() -> impl IntoElement {
@@ -4109,7 +4117,7 @@ fn new_dialog() -> impl IntoElement {
         .into_iter()
         .map(|u| entry(u.abbreviation(), move || edit_new(|d| d.unit = u)))
         .collect();
-    let unit = native_select(select_trigger(FIELD_S, || draft().unit.abbreviation().to_owned()), units);
+    let unit = native_select("Unit", select_trigger(FIELD_S, || draft().unit.abbreviation().to_owned()), units);
     // Landscape / portrait swap the size and the resolutions (nothing to do for a square).
     let orientation = |name: &'static str, landscape: bool| {
         radio_chip(
@@ -4143,7 +4151,7 @@ fn new_dialog() -> impl IntoElement {
         .into_iter()
         .map(|f| entry(f.label(), move || edit_new(|d| d.fill = f)))
         .collect();
-    let fill = native_select(select_trigger(FILL_W, || draft().fill.label().to_owned()), fills);
+    let fill = native_select("Fill with", select_trigger(FILL_W, || draft().fill.label().to_owned()), fills);
     let advanced = view()
         .flex_col()
         .gap(px(GAP))
@@ -4186,17 +4194,17 @@ fn new_dialog() -> impl IntoElement {
                     .filter(|u| *u != gimp_engine::Unit::Pixel)
                     .map(|u| entry(&res_unit_name(u), move || edit_new(|d| d.res_unit = u)))
                     .collect();
-                let res_unit = native_select(select_trigger(96.0, || res_unit_name(draft().res_unit)), res_units);
+                let res_unit = native_select("Resolution unit", select_trigger(96.0, || res_unit_name(draft().res_unit)), res_units);
                 let spaces = [("RGB color", false), ("Grayscale", true)].map(|(name, gray)| entry(name, move || edit_new(|d| (d.gray, d.profile) = (gray, None)))).into();
-                let space = native_select(select_trigger(FILL_W, || if draft().gray { "Grayscale" } else { "RGB color" }.to_owned()), spaces);
+                let space = native_select("Color space", select_trigger(FILL_W, || if draft().gray { "Grayscale" } else { "RGB color" }.to_owned()), spaces);
                 let depths = [Depth::U8, Depth::U16, Depth::F16, Depth::F32].map(|depth| entry(depth.name(), move || edit_new(|d| {
                     d.depth = depth;
                     // GIMP: floating point images default to linear light (the gamma can still be changed).
                     d.linear = d.linear || matches!(depth, Depth::F16 | Depth::F32);
                 }))).into();
-                let depth = native_select(select_trigger(FILL_W, || draft().depth.name().to_owned()), depths);
+                let depth = native_select("Precision", select_trigger(FILL_W, || draft().depth.name().to_owned()), depths);
                 let gammas = [("Perceptual (sRGB)", false), ("Linear light", true)].map(|(name, linear)| entry(name, move || edit_new(|d| d.linear = linear))).into();
-                let gamma = native_select(select_trigger(FILL_W, || if draft().linear { "Linear light" } else { "Perceptual (sRGB)" }.to_owned()), gammas);
+                let gamma = native_select("Blending gamma", select_trigger(FILL_W, || if draft().linear { "Linear light" } else { "Perceptual (sRGB)" }.to_owned()), gammas);
                 let profiles = vec![
                     entry("Built-in", || edit_new(|d| d.profile = None)),
                     entry("Choose a file…", || {
@@ -4207,7 +4215,7 @@ fn new_dialog() -> impl IntoElement {
                         })
                     }),
                 ];
-                let profile = native_select(select_trigger(FILL_W, || draft().profile.map_or_else(|| if draft().gray { "Built-in grayscale" } else { "Built-in sRGB" }.to_owned(), |(name, _)| name)), profiles);
+                let profile = native_select("Profile", select_trigger(FILL_W, || draft().profile.map_or_else(|| if draft().gray { "Built-in grayscale" } else { "Built-in sRGB" }.to_owned(), |(name, _)| name)), profiles);
                 let simulations = vec![
                     entry("None", || edit_new(|d| d.simulation = None)),
                     entry("Choose a file…", || {
@@ -4217,7 +4225,7 @@ fn new_dialog() -> impl IntoElement {
                         })
                     }),
                 ];
-                let simulation = native_select(select_trigger(FILL_W, || draft().simulation.map_or_else(|| "None".to_owned(), |(name, _)| name)), simulations);
+                let simulation = native_select("Simulation profile", select_trigger(FILL_W, || draft().simulation.map_or_else(|| "None".to_owned(), |(name, _)| name)), simulations);
                 view()
                     .flex_col()
                     .gap(px(GAP))
