@@ -27,7 +27,7 @@
 
 | 工具 | GIMP 原始檔 | 狀態 | 缺什麼 | 規模 |
 |---|---|---|---|---|
-| 路徑 | `gimppathtool.c` | ✗ | **向量路徑模型**(貝茲筆畫、錨點、與 Undo/文件的整合)、路徑編輯 UI、路徑轉選取、描邊(`gimpdrawable-stroke.c`) | L |
+| 路徑 | `gimppathtool.c` | ◐ | 已有:路徑模型、新增 / 編輯 / 移動三種模式、控制柄、路徑轉選取、文字轉路徑與沿路徑排字。缺:描邊路徑(`gimpdrawable-stroke.c`);其餘未對齊處見 `path_tool.rs` 檔頭 | M |
 | 形狀 | `gimpshapetool.c` | ✗ | 依賴路徑模型 | M(路徑之後) |
 
 ### 非修改類
@@ -36,7 +36,7 @@
 |---|---|---|---|---|
 | 檢色 | `gimpcolorpickertool.c`、`gimpcolortool.c` | ◐ | 取色、取樣合併、取樣平均已有。缺:資訊視窗、加入調色盤 | S |
 | 放大鏡 | `gimpmagnifytool.c` | ✔ | 點擊分級縮放、拖曳框選已有;「自動調整視窗」只適用多視窗模式 | — |
-| 測量 | `gimpmeasuretool.c` | ✗ | 純 UI(距離與角度,可拉參考線) | S |
+| 測量 | `gimpmeasuretool.c` | ✓ | 距離、角度、第三點、資訊視窗、拉直;未對齊處見 `measure_tool.rs` 檔頭 | — |
 
 ### 變形工具
 
@@ -50,7 +50,7 @@
 | 3D 變形 | `gimptransform3dtool.c` | ✗ | 同上,另需 3D 取景 | M(變形之後) |
 | 翻轉 | `gimpfliptool.c` | ✓ | 只翻作用中圖層(有選取時先剪成浮動選取再翻);沒有 path / image 類型與參考線軸 | S |
 | 籠形變形 | `gimpcagetool.c` | ✗ | GEGL 籠形操作的移植 + 籠形編輯 UI | XL |
-| 彎曲(Warp) | `gimpwarptool.c` | ✗ | 位移場的累積與套用 | L |
+| 彎曲(Warp) | `gimpwarptool.c` | ✓ | 各種行為、筆劃選項、筆劃 Undo、動畫;未對齊處見 `warp_tool.rs` 檔頭 | — |
 | N 點變形 | `gimpnpointdeformationtool.c` | ✗ | 變形演算法移植 | L |
 
 ### 繪圖工具
@@ -99,7 +99,7 @@
 | **選取修改**(邊界、銳利化、儲存到通道) | 所有選取工具 | S–M | 羽化、擴張、收縮已有(屬性列的半徑 + 按鈕,半徑共用、預設 5;GIMP 是對話框且各自記憶,擴張 / 收縮預設 1;羽化固定視選取延伸到畫布外、收縮固定不延伸,同 GIMP 預設) |
 | **圖層遮罩** | 快速遮罩、選取轉遮罩、所有「在遮罩上繪圖」的工具 | M | 介面有 `SetLayerMask`,未實作;遮罩是 `MaskTile` 同型資料,可重用 |
 | **濾鏡即時預覽**(`GimpDrawableFilter` 式非破壞性) | 亮度對比、臨界值、色階、曲線、所有 GEGL 濾鏡 | L | 需要效果堆疊(介面有、未實作)與預覽層;與筆劃預覽是不同機制 |
-| **向量路徑模型** | 路徑、形狀、智慧剪刀、描邊路徑、文字轉路徑、自由選取的可編輯版 | L | 全新的資料型別與 Undo 整合 |
+| **描邊路徑** | 路徑、形狀 | M | 路徑模型已有;缺 `gimpdrawable-stroke.c` |
 | **文字圖層** | 文字工具 | L–XL | 字型、排版、重新編輯 |
 | **直方圖與統計** | 色階、曲線、臨界值、自動色階 | S–M | `gimpdrawable-histogram.c` |
 | **參考線** | `gimpimage-guides.c`、`gimpguide.c`、`gimpguidetool.c`、`gimpmovetool.c`、`gimpimage-crop.c` / `-resize.c`、`gimpimage-pick-item.c`、script-fu `guides-*.scm` | ◐ | 引擎:參考線是影像狀態(水平 / 垂直、整數位置),新增 / 移動 / 移除各是一個 Undo 步驟(標籤 Add Horizontal / Vertical Guide、Move Guide、Remove Guide);裁切與畫布大小依 `gimp_image_crop` / `gimp_image_resize` 搬移,落在 `[0, 邊長]` 外的移除。app-core:`gimp_image_pick_guides` 的挑選(8 螢幕像素內,水平與垂直各取最近)、移動工具(圖層模式)先抓參考線、拖曳到影像外就移除、同時抓兩條時一個 Undo 步驟(Move / Remove Guides)、Image > Guides 的 New Guide(位置在 `[0, 邊長]` 內)/ by Percent(取整數)/ from Selection(x1、y1、x2、y2,右下為排除邊界)/ Remove all、View > Show Guides。NSH:上方與左側的尺標條拖出新參考線、Image 選單的欄位與項目、畫布上虛線顯示。**未對齊**:尺標沒有刻度;吸附只做「吸附到參考線」(`gimp_image_snap_point`:8 螢幕像素內,x / y 各自取最近,View > Snap to Guides 預設開;移動 / 翻轉 / 顏色選擇 / 放大鏡不吸附),另有格線與畫布邊緣吸附(見「格線」列,依序參考線、格線、畫布邊緣,距離相同先到先贏);**沒有**路徑、圖層邊界與等距吸附,也沒有吸附位移與矩形吸附(`gimp_image_snap_rectangle`);參考線沒有游標提示;游標離開視窗不算移除(只看影像範圍);鏡射軸已是 `GuideStyle::Mirror` 的自訂參考線(啟用方向時建立、停用時移除,位置取整數、預設為邊長的一半;不進 Undo、不弄髒文件,Undo / Redo 不影響;移動工具可拖動,拖到影像外就關掉該方向與中心對稱;裁切照一般參考線搬移),拖曳中即時移動(同 GIMP,位置與對稱立刻跟著走,Esc / 取消會還原);沒有 `guides-from-rule`;XCF 存檔時存一般參考線(`PROP_GUIDES`),自訂的鏡射軸不存;旋轉 / 翻轉 / 縮放整張影像時參考線的搬移(引擎目前沒有這些影像層級命令)。 | M |
@@ -137,11 +137,11 @@
 11. 位移、臨界值、色階、曲線(需要濾鏡預覽與直方圖,可先做不需預覽的位移)。
 
 **第三批:大塊基礎**
-12. 圖層遮罩、浮動選取。
-13. 文字圖層、向量路徑 → 文字、路徑、形狀、智慧剪刀。
+12. 圖層遮罩、浮動選取(已有)。
+13. 文字圖層、向量路徑(已有)→ 剩形狀、智慧剪刀。
 14. 仿製、修復、塗抹、加深加亮、噴槍、墨水。
 
-**暫不排**:無縫仿製、籠形、Warp、N 點、MyPaint、前景選取、繪畫選取(各自要移植一個大型演算法,等前面穩了再看需求)。
+**暫不排**:無縫仿製、籠形、N 點、MyPaint、前景選取、繪畫選取(各自要移植一個大型演算法,等前面穩了再看需求)。
 
 ## 四、這份清單沒有涵蓋的
 
