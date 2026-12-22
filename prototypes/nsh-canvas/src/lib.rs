@@ -674,7 +674,7 @@ fn no_document() -> bool {
 /// The tools that paint with the colours: their panel has a Color tab next to Settings.
 fn uses_color() -> bool {
     !global::<Hand>().get().0
-        && model().tool_id.as_ref().is_some_and(|t| matches!(t.0.as_str(), paint::PAINTBRUSH | paint::PENCIL | bucket_fill::BUCKET_FILL | gradient::GRADIENT | text_tool::TEXT | color_picker::COLOR_PICKER))
+        && model().tool_id.as_ref().is_some_and(|t| matches!(t.0.as_str(), paint::PAINTBRUSH | paint::PENCIL | paint::AIRBRUSH | bucket_fill::BUCKET_FILL | gradient::GRADIENT | text_tool::TEXT | color_picker::COLOR_PICKER))
 }
 
 /// The tool each toolbox group last showed (index into its tools).
@@ -692,7 +692,7 @@ const GROUPS: [&[&str]; 18] = [
     &[flip_tool::FLIP],
     &[warp_tool::WARP],
     &[crop_tool::CROP],
-    &[paint::PAINTBRUSH],
+    &[paint::PAINTBRUSH, paint::AIRBRUSH],
     &[paint::PENCIL],
     &[paint::ERASER],
     &[clone_tool::CLONE, clone_tool::HEAL],
@@ -719,6 +719,7 @@ fn tool_icon(id: &str) -> &'static str {
         crop_tool::CROP => "crop",
         paint::PAINTBRUSH => "brush",
         paint::PENCIL => "pencil",
+        paint::AIRBRUSH => "airbrush",
         paint::ERASER => "eraser",
         clone_tool::CLONE => "clone",
         clone_tool::HEAL => "heal",
@@ -2752,11 +2753,12 @@ fn paint_more() -> impl IntoElement {
     view()
         .flex_col()
         .gap(px(GAP))
-        .child(toggle_chip(
+        // The airbrush always builds up its own way (no "Incremental" in GIMP either).
+        .child(when(|| !model().tool_id.as_ref().is_some_and(|t| t.0 == paint::AIRBRUSH), || toggle_chip(
             || "Incremental".into(),
             || model().brush_incremental,
             || set_option("incremental", gimp_engine::Value::Bool(!model().brush_incremental)),
-        ))
+        )))
         .child(text(|| "Mirror").text_color(rgb(MUTED())))
         .child(
             view()

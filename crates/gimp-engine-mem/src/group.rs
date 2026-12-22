@@ -306,7 +306,8 @@ pub fn pixel_target(cmd: &Command) -> Option<LayerId> {
         | Command::Gradient { layer, .. }
         | Command::StrokeBegin { layer, .. }
         | Command::CloneBegin { layer, .. }
-        | Command::RetouchBegin { layer, .. } => Some(*layer),
+        | Command::RetouchBegin { layer, .. }
+        | Command::AirbrushBegin { layer, .. } => Some(*layer),
         _ => None,
     }
 }

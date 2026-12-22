@@ -266,6 +266,17 @@ pub fn align_options() -> Vec<ToolOptionSpec> {
     ]
 }
 
+/// Airbrush: the paintbrush's options (no "Incremental", `gimppaintoptions-gui.c`) plus `gimpairbrushoptions.c`'s.
+pub fn airbrush_options() -> Vec<ToolOptionSpec> {
+    let mut specs = paint_options();
+    specs.retain(|s| s.param.name != "incremental");
+    let percent = |name: &str, label: &str, default: f64| spec(name, label, ParamType::Float, Value::Float(default), Some((0.0, 100.0)), OptionWidget::Slider, "Airbrush");
+    specs.push(percent("rate", "Rate", 50.0));
+    specs.push(percent("flow", "Flow", 10.0));
+    specs.push(spec("motion-only", "Motion only", ParamType::Bool, Value::Bool(false), None, OptionWidget::Checkbox, "Airbrush"));
+    specs
+}
+
 pub fn stabilizer_name(k: StabilizerKind) -> &'static str {
     match k {
         StabilizerKind::Raw => "raw",

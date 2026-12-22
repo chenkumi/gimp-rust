@@ -754,6 +754,11 @@ pub enum Command {
     /// 對齊或分散圖層(`gimpimage-arrange.c`),一個 Undo 步驟。`anchor` 是各圖層上拿來對齊的點(0..1,GIMP 預設中央;
     /// 等間距分散不使用);`contents` = 用內容範圍而不是圖層邊界。分散至少要三個圖層,否則不動。
     AlignLayers { doc: DocId, layers: Vec<LayerId>, kind: AlignKind, reference: AlignReference, anchor: (f32, f32), contents: bool },
+    /// 噴槍的一筆(`gimpairbrush.c`):每個印章的覆蓋率乘上 `flow`(0..1),同一筆內持續累積到 1
+    /// (`gimp_gegl_combine_mask_weird` 的 stipple 分支);之後同樣接 `StrokeSegment`、`StrokeStamp` 與 `StrokeEnd`。
+    AirbrushBegin { doc: DocId, layer: LayerId, brush: BrushSettings, flow: f32 },
+    /// 在筆劃目前的位置再蓋一次(噴槍停住不動時由計時器送出)。
+    StrokeStamp { doc: DocId },
     StrokeSegment { doc: DocId, samples: Vec<StrokeSample> },
     StrokeEnd { doc: DocId },
 

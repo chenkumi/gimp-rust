@@ -48,6 +48,7 @@ pub fn register_all(reg: &mut ToolRegistry) {
     reg.register(gradient::gradient_info(), Box::new(|| Box::new(gradient::GradientTool::new()))).expect("unique id");
     reg.register(paint::paintbrush_info(), Box::new(|| Box::new(paint::PaintTool::paintbrush()))).expect("unique id");
     reg.register(paint::pencil_info(), Box::new(|| Box::new(paint::PaintTool::pencil()))).expect("unique id");
+    reg.register(paint::airbrush_info(), Box::new(|| Box::new(paint::PaintTool::airbrush()))).expect("unique id");
     for heal in [false, true] {
         let source = std::sync::Arc::new(std::sync::Mutex::new(clone_tool::Source::default()));
         let info = if heal { clone_tool::heal_info() } else { clone_tool::clone_info() };

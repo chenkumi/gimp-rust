@@ -44,6 +44,10 @@ struct Stroke {
     clone: Option<Arc<crate::clone::Sampler>>,
     /// 塗抹 / 模糊 / 加深之類的效果;`None` = 一般筆刷。
     retouch: Option<crate::retouch::Retouch>,
+    /// 噴槍的流量(每個印章覆蓋率的倍數);一般筆刷是 1。
+    flow: f32,
+    /// 最後一個指標事件,`StrokeStamp` 用。
+    last_sample: Option<StrokeSample>,
     /// 筆刷管線:管線本身、選取狀態與上一個指標座標(算方向用)。`source` 是管線的代表筆刷(縮放比與軸取自它),
     /// 實際蓋印章的是 `state.current` 那一支。
     pipe: Option<(Arc<BrushPipe>, PipeState, Option<PipeCoords>)>,
@@ -318,7 +322,8 @@ pub fn label_of(cmd: &Command) -> String {
             gimp_engine::command::RetouchEffect::Dodge { .. } => "Dodge",
             gimp_engine::command::RetouchEffect::Burn { .. } => "Burn",
         },
-        Command::StrokeBegin { .. } | Command::StrokeSegment { .. } | Command::StrokeEnd { .. } => "Paint Stroke",
+        Command::StrokeBegin { .. } | Command::StrokeSegment { .. } | Command::StrokeStamp { .. } | Command::StrokeEnd { .. } => "Paint Stroke",
+        Command::AirbrushBegin { .. } => "Airbrush",
         Command::Call(c) => return c.name.clone(),
         Command::Select { shape, .. } => shape_label(shape),
         _ => "Edit",
@@ -400,6 +405,8 @@ fn supports_16_bit(cmd: &Command) -> bool {
         | Command::ConvertProfile { .. }
         | Command::CloneBegin { .. }
         | Command::RetouchBegin { .. }
+        | Command::AirbrushBegin { .. }
+        | Command::StrokeStamp { .. }
         | Command::StrokeBegin { .. }
         | Command::StrokeSegment { .. }
         | Command::StrokeEnd { .. }
@@ -455,6 +462,8 @@ fn supports_float(cmd: &Command) -> bool {
             | Command::Call(_)
             | Command::CloneBegin { .. }
             | Command::RetouchBegin { .. }
+            | Command::AirbrushBegin { .. }
+            | Command::StrokeStamp { .. }
             | Command::StrokeBegin { .. }
             | Command::StrokeSegment { .. }
             | Command::StrokeEnd { .. }
@@ -1389,7 +1398,14 @@ fn apply_inner(work: &mut Work, cmd: Command, env: &Env<'_>) -> Result<CommandOu
                 BrushSource::Pipe(p) => Some((p.clone(), p.new_state(), None)),
                 _ => None,
             };
-            work.stroke = Some(Stroke { layer, channel, stand_in, brush, source, interp: None, last_pressure: 1.0, tiles: HashMap::new(), stamps: Default::default(), pipe, clone: None, retouch: None });
+            work.stroke = Some(Stroke { layer, channel, stand_in, brush, source, interp: None, last_pressure: 1.0, tiles: HashMap::new(), stamps: Default::default(), pipe, clone: None, retouch: None, flow: 1.0, last_sample: None });
+        }
+        Command::AirbrushBegin { layer, mut brush, flow, .. } => {
+            brush.incremental = false;
+            apply_inner(work, Command::StrokeBegin { doc: env.doc, layer, brush }, env)?;
+            if let Some(s) = work.stroke.as_mut() {
+                s.flow = flow.clamp(0.0, 1.0);
+            }
         }
         Command::CloneBegin { layer, mut brush, source, .. } => {
             let l = work.layer(layer, env.doc)?;
@@ -1499,12 +1515,18 @@ fn apply_inner(work: &mut Work, cmd: Command, env: &Env<'_>) -> Result<CommandOu
                 apply_inner(work, Command::StrokeBegin { doc: env.doc, layer, brush: brush.clone() }, env)?;
                 let samples: Vec<StrokeSample> =
                     pts.iter().enumerate().map(|(i, &pos)| StrokeSample { pos, pressure: 1.0, tilt: (0.0, 0.0), time_ms: i as u32 * 10 }).collect();
-                let r = stroke_segment(work, &samples, env.doc);
+                let r = stroke_segment(work, &samples, env.doc, false);
                 work.stroke = None;
                 r?;
             }
         }
-        Command::StrokeSegment { samples, .. } => stroke_segment(work, &samples, env.doc)?,
+        Command::StrokeSegment { samples, .. } => stroke_segment(work, &samples, env.doc, false)?,
+        Command::StrokeStamp { .. } => {
+            let last = work.stroke.as_ref().ok_or_else(|| EngineError::NotAllowed("no stroke in progress".into()))?.last_sample;
+            if let Some(last) = last {
+                stroke_segment(work, &[last], env.doc, true)?;
+            }
+        }
         Command::StrokeEnd { .. } => {
             work.stroke = None;
         }
@@ -1991,7 +2013,8 @@ fn set_quick_mask(work: &mut Work, enabled: bool) -> Result<()> {
 
 // ───────────────────────── 筆刷 ─────────────────────────
 
-fn stroke_segment(work: &mut Work, samples: &[StrokeSample], doc: DocId) -> Result<()> {
+/// `again` = 不是新的指標事件,只在目前位置再蓋一個印章(噴槍)。
+fn stroke_segment(work: &mut Work, samples: &[StrokeSample], doc: DocId, again: bool) -> Result<()> {
     let Some(mut stroke) = work.stroke.take() else {
         return Err(EngineError::NotAllowed("no stroke in progress".into()));
     };
@@ -2044,7 +2067,9 @@ fn stroke_segment(work: &mut Work, samples: &[StrokeSample], doc: DocId) -> Resu
             let size_at = |p: f32| (stroke.brush.size * (0.25 + 0.75 * p)).max(1.0);
             let spacing = stroke.brush.spacing.max(0.01) as f64;
             // 取點:第一個位置蓋一個印章;之後依 GIMP 的取點算法決定位置(見 `interpolate.rs`)。
+            stroke.last_sample = Some(*s);
             let dabs: Vec<((f64, f64), f32)> = match stroke.interp.as_mut() {
+                Some(_) if again => vec![((x as f64, y as f64), pressure)],
                 None => {
                     stroke.interp = Some(Interpolator::begin((x as f64, y as f64)));
                     vec![((x as f64, y as f64), pressure)]
@@ -2107,7 +2132,7 @@ fn stroke_segment(work: &mut Work, samples: &[StrokeSample], doc: DocId) -> Resu
                     dirty = union(dirty, match clone {
                         _ if done.is_some() => done.flatten(),
                         Some((s, delta)) if s.spec.heal => heal_stamp(layer, cx as f32, cy as f32, &mut cache.1, &stroke.brush, sel.as_deref(), light, s, delta),
-                        _ => stamp(layer, tiles, cx as f32, cy as f32, &mut cache.1, &stroke.brush, rgba, rgba16, rgbaf, sel.as_deref(), light, clone),
+                        _ => stamp(layer, tiles, cx as f32, cy as f32, &mut cache.1, &stroke.brush, rgba, rgba16, rgbaf, sel.as_deref(), light, clone, stroke.flow),
                     });
                     stroke.stamps[slot] = Some(cache);
                 }
@@ -2214,6 +2239,7 @@ fn stamp(
     sel: Option<&Selection>,
     light: Light,
     clone: Option<(&crate::clone::Sampler, (i32, i32))>,
+    flow: f32,
 ) -> Option<Rect> {
     let off = layer.offset;
     let bpp = layer.bpp;
@@ -2248,7 +2274,7 @@ fn stamp(
         let tile = layer.tile_for_write(coord);
         for y in part.y..part.y + part.h as i32 {
             for x in part.x..part.x + part.w as i32 {
-                let cov = mask.data[(y - my) as usize * mask.w + (x - mx) as usize];
+                let cov = mask.data[(y - my) as usize * mask.w + (x - mx) as usize] * flow;
                 if cov <= 0.0 {
                     continue;
                 }

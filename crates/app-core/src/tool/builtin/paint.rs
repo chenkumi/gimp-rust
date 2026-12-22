@@ -15,7 +15,7 @@
 use gimp_engine::command::{BrushSettings, StrokeSample};
 use gimp_engine::{Command, DocId};
 
-use super::options::{paint_options, stabilizer_kind};
+use super::options::{airbrush_options, paint_options, stabilizer_kind};
 use crate::stabilizer::{Pt, RawSample, StrokeContext, StrokeStabilizer};
 use crate::tool::{
     Action, ControlAction, ControlReason, Key, KeyEvent, Mods, PointerEvent, PointerPhase, Shortcut, Tool, ToolEnv, ToolId,
@@ -26,6 +26,7 @@ use crate::StabilizerKind;
 pub const PAINTBRUSH: &str = "gimp:paintbrush";
 pub const ERASER: &str = "gimp:eraser";
 pub const PENCIL: &str = "gimp:pencil";
+pub const AIRBRUSH: &str = "gimp:airbrush";
 
 /// Shortcuts from `gimppaintbrushtool.c` ("P") and `gimperasertool.c` ("<shift>E").
 pub fn paintbrush_info() -> ToolInfo {
@@ -35,6 +36,12 @@ pub fn paintbrush_info() -> ToolInfo {
 /// `gimppenciltool.c` ("N"): the paintbrush with a hard-edged mask.
 pub fn pencil_info() -> ToolInfo {
     info(PENCIL, "Pencil", "pencil", Shortcut { key: Key::Char('n'), mods: Mods::default() })
+}
+
+/// `gimpairbrushtool.c` ("A"): the paintbrush whose dabs build up by `flow`, also while the pointer rests
+/// (`gimpairbrush.c`: one stamp every `1000 / 60 / (rate / 100)` ms after the last motion, unless "Motion only").
+pub fn airbrush_info() -> ToolInfo {
+    ToolInfo { options: airbrush_options(), ..info(AIRBRUSH, "Airbrush", "airbrush", Shortcut { key: Key::Char('a'), mods: Mods::default() }) }
 }
 
 pub fn eraser_info() -> ToolInfo {
@@ -86,29 +93,42 @@ struct Stroke {
     ctx: StrokeContext,
     start_us: u64,
     last: Pen,
+    /// The airbrush's timer: milliseconds between stamps (`None` = no timed stamps), when the last one (or the last
+    /// motion, seen at the next tick) was, and whether the pointer moved since.
+    interval: Option<f64>,
+    since: Option<u64>,
+    moved: bool,
 }
 
 pub struct PaintTool {
     info: ToolInfo,
     erase: bool,
     hard: bool,
+    airbrush: bool,
     stroke: Option<Stroke>,
 }
 
 impl PaintTool {
     pub fn paintbrush() -> Self {
-        Self { info: paintbrush_info(), erase: false, hard: false, stroke: None }
+        Self { info: paintbrush_info(), erase: false, hard: false, airbrush: false, stroke: None }
     }
 
     pub fn eraser() -> Self {
-        Self { info: eraser_info(), erase: true, hard: false, stroke: None }
+        Self { info: eraser_info(), erase: true, hard: false, airbrush: false, stroke: None }
     }
 
     pub fn pencil() -> Self {
-        Self { info: pencil_info(), erase: false, hard: true, stroke: None }
+        Self { info: pencil_info(), erase: false, hard: true, airbrush: false, stroke: None }
+    }
+
+    pub fn airbrush() -> Self {
+        Self { info: airbrush_info(), erase: false, hard: false, airbrush: true, stroke: None }
     }
 
     fn label(&self) -> &'static str {
+        if self.airbrush {
+            return "Airbrush";
+        }
         match (self.erase, self.hard) {
             (true, _) => "Erase Stroke",
             (false, true) => "Pencil",
@@ -204,11 +224,19 @@ impl Tool for PaintTool {
                 let mut stabilizer = kind.create();
                 stabilizer.begin(RawSample { pos: e.pos, time: 0.0 }, &ctx);
                 let first = Pen { pressure: e.pressure, tilt: e.tilt, time_ms: 0.0 };
-                self.stroke = Some(Stroke { doc: env.doc, stabilizer, ctx, start_us: e.time_us, last: first });
+                let rate = env.options.float("rate").unwrap_or(50.0);
+                let motion_only = matches!(env.options.get("motion-only"), Some(gimp_engine::Value::Bool(true)));
+                let interval = (self.airbrush && rate > 0.0 && !motion_only).then(|| (1000.0 / 60.0) / (rate / 100.0));
+                self.stroke = Some(Stroke { doc: env.doc, stabilizer, ctx, start_us: e.time_us, last: first, interval, since: None, moved: true });
                 let brush = BrushSettings { mirror: Default::default(), aspect_ratio, angle, brush: name, size, hardness, spacing, opacity, incremental, hard: self.hard, color: env.fg, erase: self.erase };
                 let mut a = vec![
                     Action::BeginTransaction { label: self.label().into() },
-                    Action::TxExecute(Command::StrokeBegin { doc: env.doc, layer: layer, brush }),
+                    Action::TxExecute(if self.airbrush {
+                        let flow = env.options.float("flow").unwrap_or(10.0) as f32 / 100.0;
+                        Command::AirbrushBegin { doc: env.doc, layer, brush, flow }
+                    } else {
+                        Command::StrokeBegin { doc: env.doc, layer, brush }
+                    }),
                 ];
                 a.extend(Self::segment(
                     env.doc,
@@ -216,7 +244,12 @@ impl Tool for PaintTool {
                 ));
                 a
             }
-            PointerPhase::Move => self.feed(e),
+            PointerPhase::Move => {
+                if let Some(s) = &mut self.stroke {
+                    s.moved = true;
+                }
+                self.feed(e)
+            }
             // The release repeats the last move's position; it is not a new sample (the stabilizer's `finish` ends the
             // stroke at the last position), otherwise a click would paint two dabs.
             PointerPhase::Up => self.finish(),
@@ -224,6 +257,21 @@ impl Tool for PaintTool {
             PointerPhase::Hover => vec![],
         };
         ToolOutput { actions, ..Default::default() }
+    }
+
+    fn tick(&mut self, now_ms: u64, _: &ToolEnv) -> ToolOutput {
+        let Some(s) = &mut self.stroke else { return ToolOutput::none() };
+        let Some(interval) = s.interval else { return ToolOutput::none() };
+        // Motion restarts the timer.
+        if std::mem::take(&mut s.moved) || s.since.is_none() {
+            s.since = Some(now_ms);
+            return ToolOutput::none();
+        }
+        if (now_ms.saturating_sub(s.since.unwrap_or(now_ms)) as f64) < interval {
+            return ToolOutput::none();
+        }
+        s.since = Some(now_ms);
+        ToolOutput::action(Action::TxExecute(Command::StrokeStamp { doc: s.doc }))
     }
 
     fn key(&mut self, e: &KeyEvent, _: &ToolEnv) -> ToolOutput {
