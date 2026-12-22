@@ -59,3 +59,17 @@ pub(crate) fn run_whole(
     (cx.progress)(1.0, label);
     Ok(vec![])
 }
+
+#[cfg(test)]
+mod tests {
+    use gimp_engine::Primaries;
+
+    #[test]
+    fn each_gamut_has_weights_summing_to_one_and_srgb_is_rec709() {
+        for p in [Primaries::Srgb, Primaries::DisplayP3, Primaries::AdobeRgb, Primaries::Rec2020] {
+            let w = super::luminance_weights(p);
+            assert!((w.iter().sum::<f32>() - 1.0).abs() < 1e-4, "{p:?} {w:?}");
+        }
+        assert_eq!(super::luminance_weights(Primaries::Srgb), [0.2126, 0.7152, 0.0722]);
+    }
+}
