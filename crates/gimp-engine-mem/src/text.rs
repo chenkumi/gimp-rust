@@ -379,8 +379,8 @@ fn styled_chars(params: &TextParams) -> Vec<(char, Style)> {
 
 // ───────────────────────────── 字型 ─────────────────────────────
 
-/// 主字型沒有的字(中日韓文字等)改用的字型:依序找第一個裝了的系統字型。GIMP 靠 Pango / fontconfig 的字型備援,這裡只有這份
-/// 固定清單,沒有依字元逐一搜尋所有字型。
+/// 主字型沒有的字(中日韓文字等)改用的字型:依序找第一個裝了的系統字型。GIMP 靠 Pango / fontconfig 的字型備援;這裡先試這份
+/// 固定清單,清單也沒有的字再用 `face_with_char` 搜尋所有字型(一次排版最多多載入一個字型,不是逐字各用各的)。
 fn fallback_face() -> Option<fontdb::ID> {
     static FALLBACK: OnceLock<Option<fontdb::ID>> = OnceLock::new();
     *FALLBACK.get_or_init(|| {
@@ -389,6 +389,22 @@ fn fallback_face() -> Option<fontdb::ID> {
             .iter()
             .find_map(|name| db.query(&fontdb::Query { families: &[fontdb::Family::Name(name)], ..Default::default() }))
     })
+}
+
+/// 第一個有字元 `c` 的系統字型(沒有是 `None`);每個字元只搜尋一次。
+fn face_with_char(c: char) -> Option<fontdb::ID> {
+    static CACHE: OnceLock<std::sync::Mutex<std::collections::HashMap<char, Option<fontdb::ID>>>> = OnceLock::new();
+    let cache = CACHE.get_or_init(Default::default);
+    if let Some(found) = cache.lock().unwrap().get(&c) {
+        return *found;
+    }
+    let db = database();
+    let found = db.faces().find_map(|info| {
+        let has = db.with_face_data(info.id, |data, index| FontRef::from_index(data, index).ok().is_some_and(|f| f.charmap().map(c).is_some()))?;
+        has.then_some(info.id)
+    });
+    cache.lock().unwrap().insert(c, found);
+    found
 }
 
 fn variant(base: fontdb::ID, bold: bool, italic: bool) -> fontdb::ID {
@@ -404,9 +420,10 @@ fn variant(base: fontdb::ID, bold: bool, italic: bool) -> fontdb::ID {
     db.query(&fontdb::Query { families: &families, weight, style, ..Default::default() }).unwrap_or(base)
 }
 
-/// 字型的個數:一般、粗、斜、粗斜,加上主字型沒有的字用的備援字型(`FALLBACK`)。
-const FACES: usize = 5;
+/// 字型的個數:一般、粗、斜、粗斜,加上主字型沒有的字用的備援字型(`FALLBACK` 是固定清單的,`SEARCHED` 是搜尋所有字型找到的)。
+const FACES: usize = 6;
 const FALLBACK: usize = 4;
+const SEARCHED: usize = 5;
 
 /// 依序載入 `FACES` 個字型(沒用到的是 `None`),全部載入後呼叫 `f`。
 fn with_fonts<R>(ids: [Option<fontdb::ID>; FACES], k: usize, fonts: Vec<Option<FontRef<'_>>>, f: &mut dyn FnMut(&[Option<FontRef<'_>>]) -> R) -> Option<R> {
@@ -435,17 +452,15 @@ fn with_params_fonts<R>(params: &TextParams, chars: &[(char, Style)], f: &mut dy
     for (_, s) in chars {
         used[s.bold as usize + 2 * s.italic as usize] = true;
     }
-    // 主字型(一般)缺字時才載入備援字型。
-    let missing = database()
-        .with_face_data(base, |data, index| {
-            FontRef::from_index(data, index).ok().is_some_and(|f| chars.iter().any(|(c, _)| !c.is_control() && f.charmap().map(*c).is_none()))
-        })
-        .unwrap_or(false);
-    let ids = std::array::from_fn(|i| {
-        if i == FALLBACK {
-            return missing.then(fallback_face).flatten().filter(|id| *id != base);
-        }
-        used[i].then(|| variant(base, i & 1 == 1, i & 2 == 2))
+    // 主字型(一般)缺的字:先用固定清單的備援字型,它也沒有的字再搜尋所有字型。
+    let has = |id: fontdb::ID, c: char| database().with_face_data(id, |data, index| FontRef::from_index(data, index).ok().is_some_and(|f| f.charmap().map(c).is_some())).unwrap_or(false);
+    let missing: Vec<char> = chars.iter().map(|(c, _)| *c).filter(|c| !c.is_control() && !has(base, *c)).collect();
+    let fallback = (!missing.is_empty()).then(fallback_face).flatten().filter(|id| *id != base);
+    let searched = missing.iter().find(|c| !fallback.is_some_and(|fb| has(fb, **c))).and_then(|c| face_with_char(*c));
+    let ids = std::array::from_fn(|i| match i {
+        FALLBACK => fallback,
+        SEARCHED => searched.filter(|id| *id != base && Some(*id) != fallback),
+        _ => used[i].then(|| variant(base, i & 1 == 1, i & 2 == 2)),
     });
     let fonts = with_fonts(ids, 0, Vec::new(), &mut |fonts| {
         // 一般字型一定要讀得到。
@@ -648,9 +663,15 @@ fn layout(fonts: &[Option<FontRef<'_>>], params: &TextParams, chars: &[(char, St
         let i = s.bold as usize + 2 * s.italic as usize;
         let i = if fonts[i].is_some() { i } else { 0 };
         // 主字型沒有這個字,備援字型有:用備援字型。
-        match (&fonts[FALLBACK], &fonts[i]) {
-            (Some(fb), Some(f)) if !c.0.is_control() && f.charmap().map(c.0).is_none() && fb.charmap().map(c.0).is_some() => FALLBACK,
-            _ => i,
+        let lacks = |f: &Option<FontRef<'_>>| f.as_ref().is_none_or(|f| f.charmap().map(c.0).is_none());
+        if c.0.is_control() || !lacks(&fonts[i]) {
+            i
+        } else if !lacks(&fonts[FALLBACK]) {
+            FALLBACK
+        } else if !lacks(&fonts[SEARCHED]) {
+            SEARCHED
+        } else {
+            i
         }
     };
     let font = |i: usize| fonts[i].as_ref().expect("the regular face is always loaded");
@@ -1507,6 +1528,14 @@ mod shaping_tests {
         let plain = x_at(&with_font("Arial", "e"), 1);
         let marked = x_at(&with_font("Arial", "e\u{301}"), 2);
         assert!(marked < plain * 1.5, "the mark has no advance of its own: {marked} vs {plain}");
+    }
+
+    #[test]
+    fn the_search_finds_a_system_font_with_the_character_and_remembers_it() {
+        let Some(id) = face_with_char('\u{4e2d}') else { return };
+        let has = database().with_face_data(id, |d, i| FontRef::from_index(d, i).ok().is_some_and(|f| f.charmap().map('\u{4e2d}').is_some()));
+        assert_eq!(has, Some(true));
+        assert_eq!(face_with_char('\u{4e2d}'), Some(id));
     }
 
     #[test]
