@@ -227,6 +227,17 @@ struct ConvertOpen(bool);
 #[derive(Clone, Default, PartialEq)]
 struct DisplayOpen(bool);
 
+/// View > Transparency: `transparency-type` (0 light, 1 mid-tone, 2 dark, 3 white only, 4 gray only, 5 black only) and
+/// `transparency-size` (0 small, 1 medium, 2 large) of `gimpdisplayconfig.c`; the defaults are GIMP's.
+#[derive(Clone, PartialEq)]
+struct Checks(usize, usize);
+
+impl Default for Checks {
+    fn default() -> Self {
+        Self(1, 1)
+    }
+}
+
 /// The width of the right-hand panel column, which the user drags (`SIDE_W` at first).
 #[derive(Clone, PartialEq)]
 struct SideWidth(f32);
@@ -2319,11 +2330,26 @@ thread_local! {
 
 const THUMB: f32 = 36.0;
 
+/// Composites straight-alpha RGBA8 `pixels` (`w` wide) over the transparency checkerboard (`checks`: two greys), in 4-pixel cells.
+fn over_checks(pixels: &mut [u8], w: u32, checks: &[f32; 3]) {
+    for (i, p) in pixels.chunks_exact_mut(4).enumerate() {
+        let (x, y) = (i as u32 % w, i as u32 / w);
+        let g = checks[((x / 4 + y / 4) & 1) as usize] * 255.0;
+        let a = p[3] as f32 / 255.0;
+        for c in &mut p[..3] {
+            *c = (*c as f32 * a + g * (1.0 - a)).round() as u8;
+        }
+        p[3] = 255;
+    }
+}
+
 /// The layer's thumbnail (the whole layer scaled to fit a square), cached until the document changes.
 fn thumbnail(layer: &LayerRow) -> (ImageSrc, f32, f32) {
     let scale = THUMB / layer.size.w.max(layer.size.h).max(1) as f32;
     let (w, h) = (((layer.size.w as f32 * scale).round() as u32).max(1), ((layer.size.h as f32 * scale).round() as u32).max(1));
-    let revision = model().revision;
+    // The thumbnail shows transparency as the canvas does, so a change of the checkerboard redraws it too.
+    let checks = global::<Checks>().get();
+    let revision = model().revision.wrapping_mul(64).wrapping_add((checks.0 * 4 + checks.1) as u64);
     let src = THUMBS.with(|t| {
         let mut t = t.borrow_mut();
         if t.0 != revision {
@@ -2331,7 +2357,8 @@ fn thumbnail(layer: &LayerRow) -> (ImageSrc, f32, f32) {
         }
         t.1.entry(layer.id.0)
             .or_insert_with(|| {
-                let pixels = session().layer_preview(layer.id, w, h).unwrap_or_else(|_| vec![0; (w * h * 4) as usize]);
+                let mut pixels = session().layer_preview(layer.id, w, h).unwrap_or_else(|_| vec![0; (w * h * 4) as usize]);
+                over_checks(&mut pixels, w, &renderer::checks_of(checks.0, 0));
                 ImageSrc::rgba(w, h, pixels)
             })
             .clone()
@@ -5299,6 +5326,17 @@ fn menu_bar() -> impl IntoElement {
                 check_entry("Snap to grid", || model().snap_to_grid, || dispatch(Intent::SnapToGrid(!model().snap_to_grid))),
                 check_entry("Snap to canvas edges", || model().snap_to_canvas, || dispatch(Intent::SnapToCanvas(!model().snap_to_canvas))),
                 check_entry("Snap to guides", || model().snap_to_guides, || dispatch(Intent::SnapToGuides(!model().snap_to_guides))),
+                Entry::Sub("Transparency".into(), {
+                    let kinds = ["Light checks", "Mid-tone checks", "Dark checks", "White only", "Gray only", "Black only"];
+                    let sizes = ["Small", "Medium", "Large"];
+                    kinds
+                        .iter()
+                        .enumerate()
+                        .map(|(i, k)| check_entry(k, move || global::<Checks>().get().0 == i, move || global::<Checks>().set(Checks(i, global::<Checks>().get().1))))
+                        .chain([Entry::Sep])
+                        .chain(sizes.iter().enumerate().map(|(i, s)| check_entry(s, move || global::<Checks>().get().1 == i, move || global::<Checks>().set(Checks(global::<Checks>().get().0, i)))))
+                        .collect()
+                }),
             ])
             .into_iter()
             .chain([
@@ -5618,6 +5656,7 @@ pub fn App() -> impl IntoElement {
                     .prop("serial", move || serde_json::json!(model().serial))
                     // 換文件(分頁新增、切換、關閉)與顯示設定(螢幕與軟校樣的色彩管理)都不改變 `Model`,
                     // 但畫面要重畫:否則畫布停在舊內容,直到下一次互動。
+                    .prop("checks", || serde_json::json!([global::<Checks>().get().0, global::<Checks>().get().1]))
                     .prop("redraw", move || serde_json::json!([global::<Tabs>().get().1, global::<Tabs>().get().0.len(), global::<DisplayRev>().get().0]))
                     .prop("scenario", move || JsonValue::Bool(scenario_mode))
                     .prop("brush_cursor", || {
