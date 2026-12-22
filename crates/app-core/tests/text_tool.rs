@@ -322,6 +322,40 @@ fn the_handles_reach_as_far_as_they_are_drawn_when_zoomed_out() {
 }
 
 #[test]
+fn deleting_all_the_text_removes_the_layer_and_leaves_its_frame_for_the_next_character() {
+    let s = blank();
+    s.set_tool(&ToolId::new(TEXT));
+    place(&s, (40.0, 50.0), 1);
+    assert_eq!(s.model().layers.len(), 2);
+    s.text_emptied();
+    settle(&s);
+    assert_eq!(s.model().layers.len(), 1, "the empty text layer is gone");
+    assert!(s.text_pending(), "its frame waits for the next character");
+    type_first(&s, 'x');
+    let m = s.model();
+    let l = m.layers.iter().find(|l| l.active).unwrap();
+    assert_eq!((m.layers.len(), l.offset.x, l.offset.y), (2, 40, 50), "typing makes a new layer at the same place");
+}
+
+#[test]
+fn deleting_all_the_text_of_a_fixed_box_leaves_the_same_box() {
+    let s = blank();
+    s.set_tool(&ToolId::new(TEXT));
+    let at = |p: (f32, f32), t: u64| RawPointer::mouse(p.0, p.1, t);
+    s.pointer_down(&at((100.0, 100.0), 2_000_000), Button::Primary);
+    s.pointer_moved(&at((200.0, 150.0), 2_020_000));
+    s.pointer_up(&at((300.0, 200.0), 2_040_000), Button::Primary);
+    type_first(&s, 'a');
+    s.text_emptied();
+    settle(&s);
+    assert!(s.text_pending());
+    type_first(&s, 'b');
+    let m = s.model();
+    let l = m.layers.iter().find(|l| l.active).unwrap();
+    assert_eq!((l.offset.x, l.offset.y, l.size.w, l.size.h), (100, 100, 200, 100));
+}
+
+#[test]
 fn the_box_handles_resize_from_any_side_and_the_centre_moves_the_box() {
     let s = blank();
     s.set_tool(&ToolId::new(TEXT));

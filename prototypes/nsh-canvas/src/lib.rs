@@ -1698,6 +1698,11 @@ thread_local! {
     static TEXT_FIELD: Cell<Option<nsh_core::element::ElementRef>> = const { Cell::new(None) };
 }
 
+/// How far the transparent input is moved from the text box so that its own caret is where the engine's insertion point is: the
+/// input method puts its candidate window at the input's caret, and the input lays the text out with its own font and wrapping.
+#[derive(Clone, Default, PartialEq)]
+struct CaretShift(f32, f32);
+
 /// The text being composed by an input method (empty when none): drawn at the insertion point, underlined.
 #[derive(Clone, Default, PartialEq)]
 struct Preedit(String);
@@ -1741,7 +1746,15 @@ fn text_field_changed(t: &str) {
             dispatch(Intent::SetLayerText(t.to_owned()));
         }
     } else if active_layer().is_some_and(|l| l.text.is_some()) {
-        dispatch(Intent::SetLayerText(t.to_owned()));
+        if t.trim().is_empty() {
+            s.text_emptied();
+            s.host().executor().flush();
+            s.pump();
+            refresh_model();
+            focus_text_field(None);
+        } else {
+            dispatch(Intent::SetLayerText(t.to_owned()));
+        }
     }
 }
 
@@ -1820,8 +1833,8 @@ fn text_field() -> impl IntoElement {
         .element_ref(&field)
         .multiline(true)
         .absolute()
-        .left(move || Length::from(px(geometry().map_or(-10000.0, |g| g.0))))
-        .top(move || Length::from(px(geometry().map_or(-10000.0, |g| g.1))))
+        .left(move || Length::from(px(geometry().map_or(-10000.0, |g| g.0 + global::<CaretShift>().get().0))))
+        .top(move || Length::from(px(geometry().map_or(-10000.0, |g| g.1 + global::<CaretShift>().get().1))))
         .w(move || px(geometry().map_or(1.0, |g| g.2)))
         .h(move || px(geometry().map_or(1.0, |g| g.3)))
         .p_0()
@@ -1835,6 +1848,16 @@ fn text_field() -> impl IntoElement {
         .value(|| if session().text_pending() { String::new() } else { active_text().unwrap_or_default() })
         .on_change(|t: &str| text_field_changed(t))
         .on_selection_change(caret_from_input)
+        .on_caret_move(|c: &nsh_core::element::CaretEvent| {
+            // The input's caret (in its own coordinates) is where it is drawn: move the input so that it lands on the engine's.
+            let (Some(g), Some(target)) = (text_box_on_screen(), caret_on_screen()) else { return };
+            let shift = global::<CaretShift>().get();
+            let at = (g.0 + shift.0 + c.bounds.origin.x.0, g.1 + shift.1 + c.bounds.origin.y.0);
+            let d = (target.0 - at.0, target.1 - at.1);
+            if d.0.abs() > 0.5 || d.1.abs() > 0.5 {
+                global::<CaretShift>().set(CaretShift(shift.0 + d.0, shift.1 + d.1));
+            }
+        })
         .on_composition_change(|c: &nsh_core::element::Composition| global::<Preedit>().set(Preedit(c.text.clone())))
         // Up and Down follow the engine's layout (wrapped lines, the same horizontal position), not the input's own.
         .on_focus(|| {
@@ -5906,6 +5929,11 @@ fn menu_bar() -> impl IntoElement {
                 entry("Delete layer", || {
                     if let Some(l) = active_layer() {
                         dispatch(Intent::RemoveLayer(l.id));
+                    }
+                }),
+                entry("Text to Path", || {
+                    if let Some(l) = active_layer().filter(|l| l.text.is_some()) {
+                        dispatch(Intent::TextToPath(l.id));
                     }
                 }),
                 intent_entry("Merge down", Intent::MergeDown),

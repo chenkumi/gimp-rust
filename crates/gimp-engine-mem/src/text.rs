@@ -1004,6 +1004,117 @@ pub fn render(params: &TextParams) -> Result<Rendered> {
     Ok(Rendered { size: Size { w: nw as u32, h: nh as u32 }, planes })
 }
 
+/// 記下字形的貝茲曲線(`Command::TextToPath`):二次曲線升成三次,關閉時末點與起點相同就合併成一個錨點。
+struct PathPen<'a> {
+    out: &'a mut Vec<gimp_engine::PathStroke>,
+    origin: (f32, f32),
+}
+
+impl PathPen<'_> {
+    fn map(&self, x: f32, y: f32) -> (f32, f32) {
+        (self.origin.0 + x, self.origin.1 - y)
+    }
+    fn nodes(&mut self) -> Option<&mut Vec<gimp_engine::PathNode>> {
+        self.out.last_mut().map(|s| &mut s.nodes)
+    }
+    /// 從目前的最後一個錨點畫三次曲線到 `p1`。
+    fn cubic(&mut self, c0: (f32, f32), c1: (f32, f32), p1: (f32, f32)) {
+        if let Some(nodes) = self.nodes() {
+            if let Some(last) = nodes.last_mut() {
+                last.handle_out = c0;
+            }
+            nodes.push(gimp_engine::PathNode { pos: p1, handle_in: c1, handle_out: p1 });
+        }
+    }
+}
+
+impl OutlinePen for PathPen<'_> {
+    fn move_to(&mut self, x: f32, y: f32) {
+        let p = self.map(x, y);
+        self.out.push(gimp_engine::PathStroke { nodes: vec![gimp_engine::PathNode::corner(p)], closed: false });
+    }
+    fn line_to(&mut self, x: f32, y: f32) {
+        let p = self.map(x, y);
+        if let Some(nodes) = self.nodes() {
+            nodes.push(gimp_engine::PathNode::corner(p));
+        }
+    }
+    fn quad_to(&mut self, cx0: f32, cy0: f32, x: f32, y: f32) {
+        let (c, p1) = (self.map(cx0, cy0), self.map(x, y));
+        let Some(p0) = self.nodes().and_then(|n| n.last().map(|l| l.pos)) else { return };
+        let third = |a: (f32, f32), b: (f32, f32)| (a.0 + 2.0 / 3.0 * (b.0 - a.0), a.1 + 2.0 / 3.0 * (b.1 - a.1));
+        self.cubic(third(p0, c), third(p1, c), p1);
+    }
+    fn curve_to(&mut self, cx0: f32, cy0: f32, cx1: f32, cy1: f32, x: f32, y: f32) {
+        let (c0, c1, p1) = (self.map(cx0, cy0), self.map(cx1, cy1), self.map(x, y));
+        self.cubic(c0, c1, p1);
+    }
+    fn close(&mut self) {
+        let Some(s) = self.out.last_mut() else { return };
+        s.closed = true;
+        // 最後一段曲線回到起點:併成起點的 handle_in。
+        if s.nodes.len() > 1 && s.nodes.last().map(|n| n.pos) == s.nodes.first().map(|n| n.pos) {
+            let last = s.nodes.pop().expect("checked");
+            s.nodes[0].handle_in = last.handle_in;
+        }
+    }
+}
+
+/// 文字圖層的字形輪廓(含底線與刪除線的矩形)成貝茲筆劃,圖層座標(`Command::TextToPath`)。
+/// GIMP(`text-vectors.c`)取 Pango 版面的 cairo 路徑,排版與這裡的引擎相同(見檔頭),曲線是字型的原曲線,不是攤平的折線。
+pub fn outline_strokes(params: &TextParams) -> Result<Vec<gimp_engine::PathStroke>> {
+    let bad = |reason: &str| EngineError::InvalidArgument { name: "text".into(), reason: reason.into() };
+    if params.text.trim().is_empty() {
+        return Err(bad("the text is empty"));
+    }
+    let p = padding_of(params);
+    let params = &if p > 0 { unpadded(params, p) } else { params.clone() };
+    let chars = styled_chars(params);
+    let strokes = with_params_fonts(params, &chars, &mut |fonts| -> Result<Vec<gimp_engine::PathStroke>> {
+        let lay = layout(fonts, params, &chars)?;
+        let mut out = Vec::new();
+        for l in &lay.lines {
+            let baseline = lay.border + l.y + l.ascent;
+            for g in &l.glyphs {
+                let font = fonts[g.face].as_ref().expect("loaded");
+                let origin = (lay.border + l.dx + g.x + g.off.0, baseline - g.style.rise - g.off.1);
+                if let Some(outline) = font.outline_glyphs().get(g.gid).filter(|_| !g.hidden) {
+                    let mut pen = PathPen { out: &mut out, origin };
+                    let _ = outline.draw(DrawSettings::unhinted(FontSize::new(g.style.size), LocationRef::default()), &mut pen);
+                }
+                let m = font.metrics(FontSize::new(g.style.size), LocationRef::default());
+                let mut bar = |d: Option<skrifa::metrics::Decoration>| {
+                    if let Some(d) = d {
+                        let (y0, y1) = (origin.1 - d.offset, origin.1 - d.offset + d.thickness.max(1.0));
+                        let nodes = [(origin.0, y0), (origin.0 + g.adv, y0), (origin.0 + g.adv, y1), (origin.0, y1)].map(gimp_engine::PathNode::corner).to_vec();
+                        out.push(gimp_engine::PathStroke { nodes, closed: true });
+                    }
+                };
+                if g.style.underline {
+                    bar(m.underline);
+                }
+                if g.style.strike {
+                    bar(m.strikeout);
+                }
+            }
+        }
+        Ok(out)
+    })
+    .ok_or_else(|| bad("the font cannot be read"))??;
+    // 內距把文字推進去(`render` 的畫布也多了內距)。
+    Ok(strokes
+        .into_iter()
+        .map(|mut s| {
+            for n in &mut s.nodes {
+                for q in [&mut n.pos, &mut n.handle_in, &mut n.handle_out] {
+                    *q = (q.0 + p as f32, q.1 + p as f32);
+                }
+            }
+            s
+        })
+        .collect())
+}
+
 /// 內距取整數像素(圖層是整數像素),負值與非數字當 0。
 fn padding_of(params: &TextParams) -> u32 {
     if params.padding.is_finite() { params.padding.max(0.0).round().min(4096.0) as u32 } else { 0 }

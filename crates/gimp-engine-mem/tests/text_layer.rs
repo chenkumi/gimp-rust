@@ -125,3 +125,28 @@ fn a_text_layer_keeps_its_text_through_xcf() {
     // Still editable: the pixels are redrawn from the restored parameters.
     e2.execute(Command::SetText { doc: n, layer: layer.id, text: TextParams { text: "New".into(), ..params } }).unwrap();
 }
+
+#[test]
+fn text_to_path_makes_closed_bezier_outlines_at_the_layer_position_and_undoes() {
+    let e = MemEngine::new();
+    let d = doc(&e);
+    let id = e.execute(Command::AddTextLayer { doc: d, text: text("Io"), at: Point { x: 20, y: 30 } }).expect("a system font is needed").created_layers[0];
+    assert!(e.execute(Command::TextToPath { doc: d, layer: gimp_engine::LayerId(9999) }).is_err());
+    e.execute(Command::TextToPath { doc: d, layer: id }).unwrap();
+    let info = e.document(d).unwrap();
+    let path = info.paths.iter().find(|p| Some(p.id) == info.active_path).expect("the new path is the active one");
+    assert_eq!(path.name, "Io", "named after the layer");
+    // "I" is one outline, "o" two (outer and inner), all closed.
+    assert!(path.strokes.len() >= 3 && path.strokes.iter().all(|s| s.closed));
+    // The outlines are in image coordinates: inside the layer's rectangle.
+    let layer = info.layers.iter().find(|l| l.id == id).unwrap();
+    let (x0, y0) = (layer.offset.x as f32, layer.offset.y as f32);
+    for n in path.strokes.iter().flat_map(|s| &s.nodes) {
+        assert!(n.pos.0 >= x0 - 1.0 && n.pos.0 <= x0 + layer.size.w as f32 + 1.0 && n.pos.1 >= y0 - 1.0 && n.pos.1 <= y0 + layer.size.h as f32 + 1.0);
+    }
+    // The "o" is made of curves (handles away from the anchors), the "I" of straight lines.
+    assert!(path.strokes.iter().any(|s| s.nodes.iter().any(|n| n.handle_out != n.pos)), "curves keep their handles");
+    assert!(path.strokes.iter().any(|s| s.nodes.iter().all(|n| n.handle_out == n.pos && n.handle_in == n.pos)), "straight outlines have none");
+    e.undo(d).unwrap();
+    assert!(e.document(d).unwrap().paths.is_empty());
+}

@@ -58,7 +58,7 @@
 | 工具 | GIMP 原始檔 | 狀態 | 缺什麼 | 規模 |
 |---|---|---|---|---|
 | 無縫仿製 | `gimpseamlessclonetool.c` | ✗ | 泊松融合 + 浮動選取 | XL |
-| 文字 | `gimptexttool.c` | ✗ | **文字圖層**(`LayerKind::Text` 介面有、切片沒有)、字型載入與排版、編輯 UI、文字轉路徑 | L–XL |
+| 文字 | `gimptexttool.c`、`gimptexttool-editor.c` | ◐ | 文字圖層、排版、畫布上的文字框(控制點、移動、選字、輸入法、快速樣式列)與 Text to Path 已有,與 GIMP 的對照與未對齊處見 `docs/text-tool.md`。缺:文字沿路徑、Padding 存進檔案 | M |
 | 油漆桶 | `gimpbucketfilltool.c`、`gimpdrawable-bucket-fill.c` | ✓ | 前景 / 背景色、相似色 / 選取、不透明度、門檻等判定選項;放開才填(沒有即時預覽與拖曳累加),沒有圖樣、線稿、混合模式、Ctrl 取色;羽化半徑和模糊選取 / 依顏色選取共用(GIMP 的油漆桶只給線稿填充) | S–M |
 | 漸層 | `gimpgradienttool.c`、`gimpdrawable-gradient.c` | ✗ | 漸層定義(資源)、形狀(線性、徑向、圓錐…)、重複與抖色、拖曳 UI、預覽 | M |
 | 鉛筆 | `gimppenciltool.c` | ✓ | 畫筆的遮罩非零即全滿(`gimp_brush_core_solidify_mask`);壓感與選項同畫筆 | S |

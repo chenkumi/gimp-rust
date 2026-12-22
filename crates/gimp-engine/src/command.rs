@@ -629,6 +629,9 @@ pub enum Command {
     DuplicatePath { doc: DocId, path: crate::PathId },
     /// *Select > To Path*:把選取範圍的輪廓轉成新路徑(見 `path.rs` 的未對齊說明)。沒有選取範圍時失敗。
     SelectionToPath { doc: DocId, options: TraceOptions },
+    /// Layer > Text to Path(`gimp_text_vectors_new`):文字圖層的字形輪廓變成一條新路徑(貝茲曲線,名稱是圖層名稱,設為目前路徑)。
+    /// 圖層不是文字圖層時失敗。
+    TextToPath { doc: DocId, layer: crate::LayerId },
     /// Select > Distort(`distress-selection.scm`):選取的 Alpha 縮小、打散、模糊、放大、以門檻取回。
     /// `granularity` = 縮小的倍數,`spread` = 打散的距離,`smooth` = 模糊強度(× 0.32 為標準差)。
     DistortSelection { doc: DocId, threshold: f32, spread: u32, granularity: u32, smooth: f32, smooth_h: bool, smooth_v: bool, seed: u32 },

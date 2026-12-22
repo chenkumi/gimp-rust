@@ -382,6 +382,17 @@ impl Tool for TextTool {
         ToolOutput::none()
     }
 
+    /// `frame x y w h`: leave the empty frame (corner `x, y`; a fixed box when `w` and `h` are not 0) waiting for the first
+    /// character, as after a click or a dragged-out box. The session uses it when all the text of a layer was deleted.
+    fn command(&mut self, name: &str, env: &ToolEnv) -> ToolOutput {
+        let Some(rest) = name.strip_prefix("frame ") else { return ToolOutput::none() };
+        let n: Vec<f32> = rest.split_whitespace().filter_map(|v| v.parse().ok()).collect();
+        let [x, y, w, h] = n[..] else { return ToolOutput::none() };
+        let (at, box_size) = (Point { x: x as i32, y: y as i32 }, (w > 0.0 && h > 0.0).then_some((w, h)));
+        self.pending = Some((at, box_size));
+        ToolOutput { overlay: Some(pending_overlay(at, box_size, env.options)), ..Default::default() }
+    }
+
     fn key(&mut self, e: &KeyEvent, env: &ToolEnv) -> ToolOutput {
         // The pending frame takes the typed characters: the first one makes the layer (Enter alone would make a blank one,
         // which the engine refuses, so it waits for a character).

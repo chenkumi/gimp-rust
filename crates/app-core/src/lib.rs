@@ -306,6 +306,8 @@ pub enum Intent {
     MergeGroup,
     RemoveLayer(LayerId),
     DuplicateLayer(LayerId),
+    /// Layer > Text to Path: the outlines of the active text layer become a new path.
+    TextToPath(LayerId),
     /// Gaussian blur on the active layer, runs as a background task.
     Blur,
     /// Invert on the active layer, runs as a background task.
@@ -500,6 +502,7 @@ impl Intent {
             Intent::MergeGroup => "merge-group",
             Intent::RemoveLayer(_) => "remove-layer",
             Intent::DuplicateLayer(_) => "duplicate-layer",
+            Intent::TextToPath(_) => "text-to-path",
             Intent::Blur => "blur (background task)",
             Intent::Invert => "invert (background task)",
             Intent::ApplyProcedure { .. } => "apply-procedure (background task)",
@@ -1679,6 +1682,19 @@ impl Session {
         h.active_tool().map(|t| t.0.as_str()) == Some(tool::builtin::text_tool::TEXT) && !h.overlay().is_empty()
     }
 
+    /// All the text of the active text layer was deleted. The engine does not keep blank text, so the layer is removed, as GIMP
+    /// does when the Text tool lets go of an empty layer (`gimp_text_tool_remove_empty_text_layer`); the frame it had (its
+    /// corner, or a fixed box's rectangle) waits for the next typed character again.
+    pub fn text_emptied(&self) {
+        let Some((id, at, size, fixed)) = self.model().layers.iter().find(|l| l.active && l.text.is_some()).map(|l| (l.id, l.offset, l.size, l.text.as_ref().is_some_and(|t| t.box_size.is_some()))) else { return };
+        self.dispatch(Intent::RemoveLayer(id));
+        // The layer is gone before the next typed character makes a new one.
+        self.host().executor().flush();
+        self.pump();
+        let (w, h) = if fixed { (size.w, size.h) } else { (0, 0) };
+        self.host().command(&format!("frame {} {} {} {}", at.x, at.y, w, h));
+    }
+
     pub fn text_caret_rect(&self, index: usize) -> Option<(f32, f32, f32)> {
         let m = self.model();
         let l = m.layers.iter().find(|l| l.active && l.text.is_some())?;
@@ -2117,6 +2133,7 @@ impl Session {
             }
             Intent::RemoveLayer(layer) => sync(Command::RemoveLayer { doc, layer }),
             Intent::DuplicateLayer(layer) => sync(Command::DuplicateLayer { doc, layer }),
+            Intent::TextToPath(layer) => self.host().edit("Text to Path", Command::TextToPath { doc, layer }),
             // Queued behind whatever is still running, so they apply to what the user saw them follow.
             Intent::Undo => self.measure_commit(name, || self.host().undo()),
             Intent::Redo => self.measure_commit(name, || self.host().redo()),

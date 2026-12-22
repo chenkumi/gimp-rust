@@ -276,6 +276,7 @@ pub fn label_of(cmd: &Command) -> String {
         Command::RenamePath { .. } => "Rename Path",
         Command::DuplicatePath { .. } => "Duplicate Path",
         Command::SelectionToPath { .. } => "Selection to Path",
+        Command::TextToPath { .. } => "Text to Path",
         Command::DistortSelection { .. } => "Distort Selection",
         Command::FillPath { .. } => "Fill Path",
         Command::StrokePath { .. } => "Stroke Path",
@@ -345,6 +346,7 @@ fn supports_16_bit(cmd: &Command) -> bool {
         | Command::RenamePath { .. }
         | Command::DuplicatePath { .. }
         | Command::SelectionToPath { .. }
+        | Command::TextToPath { .. }
         | Command::FillPath { .. }
         | Command::StrokePath { .. }
         | Command::StrokeWithBrush { .. }
@@ -421,6 +423,7 @@ fn supports_float(cmd: &Command) -> bool {
             | Command::RenamePath { .. }
             | Command::DuplicatePath { .. }
             | Command::SelectionToPath { .. }
+            | Command::TextToPath { .. }
             | Command::FillPath { .. }
             | Command::StrokePath { .. }
             | Command::StrokeWithBrush { .. }
@@ -1266,6 +1269,24 @@ fn apply_inner(work: &mut Work, cmd: Command, env: &Env<'_>) -> Result<CommandOu
             }
             let id = crate::path::next_id(&work.state.paths);
             work.state.paths.push(gimp_engine::PathInfo { id, name: "Selection".into(), visible: true, strokes });
+            work.state.active_path = Some(id);
+            work.mark_structure();
+        }
+        Command::TextToPath { layer, .. } => {
+            let l = work.state.layers.iter().find(|l| l.id == layer).ok_or_else(|| EngineError::NotAllowed("the layer does not exist".into()))?;
+            let text = l.text.clone().ok_or_else(|| EngineError::NotAllowed("the layer is not a text layer".into()))?;
+            let (name, (ox, oy)) = (l.name.clone(), (l.offset.x as f32, l.offset.y as f32));
+            let mut strokes = crate::text::outline_strokes(&text)?;
+            // 輪廓是圖層座標,路徑是影像座標。
+            for s in &mut strokes {
+                for n in &mut s.nodes {
+                    for p in [&mut n.pos, &mut n.handle_in, &mut n.handle_out] {
+                        *p = (p.0 + ox, p.1 + oy);
+                    }
+                }
+            }
+            let id = crate::path::next_id(&work.state.paths);
+            work.state.paths.push(gimp_engine::PathInfo { id, name, visible: true, strokes });
             work.state.active_path = Some(id);
             work.mark_structure();
         }
