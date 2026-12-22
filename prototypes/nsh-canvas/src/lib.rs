@@ -5674,7 +5674,9 @@ pub fn App() -> impl IntoElement {
 
         let labels: Rc<HashMap<String, String>> = Rc::new(session().tools().into_iter().map(|t| (t.id.0.clone(), t.label.clone())).collect());
 
-        let mut rail = view().flex_col().items_center().gap(px(GAP)).py(px(PAD)).w(px(RAIL_W)).bg(rgb(PANEL()));
+        // NSH's `toolbar`: one stop of Tab, the arrow keys move between the tools.
+        let rail = { let labels = labels.clone(); move || {
+        let mut rail = nsh_base::toolbar().axis(Axis::Vertical).accessibility_label("Tools").flex_col().items_center().gap(px(GAP)).py(px(PAD)).w(px(RAIL_W)).bg(rgb(PANEL()));
         for g in 0..GROUPS.len() {
             rail = rail.child(rail_button(g, &labels));
         }
@@ -5693,6 +5695,8 @@ pub fn App() -> impl IntoElement {
                 }
                 global::<Hand>().set(Hand(hand));
             }));
+        rail
+        } };
 
         let side = view()
             .flex_col()
@@ -5870,7 +5874,7 @@ pub fn App() -> impl IntoElement {
                 view()
                     .flex_1()
                     .flex_row()
-                    .child(when(|| docks_shown() && global::<Chrome>().get().toolbox, move || view().flex_row().child(rail.clone()).child(view().w(px(1.0)).bg(rgb(BORDER())))))
+                    .child(when(|| docks_shown() && global::<Chrome>().get().toolbox, move || view().flex_row().child(rail()).child(view().w(px(1.0)).bg(rgb(BORDER())))))
                     // The right-hand column is NSH's `resizable`: its handle is the hairline and is dragged to widen it.
                     .child(
                         nsh_base::h_resizable()
