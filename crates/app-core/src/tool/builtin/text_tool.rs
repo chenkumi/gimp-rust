@@ -20,7 +20,8 @@
 //! edges resize it (the box becomes fixed, `gimp_text_tool_rectangle_change_complete`: `box-mode` fixed with the new width and
 //! height, the layer moved to the new top-left corner, one undo step "Reshape Text Layer"), the centre moves it ("Move Text
 //! Layer"; `gimptexttool.c` also moves with Alt held inside the box). Not aligned: no snapping, no fixed-aspect / from-centre
-//! modifiers; a box under 4 handle widths shrinks its handles so a click still reaches the text; the box is rounded to whole pixels.
+//! modifiers; the handles are squares just outside the box, an edge's handles are left out when that side is under three handles
+//! long and the centre one when the box is under four; the box is rounded to whole pixels.
 //!
 //! Not aligned: no on-canvas editor with a selection, markup and style box (markup in a file is drawn, but cannot be
 //! edited here); the text is typed on the canvas (keys go to the active text layer, see `Session::text_key`) or in the
@@ -156,18 +157,34 @@ pub enum BoxHandle {
 /// A box as `(x0, y0, x1, y1)` in image coordinates.
 pub type BoxRect = (f32, f32, f32, f32);
 
-/// Where the box's handles are.
-pub fn handle_points(r: BoxRect) -> [(BoxHandle, (f32, f32)); 9] {
+/// The handles of box `r` as squares of side `s` (image pixels) just outside it: the corners always, the edge handles only when
+/// that side is at least three handles long (so they do not touch the corners), the centre when both sides are four.
+pub fn handle_rects(r: BoxRect, s: f32) -> Vec<(BoxHandle, BoxRect)> {
     use BoxHandle::*;
-    let (cx, cy) = ((r.0 + r.2) / 2.0, (r.1 + r.3) / 2.0);
-    [(NW, (r.0, r.1)), (N, (cx, r.1)), (NE, (r.2, r.1)), (W, (r.0, cy)), (E, (r.2, cy)), (SW, (r.0, r.3)), (S, (cx, r.3)), (SE, (r.2, r.3)), (Center, (cx, cy))]
+    let (w, h, cx, cy) = (r.2 - r.0, r.3 - r.1, (r.0 + r.2) / 2.0, (r.1 + r.3) / 2.0);
+    let mut v = vec![(NW, (r.0 - s, r.1 - s, r.0, r.1)), (NE, (r.2, r.1 - s, r.2 + s, r.1)), (SW, (r.0 - s, r.3, r.0, r.3 + s)), (SE, (r.2, r.3, r.2 + s, r.3 + s))];
+    if w >= 3.0 * s {
+        v.push((N, (cx - s / 2.0, r.1 - s, cx + s / 2.0, r.1)));
+        v.push((S, (cx - s / 2.0, r.3, cx + s / 2.0, r.3 + s)));
+    }
+    if h >= 3.0 * s {
+        v.push((W, (r.0 - s, cy - s / 2.0, r.0, cy + s / 2.0)));
+        v.push((E, (r.2, cy - s / 2.0, r.2 + s, cy + s / 2.0)));
+    }
+    if w >= 4.0 * s && h >= 4.0 * s {
+        v.push((Center, (cx - s, cy - s, cx + s, cy + s)));
+    }
+    v
 }
 
-/// The handle of box `r` under `p`; `grab` is the reach in image pixels. A small box shrinks the reach so that the handles leave
-/// room to put the caret.
-pub fn handle_at(r: BoxRect, p: (f32, f32), grab: f32) -> Option<BoxHandle> {
-    let grab = grab.min((r.2 - r.0).min(r.3 - r.1) / 4.0).max(1.0);
-    handle_points(r).into_iter().find(|(_, h)| (p.0 - h.0).abs() <= grab && (p.1 - h.1).abs() <= grab).map(|(k, _)| k)
+/// The handle of box `r` under `p` (handles of side `s`, see `handle_rects`).
+pub fn handle_at(r: BoxRect, p: (f32, f32), s: f32) -> Option<BoxHandle> {
+    handle_rects(r, s).into_iter().find(|(_, h)| p.0 >= h.0 && p.0 <= h.2 && p.1 >= h.1 && p.1 <= h.3).map(|(k, _)| k)
+}
+
+/// The handles' side in image pixels: ten screen pixels.
+pub fn handle_size(image_per_screen: f32) -> f32 {
+    10.0 * image_per_screen
 }
 
 /// The box after `handle` was dragged from `start` to `now`: the sides the handle holds follow the pointer (a side dragged past
@@ -243,7 +260,7 @@ impl Tool for TextTool {
         match e.phase {
             PointerPhase::Down => {
                 // A handle of the active text layer's box, or Alt held inside the box (moves it).
-                let grab = 8.0 * env.image_per_screen;
+                let grab = handle_size(env.image_per_screen);
                 self.resizing = env.layers.iter().filter(|l| l.active).find_map(|l| {
                     let text = l.text.as_ref()?;
                     let rect = (l.offset.x as f32, l.offset.y as f32, (l.offset.x + l.size.w as i32) as f32, (l.offset.y + l.size.h as i32) as f32);

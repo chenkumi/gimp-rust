@@ -1011,7 +1011,7 @@ fn tool_touch(e: &nsh_core::TouchEvent) {
             let on = active_layer().filter(|l| l.text.is_some()).is_some_and(|l| {
                 let rect = (l.offset.x as f32, l.offset.y as f32, (l.offset.x + l.size.w as i32) as f32, (l.offset.y + l.size.h as i32) as f32);
                 let inside = raw.pos.0 >= rect.0 && raw.pos.0 < rect.2 && raw.pos.1 >= rect.1 && raw.pos.1 < rect.3;
-                text_tool::handle_at(rect, raw.pos, 8.0 / vp.zoom.max(1e-4)).is_some() || (e.modifiers.alt && inside)
+                text_tool::handle_at(rect, raw.pos, text_tool::handle_size(1.0 / vp.zoom.max(1e-4))).is_some() || (e.modifiers.alt && inside)
             });
             ON_HANDLE.set(on);
         }
@@ -1023,7 +1023,10 @@ fn tool_touch(e: &nsh_core::TouchEvent) {
                 (_, Some((l, c))) if l == layer.id => c.anchor,
                 _ => i,
             };
-            TEXT_CARET.set(Some((layer.id, app_core::text_edit::Caret { anchor, caret: i })));
+            let c = app_core::text_edit::Caret { anchor, caret: i };
+            TEXT_CARET.set(Some((layer.id, c)));
+            // The transparent input holds the keyboard and the selection the typing replaces.
+            focus_text_field(Some((layer.text.as_ref().map_or("", |t| t.text.as_str()), c)));
         }
         }
     }
@@ -1088,6 +1091,10 @@ fn tool_touch(e: &nsh_core::TouchEvent) {
     }
     publish_rubber();
     refresh_model();
+    // The Text tool: after a click the transparent input holds the keyboard, whether there is a layer or only a pending frame.
+    if e.phase == TouchPhase::End && model().tool_id.as_ref().is_some_and(|t| t.0 == app_core::tool::builtin::text_tool::TEXT) && (s.text_pending() || active_layer().is_some_and(|l| l.text.is_some())) {
+        focus_text_field(None);
+    }
 }
 
 fn arrow_dir(code: &str) -> Option<app_core::tool::Dir> {
@@ -1353,9 +1360,14 @@ fn publish_rubber() {
             // The text box: the layer's bounds, dashed like a guide.
             let (x0, y0, x1, y1) = (layer.offset.x as f32, layer.offset.y as f32, (layer.offset.x + layer.size.w as i32) as f32, (layer.offset.y + layer.size.h as i32) as f32);
             guides.lines.push(vec![[x0, y0], [x1, y0], [x1, y1], [x0, y1], [x0, y0]]);
-            // The handles of the box (`text_tool::handle_points`): squares on the corners and edges, a crosshair in the middle.
-            for (h, p) in text_tool::handle_points((x0, y0, x1, y1)) {
-                guides.handles.push([p.0, p.1, if h == text_tool::BoxHandle::Center { 4.0 } else { 0.0 }]);
+            // The handles of the box (`text_tool::handle_rects`): squares outside the corners and edges, a crosshair in the middle.
+            let side = text_tool::handle_size(1.0 / effective_vp().zoom.max(1e-4));
+            for (h, r) in text_tool::handle_rects((x0, y0, x1, y1), side) {
+                if h == text_tool::BoxHandle::Center {
+                    guides.handles.push([(r.0 + r.2) / 2.0, (r.1 + r.3) / 2.0, 4.0]);
+                } else {
+                    guides.lines.push(vec![[r.0, r.1], [r.2, r.1], [r.2, r.3], [r.0, r.3], [r.0, r.1]]);
+                }
             }
             if let Some((x, y, h)) = s.text_caret_rect(c.caret) {
                 guides.lines.push(vec![[x, y], [x, y + h]]);
@@ -1637,6 +1649,125 @@ fn active_text() -> Option<String> {
     model().layers.iter().find(|l| l.active).and_then(|l| l.text.as_ref().map(|t| t.text.clone()))
 }
 
+/// The selection of a text input (UTF-16 units) becomes the Text tool's selection: the style buttons and the canvas follow it.
+fn caret_from_input(s: &nsh_core::element::Selection) {
+    let Some(layer) = active_layer().filter(|l| l.text.is_some()) else { return };
+    let text = layer.text.as_ref().map(|t| t.text.clone()).unwrap_or_default();
+    let at = |u: u32| {
+        let mut n = 0u32;
+        text.chars().take_while(|c| { let keep = n < u; n += c.len_utf16() as u32; keep }).count()
+    };
+    let c = app_core::text_edit::Caret { anchor: at(s.start), caret: at(s.end) };
+    if TEXT_CARET.get() != Some((layer.id, c)) {
+        TEXT_CARET.set(Some((layer.id, c)));
+        refresh_model();
+    }
+}
+
+thread_local! {
+    /// The transparent input over the canvas that receives the typing of the Text tool (see `text_field`).
+    static TEXT_FIELD: Cell<Option<nsh_core::element::ElementRef>> = const { Cell::new(None) };
+}
+
+/// The text being composed by an input method (empty when none): drawn at the insertion point, underlined.
+#[derive(Clone, Default, PartialEq)]
+struct Preedit(String);
+
+/// Where the Text tool's box is on screen, relative to the canvas, with the text's size in screen pixels: the active text layer's
+/// box, or the pending frame's insertion point. `None` when the tool is not in use.
+fn text_box_on_screen() -> Option<(f32, f32, f32, f32, f32)> {
+    if no_document() || !model().tool_id.as_ref().is_some_and(|t| t.0 == text_tool::TEXT) {
+        return None;
+    }
+    let (vp, s) = (effective_vp(), session());
+    if s.text_pending() {
+        let at = s.host().overlay().shapes.iter().find_map(|(_, shape)| match shape {
+            app_core::tool::OverlayShape::Polyline { points, .. } => points.first().copied(),
+            _ => None,
+        })?;
+        let size = s.host().option_values().and_then(|(_, o)| o.float("font-size")).unwrap_or(24.0) as f32 * vp.zoom;
+        return Some((at.0 * vp.zoom + vp.pan_x, at.1 * vp.zoom + vp.pan_y, 200.0, size * 1.3, size));
+    }
+    let layer = active_layer().filter(|l| l.text.is_some())?;
+    let size = layer.text.as_ref().map_or(24.0, |t| t.size) * vp.zoom;
+    Some((layer.offset.x as f32 * vp.zoom + vp.pan_x, layer.offset.y as f32 * vp.zoom + vp.pan_y, (layer.size.w as f32 * vp.zoom).max(40.0), (layer.size.h as f32 * vp.zoom).max(size), size))
+}
+
+/// Text entered in `text_field`: the first characters make the layer of a pending frame, then it is the layer's text.
+fn text_field_changed(t: &str) {
+    let s = session();
+    if s.text_pending() {
+        use app_core::tool::{Key, KeyEvent, Mods};
+        let Some(first) = t.chars().find(|c| !c.is_control()) else { return };
+        s.tool_key(&KeyEvent { key: Key::Char(first), mods: Mods { shift: false, ctrl: false, alt: false }, pressed: true });
+        s.host().executor().flush();
+        s.pump();
+        refresh_model();
+        if t.chars().count() > 1 {
+            dispatch(Intent::SetLayerText(t.to_owned()));
+        }
+    } else if active_layer().is_some_and(|l| l.text.is_some()) {
+        dispatch(Intent::SetLayerText(t.to_owned()));
+    }
+}
+
+/// Puts the selection of the Text tool into the transparent input and gives it the keyboard.
+fn focus_text_field(select: Option<(&str, app_core::text_edit::Caret)>) {
+    let Some(field) = TEXT_FIELD.get() else { return };
+    if let Some((text, c)) = select {
+        let u = |n: usize| text.chars().take(n).map(|ch| ch.len_utf16() as u32).sum::<u32>();
+        field.set_selection(u(c.anchor), u(c.caret));
+    }
+    field.focus();
+}
+
+/// A transparent input over the canvas: the input method, the typing, the selection keys and copy / cut / paste of the Text tool
+/// come from it (as in `nsh_base::otp_input`: the input is there for the keyboard, what the user sees is drawn by the engine).
+/// GIMP does the same with a `GtkIMContext` (`gimptexttool-editor.c`: key presses go to the input method first). The text being
+/// composed is not part of the layer (GIMP inserts it into the buffer, underlined): it is drawn at the insertion point.
+fn text_field() -> impl IntoElement {
+    let field = nsh_core::element::element_ref();
+    TEXT_FIELD.set(Some(field));
+    let geometry = || text_box_on_screen();
+    nsh_core::element::input()
+        .element_ref(&field)
+        .multiline(true)
+        .absolute()
+        .left(move || Length::from(px(geometry().map_or(-10000.0, |g| g.0))))
+        .top(move || Length::from(px(geometry().map_or(-10000.0, |g| g.1))))
+        .w(move || px(geometry().map_or(1.0, |g| g.2)))
+        .h(move || px(geometry().map_or(1.0, |g| g.3)))
+        .p_0()
+        .border(px(0.0))
+        .bg(nsh_core::color::transparent_black())
+        .text_color(nsh_core::color::transparent_black())
+        .selection_color(nsh_core::color::transparent_black())
+        .caret(false)
+        .pointer_events(nsh_core::PointerEvents::None)
+        .label("Text")
+        .value(|| if session().text_pending() { String::new() } else { active_text().unwrap_or_default() })
+        .on_change(|t: &str| text_field_changed(t))
+        .on_selection_change(caret_from_input)
+        .on_composition_change(|c: &nsh_core::element::Composition| global::<Preedit>().set(Preedit(c.text.clone())))
+        .on_focus(|| global::<ChooserOpen>().set(ChooserOpen(true)))
+        .on_blur(|| global::<ChooserOpen>().set(ChooserOpen(false)))
+}
+
+/// The text composed by the input method, at the insertion point.
+fn preedit_view() -> impl IntoElement {
+    when(
+        || !global::<Preedit>().get().0.is_empty(),
+        || {
+            text(|| global::<Preedit>().get().0)
+                .text_color(rgb(TEXT()))
+                .bg(rgb(PANEL()))
+                .absolute()
+                .left(|| Length::from(px(text_box_on_screen().map_or(0.0, |g| g.0))))
+                .top(|| Length::from(px(text_box_on_screen().map_or(0.0, |g| g.1))))
+        },
+    )
+}
+
 /// The Text tool's text: typed into this input and applied to the layer as it changes (the engine merges the steps of one
 /// editing run into one undo step).
 fn text_input() -> impl IntoElement {
@@ -1646,19 +1777,7 @@ fn text_input() -> impl IntoElement {
         .value(|| active_text().unwrap_or_default())
         .on_change(|t: &str| dispatch(Intent::SetLayerText(t.to_owned())))
         // The selection made here is the one the style buttons act on (UTF-16 units to characters).
-        .on_selection_change(|s: &nsh_core::element::Selection| {
-            let Some(layer) = active_layer().filter(|l| l.text.is_some()) else { return };
-            let text = layer.text.as_ref().map(|t| t.text.clone()).unwrap_or_default();
-            let at = |u: u32| {
-                let mut n = 0u32;
-                text.chars().take_while(|c| { let keep = n < u; n += c.len_utf16() as u32; keep }).count()
-            };
-            let c = app_core::text_edit::Caret { anchor: at(s.start), caret: at(s.end) };
-            if TEXT_CARET.get() != Some((layer.id, c)) {
-                TEXT_CARET.set(Some((layer.id, c)));
-                refresh_model();
-            }
-        })
+        .on_selection_change(caret_from_input)
         .on_focus(|| global::<ChooserOpen>().set(ChooserOpen(true)))
         .on_blur(|| global::<ChooserOpen>().set(ChooserOpen(false)))
         .w_full()
@@ -6051,7 +6170,9 @@ pub fn App() -> impl IntoElement {
             )
             .child(when(trace_on, || {
                 text(move || global::<Hud>().get().0).text_color(rgb(ON_ACCENT())).absolute().top_2().left_2()
-            }));
+            }))
+            .child(text_field())
+            .child(preedit_view());
 
         let document = view()
             .flex_1()

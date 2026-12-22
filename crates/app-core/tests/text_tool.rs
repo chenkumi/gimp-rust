@@ -184,14 +184,14 @@ fn dragging_a_rectangle_makes_a_fixed_box_and_the_outline_options_reach_the_laye
     assert_eq!((t.outline.mode, t.outline.direction), (gimp_engine::TextOutlineMode::StrokeFill, gimp_engine::TextOutlineDirection::Inner));
     // Dragging the bottom-right corner of the active box resizes it; the outline options are the layer's own.
     s.set_tool_option("outline-antialias", Value::Bool(false));
-    s.pointer_down(&at((200.0, 150.0), 2_500_000), Button::Primary);
+    s.pointer_down(&at((205.0, 155.0), 2_500_000), Button::Primary);
     s.pointer_moved(&at((230.0, 170.0), 2_520_000));
     s.pointer_up(&at((240.0, 180.0), 2_540_000), Button::Primary);
     settle(&s);
     let m = s.model();
     let layer = m.layers.iter().find(|l| l.active).unwrap();
-    assert_eq!(layer.text.as_ref().unwrap().box_size, Some((120.0, 90.0)));
-    assert_eq!((layer.offset.x, layer.offset.y, layer.size.w, layer.size.h), (120, 90, 120, 90));
+    assert_eq!(layer.text.as_ref().unwrap().box_size, Some((115.0, 85.0)));
+    assert_eq!((layer.offset.x, layer.offset.y, layer.size.w, layer.size.h), (120, 90, 115, 85));
     // A plain click makes a dynamic box.
     place(&s, (300.0, 250.0), 3);
     assert_eq!(s.model().layers.iter().find(|l| l.active).unwrap().text.as_ref().unwrap().box_size, None);
@@ -288,16 +288,16 @@ fn the_box_handles_resize_from_any_side_and_the_centre_moves_the_box() {
         settle(&s);
     };
     // The west edge: the box's left side follows the pointer, the right side stays.
-    drag((120.0, 150.0), (100.0, 150.0));
+    drag((115.0, 150.0), (95.0, 150.0));
     assert_eq!(rect(&s), (100, 90, 180, 120));
     // The north-east corner: top and right move.
-    drag((280.0, 90.0), (300.0, 110.0));
+    drag((285.0, 85.0), (305.0, 105.0));
     assert_eq!(rect(&s), (100, 110, 200, 100));
     // The centre moves the whole box and keeps its size.
     drag((200.0, 160.0), (210.0, 140.0));
     assert_eq!(rect(&s), (110, 90, 200, 100));
     assert_eq!(s.model().undo_label.as_deref(), Some("Move Text Layer"));
     // Dragging a side past the opposite one flips the box instead of making it negative.
-    drag((110.0, 140.0), (330.0, 140.0));
-    assert_eq!(rect(&s), (310, 90, 20, 100));
+    drag((105.0, 140.0), (330.0, 140.0));
+    assert_eq!(rect(&s), (310, 90, 25, 100));
 }

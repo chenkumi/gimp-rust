@@ -378,6 +378,18 @@ fn styled_chars(params: &TextParams) -> Vec<(char, Style)> {
 
 // ───────────────────────────── 字型 ─────────────────────────────
 
+/// 主字型沒有的字(中日韓文字等)改用的字型:依序找第一個裝了的系統字型。GIMP 靠 Pango / fontconfig 的字型備援,這裡只有這份
+/// 固定清單,沒有依字元逐一搜尋所有字型。
+fn fallback_face() -> Option<fontdb::ID> {
+    static FALLBACK: OnceLock<Option<fontdb::ID>> = OnceLock::new();
+    *FALLBACK.get_or_init(|| {
+        let db = database();
+        ["Microsoft JhengHei", "Microsoft YaHei", "Yu Gothic", "Meiryo", "Malgun Gothic", "PMingLiU", "SimSun", "Noto Sans CJK TC", "Noto Sans CJK SC", "Noto Sans CJK JP", "PingFang TC", "Hiragino Sans", "WenQuanYi Micro Hei", "Segoe UI Symbol"]
+            .iter()
+            .find_map(|name| db.query(&fontdb::Query { families: &[fontdb::Family::Name(name)], ..Default::default() }))
+    })
+}
+
 fn variant(base: fontdb::ID, bold: bool, italic: bool) -> fontdb::ID {
     let db = database();
     let Some(info) = db.face(base) else { return base };
@@ -391,9 +403,13 @@ fn variant(base: fontdb::ID, bold: bool, italic: bool) -> fontdb::ID {
     db.query(&fontdb::Query { families: &families, weight, style, ..Default::default() }).unwrap_or(base)
 }
 
-/// 依序載入四個字型(一般、粗、斜、粗斜;沒用到的是 `None`),全部載入後呼叫 `f`。
-fn with_fonts<R>(ids: [Option<fontdb::ID>; 4], k: usize, fonts: Vec<Option<FontRef<'_>>>, f: &mut dyn FnMut(&[Option<FontRef<'_>>]) -> R) -> Option<R> {
-    if k == 4 {
+/// 字型的個數:一般、粗、斜、粗斜,加上主字型沒有的字用的備援字型(`FALLBACK`)。
+const FACES: usize = 5;
+const FALLBACK: usize = 4;
+
+/// 依序載入 `FACES` 個字型(沒用到的是 `None`),全部載入後呼叫 `f`。
+fn with_fonts<R>(ids: [Option<fontdb::ID>; FACES], k: usize, fonts: Vec<Option<FontRef<'_>>>, f: &mut dyn FnMut(&[Option<FontRef<'_>>]) -> R) -> Option<R> {
+    if k == FACES {
         return Some(f(&fonts));
     }
     match ids[k] {
@@ -418,7 +434,18 @@ fn with_params_fonts<R>(params: &TextParams, chars: &[(char, Style)], f: &mut dy
     for (_, s) in chars {
         used[s.bold as usize + 2 * s.italic as usize] = true;
     }
-    let ids = std::array::from_fn(|i| used[i].then(|| variant(base, i & 1 == 1, i & 2 == 2)));
+    // 主字型(一般)缺字時才載入備援字型。
+    let missing = database()
+        .with_face_data(base, |data, index| {
+            FontRef::from_index(data, index).ok().is_some_and(|f| chars.iter().any(|(c, _)| !c.is_control() && f.charmap().map(*c).is_none()))
+        })
+        .unwrap_or(false);
+    let ids = std::array::from_fn(|i| {
+        if i == FALLBACK {
+            return missing.then(fallback_face).flatten().filter(|id| *id != base);
+        }
+        used[i].then(|| variant(base, i & 1 == 1, i & 2 == 2))
+    });
     let fonts = with_fonts(ids, 0, Vec::new(), &mut |fonts| {
         // 一般字型一定要讀得到。
         fonts[0].is_some().then(|| f(fonts))
@@ -521,11 +548,11 @@ fn bidi_levels(para: &[(char, Style)]) -> Vec<u8> {
 }
 
 /// 一段文字的字形(邏輯順序,每個字元一個):同字型、同字級、同方向的連續字元一起塑形(見檔頭「塑形」);塑形失敗的字元退回查字元表。
-fn shape_paragraph(fonts: &[Option<FontRef<'_>>], params: &TextParams, para: &[(char, Style)], levels: &[u8], para_first: usize, face_of: &dyn Fn(&Style) -> usize) -> Vec<Glyph> {
+fn shape_paragraph(fonts: &[Option<FontRef<'_>>], params: &TextParams, para: &[(char, Style)], levels: &[u8], para_first: usize, face_of: &dyn Fn(&(char, Style)) -> usize) -> Vec<Glyph> {
     let font = |i: usize| fonts[i].as_ref().expect("the regular face is always loaded");
     let single = |k: usize| {
         let (ch, style) = &para[k];
-        let face = face_of(style);
+        let face = face_of(&para[k]);
         let f = font(face);
         let gid = f.charmap().map(*ch).unwrap_or_default();
         let adv = if *ch == '\r' { 0.0 } else { f.glyph_metrics(FontSize::new(style.size), LocationRef::default()).advance_width(gid).unwrap_or(0.0) + params.letter_spacing };
@@ -534,9 +561,9 @@ fn shape_paragraph(fonts: &[Option<FontRef<'_>>], params: &TextParams, para: &[(
     let mut out: Vec<Glyph> = Vec::with_capacity(para.len());
     let mut start = 0;
     while start < para.len() {
-        let (face, size, level) = (face_of(&para[start].1), para[start].1.size, levels[start]);
+        let (face, size, level) = (face_of(&para[start]), para[start].1.size, levels[start]);
         let mut end = start + 1;
-        while end < para.len() && face_of(&para[end].1) == face && para[end].1.size == size && levels[end] % 2 == level % 2 {
+        while end < para.len() && face_of(&para[end]) == face && para[end].1.size == size && levels[end] % 2 == level % 2 {
             end += 1;
         }
         let rtl = level % 2 == 1;
@@ -615,9 +642,15 @@ fn shape_paragraph(fonts: &[Option<FontRef<'_>>], params: &TextParams, para: &[(
 
 fn layout(fonts: &[Option<FontRef<'_>>], params: &TextParams, chars: &[(char, Style)]) -> Result<Layout> {
     let bad = |reason: &str| EngineError::InvalidArgument { name: "text".into(), reason: reason.into() };
-    let face_of = |s: &Style| {
+    let face_of = |c: &(char, Style)| {
+        let s = &c.1;
         let i = s.bold as usize + 2 * s.italic as usize;
-        if fonts[i].is_some() { i } else { 0 }
+        let i = if fonts[i].is_some() { i } else { 0 };
+        // 主字型沒有這個字,備援字型有:用備援字型。
+        match (&fonts[FALLBACK], &fonts[i]) {
+            (Some(fb), Some(f)) if !c.0.is_control() && f.charmap().map(c.0).is_none() && fb.charmap().map(c.0).is_some() => FALLBACK,
+            _ => i,
+        }
     };
     let font = |i: usize| fonts[i].as_ref().expect("the regular face is always loaded");
     let metrics_of = |face: usize, size: f32| font(face).metrics(FontSize::new(size), LocationRef::default());
@@ -1425,5 +1458,16 @@ mod shaping_tests {
         let plain = x_at(&with_font("Arial", "e"), 1);
         let marked = x_at(&with_font("Arial", "e\u{301}"), 2);
         assert!(marked < plain * 1.5, "the mark has no advance of its own: {marked} vs {plain}");
+    }
+
+    #[test]
+    fn a_character_the_font_lacks_is_drawn_with_the_fallback_font() {
+        if find_face("Arial").is_none() || fallback_face().is_none() {
+            return;
+        }
+        // Arial has no CJK glyphs: without the fallback font the character would be the empty glyph.
+        let r = render(&with_font("Arial", "\u{4e2d}\u{6587}")).unwrap();
+        assert!(r.planes[0].coverage.iter().any(|c| *c > 0), "the Chinese characters have ink");
+        assert!(x_at(&with_font("Arial", "\u{4e2d}"), 1) > 10.0, "and a width of their own");
     }
 }
