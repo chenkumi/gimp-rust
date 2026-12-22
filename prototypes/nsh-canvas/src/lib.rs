@@ -411,6 +411,8 @@ struct Guides {
     shade: Option<[f32; 4]>,
     /// Translucent filled rectangles (`[x0, y0, x1, y1]`): the Text tool's selected characters.
     fills: Vec<[f32; 4]>,
+    /// The Text tool's insertion point (`[x, y, height]`, image coordinates): a solid bar, not marching ants.
+    caret: Option<[f32; 3]>,
 }
 
 /// The typed values of the active tool's pending operation.
@@ -1399,7 +1401,7 @@ fn publish_rubber() {
                 }
             }
             if let Some((x, y, h)) = s.text_caret_rect(c.caret) {
-                guides.lines.push(vec![[x, y], [x, y + h]]);
+                guides.caret = Some([x, y, h]);
             }
             let (lo, hi) = c.range();
             if lo != hi {
@@ -6298,7 +6300,7 @@ pub fn App() -> impl IntoElement {
                     })
                     .prop("guides", move || {
                         let g = global::<Guides>().get();
-                        serde_json::json!([g.lines, g.handles, g.shade, g.fills])
+                        serde_json::json!([g.lines, g.handles, g.shade, g.fills, g.caret])
                     })
                     .on_layout(|bounds: &Bounds<Points>| global::<ViewSize>().set(ViewSize(bounds.size.width.0, bounds.size.height.0)))
                     .on_native_event(move |e: &NativeEvent| match &*e.name {

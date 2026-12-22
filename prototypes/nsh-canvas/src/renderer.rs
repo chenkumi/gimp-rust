@@ -129,6 +129,7 @@ pub struct CanvasRenderer {
     shade: Option<[f32; 4]>,
     /// Translucent filled rectangles in image coordinates (selected text).
     fills: Vec<[f32; 4]>,
+    caret: Option<[f32; 3]>,
     line_buffer: Option<(wgpu::Buffer, usize)>,
     started: Option<Instant>,
     scenario: bool,
@@ -360,6 +361,10 @@ impl GpuRenderer for CanvasRenderer {
                     .and_then(JsonValue::as_array)
                     .map(|a| a.iter().filter_map(|r| { let f = |i: usize| r.get(i).and_then(JsonValue::as_f64).map(|x| x as f32); Some([f(0)?, f(1)?, f(2)?, f(3)?]) }).collect())
                     .unwrap_or_default();
+                self.caret = value.as_ref().and_then(|v| v.get(4)).and_then(JsonValue::as_array).and_then(|a| {
+                    let f = |i: usize| a.get(i).and_then(JsonValue::as_f64).map(|x| x as f32);
+                    Some([f(0)?, f(1)?, f(2)?])
+                });
                 self.touch();
             }
             "grid" => {
@@ -490,6 +495,17 @@ impl GpuRenderer for CanvasRenderer {
             let q = [(a.0, a.1), (a.0, b.1), (b.0, a.1), (b.0, b.1)];
             for i in [0, 1, 2, 2, 1, 3] {
                 lines.push(AntVertex { pos: ndc(q[i]), shade: 4.0 });
+            }
+        }
+        // The insertion point: a black bar 2 pixels wide on a white halo, so it shows on any background.
+        if let Some([x, y, h]) = self.caret {
+            let ndc = |p: (f32, f32)| [p.0 / vw * 2.0 - 1.0, 1.0 - p.1 / vh * 2.0];
+            let (cx, top, bottom) = (x * vp.zoom + vp.pan_x, y * vp.zoom + vp.pan_y, (y + h) * vp.zoom + vp.pan_y);
+            for (half_w, shade) in [(2.0 * scale, 3.0), (1.0 * scale, 0.0)] {
+                let q = [(cx - half_w, top), (cx - half_w, bottom), (cx + half_w, top), (cx + half_w, bottom)];
+                for i in [0, 1, 2, 2, 1, 3] {
+                    lines.push(AntVertex { pos: ndc(q[i]), shade });
+                }
             }
         }
         // Bottom to top: layers, grid, then the selection, the rubber band and the guides, so a frame on a grid line stays visible.
