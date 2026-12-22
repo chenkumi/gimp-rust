@@ -4617,7 +4617,26 @@ fn adjust_panel(a: Rc<DialogSpec>) -> View {
     }
     if let Some(markers) = a.histogram {
         let s = a.clone();
-        p = p.child(view().w(px(256.0)).h(px(64.0)).border_1().border_color(rgb(BORDER())).child(image(move || adjust_histogram(&s, markers)).w_full().h_full()));
+        let mut graph = view().w(px(256.0)).h(px(64.0)).border_1().border_color(rgb(BORDER()));
+        // Threshold: dragging across the histogram selects the range (`gimp_threshold_tool_histogram_range`).
+        if a.filter == "threshold" {
+            let (drag, from) = (a.clone(), signal(0.0));
+            graph = graph.on_touch(move |e: &nsh_core::TouchEvent| {
+                use nsh_core::TouchPhase;
+                let Some(p) = e.points.iter().find(|p| p.changed).or(e.points.first()) else { return };
+                // The picture is the 256 px box inside its 1 px border, one column per bin.
+                let bin = ((p.location.x.0 - 1.0) / 254.0 * 255.0).round().clamp(0.0, 255.0) as f64;
+                match e.phase {
+                    TouchPhase::Start => from.set(bin),
+                    TouchPhase::Move | TouchPhase::End => {}
+                    _ => return,
+                }
+                let start = from.get_untracked();
+                drag.set("low", start.min(bin));
+                drag.set("high", start.max(bin));
+            });
+        }
+        p = p.child(graph.child(image(move || adjust_histogram(&s, markers)).w_full().h_full()));
     }
     let sliders: Vec<(ColorParam, bool)> = a.params.iter().map(|&q| (q, false)).chain(a.ranged.iter().map(|&q| (q, true))).collect();
     for ((key, label, default, range), is_ranged) in sliders {
