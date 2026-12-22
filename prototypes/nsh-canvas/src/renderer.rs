@@ -4,6 +4,11 @@
 //! `TileWorker` that pulls display tiles from the engine in the background, uploads changed tiles as wgpu
 //! textures and draws the visible ones with a textured-quad pipeline. The UI thread only sends the viewport and
 //! a model serial as props.
+//!
+//! 透明棋盤格對應 GIMP(GPL-3.0-or-later):`libgimpbase/gimpchecks.c`(`gimp_checks_get_colors`,預設 `transparency-type`
+//! = Mid-tone checks:0.6 / 0.4,R'G'B')與 `app/display/gimpdisplayshell-draw.c`(`transparency-size` 預設 Medium =
+//! `1 << (size + 2)` = 8 螢幕像素,圖樣固定在畫面上)。未對齊:沒有 Preferences 裡的類型 / 大小 / 自訂色選項,
+//! View > Show Transparency(關掉棋盤格)也沒有;兩種主題都用同一組顏色(GIMP 的預設不隨主題變)。
 
 use std::collections::HashMap;
 use std::time::{Duration, Instant};
@@ -37,7 +42,13 @@ fn vs(@builtin(vertex_index) i: u32) -> VOut {
 
 @fragment
 fn fs(i: VOut) -> @location(0) vec4<f32> {
-    return textureSample(tex, samp, i.uv);
+    // Tiles are premultiplied; what is transparent shows the checkerboard (GIMP's default `transparency-type`
+    // mid-tone checks: 0.6 and 0.4, `transparency-size` medium = 8 screen pixels), fixed to the view.
+    let c = textureSample(tex, samp, i.uv);
+    let cell = floor(i.pos.xy / (8.0 * u.pad.x));
+    let dark = (i32(cell.x) + i32(cell.y)) & 1;
+    let g = select(0.6, 0.4, dark == 1);
+    return vec4<f32>(c.rgb + (1.0 - c.a) * g, 1.0);
 }
 "#;
 
@@ -144,7 +155,7 @@ impl CanvasRenderer {
             entries: &[
                 entry(
                     0,
-                    wgpu::ShaderStages::VERTEX,
+                    wgpu::ShaderStages::VERTEX_FRAGMENT,
                     wgpu::BindingType::Buffer {
                         ty: wgpu::BufferBindingType::Uniform,
                         has_dynamic_offset: false,
@@ -441,7 +452,7 @@ impl GpuRenderer for CanvasRenderer {
             let to_screen = |lx: f32, ly: f32| ((lx * step) * vp.zoom + vp.pan_x, (ly * step) * vp.zoom + vp.pan_y);
             let (sx, sy) = to_screen(ox, oy);
             let (ex, ey) = to_screen(ox + tile.w as f32, oy + tile.h as f32);
-            let data: [f32; 8] = [sx, sy, ex - sx, ey - sy, vw, vh, 0.0, 0.0];
+            let data: [f32; 8] = [sx, sy, ex - sx, ey - sy, vw, vh, scale, 0.0];
             queue.write_buffer(&tile.uniform, 0, f32s_as_bytes(&data));
             drawn.push(*key);
         }
@@ -707,4 +718,20 @@ impl GpuRenderer for CanvasRenderer {
 fn f32s_as_bytes(v: &[f32; 8]) -> &[u8] {
     // SAFETY: f32 has no padding and every bit pattern is a valid u8.
     unsafe { std::slice::from_raw_parts(v.as_ptr().cast::<u8>(), std::mem::size_of_val(v)) }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// 兩支 WGSL 都要能通過 naga 驗證(著色器寫錯時 wgpu 在執行時才報錯,畫布整片不畫)。
+    #[test]
+    fn the_shaders_are_valid_wgsl() {
+        for (name, src) in [("tile", WGSL), ("line", LINE_WGSL)] {
+            let module = wgpu::naga::front::wgsl::parse_str(src).unwrap_or_else(|e| panic!("{name}: {}", e.emit_to_string(src)));
+            wgpu::naga::valid::Validator::new(wgpu::naga::valid::ValidationFlags::all(), wgpu::naga::valid::Capabilities::all())
+                .validate(&module)
+                .unwrap_or_else(|e| panic!("{name}: {e:?}"));
+        }
+    }
 }
