@@ -89,3 +89,20 @@ fn the_source_survives_switching_tools() {
     drag(&s, 60.0, 60.0);
     assert!(black(&s, 60));
 }
+
+#[test]
+fn registered_alignment_reads_the_same_coordinates_of_the_source_layer() {
+    let s = session();
+    ctrl_click(&s, 100.0);
+    // A new transparent layer on top; the source layer stays the one that was Ctrl-clicked.
+    s.dispatch(app_core::Intent::AddLayer);
+    settle(&s);
+    s.set_tool_option("align-mode", Value::String("registered".into()));
+    drag(&s, 20.0, 20.0);
+    assert_eq!(s.model().undo_label.as_deref(), Some("Clone"));
+    // x = 20 reads x = 20 (the black dab), not the point that was clicked (white): hiding the background shows it.
+    let background = s.model().layers.iter().find(|l| !l.active).unwrap().id;
+    s.dispatch(app_core::Intent::ToggleVisible(background));
+    settle(&s);
+    assert!(black(&s, 20));
+}

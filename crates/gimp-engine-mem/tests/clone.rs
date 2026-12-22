@@ -1,16 +1,20 @@
 //! 仿製與修復(`gimpsourcecore.c`、`gimpclone.c`、`gimpheal.c`)。
 
-use gimp_engine::command::{BrushSettings, CloneSource, SelectionOp, SelectionShape, SourceMap, StrokeSample};
-use gimp_engine::{BlendSpace, ColorSpace, Command, DocId, Engine, LayerId, PixelFormat, Rect, Resolution, Rgba, Size, Unit};
+use gimp_engine::command::{BrushSettings, CloneSource, LayerPosition, SelectionOp, SelectionShape, SourceMap, StrokeSample};
+use gimp_engine::{BlendSpace, ColorSpace, Command, DocId, Engine, LayerId, LayerKind, PixelFormat, Rect, Resolution, Rgba, Size, Unit};
 use gimp_engine_mem::MemEngine;
 
 /// 100 × 40,底色 `bg`,左半邊 `x < 20` 塗成 `patch`。
 fn doc(e: &MemEngine, bg: f32, patch: f32) -> (DocId, LayerId) {
+    doc_as(e, PixelFormat::RGBA8, bg, patch)
+}
+
+fn doc_as(e: &MemEngine, format: PixelFormat, bg: f32, patch: f32) -> (DocId, LayerId) {
     let gray = |v| Rgba { r: v, g: v, b: v, a: 1.0 };
     let doc = e
         .execute(Command::NewDocument {
             size: Size { w: 100, h: 40 },
-            format: PixelFormat::RGBA8,
+            format,
             color_space: ColorSpace::SRGB,
             blend_space: BlendSpace::Linear,
             background: Some(gray(bg)),
@@ -32,7 +36,11 @@ fn paint(e: &MemEngine, doc: DocId, layer: LayerId, map: SourceMap, heal: bool, 
 }
 
 fn paint_sized(e: &MemEngine, doc: DocId, layer: LayerId, map: SourceMap, heal: bool, xs: &[f32], size: f32) {
-    let brush = BrushSettings {
+    stroke(e, doc, layer, brush(size), CloneSource { layer, map, sample_merged: false, heal }, xs);
+}
+
+fn brush(size: f32) -> BrushSettings {
+    BrushSettings {
         mirror: Default::default(),
         aspect_ratio: 0.0,
         angle: 0.0,
@@ -45,8 +53,10 @@ fn paint_sized(e: &MemEngine, doc: DocId, layer: LayerId, map: SourceMap, heal: 
         hard: false,
         color: Rgba { r: 1.0, g: 0.0, b: 0.0, a: 1.0 },
         erase: false,
-    };
-    let source = CloneSource { layer, map, sample_merged: false, heal };
+    }
+}
+
+fn stroke(e: &MemEngine, doc: DocId, layer: LayerId, brush: BrushSettings, source: CloneSource, xs: &[f32]) {
     let mut tx = e.transaction(doc, "Stroke").unwrap();
     tx.execute(Command::CloneBegin { doc, layer, brush, source }).unwrap();
     for &x in xs {
@@ -121,5 +131,46 @@ fn heal_with_a_brush_larger_than_the_blemish_removes_it() {
     paint_sized(&e, d, l, SourceMap::Offset(25, 0), true, &[60.0], 25.0);
     for x in [52, 56, 60, 64, 68] {
         assert!(red(&e, d, x).abs_diff(clean) <= 2, "x = {x}: {} {clean}", red(&e, d, x));
+    }
+}
+
+#[test]
+fn sample_merged_takes_the_composite_onto_an_empty_layer() {
+    let e = MemEngine::new();
+    let (d, below) = doc(&e, 1.0, 0.0);
+    let top = e.execute(Command::AddLayer { doc: d, name: "Top".into(), kind: LayerKind::Raster, at: LayerPosition::Top }).unwrap().created_layers[0];
+    let source = |sample_merged| CloneSource { layer: top, map: SourceMap::Offset(-50, 0), sample_merged, heal: false };
+    // 只取目前圖層:空的圖層,什麼都沒有複製到。
+    stroke(&e, d, top, brush(9.0), source(false), &[60.0]);
+    assert_eq!(red(&e, d, 60), 255);
+    // 合併取樣:取到下面圖層的黑色,畫在上面圖層(下面圖層不動)。
+    stroke(&e, d, top, brush(9.0), source(true), &[60.0]);
+    assert_eq!(red(&e, d, 60), 0);
+    e.execute(Command::RemoveLayer { doc: d, layer: top }).unwrap();
+    assert_eq!(red(&e, d, 60), 255);
+    let _ = below;
+}
+
+#[test]
+fn clone_and_heal_work_in_16_bit_and_float_documents() {
+    for format in [PixelFormat::RGBA16, PixelFormat::RGBA_F32] {
+        let e = MemEngine::new();
+        let (d, l) = doc_as(&e, format, 0.8, 0.2);
+        // 匯出的每通道位元組數:16 位元 2、浮點 4。
+        let value = |x: usize| {
+            let flat = e.flatten(d).unwrap();
+            let bpp = flat.data.len() / (100 * 40);
+            let i = (20 * 100 + x) * bpp;
+            if bpp == 8 {
+                u16::from_le_bytes([flat.data[i], flat.data[i + 1]]) as f32 / 65535.0
+            } else {
+                f32::from_le_bytes([flat.data[i], flat.data[i + 1], flat.data[i + 2], flat.data[i + 3]])
+            }
+        };
+        let (dark, light) = (value(10), value(60));
+        paint(&e, d, l, SourceMap::Offset(-50, 0), true, &[60.0]);
+        assert!((value(60) - light).abs() < 0.005, "{format:?} heal keeps the tone: {} {light}", value(60));
+        paint(&e, d, l, SourceMap::Offset(-50, 0), false, &[60.0]);
+        assert!((value(60) - dark).abs() < 0.005, "{format:?} clone copies the source: {} {dark}", value(60));
     }
 }
