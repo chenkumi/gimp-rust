@@ -117,6 +117,7 @@ pub struct ToolHost {
     view_actions: Vec<ViewAction>,
     messages: Vec<String>,
     info: Vec<(String, String)>,
+    animation: Option<(LayerId, std::sync::Arc<gimp_engine::warp::WarpMap>, gimp_engine::Interpolation, u32)>,
 }
 
 impl ToolHost {
@@ -151,6 +152,7 @@ impl ToolHost {
             view_actions: Vec::new(),
             messages: Vec::new(),
             info: Vec::new(),
+            animation: None,
         }
     }
 
@@ -225,6 +227,11 @@ impl ToolHost {
     }
 
     /// Messages for the user (errors, hints).
+    /// The animation the Warp tool asked for (taken once).
+    pub fn take_animation(&mut self) -> Option<(LayerId, std::sync::Arc<gimp_engine::warp::WarpMap>, gimp_engine::Interpolation, u32)> {
+        self.animation.take()
+    }
+
     /// The rows of the active tool's info window.
     pub fn info(&self) -> &[(String, String)] {
         &self.info
@@ -400,6 +407,7 @@ impl ToolHost {
                 Action::View(v) => self.view_actions.push(v),
                 Action::Message(m) => self.messages.push(m),
                 Action::Info(rows) => self.info = rows,
+                Action::Animate(l, m, i, n) => self.animation = Some((l, m, i, n)),
             }
         }
     }

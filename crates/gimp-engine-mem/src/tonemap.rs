@@ -5,14 +5,28 @@ use gimp_engine::{EngineError, Point, Result, TransferFunction, Value};
 
 use crate::colorprocs::{convert, decode_bytes, encode_tile, Space};
 
-/// `algorithm(線性 RGBA 像素, (寬, 高), 是否已取消)` 回傳同大小的線性 RGBA(取消時回傳 `None`)。
+/// 線性 RGB 的亮度係數(`Y` = 色彩空間白點為 D65 時的第二列;各色域的 RGB → XYZ 矩陣)。ICC 描述檔的色域取不到
+/// (程序看不到描述檔),照 sRGB 算。
+pub(crate) fn luminance_weights(primaries: gimp_engine::Primaries) -> [f32; 3] {
+    use gimp_engine::Primaries::*;
+    match primaries {
+        DisplayP3 => [0.22897, 0.69174, 0.07929],
+        AdobeRgb => [0.29734, 0.62736, 0.07529],
+        Rec2020 => [0.26270, 0.67800, 0.05930],
+        _ => [0.2126, 0.7152, 0.0722],
+    }
+}
+
+/// `algorithm(線性 RGBA 像素, (寬, 高), 亮度係數, 是否已取消)` 回傳同大小的線性 RGBA(取消時回傳 `None`)。
 pub(crate) fn run_whole(
     cx: &mut ProcedureContext<'_>,
     label: &str,
-    algorithm: impl FnOnce(&[[f32; 4]], (usize, usize), &(dyn Fn() -> bool + Sync)) -> Option<Vec<[f32; 4]>>,
+    algorithm: impl FnOnce(&[[f32; 4]], (usize, usize), [f32; 3], &(dyn Fn() -> bool + Sync)) -> Option<Vec<[f32; 4]>>,
 ) -> Result<Vec<Value>> {
     let layer = cx.layer.ok_or_else(|| EngineError::NotAllowed("a layer is required".into()))?;
-    let stored = if cx.image.layer_color_space(layer)?.transfer == TransferFunction::Linear { Space::Linear } else { Space::NonLinear };
+    let space = cx.image.layer_color_space(layer)?;
+    let stored = if space.transfer == TransferFunction::Linear { Space::Linear } else { Space::NonLinear };
+    let weights = luminance_weights(space.primaries);
     let bounds = cx.image.layer_rect(layer)?;
     if bounds.is_empty() {
         return Ok(vec![]);
@@ -29,7 +43,7 @@ pub(crate) fn run_whole(
     if (cx.is_cancelled)() {
         return Err(EngineError::Cancelled);
     }
-    let out = algorithm(&px, (bounds.w as usize, bounds.h as usize), cx.is_cancelled).ok_or(EngineError::Cancelled)?;
+    let out = algorithm(&px, (bounds.w as usize, bounds.h as usize), weights, cx.is_cancelled).ok_or(EngineError::Cancelled)?;
     if (cx.is_cancelled)() {
         return Err(EngineError::Cancelled);
     }

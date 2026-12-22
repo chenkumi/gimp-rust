@@ -848,6 +848,15 @@ impl Session {
         Ok(Self::from_document(engine, doc, events, (w, h)))
     }
 
+    /// Warp > Create Animation: a new session with one layer per frame (its own engine, never saved, no history).
+    pub fn warp_animation(&self, layer: gimp_engine::LayerId, map: &gimp_engine::warp::WarpMap, interpolation: gimp_engine::Interpolation, frames: u32) -> gimp_engine::Result<Self> {
+        let engine = MemEngine::new();
+        let events = engine.subscribe(SubscribeOptions { capacity: 4096 });
+        let doc = engine.warp_animation_from(&self.0.engine, self.0.doc, layer, map, interpolation, frames)?;
+        let Size { w, h } = engine.document(doc)?.size;
+        Ok(Self::from_document(engine, doc, events, (w, h)))
+    }
+
     /// Edit > Paste as New Image: the clipboard as a new session.
     pub fn from_clipboard() -> gimp_engine::Result<Self> {
         let engine = MemEngine::new();
@@ -1586,6 +1595,12 @@ impl Session {
     pub fn tool_command(&self, name: &str) {
         self.0.host.lock().unwrap().command(name);
         self.sync_tool_state();
+    }
+
+    /// Warp > Create Animation, once the tool asked for it: the new session to open (an error reads as a message).
+    pub fn take_animation(&self) -> Option<gimp_engine::Result<Session>> {
+        let (layer, map, interpolation, frames) = self.0.host.lock().unwrap().take_animation()?;
+        Some(self.warp_animation(layer, &map, interpolation, frames))
     }
 
     pub fn set_tool_option(&self, name: &str, value: Value) {

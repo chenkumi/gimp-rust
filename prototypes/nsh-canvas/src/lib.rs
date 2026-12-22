@@ -1581,6 +1581,7 @@ fn settings_panel(labels: Rc<HashMap<String, String>>) -> impl IntoElement {
         )))
         .child(when(|| !global::<Hand>().get().0 && model().tool_id.as_ref().is_some_and(|t| t.0 == MAGNIFY), zoom_controls))
         .child(when(|| !global::<Hand>().get().0 && model().tool_id.as_ref().is_some_and(|t| t.0 == measure_tool::MEASURE), straighten_button))
+        .child(when(|| !global::<Hand>().get().0 && model().tool_id.as_ref().is_some_and(|t| t.0 == warp_tool::WARP), animate_button))
         .child(when(|| !global::<Hand>().get().0 && !model().tool_info.is_empty(), info_window))
         .child(when(|| !global::<Fields>().get().0.is_empty(), pending_fields))
         .child(when(|| model().layers.iter().any(|l| l.floating), move || float_controls.clone()))
@@ -2205,6 +2206,29 @@ fn rail_button(g: usize, labels: &HashMap<String, String>) -> impl IntoElement {
 
 /// The zoom tool's buttons that act on the whole view at once, set apart from the direction option of click / drag.
 /// Measure's "Straighten": rotates the active layer by the measured angle (`gimpmeasureoptions.c`).
+fn animate_button() -> impl IntoElement {
+    view().flex_row().child(chip(
+        || "Create Animation".into(),
+        || false,
+        || {
+            session().tool_command("animate");
+            open_animation();
+        },
+    ))
+}
+
+/// Opens the animation the Warp tool asked for as a new tab.
+fn open_animation() {
+    match session().take_animation() {
+        Some(Ok(s)) => {
+            prepare_session(&s);
+            workspace().add(s);
+        }
+        Some(Err(e)) => global::<FileStatus>().set(FileStatus(format!("Animation failed: {e}"))),
+        None => {}
+    }
+}
+
 fn straighten_button() -> impl IntoElement {
     view().flex_row().child(chip(|| "Straighten".into(), || false, || session().tool_command("straighten")))
 }

@@ -30,6 +30,7 @@ mod c2g;
 mod stress;
 mod tonemap;
 mod fattal02;
+mod warp_anim;
 mod mantiuk06;
 mod channel;
 mod path;
@@ -248,6 +249,13 @@ impl MemEngine {
     /// *Image > Duplicate*:把 `src` 引擎裡的文件複製成這個引擎的新文件(分塊是 COW,很便宜)。
     pub fn duplicate_from(&self, src: &MemEngine, doc: DocId) -> Result<DocId> {
         self.inner.duplicate_from(&src.inner, doc)
+    }
+
+    /// Warp 工具的 Create Animation:`src` 引擎裡的圖層經位移圖變成這個引擎的新文件(`frames` 格,見 `warp_anim.rs`)。
+    pub fn warp_animation_from(&self, src: &MemEngine, doc: DocId, layer: LayerId, map: &gimp_engine::warp::WarpMap, interpolation: Interpolation, frames: u32) -> Result<DocId> {
+        let st = src.inner.slot(doc)?.core.lock().unwrap().state().clone();
+        let slot = self.inner.make_slot(warp_anim::animation_state(&st, layer, map, interpolation, frames)?, false);
+        Ok(slot.id)
     }
 
     pub fn new() -> Self {

@@ -9,7 +9,9 @@
 //!
 //! 有選取時,結果與原圖層依選取值混合(`GimpDrawableFilter` 的遮罩,`gimp_drawable_filter_apply` 的 `mask` 路徑)。
 //!
-//! 未對齊:`abyss-policy` 只有 None(GIMP 工具的預設);圖層遮罩與通道不會被變形。
+//! `abyss-policy`(None / Clamp / Loop)放在位移圖上。
+//!
+//! 未對齊:位移圖超出圖層的部分取最近的位移;通道當編輯目標時不會被變形(圖層遮罩在遮罩編輯中時會,但沒有即時預覽)。
 
 use gimp_engine::warp::WarpMap;
 use gimp_engine::{EngineError, Interpolation, Rect, Result, TileCoord};
@@ -26,6 +28,7 @@ pub(crate) trait Displacement: Sync {
     fn at(&self, x: i32, y: i32) -> [f32; 2];
     /// `r` 範圍內是否一定全零。
     fn zero_in(&self, r: Rect) -> bool;
+    fn abyss(&self) -> gimp_engine::warp::Abyss;
 }
 
 impl Displacement for WarpMap {
@@ -34,6 +37,9 @@ impl Displacement for WarpMap {
     }
     fn zero_in(&self, r: Rect) -> bool {
         self.is_zero_in(r)
+    }
+    fn abyss(&self) -> gimp_engine::warp::Abyss {
+        self.abyss
     }
 }
 
@@ -74,6 +80,9 @@ impl Displacement for Scaled<'_> {
         let f = self.factor;
         self.map.is_zero_in(Rect::new(r.x * f + self.shift.0 - f, r.y * f + self.shift.1 - f, r.w * f as u32 + 2 * f as u32, r.h * f as u32 + 2 * f as u32))
     }
+    fn abyss(&self) -> gimp_engine::warp::Abyss {
+        self.map.abyss
+    }
 }
 
 /// 選取值(圖層座標)。
@@ -102,7 +111,8 @@ pub(crate) fn warp_layer(layer: &mut Layer, map: &dyn Displacement, interpolatio
         return Ok(Rect::new(0, 0, 0, 0));
     }
     // 取樣來源要整個圖層(位移可能把範圍外的像素帶進來)。
-    let src = read_source(layer, whole, None, light);
+    let mut src = read_source(layer, whole, None, light);
+    src.abyss = map.abyss();
     let existing = &layer.tiles;
     let done: Vec<(TileCoord, Option<TileData>, bool)> = coords
         .par_iter()

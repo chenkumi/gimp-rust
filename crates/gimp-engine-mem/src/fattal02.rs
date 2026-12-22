@@ -8,7 +8,7 @@
 //! 照 C 原樣保留的怪異處(會影響結果,所以不修):`restrict` 的垂直方向用了 `dx` 而不是 `dy`;`upsample` 在上一層是奇數尺寸時
 //! 寫入的列寬是 `2 × 寬`;短邊小於 64 時只有一層金字塔,Φ 保持 0(結果退化成平的)。
 //!
-//! 未對齊:亮度用 sRGB 原色的係數 `0.2126 / 0.7152 / 0.0722`(GEGL 用輸入色彩空間的 `Y`,不看圖層的描述檔);GEGL 的輸出格式是
+//! 未對齊:亮度係數依圖層的色域(sRGB、Display P3、Adobe RGB、Rec.2020;`tonemap.rs`),ICC 描述檔的色域程序看不到,照 sRGB 算;GEGL 的輸出格式是
 //! 沒有 Alpha 的 `RGB float`,所以輸出的 Alpha 一律是 1(原本的 Alpha 不保留);沒有 OpenCL 路徑。
 
 use gimp_engine::extension::{Args, ParamSpec, ParamType, ProcedureContext, ProcedureVersion, ResourceLimits};
@@ -497,8 +497,8 @@ impl Procedure for Fattal02 {
         let noise = float_arg(args, "noise", 0.0).clamp(0.0, 1.0);
         // 沒設雜訊底限時取 `alpha × 0.1`(`fattal02_process`)。
         let noise = if noise == 0.0 { (alpha as f64 * 0.1) as f32 } else { noise as f32 };
-        run_whole(cx, "Fattal 2002", |px, (w, h), _| {
-            let lum: Vec<f32> = px.iter().map(|p| 0.2126 * p[0] + 0.7152 * p[1] + 0.0722 * p[2]).collect();
+        run_whole(cx, "Fattal 2002", |px, (w, h), weights, _| {
+            let lum: Vec<f32> = px.iter().map(|p| weights[0] * p[0] + weights[1] * p[1] + weights[2] * p[2]).collect();
             let out = tonemap(&lum, (w, h), alpha, beta, noise);
             Some(
                 px.iter()

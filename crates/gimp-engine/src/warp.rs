@@ -48,9 +48,23 @@ impl Default for WarpParams {
     }
 }
 
+/// `GeglAbyssPolicy` 中 Warp 工具提供的三種(`gimpwarpoptions.c`:`GEGL_ABYSS_NONE` 到 `GEGL_ABYSS_LOOP`)。
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum Abyss {
+    /// 透明。
+    #[default]
+    None,
+    /// 夾住邊緣像素。
+    Clamp,
+    /// 循環。
+    Loop,
+}
+
 /// 位移圖:`bounds` 內每個像素一個 `[dx, dy]`(以圖層座標的像素為單位)。
 #[derive(Clone, Debug, Default)]
 pub struct WarpMap {
+    /// 來源之外的取樣(`gegl:map-relative` 的 `abyss-policy`)。
+    pub abyss: Abyss,
     bounds: Rect,
     tiles: HashMap<(i32, i32), Arc<Vec<f32>>>,
 }
@@ -59,6 +73,7 @@ impl PartialEq for WarpMap {
     /// 保守的比較:範圍相同且每個分塊是同一份資料。
     fn eq(&self, other: &Self) -> bool {
         self.bounds == other.bounds
+            && self.abyss == other.abyss
             && self.tiles.len() == other.tiles.len()
             && self.tiles.iter().all(|(k, t)| other.tiles.get(k).is_some_and(|u| Arc::ptr_eq(t, u)))
     }
@@ -67,7 +82,18 @@ impl PartialEq for WarpMap {
 impl WarpMap {
     /// 全零的位移圖(GIMP:`gegl_buffer_new` 的範圍是圖層與選取範圍的交集)。
     pub fn new(bounds: Rect) -> Self {
-        Self { bounds, tiles: HashMap::new() }
+        Self { abyss: Abyss::None, bounds, tiles: HashMap::new() }
+    }
+
+    /// 每個位移乘上 `factor`(`gimp:scalar-multiply`,動畫的每一格用)。
+    pub fn scaled(&self, factor: f32) -> Self {
+        let mut out = self.clone();
+        for t in out.tiles.values_mut() {
+            for v in Arc::make_mut(t).iter_mut() {
+                *v *= factor;
+            }
+        }
+        out
     }
 
     pub fn bounds(&self) -> Rect {

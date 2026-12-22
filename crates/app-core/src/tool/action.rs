@@ -26,6 +26,9 @@ pub enum Action {
     /// Shows a displacement map that is not committed yet (`None` removes it); the Warp tool's preview.
     PreviewWarp(Option<(LayerId, std::sync::Arc<gimp_engine::warp::WarpMap>, Interpolation)>),
 
+    /// The Warp tool's Create Animation: a new document with this many frames of the layer warped by the map.
+    Animate(LayerId, std::sync::Arc<gimp_engine::warp::WarpMap>, Interpolation, u32),
+
     SetForeground(Rgba),
     SetBackground(Rgba),
     /// View changes are executed by the front end's viewport and never enter the document's undo history.

@@ -12,7 +12,11 @@
 //! not with Move while stroking during motion, as in `gimp_warp_tool_start_stroke_timer`); with neither, a press is refused
 //! ("No stroke events selected.").
 //!
-//! Not aligned: no "animate" (Create Animation) and no abyss policy (only None); no real-time preview option (the preview is always updated while dragging);
+//! `abyss-policy` (None, Clamp, Loop) rides on the map; "Create Animation" (`n-animation-frames`, `gimp_warp_tool_animate`) opens a new
+//! document through `Action::Animate`. Warping the layer mask while it is being edited works on commit only (no live preview);
+//! a channel as the edit target is not warped.
+//!
+//! Not aligned: no real-time preview option (the preview is always updated while dragging);
 //! "high quality preview" off draws the preview with nearest sampling, on with the chosen interpolation, as
 //! `gimp_warp_tool_update_stroke` does; the map of a layer that is not inside the selection is not extended (GIMP too).
 
@@ -23,7 +27,7 @@ use crate::tool::{
     OverlayShape, OverlayStyle, PointerEvent, PointerPhase, Shortcut, Tool, ToolEnv, ToolId, ToolInfo, ToolOptionSpec, ToolOutput, ToolTraits,
 };
 use gimp_engine::extension::{ParamSpec, ParamType};
-use gimp_engine::warp::{WarpBehavior, WarpMap, WarpParams, WarpStroke};
+use gimp_engine::warp::{Abyss, WarpBehavior, WarpMap, WarpParams, WarpStroke};
 use gimp_engine::{Command, Interpolation, LayerId, Point, Rect, Value};
 
 pub const WARP: &str = "gimp:warp";
@@ -60,9 +64,11 @@ pub fn warp_info() -> ToolInfo {
             spec("effect-strength", "Strength", ParamType::Float, Value::Float(50.0), Some((1.0, 100.0)), OptionWidget::Slider),
             spec("stroke-spacing", "Spacing", ParamType::Float, Value::Float(10.0), Some((1.0, 100.0)), OptionWidget::Slider),
             spec("interpolation", "Interpolation", ParamType::String, Value::String("cubic".into()), None, OptionWidget::Choice(interpolations.iter().map(|(v, l)| choice(v, l)).collect())),
+            spec("abyss-policy", "Abyss policy", ParamType::String, Value::String("none".into()), None, OptionWidget::Choice(vec![choice("none", "None"), choice("clamp", "Clamp"), choice("loop", "Loop")])),
             spec("high-quality-preview", "High quality preview", ParamType::Bool, Value::Bool(false), None, OptionWidget::Checkbox),
             ToolOptionSpec { group: "Stroke".into(), ..spec("stroke-during-motion", "During motion", ParamType::Bool, Value::Bool(true), None, OptionWidget::Checkbox) },
             ToolOptionSpec { group: "Stroke".into(), ..spec("stroke-periodically", "Periodically", ParamType::Bool, Value::Bool(false), None, OptionWidget::Checkbox) },
+            ToolOptionSpec { group: "Animate".into(), ..spec("n-animation-frames", "Frames", ParamType::Int, Value::Int(10), Some((3.0, 100.0)), OptionWidget::Slider) },
             ToolOptionSpec { group: "Stroke".into(), ..spec("stroke-periodically-rate", "Rate", ParamType::Float, Value::Float(50.0), Some((0.0, 100.0)), OptionWidget::Slider) },
         ],
         traits: ToolTraits {
@@ -93,6 +99,21 @@ fn params(env: &ToolEnv) -> (WarpParams, f64) {
     // `spacing` 10: the tool spaces the points itself (see the header).
     let p = WarpParams { behavior, size, hardness: f("effect-hardness", 50.0).clamp(0.0, 100.0) / 100.0, strength: f("effect-strength", 50.0).clamp(1.0, 100.0), spacing: 10.0 };
     (p, size * f("stroke-spacing", 10.0).clamp(1.0, 100.0) / 100.0)
+}
+
+fn abyss(env: &ToolEnv) -> Abyss {
+    match env.options.get("abyss-policy") {
+        Some(Value::String(s)) if s == "clamp" => Abyss::Clamp,
+        Some(Value::String(s)) if s == "loop" => Abyss::Loop,
+        _ => Abyss::None,
+    }
+}
+
+/// The map with the abyss policy of the options (`gegl:map-relative`'s `abyss-policy`).
+fn with_abyss(map: &WarpMap, env: &ToolEnv) -> Arc<WarpMap> {
+    let mut m = map.clone();
+    m.abyss = abyss(env);
+    Arc::new(m)
 }
 
 fn interpolation(env: &ToolEnv) -> Interpolation {
@@ -148,7 +169,7 @@ impl WarpTool {
     }
 
     fn preview(&self, env: &ToolEnv) -> Action {
-        Action::PreviewWarp(self.session.as_ref().filter(|s| !s.map.is_blank()).map(|s| (s.layer, Arc::new(s.map.clone()), preview_interpolation(env))))
+        Action::PreviewWarp(self.session.as_ref().filter(|s| !s.map.is_blank()).map(|s| (s.layer, with_abyss(&s.map, env), preview_interpolation(env))))
     }
 
     fn discard(&mut self) -> ToolOutput {
@@ -165,7 +186,7 @@ impl WarpTool {
         let Some(s) = self.session.take().filter(|s| !s.map.is_blank()) else { return self.discard() };
         self.drag = None;
         ToolOutput {
-            actions: vec![Action::PreviewWarp(None), Action::Execute(Command::Warp { doc: env.doc, layer: s.layer, map: Arc::new(s.map), interpolation: interpolation(env) })],
+            actions: vec![Action::PreviewWarp(None), Action::Execute(Command::Warp { doc: env.doc, layer: s.layer, map: with_abyss(&s.map, env), interpolation: interpolation(env) })],
             overlay: Some(Overlay::empty()),
             ..Default::default()
         }
@@ -296,6 +317,22 @@ impl Tool for WarpTool {
             out.actions.push(self.preview(env));
         }
         out
+    }
+
+    /// "Create Animation" (`gimp_warp_tool_animate`): needs at least one stroke.
+    fn command(&mut self, name: &str, env: &ToolEnv) -> ToolOutput {
+        if name != "animate" {
+            return ToolOutput::none();
+        }
+        let Some(s) = self.session.as_ref().filter(|s| !s.map.is_blank()) else {
+            return ToolOutput::action(Action::Message("Please add some warp strokes first.".into()));
+        };
+        let frames = match env.options.get("n-animation-frames") {
+            Some(Value::Int(n)) => (*n).clamp(3, 1000) as u32,
+            Some(Value::Float(n)) => n.clamp(3.0, 1000.0) as u32,
+            _ => 10,
+        };
+        ToolOutput::action(Action::Animate(s.layer, with_abyss(&s.map, env), interpolation(env), frames))
     }
 
     /// `gimp_warp_tool_stroke_timer`: a point at the last stepped position every `1000 / fps` ms.

@@ -9,12 +9,14 @@
 //! 照 C 原樣保留的怪異處:`detail` 屬性沒有任何作用(GEGL 也沒用);`matrix_upsample` 的最後一項用 `dx` 而非 `dy`;
 //! 所有 RGBA 值(含 Alpha)都被夾到至少 `1e-7 × Ymax`,所以全透明的像素輸出的 Alpha 是這個值而不是 0。
 //!
-//! 未對齊:亮度用 sRGB 原色的係數(GEGL 用輸入色彩空間的 `Y`);對比等化(`contrast = 0`)的排序用穩定排序,
-//! C 的 `qsort` 不穩定,梯度大小相同的像素在兩者之間可能分到不同的累積分佈值;沒有 OpenMP(單執行緒,所以大圖很慢)、
-//! 沒有進度回報(只在迭代間檢查取消);不收斂時 GEGL 只印警告,這裡也不處理。
+//! 未對齊:亮度係數依圖層的色域(`tonemap.rs`;ICC 描述檔的色域照 sRGB 算);對比等化(`contrast = 0`)的排序用穩定排序,
+//! C 的 `qsort` 不穩定,梯度大小相同的像素在兩者之間可能分到不同的累積分佈值;梯度、縮放與散度的逐列迴圈用 rayon 平行(內積維持循序,
+//! 與沒有 OpenMP 的 GEGL 一致);沒有進度回報(只在迭代間檢查取消);不收斂時 GEGL 只印警告,這裡也不處理。
 
 use gimp_engine::extension::{Args, ParamSpec, ParamType, ProcedureContext, ProcedureVersion, ResourceLimits};
 use gimp_engine::{Procedure, ProcedureInfo, Result, Value};
+
+use rayon::prelude::*;
 
 use crate::tonemap::run_whole;
 
@@ -98,7 +100,7 @@ fn matrix_upsample(out_cols: usize, out_rows: usize, input: &[f32]) -> Vec<f32> 
     let dy = in_rows as f32 / out_rows as f32;
     let factor = 1.0f32 / (dx * dy);
     let mut out = vec![0.0f32; out_cols * out_rows];
-    for y in 0..out_rows {
+    out.par_chunks_mut(out_cols).enumerate().for_each(|(y, row)| {
         let sy = y as f32 * dy;
         let iy1 = (y * in_rows) / out_rows;
         let iy2 = (((y + 1) * in_rows) / out_rows).min(in_rows - 1);
@@ -110,9 +112,9 @@ fn matrix_upsample(out_cols: usize, out_rows: usize, input: &[f32]) -> Vec<f32> 
             let (c, d) = ((iy1 + 1) as f32 - sy, sy + dy - (iy1 + 1) as f32);
             // 最後一項的 `dx` 是 C 原碼的樣子。
             let e = sy + dx - (iy1 + 1) as f32;
-            out[x + y * out_cols] = (a * c * input[ix1 + iy1 * in_cols] + a * d * input[ix1 + iy2 * in_cols] + b * c * input[ix2 + iy1 * in_cols] + b * e * input[ix2 + iy2 * in_cols]) * factor;
+            row[x] = (a * c * input[ix1 + iy1 * in_cols] + a * d * input[ix1 + iy2 * in_cols] + b * c * input[ix2 + iy1 * in_cols] + b * e * input[ix2 + iy2 * in_cols]) * factor;
         }
-    }
+    });
     out
 }
 
@@ -123,7 +125,7 @@ fn matrix_downsample(in_cols: usize, in_rows: usize, data: &[f32]) -> Vec<f32> {
     let dy = in_rows as f32 / out_rows as f32;
     let normalize = 1.0f32 / (dx * dy);
     let mut res = vec![0.0f32; out_cols * out_rows];
-    for y in 0..out_rows {
+    res.par_chunks_mut(out_cols).enumerate().for_each(|(y, row)| {
         let iy1 = (y * in_rows) / out_rows;
         let iy2 = ((y + 1) * in_rows) / out_rows;
         let fy1 = (iy1 + 1) as f32 - y as f32 * dy;
@@ -145,21 +147,21 @@ fn matrix_downsample(in_cols: usize, in_rows: usize, data: &[f32]) -> Vec<f32> {
                 }
                 i += 1;
             }
-            res[x + y * out_cols] = pix * normalize;
+            row[x] = pix * normalize;
         }
-    }
+    });
     res
 }
 
 /// 前向差分,最後一欄 / 列是 0。
 fn calculate_gradient(cols: usize, rows: usize, lum: &[f32], gx: &mut [f32], gy: &mut [f32]) {
-    for ky in 0..rows {
+    gx.par_chunks_mut(cols).zip(gy.par_chunks_mut(cols)).enumerate().for_each(|(ky, (gx, gy))| {
         for kx in 0..cols {
             let idx = kx + ky * cols;
-            gx[idx] = if kx == cols - 1 { 0.0 } else { lum[idx + 1] - lum[idx] };
-            gy[idx] = if ky == rows - 1 { 0.0 } else { lum[idx + cols] - lum[idx] };
+            gx[kx] = if kx == cols - 1 { 0.0 } else { lum[idx + 1] - lum[idx] };
+            gy[kx] = if ky == rows - 1 { 0.0 } else { lum[idx + cols] - lum[idx] };
         }
-    }
+    });
 }
 
 fn pyramid_calculate_gradient(pyramid: &mut [Level], lum: &[f32]) {
@@ -175,14 +177,14 @@ fn pyramid_calculate_gradient(pyramid: &mut [Level], lum: &[f32]) {
 }
 
 fn add_divergence(cols: usize, rows: usize, gx: &[f32], gy: &[f32], div: &mut [f32]) {
-    for ky in 0..rows {
+    div.par_chunks_mut(cols).enumerate().take(rows).for_each(|(ky, row)| {
         for kx in 0..cols {
             let idx = kx + ky * cols;
             let div_x = if kx == 0 { gx[idx] } else { gx[idx] - gx[idx - 1] };
             let div_y = if ky == 0 { gy[idx] } else { gy[idx] - gy[idx - cols] };
-            div[idx] += div_x + div_y;
+            row[kx] += div_x + div_y;
         }
-    }
+    });
 }
 
 /// 各層的散度:由最粗層開始,放大後加進下一層。
@@ -200,20 +202,16 @@ fn scale_factor(g: &[f32], c: &mut [f32]) {
     let detect_t = 0.001f32;
     let a = 0.038737f64 as f32;
     let b = 0.537756f64 as f32;
-    for (c, g) in c.iter_mut().zip(g) {
+    c.par_iter_mut().zip(g).for_each(|(c, g)| {
         let g = detect_t.max(g.abs());
         *c = 1.0 / (a * g.powf(b));
-    }
+    });
 }
 
 fn scale_gradient(pyramid: &mut [Level], pc: &[Level]) {
     for (l, c) in pyramid.iter_mut().zip(pc) {
-        for (g, c) in l.gx.iter_mut().zip(&c.gx) {
-            *g *= c;
-        }
-        for (g, c) in l.gy.iter_mut().zip(&c.gy) {
-            *g *= c;
-        }
+        l.gx.par_iter_mut().zip(&c.gx).for_each(|(g, c)| *g *= c);
+        l.gy.par_iter_mut().zip(&c.gy).for_each(|(g, c)| *g *= c);
     }
 }
 
@@ -479,14 +477,14 @@ impl Procedure for Mantiuk06 {
     fn run(&self, cx: &mut ProcedureContext<'_>, args: &Args) -> Result<Vec<Value>> {
         let contrast = float_arg(args, "contrast", 0.1).clamp(0.0, 1.0) as f32;
         let saturation = float_arg(args, "saturation", 0.8).clamp(0.0, 2.0) as f32;
-        run_whole(cx, "Mantiuk 2006", |px, (w, h), cancelled| {
+        run_whole(cx, "Mantiuk 2006", |px, (w, h), weights, cancelled| {
             // 太小的圖原樣不動(`mantiuk06_operation_process`)。
             if w < PYRAMID_MIN_PIXELS || h < PYRAMID_MIN_PIXELS {
                 return Some(px.to_vec());
             }
             let mut rgb = px.to_vec();
-            let mut y: Vec<f32> = px.iter().map(|p| 0.2126 * p[0] + 0.7152 * p[1] + 0.0722 * p[2]).collect();
-            contmap(w, h, &mut rgb, &mut y, contrast, saturation, cancelled)?;
+            let mut y: Vec<f32> = px.iter().map(|p| weights[0] * p[0] + weights[1] * p[1] + weights[2] * p[2]).collect();
+            crate::composite::pool().install(|| contmap(w, h, &mut rgb, &mut y, contrast, saturation, cancelled))?;
             Some(rgb)
         })
     }

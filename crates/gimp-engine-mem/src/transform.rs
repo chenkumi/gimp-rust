@@ -71,14 +71,22 @@ pub(crate) struct Source {
     h: i32,
     /// 解碼表:8 位元 → 取樣空間。
     decode: [f32; 256],
+    /// 來源之外怎麼取樣(只有 Warp 用:夾住或循環;預設透明)。
+    pub(crate) abyss: gimp_engine::warp::Abyss,
 }
 
 impl Source {
     #[inline]
     fn get(&self, x: i32, y: i32) -> [f32; 4] {
-        if x < 0 || y < 0 || x >= self.w || y >= self.h {
-            return [0.0; 4];
-        }
+        let (x, y) = if x < 0 || y < 0 || x >= self.w || y >= self.h {
+            match self.abyss {
+                gimp_engine::warp::Abyss::None => return [0.0; 4],
+                gimp_engine::warp::Abyss::Clamp => (x.clamp(0, self.w - 1), y.clamp(0, self.h - 1)),
+                gimp_engine::warp::Abyss::Loop => (x.rem_euclid(self.w), y.rem_euclid(self.h)),
+            }
+        } else {
+            (x, y)
+        };
         let at = (y as usize * self.w as usize + x as usize) * self.bpp;
         let p = &self.data[at..at + self.bpp];
         if self.bpp == 16 {
@@ -188,7 +196,7 @@ pub(crate) fn read_source(layer: &Layer, area: Rect, mask: Option<&Mask>, light:
         }
     });
     let decode = std::array::from_fn(|i| if light.on() { linear::decode(light, i as u8) } else { i as f32 / 255.0 });
-    Source { bpp, light, data, w: w as i32, h: h as i32, decode }
+    Source { bpp, light, data, w: w as i32, h: h as i32, decode, abyss: Default::default() }
 }
 
 /// 目的像素(文件座標)的顏色;`m` 把文件座標映到來源緩衝區座標。

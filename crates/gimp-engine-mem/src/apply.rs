@@ -911,10 +911,19 @@ fn apply_inner(work: &mut Work, cmd: Command, env: &Env<'_>) -> Result<CommandOu
             let light = work.state.light();
             let selection = work.state.selection.clone();
             let l = work.state.layer_mut(layer).ok_or(EngineError::LayerNotFound(env.doc, layer))?;
-            let changed = {
-                let (ox, oy) = (l.offset.x, l.offset.y);
-                let mask = selection.as_deref().map(|s| move |x: i32, y: i32| s.get(x + ox, y + oy));
-                crate::warp::warp_layer(l, &*map, interpolation, light, mask.as_ref().map(|m| m as crate::warp::MaskFn), None)?
+            let (ox, oy) = (l.offset.x, l.offset.y);
+            let sel_mask = selection.as_deref().map(|s| move |x: i32, y: i32| s.get(x + ox, y + oy));
+            let sel_mask = sel_mask.as_ref().map(|m| m as crate::warp::MaskFn);
+            // 圖層遮罩在編輯中時,被變形的繪圖物件是遮罩(GIMP 的 Warp 作用在目前的 drawable)。
+            let changed = match l.mask.as_ref().filter(|m| m.edit).and_then(|_| layermask::stand_in(l)) {
+                Some(mut stand) => {
+                    let r = crate::warp::warp_layer(&mut stand, &*map, interpolation, crate::linear::Light::Off, sel_mask, None)?;
+                    if !r.is_empty() {
+                        layermask::sync_tiles(l, &stand, stand.local_rect());
+                    }
+                    r
+                }
+                None => crate::warp::warp_layer(l, &*map, interpolation, light, sel_mask, None)?,
             };
             if !changed.is_empty() {
                 work.mark_dirty(changed);

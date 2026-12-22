@@ -125,3 +125,17 @@ fn the_stroke_options_decide_when_points_are_put_down() {
     let (few, many) = (hold(0), hold(10));
     assert!(many > few, "the timer kept growing the area ({few} -> {many})");
 }
+
+#[test]
+fn create_animation_needs_a_stroke_and_opens_a_document_with_one_layer_per_frame() {
+    let s = bar_session();
+    s.tool_command("animate");
+    assert!(s.take_animation().is_none(), "no stroke yet");
+    s.set_tool_option("n-animation-frames", Value::Int(4));
+    drag(&s, (100.0, 100.0), (140.0, 100.0));
+    s.tool_command("animate");
+    let anim = s.take_animation().expect("asked for").unwrap();
+    let doc = anim.engine().documents()[0];
+    assert_eq!(anim.engine().document(doc).unwrap().layers.len(), 4);
+    assert!(s.take_animation().is_none(), "taken once");
+}
