@@ -1673,6 +1673,12 @@ impl Session {
 
     /// Where the insertion point before character `index` of the active text layer is, in image coordinates:
     /// `(x, y, height)`.
+    /// The Text tool holds an empty frame that waits for the first typed character (its overlay; see `text_tool`).
+    pub fn text_pending(&self) -> bool {
+        let h = self.host();
+        h.active_tool().map(|t| t.0.as_str()) == Some(tool::builtin::text_tool::TEXT) && !h.overlay().is_empty()
+    }
+
     pub fn text_caret_rect(&self, index: usize) -> Option<(f32, f32, f32)> {
         let m = self.model();
         let l = m.layers.iter().find(|l| l.active && l.text.is_some())?;

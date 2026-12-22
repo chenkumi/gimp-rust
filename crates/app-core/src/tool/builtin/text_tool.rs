@@ -1,4 +1,4 @@
-//! Text: click on the canvas to put a text layer there; its content is edited in the tool's panel.
+//! Text: click on the canvas to put a text frame there; the first typed character makes the text layer.
 //!
 //! Ported behaviour (GPL-3.0-or-later): `app/tools/gimptexttool.c` (a click outside the active text layer starts a new
 //! text at that point; a click on the active text layer keeps editing it) and the defaults of `gimptext.c` / `gimptextoptions.c`
@@ -11,11 +11,16 @@
 //! under `MIN_DRAG_SIZE` = 3 screen pixels, is a dynamic box); the text wraps at its width. The Outline options are
 //! `outline`, `outline-width`, `outline-direction`, `outline-join-style`, `outline-foreground` (as `outline-color`), `outline-miter-limit`, `outline-antialias`, `outline-cap-style`, `outline-dash-preset` (GIMP's dash presets; no custom pattern) and `outline-dash-offset` of `gimptextoptions.c`.
 //!
+//! A click (or a dragged box) on empty canvas only leaves a pending, empty frame (`gimp_text_tool_button_press`: `connect (NULL)`
+//! and `editor_start`); the layer is made when the first character is typed (`gimp_text_tool_create_layer`), so a stray click
+//! makes no layer and the next click just moves the frame. Escape drops it. The pending frame is the tool's overlay (a caret,
+//! and the box when it is fixed), which the front end reads to send typed characters here.
+//!
 //! The bottom-right corner of the active fixed box can be dragged to resize it (the box handles of `gimptexttool.c`, corner only).
 //!
 //! Not aligned: no on-canvas editor with a selection, markup and style box (markup in a file is drawn, but cannot be
 //! edited here); the text is typed on the canvas (keys go to the active text layer, see `Session::text_key`) or in the
-//! tool panel; a click starts a layer with the text "Text"; picking a layer does not load its font and size into the
+//! tool panel; picking a layer does not load its font and size into the
 //! tool options; no indentation option, hinting, outline
 //! pattern fill or custom dash pattern; no text along a path.
 
@@ -118,17 +123,30 @@ pub fn params_from(options: &ToolOptions, text: String, font: &str, color: Rgba)
     }
 }
 
+/// The pending frame: the insertion point (a line one text line high) and, for a dragged-out box, its outline.
+fn pending_overlay(at: Point, box_size: Option<(f32, f32)>, options: &ToolOptions) -> Overlay {
+    let (x, y) = (at.x as f32, at.y as f32);
+    let size = options.float("font-size").unwrap_or(24.0) as f32;
+    let mut shapes = vec![(OverlayStyle::Guide, OverlayShape::Polyline { points: vec![(x, y), (x, y + size * 1.2)], closed: false })];
+    if let Some((w, h)) = box_size {
+        shapes.push((OverlayStyle::Guide, OverlayShape::Polyline { points: vec![(x, y), (x + w, y), (x + w, y + h), (x, y + h)], closed: true }));
+    }
+    Overlay { shapes }
+}
+
 pub struct TextTool {
     info: ToolInfo,
     /// The press: image position and screen position.
     pressed: Option<((f32, f32), (f32, f32))>,
     /// A drag of the bottom-right corner of the active fixed box: the layer, its text, its top-left corner.
     resizing: Option<(gimp_engine::LayerId, TextParams, (f32, f32))>,
+    /// The empty frame waiting for the first character: where the layer goes, and the box when it was dragged out.
+    pending: Option<(Point, Option<(f32, f32)>)>,
 }
 
 impl TextTool {
     pub fn new() -> Self {
-        Self { info: text_info(), pressed: None, resizing: None }
+        Self { info: text_info(), pressed: None, resizing: None, pending: None }
     }
 }
 
@@ -146,6 +164,7 @@ impl Tool for TextTool {
     fn control(&mut self, _: ControlAction, _: ControlReason, _: &ToolEnv) -> ToolOutput {
         self.pressed = None;
         self.resizing = None;
+        self.pending = None;
         ToolOutput { overlay: Some(Overlay::empty()), ..Default::default() }
     }
 
@@ -195,7 +214,8 @@ impl Tool for TextTool {
                     l.active && l.text.is_some() && at.x >= l.offset.x && at.y >= l.offset.y && at.x < l.offset.x + l.size.w as i32 && at.y < l.offset.y + l.size.h as i32
                 });
                 if inside {
-                    return ToolOutput::none();
+                    self.pending = None;
+                    return ToolOutput { overlay: Some(Overlay::empty()), ..Default::default() };
                 }
                 // A click on another text layer picks it (`gimp_image_pick_text_layer`: the topmost visible text layer whose
                 // bounds hold the point).
@@ -203,14 +223,16 @@ impl Tool for TextTool {
                     l.visible && l.text.is_some() && at.x >= l.offset.x && at.y >= l.offset.y && at.x < l.offset.x + l.size.w as i32 && at.y < l.offset.y + l.size.h as i32
                 });
                 if let Some(l) = hit {
-                    return ToolOutput::action(Action::Execute(Command::SetActiveLayer { doc: env.doc, layer: l.id }));
+                    self.pending = None;
+                    return ToolOutput { actions: vec![Action::Execute(Command::SetActiveLayer { doc: env.doc, layer: l.id })], overlay: Some(Overlay::empty()), ..Default::default() };
                 }
-                let text = TextParams { box_size, ..params_from(env.options, "Text".into(), env.font, env.fg) };
-                return ToolOutput::action(Action::Execute(Command::AddTextLayer { doc: env.doc, text, at }));
+                self.pending = Some((at, box_size));
+                return ToolOutput { overlay: Some(pending_overlay(at, box_size, env.options)), ..Default::default() };
             }
             PointerPhase::Cancel => {
                 self.pressed = None;
                 self.resizing = None;
+                self.pending = None;
                 return ToolOutput { overlay: Some(Overlay::empty()), ..Default::default() };
             }
             PointerPhase::Hover => return ToolOutput { cursor: Some(CursorHint::Crosshair), ..Default::default() },
@@ -219,7 +241,23 @@ impl Tool for TextTool {
         ToolOutput::none()
     }
 
-    fn key(&mut self, e: &KeyEvent, _: &ToolEnv) -> ToolOutput {
+    fn key(&mut self, e: &KeyEvent, env: &ToolEnv) -> ToolOutput {
+        // The pending frame takes the typed characters: the first one makes the layer (Enter alone would make a blank one,
+        // which the engine refuses, so it waits for a character).
+        if let (true, Some((at, box_size))) = (e.pressed && !e.mods.ctrl && !e.mods.alt, self.pending) {
+            match e.key {
+                Key::Char(c) if !c.is_control() => {
+                    self.pending = None;
+                    let text = TextParams { box_size, ..params_from(env.options, c.to_string(), env.font, env.fg) };
+                    return ToolOutput { actions: vec![Action::Execute(Command::AddTextLayer { doc: env.doc, text, at })], overlay: Some(Overlay::empty()), consumed: true, ..Default::default() };
+                }
+                Key::Escape => {
+                    self.pending = None;
+                    return ToolOutput { overlay: Some(Overlay::empty()), consumed: true, ..Default::default() };
+                }
+                _ => {}
+            }
+        }
         if e.pressed && e.key == Key::Escape && self.pressed.take().is_some() {
             return ToolOutput { consumed: true, ..Default::default() };
         }

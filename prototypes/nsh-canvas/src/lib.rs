@@ -1208,6 +1208,24 @@ fn handle_key(e: &nsh_core::KeyEvent) {
     }
     // The Text tool edits the active text layer (insertion point, selection with Shift+arrows; see `app_core::text_edit`).
     if model().tool_id.as_ref().is_some_and(|t| t.0 == app_core::tool::builtin::text_tool::TEXT) {
+        // An empty frame waiting for its first character: the tool makes the layer from it.
+        if s.text_pending() {
+            let mut chars = e.key.chars();
+            let key = match (&*e.key, chars.next(), chars.next()) {
+                ("Escape", _, _) => Some(Key::Escape),
+                (_, Some(c), None) => Some(Key::Char(c)),
+                _ => None,
+            };
+            if let Some(key) = key {
+                s.tool_key(&KeyEvent { key, mods: Mods { shift: m.shift, ctrl: false, alt: false }, pressed: true });
+                // The layer must exist before the next key arrives, or that key would find no text layer (and be taken for a
+                // tool shortcut): wait for the one command that makes it.
+                s.host().executor().flush();
+                s.pump();
+                refresh_model();
+                return;
+            }
+        }
         if let Some(layer) = active_layer().filter(|l| l.text.is_some()) {
             let text = layer.text.as_ref().map(|t| t.text.clone()).unwrap_or_default();
             let state = text_caret(layer.id, &text);
@@ -1314,7 +1332,7 @@ fn publish_rubber() {
     }
     // The Text tool's insertion point (a line) and selection (a filled box per row), on the active text layer.
     if model().tool_id.as_ref().is_some_and(|t| t.0 == app_core::tool::builtin::text_tool::TEXT) {
-        if let Some(layer) = active_layer().filter(|l| l.text.is_some()) {
+        if let Some(layer) = active_layer().filter(|l| l.text.is_some()).filter(|_| !session().text_pending()) {
             let text = layer.text.as_ref().map(|t| t.text.clone()).unwrap_or_default();
             let c = text_caret(layer.id, &text);
             let s = session();
@@ -1804,8 +1822,8 @@ fn settings_panel(labels: Rc<HashMap<String, String>>) -> impl IntoElement {
         .child(when(|| global::<Hand>().get().0, || text(|| "Pan").text_color(rgb(TEXT()))))
         .child(tool_switcher(labels))
         .child(when(|| !global::<Hand>().get().0 && model().has_brush, brush_fields))
-        .child(when(|| !global::<Hand>().get().0 && active_text().is_some() && model().tool_id.as_ref().is_some_and(|t| t.0 == text_tool::TEXT), text_input))
-        .child(when(|| !global::<Hand>().get().0 && active_text().is_some() && model().tool_id.as_ref().is_some_and(|t| t.0 == text_tool::TEXT), text_style_row))
+        .child(when(|| !global::<Hand>().get().0 && active_text().is_some() && !session().text_pending() && model().tool_id.as_ref().is_some_and(|t| t.0 == text_tool::TEXT), text_input))
+        .child(when(|| !global::<Hand>().get().0 && active_text().is_some() && !session().text_pending() && model().tool_id.as_ref().is_some_and(|t| t.0 == text_tool::TEXT), text_style_row))
         .child(view().flex_col().gap(px(GAP)).child(each(
             || if global::<Hand>().get().0 { vec![] } else { model().tool_options },
             |o: &app_core::OptionRow| o.name.clone(),

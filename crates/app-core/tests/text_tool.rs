@@ -1,4 +1,4 @@
-//! The Text tool through `Session`: a click puts a text layer, the panel's text and the options restyle it.
+//! The Text tool through `Session`: a click leaves an empty frame and the first typed character makes the text layer, the panel's text and the options restyle it.
 
 use app_core::tool::builtin::text_tool::TEXT;
 use app_core::tool::{Button, RawPointer, ToolId};
@@ -28,6 +28,21 @@ fn click(s: &app_core::Session, p: (f32, f32), n: u64) {
     settle(s);
 }
 
+/// A click on empty canvas leaves an empty frame; the first typed character makes the layer (then the text is "Text").
+fn place(s: &app_core::Session, p: (f32, f32), n: u64) {
+    click(s, p, n);
+    assert!(s.text_pending(), "a click on empty canvas waits for the first character");
+    type_first(s, 'T');
+    s.dispatch(Intent::SetLayerText("Text".into()));
+    settle(s);
+}
+
+fn type_first(s: &app_core::Session, c: char) {
+    use app_core::tool::{Key, KeyEvent, Mods};
+    s.tool_key(&KeyEvent { key: Key::Char(c), mods: Mods { shift: false, ctrl: false, alt: false }, pressed: true });
+    settle(s);
+}
+
 fn active_text(s: &app_core::Session) -> Option<String> {
     s.model().layers.iter().find(|l| l.active).and_then(|l| l.text.as_ref().map(|t| t.text.clone()))
 }
@@ -36,7 +51,7 @@ fn active_text(s: &app_core::Session) -> Option<String> {
 fn a_click_starts_a_text_layer_and_a_click_inside_it_does_not_start_another() {
     let s = blank();
     s.set_tool(&ToolId::new(TEXT));
-    click(&s, (50.0, 60.0), 1);
+    place(&s, (50.0, 60.0), 1);
     let m = s.model();
     assert_eq!(m.layers.len(), 2);
     let layer = m.layers.iter().find(|l| l.active).unwrap();
@@ -47,7 +62,7 @@ fn a_click_starts_a_text_layer_and_a_click_inside_it_does_not_start_another() {
     assert_eq!((t.size, t.color.r), (24.0, 0.0));
     click(&s, (55.0, 70.0), 2);
     assert_eq!(s.model().layers.len(), 2, "inside the active text layer: keeps editing it");
-    click(&s, (250.0, 200.0), 3);
+    place(&s, (250.0, 200.0), 3);
     assert_eq!(s.model().layers.len(), 3);
 }
 
@@ -55,7 +70,7 @@ fn a_click_starts_a_text_layer_and_a_click_inside_it_does_not_start_another() {
 fn the_panel_text_and_the_options_restyle_the_active_text_layer() {
     let s = blank();
     s.set_tool(&ToolId::new(TEXT));
-    click(&s, (10.0, 10.0), 1);
+    place(&s, (10.0, 10.0), 1);
     let before = s.model().layers.iter().find(|l| l.active).unwrap().size;
     s.dispatch(Intent::SetLayerText("A much longer line of text".into()));
     settle(&s);
@@ -80,9 +95,9 @@ fn the_panel_text_and_the_options_restyle_the_active_text_layer() {
 fn a_click_on_another_text_layer_activates_it_and_the_foreground_colour_recolours_the_active_one() {
     let s = blank();
     s.set_tool(&ToolId::new(TEXT));
-    click(&s, (10.0, 10.0), 1);
+    place(&s, (10.0, 10.0), 1);
     let first = s.model().layers.iter().find(|l| l.active).unwrap().id;
-    click(&s, (250.0, 200.0), 2);
+    place(&s, (250.0, 200.0), 2);
     assert_ne!(s.model().layers.iter().find(|l| l.active).unwrap().id, first);
     // Back on the first one: it becomes the active layer instead of starting a third.
     click(&s, (12.0, 12.0), 3);
@@ -99,10 +114,10 @@ fn a_click_on_another_text_layer_activates_it_and_the_foreground_colour_recolour
 fn picking_a_text_layer_loads_its_size_into_the_options() {
     let s = blank();
     s.set_tool(&ToolId::new(TEXT));
-    click(&s, (10.0, 10.0), 1);
+    place(&s, (10.0, 10.0), 1);
     s.set_tool_option("font-size", Value::Float(48.0));
     settle(&s);
-    click(&s, (250.0, 200.0), 2);
+    place(&s, (250.0, 200.0), 2);
     s.set_tool_option("font-size", Value::Float(12.0));
     settle(&s);
     // Back to the first layer: the options show its 48 px again.
@@ -115,7 +130,7 @@ fn picking_a_text_layer_loads_its_size_into_the_options() {
 fn a_point_on_the_text_gives_the_nearest_insertion_point_and_up_down_keep_the_column() {
     let s = blank();
     s.set_tool(&ToolId::new(TEXT));
-    click(&s, (50.0, 60.0), 1);
+    place(&s, (50.0, 60.0), 1);
     s.dispatch(Intent::SetLayerText("Hello\nWorld".into()));
     settle(&s);
     let (_, _, h) = s.text_caret_rect(0).unwrap();
@@ -155,6 +170,8 @@ fn dragging_a_rectangle_makes_a_fixed_box_and_the_outline_options_reach_the_laye
     s.pointer_moved(&at((120.0, 90.0), 2_040_000));
     s.pointer_up(&at((120.0, 90.0), 2_060_000), Button::Primary);
     settle(&s);
+    assert_eq!(s.model().layers.len(), 1, "the dragged box is only a frame until a character is typed");
+    type_first(&s, 'T');
     let m = s.model();
     let layer = m.layers.iter().find(|l| l.active).unwrap();
     let t = layer.text.as_ref().unwrap();
@@ -176,7 +193,7 @@ fn dragging_a_rectangle_makes_a_fixed_box_and_the_outline_options_reach_the_laye
     assert_eq!(layer.text.as_ref().unwrap().box_size, Some((120.0, 90.0)));
     assert_eq!((layer.offset.x, layer.offset.y, layer.size.w, layer.size.h), (120, 90, 120, 90));
     // A plain click makes a dynamic box.
-    click(&s, (300.0, 250.0), 3);
+    place(&s, (300.0, 250.0), 3);
     assert_eq!(s.model().layers.iter().find(|l| l.active).unwrap().text.as_ref().unwrap().box_size, None);
 }
 
@@ -185,7 +202,7 @@ fn styling_a_selection_writes_markup_and_typing_keeps_the_styles() {
     use app_core::text_markup::StyleChange;
     let s = blank();
     s.set_tool(&ToolId::new(TEXT));
-    click(&s, (10.0, 10.0), 1);
+    place(&s, (10.0, 10.0), 1);
     s.dispatch(Intent::SetLayerText("abcd".into()));
     settle(&s);
     let markup = |s: &app_core::Session| s.model().layers.iter().find(|l| l.active).unwrap().text.as_ref().unwrap().markup.clone();
@@ -204,7 +221,7 @@ fn a_style_pressed_without_a_selection_applies_to_the_next_typed_characters_only
     use app_core::text_markup::StyleChange;
     let s = blank();
     s.set_tool(&ToolId::new(TEXT));
-    click(&s, (10.0, 10.0), 1);
+    place(&s, (10.0, 10.0), 1);
     s.dispatch(Intent::SetLayerText("ab".into()));
     settle(&s);
     s.dispatch(Intent::PendingTextStyle(StyleChange::Bold));
@@ -219,4 +236,29 @@ fn a_style_pressed_without_a_selection_applies_to_the_next_typed_characters_only
     settle(&s);
     assert_eq!(markup(&s).as_deref(), Some("<markup>a<b>XY</b>b</markup>"), "typing after bold text continues it, like GtkTextBuffer");
     assert!(s.text_style_active(1, 3, StyleChange::Bold) && !s.text_style_active(0, 3, StyleChange::Bold));
+}
+
+#[test]
+fn a_click_only_leaves_a_frame_until_a_character_is_typed_and_the_next_click_moves_it() {
+    use app_core::tool::{Key, KeyEvent, Mods};
+    let s = blank();
+    s.set_tool(&ToolId::new(TEXT));
+    click(&s, (50.0, 60.0), 1);
+    assert_eq!(s.model().layers.len(), 1, "no layer yet");
+    // Another click on empty canvas moves the frame; Escape drops it.
+    click(&s, (200.0, 100.0), 2);
+    assert_eq!(s.model().layers.len(), 1);
+    s.tool_key(&KeyEvent { key: Key::Escape, mods: Mods { shift: false, ctrl: false, alt: false }, pressed: true });
+    assert!(!s.text_pending());
+    click(&s, (200.0, 100.0), 3);
+    type_first(&s, 'a');
+    let m = s.model();
+    let layer = m.layers.iter().find(|l| l.active).unwrap();
+    assert_eq!((m.layers.len(), layer.offset.x, layer.offset.y), (2, 200, 100), "the layer is where the last click put the frame");
+    assert_eq!(active_text(&s).as_deref(), Some("a"));
+    assert!(!s.text_pending());
+    // A click on the layer just made keeps editing it and leaves no frame.
+    click(&s, (205.0, 105.0), 4);
+    assert!(!s.text_pending());
+    assert_eq!(s.model().layers.len(), 2);
 }

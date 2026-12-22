@@ -29,6 +29,9 @@ fn a_text_layer_is_made_by_a_click_and_edited_in_the_panel() {
     s.set_tool(&ToolId::new(TEXT));
     s.pointer_down(&RawPointer::mouse(40.0, 40.0, 1_000_000), Button::Primary);
     s.pointer_up(&RawPointer::mouse(40.0, 40.0, 1_030_000), Button::Primary);
+    // A click leaves an empty frame; the first typed character makes the layer.
+    s.tool_key(&app_core::tool::KeyEvent { key: app_core::tool::Key::Char('T'), mods: app_core::tool::Mods { shift: false, ctrl: false, alt: false }, pressed: true });
+    s.dispatch(app_core::Intent::SetLayerText("Text".into()));
     wait(&mut app, "text layer", || text().as_deref() == Some("Text"));
 
     // 面板出現輸入欄;輸入的文字邊打邊套用到圖層。
