@@ -1180,6 +1180,27 @@ fn handle_key(e: &nsh_core::KeyEvent) {
             _ => {}
         }
     }
+    // Ctrl+V in the Text tool: the clipboard's text replaces the selection (the side panel's input pastes by itself).
+    if (m.ctrl || m.cmd) && !m.alt && !m.shift && &*e.code == "KeyV" && !global::<ChooserOpen>().get().0 {
+        if model().tool_id.as_ref().is_some_and(|t| t.0 == app_core::tool::builtin::text_tool::TEXT) && active_layer().is_some_and(|l| l.text.is_some()) {
+            spawn_detached(async move {
+                let clip = nsh_core::element::clipboard_text().await.replace("\r\n", "\n").replace('\r', "\n");
+                let Some(layer) = active_layer().filter(|l| l.text.is_some()) else { return };
+                if clip.is_empty() {
+                    return;
+                }
+                let text = layer.text.as_ref().map(|t| t.text.clone()).unwrap_or_default();
+                let (lo, hi) = text_caret(layer.id, &text).range();
+                let chars: Vec<char> = text.chars().collect();
+                let (lo, hi) = (lo.min(chars.len()), hi.min(chars.len()));
+                let new: String = chars[..lo].iter().chain(clip.chars().collect::<Vec<_>>().iter()).chain(chars[hi..].iter()).collect();
+                let at = lo + clip.chars().count();
+                TEXT_CARET.set(Some((layer.id, app_core::text_edit::Caret::at(at))));
+                dispatch(Intent::SetLayerText(new));
+            });
+        }
+        return;
+    }
     if m.ctrl || m.alt || m.cmd || global::<ChooserOpen>().get().0 {
         return;
     }
@@ -1295,6 +1316,9 @@ fn publish_rubber() {
             let text = layer.text.as_ref().map(|t| t.text.clone()).unwrap_or_default();
             let c = text_caret(layer.id, &text);
             let s = session();
+            // The text box: the layer's bounds, dashed like a guide.
+            let (x0, y0, x1, y1) = (layer.offset.x as f32, layer.offset.y as f32, (layer.offset.x + layer.size.w as i32) as f32, (layer.offset.y + layer.size.h as i32) as f32);
+            guides.lines.push(vec![[x0, y0], [x1, y0], [x1, y1], [x0, y1], [x0, y0]]);
             if let Some((x, y, h)) = s.text_caret_rect(c.caret) {
                 guides.lines.push(vec![[x, y], [x, y + h]]);
             }
@@ -1583,6 +1607,20 @@ fn text_input() -> impl IntoElement {
         .multiline(true)
         .value(|| active_text().unwrap_or_default())
         .on_change(|t: &str| dispatch(Intent::SetLayerText(t.to_owned())))
+        // The selection made here is the one the style buttons act on (UTF-16 units to characters).
+        .on_selection_change(|s: &nsh_core::element::Selection| {
+            let Some(layer) = active_layer().filter(|l| l.text.is_some()) else { return };
+            let text = layer.text.as_ref().map(|t| t.text.clone()).unwrap_or_default();
+            let at = |u: u32| {
+                let mut n = 0u32;
+                text.chars().take_while(|c| { let keep = n < u; n += c.len_utf16() as u32; keep }).count()
+            };
+            let c = app_core::text_edit::Caret { anchor: at(s.start), caret: at(s.end) };
+            if TEXT_CARET.get() != Some((layer.id, c)) {
+                TEXT_CARET.set(Some((layer.id, c)));
+                refresh_model();
+            }
+        })
         .on_focus(|| global::<ChooserOpen>().set(ChooserOpen(true)))
         .on_blur(|| global::<ChooserOpen>().set(ChooserOpen(false)))
         .w_full()
@@ -1715,7 +1753,7 @@ fn text_style_row() -> impl IntoElement {
     fn button(label: &'static str, change: impl Fn() -> StyleChange + Clone + 'static) -> impl IntoElement {
         let on = {
             let change = change.clone();
-            move || selection().is_some_and(|(lo, hi)| session().text_style_active(lo, hi, change()))
+            move || model().layers.len() > 0 && selection().is_some_and(|(lo, hi)| session().text_style_active(lo, hi, change()))
         };
         chip(
             move || label.into(),
@@ -5756,6 +5794,16 @@ fn set_theme(m: theme::ThemeMode) {
 pub fn App() -> impl IntoElement {
     // NSH's own parts (menus, pop-ups) follow the app's theme (light by default, `CANVAS_THEME=dark`, see `theme::is_light`).
     apply_color_scheme();
+    // Scroll bars that stay visible (the platform's indicator fades out, so the tool panel's options below the fold went unnoticed).
+    {
+        let mut look = nsh_base::ScrollbarLook::default();
+        look.class = Some("w-2".into());
+        look.thumb_class = Some("rounded-full bg-neutral-400/70".into());
+        let mut bars = nsh_base::ScrollbarTheme::default();
+        bars.mode = nsh_base::ScrollbarMode::Always;
+        bars.vertical = Some(look);
+        nsh_base::set_scrollbar_theme(Some(bars));
+    }
     // Following the system: look at it every few seconds (a registry read, a few ms).
     set_interval(Duration::from_secs(3), || {
         if theme::refresh_system() {
