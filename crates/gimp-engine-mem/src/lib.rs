@@ -80,7 +80,7 @@ use state::{Layer, State, STORE_TILE};
 
 pub use composite::{profile, DISPLAY_TILE};
 pub use text::{caret_index_at as text_caret_index_at, caret_position as text_caret_position, caret_vertical as text_caret_vertical};
-pub use colorprocs::curve_samples;
+pub use colorprocs::{curve_samples, curve_samples_typed};
 pub use histogram::{Histogram, HistogramChannel, BINS as HISTOGRAM_BINS};
 
 /// 檢查描述檔位元組能不能當作軟校樣的模擬描述檔(只要是有效的 ICC)。

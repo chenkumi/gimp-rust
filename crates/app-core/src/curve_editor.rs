@@ -5,14 +5,15 @@
 //! `constrain` 把 y 吸到曲線上;`key_press`:左右選鄰點、上下以 1/255(Shift 16/255)移動、Delete 刪除),
 //! `app/core/gimpcurve.c`(`get_closest_point`:距離相同取索引小的、`add_point`、`set_point` 夾在鄰點 x 之間)。
 //!
-//! 未對齊:只有平滑曲線(沒有角點型控制點與自由繪製);控制點上限 16 個(引擎的 `curve_points`),GIMP 沒有上限;
-//! 游標座標讀數只在按住時顯示(沒有懸停讀數);背景直方圖只有線性刻度(對話框裡)。
+//! 控制點可標為角點(`gimp_curve_set_point_type`:新點沿用選取點的型別,按下既有的點不變);角點引擎端不跟鄰點平滑。
+//! 未對齊:沒有自由繪製曲線;控制點上限 64 個(引擎的 `curve_points`),GIMP 沒有上限;游標座標讀數按住時顯示游標位置,
+//! 放開後顯示選取點的座標(沒有懸停讀數)。
 
-use gimp_engine_mem::curve_samples;
+use gimp_engine_mem::curve_samples_typed;
 
 pub const CHANNELS: [(&str, &str); 5] = [("value", "Value"), ("red", "Red"), ("green", "Green"), ("blue", "Blue"), ("alpha", "Alpha")];
 /// 引擎 `gimp:curves` 每條曲線的控制點上限。
-pub const MAX_POINTS: usize = 16;
+pub const MAX_POINTS: usize = 64;
 /// `POINT_MAX_DISTANCE`:抓取控制點的螢幕像素距離。
 pub const GRAB_DISTANCE: f64 = 16.0;
 
@@ -33,16 +34,20 @@ struct Grab {
 #[derive(Clone, Debug, PartialEq)]
 pub struct CurveEditor {
     curves: [Curve; 5],
+    /// 與 `curves` 的點一一對應:是否為角點。
+    corners: [Vec<bool>; 5],
     channel: usize,
     selected: Option<usize>,
     grab: Option<Grab>,
     /// 曲線有改過就加一,畫面用它判斷何時重畫。
     pub serial: u64,
+    /// 背景直方圖用對數刻度(`gimp_histogram_view_set_scale`)。
+    pub log_scale: bool,
 }
 
 impl Default for CurveEditor {
     fn default() -> Self {
-        Self { curves: std::array::from_fn(|_| identity()), channel: 0, selected: None, grab: None, serial: 0 }
+        Self { curves: std::array::from_fn(|_| identity()), corners: std::array::from_fn(|_| vec![false; 2]), channel: 0, selected: None, grab: None, serial: 0, log_scale: false }
     }
 }
 
@@ -70,16 +75,37 @@ impl CurveEditor {
 
     /// 目前這條曲線的 256 個取樣(畫曲線用)。
     pub fn samples(&self) -> Vec<f64> {
-        curve_samples(self.points())
+        let typed: Vec<_> = self.points().iter().zip(&self.corners[self.channel]).map(|(p, &c)| (p.0, p.1, c)).collect();
+        curve_samples_typed(&typed)
     }
 
     /// 這條曲線是否和預設(對角線)不同。
     pub fn changed(&self, channel: usize) -> bool {
-        self.curves[channel] != identity()
+        self.curves[channel] != identity() || self.corners[channel].iter().any(|&c| c)
+    }
+
+    pub fn toggle_log_scale(&mut self) {
+        self.log_scale = !self.log_scale;
+        self.serial += 1;
+    }
+
+    /// 選取的點是不是角點。
+    pub fn selected_is_corner(&self) -> bool {
+        self.selected.is_some_and(|i| self.corners[self.channel].get(i).copied().unwrap_or(false))
+    }
+
+    /// 切換選取點的型別(平滑 / 角點)。
+    pub fn toggle_corner(&mut self) {
+        if let Some(i) = self.selected {
+            let c = &mut self.corners[self.channel][i];
+            *c = !*c;
+            self.serial += 1;
+        }
     }
 
     pub fn reset_channel(&mut self) {
         self.curves[self.channel] = identity();
+        self.corners[self.channel] = vec![false; 2];
         self.selected = None;
         self.grab = None;
         self.serial += 1;
@@ -94,9 +120,18 @@ impl CurveEditor {
             for (i, &(x, y)) in pts.iter().enumerate() {
                 out.push((arg_key(key, "x", i), x));
                 out.push((arg_key(key, "y", i), y));
+                out.push((arg_key(key, "c", i), if self.corners[c][i] { 1.0 } else { 0.0 }));
             }
         }
         out
+    }
+
+    /// 曲線在 `x` 的高度(`gimp_curve_map_value`)。
+    fn height_at(&self, x: f64) -> f64 {
+        let s = self.samples();
+        let t = x.clamp(0.0, 1.0) * (s.len() - 1) as f64;
+        let (i, f) = (t.floor() as usize, t.fract());
+        if i + 1 >= s.len() { s[s.len() - 1] } else { s[i] * (1.0 - f) + s[i + 1] * f }
     }
 
     /// `gimp_curve_get_closest_point`:距離不超過 `max` 的最近一點,距離相同取索引小的。
@@ -117,14 +152,16 @@ impl CurveEditor {
     pub fn press(&mut self, x: f64, y: f64, size: f64, constrain: bool) {
         let (x, y) = (x.clamp(0.0, 1.0), y.clamp(0.0, 1.0));
         let near = self.closest(x, y, GRAB_DISTANCE / size.max(1.0));
+        let inherit = self.selected_is_corner();
         let i = match near {
             Some(i) => i,
             None if self.points().len() >= MAX_POINTS => return,
             None => {
-                let y = if constrain { curve_samples_at(self.points(), x) } else { y };
+                let y = if constrain { self.height_at(x) } else { y };
                 let pts = &mut self.curves[self.channel];
                 let i = pts.iter().position(|p| p.0 > x).unwrap_or(pts.len());
                 pts.insert(i, (x, y));
+                self.corners[self.channel].insert(i, inherit);
                 i
             }
         };
@@ -143,7 +180,7 @@ impl CurveEditor {
         let x = (x + g.offset.0).clamp(0.0, 1.0);
         let mut y = (y + g.offset.1).clamp(0.0, 1.0);
         if constrain {
-            y = curve_samples_at(&self.curves[self.channel], x);
+            y = self.height_at(x);
         }
         if x > g.left && x < g.right {
             let pts = &mut self.curves[self.channel];
@@ -153,6 +190,7 @@ impl CurveEditor {
             pts[i] = (x.clamp(lo, hi), y);
         } else {
             self.curves[self.channel].remove(i);
+            self.corners[self.channel].remove(i);
             self.selected = None;
             self.grab = None;
         }
@@ -177,6 +215,7 @@ impl CurveEditor {
             }
             CurveKey::Delete => {
                 self.curves[self.channel].remove(i);
+                self.corners[self.channel].remove(i);
                 self.selected = None;
             }
             _ => return false,
@@ -195,13 +234,6 @@ pub enum CurveKey {
     Delete,
 }
 
-/// 曲線在 `x` 的高度(`gimp_curve_map_value`)。
-fn curve_samples_at(points: &[(f64, f64)], x: f64) -> f64 {
-    let s = curve_samples(points);
-    let t = x.clamp(0.0, 1.0) * (s.len() - 1) as f64;
-    let (i, f) = (t.floor() as usize, t.fract());
-    if i + 1 >= s.len() { s[s.len() - 1] } else { s[i] * (1.0 - f) + s[i + 1] * f }
-}
 
 /// `ApplyProcedure` 的參數名要 `&'static str`:`value-n`、`red-x3` 這幾十個名字各只配置一次。
 fn arg_key(channel: &str, axis: &str, i: usize) -> &'static str {
@@ -283,12 +315,28 @@ mod tests {
     }
 
     #[test]
-    fn at_most_16_points() {
+    fn at_most_64_points() {
         let mut e = editor();
-        for i in 1..30 {
-            e.press(i as f64 / 31.0, 0.5, 1000.0, false);
+        for i in 1..80 {
+            e.press(i as f64 / 81.0, 0.5, 10000.0, false);
             e.release();
         }
         assert_eq!(e.points().len(), MAX_POINTS);
+    }
+
+    #[test]
+    fn a_new_point_inherits_the_selected_points_type_and_the_flag_reaches_the_arguments() {
+        let mut e = editor();
+        e.press(0.5, 0.8, 1000.0, false);
+        e.toggle_corner();
+        e.release();
+        e.press(0.8, 0.3, 1000.0, false);
+        assert!(e.selected_is_corner());
+        let args = e.args();
+        let get = |k: &str| args.iter().find(|a| a.0 == k).map(|a| a.1);
+        assert_eq!((get("value-c0"), get("value-c1"), get("value-c2")), (Some(0.0), Some(1.0), Some(1.0)));
+        e.release();
+        e.key(CurveKey::Delete, false);
+        assert_eq!(e.args().iter().filter(|a| a.0.starts_with("value-c")).count(), 3);
     }
 }

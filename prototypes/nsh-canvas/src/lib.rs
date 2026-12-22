@@ -3662,7 +3662,7 @@ const CURVE_SIZE: u32 = 256;
 /// Half the side of a control point's square.
 const CURVE_HANDLE: f32 = 4.0;
 
-/// The graph as a picture: the channel's histogram behind (`GimpCurveView` is a `GimpHistogramView`, linear scale),
+/// The graph as a picture: the channel's histogram behind (`GimpCurveView` is a `GimpHistogramView`; linear or logarithmic),
 /// the quarter grid, then the selected channel's curve.
 fn curve_picture() -> ImageSrc {
     let n = CURVE_SIZE as usize;
@@ -3679,7 +3679,10 @@ fn curve_picture() -> ImageSrc {
         let filled = max > 0.0
             && histogram.as_ref().is_some_and(|h| {
                 let bin = x * app_core::HISTOGRAM_BINS / n;
-                (n - 1 - y) as f64 <= h.value(channel, bin) / max * (n - 1) as f64
+                let v = h.value(channel, bin);
+                // `gimphistogramview.c`:對數刻度畫 log(value) 對 log(max)。
+                let h = if editor.log_scale { if v > 1.0 { v.ln() / max.ln().max(f64::MIN_POSITIVE) } else { 0.0 } } else { v / max };
+                (n - 1 - y) as f64 <= h * (n - 1) as f64
             });
         p.copy_from_slice(&rgb8(if on_grid { BORDER } else if filled { BTN } else { BG }));
     }
@@ -3794,6 +3797,8 @@ fn curves_dialog() -> impl IntoElement {
                 .flex_row()
                 .justify_end()
                 .gap(px(GAP))
+                .child(chip(|| "Corner".into(), move || global::<CurvesDraft>().get().0.selected_is_corner(), move || edit(&|d| d.toggle_corner())))
+                .child(chip(|| "Log".into(), move || global::<CurvesDraft>().get().0.log_scale, move || edit(&|d| d.toggle_log_scale())))
                 .child(chip(|| "Reset Channel".into(), || false, move || edit(&|d| d.reset_channel())))
                 .child(chip(|| "Cancel".into(), || false, close))
                 .child(chip(

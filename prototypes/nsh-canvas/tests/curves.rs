@@ -28,6 +28,9 @@ fn an_end_point_dragged_in_the_graph_changes_the_pixels_on_apply() {
     let at = |x: f32, y: f32| Point::new(px(x), px(y));
     let down = TouchAction::Down { target: "id:curve-graph".into(), position: Some(at(255.0, 0.0)) };
     app.touch(&[TouchPointer::new(1, vec![down, TouchAction::Move { position: at(255.0, 128.0) }, TouchAction::Up])]).unwrap();
+    // The selected end point can be made a corner, and the histogram switched to the log scale.
+    app.press("Corner").unwrap();
+    app.press("Log").unwrap();
     app.press("Apply").unwrap();
     let t = std::time::Instant::now();
     while flat() == before && t.elapsed().as_secs() < 10 {

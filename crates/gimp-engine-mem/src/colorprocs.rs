@@ -1064,7 +1064,7 @@ fn hue_chroma(args: &Args) -> PixelFn {
 /// 曲線的預設控制點 x(0、¼、½、¾、1)。每條曲線最多 `CURVE_MAX_POINTS` 個點:`{key}-n` 是點數,`{key}-x{i}` / `{key}-y{i}` 是第 i 點
 /// (x 不必排序,算之前會依 x 排序)。預設五個點在對角線上;點數不是 5 時要自己給 x。
 const CURVE_X: [f64; 5] = [0.0, 0.25, 0.5, 0.75, 1.0];
-const CURVE_MAX_POINTS: usize = 16;
+const CURVE_MAX_POINTS: usize = 64;
 const CURVE_CHANNELS: [(&str, &str); 5] = [("value", "Value"), ("red", "Red"), ("green", "Green"), ("blue", "Blue"), ("alpha", "Alpha")];
 
 fn curve_params() -> Vec<ParamSpec> {
@@ -1077,6 +1077,7 @@ fn curve_params() -> Vec<ParamSpec> {
                 [
                     float_param(&format!("{key}-x{i}"), &format!("{label} point {i} x"), default(i), (0.0, 1.0)),
                     float_param(&format!("{key}-y{i}"), &format!("{label} point {i} y"), default(i), (0.0, 1.0)),
+                    bool_param(&format!("{key}-c{i}"), &format!("{label} point {i} corner"), false),
                 ]
             });
             std::iter::once(n).chain(xy)
@@ -1085,12 +1086,12 @@ fn curve_params() -> Vec<ParamSpec> {
 }
 
 /// 一條曲線的控制點:依 x 排序、x 相同的留後面那個(GIMP 的曲線不允許同一個 x 兩點)。
-fn curve_points(args: &Args, key: &str) -> Vec<(f64, f64)> {
+fn curve_points(args: &Args, key: &str) -> Vec<(f64, f64, bool)> {
     let n = (arg(args, &format!("{key}-n"), 5.0).round() as usize).clamp(2, CURVE_MAX_POINTS);
-    let mut pts: Vec<(f64, f64)> = (0..n)
+    let mut pts: Vec<(f64, f64, bool)> = (0..n)
         .map(|i| {
             let d = CURVE_X.get(i).copied().unwrap_or(1.0);
-            (arg(args, &format!("{key}-x{i}"), d).clamp(0.0, 1.0), arg(args, &format!("{key}-y{i}"), d).clamp(0.0, 1.0))
+            (arg(args, &format!("{key}-x{i}"), d).clamp(0.0, 1.0), arg(args, &format!("{key}-y{i}"), d).clamp(0.0, 1.0), arg(args, &format!("{key}-c{i}"), 0.0) != 0.0)
         })
         .collect();
     pts.sort_by(|a, b| a.0.total_cmp(&b.0));
@@ -1107,7 +1108,15 @@ fn curve_points(args: &Args, key: &str) -> Vec<(f64, f64)> {
 /// `gimp_curve_calculate`(`app/core/gimpcurve.c`,平滑曲線):每兩個控制點之間一段三次貝茲,內側控制點的 x 固定在三分點,
 /// y 由相鄰點的斜率決定;256 個取樣,控制點處的取樣值就是控制點本身。`points` 的 x 遞增。
 pub fn curve_samples(points: &[(f64, f64)]) -> Vec<f64> {
+    let typed: Vec<(f64, f64, bool)> = points.iter().map(|&(x, y)| (x, y, false)).collect();
+    curve_samples_typed(&typed)
+}
+
+/// `curve_samples`,每點多一個「角點」旗標:角點的一側不看鄰點的斜率(`gimp_curve_calculate` 的 `GIMP_CURVE_POINT_CORNER`:
+/// `p2` 是角點時 `p1 = p2`,`p3` 是角點時 `p4 = p3`),曲線在那裡可以有折角。
+pub fn curve_samples_typed(typed: &[(f64, f64, bool)]) -> Vec<f64> {
     const N: usize = 256;
+    let points: Vec<(f64, f64)> = typed.iter().map(|p| (p.0, p.1)).collect();
     let mut samples: Vec<f64> = (0..N).map(|i| i as f64 / (N - 1) as f64).collect();
     let round = |x: f64| (x * (N - 1) as f64).round() as usize;
     let n = points.len();
@@ -1121,7 +1130,13 @@ pub fn curve_samples(points: &[(f64, f64)]) -> Vec<f64> {
         *s = points[n - 1].1;
     }
     for i in 0..n.saturating_sub(1) {
-        let (p1, p2, p3, p4) = (i.saturating_sub(1), i, i + 1, (i + 2).min(n - 1));
+        let (mut p1, p2, p3, mut p4) = (i.saturating_sub(1), i, i + 1, (i + 2).min(n - 1));
+        if typed[p2].2 {
+            p1 = p2;
+        }
+        if typed[p3].2 {
+            p4 = p3;
+        }
         let ((x0, y0), (x3, y3)) = (points[p2], points[p3]);
         let (dx, dy) = (x3 - x0, y3 - y0);
         if dx <= 1e-6 {
@@ -1152,7 +1167,7 @@ pub fn curve_samples(points: &[(f64, f64)]) -> Vec<f64> {
             }
         }
     }
-    for &(x, y) in points {
+    for &(x, y) in &points {
         samples[round(x)] = y;
     }
     samples
@@ -1174,14 +1189,14 @@ fn curve_map(samples: &[f64], v: f32) -> f32 {
 
 /// `gimp:curves`(`gimpoperationcurves.c`、`gimpcurve-map.c`):五條曲線(Value、Red、Green、Blue、Alpha),
 /// 非線性值上算。全不是恆等曲線時 `dest = value(red(v))`、Alpha 走自己的曲線;只動 Value 時 Alpha 不變(同 `CURVE_COLORS`)。
-/// 控制點可有 2–16 個(`curve_points`)。未對齊:沒有角點型控制點與自由繪製曲線;GIMP 的 `GimpCurve` 沒有點數上限,這裡是 16。
+/// 控制點可有 2–64 個(`curve_points`),每點可標角點(`{key}-c{i}`)。未對齊:沒有自由繪製曲線;GIMP 的 `GimpCurve` 沒有點數上限,這裡是 64。
 fn curves(args: &Args) -> PixelFn {
     let table: Vec<Vec<f64>> = CURVE_CHANNELS
         .iter()
-        .map(|(key, _)| curve_samples(&curve_points(args, key)))
+        .map(|(key, _)| curve_samples_typed(&curve_points(args, key)))
         .collect();
     // `curve->identity`:控制點都在預設位置(對角線)的曲線不動值,只夾到 0..1。
-    let identity: Vec<bool> = CURVE_CHANNELS.iter().map(|(key, _)| curve_points(args, key).iter().all(|&(x, y)| x == y)).collect();
+    let identity: Vec<bool> = CURVE_CHANNELS.iter().map(|(key, _)| curve_points(args, key).iter().all(|&(x, y, _)| x == y)).collect();
     Box::new(move |p| {
         let m = |c: usize, v: f32| if identity[c] { v.clamp(0.0, 1.0) } else { curve_map(&table[c], v) };
         [m(0, m(1, p[0])), m(0, m(2, p[1])), m(0, m(3, p[2])), if identity[4] { p[3] } else { curve_map(&table[4], p[3]) }]
@@ -1718,10 +1733,22 @@ mod tests {
         let id = curves(&args(&[("value-n", 2.0), ("value-x0", 0.0), ("value-y0", 0.0), ("value-x1", 1.0), ("value-y1", 1.0)]));
         assert_eq!(id([0.37, 0.5, 0.9, 0.2]), [0.37, 0.5, 0.9, 0.2]);
         let pts = curve_points(&args(&[("value-n", 3.0), ("value-x0", 0.5), ("value-y0", 0.1), ("value-x1", 0.5), ("value-y1", 0.9), ("value-x2", 0.0), ("value-y2", 0.0)]), "value");
-        assert_eq!(pts, vec![(0.0, 0.0), (0.5, 0.9)]);
-        // Sixteen points at most (the unset ones sit at x = 1 and collapse into one).
-        let many: Vec<(&str, f64)> = (0..16).flat_map(|i| [(Box::leak(format!("value-x{i}").into_boxed_str()) as &str, i as f64 / 15.0), (Box::leak(format!("value-y{i}").into_boxed_str()) as &str, i as f64 / 15.0)]).chain([("value-n", 99.0)]).collect();
-        assert_eq!(curve_points(&args(&many), "value").len(), 16);
+        assert_eq!(pts, vec![(0.0, 0.0, false), (0.5, 0.9, false)]);
+        // 64 points at most (the unset ones sit at x = 1 and collapse into one).
+        let many: Vec<(&str, f64)> = (0..64).flat_map(|i| [(Box::leak(format!("value-x{i}").into_boxed_str()) as &str, i as f64 / 63.0), (Box::leak(format!("value-y{i}").into_boxed_str()) as &str, i as f64 / 63.0)]).chain([("value-n", 99.0)]).collect();
+        assert_eq!(curve_points(&args(&many), "value").len(), 64);
+    }
+
+    #[test]
+    fn a_corner_point_ignores_the_slope_on_its_side() {
+        // (0,0) (0.5,0.8) (1,0): the smooth middle point peaks flat; as a corner each side runs straight to it.
+        let smooth = curve_samples_typed(&[(0.0, 0.0, false), (0.5, 0.8, false), (1.0, 0.0, false)]);
+        let corner = curve_samples_typed(&[(0.0, 0.0, false), (0.5, 0.8, true), (1.0, 0.0, false)]);
+        assert_eq!((smooth[127], corner[127]), (smooth[127], corner[127]));
+        // Straight segments: a quarter of the way is a quarter of the height (rounding of the sample index aside).
+        assert!((corner[64] - 0.4).abs() < 0.01, "{}", corner[64]);
+        assert!((smooth[64] - 0.4).abs() > 0.03, "{}", smooth[64]);
+        assert_eq!(corner[128], 0.8);
     }
 
     #[test]
