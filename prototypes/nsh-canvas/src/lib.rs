@@ -5936,6 +5936,12 @@ fn menu_bar() -> impl IntoElement {
                         dispatch(Intent::TextToPath(l.id));
                     }
                 }),
+                entry("Text along Path", || {
+                    let path = model().paths.iter().find(|p| p.active).map(|p| p.id);
+                    if let (Some(l), Some(path)) = (active_layer().filter(|l| l.text.is_some()), path) {
+                        dispatch(Intent::TextAlongPath(l.id, path));
+                    }
+                }),
                 intent_entry("Merge down", Intent::MergeDown),
                 intent_entry("Merge layer group", Intent::MergeGroup),
                 Entry::Sep,

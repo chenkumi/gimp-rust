@@ -8,7 +8,12 @@
 //! 對齊的部分:錨點與控制柄的資料型態與 XCF 一一對應(見 `xcf.rs`);填色是 even-odd、抗鋸齒、開放筆劃視為封閉;
 //! 曲線攤平的容差用 cairo 預設的 0.1 像素。
 //!
+//! 文字沿路徑(`app/path/gimppath-warp.c`,`warp_along`):x 當弧長、y 當法線方向的位移,法線取弧長 ±2 的兩點連線(`DX`),
+//! 超過筆劃末端時沿末端切線延伸,多條筆劃依序接續(x 超過一條的長度就扣掉再往下一條)。
+//!
 //! **未對齊**:
+//! - 文字沿路徑:弧長與取點是對攤平後的折線做的(GIMP 用 `gimp_stroke_get_point_at_dist` 以 0.2 的容差內插);
+//!   起點之前(弧長 < `DX`)夾在起點而不是讓該點只留下位置。
 //! - To Path:曲線擬合在 `trace.rs`(移植 `selection-to-path/fit.c` 的轉角偵測與平滑,擬合本身是自己的 Schneider 版本;
 //!   差異寫在該檔頭)。
 //! - Stroke Path:線型(端點、轉角、斜接上限、虛線,預設同 `GimpStrokeOptions`:對接端點、斜接轉角、上限 10、實線)取自
@@ -298,4 +303,101 @@ pub fn map_all(paths: &mut [gimp_engine::PathInfo], f: impl Fn(P) -> P) {
             n.handle_out = f(n.handle_out);
         }
     }
+}
+
+
+/// 沿路徑彎曲時取法線用的弧長間距(`gimppath-warp.c` 的 `DX`)。
+const WARP_DX: f32 = 2.0;
+
+/// 筆劃攤平成折線(封閉的接回起點),附累積弧長。
+fn polyline(stroke: &PathStroke) -> (Vec<P>, Vec<f32>) {
+    let n = stroke.nodes.len();
+    let mut pts = Vec::new();
+    if n > 0 {
+        pts.push(stroke.nodes[0].pos);
+    }
+    let segs = if stroke.closed { n } else { n.saturating_sub(1) };
+    for i in 0..segs {
+        let (a, b) = (&stroke.nodes[i], &stroke.nodes[(i + 1) % n]);
+        let (c0, c1) = (a.handle_out, b.handle_in);
+        let d = |p: P, q: P| ((p.0 - q.0).powi(2) + (p.1 - q.1).powi(2)).sqrt();
+        let steps = (((d(a.pos, c0) + d(c0, c1) + d(c1, b.pos)) / 2.0).ceil() as usize).clamp(1, 512);
+        for k in 1..=steps {
+            let t = k as f32 / steps as f32;
+            let u = 1.0 - t;
+            let w = [u * u * u, 3.0 * u * u * t, 3.0 * u * t * t, t * t * t];
+            pts.push((
+                w[0] * a.pos.0 + w[1] * c0.0 + w[2] * c1.0 + w[3] * b.pos.0,
+                w[0] * a.pos.1 + w[1] * c0.1 + w[2] * c1.1 + w[3] * b.pos.1,
+            ));
+        }
+    }
+    let mut acc = vec![0.0];
+    for w in pts.windows(2) {
+        acc.push(acc.last().unwrap() + ((w[1].0 - w[0].0).powi(2) + (w[1].1 - w[0].1).powi(2)).sqrt());
+    }
+    (pts, acc)
+}
+
+/// 弧長 `d`(夾在 0..總長)上的點。
+fn point_at(line: &(Vec<P>, Vec<f32>), d: f32) -> P {
+    let (pts, acc) = line;
+    let d = d.clamp(0.0, *acc.last().unwrap_or(&0.0));
+    let i = acc.partition_point(|&a| a < d).clamp(1, pts.len().saturating_sub(1).max(1));
+    if pts.len() < 2 {
+        return pts.first().copied().unwrap_or((0.0, 0.0));
+    }
+    let (l0, l1) = (acc[i - 1], acc[i]);
+    let t = if l1 > l0 { (d - l0) / (l1 - l0) } else { 0.0 };
+    (pts[i - 1].0 + (pts[i].0 - pts[i - 1].0) * t, pts[i - 1].1 + (pts[i].1 - pts[i - 1].1) * t)
+}
+
+/// `gimp_path_warp_point`:把 `(x, y)`(文字的座標)彎到目標路徑上。
+fn warp_point(lines: &[(Vec<P>, Vec<f32>)], mut x: f32, y: f32, y_offset: f32) -> P {
+    let mut line = None;
+    for (i, l) in lines.iter().enumerate() {
+        let len = *l.1.last().unwrap_or(&0.0);
+        line = Some((l, len));
+        if x < len || i + 1 == lines.len() {
+            break;
+        }
+        x -= len;
+    }
+    let Some((l, len)) = line else { return (0.0, 0.0) };
+    let zero = point_at(l, x.min(len));
+    if x + WARP_DX >= len {
+        // 超過末端:沿末端切線延伸。
+        let end = point_at(l, len);
+        let minus = point_at(l, len - WARP_DX);
+        let (dx, dy) = (end.0 - minus.0, end.1 - minus.1);
+        let n = dx.hypot(dy);
+        if n < 0.01 {
+            return end;
+        }
+        let (tx, ty, nx, ny) = (dx / n, dy / n, -dy / n, dx / n);
+        return (end.0 + tx * (x - len) + nx * (y - y_offset), end.1 + ty * (x - len) + ny * (y - y_offset));
+    }
+    let (minus, plus) = (point_at(l, x - WARP_DX), point_at(l, x + WARP_DX));
+    let (dx, dy) = (plus.0 - minus.0, plus.1 - minus.1);
+    let n = dx.hypot(dy);
+    if n < 0.01 {
+        return zero;
+    }
+    (zero.0 - dy / n * (y - y_offset), zero.1 + dx / n * (y - y_offset))
+}
+
+/// 文字沿路徑(`gimp_path_warp_path`):`text` 的每個錨點與控制柄都彎到 `target` 上。`target` 沒有筆劃時失敗。
+pub fn warp_along(target: &[PathStroke], text: &mut [PathStroke], y_offset: f32) -> gimp_engine::Result<()> {
+    let lines: Vec<_> = target.iter().filter(|s| !s.nodes.is_empty()).map(polyline).collect();
+    if lines.is_empty() {
+        return Err(gimp_engine::EngineError::NotAllowed("the path has no strokes".into()));
+    }
+    for s in text {
+        for n in &mut s.nodes {
+            for p in [&mut n.pos, &mut n.handle_in, &mut n.handle_out] {
+                *p = warp_point(&lines, p.0, p.1, y_offset);
+            }
+        }
+    }
+    Ok(())
 }

@@ -276,7 +276,7 @@ pub fn label_of(cmd: &Command) -> String {
         Command::RenamePath { .. } => "Rename Path",
         Command::DuplicatePath { .. } => "Duplicate Path",
         Command::SelectionToPath { .. } => "Selection to Path",
-        Command::TextToPath { .. } => "Text to Path",
+        Command::TextToPath { along, .. } => if along.is_some() { "Text along Path" } else { "Text to Path" },
         Command::DistortSelection { .. } => "Distort Selection",
         Command::FillPath { .. } => "Fill Path",
         Command::StrokePath { .. } => "Stroke Path",
@@ -1272,11 +1272,17 @@ fn apply_inner(work: &mut Work, cmd: Command, env: &Env<'_>) -> Result<CommandOu
             work.state.active_path = Some(id);
             work.mark_structure();
         }
-        Command::TextToPath { layer, .. } => {
+        Command::TextToPath { layer, along, .. } => {
             let l = work.state.layers.iter().find(|l| l.id == layer).ok_or_else(|| EngineError::NotAllowed("the layer does not exist".into()))?;
             let text = l.text.clone().ok_or_else(|| EngineError::NotAllowed("the layer is not a text layer".into()))?;
-            let (name, (ox, oy)) = (l.name.clone(), (l.offset.x as f32, l.offset.y as f32));
+            let (name, (mut ox, mut oy), height) = (l.name.clone(), (l.offset.x as f32, l.offset.y as f32), l.size.h as f32);
             let mut strokes = crate::text::outline_strokes(&text)?;
+            if let Some(target) = along {
+                let target = find_path_mut(&mut work.state, target)?.strokes.clone();
+                // GIMP 直接拿圖層座標的輪廓去彎,結果已落在目標路徑上(影像座標),不再加圖層位置。
+                crate::path::warp_along(&target, &mut strokes, 0.5 * height)?;
+                (ox, oy) = (0.0, 0.0);
+            }
             // 輪廓是圖層座標,路徑是影像座標。
             for s in &mut strokes {
                 for n in &mut s.nodes {

@@ -308,6 +308,8 @@ pub enum Intent {
     DuplicateLayer(LayerId),
     /// Layer > Text to Path: the outlines of the active text layer become a new path.
     TextToPath(LayerId),
+    /// 同 `TextToPath`,但沿目前路徑彎曲(`PathId` 是目標路徑)。
+    TextAlongPath(LayerId, gimp_engine::PathId),
     /// Gaussian blur on the active layer, runs as a background task.
     Blur,
     /// Invert on the active layer, runs as a background task.
@@ -503,6 +505,7 @@ impl Intent {
             Intent::RemoveLayer(_) => "remove-layer",
             Intent::DuplicateLayer(_) => "duplicate-layer",
             Intent::TextToPath(_) => "text-to-path",
+            Intent::TextAlongPath(..) => "text-along-path",
             Intent::Blur => "blur (background task)",
             Intent::Invert => "invert (background task)",
             Intent::ApplyProcedure { .. } => "apply-procedure (background task)",
@@ -2133,7 +2136,8 @@ impl Session {
             }
             Intent::RemoveLayer(layer) => sync(Command::RemoveLayer { doc, layer }),
             Intent::DuplicateLayer(layer) => sync(Command::DuplicateLayer { doc, layer }),
-            Intent::TextToPath(layer) => self.host().edit("Text to Path", Command::TextToPath { doc, layer }),
+            Intent::TextToPath(layer) => self.host().edit("Text to Path", Command::TextToPath { doc, layer, along: None }),
+            Intent::TextAlongPath(layer, path) => self.host().edit("Text along Path", Command::TextToPath { doc, layer, along: Some(path) }),
             // Queued behind whatever is still running, so they apply to what the user saw them follow.
             Intent::Undo => self.measure_commit(name, || self.host().undo()),
             Intent::Redo => self.measure_commit(name, || self.host().redo()),

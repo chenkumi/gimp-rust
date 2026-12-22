@@ -131,8 +131,8 @@ fn text_to_path_makes_closed_bezier_outlines_at_the_layer_position_and_undoes() 
     let e = MemEngine::new();
     let d = doc(&e);
     let id = e.execute(Command::AddTextLayer { doc: d, text: text("Io"), at: Point { x: 20, y: 30 } }).expect("a system font is needed").created_layers[0];
-    assert!(e.execute(Command::TextToPath { doc: d, layer: gimp_engine::LayerId(9999) }).is_err());
-    e.execute(Command::TextToPath { doc: d, layer: id }).unwrap();
+    assert!(e.execute(Command::TextToPath { doc: d, layer: gimp_engine::LayerId(9999), along: None }).is_err());
+    e.execute(Command::TextToPath { doc: d, layer: id, along: None }).unwrap();
     let info = e.document(d).unwrap();
     let path = info.paths.iter().find(|p| Some(p.id) == info.active_path).expect("the new path is the active one");
     assert_eq!(path.name, "Io", "named after the layer");
@@ -149,4 +149,44 @@ fn text_to_path_makes_closed_bezier_outlines_at_the_layer_position_and_undoes() 
     assert!(path.strokes.iter().any(|s| s.nodes.iter().all(|n| n.handle_out == n.pos && n.handle_in == n.pos)), "straight outlines have none");
     e.undo(d).unwrap();
     assert!(e.document(d).unwrap().paths.is_empty());
+}
+
+#[test]
+fn text_along_path_bends_the_outlines_onto_the_path_with_the_vertical_centre_on_it() {
+    use gimp_engine::{PathNode, PathStroke};
+    let e = MemEngine::new();
+    let d = doc(&e);
+    let id = e.execute(Command::AddTextLayer { doc: d, text: text("Io"), at: Point { x: 20, y: 30 } }).expect("a system font is needed").created_layers[0];
+    e.execute(Command::TextToPath { doc: d, layer: id, along: None }).unwrap();
+    let flat = e.document(d).unwrap();
+    let plain = flat.paths.last().unwrap().clone();
+    let layer = flat.layers.iter().find(|l| l.id == id).unwrap();
+    let (ox, oy, h) = (layer.offset.x as f32, layer.offset.y as f32, layer.size.h as f32);
+    // Along a long straight horizontal path: the same shape, shifted so that the middle of the layer's height is on the path.
+    let line = |a: (f32, f32), b: (f32, f32)| vec![PathStroke { nodes: vec![PathNode::corner(a), PathNode::corner(b)], closed: false }];
+    e.execute(Command::EditPath { doc: d, strokes: line((100.0, 200.0), (700.0, 200.0)) }).unwrap();
+    let target = e.document(d).unwrap().active_path.unwrap();
+    e.execute(Command::TextToPath { doc: d, layer: id, along: Some(target) }).unwrap();
+    let info = e.document(d).unwrap();
+    let bent = info.paths.last().unwrap();
+    assert_eq!(bent.name, "Io");
+    assert_eq!(bent.strokes.len(), plain.strokes.len());
+    for (a, b) in plain.strokes.iter().flat_map(|s| &s.nodes).zip(bent.strokes.iter().flat_map(|s| &s.nodes)) {
+        let (lx, ly) = (a.pos.0 - ox, a.pos.1 - oy);
+        assert!((b.pos.0 - (100.0 + lx)).abs() < 0.1 && (b.pos.1 - (200.0 + ly - 0.5 * h)).abs() < 0.1, "{:?} -> {:?}", a.pos, b.pos);
+    }
+    // Along a vertical path going down, the text turns a quarter: the glyph's top (y above the centre) ends up on the right.
+    e.execute(Command::EditPath { doc: d, strokes: line((300.0, 50.0), (300.0, 650.0)) }).unwrap();
+    let down = e.document(d).unwrap().active_path.unwrap();
+    e.execute(Command::TextToPath { doc: d, layer: id, along: Some(down) }).unwrap();
+    let info = e.document(d).unwrap();
+    let turned = info.paths.last().unwrap();
+    for (a, b) in plain.strokes.iter().flat_map(|s| &s.nodes).zip(turned.strokes.iter().flat_map(|s| &s.nodes)) {
+        let (lx, ly) = (a.pos.0 - ox, a.pos.1 - oy);
+        assert!((b.pos.1 - (50.0 + lx)).abs() < 0.1 && (b.pos.0 - (300.0 - (ly - 0.5 * h))).abs() < 0.1);
+    }
+    // A path without strokes is refused.
+    e.execute(Command::EditPath { doc: d, strokes: vec![] }).unwrap();
+    let empty = e.document(d).unwrap().active_path.unwrap();
+    assert!(e.execute(Command::TextToPath { doc: d, layer: id, along: Some(empty) }).is_err());
 }

@@ -631,7 +631,9 @@ pub enum Command {
     SelectionToPath { doc: DocId, options: TraceOptions },
     /// Layer > Text to Path(`gimp_text_vectors_new`):文字圖層的字形輪廓變成一條新路徑(貝茲曲線,名稱是圖層名稱,設為目前路徑)。
     /// 圖層不是文字圖層時失敗。
-    TextToPath { doc: DocId, layer: crate::LayerId },
+    /// `along` 有值時是 Layer > Text along Path(`layers_text_along_path_cmd_callback` + `gimp_path_warp_path`):輪廓依該路徑彎曲,
+    /// 文字的 x 沿路徑的弧長、y 沿法線,垂直中心(圖層高的一半)落在路徑上;新路徑的名稱同樣是圖層名稱。
+    TextToPath { doc: DocId, layer: crate::LayerId, along: Option<crate::PathId> },
     /// Select > Distort(`distress-selection.scm`):選取的 Alpha 縮小、打散、模糊、放大、以門檻取回。
     /// `granularity` = 縮小的倍數,`spread` = 打散的距離,`smooth` = 模糊強度(× 0.32 為標準差)。
     DistortSelection { doc: DocId, threshold: f32, spread: u32, granularity: u32, smooth: f32, smooth_h: bool, smooth_v: bool, seed: u32 },
