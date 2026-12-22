@@ -242,6 +242,14 @@ impl Default for Checks {
 #[derive(Clone, PartialEq)]
 struct SideWidth(f32);
 
+/// The width of the right-hand column, for the tests of dragging its handle.
+pub fn side_width() -> f32 {
+    f32::from_bits(SIDE_WIDTH_SEEN.load(std::sync::atomic::Ordering::Relaxed))
+}
+
+/// The last width the handle set (a signal cannot be read from a test's thread).
+static SIDE_WIDTH_SEEN: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
+
 impl Default for SideWidth {
     fn default() -> Self {
         Self(SIDE_W)
@@ -1752,6 +1760,8 @@ fn tool_panel(labels: Rc<HashMap<String, String>>) -> impl IntoElement {
     let settings_shown = || !uses_color() || global::<ShowSettings>().get().0;
     view()
         .flex_1()
+        // 工具選項比圖層列表長:拿到的高度是圖層區的兩倍。
+        .flex_grow(2.0)
         .flex_col()
         .min_h(px(0.0))
         .child(when(uses_color, move || tabs()))
@@ -1861,8 +1871,9 @@ fn active_layer() -> Option<LayerRow> {
 }
 
 /// `trigger` opens a popup holding `content`; `open` lets the content close it.
-fn popup(open: Signal<bool>, trigger: impl IntoElement + 'static, content: impl IntoElement + 'static) -> impl IntoElement {
+fn popup(name: &'static str, open: Signal<bool>, trigger: impl IntoElement + 'static, content: impl IntoElement + 'static) -> impl IntoElement {
     popover()
+        .accessibility_label(name)
         .open(move || Some(open.get()))
         .on_open_change(move |e: &nsh_base::PopoverEvent| {
             if let nsh_base::PopoverEvent::OpenChange(now, _) = e {
@@ -1936,7 +1947,7 @@ fn dropdown_with(open: Signal<bool>, trigger: impl IntoElement + 'static, entrie
             Entry::NeedsDoc(_) | Entry::Sub(..) => list,
         };
     }
-    popup(open, trigger, list)
+    popup("Tools in group", open, trigger, list)
 }
 
 /// The menu bar's drop-down on NSH's own `Menu`: the same `entries`, but the popup, rows, check marks, keyboard and
@@ -4370,7 +4381,7 @@ fn template_picker() -> impl IntoElement {
         ));
     }
     let trigger = select_trigger(300.0, || global::<NewDraft>().get().template.map_or("Custom", |i| TEMPLATES[i].name).to_owned());
-    popup(open, trigger, view().flex_row().gap(px(GAP)).child(categories).child(templates))
+    popup("New from template", open, trigger, view().flex_row().gap(px(GAP)).child(categories).child(templates))
 }
 
 /// One Colors filter: parameter key, label, default and range (the same defaults and ranges as the engine procedure).
@@ -5886,6 +5897,7 @@ pub fn App() -> impl IntoElement {
                     // The right-hand column is NSH's `resizable`: its handle is the hairline and is dragged to widen it.
                     .child(
                         nsh_base::h_resizable()
+                            .handle_accessibility_label("Side column width")
                             .flex_1()
                             .handle_style(|s| s.bg(rgb(BORDER())))
                             .child(nsh_base::resizable_panel().child(
@@ -5902,7 +5914,10 @@ pub fn App() -> impl IntoElement {
                                     nsh_base::resizable_panel()
                                         .size(px(global::<SideWidth>().get_untracked().0))
                                         .size_range(px(SIDE_MIN_W)..px(SIDE_MAX_W))
-                                        .on_resize(|w: &Points| global::<SideWidth>().set(SideWidth(w.0)))
+                                        .on_resize(|w: &Points| {
+                                            SIDE_WIDTH_SEEN.store(w.0.to_bits(), std::sync::atomic::Ordering::Relaxed);
+                                            global::<SideWidth>().set(SideWidth(w.0))
+                                        })
                                         .child(side.clone())
                                 },
                             )),
