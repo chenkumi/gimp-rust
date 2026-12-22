@@ -1675,6 +1675,11 @@ struct Preedit(String);
 
 /// Where the Text tool's box is on screen, relative to the canvas, with the text's size in screen pixels: the active text layer's
 /// box, or the pending frame's insertion point. `None` when the tool is not in use.
+thread_local! {
+    /// The right button moved while down (a pan, not a click).
+    static RIGHT_MOVED: Cell<bool> = const { Cell::new(false) };
+}
+
 fn text_box_on_screen() -> Option<(f32, f32, f32, f32, f32)> {
     if no_document() || !model().tool_id.as_ref().is_some_and(|t| t.0 == text_tool::TEXT) {
         return None;
@@ -1717,6 +1722,9 @@ fn focus_text_field(select: Option<(&str, app_core::text_edit::Caret)>) {
     if let Some((text, c)) = select {
         let u = |n: usize| text.chars().take(n).map(|ch| ch.len_utf16() as u32).sum::<u32>();
         field.set_selection(u(c.anchor), u(c.caret));
+    } else if session().text_pending() {
+        // The input still holds the text of the layer edited before: the first typed characters replace it.
+        field.select_all();
     }
     field.focus();
 }
@@ -6153,6 +6161,7 @@ pub fn App() -> impl IntoElement {
                         let drag = global::<Drag>();
                         match e.pressed_button {
                             Some(MouseButton::Right) => {
+                                RIGHT_MOVED.set(true);
                                 let (cx, cy) = (e.page_position.x.0, e.page_position.y.0);
                                 if let Some((lx, ly)) = drag.get().0 {
                                     let mut v = effective_vp();
@@ -6166,6 +6175,21 @@ pub fn App() -> impl IntoElement {
                         }
                     })
                     .on_mouse_leave(|_: &MouseEvent| global::<Hover>().set(Hover(None)))
+                    // A right click (no drag) drops the Text tool's pending frame, like Escape.
+                    .on_mouse_up(|e: &MouseEvent| {
+                        if e.button == Some(MouseButton::Right) && !RIGHT_MOVED.replace(false) && session().text_pending() {
+                            session().tool_key(&app_core::tool::KeyEvent { key: app_core::tool::Key::Escape, mods: Default::default(), pressed: true });
+                            refresh_model();
+                        }
+                    })
+                    // The I-beam over the text box (the active text layer's, or the pending frame).
+                    .cursor(|| {
+                        use nsh_core::Cursor;
+                        match (global::<Hover>().get().0, text_box_on_screen()) {
+                            (Some([x, y]), Some((l, t, w, h, _))) if x >= l && y >= t && x < l + w && y < t + h => Cursor::Text,
+                            _ => Cursor::Auto,
+                        }
+                    })
                     .on_touch(|e: &nsh_core::TouchEvent| tool_touch(e)),
             )
             .child(when(trace_on, || {

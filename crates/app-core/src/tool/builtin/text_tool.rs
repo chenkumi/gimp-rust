@@ -268,7 +268,11 @@ impl Tool for TextTool {
                     let handle = handle_at(rect, e.pos, grab).or((e.mods.alt && inside).then_some(BoxHandle::Center))?;
                     Some(BoxDrag { layer: l.id, text: (**text).clone(), handle, rect, start: e.pos })
                 });
-                if self.resizing.is_none() {
+                // A press inside the dragged-out pending box keeps it (only outside or Escape drops it).
+                let in_pending = self.pending.is_some_and(|(at, b)| {
+                    b.is_some_and(|(w, h)| e.pos.0 >= at.x as f32 && e.pos.1 >= at.y as f32 && e.pos.0 < at.x as f32 + w && e.pos.1 < at.y as f32 + h)
+                });
+                if self.resizing.is_none() && !in_pending {
                     self.pressed = Some((e.pos, e.screen_pos));
                 }
             }

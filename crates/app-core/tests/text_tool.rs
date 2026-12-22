@@ -269,6 +269,30 @@ fn a_click_only_leaves_a_frame_until_a_character_is_typed_and_the_next_click_mov
 }
 
 #[test]
+fn a_click_inside_a_dragged_out_frame_keeps_it_and_a_click_outside_moves_it() {
+    let s = blank();
+    s.set_tool(&ToolId::new(TEXT));
+    let at = |p: (f32, f32), t: u64| RawPointer::mouse(p.0, p.1, t);
+    s.pointer_down(&at((100.0, 100.0), 2_000_000), Button::Primary);
+    s.pointer_moved(&at((200.0, 150.0), 2_020_000));
+    s.pointer_up(&at((300.0, 200.0), 2_040_000), Button::Primary);
+    settle(&s);
+    let frame = |s: &app_core::Session| {
+        s.host().overlay().shapes.iter().find_map(|(_, shape)| match shape {
+            app_core::tool::OverlayShape::Polyline { points, .. } => points.first().copied(),
+            _ => None,
+        })
+    };
+    let before = frame(&s);
+    assert!(s.text_pending() && before.is_some());
+    click(&s, (150.0, 130.0), 3);
+    assert!(s.text_pending(), "a click inside the frame keeps it");
+    assert_eq!(frame(&s), before, "and does not move it");
+    click(&s, (400.0, 300.0), 4);
+    assert_ne!(frame(&s), before, "a click outside moves it");
+}
+
+#[test]
 fn the_box_handles_resize_from_any_side_and_the_centre_moves_the_box() {
     let s = blank();
     s.set_tool(&ToolId::new(TEXT));
