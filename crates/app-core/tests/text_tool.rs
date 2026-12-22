@@ -167,6 +167,11 @@ fn dragging_a_rectangle_makes_a_fixed_box_and_the_outline_options_reach_the_laye
     let at = |p: (f32, f32), t: u64| RawPointer::mouse(p.0, p.1, t);
     s.pointer_down(&at((200.0, 150.0), 2_000_000), Button::Primary);
     s.pointer_moved(&at((160.0, 120.0), 2_020_000));
+    // The box is shown while it is dragged out, not only after the release.
+    assert!(
+        s.host().overlay().shapes.iter().any(|(_, shape)| matches!(shape, app_core::tool::OverlayShape::Rect { from, to } if *from == (160.0, 120.0) && *to == (200.0, 150.0))),
+        "a rubber band while dragging"
+    );
     s.pointer_moved(&at((120.0, 90.0), 2_040_000));
     s.pointer_up(&at((120.0, 90.0), 2_060_000), Button::Primary);
     settle(&s);

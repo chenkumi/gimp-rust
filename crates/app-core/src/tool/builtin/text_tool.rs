@@ -277,6 +277,20 @@ impl Tool for TextTool {
                 let r = reshaped(d.rect, d.handle, d.start, e.pos);
                 return ToolOutput { overlay: Some(Overlay::single(OverlayStyle::Rubber, OverlayShape::Rect { from: (r.0, r.1), to: (r.2, r.3) })), ..Default::default() };
             }
+            // Dragging out a new box shows it as it grows (like the selection tools' rubber band); a press inside the active text
+            // layer selects text instead.
+            PointerPhase::Move if self.pressed.is_some() => {
+                let (at, press_screen) = self.pressed.expect("checked");
+                let inside = env.layers.iter().any(|l| {
+                    l.active && l.text.is_some() && at.0 >= l.offset.x as f32 && at.1 >= l.offset.y as f32 && at.0 < (l.offset.x + l.size.w as i32) as f32 && at.1 < (l.offset.y + l.size.h as i32) as f32
+                });
+                let moved = (e.screen_pos.0 - press_screen.0).abs().max((e.screen_pos.1 - press_screen.1).abs());
+                if inside || moved < 3.0 {
+                    return ToolOutput::none();
+                }
+                let (x0, y0, x1, y1) = (at.0.min(e.pos.0), at.1.min(e.pos.1), at.0.max(e.pos.0), at.1.max(e.pos.1));
+                return ToolOutput { overlay: Some(Overlay::single(OverlayStyle::Rubber, OverlayShape::Rect { from: (x0, y0), to: (x1, y1) })), ..Default::default() };
+            }
             PointerPhase::Up if self.resizing.is_some() => {
                 let d = self.resizing.take().expect("checked");
                 let out = ToolOutput { overlay: Some(Overlay::empty()), ..Default::default() };
@@ -306,7 +320,7 @@ impl Tool for TextTool {
             PointerPhase::Up => {
                 let Some((at, press_screen)) = self.pressed.take() else { return ToolOutput::none() };
                 if e.release == Some(ReleaseKind::Cancel) {
-                    return ToolOutput::none();
+                    return ToolOutput { overlay: Some(Overlay::empty()), ..Default::default() };
                 }
                 // A rectangle dragged out (at least `MIN_DRAG_SIZE` = 3 screen pixels each way) is a fixed box.
                 let dragged = e.release == Some(ReleaseKind::Normal)
