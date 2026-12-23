@@ -547,6 +547,113 @@ fn layer_bounds_size(d: &LayerBoundsDraft) -> (i64, i64) {
     (d.w.unwrap_or(w as f64).round() as i64, d.h.unwrap_or(h as f64).round() as i64)
 }
 
+/// What the Scale image / Scale layer fields hold: the size follows the image or layer until one is typed; with the
+/// aspect ratio kept (the default, GIMP's chained fields) the other side follows the typed one.
+#[derive(Clone, Default, PartialEq)]
+struct ScaleDraft {
+    w: Option<f64>,
+    h: Option<f64>,
+    unlinked: bool,
+    /// `None` = cubic (GIMP's default `interpolation-type`).
+    interpolation: Option<gimp_engine::Interpolation>,
+}
+
+#[derive(Clone, Default, PartialEq)]
+struct ImageScaleDraft(ScaleDraft);
+#[derive(Clone, Default, PartialEq)]
+struct LayerScaleDraft(ScaleDraft);
+
+fn scale_size(d: &ScaleDraft, (w, h): (u32, u32)) -> (i64, i64) {
+    let (w, h) = (w.max(1) as f64, h.max(1) as f64);
+    let (x, y) = match (d.w, d.h) {
+        (Some(x), Some(y)) => (x, y),
+        (Some(x), None) => (x, if d.unlinked { h } else { h * x / w }),
+        (None, Some(y)) => (if d.unlinked { w } else { w * y / h }, y),
+        (None, None) => (w, h),
+    };
+    ((x.round() as i64).max(1), (y.round() as i64).max(1))
+}
+
+/// The entries of Image > Scale image and Layer > Scale layer.
+fn scale_entries(
+    draft: fn() -> ScaleDraft,
+    set_draft: fn(ScaleDraft),
+    current: fn() -> (u32, u32),
+    label: &'static str,
+    run: fn(u32, u32, gimp_engine::Interpolation) -> Intent,
+) -> Vec<Entry> {
+    use gimp_engine::Interpolation as I;
+    let field = |name: &'static str, height: bool| {
+        Entry::Field(
+            name,
+            Rc::new(move || {
+                let s = scale_size(&draft(), current());
+                (if height { s.1 } else { s.0 }) as f64
+            }),
+            Rc::new(move |v| {
+                let mut d = draft();
+                let (side, other) = if height { (&mut d.h, &mut d.w) } else { (&mut d.w, &mut d.h) };
+                *side = Some(v);
+                if !d.unlinked {
+                    *other = None;
+                }
+                set_draft(d);
+            }),
+            (1.0, 262_144.0),
+        )
+    };
+    let mut entries = vec![
+        field("New width", false),
+        field("New height", true),
+        check_entry("Keep aspect ratio", move || !draft().unlinked, move || {
+            let mut d = draft();
+            // Keep what the fields show when the chain is opened.
+            let s = scale_size(&d, current());
+            d.unlinked = !d.unlinked;
+            if d.w.is_some() || d.h.is_some() {
+                (d.w, d.h) = (Some(s.0 as f64), Some(s.1 as f64));
+            }
+            set_draft(d);
+        }),
+        Entry::Sep,
+    ];
+    for (name, kind) in [("None", I::None), ("Linear", I::Linear), ("Cubic", I::Cubic), ("NoHalo", I::NoHalo), ("LoHalo", I::LoHalo)] {
+        entries.push(check_entry(&format!("Interpolation: {name}"), move || draft().interpolation.unwrap_or(I::Cubic) == kind, move || {
+            let mut d = draft();
+            d.interpolation = Some(kind);
+            set_draft(d);
+        }));
+    }
+    entries.push(Entry::Sep);
+    entries.push(entry(label, move || {
+        let d = draft();
+        let (w, h) = scale_size(&d, current());
+        dispatch(run(w as u32, h as u32, d.interpolation.unwrap_or(I::Cubic)));
+        set_draft(ScaleDraft { unlinked: d.unlinked, interpolation: d.interpolation, ..ScaleDraft::default() });
+    }));
+    entries
+}
+
+fn image_scale_entries() -> Vec<Entry> {
+    scale_entries(
+        || global::<ImageScaleDraft>().get().0,
+        |d| global::<ImageScaleDraft>().set(ImageScaleDraft(d)),
+        || session().image_size(),
+        "Scale image",
+        |width, height, interpolation| Intent::ScaleImage { width, height, interpolation },
+    )
+}
+
+fn layer_scale_entries() -> Vec<Entry> {
+    scale_entries(
+        || global::<LayerScaleDraft>().get().0,
+        |d| global::<LayerScaleDraft>().set(LayerScaleDraft(d)),
+        || active_layer().map_or((1, 1), |l| (l.size.w, l.size.h)),
+        "Scale layer",
+        |width, height, interpolation| Intent::ScaleLayer { width, height, interpolation },
+    )
+}
+
 /// View > Show Rulers and Show Statusbar (every document shares them, like GIMP's window-wide settings).
 #[derive(Clone, PartialEq)]
 struct Chrome {
@@ -6094,6 +6201,7 @@ fn menu_bar() -> impl IntoElement {
             .concat(),
         ),
         entry("Duplicate", duplicate_image),
+        Entry::Sub("Scale image".into(), image_scale_entries()),
         intent_entry("Crop to selection", Intent::CropToSelection),
         intent_entry("Fit canvas to layers", Intent::FitCanvasToLayers),
         intent_entry("Fit canvas to selection", Intent::FitCanvasToSelection),
@@ -6461,6 +6569,7 @@ fn menu_bar() -> impl IntoElement {
                     ],
                 ),
                 intent_entry("Layer to image size", Intent::LayersToImageSize),
+                Entry::Sub("Scale layer".into(), layer_scale_entries()),
                 Entry::Sub(
                     "Layer boundary size".into(),
                     vec![

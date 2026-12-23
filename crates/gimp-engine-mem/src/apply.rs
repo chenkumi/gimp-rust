@@ -91,6 +91,8 @@ pub struct Work {
     pub cropped: Option<Rect>,
     /// 這個交易翻轉或旋轉了影像(變換與變換前的尺寸):提交時鏡射軸跟著變換。
     pub xform: Option<(crate::imgxform::ImageOp, Size)>,
+    /// 影像縮放的新舊尺寸(鏡射對稱軸跟著縮放)。
+    pub scaled: Option<(Size, Size)>,
     /// 引擎的背景色(`MemEngine::set_background`),交易開始時取得。
     pub background: Rgba,
     stroke: Option<Stroke>,
@@ -122,7 +124,7 @@ pub fn union(a: Option<Rect>, b: impl Into<Option<Rect>>) -> Option<Rect> {
 
 impl Work {
     pub fn new(state: State, next_layer_id: Arc<AtomicU64>) -> Self {
-        Self { state, dirty: None, structure_changed: false, delta: None, structure_delta: false, selection_changed: false, activated: false, edited: false, resized: false, cropped: None, xform: None, background: Rgba { r: 1.0, g: 1.0, b: 1.0, a: 1.0 }, stroke: None, next_layer_id }
+        Self { state, dirty: None, structure_changed: false, delta: None, structure_delta: false, selection_changed: false, activated: false, edited: false, resized: false, cropped: None, xform: None, scaled: None, background: Rgba { r: 1.0, g: 1.0, b: 1.0, a: 1.0 }, stroke: None, next_layer_id }
     }
 
     pub fn mark_structure(&mut self) {
@@ -247,6 +249,8 @@ pub fn label_of(cmd: &Command) -> String {
         Command::MergeGroup { .. } => "Merge Layer Group",
         Command::MergeDown { .. } => "Merge Down",
         Command::ResizeLayer { .. } => "Resize Layer",
+        Command::ScaleImage { .. } => "Scale Image",
+        Command::ScaleLayer { .. } => "Scale Layer",
         Command::FlattenImage { .. } => "Flatten Image",
         Command::AddAlphaChannel { .. } => "Add Alpha Channel",
         Command::RemoveAlphaChannel { .. } => "Remove Alpha Channel",
@@ -401,6 +405,8 @@ fn supports_16_bit(cmd: &Command) -> bool {
         | Command::Call(_)
         | Command::Flip { .. }
         | Command::ResizeLayer { .. }
+        | Command::ScaleImage { .. }
+        | Command::ScaleLayer { .. }
         | Command::AddAlphaChannel { .. }
         | Command::FlipImage { .. }
         | Command::RotateImage { .. }
@@ -494,6 +500,8 @@ fn supports_float(cmd: &Command) -> bool {
             | Command::StrokeEnd { .. }
             | Command::Flip { .. }
             | Command::ResizeLayer { .. }
+            | Command::ScaleImage { .. }
+            | Command::ScaleLayer { .. }
             | Command::AddAlphaChannel { .. }
             | Command::FlipImage { .. }
             | Command::RotateImage { .. }
@@ -1047,6 +1055,11 @@ fn apply_inner(work: &mut Work, cmd: Command, env: &Env<'_>) -> Result<CommandOu
             work.mark_dirty(after);
             work.mark_structure();
         }
+        Command::ScaleImage { size, interpolation, .. } => {
+            anchor_floating(work, env)?;
+            crate::scale::scale_image(work, size, interpolation)?;
+        }
+        Command::ScaleLayer { layer, size, interpolation, .. } => crate::scale::scale_layer(work, env.doc, layer, size, interpolation)?,
         Command::MergeDown { layer, .. } => crate::merge::merge_down(work, env.doc, layer, &mut out)?,
         Command::MergeVisibleLayers { merge, discard_invisible, .. } => {
             anchor_floating(work, env)?;

@@ -566,6 +566,9 @@ pub enum Intent {
     RemoveAlphaChannel,
     /// Layer > Layer Boundary Size: the new size, and where the old layer's top left corner lands on it.
     ResizeLayer { width: u32, height: u32, offset_x: i32, offset_y: i32 },
+    /// Image > Scale Image and Layer > Scale Layer (run in the background).
+    ScaleImage { width: u32, height: u32, interpolation: gimp_engine::Interpolation },
+    ScaleLayer { width: u32, height: u32, interpolation: gimp_engine::Interpolation },
     /// Layer > Layers to Image Size on the active layer.
     LayersToImageSize,
     /// Image > Fit Canvas to Layers / to Selection (`gimp_image_resize_to_layers` / `_to_selection`).
@@ -697,6 +700,8 @@ impl Intent {
             Intent::RemoveAlphaChannel => "remove-alpha-channel",
             Intent::ResizeLayer { .. } => "resize-layer",
             Intent::LayersToImageSize => "layers-to-image-size",
+            Intent::ScaleImage { .. } => "scale-image",
+            Intent::ScaleLayer { .. } => "scale-layer",
             Intent::FitCanvasToLayers => "fit-canvas-to-layers",
             Intent::FitCanvasToSelection => "fit-canvas-to-selection",
             Intent::ShowSelection(_) => "show-selection",
@@ -1482,7 +1487,8 @@ impl Session {
             m.tool_info = info;
             (m.foreground, m.background) = colors;
             (m.foreground_alpha, m.background_alpha) = alphas;
-            // Ink has a size of its own (listed with its options), not the brush's fields.
+            // Ink has a size of its own (listed with its options), not the brush's fields.
+
             m.has_brush = tip.is_some();
             if !engine_task {
                 m.task = running.map(|label| TaskView { fraction: -1.0, label });
@@ -2361,6 +2367,7 @@ impl Session {
             | Intent::OffsetLayer { .. }
             | Intent::ResizeLayer { .. }
             | Intent::LayersToImageSize
+            | Intent::ScaleLayer { .. }
             | Intent::AddLayerMask(_)
             | Intent::ApplyLayerMask
             | Intent::DeleteLayerMask => self.fail("Select only one layer"),
@@ -2762,6 +2769,15 @@ impl Session {
                 let Some(layer) = active else { return };
                 let (size, offset) = (Size { w: width, h: height }, Point { x: offset_x, y: offset_y });
                 self.host().edit("Resize Layer", Command::ResizeLayer { doc, layer, size, offset });
+            }
+            Intent::ScaleImage { width, height, interpolation } => {
+                let size = Size { w: width, h: height };
+                self.start_task("Scaling image", Command::ScaleImage { doc, size, interpolation }, name, t0);
+            }
+            Intent::ScaleLayer { width, height, interpolation } => {
+                let Some(layer) = active else { return };
+                let size = Size { w: width, h: height };
+                self.start_task("Scaling layer", Command::ScaleLayer { doc, layer, size, interpolation }, name, t0);
             }
             Intent::LayersToImageSize => {
                 let Some(row) = m.layers.iter().find(|l| l.active) else { return };

@@ -654,6 +654,11 @@ pub enum Command {
     /// 新圖層是 `size` 大,`offset` 是舊圖層左上角在新圖層上的位置(新圖層比較大時為正)。圖層位置跟著搬,
     /// 所以舊像素在文件上的位置不變;超出新邊界的像素被裁掉,新增的區域透明。標籤「Resize Layer」。
     ResizeLayer { doc: DocId, layer: LayerId, size: Size, offset: Point },
+    /// 縮放影像(*Image > Scale Image*,`gimp_image_scale`):圖層、遮罩、選取、通道、路徑、參考線與取樣點一起縮放;
+    /// 縮到寬或高為 0 的圖層移除。有浮動選取時先錨定。標籤「Scale Image」。
+    ScaleImage { doc: DocId, size: Size, interpolation: Interpolation },
+    /// 縮放一個圖層(*Layer > Scale Layer*,`gimp_item_scale_by_origin`,中心不動)。標籤「Scale Layer」。
+    ScaleLayer { doc: DocId, layer: LayerId, size: Size, interpolation: Interpolation },
     /// 翻轉影像(GIMP 的 *Image > Transform > Flip*,`gimp_image_flip`):軸是影像中心,所有圖層(含隱藏、鎖定的)、
     /// 選取遮罩與參考線跟著翻;像素只搬移不重採樣。有浮動選取時先錨定。標籤「Flip Image Horizontally」/「Flip Image Vertically」。
     FlipImage { doc: DocId, horizontal: bool },

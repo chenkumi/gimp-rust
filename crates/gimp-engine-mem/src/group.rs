@@ -283,6 +283,7 @@ pub fn check_supported(st: &State) -> Result<()> {
 pub fn pixel_target(cmd: &Command) -> Option<LayerId> {
     match cmd {
         Command::ResizeLayer { layer, .. }
+        | Command::ScaleLayer { layer, .. }
         | Command::FlipLayer { layer, .. }
         | Command::RotateLayer { layer, .. }
         | Command::AddAlphaChannel { layer, .. }
