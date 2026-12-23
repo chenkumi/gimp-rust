@@ -14,6 +14,7 @@ pub mod move_tool;
 pub mod options;
 pub mod paint;
 pub mod path_tool;
+pub mod seamless_tool;
 pub mod select;
 pub mod quad_tool;
 pub mod transform3d;
@@ -31,7 +32,7 @@ use crate::tool::ToolRegistry;
 pub fn needs_single_layer(id: &str) -> bool {
     [
         paint::PAINTBRUSH, paint::PENCIL, paint::AIRBRUSH, paint::INK, paint::ERASER,
-        clone_tool::CLONE, clone_tool::HEAL, clone_tool::PERSPECTIVE_CLONE, retouch_tool::SMUDGE, retouch_tool::CONVOLVE, retouch_tool::DODGE_BURN,
+        clone_tool::CLONE, clone_tool::HEAL, clone_tool::PERSPECTIVE_CLONE, seamless_tool::SEAMLESS_CLONE, retouch_tool::SMUDGE, retouch_tool::CONVOLVE, retouch_tool::DODGE_BURN,
         bucket_fill::BUCKET_FILL, gradient::GRADIENT, warp_tool::WARP, shape_tool::SHAPE,
     ]
     .contains(&id)
@@ -84,6 +85,7 @@ pub fn register_all_with(reg: &mut ToolRegistry, sources: &clone_tool::CloneSour
         let (source, frame) = (sources.clone.clone(), clone_tool::Frame::default());
         reg.register(clone_tool::perspective_info(), Box::new(move || Box::new(clone_tool::CloneTool::perspective(source.clone(), frame.clone())))).expect("unique id");
     }
+    reg.register(seamless_tool::seamless_info(), Box::new(|| Box::new(seamless_tool::SeamlessTool::new()))).expect("unique id");
     reg.register(paint::eraser_info(), Box::new(|| Box::new(paint::PaintTool::eraser()))).expect("unique id");
     for kind in [retouch_tool::Kind::Smudge, retouch_tool::Kind::Convolve, retouch_tool::Kind::DodgeBurn] {
         reg.register(retouch_tool::info(kind), Box::new(move || Box::new(retouch_tool::RetouchTool::new(kind)))).expect("unique id");

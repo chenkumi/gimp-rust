@@ -298,6 +298,7 @@ pub fn label_of(cmd: &Command) -> String {
         Command::ResizeCanvas { .. } => "Resize Image",
         Command::Crop { .. } => "Resize Image",
         Command::Fill { .. } => "Fill",
+        Command::SeamlessClone { .. } => "Seamless Clone",
         Command::StrokeSelection { .. } => "Stroke Selection",
         Command::SaveSelectionToChannel { .. } => "Selection to Channel",
         Command::DeleteChannel { .. } => "Delete Channel",
@@ -398,6 +399,7 @@ fn supports_16_bit(cmd: &Command) -> bool {
         | Command::SetQuickMask { .. }
         | Command::SetQuickMaskInverted { .. }
         | Command::Fill { .. }
+        | Command::SeamlessClone { .. }
         | Command::StrokeSelection { .. }
         | Command::FillSelectionOutline { .. }
         | Command::EditPath { .. }

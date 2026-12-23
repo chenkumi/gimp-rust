@@ -7,6 +7,7 @@
 mod apply;
 mod align;
 mod clone;
+mod seamless;
 mod retouch;
 mod colormgmt;
 mod brush;
@@ -19,7 +20,7 @@ mod flip;
 mod fcomp;
 mod float;
 mod clipboard;
-pub use clipboard::{buffer_names, delete_buffer};
+pub use clipboard::{buffer_names, clipboard_size, delete_buffer};
 mod layermask;
 mod selection;
 mod composite;
@@ -1463,6 +1464,17 @@ impl MemTx {
             let result = clipboard::paste(work, self.slot.id, &clip, floating, in_place, into);
             self.publish_preview();
             return result.map(|id| CommandOutcome { created_layers: vec![id], ..Default::default() });
+        }
+        if let Command::SeamlessClone { layer, center, .. } = &cmd {
+            let clip = clipboard::CLIPBOARD.lock().unwrap().clone().ok_or_else(|| EngineError::NotAllowed("the clipboard is empty".into()))?;
+            let paste = clip.layers.first().ok_or_else(|| EngineError::NotAllowed("the clipboard is empty".into()))?;
+            let selection = work.state.selection.clone();
+            let target = work.state.layer_mut(*layer).ok_or(EngineError::LayerNotFound(self.slot.id, *layer))?;
+            let rect = seamless::apply(target, paste, *center, selection.as_deref())?;
+            work.edited = true;
+            work.mark_dirty(rect);
+            self.publish_preview();
+            return Ok(CommandOutcome::default());
         }
         let cancel = self.ctl.cancel.clone();
         let is_cancelled = move || cancel.load(Ordering::Relaxed);

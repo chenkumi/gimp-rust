@@ -781,6 +781,9 @@ pub enum Command {
     Paste { doc: DocId, floating: bool, in_place: bool },
     /// *Edit > Paste Into Selection*:浮動選取,只在目前的選取內顯示;沒有選取時同一般貼上。
     PasteInto { doc: DocId, in_place: bool },
+    /// Seamless Clone(`gimpseamlessclonetool.c` + GEGL `seamless-clone`):剪貼簿置中在 `center`(文件座標),
+    /// 色調沿輪廓對齊底圖後貼進 `layer`;限圖層範圍與選取。
+    SeamlessClone { doc: DocId, layer: LayerId, center: Point },
     /// Edit > Paste as New Image:剪貼簿變成新文件(`created_docs`)。
     PasteAsNewImage,
     /// Select > Copy and Float:同 `FloatSelection`,但原圖層不剪掉(`gimp_selection_float` 的 `cut_image` = FALSE)。

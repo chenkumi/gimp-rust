@@ -149,3 +149,25 @@ fn perspective_clone_follows_the_frame() {
     assert_eq!(s.model().undo_label.as_deref(), Some("Clone"));
     assert!(black(&s, 60), "the point pressed on reads the source point");
 }
+
+#[test]
+fn seamless_clone_pastes_the_clipboard_in_the_colour_around_it() {
+    let s = session();
+    // Copy a square around the black dab, then lay it 100 px to the right.
+    s.set_tool(&ToolId::new(app_core::tool::builtin::select::RECT_SELECT));
+    s.pointer_down(&RawPointer::mouse(8.0, 8.0, 0), Button::Primary);
+    s.pointer_moved(&RawPointer::mouse(32.0, 32.0, 20_000));
+    s.pointer_up(&RawPointer::mouse(32.0, 32.0, 40_000), Button::Primary);
+    settle(&s);
+    s.dispatch(app_core::Intent::Copy);
+    s.dispatch(app_core::Intent::SelectNone);
+    settle(&s);
+    s.set_tool(&ToolId::new(app_core::tool::builtin::seamless_tool::SEAMLESS_CLONE));
+    let steps = s.model().history_current;
+    drag(&s, 100.0, 120.0);
+    assert_eq!(s.model().history_current, steps, "still pending");
+    s.set_tool(&ToolId::new(CLONE));
+    settle(&s);
+    assert_eq!(s.model().undo_label.as_deref(), Some("Seamless Clone"));
+    assert!(black(&s, 120) && !black(&s, 100));
+}

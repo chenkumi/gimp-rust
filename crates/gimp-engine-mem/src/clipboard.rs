@@ -112,6 +112,11 @@ pub fn as_new_image(clip: &State) -> Result<State> {
 /// 整個行程共用一份(每個文件各有自己的引擎,所以不能放在引擎裡),像系統剪貼簿。
 pub static CLIPBOARD: std::sync::Mutex<Option<Arc<State>>> = std::sync::Mutex::new(None);
 
+/// 剪貼簿內容的寬高;空的回傳 `None`。
+pub fn clipboard_size() -> Option<(u32, u32)> {
+    CLIPBOARD.lock().unwrap().as_ref().and_then(|c| c.layers.first()).map(|l| (l.size.w, l.size.h))
+}
+
 /// 具名緩衝區(GIMP 的 `gimp->named_buffers`),依建立順序;和剪貼簿一樣整個行程共用,結束就消失。
 static BUFFERS: std::sync::Mutex<Vec<(String, Arc<State>)>> = std::sync::Mutex::new(Vec::new());
 

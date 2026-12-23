@@ -21,7 +21,7 @@ use std::time::{Duration, Instant};
 use app_core::tool::ViewTurn;
 use app_core::tool::action::clamp_pan;
 use app_core::tool::builtin::magnify::MAGNIFY;
-use app_core::tool::builtin::{align_tool, bucket_fill, clone_tool, color_picker, crop_tool, flip_tool, free_select, iscissors, gradient, magnify, measure_tool, move_tool, paint, path_tool, quad_tool, shape_tool, retouch_tool, select, text_tool, transform_tool, warp_tool};
+use app_core::tool::builtin::{align_tool, bucket_fill, clone_tool, color_picker, crop_tool, flip_tool, free_select, iscissors, gradient, magnify, measure_tool, move_tool, paint, path_tool, quad_tool, shape_tool, retouch_tool, seamless_tool, select, text_tool, transform_tool, warp_tool};
 use app_core::tool::{ToolId, ViewAction};
 use app_core::{Intent, LayerRow, Model, Scenario, Session, StabilizerKind, Tab, Viewport, Workspace, image_size_from_env};
 use icons::icon;
@@ -865,7 +865,7 @@ const GROUPS: [&[&str]; 20] = [
     &[paint::PAINTBRUSH, paint::AIRBRUSH, paint::INK],
     &[paint::PENCIL],
     &[paint::ERASER],
-    &[clone_tool::CLONE, clone_tool::HEAL, clone_tool::PERSPECTIVE_CLONE],
+    &[clone_tool::CLONE, clone_tool::HEAL, clone_tool::PERSPECTIVE_CLONE, seamless_tool::SEAMLESS_CLONE],
     &[retouch_tool::SMUDGE, retouch_tool::CONVOLVE, retouch_tool::DODGE_BURN],
     &[bucket_fill::BUCKET_FILL, gradient::GRADIENT],
     &[path_tool::PATH],
@@ -898,6 +898,7 @@ fn tool_icon(id: &str) -> &'static str {
         clone_tool::CLONE => "clone",
         clone_tool::HEAL => "heal",
         clone_tool::PERSPECTIVE_CLONE => "perspective-clone",
+        seamless_tool::SEAMLESS_CLONE => "seamless-clone",
         align_tool::ALIGN => "align",
         retouch_tool::SMUDGE => "smudge",
         retouch_tool::CONVOLVE => "blur",
