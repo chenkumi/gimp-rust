@@ -83,7 +83,7 @@
 | 色階 | `gimplevelstool.c`、`gimpdrawable-levels.c` | ◐ | 同上(輸入 / 輸出範圍與 Gamma、即時預覽)。直方圖與輸入範圍線已有。通道(Value / 紅 / 綠 / 藍 / Alpha,每通道先過自己的設定再過 Value,同 `gimpoperationlevels.c`)已有。缺:自動、吸管、在直方圖上拖曳 | M |
 | 曲線 | `gimpcurvestool.c` | ◐ | 各通道的曲線編輯、對數直方圖背景、即時預覽、從影像取值(Pick 後在影像上拖曳放開;Shift 加點、Ctrl 各通道加點)已有(`curves_dialog`) | S |
 | 位移 | `gimpoffsettool.c`、`gimpdrawable-offset.c`、`gimpoperationoffset.c` | ◐ | 程序 `gimp:offset`(引擎內建,Layer 選單的 Offset 欄位 X / Y 與三個動作:Wrap around、Fill with background、Make transparent;型態值同 `GimpOffsetType` 0 / 1 / 2)。對齊 `gimp_operation_offset_get_offset`:環繞時位移對圖層寬高取模(負數補成正的),其他型態限制在 ±寬高,空出來的填背景色或透明,位移為 0 不產生步驟;整個圖層一起位移,選取只當結果的遮罩,在背景工作執行。**未對齊**:`gimp_drawable_offset` 有選取時先用選取範圍的寬高取模再交給運算子,這裡只用圖層寬高;沒有「位移 x/2、y/2」按鈕、沒有 Shift+Ctrl+O、沒有拖曳預覽的位移工具(`gimpoffsettool.c`,GIMP 3 是工具,拖曳時即時預覽) | S |
-| GEGL 工具 / 操作工具 | `gimpgegltool.c`、`gimpoperationtool.c` | ✗ | 通用「選一個濾鏡、依參數規格長出表單」。可由 `ProcedureInfo` 的參數規格自動產生,前提是有足夠多的程序 | M |
+| GEGL 工具 / 操作工具 | `gimpgegltool.c`、`gimpoperationtool.c` | ◐ | 濾鏡對話框可由引擎的參數規格(`ProcedureInfo`:數值 → 滑桿、布林 → 開關,列舉名稱由前端給)自動產生(`generic_filter`),Red Eye Removal、Video Degradation、Slur 走這條路。缺:「選任一操作」的工具、參數規格裡的列舉與顏色型態 | S |
 | (模糊與反相) | — | ✔ | 目前以選單式按鈕提供,不是 GIMP 的工具 | — |
 
 ## 二、跨工具的缺口(依解鎖的工具數排序)

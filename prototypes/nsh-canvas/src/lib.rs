@@ -5664,6 +5664,49 @@ fn color_filter(label: &'static str, filter: &'static str, name: &'static str, p
     adjust_entry(DialogSpec { label, filter, proc: name, params: params.to_vec(), ranged: vec![], ranges: &[], extras, histogram, levels_tools: false })
 }
 
+/// `text` as a `&'static str`; each string is leaked once.
+fn intern(text: &str) -> &'static str {
+    thread_local!(static ALL: RefCell<std::collections::BTreeSet<&'static str>> = RefCell::default());
+    ALL.with(|all| {
+        let mut all = all.borrow_mut();
+        if let Some(found) = all.get(text) {
+            return *found;
+        }
+        let leaked: &'static str = Box::leak(text.to_owned().into_boxed_str());
+        all.insert(leaked);
+        leaked
+    })
+}
+
+/// The dialog of a filter built from what the engine says about it (`ProcedureInfo`): a slider per number, a switch per
+/// boolean. `choices` names the values of a number parameter that stands for a list.
+fn generic_filter(name: &str, choices: &[(&str, &[&str])]) -> Entry {
+    use gimp_engine::{extension::ParamType, Engine, Value};
+    let Some(info) = session().engine().procedures().into_iter().find(|p| p.name == name) else {
+        return Entry::Sub(name.to_owned(), vec![]);
+    };
+    let (label, name) = (intern(&info.label), intern(&info.name));
+    let (mut params, mut extras) = (vec![], vec![]);
+    for p in &info.params {
+        let key = intern(&p.name);
+        let default = match p.default {
+            Some(Value::Float(v)) => v,
+            Some(Value::Int(v)) => v as f64,
+            Some(Value::Bool(v)) => v as i64 as f64,
+            _ => 0.0,
+        };
+        if let Some((_, names)) = choices.iter().find(|(n, _)| *n == p.name) {
+            let widget = ExtraWidget::Choice(p.label.clone(), names.iter().enumerate().map(|(i, n)| ((*n).to_owned(), i as f64)).collect());
+            extras.push(Extra { key, default, widget });
+        } else if p.ty == ParamType::Bool {
+            extras.push(Extra { key, default, widget: ExtraWidget::Toggle(p.label.clone()) });
+        } else if let Some(range) = p.range {
+            params.push((key, intern(&p.label), default, range));
+        }
+    }
+    adjust_entry(DialogSpec { label, filter: name, proc: name, params, ranged: vec![], ranges: &[], extras, histogram: None, levels_tools: false })
+}
+
 /// A radio-like group of choices stored in the draft as a number (e.g. Threshold's channel).
 fn color_choice(_filter: &'static str, key: &'static str, title: &str, default: f64, choices: &[(&str, f64)]) -> Extra {
     Extra { key, default, widget: ExtraWidget::Choice(title.to_owned(), choices.iter().map(|&(l, v)| (l.to_owned(), v)).collect()) }
@@ -5994,6 +6037,7 @@ fn filters_entries() -> Vec<Entry> {
         Entry::Sub(
             "Enhance".to_owned(),
             vec![
+                generic_filter("gegl:red-eye-removal", &[]),
                 color_filter("Unsharp Mask", "unsharp", "gimp:unsharp-mask", &[("std-dev", "Radius", 3.0, (0.0, 1500.0)), ("scale", "Amount", 0.5, (0.0, 300.0))], vec![]),
                 color_filter("High Pass", "highpass", "gimp:high-pass", &[("std-dev", "Standard deviation", 4.0, (0.0, 200.0)), ("contrast", "Contrast", 1.0, (0.0, 5.0))], vec![]),
                 color_filter("Noise Reduction", "denoise", "gimp:noise-reduction", &[("iterations", "Strength", 4.0, (0.0, 32.0))], vec![]),
@@ -6002,6 +6046,7 @@ fn filters_entries() -> Vec<Entry> {
         Entry::Sub(
             "Distorts".to_owned(),
             vec![
+                generic_filter("gegl:video-degradation", &[("pattern", &["Staggered", "Large staggered", "Striped", "Wide striped", "Long staggered", "3x3", "Large 3x3", "Hex", "Dots"])]),
                 color_filter("Emboss", "emboss", "gimp:emboss", &[
                     ("azimuth", "Azimuth", 30.0, (0.0, 360.0)),
                     ("elevation", "Elevation", 45.0, (0.0, 180.0)),
@@ -6086,6 +6131,7 @@ fn filters_entries() -> Vec<Entry> {
         Entry::Sub(
             "Noise".to_owned(),
             vec![
+                generic_filter("gegl:noise-slur", &[]),
                 color_filter("Hurl", "hurl", "gimp:noise-hurl", &[("pct-random", "Randomization (%)", 50.0, (0.0, 100.0)), ("repeat", "Repeat", 1.0, (1.0, 100.0)), seed], vec![]),
                 color_filter("Pick", "pick", "gimp:noise-pick", &[("pct-random", "Randomization (%)", 50.0, (0.0, 100.0)), ("repeat", "Repeat", 1.0, (1.0, 100.0)), seed], vec![]),
                 color_filter("Spread", "spread", "gimp:noise-spread", &[("amount-x", "Horizontal", 5.0, (0.0, 512.0)), ("amount-y", "Vertical", 5.0, (0.0, 512.0)), seed], vec![]),

@@ -100,6 +100,59 @@ fn noise_pick(args: &Args) -> TileFn {
     })
 }
 
+/// `noise-slur.c`:重複 `repeat` 次,每次以 `pct-random` 的機率往上移一列,其中 1/10 再偏左、1/10 偏右,最後取那個位置的像素(夾邊)。
+fn noise_slur(args: &Args) -> TileFn {
+    let pct = arg(args, "pct-random", 50.0) as f32;
+    let repeat = arg(args, "repeat", 1.0).max(1.0) as u32;
+    let seed = seed_of(args);
+    pixelwise(move |win, x, y| {
+        let (mut px, mut py) = (x, y);
+        for r in 0..repeat {
+            let rand = rand_u32(seed, px, py, r);
+            if (rand & 0xffff) as f32 * 0.000_015_259_021_896_696_421_75 * 100.0 <= pct {
+                py -= 1;
+                match rand % 10 {
+                    0 => px -= 1,
+                    9 => px += 1,
+                    _ => {}
+                }
+            }
+        }
+        win.get(px, py, Abyss::Clamp)
+    })
+}
+
+/// `video-degradation.c` 的九種 RGB 圖樣:寬、高、每格保留的通道。
+const VIDEO_PATTERNS: [(usize, usize, &str); 9] = [
+    (2, 6, "010212102021"),
+    (4, 12, "001100110022002211221122110011002200220022112211"),
+    (1, 3, "012"),
+    (1, 6, "001122"),
+    (2, 12, "010102021212101020202121"),
+    (3, 3, "012201120"),
+    (6, 6, "001122001122220011220011112200112200"),
+    (6, 18, "220000222002222222222112221111111111001111000110000000000220002222222222112222111221111111111001110000000000"),
+    (5, 15, "012001112001222001200111220122000122011122012200011201122201120001120112220"),
+];
+
+/// `video-degradation.c`:每個像素只留圖樣指定的通道,`additive` 時再加回原色(上限 1)。
+fn video_degradation(args: &Args) -> TileFn {
+    let pattern = (arg(args, "pattern", 3.0) as usize).min(8);
+    let additive = arg(args, "additive", 1.0) != 0.0;
+    let rotated = arg(args, "rotated", 0.0) != 0.0;
+    pixelwise(move |win, x, y| {
+        let (w, h, cells) = VIDEO_PATTERNS[pattern];
+        let (col, row) = if rotated { (y.rem_euclid(w as i32), x.rem_euclid(h as i32)) } else { (x.rem_euclid(w as i32), y.rem_euclid(h as i32)) };
+        let keep = (cells.as_bytes()[row as usize * w + col as usize] - b'0') as usize;
+        let mut p = win.raw(x, y);
+        for (b, v) in p.iter_mut().take(3).enumerate() {
+            let only = if b == keep { *v } else { 0.0 };
+            *v = if additive { (only + *v).min(1.0) } else { only };
+        }
+        p
+    })
+}
+
 /// `noise-spread.c`:從距離(±amount,各軸)與角度隨機的位置取像素;`amount` 先換成 `(amount + 1) / 2`。
 fn noise_spread(args: &Args) -> TileFn {
     let ax = (arg(args, "amount-x", 5.0).max(0.0) as i32 + 1) / 2;
@@ -1107,6 +1160,18 @@ pub(super) fn procs() -> Vec<NbhdProc> {
             build: noise_pick,
         },
         NbhdProc {
+            info: info("gegl:noise-slur", &["Noise", "Slur"], vec![float_param("pct-random", "Randomization (%)", 50.0, (0.0, 100.0)), int_param("repeat", "Repeat", 1, (1.0, 100.0)), seed()]),
+            margin: |a| arg(a, "repeat", 1.0).max(1.0) as u32,
+            space: |_| Space::Stored,
+            build: noise_slur,
+        },
+        NbhdProc {
+            info: info("gegl:video-degradation", &["Distorts", "Video Degradation"], vec![int_param("pattern", "Pattern", 3, (0.0, 8.0)), bool_param("additive", "Additive", true), bool_param("rotated", "Rotated", false)]),
+            margin: |_| 0,
+            space: |_| Space::NonLinear,
+            build: video_degradation,
+        },
+        NbhdProc {
             info: info("gimp:noise-spread", &["Noise", "Spread"], vec![int_param("amount-x", "Horizontal", 5, (0.0, 512.0)), int_param("amount-y", "Vertical", 5, (0.0, 512.0)), seed()]),
             margin: |a| ((arg(a, "amount-x", 5.0).max(arg(a, "amount-y", 5.0)).max(0.0) as u32) + 1) / 2,
             space: |_| Space::Stored,
@@ -1543,5 +1608,16 @@ mod tests {
         let minus = run(&long_shadow(&args(&[("angle", 0.0), ("length", 3.0), ("composition", 2.0)])), 10, 10, img);
         assert_eq!(at(&minus, 10, 2, 2)[3], 0.0);
         assert_eq!(at(&minus, 10, 4, 2)[3], 1.0);
+    }
+}
+
+#[cfg(test)]
+mod video_tests {
+    use super::*;
+
+    /// 圖樣的每一格都是通道編號,長度等於寬 × 高。
+    #[test]
+    fn video_patterns_are_complete() {
+        assert!(VIDEO_PATTERNS.iter().all(|(w, h, cells)| cells.len() == w * h && cells.bytes().all(|c| (b'0'..=b'2').contains(&c))));
     }
 }

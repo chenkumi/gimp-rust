@@ -248,6 +248,11 @@ pub fn register(r: &mut gimp_engine::ProcedureRegistry) {
             build: |a, _, _| saturation(a),
         },
         PointProc {
+            info: info("gegl:red-eye-removal", "Red Eye Removal", vec![float_param("threshold", "Threshold", 0.4, (0.0, 0.8))]),
+            space: |_| Space::NonLinear,
+            build: |a, _, _| red_eye_removal(a),
+        },
+        PointProc {
             info: info("gegl:sepia", "Sepia", vec![float_param("scale", "Effect strength", 1.0, (0.0, 1.0)), bool_param("srgb", "sRGB", true)]),
             space: |a| if arg(a, "srgb", 1.0) != 0.0 { Space::NonLinear } else { Space::Linear },
             build: |a, _, _| sepia(a),
@@ -1011,6 +1016,16 @@ fn saturation(args: &Args) -> PixelFn {
             let rgb = crate::nbhd::lab_to_rgb([lab[0], lab[1] * scale, lab[2] * scale]);
             [rgb[0], rgb[1], rgb[2], p[3]]
         }
+    })
+}
+
+/// `gegl:red-eye-removal`(`operations/common-gpl3+/red-eye-removal.c`):紅色占優勢的像素,紅換成綠藍的平均(依係數)。
+fn red_eye_removal(args: &Args) -> PixelFn {
+    let adjust = ((arg(args, "threshold", 0.4) - 0.4) * 2.0) as f32;
+    Box::new(move |[r, g, b, a]| {
+        let (red, green, blue) = (r * 0.513_333_3, g, b * 0.193_333_3);
+        let r = if red >= green - adjust && red >= blue - adjust { ((green + blue) / (2.0 * 0.513_333_3)).clamp(0.0, 1.0) } else { r };
+        [r, g, b, a]
     })
 }
 
