@@ -512,6 +512,10 @@ pub enum Intent {
     FlipImage { horizontal: bool },
     /// Image > Transform > Rotate (`gimp_image_rotate`).
     RotateImage(gimp_engine::Rotation),
+    /// Image > Transform > Arbitrary Rotation, degrees clockwise.
+    RotateImageBy(f32),
+    /// Layer > Rasterize, on the selected text layers.
+    Rasterize,
     /// Layer > Transform > Flip on the active layer (the whole layer, whatever the selection).
     FlipLayer { horizontal: bool },
     /// Layer > Transform > Rotate on the active layer, around the layer's centre.
@@ -759,6 +763,8 @@ impl Intent {
             Intent::SetBlurRadius(_) => "set-blur-radius",
             Intent::FlipImage { .. } => "flip-image",
             Intent::RotateImage(_) => "rotate-image",
+            Intent::RotateImageBy(_) => "rotate-image-by",
+            Intent::Rasterize => "rasterize",
             Intent::FlipLayer { .. } => "flip-layer",
             Intent::RotateLayer(_) => "rotate-layer",
             Intent::CropToSelection => "crop-to-selection",
@@ -2595,10 +2601,20 @@ impl Session {
             | Intent::LayersToImageSize
             | Intent::CopyFloatSelection
             | Intent::CropLayerToContent
-            | Intent::ScaleLayer { .. }
-            | Intent::AddLayerMask(_)
-            | Intent::ApplyLayerMask
-            | Intent::DeleteLayerMask => self.fail("Select only one layer"),
+            | Intent::ScaleLayer { .. } => self.fail("Select only one layer"),
+            // `layers-actions.c`: the mask actions work on every selected layer that can take them.
+            Intent::AddLayerMask(init) => {
+                let commands = rows.iter().filter(|l| !l.has_mask).map(|l| Command::SetLayerMask { doc, layer: l.id, mask: Some(init) }).collect();
+                self.layer_batch(name, "Add Layer Masks", commands);
+            }
+            Intent::ApplyLayerMask => {
+                let commands = rows.iter().filter(|l| l.has_mask && !l.group).map(|l| Command::ApplyLayerMask { doc, layer: l.id }).collect();
+                self.layer_batch(name, "Apply Layer Masks", commands);
+            }
+            Intent::DeleteLayerMask => {
+                let commands = rows.iter().filter(|l| l.has_mask).map(|l| Command::SetLayerMask { doc, layer: l.id, mask: None }).collect();
+                self.layer_batch(name, "Delete Layer Masks", commands);
+            }
             _ => return false,
         }
         true
@@ -2730,6 +2746,15 @@ impl Session {
                 self.host().edit(label, Command::FlipImage { doc, horizontal });
             }
             Intent::RotateImage(rotation) => self.host().edit("Rotate Image", Command::RotateImage { doc, rotation }),
+            Intent::RotateImageBy(degrees) => self.host().edit("Rotate Image", Command::RotateImageBy { doc, degrees, interpolation: Default::default() }),
+            // `layers_rasterize_cmd_callback`: the selected layers that can be rasterized.
+            Intent::Rasterize => {
+                let commands: Vec<Command> = m.layers.iter().filter(|l| (l.selected || l.active) && l.text.is_some()).map(|l| Command::Rasterize { doc, layer: l.id }).collect();
+                if commands.is_empty() {
+                    return self.fail("No text layer is selected");
+                }
+                self.host().edit_many("Rasterize Layers", commands);
+            }
             Intent::FlipLayer { horizontal } => {
                 let Some(layer) = active else { return };
                 self.host().edit("Flip Layer", Command::FlipLayer { doc, layer, horizontal });

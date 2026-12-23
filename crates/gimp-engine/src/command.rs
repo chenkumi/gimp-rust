@@ -664,6 +664,11 @@ pub enum Command {
     /// 旋轉影像(*Image > Transform > Rotate 90° …*,`gimp_image_rotate`):90° 與 270° 時畫布寬高對調(解析度也對調),
     /// 圖層、選取遮罩與參考線一起轉。有浮動選取時先錨定。標籤「Rotate Image 90° clockwise」等。
     RotateImage { doc: DocId, rotation: Rotation },
+    /// *Image > Transform > Arbitrary Rotation*(GIMP 影像模式的旋轉工具,裁切方式 Adjust):順時針轉 `degrees` 度,
+    /// 畫布變成旋轉後的外框,圖層、遮罩、選取、通道、路徑、參考線與取樣點一起轉。標籤「Rotate Image」。
+    RotateImageBy { doc: DocId, degrees: f32, interpolation: Interpolation },
+    /// *Layer > Rasterize*:文字圖層變成一般點陣圖層。
+    Rasterize { doc: DocId, layer: LayerId },
     /// 翻轉一個圖層(*Layer > Transform > Flip*,`gimp_item_flip`):整個圖層(**不看選取**,與翻轉工具不同)以圖層中心為軸。
     FlipLayer { doc: DocId, layer: LayerId, horizontal: bool },
     /// 旋轉一個圖層(*Layer > Transform > Rotate 90° …*,`gimp_item_rotate`):整個圖層(不看選取)繞圖層中心轉,圖層可超出畫布。

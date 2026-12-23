@@ -128,3 +128,22 @@ fn named_buffers_stay_apart_and_fill_outline_ignores_partial_selection() {
     assert_eq!(data[(3 * 8 + 3) * 4..][..4], [0, 0, 255, 255]);
     assert_eq!(e.document(d).unwrap().selection_bounds.map(|b| b.w > 4), Some(true), "the soft selection is untouched");
 }
+
+#[test]
+fn arbitrary_rotation_grows_the_canvas_and_takes_guides_and_selection() {
+    let e = MemEngine::new();
+    let (d, _) = doc(&e, Some(RED));
+    e.execute(Command::AddGuide { doc: d, orientation: gimp_engine::Orientation::Horizontal, position: 2 }).unwrap();
+    select(&e, d); // x 2..6, y 3..5
+    e.execute(Command::RotateImageBy { doc: d, degrees: 90.0, interpolation: Default::default() }).unwrap();
+    let info = e.document(d).unwrap();
+    assert_eq!(info.size, Size { w: 8, h: 8 });
+    assert_eq!((info.guides[0].orientation, info.guides[0].position), (gimp_engine::Orientation::Vertical, 6));
+    assert_eq!(info.selection_bounds, Some(gimp_engine::Rect::new(3, 2, 2, 4)));
+    e.execute(Command::RotateImageBy { doc: d, degrees: 45.0, interpolation: Default::default() }).unwrap();
+    let info = e.document(d).unwrap();
+    assert_eq!((info.size, info.layers[0].size), (Size { w: 12, h: 12 }, Size { w: 12, h: 12 }));
+    let data = e.flatten(d).unwrap().data.to_vec();
+    assert_eq!((data[3], data[(6 * 12 + 6) * 4..][..4].to_vec()), (0, vec![255, 0, 0, 255]), "the corner is empty, the middle is red");
+    assert!(info.guides.iter().all(|g| (0..=12).contains(&g.position)));
+}

@@ -152,3 +152,16 @@ fn the_flip_and_rotate_tools_take_every_selected_layer() {
     let widths: Vec<u32> = s.model().layers.iter().take(2).map(|l| l.size.w).collect();
     assert_eq!(widths, [200, 200], "both doubled");
 }
+
+#[test]
+fn the_mask_actions_work_on_every_selected_layer() {
+    let (s, ids) = three();
+    s.dispatch(Intent::ToggleLayerSelected(ids[1]));
+    let masks = |s: &Session| s.model().layers.iter().map(|l| l.has_mask).collect::<Vec<_>>();
+    s.dispatch(Intent::AddLayerMask(gimp_engine::command::MaskInit::White));
+    settle(&s);
+    assert_eq!(masks(&s), [true, true, false]);
+    s.dispatch(Intent::DeleteLayerMask);
+    settle(&s);
+    assert_eq!(masks(&s), [false, false, false]);
+}

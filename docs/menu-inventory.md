@@ -10,8 +10,7 @@
 | Edit | Keyboard Shortcuts 重新綁定、Preferences(目前只有部分 Settings) | |
 | View | Dot for Dot、Show All、Show Sample Points、Snap 到路徑 / 邊界 / 等距、Display Filters;自訂旋轉角度 | |
 | Image | 格線顏色、Print Size | |
-| Image | Indexed 模式、32 位元整數 / 64 位元浮點、任意角度旋轉 | |
-| Layer | 多圖層的 Add / Apply / Delete Masks、任意角度旋轉、Rasterize | |
+| Image | Indexed 模式、32 位元整數 / 64 位元浮點 | |
 | Colors | Histogram 對話框(面板已有) | |
 | Filters / Blur | Focus、Lens、Selective Gaussian、Variable Blur | GEGL 移植 |
 | Filters / Enhance | Deinterlace | GEGL 移植 |
@@ -26,3 +25,5 @@
 View 選單與 GIMP 的差異:視圖旋轉 / 翻轉時尺規不跟著轉,文字輸入框只移動位置、本身不旋轉;Padding Color 沒有顏色對話框,「Custom Color」改為取前景色;Fullscreen 只切換視窗模式,停靠面板維持原樣(GIMP 另有一組全螢幕顯示設定)。
 
 具名緩衝區只活在本次執行(同 GIMP),管理在「Paste Named…」對話框(GIMP 是 Buffers 停靠面板);Fill Selection Outline 直接用前景色,沒有填色對話框與圖樣;使用者範本只記尺寸、解析度、單位與像素型態,出現在 New Image 的「User」分類,尚無編輯 / 刪除範本的介面。
+
+任意角度旋轉:影像走角度對話框(裁切方式固定為 Adjust、線性內插),圖層直接切到旋轉工具(同 GIMP);整張旋轉時文字圖層會先點陣化。Rasterize 只支援文字圖層,沒有 GIMP 3 的「還原為文字」。

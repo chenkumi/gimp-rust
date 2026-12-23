@@ -93,6 +93,8 @@ pub struct Work {
     pub xform: Option<(crate::imgxform::ImageOp, Size)>,
     /// 影像縮放的新舊尺寸(鏡射對稱軸跟著縮放)。
     pub scaled: Option<(Size, Size)>,
+    /// 任意角度旋轉影像:矩陣與新舊尺寸,提交時鏡射參考線跟著轉。
+    pub turned: Option<([f64; 6], Size, Size)>,
     /// 引擎的背景色(`MemEngine::set_background`),交易開始時取得。
     pub background: Rgba,
     stroke: Option<Stroke>,
@@ -124,7 +126,7 @@ pub fn union(a: Option<Rect>, b: impl Into<Option<Rect>>) -> Option<Rect> {
 
 impl Work {
     pub fn new(state: State, next_layer_id: Arc<AtomicU64>) -> Self {
-        Self { state, dirty: None, structure_changed: false, delta: None, structure_delta: false, selection_changed: false, activated: false, edited: false, resized: false, cropped: None, xform: None, scaled: None, background: Rgba { r: 1.0, g: 1.0, b: 1.0, a: 1.0 }, stroke: None, next_layer_id }
+        Self { state, dirty: None, structure_changed: false, delta: None, structure_delta: false, selection_changed: false, activated: false, edited: false, resized: false, cropped: None, xform: None, scaled: None, turned: None, background: Rgba { r: 1.0, g: 1.0, b: 1.0, a: 1.0 }, stroke: None, next_layer_id }
     }
 
     pub fn mark_structure(&mut self) {
@@ -263,6 +265,8 @@ pub fn label_of(cmd: &Command) -> String {
         Command::ImportLayers { .. } => "Open as Layers",
         Command::FlipImage { horizontal, .. } => crate::imgxform::ImageOp::from_flip(*horizontal).label(),
         Command::RotateImage { rotation, .. } => crate::imgxform::ImageOp::Rot(*rotation).label(),
+        Command::RotateImageBy { .. } => "Rotate Image",
+        Command::Rasterize { .. } => "Rasterize Layers",
         Command::FlipLayer { horizontal: true, .. } => "Flip Layer Horizontally",
         Command::FlipLayer { .. } => "Flip Layer Vertically",
         Command::RotateLayer { rotation: gimp_engine::Rotation::Cw90, .. } => "Rotate Layer 90° clockwise",
@@ -431,6 +435,8 @@ fn supports_16_bit(cmd: &Command) -> bool {
         | Command::AddAlphaChannel { .. }
         | Command::FlipImage { .. }
         | Command::RotateImage { .. }
+        | Command::RotateImageBy { .. }
+        | Command::Rasterize { .. }
         | Command::FlipLayer { .. }
         | Command::RotateLayer { .. }
         | Command::Crop { .. }
@@ -536,6 +542,8 @@ fn supports_float(cmd: &Command) -> bool {
             | Command::AddAlphaChannel { .. }
             | Command::FlipImage { .. }
             | Command::RotateImage { .. }
+            | Command::RotateImageBy { .. }
+            | Command::Rasterize { .. }
             | Command::FlipLayer { .. }
             | Command::RotateLayer { .. }
             | Command::Crop { .. }
@@ -1154,6 +1162,18 @@ fn apply_inner(work: &mut Work, cmd: Command, env: &Env<'_>) -> Result<CommandOu
         Command::RotateImage { rotation, .. } => {
             anchor_floating(work, env)?;
             crate::imgxform::transform_image(work, crate::imgxform::ImageOp::Rot(rotation))?;
+        }
+        Command::RotateImageBy { degrees, interpolation, .. } => {
+            anchor_floating(work, env)?;
+            crate::imgxform::rotate_image_by(work, degrees, interpolation)?;
+        }
+        Command::Rasterize { layer, .. } => {
+            let l = work.state.layer_mut(layer).ok_or(EngineError::LayerNotFound(env.doc, layer))?;
+            if l.text.is_none() {
+                return Err(EngineError::NotAllowed("only text layers can be rasterized".into()));
+            }
+            crate::imgxform::rasterize(l);
+            work.mark_structure();
         }
         Command::FlipLayer { layer, horizontal, .. } => {
             let l = work.state.layer_mut(layer).ok_or(EngineError::LayerNotFound(env.doc, layer))?;

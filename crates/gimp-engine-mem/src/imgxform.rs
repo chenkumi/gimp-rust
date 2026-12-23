@@ -220,6 +220,89 @@ pub fn transform_image(work: &mut Work, op: ImageOp) -> Result<()> {
     Ok(())
 }
 
+/// 文字內容丟掉,留下像素(`gimp_rasterizable_rasterize`;未對齊:GIMP 3 可以再還原成文字圖層,這裡只能 Undo)。
+pub fn rasterize(layer: &mut Layer) {
+    if layer.text.take().is_some() {
+        layer.kind = gimp_engine::LayerKind::Raster;
+        layer.generation = next_gen();
+    }
+}
+
+/// 參考線跟著任意的仿射變換(`gimp_image_transform_guides`):取線上兩點變換,依較接近水平或垂直決定新方向,
+/// 落在新畫布外的移除。
+pub fn turn_guides(guides: &mut Vec<Guide>, m: &[f64; 6], old: Size, new: Size) {
+    let map = |x: f64, y: f64| (m[0] * x + m[2] * y + m[4], m[1] * x + m[3] * y + m[5]);
+    guides.retain_mut(|g| {
+        let p = g.position as f64;
+        let (a, b) = match g.orientation {
+            Orientation::Horizontal => (map(0.0, p), map(old.w as f64 / 2.0, p)),
+            Orientation::Vertical => (map(p, 0.0), map(p, old.h as f64 / 2.0)),
+        };
+        let (orientation, at, max) = if (b.0 - a.0).abs() >= (b.1 - a.1).abs() {
+            (Orientation::Horizontal, b.1.round(), new.h)
+        } else {
+            (Orientation::Vertical, b.0.round(), new.w)
+        };
+        (g.orientation, g.position) = (orientation, at as i32);
+        (0.0..=max as f64).contains(&at)
+    });
+}
+
+/// 整張影像繞中心順時針轉 `degrees` 度,畫布取旋轉後的外框(`gimp_image_transform` + `GIMP_TRANSFORM_RESIZE_ADJUST`)。
+pub fn rotate_image_by(work: &mut Work, degrees: f32, interpolation: gimp_engine::Interpolation) -> Result<()> {
+    if !degrees.is_finite() {
+        return Err(EngineError::InvalidArgument { name: "degrees".into(), reason: "not a number".into() });
+    }
+    if degrees.rem_euclid(360.0) == 0.0 {
+        return Ok(());
+    }
+    let old = work.state.size;
+    let (sin, cos) = (degrees as f64).to_radians().sin_cos();
+    let (cx, cy) = (old.w as f64 / 2.0, old.h as f64 / 2.0);
+    let turn = [cos, sin, -sin, cos, cx - cos * cx + sin * cy, cy - sin * cx - cos * cy];
+    let bounds = crate::transform::transformed_bounds(&crate::transform::affine(&turn), Rect::new(0, 0, old.w, old.h));
+    let new = Size { w: bounds.w, h: bounds.h };
+    let mut m = turn;
+    m[4] -= bounds.x as f64;
+    m[5] -= bounds.y as f64;
+    let full = crate::transform::affine(&m);
+    let light = work.state.light();
+    for layer in &mut work.state.layers {
+        rasterize(layer);
+        // GIMP 連鎖定與隱藏的圖層一起轉。
+        let (locked, visible) = (std::mem::replace(&mut layer.locked, false), std::mem::replace(&mut layer.visible, true));
+        let done = crate::layermask::both(layer, |l, is_mask| {
+            let light = if is_mask { crate::linear::Light::Off } else { light };
+            crate::transform::transform_layer(l, None, &full, interpolation, light, None).map(drop)
+        });
+        (layer.locked, layer.visible) = (locked, visible);
+        done?;
+        layer.generation = next_gen();
+    }
+    if let Some(sel) = work.state.selection.take() {
+        work.state.selection = sel.transformed_into(new, &m, interpolation).map(Arc::new);
+        work.selection_changed = true;
+    }
+    crate::channel::map_all(&mut work.state.channels, |s| s.transformed_into(new, &m, interpolation));
+    let point = |x: f64, y: f64| (m[0] * x + m[2] * y + m[4], m[1] * x + m[3] * y + m[5]);
+    crate::path::map_all(&mut work.state.paths, |p| {
+        let q = point(p.0 as f64, p.1 as f64);
+        (q.0 as f32, q.1 as f32)
+    });
+    turn_guides(&mut work.state.guides, &m, old, new);
+    work.state.sample_points.retain_mut(|p| {
+        let q = point(p.x as f64, p.y as f64);
+        (p.x, p.y) = (q.0.round() as i32, q.1.round() as i32);
+        p.x >= 0 && p.y >= 0 && p.x < new.w as i32 && p.y < new.h as i32
+    });
+    work.state.size = new;
+    work.turned = Some((m, old, new));
+    work.resized = true;
+    work.mark_dirty(Rect::new(0, 0, new.w, new.h));
+    work.mark_structure();
+    Ok(())
+}
+
 /// Layer > Transform > Flip:整個圖層、不看選取,軸是圖層中心(位移不變)。
 pub fn flip_whole_layer(layer: &mut Layer, horizontal: bool) -> Result<Rect> {
     if layer.locked {

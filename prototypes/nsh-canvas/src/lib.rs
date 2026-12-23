@@ -5036,6 +5036,32 @@ fn show_in_file_manager() {
     }
 }
 
+/// Image > Transform > Arbitrary Rotation: the angle in degrees clockwise, `None` while the dialog is closed.
+#[derive(Clone, Default, PartialEq)]
+struct TurnAsk(Option<f64>);
+
+fn turn_dialog() -> impl IntoElement {
+    let close = || global::<TurnAsk>().set(TurnAsk(None));
+    let angle = || global::<TurnAsk>().get().0.unwrap_or(0.0);
+    let p = panel()
+        .min_w(px(420.0))
+        .child(text(|| "Arbitrary Rotation").text_color(rgb(TEXT())))
+        .child(value_field("Angle", "°", angle, (-180.0, 180.0), 180.0, |v| global::<TurnAsk>().set(TurnAsk(Some(v)))))
+        .child(
+            view()
+                .flex_row()
+                .justify_end()
+                .gap(px(GAP))
+                .child(chip(|| "Cancel".into(), || false, close))
+                .child(chip(|| "Rotate".into(), || false, move || {
+                    let degrees = global::<TurnAsk>().get_untracked().0.unwrap_or(0.0) as f32;
+                    close();
+                    dispatch(Intent::RotateImageBy(degrees));
+                })),
+        );
+    overlay(|| global::<TurnAsk>().get().0.is_some(), "Arbitrary Rotation", close, p)
+}
+
 /// Help > Keyboard Shortcuts is showing.
 #[derive(Clone, Default, PartialEq)]
 struct ShortcutsOpen(bool);
@@ -7051,6 +7077,7 @@ fn menu_bar() -> impl IntoElement {
                     Entry::Sep,
                 ],
                 rotations(Intent::RotateImage),
+                vec![entry("Arbitrary rotation…", || global::<TurnAsk>().set(TurnAsk(Some(0.0))))],
             ]
             .concat(),
         ),
@@ -7451,6 +7478,8 @@ fn menu_bar() -> impl IntoElement {
                             Entry::Sep,
                         ],
                         rotations(Intent::RotateLayer),
+                        // GIMP `tools-rotate-arbitrary`: the Rotate tool on the layer.
+                        vec![entry("Arbitrary rotation…", || set_tool(&ToolId::new(app_core::tool::builtin::transform_tool::ROTATE)))],
                     ]
                     .concat(),
                 ),
@@ -7469,6 +7498,7 @@ fn menu_bar() -> impl IntoElement {
                     ],
                 ),
                 intent_entry("Layer to image size", Intent::LayersToImageSize),
+                intent_entry("Rasterize", Intent::Rasterize),
                 intent_entry("Resize layers to selection", Intent::LayersToSelection),
                 intent_entry("Crop to content", Intent::CropLayerToContent),
                 Entry::Sub("Scale layer".into(), layer_scale_entries()),
@@ -7948,6 +7978,7 @@ pub fn App() -> impl IntoElement {
             .child(properties_dialog())
             .child(recent_dialog())
             .child(name_dialog())
+            .child(turn_dialog())
             .child(buffers_dialog())
             .child(shortcuts_dialog())
             .child(convert_dialog())
