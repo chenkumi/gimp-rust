@@ -6,18 +6,19 @@
 //! `xcf_load_tile_rle`、`xcf_load_tile_zlib`),以及 `app/core/gimpimage.c` 的 `gimp_image_get_xcf_version`、
 //! `app/core/gimpgrid.c` 的格線 parasite。
 //!
-//! **寫出**:版本 23(GIMP 3.0 的格式:64 位元偏移、圖層有效果偏移、使用者單位新格式、感知混合空間),RGB 8 位元非線性
-//! (`GIMP_PRECISION_U8_NON_LINEAR`),zlib 壓縮的 64×64 分塊。內容:影像大小、解析度與單位、參考線(自訂的鏡射軸
-//! 不存)、格線(`gimp-image-grid` parasite)、圖層(名稱、可見、不透明度、混合模式、鎖定、位移、像素)。
-//! **讀入**:版本 0 到 27,RLE / zlib / 無壓縮,RGB 與灰階(含 alpha)的 8 位元圖(線性 8 位元會轉成 sRGB 編碼)。
+//! **寫出**:版本 23(GIMP 3.0 的格式:64 位元偏移、效果偏移、使用者單位新格式、感知混合空間),文件的精度
+//! (8 / 16 位元整數、16 / 32 位元浮點),RGB 或灰階,zlib 壓縮的 64×64 分塊。內容:影像大小、解析度與單位、參考線
+//! (自訂的鏡射軸不存)、取樣點、格線 parasite、ICC parasite、圖層(含群組、遮罩、文字參數、非破壞性濾鏡)、通道與
+//! 選取、路徑。
+//! **讀入**:版本 0 到 27,RLE / zlib / 無壓縮,RGB 與灰階(含 alpha),上述精度。
 //!
 //! **未對齊(不存 / 不讀,讀到時略過):**
-//! - 引擎沒有的東西:圖層群組(讀到 → 錯誤)、圖層遮罩、通道(含選取)、路徑、取樣點、文字 / 向量 / 連結圖層的可編輯
-//!   資訊(只讀得到像素)、圖層效果、顏色標籤、tattoo、item set、metadata。
-//! - 索引色與 8 位元以外的精度(16 / 32 位元整數、半精度、浮點)讀入時回錯誤,不做無聲降級。
-//! - 混合模式:引擎只有 7 種(Normal、Multiply、Screen、Overlay、Darken、Lighten、Difference),其他模式讀入時當 Normal。
+//! - 向量 / 連結圖層的可編輯資訊(只讀得到像素)、顏色標籤、tattoo、item set、metadata。
+//! - 索引色影像讀入時回錯誤。
+//! - 圖層模式:引擎沒有的模式(Dissolve、Color erase、Erase、Merge、Split 與舊版)讀成 Normal。
 //! - 每個圖層的混合 / 合成空間與合成模式:只用文件層級的 `BlendSpace`(任一圖層的混合空間是感知式就視為感知式)。
 //! - 浮動選取當一般圖層存。
+//! - 濾鏡只讀寫本引擎的程序與它能表示的參數型態;濾鏡遮罩寫成全白、讀入時忽略(見 `write_effect`)。
 //! - `icc-profile` parasite 原樣保留(不轉換);其他 parasite 不保留(寫出時也沒有)。
 
 use std::collections::BTreeMap;
