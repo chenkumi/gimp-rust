@@ -124,3 +124,28 @@ fn the_source_may_be_in_another_open_image() {
     drag(&second, 150.0, 150.0);
     assert_eq!(second.color_at((150, 20)).unwrap().r, 1.0, "the source went away with its image");
 }
+
+#[test]
+fn perspective_clone_follows_the_frame() {
+    let s = session();
+    let tool = ToolId::new(app_core::tool::builtin::clone_tool::PERSPECTIVE_CLONE);
+    s.set_tool(&tool);
+    s.set_tool_option("size", Value::Float(9.0));
+    s.set_tool_option("hardness", Value::Float(1.0));
+    // The right edge of the frame is pulled in to half the height: in the front view, x = 20 and x = 60 are far apart.
+    let pull = |from: (f32, f32), to: (f32, f32)| {
+        s.pointer_down(&RawPointer::mouse(from.0, from.1, 0), Button::Primary);
+        s.pointer_moved(&RawPointer::mouse(to.0, to.1, 20_000));
+        s.pointer_up(&RawPointer::mouse(to.0, to.1, 40_000), Button::Primary);
+        settle(&s);
+    };
+    let steps = s.model().history_current;
+    pull((200.0, 0.0), (200.0, 10.0));
+    pull((200.0, 40.0), (200.0, 30.0));
+    assert_eq!(s.model().history_current, steps, "adjusting the frame paints nothing");
+    s.set_tool_option("clone-mode", Value::String("clone".into()));
+    ctrl_click(&s, 20.0);
+    drag(&s, 60.0, 60.0);
+    assert_eq!(s.model().undo_label.as_deref(), Some("Clone"));
+    assert!(black(&s, 60), "the point pressed on reads the source point");
+}

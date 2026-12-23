@@ -539,6 +539,8 @@ pub enum SourceMap {
     Offset(i32, i32),
     /// 每個印章都取同一個來源點(`fixed`);印章彼此疊加(incremental)。
     Fixed(i32, i32),
+    /// 透視仿製(`gimpperspectiveclone.c`):3×3 矩陣(列優先)把目的地的連續座標對到來源,線性取樣。
+    Projective([f64; 9]),
 }
 
 /// `GimpAlignmentType`。

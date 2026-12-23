@@ -37,6 +37,7 @@ fn body(name: &str) -> &'static str {
         "perspective" => r#"<path d="M7 5h10l4 14H3z"/>"#,
         "handle" => r#"<path d="M6 8a2 2 0 100-4 2 2 0 000 4zM18 8a2 2 0 100-4 2 2 0 000 4zM12 20a2 2 0 100-4 2 2 0 000 4zM8 6h8M7 8l4 8M17 8l-4 8"/>"#,
         "ink" => r#"<path d="M12 3l6 8-6 10-6-10zM12 13v8M12 11h.01"/>"#,
+        "perspective-clone" => r#"<path d="M7 4h10l4 16H3zM9 13h6M12 10v6"/>"#,
         "heal" => r#"<path d="M14 4l6 6-10 10-6-6zM10 8l6 6M11 12h.01M13 10h.01M13 14h.01M15 12h.01"/>"#,
         "picker" => r#"<path d="M15 4l5 5-3 1-1-1-8 8v2H5v-2l8-8-1-1zM13 8l3 3"/>"#,
         "hand" => r#"<path d="M6 13V6a1.5 1.5 0 013 0v5-8a1.5 1.5 0 013 0v8-7a1.5 1.5 0 013 0v7-5a1.5 1.5 0 013 0v8q0 7-6 7h-2q-3 0-5-4l-3-5q0-3 4 1z"/>"#,

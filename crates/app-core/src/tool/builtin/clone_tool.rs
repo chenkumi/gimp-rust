@@ -12,21 +12,29 @@
 //! Clone can paint a pattern instead (`clone-type`), and the source may be in another open image (read in 8 bits when
 //! the stroke starts).
 //!
-//! Not aligned: no symmetry painting, no stabilizer and no paint mode.
+//! Perspective Clone (`app/tools/gimpperspectiveclonetool.c`, `app/paint/gimpperspectiveclone.c`): *Modify
+//! Perspective* drags the four corners of a frame that starts on the image; *Perspective Clone* paints, reading each
+//! pixel from `T(T⁻¹(p) + T⁻¹(source) − T⁻¹(start))`, where `T` takes the image rectangle to the frame.
+//!
+//! Not aligned: no symmetry painting, no stabilizer and no paint mode. Perspective Clone: Fixed alignment behaves as
+//! None, and only the four corners can be dragged (GIMP also moves, rotates and scales the frame).
 
 use std::sync::{Arc, Mutex};
 
 use gimp_engine::command::{BrushSettings, CloneSource, ExternalSource, SourceMap, StrokeSample};
-use gimp_engine::{Command, DocId, LayerId};
+use gimp_engine::extension::ParamType;
+use gimp_engine::{Command, DocId, LayerId, Size};
 
-use super::options::clone_options;
+use super::options::{clone_options, spec};
+use super::quad_tool::homography;
 use crate::tool::{
-    Action, ControlAction, ControlReason, CursorHint, Key, KeyEvent, Mods, Overlay, OverlayShape, OverlayStyle,
+    Action, ControlAction, ControlReason, CursorHint, HandleKind, Key, KeyEvent, Mods, OptionChoice, OptionWidget, Overlay, OverlayShape, OverlayStyle,
     PointerEvent, PointerPhase, Shortcut, SourceHandle, Tool, ToolEnv, ToolId, ToolInfo, ToolOutput, ToolTraits,
 };
 
 pub const CLONE: &str = "gimp:clone";
 pub const HEAL: &str = "gimp:heal";
+pub const PERSPECTIVE_CLONE: &str = "gimp:perspective-clone";
 
 pub fn clone_info() -> ToolInfo {
     info(CLONE, "Clone", "clone", 'c')
@@ -34,6 +42,91 @@ pub fn clone_info() -> ToolInfo {
 
 pub fn heal_info() -> ToolInfo {
     info(HEAL, "Heal", "heal", 'h')
+}
+
+pub fn perspective_info() -> ToolInfo {
+    let mut info = info(PERSPECTIVE_CLONE, "Perspective Clone", "perspective-clone", 'c');
+    info.shortcut = None;
+    info.options = clone_options(true);
+    let modes = [("adjust", "Modify Perspective"), ("clone", "Perspective Clone")]
+        .into_iter()
+        .map(|(v, l)| OptionChoice { value: gimp_engine::Value::String(v.into()), label: l.into() })
+        .collect();
+    info.options.insert(0, spec("clone-mode", "Mode", ParamType::String, gimp_engine::Value::String("adjust".into()), None, OptionWidget::Choice(modes), "Perspective"));
+    info
+}
+
+/// The frame of Perspective Clone: the image size it was set for and its corners (top left, top right, bottom left,
+/// bottom right).
+pub type Frame = Arc<Mutex<Option<(Size, [(f32, f32); 4])>>>;
+
+fn corners_of(size: Size) -> [(f32, f32); 4] {
+    let (w, h) = (size.w as f32, size.h as f32);
+    [(0.0, 0.0), (w, 0.0), (0.0, h), (w, h)]
+}
+
+type Matrix = [f64; 9];
+
+fn multiply(a: &Matrix, b: &Matrix) -> Matrix {
+    std::array::from_fn(|i| (0..3).map(|k| a[i / 3 * 3 + k] * b[k * 3 + i % 3]).sum())
+}
+
+fn inverse(m: &Matrix) -> Option<Matrix> {
+    let cofactor = |r: usize, c: usize| {
+        let at = |dr: usize, dc: usize| m[(r + dr) % 3 * 3 + (c + dc) % 3];
+        at(1, 1) * at(2, 2) - at(1, 2) * at(2, 1)
+    };
+    let det: f64 = (0..3).map(|c| m[c] * cofactor(0, c)).sum();
+    (det.abs() > 1e-12).then(|| std::array::from_fn(|i| cofactor(i % 3, i / 3) / det))
+}
+
+fn apply(m: &Matrix, (x, y): (f64, f64)) -> Option<(f64, f64)> {
+    let w = m[6] * x + m[7] * y + m[8];
+    (w.abs() > 1e-12).then(|| ((m[0] * x + m[1] * y + m[2]) / w, (m[3] * x + m[4] * y + m[5]) / w))
+}
+
+/// The matrix taking the image rectangle to the frame.
+fn frame_matrix(size: Size, corners: [(f32, f32); 4]) -> Option<Matrix> {
+    let [a, b, c, d, tx, ty, g, h] = homography(corners_of(size), corners)?.map(f64::from);
+    Some([a, c, tx, b, d, ty, g, h, 1.0])
+}
+
+struct Perspective {
+    frame: Frame,
+    /// The corner being dragged.
+    grabbed: Option<usize>,
+    /// Aligned: the offset (in the frame's front view) of the first stroke after the source was set.
+    offset: Option<(f64, f64)>,
+    offset_source: Option<(i32, i32)>,
+}
+
+impl Perspective {
+    fn corners(&self, size: Size) -> [(f32, f32); 4] {
+        match *self.frame.lock().unwrap() {
+            Some((set_for, corners)) if set_for == size => corners,
+            _ => corners_of(size),
+        }
+    }
+
+    /// Where the pixels of a stroke starting at `start` come from.
+    fn map(&mut self, size: Size, start: (f64, f64), source: (i32, i32), align: &str) -> Option<SourceMap> {
+        let t = frame_matrix(size, self.corners(size))?;
+        let back = inverse(&t)?;
+        let (src, dest) = (apply(&back, (source.0 as f64, source.1 as f64))?, apply(&back, start)?);
+        let this = (src.0 - dest.0, src.1 - dest.1);
+        let (dx, dy) = match align {
+            "registered" => (0.0, 0.0),
+            "aligned" => {
+                if self.offset_source != Some(source) {
+                    (self.offset, self.offset_source) = (None, Some(source));
+                }
+                *self.offset.get_or_insert(this)
+            }
+            _ => this,
+        };
+        let shift = [1.0, 0.0, dx, 0.0, 1.0, dy, 0.0, 0.0, 1.0];
+        Some(SourceMap::Projective(multiply(&t, &multiply(&shift, &back))))
+    }
 }
 
 fn info(id: &str, label: &str, icon: &str, key: char) -> ToolInfo {
@@ -101,6 +194,7 @@ pub struct CloneTool {
     heal: bool,
     source: Arc<Mutex<Source>>,
     stroke: Option<Stroke>,
+    perspective: Option<Perspective>,
 }
 
 fn floor(p: (f32, f32)) -> (i32, i32) {
@@ -109,7 +203,53 @@ fn floor(p: (f32, f32)) -> (i32, i32) {
 
 impl CloneTool {
     pub fn new(heal: bool, source: Arc<Mutex<Source>>) -> Self {
-        Self { info: if heal { heal_info() } else { clone_info() }, heal, source, stroke: None }
+        Self { info: if heal { heal_info() } else { clone_info() }, heal, source, stroke: None, perspective: None }
+    }
+
+    pub fn perspective(source: Arc<Mutex<Source>>, frame: Frame) -> Self {
+        let perspective = Perspective { frame, grabbed: None, offset: None, offset_source: None };
+        Self { info: perspective_info(), heal: false, source, stroke: None, perspective: Some(perspective) }
+    }
+
+    fn adjusting(&self, env: &ToolEnv) -> bool {
+        self.perspective.is_some() && !matches!(env.options.get("clone-mode"), Some(gimp_engine::Value::String(s)) if s == "clone")
+    }
+
+    /// Dragging the corners of the perspective frame.
+    fn adjust(&mut self, e: &PointerEvent, env: &ToolEnv) {
+        let Some(p) = &mut self.perspective else { return };
+        let mut corners = p.corners(env.doc_size);
+        match e.phase {
+            PointerPhase::Down => {
+                let reach = 12.0 * env.image_per_screen;
+                let distance = |c: (f32, f32)| (c.0 - e.pos.0).hypot(c.1 - e.pos.1);
+                p.grabbed = (0..4).min_by(|&a, &b| distance(corners[a]).total_cmp(&distance(corners[b]))).filter(|&i| distance(corners[i]) <= reach);
+            }
+            PointerPhase::Move | PointerPhase::Up => {
+                if let Some(i) = p.grabbed {
+                    corners[i] = e.pos;
+                    // A frame that cannot be a perspective is not taken.
+                    if frame_matrix(env.doc_size, corners).is_some() {
+                        *p.frame.lock().unwrap() = Some((env.doc_size, corners));
+                    }
+                }
+                if e.phase == PointerPhase::Up {
+                    p.grabbed = None;
+                }
+            }
+            PointerPhase::Cancel => p.grabbed = None,
+            PointerPhase::Hover => {}
+        }
+    }
+
+    fn frame_overlay(&self, env: &ToolEnv) -> Overlay {
+        let Some(p) = &self.perspective else { return Overlay::empty() };
+        let [a, b, c, d] = p.corners(env.doc_size);
+        let mut shapes = vec![(OverlayStyle::Rubber, OverlayShape::Polyline { points: vec![a, b, d, c], closed: true })];
+        if self.adjusting(env) {
+            shapes.extend([a, b, c, d].map(|at| (OverlayStyle::Rubber, OverlayShape::Handle { at, kind: HandleKind::Square })));
+        }
+        Overlay { shapes }
     }
 
     /// A cross where the pixels come from: for a stroke under way the point that goes with `pointer`.
@@ -166,7 +306,19 @@ impl CloneTool {
             (None, None) => return vec![Action::Message("Set a source image first (Ctrl+click).".into())],
         };
         let to_source = (from.0 - at.0, from.1 - at.1);
+        let align = match env.options.get("align-mode") {
+            Some(gimp_engine::Value::String(m)) => m.clone(),
+            _ => "none".into(),
+        };
+        let projective = match &mut self.perspective {
+            Some(p) => match p.map(env.doc_size, (e.pos.0 as f64, e.pos.1 as f64), from, &align) {
+                Some(map) => Some(map),
+                None => return vec![Action::Message("The perspective cannot be inverted.".into())],
+            },
+            None => None,
+        };
         let map = match env.options.get("align-mode") {
+            _ if projective.is_some() => projective.unwrap_or(SourceMap::Offset(0, 0)),
             Some(gimp_engine::Value::String(m)) if m == "aligned" => {
                 let (dx, dy) = *source.offset.get_or_insert(to_source);
                 SourceMap::Offset(dx, dy)
@@ -244,6 +396,10 @@ impl Tool for CloneTool {
     }
 
     fn pointer(&mut self, e: &PointerEvent, env: &ToolEnv) -> ToolOutput {
+        if self.adjusting(env) {
+            self.adjust(e, env);
+            return ToolOutput { overlay: Some(self.frame_overlay(env)), cursor: Some(CursorHint::Crosshair), ..Default::default() };
+        }
         let actions = match e.phase {
             PointerPhase::Down if self.stroke.is_none() => self.press(e, env),
             PointerPhase::Move => self.sample(e),
@@ -251,7 +407,9 @@ impl Tool for CloneTool {
             PointerPhase::Cancel => self.abort(),
             PointerPhase::Down | PointerPhase::Hover => vec![],
         };
-        ToolOutput { actions, overlay: Some(self.overlay(Some(e.pos), env.query.image_key())), cursor: Some(CursorHint::Crosshair), ..Default::default() }
+        let mut overlay = self.overlay(Some(e.pos), env.query.image_key());
+        overlay.shapes.extend(self.frame_overlay(env).shapes);
+        ToolOutput { actions, overlay: Some(overlay), cursor: Some(CursorHint::Crosshair), ..Default::default() }
     }
 
     fn key(&mut self, e: &KeyEvent, _: &ToolEnv) -> ToolOutput {

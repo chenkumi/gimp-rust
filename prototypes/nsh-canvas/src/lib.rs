@@ -865,7 +865,7 @@ const GROUPS: [&[&str]; 20] = [
     &[paint::PAINTBRUSH, paint::AIRBRUSH, paint::INK],
     &[paint::PENCIL],
     &[paint::ERASER],
-    &[clone_tool::CLONE, clone_tool::HEAL],
+    &[clone_tool::CLONE, clone_tool::HEAL, clone_tool::PERSPECTIVE_CLONE],
     &[retouch_tool::SMUDGE, retouch_tool::CONVOLVE, retouch_tool::DODGE_BURN],
     &[bucket_fill::BUCKET_FILL, gradient::GRADIENT],
     &[path_tool::PATH],
@@ -897,6 +897,7 @@ fn tool_icon(id: &str) -> &'static str {
         paint::ERASER => "eraser",
         clone_tool::CLONE => "clone",
         clone_tool::HEAL => "heal",
+        clone_tool::PERSPECTIVE_CLONE => "perspective-clone",
         align_tool::ALIGN => "align",
         retouch_tool::SMUDGE => "smudge",
         retouch_tool::CONVOLVE => "blur",
@@ -3204,7 +3205,7 @@ fn brush_more() -> impl IntoElement {
 }
 
 fn is_source_tool() -> bool {
-    model().tool_id.as_ref().is_some_and(|t| matches!(t.0.as_str(), clone_tool::CLONE | clone_tool::HEAL | retouch_tool::SMUDGE | retouch_tool::CONVOLVE | retouch_tool::DODGE_BURN))
+    model().tool_id.as_ref().is_some_and(|t| matches!(t.0.as_str(), clone_tool::CLONE | clone_tool::HEAL | clone_tool::PERSPECTIVE_CLONE | retouch_tool::SMUDGE | retouch_tool::CONVOLVE | retouch_tool::DODGE_BURN))
 }
 
 /// Symmetry painting: every paint tool has it (`gimpsymmetry-mirror.c`).

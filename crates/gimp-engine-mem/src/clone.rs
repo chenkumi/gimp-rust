@@ -67,13 +67,54 @@ impl Sampler {
         match self.spec.map {
             SourceMap::Offset(dx, dy) => (dx, dy),
             SourceMap::Fixed(x, y) => (x - dab.0.floor() as i32, y - dab.1.floor() as i32),
+            SourceMap::Projective(_) => (0, 0),
         }
     }
 
     /// 目的地 `(x, y)`(文件座標)經 `map` 取到的來源像素。
     pub fn get_mapped(&self, map: Map, x: i32, y: i32, bpp: usize, light: Light) -> Option<[u8; 16]> {
-        let (x, y) = map.at(x, y);
-        self.get(x, y, bpp, light)
+        match self.spec.map {
+            SourceMap::Projective(m) => self.projected(&m, x, y, bpp, light),
+            _ => {
+                let (x, y) = map.at(x, y);
+                self.get(x, y, bpp, light)
+            }
+        }
+    }
+
+    /// 目的地像素中心經矩陣投到來源,四個鄰點做預乘的雙線性內插;四個都在來源外回傳 `None`。
+    fn projected(&self, m: &[f64; 9], x: i32, y: i32, bpp: usize, light: Light) -> Option<[u8; 16]> {
+        let (x, y) = (x as f64 + 0.5, y as f64 + 0.5);
+        let w = m[6] * x + m[7] * y + m[8];
+        if w.abs() < 1e-12 {
+            return None;
+        }
+        let (u, v) = ((m[0] * x + m[1] * y + m[2]) / w - 0.5, (m[3] * x + m[4] * y + m[5]) / w - 0.5);
+        let (left, top) = (u.floor(), v.floor());
+        let (fx, fy) = ((u - left) as f32, (v - top) as f32);
+        let (left, top) = (left as i32, top as i32);
+        let mut sum = [0.0f32; 4];
+        let mut any = false;
+        for (dx, dy, k) in [(0, 0, (1.0 - fx) * (1.0 - fy)), (1, 0, fx * (1.0 - fy)), (0, 1, (1.0 - fx) * fy), (1, 1, fx * fy)] {
+            if k <= 0.0 {
+                continue;
+            }
+            if let Some(px) = self.get(left + dx, top + dy, bpp, light) {
+                let p = perceptual(&px[..bpp], false);
+                for c in 0..3 {
+                    sum[c] += p[c] * p[3] * k;
+                }
+                sum[3] += p[3] * k;
+                any = true;
+            }
+        }
+        if !any {
+            return None;
+        }
+        let a = sum[3];
+        let mut out = [0; 16];
+        store(if a > 0.0 { [sum[0] / a, sum[1] / a, sum[2] / a, a] } else { [0.0; 4] }, false, &mut out[..bpp]);
+        Some(out)
     }
 
     /// 文件座標 `(x, y)` 的來源像素,排成目標圖層的儲存格式(`bpp` 位元組,其餘為 0);超出來源回傳 `None`。

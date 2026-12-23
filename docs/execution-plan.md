@@ -115,7 +115,7 @@
 | 4 | 圖層與影像能力 | 任意角度旋轉、Rasterize、多圖層遮罩操作 | 引擎測試 || 完成(畫面待目視) |
 | 5 | 濾鏡:模糊、扭曲、光影 | Lens / Selective Gaussian / Variable Blur、Lens Distortion、Kaleidoscope、Mosaic、Wind、Bloom、Lens Flare、Supernova | 引擎像素測試、`examples/perf.rs` 量耗時 | 完成(畫面待目視) |
 | 6 | 濾鏡:藝術、雜訊、對應 | Oilify、Cartoon、Cubism、Perlin / Plasma / Solid Noise、Bump Map、Displace | 同上 | 完成(畫面待目視) |
-| 7 | 透視仿製 | `gimpperspectiveclonetool.c` | 引擎與 app-core 測試 | |
+| 7 | 透視仿製 | `gimpperspectiveclonetool.c` | 引擎與 app-core 測試 | 完成(畫面待目視;透視框只能拖四角) |
 | 8 | 無縫仿製 | `gimpseamlessclonetool.c` | 同上 | |
 | 9 | 前景選取、繪畫選取 | `gimpforegroundselecttool.c`、`gimppaintselecttool.c` | 同上 | |
 | 10 | N 點變形、籠形變形 | `gimpnpointdeformationtool.c`、`gimpcagetool.c` | 同上 | |

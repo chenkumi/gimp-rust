@@ -20,7 +20,7 @@ use gimp_engine::command::{Dynamics, InkSettings, InkShape, PaintMode};
 use crate::tool::{OptionChoice, OptionScope, OptionWidget, ToolOptionSpec, ToolOptions};
 use crate::StabilizerKind;
 
-fn spec(name: &str, label: &str, ty: ParamType, default: Value, range: Option<(f64, f64)>, widget: OptionWidget, group: &str) -> ToolOptionSpec {
+pub(super) fn spec(name: &str, label: &str, ty: ParamType, default: Value, range: Option<(f64, f64)>, widget: OptionWidget, group: &str) -> ToolOptionSpec {
     ToolOptionSpec {
         param: ParamSpec { name: name.into(), label: label.into(), ty, default: Some(default), range },
         group: group.into(),
