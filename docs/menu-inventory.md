@@ -6,11 +6,10 @@
 
 | 選單 | 缺 | 備註 |
 |---|---|---|
-| File | Save a Copy、Revert、Overwrite | 小 |
+| Edit | Paste Into Selection | 小 |
 | File | Open Recent、Open Location、Open as Link Layer、Create Template、Copy Image Location、Show in File Manager | |
-| Edit | Copy Visible、Paste Into Selection | 小 |
 | Edit | 具名緩衝區(Cut / Copy / Paste Named)、Fill Selection Outline、Keyboard Shortcuts、Preferences(目前只有部分 Settings) | |
-| View | Revert Zoom、Fill Window、Center Image | 小 |
+| View | Revert Zoom、Fill Window | 小 |
 | View | 視圖旋轉與翻轉、Fullscreen、Dot for Dot、Show All、Show Layer / Canvas Boundary、Show Sample Points、Snap 到路徑 / 邊界 / 等距、Padding Color、Display Filters | |
 | Image | Canvas Size 對話框的圖層範圍與填色、Crop to Content、Configure Grid、Image Properties、Print Size | |
 | Image | Indexed 模式、32 位元整數 / 64 位元浮點、任意角度旋轉 | |

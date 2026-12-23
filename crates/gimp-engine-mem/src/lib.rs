@@ -898,7 +898,9 @@ impl Inner {
                 fmt.save(&SaveInput { info: &info, read_layer: &read_layer, read_mask: &read_mask, read_channel: &read_channel, extra: &[] }, &mut out, &args)?;
                 Ok(CommandOutcome { revision: info.revision, ..Default::default() })
             }
-            Command::SaveDocument { doc, path } => {
+            command @ (Command::SaveDocument { .. } | Command::SaveCopy { .. }) => {
+                let copy = matches!(command, Command::SaveCopy { .. });
+                let (Command::SaveDocument { doc, path } | Command::SaveCopy { doc, path }) = command else { unreachable!() };
                 let slot = self.slot(doc)?;
                 let fmt = self
                     .find_format(None, &path, None)
@@ -942,6 +944,9 @@ impl Inner {
                     let _ = std::fs::remove_file(&tmp);
                     return Err(e.into());
                 }
+                if copy {
+                    return Ok(CommandOutcome::default());
+                }
                 let revision = {
                     let mut core = slot.core.lock().unwrap();
                     core.saved = Some(history);
@@ -956,6 +961,12 @@ impl Inner {
                 let slot = self.slot(doc)?;
                 let st = slot.core.lock().unwrap().state().clone();
                 *clipboard::CLIPBOARD.lock().unwrap() = Some(Arc::new(clipboard::copy(&st, doc, layer)?));
+                Ok(CommandOutcome::default())
+            }
+            Command::CopyVisible { doc } => {
+                let slot = self.slot(doc)?;
+                let st = slot.core.lock().unwrap().state().clone();
+                *clipboard::CLIPBOARD.lock().unwrap() = Some(Arc::new(clipboard::copy_visible(&st, doc)?));
                 Ok(CommandOutcome::default())
             }
             Command::PasteAsNewImage => {
@@ -1029,7 +1040,7 @@ fn doc_of(cmd: &Command) -> Option<DocId> {
         | AddEffect { doc, .. } | SetEffect { doc, .. } | RemoveEffect { doc, .. } | MoveEffect { doc, .. }
         | MergeEffects { doc, .. } | Select { doc, .. } | ApplyFilter { doc, .. } | Transform { doc, .. } | Warp { doc, .. } | Flip { doc, .. } | FloatSelection { doc, .. } | Paste { doc, .. } | Copy { doc, .. } | AnchorFloating { doc } | FloatingToLayer { doc } | CancelFloating { doc } | BucketFill { doc, .. } | Gradient { doc, .. } | AddTextLayer { doc, .. } | SetText { doc, .. } | PatternFill { doc, .. } | StrokeSelection { doc, .. } | AddSamplePoint { doc, .. } | MoveSamplePoint { doc, .. } | RemoveSamplePoint { doc, .. } | SetSamplePointMode { doc, .. } | EditPath { doc, .. } | TransformPath { doc, .. } | SetActivePath { doc, .. } | SetPathVisible { doc, .. } | DeletePath { doc, .. } | RenamePath { doc, .. } | DuplicatePath { doc, .. } | SelectionToPath { doc, .. } | TextToPath { doc, .. } | DistortSelection { doc, .. } | FillPath { doc, .. } | DrawShape { doc, .. } | StrokePath { doc, .. } | StrokeWithBrush { doc, .. } | SaveSelectionToChannel { doc } | SetActiveChannel { doc, .. } | SetChannelProps { doc, .. } | FillChannel { doc, .. } | SetQuickMask { doc, .. } | SetQuickMaskInverted { doc, .. } | DeleteChannel { doc, .. } | RenameChannel { doc, .. } | DuplicateChannel { doc, .. }
         | Fill { doc, .. } | StrokeBegin { doc, .. } | CloneBegin { doc, .. } | RetouchBegin { doc, .. } | AirbrushBegin { doc, .. } | AntiEraseBegin { doc, .. } | InkBegin { doc, .. } | StrokeStamp { doc, .. } | AlignLayers { doc, .. } | StrokeSegment { doc, .. } | StrokeEnd { doc, .. }
-        | ResizeLayer { doc, .. } | ScaleImage { doc, .. } | ScaleLayer { doc, .. } | FlipImage { doc, .. } | RotateImage { doc, .. } | FlipLayer { doc, .. } | RotateLayer { doc, .. } | FlattenImage { doc, .. } | AddAlphaChannel { doc, .. } | RemoveAlphaChannel { doc, .. } | MergeVisibleLayers { doc, .. } | CopyFloatSelection { doc, .. } | NewLayerFromVisible { doc } | CropLayerToContent { doc, .. }
+        | ResizeLayer { doc, .. } | ScaleImage { doc, .. } | ScaleLayer { doc, .. } | FlipImage { doc, .. } | RotateImage { doc, .. } | FlipLayer { doc, .. } | RotateLayer { doc, .. } | FlattenImage { doc, .. } | AddAlphaChannel { doc, .. } | RemoveAlphaChannel { doc, .. } | MergeVisibleLayers { doc, .. } | CopyFloatSelection { doc, .. } | NewLayerFromVisible { doc } | CropLayerToContent { doc, .. } | SaveCopy { doc, .. } | CopyVisible { doc }
         | ResizeCanvas { doc, .. } | Crop { doc, .. } | ImportLayers { doc, .. } | AddGuide { doc, .. } | SetGrid { doc, .. } | SetResolution { doc, .. } | AssignProfile { doc, .. } | ConvertProfile { doc, .. } | MoveGuide { doc, .. } | RemoveGuide { doc, .. } => Some(*doc),
         Call(ProcedureCall { args, .. }) => args.iter().find_map(|(k, v)| match (k.as_str(), v) {
             ("doc", Value::Doc(d)) => Some(*d),

@@ -475,6 +475,7 @@ pub enum Intent {
     ConvertProfile { profile: Option<Vec<u8>>, intent: gimp_engine::RenderingIntent, black_point_compensation: bool },
     /// Cut the selected pixels of the active layer into a floating selection.
     FloatSelection,
+    CopyVisible,
     CopyFloatSelection,
     NewFromVisible,
     CropLayerToContent,
@@ -718,6 +719,7 @@ impl Intent {
             Intent::Cut => "cut",
             Intent::Paste { .. } => "paste",
             Intent::FloatSelection => "float-selection",
+            Intent::CopyVisible => "copy-visible",
             Intent::CopyFloatSelection => "copy-float-selection",
             Intent::NewFromVisible => "new-from-visible",
             Intent::CropLayerToContent => "crop-layer-to-content",
@@ -882,6 +884,8 @@ struct Shared {
     pending_save: Mutex<Option<(gimp_engine::TaskId, std::path::PathBuf)>>,
     /// The native file the document lives in (`Session::save`).
     file: Mutex<Option<std::path::PathBuf>>,
+    /// The file the document was opened from when it is not a native one (GIMP's imported file): Revert and Overwrite use it.
+    source: Mutex<Option<std::path::PathBuf>>,
     /// Called after intents that make new engine content available, so a waiting `TileWorker` pulls right away
     /// instead of at its next poll tick.
     wakers: Mutex<Vec<Box<dyn Fn() + Send + Sync>>>,
@@ -1008,6 +1012,24 @@ impl Session {
         Ok(Self::from_document(engine, doc, events, (w, h)))
     }
 
+    /// File > Revert: the file to load again (the document's own file, else the one it was imported from).
+    pub fn revert_path(&self) -> Option<std::path::PathBuf> {
+        self.0.file.lock().unwrap().clone().or_else(|| self.0.source.lock().unwrap().clone())
+    }
+
+    /// File > Overwrite: the imported file, while the document has not been saved as its own file.
+    pub fn overwrite_path(&self) -> Option<std::path::PathBuf> {
+        if self.0.file.lock().unwrap().is_some() { None } else { self.0.source.lock().unwrap().clone() }
+    }
+
+    /// File > Save a Copy: writes the XCF in a background task without changing the document's file or saved state.
+    pub fn save_copy(&self, path: std::path::PathBuf) {
+        if self.0.task.lock().unwrap().is_some() {
+            return self.fail("a task is already running");
+        }
+        self.start_task("Saving a copy", Command::SaveCopy { doc: self.0.doc, path }, "Save a Copy", Instant::now());
+    }
+
     /// Warp > Create Animation: a new session with one layer per frame (its own engine, never saved, no history).
     pub fn warp_animation(&self, layer: gimp_engine::LayerId, map: &gimp_engine::warp::WarpMap, interpolation: gimp_engine::Interpolation, frames: u32) -> gimp_engine::Result<Self> {
         let engine = MemEngine::new();
@@ -1029,11 +1051,15 @@ impl Session {
     pub fn open(path: std::path::PathBuf) -> gimp_engine::Result<Self> {
         let engine = MemEngine::new();
         let events = engine.subscribe(SubscribeOptions { capacity: 4096 });
-        let doc = engine.execute(Command::OpenDocument { path })?.created_docs[0];
+        let doc = engine.execute(Command::OpenDocument { path: path.clone() })?.created_docs[0];
         let Size { w, h } = engine.document(doc)?.size;
         // Save does not write back to the opened file: the loader drops what the engine has no model for (layer masks,
         // channels, paths, parasites), so overwriting it silently would lose that data. Save asks for a file instead.
-        Ok(Self::from_document(engine, doc, events, (w, h)))
+        let session = Self::from_document(engine, doc, events, (w, h));
+        if !path.extension().is_some_and(|e| e.eq_ignore_ascii_case("xcf")) {
+            *session.0.source.lock().unwrap() = Some(path);
+        }
+        Ok(session)
     }
 
     /// A blank document for File > New: `bg` fills the Background layer (`None` = transparent); `format` is `RGBA8` or `GRAY_A8`.
@@ -1122,6 +1148,7 @@ impl Session {
             task_label: Mutex::new(String::new()),
             pending_save: Mutex::new(None),
             file: Mutex::new(None),
+            source: Mutex::new(None),
             wakers: Mutex::new(Vec::new()),
             metrics: Mutex::new(Metrics::default()),
             outline: Mutex::new(None),
@@ -2937,6 +2964,7 @@ impl Session {
                 let Some(layer) = active else { return };
                 sync(Command::Copy { doc, layer })
             }
+            Intent::CopyVisible => sync(Command::CopyVisible { doc }),
             Intent::Cut => {
                 let Some(layer) = active else { return };
                 match s.engine.execute(Command::Copy { doc, layer }) {

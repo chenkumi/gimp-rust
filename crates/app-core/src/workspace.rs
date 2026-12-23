@@ -120,6 +120,17 @@ impl Workspace {
         true
     }
 
+    /// 用 `session` 取代第 `index` 個分頁(File > Revert);`index` 不存在時回傳 `false`。
+    pub fn replace(&self, index: usize, session: Session) -> bool {
+        let mut docs = self.0.docs.lock().unwrap();
+        let Some(slot) = docs.get_mut(index) else { return false };
+        session.adopt_clone_sources(slot);
+        let old = std::mem::replace(slot, session);
+        docs[index].forget_clone_source(&old);
+        self.0.epoch.fetch_add(1, Ordering::Relaxed);
+        true
+    }
+
     pub fn tabs(&self) -> Vec<Tab> {
         self.0.docs.lock().unwrap().iter().map(|s| s.tab()).collect()
     }

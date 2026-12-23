@@ -987,6 +987,8 @@ struct CloseOpen(bool);
 enum CloseTarget {
     /// One tab.
     Tab(usize),
+    /// File > Revert of one tab.
+    Revert(usize),
     /// Every tab (the program stays open).
     AllTabs,
     /// The whole window.
@@ -1026,6 +1028,72 @@ fn close_tab(index: usize) {
     }
 }
 
+/// File > Revert (GIMP's `file_revert_cmd_callback`): loads the file again in the same tab, asking first when there is
+/// something to lose.
+fn ask_revert() {
+    let index = global::<Tabs>().get().1;
+    if workspace().tabs().get(index).is_some_and(|t| t.dirty) {
+        ask_close(CloseTarget::Revert(index));
+    } else {
+        revert(index);
+    }
+}
+
+fn revert(index: usize) {
+    let note = match workspace().sessions().get(index).and_then(Session::revert_path) {
+        None => "There is no file to revert to".to_owned(),
+        Some(path) => match Session::open(path.clone()) {
+            Ok(s) => {
+                prepare_session(&s);
+                workspace().replace(index, s);
+                refresh_model();
+                format!("Reverted to {}", path.display())
+            }
+            Err(e) => format!("Revert failed: {e}"),
+        },
+    };
+    global::<FileStatus>().set(FileStatus(note));
+}
+
+/// File > Overwrite: exports over the imported file.
+fn overwrite_source() {
+    let note = match session().overwrite_path() {
+        None => "There is no imported file to overwrite".to_owned(),
+        Some(path) => match session().export(path.clone()) {
+            Ok(()) => format!("Exported {}", path.display()),
+            Err(e) => format!("Export failed: {e}"),
+        },
+    };
+    global::<FileStatus>().set(FileStatus(note));
+}
+
+/// File > Save a Copy.
+fn save_copy() {
+    if workspace().is_empty() {
+        return;
+    }
+    spawn_detached(async move {
+        let picked = FileDialog::new()
+            .title("Save a Copy")
+            .button_label("Save")
+            .file_name(format!("{} copy.xcf", model().doc_name))
+            .filter(FileFilter::new("GIMP image", ["xcf"]))
+            .save_file()
+            .await;
+        match picked {
+            Ok(Some(mut path)) => {
+                if path.extension().is_none() {
+                    path.set_extension("xcf");
+                }
+                global::<FileStatus>().set(FileStatus(String::new()));
+                session().save_copy(path);
+            }
+            Ok(None) => {}
+            Err(e) => global::<FileStatus>().set(FileStatus(format!("Save failed: {e}"))),
+        }
+    });
+}
+
 /// File > Close All: every tab, asking first when any has unsaved changes.
 fn close_all_tabs() {
     if workspace().tabs().iter().any(|t| t.dirty) {
@@ -1049,6 +1117,7 @@ fn confirm_close() {
             workspace().close(i);
         }
         CloseTarget::AllTabs => close_every_tab(),
+        CloseTarget::Revert(i) => revert(i),
         CloseTarget::Window => nsh_core::element::desktop::quit(),
     }
 }
@@ -4714,14 +4783,14 @@ fn close_dialog() -> impl IntoElement {
         .bg(rgb(PANEL()))
         .border_1()
         .border_color(rgb(BORDER()))
-        .child(text(|| "Close and discard unsaved changes?").text_color(rgb(TEXT())))
+        .child(text(|| if matches!(global::<CloseTarget>().get(), CloseTarget::Revert(_)) { "Revert and discard unsaved changes?".to_owned() } else { "Close and discard unsaved changes?".to_owned() }).text_color(rgb(TEXT())))
         .child(
             view()
                 .flex_row()
                 .justify_end()
                 .gap(px(GAP))
                 .child(chip(|| "Keep editing".into(), || false, || global::<CloseOpen>().set(CloseOpen(false))))
-                .child(chip(|| "Discard and close".into(), || false, confirm_close)),
+                .child(chip(|| if matches!(global::<CloseTarget>().get(), CloseTarget::Revert(_)) { "Revert".into() } else { "Discard and close".into() }, || false, confirm_close)),
         );
     overlay(open, "Close", || global::<CloseOpen>().set(CloseOpen(false)), panel)
 }
@@ -6540,7 +6609,7 @@ fn menu_bar() -> impl IntoElement {
                 entry("Open…", open_files),
             ]
             .into_iter()
-            .chain(needs_doc(vec![entry("Open as layers…", open_as_layers), Entry::Sep, entry("Save", save_xcf), entry("Save As…", save_xcf_as), entry("Export As…", export_image), Entry::Sep, entry("Close view", || close_tab(global::<Tabs>().get().1)), entry("Close all", close_all_tabs)]))
+            .chain(needs_doc(vec![entry("Open as layers…", open_as_layers), Entry::Sep, entry("Save", save_xcf), entry("Save As…", save_xcf_as), entry("Save a Copy…", save_copy), entry("Export As…", export_image), entry("Overwrite", overwrite_source), entry("Revert", ask_revert), Entry::Sep, entry("Close view", || close_tab(global::<Tabs>().get().1)), entry("Close all", close_all_tabs)]))
             .chain([Entry::Sep, entry("Quit", request_close)])
             .collect(),
         ))
@@ -6552,6 +6621,7 @@ fn menu_bar() -> impl IntoElement {
                 Entry::Sep,
                 intent_entry("Cut", Intent::Cut),
                 intent_entry("Copy", Intent::Copy),
+                intent_entry("Copy Visible", Intent::CopyVisible),
                 intent_entry("Paste", Intent::Paste { floating: true, in_place: false }),
                 intent_entry("Paste In Place", Intent::Paste { floating: true, in_place: true }),
                 intent_entry("Paste as New Layer", Intent::Paste { floating: false, in_place: false }),
@@ -6654,6 +6724,7 @@ fn menu_bar() -> impl IntoElement {
                 view_action("Zoom in", ViewAction::Step { out: false }),
                 view_action("Zoom out", ViewAction::Step { out: true }),
                 view_action("Fit image", ViewAction::FitImage),
+                view_action("Center image", ViewAction::Center),
                 view_action("Zoom 100%", ViewAction::ActualSize),
                 Entry::Sub(
                     "Zoom".into(),

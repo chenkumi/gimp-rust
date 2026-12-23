@@ -778,6 +778,10 @@ pub enum Command {
     CopyFloatSelection { doc: DocId, layer: LayerId },
     /// Layer > New from Visible:目前看得到的結果做成一個新圖層(與影像同大),放在作用中圖層所在那一層的最上面。
     NewLayerFromVisible { doc: DocId },
+    /// File > Save a Copy:寫出原生檔案,但不改文件的檔名與「已存檔」狀態。
+    SaveCopy { doc: DocId, path: PathBuf },
+    /// Edit > Copy Visible:目前看得到的結果(有選取時只取選取部分)放進剪貼簿。
+    CopyVisible { doc: DocId },
     /// Layer > Crop to Content(`gimp_pickable_auto_shrink`):裁掉圖層四周全透明或同一底色的部分。
     CropLayerToContent { doc: DocId, layer: LayerId },
     /// 浮動選取疊回它附著的圖層並移除(GIMP 的「錨定圖層」)。

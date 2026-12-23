@@ -42,6 +42,14 @@ pub fn copy(state: &State, doc: DocId, layer: LayerId) -> Result<State> {
     Ok(tmp)
 }
 
+/// Edit > Copy Visible:可見圖層合成後,再照 `copy` 取選取部分。
+pub fn copy_visible(state: &State, doc: DocId) -> Result<State> {
+    let mut tmp = state.clone();
+    let layer = crate::merge::visible_layer(state, LayerId(u64::MAX - 1));
+    tmp.layers = vec![layer];
+    copy(&tmp, doc, LayerId(u64::MAX - 1))
+}
+
 fn check_format(clip: &State, dest: &State) -> Result<()> {
     if clip.format != dest.format || clip.light().raw() != dest.light().raw() {
         return Err(EngineError::NotAllowed("the clipboard's pixel format or color space differs from the image's; converting is not implemented".into()));

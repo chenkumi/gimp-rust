@@ -56,3 +56,19 @@ fn copy_and_float_keeps_the_source_and_new_from_visible_matches_the_picture() {
     assert_eq!(info.layers[0].name, "Visible");
     assert_eq!(e.flatten(d).unwrap().data.to_vec(), before);
 }
+
+#[test]
+fn save_a_copy_keeps_the_document_unsaved_and_copy_visible_fills_the_clipboard() {
+    let e = MemEngine::new();
+    let (d, layer) = doc(&e, Some(RED));
+    e.execute(Command::Fill { doc: d, layer, color: Rgba { r: 0.0, g: 1.0, b: 0.0, a: 1.0 } }).unwrap();
+    let path = std::env::temp_dir().join(format!("gimp-rust-copy-{}.xcf", std::process::id()));
+    e.execute(Command::SaveCopy { doc: d, path: path.clone() }).unwrap();
+    assert!(path.exists());
+    std::fs::remove_file(path).ok();
+    assert!(e.document(d).unwrap().is_dirty(), "a copy does not count as saving");
+    select(&e, d);
+    e.execute(Command::CopyVisible { doc: d }).unwrap();
+    let pasted = e.execute(Command::PasteAsNewImage).unwrap().created_docs[0];
+    assert_eq!(e.document(pasted).unwrap().size, Size { w: 4, h: 2 });
+}

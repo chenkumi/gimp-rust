@@ -190,12 +190,10 @@ pub fn merge_visible(work: &mut Work, merge: MergeType, discard_invisible: bool,
 /// Layer > New from Visible(`layers_new_from_visible_cmd_callback`):看得到的圖層合成到與影像同大的透明圖層。
 pub fn new_from_visible(work: &mut Work, out: &mut CommandOutcome) -> Result<()> {
     check_supported(&work.state)?;
-    let proj = work.state.projected().into_owned();
-    let ids: Vec<LayerId> = proj.layers.iter().rev().filter(|l| l.parent.is_none() && l.visible).map(|l| l.id).collect();
     let rect = Rect::new(0, 0, work.state.size.w, work.state.size.h);
     let parent = work.state.active.and_then(|a| work.state.layer(a)).and_then(|l| l.parent);
     let id = work.new_layer_id();
-    let mut layer = compose(&proj, &ids, rect, None, "Visible".into(), id);
+    let mut layer = visible_layer(&work.state, id);
     layer.parent = parent;
     let at = work.state.layers.iter().position(|l| l.parent == parent).unwrap_or(0);
     work.state.layers.insert(at, layer);
@@ -204,6 +202,13 @@ pub fn new_from_visible(work: &mut Work, out: &mut CommandOutcome) -> Result<()>
     work.mark_dirty(rect);
     work.mark_structure();
     Ok(())
+}
+
+/// 看得到的圖層合成到與影像同大的透明圖層。
+pub fn visible_layer(st: &State, id: LayerId) -> Layer {
+    let proj = st.projected().into_owned();
+    let ids: Vec<LayerId> = proj.layers.iter().rev().filter(|l| l.parent.is_none() && l.visible).map(|l| l.id).collect();
+    compose(&proj, &ids, Rect::new(0, 0, st.size.w, st.size.h), None, "Visible".into(), id)
 }
 
 /// `gimp_pickable_auto_shrink`:四角有兩個透明就裁透明邊,否則兩個相鄰角同色時裁那個顏色的邊。回傳圖層座標的內容範圍;
