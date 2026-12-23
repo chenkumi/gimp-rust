@@ -1,6 +1,6 @@
 //! Colour picker and zoom through `Session` and the tool framework.
 
-use app_core::tool::builtin::{bucket_fill, color_picker, crop_tool, flip_tool, magnify, move_tool, paint, transform_tool};
+use app_core::tool::builtin::{bucket_fill, color_picker, crop_tool, flip_tool, magnify, move_tool, paint, quad_tool, transform_tool};
 use app_core::tool::{Button, Dir, Key, KeyEvent, Mods, PointerSource, RawPointer, ToolId, ViewAction};
 use app_core::{Session, TileWorker, Viewport};
 use gimp_engine::Engine;
@@ -727,4 +727,38 @@ fn the_crop_frame_keeps_a_fixed_ratio_and_may_grow() {
     settle();
     let doc = s.engine().documents()[0];
     assert_eq!(s.engine().document(doc).unwrap().size.w, (450.0 - x0) as u32);
+}
+
+/// 有選取時,傾斜的待定變形交給旋轉工具繼續累積,套用時只有一個復原步驟。
+#[test]
+fn a_pending_shear_is_carried_on_by_rotate() {
+    let s = Session::new(400, 300);
+    let doc = s.engine().documents()[0];
+    let settle = || {
+        s.host().executor().flush();
+        s.pump();
+    };
+    let steps = || s.engine().undo_state(doc).unwrap().steps.len();
+    let value = |name: &str| s.tool_fields().into_iter().find(|f| f.name == name).map(|f| f.value);
+    s.dispatch(app_core::Intent::SelectAll);
+    s.dispatch(app_core::Intent::SetSelectRadius(50));
+    s.dispatch(app_core::Intent::ShrinkSelection); // (50, 50, 300, 200)
+    settle();
+    let initial = steps();
+    s.set_tool(&ToolId::new(quad_tool::SHEAR));
+    s.host().refresh_tool();
+    s.set_tool_field("shear-x", 100.0);
+    assert_eq!((value("shear-x"), value("shear-y")), (Some(100.0), Some(0.0)));
+    s.set_tool(&ToolId::new(transform_tool::ROTATE));
+    s.host().refresh_tool();
+    // The frame is the box around the sheared corners: 100 pixels wider.
+    let outline = s.host().overlay().shapes.iter().find_map(|(_, sh)| match sh {
+        app_core::tool::OverlayShape::Polyline { points, .. } => Some(points.clone()),
+        _ => None,
+    });
+    assert_eq!(outline.map(|p| (p[0], p[2])), Some(((0.0, 50.0), (400.0, 250.0))));
+    s.set_tool_field("angle", 90.0);
+    assert!(s.tool_key(&KeyEvent { key: Key::Enter, mods: Mods::default(), pressed: true }));
+    settle();
+    assert_eq!(steps(), initial + 1, "one resample, one undo step");
 }

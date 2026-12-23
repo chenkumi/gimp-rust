@@ -45,6 +45,18 @@ pub struct Frame {
     /// The rotation pivot, `None` = the centre.
     pub pivot: Option<(f32, f32)>,
     pub interpolation: Interpolation,
+    /// What a tool that moves corners (`quad_tool.rs`) did before this frame took over: the original rectangle and the
+    /// matrix applied to it. `area` is then the box around the result and the frame transforms on top of it.
+    pub warp: Option<(Rect, Projective)>,
+}
+
+/// `outer` after `inner` as 3x3 matrices (the last element normalized to 1).
+fn compose(outer: Projective, inner: Projective) -> Projective {
+    let rows = |[a, b, c, d, tx, ty, g, h]: Projective| [[a, c, tx], [b, d, ty], [g, h, 1.0]];
+    let (o, i) = (rows(outer), rows(inner));
+    let m: [[f32; 3]; 3] = std::array::from_fn(|r| std::array::from_fn(|c| (0..3).map(|k| o[r][k] * i[k][c]).sum()));
+    let w = m[2][2];
+    [m[0][0] / w, m[1][0] / w, m[0][1] / w, m[1][1] / w, m[0][2] / w, m[1][2] / w, m[2][0] / w, m[2][1] / w]
 }
 
 /// Which handles an overlay shows.
@@ -99,6 +111,7 @@ impl Frame {
             size: (area.w as f32, area.h as f32),
             pivot: None,
             interpolation: Interpolation::Linear,
+            warp: None,
         })
     }
 
@@ -116,10 +129,16 @@ impl Frame {
         [a, b, c, d, self.center.0 - (a * cx + c * cy), self.center.1 - (b * cx + d * cy)]
     }
 
+    /// The whole pending transformation of the original pixels.
+    pub fn total(&self) -> Projective {
+        let own = projective(self.matrix());
+        self.warp.map_or(own, |(_, m)| compose(own, m))
+    }
+
     /// Whether applying would change anything.
     pub fn changed(&self) -> bool {
-        let identity = [1.0, 0.0, 0.0, 1.0, 0.0, 0.0];
-        self.matrix().iter().zip(identity).any(|(m, i)| (m - i).abs() > 1e-4)
+        let identity = [1.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 0.0];
+        self.total().iter().zip(identity).any(|(m, i)| (m - i).abs() > 1e-4)
     }
 
     pub fn pivot_or_center(&self) -> (f32, f32) {
@@ -171,7 +190,7 @@ impl Frame {
     /// An identity transform clears the display preview instead of installing one, so a click without a move or a drag
     /// back to the start cannot leave a stale preview.
     pub fn preview(&self) -> Action {
-        Action::PreviewTransform((self.changed() && self.others.is_empty()).then(|| (self.layer, projective(self.matrix()), self.interpolation)))
+        Action::PreviewTransform((self.changed() && self.others.is_empty()).then(|| (self.layer, self.total(), self.interpolation)))
     }
 
     pub fn overlay(&self, handles: Handles) -> Overlay {
@@ -266,7 +285,7 @@ pub fn apply(shared: &Shared, env: &ToolEnv, label: &str) -> ToolOutput {
     if frame.revision != env.revision {
         return discard(shared);
     }
-    commit(&frame, projective(frame.matrix()), env, label)
+    commit(&frame, frame.total(), env, label)
 }
 
 /// The commands that apply `matrix` to what `frame` was begun on.
@@ -325,6 +344,7 @@ mod tests {
             size: (area.w as f32, area.h as f32),
             pivot: None,
             interpolation: Interpolation::Linear,
+            warp: None,
         }
     }
 

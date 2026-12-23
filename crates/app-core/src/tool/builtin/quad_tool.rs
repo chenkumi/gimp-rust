@@ -13,18 +13,24 @@
 //!
 //! Enter applies, Escape resets, switching tools applies (GIMP).
 //!
-//! Not aligned: no constrain / around-center toggles for shear and perspective, no numeric fields, the handles of
-//! Unified Transform sit at different places (perspective handles just inside the corners, shear handles a quarter
-//! along each side), and with a selection the pending transformation is not shared with Move, Rotate and Scale.
+//! "Constrain handles" and "Around center" of Perspective and Unified Transform (`gimptooltransformgrid.c`,
+//! perspective handles; Shift and Ctrl toggle them) and the Shear magnitude X / Y fields (`gimpsheartool.c`) are ported.
+//!
+//! Extension (GIMP has none): with a selection the pending transformation is shared with Move, Rotate and Scale
+//! (`transform_frame.rs`).
+//!
+//! Not aligned: the other constrain / around-center toggles of Unified Transform, no matrix readout for Perspective, and
+//! the handles of Unified Transform sit at different places (perspective handles just inside the corners, shear handles a
+//! quarter along each side).
 
-use gimp_engine::{Interpolation, Projective, Value};
+use gimp_engine::{Interpolation, Projective, Rect, Value};
 use gimp_engine::extension::{ParamSpec, ParamType};
 
 use super::options::transform_options;
-use super::transform_frame::{self as frame, Frame};
+use super::transform_frame::{self as frame, Frame, Shared};
 use crate::tool::{
     Action, ControlAction, ControlReason, CursorHint, HandleKind, Key, KeyEvent, Mods, OptionChoice, OptionScope, OptionWidget, Overlay,
-    OverlayShape, OverlayStyle, PointerEvent, PointerPhase, Shortcut, Tool, ToolEnv, ToolId, ToolInfo, ToolOptionSpec, ToolOutput, ToolTraits,
+    OverlayShape, OverlayStyle, PointerEvent, PointerPhase, Shortcut, Tool, ToolEnv, ToolField, ToolId, ToolInfo, ToolOptionSpec, ToolOutput, ToolTraits,
 };
 
 pub const SHEAR: &str = "gimp:shear";
@@ -79,6 +85,17 @@ pub fn info(kind: Kind) -> ToolInfo {
             when: vec![],
         });
     }
+    if matches!(kind, Kind::Perspective | Kind::Unified) {
+        for (name, label) in [("constrain-perspective", "Constrain handles"), ("frompivot-perspective", "Around center")] {
+            options.push(ToolOptionSpec {
+                param: ParamSpec { name: name.into(), label: label.into(), ty: ParamType::Bool, default: Some(Value::Bool(false)), range: None },
+                scope: OptionScope::Snapshot,
+                widget: OptionWidget::Checkbox,
+                group: "Transform".into(),
+                when: vec![],
+            });
+        }
+    }
     ToolInfo {
         id: ToolId::new(id),
         label: label.into(),
@@ -86,7 +103,7 @@ pub fn info(kind: Kind) -> ToolInfo {
         icon: icon.into(),
         shortcut: Some(Shortcut { key: Key::Char(key), mods: Mods { shift: true, ..Default::default() } }),
         options,
-        traits: ToolTraits::default(),
+        traits: ToolTraits { handoff_group: Some("transform"), ..Default::default() },
     }
 }
 
@@ -144,6 +161,30 @@ impl State {
         let (x1, y1) = (x0 + a.w as f32, y0 + a.h as f32);
         let corners = [(x0, y0), (x1, y0), (x0, y1), (x1, y1)];
         State { base, from: corners, to: corners, pivot: None, horizontal: None, shear: 0.0, handles: 0 }
+    }
+
+    /// The state that carries on a frame shared by Move, Rotate and Scale (or left by another tool of this file).
+    fn from_frame(f: &Frame) -> State {
+        let area = f.warp.map_or(f.area, |(area, _)| area);
+        let mut s = State::new(Frame { area, warp: None, ..f.clone() });
+        let m = f.total();
+        s.to = s.from.map(|(x, y)| {
+            let w = m[6] * x + m[7] * y + 1.0;
+            ((m[0] * x + m[2] * y + m[4]) / w, (m[1] * x + m[3] * y + m[5]) / w)
+        });
+        s
+    }
+
+    /// The frame Move, Rotate and Scale carry on with: the box around the points, over the matrix that made them.
+    fn to_frame(&self) -> Option<Frame> {
+        let m = self.matrix()?;
+        let (xs, ys) = (self.to.map(|p| p.0), self.to.map(|p| p.1));
+        let min = |v: [f32; 4]| v.into_iter().fold(f32::MAX, f32::min).floor();
+        let max = |v: [f32; 4]| v.into_iter().fold(f32::MIN, f32::max).ceil();
+        let area = Rect::new(min(xs) as i32, min(ys) as i32, (max(xs) - min(xs)).max(1.0) as u32, (max(ys) - min(ys)).max(1.0) as u32);
+        let center = (area.x as f32 + area.w as f32 / 2.0, area.y as f32 + area.h as f32 / 2.0);
+        let size = (area.w as f32, area.h as f32);
+        Some(Frame { area, center, size, angle: 0.0, pivot: None, warp: Some((self.base.area, m)), ..self.base.clone() })
     }
 
     fn matrix(&self) -> Option<Projective> {
@@ -247,6 +288,37 @@ fn scale_about(points: [P; 4], origin: P, u: P, v: P, (fx, fy): P) -> [P; 4] {
     })
 }
 
+/// A perspective handle drag of corner `i` by `d` (`gimptooltransformgrid.c`, "perspective transform").
+/// `constrain`: only along a side of the corner or the diagonal through it, whichever is nearest. `around`: the pivot
+/// stays where it is (`get_pivot_delta`).
+fn perspective(from: &State, i: usize, d: P, constrain: bool, around: bool) -> State {
+    let mut d = d;
+    if constrain {
+        let project = |along: P| {
+            let n = along.0 * along.0 + along.1 * along.1;
+            mul(along, if n > 0.0 { (d.0 * along.0 + d.1 * along.1) / n } else { 0.0 })
+        };
+        d = (0..4)
+            .filter(|&k| k != i)
+            .map(|k| project(sub(from.to[i], from.to[k])))
+            .min_by(|a, b| length(sub(d, *a)).total_cmp(&length(sub(d, *b))))
+            .expect("three other corners");
+    }
+    let mut s = from.clone();
+    s.to[i] = add(from.to[i], d);
+    if around {
+        let pivot = from.pivot.unwrap_or_else(|| from.middle());
+        if let (Some(before), Some(after)) = (from.matrix(), s.matrix()) {
+            if let Some((x, y)) = invert_point(before, pivot) {
+                let w = after[6] * x + after[7] * y + 1.0;
+                let moved = ((after[0] * x + after[2] * y + after[4]) / w, (after[1] * x + after[3] * y + after[5]) / w);
+                s.to = s.to.map(|p| sub(p, sub(moved, pivot)));
+            }
+        }
+    }
+    s
+}
+
 /// A Unified Transform drag of `part` from `start` to `now`.
 fn unified(from: &State, part: Part, start: P, now: P, constrain: bool) -> State {
     let d = sub(now, start);
@@ -322,12 +394,17 @@ fn shear(s: &mut State, last: P, now: P) -> bool {
     } else {
         s.shear += if now.0 > (a.0 + b.0) / 2.0 { d.1 } else { -d.1 };
     }
+    set_shear(s, horizontal, s.shear);
+    true
+}
+
+/// The frame sheared by `k` pixels along one direction (`gimp_transform_matrix_shear`), about the area's centre.
+fn set_shear(s: &mut State, horizontal: bool, k: f32) {
+    (s.horizontal, s.shear) = (Some(horizontal), k);
     let area = s.base.area;
     let (w, h) = (area.w.max(1) as f32, area.h.max(1) as f32);
     let (cx, cy) = (area.x as f32 + w / 2.0, area.y as f32 + h / 2.0);
-    let k = s.shear;
     s.to = s.from.map(|p| if horizontal { (p.0 + k / h * (p.1 - cy), p.1) } else { (p.0, p.1 + k / w * (p.0 - cx)) });
-    true
 }
 
 /// `calc_lineintersect_ratio`: where the line `p1`–`p2` meets `q1`–`q2`, as the factor `p1` follows `p2` by.
@@ -401,6 +478,7 @@ pub struct QuadTool {
     state: Option<State>,
     drag: Option<Drag>,
     image_per_screen: f32,
+    shared: Shared,
 }
 
 fn interpolation(env: &ToolEnv) -> Interpolation {
@@ -414,8 +492,18 @@ fn interpolation(env: &ToolEnv) -> Interpolation {
 }
 
 impl QuadTool {
-    pub fn new(kind: Kind) -> Self {
-        Self { info: info(kind), kind, state: None, drag: None, image_per_screen: 1.0 }
+    pub fn new(kind: Kind, shared: Shared) -> Self {
+        Self { info: info(kind), kind, state: None, drag: None, image_per_screen: 1.0, shared }
+    }
+
+    /// Takes over a pending frame left by another transform tool (only with a selection, see `control`).
+    fn take_over(&mut self, env: &ToolEnv) -> bool {
+        let mut slot = self.shared.lock().unwrap();
+        if !slot.as_ref().is_some_and(|f| f.selection && frame::valid(f, env)) {
+            return false;
+        }
+        self.state = slot.take().map(|f| State::from_frame(&f));
+        true
     }
 
     fn shown(&self, s: &State) -> ToolOutput {
@@ -456,7 +544,7 @@ impl QuadTool {
 
     fn press(&mut self, e: &PointerEvent, env: &ToolEnv) -> ToolOutput {
         self.image_per_screen = e.image_per_screen;
-        if !self.state.as_ref().is_some_and(|s| frame::valid(&s.base, env)) {
+        if !self.state.as_ref().is_some_and(|s| frame::valid(&s.base, env)) && !self.take_over(env) {
             match Frame::begin(env) {
                 Ok(f) => self.state = Some(State::new(f)),
                 Err(message) => return ToolOutput::action(Action::Message(message.into())),
@@ -534,10 +622,9 @@ impl QuadTool {
                 }
                 next
             }
-            Grab::Corner(i) => {
-                let mut next = drag.from.clone();
-                next.to[i] = add(next.to[i], d);
-                next
+            Grab::Corner(i) | Grab::Unified(Part::Perspective(i)) => {
+                let on = |name: &str| env.options.bool(name).unwrap_or(false);
+                perspective(&drag.from, i, d, on("constrain-perspective") != e.mods.shift, on("frompivot-perspective") != e.mods.ctrl)
             }
             Grab::Unified(part) => unified(&drag.from, part, drag.start, e.pos, e.mods.ctrl || e.mods.shift),
             Grab::Handle(i, relocate) => {
@@ -587,7 +674,37 @@ impl Tool for QuadTool {
         self.drag.is_some()
     }
 
+    fn activate(&mut self, env: &ToolEnv) -> ToolOutput {
+        self.image_per_screen = env.image_per_screen;
+        if !self.take_over(env) {
+            return ToolOutput::none();
+        }
+        self.state.as_ref().map_or_else(ToolOutput::none, |s| self.shown(s))
+    }
+
+    fn fields(&self) -> Vec<ToolField> {
+        let Some(s) = self.state.as_ref().filter(|_| self.kind == Kind::Shear) else { return vec![] };
+        let value = |horizontal: bool| if s.horizontal == Some(horizontal) { f64::from(s.shear) } else { 0.0 };
+        let field = |name, label, value| ToolField { name, label, value, min: -65536.0, max: 65536.0 };
+        vec![field("shear-x", "Shear X", value(true)), field("shear-y", "Shear Y", value(false))]
+    }
+
+    /// `shear_x_mag_changed` / `shear_y_mag_changed`: one direction at a time.
+    fn set_field(&mut self, name: &str, value: f64, env: &ToolEnv) -> ToolOutput {
+        let Some(s) = self.state.as_mut().filter(|s| frame::valid(&s.base, env)) else { return ToolOutput::none() };
+        set_shear(s, name == "shear-x", value as f32);
+        s.base.interpolation = interpolation(env);
+        let shown = s.clone();
+        self.shown(&shown)
+    }
+
     fn control(&mut self, action: ControlAction, reason: ControlReason, env: &ToolEnv) -> ToolOutput {
+        // With a selection the next transform tool carries on with what is pending.
+        if reason == ControlReason::ToolHandoff && self.state.as_ref().is_some_and(|s| s.base.selection) {
+            self.drag = None;
+            *self.shared.lock().unwrap() = self.state.take().and_then(|s| s.to_frame());
+            return ToolOutput::none();
+        }
         match action {
             ControlAction::Commit => self.apply(env),
             ControlAction::Halt if self.state.as_ref().is_some_and(State::changed) || reason == ControlReason::ExecutionFailed => self.discard(),
@@ -605,6 +722,10 @@ impl Tool for QuadTool {
         }
         let had = self.state.is_some();
         self.image_per_screen = env.image_per_screen;
+        if self.take_over(env) {
+            let out = self.state.as_ref().map_or_else(ToolOutput::none, |s| self.shown(s));
+            return out;
+        }
         self.state = Frame::begin(env).ok().map(State::new);
         let overlay = match &self.state {
             Some(s) => Some(s.overlay(self.kind, self.image_per_screen)),
@@ -653,7 +774,7 @@ impl Tool for QuadTool {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use gimp_engine::{LayerId, Rect};
+    use gimp_engine::LayerId;
 
     const SQUARE: [P; 4] = [(0.0, 0.0), (10.0, 0.0), (0.0, 10.0), (10.0, 10.0)];
 
@@ -669,6 +790,7 @@ mod tests {
             size: (10.0, 10.0),
             pivot: None,
             interpolation: Interpolation::Linear,
+            warp: None,
         })
     }
 
