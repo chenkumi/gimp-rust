@@ -3,10 +3,10 @@
 //! 漸層與調色盤是 GIMP 隨附的檔案(`data/gradients`、`data/palettes`,GPL-3.0-or-later),編進程式裡。
 //! 調色盤載入移植自 `app/core/gimppalette-load.c` 的 `gimp_palette_load`(.gpl)。
 //!
-//! 使用者調色盤存成 `.gpl`(`app/core/gimppalette-save.c` `gimp_palette_save`),可新增與加顏色;內建的唯讀(同 GIMP 的系統資料)。
+//! 使用者調色盤存成 `.gpl`(`app/core/gimppalette-save.c` `gimp_palette_save`),可新增、改名、刪除,顏色可新增、刪除、換色;內建的唯讀(同 GIMP 的系統資料)。
 //!
 //! 未對齊:GIMP 隨附的圖樣在另一個資料庫、這裡沒有,所以內建圖樣是程式產生的幾張基本圖;使用者資料夾只讀調色盤;
-//! 不能刪除、改名或改顏色(Gradient Editor、Palette Editor 沒做)。
+//! 沒有顏色名稱與欄數的編輯,漸層不能編輯(Gradient Editor 沒做)。
 
 use std::path::PathBuf;
 use std::sync::{Arc, RwLock};
@@ -139,17 +139,85 @@ pub fn new_palette() -> Result<String, String> {
     Ok(name)
 }
 
-/// 把顏色加到使用者調色盤的最後(`gimp_palette_add_entry`)並存檔。
-pub fn add_palette_color(name: &str, rgb: [u8; 3]) -> Result<(), String> {
+/// 改使用者調色盤的內容並存檔;內建的不能改。
+fn edit_palette(name: &str, edit: impl FnOnce(&mut Palette) -> Result<(), String>) -> Result<(), String> {
     let mut user = USER.write().unwrap();
     let Some(i) = user.list.iter().position(|p| p.name == name) else {
         return Err("This palette is read-only; create a new palette first".into());
     };
     let mut palette = (*user.list[i]).clone();
-    palette.colors.push(PaletteColor { rgb, name: "Untitled".into() });
+    edit(&mut palette)?;
     user.save(&palette)?;
     user.list[i] = Arc::new(palette);
     Ok(())
+}
+
+/// 刪掉第 `index` 個顏色(`gimp_palette_delete_entry`)。
+pub fn remove_palette_color(name: &str, index: usize) -> Result<(), String> {
+    edit_palette(name, |p| {
+        if index >= p.colors.len() {
+            return Err("No colour is selected".into());
+        }
+        p.colors.remove(index);
+        Ok(())
+    })
+}
+
+/// 換掉第 `index` 個顏色(`gimp_palette_set_entry_color`)。
+pub fn set_palette_color(name: &str, index: usize, rgb: [u8; 3]) -> Result<(), String> {
+    edit_palette(name, |p| {
+        p.colors.get_mut(index).ok_or("No colour is selected")?.rgb = rgb;
+        Ok(())
+    })
+}
+
+/// 改名(檔案跟著改)。名稱不能是空的、不能和別的調色盤重複、不能含檔名不允許的字元。
+pub fn rename_palette(name: &str, new: &str) -> Result<(), String> {
+    let new = new.trim();
+    if new == name {
+        return Ok(());
+    }
+    if new.is_empty() || new.starts_with('.') || new.chars().any(|c| c.is_control() || "\\/:*?\"<>|".contains(c)) {
+        return Err("This is not a valid palette name".into());
+    }
+    // 檔名不分大小寫(Windows)。
+    if palettes().iter().any(|p| p.name != name && p.name.eq_ignore_ascii_case(new)) {
+        return Err("A palette with this name already exists".into());
+    }
+    let mut user = USER.write().unwrap();
+    let Some(i) = user.list.iter().position(|p| p.name == name) else {
+        return Err("This palette is read-only".into());
+    };
+    let mut palette = (*user.list[i]).clone();
+    palette.name = new.to_owned();
+    if let Some(dir) = &user.dir {
+        // 先搬檔案(只改大小寫時不能「寫新的再刪舊的」),再寫入新名稱。
+        std::fs::rename(dir.join(format!("{name}.gpl")), dir.join(format!("{new}.gpl"))).map_err(|e| format!("Cannot rename the palette: {e}"))?;
+    }
+    user.save(&palette)?;
+    user.list[i] = Arc::new(palette);
+    Ok(())
+}
+
+/// 刪除使用者調色盤與它的檔案(`gimp_data_delete_from_disk`)。
+pub fn delete_palette(name: &str) -> Result<(), String> {
+    let mut user = USER.write().unwrap();
+    let Some(i) = user.list.iter().position(|p| p.name == name) else {
+        return Err("This palette is read-only".into());
+    };
+    if let Some(dir) = &user.dir {
+        std::fs::remove_file(dir.join(format!("{name}.gpl"))).map_err(|e| format!("Cannot delete the palette: {e}"))?;
+    }
+    user.list.remove(i);
+    Ok(())
+}
+
+/// 把顏色加到使用者調色盤的最後(`gimp_palette_add_entry`)並存檔。
+pub fn add_palette_color(name: &str, rgb: [u8; 3]) -> Result<(), String> {
+    edit_palette(name, |p| {
+        p.colors.push(PaletteColor { rgb, name: "Untitled".into() });
+        Ok(())
+    })
 }
 
 /// C 的 `atoi`:前導空白、可有正負號、取開頭的數字,沒有就是 0。

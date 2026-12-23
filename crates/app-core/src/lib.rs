@@ -286,6 +286,8 @@ pub struct Model {
     pub palette: String,
     /// Bumped when a user palette changes.
     pub palette_serial: u64,
+    /// The selected colour of the palette.
+    pub palette_color: Option<usize>,
     pub pattern: String,
     pub font: String,
     /// Bumped when the system font list has been read.
@@ -531,6 +533,13 @@ pub enum Intent {
     SelectPalette(String),
     /// A new, empty user palette, selected.
     NewPalette,
+    /// The colour of the palette the next Remove / Replace acts on (the pressed swatch).
+    SelectPaletteColor(usize),
+    RemovePaletteColor,
+    /// Replace the selected colour with the foreground colour.
+    ReplacePaletteColor,
+    RenamePalette(String),
+    DeletePalette,
     /// Append the foreground colour to the selected palette (user palettes only).
     AddForegroundToPalette,
     SelectPattern(String),
@@ -656,6 +665,11 @@ impl Intent {
             Intent::SelectPalette(_) => "select-palette",
             Intent::NewPalette => "new-palette",
             Intent::AddForegroundToPalette => "add-to-palette",
+            Intent::SelectPaletteColor(_) => "select-palette-color",
+            Intent::RemovePaletteColor => "remove-palette-color",
+            Intent::ReplacePaletteColor => "replace-palette-color",
+            Intent::RenamePalette(_) => "rename-palette",
+            Intent::DeletePalette => "delete-palette",
             Intent::SelectPattern(_) => "select-pattern",
             Intent::SelectFont(_) => "select-font",
             Intent::SetLayerText(_) => "set-layer-text",
@@ -1177,6 +1191,7 @@ impl Session {
             gradient: m.gradient.clone(),
             palette: m.palette.clone(),
             palette_serial: m.palette_serial,
+            palette_color: m.palette_color,
             pattern: m.pattern.clone(),
             font: m.font.clone(),
             fonts_serial: m.fonts_serial,
@@ -1390,8 +1405,12 @@ impl Session {
         self.restyle_text_with(true);
     }
 
+    fn edit_palette_target(&self) -> (String, Option<usize>) {
+        let m = self.0.model.lock().unwrap();
+        (m.palette.clone(), m.palette_color)
+    }
+
     fn add_to_palette(&self, c: gimp_engine::Rgba) {
-        let byte = |v: f32| (v.clamp(0.0, 1.0) * 255.0).round() as u8;
         let name = self.0.model.lock().unwrap().palette.clone();
         let result = resources::add_palette_color(&name, [byte(c.r), byte(c.g), byte(c.b)]);
         self.edit_model(|m| match result {
@@ -2582,11 +2601,49 @@ impl Session {
             }
             Intent::SelectPalette(name) => {
                 if resources::palette(&name).is_some() {
-                    self.edit_model(|m| m.palette = name);
+                    self.edit_model(|m| (m.palette, m.palette_color) = (name, None));
                 }
             }
+            Intent::SelectPaletteColor(i) => self.edit_model(|m| m.palette_color = Some(i)),
+            Intent::RemovePaletteColor | Intent::ReplacePaletteColor => {
+                let (name, selected) = self.edit_palette_target();
+                let result = match selected {
+                    None => Err("No colour is selected".to_owned()),
+                    Some(i) if matches!(intent, Intent::RemovePaletteColor) => resources::remove_palette_color(&name, i),
+                    Some(i) => {
+                        let c = self.host().foreground();
+                        resources::set_palette_color(&name, i, [byte(c.r), byte(c.g), byte(c.b)])
+                    }
+                };
+                let removed = matches!(intent, Intent::RemovePaletteColor);
+                self.edit_model(|m| match result {
+                    Ok(()) => {
+                        m.palette_serial += 1;
+                        if removed {
+                            m.palette_color = None;
+                        }
+                    }
+                    Err(e) => m.message = Some(e),
+                });
+            }
+            Intent::RenamePalette(new) => {
+                let (name, _) = self.edit_palette_target();
+                let result = resources::rename_palette(&name, &new);
+                self.edit_model(|m| match result {
+                    Ok(()) => (m.palette, m.palette_serial) = (new.trim().to_owned(), m.palette_serial + 1),
+                    Err(e) => m.message = Some(e),
+                });
+            }
+            Intent::DeletePalette => {
+                let (name, _) = self.edit_palette_target();
+                let result = resources::delete_palette(&name);
+                self.edit_model(|m| match result {
+                    Ok(()) => (m.palette, m.palette_color, m.palette_serial) = (resources::DEFAULT_PALETTE.into(), None, m.palette_serial + 1),
+                    Err(e) => m.message = Some(e),
+                });
+            }
             Intent::NewPalette => match resources::new_palette() {
-                Ok(name) => self.edit_model(|m| m.palette = name),
+                Ok(name) => self.edit_model(|m| (m.palette, m.palette_color) = (name, None)),
                 Err(e) => self.edit_model(|m| m.message = Some(e)),
             },
             Intent::AddForegroundToPalette => {
@@ -3207,4 +3264,9 @@ impl Scenario {
         self.pan = (v.pan_x, v.pan_y);
         v
     }
+}
+
+/// 0..1 的色彩分量 → 8 位元。
+fn byte(v: f32) -> u8 {
+    (|v: f32| (v.clamp(0.0, 1.0) * 255.0).round() as u8)(v)
 }

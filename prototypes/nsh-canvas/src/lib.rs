@@ -3676,6 +3676,13 @@ fn gradients_section() -> impl IntoElement {
     ))
 }
 
+/// The palette whose Delete button was pressed once.
+#[derive(Clone, Default, PartialEq)]
+struct PaletteDelete(String);
+/// What the palette name field holds until Rename is pressed.
+#[derive(Clone, Default, PartialEq)]
+struct PaletteName(String);
+
 /// Palettes: pick a palette, press a colour to make it the foreground (with Ctrl, the background).
 fn palettes_section() -> impl IntoElement {
     let entries = || {
@@ -3698,10 +3705,11 @@ fn palettes_section() -> impl IntoElement {
         view().w(px(20.0)).h(px(20.0)).bg(move || {
             let [r, g, b] = item.get().1;
             rgb(u32::from_be_bytes([0, r, g, b]))
-        }).on_touch(move |e: &nsh_core::TouchEvent| {
+        }).border_1().border_color(move || rgb(if model().palette_color == Some(item.get().0) { TEXT() } else { BORDER() })).on_touch(move |e: &nsh_core::TouchEvent| {
             if e.phase != nsh_core::TouchPhase::Start {
                 return;
             }
+            dispatch(Intent::SelectPaletteColor(item.get_untracked().0));
             let [r, g, b] = item.get_untracked().1;
             let a = |v: f32| v / 255.0;
             session().set_color(e.modifiers.ctrl, gimp_engine::Rgba { r: a(r as f32), g: a(g as f32), b: a(b as f32), a: if e.modifiers.ctrl { model().background_alpha } else { model().foreground_alpha } });
@@ -3727,7 +3735,49 @@ fn palettes_section() -> impl IntoElement {
                     .flex_wrap()
                     .gap(px(GAP))
                     .child(chip(|| "New".into(), || false, || dispatch(Intent::NewPalette)))
-                    .child(chip(|| "Add color".into(), || false, || dispatch(Intent::AddForegroundToPalette))),
+                    .child(chip(|| "Add color".into(), || false, || dispatch(Intent::AddForegroundToPalette)))
+                    .child(chip(|| "Replace color".into(), || false, || dispatch(Intent::ReplacePaletteColor)))
+                    .child(chip(|| "Remove color".into(), || false, || dispatch(Intent::RemovePaletteColor)))
+                    // Deleting removes the file, so it takes a second press.
+                    .child(chip(
+                        || if global::<PaletteDelete>().get().0 == model().palette { "Confirm delete".into() } else { "Delete".into() },
+                        || false,
+                        || {
+                            let name = model().palette;
+                            if global::<PaletteDelete>().get().0 == name {
+                                global::<PaletteDelete>().set(PaletteDelete::default());
+                                dispatch(Intent::DeletePalette);
+                            } else {
+                                global::<PaletteDelete>().set(PaletteDelete(name));
+                            }
+                        },
+                    )),
+            ).child(
+                view()
+                    .flex_row()
+                    .items_center()
+                    .gap(px(GAP))
+                    .child(
+                        nsh_core::element::input()
+                            .label("Palette name")
+                            .value(|| model().palette)
+                            .on_change(|t: &str| global::<PaletteName>().set(PaletteName(t.to_owned())))
+                            .flex_1()
+                            .h(px(FIELD_H))
+                            .px_2()
+                            .rounded(px(RADIUS))
+                            .bg(rgb(BTN()))
+                            .border_1()
+                            .border_color(rgb(BORDER()))
+                            .text_color(rgb(TEXT())),
+                    )
+                    .child(chip(|| "Rename".into(), || false, || {
+                        let PaletteName(name) = global::<PaletteName>().get();
+                        if !name.is_empty() {
+                            dispatch(Intent::RenamePalette(name));
+                            global::<PaletteName>().set(PaletteName::default());
+                        }
+                    })),
             ).child(view().flex_row().flex_wrap().gap(px(SWATCH_GAP)).child(each(colors, |c: &(usize, [u8; 3])| c.0, swatch)))
         },
     ))

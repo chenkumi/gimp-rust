@@ -166,3 +166,20 @@ fn user_palettes_are_saved_as_gpl_and_built_in_ones_are_read_only() {
     assert_eq!(resources::palette(&name).unwrap().colors[0].rgb, [1, 22, 255]);
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+#[test]
+fn user_palettes_can_be_edited_renamed_and_deleted() {
+    // 使用者調色盤是整個程式共用的,所以只用自己建立的那一個,不換資料夾。
+    let name = resources::new_palette().unwrap();
+    resources::add_palette_color(&name, [1, 2, 3]).unwrap();
+    resources::add_palette_color(&name, [4, 5, 6]).unwrap();
+    resources::set_palette_color(&name, 1, [7, 8, 9]).unwrap();
+    resources::remove_palette_color(&name, 0).unwrap();
+    assert!(resources::remove_palette_color(&name, 5).is_err());
+    assert!(resources::rename_palette(&name, "a/b").is_err());
+    resources::rename_palette(&name, "Renamed by test").unwrap();
+    assert_eq!(resources::palette("Renamed by test").unwrap().colors.iter().map(|c| c.rgb).collect::<Vec<_>>(), vec![[7, 8, 9]]);
+    resources::delete_palette("Renamed by test").unwrap();
+    assert!(resources::palette("Renamed by test").is_none());
+    assert!(resources::delete_palette(resources::DEFAULT_PALETTE).is_err(), "built-in palettes are read-only");
+}
