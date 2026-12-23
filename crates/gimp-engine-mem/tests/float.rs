@@ -411,3 +411,31 @@ fn filling_a_channel_works_in_a_32_bit_float_document() {
     e.execute(Command::Select { doc, op: SelectionOp::Replace, shape: SelectionShape::FromChannel(channel) }).unwrap();
     assert_eq!(e.document(doc).unwrap().selection_bounds, Some(Rect::new(0, 0, 150, 20)), "the fill went into the channel");
 }
+
+#[test]
+fn integer_32_and_double_documents_survive_xcf() {
+    use gimp_engine::{AlphaMode, ColorModel, Precision};
+    for (precision, color_space, code) in [
+        (Precision::U32, ColorSpace::LINEAR_SRGB, 300),
+        (Precision::U32, ColorSpace::SRGB, 350),
+        (Precision::F64, ColorSpace::LINEAR_SRGB, 700),
+        (Precision::F64, ColorSpace::SRGB, 750),
+    ] {
+        let format = PixelFormat::new(ColorModel::Rgb, precision, AlphaMode::Straight);
+        let e = MemEngine::new();
+        let doc = new_doc_as(&e, format, color_space, BlendSpace::Linear, Rgba { r: 0.5, g: 0.25, b: 0.75, a: 1.0 }).unwrap();
+        let path = tmp(&format!("p{code}.xcf"));
+        e.execute(Command::SaveDocument { doc, path: path.clone() }).unwrap();
+        let bytes = std::fs::read(&path).unwrap();
+        assert_eq!(u32::from_be_bytes(bytes[26..30].try_into().unwrap()), code);
+        let e2 = MemEngine::new();
+        let d2 = e2.execute(Command::OpenDocument { path }).unwrap().created_docs[0];
+        assert_eq!(e2.document(d2).unwrap().format, format);
+        let (a, b) = (e.flatten(doc).unwrap(), e2.flatten(d2).unwrap());
+        for px in [0, 299] {
+            for c in 0..4 {
+                assert!((f32_at(&a.data, px, c) - f32_at(&b.data, px, c)).abs() < 1e-6, "{code}: channel {c}");
+            }
+        }
+    }
+}

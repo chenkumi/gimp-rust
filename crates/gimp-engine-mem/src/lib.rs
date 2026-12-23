@@ -788,11 +788,11 @@ impl Inner {
                         return Err(EngineError::NotAllowed("16-bit images only support linear-light blending".into()))
                     }
                     // 浮點:線性光合成;傳遞函數可線性或 sRGB(`State::float_storage_is_encoded`)。
-                    gimp_engine::Precision::F16 | gimp_engine::Precision::F32 if blend_space == gimp_engine::BlendSpace::Linear => {}
-                    gimp_engine::Precision::F16 | gimp_engine::Precision::F32 => {
-                        return Err(EngineError::NotAllowed("floating point images need linear-light blending".into()))
+                    _ if format.is_float() && blend_space == gimp_engine::BlendSpace::Linear => {}
+                    _ if format.is_float() => {
+                        return Err(EngineError::NotAllowed("32-bit and floating point images need linear-light blending".into()))
                     }
-                    _ => return Err(EngineError::NotAllowed("only 8-bit, 16-bit integer and 16/32-bit floating point images are implemented".into())),
+                    _ => return Err(EngineError::NotAllowed("this precision is not implemented".into())),
                 }
                 // 儲存的傳遞函數:sRGB(非線性)或線性;線性儲存只配線性光合成。
                 match color_space.transfer {
@@ -1233,7 +1233,7 @@ pub(crate) fn merged_linear(st: &State, area: Rect) -> Vec<[f32; 4]> {
                     linear::to_rgba16(linear::Light::Srgb, &mut px, &c.snapshot.expect("a snapshot was asked for"));
                     Box::new(move |i| linear(std::array::from_fn(|k| u16::from_le_bytes([px[i * 8 + k * 2], px[i * 8 + k * 2 + 1]]) as f32 / 65535.0)))
                 }
-                gimp_engine::Precision::F16 | gimp_engine::Precision::F32 => {
+                _ if st.format.is_float() => {
                     let c = fcomp::compose_tile(st, tx, ty, None, Some(end));
                     let px = fcomp::unpremultiply(&c.snapshot.expect("a snapshot was asked for"));
                     Box::new(move |i| std::array::from_fn(|k| f32::from_le_bytes(px[i * 16 + k * 4..i * 16 + k * 4 + 4].try_into().expect("4 bytes"))))
@@ -1279,7 +1279,7 @@ pub(crate) fn flatten(st: &State) -> PixelBuffer {
     if st.format.precision == gimp_engine::Precision::U16 {
         return flatten16(st);
     }
-    if matches!(st.format.precision, gimp_engine::Precision::F16 | gimp_engine::Precision::F32) {
+    if st.format.is_float() {
         return flatten_f32(st);
     }
     let (w, h) = (st.size.w, st.size.h);

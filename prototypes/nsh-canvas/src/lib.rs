@@ -475,13 +475,15 @@ struct NewDraft {
     confirm: bool,
 }
 
-/// New Image 的精度(GIMP 的 Precision 欄位,不含 U32 與半精度浮點)。
+/// New Image 的精度(GIMP 的 Precision 欄位)。
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Depth {
     U8,
     U16,
     F16,
     F32,
+    U32,
+    F64,
 }
 
 impl Depth {
@@ -491,6 +493,8 @@ impl Depth {
             Depth::U16 => "16-bit integer",
             Depth::F16 => "16-bit floating point",
             Depth::F32 => "32-bit floating point",
+            Depth::U32 => "32-bit integer",
+            Depth::F64 => "64-bit floating point",
         }
     }
 }
@@ -507,6 +511,10 @@ impl NewDraft {
             (false, Depth::F16) => F::new(gimp_engine::ColorModel::Rgb, gimp_engine::Precision::F16, gimp_engine::AlphaMode::Straight),
             (true, Depth::F16) => F::new(gimp_engine::ColorModel::Gray, gimp_engine::Precision::F16, gimp_engine::AlphaMode::Straight),
             (false, Depth::F32) => F::RGBA_F32,
+            (false, Depth::U32) => F::new(gimp_engine::ColorModel::Rgb, gimp_engine::Precision::U32, gimp_engine::AlphaMode::Straight),
+            (true, Depth::U32) => F::new(gimp_engine::ColorModel::Gray, gimp_engine::Precision::U32, gimp_engine::AlphaMode::Straight),
+            (false, Depth::F64) => F::new(gimp_engine::ColorModel::Rgb, gimp_engine::Precision::F64, gimp_engine::AlphaMode::Straight),
+            (true, Depth::F64) => F::new(gimp_engine::ColorModel::Gray, gimp_engine::Precision::F64, gimp_engine::AlphaMode::Straight),
             (true, Depth::F32) => F::new(gimp_engine::ColorModel::Gray, gimp_engine::Precision::F32, gimp_engine::AlphaMode::Straight),
         }
     }
@@ -522,7 +530,7 @@ impl NewDraft {
         match self.depth {
             Depth::U8 => 4,
             Depth::U16 => 8,
-            Depth::F16 | Depth::F32 => 16,
+            Depth::F16 | Depth::F32 | Depth::U32 | Depth::F64 => 16,
         }
     }
 }
@@ -4938,6 +4946,8 @@ fn name_given() {
                     P::U16 => 1,
                     P::F16 => 2,
                     P::F32 => 3,
+                    P::U32 => 4,
+                    P::F64 => 5,
                     _ => 0,
                 },
                 linear: color_space == gimp_engine::ColorSpace::LINEAR_SRGB,
@@ -6000,10 +6010,10 @@ fn new_dialog() -> impl IntoElement {
                 let res_unit = native_select("Resolution unit", select_trigger(96.0, || res_unit_name(draft().res_unit)), res_units);
                 let spaces = [("RGB color", false), ("Grayscale", true)].map(|(name, gray)| entry(name, move || edit_new(|d| (d.gray, d.profile) = (gray, None)))).into();
                 let space = native_select("Color space", select_trigger(FILL_W, || if draft().gray { "Grayscale" } else { "RGB color" }.to_owned()), spaces);
-                let depths = [Depth::U8, Depth::U16, Depth::F16, Depth::F32].map(|depth| entry(depth.name(), move || edit_new(|d| {
+                let depths = [Depth::U8, Depth::U16, Depth::U32, Depth::F16, Depth::F32, Depth::F64].map(|depth| entry(depth.name(), move || edit_new(|d| {
                     d.depth = depth;
                     // GIMP: floating point images default to linear light (the gamma can still be changed).
-                    d.linear = d.linear || matches!(depth, Depth::F16 | Depth::F32);
+                    d.linear = d.linear || matches!(depth, Depth::F16 | Depth::F32 | Depth::F64);
                 }))).into();
                 let depth = native_select("Precision", select_trigger(FILL_W, || draft().depth.name().to_owned()), depths);
                 let gammas = [("Perceptual (sRGB)", false), ("Linear light", true)].map(|(name, linear)| entry(name, move || edit_new(|d| d.linear = linear))).into();
@@ -6199,7 +6209,7 @@ fn template_picker() -> impl IntoElement {
                         let mut d = global::<NewDraft>().get();
                         (d.w, d.h, d.unit, d.xres, d.yres, d.linked) = (t.width as f64, t.height as f64, t.unit, t.xres, t.yres, t.xres == t.yres);
                         (d.gray, d.linear) = (t.gray, t.linear);
-                        d.depth = [Depth::U8, Depth::U16, Depth::F16, Depth::F32][t.depth.min(3) as usize];
+                        d.depth = [Depth::U8, Depth::U16, Depth::F16, Depth::F32, Depth::U32, Depth::F64][t.depth.min(5) as usize];
                         d.template = None;
                         d.confirm = false;
                         global::<NewDraft>().set(d);

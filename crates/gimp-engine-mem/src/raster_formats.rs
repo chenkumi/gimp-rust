@@ -127,7 +127,7 @@ fn flattened_rgba8(input: &SaveInput<'_>) -> Result<(u32, u32, Vec<u8>)> {
     let data = match p.format.precision {
         Precision::U8 => p.data,
         Precision::U16 => p.data.chunks_exact(2).map(|b| ((u16::from_le_bytes([b[0], b[1]]) as u32 * 255 + 32767) / 65535) as u8).collect(),
-        Precision::F16 | Precision::F32 => p
+        Precision::F16 | Precision::F32 | Precision::U32 | Precision::F64 => p
             .data
             .chunks_exact(16)
             .flat_map(|px| {

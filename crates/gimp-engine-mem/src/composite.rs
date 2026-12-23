@@ -551,7 +551,7 @@ pub(crate) fn compose_tile(
     start: Option<(usize, &[u8])>,
     snapshot_at: Option<usize>,
 ) -> Composed {
-    if matches!(st.format.precision, gimp_engine::Precision::F16 | gimp_engine::Precision::F32) {
+    if st.format.is_float() {
         return crate::fcomp::compose_tile(st, tx, ty, start, snapshot_at);
     }
     let (x0, y0) = ((tx * DISPLAY_TILE) as i32, (ty * DISPLAY_TILE) as i32);

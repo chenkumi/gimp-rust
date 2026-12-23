@@ -107,7 +107,7 @@ pub(crate) fn convert(work: &mut Work, profile: Option<Vec<u8>>, intent: Renderi
     };
     let (src_p, dst_p) = (open(&work.state.icc_profile)?, open(&dest)?);
     let deep = precision == Precision::U16;
-    let float = matches!(precision, Precision::F16 | Precision::F32);
+    let float = !matches!(precision, Precision::U8 | Precision::U16);
     // 16 位元不用 Little CMS 的最佳化(定點數矩陣):它對很寬的色域會差約 1%,抵消了 16 位元的意義;代價是較慢。
     let flags = Flags::COPY_ALPHA | Flags::NO_CACHE | if deep { Flags::NO_OPTIMIZE } else { Flags::default() } | if bpc { Flags::BLACKPOINT_COMPENSATION } else { Flags::default() };
     let intent = lcms_intent(intent);

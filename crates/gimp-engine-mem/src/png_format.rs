@@ -112,7 +112,7 @@ impl FileFormat for PngFormat {
     fn save(&self, input: &SaveInput<'_>, sink: &mut dyn Write, _options: &Args) -> Result<()> {
         let mut pixels = (input.read_layer)(None)?;
         // 浮點文件(線性、非預乘 f32)匯出成 sRGB 編碼的 16 位元;超出 0..1 的值截斷。
-        if matches!(pixels.format.precision, gimp_engine::Precision::F16 | gimp_engine::Precision::F32) {
+        if pixels.format.is_float() {
             let f = |p: &[u8], c: usize| f32::from_le_bytes([p[c * 4], p[c * 4 + 1], p[c * 4 + 2], p[c * 4 + 3]]);
             pixels.data = pixels
                 .data

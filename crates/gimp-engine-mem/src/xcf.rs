@@ -372,6 +372,8 @@ fn mask_bytes(data: &[u8], precision: gimp_engine::Precision) -> (Vec<u8>, u32) 
         Precision::U16 => (data.iter().flat_map(|&v| (v as u16 * 257).to_be_bytes()).collect(), 2),
         Precision::F16 => (data.iter().flat_map(|&v| crate::fcomp::f32_to_half(v as f32 / 255.0).to_be_bytes()).collect(), 2),
         Precision::F32 => (data.iter().flat_map(|&v| (v as f32 / 255.0).to_be_bytes()).collect(), 4),
+        Precision::U32 => (data.iter().flat_map(|&v| (v as u32 * 0x0101_0101).to_be_bytes()).collect(), 4),
+        Precision::F64 => (data.iter().flat_map(|&v| (v as f64 / 255.0).to_be_bytes()).collect(), 8),
         _ => (data.to_vec(), 1),
     }
 }
@@ -395,11 +397,7 @@ fn walk<'a>(layers: &'a [gimp_engine::LayerInfo], path: &mut Vec<u32>, out: &mut
 
 fn write_layer(o: &mut Out, l: &gimp_engine::LayerInfo, rgba: &PixelBuffer, mask: Option<(Vec<u8>, u32)>, active: bool, place: &Place, perceptual: bool, gray: bool, precision: gimp_engine::Precision) -> Result<()> {
     let (w, h) = (l.size.w, l.size.h);
-    let sample = match precision {
-        gimp_engine::Precision::F32 => 4,
-        gimp_engine::Precision::F16 | gimp_engine::Precision::U16 => 2,
-        _ => 1,
-    };
+    let sample = sample_bytes(precision);
     let stored = 4 * sample;
     if rgba.size != l.size || rgba.data.len() != (w * h) as usize * stored {
         return Err(err("a layer's pixels do not match its size"));
@@ -762,7 +760,7 @@ impl FileFormat for XcfFormat {
 
     fn save(&self, input: &SaveInput<'_>, sink: &mut dyn Write, _options: &Args) -> Result<()> {
         let info = input.info;
-        if !matches!(info.format.precision, gimp_engine::Precision::U8 | gimp_engine::Precision::U16 | gimp_engine::Precision::F16 | gimp_engine::Precision::F32) {
+        if !(info.format.is_float() || matches!(info.format.precision, gimp_engine::Precision::U8 | gimp_engine::Precision::U16)) {
             return Err(err("this precision cannot be saved as XCF"));
         }
         let mut o = Out { b: Vec::new() };
@@ -778,6 +776,10 @@ impl FileFormat for XcfFormat {
             (gimp_engine::Precision::F16, false) => 550, // GIMP_PRECISION_HALF_NON_LINEAR
             (gimp_engine::Precision::F32, true) => 600, // GIMP_PRECISION_FLOAT_LINEAR
             (gimp_engine::Precision::F32, false) => 650, // GIMP_PRECISION_FLOAT_NON_LINEAR
+            (gimp_engine::Precision::U32, true) => 300, // GIMP_PRECISION_U32_LINEAR
+            (gimp_engine::Precision::U32, false) => 350, // GIMP_PRECISION_U32_NON_LINEAR
+            (gimp_engine::Precision::F64, true) => 700, // GIMP_PRECISION_DOUBLE_LINEAR
+            (gimp_engine::Precision::F64, false) => 750, // GIMP_PRECISION_DOUBLE_NON_LINEAR
             (gimp_engine::Precision::U16, false) => 250,
             (gimp_engine::Precision::U16, true) => 200,
             (_, false) => 150,
@@ -885,11 +887,7 @@ impl FileFormat for XcfFormat {
             // 空的群組沒有像素:寫一個 1×1 的透明緩衝(讀回來時群組的像素不看)。
             let sized;
             let l = if place.group && l.size.w == 0 {
-                let sample = match info.format.precision {
-                    gimp_engine::Precision::F32 => 4,
-                    gimp_engine::Precision::F16 | gimp_engine::Precision::U16 => 2,
-                    _ => 1,
-                };
+                let sample = sample_bytes(info.format.precision);
                 pixels = PixelBuffer { size: Size { w: 1, h: 1 }, format: pixels.format, data: vec![0; 4 * sample] };
                 sized = gimp_engine::LayerInfo { size: Size { w: 1, h: 1 }, ..(*l).clone() };
                 &sized
@@ -903,6 +901,14 @@ impl FileFormat for XcfFormat {
             // 半精度文件在記憶體裡是 f32(已量化到半精度可表示的值),寫檔時換成 2 位元組。
             if info.format.precision == gimp_engine::Precision::F16 {
                 pixels.data = pixels.data.chunks_exact(4).flat_map(|b| crate::fcomp::f32_to_half(f32::from_le_bytes([b[0], b[1], b[2], b[3]])).to_le_bytes()).collect();
+            }
+            // 32 位元整數與 64 位元浮點也是在寫檔時換成檔案的型別;整數截在 0..1。
+            let value = |b: &[u8]| f32::from_le_bytes([b[0], b[1], b[2], b[3]]) as f64;
+            if info.format.precision == gimp_engine::Precision::U32 {
+                pixels.data = pixels.data.chunks_exact(4).flat_map(|b| ((value(b).clamp(0.0, 1.0) * u32::MAX as f64).round() as u32).to_le_bytes()).collect();
+            }
+            if info.format.precision == gimp_engine::Precision::F64 {
+                pixels.data = pixels.data.chunks_exact(4).flat_map(|b| value(b).to_le_bytes()).collect();
             }
             let mask = if l.has_mask { (input.read_mask)(l.id)?.map(|m| mask_bytes(&m.data, info.format.precision)) } else { None };
             write_layer(&mut o, l, &pixels, mask, info.active_layer == Some(l.id), place, perceptual, info.format.is_gray(), info.format.precision)?;
@@ -981,24 +987,67 @@ impl<'a> In<'a> {
 
 /// `GIMP_PRECISION_*`(整數的 8 與 16 位元;浮點與 32 位元整數還不支援)。回傳 `(是否線性, 是否 16 位元)`。
 /// 感知(175、275)沿用非線性的做法:像素值本來就是編碼值。
-/// 精度編號 → (線性, 16 位元整數, 浮點, 半精度)。
-fn precision(version: u32, p: u32) -> Result<(bool, bool, bool, bool)> {
+/// 一個分量在檔案裡的位元組數。
+fn sample_bytes(precision: gimp_engine::Precision) -> usize {
+    use gimp_engine::Precision::{F16, F32, F64, U16, U32};
+    match precision {
+        U16 | F16 => 2,
+        F32 | U32 => 4,
+        F64 => 8,
+        _ => 1,
+    }
+}
+
+impl Header {
+    fn sample(&self) -> usize {
+        match self.wide {
+            Some(p) => sample_bytes(p),
+            None if self.deep => 2,
+            None => 1,
+        }
+    }
+
+    /// 以 f32 儲存的精度的一個分量(版本 12 以上是大端)。
+    fn value(&self, b: &[u8]) -> f32 {
+        use gimp_engine::Precision::{F16, F64, U32};
+        let mut big = [0u8; 8];
+        for (i, &v) in b.iter().enumerate() {
+            let at = if self.version >= 12 { i } else { b.len() - 1 - i };
+            big[8 - b.len() + at] = v;
+        }
+        let bits = u64::from_be_bytes(big);
+        match self.wide {
+            Some(F16) => crate::fcomp::half_to_f32(bits as u16),
+            Some(F64) => f64::from_bits(bits) as f32,
+            Some(U32) => (bits as u32 as f64 / u32::MAX as f64) as f32,
+            _ => f32::from_bits(bits as u32),
+        }
+    }
+}
+
+/// 精度編號 → (線性, 16 位元整數, 以 f32 儲存的精度)。
+fn precision(version: u32, p: u32) -> Result<(bool, bool, Option<gimp_engine::Precision>)> {
+    use gimp_engine::Precision::{F16, F32, F64, U32};
     let linear = match (version, p) {
-        (0..=3, _) => (false, false, false, false),
-        (4, 0) => (false, false, false, false),
-        (4, 1) => (false, true, false, false),
-        (5 | 6, 100) | (7.., 100) => (true, false, false, false),
-        (5 | 6, 150) | (7.., 150) => (false, false, false, false),
-        (7.., 175) => (false, false, false, false),
-        (5 | 6, 200) | (7.., 200) => (true, true, false, false),
-        (5 | 6, 250) | (7.., 250) => (false, true, false, false),
-        (7.., 275) => (false, true, false, false),
-        (7.., 500) => (true, false, true, true),
+        (0..=3, _) => (false, false, None),
+        (4, 0) => (false, false, None),
+        (4, 1) => (false, true, None),
+        (5 | 6, 100) | (7.., 100) => (true, false, None),
+        (5 | 6, 150) | (7.., 150) => (false, false, None),
+        (7.., 175) => (false, false, None),
+        (5 | 6, 200) | (7.., 200) => (true, true, None),
+        (5 | 6, 250) | (7.., 250) => (false, true, None),
+        (7.., 275) => (false, true, None),
+        (7.., 300) => (true, false, Some(U32)),
+        (7.., 350 | 375) => (false, false, Some(U32)),
+        (7.., 500) => (true, false, Some(F16)),
         // 浮點的非線性(550、650)與感知(575、675)都是 sRGB 編碼值,同整數的 150 / 175 的做法。
-        (7.., 550 | 575) => (false, false, true, true),
-        (7.., 600) => (true, false, true, false),
-        (7.., 650 | 675) => (false, false, true, false),
-        _ => return Err(err(format!("unsupported precision {p}: only 8-bit, 16-bit integer and 16/32-bit floating point images can be opened"))),
+        (7.., 550 | 575) => (false, false, Some(F16)),
+        (7.., 600) => (true, false, Some(F32)),
+        (7.., 650 | 675) => (false, false, Some(F32)),
+        (7.., 700) => (true, false, Some(F64)),
+        (7.., 750 | 775) => (false, false, Some(F64)),
+        _ => return Err(err(format!("unsupported precision {p}"))),
     };
     Ok(linear)
 }
@@ -1064,7 +1113,8 @@ struct Header {
     /// 16 位元整數(`version >= 12` 時每個分量是大端,更早的版本是主機位元組序)。
     deep: bool,
     float: bool,
-    half: bool,
+    /// 以 f32 儲存的精度(`float` 成立時)。
+    wide: Option<gimp_engine::Precision>,
 }
 
 struct ImageProps {
@@ -1101,12 +1151,13 @@ fn load(bytes: &[u8]) -> Result<LoadedImage> {
     if base > 2 {
         return Err(err("invalid image type"));
     }
-    let (linear, deep, float, half) = if version >= 4 { precision(version, r.u32()?)? } else { (false, false, false, false) };
+    let (linear, deep, wide) = if version >= 4 { precision(version, r.u32()?)? } else { (false, false, None) };
+    let float = wide.is_some();
     // 不合法的尺寸要報錯:悄悄換成 1×1 會讓之後的存檔把原檔覆寫成空畫布。
     if width == 0 || height == 0 || width > MAX_SIDE || height > MAX_SIDE {
         return Err(err(format!("invalid image size {width}x{height}")));
     }
-    let head = Header { version, width, height, base, linear, deep, float, half };
+    let head = Header { version, width, height, base, linear, deep, float, wide };
     if base == 2 {
         return Err(err("indexed images cannot be opened yet"));
     }
@@ -1188,7 +1239,7 @@ fn load(bytes: &[u8]) -> Result<LoadedImage> {
     if head.linear && perceptual {
         return Err(err("linear-light images with perceptual blending cannot be opened"));
     }
-    let float_precision = if head.half { gimp_engine::Precision::F16 } else { gimp_engine::Precision::F32 };
+    let float_precision = head.wide.unwrap_or(gimp_engine::Precision::F32);
     let format = match (head.base == 1, head.deep, head.float) {
         (false, _, true) => PixelFormat::new(gimp_engine::ColorModel::Rgb, float_precision, gimp_engine::AlphaMode::Straight),
         (true, _, true) => PixelFormat::new(gimp_engine::ColorModel::Gray, float_precision, gimp_engine::AlphaMode::Straight),
@@ -1436,7 +1487,7 @@ fn read_layer(r: &mut In, head: &Header, compression: u8, dpi_y: f32) -> Result<
         2 => 1,
         _ => 2,
     };
-    let sample = if head.half { 2 } else if head.float { 4 } else if head.deep { 2 } else { 1 };
+    let sample = head.sample();
     if bpp != channels * sample {
         return Err(err(format!("a layer has {bpp} bytes per pixel but its type needs {}", channels * sample)));
     }
@@ -1500,14 +1551,7 @@ fn read_layer(r: &mut In, head: &Header, compression: u8, dpi_y: f32) -> Result<
                 let d = (((ty as usize + y) * w as usize) + tx as usize + x) * out_bpp;
                 let px = &tile[s..s + bpp];
                 if head.float {
-                    let v = |c: usize| {
-                        if head.half {
-                            let b = [px[c * 2], px[c * 2 + 1]];
-                            return crate::fcomp::half_to_f32(if head.version >= 12 { u16::from_be_bytes(b) } else { u16::from_le_bytes(b) });
-                        }
-                        let b = [px[c * 4], px[c * 4 + 1], px[c * 4 + 2], px[c * 4 + 3]];
-                        if head.version >= 12 { f32::from_be_bytes(b) } else { f32::from_le_bytes(b) }
-                    };
+                    let v = |c: usize| head.value(&px[c * sample..(c + 1) * sample]);
                     let (c, a) = match channels {
                         3 => ([v(0), v(1), v(2)], 1.0),
                         4 => ([v(0), v(1), v(2)], v(3)),
@@ -1515,7 +1559,7 @@ fn read_layer(r: &mut In, head: &Header, compression: u8, dpi_y: f32) -> Result<
                         _ => ([v(0); 3], v(1)),
                     };
                     // 非線性浮點:檔案裡是 sRGB 編碼值,記憶體裡存線性值。
-                    let c = if head.linear { c } else { c.map(|v| { let d = crate::fcomp::decode_ext(v); if head.half { crate::fcomp::quantize_half(d) } else { d } }) };
+                    let c = if head.linear { c } else { c.map(|v| { let d = crate::fcomp::decode_ext(v); if head.wide == Some(gimp_engine::Precision::F16) { crate::fcomp::quantize_half(d) } else { d } }) };
                     for (i, s) in c.into_iter().chain([a]).enumerate() {
                         rgba[d + i * 4..d + i * 4 + 4].copy_from_slice(&s.to_le_bytes());
                     }
@@ -1672,7 +1716,7 @@ fn read_channel(r: &mut In, head: &Header, at: u64, w: u32, h: u32, compression:
     let hierarchy = r.offset()?;
     r.seek(hierarchy)?;
     let (hw, hh, bpp) = (r.u32()?, r.u32()?, r.u32()? as usize);
-    let sample = if head.float && !head.half { 4 } else if head.deep || head.half { 2 } else { 1 };
+    let sample = head.sample();
     if (hw, hh) != (w, h) || bpp != sample {
         return Err(err("a layer mask's hierarchy does not match"));
     }
@@ -1723,13 +1767,9 @@ fn read_channel(r: &mut In, head: &Header, at: u64, w: u32, h: u32, compression:
             for x in 0..tw {
                 let p = &tile[(y * tw + x) * sample..(y * tw + x + 1) * sample];
                 let be = head.version >= 12;
-                let v = match (head.float, head.half, sample) {
-                    (true, false, _) => {
-                        let b = [p[0], p[1], p[2], p[3]];
-                        (if be { f32::from_be_bytes(b) } else { f32::from_le_bytes(b) }).clamp(0.0, 1.0)
-                    }
-                    (true, true, _) => crate::fcomp::half_to_f32(if be { u16::from_be_bytes([p[0], p[1]]) } else { u16::from_le_bytes([p[0], p[1]]) }).clamp(0.0, 1.0),
-                    (false, _, 2) => (if be { u16::from_be_bytes([p[0], p[1]]) } else { u16::from_le_bytes([p[0], p[1]]) }) as f32 / 65535.0,
+                let v = match (head.float, sample) {
+                    (true, _) => head.value(p).clamp(0.0, 1.0),
+                    (false, 2) => (if be { u16::from_be_bytes([p[0], p[1]]) } else { u16::from_le_bytes([p[0], p[1]]) }) as f32 / 65535.0,
                     _ => p[0] as f32 / 255.0,
                 };
                 data[d + x] = (v * 255.0 + 0.5) as u8;

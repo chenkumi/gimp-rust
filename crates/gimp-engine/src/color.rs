@@ -22,6 +22,10 @@ pub enum Precision {
     U16,
     F16,
     F32,
+    /// 32 位元整數。
+    U32,
+    /// 64 位元浮點。
+    F64,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -54,9 +58,10 @@ impl PixelFormat {
         matches!(self.model, ColorModel::Gray)
     }
 
-    /// 浮點精度(半精度與單精度)。
+    /// 記憶體裡以 f32 儲存的精度:半精度、單精度與 64 位元浮點,以及 32 位元整數。
+    /// 後兩者超過 f32 的有效位數(24 位元)的部分不保留。
     pub const fn is_float(&self) -> bool {
-        matches!(self.precision, Precision::F16 | Precision::F32)
+        matches!(self.precision, Precision::F16 | Precision::F32 | Precision::F64 | Precision::U32)
     }
 
     pub const fn new(model: ColorModel, precision: Precision, alpha: AlphaMode) -> Self {
@@ -76,7 +81,8 @@ impl PixelFormat {
         let per_channel = match self.precision {
             Precision::U8 => 1,
             Precision::U16 | Precision::F16 => 2,
-            Precision::F32 => 4,
+            Precision::F32 | Precision::U32 => 4,
+            Precision::F64 => 8,
         };
         self.channels() * per_channel
     }
