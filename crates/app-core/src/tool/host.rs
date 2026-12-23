@@ -388,7 +388,7 @@ impl ToolHost {
                     self.executor.begin_transaction(i, &label);
                 }
                 Action::TxExecute(mut c) => {
-                    if let Command::StrokeBegin { brush, .. } | Command::CloneBegin { brush, .. } = &mut c {
+                    if let Command::StrokeBegin { brush, .. } | Command::CloneBegin { brush, .. } | Command::InkBegin { brush, .. } = &mut c {
                         brush.mirror = self.mirror;
                     }
                     let i = self.ensure_interaction();

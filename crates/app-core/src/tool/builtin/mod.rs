@@ -26,7 +26,7 @@ use crate::tool::ToolRegistry;
 /// Tools that change one layer's pixels or shape: they refuse to work while several layers are selected.
 pub fn needs_single_layer(id: &str) -> bool {
     [
-        paint::PAINTBRUSH, paint::PENCIL, paint::AIRBRUSH, paint::ERASER,
+        paint::PAINTBRUSH, paint::PENCIL, paint::AIRBRUSH, paint::INK, paint::ERASER,
         clone_tool::CLONE, clone_tool::HEAL, retouch_tool::SMUDGE, retouch_tool::CONVOLVE, retouch_tool::DODGE_BURN,
         bucket_fill::BUCKET_FILL, gradient::GRADIENT, warp_tool::WARP,
     ]
@@ -64,6 +64,7 @@ pub fn register_all_with(reg: &mut ToolRegistry, sources: &clone_tool::CloneSour
     reg.register(paint::paintbrush_info(), Box::new(|| Box::new(paint::PaintTool::paintbrush()))).expect("unique id");
     reg.register(paint::pencil_info(), Box::new(|| Box::new(paint::PaintTool::pencil()))).expect("unique id");
     reg.register(paint::airbrush_info(), Box::new(|| Box::new(paint::PaintTool::airbrush()))).expect("unique id");
+    reg.register(paint::ink_info(), Box::new(|| Box::new(paint::PaintTool::ink()))).expect("unique id");
     for heal in [false, true] {
         let source = if heal { sources.heal.clone() } else { sources.clone.clone() };
         let info = if heal { clone_tool::heal_info() } else { clone_tool::clone_info() };

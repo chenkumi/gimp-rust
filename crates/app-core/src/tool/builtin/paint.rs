@@ -15,7 +15,7 @@
 use gimp_engine::command::{BrushSettings, StrokeSample};
 use gimp_engine::{Command, DocId};
 
-use super::options::{airbrush_options, eraser_options, paint_options, stabilizer_kind};
+use super::options::{airbrush_options, ink_options, eraser_options, paint_options, stabilizer_kind};
 use crate::stabilizer::{Pt, RawSample, StrokeContext, StrokeStabilizer};
 use crate::tool::{
     Action, ControlAction, ControlReason, Key, KeyEvent, Mods, PointerEvent, PointerPhase, Shortcut, Tool, ToolEnv, ToolId,
@@ -27,6 +27,7 @@ pub const PAINTBRUSH: &str = "gimp:paintbrush";
 pub const ERASER: &str = "gimp:eraser";
 pub const PENCIL: &str = "gimp:pencil";
 pub const AIRBRUSH: &str = "gimp:airbrush";
+pub const INK: &str = "gimp:ink";
 
 /// Shortcuts from `gimppaintbrushtool.c` ("P") and `gimperasertool.c` ("<shift>E").
 pub fn paintbrush_info() -> ToolInfo {
@@ -42,6 +43,11 @@ pub fn pencil_info() -> ToolInfo {
 /// (`gimpairbrush.c`: one stamp every `1000 / 60 / (rate / 100)` ms after the last motion, unless "Motion only").
 pub fn airbrush_info() -> ToolInfo {
     ToolInfo { options: airbrush_options(), ..info(AIRBRUSH, "Airbrush", "airbrush", Shortcut { key: Key::Char('a'), mods: Mods::default() }) }
+}
+
+/// `gimpinktool.c` ("K"): a calligraphy nib that answers to speed, pressure and tilt.
+pub fn ink_info() -> ToolInfo {
+    ToolInfo { options: ink_options(), ..info(INK, "Ink", "ink", Shortcut { key: Key::Char('k'), mods: Mods::default() }) }
 }
 
 /// Alt held at the press flips "Anti erase" (`gimp_eraser_tool_modifier_key`).
@@ -107,27 +113,35 @@ pub struct PaintTool {
     erase: bool,
     hard: bool,
     airbrush: bool,
+    ink: bool,
     stroke: Option<Stroke>,
 }
 
 impl PaintTool {
     pub fn paintbrush() -> Self {
-        Self { info: paintbrush_info(), erase: false, hard: false, airbrush: false, stroke: None }
+        Self { info: paintbrush_info(), erase: false, hard: false, airbrush: false, ink: false, stroke: None }
     }
 
     pub fn eraser() -> Self {
-        Self { info: eraser_info(), erase: true, hard: false, airbrush: false, stroke: None }
+        Self { info: eraser_info(), erase: true, hard: false, airbrush: false, ink: false, stroke: None }
     }
 
     pub fn pencil() -> Self {
-        Self { info: pencil_info(), erase: false, hard: true, airbrush: false, stroke: None }
+        Self { info: pencil_info(), erase: false, hard: true, airbrush: false, ink: false, stroke: None }
     }
 
     pub fn airbrush() -> Self {
-        Self { info: airbrush_info(), erase: false, hard: false, airbrush: true, stroke: None }
+        Self { info: airbrush_info(), erase: false, hard: false, airbrush: true, ink: false, stroke: None }
+    }
+
+    pub fn ink() -> Self {
+        Self { info: ink_info(), erase: false, hard: false, airbrush: false, ink: true, stroke: None }
     }
 
     fn label(&self) -> &'static str {
+        if self.ink {
+            return "Ink";
+        }
         if self.airbrush {
             return "Airbrush";
         }
@@ -233,7 +247,9 @@ impl Tool for PaintTool {
                 let brush = BrushSettings { mode: super::options::paint_mode(env.options), dynamics: super::options::dynamics(env.options), mirror: Default::default(), aspect_ratio, angle, brush: name, size, hardness, spacing, opacity, incremental, hard: self.hard, color: env.fg, erase: self.erase };
                 let mut a = vec![
                     Action::BeginTransaction { label: self.label().into() },
-                    Action::TxExecute(if self.airbrush {
+                    Action::TxExecute(if self.ink {
+                        Command::InkBegin { doc: env.doc, layer, brush, ink: super::options::ink_settings(env.options) }
+                    } else if self.airbrush {
                         let flow = env.options.float("flow").unwrap_or(10.0) as f32 / 100.0;
                         Command::AirbrushBegin { doc: env.doc, layer, brush, flow }
                     } else if self.erase && (matches!(env.options.get("anti-erase"), Some(gimp_engine::Value::Bool(true))) ^ e.mods.alt) {

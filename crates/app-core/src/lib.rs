@@ -1458,7 +1458,8 @@ impl Session {
             m.tool_info = info;
             (m.foreground, m.background) = colors;
             (m.foreground_alpha, m.background_alpha) = alphas;
-            m.has_brush = size.is_some();
+            // Ink has a size of its own (listed with its options), not the brush's fields.
+            m.has_brush = tip.is_some();
             if !engine_task {
                 m.task = running.map(|label| TaskView { fraction: -1.0, label });
             }

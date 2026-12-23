@@ -16,7 +16,7 @@ use gimp_engine::command::{SelectCriterion, WandOptions};
 use gimp_engine::Value;
 
 use super::retouch_tool::Kind;
-use gimp_engine::command::{Dynamics, PaintMode};
+use gimp_engine::command::{Dynamics, InkSettings, InkShape, PaintMode};
 use crate::tool::{OptionChoice, OptionScope, OptionWidget, ToolOptionSpec, ToolOptions};
 use crate::StabilizerKind;
 
@@ -347,6 +347,51 @@ pub fn airbrush_options() -> Vec<ToolOptionSpec> {
     specs.push(percent("flow", "Flow", 10.0));
     specs.push(spec("motion-only", "Motion only", ParamType::Bool, Value::Bool(false), None, OptionWidget::Checkbox, "Airbrush"));
     specs
+}
+
+/// Ink (`gimpinkoptions.c`): mode, opacity and the stabilizer as for the paintbrush, then the nib's own options.
+pub fn ink_options() -> Vec<ToolOptionSpec> {
+    let mut specs = paint_options();
+    specs.retain(|s| matches!(s.param.name.as_str(), "mode" | "opacity" | "stabilizer"));
+    let d = InkSettings::default();
+    let number = |name: &str, label: &str, default: f32, range: (f64, f64), group: &str| {
+        spec(name, label, ParamType::Float, Value::Float(default as f64), Some(range), OptionWidget::Slider, group)
+    };
+    let shapes = [("circle", "Circle"), ("square", "Square"), ("diamond", "Diamond")]
+        .into_iter()
+        .map(|(v, l)| OptionChoice { value: Value::String(v.into()), label: l.into() })
+        .collect();
+    specs.extend([
+        number("size", "Size", d.size, (0.0, 200.0), "Ink"),
+        number("size-sensitivity", "Size sensitivity", d.size_sensitivity, (0.0, 1.0), "Sensitivity"),
+        number("vel-sensitivity", "Speed sensitivity", d.vel_sensitivity, (0.0, 1.0), "Sensitivity"),
+        number("tilt-sensitivity", "Tilt sensitivity", d.tilt_sensitivity, (0.0, 1.0), "Sensitivity"),
+        number("tilt-angle", "Tilt angle", d.tilt_angle, (-90.0, 90.0), "Sensitivity"),
+        spec("blob-type", "Shape", ParamType::String, Value::String("circle".into()), None, OptionWidget::Choice(shapes), "Nib"),
+        number("blob-aspect", "Aspect ratio", d.aspect, (1.0, 10.0), "Nib"),
+        number("blob-angle", "Angle", d.angle, (-180.0, 180.0), "Nib"),
+    ]);
+    specs
+}
+
+pub fn ink_settings(options: &ToolOptions) -> InkSettings {
+    let d = InkSettings::default();
+    let get = |name: &str, default: f32| options.float(name).map_or(default, |v| v as f32);
+    let shape = match options.get("blob-type") {
+        Some(Value::String(s)) if s == "square" => InkShape::Square,
+        Some(Value::String(s)) if s == "diamond" => InkShape::Diamond,
+        _ => InkShape::Circle,
+    };
+    InkSettings {
+        size: get("size", d.size),
+        size_sensitivity: get("size-sensitivity", d.size_sensitivity),
+        vel_sensitivity: get("vel-sensitivity", d.vel_sensitivity),
+        tilt_sensitivity: get("tilt-sensitivity", d.tilt_sensitivity),
+        tilt_angle: get("tilt-angle", d.tilt_angle),
+        shape,
+        aspect: get("blob-aspect", d.aspect),
+        angle: get("blob-angle", d.angle),
+    }
 }
 
 pub fn stabilizer_name(k: StabilizerKind) -> &'static str {

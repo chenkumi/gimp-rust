@@ -455,6 +455,34 @@ pub enum Dynamics {
     TrackDirection,
 }
 
+/// 墨水筆尖的形狀(`blob-type`)。
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum InkShape {
+    #[default]
+    Circle,
+    Square,
+    Diamond,
+}
+
+/// 墨水工具的選項(`gimpinkoptions.c`,預設值照抄)。`size` 是筆尖半徑的基準(px),角度以度計。
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct InkSettings {
+    pub size: f32,
+    pub size_sensitivity: f32,
+    pub vel_sensitivity: f32,
+    pub tilt_sensitivity: f32,
+    pub tilt_angle: f32,
+    pub shape: InkShape,
+    pub aspect: f32,
+    pub angle: f32,
+}
+
+impl Default for InkSettings {
+    fn default() -> Self {
+        Self { size: 16.0, size_sensitivity: 1.0, vel_sensitivity: 0.8, tilt_sensitivity: 0.4, tilt_angle: 0.0, shape: InkShape::Circle, aspect: 1.0, angle: 0.0 }
+    }
+}
+
 /// 繪圖模式(`GimpLayerMode` 中本專案已有的那些,加上只給繪圖用的 `Behind`)。
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum PaintMode {
@@ -805,6 +833,8 @@ pub enum Command {
 
     // ── 筆刷:一筆劃 = StrokeBegin + 多個 StrokeSegment + StrokeEnd,在同一個交易內 ──
     StrokeBegin { doc: DocId, layer: LayerId, brush: BrushSettings },
+    /// 墨水的一筆:之後同樣接 `StrokeSegment` 與 `StrokeEnd`。`brush` 只用顏色、不透明度、模式與鏡射。
+    InkBegin { doc: DocId, layer: LayerId, brush: BrushSettings, ink: InkSettings },
     /// 仿製 / 修復的一筆:之後同樣接 `StrokeSegment` 與 `StrokeEnd`。不支援鏡射對稱。
     CloneBegin { doc: DocId, layer: LayerId, brush: BrushSettings, source: CloneSource, external: Option<ExternalSource> },
     /// 塗抹 / 模糊 / 銳利化 / 加深 / 加亮的一筆:之後同樣接 `StrokeSegment` 與 `StrokeEnd`。不支援鏡射對稱。

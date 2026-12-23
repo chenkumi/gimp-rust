@@ -45,6 +45,8 @@ struct Stroke {
     clone: Option<Arc<crate::clone::Sampler>>,
     /// 塗抹 / 模糊 / 加深之類的效果;`None` = 一般筆刷。
     retouch: Option<crate::retouch::Retouch>,
+    /// 墨水筆;有它時不蓋筆刷印章。
+    ink: Option<crate::ink::Ink>,
     /// 噴槍的流量(每個印章覆蓋率的倍數);一般筆刷是 1。
     flow: f32,
     /// Anti erase:`brush.erase` 成立時把 Alpha 加回來而不是擦掉。
@@ -336,6 +338,7 @@ pub fn label_of(cmd: &Command) -> String {
         Command::StrokeBegin { .. } | Command::StrokeSegment { .. } | Command::StrokeStamp { .. } | Command::StrokeEnd { .. } => "Paint Stroke",
         Command::AirbrushBegin { .. } => "Airbrush",
         Command::AntiEraseBegin { .. } => "Anti Erase",
+        Command::InkBegin { .. } => "Ink",
         Command::Call(c) => return c.name.clone(),
         Command::Select { shape, .. } => shape_label(shape),
         _ => "Edit",
@@ -419,6 +422,7 @@ fn supports_16_bit(cmd: &Command) -> bool {
         | Command::RetouchBegin { .. }
         | Command::AirbrushBegin { .. }
         | Command::AntiEraseBegin { .. }
+        | Command::InkBegin { .. }
         | Command::StrokeStamp { .. }
         | Command::StrokeBegin { .. }
         | Command::StrokeSegment { .. }
@@ -477,6 +481,7 @@ fn supports_float(cmd: &Command) -> bool {
             | Command::RetouchBegin { .. }
             | Command::AirbrushBegin { .. }
             | Command::AntiEraseBegin { .. }
+            | Command::InkBegin { .. }
             | Command::StrokeStamp { .. }
             | Command::StrokeBegin { .. }
             | Command::StrokeSegment { .. }
@@ -1417,13 +1422,20 @@ fn apply_inner(work: &mut Work, cmd: Command, env: &Env<'_>) -> Result<CommandOu
                 BrushSource::Pipe(p) => Some((p.clone(), p.new_state(), None)),
                 _ => None,
             };
-            work.stroke = Some(Stroke { layer, channel, stand_in, brush, source, interp: None, motion: None, tiles: HashMap::new(), stamps: Default::default(), pipe, clone: None, retouch: None, flow: 1.0, anti: false, last_sample: None });
+            work.stroke = Some(Stroke { layer, channel, stand_in, brush, source, interp: None, motion: None, tiles: HashMap::new(), stamps: Default::default(), pipe, clone: None, retouch: None, ink: None, flow: 1.0, anti: false, last_sample: None });
         }
         Command::AirbrushBegin { layer, mut brush, flow, .. } => {
             brush.incremental = false;
             apply_inner(work, Command::StrokeBegin { doc: env.doc, layer, brush }, env)?;
             if let Some(s) = work.stroke.as_mut() {
                 s.flow = flow.clamp(0.0, 1.0);
+            }
+        }
+        Command::InkBegin { layer, mut brush, ink, .. } => {
+            brush.erase = false;
+            apply_inner(work, Command::StrokeBegin { doc: env.doc, layer, brush }, env)?;
+            if let Some(s) = work.stroke.as_mut() {
+                s.ink = Some(crate::ink::Ink::new(ink));
             }
         }
         Command::AntiEraseBegin { layer, mut brush, .. } => {
@@ -1772,7 +1784,7 @@ fn run_procedure(
 }
 
 /// 每像素儲存位元組數 → 程序看到的像素格式(灰階文件也是 RGBA,見 `layer_format`)。
-fn storage_format(bpp: usize) -> PixelFormat {
+pub(crate) fn storage_format(bpp: usize) -> PixelFormat {
     match bpp {
         16 => PixelFormat::RGBA_F32,
         8 => PixelFormat::RGBA16,
@@ -2076,6 +2088,10 @@ fn stroke_segment(work: &mut Work, samples: &[StrokeSample], doc: DocId, again: 
         for s in samples {
             let (x, y) = (s.pos.0 - off.x as f32, s.pos.1 - off.y as f32);
             let pressure = s.pressure.clamp(0.0, 1.0);
+            if let Some(ink) = stroke.ink.as_mut() {
+                dirty = union(dirty, ink.motion(layer, &mut stroke.tiles, (x, y), s, &stroke.brush, sel.as_deref(), light));
+                continue;
+            }
             // 筆刷管線:每個動作事件選一支筆刷(`gimp_brush_core_pre_paint`);原地不動而管線有「angular」維時不畫。
             if let Some((pipe, state, last)) = stroke.pipe.as_mut() {
                 let mut cur = PipeCoords { x: x as f64, y: y as f64, pressure: pressure as f64, ..Default::default() };

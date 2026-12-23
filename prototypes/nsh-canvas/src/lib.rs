@@ -677,7 +677,7 @@ fn no_document() -> bool {
 /// The tools that paint with the colours: their panel has a Color tab next to Settings.
 fn uses_color() -> bool {
     !global::<Hand>().get().0
-        && model().tool_id.as_ref().is_some_and(|t| matches!(t.0.as_str(), paint::PAINTBRUSH | paint::PENCIL | paint::AIRBRUSH | bucket_fill::BUCKET_FILL | gradient::GRADIENT | text_tool::TEXT | color_picker::COLOR_PICKER))
+        && model().tool_id.as_ref().is_some_and(|t| matches!(t.0.as_str(), paint::PAINTBRUSH | paint::PENCIL | paint::AIRBRUSH | paint::INK | bucket_fill::BUCKET_FILL | gradient::GRADIENT | text_tool::TEXT | color_picker::COLOR_PICKER))
 }
 
 /// The tool each toolbox group last showed (index into its tools).
@@ -695,7 +695,7 @@ const GROUPS: [&[&str]; 18] = [
     &[flip_tool::FLIP],
     &[warp_tool::WARP],
     &[crop_tool::CROP],
-    &[paint::PAINTBRUSH, paint::AIRBRUSH],
+    &[paint::PAINTBRUSH, paint::AIRBRUSH, paint::INK],
     &[paint::PENCIL],
     &[paint::ERASER],
     &[clone_tool::CLONE, clone_tool::HEAL],
@@ -723,6 +723,7 @@ fn tool_icon(id: &str) -> &'static str {
         paint::PAINTBRUSH => "brush",
         paint::PENCIL => "pencil",
         paint::AIRBRUSH => "airbrush",
+        paint::INK => "ink",
         paint::ERASER => "eraser",
         clone_tool::CLONE => "clone",
         clone_tool::HEAL => "heal",
@@ -1718,8 +1719,47 @@ fn option_widget(item: ReadSignal<app_core::OptionRow>, _index: ReadSignal<usize
                 move |v| set_option(&item.get_untracked().name, gimp_engine::Value::Float(v)),
             ),
         );
+    // Long lists drop down instead of a row of buttons.
+    let dropped = |name: &str| matches!(name, "mode" | "dynamics");
+    let dropdown = {
+        let row = item.get_untracked();
+        let entries = match row.value {
+            OptionValue::Choice { choices, .. } if dropped(&row.name) => choices
+                .into_iter()
+                .map(|(value, label)| {
+                    let name = row.name.clone();
+                    entry(label.as_str(), move || set_option(&name, gimp_engine::Value::String(value.clone())))
+                })
+                .collect(),
+            _ => Vec::new(),
+        };
+        let current = move || match item.get().value {
+            OptionValue::Choice { current, choices } => choices.into_iter().find(|c| c.0 == current).map(|c| c.1).unwrap_or_default(),
+            _ => String::new(),
+        };
+        let trigger = view()
+            .flex_row()
+            .items_center()
+            .gap(px(GAP))
+            .h(px(FIELD_H))
+            .px_2()
+            .bg(rgb(BTN()))
+            .border_1()
+            .border_color(rgb(BORDER()))
+            .child(text(current).text_color(rgb(TEXT())))
+            .child(icon("chevron", 16.0));
+        view()
+            .flex_row()
+            .items_center()
+            .gap(px(GAP))
+            .child(text(move || item.get().label).text_color(rgb(TEXT())))
+            .child(native_select("Option", trigger, entries))
+    };
     let choices = move || {
         let row = item.get();
+        if dropped(&row.name) {
+            return Vec::new();
+        }
         match row.value {
             OptionValue::Choice { current, choices } => choices
                 .into_iter()
@@ -1803,6 +1843,7 @@ fn option_widget(item: ReadSignal<app_core::OptionRow>, _index: ReadSignal<usize
         .flex_wrap()
         .gap(px(GAP))
         .child(when(move || matches!(item.get().value, OptionValue::Color(_)), move || color.clone()))
+        .child(when(move || dropped(&item.get().name), move || dropdown.clone()))
         .child(radio_row().max_w_full().child(each(choices, |c: &(String, String, String, bool)| c.1.clone(), choice_button)))
         .child(when(move || matches!(item.get().value, OptionValue::Bool(_)), move || toggle.clone()))
         .child(when(move || matches!(item.get().value, OptionValue::Text(_)), move || line.clone()))
