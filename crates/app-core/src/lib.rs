@@ -376,6 +376,14 @@ pub enum OffsetEdge {
     Wrap,
 }
 
+/// The layers Image > Canvas Size resizes to the new canvas (`GimpItemSet`; GIMP's linked set has no counterpart).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum CanvasLayers {
+    All,
+    ImageSized,
+    Visible,
+}
+
 /// Layer > Stack 的選取方向(`GimpActionSelectType` 的 previous / next / first / last)。
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum LayerStep {
@@ -420,6 +428,10 @@ pub enum Intent {
     /// Image > Canvas Size (GIMP's `gimp_image_resize` with no layer resizing): the new size, and where the old image's
     /// top left corner lands on it.
     ResizeCanvas { width: u32, height: u32, offset_x: i32, offset_y: i32 },
+    /// The same with the Canvas Size dialog's "Resize layers" set; `fill` colours what they gain (`None` = transparent).
+    ResizeCanvasAndLayers { width: u32, height: u32, offset_x: i32, offset_y: i32, layers: CanvasLayers, fill: Option<gimp_engine::Rgba> },
+    /// Image > Crop to Content.
+    CropImageToContent,
     /// Layer > Transform > Offset on the active layer, runs as a background task.
     OffsetLayer { x: i32, y: i32, edge: OffsetEdge },
     CancelTask,
@@ -633,7 +645,8 @@ impl Intent {
             Intent::Blur => "blur (background task)",
             Intent::Invert => "invert (background task)",
             Intent::ApplyProcedure { .. } => "apply-procedure (background task)",
-            Intent::ResizeCanvas { .. } => "resize-canvas",
+            Intent::ResizeCanvas { .. } | Intent::ResizeCanvasAndLayers { .. } => "resize-canvas",
+            Intent::CropImageToContent => "crop-to-content",
             Intent::OffsetLayer { .. } => "offset-layer (background task)",
             Intent::CancelTask => "cancel-task",
             Intent::Undo => "undo",
@@ -2667,6 +2680,25 @@ impl Session {
                 let (size, offset) = (Size { w: width, h: height }, Point { x: offset_x, y: offset_y });
                 self.host().edit("Resize Image", Command::ResizeCanvas { doc, size, offset });
             }
+            Intent::ResizeCanvasAndLayers { width, height, offset_x, offset_y, layers, fill } => {
+                // `gimp_image_resize_with_layers`: every layer moves with the canvas, then the chosen ones cover it.
+                let (size, offset) = (Size { w: width, h: height }, Point { x: offset_x, y: offset_y });
+                let (old_w, old_h) = self.image_size();
+                let mut commands = vec![Command::ResizeCanvas { doc, size, offset }];
+                for l in m.layers.iter().filter(|l| !l.group && l.text.is_none() && !l.floating) {
+                    let chosen = match layers {
+                        CanvasLayers::All => true,
+                        CanvasLayers::ImageSized => (l.size.w, l.size.h) == (old_w, old_h),
+                        CanvasLayers::Visible => l.visible,
+                    };
+                    if chosen {
+                        let at = Point { x: l.offset.x + offset_x, y: l.offset.y + offset_y };
+                        commands.push(Command::ResizeLayer { doc, layer: l.id, size, offset: at, fill });
+                    }
+                }
+                self.host().edit_many("Resize Image", commands);
+            }
+            Intent::CropImageToContent => self.host().edit("Crop to Content", Command::CropImageToContent { doc }),
             Intent::FlipImage { horizontal } => {
                 let label = if horizontal { "Flip Image Horizontally" } else { "Flip Image Vertically" };
                 self.host().edit(label, Command::FlipImage { doc, horizontal });

@@ -72,3 +72,15 @@ fn save_a_copy_keeps_the_document_unsaved_and_copy_visible_fills_the_clipboard()
     let pasted = e.execute(Command::PasteAsNewImage).unwrap().created_docs[0];
     assert_eq!(e.document(pasted).unwrap().size, Size { w: 4, h: 2 });
 }
+
+#[test]
+fn crop_image_to_content_uses_what_is_visible() {
+    let e = MemEngine::new();
+    let (d, layer) = doc(&e, None);
+    select(&e, d);
+    e.execute(Command::Fill { doc: d, layer, color: RED }).unwrap();
+    e.execute(Command::CropImageToContent { doc: d }).unwrap();
+    let info = e.document(d).unwrap();
+    assert_eq!(info.size, Size { w: 4, h: 2 });
+    assert_eq!(info.layers[0].offset, Point { x: 0, y: 0 });
+}

@@ -336,6 +336,7 @@ pub fn label_of(cmd: &Command) -> String {
         Command::FloatSelection { .. } | Command::CopyFloatSelection { .. } => "Float Selection",
         Command::NewLayerFromVisible { .. } => "New from Visible",
         Command::CropLayerToContent { .. } => "Crop Layer to Content",
+        Command::CropImageToContent { .. } => "Resize Image",
         Command::Paste { floating: true, .. } => "Paste",
         Command::Paste { .. } => "Paste as New Layer",
         Command::AnchorFloating { .. } => "Anchor Floating Selection",
@@ -435,6 +436,7 @@ fn supports_16_bit(cmd: &Command) -> bool {
         | Command::CopyFloatSelection { .. }
         | Command::NewLayerFromVisible { .. }
         | Command::CropLayerToContent { .. }
+        | Command::CropImageToContent { .. }
         | Command::AnchorFloating { .. }
         | Command::CancelFloating { .. }
         | Command::FloatingToLayer { .. }
@@ -538,6 +540,7 @@ fn supports_float(cmd: &Command) -> bool {
         | Command::CopyFloatSelection { .. }
         | Command::NewLayerFromVisible { .. }
         | Command::CropLayerToContent { .. }
+        | Command::CropImageToContent { .. }
             | Command::AnchorFloating { .. }
             | Command::CancelFloating { .. }
             | Command::FloatingToLayer { .. }
@@ -580,6 +583,7 @@ fn may_leave_transparency(cmd: &Command) -> bool {
         | Command::CopyFloatSelection { .. }
         | Command::NewLayerFromVisible { .. }
         | Command::CropLayerToContent { .. }
+        | Command::CropImageToContent { .. }
             | Command::AnchorFloating { .. }
             | Command::CancelFloating { .. }
             | Command::FloatingToLayer { .. }
@@ -1298,6 +1302,11 @@ fn apply_inner(work: &mut Work, cmd: Command, env: &Env<'_>) -> Result<CommandOu
             let offset = gimp_engine::Point { x: -r.x, y: -r.y };
             let resize = Command::ResizeLayer { doc: env.doc, layer, size, offset, fill: None };
             return apply_inner(work, resize, env);
+        }
+        Command::CropImageToContent { .. } => {
+            let visible = crate::merge::visible_layer(&work.state, LayerId(u64::MAX));
+            let rect = crate::merge::content_rect(&visible).ok_or_else(|| EngineError::NotAllowed("cannot crop: the image has no content or is already cropped to it".into()))?;
+            return apply_inner(work, Command::Crop { doc: env.doc, rect, delete_pixels: true }, env);
         }
         Command::CopyFloatSelection { layer, .. } => {
             let id = float_selection(work, env, layer, false)?;

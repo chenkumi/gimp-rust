@@ -11,7 +11,7 @@
 | Edit | 具名緩衝區(Cut / Copy / Paste Named)、Fill Selection Outline、Keyboard Shortcuts、Preferences(目前只有部分 Settings) | |
 | View | Revert Zoom、Fill Window | 小 |
 | View | 視圖旋轉與翻轉、Fullscreen、Dot for Dot、Show All、Show Layer / Canvas Boundary、Show Sample Points、Snap 到路徑 / 邊界 / 等距、Padding Color、Display Filters | |
-| Image | Canvas Size 對話框的圖層範圍與填色、Crop to Content、Configure Grid、Image Properties、Print Size | |
+| Image | 格線顏色、Print Size | |
 | Image | Indexed 模式、32 位元整數 / 64 位元浮點、任意角度旋轉 | |
 | Layer | Resize Layers to Selection | 小 |
 | Layer | 多圖層的 Add / Apply / Delete Masks、任意角度旋轉、Rasterize | |

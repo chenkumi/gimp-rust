@@ -782,6 +782,8 @@ pub enum Command {
     SaveCopy { doc: DocId, path: PathBuf },
     /// Edit > Copy Visible:目前看得到的結果(有選取時只取選取部分)放進剪貼簿。
     CopyVisible { doc: DocId },
+    /// Image > Crop to Content:依看得到的結果(`gimp_pickable_auto_shrink`)裁切整張影像。
+    CropImageToContent { doc: DocId },
     /// Layer > Crop to Content(`gimp_pickable_auto_shrink`):裁掉圖層四周全透明或同一底色的部分。
     CropLayerToContent { doc: DocId, layer: LayerId },
     /// 浮動選取疊回它附著的圖層並移除(GIMP 的「錨定圖層」)。

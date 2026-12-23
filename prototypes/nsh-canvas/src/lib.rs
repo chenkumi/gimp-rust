@@ -4871,6 +4871,43 @@ fn hex_field(label: &'static str, value: impl Fn() -> u32 + 'static, set: impl F
         )
 }
 
+/// Image > Image Properties is showing.
+#[derive(Clone, Default, PartialEq)]
+struct PropertiesOpen(bool);
+
+/// GIMP's Image Properties, the values this program has.
+fn image_properties() -> Vec<(&'static str, String)> {
+    let m = model();
+    let (w, h) = m.image_size;
+    let mm = |px: u32, ppi: f64| px as f64 / ppi * 25.4;
+    vec![
+        ("Size in pixels", format!("{w} × {h} pixels")),
+        ("Print size", format!("{:.2} × {:.2} mm", mm(w, m.resolution.x), mm(h, m.resolution.y))),
+        ("Resolution", format!("{:.0} × {:.0} ppi", m.resolution.x, m.resolution.y)),
+        ("File", m.file.clone().unwrap_or_else(|| "(not saved)".into())),
+        ("Layers", m.layers.len().to_string()),
+        ("Channels", m.channels.len().to_string()),
+        ("Paths", m.paths.len().to_string()),
+    ]
+}
+
+fn properties_dialog() -> impl IntoElement {
+    let close = || global::<PropertiesOpen>().set(PropertiesOpen(false));
+    let mut p = panel().child(text(|| "Image Properties").text_color(rgb(TEXT())));
+    for i in 0..image_properties().len() {
+        p = p.child(
+            view()
+                .flex_row()
+                .justify_between()
+                .gap(px(PAD))
+                .child(text(move || image_properties()[i].0).text_color(rgb(MUTED())))
+                .child(text(move || image_properties()[i].1.clone()).text_color(rgb(TEXT()))),
+        );
+    }
+    let p = p.child(view().flex_row().justify_end().child(chip(|| "Close".into(), || false, close)));
+    overlay(|| global::<PropertiesOpen>().get().0, "Image Properties", close, p)
+}
+
 fn settings_dialog() -> impl IntoElement {
     let apply = || {
         let (w, h, xres, yres, unit) = layout_draft();
@@ -6588,6 +6625,8 @@ fn menu_bar() -> impl IntoElement {
         intent_entry("Fit canvas to selection", Intent::FitCanvasToSelection),
         intent_entry("Merge visible layers", Intent::MergeVisibleLayers),
         intent_entry("Flatten image", Intent::FlattenImage),
+        intent_entry("Crop to content", Intent::CropImageToContent),
+        entry("Image Properties…", || global::<PropertiesOpen>().set(PropertiesOpen(true))),
         Entry::Sep,
         Entry::Field("Canvas width", get_w, set_w, (1.0, 262_144.0)),
         Entry::Field("Canvas height", get_h, set_h, (1.0, 262_144.0)),
@@ -6600,10 +6639,30 @@ fn menu_bar() -> impl IntoElement {
             (d.ox, d.oy) = (((w - iw as i64) / 2) as f64, ((h - ih as i64) / 2) as f64);
             global::<CanvasDraft>().set(d);
         }),
+        Entry::Sub("Resize layers".into(), stroke_choices_for("canvas", "layers", &["None", "All layers", "Image-sized layers", "All visible layers"])),
+        Entry::Sub("Fill resized layers with".into(), stroke_choices_for("canvas", "fill", &["Transparency", "Foreground color", "Background color", "White"])),
         entry("Resize canvas", move || {
             let d = global::<CanvasDraft>().get();
             let (w, h) = size_of(&d);
-            dispatch(Intent::ResizeCanvas { width: w.max(1) as u32, height: h.max(1) as u32, offset_x: d.ox as i32, offset_y: d.oy as i32 });
+            let (width, height, offset_x, offset_y) = (w.max(1) as u32, h.max(1) as u32, d.ox as i32, d.oy as i32);
+            let layers = match color_value("canvas", "layers", 0.0) as i64 {
+                1 => Some(app_core::CanvasLayers::All),
+                2 => Some(app_core::CanvasLayers::ImageSized),
+                3 => Some(app_core::CanvasLayers::Visible),
+                _ => None,
+            };
+            let m = model();
+            let rgb = |c: [u8; 3]| gimp_engine::Rgba { r: c[0] as f32 / 255.0, g: c[1] as f32 / 255.0, b: c[2] as f32 / 255.0, a: 1.0 };
+            let fill = match color_value("canvas", "fill", 0.0) as i64 {
+                1 => Some(rgb(m.foreground)),
+                2 => Some(rgb(m.background)),
+                3 => Some(rgb([255; 3])),
+                _ => None,
+            };
+            dispatch(match layers {
+                Some(layers) => Intent::ResizeCanvasAndLayers { width, height, offset_x, offset_y, layers, fill },
+                None => Intent::ResizeCanvas { width, height, offset_x, offset_y },
+            });
             global::<CanvasDraft>().set(CanvasDraft::default());
         }),
         Entry::Sep,
@@ -7420,6 +7479,7 @@ pub fn App() -> impl IntoElement {
             .child(close_dialog())
             .child(gallery_dialog())
             .child(settings_dialog())
+            .child(properties_dialog())
             .child(convert_dialog())
             .child(display_dialog())
             .child(curves_dialog())
