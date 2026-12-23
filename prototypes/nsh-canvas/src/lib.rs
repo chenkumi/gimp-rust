@@ -18,6 +18,7 @@ use std::rc::Rc;
 use std::sync::{Mutex, OnceLock};
 use std::time::{Duration, Instant};
 
+use app_core::tool::ViewTurn;
 use app_core::tool::action::clamp_pan;
 use app_core::tool::builtin::magnify::MAGNIFY;
 use app_core::tool::builtin::{align_tool, bucket_fill, clone_tool, color_picker, crop_tool, flip_tool, free_select, iscissors, gradient, magnify, measure_tool, move_tool, paint, path_tool, quad_tool, shape_tool, retouch_tool, select, text_tool, transform_tool, warp_tool};
@@ -939,7 +940,8 @@ fn tool_hover(e: &MouseEvent) {
         image_per_screen: 1.0 / vp.zoom.max(1e-4),
         ..RawPointer::mouse(0.0, 0.0, 0)
     };
-    let (x, y) = vp.screen_to_image(e.position.x.0, e.position.y.0);
+    let at = unturned(e.position.x.0, e.position.y.0);
+    let (x, y) = vp.screen_to_image(at.0, at.1);
     if session().pointer_hover(&RawPointer { pos: (x, y), screen_pos: (e.page_position.x.0, e.page_position.y.0), ..raw }) {
         refresh_model();
     }
@@ -1124,6 +1126,87 @@ fn confirm_close() {
 }
 
 
+/// View > Flip and Rotate (of the active display, so it is dropped with the viewport on a tab switch).
+#[derive(Clone, Default, PartialEq)]
+struct Turn(ViewTurn);
+
+/// The other View menu settings of the canvas (GIMP `GimpDisplayOptions`: both boundaries are on by default).
+#[derive(Clone, PartialEq)]
+struct ViewShow {
+    layer_boundary: bool,
+    canvas_boundary: bool,
+    /// Padding colour: `None` from the theme, else the colour (0..1).
+    padding: Option<[f32; 3]>,
+    /// Which padding entry is checked: 0 theme, 1 light check, 2 dark check, 3 foreground colour.
+    padding_mode: u8,
+    fullscreen: bool,
+}
+
+impl Default for ViewShow {
+    fn default() -> Self {
+        Self { layer_boundary: true, canvas_boundary: true, padding: None, padding_mode: 0, fullscreen: false }
+    }
+}
+
+/// A canvas position as the pointer reports it, in the unturned view the viewport maps to.
+fn unturned(x: f32, y: f32) -> (f32, f32) {
+    let size = global::<ViewSize>().get_untracked();
+    global::<Turn>().get_untracked().0.unturn((x, y), (size.0, size.1))
+}
+
+/// The other way, for what is placed over the canvas.
+fn turned(x: f32, y: f32) -> (f32, f32) {
+    let size = global::<ViewSize>().get();
+    global::<Turn>().get().0.turn((x, y), (size.0, size.1))
+}
+
+fn set_padding(mode: u8) {
+    let checks = global::<Checks>().get_untracked();
+    let pair = renderer::checks_of(checks.0, 0, check_rgb(global::<CheckColors>().get_untracked().0));
+    let padding = match mode {
+        1 => Some([pair[0], pair[1], pair[2]]),
+        2 => Some([pair[3], pair[4], pair[5]]),
+        3 => {
+            Some(model().foreground.map(|v| v as f32 / 255.0))
+        }
+        _ => None,
+    };
+    global::<ViewShow>().update(|v| (v.padding, v.padding_mode) = (padding, mode));
+}
+
+fn toggle_fullscreen() {
+    let on = !global::<ViewShow>().get_untracked().fullscreen;
+    global::<ViewShow>().update(|v| v.fullscreen = on);
+    nsh_core::element::desktop::current_window().set_mode(if on { nsh_core::desktop::WindowMode::FullScreen } else { nsh_core::desktop::WindowMode::Normal });
+}
+
+fn view_menu_entries() -> Vec<Entry> {
+    let rotate = |label: &str, degrees: f32| entry(label, move || global::<Turn>().update(|t| t.0.rotate(degrees)));
+    let padding = |label: &str, mode: u8| check_entry(label, move || global::<ViewShow>().get().padding_mode == mode, move || set_padding(mode));
+    needs_doc(vec![
+        Entry::Sub(
+            "Flip and Rotate".into(),
+            vec![
+                check_entry("Flip horizontally", || global::<Turn>().get().0.flip_h, || global::<Turn>().update(|t| t.0.flip(true))),
+                check_entry("Flip vertically", || global::<Turn>().get().0.flip_v, || global::<Turn>().update(|t| t.0.flip(false))),
+                Entry::Sep,
+                rotate("Rotate 15° clockwise", 15.0),
+                rotate("Rotate 15° counter-clockwise", -15.0),
+                rotate("Rotate 90° clockwise", 90.0),
+                rotate("Rotate 90° counter-clockwise", -90.0),
+                rotate("Rotate 180°", 180.0),
+                Entry::Sep,
+                entry("Reset flip and rotate", || global::<Turn>().set(Turn::default())),
+            ],
+        ),
+        check_entry("Show layer boundary", || global::<ViewShow>().get().layer_boundary, || global::<ViewShow>().update(|v| v.layer_boundary = !v.layer_boundary)),
+        check_entry("Show canvas boundary", || global::<ViewShow>().get().canvas_boundary, || global::<ViewShow>().update(|v| v.canvas_boundary = !v.canvas_boundary)),
+        Entry::Sub("Padding Color".into(), vec![padding("From theme", 0), padding("Light check color", 1), padding("Dark check color", 2), padding("Foreground color", 3)]),
+        check_entry("Fullscreen", || global::<ViewShow>().get().fullscreen, toggle_fullscreen),
+        Entry::Sep,
+    ])
+}
+
 fn effective_vp() -> Viewport {
     let size = global::<ViewSize>().get();
     match global::<Vp>().get().0 {
@@ -1181,6 +1264,7 @@ fn refresh_model() {
     if LAST_EPOCH.replace(ws.epoch()) != ws.epoch() {
         global::<Vp>().set(Vp(None));
         REVERT_ZOOM.set((None, None));
+        global::<Turn>().set(Turn::default());
         global::<Drag>().set(Drag(None));
         global::<LayoutDraft>().set(LayoutDraft::default());
         global::<GridDraft>().set(GridDraft(None));
@@ -1369,12 +1453,16 @@ fn tool_touch(e: &nsh_core::TouchEvent) {
     global::<Hover>().set(Hover(match e.phase {
         TouchPhase::Cancel => None,
         TouchPhase::End if !matches!(p.pointer_type, PointerType::Mouse) => None,
-        _ => Some([p.location.x.0, p.location.y.0]),
+        _ => Some(unturned(p.location.x.0, p.location.y.0).into()),
     }));
+    let img = |x: f32, y: f32| {
+        let (x, y) = unturned(x, y);
+        vp.screen_to_image(x, y)
+    };
     // Curves' Pick: drag on the image, the release reads the colour (Shift adds a point, Ctrl one on every channel).
     if global::<CurvesPick>().get_untracked().0 {
         if e.phase == TouchPhase::End {
-            let (x, y) = vp.screen_to_image(p.location.x.0, p.location.y.0);
+            let (x, y) = img(p.location.x.0, p.location.y.0);
             let at = (x.floor() as i32, y.floor() as i32);
             if let Some(c) = session().layer_color_at(at) {
                 let has_alpha = model().layers.iter().any(|l| l.active && l.has_alpha);
@@ -1397,7 +1485,7 @@ fn tool_touch(e: &nsh_core::TouchEvent) {
         static PICK_PRESS: Cell<bool> = const { Cell::new(false) };
     }
     if let (Some(kind), TouchPhase::Start) = (global::<AdjustPick>().get_untracked().0, e.phase) {
-        let (x, y) = vp.screen_to_image(p.location.x.0, p.location.y.0);
+        let (x, y) = img(p.location.x.0, p.location.y.0);
         PICK_PRESS.set(true);
         global::<AdjustPick>().set(AdjustPick(None));
         if let (Some(a), Some(c)) = (global::<AdjustOpen>().get_untracked().0, session().layer_color_at((x.floor() as i32, y.floor() as i32))) {
@@ -1414,7 +1502,6 @@ fn tool_touch(e: &nsh_core::TouchEvent) {
     let mouse = p.pointer_type == PointerType::Mouse;
     // A device without pressure reports 0.5 while down (DOM convention); the engine wants 1.0 for those.
     let pressure = |v: f32| if mouse { 1.0 } else { v };
-    let img = |x: f32, y: f32| vp.screen_to_image(x, y);
     let raw = RawPointer {
         pos: img(p.location.x.0, p.location.y.0),
         screen_pos: (p.page.x.0, p.page.y.0),
@@ -1650,6 +1737,10 @@ fn handle_key(e: &nsh_core::KeyEvent) {
     }
     // Pan mode: the tool must not receive keys.
     if global::<Hand>().get().0 {
+        return;
+    }
+    if &*e.key == "F11" && !e.repeat {
+        toggle_fullscreen();
         return;
     }
     // Without a document there is nothing for a shortcut to act on (the menus are dimmed the same way).
@@ -2322,8 +2413,8 @@ fn text_field() -> impl IntoElement {
         .element_ref(&field)
         .multiline(true)
         .absolute()
-        .left(move || Length::from(px(geometry().map_or(-10000.0, |g| g.0 + global::<CaretShift>().get().0))))
-        .top(move || Length::from(px(geometry().map_or(-10000.0, |g| g.1 + global::<CaretShift>().get().1))))
+        .left(move || Length::from(px(geometry().map_or(-10000.0, |g| turned(g.0, g.1).0 + global::<CaretShift>().get().0))))
+        .top(move || Length::from(px(geometry().map_or(-10000.0, |g| turned(g.0, g.1).1 + global::<CaretShift>().get().1))))
         .w(move || px(geometry().map_or(1.0, |g| g.2)))
         .h(move || px(geometry().map_or(1.0, |g| g.3)))
         .p_0()
@@ -2387,8 +2478,8 @@ fn preedit_view() -> impl IntoElement {
                 .underline()
                 .bg(rgb(PANEL()))
                 .absolute()
-                .left(|| Length::from(px(caret_on_screen().map_or(0.0, |c| c.0))))
-                .top(|| Length::from(px(caret_on_screen().map_or(0.0, |c| c.1))))
+                .left(|| Length::from(px(caret_on_screen().map_or(0.0, |c| turned(c.0, c.1).0))))
+                .top(|| Length::from(px(caret_on_screen().map_or(0.0, |c| turned(c.0, c.1).1))))
         },
     )
 }
@@ -2559,8 +2650,8 @@ fn text_quick_bar() -> impl IntoElement {
                 .gap(px(MENU_PAD))
                 .p(px(MENU_PAD))
                 .absolute()
-                .left(|| Length::from(px(text_box_on_screen().map_or(0.0, |g| g.0))))
-                .top(|| Length::from(px((text_box_on_screen().map_or(0.0, |g| g.1) - 48.0).max(0.0))))
+                .left(|| Length::from(px(text_box_on_screen().map_or(0.0, |g| turned(g.0, g.1).0))))
+                .top(|| Length::from(px((text_box_on_screen().map_or(0.0, |g| turned(g.0, g.1).1) - 48.0).max(0.0))))
                 .bg(rgb(PANEL()))
                 .border_1()
                 .border_color(rgb(BORDER()))
@@ -3228,6 +3319,7 @@ fn ruler(orientation: gimp_engine::Orientation) -> impl IntoElement {
                 gimp_engine::Orientation::Horizontal => (x, y - RULER),
                 gimp_engine::Orientation::Vertical => (x - RULER, y),
             };
+            let at = unturned(at.0, at.1);
             let img = effective_vp().screen_to_image(at.0, at.1);
             let s = session();
             if e.phase == TouchPhase::Start {
@@ -3738,8 +3830,9 @@ fn view_fractions() -> [f32; 4] {
     let (iw, ih) = session().image_size();
     let size = global::<ViewSize>().get();
     let vp = effective_vp();
-    let (x0, y0) = vp.screen_to_image(0.0, 0.0);
-    let (x1, y1) = vp.screen_to_image(size.0, size.1);
+    let (w, h) = global::<Turn>().get().0.bounds((size.0, size.1));
+    let (x0, y0) = vp.screen_to_image((size.0 - w) / 2.0, (size.1 - h) / 2.0);
+    let (x1, y1) = vp.screen_to_image((size.0 + w) / 2.0, (size.1 + h) / 2.0);
     let f = |v: f32, of: u32| (v / of.max(1) as f32).clamp(0.0, 1.0);
     [f(x0, iw), f(y0, ih), f(x1, iw), f(y1, ih)]
 }
@@ -6990,7 +7083,7 @@ fn menu_bar() -> impl IntoElement {
         ))
         .child(native_dropdown(
             title("View"),
-            needs_doc(vec![
+            view_menu_entries().into_iter().chain(needs_doc(vec![
                 view_action("Zoom in", ViewAction::Step { out: false }),
                 view_action("Zoom out", ViewAction::Step { out: true }),
                 view_action("Fit image", ViewAction::FitImage),
@@ -7061,7 +7154,7 @@ fn menu_bar() -> impl IntoElement {
                 check_entry("Soft-proofing", || display_pref(|d| d.soft_proof), || set_display(|d| d.soft_proof = !d.soft_proof)),
                 check_entry("Mark out of gamut colors", || display_pref(|d| d.gamut_check), || set_display(|d| d.gamut_check = !d.gamut_check)),
                 entry("Display intents…", || global::<DisplayOpen>().set(DisplayOpen(true))),
-            ])
+            ]))
             .collect(),
         ))
         .child(native_dropdown(title("Image"), needs_doc(image_menu)))
@@ -7420,6 +7513,18 @@ pub fn App() -> impl IntoElement {
                     .prop("serial", move || serde_json::json!(model().serial))
                     // 換文件(分頁新增、切換、關閉)與顯示設定(螢幕與軟校樣的色彩管理)都不改變 `Model`,
                     // 但畫面要重畫:否則畫布停在舊內容,直到下一次互動。
+                    .prop("view", || {
+                        let (turn, show) = (global::<Turn>().get().0, global::<ViewShow>().get());
+                        let layer = active_layer().filter(|_| show.layer_boundary).map(|l| (l.offset.x, l.offset.y, l.size.w, l.size.h));
+                        let flag = |b: bool| if b { 1.0 } else { 0.0 };
+                        let mut v = vec![Some(turn.angle), Some(flag(turn.flip_h)), Some(flag(turn.flip_v)), Some(flag(show.canvas_boundary))];
+                        v.extend(match layer {
+                            Some((x, y, w, h)) => [Some(x as f32), Some(y as f32), Some(w as f32), Some(h as f32)],
+                            None => [None; 4],
+                        });
+                        v.extend(show.padding.map_or([None; 3], |c| c.map(Some)));
+                        serde_json::json!(v)
+                    })
                     .prop("checks", || {
                         let (c, k) = (global::<Checks>().get(), check_rgb(global::<CheckColors>().get().0));
                         serde_json::json!([c.0, c.1, k[0][0], k[0][1], k[0][2], k[1][0], k[1][1], k[1][2]])
@@ -7481,11 +7586,12 @@ pub fn App() -> impl IntoElement {
                             WheelDelta::Lines(l) => l.y * 20.0,
                         };
                         let mut v = effective_vp();
-                        v.zoom_at(e.position.x.0, e.position.y.0, (dy * 0.002).exp());
+                        let (x, y) = unturned(e.position.x.0, e.position.y.0);
+                        v.zoom_at(x, y, (dy * 0.002).exp());
                         store_user_vp(v);
                     })
                     .on_mouse_move(|e: &MouseEvent| {
-                        global::<Hover>().set(Hover(Some([e.position.x.0, e.position.y.0])));
+                        global::<Hover>().set(Hover(Some(unturned(e.position.x.0, e.position.y.0).into())));
                         // In pan mode the touch events own the drag; the mouse only pans with the right button.
                         if global::<Hand>().get().0 && e.pressed_button != Some(MouseButton::Right) { return; }
                         let drag = global::<Drag>();
@@ -7495,7 +7601,8 @@ pub fn App() -> impl IntoElement {
                                 let (cx, cy) = (e.page_position.x.0, e.page_position.y.0);
                                 if let Some((lx, ly)) = drag.get().0 {
                                     let mut v = effective_vp();
-                                    v.pan_by(cx - lx, cy - ly);
+                                    let (from, to) = (unturned(lx, ly), unturned(cx, cy));
+                                    v.pan_by(to.0 - from.0, to.1 - from.1);
                                     store_user_vp(v);
                                 }
                                 drag.set(Drag(Some((cx, cy))));

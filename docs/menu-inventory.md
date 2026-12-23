@@ -8,7 +8,7 @@
 |---|---|---|
 | File | Open Location、Open as Link Layer、Create Template、Copy Image Location、Show in File Manager | |
 | Edit | 具名緩衝區(Cut / Copy / Paste Named)、Fill Selection Outline、Keyboard Shortcuts 重新綁定、Preferences(目前只有部分 Settings) | |
-| View | 視圖旋轉與翻轉、Fullscreen、Dot for Dot、Show All、Show Layer / Canvas Boundary、Show Sample Points、Snap 到路徑 / 邊界 / 等距、Padding Color、Display Filters | |
+| View | Dot for Dot、Show All、Show Sample Points、Snap 到路徑 / 邊界 / 等距、Display Filters;自訂旋轉角度 | |
 | Image | 格線顏色、Print Size | |
 | Image | Indexed 模式、32 位元整數 / 64 位元浮點、任意角度旋轉 | |
 | Layer | 多圖層的 Add / Apply / Delete Masks、任意角度旋轉、Rasterize | |
@@ -22,3 +22,5 @@
 | Filters / Artistic | Apply Canvas、Cartoon、Cubism、Glass Tile、Oilify、SLIC、Waterpixels | GEGL 移植 |
 | Filters / Map | Bump Map、Displace、Fractal Trace、Illusion、Little Planet、Panorama、Recursive Transform、Paper Tile | GEGL 移植 |
 | Filters / Render | 雜訊(Cell、Perlin、Plasma、Simplex、Solid)、圖案(Diffraction、Sinusoid、Spiral) | GEGL 移植 |
+
+View 選單與 GIMP 的差異:視圖旋轉 / 翻轉時尺規不跟著轉,文字輸入框只移動位置、本身不旋轉;Padding Color 沒有顏色對話框,「Custom Color」改為取前景色;Fullscreen 只切換視窗模式,停靠面板維持原樣(GIMP 另有一組全螢幕顯示設定)。

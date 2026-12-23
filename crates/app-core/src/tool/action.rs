@@ -76,6 +76,87 @@ pub enum ViewAction {
     Center,
 }
 
+/// The view's rotation and mirroring (GIMP `rotate_transform`, `gimpdisplayshell-rotate.c`), applied on top of the
+/// [`Viewport`] around the view's centre: flip first, then rotate. A viewport maps the image to "unturned" view
+/// coordinates; [`ViewTurn::turn`] takes those to the screen and [`ViewTurn::unturn`] brings a pointer back.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct ViewTurn {
+    /// Degrees, clockwise on screen, in `0..360`.
+    pub angle: f32,
+    pub flip_h: bool,
+    pub flip_v: bool,
+}
+
+impl ViewTurn {
+    pub fn is_identity(&self) -> bool {
+        *self == Self::default()
+    }
+
+    /// The row-major 2×2 matrix `rotate · flip`.
+    pub fn matrix(&self) -> [f32; 4] {
+        let (mut s, mut c) = self.angle.to_radians().sin_cos();
+        // Exact quarter turns, so that pixels stay on the grid.
+        if self.angle % 90.0 == 0.0 {
+            (s, c) = (s.round(), c.round());
+        }
+        let (fx, fy) = (if self.flip_h { -1.0 } else { 1.0 }, if self.flip_v { -1.0 } else { 1.0 });
+        [c * fx, -s * fy, s * fx, c * fy]
+    }
+
+    pub fn turn(&self, p: (f32, f32), view: (f32, f32)) -> (f32, f32) {
+        let ([a, b, c, d], (x, y)) = (self.matrix(), (p.0 - view.0 / 2.0, p.1 - view.1 / 2.0));
+        (a * x + b * y + view.0 / 2.0, c * x + d * y + view.1 / 2.0)
+    }
+
+    pub fn unturn(&self, p: (f32, f32), view: (f32, f32)) -> (f32, f32) {
+        // The matrix is orthogonal: its inverse is its transpose.
+        let ([a, b, c, d], (x, y)) = (self.matrix(), (p.0 - view.0 / 2.0, p.1 - view.1 / 2.0));
+        (a * x + c * y + view.0 / 2.0, b * x + d * y + view.1 / 2.0)
+    }
+
+    /// Size of the unturned rectangle (same centre) that the whole view falls into.
+    pub fn bounds(&self, view: (f32, f32)) -> (f32, f32) {
+        let [a, b, c, d] = self.matrix();
+        (a.abs() * view.0 + c.abs() * view.1, b.abs() * view.0 + d.abs() * view.1)
+    }
+
+    /// Clockwise on screen by `degrees` (GIMP `view-rotate-*`).
+    pub fn rotate(&mut self, degrees: f32) {
+        self.angle = (self.angle + degrees).rem_euclid(360.0);
+    }
+
+    /// Mirrors what is on screen (`gimp_display_shell_flip`): a rotated view turns the other way afterwards.
+    pub fn flip(&mut self, horizontally: bool) {
+        self.angle = (360.0 - self.angle) % 360.0;
+        if horizontally {
+            self.flip_h = !self.flip_h;
+        } else {
+            self.flip_v = !self.flip_v;
+        }
+    }
+}
+
+#[cfg(test)]
+mod turn_tests {
+    use super::ViewTurn;
+
+    #[test]
+    fn turning_keeps_the_centre_and_unturns() {
+        let view = (200.0, 100.0);
+        let mut t = ViewTurn::default();
+        t.rotate(90.0);
+        // Clockwise: what was right of the centre is now below it.
+        assert_eq!(t.turn((110.0, 50.0), view), (100.0, 60.0));
+        assert_eq!(t.bounds(view), (100.0, 200.0));
+        t.flip(true);
+        assert_eq!(t.turn((110.0, 50.0), view), (100.0, 60.0), "mirrored left to right on screen");
+        assert_eq!(t.angle, 270.0);
+        t.rotate(15.0);
+        let p = t.unturn(t.turn((13.0, 77.0), view), view);
+        assert!((p.0 - 13.0).abs() < 1e-3 && (p.1 - 77.0).abs() < 1e-3, "{p:?}");
+    }
+}
+
 /// Keeps the image from being scrolled out of sight, after GIMP's `gimp_display_shell_scroll_clamp_and_update`
 /// (`gimpdisplayshell-scroll.c`, `OVERPAN_FACTOR` 0.5), applied to every scroll and scale: while the image is larger
 /// than the view, the view centre stays on the image; otherwise the image centre stays in the view.

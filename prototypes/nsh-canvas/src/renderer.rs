@@ -10,6 +10,7 @@
 //! `1 << (size + 2)` = 8 螢幕像素,圖樣固定在畫面上)。類型與大小由 View > Transparency 選(`checks_of`);未對齊:
 //! 自訂色(`transparency-custom-color1/2`)在 Edit > Settings 填十六進位色碼、沒有色盤;預設在兩種主題都是同一組顏色(GIMP 的預設不隨主題變)。
 
+use app_core::tool::ViewTurn;
 use std::collections::HashMap;
 use std::time::{Duration, Instant};
 
@@ -21,7 +22,8 @@ use nsh_core::JsonValue;
 use nsh_gpu::{GpuContext, GpuFrame, GpuRenderer, wgpu};
 
 const WGSL: &str = r#"
-struct U { rect: vec4<f32>, view: vec2<f32>, pad: vec2<f32>, ca: vec4<f32>, cb: vec4<f32> };
+// `turn`: the view's rotation and mirroring (row-major 2×2); `centre`: of the unturned view (xy) and of the screen (zw).
+struct U { rect: vec4<f32>, view: vec2<f32>, pad: vec2<f32>, ca: vec4<f32>, cb: vec4<f32>, turn: vec4<f32>, centre: vec4<f32> };
 @group(0) @binding(0) var<uniform> u: U;
 @group(0) @binding(1) var tex: texture_2d<f32>;
 @group(0) @binding(2) var samp: sampler;
@@ -33,7 +35,8 @@ fn vs(@builtin(vertex_index) i: u32) -> VOut {
         vec2<f32>(0.0, 0.0), vec2<f32>(1.0, 0.0), vec2<f32>(0.0, 1.0),
         vec2<f32>(0.0, 1.0), vec2<f32>(1.0, 0.0), vec2<f32>(1.0, 1.0));
     let uv = c[i];
-    let p = u.rect.xy + uv * u.rect.zw;
+    let q = u.rect.xy + uv * u.rect.zw - u.centre.xy;
+    let p = vec2<f32>(dot(u.turn.xy, q), dot(u.turn.zw, q)) + u.centre.zw;
     var o: VOut;
     o.pos = vec4<f32>(p.x / u.view.x * 2.0 - 1.0, 1.0 - p.y / u.view.y * 2.0, 0.0, 1.0);
     o.uv = uv;
@@ -66,6 +69,9 @@ fn vs(@location(0) p: vec2<f32>, @location(1) s: f32) -> VOut {
 fn fs(i: VOut) -> @location(0) vec4<f32> {
     // 2 and 3: the grid's black and white, half transparent.
     // 4: the selected text's highlight, translucent blue (the characters stay readable).
+    // 5: the layer boundary's yellow, 6: the canvas boundary's orange (`gimpcanvas-style.c`).
+    if (i.shade > 5.5) { return vec4<f32>(1.0, 0.5, 0.0, 1.0); }
+    if (i.shade > 4.5) { return vec4<f32>(1.0, 1.0, 0.0, 1.0); }
     if (i.shade > 3.5) { return vec4<f32>(0.15, 0.45, 1.0, 0.35); }
     if (i.shade > 2.5) { return vec4<f32>(1.0, 1.0, 1.0, 0.5); }
     if (i.shade > 1.5) { return vec4<f32>(0.0, 0.0, 0.0, 0.5); }
@@ -140,6 +146,12 @@ pub struct CanvasRenderer {
     last_work_ms: f32,
     fps_ema: f32,
     hud_at: u64,
+    turn: ViewTurn,
+    canvas_boundary: bool,
+    /// The active layer, in image coordinates (x, y, width, height).
+    layer_boundary: Option<[f32; 4]>,
+    /// View > Padding Color; `None` = the theme's.
+    padding: Option<[f32; 3]>,
 }
 
 impl CanvasRenderer {
@@ -287,7 +299,7 @@ impl CanvasRenderer {
         });
         let uniform = device.create_buffer(&wgpu::BufferDescriptor {
             label: Some("tile uniform"),
-            size: 64,
+            size: 96,
             usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
             mapped_at_creation: false,
         });
@@ -375,6 +387,15 @@ impl GpuRenderer for CanvasRenderer {
                 });
                 self.touch();
             }
+            "view" => {
+                let a = value.and_then(|v| v.as_array().cloned()).unwrap_or_default();
+                let n = |i: usize| a.get(i).and_then(JsonValue::as_f64).map(|x| x as f32);
+                self.turn = ViewTurn { angle: n(0).unwrap_or(0.0), flip_h: n(1) == Some(1.0), flip_v: n(2) == Some(1.0) };
+                self.canvas_boundary = n(3) == Some(1.0);
+                self.layer_boundary = n(4).and_then(|x| Some([x, n(5)?, n(6)?, n(7)?]));
+                self.padding = n(8).and_then(|r| Some([r, n(9)?, n(10)?]));
+                self.touch();
+            }
             "checks" => {
                 // [transparency-type, transparency-size, custom colour 1 r g b, custom colour 2 r g b] of `gimpdisplayconfig.c`.
                 let a = value.and_then(|v| v.as_array().cloned()).unwrap_or_default();
@@ -404,7 +425,12 @@ impl GpuRenderer for CanvasRenderer {
         let (session, epoch) = crate::workspace().active_with_epoch();
         let (device, queue) = (frame.device().clone(), frame.queue().clone());
         let format = frame.format();
-        let (vw, vh) = (frame.width() as f32, frame.height() as f32);
+        // Everything is laid out in the unturned view, the rectangle the screen falls into once turned back; the tile
+        // shader and the last step of the line vertices turn it onto the screen.
+        let screen = (frame.width() as f32, frame.height() as f32);
+        let turn = self.turn;
+        let (vw, vh) = turn.bounds(screen);
+        let shift = ((vw - screen.0) / 2.0, (vh - screen.1) / 2.0);
         let scale = frame.scale();
 
         if let Some(prev) = self.last_render {
@@ -420,10 +446,11 @@ impl GpuRenderer for CanvasRenderer {
         }
 
         let (iw, ih) = session.image_size();
-        let vp = match self.ui_vp {
+        let mut vp = match self.ui_vp {
             Some([z, px, py]) => Viewport { zoom: z * scale, pan_x: px * scale, pan_y: py * scale },
-            None => Viewport::fit(iw as f32, ih as f32, vw, vh),
+            None => Viewport::fit(iw as f32, ih as f32, screen.0, screen.1),
         };
+        vp.pan_by(shift.0, shift.1);
         // Another document became active: pull its tiles instead, and drop the textures of the previous one.
         if self.epoch != epoch {
             self.epoch = epoch;
@@ -478,7 +505,8 @@ impl GpuRenderer for CanvasRenderer {
             let (sx, sy) = to_screen(ox, oy);
             let (ex, ey) = to_screen(ox + tile.w as f32, oy + tile.h as f32);
             let checks = self.checks.unwrap_or_else(|| checks_of(1, 1, [[0.6; 3], [0.4; 3]]));
-            let data: [f32; 16] = [sx, sy, ex - sx, ey - sy, vw, vh, scale, 0.0, checks[0], checks[1], checks[2], checks[6], checks[3], checks[4], checks[5], 0.0];
+            let m = turn.matrix();
+            let data: [f32; 24] = [sx, sy, ex - sx, ey - sy, screen.0, screen.1, scale, 0.0, checks[0], checks[1], checks[2], checks[6], checks[3], checks[4], checks[5], 0.0, m[0], m[1], m[2], m[3], vw / 2.0, vh / 2.0, screen.0 / 2.0, screen.1 / 2.0];
             queue.write_buffer(&tile.uniform, 0, f32s_as_bytes(&data));
             drawn.push(*key);
         }
@@ -617,6 +645,17 @@ impl GpuRenderer for CanvasRenderer {
             // Marching like the ants (same phase), so the hand-over is not a jump in the dash pattern.
             push_dashes(&mut lines, &pts, phase, half, (vw, vh), MAX_LINE_VERTICES);
         }
+        // View > Show Canvas Boundary / Show Layer Boundary.
+        let mut boundary = |r: [f32; 4], shade: f32| {
+            let (a, b) = (to_px(r[0], r[1]), to_px(r[0] + r[2], r[1] + r[3]));
+            push_boundary(&mut lines, a, b, shade, half, (vw, vh), 4.0 * scale.max(1.0));
+        };
+        if self.canvas_boundary {
+            boundary([0.0, 0.0, iw as f32, ih as f32], 6.0);
+        }
+        if let Some(r) = self.layer_boundary {
+            boundary(r, 5.0);
+        }
         for line in &self.guides.0 {
             let pts: Vec<(f32, f32)> = line.iter().map(|p| to_px(p.0, p.1)).collect();
             push_dashes(&mut lines, &pts, phase, half, (vw, vh), MAX_LINE_VERTICES);
@@ -653,12 +692,12 @@ impl GpuRenderer for CanvasRenderer {
         if let Some([x, y, r]) = self.brush_cursor {
             let circle: Vec<_> = (0..128).map(|i| {
                 let a = i as f32 * std::f32::consts::TAU / 128.0;
-                ((x + r * a.cos()) * scale, (y + r * a.sin()) * scale)
+                ((x + r * a.cos()) * scale + shift.0, (y + r * a.sin()) * scale + shift.1)
             }).collect();
             push_dashes(&mut lines, &circle, 0.0, half, (vw, vh), MAX_LINE_VERTICES);
             // A tiny brush would be a dot; add a crosshair so the cursor stays visible.
             if r * scale < 8.0 {
-                let (cx, cy, arm) = (x * scale, y * scale, 6.0);
+                let (cx, cy, arm) = (x * scale + shift.0, y * scale + shift.1, 6.0);
                 for seg in [[(cx - arm, cy), (cx + arm, cy)], [(cx, cy - arm), (cx, cy + arm)]] {
                     push_dashes(&mut lines, &seg, 0.0, half, (vw, vh), MAX_LINE_VERTICES);
                 }
@@ -687,6 +726,13 @@ impl GpuRenderer for CanvasRenderer {
         }
         let dim_count = dim.len();
         lines.splice(0..0, dim);
+        if !turn.is_identity() {
+            for v in &mut lines {
+                let p = ((v.pos[0] + 1.0) / 2.0 * vw - shift.0, (1.0 - v.pos[1]) / 2.0 * vh - shift.1);
+                let q = turn.turn(p, screen);
+                v.pos = [q.0 / screen.0 * 2.0 - 1.0, 1.0 - q.1 / screen.1 * 2.0];
+            }
+        }
         let line_count = lines.len();
         if line_count > 0 {
             let bytes = line_count * std::mem::size_of::<AntVertex>();
@@ -715,7 +761,11 @@ impl GpuRenderer for CanvasRenderer {
                     depth_slice: None,
                     resolve_target: None,
                     ops: wgpu::Operations {
-                        load: wgpu::LoadOp::Clear({ let v = if crate::theme::is_light() { 0.8 } else { 0.17 }; wgpu::Color { r: v, g: v, b: v, a: 1.0 } }),
+                        load: wgpu::LoadOp::Clear({
+                            let v = if crate::theme::is_light() { 0.8 } else { 0.17 };
+                            let [r, g, b] = self.padding.unwrap_or([v; 3]).map(f64::from);
+                            wgpu::Color { r, g, b, a: 1.0 }
+                        }),
                         store: wgpu::StoreOp::Store,
                     },
                 })],
@@ -776,6 +826,34 @@ impl GpuRenderer for CanvasRenderer {
     }
 }
 
+/// The outline of an axis-aligned rectangle in dashes alternating black and `shade`, only the part inside the view.
+fn push_boundary(lines: &mut Vec<AntVertex>, a: (f32, f32), b: (f32, f32), shade: f32, half: f32, view: (f32, f32), dash: f32) {
+    let (x0, x1, y0, y1) = (a.0.min(b.0), a.0.max(b.0), a.1.min(b.1), a.1.max(b.1));
+    let ndc = |x: f32, y: f32| [x / view.0 * 2.0 - 1.0, 1.0 - y / view.1 * 2.0];
+    // (along x?, fixed coordinate, from, to)
+    for (horizontal, at, from, to) in [(true, y0, x0, x1), (true, y1, x0, x1), (false, x0, y0, y1), (false, x1, y0, y1)] {
+        let (side, len) = if horizontal { (view.1, view.0) } else { (view.0, view.1) };
+        if at < -half || at > side + half {
+            continue;
+        }
+        // Starting on a whole dash keeps the pattern still while panning past an edge.
+        let mut p = from + ((-from).max(0.0) / (2.0 * dash)).floor() * 2.0 * dash;
+        while p < to.min(len) && lines.len() < MAX_LINE_VERTICES {
+            for (start, colour) in [(p, shade), (p + dash, 0.0)] {
+                let end = (start + dash).min(to);
+                if end <= start {
+                    continue;
+                }
+                let (qx0, qy0, qx1, qy1) = if horizontal { (start, at - half, end, at + half) } else { (at - half, start, at + half, end) };
+                for (x, y) in [(qx0, qy0), (qx0, qy1), (qx1, qy0), (qx1, qy0), (qx0, qy1), (qx1, qy1)] {
+                    lines.push(AntVertex { pos: ndc(x, y), shade: colour });
+                }
+            }
+            p += 2.0 * dash;
+        }
+    }
+}
+
 /// 棋盤格的兩個顏色(各 r g b)與格子邊長,排成 `[c1 r g b, c2 r g b, 邊長]`。顏色是 `gimp_checks_get_colors`(`gimpchecks.h`:
 /// Light 1.0 / 0.8、Mid-tone 0.6 / 0.4、Dark 0.2 / 0.0、White only 1.0、Gray only 0.5、Black only 0.0,R'G'B';Custom 用
 /// `transparency-custom-color1/2`,預設同 Mid-tone);邊長是 `1 << (size + 2)`(`gimpdisplayshell-draw.c`)。
@@ -792,7 +870,7 @@ pub fn checks_of(kind: usize, size: usize, custom: [[f32; 3]; 2]) -> [f32; 7] {
     [a[0], a[1], a[2], b[0], b[1], b[2], (1u32 << (size.min(2) + 2)) as f32]
 }
 
-fn f32s_as_bytes(v: &[f32; 16]) -> &[u8] {
+fn f32s_as_bytes(v: &[f32]) -> &[u8] {
     // SAFETY: f32 has no padding and every bit pattern is a valid u8.
     unsafe { std::slice::from_raw_parts(v.as_ptr().cast::<u8>(), std::mem::size_of_val(v)) }
 }

@@ -16,7 +16,7 @@ pub mod overlay;
 pub mod pointer_synth;
 pub mod registry;
 
-pub use action::{Action, ViewAction};
+pub use action::{Action, ViewAction, ViewTurn};
 pub use env::{ReadSource, SourceHandle, ToolEnv, ToolQuery};
 pub use host::{EngineEnvSource, EnvData, EnvSource, ToolHost};
 pub use executor::{BACKLOG_LIMIT, Completion, CommandId, Executor, InteractionId, Running};
