@@ -129,6 +129,23 @@ impl CurveEditor {
         out
     }
 
+    /// [`Self::args`] 的反向:編輯堆疊裡的 Curves 濾鏡時載入它的曲線。
+    pub fn load(&mut self, args: &[(String, f64)]) {
+        let get = |name: &str| args.iter().find(|(k, _)| k == name).map(|&(_, v)| v);
+        for (c, (key, _)) in CHANNELS.iter().enumerate() {
+            let n = get(arg_key(key, "n", 0)).map_or(0, |v| v as usize).min(MAX_POINTS);
+            let mut points = identity();
+            let mut corners = vec![false; 2];
+            if n >= 2 {
+                points = (0..n).map(|i| (get(arg_key(key, "x", i)).unwrap_or(1.0), get(arg_key(key, "y", i)).unwrap_or(1.0))).collect();
+                corners = (0..n).map(|i| get(arg_key(key, "c", i)).is_some_and(|v| v != 0.0)).collect();
+            }
+            (self.curves[c], self.corners[c]) = (points, corners);
+        }
+        (self.selected, self.grab) = (None, None);
+        self.serial += 1;
+    }
+
     /// 曲線在 `x` 的高度(`gimp_curve_map_value`)。
     fn height_at(&self, x: f64) -> f64 {
         let s = self.samples();

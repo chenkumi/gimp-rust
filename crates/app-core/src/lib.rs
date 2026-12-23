@@ -393,6 +393,8 @@ pub enum Intent {
     ShowEffect(LayerId, gimp_engine::EffectId, bool),
     RemoveEffect(LayerId, gimp_engine::EffectId),
     MergeEffects(LayerId),
+    /// Moves a filter in the layer's stack; `to` counts from the bottom (the one applied first).
+    MoveEffect(LayerId, gimp_engine::EffectId, usize),
     DuplicateLayer(LayerId),
     /// Layer > Text to Path: the outlines of the active text layer become a new path.
     TextToPath(LayerId),
@@ -608,6 +610,7 @@ impl Intent {
             Intent::ShowEffect(..) => "show-effect",
             Intent::RemoveEffect(..) => "remove-effect",
             Intent::MergeEffects(_) => "merge-effects",
+            Intent::MoveEffect(..) => "move-effect",
             Intent::DuplicateLayer(_) => "duplicate-layer",
             Intent::TextToPath(_) => "text-to-path",
             Intent::TextAlongPath(..) => "text-along-path",
@@ -1371,15 +1374,58 @@ impl Session {
     fn procedure_command(&self, proc: &'static str, args: Vec<(&'static str, f64)>) -> Option<Command> {
         let layer = self.model().layers.iter().find(|l| l.active)?.id;
         let mut filter = ProcedureCall::new(proc);
-        // 參數 `color` 是選單的四選一:0 黑、1 白、2 前景色、3 背景色。
-        let color = |v: f64| match v as i64 {
+        filter.args = args.into_iter().map(|(k, v)| (k.into(), if k == "color" { Value::Color(self.menu_color(v)) } else { Value::Float(v) })).collect();
+        Some(Command::ApplyFilter { doc: self.0.doc, layer, filter, region: None })
+    }
+
+    /// 參數 `color` 是選單的四選一:0 黑、1 白、2 前景色、3 背景色。
+    fn menu_color(&self, v: f64) -> Rgba {
+        match v as i64 {
             1 => Rgba { r: 1.0, g: 1.0, b: 1.0, a: 1.0 },
             2 => self.host().foreground(),
             3 => self.host().background(),
             _ => Rgba { r: 0.0, g: 0.0, b: 0.0, a: 1.0 },
-        };
-        filter.args = args.into_iter().map(|(k, v)| (k.into(), if k == "color" { Value::Color(color(v)) } else { Value::Float(v) })).collect();
-        Some(Command::ApplyFilter { doc: self.0.doc, layer, filter, region: None })
+        }
+    }
+
+    /// The arguments of one filter in a layer's stack as the dialogs hold them: numbers, a colour as its menu choice
+    /// (-1 when it is none of the four, so that editing keeps it).
+    pub fn effect_args(&self, layer: LayerId, effect: gimp_engine::EffectId) -> Vec<(String, f64)> {
+        let model = self.model();
+        let Some(e) = model.layers.iter().find(|l| l.id == layer).and_then(|l| l.effects.iter().find(|e| e.id == effect)) else { return vec![] };
+        e.args
+            .iter()
+            .filter_map(|(k, v)| {
+                let v = match v {
+                    Value::Float(v) => *v,
+                    Value::Int(v) => *v as f64,
+                    Value::Bool(v) => *v as i64 as f64,
+                    Value::Color(c) => (0..4).find(|&i| self.menu_color(i as f64) == *c).map_or(-1.0, |i| i as f64),
+                    _ => return None,
+                };
+                Some((k.clone(), v))
+            })
+            .collect()
+    }
+
+    /// Live preview of new arguments for a filter already in the stack (`None` = back to how it was).
+    pub fn preview_effect_edit(&self, label: &str, layer: LayerId, effect: gimp_engine::EffectId, args: Option<Vec<(&'static str, f64)>>) {
+        let command = args.map(|args| {
+            let old = self.model().layers.iter().find(|l| l.id == layer).and_then(|l| l.effects.iter().find(|e| e.id == effect).map(|e| e.args.clone())).unwrap_or_default();
+            let args = args
+                .into_iter()
+                .filter_map(|(k, v)| {
+                    let value = match k {
+                        "color" if v < 0.0 => old.iter().find(|(n, _)| n == k)?.1.clone(),
+                        "color" => Value::Color(self.menu_color(v)),
+                        _ => Value::Float(v),
+                    };
+                    Some((k.to_owned(), value))
+                })
+                .collect();
+            Command::SetEffect { doc: self.0.doc, layer, effect, args: Some(args), enabled: None }
+        });
+        self.host().preview_filter(label, command);
     }
 
     /// 對話框的即時預覽:把程序套用在作用中圖層的一份交易裡給畫面看(`None` = 取消預覽,文件回到原樣)。
@@ -2525,6 +2571,7 @@ impl Session {
             Intent::ShowEffect(layer, effect, enabled) => sync(Command::SetEffect { doc, layer, effect, args: None, enabled: Some(enabled) }),
             Intent::RemoveEffect(layer, effect) => sync(Command::RemoveEffect { doc, layer, effect }),
             Intent::MergeEffects(layer) => sync(Command::MergeEffects { doc, layer, effect: None }),
+            Intent::MoveEffect(layer, effect, to) => sync(Command::MoveEffect { doc, layer, effect, to }),
             Intent::TextToPath(layer) => self.host().edit("Text to Path", Command::TextToPath { doc, layer, along: None }),
             Intent::TextAlongPath(layer, path) => self.host().edit("Text along Path", Command::TextToPath { doc, layer, along: Some(path) }),
             // Queued behind whatever is still running, so they apply to what the user saw them follow.

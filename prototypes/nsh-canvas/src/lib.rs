@@ -292,6 +292,65 @@ impl PartialEq for AdjustOpen {
     }
 }
 
+/// The filter of the active layer's stack whose values the open dialog is changing (`None` = the dialog adds a filter).
+#[derive(Clone, Default, PartialEq)]
+struct EffectEdit(Option<(gimp_engine::LayerId, gimp_engine::EffectId)>);
+
+thread_local! {
+    /// Every filter dialog by its procedure, so a filter in the stack can reopen it.
+    static DIALOGS: RefCell<std::collections::BTreeMap<&'static str, Rc<DialogSpec>>> = RefCell::default();
+}
+
+/// Shows the values being chosen: a new filter (kept editable unless "Merge filter" is on) or the one being edited.
+fn preview_values(label: &'static str, proc: &'static str, args: Vec<(&'static str, f64)>) {
+    if let Some((layer, effect)) = global::<EffectEdit>().get_untracked().0 {
+        session().preview_effect_edit(label, layer, effect, Some(args));
+    } else if color_value("filter", "merge", 0.0) != 0.0 {
+        session().preview_procedure(label, proc, Some(args));
+    } else {
+        session().preview_effect(label, proc, args);
+    }
+}
+
+/// "Merge filter", off by default as in GIMP; an edited filter stays where it is.
+fn merge_toggle(again: impl Fn() + 'static) -> impl IntoElement {
+    let again = Rc::new(again);
+    view().flex_row().child(when(
+        || global::<EffectEdit>().get().0.is_none(),
+        move || {
+            let again = again.clone();
+            toggle_chip(|| "Merge filter".into(), || color_value("filter", "merge", 0.0) != 0.0, move || {
+                set_color_value("filter", "merge", if color_value("filter", "merge", 0.0) != 0.0 { 0.0 } else { 1.0 });
+                again();
+            })
+        },
+    ))
+}
+
+/// Whether the filter of this procedure has a dialog to edit it with.
+fn editable_effect(proc: &str) -> bool {
+    proc == "gimp:curves" || DIALOGS.with(|d| d.borrow().contains_key(proc))
+}
+
+/// Reopens the dialog of a filter in the stack with its current values.
+fn edit_effect(layer: gimp_engine::LayerId, effect: gimp_engine::EffectId, proc: &str) {
+    let args = session().effect_args(layer, effect);
+    let value = |key: &str| args.iter().find(|(k, _)| k == key).map(|&(_, v)| v);
+    if proc == "gimp:curves" {
+        let mut d = global::<CurvesDraft>().get();
+        d.0.load(&args);
+        global::<CurvesDraft>().set(d);
+        global::<EffectEdit>().set(EffectEdit(Some((layer, effect))));
+        global::<CurvesOpen>().set(CurvesOpen(true));
+    } else if let Some(spec) = DIALOGS.with(|d| d.borrow().get(proc).cloned()) {
+        for (key, default) in spec.keys() {
+            set_color_value(spec.filter, key, value(key).unwrap_or(default));
+        }
+        global::<EffectEdit>().set(EffectEdit(Some((layer, effect))));
+        global::<AdjustOpen>().set(AdjustOpen(Some(spec)));
+    }
+}
+
 /// A Levels picker is waiting for a click on the image (the dialog is hidden meanwhile).
 #[derive(Clone, Default, PartialEq)]
 struct AdjustPick(Option<app_core::levels_pick::Pick>);
@@ -347,11 +406,7 @@ impl DialogSpec {
         self.keys().into_iter().map(|(k, d)| (k, color_value(self.filter, k, d))).collect()
     }
     fn preview(&self) {
-        if color_value("filter", "merge", 0.0) != 0.0 {
-            session().preview_procedure(self.label, self.proc, Some(self.args()));
-        } else {
-            session().preview_effect(self.label, self.proc, self.args());
-        }
+        preview_values(self.label, self.proc, self.args());
     }
     /// Sets one draft value and shows the result.
     fn set(&self, key: &'static str, v: f64) {
@@ -1209,7 +1264,7 @@ fn tool_touch(e: &nsh_core::TouchEvent) {
                 d.0.pick([c.r as f64, c.g as f64, c.b as f64], has_alpha.then_some(c.a as f64));
                 if e.modifiers.shift || e.modifiers.ctrl {
                     d.0.add_picked(e.modifiers.ctrl);
-                    session().preview_procedure("Curves", "gimp:curves", Some(d.0.args()));
+                    preview_values("Curves", "gimp:curves", d.0.args());
                 }
                 global::<CurvesDraft>().set(d);
             }
@@ -3347,6 +3402,16 @@ fn layer_row(item: ReadSignal<LayerRow>, _index: ReadSignal<usize>) -> impl Into
         )
 }
 
+/// One step up (`1`, applied later) or down the stack.
+fn move_effect(layer: gimp_engine::LayerId, effect: gimp_engine::EffectId, by: isize) {
+    let Some(l) = active_layer() else { return };
+    let Some(at) = l.effects.iter().position(|e| e.id == effect) else { return };
+    let to = at.saturating_add_signed(by).min(l.effects.len() - 1);
+    if to != at {
+        dispatch(Intent::MoveEffect(layer, effect, to));
+    }
+}
+
 /// The active layer's non-destructive filters, the one applied last on top.
 fn effect_list() -> impl IntoElement {
     let rows = || {
@@ -3359,6 +3424,7 @@ fn effect_list() -> impl IntoElement {
         .child(each(rows, |r: &(gimp_engine::LayerId, gimp_engine::EffectId, String, bool)| (r.1 .0, r.3), |item, _| {
             let (layer, effect, procedure, enabled) = item.get_untracked();
             use gimp_engine::Engine;
+            let (editable, proc): (bool, Rc<str>) = (editable_effect(&procedure), Rc::from(&*procedure));
             let label = session().engine().procedures().into_iter().find(|p| p.name == procedure).map_or(procedure, |p| p.label);
             view()
                 .flex_row()
@@ -3366,6 +3432,13 @@ fn effect_list() -> impl IntoElement {
                 .gap(px(GAP))
                 .child(icon_button(if enabled { "eye" } else { "eye-off" }, || true, move || dispatch(Intent::ShowEffect(layer, effect, !enabled))))
                 .child(view().flex_1().child(text(move || label.clone())))
+                // 堆疊由下往上套用,清單由上往下顯示:「上移」= 往後套用。
+                .child(icon_button("chevron-up", || true, move || move_effect(layer, effect, 1)))
+                .child(icon_button("chevron", || true, move || move_effect(layer, effect, -1)))
+                .child(when(move || editable, move || {
+                    let proc = proc.clone();
+                    icon_button("pencil", || true, move || edit_effect(layer, effect, &proc))
+                }))
                 .child(icon_button("trash", || true, move || dispatch(Intent::RemoveEffect(layer, effect))))
         }))
         .child(view().flex_row().justify_end().child(chip(|| "Merge filters".into(), || false, || {
@@ -4979,12 +5052,8 @@ fn adjust_panel(a: Rc<DialogSpec>) -> View {
         let s2 = a.clone();
         p = p.child(value_field_step(label, "", move || color_value(filter, get(), default), range, range.1, slider_step(range), move |v| s2.set(set(), v)));
     }
-    // GIMP's "Merge filter": off keeps the filter editable in the layer's stack.
     let merge = a.clone();
-    p = p.child(view().flex_row().child(toggle_chip(|| "Merge filter".into(), || color_value("filter", "merge", 0.0) != 0.0, move || {
-        set_color_value("filter", "merge", if color_value("filter", "merge", 0.0) != 0.0 { 0.0 } else { 1.0 });
-        merge.preview();
-    })));
+    p = p.child(merge_toggle(move || merge.preview()));
     let (reset, cancel, apply) = (a.clone(), a.clone(), a.clone());
     p.child(
         view()
@@ -5018,7 +5087,11 @@ fn adjust_dialog() -> impl IntoElement {
 /// A menu entry that opens `spec`'s dialog with its preview showing.
 fn adjust_entry(spec: DialogSpec) -> Entry {
     let spec = Rc::new(spec);
+    DIALOGS.with(|d| {
+        d.borrow_mut().entry(spec.proc).or_insert_with(|| spec.clone());
+    });
     entry(&format!("{}…", spec.label), move || {
+        global::<EffectEdit>().set(EffectEdit(None));
         spec.preview();
         global::<AdjustOpen>().set(AdjustOpen(Some(spec.clone())));
     })
@@ -5034,7 +5107,7 @@ fn curves_dialog() -> impl IntoElement {
         f(&mut d.0);
         // A changed curve shows on the canvas at once (inside a transaction; Cancel rolls it back).
         if d.0.serial != before {
-            session().preview_procedure("Curves", "gimp:curves", Some(d.0.args()));
+            preview_values("Curves", "gimp:curves", d.0.args());
         }
         global::<CurvesDraft>().set(d);
     };
@@ -5131,13 +5204,13 @@ fn curves_dialog() -> impl IntoElement {
                 .child(chip(|| "Corner".into(), move || global::<CurvesDraft>().get().0.selected_is_corner(), move || edit(&|d| d.toggle_corner())))
                 .child(chip(|| "Log".into(), move || global::<CurvesDraft>().get().0.log_scale, move || edit(&|d| d.toggle_log_scale())))
                 .child(chip(|| "Reset Channel".into(), || false, move || edit(&|d| d.reset_channel())))
+                .child(merge_toggle(|| preview_values("Curves", "gimp:curves", global::<CurvesDraft>().get().0.args())))
                 .child(chip(|| "Cancel".into(), || false, close))
                 .child(chip(
                     || "Apply".into(),
                     || false,
                     || {
-                        let args = global::<CurvesDraft>().get().0.args();
-                        session().preview_procedure("Curves", "gimp:curves", Some(args));
+                        preview_values("Curves", "gimp:curves", global::<CurvesDraft>().get().0.args());
                         session().commit_procedure_preview();
                         global::<CurvesOpen>().set(CurvesOpen(false));
                     },
@@ -5867,7 +5940,8 @@ fn colors_entries() -> Vec<Entry> {
         ),
         entry("Curves…", || {
             // The curves kept from last time show at once.
-            session().preview_procedure("Curves", "gimp:curves", Some(global::<CurvesDraft>().get().0.args()));
+            global::<EffectEdit>().set(EffectEdit(None));
+            preview_values("Curves", "gimp:curves", global::<CurvesDraft>().get().0.args());
             global::<CurvesOpen>().set(CurvesOpen(true));
         }),
         adjust_entry(DialogSpec {

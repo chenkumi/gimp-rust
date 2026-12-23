@@ -88,3 +88,38 @@ fn the_selection_editor_previews_the_mask_and_selects_by_colour() {
     settle(&s);
     assert_eq!(&s.selection_preview(8, 6).unwrap()[..4], [0, 0, 0, 255]);
 }
+
+#[test]
+fn a_filter_in_the_stack_can_be_edited_and_reordered() {
+    let s = app_core::Session::new(40, 30);
+    let layer = s.model().layers[0].id;
+    s.dispatch(Intent::SelectLayer(layer));
+    settle(&s);
+    for scale in [1.0, 0.5] {
+        s.preview_effect("Sepia", "gegl:sepia", vec![("scale", scale), ("srgb", 1.0)]);
+        s.commit_procedure_preview();
+        settle(&s);
+    }
+    let effects = || s.model().layers[0].effects.clone();
+    let first = effects()[0].id;
+    s.preview_effect_edit("Sepia", layer, first, Some(vec![("scale", 0.25), ("srgb", 0.0)]));
+    s.commit_procedure_preview();
+    settle(&s);
+    let mut args = s.effect_args(layer, first);
+    args.sort_by(|a, b| a.0.cmp(&b.0));
+    assert_eq!(args, vec![("scale".to_owned(), 0.25), ("srgb".to_owned(), 0.0)]);
+    s.dispatch(Intent::MoveEffect(layer, first, 1));
+    settle(&s);
+    assert_eq!(effects()[1].id, first);
+}
+
+#[test]
+fn curves_arguments_load_back_into_the_editor() {
+    let mut a = app_core::curve_editor::CurveEditor::default();
+    a.press(0.5, 0.75, 256.0, false);
+    a.release();
+    let args: Vec<(String, f64)> = a.args().into_iter().map(|(k, v)| (k.to_owned(), v)).collect();
+    let mut b = app_core::curve_editor::CurveEditor::default();
+    b.load(&args);
+    assert_eq!(b.args(), a.args());
+}
