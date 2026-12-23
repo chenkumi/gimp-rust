@@ -71,8 +71,8 @@
 | 5 | 智慧剪刀:工具內復原 / 重做、狀態列提示 | `gimpiscissorstool.c` | app-core 測試 | 完成 |
 | 6 | 裁切收尾 | Selected layers only、Fill with、highlight 不透明度 | 引擎與 app-core 測試 | 完成(畫面未點過) |
 | 7 | 漸層 | Shapeburst、抖色與超取樣、畫面上編輯色標 | 引擎與 app-core 測試 | 完成(畫面未點過) |
-| 8 | 選單功能盤點 | `menus/*.ui` 對照現有功能,寫成文件 | 文件 | |
-| 9 | 更多 GEGL 濾鏡 | 表單補列舉與顏色參數,依盤點結果分批 | 引擎像素測試 | |
+| 8 | 選單功能盤點 | `menus/*.ui` 對照現有功能,寫成文件 | 文件 | 完成(`menu-inventory.md`) |
+| 9 | 更多 GEGL 濾鏡 | 表單補列舉與顏色參數,依盤點結果分批 | 引擎像素測試 |完成一批:Checkerboard、Shift、Antialias、Symmetric Nearest Neighbor、Semi-Flatten;其餘見 `menu-inventory.md`(畫面未點過) |
 | 10 | 文件更新 | `tool-roadmap.md` 過期描述 | 對照程式碼 | |
 
 ## 驗證
