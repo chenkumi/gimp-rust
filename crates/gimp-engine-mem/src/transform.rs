@@ -1,4 +1,4 @@
-//! 仿射變形(旋轉、縮放…)與重新取樣。
+//! 仿射與透視變形(旋轉、縮放、傾斜、透視…)與重新取樣。
 //!
 //! 移植自(GPL-3.0-or-later):
 //! - GIMP `app/core/gimpdrawable-transform.c` 的 `gimp_drawable_transform_buffer_affine`,
@@ -11,11 +11,11 @@
 //! 有選取時,引擎先把選取剪成浮動選取(見 `float.rs`),變形的是浮動圖層(GIMP 的 `gimp_drawable_transform_paste`)。
 //! `Mask` 路徑只給預覽用:在縮小後的影子狀態上原地剪下,變形後的像素放進另一個浮動圖層(外框不受原圖層限制),畫面與浮動後相同。
 //! NoHalo / LoHalo 見 `halo.rs`:取樣器自己處理縮小(EWA),所以不走上面的超取樣。
-//! 未對齊:裁切方式只有「調整」。
+//! 未對齊:裁切方式只有「調整」;透視變形越過地平線(某個角的 w ≤ 0)時拒絕,GIMP 會裁切後照畫。
 
 use std::collections::HashMap;
 
-use gimp_engine::{Affine, EngineError, Interpolation, Point, Rect, Result, Size, TileCoord};
+use gimp_engine::{Affine, EngineError, Interpolation, Point, Projective, Rect, Result, Size, TileCoord};
 use rayon::prelude::*;
 
 use crate::linear::Light;
@@ -33,14 +33,23 @@ pub struct Mask<'a> {
     pub row: &'a (dyn Fn(i32, i32, &mut [u8]) + Sync),
 }
 
-/// `area` 變形後的外框。
-pub fn transformed_bounds(m: &[f64; 6], area: Rect) -> Rect {
+/// 正向或反向的 3×3 矩陣 `[a, b, c, d, tx, ty, g, h, i]`:w = g·x + h·y + i。
+pub type Matrix = [f64; 9];
+
+/// 點 `(x, y)` 變形後的位置;在地平線後面(w ≤ 0)時沒有。
+fn map(m: &Matrix, x: f64, y: f64) -> Option<(f64, f64)> {
+    let w = m[6] * x + m[7] * y + m[8];
+    (w > 1e-9).then(|| ((m[0] * x + m[2] * y + m[4]) / w, (m[1] * x + m[3] * y + m[5]) / w))
+}
+
+/// `area` 變形後的外框。呼叫端已確定四角都在地平線前面。
+pub fn transformed_bounds(m: &Matrix, area: Rect) -> Rect {
     let (x0, y0) = (area.x as f64, area.y as f64);
     let (x1, y1) = (x0 + area.w as f64, y0 + area.h as f64);
     let corners = [(x0, y0), (x1, y0), (x0, y1), (x1, y1)];
     let (mut min, mut max) = ((f64::MAX, f64::MAX), (f64::MIN, f64::MIN));
     for (x, y) in corners {
-        let p = (m[0] * x + m[2] * y + m[4], m[1] * x + m[3] * y + m[5]);
+        let p = map(m, x, y).unwrap_or((x, y));
         min = (min.0.min(p.0), min.1.min(p.1));
         max = (max.0.max(p.0), max.1.max(p.1));
     }
@@ -51,13 +60,24 @@ pub fn transformed_bounds(m: &[f64; 6], area: Rect) -> Rect {
     Rect::new(left as i32, top as i32, (right - left).max(1.0) as u32, (bottom - top).max(1.0) as u32)
 }
 
-fn invert(m: &[f64; 6]) -> Option<[f64; 6]> {
-    let det = m[0] * m[3] - m[2] * m[1];
+fn invert(m: &Matrix) -> Option<Matrix> {
+    let [a, b, c, d, e, f, g, h, i] = *m;
+    let det = a * (d * i - f * h) - c * (b * i - f * g) + e * (b * h - d * g);
     if !det.is_finite() || det.abs() < 1e-9 {
         return None;
     }
-    let (a, b, c, d) = (m[3] / det, -m[1] / det, -m[2] / det, m[0] / det);
-    Some([a, b, c, d, -(a * m[4] + c * m[5]), -(b * m[4] + d * m[5])])
+    // 伴隨矩陣除以行列式;仿射時最後一列仍是 `0 0 1`。
+    Some([
+        (d * i - f * h) / det,
+        (f * g - b * i) / det,
+        (e * h - c * i) / det,
+        (a * i - e * g) / det,
+        (c * f - e * d) / det,
+        (e * b - a * f) / det,
+        (b * h - d * g) / det,
+        (c * g - a * h) / det,
+        (a * d - c * b) / det,
+    ])
 }
 
 /// 取樣來源:一塊連續的 RGBA8 或小端 RGBA16(非預乘)。
@@ -207,9 +227,13 @@ pub(crate) fn read_source(layer: &Layer, area: Rect, mask: Option<&Mask>, light:
 
 /// 目的像素(文件座標)的顏色;`m` 把文件座標映到來源緩衝區座標。
 /// 回傳的 `[u8; 16]` 只有前 `src.bpp` 個位元組有意義。
-pub(crate) fn render(src: &Source, m: &[f64; 6], x: i32, y: i32, interpolation: Interpolation, light: Light) -> [u8; 16] {
+pub(crate) fn render(src: &Source, m: &Matrix, x: i32, y: i32, interpolation: Interpolation, light: Light) -> [u8; 16] {
     let (dx, dy) = (x as f64 + 0.5, y as f64 + 0.5);
-    let (sx, sy) = (m[0] * dx + m[2] * dy + m[4], m[1] * dx + m[3] * dy + m[5]);
+    let Some((sx, sy)) = map(m, dx, dy) else { return [0; 16] };
+    // 這個像素上的 Jacobian `[a, b, c, d]`(仿射時就是矩陣本身)。
+    let w = m[6] * dx + m[7] * dy + m[8];
+    let j = [(m[0] - sx * m[6]) / w, (m[1] - sy * m[6]) / w, (m[2] - sx * m[7]) / w, (m[3] - sy * m[7]) / w];
+    let m = &j;
     let (u2, v2) = (m[0] * m[0] + m[1] * m[1], m[2] * m[2] + m[3] * m[3]);
     let max = if interpolation == Interpolation::Cubic { 5 } else { 4 };
     let p = if matches!(interpolation, Interpolation::NoHalo | Interpolation::LoHalo) {
@@ -282,7 +306,7 @@ pub(crate) fn render(src: &Source, m: &[f64; 6], x: i32, y: i32, interpolation: 
 pub fn transform_layer(
     layer: &mut Layer,
     mask: Option<Mask>,
-    matrix: &[f64; 6],
+    matrix: &Matrix,
     interpolation: Interpolation,
     light: Light,
     clip: Option<Rect>,
@@ -302,17 +326,26 @@ pub fn transform_layer(
             return Err(EngineError::NotAllowed("the selection does not intersect the layer".into()));
         }
     }
-    if *matrix == [1.0, 0.0, 0.0, 1.0, 0.0, 0.0] {
+    if *matrix == affine(&[1.0, 0.0, 0.0, 1.0, 0.0, 0.0]) {
         return Ok((Rect::new(0, 0, 0, 0), None));
     }
     let doc_area = Rect::new(area.x + ox, area.y + oy, area.w, area.h);
+    let (right, bottom) = ((doc_area.x + doc_area.w as i32) as f64, (doc_area.y + doc_area.h as i32) as f64);
+    let (left, top) = (doc_area.x as f64, doc_area.y as f64);
+    if [(left, top), (right, top), (left, bottom), (right, bottom)].iter().any(|&(x, y)| map(matrix, x, y).is_none()) {
+        return Err(EngineError::NotAllowed("the transformation is degenerate".into()));
+    }
     let bounds = transformed_bounds(matrix, doc_area);
     if bounds.w as u64 * bounds.h as u64 > MAX_AREA {
         return Err(EngineError::NotAllowed("the transformed layer is too large".into()));
     }
     let mut to_source = invert(matrix).ok_or_else(|| EngineError::NotAllowed("the transformation is degenerate".into()))?;
-    to_source[4] -= doc_area.x as f64;
-    to_source[5] -= doc_area.y as f64;
+    // 平移到來源緩衝區座標:x − x0·w。
+    for (row, origin) in [(0, doc_area.x as f64), (1, doc_area.y as f64)] {
+        to_source[row] -= origin * to_source[6];
+        to_source[row + 2] -= origin * to_source[7];
+        to_source[row + 4] -= origin * to_source[8];
+    }
     let src = read_source(layer, area, mask.as_ref(), light);
 
     // 變形後的像素放在外框裡(沒有選取時外框就是新的圖層,有選取時是浮動圖層)。
@@ -392,7 +425,18 @@ pub fn transform_layer(
     Ok((changed, Some(floated)))
 }
 
-/// 介面的 f32 矩陣轉成 f64。
-pub fn widen(m: Affine) -> [f64; 6] {
+/// 介面的 f32 矩陣轉成 3×3 的 f64。
+pub fn widen(m: Projective) -> Matrix {
+    let [a, b, c, d, e, f, g, h] = m.map(f64::from);
+    [a, b, c, d, e, f, g, h, 1.0]
+}
+
+/// 仿射矩陣 `[a, b, c, d, tx, ty]` 當作 3×3。
+pub fn affine(&[a, b, c, d, e, f]: &[f64; 6]) -> Matrix {
+    [a, b, c, d, e, f, 0.0, 0.0, 1.0]
+}
+
+/// 介面的 [`Affine`] 轉成 f64。
+pub fn widen_affine(m: Affine) -> [f64; 6] {
     m.map(f64::from)
 }

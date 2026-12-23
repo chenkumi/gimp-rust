@@ -55,7 +55,7 @@ pub use extension::{
 };
 pub use pattern::Pattern;
 pub use gradient::{EndColor, Gradient, Segment, SegmentColor, SegmentType};
-pub use geometry::{Affine, Point, Rect, Rgba, Size, TileCoord};
+pub use geometry::{projective, Affine, Projective, Point, Rect, Rgba, Size, TileCoord};
 pub use ids::{SamplePointId, PathId, ChannelId, DocId, EffectId, GuideId, HistoryId, LayerId, Revision, TaskId, TransactionId};
 pub use model::{MAX_CUSTOM_DASH, TextCap, TextDash, TextJoin, TextJustify, TextOutline, TextOutlineDirection, TextOutlineMode, TextParams, ColorPickMode, SamplePoint, PathInfo, PathNode, PathStroke, BlendMode, ChannelInfo, DocumentInfo, Simulation, EffectInfo, Grid, GridStyle, Resolution, Unit, Guide, GuideStyle, LayerInfo, Orientation, Rotation, LayerKind, SelectionOutline};
 pub use render::{DisplayFormat, RenderBatch, RenderRequest, RenderedTile, TilePixels};

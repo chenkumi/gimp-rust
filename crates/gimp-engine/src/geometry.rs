@@ -66,3 +66,12 @@ impl Rgba {
 
 /// 2D 仿射矩陣 `[a, b, c, d, tx, ty]`:x' = a·x + c·y + tx,y' = b·x + d·y + ty。
 pub type Affine = [f32; 6];
+
+/// 投影變形 `[a, b, c, d, tx, ty, g, h]`:w = g·x + h·y + 1,x' = (a·x + c·y + tx) / w,y' = (b·x + d·y + ty) / w。
+/// `g = h = 0` 就是 [`Affine`]。
+pub type Projective = [f32; 8];
+
+/// 仿射矩陣當作投影變形。
+pub fn projective([a, b, c, d, tx, ty]: Affine) -> Projective {
+    [a, b, c, d, tx, ty, 0.0, 0.0]
+}

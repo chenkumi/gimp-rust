@@ -1,6 +1,6 @@
 //! What a tool asks the session to do. Plain data, executed by the session (phase 3).
 
-use gimp_engine::{Affine, Command, Interpolation, LayerId, Rgba};
+use gimp_engine::{Projective, Command, Interpolation, LayerId, Rgba};
 use proto_common::Viewport;
 
 use super::builtin::magnify::zoom_step;
@@ -27,7 +27,7 @@ pub enum Action {
     CommitPreview,
 
     /// Shows a transformation that is not applied yet (`None` removes it). The document does not change.
-    PreviewTransform(Option<(LayerId, Affine, Interpolation)>),
+    PreviewTransform(Option<(LayerId, Projective, Interpolation)>),
 
     /// Shows a displacement map that is not committed yet (`None` removes it); the Warp tool's preview.
     PreviewWarp(Option<(LayerId, std::sync::Arc<gimp_engine::warp::WarpMap>, Interpolation)>),

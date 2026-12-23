@@ -285,7 +285,7 @@ fn a_mirror_transform_moves_float_pixels_exactly() {
     let (doc, layer) = halves(&e);
     let before = e.flatten(doc).unwrap().data;
     // x' = 300 − x:沒有內插時,每個像素搬到對稱的位置;浮點沒有量化,所以逐位元相同。
-    e.execute(Command::Transform { doc, layer, matrix: [-1.0, 0.0, 0.0, 1.0, 300.0, 0.0], interpolation: gimp_engine::command::Interpolation::None })
+    e.execute(Command::Transform { doc, layer, matrix: [-1.0, 0.0, 0.0, 1.0, 300.0, 0.0, 0.0, 0.0], interpolation: gimp_engine::command::Interpolation::None })
         .unwrap();
     let after = e.flatten(doc).unwrap();
     assert_eq!(after.format, PixelFormat::RGBA_F32);

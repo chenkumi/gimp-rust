@@ -20,7 +20,7 @@ use crate::apply::intersect;
 use crate::composite::{compose_tile, level_dim, next_version, pool, CachedTile, DISPLAY_TILE};
 use crate::linear;
 use crate::state::{Layer, State, TileData, STORE_TILE};
-use crate::transform::{transform_layer, Mask};
+use crate::transform::{transform_layer, Mask, Matrix};
 
 /// 超過這個層級就不走快速路徑(一個縮小後的像素要能完整落在一個儲存分塊內)。
 const MAX_LEVEL: u8 = 6;
@@ -33,7 +33,7 @@ pub struct MovePreview {
     /// 目前位置下合成好的顯示分塊;位置一變就清掉。
     tiles: HashMap<DisplayTileKey, CachedTile>,
     /// 尚未套用的變形(只用於變形預覽);有值時第 0 層也走這條路徑。
-    transform: Option<(LayerId, [f64; 6], Interpolation)>,
+    transform: Option<(LayerId, Matrix, Interpolation)>,
     /// 尚未提交的 Warp(位移圖);與 `transform` 一樣讓第 0 層也走這條路徑。
     warp: Option<(LayerId, Arc<gimp_engine::warp::WarpMap>, Interpolation)>,
     /// 目前 `tiles` 涵蓋的請求範圍:變形只算看得到的部分,範圍變了要重算。
@@ -63,7 +63,7 @@ impl MovePreview {
     }
 
     /// 設定要預覽的變形(文件座標,正向矩陣)。
-    pub fn set_transform(&mut self, transform: (LayerId, [f64; 6], Interpolation)) {
+    pub fn set_transform(&mut self, transform: (LayerId, Matrix, Interpolation)) {
         if self.transform != Some(transform) {
             self.transform = Some(transform);
             self.tiles.clear();
@@ -196,7 +196,7 @@ fn apply_transform(
     full: &State,
     shadow: &mut State,
     layer: LayerId,
-    m: [f64; 6],
+    m: Matrix,
     interpolation: Interpolation,
     level: u8,
     region: Rect,
@@ -209,7 +209,7 @@ fn apply_transform(
     let Some(at) = shadow.layers.iter().position(|l| l.id == layer) else { return };
     let l = &mut shadow.layers[at];
     // 縮小層級的座標 = 文件座標 / f,所以線性部分不變、平移除以 f。
-    let m = [m[0], m[1], m[2], m[3], m[4] / f, m[5] / f];
+    let m = [m[0], m[1], m[2], m[3], m[4] / f, m[5] / f, m[6] * f, m[7] * f, m[8]];
     let selection = full.selection.as_deref();
     let row = |x: i32, y: i32, out: &mut [u8]| {
         let Some(s) = selection else { return };

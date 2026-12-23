@@ -8,7 +8,7 @@
 
 use crate::LayerId;
 use crate::command::Interpolation;
-use crate::geometry::Affine;
+use crate::geometry::Projective;
 use crate::Point;
 use crate::command::WandOptions;
 use std::sync::mpsc::Receiver;
@@ -95,7 +95,7 @@ pub trait Engine: Send + Sync {
 
     /// 只影響顯示的變形預覽(`include_pending` 的渲染看得到):不改文件、不占寫入權;任何提交或 Undo / Redo
     /// 都會清掉它。`None` 取消。畫面是顯示解析度的近似值。
-    fn preview_transform(&self, doc: DocId, transform: Option<(LayerId, Affine, Interpolation)>) -> Result<()>;
+    fn preview_transform(&self, doc: DocId, transform: Option<(LayerId, Projective, Interpolation)>) -> Result<()>;
 
     /// Warp 工具尚未提交的位移圖預覽(語意同 [`preview_transform`](Self::preview_transform)):畫面是顯示解析度的近似值,
     /// 取樣依傳入的內插方式(GIMP 的預覽固定用 Nearest,除非開了高品質預覽)。預設實作什麼都不做。

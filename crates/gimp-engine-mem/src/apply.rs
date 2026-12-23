@@ -308,6 +308,9 @@ pub fn label_of(cmd: &Command) -> String {
         Command::BucketFill { .. } => "Bucket Fill",
         Command::Gradient { .. } => "Gradient",
         Command::PatternFill { .. } => "Fill with Pattern",
+        Command::Transform { matrix, .. } if matrix[6] != 0.0 || matrix[7] != 0.0 => "Perspective",
+        // 兩個軸變形後不垂直就是傾斜。
+        Command::Transform { matrix, .. } if (matrix[0] * matrix[2] + matrix[1] * matrix[3]).abs() > 1e-3 => "Shear",
         // 沒有非對角項時是縮放與平移;但兩軸等量反向(a == d < 0)就是 180° 旋轉。
         Command::Transform { matrix, .. } if matrix[1] == 0.0 && matrix[2] == 0.0 && !(matrix[0] < 0.0 && matrix[0] == matrix[3]) => {
             "Scale"
@@ -608,7 +611,7 @@ fn distort_selection(work: &mut Work, env: &Env<'_>, threshold: f32, spread: u32
     let result = (|| -> Result<()> {
         apply_inner(work, Command::Fill { doc, layer: id, color: bg }, env)?;
         apply_inner(work, Command::Select { doc, op: SelectionOp::Replace, shape: SelectionShape::None }, env)?;
-        let scale = |work: &mut Work, sx: f32, sy: f32| apply_inner(work, Command::Transform { doc, layer: id, matrix: [sx, 0.0, 0.0, sy, 0.0, 0.0], interpolation: gimp_engine::Interpolation::Cubic }, env);
+        let scale = |work: &mut Work, sx: f32, sy: f32| apply_inner(work, Command::Transform { doc, layer: id, matrix: [sx, 0.0, 0.0, sy, 0.0, 0.0, 0.0, 0.0], interpolation: gimp_engine::Interpolation::Cubic }, env);
         let g = granularity as f32;
         scale(work, (w / g).round().max(1.0) / w, (h / g).round().max(1.0) / h)?;
         apply_inner(work, Command::ApplyFilter { doc, layer: id, filter: filter("gimp:noise-spread", vec![("amount-x", spread as f64), ("amount-y", spread as f64), ("seed", seed as f64)]), region: None }, env)?;
@@ -942,7 +945,7 @@ fn apply_inner(work: &mut Work, cmd: Command, env: &Env<'_>) -> Result<CommandOu
                 SelectionShape::Translate { dx: 0, dy: 0 } => return Ok(out),
                 SelectionShape::Translate { dx, dy } => old.as_deref().and_then(|s| s.translate(dx, dy)),
                 SelectionShape::Transform { matrix, interpolation } => {
-                    old.as_deref().and_then(|s| s.transformed(&crate::transform::widen(matrix), interpolation))
+                    old.as_deref().and_then(|s| s.transformed(&crate::transform::widen_affine(matrix), interpolation))
                 }
                 SelectionShape::Shrink { radius } => old.as_deref().and_then(|s| s.shrink(radius, false)),
                 SelectionShape::Border { radius, style, edge_lock } => old.as_deref().and_then(|s| s.border(radius, style, edge_lock)),

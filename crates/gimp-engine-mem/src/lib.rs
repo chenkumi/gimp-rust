@@ -78,7 +78,7 @@ use gimp_engine::{
 use gimp_engine::event::MessageLevel;
 use gimp_engine::ids::{ProfileId, RecoveryId};
 
-use gimp_engine::{Affine, Interpolation, Point};
+use gimp_engine::{Interpolation, Point, Projective};
 use gimp_engine::command::WandOptions;
 use apply::{apply, label_of, Env, Work};
 use composite::{composite_l0, CompositeCache};
@@ -1644,7 +1644,7 @@ impl Engine for MemEngine {
         Ok(self.inner.slot(doc)?.snapshot.read().unwrap().clone())
     }
 
-    fn preview_transform(&self, doc: DocId, transform: Option<(LayerId, Affine, Interpolation)>) -> Result<()> {
+    fn preview_transform(&self, doc: DocId, transform: Option<(LayerId, Projective, Interpolation)>) -> Result<()> {
         let slot = self.inner.slot(doc)?;
         // 預覽用縮小的 8 位元影子狀態(`preview.rs`),16 位元文件沒有即時的變形預覽(提交時才看到結果)。
         if transform.is_some() && slot.core.lock().unwrap().state().format.precision != gimp_engine::Precision::U8 {

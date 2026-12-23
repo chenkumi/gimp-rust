@@ -942,7 +942,7 @@ fn a_hard_brush_leaves_no_antialiased_pixels() {
 }
 
 fn transform(e: &MemEngine, doc: DocId, layer: LayerId, matrix: [f32; 6], interpolation: Interpolation) {
-    e.execute(Command::Transform { doc, layer, matrix, interpolation }).unwrap();
+    e.execute(Command::Transform { doc, layer, matrix: gimp_engine::projective(matrix), interpolation }).unwrap();
 }
 
 /// GIMP's affine transform with "adjust" clipping: the layer takes the transformed bounds, a quarter turn moves
@@ -1072,7 +1072,7 @@ fn a_transform_preview_does_not_change_the_document() {
     };
     let before = e.flatten(doc).unwrap().data;
     let moved = [1.0, 0.0, 0.0, 1.0, 40.0, 40.0];
-    e.preview_transform(doc, Some((layer, moved, Interpolation::Linear))).unwrap();
+    e.preview_transform(doc, Some((layer, gimp_engine::projective(moved), Interpolation::Linear))).unwrap();
     assert_eq!(shown(true), (0, 255));
     assert_eq!(shown(false), (255, 0));
     assert_eq!(e.flatten(doc).unwrap().data, before);
@@ -1126,7 +1126,7 @@ fn a_selected_transform_preview_is_not_clipped_to_the_layer() {
         data[(y * batch.tiles[0].width as usize + x) * 4 + 3]
     };
     let matrix = [3.0, 0.0, 0.0, 3.0, 0.0, 0.0];
-    e.preview_transform(doc, Some((layer, matrix, Interpolation::Linear))).unwrap();
+    e.preview_transform(doc, Some((layer, gimp_engine::projective(matrix), Interpolation::Linear))).unwrap();
     let previewed = (alpha_in_preview(20, 20), alpha_in_preview(25, 25), alpha_in_preview(31, 31));
     assert_eq!(previewed, (255, 255, 0));
 

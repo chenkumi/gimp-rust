@@ -350,6 +350,7 @@ impl Selection {
             let values: Vec<u8> = (0..b.h as i32).flat_map(|y| (0..b.w as i32).map(move |x| (x, y))).map(|(x, y)| self.get(b.x + x, b.y + y)).collect();
             let src = crate::transform::Source::from_mask(&values, b.w as i32, b.h as i32);
             let inv = [inv[0], inv[1], inv[2], inv[3], inv[4] - b.x as f64, inv[5] - b.y as f64];
+            let inv = crate::transform::affine(&inv);
             return Self::from_fn(self.size, area, |x, y| crate::transform::render(&src, &inv, x, y, interpolation, crate::linear::Light::Off)[3]);
         }
         let at = |x: i32, y: i32| if x >= 0 && y >= 0 && x < self.size.w as i32 && y < self.size.h as i32 { self.get(x, y) as f64 } else { 0.0 };

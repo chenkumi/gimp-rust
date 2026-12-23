@@ -12,7 +12,7 @@
 
 use std::sync::{Arc, Mutex};
 
-use gimp_engine::{Affine, Command, Interpolation, LayerId, Rect};
+use gimp_engine::{projective, Affine, Command, Interpolation, LayerId, Projective, Rect};
 
 use crate::LayerRow;
 use crate::tool::{Action, CursorHint, Overlay, OverlayShape, OverlayStyle, HandleKind, ToolEnv, ToolOutput};
@@ -171,7 +171,7 @@ impl Frame {
     /// An identity transform clears the display preview instead of installing one, so a click without a move or a drag
     /// back to the start cannot leave a stale preview.
     pub fn preview(&self) -> Action {
-        Action::PreviewTransform((self.changed() && self.others.is_empty()).then(|| (self.layer, self.matrix(), self.interpolation)))
+        Action::PreviewTransform((self.changed() && self.others.is_empty()).then(|| (self.layer, projective(self.matrix()), self.interpolation)))
     }
 
     pub fn overlay(&self, handles: Handles) -> Overlay {
@@ -266,11 +266,16 @@ pub fn apply(shared: &Shared, env: &ToolEnv, label: &str) -> ToolOutput {
     if frame.revision != env.revision {
         return discard(shared);
     }
-    let command = Command::Transform { doc: env.doc, layer: frame.layer, matrix: frame.matrix(), interpolation: frame.interpolation };
+    commit(&frame, projective(frame.matrix()), env, label)
+}
+
+/// The commands that apply `matrix` to what `frame` was begun on.
+pub fn commit(frame: &Frame, matrix: Projective, env: &ToolEnv, label: &str) -> ToolOutput {
+    let command = Command::Transform { doc: env.doc, layer: frame.layer, matrix, interpolation: frame.interpolation };
     let mut out = if !frame.others.is_empty() {
         let mut actions = vec![Action::BeginTransaction { label: label.into() }];
         actions.extend(std::iter::once(frame.layer).chain(frame.others.iter().copied()).map(|layer| {
-            Action::TxExecute(Command::Transform { doc: env.doc, layer, matrix: frame.matrix(), interpolation: frame.interpolation })
+            Action::TxExecute(Command::Transform { doc: env.doc, layer, matrix, interpolation: frame.interpolation })
         }));
         actions.push(Action::CommitTransaction);
         ToolOutput { actions, ..Default::default() }

@@ -14,6 +14,7 @@ pub mod options;
 pub mod paint;
 pub mod path_tool;
 pub mod select;
+pub mod quad_tool;
 pub mod shape_tool;
 pub mod text_tool;
 pub mod transform_frame;
@@ -57,6 +58,9 @@ pub fn register_all_with(reg: &mut ToolRegistry, sources: &clone_tool::CloneSour
     reg.register(move_tool::move_info(), { let f = frame.clone(); Box::new(move || Box::new(move_tool::MoveTool::new(f.clone()))) }).expect("unique id");
     reg.register(transform_tool::rotate_info(), { let f = frame.clone(); Box::new(move || Box::new(transform_tool::TransformTool::rotate(f.clone()))) }).expect("unique id");
     reg.register(transform_tool::scale_info(), { let f = frame.clone(); Box::new(move || Box::new(transform_tool::TransformTool::scale(f.clone()))) }).expect("unique id");
+    for kind in [quad_tool::Kind::Unified, quad_tool::Kind::Shear, quad_tool::Kind::Perspective, quad_tool::Kind::Handle] {
+        reg.register(quad_tool::info(kind), Box::new(move || Box::new(quad_tool::QuadTool::new(kind)))).expect("unique id");
+    }
     reg.register(warp_tool::warp_info(), Box::new(|| Box::new(warp_tool::WarpTool::new()))).expect("unique id");
     reg.register(crop_tool::crop_info(), Box::new(|| Box::new(crop_tool::CropTool::new()))).expect("unique id");
     reg.register(flip_tool::flip_info(), Box::new(|| Box::new(flip_tool::FlipTool::new()))).expect("unique id");

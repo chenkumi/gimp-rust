@@ -21,7 +21,7 @@ use std::thread::JoinHandle;
 use std::time::Instant;
 
 use gimp_engine::command::LayerPatch;
-use gimp_engine::{Affine, Interpolation, LayerId, Command, DocId, Engine, Transaction};
+use gimp_engine::{Projective, Interpolation, LayerId, Command, DocId, Engine, Transaction};
 
 /// One gesture of a tool, from the press to the last command it caused.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
@@ -47,7 +47,7 @@ enum Kind {
     Undo,
     Redo,
     Goto(gimp_engine::HistoryId),
-    Preview(Option<(LayerId, Affine, Interpolation)>),
+    Preview(Option<(LayerId, Projective, Interpolation)>),
     PreviewWarp(Option<(LayerId, std::sync::Arc<gimp_engine::warp::WarpMap>, Interpolation)>),
     /// The interaction is over: roll back a transaction it left open, forget its failure mark, run what it blocked.
     End,
@@ -345,7 +345,7 @@ impl Executor {
         self.submit(interaction, "Abort", Kind::Abort)
     }
 
-    pub fn preview_transform(&self, interaction: InteractionId, transform: Option<(LayerId, Affine, Interpolation)>) -> CommandId {
+    pub fn preview_transform(&self, interaction: InteractionId, transform: Option<(LayerId, Projective, Interpolation)>) -> CommandId {
         self.submit(interaction, "Preview", Kind::Preview(transform))
     }
 

@@ -60,7 +60,7 @@ fn warped_pixel(src: &crate::transform::Source, map: &dyn Displacement, x: i32, 
     let (sx, sy) = (cx + d[0] as f64, cy + d[1] as f64);
     // `render` 要的是「文件座標 → 來源座標」的仿射矩陣:取樣位置 = m · (cx, cy) + 平移。
     let m = [c00, c10, c01, c11, sx - c00 * cx - c01 * cy, sy - c10 * cx - c11 * cy];
-    Some(render(src, &m, x, y, interpolation, light))
+    Some(render(src, &crate::transform::affine(&m), x, y, interpolation, light))
 }
 
 /// 縮小層級的位移:預覽用。`(x, y)` 是縮小後圖層的座標,對到原圖層座標 `(x · f + f / 2 + shift)`,位移也縮小 `f` 倍。

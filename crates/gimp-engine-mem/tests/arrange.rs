@@ -299,7 +299,7 @@ fn operations_never_leave_transparency_in_a_layer_without_alpha() {
     // 縮小一半再轉 45 度:菱形外、外框內的角落填背景色(GIMP 變形時沒有 alpha 的圖層用背景色)。
     let (c, s) = (std::f32::consts::FRAC_1_SQRT_2 * 0.5, std::f32::consts::FRAC_1_SQRT_2 * 0.5);
     let m = [c, s, -s, c, 50.0 - 50.0 * c + 50.0 * s, 50.0 - 50.0 * s - 50.0 * c];
-    e.execute(Command::Transform { doc, layer, matrix: m, interpolation: gimp_engine::command::Interpolation::None }).unwrap();
+    e.execute(Command::Transform { doc, layer, matrix: gimp_engine::projective(m), interpolation: gimp_engine::command::Interpolation::None }).unwrap();
     assert_eq!(px(&e, doc, 50, 50), [255, 255, 255, 255], "the diamond keeps its pixels");
     assert_eq!(px(&e, doc, 18, 18), [0, 0, 255, 255], "inside the bounding box, outside the diamond: background");
     assert_eq!(px(&e, doc, 2, 2)[3], 0, "outside the layer there is simply no layer");
