@@ -1549,6 +1549,15 @@ fn apply_inner(work: &mut Work, cmd: Command, env: &Env<'_>) -> Result<CommandOu
             if !proc.info().effect_capable {
                 return Err(EngineError::NotAllowed("this filter cannot be used non-destructively".into()));
             }
+            // 堆疊裡的參數一律完整:沒給的填程序的預設值(存成 XCF 時 GIMP 的預設不一定和我們相同)。
+            let mut filter = filter;
+            for p in &proc.info().params {
+                if let Some(default) = &p.default {
+                    if !filter.args.iter().any(|(k, _)| *k == p.name) {
+                        filter.args.push((p.name.clone(), default.clone()));
+                    }
+                }
+            }
             let id = next_effect_id();
             let l = effect_layer(work, layer, env.doc)?;
             let at = at.unwrap_or(l.effects.len()).min(l.effects.len());

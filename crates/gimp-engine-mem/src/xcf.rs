@@ -18,7 +18,8 @@
 //! - 圖層模式:引擎沒有的模式(Dissolve、Color erase、Erase、Merge、Split 與舊版)讀成 Normal。
 //! - 每個圖層的混合 / 合成空間與合成模式:只用文件層級的 `BlendSpace`(任一圖層的混合空間是感知式就視為感知式)。
 //! - 浮動選取當一般圖層存。
-//! - 濾鏡只讀寫本引擎的程序與它能表示的參數型態;濾鏡遮罩寫成全白、讀入時忽略(見 `write_effect`)。
+//! - 濾鏡換成 GIMP 的運算名稱、屬性與單位(`xcf_filters.rs`);`gimp:equalize`、`gimp:white-balance` 與
+//!   `gimp:polar-coordinates` GIMP 不收(它不讓這幾個當非破壞性濾鏡)。濾鏡遮罩寫成全白、讀入時忽略(見 `write_effect`)。
 //! - `icc-profile` parasite 原樣保留(不轉換);其他 parasite 不保留(寫出時也沒有)。
 
 use std::collections::BTreeMap;
@@ -498,51 +499,71 @@ fn write_layer(o: &mut Out, l: &gimp_engine::LayerInfo, rgba: &PixelBuffer, mask
 }
 
 /// `gimp_drawable_filter` 的混合模式預設是 Replace。
-const MODE_REPLACE: u32 = 61;
+const MODE_REPLACE: u32 = 62;
 /// `FilterPropType`(`xcf-private.h`)。
 const FILTER_PROP_INT: u32 = 1;
 const FILTER_PROP_BOOL: u32 = 2;
 const FILTER_PROP_FLOAT: u32 = 3;
 const FILTER_PROP_STRING: u32 = 4;
 const PROP_FILTER_ARGUMENT: u32 = 45;
-/// 顏色參數以字串存(GIMP 存 `GeglColor`,未對齊)。
-const COLOR_PREFIX: &str = "color:";
+const FILTER_PROP_ENUM: u32 = 5;
+const FILTER_PROP_CONFIG: u32 = 6;
+const FILTER_PROP_UINT: u32 = 7;
+const FILTER_PROP_COLOR: u32 = 8;
 
 /// `xcf_save_effect`:名稱、圖示、運算名稱、運算版本、屬性、遮罩偏移、遮罩通道。運算版本寫空字串(GIMP 讀成 NULL,不比對)。
 /// 名稱與參數是這個引擎的程序;`gegl:` 開頭且參數同名的 GIMP 讀得回來,其他的 GIMP 會丟掉。遮罩一律全白。
 fn write_effect(o: &mut Out, e: &gimp_engine::EffectInfo, w: u32, h: u32, white: &(Vec<u8>, u32)) -> Result<()> {
-    use gimp_engine::Value;
-    for text in ["", "", e.procedure.as_str(), ""] {
+    use crate::xcf_filters::Prop;
+    let (operation, version, props) = crate::xcf_filters::to_gimp(&e.procedure, &e.args);
+    for text in ["", "", operation.as_str(), version] {
         o.string(text);
     }
     o.prop_u32(PROP_VISIBLE, e.enabled as u32);
     o.prop(PROP_FLOAT_OPACITY, &1.0f32.to_be_bytes());
     o.prop_u32(PROP_MODE, MODE_REPLACE);
-    for (name, value) in &e.args {
+    for (name, value) in &props {
         let mut data = Out { b: Vec::new() };
         data.string(name);
         match value {
-            Value::Bool(v) => {
+            Prop::Bool(v) => {
                 data.u32(FILTER_PROP_BOOL);
                 data.u32(*v as u32);
             }
-            Value::Int(v) => {
+            Prop::Int(v) => {
                 data.u32(FILTER_PROP_INT);
-                data.u32(*v as i32 as u32);
+                data.u32(*v as u32);
             }
-            Value::Float(v) => {
+            Prop::Uint(v) => {
+                data.u32(FILTER_PROP_UINT);
+                data.u32(*v);
+            }
+            Prop::Enum(v) => {
+                data.u32(FILTER_PROP_ENUM);
+                data.u32(*v as u32);
+            }
+            Prop::Float(v) => {
                 data.u32(FILTER_PROP_FLOAT);
-                data.f32(*v as f32);
+                data.f32(*v);
             }
-            Value::String(v) => {
+            Prop::String(v) => {
                 data.u32(FILTER_PROP_STRING);
                 data.string(v);
             }
-            Value::Color(c) => {
-                data.u32(FILTER_PROP_STRING);
-                data.string(&format!("{COLOR_PREFIX}{} {} {} {}", c.r, c.g, c.b, c.a));
+            Prop::Config(v) => {
+                data.u32(FILTER_PROP_CONFIG);
+                data.string(v);
             }
-            _ => continue,
+            // `xcf_save_color`:babl 編碼名、位元組數、像素(機器位元組序)、描述檔長度(sRGB = 0)。
+            Prop::Color(c) => {
+                data.u32(FILTER_PROP_COLOR);
+                data.string("R'G'B'A float");
+                data.u32(16);
+                for v in c {
+                    data.b.extend_from_slice(&v.to_le_bytes());
+                }
+                data.u32(0);
+            }
         }
         o.prop(PROP_FILTER_ARGUMENT, &data.b);
     }
@@ -556,12 +577,12 @@ fn write_effect(o: &mut Out, e: &gimp_engine::EffectInfo, w: u32, h: u32, white:
 
 /// `xcf_load_effect`:回傳 (程序, 參數, 啟用)。遮罩不讀。
 fn read_effect(r: &mut In) -> Result<(String, gimp_engine::extension::Args, bool)> {
-    use gimp_engine::Value;
+    use crate::xcf_filters::Prop;
     let _name = r.string()?;
     let _icon = r.string()?;
-    let procedure = r.string()?;
+    let operation = r.string()?;
     let _version = r.string()?;
-    let (mut args, mut enabled) = (gimp_engine::extension::Args::new(), true);
+    let (mut props, mut enabled) = (Vec::new(), true);
     loop {
         let (kind, size) = (r.u32()?, r.u32()? as usize);
         match kind {
@@ -570,27 +591,64 @@ fn read_effect(r: &mut In) -> Result<(String, gimp_engine::extension::Args, bool
             PROP_FILTER_ARGUMENT => {
                 let name = r.string()?;
                 let value = match r.u32()? {
-                    FILTER_PROP_BOOL => Value::Bool(r.u32()? != 0),
-                    FILTER_PROP_FLOAT => Value::Float(f64::from(r.f32()?)),
-                    FILTER_PROP_STRING => {
-                        let text = r.string()?;
-                        match text.strip_prefix(COLOR_PREFIX).map(|c| c.split(' ').filter_map(|v| v.parse::<f32>().ok()).collect::<Vec<_>>()) {
-                            Some(c) if c.len() == 4 => Value::Color(gimp_engine::Rgba { r: c[0], g: c[1], b: c[2], a: c[3] }),
-                            _ => Value::String(text),
+                    FILTER_PROP_BOOL => Prop::Bool(r.u32()? != 0),
+                    FILTER_PROP_FLOAT => Prop::Float(r.f32()?),
+                    FILTER_PROP_STRING => Prop::String(r.string()?),
+                    FILTER_PROP_CONFIG => Prop::Config(r.string()?),
+                    FILTER_PROP_INT => Prop::Int(r.i32()?),
+                    FILTER_PROP_UINT => Prop::Uint(r.u32()?),
+                    FILTER_PROP_ENUM => Prop::Enum(r.i32()?),
+                    FILTER_PROP_COLOR => {
+                        let encoding = r.string()?;
+                        let n = r.u32()? as usize;
+                        let pixel = r.take(n)?.to_vec();
+                        let profile = r.u32()? as usize;
+                        r.take(profile)?;
+                        // 讀不懂的編碼(例如 `colorize` 附帶的 HSL 顏色,參數另外有)只略過這個屬性。
+                        match effect_color(&encoding, &pixel) {
+                            Ok(c) => Prop::Color(c),
+                            Err(_) => continue,
                         }
                     }
-                    FILTER_PROP_INT => Value::Int(i64::from(r.i32()?)),
-                    // 其他型態(列舉、設定物件、顏色、漸層)是 GIMP 自己的,這裡讀不了。
+                    // 漸層等型態這裡讀不了。
                     _ => return Err(err("a filter argument of this type is not supported")),
                 };
-                args.insert(name, value);
+                props.push((name, value));
             }
             _ => {
                 r.take(size)?;
             }
         }
     }
+    let (procedure, args) = crate::xcf_filters::from_gimp(&operation, &props);
     Ok((procedure, args, enabled))
+}
+
+/// GIMP 存的顏色:常見的幾種 RGB(A) 編碼。
+fn effect_color(encoding: &str, pixel: &[u8]) -> Result<[f32; 4]> {
+    let unsupported = || err("a filter color in this format is not supported");
+    if !encoding.starts_with('R') {
+        return Err(unsupported());
+    }
+    let mut c = [0.0, 0.0, 0.0, 1.0];
+    let n = if encoding.contains("RGBA") || encoding.contains("R'G'B'A") { 4 } else { 3 };
+    for (i, v) in c.iter_mut().enumerate().take(n) {
+        *v = if encoding.ends_with("float") {
+            pixel.get(i * 4..i * 4 + 4).map(|b| f32::from_le_bytes([b[0], b[1], b[2], b[3]]))
+        } else if encoding.ends_with("u8") {
+            pixel.get(i).map(|&b| b as f32 / 255.0)
+        } else {
+            None
+        }
+        .ok_or_else(unsupported)?;
+    }
+    // 線性編碼換成感知值。
+    if !encoding.starts_with("R'") {
+        for v in c.iter_mut().take(3) {
+            *v = crate::fcomp::encode(*v);
+        }
+    }
+    Ok(c)
 }
 
 /// 通道的疊色屬性(`xcf_save_channel_props`);圖層遮罩用預設值,只有自訂通道寫顏色與 `show_masked`。

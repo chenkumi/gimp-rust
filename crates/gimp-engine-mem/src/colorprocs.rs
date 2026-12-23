@@ -1080,7 +1080,7 @@ fn hue_chroma(args: &Args) -> PixelFn {
 /// (x 不必排序,算之前會依 x 排序)。預設五個點在對角線上;點數不是 5 時要自己給 x。
 const CURVE_X: [f64; 5] = [0.0, 0.25, 0.5, 0.75, 1.0];
 const CURVE_MAX_POINTS: usize = 64;
-const CURVE_CHANNELS: [(&str, &str); 5] = [("value", "Value"), ("red", "Red"), ("green", "Green"), ("blue", "Blue"), ("alpha", "Alpha")];
+pub(crate) const CURVE_CHANNELS: [(&str, &str); 5] = [("value", "Value"), ("red", "Red"), ("green", "Green"), ("blue", "Blue"), ("alpha", "Alpha")];
 
 fn curve_params() -> Vec<ParamSpec> {
     let default = |i: usize| CURVE_X.get(i).copied().unwrap_or(1.0);
@@ -1101,7 +1101,7 @@ fn curve_params() -> Vec<ParamSpec> {
 }
 
 /// 一條曲線的控制點:依 x 排序、x 相同的留後面那個(GIMP 的曲線不允許同一個 x 兩點)。
-fn curve_points(args: &Args, key: &str) -> Vec<(f64, f64, bool)> {
+pub(crate) fn curve_points(args: &Args, key: &str) -> Vec<(f64, f64, bool)> {
     let n = (arg(args, &format!("{key}-n"), 5.0).round() as usize).clamp(2, CURVE_MAX_POINTS);
     let mut pts: Vec<(f64, f64, bool)> = (0..n)
         .map(|i| {

@@ -50,6 +50,7 @@ mod mode;
 mod png_format;
 mod raster_formats;
 mod xcf;
+mod xcf_filters;
 mod polygon;
 mod preview;
 mod transform;
