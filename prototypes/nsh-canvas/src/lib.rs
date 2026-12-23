@@ -6948,7 +6948,7 @@ fn filters_entries() -> Vec<Entry> {
             generic_filter("gimp:sinus", &[("blend-mode", &["Linear", "Bilinear", "Sinusoidal"])]),
             generic_filter("gimp:maze", &[]),
         ]),
-        Entry::Sub("Artistic".to_owned(), vec![generic_filter("gimp:softglow", &[]), generic_filter("gimp:photocopy", &[])]),
+        Entry::Sub("Artistic".to_owned(), vec![generic_filter("gimp:oilify", &[]), generic_filter("gimp:cartoon", &[]), generic_filter("gimp:cubism", &[]), generic_filter("gimp:softglow", &[]), generic_filter("gimp:photocopy", &[])]),
         Entry::Sub("Map".to_owned(), vec![color_action("Tile Seamless", "gimp:tile-seamless")]),
         Entry::Sub("Web".to_owned(), vec![generic_filter("gimp:semi-flatten", &[])]),
         Entry::Sub(

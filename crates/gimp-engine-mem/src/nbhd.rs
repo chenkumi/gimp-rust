@@ -27,6 +27,7 @@ use crate::colorprocs::{convert, decode_bytes, encode_tile, Space};
 
 mod extra;
 mod extra2;
+mod artistic;
 mod light;
 mod optics;
 mod more;
@@ -406,7 +407,7 @@ pub fn register(r: &mut gimp_engine::ProcedureRegistry) {
             build: noise_rgb,
         },
     ];
-    for p in procs.into_iter().chain(more::procs()).chain(extra::procs()).chain(extra2::procs()).chain(light::procs()).chain(optics::procs()) {
+    for p in procs.into_iter().chain(more::procs()).chain(extra::procs()).chain(extra2::procs()).chain(light::procs()).chain(optics::procs()).chain(artistic::procs()) {
         r.register(Arc::new(p)).expect("unique");
     }
 }

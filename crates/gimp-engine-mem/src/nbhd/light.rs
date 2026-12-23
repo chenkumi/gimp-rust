@@ -27,7 +27,7 @@ fn bloom(args: &Args) -> TileFn {
             .flat_map(|y| (x0..x0 + w).map(move |x| (x, y)))
             .map(|(x, y)| {
                 let p = win.get(x, y, Abyss::Clamp);
-                let v = oetf(0.2126 * p[0] + 0.7152 * p[1] + 0.0722 * p[2]);
+                let v = oetf(0.222_488_4 * p[0] + 0.716_903_7 * p[1] + 0.060_607_91 * p[2]);
                 let m = ((v - low) / range * strength).clamp(0.0, strength);
                 premultiply([p[0] * m, p[1] * m, p[2] * m, p[3]])
             })
