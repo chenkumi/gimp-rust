@@ -10,10 +10,16 @@
 //! Dithering (default on), adaptive supersampling (off; depth 3, threshold 0.2) and the three Shapeburst shapes are
 //! the engine's.
 //!
-//! Not aligned: no stops or colours editable on the canvas; no Shapeburst distance metric choice (Euclidean).
+//! Stops on the line (`gimpgradienttool-editor.c`): a press on the line adds one, dragging moves it or a midpoint, a
+//! stop dragged 30 screen pixels off the line is removed on release. The edited gradient is a copy that lives with the
+//! pending gradient.
+//!
+//! Not aligned: a stop's colour is set with the "Stop color from FG" button (GIMP opens a dialog with colour types,
+//! blend functions and positions); the edited gradient is not kept as "Custom" and its edits have no undo of their own;
+//! no Shapeburst distance metric choice (Euclidean).
 
 use gimp_engine::command::{GradientOptions, GradientRepeat, GradientShape};
-use gimp_engine::{Command, Value};
+use gimp_engine::{Command, Gradient, Value};
 
 use super::options::gradient_options;
 use crate::tool::{
@@ -41,6 +47,14 @@ struct Pending {
     layer: gimp_engine::LayerId,
     start: (f32, f32),
     end: (f32, f32),
+    edit: Option<Edit>,
+}
+
+/// The stops as edited on the canvas: the gradient they started from, and the copy that is drawn.
+struct Edit {
+    source: std::sync::Arc<Gradient>,
+    gradient: Gradient,
+    selected: Option<usize>,
 }
 
 /// What a drag moves.
@@ -48,7 +62,13 @@ struct Pending {
 enum Grab {
     Start,
     End,
+    /// Between segment `i` and `i + 1`; `added`: by this press, `off`: dragged far enough to be removed.
+    Stop { i: usize, added: bool, off: bool },
+    Middle(usize),
 }
+
+/// Screen pixels off the line beyond which a dragged stop is torn off (`SLIDER_TEAR_DISTANCE`).
+const TEAR_PX: f32 = 30.0;
 
 /// Screen pixels around an end that grab it.
 const GRAB_PX: f32 = 8.0;
@@ -57,23 +77,77 @@ pub struct GradientTool {
     info: ToolInfo,
     pending: Option<Pending>,
     grab: Option<Grab>,
+    /// The gradient before the stop grabbed by this press was added.
+    before_add: Option<Gradient>,
 }
 
 impl GradientTool {
     pub fn new() -> Self {
-        Self { info: gradient_info(), pending: None, grab: None }
+        Self { info: gradient_info(), pending: None, grab: None, before_add: None }
     }
 
-    /// The line with a handle on each end.
-    fn overlay(&self) -> Overlay {
+    /// The line with a handle on each end, the stops and the midpoints.
+    fn overlay(&self, env: &ToolEnv) -> Overlay {
         let Some(p) = &self.pending else { return Overlay::empty() };
-        Overlay {
-            shapes: vec![
-                (OverlayStyle::Rubber, OverlayShape::Polyline { points: vec![p.start, p.end], closed: false }),
-                (OverlayStyle::Rubber, OverlayShape::Handle { at: p.start, kind: HandleKind::Circle }),
-                (OverlayStyle::Rubber, OverlayShape::Handle { at: p.end, kind: HandleKind::Square }),
-            ],
+        let mut shapes = vec![
+            (OverlayStyle::Rubber, OverlayShape::Polyline { points: vec![p.start, p.end], closed: false }),
+            (OverlayStyle::Rubber, OverlayShape::Handle { at: p.start, kind: HandleKind::Circle }),
+            (OverlayStyle::Rubber, OverlayShape::Handle { at: p.end, kind: HandleKind::Square }),
+        ];
+        let handle = |at, kind| (OverlayStyle::Rubber, OverlayShape::Handle { at, kind });
+        if let Some(g) = Self::drawn(p, env).filter(|_| p.start != p.end) {
+            let selected = p.edit.as_ref().and_then(|e| e.selected);
+            for (i, s) in g.segments.iter().enumerate() {
+                if s.right - s.left > 1e-9 {
+                    shapes.push(handle(at_value(p, env, s.middle), HandleKind::Circle));
+                }
+                if i + 1 < g.segments.len() {
+                    shapes.push(handle(at_value(p, env, s.right), if selected == Some(i) { HandleKind::Selected } else { HandleKind::Square }));
+                }
+            }
         }
+        Overlay { shapes }
+    }
+
+    /// The gradient being drawn: the edited copy, unless another gradient was chosen since.
+    fn drawn<'a>(p: &'a Pending, env: &'a ToolEnv) -> Option<&'a Gradient> {
+        let active = env.gradient?;
+        Some(p.edit.as_ref().filter(|e| e.source == *active).map_or(&**active, |e| &e.gradient))
+    }
+
+    /// The copy to edit, made from the active gradient when there is none yet.
+    fn edit<'a>(p: &'a mut Pending, env: &ToolEnv) -> Option<&'a mut Edit> {
+        let active = env.gradient?;
+        if p.edit.as_ref().is_none_or(|e| e.source != *active) {
+            p.edit = Some(Edit { source: active.clone(), gradient: (**active).clone(), selected: None });
+        }
+        p.edit.as_mut()
+    }
+
+    /// What a press on the pending gradient's line takes hold of: a stop, a midpoint, or a new stop on the line.
+    fn grab_line(&mut self, pos: (f32, f32), env: &ToolEnv) -> Option<Grab> {
+        let p = self.pending.as_mut()?;
+        let reach = GRAB_PX * env.image_per_screen;
+        let near = |a: (f32, f32)| (a.0 - pos.0).hypot(a.1 - pos.1) <= reach;
+        let g = Self::drawn(p, env)?.clone();
+        let stop = (0..g.segments.len() - 1).find(|&i| near(at_value(p, env, g.segments[i].right)));
+        if let Some(i) = stop {
+            Self::edit(p, env)?.selected = Some(i);
+            return Some(Grab::Stop { i, added: false, off: false });
+        }
+        if let Some(i) = (0..g.segments.len()).find(|&i| near(at_value(p, env, g.segments[i].middle))) {
+            return Some(Grab::Middle(i));
+        }
+        let (t, off) = project(p, pos);
+        let value = value_at(env, t)?;
+        if off > reach || !(0.0..=1.0).contains(&t) {
+            return None;
+        }
+        let edit = Self::edit(p, env)?;
+        self.before_add = Some(edit.gradient.clone());
+        let i = edit.gradient.split_at(value, env.fg, env.bg);
+        edit.selected = Some(i);
+        Some(Grab::Stop { i, added: true, off: false })
     }
 
     fn draw_command(&self, env: &ToolEnv) -> Option<Command> {
@@ -81,7 +155,7 @@ impl GradientTool {
         Some(Command::Gradient {
             doc: env.doc,
             layer: p.layer,
-            gradient: env.gradient.cloned()?,
+            gradient: std::sync::Arc::new(Self::drawn(p, env)?.clone()),
             start: (p.start.0 as f64, p.start.1 as f64),
             end: (p.end.0 as f64, p.end.1 as f64),
             options: options_of(env),
@@ -96,7 +170,7 @@ impl GradientTool {
     fn preview(&self, env: &ToolEnv) -> ToolOutput {
         ToolOutput {
             actions: vec![Action::PreviewCommand { label: "Gradient".into(), command: self.draw_command(env) }],
-            overlay: Some(self.overlay()),
+            overlay: Some(self.overlay(env)),
             cursor: Some(CursorHint::Crosshair),
             ..Default::default()
         }
@@ -130,6 +204,33 @@ impl Default for GradientTool {
     fn default() -> Self {
         Self::new()
     }
+}
+
+/// Where the gradient position `value` (0..1) sits on the line (`gimp_gradient_tool_editor_update_sliders`: reverse,
+/// then the offset).
+fn at_value(p: &Pending, env: &ToolEnv, value: f64) -> (f32, f32) {
+    let offset = env.options.float("offset").unwrap_or(0.0) / 100.0;
+    let v = if env.options.bool("reverse").unwrap_or(false) { 1.0 - value } else { value };
+    let t = ((1.0 - offset) * v + offset) as f32;
+    (p.start.0 + (p.end.0 - p.start.0) * t, p.start.1 + (p.end.1 - p.start.1) * t)
+}
+
+/// The inverse of [`at_value`] for a parameter `t` along the line; `None` when the offset leaves no room.
+fn value_at(env: &ToolEnv, t: f32) -> Option<f64> {
+    let offset = env.options.float("offset").unwrap_or(0.0) / 100.0;
+    if offset >= 1.0 {
+        return None;
+    }
+    let v = ((t as f64 - offset) / (1.0 - offset)).clamp(0.0, 1.0);
+    Some(if env.options.bool("reverse").unwrap_or(false) { 1.0 - v } else { v })
+}
+
+/// `pos` against the line: the parameter of its foot and its distance.
+fn project(p: &Pending, pos: (f32, f32)) -> (f32, f32) {
+    let d = (p.end.0 - p.start.0, p.end.1 - p.start.1);
+    let len2 = (d.0 * d.0 + d.1 * d.1).max(1e-6);
+    let t = ((pos.0 - p.start.0) * d.0 + (pos.1 - p.start.1) * d.1) / len2;
+    (t, (pos.0 - p.start.0 - d.0 * t).hypot(pos.1 - p.start.1 - d.1 * t))
 }
 
 /// The tool options as the engine's [`GradientOptions`].
@@ -201,28 +302,54 @@ impl Tool for GradientTool {
                 };
                 let reach = GRAB_PX * env.image_per_screen;
                 let near = |a: (f32, f32)| (a.0 - e.pos.0).hypot(a.1 - e.pos.1) <= reach;
-                // A press on an end of the gradient in place moves that end; anywhere else starts a new gradient.
-                self.grab = match &self.pending {
+                // A press on the gradient in place moves an end, a stop or a midpoint, or adds a stop on the line;
+                // anywhere else starts a new gradient.
+                let ends = match &self.pending {
                     Some(p) if p.layer == layer && near(p.end) => Some(Grab::End),
                     Some(p) if p.layer == layer && near(p.start) => Some(Grab::Start),
-                    _ => {
-                        self.pending = Some(Pending { layer, start: e.pos, end: e.pos });
-                        Some(Grab::End)
-                    }
+                    Some(p) if p.layer == layer => self.grab_line(e.pos, env),
+                    _ => None,
                 };
+                self.grab = ends.or_else(|| {
+                    self.pending = Some(Pending { layer, start: e.pos, end: e.pos, edit: None });
+                    Some(Grab::End)
+                });
                 self.preview(env)
             }
             PointerPhase::Move => {
                 let (Some(p), Some(grab)) = (self.pending.as_mut(), self.grab) else { return ToolOutput::none() };
+                let (t, off_line) = project(p, e.pos);
+                let value = value_at(env, t);
                 match grab {
                     Grab::Start => p.start = e.pos,
                     Grab::End => p.end = e.pos,
+                    Grab::Middle(i) => {
+                        if let (Some(v), Some(edit)) = (value, Self::edit(p, env)) {
+                            edit.gradient.set_middle(i, v);
+                        }
+                    }
+                    Grab::Stop { i, added, .. } => {
+                        let off = off_line > TEAR_PX * e.image_per_screen;
+                        if let (Some(v), Some(edit), false) = (value, Self::edit(p, env), off) {
+                            edit.gradient.move_stop(i, v);
+                        }
+                        self.grab = Some(Grab::Stop { i, added, off });
+                    }
                 }
                 self.preview(env)
             }
             PointerPhase::Up => {
-                if self.grab.take().is_none() {
-                    return ToolOutput::none();
+                let Some(grab) = self.grab.take() else { return ToolOutput::none() };
+                let before_add = self.before_add.take();
+                if let Grab::Stop { i, added, off: true } = grab {
+                    if let Some(edit) = self.pending.as_mut().and_then(|p| p.edit.as_mut()) {
+                        // A stop added by this very press leaves the gradient as it was.
+                        match before_add.filter(|_| added) {
+                            Some(g) => edit.gradient = g,
+                            None => edit.gradient.remove_stop(i),
+                        }
+                        edit.selected = None;
+                    }
                 }
                 if e.release == Some(ReleaseKind::Cancel) {
                     return self.discard();
@@ -236,6 +363,14 @@ impl Tool for GradientTool {
             PointerPhase::Cancel => self.discard(),
             PointerPhase::Hover => ToolOutput { cursor: Some(CursorHint::Crosshair), ..Default::default() },
         }
+    }
+
+    fn command(&mut self, name: &str, env: &ToolEnv) -> ToolOutput {
+        let edit = self.pending.as_mut().and_then(|p| p.edit.as_mut());
+        let (true, Some(edit)) = (name == "stop-color", edit) else { return ToolOutput::none() };
+        let Some(i) = edit.selected else { return ToolOutput::none() };
+        edit.gradient.set_stop_color(i, env.fg);
+        self.preview(env)
     }
 
     fn key(&mut self, e: &KeyEvent, env: &ToolEnv) -> ToolOutput {

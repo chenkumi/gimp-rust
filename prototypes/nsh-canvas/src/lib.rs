@@ -2518,6 +2518,7 @@ fn settings_panel(labels: Rc<HashMap<String, String>>) -> impl IntoElement {
         )))
         .child(when(|| !global::<Hand>().get().0 && model().tool_id.as_ref().is_some_and(|t| t.0 == MAGNIFY), zoom_controls))
         .child(when(|| !global::<Hand>().get().0 && model().tool_id.as_ref().is_some_and(|t| t.0 == measure_tool::MEASURE), straighten_button))
+        .child(when(|| !global::<Hand>().get().0 && model().tool_id.as_ref().is_some_and(|t| t.0 == app_core::tool::builtin::gradient::GRADIENT), stop_color_button))
         .child(when(|| !global::<Hand>().get().0 && model().tool_id.as_ref().is_some_and(|t| t.0 == warp_tool::WARP), animate_button))
         .child(when(|| !global::<Hand>().get().0 && !model().tool_info.is_empty(), info_window))
         .child(when(|| !global::<Hand>().get().0 && model().tool_id.as_ref().is_some_and(|t| t.0 == align_tool::ALIGN), align_buttons))
@@ -3239,6 +3240,10 @@ fn align_buttons() -> impl IntoElement {
 
 fn straighten_button() -> impl IntoElement {
     view().flex_row().child(chip(|| "Straighten".into(), || false, || session().tool_command("straighten")))
+}
+
+fn stop_color_button() -> impl IntoElement {
+    view().flex_row().child(chip(|| "Stop color from FG".into(), || false, || session().tool_command("stop-color")))
 }
 
 fn zoom_controls() -> impl IntoElement {

@@ -183,3 +183,32 @@ fn user_palettes_can_be_edited_renamed_and_deleted() {
     assert!(resources::palette("Renamed by test").is_none());
     assert!(resources::delete_palette(resources::DEFAULT_PALETTE).is_err(), "built-in palettes are read-only");
 }
+
+#[test]
+fn gradient_stops_are_added_moved_and_torn_off_on_the_line() {
+    use app_core::tool::{Button, HandleKind, OverlayShape, RawPointer};
+    let s = app_core::Session::new(200, 100);
+    s.set_tool(&app_core::tool::ToolId::new(app_core::tool::builtin::gradient::GRADIENT));
+    let at = |x: f32, y: f32| RawPointer::mouse(x, y, 0);
+    let drag = |from: (f32, f32), to: (f32, f32)| {
+        s.pointer_down(&at(from.0, from.1), Button::Primary);
+        s.pointer_moved(&at(to.0, to.1));
+        s.pointer_up(&at(to.0, to.1), Button::Primary);
+    };
+    let stops = || {
+        let host = s.host();
+        let handle = |shape: &OverlayShape| match shape {
+            OverlayShape::Handle { at, kind } if *kind == HandleKind::Selected => Some(*at),
+            _ => None,
+        };
+        host.overlay().shapes.iter().filter_map(|(_, shape)| handle(shape)).collect::<Vec<_>>()
+    };
+    drag((0.0, 50.0), (100.0, 50.0));
+    assert!(stops().is_empty());
+    // A press on the line adds a stop, dragging along the line moves it.
+    drag((30.0, 50.0), (40.0, 51.0));
+    assert_eq!(stops(), [(40.0, 50.0)]);
+    // Torn off the line: gone.
+    drag((40.0, 50.0), (40.0, 95.0));
+    assert!(stops().is_empty());
+}

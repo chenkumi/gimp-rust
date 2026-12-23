@@ -204,6 +204,67 @@ impl Gradient {
     }
 
     /// `gimp_gradient_get_segment_at_internal`:`pos` 落在哪個片段(含右端點屬於下一段,最後一段收尾)。
+    /// 在 `pos` 加一個色標(`gimp_gradient_split_at`):那裡的片段切成兩段,兩邊都是原本在該處的顏色(固定色),
+    /// 中點各自置中。回傳色標編號(第 `i` 個色標在片段 `i` 與 `i + 1` 之間)。
+    pub fn split_at(&mut self, pos: f64, fg: Rgba, bg: Rgba) -> usize {
+        let pos = pos.clamp(0.0, 1.0);
+        let color = self.color_at(pos, false, fg, bg);
+        let last = self.segments.len() - 1;
+        let i = self.segments.iter().position(|s| pos < s.right).unwrap_or(last);
+        let mut right = self.segments[i].clone();
+        (right.left, right.middle, right.left_color, right.left_type) = (pos, (pos + right.right) / 2.0, color, EndColor::Fixed);
+        let left = &mut self.segments[i];
+        (left.right, left.middle, left.right_color, left.right_type) = (pos, (left.left + pos) / 2.0, color, EndColor::Fixed);
+        self.segments.insert(i + 1, right);
+        i
+    }
+
+    /// 拿掉色標 `i`(`gimp_gradient_segment_range_merge` 兩段):中點置中,曲線或混色方式不同時回到線性 / RGB。
+    pub fn remove_stop(&mut self, i: usize) {
+        if i + 1 >= self.segments.len() {
+            return;
+        }
+        let right = self.segments.remove(i + 1);
+        let s = &mut self.segments[i];
+        (s.right, s.right_color, s.right_type) = (right.right, right.right_color, right.right_type);
+        s.middle = (s.left + s.right) / 2.0;
+        if right.kind != s.kind {
+            s.kind = SegmentType::Linear;
+        }
+        if right.color != s.color {
+            s.color = SegmentColor::Rgb;
+        }
+    }
+
+    /// 把色標 `i` 移到 `pos`(限在兩側片段內),兩段的中點依比例跟著移(`gimp_gradient_segment_range_compress`)。
+    pub fn move_stop(&mut self, i: usize, pos: f64) {
+        if i + 1 >= self.segments.len() {
+            return;
+        }
+        let pos = pos.clamp(self.segments[i].left, self.segments[i + 1].right);
+        for (s, left, right) in [(i, self.segments[i].left, pos), (i + 1, pos, self.segments[i + 1].right)] {
+            let s = &mut self.segments[s];
+            let len = s.right - s.left;
+            let at = if len > EPSILON { (s.middle - s.left) / len } else { 0.5 };
+            (s.left, s.middle, s.right) = (left, left + (right - left) * at, right);
+        }
+    }
+
+    pub fn set_middle(&mut self, segment: usize, pos: f64) {
+        if let Some(s) = self.segments.get_mut(segment) {
+            s.middle = pos.clamp(s.left, s.right);
+        }
+    }
+
+    /// 色標 `i` 兩側都設成固定色 `color`。
+    pub fn set_stop_color(&mut self, i: usize, color: Rgba) {
+        if i + 1 >= self.segments.len() {
+            return;
+        }
+        (self.segments[i].right_color, self.segments[i].right_type) = (color, EndColor::Fixed);
+        (self.segments[i + 1].left_color, self.segments[i + 1].left_type) = (color, EndColor::Fixed);
+    }
+
     fn segment_at(&self, pos: f64) -> &Segment {
         let last = self.segments.len() - 1;
         let i = self.segments.iter().position(|s| pos < s.right).unwrap_or(last);
