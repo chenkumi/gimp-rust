@@ -2129,6 +2129,10 @@ impl ImageAccess for WorkImage<'_> {
         Ok(self.layer(layer)?.local_rect())
     }
 
+    fn layer_offset(&self, layer: LayerId) -> Result<Point> {
+        Ok(self.layer(layer)?.offset)
+    }
+
     fn read_tile(&self, layer: LayerId, coord: TileCoord) -> Result<Option<PixelTile>> {
         let l = self.layer(layer)?;
         // 儲存格式:RGBA8,或 16 位元文件的小端 RGBA16。

@@ -586,7 +586,7 @@ pub(super) enum Sampler {
 const CUBIC: Sampler = Sampler::Cubic(0.5, 0.25);
 
 /// `GeglSamplerType`:nearest 0、linear 1、cubic 2、nohalo 3、lohalo 4。
-fn sampler_of(v: f64) -> Sampler {
+pub(super) fn sampler_of(v: f64) -> Sampler {
     match v as i64 {
         0 => Sampler::Nearest,
         1 => Sampler::Linear,

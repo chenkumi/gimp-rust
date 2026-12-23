@@ -6393,6 +6393,12 @@ fn generic_filter(name: &str, choices: &[(&str, &[&str])]) -> Entry {
         if let Some((_, names)) = choices.iter().find(|(n, _)| *n == p.name) {
             let widget = ExtraWidget::Choice(p.label.clone(), names.iter().enumerate().map(|(i, n)| ((*n).to_owned(), i as f64)).collect());
             extras.push(Extra { key, default, widget });
+        } else if p.ty == ParamType::Layer {
+            // The second input of a filter: any layer of the image, the active one unless chosen.
+            let layers = model().layers.clone();
+            let default = layers.iter().find(|l| l.active).map_or(0.0, |l| l.id.0 as f64);
+            let choices = layers.iter().filter(|l| !l.group).map(|l| (l.name.clone(), l.id.0 as f64)).collect();
+            extras.push(Extra { key, default, widget: ExtraWidget::Choice(p.label.clone(), choices) });
         } else if p.ty == ParamType::Color {
             // The same four choices as the other colour options (`Session::menu_color`); the default is black or white.
             // GEGL's "color-primary" / "color-secondary" roles start as the foreground and background colours.
@@ -6802,6 +6808,7 @@ fn filters_entries() -> Vec<Entry> {
                     ("factor", "Blurring factor", 0.1, (-10.0, 1.0)),
                 ], vec![]),
                 generic_filter("gimp:gaussian-blur-selective", &[]),
+                generic_filter("gimp:variable-blur", &[]),
             ],
         ),
         Entry::Sub(
@@ -6952,7 +6959,11 @@ fn filters_entries() -> Vec<Entry> {
             generic_filter("gimp:perlin-noise", &[]),
         ]),
         Entry::Sub("Artistic".to_owned(), vec![generic_filter("gimp:oilify", &[]), generic_filter("gimp:cartoon", &[]), generic_filter("gimp:cubism", &[]), generic_filter("gimp:softglow", &[]), generic_filter("gimp:photocopy", &[])]),
-        Entry::Sub("Map".to_owned(), vec![color_action("Tile Seamless", "gimp:tile-seamless")]),
+        Entry::Sub("Map".to_owned(), vec![
+            generic_filter("gimp:bump-map", &[("type", &["Linear", "Spherical", "Sinusoidal"])]),
+            generic_filter("gimp:displace", &[("displace-mode", &["Cartesian", "Polar"]), ("sampler-type", &["Nearest", "Linear", "Cubic", "NoHalo", "LoHalo"]), ("abyss-policy", &["None", "Clamp", "Loop", "Black", "White"])]),
+            color_action("Tile Seamless", "gimp:tile-seamless"),
+        ]),
         Entry::Sub("Web".to_owned(), vec![generic_filter("gimp:semi-flatten", &[])]),
         Entry::Sub(
             "Edge-Detect".to_owned(),

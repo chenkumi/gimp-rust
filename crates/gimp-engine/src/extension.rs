@@ -25,6 +25,8 @@ pub enum ParamType {
     String,
     Color,
     Rect,
+    /// 同一文件裡的另一個圖層(濾鏡的第二張輸入圖)。
+    Layer,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -130,6 +132,8 @@ pub trait ImageAccess {
     fn layer_color_space(&self, layer: LayerId) -> Result<crate::ColorSpace>;
     /// 圖層目前涵蓋的範圍(圖層座標)。
     fn layer_rect(&self, layer: LayerId) -> Result<Rect>;
+    /// 圖層左上角在影像上的位置。
+    fn layer_offset(&self, layer: LayerId) -> Result<Point>;
 
     fn read_tile(&self, layer: LayerId, coord: TileCoord) -> Result<Option<PixelTile>>;
     fn write_tile(&mut self, layer: LayerId, tile: &PixelTile) -> Result<()>;

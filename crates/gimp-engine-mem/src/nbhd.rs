@@ -28,6 +28,7 @@ use crate::colorprocs::{convert, decode_bytes, encode_tile, Space};
 mod extra;
 mod extra2;
 mod artistic;
+mod composer;
 mod light;
 mod noisegen;
 mod optics;
@@ -129,105 +130,109 @@ impl Procedure for NbhdProc {
     }
 
     fn run(&self, cx: &mut ProcedureContext<'_>, args: &Args) -> Result<Vec<Value>> {
-        let layer = cx.layer.ok_or_else(|| EngineError::NotAllowed("a layer is required".into()))?;
-        let stored = if cx.image.layer_color_space(layer)?.transfer == TransferFunction::Linear { Space::Linear } else { Space::NonLinear };
-        let space = (self.space)(args);
-        let bounds = cx.image.layer_rect(layer)?;
-        let target = cx.region.map_or(bounds, |r| intersect(r, bounds));
-        let tile = cx.image.tile_size() as i32;
         let f = (self.build)(args);
+        run_tiles(cx, &self.info, (self.space)(args), |out| self.required_input_region(out, args), f)
+    }
+}
 
-        let mut coords = Vec::new();
-        if !target.is_empty() {
-            let (x1, y1) = (target.x + target.w as i32, target.y + target.h as i32);
-            for ty in target.y.div_euclid(tile)..=(y1 - 1).div_euclid(tile) {
-                for tx in target.x.div_euclid(tile)..=(x1 - 1).div_euclid(tile) {
-                    coords.push(TileCoord { tx, ty });
-                }
+/// 分塊讀入、平行運算、寫回。`region` 給出算某塊輸出需要的輸入範圍。
+fn run_tiles(cx: &mut ProcedureContext<'_>, info: &ProcedureInfo, space: Space, region: impl Fn(Rect) -> Rect, f: TileFn) -> Result<Vec<Value>> {
+    let layer = cx.layer.ok_or_else(|| EngineError::NotAllowed("a layer is required".into()))?;
+    let stored = if cx.image.layer_color_space(layer)?.transfer == TransferFunction::Linear { Space::Linear } else { Space::NonLinear };
+    let bounds = cx.image.layer_rect(layer)?;
+    let target = cx.region.map_or(bounds, |r| intersect(r, bounds));
+    let tile = cx.image.tile_size() as i32;
+
+    let mut coords = Vec::new();
+    if !target.is_empty() {
+        let (x1, y1) = (target.x + target.w as i32, target.y + target.h as i32);
+        for ty in target.y.div_euclid(tile)..=(y1 - 1).div_euclid(tile) {
+            for tx in target.x.div_euclid(tile)..=(x1 - 1).div_euclid(tile) {
+                coords.push(TileCoord { tx, ty });
             }
         }
-        // 先把每個分塊的輸入窗口讀好(讀到的永遠是原始像素),再平行運算,最後逐塊寫回。
-        let mut jobs: Vec<(Rect, Win, gimp_engine::PixelFormat)> = Vec::with_capacity(coords.len());
-        let mut whole: Option<(Arc<Vec<[f32; 4]>>, gimp_engine::PixelFormat)> = None;
-        for c in &coords {
-            if (cx.is_cancelled)() {
-                return Err(EngineError::Cancelled);
-            }
-            let out = intersect(Rect::new(c.tx * tile, c.ty * tile, tile as u32, tile as u32), target);
-            if out.is_empty() {
-                continue;
-            }
-            let input_rect = intersect(self.required_input_region(out, args), bounds);
-            // 窗口是整個圖層的運算(扭曲、放射模糊)讓所有分塊共用同一份,不然記憶體是 分塊數 × 圖層大小。
-            let (px, format) = match &whole {
-                Some((px, format)) if input_rect == bounds => (px.clone(), *format),
-                _ => {
-                    let buf = cx.image.read_region(layer, input_rect)?;
-                    let px: Arc<Vec<[f32; 4]>> = Arc::new(crate::composite::pool().install(|| {
-                        buf.data
-                            .par_chunks(match buf.format {
-                                gimp_engine::PixelFormat::RGBA_F32 => 16 * 4096,
-                                gimp_engine::PixelFormat::RGBA16 => 8 * 4096,
-                                _ => 4 * 4096,
-                            })
-                            .flat_map_iter(|part| {
-                                decode_bytes(buf.format, part).into_iter().map(|p| {
-                                    let rgb = convert([p[0], p[1], p[2]], stored, space);
-                                    [rgb[0], rgb[1], rgb[2], p[3]]
-                                })
-                            })
-                            .collect()
-                    }));
-                    if input_rect == bounds {
-                        whole = Some((px.clone(), buf.format));
-                    }
-                    (px, buf.format)
-                }
-            };
-            jobs.push((out, Win { layer: bounds, rect: input_rect, px }, format));
-        }
-        let total = jobs.len().max(1);
-        let done = std::sync::atomic::AtomicUsize::new(0);
-        let (cancelled, progress, label) = (cx.is_cancelled, cx.progress, self.info.label.clone());
-        let f = &f;
-        // 逐分塊動態分配:各分塊的成本差很多(扭曲、放射模糊),固定切段會讓先做完的執行緒閒著。
-        let results: Vec<Option<(Rect, Vec<[f32; 4]>)>> = crate::composite::pool().install(|| {
-            jobs.par_iter()
-                .with_max_len(1)
-                .map(|(out, win, _)| {
-                    if cancelled() {
-                        return None;
-                    }
-                    let px = f(win, *out);
-                    let n = done.fetch_add(1, std::sync::atomic::Ordering::Relaxed) + 1;
-                    progress(n as f32 / total as f32, &label);
-                    Some((*out, px))
-                })
-                .collect()
-        });
-        if results.iter().any(Option::is_none) {
+    }
+    // 先把每個分塊的輸入窗口讀好(讀到的永遠是原始像素),再平行運算,最後逐塊寫回。
+    let mut jobs: Vec<(Rect, Win, gimp_engine::PixelFormat)> = Vec::with_capacity(coords.len());
+    let mut whole: Option<(Arc<Vec<[f32; 4]>>, gimp_engine::PixelFormat)> = None;
+    for c in &coords {
+        if (cx.is_cancelled)() {
             return Err(EngineError::Cancelled);
         }
-        let results: Vec<(Rect, Vec<[f32; 4]>)> = results.into_iter().flatten().collect();
-        let formats: Vec<gimp_engine::PixelFormat> = jobs.iter().map(|j| j.2).collect();
-        let done: Vec<(Rect, PixelBuffer)> = crate::composite::pool().install(|| {
-            results
-                .into_par_iter()
-                .zip(formats.par_iter())
-                .map(|((out, mut px), format)| {
-                    for p in &mut px {
-                        let rgb = convert([p[0], p[1], p[2]], space, stored);
-                        *p = [rgb[0], rgb[1], rgb[2], p[3]];
-                    }
-                    (out, PixelBuffer { size: gimp_engine::Size { w: out.w, h: out.h }, format: *format, data: encode_tile(*format, &px) })
-                })
-                .collect()
-        });
-        for (out, buf) in &done {
-            cx.image.write_region(layer, Point { x: out.x, y: out.y }, buf)?;
+        let out = intersect(Rect::new(c.tx * tile, c.ty * tile, tile as u32, tile as u32), target);
+        if out.is_empty() {
+            continue;
         }
-        Ok(vec![])
+        let input_rect = intersect(region(out), bounds);
+        // 窗口是整個圖層的運算(扭曲、放射模糊)讓所有分塊共用同一份,不然記憶體是 分塊數 × 圖層大小。
+        let (px, format) = match &whole {
+            Some((px, format)) if input_rect == bounds => (px.clone(), *format),
+            _ => {
+                let buf = cx.image.read_region(layer, input_rect)?;
+                let px: Arc<Vec<[f32; 4]>> = Arc::new(crate::composite::pool().install(|| {
+                    buf.data
+                        .par_chunks(match buf.format {
+                            gimp_engine::PixelFormat::RGBA_F32 => 16 * 4096,
+                            gimp_engine::PixelFormat::RGBA16 => 8 * 4096,
+                            _ => 4 * 4096,
+                        })
+                        .flat_map_iter(|part| {
+                            decode_bytes(buf.format, part).into_iter().map(|p| {
+                                let rgb = convert([p[0], p[1], p[2]], stored, space);
+                                [rgb[0], rgb[1], rgb[2], p[3]]
+                            })
+                        })
+                        .collect()
+                }));
+                if input_rect == bounds {
+                    whole = Some((px.clone(), buf.format));
+                }
+                (px, buf.format)
+            }
+        };
+        jobs.push((out, Win { layer: bounds, rect: input_rect, px }, format));
     }
+    let total = jobs.len().max(1);
+    let done = std::sync::atomic::AtomicUsize::new(0);
+    let (cancelled, progress, label) = (cx.is_cancelled, cx.progress, info.label.clone());
+    let f = &f;
+    // 逐分塊動態分配:各分塊的成本差很多(扭曲、放射模糊),固定切段會讓先做完的執行緒閒著。
+    let results: Vec<Option<(Rect, Vec<[f32; 4]>)>> = crate::composite::pool().install(|| {
+        jobs.par_iter()
+            .with_max_len(1)
+            .map(|(out, win, _)| {
+                if cancelled() {
+                    return None;
+                }
+                let px = f(win, *out);
+                let n = done.fetch_add(1, std::sync::atomic::Ordering::Relaxed) + 1;
+                progress(n as f32 / total as f32, &label);
+                Some((*out, px))
+            })
+            .collect()
+    });
+    if results.iter().any(Option::is_none) {
+        return Err(EngineError::Cancelled);
+    }
+    let results: Vec<(Rect, Vec<[f32; 4]>)> = results.into_iter().flatten().collect();
+    let formats: Vec<gimp_engine::PixelFormat> = jobs.iter().map(|j| j.2).collect();
+    let done: Vec<(Rect, PixelBuffer)> = crate::composite::pool().install(|| {
+        results
+            .into_par_iter()
+            .zip(formats.par_iter())
+            .map(|((out, mut px), format)| {
+                for p in &mut px {
+                    let rgb = convert([p[0], p[1], p[2]], space, stored);
+                    *p = [rgb[0], rgb[1], rgb[2], p[3]];
+                }
+                (out, PixelBuffer { size: gimp_engine::Size { w: out.w, h: out.h }, format: *format, data: encode_tile(*format, &px) })
+            })
+            .collect()
+    });
+    for (out, buf) in &done {
+        cx.image.write_region(layer, Point { x: out.x, y: out.y }, buf)?;
+    }
+    Ok(vec![])
 }
 
 fn arg(args: &Args, name: &str, default: f64) -> f64 {
@@ -410,6 +415,9 @@ pub fn register(r: &mut gimp_engine::ProcedureRegistry) {
     ];
     for p in procs.into_iter().chain(more::procs()).chain(extra::procs()).chain(extra2::procs()).chain(light::procs()).chain(optics::procs()).chain(artistic::procs()).chain(noisegen::procs()) {
         r.register(Arc::new(p)).expect("unique");
+    }
+    for p in composer::procs() {
+        r.register(p).expect("unique");
     }
 }
 

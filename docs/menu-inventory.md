@@ -12,14 +12,14 @@
 | Image | 格線顏色、Print Size | |
 | Image | Indexed 模式、32 位元整數 / 64 位元浮點 | |
 | Colors | Histogram 對話框(面板已有) | |
-| Filters / Blur | Focus、Lens、Variable Blur | GEGL 移植 |
+| Filters / Blur | Focus、Lens | GEGL 移植 |
 | Filters / Enhance | Deinterlace | GEGL 移植 |
 | Filters / Distorts | Apply Lens、Engrave、Mosaic、Newsprint、Value Propagate(只有 Dilate / Erode) | GEGL 移植 |
 | Filters / Edge-Detect | Neon | GEGL 移植 |
 | Filters / Generic | Convolution Matrix、Distance Map、Normal Map、GEGL Graph | |
-| Filters / Artistic | Apply Canvas、Cartoon、Cubism、Glass Tile、Oilify、SLIC、Waterpixels | GEGL 移植 |
-| Filters / Map | Bump Map、Displace、Fractal Trace、Illusion、Little Planet、Panorama、Recursive Transform、Paper Tile | GEGL 移植 |
-| Filters / Render | 雜訊(Cell、Perlin、Plasma、Simplex、Solid)、圖案(Diffraction、Sinusoid、Spiral) | GEGL 移植 |
+| Filters / Artistic | Apply Canvas、Glass Tile、SLIC、Waterpixels | GEGL 移植 |
+| Filters / Map | Fractal Trace、Illusion、Little Planet、Panorama、Recursive Transform、Paper Tile | GEGL 移植 |
+| Filters / Render | 雜訊(Cell、Simplex)、圖案(Diffraction、Sinusoid、Spiral) | GEGL 移植 |
 
 View 選單與 GIMP 的差異:視圖旋轉 / 翻轉時尺規不跟著轉,文字輸入框只移動位置、本身不旋轉;Padding Color 沒有顏色對話框,「Custom Color」改為取前景色;Fullscreen 只切換視窗模式,停靠面板維持原樣(GIMP 另有一組全螢幕顯示設定)。
 
@@ -28,3 +28,5 @@ View 選單與 GIMP 的差異:視圖旋轉 / 翻轉時尺規不跟著轉,文字�
 任意角度旋轉:影像走角度對話框(裁切方式固定為 Adjust、線性內插),圖層直接切到旋轉工具(同 GIMP);整張旋轉時文字圖層會先點陣化。Rasterize 只支援文字圖層,沒有 GIMP 3 的「還原為文字」。
 
 第五輪濾鏡第一批(Kaleidoscope、Lens Distortion、Selective Gaussian Blur、Bloom、Supernova、Lens Flare)與 GEGL 的差異:Kaleidoscope 沒有 Expand 與「不裁到輸入大小」;Lens Distortion 沒有背景色(超出部分透明);Selective Gaussian 只以自己當比較依據;Supernova 的種子預設 0(GEGL 是隨機);Bloom 的高斯一律用截斷 FIR。
+
+第五輪第二批(Wind、Oilify、Cartoon、Cubism、Solid Noise、Plasma、Perlin Noise、Bump Map、Displace、Variable Blur)的差異:雜訊與 Cubism 的種子預設 0(GEGL 是隨機),寬高固定用圖層大小;Cubism 背景固定透明;Oilify 不接逐點調整半徑 / 指數的 aux 圖;第二張輸入圖在對話框裡選圖層(預設目前圖層),沒有 GIMP 的影像來源挑選器;Variable Blur 半徑上限 200,σ ≥ 2 用三次方框近似;Displace 的 Loop 邊界是把取樣點折回圖內。

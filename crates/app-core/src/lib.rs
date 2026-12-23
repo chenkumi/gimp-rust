@@ -1466,7 +1466,7 @@ impl Session {
     fn procedure_command(&self, proc: &'static str, args: Vec<(&'static str, f64)>) -> Option<Command> {
         let layer = self.model().layers.iter().find(|l| l.active)?.id;
         let mut filter = ProcedureCall::new(proc);
-        filter.args = args.into_iter().map(|(k, v)| (k.into(), if matches!(k, "color" | "color1" | "color2" | "fg-color" | "bg-color") { Value::Color(self.menu_color(v)) } else { Value::Float(v) })).collect();
+        filter.args = args.into_iter().map(|(k, v)| (k.into(), if matches!(k, "color" | "color1" | "color2" | "fg-color" | "bg-color") { Value::Color(self.menu_color(v)) } else if matches!(k, "aux" | "aux2") { Value::Layer(LayerId(v as u64)) } else { Value::Float(v) })).collect();
         Some(Command::ApplyFilter { doc: self.0.doc, layer, filter, region: None })
     }
 
