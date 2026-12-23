@@ -10,8 +10,13 @@
 //! Not aligned, on purpose: GIMP's tool starts from its own drag-drawn rectangle; here the frame starts from the
 //! selection's bounds (as *Image > Crop to Selection* does), so the select tools' options apply. Adjusting the frame does
 //! not change the selection (it follows the crop). Leaving the tool does not crop (a selection is always there, GIMP's
-//! pending rectangle is not); Esc puts the frame back on the selection. Missing: "Allow growing", "Selected layers only",
-//! "Fill with", a changeable highlight opacity, fixed aspect / size, composition guides and auto shrink.
+//! pending rectangle is not); Esc puts the frame back on the selection.
+//!
+//! "Allow growing" (`gimp_crop_tool_get_constraint`: no constraint instead of the image), the fixed rule
+//! (`gimp_tool_rectangle_apply_fixed_rule`, applied to the frame and while dragging) and the composition guides
+//! (`gimpcanvasrectangleguides.c`) are ported. A fixed width / height is centred on the frame's centre; a side handle with
+//! a fixed aspect ratio grows the other direction on both sides. Missing: "Selected layers only", "Fill with", a
+//! changeable highlight opacity, the "Number of lines" / "Line spacing" guides and auto shrink.
 
 use gimp_engine::{Command, Rect, Value};
 
@@ -118,6 +123,32 @@ pub(crate) fn adjusted(from: Sides, grab: Grab, dx: i32, dy: i32) -> Sides {
     s
 }
 
+/// The composition guides of `gimpcanvasrectangleguides.c`, as line segments.
+fn guide_lines(kind: &str, x0: f32, y0: f32, x1: f32, y1: f32) -> Vec<((f32, f32), (f32, f32))> {
+    let (w, h) = (x1 - x0, y1 - y0);
+    // Fractions of the width / height at which a vertical / horizontal line is drawn.
+    let golden = 1.0 / (3.0 + 5.0f32.sqrt()) * 2.0;
+    let at: Vec<f32> = match kind {
+        "center-lines" => vec![0.5],
+        "thirds" => vec![1.0 / 3.0, 2.0 / 3.0],
+        "fifths" => (1..5).map(|i| i as f32 / 5.0).collect(),
+        "golden" => vec![1.0 - golden, golden],
+        "diagonals" => {
+            let side = w.min(h);
+            return vec![
+                ((x0, y0), (x0 + side, y0 + side)),
+                ((x1, y0), (x1 - side, y0 + side)),
+                ((x0, y1), (x0 + side, y1 - side)),
+                ((x1, y1), (x1 - side, y1 - side)),
+            ];
+        }
+        _ => vec![],
+    };
+    at.iter()
+        .flat_map(|t| [((x0, y0 + t * h), (x1, y0 + t * h)), ((x0 + t * w, y0), (x0 + t * w, y1))])
+        .collect()
+}
+
 /// The eight handles of a frame.
 pub(crate) fn handles([x0, y0, x1, y1]: Sides) -> impl Iterator<Item = (OverlayStyle, OverlayShape)> {
     let (x0, y0, x1, y1) = (x0 as f32, y0 as f32, x1 as f32, y1 as f32);
@@ -148,38 +179,113 @@ impl CropTool {
         self.frame.map_or(Grab::None, |f| grab_sides(normalized(f), pos, per_screen))
     }
 
+    fn growing(env: &ToolEnv) -> bool {
+        env.options.bool("allow-growing").unwrap_or(false)
+    }
+
+    /// The fixed rule, then the constraint to the image (unless growing is allowed).
+    fn constrained(sides: Sides, grab: Grab, env: &ToolEnv) -> Sides {
+        let s = normalized(sides);
+        let (mut w, mut h) = ((s[2] - s[0]) as f32, (s[3] - s[1]) as f32);
+        let option = |name: &str, default: f64| env.options.float(name).unwrap_or(default) as f32;
+        let rule = match (env.options.bool("fixed-rule-active"), env.options.get("fixed-rule")) {
+            (Some(true), Some(Value::String(r))) => r.as_str(),
+            _ => "",
+        };
+        // Which side of each axis stays: -1 the high one moves, 1 the low one moves, 0 neither (grow about the centre).
+        let (mut hx, mut hy) = match grab {
+            Grab::Resize(x, y) => (x, y),
+            _ => (0, 0),
+        };
+        let aspect = (option("aspect-numerator", 1.0) / option("aspect-denominator", 1.0))
+            .clamp(1.0 / env.doc_size.h.max(1) as f32, env.doc_size.w.max(1) as f32);
+        match rule {
+            "aspect" if w > 0.0 || h > 0.0 => {
+                // A side handle drives its own direction; otherwise the side that is too short grows.
+                if (hx != 0 && hy == 0) || (!(hx == 0 && hy != 0) && w > h * aspect) {
+                    h = w / aspect;
+                } else {
+                    w = h * aspect;
+                }
+            }
+            "width" => (w, hx) = (option("fixed-width", 100.0), 0),
+            "height" => (h, hy) = (option("fixed-height", 100.0), 0),
+            "size" => (w, h, hx, hy) = (option("fixed-width", 100.0), option("fixed-height", 100.0), 0, 0),
+            _ => {}
+        }
+        let (dw, dh) = (env.doc_size.w as f32, env.doc_size.h as f32);
+        if !Self::growing(env) {
+            if rule == "aspect" && (w > dw || h > dh) {
+                let k = (dw / w).min(dh / h);
+                (w, h) = (w * k, h * k);
+            }
+            (w, h) = (w.min(dw), h.min(dh));
+        }
+        let place = |lo: i32, hi: i32, len: f32, grabbed: i8, limit: i32| {
+            let len = border(len);
+            let mut at = match grabbed {
+                -1 => hi - len,
+                1 => lo,
+                _ => border((lo + hi) as f32 / 2.0 - len as f32 / 2.0),
+            };
+            if !Self::growing(env) {
+                at = at.clamp(0, (limit - len).max(0));
+            }
+            (at, at + len)
+        };
+        let (x0, x1) = place(s[0], s[2], w, hx, env.doc_size.w as i32);
+        let (y0, y1) = place(s[1], s[3], h, hy, env.doc_size.h as i32);
+        [x0, y0, x1, y1]
+    }
+
     fn sides_for(d: &Drag, pos: (f32, f32), env: &ToolEnv) -> Sides {
         let (dx, dy) = (border(pos.0) - border(d.start.0), border(pos.1) - border(d.start.1));
         let [x0, y0, x1, y1] = d.from;
         match d.grab {
             Grab::Move => {
                 let (w, h) = (x1 - x0, y1 - y0);
-                let nx = (x0 + dx).clamp(0, (env.doc_size.w as i32 - w).max(0));
-                let ny = (y0 + dy).clamp(0, (env.doc_size.h as i32 - h).max(0));
+                let (mut nx, mut ny) = (x0 + dx, y0 + dy);
+                if !Self::growing(env) {
+                    nx = nx.clamp(0, (env.doc_size.w as i32 - w).max(0));
+                    ny = ny.clamp(0, (env.doc_size.h as i32 - h).max(0));
+                }
                 [nx, ny, nx + w, ny + h]
             }
             Grab::Resize(..) => {
-                let s = adjusted(d.from, d.grab, dx, dy);
-                let (a, b) = (Self::clamp(env, s[0], s[1]), Self::clamp(env, s[2], s[3]));
-                [a.0, a.1, b.0, b.1]
+                let mut s = adjusted(d.from, d.grab, dx, dy);
+                if !Self::growing(env) {
+                    let (a, b) = (Self::clamp(env, s[0], s[1]), Self::clamp(env, s[2], s[3]));
+                    s = [a.0, a.1, b.0, b.1];
+                }
+                // Once the sides crossed, the dragged side is the other one.
+                let grab = match d.grab {
+                    Grab::Resize(x, y) => Grab::Resize(if s[0] > s[2] { -x } else { x }, if s[1] > s[3] { -y } else { y }),
+                    g => g,
+                };
+                Self::constrained(s, grab, env)
             }
             Grab::None => d.from,
         }
     }
 
-    fn overlay(&self) -> Overlay {
+    fn overlay(&self, env: &ToolEnv) -> Overlay {
         let Some(s) = self.frame.map(normalized) else { return Overlay::empty() };
         let (x0, y0, x1, y1) = (s[0] as f32, s[1] as f32, s[2] as f32, s[3] as f32);
         let mut shapes = vec![
             (OverlayStyle::Guide, OverlayShape::Shade { keep: ((x0, y0), (x1, y1)) }),
             (OverlayStyle::Rubber, OverlayShape::Rect { from: (x0, y0), to: (x1, y1) }),
         ];
+        if let Some(Value::String(kind)) = env.options.get("guide") {
+            shapes.extend(guide_lines(kind, x0, y0, x1, y1).into_iter().map(|(a, b)| {
+                (OverlayStyle::Guide, OverlayShape::Polyline { points: vec![a, b], closed: false })
+            }));
+        }
         shapes.extend(handles(s));
         Overlay { shapes }
     }
 
-    fn shown(&self) -> ToolOutput {
-        ToolOutput { overlay: Some(self.overlay()), cursor: Some(CursorHint::Crosshair), ..Default::default() }
+    fn shown(&self, env: &ToolEnv) -> ToolOutput {
+        ToolOutput { overlay: Some(self.overlay(env)), cursor: Some(CursorHint::Crosshair), ..Default::default() }
     }
 
     /// Takes a new frame from the selection when the selection is not the one the frame came from.
@@ -196,8 +302,8 @@ impl CropTool {
             return ToolOutput::none();
         }
         self.seeded = Some(env.selection_bounds);
-        self.frame = env.selection_bounds.filter(|b| b.w > 0 && b.h > 0).map(sides_of);
-        self.shown()
+        self.frame = env.selection_bounds.filter(|b| b.w > 0 && b.h > 0).map(|b| Self::constrained(sides_of(b), Grab::None, env));
+        self.shown(env)
     }
 
     /// Puts the frame back on the selection.
@@ -264,6 +370,12 @@ impl Tool for CropTool {
         }
     }
 
+    fn option_changed(&mut self, _: &str, _: &Value, env: &ToolEnv) -> ToolOutput {
+        let Some(f) = self.frame else { return ToolOutput::none() };
+        self.frame = Some(Self::constrained(f, Grab::None, env));
+        self.shown(env)
+    }
+
     fn refresh(&mut self, env: &ToolEnv) -> ToolOutput {
         self.sync(env)
     }
@@ -304,12 +416,12 @@ impl Tool for CropTool {
                         return self.commit(env);
                     }
                 }
-                self.shown()
+                self.shown(env)
             }
             PointerPhase::Cancel => {
                 let Some(d) = self.drag.take() else { return ToolOutput::none() };
                 self.frame = Some(d.from);
-                self.shown()
+                self.shown(env)
             }
             PointerPhase::Hover => ToolOutput::none(),
         }

@@ -456,6 +456,13 @@ pub fn shape_select_options(rect: bool) -> Vec<ToolOptionSpec> {
         ));
     }
     v.push(spec("fixed-center", "Expand from center", ParamType::Bool, Value::Bool(false), None, OptionWidget::Checkbox, "Rectangle"));
+    fixed_rule_options(&mut v);
+    v
+}
+
+/// The fixed rule of the rectangle tools (selection and crop).
+fn fixed_rule_options(v: &mut Vec<ToolOptionSpec>) {
+    let yes = || vec![Value::Bool(true)];
     // `gimprectangleoptions.c`: `fixed-rule-active` (off), `fixed-rule` (aspect), the desired width / height (100) and
     // the aspect numerator / denominator (1:1). GIMP keeps separate values for the Size rule
     // (`desired-fixed-size-width/height`); here Size reuses the width and height, to keep four fields instead of six.
@@ -484,7 +491,6 @@ pub fn shape_select_options(rect: bool) -> Vec<ToolOptionSpec> {
             [("fixed-rule-active", yes()), ("fixed-rule", rule(names))],
         ));
     }
-    v
 }
 
 /// `spec` that the option bar shows only while every `(option, accepted values)` holds.
@@ -665,5 +671,24 @@ mod tests {
 /// which cannot leave the image), "Selected layers only" and "Fill with" (they need to resize one layer), the highlight
 /// and the rectangle options.
 pub fn crop_options() -> Vec<ToolOptionSpec> {
-    vec![spec("delete-pixels", "Delete cropped pixels", ParamType::Bool, Value::Bool(false), None, OptionWidget::Checkbox, "Crop")]
+    // `gimpcropoptions.c` (`allow-growing` FALSE) and `gimprectangleoptions.c` (`guide` none). "Number of lines" and
+    // "Line spacing" of GIMP's guides are not offered.
+    let guides = [
+        ("none", "No guides"),
+        ("center-lines", "Center lines"),
+        ("thirds", "Rule of thirds"),
+        ("fifths", "Rule of fifths"),
+        ("golden", "Golden sections"),
+        ("diagonals", "Diagonal lines"),
+    ]
+    .into_iter()
+    .map(|(value, label)| OptionChoice { value: Value::String(value.into()), label: label.into() })
+    .collect();
+    let mut v = vec![
+        spec("delete-pixels", "Delete cropped pixels", ParamType::Bool, Value::Bool(false), None, OptionWidget::Checkbox, "Crop"),
+        spec("allow-growing", "Allow growing", ParamType::Bool, Value::Bool(false), None, OptionWidget::Checkbox, "Crop"),
+        spec("guide", "Guides", ParamType::String, Value::String("none".into()), None, OptionWidget::Choice(guides), "Crop"),
+    ];
+    fixed_rule_options(&mut v);
+    v
 }

@@ -685,3 +685,46 @@ fn straighten_follows_the_transform_option_selection_and_path() {
     assert_ne!(first_node(), (60.0, 60.0), "the path was turned");
     assert_eq!(s.engine().document(doc).unwrap().selection_bounds.unwrap(), b, "the selection stayed");
 }
+
+/// 裁切框的固定比例與 Allow growing(`gimp_tool_rectangle_apply_fixed_rule`、`gimp_crop_tool_get_constraint`)。
+#[test]
+fn the_crop_frame_keeps_a_fixed_ratio_and_may_grow() {
+    use app_core::tool::OverlayShape;
+    use gimp_engine::Value;
+    let s = Session::new(400, 300);
+    let settle = || {
+        s.host().executor().flush();
+        s.pump();
+    };
+    let shade = || s.host().overlay().shapes.iter().find_map(|(_, sh)| match sh {
+        OverlayShape::Shade { keep } => Some(*keep),
+        _ => None,
+    });
+    let drag = |from: (f32, f32), to: (f32, f32)| {
+        s.pointer_down(&RawPointer::mouse(from.0, from.1, 0), Button::Primary);
+        s.pointer_moved(&RawPointer::mouse(to.0, to.1, 10_000));
+        s.pointer_up(&RawPointer::mouse(to.0, to.1, 20_000), Button::Primary);
+    };
+    s.set_tool(&ToolId::new(crop_tool::CROP));
+    s.dispatch(app_core::Intent::SelectAll);
+    s.dispatch(app_core::Intent::SetSelectRadius(50));
+    s.dispatch(app_core::Intent::ShrinkSelection); // (50, 50, 300, 200)
+    settle();
+    s.host().refresh_tool();
+    // 1:1 keeps the centre and shrinks the longer side.
+    s.set_tool_option("fixed-rule-active", Value::Bool(true));
+    assert_eq!(shade(), Some(((50.0, 0.0), (350.0, 300.0))), "the shorter side grows to 300");
+    drag((350.0, 300.0), (250.0, 250.0));
+    let ((x0, y0), (x1, y1)) = shade().unwrap();
+    assert_eq!(x1 - x0, y1 - y0, "still square after a corner drag");
+    // Growing: the frame may leave the image, and the crop enlarges the canvas.
+    s.set_tool_option("fixed-rule-active", Value::Bool(false));
+    s.set_tool_option("allow-growing", Value::Bool(true));
+    let ((x0, y0), (x1, y1)) = shade().unwrap();
+    drag((x1, (y0 + y1) / 2.0), (450.0, (y0 + y1) / 2.0));
+    assert_eq!(shade(), Some(((x0, y0), (450.0, y1))));
+    assert!(s.tool_key(&KeyEvent { key: Key::Enter, mods: Mods::default(), pressed: true }));
+    settle();
+    let doc = s.engine().documents()[0];
+    assert_eq!(s.engine().document(doc).unwrap().size.w, (450.0 - x0) as u32);
+}
