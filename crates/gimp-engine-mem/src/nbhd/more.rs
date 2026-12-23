@@ -573,7 +573,7 @@ impl IntoPremultiplied for TileFn {
 // ───────────────────────── 取樣器與扭曲 ─────────────────────────
 
 #[derive(Clone, Copy)]
-enum Sampler {
+pub(super) enum Sampler {
     Nearest,
     Linear,
     /// BC 三次(B、C)。
@@ -609,7 +609,7 @@ fn cubic_kernel(x: f32, b: f32, c: f32) -> f32 {
 }
 
 /// `gegl_sampler_get`:`(x, y)` 是像素邊角座標(像素 i 的中心是 i + ½);在預乘值上內插,回傳非預乘。
-fn sample(win: &Win, x: f64, y: f64, s: Sampler, abyss: Abyss) -> [f32; 4] {
+pub(super) fn sample(win: &Win, x: f64, y: f64, s: Sampler, abyss: Abyss) -> [f32; 4] {
     let (x, y) = (if x.is_finite() { x } else { 0.0 }, if y.is_finite() { y } else { 0.0 });
     let (fx, fy) = (x - 0.5, y - 0.5);
     let (ix, iy) = (fx.floor() as i32, fy.floor() as i32);

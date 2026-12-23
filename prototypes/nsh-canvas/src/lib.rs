@@ -6801,6 +6801,7 @@ fn filters_entries() -> Vec<Entry> {
                     ("center-y", "Center Y", 0.5, (-10.0, 10.0)),
                     ("factor", "Blurring factor", 0.1, (-10.0, 1.0)),
                 ], vec![]),
+                generic_filter("gimp:gaussian-blur-selective", &[]),
             ],
         ),
         Entry::Sub(
@@ -6817,6 +6818,8 @@ fn filters_entries() -> Vec<Entry> {
         Entry::Sub(
             "Distorts".to_owned(),
             vec![
+                generic_filter("gimp:kaleidoscope", &[]),
+                generic_filter("gimp:lens-distortion", &[]),
                 generic_filter("gimp:shift", &[("direction", &["Horizontal", "Vertical"])]),
                 generic_filter("gegl:video-degradation", &[("pattern", &["Staggered", "Large staggered", "Striped", "Wide striped", "Long staggered", "3x3", "Large 3x3", "Hex", "Dots"])]),
                 color_filter("Emboss", "emboss", "gimp:emboss", &[
@@ -6871,6 +6874,9 @@ fn filters_entries() -> Vec<Entry> {
         Entry::Sub(
             "Light and Shadow".to_owned(),
             vec![
+                generic_filter("gimp:bloom", &[]),
+                generic_filter("gimp:supernova", &[]),
+                generic_filter("gimp:lens-flare", &[]),
                 color_filter("Vignette", "vignette", "gimp:vignette", &[
                     ("radius", "Radius", 1.2, (0.0, 3.0)),
                     ("softness", "Softness", 0.8, (0.0, 1.0)),

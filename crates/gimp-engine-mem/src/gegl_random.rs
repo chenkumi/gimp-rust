@@ -59,7 +59,8 @@ const PRIMES: [u16; 533] = [
     14957, 14969, 14983, 15013, 15017, 15031, 15053, 15061, 15073, 15077, 15083, 15091, 15101,
 ];
 
-/// GLib 的 `GRand`:MT19937,播種方式是 GLib 自己的(`g_rand_set_seed`:`mt[i] = 69069 · mt[i − 1]`)。
+/// GLib 的 `GRand`:MT19937,播種照 `g_rand_set_seed` 的預設版本(2.2,與 `init_genrand` 相同;
+/// 69069 那一套只在環境變數 `G_RANDOM_VERSION=2.0` 時使用)。
 pub(crate) struct GRand {
     mt: [u32; 624],
     index: usize,
@@ -70,7 +71,7 @@ impl GRand {
         let mut mt = [0u32; 624];
         mt[0] = seed;
         for i in 1..624 {
-            mt[i] = mt[i - 1].wrapping_mul(69069);
+            mt[i] = 1_812_433_253u32.wrapping_mul(mt[i - 1] ^ (mt[i - 1] >> 30)).wrapping_add(i as u32);
         }
         Self { mt, index: 624 }
     }
@@ -167,12 +168,8 @@ mod tests {
 
     #[test]
     fn the_mersenne_twister_core_matches_the_reference_sequence() {
-        // MT19937 的標準播種(`init_genrand (5489)`)第一個輸出是 3499211612;GLib 只換了播種,產生器相同。
-        let mut r = GRand { mt: [0; 624], index: 624 };
-        r.mt[0] = 5489;
-        for i in 1..624 {
-            r.mt[i] = 1_812_433_253u32.wrapping_mul(r.mt[i - 1] ^ (r.mt[i - 1] >> 30)).wrapping_add(i as u32);
-        }
+        // MT19937 的標準播種(`init_genrand (5489)`)第一個輸出是 3499211612;GLib 的預設播種相同。
+        let mut r = GRand::new_with_seed(5489);
         assert_eq!([r.int(), r.int()], [3_499_211_612, 581_869_302]);
     }
 

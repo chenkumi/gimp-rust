@@ -27,6 +27,8 @@ use crate::colorprocs::{convert, decode_bytes, encode_tile, Space};
 
 mod extra;
 mod extra2;
+mod light;
+mod optics;
 mod more;
 
 /// 讀窗口以外(圖層以外)時怎麼取值,數值同 `GeglAbyssPolicy`(沒有 Loop)。
@@ -404,7 +406,7 @@ pub fn register(r: &mut gimp_engine::ProcedureRegistry) {
             build: noise_rgb,
         },
     ];
-    for p in procs.into_iter().chain(more::procs()).chain(extra::procs()).chain(extra2::procs()) {
+    for p in procs.into_iter().chain(more::procs()).chain(extra::procs()).chain(extra2::procs()).chain(light::procs()).chain(optics::procs()) {
         r.register(Arc::new(p)).expect("unique");
     }
 }

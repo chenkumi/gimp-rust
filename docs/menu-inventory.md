@@ -12,10 +12,9 @@
 | Image | 格線顏色、Print Size | |
 | Image | Indexed 模式、32 位元整數 / 64 位元浮點 | |
 | Colors | Histogram 對話框(面板已有) | |
-| Filters / Blur | Focus、Lens、Selective Gaussian、Variable Blur | GEGL 移植 |
+| Filters / Blur | Focus、Lens、Variable Blur | GEGL 移植 |
 | Filters / Enhance | Deinterlace | GEGL 移植 |
-| Filters / Distorts | Apply Lens、Engrave、Lens Distortion、Kaleidoscope、Mosaic、Newsprint、Value Propagate(只有 Dilate / Erode)、Wind | GEGL 移植 |
-| Filters / Light and Shadow | Bloom、Supernova、Lens Flare | GEGL 移植 |
+| Filters / Distorts | Apply Lens、Engrave、Mosaic、Newsprint、Value Propagate(只有 Dilate / Erode)、Wind | GEGL 移植 |
 | Filters / Edge-Detect | Neon | GEGL 移植 |
 | Filters / Generic | Convolution Matrix、Distance Map、Normal Map、GEGL Graph | |
 | Filters / Artistic | Apply Canvas、Cartoon、Cubism、Glass Tile、Oilify、SLIC、Waterpixels | GEGL 移植 |
@@ -27,3 +26,5 @@ View 選單與 GIMP 的差異:視圖旋轉 / 翻轉時尺規不跟著轉,文字�
 具名緩衝區只活在本次執行(同 GIMP),管理在「Paste Named…」對話框(GIMP 是 Buffers 停靠面板);Fill Selection Outline 直接用前景色,沒有填色對話框與圖樣;使用者範本只記尺寸、解析度、單位與像素型態,出現在 New Image 的「User」分類,尚無編輯 / 刪除範本的介面。
 
 任意角度旋轉:影像走角度對話框(裁切方式固定為 Adjust、線性內插),圖層直接切到旋轉工具(同 GIMP);整張旋轉時文字圖層會先點陣化。Rasterize 只支援文字圖層,沒有 GIMP 3 的「還原為文字」。
+
+第五輪濾鏡第一批(Kaleidoscope、Lens Distortion、Selective Gaussian Blur、Bloom、Supernova、Lens Flare)與 GEGL 的差異:Kaleidoscope 沒有 Expand 與「不裁到輸入大小」;Lens Distortion 沒有背景色(超出部分透明);Selective Gaussian 只以自己當比較依據;Supernova 的種子預設 0(GEGL 是隨機);Bloom 的高斯一律用截斷 FIR。
