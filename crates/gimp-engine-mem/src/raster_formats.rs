@@ -1,0 +1,310 @@
+//! JPEG 與 WebP:實作 `FileFormat`。載入成單一 Raster 圖層,匯出把合成結果寫成 8 位元影像。
+//!
+//! 匯出預設值照 GIMP(GPL-3.0-or-later):`plug-ins/file-jpeg/jpeg.c`(quality 0.9、optimize、progressive、
+//! sub-sampling 4:4:4、baseline 量化表)、`plug-ins/file-webp/file-webp.c`(有損、quality 90)。
+//! JPEG 沒有透明:透明處壓到背景色(匯出選項 `background-r/g/b`,沒給就是白色),在線性光下混合
+//! (同影像平面化的 Normal 模式)。ICC 描述檔兩個方向都保留;JPEG 的 JFIF 解析度兩個方向都保留。
+//!
+//! 未對齊:
+//! - 解碼與編碼用 `zune-jpeg`、`jpeg-encoder`、libwebp,不是 libjpeg,同樣的品質值位元組不會相同;
+//! - 灰階 JPEG 和 PNG 一樣開成 RGB 文件;CMYK JPEG 由解碼器直接轉 RGB(不經描述檔);
+//! - EXIF 的方向一律套用(GIMP 會先詢問);EXIF、XMP、IPTC、註解、縮圖不保留;
+//! - 沒有匯出對話框(品質等選項固定為預設,命令列與引擎可傳 `quality`、`lossless`);
+//! - WebP 動畫只讀第一格,解析度不讀寫。
+
+use std::collections::BTreeMap;
+use std::io::{Cursor, Read, Write};
+use std::path::Path;
+
+use gimp_engine::extension::{Args, ExtraBlock, LoadedContent, LoadedImage, LoadedLayer, PixelBuffer, SaveInput};
+use gimp_engine::{BlendMode, BlendSpace, ColorSpace, EngineError, FileFormat, FormatCapabilities, PixelFormat, Point, Precision, Resolution, Result, Size, Value};
+
+pub struct JpegFormat;
+pub struct WebpFormat;
+
+fn err(e: impl std::fmt::Display) -> EngineError {
+    EngineError::UnsupportedFormat(e.to_string())
+}
+
+fn read_all(source: &mut dyn Read) -> Result<Vec<u8>> {
+    let mut bytes = Vec::new();
+    source.read_to_end(&mut bytes)?;
+    Ok(bytes)
+}
+
+fn number(options: &Args, name: &str) -> Option<f64> {
+    options.iter().find(|(k, _)| k.as_str() == name).and_then(|(_, v)| match v {
+        Value::Float(f) => Some(*f),
+        Value::Int(i) => Some(*i as f64),
+        _ => None,
+    })
+}
+
+/// EXIF(TIFF 結構)的方向值 1–8;讀不到就是 1。
+fn orientation(exif: &[u8]) -> u16 {
+    let t = exif.strip_prefix(b"Exif\0\0").unwrap_or(exif);
+    let le = match t.get(..2) {
+        Some(b"II") => true,
+        Some(b"MM") => false,
+        _ => return 1,
+    };
+    let u16_at = |i: usize| t.get(i..i + 2).map(|b| if le { u16::from_le_bytes([b[0], b[1]]) } else { u16::from_be_bytes([b[0], b[1]]) });
+    let u32_at = |i: usize| t.get(i..i + 4).map(|b| if le { u32::from_le_bytes([b[0], b[1], b[2], b[3]]) } else { u32::from_be_bytes([b[0], b[1], b[2], b[3]]) });
+    let Some(ifd) = u32_at(4).map(|v| v as usize) else { return 1 };
+    let count = u16_at(ifd).unwrap_or(0) as usize;
+    (0..count).map(|n| ifd + 2 + n * 12).find(|&e| u16_at(e) == Some(0x0112)).and_then(|e| u16_at(e + 8)).filter(|v| (1..=8).contains(v)).unwrap_or(1)
+}
+
+/// 依 EXIF 方向把 RGBA8 轉正;回傳新的寬高與像素。
+fn orient(w: u32, h: u32, data: Vec<u8>, o: u16) -> (u32, u32, Vec<u8>) {
+    if o == 1 {
+        return (w, h, data);
+    }
+    let (nw, nh) = if o >= 5 { (h, w) } else { (w, h) };
+    let mut out = Vec::with_capacity(data.len());
+    for y in 0..nh {
+        for x in 0..nw {
+            let (sx, sy) = match o {
+                2 => (w - 1 - x, y),
+                3 => (w - 1 - x, h - 1 - y),
+                4 => (x, h - 1 - y),
+                5 => (y, x),
+                6 => (y, h - 1 - x),
+                7 => (w - 1 - y, h - 1 - x),
+                _ => (w - 1 - y, x),
+            };
+            let i = (sy as usize * w as usize + sx as usize) * 4;
+            out.extend_from_slice(&data[i..i + 4]);
+        }
+    }
+    (nw, nh, out)
+}
+
+fn single_layer(size: Size, data: Vec<u8>, has_alpha: bool, icc_profile: Option<Vec<u8>>, resolution: Option<Resolution>) -> LoadedImage {
+    let format = PixelFormat::RGBA8;
+    LoadedImage {
+        size,
+        format,
+        color_space: ColorSpace::SRGB,
+        icc_profile: icc_profile.map(Into::into),
+        simulation: Default::default(),
+        blend_space: BlendSpace::Linear,
+        layers: vec![LoadedLayer {
+            name: "Background".into(),
+            visible: true,
+            locked: false,
+            opacity: 1.0,
+            blend: BlendMode::Normal,
+            offset: Point { x: 0, y: 0 },
+            has_alpha,
+            mask: None,
+            mask_show: false,
+            mask_edit: false,
+            mask_apply: true,
+            effects: vec![],
+            active: false,
+            text: None,
+            content: LoadedContent::Raster(PixelBuffer { size, format, data }),
+        }],
+        selection: None,
+        channels: vec![],
+        paths: vec![],
+        active_path: None,
+        sample_points: vec![],
+        metadata: BTreeMap::new(),
+        extra: Vec::<ExtraBlock>::new(),
+        resolution,
+        unit: None,
+        guides: vec![],
+        grid: None,
+    }
+}
+
+/// 合成結果換成 8 位元非預乘 RGBA(浮點文件是線性值,先編成 sRGB)。
+fn flattened_rgba8(input: &SaveInput<'_>) -> Result<(u32, u32, Vec<u8>)> {
+    let p = (input.read_layer)(None)?;
+    let to8 = |v: f32| (v.clamp(0.0, 1.0) * 255.0 + 0.5) as u8;
+    let data = match p.format.precision {
+        Precision::U8 => p.data,
+        Precision::U16 => p.data.chunks_exact(2).map(|b| ((u16::from_le_bytes([b[0], b[1]]) as u32 * 255 + 32767) / 65535) as u8).collect(),
+        Precision::F16 | Precision::F32 => p
+            .data
+            .chunks_exact(16)
+            .flat_map(|px| {
+                let f = |c: usize| f32::from_le_bytes([px[c * 4], px[c * 4 + 1], px[c * 4 + 2], px[c * 4 + 3]]);
+                [to8(crate::fcomp::encode(f(0))), to8(crate::fcomp::encode(f(1))), to8(crate::fcomp::encode(f(2))), to8(f(3))]
+            })
+            .collect(),
+        _ => return Err(err("this precision cannot be exported")),
+    };
+    Ok((p.size.w, p.size.h, data))
+}
+
+impl FileFormat for JpegFormat {
+    fn name(&self) -> &str {
+        "jpeg"
+    }
+
+    fn extensions(&self) -> &[&str] {
+        &["jpg", "jpeg", "jpe"]
+    }
+
+    fn probe(&self, header: &[u8]) -> bool {
+        header.starts_with(&[0xFF, 0xD8, 0xFF])
+    }
+
+    fn capabilities(&self) -> FormatCapabilities {
+        FormatCapabilities { color_profiles: true, ..Default::default() }
+    }
+
+    fn can_write(&self) -> bool {
+        true
+    }
+
+    fn load(&self, source: &mut dyn Read, _path_hint: Option<&Path>) -> Result<LoadedImage> {
+        use zune_jpeg::zune_core::{bytestream::ZCursor, colorspace::ColorSpace as Jpeg, options::DecoderOptions};
+        let bytes = read_all(source)?;
+        let options = DecoderOptions::default().set_max_width(65535).set_max_height(65535).jpeg_set_out_colorspace(Jpeg::RGBA);
+        let mut decoder = zune_jpeg::JpegDecoder::new_with_options(ZCursor::new(&bytes), options);
+        let rgba = decoder.decode().map_err(err)?;
+        let info = decoder.info().ok_or_else(|| err("the JPEG has no header"))?;
+        // JFIF:1 = 每英吋,2 = 每公分;0 只是長寬比。
+        let per_inch = match info.pixel_density {
+            1 => Some(1.0),
+            2 => Some(2.54),
+            _ => None,
+        };
+        let resolution = per_inch.filter(|_| info.x_density > 0 && info.y_density > 0).map(|k| Resolution { x: info.x_density as f64 * k, y: info.y_density as f64 * k });
+        let turn = decoder.exif().map_or(1, |e| orientation(e));
+        let (w, h, data) = orient(info.width as u32, info.height as u32, rgba, turn);
+        let resolution = resolution.map(|r| if turn >= 5 { Resolution { x: r.y, y: r.x } } else { r });
+        Ok(single_layer(Size { w, h }, data, false, decoder.icc_profile(), resolution))
+    }
+
+    fn save(&self, input: &SaveInput<'_>, sink: &mut dyn Write, options: &Args) -> Result<()> {
+        let (w, h, rgba) = flattened_rgba8(input)?;
+        if w > u16::MAX as u32 || h > u16::MAX as u32 {
+            return Err(err("JPEG images are limited to 65535 pixels per side"));
+        }
+        let background = ["background-r", "background-g", "background-b"].map(|n| number(options, n).unwrap_or(1.0).clamp(0.0, 1.0) as f32);
+        let linear = |v: f32| if v <= 0.04045 { v / 12.92 } else { ((v + 0.055) / 1.055).powf(2.4) };
+        let background = background.map(linear);
+        let mut rgb = Vec::with_capacity(w as usize * h as usize * 3);
+        for p in rgba.chunks_exact(4) {
+            if p[3] == 255 {
+                rgb.extend_from_slice(&p[..3]);
+                continue;
+            }
+            let a = p[3] as f32 / 255.0;
+            for c in 0..3 {
+                let v = linear(p[c] as f32 / 255.0) * a + background[c] * (1.0 - a);
+                rgb.push((crate::fcomp::encode(v).clamp(0.0, 1.0) * 255.0 + 0.5) as u8);
+            }
+        }
+        let gray = input.info.format.is_gray();
+        if gray {
+            rgb = rgb.chunks_exact(3).map(|p| p[0]).collect();
+        }
+        let quality = number(options, "quality").unwrap_or(0.9).clamp(0.0, 1.0);
+        let mut out = Vec::new();
+        let mut encoder = jpeg_encoder::Encoder::new(&mut out, ((quality * 100.0).round() as u8).max(1));
+        encoder.set_sampling_factor(jpeg_encoder::SamplingFactor::F_1_1);
+        encoder.set_progressive(true);
+        encoder.set_optimized_huffman_tables(true);
+        let r = input.info.resolution;
+        let dpi = |v: f64| v.round().clamp(1.0, u16::MAX as f64) as u16;
+        encoder.set_density(jpeg_encoder::PixelDensity { density: (dpi(r.x), dpi(r.y)), unit: jpeg_encoder::PixelDensityUnit::Inches });
+        if let Some(icc) = input.info.icc_profile.as_ref() {
+            encoder.add_icc_profile(icc).map_err(err)?;
+        }
+        let color = if gray { jpeg_encoder::ColorType::Luma } else { jpeg_encoder::ColorType::Rgb };
+        encoder.encode(&rgb, w as u16, h as u16, color).map_err(err)?;
+        sink.write_all(&out)?;
+        Ok(())
+    }
+}
+
+/// 簡單格式的 WebP(`VP8 ` / `VP8L` 一個區塊)加上 ICC:改寫成 `VP8X` + `ICCP` + 原區塊。
+fn with_icc(webp: &[u8], icc: &[u8], w: u32, h: u32, alpha: bool) -> Vec<u8> {
+    let chunk = |out: &mut Vec<u8>, id: &[u8; 4], data: &[u8]| {
+        out.extend_from_slice(id);
+        out.extend_from_slice(&(data.len() as u32).to_le_bytes());
+        out.extend_from_slice(data);
+        if data.len() % 2 == 1 {
+            out.push(0);
+        }
+    };
+    let mut body = b"WEBP".to_vec();
+    // 旗標:0x20 = 有 ICC,0x10 = 有 Alpha;畫布寬高各 24 位元,存「值 − 1」。
+    let mut header = vec![0x20 | if alpha { 0x10 } else { 0 }, 0, 0, 0];
+    header.extend_from_slice(&(w - 1).to_le_bytes()[..3]);
+    header.extend_from_slice(&(h - 1).to_le_bytes()[..3]);
+    let mut rest = &webp[12..];
+    // libwebp 的有損加 Alpha 輸出本來就是 VP8X:跳過它,旗標以上面的為準。
+    if rest.starts_with(b"VP8X") {
+        rest = &rest[18..];
+    }
+    chunk(&mut body, b"VP8X", &header);
+    chunk(&mut body, b"ICCP", icc);
+    body.extend_from_slice(rest);
+    let mut out = b"RIFF".to_vec();
+    out.extend_from_slice(&(body.len() as u32).to_le_bytes());
+    out.extend_from_slice(&body);
+    out
+}
+
+impl FileFormat for WebpFormat {
+    fn name(&self) -> &str {
+        "webp"
+    }
+
+    fn extensions(&self) -> &[&str] {
+        &["webp"]
+    }
+
+    fn probe(&self, header: &[u8]) -> bool {
+        header.len() >= 12 && &header[..4] == b"RIFF" && &header[8..12] == b"WEBP"
+    }
+
+    fn capabilities(&self) -> FormatCapabilities {
+        FormatCapabilities { color_profiles: true, ..Default::default() }
+    }
+
+    fn can_write(&self) -> bool {
+        true
+    }
+
+    fn load(&self, source: &mut dyn Read, _path_hint: Option<&Path>) -> Result<LoadedImage> {
+        let mut decoder = image_webp::WebPDecoder::new(Cursor::new(read_all(source)?)).map_err(err)?;
+        let (w, h) = decoder.dimensions();
+        let icc = decoder.icc_profile().map_err(err)?;
+        let alpha = decoder.has_alpha();
+        let mut buf = vec![0u8; decoder.output_buffer_size().ok_or_else(|| err("the WebP image is too large"))?];
+        decoder.read_image(&mut buf).map_err(err)?;
+        let rgba = if alpha { buf } else { buf.chunks_exact(3).flat_map(|p| [p[0], p[1], p[2], 255]).collect() };
+        Ok(single_layer(Size { w, h }, rgba, alpha, icc, None))
+    }
+
+    fn save(&self, input: &SaveInput<'_>, sink: &mut dyn Write, options: &Args) -> Result<()> {
+        let (w, h, rgba) = flattened_rgba8(input)?;
+        if w > 16383 || h > 16383 {
+            return Err(err("WebP images are limited to 16383 pixels per side"));
+        }
+        let lossless = matches!(options.iter().find(|(k, _)| k.as_str() == "lossless"), Some((_, Value::Bool(true))));
+        let quality = number(options, "quality").unwrap_or(90.0).clamp(0.0, 100.0) as f32;
+        let alpha = rgba.chunks_exact(4).any(|p| p[3] != 255);
+        let rgb: Vec<u8>;
+        let encoder = if alpha {
+            webp::Encoder::from_rgba(&rgba, w, h)
+        } else {
+            rgb = rgba.chunks_exact(4).flat_map(|p| [p[0], p[1], p[2]]).collect();
+            webp::Encoder::from_rgb(&rgb, w, h)
+        };
+        let encoded = encoder.encode_simple(lossless, if lossless { 75.0 } else { quality }).map_err(|e| err(format!("WebP encoding failed: {e:?}")))?;
+        match input.info.icc_profile.as_ref() {
+            Some(icc) => sink.write_all(&with_icc(&encoded, icc, w, h, alpha))?,
+            None => sink.write_all(&encoded)?,
+        }
+        Ok(())
+    }
+}

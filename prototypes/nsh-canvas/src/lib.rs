@@ -4361,22 +4361,24 @@ fn hairline() -> impl IntoElement {
     view().h(px(1.0)).bg(rgb(BORDER()))
 }
 
-/// Exports the flattened image as PNG to a file picked in the system dialog.
-fn export_png() {
+/// Exports the flattened image (PNG, JPEG or WebP, by extension) to a file picked in the system dialog.
+fn export_image() {
     if workspace().is_empty() {
         return;
     }
     spawn_detached(async move {
         let name = format!("{}.png", model().doc_name);
         let picked = FileDialog::new()
-            .title("Export PNG")
+            .title("Export Image")
             .button_label("Export")
             .file_name(name)
             .filter(FileFilter::new("PNG image", ["png"]))
+            .filter(FileFilter::new("JPEG image", ["jpg", "jpeg"]))
+            .filter(FileFilter::new("WebP image", ["webp"]))
             .save_file()
             .await;
         let note = match picked {
-            Ok(Some(path)) => match session().export_png(path.clone()) {
+            Ok(Some(path)) => match session().export(path.clone()) {
                 Ok(()) => format!("Exported {}", path.display()),
                 Err(e) => format!("Export failed: {e}"),
             },
@@ -4506,7 +4508,7 @@ fn open_files() {
         let picked = FileDialog::new()
             .title("Open")
             .button_label("Open")
-            .filter(FileFilter::new("GIMP image or PNG", ["xcf", "png"]))
+            .filter(FileFilter::new("Images", ["xcf", "png", "jpg", "jpeg", "webp"]))
             .open_files()
             .await;
         let note = match picked {
@@ -4537,7 +4539,7 @@ fn open_as_layers() {
         let picked = FileDialog::new()
             .title("Open as Layers")
             .button_label("Open")
-            .filter(FileFilter::new("GIMP image or PNG", ["xcf", "png"]))
+            .filter(FileFilter::new("Images", ["xcf", "png", "jpg", "jpeg", "webp"]))
             .open_files()
             .await;
         match picked {
@@ -6430,7 +6432,7 @@ fn menu_bar() -> impl IntoElement {
                 entry("Open…", open_files),
             ]
             .into_iter()
-            .chain(needs_doc(vec![entry("Open as layers…", open_as_layers), Entry::Sep, entry("Save", save_xcf), entry("Save As…", save_xcf_as), entry("Export PNG…", export_png), Entry::Sep, entry("Close view", || close_tab(global::<Tabs>().get().1)), entry("Close all", close_all_tabs)]))
+            .chain(needs_doc(vec![entry("Open as layers…", open_as_layers), Entry::Sep, entry("Save", save_xcf), entry("Save As…", save_xcf_as), entry("Export As…", export_image), Entry::Sep, entry("Close view", || close_tab(global::<Tabs>().get().1)), entry("Close all", close_all_tabs)]))
             .chain([Entry::Sep, entry("Quit", request_close)])
             .collect(),
         ))
@@ -6750,9 +6752,9 @@ fn menu_bar() -> impl IntoElement {
                 .h(px(FIELD_H))
                 .bg(rgb(BTN_ON()))
                 .text_color(rgb(ON_ACCENT()))
-                .on_press(export_png)
+                .on_press(export_image)
                 .child(icon("export", 18.0))
-                .child(text(|| "Export PNG").text_color(rgb(ON_ACCENT()))),
+                .child(text(|| "Export").text_color(rgb(ON_ACCENT()))),
         )
 }
 

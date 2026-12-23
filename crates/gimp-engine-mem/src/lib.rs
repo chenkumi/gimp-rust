@@ -48,6 +48,7 @@ mod dynamics;
 mod ink;
 mod mode;
 mod png_format;
+mod raster_formats;
 mod xcf;
 mod polygon;
 mod preview;
@@ -274,7 +275,7 @@ impl MemEngine {
                 subs: Mutex::default(),
                 registry: procs::builtin_registry(),
                 brushes: brush::BrushLibrary::default(),
-                formats: vec![Arc::new(png_format::PngFormat), Arc::new(xcf::XcfFormat)],
+                formats: vec![Arc::new(png_format::PngFormat), Arc::new(raster_formats::JpegFormat), Arc::new(raster_formats::WebpFormat), Arc::new(xcf::XcfFormat)],
                 next_doc: AtomicU64::new(1),
                 next_tx: AtomicU64::new(1),
                 next_task: AtomicU64::new(1),
@@ -885,7 +886,14 @@ impl Inner {
                     }
                 };
                 let mut out = std::fs::File::create(&path)?;
-                let args = options.into_iter().collect();
+                let mut args: gimp_engine::extension::Args = options.into_iter().collect();
+                // 不支援透明的格式(JPEG)壓到背景色;呼叫端沒指定就用引擎目前的背景色。
+                let bg = *self.background.lock().unwrap();
+                for (name, v) in [("background-r", bg.r), ("background-g", bg.g), ("background-b", bg.b)] {
+                    if !args.iter().any(|(k, _)| k.as_str() == name) {
+                        args.extend([(name.into(), gimp_engine::Value::Float(v as f64))]);
+                    }
+                }
                 fmt.save(&SaveInput { info: &info, read_layer: &read_layer, read_mask: &read_mask, read_channel: &read_channel, extra: &[] }, &mut out, &args)?;
                 Ok(CommandOutcome { revision: info.revision, ..Default::default() })
             }
