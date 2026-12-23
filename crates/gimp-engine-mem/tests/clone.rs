@@ -196,3 +196,20 @@ fn a_pattern_source_tiles_around_its_centre() {
     // 來源點 (0, 0) 在圖樣的中心(x = 2):20 起是藍、18 起是紅,每 4 px 重複。
     assert_eq!([at(18), at(20), at(22)], [vec![255, 0, 0], vec![0, 0, 255], vec![255, 0, 0]]);
 }
+
+#[test]
+fn a_mirrored_copy_paints_the_same_source_mirrored() {
+    // 來源是白色色塊的右緣(x = 20 右側是黑):原筆照抄,垂直軸的複本取同一塊來源並左右鏡射。
+    let e = MemEngine::new();
+    let (doc, layer) = doc(&e, 0.0, 1.0);
+    let mut brush = brush(9.0);
+    brush.mirror.vertical = true;
+    brush.mirror.x = 50.0;
+    let source = CloneSource { layer, map: SourceMap::Offset(-20, 0), sample_merged: false, heal: false };
+    stroke(&e, doc, layer, brush, source, &[40.5]);
+    let row = |x| red(&e, doc, x);
+    assert_eq!((row(37), row(42)), (row(17), row(22)), "the stroke itself copies");
+    // 複本中心在 x = 59.5:它的右側對應原筆的左側。
+    assert_eq!((row(62), row(57)), (row(17), row(22)), "the copy is mirrored");
+    assert_ne!(row(17), row(22));
+}

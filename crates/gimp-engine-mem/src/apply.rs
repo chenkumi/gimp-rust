@@ -1441,7 +1441,6 @@ fn apply_inner(work: &mut Work, cmd: Command, env: &Env<'_>) -> Result<CommandOu
                 None if source.sample_merged => crate::clone::Pixels::Merged(crate::flatten(&work.state)),
                 None => crate::clone::Pixels::Layer(Box::new(work.layer(source.layer, env.doc)?.clone())),
             };
-            brush.mirror = Default::default();
             brush.erase = false;
             brush.incremental = matches!(source.map, gimp_engine::command::SourceMap::Fixed(..));
             apply_inner(work, Command::StrokeBegin { doc: env.doc, layer, brush }, env)?;
@@ -2145,7 +2144,10 @@ fn stroke_segment(work: &mut Work, samples: &[StrokeSample], doc: DocId, again: 
                         }
                     };
                     let tiles = &mut stroke.tiles;
-                    let clone = stroke.clone.as_deref().map(|s| (s, s.delta((cx as f32 + off.x as f32, cy as f32 + off.y as f32))));
+                    // 仿製的來源:複本跟著鏡射(`disable-transformation` 時只搬位置)。
+                    let flip = (!m.disable_transform && (slot == 2 || slot == 3), !m.disable_transform && (slot == 1 || slot == 3));
+                    let doc_at = |x: f64, y: f64| (x as f32 + off.x as f32, y as f32 + off.y as f32);
+                    let clone = stroke.clone.as_deref().map(|s| (s, s.map(doc_at(cx, cy), doc_at(dx, dy), flip)));
                     let done = stroke.retouch.as_mut().map(|r| retouch_stamp(layer, tiles, cx as f32, cy as f32, &mut cache.1, &stroke.brush, sel.as_deref(), rgbaf_perceptual, merged_state.as_ref(), r));
                     if let Some(m) = merged_state.as_mut() {
                         if let Some(l) = m.layer_mut(stroke.layer) {
@@ -2154,7 +2156,7 @@ fn stroke_segment(work: &mut Work, samples: &[StrokeSample], doc: DocId, again: 
                     }
                     dirty = union(dirty, match clone {
                         _ if done.is_some() => done.flatten(),
-                        Some((s, delta)) if s.spec.heal => heal_stamp(layer, cx as f32, cy as f32, &mut cache.1, &stroke.brush, sel.as_deref(), light, s, delta),
+                        Some((s, map)) if s.spec.heal => heal_stamp(layer, cx as f32, cy as f32, &mut cache.1, &stroke.brush, sel.as_deref(), light, s, map),
                         _ => stamp(layer, tiles, cx as f32, cy as f32, &mut cache.1, &stroke.brush, rgba, rgba16, rgbaf, sel.as_deref(), light, clone, stroke.flow, stroke.anti),
                     });
                     stroke.stamps[slot] = Some(cache);
@@ -2193,7 +2195,7 @@ fn heal_stamp(
     sel: Option<&Selection>,
     light: Light,
     sampler: &crate::clone::Sampler,
-    delta: (i32, i32),
+    map: crate::clone::Map,
 ) -> Option<Rect> {
     let off = layer.offset;
     let origin = |m: &BrushMask| (cx.floor() as i32 - (m.w >> 1) as i32, cy.floor() as i32 - (m.h >> 1) as i32);
@@ -2211,7 +2213,7 @@ fn heal_stamp(
     };
     let opacity = brush.opacity.clamp(0.0, 1.0);
     let cover = |x: i32, y: i32| soft[(y - sy) as usize * sw + (x - sx) as usize] * opacity * sel.map_or(255, |s| s.get(x + off.x, y + off.y)) as f32 / 255.0;
-    crate::clone::heal_dab(layer, sampler, area, delta, inside, cover, light).then_some(area)
+    crate::clone::heal_dab(layer, sampler, area, map, inside, cover, light).then_some(area)
 }
 
 /// 塗抹 / 模糊 / 加深之類的一個印章(圖層座標),見 `retouch.rs`。
@@ -2261,7 +2263,7 @@ fn stamp(
     rgbaf: [f32; 4],
     sel: Option<&Selection>,
     light: Light,
-    clone: Option<(&crate::clone::Sampler, (i32, i32))>,
+    clone: Option<(&crate::clone::Sampler, crate::clone::Map)>,
     flow: f32,
     anti: bool,
 ) -> Option<Rect> {
@@ -2309,7 +2311,7 @@ fn stamp(
                 }
                 // 仿製:超出來源的像素不畫,也不累積覆蓋率。來源的 Alpha 乘進覆蓋率。
                 let cloned = match clone {
-                    Some((s, d)) => match s.get(x + off.x + d.0, y + off.y + d.1, bpp, light) {
+                    Some((s, map)) => match s.get_mapped(map, x + off.x, y + off.y, bpp, light) {
                         Some(px) => Some(px),
                         None => continue,
                     },

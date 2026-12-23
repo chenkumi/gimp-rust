@@ -31,18 +31,49 @@ pub(crate) enum Pixels {
     Image(Arc<PixelBuffer>, Point),
 }
 
+/// 一個印章的「目的地 → 來源」對應(文件座標):`src = sign × dst + offset`,兩軸各自。
+#[derive(Clone, Copy)]
+pub(crate) struct Map {
+    pub sign: (i32, i32),
+    pub offset: (i32, i32),
+}
+
+impl Map {
+    pub fn at(self, x: i32, y: i32) -> (i32, i32) {
+        (self.sign.0 * x + self.offset.0, self.sign.1 * y + self.offset.1)
+    }
+}
+
 pub(crate) struct Sampler {
     pub pixels: Pixels,
     pub spec: CloneSource,
 }
 
 impl Sampler {
-    /// 這個印章的「目的地 → 來源」偏移(文件座標);`dab` 是印章中心(文件座標)。
-    pub fn delta(&self, dab: (f32, f32)) -> (i32, i32) {
+    /// 對稱繪畫的複本(`gimp_source_core_motion`):每個複本取**原筆**印章蓋到的同一塊來源,依該軸鏡射
+    /// (`gimp_mirror_get_operation`)。`dab` / `origin` 是複本與原筆的印章中心(文件座標),`flip` 是要鏡射的軸。
+    pub fn map(&self, dab: (f32, f32), origin: (f32, f32), flip: (bool, bool)) -> Map {
+        let (dx, dy) = self.delta(origin);
+        let axis = |d: f32, o: f32, delta: i32, flip: bool| {
+            let (d, o) = (d.floor() as i32, o.floor() as i32);
+            if flip { (-1, o + delta + d) } else { (1, o + delta - d) }
+        };
+        let (x, y) = (axis(dab.0, origin.0, dx, flip.0), axis(dab.1, origin.1, dy, flip.1));
+        Map { sign: (x.0, y.0), offset: (x.1, y.1) }
+    }
+
+    /// 原筆印章的「目的地 → 來源」偏移(文件座標)。
+    fn delta(&self, dab: (f32, f32)) -> (i32, i32) {
         match self.spec.map {
             SourceMap::Offset(dx, dy) => (dx, dy),
             SourceMap::Fixed(x, y) => (x - dab.0.floor() as i32, y - dab.1.floor() as i32),
         }
+    }
+
+    /// 目的地 `(x, y)`(文件座標)經 `map` 取到的來源像素。
+    pub fn get_mapped(&self, map: Map, x: i32, y: i32, bpp: usize, light: Light) -> Option<[u8; 16]> {
+        let (x, y) = map.at(x, y);
+        self.get(x, y, bpp, light)
     }
 
     /// 文件座標 `(x, y)` 的來源像素,排成目標圖層的儲存格式(`bpp` 位元組,其餘為 0);超出來源回傳 `None`。
@@ -172,7 +203,7 @@ pub(crate) fn heal_dab(
     layer: &mut Layer,
     sampler: &Sampler,
     area: gimp_engine::Rect,
-    delta: (i32, i32),
+    map: Map,
     hard: impl Fn(i32, i32) -> bool,
     soft: impl Fn(i32, i32) -> f32,
     light: Light,
@@ -182,7 +213,7 @@ pub(crate) fn heal_dab(
     let mut dest = Vec::with_capacity(w * h);
     for y in area.y..area.y + h as i32 {
         for x in area.x..area.x + w as i32 {
-            let Some(s) = sampler.get(x + off.x + delta.0, y + off.y + delta.1, bpp, light) else { return false };
+            let Some(s) = sampler.get_mapped(map, x + off.x, y + off.y, bpp, light) else { return false };
             src.push(perceptual(&s[..bpp], raw));
             let mut here = [0; 16];
             read(layer, x, y, &mut here[..bpp]);
