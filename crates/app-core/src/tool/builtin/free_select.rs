@@ -81,7 +81,7 @@ fn constrained(from: P, to: P) -> P {
 }
 
 /// Even-odd point in polygon.
-fn inside(points: &[P], p: P) -> bool {
+pub(super) fn inside(points: &[P], p: P) -> bool {
     let mut odd = false;
     for i in 0..points.len() {
         let (a, b) = (points[i], points[(i + 1) % points.len()]);

@@ -5,6 +5,7 @@ pub mod clone_tool;
 pub mod color_picker;
 pub mod crop_tool;
 pub mod free_select;
+pub mod iscissors;
 pub mod gradient;
 pub mod flip_tool;
 pub mod magnify;
@@ -49,6 +50,7 @@ pub fn register_all_with(reg: &mut ToolRegistry, sources: &clone_tool::CloneSour
     reg.register(free_select::free_select_info(), Box::new(|| Box::new(free_select::FreeSelectTool::new()))).expect("unique id");
     reg.register(select::fuzzy_select_info(), Box::new(|| Box::new(select::FuzzySelectTool::new()))).expect("unique id");
     reg.register(select::by_color_select_info(), Box::new(|| Box::new(select::FuzzySelectTool::by_color()))).expect("unique id");
+    reg.register(iscissors::iscissors_info(), Box::new(|| Box::new(iscissors::IscissorsTool::new()))).expect("unique id");
     reg.register(path_tool::path_info(), Box::new(|| Box::new(path_tool::PathTool::new()))).expect("unique id");
     reg.register(shape_tool::shape_info(), Box::new(|| Box::new(shape_tool::ShapeTool::new()))).expect("unique id");
     reg.register(color_picker::color_picker_info(), Box::new(|| Box::new(color_picker::ColorPickerTool::new()))).expect("unique id");

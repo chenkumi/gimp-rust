@@ -20,7 +20,7 @@ use std::time::{Duration, Instant};
 
 use app_core::tool::action::clamp_pan;
 use app_core::tool::builtin::magnify::MAGNIFY;
-use app_core::tool::builtin::{align_tool, bucket_fill, clone_tool, color_picker, crop_tool, flip_tool, free_select, gradient, magnify, measure_tool, move_tool, paint, path_tool, quad_tool, shape_tool, retouch_tool, select, text_tool, transform_tool, warp_tool};
+use app_core::tool::builtin::{align_tool, bucket_fill, clone_tool, color_picker, crop_tool, flip_tool, free_select, iscissors, gradient, magnify, measure_tool, move_tool, paint, path_tool, quad_tool, shape_tool, retouch_tool, select, text_tool, transform_tool, warp_tool};
 use app_core::tool::{ToolId, ViewAction};
 use app_core::{Intent, LayerRow, Model, Scenario, Session, StabilizerKind, Tab, Viewport, Workspace, image_size_from_env};
 use icons::icon;
@@ -798,7 +798,7 @@ struct Recent([usize; GROUPS.len()]);
 /// Toolbox groups: one button each, showing the tool used last; the property bar's first slot switches within a group.
 const GROUPS: [&[&str]; 20] = [
     // Fixed shapes (rectangle, ellipse; later polygon and the like), then the region selects (wand, by colour; later others).
-    &[select::RECT_SELECT, select::ELLIPSE_SELECT, free_select::FREE_SELECT],
+    &[select::RECT_SELECT, select::ELLIPSE_SELECT, free_select::FREE_SELECT, iscissors::ISCISSORS],
     &[select::FUZZY_SELECT, select::BY_COLOR_SELECT],
     &[move_tool::MOVE, align_tool::ALIGN],
     &[transform_tool::ROTATE],
@@ -826,6 +826,7 @@ fn tool_icon(id: &str) -> &'static str {
         select::RECT_SELECT => "select-rect",
         select::ELLIPSE_SELECT => "select-ellipse",
         free_select::FREE_SELECT => "select-free",
+        iscissors::ISCISSORS => "select-scissors",
         select::FUZZY_SELECT => "select-fuzzy",
         select::BY_COLOR_SELECT => "select-color",
         transform_tool::ROTATE => "rotate",

@@ -8,6 +8,7 @@ fn body(name: &str) -> &'static str {
         "crop" => r#"<path d="M7 3v14h14M3 7h14v14"/>"#,
         "move" => r#"<path d="M12 3v18M3 12h18M12 3l-3 3M12 3l3 3M12 21l-3-3M12 21l3-3M3 12l3-3M3 12l3 3M21 12l-3-3M21 12l-3 3"/>"#,
         "select-rect" => r#"<rect x="4" y="5" width="16" height="14" stroke-dasharray="3 2.5"/>"#,
+        "select-scissors" => r#"<circle cx="6" cy="17" r="2.5"/><circle cx="12" cy="19" r="2.5"/><path d="M7.5 15 L18 4 M12 16.5 L12 4"/>"#,
         "select-free" => r#"<path d="M5 17 L8 6 L14 10 L19 5 L18 18 Z" stroke-dasharray="3 2.5"/>"#,
         "select-ellipse" => r#"<ellipse cx="12" cy="12" rx="8" ry="6.5" stroke-dasharray="3 2.5"/>"#,
         "select-fuzzy" => r#"<path d="M4 20l9-9M15 3v3M15 12v3M10 8h3M17 8h3M11.5 4.5l1.5 1.5M18.5 4.5L17 6"/>"#,

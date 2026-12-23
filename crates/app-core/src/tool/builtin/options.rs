@@ -505,6 +505,13 @@ pub fn free_select_options() -> Vec<ToolOptionSpec> {
     shape_select_options(false).into_iter().filter(|o| o.group != "Rectangle").collect()
 }
 
+/// Intelligent Scissors: the selection options plus "Interactive boundary" (`gimpiscissorsoptions.c`, default off).
+pub fn iscissors_options() -> Vec<ToolOptionSpec> {
+    let mut v = free_select_options();
+    v.push(spec("interactive", "Interactive boundary", ParamType::Bool, Value::Bool(false), None, OptionWidget::Checkbox, "Scissors"));
+    v
+}
+
 /// Fuzzy select (magic wand): the region options plus connectivity.
 pub fn fuzzy_select_options() -> Vec<ToolOptionSpec> {
     let mut v = region_options();

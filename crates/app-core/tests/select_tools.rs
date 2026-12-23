@@ -444,3 +444,34 @@ fn the_released_rectangle_can_be_resized_and_moved() {
     settle(&s);
     assert_eq!(s.model().selection_bounds, None, "the adjustments replaced the first step");
 }
+
+mod scissors_tests {
+    use super::*;
+    use app_core::tool::builtin::iscissors::ISCISSORS;
+    use app_core::tool::{Key, KeyEvent};
+
+    fn key(s: &app_core::Session, key: Key) -> bool {
+        s.tool_key(&KeyEvent { key, mods: Mods::default(), pressed: true })
+    }
+
+    /// Clicks on a blank image (every path costs the same): three points, two Enters.
+    #[test]
+    fn clicks_place_points_enter_closes_the_curve_and_a_second_enter_selects() {
+        let s = session();
+        use_tool(&s, ISCISSORS);
+        for (n, p) in [(50.0, 50.0), (150.0, 50.0), (150.0, 130.0)].into_iter().enumerate() {
+            s.pointer_down(&at(p.0, p.1, n as u64 * 2000, SHIFT), Button::Primary);
+            s.pointer_up(&at(p.0, p.1, n as u64 * 2000 + 30, SHIFT), Button::Primary);
+        }
+        assert!(key(&s, Key::Enter));
+        settle(&s);
+        assert_eq!(s.model().selection_bounds, None, "the first Enter only closes the curve");
+        assert!(key(&s, Key::Enter));
+        settle(&s);
+        wait_for_handover(&s);
+        let b = s.model().selection_bounds.expect("selection");
+        assert!((45..=55).contains(&b.x) && (140..=160).contains(&(b.x + b.w as i32)), "{b:?}");
+        assert!((45..=55).contains(&b.y) && (120..=140).contains(&(b.y + b.h as i32)), "{b:?}");
+        assert_eq!(s.model().undo_label.as_deref(), Some("Scissors Select"));
+    }
+}
