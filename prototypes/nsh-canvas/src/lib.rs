@@ -6820,6 +6820,7 @@ fn filters_entries() -> Vec<Entry> {
             vec![
                 generic_filter("gimp:kaleidoscope", &[]),
                 generic_filter("gimp:lens-distortion", &[]),
+                generic_filter("gimp:wind", &[("style", &["Wind", "Blast"]), ("direction", &["Left", "Right", "Top", "Bottom"]), ("edge", &["Both", "Leading", "Trailing"])]),
                 generic_filter("gimp:shift", &[("direction", &["Horizontal", "Vertical"])]),
                 generic_filter("gegl:video-degradation", &[("pattern", &["Staggered", "Large staggered", "Striped", "Wide striped", "Long staggered", "3x3", "Large 3x3", "Hex", "Dots"])]),
                 color_filter("Emboss", "emboss", "gimp:emboss", &[

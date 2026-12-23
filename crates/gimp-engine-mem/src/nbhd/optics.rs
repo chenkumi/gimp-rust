@@ -1,9 +1,12 @@
-//! Kaleidoscope、Lens Distortion、Selective Gaussian Blur。
+//! Kaleidoscope、Lens Distortion、Selective Gaussian Blur、Wind。
 //!
 //! 移植自 GEGL:`operations/common/mirrors.c`(GIMP 的 *Distorts / Kaleidoscope*)、
-//! `common-gpl3+/lens-distortion.c`、`common-gpl3+/gaussian-blur-selective.c`(GPL-3.0-or-later)。
+//! `common-gpl3+/lens-distortion.c`、`common-gpl3+/gaussian-blur-selective.c`、`common-gpl3+/wind.c`
+//!(GPL-3.0-or-later)。
 //! 未對齊:Kaleidoscope 沒有 Expand 與「不裁到輸入大小」(圖層大小不變);Lens Distortion 沒有背景色(超出的部分透明);
 //! Selective Gaussian 沒有第二張輸入圖(以自己當比較依據,同 GIMP 沒指定 aux 時)。
+
+use std::sync::OnceLock;
 
 use gimp_engine::extension::Args;
 use gimp_engine::Rect;
@@ -11,6 +14,7 @@ use gimp_engine::Rect;
 use super::more::{sample, Sampler};
 use super::{arg, bool_param, float_param, info, int_param, pixelwise, premultiply, unpremultiply, Abyss, NbhdProc, TileFn, Win};
 use crate::colorprocs::Space;
+use crate::gegl_random::GeglRandom;
 
 /// `calc_undistorted_coords`:點折回第一個扇形。
 fn fold(wx: f64, wy: f64, angle1: f64, angle2: f64, segments: f64, center: (f64, f64), offset: (f64, f64)) -> (f64, f64) {
@@ -157,6 +161,131 @@ fn selective_gaussian(args: &Args) -> TileFn {
     })
 }
 
+/// `threshold_exceeded`;`edge`:0 兩邊、1 前緣、2 後緣。
+fn exceeds(a: [f32; 4], b: [f32; 4], edge: u8, threshold: u32) -> bool {
+    let sum: f32 = (0..4)
+        .map(|c| {
+            let d = b[c] - a[c];
+            match edge {
+                0 => d.abs(),
+                1 => -d,
+                _ => d,
+            }
+        })
+        .sum();
+    (sum / 4.0) as f64 > threshold as f64 / 200.0
+}
+
+/// `render_wind_row`:`row` 已依風向排好;`at(j)` 是第 j 個像素取亂數用的座標。
+/// GEGL 在出血迴圈裡的 `int_range(0, 1) != 0` 恆為假,所以不會提早中斷。
+fn wind_row(row: &mut [[f32; 4]], rand: &GeglRandom, x: i32, y: i32, edge: u8, threshold: u32, strength: u32) {
+    let len = row.len();
+    if len <= 3 {
+        return;
+    }
+    let end = len - 3;
+    for j in 0..end {
+        if !exceeds(row[j], row[j + 3], edge, threshold) {
+            continue;
+        }
+        let x = x + j as i32;
+        let start = j + 3;
+        let (mut blend, target) = (row[j], row[start]);
+        let longest = if rand.int(x, y, 0) % 3 != 0 { strength } else { 4 * strength };
+        let length = 1 + (longest as f32 * rand.float(x, y, 1)) as usize;
+        let mut amount: [f32; 4] = std::array::from_fn(|c| target[c] - blend[c]);
+        let mut denominator = 2.0 / (length * length + length) as f64;
+        let mut n = length;
+        for i in start..(start + length).min(end) {
+            for c in 0..4 {
+                blend[c] = (blend[c] as f64 + amount[c] as f64 * n as f64 * denominator).clamp(0.0, 1.0) as f32;
+                row[i][c] = (blend[c] * 2.0 + row[i][c]) / 3.0;
+            }
+            if exceeds(row[i], row[i + 3], 0, threshold) {
+                amount = std::array::from_fn(|c| row[i + 3][c] - blend[c]);
+                denominator = 2.0 / (n * n + n) as f64;
+            }
+            n -= 1;
+        }
+    }
+}
+
+/// `render_blast_row`;回傳是否要跳過下面幾列。
+fn blast_row(row: &mut [[f32; 4]], rand: &GeglRandom, mut x: i32, y: i32, edge: u8, threshold: u32, strength: u32) -> bool {
+    let mut skip = false;
+    let end = row.len().saturating_sub(1);
+    let mut j = 0;
+    while j < end {
+        if exceeds(row[j], row[j + 1], edge, threshold) {
+            let weight = rand.int(x, y, 0) % 10;
+            let factor = if weight > 5 { 2 } else if weight > 3 { 3 } else { 4 };
+            let value = rand.int(x, y, 1) % factor;
+            // `case 3 … case 0` 逐層往下累加。
+            let length = strength as usize * (value as usize + 1);
+            let stop = (j + length).min(end);
+            let from = row[j];
+            row[j..stop].fill(from);
+            j = stop.max(j + 1) - 1;
+            skip |= rand.int(x, y, 2) % 10 > 7;
+        }
+        x += 1;
+        j += 1;
+    }
+    skip
+}
+
+fn wind(args: &Args) -> TileFn {
+    let blast = arg(args, "style", 0.0) as i64 == 1;
+    let direction = arg(args, "direction", 0.0) as i64;
+    let edge = arg(args, "edge", 1.0) as u8;
+    let threshold = arg(args, "threshold", 10.0) as u32;
+    let strength = arg(args, "strength", 10.0).max(1.0) as u32;
+    let rand = GeglRandom::new(arg(args, "seed", 0.0) as u32);
+    let vertical = direction >= 2;
+    let reverse = direction == 0 || direction == 2;
+    // 一列的結果與整列(以及被跳過的列)有關,整層算一次後各分塊取用。
+    let done: OnceLock<Vec<[f32; 4]>> = OnceLock::new();
+    Box::new(move |win: &Win, out: Rect| {
+        let all = done.get_or_init(|| {
+            let (w, h) = (win.layer.w as usize, win.layer.h as usize);
+            let (rows, len) = if vertical { (w, h) } else { (h, w) };
+            let index = |row: usize, i: usize| if vertical { i * w + row } else { row * w + i };
+            let mut all: Vec<[f32; 4]> = (0..h).flat_map(|y| (0..w).map(move |x| (x, y))).map(|(x, y)| win.raw(win.layer.x + x as i32, win.layer.y + y as i32)).collect();
+            let mut y = 0;
+            while y < rows {
+                let mut row: Vec<[f32; 4]> = (0..len).map(|i| all[index(y, i)]).collect();
+                if reverse {
+                    row.reverse();
+                }
+                // GEGL 傳給亂數的座標:橫向是(第幾個, 列),直向是(欄 + 第幾個, 欄)。
+                let x = if vertical { y as i32 } else { 0 };
+                let skip = if blast {
+                    blast_row(&mut row, &rand, x, y as i32, edge, threshold, strength)
+                } else {
+                    wind_row(&mut row, &rand, x, y as i32, edge, threshold, strength);
+                    false
+                };
+                if reverse {
+                    row.reverse();
+                }
+                for (i, p) in row.into_iter().enumerate() {
+                    all[index(y, i)] = p;
+                }
+                if skip {
+                    y += (rand.int(x, y as i32, 4) % 2 + 1) as usize;
+                }
+                y += 1;
+            }
+            all
+        });
+        let w = win.layer.w as i32;
+        (out.y..out.y + out.h as i32)
+            .flat_map(|y| (out.x..out.x + out.w as i32).map(move |x| ((y - win.layer.y) * w + x - win.layer.x) as usize))
+            .map(|i| all[i])
+            .collect()
+    })
+}
+
 fn whole(_: &Args) -> u32 {
     1 << 20
 }
@@ -203,6 +332,23 @@ pub(super) fn procs() -> Vec<NbhdProc> {
             build: lens_distortion,
         },
         NbhdProc {
+            info: info(
+                "gimp:wind",
+                &["Distorts", "Wind"],
+                vec![
+                    int_param("style", "Style", 0, (0.0, 1.0)),
+                    int_param("direction", "Direction", 0, (0.0, 3.0)),
+                    int_param("edge", "Edge affected", 1, (0.0, 2.0)),
+                    int_param("threshold", "Threshold", 10, (0.0, 50.0)),
+                    int_param("strength", "Strength", 10, (1.0, 100.0)),
+                    int_param("seed", "Random seed", 0, (0.0, 4_294_967_295.0)),
+                ],
+            ),
+            margin: whole,
+            space: |_| Space::Linear,
+            build: wind,
+        },
+        NbhdProc {
             info: info("gimp:gaussian-blur-selective", &["Blur", "Selective Gaussian Blur"], vec![float_param("blur-radius", "Blur radius", 5.0, (1.0, 100.0)), float_param("max-delta", "Max. delta", 0.2, (0.0, 1.0))]),
             margin: |a| arg(a, "blur-radius", 5.0).max(1.0) as u32,
             space: |_| Space::NonLinear,
@@ -227,6 +373,18 @@ mod tests {
         let args = Args::from([("max-delta".to_string(), gimp_engine::Value::Float(0.0))]);
         let blurred = selective_gaussian(&args)(&win, rect);
         assert!(blurred.iter().zip(&data).all(|(a, b)| (0..4).all(|c| (a[c] - b[c]).abs() < 1e-6)));
+    }
+
+    #[test]
+    fn wind_bleeds_away_from_a_leading_edge_only() {
+        // 左邊亮、右邊暗:前緣(`p1 − p2 > 0`),風向右時亮色往右拖。
+        let px = |x: usize| if x < 8 { [1.0, 1.0, 1.0, 1.0] } else { [0.0, 0.0, 0.0, 1.0] };
+        let mut row: Vec<[f32; 4]> = (0..32).map(px).collect();
+        wind_row(&mut row, &GeglRandom::new(0), 0, 0, 1, 10, 10);
+        assert!((0..8).all(|x| row[x] == px(x)) && row[8][0] > 0.0, "{:?}", &row[8..12]);
+        let mut row: Vec<[f32; 4]> = (0..32).map(px).collect();
+        wind_row(&mut row, &GeglRandom::new(0), 0, 0, 2, 10, 10);
+        assert!((0..32).all(|x| row[x] == px(x)), "a trailing edge is not there");
     }
 
     #[test]

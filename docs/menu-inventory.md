@@ -14,7 +14,7 @@
 | Colors | Histogram 對話框(面板已有) | |
 | Filters / Blur | Focus、Lens、Variable Blur | GEGL 移植 |
 | Filters / Enhance | Deinterlace | GEGL 移植 |
-| Filters / Distorts | Apply Lens、Engrave、Mosaic、Newsprint、Value Propagate(只有 Dilate / Erode)、Wind | GEGL 移植 |
+| Filters / Distorts | Apply Lens、Engrave、Mosaic、Newsprint、Value Propagate(只有 Dilate / Erode) | GEGL 移植 |
 | Filters / Edge-Detect | Neon | GEGL 移植 |
 | Filters / Generic | Convolution Matrix、Distance Map、Normal Map、GEGL Graph | |
 | Filters / Artistic | Apply Canvas、Cartoon、Cubism、Glass Tile、Oilify、SLIC、Waterpixels | GEGL 移植 |
