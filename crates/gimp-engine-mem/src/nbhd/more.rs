@@ -289,7 +289,7 @@ fn noise_cie_lch(args: &Args) -> TileFn {
 
 // ───────────────────────── 高斯模糊的共用部分 ─────────────────────────
 
-fn gauss_kernel(sigma: f64) -> Vec<f32> {
+pub(super) fn gauss_kernel(sigma: f64) -> Vec<f32> {
     let radius = (sigma * 4.0).ceil() as i32;
     if radius == 0 {
         return vec![1.0];
@@ -300,7 +300,7 @@ fn gauss_kernel(sigma: f64) -> Vec<f32> {
 }
 
 /// 對 `out` 矩形做可分離高斯,來源由 `get` 給(已預乘);回傳預乘結果,列優先。
-fn blur_plane(get: &dyn Fn(i32, i32) -> [f32; 4], out: Rect, kx: &[f32], ky: &[f32]) -> Vec<[f32; 4]> {
+pub(super) fn blur_plane(get: &dyn Fn(i32, i32) -> [f32; 4], out: Rect, kx: &[f32], ky: &[f32]) -> Vec<[f32; 4]> {
     let (rx, ry) = ((kx.len() / 2) as i32, (ky.len() / 2) as i32);
     let (w, h) = (out.w as usize, out.h as usize + 2 * ry as usize);
     let mut tmp = vec![[0.0f32; 4]; w * h];

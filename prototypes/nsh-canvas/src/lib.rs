@@ -5945,8 +5945,11 @@ fn generic_filter(name: &str, choices: &[(&str, &[&str])]) -> Entry {
             extras.push(Extra { key, default, widget });
         } else if p.ty == ParamType::Color {
             // The same four choices as the other colour options (`Session::menu_color`); the default is black or white.
-            let default = match p.default {
-                Some(Value::Color(c)) if c.r > 0.5 => 1.0,
+            // GEGL's "color-primary" / "color-secondary" roles start as the foreground and background colours.
+            let default = match (p.name.as_str(), &p.default) {
+                ("color1" | "fg-color", _) => 2.0,
+                ("color2" | "bg-color", _) => 3.0,
+                (_, Some(Value::Color(c))) if c.r > 0.5 => 1.0,
                 _ => 0.0,
             };
             let choices = [("Black", 0.0), ("White", 1.0), ("Foreground", 2.0), ("Background", 3.0)];
@@ -6482,7 +6485,14 @@ fn filters_entries() -> Vec<Entry> {
             ]),
             ],
         ),
-        Entry::Sub("Render".to_owned(), vec![generic_filter("gimp:checkerboard", &[])]),
+        Entry::Sub("Render".to_owned(), vec![
+            generic_filter("gimp:checkerboard", &[]),
+            generic_filter("gimp:bayer-matrix", &[("rotation", &["0°", "90°", "180°", "270°"])]),
+            generic_filter("gimp:sinus", &[("blend-mode", &["Linear", "Bilinear", "Sinusoidal"])]),
+            generic_filter("gimp:maze", &[]),
+        ]),
+        Entry::Sub("Artistic".to_owned(), vec![generic_filter("gimp:softglow", &[]), generic_filter("gimp:photocopy", &[])]),
+        Entry::Sub("Map".to_owned(), vec![color_action("Tile Seamless", "gimp:tile-seamless")]),
         Entry::Sub("Web".to_owned(), vec![generic_filter("gimp:semi-flatten", &[])]),
         Entry::Sub(
             "Edge-Detect".to_owned(),
@@ -6492,6 +6502,8 @@ fn filters_entries() -> Vec<Entry> {
                     color_choice("edge", "border-behavior", "Border behavior", 1.0, &border),
                 ]),
                 color_action("Laplace", "gimp:edge-laplace"),
+                generic_filter("gimp:difference-of-gaussians", &[]),
+                generic_filter("gimp:image-gradient", &[("output-mode", &["Magnitude", "Direction"])]),
                 color_filter("Sobel", "sobel", "gimp:edge-sobel", &[], vec![
                     color_toggle("sobel", "horizontal", "Horizontal", true),
                     color_toggle("sobel", "vertical", "Vertical", true),

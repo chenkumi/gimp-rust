@@ -62,3 +62,34 @@ fn flat_images_are_unchanged_by_shift_antialias_and_snn() {
         assert_eq!(apply(&e, ids, name, args)[..4], [255, 0, 0, 255], "{name}");
     }
 }
+
+#[test]
+fn render_and_edge_filters_follow_their_sources() {
+    let e = MemEngine::new();
+    let ids = doc(&e, RED);
+    // Bayer 2×2: (value + 0.5) / 4 for the matrix {{0, 2}, {3, 1}}.
+    let data = apply(&e, ids, "gimp:bayer-matrix", vec![]);
+    assert_eq!([data[0], data[4], data[32], data[36]], [32, 159, 223, 96]);
+    // A flat image has no gradient and no difference of Gaussians.
+    let flat = doc(&e, RED);
+    assert_eq!(apply(&e, flat, "gimp:image-gradient", vec![])[..4], [0, 0, 0, 255]);
+    let flat = doc(&e, RED);
+    assert_eq!(apply(&e, flat, "gimp:difference-of-gaussians", vec![])[..4], [0, 0, 0, 255]);
+    let flat = doc(&e, RED);
+    assert_eq!(apply(&e, flat, "gimp:tile-seamless", vec![])[..4], [255, 0, 0, 255]);
+}
+
+#[test]
+fn a_maze_is_carved_from_the_inner_cell_and_the_others_run() {
+    let e = MemEngine::new();
+    let ids = doc(&e, RED);
+    // 8×8 with 1-pixel cells: 7×7 maze, border cells stay walls (background), (1, 1) is a passage (foreground).
+    let black = Rgba { r: 0.0, g: 0.0, b: 0.0, a: 1.0 };
+    let data = apply(&e, ids, "gimp:maze", vec![("x", Value::Int(1)), ("y", Value::Int(1)), ("fg-color", Value::Color(black)), ("bg-color", Value::Color(RED))]);
+    assert_eq!(data[..4], [255, 0, 0, 255]);
+    assert_eq!(data[(8 + 1) * 4..][..4], [0, 0, 0, 255]);
+    for name in ["gimp:sinus", "gimp:softglow", "gimp:photocopy"] {
+        let ids = doc(&e, RED);
+        assert_eq!(apply(&e, ids, name, vec![]).len(), 8 * 8 * 4, "{name}");
+    }
+}

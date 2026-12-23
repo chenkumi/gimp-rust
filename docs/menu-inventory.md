@@ -20,8 +20,8 @@
 | Filters / Enhance | Deinterlace | GEGL 移植 |
 | Filters / Distorts | Apply Lens、Engrave、Lens Distortion、Kaleidoscope、Mosaic、Newsprint、Value Propagate(只有 Dilate / Erode)、Wind | GEGL 移植 |
 | Filters / Light and Shadow | Bloom、Supernova、Lens Flare | GEGL 移植 |
-| Filters / Edge-Detect | Difference of Gaussians、Neon、Image Gradient | GEGL 移植 |
+| Filters / Edge-Detect | Neon | GEGL 移植 |
 | Filters / Generic | Convolution Matrix、Distance Map、Normal Map、GEGL Graph | |
-| Filters / Artistic | Apply Canvas、Cartoon、Cubism、Glass Tile、Oilify、Photocopy、SLIC、Softglow、Waterpixels | GEGL 移植 |
-| Filters / Map | Bump Map、Displace、Fractal Trace、Illusion、Little Planet、Panorama、Recursive Transform、Paper Tile、Tile Seamless | GEGL 移植 |
-| Filters / Render | 雜訊(Cell、Perlin、Plasma、Simplex、Solid)、圖案(Bayer、Diffraction、Sinusoid、Maze、Sinus、Spiral) | GEGL 移植 |
+| Filters / Artistic | Apply Canvas、Cartoon、Cubism、Glass Tile、Oilify、SLIC、Waterpixels | GEGL 移植 |
+| Filters / Map | Bump Map、Displace、Fractal Trace、Illusion、Little Planet、Panorama、Recursive Transform、Paper Tile | GEGL 移植 |
+| Filters / Render | 雜訊(Cell、Perlin、Plasma、Simplex、Solid)、圖案(Diffraction、Sinusoid、Spiral) | GEGL 移植 |

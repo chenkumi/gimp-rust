@@ -94,6 +94,14 @@ const SAME: &[(&str, &str, &[(&str, Kind)])] = &[
     ("gimp:antialias", "gegl:antialias", &[]),
     ("gimp:snn-mean", "gegl:snn-mean", &[("radius", I), ("pairs", I)]),
     ("gimp:semi-flatten", "gimp:semi-flatten", &[]),
+    ("gimp:difference-of-gaussians", "gegl:difference-of-gaussians", &[("radius1", F), ("radius2", F)]),
+    ("gimp:image-gradient", "gegl:image-gradient", &[("output-mode", E)]),
+    ("gimp:tile-seamless", "gegl:tile-seamless", &[]),
+    ("gimp:bayer-matrix", "gegl:bayer-matrix", &[("subdivisions", I), ("x-scale", I), ("y-scale", I), ("rotation", E), ("reflect", B), ("amplitude", F), ("offset", F), ("exponent", F), ("x-offset", I), ("y-offset", I)]),
+    ("gimp:sinus", "gegl:sinus", &[("x-scale", F), ("y-scale", F), ("complexity", F), ("seed", U), ("tiling", B), ("perturbation", B), ("blend-mode", E), ("blend-power", F)]),
+    ("gimp:maze", "gegl:maze", &[("x", I), ("y", I), ("tileable", B), ("seed", U)]),
+    ("gimp:softglow", "gegl:softglow", &[("glow-radius", F), ("brightness", F), ("sharpness", F)]),
+    ("gimp:photocopy", "gegl:photocopy", &[("mask-radius", F), ("sharpness", F), ("black", F), ("white", F)]),
 ];
 
 /// 我們的分量編號(R、G、B、A、HSV 三個、HSL 三個、Y'CbCr 三個)對到 `GeglComponentExtract`;HSL 色相就是 HSV 色相。
@@ -163,7 +171,7 @@ pub fn to_gimp(name: &str, args: &[(String, Value)]) -> (String, &'static str, V
                 Some((k.to_owned(), prop))
             })
             .collect();
-        for key in ["color", "color1", "color2"] {
+        for key in ["color", "color1", "color2", "fg-color", "bg-color"] {
             if let Some(c) = color_of(args, key) {
                 props.push((key.into(), Prop::Color(c)));
             }
@@ -398,7 +406,7 @@ pub fn from_gimp(op: &str, props: &[(String, Prop)]) -> (String, Args) {
     let mut args = Args::new();
     for (k, prop) in props {
         // 只留我們有的參數。
-        if same.is_some_and(|(.., table)| !k.starts_with("color") && !table.iter().any(|(n, _)| n == k)) {
+        if same.is_some_and(|(.., table)| !k.starts_with("color") && !k.ends_with("-color") && !table.iter().any(|(n, _)| n == k)) {
             continue;
         }
         let value = match prop {
