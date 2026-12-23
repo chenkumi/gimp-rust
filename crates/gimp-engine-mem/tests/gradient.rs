@@ -131,3 +131,39 @@ fn the_selection_and_opacity_limit_the_gradient() {
     let plain = ((4.5f64 / 10.0) * 255.0).round() as i32;
     assert!(r[4] as i32 > plain && r[4] < 255, "{r:?}");
 }
+
+#[test]
+fn shapeburst_follows_the_distance_to_the_edge_of_the_selection() {
+    let e = MemEngine::new();
+    let (d, l) = doc(&e, 20);
+    let shape = SelectionShape::Rect(Rect::new(0, 0, 20, 4));
+    e.execute(Command::Select { doc: d, op: SelectionOp::Replace, shape }).unwrap();
+    let o = GradientOptions { shape: GradientShape::ShapeburstAngular, ..Default::default() };
+    // 起點終點不影響形狀(只決定取樣表的長度)。
+    run(&e, d, l, (0.0, 0.0), (20.0, 0.0), o, 1.0);
+    let (px, _) = e.read_layer(d, l, Rect::new(0, 0, 20, 4)).unwrap();
+    let red = |x: usize, y: usize| px.data[(y * 20 + x) * 4];
+    // 邊緣距離 1、中間兩列距離 2(最大):angular 的因子是 1 − 正規化距離,中間是起點色。
+    assert_eq!(red(10, 1), 0);
+    assert!((i32::from(red(10, 0)) - 128).abs() <= 3, "{}", red(10, 0));
+    assert_eq!(red(10, 0), red(10, 3));
+    assert_eq!(red(0, 1), red(19, 2));
+}
+
+#[test]
+fn dithering_varies_a_flat_step_and_supersampling_smooths_a_hard_edge() {
+    let e = MemEngine::new();
+    let (d, l) = doc(&e, 64);
+    let o = GradientOptions { dither: true, ..Default::default() };
+    run(&e, d, l, (0.0, 0.0), (6400.0, 0.0), o, 1.0);
+    let r = row(&e, d, l, 64);
+    assert!(r.windows(2).any(|w| w[1] < w[0]), "noise breaks the steps: {r:?}");
+    assert!(r.iter().all(|&v| v <= 4), "but stays within half a level: {r:?}");
+
+    // 鋸齒重複的接縫落在像素中間:超取樣後那個像素是兩端的平均。
+    let o = GradientOptions { repeat: GradientRepeat::Sawtooth, supersample: Some((3, 0.2)), ..Default::default() };
+    let (d, l) = doc(&e, 64);
+    run(&e, d, l, (0.0, 0.0), (10.5, 0.0), o, 1.0);
+    let r = row(&e, d, l, 64);
+    assert!((64..192).contains(&r[10]), "{r:?}");
+}

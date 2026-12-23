@@ -7,8 +7,10 @@
 //! The gradient stays editable after the drag, as in GIMP 3: a live preview, a handle on each end that can be dragged,
 //! Enter (or leaving the tool) makes it one undo step, Escape drops it; changing an option updates the preview.
 //!
-//! Not aligned: no stops or colours editable on the canvas; Shapeburst shapes, dithering and adaptive supersampling are
-//! not available.
+//! Dithering (default on), adaptive supersampling (off; depth 3, threshold 0.2) and the three Shapeburst shapes are
+//! the engine's.
+//!
+//! Not aligned: no stops or colours editable on the canvas; no Shapeburst distance metric choice (Euclidean).
 
 use gimp_engine::command::{GradientOptions, GradientRepeat, GradientShape};
 use gimp_engine::{Command, Value};
@@ -142,6 +144,9 @@ pub fn options_of(env: &ToolEnv) -> GradientOptions {
         ("conical-asymmetric", GradientShape::ConicalAsymmetric),
         ("spiral-clockwise", GradientShape::SpiralClockwise),
         ("spiral-anticlockwise", GradientShape::SpiralAnticlockwise),
+        ("shapeburst-angular", GradientShape::ShapeburstAngular),
+        ("shapeburst-spherical", GradientShape::ShapeburstSpherical),
+        ("shapeburst-dimpled", GradientShape::ShapeburstDimpled),
     ]
     .into_iter()
     .find(|(n, _)| is("shape", n))
@@ -150,7 +155,17 @@ pub fn options_of(env: &ToolEnv) -> GradientOptions {
         .into_iter()
         .find(|(n, _)| is("repeat", n))
         .map_or(GradientRepeat::None, |(_, r)| r);
-    GradientOptions { shape, repeat, reverse: env.options.bool("reverse").unwrap_or(false), offset: env.options.float("offset").unwrap_or(0.0) }
+    let supersample = env.options.bool("supersample").unwrap_or(false).then(|| {
+        (env.options.float("supersample-depth").unwrap_or(3.0).round() as u8, env.options.float("supersample-threshold").unwrap_or(0.2))
+    });
+    GradientOptions {
+        shape,
+        repeat,
+        reverse: env.options.bool("reverse").unwrap_or(false),
+        offset: env.options.float("offset").unwrap_or(0.0),
+        dither: env.options.bool("dither").unwrap_or(true),
+        supersample,
+    }
 }
 
 impl Tool for GradientTool {

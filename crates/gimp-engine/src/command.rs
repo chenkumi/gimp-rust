@@ -311,6 +311,10 @@ pub enum GradientShape {
     ConicalAsymmetric,
     SpiralClockwise,
     SpiralAnticlockwise,
+    /// 依到形狀邊緣的距離(選取範圍;沒有選取時是圖層的不透明部分),不看起點終點。
+    ShapeburstAngular,
+    ShapeburstSpherical,
+    ShapeburstDimpled,
 }
 
 /// 超出 0..1 時的重複方式(`GimpRepeatMode`)。
@@ -330,6 +334,10 @@ pub struct GradientOptions {
     pub repeat: GradientRepeat,
     pub reverse: bool,
     pub offset: f64,
+    /// 加入少量雜訊減少色帶(工具的預設是開)。
+    pub dither: bool,
+    /// 自適應超取樣:`(最大深度 1..=9, 門檻 0..4)`;GIMP 的預設值是 (3, 0.2),預設不啟用。
+    pub supersample: Option<(u8, f64)>,
 }
 
 /// 合併圖層的範圍(GIMP `GimpMergeType`;整平另有 `FlattenImage`)。

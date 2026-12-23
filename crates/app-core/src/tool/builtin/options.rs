@@ -111,6 +111,9 @@ pub fn gradient_options() -> Vec<ToolOptionSpec> {
         ("conical-asymmetric", "Conical (asym)"),
         ("spiral-clockwise", "Spiral (cw)"),
         ("spiral-anticlockwise", "Spiral (ccw)"),
+        ("shapeburst-angular", "Shaped (angular)"),
+        ("shapeburst-spherical", "Shaped (spherical)"),
+        ("shapeburst-dimpled", "Shaped (dimpled)"),
     ];
     let repeats = [("none", "None"), ("sawtooth", "Sawtooth wave"), ("triangular", "Triangular wave"), ("truncate", "Truncate")];
     vec![
@@ -119,6 +122,10 @@ pub fn gradient_options() -> Vec<ToolOptionSpec> {
         spec("repeat", "Repeat", ParamType::String, text("none"), None, choice(&repeats), "Gradient"),
         spec("reverse", "Reverse", ParamType::Bool, Value::Bool(false), None, OptionWidget::Checkbox, "Gradient"),
         spec("offset", "Offset", ParamType::Float, Value::Float(0.0), Some((0.0, 100.0)), OptionWidget::Slider, "Gradient"),
+        spec("dither", "Dithering", ParamType::Bool, Value::Bool(true), None, OptionWidget::Checkbox, "Gradient"),
+        spec("supersample", "Adaptive supersampling", ParamType::Bool, Value::Bool(false), None, OptionWidget::Checkbox, "Gradient"),
+        shown_when(spec("supersample-depth", "Max depth", ParamType::Float, Value::Float(3.0), Some((1.0, 9.0)), OptionWidget::Slider, "Gradient"), [("supersample", vec![Value::Bool(true)])]),
+        shown_when(spec("supersample-threshold", "Threshold", ParamType::Float, Value::Float(0.2), Some((0.0, 4.0)), OptionWidget::Slider, "Gradient"), [("supersample", vec![Value::Bool(true)])]),
         spec("opacity", "Opacity", ParamType::Float, Value::Float(100.0), Some((0.0, 100.0)), OptionWidget::Slider, "Gradient"),
     ]
 }
