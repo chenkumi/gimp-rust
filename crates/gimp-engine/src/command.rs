@@ -774,6 +774,12 @@ pub enum Command {
     Paste { doc: DocId, floating: bool, in_place: bool },
     /// Edit > Paste as New Image:剪貼簿變成新文件(`created_docs`)。
     PasteAsNewImage,
+    /// Select > Copy and Float:同 `FloatSelection`,但原圖層不剪掉(`gimp_selection_float` 的 `cut_image` = FALSE)。
+    CopyFloatSelection { doc: DocId, layer: LayerId },
+    /// Layer > New from Visible:目前看得到的結果做成一個新圖層(與影像同大),放在作用中圖層所在那一層的最上面。
+    NewLayerFromVisible { doc: DocId },
+    /// Layer > Crop to Content(`gimp_pickable_auto_shrink`):裁掉圖層四周全透明或同一底色的部分。
+    CropLayerToContent { doc: DocId, layer: LayerId },
     /// 浮動選取疊回它附著的圖層並移除(GIMP 的「錨定圖層」)。
     AnchorFloating { doc: DocId },
     /// 丟掉浮動選取,附著的圖層與選取還原成浮動之前;附著的圖層在浮動之後被改過時失敗。

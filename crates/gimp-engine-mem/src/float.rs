@@ -74,6 +74,7 @@ pub fn float_selection(
     new_id: LayerId,
     selection: Option<&Arc<Selection>>,
     light: Light,
+    cut_image: bool,
 ) -> Result<Rect> {
     let selection_arc = selection.cloned();
     let selection = selection.map(|s| &**s);
@@ -138,6 +139,7 @@ pub fn float_selection(
 
     // 原處剪掉遮罩的部分(alpha × (1 − 遮罩))。
     let cut: Vec<(TileCoord, Option<TileData>)> = Layer::coords_in(area)
+        .filter(|_| cut_image)
         .collect::<Vec<_>>()
         .par_iter()
         .filter_map(|&c| {

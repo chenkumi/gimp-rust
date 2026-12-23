@@ -6624,6 +6624,7 @@ fn menu_bar() -> impl IntoElement {
                 Entry::Sub("Distort".into(), distort_entries()),
                 Entry::Sep,
                 intent_entry("Float", Intent::FloatSelection),
+                intent_entry("Copy and Float", Intent::CopyFloatSelection),
                 intent_entry("Anchor floating selection", Intent::AnchorFloating),
                 intent_entry("Cancel floating selection", Intent::CancelFloating),
                 intent_entry("Floating selection to layer", Intent::FloatingToLayer),
@@ -6725,6 +6726,7 @@ fn menu_bar() -> impl IntoElement {
             title("Layer"),
             needs_doc(vec![
                 intent_entry("New layer", Intent::AddLayer),
+                intent_entry("New from visible", Intent::NewFromVisible),
                 intent_entry("New layer group", Intent::AddLayerGroup),
                 entry("Duplicate layer", || {
                     if let Some(l) = active_layer() {
@@ -6813,9 +6815,15 @@ fn menu_bar() -> impl IntoElement {
                         intent_entry("Lower layer", Intent::LowerLayer),
                         intent_entry("Layer to top", Intent::LayerToTop),
                         intent_entry("Layer to bottom", Intent::LayerToBottom),
+                        Entry::Sep,
+                        intent_entry("Select previous layer", Intent::SelectAdjacentLayer(app_core::LayerStep::Previous)),
+                        intent_entry("Select next layer", Intent::SelectAdjacentLayer(app_core::LayerStep::Next)),
+                        intent_entry("Select top layer", Intent::SelectAdjacentLayer(app_core::LayerStep::Top)),
+                        intent_entry("Select bottom layer", Intent::SelectAdjacentLayer(app_core::LayerStep::Bottom)),
                     ],
                 ),
                 intent_entry("Layer to image size", Intent::LayersToImageSize),
+                intent_entry("Crop to content", Intent::CropLayerToContent),
                 Entry::Sub("Scale layer".into(), layer_scale_entries()),
                 Entry::Sub(
                     "Layer boundary size".into(),

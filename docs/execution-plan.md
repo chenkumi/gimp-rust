@@ -88,7 +88,7 @@
 
 | 序 | 項目 | 內容 | 驗證 | 狀態 |
 |---|---|---|---|---|
-| 1 | 圖層與選取選單 | New from Visible、選取上 / 下 / 頂 / 底圖層、Offset、Crop Layers to Content、Copy and Float | 引擎或 app-core 測試 | |
+| 1 | 圖層與選取選單 | New from Visible、選取上 / 下 / 頂 / 底圖層、Offset、Crop Layers to Content、Copy and Float | 引擎或 app-core 測試 | 完成(Offset 原本就有) |
 | 2 | 檔案、編輯、檢視選單 | Save a Copy、Revert、Overwrite、Copy Visible、貼上為浮動選取、縮放比例清單、Center Image | app-core 與無視窗測試 | |
 | 3 | 濾鏡重複套用 | Repeat Last、Re-Show Last、Reset all Filters | app-core 與無視窗測試 | |
 | 4 | 影像功能 | Crop to Content、Canvas Size 的圖層範圍與填色、Image Properties、Configure Grid | 引擎與無視窗測試 | |

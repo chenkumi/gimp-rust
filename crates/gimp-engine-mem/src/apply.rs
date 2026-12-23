@@ -333,7 +333,9 @@ pub fn label_of(cmd: &Command) -> String {
         Command::ApplyLayerMask { .. } => "Apply Layer Mask",
         Command::SetMaskState { .. } => "Layer Mask Options",
         Command::FillMask { .. } => "Fill Layer Mask",
-        Command::FloatSelection { .. } => "Float Selection",
+        Command::FloatSelection { .. } | Command::CopyFloatSelection { .. } => "Float Selection",
+        Command::NewLayerFromVisible { .. } => "New from Visible",
+        Command::CropLayerToContent { .. } => "Crop Layer to Content",
         Command::Paste { floating: true, .. } => "Paste",
         Command::Paste { .. } => "Paste as New Layer",
         Command::AnchorFloating { .. } => "Anchor Floating Selection",
@@ -430,6 +432,9 @@ fn supports_16_bit(cmd: &Command) -> bool {
         | Command::Crop { .. }
         | Command::ResizeCanvas { .. }
         | Command::FloatSelection { .. }
+        | Command::CopyFloatSelection { .. }
+        | Command::NewLayerFromVisible { .. }
+        | Command::CropLayerToContent { .. }
         | Command::AnchorFloating { .. }
         | Command::CancelFloating { .. }
         | Command::FloatingToLayer { .. }
@@ -530,6 +535,9 @@ fn supports_float(cmd: &Command) -> bool {
             | Command::Crop { .. }
             | Command::ResizeCanvas { .. }
             | Command::FloatSelection { .. }
+        | Command::CopyFloatSelection { .. }
+        | Command::NewLayerFromVisible { .. }
+        | Command::CropLayerToContent { .. }
             | Command::AnchorFloating { .. }
             | Command::CancelFloating { .. }
             | Command::FloatingToLayer { .. }
@@ -569,6 +577,9 @@ fn may_leave_transparency(cmd: &Command) -> bool {
             | Command::RenameChannel { .. }
             | Command::DuplicateChannel { .. }
             | Command::FloatSelection { .. }
+        | Command::CopyFloatSelection { .. }
+        | Command::NewLayerFromVisible { .. }
+        | Command::CropLayerToContent { .. }
             | Command::AnchorFloating { .. }
             | Command::CancelFloating { .. }
             | Command::FloatingToLayer { .. }
@@ -1275,8 +1286,25 @@ fn apply_inner(work: &mut Work, cmd: Command, env: &Env<'_>) -> Result<CommandOu
             let rect = Rect::new(offset.x.saturating_neg(), offset.y.saturating_neg(), size.w, size.h);
             crate::crop::crop_image(work, env.doc, rect, false)?;
         }
+        Command::NewLayerFromVisible { .. } => {
+            anchor_floating(work, env)?;
+            crate::merge::new_from_visible(work, &mut out)?;
+        }
+        Command::CropLayerToContent { layer, .. } => {
+            let l = work.layer(layer, env.doc)?;
+            let r = crate::merge::content_rect(l).ok_or_else(|| EngineError::NotAllowed("cannot crop: the layer has no content or is already cropped to it".into()))?;
+            let size = gimp_engine::Size { w: r.w, h: r.h };
+            // `ResizeLayer` 的 offset 是舊內容在新圖層裡的位置。
+            let offset = gimp_engine::Point { x: -r.x, y: -r.y };
+            let resize = Command::ResizeLayer { doc: env.doc, layer, size, offset, fill: None };
+            return apply_inner(work, resize, env);
+        }
+        Command::CopyFloatSelection { layer, .. } => {
+            let id = float_selection(work, env, layer, false)?;
+            out.created_layers.push(id);
+        }
         Command::FloatSelection { layer, .. } => {
-            let id = float_selection(work, env, layer)?;
+            let id = float_selection(work, env, layer, true)?;
             out.created_layers.push(id);
         }
         Command::AnchorFloating { .. } => {
@@ -1803,11 +1831,11 @@ fn apply_inner(work: &mut Work, cmd: Command, env: &Env<'_>) -> Result<CommandOu
 }
 
 /// 把 `layer` 上的選取剪成浮動選取並清除選取;回傳浮動圖層。
-fn float_selection(work: &mut Work, env: &Env<'_>, layer: LayerId) -> Result<LayerId> {
+fn float_selection(work: &mut Work, env: &Env<'_>, layer: LayerId, cut_image: bool) -> Result<LayerId> {
     let id = work.new_layer_id();
     let selection = work.state.selection.clone();
     let light = work.state.light();
-    let rect = crate::float::float_selection(&mut work.state, env.doc, layer, id, selection.as_ref(), light)?;
+    let rect = crate::float::float_selection(&mut work.state, env.doc, layer, id, selection.as_ref(), light, cut_image)?;
     if work.state.selection.take().is_some() {
         work.selection_changed = true;
     }
@@ -1825,7 +1853,7 @@ fn float_if_selected(work: &mut Work, env: &Env<'_>, layer: LayerId, out: &mut C
     if !l.visible {
         return Err(EngineError::NotAllowed("layer is not visible".into()));
     }
-    let id = float_selection(work, env, layer)?;
+    let id = float_selection(work, env, layer, true)?;
     out.created_layers.push(id);
     Ok(id)
 }

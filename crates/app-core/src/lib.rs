@@ -376,6 +376,15 @@ pub enum OffsetEdge {
     Wrap,
 }
 
+/// Layer > Stack 的選取方向(`GimpActionSelectType` 的 previous / next / first / last)。
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum LayerStep {
+    Previous,
+    Next,
+    Top,
+    Bottom,
+}
+
 #[derive(Clone, Debug)]
 pub enum Intent {
     SelectLayer(LayerId),
@@ -466,6 +475,10 @@ pub enum Intent {
     ConvertProfile { profile: Option<Vec<u8>>, intent: gimp_engine::RenderingIntent, black_point_compensation: bool },
     /// Cut the selected pixels of the active layer into a floating selection.
     FloatSelection,
+    CopyFloatSelection,
+    NewFromVisible,
+    CropLayerToContent,
+    SelectAdjacentLayer(LayerStep),
     /// Merge the floating selection back into the layer it was cut from.
     AnchorFloating,
     /// Drop the floating selection and restore the layer and the selection from before it floated.
@@ -705,6 +718,10 @@ impl Intent {
             Intent::Cut => "cut",
             Intent::Paste { .. } => "paste",
             Intent::FloatSelection => "float-selection",
+            Intent::CopyFloatSelection => "copy-float-selection",
+            Intent::NewFromVisible => "new-from-visible",
+            Intent::CropLayerToContent => "crop-layer-to-content",
+            Intent::SelectAdjacentLayer(_) => "select-layer",
             Intent::AnchorFloating => "anchor-floating",
             Intent::CancelFloating => "cancel-floating",
             Intent::FloatingToLayer => "floating-to-layer",
@@ -2510,6 +2527,8 @@ impl Session {
             | Intent::OffsetLayer { .. }
             | Intent::ResizeLayer { .. }
             | Intent::LayersToImageSize
+            | Intent::CopyFloatSelection
+            | Intent::CropLayerToContent
             | Intent::ScaleLayer { .. }
             | Intent::AddLayerMask(_)
             | Intent::ApplyLayerMask
@@ -3051,6 +3070,30 @@ impl Session {
             Intent::FloatSelection => {
                 let Some(layer) = active else { return };
                 self.host().edit("Float Selection", Command::FloatSelection { doc, layer });
+            }
+            Intent::CopyFloatSelection => {
+                let Some(layer) = active else { return };
+                self.host().edit("Float Selection", Command::CopyFloatSelection { doc, layer });
+            }
+            Intent::NewFromVisible => self.host().edit("New from Visible", Command::NewLayerFromVisible { doc }),
+            Intent::CropLayerToContent => {
+                let Some(layer) = active else { return };
+                self.host().edit("Crop Layer to Content", Command::CropLayerToContent { doc, layer });
+            }
+            Intent::SelectAdjacentLayer(step) => {
+                // `action_select_object`: among the layers beside the active one (the list runs top to bottom).
+                let Some(current) = m.layers.iter().find(|l| l.active) else { return };
+                let siblings: Vec<LayerId> = m.layers.iter().filter(|l| l.parent == current.parent).map(|l| l.id).collect();
+                let Some(at) = siblings.iter().position(|&id| id == current.id) else { return };
+                let to = match step {
+                    LayerStep::Previous => at.saturating_sub(1),
+                    LayerStep::Next => (at + 1).min(siblings.len() - 1),
+                    LayerStep::Top => 0,
+                    LayerStep::Bottom => siblings.len() - 1,
+                };
+                if to != at {
+                    self.select_layers(siblings[to], vec![siblings[to]]);
+                }
             }
             Intent::AnchorFloating => self.host().edit("Anchor Floating Selection", Command::AnchorFloating { doc }),
             Intent::CancelFloating => self.host().edit("Cancel Floating Selection", Command::CancelFloating { doc }),

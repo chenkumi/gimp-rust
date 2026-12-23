@@ -28,7 +28,7 @@ pub fn copy(state: &State, doc: DocId, layer: LayerId) -> Result<State> {
         l.floating_of = None;
     }
     let id = LayerId(u64::MAX);
-    crate::float::float_selection(&mut tmp, doc, layer, id, state.selection.as_ref(), state.light())?;
+    crate::float::float_selection(&mut tmp, doc, layer, id, state.selection.as_ref(), state.light(), true)?;
     let at = tmp.index_of(id).expect("just floated");
     let mut l = tmp.layers.remove(at);
     l.floating_of = None;

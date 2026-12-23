@@ -187,6 +187,63 @@ pub fn merge_visible(work: &mut Work, merge: MergeType, discard_invisible: bool,
     work.mark_structure();
     Ok(())
 }
+/// Layer > New from Visible(`layers_new_from_visible_cmd_callback`):看得到的圖層合成到與影像同大的透明圖層。
+pub fn new_from_visible(work: &mut Work, out: &mut CommandOutcome) -> Result<()> {
+    check_supported(&work.state)?;
+    let proj = work.state.projected().into_owned();
+    let ids: Vec<LayerId> = proj.layers.iter().rev().filter(|l| l.parent.is_none() && l.visible).map(|l| l.id).collect();
+    let rect = Rect::new(0, 0, work.state.size.w, work.state.size.h);
+    let parent = work.state.active.and_then(|a| work.state.layer(a)).and_then(|l| l.parent);
+    let id = work.new_layer_id();
+    let mut layer = compose(&proj, &ids, rect, None, "Visible".into(), id);
+    layer.parent = parent;
+    let at = work.state.layers.iter().position(|l| l.parent == parent).unwrap_or(0);
+    work.state.layers.insert(at, layer);
+    work.state.active = Some(id);
+    out.created_layers.push(id);
+    work.mark_dirty(rect);
+    work.mark_structure();
+    Ok(())
+}
+
+/// `gimp_pickable_auto_shrink`:四角有兩個透明就裁透明邊,否則兩個相鄰角同色時裁那個顏色的邊。回傳圖層座標的內容範圍;
+/// `None` = 沒有內容、認不出底色或沒有可裁的。比較的是儲存值(GIMP 先轉成 8 位元)。
+pub fn content_rect(l: &Layer) -> Option<Rect> {
+    let (w, h, bpp) = (l.size.w as i32, l.size.h as i32, l.bpp);
+    let row = |y: i32| {
+        let mut out = vec![0u8; w as usize * bpp];
+        crate::flip::read_run(&l.tiles, 0, y, &mut out, bpp);
+        out
+    };
+    let alpha_bytes = if bpp == 16 { 4 } else if bpp == 8 { 2 } else { 1 };
+    let clear = |p: &[u8]| l.has_alpha && p[bpp - alpha_bytes..].iter().all(|&b| b == 0);
+    let (top, bottom) = (row(0), row(h - 1));
+    let px = |r: &[u8], x: i32| r[x as usize * bpp..(x + 1) as usize * bpp].to_vec();
+    let (tl, tr, bl, br) = (px(&top, 0), px(&top, w - 1), px(&bottom, 0), px(&bottom, w - 1));
+    let pairs = [(&tl, &tr), (&tl, &bl), (&tr, &br), (&bl, &br)];
+    let bg = if pairs.iter().any(|(a, b)| clear(a) && clear(b)) {
+        None
+    } else if tl == tr || tl == bl {
+        Some(tl)
+    } else if br == bl || br == tr {
+        Some(br)
+    } else {
+        return None;
+    };
+    let is_bg = |p: &[u8]| bg.as_ref().map_or_else(|| clear(p), |c| p == &c[..]);
+    let (mut x0, mut x1, mut y0, mut y1) = (w, 0, h, 0);
+    for y in 0..h {
+        let r = row(y);
+        for (x, p) in r.chunks_exact(bpp).enumerate() {
+            if !is_bg(p) {
+                (x0, x1) = (x0.min(x as i32), x1.max(x as i32 + 1));
+                (y0, y1) = (y0.min(y), y1.max(y + 1));
+            }
+        }
+    }
+    (x1 > x0 && (x0, y0, x1, y1) != (0, 0, w, h)).then(|| Rect::new(x0, y0, (x1 - x0) as u32, (y1 - y0) as u32))
+}
+
 /// (GIMP 用 `gimp_gegl_apply_flatten`,與圖層不透明度和混合模式無關)。
 pub fn remove_alpha(work: &mut Work, doc: DocId, layer: LayerId) -> Result<()> {
     check_supported(&work.state)?;
