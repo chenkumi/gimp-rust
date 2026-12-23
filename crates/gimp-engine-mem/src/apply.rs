@@ -564,6 +564,31 @@ pub fn apply(work: &mut Work, cmd: Command, env: &Env<'_>) -> Result<CommandOutc
     } else {
         work.edited = true;
     }
+    if crate::float::has_floating(&work.state) {
+        // `layers-actions.c`:浮動選取期間這些圖層操作是停用的。
+        if matches!(
+            cmd,
+            Command::DuplicateLayer { .. }
+                | Command::MoveLayer { .. }
+                | Command::MergeDown { .. }
+                | Command::MergeGroup { .. }
+                | Command::AddLayer { kind: LayerKind::Group, .. }
+                | Command::AddAlphaChannel { .. }
+                | Command::RemoveAlphaChannel { .. }
+                | Command::SetLayerMask { .. }
+                | Command::ApplyLayerMask { .. }
+                | Command::SetMaskState { .. }
+        ) {
+            return Err(EngineError::NotAllowed("anchor the floating selection first".into()));
+        }
+        // `layers_new_cmd_callback`:「新增圖層」把浮動選取變成一般圖層。
+        if let Command::AddLayer { doc, .. } = cmd {
+            let id = work.state.layers.iter().find(|l| l.floating_of.is_some()).expect("has a floating selection").id;
+            let mut out = apply_inner(work, Command::FloatingToLayer { doc }, env)?;
+            out.created_layers.push(id);
+            return Ok(out);
+        }
+    }
     let watch = may_leave_transparency(&cmd) && work.state.layers.iter().any(|l| !l.has_alpha);
     let before: Vec<(LayerId, u64)> = if watch { work.state.layers.iter().filter(|l| !l.has_alpha).map(|l| (l.id, l.generation)).collect() } else { Vec::new() };
     if let Some(id) = crate::group::pixel_target(&cmd) {

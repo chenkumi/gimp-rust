@@ -88,6 +88,10 @@ pub trait Engine: Send + Sync {
     /// 呼叫端應在 `SelectionChanged` 之後才重取,並快取到下一次變動。
     fn selection_outline(&self, doc: DocId) -> Result<SelectionOutline>;
 
+    /// 浮動選取的邊界(Alpha 過半的區域,文件座標,裁在畫布內);沒有浮動選取時 `loops` 為空。成本與浮動圖層的
+    /// 大小成正比,呼叫端不可在 UI 執行緒呼叫。
+    fn floating_outline(&self, doc: DocId) -> Result<SelectionOutline>;
+
     /// 魔術棒在 `at` 會選到的區域的輪廓(不含羽化),**不改變選取**;拖曳調門檻時的預覽用。
     /// `level` > 0 時每 2^level 個像素取一個樣(頂點仍是文件座標),供預覽顯示用:比 2^level 還細的線可能漏掉。
     /// 成本與取樣數成正比,呼叫端不可在 UI 執行緒呼叫。

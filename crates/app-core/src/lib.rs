@@ -856,6 +856,8 @@ struct Shared {
     metrics: Mutex<Metrics>,
     /// Outline of the selection, cached per `Model::selection_gen`.
     outline: Mutex<Option<(u64, Arc<gimp_engine::SelectionOutline>)>>,
+    /// Outline of the floating selection, cached per `Model::revision`, and the revision being computed.
+    floating: Mutex<(Option<(u64, Arc<gimp_engine::SelectionOutline>)>, Option<u64>)>,
     /// The outline of the region the active tool is previewing, with the request it was computed for.
     region: Mutex<Option<(tool::RegionRequest, Arc<gimp_engine::SelectionOutline>)>>,
     region_job: std::sync::atomic::AtomicBool,
@@ -1090,6 +1092,7 @@ impl Session {
             wakers: Mutex::new(Vec::new()),
             metrics: Mutex::new(Metrics::default()),
             outline: Mutex::new(None),
+            floating: Mutex::new((None, None)),
             outline_job: Mutex::new(None),
             histogram: Mutex::new(None),
             histogram_job: Mutex::new(None),
@@ -2001,6 +2004,39 @@ impl Session {
     fn outline_is_current(&self) -> bool {
         let want = self.0.model.lock().unwrap().selection_gen;
         self.0.outline.lock().unwrap().as_ref().is_some_and(|(g, _)| *g == want)
+    }
+
+    /// The floating selection's boundary, or `None` without one. Computed in the background like
+    /// [`Self::selection_outline_ready`]; the previous one is returned meanwhile.
+    pub fn floating_outline_ready(&self) -> Option<Arc<gimp_engine::SelectionOutline>> {
+        let s = &self.0;
+        let (want, floating) = {
+            let m = s.model.lock().unwrap();
+            (m.revision, m.layers.iter().any(|l| l.floating))
+        };
+        if !floating {
+            return None;
+        }
+        let mut cache = s.floating.lock().unwrap();
+        let current = cache.0.as_ref().map(|(_, o)| o.clone());
+        if cache.0.as_ref().is_some_and(|(r, _)| *r == want) || cache.1 == Some(want) {
+            return current;
+        }
+        cache.1 = Some(want);
+        let sh = self.0.clone();
+        std::thread::spawn(move || {
+            if let Ok(o) = sh.engine.floating_outline(sh.doc) {
+                let mut cache = sh.floating.lock().unwrap();
+                if cache.0.as_ref().is_none_or(|(r, _)| *r < want) {
+                    cache.0 = Some((want, Arc::new(o)));
+                }
+                drop(cache);
+                for f in sh.wakers.lock().unwrap().iter() {
+                    f();
+                }
+            }
+        });
+        current
     }
 
     /// Like [`Self::selection_outline`] but never computes on the calling thread (the renderer calls it every frame).

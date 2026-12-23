@@ -1706,6 +1706,15 @@ impl Engine for MemEngine {
         Ok(gimp_engine::SelectionOutline { revision, loops: sel.map(|s| s.outline()).unwrap_or_default() })
     }
 
+    fn floating_outline(&self, doc: DocId) -> Result<gimp_engine::SelectionOutline> {
+        let slot = self.inner.slot(doc)?;
+        let (state, revision) = {
+            let core = slot.core.lock().unwrap();
+            (core.state().clone(), core.revision)
+        };
+        Ok(gimp_engine::SelectionOutline { revision, loops: float::outline(&state) })
+    }
+
     fn wand_outline(&self, doc: DocId, layer: LayerId, at: Point, options: &WandOptions, level: u8) -> Result<gimp_engine::SelectionOutline> {
         let slot = self.inner.slot(doc)?;
         let (state, revision) = {

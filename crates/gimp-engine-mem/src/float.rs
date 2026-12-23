@@ -37,6 +37,34 @@ pub fn has_floating(state: &State) -> bool {
     state.layers.iter().any(|l| l.floating_of.is_some())
 }
 
+/// 浮動圖層 Alpha 過半(GIMP 的 `BOUNDARY_HALF_WAY`)的區域邊界,裁在畫布內。
+pub fn outline(state: &State) -> Vec<Vec<Point>> {
+    let Some(l) = state.layers.iter().find(|l| l.floating_of.is_some()) else { return Vec::new() };
+    let area = intersect(l.doc_rect(), Rect::new(0, 0, state.size.w, state.size.h));
+    let t = STORE_TILE as i32;
+    let mask = crate::selection::Selection::from_rows(state.size, area, |y, x0, row| {
+        let ly = y - l.offset.y;
+        for (i, v) in row.iter_mut().enumerate() {
+            let lx = x0 + i as i32 - l.offset.x;
+            let inside = lx >= 0 && ly >= 0 && lx < l.size.w as i32 && ly < l.size.h as i32;
+            let a = inside
+                .then(|| l.tiles.get(&TileCoord { tx: lx.div_euclid(t), ty: ly.div_euclid(t) }))
+                .flatten()
+                .map_or(0.0, |tile| {
+                    let at = (ly.rem_euclid(t) * t + lx.rem_euclid(t)) as usize * l.bpp;
+                    let p = &tile[at..at + l.bpp];
+                    match l.bpp {
+                        16 => f32::from_le_bytes([p[12], p[13], p[14], p[15]]),
+                        8 => u16::from_le_bytes([p[6], p[7]]) as f32 / 65535.0,
+                        _ => p[3] as f32 / 255.0,
+                    }
+                });
+            *v = if a > 0.5 { 255 } else { 0 };
+        }
+    });
+    mask.map(|m| m.outline()).unwrap_or_default()
+}
+
 /// 把 `layer` 上選取的像素剪成浮動圖層(放在它正上方並設為作用中);回傳改變的文件範圍。
 /// 沒有選取時整個圖層。呼叫端負責清除選取。
 pub fn float_selection(

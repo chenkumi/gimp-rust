@@ -578,6 +578,15 @@ impl GpuRenderer for CanvasRenderer {
                 push_dashes(&mut lines, &pts, phase, half, (vw, vh), MAX_LINE_VERTICES);
             }
         }
+        // The floating selection's own boundary.
+        if session.model().show_selection {
+            if let Some(outline) = session.floating_outline_ready() {
+                for l in &outline.loops {
+                    let pts: Vec<(f32, f32)> = l.iter().map(|p| to_px(p.x as f32, p.y as f32)).collect();
+                    push_dashes(&mut lines, &pts, phase, half, (vw, vh), MAX_LINE_VERTICES);
+                }
+            }
+        }
         // The region a wand drag would select.
         if let Some(outline) = session.region_preview() {
             for l in &outline.loops {
