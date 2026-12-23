@@ -117,7 +117,7 @@
 | 6 | 濾鏡:藝術、雜訊、對應 | Oilify、Cartoon、Cubism、Perlin / Plasma / Solid Noise、Bump Map、Displace | 同上 | 完成(畫面待目視) |
 | 7 | 透視仿製 | `gimpperspectiveclonetool.c` | 引擎與 app-core 測試 | 完成(畫面待目視;透視框只能拖四角) |
 | 8 | 無縫仿製 | `gimpseamlessclonetool.c` | 同上 | 完成(畫面待目視;網格改 8 px 方格內插) |
-| 9 | 前景選取、繪畫選取 | `gimpforegroundselecttool.c`、`gimppaintselecttool.c` | 同上 | |
+| 9 | 前景選取、繪畫選取 | `gimpforegroundselecttool.c`、`gimppaintselecttool.c` | 同上 | 前景選取完成(global matting,GIMP 預設的 Levin 未移植;畫面待目視)。繪畫選取不做:GIMP 的 Playground 實驗工具,依賴 GEGL workshop 與外部 maxflow |
 | 10 | N 點變形、籠形變形 | `gimpnpointdeformationtool.c`、`gimpcagetool.c` | 同上 | |
 | 11 | MyPaint 畫筆 | `gimpmybrushtool.c`;動工時先決定移植或綁定 libmypaint | 同上 | |
 | 12 | Indexed 模式、32 位元整數與 64 位元浮點 | 儲存、合成、轉換、XCF | 引擎測試、XCF 往返 | |
