@@ -33,6 +33,7 @@ fn body(name: &str) -> &'static str {
         "shape" => r#"<path d="M4 13h8v8H4zM16 3l5 9H11zM18 15a3 3 0 100 6 3 3 0 000-6z"/>"#,
         "unified" => r#"<path d="M5 5h14v14H5zM3 3h4v4H3zM17 3h4v4h-4zM3 17h4v4H3zM17 17h4v4h-4zM12 10v4M10 12h4"/>"#,
         "shear" => r#"<path d="M8 5h13l-5 14H3z"/>"#,
+        "transform-3d" => r#"<path d="M12 3l8 4.5v9L12 21l-8-4.5v-9z"/><path d="M4 7.5l8 4.5 8-4.5M12 12v9"/>"#,
         "perspective" => r#"<path d="M7 5h10l4 14H3z"/>"#,
         "handle" => r#"<path d="M6 8a2 2 0 100-4 2 2 0 000 4zM18 8a2 2 0 100-4 2 2 0 000 4zM12 20a2 2 0 100-4 2 2 0 000 4zM8 6h8M7 8l4 8M17 8l-4 8"/>"#,
         "ink" => r#"<path d="M12 3l6 8-6 10-6-10zM12 13v8M12 11h.01"/>"#,

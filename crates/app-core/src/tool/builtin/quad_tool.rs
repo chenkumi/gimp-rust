@@ -27,6 +27,7 @@ use gimp_engine::{Interpolation, Projective, Rect, Value};
 use gimp_engine::extension::{ParamSpec, ParamType};
 
 use super::options::transform_options;
+use super::transform3d::Three;
 use super::transform_frame::{self as frame, Frame, Shared};
 use crate::tool::{
     Action, ControlAction, ControlReason, CursorHint, HandleKind, Key, KeyEvent, Mods, OptionChoice, OptionScope, OptionWidget, Overlay,
@@ -37,6 +38,7 @@ pub const SHEAR: &str = "gimp:shear";
 pub const PERSPECTIVE: &str = "gimp:perspective";
 pub const UNIFIED: &str = "gimp:unified-transform";
 pub const HANDLE: &str = "gimp:handle-transform";
+pub const TRANSFORM_3D: &str = "gimp:transform-3d";
 
 /// How close (screen pixels) a press has to be to grab a handle.
 const REACH: f32 = 8.0;
@@ -65,6 +67,8 @@ pub enum Kind {
     Perspective,
     Unified,
     Handle,
+    /// 3D Transform(`transform3d.rs`)。
+    Depth,
 }
 
 pub fn info(kind: Kind) -> ToolInfo {
@@ -73,6 +77,7 @@ pub fn info(kind: Kind) -> ToolInfo {
         Kind::Perspective => (PERSPECTIVE, "Perspective", "perspective", 'p'),
         Kind::Unified => (UNIFIED, "Unified Transform", "unified", 't'),
         Kind::Handle => (HANDLE, "Handle Transform", "handle", 'l'),
+        Kind::Depth => (TRANSFORM_3D, "3D Transform", "transform-3d", 'w'),
     };
     let mut options: Vec<ToolOptionSpec> = transform_options(true).into_iter().filter(|o| o.param.name == "interpolation").collect();
     if kind == Kind::Handle {
@@ -150,6 +155,9 @@ struct State {
     /// Shear: horizontal or vertical once the drag has shown which.
     horizontal: Option<bool>,
     shear: f32,
+    /// 3D Transform: the corners it works on and its parameters.
+    start: [P; 4],
+    three: Option<Three>,
     /// Handle Transform: how many of the points are the user's handles (the others follow them).
     handles: usize,
 }
@@ -160,7 +168,7 @@ impl State {
         let (x0, y0) = (a.x as f32, a.y as f32);
         let (x1, y1) = (x0 + a.w as f32, y0 + a.h as f32);
         let corners = [(x0, y0), (x1, y0), (x0, y1), (x1, y1)];
-        State { base, from: corners, to: corners, pivot: None, horizontal: None, shear: 0.0, handles: 0 }
+        State { base, from: corners, to: corners, pivot: None, horizontal: None, shear: 0.0, start: corners, three: None, handles: 0 }
     }
 
     /// The state that carries on a frame shared by Move, Rotate and Scale (or left by another tool of this file).
@@ -172,7 +180,29 @@ impl State {
             let w = m[6] * x + m[7] * y + 1.0;
             ((m[0] * x + m[2] * y + m[4]) / w, (m[1] * x + m[3] * y + m[5]) / w)
         });
+        s.start = s.to;
         s
+    }
+
+    /// The middle and size of the box around the corners 3D Transform works on (GIMP's pivot and lens reference).
+    fn start_box(&self) -> (P, (f32, f32)) {
+        let (xs, ys) = (self.start.map(|p| p.0), self.start.map(|p| p.1));
+        let min = |v: [f32; 4]| v.into_iter().fold(f32::MAX, f32::min);
+        let max = |v: [f32; 4]| v.into_iter().fold(f32::MIN, f32::max);
+        (((min(xs) + max(xs)) / 2.0, (min(ys) + max(ys)) / 2.0), (max(xs) - min(xs), max(ys) - min(ys)))
+    }
+
+    fn three(&self) -> Three {
+        self.three.unwrap_or_else(|| Three::new(self.start_box().0))
+    }
+
+    /// Moves the corners to where `three` puts them; refused (unchanged) when one would be behind the camera.
+    fn set_three(&mut self, three: Three) {
+        let (pivot, size) = self.start_box();
+        let to = self.start.map(|p| three.project(p, pivot, size));
+        if to.iter().all(Option::is_some) {
+            (self.three, self.to) = (Some(three), to.map(|p| p.unwrap_or_default()));
+        }
     }
 
     /// The frame Move, Rotate and Scale carry on with: the box around the points, over the matrix that made them.
@@ -211,6 +241,11 @@ impl State {
         let mut handle = |at: P, kind: HandleKind| shapes.push((OverlayStyle::Handle, OverlayShape::Handle { at, kind }));
         match kind {
             Kind::Shear => {}
+            // The vanishing point.
+            Kind::Depth => {
+                let c = self.three().camera;
+                handle((c.0 as f32, c.1 as f32), HandleKind::Circle);
+            }
             Kind::Perspective => self.to.iter().for_each(|&p| handle(p, HandleKind::Square)),
             Kind::Unified => {
                 for spot in unified_spots(self, image_per_screen) {
@@ -461,6 +496,10 @@ enum Grab {
     Shear,
     Corner(usize),
     Unified(Part),
+    /// 3D Transform: the vanishing point, moving (inside the frame) or rotating (outside).
+    Camera,
+    Slide,
+    Turn,
     /// The handle, and whether it is only being relocated (*Move* mode).
     Handle(usize, bool),
 }
@@ -558,6 +597,16 @@ impl QuadTool {
         let from = s.clone();
         let grab = match kind {
             Kind::Shear => Some(Grab::Shear),
+            Kind::Depth => {
+                let c = s.three().camera;
+                Some(if far((c.0 as f32, c.1 as f32)) <= reach {
+                    Grab::Camera
+                } else if inside(s.to, e.pos) {
+                    Grab::Slide
+                } else {
+                    Grab::Turn
+                })
+            }
             Kind::Perspective => (0..4).min_by(|&a, &b| far(s.to[a]).total_cmp(&far(s.to[b]))).map(Grab::Corner),
             Kind::Unified => {
                 let on = unified_spots(s, e.image_per_screen).into_iter().filter(|&(_, at)| far(at) <= reach).min_by(|a, b| far(a.1).total_cmp(&far(b.1)));
@@ -627,6 +676,21 @@ impl QuadTool {
                 perspective(&drag.from, i, d, on("constrain-perspective") != e.mods.shift, on("frompivot-perspective") != e.mods.ctrl)
             }
             Grab::Unified(part) => unified(&drag.from, part, drag.start, e.pos, e.mods.ctrl || e.mods.shift),
+            Grab::Camera | Grab::Slide | Grab::Turn => {
+                let mut next = drag.from.clone();
+                let three = next.three();
+                let three = match drag.grab {
+                    Grab::Camera => Three { camera: (three.camera.0 + d.0 as f64, three.camera.1 + d.1 as f64), ..three },
+                    Grab::Slide => three.moved(drag.start, e.pos, e.mods.ctrl),
+                    _ => {
+                        let (pivot, _) = next.start_box();
+                        let shift = (three.offset[0] as f32, three.offset[1] as f32);
+                        three.rotated(drag.start, e.pos, add(pivot, shift), 1.0 / e.image_per_screen, e.mods.ctrl)
+                    }
+                };
+                next.set_three(three);
+                next
+            }
             Grab::Handle(i, relocate) => {
                 let mut next = drag.from.clone();
                 if relocate {
@@ -683,6 +747,19 @@ impl Tool for QuadTool {
     }
 
     fn fields(&self) -> Vec<ToolField> {
+        if let Some(s) = self.state.as_ref().filter(|_| self.kind == Kind::Depth) {
+            let t = s.three();
+            let field = |name, label, value, limit: f64| ToolField { name, label, value, min: -limit, max: limit };
+            return vec![
+                field("angle-x", "Angle X", t.angle[0].to_degrees(), 180.0),
+                field("angle-y", "Angle Y", t.angle[1].to_degrees(), 180.0),
+                field("angle-z", "Angle Z", t.angle[2].to_degrees(), 180.0),
+                field("offset-x", "Offset X", t.offset[0], 65536.0),
+                field("offset-y", "Offset Y", t.offset[1], 65536.0),
+                field("offset-z", "Offset Z", t.offset[2], 65536.0),
+                ToolField { name: "view", label: "Angle of view", value: t.view.to_degrees(), min: 0.0, max: 179.0 },
+            ];
+        }
         let Some(s) = self.state.as_ref().filter(|_| self.kind == Kind::Shear) else { return vec![] };
         let value = |horizontal: bool| if s.horizontal == Some(horizontal) { f64::from(s.shear) } else { 0.0 };
         let field = |name, label, value| ToolField { name, label, value, min: -65536.0, max: 65536.0 };
@@ -692,7 +769,22 @@ impl Tool for QuadTool {
     /// `shear_x_mag_changed` / `shear_y_mag_changed`: one direction at a time.
     fn set_field(&mut self, name: &str, value: f64, env: &ToolEnv) -> ToolOutput {
         let Some(s) = self.state.as_mut().filter(|s| frame::valid(&s.base, env)) else { return ToolOutput::none() };
-        set_shear(s, name == "shear-x", value as f32);
+        if self.kind == Kind::Depth {
+            let mut t = s.three();
+            match name {
+                "angle-x" => t.angle[0] = value.to_radians(),
+                "angle-y" => t.angle[1] = value.to_radians(),
+                "angle-z" => t.angle[2] = value.to_radians(),
+                "offset-x" => t.offset[0] = value,
+                "offset-y" => t.offset[1] = value,
+                "offset-z" => t.offset[2] = value,
+                "view" => t.view = value.clamp(0.0, 179.0).to_radians(),
+                _ => return ToolOutput::none(),
+            }
+            s.set_three(t);
+        } else {
+            set_shear(s, name == "shear-x", value as f32);
+        }
         s.base.interpolation = interpolation(env);
         let shown = s.clone();
         self.shown(&shown)
