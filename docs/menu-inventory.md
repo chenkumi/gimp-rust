@@ -6,8 +6,8 @@
 
 | 選單 | 缺 | 備註 |
 |---|---|---|
-| File | Open Location、Open as Link Layer、Create Template、Copy Image Location、Show in File Manager | |
-| Edit | 具名緩衝區(Cut / Copy / Paste Named)、Fill Selection Outline、Keyboard Shortcuts 重新綁定、Preferences(目前只有部分 Settings) | |
+| File | Open Location、Open as Link Layer、Copy Image Location | |
+| Edit | Keyboard Shortcuts 重新綁定、Preferences(目前只有部分 Settings) | |
 | View | Dot for Dot、Show All、Show Sample Points、Snap 到路徑 / 邊界 / 等距、Display Filters;自訂旋轉角度 | |
 | Image | 格線顏色、Print Size | |
 | Image | Indexed 模式、32 位元整數 / 64 位元浮點、任意角度旋轉 | |
@@ -24,3 +24,5 @@
 | Filters / Render | 雜訊(Cell、Perlin、Plasma、Simplex、Solid)、圖案(Diffraction、Sinusoid、Spiral) | GEGL 移植 |
 
 View 選單與 GIMP 的差異:視圖旋轉 / 翻轉時尺規不跟著轉,文字輸入框只移動位置、本身不旋轉;Padding Color 沒有顏色對話框,「Custom Color」改為取前景色;Fullscreen 只切換視窗模式,停靠面板維持原樣(GIMP 另有一組全螢幕顯示設定)。
+
+具名緩衝區只活在本次執行(同 GIMP),管理在「Paste Named…」對話框(GIMP 是 Buffers 停靠面板);Fill Selection Outline 直接用前景色,沒有填色對話框與圖樣;使用者範本只記尺寸、解析度、單位與像素型態,出現在 New Image 的「User」分類,尚無編輯 / 刪除範本的介面。

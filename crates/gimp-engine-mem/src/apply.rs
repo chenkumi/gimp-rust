@@ -337,7 +337,9 @@ pub fn label_of(cmd: &Command) -> String {
         Command::NewLayerFromVisible { .. } => "New from Visible",
         Command::CropLayerToContent { .. } => "Crop Layer to Content",
         Command::CropImageToContent { .. } => "Resize Image",
-        Command::Paste { floating: true, .. } | Command::PasteInto { .. } => "Paste",
+        Command::Paste { floating: true, .. } | Command::PasteInto { .. } | Command::PasteNamed { floating: true, .. } => "Paste",
+        Command::PasteNamed { .. } => "Paste as New Layer",
+        Command::FillSelectionOutline { .. } => "Fill Selection Outline",
         Command::Paste { .. } => "Paste as New Layer",
         Command::AnchorFloating { .. } => "Anchor Floating Selection",
         Command::FloatingToLayer { .. } => "Floating Selection to Layer",
@@ -393,6 +395,7 @@ fn supports_16_bit(cmd: &Command) -> bool {
         | Command::SetQuickMaskInverted { .. }
         | Command::Fill { .. }
         | Command::StrokeSelection { .. }
+        | Command::FillSelectionOutline { .. }
         | Command::EditPath { .. }
         | Command::SetActivePath { .. }
         | Command::SetPathVisible { .. }
@@ -488,6 +491,7 @@ fn supports_float(cmd: &Command) -> bool {
             | Command::SetQuickMaskInverted { .. }
             | Command::Fill { .. }
             | Command::StrokeSelection { .. }
+            | Command::FillSelectionOutline { .. }
             | Command::EditPath { .. }
             | Command::SetActivePath { .. }
             | Command::SetPathVisible { .. }
@@ -572,6 +576,7 @@ fn may_leave_transparency(cmd: &Command) -> bool {
             | Command::Call(_)
             | Command::Fill { .. }
             | Command::StrokeSelection { .. }
+            | Command::FillSelectionOutline { .. }
             | Command::FillPath { .. }
             | Command::DrawShape { .. }
             | Command::StrokePath { .. }
@@ -1369,6 +1374,19 @@ fn apply_inner(work: &mut Work, cmd: Command, env: &Env<'_>) -> Result<CommandOu
             if let Some(changed) = crate::gradient::gradient_fill(&mut work.state, layer, &gradient, start, end, &options, fg, bg, opacity, mode)? {
                 work.mark_dirty(changed);
             }
+        }
+        // `gimp_selection_fill`:填的是選取邊界圍住的區域(門檻一半,同 `gimp_channel_boundary`),填色期間選取暫停
+        // (`gimp_selection_suspend`),所以半透明的選取邊緣不影響結果。未對齊:只有單色,沒有圖樣與填色對話框。
+        Command::FillSelectionOutline { layer, color, doc } => {
+            let old = work.state.selection.clone();
+            let Some(outline) = old.as_deref().and_then(|s| s.sharpen()) else {
+                return Err(EngineError::NotAllowed("there is no selection to fill".into()));
+            };
+            work.state.selection = Some(std::sync::Arc::new(outline));
+            let fill = Command::BucketFill { doc, layer, at: None, color, opacity: 1.0, options: Default::default(), mode: Default::default() };
+            let filled = apply_command(work, fill, env);
+            work.state.selection = old;
+            filled?;
         }
         Command::Fill { layer, color, .. } => {
             let rect = {

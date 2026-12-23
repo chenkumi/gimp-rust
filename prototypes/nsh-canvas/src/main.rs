@@ -14,6 +14,7 @@ fn main() -> impl std::process::Termination {
         let dir = std::path::PathBuf::from(base).join("gimp-rust");
         app_core::resources::set_user_palette_dir(dir.join("palettes"));
         app_core::recent::set_recent_file(dir.join("recent"));
+        app_core::templates::set_templates_file(dir.join("templates"));
     }
     // Build the engine session up front so the window does not wait for it.
     nsh_canvas::session();

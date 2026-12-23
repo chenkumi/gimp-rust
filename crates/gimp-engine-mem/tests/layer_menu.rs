@@ -104,3 +104,27 @@ fn paste_into_stays_inside_the_selection_even_after_moving() {
     assert_eq!((px(3, 3), px(6, 3), px(0, 0)), (vec![0, 255, 0], vec![255, 0, 0], vec![255, 0, 0]));
     let _ = layer;
 }
+
+#[test]
+fn named_buffers_stay_apart_and_fill_outline_ignores_partial_selection() {
+    let e = MemEngine::new();
+    let (d, layer) = doc(&e, Some(RED));
+    select(&e, d); // x 2..6, y 3..5
+    e.execute(Command::CopyNamed { doc: d, layer: Some(layer), name: "swatch".into() }).unwrap();
+    e.execute(Command::CopyNamed { doc: d, layer: None, name: "swatch".into() }).unwrap();
+    assert_eq!(gimp_engine_mem::buffer_names(), ["swatch", "swatch #1"]);
+    gimp_engine_mem::delete_buffer("swatch #1");
+    let pasted = e.execute(Command::PasteNamed { doc: d, name: "swatch".into(), floating: false, in_place: true }).unwrap().created_layers[0];
+    let l = e.document(d).unwrap().layers.iter().find(|l| l.id == pasted).unwrap().clone();
+    assert_eq!((l.size, l.offset), (Size { w: 4, h: 2 }, Point { x: 2, y: 3 }));
+
+    let (d, layer) = doc(&e, Some(RED));
+    select(&e, d);
+    e.execute(Command::Select { doc: d, shape: SelectionShape::Feather { radius: 1.0 }, op: SelectionOp::Replace }).unwrap();
+    let blue = Rgba { r: 0.0, g: 0.0, b: 1.0, a: 1.0 };
+    e.execute(Command::FillSelectionOutline { doc: d, layer, color: blue }).unwrap();
+    let data = e.flatten(d).unwrap().data.to_vec();
+    assert!(data.chunks(4).all(|p| p == [255, 0, 0, 255] || p == [0, 0, 255, 255]), "no partial pixels");
+    assert_eq!(data[(3 * 8 + 3) * 4..][..4], [0, 0, 255, 255]);
+    assert_eq!(e.document(d).unwrap().selection_bounds.map(|b| b.w > 4), Some(true), "the soft selection is untouched");
+}

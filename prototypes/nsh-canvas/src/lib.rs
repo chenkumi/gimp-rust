@@ -1747,6 +1747,10 @@ fn handle_key(e: &nsh_core::KeyEvent) {
     if no_document() {
         return;
     }
+    if e.modifiers.ctrl && e.modifiers.alt && &*e.code == "KeyF" {
+        show_in_file_manager();
+        return;
+    }
     let m = &e.modifiers;
     let s = session();
     if &*e.key == "Escape" {
@@ -4873,6 +4877,165 @@ fn recent_dialog() -> impl IntoElement {
     overlay(|| global::<RecentOpen>().get().0.is_some(), "Open Recent", close, p)
 }
 
+/// What the name being asked for is used for.
+#[derive(Clone, Copy, PartialEq)]
+enum Naming {
+    Cut,
+    Copy,
+    CopyVisible,
+    Template,
+}
+
+impl Naming {
+    fn title(self) -> &'static str {
+        match self {
+            Naming::Cut => "Cut Named",
+            Naming::Copy => "Copy Named",
+            Naming::CopyVisible => "Copy Visible Named",
+            Naming::Template => "Create New Template",
+        }
+    }
+}
+
+/// The name dialog: what for, and the text typed so far.
+#[derive(Clone, Default, PartialEq)]
+struct NameAsk(Option<Naming>, String);
+
+fn ask_name(what: Naming) -> Entry {
+    let label = match what {
+        Naming::Template => "Create Template…",
+        Naming::Cut => "Cut Named…",
+        Naming::Copy => "Copy Named…",
+        Naming::CopyVisible => "Copy Visible Named…",
+    };
+    entry(label, move || global::<NameAsk>().set(NameAsk(Some(what), String::new())))
+}
+
+fn name_given() {
+    let NameAsk(Some(what), name) = global::<NameAsk>().get_untracked() else { return };
+    global::<NameAsk>().set(NameAsk::default());
+    match what {
+        Naming::Cut | Naming::Copy | Naming::CopyVisible => dispatch(Intent::CopyNamed { name, cut: what == Naming::Cut, visible: what == Naming::CopyVisible }),
+        Naming::Template => {
+            let m = model();
+            use gimp_engine::Precision as P;
+            let (format, color_space) = session().pixel_type();
+            let name = app_core::templates::add(app_core::templates::UserTemplate {
+                name,
+                width: m.image_size.0,
+                height: m.image_size.1,
+                xres: m.resolution.x,
+                yres: m.resolution.y,
+                unit: m.unit,
+                gray: format.model == gimp_engine::ColorModel::Gray,
+                depth: match format.precision {
+                    P::U16 => 1,
+                    P::F16 => 2,
+                    P::F32 => 3,
+                    _ => 0,
+                },
+                linear: color_space == gimp_engine::ColorSpace::LINEAR_SRGB,
+            });
+            global::<FileStatus>().set(FileStatus(format!("Template \"{name}\" created")));
+        }
+    }
+}
+
+fn name_dialog() -> impl IntoElement {
+    let close = || global::<NameAsk>().set(NameAsk::default());
+    let title = || global::<NameAsk>().get().0.map_or("", Naming::title);
+    let p = panel()
+        .min_w(px(360.0))
+        .child(text(move || title()).text_color(rgb(TEXT())))
+        .child(
+            nsh_core::element::input()
+                .label("Name")
+                .value(|| global::<NameAsk>().get().1)
+                .on_change(|t: &str| global::<NameAsk>().update(|a| a.1 = t.to_owned()))
+                .on_focus(|| global::<ChooserOpen>().set(ChooserOpen(true)))
+                .on_blur(|| global::<ChooserOpen>().set(ChooserOpen(false)))
+                .w_full()
+                .h(px(FIELD_H))
+                .px_2()
+                .rounded(px(RADIUS))
+                .bg(rgb(BTN()))
+                .border_1()
+                .border_color(rgb(BORDER()))
+                .text_color(rgb(TEXT())),
+        )
+        .child(
+            view()
+                .flex_row()
+                .justify_end()
+                .gap(px(GAP))
+                .child(chip(|| "Cancel".into(), || false, close))
+                .child(chip(|| "OK".into(), || false, name_given)),
+        );
+    overlay(|| global::<NameAsk>().get().0.is_some(), "Name", close, p)
+}
+
+/// Edit > Paste Named: the buffers, `None` while the dialog is closed.
+#[derive(Clone, Default, PartialEq)]
+struct BuffersOpen(Option<Vec<String>>);
+
+fn buffers_dialog() -> impl IntoElement {
+    let names = || global::<BuffersOpen>().get().0.unwrap_or_default();
+    let close = || global::<BuffersOpen>().set(BuffersOpen(None));
+    let name = move |i: usize| names().get(i).cloned().unwrap_or_default();
+    let paste = move |i: usize, floating: bool| {
+        close();
+        dispatch(Intent::PasteNamed { name: name(i), floating });
+    };
+    let mut p = panel().min_w(px(420.0)).child(text(|| "Paste Named").text_color(rgb(TEXT())));
+    // As many rows as a screen holds; the empty ones are not built.
+    for i in 0..20 {
+        p = p.child(when(
+            move || i < names().len(),
+            move || {
+                view()
+                    .flex_row()
+                    .items_center()
+                    .gap(px(GAP))
+                    .child(view().flex_1().child(text(move || name(i)).text_color(rgb(TEXT()))))
+                    .child(chip(|| "Paste".into(), || false, move || paste(i, true)))
+                    .child(chip(|| "As new layer".into(), || false, move || paste(i, false)))
+                    .child(chip(|| "Delete".into(), || false, move || {
+                        app_core::delete_buffer(&name(i));
+                        global::<BuffersOpen>().set(BuffersOpen(Some(app_core::buffer_names())));
+                    }))
+            },
+        ));
+    }
+    let p = p.child(view().flex_row().justify_end().child(chip(|| "Close".into(), || false, close)));
+    overlay(|| global::<BuffersOpen>().get().0.is_some(), "Paste Named", close, p)
+}
+
+/// File > Show in File Manager (Ctrl+Alt+F): opens the image's folder with the file selected.
+fn show_in_file_manager() {
+    let s = session();
+    let Some(path) = s.overwrite_path().or_else(|| s.revert_path()) else {
+        global::<FileStatus>().set(FileStatus("The image has no file yet".into()));
+        return;
+    };
+    let shown = if cfg!(windows) {
+        use std::process::Command;
+        let mut c = Command::new("explorer");
+        #[cfg(windows)]
+        {
+            use std::os::windows::process::CommandExt;
+            c.raw_arg(format!("/select,\"{}\"", path.display()));
+        }
+        c.spawn()
+    } else if cfg!(target_os = "macos") {
+        std::process::Command::new("open").arg("-R").arg(&path).spawn()
+    } else {
+        std::process::Command::new("xdg-open").arg(path.parent().unwrap_or(&path)).spawn()
+    };
+    if let Err(e) = shown {
+        global::<FileStatus>().set(FileStatus(format!("Show in File Manager failed: {e}")));
+    }
+}
+
 /// Help > Keyboard Shortcuts is showing.
 #[derive(Clone, Default, PartialEq)]
 struct ShortcutsOpen(bool);
@@ -5977,6 +6140,43 @@ fn template_picker() -> impl IntoElement {
             },
         ));
     }
+    // The user's own templates (File > Create Template), a category after the built-in ones.
+    let mine = CATEGORIES.len();
+    let user = app_core::templates::list();
+    if !user.is_empty() {
+        categories = categories.child(
+            button()
+                .flex_row()
+                .px(px(MENU_ITEM_PX))
+                .py(px(6.0))
+                .bg(move || rgb(if category.get() == mine { BTN() } else { PANEL() }))
+                .on_press(move || category.set(mine))
+                .child(text(|| "User").text_color(rgb(TEXT()))),
+        );
+    }
+    for t in user {
+        templates = templates.child(when(
+            move || category.get() == mine,
+            move || {
+                let (t, name) = (t.clone(), t.name.clone());
+                button()
+                    .flex_row()
+                    .px(px(MENU_ITEM_PX))
+                    .py(px(6.0))
+                    .on_press(move || {
+                        let mut d = global::<NewDraft>().get();
+                        (d.w, d.h, d.unit, d.xres, d.yres, d.linked) = (t.width as f64, t.height as f64, t.unit, t.xres, t.yres, t.xres == t.yres);
+                        (d.gray, d.linear) = (t.gray, t.linear);
+                        d.depth = [Depth::U8, Depth::U16, Depth::F16, Depth::F32][t.depth.min(3) as usize];
+                        d.template = None;
+                        d.confirm = false;
+                        global::<NewDraft>().set(d);
+                        open.set(false);
+                    })
+                    .child(text(move || name.clone()).text_color(rgb(TEXT())))
+            },
+        ));
+    }
     let trigger = select_trigger(300.0, || global::<NewDraft>().get().template.map_or("Custom", |i| TEMPLATES[i].name).to_owned());
     popup("New from template", open, trigger, view().flex_row().gap(px(GAP)).child(categories).child(templates))
 }
@@ -6970,7 +7170,7 @@ fn menu_bar() -> impl IntoElement {
                 entry("Open Recent…", || global::<RecentOpen>().set(RecentOpen(Some(app_core::recent::files())))),
             ]
             .into_iter()
-            .chain(needs_doc(vec![entry("Open as layers…", open_as_layers), Entry::Sep, entry("Save", save_xcf), entry("Save As…", save_xcf_as), entry("Save a Copy…", save_copy), entry("Export As…", export_image), entry("Overwrite", overwrite_source), entry("Revert", ask_revert), Entry::Sep, entry("Close view", || close_tab(global::<Tabs>().get().1)), entry("Close all", close_all_tabs)]))
+            .chain(needs_doc(vec![entry("Open as layers…", open_as_layers), Entry::Sep, entry("Save", save_xcf), entry("Save As…", save_xcf_as), entry("Save a Copy…", save_copy), entry("Export As…", export_image), entry("Overwrite", overwrite_source), entry("Revert", ask_revert), Entry::Sep, ask_name(Naming::Template), entry("Show in File Manager", show_in_file_manager), Entry::Sep, entry("Close view", || close_tab(global::<Tabs>().get().1)), entry("Close all", close_all_tabs)]))
             .chain([Entry::Sep, entry("Quit", request_close)])
             .collect(),
         ))
@@ -6986,6 +7186,15 @@ fn menu_bar() -> impl IntoElement {
                 intent_entry("Paste", Intent::Paste { floating: true, in_place: false }),
                 intent_entry("Paste In Place", Intent::Paste { floating: true, in_place: true }),
                 intent_entry("Paste Into Selection", Intent::PasteInto),
+                Entry::Sub(
+                    "Buffer".into(),
+                    vec![
+                        ask_name(Naming::Cut),
+                        ask_name(Naming::Copy),
+                        ask_name(Naming::CopyVisible),
+                        entry("Paste Named…", || global::<BuffersOpen>().set(BuffersOpen(Some(app_core::buffer_names())))),
+                    ],
+                ),
                 intent_entry("Paste as New Layer", Intent::Paste { floating: false, in_place: false }),
                 entry("Paste as New Image", paste_as_new_image),
                 Entry::Sep,
@@ -7054,6 +7263,7 @@ fn menu_bar() -> impl IntoElement {
                 ),
                 intent_entry("Sharpen", Intent::SharpenSelection),
                 intent_entry("Remove holes", Intent::RemoveHoles),
+                intent_entry("Fill selection outline", Intent::FillSelectionOutline),
                 Entry::Sub("Distort".into(), distort_entries()),
                 Entry::Sep,
                 intent_entry("Float", Intent::FloatSelection),
@@ -7737,6 +7947,8 @@ pub fn App() -> impl IntoElement {
             .child(settings_dialog())
             .child(properties_dialog())
             .child(recent_dialog())
+            .child(name_dialog())
+            .child(buffers_dialog())
             .child(shortcuts_dialog())
             .child(convert_dialog())
             .child(display_dialog())

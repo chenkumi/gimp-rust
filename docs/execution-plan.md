@@ -111,7 +111,7 @@
 |---|---|---|---|---|
 | 1 | 小型選單缺口 | Paste Into Selection、Revert Zoom、Fill Window、Resize Layers to Selection | 引擎與 app-core 測試 || 完成 |
 | 2 | 檢視功能 | Show Layer / Canvas Boundary、Padding Color、Fullscreen、視圖旋轉與翻轉 | 座標換算單元測試、無視窗測試 || 完成(畫面待目視) |
-| 3 | 檔案與編輯功能 | 具名緩衝區、Fill Selection Outline、Create Template、Show in File Manager | app-core 與無視窗測試 | |
+| 3 | 檔案與編輯功能 | 具名緩衝區、Fill Selection Outline、Create Template、Show in File Manager | app-core 與無視窗測試 || 完成(畫面待目視) |
 | 4 | 圖層與影像能力 | 任意角度旋轉、Rasterize、多圖層遮罩操作 | 引擎測試 | |
 | 5 | 濾鏡:模糊、扭曲、光影 | Lens / Selective Gaussian / Variable Blur、Lens Distortion、Kaleidoscope、Mosaic、Wind、Bloom、Lens Flare、Supernova | 引擎像素測試、`examples/perf.rs` 量耗時 | |
 | 6 | 濾鏡:藝術、雜訊、對應 | Oilify、Cartoon、Cubism、Perlin / Plasma / Solid Noise、Bump Map、Displace | 同上 | |

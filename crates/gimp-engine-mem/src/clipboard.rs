@@ -111,3 +111,32 @@ pub fn as_new_image(clip: &State) -> Result<State> {
 
 /// 整個行程共用一份(每個文件各有自己的引擎,所以不能放在引擎裡),像系統剪貼簿。
 pub static CLIPBOARD: std::sync::Mutex<Option<Arc<State>>> = std::sync::Mutex::new(None);
+
+/// 具名緩衝區(GIMP 的 `gimp->named_buffers`),依建立順序;和剪貼簿一樣整個行程共用,結束就消失。
+static BUFFERS: std::sync::Mutex<Vec<(String, Arc<State>)>> = std::sync::Mutex::new(Vec::new());
+
+/// 重名時加上 ` #1`、` #2`…(`gimpcontainer` 的唯一名稱規則);回傳實際用的名稱。
+pub fn add_buffer(name: &str, content: State) -> String {
+    let mut buffers = BUFFERS.lock().unwrap();
+    let name = if name.trim().is_empty() { "(Unnamed Buffer)" } else { name.trim() };
+    let mut unique = name.to_owned();
+    let mut n = 0;
+    while buffers.iter().any(|(b, _)| *b == unique) {
+        n += 1;
+        unique = format!("{name} #{n}");
+    }
+    buffers.push((unique.clone(), Arc::new(content)));
+    unique
+}
+
+pub fn buffer_names() -> Vec<String> {
+    BUFFERS.lock().unwrap().iter().map(|(n, _)| n.clone()).collect()
+}
+
+pub fn buffer(name: &str) -> Option<Arc<State>> {
+    BUFFERS.lock().unwrap().iter().find(|(n, _)| n == name).map(|(_, s)| s.clone())
+}
+
+pub fn delete_buffer(name: &str) {
+    BUFFERS.lock().unwrap().retain(|(n, _)| n != name);
+}

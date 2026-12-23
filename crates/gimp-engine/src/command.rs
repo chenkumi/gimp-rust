@@ -784,6 +784,12 @@ pub enum Command {
     SaveCopy { doc: DocId, path: PathBuf },
     /// Edit > Copy Visible:目前看得到的結果(有選取時只取選取部分)放進剪貼簿。
     CopyVisible { doc: DocId },
+    /// *Edit > Buffer > Copy Named*:像複製,但存成具名緩衝區、不動剪貼簿;`layer = None` 是 Copy Visible Named。
+    CopyNamed { doc: DocId, layer: Option<LayerId>, name: String },
+    /// 貼上具名緩衝區(其餘同 [`Command::Paste`])。
+    PasteNamed { doc: DocId, name: String, floating: bool, in_place: bool },
+    /// *Select > Fill Selection Outline*:用 `color` 填滿選取邊界(50% 門檻)圍住的像素。
+    FillSelectionOutline { doc: DocId, layer: LayerId, color: Rgba },
     /// Image > Crop to Content:依看得到的結果(`gimp_pickable_auto_shrink`)裁切整張影像。
     CropImageToContent { doc: DocId },
     /// Layer > Crop to Content(`gimp_pickable_auto_shrink`):裁掉圖層四周全透明或同一底色的部分。

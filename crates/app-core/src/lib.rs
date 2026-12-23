@@ -24,10 +24,12 @@ pub use proto_common::Viewport;
 pub mod new_image;
 pub mod workspace;
 pub use workspace::{Tab, Workspace};
+pub use gimp_engine_mem::{buffer_names, delete_buffer};
 pub mod ants;
 pub mod curve_editor;
 pub mod levels_pick;
 mod builtin_data;
+pub mod templates;
 pub mod recent;
 pub mod resources;
 mod sample;
@@ -489,6 +491,12 @@ pub enum Intent {
     /// Cut the selected pixels of the active layer into a floating selection.
     FloatSelection,
     CopyVisible,
+    /// Cut / Copy / Copy Visible Named.
+    CopyNamed { name: String, cut: bool, visible: bool },
+    /// Paste a named buffer.
+    PasteNamed { name: String, floating: bool },
+    /// Select > Fill Selection Outline, with the foreground colour.
+    FillSelectionOutline,
     CopyFloatSelection,
     NewFromVisible,
     CropLayerToContent,
@@ -738,6 +746,9 @@ impl Intent {
             Intent::Paste { .. } => "paste",
             Intent::FloatSelection => "float-selection",
             Intent::CopyVisible => "copy-visible",
+            Intent::CopyNamed { .. } => "copy-named",
+            Intent::PasteNamed { .. } => "paste-named",
+            Intent::FillSelectionOutline => "fill-selection-outline",
             Intent::CopyFloatSelection => "copy-float-selection",
             Intent::NewFromVisible => "new-from-visible",
             Intent::CropLayerToContent => "crop-layer-to-content",
@@ -1221,6 +1232,12 @@ impl Session {
             Ok(info) => workspace::Tab { name: info.name.clone(), dirty: info.is_dirty() },
             Err(_) => workspace::Tab { name: String::new(), dirty: false },
         }
+    }
+
+    /// The document's pixel format and transfer function (for File > Create Template).
+    pub fn pixel_type(&self) -> (gimp_engine::PixelFormat, gimp_engine::ColorSpace) {
+        let info = self.0.engine.document(self.0.doc).expect("the session's document");
+        (info.format, info.color_space)
     }
 
     pub fn image_size(&self) -> (u32, u32) {
@@ -3001,11 +3018,27 @@ impl Session {
                 let fill = Command::BucketFill { doc, layer, at: None, color, opacity: 1.0, options: Default::default(), mode: Default::default() };
                 self.host().edit(label, fill);
             }
+            Intent::FillSelectionOutline => {
+                let Some(layer) = active else { return };
+                self.host().edit("Fill Selection Outline", Command::FillSelectionOutline { doc, layer, color: self.host().foreground() });
+            }
             Intent::Copy => {
                 let Some(layer) = active else { return };
                 sync(Command::Copy { doc, layer })
             }
             Intent::CopyVisible => sync(Command::CopyVisible { doc }),
+            Intent::CopyNamed { name, cut, visible } => {
+                let layer = if visible { None } else { active };
+                if !visible && layer.is_none() {
+                    return;
+                }
+                match s.engine.execute(Command::CopyNamed { doc, layer, name }) {
+                    Ok(_) if cut => self.dispatch(Intent::Clear),
+                    Ok(_) => {}
+                    Err(e) => self.fail(&e.to_string()),
+                }
+            }
+            Intent::PasteNamed { name, floating } => sync(Command::PasteNamed { doc, name, floating, in_place: false }),
             Intent::Cut => {
                 let Some(layer) = active else { return };
                 match s.engine.execute(Command::Copy { doc, layer }) {
