@@ -89,6 +89,11 @@ const SAME: &[(&str, &str, &[(&str, Kind)])] = &[
     ("gimp:vignette", "gegl:vignette", &[("shape", E), ("radius", F), ("softness", F), ("gamma", F), ("proportion", F), ("squeeze", F), ("x", F), ("y", F), ("rotation", F)]),
     ("gimp:waves", "gegl:waves", &[("x", F), ("y", F), ("amplitude", F), ("period", F), ("phi", F), ("aspect", F), ("sampler-type", E), ("clamp", B)]),
     ("gimp:whirl-pinch", "gegl:whirl-pinch", &[("whirl", F), ("pinch", F), ("radius", F)]),
+    ("gimp:checkerboard", "gegl:checkerboard", &[("x", I), ("y", I), ("x-offset", I), ("y-offset", I)]),
+    ("gimp:shift", "gegl:shift", &[("shift", I), ("direction", E), ("seed", U)]),
+    ("gimp:antialias", "gegl:antialias", &[]),
+    ("gimp:snn-mean", "gegl:snn-mean", &[("radius", I), ("pairs", I)]),
+    ("gimp:semi-flatten", "gimp:semi-flatten", &[]),
 ];
 
 /// 我們的分量編號(R、G、B、A、HSV 三個、HSL 三個、Y'CbCr 三個)對到 `GeglComponentExtract`;HSL 色相就是 HSV 色相。
@@ -158,8 +163,10 @@ pub fn to_gimp(name: &str, args: &[(String, Value)]) -> (String, &'static str, V
                 Some((k.to_owned(), prop))
             })
             .collect();
-        if let Some(c) = color_of(args, "color") {
-            props.push(("color".into(), Prop::Color(c)));
+        for key in ["color", "color1", "color2"] {
+            if let Some(c) = color_of(args, key) {
+                props.push((key.into(), Prop::Color(c)));
+            }
         }
         return done(op, props);
     }
@@ -391,7 +398,7 @@ pub fn from_gimp(op: &str, props: &[(String, Prop)]) -> (String, Args) {
     let mut args = Args::new();
     for (k, prop) in props {
         // 只留我們有的參數。
-        if same.is_some_and(|(.., table)| k != "color" && !table.iter().any(|(n, _)| n == k)) {
+        if same.is_some_and(|(.., table)| !k.starts_with("color") && !table.iter().any(|(n, _)| n == k)) {
             continue;
         }
         let value = match prop {

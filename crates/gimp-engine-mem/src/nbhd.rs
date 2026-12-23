@@ -23,6 +23,7 @@ use gimp_engine::{EngineError, Point, Procedure, ProcedureInfo, Rect, Result, Ti
 
 use crate::colorprocs::{convert, decode_bytes, encode_tile, Space};
 
+mod extra;
 mod more;
 
 /// 讀窗口以外(圖層以外)時怎麼取值,數值同 `GeglAbyssPolicy`(沒有 Loop)。
@@ -396,7 +397,7 @@ pub fn register(r: &mut gimp_engine::ProcedureRegistry) {
             build: noise_rgb,
         },
     ];
-    for p in procs.into_iter().chain(more::procs()) {
+    for p in procs.into_iter().chain(more::procs()).chain(extra::procs()) {
         r.register(Arc::new(p)).expect("unique");
     }
 }

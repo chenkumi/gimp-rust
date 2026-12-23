@@ -5833,6 +5833,15 @@ fn generic_filter(name: &str, choices: &[(&str, &[&str])]) -> Entry {
         if let Some((_, names)) = choices.iter().find(|(n, _)| *n == p.name) {
             let widget = ExtraWidget::Choice(p.label.clone(), names.iter().enumerate().map(|(i, n)| ((*n).to_owned(), i as f64)).collect());
             extras.push(Extra { key, default, widget });
+        } else if p.ty == ParamType::Color {
+            // The same four choices as the other colour options (`Session::menu_color`); the default is black or white.
+            let default = match p.default {
+                Some(Value::Color(c)) if c.r > 0.5 => 1.0,
+                _ => 0.0,
+            };
+            let choices = [("Black", 0.0), ("White", 1.0), ("Foreground", 2.0), ("Background", 3.0)];
+            let widget = ExtraWidget::Choice(p.label.clone(), choices.map(|(n, v)| (n.to_owned(), v)).to_vec());
+            extras.push(Extra { key, default, widget });
         } else if p.ty == ParamType::Bool {
             extras.push(Extra { key, default, widget: ExtraWidget::Toggle(p.label.clone()) });
         } else if let Some(range) = p.range {
@@ -6174,6 +6183,8 @@ fn filters_entries() -> Vec<Entry> {
             "Enhance".to_owned(),
             vec![
                 generic_filter("gegl:red-eye-removal", &[]),
+                color_action("Antialias", "gimp:antialias"),
+                generic_filter("gimp:snn-mean", &[]),
                 color_filter("Unsharp Mask", "unsharp", "gimp:unsharp-mask", &[("std-dev", "Radius", 3.0, (0.0, 1500.0)), ("scale", "Amount", 0.5, (0.0, 300.0))], vec![]),
                 color_filter("High Pass", "highpass", "gimp:high-pass", &[("std-dev", "Standard deviation", 4.0, (0.0, 200.0)), ("contrast", "Contrast", 1.0, (0.0, 5.0))], vec![]),
                 color_filter("Noise Reduction", "denoise", "gimp:noise-reduction", &[("iterations", "Strength", 4.0, (0.0, 32.0))], vec![]),
@@ -6182,6 +6193,7 @@ fn filters_entries() -> Vec<Entry> {
         Entry::Sub(
             "Distorts".to_owned(),
             vec![
+                generic_filter("gimp:shift", &[("direction", &["Horizontal", "Vertical"])]),
                 generic_filter("gegl:video-degradation", &[("pattern", &["Staggered", "Large staggered", "Striped", "Wide striped", "Long staggered", "3x3", "Large 3x3", "Hex", "Dots"])]),
                 color_filter("Emboss", "emboss", "gimp:emboss", &[
                     ("azimuth", "Azimuth", 30.0, (0.0, 360.0)),
@@ -6299,6 +6311,8 @@ fn filters_entries() -> Vec<Entry> {
             ]),
             ],
         ),
+        Entry::Sub("Render".to_owned(), vec![generic_filter("gimp:checkerboard", &[])]),
+        Entry::Sub("Web".to_owned(), vec![generic_filter("gimp:semi-flatten", &[])]),
         Entry::Sub(
             "Edge-Detect".to_owned(),
             vec![

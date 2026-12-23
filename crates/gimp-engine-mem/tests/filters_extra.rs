@@ -1,0 +1,64 @@
+//! 第三批濾鏡:鎖住從 GEGL / GIMP 原始碼讀出的行為。
+
+use gimp_engine::command::ProcedureCall;
+use gimp_engine::{BlendSpace, ColorSpace, Command, DocId, Engine, LayerId, PixelFormat, Resolution, Rgba, Size, Unit, Value};
+use gimp_engine_mem::MemEngine;
+
+fn doc(e: &MemEngine, background: Rgba) -> (DocId, LayerId) {
+    let doc = e
+        .execute(Command::NewDocument {
+            size: Size { w: 8, h: 8 },
+            format: PixelFormat::RGBA8,
+            color_space: ColorSpace::SRGB,
+            blend_space: BlendSpace::Linear,
+            background: Some(background),
+            resolution: Resolution::default(),
+            unit: Unit::Pixel,
+            icc_profile: None,
+        })
+        .unwrap()
+        .created_docs[0];
+    let layer = e.document(doc).unwrap().layers[0].id;
+    (doc, layer)
+}
+
+fn apply(e: &MemEngine, (doc, layer): (DocId, LayerId), name: &str, args: Vec<(&str, Value)>) -> Vec<u8> {
+    let mut filter = ProcedureCall::new(name);
+    filter.args = args.into_iter().map(|(k, v)| (k.into(), v)).collect();
+    e.execute(Command::ApplyFilter { doc, layer, filter, region: None }).unwrap();
+    e.flatten(doc).unwrap().data.to_vec()
+}
+
+const RED: Rgba = Rgba { r: 1.0, g: 0.0, b: 0.0, a: 1.0 };
+
+#[test]
+fn checkerboard_cells_alternate_from_the_offset() {
+    let e = MemEngine::new();
+    let ids = doc(&e, RED);
+    let data = apply(&e, ids, "gimp:checkerboard", vec![("x", Value::Int(2)), ("y", Value::Int(2)), ("x-offset", Value::Int(1))]);
+    let at = |x: usize, y: usize| data[(y * 8 + x) * 4];
+    // Offset 1: column 0 belongs to the cell left of the origin (color 2).
+    assert_eq!([at(0, 0), at(1, 0), at(2, 0), at(3, 0), at(1, 2)], [255, 0, 0, 255, 255]);
+}
+
+#[test]
+fn semi_flatten_only_touches_partly_transparent_pixels() {
+    let e = MemEngine::new();
+    let opaque = doc(&e, RED);
+    assert_eq!(apply(&e, opaque, "gimp:semi-flatten", vec![])[..4], [255, 0, 0, 255]);
+    let half = doc(&e, Rgba { a: 0.5, ..RED });
+    let out = apply(&e, half, "gimp:semi-flatten", vec![]);
+    // Mixed with white in linear light.
+    assert_eq!((out[0], out[3]), (255, 255));
+    assert!((186..=189).contains(&out[1]), "{}", out[1]);
+}
+
+#[test]
+fn flat_images_are_unchanged_by_shift_antialias_and_snn() {
+    let e = MemEngine::new();
+    let ids = doc(&e, RED);
+    // SNN reads transparent black outside the layer (as GEGL does), so the radius stays smaller than the image.
+    for (name, args) in [("gimp:shift", vec![]), ("gimp:antialias", vec![]), ("gimp:snn-mean", vec![("radius", Value::Int(2))])] {
+        assert_eq!(apply(&e, ids, name, args)[..4], [255, 0, 0, 255], "{name}");
+    }
+}
