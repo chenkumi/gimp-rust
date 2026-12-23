@@ -99,8 +99,8 @@
 | **圖層遮罩** | 快速遮罩、選取轉遮罩、所有「在遮罩上繪圖」的工具 | ◐ | 已有(`gimp-engine-mem/src/layermask.rs`):新增、顯示、套用 / 刪除、停用、填滿 / 清除編輯、用筆刷畫在遮罩上、快速遮罩(Shift+Q)、隨 XCF 存讀。其餘見檔頭 |
 | **非破壞性濾鏡**(效果堆疊,`GimpDrawableFilter`) | 所有 `effect_capable` 的濾鏡 | ◐ | 引擎:`AddEffect` / `SetEffect` / `RemoveEffect` / `MoveEffect` / `MergeEffects` 各一個復原步驟;原始像素不動,合成、攤平、匯出與合併時套用(像素或效果改變時整層重算);XCF 依 `xcf_save_effect` 存讀,名稱與參數換成 GIMP 的寫法(`xcf_filters.rs`)。2026-12-23 用本機 GIMP 3 對照:68 個濾鏡中 GIMP 收 65 個(不收自動白平衡、等化、極座標),尺寸、解析度、參考線、群組、混合模式、遮罩一致;**同參數下兩邊算出的像素仍有明顯差異**的:雜訊類(亂數序列)、reinhard05、edge-sobel、unsharp-mask、high-pass、gaussian-blur(三次方框近似)、waves、whirl-pinch、motion-blur-zoom / circular。NSH:濾鏡對話框的「Merge filter」(預設關,同 GIMP)、圖層面板的濾鏡清單(顯示 / 上移 / 下移 / 重開對話框改參數 / 刪除 / 全部合併);Curves 同樣可非破壞性。**未對齊**:沒有濾鏡遮罩(有選取時改為直接合併)、沒有濾鏡自己的不透明度與混合模式、沒有選項的濾鏡不能編輯、群組不支援 | M |
 | **描邊路徑** | 路徑、形狀 | — | 已有(Stroke Path / Stroke Selection,含線型) |
-| **文字圖層** | 文字工具 | L–XL | 字型、排版、重新編輯 |
-| **直方圖與統計** | 色階、曲線、臨界值、自動色階 | S–M | `gimpdrawable-histogram.c` |
+| **文字圖層** | 文字工具 | — | 已有:字型、排版、重新編輯(見文字工具列) |
+| **直方圖與統計** | 色階、曲線、臨界值、自動色階 | — | 已有(`gimpdrawable-histogram.c`);沒有獨立的 Colors > Histogram 對話框 |
 | **參考線** | `gimpimage-guides.c`、`gimpguide.c`、`gimpguidetool.c`、`gimpmovetool.c`、`gimpimage-crop.c` / `-resize.c`、`gimpimage-pick-item.c`、script-fu `guides-*.scm` | ◐ | 引擎:參考線是影像狀態(水平 / 垂直、整數位置),新增 / 移動 / 移除各是一個 Undo 步驟(標籤 Add Horizontal / Vertical Guide、Move Guide、Remove Guide);裁切與畫布大小依 `gimp_image_crop` / `gimp_image_resize` 搬移,落在 `[0, 邊長]` 外的移除。app-core:`gimp_image_pick_guides` 的挑選(8 螢幕像素內,水平與垂直各取最近)、移動工具(圖層模式)先抓參考線、拖曳到影像外就移除、同時抓兩條時一個 Undo 步驟(Move / Remove Guides)、Image > Guides 的 New Guide(位置在 `[0, 邊長]` 內)/ by Percent(取整數)/ from Selection(x1、y1、x2、y2,右下為排除邊界)/ Remove all、View > Show Guides。NSH:上方與左側的尺標條拖出新參考線、Image 選單的欄位與項目、畫布上虛線顯示。**未對齊**:尺標沒有刻度;吸附只做「吸附到參考線」(`gimp_image_snap_point`:8 螢幕像素內,x / y 各自取最近,View > Snap to Guides 預設開;移動 / 翻轉 / 顏色選擇 / 放大鏡不吸附),另有格線與畫布邊緣吸附(見「格線」列,依序參考線、格線、畫布邊緣,距離相同先到先贏);**沒有**路徑、圖層邊界與等距吸附,也沒有吸附位移與矩形吸附(`gimp_image_snap_rectangle`);參考線沒有游標提示;游標離開視窗不算移除(只看影像範圍);鏡射軸已是 `GuideStyle::Mirror` 的自訂參考線(啟用方向時建立、停用時移除,位置取整數、預設為邊長的一半;不進 Undo、不弄髒文件,Undo / Redo 不影響;移動工具可拖動,拖到影像外就關掉該方向與中心對稱;裁切照一般參考線搬移),拖曳中即時移動(同 GIMP,位置與對稱立刻跟著走,Esc / 取消會還原);沒有 `guides-from-rule`;XCF 存檔時存一般參考線(`PROP_GUIDES`),自訂的鏡射軸不存;影像翻轉、旋轉、縮放時參考線跟著搬移。影像與圖層縮放(Image > Scale image、Layer > Scale layer)已有;沒有以百分比或實際單位輸入。 | M |
 | **格線** | `gimpgrid.c`、`gimpimage-grid.c`、`gimpcanvasgrid.c`、`gimpimage-snap.c`(`gimp_image_snap_point`)、`gimpdisplayshell.c`(`gimp_display_shell_snap_coords`) | ◐ | 引擎:`Grid`(線型、X / Y 間距、X / Y 偏移,影像像素;預設實線、10、0)是影像狀態,`SetGrid` 一個 Undo 步驟「Grid」,相同時不產生步驟,範圍同 `GimpGrid` 的屬性(間距 0 到 `GIMP_MAX_IMAGE_SIZE`、偏移正負該值)。app-core:Snap to Grid(`offset + RINT((x - offset) / spacing) * spacing`,間距 0 不吸附)與 Snap to Canvas Edges(0 與邊長),都預設關;游標在影像外超過吸附距離時兩者都不吸附;View > Show Grid(預設關)。NSH:View 與 Image 選單的項目(Image 裡填間距 / 偏移 / 線型再按 Apply grid)、畫布上畫格線(實線一條線一個四邊形;狀態列有 Grid: On / Off 的開關)。**自動細分(我們自己的延伸,GIMP 沒有)**:格線間距的螢幕像素小於 8(`GRID_MIN_PX`)時,間距乘上整數倍率(`grid_multiplier`,2×、3×、4×…)讓格線縮小時仍看得見,狀態列顯示 `Grid: On ×N`;吸附用的是畫面上實際畫出來的格線(同一個倍率)。繪製順序:圖層、格線、選取框 / 參考線(框蓋在格線上)。**未對齊**:沒有前景 / 背景色與單位(只存像素,尚未改用版面的真實單位);五種線型畫法相同(黑白交替虛線,沒有實線 / 單雙虛線的差別),只有交叉點與點是各自的畫法;沒有 Configure Grid 對話框(用選單欄位);格線存進 XCF 的 `gimp-image-grid` parasite,但只存線型、間距與偏移(沒有顏色與單位);格線不受裁切影響(同 GIMP);沒有預設格線設定(`default-grid`)。 | S |
 | **檔案與版面(XCF)** | `xcf-save.c`、`xcf-load.c`、`xcf-private.h`、`gimpimage.c`(`gimp_image_get_xcf_version`、`gimp_image_set_resolution` / `_set_unit`)、`gimpgrid.c`(parasite)、`gimptemplate.c`(預設 300 ppi) | ◐ | 引擎:`Resolution`(X / Y ppi,範圍 `GIMP_MIN/MAX_RESOLUTION`,預設 300)與 `Unit`(像素、英吋、毫米、點、派卡,另加公分)是影像狀態,`SetResolution` 一個 Undo 步驟「Change Image Resolution」;`Unit::from_pixels / to_pixels` 做像素與實際長度的換算。XCF(`xcf.rs`)是原生格式,寫出版本 23、讀入版本 0–27;存讀的內容與未對齊處見 `xcf.rs` 檔頭。`SaveDocument` 先寫暫存檔再改名,成功後 `saved_history` 更新(Undo 回存檔狀態仍是乾淨)。NSH:分頁:`Workspace`(app-core)持有多份文件(每份一個 `Session`),對應 GIMP 單視窗模式的 notebook;File > New / Open(XCF、PNG、JPEG、WebP,可多選)都開新分頁並切過去,分頁列有名稱、未存檔標記(•)與關閉鈕,關閉有未存檔修改的分頁會先詢問,關最後一個分頁就結束程式;切換分頁時視口重設為「符合視窗」、分塊紋理與背景拉取工作換成新文件的(`epoch`)。File > Save / Save As / Export As(PNG、JPEG、WebP,依副檔名;預設值照 GIMP,見 `raster_formats.rs` 檔頭);Edit > Settings 的 Layout 分頁:寬高、X / Y 解析度、單位(顯示實際尺寸),按 Apply 才套用。**未對齊**:Layout 分頁的版面設定只有 XCF 有的欄位(沒有色彩模式 / 精度切換、沒有 Scale Image / Print Size 的重新取樣);版面單位尚未用在格線與其他以像素表示的設定;New 的範本只有白底 / 透明;沒有自動儲存;分頁不能拖曳排序、沒有分頁位置與顯示選項(`tabs-position`、`show-tabs`)、沒有多視窗模式;切換分頁不記住各文件的視口;New 的文件視為乾淨(同 GIMP);Open / New 在 UI 執行緒建立文件(大檔會卡一下);`--new` / `--open` 命令列只開第一份文件。 | M |
@@ -111,40 +111,18 @@
 文件的 `BlendSpace::Linear`(新文件與 PNG 載入的預設)依 GIMP 的圖層模式表合成:合成在線性光;Multiply 在線性光混合,Screen、Overlay、Difference 在感知空間混合(`gimp-engine-mem/src/linear.rs`)。筆刷印章的顏色混合與依選取遮罩內插寫入同樣在線性光。非 Normal 模式的合成模式是 clip-to-backdrop(兩種 `BlendSpace` 都是)。`Perceptual` 保留原本直接混合編碼值的做法。
 
 尚未對齊 GIMP:
-- 高斯模糊已改在線性光預乘下運算(依 GEGL `gblur-1d.c`);核心仍是三次方框近似,不是 GEGL 的高斯。
+- Filters 選單的 Gaussian Blur 是 `gblur-1d.c` 的移植(`gimp:gaussian-blur-fir`);另一個 `gimp:gaussian-blur`(快速模糊)在線性光預乘下運算,核心仍是三次方框近似。
 - mip 縮圖已改在線性光平均(依 `D:\GitHub\gegl` 0.4.73 的 `gegl-algorithms.c`);GEGL 不依 alpha 加權,我們的預乘分塊依 alpha 加權。層級之間由 GPU 在 sRGB 值上做雙線性取樣,未對齊。
 
 代價(8000×6000 基準,單次量測):冷合成 185 → 277 ms,Undo 後重合成 2.6 → 5.3 ms;前綴快取每像素 4 → 8 位元組,上限 256 → 512 MiB。
 
-## 三、建議順序(待你決定)
+## 三、剩下的大項
 
-這是我依「成本低、解鎖多、風險低」排的**提案**,不是已定案。
-
-**第一批:不需要新的引擎基礎**
-1. 前景 / 背景色與色彩選擇 UI(解鎖最多)。
-2. 檢色、放大鏡(純 UI + 讀像素)。
-3. 依顏色選取、魔術棒選項 UI(引擎已就緒)。
-4. 鉛筆、橡皮擦與畫筆的選項(不透明度、硬度、間距)。
-5. 移動(圖層)、翻轉。
-6. 油漆桶。
-
-**第二批:補一個引擎能力,各自解鎖一串工具**
-7. 選取修改(羽化、擴張、收縮)→ 補齊矩形 / 橢圓選取選項。
-8. 自由選取。
-9. `Transform` + 重採樣 → 旋轉、縮放、傾斜、裁切。
-10. 漸層(需要資源庫的漸層部分)。
-11. 位移、臨界值、色階、曲線(需要濾鏡預覽與直方圖,可先做不需預覽的位移)。
-
-**第三批:大塊基礎**
-12. 圖層遮罩、浮動選取(已有)。
-13. 文字圖層、向量路徑(已有)→ 形狀(點陣版已有)、智慧剪刀(已有)。
-14. ~~仿製、修復、塗抹、加深加亮~~(已有,缺項見上表)、~~噴槍~~、墨水。
-
-**暫不排**:無縫仿製、籠形、N 點、MyPaint、前景選取、繪畫選取(各自要移植一個大型演算法,等前面穩了再看需求)。
+無縫仿製、籠形、N 點、MyPaint、前景選取、繪畫選取(各自要移植一個大型演算法)、3D 變形、透視仿製。執行順序見 `execution-plan.md`。
 
 ## 四、這份清單沒有涵蓋的
 
-- GIMP 的**選單功能**(濾鏡選單的幾十個 GEGL 濾鏡、色彩選單的調整、圖層選單、影像選單的縮放 / 畫布大小 / 模式轉換)。很多比工具更常用,值得另外盤點。
+- GIMP 的**選單功能**:見 `menu-inventory.md`。
 - **檔案格式**(XCF、JPEG、WebP…)與**色彩管理**。
 - 面板(圖層、通道、路徑、歷史、筆刷、圖樣、漸層、調色盤)。
 - 每個工具的**選項細節**要在動工時從原始碼對齊,這份清單只標了「缺什麼」的大項。
