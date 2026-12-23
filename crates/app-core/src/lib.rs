@@ -28,6 +28,7 @@ pub mod ants;
 pub mod curve_editor;
 pub mod levels_pick;
 mod builtin_data;
+pub mod recent;
 pub mod resources;
 mod sample;
 pub mod stabilizer;
@@ -1069,6 +1070,7 @@ impl Session {
         // Save does not write back to the opened file: the loader drops what the engine has no model for (layer masks,
         // channels, paths, parasites), so overwriting it silently would lose that data. Save asks for a file instead.
         let session = Self::from_document(engine, doc, events, (w, h));
+        recent::add(&path);
         if !path.extension().is_some_and(|e| e.eq_ignore_ascii_case("xcf")) {
             *session.0.source.lock().unwrap() = Some(path);
         }
@@ -1344,6 +1346,7 @@ impl Session {
                                 TaskState::Completed | TaskState::Failed | TaskState::Cancelled => {
                                     if let Some((id, path)) = self.0.pending_save.lock().unwrap().take() {
                                         if id == task && state == TaskState::Completed {
+                                            recent::add(&path);
                                             *self.0.file.lock().unwrap() = Some(path);
                                             self.edit_model(|m| m.message = Some("Saved".into()));
                                         }

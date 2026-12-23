@@ -93,7 +93,7 @@
 | 3 | 濾鏡重複套用 | Repeat Last、Re-Show Last、Reset all Filters | app-core 與無視窗測試 |完成(只記最後一個;Reset all 沒有確認詢問) |
 | 4 | 影像功能 | Crop to Content、Canvas Size 的圖層範圍與填色、Image Properties、Configure Grid | 引擎與無視窗測試 |完成(Configure Grid 原本就有;畫面未點過) |
 | 5 | 下一批濾鏡 | Difference of Gaussians、Image Gradient、Tile Seamless、Bayer Matrix、Sinus、Maze、Softglow、Photocopy | 引擎像素測試 |完成(Maze 沒有 Prim;畫面未點過) |
-| 6 | 介面功能 | Open Recent、Preferences、Keyboard Shortcuts(範圍動工時依 GIMP 原始碼定) | app-core 與無視窗測試 | |
+| 6 | 介面功能 | Open Recent、Preferences、Keyboard Shortcuts(範圍動工時依 GIMP 原始碼定) | app-core 與無視窗測試 |完成 Open Recent 與快速鍵清單(唯讀);Preferences 未做:目前沒有設定以外的偏好項目 |
 | 7 | 大型移植:3D 變形 | 選它是因為能沿用現有的 3×3 透視變形(`gimptransform3dtool.c`) | 引擎與 app-core 測試 | |
 | 8 | 畫面檢查 | 啟動程式檢查第三、四輪的功能,修掉發現的問題;使用者不在用電腦時才操作 | 畫面 | |
 

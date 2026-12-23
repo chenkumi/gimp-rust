@@ -7,8 +7,8 @@
 | 選單 | 缺 | 備註 |
 |---|---|---|
 | Edit | Paste Into Selection | 小 |
-| File | Open Recent、Open Location、Open as Link Layer、Create Template、Copy Image Location、Show in File Manager | |
-| Edit | 具名緩衝區(Cut / Copy / Paste Named)、Fill Selection Outline、Keyboard Shortcuts、Preferences(目前只有部分 Settings) | |
+| File | Open Location、Open as Link Layer、Create Template、Copy Image Location、Show in File Manager | |
+| Edit | 具名緩衝區(Cut / Copy / Paste Named)、Fill Selection Outline、Keyboard Shortcuts 重新綁定、Preferences(目前只有部分 Settings) | |
 | View | Revert Zoom、Fill Window | 小 |
 | View | 視圖旋轉與翻轉、Fullscreen、Dot for Dot、Show All、Show Layer / Canvas Boundary、Show Sample Points、Snap 到路徑 / 邊界 / 等距、Padding Color、Display Filters | |
 | Image | 格線顏色、Print Size | |

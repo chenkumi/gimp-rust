@@ -11,7 +11,9 @@ fn main() -> impl std::process::Termination {
     env_logger::init();
     // The user's palettes (GIMP keeps them in its configuration folder).
     if let Some(base) = std::env::var_os("APPDATA").or_else(|| std::env::var_os("XDG_CONFIG_HOME")) {
-        app_core::resources::set_user_palette_dir(std::path::PathBuf::from(base).join("gimp-rust").join("palettes"));
+        let dir = std::path::PathBuf::from(base).join("gimp-rust");
+        app_core::resources::set_user_palette_dir(dir.join("palettes"));
+        app_core::recent::set_recent_file(dir.join("recent"));
     }
     // Build the engine session up front so the window does not wait for it.
     nsh_canvas::session();

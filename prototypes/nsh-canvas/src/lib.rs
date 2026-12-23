@@ -4677,14 +4677,7 @@ fn open_files() {
             Ok(paths) if !paths.is_empty() => {
                 let mut note = String::new();
                 for path in paths {
-                    match Session::open(path.clone()) {
-                        Ok(s) => {
-                            prepare_session(&s);
-                            workspace().add(s);
-                            note = format!("Opened {}", path.display());
-                        }
-                        Err(e) => note = format!("Open failed: {}: {e}", path.display()),
-                    }
+                    note = open_path(path);
                 }
                 note
             }
@@ -4693,6 +4686,105 @@ fn open_files() {
         };
         global::<FileStatus>().set(FileStatus(note));
     });
+}
+
+/// Opens one file in a new tab; returns the note for the status bar.
+fn open_path(path: std::path::PathBuf) -> String {
+    match Session::open(path.clone()) {
+        Ok(s) => {
+            prepare_session(&s);
+            workspace().add(s);
+            format!("Opened {}", path.display())
+        }
+        Err(e) => format!("Open failed: {}: {e}", path.display()),
+    }
+}
+
+/// File > Open Recent is showing: the list as it was when opened.
+#[derive(Clone, Default, PartialEq)]
+struct RecentOpen(Option<Vec<std::path::PathBuf>>);
+
+fn recent_dialog() -> impl IntoElement {
+    let files = || global::<RecentOpen>().get().0.unwrap_or_default();
+    let close = || global::<RecentOpen>().set(RecentOpen(None));
+    let mut p = panel().min_w(px(420.0)).child(text(|| "Open Recent").text_color(rgb(TEXT())));
+    // As many rows as the list can hold; the empty ones are not built.
+    for i in 0..10 {
+        p = p.child(when(
+            move || i < files().len(),
+            move || {
+                chip(
+                    move || files().get(i).map_or_else(String::new, |f| f.display().to_string()),
+                    || false,
+                    move || {
+                        let Some(path) = files().get(i).cloned() else { return };
+                        close();
+                        let note = open_path(path);
+                        refresh_model();
+                        global::<FileStatus>().set(FileStatus(note));
+                    },
+                )
+            },
+        ));
+    }
+    let p = p.child(
+        view()
+            .flex_row()
+            .justify_end()
+            .gap(px(GAP))
+            .child(chip(|| "Clear history".into(), || false, move || {
+                app_core::recent::clear();
+                close();
+            }))
+            .child(chip(|| "Close".into(), || false, close)),
+    );
+    overlay(|| global::<RecentOpen>().get().0.is_some(), "Open Recent", close, p)
+}
+
+/// Help > Keyboard Shortcuts is showing.
+#[derive(Clone, Default, PartialEq)]
+struct ShortcutsOpen(bool);
+
+/// The shortcuts this program has: the ones `handle_key` knows, then the tools'. They cannot be changed.
+fn shortcut_rows() -> Vec<(String, String)> {
+    let mut rows: Vec<(String, String)> = [
+        ("Undo", "Ctrl+Z"),
+        ("Redo", "Ctrl+Y, Ctrl+Shift+Z"),
+        ("Invert selection", "Ctrl+I"),
+        ("Toggle Quick Mask", "Shift+Q"),
+        ("Swap colors", "X"),
+        ("Default colors", "D"),
+        ("Apply the pending tool operation", "Enter"),
+        ("Cancel the pending tool operation", "Esc"),
+    ]
+    .map(|(a, k)| (a.to_owned(), k.to_owned()))
+    .to_vec();
+    for t in session().tools() {
+        if let Some(app_core::tool::Shortcut { key: app_core::tool::Key::Char(c), mods }) = t.shortcut {
+            rows.push((t.label, format!("{}{}", if mods.shift { "Shift+" } else { "" }, c.to_ascii_uppercase())));
+        }
+    }
+    rows
+}
+
+fn shortcuts_dialog() -> impl IntoElement {
+    let close = || global::<ShortcutsOpen>().set(ShortcutsOpen(false));
+    // Two columns so the list fits the window.
+    let column = |half: usize| {
+        let mut col = view().flex_col().gap(px(GAP)).min_w(px(300.0));
+        let rows = shortcut_rows();
+        let split = rows.len().div_ceil(2);
+        for (action, key) in rows.into_iter().skip(half * split).take(split) {
+            let (action, key) = (intern(&action), intern(&key));
+            col = col.child(view().flex_row().justify_between().gap(px(PAD)).child(text(move || action).text_color(rgb(MUTED()))).child(text(move || key).text_color(rgb(TEXT()))));
+        }
+        col
+    };
+    let p = panel()
+        .child(text(|| "Keyboard Shortcuts").text_color(rgb(TEXT())))
+        .child(view().flex_row().items_start().gap(px(PAD)).child(column(0)).child(column(1)))
+        .child(view().flex_row().justify_end().child(chip(|| "Close".into(), || false, close)));
+    overlay(|| global::<ShortcutsOpen>().get().0, "Keyboard Shortcuts", close, p)
 }
 
 /// File > Open as Layers: the picked files' layers go onto the current image.
@@ -6743,6 +6835,7 @@ fn menu_bar() -> impl IntoElement {
                     global::<NewOpen>().set(NewOpen(true));
                 }),
                 entry("Open…", open_files),
+                entry("Open Recent…", || global::<RecentOpen>().set(RecentOpen(Some(app_core::recent::files())))),
             ]
             .into_iter()
             .chain(needs_doc(vec![entry("Open as layers…", open_as_layers), Entry::Sep, entry("Save", save_xcf), entry("Save As…", save_xcf_as), entry("Save a Copy…", save_copy), entry("Export As…", export_image), entry("Overwrite", overwrite_source), entry("Revert", ask_revert), Entry::Sep, entry("Close view", || close_tab(global::<Tabs>().get().1)), entry("Close all", close_all_tabs)]))
@@ -6792,6 +6885,7 @@ fn menu_bar() -> impl IntoElement {
                     }),
                 ),
                 Entry::Sep,
+                entry("Keyboard Shortcuts…", || global::<ShortcutsOpen>().set(ShortcutsOpen(true))),
                 entry("Settings…", || {
                     global::<LayoutDraft>().set(LayoutDraft::default());
                     global::<SettingsOpen>().set(SettingsOpen(true));
@@ -7492,6 +7586,8 @@ pub fn App() -> impl IntoElement {
             .child(gallery_dialog())
             .child(settings_dialog())
             .child(properties_dialog())
+            .child(recent_dialog())
+            .child(shortcuts_dialog())
             .child(convert_dialog())
             .child(display_dialog())
             .child(curves_dialog())
