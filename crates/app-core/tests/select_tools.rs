@@ -1,6 +1,6 @@
 //! The selection tools through `Session` and the tool framework: pointer events in, selection and undo history out.
 
-use app_core::tool::{Button, Mods, OverlayStyle, RawPointer};
+use app_core::tool::{Button, Mods, OverlayShape, OverlayStyle, RawPointer};
 use app_core::tool::builtin::select;
 use app_core::tool::ToolId;
 use app_core::Intent;
@@ -474,4 +474,25 @@ mod scissors_tests {
         assert!((45..=55).contains(&b.y) && (120..=140).contains(&(b.y + b.h as i32)), "{b:?}");
         assert_eq!(s.model().undo_label.as_deref(), Some("Scissors Select"));
     }
+}
+
+#[test]
+fn free_select_shows_a_pending_segment_under_the_pointer() {
+    let s = session();
+    use_tool(&s, app_core::tool::builtin::free_select::FREE_SELECT);
+    let none = Mods::default();
+    // Nothing placed yet: hovering draws nothing.
+    assert!(!s.pointer_hover(&at(30.0, 30.0, 0, none)));
+    click(&s, (100.0, 100.0), none);
+    click(&s, (200.0, 100.0), none);
+    click(&s, (200.0, 200.0), none);
+    let last = |s: &app_core::Session| s.host().overlay().shapes.iter().rev().find_map(|(_, shape)| match shape {
+        OverlayShape::Polyline { points, .. } => Some(points.clone()),
+        _ => None,
+    });
+    assert!(s.pointer_hover(&at(150.0, 180.0, 100, none)));
+    assert_eq!(last(&s), Some(vec![(200.0, 200.0), (150.0, 180.0)]));
+    // Within the grab radius of the first point the segment ends on it.
+    s.pointer_hover(&at(102.0, 101.0, 120, none));
+    assert_eq!(last(&s), Some(vec![(200.0, 200.0), (100.0, 100.0)]));
 }

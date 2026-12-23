@@ -2023,6 +2023,14 @@ impl Session {
         self.sync_tool_state();
     }
 
+    /// The pointer moved with no button down. `true` when the tool's overlay changed (the front end redraws then).
+    pub fn pointer_hover(&self, raw: &tool::RawPointer) -> bool {
+        let mut host = self.0.host.lock().unwrap();
+        let before = host.overlay().clone();
+        host.hover(raw);
+        *host.overlay() != before
+    }
+
     pub fn pointer_up(&self, raw: &tool::RawPointer, button: tool::Button) {
         self.0.host.lock().unwrap().up(raw, button);
         self.sync_tool_state();

@@ -22,8 +22,9 @@
 //! - GIMP applies the selection live when the shape closes and again after every vertex move; here the selection is
 //!   made once, on Enter, on a double click inside, or when the tool changes (an unclosed shape is committed too, as
 //!   `gimp_free_select_tool_commit`). A change of the selection by something else drops the pending shape.
-//! - No pending segment from the last vertex to the pointer (hover is not delivered to tools yet), and no "Click to
-//!   close shape" status text.
+//! - Hovering draws the pending segment from the last vertex to the pointer (`gimp_tool_polygon_hover`): it jumps to
+//!   the first point where a click would close the shape, is not drawn over a grabbable vertex, and Ctrl holds its
+//!   15 degree steps. No "Click to close shape" status text.
 //! - Vertex moves use the similarity fit as read from the function name; the exact `fit_segment` was not compared.
 
 use gimp_engine::command::{SelectionOp, SelectionShape};
@@ -156,6 +157,27 @@ impl FreeSelectTool {
             shapes.push((OverlayStyle::Handle, OverlayShape::Handle { at: self.points[i], kind: HandleKind::Circle }));
         }
         ToolOutput { overlay: Some(Overlay { shapes }), cursor: Some(CursorHint::Crosshair), ..Default::default() }
+    }
+
+    /// The pending segment (`gimp_tool_polygon_hover`).
+    fn hover(&self, e: &PointerEvent) -> ToolOutput {
+        let Some(&last) = self.segs.last() else { return ToolOutput::none() };
+        if self.closed || self.press.is_some() {
+            return ToolOutput::none();
+        }
+        let closes = self.points.len() >= 3 && dist(e.pos, self.points[0]) < GRAB * e.image_per_screen;
+        let to = match () {
+            _ if closes => Some(self.points[0]),
+            _ if !e.mods.shift && self.grab_at(e.pos, e.image_per_screen).is_some() => None,
+            _ if e.mods.ctrl => Some(constrained(self.points[last], e.pos)),
+            _ => Some(e.pos),
+        };
+        let mut out = self.shown();
+        if let (Some(to), Some(overlay)) = (to, &mut out.overlay) {
+            let from = *self.points.last().unwrap_or(&self.points[last]);
+            overlay.shapes.push((OverlayStyle::Rubber, OverlayShape::Polyline { points: vec![from, to], closed: false }));
+        }
+        out
     }
 
     fn grab_at(&self, pos: P, per_screen: f32) -> Option<usize> {
@@ -355,7 +377,7 @@ impl Tool for FreeSelectTool {
                 self.press = None;
                 self.cleared()
             }
-            PointerPhase::Hover => ToolOutput::none(),
+            PointerPhase::Hover => self.hover(e),
         }
     }
 

@@ -929,6 +929,21 @@ struct Hand(bool);
 #[derive(Clone, Default, PartialEq)]
 struct Hover(Option<[f32; 2]>);
 
+/// The pointer moved over the canvas with no button down: tools that show something under it (a pending segment) redraw.
+fn tool_hover(e: &MouseEvent) {
+    use app_core::tool::{Mods, RawPointer};
+    let vp = effective_vp();
+    let raw = RawPointer {
+        mods: Mods { shift: e.modifiers.shift, ctrl: e.modifiers.ctrl, alt: e.modifiers.alt },
+        image_per_screen: 1.0 / vp.zoom.max(1e-4),
+        ..RawPointer::mouse(0.0, 0.0, 0)
+    };
+    let (x, y) = vp.screen_to_image(e.position.x.0, e.position.y.0);
+    if session().pointer_hover(&RawPointer { pos: (x, y), screen_pos: (e.page_position.x.0, e.page_position.y.0), ..raw }) {
+        refresh_model();
+    }
+}
+
 /// A sample point the Move tool is dragging: its id and where it is now (image coordinates, pixel centre).
 #[derive(Clone, Default, PartialEq)]
 struct SampleDrag(Option<(gimp_engine::SamplePointId, f32, f32)>);
@@ -7114,8 +7129,13 @@ pub fn App() -> impl IntoElement {
                                 }
                                 drag.set(Drag(Some((cx, cy))));
                             }
-                            // Every tool takes its input from the touch events (`tool_touch`); only panning uses the mouse.
-                            _ => drag.set(Drag(None)),
+                            // Every tool takes its input from the touch events (`tool_touch`); the mouse only pans and hovers.
+                            button => {
+                                drag.set(Drag(None));
+                                if button.is_none() {
+                                    tool_hover(e);
+                                }
+                            }
                         }
                     })
                     .on_mouse_leave(|_: &MouseEvent| global::<Hover>().set(Hover(None)))
