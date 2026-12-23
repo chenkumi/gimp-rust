@@ -618,6 +618,10 @@ pub enum Intent {
     ScaleLayer { width: u32, height: u32, interpolation: gimp_engine::Interpolation },
     /// Layer > Layers to Image Size on the active layer.
     LayersToImageSize,
+    /// Layer > Resize Layers to Selection.
+    LayersToSelection,
+    /// Edit > Paste Into Selection.
+    PasteInto,
     /// Image > Fit Canvas to Layers / to Selection (`gimp_image_resize_to_layers` / `_to_selection`).
     FitCanvasToLayers,
     FitCanvasToSelection,
@@ -762,6 +766,8 @@ impl Intent {
             Intent::RemoveAlphaChannel => "remove-alpha-channel",
             Intent::ResizeLayer { .. } => "resize-layer",
             Intent::LayersToImageSize => "layers-to-image-size",
+            Intent::LayersToSelection => "layers-to-selection",
+            Intent::PasteInto => "paste-into",
             Intent::ScaleImage { .. } => "scale-image",
             Intent::ScaleLayer { .. } => "scale-layer",
             Intent::FitCanvasToLayers => "fit-canvas-to-layers",
@@ -3008,6 +3014,7 @@ impl Session {
                 }
             }
             Intent::Paste { floating, in_place } => sync(Command::Paste { doc, floating, in_place }),
+            Intent::PasteInto => sync(Command::PasteInto { doc, in_place: false }),
             Intent::Clear => {
                 let Some(layer) = active else { return };
                 // `gimp_drawable_edit_clear`: transparent with an alpha channel, the background colour without one.
@@ -3050,6 +3057,17 @@ impl Session {
                 let Some(row) = m.layers.iter().find(|l| l.active) else { return };
                 let (w, h) = self.image_size();
                 self.host().edit("Layer to Image Size", Command::ResizeLayer { doc, layer: row.id, size: Size { w, h }, offset: row.offset, fill: None });
+            }
+            // `layers_crop_to_selection`: every selected layer takes the selection's bounds.
+            Intent::LayersToSelection => {
+                let Some(r) = m.selection_bounds else { return self.fail("Cannot crop because the current selection is empty") };
+                let commands: Vec<Command> = m
+                    .layers
+                    .iter()
+                    .filter(|l| l.selected || l.active)
+                    .map(|l| Command::ResizeLayer { doc, layer: l.id, size: Size { w: r.w, h: r.h }, offset: Point { x: l.offset.x - r.x, y: l.offset.y - r.y }, fill: None })
+                    .collect();
+                self.host().edit_many("Crop Layer to Selection", commands);
             }
             Intent::FitCanvasToLayers => {
                 // `gimp_image_resize_to_layers`: the union of every layer's bounds (hidden ones too).

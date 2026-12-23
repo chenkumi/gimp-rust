@@ -189,7 +189,16 @@ pub fn float_selection(
 /// 把浮動圖層疊回它附著的圖層(依浮動圖層的模式與不透明度,`gimp_floating_selection_anchor`)並移除它;回傳改變的文件範圍。
 pub fn anchor(state: &mut State, doc: DocId, light: Light) -> Result<Rect> {
     let at = state.layers.iter().position(|l| l.floating_of.is_some()).ok_or_else(no_floating)?;
-    let floating = state.layers[at].clone();
+    let mut floating = state.layers[at].clone();
+    // 「Paste Into」的裁切遮罩先乘進浮動像素,落定時選取外的部分才不會蓋上去。
+    if let Some(m) = floating.mask.take().filter(|m| m.clip.is_some()) {
+        let masked: Vec<(TileCoord, TileData)> = floating
+            .tiles
+            .iter()
+            .filter_map(|(&c, t)| crate::layermask::composite_tile(&floating, &m, c, Some(&t[..])).map(|d| (c, TileData::from(d))))
+            .collect();
+        floating.tiles = masked.into_iter().collect();
+    }
     let target_id = floating.floating_of.expect("found by floating_of");
     let target = state.layer(target_id).ok_or(EngineError::LayerNotFound(doc, target_id))?;
     if target.locked {
@@ -249,6 +258,7 @@ pub fn to_layer(state: &mut State) -> Result<Rect> {
     let l = state.layers.iter_mut().find(|l| l.floating_of.is_some()).ok_or_else(no_floating)?;
     l.floating_of = None;
     l.float_origin = None;
+    l.mask = l.mask.take().filter(|m| m.clip.is_none());
     l.generation = crate::state::next_gen();
     Ok(l.doc_rect())
 }

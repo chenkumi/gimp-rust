@@ -772,6 +772,8 @@ pub enum Command {
     /// Edit > Paste / Paste In Place / Paste as New Layer:`floating` = 貼成附著在作用中圖層的浮動選取,否則新圖層;
     /// `in_place` = 保留複製時的位置,否則置中。
     Paste { doc: DocId, floating: bool, in_place: bool },
+    /// *Edit > Paste Into Selection*:浮動選取,只在目前的選取內顯示;沒有選取時同一般貼上。
+    PasteInto { doc: DocId, in_place: bool },
     /// Edit > Paste as New Image:剪貼簿變成新文件(`created_docs`)。
     PasteAsNewImage,
     /// Select > Copy and Float:同 `FloatSelection`,但原圖層不剪掉(`gimp_selection_float` 的 `cut_image` = FALSE)。

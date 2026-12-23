@@ -1136,7 +1136,31 @@ fn effective_vp() -> Viewport {
 }
 
 fn store_vp(v: Viewport) {
+    remember_zoom(v.zoom);
     global::<Vp>().set(Vp(Some([v.zoom, v.pan_x, v.pan_y])));
+}
+
+thread_local! {
+    /// View > Revert Zoom (`gimp_display_shell_scale_save_revert_values`): the viewport before the last zoom change,
+    /// and when zooming last happened. Changes closer than `SCALE_TIMEOUT` (2 s) count as one.
+    static REVERT_ZOOM: Cell<(Option<[f32; 3]>, Option<Instant>)> = const { Cell::new((None, None)) };
+}
+
+fn remember_zoom(new_zoom: f32) {
+    let Some(old @ [zoom, ..]) = global::<Vp>().get_untracked().0 else { return };
+    if zoom == new_zoom {
+        return;
+    }
+    let (saved, last) = REVERT_ZOOM.get();
+    let keep = last.is_some_and(|t| t.elapsed().as_secs() < 2);
+    REVERT_ZOOM.set((if keep { saved } else { Some(old) }, Some(Instant::now())));
+}
+
+fn revert_zoom() {
+    let (Some([zoom, pan_x, pan_y]), _) = REVERT_ZOOM.get() else { return };
+    // Reverting saves the current one, so a second revert goes back.
+    REVERT_ZOOM.set((REVERT_ZOOM.get().0, None));
+    store_vp(Viewport { zoom, pan_x, pan_y });
 }
 
 /// Stores a viewport the user scrolled or zoomed, keeping the image reachable.
@@ -1156,6 +1180,7 @@ fn refresh_model() {
     let ws = workspace();
     if LAST_EPOCH.replace(ws.epoch()) != ws.epoch() {
         global::<Vp>().set(Vp(None));
+        REVERT_ZOOM.set((None, None));
         global::<Drag>().set(Drag(None));
         global::<LayoutDraft>().set(LayoutDraft::default());
         global::<GridDraft>().set(GridDraft(None));
@@ -6867,6 +6892,7 @@ fn menu_bar() -> impl IntoElement {
                 intent_entry("Copy Visible", Intent::CopyVisible),
                 intent_entry("Paste", Intent::Paste { floating: true, in_place: false }),
                 intent_entry("Paste In Place", Intent::Paste { floating: true, in_place: true }),
+                intent_entry("Paste Into Selection", Intent::PasteInto),
                 intent_entry("Paste as New Layer", Intent::Paste { floating: false, in_place: false }),
                 entry("Paste as New Image", paste_as_new_image),
                 Entry::Sep,
@@ -6968,6 +6994,8 @@ fn menu_bar() -> impl IntoElement {
                 view_action("Zoom in", ViewAction::Step { out: false }),
                 view_action("Zoom out", ViewAction::Step { out: true }),
                 view_action("Fit image", ViewAction::FitImage),
+                view_action("Fill window", ViewAction::FillWindow),
+                entry("Revert zoom", revert_zoom),
                 view_action("Center image", ViewAction::Center),
                 view_action("Zoom 100%", ViewAction::ActualSize),
                 Entry::Sub(
@@ -7138,6 +7166,7 @@ fn menu_bar() -> impl IntoElement {
                     ],
                 ),
                 intent_entry("Layer to image size", Intent::LayersToImageSize),
+                intent_entry("Resize layers to selection", Intent::LayersToSelection),
                 intent_entry("Crop to content", Intent::CropLayerToContent),
                 Entry::Sub("Scale layer".into(), layer_scale_entries()),
                 Entry::Sub(

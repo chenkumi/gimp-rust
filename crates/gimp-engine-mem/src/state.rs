@@ -108,6 +108,9 @@ pub struct LayerMask {
     pub apply: bool,
     /// 編輯目標是遮罩而不是圖層(`gimp_layer_set_edit_mask`)。
     pub edit: bool,
+    /// 「Paste Into Selection」的裁切:遮罩由這個選取(文件座標)在圖層目前位置取樣而得,附帶取樣時的圖層位移;
+    /// 圖層移動後重算(`layermask::reclip`),裁切範圍因此留在原處。這種遮罩不是使用者的圖層遮罩,介面不顯示。
+    pub clip: Option<(Arc<crate::selection::Selection>, Point)>,
 }
 
 #[derive(Clone)]
@@ -235,7 +238,7 @@ impl Layer {
             offset: self.offset,
             size: self.size,
             has_alpha: self.has_alpha,
-            has_mask: self.mask.is_some(),
+            has_mask: self.mask.as_ref().is_some_and(|m| m.clip.is_none()),
             mask_show: self.mask.as_ref().is_some_and(|m| m.show),
             mask_edit: self.mask.as_ref().is_some_and(|m| m.edit),
             mask_apply: self.mask.as_ref().is_none_or(|m| m.apply),

@@ -61,6 +61,8 @@ pub enum ViewAction {
     /// into the rectangle (GIMP `gimp_display_shell_scale_to_rectangle`).
     ZoomToRect { from: (f32, f32), to: (f32, f32), out: bool },
     FitImage,
+    /// View > Fill Window (`gimp_display_shell_scale_fill`): the image covers the view, centred.
+    FillWindow,
     /// Screen pixels.
     PanBy { dx: f32, dy: f32 },
     /// One zoom preset in or out (GIMP `view-zoom-in` / `view-zoom-out`).
@@ -125,6 +127,10 @@ impl ViewAction {
                 *vp = Viewport { zoom, pan_x: target.0 - point.0 * zoom, pan_y: target.1 - point.1 * zoom };
             }
             ViewAction::FitImage => *vp = Viewport::fit(image.0, image.1, view.0, view.1),
+            ViewAction::FillWindow => {
+                let zoom = (view.0 / image.0).max(view.1 / image.1).clamp(Viewport::MIN_ZOOM, Viewport::MAX_ZOOM);
+                *vp = Viewport { zoom, pan_x: (view.0 - image.0 * zoom) / 2.0, pan_y: (view.1 - image.1 * zoom) / 2.0 };
+            }
             ViewAction::PanBy { dx, dy } => vp.pan_by(dx, dy),
             ViewAction::Step { out } => {
                 let zoom = zoom_step(out, vp.zoom as f64) as f32;

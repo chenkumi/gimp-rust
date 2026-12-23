@@ -58,13 +58,20 @@ fn check_format(clip: &State, dest: &State) -> Result<()> {
 }
 
 /// 貼上:`floating` = 浮動選取(附著在作用中圖層),否則新圖層;`in_place` = 保留來源位置,否則置中。
-pub fn paste(work: &mut Work, doc: DocId, clip: &State, floating: bool, in_place: bool) -> Result<LayerId> {
+/// `into` = 「Paste Into Selection」(`GIMP_PASTE_TYPE_FLOATING_INTO`):保留選取、置中於選取外框、只在選取內顯示;
+/// 一般的浮動貼上則清除選取(`gimp_edit_paste`)。未對齊:貼入後改變選取,裁切範圍不跟著變。
+pub fn paste(work: &mut Work, doc: DocId, clip: &State, floating: bool, in_place: bool, into: bool) -> Result<LayerId> {
     check_format(clip, &work.state)?;
     let mut l: Layer = clip.layers.first().cloned().ok_or_else(|| EngineError::NotAllowed("the clipboard is empty".into()))?;
     l.id = work.new_layer_id();
     l.generation = crate::state::next_gen();
     if !in_place {
         l.offset = Point { x: (work.state.size.w as i32 - l.size.w as i32) / 2, y: (work.state.size.h as i32 - l.size.h as i32) / 2 };
+    }
+    let selection = work.state.selection.clone().filter(|_| into);
+    if let (false, Some(s)) = (in_place, &selection) {
+        let b = s.bounds();
+        l.offset = Point { x: b.x + (b.w as i32 - l.size.w as i32) / 2, y: b.y + (b.h as i32 - l.size.h as i32) / 2 };
     }
     let target = work.state.active.and_then(|id| work.state.layer(id).map(|t| t.id));
     let at = match target {
@@ -76,6 +83,11 @@ pub fn paste(work: &mut Work, doc: DocId, clip: &State, floating: bool, in_place
             return Err(EngineError::NotAllowed("a floating selection already exists".into()));
         }
         l.floating_of = Some(target.ok_or_else(|| EngineError::NotAllowed("there is no layer to paste into".into()))?);
+        if let Some(s) = &selection {
+            l.mask = Some(crate::layermask::clip_to(s, l.offset, l.size));
+        } else if !into && work.state.selection.take().is_some() {
+            work.selection_changed = true;
+        }
     }
     let (id, rect) = (l.id, l.doc_rect());
     work.insert_at(l, at, doc)?;

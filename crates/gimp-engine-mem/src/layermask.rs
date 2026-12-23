@@ -92,7 +92,7 @@ pub fn create(layer: &Layer, init: MaskInit, selection: Option<&Selection>) -> L
             }
         }
     }
-    LayerMask { tiles, show: false, apply: true, edit: true }
+    LayerMask { tiles, show: false, apply: true, edit: true, clip: None }
 }
 
 /// 遮罩乘進圖層的 Alpha 色版(沒有 Alpha 色版時先加上;完全被遮掉的像素清成 0)。呼叫端之後丟掉遮罩。
@@ -140,6 +140,27 @@ pub fn scale_alpha(px: &mut [u8], m: u8) {
     };
     if zero {
         px.fill(0);
+    }
+}
+
+/// 浮動圖層被選取裁切時的遮罩(見 `LayerMask::clip`)。
+pub fn clip_to(selection: &std::sync::Arc<Selection>, offset: gimp_engine::Point, size: gimp_engine::Size) -> LayerMask {
+    let mut data = vec![0u8; (size.w * size.h) as usize];
+    selection.fill_mask(gimp_engine::Rect::new(offset.x, offset.y, size.w, size.h), &mut data);
+    let mut m = from_pixels(&gimp_engine::extension::PixelBuffer { size, format: gimp_engine::PixelFormat::GRAY8, data }, (false, false, true));
+    m.clip = Some((selection.clone(), offset));
+    m
+}
+
+/// 浮動圖層移動過就重算裁切遮罩。
+pub fn reclip(state: &mut crate::state::State) {
+    for l in state.layers.iter_mut().filter(|l| l.floating_of.is_some()) {
+        if let Some((sel, at)) = l.mask.as_ref().and_then(|m| m.clip.clone()) {
+            if at != l.offset {
+                l.mask = Some(clip_to(&sel, l.offset, l.size));
+                l.generation = crate::state::next_gen();
+            }
+        }
     }
 }
 
@@ -257,7 +278,7 @@ pub fn from_pixels(buf: &gimp_engine::extension::PixelBuffer, state: (bool, bool
             }
         }
     }
-    LayerMask { tiles, show: state.0, edit: state.1, apply: state.2 }
+    LayerMask { tiles, show: state.0, edit: state.1, apply: state.2, clip: None }
 }
 
 /// 幾何運算(翻轉、旋轉、縮放、變形、裁切)要讓遮罩跟著圖層:把遮罩當成一個 RGBA8 圖層(R = G = B = 遮罩值,
@@ -279,7 +300,7 @@ pub fn both<R>(layer: &mut Layer, f: impl Fn(&mut Layer, bool) -> Result<R>) -> 
                 v.iter().any(|&b| b != 0).then(|| (*c, TileData::from(v)))
             })
             .collect();
-        layer.mask = Some(LayerMask { tiles, show, edit, apply });
+        layer.mask = Some(LayerMask { tiles, show, edit, apply, clip: None });
     }
     Ok(r)
 }

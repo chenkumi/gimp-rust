@@ -84,3 +84,23 @@ fn crop_image_to_content_uses_what_is_visible() {
     assert_eq!(info.size, Size { w: 4, h: 2 });
     assert_eq!(info.layers[0].offset, Point { x: 0, y: 0 });
 }
+
+#[test]
+fn paste_into_stays_inside_the_selection_even_after_moving() {
+    let e = MemEngine::new();
+    let (d, layer) = doc(&e, Some(RED));
+    let green = Rgba { r: 0.0, g: 1.0, b: 0.0, a: 1.0 };
+    let (src, src_layer) = doc(&e, Some(green));
+    e.execute(Command::Copy { doc: src, layer: src_layer }).unwrap();
+    select(&e, d); // x 2..6, y 3..5
+    e.execute(Command::PasteInto { doc: d, in_place: true }).unwrap();
+    let px = |x: usize, y: usize| e.flatten(d).unwrap().data[(y * 8 + x) * 4..][..3].to_vec();
+    assert_eq!((px(2, 3), px(1, 3)), (vec![0, 255, 0], vec![255, 0, 0]), "clipped to the selection");
+    let floating = e.document(d).unwrap().layers[0].id;
+    assert!(!e.document(d).unwrap().layers[0].has_mask, "the clip is not a layer mask");
+    e.execute(Command::SetLayer { doc: d, layer: floating, patch: gimp_engine::command::LayerPatch { offset: Some(Point { x: 3, y: 0 }), ..Default::default() } }).unwrap();
+    assert_eq!((px(3, 3), px(6, 3), px(2, 3)), (vec![0, 255, 0], vec![255, 0, 0], vec![255, 0, 0]), "the clip stays where it was");
+    e.execute(Command::AnchorFloating { doc: d }).unwrap();
+    assert_eq!((px(3, 3), px(6, 3), px(0, 0)), (vec![0, 255, 0], vec![255, 0, 0], vec![255, 0, 0]));
+    let _ = layer;
+}

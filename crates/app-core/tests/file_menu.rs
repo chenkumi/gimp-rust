@@ -48,3 +48,28 @@ fn the_3d_transform_tool_moves_the_layer_in_depth_from_its_fields() {
     let l = &s.model().layers[0];
     assert!((49..=52).contains(&l.size.w) && (24..=26).contains(&l.offset.x), "{:?} {:?}", l.size, l.offset);
 }
+
+#[test]
+fn layers_resize_to_the_selection_and_the_view_fills_the_window() {
+    let s = Session::new_blank((20, 20), Default::default(), Default::default(), None, PixelFormat::RGBA8, ColorSpace::SRGB, None);
+    s.dispatch(Intent::SelectAll);
+    s.dispatch(Intent::ShrinkSelection);
+    let start = std::time::Instant::now();
+    let r = s.model().select_radius;
+    while s.model().selection_bounds.is_none_or(|b| b.w != 20 - 2 * r) && start.elapsed() < std::time::Duration::from_secs(5) {
+        s.pump();
+        std::thread::sleep(std::time::Duration::from_millis(5));
+    }
+    s.dispatch(Intent::LayersToSelection);
+    let start = std::time::Instant::now();
+    while s.model().layers[0].size.w == 20 && start.elapsed() < std::time::Duration::from_secs(5) {
+        s.pump();
+        std::thread::sleep(std::time::Duration::from_millis(5));
+    }
+    let l = &s.model().layers[0];
+    assert_eq!((l.size.w, l.size.h, l.offset.x, l.offset.y), (20 - 2 * r, 20 - 2 * r, r as i32, r as i32));
+
+    let mut v = proto_common::Viewport { zoom: 1.0, pan_x: 0.0, pan_y: 0.0 };
+    app_core::tool::ViewAction::FillWindow.apply(&mut v, (200.0, 100.0), (50.0, 50.0));
+    assert_eq!((v.zoom, v.pan_x, v.pan_y), (4.0, 0.0, -50.0));
+}

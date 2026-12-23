@@ -6,14 +6,11 @@
 
 | 選單 | 缺 | 備註 |
 |---|---|---|
-| Edit | Paste Into Selection | 小 |
 | File | Open Location、Open as Link Layer、Create Template、Copy Image Location、Show in File Manager | |
 | Edit | 具名緩衝區(Cut / Copy / Paste Named)、Fill Selection Outline、Keyboard Shortcuts 重新綁定、Preferences(目前只有部分 Settings) | |
-| View | Revert Zoom、Fill Window | 小 |
 | View | 視圖旋轉與翻轉、Fullscreen、Dot for Dot、Show All、Show Layer / Canvas Boundary、Show Sample Points、Snap 到路徑 / 邊界 / 等距、Padding Color、Display Filters | |
 | Image | 格線顏色、Print Size | |
 | Image | Indexed 模式、32 位元整數 / 64 位元浮點、任意角度旋轉 | |
-| Layer | Resize Layers to Selection | 小 |
 | Layer | 多圖層的 Add / Apply / Delete Masks、任意角度旋轉、Rasterize | |
 | Colors | Histogram 對話框(面板已有) | |
 | Filters / Blur | Focus、Lens、Selective Gaussian、Variable Blur | GEGL 移植 |

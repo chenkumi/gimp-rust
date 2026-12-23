@@ -337,7 +337,7 @@ pub fn label_of(cmd: &Command) -> String {
         Command::NewLayerFromVisible { .. } => "New from Visible",
         Command::CropLayerToContent { .. } => "Crop Layer to Content",
         Command::CropImageToContent { .. } => "Resize Image",
-        Command::Paste { floating: true, .. } => "Paste",
+        Command::Paste { floating: true, .. } | Command::PasteInto { .. } => "Paste",
         Command::Paste { .. } => "Paste as New Layer",
         Command::AnchorFloating { .. } => "Anchor Floating Selection",
         Command::FloatingToLayer { .. } => "Floating Selection to Layer",
@@ -596,6 +596,7 @@ fn may_leave_transparency(cmd: &Command) -> bool {
 pub fn apply(work: &mut Work, cmd: Command, env: &Env<'_>) -> Result<CommandOutcome> {
     let out = apply_command(work, cmd, env)?;
     refresh_effects(work, env)?;
+    crate::layermask::reclip(&mut work.state);
     Ok(out)
 }
 
