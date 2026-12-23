@@ -14,7 +14,7 @@
 | Colors | Histogram 對話框(面板已有) | |
 | Filters / Blur | Focus | GEGL 移植 |
 | Filters / Enhance | Deinterlace | GEGL 移植 |
-| Filters / Distorts | Apply Lens、Engrave、Mosaic、Newsprint、Value Propagate(只有 Dilate / Erode) | GEGL 移植 |
+| Filters / Distorts | Apply Lens、Engrave、Newsprint、Value Propagate(只有 Dilate / Erode) | GEGL 移植 |
 | Filters / Edge-Detect | Neon | GEGL 移植 |
 | Filters / Generic | Convolution Matrix、Distance Map、Normal Map、GEGL Graph | |
 | Filters / Artistic | Apply Canvas、Glass Tile、SLIC、Waterpixels | GEGL 移植 |
@@ -29,4 +29,4 @@ View 選單與 GIMP 的差異:視圖旋轉 / 翻轉時尺規不跟著轉,文字�
 
 第五輪濾鏡第一批(Kaleidoscope、Lens Distortion、Selective Gaussian Blur、Bloom、Supernova、Lens Flare)與 GEGL 的差異:Kaleidoscope 沒有 Expand 與「不裁到輸入大小」;Lens Distortion 沒有背景色(超出部分透明);Selective Gaussian 只以自己當比較依據;Supernova 的種子預設 0(GEGL 是隨機);Bloom 的高斯一律用截斷 FIR。
 
-第五輪第二批(Wind、Oilify、Cartoon、Cubism、Solid Noise、Plasma、Perlin Noise、Bump Map、Displace、Variable Blur)的差異:雜訊與 Cubism 的種子預設 0(GEGL 是隨機),寬高固定用圖層大小;Cubism 背景固定透明;Oilify 不接逐點調整半徑 / 指數的 aux 圖;第二張輸入圖在對話框裡選圖層(預設目前圖層),沒有 GIMP 的影像來源挑選器;Variable Blur 半徑上限 200,σ ≥ 2 用三次方框近似;Displace 的 Loop 邊界是把取樣點折回圖內;Lens Blur 半徑上限 200,沒有「不裁到輸入大小」。
+第五輪第二批(Wind、Oilify、Cartoon、Cubism、Solid Noise、Plasma、Perlin Noise、Bump Map、Displace、Variable Blur)的差異:雜訊與 Cubism 的種子預設 0(GEGL 是隨機),寬高固定用圖層大小;Cubism 背景固定透明;Oilify 不接逐點調整半徑 / 指數的 aux 圖;第二張輸入圖在對話框裡選圖層(預設目前圖層),沒有 GIMP 的影像來源挑選器;Variable Blur 半徑上限 200,σ ≥ 2 用三次方框近似;Displace 的 Loop 邊界是把取樣點折回圖內;Lens Blur 半徑上限 200,沒有「不裁到輸入大小」;Mosaic 的 Rough tile surface 亂數由種子決定。

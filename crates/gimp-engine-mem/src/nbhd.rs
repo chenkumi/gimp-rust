@@ -30,6 +30,7 @@ mod extra2;
 mod artistic;
 mod composer;
 mod light;
+mod mosaic;
 mod noisegen;
 mod optics;
 mod more;
@@ -413,7 +414,7 @@ pub fn register(r: &mut gimp_engine::ProcedureRegistry) {
             build: noise_rgb,
         },
     ];
-    for p in procs.into_iter().chain(more::procs()).chain(extra::procs()).chain(extra2::procs()).chain(light::procs()).chain(optics::procs()).chain(artistic::procs()).chain(noisegen::procs()) {
+    for p in procs.into_iter().chain(more::procs()).chain(extra::procs()).chain(extra2::procs()).chain(light::procs()).chain(optics::procs()).chain(artistic::procs()).chain(noisegen::procs()).chain(mosaic::procs()) {
         r.register(Arc::new(p)).expect("unique");
     }
     for p in composer::procs() {
