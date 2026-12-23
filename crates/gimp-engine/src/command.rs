@@ -811,6 +811,16 @@ pub enum Command {
     /// Select > Distort(`distress-selection.scm`):選取的 Alpha 縮小、打散、模糊、放大、以門檻取回。
     /// `granularity` = 縮小的倍數,`spread` = 打散的距離,`smooth` = 模糊強度(× 0.32 為標準差)。
     DistortSelection { doc: DocId, threshold: f32, spread: u32, granularity: u32, smooth: f32, smooth_h: bool, smooth_v: bool, seed: u32 },
+    /// 形狀工具(`gimpshapetool.c`):填滿及 / 或描邊 `strokes`(影像座標),受選取範圍限制。`new_layer` 有名稱時先在
+    /// `layer` 上方新增透明圖層、畫在上面(GIMP 建向量圖層;這裡沒有,直接點陣化);`None` = 畫在 `layer` 上。
+    DrawShape {
+        doc: DocId,
+        layer: LayerId,
+        new_layer: Option<String>,
+        strokes: Vec<crate::PathStroke>,
+        fill: Option<Rgba>,
+        stroke: Option<(Rgba, f32, StrokeStyle)>,
+    },
     /// *Edit > Fill Path*:用 `color` 填路徑圍成的區域(even-odd),受選取範圍限制。
     FillPath { doc: DocId, layer: LayerId, path: crate::PathId, color: Rgba },
     /// *Edit > Stroke Path*:沿路徑畫一條寬 `width` 像素、顏色 `color` 的線,受選取範圍限制。

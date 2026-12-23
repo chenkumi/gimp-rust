@@ -14,6 +14,7 @@ pub mod options;
 pub mod paint;
 pub mod path_tool;
 pub mod select;
+pub mod shape_tool;
 pub mod text_tool;
 pub mod transform_frame;
 pub mod transform_tool;
@@ -28,7 +29,7 @@ pub fn needs_single_layer(id: &str) -> bool {
     [
         paint::PAINTBRUSH, paint::PENCIL, paint::AIRBRUSH, paint::INK, paint::ERASER,
         clone_tool::CLONE, clone_tool::HEAL, retouch_tool::SMUDGE, retouch_tool::CONVOLVE, retouch_tool::DODGE_BURN,
-        bucket_fill::BUCKET_FILL, gradient::GRADIENT, warp_tool::WARP,
+        bucket_fill::BUCKET_FILL, gradient::GRADIENT, warp_tool::WARP, shape_tool::SHAPE,
     ]
     .contains(&id)
 }
@@ -48,6 +49,7 @@ pub fn register_all_with(reg: &mut ToolRegistry, sources: &clone_tool::CloneSour
     reg.register(select::fuzzy_select_info(), Box::new(|| Box::new(select::FuzzySelectTool::new()))).expect("unique id");
     reg.register(select::by_color_select_info(), Box::new(|| Box::new(select::FuzzySelectTool::by_color()))).expect("unique id");
     reg.register(path_tool::path_info(), Box::new(|| Box::new(path_tool::PathTool::new()))).expect("unique id");
+    reg.register(shape_tool::shape_info(), Box::new(|| Box::new(shape_tool::ShapeTool::new()))).expect("unique id");
     reg.register(color_picker::color_picker_info(), Box::new(|| Box::new(color_picker::ColorPickerTool::new()))).expect("unique id");
     reg.register(magnify::magnify_info(), Box::new(|| Box::new(magnify::MagnifyTool::new()))).expect("unique id");
     reg.register(measure_tool::measure_info(), Box::new(|| Box::new(measure_tool::MeasureTool::new()))).expect("unique id");

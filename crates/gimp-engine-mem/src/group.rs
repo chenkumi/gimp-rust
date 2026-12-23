@@ -298,6 +298,7 @@ pub fn pixel_target(cmd: &Command) -> Option<LayerId> {
         | Command::Fill { layer, .. }
         | Command::StrokeSelection { layer, .. }
         | Command::FillPath { layer, .. }
+        | Command::DrawShape { layer, new_layer: None, .. }
         | Command::StrokePath { layer, .. }
         | Command::StrokeWithBrush { layer, .. }
         | Command::BucketFill { layer, .. }

@@ -29,6 +29,7 @@ fn body(name: &str) -> &'static str {
         "dodge" => r#"<path d="M15 9a5 5 0 11-10 0 5 5 0 0110 0zM13.5 12.500L20 20"/>"#,
         "align" => r#"<path d="M5 3v18M8 7h11v4H8zM8 14h7v4H8z"/>"#,
         "airbrush" => r#"<path d="M9 11h6v10H9zM10 11V7h4v4M4 4h.01M5 8h.01M8 5h.01M4 12h.01"/>"#,
+        "shape" => r#"<path d="M4 13h8v8H4zM16 3l5 9H11zM18 15a3 3 0 100 6 3 3 0 000-6z"/>"#,
         "ink" => r#"<path d="M12 3l6 8-6 10-6-10zM12 13v8M12 11h.01"/>"#,
         "heal" => r#"<path d="M14 4l6 6-10 10-6-6zM10 8l6 6M11 12h.01M13 10h.01M13 14h.01M15 12h.01"/>"#,
         "picker" => r#"<path d="M15 4l5 5-3 1-1-1-8 8v2H5v-2l8-8-1-1zM13 8l3 3"/>"#,

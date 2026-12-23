@@ -301,6 +301,7 @@ pub fn label_of(cmd: &Command) -> String {
         Command::TextToPath { along, .. } => if along.is_some() { "Text along Path" } else { "Text to Path" },
         Command::DistortSelection { .. } => "Distort Selection",
         Command::FillPath { .. } => "Fill Path",
+        Command::DrawShape { .. } => "Add Shape",
         Command::StrokePath { .. } => "Stroke Path",
         Command::StrokeWithBrush { source: gimp_engine::StrokeSource::Selection, .. } => "Stroke Selection",
         Command::StrokeWithBrush { .. } => "Stroke Path",
@@ -381,6 +382,7 @@ fn supports_16_bit(cmd: &Command) -> bool {
         | Command::SelectionToPath { .. }
         | Command::TextToPath { .. }
         | Command::FillPath { .. }
+        | Command::DrawShape { .. }
         | Command::StrokePath { .. }
         | Command::StrokeWithBrush { .. }
         | Command::SaveSelectionToChannel { .. }
@@ -464,6 +466,7 @@ fn supports_float(cmd: &Command) -> bool {
             | Command::SelectionToPath { .. }
             | Command::TextToPath { .. }
             | Command::FillPath { .. }
+            | Command::DrawShape { .. }
             | Command::StrokePath { .. }
             | Command::StrokeWithBrush { .. }
             | Command::SaveSelectionToChannel { .. }
@@ -528,6 +531,7 @@ fn may_leave_transparency(cmd: &Command) -> bool {
             | Command::Fill { .. }
             | Command::StrokeSelection { .. }
             | Command::FillPath { .. }
+            | Command::DrawShape { .. }
             | Command::StrokePath { .. }
             | Command::SaveSelectionToChannel { .. }
             | Command::DeleteChannel { .. }
@@ -1367,6 +1371,29 @@ fn apply_inner(work: &mut Work, cmd: Command, env: &Env<'_>) -> Result<CommandOu
                 }
             }
             work.mark_structure();
+        }
+        Command::DrawShape { layer, new_layer, strokes, fill, stroke, .. } => {
+            if strokes.iter().all(|s| s.nodes.len() < 2) {
+                return Err(EngineError::NotAllowed("not enough points to draw".into()));
+            }
+            let layer = match new_layer {
+                Some(name) => {
+                    let add = Command::AddLayer { doc: env.doc, name, kind: LayerKind::Raster, at: LayerPosition::Above(layer) };
+                    let added = apply_inner(work, add, env)?;
+                    let id = added.created_layers[0];
+                    out.created_layers.push(id);
+                    id
+                }
+                None => layer,
+            };
+            if let Some(color) = fill {
+                let mask = crate::path::to_selection(work.state.size, &strokes);
+                paint_path_mask(work, env, layer, color, mask)?;
+            }
+            if let Some((color, width, style)) = stroke.filter(|s| s.1 > 0.0) {
+                let mask = crate::path::stroke_mask(work.state.size, &strokes, width, &style);
+                paint_path_mask(work, env, layer, color, mask)?;
+            }
         }
         Command::FillPath { layer, path, color, .. } => {
             let strokes = find_path_mut(&mut work.state, path)?.strokes.clone();

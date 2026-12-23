@@ -20,7 +20,7 @@ use std::time::{Duration, Instant};
 
 use app_core::tool::action::clamp_pan;
 use app_core::tool::builtin::magnify::MAGNIFY;
-use app_core::tool::builtin::{align_tool, bucket_fill, clone_tool, color_picker, crop_tool, flip_tool, free_select, gradient, magnify, measure_tool, move_tool, paint, path_tool, retouch_tool, select, text_tool, transform_tool, warp_tool};
+use app_core::tool::builtin::{align_tool, bucket_fill, clone_tool, color_picker, crop_tool, flip_tool, free_select, gradient, magnify, measure_tool, move_tool, paint, path_tool, shape_tool, retouch_tool, select, text_tool, transform_tool, warp_tool};
 use app_core::tool::{ToolId, ViewAction};
 use app_core::{Intent, LayerRow, Model, Scenario, Session, StabilizerKind, Tab, Viewport, Workspace, image_size_from_env};
 use icons::icon;
@@ -677,7 +677,7 @@ fn no_document() -> bool {
 /// The tools that paint with the colours: their panel has a Color tab next to Settings.
 fn uses_color() -> bool {
     !global::<Hand>().get().0
-        && model().tool_id.as_ref().is_some_and(|t| matches!(t.0.as_str(), paint::PAINTBRUSH | paint::PENCIL | paint::AIRBRUSH | paint::INK | bucket_fill::BUCKET_FILL | gradient::GRADIENT | text_tool::TEXT | color_picker::COLOR_PICKER))
+        && model().tool_id.as_ref().is_some_and(|t| matches!(t.0.as_str(), paint::PAINTBRUSH | paint::PENCIL | paint::AIRBRUSH | paint::INK | shape_tool::SHAPE | bucket_fill::BUCKET_FILL | gradient::GRADIENT | text_tool::TEXT | color_picker::COLOR_PICKER))
 }
 
 /// The tool each toolbox group last showed (index into its tools).
@@ -685,7 +685,7 @@ fn uses_color() -> bool {
 struct Recent([usize; GROUPS.len()]);
 
 /// Toolbox groups: one button each, showing the tool used last; the property bar's first slot switches within a group.
-const GROUPS: [&[&str]; 18] = [
+const GROUPS: [&[&str]; 19] = [
     // Fixed shapes (rectangle, ellipse; later polygon and the like), then the region selects (wand, by colour; later others).
     &[select::RECT_SELECT, select::ELLIPSE_SELECT, free_select::FREE_SELECT],
     &[select::FUZZY_SELECT, select::BY_COLOR_SELECT],
@@ -702,6 +702,7 @@ const GROUPS: [&[&str]; 18] = [
     &[retouch_tool::SMUDGE, retouch_tool::CONVOLVE, retouch_tool::DODGE_BURN],
     &[bucket_fill::BUCKET_FILL, gradient::GRADIENT],
     &[path_tool::PATH],
+    &[shape_tool::SHAPE],
     &[text_tool::TEXT],
     &[color_picker::COLOR_PICKER],
     &[magnify::MAGNIFY, measure_tool::MEASURE],
@@ -734,6 +735,7 @@ fn tool_icon(id: &str) -> &'static str {
         bucket_fill::BUCKET_FILL => "bucket",
         gradient::GRADIENT => "gradient",
         path_tool::PATH => "path",
+        shape_tool::SHAPE => "shape",
         text_tool::TEXT => "text",
         color_picker::COLOR_PICKER => "picker",
         _ => "zoom",
@@ -1720,7 +1722,7 @@ fn option_widget(item: ReadSignal<app_core::OptionRow>, _index: ReadSignal<usize
             ),
         );
     // Long lists drop down instead of a row of buttons.
-    let dropped = |name: &str| matches!(name, "mode" | "dynamics");
+    let dropped = |name: &str| matches!(name, "mode" | "dynamics" | "shape-type");
     let dropdown = {
         let row = item.get_untracked();
         let entries = match row.value {
