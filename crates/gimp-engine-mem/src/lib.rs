@@ -10,6 +10,7 @@ mod clone;
 mod seamless;
 mod matting;
 mod meshwarp;
+mod cage;
 mod retouch;
 mod colormgmt;
 mod brush;
@@ -1466,6 +1467,15 @@ impl MemTx {
             let result = clipboard::paste(work, self.slot.id, &clip, floating, in_place, into);
             self.publish_preview();
             return result.map(|id| CommandOutcome { created_layers: vec![id], ..Default::default() });
+        }
+        if let Command::CageTransform { layer, source, dest, fill, .. } = &cmd {
+            let selection = work.state.selection.clone();
+            let target = work.state.layer_mut(*layer).ok_or(EngineError::LayerNotFound(self.slot.id, *layer))?;
+            let rect = cage::apply(target, source, dest, *fill, selection.as_deref());
+            work.edited = true;
+            work.mark_dirty(rect);
+            self.publish_preview();
+            return Ok(CommandOutcome::default());
         }
         if let Command::MeshWarp { layer, quads, .. } = &cmd {
             let selection = work.state.selection.clone();

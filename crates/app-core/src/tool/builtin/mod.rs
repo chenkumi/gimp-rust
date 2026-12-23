@@ -1,6 +1,7 @@
 //! Built-in tools.
 
 pub mod bucket_fill;
+pub mod cage_tool;
 pub mod clone_tool;
 pub mod color_picker;
 pub mod crop_tool;
@@ -35,7 +36,7 @@ use crate::tool::ToolRegistry;
 pub fn needs_single_layer(id: &str) -> bool {
     [
         paint::PAINTBRUSH, paint::PENCIL, paint::AIRBRUSH, paint::INK, paint::ERASER,
-        clone_tool::CLONE, clone_tool::HEAL, clone_tool::PERSPECTIVE_CLONE, seamless_tool::SEAMLESS_CLONE, foreground_tool::FOREGROUND_SELECT, npd_tool::NPOINT_DEFORM, retouch_tool::SMUDGE, retouch_tool::CONVOLVE, retouch_tool::DODGE_BURN,
+        clone_tool::CLONE, clone_tool::HEAL, clone_tool::PERSPECTIVE_CLONE, seamless_tool::SEAMLESS_CLONE, foreground_tool::FOREGROUND_SELECT, npd_tool::NPOINT_DEFORM, cage_tool::CAGE, retouch_tool::SMUDGE, retouch_tool::CONVOLVE, retouch_tool::DODGE_BURN,
         bucket_fill::BUCKET_FILL, gradient::GRADIENT, warp_tool::WARP, shape_tool::SHAPE,
     ]
     .contains(&id)
@@ -70,6 +71,7 @@ pub fn register_all_with(reg: &mut ToolRegistry, sources: &clone_tool::CloneSour
         let f = frame.clone();
         reg.register(quad_tool::info(kind), Box::new(move || Box::new(quad_tool::QuadTool::new(kind, f.clone())))).expect("unique id");
     }
+    reg.register(cage_tool::cage_info(), Box::new(|| Box::new(cage_tool::CageTool::new()))).expect("unique id");
     reg.register(npd_tool::npd_info(), Box::new(|| Box::new(npd_tool::NpdTool::new()))).expect("unique id");
     reg.register(warp_tool::warp_info(), Box::new(|| Box::new(warp_tool::WarpTool::new()))).expect("unique id");
     reg.register(crop_tool::crop_info(), Box::new(|| Box::new(crop_tool::CropTool::new()))).expect("unique id");

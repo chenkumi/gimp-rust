@@ -143,17 +143,7 @@ fn create_animation_needs_a_stroke_and_opens_a_document_with_one_layer_per_frame
 #[test]
 fn n_point_deformation_moves_the_layer_with_its_control_points() {
     use app_core::tool::builtin::npd_tool::NPOINT_DEFORM;
-    // A red bar on the only layer of a white image.
-    let white = gimp_engine::Rgba { r: 1.0, g: 1.0, b: 1.0, a: 1.0 };
-    let s = Session::new_blank((200, 200), gimp_engine::Resolution::default(), gimp_engine::Unit::Pixel, Some(white), gimp_engine::PixelFormat::RGBA8, gimp_engine::ColorSpace::SRGB, None);
-    let doc = s.engine().documents()[0];
-    let layer = s.engine().document(doc).unwrap().layers[0].id;
-    use gimp_engine::command::{SelectionOp, SelectionShape};
-    use gimp_engine::Command;
-    s.engine().execute(Command::Select { doc, op: SelectionOp::Replace, shape: SelectionShape::Rect(gimp_engine::Rect::new(90, 0, 20, 200)) }).unwrap();
-    s.engine().execute(Command::Fill { doc, layer, color: gimp_engine::Rgba { r: 1.0, g: 0.0, b: 0.0, a: 1.0 } }).unwrap();
-    s.engine().execute(Command::Select { doc, op: SelectionOp::Replace, shape: SelectionShape::None }).unwrap();
-    settle(&s);
+    let s = blank_bar_session();
     s.set_tool(&ToolId::new(NPOINT_DEFORM));
     let before = flat(&s);
     // Pin the top and drag the bottom sideways.
@@ -167,4 +157,45 @@ fn n_point_deformation_moves_the_layer_with_its_control_points() {
     let red = |p: &[u8], x: usize, y: usize| p[(y * 200 + x) * 4] > 200 && p[(y * 200 + x) * 4 + 1] < 80;
     assert!(red(&before, 100, 196) && !red(&after, 100, 196) && red(&after, 140, 196), "the bottom moved");
     assert!(red(&after, 100, 2), "the pinned top stayed");
+}
+
+fn blank_bar_session() -> Session {
+    // A red bar on the only layer of a white image.
+    let white = gimp_engine::Rgba { r: 1.0, g: 1.0, b: 1.0, a: 1.0 };
+    let s = Session::new_blank((200, 200), gimp_engine::Resolution::default(), gimp_engine::Unit::Pixel, Some(white), gimp_engine::PixelFormat::RGBA8, gimp_engine::ColorSpace::SRGB, None);
+    let doc = s.engine().documents()[0];
+    let layer = s.engine().document(doc).unwrap().layers[0].id;
+    use gimp_engine::command::{SelectionOp, SelectionShape};
+    use gimp_engine::Command;
+    s.engine().execute(Command::Select { doc, op: SelectionOp::Replace, shape: SelectionShape::Rect(gimp_engine::Rect::new(90, 0, 20, 200)) }).unwrap();
+    s.engine().execute(Command::Fill { doc, layer, color: gimp_engine::Rgba { r: 1.0, g: 0.0, b: 0.0, a: 1.0 } }).unwrap();
+    s.engine().execute(Command::Select { doc, op: SelectionOp::Replace, shape: SelectionShape::None }).unwrap();
+    settle(&s);
+    s
+}
+
+#[test]
+fn cage_transform_moves_what_the_cage_holds() {
+    use app_core::tool::builtin::cage_tool::CAGE;
+    let s = blank_bar_session();
+    s.set_tool(&ToolId::new(CAGE));
+    // A square around the middle of the bar, closed on its first vertex; then its right side is pulled 30 px.
+    for p in [(70.0, 70.0), (70.0, 130.0), (130.0, 130.0), (130.0, 70.0), (70.0, 70.0)] {
+        drag(&s, p, p);
+    }
+    drag(&s, (130.0, 130.0), (160.0, 130.0));
+    drag(&s, (130.0, 70.0), (160.0, 70.0));
+    settle(&s);
+    enter(&s);
+    for _ in 0..20 {
+        if s.model().undo_label.as_deref() == Some("Cage Transform") {
+            break;
+        }
+        settle(&s);
+    }
+    assert_eq!(s.model().undo_label.as_deref(), Some("Cage Transform"));
+    let after = flat(&s);
+    let red = |x: usize, y: usize| after[(y * 200 + x) * 4] > 200 && after[(y * 200 + x) * 4 + 1] < 80;
+    assert!(red(100, 10) && !red(130, 10), "outside the cage nothing moved");
+    assert!((110..150).any(|x| red(x, 100)), "the bar moved with the right side");
 }

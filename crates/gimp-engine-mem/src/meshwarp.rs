@@ -76,16 +76,8 @@ fn spans(p: [(i64, i64); 3], mut line: impl FnMut(i64, i64, i64)) {
 
 /// 回傳改動的文件矩形(整個圖層)。
 pub(crate) fn apply(layer: &mut Layer, quads: &[MeshQuad], selection: Option<&Selection>) -> Rect {
-    let (w, h, bpp, raw, off) = (layer.size.w as i64, layer.size.h as i64, layer.bpp, layer.raw, layer.offset);
-    // 線性光、非預乘。
-    let source: Vec<[f32; 4]> = (0..w * h)
-        .map(|i| {
-            let mut px = [0; 16];
-            read(layer, (i % w) as i32, (i / w) as i32, &mut px[..bpp]);
-            let p = perceptual(&px[..bpp], raw);
-            [crate::fcomp::decode_ext(p[0]), crate::fcomp::decode_ext(p[1]), crate::fcomp::decode_ext(p[2]), p[3]]
-        })
-        .collect();
+    let (w, h) = (layer.size.w as i64, layer.size.h as i64);
+    let source = linear_pixels(layer);
     let at = |x: i64, y: i64| if x >= 0 && y >= 0 && x < w && y < h { source[(y * w + x) as usize] } else { [0.0; 4] };
     let mut out = vec![[0.0f32; 4]; source.len()];
     for quad in quads {
@@ -119,6 +111,25 @@ pub(crate) fn apply(layer: &mut Layer, quads: &[MeshQuad], selection: Option<&Se
             });
         }
     }
+    write_back(layer, &source, &out, selection)
+}
+
+/// 整個圖層的像素:線性光、非預乘。
+pub(crate) fn linear_pixels(layer: &Layer) -> Vec<[f32; 4]> {
+    let (w, h, bpp) = (layer.size.w as i64, layer.size.h as i64, layer.bpp);
+    (0..w * h)
+        .map(|i| {
+            let mut px = [0; 16];
+            read(layer, (i % w) as i32, (i / w) as i32, &mut px[..bpp]);
+            let p = perceptual(&px[..bpp], layer.raw);
+            [crate::fcomp::decode_ext(p[0]), crate::fcomp::decode_ext(p[1]), crate::fcomp::decode_ext(p[2]), p[3]]
+        })
+        .collect()
+}
+
+/// 把 `out`(同 [`linear_pixels`] 的格式)寫回圖層,依選取值和原本的 `source` 混合。回傳改動的文件矩形。
+pub(crate) fn write_back(layer: &mut Layer, source: &[[f32; 4]], out: &[[f32; 4]], selection: Option<&Selection>) -> Rect {
+    let (w, h, bpp, raw, off) = (layer.size.w as i64, layer.size.h as i64, layer.bpp, layer.raw, layer.offset);
     let area = Rect { x: 0, y: 0, w: w as u32, h: h as u32 };
     for coord in Layer::coords_in(area) {
         let tr = Layer::tile_rect(coord);

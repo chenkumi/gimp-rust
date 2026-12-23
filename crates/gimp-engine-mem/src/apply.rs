@@ -301,6 +301,7 @@ pub fn label_of(cmd: &Command) -> String {
         Command::Fill { .. } => "Fill",
         Command::SeamlessClone { .. } => "Seamless Clone",
         Command::MeshWarp { .. } => "N-Point Deformation",
+        Command::CageTransform { .. } => "Cage Transform",
         Command::StrokeSelection { .. } => "Stroke Selection",
         Command::SaveSelectionToChannel { .. } => "Selection to Channel",
         Command::DeleteChannel { .. } => "Delete Channel",
@@ -403,6 +404,7 @@ fn supports_16_bit(cmd: &Command) -> bool {
         | Command::Fill { .. }
         | Command::SeamlessClone { .. }
         | Command::MeshWarp { .. }
+        | Command::CageTransform { .. }
         | Command::StrokeSelection { .. }
         | Command::FillSelectionOutline { .. }
         | Command::EditPath { .. }

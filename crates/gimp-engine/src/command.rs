@@ -811,6 +811,9 @@ pub enum Command {
     SeamlessClone { doc: DocId, layer: LayerId, center: Point },
     /// N 點變形(`gimpnpointdeformationtool.c`):清空圖層後依 `quads` 貼回,限選取。
     MeshWarp { doc: DocId, layer: LayerId, quads: std::sync::Arc<Vec<MeshQuad>> },
+    /// 籠形變形(`gimpcagetool.c`):`source` 圍起的部分依 `dest` 變形(圖層座標,頂點一一對應);
+    /// `fill` 把原位置填成第一個頂點下的顏色。限選取。
+    CageTransform { doc: DocId, layer: LayerId, source: Vec<(f32, f32)>, dest: Vec<(f32, f32)>, fill: bool },
     /// Edit > Paste as New Image:剪貼簿變成新文件(`created_docs`)。
     PasteAsNewImage,
     /// Select > Copy and Float:同 `FloatSelection`,但原圖層不剪掉(`gimp_selection_float` 的 `cut_image` = FALSE)。
