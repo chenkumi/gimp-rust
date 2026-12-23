@@ -1,6 +1,6 @@
-//! 需要第二張圖(aux)的濾鏡:Bump Map、Displace、Variable Blur。
+//! 需要(或可接)第二張圖(aux)的濾鏡:Bump Map、Displace、Variable Blur、Lens Blur。
 //!
-//! 移植自 GEGL(GPL-3.0-or-later):`operations/common-gpl3+/bump-map.c`、`displace.c`、`common-cxx/variable-blur.c`
+//! 移植自 GEGL(GPL-3.0-or-later):`operations/common-gpl3+/bump-map.c`、`displace.c`、`common-cxx/variable-blur.c`、`lens-blur.cc`
 //! 與 `common-cxx/piecewise-blend.cc`。aux 是文件裡的任一圖層(依圖層位移對齊);沒指定時用目標圖層自己。
 //! 未對齊:Variable Blur 的各層模糊在 σ ≥ 2 時用三次方框近似(GEGL 是 IIR),半徑上限 200(GEGL 1500)。
 
@@ -21,6 +21,8 @@ pub(super) struct Plane {
     pub px: Arc<Vec<[f32; 4]>>,
     /// 儲存值是否為線性。
     pub linear: bool,
+    /// 使用者指定了圖層(否則內容是目標圖層自己)。
+    pub given: bool,
 }
 
 impl Plane {
@@ -52,16 +54,18 @@ impl Procedure for AuxProc {
         let layer = cx.layer.ok_or_else(|| gimp_engine::EngineError::NotAllowed("a layer is required".into()))?;
         let origin = cx.image.layer_offset(layer)?;
         let plane = |name: &str| -> Result<Plane> {
-            let source = match args.get(name) {
-                Some(Value::Layer(id)) => *id,
-                _ => layer,
+            // `LayerId(0)` 是對話框的「None」。
+            let chosen = match args.get(name) {
+                Some(Value::Layer(id)) if id.0 != 0 => Some(*id),
+                _ => None,
             };
+            let source = chosen.unwrap_or(layer);
             let local = cx.image.layer_rect(source)?;
             let offset = cx.image.layer_offset(source)?;
             let linear = cx.image.layer_color_space(source)?.transfer == gimp_engine::TransferFunction::Linear;
             let buf = cx.image.read_region(source, local)?;
             let rect = Rect::new(local.x + offset.x - origin.x, local.y + offset.y - origin.y, local.w, local.h);
-            Ok(Plane { rect, px: Arc::new(super::decode_bytes(buf.format, &buf.data)), linear })
+            Ok(Plane { rect, px: Arc::new(super::decode_bytes(buf.format, &buf.data)), linear, given: chosen.is_some() })
         };
         let planes = [plane("aux")?, plane("aux2")?];
         let f = (self.build)(args, planes);
@@ -241,6 +245,130 @@ fn variable_blur(args: &Args, [mask, _]: [Plane; 2]) -> TileFn {
     })
 }
 
+/// `lens-blur.cc`:圓盤平均(alpha 與亮部加權);有遮罩時半徑逐像素,改成把每個來源像素灑到它的圓盤上。
+fn lens_blur(args: &Args, [mask, _]: [Plane; 2]) -> TileFn {
+    let radius = arg(args, "radius", 10.0).clamp(0.0, 200.0) as f32;
+    let low = arg(args, "highlight-threshold-low", 0.0) as f32;
+    let high = arg(args, "highlight-threshold-high", 1.0) as f32;
+    let factor = (10.0 * arg(args, "highlight-factor", 0.0) * std::f64::consts::LN_2) as f32;
+    let linear_mask = arg(args, "linear-mask", 0.0) != 0.0;
+    Box::new(move |win: &Win, out: Rect| {
+        if radius < 0.5 {
+            return (out.y..out.y + out.h as i32).flat_map(|y| (out.x..out.x + out.w as i32).map(move |x| (x, y))).map(|(x, y)| win.raw(x, y)).collect();
+        }
+        let ir = (radius + 0.5).floor() as i32;
+        let layer = win.layer;
+        let (x0, y0) = ((out.x - ir).max(layer.x), (out.y - ir).max(layer.y));
+        let (x1, y1) = ((out.x + out.w as i32 + ir).min(layer.x + layer.w as i32), (out.y + out.h as i32 + ir).min(layer.y + layer.h as i32));
+        let (w, h) = ((x1 - x0) as usize, (y1 - y0) as usize);
+        // 每格:(rgb · a, a, 權重),a 已乘權重;半徑²。
+        let mut source = vec![[0.0f64; 5]; w * h];
+        let mut reach = vec![0.0f32; w * h];
+        for y in y0..y1 {
+            for x in x0..x1 {
+                let at = (y - y0) as usize * w + (x - x0) as usize;
+                let p = win.raw(x, y);
+                let mut weight = 1.0f32;
+                if factor != 0.0 {
+                    let v = (0.222_488_4 * p[0] + 0.716_903_7 * p[1] + 0.060_607_91 * p[2] - low) / (high - low);
+                    weight = if v <= 0.0 {
+                        1.0
+                    } else if v >= 1.0 {
+                        factor.exp()
+                    } else {
+                        (v * factor).exp()
+                    };
+                }
+                if mask.given {
+                    let (u, v) = (x - mask.rect.x, y - mask.rect.y);
+                    let value = if u < 0 || v < 0 || u >= mask.rect.w as i32 || v >= mask.rect.h as i32 {
+                        0.0
+                    } else {
+                        let luma = mask.luma_alpha(u, v)[0];
+                        if linear_mask {
+                            eotf(luma)
+                        } else {
+                            luma
+                        }
+                    };
+                    let r = value * radius + 0.5;
+                    reach[at] = r * r;
+                    weight /= std::f32::consts::PI * r * r;
+                }
+                let a = (p[3] * weight) as f64;
+                source[at] = [p[0] as f64 * a, p[1] as f64 * a, p[2] as f64 * a, a, weight as f64];
+            }
+        }
+        let disc = |dy: i32, r2: f32| (r2 - (dy * dy) as f32).sqrt() as i32;
+        let outer = (radius + 0.5) * (radius + 0.5);
+        // 沒有遮罩:各列先做前綴和,圓盤的每一列是兩次查表。
+        let mut prefix = vec![[0.0f64; 5]; if mask.given { 0 } else { (w + 1) * h }];
+        if !mask.given {
+            for y in 0..h {
+                for x in 0..w {
+                    prefix[y * (w + 1) + x + 1] = std::array::from_fn(|c| prefix[y * (w + 1) + x][c] + source[y * w + x][c]);
+                }
+            }
+        }
+        let ow = out.w as usize;
+        let left = out.x - x0;
+        let mut result = Vec::with_capacity(ow * out.h as usize);
+        let mut line = vec![[0.0f64; 5]; ow + 1];
+        for y in out.y..out.y + out.h as i32 {
+            line.fill([0.0; 5]);
+            let row = y - y0;
+            for dy in (-ir).max(-row)..=ir.min(h as i32 - 1 - row) {
+                let from = (row + dy) as usize;
+                if mask.given {
+                    let s = disc(dy, outer);
+                    for x in (-s).max(-left)..=(ow as i32 - 1 + s).min(w as i32 - 1 - left) {
+                        let at = from * w + (x + left) as usize;
+                        if reach[at] < (dy * dy) as f32 {
+                            continue;
+                        }
+                        let s = disc(dy, reach[at]);
+                        let (a, b) = ((x - s).max(0), x + s + 1);
+                        if a >= b || a >= ow as i32 {
+                            continue;
+                        }
+                        for c in 0..5 {
+                            line[a as usize][c] += source[at][c];
+                            if b < ow as i32 {
+                                line[b as usize][c] -= source[at][c];
+                            }
+                        }
+                    }
+                } else {
+                    let s = disc(dy, outer);
+                    let base = from * (w + 1);
+                    for (x, total) in line[..ow].iter_mut().enumerate() {
+                        let center = left + x as i32;
+                        let (a, b) = ((center - s).max(0) as usize, ((center + s + 1).min(w as i32)) as usize);
+                        for c in 0..5 {
+                            total[c] += prefix[base + b][c] - prefix[base + a][c];
+                        }
+                    }
+                }
+            }
+            if mask.given {
+                for x in 1..ow {
+                    for c in 0..5 {
+                        line[x][c] += line[x - 1][c];
+                    }
+                }
+            }
+            result.extend(line[..ow].iter().map(|t| {
+                if t[3].abs() < 1e-12 || t[4].abs() < 1e-12 {
+                    [0.0; 4]
+                } else {
+                    [(t[0] / t[3]) as f32, (t[1] / t[3]) as f32, (t[2] / t[3]) as f32, (t[3] / t[4]) as f32]
+                }
+            }));
+        }
+        result
+    })
+}
+
 fn layer_param(name: &str, label: &str) -> ParamSpec {
     ParamSpec { name: name.into(), label: label.into(), ty: ParamType::Layer, default: None, range: None }
 }
@@ -298,6 +426,23 @@ pub(super) fn procs() -> Vec<Arc<dyn Procedure>> {
             space: Space::Linear,
             build: variable_blur,
         }),
+        Arc::new(AuxProc {
+            info: info(
+                "gimp:lens-blur",
+                &["Blur", "Lens Blur"],
+                vec![
+                    // 預設「None」:整張同一個半徑。
+                    ParamSpec { default: Some(Value::Layer(gimp_engine::LayerId(0))), ..layer_param("aux", "Mask") },
+                    float_param("radius", "Radius", 10.0, (0.0, 200.0)),
+                    float_param("highlight-factor", "Highlight factor", 0.0, (0.0, 1.0)),
+                    float_param("highlight-threshold-low", "Highlight threshold (low)", 0.0, (0.0, 1.0)),
+                    float_param("highlight-threshold-high", "Highlight threshold (high)", 1.0, (0.0, 1.0)),
+                    bool_param("linear-mask", "Linear mask", false),
+                ],
+            ),
+            space: Space::Linear,
+            build: lens_blur,
+        }),
     ]
 }
 
@@ -307,7 +452,20 @@ mod tests {
 
     fn plane(rect: Rect, value: impl Fn(u32) -> f32) -> Plane {
         let px = (0..rect.h).flat_map(|_| 0..rect.w).map(|x| [value(x), value(x), value(x), 1.0]).collect();
-        Plane { rect, px: Arc::new(px), linear: false }
+        Plane { rect, px: Arc::new(px), linear: false, given: true }
+    }
+
+    #[test]
+    fn lens_blur_keeps_flat_colour_and_a_black_mask_keeps_the_image() {
+        let rect = Rect::new(0, 0, 32, 32);
+        let data: Vec<[f32; 4]> = (0..32).flat_map(|_| 0..32).map(|x| [x as f32 / 32.0, 0.5, 0.5, 1.0]).collect();
+        let win = Win { layer: rect, rect, px: Arc::new(data.clone()) };
+        let none = |given| [Plane { given, ..plane(rect, |_| 0.0) }, plane(rect, |_| 0.0)];
+        let blurred = lens_blur(&Args::new(), none(false))(&win, rect);
+        assert!(blurred.iter().all(|p| (p[1] - 0.5).abs() < 1e-5 && (p[3] - 1.0).abs() < 1e-5));
+        assert!(blurred[0][0] > data[0][0] + 0.05);
+        let kept = lens_blur(&Args::new(), none(true))(&win, rect);
+        assert!(kept.iter().zip(&data).all(|(a, b)| (a[0] - b[0]).abs() < 1e-5));
     }
 
     #[test]

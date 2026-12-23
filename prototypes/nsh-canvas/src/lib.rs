@@ -6396,8 +6396,10 @@ fn generic_filter(name: &str, choices: &[(&str, &[&str])]) -> Entry {
         } else if p.ty == ParamType::Layer {
             // The second input of a filter: any layer of the image, the active one unless chosen.
             let layers = model().layers.clone();
-            let default = layers.iter().find(|l| l.active).map_or(0.0, |l| l.id.0 as f64);
-            let choices = layers.iter().filter(|l| !l.group).map(|l| (l.name.clone(), l.id.0 as f64)).collect();
+            // A filter whose second input is optional says so with the default "layer 0" (None).
+            let optional = p.default.is_some();
+            let default = if optional { 0.0 } else { layers.iter().find(|l| l.active).map_or(0.0, |l| l.id.0 as f64) };
+            let choices = optional.then(|| ("None".to_owned(), 0.0)).into_iter().chain(layers.iter().filter(|l| !l.group).map(|l| (l.name.clone(), l.id.0 as f64))).collect();
             extras.push(Extra { key, default, widget: ExtraWidget::Choice(p.label.clone(), choices) });
         } else if p.ty == ParamType::Color {
             // The same four choices as the other colour options (`Session::menu_color`); the default is black or white.
@@ -6809,6 +6811,7 @@ fn filters_entries() -> Vec<Entry> {
                 ], vec![]),
                 generic_filter("gimp:gaussian-blur-selective", &[]),
                 generic_filter("gimp:variable-blur", &[]),
+                generic_filter("gimp:lens-blur", &[]),
             ],
         ),
         Entry::Sub(
