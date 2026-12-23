@@ -33,7 +33,7 @@ fn spec(name: &str, label: &str, ty: ParamType, default: Value, range: Option<(f
 
 pub fn color_picker_info() -> ToolInfo {
     let target = |value: &str, label: &str| OptionChoice { value: Value::String(value.into()), label: label.into() };
-    let targets = vec![target("foreground", "Foreground"), target("background", "Background"), target("none", "Pick only")];
+    let targets = vec![target("foreground", "Foreground"), target("background", "Background"), target("palette", "Add to palette"), target("none", "Pick only")];
     ToolInfo {
         id: ToolId::new(COLOR_PICKER),
         label: "Color Picker".into(),
@@ -90,6 +90,14 @@ impl ColorPickerTool {
         let info = if o.bool("use-info-window").unwrap_or(false) { info_rows(at, c) } else { Vec::new() };
         let info = Action::Info(info);
         let color = Rgba { a: 1.0, ..c };
+        // `GIMP_COLOR_PICK_TARGET_PALETTE`: one entry per click or drag, the colour where it is released.
+        if matches!(o.get("pick_target"), Some(Value::String(t)) if t == "palette") {
+            let mut actions = vec![info];
+            if e.phase == PointerPhase::Up {
+                actions.push(Action::AddPaletteColor(color));
+            }
+            return ToolOutput { actions, ..Default::default() };
+        }
         let background = match o.get("pick_target") {
             Some(Value::String(t)) if t == "none" => return ToolOutput::action(info),
             Some(Value::String(t)) => t == "background",

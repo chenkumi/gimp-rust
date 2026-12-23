@@ -4,6 +4,7 @@ use app_core::tool::builtin::{bucket_fill::BUCKET_FILL, gradient::GRADIENT};
 use app_core::tool::{Button, RawPointer, ToolId};
 use gimp_engine::Value;
 use app_core::Intent;
+use app_core::resources;
 
 /// A white single-layer image (`Session::new` makes a demo scene with several layers).
 fn blank(w: u32, h: u32) -> app_core::Session {
@@ -149,4 +150,19 @@ fn the_font_list_arrives_in_the_background() {
     };
     assert!(fonts.windows(2).all(|w| w[0].to_lowercase() <= w[1].to_lowercase()), "sorted without case");
     assert!(s.model().fonts_serial >= 1);
+}
+
+#[test]
+fn user_palettes_are_saved_as_gpl_and_built_in_ones_are_read_only() {
+    let dir = std::env::temp_dir().join(format!("gimp-rust-palettes-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    resources::set_user_palette_dir(dir.clone());
+    assert!(resources::add_palette_color(resources::DEFAULT_PALETTE, [1, 2, 3]).is_err());
+    let name = resources::new_palette().unwrap();
+    resources::add_palette_color(&name, [1, 22, 255]).unwrap();
+    let text = std::fs::read_to_string(dir.join(format!("{name}.gpl"))).unwrap();
+    assert_eq!(text, "GIMP Palette\nName: Untitled\nColumns: 0\n#\n  1  22 255\tUntitled\n");
+    resources::set_user_palette_dir(dir.clone());
+    assert_eq!(resources::palette(&name).unwrap().colors[0].rgb, [1, 22, 255]);
+    let _ = std::fs::remove_dir_all(&dir);
 }

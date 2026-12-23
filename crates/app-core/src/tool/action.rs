@@ -36,6 +36,8 @@ pub enum Action {
     Animate(LayerId, std::sync::Arc<gimp_engine::warp::WarpMap>, Interpolation, u32),
 
     SetForeground(Rgba),
+    /// Append a picked colour to the selected palette (the picker's palette target).
+    AddPaletteColor(Rgba),
     SetBackground(Rgba),
     /// View changes are executed by the front end's viewport and never enter the document's undo history.
     View(ViewAction),

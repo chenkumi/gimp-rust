@@ -284,6 +284,8 @@ pub struct Model {
     /// The active gradient, palette, pattern and font (by name; GIMP's context). Fonts load in the background.
     pub gradient: String,
     pub palette: String,
+    /// Bumped when a user palette changes.
+    pub palette_serial: u64,
     pub pattern: String,
     pub font: String,
     /// Bumped when the system font list has been read.
@@ -527,6 +529,10 @@ pub enum Intent {
     /// Choose the active gradient / palette / pattern / font by name (GIMP's context).
     SelectGradient(String),
     SelectPalette(String),
+    /// A new, empty user palette, selected.
+    NewPalette,
+    /// Append the foreground colour to the selected palette (user palettes only).
+    AddForegroundToPalette,
     SelectPattern(String),
     SelectFont(String),
     /// The content of the active text layer, from the Text tool's panel.
@@ -645,6 +651,8 @@ impl Intent {
             Intent::SelectionToPath(..) => "selection-to-path",
             Intent::SelectGradient(_) => "select-gradient",
             Intent::SelectPalette(_) => "select-palette",
+            Intent::NewPalette => "new-palette",
+            Intent::AddForegroundToPalette => "add-to-palette",
             Intent::SelectPattern(_) => "select-pattern",
             Intent::SelectFont(_) => "select-font",
             Intent::SetLayerText(_) => "set-layer-text",
@@ -1163,6 +1171,7 @@ impl Session {
             overview_serial: m.overview_serial,
             gradient: m.gradient.clone(),
             palette: m.palette.clone(),
+            palette_serial: m.palette_serial,
             pattern: m.pattern.clone(),
             font: m.font.clone(),
             fonts_serial: m.fonts_serial,
@@ -1376,12 +1385,27 @@ impl Session {
         self.restyle_text_with(true);
     }
 
+    fn add_to_palette(&self, c: gimp_engine::Rgba) {
+        let byte = |v: f32| (v.clamp(0.0, 1.0) * 255.0).round() as u8;
+        let name = self.0.model.lock().unwrap().palette.clone();
+        let result = resources::add_palette_color(&name, [byte(c.r), byte(c.g), byte(c.b)]);
+        self.edit_model(|m| match result {
+            Ok(()) => m.palette_serial += 1,
+            Err(e) => m.message = Some(e),
+        });
+    }
+
     /// Mirrors the host's state into the model (a stroke is open, the active tool's size and stabilizer).
     fn sync_tool_state(&self) {
         // A tool that picked layers on the canvas.
         let picked = self.0.host.lock().unwrap().take_layer_selection();
         if let Some((primary, layers)) = picked {
             self.select_layers(primary, layers);
+        }
+        // A colour picked into the palette.
+        let color = self.0.host.lock().unwrap().take_palette_color();
+        if let Some(c) = color {
+            self.add_to_palette(c);
         }
         let (busy, size, opacity, tip, shape, stab, rows, running, colors, alphas, info) = {
             let h = self.0.host.lock().unwrap();
@@ -2544,9 +2568,17 @@ impl Session {
                 self.edit_model(|m| m.gradient = name);
             }
             Intent::SelectPalette(name) => {
-                if resources::all().palette(&name).is_some() {
+                if resources::palette(&name).is_some() {
                     self.edit_model(|m| m.palette = name);
                 }
+            }
+            Intent::NewPalette => match resources::new_palette() {
+                Ok(name) => self.edit_model(|m| m.palette = name),
+                Err(e) => self.edit_model(|m| m.message = Some(e)),
+            },
+            Intent::AddForegroundToPalette => {
+                let color = self.host().foreground();
+                self.add_to_palette(color);
             }
             Intent::SelectPattern(name) => {
                 let Some(p) = resources::all().pattern(&name).cloned() else { return };

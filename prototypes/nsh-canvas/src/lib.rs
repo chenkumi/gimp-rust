@@ -3573,8 +3573,7 @@ fn gradients_section() -> impl IntoElement {
 /// Palettes: pick a palette, press a colour to make it the foreground (with Ctrl, the background).
 fn palettes_section() -> impl IntoElement {
     let entries = || {
-        app_core::resources::all()
-            .palettes
+        app_core::resources::palettes()
             .iter()
             .map(|p| {
                 let name = p.name.clone();
@@ -3585,7 +3584,9 @@ fn palettes_section() -> impl IntoElement {
     };
     let colors = || {
         let m = model();
-        app_core::resources::all().palette(&m.palette).map_or(Vec::new(), |p| p.colors.iter().enumerate().map(|(i, c)| (i, c.rgb)).collect())
+        // `palette_serial` changes when colours are added.
+        let _ = m.palette_serial;
+        app_core::resources::palette(&m.palette).map_or(Vec::new(), |p| p.colors.iter().enumerate().map(|(i, c)| (i, c.rgb)).collect())
     };
     let swatch = |item: ReadSignal<(usize, [u8; 3])>, _index: ReadSignal<usize>| {
         view().w(px(20.0)).h(px(20.0)).bg(move || {
@@ -3604,10 +3605,24 @@ fn palettes_section() -> impl IntoElement {
     view().flex_col().child(hairline()).child(section_header("Palettes", 2048)).child(when(
         || !folded(2048),
         move || {
-            view().flex_col().gap(px(GAP)).p(px(PAD)).child(native_dropdown(
-                button().accessibility_label("Palette").h(px(FIELD_H)).px_2().flex_row().items_center().bg(rgb(BTN())).child(text(|| model().palette).text_color(rgb(TEXT()))),
-                entries(),
-            )).child(view().flex_row().flex_wrap().gap(px(SWATCH_GAP)).child(each(colors, |c: &(usize, [u8; 3])| c.0, swatch)))
+            // The menu is built once, so it is rebuilt when a palette is added.
+            let names = || {
+                let _ = model().palette;
+                vec![app_core::resources::palettes().iter().map(|p| p.name.clone()).collect::<Vec<_>>().join("\n")]
+            };
+            view().flex_col().gap(px(GAP)).p(px(PAD)).child(view().child(each(names, |n: &String| n.clone(), move |_: ReadSignal<String>, _: ReadSignal<usize>| {
+                native_dropdown(
+                    button().accessibility_label("Palette").h(px(FIELD_H)).px_2().flex_row().items_center().bg(rgb(BTN())).child(text(|| model().palette).text_color(rgb(TEXT()))),
+                    entries(),
+                )
+            }))).child(
+                view()
+                    .flex_row()
+                    .flex_wrap()
+                    .gap(px(GAP))
+                    .child(chip(|| "New".into(), || false, || dispatch(Intent::NewPalette)))
+                    .child(chip(|| "Add color".into(), || false, || dispatch(Intent::AddForegroundToPalette))),
+            ).child(view().flex_row().flex_wrap().gap(px(SWATCH_GAP)).child(each(colors, |c: &(usize, [u8; 3])| c.0, swatch)))
         },
     ))
 }

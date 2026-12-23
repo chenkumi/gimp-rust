@@ -119,6 +119,7 @@ pub struct ToolHost {
     messages: Vec<String>,
     info: Vec<(String, String)>,
     layer_request: Option<(LayerId, Vec<LayerId>)>,
+    palette_request: Option<Rgba>,
     animation: Option<(LayerId, std::sync::Arc<gimp_engine::warp::WarpMap>, gimp_engine::Interpolation, u32)>,
 }
 
@@ -155,6 +156,7 @@ impl ToolHost {
             messages: Vec::new(),
             info: Vec::new(),
             layer_request: None,
+            palette_request: None,
             animation: None,
         }
     }
@@ -239,6 +241,11 @@ impl ToolHost {
     /// The layer selection a tool asked for since the last call.
     pub fn take_layer_selection(&mut self) -> Option<(LayerId, Vec<LayerId>)> {
         self.layer_request.take()
+    }
+
+    /// The colour a tool asked to add to the palette since the last call.
+    pub fn take_palette_color(&mut self) -> Option<Rgba> {
+        self.palette_request.take()
     }
 
     pub fn info(&self) -> &[(String, String)] {
@@ -413,6 +420,7 @@ impl ToolHost {
                     self.executor.preview_warp(i, w);
                 }
                 Action::SetForeground(c) => self.fg = c,
+                Action::AddPaletteColor(c) => self.palette_request = Some(c),
                 Action::SetBackground(c) => self.bg = c,
                 Action::View(v) => self.view_actions.push(v),
                 Action::Message(m) => self.messages.push(m),

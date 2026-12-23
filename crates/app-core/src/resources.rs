@@ -3,10 +3,13 @@
 //! 漸層與調色盤是 GIMP 隨附的檔案(`data/gradients`、`data/palettes`,GPL-3.0-or-later),編進程式裡。
 //! 調色盤載入移植自 `app/core/gimppalette-load.c` 的 `gimp_palette_load`(.gpl)。
 //!
-//! 未對齊:GIMP 隨附的圖樣在另一個資料庫、這裡沒有,所以內建圖樣是程式產生的幾張基本圖;不掃描使用者資料夾,
-//! 也不能新增、編輯或刪除資源(Gradient Editor、Palette Editor 沒做)。
+//! 使用者調色盤存成 `.gpl`(`app/core/gimppalette-save.c` `gimp_palette_save`),可新增與加顏色;內建的唯讀(同 GIMP 的系統資料)。
+//!
+//! 未對齊:GIMP 隨附的圖樣在另一個資料庫、這裡沒有,所以內建圖樣是程式產生的幾張基本圖;使用者資料夾只讀調色盤;
+//! 不能刪除、改名或改顏色(Gradient Editor、Palette Editor 沒做)。
 
-use std::sync::Arc;
+use std::path::PathBuf;
+use std::sync::{Arc, RwLock};
 
 use gimp_engine::{Gradient, Pattern, Rgba};
 
@@ -63,6 +66,90 @@ impl Palette {
         }
         Ok(Self { name, columns, colors })
     }
+
+    /// `gimp_palette_save`。
+    pub fn to_gpl(&self) -> String {
+        let mut out = format!("GIMP Palette\nName: {}\nColumns: {}\n#\n", self.name, self.columns.min(256));
+        for c in &self.colors {
+            let [r, g, b] = c.rgb;
+            out += &format!("{r:3} {g:3} {b:3}\t{}\n", c.name);
+        }
+        out
+    }
+}
+
+/// 使用者調色盤:整個程式共用一份;沒有設定資料夾時只留在記憶體。
+#[derive(Default)]
+struct UserPalettes {
+    dir: Option<PathBuf>,
+    list: Vec<Arc<Palette>>,
+}
+
+static USER: RwLock<UserPalettes> = RwLock::new(UserPalettes { dir: None, list: Vec::new() });
+
+impl UserPalettes {
+    fn save(&self, p: &Palette) -> Result<(), String> {
+        let Some(dir) = &self.dir else { return Ok(()) };
+        std::fs::create_dir_all(dir)
+            .and_then(|_| std::fs::write(dir.join(format!("{}.gpl", p.name)), p.to_gpl()))
+            .map_err(|e| format!("Cannot save the palette: {e}"))
+    }
+}
+
+/// 設定使用者調色盤的資料夾並讀入其中的 `.gpl`。
+pub fn set_user_palette_dir(dir: PathBuf) {
+    let mut list: Vec<Arc<Palette>> = std::fs::read_dir(&dir)
+        .into_iter()
+        .flatten()
+        .filter_map(|entry| {
+            let path = entry.ok()?.path();
+            if path.extension()?.to_str()? != "gpl" {
+                return None;
+            }
+            let stem = path.file_stem()?.to_str()?.to_owned();
+            let text = std::fs::read_to_string(&path).ok()?;
+            // 名稱以檔名為準,存回同一個檔案。
+            Palette::parse_gpl(&text, &stem).ok().map(|p| Arc::new(Palette { name: stem, ..p }))
+        })
+        .collect();
+    list.sort_by(|a, b| a.name.cmp(&b.name));
+    *USER.write().unwrap() = UserPalettes { dir: Some(dir), list };
+}
+
+/// 使用者的(在前)與內建的調色盤。
+pub fn palettes() -> Vec<Arc<Palette>> {
+    USER.read().unwrap().list.iter().chain(&all().palettes).cloned().collect()
+}
+
+pub fn palette(name: &str) -> Option<Arc<Palette>> {
+    palettes().into_iter().find(|p| p.name == name)
+}
+
+/// 新的空白使用者調色盤,名稱是沒有用過的 "Untitled"(`gimp_data_factory_data_new`)。
+pub fn new_palette() -> Result<String, String> {
+    let taken: Vec<String> = palettes().iter().map(|p| p.name.clone()).collect();
+    let name = std::iter::once("Untitled".to_owned())
+        .chain((2..).map(|i| format!("Untitled {i}")))
+        .find(|n| !taken.contains(n))
+        .expect("endless");
+    let palette = Palette { name: name.clone(), columns: 0, colors: Vec::new() };
+    let mut user = USER.write().unwrap();
+    user.save(&palette)?;
+    user.list.push(Arc::new(palette));
+    Ok(name)
+}
+
+/// 把顏色加到使用者調色盤的最後(`gimp_palette_add_entry`)並存檔。
+pub fn add_palette_color(name: &str, rgb: [u8; 3]) -> Result<(), String> {
+    let mut user = USER.write().unwrap();
+    let Some(i) = user.list.iter().position(|p| p.name == name) else {
+        return Err("This palette is read-only; create a new palette first".into());
+    };
+    let mut palette = (*user.list[i]).clone();
+    palette.colors.push(PaletteColor { rgb, name: "Untitled".into() });
+    user.save(&palette)?;
+    user.list[i] = Arc::new(palette);
+    Ok(())
 }
 
 /// C 的 `atoi`:前導空白、可有正負號、取開頭的數字,沒有就是 0。
