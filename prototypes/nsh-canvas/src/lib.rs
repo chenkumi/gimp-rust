@@ -4680,6 +4680,15 @@ fn adjust_panel(a: Rc<DialogSpec>) -> View {
             });
         }
         p = p.child(graph.child(image(move || adjust_histogram(&s, markers)).w_full().h_full()));
+        // `gimp_threshold_tool_auto_clicked`: Otsu's threshold up to the top.
+        if a.filter == "threshold" {
+            let auto = a.clone();
+            p = p.child(view().flex_row().child(chip(|| "Auto".into(), || false, move || {
+                let Some(low) = session().auto_threshold(color_value("threshold", "channel", 0.0) as usize) else { return };
+                auto.set("low", low as f64);
+                auto.set("high", 255.0);
+            })));
+        }
     }
     let sliders: Vec<(ColorParam, bool)> = a.params.iter().map(|&q| (q, false)).chain(a.ranged.iter().map(|&q| (q, true))).collect();
     for ((key, label, default, range), is_ranged) in sliders {

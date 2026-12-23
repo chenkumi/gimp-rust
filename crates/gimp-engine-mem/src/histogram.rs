@@ -134,6 +134,27 @@ impl Histogram {
         (low, high)
     }
 
+    /// `gimp_histogram_get_threshold`(Otsu,全範圍;臨界值的 Auto):回傳格號,取「組間變異最大」的第一格;
+    /// 只有一種值(分不出兩組)時是 127。Rgb 用三色版相加。
+    pub fn threshold(&self, ch: HistogramChannel) -> usize {
+        let hist: Vec<f64> = (0..BINS).map(|i| self.weight(ch, i)).collect();
+        let count: f64 = hist.iter().sum();
+        let moment: f64 = hist.iter().enumerate().map(|(i, w)| i as f64 * w).sum();
+        let (mut below, mut below_moment, mut best, mut threshold) = (0.0, 0.0, 0.0, 127);
+        for (i, w) in hist.iter().enumerate().take(BINS - 1) {
+            below += w;
+            below_moment += i as f64 * w;
+            if below > 0.0 && below < count {
+                let diff = below_moment / below - (moment - below_moment) / (count - below);
+                let variance = diff * diff * below * (count - below);
+                if variance > best {
+                    (best, threshold) = (variance, i);
+                }
+            }
+        }
+        threshold
+    }
+
     /// `gimp_histogram_get_mean`:0..1。
     pub fn mean(&self, ch: HistogramChannel, start: usize, end: usize) -> f64 {
         let end = end.min(BINS - 1);
@@ -212,6 +233,16 @@ impl MemEngine {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// `gimp_histogram_get_threshold`:兩群值之間分開,取第一個讓組間變異最大的格。
+    #[test]
+    fn the_auto_threshold_is_otsus_first_best_bin() {
+        let mut h = Histogram::default();
+        assert_eq!(h.threshold(HistogramChannel::Value), 127, "no pixels");
+        h.bins[0][40] = 10.0;
+        h.bins[0][200] = 10.0;
+        assert_eq!(h.threshold(HistogramChannel::Value), 40, "every bin in 40..200 ties: the first one");
+    }
 
     /// `gimp_levels_config_stretch_channel`:累積比例最接近 0.6% 的格,下限取它的下一格、上限取前一格。
     #[test]

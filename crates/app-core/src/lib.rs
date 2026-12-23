@@ -1983,6 +1983,14 @@ impl Session {
         stale
     }
 
+    /// Threshold's Auto on the active layer's histogram; `channel` is the dialog's choice (Value, Red, Green, Blue,
+    /// Alpha, Luminance, RGB). `None` while the histogram is still being computed.
+    pub fn auto_threshold(&self, channel: usize) -> Option<usize> {
+        use gimp_engine_mem::HistogramChannel as C;
+        let channel = [C::Value, C::Red, C::Green, C::Blue, C::Alpha, C::Luminance, C::Rgb][channel.min(6)];
+        Some(self.histogram()?.threshold(channel))
+    }
+
     /// The histogram of the active layer (inside the selection, if any). Never computes on the calling thread: when
     /// the cached one is for an older state, a background job starts and the older one (if any) is returned until it
     /// is done; then `Model::histogram_serial` changes and the wakers run.
