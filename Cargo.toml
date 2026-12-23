@@ -7,3 +7,8 @@ exclude = ["prototypes/gpui-canvas", "prototypes/nsh-canvas"]
 [workspace.package]
 edition = "2024"
 publish = false
+
+# 影像運算是 CPU 密集:跨 crate 內嵌(LTO)與單一 codegen 單元換取執行速度。
+[profile.release]
+lto = "fat"
+codegen-units = 1

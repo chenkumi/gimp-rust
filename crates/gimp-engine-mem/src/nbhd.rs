@@ -18,6 +18,8 @@
 
 use std::sync::Arc;
 
+use rayon::prelude::*;
+
 use gimp_engine::extension::{Args, ParamSpec, ParamType, PixelBuffer, ProcedureContext, ProcedureVersion, ResourceLimits};
 use gimp_engine::{EngineError, Point, Procedure, ProcedureInfo, Rect, Result, TileCoord, TransferFunction, Value};
 
@@ -157,15 +159,21 @@ impl Procedure for NbhdProc {
                 Some((px, format)) if input_rect == bounds => (px.clone(), *format),
                 _ => {
                     let buf = cx.image.read_region(layer, input_rect)?;
-                    let px: Arc<Vec<[f32; 4]>> = Arc::new(
-                        decode_bytes(buf.format, &buf.data)
-                            .into_iter()
-                            .map(|p| {
-                                let rgb = convert([p[0], p[1], p[2]], stored, space);
-                                [rgb[0], rgb[1], rgb[2], p[3]]
+                    let px: Arc<Vec<[f32; 4]>> = Arc::new(crate::composite::pool().install(|| {
+                        buf.data
+                            .par_chunks(match buf.format {
+                                gimp_engine::PixelFormat::RGBA_F32 => 16 * 4096,
+                                gimp_engine::PixelFormat::RGBA16 => 8 * 4096,
+                                _ => 4 * 4096,
                             })
-                            .collect(),
-                    );
+                            .flat_map_iter(|part| {
+                                decode_bytes(buf.format, part).into_iter().map(|p| {
+                                    let rgb = convert([p[0], p[1], p[2]], stored, space);
+                                    [rgb[0], rgb[1], rgb[2], p[3]]
+                                })
+                            })
+                            .collect()
+                    }));
                     if input_rect == bounds {
                         whole = Some((px.clone(), buf.format));
                     }
@@ -176,45 +184,43 @@ impl Procedure for NbhdProc {
         }
         let total = jobs.len().max(1);
         let done = std::sync::atomic::AtomicUsize::new(0);
-        let threads = std::thread::available_parallelism().map_or(4, |n| n.get()).min(jobs.len().max(1));
-        let chunk = jobs.len().div_ceil(threads).max(1);
         let (cancelled, progress, label) = (cx.is_cancelled, cx.progress, self.info.label.clone());
         let f = &f;
-        let results: Vec<Option<(Rect, Vec<[f32; 4]>)>> = std::thread::scope(|s| {
-            let handles: Vec<_> = jobs
-                .chunks(chunk)
-                .map(|part| {
-                    let (done, label) = (&done, &label);
-                    s.spawn(move || {
-                        part.iter()
-                            .map(|(out, win, _)| {
-                                if cancelled() {
-                                    return None;
-                                }
-                                let px = f(win, *out);
-                                let n = done.fetch_add(1, std::sync::atomic::Ordering::Relaxed) + 1;
-                                progress(n as f32 / total as f32, label);
-                                Some((*out, px))
-                            })
-                            .collect::<Vec<_>>()
-                    })
+        // 逐分塊動態分配:各分塊的成本差很多(扭曲、放射模糊),固定切段會讓先做完的執行緒閒著。
+        let results: Vec<Option<(Rect, Vec<[f32; 4]>)>> = crate::composite::pool().install(|| {
+            jobs.par_iter()
+                .with_max_len(1)
+                .map(|(out, win, _)| {
+                    if cancelled() {
+                        return None;
+                    }
+                    let px = f(win, *out);
+                    let n = done.fetch_add(1, std::sync::atomic::Ordering::Relaxed) + 1;
+                    progress(n as f32 / total as f32, &label);
+                    Some((*out, px))
                 })
-                .collect();
-            handles.into_iter().flat_map(|h| h.join().expect("filter thread")).collect()
+                .collect()
         });
         if results.iter().any(Option::is_none) {
             return Err(EngineError::Cancelled);
         }
-        for ((out, px), (_, _, format)) in results.into_iter().flatten().zip(&jobs) {
-            let back: Vec<[f32; 4]> = px
-                .into_iter()
-                .map(|p| {
-                    let rgb = convert([p[0], p[1], p[2]], space, stored);
-                    [rgb[0], rgb[1], rgb[2], p[3]]
+        let results: Vec<(Rect, Vec<[f32; 4]>)> = results.into_iter().flatten().collect();
+        let formats: Vec<gimp_engine::PixelFormat> = jobs.iter().map(|j| j.2).collect();
+        let done: Vec<(Rect, PixelBuffer)> = crate::composite::pool().install(|| {
+            results
+                .into_par_iter()
+                .zip(formats.par_iter())
+                .map(|((out, mut px), format)| {
+                    for p in &mut px {
+                        let rgb = convert([p[0], p[1], p[2]], space, stored);
+                        *p = [rgb[0], rgb[1], rgb[2], p[3]];
+                    }
+                    (out, PixelBuffer { size: gimp_engine::Size { w: out.w, h: out.h }, format: *format, data: encode_tile(*format, &px) })
                 })
-                .collect();
-            let buf = PixelBuffer { size: gimp_engine::Size { w: out.w, h: out.h }, format: *format, data: encode_tile(*format, &back) };
-            cx.image.write_region(layer, Point { x: out.x, y: out.y }, &buf)?;
+                .collect()
+        });
+        for (out, buf) in &done {
+            cx.image.write_region(layer, Point { x: out.x, y: out.y }, buf)?;
         }
         Ok(vec![])
     }
@@ -466,23 +472,29 @@ fn median_blur(args: &Args) -> TileFn {
         if r == 0 {
             return win.get(x, y, abyss);
         }
-        let mut items: Vec<[f32; 4]> = Vec::new();
+        // 緩衝區每個執行緒重複使用:每像素配置記憶體比排序本身還貴。
+        thread_local! {
+            static SCRATCH: std::cell::RefCell<(Vec<[f32; 4]>, Vec<(f32, f32)>)> = const { std::cell::RefCell::new((Vec::new(), Vec::new())) };
+        }
+        SCRATCH.with_borrow_mut(|(items, v)| {
+        items.clear();
         for dy in -r..=r {
             let w = outline[dy.unsigned_abs() as usize];
             for dx in -w..=w {
                 items.push(win.get(x + dx, y + dy, abyss));
             }
         }
-        let pick = |c: usize, weighted: bool| -> f32 {
-            let mut v: Vec<(f32, f32)> = items.iter().map(|px| (px[c], if weighted { px[3] } else { 1.0 })).collect();
+        let mut pick = |c: usize, weighted: bool| -> f32 {
+            v.clear();
+            v.extend(items.iter().map(|px| (px[c], if weighted { px[3] } else { 1.0 })));
             let total: f32 = v.iter().map(|e| e.1).sum();
             if total <= 0.0 {
                 return 0.0;
             }
-            v.sort_by(|a, b| a.0.total_cmp(&b.0));
+            v.sort_unstable_by(|a, b| a.0.total_cmp(&b.0));
             let need = (total as f64 * if weighted { p } else { ap }).ceil().max(1.0).min(total as f64) as f32 - 1e-4;
             let mut acc = 0.0;
-            for (value, w) in &v {
+            for (value, w) in v.iter() {
                 acc += w;
                 if acc >= need {
                     return *value;
@@ -491,6 +503,7 @@ fn median_blur(args: &Args) -> TileFn {
             v.last().map_or(0.0, |e| e.0)
         };
         [pick(0, true), pick(1, true), pick(2, true), pick(3, false)]
+        })
     })
 }
 

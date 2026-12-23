@@ -25,6 +25,8 @@
 
 use std::sync::Arc;
 
+use rayon::prelude::*;
+
 use gimp_engine::extension::{Args, ParamSpec, ParamType, PixelBuffer, PixelTile, ProcedureContext, ProcedureVersion, ResourceLimits};
 use gimp_engine::{EngineError, PixelFormat, Point, Procedure, ProcedureInfo, Result, TileCoord, TransferFunction, Value};
 
@@ -114,24 +116,39 @@ fn run_point(cx: &mut ProcedureContext<'_>, space: Space, build: &dyn Fn(Scan<'_
         };
         build(&mut scan, bins)
     };
-    for ty in 0..tiles_y {
-        for tx in 0..tiles_x {
-            if (cx.is_cancelled)() {
-                return Err(EngineError::Cancelled);
+    // 讀寫經 `ImageAccess`(不必是 `Sync`)在本執行緒做,分塊的運算平行做;分批以限制暫存記憶體。
+    let coords: Vec<TileCoord> = (0..tiles_y).flat_map(|ty| (0..tiles_x).map(move |tx| TileCoord { tx, ty })).collect();
+    for (n, batch) in coords.chunks(64).enumerate() {
+        if (cx.is_cancelled)() {
+            return Err(EngineError::Cancelled);
+        }
+        (cx.progress)((n * 64) as f32 / total, "");
+        // 稀疏:沒配置的分塊是全透明。這些運算大多不會讓透明像素變得可見(alpha 不變),所以不必配置。
+        let mut tiles = Vec::with_capacity(batch.len());
+        for &c in batch {
+            if let Some(t) = cx.image.read_tile(layer, c)? {
+                tiles.push(t);
             }
-            (cx.progress)((ty * tiles_x + tx) as f32 / total, "");
-            // 稀疏:沒配置的分塊是全透明。這些運算大多不會讓透明像素變得可見(alpha 不變),所以不必配置。
-            let Some(t) = cx.image.read_tile(layer, TileCoord { tx, ty })? else { continue };
-            let out: Vec<[f32; 4]> = decode_tile(&t)
-                .into_iter()
-                .map(|px| {
-                    let o = f(to_space(px));
-                    let back = convert([o[0], o[1], o[2]], space, stored);
-                    [back[0], back[1], back[2], o[3]]
+        }
+        let done: Vec<PixelTile> = crate::composite::pool().install(|| {
+            tiles
+                .into_par_iter()
+                .map(|t| {
+                    let out: Vec<[f32; 4]> = decode_tile(&t)
+                        .into_iter()
+                        .map(|px| {
+                            let o = f(to_space(px));
+                            let back = convert([o[0], o[1], o[2]], space, stored);
+                            [back[0], back[1], back[2], o[3]]
+                        })
+                        .collect();
+                    let data = encode_tile(t.format, &out);
+                    PixelTile { data: Arc::from(data), ..t }
                 })
-                .collect();
-            let data = encode_tile(t.format, &out);
-            cx.image.write_tile(layer, &PixelTile { data: Arc::from(data), ..t })?;
+                .collect()
+        });
+        for t in &done {
+            cx.image.write_tile(layer, t)?;
         }
     }
     Ok(())
