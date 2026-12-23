@@ -61,6 +61,24 @@ pub(crate) fn over(mode: PaintMode, light: Light, old: [f32; 4], src: [f32; 4], 
     [c(0), c(1), c(2), oa]
 }
 
+/// 非 Normal 圖層疊到下方(`composite_mode` 是 clip-to-backdrop):只改顏色,alpha 不動;`a` 含覆蓋率與不透明度。
+pub(crate) fn clipped(mode: PaintMode, light: Light, dst: &mut [u8], src: &[u8], opacity: f32) {
+    let (old, src) = (read(light, dst), read(light, src));
+    let a = src[3] * opacity;
+    if a <= 0.0 || old[3] <= 0.0 {
+        return;
+    }
+    let c = |i: usize| {
+        let comp = match mode.blend() {
+            Some((blend, true)) if light.on() => fcomp::decode(blend_fn(blend, fcomp::encode(old[i]), fcomp::encode(src[i]))),
+            Some((blend, _)) => blend_fn(blend, old[i], src[i]),
+            None => src[i],
+        };
+        old[i] + (comp - old[i]) * a
+    };
+    write(light, dst, [c(0), c(1), c(2), old[3]]);
+}
+
 /// `old` 畫上 `src` 後寫進 `dst`(三者同一種深度;`dst` 可以就是 `old` 的所在)。
 pub(crate) fn paint(mode: PaintMode, light: Light, dst: &mut [u8], old: [f32; 4], src: [f32; 4], a: f32) {
     write(light, dst, over(mode, light, old, src, a));

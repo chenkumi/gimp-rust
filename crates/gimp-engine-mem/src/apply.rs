@@ -867,6 +867,10 @@ fn apply_inner(work: &mut Work, cmd: Command, env: &Env<'_>) -> Result<CommandOu
         }
         Command::SetActiveLayer { layer, .. } => {
             work.layer(layer, env.doc)?;
+            // 有浮動選取時它一直是作用中圖層(`gimp_image_set_selected_layers` 默默忽略)。
+            if work.state.layers.iter().any(|l| l.floating_of.is_some() && l.id != layer) {
+                return Ok(out);
+            }
             work.state.active = Some(layer);
             work.state.active_channel = None;
             work.mark_structure();

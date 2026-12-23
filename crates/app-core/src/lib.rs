@@ -2236,6 +2236,12 @@ impl Session {
 
     /// Selects `layers` in the panel with `primary` (one of them) as the active layer.
     pub fn select_layers(&self, primary: LayerId, layers: Vec<LayerId>) {
+        // A floating selection stays the only selected layer until it is anchored.
+        self.refresh();
+        if self.model().layers.iter().any(|l| l.floating && (layers != [l.id])) {
+            self.edit_model(|m| m.message = Some("Anchor the floating selection first".into()));
+            return;
+        }
         *self.0.selected.lock().unwrap() = layers;
         // The model may be behind an edit that has just been committed.
         self.refresh();

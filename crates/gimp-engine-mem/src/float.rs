@@ -156,7 +156,7 @@ pub fn float_selection(
     Ok(rect)
 }
 
-/// 把浮動圖層疊回它附著的圖層(Normal,乘上圖層不透明度)並移除它;回傳改變的文件範圍。
+/// 把浮動圖層疊回它附著的圖層(依浮動圖層的模式與不透明度,`gimp_floating_selection_anchor`)並移除它;回傳改變的文件範圍。
 pub fn anchor(state: &mut State, doc: DocId, light: Light) -> Result<Rect> {
     let at = state.layers.iter().position(|l| l.floating_of.is_some()).ok_or_else(no_floating)?;
     let floating = state.layers[at].clone();
@@ -174,6 +174,19 @@ pub fn anchor(state: &mut State, doc: DocId, light: Light) -> Result<Rect> {
     let t = STORE_TILE as i32;
     let bpp = target.bpp;
     let opacity = (floating.opacity.clamp(0.0, 1.0) * 255.0 + 0.5) as u8;
+    let mode = {
+        use gimp_engine::command::PaintMode as P;
+        use gimp_engine::BlendMode as B;
+        match floating.blend {
+            B::Multiply => Some(P::Multiply),
+            B::Screen => Some(P::Screen),
+            B::Overlay => Some(P::Overlay),
+            B::Darken => Some(P::Darken),
+            B::Lighten => Some(P::Lighten),
+            B::Difference => Some(P::Difference),
+            _ => None,
+        }
+    };
     let done: Vec<(TileCoord, Option<TileData>)> = Layer::coords_in(area)
         .collect::<Vec<_>>()
         .par_iter()
@@ -185,7 +198,10 @@ pub fn anchor(state: &mut State, doc: DocId, light: Light) -> Result<Rect> {
                 read_run(&floating.tiles, part.x - (fo.x - to.x), y - (fo.y - to.y), &mut above, bpp);
                 let row = ((y - c.ty * t) * t + part.x - c.tx * t) as usize * bpp;
                 for (px, f) in out[row..row + above.len()].chunks_exact_mut(bpp).zip(above.chunks_exact(bpp)) {
-                    paste(px, f, opacity, 0, light);
+                    match mode {
+                        None => paste(px, f, opacity, 0, light),
+                        Some(mode) => crate::mode::clipped(mode, light, px, f, opacity as f32 / 255.0),
+                    }
                 }
             }
             if out.iter().all(|&b| b == 0) {

@@ -1,7 +1,7 @@
 //! Edit > Copy / Paste:選取範圍複製、貼成浮動選取與新圖層、貼成新影像、取消貼上。
 
-use gimp_engine::command::{SelectionOp, SelectionShape};
-use gimp_engine::{BlendSpace, ColorSpace, Command, DocId, Engine, LayerId, PixelFormat, Rect, Rgba, Size};
+use gimp_engine::command::{LayerPatch, SelectionOp, SelectionShape};
+use gimp_engine::{BlendMode, BlendSpace, ColorSpace, Command, DocId, Engine, LayerId, PixelFormat, Rect, Resolution, Rgba, Size, Unit};
 use gimp_engine_mem::MemEngine;
 
 fn doc(e: &MemEngine) -> (DocId, LayerId) {
@@ -87,4 +87,33 @@ fn copy_without_selection_takes_the_whole_layer(e: &MemEngine) {
     e.execute(Command::Copy { doc: d, layer: l }).unwrap();
     let n = e.execute(Command::PasteAsNewImage).unwrap().created_docs[0];
     assert_eq!((e.document(n).unwrap().size.w, e.document(n).unwrap().size.h), (10, 10));
+}
+
+#[test]
+fn a_floating_layer_keeps_the_focus_and_anchors_with_its_mode() {
+    let e = MemEngine::new();
+    let gray = Rgba { r: 128.0 / 255.0, g: 128.0 / 255.0, b: 128.0 / 255.0, a: 1.0 };
+    let d = e
+        .execute(Command::NewDocument {
+            size: Size { w: 8, h: 8 },
+            format: PixelFormat::RGBA8,
+            color_space: ColorSpace::SRGB,
+            blend_space: BlendSpace::Linear,
+            background: Some(gray),
+            resolution: Resolution::default(),
+            unit: Unit::Pixel,
+            icc_profile: None,
+        })
+        .unwrap()
+        .created_docs[0];
+    let bottom = e.document(d).unwrap().layers[0].id;
+    e.execute(Command::Copy { doc: d, layer: bottom }).unwrap();
+    e.execute(Command::Paste { doc: d, floating: true, in_place: true }).unwrap();
+    let float = e.document(d).unwrap().active_layer.unwrap();
+    e.execute(Command::SetActiveLayer { doc: d, layer: bottom }).unwrap();
+    assert_eq!(e.document(d).unwrap().active_layer, Some(float), "the floating selection stays active");
+    e.execute(Command::SetLayer { doc: d, layer: float, patch: LayerPatch { blend: Some(BlendMode::Multiply), ..Default::default() } }).unwrap();
+    e.execute(Command::AnchorFloating { doc: d }).unwrap();
+    // 線性光相乘:0.2158² → 編碼 61。
+    assert_eq!(e.flatten(d).unwrap().data[..4], [61, 61, 61, 255]);
 }
