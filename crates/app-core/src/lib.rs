@@ -2274,13 +2274,31 @@ impl Session {
                     self.layer_batch(name, "Move Layers", commands);
                 }
             }
+            // `drawable_flip_cmd_callback` / `drawable_rotate_cmd_callback`: each layer around its own centre.
+            Intent::FlipLayer { horizontal } => {
+                let commands = selected_roots(&m.layers).iter().map(|l| Command::FlipLayer { doc, layer: l.id, horizontal }).collect();
+                self.layer_batch(name, "Flip Drawables", commands);
+            }
+            Intent::RotateLayer(rotation) => {
+                let commands = selected_roots(&m.layers).iter().map(|l| Command::RotateLayer { doc, layer: l.id, rotation }).collect();
+                self.layer_batch(name, "Rotate Drawables", commands);
+            }
+            // `gimp_image_merge_down`: from the bottom up, so a run of selected layers ends as one.
+            Intent::MergeDown => {
+                let commands = selected_roots(&m.layers).iter().rev().map(|l| Command::MergeDown { doc, layer: l.id }).collect();
+                if let Some(created) = self.layer_batch(name, "Merge Down", commands) {
+                    // The merged layers are selected (not the ones a later merge of the run took in).
+                    self.refresh();
+                    let merged: Vec<LayerId> = created.into_iter().filter(|id| self.model().layers.iter().any(|l| l.id == *id)).collect();
+                    if let Some(&last) = merged.last() {
+                        self.select_layers(last, merged);
+                    }
+                }
+            }
             // These work on one layer; doing them to the active one alone would be a surprise.
             Intent::Blur
             | Intent::Invert
             | Intent::ApplyProcedure { .. }
-            | Intent::FlipLayer { .. }
-            | Intent::RotateLayer(_)
-            | Intent::MergeDown
             | Intent::MergeGroup
             | Intent::OffsetLayer { .. }
             | Intent::ResizeLayer { .. }

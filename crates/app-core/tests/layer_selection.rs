@@ -40,8 +40,13 @@ fn order(s: &Session) -> Vec<LayerId> {
 fn ctrl_toggles_and_shift_extends_and_a_new_layer_collapses_the_selection() {
     let (s, ids) = three();
     assert_eq!(selected(&s), [ids[0]]);
+    let steps = s.model().history_current;
     s.dispatch(Intent::ToggleLayerSelected(ids[2]));
     assert_eq!(selected(&s), [ids[0], ids[2]]);
+    s.dispatch(Intent::SelectLayer(ids[2]));
+    assert_eq!(s.model().history_current, steps, "choosing layers is not an undo step");
+    s.dispatch(Intent::SelectLayer(ids[0]));
+    s.dispatch(Intent::ToggleLayerSelected(ids[2]));
     s.dispatch(Intent::ToggleLayerSelected(ids[2]));
     assert_eq!(selected(&s), [ids[0]]);
     s.dispatch(Intent::ToggleLayerSelected(ids[0]));
@@ -102,4 +107,21 @@ fn move_takes_all_selected_layers_and_painting_refuses() {
     let moved = Point { x: 15, y: 20 };
     assert_eq!(offsets, [moved, moved, Point { x: 0, y: 0 }]);
     assert_eq!(s.model().history_current, steps + 1);
+}
+
+#[test]
+fn flip_and_merge_down_take_every_selected_layer_in_one_step() {
+    let (s, ids) = three();
+    s.dispatch(Intent::ToggleLayerSelected(ids[1]));
+    let steps = s.model().history_current;
+    s.dispatch(Intent::FlipLayer { horizontal: true });
+    s.dispatch(Intent::RotateLayer(gimp_engine::Rotation::Half));
+    settle(&s);
+    assert_eq!(s.model().history_current, steps + 2);
+    // The two selected layers and the one below them become one.
+    s.dispatch(Intent::MergeDown);
+    settle(&s);
+    assert_eq!(s.model().history_current, steps + 3);
+    assert_eq!(s.model().layers.len(), 1);
+    assert_eq!(selected(&s).len(), 1);
 }

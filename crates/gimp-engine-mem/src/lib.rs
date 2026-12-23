@@ -547,9 +547,23 @@ impl Inner {
 
     /// 提交交易:新增歷史步驟、失效快取、發事件。
     fn commit(&self, slot: &DocSlot, work: Work, label: &str) -> Revision {
-        let Work { state, dirty, structure_changed, selection_changed, resized, cropped, xform, .. } = work;
+        let Work { state, dirty, structure_changed, selection_changed, resized, cropped, xform, activated, edited, .. } = work;
         if dirty.is_none() && !structure_changed && !selection_changed {
             return slot.core.lock().unwrap().revision;
+        }
+        // 只換了作用中圖層:寫進目前這一步,不新增步驟、不丟掉重做、不算有未存檔的修改。
+        if activated && !edited {
+            let mut core = slot.core.lock().unwrap();
+            match core.current {
+                0 => core.initial = Arc::new(state),
+                n => core.steps[n - 1].after = Arc::new(state),
+            }
+            core.revision = Revision(core.revision.0 + 1);
+            self.refresh_snapshot(slot, &core);
+            let revision = core.revision;
+            drop(core);
+            self.emit(EngineEvent::StructureChanged { doc: slot.id, revision });
+            return revision;
         }
         slot.transforming.lock().unwrap().take();
         let mut preview = slot.preview.lock().unwrap();
@@ -1360,6 +1374,7 @@ impl MemTx {
     fn import(&mut self, src: State, at: gimp_engine::command::LayerPosition) -> Result<CommandOutcome> {
         let work = self.work.as_mut().ok_or(EngineError::TransactionClosed)?;
         let mut out = CommandOutcome::default();
+        work.edited = true;
         merge::import_layers(work, self.slot.id, src, at, &mut out)?;
         self.publish_preview();
         Ok(out)
@@ -1375,6 +1390,7 @@ impl MemTx {
         }
         if let Command::Paste { floating, in_place, .. } = cmd {
             let clip = clipboard::CLIPBOARD.lock().unwrap().clone().ok_or_else(|| EngineError::NotAllowed("the clipboard is empty".into()))?;
+            work.edited = true;
             let result = clipboard::paste(work, self.slot.id, &clip, floating, in_place);
             self.publish_preview();
             return result.map(|id| CommandOutcome { created_layers: vec![id], ..Default::default() });

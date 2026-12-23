@@ -72,6 +72,9 @@ pub struct Work {
     pub structure_delta: bool,
     /// 選取遮罩被改了(提交時要發 `SelectionChanged`,即使沒有像素變動也要建立歷史步驟)。
     pub selection_changed: bool,
+    /// 交易裡選過作用中圖層 / 做過其他事:只選圖層不是一個復原步驟(GIMP 也不是)。
+    pub activated: bool,
+    pub edited: bool,
     /// 畫布大小變了(裁切):提交時快取整個丟掉。
     pub resized: bool,
     /// 這個交易裁切了影像(新畫布在舊座標下的矩形):提交時鏡射軸跟著搬移。
@@ -109,7 +112,7 @@ pub fn union(a: Option<Rect>, b: impl Into<Option<Rect>>) -> Option<Rect> {
 
 impl Work {
     pub fn new(state: State, next_layer_id: Arc<AtomicU64>) -> Self {
-        Self { state, dirty: None, structure_changed: false, delta: None, structure_delta: false, selection_changed: false, resized: false, cropped: None, xform: None, background: Rgba { r: 1.0, g: 1.0, b: 1.0, a: 1.0 }, stroke: None, next_layer_id }
+        Self { state, dirty: None, structure_changed: false, delta: None, structure_delta: false, selection_changed: false, activated: false, edited: false, resized: false, cropped: None, xform: None, background: Rgba { r: 1.0, g: 1.0, b: 1.0, a: 1.0 }, stroke: None, next_layer_id }
     }
 
     pub fn mark_structure(&mut self) {
@@ -525,6 +528,11 @@ fn may_leave_transparency(cmd: &Command) -> bool {
 /// 處理:完全透明 = 背景色(清除、變形露出的邊緣、浮動選取剪掉的洞),其餘半透明的只是把 alpha 設成不透明
 /// (濾鏡邊緣的殘值)。GIMP 在各個運算裡各自處理,結果相同,只在半透明邊緣的顏色上可能差一點點。
 pub fn apply(work: &mut Work, cmd: Command, env: &Env<'_>) -> Result<CommandOutcome> {
+    if matches!(cmd, Command::SetActiveLayer { .. }) {
+        work.activated = true;
+    } else {
+        work.edited = true;
+    }
     let watch = may_leave_transparency(&cmd) && work.state.layers.iter().any(|l| !l.has_alpha);
     let before: Vec<(LayerId, u64)> = if watch { work.state.layers.iter().filter(|l| !l.has_alpha).map(|l| (l.id, l.generation)).collect() } else { Vec::new() };
     if let Some(id) = crate::group::pixel_target(&cmd) {
