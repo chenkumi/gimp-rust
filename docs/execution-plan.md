@@ -90,7 +90,7 @@
 |---|---|---|---|---|
 | 1 | 圖層與選取選單 | New from Visible、選取上 / 下 / 頂 / 底圖層、Offset、Crop Layers to Content、Copy and Float | 引擎或 app-core 測試 | 完成(Offset 原本就有) |
 | 2 | 檔案、編輯、檢視選單 | Save a Copy、Revert、Overwrite、Copy Visible、貼上為浮動選取、縮放比例清單、Center Image | app-core 與無視窗測試 |完成(縮放清單、貼上為浮動選取原本就有;Paste Into Selection 未做) |
-| 3 | 濾鏡重複套用 | Repeat Last、Re-Show Last、Reset all Filters | app-core 與無視窗測試 | |
+| 3 | 濾鏡重複套用 | Repeat Last、Re-Show Last、Reset all Filters | app-core 與無視窗測試 |完成(只記最後一個;Reset all 沒有確認詢問) |
 | 4 | 影像功能 | Crop to Content、Canvas Size 的圖層範圍與填色、Image Properties、Configure Grid | 引擎與無視窗測試 | |
 | 5 | 下一批濾鏡 | Difference of Gaussians、Image Gradient、Tile Seamless、Bayer Matrix、Sinus、Maze、Softglow、Photocopy | 引擎像素測試 | |
 | 6 | 介面功能 | Open Recent、Preferences、Keyboard Shortcuts(範圍動工時依 GIMP 原始碼定) | app-core 與無視窗測試 | |

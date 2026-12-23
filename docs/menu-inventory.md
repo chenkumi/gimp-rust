@@ -16,7 +16,6 @@
 | Layer | Resize Layers to Selection | 小 |
 | Layer | 多圖層的 Add / Apply / Delete Masks、任意角度旋轉、Rasterize | |
 | Colors | Histogram 對話框(面板已有) | |
-| Filters | Repeat Last、Re-Show Last、Reset all Filters | |
 | Filters / Blur | Focus、Lens、Selective Gaussian、Variable Blur | GEGL 移植 |
 | Filters / Enhance | Deinterlace | GEGL 移植 |
 | Filters / Distorts | Apply Lens、Engrave、Lens Distortion、Kaleidoscope、Mosaic、Newsprint、Value Propagate(只有 Dilate / Erode)、Wind | GEGL 移植 |

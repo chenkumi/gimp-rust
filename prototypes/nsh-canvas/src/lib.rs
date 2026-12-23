@@ -5152,6 +5152,10 @@ fn adjust_panel(a: Rc<DialogSpec>) -> View {
             .child(chip(|| "Reset".into(), || false, move || reset.reset()))
             .child(chip(|| "Cancel".into(), || false, move || close(&cancel)))
             .child(chip(|| "Apply".into(), || false, move || {
+                // Editing a filter already in the stack is not an application of its own.
+                if global::<EffectEdit>().get().0.is_none() {
+                    remember_filter(LastFilter { label: apply.label, proc: apply.proc, dialog: Some(apply.clone()), args: apply.args() });
+                }
                 apply.preview();
                 session().commit_procedure_preview();
                 global::<AdjustOpen>().set(AdjustOpen(None));
@@ -5954,7 +5958,68 @@ fn stroke_choices_for(filter: &'static str, key: &'static str, labels: &[&str]) 
 
 /// A filter without options: applies right away.
 fn color_action(label: &'static str, name: &'static str) -> Entry {
-    entry(label, move || dispatch(Intent::ApplyProcedure { label, name, args: vec![] }))
+    entry(label, move || {
+        remember_filter(LastFilter { label, proc: name, dialog: None, args: vec![] });
+        dispatch(Intent::ApplyProcedure { label, name, args: vec![] })
+    })
+}
+
+/// The last filter applied from the menus, for Filters > Repeat Last / Re-Show Last (GIMP keeps a list of them; only the
+/// latest is kept here).
+#[derive(Clone)]
+struct LastFilter {
+    label: &'static str,
+    proc: &'static str,
+    /// The dialog it was applied from; `None` = a filter without options.
+    dialog: Option<Rc<DialogSpec>>,
+    args: Vec<(&'static str, f64)>,
+}
+
+thread_local! {
+    static LAST_FILTER: RefCell<Option<LastFilter>> = const { RefCell::new(None) };
+}
+
+fn remember_filter(f: LastFilter) {
+    LAST_FILTER.with(|l| *l.borrow_mut() = Some(f));
+}
+
+fn repeat_last_filter() {
+    let Some(f) = LAST_FILTER.with(|l| l.borrow().clone()) else {
+        return global::<FileStatus>().set(FileStatus("No filter has been applied yet".into()));
+    };
+    if f.dialog.is_none() {
+        return dispatch(Intent::ApplyProcedure { label: f.label, name: f.proc, args: f.args });
+    }
+    global::<EffectEdit>().set(EffectEdit(None));
+    preview_values(f.label, f.proc, f.args);
+    session().commit_procedure_preview();
+}
+
+/// Opens the last filter's dialog with the values it was applied with; a filter without options is simply applied again.
+fn reshow_last_filter() {
+    let last = LAST_FILTER.with(|l| l.borrow().clone());
+    let Some((spec, args)) = last.and_then(|f| f.dialog.map(|d| (d, f.args))) else {
+        return repeat_last_filter();
+    };
+    for (key, v) in args {
+        set_color_value(spec.filter, key, v);
+    }
+    global::<EffectEdit>().set(EffectEdit(None));
+    spec.preview();
+    global::<AdjustOpen>().set(AdjustOpen(Some(spec)));
+}
+
+/// Filters > Reset all Filters: every filter dialog starts from its defaults again.
+fn reset_all_filters() {
+    let specs: Vec<Rc<DialogSpec>> = DIALOGS.with(|d| d.borrow().values().cloned().collect());
+    let mut d = global::<ColorDraft>().get();
+    for spec in specs {
+        for (k, v) in spec.keys() {
+            d.0.insert(color_key(spec.filter, k), v);
+        }
+    }
+    global::<ColorDraft>().set(d);
+    LAST_FILTER.with(|l| *l.borrow_mut() = None);
 }
 
 /// The Colors menu: GIMP's Colors filters that need no curve editor or histogram dialog (see `colorprocs.rs` for what is not ported).
@@ -6927,7 +6992,7 @@ fn menu_bar() -> impl IntoElement {
             ]),
         ))
         .child(native_dropdown(title("Colors"), needs_doc(colors_entries())))
-        .child(native_dropdown(title("Filters"), needs_doc(filters_entries())))
+        .child(native_dropdown(title("Filters"), needs_doc([entry("Repeat Last", repeat_last_filter), entry("Re-Show Last", reshow_last_filter), entry("Reset all Filters", reset_all_filters), Entry::Sep].into_iter().chain(filters_entries()).collect())))
         .child(native_dropdown(title("Window"), window_entries()))
         .child(view().flex_1())
         .child(
