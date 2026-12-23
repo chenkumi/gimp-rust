@@ -160,6 +160,7 @@ fn stroke(e: &MemEngine, doc: DocId, color: Rgba, opacity: f32, erase: bool) {
     let layer = e.document(doc).unwrap().layers[0].id;
     let brush = BrushSettings {
         mode: Default::default(),
+        dynamics: Default::default(),
         mirror: Default::default(),
         aspect_ratio: 0.0,
         angle: 0.0,

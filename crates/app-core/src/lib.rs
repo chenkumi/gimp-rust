@@ -859,7 +859,7 @@ pub struct Session(Arc<Shared>);
 const INK: Rgba = Rgba { r: 0.85, g: 0.25, b: 0.1, a: 1.0 };
 
 fn brush(size: f32, erase: bool) -> BrushSettings {
-    BrushSettings { mode: Default::default(), mirror: Default::default(), aspect_ratio: 0.0, angle: 0.0, brush: "round".into(), size, hardness: 0.8, spacing: 0.1, opacity: 1.0, incremental: false, hard: false, color: INK, erase }
+    BrushSettings { mode: Default::default(), dynamics: Default::default(), mirror: Default::default(), aspect_ratio: 0.0, angle: 0.0, brush: "round".into(), size, hardness: 0.8, spacing: 0.1, opacity: 1.0, incremental: false, hard: false, color: INK, erase }
 }
 
 fn samples(points: &[(f32, f32)]) -> Vec<StrokeSample> {
@@ -2623,6 +2623,7 @@ impl Session {
                 };
                 let brush = BrushSettings {
                     mode: Default::default(),
+                    dynamics: Default::default(),
                     mirror: Default::default(),
                     aspect_ratio: float("aspect-ratio", 0.0),
                     angle: float("angle", 0.0),

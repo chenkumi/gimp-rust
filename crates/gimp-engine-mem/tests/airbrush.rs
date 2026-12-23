@@ -28,6 +28,7 @@ fn dark(flow: f32, opacity: f32, stamps: usize) -> u8 {
     let (d, layer) = doc(&e);
     let brush = BrushSettings {
         mode: Default::default(),
+        dynamics: Default::default(),
         mirror: Default::default(),
         aspect_ratio: 0.0,
         angle: 0.0,
@@ -70,6 +71,7 @@ fn anti_erase_brings_back_what_the_eraser_took() {
     let (d, layer) = doc(&e);
     let brush = |erase, opacity| BrushSettings {
         mode: Default::default(),
+        dynamics: Default::default(),
         mirror: Default::default(),
         aspect_ratio: 0.0,
         angle: 0.0,

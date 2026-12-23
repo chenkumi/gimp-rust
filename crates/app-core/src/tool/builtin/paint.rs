@@ -230,7 +230,7 @@ impl Tool for PaintTool {
                 let motion_only = matches!(env.options.get("motion-only"), Some(gimp_engine::Value::Bool(true)));
                 let interval = (self.airbrush && rate > 0.0 && !motion_only).then(|| (1000.0 / 60.0) / (rate / 100.0));
                 self.stroke = Some(Stroke { doc: env.doc, stabilizer, ctx, start_us: e.time_us, last: first, interval, since: None, moved: true });
-                let brush = BrushSettings { mode: super::options::paint_mode(env.options), mirror: Default::default(), aspect_ratio, angle, brush: name, size, hardness, spacing, opacity, incremental, hard: self.hard, color: env.fg, erase: self.erase };
+                let brush = BrushSettings { mode: super::options::paint_mode(env.options), dynamics: super::options::dynamics(env.options), mirror: Default::default(), aspect_ratio, angle, brush: name, size, hardness, spacing, opacity, incremental, hard: self.hard, color: env.fg, erase: self.erase };
                 let mut a = vec![
                     Action::BeginTransaction { label: self.label().into() },
                     Action::TxExecute(if self.airbrush {

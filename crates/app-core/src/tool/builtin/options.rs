@@ -16,7 +16,7 @@ use gimp_engine::command::{SelectCriterion, WandOptions};
 use gimp_engine::Value;
 
 use super::retouch_tool::Kind;
-use gimp_engine::command::PaintMode;
+use gimp_engine::command::{Dynamics, PaintMode};
 use crate::tool::{OptionChoice, OptionScope, OptionWidget, ToolOptionSpec, ToolOptions};
 use crate::StabilizerKind;
 
@@ -202,6 +202,31 @@ pub fn paint_mode(options: &ToolOptions) -> PaintMode {
     PAINT_MODES.iter().find(|m| m.0 == name).map_or(PaintMode::Normal, |m| m.2)
 }
 
+const DYNAMICS: [(&str, &str, Dynamics); 8] = [
+    ("off", "Off", Dynamics::Off),
+    ("pressure-size", "Pressure Size", Dynamics::PressureSize),
+    ("pressure-opacity", "Pressure Opacity", Dynamics::PressureOpacity),
+    ("basic", "Basic Dynamics", Dynamics::Basic),
+    ("velocity-tapering", "Velocity Tapering", Dynamics::VelocityTapering),
+    ("fade-tapering", "Fade Tapering", Dynamics::FadeTapering),
+    ("tilt-angle", "Tilt Angle", Dynamics::TiltAngle),
+    ("track-direction", "Track Direction", Dynamics::TrackDirection),
+];
+
+/// GIMP's dynamics resource, as the built-in sets (`GIMP_DEFAULT_DYNAMICS` "Pressure Size").
+fn dynamics_option() -> ToolOptionSpec {
+    let choices = DYNAMICS.iter().map(|(v, l, _)| OptionChoice { value: Value::String((*v).into()), label: (*l).into() }).collect();
+    spec("dynamics", "Dynamics", ParamType::String, Value::String("pressure-size".into()), None, OptionWidget::Choice(choices), "Dynamics")
+}
+
+pub fn dynamics(options: &ToolOptions) -> Dynamics {
+    let name = match options.get("dynamics") {
+        Some(Value::String(s)) => s.as_str(),
+        _ => "pressure-size",
+    };
+    DYNAMICS.iter().find(|d| d.0 == name).map_or_else(Dynamics::default, |d| d.2)
+}
+
 pub fn paint_options() -> Vec<ToolOptionSpec> {
     let choices = StabilizerKind::ALL
         .iter()
@@ -209,6 +234,7 @@ pub fn paint_options() -> Vec<ToolOptionSpec> {
         .collect();
     vec![
         mode_option(),
+        dynamics_option(),
         // GIMP `gimpcontext.c`: opacity 0..1, default 1.
         spec("opacity", "Opacity", ParamType::Float, Value::Float(1.0), Some((0.0, 1.0)), OptionWidget::Slider, "Brush"),
         // GIMP 的硬度取自筆刷本身;預設筆刷是 "2. Hardness 050"(`gimpcoreconfig.c`)。

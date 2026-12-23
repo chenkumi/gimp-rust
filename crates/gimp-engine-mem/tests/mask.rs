@@ -212,6 +212,7 @@ fn paint(e: &MemEngine, d: DocId, l: LayerId, color: Rgba, erase: bool, x: f32) 
     use gimp_engine::command::{BrushSettings, StrokeSample};
     let brush = BrushSettings {
         mode: Default::default(),
+        dynamics: Default::default(),
         mirror: Default::default(),
         aspect_ratio: 0.0,
         angle: 0.0,

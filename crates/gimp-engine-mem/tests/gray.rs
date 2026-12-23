@@ -52,6 +52,7 @@ fn colours_go_through_the_gray_conversion() {
     // 筆刷(實心、不透明,中心像素就是顏色)。
     let brush = BrushSettings {
         mode: Default::default(),
+        dynamics: Default::default(),
         mirror: Default::default(),
         aspect_ratio: 0.0,
         angle: 0.0,

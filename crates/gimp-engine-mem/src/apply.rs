@@ -34,13 +34,13 @@ struct Stroke {
     source: BrushSource,
     /// 取點狀態(`None` = 還沒蓋第一個印章);跨 segment 保持間距連續。
     interp: Option<Interpolator>,
-    /// 上一個指標位置的壓力(印章的壓力在兩個位置之間線性內插)。
-    last_pressure: f32,
+    /// 上一個指標位置的狀態(印章的壓力、速度等在兩個位置之間線性內插)。
+    motion: Option<crate::dynamics::Motion>,
     /// 這一筆碰過的儲存分塊。
     tiles: HashMap<TileCoord, StrokeTile>,
     /// 目前大小的筆刷遮罩與子像素快取(大小隨壓力變,變了才重算)。
     /// 每個對稱筆畫(原筆畫、水平、垂直、中心)各一份,因為各自有自己的翻轉 / 旋轉。
-    stamps: [Option<(f32, StampBrush)>; 4],
+    stamps: [Option<((f32, f32), StampBrush)>; 4],
     /// 仿製 / 修復的來源;`None` = 一般筆刷。
     clone: Option<Arc<crate::clone::Sampler>>,
     /// 塗抹 / 模糊 / 加深之類的效果;`None` = 一般筆刷。
@@ -54,6 +54,11 @@ struct Stroke {
     /// 筆刷管線:管線本身、選取狀態與上一個指標座標(算方向用)。`source` 是管線的代表筆刷(縮放比與軸取自它),
     /// 實際蓋印章的是 `state.current` 那一支。
     pipe: Option<(Arc<BrushPipe>, PipeState, Option<PipeCoords>)>,
+}
+
+/// 整筆累積的覆蓋率往 `cap` 靠近;已超過的不退回。
+fn accumulate(before: f32, cov: f32, cap: f32) -> f32 {
+    if before < cap { before + (cap - before) * cov } else { before }
 }
 
 /// 一筆進行中、一個儲存分塊的狀態(GIMP `GIMP_PAINT_CONSTANT`:`gimppaintcore.c` 的 `gimp_paint_core_paste`)。
@@ -1412,7 +1417,7 @@ fn apply_inner(work: &mut Work, cmd: Command, env: &Env<'_>) -> Result<CommandOu
                 BrushSource::Pipe(p) => Some((p.clone(), p.new_state(), None)),
                 _ => None,
             };
-            work.stroke = Some(Stroke { layer, channel, stand_in, brush, source, interp: None, last_pressure: 1.0, tiles: HashMap::new(), stamps: Default::default(), pipe, clone: None, retouch: None, flow: 1.0, anti: false, last_sample: None });
+            work.stroke = Some(Stroke { layer, channel, stand_in, brush, source, interp: None, motion: None, tiles: HashMap::new(), stamps: Default::default(), pipe, clone: None, retouch: None, flow: 1.0, anti: false, last_sample: None });
         }
         Command::AirbrushBegin { layer, mut brush, flow, .. } => {
             brush.incremental = false;
@@ -2086,30 +2091,34 @@ fn stroke_segment(work: &mut Work, samples: &[StrokeSample], doc: DocId, again: 
                     stroke.stamps = Default::default();
                 }
             }
-            // 壓力縮放大小是這裡自己的動態(GIMP 預設的壓力動態作用在不透明度,不是大小),大小至少 1 px。
-            let size_at = |p: f32| (stroke.brush.size * (0.25 + 0.75 * p)).max(1.0);
+            let motion = match stroke.motion {
+                None => crate::dynamics::Motion::begin((x, y), s.time_ms, pressure, s.tilt),
+                Some(m) => m.next((x, y), s.time_ms, pressure, s.tilt),
+            };
+            let last = stroke.motion.replace(motion).unwrap_or(motion);
+            let dynamics = stroke.brush.dynamics;
+            // 動態縮放大小,至少 1 px。
+            let size_of = |f: crate::dynamics::Factors| (stroke.brush.size * f.size).max(1.0);
             let spacing = stroke.brush.spacing.max(0.01) as f64;
             // 取點:第一個位置蓋一個印章;之後依 GIMP 的取點算法決定位置(見 `interpolate.rs`)。
             stroke.last_sample = Some(*s);
-            let dabs: Vec<((f64, f64), f32)> = match stroke.interp.as_mut() {
-                Some(_) if again => vec![((x as f64, y as f64), pressure)],
+            let dabs: Vec<((f64, f64), crate::dynamics::Motion)> = match stroke.interp.as_mut() {
+                Some(_) if again => vec![((x as f64, y as f64), motion)],
                 None => {
                     stroke.interp = Some(Interpolator::begin((x as f64, y as f64)));
-                    vec![((x as f64, y as f64), pressure)]
+                    vec![((x as f64, y as f64), motion)]
                 }
                 Some(interp) => {
                     let (ax, ay) = stroke.source.axes();
                     let axes = BrushAxes {
                         x: ax,
                         y: ay,
-                        scale: size_at(pressure) as f64 / stroke.source.max_side() as f64,
+                        scale: size_of(crate::dynamics::factors(dynamics, &motion)) as f64 / stroke.source.max_side() as f64,
                         turns: -(stroke.brush.angle as f64) / 360.0,
                     };
-                    let last = stroke.last_pressure;
-                    interp.interpolate((x as f64, y as f64), spacing, axes).into_iter().map(|d| (d.pos, last + d.progress as f32 * (pressure - last))).collect()
+                    interp.interpolate((x as f64, y as f64), spacing, axes).into_iter().map(|d| (d.pos, last.lerp(&motion, d.progress as f32))).collect()
                 }
             };
-            stroke.last_pressure = pressure;
             // 對稱繪畫(`gimp_mirror_update_strokes` / `gimp_mirror_get_transform`):每個印章依序複製到
             // 原位置、水平、垂直、中心對稱的位置;後三個的筆刷變形是 (180°, 反射)、(0°, 反射)、(180°, 不反射)。
             let m = stroke.brush.mirror;
@@ -2128,19 +2137,20 @@ fn stroke_segment(work: &mut Work, samples: &[StrokeSample], doc: DocId, again: 
                 if m.point {
                     copies.push((3, (2.0 * axis_x - dx, 2.0 * axis_y - dy), tf((180.0, false))));
                 }
-                let size = size_at(p);
+                let f = crate::dynamics::factors(dynamics, &p);
+                let (size, turn) = (size_of(f), f.angle * 360.0);
                 for &(slot, (cx, cy), sym) in &copies {
                     let mut cache = match stroke.stamps[slot].take() {
-                        Some((k, b)) if k == size => (k, b),
+                        Some((k, b)) if k == (size, turn) => (k, b),
                         _ => {
                             let b = &stroke.brush;
                             match &stroke.pipe {
                                 // 縮放比用整條管線的長邊,遮罩取目前選到的那支。
                                 Some((pipe, state, _)) => {
                                     let current = BrushSource::Bitmap(pipe.brushes[state.current].clone());
-                                    (size, StampBrush::with_scale(&current, size as f64 / stroke.source.max_side() as f64, b.aspect_ratio, b.angle, b.hardness, sym))
+                                    ((size, turn), StampBrush::with_scale(&current, size as f64 / stroke.source.max_side() as f64, b.aspect_ratio, b.angle - turn, b.hardness, sym))
                                 }
-                                None => (size, StampBrush::with_scale(&stroke.source, size as f64 / stroke.source.max_side() as f64, b.aspect_ratio, b.angle, b.hardness, sym)),
+                                None => ((size, turn), StampBrush::with_scale(&stroke.source, size as f64 / stroke.source.max_side() as f64, b.aspect_ratio, b.angle - turn, b.hardness, sym)),
                             }
                         }
                     };
@@ -2158,7 +2168,7 @@ fn stroke_segment(work: &mut Work, samples: &[StrokeSample], doc: DocId, again: 
                     dirty = union(dirty, match clone {
                         _ if done.is_some() => done.flatten(),
                         Some((s, map)) if s.spec.heal => heal_stamp(layer, cx as f32, cy as f32, &mut cache.1, &stroke.brush, sel.as_deref(), light, s, map),
-                        _ => stamp(layer, tiles, cx as f32, cy as f32, &mut cache.1, &stroke.brush, rgba, rgba16, rgbaf, sel.as_deref(), light, clone, stroke.flow, stroke.anti),
+                        _ => stamp(layer, tiles, cx as f32, cy as f32, &mut cache.1, &stroke.brush, rgba, rgba16, rgbaf, sel.as_deref(), light, clone, stroke.flow, f.opacity, stroke.anti),
                     });
                     stroke.stamps[slot] = Some(cache);
                 }
@@ -2266,6 +2276,8 @@ fn stamp(
     light: Light,
     clone: Option<(&crate::clone::Sampler, crate::clone::Map)>,
     flow: f32,
+    // 動態不透明度:constant 模式下是覆蓋率的上限(`combine_paint_mask_to_canvas_mask`)。
+    dyn_opacity: f32,
     anti: bool,
 ) -> Option<Rect> {
     let off = layer.offset;
@@ -2323,10 +2335,10 @@ fn stamp(
                 if brush.mode != PaintMode::Normal && !brush.erase {
                     let px = |t: &[u8]| crate::mode::read(light, &t[k * bpp..k * bpp + bpp]);
                     let (covered, old) = if incremental {
-                        (cov, px(tile))
+                        (cov * dyn_opacity, px(tile))
                     } else {
                         let before = stroke_tile.mask[k] as f32 / 65535.0;
-                        let covered = before + (1.0 - before) * cov;
+                        let covered = accumulate(before, cov, dyn_opacity);
                         stroke_tile.mask[k] = (covered * 65535.0 + 0.5) as u16;
                         (covered, stroke_tile.original.as_ref().map_or([0.0; 4], |t| px(t)))
                     };
@@ -2350,10 +2362,10 @@ fn stamp(
                     // 32 位元浮點:同一套算式,線性、非預乘的 f32(只在線性光合成,`NewDocument` 保證)。
                     let rd = |t: &[u8]| -> [f32; 4] { std::array::from_fn(|c| f32::from_le_bytes([t[k * 16 + c * 4], t[k * 16 + c * 4 + 1], t[k * 16 + c * 4 + 2], t[k * 16 + c * 4 + 3]])) };
                     let (covered, old) = if incremental {
-                        (cov, rd(tile))
+                        (cov * dyn_opacity, rd(tile))
                     } else {
                         let before = stroke_tile.mask[k] as f32 / 65535.0;
-                        let covered = before + (1.0 - before) * cov;
+                        let covered = accumulate(before, cov, dyn_opacity);
                         stroke_tile.mask[k] = (covered * 65535.0 + 0.5) as u16;
                         (covered, stroke_tile.original.as_ref().map_or([0.0; 4], |t| rd(t)))
                     };
@@ -2388,10 +2400,10 @@ fn stamp(
                     // 16 位元:同一套算式,顏色與 alpha 用 16 位元;只在線性光合成(`NewDocument` 保證)。
                     let rd = |t: &[u8]| -> [u16; 4] { std::array::from_fn(|c| u16::from_le_bytes([t[k * 8 + c * 2], t[k * 8 + c * 2 + 1]])) };
                     let (covered, old) = if incremental {
-                        (cov, rd(tile))
+                        (cov * dyn_opacity, rd(tile))
                     } else {
                         let before = stroke_tile.mask[k] as f32 / 65535.0;
-                        let covered = before + (1.0 - before) * cov;
+                        let covered = accumulate(before, cov, dyn_opacity);
                         stroke_tile.mask[k] = (covered * 65535.0 + 0.5) as u16;
                         (covered, stroke_tile.original.as_ref().map_or([0; 4], |t| rd(t)))
                     };
@@ -2425,10 +2437,10 @@ fn stamp(
                 let i = k * 4;
                 // constant:累積覆蓋率後蓋回下筆前的像素;incremental:直接疊在目前的像素上。
                 let (covered, old): (f32, [u8; 4]) = if incremental {
-                    (cov, [tile[i], tile[i + 1], tile[i + 2], tile[i + 3]])
+                    (cov * dyn_opacity, [tile[i], tile[i + 1], tile[i + 2], tile[i + 3]])
                 } else {
                     let before = stroke_tile.mask[k] as f32 / 65535.0;
-                    let covered = before + (1.0 - before) * cov;
+                    let covered = accumulate(before, cov, dyn_opacity);
                     stroke_tile.mask[k] = (covered * 65535.0 + 0.5) as u16;
                     (covered, stroke_tile.original.as_ref().map_or([0; 4], |t| [t[i], t[i + 1], t[i + 2], t[i + 3]]))
                 };

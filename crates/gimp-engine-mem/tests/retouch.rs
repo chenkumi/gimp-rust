@@ -50,6 +50,7 @@ fn stroke(e: &MemEngine, doc: DocId, layer: LayerId, effect: RetouchEffect, incr
 fn brush(size: f32) -> BrushSettings {
     BrushSettings {
         mode: Default::default(),
+        dynamics: Default::default(),
         mirror: Default::default(),
         aspect_ratio: 0.0,
         angle: 0.0,

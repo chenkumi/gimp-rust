@@ -184,6 +184,7 @@ impl CloneTool {
         }
         let brush = BrushSettings {
             mode: super::options::paint_mode(env.options),
+            dynamics: super::options::dynamics(env.options),
             mirror: Default::default(),
             aspect_ratio: float("aspect-ratio", 0.0),
             angle: float("angle", 0.0),

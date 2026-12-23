@@ -436,6 +436,23 @@ pub struct BrushSettings {
     pub mirror: Mirror,
     /// 繪圖模式(GIMP `paint-mode`);橡皮擦不理會。
     pub mode: PaintMode,
+    /// 筆刷動態(GIMP 的 Dynamics 資源,這裡是內建的幾組)。
+    pub dynamics: Dynamics,
+}
+
+/// 哪些輸入控制筆刷的哪個參數(GIMP `data/dynamics`)。
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum Dynamics {
+    Off,
+    /// GIMP 的預設(`GIMP_DEFAULT_DYNAMICS`):壓力控制大小。
+    #[default]
+    PressureSize,
+    PressureOpacity,
+    Basic,
+    VelocityTapering,
+    FadeTapering,
+    TiltAngle,
+    TrackDirection,
 }
 
 /// 繪圖模式(`GimpLayerMode` 中本專案已有的那些,加上只給繪圖用的 `Behind`)。
