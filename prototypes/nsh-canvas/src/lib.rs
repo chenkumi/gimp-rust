@@ -1248,7 +1248,7 @@ pub(crate) fn note_upload() {
 
 thread_local! {
     /// (arrival time, position in points, time spent dispatching it in ms) of every pointer event of the open stroke.
-    static TRACE: RefCell<Vec<(Instant, (f32, f32), f32)>> = const { RefCell::new(Vec::new()) };
+    static TRACE: RefCell<Vec<(Instant, (f32, f32), f32, f64)>> = const { RefCell::new(Vec::new()) };
 }
 
 fn percentile(v: &mut [f32], p: f32) -> f32 {
@@ -1270,12 +1270,17 @@ fn write_trace() {
     let mut dist: Vec<f32> =
         ev.windows(2).map(|w| ((w[1].1.0 - w[0].1.0).powi(2) + (w[1].1.1 - w[0].1.1).powi(2)).sqrt()).collect();
     let mut disp: Vec<f32> = ev.iter().map(|e| e.2).collect();
+    // How far handling falls behind the pointer: arrival time against the time the system stamped on the event.
+    let mut late: Vec<f32> = ev.iter().map(|e| (e.0.duration_since(ev[0].0).as_secs_f64() * 1000.0 - (e.3 - ev[0].3)) as f32).collect();
+    let least = late.iter().copied().fold(f32::MAX, f32::min);
+    late.iter_mut().for_each(|v| *v -= least);
     let slow = gaps.iter().filter(|g| **g > 20.0).count();
     let text = format!(
         "pointer events {} in {:.2} s = {:.0} events/s\n\
          gap between events (ms): p50 {:.1}  p95 {:.1}  max {:.1}  ({} gaps over 20 ms)\n\
          distance between events (points): p50 {:.1}  p95 {:.1}  max {:.1}\n\
-         dispatch per event (ms): p50 {:.2}  p95 {:.2}  max {:.2}\n\
+         UI thread per event (ms): p50 {:.2}  p95 {:.2}  max {:.2}\n\
+         events waiting in the queue (ms behind): p50 {:.0}  p95 {:.0}  max {:.0}\n\
          newest event age at upload (ms), {} uploads: p50 {:.1}  p95 {:.1}  max {:.1}\n",
         ev.len(),
         span,
@@ -1290,6 +1295,9 @@ fn write_trace() {
         percentile(&mut disp.clone(), 0.5),
         percentile(&mut disp.clone(), 0.95),
         percentile(&mut disp, 1.0),
+        percentile(&mut late.clone(), 0.5),
+        percentile(&mut late.clone(), 0.95),
+        percentile(&mut late, 1.0),
         lags.len(),
         percentile(&mut lags.clone(), 0.5),
         percentile(&mut lags.clone(), 0.95),
@@ -1512,10 +1520,6 @@ fn tool_touch(e: &nsh_core::TouchEvent) {
                 *LAST_INPUT.lock().unwrap() = Some(arrived);
             }
             s.pointer_moved(&raw);
-            if trace_on() {
-                let ms = arrived.elapsed().as_secs_f32() * 1000.0;
-                TRACE.with(|t| t.borrow_mut().push((arrived, (p.location.x.0, p.location.y.0), ms)));
-            }
         }
         TouchPhase::End => {
             s.pointer_up(&raw, Button::Primary);
@@ -1525,8 +1529,17 @@ fn tool_touch(e: &nsh_core::TouchEvent) {
         }
         TouchPhase::Cancel => s.pointer_lost(&raw),
     }
-    publish_rubber();
-    refresh_model();
+    // A mouse sends hundreds of moves a second; redrawing the panels for each one falls behind the pointer, so during
+    // a drag the 8 ms UI tick publishes the model instead.
+    if e.phase != TouchPhase::Move {
+        publish_rubber();
+        refresh_model();
+    }
+    // The whole cost of the event on the UI thread, the panels that redraw with the model included.
+    if trace_on() && e.phase == TouchPhase::Move {
+        let ms = arrived.elapsed().as_secs_f32() * 1000.0;
+        TRACE.with(|t| t.borrow_mut().push((arrived, (p.location.x.0, p.location.y.0), ms, e.timestamp)));
+    }
     // The Text tool: after a click the transparent input holds the keyboard, whether there is a layer or only a pending frame.
     if e.phase == TouchPhase::End && model().tool_id.as_ref().is_some_and(|t| t.0 == app_core::tool::builtin::text_tool::TEXT) && (s.text_pending() || active_layer().is_some_and(|l| l.text.is_some())) {
         focus_text_field(None);

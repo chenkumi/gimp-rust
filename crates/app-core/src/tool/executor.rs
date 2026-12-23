@@ -12,6 +12,7 @@
 //!   remaining queued commands are dropped. Other interactions are not affected.
 //! - Adjacent `StrokeSegment`s of one interaction in the queue are merged into one (flow control, not a speed-up).
 //!   Adjacent layer offsets (a move drag) are replaced by the latest one: each costs a recomposite of the preview.
+//!   So are adjacent transform / warp previews.
 
 use std::collections::{HashSet, VecDeque};
 use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
@@ -136,6 +137,22 @@ impl Worker {
                                 if i2 == interaction && l2 == *layer && only_offset(&newer) && only_offset(patch) =>
                             {
                                 *patch = newer;
+                                merged += 1;
+                            }
+                            other => carry = Some(other),
+                        }
+                    }
+                }
+                // A preview replaces the one before it: only the newest of those waiting is worth running (running each
+                // one makes it wait for a display frame, so the queue would grow as long as the drag lasts).
+                if matches!(kind, Kind::Preview(_) | Kind::PreviewWarp(_)) {
+                    while carry.is_none() {
+                        let Some(m) = next() else { break };
+                        match m {
+                            Msg::Cmd { interaction: i2, kind: newer, .. }
+                                if i2 == interaction && std::mem::discriminant(&newer) == std::mem::discriminant(&kind) =>
+                            {
+                                kind = newer;
                                 merged += 1;
                             }
                             other => carry = Some(other),
