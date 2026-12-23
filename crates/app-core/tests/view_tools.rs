@@ -435,7 +435,7 @@ fn the_crop_tool_crops_to_an_adjustable_frame_taken_from_the_selection() {
     };
     let handles = || s.host().overlay().shapes.iter().filter(|(_, sh)| matches!(sh, OverlayShape::Handle { .. })).count();
     let shade = || s.host().overlay().shapes.iter().find_map(|(_, sh)| match sh {
-        OverlayShape::Shade { keep } => Some(*keep),
+        OverlayShape::Shade { keep, .. } => Some(*keep),
         _ => None,
     });
     s.set_tool(&ToolId::new(crop_tool::CROP));
@@ -697,7 +697,7 @@ fn the_crop_frame_keeps_a_fixed_ratio_and_may_grow() {
         s.pump();
     };
     let shade = || s.host().overlay().shapes.iter().find_map(|(_, sh)| match sh {
-        OverlayShape::Shade { keep } => Some(*keep),
+        OverlayShape::Shade { keep, .. } => Some(*keep),
         _ => None,
     });
     let drag = |from: (f32, f32), to: (f32, f32)| {
