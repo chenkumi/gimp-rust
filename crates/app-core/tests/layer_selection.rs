@@ -125,3 +125,30 @@ fn flip_and_merge_down_take_every_selected_layer_in_one_step() {
     assert_eq!(s.model().layers.len(), 1);
     assert_eq!(selected(&s).len(), 1);
 }
+
+#[test]
+fn the_flip_and_rotate_tools_take_every_selected_layer() {
+    let (s, ids) = three();
+    // Move the top layer aside, then flip both: it changes places about the middle of the two.
+    s.set_tool(&ToolId::new(move_tool::MOVE));
+    s.pointer_down(&RawPointer::mouse(10.0, 10.0, 0), Button::Primary);
+    s.pointer_moved(&RawPointer::mouse(30.0, 10.0, 30_000));
+    s.pointer_up(&RawPointer::mouse(30.0, 10.0, 60_000), Button::Primary);
+    settle(&s);
+    s.dispatch(Intent::ToggleLayerSelected(ids[1]));
+    let steps = s.model().history_current;
+    s.set_tool(&ToolId::new(app_core::tool::builtin::flip_tool::FLIP));
+    s.pointer_down(&RawPointer::mouse(10.0, 10.0, 100_000), Button::Primary);
+    s.pointer_up(&RawPointer::mouse(10.0, 10.0, 130_000), Button::Primary);
+    settle(&s);
+    let x = |s: &Session| s.model().layers.iter().map(|l| l.offset.x).collect::<Vec<_>>();
+    assert_eq!((x(&s), s.model().history_current), (vec![0, 20, 0], steps + 1));
+
+    s.set_tool(&ToolId::new(app_core::tool::builtin::transform_tool::SCALE));
+    s.set_tool_field("width", 240.0);
+    s.tool_key(&app_core::tool::KeyEvent { key: app_core::tool::Key::Enter, mods: Default::default(), pressed: true });
+    settle(&s);
+    assert_eq!(s.model().history_current, steps + 2);
+    let widths: Vec<u32> = s.model().layers.iter().take(2).map(|l| l.size.w).collect();
+    assert_eq!(widths, [200, 200], "both doubled");
+}

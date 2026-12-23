@@ -29,7 +29,6 @@ pub fn needs_single_layer(id: &str) -> bool {
         paint::PAINTBRUSH, paint::PENCIL, paint::AIRBRUSH, paint::ERASER,
         clone_tool::CLONE, clone_tool::HEAL, retouch_tool::SMUDGE, retouch_tool::CONVOLVE, retouch_tool::DODGE_BURN,
         bucket_fill::BUCKET_FILL, gradient::GRADIENT, warp_tool::WARP,
-        transform_tool::ROTATE, transform_tool::SCALE, flip_tool::FLIP,
     ]
     .contains(&id)
 }

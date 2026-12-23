@@ -14,6 +14,7 @@ use std::sync::{Arc, Mutex};
 
 use gimp_engine::{Affine, Command, Interpolation, LayerId, Rect};
 
+use crate::LayerRow;
 use crate::tool::{Action, CursorHint, Overlay, OverlayShape, OverlayStyle, HandleKind, ToolEnv, ToolOutput};
 
 /// The frame all three tools of a registry see.
@@ -26,6 +27,9 @@ pub fn new_shared() -> Shared {
 #[derive(Clone, Debug, PartialEq)]
 pub struct Frame {
     pub layer: LayerId,
+    /// The other selected layers, transformed by the same matrix. The canvas then shows only the outline: the engine
+    /// previews one layer at a time.
+    pub others: Vec<LayerId>,
     /// What is transformed, in document coordinates, before any change.
     pub area: Rect,
     /// The document revision the area was read at.
@@ -62,13 +66,18 @@ fn wrap(angle: f32) -> f32 {
 }
 
 impl Frame {
-    /// The area to transform: the active layer, clipped to the selection's bounds when there is a selection.
+    /// The area to transform: the active layer, clipped to the selection's bounds when there is a selection; with
+    /// several layers selected, the box around all of them.
     pub fn begin(env: &ToolEnv) -> Result<Frame, &'static str> {
-        let row = env.active_layer.and_then(|id| env.layers.iter().find(|l| l.id == id)).ok_or("No active layer")?;
-        if row.locked || !row.visible {
+        let rows = targets(env);
+        let Some(row) = rows.first() else { return Err("No active layer") };
+        if rows.iter().any(|l| l.locked || !l.visible) {
             return Err("The active layer is locked or not visible");
         }
-        let mut area = Rect::new(row.offset.x, row.offset.y, row.size.w, row.size.h);
+        if rows.len() > 1 && env.selection_bounds.is_some() {
+            return Err("Select only one layer");
+        }
+        let mut area = bounds(&rows);
         if let Some(s) = env.selection_bounds {
             let (x0, y0) = (area.x.max(s.x), area.y.max(s.y));
             let x1 = (area.x + area.w as i32).min(s.x + s.w as i32);
@@ -81,6 +90,7 @@ impl Frame {
         let center = (area.x as f32 + area.w as f32 / 2.0, area.y as f32 + area.h as f32 / 2.0);
         Ok(Frame {
             layer: row.id,
+            others: rows[1..].iter().map(|l| l.id).collect(),
             area,
             revision: env.revision,
             selection: env.selection_bounds.is_some(),
@@ -161,7 +171,7 @@ impl Frame {
     /// An identity transform clears the display preview instead of installing one, so a click without a move or a drag
     /// back to the start cannot leave a stale preview.
     pub fn preview(&self) -> Action {
-        Action::PreviewTransform(self.changed().then(|| (self.layer, self.matrix(), self.interpolation)))
+        Action::PreviewTransform((self.changed() && self.others.is_empty()).then(|| (self.layer, self.matrix(), self.interpolation)))
     }
 
     pub fn overlay(&self, handles: Handles) -> Overlay {
@@ -205,9 +215,27 @@ pub fn handle_at([x0, y0, x1, y1]: [f32; 4], (hx, hy): (i8, i8)) -> (f32, f32) {
     (pick(hx, x0, x1), pick(hy, y0, y1))
 }
 
+/// The selected layers (without those inside a selected group): the active one alone unless several are selected.
+pub fn targets<'a>(env: &ToolEnv<'a>) -> Vec<&'a LayerRow> {
+    let selected = crate::selected_roots(env.layers);
+    if selected.len() > 1 {
+        return selected;
+    }
+    env.active_layer.and_then(|id| env.layers.iter().find(|l| l.id == id)).into_iter().collect()
+}
+
+/// The box around `rows`, in document coordinates.
+pub fn bounds(rows: &[&LayerRow]) -> Rect {
+    let x0 = rows.iter().map(|l| l.offset.x).min().unwrap_or(0);
+    let y0 = rows.iter().map(|l| l.offset.y).min().unwrap_or(0);
+    let x1 = rows.iter().map(|l| l.offset.x + l.size.w as i32).max().unwrap_or(0);
+    let y1 = rows.iter().map(|l| l.offset.y + l.size.h as i32).max().unwrap_or(0);
+    Rect::new(x0, y0, (x1 - x0).max(0) as u32, (y1 - y0).max(0) as u32)
+}
+
 /// Whether the frame can still be used for the current document: same revision, same layer.
 pub fn valid(frame: &Frame, env: &ToolEnv) -> bool {
-    frame.revision == env.revision && Some(frame.layer) == env.active_layer
+    frame.revision == env.revision && std::iter::once(frame.layer).chain(frame.others.iter().copied()).eq(targets(env).iter().map(|l| l.id))
 }
 
 /// Makes sure there is a usable frame; starts one from the document when there is none or it is out of date.
@@ -239,7 +267,14 @@ pub fn apply(shared: &Shared, env: &ToolEnv, label: &str) -> ToolOutput {
         return discard(shared);
     }
     let command = Command::Transform { doc: env.doc, layer: frame.layer, matrix: frame.matrix(), interpolation: frame.interpolation };
-    let mut out = if frame.selection {
+    let mut out = if !frame.others.is_empty() {
+        let mut actions = vec![Action::BeginTransaction { label: label.into() }];
+        actions.extend(std::iter::once(frame.layer).chain(frame.others.iter().copied()).map(|layer| {
+            Action::TxExecute(Command::Transform { doc: env.doc, layer, matrix: frame.matrix(), interpolation: frame.interpolation })
+        }));
+        actions.push(Action::CommitTransaction);
+        ToolOutput { actions, ..Default::default() }
+    } else if frame.selection {
         // One confirmation: the transform floats the selection, and the same step anchors it again, so there is no
         // second Enter. Extension: GIMP leaves the floating selection to be anchored by hand.
         ToolOutput {
@@ -276,6 +311,7 @@ mod tests {
         let center = (area.x as f32 + area.w as f32 / 2.0, area.y as f32 + area.h as f32 / 2.0);
         Frame {
             layer: LayerId(1),
+            others: Vec::new(),
             area,
             revision: 0,
             selection: true,

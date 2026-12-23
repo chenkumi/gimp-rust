@@ -16,7 +16,9 @@
 //! a rectangle moved, rotated and scaled in its own axes, so a scale after a rotation does not shear. Without a
 //! selection switching tools applies, as in GIMP.
 //!
-//! Not aligned: only the active layer (a selection floats first, as in GIMP, see `gimp-engine-mem/src/float.rs`); the values
+//! Several selected layers transform together (only the outline previews them).
+//!
+//! Not aligned: several layers with a selection (a selection floats first, as in GIMP, see `gimp-engine-mem/src/float.rs`); the values
 //! sit in the option bar, without units, percentages or a pivot selector; no scale from the pivot, clipping modes,
 //! guides or pivot snapping.
 
