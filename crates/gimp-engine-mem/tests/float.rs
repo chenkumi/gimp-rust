@@ -159,6 +159,7 @@ fn stroke(e: &MemEngine, doc: DocId, color: Rgba, opacity: f32, erase: bool) {
     use gimp_engine::command::{BrushSettings, StrokeSample};
     let layer = e.document(doc).unwrap().layers[0].id;
     let brush = BrushSettings {
+        mode: Default::default(),
         mirror: Default::default(),
         aspect_ratio: 0.0,
         angle: 0.0,
@@ -228,7 +229,7 @@ fn the_bucket_and_the_wand_work_on_the_8_bit_view() {
     e.execute(Command::Select { doc, op: SelectionOp::Replace, shape: SelectionShape::None }).unwrap();
 
     let fill = Rgba { r: 0.0, g: 0.0, b: 1.0, a: 1.0 };
-    e.execute(Command::BucketFill { doc, layer, at: Some(gimp_engine::Point { x: 150, y: 5 }), color: fill, opacity: 1.0, options: WandOptions::default() })
+    e.execute(Command::BucketFill { doc, layer, at: Some(gimp_engine::Point { x: 150, y: 5 }), color: fill, opacity: 1.0, options: WandOptions::default(), mode: Default::default() })
         .unwrap();
     let flat = e.flatten(doc).unwrap();
     assert_eq!(f32_at(&flat.data, 150, 2), 1.0, "the right region is now blue");

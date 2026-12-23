@@ -42,6 +42,7 @@ mod histogram;
 mod nbhd;
 mod merge;
 mod linear;
+mod mode;
 mod png_format;
 mod xcf;
 mod polygon;

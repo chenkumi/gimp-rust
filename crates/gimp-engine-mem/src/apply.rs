@@ -1,6 +1,7 @@
 //! 把 `Command` 套用到工作副本(`Work`)。交易提交前,所有修改都只發生在這裡。
 
 
+use gimp_engine::command::PaintMode;
 use crate::layermask;
 use crate::linear::Light;
 use crate::linear;
@@ -1142,7 +1143,7 @@ fn apply_inner(work: &mut Work, cmd: Command, env: &Env<'_>) -> Result<CommandOu
             work.mark_dirty(rect);
             work.mark_structure();
         }
-        Command::BucketFill { layer, at, color, opacity, options, .. } => {
+        Command::BucketFill { layer, at, color, opacity, options, mode, .. } => {
             work.layer(layer, env.doc)?;
             let mut px = color_px(work.state.format, work.state.light(), color);
             // alpha 是每像素最後的 1 個(8 位元)或 2 個(16 位元)位元組。
@@ -1156,11 +1157,11 @@ fn apply_inner(work: &mut Work, cmd: Command, env: &Env<'_>) -> Result<CommandOu
             } else {
                 px[3] = (px[3] as f32 * opacity + 0.5) as u8;
             }
-            if let Some(changed) = crate::bucket::bucket_fill(&mut work.state, layer, at, &px, &options)? {
+            if let Some(changed) = crate::bucket::bucket_fill(&mut work.state, layer, at, &px, &options, mode)? {
                 work.mark_dirty(changed);
             }
         }
-        Command::PatternFill { layer, at, pattern, opacity, options, .. } => {
+        Command::PatternFill { layer, at, pattern, opacity, options, mode, .. } => {
             let bpp = work.layer(layer, env.doc)?.bpp;
             let (format, light) = (work.state.format, work.state.light());
             let mut table = Vec::with_capacity(pattern.w as usize * pattern.h as usize * bpp);
@@ -1169,13 +1170,13 @@ fn apply_inner(work: &mut Work, cmd: Command, env: &Env<'_>) -> Result<CommandOu
                 table.extend(color_px(format, light, c));
             }
             let source = crate::bucket::Source::Pattern { w: pattern.w, h: pattern.h, table: &table };
-            if let Some(changed) = crate::bucket::fill_with(&mut work.state, layer, at, source, &options)? {
+            if let Some(changed) = crate::bucket::fill_with(&mut work.state, layer, at, source, &options, mode)? {
                 work.mark_dirty(changed);
             }
         }
-        Command::Gradient { layer, gradient, start, end, options, fg, bg, opacity, .. } => {
+        Command::Gradient { layer, gradient, start, end, options, fg, bg, opacity, mode, .. } => {
             work.layer(layer, env.doc)?;
-            if let Some(changed) = crate::gradient::gradient_fill(&mut work.state, layer, &gradient, start, end, &options, fg, bg, opacity)? {
+            if let Some(changed) = crate::gradient::gradient_fill(&mut work.state, layer, &gradient, start, end, &options, fg, bg, opacity, mode)? {
                 work.mark_dirty(changed);
             }
         }
@@ -2318,6 +2319,33 @@ fn stamp(
                     None => None,
                 };
                 let k = ((y - tr.y) * STORE_TILE as i32 + (x - tr.x)) as usize;
+                // 繪圖模式:三種深度同一條路(`mode.rs`)。覆蓋率的累積方式與下面相同。
+                if brush.mode != PaintMode::Normal && !brush.erase {
+                    let px = |t: &[u8]| crate::mode::read(light, &t[k * bpp..k * bpp + bpp]);
+                    let (covered, old) = if incremental {
+                        (cov, px(tile))
+                    } else {
+                        let before = stroke_tile.mask[k] as f32 / 65535.0;
+                        let covered = before + (1.0 - before) * cov;
+                        stroke_tile.mask[k] = (covered * 65535.0 + 0.5) as u16;
+                        (covered, stroke_tile.original.as_ref().map_or([0.0; 4], |t| px(t)))
+                    };
+                    let src = match (cloned.as_ref(), &pixmap, ul) {
+                        (Some(px), ..) => crate::mode::read(light, &px[..bpp]),
+                        (None, Some(p), Some((ux, uy))) => {
+                            let (px, py) = ((x - ux).clamp(0, p.w as i32 - 1) as usize, (y - uy).clamp(0, p.h as i32 - 1) as usize);
+                            let o = (py * p.w + px) * 3;
+                            let v = |c: usize| if light.on() { crate::fcomp::decode(p.data[o + c] as f32 / 255.0) } else { p.data[o + c] as f32 / 255.0 };
+                            [v(0), v(1), v(2), 1.0]
+                        }
+                        _ if float => rgbaf,
+                        _ if deep => crate::mode::read(light, &rgba16.map(u16::to_le_bytes).concat()),
+                        _ => crate::mode::read(light, &rgba),
+                    };
+                    let a = covered * opacity * (m as f32 / 255.0) * cloned.as_ref().map_or(1.0, |_| src[3]);
+                    crate::mode::paint(brush.mode, light, &mut tile[k * bpp..k * bpp + bpp], old, src, a);
+                    continue;
+                }
                 if float {
                     // 32 位元浮點:同一套算式,線性、非預乘的 f32(只在線性光合成,`NewDocument` 保證)。
                     let rd = |t: &[u8]| -> [f32; 4] { std::array::from_fn(|c| f32::from_le_bytes([t[k * 16 + c * 4], t[k * 16 + c * 4 + 1], t[k * 16 + c * 4 + 2], t[k * 16 + c * 4 + 3]])) };

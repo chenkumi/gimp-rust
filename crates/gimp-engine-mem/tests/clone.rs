@@ -41,6 +41,7 @@ fn paint_sized(e: &MemEngine, doc: DocId, layer: LayerId, map: SourceMap, heal: 
 
 fn brush(size: f32) -> BrushSettings {
     BrushSettings {
+        mode: Default::default(),
         mirror: Default::default(),
         aspect_ratio: 0.0,
         angle: 0.0,

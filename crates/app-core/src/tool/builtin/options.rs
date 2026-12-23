@@ -16,6 +16,7 @@ use gimp_engine::command::{SelectCriterion, WandOptions};
 use gimp_engine::Value;
 
 use super::retouch_tool::Kind;
+use gimp_engine::command::PaintMode;
 use crate::tool::{OptionChoice, OptionScope, OptionWidget, ToolOptionSpec, ToolOptions};
 use crate::StabilizerKind;
 
@@ -83,6 +84,7 @@ pub fn bucket_fill_options() -> Vec<ToolOptionSpec> {
     };
     let text = |v: &str| Value::String(v.into());
     let mut v = vec![
+        mode_option(),
         spec("fill-mode", "Fill", ParamType::String, text("fg"), None, choice(&[("fg", "FG color"), ("bg", "BG color"), ("pattern", "Pattern")]), "Fill"),
         spec("fill-area", "Area", ParamType::String, text("similar"), None, choice(&[("similar", "Similar colors"), ("selection", "Selection")]), "Fill"),
         spec("opacity", "Opacity", ParamType::Float, Value::Float(100.0), Some((0.0, 100.0)), OptionWidget::Slider, "Fill"),
@@ -112,6 +114,7 @@ pub fn gradient_options() -> Vec<ToolOptionSpec> {
     ];
     let repeats = [("none", "None"), ("sawtooth", "Sawtooth wave"), ("triangular", "Triangular wave"), ("truncate", "Truncate")];
     vec![
+        mode_option(),
         spec("shape", "Shape", ParamType::String, text("linear"), None, choice(&shapes), "Gradient"),
         spec("repeat", "Repeat", ParamType::String, text("none"), None, choice(&repeats), "Gradient"),
         spec("reverse", "Reverse", ParamType::Bool, Value::Bool(false), None, OptionWidget::Checkbox, "Gradient"),
@@ -173,12 +176,39 @@ pub fn text_options() -> Vec<ToolOptionSpec> {
 }
 
 /// Brush and eraser.
+const PAINT_MODES: [(&str, &str, PaintMode); 8] = [
+    ("normal", "Normal", PaintMode::Normal),
+    ("behind", "Behind", PaintMode::Behind),
+    ("multiply", "Multiply", PaintMode::Multiply),
+    ("screen", "Screen", PaintMode::Screen),
+    ("overlay", "Overlay", PaintMode::Overlay),
+    ("darken", "Darken only", PaintMode::Darken),
+    ("lighten", "Lighten only", PaintMode::Lighten),
+    ("difference", "Difference", PaintMode::Difference),
+];
+
+/// GIMP's `paint-mode` (the modes the engine has).
+fn mode_option() -> ToolOptionSpec {
+    let choices = PAINT_MODES.iter().map(|(v, l, _)| OptionChoice { value: Value::String((*v).into()), label: (*l).into() }).collect();
+    spec("mode", "Mode", ParamType::String, Value::String("normal".into()), None, OptionWidget::Choice(choices), "Mode")
+}
+
+/// The paint mode the options say; Normal without the option.
+pub fn paint_mode(options: &ToolOptions) -> PaintMode {
+    let name = match options.get("mode") {
+        Some(Value::String(s)) => s.as_str(),
+        _ => "normal",
+    };
+    PAINT_MODES.iter().find(|m| m.0 == name).map_or(PaintMode::Normal, |m| m.2)
+}
+
 pub fn paint_options() -> Vec<ToolOptionSpec> {
     let choices = StabilizerKind::ALL
         .iter()
         .map(|k| OptionChoice { value: Value::String(stabilizer_name(*k).into()), label: k.label().into() })
         .collect();
     vec![
+        mode_option(),
         // GIMP `gimpcontext.c`: opacity 0..1, default 1.
         spec("opacity", "Opacity", ParamType::Float, Value::Float(1.0), Some((0.0, 1.0)), OptionWidget::Slider, "Brush"),
         // GIMP 的硬度取自筆刷本身;預設筆刷是 "2. Hardness 050"(`gimpcoreconfig.c`)。
@@ -221,6 +251,9 @@ pub fn clone_options(pattern: bool) -> Vec<ToolOptionSpec> {
         .into_iter()
         .map(|(v, l)| OptionChoice { value: Value::String(v.into()), label: l.into() })
         .collect();
+    if !pattern {
+        specs.retain(|s| s.param.name != "mode");
+    }
     if pattern {
         let types = [("image", "Image"), ("pattern", "Pattern")].into_iter().map(|(v, l)| OptionChoice { value: Value::String(v.into()), label: l.into() }).collect();
         specs.push(spec("clone-type", "Source", ParamType::String, Value::String("image".into()), None, OptionWidget::Choice(types), "Source"));
@@ -234,7 +267,7 @@ pub fn clone_options(pattern: bool) -> Vec<ToolOptionSpec> {
 /// `gimpconvolveoptions.c`, `gimpdodgeburnoptions.c`). Only Dodge / Burn has `incremental` (`gimppaintoptions-gui.c`).
 pub fn retouch_options(kind: Kind) -> Vec<ToolOptionSpec> {
     let mut specs = paint_options();
-    specs.retain(|s| !matches!(s.param.name.as_str(), "incremental" | "stabilizer"));
+    specs.retain(|s| !matches!(s.param.name.as_str(), "incremental" | "stabilizer" | "mode"));
     let choice = |values: &[(&str, &str)]| {
         OptionWidget::Choice(values.iter().map(|(v, l)| OptionChoice { value: Value::String((*v).into()), label: (*l).into() }).collect())
     };
@@ -274,6 +307,7 @@ pub fn align_options() -> Vec<ToolOptionSpec> {
 /// Eraser: the paintbrush's options plus `gimperaseroptions.c`'s.
 pub fn eraser_options() -> Vec<ToolOptionSpec> {
     let mut specs = paint_options();
+    specs.retain(|s| s.param.name != "mode");
     specs.push(spec("anti-erase", "Anti erase", ParamType::Bool, Value::Bool(false), None, OptionWidget::Checkbox, "Eraser"));
     specs
 }

@@ -119,6 +119,7 @@ impl RetouchTool {
             size = (size * e.image_per_screen).min(10_000.0);
         }
         let brush = BrushSettings {
+            mode: Default::default(),
             mirror: Default::default(),
             aspect_ratio: float("aspect-ratio", 0.0),
             angle: float("angle", 0.0),

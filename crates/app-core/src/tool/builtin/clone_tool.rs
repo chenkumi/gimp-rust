@@ -183,6 +183,7 @@ impl CloneTool {
             size = (size * e.image_per_screen).min(10_000.0);
         }
         let brush = BrushSettings {
+            mode: super::options::paint_mode(env.options),
             mirror: Default::default(),
             aspect_ratio: float("aspect-ratio", 0.0),
             angle: float("angle", 0.0),

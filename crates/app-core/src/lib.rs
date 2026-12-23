@@ -859,7 +859,7 @@ pub struct Session(Arc<Shared>);
 const INK: Rgba = Rgba { r: 0.85, g: 0.25, b: 0.1, a: 1.0 };
 
 fn brush(size: f32, erase: bool) -> BrushSettings {
-    BrushSettings { mirror: Default::default(), aspect_ratio: 0.0, angle: 0.0, brush: "round".into(), size, hardness: 0.8, spacing: 0.1, opacity: 1.0, incremental: false, hard: false, color: INK, erase }
+    BrushSettings { mode: Default::default(), mirror: Default::default(), aspect_ratio: 0.0, angle: 0.0, brush: "round".into(), size, hardness: 0.8, spacing: 0.1, opacity: 1.0, incremental: false, hard: false, color: INK, erase }
 }
 
 fn samples(points: &[(f32, f32)]) -> Vec<StrokeSample> {
@@ -2596,7 +2596,7 @@ impl Session {
             Intent::FillWithPattern => {
                 let Some(layer) = active else { return };
                 let Some(pattern) = resources::all().pattern(&m.pattern).cloned() else { return };
-                let fill = Command::PatternFill { doc, layer, at: None, pattern, opacity: 1.0, options: Default::default() };
+                let fill = Command::PatternFill { doc, layer, at: None, pattern, opacity: 1.0, options: Default::default(), mode: Default::default() };
                 self.host().edit("Fill with Pattern", fill);
             }
             Intent::PathToSelection(path, op) => self.host().edit("Path to Selection", Command::Select { doc, op, shape: SelectionShape::FromPath(path) }),
@@ -2622,6 +2622,7 @@ impl Session {
                     _ => "round".into(),
                 };
                 let brush = BrushSettings {
+                    mode: Default::default(),
                     mirror: Default::default(),
                     aspect_ratio: float("aspect-ratio", 0.0),
                     angle: float("angle", 0.0),
@@ -2678,7 +2679,7 @@ impl Session {
                 let color = if foreground { self.host().foreground() } else { self.host().background() };
                 let label = if foreground { "Fill with Foreground Color" } else { "Fill with Background Color" };
                 // GIMP fills with Normal mode, so a colour with alpha composites like a brush stroke does.
-                let fill = Command::BucketFill { doc, layer, at: None, color, opacity: 1.0, options: Default::default() };
+                let fill = Command::BucketFill { doc, layer, at: None, color, opacity: 1.0, options: Default::default(), mode: Default::default() };
                 self.host().edit(label, fill);
             }
             Intent::Copy => {
@@ -2698,7 +2699,7 @@ impl Session {
                 // `gimp_drawable_edit_clear`: transparent with an alpha channel, the background colour without one.
                 if m.layers.iter().any(|l| l.id == layer && !l.has_alpha) {
                     let color = self.host().background();
-                    let fill = Command::BucketFill { doc, layer, at: None, color, opacity: 1.0, options: Default::default() };
+                    let fill = Command::BucketFill { doc, layer, at: None, color, opacity: 1.0, options: Default::default(), mode: Default::default() };
                     return self.host().edit("Clear", fill);
                 }
                 let color = gimp_engine::Rgba { r: 0.0, g: 0.0, b: 0.0, a: 0.0 };

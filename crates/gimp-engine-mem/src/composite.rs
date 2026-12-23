@@ -925,7 +925,7 @@ fn reference_row(dst: &mut [u8], src: &[u8], opacity: u32, blend: BlendMode) {
         }
     }
 }
-fn blend_fn(mode: BlendMode, cb: f32, cs: f32) -> f32 {
+pub(crate) fn blend_fn(mode: BlendMode, cb: f32, cs: f32) -> f32 {
     match mode {
         BlendMode::Multiply => cb * cs,
         BlendMode::Screen => cb + cs - cb * cs,

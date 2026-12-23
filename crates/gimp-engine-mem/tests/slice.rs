@@ -161,7 +161,7 @@ fn storage_is_sparse_and_cow_shares_tiles_between_history_steps() {
     assert_eq!(e.stats(doc).unwrap().allocated_storage_tiles, 0);
     let layer = e.document(doc).unwrap().layers[0].id;
     // 只畫一筆:應該只配置筆劃經過的少數分塊。
-    let brush = BrushSettings { mirror: Default::default(), aspect_ratio: 0.0, angle: 0.0, brush: "round".into(), size: 20.0, hardness: 1.0, spacing: 0.1, opacity: 1.0, incremental: false, hard: false, color: RED, erase: false };
+    let brush = BrushSettings { mode: Default::default(), mirror: Default::default(), aspect_ratio: 0.0, angle: 0.0, brush: "round".into(), size: 20.0, hardness: 1.0, spacing: 0.1, opacity: 1.0, incremental: false, hard: false, color: RED, erase: false };
     let mut tx = e.transaction(doc, "Stroke").unwrap();
     tx.execute(Command::StrokeBegin { doc, layer, brush }).unwrap();
     let samples: Vec<_> = (0..50)
@@ -180,7 +180,7 @@ fn blur_has_no_seams_at_tile_borders() {
     let e = MemEngine::new();
     let doc = new_doc(&e, 600, 300, Some(Rgba { r: 1.0, g: 1.0, b: 1.0, a: 1.0 }));
     let layer = e.document(doc).unwrap().layers[0].id;
-    let brush = BrushSettings { mirror: Default::default(), aspect_ratio: 0.0, angle: 0.0, brush: "round".into(), size: 80.0, hardness: 1.0, spacing: 0.05, opacity: 1.0, incremental: false, hard: false, color: Rgba { r: 0.0, g: 0.0, b: 0.0, a: 1.0 }, erase: false };
+    let brush = BrushSettings { mode: Default::default(), mirror: Default::default(), aspect_ratio: 0.0, angle: 0.0, brush: "round".into(), size: 80.0, hardness: 1.0, spacing: 0.05, opacity: 1.0, incremental: false, hard: false, color: Rgba { r: 0.0, g: 0.0, b: 0.0, a: 1.0 }, erase: false };
     let mut tx = e.transaction(doc, "Black blob").unwrap();
     tx.execute(Command::StrokeBegin { doc, layer, brush }).unwrap();
     let samples: Vec<_> = (0..20)
@@ -284,7 +284,7 @@ fn render_tiles_versions_and_unchanged() {
     assert!(b2.tiles.is_empty(), "nothing changed, so no tile should be resent");
     assert_eq!(b2.unchanged.len(), 6);
     // 只改左上角一小塊 → 只有受影響的顯示分塊版本改變。
-    let brush = BrushSettings { mirror: Default::default(), aspect_ratio: 0.0, angle: 0.0, brush: "round".into(), size: 10.0, hardness: 1.0, spacing: 0.1, opacity: 1.0, incremental: false, hard: false, color: BLUE, erase: false };
+    let brush = BrushSettings { mode: Default::default(), mirror: Default::default(), aspect_ratio: 0.0, angle: 0.0, brush: "round".into(), size: 10.0, hardness: 1.0, spacing: 0.1, opacity: 1.0, incremental: false, hard: false, color: BLUE, erase: false };
     let mut tx = e.transaction(doc, "Dot").unwrap();
     tx.execute(Command::StrokeBegin { doc, layer, brush }).unwrap();
     tx.execute(Command::StrokeSegment { doc, samples: vec![StrokeSample { pos: (20.0, 20.0), pressure: 1.0, tilt: (0.0, 0.0), time_ms: 0 }] }).unwrap();
@@ -350,7 +350,7 @@ fn stroke_opacity_does_not_build_up_within_a_stroke() {
     let doc = new_doc(&e, 64, 64, None);
     let layer = e.document(doc).unwrap().layers[0].id;
     let paint = |incremental| {
-        let brush = BrushSettings { mirror: Default::default(), aspect_ratio: 0.0, angle: 0.0, brush: "round".into(), size: 20.0, hardness: 1.0, spacing: 0.05, color: RED, erase: false, opacity: 0.5, incremental, hard: false };
+        let brush = BrushSettings { mode: Default::default(), mirror: Default::default(), aspect_ratio: 0.0, angle: 0.0, brush: "round".into(), size: 20.0, hardness: 1.0, spacing: 0.05, color: RED, erase: false, opacity: 0.5, incremental, hard: false };
         let at = |x: f32| StrokeSample { pos: (x, 32.0), pressure: 1.0, tilt: (0.0, 0.0), time_ms: 0 };
         let mut tx = e.transaction(doc, "Stroke").unwrap();
         tx.execute(Command::StrokeBegin { doc, layer, brush }).unwrap();
@@ -373,7 +373,7 @@ fn a_move_preview_matches_the_committed_rendering() {
     let doc = new_doc(&e, 1200, 900, Some(Rgba { r: 1.0, g: 1.0, b: 1.0, a: 1.0 }));
     e.execute(Command::AddLayer { doc, name: "Square".into(), kind: LayerKind::Raster, at: LayerPosition::Top }).unwrap();
     let layer = e.document(doc).unwrap().layers[0].id;
-    let brush = BrushSettings { mirror: Default::default(), aspect_ratio: 0.0, angle: 0.0, brush: "round".into(), size: 300.0, hardness: 1.0, spacing: 0.1, color: RED, erase: false, opacity: 1.0, incremental: false, hard: false };
+    let brush = BrushSettings { mode: Default::default(), mirror: Default::default(), aspect_ratio: 0.0, angle: 0.0, brush: "round".into(), size: 300.0, hardness: 1.0, spacing: 0.1, color: RED, erase: false, opacity: 1.0, incremental: false, hard: false };
     let at = StrokeSample { pos: (400.0, 400.0), pressure: 1.0, tilt: (0.0, 0.0), time_ms: 0 };
     let mut tx = e.transaction(doc, "Stroke").unwrap();
     tx.execute(Command::StrokeBegin { doc, layer, brush }).unwrap();
@@ -463,7 +463,7 @@ fn blur_matches_analytic_reference_on_a_blob() {
     let doc = new_doc(&e, 300, 300, Some(Rgba { r: 0.0, g: 0.0, b: 0.0, a: 1.0 }));
     let layer = e.document(doc).unwrap().layers[0].id;
     let white = Rgba { r: 1.0, g: 1.0, b: 1.0, a: 1.0 };
-    let brush = BrushSettings { mirror: Default::default(), aspect_ratio: 0.0, angle: 0.0, brush: "round".into(), size: 9.0, hardness: 1.0, spacing: 0.1, opacity: 1.0, incremental: false, hard: false, color: white, erase: false };
+    let brush = BrushSettings { mode: Default::default(), mirror: Default::default(), aspect_ratio: 0.0, angle: 0.0, brush: "round".into(), size: 9.0, hardness: 1.0, spacing: 0.1, opacity: 1.0, incremental: false, hard: false, color: white, erase: false };
     let mut tx = e.transaction(doc, "Blob").unwrap();
     tx.execute(Command::StrokeBegin { doc, layer, brush }).unwrap();
     tx.execute(Command::StrokeSegment { doc, samples: vec![StrokeSample { pos: (255.0, 150.0), pressure: 1.0, tilt: (0.0, 0.0), time_ms: 0 }] }).unwrap();
@@ -557,7 +557,7 @@ fn prefix_cache_is_bit_identical_to_full_recompute() {
 
     // 筆劃(只改一小塊像素)。
     for (e, d) in [(&with, da), (&without, db)] {
-        let brush = BrushSettings { mirror: Default::default(), aspect_ratio: 0.0, angle: 0.0, brush: "round".into(), size: 60.0, hardness: 1.0, spacing: 0.1, opacity: 1.0, incremental: false, hard: false, color: BLUE, erase: false };
+        let brush = BrushSettings { mode: Default::default(), mirror: Default::default(), aspect_ratio: 0.0, angle: 0.0, brush: "round".into(), size: 60.0, hardness: 1.0, spacing: 0.1, opacity: 1.0, incremental: false, hard: false, color: BLUE, erase: false };
         let mut tx = e.transaction(d, "Stroke").unwrap();
         tx.execute(Command::StrokeBegin { doc: d, layer: ids[3], brush }).unwrap();
         let samples: Vec<_> = (0..40)
@@ -764,7 +764,7 @@ fn stroke_samples(x0: f32, n: u32) -> Vec<StrokeSample> {
 }
 
 fn brush() -> BrushSettings {
-    BrushSettings { mirror: Default::default(), aspect_ratio: 0.0, angle: 0.0, brush: "round".into(), size: 30.0, hardness: 1.0, spacing: 0.1, opacity: 1.0, incremental: false, hard: false, color: RED, erase: false }
+    BrushSettings { mode: Default::default(), mirror: Default::default(), aspect_ratio: 0.0, angle: 0.0, brush: "round".into(), size: 30.0, hardness: 1.0, spacing: 0.1, opacity: 1.0, incremental: false, hard: false, color: RED, erase: false }
 }
 
 #[test]
@@ -893,7 +893,7 @@ fn bucket_fill_fills_the_similar_area_inside_the_selection() {
     e.execute(select(SelectionShape::Rect(Rect::new(40, 0, 5, 40)))).unwrap();
     e.execute(Command::Fill { doc, layer, color: BLUE }).unwrap();
     e.execute(select(SelectionShape::None)).unwrap();
-    let fill = |at, color, opacity| Command::BucketFill { doc, layer, at, color, opacity, options: Default::default() };
+    let fill = |at, color, opacity| Command::BucketFill { doc, layer, at, color, opacity, options: Default::default(), mode: Default::default() };
     let px = |x: usize| e.flatten(doc).unwrap().data[(10 * 100 + x) * 4..][..4].to_vec();
 
     e.execute(fill(Some(gimp_engine::Point { x: 5, y: 10 }), RED, 1.0)).unwrap();
@@ -922,7 +922,7 @@ fn a_hard_brush_leaves_no_antialiased_pixels() {
     let doc = new_doc(&e, 64, 64, Some(Rgba { r: 1.0, g: 1.0, b: 1.0, a: 1.0 }));
     let layer = e.document(doc).unwrap().layers[0].id;
     let stroke = |hard| {
-        let brush = BrushSettings { mirror: Default::default(), aspect_ratio: 0.0, angle: 0.0, brush: "round".into(), size: 21.0, hardness: 0.5, spacing: 0.1, color: RED, erase: false, opacity: 1.0, incremental: false, hard };
+        let brush = BrushSettings { mode: Default::default(), mirror: Default::default(), aspect_ratio: 0.0, angle: 0.0, brush: "round".into(), size: 21.0, hardness: 0.5, spacing: 0.1, color: RED, erase: false, opacity: 1.0, incremental: false, hard };
         let at = StrokeSample { pos: (32.3, 31.7), pressure: 1.0, tilt: (0.0, 0.0), time_ms: 0 };
         let mut tx = e.transaction(doc, "Stroke").unwrap();
         tx.execute(Command::StrokeBegin { doc, layer, brush }).unwrap();

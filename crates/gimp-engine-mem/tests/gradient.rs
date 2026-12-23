@@ -28,7 +28,7 @@ fn doc(e: &MemEngine, w: u32) -> (DocId, LayerId) {
 
 fn run(e: &MemEngine, d: DocId, layer: LayerId, start: (f64, f64), end: (f64, f64), options: GradientOptions, opacity: f32) {
     let gradient = Arc::new(Gradient::fg_to_bg());
-    e.execute(Command::Gradient { doc: d, layer, gradient, start, end, options, fg: BLACK, bg: WHITE, opacity }).unwrap();
+    e.execute(Command::Gradient { doc: d, layer, gradient, start, end, options, fg: BLACK, bg: WHITE, opacity, mode: Default::default() }).unwrap();
 }
 
 /// 第一列每個像素的紅色值。

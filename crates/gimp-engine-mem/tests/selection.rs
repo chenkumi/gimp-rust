@@ -44,7 +44,7 @@ fn px(e: &MemEngine, doc: DocId, x: u32, y: u32) -> [u8; 4] {
 }
 
 fn brush(erase: bool) -> BrushSettings {
-    BrushSettings { mirror: Default::default(), aspect_ratio: 0.0, angle: 0.0, brush: "round".into(), size: 30.0, hardness: 1.0, spacing: 0.1, opacity: 1.0, incremental: false, hard: false, color: BLUE, erase }
+    BrushSettings { mode: Default::default(), mirror: Default::default(), aspect_ratio: 0.0, angle: 0.0, brush: "round".into(), size: 30.0, hardness: 1.0, spacing: 0.1, opacity: 1.0, incremental: false, hard: false, color: BLUE, erase }
 }
 
 fn sample(x: f32, y: f32) -> StrokeSample {
@@ -628,7 +628,7 @@ fn the_offset_filter_wraps_the_layer_and_respects_the_selection() {
 fn dab(aspect_ratio: f32, angle: f32) -> (MemEngine, DocId) {
     let e = MemEngine::new();
     let (doc, layer) = new_doc(&e, 100, 100, None);
-    let b = BrushSettings { size: 60.0, aspect_ratio, angle, ..brush(false) };
+    let b = BrushSettings { mode: Default::default(), size: 60.0, aspect_ratio, angle, ..brush(false) };
     let mut tx = e.transaction(doc, "Stroke").unwrap();
     tx.execute(Command::StrokeBegin { doc, layer, brush: b }).unwrap();
     tx.execute(Command::StrokeSegment { doc, samples: vec![sample(50.0, 50.0)] }).unwrap();
@@ -689,7 +689,7 @@ fn a_loaded_brush_paints_its_own_shape() {
     assert_eq!(e.brushes().last(), Some(&info));
     assert_eq!(e.brushes()[0].name, "round", "the generated default comes first");
     let (doc, layer) = new_doc(&e, 30, 30, None);
-    let b = BrushSettings { brush: "Square".into(), size: 5.0, hardness: 1.0, ..brush(false) };
+    let b = BrushSettings { mode: Default::default(), brush: "Square".into(), size: 5.0, hardness: 1.0, ..brush(false) };
     let mut tx = e.transaction(doc, "Stroke").unwrap();
     tx.execute(Command::StrokeBegin { doc, layer, brush: b }).unwrap();
     tx.execute(Command::StrokeSegment { doc, samples: vec![sample(10.5, 10.5)] }).unwrap();
@@ -700,7 +700,7 @@ fn a_loaded_brush_paints_its_own_shape() {
     assert_eq!((a(7, 10), a(13, 10), a(10, 7), a(10, 13)), (0, 0, 0, 0));
     // Twice the size: a 10 × 10 mask (even), scaled up by the bilinear transform. An even mask centred on a pixel
     // middle is spread over half a pixel on each side by the sub-pixel kernel, so one extra faint row and column show.
-    let b = BrushSettings { brush: "Square".into(), size: 10.0, hardness: 1.0, ..brush(false) };
+    let b = BrushSettings { mode: Default::default(), brush: "Square".into(), size: 10.0, hardness: 1.0, ..brush(false) };
     let mut tx = e.transaction(doc, "Stroke").unwrap();
     tx.execute(Command::StrokeBegin { doc, layer, brush: b }).unwrap();
     tx.execute(Command::StrokeSegment { doc, samples: vec![sample(20.5, 20.5)] }).unwrap();
@@ -720,7 +720,7 @@ fn an_unknown_or_broken_brush_is_refused() {
     let e = MemEngine::new();
     assert!(e.register_brush(b"not a brush").is_err());
     let (doc, layer) = new_doc(&e, 10, 10, None);
-    let b = BrushSettings { brush: "Nope".into(), ..brush(false) };
+    let b = BrushSettings { mode: Default::default(), brush: "Nope".into(), ..brush(false) };
     let mut tx = e.transaction(doc, "Stroke").unwrap();
     assert!(tx.execute(Command::StrokeBegin { doc, layer, brush: b }).is_err());
 }
@@ -739,7 +739,7 @@ fn a_color_brush_paints_its_pixmap() {
     assert!(info.color && !info.generated);
     let (doc, layer) = new_doc(&e, 20, 20, None);
     // The foreground (BLUE in `brush`) is ignored; hardness 1 keeps the mask as it is.
-    let s = BrushSettings { brush: "RGB".into(), size: 3.0, hardness: 1.0, ..brush(false) };
+    let s = BrushSettings { mode: Default::default(), brush: "RGB".into(), size: 3.0, hardness: 1.0, ..brush(false) };
     let mut tx = e.transaction(doc, "Stroke").unwrap();
     tx.execute(Command::StrokeBegin { doc, layer, brush: s }).unwrap();
     tx.execute(Command::StrokeSegment { doc, samples: vec![sample(10.5, 10.5)] }).unwrap();
@@ -762,7 +762,7 @@ fn a_vbr_brush_paints_its_shape() {
     // radius 5 square: the mask is 11 × 11 (the default size the brush links to).
     assert_eq!((info.width, info.height, info.size), (11, 11, 11.0));
     let (doc, layer) = new_doc(&e, 30, 30, None);
-    let s = BrushSettings { brush: "Box".into(), size: info.size, hardness: info.hardness, ..brush(false) };
+    let s = BrushSettings { mode: Default::default(), brush: "Box".into(), size: info.size, hardness: info.hardness, ..brush(false) };
     let mut tx = e.transaction(doc, "Stroke").unwrap();
     tx.execute(Command::StrokeBegin { doc, layer, brush: s }).unwrap();
     tx.execute(Command::StrokeSegment { doc, samples: vec![sample(15.5, 15.5)] }).unwrap();
@@ -782,7 +782,7 @@ fn spacing_follows_the_brush_core_interpolation() {
     let line = |spacing: f32| {
         let e = MemEngine::new();
         let (doc, layer) = new_doc(&e, 100, 20, None);
-        let s = BrushSettings { size: 3.0, hardness: 1.0, spacing, ..brush(false) };
+        let s = BrushSettings { mode: Default::default(), size: 3.0, hardness: 1.0, spacing, ..brush(false) };
         let mut tx = e.transaction(doc, "Stroke").unwrap();
         tx.execute(Command::StrokeBegin { doc, layer, brush: s }).unwrap();
         tx.execute(Command::StrokeSegment { doc, samples: vec![sample(10.5, 10.5), sample(80.5, 10.5)] }).unwrap();
@@ -809,7 +809,7 @@ fn a_brush_pipe_cycles_through_its_brushes() {
     let info = e.register_brush(&file).unwrap();
     assert_eq!((info.name.as_str(), info.width, info.spacing), ("Cycle", 3, 40));
     let (doc, layer) = new_doc(&e, 40, 10, None);
-    let s = BrushSettings { brush: "Cycle".into(), size: 3.0, hardness: 1.0, spacing: 1.0, ..brush(false) };
+    let s = BrushSettings { mode: Default::default(), brush: "Cycle".into(), size: 3.0, hardness: 1.0, spacing: 1.0, ..brush(false) };
     let mut tx = e.transaction(doc, "Stroke").unwrap();
     tx.execute(Command::StrokeBegin { doc, layer, brush: s }).unwrap();
     // Three motion events: brushes 1, 2, 0 (incremental starts at index 1).
@@ -826,7 +826,7 @@ fn a_brush_pipe_cycles_through_its_brushes() {
 fn mirror_row(m: Mirror, doc_w: u32, doc_h: u32, from: (f32, f32), to: (f32, f32)) -> (MemEngine, DocId) {
     let e = MemEngine::new();
     let (doc, layer) = new_doc(&e, doc_w, doc_h, None);
-    let s = BrushSettings { size: 5.0, hardness: 1.0, mirror: m, ..brush(false) };
+    let s = BrushSettings { mode: Default::default(), size: 5.0, hardness: 1.0, mirror: m, ..brush(false) };
     let mut tx = e.transaction(doc, "Stroke").unwrap();
     tx.execute(Command::StrokeBegin { doc, layer, brush: s }).unwrap();
     tx.execute(Command::StrokeSegment { doc, samples: vec![sample(from.0, from.1), sample(to.0, to.1)] }).unwrap();
@@ -870,7 +870,7 @@ fn the_mirror_axis_is_in_document_coordinates() {
     let mut tx = e.transaction(doc, "Offset").unwrap();
     tx.execute(Command::SetLayer { doc, layer, patch: LayerPatch { offset: Some(Point { x: 10, y: 0 }), ..Default::default() } }).unwrap();
     tx.commit().unwrap();
-    let s = BrushSettings { size: 5.0, hardness: 1.0, mirror: Mirror { vertical: true, x: 50.0, ..Default::default() }, ..brush(false) };
+    let s = BrushSettings { mode: Default::default(), size: 5.0, hardness: 1.0, mirror: Mirror { vertical: true, x: 50.0, ..Default::default() }, ..brush(false) };
     let mut tx = e.transaction(doc, "Stroke").unwrap();
     tx.execute(Command::StrokeBegin { doc, layer, brush: s }).unwrap();
     // Document x = 20 → copy at document x = 80.
@@ -896,7 +896,7 @@ fn the_mirror_flips_a_bitmap_brush() {
     let run = |disable_transform| {
         let (doc, layer) = new_doc(&e, 60, 10, None);
         let m = Mirror { vertical: true, x: 30.0, disable_transform, ..Default::default() };
-        let s = BrushSettings { brush: "Ram".into(), size: 4.0, hardness: 1.0, mirror: m, ..brush(false) };
+        let s = BrushSettings { mode: Default::default(), brush: "Ram".into(), size: 4.0, hardness: 1.0, mirror: m, ..brush(false) };
         let mut tx = e.transaction(doc, "Stroke").unwrap();
         tx.execute(Command::StrokeBegin { doc, layer, brush: s }).unwrap();
         tx.execute(Command::StrokeSegment { doc, samples: vec![sample(10.5, 5.5)] }).unwrap();

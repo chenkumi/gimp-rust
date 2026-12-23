@@ -36,7 +36,7 @@ fn doc_as(e: &MemEngine, format: PixelFormat, left: f32, right: f32) -> (DocId, 
 
 /// 9 px 的硬筆刷,沿 y = 20 依序蓋在 `xs`。
 fn stroke(e: &MemEngine, doc: DocId, layer: LayerId, effect: RetouchEffect, incremental: bool, xs: &[f32]) {
-    let brush = BrushSettings { color: Rgba { r: 1.0, g: 0.0, b: 0.0, a: 1.0 }, incremental, ..brush(9.0) };
+    let brush = BrushSettings { mode: Default::default(), color: Rgba { r: 1.0, g: 0.0, b: 0.0, a: 1.0 }, incremental, ..brush(9.0) };
     let mut tx = e.transaction(doc, "Stroke").unwrap();
     tx.execute(Command::RetouchBegin { doc, layer, brush, effect }).unwrap();
     for &x in xs {
@@ -49,6 +49,7 @@ fn stroke(e: &MemEngine, doc: DocId, layer: LayerId, effect: RetouchEffect, incr
 
 fn brush(size: f32) -> BrushSettings {
     BrushSettings {
+        mode: Default::default(),
         mirror: Default::default(),
         aspect_ratio: 0.0,
         angle: 0.0,

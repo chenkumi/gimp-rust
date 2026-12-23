@@ -52,10 +52,11 @@ impl BucketFillTool {
         let at = (is("fill-area", "selection") == mods.shift)
             .then(|| Point { x: at.0.floor() as i32, y: at.1.floor() as i32 });
         let opacity = (env.options.float("opacity").unwrap_or(100.0) / 100.0) as f32;
-        let options = wand_options(env.options, true);
+        let options = wand_options(env.options, true);
+        let mode = super::options::paint_mode(env.options);
         let command = match pattern {
-            Some(pattern) => Command::PatternFill { doc: env.doc, layer, at, pattern, opacity, options },
-            None => Command::BucketFill { doc: env.doc, layer, at, color, opacity, options },
+            Some(pattern) => Command::PatternFill { doc: env.doc, layer, at, pattern, opacity, options, mode },
+            None => Command::BucketFill { doc: env.doc, layer, at, color, opacity, options, mode },
         };
         ToolOutput::action(Action::Task { label: "Bucket Fill".into(), command })
     }

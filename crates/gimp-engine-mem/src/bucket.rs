@@ -11,12 +11,12 @@
 
 use std::sync::Arc;
 
-use gimp_engine::command::WandOptions;
+use gimp_engine::command::{PaintMode, WandOptions};
 use gimp_engine::{EngineError, LayerId, Point, Rect, Result, TileCoord};
 use rayon::prelude::*;
 
 use crate::apply::intersect;
-use crate::flip::paste;
+use crate::flip::paste_mode;
 use crate::selection::{FlatPixels, LayerPixels, Selection};
 use crate::state::{Layer, State, TileData, STORE_TILE};
 
@@ -48,8 +48,9 @@ pub fn bucket_fill(
     at: Option<Point>,
     color: &[u8],
     options: &WandOptions,
+    mode: PaintMode,
 ) -> Result<Option<Rect>> {
-    fill_with(state, id, at, Source::Color(color), options)
+    fill_with(state, id, at, Source::Color(color), options, mode)
 }
 
 /// [`bucket_fill`],內容可以是圖樣。
@@ -59,6 +60,7 @@ pub fn fill_with(
     at: Option<Point>,
     source: Source,
     options: &WandOptions,
+    mode: PaintMode,
 ) -> Result<Option<Rect>> {
     let light = state.light();
     let layer = state.layer(id).ok_or_else(|| EngineError::NotAllowed("no such layer".into()))?;
@@ -120,7 +122,7 @@ pub fn fill_with(
                         continue;
                     }
                     let out = out.get_or_insert_with(|| layer.tiles.get(&c).map_or_else(|| vec![0; n * bpp], |d| d.to_vec()));
-                    paste(&mut out[i * bpp..i * bpp + bpp], source.at(x + layer.offset.x, y + layer.offset.y, bpp), mask[i], 0, light);
+                    paste_mode(&mut out[i * bpp..i * bpp + bpp], source.at(x + layer.offset.x, y + layer.offset.y, bpp), mask[i], mode, light);
                 }
             }
             let doc = Rect::new(part.x + layer.offset.x, part.y + layer.offset.y, part.w, part.h);

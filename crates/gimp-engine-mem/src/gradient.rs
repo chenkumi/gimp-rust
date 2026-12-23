@@ -14,7 +14,7 @@ use gimp_engine::{EngineError, Gradient, LayerId, Rect, Result, Rgba, TileCoord}
 use rayon::prelude::*;
 
 use crate::apply::{color_px, intersect};
-use crate::flip::paste;
+use crate::flip::paste_mode;
 use crate::state::{Layer, State, TileData, STORE_TILE};
 
 const SAMPLES_PER_PIXEL: f64 = 4.0;
@@ -101,6 +101,7 @@ pub fn gradient_fill(
     fg: Rgba,
     bg: Rgba,
     opacity: f32,
+    mode: gimp_engine::command::PaintMode,
 ) -> Result<Option<Rect>> {
     let light = state.light();
     let format = state.format;
@@ -181,7 +182,7 @@ pub fn gradient_fill(
                     let index = (f.clamp(0.0, 1.0) * (size - 1) as f64).round() as usize;
                     let px = &table[index];
                     let out = out.get_or_insert_with(|| layer.tiles.get(&c).map_or_else(|| vec![0; n * bpp], |d| d.to_vec()));
-                    paste(&mut out[i * bpp..i * bpp + bpp], px, mask[i], 0, light);
+                    paste_mode(&mut out[i * bpp..i * bpp + bpp], px, mask[i], mode, light);
                 }
             }
             let doc = Rect::new(part.x + layer.offset.x, part.y + layer.offset.y, part.w, part.h);

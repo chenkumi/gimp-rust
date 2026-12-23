@@ -39,7 +39,7 @@ fn the_pattern_tiles_from_the_image_origin_inside_the_selection() {
     let e = MemEngine::new();
     let (d, l) = doc(&e);
     e.execute(Command::Select { doc: d, op: SelectionOp::Replace, shape: SelectionShape::Rect(Rect::new(1, 1, 4, 2)) }).unwrap();
-    e.execute(Command::PatternFill { doc: d, layer: l, at: None, pattern: pattern(), opacity: 1.0, options: WandOptions::default() }).unwrap();
+    e.execute(Command::PatternFill { doc: d, layer: l, at: None, pattern: pattern(), opacity: 1.0, options: WandOptions::default(), mode: Default::default() }).unwrap();
     // (1,1) 是圖樣的 (1,1) = 藍;(2,1) 是 (0,1) = 綠;(3,2) 是 (1,0) = 紅;選取外保持白色。
     assert_eq!(px(&e, d, l, 1, 1), [0, 0, 255, 255]);
     assert_eq!(px(&e, d, l, 2, 1), [0, 255, 0, 255]);
@@ -54,7 +54,7 @@ fn the_pattern_tiles_from_the_image_origin_inside_the_selection() {
 fn opacity_scales_the_pattern_and_a_click_fills_the_similar_area() {
     let e = MemEngine::new();
     let (d, l) = doc(&e);
-    e.execute(Command::PatternFill { doc: d, layer: l, at: Some(Point { x: 0, y: 0 }), pattern: pattern(), opacity: 0.5, options: WandOptions::default() }).unwrap();
+    e.execute(Command::PatternFill { doc: d, layer: l, at: Some(Point { x: 0, y: 0 }), pattern: pattern(), opacity: 0.5, options: WandOptions::default(), mode: Default::default() }).unwrap();
     // 整張都是白,所以相似色區域是全圖;黑色的一半不透明度疊在白上是灰。
     let grey = px(&e, d, l, 0, 0);
     assert!((grey[0] as i32 - 128).abs() <= 1 && grey[3] == 255, "{grey:?}");

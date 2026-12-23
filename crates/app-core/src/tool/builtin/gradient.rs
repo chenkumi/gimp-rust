@@ -86,6 +86,7 @@ impl GradientTool {
             fg: env.fg,
             bg: env.bg,
             opacity: (env.options.float("opacity").unwrap_or(100.0) / 100.0) as f32,
+            mode: super::options::paint_mode(env.options),
         })
     }
 

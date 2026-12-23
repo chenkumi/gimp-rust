@@ -434,6 +434,39 @@ pub struct BrushSettings {
     pub angle: f32,
     /// 鏡射對稱繪畫(GIMP `GimpMirror`);預設全關。
     pub mirror: Mirror,
+    /// 繪圖模式(GIMP `paint-mode`);橡皮擦不理會。
+    pub mode: PaintMode,
+}
+
+/// 繪圖模式(`GimpLayerMode` 中本專案已有的那些,加上只給繪圖用的 `Behind`)。
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum PaintMode {
+    #[default]
+    Normal,
+    /// 只畫在透明的地方(`gimp:behind`)。
+    Behind,
+    Multiply,
+    Screen,
+    Overlay,
+    Darken,
+    Lighten,
+    Difference,
+}
+
+impl PaintMode {
+    /// 有混合公式的模式:`(公式, 是否在感知空間混合)`。
+    pub fn blend(self) -> Option<(crate::model::BlendMode, bool)> {
+        use crate::model::BlendMode as B;
+        match self {
+            Self::Normal | Self::Behind => None,
+            Self::Multiply => Some((B::Multiply, false)),
+            Self::Darken => Some((B::Darken, false)),
+            Self::Lighten => Some((B::Lighten, false)),
+            Self::Screen => Some((B::Screen, true)),
+            Self::Overlay => Some((B::Overlay, true)),
+            Self::Difference => Some((B::Difference, true)),
+        }
+    }
 }
 
 /// 不在目標文件裡的仿製來源;給了就取代 `CloneSource::layer`。`SourceMap` 照舊決定取哪一點。
@@ -740,18 +773,18 @@ pub enum Command {
     /// Stroke 的「用繪圖工具描」:沿選取邊界或路徑畫一筆(每條輪廓一筆,同一個復原步驟),筆刷參數同 `StrokeBegin`。
     StrokeWithBrush { doc: DocId, layer: LayerId, source: StrokeSource, brush: BrushSettings },
     /// 油漆桶:填入與 `at`(文件座標)相連、顏色相近的區域(判定同 [`WandOptions`]),受選取範圍限制;
-    /// `at = None` 填整個選取範圍。`opacity` 為 0–1,以 Normal 模式疊上。
-    BucketFill { doc: DocId, layer: LayerId, at: Option<Point>, color: Rgba, opacity: f32, options: WandOptions },
+    /// `at = None` 填整個選取範圍。`opacity` 為 0–1,以 `mode` 疊上。
+    BucketFill { doc: DocId, layer: LayerId, at: Option<Point>, color: Rgba, opacity: f32, options: WandOptions, mode: PaintMode },
     /// 同 `BucketFill`,但填的是平鋪的圖樣(對齊影像原點);`opacity` 乘上圖樣自己的 alpha。
-    PatternFill { doc: DocId, layer: LayerId, at: Option<Point>, pattern: std::sync::Arc<crate::pattern::Pattern>, opacity: f32, options: WandOptions },
+    PatternFill { doc: DocId, layer: LayerId, at: Option<Point>, pattern: std::sync::Arc<crate::pattern::Pattern>, opacity: f32, options: WandOptions, mode: PaintMode },
 
     /// 文字圖層:`at` 是圖層左上角(文件座標);圖層大小由排版結果決定,名稱取文字的第一行。內容不能是空的。
     AddTextLayer { doc: DocId, text: crate::model::TextParams, at: Point },
     /// 改文字圖層的內容(重畫像素,左上角不動)。
     SetText { doc: DocId, layer: LayerId, text: crate::model::TextParams },
-    /// 漸層:在 `start`、`end`(文件座標)之間以 `gradient` 畫滿圖層(受選取範圍限制),`opacity` 為 0–1,以 Normal 模式疊上。
+    /// 漸層:在 `start`、`end`(文件座標)之間以 `gradient` 畫滿圖層(受選取範圍限制),`opacity` 為 0–1,以 `mode` 疊上。
     /// `fg` / `bg` 給片段端點的「前景 / 背景色」;`offset` 為 0–100(GIMP 的 Offset 選項)。
-    Gradient { doc: DocId, layer: LayerId, gradient: std::sync::Arc<crate::gradient::Gradient>, start: (f64, f64), end: (f64, f64), options: GradientOptions, fg: Rgba, bg: Rgba, opacity: f32 },
+    Gradient { doc: DocId, layer: LayerId, gradient: std::sync::Arc<crate::gradient::Gradient>, start: (f64, f64), end: (f64, f64), options: GradientOptions, fg: Rgba, bg: Rgba, opacity: f32, mode: PaintMode },
 
     // ── 筆刷:一筆劃 = StrokeBegin + 多個 StrokeSegment + StrokeEnd,在同一個交易內 ──
     StrokeBegin { doc: DocId, layer: LayerId, brush: BrushSettings },
