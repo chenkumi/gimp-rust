@@ -98,7 +98,7 @@ pub trait Procedure: Send + Sync {
 
 /// 像素緩衝區:緊密排列、格式由 `format` 決定。作為**交換格式**(小區域、匯入匯出)很方便,
 /// 不是核心儲存模型;大面積處理請用分塊存取。
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, PartialEq)]
 pub struct PixelBuffer {
     pub size: Size,
     pub format: PixelFormat,

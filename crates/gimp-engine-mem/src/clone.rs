@@ -7,10 +7,13 @@
 //! - `app/paint/gimpheal.c`:`gimp_heal_motion`、`gimp_heal`、`gimp_heal_laplace_loop`(Georgiev 的修復筆刷:
 //!   解「目的地 − 來源」的 Laplace 方程,硬邊筆刷遮罩內是未知數,遮罩外是邊界條件,再加回來源)。
 //!
-//! 未對齊:來源只能是同一文件的圖層(不能是圖樣或另一個影像);不支援鏡射對稱;遮罩與通道不能當目標;
+//! 未對齊:另一個影像的來源以 8 位元讀取;不支援鏡射對稱;遮罩與通道不能當目標;
 //! 合併取樣的修復,目的地是「下筆前的合成影像,上面疊目前圖層」,不是即時重新合成。
 
+use std::sync::Arc;
+
 use gimp_engine::command::{CloneSource, SourceMap};
+use gimp_engine::{Pattern, Point};
 use gimp_engine::extension::PixelBuffer;
 
 use crate::linear::{self, Light};
@@ -22,6 +25,10 @@ pub(crate) enum Pixels {
     Layer(Box<Layer>),
     /// 下筆前整張影像的合成(`sample_merged`):RGBA8 非預乘,sRGB 編碼值,原點是文件原點。
     Merged(PixelBuffer),
+    /// 圖樣;`origin` 是目標圖層的位置(圖樣座標以圖層為準)。
+    Pattern(Arc<Pattern>, Point),
+    /// 另一張影像(`ExternalSource::Image`)。
+    Image(Arc<PixelBuffer>, Point),
 }
 
 pub(crate) struct Sampler {
@@ -49,23 +56,38 @@ impl Sampler {
                 }
                 read(l, lx, ly, &mut out[..bpp]);
             }
-            Pixels::Merged(p) => {
-                if x < 0 || y < 0 || x >= p.size.w as i32 || y >= p.size.h as i32 {
-                    return None;
-                }
-                let i = (y as usize * p.size.w as usize + x as usize) * 4;
-                let px = &p.data[i..i + 4];
-                for c in 0..4 {
-                    let v = px[c];
-                    match bpp {
-                        4 => out[c] = if c < 3 { linear::stored8(light, v) } else { v },
-                        8 => out[c * 2..c * 2 + 2].copy_from_slice(&if c < 3 { linear::stored16(light, v) } else { v as u16 * 257 }.to_le_bytes()),
-                        _ => out[c * 4..c * 4 + 4].copy_from_slice(&if c < 3 { crate::fcomp::decode(v as f32 / 255.0) } else { v as f32 / 255.0 }.to_le_bytes()),
-                    }
-                }
+            Pixels::Merged(p) => from_buffer(p, x, y, bpp, light, &mut out)?,
+            Pixels::Image(p, origin) => from_buffer(p, x - origin.x, y - origin.y, bpp, light, &mut out)?,
+            Pixels::Pattern(p, origin) => {
+                let (w, h) = (p.w as i32, p.h as i32);
+                let (px, py) = ((x - origin.x + w / 2).rem_euclid(w), (y - origin.y + h / 2).rem_euclid(h));
+                let i = (py * w + px) as usize * 4;
+                from_rgba8(&p.rgba[i..i + 4], bpp, light, &mut out);
             }
         }
         Some(out)
+    }
+}
+
+/// 緩衝區(RGBA8,原點在左上角)裡的一個像素;外面回傳 `None`。
+fn from_buffer(p: &PixelBuffer, x: i32, y: i32, bpp: usize, light: Light, out: &mut [u8; 16]) -> Option<()> {
+    if x < 0 || y < 0 || x >= p.size.w as i32 || y >= p.size.h as i32 {
+        return None;
+    }
+    let i = (y as usize * p.size.w as usize + x as usize) * 4;
+    from_rgba8(&p.data[i..i + 4], bpp, light, out);
+    Some(())
+}
+
+/// sRGB 編碼的 RGBA8 排成目標的儲存格式。
+fn from_rgba8(px: &[u8], bpp: usize, light: Light, out: &mut [u8; 16]) {
+    for c in 0..4 {
+        let v = px[c];
+        match bpp {
+            4 => out[c] = if c < 3 { linear::stored8(light, v) } else { v },
+            8 => out[c * 2..c * 2 + 2].copy_from_slice(&if c < 3 { linear::stored16(light, v) } else { v as u16 * 257 }.to_le_bytes()),
+            _ => out[c * 4..c * 4 + 4].copy_from_slice(&if c < 3 { crate::fcomp::decode(v as f32 / 255.0) } else { v as f32 / 255.0 }.to_le_bytes()),
+        }
     }
 }
 

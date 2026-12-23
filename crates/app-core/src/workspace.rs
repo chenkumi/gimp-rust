@@ -83,6 +83,9 @@ impl Workspace {
     /// 新增分頁並切過去(GIMP:開啟的影像成為目前的分頁)。
     pub fn add(&self, session: Session) {
         let mut docs = self.0.docs.lock().unwrap();
+        if !docs.is_empty() {
+            session.adopt_clone_sources(&self.current(&docs));
+        }
         docs.push(session);
         self.0.active.store(docs.len() - 1, Ordering::Relaxed);
         self.0.epoch.fetch_add(1, Ordering::Relaxed);
@@ -91,6 +94,7 @@ impl Workspace {
     pub fn activate(&self, index: usize) {
         let docs = self.0.docs.lock().unwrap();
         if index < docs.len() && index != self.0.active.load(Ordering::Relaxed) {
+            docs[index].adopt_clone_sources(&self.current(&docs));
             self.0.active.store(index, Ordering::Relaxed);
             self.0.epoch.fetch_add(1, Ordering::Relaxed);
         }
@@ -103,9 +107,14 @@ impl Workspace {
         if index >= docs.len() {
             return false;
         }
-        docs.remove(index);
+        let current = self.current(&docs);
+        let closed = docs.remove(index);
         let active = self.0.active.load(Ordering::Relaxed);
         let next = if index < active { active - 1 } else { active.min(docs.len().saturating_sub(1)) };
+        if let Some(session) = docs.get(next) {
+            session.adopt_clone_sources(&current);
+            session.forget_clone_source(&closed);
+        }
         self.0.active.store(next, Ordering::Relaxed);
         self.0.epoch.fetch_add(1, Ordering::Relaxed);
         true

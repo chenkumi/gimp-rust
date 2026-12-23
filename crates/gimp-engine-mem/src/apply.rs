@@ -1428,16 +1428,18 @@ fn apply_inner(work: &mut Work, cmd: Command, env: &Env<'_>) -> Result<CommandOu
                 s.anti = true;
             }
         }
-        Command::CloneBegin { layer, mut brush, source, .. } => {
+        Command::CloneBegin { layer, mut brush, source, external, .. } => {
             let l = work.layer(layer, env.doc)?;
             if work.state.active_channel.is_some() || l.mask.as_ref().is_some_and(|m| m.edit) {
                 return Err(EngineError::NotAllowed("cannot clone onto a mask or a channel".into()));
             }
             // 在下筆前取得來源,畫在自己身上時不會取到剛畫的像素。
-            let pixels = if source.sample_merged {
-                crate::clone::Pixels::Merged(crate::flatten(&work.state))
-            } else {
-                crate::clone::Pixels::Layer(Box::new(work.layer(source.layer, env.doc)?.clone()))
+            let pixels = match external {
+                Some(gimp_engine::command::ExternalSource::Pattern(p)) if p.w > 0 && p.h > 0 => crate::clone::Pixels::Pattern(p, l.offset),
+                Some(gimp_engine::command::ExternalSource::Pattern(_)) => return Err(EngineError::NotAllowed("the pattern is empty".into())),
+                Some(gimp_engine::command::ExternalSource::Image { pixels, origin }) => crate::clone::Pixels::Image(pixels, origin),
+                None if source.sample_merged => crate::clone::Pixels::Merged(crate::flatten(&work.state)),
+                None => crate::clone::Pixels::Layer(Box::new(work.layer(source.layer, env.doc)?.clone())),
             };
             brush.mirror = Default::default();
             brush.erase = false;

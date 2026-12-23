@@ -15,6 +15,8 @@ use crate::tool::ToolQuery;
 pub(crate) struct EnginePixels {
     pub engine: MemEngine,
     pub doc: DocId,
+    /// Distinct per open document (engines number their documents alike).
+    pub key: u64,
 }
 
 fn to_linear(v: f32) -> f32 {
@@ -64,6 +66,24 @@ impl EnginePixels {
 }
 
 impl ToolQuery for EnginePixels {
+    fn source_handle(&self, layer: LayerId) -> Option<crate::tool::SourceHandle> {
+        let (engine, doc) = (self.engine.clone(), self.doc);
+        let read = move |merged: bool| {
+            if merged {
+                let image = engine.flatten(doc).ok().filter(|p| p.format == gimp_engine::PixelFormat::RGBA8)?;
+                return Some((image, gimp_engine::Point { x: 0, y: 0 }));
+            }
+            let bounds = engine.read_layer(doc, layer, Rect::new(0, 0, 1, 1)).ok()?.1;
+            let (pixels, _) = engine.read_layer(doc, layer, bounds).ok()?;
+            Some((pixels, gimp_engine::Point { x: bounds.x, y: bounds.y }))
+        };
+        Some(crate::tool::SourceHandle { image: self.key, read: std::sync::Arc::new(read) })
+    }
+
+    fn image_key(&self) -> u64 {
+        self.key
+    }
+
     /// GIMP `gimp_image_pick_layer`: visible, with alpha above `GIMP_PICK_OPACITY_THRESHOLD` (0.001, so any non-zero
     /// byte). Layer opacity does not count.
     fn pick_layer(&self, at: (i32, i32)) -> Option<LayerId> {

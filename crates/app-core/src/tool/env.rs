@@ -16,6 +16,25 @@ pub trait ToolQuery {
     fn pick_layer(&self, _at: (i32, i32)) -> Option<LayerId> {
         None
     }
+
+    /// A handle on `layer`'s pixels that stays usable from another document (the clone source).
+    fn source_handle(&self, _layer: LayerId) -> Option<SourceHandle> {
+        None
+    }
+
+    /// Tells this document's [`SourceHandle`]s from other documents'.
+    fn image_key(&self) -> u64 {
+        0
+    }
+}
+
+/// Reads the source layer (or, with `true`, its whole image merged) as RGBA8 with where it starts.
+pub type ReadSource = dyn Fn(bool) -> Option<(gimp_engine::extension::PixelBuffer, gimp_engine::Point)> + Send + Sync;
+
+#[derive(Clone)]
+pub struct SourceHandle {
+    pub image: u64,
+    pub read: std::sync::Arc<ReadSource>,
 }
 
 pub struct ToolEnv<'a> {

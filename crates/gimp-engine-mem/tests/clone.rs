@@ -58,7 +58,7 @@ fn brush(size: f32) -> BrushSettings {
 
 fn stroke(e: &MemEngine, doc: DocId, layer: LayerId, brush: BrushSettings, source: CloneSource, xs: &[f32]) {
     let mut tx = e.transaction(doc, "Stroke").unwrap();
-    tx.execute(Command::CloneBegin { doc, layer, brush, source }).unwrap();
+    tx.execute(Command::CloneBegin { doc, layer, brush, source, external: None }).unwrap();
     for &x in xs {
         let s = StrokeSample { pos: (x, 20.0), pressure: 1.0, tilt: (0.0, 0.0), time_ms: 0 };
         tx.execute(Command::StrokeSegment { doc, samples: vec![s] }).unwrap();
@@ -173,4 +173,26 @@ fn clone_and_heal_work_in_16_bit_and_float_documents() {
         paint(&e, d, l, SourceMap::Offset(-50, 0), false, &[60.0]);
         assert!((value(60) - dark).abs() < 0.005, "{format:?} clone copies the source: {} {dark}", value(60));
     }
+}
+
+/// `gimp_clone_motion` 的圖樣分支:圖樣中心對在偏移後的來源點,往外重複。
+#[test]
+fn a_pattern_source_tiles_around_its_centre() {
+    let e = MemEngine::new();
+    let (doc, layer) = doc(&e, 1.0, 1.0);
+    // 4 × 1:左半紅、右半藍。
+    let rgba = [[255, 0, 0, 255], [255, 0, 0, 255], [0, 0, 255, 255], [0, 0, 255, 255]].concat();
+    let pattern = std::sync::Arc::new(gimp_engine::Pattern { name: "p".into(), w: 4, h: 1, rgba });
+    let mut tx = e.transaction(doc, "Stroke").unwrap();
+    let source = CloneSource { layer, map: SourceMap::Offset(-20, -20), sample_merged: false, heal: false };
+    let external = Some(gimp_engine::command::ExternalSource::Pattern(pattern));
+    tx.execute(Command::CloneBegin { doc, layer, brush: brush(9.0), source, external }).unwrap();
+    let s = StrokeSample { pos: (20.0, 20.0), pressure: 1.0, tilt: (0.0, 0.0), time_ms: 0 };
+    tx.execute(Command::StrokeSegment { doc, samples: vec![s] }).unwrap();
+    tx.execute(Command::StrokeEnd { doc }).unwrap();
+    tx.commit().unwrap();
+    let image = e.flatten(doc).unwrap();
+    let at = |x: usize| image.data[(20 * image.size.w as usize + x) * 4..][..3].to_vec();
+    // 來源點 (0, 0) 在圖樣的中心(x = 2):20 起是藍、18 起是紅,每 4 px 重複。
+    assert_eq!([at(18), at(20), at(22)], [vec![255, 0, 0], vec![0, 0, 255], vec![255, 0, 0]]);
 }

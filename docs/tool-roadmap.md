@@ -67,7 +67,7 @@
 | 噴槍 | `gimpairbrushtool.c` | ◐ | 已有:Flow 累積、Rate(指標停住時持續噴)、Motion only、鏡射與穩定器。缺:流量與速率的筆刷動態 | S |
 | 墨水 | `gimpinktool.c` | ✗ | 依速度與傾斜改變筆寬的專用筆刷 | M |
 | MyPaint 畫筆 | `gimpmybrushtool.c` | ✗ | 移植或綁定 libmypaint | L |
-| 仿製 | `gimpclonetool.c`、`gimpsourcetool.c` | ◐ | 已有:Ctrl+點擊設來源、四種對齊模式、合併取樣、下筆前像素取樣。缺:圖樣來源、跨影像來源、鏡射對稱、繪圖模式 | S |
+| 仿製 | `gimpclonetool.c`、`gimpsourcetool.c` | ◐ | 已有:Ctrl+點擊設來源、四種對齊模式、合併取樣、下筆前像素取樣。圖樣來源、跨影像來源已有。缺:鏡射對稱、繪圖模式 | S |
 | 修復 | `gimphealtool.c` | ◐ | 已有:`gimpheal.c` 的 Laplace 解算,操作與選項同仿製。缺:同仿製;合併取樣的目的地不即時重新合成(見 `clone.rs` 檔頭) | S |
 | 透視仿製 | `gimpperspectiveclonetool.c` | ✗ | 仿製 + 透視變形 | L |
 | 模糊 / 銳利化(畫) | `gimpconvolvetool.c` | ◐ | 已有:`gimpconvolve.c` 的 3×3 卷積(線性光、Alpha 加權)、類型與 Rate、Ctrl 切換類型。缺:鏡射對稱、筆刷動態、繪圖模式;Ctrl 只在下筆時讀 | S |

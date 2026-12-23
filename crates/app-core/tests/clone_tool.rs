@@ -106,3 +106,21 @@ fn registered_alignment_reads_the_same_coordinates_of_the_source_layer() {
     settle(&s);
     assert!(black(&s, 20));
 }
+
+#[test]
+fn the_source_may_be_in_another_open_image() {
+    let first = session();
+    ctrl_click(&first, 20.0);
+    let workspace = app_core::Workspace::new(first);
+    let white = Rgba { r: 1.0, g: 1.0, b: 1.0, a: 1.0 };
+    let second = app_core::Session::new_blank((200, 40), Resolution::default(), Unit::Pixel, Some(white), PixelFormat::RGBA8, ColorSpace::SRGB, None);
+    workspace.add(second.clone());
+    second.set_tool(&ToolId::new(CLONE));
+    second.set_tool_option("size", Value::Float(9.0));
+    second.set_tool_option("hardness", Value::Float(1.0));
+    drag(&second, 100.0, 100.0);
+    assert_eq!(second.color_at((100, 20)).unwrap().r, 0.0, "the black dab of the first image");
+    workspace.close(0);
+    drag(&second, 150.0, 150.0);
+    assert_eq!(second.color_at((150, 20)).unwrap().r, 1.0, "the source went away with its image");
+}

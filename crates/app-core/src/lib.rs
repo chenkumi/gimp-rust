@@ -812,6 +812,10 @@ struct Shared {
     events: Mutex<Receiver<EngineEvent>>,
     model: Mutex<Model>,
     selected: LayerSelection,
+    /// See `sample::EnginePixels::key`.
+    key: u64,
+    /// The Clone and Heal sources; the workspace carries them along when another document becomes current.
+    clone_sources: tool::builtin::clone_tool::CloneSources,
     task: Mutex<Option<TaskId>>,
     /// Name of the running task: engine progress events carry no label of their own for state changes.
     task_label: Mutex<String>,
@@ -1028,13 +1032,16 @@ impl Session {
     }
 
     fn from_document(engine: MemEngine, doc: DocId, events: Receiver<EngineEvent>, size: (u32, u32)) -> Self {
+        static NEXT_IMAGE: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
+        let key = NEXT_IMAGE.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        let clone_sources = tool::builtin::clone_tool::CloneSources::default();
         let selected = LayerSelection::default();
         let host = {
             let e: Arc<dyn Engine> = Arc::new(engine.clone());
             let mut registry = tool::ToolRegistry::new();
-            tool::builtin::register_all(&mut registry);
+            tool::builtin::register_all_with(&mut registry, &clone_sources);
             let env = tool::EngineEnvSource { engine: e.clone(), doc, selection_gen: Arc::new(std::sync::atomic::AtomicU64::new(0)), selected: selected.clone() };
-            let pixels = sample::EnginePixels { engine: engine.clone(), doc };
+            let pixels = sample::EnginePixels { engine: engine.clone(), doc, key };
             let mut host = tool::ToolHost::new(registry, tool::Executor::threaded(e, doc), Arc::new(env), Arc::new(pixels));
             host.set_gradient(resources::all().gradient(resources::DEFAULT_GRADIENT).cloned());
             host.set_pattern(resources::all().pattern(resources::DEFAULT_PATTERN).cloned());
@@ -1047,6 +1054,8 @@ impl Session {
             events: Mutex::new(events),
             model: Mutex::new(Model { brush_size: 24.0, brush_opacity: 1.0, brush_hardness: 0.5, brush_spacing: 0.1, brush_name: "round".into(), brush_names: vec!["round".into()], blur_radius: 12.0, select_radius: 5, snap_to_guides: true, show_selection: true, foreground_alpha: 1.0, background_alpha: 1.0, gradient: resources::DEFAULT_GRADIENT.into(), palette: resources::DEFAULT_PALETTE.into(), pattern: resources::DEFAULT_PATTERN.into(), font: "Sans-serif".into(), ..Default::default() }), // stabilizer: StabilizerKind::default() = Smooth
             selected,
+            key,
+            clone_sources,
             task: Mutex::new(None),
             task_label: Mutex::new(String::new()),
             pending_save: Mutex::new(None),
@@ -2102,13 +2111,13 @@ impl Session {
     /// before the dialog's preview.
     pub fn layer_color_at(&self, at: (i32, i32)) -> Option<gimp_engine::Rgba> {
         use tool::ToolQuery;
-        sample::EnginePixels { engine: self.0.engine.clone(), doc: self.0.doc }.sample_pixel(at, false, 0)
+        sample::EnginePixels { engine: self.0.engine.clone(), doc: self.0.doc, key: self.0.key }.sample_pixel(at, false, 0)
     }
 
     /// The merged colour at an image pixel (`None` outside the image): what the Pointer and Sample Points panels show.
     pub fn color_at(&self, at: (i32, i32)) -> Option<gimp_engine::Rgba> {
         use tool::ToolQuery;
-        sample::EnginePixels { engine: self.0.engine.clone(), doc: self.0.doc }.sample_pixel(at, true, 0)
+        sample::EnginePixels { engine: self.0.engine.clone(), doc: self.0.doc, key: self.0.key }.sample_pixel(at, true, 0)
     }
 
     /// The outline of the region the active tool is previewing (the wand's threshold drag), `None` without one. Never
@@ -2213,6 +2222,16 @@ impl Session {
         self.refresh();
         self.host().refresh_tool();
         self.sync_tool_state();
+    }
+
+    /// Takes over the clone sources set in `from` (the document that was current), as they belong to the tool.
+    pub(crate) fn adopt_clone_sources(&self, from: &Session) {
+        self.0.clone_sources.copy_from(&from.0.clone_sources);
+    }
+
+    /// Drops clone sources pointing into the document `closed`.
+    pub(crate) fn forget_clone_source(&self, closed: &Session) {
+        self.0.clone_sources.forget(closed.0.key);
     }
 
     fn selected_ids(&self) -> Vec<LayerId> {

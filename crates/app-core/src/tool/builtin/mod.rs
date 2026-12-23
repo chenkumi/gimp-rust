@@ -36,6 +36,11 @@ pub fn needs_single_layer(id: &str) -> bool {
 
 /// Registers the built-in tools in toolbox order (GIMP's order: selection tools first, then the paint tools).
 pub fn register_all(reg: &mut ToolRegistry) {
+    register_all_with(reg, &Default::default());
+}
+
+/// [`register_all`] with the caller's hold on the Clone and Heal sources.
+pub fn register_all_with(reg: &mut ToolRegistry, sources: &clone_tool::CloneSources) {
     // Move, Rotate and Scale share one pending transformation while there is a selection.
     let frame = transform_frame::new_shared();
     reg.register(select::rect_select_info(), Box::new(|| Box::new(select::ShapeSelectTool::rect()))).expect("unique id");
@@ -61,7 +66,7 @@ pub fn register_all(reg: &mut ToolRegistry) {
     reg.register(paint::pencil_info(), Box::new(|| Box::new(paint::PaintTool::pencil()))).expect("unique id");
     reg.register(paint::airbrush_info(), Box::new(|| Box::new(paint::PaintTool::airbrush()))).expect("unique id");
     for heal in [false, true] {
-        let source = std::sync::Arc::new(std::sync::Mutex::new(clone_tool::Source::default()));
+        let source = if heal { sources.heal.clone() } else { sources.clone.clone() };
         let info = if heal { clone_tool::heal_info() } else { clone_tool::clone_info() };
         reg.register(info, Box::new(move || Box::new(clone_tool::CloneTool::new(heal, source.clone())))).expect("unique id");
     }

@@ -9,18 +9,20 @@
 //! the source was set; Registered takes the same coordinates in the source layer; Fixed takes the source point for every
 //! dab.
 //!
-//! Not aligned: no pattern source, the source must be in the same image, no symmetry painting, no stabilizer and no paint
-//! mode.
+//! Clone can paint a pattern instead (`clone-type`), and the source may be in another open image (read in 8 bits when
+//! the stroke starts).
+//!
+//! Not aligned: no symmetry painting, no stabilizer and no paint mode.
 
 use std::sync::{Arc, Mutex};
 
-use gimp_engine::command::{BrushSettings, CloneSource, SourceMap, StrokeSample};
+use gimp_engine::command::{BrushSettings, CloneSource, ExternalSource, SourceMap, StrokeSample};
 use gimp_engine::{Command, DocId, LayerId};
 
 use super::options::clone_options;
 use crate::tool::{
     Action, ControlAction, ControlReason, CursorHint, Key, KeyEvent, Mods, Overlay, OverlayShape, OverlayStyle,
-    PointerEvent, PointerPhase, Shortcut, Tool, ToolEnv, ToolId, ToolInfo, ToolOutput, ToolTraits,
+    PointerEvent, PointerPhase, Shortcut, SourceHandle, Tool, ToolEnv, ToolId, ToolInfo, ToolOutput, ToolTraits,
 };
 
 pub const CLONE: &str = "gimp:clone";
@@ -41,17 +43,51 @@ fn info(id: &str, label: &str, icon: &str, key: char) -> ToolInfo {
         group: "Paint".into(),
         icon: icon.into(),
         shortcut: Some(Shortcut { key: Key::Char(key), mods: Mods::default() }),
-        options: clone_options(),
+        options: clone_options(id == CLONE),
         traits: ToolTraits::default(),
     }
 }
 
 /// The source the user set; it outlives the tool instance (GIMP keeps it in the tool options).
-#[derive(Default)]
+#[derive(Clone, Default)]
 pub struct Source {
-    set: Option<(DocId, LayerId, (i32, i32))>,
+    set: Option<Point>,
     /// Aligned: the offset of the first stroke after the source was set.
     offset: Option<(i32, i32)>,
+}
+
+/// Where Ctrl+click set the source.
+#[derive(Clone)]
+struct Point {
+    layer: LayerId,
+    at: (i32, i32),
+    handle: SourceHandle,
+}
+
+#[derive(Clone, Default)]
+pub struct CloneSources {
+    pub clone: Arc<Mutex<Source>>,
+    pub heal: Arc<Mutex<Source>>,
+}
+
+impl CloneSources {
+    pub fn copy_from(&self, other: &CloneSources) {
+        for (to, from) in [(&self.clone, &other.clone), (&self.heal, &other.heal)] {
+            if !Arc::ptr_eq(to, from) {
+                let value = from.lock().unwrap().clone();
+                *to.lock().unwrap() = value;
+            }
+        }
+    }
+
+    pub fn forget(&self, image: u64) {
+        for source in [&self.clone, &self.heal] {
+            let mut s = source.lock().unwrap();
+            if s.set.as_ref().is_some_and(|p| p.handle.image == image) {
+                *s = Source::default();
+            }
+        }
+    }
 }
 
 struct Stroke {
@@ -77,11 +113,15 @@ impl CloneTool {
     }
 
     /// A cross where the pixels come from: for a stroke under way the point that goes with `pointer`.
-    fn overlay(&self, pointer: Option<(f32, f32)>) -> Overlay {
+    fn overlay(&self, pointer: Option<(f32, f32)>, image: u64) -> Overlay {
         let source = self.source.lock().unwrap();
+        // A source in another image has nothing to show here.
+        if source.set.as_ref().is_some_and(|p| p.handle.image != image) {
+            return Overlay::empty();
+        }
         let at = match (self.stroke.as_ref().map(|s| s.map), pointer) {
             (Some(SourceMap::Offset(dx, dy)), Some(p)) => Some((p.0 + dx as f32, p.1 + dy as f32)),
-            _ => source.set.map(|(_, _, (x, y))| (x as f32 + 0.5, y as f32 + 0.5)),
+            _ => source.set.as_ref().map(|p| (p.at.0 as f32 + 0.5, p.at.1 as f32 + 0.5)),
         };
         at.map_or_else(Overlay::empty, |at| Overlay::single(OverlayStyle::Rubber, OverlayShape::Crosshair { at }))
     }
@@ -112,11 +152,18 @@ impl CloneTool {
         let at = floor(e.pos);
         let mut source = self.source.lock().unwrap();
         if e.mods.ctrl {
-            *source = Source { set: Some((env.doc, layer, at)), offset: None };
+            if let Some(handle) = env.query.source_handle(layer) {
+                *source = Source { set: Some(Point { layer, at, handle }), offset: None };
+            }
             return vec![];
         }
-        let Some((_, from_layer, from)) = source.set.filter(|s| s.0 == env.doc) else {
-            return vec![Action::Message("Set a source image first (Ctrl+click).".into())];
+        let pattern = (!self.heal && matches!(env.options.get("clone-type"), Some(gimp_engine::Value::String(s)) if s == "pattern"))
+            .then(|| env.pattern.cloned());
+        let (from_layer, from, handle) = match (&source.set, &pattern) {
+            (Some(p), _) => (p.layer, p.at, Some(p.handle.clone())),
+            // A pattern needs no source point: GIMP's `src-x` / `src-y` start at 0.
+            (None, Some(_)) => (layer, (0, 0), None),
+            (None, None) => return vec![Action::Message("Set a source image first (Ctrl+click).".into())],
         };
         let to_source = (from.0 - at.0, from.1 - at.1);
         let map = match env.options.get("align-mode") {
@@ -158,10 +205,19 @@ impl CloneTool {
             sample_merged: matches!(env.options.get("sample-merged"), Some(gimp_engine::Value::Bool(true))),
             heal: self.heal,
         };
+        let external = match (pattern, handle) {
+            (Some(Some(p)), _) => Some(ExternalSource::Pattern(p)),
+            (Some(None), _) => return vec![Action::Message("No patterns available for use with this tool.".into())],
+            (None, Some(handle)) if handle.image != env.query.image_key() => match (handle.read)(from.sample_merged) {
+                Some((pixels, origin)) => Some(ExternalSource::Image { pixels: Arc::new(pixels), origin }),
+                None => return vec![Action::Message("The source image cannot be read.".into())],
+            },
+            _ => None,
+        };
         self.stroke = Some(Stroke { doc: env.doc, map, start_us: e.time_us });
         let mut actions = vec![
             Action::BeginTransaction { label: if self.heal { "Heal" } else { "Clone" }.into() },
-            Action::TxExecute(Command::CloneBegin { doc: env.doc, layer, brush, source: from }),
+            Action::TxExecute(Command::CloneBegin { doc: env.doc, layer, brush, source: from, external }),
         ];
         actions.extend(self.sample(e));
         actions
@@ -193,7 +249,7 @@ impl Tool for CloneTool {
             PointerPhase::Cancel => self.abort(),
             PointerPhase::Down | PointerPhase::Hover => vec![],
         };
-        ToolOutput { actions, overlay: Some(self.overlay(Some(e.pos))), cursor: Some(CursorHint::Crosshair), ..Default::default() }
+        ToolOutput { actions, overlay: Some(self.overlay(Some(e.pos), env.query.image_key())), cursor: Some(CursorHint::Crosshair), ..Default::default() }
     }
 
     fn key(&mut self, e: &KeyEvent, _: &ToolEnv) -> ToolOutput {

@@ -436,6 +436,15 @@ pub struct BrushSettings {
     pub mirror: Mirror,
 }
 
+/// 不在目標文件裡的仿製來源;給了就取代 `CloneSource::layer`。`SourceMap` 照舊決定取哪一點。
+#[derive(Clone, Debug, PartialEq)]
+pub enum ExternalSource {
+    /// 圖樣,往四面八方重複;它的中心對在來源點上(`gimp_clone_motion` 的圖樣分支)。
+    Pattern(std::sync::Arc<crate::pattern::Pattern>),
+    /// 另一張影像的像素(RGBA8 非預乘,sRGB 編碼值),左上角在那張影像的 `origin`;超出範圍的部分不畫。
+    Image { pixels: std::sync::Arc<crate::extension::PixelBuffer>, origin: Point },
+}
+
 /// 仿製 / 修復的來源(`gimpsourcecore.c`)。
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct CloneSource {
@@ -747,7 +756,7 @@ pub enum Command {
     // ── 筆刷:一筆劃 = StrokeBegin + 多個 StrokeSegment + StrokeEnd,在同一個交易內 ──
     StrokeBegin { doc: DocId, layer: LayerId, brush: BrushSettings },
     /// 仿製 / 修復的一筆:之後同樣接 `StrokeSegment` 與 `StrokeEnd`。不支援鏡射對稱。
-    CloneBegin { doc: DocId, layer: LayerId, brush: BrushSettings, source: CloneSource },
+    CloneBegin { doc: DocId, layer: LayerId, brush: BrushSettings, source: CloneSource, external: Option<ExternalSource> },
     /// 塗抹 / 模糊 / 銳利化 / 加深 / 加亮的一筆:之後同樣接 `StrokeSegment` 與 `StrokeEnd`。不支援鏡射對稱。
     /// `brush.incremental` 是加深 / 加亮的繪圖模式,`brush.color` 是塗抹 `flow` 混入的顏色。
     RetouchBegin { doc: DocId, layer: LayerId, brush: BrushSettings, effect: RetouchEffect },

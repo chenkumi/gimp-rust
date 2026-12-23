@@ -213,13 +213,18 @@ pub fn paint_options() -> Vec<ToolOptionSpec> {
 }
 
 /// Clone and Heal: the paintbrush's shape options plus GIMP's source options (`gimpsourceoptions.c`).
-pub fn clone_options() -> Vec<ToolOptionSpec> {
+/// `pattern`: Clone (not Heal) has `clone-type` (`gimpcloneoptions.c`).
+pub fn clone_options(pattern: bool) -> Vec<ToolOptionSpec> {
     let mut specs = paint_options();
     specs.retain(|s| !matches!(s.param.name.as_str(), "incremental" | "stabilizer"));
     let choices = [("none", "None"), ("aligned", "Aligned"), ("registered", "Registered"), ("fixed", "Fixed")]
         .into_iter()
         .map(|(v, l)| OptionChoice { value: Value::String(v.into()), label: l.into() })
         .collect();
+    if pattern {
+        let types = [("image", "Image"), ("pattern", "Pattern")].into_iter().map(|(v, l)| OptionChoice { value: Value::String(v.into()), label: l.into() }).collect();
+        specs.push(spec("clone-type", "Source", ParamType::String, Value::String("image".into()), None, OptionWidget::Choice(types), "Source"));
+    }
     specs.push(spec("align-mode", "Alignment", ParamType::String, Value::String("none".into()), None, OptionWidget::Choice(choices), "Source"));
     specs.push(spec("sample-merged", "Sample merged", ParamType::Bool, Value::Bool(false), None, OptionWidget::Checkbox, "Source"));
     specs
