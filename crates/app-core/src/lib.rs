@@ -2953,7 +2953,7 @@ impl Session {
             Intent::ResizeLayer { width, height, offset_x, offset_y } => {
                 let Some(layer) = active else { return };
                 let (size, offset) = (Size { w: width, h: height }, Point { x: offset_x, y: offset_y });
-                self.host().edit("Resize Layer", Command::ResizeLayer { doc, layer, size, offset });
+                self.host().edit("Resize Layer", Command::ResizeLayer { doc, layer, size, offset, fill: None });
             }
             Intent::ScaleImage { width, height, interpolation } => {
                 let size = Size { w: width, h: height };
@@ -2967,7 +2967,7 @@ impl Session {
             Intent::LayersToImageSize => {
                 let Some(row) = m.layers.iter().find(|l| l.active) else { return };
                 let (w, h) = self.image_size();
-                self.host().edit("Layer to Image Size", Command::ResizeLayer { doc, layer: row.id, size: Size { w, h }, offset: row.offset });
+                self.host().edit("Layer to Image Size", Command::ResizeLayer { doc, layer: row.id, size: Size { w, h }, offset: row.offset, fill: None });
             }
             Intent::FitCanvasToLayers => {
                 // `gimp_image_resize_to_layers`: the union of every layer's bounds (hidden ones too).

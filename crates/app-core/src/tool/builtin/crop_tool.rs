@@ -2,7 +2,7 @@
 //! crop tool shows it with eight handles, darkens what will be cut off, and lets it be adjusted before cropping.
 //!
 //! Ported behaviour (GPL-3.0-or-later): `app/core/gimpimage-crop.c` (the engine's `Command::Crop`), `gimpcropoptions.c`
-//! (`delete-pixels` FALSE; `highlight` TRUE with opacity 0.5, the darkened area) and `gimpcroptool.c`
+//! (`delete-pixels` FALSE; `highlight` TRUE with `highlight-opacity` 0.5, the darkened area; `layer-only` with `fill-type`) and `gimpcroptool.c`
 //! `gimp_crop_tool_commit` (shortcut Shift+C; "Click or press Enter to crop"); `gimptoolrectangle.c` for the handles:
 //! the eight handles and the sides resize, dragging inside moves, `PIXEL_BORDER` precision (every side is a pixel
 //! border), the frame is kept inside the image, sides may cross (the frame flips).
@@ -15,10 +15,12 @@
 //! "Allow growing" (`gimp_crop_tool_get_constraint`: no constraint instead of the image), the fixed rule
 //! (`gimp_tool_rectangle_apply_fixed_rule`, applied to the frame and while dragging) and the composition guides
 //! (`gimpcanvasrectangleguides.c`) are ported. A fixed width / height is centred on the frame's centre; a side handle with
-//! a fixed aspect ratio grows the other direction on both sides. Missing: "Selected layers only", "Fill with", a
-//! changeable highlight opacity, the "Number of lines" / "Line spacing" guides and auto shrink.
+//! a fixed aspect ratio grows the other direction on both sides. "Selected layers only" resizes the
+//! selected raster layers to the frame, "Fill with" (only there, as GIMP) fills what is new; its pattern and middle gray
+//! are missing, and the frame is still limited to the image, not to the drawable. Missing: the "Number of lines" /
+//! "Line spacing" guides and auto shrink.
 
-use gimp_engine::{Command, Rect, Value};
+use gimp_engine::{Command, Point, Rect, Rgba, Size, Value};
 
 use super::options::crop_options;
 use crate::tool::{
@@ -272,7 +274,7 @@ impl CropTool {
         let Some(s) = self.frame.map(normalized) else { return Overlay::empty() };
         let (x0, y0, x1, y1) = (s[0] as f32, s[1] as f32, s[2] as f32, s[3] as f32);
         let mut shapes = vec![
-            (OverlayStyle::Guide, OverlayShape::Shade { keep: ((x0, y0), (x1, y1)) }),
+            (OverlayStyle::Guide, OverlayShape::Shade { keep: ((x0, y0), (x1, y1)), opacity: env.options.float("highlight-opacity").unwrap_or(0.5) as f32 }),
             (OverlayStyle::Rubber, OverlayShape::Rect { from: (x0, y0), to: (x1, y1) }),
         ];
         if let Some(Value::String(kind)) = env.options.get("guide") {
@@ -322,9 +324,12 @@ impl CropTool {
         if w <= 0 || h <= 0 {
             return ToolOutput::action(Action::Message("The crop frame is empty.".into()));
         }
+        let rect = Rect::new(s[0], s[1], w as u32, h as u32);
+        if env.options.bool("layer-only").unwrap_or(false) {
+            return self.commit_layers(rect, env);
+        }
         let delete_pixels = matches!(env.options.get("delete-pixels"), Some(Value::Bool(true)));
         let label = if delete_pixels { "Crop Image" } else { "Resize Image" };
-        let rect = Rect::new(s[0], s[1], w as u32, h as u32);
         // The frame closes with the crop.
         self.frame = None;
         self.drag = None;
@@ -334,6 +339,47 @@ impl CropTool {
             overlay: Some(Overlay::empty()),
             ..Default::default()
         }
+    }
+}
+
+impl CropTool {
+    /// `gimp_crop_tool_commit` with `layer-only`: the selected layers become the frame (`gimp_item_resize`).
+    fn commit_layers(&mut self, rect: Rect, env: &ToolEnv) -> ToolOutput {
+        let selected: Vec<_> = env.layers.iter().filter(|l| l.selected || l.active).collect();
+        if selected.is_empty() {
+            return ToolOutput::action(Action::Message("There are no selected layers to crop.".into()));
+        }
+        if selected.iter().all(|l| l.locked) {
+            return ToolOutput::action(Action::Message("All selected layers' pixels are locked.".into()));
+        }
+        let fill = match env.options.get("fill-type") {
+            Some(Value::String(f)) if f == "foreground" => Some(env.fg),
+            Some(Value::String(f)) if f == "background" => Some(env.bg),
+            Some(Value::String(f)) if f == "white" => Some(Rgba { r: 1.0, g: 1.0, b: 1.0, a: 1.0 }),
+            _ => None,
+        };
+        let label = if selected.len() == 1 { "Resize Layer".to_owned() } else { format!("Resize {} layers", selected.len()) };
+        let mut actions = vec![Action::BeginTransaction { label }];
+        let mut text_layers = false;
+        for l in selected.iter().filter(|l| !l.locked) {
+            // Non-raster layers are left alone.
+            if l.text.is_some() {
+                text_layers = true;
+                continue;
+            }
+            let smaller = l.size.w < rect.w || l.size.h < rect.h;
+            if Self::growing(env) && smaller && fill.is_none() && !l.has_alpha {
+                actions.push(Action::TxExecute(Command::AddAlphaChannel { doc: env.doc, layer: l.id }));
+            }
+            let size = Size { w: rect.w, h: rect.h };
+            let offset = Point { x: l.offset.x - rect.x, y: l.offset.y - rect.y };
+            actions.push(Action::TxExecute(Command::ResizeLayer { doc: env.doc, layer: l.id, size, offset, fill }));
+        }
+        actions.push(Action::CommitTransaction);
+        if text_layers {
+            actions.push(Action::Message("Non-raster layers must be rasterized (Layer > Rasterize).".into()));
+        }
+        ToolOutput { actions, ..Default::default() }
     }
 }
 

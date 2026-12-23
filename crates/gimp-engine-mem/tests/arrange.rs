@@ -165,17 +165,17 @@ fn resizing_a_layer_keeps_the_picture_and_moves_its_boundary() {
     let (doc, layer) = doc_with_block(&e);
     let before = e.flatten(doc).unwrap().data;
     // 放大:舊圖層左上角在新圖層的 (5,5),圖層位移變成 (-5,-5),文件上的像素不動。
-    e.execute(Command::ResizeLayer { doc, layer, size: Size { w: 60, h: 30 }, offset: Point { x: 5, y: 5 } }).unwrap();
+    e.execute(Command::ResizeLayer { doc, layer, size: Size { w: 60, h: 30 }, offset: Point { x: 5, y: 5 }, fill: None }).unwrap();
     let l = e.document(doc).unwrap().layers[0].clone();
     assert_eq!((l.size, l.offset), (Size { w: 60, h: 30 }, Point { x: -5, y: -5 }));
     assert_eq!(e.flatten(doc).unwrap().data, before);
     // Layers to Image Size:新圖層是影像大小,舊圖層左上角在新圖層的 (layer offset)。
-    e.execute(Command::ResizeLayer { doc, layer, size: Size { w: 40, h: 20 }, offset: l.offset }).unwrap();
+    e.execute(Command::ResizeLayer { doc, layer, size: Size { w: 40, h: 20 }, offset: l.offset, fill: None }).unwrap();
     let l = e.document(doc).unwrap().layers[0].clone();
     assert_eq!((l.size, l.offset), (Size { w: 40, h: 20 }, Point { x: 0, y: 0 }));
     assert_eq!(e.flatten(doc).unwrap().data, before);
     // 縮小會裁掉超出的像素。
-    e.execute(Command::ResizeLayer { doc, layer, size: Size { w: 20, h: 20 }, offset: Point { x: 0, y: 0 } }).unwrap();
+    e.execute(Command::ResizeLayer { doc, layer, size: Size { w: 20, h: 20 }, offset: Point { x: 0, y: 0 }, fill: None }).unwrap();
     assert_eq!(px(&e, doc, 30, 5)[3], 0, "outside the smaller layer there is nothing");
     e.undo(doc).unwrap();
     assert_eq!(e.flatten(doc).unwrap().data, before);
@@ -248,7 +248,7 @@ fn a_layer_without_alpha_fills_new_area_with_the_background_and_selects_everythi
     // 圖層右移 10 之後放大回影像左緣:左邊新增的 10 欄填背景色(不是透明),原內容跟著移動。
     e.execute(Command::SetLayer { doc, layer, patch: gimp_engine::command::LayerPatch { offset: Some(Point { x: 10, y: 0 }), ..Default::default() } }).unwrap();
     assert_eq!(px(&e, doc, 5, 5)[3], 0, "uncovered canvas is transparent");
-    e.execute(Command::ResizeLayer { doc, layer, size: Size { w: 50, h: 20 }, offset: Point { x: 10, y: 0 } }).unwrap();
+    e.execute(Command::ResizeLayer { doc, layer, size: Size { w: 50, h: 20 }, offset: Point { x: 10, y: 0 }, fill: None }).unwrap();
     assert_eq!(px(&e, doc, 5, 5), [0, 0, 255, 255], "the new area is the opaque background colour");
     assert!(is_red(px(&e, doc, 15, 5)));
     // Alpha to selection:沒有 Alpha 色版 = 整層。
@@ -319,4 +319,16 @@ fn operations_never_leave_transparency_in_a_layer_without_alpha() {
     let l = e.document(doc).unwrap().layers[0].clone();
     let inside = px(&e, doc, l.offset.x.max(0) as u32 + 1, l.offset.y.max(0) as u32 + 1);
     assert_eq!(inside[3], 255);
+}
+
+#[test]
+fn resize_layer_can_fill_what_is_new() {
+    let e = MemEngine::new();
+    let (doc, layer) = doc_with_block(&e);
+    let green = Rgba { r: 0.0, g: 1.0, b: 0.0, a: 1.0 };
+    // 40x20 的圖層右邊多出 10 像素:只有新增的部分是綠色。
+    e.execute(Command::ResizeLayer { doc, layer, size: Size { w: 50, h: 20 }, offset: Point { x: 0, y: 0 }, fill: Some(green) }).unwrap();
+    e.execute(Command::ResizeCanvas { doc, size: Size { w: 50, h: 20 }, offset: Point { x: 0, y: 0 } }).unwrap();
+    assert_eq!(px(&e, doc, 45, 10), [0, 255, 0, 255]);
+    assert_ne!(px(&e, doc, 39, 19), [0, 255, 0, 255]);
 }

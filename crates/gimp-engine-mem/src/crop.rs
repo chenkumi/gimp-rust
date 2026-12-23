@@ -110,6 +110,32 @@ pub fn resize_layer(layer: &mut Layer, keep: Rect) {
     layer.generation = crate::state::next_gen();
 }
 
+/// 把 `keep`(圖層座標)以外的像素填成 `px`。
+pub fn fill_outside(layer: &mut Layer, keep: Rect, px: &[u8]) {
+    let bpp = layer.bpp;
+    let t = STORE_TILE as i32;
+    let (w, h) = (layer.size.w as i32, layer.size.h as i32);
+    let (x0, y0) = (keep.x.max(0), keep.y.max(0));
+    let (x1, y1) = (keep.x.saturating_add(keep.w as i32).min(w), keep.y.saturating_add(keep.h as i32).min(h));
+    for c in Layer::coords_in(layer.local_rect()) {
+        let (ox, oy) = (c.tx * t, c.ty * t);
+        // 整塊都在舊範圍內的不用寫。
+        if ox >= x0 && oy >= y0 && (ox + t).min(w) <= x1 && (oy + t).min(h) <= y1 {
+            continue;
+        }
+        let tile = layer.tile_for_write(c);
+        for ly in 0..t.min(h - oy) {
+            for lx in 0..t.min(w - ox) {
+                let (x, y) = (ox + lx, oy + ly);
+                if x < x0 || y < y0 || x >= x1 || y >= y1 {
+                    let i = ((ly * t + lx) as usize) * bpp;
+                    tile[i..i + bpp].copy_from_slice(px);
+                }
+            }
+        }
+    }
+}
+
 /// 讓沒有 Alpha 色版的圖層變回不透明:Alpha 為 0 的像素填 `px`(一個不透明像素的儲存位元組,背景色),
 /// 其餘 Alpha 不到滿的把 Alpha 設成滿(顏色不動)。未配置的分塊(= 全透明)也補上。
 pub fn make_opaque(layer: &mut Layer, px: &[u8]) {

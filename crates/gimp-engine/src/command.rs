@@ -642,8 +642,9 @@ pub enum Command {
     Crop { doc: DocId, rect: Rect, delete_pixels: bool },
     /// 改變一個圖層的邊界(GIMP 的 *Layer > Layer Boundary Size* 與 *Layers to Image Size*,`gimp_item_resize` 填透明):
     /// 新圖層是 `size` 大,`offset` 是舊圖層左上角在新圖層上的位置(新圖層比較大時為正)。圖層位置跟著搬,
-    /// 所以舊像素在文件上的位置不變;超出新邊界的像素被裁掉,新增的區域透明。標籤「Resize Layer」。
-    ResizeLayer { doc: DocId, layer: LayerId, size: Size, offset: Point },
+    /// 所以舊像素在文件上的位置不變;超出新邊界的像素被裁掉,新增的區域透明(沒有 Alpha 的圖層填背景色);
+    /// `fill` 有值時新增的區域填它(裁切工具的 "Fill with")。標籤「Resize Layer」。
+    ResizeLayer { doc: DocId, layer: LayerId, size: Size, offset: Point, fill: Option<Rgba> },
     /// 縮放影像(*Image > Scale Image*,`gimp_image_scale`):圖層、遮罩、選取、通道、路徑、參考線與取樣點一起縮放;
     /// 縮到寬或高為 0 的圖層移除。有浮動選取時先錨定。標籤「Scale Image」。
     ScaleImage { doc: DocId, size: Size, interpolation: Interpolation },

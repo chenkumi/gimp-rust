@@ -567,7 +567,7 @@ struct Guides {
     lines: Vec<Vec<[f32; 2]>>,
     handles: Vec<[f32; 3]>,
     /// The rectangle that is not darkened (`[x0, y0, x1, y1]`), image coordinates.
-    shade: Option<[f32; 4]>,
+    shade: Option<[f32; 5]>,
     /// Translucent filled rectangles (`[x0, y0, x1, y1]`): the Text tool's selected characters.
     fills: Vec<[f32; 4]>,
     /// The Text tool's insertion point (`[x, y, height]`, image coordinates): a solid bar, not marching ants.
@@ -1715,7 +1715,7 @@ fn publish_rubber() {
                 app_core::tool::HandleKind::Selected => 2.0,
             }]),
             OverlayShape::Crosshair { at } => guides.handles.push([at.0, at.1, 0.0]),
-            OverlayShape::Shade { keep } => guides.shade = Some([keep.0 .0, keep.0 .1, keep.1 .0, keep.1 .1]),
+            OverlayShape::Shade { keep, opacity } => guides.shade = Some([keep.0 .0, keep.0 .1, keep.1 .0, keep.1 .1, *opacity]),
             _ => {}
         }
     }

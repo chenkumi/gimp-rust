@@ -71,10 +71,10 @@ fn fs(i: VOut) -> @location(0) vec4<f32> {
     if (i.shade > 1.5) { return vec4<f32>(0.0, 0.0, 0.0, 0.5); }
     return vec4<f32>(i.shade, i.shade, i.shade, 1.0);
 }
-// The darkened area outside a crop frame: half transparent black.
+// The darkened area outside a crop frame: black, `shade` is its opacity.
 @fragment
 fn fs_dim(i: VOut) -> @location(0) vec4<f32> {
-    return vec4<f32>(0.0, 0.0, 0.0, 0.5);
+    return vec4<f32>(0.0, 0.0, 0.0, i.shade);
 }
 "#;
 
@@ -126,7 +126,7 @@ pub struct CanvasRenderer {
     /// The transparency checkerboard: the two greys and the size in screen pixels (GIMP's default: mid-tone, medium).
     checks: Option<[f32; 7]>,
     /// The part of the image the crop frame keeps; the rest is darkened.
-    shade: Option<[f32; 4]>,
+    shade: Option<[f32; 5]>,
     /// Translucent filled rectangles in image coordinates (selected text).
     fills: Vec<[f32; 4]>,
     caret: Option<[f32; 3]>,
@@ -353,7 +353,7 @@ impl GpuRenderer for CanvasRenderer {
                 );
                 self.shade = value.as_ref().and_then(|v| v.get(2)).and_then(JsonValue::as_array).and_then(|a| {
                     let f = |i: usize| a.get(i).and_then(JsonValue::as_f64).map(|x| x as f32);
-                    Some([f(0)?, f(1)?, f(2)?, f(3)?])
+                    Some([f(0)?, f(1)?, f(2)?, f(3)?, f(4)?])
                 });
                 self.fills = value
                     .as_ref()
@@ -667,7 +667,7 @@ impl GpuRenderer for CanvasRenderer {
         lines.truncate(lines.len() / 6 * 6);
         // The darkened area comes first in the buffer: the image minus the crop frame, as up to four rectangles.
         let mut dim: Vec<AntVertex> = Vec::new();
-        if let Some([sx0, sy0, sx1, sy1]) = self.shade {
+        if let Some([sx0, sy0, sx1, sy1, opacity]) = self.shade {
             let ((ix0, iy0), (ix1, iy1)) = (to_px(0.0, 0.0), to_px(iw as f32, ih as f32));
             let (hx0, hy0) = to_px(sx0.min(sx1), sy0.min(sy1));
             let (hx1, hy1) = to_px(sx0.max(sx1), sy0.max(sy1));
@@ -676,7 +676,7 @@ impl GpuRenderer for CanvasRenderer {
             let ndc = |x: f32, y: f32| [x / vw * 2.0 - 1.0, 1.0 - y / vh * 2.0];
             let mut quad = |x0: f32, y0: f32, x1: f32, y1: f32| {
                 if x1 > x0 && y1 > y0 {
-                    let v = |x, y| AntVertex { pos: ndc(x, y), shade: 0.0 };
+                    let v = |x, y| AntVertex { pos: ndc(x, y), shade: opacity };
                     dim.extend([v(x0, y0), v(x0, y1), v(x1, y1), v(x0, y0), v(x1, y1), v(x1, y0)]);
                 }
             };

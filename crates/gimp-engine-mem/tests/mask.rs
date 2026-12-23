@@ -194,7 +194,7 @@ fn geometry_and_merges_carry_the_mask() {
     assert_eq!(visible, 4);
     assert_eq!(px(&e, d, 0, 0), CLEAR);
     // 縮放圖層的畫布(右下加 2 欄):遮罩範圍跟著延伸,新增部分是透明。
-    e.execute(Command::ResizeLayer { doc: d, layer: l, size: Size { w: 6, h: 8 }, offset: gimp_engine::Point { x: 0, y: 0 } }).unwrap();
+    e.execute(Command::ResizeLayer { doc: d, layer: l, size: Size { w: 6, h: 8 }, offset: gimp_engine::Point { x: 0, y: 0 }, fill: None }).unwrap();
     assert_eq!(e.document(d).unwrap().layers[0].size, Size { w: 6, h: 8 });
     assert_eq!((0..8).filter(|&y| px(&e, d, 0, y) == RED).count(), 4, "the old mask still lines up");
     // 與下層合併:結果沒有遮罩,外觀不變。

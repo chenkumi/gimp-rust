@@ -24,7 +24,7 @@ fn doc(e: &MemEngine, at: &[(i32, i32)]) -> (DocId, Vec<LayerId>) {
         .map(|&(x, y)| {
             let add = Command::AddLayer { doc, name: "L".into(), kind: LayerKind::Raster, at: LayerPosition::Top };
             let id = e.execute(add).unwrap().created_layers[0];
-            e.execute(Command::ResizeLayer { doc, layer: id, size: Size { w: 10, h: 10 }, offset: Point { x: 0, y: 0 } }).unwrap();
+            e.execute(Command::ResizeLayer { doc, layer: id, size: Size { w: 10, h: 10 }, offset: Point { x: 0, y: 0 }, fill: None }).unwrap();
             e.execute(Command::Fill { doc, layer: id, color: Rgba { r: 0.0, g: 0.0, b: 0.0, a: 1.0 } }).unwrap();
             let patch = LayerPatch { offset: Some(Point { x, y }), ..Default::default() };
             e.execute(Command::SetLayer { doc, layer: id, patch }).unwrap();
@@ -82,7 +82,7 @@ fn content_extents_ignore_transparent_borders() {
     let e = MemEngine::new();
     let (d, l) = doc(&e, &[(30, 20)]);
     // 放大成 30 × 10,原本的黑色在中間,兩側透明。
-    e.execute(Command::ResizeLayer { doc: d, layer: l[0], size: Size { w: 30, h: 10 }, offset: Point { x: 10, y: 0 } }).unwrap();
+    e.execute(Command::ResizeLayer { doc: d, layer: l[0], size: Size { w: 30, h: 10 }, offset: Point { x: 10, y: 0 }, fill: None }).unwrap();
     align(&e, d, &l, AlignKind::Left, AlignReference::Image, (0.0, 0.0), true);
     assert_eq!(offsets(&e, d, &l)[0].0, -10);
     align(&e, d, &l, AlignKind::Left, AlignReference::Image, (0.0, 0.0), false);

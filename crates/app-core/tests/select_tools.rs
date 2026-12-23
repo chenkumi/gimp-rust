@@ -523,3 +523,17 @@ fn iscissors_undoes_and_redoes_its_curve_and_tells_what_a_click_does() {
     // The first point alone: a segment whose two ends coincide.
     assert_eq!(vertices(&s), 2);
 }
+
+#[test]
+fn crop_selected_layers_only_resizes_the_layer_and_fills_what_is_new() {
+    let s = session();
+    use_tool(&s, select::RECT_SELECT);
+    drag(&s, (10.0, 10.0), (110.0, 60.0), Mods::default());
+    use_tool(&s, app_core::tool::builtin::crop_tool::CROP);
+    s.set_tool_option("layer-only", gimp_engine::Value::Bool(true));
+    s.tool_key(&app_core::tool::KeyEvent { key: app_core::tool::Key::Enter, mods: Mods::default(), pressed: true });
+    settle(&s);
+    let m = s.model();
+    let layer = m.layers.iter().find(|l| l.active).unwrap();
+    assert_eq!((layer.offset, layer.size), (gimp_engine::Point { x: 10, y: 10 }, gimp_engine::Size { w: 100, h: 50 }));
+}

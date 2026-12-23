@@ -691,10 +691,18 @@ pub fn crop_options() -> Vec<ToolOptionSpec> {
     .into_iter()
     .map(|(value, label)| OptionChoice { value: Value::String(value.into()), label: label.into() })
     .collect();
+    // `GimpFillType` without the pattern and middle gray.
+    let fills = [("transparent", "Transparency"), ("foreground", "Foreground color"), ("background", "Background color"), ("white", "White")]
+        .into_iter()
+        .map(|(value, label)| OptionChoice { value: Value::String(value.into()), label: label.into() })
+        .collect();
     let mut v = vec![
         spec("delete-pixels", "Delete cropped pixels", ParamType::Bool, Value::Bool(false), None, OptionWidget::Checkbox, "Crop"),
         spec("allow-growing", "Allow growing", ParamType::Bool, Value::Bool(false), None, OptionWidget::Checkbox, "Crop"),
         spec("guide", "Guides", ParamType::String, Value::String("none".into()), None, OptionWidget::Choice(guides), "Crop"),
+        spec("highlight-opacity", "Highlight opacity", ParamType::Float, Value::Float(0.5), Some((0.0, 1.0)), OptionWidget::Slider, "Crop"),
+        spec("layer-only", "Selected layers only", ParamType::Bool, Value::Bool(false), None, OptionWidget::Checkbox, "Crop"),
+        spec("fill-type", "Fill with", ParamType::String, Value::String("transparent".into()), None, OptionWidget::Choice(fills), "Crop"),
     ];
     fixed_rule_options(&mut v);
     v

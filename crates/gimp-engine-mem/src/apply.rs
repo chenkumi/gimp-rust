@@ -1145,7 +1145,7 @@ fn apply_inner(work: &mut Work, cmd: Command, env: &Env<'_>) -> Result<CommandOu
             work.structure_changed = true;
             work.mark_dirty(changed);
         }
-        Command::ResizeLayer { layer, size, offset, .. } => {
+        Command::ResizeLayer { layer, size, offset, fill: new_area, .. } => {
             if size.w < 1 || size.h < 1 || size.w > 262_144 || size.h > 262_144 {
                 return Err(EngineError::NotAllowed("the layer size is out of range".into()));
             }
@@ -1154,11 +1154,17 @@ fn apply_inner(work: &mut Work, cmd: Command, env: &Env<'_>) -> Result<CommandOu
                 return Err(EngineError::NotAllowed("layer is locked".into()));
             }
             let before = l.doc_rect();
-            let fill = (!l.has_alpha).then(|| color_px(work.state.format, work.state.light(), Rgba { a: 1.0, ..work.background }));
+            let (has_alpha, size_before) = (l.has_alpha, l.size);
+            let fill = (!has_alpha).then(|| color_px(work.state.format, work.state.light(), Rgba { a: 1.0, ..work.background }));
+            let new_area = new_area.map(|c| color_px(work.state.format, work.state.light(), c));
+            let old = Rect::new(offset.x, offset.y, size_before.w, size_before.h);
             let l = work.state.layer_mut(layer).expect("checked above");
             // 保留區(舊圖層座標):新圖層左上角對到舊圖層的 `-offset`。
             let keep = Rect::new(offset.x.saturating_neg(), offset.y.saturating_neg(), size.w, size.h);
             layermask::both(l, |lay, _| Ok(crate::crop::resize_layer(lay, keep)))?;
+            if let Some(px) = new_area {
+                crate::crop::fill_outside(l, old, &px);
+            }
             if let Some(px) = fill {
                 crate::crop::make_opaque(l, &px);
             }
