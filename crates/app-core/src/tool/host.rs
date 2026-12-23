@@ -820,7 +820,13 @@ impl ToolHost {
             }
             OptionScope::Session => return Err(format!("option {name}: session values are set through the colour API")),
             OptionScope::PerTool | OptionScope::Snapshot => {
-                self.options.entry(a.id.clone()).or_default().set(name, value.clone());
+                let id = a.id.clone();
+                let others = a.tool.option_defaults(name, &value);
+                let store = self.options.entry(id).or_default();
+                store.set(name, value.clone());
+                for (name, value) in others {
+                    store.set(&name, value);
+                }
             }
         }
         // A frozen value stays frozen until the interaction is over; the tool is told only about live changes.

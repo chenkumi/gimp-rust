@@ -28,6 +28,7 @@ pub use gimp_engine_mem::{buffer_names, delete_buffer};
 pub mod ants;
 pub mod curve_editor;
 pub mod levels_pick;
+pub mod mypaint_brushes;
 mod builtin_data;
 pub mod templates;
 pub mod recent;

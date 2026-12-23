@@ -447,6 +447,22 @@ pub struct StrokeSample {
     pub time_ms: u32,
 }
 
+/// 一支 MyPaint 筆刷裡的一個設定(`.myb` 的 `settings` 項):基準值與各輸入的折線。名稱照 libmypaint。
+#[derive(Clone, Debug, PartialEq)]
+pub struct MyPaintSetting {
+    pub name: String,
+    pub base: f32,
+    pub inputs: Vec<(String, Vec<(f32, f32)>)>,
+}
+
+/// 解析好的 MyPaint 筆刷;沒列出的設定用 libmypaint 的預設值。
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct MyPaintBrush {
+    pub settings: Vec<MyPaintSetting>,
+    /// GIMP 的 No erasing this stroke:不降低 Alpha。
+    pub no_erasing: bool,
+}
+
 #[derive(Clone, Debug, PartialEq)]
 pub struct BrushSettings {
     pub brush: String,
@@ -914,6 +930,9 @@ pub enum Command {
     /// 塗抹 / 模糊 / 銳利化 / 加深 / 加亮的一筆:之後同樣接 `StrokeSegment` 與 `StrokeEnd`。不支援鏡射對稱。
     /// `brush.incremental` 是加深 / 加亮的繪圖模式,`brush.color` 是塗抹 `flow` 混入的顏色。
     RetouchBegin { doc: DocId, layer: LayerId, brush: BrushSettings, effect: RetouchEffect },
+    /// MyPaint 畫筆的一筆:之後同樣接 `StrokeSegment` 與 `StrokeEnd`。`brush` 只用顏色;其餘在 `mypaint`。
+    /// 不能畫在遮罩或通道上。
+    MyPaintBegin { doc: DocId, layer: LayerId, brush: BrushSettings, mypaint: std::sync::Arc<MyPaintBrush> },
     /// 對齊或分散圖層(`gimpimage-arrange.c`),一個 Undo 步驟。`anchor` 是各圖層上拿來對齊的點(0..1,GIMP 預設中央;
     /// 等間距分散不使用);`contents` = 用內容範圍而不是圖層邊界。分散至少要三個圖層,否則不動。
     AlignLayers { doc: DocId, layers: Vec<LayerId>, kind: AlignKind, reference: AlignReference, anchor: (f32, f32), contents: bool },

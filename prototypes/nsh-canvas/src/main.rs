@@ -15,6 +15,7 @@ fn main() -> impl std::process::Termination {
         app_core::resources::set_user_palette_dir(dir.join("palettes"));
         app_core::recent::set_recent_file(dir.join("recent"));
         app_core::templates::set_templates_file(dir.join("templates"));
+        app_core::mypaint_brushes::set_user_dir(dir.join("mypaint-brushes"));
     }
     // Build the engine session up front so the window does not wait for it.
     nsh_canvas::session();

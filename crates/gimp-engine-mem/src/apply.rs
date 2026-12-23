@@ -45,6 +45,8 @@ struct Stroke {
     clone: Option<Arc<crate::clone::Sampler>>,
     /// 塗抹 / 模糊 / 加深之類的效果;`None` = 一般筆刷。
     retouch: Option<crate::retouch::Retouch>,
+    /// MyPaint 畫筆;有它時不蓋筆刷印章。
+    mypaint: Option<Box<crate::mypaint::MyStroke>>,
     /// 墨水筆;有它時不蓋筆刷印章。
     ink: Option<crate::ink::Ink>,
     /// 噴槍的流量(每個印章覆蓋率的倍數);一般筆刷是 1。
@@ -370,6 +372,7 @@ pub fn label_of(cmd: &Command) -> String {
         Command::AirbrushBegin { .. } => "Airbrush",
         Command::AntiEraseBegin { .. } => "Anti Erase",
         Command::InkBegin { .. } => "Ink",
+        Command::MyPaintBegin { .. } => "MyPaint Brush",
         Command::Call(c) => return c.name.clone(),
         Command::Select { shape, .. } => shape_label(shape),
         _ => "Edit",
@@ -472,6 +475,7 @@ fn supports_16_bit(cmd: &Command) -> bool {
         | Command::AirbrushBegin { .. }
         | Command::AntiEraseBegin { .. }
         | Command::InkBegin { .. }
+        | Command::MyPaintBegin { .. }
         | Command::StrokeStamp { .. }
         | Command::StrokeBegin { .. }
         | Command::StrokeSegment { .. }
@@ -538,6 +542,7 @@ fn supports_float(cmd: &Command) -> bool {
             | Command::AirbrushBegin { .. }
             | Command::AntiEraseBegin { .. }
             | Command::InkBegin { .. }
+            | Command::MyPaintBegin { .. }
             | Command::StrokeStamp { .. }
             | Command::StrokeBegin { .. }
             | Command::StrokeSegment { .. }
@@ -1731,13 +1736,27 @@ fn apply_inner(work: &mut Work, cmd: Command, env: &Env<'_>) -> Result<CommandOu
                 BrushSource::Pipe(p) => Some((p.clone(), p.new_state(), None)),
                 _ => None,
             };
-            work.stroke = Some(Stroke { layer, channel, stand_in, brush, source, interp: None, motion: None, tiles: HashMap::new(), stamps: Default::default(), pipe, clone: None, retouch: None, ink: None, flow: 1.0, anti: false, last_sample: None });
+            work.stroke = Some(Stroke { layer, channel, stand_in, brush, source, interp: None, motion: None, tiles: HashMap::new(), stamps: Default::default(), pipe, clone: None, retouch: None, mypaint: None, ink: None, flow: 1.0, anti: false, last_sample: None });
         }
         Command::AirbrushBegin { layer, mut brush, flow, .. } => {
             brush.incremental = false;
             apply_inner(work, Command::StrokeBegin { doc: env.doc, layer, brush }, env)?;
             if let Some(s) = work.stroke.as_mut() {
                 s.flow = flow.clamp(0.0, 1.0);
+            }
+        }
+        Command::MyPaintBegin { layer, mut brush, mypaint, .. } => {
+            let l = work.layer(layer, env.doc)?;
+            if work.state.active_channel.is_some() || l.mask.as_ref().is_some_and(|m| m.edit) {
+                return Err(EngineError::NotAllowed("cannot paint a MyPaint brush onto a mask or a channel".into()));
+            }
+            let has_alpha = l.has_alpha;
+            let stroke = crate::mypaint::MyStroke::new(&mypaint, &brush, has_alpha);
+            brush.erase = false;
+            brush.brush = "round".into();
+            apply_inner(work, Command::StrokeBegin { doc: env.doc, layer, brush }, env)?;
+            if let Some(s) = work.stroke.as_mut() {
+                s.mypaint = Some(Box::new(stroke));
             }
         }
         Command::InkBegin { layer, mut brush, ink, .. } => {
@@ -2404,6 +2423,10 @@ fn stroke_segment(work: &mut Work, samples: &[StrokeSample], doc: DocId, again: 
         for s in samples {
             let (x, y) = (s.pos.0 - off.x as f32, s.pos.1 - off.y as f32);
             let pressure = s.pressure.clamp(0.0, 1.0);
+            if let Some(my) = stroke.mypaint.as_mut() {
+                dirty = union(dirty, my.motion(layer, (x, y), s, sel.as_deref()));
+                continue;
+            }
             if let Some(ink) = stroke.ink.as_mut() {
                 dirty = union(dirty, ink.motion(layer, &mut stroke.tiles, (x, y), s, &stroke.brush, sel.as_deref(), light));
                 continue;

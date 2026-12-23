@@ -217,6 +217,11 @@ pub trait Tool: Send {
         ToolOutput::none()
     }
 
+    /// Other options that change with this one (choosing a brush loads the brush's own values).
+    fn option_defaults(&self, _name: &str, _value: &gimp_engine::Value) -> Vec<(String, gimp_engine::Value)> {
+        Vec::new()
+    }
+
     fn option_changed(&mut self, _name: &str, _value: &gimp_engine::Value, _env: &ToolEnv) -> ToolOutput {
         ToolOutput::none()
     }

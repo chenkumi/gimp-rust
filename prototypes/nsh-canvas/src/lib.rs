@@ -21,7 +21,7 @@ use std::time::{Duration, Instant};
 use app_core::tool::ViewTurn;
 use app_core::tool::action::clamp_pan;
 use app_core::tool::builtin::magnify::MAGNIFY;
-use app_core::tool::builtin::{align_tool, bucket_fill, cage_tool, clone_tool, color_picker, crop_tool, flip_tool, foreground_tool, free_select, iscissors, gradient, magnify, measure_tool, move_tool, npd_tool, paint, path_tool, quad_tool, shape_tool, retouch_tool, seamless_tool, select, text_tool, transform_tool, warp_tool};
+use app_core::tool::builtin::{align_tool, bucket_fill, cage_tool, clone_tool, color_picker, crop_tool, flip_tool, foreground_tool, free_select, iscissors, gradient, magnify, measure_tool, move_tool, mypaint_tool, npd_tool, paint, path_tool, quad_tool, shape_tool, retouch_tool, seamless_tool, select, text_tool, transform_tool, warp_tool};
 use app_core::tool::{ToolId, ViewAction};
 use app_core::{Intent, LayerRow, Model, Scenario, Session, StabilizerKind, Tab, Viewport, Workspace, image_size_from_env};
 use icons::icon;
@@ -844,7 +844,7 @@ fn no_document() -> bool {
 /// The tools that paint with the colours: their panel has a Color tab next to Settings.
 fn uses_color() -> bool {
     !global::<Hand>().get().0
-        && model().tool_id.as_ref().is_some_and(|t| matches!(t.0.as_str(), paint::PAINTBRUSH | paint::PENCIL | paint::AIRBRUSH | paint::INK | shape_tool::SHAPE | bucket_fill::BUCKET_FILL | gradient::GRADIENT | text_tool::TEXT | color_picker::COLOR_PICKER))
+        && model().tool_id.as_ref().is_some_and(|t| matches!(t.0.as_str(), paint::PAINTBRUSH | paint::PENCIL | paint::AIRBRUSH | paint::INK | mypaint_tool::MYPAINT | shape_tool::SHAPE | bucket_fill::BUCKET_FILL | gradient::GRADIENT | text_tool::TEXT | color_picker::COLOR_PICKER))
 }
 
 /// The tool each toolbox group last showed (index into its tools).
@@ -862,7 +862,7 @@ const GROUPS: [&[&str]; 20] = [
     &[flip_tool::FLIP],
     &[warp_tool::WARP, npd_tool::NPOINT_DEFORM, cage_tool::CAGE],
     &[crop_tool::CROP],
-    &[paint::PAINTBRUSH, paint::AIRBRUSH, paint::INK],
+    &[paint::PAINTBRUSH, paint::AIRBRUSH, paint::INK, mypaint_tool::MYPAINT],
     &[paint::PENCIL],
     &[paint::ERASER],
     &[clone_tool::CLONE, clone_tool::HEAL, clone_tool::PERSPECTIVE_CLONE, seamless_tool::SEAMLESS_CLONE],
@@ -895,6 +895,7 @@ fn tool_icon(id: &str) -> &'static str {
         crop_tool::CROP => "crop",
         paint::PAINTBRUSH => "brush",
         paint::PENCIL => "pencil",
+        mypaint_tool::MYPAINT => "mypaint",
         paint::AIRBRUSH => "airbrush",
         paint::INK => "ink",
         paint::ERASER => "eraser",
