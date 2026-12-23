@@ -98,3 +98,33 @@
 | 8 | 畫面檢查 | 啟動程式檢查第三、四輪的功能,修掉發現的問題;使用者不在用電腦時才操作 | 畫面 |未做:檢查時使用者正在使用電腦,不搶焦點 |
 
 規則同第三輪:只跑改到部分的測試與 NSH 建置;每項各自 commit;不自動 push;只關閉自己啟動的程式。
+
+# 第五輪
+
+項目為第四輪與效能檢查後剩下的全部缺口。流程同前:先讀 GIMP / GEGL 原始碼 → 實作 → 只跑改到部分的測試 → NSH dev 建置 → 更新 `tool-roadmap.md` / `menu-inventory.md` → 單獨 commit。不自動 push。
+
+## 順序
+
+先做日常操作常碰到的缺口,再補濾鏡,最後是大型工具與格式。大型工具依共用的演算法相鄰排列:透視仿製 → 無縫仿製(沿用修復的解算)、前景選取 → 繪畫選取、N 點變形 → 籠形變形。Indexed 與高位元精度會動到儲存與合成,放最後,避免中途影響其他項目。
+
+| 序 | 項目 | 內容 | 驗證 | 狀態 |
+|---|---|---|---|---|
+| 1 | 小型選單缺口 | Paste Into Selection、Revert Zoom、Fill Window、Resize Layers to Selection | 引擎與 app-core 測試 | |
+| 2 | 檢視功能 | Show Layer / Canvas Boundary、Padding Color、Fullscreen、視圖旋轉與翻轉 | 座標換算單元測試、無視窗測試 | |
+| 3 | 檔案與編輯功能 | 具名緩衝區、Fill Selection Outline、Create Template、Show in File Manager | app-core 與無視窗測試 | |
+| 4 | 圖層與影像能力 | 任意角度旋轉、Rasterize、多圖層遮罩操作 | 引擎測試 | |
+| 5 | 濾鏡:模糊、扭曲、光影 | Lens / Selective Gaussian / Variable Blur、Lens Distortion、Kaleidoscope、Mosaic、Wind、Bloom、Lens Flare、Supernova | 引擎像素測試、`examples/perf.rs` 量耗時 | |
+| 6 | 濾鏡:藝術、雜訊、對應 | Oilify、Cartoon、Cubism、Perlin / Plasma / Solid Noise、Bump Map、Displace | 同上 | |
+| 7 | 透視仿製 | `gimpperspectiveclonetool.c` | 引擎與 app-core 測試 | |
+| 8 | 無縫仿製 | `gimpseamlessclonetool.c` | 同上 | |
+| 9 | 前景選取、繪畫選取 | `gimpforegroundselecttool.c`、`gimppaintselecttool.c` | 同上 | |
+| 10 | N 點變形、籠形變形 | `gimpnpointdeformationtool.c`、`gimpcagetool.c` | 同上 | |
+| 11 | MyPaint 畫筆 | `gimpmybrushtool.c`;動工時先決定移植或綁定 libmypaint | 同上 | |
+| 12 | Indexed 模式、32 位元整數與 64 位元浮點 | 儲存、合成、轉換、XCF | 引擎測試、XCF 往返 | |
+
+## 驗證
+
+- 每項:受影響 crate 的測試 + NSH dev 建置。不跑整個專案的測試。release 建置(開 LTO 後約 24 分鐘)只在請使用者試用時做。
+- 新濾鏡用分塊平行執行,並加入效能量測。
+- 畫面檢查:每完成一段(1–4、5–6、7–8、9–12)列出檢查項目請使用者試用;使用者不在用電腦時才自行操作。只關閉自己啟動的程式。
+- 拖曳手感、手寫筆:留給使用者。
