@@ -9,6 +9,7 @@ mod align;
 mod clone;
 mod seamless;
 mod matting;
+mod meshwarp;
 mod retouch;
 mod colormgmt;
 mod brush;
@@ -1465,6 +1466,15 @@ impl MemTx {
             let result = clipboard::paste(work, self.slot.id, &clip, floating, in_place, into);
             self.publish_preview();
             return result.map(|id| CommandOutcome { created_layers: vec![id], ..Default::default() });
+        }
+        if let Command::MeshWarp { layer, quads, .. } = &cmd {
+            let selection = work.state.selection.clone();
+            let target = work.state.layer_mut(*layer).ok_or(EngineError::LayerNotFound(self.slot.id, *layer))?;
+            let rect = meshwarp::apply(target, quads, selection.as_deref());
+            work.edited = true;
+            work.mark_dirty(rect);
+            self.publish_preview();
+            return Ok(CommandOutcome::default());
         }
         if let Command::SeamlessClone { layer, center, .. } = &cmd {
             let clip = clipboard::CLIPBOARD.lock().unwrap().clone().ok_or_else(|| EngineError::NotAllowed("the clipboard is empty".into()))?;

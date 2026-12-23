@@ -360,6 +360,13 @@ pub enum BorderStyle {
     Feathered,
 }
 
+/// 網格變形的一格(圖層座標;左上、右上、右下、左下):`from` 的貼圖畫到 `to`。
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct MeshQuad {
+    pub from: [(f32, f32); 4],
+    pub to: [(f32, f32); 4],
+}
+
 /// 前景選取三分圖上的一筆(文件座標):圓頭、寬 `width` 像素。
 #[derive(Clone, Debug, PartialEq)]
 pub struct TrimapStroke {
@@ -802,6 +809,8 @@ pub enum Command {
     /// Seamless Clone(`gimpseamlessclonetool.c` + GEGL `seamless-clone`):剪貼簿置中在 `center`(文件座標),
     /// 色調沿輪廓對齊底圖後貼進 `layer`;限圖層範圍與選取。
     SeamlessClone { doc: DocId, layer: LayerId, center: Point },
+    /// N 點變形(`gimpnpointdeformationtool.c`):清空圖層後依 `quads` 貼回,限選取。
+    MeshWarp { doc: DocId, layer: LayerId, quads: std::sync::Arc<Vec<MeshQuad>> },
     /// Edit > Paste as New Image:剪貼簿變成新文件(`created_docs`)。
     PasteAsNewImage,
     /// Select > Copy and Float:同 `FloatSelection`,但原圖層不剪掉(`gimp_selection_float` 的 `cut_image` = FALSE)。

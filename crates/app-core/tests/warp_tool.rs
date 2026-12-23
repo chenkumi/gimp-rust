@@ -139,3 +139,32 @@ fn create_animation_needs_a_stroke_and_opens_a_document_with_one_layer_per_frame
     assert_eq!(anim.engine().document(doc).unwrap().layers.len(), 4);
     assert!(s.take_animation().is_none(), "taken once");
 }
+
+#[test]
+fn n_point_deformation_moves_the_layer_with_its_control_points() {
+    use app_core::tool::builtin::npd_tool::NPOINT_DEFORM;
+    // A red bar on the only layer of a white image.
+    let white = gimp_engine::Rgba { r: 1.0, g: 1.0, b: 1.0, a: 1.0 };
+    let s = Session::new_blank((200, 200), gimp_engine::Resolution::default(), gimp_engine::Unit::Pixel, Some(white), gimp_engine::PixelFormat::RGBA8, gimp_engine::ColorSpace::SRGB, None);
+    let doc = s.engine().documents()[0];
+    let layer = s.engine().document(doc).unwrap().layers[0].id;
+    use gimp_engine::command::{SelectionOp, SelectionShape};
+    use gimp_engine::Command;
+    s.engine().execute(Command::Select { doc, op: SelectionOp::Replace, shape: SelectionShape::Rect(gimp_engine::Rect::new(90, 0, 20, 200)) }).unwrap();
+    s.engine().execute(Command::Fill { doc, layer, color: gimp_engine::Rgba { r: 1.0, g: 0.0, b: 0.0, a: 1.0 } }).unwrap();
+    s.engine().execute(Command::Select { doc, op: SelectionOp::Replace, shape: SelectionShape::None }).unwrap();
+    settle(&s);
+    s.set_tool(&ToolId::new(NPOINT_DEFORM));
+    let before = flat(&s);
+    // Pin the top and drag the bottom sideways.
+    drag(&s, (100.0, 0.0), (100.0, 0.0));
+    drag(&s, (100.0, 200.0), (100.0, 200.0));
+    drag(&s, (100.0, 200.0), (140.0, 200.0));
+    settle(&s);
+    enter(&s);
+    assert_eq!(s.model().undo_label.as_deref(), Some("N-Point Deformation"));
+    let after = flat(&s);
+    let red = |p: &[u8], x: usize, y: usize| p[(y * 200 + x) * 4] > 200 && p[(y * 200 + x) * 4 + 1] < 80;
+    assert!(red(&before, 100, 196) && !red(&after, 100, 196) && red(&after, 140, 196), "the bottom moved");
+    assert!(red(&after, 100, 2), "the pinned top stayed");
+}

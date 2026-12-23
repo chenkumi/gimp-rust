@@ -300,6 +300,7 @@ pub fn label_of(cmd: &Command) -> String {
         Command::Crop { .. } => "Resize Image",
         Command::Fill { .. } => "Fill",
         Command::SeamlessClone { .. } => "Seamless Clone",
+        Command::MeshWarp { .. } => "N-Point Deformation",
         Command::StrokeSelection { .. } => "Stroke Selection",
         Command::SaveSelectionToChannel { .. } => "Selection to Channel",
         Command::DeleteChannel { .. } => "Delete Channel",
@@ -401,6 +402,7 @@ fn supports_16_bit(cmd: &Command) -> bool {
         | Command::SetQuickMaskInverted { .. }
         | Command::Fill { .. }
         | Command::SeamlessClone { .. }
+        | Command::MeshWarp { .. }
         | Command::StrokeSelection { .. }
         | Command::FillSelectionOutline { .. }
         | Command::EditPath { .. }

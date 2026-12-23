@@ -40,6 +40,7 @@ fn body(name: &str) -> &'static str {
         "perspective-clone" => r#"<path d="M7 4h10l4 16H3zM9 13h6M12 10v6"/>"#,
         "seamless-clone" => r#"<path d="M4 8h9v9H4zM11 5h9v9h-4"/>"#,
         "select-foreground" => r#"<path d="M4 4h4M12 4h4M20 4v4M20 12v4M4 4v4M4 12v4M4 20h4M12 20h4M12 8a3 3 0 100 6 3 3 0 000-6zM7 18c1-3 9-3 10 0"/>"#,
+        "n-point" => r#"<path d="M4 4h16v16H4zM4 12c5-3 11 3 16 0M12 4c-3 5 3 11 0 16M12 12h.01"/>"#,
         "heal" => r#"<path d="M14 4l6 6-10 10-6-6zM10 8l6 6M11 12h.01M13 10h.01M13 14h.01M15 12h.01"/>"#,
         "picker" => r#"<path d="M15 4l5 5-3 1-1-1-8 8v2H5v-2l8-8-1-1zM13 8l3 3"/>"#,
         "hand" => r#"<path d="M6 13V6a1.5 1.5 0 013 0v5-8a1.5 1.5 0 013 0v8-7a1.5 1.5 0 013 0v7-5a1.5 1.5 0 013 0v8q0 7-6 7h-2q-3 0-5-4l-3-5q0-3 4 1z"/>"#,

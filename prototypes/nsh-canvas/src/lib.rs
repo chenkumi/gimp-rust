@@ -21,7 +21,7 @@ use std::time::{Duration, Instant};
 use app_core::tool::ViewTurn;
 use app_core::tool::action::clamp_pan;
 use app_core::tool::builtin::magnify::MAGNIFY;
-use app_core::tool::builtin::{align_tool, bucket_fill, clone_tool, color_picker, crop_tool, flip_tool, foreground_tool, free_select, iscissors, gradient, magnify, measure_tool, move_tool, paint, path_tool, quad_tool, shape_tool, retouch_tool, seamless_tool, select, text_tool, transform_tool, warp_tool};
+use app_core::tool::builtin::{align_tool, bucket_fill, clone_tool, color_picker, crop_tool, flip_tool, foreground_tool, free_select, iscissors, gradient, magnify, measure_tool, move_tool, npd_tool, paint, path_tool, quad_tool, shape_tool, retouch_tool, seamless_tool, select, text_tool, transform_tool, warp_tool};
 use app_core::tool::{ToolId, ViewAction};
 use app_core::{Intent, LayerRow, Model, Scenario, Session, StabilizerKind, Tab, Viewport, Workspace, image_size_from_env};
 use icons::icon;
@@ -860,7 +860,7 @@ const GROUPS: [&[&str]; 20] = [
     &[transform_tool::ROTATE],
     &[transform_tool::SCALE],
     &[flip_tool::FLIP],
-    &[warp_tool::WARP],
+    &[warp_tool::WARP, npd_tool::NPOINT_DEFORM],
     &[crop_tool::CROP],
     &[paint::PAINTBRUSH, paint::AIRBRUSH, paint::INK],
     &[paint::PENCIL],
@@ -890,6 +890,7 @@ fn tool_icon(id: &str) -> &'static str {
         transform_tool::SCALE => "scale",
         flip_tool::FLIP => "flip",
         warp_tool::WARP => "warp",
+        npd_tool::NPOINT_DEFORM => "n-point",
         crop_tool::CROP => "crop",
         paint::PAINTBRUSH => "brush",
         paint::PENCIL => "pencil",
