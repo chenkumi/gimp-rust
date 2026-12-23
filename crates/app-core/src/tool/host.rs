@@ -112,6 +112,7 @@ pub struct ToolHost {
     /// A guide drag is going (from the Move tool or from a ruler).
     guide_drag: Option<super::guides::GuideDrag>,
     overlay: Overlay,
+    status: Option<&'static str>,
     overlay_gen: u64,
     region: Option<RegionRequest>,
     cursor: CursorHint,
@@ -149,6 +150,7 @@ impl ToolHost {
             snap: Default::default(),
             guide_drag: None,
             overlay: Overlay::empty(),
+            status: None,
             overlay_gen: 0,
             region: None,
             cursor: CursorHint::Default,
@@ -192,12 +194,18 @@ impl ToolHost {
         self.end_interaction();
         self.active = None;
         self.overlay = Overlay::empty();
+        self.status = None;
         self.region = None;
         self.overlay_gen += 1;
     }
 
     pub fn overlay(&self) -> &Overlay {
         &self.overlay
+    }
+
+    /// The active tool's status-bar hint.
+    pub fn status(&self) -> Option<&'static str> {
+        self.status
     }
 
     /// The region the active tool wants outlined.
@@ -370,6 +378,9 @@ impl ToolHost {
     }
 
     fn apply(&mut self, out: ToolOutput) {
+        if let Some(s) = out.status {
+            self.status = s;
+        }
         if let Some(o) = out.overlay {
             self.overlay = o;
             self.overlay_gen += 1;
@@ -1371,6 +1382,7 @@ mod tests {
                     return ToolOutput::none();
                 }
                 ToolOutput {
+                    status: None,
                     region: None,
                     actions: vec![
                         Action::SetForeground(Rgba { r: 1.0, g: 0.0, b: 0.0, a: 1.0 }),

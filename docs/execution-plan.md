@@ -68,7 +68,7 @@
 | 2 | 濾鏡堆疊:改參數、排序、Curves | `gimpdrawablefiltermanager` 類的操作 | 引擎與 app-core 測試 | 完成(清單按鈕未點過) |
 | 3 | XCF 對照真的 GIMP | 本機 GIMP 3 批次模式讀我們存的檔 | GIMP 讀回的圖層、濾鏡、參考線與存出的一致 | 完成(部分濾鏡兩邊演算法有差,見 roadmap) |
 | 4 | 工具 hover | 前端送移動事件;自由選取待定線段 | app-core 測試 | 完成(畫面未點過) |
-| 5 | 智慧剪刀:工具內復原 / 重做、狀態列提示 | `gimpiscissorstool.c` | app-core 測試 | |
+| 5 | 智慧剪刀:工具內復原 / 重做、狀態列提示 | `gimpiscissorstool.c` | app-core 測試 | 完成 |
 | 6 | 裁切收尾 | Selected layers only、Fill with、highlight 不透明度 | 引擎與 app-core 測試 | |
 | 7 | 漸層 | Shapeburst、抖色與超取樣、畫面上編輯色標 | 引擎與 app-core 測試 | |
 | 8 | 選單功能盤點 | `menus/*.ui` 對照現有功能,寫成文件 | 文件 | |

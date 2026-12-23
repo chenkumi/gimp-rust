@@ -155,6 +155,8 @@ pub struct ToolOutput {
     pub region: Option<Option<RegionRequest>>,
     /// Key / modifier events: `true` = handled, do not route further.
     pub consumed: bool,
+    /// The status-bar hint (GIMP's `gimp_tool_replace_status`): `Some` replaces it (`Some(None)` removes it).
+    pub status: Option<Option<&'static str>>,
 }
 
 impl ToolOutput {

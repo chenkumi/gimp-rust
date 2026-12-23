@@ -12,8 +12,7 @@
 //!   outweighs real edges when snapping. Not checked against a running GIMP.
 //! - GIMP computes the map per buffer tile, clamping at the tile edges and zeroing each tile's border; here only the
 //!   image border is zero.
-//! - No tool-internal Undo / Redo of the curve's edits (Backspace and Esc work), no status-bar hints and no hover
-//!   cursor (hover is not delivered to tools yet).
+//! - No hover cursor shapes (GIMP's `cursor_update` modifiers); the status hints are those of `oper_update`.
 //! - The selection operation comes from the modifiers at the first press (there is no operation option yet).
 
 use std::collections::HashMap;
@@ -341,6 +340,9 @@ pub struct IscissorsTool {
     op: Option<SelectionOp>,
     /// The selection was sent; the curve stays on screen until its result arrives.
     pending: bool,
+    /// The curve before each edit (`undo_stack`), and the undone ones (`redo_stack`). An empty curve = not started.
+    undo: Vec<Curve>,
+    redo: Vec<Curve>,
 }
 
 impl IscissorsTool {
@@ -350,7 +352,7 @@ impl IscissorsTool {
 
     fn cleared(&mut self) -> ToolOutput {
         *self = Self::default();
-        ToolOutput { overlay: Some(Overlay::empty()), ..Default::default() }
+        ToolOutput { overlay: Some(Overlay::empty()), status: Some(None), ..Default::default() }
     }
 
     fn shown(&self, interactive: bool) -> ToolOutput {
@@ -402,6 +404,36 @@ impl IscissorsTool {
             last.b = first;
         }
         self.curve.closed = true;
+    }
+
+    /// `gimp_iscissors_tool_push_undo` + `free_redo`: `before` is the curve as it was ahead of an edit.
+    fn edited(&mut self, before: Curve) {
+        self.undo.push(before);
+        self.redo.clear();
+    }
+
+    /// Puts an undone or redone curve back on screen.
+    fn restore(&mut self, curve: Curve) -> ToolOutput {
+        self.curve = curve;
+        self.started = !self.curve.segments.is_empty();
+        if self.started { self.shown(true) } else { ToolOutput { overlay: Some(Overlay::empty()), status: Some(None), ..Default::default() } }
+    }
+
+    /// `oper_update`: what a click would do at this point.
+    fn hint(&self, e: &PointerEvent) -> &'static str {
+        const ADD: &str = "Click or Click-Drag to add a point (try Shift: disable auto-snap)";
+        if !self.started {
+            return ADD;
+        }
+        match self.vertex(e.pos, e.image_per_screen) {
+            (Some(_), Some(_)) if e.mods.ctrl => "Click to remove this point",
+            (Some(_), Some(_)) => "Click-Drag to move this point (try Shift: disable auto-snap, Ctrl: remove this point)",
+            (Some(0), None) if !self.curve.closed => "Click to close the curve",
+            _ if self.segment_under(e.pos, e.image_per_screen).is_some() => "Click to add a point on this segment",
+            _ if !self.curve.closed => ADD,
+            _ if inside(&self.curve.outline(), e.pos) => "Click or press Enter to convert to a selection",
+            _ => "Press Enter to convert to a selection",
+        }
     }
 
     /// Joins the last point to the first one with a new segment (Enter and `commit`); needs two segments.
@@ -469,6 +501,7 @@ impl IscissorsTool {
     fn down(&mut self, e: &PointerEvent, env: &ToolEnv, interactive: bool) -> ToolOutput {
         let rounded = (e.pos.0.round() as i32, e.pos.1.round() as i32);
         if !self.started {
+            self.redo.clear();
             if self.map.is_none() {
                 let handle = env.active_layer.and_then(|l| env.query.source_handle(l));
                 let Some((image, _)) = handle.and_then(|h| (h.read)(true)) else { return ToolOutput::none() };
@@ -556,6 +589,12 @@ impl IscissorsTool {
 
     fn up(&mut self, e: &PointerEvent, interactive: bool) -> ToolOutput {
         let Some(press) = self.press.take() else { return ToolOutput::none() };
+        let before = match &press {
+            Press::Place { before } | Press::Adjust { before, .. } => before.clone(),
+        };
+        let cancelled = e.release == Some(ReleaseKind::Cancel);
+        // A click that added nothing is not an edit.
+        let mut reverted = false;
         if e.release == Some(ReleaseKind::Cancel) {
             match press {
                 Press::Place { before } | Press::Adjust { before, .. } => self.curve = before,
@@ -577,6 +616,7 @@ impl IscissorsTool {
                         }
                     } else {
                         self.curve = before;
+                        reverted = true;
                     }
                 }
                 Press::Place { .. } => self.started = true,
@@ -600,11 +640,15 @@ impl IscissorsTool {
         if !self.started {
             return self.cleared();
         }
+        if !cancelled && !reverted {
+            self.edited(before);
+        }
         self.shown(true)
     }
 
     /// Backspace on an open curve.
     fn remove_last(&mut self) -> ToolOutput {
+        let before = self.curve.clone();
         if self.curve.segments.len() > 1 {
             self.curve.segments.pop();
         } else {
@@ -616,6 +660,7 @@ impl IscissorsTool {
                 _ => return self.cleared(),
             }
         }
+        self.edited(before);
         self.shown(true)
     }
 }
@@ -647,8 +692,26 @@ impl Tool for IscissorsTool {
             PointerPhase::Move => self.moved(e, env, interactive),
             PointerPhase::Up => self.up(e, interactive),
             PointerPhase::Cancel => self.cleared(),
-            PointerPhase::Hover => ToolOutput::none(),
+            PointerPhase::Hover => ToolOutput { status: Some(Some(self.hint(e))), ..Default::default() },
         }
+    }
+
+    fn undo(&mut self, _: &ToolEnv) -> Option<ToolOutput> {
+        if self.pending || self.press.is_some() {
+            return None;
+        }
+        let curve = self.undo.pop()?;
+        self.redo.push(self.curve.clone());
+        Some(self.restore(curve))
+    }
+
+    fn redo(&mut self, _: &ToolEnv) -> Option<ToolOutput> {
+        if self.pending || self.press.is_some() {
+            return None;
+        }
+        let curve = self.redo.pop()?;
+        self.undo.push(self.curve.clone());
+        Some(self.restore(curve))
     }
 
     fn event(&mut self, e: &ToolEvent, _: &ToolEnv) -> ToolOutput {
@@ -666,7 +729,12 @@ impl Tool for IscissorsTool {
         let out = match e.key {
             Key::Enter if self.curve.closed => self.commit(env),
             // The first Enter closes the curve, the next one selects.
-            Key::Enter if self.close_with_segment() => self.shown(true),
+            Key::Enter if !self.curve.closed && self.curve.segments.len() >= 2 => {
+                let before = self.curve.clone();
+                self.close_with_segment();
+                self.edited(before);
+                self.shown(true)
+            }
             Key::Escape => self.cleared(),
             Key::Backspace if !self.curve.closed => self.remove_last(),
             _ => return ToolOutput::none(),

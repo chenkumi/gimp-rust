@@ -24,7 +24,8 @@
 //!   `gimp_free_select_tool_commit`). A change of the selection by something else drops the pending shape.
 //! - Hovering draws the pending segment from the last vertex to the pointer (`gimp_tool_polygon_hover`): it jumps to
 //!   the first point where a click would close the shape, is not drawn over a grabbable vertex, and Ctrl holds its
-//!   15 degree steps. No "Click to close shape" status text.
+//!   15 degree steps. The status hints are those of
+//!   `gimp_tool_polygon_status_update`.
 //! - Vertex moves use the similarity fit as read from the function name; the exact `fit_segment` was not compared.
 
 use gimp_engine::command::{SelectionOp, SelectionShape};
@@ -145,7 +146,7 @@ impl FreeSelectTool {
 
     fn cleared(&mut self) -> ToolOutput {
         self.reset();
-        ToolOutput { overlay: Some(Overlay::empty()), ..Default::default() }
+        ToolOutput { overlay: Some(Overlay::empty()), status: Some(None), ..Default::default() }
     }
 
     fn shown(&self) -> ToolOutput {
@@ -161,18 +162,28 @@ impl FreeSelectTool {
 
     /// The pending segment (`gimp_tool_polygon_hover`).
     fn hover(&self, e: &PointerEvent) -> ToolOutput {
-        let Some(&last) = self.segs.last() else { return ToolOutput::none() };
-        if self.closed || self.press.is_some() {
+        if self.press.is_some() {
             return ToolOutput::none();
+        }
+        let status = |s| ToolOutput { status: Some(Some(s)), ..Default::default() };
+        let grabbed = !e.mods.shift && self.grab_at(e.pos, e.image_per_screen).is_some();
+        let Some(&last) = self.segs.last() else { return status("Click-Drag adds a free segment, Click adds a polygonal segment") };
+        if self.closed {
+            return status(if grabbed { "Click-Drag to move segment vertex" } else { "Return commits, Escape cancels, Backspace re-opens shape" });
         }
         let closes = self.points.len() >= 3 && dist(e.pos, self.points[0]) < GRAB * e.image_per_screen;
         let to = match () {
             _ if closes => Some(self.points[0]),
-            _ if !e.mods.shift && self.grab_at(e.pos, e.image_per_screen).is_some() => None,
+            _ if grabbed => None,
             _ if e.mods.ctrl => Some(constrained(self.points[last], e.pos)),
             _ => Some(e.pos),
         };
         let mut out = self.shown();
+        out.status = Some(Some(match () {
+            _ if closes => "Click to close shape",
+            _ if grabbed => "Click-Drag to move segment vertex",
+            _ => "Return commits, Escape cancels, Backspace removes last segment",
+        }));
         if let (Some(to), Some(overlay)) = (to, &mut out.overlay) {
             let from = *self.points.last().unwrap_or(&self.points[last]);
             overlay.shapes.push((OverlayStyle::Rubber, OverlayShape::Polyline { points: vec![from, to], closed: false }));

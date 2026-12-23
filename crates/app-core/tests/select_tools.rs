@@ -482,7 +482,8 @@ fn free_select_shows_a_pending_segment_under_the_pointer() {
     use_tool(&s, app_core::tool::builtin::free_select::FREE_SELECT);
     let none = Mods::default();
     // Nothing placed yet: hovering draws nothing.
-    assert!(!s.pointer_hover(&at(30.0, 30.0, 0, none)));
+    s.pointer_hover(&at(30.0, 30.0, 0, none));
+    assert!(s.host().overlay().is_empty());
     click(&s, (100.0, 100.0), none);
     click(&s, (200.0, 100.0), none);
     click(&s, (200.0, 200.0), none);
@@ -495,4 +496,30 @@ fn free_select_shows_a_pending_segment_under_the_pointer() {
     // Within the grab radius of the first point the segment ends on it.
     s.pointer_hover(&at(102.0, 101.0, 120, none));
     assert_eq!(last(&s), Some(vec![(200.0, 200.0), (100.0, 100.0)]));
+}
+
+#[test]
+fn iscissors_undoes_and_redoes_its_curve_and_tells_what_a_click_does() {
+    let s = session();
+    use_tool(&s, app_core::tool::builtin::iscissors::ISCISSORS);
+    let none = Mods::default();
+    let vertices = |s: &app_core::Session| s.host().overlay().shapes.iter().filter(|(style, _)| *style == OverlayStyle::Handle).count();
+    click(&s, (100.0, 100.0), none);
+    click(&s, (200.0, 100.0), none);
+    click(&s, (200.0, 200.0), none);
+    assert_eq!(vertices(&s), 3);
+    s.pointer_hover(&at(100.0, 100.0, 100, none));
+    assert_eq!(s.host().status(), Some("Click to close the curve"));
+    s.dispatch(Intent::Undo);
+    assert_eq!(vertices(&s), 2);
+    s.dispatch(Intent::Redo);
+    assert_eq!(vertices(&s), 3);
+    // Undone to the start: nothing is drawn, and redo brings the curve back.
+    for _ in 0..3 {
+        s.dispatch(Intent::Undo);
+    }
+    assert_eq!(vertices(&s), 0);
+    s.dispatch(Intent::Redo);
+    // The first point alone: a segment whose two ends coincide.
+    assert_eq!(vertices(&s), 2);
 }

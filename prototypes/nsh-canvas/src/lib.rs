@@ -6863,7 +6863,7 @@ fn status_bar() -> impl IntoElement {
                 Some(t) => format!("{} {:.0}%", t.label, t.fraction * 100.0),
                 None => match global::<FileStatus>().get().0 {
                     note if !note.is_empty() => note,
-                    _ => OPEN_ERROR.get().cloned().or_else(|| model().message).unwrap_or_default(),
+                    _ => OPEN_ERROR.get().cloned().or_else(|| model().message).or_else(|| model().tool_status.map(str::to_owned)).unwrap_or_default(),
                 },
             })
             .text_color(rgb(MUTED()))

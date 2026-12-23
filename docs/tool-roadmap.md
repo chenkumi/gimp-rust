@@ -18,7 +18,7 @@
 | 自由選取 | `gimpfreeselecttool.c`、`gimppolygonselecttool.c`、`gimptoolpolygon.c`、`gimpchannel-select.c` | ◐ | 引擎 `SelectionShape::Polygon`(`gimp_channel_select_polygon`:封閉、even-odd、抗鋸齒選項,羽化沿用 `Feathered`)。工具:點擊加頂點、拖曳畫手繪段(每個移動事件一個點,輕微晃動的點擊不留點)、在第一點附近放開或雙擊閉合(抓取半徑 6.5 螢幕像素)、點頂點可拖曳(相鄰手繪段以相似變換跟著動,閉合後也行)、Ctrl 以 15° 為單位限制、Backspace 刪最後一段或重新打開、Esc 取消、Enter 或在閉合形狀內雙擊確定;第一次按下的修飾鍵決定運算(Shift 加、Ctrl 減)。**未對齊**:GIMP 在閉合時與每次移動頂點後即時套用選取,這裡在確定、換工具時才套用一次(換工具時未閉合的形狀也會選);沒有滑鼠移動時的待定線段與狀態列提示(工具還收不到 hover);抗鋸齒是 15 條子掃描線加水平精確覆蓋,不是 cairo 的掃描轉換器,邊緣灰階可能差 1–2 級;頂點移動的相似變換未與 `fit_segment` 逐行比對。**不需要路徑模型** | M |
 | 模糊選取(魔術棒) | `gimpfuzzyselecttool.c`、`gimpregionselecttool.c` | ◐ | 十一種比較準則(Select by)已有。按住拖曳調門檻已有(預覽在顯示解析度取樣,比一個螢幕像素細的線可能在預覽漏掉;縮小時距離以螢幕像素計)。缺:洪水填充優化(最壞 0.9 s)、可取消 | M |
 | 依顏色選取 | `gimpbycolorselecttool.c` | ◐ | 工具、選項、拖曳調門檻與比較準則已有 | — |
-| 智慧剪刀 | `gimpiscissorstool.c`、`gimptilehandleriscissors.c` | ◐ | `gimp:iscissors`(I):邊緣吸附(Shift 關閉)、最短路徑、拖曳 / 插入 / 刪除(Ctrl)節點、「Interactive boundary」、兩次 Enter 選取、羽化與反鋸齒。梯度圖在儲存的 sRGB 位元組上算(偏移 128),GIMP 現行碼照字面會讓平坦區有偽梯度(未用實機 GIMP 比對);沒有工具內 Undo / Redo、狀態列提示與游標 | L |
+| 智慧剪刀 | `gimpiscissorstool.c`、`gimptilehandleriscissors.c` | ◐ | `gimp:iscissors`(I):邊緣吸附(Shift 關閉)、最短路徑、拖曳 / 插入 / 刪除(Ctrl)節點、「Interactive boundary」、兩次 Enter 選取、羽化與反鋸齒。梯度圖在儲存的 sRGB 位元組上算(偏移 128),GIMP 現行碼照字面會讓平坦區有偽梯度(未用實機 GIMP 比對);工具內 Undo / Redo 與狀態列提示已有;沒有 GIMP 的游標變化 | L |
 | 前景選取 | `gimpforegroundselecttool.c`、`gimpdrawable-foreground-extract.c` | ✗ | 影像摳圖演算法(SIOX / matting)+ 標記筆刷 UI | L |
 | 繪畫選取 | `gimppaintselecttool.c` | ✗ | GIMP 3 的新工具,需先讀其演算法 | L |
 

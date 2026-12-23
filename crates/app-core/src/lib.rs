@@ -338,6 +338,8 @@ pub struct Model {
     pub border_style: gimp_engine::command::BorderStyle,
     pub border_edge_lock: bool,
     pub message: Option<String>,
+    /// What a click or key would do with the current tool, shown while there is nothing else to report.
+    pub tool_status: Option<&'static str>,
     /// A stroke is open (pointer down): its uncommitted result is visible through the live preview.
     pub stroking: bool,
     /// Counts live-preview updates, so a UI that repaints on model changes repaints while a stroke grows.
@@ -1241,6 +1243,7 @@ impl Session {
             border_style: m.border_style,
             border_edge_lock: m.border_edge_lock,
             message: m.message.clone(),
+            tool_status: m.tool_status,
             stroking: m.stroking,
             preview_ticks: m.preview_ticks,
             selection_bounds: info.selection_bounds,
@@ -1503,6 +1506,7 @@ impl Session {
         if let Some(c) = color {
             self.add_to_palette(c);
         }
+        let status = self.host().status();
         let (busy, size, opacity, tip, shape, stab, rows, running, colors, alphas, info) = {
             let h = self.0.host.lock().unwrap();
             let opts = h.option_values().map(|(_, o)| o);
@@ -1574,6 +1578,7 @@ impl Session {
         let engine_task = self.0.task.lock().unwrap().is_some();
         self.edit_model(|m| {
             m.stroking = busy;
+            m.tool_status = status;
             m.tool_options = rows;
             m.tool_info = info;
             (m.foreground, m.background) = colors;
@@ -2023,12 +2028,18 @@ impl Session {
         self.sync_tool_state();
     }
 
-    /// The pointer moved with no button down. `true` when the tool's overlay changed (the front end redraws then).
+    /// The pointer moved with no button down. `true` when the tool's overlay or hint changed (the front end redraws then).
     pub fn pointer_hover(&self, raw: &tool::RawPointer) -> bool {
-        let mut host = self.0.host.lock().unwrap();
-        let before = host.overlay().clone();
-        host.hover(raw);
-        *host.overlay() != before
+        let changed = {
+            let mut host = self.0.host.lock().unwrap();
+            let before = (host.overlay().clone(), host.status());
+            host.hover(raw);
+            (host.overlay(), host.status()) != (&before.0, before.1)
+        };
+        if changed {
+            self.sync_tool_state();
+        }
+        changed
     }
 
     pub fn pointer_up(&self, raw: &tool::RawPointer, button: tool::Button) {
