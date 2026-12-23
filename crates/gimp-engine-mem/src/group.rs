@@ -147,7 +147,7 @@ impl State {
     /// `true_pass` 為假時,有遮罩或不透明度不到 100% 的穿透群組一律當 Normal 隔離群組投影成像素(合併、整平用,
     /// 因為結果要原樣存成一個圖層)。
     pub fn projected_with(&self, true_pass: bool) -> Cow<'_, State> {
-        if !self.has_groups() {
+        if !self.has_groups() && !self.layers.iter().any(|l| l.has_effects()) {
             return Cow::Borrowed(self);
         }
         let mut out = self.clone();
@@ -164,7 +164,12 @@ impl State {
             let n = self.subtree_len(i);
             let l = &self.layers[i];
             if l.kind != LayerKind::Group {
-                out.push(l.clone());
+                let mut shown = l.clone();
+                if let Some(e) = shown.effected.take() {
+                    shown.tiles = e.tiles.clone();
+                    shown.effects.clear();
+                }
+                out.push(shown);
             } else if l.blend == BlendMode::PassThrough && l.mask.is_none() && l.opacity >= 1.0 {
                 if l.visible {
                     self.project_range(i + 1, i + n, out, true_pass);

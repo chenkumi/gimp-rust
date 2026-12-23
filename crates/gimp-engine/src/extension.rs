@@ -219,8 +219,8 @@ pub struct LoadedLayer {
     pub mask_show: bool,
     pub mask_edit: bool,
     pub mask_apply: bool,
-    /// 非破壞性濾鏡(程序名稱 + 參數),由下到上。
-    pub effects: Vec<(String, Args)>,
+    /// 非破壞性濾鏡(程序名稱、參數、是否啟用),由下到上。
+    pub effects: Vec<(String, Args, bool)>,
     /// 檔案指定它為作用中圖層(整張圖最多一個;都沒有時引擎選最上面的)。
     pub active: bool,
     /// 文字圖層的文字參數(檔案帶有文字資料時)。

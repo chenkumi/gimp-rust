@@ -489,6 +489,19 @@ impl Inner {
         });
     }
 
+    /// 算好剛載入的圖層的效果堆疊(命令之外沒有別的地方會算)。
+    fn with_effects(&self, st: State, doc: DocId) -> Result<State> {
+        let mut st = st;
+        // 不認得或不能非破壞性使用的程序丟掉,檔案其餘部分照常打開。
+        for l in &mut st.layers {
+            l.effects.retain(|e| self.registry.get(&e.procedure).is_some_and(|p| p.info().effect_capable));
+        }
+        let mut work = Work::new(st, Arc::new(AtomicU64::new(1)));
+        let env = Env { doc, registry: &self.registry, brushes: &self.brushes, is_cancelled: &|| false, progress: &|_, _| {} };
+        apply::refresh_effects(&mut work, &env)?;
+        Ok(work.state)
+    }
+
     fn make_slot(&self, st: State, saved: bool) -> Arc<DocSlot> {
         let id = DocId(self.next_doc.fetch_add(1, Ordering::Relaxed));
         let max_layer = st.layers.iter().map(|l| l.id.0).max().unwrap_or(0);
@@ -824,7 +837,7 @@ impl Inner {
                 Ok(CommandOutcome { created_docs: vec![slot.id], ..Default::default() })
             }
             Command::ImportLayers { doc, path, at } => {
-                let src = state_from_loaded(self.load_file(&path)?)?;
+                let src = self.with_effects(state_from_loaded(self.load_file(&path)?)?, doc)?;
                 let mut tx = self.begin(doc, "Open as Layers", ctl)?;
                 let out = tx.import(src, at)?;
                 tx.commit_inner(out)
@@ -832,7 +845,7 @@ impl Inner {
             Command::OpenDocument { path } => {
                 let loaded = self.load_file(&path)?;
                 let simulation = loaded.simulation.clone();
-                let mut st = state_from_loaded(loaded)?;
+                let mut st = self.with_effects(state_from_loaded(loaded)?, DocId(0))?;
                 st.name = path.file_stem().and_then(|s| s.to_str()).unwrap_or("Untitled").to_owned();
                 let slot = self.make_slot(st, true);
                 {
@@ -1325,6 +1338,11 @@ fn add_loaded(st: &mut State, layers: Vec<LoadedLayer>, parent: Option<LayerId>,
         layer.opacity = l.opacity;
         layer.blend = l.blend as BlendMode;
         layer.offset = l.offset;
+        layer.effects = l
+            .effects
+            .into_iter()
+            .map(|(procedure, args, enabled)| gimp_engine::EffectInfo { id: apply::next_effect_id(), procedure, args: args.into_iter().collect(), enabled })
+            .collect();
         layer.mask = l.mask.as_ref().map(|m| layermask::from_pixels(m, (l.mask_show, l.mask_edit, l.mask_apply)));
         if let Some(t) = l.text {
             layer.kind = gimp_engine::LayerKind::Text;

@@ -70,6 +70,8 @@ pub struct Layer {
     /// 稀疏:沒寫過的分塊不存在,視為全透明。
     pub tiles: HashMap<TileCoord, TileData>,
     pub effects: Vec<EffectInfo>,
+    /// 效果堆疊套在像素上的結果(`apply::refresh_effects`);`tiles` 永遠是沒套效果的原始像素。
+    pub effected: Option<Arc<Effected>>,
     /// 浮動選取:附著的圖層。`Some` 的圖層就是浮動圖層(同時最多一個)。
     pub floating_of: Option<LayerId>,
     pub float_origin: Option<Arc<FloatOrigin>>,
@@ -82,6 +84,18 @@ pub struct Layer {
     /// 只出現在 `projected()` 的結果裡:要和下方圖層一起合成的穿透群組內容(由上到下)。合成時先存下群組下方的累加結果,
     /// 疊完內容後依「不透明度 × 遮罩」在兩者之間內插(`gimp:pass-through`,見 `group.rs` 檔頭)。
     pub pass: Option<Arc<Vec<Layer>>>,
+}
+
+/// 效果堆疊的輸出分塊,與算出它時圖層的世代號。
+pub struct Effected {
+    pub from: u64,
+    pub tiles: HashMap<TileCoord, TileData>,
+}
+
+impl Layer {
+    pub fn has_effects(&self) -> bool {
+        self.effects.iter().any(|e| e.enabled)
+    }
 }
 
 /// 圖層遮罩:8 位元灰階,稀疏分塊(沒配置的分塊 = 0)。
@@ -159,6 +173,7 @@ impl Layer {
             raw: false,
             tiles: HashMap::new(),
             effects: Vec::new(),
+            effected: None,
             floating_of: None,
             float_origin: None,
             mask: None,

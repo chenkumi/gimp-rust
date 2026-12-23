@@ -204,6 +204,8 @@ pub fn remove_alpha(work: &mut Work, doc: DocId, layer: LayerId) -> Result<()> {
     if let Some(t) = tmp.layer_mut(layer) {
         t.opacity = 1.0;
         t.blend = gimp_engine::BlendMode::Normal;
+        // 只改原始像素;效果堆疊照舊套在結果上。
+        (t.effects, t.effected) = (Vec::new(), None);
     }
     let merged = compose(&tmp, &[layer], rect, Some(bg), String::new(), layer);
     let l = work.state.layer_mut(layer).expect("checked above");

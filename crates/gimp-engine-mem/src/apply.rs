@@ -157,6 +157,11 @@ impl Work {
 /// 參考線的識別碼(跨文件不重複)。
 static NEXT_GUIDE: AtomicU64 = AtomicU64::new(1);
 
+pub(crate) fn next_effect_id() -> gimp_engine::EffectId {
+    static NEXT_EFFECT: AtomicU64 = AtomicU64::new(1);
+    gimp_engine::EffectId(NEXT_EFFECT.fetch_add(1, Ordering::Relaxed))
+}
+
 pub fn next_guide_id() -> GuideId {
     GuideId(NEXT_GUIDE.fetch_add(1, Ordering::Relaxed))
 }
@@ -335,6 +340,11 @@ pub fn label_of(cmd: &Command) -> String {
         Command::FloatingToLayer { .. } => "Floating Selection to Layer",
         Command::CancelFloating { .. } => "Cancel Floating Selection",
         Command::ApplyFilter { filter, .. } => return format!("Filter {}", filter.name),
+        Command::AddEffect { filter, .. } => return format!("Add Filter {}", filter.name),
+        Command::SetEffect { .. } => "Edit Filter",
+        Command::RemoveEffect { .. } => "Remove Filter",
+        Command::MoveEffect { .. } => "Reorder Filter",
+        Command::MergeEffects { .. } => "Merge Filters",
         Command::CloneBegin { source, .. } => if source.heal { "Heal" } else { "Clone" },
         Command::RetouchBegin { effect, .. } => match effect {
             gimp_engine::command::RetouchEffect::Smudge { .. } => "Smudge",
@@ -383,6 +393,11 @@ fn supports_16_bit(cmd: &Command) -> bool {
         | Command::EditPath { .. }
         | Command::SetActivePath { .. }
         | Command::SetPathVisible { .. }
+        | Command::AddEffect { .. }
+        | Command::SetEffect { .. }
+        | Command::RemoveEffect { .. }
+        | Command::MoveEffect { .. }
+        | Command::MergeEffects { .. }
         | Command::DeletePath { .. }
         | Command::RenamePath { .. }
         | Command::DuplicatePath { .. }
@@ -469,6 +484,11 @@ fn supports_float(cmd: &Command) -> bool {
             | Command::EditPath { .. }
             | Command::SetActivePath { .. }
             | Command::SetPathVisible { .. }
+            | Command::AddEffect { .. }
+            | Command::SetEffect { .. }
+            | Command::RemoveEffect { .. }
+            | Command::MoveEffect { .. }
+            | Command::MergeEffects { .. }
             | Command::DeletePath { .. }
             | Command::RenamePath { .. }
             | Command::DuplicatePath { .. }
@@ -559,6 +579,73 @@ fn may_leave_transparency(cmd: &Command) -> bool {
 /// 處理:完全透明 = 背景色(清除、變形露出的邊緣、浮動選取剪掉的洞),其餘半透明的只是把 alpha 設成不透明
 /// (濾鏡邊緣的殘值)。GIMP 在各個運算裡各自處理,結果相同,只在半透明邊緣的顏色上可能差一點點。
 pub fn apply(work: &mut Work, cmd: Command, env: &Env<'_>) -> Result<CommandOutcome> {
+    let out = apply_command(work, cmd, env)?;
+    refresh_effects(work, env)?;
+    Ok(out)
+}
+
+/// 像素或效果變了的圖層重算效果堆疊的輸出。整層重算(未對齊:GIMP 只重算髒區域),所以髒區域是整個圖層。
+pub(crate) fn refresh_effects(work: &mut Work, env: &Env<'_>) -> Result<()> {
+    let stale: Vec<LayerId> = work
+        .state
+        .layers
+        .iter()
+        .filter(|l| if l.has_effects() { l.effected.as_ref().is_none_or(|e| e.from != l.generation) } else { l.effected.is_some() })
+        .map(|l| l.id)
+        .collect();
+    for id in stale {
+        let layer = work.state.layer(id).expect("just listed");
+        let (rect, generation) = (layer.doc_rect(), layer.generation);
+        let effects: Vec<_> = layer.effects.iter().filter(|e| e.enabled).cloned().collect();
+        let effected = if effects.is_empty() {
+            None
+        } else {
+            let tiles = run_effects(work, env, id, &effects)?;
+            Some(std::sync::Arc::new(crate::state::Effected { from: generation, tiles }))
+        };
+        work.state.layers.iter_mut().find(|l| l.id == id).expect("just listed").effected = effected;
+        work.mark_dirty(rect);
+    }
+    Ok(())
+}
+
+/// 在只有這一層的暫時文件上依序執行濾鏡,回傳結果分塊(不受目前選取範圍影響)。
+fn run_effects(work: &Work, env: &Env<'_>, id: LayerId, effects: &[gimp_engine::EffectInfo]) -> Result<std::collections::HashMap<TileCoord, TileData>> {
+    let mut layer = work.state.layer(id).ok_or(EngineError::LayerNotFound(env.doc, id))?.clone();
+    (layer.locked, layer.parent, layer.floating_of, layer.effected) = (false, None, None, None);
+    layer.effects.clear();
+    let mut state = work.state.clone();
+    state.layers = vec![layer];
+    (state.selection, state.active) = (None, Some(id));
+    let mut alone = Work::new(state, work.next_layer_id.clone());
+    alone.background = work.background;
+    for e in effects {
+        let call = ProcedureCall { name: e.procedure.clone(), args: e.args.clone() };
+        run_procedure(&mut alone, env, &call, Some(id), None)?;
+    }
+    Ok(alone.state.layers.remove(0).tiles)
+}
+
+/// 效果命令的共同檢查:圖層存在、有自己的像素、沒有鎖定。
+fn effect_layer(work: &mut Work, id: LayerId, doc: DocId) -> Result<&mut Layer> {
+    let l = work.layer(id, doc)?;
+    if l.kind == LayerKind::Group {
+        return Err(EngineError::NotAllowed("a layer group has no pixels of its own".into()));
+    }
+    if l.locked {
+        return Err(EngineError::NotAllowed("layer is locked".into()));
+    }
+    let rect = l.doc_rect();
+    work.mark_dirty(rect);
+    work.mark_structure();
+    Ok(work.state.layer_mut(id).expect("just checked"))
+}
+
+fn effect_index(layer: &Layer, effect: gimp_engine::EffectId) -> Result<usize> {
+    layer.effects.iter().position(|e| e.id == effect).ok_or_else(|| EngineError::NotAllowed("there is no such filter".into()))
+}
+
+fn apply_command(work: &mut Work, cmd: Command, env: &Env<'_>) -> Result<CommandOutcome> {
     if matches!(cmd, Command::SetActiveLayer { .. }) {
         work.activated = true;
     } else {
@@ -1451,6 +1538,58 @@ fn apply_inner(work: &mut Work, cmd: Command, env: &Env<'_>) -> Result<CommandOu
             }
             let mask = crate::path::stroke_mask(work.state.size, &strokes, width as f32, &style);
             paint_path_mask(work, env, layer, color, mask)?;
+        }
+        // ── 非破壞性濾鏡堆疊(`gimpdrawablefilter.c`)──
+        // 未對齊:GIMP 把加入時的選取範圍存成濾鏡的遮罩;這裡沒有濾鏡遮罩,有選取時拒絕。沒有濾鏡自己的不透明度與混合模式。
+        Command::AddEffect { layer, filter, at, .. } => {
+            if work.state.selection.is_some() {
+                return Err(EngineError::NotAllowed("a non-destructive filter cannot be limited to a selection; select none or merge the filter".into()));
+            }
+            let proc = env.registry.get(&filter.name).ok_or_else(|| EngineError::UnknownProcedure(filter.name.clone()))?;
+            if !proc.info().effect_capable {
+                return Err(EngineError::NotAllowed("this filter cannot be used non-destructively".into()));
+            }
+            let id = next_effect_id();
+            let l = effect_layer(work, layer, env.doc)?;
+            let at = at.unwrap_or(l.effects.len()).min(l.effects.len());
+            let args = filter.args.into_iter().filter(|(k, _)| k != "layer").collect();
+            l.effects.insert(at, gimp_engine::EffectInfo { id, procedure: filter.name, args, enabled: true });
+            out.created_effects.push(id);
+        }
+        Command::SetEffect { layer, effect, args, enabled, .. } => {
+            let l = effect_layer(work, layer, env.doc)?;
+            let i = effect_index(l, effect)?;
+            if let Some(args) = args {
+                l.effects[i].args = args;
+            }
+            if let Some(enabled) = enabled {
+                l.effects[i].enabled = enabled;
+            }
+        }
+        Command::RemoveEffect { layer, effect, .. } => {
+            let l = effect_layer(work, layer, env.doc)?;
+            let i = effect_index(l, effect)?;
+            l.effects.remove(i);
+        }
+        Command::MoveEffect { layer, effect, to, .. } => {
+            let l = effect_layer(work, layer, env.doc)?;
+            let i = effect_index(l, effect)?;
+            let e = l.effects.remove(i);
+            l.effects.insert(to.min(l.effects.len()), e);
+        }
+        // `gimp_drawable_merge_filter`:指定一個就只烘焙它(停用的也照做);全部時只烘焙啟用的,停用的丟掉。
+        Command::MergeEffects { layer, effect, .. } => {
+            let l = effect_layer(work, layer, env.doc)?;
+            let chosen: Vec<_> = match effect {
+                Some(e) => vec![l.effects.remove(effect_index(l, e)?)],
+                None => std::mem::take(&mut l.effects).into_iter().filter(|e| e.enabled).collect(),
+            };
+            let tiles = run_effects(work, env, layer, &chosen)?;
+            let l = work.state.layer_mut(layer).expect("checked");
+            l.tiles = tiles;
+            if l.text.take().is_some() {
+                l.kind = LayerKind::Raster;
+            }
         }
         Command::ApplyFilter { layer, filter, region, .. } => {
             run_procedure(work, env, &filter, Some(layer), region)?;

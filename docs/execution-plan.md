@@ -44,8 +44,8 @@
 | 7 | 裁切:固定比例 / 大小、構圖參考線、Allow growing | `gimpcropoptions.c`、`gimptoolrectangle.c` | app-core 測試 | 完成(畫面未驗證) |
 | 8 | 變形工具數值欄位、限制、共用待定變形 | `gimptransformgridtool.c` 與各工具 | app-core 測試 | 完成(手感未驗證) |
 | 9 | 通用濾鏡表單 | 依 `ProcedureInfo` 參數規格產生,再批次補濾鏡 | 引擎與 app-core 測試 | 完成(畫面未驗證) |
-| 10 | 非破壞性濾鏡(效果堆疊) | `AddEffect` 等五個命令、合成、XCF | 引擎測試 | 進行中 |
-| 11 | 智慧剪刀 | `gimpiscissorstool.c` | 引擎與 app-core 測試 | 待辦 |
+| 10 | 非破壞性濾鏡(效果堆疊) | `AddEffect` 等五個命令、合成、XCF | 引擎測試 | 完成(畫面未驗證) |
+| 11 | 智慧剪刀 | `gimpiscissorstool.c` | 引擎與 app-core 測試 | 進行中 |
 | 12 | 文件更新 | `tool-roadmap.md` 過期描述 | 對照程式碼 | 待辦 |
 
 ## 驗證

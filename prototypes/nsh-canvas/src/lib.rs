@@ -347,7 +347,11 @@ impl DialogSpec {
         self.keys().into_iter().map(|(k, d)| (k, color_value(self.filter, k, d))).collect()
     }
     fn preview(&self) {
-        session().preview_procedure(self.label, self.proc, Some(self.args()));
+        if color_value("filter", "merge", 0.0) != 0.0 {
+            session().preview_procedure(self.label, self.proc, Some(self.args()));
+        } else {
+            session().preview_effect(self.label, self.proc, self.args());
+        }
     }
     /// Sets one draft value and shows the result.
     fn set(&self, key: &'static str, v: f64) {
@@ -3342,6 +3346,34 @@ fn layer_row(item: ReadSignal<LayerRow>, _index: ReadSignal<usize>) -> impl Into
         )
 }
 
+/// The active layer's non-destructive filters, the one applied last on top.
+fn effect_list() -> impl IntoElement {
+    let rows = || {
+        active_layer().map_or_else(Vec::new, |l| l.effects.iter().rev().map(|e| (l.id, e.id, e.procedure.clone(), e.enabled)).collect())
+    };
+    view()
+        .flex_col()
+        .gap(px(GAP))
+        .child(text(|| "Filters").text_color(rgb(MUTED())))
+        .child(each(rows, |r: &(gimp_engine::LayerId, gimp_engine::EffectId, String, bool)| (r.1 .0, r.3), |item, _| {
+            let (layer, effect, procedure, enabled) = item.get_untracked();
+            use gimp_engine::Engine;
+            let label = session().engine().procedures().into_iter().find(|p| p.name == procedure).map_or(procedure, |p| p.label);
+            view()
+                .flex_row()
+                .items_center()
+                .gap(px(GAP))
+                .child(icon_button(if enabled { "eye" } else { "eye-off" }, || true, move || dispatch(Intent::ShowEffect(layer, effect, !enabled))))
+                .child(view().flex_1().child(text(move || label.clone())))
+                .child(icon_button("trash", || true, move || dispatch(Intent::RemoveEffect(layer, effect))))
+        }))
+        .child(view().flex_row().justify_end().child(chip(|| "Merge filters".into(), || false, || {
+            if let Some(l) = active_layer() {
+                dispatch(Intent::MergeEffects(l.id));
+            }
+        })))
+}
+
 /// Every layer mode. "Pass through" only works on a layer group (the engine refuses it for anything else).
 fn blends() -> impl Iterator<Item = (gimp_engine::BlendMode, &'static str)> {
     gimp_engine::BlendMode::LIST.into_iter().chain([(gimp_engine::BlendMode::PassThrough, "Pass through")])
@@ -3402,6 +3434,7 @@ fn layers_panel() -> impl IntoElement {
         .p(px(PAD))
         .child(view().flex_row().items_center().justify_between().child(blend).child(opacity))
         .child(scroll().flex_1().min_h(px(0.0)).child(each(move || if no_document() { Vec::new() } else { visible_layer_rows() }, |l: &LayerRow| l.id.0, layer_row)))
+        .child(when(|| active_layer().is_some_and(|l| !l.effects.is_empty()), effect_list))
         .child(
             view()
                 .flex_row()
@@ -4943,6 +4976,12 @@ fn adjust_panel(a: Rc<DialogSpec>) -> View {
         let s2 = a.clone();
         p = p.child(value_field_step(label, "", move || color_value(filter, get(), default), range, range.1, slider_step(range), move |v| s2.set(set(), v)));
     }
+    // GIMP's "Merge filter": off keeps the filter editable in the layer's stack.
+    let merge = a.clone();
+    p = p.child(view().flex_row().child(toggle_chip(|| "Merge filter".into(), || color_value("filter", "merge", 0.0) != 0.0, move || {
+        set_color_value("filter", "merge", if color_value("filter", "merge", 0.0) != 0.0 { 0.0 } else { 1.0 });
+        merge.preview();
+    })));
     let (reset, cancel, apply) = (a.clone(), a.clone(), a.clone());
     p.child(
         view()

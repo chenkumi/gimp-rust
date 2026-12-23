@@ -391,8 +391,13 @@ fn walk<'a>(layers: &'a [gimp_engine::LayerInfo], path: &mut Vec<u32>, out: &mut
     }
 }
 
-fn write_layer(o: &mut Out, l: &gimp_engine::LayerInfo, rgba: &PixelBuffer, mask: Option<(Vec<u8>, u32)>, active: bool, place: &Place, perceptual: bool, gray: bool, sample: usize) -> Result<()> {
+fn write_layer(o: &mut Out, l: &gimp_engine::LayerInfo, rgba: &PixelBuffer, mask: Option<(Vec<u8>, u32)>, active: bool, place: &Place, perceptual: bool, gray: bool, precision: gimp_engine::Precision) -> Result<()> {
     let (w, h) = (l.size.w, l.size.h);
+    let sample = match precision {
+        gimp_engine::Precision::F32 => 4,
+        gimp_engine::Precision::F16 | gimp_engine::Precision::U16 => 2,
+        _ => 1,
+    };
     let stored = 4 * sample;
     if rgba.size != l.size || rgba.data.len() != (w * h) as usize * stored {
         return Err(err("a layer's pixels do not match its size"));
@@ -458,9 +463,11 @@ fn write_layer(o: &mut Out, l: &gimp_engine::LayerInfo, rgba: &PixelBuffer, mask
     o.prop(PROP_END, &[]);
     // 階層、遮罩、效果的偏移(版本 20 以上有效果偏移;沒有效果時只有一個結尾的 0):階層緊接在三個欄位之後。
     let slot = o.pos();
-    o.offset(slot + 3 * 8);
-    o.offset(0);
-    o.offset(0);
+    let effects = if place.group { &[][..] } else { &l.effects[..] };
+    o.offset(slot + (3 + effects.len() as u64) * 8);
+    for _ in 0..2 + effects.len() {
+        o.offset(0);
+    }
     // 16 位元:XCF 版本 12 以上每個分量是大端(`xcf_write_to_be`),記憶體裡是小端,要逐分量交換。
     // 灰階文件的像素 R = G = B:只寫灰階(第 0 個分量);沒有 Alpha 色版的圖層不寫第 3 個分量。
     let comps: &[usize] = match (gray, l.has_alpha) {
@@ -481,7 +488,108 @@ fn write_layer(o: &mut Out, l: &gimp_engine::LayerInfo, rgba: &PixelBuffer, mask
         o.patch_offset(slot + 8, at);
         write_channel(o, w, h, &format!("{} mask", l.name), &ChannelLook::default(), &data, bpp)?;
     }
+    for (i, e) in effects.iter().enumerate() {
+        let at = o.pos();
+        o.patch_offset(slot + (2 + i as u64) * 8, at);
+        write_effect(o, e, w, h, &mask_bytes(&vec![255; (w * h) as usize], precision))?;
+    }
     Ok(())
+}
+
+/// `gimp_drawable_filter` 的混合模式預設是 Replace。
+const MODE_REPLACE: u32 = 61;
+/// `FilterPropType`(`xcf-private.h`)。
+const FILTER_PROP_INT: u32 = 1;
+const FILTER_PROP_BOOL: u32 = 2;
+const FILTER_PROP_FLOAT: u32 = 3;
+const FILTER_PROP_STRING: u32 = 4;
+const PROP_FILTER_ARGUMENT: u32 = 45;
+/// 顏色參數以字串存(GIMP 存 `GeglColor`,未對齊)。
+const COLOR_PREFIX: &str = "color:";
+
+/// `xcf_save_effect`:名稱、圖示、運算名稱、運算版本、屬性、遮罩偏移、遮罩通道。運算版本寫空字串(GIMP 讀成 NULL,不比對)。
+/// 名稱與參數是這個引擎的程序;`gegl:` 開頭且參數同名的 GIMP 讀得回來,其他的 GIMP 會丟掉。遮罩一律全白。
+fn write_effect(o: &mut Out, e: &gimp_engine::EffectInfo, w: u32, h: u32, white: &(Vec<u8>, u32)) -> Result<()> {
+    use gimp_engine::Value;
+    for text in ["", "", e.procedure.as_str(), ""] {
+        o.string(text);
+    }
+    o.prop_u32(PROP_VISIBLE, e.enabled as u32);
+    o.prop(PROP_FLOAT_OPACITY, &1.0f32.to_be_bytes());
+    o.prop_u32(PROP_MODE, MODE_REPLACE);
+    for (name, value) in &e.args {
+        let mut data = Out { b: Vec::new() };
+        data.string(name);
+        match value {
+            Value::Bool(v) => {
+                data.u32(FILTER_PROP_BOOL);
+                data.u32(*v as u32);
+            }
+            Value::Int(v) => {
+                data.u32(FILTER_PROP_INT);
+                data.u32(*v as i32 as u32);
+            }
+            Value::Float(v) => {
+                data.u32(FILTER_PROP_FLOAT);
+                data.f32(*v as f32);
+            }
+            Value::String(v) => {
+                data.u32(FILTER_PROP_STRING);
+                data.string(v);
+            }
+            Value::Color(c) => {
+                data.u32(FILTER_PROP_STRING);
+                data.string(&format!("{COLOR_PREFIX}{} {} {} {}", c.r, c.g, c.b, c.a));
+            }
+            _ => continue,
+        }
+        o.prop(PROP_FILTER_ARGUMENT, &data.b);
+    }
+    o.prop(PROP_END, &[]);
+    let at = o.pos() + 8;
+    o.offset(at);
+    write_channel(o, w, h, "effect mask", &ChannelLook::default(), &white.0, white.1)?;
+    // 通道結尾的「沒有效果」已由 `write_channel` 寫出。
+    Ok(())
+}
+
+/// `xcf_load_effect`:回傳 (程序, 參數, 啟用)。遮罩不讀。
+fn read_effect(r: &mut In) -> Result<(String, gimp_engine::extension::Args, bool)> {
+    use gimp_engine::Value;
+    let _name = r.string()?;
+    let _icon = r.string()?;
+    let procedure = r.string()?;
+    let _version = r.string()?;
+    let (mut args, mut enabled) = (gimp_engine::extension::Args::new(), true);
+    loop {
+        let (kind, size) = (r.u32()?, r.u32()? as usize);
+        match kind {
+            PROP_END => break,
+            PROP_VISIBLE => enabled = r.u32()? != 0,
+            PROP_FILTER_ARGUMENT => {
+                let name = r.string()?;
+                let value = match r.u32()? {
+                    FILTER_PROP_BOOL => Value::Bool(r.u32()? != 0),
+                    FILTER_PROP_FLOAT => Value::Float(f64::from(r.f32()?)),
+                    FILTER_PROP_STRING => {
+                        let text = r.string()?;
+                        match text.strip_prefix(COLOR_PREFIX).map(|c| c.split(' ').filter_map(|v| v.parse::<f32>().ok()).collect::<Vec<_>>()) {
+                            Some(c) if c.len() == 4 => Value::Color(gimp_engine::Rgba { r: c[0], g: c[1], b: c[2], a: c[3] }),
+                            _ => Value::String(text),
+                        }
+                    }
+                    FILTER_PROP_INT => Value::Int(i64::from(r.i32()?)),
+                    // 其他型態(列舉、設定物件、顏色、漸層)是 GIMP 自己的,這裡讀不了。
+                    _ => return Err(err("a filter argument of this type is not supported")),
+                };
+                args.insert(name, value);
+            }
+            _ => {
+                r.take(size)?;
+            }
+        }
+    }
+    Ok((procedure, args, enabled))
 }
 
 /// 通道的疊色屬性(`xcf_save_channel_props`);圖層遮罩用預設值,只有自訂通道寫顏色與 `show_masked`。
@@ -738,11 +846,7 @@ impl FileFormat for XcfFormat {
                 pixels.data = pixels.data.chunks_exact(4).flat_map(|b| crate::fcomp::f32_to_half(f32::from_le_bytes([b[0], b[1], b[2], b[3]])).to_le_bytes()).collect();
             }
             let mask = if l.has_mask { (input.read_mask)(l.id)?.map(|m| mask_bytes(&m.data, info.format.precision)) } else { None };
-            write_layer(&mut o, l, &pixels, mask, info.active_layer == Some(l.id), place, perceptual, info.format.is_gray(), match info.format.precision {
-                gimp_engine::Precision::F32 => 4,
-                gimp_engine::Precision::F16 | gimp_engine::Precision::U16 => 2,
-                _ => 1,
-            })?;
+            write_layer(&mut o, l, &pixels, mask, info.active_layer == Some(l.id), place, perceptual, info.format.is_gray(), info.format.precision)?;
         }
         // 自訂通道接在圖層後面(偏移表裡圖層的 0 之後)。
         for (i, c) in info.channels.iter().enumerate() {
@@ -1252,6 +1356,15 @@ fn read_layer(r: &mut In, head: &Header, compression: u8, dpi_y: f32) -> Result<
     }
     let hierarchy = r.offset()?;
     let mask_offset = r.offset()?;
+    let mut effect_offsets = Vec::new();
+    if head.version >= 20 {
+        loop {
+            match r.offset()? {
+                0 => break,
+                at => effect_offsets.push(at),
+            }
+        }
+    }
     // 圖層的像素:第一層級的分塊。
     r.seek(hierarchy)?;
     let (hw, hh, bpp) = (r.u32()?, r.u32()?, r.u32()? as usize);
@@ -1378,6 +1491,8 @@ fn read_layer(r: &mut In, head: &Header, compression: u8, dpi_y: f32) -> Result<
     }
     let size = Size { w, h };
     // 遮罩只讀 8 位元的文件(更深的精度,遮罩的儲存格式還沒對照過,維持以前的行為:略過)。
+    // 讀不懂的濾鏡丟掉(GIMP 對不支援的運算也是丟掉)。
+    let effects = effect_offsets.into_iter().filter_map(|at| r.seek(at).ok().and_then(|()| read_effect(r).ok())).collect();
     let mask = if mask_offset != 0 { Some(read_mask(r, head, mask_offset, w, h, compression)?) } else { None };
     let layer = LoadedLayer {
         name,
@@ -1391,7 +1506,7 @@ fn read_layer(r: &mut In, head: &Header, compression: u8, dpi_y: f32) -> Result<
         mask_show,
         mask_edit,
         mask_apply,
-        effects: vec![],
+        effects,
         active,
         text,
         content: LoadedContent::Raster(PixelBuffer { size, format: if head.float { PixelFormat::RGBA_F32 } else if head.deep { PixelFormat::RGBA16 } else { PixelFormat::RGBA8 }, data: rgba }),

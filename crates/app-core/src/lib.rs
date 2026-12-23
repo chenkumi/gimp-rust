@@ -64,6 +64,8 @@ pub struct LayerRow {
     pub mask_apply: bool,
     /// Floating selection, not anchored yet.
     pub floating: bool,
+    /// Non-destructive filters on the layer, bottom first.
+    pub effects: Vec<gimp_engine::EffectInfo>,
     /// The content of a text layer.
     pub text: Option<Arc<gimp_engine::TextParams>>,
     /// Layer group: the rows that follow it with a larger `depth` are its children (pre-order, top to bottom).
@@ -117,6 +119,7 @@ impl LayerRow {
                     mask_edit: l.mask_edit,
                     mask_apply: l.mask_apply,
                     floating: l.floating,
+                    effects: l.effects.clone(),
                     text: l.text.clone(),
                     group: l.kind == LayerKind::Group,
                     depth,
@@ -386,6 +389,10 @@ pub enum Intent {
     /// Layer > Merge Layer Group (the active layer must be a group).
     MergeGroup,
     RemoveLayer(LayerId),
+    /// Non-destructive filters of a layer: show / hide one, delete one, or merge them all into the pixels.
+    ShowEffect(LayerId, gimp_engine::EffectId, bool),
+    RemoveEffect(LayerId, gimp_engine::EffectId),
+    MergeEffects(LayerId),
     DuplicateLayer(LayerId),
     /// Layer > Text to Path: the outlines of the active text layer become a new path.
     TextToPath(LayerId),
@@ -598,6 +605,9 @@ impl Intent {
             Intent::AddLayerGroup => "add-layer-group",
             Intent::MergeGroup => "merge-group",
             Intent::RemoveLayer(_) => "remove-layer",
+            Intent::ShowEffect(..) => "show-effect",
+            Intent::RemoveEffect(..) => "remove-effect",
+            Intent::MergeEffects(_) => "merge-effects",
             Intent::DuplicateLayer(_) => "duplicate-layer",
             Intent::TextToPath(_) => "text-to-path",
             Intent::TextAlongPath(..) => "text-along-path",
@@ -1374,6 +1384,18 @@ impl Session {
     /// 對話框的即時預覽:把程序套用在作用中圖層的一份交易裡給畫面看(`None` = 取消預覽,文件回到原樣)。
     pub fn preview_procedure(&self, label: &str, proc: &'static str, args: Option<Vec<(&'static str, f64)>>) {
         let command = args.and_then(|a| self.procedure_command(proc, a));
+        self.host().preview_filter(label, command);
+    }
+
+    /// Like [`Self::preview_procedure`] but as a non-destructive filter on top of the layer's stack (GIMP's dialogs
+    /// without "Merge filter"). With a selection, or for a filter that cannot stay editable, it is the merged one.
+    pub fn preview_effect(&self, label: &str, proc: &'static str, args: Vec<(&'static str, f64)>) {
+        let capable = self.0.engine.procedures().iter().any(|p| p.name == proc && p.effect_capable);
+        let merged = !capable || self.model().selection_bounds.is_some();
+        let command = self.procedure_command(proc, args).map(|c| match c {
+            Command::ApplyFilter { doc, layer, filter, .. } if !merged => Command::AddEffect { doc, layer, filter, at: None },
+            c => c,
+        });
         self.host().preview_filter(label, command);
     }
 
@@ -2499,6 +2521,9 @@ impl Session {
             }
             Intent::RemoveLayer(layer) => sync(Command::RemoveLayer { doc, layer }),
             Intent::DuplicateLayer(layer) => sync(Command::DuplicateLayer { doc, layer }),
+            Intent::ShowEffect(layer, effect, enabled) => sync(Command::SetEffect { doc, layer, effect, args: None, enabled: Some(enabled) }),
+            Intent::RemoveEffect(layer, effect) => sync(Command::RemoveEffect { doc, layer, effect }),
+            Intent::MergeEffects(layer) => sync(Command::MergeEffects { doc, layer, effect: None }),
             Intent::TextToPath(layer) => self.host().edit("Text to Path", Command::TextToPath { doc, layer, along: None }),
             Intent::TextAlongPath(layer, path) => self.host().edit("Text along Path", Command::TextToPath { doc, layer, along: Some(path) }),
             // Queued behind whatever is still running, so they apply to what the user saw them follow.
