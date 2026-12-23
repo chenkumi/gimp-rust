@@ -43,11 +43,14 @@ pub struct CurveEditor {
     pub serial: u64,
     /// 背景直方圖用對數刻度(`gimp_histogram_view_set_scale`)。
     pub log_scale: bool,
+    /// The colour last picked from the image, per channel (`gimp_curves_tool_color_picked`); the graph marks the
+    /// current channel's.
+    picked: [Option<f64>; 5],
 }
 
 impl Default for CurveEditor {
     fn default() -> Self {
-        Self { curves: std::array::from_fn(|_| identity()), corners: std::array::from_fn(|_| vec![false; 2]), channel: 0, selected: None, grab: None, serial: 0, log_scale: false }
+        Self { curves: std::array::from_fn(|_| identity()), corners: std::array::from_fn(|_| vec![false; 2]), channel: 0, selected: None, grab: None, serial: 0, log_scale: false, picked: [None; 5] }
     }
 }
 
@@ -201,6 +204,43 @@ impl CurveEditor {
         self.grab = None;
     }
 
+    /// A colour picked from the image: its value on every channel (`alpha` = `None` without an alpha channel).
+    pub fn pick(&mut self, rgb: [f64; 3], alpha: Option<f64>) {
+        let [r, g, b] = rgb;
+        self.picked = [Some(r.max(g).max(b)), Some(r), Some(g), Some(b), alpha];
+    }
+
+    pub fn picked(&self) -> Option<f64> {
+        self.picked[self.channel]
+    }
+
+    /// `gimp_curves_tool_button_release`: a point where the picked value is, on the current channel (Shift) or on every
+    /// channel (Ctrl). It lies on the curve as it is, so nothing changes until it is moved.
+    pub fn add_picked(&mut self, all: bool) {
+        let (channel, corner) = (self.channel, self.selected_is_corner());
+        for c in if all { 0..5 } else { channel..channel + 1 } {
+            let Some(x) = self.picked[c] else { continue };
+            self.channel = c;
+            let found = self.points().iter().position(|p| (p.0 - x).abs() < 1e-6);
+            let i = match found {
+                Some(i) => i,
+                None if self.points().len() >= MAX_POINTS => continue,
+                None => {
+                    let y = self.height_at(x);
+                    let i = self.points().iter().position(|p| p.0 > x).unwrap_or(self.points().len());
+                    self.curves[c].insert(i, (x, y));
+                    self.corners[c].insert(i, corner);
+                    i
+                }
+            };
+            if c == channel {
+                self.selected = Some(i);
+            }
+        }
+        self.channel = channel;
+        self.serial += 1;
+    }
+
     /// 方向鍵與 Delete(`gimp_curve_view_key_press`):左右換選取點,上下移動 y,Delete 刪除。回傳是否處理。
     pub fn key(&mut self, key: CurveKey, shift: bool) -> bool {
         let (Some(i), None) = (self.selected, self.grab) else { return false };
@@ -251,6 +291,20 @@ mod tests {
 
     fn editor() -> CurveEditor {
         CurveEditor::default()
+    }
+
+    #[test]
+    fn a_picked_colour_marks_and_adds_points_on_the_curves() {
+        let mut e = editor();
+        e.pick([0.25, 0.5, 0.75], None);
+        assert_eq!(e.picked(), Some(0.75), "Value takes the largest channel");
+        e.add_picked(false);
+        assert_eq!((e.points().len(), e.selected()), (3, Some(1)));
+        e.add_picked(true);
+        e.set_channel(1);
+        assert_eq!(e.points()[1], (0.25, 0.25));
+        e.set_channel(4);
+        assert_eq!((e.picked(), e.points().len()), (None, 2));
     }
 
     #[test]

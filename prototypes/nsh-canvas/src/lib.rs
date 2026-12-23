@@ -377,6 +377,9 @@ fn slider_step(range: (f64, f64)) -> f64 {
 /// The pointer's place on the curve graph (0..1, y up) while it is pressed; the readout shows it.
 #[derive(Clone, Default, PartialEq)]
 struct CurvesCursor(Option<(f64, f64)>);
+/// Curves is waiting for a colour from the image (its dialog is hidden meanwhile).
+#[derive(Clone, Default, PartialEq)]
+struct CurvesPick(bool);
 
 /// File > New fields. The size is kept in pixels; the fields show it in `unit` (a resolution change keeps the pixels,
 /// as GIMP's template editor does).
@@ -1075,6 +1078,27 @@ fn tool_touch(e: &nsh_core::TouchEvent) {
         TouchPhase::End if !matches!(p.pointer_type, PointerType::Mouse) => None,
         _ => Some([p.location.x.0, p.location.y.0]),
     }));
+    // Curves' Pick: drag on the image, the release reads the colour (Shift adds a point, Ctrl one on every channel).
+    if global::<CurvesPick>().get_untracked().0 {
+        if e.phase == TouchPhase::End {
+            let (x, y) = vp.screen_to_image(p.location.x.0, p.location.y.0);
+            let at = (x.floor() as i32, y.floor() as i32);
+            if let Some(c) = session().layer_color_at(at) {
+                let has_alpha = model().layers.iter().any(|l| l.active && l.has_alpha);
+                let mut d = global::<CurvesDraft>().get();
+                d.0.pick([c.r as f64, c.g as f64, c.b as f64], has_alpha.then_some(c.a as f64));
+                if e.modifiers.shift || e.modifiers.ctrl {
+                    d.0.add_picked(e.modifiers.ctrl);
+                    session().preview_procedure("Curves", "gimp:curves", Some(d.0.args()));
+                }
+                global::<CurvesDraft>().set(d);
+            }
+        }
+        if matches!(e.phase, TouchPhase::End | TouchPhase::Cancel) {
+            global::<CurvesPick>().set(CurvesPick(false));
+        }
+        return;
+    }
     // A Levels picker takes the next press on the image; the rest of that press never reaches the tool.
     thread_local! {
         static PICK_PRESS: Cell<bool> = const { Cell::new(false) };
@@ -4794,6 +4818,17 @@ fn curves_dialog() -> impl IntoElement {
         .h(px(CURVE_SIZE as f32))
         .test_id("curve-graph")
         .child(image(curve_picture_cached).w_full().h_full())
+        // Where the colour picked from the image falls (`gimp_curve_view_set_xpos`).
+        .child(when(
+            || global::<CurvesDraft>().get().0.picked().is_some(),
+            || view()
+                .absolute()
+                .top_0()
+                .bottom_0()
+                .w(px(1.0))
+                .left(move || px(global::<CurvesDraft>().get().0.picked().unwrap_or(0.0) as f32 * (CURVE_SIZE - 1) as f32))
+                .bg(rgb(TEXT())),
+        ))
         .child(handles)
         .on_touch(move |e: &nsh_core::TouchEvent| {
             use nsh_core::TouchPhase;
@@ -4829,6 +4864,7 @@ fn curves_dialog() -> impl IntoElement {
                 .flex_row()
                 .justify_end()
                 .gap(px(GAP))
+                .child(chip(|| "Pick".into(), || false, || global::<CurvesPick>().set(CurvesPick(true))))
                 .child(chip(|| "Corner".into(), move || global::<CurvesDraft>().get().0.selected_is_corner(), move || edit(&|d| d.toggle_corner())))
                 .child(chip(|| "Log".into(), move || global::<CurvesDraft>().get().0.log_scale, move || edit(&|d| d.toggle_log_scale())))
                 .child(chip(|| "Reset Channel".into(), || false, move || edit(&|d| d.reset_channel())))
@@ -4844,7 +4880,7 @@ fn curves_dialog() -> impl IntoElement {
                     },
                 )),
         );
-    overlay(|| global::<CurvesOpen>().get().0, "Curves", close, content)
+    overlay(|| global::<CurvesOpen>().get().0 && !global::<CurvesPick>().get().0, "Curves", close, content)
 }
 
 thread_local! {
