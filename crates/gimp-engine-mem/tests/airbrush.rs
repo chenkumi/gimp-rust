@@ -61,3 +61,40 @@ fn flow_builds_up_with_every_stamp_and_opacity_caps_the_result() {
     }
     assert!((dark(0.5, 0.5, 20) as f32 - 127.5).abs() <= 1.0, "opacity: {}", dark(0.5, 0.5, 20));
 }
+
+/// `gimpoperationantierase.c`:`a + (1 − a) × 覆蓋率`,顏色不動。
+#[test]
+fn anti_erase_brings_back_what_the_eraser_took() {
+    let e = MemEngine::new();
+    let (d, layer) = doc(&e);
+    let brush = |erase, opacity| BrushSettings {
+        mirror: Default::default(),
+        aspect_ratio: 0.0,
+        angle: 0.0,
+        brush: "round".into(),
+        size: 9.0,
+        hardness: 1.0,
+        spacing: 0.1,
+        opacity,
+        incremental: false,
+        hard: false,
+        color: Rgba { r: 0.0, g: 0.0, b: 0.0, a: 1.0 },
+        erase,
+    };
+    // A background layer has no alpha channel to erase.
+    e.execute(Command::AddAlphaChannel { doc: d, layer }).unwrap();
+    let stroke = |begin: Command| {
+        let mut tx = e.transaction(d, "Erase").unwrap();
+        tx.execute(begin).unwrap();
+        let s = StrokeSample { pos: (20.0, 20.0), pressure: 1.0, tilt: (0.0, 0.0), time_ms: 0 };
+        tx.execute(Command::StrokeSegment { doc: d, samples: vec![s] }).unwrap();
+        tx.execute(Command::StrokeEnd { doc: d }).unwrap();
+        tx.commit().unwrap();
+        let px = &e.flatten(d).unwrap().data[(20 * 40 + 20) * 4..][..4];
+        [px[0], px[3]]
+    };
+    assert_eq!(stroke(Command::StrokeBegin { doc: d, layer, brush: brush(true, 1.0) })[1], 0);
+    let half = stroke(Command::AntiEraseBegin { doc: d, layer, brush: brush(false, 0.5) });
+    assert_eq!(half, [255, 128], "the white is still there");
+    assert_eq!(stroke(Command::AntiEraseBegin { doc: d, layer, brush: brush(false, 1.0) }), [255, 255]);
+}

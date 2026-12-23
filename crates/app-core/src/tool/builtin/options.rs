@@ -266,6 +266,13 @@ pub fn align_options() -> Vec<ToolOptionSpec> {
     ]
 }
 
+/// Eraser: the paintbrush's options plus `gimperaseroptions.c`'s.
+pub fn eraser_options() -> Vec<ToolOptionSpec> {
+    let mut specs = paint_options();
+    specs.push(spec("anti-erase", "Anti erase", ParamType::Bool, Value::Bool(false), None, OptionWidget::Checkbox, "Eraser"));
+    specs
+}
+
 /// Airbrush: the paintbrush's options (no "Incremental", `gimppaintoptions-gui.c`) plus `gimpairbrushoptions.c`'s.
 pub fn airbrush_options() -> Vec<ToolOptionSpec> {
     let mut specs = paint_options();

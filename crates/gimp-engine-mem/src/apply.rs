@@ -46,6 +46,8 @@ struct Stroke {
     retouch: Option<crate::retouch::Retouch>,
     /// 噴槍的流量(每個印章覆蓋率的倍數);一般筆刷是 1。
     flow: f32,
+    /// Anti erase:`brush.erase` 成立時把 Alpha 加回來而不是擦掉。
+    anti: bool,
     /// 最後一個指標事件,`StrokeStamp` 用。
     last_sample: Option<StrokeSample>,
     /// 筆刷管線:管線本身、選取狀態與上一個指標座標(算方向用)。`source` 是管線的代表筆刷(縮放比與軸取自它),
@@ -327,6 +329,7 @@ pub fn label_of(cmd: &Command) -> String {
         },
         Command::StrokeBegin { .. } | Command::StrokeSegment { .. } | Command::StrokeStamp { .. } | Command::StrokeEnd { .. } => "Paint Stroke",
         Command::AirbrushBegin { .. } => "Airbrush",
+        Command::AntiEraseBegin { .. } => "Anti Erase",
         Command::Call(c) => return c.name.clone(),
         Command::Select { shape, .. } => shape_label(shape),
         _ => "Edit",
@@ -409,6 +412,7 @@ fn supports_16_bit(cmd: &Command) -> bool {
         | Command::CloneBegin { .. }
         | Command::RetouchBegin { .. }
         | Command::AirbrushBegin { .. }
+        | Command::AntiEraseBegin { .. }
         | Command::StrokeStamp { .. }
         | Command::StrokeBegin { .. }
         | Command::StrokeSegment { .. }
@@ -466,6 +470,7 @@ fn supports_float(cmd: &Command) -> bool {
             | Command::CloneBegin { .. }
             | Command::RetouchBegin { .. }
             | Command::AirbrushBegin { .. }
+            | Command::AntiEraseBegin { .. }
             | Command::StrokeStamp { .. }
             | Command::StrokeBegin { .. }
             | Command::StrokeSegment { .. }
@@ -1406,13 +1411,21 @@ fn apply_inner(work: &mut Work, cmd: Command, env: &Env<'_>) -> Result<CommandOu
                 BrushSource::Pipe(p) => Some((p.clone(), p.new_state(), None)),
                 _ => None,
             };
-            work.stroke = Some(Stroke { layer, channel, stand_in, brush, source, interp: None, last_pressure: 1.0, tiles: HashMap::new(), stamps: Default::default(), pipe, clone: None, retouch: None, flow: 1.0, last_sample: None });
+            work.stroke = Some(Stroke { layer, channel, stand_in, brush, source, interp: None, last_pressure: 1.0, tiles: HashMap::new(), stamps: Default::default(), pipe, clone: None, retouch: None, flow: 1.0, anti: false, last_sample: None });
         }
         Command::AirbrushBegin { layer, mut brush, flow, .. } => {
             brush.incremental = false;
             apply_inner(work, Command::StrokeBegin { doc: env.doc, layer, brush }, env)?;
             if let Some(s) = work.stroke.as_mut() {
                 s.flow = flow.clamp(0.0, 1.0);
+            }
+        }
+        Command::AntiEraseBegin { layer, mut brush, .. } => {
+            brush.erase = false;
+            apply_inner(work, Command::StrokeBegin { doc: env.doc, layer, brush }, env)?;
+            if let Some(s) = work.stroke.as_mut() {
+                s.brush.erase = true;
+                s.anti = true;
             }
         }
         Command::CloneBegin { layer, mut brush, source, .. } => {
@@ -2140,7 +2153,7 @@ fn stroke_segment(work: &mut Work, samples: &[StrokeSample], doc: DocId, again: 
                     dirty = union(dirty, match clone {
                         _ if done.is_some() => done.flatten(),
                         Some((s, delta)) if s.spec.heal => heal_stamp(layer, cx as f32, cy as f32, &mut cache.1, &stroke.brush, sel.as_deref(), light, s, delta),
-                        _ => stamp(layer, tiles, cx as f32, cy as f32, &mut cache.1, &stroke.brush, rgba, rgba16, rgbaf, sel.as_deref(), light, clone, stroke.flow),
+                        _ => stamp(layer, tiles, cx as f32, cy as f32, &mut cache.1, &stroke.brush, rgba, rgba16, rgbaf, sel.as_deref(), light, clone, stroke.flow, stroke.anti),
                     });
                     stroke.stamps[slot] = Some(cache);
                 }
@@ -2248,6 +2261,7 @@ fn stamp(
     light: Light,
     clone: Option<(&crate::clone::Sampler, (i32, i32))>,
     flow: f32,
+    anti: bool,
 ) -> Option<Rect> {
     let off = layer.offset;
     let bpp = layer.bpp;
@@ -2325,7 +2339,7 @@ fn stamp(
                     };
                     let mut out = old;
                     if brush.erase {
-                        out[3] = da * (1.0 - a);
+                        out[3] = if anti { da + (1.0 - da) * a } else { da * (1.0 - a) };
                     } else if a > 0.0 {
                         let oa = a + da * (1.0 - a);
                         for c in 0..3 {
@@ -2363,7 +2377,7 @@ fn stamp(
                     };
                     let mut out = old;
                     if brush.erase {
-                        out[3] = (da * (1.0 - a) * 65535.0 + 0.5) as u16;
+                        out[3] = ((if anti { da + (1.0 - da) * a } else { da * (1.0 - a) }) * 65535.0 + 0.5) as u16;
                     } else if a > 0.0 {
                         let oa = a + da * (1.0 - a);
                         for c in 0..3 {
@@ -2398,7 +2412,7 @@ fn stamp(
                     _ => rgba,
                 };
                 if brush.erase {
-                    tile[i + 3] = (da * (1.0 - a) * 255.0 + 0.5) as u8;
+                    tile[i + 3] = ((if anti { da + (1.0 - da) * a } else { da * (1.0 - a) }) * 255.0 + 0.5) as u8;
                 } else if a > 0.0 {
                     let oa = a + da * (1.0 - a);
                     for c in 0..3 {

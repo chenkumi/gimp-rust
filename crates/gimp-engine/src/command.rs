@@ -757,6 +757,9 @@ pub enum Command {
     /// 噴槍的一筆(`gimpairbrush.c`):每個印章的覆蓋率乘上 `flow`(0..1),同一筆內持續累積到 1
     /// (`gimp_gegl_combine_mask_weird` 的 stipple 分支);之後同樣接 `StrokeSegment`、`StrokeStamp` 與 `StrokeEnd`。
     AirbrushBegin { doc: DocId, layer: LayerId, brush: BrushSettings, flow: f32 },
+    /// 橡皮擦的 Anti erase(`gimpoperationantierase.c`):不改顏色,把擦掉的 Alpha 加回來
+    /// (`a + (1 − a) × 覆蓋率`);沒有 Alpha 色版的圖層上沒有效果。之後同樣接 `StrokeSegment` 與 `StrokeEnd`。
+    AntiEraseBegin { doc: DocId, layer: LayerId, brush: BrushSettings },
     /// 在筆劃目前的位置再蓋一次(噴槍停住不動時由計時器送出)。
     StrokeStamp { doc: DocId },
     StrokeSegment { doc: DocId, samples: Vec<StrokeSample> },

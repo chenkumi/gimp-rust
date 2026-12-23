@@ -15,7 +15,7 @@
 use gimp_engine::command::{BrushSettings, StrokeSample};
 use gimp_engine::{Command, DocId};
 
-use super::options::{airbrush_options, paint_options, stabilizer_kind};
+use super::options::{airbrush_options, eraser_options, paint_options, stabilizer_kind};
 use crate::stabilizer::{Pt, RawSample, StrokeContext, StrokeStabilizer};
 use crate::tool::{
     Action, ControlAction, ControlReason, Key, KeyEvent, Mods, PointerEvent, PointerPhase, Shortcut, Tool, ToolEnv, ToolId,
@@ -44,8 +44,10 @@ pub fn airbrush_info() -> ToolInfo {
     ToolInfo { options: airbrush_options(), ..info(AIRBRUSH, "Airbrush", "airbrush", Shortcut { key: Key::Char('a'), mods: Mods::default() }) }
 }
 
+/// Alt held at the press flips "Anti erase" (`gimp_eraser_tool_modifier_key`).
 pub fn eraser_info() -> ToolInfo {
-    info(ERASER, "Eraser", "eraser", Shortcut { key: Key::Char('e'), mods: Mods { shift: true, ..Mods::default() } })
+    let shortcut = Shortcut { key: Key::Char('e'), mods: Mods { shift: true, ..Mods::default() } };
+    ToolInfo { options: eraser_options(), ..info(ERASER, "Eraser", "eraser", shortcut) }
 }
 
 fn info(id: &str, label: &str, icon: &str, shortcut: Shortcut) -> ToolInfo {
@@ -234,6 +236,8 @@ impl Tool for PaintTool {
                     Action::TxExecute(if self.airbrush {
                         let flow = env.options.float("flow").unwrap_or(10.0) as f32 / 100.0;
                         Command::AirbrushBegin { doc: env.doc, layer, brush, flow }
+                    } else if self.erase && (matches!(env.options.get("anti-erase"), Some(gimp_engine::Value::Bool(true))) ^ e.mods.alt) {
+                        Command::AntiEraseBegin { doc: env.doc, layer, brush }
                     } else {
                         Command::StrokeBegin { doc: env.doc, layer, brush }
                     }),
