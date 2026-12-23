@@ -355,7 +355,7 @@ pub fn ink_options() -> Vec<ToolOptionSpec> {
     specs.retain(|s| matches!(s.param.name.as_str(), "mode" | "opacity" | "stabilizer"));
     let d = InkSettings::default();
     let number = |name: &str, label: &str, default: f32, range: (f64, f64), group: &str| {
-        spec(name, label, ParamType::Float, Value::Float(default as f64), Some(range), OptionWidget::Slider, group)
+        spec(name, label, ParamType::Float, Value::Float((default as f64 * 1000.0).round() / 1000.0), Some(range), OptionWidget::Slider, group)
     };
     let shapes = [("circle", "Circle"), ("square", "Square"), ("diamond", "Diamond")]
         .into_iter()
