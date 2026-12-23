@@ -537,3 +537,29 @@ fn crop_selected_layers_only_resizes_the_layer_and_fills_what_is_new() {
     let layer = m.layers.iter().find(|l| l.active).unwrap();
     assert_eq!((layer.offset, layer.size), (gimp_engine::Point { x: 10, y: 10 }, gimp_engine::Size { w: 100, h: 50 }));
 }
+
+#[test]
+fn foreground_select_takes_what_is_painted_on_enter() {
+    use app_core::tool::builtin::foreground_tool::FOREGROUND_SELECT;
+    let white = gimp_engine::Rgba { r: 1.0, g: 1.0, b: 1.0, a: 1.0 };
+    let s = app_core::Session::new_blank((400, 300), gimp_engine::Resolution::default(), gimp_engine::Unit::Pixel, Some(white), gimp_engine::PixelFormat::RGBA8, gimp_engine::ColorSpace::SRGB, None);
+    // A black square on the white background, then a loose outline around it and one stroke inside.
+    use_tool(&s, select::RECT_SELECT);
+    drag(&s, (100.0, 100.0), (150.0, 150.0), Mods::default());
+    s.dispatch(Intent::FillWithColor { foreground: true });
+    s.dispatch(Intent::SelectNone);
+    settle(&s);
+    use_tool(&s, FOREGROUND_SELECT);
+    s.pointer_down(&at(80.0, 80.0, 0, Mods::default()), Button::Primary);
+    for (i, p) in [(170.0, 80.0), (170.0, 170.0), (80.0, 170.0), (80.0, 82.0)].into_iter().enumerate() {
+        s.pointer_moved(&at(p.0, p.1, 10 + i as u64, Mods::default()));
+    }
+    s.pointer_up(&at(80.0, 82.0, 40, Mods::default()), Button::Primary);
+    settle(&s);
+    drag(&s, (110.0, 125.0), (140.0, 125.0), Mods::default());
+    // Leaving the tool makes the selection.
+    use_tool(&s, select::RECT_SELECT);
+    settle(&s);
+    let b = s.model().selection_bounds.expect("selection");
+    assert_eq!((b.x, b.y, b.w, b.h), (100, 100, 50, 50));
+}

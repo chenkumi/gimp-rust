@@ -8,6 +8,7 @@ mod apply;
 mod align;
 mod clone;
 mod seamless;
+mod matting;
 mod retouch;
 mod colormgmt;
 mod brush;

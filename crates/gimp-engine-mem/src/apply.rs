@@ -234,6 +234,7 @@ fn shape_label(shape: &SelectionShape) -> &'static str {
         SelectionShape::Ellipse { .. } => "Ellipse Select",
         SelectionShape::RoundRect { .. } => "Rounded Rectangle Select",
         SelectionShape::Polygon { .. } => "Free Select",
+        SelectionShape::Matting { .. } => "Foreground Select",
         SelectionShape::Feathered { shape, .. } => shape_label(shape),
         SelectionShape::FromLayerAlpha(_) => "Alpha to Selection",
         SelectionShape::FromLayerMask(_) => "Mask to Selection",
@@ -1935,6 +1936,9 @@ fn new_selection(work: &Work, env: &Env<'_>, shape: SelectionShape) -> Result<Op
             let new = new_selection(work, env, *shape)?;
             if radius > 0.0 { new.and_then(|s| s.feather(radius)) } else { new }
         }
+        SelectionShape::Matting { layer, outline, strokes, iterations } => {
+            crate::matting::select(size, work.layer(layer, env.doc)?, &outline, &strokes, iterations.clamp(1, 10))?
+        }
         SelectionShape::FromLayerAlpha(id) => {
             let l = work.layer(id, env.doc)?;
             // 沒有 Alpha 色版 = 整層都不透明。
@@ -1980,6 +1984,7 @@ fn retarget_sources(state: &State, shape: SelectionShape) -> SelectionShape {
         SelectionShape::FromLayerAlpha(id) => SelectionShape::FromLayerAlpha(anchor_target(state, id)),
         SelectionShape::FromLayerMask(id) => SelectionShape::FromLayerMask(anchor_target(state, id)),
         SelectionShape::Wand { layer, at, options } => SelectionShape::Wand { layer: anchor_target(state, layer), at, options },
+        SelectionShape::Matting { layer, outline, strokes, iterations } => SelectionShape::Matting { layer: anchor_target(state, layer), outline, strokes, iterations },
         SelectionShape::Feathered { shape, radius } => {
             SelectionShape::Feathered { shape: Box::new(retarget_sources(state, *shape)), radius }
         }

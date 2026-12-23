@@ -360,6 +360,21 @@ pub enum BorderStyle {
     Feathered,
 }
 
+/// 前景選取三分圖上的一筆(文件座標):圓頭、寬 `width` 像素。
+#[derive(Clone, Debug, PartialEq)]
+pub struct TrimapStroke {
+    pub mark: TrimapMark,
+    pub width: f32,
+    pub points: Vec<(f32, f32)>,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum TrimapMark {
+    Foreground,
+    Background,
+    Unknown,
+}
+
 #[derive(Clone, Debug, PartialEq)]
 pub enum SelectionShape {
     All,
@@ -397,6 +412,9 @@ pub enum SelectionShape {
     Sharpen,
     /// 修改現有選取:補起被選取包住的洞(GIMP *Select > Remove Holes*,`gimp_channel_flood`);碰到選取外框的洞不算。
     RemoveHoles,
+    /// 前景選取(`gimpforegroundselecttool.c`):`outline` 內是未知區、外面是背景,`strokes` 標出前景與背景,
+    /// 再從 `layer` 的像素估計遮罩(`iterations` 次)。
+    Matting { layer: LayerId, outline: Vec<(f32, f32)>, strokes: Vec<TrimapStroke>, iterations: u32 },
     /// 由圖層 alpha 產生。
     FromLayerAlpha(LayerId),
     /// Layer > Mask > Mask to Selection:圖層遮罩的值。
