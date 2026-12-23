@@ -83,6 +83,7 @@ fn orient(w: u32, h: u32, data: Vec<u8>, o: u16) -> (u32, u32, Vec<u8>) {
 fn single_layer(size: Size, data: Vec<u8>, has_alpha: bool, icc_profile: Option<Vec<u8>>, resolution: Option<Resolution>) -> LoadedImage {
     let format = PixelFormat::RGBA8;
     LoadedImage {
+        colormap: None,
         size,
         format,
         color_space: ColorSpace::SRGB,

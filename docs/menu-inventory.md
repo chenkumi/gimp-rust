@@ -10,7 +10,7 @@
 | Edit | Keyboard Shortcuts 重新綁定、Preferences(目前只有部分 Settings) | |
 | View | Dot for Dot、Show All、Show Sample Points、Snap 到路徑 / 邊界 / 等距、Display Filters;自訂旋轉角度 | |
 | Image | 格線顏色、Print Size | |
-| Image | Indexed 模式、32 位元整數 / 64 位元浮點 | |
+| Image | Indexed 模式(Image > Mode)、32 位元整數 / 64 位元浮點 | 完成 |
 | Colors | Histogram 對話框(面板已有) | |
 | Filters / Blur | Focus | GEGL 移植 |
 | Filters / Enhance | Deinterlace | GEGL 移植 |

@@ -72,6 +72,7 @@ impl FileFormat for PngFormat {
         let format = if deep { PixelFormat::RGBA16 } else { PixelFormat::RGBA8 };
         let size = Size { w: info.width, h: info.height };
         Ok(LoadedImage {
+            colormap: None,
             size,
             format,
             color_space: ColorSpace::SRGB,

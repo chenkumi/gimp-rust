@@ -120,7 +120,7 @@
 | 9 | 前景選取、繪畫選取 | `gimpforegroundselecttool.c`、`gimppaintselecttool.c` | 同上 | 前景選取完成(global matting,GIMP 預設的 Levin 未移植;畫面待目視)。繪畫選取不做:GIMP 的 Playground 實驗工具,依賴 GEGL workshop 與外部 maxflow |
 | 10 | N 點變形、籠形變形 | `gimpnpointdeformationtool.c`、`gimpcagetool.c` | 同上 | 完成(畫面待目視)。N 點變形:控制點一次拖一個;籠形:頂點一次拖一個,閉合後不增減 |
 | 11 | MyPaint 畫筆 | `gimpmybrushtool.c`;動工時先決定移植或綁定 libmypaint | 同上 | 完成(畫面待目視)。決定移植:libmypaint(ISC)的動態引擎 + GIMP 自己的 surface。內建 6 支自訂筆刷;mypaint-brushes 的 `.myb` 放到 `%APPDATA%/gimp-rust/mypaint-brushes` 才會出現。沒有對稱繪畫 |
-| 12 | Indexed 模式、32 位元整數與 64 位元浮點 | 儲存、合成、轉換、XCF | 引擎測試、XCF 往返 | |
+| 12 | Indexed 模式、32 位元整數與 64 位元浮點 | 儲存、合成、轉換、XCF | 引擎測試、XCF 往返 | 完成(畫面待目視)。U32 / F64 以 f32 儲存(超過 24 位元有效位數的部分不保留)。Indexed:像素仍以 RGBA8 儲存,每次編輯後對回色表、Alpha 二值化;灰階走 RGB 量化;濾鏡不停用(結果對回色表);PNG 匯出仍是 RGBA |
 
 ## 驗證
 

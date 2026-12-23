@@ -446,6 +446,8 @@ impl Default for Simulation {
 
 #[derive(Clone, Debug, PartialEq)]
 pub struct DocumentInfo {
+    /// 索引色影像的色表;其他模式是 `None`。
+    pub colormap: Option<Vec<[u8; 3]>>,
     pub id: DocId,
     pub name: String,
     pub size: Size,

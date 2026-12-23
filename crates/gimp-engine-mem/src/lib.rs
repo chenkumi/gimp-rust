@@ -11,6 +11,7 @@ mod seamless;
 mod matting;
 mod meshwarp;
 mod cage;
+mod indexed;
 mod mypaint;
 mod retouch;
 mod colormgmt;
@@ -807,6 +808,7 @@ impl Inner {
                     colormgmt::validate(p, format.is_gray())?;
                 }
                 let mut st = State {
+                    colormap: None,
                     name: "Untitled".into(),
                     size,
                     format,
@@ -1058,7 +1060,7 @@ fn doc_of(cmd: &Command) -> Option<DocId> {
         | MergeDown { doc, .. } | SetLayer { doc, .. } | SetActiveLayer { doc, .. } | SetLayerMask { doc, .. } | ApplyLayerMask { doc, .. } | SetMaskState { doc, .. } | FillMask { doc, .. }
         | AddEffect { doc, .. } | SetEffect { doc, .. } | RemoveEffect { doc, .. } | MoveEffect { doc, .. }
         | MergeEffects { doc, .. } | Select { doc, .. } | ApplyFilter { doc, .. } | Transform { doc, .. } | Warp { doc, .. } | Flip { doc, .. } | FloatSelection { doc, .. } | Paste { doc, .. } | PasteNamed { doc, .. } | CopyNamed { doc, .. } | FillSelectionOutline { doc, .. } | PasteInto { doc, .. } | Copy { doc, .. } | AnchorFloating { doc } | FloatingToLayer { doc } | CancelFloating { doc } | BucketFill { doc, .. } | Gradient { doc, .. } | AddTextLayer { doc, .. } | SetText { doc, .. } | PatternFill { doc, .. } | StrokeSelection { doc, .. } | AddSamplePoint { doc, .. } | MoveSamplePoint { doc, .. } | RemoveSamplePoint { doc, .. } | SetSamplePointMode { doc, .. } | EditPath { doc, .. } | TransformPath { doc, .. } | SetActivePath { doc, .. } | SetPathVisible { doc, .. } | DeletePath { doc, .. } | RenamePath { doc, .. } | DuplicatePath { doc, .. } | SelectionToPath { doc, .. } | TextToPath { doc, .. } | DistortSelection { doc, .. } | FillPath { doc, .. } | DrawShape { doc, .. } | StrokePath { doc, .. } | StrokeWithBrush { doc, .. } | SaveSelectionToChannel { doc } | SetActiveChannel { doc, .. } | SetChannelProps { doc, .. } | FillChannel { doc, .. } | SetQuickMask { doc, .. } | SetQuickMaskInverted { doc, .. } | DeleteChannel { doc, .. } | RenameChannel { doc, .. } | DuplicateChannel { doc, .. }
-        | Fill { doc, .. } | StrokeBegin { doc, .. } | CloneBegin { doc, .. } | RetouchBegin { doc, .. } | AirbrushBegin { doc, .. } | AntiEraseBegin { doc, .. } | InkBegin { doc, .. } | MyPaintBegin { doc, .. } | StrokeStamp { doc, .. } | AlignLayers { doc, .. } | StrokeSegment { doc, .. } | StrokeEnd { doc, .. }
+        | Fill { doc, .. } | StrokeBegin { doc, .. } | CloneBegin { doc, .. } | RetouchBegin { doc, .. } | AirbrushBegin { doc, .. } | AntiEraseBegin { doc, .. } | InkBegin { doc, .. } | MyPaintBegin { doc, .. } | ConvertToIndexed { doc, .. } | ConvertToRgb { doc } | StrokeStamp { doc, .. } | AlignLayers { doc, .. } | StrokeSegment { doc, .. } | StrokeEnd { doc, .. }
         | ResizeLayer { doc, .. } | ScaleImage { doc, .. } | ScaleLayer { doc, .. } | FlipImage { doc, .. } | RotateImage { doc, .. } | RotateImageBy { doc, .. } | Rasterize { doc, .. } | FlipLayer { doc, .. } | RotateLayer { doc, .. } | FlattenImage { doc, .. } | AddAlphaChannel { doc, .. } | RemoveAlphaChannel { doc, .. } | MergeVisibleLayers { doc, .. } | CopyFloatSelection { doc, .. } | NewLayerFromVisible { doc } | CropLayerToContent { doc, .. } | SaveCopy { doc, .. } | CopyVisible { doc } | CropImageToContent { doc }
         | ResizeCanvas { doc, .. } | Crop { doc, .. } | ImportLayers { doc, .. } | AddGuide { doc, .. } | SetGrid { doc, .. } | SetResolution { doc, .. } | AssignProfile { doc, .. } | ConvertProfile { doc, .. } | MoveGuide { doc, .. } | RemoveGuide { doc, .. } => Some(*doc),
         Call(ProcedureCall { args, .. }) => args.iter().find_map(|(k, v)| match (k.as_str(), v) {
@@ -1306,6 +1308,7 @@ pub(crate) fn flatten(st: &State) -> PixelBuffer {
 
 fn state_from_loaded(img: LoadedImage) -> Result<State> {
     let mut st = State {
+        colormap: img.colormap.map(indexed::Colormap::new),
         name: String::new(),
         size: img.size,
         format: img.format,
@@ -1516,6 +1519,7 @@ impl MemTx {
     /// 把工作副本目前的狀態發布成即時預覽,並通知前端。沒有新的變動時什麼都不做。
     fn publish_preview(&mut self) {
         let Some(work) = self.work.as_mut() else { return };
+        work.enforce_colormap();
         if work.delta.is_none() && !work.structure_delta {
             return;
         }
@@ -1541,7 +1545,8 @@ impl MemTx {
     }
 
     fn commit_inner(mut self, mut out: CommandOutcome) -> Result<CommandOutcome> {
-        let work = self.work.take().ok_or(EngineError::TransactionClosed)?;
+        let mut work = self.work.take().ok_or(EngineError::TransactionClosed)?;
+        work.enforce_colormap();
         if self.ctl.cancel.load(Ordering::Relaxed) {
             return Err(EngineError::Cancelled);
         }

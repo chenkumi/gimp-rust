@@ -258,6 +258,8 @@ pub struct LoadedChannel {
 }
 
 pub struct LoadedImage {
+    /// 索引色影像的色表。
+    pub colormap: Option<Vec<[u8; 3]>>,
     pub size: Size,
     pub format: PixelFormat,
     pub color_space: ColorSpace,

@@ -6470,6 +6470,35 @@ fn stroke_choices_for(filter: &'static str, key: &'static str, labels: &[&str]) 
     labels.iter().enumerate().map(|(i, l)| check_entry(l, move || color_value(filter, key, 0.0) as usize == i, move || set_color_value(filter, key, i as f64))).collect()
 }
 
+/// Image > Mode: the options of the indexed conversion (GIMP's dialog) and the two conversions.
+fn mode_entries() -> Vec<Entry> {
+    use gimp_engine::command::{IndexedDither, IndexedPalette};
+    let on = |key: &'static str, default: f64| color_value("indexed", key, default) > 0.0;
+    let toggle = move |label: &str, key: &'static str, default: f64| {
+        check_entry(label, move || on(key, default), move || set_color_value("indexed", key, if on(key, default) { 0.0 } else { 1.0 }))
+    };
+    vec![
+        intent_entry("RGB", Intent::ConvertToRgb),
+        Entry::Sep,
+        Entry::Sub("Palette".into(), stroke_choices_for("indexed", "palette", &["Generate optimum palette", "Web-optimized", "Black and white (1-bit)", "Current palette"])),
+        Entry::Field("Maximum colors", Rc::new(|| color_value("indexed", "colors", 256.0)), Rc::new(|v| set_color_value("indexed", "colors", v)), (2.0, 256.0)),
+        Entry::Sub("Color dithering".into(), stroke_choices_for("indexed", "dither", &["None", "Floyd-Steinberg (normal)", "Floyd-Steinberg (reduced color bleeding)", "Positioned"])),
+        toggle("Dither transparency", "alpha", 0.0),
+        toggle("Remove unused and duplicate colors", "unused", 1.0),
+        entry("Convert to Indexed", move || {
+            let palette = match color_value("indexed", "palette", 0.0) as i64 {
+                1 => IndexedPalette::Web,
+                2 => IndexedPalette::Mono,
+                3 => IndexedPalette::Custom(app_core::resources::palette(&model().palette).map_or_else(Vec::new, |p| p.colors.iter().map(|c| c.rgb).collect())),
+                _ => IndexedPalette::Generate { colors: color_value("indexed", "colors", 256.0).round() as u32 },
+            };
+            let dither = [IndexedDither::None, IndexedDither::FloydSteinberg, IndexedDither::FloydSteinbergLowBleed, IndexedDither::Positioned]
+                [(color_value("indexed", "dither", 0.0) as usize).min(3)];
+            dispatch(Intent::ConvertToIndexed { palette, dither, dither_alpha: on("alpha", 0.0), remove_unused: on("unused", 1.0) });
+        }),
+    ]
+}
+
 /// A filter without options: applies right away.
 fn color_action(label: &'static str, name: &'static str) -> Entry {
     entry(label, move || {
@@ -7130,6 +7159,7 @@ fn menu_bar() -> impl IntoElement {
         intent_entry("Merge visible layers", Intent::MergeVisibleLayers),
         intent_entry("Flatten image", Intent::FlattenImage),
         intent_entry("Crop to content", Intent::CropImageToContent),
+        Entry::Sub("Mode".into(), mode_entries()),
         entry("Image Properties…", || global::<PropertiesOpen>().set(PropertiesOpen(true))),
         Entry::Sep,
         Entry::Field("Canvas width", get_w, set_w, (1.0, 262_144.0)),

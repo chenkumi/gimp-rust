@@ -63,6 +63,7 @@ const PROP_EDIT_MASK: u32 = 12;
 const PROP_SHOW_MASK: u32 = 13;
 const PROP_OFFSETS: u32 = 15;
 const PROP_COMPRESSION: u32 = 17;
+const PROP_COLORMAP: u32 = 1;
 const PROP_GUIDES: u32 = 18;
 const PROP_OLD_SAMPLE_POINTS: u32 = 27;
 const PROP_SAMPLE_POINTS: u32 = 39;
@@ -395,7 +396,7 @@ fn walk<'a>(layers: &'a [gimp_engine::LayerInfo], path: &mut Vec<u32>, out: &mut
     }
 }
 
-fn write_layer(o: &mut Out, l: &gimp_engine::LayerInfo, rgba: &PixelBuffer, mask: Option<(Vec<u8>, u32)>, active: bool, place: &Place, perceptual: bool, gray: bool, precision: gimp_engine::Precision) -> Result<()> {
+fn write_layer(o: &mut Out, l: &gimp_engine::LayerInfo, rgba: &PixelBuffer, mask: Option<(Vec<u8>, u32)>, active: bool, place: &Place, perceptual: bool, gray: bool, colormap: Option<&[[u8; 3]]>, precision: gimp_engine::Precision) -> Result<()> {
     let (w, h) = (l.size.w, l.size.h);
     let sample = sample_bytes(precision);
     let stored = 4 * sample;
@@ -405,7 +406,9 @@ fn write_layer(o: &mut Out, l: &gimp_engine::LayerInfo, rgba: &PixelBuffer, mask
     o.u32(w);
     o.u32(h);
     // GIMP_RGB_IMAGE 0 / GIMP_RGBA_IMAGE 1 / GIMP_GRAY_IMAGE 2 / GIMP_GRAYA_IMAGE 3
+    // 索引色:GIMP_INDEXED_IMAGE 4 / GIMP_INDEXEDA_IMAGE 5
     o.u32(match (gray, l.has_alpha) {
+        _ if colormap.is_some() => 4 + l.has_alpha as u32,
         (false, false) => 0,
         (false, true) => 1,
         (true, false) => 2,
@@ -476,12 +479,28 @@ fn write_layer(o: &mut Out, l: &gimp_engine::LayerInfo, rgba: &PixelBuffer, mask
         (true, true) => &[0, 3],
         (true, false) => &[0],
     };
-    let data: Vec<u8> = if sample == 1 && comps.len() == 4 {
+    if let Some(colormap) = colormap {
+        // 像素是色表索引(影像的像素已經對回色表)。
+        let data: Vec<u8> = rgba
+            .data
+            .chunks_exact(4)
+            .flat_map(|p| {
+                let index = colormap.iter().position(|c| c[..] == p[..3]).unwrap_or(0) as u8;
+                [index, p[3]].into_iter().take(1 + l.has_alpha as usize)
+            })
+            .collect();
+        write_hierarchy(o, w, h, &data, 1 + l.has_alpha as u32)?;
+    }
+    let data: Vec<u8> = if colormap.is_some() {
+        Vec::new()
+    } else if sample == 1 && comps.len() == 4 {
         rgba.data.clone()
     } else {
         rgba.data.chunks_exact(4 * sample).flat_map(|p| comps.iter().flat_map(move |&c| p[c * sample..(c + 1) * sample].iter().rev().copied())).collect()
     };
-    write_hierarchy(o, w, h, &data, (comps.len() * sample) as u32)?;
+    if colormap.is_none() {
+        write_hierarchy(o, w, h, &data, (comps.len() * sample) as u32)?;
+    }
     // 遮罩是圖層結尾的一個通道(`xcf_save_channel`):寬、高、名稱、屬性、階層偏移、一個 0(沒有效果)、階層。
     if let Some((data, bpp)) = mask {
         let at = o.pos();
@@ -768,7 +787,7 @@ impl FileFormat for XcfFormat {
         o.b.push(0);
         o.u32(info.size.w);
         o.u32(info.size.h);
-        o.u32(if info.format.is_gray() { 1 } else { 0 }); // GIMP_GRAY / GIMP_RGB
+        o.u32(if info.colormap.is_some() { 2 } else if info.format.is_gray() { 1 } else { 0 }); // GIMP_INDEXED / GIMP_GRAY / GIMP_RGB
         // GIMP_PRECISION_{U8,U16}_{LINEAR,NON_LINEAR}
         let linear = info.color_space.transfer == gimp_engine::TransferFunction::Linear;
         o.u32(match (info.format.precision, linear) {
@@ -788,6 +807,11 @@ impl FileFormat for XcfFormat {
 
         // `xcf_save_image_props`
         o.prop(PROP_COMPRESSION, &[COMPRESS_ZLIB]);
+        if let Some(colormap) = &info.colormap {
+            let mut d = (colormap.len() as u32).to_be_bytes().to_vec();
+            d.extend(colormap.iter().flatten());
+            o.prop(PROP_COLORMAP, &d);
+        }
         let guides: Vec<_> = info.guides.iter().filter(|g| g.style == gimp_engine::GuideStyle::Normal).collect();
         if !guides.is_empty() {
             let mut d = Vec::new();
@@ -911,7 +935,7 @@ impl FileFormat for XcfFormat {
                 pixels.data = pixels.data.chunks_exact(4).flat_map(|b| value(b).to_le_bytes()).collect();
             }
             let mask = if l.has_mask { (input.read_mask)(l.id)?.map(|m| mask_bytes(&m.data, info.format.precision)) } else { None };
-            write_layer(&mut o, l, &pixels, mask, info.active_layer == Some(l.id), place, perceptual, info.format.is_gray(), info.format.precision)?;
+            write_layer(&mut o, l, &pixels, mask, info.active_layer == Some(l.id), place, perceptual, info.format.is_gray(), info.colormap.as_deref(), info.format.precision)?;
         }
         // 自訂通道接在圖層後面(偏移表裡圖層的 0 之後)。
         for (i, c) in info.channels.iter().enumerate() {
@@ -1115,9 +1139,12 @@ struct Header {
     float: bool,
     /// 以 f32 儲存的精度(`float` 成立時)。
     wide: Option<gimp_engine::Precision>,
+    /// 索引色影像的色表。
+    colormap: Vec<[u8; 3]>,
 }
 
 struct ImageProps {
+    colormap: Vec<[u8; 3]>,
     compression: u8,
     guides: Vec<(Orientation, i32)>,
     sample_points: Vec<gimp_engine::SamplePoint>,
@@ -1157,12 +1184,13 @@ fn load(bytes: &[u8]) -> Result<LoadedImage> {
     if width == 0 || height == 0 || width > MAX_SIDE || height > MAX_SIDE {
         return Err(err(format!("invalid image size {width}x{height}")));
     }
-    let head = Header { version, width, height, base, linear, deep, float, wide };
-    if base == 2 {
-        return Err(err("indexed images cannot be opened yet"));
+    let mut head = Header { version, width, height, base, linear, deep, float, wide, colormap: Vec::new() };
+    if base == 2 && (linear || deep || float) {
+        return Err(err("only 8-bit non-linear indexed images can be opened"));
     }
 
-    let props = read_image_props(&mut r, &head)?;
+    let mut props = read_image_props(&mut r, &head)?;
+    head.colormap = std::mem::take(&mut props.colormap);
     let mut layer_offsets = Vec::new();
     loop {
         let o = r.offset()?;
@@ -1248,7 +1276,9 @@ fn load(bytes: &[u8]) -> Result<LoadedImage> {
         (false, true, _) => PixelFormat::RGBA16,
         (true, true, _) => PixelFormat::GRAY_A16,
     };
+    let colormap = (head.base == 2).then(|| std::mem::take(&mut head.colormap));
     Ok(LoadedImage {
+        colormap,
         size,
         format,
         color_space: if head.linear { ColorSpace::LINEAR_SRGB } else { ColorSpace::SRGB },
@@ -1272,13 +1302,20 @@ fn load(bytes: &[u8]) -> Result<LoadedImage> {
 
 /// `xcf_load_image_props`:認得的屬性取值,其餘依大小略過。
 fn read_image_props(r: &mut In, head: &Header) -> Result<ImageProps> {
-    let mut p = ImageProps { compression: COMPRESS_NONE, guides: vec![], sample_points: vec![], resolution: None, unit: None, grid: None, icc_profile: None, simulation: Default::default() };
+    let mut p = ImageProps { colormap: vec![], compression: COMPRESS_NONE, guides: vec![], sample_points: vec![], resolution: None, unit: None, grid: None, icc_profile: None, simulation: Default::default() };
     loop {
         let (kind, size) = (r.u32()?, r.u32()? as usize);
         let end = r.p + size;
         match kind {
             PROP_END => break,
             PROP_COMPRESSION => p.compression = r.u8()?,
+            PROP_COLORMAP => {
+                let n = r.u32()? as usize;
+                if n > 256 {
+                    return Err(err("the colormap is too large"));
+                }
+                p.colormap = r.take(n * 3)?.chunks_exact(3).map(|c| [c[0], c[1], c[2]]).collect();
+            }
             PROP_SAMPLE_POINTS => {
                 for _ in 0..size / 20 {
                     let (x, y, mode) = (r.i32()?, r.i32()?, r.u32()?);
@@ -1380,8 +1417,8 @@ fn read_image_props(r: &mut In, head: &Header) -> Result<ImageProps> {
 fn read_layer(r: &mut In, head: &Header, compression: u8, dpi_y: f32) -> Result<(LoadedLayer, bool, Vec<u32>)> {
     let (w, h, kind) = (r.u32()?, r.u32()?, r.u32()?);
     let name = r.string()?;
-    if kind > 3 {
-        return Err(err("indexed layers cannot be opened yet"));
+    if kind > 5 || (kind > 3) != (head.base == 2) {
+        return Err(err("a layer type does not match the image"));
     }
     let (mut visible, mut locked, mut opacity, mut float_opacity) = (true, false, 1.0f32, None::<f32>);
     let (mut blend, mut offset, mut perceptual) = (BlendMode::Normal, Point { x: 0, y: 0 }, false);
@@ -1484,7 +1521,7 @@ fn read_layer(r: &mut In, head: &Header, compression: u8, dpi_y: f32) -> Result<
     let channels = match kind {
         0 => 3,
         1 => 4,
-        2 => 1,
+        2 | 4 => 1,
         _ => 2,
     };
     let sample = head.sample();
@@ -1579,6 +1616,12 @@ fn read_layer(r: &mut In, head: &Header, compression: u8, dpi_y: f32) -> Result<
                     for (i, s) in c.into_iter().chain([a]).enumerate() {
                         rgba[d + i * 2..d + i * 2 + 2].copy_from_slice(&s.to_le_bytes());
                     }
+                    continue;
+                }
+                if matches!(kind, 4 | 5) {
+                    let c = head.colormap.get(px[0] as usize).copied().ok_or_else(|| err("a pixel is outside the colormap"))?;
+                    rgba[d..d + 3].copy_from_slice(&c);
+                    rgba[d + 3] = if kind == 5 { px[1] } else { 255 };
                     continue;
                 }
                 let (c, a) = match bpp {

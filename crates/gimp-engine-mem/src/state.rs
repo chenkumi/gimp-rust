@@ -116,6 +116,8 @@ pub struct LayerMask {
 #[derive(Clone)]
 pub struct State {
     pub name: String,
+    /// 索引色影像的色表(`indexed.rs`)。
+    pub colormap: Option<Arc<crate::indexed::Colormap>>,
     pub size: Size,
     pub format: PixelFormat,
     pub color_space: ColorSpace,
@@ -283,6 +285,7 @@ impl State {
 
     pub fn info(&self, id: DocId, revision: Revision, history: HistoryId, saved: Option<HistoryId>) -> DocumentInfo {
         DocumentInfo {
+            colormap: self.colormap.as_ref().map(|m| m.colors.clone()),
             id,
             name: self.name.clone(),
             size: self.size,

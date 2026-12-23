@@ -463,6 +463,26 @@ pub struct MyPaintBrush {
     pub no_erasing: bool,
 }
 
+/// 轉成索引色時的色表(`GimpConvertPaletteType`)。
+#[derive(Clone, Debug, PartialEq)]
+pub enum IndexedPalette {
+    /// 由影像產生,最多 `colors`(2..=256)色。
+    Generate { colors: u32 },
+    Web,
+    Mono,
+    Custom(Vec<[u8; 3]>),
+}
+
+/// `GimpConvertDitherType`
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum IndexedDither {
+    #[default]
+    None,
+    FloydSteinberg,
+    FloydSteinbergLowBleed,
+    Positioned,
+}
+
 #[derive(Clone, Debug, PartialEq)]
 pub struct BrushSettings {
     pub brush: String,
@@ -933,6 +953,11 @@ pub enum Command {
     /// MyPaint 畫筆的一筆:之後同樣接 `StrokeSegment` 與 `StrokeEnd`。`brush` 只用顏色;其餘在 `mypaint`。
     /// 不能畫在遮罩或通道上。
     MyPaintBegin { doc: DocId, layer: LayerId, brush: BrushSettings, mypaint: std::sync::Arc<MyPaintBrush> },
+    /// Image > Mode > Indexed(`gimp_image_convert_indexed`)。只接受 8 位元影像;灰階影像轉完是 RGB 色表。
+    /// `remove_unused` 只用在網頁與自訂色表。
+    ConvertToIndexed { doc: DocId, palette: IndexedPalette, dither: IndexedDither, dither_alpha: bool, remove_unused: bool },
+    /// Image > Mode > RGB:索引色影像丟掉色表(像素不變)。
+    ConvertToRgb { doc: DocId },
     /// 對齊或分散圖層(`gimpimage-arrange.c`),一個 Undo 步驟。`anchor` 是各圖層上拿來對齊的點(0..1,GIMP 預設中央;
     /// 等間距分散不使用);`contents` = 用內容範圍而不是圖層邊界。分散至少要三個圖層,否則不動。
     AlignLayers { doc: DocId, layers: Vec<LayerId>, kind: AlignKind, reference: AlignReference, anchor: (f32, f32), contents: bool },

@@ -997,6 +997,7 @@ mod tests {
 
     fn doc(layers: Vec<Layer>, size: Size) -> State {
         State {
+            colormap: None,
             name: "t".into(),
             size,
             format: PixelFormat::RGBA8,

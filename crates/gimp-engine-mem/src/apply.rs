@@ -100,6 +100,8 @@ pub struct Work {
     /// 引擎的背景色(`MemEngine::set_background`),交易開始時取得。
     pub background: Rgba,
     stroke: Option<Stroke>,
+    /// 索引色影像裡已經對回色表的分塊;分塊被改寫時(寫時複製)指標會不同。
+    snapped: HashMap<(LayerId, TileCoord), TileData>,
     next_layer_id: Arc<AtomicU64>,
 }
 
@@ -128,7 +130,27 @@ pub fn union(a: Option<Rect>, b: impl Into<Option<Rect>>) -> Option<Rect> {
 
 impl Work {
     pub fn new(state: State, next_layer_id: Arc<AtomicU64>) -> Self {
-        Self { state, dirty: None, structure_changed: false, delta: None, structure_delta: false, selection_changed: false, activated: false, edited: false, resized: false, cropped: None, xform: None, scaled: None, turned: None, background: Rgba { r: 1.0, g: 1.0, b: 1.0, a: 1.0 }, stroke: None, next_layer_id }
+        // 交易開始時的分塊本來就在色表上。
+        let snapped = match state.colormap {
+            Some(_) => state.layers.iter().flat_map(|l| l.tiles.iter().map(|(&c, t)| ((l.id, c), t.clone()))).collect(),
+            None => HashMap::new(),
+        };
+        Self { snapped, state, dirty: None, structure_changed: false, delta: None, structure_delta: false, selection_changed: false, activated: false, edited: false, resized: false, cropped: None, xform: None, scaled: None, turned: None, background: Rgba { r: 1.0, g: 1.0, b: 1.0, a: 1.0 }, stroke: None, next_layer_id }
+    }
+
+    /// 索引色影像:把改過的分塊對回色表(群組的像素是投影,不動)。
+    pub fn enforce_colormap(&mut self) {
+        let Some(map) = self.state.colormap.clone() else { return };
+        for layer in self.state.layers.iter_mut().filter(|l| l.kind != LayerKind::Group) {
+            for (&coord, tile) in layer.tiles.iter_mut() {
+                let key = (layer.id, coord);
+                if self.snapped.get(&key).is_some_and(|t| Arc::ptr_eq(t, tile)) {
+                    continue;
+                }
+                map.snap(tile_mut(tile));
+                self.snapped.insert(key, tile.clone());
+            }
+        }
     }
 
     pub fn mark_structure(&mut self) {
@@ -373,6 +395,8 @@ pub fn label_of(cmd: &Command) -> String {
         Command::AntiEraseBegin { .. } => "Anti Erase",
         Command::InkBegin { .. } => "Ink",
         Command::MyPaintBegin { .. } => "MyPaint Brush",
+        Command::ConvertToIndexed { .. } => "Convert Image to Indexed",
+        Command::ConvertToRgb { .. } => "Convert Image to RGB",
         Command::Call(c) => return c.name.clone(),
         Command::Select { shape, .. } => shape_label(shape),
         _ => "Edit",
@@ -706,6 +730,7 @@ fn apply_command(work: &mut Work, cmd: Command, env: &Env<'_>) -> Result<Command
                 | Command::SetLayerMask { .. }
                 | Command::ApplyLayerMask { .. }
                 | Command::SetMaskState { .. }
+                | Command::ConvertToIndexed { .. }
         ) {
             return Err(EngineError::NotAllowed("anchor the floating selection first".into()));
         }
@@ -1744,6 +1769,55 @@ fn apply_inner(work: &mut Work, cmd: Command, env: &Env<'_>) -> Result<CommandOu
             if let Some(s) = work.stroke.as_mut() {
                 s.flow = flow.clamp(0.0, 1.0);
             }
+        }
+        Command::ConvertToIndexed { palette, dither, dither_alpha, remove_unused, .. } => {
+            if work.state.colormap.is_some() {
+                return Err(EngineError::NotAllowed("the image is already indexed".into()));
+            }
+            if work.state.format.precision != gimp_engine::Precision::U8 || work.state.light().raw() {
+                return Err(EngineError::NotAllowed("only 8-bit non-linear images can be converted to indexed".into()));
+            }
+            let mut planes: Vec<crate::indexed::Plane> = work
+                .state
+                .layers
+                .iter()
+                .filter(|l| l.kind != LayerKind::Group)
+                .map(|l| {
+                    let (w, h) = (l.size.w as usize, l.size.h as usize);
+                    let mut rgba = vec![0u8; w * h * 4];
+                    for (i, px) in rgba.chunks_exact_mut(4).enumerate() {
+                        crate::clone::read(l, (i % w) as i32, (i / w) as i32, px);
+                    }
+                    crate::indexed::Plane { w, h, offset: (l.offset.x, l.offset.y), rgba }
+                })
+                .collect();
+            let map = crate::indexed::convert(&mut planes, &palette, dither, dither_alpha, remove_unused).ok_or_else(|| EngineError::NotAllowed("the palette is empty".into()))?;
+            for (l, plane) in work.state.layers.iter_mut().filter(|l| l.kind != LayerKind::Group).zip(planes) {
+                let (w, h) = (plane.w as i32, plane.h as i32);
+                for coord in Layer::coords_in(l.local_rect()) {
+                    let tr = Layer::tile_rect(coord);
+                    let tile = l.tile_for_write(coord);
+                    for y in tr.y.max(0)..(tr.y + tr.h as i32).min(h) {
+                        let (x0, x1) = (tr.x.max(0), (tr.x + tr.w as i32).min(w));
+                        let at = ((y - tr.y) * STORE_TILE as i32 + x0 - tr.x) as usize * 4;
+                        let from = (y * w + x0) as usize * 4;
+                        let n = (x1 - x0).max(0) as usize * 4;
+                        tile[at..at + n].copy_from_slice(&plane.rgba[from..from + n]);
+                    }
+                }
+            }
+            // 灰階影像轉完是 RGB 色表。
+            work.state.format = gimp_engine::PixelFormat::RGBA8;
+            work.state.colormap = Some(map);
+            let size = work.state.size;
+            work.mark_dirty(Rect::new(0, 0, size.w, size.h));
+            work.mark_structure();
+        }
+        Command::ConvertToRgb { .. } => {
+            if work.state.colormap.take().is_none() {
+                return Err(EngineError::NotAllowed("the image is not indexed".into()));
+            }
+            work.mark_structure();
         }
         Command::MyPaintBegin { layer, mut brush, mypaint, .. } => {
             let l = work.layer(layer, env.doc)?;

@@ -527,6 +527,10 @@ pub enum Intent {
     MergeDown,
     /// Image > Flatten Image, over the background colour.
     FlattenImage,
+    /// Image > Mode > Indexed.
+    ConvertToIndexed { palette: gimp_engine::command::IndexedPalette, dither: gimp_engine::command::IndexedDither, dither_alpha: bool, remove_unused: bool },
+    /// Image > Mode > RGB (indexed images).
+    ConvertToRgb,
     /// Layer > Stack: one step up or down, or to the very top or bottom, for the active layer.
     RaiseLayer,
     LowerLayer,
@@ -771,6 +775,8 @@ impl Intent {
             Intent::CropToSelection => "crop-to-selection",
             Intent::MergeDown => "merge-down",
             Intent::FlattenImage => "flatten-image",
+            Intent::ConvertToIndexed { .. } => "convert-to-indexed",
+            Intent::ConvertToRgb => "convert-to-rgb",
             Intent::RaiseLayer => "raise-layer",
             Intent::LowerLayer => "lower-layer",
             Intent::LayerToTop => "layer-to-top",
@@ -2772,6 +2778,10 @@ impl Session {
                 let Some(layer) = active else { return };
                 self.host().edit("Merge Down", Command::MergeDown { doc, layer });
             }
+            Intent::ConvertToIndexed { palette, dither, dither_alpha, remove_unused } => {
+                self.host().edit("Convert Image to Indexed", Command::ConvertToIndexed { doc, palette, dither, dither_alpha, remove_unused });
+            }
+            Intent::ConvertToRgb => self.host().edit("Convert Image to RGB", Command::ConvertToRgb { doc }),
             Intent::FlattenImage => {
                 let background = self.host().background();
                 self.host().edit("Flatten Image", Command::FlattenImage { doc, background });
