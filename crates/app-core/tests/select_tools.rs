@@ -1,6 +1,6 @@
 //! The selection tools through `Session` and the tool framework: pointer events in, selection and undo history out.
 
-use app_core::tool::{Button, Mods, RawPointer};
+use app_core::tool::{Button, Mods, OverlayStyle, RawPointer};
 use app_core::tool::builtin::select;
 use app_core::tool::ToolId;
 use app_core::Intent;
@@ -31,10 +31,15 @@ fn click(s: &app_core::Session, p: (f32, f32), mods: Mods) {
     settle(s);
 }
 
+/// The rubber band (not the handles of the adjustable rectangle, which stay).
+fn band_shown(s: &app_core::Session) -> bool {
+    s.host().overlay().shapes.iter().any(|(style, _)| *style == OverlayStyle::Rubber)
+}
+
 /// The rubber band goes once the marching ants can replace it.
 fn wait_for_handover(s: &app_core::Session) {
     let t = std::time::Instant::now();
-    while !s.host().overlay().is_empty() {
+    while band_shown(s) {
         s.pump();
         assert!(t.elapsed().as_secs() < 20, "the band never handed over");
         std::thread::sleep(std::time::Duration::from_millis(2));
@@ -58,7 +63,7 @@ fn a_rect_drag_selects_with_one_undo_step() {
     let b = s.model().selection_bounds.expect("selection");
     // PIXEL_BORDER rounding: 50.2 -> 50, 150.6 -> 151, 40.4 -> 40.
     assert_eq!((b.x, b.y, b.w, b.h), (50, 40, 101, 60));
-    assert!(s.host().overlay().is_empty(), "the rubber band is gone after the release");
+    assert!(!band_shown(&s), "the rubber band is gone after the release");
     assert_eq!(s.model().undo_label.as_deref(), Some("Rectangle Select"));
     s.dispatch(Intent::Undo);
     settle(&s);
@@ -163,7 +168,7 @@ fn the_rubber_band_stays_until_the_new_selection_can_be_drawn() {
     s.host().executor().flush();
     // Until the outline is ready the band is kept; once it is, the result reaches the tool and the band goes.
     let t = std::time::Instant::now();
-    while !s.host().overlay().is_empty() {
+    while band_shown(&s) {
         s.pump();
         assert!(t.elapsed().as_secs() < 20, "the band never handed over");
         std::thread::sleep(std::time::Duration::from_millis(2));
@@ -417,4 +422,25 @@ mod free_select_tests {
         assert!(s.host().overlay().is_empty());
         assert_eq!(s.model().selection_bounds, None);
     }
+}
+
+/// 放開後矩形仍可調整(`gimptoolrectangle.c`):拖右邊只改寬度,且整個矩形仍只有一個復原步驟。
+#[test]
+fn the_released_rectangle_can_be_resized_and_moved() {
+    let s = session();
+    use_tool(&s, select::RECT_SELECT);
+    drag(&s, (50.0, 40.0), (150.0, 100.0), Mods::default());
+    wait_for_handover(&s);
+    s.pump();
+    drag(&s, (150.0, 70.0), (200.0, 70.0), Mods::default());
+    s.pump();
+    let b = s.model().selection_bounds.expect("selection");
+    assert_eq!((b.x, b.y, b.w, b.h), (50, 40, 150, 60));
+    drag(&s, (100.0, 70.0), (110.0, 90.0), Mods::default());
+    s.pump();
+    let b = s.model().selection_bounds.expect("selection");
+    assert_eq!((b.x, b.y, b.w, b.h), (60, 60, 150, 60));
+    s.dispatch(Intent::Undo);
+    settle(&s);
+    assert_eq!(s.model().selection_bounds, None, "the adjustments replaced the first step");
 }

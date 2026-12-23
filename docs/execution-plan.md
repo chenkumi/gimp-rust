@@ -40,8 +40,8 @@
 | 3 | 調色盤刪除、改名、編輯顏色 | 只限使用者調色盤 | app-core 測試 | 完成(畫面未驗證) |
 | 4 | 浮動選取外框與圖層操作限制 | `gimpimage.c` 的浮動限制 | 引擎與 app-core 測試 | 完成(畫面未驗證) |
 | 5 | 塗抹、模糊銳利化、加深加亮的鏡射與動態 | 沿用畫筆的對稱與動態 | 引擎測試 | 完成(手感未驗證) |
-| 6 | 矩形、橢圓選取放開後可調整 | `gimptoolrectangle.c` 的控制點,與裁切框共用 | app-core 測試 | 進行中 |
-| 7 | 裁切:固定比例 / 大小、構圖參考線、Allow growing | `gimpcropoptions.c`、`gimptoolrectangle.c` | app-core 測試 | 待辦 |
+| 6 | 矩形、橢圓選取放開後可調整 | `gimptoolrectangle.c` 的控制點,與裁切框共用 | app-core 測試 | 完成(手感未驗證) |
+| 7 | 裁切:固定比例 / 大小、構圖參考線、Allow growing | `gimpcropoptions.c`、`gimptoolrectangle.c` | app-core 測試 | 進行中 |
 | 8 | 變形工具數值欄位、限制、共用待定變形 | `gimptransformgridtool.c` 與各工具 | app-core 測試 | 待辦 |
 | 9 | 通用濾鏡表單 | 依 `ProcedureInfo` 參數規格產生,再批次補濾鏡 | 引擎與 app-core 測試 | 待辦 |
 | 10 | 非破壞性濾鏡(效果堆疊) | `AddEffect` 等五個命令、合成、XCF | 引擎測試 | 待辦 |

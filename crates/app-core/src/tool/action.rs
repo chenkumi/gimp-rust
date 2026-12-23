@@ -13,6 +13,10 @@ pub enum Action {
     /// Same path as `Execute`, with an explicit label for the property bar (default: the command's undo label).
     Task { label: String, command: Command },
 
+    /// Takes back the last undo step, in order with the commands: a tool that redoes its own step with new values
+    /// (the adjustable selection rectangle).
+    Undo,
+
     /// Open a transaction (a gesture made of several commands). At most one at a time; the session owns it.
     BeginTransaction { label: String },
     /// A command inside the open transaction, including `StrokeBegin` / `StrokeSegment` / `StrokeEnd`.

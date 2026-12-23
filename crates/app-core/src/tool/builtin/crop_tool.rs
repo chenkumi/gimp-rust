@@ -40,10 +40,10 @@ pub fn crop_info() -> ToolInfo {
 }
 
 /// `[x0, y0, x1, y1]` in pixel borders.
-type Sides = [i32; 4];
+pub(crate) type Sides = [i32; 4];
 
 #[derive(Clone, Copy, PartialEq)]
-enum Grab {
+pub(crate) enum Grab {
     /// Outside the frame: not ours.
     None,
     Move,
@@ -71,15 +71,67 @@ pub struct CropTool {
     cropping: Option<u64>,
 }
 
-fn border(v: f32) -> i32 {
+pub(crate) fn border(v: f32) -> i32 {
     v.round() as i32
 }
 
-fn normalized([x0, y0, x1, y1]: Sides) -> Sides {
+/// What a press at `pos` takes hold of on a normalized frame (`gimptoolrectangle.c`): a corner or side within reach,
+/// the inside, or nothing.
+pub(crate) fn grab_sides([x0, y0, x1, y1]: Sides, pos: (f32, f32), per_screen: f32) -> Grab {
+    let r = REACH * per_screen;
+    let near = |v: f32, a: i32, b: i32| {
+        let (da, db) = ((v - a as f32).abs(), (v - b as f32).abs());
+        if da.min(db) > r {
+            0
+        } else if da <= db {
+            -1
+        } else {
+            1
+        }
+    };
+    if !(pos.0 >= x0 as f32 - r && pos.0 <= x1 as f32 + r && pos.1 >= y0 as f32 - r && pos.1 <= y1 as f32 + r) {
+        return Grab::None;
+    }
+    let (hx, hy) = (near(pos.0, x0, x1), near(pos.1, y0, y1));
+    if hx != 0 || hy != 0 { Grab::Resize(hx, hy) } else { Grab::Move }
+}
+
+/// The frame after dragging what was grabbed by `(dx, dy)`; sides may cross (normalize afterwards).
+pub(crate) fn adjusted(from: Sides, grab: Grab, dx: i32, dy: i32) -> Sides {
+    let mut s = from;
+    match grab {
+        Grab::Move => s = [s[0] + dx, s[1] + dy, s[2] + dx, s[3] + dy],
+        Grab::Resize(hx, hy) => {
+            match hx {
+                -1 => s[0] += dx,
+                1 => s[2] += dx,
+                _ => {}
+            }
+            match hy {
+                -1 => s[1] += dy,
+                1 => s[3] += dy,
+                _ => {}
+            }
+        }
+        Grab::None => {}
+    }
+    s
+}
+
+/// The eight handles of a frame.
+pub(crate) fn handles([x0, y0, x1, y1]: Sides) -> impl Iterator<Item = (OverlayStyle, OverlayShape)> {
+    let (x0, y0, x1, y1) = (x0 as f32, y0 as f32, x1 as f32, y1 as f32);
+    let (mx, my) = ((x0 + x1) / 2.0, (y0 + y1) / 2.0);
+    [(x0, y0), (mx, y0), (x1, y0), (x0, my), (x1, my), (x0, y1), (mx, y1), (x1, y1)]
+        .into_iter()
+        .map(|at| (OverlayStyle::Handle, OverlayShape::Handle { at, kind: HandleKind::Square }))
+}
+
+pub(crate) fn normalized([x0, y0, x1, y1]: Sides) -> Sides {
     [x0.min(x1), y0.min(y1), x0.max(x1), y0.max(y1)]
 }
 
-fn sides_of(b: Rect) -> Sides {
+pub(crate) fn sides_of(b: Rect) -> Sides {
     [b.x, b.y, b.x + b.w as i32, b.y + b.h as i32]
 }
 
@@ -93,23 +145,7 @@ impl CropTool {
     }
 
     fn grab_at(&self, pos: (f32, f32), per_screen: f32) -> Grab {
-        let Some([x0, y0, x1, y1]) = self.frame.map(normalized) else { return Grab::None };
-        let r = REACH * per_screen;
-        let near = |v: f32, a: i32, b: i32| {
-            let (da, db) = ((v - a as f32).abs(), (v - b as f32).abs());
-            if da.min(db) > r {
-                0
-            } else if da <= db {
-                -1
-            } else {
-                1
-            }
-        };
-        if !(pos.0 >= x0 as f32 - r && pos.0 <= x1 as f32 + r && pos.1 >= y0 as f32 - r && pos.1 <= y1 as f32 + r) {
-            return Grab::None;
-        }
-        let (hx, hy) = (near(pos.0, x0, x1), near(pos.1, y0, y1));
-        if hx != 0 || hy != 0 { Grab::Resize(hx, hy) } else { Grab::Move }
+        self.frame.map_or(Grab::None, |f| grab_sides(normalized(f), pos, per_screen))
     }
 
     fn sides_for(d: &Drag, pos: (f32, f32), env: &ToolEnv) -> Sides {
@@ -122,18 +158,8 @@ impl CropTool {
                 let ny = (y0 + dy).clamp(0, (env.doc_size.h as i32 - h).max(0));
                 [nx, ny, nx + w, ny + h]
             }
-            Grab::Resize(hx, hy) => {
-                let mut s = d.from;
-                match hx {
-                    -1 => s[0] += dx,
-                    1 => s[2] += dx,
-                    _ => {}
-                }
-                match hy {
-                    -1 => s[1] += dy,
-                    1 => s[3] += dy,
-                    _ => {}
-                }
+            Grab::Resize(..) => {
+                let s = adjusted(d.from, d.grab, dx, dy);
                 let (a, b) = (Self::clamp(env, s[0], s[1]), Self::clamp(env, s[2], s[3]));
                 [a.0, a.1, b.0, b.1]
             }
@@ -148,10 +174,7 @@ impl CropTool {
             (OverlayStyle::Guide, OverlayShape::Shade { keep: ((x0, y0), (x1, y1)) }),
             (OverlayStyle::Rubber, OverlayShape::Rect { from: (x0, y0), to: (x1, y1) }),
         ];
-        let (mx, my) = ((x0 + x1) / 2.0, (y0 + y1) / 2.0);
-        for at in [(x0, y0), (mx, y0), (x1, y0), (x0, my), (x1, my), (x0, y1), (mx, y1), (x1, y1)] {
-            shapes.push((OverlayStyle::Handle, OverlayShape::Handle { at, kind: HandleKind::Square }));
-        }
+        shapes.extend(handles(s));
         Overlay { shapes }
     }
 

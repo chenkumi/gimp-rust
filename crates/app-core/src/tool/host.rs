@@ -390,6 +390,10 @@ impl ToolHost {
                     let i = self.ensure_interaction();
                     self.executor.execute(i, &label, command);
                 }
+                Action::Undo => {
+                    let i = self.ensure_interaction();
+                    self.executor.undo(i);
+                }
                 Action::BeginTransaction { label } => {
                     let i = self.ensure_interaction();
                     self.executor.begin_transaction(i, &label);

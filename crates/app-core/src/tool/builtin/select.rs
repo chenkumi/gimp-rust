@@ -12,12 +12,15 @@
 //!   Replace or Intersect it clears the selection, with Add or Subtract it does nothing.
 //! - Wand options and defaults (`gimpregionselectoptions.c`), see `options.rs`.
 //!
-//! Not aligned yet (the selection is applied when the button is released, there is no editable rectangle):
-//! - GIMP keeps the rectangle as an editable widget after the drag, applies it live and commits on Enter / tool change.
-//!   Here a drag that is cancelled or interrupted by a tool change is dropped.
-//! - A click *inside* the selection makes GIMP create an editable rectangle from the selection bounds; the selection
-//!   itself is unchanged, and so it is here. "Inside" is approximated by the selection's bounding box (GIMP samples the
-//!   mask's opacity at the point).
+//! - After the drag the rectangle stays editable (`gimptoolrectangle.c`): eight handles and the inside can be dragged,
+//!   and each adjustment replaces the step of the previous one. Enter, a click inside, a tool change or any other change
+//!   of the document ends it.
+//! - A click *inside* the selection makes an editable rectangle from the selection bounds; the selection is unchanged.
+//!
+//! Not aligned yet:
+//! - The selection changes when the button is released, not while adjusting. "Inside" is approximated by the
+//!   selection's bounding box (GIMP samples the mask's opacity at the point). The fixed rule is not applied when a
+//!   handle is dragged.
 //! - Options: antialias, feather edges (`gimp_channel_select_rectangle` etc. feather the new shape alone, then combine),
 //!   rounded corners (`gimp_channel_select_round_rect`, radius capped at half the width / height) and "Expand from
 //!   center" (the press is the centre). In GIMP the toggle keys can also flip "expand from center" while dragging.
@@ -27,14 +30,14 @@
 //! - Fixed rule (`fixed-rule-active`, `fixed-rule`: aspect ratio, width, height, size): applied to the drag as
 //!   `gimp_tool_rectangle_apply_fixed_rule` does for a new rectangle (no constraint to the image), see [`ShapeSelectTool::corners`].
 //!   Size reuses the width and height values (GIMP has separate `desired-fixed-size-*`).
-//! - Not aligned: the position / size fields (`x`, `y`, `width`, `height`: they edit the rectangle widget GIMP keeps
-//!   after the drag, which we do not have), the highlight and composition guides, auto shrink, and toggling "expand from
+//! - Not aligned: the position / size fields (`x`, `y`, `width`, `height`), the highlight and composition guides, auto shrink, and toggling "expand from
 //!   center" / the fixed rule with Ctrl / Shift while dragging (the modifiers at the press choose the operation here).
 
 use crate::tool::RegionRequest;
 use gimp_engine::command::{SelectionOp, SelectionShape};
 use gimp_engine::{Command, Point, Rect, Value};
 
+use super::crop_tool::{adjusted, border, grab_sides, handles, normalized, sides_of, Grab, Sides};
 use super::options::{by_color_select_options, fuzzy_select_options, shape_select_options, wand_options};
 use crate::tool::{
     Action, ActiveModifiers, ControlAction, ControlReason, CoordPrecision, CursorHint, Key, KeyEvent, Mods, Overlay,
@@ -145,6 +148,27 @@ struct Drag {
     op: SelectionOp,
 }
 
+/// The rectangle that stays after a selection and can be adjusted.
+struct Editable {
+    sides: Sides,
+    op: SelectionOp,
+    /// The document revision the frame belongs to; `None` until the tool's own command has finished. Any other
+    /// revision means something else changed the document, and the frame goes.
+    revision: Option<u64>,
+    /// The revision when the tool's command was sent: an unchanged one means it made no undo step.
+    sent_at: u64,
+    /// The last undo step is this rectangle's selection, so an adjustment takes it back first.
+    own_step: bool,
+}
+
+/// A handle (or the inside) of the editable rectangle being dragged.
+struct Adjust {
+    grab: Grab,
+    start: (f32, f32),
+    from: Sides,
+    now: Sides,
+}
+
 /// Rectangle and ellipse select: a drag draws a rubber band, the release selects.
 pub struct ShapeSelectTool {
     info: ToolInfo,
@@ -153,15 +177,17 @@ pub struct ShapeSelectTool {
     /// The release sent a command: the rubber band stays until its result is in, so the band hands over to the
     /// marching ants without a gap.
     pending: bool,
+    editable: Option<Editable>,
+    adjust: Option<Adjust>,
 }
 
 impl ShapeSelectTool {
     pub fn rect() -> Self {
-        Self { info: rect_select_info(), shape: Shape::Rect, drag: None, pending: false }
+        Self { info: rect_select_info(), shape: Shape::Rect, drag: None, pending: false, editable: None, adjust: None }
     }
 
     pub fn ellipse() -> Self {
-        Self { info: ellipse_select_info(), shape: Shape::Ellipse, drag: None, pending: false }
+        Self { info: ellipse_select_info(), shape: Shape::Ellipse, drag: None, pending: false, editable: None, adjust: None }
     }
 
     /// The band shows the rectangle that will be selected: corners on pixel borders (`PIXEL_BORDER`), so the band and
@@ -182,8 +208,39 @@ impl ShapeSelectTool {
 
     /// Forget the drag and clear the rubber band.
     fn drop_drag(&mut self) -> ToolOutput {
-        let had = self.drag.take().is_some() | std::mem::take(&mut self.pending);
+        let had = self.drag.take().is_some() | std::mem::take(&mut self.pending) | self.adjust.take().is_some();
+        ToolOutput { overlay: had.then(|| self.frame_overlay()), ..Default::default() }
+    }
+
+    /// The handles of the editable rectangle (empty without one, or while its command is out).
+    fn frame_overlay(&self) -> Overlay {
+        match &self.editable {
+            Some(e) if e.revision.is_some() => Overlay { shapes: handles(e.sides).collect() },
+            _ => Overlay::empty(),
+        }
+    }
+
+    /// Ends the editable rectangle; the selection stays as it is.
+    fn close_frame(&mut self) -> ToolOutput {
+        let had = self.editable.take().is_some() | self.adjust.take().is_some();
         ToolOutput { overlay: had.then(Overlay::empty), ..Default::default() }
+    }
+
+    /// The release of an adjustment: the new rectangle replaces the previous step.
+    fn apply_adjustment(&mut self, env: &ToolEnv, per_screen: f32, a: Adjust) -> ToolOutput {
+        let Some(e) = &mut self.editable else { return ToolOutput::none() };
+        let sides = normalized(a.now);
+        let (w, h) = ((sides[2] - sides[0]) as u32, (sides[3] - sides[1]) as u32);
+        if sides == a.from || w == 0 || h == 0 {
+            return ToolOutput { overlay: Some(self.frame_overlay()), ..Default::default() };
+        }
+        let undo = e.own_step.then_some(Action::Undo);
+        (e.sides, e.revision, e.sent_at, e.own_step) = (sides, None, env.revision, true);
+        let op = e.op;
+        let rect = Rect::new(sides[0], sides[1], w, h);
+        let band = self.band(env, per_screen, (rect.x as f32, rect.y as f32), ((rect.x + w as i32) as f32, (rect.y + h as i32) as f32));
+        self.pending = true;
+        ToolOutput { actions: undo.into_iter().chain([self.select(env, per_screen, op, rect)]).collect(), overlay: Some(band), ..Default::default() }
     }
 
     /// The two corners of a drag, after "Expand from center" and the fixed rule of `gimptoolrectangle.c`:
@@ -269,7 +326,7 @@ impl ShapeSelectTool {
             x >= b.x && y >= b.y && x < b.x + b.w as i32 && y < b.y + b.h as i32
         });
         if inside {
-            return vec![]; // GIMP turns the selection bounds into an editable rectangle; the selection is unchanged
+            return vec![]; // the caller turns the selection bounds into an editable rectangle
         }
         match op {
             SelectionOp::Replace | SelectionOp::Intersect => vec![Action::Task {
@@ -286,17 +343,55 @@ impl Tool for ShapeSelectTool {
         &self.info
     }
 
-    fn control(&mut self, _: ControlAction, _: ControlReason, _: &ToolEnv) -> ToolOutput {
-        // Commit and Halt both end here: nothing is applied before the release.
-        self.drop_drag()
+    fn control(&mut self, _: ControlAction, reason: ControlReason, _: &ToolEnv) -> ToolOutput {
+        // Commit and Halt both end here: nothing is applied before the release. A changed selection is most often the
+        // tool's own command; `refresh` compares revisions to tell.
+        if !matches!(reason, ControlReason::Dirty(_)) {
+            self.editable = None;
+        }
+        let mut out = self.drop_drag();
+        out.overlay = Some(self.frame_overlay());
+        out
+    }
+
+    fn refresh(&mut self, env: &ToolEnv) -> ToolOutput {
+        if env.in_flight > 0 || self.adjust.is_some() || self.drag.is_some() {
+            return ToolOutput::none();
+        }
+        let Some(e) = &mut self.editable else { return ToolOutput::none() };
+        match e.revision {
+            None => {
+                e.own_step &= env.revision != e.sent_at;
+                e.revision = Some(env.revision);
+                // While the band is still up (the new outline is not ready), `control` brings the handles.
+                ToolOutput { overlay: (!self.pending).then(|| self.frame_overlay()), ..Default::default() }
+            }
+            Some(at) if at != env.revision => self.close_frame(),
+            Some(_) => ToolOutput::none(),
+        }
     }
 
     fn pointer(&mut self, e: &PointerEvent, env: &ToolEnv) -> ToolOutput {
         match e.phase {
             PointerPhase::Down => {
+                // Without modifiers a press on the editable rectangle adjusts it.
+                if let Some(f) = self.editable.as_ref().filter(|f| f.revision == Some(env.revision) && !e.mods.shift && !e.mods.ctrl) {
+                    let grab = grab_sides(f.sides, e.pos, e.image_per_screen);
+                    if grab != Grab::None {
+                        self.adjust = Some(Adjust { grab, start: e.pos, from: f.sides, now: f.sides });
+                        return ToolOutput { cursor: Some(CursorHint::Crosshair), ..Default::default() };
+                    }
+                }
+                self.editable = None;
                 self.drag = Some(Drag { start: e.pos, op: op_from_mods(e.mods) });
                 let stale = std::mem::take(&mut self.pending).then(Overlay::empty);
                 ToolOutput { overlay: stale, cursor: Some(CursorHint::Crosshair), ..Default::default() }
+            }
+            PointerPhase::Move if self.adjust.is_some() => {
+                let a = self.adjust.as_mut().expect("checked");
+                a.now = adjusted(a.from, a.grab, border(e.pos.0) - border(a.start.0), border(e.pos.1) - border(a.start.1));
+                let [x0, y0, x1, y1] = normalized(a.now);
+                ToolOutput { overlay: Some(self.band(env, e.image_per_screen, (x0 as f32, y0 as f32), (x1 as f32, y1 as f32))), ..Default::default() }
             }
             PointerPhase::Move => match &self.drag {
                 Some(d) => {
@@ -305,6 +400,18 @@ impl Tool for ShapeSelectTool {
                 }
                 None => ToolOutput::none(),
             },
+            PointerPhase::Up if self.adjust.is_some() => {
+                let mut a = self.adjust.take().expect("checked");
+                if e.release == Some(ReleaseKind::Cancel) {
+                    return ToolOutput { overlay: Some(self.frame_overlay()), ..Default::default() };
+                }
+                if e.release == Some(ReleaseKind::Click) {
+                    // A click inside confirms; on a handle it does nothing.
+                    return if a.grab == Grab::Move { self.close_frame() } else { ToolOutput { overlay: Some(self.frame_overlay()), ..Default::default() } };
+                }
+                a.now = adjusted(a.from, a.grab, border(e.pos.0) - border(a.start.0), border(e.pos.1) - border(a.start.1));
+                self.apply_adjustment(env, e.image_per_screen, a)
+            }
             PointerPhase::Up => {
                 let Some(d) = self.drag.take() else { return ToolOutput::none() };
                 let mut out = ToolOutput { overlay: Some(Overlay::empty()), ..Default::default() };
@@ -327,6 +434,17 @@ impl Tool for ShapeSelectTool {
                 if selects {
                     out.overlay = Some(band);
                     self.pending = true;
+                    let sides = [rect.x, rect.y, rect.x + rect.w as i32, rect.y + rect.h as i32];
+                    self.editable = Some(Editable { sides, op: d.op, revision: None, sent_at: env.revision, own_step: true });
+                } else if rect.w == 0 && rect.h == 0 && out.actions.is_empty() && d.op == SelectionOp::Replace {
+                    // A click inside the selection: its bounds become the editable rectangle.
+                    if let Some(b) = env.selection_bounds {
+                        let (x, y) = (round(d.start.0), round(d.start.1));
+                        if x >= b.x && y >= b.y && x < b.x + b.w as i32 && y < b.y + b.h as i32 {
+                            self.editable = Some(Editable { sides: sides_of(b), op: SelectionOp::Replace, revision: Some(env.revision), sent_at: env.revision, own_step: false });
+                            out.overlay = Some(self.frame_overlay());
+                        }
+                    }
                 }
                 out
             }
@@ -336,6 +454,9 @@ impl Tool for ShapeSelectTool {
     }
 
     fn event(&mut self, e: &ToolEvent, _: &ToolEnv) -> ToolOutput {
+        if matches!(e, ToolEvent::ActionFailed { .. }) {
+            self.editable = None;
+        }
         match e {
             // On success the band stays until the session reports the selection change (`control(Commit)`), which it does
             // once the new marching ants are ready.
@@ -348,17 +469,20 @@ impl Tool for ShapeSelectTool {
     }
 
     fn key(&mut self, e: &KeyEvent, _: &ToolEnv) -> ToolOutput {
-        if e.pressed && e.key == Key::Escape && self.drag.is_some() {
+        if e.pressed && e.key == Key::Escape && (self.drag.is_some() || self.adjust.is_some()) {
             let mut out = self.drop_drag();
             out.consumed = true;
             return out;
+        }
+        if e.pressed && matches!(e.key, Key::Enter | Key::Escape) && self.editable.is_some() {
+            return ToolOutput { consumed: true, ..self.close_frame() };
         }
         ToolOutput::none()
     }
 
     /// Also while the release's command is out: the interaction stays open until its result arrives.
     fn busy(&self) -> bool {
-        self.drag.is_some() || self.pending
+        self.drag.is_some() || self.adjust.is_some() || self.pending
     }
 }
 
