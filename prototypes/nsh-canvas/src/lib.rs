@@ -3333,28 +3333,20 @@ fn layer_row(item: ReadSignal<LayerRow>, _index: ReadSignal<usize>) -> impl Into
         )
 }
 
-/// "Pass through" only works on a layer group (the engine refuses it for anything else).
-const BLENDS: [(gimp_engine::BlendMode, &str); 8] = [
-    (gimp_engine::BlendMode::Normal, "Normal"),
-    (gimp_engine::BlendMode::Multiply, "Multiply"),
-    (gimp_engine::BlendMode::Screen, "Screen"),
-    (gimp_engine::BlendMode::Overlay, "Overlay"),
-    (gimp_engine::BlendMode::Darken, "Darken"),
-    (gimp_engine::BlendMode::Lighten, "Lighten"),
-    (gimp_engine::BlendMode::Difference, "Difference"),
-    (gimp_engine::BlendMode::PassThrough, "Pass through"),
-];
+/// Every layer mode. "Pass through" only works on a layer group (the engine refuses it for anything else).
+fn blends() -> impl Iterator<Item = (gimp_engine::BlendMode, &'static str)> {
+    gimp_engine::BlendMode::LIST.into_iter().chain([(gimp_engine::BlendMode::PassThrough, "Pass through")])
+}
 
 /// Blend mode and opacity of the active layer, the scrolling layer list, and the layer buttons that stay at the bottom.
 fn layers_panel() -> impl IntoElement {
     let has_layer = || active_layer().is_some();
     let blend_name = || {
         let mode = active_layer().map(|l| l.blend);
-        BLENDS.iter().find(|(m, _)| Some(*m) == mode).map_or("Normal", |(_, n)| n).to_owned()
+        blends().find(|(m, _)| Some(*m) == mode).map_or("Normal", |(_, n)| n).to_owned()
     };
-    let entries = BLENDS
-        .iter()
-        .map(|&(mode, name)| {
+    let entries = blends()
+        .map(|(mode, name)| {
             entry(name, move || {
                 if let Some(l) = active_layer() {
                     dispatch(Intent::SetBlend(l.id, mode));

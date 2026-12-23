@@ -490,26 +490,16 @@ pub enum PaintMode {
     Normal,
     /// 只畫在透明的地方(`gimp:behind`)。
     Behind,
-    Multiply,
-    Screen,
-    Overlay,
-    Darken,
-    Lighten,
-    Difference,
+    /// 其他混合模式(`Normal` 與 `PassThrough` 除外)。
+    Blend(crate::model::BlendMode),
 }
 
 impl PaintMode {
-    /// 有混合公式的模式:`(公式, 是否在感知空間混合)`。
-    pub fn blend(self) -> Option<(crate::model::BlendMode, bool)> {
-        use crate::model::BlendMode as B;
+    /// 有混合公式的模式。
+    pub fn blend(self) -> Option<crate::model::BlendMode> {
         match self {
+            Self::Blend(m) => Some(m),
             Self::Normal | Self::Behind => None,
-            Self::Multiply => Some((B::Multiply, false)),
-            Self::Darken => Some((B::Darken, false)),
-            Self::Lighten => Some((B::Lighten, false)),
-            Self::Screen => Some((B::Screen, true)),
-            Self::Overlay => Some((B::Overlay, true)),
-            Self::Difference => Some((B::Difference, true)),
         }
     }
 }

@@ -755,6 +755,7 @@ fn blend_tile(
             Kernel::Normal => normal_row(dst, src, opacity),
             Kernel::Mode(m) => mode_row(dst, src, opacity, m),
             Kernel::Reference => reference_row(dst, src, opacity, layer.blend),
+            Kernel::Extended => extended_row(dst, src, opacity, layer.blend),
         }
     }
 }
@@ -768,6 +769,8 @@ enum Kernel {
     Mode(u8),
     /// 逐像素的 f32 一般公式,只當測試的對照基準。
     Reference,
+    /// 原本六個以外的模式(`blend.rs`),逐像素。
+    Extended,
 }
 
 const M_MULTIPLY: u8 = 0;
@@ -787,7 +790,8 @@ impl Kernel {
             BlendMode::Difference => Kernel::Mode(M_DIFFERENCE),
             BlendMode::Overlay => Kernel::Mode(M_OVERLAY),
             // `blend_fn` 對 Normal 與未知模式都是 B = cs,數學上就是 Normal。
-            _ => Kernel::Normal,
+            BlendMode::Normal | BlendMode::PassThrough => Kernel::Normal,
+            _ => Kernel::Extended,
         }
     }
 }
@@ -896,6 +900,23 @@ fn mode_row_impl<const M: u8>(dst: &mut [u8], src: &[u8], opacity: u32) {
         }
     }
 }
+/// 感知混合文件的其他模式(clip-to-backdrop,同 [`mode_row`],逐像素)。
+fn extended_row(dst: &mut [u8], src: &[u8], opacity: u32, mode: BlendMode) {
+    let op = opacity as f32 / 65535.0;
+    for (d, s) in dst.chunks_exact_mut(4).zip(src.chunks_exact(4)) {
+        let (sa, ab) = (s[3] as f32 / 255.0 * op, d[3] as f32 / 255.0);
+        if sa <= 0.0 || ab <= 0.0 {
+            continue;
+        }
+        let cb: [f32; 3] = std::array::from_fn(|c| (d[c] as f32 / 255.0 / ab).min(1.0));
+        let b = crate::blend::encoded(mode, cb, std::array::from_fn(|c| s[c] as f32 / 255.0));
+        for c in 0..3 {
+            let v = sa * ab * b[c].clamp(0.0, 1.0) + d[c] as f32 / 255.0 * (1.0 - sa);
+            d[c] = (v * 255.0 + 0.5).clamp(0.0, 255.0) as u8;
+        }
+    }
+}
+
 /// 一般公式(所有混合模式,f32,逐像素、有除法與分支)。只當對照基準。累加器以 u8 預乘儲存,每個圖層後量化一次。
 fn reference_row(dst: &mut [u8], src: &[u8], opacity: u32, blend: BlendMode) {
     let op = opacity as f32 / 65535.0;

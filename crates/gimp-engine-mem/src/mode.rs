@@ -1,13 +1,12 @@
 //! 繪圖模式(GIMP 的 `paint-mode`)的合成,移植自 GIMP(GPL-3.0-or-later):
 //! `app/operations/layer-modes/gimp-layer-modes.c`(每個模式的 `paint_composite_mode` 都是 union、合成空間是線性 RGB、
-//! 混合空間:Multiply / Darken / Lighten 線性,Screen / Overlay / Difference 感知)、
+//! 混合空間見 `blend.rs`)、
 //! `gimpoperationlayermode-composite.c`(`composite_union`)、`gimpoperationbehind.c`。
 //! `Normal` 走原本的整數路徑,不經這裡。感知混合的文件(`Light::Off`)整個在編碼值上算,與圖層合成一致。
 
 use gimp_engine::command::PaintMode;
 
-use crate::composite::blend_fn;
-use crate::fcomp;
+use crate::blend;
 use crate::linear::{self, Light};
 
 /// 儲存的像素位元組(RGBA8 / RGBA16 / RGBA f32,由長度決定)→ 合成空間的非預乘 RGBA。
@@ -50,15 +49,19 @@ pub(crate) fn over(mode: PaintMode, light: Light, old: [f32; 4], src: [f32; 4], 
     }
     let oa = a + (1.0 - a) * da;
     let ratio = a / oa.max(1e-6);
-    let c = |i: usize| {
-        let comp = match mode.blend() {
-            Some((blend, true)) if light.on() => fcomp::decode(blend_fn(blend, fcomp::encode(old[i]), fcomp::encode(src[i]))),
-            Some((blend, _)) => blend_fn(blend, old[i], src[i]),
-            None => src[i],
-        };
-        ratio * (da * (comp - src[i]) + src[i] - old[i]) + old[i]
-    };
+    let comp = blended(mode, light, old, src);
+    let c = |i: usize| ratio * (da * (comp[i] - src[i]) + src[i] - old[i]) + old[i];
     [c(0), c(1), c(2), oa]
+}
+
+/// 混合公式的結果(合成空間)。
+fn blended(mode: PaintMode, light: Light, old: [f32; 4], src: [f32; 4]) -> [f32; 3] {
+    let (b, l) = ([old[0], old[1], old[2]], [src[0], src[1], src[2]]);
+    match mode.blend() {
+        Some(m) if light.on() => blend::linear(m, b, l),
+        Some(m) => blend::encoded(m, b, l),
+        None => l,
+    }
 }
 
 /// 非 Normal 圖層疊到下方(`composite_mode` 是 clip-to-backdrop):只改顏色,alpha 不動;`a` 含覆蓋率與不透明度。
@@ -68,14 +71,8 @@ pub(crate) fn clipped(mode: PaintMode, light: Light, dst: &mut [u8], src: &[u8],
     if a <= 0.0 || old[3] <= 0.0 {
         return;
     }
-    let c = |i: usize| {
-        let comp = match mode.blend() {
-            Some((blend, true)) if light.on() => fcomp::decode(blend_fn(blend, fcomp::encode(old[i]), fcomp::encode(src[i]))),
-            Some((blend, _)) => blend_fn(blend, old[i], src[i]),
-            None => src[i],
-        };
-        old[i] + (comp - old[i]) * a
-    };
+    let comp = blended(mode, light, old, src);
+    let c = |i: usize| old[i] + (comp[i] - old[i]) * a;
     write(light, dst, [c(0), c(1), c(2), old[3]]);
 }
 

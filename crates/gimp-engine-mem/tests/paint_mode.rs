@@ -1,5 +1,6 @@
 //! 繪圖模式:union 合成與各模式的混合空間(`gimp-layer-modes.c`、`gimpoperationbehind.c`)。
 
+use gimp_engine::BlendMode;
 use gimp_engine::command::{BrushSettings, Dynamics, PaintMode, StrokeSample, WandOptions};
 use gimp_engine::{BlendSpace, ColorSpace, Command, Engine, PixelFormat, Resolution, Rgba, Size, Unit};
 use gimp_engine_mem::MemEngine;
@@ -51,16 +52,16 @@ fn painted(background: Option<f32>, mode: PaintMode, ink: f32) -> [u8; 4] {
 #[test]
 fn multiply_is_linear_and_screen_is_perceptual() {
     // 編碼值 128 的線性值是 0.2158:相乘 0.0466 → 編碼 61。
-    assert_eq!(painted(Some(128.0 / 255.0), PaintMode::Multiply, 128.0 / 255.0)[0], 61);
+    assert_eq!(painted(Some(128.0 / 255.0), PaintMode::Blend(BlendMode::Multiply), 128.0 / 255.0)[0], 61);
     // Screen 在編碼值上算:1 - (1 - 0.502)² = 0.752 → 192。
-    assert_eq!(painted(Some(128.0 / 255.0), PaintMode::Screen, 128.0 / 255.0)[0], 192);
+    assert_eq!(painted(Some(128.0 / 255.0), PaintMode::Blend(BlendMode::Screen), 128.0 / 255.0)[0], 192);
 }
 
 #[test]
 fn behind_only_fills_what_is_transparent_and_union_keeps_the_ink() {
     assert_eq!(painted(Some(1.0), PaintMode::Behind, 0.0), [255, 255, 255, 255]);
     assert_eq!(painted(None, PaintMode::Behind, 0.0), [0, 0, 0, 255]);
-    assert_eq!(painted(None, PaintMode::Multiply, 1.0), [255, 255, 255, 255], "no backdrop: the source colour");
+    assert_eq!(painted(None, PaintMode::Blend(BlendMode::Multiply), 1.0), [255, 255, 255, 255], "no backdrop: the source colour");
 }
 
 #[test]
@@ -81,7 +82,7 @@ fn bucket_fill_takes_the_mode() {
         .unwrap();
     let doc = created.created_docs[0];
     let layer = e.document(doc).unwrap().layers[0].id;
-    e.execute(Command::BucketFill { doc, layer, at: None, color: gray, opacity: 1.0, options: WandOptions::default(), mode: PaintMode::Multiply }).unwrap();
+    e.execute(Command::BucketFill { doc, layer, at: None, color: gray, opacity: 1.0, options: WandOptions::default(), mode: PaintMode::Blend(BlendMode::Multiply) }).unwrap();
     assert_eq!(e.flatten(doc).unwrap().data[0], 61);
 }
 

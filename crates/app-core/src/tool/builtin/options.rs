@@ -175,21 +175,18 @@ pub fn text_options() -> Vec<ToolOptionSpec> {
     ]
 }
 
-/// Brush and eraser.
-const PAINT_MODES: [(&str, &str, PaintMode); 8] = [
-    ("normal", "Normal", PaintMode::Normal),
-    ("behind", "Behind", PaintMode::Behind),
-    ("multiply", "Multiply", PaintMode::Multiply),
-    ("screen", "Screen", PaintMode::Screen),
-    ("overlay", "Overlay", PaintMode::Overlay),
-    ("darken", "Darken only", PaintMode::Darken),
-    ("lighten", "Lighten only", PaintMode::Lighten),
-    ("difference", "Difference", PaintMode::Difference),
-];
+/// The paint modes: Normal, Behind and every blend mode, with the value kept in the option (the label, lower case).
+fn paint_modes() -> impl Iterator<Item = (String, &'static str, PaintMode)> {
+    let id = |label: &str| label.to_ascii_lowercase().replace(' ', "-");
+    [("Normal", PaintMode::Normal), ("Behind", PaintMode::Behind)]
+        .into_iter()
+        .chain(gimp_engine::BlendMode::LIST.iter().skip(1).map(|&(m, label)| (label, PaintMode::Blend(m))))
+        .map(move |(label, mode)| (id(label), label, mode))
+}
 
-/// GIMP's `paint-mode` (the modes the engine has).
+/// GIMP's `paint-mode`.
 fn mode_option() -> ToolOptionSpec {
-    let choices = PAINT_MODES.iter().map(|(v, l, _)| OptionChoice { value: Value::String((*v).into()), label: (*l).into() }).collect();
+    let choices = paint_modes().map(|(v, l, _)| OptionChoice { value: Value::String(v), label: l.into() }).collect();
     spec("mode", "Mode", ParamType::String, Value::String("normal".into()), None, OptionWidget::Choice(choices), "Mode")
 }
 
@@ -199,7 +196,7 @@ pub fn paint_mode(options: &ToolOptions) -> PaintMode {
         Some(Value::String(s)) => s.as_str(),
         _ => "normal",
     };
-    PAINT_MODES.iter().find(|m| m.0 == name).map_or(PaintMode::Normal, |m| m.2)
+    paint_modes().find(|m| m.0 == name).map_or(PaintMode::Normal, |m| m.2)
 }
 
 const DYNAMICS: [(&str, &str, Dynamics); 8] = [

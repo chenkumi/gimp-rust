@@ -119,6 +119,13 @@ fn blend_row(acc: &mut [f32], src: &[u8], opacity: f32, mode: BlendMode) {
         }
         let ab = d[3];
         match mode {
+            m if crate::blend::is_extended(m) => {
+                let cb = std::array::from_fn(|c| if ab > 0.0 { d[c] / ab } else { 0.0 });
+                let b = crate::blend::linear(m, cb, std::array::from_fn(|c| rd(s, c)));
+                for c in 0..3 {
+                    d[c] = sa * ab * b[c] + d[c] * (1.0 - sa);
+                }
+            }
             BlendMode::Multiply | BlendMode::Screen | BlendMode::Darken | BlendMode::Lighten | BlendMode::Difference | BlendMode::Overlay => {
                 // 非 Normal 模式只作用在背景有 alpha 的地方,結果 alpha 不變。
                 for c in 0..3 {

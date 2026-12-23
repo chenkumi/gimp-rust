@@ -25,6 +25,7 @@ mod composite;
 mod crop;
 mod imgxform;
 mod scale;
+mod blend;
 mod colorprocs;
 mod gegl_random;
 mod gimptext;

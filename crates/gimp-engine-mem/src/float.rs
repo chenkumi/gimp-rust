@@ -174,18 +174,9 @@ pub fn anchor(state: &mut State, doc: DocId, light: Light) -> Result<Rect> {
     let t = STORE_TILE as i32;
     let bpp = target.bpp;
     let opacity = (floating.opacity.clamp(0.0, 1.0) * 255.0 + 0.5) as u8;
-    let mode = {
-        use gimp_engine::command::PaintMode as P;
-        use gimp_engine::BlendMode as B;
-        match floating.blend {
-            B::Multiply => Some(P::Multiply),
-            B::Screen => Some(P::Screen),
-            B::Overlay => Some(P::Overlay),
-            B::Darken => Some(P::Darken),
-            B::Lighten => Some(P::Lighten),
-            B::Difference => Some(P::Difference),
-            _ => None,
-        }
+    let mode = match floating.blend {
+        gimp_engine::BlendMode::Normal | gimp_engine::BlendMode::PassThrough => None,
+        m => Some(gimp_engine::command::PaintMode::Blend(m)),
     };
     let done: Vec<(TileCoord, Option<TileData>)> = Layer::coords_in(area)
         .collect::<Vec<_>>()

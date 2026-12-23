@@ -191,11 +191,17 @@ pub(crate) fn mode_row(light: Light, dst: &mut [u8], src: &[u8], opacity: u32, m
         let v = load(d);
         let ab = v[3] as f32 * K;
         let mut out = v;
+        let ext = crate::blend::is_extended(mode).then(|| {
+            let cb = std::array::from_fn(|c| if ab > 0.0 { (v[c] as f32 * K / ab).min(1.0) } else { 0.0 });
+            let cs = std::array::from_fn(|c| t.dec[s[c] as usize] as f32 * K);
+            crate::blend::linear_with(mode, cb, cs, |x| t.encf[index(x)], |x| t.decf[index(x)])
+        });
         for c in 0..3 {
             let p = v[c] as f32 * K;
             let cs = t.dec[s[c] as usize] as f32 * K;
             let cb = if ab > 0.0 { (p / ab).min(1.0) } else { 0.0 };
             let b = match mode {
+                _ if ext.is_some() => ext.map_or(0.0, |e| e[c]),
                 BlendMode::Multiply => cb * cs,
                 BlendMode::Darken => cb.min(cs),
                 BlendMode::Lighten => cb.max(cs),
@@ -264,12 +270,18 @@ pub(crate) fn mode_row16(light: Light, dst: &mut [u8], src: &[u8], opacity: u32,
         let v = load(d);
         let ab = v[3] as f32 * K;
         let mut out = v;
+        let ext = crate::blend::is_extended(mode).then(|| {
+            let cb = std::array::from_fn(|c| if ab > 0.0 { (v[c] as f32 * K / ab).min(1.0) } else { 0.0 });
+            let cs = std::array::from_fn(|c| t.dec16[src16(s, c) as usize] as f32 * K);
+            crate::blend::linear_with(mode, cb, cs, |x| t.encf[index(x)], |x| t.decf[index(x)])
+        });
         for c in 0..3 {
             let p = v[c] as f32 * K;
             let raw = src16(s, c);
             let cs = t.dec16[raw as usize] as f32 * K;
             let cb = if ab > 0.0 { (p / ab).min(1.0) } else { 0.0 };
             let b = match mode {
+                _ if ext.is_some() => ext.map_or(0.0, |e| e[c]),
                 BlendMode::Multiply => cb * cs,
                 BlendMode::Darken => cb.min(cs),
                 BlendMode::Lighten => cb.max(cs),

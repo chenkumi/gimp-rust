@@ -102,7 +102,7 @@ const COMPRESS_RLE: u8 = 1;
 const COMPRESS_ZLIB: u8 = 2;
 
 /// `GIMP_LAYER_MODE_*`(operations-enums.h)與引擎的 `BlendMode`:新舊兩組編號都認得。
-const MODES: [(BlendMode, u32, u32); 8] = [
+const MODES: [(BlendMode, u32, u32); 34] = [
     (BlendMode::PassThrough, 61, u32::MAX),
     (BlendMode::Normal, 28, 0),
     (BlendMode::Multiply, 30, 3),
@@ -111,6 +111,32 @@ const MODES: [(BlendMode, u32, u32); 8] = [
     (BlendMode::Darken, 35, 9),
     (BlendMode::Lighten, 36, 10),
     (BlendMode::Difference, 32, 6),
+    (BlendMode::LchHue, 24, u32::MAX),
+    (BlendMode::LchChroma, 25, u32::MAX),
+    (BlendMode::LchColor, 26, u32::MAX),
+    (BlendMode::LchLightness, 27, u32::MAX),
+    (BlendMode::Addition, 33, u32::MAX),
+    (BlendMode::Subtract, 34, u32::MAX),
+    (BlendMode::HsvHue, 37, u32::MAX),
+    (BlendMode::HsvSaturation, 38, u32::MAX),
+    (BlendMode::HslColor, 39, u32::MAX),
+    (BlendMode::HsvValue, 40, u32::MAX),
+    (BlendMode::Divide, 41, u32::MAX),
+    (BlendMode::Dodge, 42, u32::MAX),
+    (BlendMode::Burn, 43, u32::MAX),
+    (BlendMode::HardLight, 44, u32::MAX),
+    (BlendMode::SoftLight, 45, u32::MAX),
+    (BlendMode::GrainExtract, 46, u32::MAX),
+    (BlendMode::GrainMerge, 47, u32::MAX),
+    (BlendMode::VividLight, 48, u32::MAX),
+    (BlendMode::PinLight, 49, u32::MAX),
+    (BlendMode::LinearLight, 50, u32::MAX),
+    (BlendMode::HardMix, 51, u32::MAX),
+    (BlendMode::Exclusion, 52, u32::MAX),
+    (BlendMode::LinearBurn, 53, u32::MAX),
+    (BlendMode::LumaDarken, 54, u32::MAX),
+    (BlendMode::LumaLighten, 55, u32::MAX),
+    (BlendMode::Luminance, 56, u32::MAX),
 ];
 
 /// `GIMP_LAYER_COLOR_SPACE_RGB_PERCEPTUAL`
