@@ -1543,7 +1543,6 @@ fn apply_inner(work: &mut Work, cmd: Command, env: &Env<'_>) -> Result<CommandOu
             if work.state.active_channel.is_some() || l.mask.as_ref().is_some_and(|m| m.edit) {
                 return Err(EngineError::NotAllowed("cannot retouch a mask or a channel".into()));
             }
-            brush.mirror = Default::default();
             brush.erase = false;
             apply_inner(work, Command::StrokeBegin { doc: env.doc, layer, brush }, env)?;
             if let Some(s) = work.stroke.as_mut() {
@@ -2247,7 +2246,7 @@ fn stroke_segment(work: &mut Work, samples: &[StrokeSample], doc: DocId, again: 
                     let flip = (!m.disable_transform && (slot == 2 || slot == 3), !m.disable_transform && (slot == 1 || slot == 3));
                     let doc_at = |x: f64, y: f64| (x as f32 + off.x as f32, y as f32 + off.y as f32);
                     let clone = stroke.clone.as_deref().map(|s| (s, s.map(doc_at(cx, cy), doc_at(dx, dy), flip)));
-                    let done = stroke.retouch.as_mut().map(|r| retouch_stamp(layer, tiles, cx as f32, cy as f32, &mut cache.1, &stroke.brush, sel.as_deref(), rgbaf_perceptual, merged_state.as_ref(), r));
+                    let done = stroke.retouch.as_mut().map(|r| retouch_stamp(layer, tiles, cx as f32, cy as f32, &mut cache.1, &stroke.brush, sel.as_deref(), rgbaf_perceptual, merged_state.as_ref(), r, slot, f.opacity));
                     if let Some(m) = merged_state.as_mut() {
                         if let Some(l) = m.layer_mut(stroke.layer) {
                             *l = layer.clone();
@@ -2328,6 +2327,9 @@ fn retouch_stamp(
     color: [f32; 4],
     merged: Option<&crate::state::State>,
     state: &mut crate::retouch::Retouch,
+    // 對稱的第幾個複本(塗抹的累積緩衝各自獨立)與動態的不透明度倍數。
+    slot: usize,
+    dynamic_opacity: f32,
 ) -> Option<Rect> {
     use gimp_engine::command::RetouchEffect;
     let off = layer.offset;
@@ -2341,7 +2343,7 @@ fn retouch_stamp(
     // 只有加深 / 加亮有 constant 模式(`gimp_dodge_burn_motion` 依 `application_mode` 選來源)。
     let constant = !brush.incremental && matches!(state.effect, RetouchEffect::Dodge { .. } | RetouchEffect::Burn { .. });
     let merged = merged.map(|st| crate::merged_linear(st, Rect::new(area.x + off.x, area.y + off.y, area.w, area.h)));
-    crate::retouch::dab(layer, state, area, (cx, cy), brush.size, color, merged.as_deref(), brush.opacity.clamp(0.0, 1.0), cover, constant.then_some(tiles));
+    crate::retouch::dab(layer, state, slot, area, (cx, cy), brush.size, color, merged.as_deref(), (brush.opacity * dynamic_opacity).clamp(0.0, 1.0), cover, constant.then_some(tiles));
     Some(area)
 }
 

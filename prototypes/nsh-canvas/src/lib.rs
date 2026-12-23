@@ -2919,25 +2919,20 @@ fn brush_more() -> impl IntoElement {
             || model().brush_lock_to_view,
             || set_option("lock-to-view", gimp_engine::Value::Bool(!model().brush_lock_to_view)),
         ))
-        // Clone and Heal have no paint mode, symmetry or stabilizer (their source options are listed with the tool's options).
+        // Clone, Heal and the retouch tools have no paint mode or stabilizer (their own options are listed with the tool's).
         .child(when(|| !is_source_tool(), paint_more))
+        .child(when(is_source_tool, mirror_options))
 }
 
 fn is_source_tool() -> bool {
     model().tool_id.as_ref().is_some_and(|t| matches!(t.0.as_str(), clone_tool::CLONE | clone_tool::HEAL | retouch_tool::SMUDGE | retouch_tool::CONVOLVE | retouch_tool::DODGE_BURN))
 }
 
-fn paint_more() -> impl IntoElement {
-    let stabilizer = |label: &'static str, k: StabilizerKind| radio_chip(move || label.to_string(), move || model().stabilizer == k, move || set_stabilizer(k));
+/// Symmetry painting: every paint tool has it (`gimpsymmetry-mirror.c`).
+fn mirror_options() -> impl IntoElement {
     view()
         .flex_col()
         .gap(px(GAP))
-        // The airbrush always builds up its own way (no "Incremental" in GIMP either).
-        .child(when(|| !model().tool_id.as_ref().is_some_and(|t| t.0 == paint::AIRBRUSH), || toggle_chip(
-            || "Incremental".into(),
-            || model().brush_incremental,
-            || set_option("incremental", gimp_engine::Value::Bool(!model().brush_incremental)),
-        )))
         .child(text(|| "Mirror").text_color(rgb(MUTED())))
         .child(
             view()
@@ -2957,6 +2952,20 @@ fn paint_more() -> impl IntoElement {
             || model().mirror.horizontal || model().mirror.point,
             || value_field("Axis Y", "px", || model().mirror.y, (0.0, 100_000.0), 100.0, |v| set_mirror_axis(None, Some(v))),
         ))
+}
+
+fn paint_more() -> impl IntoElement {
+    let stabilizer = |label: &'static str, k: StabilizerKind| radio_chip(move || label.to_string(), move || model().stabilizer == k, move || set_stabilizer(k));
+    view()
+        .flex_col()
+        .gap(px(GAP))
+        // The airbrush always builds up its own way (no "Incremental" in GIMP either).
+        .child(when(|| !model().tool_id.as_ref().is_some_and(|t| t.0 == paint::AIRBRUSH), || toggle_chip(
+            || "Incremental".into(),
+            || model().brush_incremental,
+            || set_option("incremental", gimp_engine::Value::Bool(!model().brush_incremental)),
+        )))
+        .child(mirror_options())
         .child(text(|| "Stroke").text_color(rgb(MUTED())))
         .child(
             radio_row()

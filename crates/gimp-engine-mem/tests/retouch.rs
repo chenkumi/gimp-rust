@@ -165,3 +165,51 @@ fn smudge_with_sample_merged_drags_the_composite_onto_an_empty_layer() {
         assert_ne!(value(true), white, "{format:?}: the black half below is dragged onto the empty layer");
     }
 }
+
+/// 鏡射對稱:中心對稱的軸兩側結果相同。
+#[test]
+fn a_mirrored_dodge_stroke_changes_both_sides() {
+    use gimp_engine::command::{DodgeBurnRange, Mirror};
+    use gimp_engine::Engine;
+    let e = gimp_engine_mem::MemEngine::new();
+    let doc = e
+        .execute(Command::NewDocument {
+            size: gimp_engine::Size { w: 64, h: 32 },
+            format: gimp_engine::PixelFormat::RGBA8,
+            color_space: gimp_engine::ColorSpace::SRGB,
+            blend_space: gimp_engine::BlendSpace::Linear,
+            background: Some(gimp_engine::Rgba { r: 0.5, g: 0.5, b: 0.5, a: 1.0 }),
+            resolution: gimp_engine::Resolution::default(),
+            unit: gimp_engine::Unit::Pixel,
+            icc_profile: None,
+        })
+        .unwrap()
+        .created_docs[0];
+    let layer = e.document(doc).unwrap().layers[0].id;
+    let before = e.flatten(doc).unwrap().data;
+    let brush = gimp_engine::command::BrushSettings {
+        mode: Default::default(),
+        dynamics: gimp_engine::command::Dynamics::Off,
+        mirror: Mirror { vertical: true, x: 32.0, ..Default::default() },
+        aspect_ratio: 0.0,
+        angle: 0.0,
+        brush: "round".into(),
+        size: 8.0,
+        hardness: 1.0,
+        spacing: 0.1,
+        opacity: 1.0,
+        incremental: false,
+        hard: false,
+        color: gimp_engine::Rgba { r: 0.0, g: 0.0, b: 0.0, a: 1.0 },
+        erase: false,
+    };
+    let mut tx = e.transaction(doc, "Dodge").unwrap();
+    tx.execute(Command::RetouchBegin { doc, layer, brush, effect: RetouchEffect::Dodge { range: DodgeBurnRange::Midtones, exposure: 50.0 } }).unwrap();
+    tx.execute(Command::StrokeSegment { doc, samples: vec![gimp_engine::command::StrokeSample { pos: (10.0, 16.0), pressure: 1.0, tilt: (0.0, 0.0), time_ms: 0 }] }).unwrap();
+    tx.execute(Command::StrokeEnd { doc }).unwrap();
+    tx.commit().unwrap();
+    let after = e.flatten(doc).unwrap().data;
+    let at = |data: &[u8], x: usize| data[(16 * 64 + x) * 4];
+    assert!(at(&after, 10) > at(&before, 10));
+    assert_eq!(at(&after, 10), at(&after, 53), "the copy lands on the other side of x = 32");
+}

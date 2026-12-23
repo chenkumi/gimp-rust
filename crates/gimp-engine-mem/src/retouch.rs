@@ -26,13 +26,13 @@ type Px = [f32; 4];
 /// 一筆的狀態。
 pub(crate) struct Retouch {
     pub effect: RetouchEffect,
-    /// 塗抹的累積緩衝(邊長, 像素),第一個印章時建立。
-    accum: Option<(usize, Vec<Px>)>,
+    /// 塗抹的累積緩衝(邊長, 像素),第一個印章時建立;鏡射對稱的每個複本一份(`gimpsmudge.c` 每個筆劃各有緩衝)。
+    accum: [Option<(usize, Vec<Px>)>; 4],
 }
 
 impl Retouch {
     pub fn new(effect: RetouchEffect) -> Self {
-        Self { effect, accum: None }
+        Self { effect, accum: Default::default() }
     }
 }
 
@@ -132,6 +132,7 @@ fn dodge_burn(v: f32, range: DodgeBurnRange, exposure: f32) -> f32 {
 pub(crate) fn dab(
     layer: &mut Layer,
     state: &mut Retouch,
+    slot: usize,
     area: Rect,
     center: (f32, f32),
     brush_size: f32,
@@ -151,10 +152,10 @@ pub(crate) fn dab(
         RetouchEffect::Smudge { rate, flow, no_erasing, .. } => {
             // `gimp_smudge_accumulator_size`。
             let n = (2.0 * (brush_size as f64 + 1.0).powi(2)).sqrt() + 2.0;
-            let n = state.accum.as_ref().map_or(n.ceil() as usize, |a| a.0);
+            let n = state.accum[slot].as_ref().map_or(n.ceil() as usize, |a| a.0);
             let (ax, ay) = (center.0 as i32 - (n / 2) as i32, center.1 as i32 - (n / 2) as i32);
             let canvas = |x: i32, y: i32| merged.map_or_else(|| linear_at(layer, x, y), |m| m[(y - area.y) as usize * w + (x - area.x) as usize]);
-            let (size, accum) = state.accum.get_or_insert_with(|| {
+            let (size, accum) = state.accum[slot].get_or_insert_with(|| {
                 // 緩衝比印章大:先用指標下的顏色填滿,再把印章範圍抄進來。
                 let at = canvas((center.0 as i32).clamp(area.x, area.x + area.w as i32 - 1), (center.1 as i32).clamp(area.y, area.y + area.h as i32 - 1));
                 let mut buf = vec![at; n * n];

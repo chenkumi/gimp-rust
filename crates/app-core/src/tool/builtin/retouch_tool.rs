@@ -6,8 +6,8 @@
 //! defaults in `app/paint/gimpsmudgeoptions.c`, `gimpconvolveoptions.c`, `gimpdodgeburnoptions.c`. The pixels are painted
 //! by the engine (`Command::RetouchBegin`).
 //!
-//! Not aligned: Ctrl is read when the stroke starts, no symmetry painting, no stabilizer,
-//! no paint dynamics and no "Hard edge".
+//! Mirror symmetry and the built-in dynamics (size, opacity, angle) work as with the paintbrush.
+//! Not aligned: Ctrl is read when the stroke starts, no stabilizer and no "Hard edge".
 
 use gimp_engine::command::{BrushSettings, DodgeBurnRange, RetouchEffect, StrokeSample};
 use gimp_engine::{Command, DocId, Value};
