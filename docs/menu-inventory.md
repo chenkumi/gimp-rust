@@ -7,7 +7,6 @@
 | 選單 | 缺 | 備註 |
 |---|---|---|
 | File | Open Location、Open as Link Layer、Copy Image Location | |
-| Edit | Keyboard Shortcuts 重新綁定、Preferences(目前只有部分 Settings) | |
 | View | Dot for Dot、Show All、Snap 到路徑 / 邊界 / 等距、Display Filters | |
 | Image | Indexed 模式(Image > Mode)、32 位元整數 / 64 位元浮點 | 完成 |
 | Filters / Generic | GEGL Graph | 需要通用運算圖 |

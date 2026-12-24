@@ -149,7 +149,7 @@
 | 8 | 濾鏡:通用類 | Convolution Matrix、Distance Map、Normal Map(GEGL Graph 需要通用運算圖,不做) | 同上 | 完成(畫面待目視;4000×3000 約 0.7–1 s;GEGL Graph 未做:需要通用運算圖) |
 | 9 | 小型選單缺口 | Colors > Histogram 對話框、Print Size、格線顏色、自訂視圖旋轉角度、Show Sample Points | app-core 與無視窗測試 | 完成(畫面待目視) |
 | 10 | 非破壞性濾鏡補齊 | 濾鏡遮罩、不透明度、混合模式(含 XCF) | 引擎測試、XCF 往返 | 完成(畫面待目視) |
-| 11 | Preferences 與快速鍵重新綁定 | 範圍依 GIMP 原始碼定,只放本專案有作用的項目 | app-core 與無視窗測試 | |
+| 11 | Preferences 與快速鍵重新綁定 | 範圍依 GIMP 原始碼定,只放本專案有作用的項目 | app-core 與無視窗測試 | 完成(畫面待目視) |
 | 12 | UI 統一改版 | 依 `ui-audit.md`、`nsh-design-guides` 出草稿,**使用者選定後**才實作 | 畫面 | |
 | 13 | 畫面檢查 | 本輪項目,加上 Foreground Select、Indexed XCF 重開、Seamless / Perspective Clone 套用 | 前景操作,**先取得使用者同意** | |
 
@@ -158,3 +158,9 @@
 - 每項:受影響 crate 的測試 + NSH dev 建置;新濾鏡加入效能量測。
 - 畫面:過程中只用無視窗測試與不搶焦點的方式;需要滑鼠的檢查集中在第 13 項。
 - 只關閉自己啟動的程式。
+
+### 第 11 項:快速鍵與 Preferences 的範圍
+
+- Edit > Keyboard Shortcuts:點一個動作再按新按鍵;Esc 放棄、Backspace / Delete 清掉(同 `gimpactioneditor` 的行為);按鍵已屬其他動作時移給新動作(GIMP 會先詢問,這裡直接移);「Reset all」回預設。可綁定的是:Undo、Redo、Invert selection、Toggle Quick Mask、Swap / Default colors 與所有工具。選單裡其他項目、`Enter` / `Esc` / 方向鍵、Text 工具的樣式鍵不能改。
+- Edit > Preferences:布景、透明格樣式、格子大小、自訂格色。只放目前有作用、且 GIMP 也記住的項目;View 選單的同名項目只改這一次,Preferences 的才存檔。
+- 存放:`%APPDATA%\gimp-rust\preferences`,`名稱=值` 一行一項(`app-core/src/prefs.rs`)。

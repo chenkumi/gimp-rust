@@ -18,6 +18,7 @@ use std::rc::Rc;
 use std::sync::{Mutex, OnceLock};
 use std::time::{Duration, Instant};
 
+use app_core::prefs::{self, Binding};
 use app_core::tool::ViewTurn;
 use app_core::tool::action::clamp_pan;
 use app_core::tool::builtin::magnify::MAGNIFY;
@@ -1790,6 +1791,11 @@ fn handle_key(e: &nsh_core::KeyEvent) {
     if (e.repeat && !e.code.starts_with("Arrow")) || LAST_KEY.replace(e.timestamp) == e.timestamp {
         return;
     }
+    // The shortcuts dialog takes the key it is waiting for; no shortcut acts while it is open.
+    if global::<ShortcutsOpen>().get_untracked().0 {
+        capture_shortcut(e);
+        return;
+    }
     if matches!(&*e.code, "ControlLeft" | "ControlRight") && !e.repeat {
         send_modifier(true, e);
         return;
@@ -1827,14 +1833,13 @@ fn handle_key(e: &nsh_core::KeyEvent) {
         refresh_model();
         return;
     }
-    // GIMP: Ctrl+Z undo, Ctrl+Y or Ctrl+Shift+Z redo (the tool gets the first chance, see `Session::dispatch`).
-    if (m.ctrl || m.cmd) && !m.alt && !global::<ChooserOpen>().get().0 {
-        match (&*e.code, m.shift) {
-            ("KeyZ", false) => dispatch(Intent::Undo),
-            ("KeyZ", true) | ("KeyY", false) => dispatch(Intent::Redo),
-            // GIMP: Ctrl+I inverts the selection (Select > Invert).
-            ("KeyI", false) => dispatch(Intent::SelectInvert),
-            _ => {}
+    // Shortcuts with Ctrl or Alt work even while text is being typed (the tool gets the first chance at Undo, see
+    // `Session::dispatch`).
+    let combo = prefs::combo(m.ctrl || m.cmd, m.shift, m.alt, &key_code(e));
+    if (m.ctrl || m.cmd || m.alt) && !global::<ChooserOpen>().get().0 {
+        if let Some(action) = bound_action(&combo) {
+            run_action(&action);
+            return;
         }
     }
     // Ctrl+V in the Text tool: the clipboard's text replaces the selection (the side panel's input pastes by itself).
@@ -1906,11 +1911,6 @@ fn handle_key(e: &nsh_core::KeyEvent) {
             }
         }
     }
-    // GIMP: Shift+Q toggles the Quick Mask (`quick-mask-toggle`).
-    if m.shift && &*e.code == "KeyQ" {
-        dispatch(Intent::ToggleQuickMask);
-        return;
-    }
     // Applies what the active tool holds (rotate, scale).
     if &*e.key == "Enter" {
         let ev = KeyEvent { key: Key::Enter, mods: Mods { shift: m.shift, ctrl: false, alt: false }, pressed: true };
@@ -1924,18 +1924,8 @@ fn handle_key(e: &nsh_core::KeyEvent) {
         return;
     }
     // By physical key, so the shortcuts do not depend on the keyboard layout.
-    let letter = e.code.strip_prefix("Key").and_then(|c| c.chars().next()).map(|c| c.to_ascii_lowercase());
-    let tool = s.tools().into_iter().find(|t| {
-        t.shortcut.is_some_and(|k| matches!(k.key, Key::Char(c) if Some(c) == letter) && k.mods.shift == m.shift)
-    });
-    if let Some(t) = tool {
-        set_tool(&t.id);
-    } else if !m.shift && &*e.code == "KeyX" {
-        s.swap_colors();
-        refresh_model();
-    } else if !m.shift && &*e.code == "KeyD" {
-        s.reset_colors();
-        refresh_model();
+    if let Some(action) = bound_action(&combo) {
+        run_action(&action);
     }
 }
 
@@ -5175,50 +5165,215 @@ fn turn_dialog() -> impl IntoElement {
     overlay(|| global::<TurnAsk>().get().0.is_some(), "Arbitrary Rotation", close, p)
 }
 
-/// Help > Keyboard Shortcuts is showing.
+/// Edit > Keyboard Shortcuts is showing.
 #[derive(Clone, Default, PartialEq)]
 struct ShortcutsOpen(bool);
 
-/// The shortcuts this program has: the ones `handle_key` knows, then the tools'. They cannot be changed.
-fn shortcut_rows() -> Vec<(String, String)> {
-    let mut rows: Vec<(String, String)> = [
-        ("Undo", "Ctrl+Z"),
-        ("Redo", "Ctrl+Y, Ctrl+Shift+Z"),
-        ("Invert selection", "Ctrl+I"),
-        ("Toggle Quick Mask", "Shift+Q"),
-        ("Swap colors", "X"),
-        ("Default colors", "D"),
-        ("Apply the pending tool operation", "Enter"),
-        ("Cancel the pending tool operation", "Esc"),
-    ]
-    .map(|(a, k)| (a.to_owned(), k.to_owned()))
-    .to_vec();
+/// The action whose new key the dialog is waiting for.
+#[derive(Clone, Default, PartialEq)]
+struct ShortcutCapture(Option<String>);
+
+/// Bumped when a binding changed, so the dialog shows it.
+#[derive(Clone, Default, PartialEq)]
+struct ShortcutGen(u32);
+
+/// Every rebindable action with its default keys: the ones `run_action` knows, then the tools'.
+fn default_bindings() -> Vec<Binding> {
+    let fixed: [(&str, &str, &[&str]); 6] = [
+        ("undo", "Undo", &["Ctrl+KeyZ"]),
+        ("redo", "Redo", &["Ctrl+KeyY", "Ctrl+Shift+KeyZ"]),
+        ("invert-selection", "Invert selection", &["Ctrl+KeyI"]),
+        ("quick-mask", "Toggle Quick Mask", &["Shift+KeyQ"]),
+        ("swap-colors", "Swap colors", &["KeyX"]),
+        ("default-colors", "Default colors", &["KeyD"]),
+    ];
+    let mut all: Vec<Binding> = fixed.iter().map(|&(id, label, keys)| Binding { id: id.to_owned(), label: label.to_owned(), keys: keys.iter().map(|k| (*k).to_owned()).collect() }).collect();
     for t in session().tools() {
-        if let Some(app_core::tool::Shortcut { key: app_core::tool::Key::Char(c), mods }) = t.shortcut {
-            rows.push((t.label, format!("{}{}", if mods.shift { "Shift+" } else { "" }, c.to_ascii_uppercase())));
+        let keys = match t.shortcut {
+            Some(app_core::tool::Shortcut { key: app_core::tool::Key::Char(c), mods }) if c.is_ascii_alphabetic() => {
+                vec![prefs::combo(false, mods.shift, false, &format!("Key{}", c.to_ascii_uppercase()))]
+            }
+            _ => vec![],
+        };
+        all.push(Binding { id: format!("tool:{}", t.id.0), label: t.label, keys });
+    }
+    all
+}
+
+/// The action a key press is bound to.
+fn bound_action(combo: &str) -> Option<String> {
+    prefs::bindings(default_bindings()).into_iter().find(|b| b.keys.iter().any(|k| k == combo)).map(|b| b.id)
+}
+
+fn run_action(id: &str) {
+    match id {
+        "undo" => dispatch(Intent::Undo),
+        "redo" => dispatch(Intent::Redo),
+        "invert-selection" => dispatch(Intent::SelectInvert),
+        "quick-mask" => dispatch(Intent::ToggleQuickMask),
+        "swap-colors" => {
+            session().swap_colors();
+            refresh_model();
+        }
+        "default-colors" => {
+            session().reset_colors();
+            refresh_model();
+        }
+        _ => {
+            if let Some(t) = session().tools().into_iter().find(|t| id.strip_prefix("tool:") == Some(t.id.0.as_str())) {
+                set_tool(&t.id);
+            }
         }
     }
-    rows
+}
+
+/// The physical key; a source that does not say (the headless test engine) gets it from the letter typed.
+fn key_code(e: &nsh_core::KeyEvent) -> String {
+    let mut chars = e.key.chars();
+    match (chars.next(), chars.next()) {
+        (Some(c), None) if e.code.is_empty() && c.is_ascii_alphabetic() => format!("Key{}", c.to_ascii_uppercase()),
+        _ if e.code.is_empty() => e.key.to_string(),
+        _ => e.code.to_string(),
+    }
+}
+
+/// While the shortcuts dialog waits for a key: Esc gives up, Backspace and Delete clear the binding (as GIMP's
+/// shortcut editor does), any other bindable key becomes it. A key another action had moves to this one.
+fn capture_shortcut(e: &nsh_core::KeyEvent) -> bool {
+    let Some(id) = global::<ShortcutCapture>().get_untracked().0 else { return false };
+    let m = &e.modifiers;
+    let code = key_code(e);
+    let clear = matches!(code.as_str(), "Backspace" | "Delete");
+    if &*e.key != "Escape" {
+        if !clear && !prefs::bindable(&code) {
+            return true;
+        }
+        let combo = prefs::combo(m.ctrl || m.cmd, m.shift, m.alt, &code);
+        prefs::bind(default_bindings(), &id, (!clear).then_some(combo.as_str()));
+        global::<ShortcutGen>().update(|g| g.0 += 1);
+    }
+    global::<ShortcutCapture>().set(ShortcutCapture(None));
+    true
 }
 
 fn shortcuts_dialog() -> impl IntoElement {
-    let close = || global::<ShortcutsOpen>().set(ShortcutsOpen(false));
-    // Two columns so the list fits the window.
-    let column = |half: usize| {
-        let mut col = view().flex_col().gap(px(GAP)).min_w(px(300.0));
-        let rows = shortcut_rows();
+    let close = || {
+        global::<ShortcutCapture>().set(ShortcutCapture(None));
+        global::<ShortcutsOpen>().set(ShortcutsOpen(false));
+    };
+    // The panel holds the keyboard while a new key is awaited (the chips do not take the focus).
+    let me = nsh_core::element::element_ref();
+    let row = move |id: String, label: String| {
+        let (shown, set) = (id.clone(), id);
+        let keys = move || {
+            let _ = global::<ShortcutGen>().get();
+            if global::<ShortcutCapture>().get().0.as_deref() == Some(&shown) {
+                return "Press a key…".to_owned();
+            }
+            let keys = prefs::bindings(default_bindings()).into_iter().find(|b| b.id == shown).map(|b| b.keys).unwrap_or_default();
+            if keys.is_empty() { "—".to_owned() } else { keys.iter().map(|k| prefs::display(k)).collect::<Vec<_>>().join(", ") }
+        };
+        view()
+            .flex_row()
+            .justify_between()
+            .items_center()
+            .gap(px(PAD))
+            .child(text({ let l = label.clone(); move || l.clone() }).text_color(rgb(MUTED())))
+            .child(chip(keys, || false, move || {
+                global::<ShortcutCapture>().set(ShortcutCapture(Some(set.clone())));
+                me.focus();
+            }))
+    };
+    // Two columns so the list fits the window; the rest scrolls.
+    let column = move |half: usize| {
+        let mut col = view().flex_col().gap(px(GAP)).min_w(px(330.0));
+        let rows = default_bindings();
         let split = rows.len().div_ceil(2);
-        for (action, key) in rows.into_iter().skip(half * split).take(split) {
-            let (action, key) = (intern(&action), intern(&key));
-            col = col.child(view().flex_row().justify_between().gap(px(PAD)).child(text(move || action).text_color(rgb(MUTED()))).child(text(move || key).text_color(rgb(TEXT()))));
+        for b in rows.into_iter().skip(half * split).take(split) {
+            col = col.child(row(b.id, b.label));
         }
         col
     };
     let p = panel()
+        .element_ref(&me)
+        .focusable(true)
+        .on_key_down(|e: &nsh_core::KeyEvent| {
+            capture_shortcut(e);
+        })
         .child(text(|| "Keyboard Shortcuts").text_color(rgb(TEXT())))
-        .child(view().flex_row().items_start().gap(px(PAD)).child(column(0)).child(column(1)))
-        .child(view().flex_row().justify_end().child(chip(|| "Close".into(), || false, close)));
+        .child(scroll().max_h(px(DIALOG_BODY_MAX)).child(view().flex_row().items_start().gap(px(PAD)).child(column(0)).child(column(1))))
+        .child(
+            view()
+                .flex_row()
+                .justify_end()
+                .gap(px(GAP))
+                .child(chip(|| "Reset all".into(), || false, || {
+                    prefs::reset_keys();
+                    global::<ShortcutGen>().update(|g| g.0 += 1);
+                }))
+                .child(chip(|| "Close".into(), || false, close)),
+        );
     overlay(|| global::<ShortcutsOpen>().get().0, "Keyboard Shortcuts", close, p)
+}
+
+/// Edit > Preferences is showing.
+#[derive(Clone, Default, PartialEq)]
+struct PrefsOpen(bool);
+
+const THEMES: [(&str, theme::ThemeMode); 3] = [("Light", theme::ThemeMode::Light), ("Dark", theme::ThemeMode::Dark), ("Follow system", theme::ThemeMode::System)];
+const CHECK_KINDS: [&str; 7] = ["Light checks", "Mid-tone checks", "Dark checks", "White only", "Gray only", "Black only", "Custom checks"];
+const CHECK_SIZES: [&str; 3] = ["Small", "Medium", "Large"];
+
+/// The settings a session starts with (GIMP Preferences > Theme, Display > Transparency).
+fn apply_preferences() {
+    let number = |key: &str| prefs::get(key).and_then(|v| v.parse::<usize>().ok());
+    if let Some((_, mode)) = number("theme").and_then(|i| THEMES.get(i)) {
+        set_theme(*mode);
+    }
+    let Checks(kind, size) = Checks::default();
+    global::<Checks>().set(Checks(number("check-type").unwrap_or(kind).min(6), number("check-size").unwrap_or(size).min(2)));
+    let custom = CheckColors::default().0;
+    let color = |key: &str, fallback: u32| prefs::get(key).and_then(|v| u32::from_str_radix(&v, 16).ok()).unwrap_or(fallback);
+    global::<CheckColors>().set(CheckColors([color("check-color1", custom[0]), color("check-color2", custom[1])]));
+}
+
+/// Stores one preference and uses it right away.
+fn set_preference(key: &str, value: &str) {
+    prefs::set(key, Some(value));
+    apply_preferences();
+    global::<ShortcutGen>().update(|g| g.0 += 1);
+}
+
+fn preferences_dialog() -> impl IntoElement {
+    let close = || global::<PrefsOpen>().set(PrefsOpen(false));
+    let choice = |key: &'static str, labels: &[&'static str], current: fn() -> usize| {
+        let mut row = radio_row();
+        for (i, &label) in labels.iter().enumerate() {
+            row = row.child(radio_chip(move || label.into(), move || current() == i, move || set_preference(key, &i.to_string())));
+        }
+        row
+    };
+    let custom = |key: &'static str, label: &'static str, at: usize| {
+        hex_field(label, move || global::<CheckColors>().get().0[at], move |c| set_preference(key, &format!("{c:06x}")))
+    };
+    let title = |t: &'static str| text(move || t).text_color(rgb(MUTED()));
+    let p = panel()
+        .min_w(px(420.0))
+        .child(text(|| "Preferences").text_color(rgb(TEXT())))
+        .child(title("Theme"))
+        .child(choice("theme", &THEMES.map(|t| t.0), || {
+            let _ = global::<ThemeGen>().get();
+            THEMES.iter().position(|t| t.1 == theme::mode()).unwrap_or(0)
+        }))
+        .child(title("Transparency"))
+        .child(choice("check-type", &CHECK_KINDS, || global::<Checks>().get().0))
+        .child(title("Check size"))
+        .child(choice("check-size", &CHECK_SIZES, || global::<Checks>().get().1))
+        .child(when(|| global::<Checks>().get().0 == 6, move || {
+            view().flex_col().gap(px(GAP)).child(custom("check-color1", "Checks color 1", 0)).child(custom("check-color2", "Checks color 2", 1))
+        }))
+        .child(view().flex_row().justify_end().child(chip(|| "Close".into(), || false, close)));
+    overlay(|| global::<PrefsOpen>().get().0, "Preferences", close, p)
 }
 
 /// File > Open as Layers: the picked files' layers go onto the current image.
@@ -7582,6 +7737,7 @@ fn menu_bar() -> impl IntoElement {
                 ),
                 Entry::Sep,
                 entry("Keyboard Shortcuts…", || global::<ShortcutsOpen>().set(ShortcutsOpen(true))),
+                entry("Preferences…", || global::<PrefsOpen>().set(PrefsOpen(true))),
                 entry("Settings…", || {
                     global::<LayoutDraft>().set(LayoutDraft::default());
                     global::<SettingsOpen>().set(SettingsOpen(true));
@@ -7949,6 +8105,7 @@ fn set_theme(m: theme::ThemeMode) {
 pub fn App() -> impl IntoElement {
     // NSH's own parts (menus, pop-ups) follow the app's theme (light by default, `CANVAS_THEME=dark`, see `theme::is_light`).
     apply_color_scheme();
+    apply_preferences();
     // Scroll bars that stay visible (the platform's indicator fades out, so the tool panel's options below the fold went unnoticed).
     {
         let mut look = nsh_base::ScrollbarLook::default();
@@ -8305,6 +8462,7 @@ pub fn App() -> impl IntoElement {
             .child(settings_dialog())
             .child(properties_dialog())
             .child(print_size_dialog())
+            .child(preferences_dialog())
             .child(recent_dialog())
             .child(name_dialog())
             .child(turn_dialog())
