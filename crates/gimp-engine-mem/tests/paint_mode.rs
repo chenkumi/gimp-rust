@@ -25,7 +25,7 @@ fn painted(background: Option<f32>, mode: PaintMode, ink: f32) -> [u8; 4] {
     let brush = BrushSettings {
         mode,
         dynamics: Default::default(),
-        mirror: Default::default(), reflect: false,
+        mirror: Default::default(), reflect: false, jitter: 0.0, force: 0.5, ramp: None,
         aspect_ratio: 0.0,
         angle: 0.0,
         brush: "round".into(),
@@ -106,7 +106,7 @@ fn opacity_dynamics_cap_the_whole_stroke() {
     let brush = BrushSettings {
         mode: PaintMode::Normal,
         dynamics: Dynamics::PressureOpacity,
-        mirror: Default::default(), reflect: false,
+        mirror: Default::default(), reflect: false, jitter: 0.0, force: 0.5, ramp: None,
         aspect_ratio: 0.0,
         angle: 0.0,
         brush: "round".into(),
@@ -162,4 +162,70 @@ fn bucket_fill_with_more_seeds_fills_their_union_once() {
     let data = e.flatten(doc).unwrap().data;
     assert_eq!(data[0], data[8 * 4], "both areas are filled");
     assert!(data[0] > 100 && data[0] < 255, "filled once, at half opacity: {}", data[0]);
+}
+
+/// 在透明的 80×80 上用軟邊圓筆畫一條水平線,回傳整張攤平圖。
+fn line(change: impl FnOnce(&mut BrushSettings)) -> Vec<u8> {
+    let e = MemEngine::new();
+    let created = e
+        .execute(Command::NewDocument {
+            size: Size { w: 80, h: 80 },
+            format: PixelFormat::RGBA8,
+            color_space: ColorSpace::SRGB,
+            blend_space: BlendSpace::Linear,
+            background: None,
+            resolution: Resolution::default(),
+            unit: Unit::Pixel,
+            icc_profile: None,
+        })
+        .unwrap();
+    let doc = created.created_docs[0];
+    let layer = e.document(doc).unwrap().layers[0].id;
+    let mut brush = BrushSettings {
+        mode: PaintMode::Normal,
+        dynamics: Dynamics::Off,
+        mirror: Default::default(), reflect: false, jitter: 0.0, force: 0.5, ramp: None,
+        aspect_ratio: 0.0,
+        angle: 0.0,
+        brush: "round".into(),
+        size: 10.0,
+        hardness: 0.2,
+        spacing: 0.1,
+        color: Rgba { r: 0.0, g: 0.0, b: 0.0, a: 1.0 },
+        erase: false,
+        opacity: 1.0,
+        incremental: false,
+        hard: false,
+    };
+    change(&mut brush);
+    let mut tx = e.transaction(doc, "Stroke").unwrap();
+    tx.execute(Command::StrokeBegin { doc, layer, brush }).unwrap();
+    let samples = [20.0, 60.0].map(|x| StrokeSample { pos: (x, 40.0), pressure: 1.0, tilt: (0.0, 0.0), time_ms: 0 });
+    tx.execute(Command::StrokeSegment { doc, samples: samples.to_vec() }).unwrap();
+    tx.execute(Command::StrokeEnd { doc }).unwrap();
+    tx.commit().unwrap();
+    e.flatten(doc).unwrap().data.to_vec()
+}
+
+#[test]
+fn force_colour_output_and_jitter_change_the_dabs() {
+    use gimp_engine::command::CustomDynamics;
+    let at = |d: &[u8], x: usize, y: usize| -> [u8; 4] { d[(y * 80 + x) * 4..][..4].try_into().unwrap() };
+    let plain = line(|_| {});
+    let forced = line(|b| b.force = 1.0);
+    assert!(at(&forced, 40, 44)[3] > at(&plain, 40, 44)[3], "force 1 doubles the mask");
+    assert!(line(|b| b.force = 0.0).iter().all(|&v| v == 0));
+
+    // 壓力 1 → 漸層的最後一色。
+    let mut c = CustomDynamics::default();
+    c.inputs[CustomDynamics::COLOR] = CustomDynamics::PRESSURE;
+    let red = Rgba { r: 1.0, g: 0.0, b: 0.0, a: 1.0 };
+    let blue = Rgba { r: 0.0, g: 0.0, b: 1.0, a: 1.0 };
+    let colored = line(|b| (b.dynamics, b.ramp) = (Dynamics::Custom(c), Some([red, blue].into())));
+    assert_eq!(at(&colored, 40, 40)[..3], [0, 0, 255]);
+
+    // 抖動讓印章離開直線;沒有抖動時線外是透明的。
+    let painted = |d: &[u8], y: usize| (0..80).any(|x| at(d, x, y)[3] > 0);
+    assert!(!painted(&plain, 25));
+    assert!((0..34).any(|y| painted(&line(|b| b.jitter = 4.0), y)));
 }

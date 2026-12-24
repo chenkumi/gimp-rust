@@ -1183,7 +1183,7 @@ pub struct Session(Arc<Shared>);
 const INK: Rgba = Rgba { r: 0.85, g: 0.25, b: 0.1, a: 1.0 };
 
 fn brush(size: f32, erase: bool) -> BrushSettings {
-    BrushSettings { mode: Default::default(), dynamics: Default::default(), mirror: Default::default(), reflect: false, aspect_ratio: 0.0, angle: 0.0, brush: "round".into(), size, hardness: 0.8, spacing: 0.1, opacity: 1.0, incremental: false, hard: false, color: INK, erase }
+    BrushSettings { mode: Default::default(), dynamics: Default::default(), mirror: Default::default(), reflect: false, jitter: 0.0, force: 0.5, ramp: None, aspect_ratio: 0.0, angle: 0.0, brush: "round".into(), size, hardness: 0.8, spacing: 0.1, opacity: 1.0, incremental: false, hard: false, color: INK, erase }
 }
 
 fn samples(points: &[(f32, f32)]) -> Vec<StrokeSample> {
@@ -2322,6 +2322,10 @@ impl Session {
         if m.has_brush {
             let fields = [("size", m.brush_size), ("opacity", m.brush_opacity), ("hardness", m.brush_hardness), ("spacing", m.brush_spacing), ("aspect-ratio", m.brush_aspect), ("angle", m.brush_angle)];
             options.extend(fields.map(|(name, v)| (name.to_owned(), Value::Float(v as f64))));
+            // 以下也是面板自己排版、不在 `tool_options` 裡的選項。
+            options.push(("incremental".into(), Value::Bool(m.brush_incremental)));
+            options.push(("lock-to-view".into(), Value::Bool(m.brush_lock_to_view)));
+            options.push(("stabilizer".into(), Value::String(tool::builtin::options::stabilizer_name(m.stabilizer).into())));
         }
         options.extend(m.tool_options.iter().map(|row| {
             let value = match &row.value {
@@ -3564,7 +3568,7 @@ impl Session {
                 let brush = BrushSettings {
                     mode: Default::default(),
                     dynamics: Default::default(),
-                    mirror: Default::default(), reflect: false,
+                    mirror: Default::default(), reflect: false, jitter: 0.0, force: 0.5, ramp: None,
                     aspect_ratio: float("aspect-ratio", 0.0),
                     angle: float("angle", 0.0),
                     brush: name,

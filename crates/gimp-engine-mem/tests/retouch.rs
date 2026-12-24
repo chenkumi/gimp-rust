@@ -51,7 +51,7 @@ fn brush(size: f32) -> BrushSettings {
     BrushSettings {
         mode: Default::default(),
         dynamics: Default::default(),
-        mirror: Default::default(), reflect: false,
+        mirror: Default::default(), reflect: false, jitter: 0.0, force: 0.5, ramp: None,
         aspect_ratio: 0.0,
         angle: 0.0,
         brush: "round".into(),
@@ -190,7 +190,7 @@ fn a_mirrored_dodge_stroke_changes_both_sides() {
     let brush = gimp_engine::command::BrushSettings {
         mode: Default::default(),
         dynamics: gimp_engine::command::Dynamics::Off,
-        mirror: Mirror { vertical: true, x: 32.0, ..Default::default() }, reflect: false,
+        mirror: Mirror { vertical: true, x: 32.0, ..Default::default() }, reflect: false, jitter: 0.0, force: 0.5, ramp: None,
         aspect_ratio: 0.0,
         angle: 0.0,
         brush: "round".into(),

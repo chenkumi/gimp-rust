@@ -44,7 +44,7 @@ fn px(e: &MemEngine, doc: DocId, x: u32, y: u32) -> [u8; 4] {
 }
 
 fn brush(erase: bool) -> BrushSettings {
-    BrushSettings { mode: Default::default(), dynamics: Default::default(), mirror: Default::default(), reflect: false, aspect_ratio: 0.0, angle: 0.0, brush: "round".into(), size: 30.0, hardness: 1.0, spacing: 0.1, opacity: 1.0, incremental: false, hard: false, color: BLUE, erase }
+    BrushSettings { mode: Default::default(), dynamics: Default::default(), mirror: Default::default(), reflect: false, jitter: 0.0, force: 0.5, ramp: None, aspect_ratio: 0.0, angle: 0.0, brush: "round".into(), size: 30.0, hardness: 1.0, spacing: 0.1, opacity: 1.0, incremental: false, hard: false, color: BLUE, erase }
 }
 
 fn sample(x: f32, y: f32) -> StrokeSample {

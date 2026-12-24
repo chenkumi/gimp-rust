@@ -15,7 +15,7 @@
 use gimp_engine::command::{BrushSettings, StrokeSample};
 use gimp_engine::{Command, DocId};
 
-use super::options::{airbrush_options, ink_options, eraser_options, paint_options, stabilizer_kind};
+use super::options::{airbrush_options, ink_options, eraser_options, brush_tool_options, paint_options, stabilizer_kind};
 use crate::stabilizer::{Pt, RawSample, StrokeContext, StrokeStabilizer};
 use crate::tool::{
     Action, ControlAction, ControlReason, Key, KeyEvent, Mods, PointerEvent, PointerPhase, Shortcut, Tool, ToolEnv, ToolId,
@@ -63,7 +63,7 @@ fn info(id: &str, label: &str, icon: &str, shortcut: Shortcut) -> ToolInfo {
         group: "Paint".into(),
         icon: icon.into(),
         shortcut: Some(shortcut),
-        options: paint_options(),
+        options: brush_tool_options(),
         traits: ToolTraits::default(),
     }
 }
@@ -250,7 +250,18 @@ impl Tool for PaintTool {
                 let motion_only = matches!(env.options.get("motion-only"), Some(gimp_engine::Value::Bool(true)));
                 let interval = (self.airbrush && rate > 0.0 && !motion_only).then(|| (1000.0 / 60.0) / (rate / 100.0));
                 self.stroke = Some(Stroke { doc: env.doc, stabilizer, ctx, start_us: e.time_us, last: first, interval, since: None, moved: true });
-                let brush = BrushSettings { mode: super::options::paint_mode(env.options), dynamics: super::options::dynamics(env.options), mirror: Default::default(), reflect, aspect_ratio, angle, brush: name, size, hardness, spacing, opacity, incremental, hard: self.hard, color: env.fg, erase: self.erase };
+                let dynamics = super::options::dynamics(env.options);
+                let use_jitter = matches!(env.options.get("use-jitter"), Some(gimp_engine::Value::Bool(true)));
+                let jitter = if use_jitter { env.options.float("jitter-amount").unwrap_or(0.2) as f32 } else { 0.0 };
+                let force = env.options.float("force").unwrap_or(0.5) as f32;
+                // 顏色輸出啟用時,把目前漸層取樣交給引擎。
+                let ramp = match dynamics {
+                    gimp_engine::command::Dynamics::Custom(c) if c.inputs[gimp_engine::command::CustomDynamics::COLOR] != 0 => {
+                        env.gradient.map(|g| (0..256).map(|i| g.color_at(i as f64 / 255.0, false, env.fg, env.bg)).collect())
+                    }
+                    _ => None,
+                };
+                let brush = BrushSettings { mode: super::options::paint_mode(env.options), dynamics, mirror: Default::default(), reflect, jitter, force, ramp, aspect_ratio, angle, brush: name, size, hardness, spacing, opacity, incremental, hard: self.hard, color: env.fg, erase: self.erase };
                 let mut a = vec![
                     Action::BeginTransaction { label: self.label().into() },
                     Action::TxExecute(if self.ink {

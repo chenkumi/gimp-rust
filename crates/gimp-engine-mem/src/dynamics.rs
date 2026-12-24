@@ -78,17 +78,30 @@ pub(crate) struct Factors {
     pub spacing: Option<f32>,
     pub flow: f32,
     pub rate: f32,
+    /// 漸層上的位置;`None` = 顏色輸出沒啟用。
+    pub color: Option<f32>,
+    /// 取代筆刷力道;`None` = 沒啟用。
+    pub force: Option<f32>,
+    pub jitter: f32,
 }
 
 impl Default for Factors {
     fn default() -> Self {
-        Self { size: 1.0, opacity: 1.0, angle: 0.0, hardness: 1.0, aspect: None, spacing: None, flow: 1.0, rate: 1.0 }
+        Self { size: 1.0, opacity: 1.0, angle: 0.0, hardness: 1.0, aspect: None, spacing: None, flow: 1.0, rate: 1.0, color: None, force: None, jitter: 1.0 }
     }
 }
 
 /// 動態間距(`gimp_brush_core_interpolate`):原本的間距是下限,上限是 200%。
 pub(crate) fn spacing(base: f64, f: &Factors) -> f64 {
     f.spacing.map_or(base, |v| (base + (2.0 - base) * (1.0 - v as f64)).max(base))
+}
+
+/// 抖動的偏移(`gimp_brush_core_interpolate`):距離 [0, 抖動量 × 動態)、方向隨機,乘上筆刷的半寬 / 半高。
+/// GIMP 用 `g_random`;這裡由位置決定。
+pub(crate) fn jitter(amount: f32, f: &Factors, m: &Motion, half: (f64, f64)) -> (f64, f64) {
+    let distance = (amount * f.jitter * random(m, 101)) as f64;
+    let (sin, cos) = (random(m, 102) as f64 * std::f64::consts::TAU).sin_cos();
+    (distance * sin * half.0, distance * cos * half.1)
 }
 
 /// `[0, 1)` 的值,由印章的位置與 `salt` 決定。
@@ -209,6 +222,9 @@ pub(crate) fn factors(dynamics: Dynamics, m: &Motion) -> Factors {
                 spacing: linear(CustomDynamics::SPACING),
                 flow: linear(CustomDynamics::FLOW).unwrap_or(1.0),
                 rate: linear(CustomDynamics::RATE).unwrap_or(1.0),
+                color: linear(CustomDynamics::COLOR),
+                force: linear(CustomDynamics::FORCE),
+                jitter: linear(CustomDynamics::JITTER).unwrap_or(1.0),
             }
         }
     }

@@ -567,6 +567,12 @@ pub struct BrushSettings {
     pub mode: PaintMode,
     /// 筆刷動態(GIMP 的 Dynamics 資源,這裡是內建的幾組)。
     pub dynamics: Dynamics,
+    /// GIMP `jitter-amount`(0..=50,`use-jitter` 關閉時是 0):印章隨機偏移,單位是筆刷的半寬 / 半高。
+    pub jitter: f32,
+    /// GIMP `brush-force`(0..=1,預設 0.5 = 遮罩原樣):覆蓋率 = min(2 × 力道 × 遮罩, 1)。硬邊筆刷不套。
+    pub force: f32,
+    /// 顏色輸出用的漸層取樣(依序等距);`None` = 一律用 `color`。
+    pub ramp: Option<std::sync::Arc<[Rgba]>>,
 }
 
 /// 哪些輸入控制筆刷的哪個參數(GIMP `data/dynamics`)。
@@ -589,7 +595,7 @@ pub enum Dynamics {
 /// 每個輸出的輸入集合(位元見 [`CustomDynamics::PRESSURE`] 等常數)與每個「輸出 × 輸入」的反應曲線。
 ///
 /// 未對齊:GIMP 的曲線可以有任意控制點;這裡固定是 x = 0、¼、½、¾、1 的五點(值 0..=255,預設直線)。
-/// 沒有滾輪與旋轉輸入(指標事件沒有這些資料),沒有顏色、力道與抖動輸出。
+/// 沒有滾輪與旋轉輸入(指標事件沒有這些資料)。
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct CustomDynamics {
     pub inputs: [u8; CustomDynamics::OUTPUTS],
@@ -603,7 +609,7 @@ impl Default for CustomDynamics {
 }
 
 impl CustomDynamics {
-    pub const OUTPUTS: usize = 8;
+    pub const OUTPUTS: usize = 11;
     pub const INPUTS: usize = 6;
     pub const LINEAR: [u8; 5] = [0, 64, 128, 191, 255];
     // 輸出。
@@ -615,6 +621,9 @@ impl CustomDynamics {
     pub const SPACING: usize = 5;
     pub const FLOW: usize = 6;
     pub const RATE: usize = 7;
+    pub const COLOR: usize = 8;
+    pub const FORCE: usize = 9;
+    pub const JITTER: usize = 10;
     // 輸入(位元;曲線的索引是位元位置)。
     pub const PRESSURE: u8 = 1;
     pub const VELOCITY: u8 = 2;

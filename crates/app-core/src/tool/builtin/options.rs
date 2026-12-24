@@ -261,7 +261,7 @@ fn dynamics_option() -> ToolOptionSpec {
 
 /// The dynamics editor for "Custom": which inputs drive the output being edited, and each pair's response curve
 /// (five values in percent at 0, 25, 50, 75 and 100 % of the input). The order is that of `CustomDynamics`.
-const CUSTOM_OUTPUTS: [(&str, &str); CustomDynamics::OUTPUTS] = [("size", "Size"), ("opacity", "Opacity"), ("angle", "Angle"), ("hardness", "Hardness"), ("aspect", "Aspect ratio"), ("spacing", "Spacing"), ("flow", "Flow"), ("rate", "Rate")];
+const CUSTOM_OUTPUTS: [(&str, &str); CustomDynamics::OUTPUTS] = [("size", "Size"), ("opacity", "Opacity"), ("angle", "Angle"), ("hardness", "Hardness"), ("aspect", "Aspect ratio"), ("spacing", "Spacing"), ("flow", "Flow"), ("rate", "Rate"), ("color", "Color"), ("force", "Force"), ("jitter", "Jitter")];
 const CUSTOM_INPUTS: [(&str, &str, u8); CustomDynamics::INPUTS] = [
     ("pressure", "Pressure", CustomDynamics::PRESSURE),
     ("velocity", "Velocity", CustomDynamics::VELOCITY),
@@ -369,6 +369,20 @@ pub fn paint_options() -> Vec<ToolOptionSpec> {
     ];
     // Right after the "Dynamics" choice.
     v.splice(2..2, custom_dynamics_options());
+    v
+}
+
+/// The brush tools (paintbrush, pencil, eraser, airbrush): the paint options plus GIMP's jitter and force
+/// (`gimppaintoptions.c`: `use-jitter` off, `jitter-amount` 0.2 in 0..50, `brush-force` 0.5 in 0..1). Clone, Heal and
+/// the retouch tools do not have them yet.
+pub fn brush_tool_options() -> Vec<ToolOptionSpec> {
+    let mut v = paint_options();
+    let use_jitter = ("use-jitter", vec![Value::Bool(true)]);
+    v.extend([
+        spec("force", "Force", ParamType::Float, Value::Float(0.5), Some((0.0, 1.0)), OptionWidget::Slider, "Dynamics"),
+        spec("use-jitter", "Apply jitter", ParamType::Bool, Value::Bool(false), None, OptionWidget::Checkbox, "Dynamics"),
+        shown_when(spec("jitter-amount", "Jitter amount", ParamType::Float, Value::Float(0.2), Some((0.0, 50.0)), OptionWidget::Slider, "Dynamics"), [use_jitter]),
+    ]);
     v
 }
 

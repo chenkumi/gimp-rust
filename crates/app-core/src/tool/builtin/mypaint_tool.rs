@@ -131,7 +131,7 @@ impl MyPaintTool {
         let brush = BrushSettings {
             mode: Default::default(),
             dynamics: Default::default(),
-            mirror: Default::default(), reflect: false,
+            mirror: Default::default(), reflect: false, jitter: 0.0, force: 0.5, ramp: None,
             aspect_ratio: 0.0,
             angle: 0.0,
             brush: "round".into(),

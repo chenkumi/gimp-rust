@@ -121,7 +121,7 @@ impl RetouchTool {
         let brush = BrushSettings {
             mode: Default::default(),
             dynamics: super::options::dynamics(env.options),
-            mirror: Default::default(), reflect: false,
+            mirror: Default::default(), reflect: false, jitter: 0.0, force: 0.5, ramp: None,
             aspect_ratio: float("aspect-ratio", 0.0),
             angle: float("angle", 0.0),
             brush: match env.options.get("brush") {

@@ -2938,19 +2938,16 @@ fn stroke_segment(work: &mut Work, samples: &[StrokeSample], doc: DocId, again: 
         };
         let off = layer.offset;
         let mut dirty: Option<Rect> = None;
-        let rgba = if on_mask { layermask::gray_u8(stroke.brush.color) } else { color_u8_in(format, light_doc, stroke.brush.color) };
-        // 16 位元圖層的顏色(8 位元圖層不用)。
-        let rgba16: [u16; 4] = {
-            let px = color_px(format, light_doc, stroke.brush.color);
-            std::array::from_fn(|c| px.get(c * 2..c * 2 + 2).map_or(0, |b| u16::from_le_bytes([b[0], b[1]])))
+        // 一個顏色在各種精度下的值:(8 位元, 16 位元, 32 位元浮點, 感知值)。
+        let colors = |color: Rgba| {
+            let rgba = if on_mask { layermask::gray_u8(color) } else { color_u8_in(format, light_doc, color) };
+            let px = color_px(format, light_doc, color);
+            let rgba16: [u16; 4] = std::array::from_fn(|c| px.get(c * 2..c * 2 + 2).map_or(0, |b| u16::from_le_bytes([b[0], b[1]])));
+            let rgbaf: [f32; 4] = std::array::from_fn(|c| px.get(c * 4..c * 4 + 4).map_or(0.0, |b| f32::from_le_bytes([b[0], b[1], b[2], b[3]])));
+            (rgba, rgba16, rgbaf, [color.r, color.g, color.b, color.a])
         };
-        // 32 位元浮點圖層的顏色(其餘精度不用)。
-        let rgbaf: [f32; 4] = {
-            let px = color_px(format, light_doc, stroke.brush.color);
-            std::array::from_fn(|c| px.get(c * 4..c * 4 + 4).map_or(0.0, |b| f32::from_le_bytes([b[0], b[1], b[2], b[3]])))
-        };
+        let base_colors = colors(stroke.brush.color);
         let light = if on_mask { Light::Off } else { light_doc };
-        let rgbaf_perceptual = [stroke.brush.color.r, stroke.brush.color.g, stroke.brush.color.b, stroke.brush.color.a];
         for s in samples {
             let (x, y) = (s.pos.0 - off.x as f32, s.pos.1 - off.y as f32);
             let pressure = s.pressure.clamp(0.0, 1.0);
@@ -3003,7 +3000,16 @@ fn stroke_segment(work: &mut Work, samples: &[StrokeSample], doc: DocId, again: 
                         turns: -(stroke.brush.angle as f64) / 360.0,
                     };
                     let spacing = crate::dynamics::spacing(spacing, &crate::dynamics::factors(dynamics, &motion));
-                    interp.interpolate((x as f64, y as f64), spacing, axes).into_iter().map(|d| (d.pos, last.lerp(&motion, d.progress as f32))).collect()
+                    let amount = stroke.brush.jitter;
+                    let half = (ax.0.hypot(ax.1) * axes.scale, ay.0.hypot(ay.1) * axes.scale);
+                    interp.interpolate((x as f64, y as f64), spacing, axes).into_iter().map(|d| {
+                        let p = last.lerp(&motion, d.progress as f32);
+                        if amount <= 0.0 {
+                            return (d.pos, p);
+                        }
+                        let (dx, dy) = crate::dynamics::jitter(amount, &crate::dynamics::factors(dynamics, &p), &p, half);
+                        ((d.pos.0 + dx, d.pos.1 + dy), p)
+                    }).collect()
                 }
             };
             // 對稱繪畫(`gimp_mirror_update_strokes` / `gimp_mirror_get_transform`):每個印章依序複製到
@@ -3022,6 +3028,12 @@ fn stroke_segment(work: &mut Work, samples: &[StrokeSample], doc: DocId, again: 
                 // `gimpbrushcore.c`:長寬比是 0 時動態用整個範圍的一半(±10),否則當倍數。
                 let base_aspect = stroke.brush.aspect_ratio;
                 let aspect = f.aspect.map_or(base_aspect, |v| if base_aspect == 0.0 { 10.0 * v } else { base_aspect * v });
+                // 顏色輸出:每個印章取漸層上的一色(`gimp_paintbrush_paint`)。
+                let (rgba, rgba16, rgbaf, rgbaf_perceptual) = match (f.color, &stroke.brush.ramp) {
+                    (Some(v), Some(ramp)) if !ramp.is_empty() => colors(ramp[(v.clamp(0.0, 1.0) * (ramp.len() - 1) as f32).round() as usize]),
+                    _ => base_colors,
+                };
+                let force = f.force.unwrap_or(stroke.brush.force);
                 for &(slot, (cx, cy), sym) in &copies {
                     // 視圖反射的筆刷:對稱的角度要反向(`gimp_brush_core_get_angle`)。
                     let sym = if stroke.brush.reflect { (-sym.0, !sym.1) } else { sym };
@@ -3057,7 +3069,7 @@ fn stroke_segment(work: &mut Work, samples: &[StrokeSample], doc: DocId, again: 
                     dirty = union(dirty, match clone {
                         _ if done.is_some() => done.flatten(),
                         Some((s, map)) if s.spec.heal => heal_stamp(layer, cx as f32, cy as f32, &mut cache.1, &stroke.brush, sel.as_deref(), light, s, map),
-                        _ => stamp(layer, tiles, cx as f32, cy as f32, &mut cache.1, &stroke.brush, rgba, rgba16, rgbaf, sel.as_deref(), light, clone, stroke.flow * f.flow, f.opacity, stroke.anti),
+                        _ => stamp(layer, tiles, cx as f32, cy as f32, &mut cache.1, &stroke.brush, rgba, rgba16, rgbaf, sel.as_deref(), light, clone, stroke.flow * f.flow, f.opacity, stroke.anti, if stroke.brush.hard { 1.0 } else { 2.0 * force }),
                     });
                     stroke.stamps[slot] = Some(cache);
                 }
@@ -3171,6 +3183,8 @@ fn stamp(
     // 動態不透明度:constant 模式下是覆蓋率的上限(`combine_paint_mask_to_canvas_mask`)。
     dyn_opacity: f32,
     anti: bool,
+    // 力道:遮罩值的倍數(結果限制在 1)。
+    force: f32,
 ) -> Option<Rect> {
     let off = layer.offset;
     let bpp = layer.bpp;
@@ -3206,7 +3220,7 @@ fn stamp(
         let mut dice = crate::blend::Dice::default();
         for y in part.y..part.y + part.h as i32 {
             for x in part.x..part.x + part.w as i32 {
-                let cov = mask.data[(y - my) as usize * mask.w + (x - mx) as usize] * flow;
+                let cov = (mask.data[(y - my) as usize * mask.w + (x - mx) as usize] * force).min(1.0) * flow;
                 if cov <= 0.0 {
                     continue;
                 }
