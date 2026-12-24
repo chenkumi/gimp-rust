@@ -188,6 +188,6 @@
 | 7 | 慢濾鏡加速 | Diffraction、Focus Blur、Waterpixels;輸出不變 | 既有測試、perf 前後比較 | 完成(4000×3000,輸出逐位元相同):Diffraction 9.2 → 1.05 秒、Focus Blur 7.8 → 4.3 秒、Waterpixels 3.1 → 1.7 秒 |
 | 8 | GEGL Graph | 依 `operations/common/gegl.c` 的字串語法串接本專案已有的濾鏡(線性鏈;不做通用運算圖,不支援的語法明確報錯) | 引擎測試 | 完成:線性串接本專案已有的濾鏡(可非破壞性、可存 XCF);分支、列舉名稱、顏色字串不支援,會報錯 |
 | 9 | 版面統一改版 | `ui-drafts.md` 全部採建議案(1A–6A) | 無視窗測試 | 完成:標題一律 TEXT、寬度兩種、底部按鈕取消在左並用動詞、對話框布林改核取方塊;工具列原本就是 toolbar(草案誤記);相關 UI 測試通過,外觀未目視 |
-| 10 | 畫面檢查 | 本輪項目,加上上一輪未目視的濾鏡、旋轉角度欄位、Show Sample Points | 桌面操作,**動手前先取得使用者同意** | 部分完成:Open Location、Copy Image Location、Dot for Dot、Display Filters、GEGL Graph、群組濾鏡、前景選取、New / Print Size / Curves / 任意旋轉對話框正常;修了引擎錯誤訊息被開檔提示蓋住、對話框關閉後快捷鍵失效、群組仍顯示 Merge filters。未看:吸附路徑與邊界框、Show Sample Points、加速後的濾鏡、先前那批濾鏡(使用者回來用電腦而停止) |
+| 10 | 畫面檢查 | 本輪項目,加上上一輪未目視的濾鏡、旋轉角度欄位、Show Sample Points | 桌面操作,**動手前先取得使用者同意** | 完成:Open Location、Copy Image Location、Dot for Dot、Display Filters、GEGL Graph、群組濾鏡、前景選取、New / Print Size / Curves / 任意旋轉對話框、吸附路徑與邊界框、Show Sample Points、15 個濾鏡(先前那批與加速的三個)正常;修了引擎錯誤訊息被開檔提示蓋住、對話框關閉後快捷鍵失效、群組仍顯示 Merge filters。待決定:右欄面板多開時圖層清單只剩一列多 |
 | — | 手寫筆筆尾橡皮擦 | 需要實體筆,由使用者驗證 | | 待使用者 |
 
