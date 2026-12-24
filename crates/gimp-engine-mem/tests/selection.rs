@@ -1003,11 +1003,11 @@ fn the_grid_is_undoable_image_state() {
     use gimp_engine::{Grid, GridStyle};
     let e = MemEngine::new();
     let (doc, _) = new_doc(&e, 100, 80, None);
-    assert_eq!(e.document(doc).unwrap().grid, Grid { style: GridStyle::Solid, xspacing: 10.0, yspacing: 10.0, xoffset: 0.0, yoffset: 0.0 });
+    assert_eq!(e.document(doc).unwrap().grid, Grid { style: GridStyle::Solid, xspacing: 10.0, yspacing: 10.0, xoffset: 0.0, yoffset: 0.0, color: [0; 3] });
     let steps = e.undo_state(doc).unwrap().steps.len();
     e.execute(Command::SetGrid { doc, grid: Grid::default() }).unwrap();
     assert_eq!(e.undo_state(doc).unwrap().steps.len(), steps, "unchanged: no undo step");
-    let g = Grid { style: GridStyle::Dots, xspacing: 16.0, yspacing: 8.0, xoffset: -3.0, yoffset: 2.0 };
+    let g = Grid { style: GridStyle::Dots, xspacing: 16.0, yspacing: 8.0, xoffset: -3.0, yoffset: 2.0, color: [0; 3] };
     e.execute(Command::SetGrid { doc, grid: g }).unwrap();
     assert_eq!(e.document(doc).unwrap().grid, g);
     assert_eq!(e.undo_state(doc).unwrap().steps.last().unwrap().label, "Grid");

@@ -8,10 +8,8 @@
 |---|---|---|
 | File | Open Location、Open as Link Layer、Copy Image Location | |
 | Edit | Keyboard Shortcuts 重新綁定、Preferences(目前只有部分 Settings) | |
-| View | Dot for Dot、Show All、Show Sample Points、Snap 到路徑 / 邊界 / 等距、Display Filters;自訂旋轉角度 | |
-| Image | 格線顏色、Print Size | |
+| View | Dot for Dot、Show All、Snap 到路徑 / 邊界 / 等距、Display Filters | |
 | Image | Indexed 模式(Image > Mode)、32 位元整數 / 64 位元浮點 | 完成 |
-| Colors | Histogram 對話框(面板已有) | |
 | Filters / Generic | GEGL Graph | 需要通用運算圖 |
 | Filters / Render | — | 完成 |
 
@@ -29,3 +27,4 @@ View 選單與 GIMP 的差異:視圖旋轉 / 翻轉時尺規不跟著轉,文字�
 藝術類(Apply Canvas、Glass Tile、SLIC、Waterpixels):Glass Tile 把整層當一塊處理;Waterpixels 亂數種子固定、梯度前的高斯用截斷 FIR、平滑度上限 100。
 扭曲與對應(Apply Lens、Engrave、Newsprint、Value Propagate、Fractal Trace、Illusion、Little Planet、Panorama Projection、Recursive Transform、Paper Tile)的差異:Apply Lens 背景固定透明;Fractal Trace 與兩個投影沒有縮小時的區域取樣,投影的寬高固定用圖層大小;Recursive Transform 只有一個矩陣,以縮放 / 旋轉 / 位移設定(GIMP 在畫布上拖四角、可多個矩陣),沒有 Fade color;Paper Tile 的種子預設 0。
 通用類(Convolution Matrix、Distance Map、Normal Map):矩陣對話框沒有 GIMP 的旋轉 / 翻轉按鈕;選項超過 12 個的濾鏡對話框中段會捲動。
+格線顏色只有前景色(GIMP 另有背景色,虛線的另一段固定白色),以四個預設色設定、沒有顏色對話框,畫面上半透明;Print Size 的 X / Y 解析度相等時連動,沒有連動開關。

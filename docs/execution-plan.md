@@ -147,7 +147,7 @@
 | 6 | 濾鏡:藝術類 | Apply Canvas、Glass Tile、SLIC、Waterpixels | 同上 | 完成(畫面待目視;4000×3000:Waterpixels 約 5–11 s、SLIC 約 2 s) |
 | 7 | 濾鏡:扭曲與對應 | Apply Lens、Engrave、Newsprint、Value Propagate、Fractal Trace、Illusion、Little Planet、Panorama、Recursive Transform、Paper Tile | 同上 | 完成(畫面待目視;4000×3000:Recursive Transform 約 2.2 s,其餘 0.3–1.7 s;Recursive Transform 只有單一矩陣) |
 | 8 | 濾鏡:通用類 | Convolution Matrix、Distance Map、Normal Map(GEGL Graph 需要通用運算圖,不做) | 同上 | 完成(畫面待目視;4000×3000 約 0.7–1 s;GEGL Graph 未做:需要通用運算圖) |
-| 9 | 小型選單缺口 | Colors > Histogram 對話框、Print Size、格線顏色、自訂視圖旋轉角度、Show Sample Points | app-core 與無視窗測試 | |
+| 9 | 小型選單缺口 | Colors > Histogram 對話框、Print Size、格線顏色、自訂視圖旋轉角度、Show Sample Points | app-core 與無視窗測試 | 完成(畫面待目視) |
 | 10 | 非破壞性濾鏡補齊 | 濾鏡遮罩、不透明度、混合模式(含 XCF) | 引擎測試、XCF 往返 | |
 | 11 | Preferences 與快速鍵重新綁定 | 範圍依 GIMP 原始碼定,只放本專案有作用的項目 | app-core 與無視窗測試 | |
 | 12 | UI 統一改版 | 依 `ui-audit.md`、`nsh-design-guides` 出草稿,**使用者選定後**才實作 | 畫面 | |

@@ -267,7 +267,7 @@ fn snapping_to_the_grid_and_the_canvas_edges_follows_gimps_order_and_ties() {
 fn the_grid_intent_is_one_undo_step_and_the_pencil_snaps_to_it() {
     use gimp_engine::{Grid, GridStyle};
     let s = Session::new(200, 100);
-    let g = Grid { style: GridStyle::Intersections, xspacing: 25.0, yspacing: 25.0, xoffset: 0.0, yoffset: 0.0 };
+    let g = Grid { style: GridStyle::Intersections, xspacing: 25.0, yspacing: 25.0, xoffset: 0.0, yoffset: 0.0, color: [0; 3] };
     s.dispatch(Intent::SetGrid(g));
     settle(&s);
     assert_eq!(s.model().grid, g);

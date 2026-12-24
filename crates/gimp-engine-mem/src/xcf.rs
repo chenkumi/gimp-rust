@@ -264,10 +264,16 @@ fn style_nick(s: GridStyle) -> &'static str {
     }
 }
 
-/// `gimp_grid_to_parasite`:格線的設定檔文字(`gimp_config_serialize_to_parasite`)。顏色與單位不存(用預設),
-/// 間距與偏移都是像素。
+/// `gimp_grid_to_parasite`:格線的設定檔文字(`gimp_config_serialize_to_parasite`)。背景色與單位不存(用預設),
+/// 前景色不是黑色時才寫(GIMP 3 的 `GeglColor` 格式);間距與偏移都是像素。
 fn grid_text(g: &Grid) -> String {
-    format!(
+    let color = if g.color == [0; 3] {
+        String::new()
+    } else {
+        let [r, gr, b] = g.color;
+        format!("(fgcolor (color \"R'G'B'A u8\" 4 \"\\{r:03o}\\{gr:03o}\\{b:03o}\\377\" 0))\n")
+    };
+    color + &format!(
         "(style {})\n(xspacing {})\n(yspacing {})\n(xoffset {})\n(yoffset {})\n",
         style_nick(g.style),
         g.xspacing,
@@ -277,8 +283,61 @@ fn grid_text(g: &Grid) -> String {
     )
 }
 
+/// 引號字串(`\"`、`\\`、八進位與常見跳脫);回傳內容位元組與剩下的文字。
+fn quoted(text: &str) -> Option<(Vec<u8>, &str)> {
+    let mut rest = text[text.find('"')? + 1..].bytes();
+    let (all, mut out) = (&text[text.find('"')? + 1..], Vec::new());
+    let mut used = 0;
+    while let Some(c) = rest.next() {
+        used += 1;
+        match c {
+            b'"' => return Some((out, &all[used..])),
+            b'\\' => {
+                let c = rest.next()?;
+                used += 1;
+                match c {
+                    b'0'..=b'7' => {
+                        let mut v = u32::from(c - b'0');
+                        let mut more = rest.clone();
+                        for _ in 0..2 {
+                            let Some(d @ b'0'..=b'7') = more.next() else { break };
+                            v = v * 8 + u32::from(d - b'0');
+                            rest.next();
+                            used += 1;
+                        }
+                        out.push(v as u8);
+                    }
+                    b'n' => out.push(b'\n'),
+                    b't' => out.push(b'\t'),
+                    b'r' => out.push(b'\r'),
+                    b'b' => out.push(8),
+                    b'f' => out.push(12),
+                    other => out.push(other),
+                }
+            }
+            other => out.push(other),
+        }
+    }
+    None
+}
+
+/// `(fgcolor …)`:8 位元 sRGB 的新格式,或舊版的 `color-rgb(a)`;其他編碼不讀(維持預設)。
+fn grid_color(text: &str) -> Option<[u8; 3]> {
+    let value = &text[text.find("(fgcolor")? + "(fgcolor".len()..];
+    let value = value.trim_start();
+    if let Some(old) = value.strip_prefix("(color-rgb") {
+        let numbers: Vec<f64> = old.split(')').next()?.split_whitespace().filter_map(|v| v.parse().ok()).collect();
+        return (numbers.len() >= 3).then(|| std::array::from_fn(|i| (numbers[i].clamp(0.0, 1.0) * 255.0).round() as u8));
+    }
+    let (encoding, rest) = quoted(value.strip_prefix("(color")?)?;
+    let (data, _) = quoted(rest)?;
+    let eight_bit = encoding == b"R'G'B' u8" || encoding == b"R'G'B'A u8";
+    (eight_bit && data.len() >= 3).then(|| [data[0], data[1], data[2]])
+}
+
 fn parse_grid(text: &str) -> Grid {
     let mut g = Grid::default();
+    g.color = grid_color(text).unwrap_or(g.color);
     for line in text.lines() {
         let line = line.trim().trim_start_matches('(').trim_end_matches(')');
         let mut it = line.split_whitespace();
@@ -1845,7 +1904,7 @@ mod tests {
 
     #[test]
     fn the_grid_parasite_round_trips() {
-        let g = Grid { style: GridStyle::Dots, xspacing: 12.5, yspacing: 8.0, xoffset: -3.0, yoffset: 2.0 };
+        let g = Grid { style: GridStyle::Dots, xspacing: 12.5, yspacing: 8.0, xoffset: -3.0, yoffset: 2.0, color: [255, 34, 9] };
         assert_eq!(parse_grid(&grid_text(&g)), g);
         // 沒有的欄位用預設。
         assert_eq!(parse_grid("(xspacing 20)\n"), Grid { xspacing: 20.0, ..Default::default() });

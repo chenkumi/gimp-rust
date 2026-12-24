@@ -57,7 +57,7 @@ fn fs(i: VOut) -> @location(0) vec4<f32> {
 
 /// Marching ants and rubber bands: thin quads, already in clip space, shaded black or white.
 const LINE_WGSL: &str = r#"
-struct VOut { @builtin(position) pos: vec4<f32>, @location(0) shade: f32 };
+struct VOut { @builtin(position) pos: vec4<f32>, @location(0) @interpolate(flat) shade: f32 };
 @vertex
 fn vs(@location(0) p: vec2<f32>, @location(1) s: f32) -> VOut {
     var o: VOut;
@@ -67,7 +67,11 @@ fn vs(@location(0) p: vec2<f32>, @location(1) s: f32) -> VOut {
 }
 @fragment
 fn fs(i: VOut) -> @location(0) vec4<f32> {
-    // 2 and 3: the grid's black and white, half transparent.
+    // 2 and 3: the grid's black and white, half transparent; -(1 + 0xRRGGBB): a grid colour of the image.
+    if (i.shade < -0.5) {
+        let c = u32(-i.shade - 0.5);
+        return vec4<f32>(f32((c >> 16u) & 255u) / 255.0, f32((c >> 8u) & 255u) / 255.0, f32(c & 255u) / 255.0, 0.5);
+    }
     // 4: the selected text's highlight, translucent blue (the characters stay readable).
     // 5: the layer boundary's yellow, 6: the canvas boundary's orange (`gimpcanvas-style.c`).
     if (i.shade > 5.5) { return vec4<f32>(1.0, 0.5, 0.0, 1.0); }
@@ -131,6 +135,8 @@ pub struct CanvasRenderer {
     guides: (Vec<Vec<(f32, f32)>>, Vec<(f32, f32, f32)>),
     /// The image grid when shown: style (0 intersections, 1 dots, 2.. lines), x / y spacing, x / y offset.
     grid: Option<[f32; 5]>,
+    /// The grid's colour as `0xRRGGBB`.
+    grid_color: u32,
     /// The transparency checkerboard: the two greys and the size in screen pixels (GIMP's default: mid-tone, medium).
     checks: Option<[f32; 7]>,
     /// The part of the image the crop frame keeps; the rest is darkened.
@@ -369,6 +375,7 @@ impl GpuRenderer for CanvasRenderer {
                     let f = |i: usize| a.get(i).and_then(JsonValue::as_f64).map(|x| x as f32);
                     Some([f(0)?, f(1)?, f(2)?, f(3)?, f(4)?])
                 });
+                self.grid_color = value.and_then(|v| v.as_array()?.get(5)?.as_u64()).unwrap_or(0) as u32;
                 self.fills = value
                     .as_ref()
                     .and_then(|v| v.get(3))
@@ -596,7 +603,7 @@ impl GpuRenderer for CanvasRenderer {
             }
             // The grid is half transparent (shade 2 = black, 3 = white in the line shader).
             for v in &mut lines[grid_start..] {
-                v.shade += 2.0;
+                v.shade = if v.shade < 0.5 && self.grid_color != 0 { -(1.0 + self.grid_color as f32) } else { v.shade + 2.0 };
             }
         }
         // The crop frame stands for the selection (it starts as the selection's bounds), so the ants are not drawn

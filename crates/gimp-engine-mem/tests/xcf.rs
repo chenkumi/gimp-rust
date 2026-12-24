@@ -54,7 +54,7 @@ fn save_then_open_keeps_layers_layout_guides_and_grid() {
     let doc = doc_with_layers(&e, 150, 70);
     e.execute(Command::AddGuide { doc, orientation: Orientation::Vertical, position: 40 }).unwrap();
     e.execute(Command::AddGuide { doc, orientation: Orientation::Horizontal, position: 12 }).unwrap();
-    let grid = Grid { style: GridStyle::Dots, xspacing: 12.5, yspacing: 8.0, xoffset: 1.0, yoffset: 2.0 };
+    let grid = Grid { style: GridStyle::Dots, xspacing: 12.5, yspacing: 8.0, xoffset: 1.0, yoffset: 2.0, color: [0, 128, 255] };
     e.execute(Command::SetGrid { doc, grid }).unwrap();
     let path = tmp("roundtrip.xcf");
     e.execute(Command::SaveDocument { doc, path: path.clone() }).unwrap();

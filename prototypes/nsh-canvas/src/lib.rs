@@ -207,6 +207,10 @@ struct LayoutDraft {
 #[derive(Clone, Default, PartialEq)]
 struct SettingsOpen(bool);
 
+/// Image > Print Size is showing.
+#[derive(Clone, Default, PartialEq)]
+struct PrintSizeOpen(bool);
+
 /// Image > Convert color profile: the target profile (name and bytes; `None` = built-in sRGB), intent and black point compensation.
 /// The defaults are GIMP's (`image-convert-profile-intent`, `image-convert-profile-black-point-compensation`).
 #[derive(Clone, PartialEq)]
@@ -1196,11 +1200,12 @@ struct ViewShow {
     /// Which padding entry is checked: 0 theme, 1 light check, 2 dark check, 3 foreground colour.
     padding_mode: u8,
     fullscreen: bool,
+    sample_points: bool,
 }
 
 impl Default for ViewShow {
     fn default() -> Self {
-        Self { layer_boundary: true, canvas_boundary: true, padding: None, padding_mode: 0, fullscreen: false }
+        Self { layer_boundary: true, canvas_boundary: true, padding: None, padding_mode: 0, fullscreen: false, sample_points: true }
     }
 }
 
@@ -1252,11 +1257,13 @@ fn view_menu_entries() -> Vec<Entry> {
                 rotate("Rotate 90° counter-clockwise", -90.0),
                 rotate("Rotate 180°", 180.0),
                 Entry::Sep,
+                Entry::Field("Rotation angle", Rc::new(|| global::<Turn>().get().0.angle as f64), Rc::new(|v| global::<Turn>().update(|t| t.0.angle = (v as f32).rem_euclid(360.0))), (-360.0, 360.0)),
                 entry("Reset flip and rotate", || global::<Turn>().set(Turn::default())),
             ],
         ),
         check_entry("Show layer boundary", || global::<ViewShow>().get().layer_boundary, || global::<ViewShow>().update(|v| v.layer_boundary = !v.layer_boundary)),
         check_entry("Show canvas boundary", || global::<ViewShow>().get().canvas_boundary, || global::<ViewShow>().update(|v| v.canvas_boundary = !v.canvas_boundary)),
+        check_entry("Show sample points", || global::<ViewShow>().get().sample_points, || global::<ViewShow>().update(|v| v.sample_points = !v.sample_points)),
         Entry::Sub("Padding Color".into(), vec![padding("From theme", 0), padding("Light check color", 1), padding("Dark check color", 2), padding("Foreground color", 3)]),
         check_entry("Fullscreen", || global::<ViewShow>().get().fullscreen, toggle_fullscreen),
         Entry::Sep,
@@ -1648,7 +1655,7 @@ fn tool_touch(e: &nsh_core::TouchEvent) {
         let drag = global::<SampleDrag>();
         match (e.phase, drag.get().0) {
             (TouchPhase::Start, _) => {
-                let points = model().sample_points;
+                let points = if global::<ViewShow>().get_untracked().sample_points { model().sample_points } else { vec![] };
                 let grab = points.iter().find(|sp| {
                     let (dx, dy) = ((sp.x as f32 + 0.5 - raw.pos.0) * vp.zoom, (sp.y as f32 + 0.5 - raw.pos.1) * vp.zoom);
                     (dx * dx + dy * dy).sqrt() <= 8.0
@@ -2018,7 +2025,8 @@ fn publish_rubber() {
     }
     // The sample points (a point being dragged follows the pointer).
     let dragged = global::<SampleDrag>().get().0;
-    for sp in model().sample_points {
+    let shown = global::<ViewShow>().get().sample_points;
+    for sp in model().sample_points.into_iter().filter(|_| shown) {
         let (x, y) = match dragged {
             Some((id, x, y)) if id == sp.id => (x, y),
             _ => (sp.x as f32 + 0.5, sp.y as f32 + 0.5),
@@ -5365,6 +5373,80 @@ fn hex_field(label: &'static str, value: impl Fn() -> u32 + 'static, set: impl F
         )
 }
 
+/// The unit of the Print Size fields: the image's, or millimetres when it counts in pixels.
+fn print_unit() -> gimp_engine::Unit {
+    match model().unit {
+        gimp_engine::Unit::Pixel => gimp_engine::Unit::Millimeter,
+        unit => unit,
+    }
+}
+
+/// One side of the printed image (0 width, 1 height) in `print_unit`.
+fn print_side(axis: usize) -> f64 {
+    let (w, h) = model().image_size;
+    let (_, _, xres, yres, _) = layout_draft();
+    print_unit().from_pixels([w, h][axis] as f64, [xres, yres][axis])
+}
+
+/// GIMP's Print Size (`print-size-dialog.c`): the pixels stay, only the resolution changes. The two resolutions keep
+/// their ratio when a size is typed; a typed resolution sets both while they are equal (the linked chain).
+fn print_size_dialog() -> impl IntoElement {
+    let close = || {
+        global::<LayoutDraft>().set(LayoutDraft::default());
+        global::<PrintSizeOpen>().set(PrintSizeOpen(false));
+    };
+    let apply = move || {
+        let (_, _, xres, yres, _) = layout_draft();
+        let m = model();
+        if (xres, yres) != (m.resolution.x, m.resolution.y) {
+            dispatch(Intent::SetResolution(gimp_engine::Resolution { x: xres, y: yres }, m.unit));
+        }
+        close();
+    };
+    let (low, high) = (gimp_engine::model::MIN_RESOLUTION, gimp_engine::model::MAX_RESOLUTION);
+    let set_size = move |axis: usize, v: f64| {
+        if v > 0.0 {
+            let factor = print_side(axis) / v;
+            let (_, _, xres, yres, _) = layout_draft();
+            edit_layout(|d| (d.xres, d.yres) = (Some((xres * factor).clamp(low, high)), Some((yres * factor).clamp(low, high))));
+        }
+    };
+    let set_resolution = move |axis: usize, v: f64| {
+        let (_, _, xres, yres, _) = layout_draft();
+        let linked = xres == yres;
+        edit_layout(|d| {
+            if axis == 0 || linked {
+                d.xres = Some(v);
+            }
+            if axis == 1 || linked {
+                d.yres = Some(v);
+            }
+        });
+    };
+    let row = |label: &'static str, field: View| view().flex_row().items_center().justify_between().gap(px(GAP)).child(text(move || label).text_color(rgb(MUTED()))).child(field);
+    let side = move |axis: usize| view().child(number_field(FIELD_L, move || Some((print_side(axis) * 1000.0).round() / 1000.0), Some(0.001), None, move |v| set_size(axis, v)));
+    let resolution = move |axis: usize| {
+        view().child(number_field(FIELD_L, move || Some(if axis == 0 { layout_draft().2 } else { layout_draft().3 }), Some(low), Some(high), move |v| set_resolution(axis, v)))
+    };
+    let content = panel()
+        .min_w(px(300.0))
+        .child(text(|| "Print Size").text_color(rgb(TEXT())))
+        .child(row("Width", side(0)))
+        .child(row("Height", side(1)))
+        .child(text(|| format!("Unit: {}", print_unit().abbreviation())).text_color(rgb(MUTED())))
+        .child(row("X resolution (ppi)", resolution(0)))
+        .child(row("Y resolution (ppi)", resolution(1)))
+        .child(
+            view()
+                .flex_row()
+                .justify_end()
+                .gap(px(GAP))
+                .child(chip(|| "Cancel".into(), || false, close))
+                .child(chip(|| "OK".into(), || false, apply)),
+        );
+    overlay(|| global::<PrintSizeOpen>().get().0, "Print Size", close, content)
+}
+
 /// Image > Image Properties is showing.
 #[derive(Clone, Default, PartialEq)]
 struct PropertiesOpen(bool);
@@ -6656,6 +6738,12 @@ fn reset_all_filters() {
 }
 
 /// The Colors menu: GIMP's Colors filters that need no curve editor or histogram dialog (see `colorprocs.rs` for what is not ported).
+/// Colors > Info > Histogram: GIMP raises the histogram dock; here it shows the panel, unfolded.
+fn show_histogram() {
+    set_chrome(|c| c.histogram = true);
+    global::<Folded>().update(|f| f.0 &= !16);
+}
+
 fn colors_entries() -> Vec<Entry> {
     let desaturate = [("Lightness (HSL)", 0.0), ("Luma", 1.0), ("Average (HSI Intensity)", 2.0), ("Luminance", 3.0), ("Value (HSV)", 4.0)];
     let component = [
@@ -6809,6 +6897,7 @@ fn colors_entries() -> Vec<Entry> {
                 color_toggle("alien", "cpn-3-keep", "Keep component 3", false),
             ])],
         ),
+        Entry::Sub("Info".to_owned(), vec![entry("Histogram", show_histogram)]),
         Entry::Sub(
             "Components".to_owned(),
             vec![
@@ -7275,6 +7364,10 @@ fn menu_bar() -> impl IntoElement {
         intent_entry("Flatten image", Intent::FlattenImage),
         intent_entry("Crop to content", Intent::CropImageToContent),
         Entry::Sub("Mode".into(), mode_entries()),
+        entry("Print Size…", || {
+            global::<LayoutDraft>().set(LayoutDraft::default());
+            global::<PrintSizeOpen>().set(PrintSizeOpen(true));
+        }),
         entry("Image Properties…", || global::<PropertiesOpen>().set(PropertiesOpen(true))),
         Entry::Sep,
         Entry::Field("Canvas width", get_w, set_w, (1.0, 262_144.0)),
@@ -7333,6 +7426,19 @@ fn menu_bar() -> impl IntoElement {
         grid_style("Grid style: dashes", gimp_engine::GridStyle::OnOffDash),
         grid_style("Grid style: double dashes", gimp_engine::GridStyle::DoubleDash),
         grid_style("Grid style: solid", gimp_engine::GridStyle::Solid),
+        Entry::Sub("Grid color".into(), [("Black", 0), ("White", 1), ("Foreground color", 2), ("Background color", 3)].map(|(label, which)| {
+            entry(label, move || {
+                let m = model();
+                let mut g = grid_draft();
+                g.color = match which {
+                    1 => [255; 3],
+                    2 => m.foreground,
+                    3 => m.background,
+                    _ => [0; 3],
+                };
+                global::<GridDraft>().set(GridDraft(Some(g)));
+            })
+        }).to_vec()),
         entry("Apply grid", || {
             dispatch(Intent::SetGrid(grid_draft()));
             global::<GridDraft>().set(GridDraft(None));
@@ -7983,7 +8089,8 @@ pub fn App() -> impl IntoElement {
                             gimp_engine::GridStyle::Solid => 2.0,
                             _ => 3.0,
                         };
-                        serde_json::json!([k, g.xspacing, g.yspacing, g.xoffset, g.yoffset])
+                        let [r, gr, b] = g.color;
+                        serde_json::json!([k, g.xspacing, g.yspacing, g.xoffset, g.yoffset, u32::from_be_bytes([0, r, gr, b])])
                     })
                     .prop("guides", move || {
                         let g = global::<Guides>().get();
@@ -8162,6 +8269,7 @@ pub fn App() -> impl IntoElement {
             .child(gallery_dialog())
             .child(settings_dialog())
             .child(properties_dialog())
+            .child(print_size_dialog())
             .child(recent_dialog())
             .child(name_dialog())
             .child(turn_dialog())

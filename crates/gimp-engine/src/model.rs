@@ -643,7 +643,7 @@ pub enum GridStyle {
 }
 
 /// 影像的格線(`GimpGrid`,`gimpgrid.c`):間距與偏移都是影像像素。預設同 GIMP:實線、間距 10、偏移 0。
-/// 沒有前景 / 背景色與單位(GIMP 的單位只影響對話框的顯示,值以像素存)。間距 0 = 該方向沒有格線。
+/// 沒有背景色與單位(GIMP 的單位只影響對話框的顯示,值以像素存)。間距 0 = 該方向沒有格線。
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Grid {
     pub style: GridStyle,
@@ -651,11 +651,13 @@ pub struct Grid {
     pub yspacing: f64,
     pub xoffset: f64,
     pub yoffset: f64,
+    /// 前景色(sRGB,`fgcolor`);預設黑。
+    pub color: [u8; 3],
 }
 
 impl Default for Grid {
     fn default() -> Self {
-        Self { style: GridStyle::Solid, xspacing: 10.0, yspacing: 10.0, xoffset: 0.0, yoffset: 0.0 }
+        Self { style: GridStyle::Solid, xspacing: 10.0, yspacing: 10.0, xoffset: 0.0, yoffset: 0.0, color: [0; 3] }
     }
 }
 
