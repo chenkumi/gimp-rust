@@ -942,7 +942,7 @@ fn a_hard_brush_leaves_no_antialiased_pixels() {
 }
 
 fn transform(e: &MemEngine, doc: DocId, layer: LayerId, matrix: [f32; 6], interpolation: Interpolation) {
-    e.execute(Command::Transform { doc, layer, matrix: gimp_engine::projective(matrix), interpolation }).unwrap();
+    e.execute(Command::Transform { doc, layer, matrix: gimp_engine::projective(matrix), interpolation, resize: Default::default() }).unwrap();
 }
 
 /// GIMP's affine transform with "adjust" clipping: the layer takes the transformed bounds, a quarter turn moves

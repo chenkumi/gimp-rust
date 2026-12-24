@@ -113,7 +113,7 @@ fn main() {
     run("rotate image 90", &none, &|e, doc, _| cmd(e, Command::RotateImage { doc, rotation: Rotation::Cw90 }));
     let perspective = [0.9, 0.05, 0.1, 0.85, 50.0, 30.0, 0.00002, 0.00001];
     for (n, i) in [("linear", Interpolation::Linear), ("cubic", Interpolation::Cubic), ("nohalo", Interpolation::NoHalo)] {
-        run(&format!("perspective transform {n}"), &none, &|e, doc, layer| cmd(e, Command::Transform { doc, layer, matrix: perspective, interpolation: i }));
+        run(&format!("perspective transform {n}"), &none, &|e, doc, layer| cmd(e, Command::Transform { doc, layer, matrix: perspective, interpolation: i, resize: Default::default() }));
     }
 
     let ellipse = SelectionShape::Ellipse { rect: Rect::new(w as i32 / 8, h as i32 / 8, w * 3 / 4, h * 3 / 4), antialias: true };

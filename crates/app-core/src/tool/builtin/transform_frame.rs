@@ -290,11 +290,11 @@ pub fn apply(shared: &Shared, env: &ToolEnv, label: &str) -> ToolOutput {
 
 /// The commands that apply `matrix` to what `frame` was begun on.
 pub fn commit(frame: &Frame, matrix: Projective, env: &ToolEnv, label: &str) -> ToolOutput {
-    let command = Command::Transform { doc: env.doc, layer: frame.layer, matrix, interpolation: frame.interpolation };
+    let command = Command::Transform { doc: env.doc, layer: frame.layer, matrix, interpolation: frame.interpolation, resize: super::options::resize_of(env.options) };
     let mut out = if !frame.others.is_empty() {
         let mut actions = vec![Action::BeginTransaction { label: label.into() }];
         actions.extend(std::iter::once(frame.layer).chain(frame.others.iter().copied()).map(|layer| {
-            Action::TxExecute(Command::Transform { doc: env.doc, layer, matrix, interpolation: frame.interpolation })
+            Action::TxExecute(Command::Transform { doc: env.doc, layer, matrix, interpolation: frame.interpolation, resize: super::options::resize_of(env.options) })
         }));
         actions.push(Action::CommitTransaction);
         ToolOutput { actions, ..Default::default() }

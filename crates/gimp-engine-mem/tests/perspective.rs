@@ -24,7 +24,7 @@ fn a_perspective_transform_narrows_the_far_side_and_is_one_step() {
     e.execute(Command::AddAlphaChannel { doc, layer }).unwrap();
     // w = 1 + y / 40:下緣(y = 40)的 w = 2,寬高都減半。
     let matrix = [1.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 1.0 / 40.0];
-    e.execute(Command::Transform { doc, layer, matrix, interpolation: Interpolation::None }).unwrap();
+    e.execute(Command::Transform { doc, layer, matrix, interpolation: Interpolation::None, resize: Default::default() }).unwrap();
     let info = e.document(doc).unwrap();
     assert_eq!((info.layers[0].size.w, info.layers[0].size.h), (40, 20));
     let pixels = e.flatten(doc).unwrap().data;
@@ -34,5 +34,5 @@ fn a_perspective_transform_narrows_the_far_side_and_is_one_step() {
     assert_eq!(e.document(doc).unwrap().layers[0].size.h, 40);
     // 越過地平線時拒絕。
     let through = [1.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, -1.0 / 20.0];
-    assert!(e.execute(Command::Transform { doc, layer, matrix: through, interpolation: Interpolation::None }).is_err());
+    assert!(e.execute(Command::Transform { doc, layer, matrix: through, interpolation: Interpolation::None, resize: Default::default() }).is_err());
 }

@@ -49,6 +49,25 @@ pub fn move_options() -> Vec<ToolOptionSpec> {
     ]
 }
 
+/// GIMP `gimptransformgridoptions.c` `clip` (Clipping, default Adjust).
+pub fn resize_option() -> ToolOptionSpec {
+    let choices = [("adjust", "Adjust"), ("clip", "Clip"), ("crop", "Crop to result"), ("crop-with-aspect", "Crop with aspect")]
+        .into_iter()
+        .map(|(value, label)| OptionChoice { value: Value::String(value.into()), label: label.into() })
+        .collect();
+    spec("clip", "Clipping", ParamType::String, Value::String("adjust".into()), None, OptionWidget::Choice(choices), "Transform")
+}
+
+pub fn resize_of(options: &ToolOptions) -> gimp_engine::command::TransformResize {
+    use gimp_engine::command::TransformResize as R;
+    match options.get("clip") {
+        Some(Value::String(s)) if s == "clip" => R::Clip,
+        Some(Value::String(s)) if s == "crop" => R::Crop,
+        Some(Value::String(s)) if s == "crop-with-aspect" => R::CropWithAspect,
+        _ => R::Adjust,
+    }
+}
+
 /// Rotate / Scale: GIMP `gimptransformoptions.c` `interpolation` (linear) and `gimptransformgridoptions.c`
 /// `constrain-rotate` (off) / `constrain-scale` (on).
 pub fn transform_options(rotate: bool) -> Vec<ToolOptionSpec> {
@@ -61,6 +80,7 @@ pub fn transform_options(rotate: bool) -> Vec<ToolOptionSpec> {
     let mut v = vec![
         spec("interpolation", "Interpolation", ParamType::String, default, None, OptionWidget::Choice(choices), "Transform"),
         spec("constrain", label, ParamType::Bool, Value::Bool(!rotate), None, OptionWidget::Checkbox, "Transform"),
+        resize_option(),
     ];
     if !rotate {
         // GIMP `frompivot-scale` (off by default; here on: the opposite side moves the other way, the middle stays).

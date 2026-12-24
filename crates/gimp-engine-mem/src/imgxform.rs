@@ -273,7 +273,7 @@ pub fn rotate_image_by(work: &mut Work, degrees: f32, interpolation: gimp_engine
         let (locked, visible) = (std::mem::replace(&mut layer.locked, false), std::mem::replace(&mut layer.visible, true));
         let done = crate::layermask::both(layer, |l, is_mask| {
             let light = if is_mask { crate::linear::Light::Off } else { light };
-            crate::transform::transform_layer(l, None, &full, interpolation, light, None).map(drop)
+            crate::transform::transform_layer(l, None, &full, interpolation, light, None, Default::default()).map(drop)
         });
         (layer.locked, layer.visible) = (locked, visible);
         done?;

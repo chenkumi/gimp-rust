@@ -310,6 +310,7 @@ pub fn transform_layer(
     interpolation: Interpolation,
     light: Light,
     clip: Option<Rect>,
+    resize: gimp_engine::command::TransformResize,
 ) -> Result<(Rect, Option<Layer>)> {
     if layer.locked {
         return Err(EngineError::NotAllowed("layer is locked".into()));
@@ -335,7 +336,13 @@ pub fn transform_layer(
     if [(left, top), (right, top), (left, bottom), (right, bottom)].iter().any(|&(x, y)| map(matrix, x, y).is_none()) {
         return Err(EngineError::NotAllowed("the transformation is degenerate".into()));
     }
-    let bounds = transformed_bounds(matrix, doc_area);
+    let bounds = match resize {
+        gimp_engine::command::TransformResize::Adjust => transformed_bounds(matrix, doc_area),
+        resize => {
+            let corners = [(left, top), (right, top), (right, bottom), (left, bottom)].map(|(x, y)| map(matrix, x, y).expect("checked above"));
+            crate::transform_resize::boundary(doc_area, corners, resize)
+        }
+    };
     if bounds.w as u64 * bounds.h as u64 > MAX_AREA {
         return Err(EngineError::NotAllowed("the transformed layer is too large".into()));
     }

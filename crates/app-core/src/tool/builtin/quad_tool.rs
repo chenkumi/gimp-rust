@@ -79,7 +79,7 @@ pub fn info(kind: Kind) -> ToolInfo {
         Kind::Handle => (HANDLE, "Handle Transform", "handle", 'l'),
         Kind::Depth => (TRANSFORM_3D, "3D Transform", "transform-3d", 'w'),
     };
-    let mut options: Vec<ToolOptionSpec> = transform_options(true).into_iter().filter(|o| o.param.name == "interpolation").collect();
+    let mut options: Vec<ToolOptionSpec> = transform_options(true).into_iter().filter(|o| o.param.name == "interpolation" || o.param.name == "clip").collect();
     if kind == Kind::Handle {
         let choices = [("add", "Add / Transform"), ("move", "Move"), ("remove", "Remove")];
         options.push(ToolOptionSpec {

@@ -905,6 +905,20 @@ pub enum TaggedItem {
     Path(crate::PathId),
 }
 
+/// 變形結果的範圍(`GimpTransformResize`,GIMP 工具選項的 Clipping,預設 Adjust)。
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum TransformResize {
+    /// 容納整個結果。
+    #[default]
+    Adjust,
+    /// 維持原本的範圍。
+    Clip,
+    /// 結果裡面積最大的矩形。
+    Crop,
+    /// 同上,且寬高比與原本相同。
+    CropWithAspect,
+}
+
 #[derive(Clone, Debug, PartialEq)]
 #[non_exhaustive]
 pub enum Command {
@@ -1069,7 +1083,7 @@ pub enum Command {
     /// 受選取範圍限制;`region` 再限縮處理範圍。
     ApplyFilter { doc: DocId, layer: LayerId, filter: ProcedureCall, region: Option<Rect> },
     /// 仿射變形並重新取樣(文件座標,正向矩陣)。沒有選取時圖層換成變形後的外框。
-    Transform { doc: DocId, layer: LayerId, matrix: Projective, interpolation: Interpolation },
+    Transform { doc: DocId, layer: LayerId, matrix: Projective, interpolation: Interpolation, resize: TransformResize },
     /// Warp 工具提交(`gegl:map-relative`):依位移圖(圖層座標)重新取樣圖層,受選取限制;圖層大小不變。
     Warp { doc: DocId, layer: LayerId, map: std::sync::Arc<crate::warp::WarpMap>, interpolation: Interpolation },
     /// 水平(左右)或垂直(上下)翻轉,軸是圖層(或選取與圖層交集)的中心;不重採樣。

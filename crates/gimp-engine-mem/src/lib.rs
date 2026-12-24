@@ -70,6 +70,7 @@ mod xcf_filters;
 mod polygon;
 mod preview;
 mod transform;
+mod transform_resize;
 mod procs;
 mod state;
 mod svg_paths;
@@ -1688,7 +1689,7 @@ impl MemTx {
         // 變換過的:對來源重做一次,結果放在圖層目前的位置。
         let offset = l.offset;
         if let Some((matrix, interpolation)) = link.transform {
-            transform::transform_layer(l, None, &matrix, interpolation, light, None)?;
+            transform::transform_layer(l, None, &matrix, interpolation, light, None, Default::default())?;
             l.offset = offset;
         }
         l.link = Some(Arc::new(Link { path: link.path.clone(), rendered: l.tiles.clone(), source: pixels.size, transform: link.transform }));

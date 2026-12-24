@@ -245,7 +245,7 @@ fn apply_transform(
     });
     // 失敗(鎖定、退化…)就照原樣顯示;套用時引擎會回報原因。
     // 有選取時,變形後的像素在另一個浮動圖層裡,疊在原圖層正上方(與提交時先浮動再變形相同)。
-    if let Ok((_, Some(floated))) = transform_layer(l, mask, &m, interpolation, light, Some(clip)) {
+    if let Ok((_, Some(floated))) = transform_layer(l, mask, &m, interpolation, light, Some(clip), Default::default()) {
         shadow.layers.insert(at, floated);
     }
 }

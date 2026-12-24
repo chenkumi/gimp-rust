@@ -1077,7 +1077,7 @@ fn distort_selection(work: &mut Work, env: &Env<'_>, threshold: f32, spread: u32
     let result = (|| -> Result<()> {
         apply_inner(work, Command::Fill { doc, layer: id, color: bg }, env)?;
         apply_inner(work, Command::Select { doc, op: SelectionOp::Replace, shape: SelectionShape::None }, env)?;
-        let scale = |work: &mut Work, sx: f32, sy: f32| apply_inner(work, Command::Transform { doc, layer: id, matrix: [sx, 0.0, 0.0, sy, 0.0, 0.0, 0.0, 0.0], interpolation: gimp_engine::Interpolation::Cubic }, env);
+        let scale = |work: &mut Work, sx: f32, sy: f32| apply_inner(work, Command::Transform { doc, layer: id, matrix: [sx, 0.0, 0.0, sy, 0.0, 0.0, 0.0, 0.0], interpolation: gimp_engine::Interpolation::Cubic, resize: Default::default() }, env);
         let g = granularity as f32;
         scale(work, (w / g).round().max(1.0) / w, (h / g).round().max(1.0) / h)?;
         apply_inner(work, Command::ApplyFilter { doc, layer: id, filter: filter("gimp:noise-spread", vec![("amount-x", spread as f64), ("amount-y", spread as f64), ("seed", seed as f64)]), region: None }, env)?;
@@ -1512,13 +1512,13 @@ fn apply_inner(work: &mut Work, cmd: Command, env: &Env<'_>) -> Result<CommandOu
             work.selection_changed = true;
         }
         // 有選取時先剪成浮動選取,變形與翻轉都作用在浮動圖層上(GIMP 的 `gimp_drawable_transform_paste`)。
-        Command::Transform { layer, matrix, interpolation, .. } => {
+        Command::Transform { layer, matrix, interpolation, resize, .. } => {
             let layer = float_if_selected(work, env, layer, &mut out)?;
             let light = work.state.light();
             let l = work.state.layer_mut(layer).ok_or(EngineError::LayerNotFound(env.doc, layer))?;
             let m = crate::transform::widen(matrix);
             let changed = layermask::both(l, |lay, is_mask| {
-                crate::transform::transform_layer(lay, None, &m, interpolation, if is_mask { Light::Off } else { light }, None).map(|r| r.0)
+                crate::transform::transform_layer(lay, None, &m, interpolation, if is_mask { Light::Off } else { light }, None, resize).map(|r| r.0)
             })?;
             if !changed.is_empty() {
                 // 圖層大小與位置可能改變。

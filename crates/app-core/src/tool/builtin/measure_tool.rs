@@ -340,7 +340,7 @@ impl Tool for MeasureTool {
         out.actions.push(Action::Execute(match env.options.get("transform-type") {
             Some(Value::String(s)) if s == "selection" => Command::Select { doc, op: SelectionOp::Replace, shape: SelectionShape::Transform { matrix, interpolation } },
             Some(Value::String(s)) if s == "path" => Command::TransformPath { doc, matrix },
-            _ => Command::Transform { doc, layer, matrix: gimp_engine::projective(matrix), interpolation },
+            _ => Command::Transform { doc, layer, matrix: gimp_engine::projective(matrix), interpolation, resize: Default::default() },
         }));
         out
     }
