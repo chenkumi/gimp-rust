@@ -87,7 +87,9 @@ fn fs_dim(i: VOut) -> @location(0) vec4<f32> {
 /// Marching speed, physical pixels per second.
 const ANTS_SPEED: f32 = 14.0;
 /// Upper bound on dash vertices per frame, so a pathological outline cannot stall the frame.
-const MAX_LINE_VERTICES: usize = 300_000;
+const MAX_LINE_VERTICES: usize = 600_000;
+/// Tool outlines (a deformation lattice can be very long) stop earlier, so the handles drawn after them always fit.
+const CONTENT_LINE_VERTICES: usize = MAX_LINE_VERTICES - 30_000;
 struct Gpu {
     format: wgpu::TextureFormat,
     line_pipeline: wgpu::RenderPipeline,
@@ -603,7 +605,7 @@ impl GpuRenderer for CanvasRenderer {
             let outline = session.selection_outline_ready();
             for l in &outline.loops {
                 let pts: Vec<(f32, f32)> = l.iter().map(|p| to_px(p.x as f32, p.y as f32)).collect();
-                push_dashes(&mut lines, &pts, phase, half, (vw, vh), MAX_LINE_VERTICES);
+                push_dashes(&mut lines, &pts, phase, half, (vw, vh), CONTENT_LINE_VERTICES);
             }
         }
         // The floating selection's own boundary.

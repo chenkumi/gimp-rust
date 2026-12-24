@@ -31,7 +31,11 @@ pub enum EngineError {
 
 impl std::fmt::Display for EngineError {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        write!(f, "{self:?}")
+        match self {
+            // 這類訊息本身就是給使用者看的句子。
+            Self::NotAllowed(message) => f.write_str(message),
+            _ => write!(f, "{self:?}"),
+        }
     }
 }
 

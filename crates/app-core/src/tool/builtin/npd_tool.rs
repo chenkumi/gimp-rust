@@ -95,7 +95,17 @@ impl NpdTool {
         let place = |q: (f32, f32)| (q.0 + p.origin.0 as f32, q.1 + p.origin.1 as f32);
         let mut shapes = Vec::new();
         if flag(env, "mesh-visible", true) {
-            shapes.extend(p.model.current.iter().map(|q| (OverlayStyle::Rubber, OverlayShape::Polyline { points: q.map(place).to_vec(), closed: true })));
+            // 相鄰格子共用的邊只畫一次。
+            let mut drawn = std::collections::HashSet::new();
+            for quad in &p.model.current {
+                for i in 0..4 {
+                    let (a, b) = (quad[i], quad[(i + 1) % 4]);
+                    let key = |q: (f32, f32)| (q.0.to_bits(), q.1.to_bits());
+                    if drawn.insert((key(a).min(key(b)), key(a).max(key(b)))) {
+                        shapes.push((OverlayStyle::Rubber, OverlayShape::Polyline { points: vec![place(a), place(b)], closed: false }));
+                    }
+                }
+            }
         }
         shapes.extend(p.model.controls.iter().map(|&(_, at)| (OverlayStyle::Rubber, OverlayShape::Handle { at: place(at), kind: HandleKind::Circle })));
         Overlay { shapes }

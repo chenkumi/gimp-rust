@@ -923,7 +923,7 @@ fn gray_tile_u8(tile: &[u8], precision: gimp_engine::Precision) -> Vec<u8> {
 
 fn apply_inner(work: &mut Work, cmd: Command, env: &Env<'_>) -> Result<CommandOutcome> {
     if work.state.format.precision != gimp_engine::Precision::U8 && !supports_16_bit(&cmd) {
-        return Err(EngineError::NotAllowed("this operation does not support 16-bit images yet".into()));
+        return Err(EngineError::NotAllowed("this operation does not support high bit depth images yet".into()));
     }
     if work.state.format.is_float() && !supports_float(&cmd) {
         return Err(EngineError::NotAllowed("this operation does not support floating point images yet".into()));

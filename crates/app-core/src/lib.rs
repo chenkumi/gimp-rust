@@ -207,7 +207,7 @@ pub enum OptionValue {
     /// The current value and the `(value, label)` pairs to choose from.
     Choice { current: String, choices: Vec<(String, String)> },
     Bool(bool),
-    Float { value: f64, min: f64, max: f64 },
+    Float { value: f64, min: f64, max: f64, slider: bool },
     Color(gimp_engine::Rgba),
     Text(String),
 }
@@ -1621,7 +1621,7 @@ impl Session {
                                 gimp_engine::extension::ParamType::Float => {
                                     let (min, max) = p.range?;
                                     let d = match &p.default { Some(Value::Float(f)) => Some(*f), _ => None };
-                                    OptionValue::Float { value: vals.float(&p.name).or(d)?, min, max }
+                                    OptionValue::Float { value: vals.float(&p.name).or(d)?, min, max, slider: matches!(sp.widget, tool::OptionWidget::Slider) }
                                 }
                                 gimp_engine::extension::ParamType::Color => match vals.get(&p.name).or(p.default.as_ref())? {
                                     Value::Color(c) => OptionValue::Color(*c),

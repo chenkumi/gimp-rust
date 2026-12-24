@@ -361,6 +361,16 @@ struct AdjustPick(Option<app_core::levels_pick::Pick>);
 enum ExtraWidget {
     Choice(String, Vec<(String, f64)>),
     Toggle(String),
+    /// A choice of one of the image's layers (title, whether "None" is allowed). The list is read while the dialog is
+    /// shown: the menus are built before the layers they will offer exist.
+    Layer(String, bool),
+}
+
+/// The layers a filter's second input can be (`ExtraWidget::Layer`).
+fn input_layers(optional: bool) -> Vec<(String, f64)> {
+    let layers = model().layers.clone();
+    let none = optional.then(|| ("None".to_owned(), 0.0));
+    none.into_iter().chain(layers.iter().filter(|l| !l.group).map(|l| (l.name.clone(), l.id.0 as f64))).collect()
 }
 
 /// One choice or switch of a filter: the key it is sent under, its default and how it is shown.
@@ -404,7 +414,18 @@ impl DialogSpec {
     }
     /// The procedure's arguments from the draft.
     fn args(&self) -> Vec<(&'static str, f64)> {
-        self.keys().into_iter().map(|(k, d)| (k, color_value(self.filter, k, d))).collect()
+        self.keys().into_iter().map(|(k, d)| (k, self.value(k, d))).collect()
+    }
+    /// A draft value. A layer that is not there (any more) falls back to "None", or to the active layer when the input is
+    /// required.
+    fn value(&self, key: &'static str, default: f64) -> f64 {
+        let v = color_value(self.filter, key, default);
+        match self.extras.iter().find(|e| e.key == key).map(|e| &e.widget) {
+            Some(&ExtraWidget::Layer(_, optional)) if !input_layers(optional).iter().any(|c| c.1 == v) => {
+                if optional { 0.0 } else { model().layers.iter().find(|l| l.active).map_or(0.0, |l| l.id.0 as f64) }
+            }
+            _ => v,
+        }
     }
     fn preview(&self) {
         preview_values(self.label, self.proc, self.args());
@@ -2060,6 +2081,11 @@ fn pending_fields() -> impl IntoElement {
 }
 
 /// One option of the active tool in the property bar: a toggle, a choice, or a number typed into an input.
+/// Values that went through `f32` would otherwise fill the field with digits.
+fn round3(v: f64) -> f64 {
+    (v * 1000.0).round() / 1000.0
+}
+
 fn option_widget(item: ReadSignal<app_core::OptionRow>, _index: ReadSignal<usize>) -> impl IntoElement {
     use app_core::OptionValue;
     // NSH's `toggle` (through `toggle_chip`): the pressed state is exposed to screen readers, Space / Return flip it.
@@ -2111,7 +2137,7 @@ fn option_widget(item: ReadSignal<app_core::OptionRow>, _index: ReadSignal<usize
             number_field(
                 FIELD_L,
                 move || match item.get().value {
-                    OptionValue::Float { value, .. } => Some(value),
+                    OptionValue::Float { value, .. } => Some(round3(value)),
                     _ => None,
                 },
                 match item.get_untracked().value {
@@ -2125,6 +2151,16 @@ fn option_widget(item: ReadSignal<app_core::OptionRow>, _index: ReadSignal<usize
                 move |v| set_option(&item.get_untracked().name, gimp_engine::Value::Float(v)),
             ),
         );
+    // A ranged number the tool asks to show with a slider.
+    let slid = move || {
+        let row = item.get_untracked();
+        let OptionValue::Float { min, max, .. } = row.value else { unreachable!("only numbers have sliders") };
+        let value = move || match item.get().value {
+            OptionValue::Float { value, .. } => round3(value),
+            _ => min,
+        };
+        view().w_full().child(value_field_step(intern(&row.label), "", value, (min, max), max, slider_step((min, max)), move |v| set_option(&item.get_untracked().name, gimp_engine::Value::Float(v))))
+    };
     // Long lists drop down instead of a row of buttons.
     let dropped = |name: &str| matches!(name, "mode" | "dynamics" | "shape-type" | "handle-mode");
     let dropdown = {
@@ -2253,7 +2289,8 @@ fn option_widget(item: ReadSignal<app_core::OptionRow>, _index: ReadSignal<usize
         .child(radio_row().max_w_full().child(each(choices, |c: &(String, String, String, bool)| c.1.clone(), choice_button)))
         .child(when(move || matches!(item.get().value, OptionValue::Bool(_)), move || toggle.clone()))
         .child(when(move || matches!(item.get().value, OptionValue::Text(_)), move || line.clone()))
-        .child(when(move || matches!(item.get().value, OptionValue::Float { .. }), move || number.clone()))
+        .child(when(move || matches!(item.get().value, OptionValue::Float { slider: false, .. }), move || number.clone()))
+        .child(when(move || matches!(item.get().value, OptionValue::Float { slider: true, .. }), slid))
 }
 
 /// One value of a choice option: `(option, value, label, selected)`.
@@ -2790,8 +2827,8 @@ fn tool_panel(labels: Rc<HashMap<String, String>>) -> impl IntoElement {
     let settings_shown = || !uses_color() || global::<ShowSettings>().get().0;
     view()
         .flex_1()
-        // 工具選項比圖層列表長:拿到的高度是圖層區的兩倍。
-        .flex_grow(2.0)
+        // 工具選項比圖層列表長:拿到的高度是圖層區的兩倍;圖層有濾鏡清單時兩區平分,清單才放得下。
+        .flex_grow(|| if active_layer().is_some_and(|l| !l.effects.is_empty()) { 1.0 } else { 2.0 })
         .flex_col()
         .min_h(px(0.0))
         .child(when(uses_color, move || tabs()))
@@ -2852,7 +2889,7 @@ fn value_field_step(
     let label_name = label.to_owned();
     let mut row = view().flex_row().items_center().gap(px(GAP));
     if !label.is_empty() {
-        row = row.child(view().w(px(84.0)).child(text(move || label).text_color(rgb(MUTED()))));
+        row = row.child(view().w(px(96.0)).child(text(move || label).text_color(rgb(MUTED()))));
     }
     row.child(
             slider()
@@ -3658,7 +3695,11 @@ fn effect_list() -> impl IntoElement {
     view()
         .flex_col()
         .gap(px(GAP))
-        .child(text(|| "Filters").text_color(rgb(MUTED())))
+        .child(view().flex_row().items_center().justify_between().child(text(|| "Filters").text_color(rgb(MUTED()))).child(chip(|| "Merge filters".into(), || false, || {
+            if let Some(l) = active_layer() {
+                dispatch(Intent::MergeEffects(l.id));
+            }
+        })))
         .child(each(rows, |r: &(gimp_engine::LayerId, gimp_engine::EffectId, String, bool)| (r.1 .0, r.3), |item, _| {
             let (layer, effect, procedure, enabled) = item.get_untracked();
             use gimp_engine::Engine;
@@ -3679,17 +3720,14 @@ fn effect_list() -> impl IntoElement {
                 }))
                 .child(icon_button("trash", || true, move || dispatch(Intent::RemoveEffect(layer, effect))))
         }))
-        .child(view().flex_row().justify_end().child(chip(|| "Merge filters".into(), || false, || {
-            if let Some(l) = active_layer() {
-                dispatch(Intent::MergeEffects(l.id));
-            }
-        })))
 }
 
 /// Every layer mode. "Pass through" only works on a layer group (the engine refuses it for anything else).
 fn blends() -> impl Iterator<Item = (gimp_engine::BlendMode, &'static str)> {
     gimp_engine::BlendMode::LIST.into_iter().chain([(gimp_engine::BlendMode::PassThrough, "Pass through")])
 }
+
+const LAYER_ROW_MIN: f32 = 44.0;
 
 /// Blend mode and opacity of the active layer, the scrolling layer list, and the layer buttons that stay at the bottom.
 fn layers_panel() -> impl IntoElement {
@@ -3745,8 +3783,9 @@ fn layers_panel() -> impl IntoElement {
         .gap(px(GAP))
         .p(px(PAD))
         .child(view().flex_row().items_center().justify_between().child(blend).child(opacity))
-        .child(scroll().flex_1().min_h(px(0.0)).child(each(move || if no_document() { Vec::new() } else { visible_layer_rows() }, |l: &LayerRow| l.id.0, layer_row)))
-        .child(when(|| active_layer().is_some_and(|l| !l.effects.is_empty()), effect_list))
+        // One layer row stays visible however little room the panel has.
+        .child(scroll().flex_1().min_h(px(LAYER_ROW_MIN)).child(each(move || if no_document() { Vec::new() } else { visible_layer_rows() }, |l: &LayerRow| l.id.0, layer_row)))
+        .child(when(|| active_layer().is_some_and(|l| !l.effects.is_empty()), || scroll().flex_shrink_1().min_h(px(0.0)).max_h(px(160.0)).child(effect_list())))
         .child(
             view()
                 .flex_row()
@@ -5561,6 +5600,16 @@ fn adjust_panel(a: Rc<DialogSpec>) -> View {
                 }
                 p = p.child(text({ let t = title.clone(); move || t.clone() }).text_color(rgb(MUTED()))).child(row);
             }
+            ExtraWidget::Layer(title, optional) => {
+                let optional = *optional;
+                p = p.child(text({ let t = title.clone(); move || t.clone() }).text_color(rgb(MUTED())));
+                let mut row = radio_row();
+                for (label, v) in input_layers(optional) {
+                    let (shown, set) = (s.clone(), s.clone());
+                    row = row.child(radio_chip(move || label.clone(), move || shown.value(key, default) == v, move || set.set(key, v)));
+                }
+                p = p.child(row);
+            }
             ExtraWidget::Toggle(label) => {
                 let (l, s2) = (label.clone(), s.clone());
                 p = p.child(toggle_chip(move || l.clone(), move || color_value(s.filter, key, default) != 0.0, move || s2.set(key, if color_value(s2.filter, key, default) != 0.0 { 0.0 } else { 1.0 })));
@@ -6410,13 +6459,9 @@ fn generic_filter(name: &str, choices: &[(&str, &[&str])]) -> Entry {
             let widget = ExtraWidget::Choice(p.label.clone(), names.iter().enumerate().map(|(i, n)| ((*n).to_owned(), i as f64)).collect());
             extras.push(Extra { key, default, widget });
         } else if p.ty == ParamType::Layer {
-            // The second input of a filter: any layer of the image, the active one unless chosen.
-            let layers = model().layers.clone();
-            // A filter whose second input is optional says so with the default "layer 0" (None).
-            let optional = p.default.is_some();
-            let default = if optional { 0.0 } else { layers.iter().find(|l| l.active).map_or(0.0, |l| l.id.0 as f64) };
-            let choices = optional.then(|| ("None".to_owned(), 0.0)).into_iter().chain(layers.iter().filter(|l| !l.group).map(|l| (l.name.clone(), l.id.0 as f64))).collect();
-            extras.push(Extra { key, default, widget: ExtraWidget::Choice(p.label.clone(), choices) });
+            // The second input of a filter: any layer of the image, the active one unless chosen. A filter whose second
+            // input is optional says so with the default "layer 0" (None).
+            extras.push(Extra { key, default: 0.0, widget: ExtraWidget::Layer(p.label.clone(), p.default.is_some()) });
         } else if p.ty == ParamType::Color {
             // The same four choices as the other colour options (`Session::menu_color`); the default is black or white.
             // GEGL's "color-primary" / "color-secondary" roles start as the foreground and background colours.
