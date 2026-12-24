@@ -314,7 +314,6 @@
 - 油漆桶的 Ctrl 吸色、漸層端點色標與「Stop color from FG」(第十輪畫面檢查沒做到)。
 
 **已知問題**
-- 筆劃與背景模糊比早期量測慢,原因未查(`prototype-results.md`)。
 - 濾鏡與 GIMP 仍不一致的部分(`filter-compare.md`)。
 
 **功能缺口:面板(`menu-inventory.md`〈面板盤點〉)**
