@@ -1202,11 +1202,13 @@ struct ViewShow {
     padding_mode: u8,
     fullscreen: bool,
     sample_points: bool,
+    /// View > Dot for Dot is off: "100%" shows the image at its physical size (by its resolution).
+    physical_size: bool,
 }
 
 impl Default for ViewShow {
     fn default() -> Self {
-        Self { layer_boundary: true, canvas_boundary: true, padding: None, padding_mode: 0, fullscreen: false, sample_points: true }
+        Self { layer_boundary: true, canvas_boundary: true, padding: None, padding_mode: 0, fullscreen: false, sample_points: true, physical_size: false }
     }
 }
 
@@ -1267,8 +1269,28 @@ fn view_menu_entries() -> Vec<Entry> {
         check_entry("Show sample points", || global::<ViewShow>().get().sample_points, || global::<ViewShow>().update(|v| v.sample_points = !v.sample_points)),
         Entry::Sub("Padding Color".into(), vec![padding("From theme", 0), padding("Light check color", 1), padding("Dark check color", 2), padding("Foreground color", 3)]),
         check_entry("Fullscreen", || global::<ViewShow>().get().fullscreen, toggle_fullscreen),
+        check_entry("Dot for dot", || !global::<ViewShow>().get().physical_size, toggle_dot_for_dot),
         Entry::Sep,
     ])
+}
+
+/// The zoom that counts as 100%. With Dot for Dot off (`gimp_display_shell_scale_set_dot_for_dot`) an image inch covers
+/// a screen inch: 96 pixels per inch over the image's resolution (GIMP's default monitor resolution; non-square pixels
+/// use the horizontal value).
+fn view_unit() -> f32 {
+    if global::<ViewShow>().get().physical_size { (96.0 / session().model().resolution.x) as f32 } else { 1.0 }
+}
+
+/// The zoom percentage stays, the pixels on screen change.
+fn toggle_dot_for_dot() {
+    let mut v = effective_vp();
+    let size = global::<ViewSize>().get();
+    let old = view_unit();
+    global::<ViewShow>().update(|s| s.physical_size = !s.physical_size);
+    let factor = view_unit() / old;
+    (v.pan_x, v.pan_y) = (size.0 / 2.0 - (size.0 / 2.0 - v.pan_x) * factor, size.1 / 2.0 - (size.1 / 2.0 - v.pan_y) * factor);
+    v.zoom *= factor;
+    store_vp(v);
 }
 
 fn effective_vp() -> Viewport {
@@ -3542,7 +3564,12 @@ fn apply_view_action(action: ViewAction) {
     let mut v = effective_vp();
     let size = global::<ViewSize>().get();
     let (iw, ih) = session().image_size();
-    action.apply(&mut v, (size.0, size.1), (iw as f32, ih as f32));
+    // Zoom steps and exact ratios count in the user's zoom: with `zoom / unit` and an image `unit` times as large the
+    // screen positions are the same.
+    let unit = if matches!(action, ViewAction::Step { .. } | ViewAction::ActualSize | ViewAction::ZoomTo(_)) { view_unit() } else { 1.0 };
+    v.zoom /= unit;
+    action.apply(&mut v, (size.0, size.1), (iw as f32 * unit, ih as f32 * unit));
+    v.zoom *= unit;
     store_vp(v);
 }
 
@@ -8087,7 +8114,7 @@ fn status_bar() -> impl IntoElement {
             _ => String::new(),
         })
         .text_color(rgb(TEXT()))))
-        .child(view().w(px(56.0)).child(text(|| if no_document() { String::new() } else { format!("{:.0}%", global::<ZoomPct>().get().0) }).text_color(rgb(TEXT()))))
+        .child(view().w(px(56.0)).child(text(|| if no_document() { String::new() } else { format!("{:.0}%", global::<ZoomPct>().get().0 / view_unit()) }).text_color(rgb(TEXT()))))
 }
 
 #[native_module("canvas/native")]
