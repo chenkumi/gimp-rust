@@ -192,3 +192,34 @@ fn a_lock_or_colour_tag_goes_to_every_selected_layer() {
     let got: Vec<(bool, u8)> = s.model().layers.iter().map(|l| (l.flags.lock_alpha, l.flags.color_tag)).collect();
     assert_eq!(got, [(true, 3), (true, 3), (false, 0)]);
 }
+
+#[test]
+fn dropping_layers_reorders_them_and_moves_them_in_and_out_of_a_group() {
+    use app_core::DropPlace;
+    let (s, ids) = three();
+    let [a, b, c] = [ids[0], ids[1], ids[2]];
+    let drop = |layer, target, place| {
+        s.dispatch(Intent::DropLayer { layer, target, place });
+        settle(&s);
+    };
+    drop(a, c, DropPlace::Below);
+    assert_eq!(order(&s), [b, c, a]);
+    // The whole selection goes along and keeps its order.
+    s.dispatch(Intent::SelectLayer(b));
+    s.dispatch(Intent::ToggleLayerSelected(c));
+    drop(c, a, DropPlace::Below);
+    assert_eq!(order(&s), [a, b, c]);
+    s.dispatch(Intent::SelectLayer(c));
+    s.dispatch(Intent::AddLayerGroup);
+    settle(&s);
+    let group = s.model().layers.iter().find(|l| l.group).unwrap().id;
+    drop(a, group, DropPlace::Into);
+    let parent = |id| s.model().layers.iter().find(|l| l.id == id).unwrap().parent;
+    assert_eq!(parent(a), Some(group));
+    // Not into itself.
+    let before = order(&s);
+    drop(group, a, DropPlace::Above);
+    assert_eq!(order(&s), before);
+    drop(a, b, DropPlace::Above);
+    assert_eq!(parent(a), None);
+}

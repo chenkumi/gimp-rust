@@ -415,6 +415,41 @@ pub enum LayerStep {
     Bottom,
 }
 
+/// Where a dragged layer lands, relative to the row it was dropped on.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum DropPlace {
+    Above,
+    Below,
+    /// At the top of a layer group.
+    Into,
+}
+
+/// The moves a drop makes, in an order that keeps the dragged layers' own order. Empty when the target is one of
+/// them or inside one of them.
+fn drop_moves(rows: &[LayerRow], layer: LayerId, target: LayerId, place: DropPlace) -> Vec<(LayerId, LayerPosition)> {
+    let mut dragged: Vec<LayerId> = selected_roots(rows).iter().map(|l| l.id).collect();
+    if !rows.iter().any(|l| l.id == layer && l.selected) {
+        dragged = vec![layer];
+    }
+    let mut at = Some(target);
+    while let Some(id) = at {
+        if dragged.contains(&id) {
+            return Vec::new();
+        }
+        at = rows.iter().find(|l| l.id == id).and_then(|l| l.parent);
+    }
+    let to = match place {
+        DropPlace::Above => LayerPosition::Above(target),
+        DropPlace::Below => LayerPosition::Below(target),
+        DropPlace::Into => LayerPosition::IntoGroup(target),
+    };
+    // Each move lands next to the target, so all but "above" go from the bottom up.
+    if place != DropPlace::Above {
+        dragged.reverse();
+    }
+    dragged.into_iter().map(|id| (id, to)).collect()
+}
+
 /// The four locks of a layer (GIMP's lock button in the layers dock).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum LayerLock {
@@ -457,6 +492,8 @@ pub enum Intent {
     RenameLayer(LayerId, String),
     /// Turns a lock of the layer on or off; with several layers selected they all get the same.
     ToggleLock(LayerId, LayerLock),
+    /// A layer dragged in the panel and dropped on `target`. A selected layer takes the whole selection with it.
+    DropLayer { layer: LayerId, target: LayerId, place: DropPlace },
     /// `GimpColorTag` (0 = none), for the selected layers.
     SetColorTag(LayerId, u8),
     SetOpacity(LayerId, f32),
@@ -719,6 +756,7 @@ impl Intent {
             Intent::ToggleVisible(_) => "toggle-visibility",
             Intent::RenameLayer(..) => "rename-layer",
             Intent::ToggleLock(..) => "lock-layer",
+            Intent::DropLayer { .. } => "drop-layer",
             Intent::SetColorTag(..) => "color-tag",
             Intent::SetBlend(..) => "set-blend",
             Intent::SetOpacity(..) => "set-opacity",
@@ -2827,6 +2865,12 @@ impl Session {
             Intent::ToggleVisible(layer) => {
                 let visible = m.layers.iter().find(|l| l.id == layer).is_some_and(|l| l.visible);
                 sync(Command::SetLayer { doc, layer, patch: LayerPatch { visible: Some(!visible), ..Default::default() } })
+            }
+            Intent::DropLayer { layer, target, place } => {
+                let commands: Vec<Command> = drop_moves(&m.layers, layer, target, place).into_iter().map(|(layer, to)| Command::MoveLayer { doc, layer, to }).collect();
+                if !commands.is_empty() {
+                    self.layer_batch(intent.name(), "Move Layer", commands);
+                }
             }
             Intent::ToggleLock(layer, lock) => {
                 let Some(l) = m.layers.iter().find(|l| l.id == layer) else { return };

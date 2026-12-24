@@ -24,7 +24,7 @@ use app_core::tool::action::clamp_pan;
 use app_core::tool::builtin::magnify::MAGNIFY;
 use app_core::tool::builtin::{align_tool, bucket_fill, cage_tool, clone_tool, color_picker, crop_tool, flip_tool, foreground_tool, free_select, iscissors, gradient, magnify, measure_tool, move_tool, mypaint_tool, npd_tool, paint, path_tool, quad_tool, shape_tool, retouch_tool, seamless_tool, select, text_tool, transform_tool, warp_tool};
 use app_core::tool::{ToolId, ViewAction};
-use app_core::{Intent, LayerLock, LayerRow, Model, Scenario, Session, StabilizerKind, Tab, Viewport, Workspace, image_size_from_env};
+use app_core::{DropPlace, Intent, LayerLock, LayerRow, Model, Scenario, Session, StabilizerKind, Tab, Viewport, Workspace, image_size_from_env};
 use icons::icon;
 use nsh_base::{ColorChannel, ColorPickerEvent, ColorSpace, SliderValue, button, color_area, color_field, color_picker as color_picker_widget, color_slider, number_input, popover, slider};
 use theme::*;
@@ -3812,7 +3812,34 @@ fn layer_row(item: ReadSignal<LayerRow>, _index: ReadSignal<usize>) -> impl Into
     let now = item.get_untracked();
     let (_, tw, th) = if now.group { (ImageSrc::rgba(1, 1, vec![0; 4]), 0.0, 0.0) } else { thumbnail(&now) };
     let is_group = move || item.get().group;
+    let id = now.id;
+    // The insertion line above or below the row, or the frame around a group, while a layer is dragged over it.
+    let hinted = move |place: DropPlace| global::<DropHint>().get().0 == Some((id.0, place));
     view()
+        .drag_value(nsh_core::DragValue::new(id))
+        .can_drop(|v: &nsh_core::DragValue| v.downcast_ref::<gimp_engine::LayerId>().is_some())
+        .on_drag_over(move |e: &nsh_core::DragEvent| {
+            let hint = Some((id.0, drop_place(e, item.get_untracked().group)));
+            if global::<DropHint>().get_untracked().0 != hint {
+                global::<DropHint>().set(DropHint(hint));
+            }
+        })
+        .on_drag_leave(move |_: &nsh_core::DragEvent| {
+            if global::<DropHint>().get_untracked().0.is_some_and(|h| h.0 == id.0) {
+                global::<DropHint>().set(DropHint(None));
+            }
+        })
+        .on_drop(move |e: &nsh_core::DragEvent| {
+            global::<DropHint>().set(DropHint(None));
+            if let Some(&layer) = e.value.downcast_ref::<gimp_engine::LayerId>() {
+                dispatch(Intent::DropLayer { layer, target: id, place: drop_place(e, item.get_untracked().group) });
+            }
+        })
+        .relative()
+        .border_2()
+        .border_color(move || rgb(if hinted(DropPlace::Into) { TEXT() } else if item.get().selected { BTN_ON() } else { PANEL() }))
+        .child(when(move || hinted(DropPlace::Above), || view().absolute().left(px(0.0)).right(px(0.0)).top(px(0.0)).h(px(2.0)).bg(rgb(TEXT()))))
+        .child(when(move || hinted(DropPlace::Below), || view().absolute().left(px(0.0)).right(px(0.0)).bottom(px(0.0)).h(px(2.0)).bg(rgb(TEXT()))))
         .flex_row()
         .items_center()
         .gap(px(GAP))
@@ -3908,6 +3935,20 @@ fn layer_row(item: ReadSignal<LayerRow>, _index: ReadSignal<usize>) -> impl Into
                 .child(when(move || item.get().floating, || text(|| "Floating").text_color(rgb(MUTED())))),)
         )
         .child(when(move || is_locked(&item.get()), move || icon_fg("lock", 16.0, move || item.get().selected)))
+}
+
+/// The row the dragged layer is over and where it would land.
+#[derive(Clone, Default, PartialEq)]
+struct DropHint(Option<(u64, DropPlace)>);
+
+/// The upper and lower halves drop above and below; on a group the middle third drops into it.
+fn drop_place(e: &nsh_core::DragEvent, group: bool) -> DropPlace {
+    let at = e.position.y.0 / e.size.height.0.max(1.0);
+    match group {
+        true if (1.0 / 3.0..2.0 / 3.0).contains(&at) => DropPlace::Into,
+        _ if at < 0.5 => DropPlace::Above,
+        _ => DropPlace::Below,
+    }
 }
 
 fn is_locked(l: &LayerRow) -> bool {
