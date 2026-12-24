@@ -155,6 +155,13 @@ pub fn path_options() -> Vec<ToolOptionSpec> {
     vec![
         spec("path-mode", "Edit mode", ParamType::String, Value::String("design".into()), None, OptionWidget::Choice(modes), "Paths"),
         spec("polygonal", "Polygonal", ParamType::Bool, Value::Bool(false), None, OptionWidget::Checkbox, "Paths"),
+        // What "Vector layer" draws (`gimpvectorlayeroptions.c`: fill with the background, 6 px stroke with the foreground).
+        spec("vector-fill", "Fill", ParamType::Bool, Value::Bool(true), None, OptionWidget::Checkbox, "Vector layer"),
+        spec("vector-stroke", "Stroke", ParamType::Bool, Value::Bool(true), None, OptionWidget::Checkbox, "Vector layer"),
+        shown_when(
+            spec("vector-width", "Line width", ParamType::Float, Value::Float(6.0), Some((0.0, 200.0)), OptionWidget::Slider, "Vector layer"),
+            [("vector-stroke", vec![Value::Bool(true)])],
+        ),
     ]
 }
 

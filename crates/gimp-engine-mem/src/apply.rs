@@ -325,6 +325,8 @@ pub fn label_of(cmd: &Command) -> String {
         Command::AddLayer { .. } => "Add Layer",
         Command::AddTextLayer { .. } => "Add Text Layer",
         Command::SetText { .. } => "Edit Text",
+        Command::AddVectorLayer { .. } => "Add Vector Layer",
+        Command::SetVectorLayer { .. } => "Edit Vector Layer",
         Command::RemoveLayer { .. } => "Remove Layer",
         Command::DuplicateLayer { .. } => "Duplicate Layer",
         Command::MoveLayer { .. } => "Move Layer",
@@ -476,6 +478,8 @@ fn supports_16_bit(cmd: &Command) -> bool {
         Command::AddLayer { .. }
         | Command::AddTextLayer { .. }
         | Command::SetText { .. }
+        | Command::AddVectorLayer { .. }
+        | Command::SetVectorLayer { .. }
         | Command::SetLayerMask { .. }
         | Command::ApplyLayerMask { .. }
         | Command::SetMaskState { .. }
@@ -725,6 +729,16 @@ pub fn apply(work: &mut Work, cmd: Command, env: &Env<'_>) -> Result<CommandOutc
     if let Some(linked) = linked {
         crate::linked::after(&mut work.state, linked);
     }
+    let changed = crate::vector::sync(&mut work.state);
+    if !changed.is_empty() {
+        if work.state.has_groups() {
+            work.state.refresh_groups();
+        }
+        for rect in changed {
+            work.mark_dirty(rect);
+        }
+        work.mark_structure();
+    }
     refresh_effects(work, env)?;
     crate::layermask::reclip(&mut work.state);
     Ok(out)
@@ -897,6 +911,8 @@ fn keeps_alpha(cmd: &Command) -> bool {
                 | Command::MergeDown { .. }
                 | Command::MergeGroup { .. }
                 | Command::SetText { .. }
+                | Command::AddVectorLayer { .. }
+                | Command::SetVectorLayer { .. }
         )
 }
 
@@ -1270,6 +1286,40 @@ fn apply_inner(work: &mut Work, cmd: Command, env: &Env<'_>) -> Result<CommandOu
             crate::text::paint(l, &r, text.color, format, light);
             l.name = text.text.lines().next().unwrap_or("Text").chars().take(48).collect();
             l.text = Some(std::sync::Arc::new(text));
+            let after = l.doc_rect();
+            work.mark_dirty(before);
+            work.mark_dirty(after);
+            work.mark_structure();
+        }
+        Command::AddVectorLayer { params, .. } => {
+            let path = find_path_mut(&mut work.state, params.path)?;
+            let (name, strokes) = (path.name.clone(), path.strokes.clone());
+            let (canvas, format, light) = (work.state.size, work.state.format, work.state.light());
+            let mut layer = Layer::new(work.new_layer_id(), name, canvas).with_format(format, light);
+            crate::vector::render(&mut layer, std::sync::Arc::new(params), strokes, canvas, format, light);
+            out.created_layers.push(layer.id);
+            let position = match work.state.active.filter(|&a| work.state.index_of(a).is_some()) {
+                Some(above) => gimp_engine::command::LayerPosition::Above(above),
+                None => gimp_engine::command::LayerPosition::Top,
+            };
+            work.state.active = Some(layer.id);
+            work.mark_dirty(layer.doc_rect());
+            work.insert_at(layer, position, env.doc)?;
+            work.mark_structure();
+        }
+        Command::SetVectorLayer { layer, params, .. } => {
+            let strokes = find_path_mut(&mut work.state, params.path)?.strokes.clone();
+            let (canvas, format, light) = (work.state.size, work.state.format, work.state.light());
+            let l = work.layer(layer, env.doc)?;
+            if l.vector.is_none() {
+                return Err(EngineError::NotAllowed("the layer is not a vector layer".into()));
+            }
+            if l.locked {
+                return Err(EngineError::NotAllowed("layer is locked".into()));
+            }
+            let before = l.doc_rect();
+            let l = work.state.layer_mut(layer).expect("checked");
+            crate::vector::render(l, std::sync::Arc::new(params), strokes, canvas, format, light);
             let after = l.doc_rect();
             work.mark_dirty(before);
             work.mark_dirty(after);

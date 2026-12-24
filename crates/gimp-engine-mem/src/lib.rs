@@ -22,6 +22,7 @@ mod bucket;
 mod lineart;
 mod group;
 mod text;
+mod vector;
 mod gradient;
 mod flip;
 mod gegl_graph;
@@ -1237,7 +1238,7 @@ fn doc_of(cmd: &Command) -> Option<DocId> {
         AddLayer { doc, .. } | RemoveLayer { doc, .. } | DuplicateLayer { doc, .. } | MoveLayer { doc, .. } | MergeGroup { doc, .. }
         | MergeDown { doc, .. } | SetLayer { doc, .. } | SetActiveLayer { doc, .. } | SetLayerMask { doc, .. } | ApplyLayerMask { doc, .. } | SetMaskState { doc, .. } | FillMask { doc, .. }
         | AddEffect { doc, .. } | SetEffect { doc, .. } | SetEffectBlend { doc, .. } | RemoveEffect { doc, .. } | MoveEffect { doc, .. }
-        | MergeEffects { doc, .. } | Select { doc, .. } | ApplyFilter { doc, .. } | Transform { doc, .. } | Warp { doc, .. } | Flip { doc, .. } | FloatSelection { doc, .. } | Paste { doc, .. } | PasteNamed { doc, .. } | CopyNamed { doc, .. } | FillSelectionOutline { doc, .. } | PasteInto { doc, .. } | Copy { doc, .. } | AnchorFloating { doc } | FloatingToLayer { doc } | CancelFloating { doc } | BucketFill { doc, .. } | Gradient { doc, .. } | AddTextLayer { doc, .. } | SetText { doc, .. } | PatternFill { doc, .. } | StrokeSelection { doc, .. } | AddSamplePoint { doc, .. } | MoveSamplePoint { doc, .. } | RemoveSamplePoint { doc, .. } | SetSamplePointMode { doc, .. } | EditPath { doc, .. } | TransformPath { doc, .. } | SetActivePath { doc, .. } | SetPathVisible { doc, .. } | DeletePath { doc, .. } | RenamePath { doc, .. } | DuplicatePath { doc, .. } | SelectionToPath { doc, .. } | TextToPath { doc, .. } | DistortSelection { doc, .. } | FillPath { doc, .. } | DrawShape { doc, .. } | StrokePath { doc, .. } | StrokeWithBrush { doc, .. } | SaveSelectionToChannel { doc } | SetActiveChannel { doc, .. } | SetChannelProps { doc, .. } | FillChannel { doc, .. } | SetQuickMask { doc, .. } | SetQuickMaskInverted { doc, .. } | DeleteChannel { doc, .. } | RenameChannel { doc, .. } | DuplicateChannel { doc, .. } | NewChannel { doc } | MoveChannel { doc, .. } | AddPath { doc, .. } | MovePath { doc, .. } | MergeVisiblePaths { doc } | ImportPaths { doc, .. }
+        | MergeEffects { doc, .. } | Select { doc, .. } | ApplyFilter { doc, .. } | Transform { doc, .. } | Warp { doc, .. } | Flip { doc, .. } | FloatSelection { doc, .. } | Paste { doc, .. } | PasteNamed { doc, .. } | CopyNamed { doc, .. } | FillSelectionOutline { doc, .. } | PasteInto { doc, .. } | Copy { doc, .. } | AnchorFloating { doc } | FloatingToLayer { doc } | CancelFloating { doc } | BucketFill { doc, .. } | Gradient { doc, .. } | AddTextLayer { doc, .. } | SetText { doc, .. } | AddVectorLayer { doc, .. } | SetVectorLayer { doc, .. } | PatternFill { doc, .. } | StrokeSelection { doc, .. } | AddSamplePoint { doc, .. } | MoveSamplePoint { doc, .. } | RemoveSamplePoint { doc, .. } | SetSamplePointMode { doc, .. } | EditPath { doc, .. } | TransformPath { doc, .. } | SetActivePath { doc, .. } | SetPathVisible { doc, .. } | DeletePath { doc, .. } | RenamePath { doc, .. } | DuplicatePath { doc, .. } | SelectionToPath { doc, .. } | TextToPath { doc, .. } | DistortSelection { doc, .. } | FillPath { doc, .. } | DrawShape { doc, .. } | StrokePath { doc, .. } | StrokeWithBrush { doc, .. } | SaveSelectionToChannel { doc } | SetActiveChannel { doc, .. } | SetChannelProps { doc, .. } | FillChannel { doc, .. } | SetQuickMask { doc, .. } | SetQuickMaskInverted { doc, .. } | DeleteChannel { doc, .. } | RenameChannel { doc, .. } | DuplicateChannel { doc, .. } | NewChannel { doc } | MoveChannel { doc, .. } | AddPath { doc, .. } | MovePath { doc, .. } | MergeVisiblePaths { doc } | ImportPaths { doc, .. }
         | Fill { doc, .. } | StrokeBegin { doc, .. } | CloneBegin { doc, .. } | RetouchBegin { doc, .. } | AirbrushBegin { doc, .. } | AntiEraseBegin { doc, .. } | InkBegin { doc, .. } | MyPaintBegin { doc, .. } | ConvertToIndexed { doc, .. } | ConvertToRgb { doc } | EditColormap { doc, .. } | StrokeStamp { doc, .. } | AlignLayers { doc, .. } | StrokeSegment { doc, .. } | StrokeEnd { doc, .. }
         | ResizeLayer { doc, .. } | ScaleImage { doc, .. } | ScaleLayer { doc, .. } | FlipImage { doc, .. } | RotateImage { doc, .. } | RotateImageBy { doc, .. } | Rasterize { doc, .. } | FlipLayer { doc, .. } | RotateLayer { doc, .. } | FlattenImage { doc, .. } | AddAlphaChannel { doc, .. } | RemoveAlphaChannel { doc, .. } | MergeVisibleLayers { doc, .. } | CopyFloatSelection { doc, .. } | NewLayerFromVisible { doc } | CropLayerToContent { doc, .. } | SaveCopy { doc, .. } | CopyVisible { doc } | CropImageToContent { doc }
         | ResizeCanvas { doc, .. } | Crop { doc, .. } | ImportLayers { doc, .. } | AddGuide { doc, .. } | SetGrid { doc, .. } | SetResolution { doc, .. } | AssignProfile { doc, .. } | ConvertProfile { doc, .. } | MoveGuide { doc, .. } | RemoveGuide { doc, .. } => Some(*doc),
@@ -1595,8 +1596,13 @@ fn add_loaded(st: &mut State, layers: Vec<LoadedLayer>, parent: Option<LayerId>,
         if l.active && active.is_none() {
             *active = Some(id);
         }
+        let mut vector = None;
         let buf = match l.content {
             LoadedContent::Raster(buf) => buf,
+            LoadedContent::Vector { params, raster } => {
+                vector = st.paths.iter().find(|p| p.id == params.path).map(|p| (params, p.strokes.clone()));
+                raster
+            }
             LoadedContent::Group(children) => {
                 group::check_supported(st)?;
                 let mut g = Layer::new(id, l.name, Size { w: 0, h: 0 }).with_format(st.format, st.light());
@@ -1637,6 +1643,9 @@ fn add_loaded(st: &mut State, layers: Vec<LoadedLayer>, parent: Option<LayerId>,
         }
         let link = l.link;
         write_pixels(&mut layer, &buf)?;
+        if let Some((params, strokes)) = vector {
+            vector::attach(&mut layer, Arc::new(params), strokes);
+        }
         if let Some(k) = link {
             // 改過的連結圖層:快照留空,永遠算「改過」。
             let rendered = if k.modified { Default::default() } else { layer.tiles.clone() };

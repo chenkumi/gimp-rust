@@ -13,7 +13,7 @@
 //! **讀入**:版本 0 到 27,RLE / zlib / 無壓縮,RGB 與灰階(含 alpha),上述精度。
 //!
 //! **未對齊(不存 / 不讀,讀到時略過):**
-//! - 向量 / 連結圖層的可編輯資訊(只讀得到像素)、顏色標籤、tattoo、item set、metadata。
+//! - 連結圖層的可編輯資訊(只讀得到像素)、顏色標籤、tattoo、item set、metadata。
 //! - 索引色影像讀入時回錯誤。
 //! - 圖層模式:引擎沒有的模式(Dissolve、Color erase、Erase、Merge、Split 與舊版)讀成 Normal。
 //! - 每個圖層的混合 / 合成空間與合成模式:只用文件層級的 `BlendSpace`(任一圖層的混合空間是感知式就視為感知式)。
@@ -50,6 +50,9 @@ const MAX_SIDE: u32 = 524_288;
 const PROP_END: u32 = 0;
 /// `PROP_LINK_LAYER`:旗標、來源檔路徑(可相對於 XCF)、寬高。
 const PROP_LINK_LAYER: u32 = 48;
+/// `PROP_VECTOR_LAYER`:是否點陣化、路徑的 tattoo、要不要填色 / 描邊、`xcf_save_fill_options`、`xcf_save_stroke_options`。
+const PROP_VECTOR_LAYER: u32 = 47;
+const PROP_TATTOO: u32 = 20;
 /// `PROP_TRANSFORM`:連結圖層的變換(位移、插值、3×3 浮點矩陣)。
 const PROP_TRANSFORM: u32 = 49;
 /// `LINK_LAYER_XCF_MODIFIED`(`gimplinklayer.c`)。
@@ -500,7 +503,7 @@ fn resolve_links(layers: &mut [LoadedLayer], folder: &Path) {
     }
 }
 
-fn write_layer(o: &mut Out, l: &gimp_engine::LayerInfo, rgba: &PixelBuffer, mask: Option<(Vec<u8>, u32)>, active: bool, place: &Place, perceptual: bool, gray: bool, colormap: Option<&[[u8; 3]]>, precision: gimp_engine::Precision) -> Result<()> {
+fn write_layer(o: &mut Out, l: &gimp_engine::LayerInfo, rgba: &PixelBuffer, mask: Option<(Vec<u8>, u32)>, active: bool, place: &Place, perceptual: bool, gray: bool, colormap: Option<&[[u8; 3]]>, precision: gimp_engine::Precision, path_tattoo: Option<u32>) -> Result<()> {
     let (w, h) = (l.size.w, l.size.h);
     let sample = sample_bytes(precision);
     let stored = 4 * sample;
@@ -575,6 +578,9 @@ fn write_layer(o: &mut Out, l: &gimp_engine::LayerInfo, rgba: &PixelBuffer, mask
             }
             o.prop(PROP_TRANSFORM, &data.b);
         }
+    }
+    if let (Some(v), Some(tattoo)) = (&l.vector, path_tattoo) {
+        write_vector(o, v, tattoo);
     }
     if let Some(t) = &l.text {
         o.prop_u32(PROP_TEXT_LAYER_FLAGS, 0);
@@ -840,7 +846,7 @@ const ANCHOR_CONTROL: u32 = 1;
 
 /// 一條路徑(`xcf_save_path`):名稱、內容大小、屬性、版本 1、筆劃數、各筆劃(貝茲 = 1、封閉、2 軸、控制點數)與控制點
 /// (類型 + x、y)。控制點是 handle / anchor / handle 三元組。
-fn write_path(o: &mut Out, p: &gimp_engine::PathInfo, active: bool) {
+fn write_path(o: &mut Out, p: &gimp_engine::PathInfo, active: bool, tattoo: u32) {
     o.string(&p.name);
     let size_at = o.pos();
     o.u32(0);
@@ -849,6 +855,7 @@ fn write_path(o: &mut Out, p: &gimp_engine::PathInfo, active: bool) {
         o.prop(PROP_SELECTED_PATH, &[]);
     }
     o.prop_u32(PROP_VISIBLE, p.visible as u32);
+    o.prop_u32(PROP_TATTOO, tattoo);
     o.prop(PROP_END, &[]);
     o.u32(1);
     o.u32(p.strokes.len() as u32);
@@ -867,6 +874,132 @@ fn write_path(o: &mut Out, p: &gimp_engine::PathInfo, active: bool) {
     }
     let size = (o.pos() - base) as u32;
     o.b[size_at as usize..size_at as usize + 4].copy_from_slice(&size.to_be_bytes());
+}
+
+/// `xcf_save_color`:babl 格式名稱、位元組(本機順序,即小端)、ICC 長度(sRGB 是 0)。
+fn write_color(o: &mut Out, c: gimp_engine::Rgba) {
+    o.string("R'G'B'A float");
+    o.u32(16);
+    for v in [c.r, c.g, c.b, c.a] {
+        o.b.extend_from_slice(&v.to_le_bytes());
+    }
+    o.u32(0);
+}
+
+fn write_vector(o: &mut Out, v: &gimp_engine::VectorParams, tattoo: u32) {
+    use gimp_engine::{StrokeCap, StrokeJoin};
+    let mut d = Out { b: Vec::new() };
+    d.u32(0); // 沒有點陣化
+    d.u32(tattoo);
+    d.u32(v.fill.is_some() as u32);
+    d.u32(v.stroke.is_some() as u32);
+    let black = gimp_engine::Rgba { r: 0.0, g: 0.0, b: 0.0, a: 1.0 };
+    // 填色:純色、抗鋸齒、顏色、沒有圖樣。
+    d.u32(0);
+    d.u32(1);
+    write_color(&mut d, v.fill.unwrap_or(black));
+    d.u32(0);
+    let s = v.stroke.clone().unwrap_or(gimp_engine::VectorStroke { width: 6.0, color: black, style: Default::default() });
+    d.u32(0);
+    d.u32(1);
+    write_color(&mut d, s.color);
+    d.u32(0);
+    d.f32(s.width);
+    d.u32(match s.style.cap {
+        StrokeCap::Butt => 0,
+        StrokeCap::Round => 1,
+        StrokeCap::Square => 2,
+    });
+    d.u32(match s.style.join {
+        StrokeJoin::Miter => 0,
+        StrokeJoin::Round => 1,
+        StrokeJoin::Bevel => 2,
+    });
+    d.f32(s.style.miter_limit);
+    d.u32(s.style.dashes.len() as u32);
+    for &v in &s.style.dashes {
+        d.f32(v);
+    }
+    o.prop(PROP_VECTOR_LAYER, &d.b);
+}
+
+/// `xcf_load_color`:只認 RGB / 灰階的 u8、float、double;`RGB`(線性)換成 sRGB 編碼值。ICC 描述檔略過(未對齊)。
+fn read_color(r: &mut In) -> Result<Option<gimp_engine::Rgba>> {
+    let encoding = r.string()?;
+    if encoding.is_empty() {
+        return Ok(None);
+    }
+    let n = r.u32()? as usize;
+    let data = r.take(n)?;
+    let profile = r.u32()? as usize;
+    r.take(profile)?;
+    let Some((model, kind)) = encoding.split_once(' ') else { return Ok(None) };
+    let values: Vec<f32> = match kind {
+        "u8" => data.iter().map(|&v| v as f32 / 255.0).collect(),
+        "float" => data.chunks_exact(4).map(|v| f32::from_le_bytes(v.try_into().unwrap())).collect(),
+        "double" => data.chunks_exact(8).map(|v| f64::from_le_bytes(v.try_into().unwrap()) as f32).collect(),
+        _ => return Ok(None),
+    };
+    let linear = !model.contains('\'');
+    let encode = |v: f32| match linear {
+        true if v <= 0.003_130_8 => v * 12.92,
+        true => 1.055 * v.powf(1.0 / 2.4) - 0.055,
+        false => v,
+    };
+    Ok(match (model.replace('\'', "").as_str(), &values[..]) {
+        ("RGB", &[r, g, b]) => Some(gimp_engine::Rgba { r: encode(r), g: encode(g), b: encode(b), a: 1.0 }),
+        ("RGBA", &[r, g, b, a]) => Some(gimp_engine::Rgba { r: encode(r), g: encode(g), b: encode(b), a }),
+        ("Y", &[y]) => Some(gimp_engine::Rgba { r: encode(y), g: encode(y), b: encode(y), a: 1.0 }),
+        ("YA", &[y, a]) => Some(gimp_engine::Rgba { r: encode(y), g: encode(y), b: encode(y), a }),
+        _ => None,
+    })
+}
+
+/// 回傳 `None`:已點陣化(只留像素)。`path` 欄位先放路徑的 tattoo,讀完路徑後由 [`resolve_vectors`] 換成序號。
+fn read_vector(r: &mut In) -> Result<Option<gimp_engine::VectorParams>> {
+    use gimp_engine::{StrokeCap, StrokeJoin};
+    let (rasterized, tattoo, fill, stroke) = (r.u32()? != 0, r.u32()?, r.u32()? != 0, r.u32()? != 0);
+    let black = gimp_engine::Rgba { r: 0.0, g: 0.0, b: 0.0, a: 1.0 };
+    let options = |r: &mut In| -> Result<gimp_engine::Rgba> {
+        let (_style, _antialias) = (r.u32()?, r.u32()?);
+        let color = read_color(r)?.unwrap_or(black);
+        // 圖樣(名稱、集合、是否內建);只支援純色,略過。
+        if !r.string()?.is_empty() {
+            r.string()?;
+            r.u32()?;
+        }
+        Ok(color)
+    };
+    let fill_color = options(r)?;
+    let color = options(r)?;
+    let width = r.f32()?;
+    let cap = [StrokeCap::Butt, StrokeCap::Round, StrokeCap::Square].get(r.u32()? as usize).copied().unwrap_or(StrokeCap::Butt);
+    let join = [StrokeJoin::Miter, StrokeJoin::Round, StrokeJoin::Bevel].get(r.u32()? as usize).copied().unwrap_or(StrokeJoin::Miter);
+    let miter_limit = r.f32()?;
+    let mut dashes = Vec::new();
+    for _ in 0..r.u32()? {
+        dashes.push(r.f32()?);
+    }
+    let style = gimp_engine::StrokeStyle { cap, join, miter_limit, dashes, dash_offset: 0.0 };
+    Ok((!rasterized).then(|| gimp_engine::VectorParams {
+        path: gimp_engine::PathId(tattoo as u64),
+        fill: fill.then_some(fill_color),
+        stroke: stroke.then_some(gimp_engine::VectorStroke { width, color, style }),
+    }))
+}
+
+/// 向量圖層記的路徑 tattoo 換成路徑清單的序號 + 1(找不到 = 0,載入後就是一般圖層)。
+fn resolve_vectors(layers: &mut [LoadedLayer], tattoos: &[u32]) {
+    for l in layers {
+        match &mut l.content {
+            LoadedContent::Group(children) => resolve_vectors(children, tattoos),
+            LoadedContent::Vector { params, .. } => {
+                let at = tattoos.iter().position(|&t| t as u64 == params.path.0);
+                params.path = gimp_engine::PathId(at.map_or(0, |i| i as u64 + 1));
+            }
+            _ => {}
+        }
+    }
 }
 
 /// 一個通道(`xcf_save_channel`):寬、高、名稱、屬性、階層偏移、一個 0(沒有效果)、階層。
@@ -1097,7 +1230,7 @@ impl FileFormat for XcfFormat {
                 pixels.data = pixels.data.chunks_exact(4).flat_map(|b| value(b).to_le_bytes()).collect();
             }
             let mask = if l.has_mask { (input.read_mask)(l.id)?.map(|m| mask_bytes(&m.data, info.format.precision)) } else { None };
-            write_layer(&mut o, l, &pixels, mask, info.active_layer == Some(l.id), place, perceptual, info.format.is_gray(), info.colormap.as_deref(), info.format.precision)?;
+            write_layer(&mut o, l, &pixels, mask, info.active_layer == Some(l.id), place, perceptual, info.format.is_gray(), info.colormap.as_deref(), info.format.precision, l.vector.as_ref().and_then(|v| info.paths.iter().position(|p| p.id == v.path)).map(|i| i as u32 + 1))?;
         }
         // 自訂通道接在圖層後面(偏移表裡圖層的 0 之後)。
         for (i, c) in info.channels.iter().enumerate() {
@@ -1112,7 +1245,7 @@ impl FileFormat for XcfFormat {
         for (i, p) in info.paths.iter().enumerate() {
             let at = o.pos();
             o.patch_offset(table + (n + 2 + info.channels.len() + i) as u64 * 8, at);
-            write_path(&mut o, p, info.active_path == Some(p.id));
+            write_path(&mut o, p, info.active_path == Some(p.id), i as u32 + 1);
         }
         sink.write_all(&o.b).map_err(err)?;
         Ok(())
@@ -1414,14 +1547,17 @@ fn load(bytes: &[u8]) -> Result<LoadedImage> {
     }
     let mut paths = Vec::new();
     let mut active_path = None;
+    let mut tattoos = Vec::new();
     for o in path_offsets {
-        if let Some((path, active)) = read_path(&mut r, o)? {
+        if let Some((path, active, tattoo)) = read_path(&mut r, o)? {
+            tattoos.push(tattoo);
             if active {
                 active_path = Some(paths.len());
             }
             paths.push(path);
         }
     }
+    resolve_vectors(&mut layers, &tattoos);
     if (head.deep || head.float) && perceptual {
         return Err(err("16-bit and floating point images with perceptual blending cannot be opened yet"));
     }
@@ -1616,6 +1752,7 @@ fn read_layer(r: &mut In, head: &Header, compression: u8, dpi_y: f32) -> Result<
     let (mut group, mut path) = (false, Vec::new());
     let mut text = None;
     let mut link = None;
+    let mut vector = None;
     let mut padding = None;
     let mut flags = gimp_engine::LayerFlags::default();
     loop {
@@ -1646,6 +1783,7 @@ fn read_layer(r: &mut In, head: &Header, compression: u8, dpi_y: f32) -> Result<
                     k.transform = Some((shifted, interpolation));
                 }
             }
+            PROP_VECTOR_LAYER => vector = read_vector(r)?,
             PROP_ACTIVE_LAYER => active = true,
             PROP_ITEM_PATH => {
                 while r.p + 4 <= end {
@@ -1870,7 +2008,13 @@ fn read_layer(r: &mut In, head: &Header, compression: u8, dpi_y: f32) -> Result<
         active,
         text,
         link,
-        content: LoadedContent::Raster(PixelBuffer { size, format: if head.float { PixelFormat::RGBA_F32 } else if head.deep { PixelFormat::RGBA16 } else { PixelFormat::RGBA8 }, data: rgba }),
+        content: {
+            let raster = PixelBuffer { size, format: if head.float { PixelFormat::RGBA_F32 } else if head.deep { PixelFormat::RGBA16 } else { PixelFormat::RGBA8 }, data: rgba };
+            match vector {
+                Some(params) => LoadedContent::Vector { params, raster },
+                None => LoadedContent::Raster(raster),
+            }
+        },
     };
     let _ = head.base;
     let _ = head.height;
@@ -1878,12 +2022,12 @@ fn read_layer(r: &mut In, head: &Header, compression: u8, dpi_y: f32) -> Result<
 }
 
 /// `xcf_load_path`:名稱、內容大小、屬性、版本、各筆劃。認不得的版本或筆劃類型略過(`None` / 略過該筆劃)。
-fn read_path(r: &mut In, at: u64) -> Result<Option<(gimp_engine::PathInfo, bool)>> {
+fn read_path(r: &mut In, at: u64) -> Result<Option<(gimp_engine::PathInfo, bool, u32)>> {
     r.seek(at)?;
     let name = r.string()?;
     let len = r.u32()? as usize;
     let base = r.p;
-    let (mut visible, mut active) = (true, false);
+    let (mut visible, mut active, mut tattoo) = (true, false, 0);
     loop {
         let (prop, size) = (r.u32()?, r.u32()? as usize);
         if prop == PROP_END {
@@ -1893,6 +2037,7 @@ fn read_path(r: &mut In, at: u64) -> Result<Option<(gimp_engine::PathInfo, bool)
         match prop {
             PROP_SELECTED_PATH => active = true,
             PROP_VISIBLE if size >= 4 => visible = r.u32()? != 0,
+            PROP_TATTOO if size >= 4 => tattoo = r.u32()?,
             _ => {}
         }
         r.seek(end as u64)?;
@@ -1922,7 +2067,7 @@ fn read_path(r: &mut In, at: u64) -> Result<Option<(gimp_engine::PathInfo, bool)
         }
     }
     r.seek((base + len) as u64)?;
-    Ok(Some((gimp_engine::PathInfo { id: gimp_engine::PathId(0), name, visible, strokes }, active)))
+    Ok(Some((gimp_engine::PathInfo { id: gimp_engine::PathId(0), name, visible, strokes }, active, tattoo)))
 }
 
 /// `xcf_load_channel`(圖層遮罩):8 位元灰階的第一層級分塊 → `GRAY8`。

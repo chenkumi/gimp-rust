@@ -79,6 +79,8 @@ pub struct LayerRow {
     pub text: Option<Arc<gimp_engine::TextParams>>,
     /// Comes from an external file (Open as Link Layer).
     pub link: bool,
+    /// The content of a vector layer.
+    pub vector: Option<Arc<gimp_engine::VectorParams>>,
     /// Layer group: the rows that follow it with a larger `depth` are its children (pre-order, top to bottom).
     pub group: bool,
     /// Nesting depth (0 = top level) and the group the layer is in.
@@ -134,6 +136,7 @@ impl LayerRow {
                     effects: l.effects.clone(),
                     text: l.text.clone(),
                     link: l.link.is_some(),
+                    vector: l.vector.clone(),
                     group: l.kind == LayerKind::Group,
                     depth,
                     parent,

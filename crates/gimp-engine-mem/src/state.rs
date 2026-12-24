@@ -80,6 +80,8 @@ pub struct Layer {
     pub mask: Option<LayerMask>,
     /// 文字圖層的內容(`kind == Text`),見 `text.rs`。
     pub text: Option<Arc<gimp_engine::TextParams>>,
+    /// 向量圖層的內容(`kind == Vector`),見 `vector.rs`。
+    pub vector: Option<Arc<crate::vector::Vector>>,
     /// 連結圖層的來源。
     pub link: Option<Arc<Link>>,
     /// 所在的群組(`kind == Group` 的圖層)。`State.layers` 是依樹狀前序攤平的清單:群組後面緊接著它的所有後代,見 `group.rs`。
@@ -203,6 +205,7 @@ impl Layer {
             float_origin: None,
             mask: None,
             text: None,
+            vector: None,
             link: None,
             parent: None,
             pass: None,
@@ -270,6 +273,7 @@ impl Layer {
             floating: self.floating_of.is_some(),
             children: Vec::new(),
             text: self.text.clone(),
+            vector: self.vector.as_ref().map(|v| v.params.clone()),
             link: self.link.as_ref().map(|k| gimp_engine::LinkInfo {
                 path: k.path.clone(),
                 modified: k.modified(&self.tiles),

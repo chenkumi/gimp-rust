@@ -321,6 +321,7 @@ pub fn pixel_target(cmd: &Command) -> Option<LayerId> {
         | Command::BucketFill { layer, .. }
         | Command::PatternFill { layer, .. }
         | Command::SetText { layer, .. }
+        | Command::SetVectorLayer { layer, .. }
         | Command::Gradient { layer, .. }
         | Command::StrokeBegin { layer, .. }
         | Command::CloneBegin { layer, .. }

@@ -1170,6 +1170,9 @@ pub enum Command {
     AddTextLayer { doc: DocId, text: crate::model::TextParams, at: Point },
     /// 改文字圖層的內容(重畫像素,左上角不動)。
     SetText { doc: DocId, layer: LayerId, text: crate::model::TextParams },
+    /// 由路徑建立向量圖層,放在作用中圖層上面(`gimp_vector_layer_new`;名稱同路徑)。
+    AddVectorLayer { doc: DocId, params: crate::model::VectorParams },
+    SetVectorLayer { doc: DocId, layer: LayerId, params: crate::model::VectorParams },
     /// 漸層:在 `start`、`end`(文件座標)之間以 `gradient` 畫滿圖層(受選取範圍限制),`opacity` 為 0–1,以 `mode` 疊上。
     /// `fg` / `bg` 給片段端點的「前景 / 背景色」;`offset` 為 0–100(GIMP 的 Offset 選項)。
     Gradient { doc: DocId, layer: LayerId, gradient: std::sync::Arc<crate::gradient::Gradient>, start: (f64, f64), end: (f64, f64), options: GradientOptions, fg: Rgba, bg: Rgba, opacity: f32, mode: PaintMode },

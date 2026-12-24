@@ -30,7 +30,7 @@
 //! button is released (GIMP records the same).
 
 use gimp_engine::command::SelectionShape;
-use gimp_engine::{Command, PathId, PathNode, PathStroke, Value};
+use gimp_engine::{Command, PathId, PathNode, PathStroke, Value, VectorParams, VectorStroke};
 
 use super::options::path_options;
 use super::select::op_from_mods;
@@ -622,6 +622,36 @@ impl Tool for PathTool {
     fn activate(&mut self, env: &ToolEnv) -> ToolOutput {
         self.sync(env);
         self.show()
+    }
+
+    /// "vector-layer" (`gimp_path_tool_create_vector_layer`): a new vector layer of the active path, or, when the active
+    /// layer already is one, its colours and line width again.
+    fn command(&mut self, name: &str, env: &ToolEnv) -> ToolOutput {
+        if name != "vector-layer" {
+            return ToolOutput::none();
+        }
+        let active = env.layers.iter().find(|l| Some(l.id) == env.active_layer);
+        let current = active.and_then(|l| Some((l.id, l.vector.clone()?)));
+        let path = current.as_ref().map(|(_, v)| v.path).or_else(|| env.path.filter(|p| !p.strokes.is_empty()).map(|p| p.id));
+        let Some(path) = path else {
+            return ToolOutput::action(Action::Message("There is no path to make a vector layer from.".into()));
+        };
+        let on = |name: &str| env.options.bool(name).unwrap_or(true);
+        let width = match env.options.get("vector-width") {
+            Some(Value::Float(w)) => *w as f32,
+            _ => 6.0,
+        };
+        let style = current.as_ref().and_then(|(_, v)| v.stroke.as_ref()).map(|s| s.style.clone()).unwrap_or_default();
+        let params = VectorParams {
+            path,
+            fill: on("vector-fill").then_some(env.bg),
+            stroke: on("vector-stroke").then_some(VectorStroke { width, color: env.fg, style }),
+        };
+        let command = match current {
+            Some((layer, _)) => Command::SetVectorLayer { doc: env.doc, layer, params },
+            None => Command::AddVectorLayer { doc: env.doc, params },
+        };
+        ToolOutput::action(Action::Execute(command))
     }
 
     fn control(&mut self, _action: ControlAction, reason: ControlReason, _env: &ToolEnv) -> ToolOutput {

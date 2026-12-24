@@ -250,6 +250,8 @@ pub enum LoadedContent {
     Raster(PixelBuffer),
     Group(Vec<LoadedLayer>),
     Text { text: String, raster: PixelBuffer, extra: Vec<ExtraBlock> },
+    /// 向量圖層;`params.path` 是 [`LoadedImage::paths`] 的序號加 1。
+    Vector { params: crate::VectorParams, raster: PixelBuffer },
 }
 
 /// 引擎看不懂、但必須在存檔時原樣寫回的資料(未知的 XCF 屬性、其他軟體的擴充區塊)。

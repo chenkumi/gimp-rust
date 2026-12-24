@@ -152,6 +152,23 @@ pub enum LayerKind {
     Raster,
     Group,
     Text,
+    Vector,
+}
+
+/// 向量圖層(`GimpVectorLayer`)的內容:畫哪一條路徑、怎麼填色與描邊(`GimpVectorLayerOptions`)。
+#[derive(Clone, Debug, PartialEq)]
+pub struct VectorParams {
+    pub path: PathId,
+    pub fill: Option<crate::Rgba>,
+    pub stroke: Option<VectorStroke>,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct VectorStroke {
+    /// 線寬(像素);GIMP 預設 6。
+    pub width: f32,
+    pub color: crate::Rgba,
+    pub style: crate::command::StrokeStyle,
 }
 
 /// 連結圖層:像素來自 `path` 這個檔案,可以重新載入。
@@ -511,6 +528,8 @@ pub struct LayerInfo {
     pub children: Vec<LayerInfo>,
     /// 文字圖層的內容(`kind == Text`);改過像素之後不再保證與畫面一致,下一次改文字會重畫。
     pub text: Option<std::sync::Arc<TextParams>>,
+    /// 向量圖層的內容(`kind == Vector`)。
+    pub vector: Option<std::sync::Arc<VectorParams>>,
     /// 連結圖層(GIMP 的 `GimpLinkLayer`)的來源檔。
     pub link: Option<LinkInfo>,
 }
