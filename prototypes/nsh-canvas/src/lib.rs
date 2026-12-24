@@ -2120,7 +2120,7 @@ fn field_widget(item: ReadSignal<app_core::tool::ToolField>, _index: ReadSignal<
         .gap(px(GAP))
         .child(text(move || item.get().label.to_owned()).text_color(rgb(TEXT())))
         .child(
-            number_field(FIELD_L, move || Some(item.get().value), Some(now.min), Some(now.max), move |v| {
+            named_number_field(Some(now.label.to_string().into()), FIELD_L, move || Some(item.get().value), Some(now.min), Some(now.max), move |v| {
                 session().set_tool_field(item.get_untracked().name, v);
                 refresh_model();
             }),
@@ -2204,7 +2204,8 @@ fn option_widget(item: ReadSignal<app_core::OptionRow>, _index: ReadSignal<usize
         .gap(px(GAP))
         .child(text(move || item.get().label).text_color(rgb(TEXT())))
         .child(
-            number_field(
+            named_number_field(
+                Some(item.get_untracked().label.to_string().into()),
                 FIELD_L,
                 move || match item.get().value {
                     OptionValue::Float { value, .. } => Some(round3(value)),
@@ -2922,9 +2923,9 @@ fn number_field(width: f32, value: impl Fn() -> Option<f64> + 'static, min: Opti
 }
 
 /// [`number_field`] with the name screen readers say; a visible label beside a field does not name it.
-fn named_number_field(name: Option<&'static str>, width: f32, value: impl Fn() -> Option<f64> + 'static, min: Option<f64>, max: Option<f64>, set: impl Fn(f64) + 'static) -> impl IntoElement {
+fn named_number_field(name: Option<SharedString>, width: f32, value: impl Fn() -> Option<f64> + 'static, min: Option<f64>, max: Option<f64>, set: impl Fn(f64) + 'static) -> impl IntoElement {
     number_input()
-        .accessibility_label(name.map(SharedString::from))
+        .accessibility_label(name)
         .value(value)
         .min(min)
         .max(max)
@@ -2984,7 +2985,7 @@ fn value_field_step(
                 .thumb_style(|s| s.size(px(12.0)).rounded(px(6.0)).bg(rgb(ON_ACCENT()))),
         )
         .child(
-            named_number_field((!label.is_empty()).then_some(label), FIELD_S, move || Some(shown()), Some(range.0), Some(range.1), set_field),
+            named_number_field((!label.is_empty()).then(|| label.into()), FIELD_S, move || Some(shown()), Some(range.0), Some(range.1), set_field),
         )
         .child(view().w(px(16.0)).child(text(move || unit).text_color(rgb(MUTED()))))
 }
@@ -3899,7 +3900,7 @@ fn layers_panel() -> impl IntoElement {
         .gap(px(GAP))
         .child(text(|| "Opacity").text_color(rgb(MUTED())))
         .child(
-            number_field(FIELD_S, || Some(active_layer().map_or(100.0, |l| (l.opacity * 100.0).round() as f64)), Some(0.0), Some(100.0), |v| {
+            named_number_field(Some("Opacity".into()), FIELD_S, || Some(active_layer().map_or(100.0, |l| (l.opacity * 100.0).round() as f64)), Some(0.0), Some(100.0), |v| {
                 if let Some(l) = active_layer() {
                     dispatch(Intent::SetOpacity(l.id, (v / 100.0) as f32));
                 }
@@ -6439,10 +6440,10 @@ fn new_dialog() -> impl IntoElement {
         let k = 10f64.powi(unit.digits() as i32);
         (unit.from_pixels(px_, res) * k).round() / k
     };
-    let width = named_number_field(Some("Width"), FIELD_L, move || { let d = draft(); Some(shown(d.w, d.xres, d.unit)) }, Some(0.0), Some(524_288.0), move |v| {
+    let width = named_number_field(Some("Width".into()), FIELD_L, move || { let d = draft(); Some(shown(d.w, d.xres, d.unit)) }, Some(0.0), Some(524_288.0), move |v| {
         edit_new(|d| d.w = d.unit.to_pixels(v, d.xres).round().clamp(1.0, 524_288.0));
     });
-    let height = named_number_field(Some("Height"), FIELD_L, move || { let d = draft(); Some(shown(d.h, d.yres, d.unit)) }, Some(0.0), Some(524_288.0), move |v| {
+    let height = named_number_field(Some("Height".into()), FIELD_L, move || { let d = draft(); Some(shown(d.h, d.yres, d.unit)) }, Some(0.0), Some(524_288.0), move |v| {
         edit_new(|d| d.h = d.unit.to_pixels(v, d.yres).round().clamp(1.0, 524_288.0));
     });
     let units = gimp_engine::Unit::ALL
