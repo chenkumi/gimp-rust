@@ -23,7 +23,7 @@
 //!   handle is dragged.
 //! - Options: antialias, feather edges (`gimp_channel_select_rectangle` etc. feather the new shape alone, then combine),
 //!   rounded corners (`gimp_channel_select_round_rect`, radius capped at half the width / height) and "Expand from
-//!   center" (the press is the centre). In GIMP the toggle keys can also flip "expand from center" while dragging.
+//!   center" (the press is the centre). While dragging, Ctrl flips it and Shift flips the fixed rule.
 //! - Extension (GIMP has none): "Lock radius to view" (`lock-to-view`, off by default) takes the corner radius in screen
 //!   pixels, converted with the zoom of the drag, like the paint tools' "Lock brush to view". The selection itself is
 //!   image data, so it keeps the radius it was made with.
@@ -33,8 +33,7 @@
 //! - The editable rectangle's position / size can be typed (`x`, `y`, `width`, `height`), and "Auto shrink"
 //!   (`gimp_pickable_auto_shrink`, active layer only; "Shrink merged" is not offered) is the field `auto-shrink`.
 //!   Highlight and composition guides as in the crop tool.
-//! - Not aligned: toggling "expand from center" / the fixed rule with Ctrl / Shift while dragging (the modifiers at the
-//!   press choose the operation here).
+//! - The keys are read from the pointer events, so a flip shows with the next movement, not on the key press itself.
 
 use crate::tool::RegionRequest;
 use gimp_engine::command::{SelectionOp, SelectionShape};
@@ -149,6 +148,16 @@ enum Shape {
 struct Drag {
     start: (f32, f32),
     op: SelectionOp,
+    /// The modifiers at the press: they chose the operation, so only a change from them flips an option.
+    mods: Mods,
+}
+
+impl Drag {
+    /// `gimp_tool_rectangle_motion_modifier`: while dragging, each press or release of Shift flips "fixed rule" and of
+    /// Ctrl flips "expand from center".
+    fn flips(&self, now: Mods) -> (bool, bool) {
+        (now.shift != self.mods.shift, now.ctrl != self.mods.ctrl)
+    }
 }
 
 /// The rectangle that stays after a selection and can be adjusted.
@@ -309,10 +318,10 @@ impl ShapeSelectTool {
     /// - Width / Height (`apply_fixed_width` / `_height`): that extent is fixed and centred on the *press*
     ///   (`center_x_on_fixed_center` is the press for a new rectangle), the other follows the pointer.
     /// - Size: the rectangle has the size and is centred on the pointer (GIMP switches to moving at once).
-    fn corners(env: &ToolEnv, start: (f32, f32), pos: (f32, f32)) -> ((f32, f32), (f32, f32)) {
+    fn corners(env: &ToolEnv, start: (f32, f32), pos: (f32, f32), (flip_rule, flip_center): (bool, bool)) -> ((f32, f32), (f32, f32)) {
         let option = |name: &str, default: f64| env.options.float(name).unwrap_or(default) as f32;
-        let rule = match (env.options.bool("fixed-rule-active"), env.options.get("fixed-rule")) {
-            (Some(true), Some(Value::String(r))) => Some(r.as_str()),
+        let rule = match env.options.get("fixed-rule") {
+            Some(Value::String(r)) if env.options.bool("fixed-rule-active").unwrap_or(false) != flip_rule => Some(r.as_str()),
             _ => None,
         };
         let (fw, fh) = (option("fixed-width", 100.0), option("fixed-height", 100.0));
@@ -333,7 +342,7 @@ impl ShapeSelectTool {
             ex = if ex < 0.0 { -w } else { w };
             ey = if ey < 0.0 { -h } else { h };
         }
-        let centered = env.options.bool("fixed-center").unwrap_or(false);
+        let centered = env.options.bool("fixed-center").unwrap_or(false) != flip_center;
         let (mut a, mut b) = if centered {
             ((start.0 - ex, start.1 - ey), (start.0 + ex, start.1 + ey))
         } else {
@@ -451,7 +460,7 @@ impl Tool for ShapeSelectTool {
                     }
                 }
                 self.editable = None;
-                self.drag = Some(Drag { start: e.pos, op: op_from_mods(e.mods) });
+                self.drag = Some(Drag { start: e.pos, op: op_from_mods(e.mods), mods: e.mods });
                 let stale = std::mem::take(&mut self.pending).then(Overlay::empty);
                 ToolOutput { overlay: stale, cursor: Some(CursorHint::Crosshair), ..Default::default() }
             }
@@ -463,7 +472,7 @@ impl Tool for ShapeSelectTool {
             }
             PointerPhase::Move => match &self.drag {
                 Some(d) => {
-                    let (a, b) = Self::corners(env, d.start, e.pos);
+                    let (a, b) = Self::corners(env, d.start, e.pos, d.flips(e.mods));
                     ToolOutput { overlay: Some(self.band(env, e.image_per_screen, a, b)), ..Default::default() }
                 }
                 None => ToolOutput::none(),
@@ -487,7 +496,7 @@ impl Tool for ShapeSelectTool {
                 if e.release == Some(ReleaseKind::Cancel) {
                     return out;
                 }
-                let (a, b) = Self::corners(env, d.start, end);
+                let (a, b) = Self::corners(env, d.start, end, d.flips(e.mods));
                 let band = self.band(env, e.image_per_screen, a, b);
                 let rect = rounded_rect(a, b);
                 out.actions = if rect.w == 0 && rect.h == 0 {
@@ -805,6 +814,17 @@ mod tests {
         assert_eq!(rounded_rect((20.6, 8.6), (10.4, 2.4)), Rect::new(10, 2, 11, 7), "corner order does not matter");
         assert_eq!(rounded_rect((3.4, 3.4), (3.6, 3.6)).w, 1, "3.4 -> 3 and 3.6 -> 4");
         assert_eq!(rounded_rect((3.1, 3.1), (3.4, 3.4)), Rect::new(3, 3, 0, 0));
+    }
+
+    #[test]
+    fn a_key_pressed_while_dragging_flips_expand_from_center() {
+        with_env(&[], None, Some(LayerId(1)), |env| {
+            let mut t = ShapeSelectTool::rect();
+            t.pointer(&ev(PointerPhase::Down, (30.0, 30.0), Mods::default(), None), env);
+            t.pointer(&ev(PointerPhase::Move, (40.0, 35.0), CTRL, None), env);
+            let out = t.pointer(&ev(PointerPhase::Up, (40.0, 35.0), CTRL, Some(ReleaseKind::Normal)), env);
+            assert_eq!(select_cmd(&out), (SelectionOp::Replace, SelectionShape::Rect(Rect::new(20, 25, 20, 10))));
+        });
     }
 
     #[test]
