@@ -1201,7 +1201,7 @@ fn confirm_close() {
 }
 
 
-/// View > Flip and Rotate (of the active display, so it is dropped with the viewport on a tab switch).
+/// View > Flip and Rotate of the active display; kept per image with the viewport (`swap_view`).
 #[derive(Clone, Default, PartialEq)]
 struct Turn(ViewTurn);
 
@@ -1376,6 +1376,31 @@ fn store_user_vp(mut v: Viewport) {
     store_vp(v);
 }
 
+/// Every image keeps its own zoom, scroll, flip and rotation (GIMP keeps them per display): stores the ones of the image
+/// being left and brings back those of the image now shown, which starts whole the first time.
+fn swap_view(ws: &Workspace) {
+    thread_local! {
+        static SHOWN: RefCell<Option<Session>> = const { RefCell::new(None) };
+        static VIEWS: RefCell<Vec<(Session, Vp, Turn)>> = const { RefCell::new(Vec::new()) };
+    }
+    let (now, open) = (ws.active(), ws.sessions());
+    let left = SHOWN.replace(Some(now.clone()));
+    VIEWS.with_borrow_mut(|views| {
+        if let Some(left) = left.filter(|s| !s.is_same(&now)) {
+            views.retain(|v| !v.0.is_same(&left));
+            views.push((left, global::<Vp>().get_untracked(), global::<Turn>().get_untracked()));
+        }
+        views.retain(|v| open.iter().any(|s| s.is_same(&v.0)));
+        let (vp, turn) = views.iter().find(|v| v.0.is_same(&now)).map_or_else(Default::default, |v| (v.1.clone(), v.2.clone()));
+        global::<Vp>().set(vp);
+        global::<Turn>().set(turn);
+    });
+}
+
+/// The tab being dragged along the tab strip.
+#[derive(Clone, Copy)]
+struct TabDrag(usize);
+
 /// Pumps engine events and publishes the model to the UI signal when it changed.
 fn refresh_model() {
     // Another document became the active one: show it whole, and drop what belonged to the previous one.
@@ -1385,9 +1410,8 @@ fn refresh_model() {
     let ws = workspace();
     let switched = LAST_EPOCH.replace(ws.epoch()) != ws.epoch();
     if switched {
-        global::<Vp>().set(Vp(None));
+        swap_view(&ws);
         REVERT_ZOOM.set((None, None));
-        global::<Turn>().set(Turn::default());
         global::<Drag>().set(Drag(None));
         global::<LayoutDraft>().set(LayoutDraft::default());
         global::<GridDraft>().set(GridDraft(None));
@@ -6479,7 +6503,7 @@ fn doc_tab() -> impl IntoElement {
             }
         });
         // NSH's `tab`: selected state and keyboard (arrows move between tabs) are the component's; its press selects.
-        nsh_base::tab()
+        let name = nsh_base::tab()
             .element_ref(&me)
             .selected(active)
             .flex_row()
@@ -6493,7 +6517,18 @@ fn doc_tab() -> impl IntoElement {
                 if t.dirty { format!("• {}", t.name) } else { t.name }
             })
             .text_color(move || rgb(if active() { TEXT() } else { MUTED() })))
-            .child(close)
+            .child(close);
+        // Dragging a tab onto another moves it there.
+        view()
+            .drag_value(nsh_core::DragValue::new(TabDrag(item.get_untracked().0)))
+            .can_drop(|v: &nsh_core::DragValue| v.downcast_ref::<TabDrag>().is_some())
+            .on_drop(move |e: &nsh_core::DragEvent| {
+                if let Some(&TabDrag(from)) = e.value.downcast_ref::<TabDrag>() {
+                    workspace().move_tab(from, item.get_untracked().0);
+                    refresh_model();
+                }
+            })
+            .child(name)
     };
     // One underline that slides to the selected tab (NSH's `tabs` indicator).
     let track = nsh_base::tabs()

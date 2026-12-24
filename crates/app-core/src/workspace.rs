@@ -131,6 +131,25 @@ impl Workspace {
         true
     }
 
+    /// 拖曳分頁排序:`from` 移到 `to` 的位置;目前的文件不變。
+    pub fn move_tab(&self, from: usize, to: usize) {
+        let mut docs = self.0.docs.lock().unwrap();
+        if from == to || from >= docs.len() || to >= docs.len() {
+            return;
+        }
+        let active = self.0.active.load(Ordering::Relaxed);
+        let session = docs.remove(from);
+        docs.insert(to, session);
+        let next = if active == from {
+            to
+        } else {
+            // 先扣掉移走的,再加上插進來的。
+            let without = if active > from { active - 1 } else { active };
+            if without >= to { without + 1 } else { without }
+        };
+        self.0.active.store(next, Ordering::Relaxed);
+    }
+
     pub fn tabs(&self) -> Vec<Tab> {
         self.0.docs.lock().unwrap().iter().map(|s| s.tab()).collect()
     }
