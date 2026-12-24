@@ -317,7 +317,7 @@
 - 濾鏡與 GIMP 仍不一致的部分(`filter-compare.md`)。
 
 **功能缺口:面板(`menu-inventory.md`〈面板盤點〉)**
-- 沒有的面板:Templates、Buffers、Document History、Error Console、Dashboard、Device Status(功能多半在別處)。
+- 沒有的面板:Templates、Error Console、Dashboard、Device Status(功能多半在別處)。
 
 **功能缺口:工具與檔案**
 - 檔案格式:PSD 的寫出 CMYK、圖層效果與文字;TIFF 寫出 CMYK、傳真壓縮與含 alpha 的 JPEG,讀二維 G3 / Modified Huffman / 舊式 JPEG;各格式其餘的匯出選項。
@@ -389,3 +389,4 @@
 | 21 | 濾鏡比對:Median Blur、Deinterlace 對齊;Paper Tile 查明原因 | GIMP 3.2.8 逐像素比對(181 / 227 一致) | 完成 |
 | 22 | 圖層合成模式 clip-to-backdrop(*Layer > Clip to backdrop*)與 PSD 剪裁群組 | 引擎測試、畫面檢查、GIMP 3.2.8 開我們寫的 XCF / PSD | 完成:沒有 union / clip-to-layer / intersection;PSD 多個連續剪裁圖層的匯出沒有和 Photoshop 比對 |
 | 23 | 濾鏡比對:Perlin Noise、Newsprint、Fractal Trace、Whirl Pinch、全景投影、Waterpixels | GIMP 3.2.8 逐像素比對(181 → 187 / 227 一致,見 `filter-compare.md`) | 完成 |
+| 24 | Document History 與 Buffers 面板 | 畫面:清單、貼成新圖層、刪除 | 完成:只顯示檔名,沒有縮圖與單項移除;「Clear history」沒有按 |

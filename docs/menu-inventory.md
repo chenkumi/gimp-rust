@@ -10,7 +10,7 @@
 
 View 選單與 GIMP 的差異:視圖旋轉 / 翻轉時尺規不跟著轉,文字輸入框只移動位置、本身不旋轉;Padding Color 沒有顏色對話框,「Custom Color」改為取前景色;Fullscreen 只切換視窗模式,停靠面板維持原樣(GIMP 另有一組全螢幕顯示設定)。
 
-具名緩衝區只活在本次執行(同 GIMP),管理在「Paste Named…」對話框(GIMP 是 Buffers 停靠面板);Fill Selection Outline 直接用前景色,沒有填色對話框與圖樣;使用者範本只記尺寸、解析度、單位與像素型態,出現在 New Image 的「User」分類,尚無編輯 / 刪除範本的介面。
+具名緩衝區只活在本次執行(同 GIMP),管理在「Paste Named…」對話框與 Buffers 面板;Fill Selection Outline 直接用前景色,沒有填色對話框與圖樣;使用者範本只記尺寸、解析度、單位與像素型態,出現在 New Image 的「User」分類,尚無編輯 / 刪除範本的介面。
 
 任意角度旋轉:影像走角度對話框(裁切方式固定為 Adjust、線性內插),圖層直接切到旋轉工具(同 GIMP);整張旋轉時文字圖層會先點陣化。Rasterize 只支援文字圖層與連結圖層,沒有 GIMP 3 的「還原為文字」。
 
@@ -50,4 +50,4 @@ Display Filters 是 View 下的子選單,一次只能套一個(GIMP 可疊多個
 | Dynamics / MyPaint Brushes | 新增、複製、刪除、重新整理 | 只是清單選取:套到目前工具,目前工具沒有該選項時先切到畫筆 / MyPaint 筆刷(GIMP 記在共用的 context);自訂動態可用 Tool Presets 存 |
 | Undo History | 步驟縮圖 | 清除歷史在 Edit 選單 |
 | Color | RGB / HSV / CMYK 滑桿、顏色歷史 | |
-| 沒有的面板 | Templates、Buffers、Document History、Error Console、Dashboard、Device Status | 範本在 New Image、具名緩衝區在「Paste Named…」、最近檔案在 Open Recent |
+| 沒有的面板 | Templates、Error Console、Dashboard、Device Status | 範本在 New Image |

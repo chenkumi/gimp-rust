@@ -789,6 +789,8 @@ struct Chrome {
     mypaint_brushes: bool,
     fonts: bool,
     presets: bool,
+    document_history: bool,
+    buffers: bool,
     /// Window menu: the Images section (the open documents).
     images: bool,
     hide_docks: bool,
@@ -796,7 +798,7 @@ struct Chrome {
 
 impl Default for Chrome {
     fn default() -> Self {
-        Self { rulers: true, statusbar: true, toolbox: true, tool_options: true, layers: true, channels: false, paths: false, undo_history: false, histogram: false, navigation: false, pointer: false, sample_points: false, selection_editor: false, colormap: false, brushes: false, gradients: false, palettes: false, patterns: false, dynamics: false, mypaint_brushes: false, fonts: false, presets: false, images: false, hide_docks: false }
+        Self { rulers: true, statusbar: true, toolbox: true, tool_options: true, layers: true, channels: false, paths: false, undo_history: false, histogram: false, navigation: false, pointer: false, sample_points: false, selection_editor: false, colormap: false, brushes: false, gradients: false, palettes: false, patterns: false, dynamics: false, mypaint_brushes: false, fonts: false, presets: false, document_history: false, buffers: false, images: false, hide_docks: false }
     }
 }
 
@@ -831,6 +833,8 @@ fn window_entries() -> Vec<Entry> {
         chrome_check("MyPaint Brushes", |c| c.mypaint_brushes, |c| c.mypaint_brushes = !c.mypaint_brushes),
         chrome_check("Tool Presets", |c| c.presets, |c| c.presets = !c.presets),
         chrome_check("Images", |c| c.images, |c| c.images = !c.images),
+        chrome_check("Document History", |c| c.document_history, |c| c.document_history = !c.document_history),
+        chrome_check("Buffers", |c| c.buffers, |c| c.buffers = !c.buffers),
         chrome_check("Navigation", |c| c.navigation, |c| c.navigation = !c.navigation),
         chrome_check("Pointer", |c| c.pointer, |c| c.pointer = !c.pointer),
         chrome_check("Sample Points", |c| c.sample_points, |c| c.sample_points = !c.sample_points),
@@ -5540,6 +5544,74 @@ fn images_section() -> impl IntoElement {
     ))
 }
 
+/// The recent files and named buffers are not signals; the docks read this to rebuild after deleting from them.
+#[derive(Clone, Copy, Default, PartialEq)]
+struct ListSerial(u32);
+
+fn lists_changed() {
+    let n = global::<ListSerial>().get_untracked().0;
+    global::<ListSerial>().set(ListSerial(n + 1));
+}
+
+/// GIMP's Document History dock: the Open Recent list; pressing a file opens it.
+fn document_history_section() -> impl IntoElement {
+    let files = || {
+        let _ = (global::<ListSerial>().get(), model().overview_serial, global::<Tabs>().get());
+        app_core::recent::files()
+    };
+    let row = |item: ReadSignal<std::path::PathBuf>, _i: ReadSignal<usize>| {
+        chip(
+            move || item.get().file_name().map_or_else(String::new, |n| n.to_string_lossy().into_owned()),
+            || false,
+            move || spawn_detached(open_paths(vec![item.get_untracked()])),
+        )
+    };
+    view().flex_col().child(hairline()).child(section_header("Document History", 1048576)).child(when(
+        || !folded(1048576),
+        move || {
+            view()
+                .flex_col()
+                .gap(px(GAP))
+                .p(px(PAD))
+                .child(each(files, |f: &std::path::PathBuf| f.clone(), row))
+                .child(view().flex_row().justify_end().child(chip(|| "Clear history".into(), || false, || {
+                    app_core::recent::clear();
+                    lists_changed();
+                })))
+        },
+    ))
+}
+
+/// GIMP's Buffers dock: the named buffers (Edit > Buffer > Copy Named).
+fn buffers_section() -> impl IntoElement {
+    let names = || {
+        let _ = (global::<ListSerial>().get(), global::<BuffersOpen>().get(), model().overview_serial);
+        app_core::buffer_names()
+    };
+    let row = |item: ReadSignal<String>, _i: ReadSignal<usize>| {
+        let paste = move |floating: bool| dispatch(Intent::PasteNamed { name: item.get_untracked(), floating });
+        view()
+            .flex_col()
+            .gap(px(GAP))
+            .child(text(move || item.get()).text_color(rgb(TEXT())))
+            .child(
+                view()
+                    .flex_row()
+                    .gap(px(GAP))
+                    .child(chip(|| "Paste".into(), || false, move || paste(true)))
+                    .child(chip(|| "As new layer".into(), || false, move || paste(false)))
+                    .child(chip(|| "Delete".into(), || false, move || {
+                        app_core::delete_buffer(&item.get_untracked());
+                        lists_changed();
+                    })),
+            )
+    };
+    view().flex_col().child(hairline()).child(section_header("Buffers", 2097152)).child(when(
+        || !folded(2097152),
+        move || view().flex_col().gap(px(GAP)).p(px(PAD)).child(each(names, |n: &String| n.clone(), row)),
+    ))
+}
+
 fn sample_points_section() -> impl IntoElement {
     view()
         .flex_col()
@@ -6522,7 +6594,10 @@ fn name_given() {
                 dispatch(Intent::RenameLayer(l.id, name));
             }
         }
-        Naming::Cut | Naming::Copy | Naming::CopyVisible => dispatch(Intent::CopyNamed { name, cut: what == Naming::Cut, visible: what == Naming::CopyVisible }),
+        Naming::Cut | Naming::Copy | Naming::CopyVisible => {
+            dispatch(Intent::CopyNamed { name, cut: what == Naming::Cut, visible: what == Naming::CopyVisible });
+            lists_changed();
+        }
         Naming::Template => {
             let m = model();
             use gimp_engine::Precision as P;
@@ -9800,6 +9875,8 @@ pub fn App() -> impl IntoElement {
                     .child(when(|| global::<Chrome>().get().presets, presets_section))
                     .child(when(|| global::<Chrome>().get().navigation, navigation_section))
                     .child(when(|| global::<Chrome>().get().images, images_section))
+                    .child(when(|| global::<Chrome>().get().document_history, document_history_section))
+                    .child(when(|| global::<Chrome>().get().buffers, buffers_section))
                     .child(when(|| global::<Chrome>().get().pointer, pointer_section))
                     .child(when(|| global::<Chrome>().get().sample_points, sample_points_section))
                     .child(when(|| global::<Chrome>().get().histogram, histogram_section))
@@ -10032,7 +10109,7 @@ pub fn App() -> impl IntoElement {
                                     .child(when(|| !no_document(), move || document.clone())),
                             ))
                             .child(when(
-                                || docks_shown() && { let c = global::<Chrome>().get(); c.tool_options || c.layers || c.histogram || c.undo_history || c.navigation || c.images || c.pointer || c.sample_points || c.selection_editor || c.colormap || c.brushes || c.channels || c.paths || c.gradients || c.palettes || c.patterns || c.fonts || c.presets || c.dynamics || c.mypaint_brushes },
+                                || docks_shown() && { let c = global::<Chrome>().get(); c.tool_options || c.layers || c.histogram || c.undo_history || c.navigation || c.images || c.pointer || c.sample_points || c.selection_editor || c.colormap || c.brushes || c.channels || c.paths || c.gradients || c.palettes || c.patterns || c.fonts || c.presets || c.dynamics || c.mypaint_brushes || c.document_history || c.buffers },
                                 move || {
                                     nsh_base::resizable_panel()
                                         .size(px(global::<SideWidth>().get_untracked().0))
