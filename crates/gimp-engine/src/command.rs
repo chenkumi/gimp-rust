@@ -660,6 +660,44 @@ pub enum DodgeBurnRange {
     Highlights,
 }
 
+fn rotate(x: f64, y: f64, a: f64) -> (f64, f64) {
+    let (s, c) = a.sin_cos();
+    (c * x - s * y, s * x + c * y)
+}
+
+/// `gimp_tiling_update_strokes` 的無狀態分支。
+// ponytail: 單一落筆點最多 10000 個複本,間距極小時才碰得到。
+fn tile(t: Tiling, origin: (f64, f64), (width, height): (f64, f64)) -> Vec<(f64, f64)> {
+    let (mut start_x, mut start_y) = origin;
+    if origin.0 > 0.0 && t.max_x == 0 && t.interval_x >= 1.0 {
+        start_x = origin.0 % t.interval_x - t.interval_x;
+    }
+    if origin.1 > 0.0 && t.max_y == 0 && t.interval_y >= 1.0 {
+        start_y = origin.1 % t.interval_y - t.interval_y;
+        if t.shift > 0.0 {
+            start_x -= t.shift * (origin.1 / t.interval_y + 1.0).floor();
+        }
+    }
+    let mut out = Vec::new();
+    let (mut y, mut rows) = (start_y, 0);
+    while y < height + t.interval_y && out.len() < 10_000 && (t.max_y == 0 || rows < t.max_y) {
+        let (mut x, mut n) = (start_x, 0);
+        while x < width + t.interval_x && out.len() < 10_000 && (t.max_x == 0 || n < t.max_x) {
+            out.push((x, y));
+            if t.interval_x < 1.0 {
+                break;
+            }
+            (x, n) = (x + t.interval_x, n + 1);
+        }
+        start_x += if t.max_x != 0 || start_x + t.shift <= 0.0 { t.shift } else { t.shift - t.interval_x };
+        if t.interval_y < 1.0 {
+            break;
+        }
+        (y, rows) = (y + t.interval_y, rows + 1);
+    }
+    out
+}
+
 /// 鏡射對稱(`gimpsymmetry-mirror.c`):依軸位置把原筆畫複製到水平 / 垂直 / 中心對稱的位置。
 /// 軸的位置是**文件座標**,`0` = 尚未設定(GIMP:第一次啟用時放在畫布中央)。
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
@@ -676,11 +714,86 @@ pub struct Mirror {
     pub x: f64,
     /// 水平軸的 y(`mirror-position-y`)。
     pub y: f64,
+    /// GIMP 一次只用一種對稱:`tiling` 有值時取代鏡射,其次是 `mandala`。
+    pub tiling: Option<Tiling>,
+    /// 繞 `(x, y)` 旋轉對稱。
+    pub mandala: Option<Mandala>,
+}
+
+/// 平鋪對稱(`gimpsymmetry-tiling.c`):GIMP 的預設間距是影像寬、高的一半。
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct Tiling {
+    pub interval_x: f64,
+    pub interval_y: f64,
+    /// 相鄰兩列的水平位移。
+    pub shift: f64,
+    /// 0 = 鋪滿圖層。
+    pub max_x: u32,
+    pub max_y: u32,
+}
+
+/// 旋轉對稱(`gimpsymmetry-mandala.c`):GIMP 預設 6 份、不反射。
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Mandala {
+    /// 份數 1..=100。
+    pub size: u32,
+    /// `enable-reflection`(Kaleidoscope):奇數份反射。
+    pub kaleidoscope: bool,
+}
+
+impl Default for Mandala {
+    fn default() -> Self {
+        Self { size: 6, kaleidoscope: false }
+    }
 }
 
 impl Mirror {
     pub fn is_active(&self) -> bool {
-        self.horizontal || self.vertical || self.point
+        self.horizontal || self.vertical || self.point || self.tiling.is_some() || self.mandala.is_some()
+    }
+
+    /// 落筆點 `p` 的所有複本(含原位置),各帶筆刷要轉的角度(度)與是否反射。座標與軸都是圖層座標,`size` 是圖層大小
+    /// (`gimp_mirror_update_strokes` / `gimp_tiling_update_strokes` / `gimp_mandala_update_strokes` 與各自的
+    /// `get_transform`)。回傳的第一欄是筆刷遮罩快取的編號。
+    pub fn copies(&self, p: (f64, f64), axis: (f64, f64), size: (f64, f64)) -> Vec<(usize, (f64, f64), (f64, bool))> {
+        let tf = |t: (f64, bool)| if self.disable_transform { (0.0, false) } else { t };
+        let (dx, dy) = p;
+        if let Some(t) = self.tiling {
+            return tile(t, p, size).into_iter().enumerate().map(|(i, at)| (i, at, (0.0, false))).collect();
+        }
+        if let Some(m) = self.mandala {
+            let slice = std::f64::consts::TAU / m.size.clamp(1, 100) as f64;
+            let (x, y) = (dx - axis.0, dy - axis.1);
+            // 目前畫在哪一份,和那一份中線的角度。
+            let mid = (y.atan2(x) / slice).floor() * slice + slice / 2.0;
+            return (0..m.size.clamp(1, 100) as usize)
+                .map(|i| {
+                    let turn = i as f64 * slice;
+                    let reflect = m.kaleidoscope && i % 2 == 1;
+                    let (x, y, angle) = if reflect {
+                        let (a, b) = rotate(x, y, -mid);
+                        let (a, b) = rotate(a, -b, mid - turn);
+                        (a, b, 180.0 - (turn - 2.0 * mid).to_degrees())
+                    } else {
+                        let (a, b) = rotate(x, y, -turn);
+                        (a, b, turn.to_degrees())
+                    };
+                    let at = if i == 0 { p } else { (x + axis.0, y + axis.1) };
+                    (i, at, if i == 0 { (0.0, false) } else { tf((angle, reflect)) })
+                })
+                .collect();
+        }
+        let mut out = vec![(0, p, (0.0, false))];
+        if self.horizontal {
+            out.push((1, (dx, 2.0 * axis.1 - dy), tf((180.0, true))));
+        }
+        if self.vertical {
+            out.push((2, (2.0 * axis.0 - dx, dy), tf((0.0, true))));
+        }
+        if self.point {
+            out.push((3, (2.0 * axis.0 - dx, 2.0 * axis.1 - dy), tf((180.0, false))));
+        }
+        out
     }
 }
 

@@ -40,7 +40,7 @@ struct Stroke {
     tiles: HashMap<TileCoord, StrokeTile>,
     /// 目前大小的筆刷遮罩與子像素快取(大小隨壓力變,變了才重算)。
     /// 每個對稱筆畫(原筆畫、水平、垂直、中心)各一份,因為各自有自己的翻轉 / 旋轉。
-    stamps: [Option<((f32, f32), StampBrush)>; 4],
+    stamps: Vec<Option<((f32, f32), StampBrush)>>,
     /// 仿製 / 修復的來源;`None` = 一般筆刷。
     clone: Option<Arc<crate::clone::Sampler>>,
     /// 塗抹 / 模糊 / 加深之類的效果;`None` = 一般筆刷。
@@ -2657,19 +2657,11 @@ fn stroke_segment(work: &mut Work, samples: &[StrokeSample], doc: DocId, again: 
             // 原位置、水平、垂直、中心對稱的位置;後三個的筆刷變形是 (180°, 反射)、(0°, 反射)、(180°, 不反射)。
             let m = stroke.brush.mirror;
             let (axis_x, axis_y) = (m.x - off.x as f64, m.y - off.y as f64);
-            let mut copies: Vec<(usize, (f64, f64), (f64, bool))> = Vec::with_capacity(4);
-            let tf = |t: (f64, bool)| if m.disable_transform { (0.0, false) } else { t };
             for ((dx, dy), p) in dabs {
-                copies.clear();
-                copies.push((0, (dx, dy), (0.0, false)));
-                if m.horizontal {
-                    copies.push((1, (dx, 2.0 * axis_y - dy), tf((180.0, true))));
-                }
-                if m.vertical {
-                    copies.push((2, (2.0 * axis_x - dx, dy), tf((0.0, true))));
-                }
-                if m.point {
-                    copies.push((3, (2.0 * axis_x - dx, 2.0 * axis_y - dy), tf((180.0, false))));
+                let copies = m.copies((dx, dy), (axis_x, axis_y), (layer.size.w as f64, layer.size.h as f64));
+                // 鏡射的編號固定是 0..4(關掉的軸留空)。
+                if stroke.stamps.len() < copies.len().max(4) {
+                    stroke.stamps.resize_with(copies.len().max(4), || None);
                 }
                 let f = crate::dynamics::factors(dynamics, &p);
                 let (size, turn) = (size_of(f), f.angle * 360.0);
@@ -2690,7 +2682,8 @@ fn stroke_segment(work: &mut Work, samples: &[StrokeSample], doc: DocId, again: 
                     };
                     let tiles = &mut stroke.tiles;
                     // 仿製的來源:複本跟著鏡射(`disable-transformation` 時只搬位置)。
-                    let flip = (!m.disable_transform && (slot == 2 || slot == 3), !m.disable_transform && (slot == 1 || slot == 3));
+                    let mirrored = !m.disable_transform && m.tiling.is_none() && m.mandala.is_none();
+                    let flip = (mirrored && (slot == 2 || slot == 3), mirrored && (slot == 1 || slot == 3));
                     let doc_at = |x: f64, y: f64| (x as f32 + off.x as f32, y as f32 + off.y as f32);
                     let clone = stroke.clone.as_deref().map(|s| (s, s.map(doc_at(cx, cy), doc_at(dx, dy), flip)));
                     let done = stroke.retouch.as_mut().map(|r| retouch_stamp(layer, tiles, cx as f32, cy as f32, &mut cache.1, &stroke.brush, sel.as_deref(), rgbaf_perceptual, merged_state.as_ref(), r, slot, f.opacity));

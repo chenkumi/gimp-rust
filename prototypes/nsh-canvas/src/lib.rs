@@ -3299,6 +3299,8 @@ fn mirror_chip(label: &'static str, field: fn(&mut gimp_engine::command::Mirror)
         move || {
             let mut m = model().mirror;
             *field(&mut m) = !get(&m);
+            // GIMP has one symmetry at a time.
+            (m.tiling, m.mandala) = (None, None);
             dispatch(Intent::SetMirror(m));
         },
     )
@@ -3351,7 +3353,7 @@ fn mirror_options() -> impl IntoElement {
     view()
         .flex_col()
         .gap(px(GAP))
-        .child(text(|| "Mirror").text_color(rgb(MUTED())))
+        .child(text(|| "Symmetry").text_color(rgb(MUTED())))
         .child(
             view()
                 .flex_row()
@@ -3370,6 +3372,70 @@ fn mirror_options() -> impl IntoElement {
             || model().mirror.horizontal || model().mirror.point,
             || value_field("Axis Y", "px", || model().mirror.y, (0.0, 100_000.0), 100.0, |v| set_mirror_axis(None, Some(v))),
         ))
+        .child(
+            view()
+                .flex_row()
+                .flex_wrap()
+                .gap(px(GAP))
+                .child(toggle_chip(|| "Mandala".into(), || model().mirror.mandala.is_some(), || {
+                    let m = model().mirror;
+                    let mandala = m.mandala.is_none().then(Default::default);
+                    dispatch(Intent::SetMirror(gimp_engine::command::Mirror { mandala, x: m.x, y: m.y, ..Default::default() }));
+                }))
+                .child(toggle_chip(|| "Tiling".into(), || model().mirror.tiling.is_some(), || {
+                    let m = model().mirror;
+                    let tiling = m.tiling.is_none().then(Default::default);
+                    dispatch(Intent::SetMirror(gimp_engine::command::Mirror { tiling, ..Default::default() }));
+                })),
+        )
+        .child(when(|| model().mirror.mandala.is_some(), mandala_options))
+        .child(when(|| model().mirror.tiling.is_some(), tiling_options))
+}
+
+fn mandala_options() -> impl IntoElement {
+    let get = || model().mirror.mandala.unwrap_or_default();
+    view()
+        .flex_col()
+        .gap(px(GAP))
+        .child(value_field("Points", "", move || get().size as f64, (1.0, 100.0), 100.0, move |v| {
+            set_mandala(gimp_engine::command::Mandala { size: v.round() as u32, ..get() })
+        }))
+        .child(toggle_chip(|| "Kaleidoscope".into(), move || get().kaleidoscope, move || {
+            set_mandala(gimp_engine::command::Mandala { kaleidoscope: !get().kaleidoscope, ..get() })
+        }))
+        .child(mirror_chip_keep())
+        .child(value_field("Center X", "px", || model().mirror.x, (0.0, 100_000.0), 100.0, |v| set_mirror_axis(Some(v), None)))
+        .child(value_field("Center Y", "px", || model().mirror.y, (0.0, 100_000.0), 100.0, |v| set_mirror_axis(None, Some(v))))
+}
+
+fn set_mandala(mandala: gimp_engine::command::Mandala) {
+    dispatch(Intent::SetMirror(gimp_engine::command::Mirror { mandala: Some(mandala), ..model().mirror }));
+}
+
+/// "Disable brush transform" of the mandala (the mirror toggles would switch the mandala off).
+fn mirror_chip_keep() -> impl IntoElement {
+    toggle_chip(|| "Keep brush".into(), || model().mirror.disable_transform, || {
+        let m = model().mirror;
+        dispatch(Intent::SetMirror(gimp_engine::command::Mirror { disable_transform: !m.disable_transform, ..m }));
+    })
+}
+
+fn tiling_options() -> impl IntoElement {
+    let field = |label: &'static str, unit: &'static str, max: f64, get: fn(&gimp_engine::command::Tiling) -> f64, set: fn(&mut gimp_engine::command::Tiling, f64)| {
+        value_field(label, unit, move || get(&model().mirror.tiling.unwrap_or_default()), (0.0, max), max, move |v| {
+            let mut t = model().mirror.tiling.unwrap_or_default();
+            set(&mut t, v);
+            dispatch(Intent::SetMirror(gimp_engine::command::Mirror { tiling: Some(t), ..model().mirror }));
+        })
+    };
+    view()
+        .flex_col()
+        .gap(px(GAP))
+        .child(field("Interval X", "px", 100_000.0, |t| t.interval_x, |t, v| t.interval_x = v))
+        .child(field("Interval Y", "px", 100_000.0, |t| t.interval_y, |t, v| t.interval_y = v))
+        .child(field("Shift", "px", 100_000.0, |t| t.shift, |t, v| t.shift = v))
+        .child(field("Max strokes X", "", 100.0, |t| t.max_x as f64, |t, v| t.max_x = v.round() as u32))
+        .child(field("Max strokes Y", "", 100.0, |t| t.max_y as f64, |t, v| t.max_y = v.round() as u32))
 }
 
 fn paint_more() -> impl IntoElement {

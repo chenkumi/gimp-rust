@@ -1842,10 +1842,17 @@ impl Session {
         // `gimp_mirror_add_guide`:位置小於 1 = 還沒設過,放在畫布中央(水平軸:高的一半;垂直軸:寬的一半)。
         if let Ok(info) = self.0.engine.document(self.0.doc) {
             // 軸是整數位置的參考線(`gimp_guide_get_position` 轉成 gdouble),整數除法同 GIMP。
-            if (m.horizontal || m.point) && m.y < 1.0 {
+            if (m.horizontal || m.point || m.mandala.is_some()) && m.y < 1.0 {
                 m.y = (info.size.h / 2) as f64;
             }
-            if (m.vertical || m.point) && m.x < 1.0 {
+            // `gimp_tiling_constructed`:間距預設是影像的一半。
+            if let Some(t) = &mut m.tiling
+                && t.interval_x == 0.0
+                && t.interval_y == 0.0
+            {
+                (t.interval_x, t.interval_y) = ((info.size.w / 2) as f64, (info.size.h / 2) as f64);
+            }
+            if (m.vertical || m.point || m.mandala.is_some()) && m.x < 1.0 {
                 m.x = (info.size.w / 2) as f64;
             }
         }

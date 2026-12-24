@@ -108,3 +108,23 @@ fn engine_is_shareable(e: std::sync::Arc<dyn Engine>) {
     assert_send_sync::<dyn Engine>();
     let _ = e;
 }
+/// Mandala 與 Tiling 對稱的複本位置(`gimpsymmetry-mandala.c` / `-tiling.c`)。
+#[test]
+fn mandala_and_tiling_copies_follow_gimp() {
+    use gimp_engine::command::{Mandala, Mirror, Tiling};
+    let near = |a: (f64, f64), b: (f64, f64)| (a.0 - b.0).abs() < 1e-9 && (a.1 - b.1).abs() < 1e-9;
+    // 4 份:每份轉 -90°。
+    let m = Mirror { mandala: Some(Mandala { size: 4, kaleidoscope: false }), ..Default::default() };
+    let c = m.copies((60.0, 50.0), (50.0, 50.0), (100.0, 100.0));
+    assert!(near(c[1].1, (50.0, 40.0)) && near(c[2].1, (40.0, 50.0)) && near(c[3].1, (50.0, 60.0)), "{c:?}");
+    assert_eq!(c[1].2, (90.0, false));
+    // 反射:2 份時第 1 份是對目前這一份中線鏡射後再轉。
+    let m = Mirror { mandala: Some(Mandala { size: 2, kaleidoscope: true }), ..Default::default() };
+    let c = m.copies((60.0, 55.0), (50.0, 50.0), (100.0, 100.0));
+    assert!(near(c[1].1, (60.0, 45.0)) && c[1].2.1, "{c:?}");
+    // 平鋪:落筆點對間距取餘數起鋪,超出圖層一格為止。
+    let t = Tiling { interval_x: 50.0, interval_y: 50.0, ..Default::default() };
+    let c = Mirror { tiling: Some(t), ..Default::default() }.copies((10.0, 20.0), (0.0, 0.0), (100.0, 100.0));
+    assert!(c.iter().any(|c| near(c.1, (10.0, 20.0))) && c.iter().any(|c| near(c.1, (60.0, 70.0))));
+    assert_eq!(c.len(), 16);
+}
