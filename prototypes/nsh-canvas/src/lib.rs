@@ -3785,6 +3785,11 @@ fn blends() -> impl Iterator<Item = (gimp_engine::BlendMode, &'static str)> {
 }
 
 const LAYER_ROW_MIN: f32 = 44.0;
+/// One filter of the list stays visible (its button row and its mode row).
+const FILTERS_MIN: f32 = 2.0 * FIELD_H + GAP;
+/// The Layers section with filters: header, padding, blend row, one layer row, one filter, buttons and the gaps between.
+/// Without this floor the panels below it (Histogram) squeeze the filter list away.
+const LAYERS_WITH_FILTERS_MIN: f32 = 2.0 * PAD + 4.0 * FIELD_H + LAYER_ROW_MIN + FILTERS_MIN + 3.0 * GAP;
 
 /// Blend mode and opacity of the active layer, the scrolling layer list, and the layer buttons that stay at the bottom.
 fn layers_panel() -> impl IntoElement {
@@ -3842,7 +3847,7 @@ fn layers_panel() -> impl IntoElement {
         .child(view().flex_row().items_center().justify_between().child(blend).child(opacity))
         // One layer row stays visible however little room the panel has.
         .child(scroll().flex_1().min_h(px(LAYER_ROW_MIN)).child(each(move || if no_document() { Vec::new() } else { visible_layer_rows() }, |l: &LayerRow| l.id.0, layer_row)))
-        .child(when(|| active_layer().is_some_and(|l| !l.effects.is_empty()), || scroll().flex_shrink_1().min_h(px(0.0)).max_h(px(160.0)).child(effect_list())))
+        .child(when(|| active_layer().is_some_and(|l| !l.effects.is_empty()), || scroll().flex_shrink_1().min_h(px(FILTERS_MIN)).max_h(px(160.0)).child(effect_list())))
         .child(
             view()
                 .flex_row()
@@ -8205,7 +8210,7 @@ pub fn App() -> impl IntoElement {
                 view()
                     .flex_1()
                     .flex_col()
-                    .min_h(px(0.0))
+                    .min_h(|| px(if !folded(2) && active_layer().is_some_and(|l| !l.effects.is_empty()) { LAYERS_WITH_FILTERS_MIN } else { 0.0 }))
                     .child(section_header("Layers", 2))
                     .child(view().flex_1().flex_col().min_h(px(0.0)).child(when(|| !folded(2), layers_panel)))
             }))
