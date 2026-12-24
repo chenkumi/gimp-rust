@@ -1056,6 +1056,11 @@ impl Session {
         Ok(Self::from_document(engine, doc, events, (w, h)))
     }
 
+    /// Whether both handles are the same open document.
+    pub fn is_same(&self, other: &Self) -> bool {
+        Arc::ptr_eq(&self.0, &other.0)
+    }
+
     /// File > Revert: the file to load again (the document's own file, else the one it was imported from).
     pub fn revert_path(&self) -> Option<std::path::PathBuf> {
         self.0.file.lock().unwrap().clone().or_else(|| self.0.source.lock().unwrap().clone())

@@ -128,3 +128,33 @@
 - 新濾鏡用分塊平行執行,並加入效能量測。
 - 畫面檢查:每完成一段(1–4、5–6、7–8、9–12)列出檢查項目請使用者試用;使用者不在用電腦時才自行操作。只關閉自己啟動的程式。
 - 拖曳手感、手寫筆:留給使用者。
+
+# 第六輪
+
+項目為畫面檢查後列出的全部缺口(A–E)。流程同前:先讀 GIMP / GEGL 原始碼 → 實作 → 只跑改到部分的測試 → NSH dev 建置 → 更新 `tool-roadmap.md` / `menu-inventory.md` → 單獨 commit。不自動 push,不跑整個專案的測試。
+
+## 順序
+
+先做日常使用就會碰到的,再補濾鏡與選單,改版放在功能之後(版面要容納的項目那時才確定),畫面檢查最後一次做完。
+
+| 序 | 項目 | 內容 | 驗證 | 狀態 |
+|---|---|---|---|---|
+| 1 | 開啟 / 新增不卡畫面 | File > Open、New、Revert 移到背景工作並顯示標籤 | app-core 與無視窗測試 | 完成(New 原本就在背景;Open、Open Recent、Revert 改為背景,沒有百分比與取消) |
+| 2 | 圖層縮圖反映濾鏡 | 有非破壞性濾鏡時縮圖用套用後的像素 | 引擎或 app-core 測試 | |
+| 3 | 濾鏡對話框不擋預覽 | 先確認 NSH 對話框能否移動或靠邊 | 無視窗測試、畫面 | |
+| 4 | N 點變形格線密度 | 照 `gimpnpointdeformationtool.c` 的顯示預設對齊 | app-core 測試 | |
+| 5 | 濾鏡:簡單類 | Focus Blur、Deinterlace、Neon、Cell / Simplex Noise、Diffraction、Sinusoid、Spiral | 引擎像素測試、`examples/perf.rs` | |
+| 6 | 濾鏡:藝術類 | Apply Canvas、Glass Tile、SLIC、Waterpixels | 同上 | |
+| 7 | 濾鏡:扭曲與對應 | Apply Lens、Engrave、Newsprint、Value Propagate、Fractal Trace、Illusion、Little Planet、Panorama、Recursive Transform、Paper Tile | 同上 | |
+| 8 | 濾鏡:通用類 | Convolution Matrix、Distance Map、Normal Map(GEGL Graph 需要通用運算圖,不做) | 同上 | |
+| 9 | 小型選單缺口 | Colors > Histogram 對話框、Print Size、格線顏色、自訂視圖旋轉角度、Show Sample Points | app-core 與無視窗測試 | |
+| 10 | 非破壞性濾鏡補齊 | 濾鏡遮罩、不透明度、混合模式(含 XCF) | 引擎測試、XCF 往返 | |
+| 11 | Preferences 與快速鍵重新綁定 | 範圍依 GIMP 原始碼定,只放本專案有作用的項目 | app-core 與無視窗測試 | |
+| 12 | UI 統一改版 | 依 `ui-audit.md`、`nsh-design-guides` 出草稿,**使用者選定後**才實作 | 畫面 | |
+| 13 | 畫面檢查 | 本輪項目,加上 Foreground Select、Indexed XCF 重開、Seamless / Perspective Clone 套用 | 前景操作,**先取得使用者同意** | |
+
+## 驗證
+
+- 每項:受影響 crate 的測試 + NSH dev 建置;新濾鏡加入效能量測。
+- 畫面:過程中只用無視窗測試與不搶焦點的方式;需要滑鼠的檢查集中在第 13 項。
+- 只關閉自己啟動的程式。

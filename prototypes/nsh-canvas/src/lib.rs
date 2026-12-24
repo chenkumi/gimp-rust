@@ -1077,20 +1077,39 @@ fn ask_revert() {
     }
 }
 
+/// Loads in the background; the tab is found again when the file is ready (tabs may have moved meanwhile).
 fn revert(index: usize) {
-    let note = match workspace().sessions().get(index).and_then(Session::revert_path) {
-        None => "There is no file to revert to".to_owned(),
-        Some(path) => match Session::open(path.clone()) {
-            Ok(s) => {
-                prepare_session(&s);
-                workspace().replace(index, s);
-                refresh_model();
-                format!("Reverted to {}", path.display())
-            }
-            Err(e) => format!("Revert failed: {e}"),
-        },
+    let Some(old) = workspace().sessions().get(index).cloned() else { return };
+    let Some(path) = old.revert_path() else {
+        global::<FileStatus>().set(FileStatus("There is no file to revert to".into()));
+        return;
     };
-    global::<FileStatus>().set(FileStatus(note));
+    global::<FileStatus>().set(FileStatus(format!("Reverting to {}", path.display())));
+    spawn_detached(async move {
+        let note = match load_session(path.clone()).await {
+            Ok(s) => match workspace().sessions().iter().position(|d| d.is_same(&old)) {
+                Some(index) => {
+                    workspace().replace(index, s);
+                    refresh_model();
+                    format!("Reverted to {}", path.display())
+                }
+                None => "Revert cancelled: the image was closed".to_owned(),
+            },
+            Err(e) => format!("Revert failed: {e}"),
+        };
+        global::<FileStatus>().set(FileStatus(note));
+    });
+}
+
+/// Opens a file as a ready-to-show document without blocking the UI thread.
+async fn load_session(path: std::path::PathBuf) -> Result<Session, String> {
+    let loaded = blocking(move || {
+        let s = Session::open(path).map_err(|e| e.to_string())?;
+        prepare_session(&s);
+        Ok(s)
+    })
+    .await;
+    loaded.unwrap_or_else(|_| Err("the loader stopped unexpectedly".to_owned()))
 }
 
 /// File > Overwrite: exports over the imported file.
@@ -4862,30 +4881,26 @@ fn open_files() {
             .filter(FileFilter::new("Images", ["xcf", "png", "jpg", "jpeg", "webp"]))
             .open_files()
             .await;
-        let note = match picked {
-            Ok(paths) if !paths.is_empty() => {
-                let mut note = String::new();
-                for path in paths {
-                    note = open_path(path);
-                }
-                note
-            }
-            Ok(_) => return,
-            Err(e) => format!("Open failed: {e}"),
-        };
-        global::<FileStatus>().set(FileStatus(note));
+        match picked {
+            Ok(paths) => open_paths(paths).await,
+            Err(e) => global::<FileStatus>().set(FileStatus(format!("Open failed: {e}"))),
+        }
     });
 }
 
-/// Opens one file in a new tab; returns the note for the status bar.
-fn open_path(path: std::path::PathBuf) -> String {
-    match Session::open(path.clone()) {
-        Ok(s) => {
-            prepare_session(&s);
-            workspace().add(s);
-            format!("Opened {}", path.display())
-        }
-        Err(e) => format!("Open failed: {}: {e}", path.display()),
+/// Opens each file in a new tab, one after another; the status bar names the one being read.
+async fn open_paths(paths: Vec<std::path::PathBuf>) {
+    for path in paths {
+        global::<FileStatus>().set(FileStatus(format!("Opening {}", path.display())));
+        let note = match load_session(path.clone()).await {
+            Ok(s) => {
+                workspace().add(s);
+                refresh_model();
+                format!("Opened {}", path.display())
+            }
+            Err(e) => format!("Open failed: {}: {e}", path.display()),
+        };
+        global::<FileStatus>().set(FileStatus(note));
     }
 }
 
@@ -4908,9 +4923,7 @@ fn recent_dialog() -> impl IntoElement {
                     move || {
                         let Some(path) = files().get(i).cloned() else { return };
                         close();
-                        let note = open_path(path);
-                        refresh_model();
-                        global::<FileStatus>().set(FileStatus(note));
+                        spawn_detached(open_paths(vec![path]));
                     },
                 )
             },
