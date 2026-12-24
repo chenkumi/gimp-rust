@@ -945,17 +945,33 @@ fn box_blur3(plane: &mut [[f32; 4]], w: usize, h: usize, b: usize) {
             }
         }
     };
+    // 直向一次搬 16 行:逐行跨列讀取會讓快取幾乎全部落空。
+    const COLUMNS: usize = 16;
     for _ in 0..3 {
-        for y in 0..h {
-            let mut line: Vec<[f32; 4]> = plane[y * w..(y + 1) * w].to_vec();
+        plane.par_chunks_mut(w).for_each(|row| {
+            let mut line = row.to_vec();
             run(&mut line);
-            plane[y * w..(y + 1) * w].copy_from_slice(&line);
-        }
-        for x in 0..w {
-            let mut line: Vec<[f32; 4]> = (0..h).map(|y| plane[y * w + x]).collect();
-            run(&mut line);
+            row.copy_from_slice(&line);
+        });
+        let done: Vec<Vec<Vec<[f32; 4]>>> = (0..w.div_ceil(COLUMNS))
+            .into_par_iter()
+            .map(|block| {
+                let from = block * COLUMNS;
+                let mut lines: Vec<Vec<[f32; 4]>> = (from..(from + COLUMNS).min(w)).map(|_| Vec::with_capacity(h)).collect();
+                for y in 0..h {
+                    for (i, line) in lines.iter_mut().enumerate() {
+                        line.push(plane[y * w + from + i]);
+                    }
+                }
+                lines.iter_mut().for_each(&run);
+                lines
+            })
+            .collect();
+        for (block, lines) in done.iter().enumerate() {
             for y in 0..h {
-                plane[y * w + x] = line[y];
+                for (i, line) in lines.iter().enumerate() {
+                    plane[y * w + block * COLUMNS + i] = line[y];
+                }
             }
         }
     }

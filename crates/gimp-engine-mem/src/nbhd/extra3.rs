@@ -423,15 +423,31 @@ fn diffraction(args: &Args) -> TileFn {
             (c, 0.75 * s, 0.5 * (4.0 * c * c + s * s))
         })
         .collect();
+    // 相位 `f·4·(c·px + l1·py − l2)` 拆成只跟 x 與只跟 y 的兩項,各行各列只算一次 sin / cos,像素用和角公式。
+    type Table = Vec<[(f64, f64); ITERATIONS + 1]>;
+    let tables: OnceLock<[(Table, Table); 3]> = OnceLock::new();
     render(move |x, y, w, h| {
-        let px = 10.0 / (w as f64 - 1.0).max(1.0) * x as f64 - 5.0;
-        let py = -10.0 / (h as f64 - 1.0).max(1.0) * y as f64 + 5.0;
-        let value = channels.map(|(frequency, contours, edges)| {
+        let tables = tables.get_or_init(|| {
+            std::array::from_fn(|c| {
+                let frequency = channels[c].0;
+                let across = (0..w).map(|x| {
+                    let px = 10.0 / (w as f64 - 1.0).max(1.0) * x as f64 - 5.0;
+                    std::array::from_fn(|i| (frequency * 4.0 * (lut[i].0 * px)).sin_cos())
+                });
+                let down = (0..h).map(|y| {
+                    let py = -10.0 / (h as f64 - 1.0).max(1.0) * y as f64 + 5.0;
+                    std::array::from_fn(|i| (frequency * 4.0 * (lut[i].1 * py - lut[i].2)).sin_cos())
+                });
+                (across.collect(), down.collect())
+            })
+        });
+        let value: [f32; 3] = std::array::from_fn(|channel| {
+            let (_, contours, edges) = channels[channel];
+            let (across, down) = &tables[channel];
             let (mut cxy, mut sxy) = (0.0, 0.0);
-            for &(c, l1, l2) in &lut {
-                let (s, c) = (frequency * 4.0 * (c * px + l1 * py - l2)).sin_cos();
-                cxy += c;
-                sxy += s;
+            for (&(sa, ca), &(sb, cb)) in across[x as usize].iter().zip(&down[y as usize]) {
+                cxy += ca * cb - sa * sb;
+                sxy += sa * cb + ca * sb;
             }
             let (cxy, sxy) = (cxy * 0.04, sxy * 0.04);
             let intensity = scattering * ((cos + sin) * cxy * cxy + (cos - sin) * sxy * sxy);

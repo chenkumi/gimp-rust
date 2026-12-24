@@ -25,7 +25,8 @@ pub(super) fn image(compute: impl Fn(&Win) -> Vec<[f32; 4]> + Send + Sync + 'sta
     let done: OnceLock<Vec<[f32; 4]>> = OnceLock::new();
     pixelwise(move |win, x, y| {
         let l = win.layer;
-        done.get_or_init(|| compute(win))[(y - l.y) as usize * l.w as usize + (x - l.x) as usize]
+        // 另開執行緒:池裡的其他工作都在等這個 `OnceLock`,留在池裡的話 `compute` 裡的平行化沒有執行緒可用。
+        done.get_or_init(|| std::thread::scope(|scope| scope.spawn(|| compute(win)).join().expect("the filter panicked")))[(y - l.y) as usize * l.w as usize + (x - l.x) as usize]
     })
 }
 
@@ -227,11 +228,17 @@ fn waterpixels_image(win: &Win, size: i32, smoothness: f64, regularization: i32,
     let (w, h) = (win.layer.w as usize, win.layer.h as usize);
     // 窗口是非線性值;模糊在線性預乘上做。
     let smoothed: Vec<[f32; 4]> = if smoothness > 0.0 {
-        let linear: Vec<[f32; 4]> = win.px.iter().map(|p| premultiply([eotf(p[0]), eotf(p[1]), eotf(p[2]), p[3]])).collect();
+        let linear: Vec<[f32; 4]> = win.px.par_iter().map(|p| premultiply([eotf(p[0]), eotf(p[1]), eotf(p[2]), p[3]])).collect();
         let k = gauss_kernel(smoothness);
         let get = |x: i32, y: i32| linear[y.clamp(0, h as i32 - 1) as usize * w + x.clamp(0, w as i32 - 1) as usize];
-        blur_plane(&get, gimp_engine::Rect::new(0, 0, w as u32, h as u32), &k, &k)
-            .into_iter()
+        const BAND: usize = 256;
+        let bands: Vec<Vec<[f32; 4]>> = (0..h.div_ceil(BAND))
+            .into_par_iter()
+            .map(|b| blur_plane(&get, gimp_engine::Rect::new(0, (b * BAND) as i32, w as u32, BAND.min(h - b * BAND) as u32), &k, &k))
+            .collect();
+        bands
+            .into_par_iter()
+            .flatten_iter()
             .map(|p| {
                 let q = unpremultiply(p);
                 [oetf(q[0]), oetf(q[1]), oetf(q[2]), q[3]]

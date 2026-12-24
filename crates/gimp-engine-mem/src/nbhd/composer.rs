@@ -8,7 +8,6 @@ use std::sync::{Arc, OnceLock};
 
 use gimp_engine::extension::{Args, ParamSpec, ParamType, Procedure, ProcedureContext, ProcedureInfo};
 use gimp_engine::{Rect, Result, Value};
-use rayon::prelude::*;
 
 use super::more::{blur_plane, gauss_kernel, sample};
 use super::{arg, bool_param, box_blur3, float_param, info, int_param, pixelwise, premultiply, unpremultiply, Abyss, TileFn, Win};
@@ -217,10 +216,17 @@ pub(super) fn variable_blur(args: &Args, [mask, _]: [Plane; 2]) -> TileFn {
         let images = done.get_or_init(|| {
             // 整層窗口:`win.px` 就是整個圖層。
             let source: Vec<[f32; 4]> = win.px.iter().map(|&p| premultiply(p)).collect();
-            (0..levels)
-                .into_par_iter()
-                .map(|i| if i == 0 { source.clone() } else { blurred(&source, w, h, radius * (i as f64 / (levels - 1) as f64).powf(GAMMA)) })
-                .collect()
+            // 不能用 rayon:其他分塊的工作都在執行緒池裡等這個 `OnceLock`,池裡沒有空位,層級會一個接一個算。
+            std::thread::scope(|scope| {
+                let jobs: Vec<_> = (1..levels)
+                    .map(|i| {
+                        let source = &source;
+                        scope.spawn(move || blurred(source, w, h, radius * (i as f64 / (levels - 1) as f64).powf(GAMMA)))
+                    })
+                    .collect();
+                let rest: Vec<_> = jobs.into_iter().map(|j| j.join().expect("a blur level panicked")).collect();
+                std::iter::once(source.clone()).chain(rest).collect()
+            })
         });
         let scale = (levels - 1) as f64;
         let mut v = Vec::with_capacity((out.w * out.h) as usize);
