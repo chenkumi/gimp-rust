@@ -231,7 +231,13 @@ impl Tool for PaintTool {
                     _ => "round".into(),
                 };
                 let aspect_ratio = env.options.float("aspect-ratio").unwrap_or(0.0) as f32;
-                let angle = env.options.float("angle").unwrap_or(0.0) as f32;
+                let mut angle = env.options.float("angle").unwrap_or(0.0) as f32;
+                // 鎖定到視圖的筆刷跟著視圖轉與翻(`coords->angle` / `coords->reflect`,`gimpdisplayshell-transform.c`)。
+                let mut reflect = false;
+                if matches!(env.options.get("lock-to-view"), Some(gimp_engine::Value::Bool(true))) {
+                    angle -= env.view.angle + if env.view.flip_v { 180.0 } else { 0.0 };
+                    reflect = env.view.flip_h ^ env.view.flip_v;
+                }
                 let kind = match env.options.get("stabilizer") {
                     Some(gimp_engine::Value::String(n)) => stabilizer_kind(n).unwrap_or_default(),
                     _ => StabilizerKind::default(),
@@ -244,7 +250,7 @@ impl Tool for PaintTool {
                 let motion_only = matches!(env.options.get("motion-only"), Some(gimp_engine::Value::Bool(true)));
                 let interval = (self.airbrush && rate > 0.0 && !motion_only).then(|| (1000.0 / 60.0) / (rate / 100.0));
                 self.stroke = Some(Stroke { doc: env.doc, stabilizer, ctx, start_us: e.time_us, last: first, interval, since: None, moved: true });
-                let brush = BrushSettings { mode: super::options::paint_mode(env.options), dynamics: super::options::dynamics(env.options), mirror: Default::default(), aspect_ratio, angle, brush: name, size, hardness, spacing, opacity, incremental, hard: self.hard, color: env.fg, erase: self.erase };
+                let brush = BrushSettings { mode: super::options::paint_mode(env.options), dynamics: super::options::dynamics(env.options), mirror: Default::default(), reflect, aspect_ratio, angle, brush: name, size, hardness, spacing, opacity, incremental, hard: self.hard, color: env.fg, erase: self.erase };
                 let mut a = vec![
                     Action::BeginTransaction { label: self.label().into() },
                     Action::TxExecute(if self.ink {
@@ -353,6 +359,28 @@ mod tests {
     }
 
     #[test]
+    fn lock_to_view_turns_and_reflects_the_brush_with_the_view() {
+        let brush = |lock: bool, view: crate::tool::ViewTurn| {
+            let mut options = ToolOptions::defaults(&paint_options());
+            options.set("lock-to-view", Value::Bool(lock));
+            options.set("angle", Value::Float(30.0));
+            with_env(Some(LayerId(1)), "raw", |env| {
+                let env = ToolEnv { options: &options, view, ..*env };
+                let out = PaintTool::paintbrush().pointer(&ev(PointerPhase::Down, 1.0, 0), &env);
+                out.actions.iter().find_map(|a| match a {
+                    Action::TxExecute(Command::StrokeBegin { brush, .. }) => Some((brush.angle, brush.reflect)),
+                    _ => None,
+                })
+            })
+        };
+        let view = |angle, flip_h, flip_v| crate::tool::ViewTurn { angle, flip_h, flip_v };
+        assert_eq!(brush(false, view(90.0, true, false)), Some((30.0, false)));
+        assert_eq!(brush(true, view(90.0, false, false)), Some((-60.0, false)));
+        assert_eq!(brush(true, view(0.0, false, true)), Some((-150.0, true)));
+        assert_eq!(brush(true, view(0.0, true, true)), Some((-150.0, false)));
+    }
+
+    #[test]
     fn a_single_point_takes_the_current_values() {
         let out = engine_samples(pen(0.2, 0.0, 0.0), pen(0.9, 0.0, 8.0), &[(5.0, 5.0)]);
         assert_eq!(out.len(), 1);
@@ -377,6 +405,7 @@ mod tests {
         let mut options = ToolOptions::defaults(&paint_options());
         options.set("stabilizer", Value::String(stabilizer.into()));
         let env = ToolEnv {
+            view: Default::default(),
             quick_mask: false,
             doc: DocId(1),
             revision: 0,

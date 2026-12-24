@@ -111,6 +111,7 @@ pub struct ToolHost {
     font: String,
     /// Mirror symmetry for new paint strokes.
     mirror: gimp_engine::command::Mirror,
+    view: super::ViewTurn,
     /// Guides are hidden (View > Show Guides off): the Move tool cannot grab them.
     hide_guides: bool,
     snap: super::guides::SnapTo,
@@ -152,6 +153,7 @@ impl ToolHost {
             pattern: None,
             font: "Sans-serif".into(),
             mirror: Default::default(),
+            view: Default::default(),
             hide_guides: false,
             snap: Default::default(),
             guide_drag: None,
@@ -289,6 +291,7 @@ impl ToolHost {
         let options = &effective;
         let query: &dyn ToolQuery = &*self.query;
         let env = ToolEnv {
+            view: self.view,
             doc: data.doc,
             revision: data.revision,
             doc_size: data.doc_size,
@@ -423,7 +426,7 @@ impl ToolHost {
                     self.executor.begin_transaction(i, &label);
                 }
                 Action::TxExecute(mut c) => {
-                    if let Command::StrokeBegin { brush, .. } | Command::CloneBegin { brush, .. } | Command::InkBegin { brush, .. } | Command::RetouchBegin { brush, .. } = &mut c {
+                    if let Command::StrokeBegin { brush, .. } | Command::CloneBegin { brush, .. } | Command::InkBegin { brush, .. } | Command::MyPaintBegin { brush, .. } | Command::RetouchBegin { brush, .. } = &mut c {
                         brush.mirror = self.mirror;
                     }
                     let i = self.ensure_interaction();
@@ -687,6 +690,10 @@ impl ToolHost {
     }
 
     // ───────────── colours (GIMP context: foreground black, background white by default) ─────────────
+
+    pub fn set_view_turn(&mut self, view: super::ViewTurn) {
+        self.view = view;
+    }
 
     pub fn set_mirror(&mut self, m: gimp_engine::command::Mirror) {
         self.mirror = m;
@@ -1110,7 +1117,7 @@ mod tests {
                     let Some(layer) = env.active_layer else { return ToolOutput::action(Action::Message("No active layer".into())) };
                     let layer = if self.use_bad_layer { LayerId(9_999) } else { layer };
                     self.down = true;
-                    let brush = BrushSettings { mode: Default::default(), dynamics: Default::default(), mirror: Default::default(), aspect_ratio: 0.0, angle: 0.0, brush: "round".into(), size: 4.0, hardness: 0.8, spacing: 0.1, opacity: 1.0, incremental: false, hard: false, color: env.fg, erase: false };
+                    let brush = BrushSettings { mode: Default::default(), dynamics: Default::default(), mirror: Default::default(), reflect: false, aspect_ratio: 0.0, angle: 0.0, brush: "round".into(), size: 4.0, hardness: 0.8, spacing: 0.1, opacity: 1.0, incremental: false, hard: false, color: env.fg, erase: false };
                     ToolOutput {
                         actions: vec![
                             Action::BeginTransaction { label: "Paint Stroke".into() },

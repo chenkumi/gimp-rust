@@ -19,8 +19,8 @@ const SUBSAMPLE: f64 = 8.0;
 
 pub(crate) struct Ink {
     settings: InkSettings,
-    /// 上一個事件的筆尖(每個對稱複本一個,次取樣座標)。
-    last: Vec<Vec<(f64, f64)>>,
+    /// 上一個事件的筆尖(原位置的,次取樣座標;空 = 還沒有)。
+    last: Vec<(f64, f64)>,
     motion: Option<Motion>,
 }
 
@@ -143,24 +143,20 @@ impl Ink {
         // NSH 的傾斜是度(-90..90),GIMP 的 xtilt / ytilt 是 -1..1。
         let tilt = (sample.tilt.0 as f64 / 90.0, sample.tilt.1 as f64 / 90.0);
         let base = nib(&self.settings, (x, y), pressure as f64, tilt, velocity);
-        let mut nibs = vec![base.clone()];
-        let flip = |fx: bool, fy: bool| -> Vec<(f64, f64)> {
-            base.iter().map(|&(px, py)| (if fx { 2.0 * ax * SUBSAMPLE - px } else { px }, if fy { 2.0 * ay * SUBSAMPLE - py } else { py })).collect()
-        };
-        for (on, fx, fy) in [(mirror.horizontal, false, true), (mirror.vertical, true, false), (mirror.point, true, true)] {
-            if on {
-                nibs.push(flip(fx, fy));
-            }
-        }
+        // 對稱繪畫(`gimpink.c` 用 `gimp_symmetry_get_matrix` 變換筆尖):每個複本是一個剛體變換,
+        // 上一個事件與這一個事件的筆尖用同一個變換再取凸包。
         let mut dirty = None;
-        for (i, nib) in nibs.iter().enumerate() {
-            let points = match self.last.get(i) {
-                Some(last) => last.iter().chain(nib).copied().collect(),
-                None => nib.clone(),
-            };
-            dirty = union(dirty, paint(layer, tiles, &hull(points), brush, sel, light));
+        for (_, at, (angle, reflect)) in mirror.copies((x, y), (ax, ay), (layer.size.w as f64, layer.size.h as f64)) {
+            // 反射的複本轉 `+angle`,沒有反射的轉 `-angle`(同筆刷遮罩的 `brush 角度 - angle`)。
+            let (sin, cos) = (if reflect { angle } else { -angle }).to_radians().sin_cos();
+            let points = self.last.iter().chain(&base).map(|&(px, py)| {
+                let (vx, vy) = (px - x * SUBSAMPLE, py - y * SUBSAMPLE);
+                let vx = if reflect { -vx } else { vx };
+                (at.0 * SUBSAMPLE + cos * vx - sin * vy, at.1 * SUBSAMPLE + sin * vx + cos * vy)
+            });
+            dirty = union(dirty, paint(layer, tiles, &hull(points.collect()), brush, sel, light));
         }
-        self.last = nibs;
+        self.last = base;
         dirty
     }
 }

@@ -540,6 +540,8 @@ pub struct BrushSettings {
     pub angle: f32,
     /// 鏡射對稱繪畫(GIMP `GimpMirror`);預設全關。
     pub mirror: Mirror,
+    /// 筆刷左右反射(`core->reflect`:鎖定到翻轉的視圖時)。
+    pub reflect: bool,
     /// 繪圖模式(GIMP `paint-mode`);橡皮擦不理會。
     pub mode: PaintMode,
     /// 筆刷動態(GIMP 的 Dynamics 資源,這裡是內建的幾組)。

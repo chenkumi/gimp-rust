@@ -47,3 +47,20 @@ fn strokes_paint_and_smudge_the_layer() {
     settle(&s);
     assert!(pixel(100, 68)[0] < 250, "black was carried below the line: {:?}", pixel(100, 68));
 }
+
+#[test]
+fn ink_and_mypaint_strokes_are_mirrored() {
+    for tool in [app_core::tool::builtin::paint::INK, MYPAINT] {
+        let white = gimp_engine::Rgba { r: 1.0, g: 1.0, b: 1.0, a: 1.0 };
+        let s = Session::new_blank((200, 100), gimp_engine::Resolution::default(), gimp_engine::Unit::Pixel, Some(white), gimp_engine::PixelFormat::RGBA8, gimp_engine::ColorSpace::SRGB, None);
+        let doc = s.engine().documents()[0];
+        s.set_tool(&ToolId::new(tool));
+        s.set_mirror(gimp_engine::command::Mirror { horizontal: true, ..Default::default() });
+        stroke(&s, 20.0);
+        let data = s.engine().flatten(doc).unwrap().data;
+        let red = |y: usize| data[(y * 200 + 100) * 4];
+        assert!(red(20) < 100, "{tool} paints: {}", red(20));
+        assert!(red(80) < 100, "{tool} mirrors: {}", red(80));
+        assert_eq!(red(50), 255, "{tool}");
+    }
+}

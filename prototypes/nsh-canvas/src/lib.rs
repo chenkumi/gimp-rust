@@ -1558,6 +1558,10 @@ fn tool_touch(e: &nsh_core::TouchEvent) {
     }
     let vp = effective_vp();
     let pos = (p.page.x.0, p.page.y.0);
+    if e.phase == TouchPhase::Start {
+        // A brush locked to the view follows its rotation and flip.
+        session().set_view_turn(global::<Turn>().get_untracked().0);
+    }
     if global::<Hand>().get().0 {
         let drag = global::<Drag>();
         match e.phase {
@@ -2855,6 +2859,8 @@ fn settings_panel(labels: Rc<HashMap<String, String>>) -> impl IntoElement {
         .child(when(|| global::<Hand>().get().0, || text(|| "Pan").text_color(rgb(TEXT()))))
         .child(tool_switcher(labels))
         .child(when(|| !global::<Hand>().get().0 && model().has_brush, brush_fields))
+        // Ink and MyPaint have no brush fields, but they paint with symmetry too.
+        .child(when(|| !global::<Hand>().get().0 && model().tool_id.as_ref().is_some_and(|t| matches!(t.0.as_str(), paint::INK | mypaint_tool::MYPAINT)), mirror_options))
         .child(when(|| !global::<Hand>().get().0 && active_text().is_some() && !session().text_pending() && model().tool_id.as_ref().is_some_and(|t| t.0 == text_tool::TEXT), text_input))
         .child(when(|| !global::<Hand>().get().0 && active_text().is_some() && !session().text_pending() && model().tool_id.as_ref().is_some_and(|t| t.0 == text_tool::TEXT), text_style_row))
         .child(view().flex_col().gap(px(GAP)).child(each(

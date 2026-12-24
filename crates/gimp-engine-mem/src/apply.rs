@@ -2946,6 +2946,8 @@ fn stroke_segment(work: &mut Work, samples: &[StrokeSample], doc: DocId, again: 
                 let f = crate::dynamics::factors(dynamics, &p);
                 let (size, turn) = (size_of(f), f.angle * 360.0);
                 for &(slot, (cx, cy), sym) in &copies {
+                    // 視圖反射的筆刷:對稱的角度要反向(`gimp_brush_core_get_angle`)。
+                    let sym = if stroke.brush.reflect { (-sym.0, !sym.1) } else { sym };
                     let mut cache = match stroke.stamps[slot].take() {
                         Some((k, b)) if k == (size, turn) => (k, b),
                         _ => {

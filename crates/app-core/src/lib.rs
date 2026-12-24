@@ -1148,7 +1148,7 @@ pub struct Session(Arc<Shared>);
 const INK: Rgba = Rgba { r: 0.85, g: 0.25, b: 0.1, a: 1.0 };
 
 fn brush(size: f32, erase: bool) -> BrushSettings {
-    BrushSettings { mode: Default::default(), dynamics: Default::default(), mirror: Default::default(), aspect_ratio: 0.0, angle: 0.0, brush: "round".into(), size, hardness: 0.8, spacing: 0.1, opacity: 1.0, incremental: false, hard: false, color: INK, erase }
+    BrushSettings { mode: Default::default(), dynamics: Default::default(), mirror: Default::default(), reflect: false, aspect_ratio: 0.0, angle: 0.0, brush: "round".into(), size, hardness: 0.8, spacing: 0.1, opacity: 1.0, incremental: false, hard: false, color: INK, erase }
 }
 
 fn samples(points: &[(f32, f32)]) -> Vec<StrokeSample> {
@@ -2079,6 +2079,11 @@ impl Session {
     /// The guides a drag holds right now (they are drawn from the tool overlay while it lasts).
     pub fn dragged_guides(&self) -> Vec<gimp_engine::GuideId> {
         self.host().dragged_guides()
+    }
+
+    /// The canvas rotation / flip of the front end, for brushes locked to the view.
+    pub fn set_view_turn(&self, view: tool::ViewTurn) {
+        self.host().set_view_turn(view);
     }
 
     pub fn set_mirror(&self, mut m: gimp_engine::command::Mirror) {
@@ -3397,7 +3402,7 @@ impl Session {
                 let brush = BrushSettings {
                     mode: Default::default(),
                     dynamics: Default::default(),
-                    mirror: Default::default(),
+                    mirror: Default::default(), reflect: false,
                     aspect_ratio: float("aspect-ratio", 0.0),
                     angle: float("angle", 0.0),
                     brush: name,

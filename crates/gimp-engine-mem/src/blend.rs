@@ -458,7 +458,7 @@ mod tests {
     fn modes_that_change_alpha_follow_gimp() {
         let b = [0.2, 0.4, 0.8, 0.8];
         let l = [0.6, 0.4, 0.2];
-        let over = |m, sa| over_alpha(m, b, l, sa, 0);
+        let over = |m, sa| over_alpha(m, b, l, sa, 0, 1.0, false);
         let near = |got: [f32; 4], want: [f32; 4]| assert!(got.iter().zip(want).all(|(g, w)| (g - w).abs() < 1e-5), "{got:?} {want:?}");
         near(over(M::Erase, 0.5), [0.2, 0.4, 0.8, 0.4]);
         near(over(M::Split, 0.5), [0.2, 0.4, 0.8, 0.3]);
@@ -466,9 +466,9 @@ mod tests {
         // Merge:下方只保留 1 − 0.5 的 alpha。
         near(over(M::Merge, 0.5), [0.4, 0.4, 0.5, 1.0]);
         // 抽掉自己的顏色:完全透明。
-        near(over_alpha(M::ColorErase, b, [0.2, 0.4, 0.8], 1.0, 0), [0.2, 0.4, 0.8, 0.0]);
+        near(over_alpha(M::ColorErase, b, [0.2, 0.4, 0.8], 1.0, 0, 1.0, false), [0.2, 0.4, 0.8, 0.0]);
         near(over(M::Dissolve, 0.5), [0.6, 0.4, 0.2, 1.0]);
-        near(over_alpha(M::Dissolve, b, l, 0.5, 128), b);
+        near(over_alpha(M::Dissolve, b, l, 0.5, 128, 1.0, false), b);
     }
 
     #[test]

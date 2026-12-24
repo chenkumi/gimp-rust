@@ -131,7 +131,7 @@ fn a_visible_channel_tints_the_display_but_not_the_flattened_image() {
 fn paint(e: &MemEngine, d: DocId, at: (f32, f32), color: Rgba, erase: bool) {
     use gimp_engine::command::{BrushSettings, StrokeSample};
     let layer = e.document(d).unwrap().layers[0].id;
-    let brush = BrushSettings { mode: Default::default(), dynamics: Default::default(), mirror: Default::default(), aspect_ratio: 0.0, angle: 0.0, brush: "round".into(), size: 4.0, hardness: 1.0, spacing: 0.1, opacity: 1.0, incremental: false, hard: false, color, erase };
+    let brush = BrushSettings { mode: Default::default(), dynamics: Default::default(), mirror: Default::default(), reflect: false, aspect_ratio: 0.0, angle: 0.0, brush: "round".into(), size: 4.0, hardness: 1.0, spacing: 0.1, opacity: 1.0, incremental: false, hard: false, color, erase };
     let mut tx = e.transaction(d, "Dot").unwrap();
     tx.execute(Command::StrokeBegin { doc: d, layer, brush }).unwrap();
     tx.execute(Command::StrokeSegment { doc: d, samples: vec![StrokeSample { pos: at, pressure: 1.0, tilt: (0.0, 0.0), time_ms: 0 }] }).unwrap();

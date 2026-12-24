@@ -282,7 +282,7 @@ fn stroking_with_the_paint_tool_paints_dabs_along_a_path_and_a_selection_in_one_
     let e = MemEngine::new();
     let d = doc(&e);
     let layer = e.document(d).unwrap().layers[0].id;
-    let brush = BrushSettings { mode: Default::default(), dynamics: Default::default(), mirror: Default::default(), aspect_ratio: 0.0, angle: 0.0, brush: "round".into(), size: 3.0, hardness: 1.0, spacing: 0.1, opacity: 1.0, incremental: false, hard: false, color: RED, erase: false };
+    let brush = BrushSettings { mode: Default::default(), dynamics: Default::default(), mirror: Default::default(), reflect: false, aspect_ratio: 0.0, angle: 0.0, brush: "round".into(), size: 3.0, hardness: 1.0, spacing: 0.1, opacity: 1.0, incremental: false, hard: false, color: RED, erase: false };
     assert!(e.execute(Command::StrokeWithBrush { doc: d, layer, source: StrokeSource::Selection, brush: brush.clone() }).is_err(), "no selection");
     edit(&e, d, vec![PathStroke { nodes: vec![PathNode::corner((2.0, 5.0)), PathNode::corner((18.0, 5.0))], closed: false }]);
     let path = e.document(d).unwrap().paths[0].id;

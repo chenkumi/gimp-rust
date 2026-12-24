@@ -29,7 +29,7 @@ fn dark(flow: f32, opacity: f32, stamps: usize) -> u8 {
     let brush = BrushSettings {
         mode: Default::default(),
         dynamics: Default::default(),
-        mirror: Default::default(),
+        mirror: Default::default(), reflect: false,
         aspect_ratio: 0.0,
         angle: 0.0,
         brush: "round".into(),
@@ -72,7 +72,7 @@ fn anti_erase_brings_back_what_the_eraser_took() {
     let brush = |erase, opacity| BrushSettings {
         mode: Default::default(),
         dynamics: Default::default(),
-        mirror: Default::default(),
+        mirror: Default::default(), reflect: false,
         aspect_ratio: 0.0,
         angle: 0.0,
         brush: "round".into(),

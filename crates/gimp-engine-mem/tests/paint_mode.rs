@@ -25,7 +25,7 @@ fn painted(background: Option<f32>, mode: PaintMode, ink: f32) -> [u8; 4] {
     let brush = BrushSettings {
         mode,
         dynamics: Default::default(),
-        mirror: Default::default(),
+        mirror: Default::default(), reflect: false,
         aspect_ratio: 0.0,
         angle: 0.0,
         brush: "round".into(),
@@ -106,7 +106,7 @@ fn opacity_dynamics_cap_the_whole_stroke() {
     let brush = BrushSettings {
         mode: PaintMode::Normal,
         dynamics: Dynamics::PressureOpacity,
-        mirror: Default::default(),
+        mirror: Default::default(), reflect: false,
         aspect_ratio: 0.0,
         angle: 0.0,
         brush: "round".into(),
