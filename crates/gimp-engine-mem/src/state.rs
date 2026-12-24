@@ -167,6 +167,7 @@ pub struct State {
     pub grid: gimp_engine::Grid,
     pub resolution: gimp_engine::Resolution,
     pub unit: gimp_engine::Unit,
+    pub comment: String,
 }
 
 /// 取得分塊的可寫切片;分塊被別的歷史狀態共享時才會複製。
@@ -344,6 +345,7 @@ impl State {
             grid: self.grid,
             resolution: self.resolution,
             unit: self.unit,
+            comment: self.comment.clone(),
         }
     }
 

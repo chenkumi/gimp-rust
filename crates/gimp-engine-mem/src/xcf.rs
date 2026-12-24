@@ -183,6 +183,7 @@ const MODES: [(BlendMode, u32, u32); 58] = [
 const COLOR_SPACE_PERCEPTUAL: i32 = 4;
 
 const GRID_PARASITE: &str = "gimp-image-grid";
+const COMMENT_PARASITE: &str = "gimp-comment";
 /// 文字圖層的文字參數:GIMP 的 `gimp-text-layer`(GimpConfig 序列化,見 `gimptext.rs`),GIMP 開啟後仍是可編輯的文字圖層。
 const GIMP_TEXT_PARASITE: &str = "gimp-text-layer";
 /// `PROP_TEXT_LAYER_FLAGS`(`xcf-private.h`):GIMP 為文字圖層另存的旗標(1 = 不自動改名、2 = 已點陣化)。
@@ -1167,6 +1168,14 @@ impl FileFormat for XcfFormat {
         para.u32(text.len() as u32 + 1);
         para.b.extend_from_slice(text.as_bytes());
         para.b.push(0);
+        // 影像註解:含結尾的 NUL,旗標 PERSISTENT。
+        if !info.comment.is_empty() {
+            para.string(COMMENT_PARASITE);
+            para.u32(1);
+            para.u32(info.comment.len() as u32 + 1);
+            para.b.extend_from_slice(info.comment.as_bytes());
+            para.b.push(0);
+        }
         // 描述檔 parasite(`GIMP_ICC_PROFILE_PARASITE_NAME`,旗標 PERSISTENT | UNDOABLE = 3),原樣寫回。
         if let Some(icc) = &info.icc_profile {
             para.string(ICC_PARASITE);
@@ -1446,6 +1455,7 @@ struct Header {
 }
 
 struct ImageProps {
+    comment: String,
     colormap: Vec<[u8; 3]>,
     compression: u8,
     guides: Vec<(Orientation, i32)>,
@@ -1603,12 +1613,13 @@ fn load(bytes: &[u8]) -> Result<LoadedImage> {
         unit: props.unit,
         guides: props.guides,
         grid: props.grid,
+        comment: props.comment,
     })
 }
 
 /// `xcf_load_image_props`:認得的屬性取值,其餘依大小略過。
 fn read_image_props(r: &mut In, head: &Header) -> Result<ImageProps> {
-    let mut p = ImageProps { colormap: vec![], compression: COMPRESS_NONE, guides: vec![], sample_points: vec![], resolution: None, unit: None, grid: None, icc_profile: None, simulation: Default::default() };
+    let mut p = ImageProps { comment: String::new(), colormap: vec![], compression: COMPRESS_NONE, guides: vec![], sample_points: vec![], resolution: None, unit: None, grid: None, icc_profile: None, simulation: Default::default() };
     loop {
         let (kind, size) = (r.u32()?, r.u32()? as usize);
         let end = r.p + size;
@@ -1697,6 +1708,8 @@ fn read_image_props(r: &mut In, head: &Header) -> Result<ImageProps> {
                     let data = r.take(n)?;
                     if name == GRID_PARASITE {
                         p.grid = Some(parse_grid(&String::from_utf8_lossy(data)));
+                    } else if name == COMMENT_PARASITE {
+                        p.comment = String::from_utf8_lossy(data.split(|&b| b == 0).next().unwrap_or(&[])).into_owned();
                     } else if name == ICC_PARASITE {
                         p.icc_profile = Some(data.to_vec());
                     } else if name == SIMULATION_ICC_PARASITE {

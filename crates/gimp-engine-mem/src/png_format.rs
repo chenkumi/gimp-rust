@@ -108,6 +108,7 @@ impl FileFormat for PngFormat {
             resolution: None,
             unit: None,
             guides: vec![],
+            comment: String::new(),
             grid: None,
         })
     }

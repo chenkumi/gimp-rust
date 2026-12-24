@@ -399,6 +399,8 @@ pub struct Model {
     pub image_size: (u32, u32),
     pub resolution: gimp_engine::Resolution,
     pub unit: gimp_engine::Unit,
+    /// Image > Image Properties > Comment (`gimp-comment`).
+    pub comment: String,
     /// The XCF file the document was opened from or saved to (Save writes here); `None` = never saved.
     pub file: Option<String>,
     pub background: [u8; 3],
@@ -607,6 +609,7 @@ pub enum Intent {
     SetGrid(gimp_engine::Grid),
     /// Settings > Layout: resolution and unit, one undo step ("Change Image Resolution").
     SetResolution(gimp_engine::Resolution, gimp_engine::Unit),
+    SetImageComment(String),
     ShowGrid(bool),
     ShowAll(bool),
     SnapToGrid(bool),
@@ -873,6 +876,7 @@ impl Intent {
             Intent::SnapToGuides(_) => "snap-to-guides",
             Intent::SetGrid(_) => "set-grid",
             Intent::SetResolution(..) => "set-resolution",
+            Intent::SetImageComment(_) => "set-image-comment",
             Intent::ShowGrid(_) => "show-grid",
             Intent::ShowAll(_) => "show-all",
             Intent::SnapToGrid(_) => "snap-to-grid",
@@ -1361,6 +1365,13 @@ impl Session {
         engine.clear_history(doc)
     }
 
+    /// File > New's comment: part of the new image, so it is not an undo step.
+    pub fn set_new_comment(&self, comment: String) -> gimp_engine::Result<()> {
+        let (engine, doc) = (&self.0.engine, self.0.doc);
+        engine.execute(Command::SetImageComment { doc, comment })?;
+        engine.clear_history(doc)
+    }
+
     /// File > Save / Save As: writes the native (XCF) file in a background task ("Saving" in the property bar) and, once
     /// it succeeded, remembers it as the document's file. Failures arrive as the model's message.
     pub fn save(&self, path: std::path::PathBuf) {
@@ -1593,6 +1604,7 @@ impl Session {
             image_size: (info.size.w, info.size.h),
             resolution: info.resolution,
             unit: info.unit,
+            comment: info.comment.clone(),
             file: s.file.lock().unwrap().as_ref().map(|p| p.display().to_string()),
             background: m.background,
             foreground_alpha: m.foreground_alpha,
@@ -3797,6 +3809,7 @@ impl Session {
             Intent::ShowAll(on) => self.edit_model(|m| m.show_all = on),
             Intent::SetGrid(grid) => sync(Command::SetGrid { doc, grid }),
             Intent::SetResolution(resolution, unit) => sync(Command::SetResolution { doc, resolution, unit }),
+            Intent::SetImageComment(comment) => sync(Command::SetImageComment { doc, comment }),
             Intent::ShowGuides(show) => {
                 self.host().set_hide_guides(!show);
                 self.edit_model(|m| m.hide_guides = !show);

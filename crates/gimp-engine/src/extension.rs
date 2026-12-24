@@ -299,6 +299,7 @@ pub struct LoadedImage {
     pub unit: Option<crate::Unit>,
     pub guides: Vec<(crate::Orientation, i32)>,
     pub grid: Option<crate::Grid>,
+    pub comment: String,
     /// 檔案帶來的軟校樣設定;沒有就是預設。
     pub simulation: crate::Simulation,
 }

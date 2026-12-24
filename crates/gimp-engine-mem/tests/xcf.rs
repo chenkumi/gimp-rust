@@ -331,3 +331,17 @@ fn channel_and_path_colour_tags_survive_a_file() {
     let got = e2.document(doc2).unwrap();
     assert_eq!((got.channels[0].color_tag, got.paths[0].color_tag), (6, 8), "tags above 8 are clamped");
 }
+
+#[test]
+fn the_image_comment_is_saved_and_undoable() {
+    let e = MemEngine::new();
+    let doc = doc_with_layers(&e, 16, 16);
+    e.execute(Command::SetImageComment { doc, comment: "手寫 note".into() }).unwrap();
+    let path = tmp("comment.xcf");
+    e.execute(Command::SaveDocument { doc, path: path.clone() }).unwrap();
+    let e2 = MemEngine::new();
+    let doc2 = e2.execute(Command::OpenDocument { path }).unwrap().created_docs[0];
+    assert_eq!(e2.document(doc2).unwrap().comment, "手寫 note");
+    e.undo(doc).unwrap();
+    assert_eq!(e.document(doc).unwrap().comment, "");
+}

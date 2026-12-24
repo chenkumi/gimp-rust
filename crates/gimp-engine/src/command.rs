@@ -987,6 +987,8 @@ pub enum Command {
     /// 解析度在 `[MIN_RESOLUTION, MAX_RESOLUTION]`;標籤「Change Image Resolution」(GIMP 只換單位時是「Change Image Unit」,
     /// 這裡兩者共用一個標籤);解析度差不到 1e-5 且單位相同就什麼都不做。
     SetResolution { doc: DocId, resolution: crate::Resolution, unit: crate::Unit },
+    /// 影像註解(XCF 的 `gimp-comment` parasite;空字串 = 沒有)。
+    SetImageComment { doc: DocId, comment: String },
     /// 顯示的色彩管理(螢幕描述檔與軟校樣):**不進 Undo、不算文件修改**,立即生效,整張圖的顯示分塊重算。
     /// 只影響畫面(`render_tiles`),不影響像素、`flatten`、匯出。預設值 = 沒有轉換(文件描述檔當作螢幕的色彩)。
     SetDisplayColor { doc: DocId, display: DisplayColor },

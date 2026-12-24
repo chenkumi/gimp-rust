@@ -490,6 +490,7 @@ struct NewDraft {
     /// The unit the resolution fields count pixels per (`Inch` = ppi); only the fields' face, the document keeps ppi.
     res_unit: gimp_engine::Unit,
     fill: app_core::new_image::Fill,
+    comment: String,
     /// Colour space: grayscale instead of RGB.
     gray: bool,
     /// Precision.
@@ -571,7 +572,7 @@ impl NewDraft {
 impl Default for NewDraft {
     fn default() -> Self {
         // GIMP's default template: 1920 × 1080 pixels at 300 ppi, filled with the background colour.
-        Self { template: None, w: 1920.0, h: 1080.0, xres: 300.0, yres: 300.0, linked: true, unit: gimp_engine::Unit::Pixel, res_unit: gimp_engine::Unit::Inch, fill: Default::default(), gray: false, depth: Depth::U8, linear: false, profile: None, simulation: None, sim_intent: Default::default(), sim_bpc: false, advanced: false, confirm: false }
+        Self { comment: String::new(), template: None, w: 1920.0, h: 1080.0, xres: 300.0, yres: 300.0, linked: true, unit: gimp_engine::Unit::Pixel, res_unit: gimp_engine::Unit::Inch, fill: Default::default(), gray: false, depth: Depth::U8, linear: false, profile: None, simulation: None, sim_intent: Default::default(), sim_bpc: false, advanced: false, confirm: false }
     }
 }
 
@@ -6129,6 +6130,11 @@ fn create_new() {
                     eprintln!("pattern fill failed: {e}");
                 }
             }
+            if !d.comment.is_empty() {
+                if let Err(e) = s.set_new_comment(d.comment) {
+                    eprintln!("comment failed: {e}");
+                }
+            }
             prepare_session(&s);
             s
         })
@@ -7038,6 +7044,10 @@ fn print_size_dialog() -> impl IntoElement {
 #[derive(Clone, Default, PartialEq)]
 struct PropertiesOpen(bool);
 
+/// What the comment field of Image Properties holds until the dialog closes.
+#[derive(Clone, Default, PartialEq)]
+struct CommentDraft(Option<String>);
+
 /// GIMP's Image Properties, the values this program has.
 fn image_properties() -> Vec<(&'static str, String)> {
     let m = model();
@@ -7055,7 +7065,16 @@ fn image_properties() -> Vec<(&'static str, String)> {
 }
 
 fn properties_dialog() -> impl IntoElement {
-    let close = || global::<PropertiesOpen>().set(PropertiesOpen(false));
+    // 註解在關閉時套用一次,一次編輯只留一個復原步驟。
+    let close = || {
+        if let CommentDraft(Some(comment)) = global::<CommentDraft>().get_untracked() {
+            if comment != model().comment {
+                dispatch(Intent::SetImageComment(comment));
+            }
+            global::<CommentDraft>().set(CommentDraft(None));
+        }
+        global::<PropertiesOpen>().set(PropertiesOpen(false))
+    };
     let mut p = panel().min_w(px(DIALOG_W)).child(text(|| "Image Properties").text_color(rgb(TEXT())));
     for i in 0..image_properties().len() {
         p = p.child(
@@ -7067,6 +7086,7 @@ fn properties_dialog() -> impl IntoElement {
                 .child(text(move || image_properties()[i].1.clone()).text_color(rgb(TEXT()))),
         );
     }
+    let p = p.child(form_row("Comment", comment_input("Image comment", || global::<CommentDraft>().get().0.unwrap_or_else(|| model().comment), |t| global::<CommentDraft>().set(CommentDraft(Some(t.to_owned()))))));
     let p = p.child(view().flex_row().justify_end().child(chip(|| "Close".into(), || false, close)));
     overlay(|| global::<PropertiesOpen>().get().0, "Image Properties", close, p)
 }
@@ -7851,6 +7871,7 @@ fn new_dialog() -> impl IntoElement {
                             .child(form_row("Rendering intent", sim_intent_dropdown()))
                             .child(form_row("", check_box(|| "Black point compensation".into(), || draft().sim_bpc, || edit_new(|d| d.sim_bpc = !d.sim_bpc))))
                     }))
+                    .child(form_row("Comment", comment_input("Comment", || draft().comment, |t| edit_new(|d| d.comment = t.to_owned()))))
                     .child(form_row("X resolution", view().flex_row().items_center().gap(px(GAP)).child(res(true)).child(res_unit)))
                     .child(form_row(
                         "Y resolution",
@@ -7890,6 +7911,21 @@ fn res_unit_name(u: gimp_engine::Unit) -> String {
 }
 
 /// A form line: the label in a fixed column, then the field.
+/// The image comment, one line (GIMP's is a multi-line box).
+fn comment_input(label: &'static str, value: impl Fn() -> String + 'static, set: impl Fn(&str) + 'static) -> impl IntoElement {
+    nsh_core::element::input()
+        .label(label)
+        .value(value)
+        .on_change(set)
+        .flex_1()
+        .h(px(FIELD_H))
+        .px_2()
+        .bg(rgb(BTN()))
+        .border_1()
+        .border_color(rgb(BORDER()))
+        .text_color(rgb(TEXT()))
+}
+
 fn form_row(label: &'static str, field: impl IntoElement + 'static) -> impl IntoElement {
     view().flex_row().items_center().gap(px(GAP)).child(view().w(px(84.0)).child(text(move || label).text_color(rgb(MUTED())))).child(field)
 }

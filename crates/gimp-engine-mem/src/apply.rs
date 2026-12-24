@@ -364,6 +364,7 @@ pub fn label_of(cmd: &Command) -> String {
         Command::AddGuide { .. } => "Add Vertical Guide",
         Command::SetGrid { .. } => "Grid",
         Command::SetResolution { .. } => "Change Image Resolution",
+        Command::SetImageComment { .. } => "Set Image Comment",
         Command::AssignProfile { profile: Some(_), .. } => "Assign color profile",
         Command::AssignProfile { .. } => "Discard color profile",
         Command::ConvertProfile { .. } => "Color profile conversion",
@@ -568,6 +569,7 @@ fn supports_16_bit(cmd: &Command) -> bool {
         | Command::SetSamplePointMode { .. }
         | Command::SetGrid { .. }
         | Command::SetResolution { .. }
+        | Command::SetImageComment { .. }
         | Command::AssignProfile { .. }
         | Command::ConvertProfile { .. }
         | Command::CloneBegin { .. }
@@ -685,6 +687,7 @@ fn supports_float(cmd: &Command) -> bool {
             | Command::SetSamplePointMode { .. }
             | Command::SetGrid { .. }
             | Command::SetResolution { .. }
+            | Command::SetImageComment { .. }
             | Command::AssignProfile { .. }
             | Command::ConvertProfile { .. }
             | Command::SetMirrorGuide { .. }
@@ -1636,6 +1639,12 @@ fn apply_inner(work: &mut Work, cmd: Command, env: &Env<'_>) -> Result<CommandOu
             work.state.guides.push(Guide { id, orientation, position, style: GuideStyle::Normal });
             work.structure_changed = true;
             out.created_guides.push(id);
+        }
+        Command::SetImageComment { comment, .. } => {
+            if work.state.comment != comment {
+                work.state.comment = comment;
+                work.mark_structure();
+            }
         }
         Command::SetResolution { resolution, unit, .. } => {
             use gimp_engine::model::{MAX_RESOLUTION, MIN_RESOLUTION};

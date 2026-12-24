@@ -624,6 +624,8 @@ pub struct DocumentInfo {
     pub resolution: Resolution,
     /// 單位(`gimp_image_get_unit`):只影響輸入與顯示,尺寸一律以像素存。
     pub unit: Unit,
+    /// 影像註解(`gimp-comment`)。
+    pub comment: String,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

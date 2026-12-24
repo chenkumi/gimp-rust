@@ -120,6 +120,7 @@ pub(crate) fn single_layer(size: Size, data: Vec<u8>, has_alpha: bool, icc_profi
         resolution,
         unit: None,
         guides: vec![],
+        comment: String::new(),
         grid: None,
     }
 }

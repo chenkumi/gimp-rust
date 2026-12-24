@@ -1048,6 +1048,7 @@ mod tests {
             grid: Default::default(),
             resolution: Default::default(),
             unit: Default::default(),
+            comment: String::new(),
         }
     }
 
