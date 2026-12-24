@@ -1326,6 +1326,15 @@ impl Session {
         Self::from_document(engine, doc, events, size)
     }
 
+    /// New Image 的「Fill with: Pattern」:把剛建好的背景鋪上圖樣,歷史清掉(新影像沒有可復原的步驟)。
+    /// 同步執行,只在建立文件的背景執行緒呼叫。
+    pub fn fill_new_with_pattern(&self, name: &str) -> gimp_engine::Result<()> {
+        let (engine, doc) = (&self.0.engine, self.0.doc);
+        let (Some(pattern), Some(layer)) = (resources::pattern(name), engine.document(doc)?.layers.first().map(|l| l.id)) else { return Ok(()) };
+        engine.execute(Command::PatternFill { doc, layer, at: None, also: Vec::new(), pattern, opacity: 1.0, options: Default::default(), mode: Default::default() })?;
+        engine.clear_history(doc)
+    }
+
     /// File > Save / Save As: writes the native (XCF) file in a background task ("Saving" in the property bar) and, once
     /// it succeeded, remembers it as the document's file. Failures arrive as the model's message.
     pub fn save(&self, path: std::path::PathBuf) {

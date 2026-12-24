@@ -5831,6 +5831,7 @@ fn create_new() {
         (h.foreground(), h.background())
     };
     let color = d.fill.color(fg, bg);
+    let pattern = (d.fill == app_core::new_image::Fill::Pattern).then(|| model().pattern.clone());
     let res = gimp_engine::Resolution { x: d.xres, y: d.yres };
     global::<NewOpen>().set(NewOpen(false));
     global::<FileStatus>().set(FileStatus("Creating image".into()));
@@ -5842,6 +5843,12 @@ fn create_new() {
             }
             s.set_color(false, fg);
             s.set_color(true, bg);
+            if let Some(name) = pattern {
+                s.dispatch(Intent::SelectPattern(name.clone()));
+                if let Err(e) = s.fill_new_with_pattern(&name) {
+                    eprintln!("pattern fill failed: {e}");
+                }
+            }
             prepare_session(&s);
             s
         })

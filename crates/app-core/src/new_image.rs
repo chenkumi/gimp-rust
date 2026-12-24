@@ -86,10 +86,12 @@ pub enum Fill {
     MiddleGray,
     White,
     Transparent,
+    /// `GIMP_FILL_PATTERN`:以目前的圖樣鋪滿(文件建立後由 `Intent::FillWithPattern` 填)。
+    Pattern,
 }
 
 impl Fill {
-    pub const ALL: [Fill; 5] = [Fill::Foreground, Fill::Background, Fill::MiddleGray, Fill::White, Fill::Transparent];
+    pub const ALL: [Fill; 6] = [Fill::Foreground, Fill::Background, Fill::MiddleGray, Fill::White, Fill::Transparent, Fill::Pattern];
 
     pub fn label(self) -> &'static str {
         match self {
@@ -98,6 +100,7 @@ impl Fill {
             Fill::MiddleGray => "Middle gray (CIELAB)",
             Fill::White => "White",
             Fill::Transparent => "Transparent",
+            Fill::Pattern => "Pattern",
         }
     }
 
@@ -107,7 +110,8 @@ impl Fill {
             Fill::Foreground => Some(foreground),
             Fill::Background => Some(background),
             Fill::MiddleGray => Some(middle_gray()),
-            Fill::White => Some(Rgba { r: 1.0, g: 1.0, b: 1.0, a: 1.0 }),
+            // 圖樣之前先鋪白,背景圖層才沒有透明度(同 GIMP 的背景圖層)。
+            Fill::White | Fill::Pattern => Some(Rgba { r: 1.0, g: 1.0, b: 1.0, a: 1.0 }),
             Fill::Transparent => None,
         }
     }
