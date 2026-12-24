@@ -165,3 +165,18 @@ fn the_mask_actions_work_on_every_selected_layer() {
     settle(&s);
     assert_eq!(masks(&s), [false, false, false]);
 }
+
+#[test]
+fn renaming_a_layer_keeps_names_unique_as_gimp_does() {
+    let (s, ids) = three();
+    let name = |id| s.model().layers.iter().find(|l| l.id == id).unwrap().name.clone();
+    for (id, given, got) in [(ids[0], "Sky  ", "Sky"), (ids[1], "Sky", "Sky #1"), (ids[2], "Sky #1", "Sky #2")] {
+        s.dispatch(Intent::RenameLayer(id, given.into()));
+        settle(&s);
+        assert_eq!(name(id), got);
+    }
+    // An empty name falls back to the default.
+    s.dispatch(Intent::RenameLayer(ids[0], String::new()));
+    settle(&s);
+    assert_eq!(name(ids[0]), "Layer");
+}

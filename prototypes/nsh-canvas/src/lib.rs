@@ -4073,6 +4073,7 @@ fn layers_panel() -> impl IntoElement {
                 .gap(px(GAP))
                 .child(icon_button("plus", || true, || dispatch(Intent::AddLayer)))
                 .child(icon_button("folder", || true, || dispatch(Intent::AddLayerGroup)))
+                .child(icon_button("pencil", has_layer, || open_name(Naming::Layer)))
                 .child(icon_button("duplicate", has_layer, || {
                     if let Some(l) = active_layer() {
                         dispatch(Intent::DuplicateLayer(l.id));
@@ -5277,6 +5278,8 @@ enum Naming {
     Copy,
     CopyVisible,
     Template,
+    /// Layer > Rename Layer: the active layer's new name (the field starts with the current one).
+    Layer,
     /// File > Open Location: the text is a URL.
     Location,
     /// Filters > Generic > GEGL Graph: the text is the pipeline.
@@ -5290,6 +5293,7 @@ impl Naming {
             Naming::Cut => "Cut",
             Naming::Copy | Naming::CopyVisible => "Copy",
             Naming::Template => "Create",
+            Naming::Layer => "Rename",
             Naming::Location => "Open",
             Naming::GeglGraph => "Apply",
         }
@@ -5301,6 +5305,7 @@ impl Naming {
             Naming::Copy => "Copy Named",
             Naming::CopyVisible => "Copy Visible Named",
             Naming::Template => "Create New Template",
+            Naming::Layer => "Rename Layer",
             Naming::Location => "Open Location",
             Naming::GeglGraph => "GEGL Graph",
         }
@@ -5314,13 +5319,25 @@ struct NameAsk(Option<Naming>, String);
 fn ask_name(what: Naming) -> Entry {
     let label = match what {
         Naming::Template => "Create Template…",
+        Naming::Layer => "Rename Layer…",
         Naming::Cut => "Cut Named…",
         Naming::Copy => "Copy Named…",
         Naming::CopyVisible => "Copy Visible Named…",
         Naming::Location => "Open Location…",
         Naming::GeglGraph => "GEGL Graph…",
     };
-    entry(label, move || global::<NameAsk>().set(NameAsk(Some(what), String::new())))
+    entry(label, move || open_name(what))
+}
+
+fn open_name(what: Naming) {
+    let text = match what {
+        Naming::Layer => match active_layer() {
+            Some(l) => l.name,
+            None => return,
+        },
+        _ => String::new(),
+    };
+    global::<NameAsk>().set(NameAsk(Some(what), text));
 }
 
 fn name_given() {
@@ -5329,6 +5346,11 @@ fn name_given() {
     match what {
         Naming::Location => spawn_detached(open_location(name)),
         Naming::GeglGraph => dispatch(Intent::GeglGraph(name)),
+        Naming::Layer => {
+            if let Some(l) = active_layer() {
+                dispatch(Intent::RenameLayer(l.id, name));
+            }
+        }
         Naming::Cut | Naming::Copy | Naming::CopyVisible => dispatch(Intent::CopyNamed { name, cut: what == Naming::Cut, visible: what == Naming::CopyVisible }),
         Naming::Template => {
             let m = model();
@@ -8204,6 +8226,7 @@ fn menu_bar() -> impl IntoElement {
             title("Layer"),
             needs_doc(vec![
                 intent_entry("New layer", Intent::AddLayer),
+                ask_name(Naming::Layer),
                 intent_entry("New from visible", Intent::NewFromVisible),
                 intent_entry("New layer group", Intent::AddLayerGroup),
                 entry("Duplicate layer", || {

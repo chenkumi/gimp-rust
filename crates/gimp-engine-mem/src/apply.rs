@@ -999,6 +999,34 @@ fn gray_tile_u8(tile: &[u8], precision: gimp_engine::Precision) -> Vec<u8> {
         .collect()
 }
 
+/// `gimp_item_rename` + `gimp_item_tree_uniquefy_name` (gimpitem.c / gimpitemtree.c): an empty name becomes the
+/// default, trailing whitespace goes, and a name another layer has gets the next free "#n" (keeping leading zeros).
+fn unique_layer_name(layers: &[crate::state::Layer], this: LayerId, name: &str) -> String {
+    let name = name.trim_end();
+    let name = if name.is_empty() { "Layer" } else { name };
+    let taken = |n: &str| layers.iter().any(|l| l.id != this && l.name == n);
+    if !taken(name) {
+        return name.to_owned();
+    }
+    let digits = name.len() - name.trim_end_matches(|c: char| c.is_ascii_digit()).len();
+    let (mut base, mut number, mut width) = (name, 0u64, 1);
+    if let Some(head) = name[..name.len() - digits].strip_suffix('#').filter(|_| digits > 0) {
+        let tail = &name[name.len() - digits..];
+        if tail.starts_with('0') {
+            width = digits;
+        }
+        number = tail.parse().unwrap_or(0);
+        base = head.strip_suffix(' ').unwrap_or(head);
+    }
+    loop {
+        number += 1;
+        let next = format!("{base} #{number:0width$}");
+        if !taken(&next) {
+            return next;
+        }
+    }
+}
+
 fn apply_inner(work: &mut Work, cmd: Command, env: &Env<'_>) -> Result<CommandOutcome> {
     if work.state.format.precision != gimp_engine::Precision::U8 && !supports_16_bit(&cmd) {
         return Err(EngineError::NotAllowed("this operation does not support high bit depth images yet".into()));
@@ -1108,9 +1136,10 @@ fn apply_inner(work: &mut Work, cmd: Command, env: &Env<'_>) -> Result<CommandOu
                     work.mark_dirty(after);
                 }
             }
+            let name = patch.name.map(|n| unique_layer_name(&work.state.layers, layer, &n));
             let l = work.state.layer_mut(layer).ok_or(EngineError::LayerNotFound(env.doc, layer))?;
             let before = l.doc_rect();
-            if let Some(v) = patch.name {
+            if let Some(v) = name {
                 l.name = v;
             }
             if let Some(v) = patch.visible {

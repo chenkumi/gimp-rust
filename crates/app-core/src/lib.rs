@@ -419,6 +419,8 @@ pub enum Intent {
     ToggleLayerSelected(LayerId),
     ExtendLayerSelection(LayerId),
     ToggleVisible(LayerId),
+    /// Layer > Edit Layer Attributes, the name only.
+    RenameLayer(LayerId, String),
     SetOpacity(LayerId, f32),
     SetBlend(LayerId, gimp_engine::BlendMode),
     AddLayer,
@@ -677,6 +679,7 @@ impl Intent {
         match self {
             Intent::SelectLayer(_) | Intent::ToggleLayerSelected(_) | Intent::ExtendLayerSelection(_) => "select-layer",
             Intent::ToggleVisible(_) => "toggle-visibility",
+            Intent::RenameLayer(..) => "rename-layer",
             Intent::SetBlend(..) => "set-blend",
             Intent::SetOpacity(..) => "set-opacity",
             Intent::AddLayer => "add-layer",
@@ -2777,6 +2780,9 @@ impl Session {
             Intent::ToggleVisible(layer) => {
                 let visible = m.layers.iter().find(|l| l.id == layer).is_some_and(|l| l.visible);
                 sync(Command::SetLayer { doc, layer, patch: LayerPatch { visible: Some(!visible), ..Default::default() } })
+            }
+            Intent::RenameLayer(layer, ref name) => {
+                sync(Command::SetLayer { doc, layer, patch: LayerPatch { name: Some(name.clone()), ..Default::default() } })
             }
             Intent::SetBlend(layer, mode) => {
                 sync(Command::SetLayer { doc, layer, patch: LayerPatch { blend: Some(mode), ..Default::default() } })
