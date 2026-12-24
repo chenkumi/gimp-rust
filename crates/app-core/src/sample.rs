@@ -19,7 +19,7 @@ pub(crate) struct EnginePixels {
     pub key: u64,
 }
 
-fn to_linear(v: f32) -> f32 {
+pub(crate) fn to_linear(v: f32) -> f32 {
     if v <= 0.040_45 { v / 12.92 } else { ((v + 0.055) / 1.055).powf(2.4) }
 }
 

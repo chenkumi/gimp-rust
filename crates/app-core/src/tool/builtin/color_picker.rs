@@ -6,10 +6,13 @@
 //! `app/core/gimpcontext.c` (`set_foreground` forces an opaque colour).
 //!
 //! The info window (`use-info-window`, default off) is `Action::Info`: the pixel position and the picked colour as 8-bit
-//! values and percentages, hex and HSV (GIMP's two colour frames default to Pixel and RGB percent).
+//! values and percentages, hex, HSV, CIE LAB, CIE LCh and CMYK (GIMP's two colour frames default to Pixel and RGB percent
+//! and offer the others; here they are all listed). LAB / LCh / CMYK follow babl without a profile
+//! (`gimpcolorframe.c`): sRGB to linear light, LAB relative to D50, CMYK as `K = 1 - max`.
 //!
-//! Not aligned: no LCh / LAB / CMYK in the info window, Shift does not toggle it, and there is no "add to palette" target
-//! (the bundled palettes are read-only and there are no user palettes).
+//! Not aligned: the image's ICC profile and a CMYK profile are not applied to these values, Shift does not toggle the
+//! info window, and there is no "add to palette" target (the bundled palettes are read-only and there are no user
+//! palettes).
 
 use gimp_engine::extension::{ParamSpec, ParamType};
 use gimp_engine::{Rgba, Value};
@@ -52,11 +55,25 @@ pub fn color_picker_info() -> ToolInfo {
     }
 }
 
+/// babl's CMYK without a profile, from linear RGB; black is 100 % of all four.
+fn cmyk(linear: [f32; 3]) -> [f32; 4] {
+    let max = linear.into_iter().fold(0.0f32, f32::max);
+    let [c, m, y] = linear.map(|v| if max > 0.0 { (max - v) / max } else { 1.0 });
+    [c, m, y, 1.0 - max]
+}
+
 /// The info window's rows for the pixel at `at`.
 fn info_rows(at: (i32, i32), c: Rgba) -> Vec<(String, String)> {
     let byte = |v: f32| (v.clamp(0.0, 1.0) * 255.0).round() as u32;
     let both = |v: f32| format!("{}  ({:.1}%)", byte(v), v.clamp(0.0, 1.0) * 100.0);
     let (h, s, v) = crate::sample::to_hsv(c);
+    let linear = [c.r, c.g, c.b].map(crate::sample::to_linear);
+    let [l, a, b] = gimp_engine_mem::rgb_to_lab(linear);
+    let chroma = a.hypot(b);
+    let hue = if chroma < 0.05 { 0.0 } else { b.atan2(a).to_degrees().rem_euclid(360.0) };
+    let [cy, m, y, k] = cmyk(linear);
+    // 捨入成 0 的負值不顯示負號。
+    let zero = |v: f32| if v.abs() < 0.05 { 0.0 } else { v };
     [
         ("X, Y", format!("{}, {}", at.0, at.1)),
         ("Red", both(c.r)),
@@ -65,6 +82,9 @@ fn info_rows(at: (i32, i32), c: Rgba) -> Vec<(String, String)> {
         ("Alpha", both(c.a)),
         ("Hex", format!("{:02x}{:02x}{:02x}", byte(c.r), byte(c.g), byte(c.b))),
         ("HSV", format!("{:.0}°  {:.1}%  {:.1}%", h * 360.0, s * 100.0, v * 100.0)),
+        ("LAB", format!("{:.1}  {:.1}  {:.1}", zero(l), zero(a), zero(b))),
+        ("LCh", format!("{:.1}  {:.1}  {:.1}°", zero(l), chroma, hue)),
+        ("CMYK", format!("{:.0}%  {:.0}%  {:.0}%  {:.0}%", cy * 100.0, m * 100.0, y * 100.0, k * 100.0)),
     ]
     .map(|(label, value)| (label.to_string(), value))
     .to_vec()
@@ -147,5 +167,20 @@ impl Tool for ColorPickerTool {
 
     fn busy(&self) -> bool {
         self.pressed
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// 參考值取自 GIMP 3.2.8(babl,沒有描述檔)。
+    #[test]
+    fn lab_lch_and_cmyk_match_babl() {
+        let rows = info_rows((0, 0), Rgba { r: 0.2, g: 0.4, b: 0.6, a: 1.0 });
+        let row = |name: &str| rows.iter().find(|r| r.0 == name).unwrap().1.clone();
+        assert_eq!(row("LAB"), "41.5  -4.6  -33.5");
+        assert_eq!(row("LCh"), "41.5  33.8  262.2°");
+        assert_eq!(row("CMYK"), "90%  58%  0%  68%");
     }
 }
