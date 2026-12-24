@@ -4843,7 +4843,7 @@ fn hairline() -> impl IntoElement {
     view().h(px(1.0)).bg(rgb(BORDER()))
 }
 
-/// Exports the flattened image (PNG, JPEG, WebP, BMP or TIFF, by extension) to a file picked in the system dialog.
+/// Exports the flattened image (PNG, JPEG, WebP, BMP, TIFF or GIF, by extension) to a file picked in the system dialog.
 fn export_image() {
     if workspace().is_empty() {
         return;
@@ -4859,6 +4859,7 @@ fn export_image() {
             .filter(FileFilter::new("WebP image", ["webp"]))
             .filter(FileFilter::new("BMP image", ["bmp"]))
             .filter(FileFilter::new("TIFF image", ["tif", "tiff"]))
+            .filter(FileFilter::new("GIF image", ["gif"]))
             .save_file()
             .await;
         let note = match picked {
@@ -4992,7 +4993,7 @@ fn open_files() {
         let picked = FileDialog::new()
             .title("Open")
             .button_label("Open")
-            .filter(FileFilter::new("Images", ["xcf", "png", "jpg", "jpeg", "webp", "bmp", "tif", "tiff"]))
+            .filter(FileFilter::new("Images", ["xcf", "png", "jpg", "jpeg", "webp", "bmp", "tif", "tiff", "gif"]))
             .open_files()
             .await;
         match picked {
@@ -5524,7 +5525,7 @@ fn open_as_layers() {
         let picked = FileDialog::new()
             .title("Open as Layers")
             .button_label("Open")
-            .filter(FileFilter::new("Images", ["xcf", "png", "jpg", "jpeg", "webp", "bmp", "tif", "tiff"]))
+            .filter(FileFilter::new("Images", ["xcf", "png", "jpg", "jpeg", "webp", "bmp", "tif", "tiff", "gif"]))
             .open_files()
             .await;
         match picked {
@@ -5540,7 +5541,7 @@ fn open_as_link_layer() {
         let picked = FileDialog::new()
             .title("Open as Link Layer")
             .button_label("Open")
-            .filter(FileFilter::new("Images", ["xcf", "png", "jpg", "jpeg", "webp", "bmp", "tif", "tiff"]))
+            .filter(FileFilter::new("Images", ["xcf", "png", "jpg", "jpeg", "webp", "bmp", "tif", "tiff", "gif"]))
             .open_files()
             .await;
         match picked {
