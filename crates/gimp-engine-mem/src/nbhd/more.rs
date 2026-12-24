@@ -24,19 +24,14 @@
 //! - Vignette 的 `midx`、`midy` 與原始碼一樣截成整數;Ripple 的 Tileable 照原始碼。
 
 use super::*;
+use crate::gegl_random::GeglRandom;
 
 /// 要整個圖層當窗口的運算用的邊界(會被裁到圖層範圍)。
 const WHOLE: u32 = 1 << 20;
 
-fn rand_u32(seed: u64, x: i32, y: i32, n: u32) -> u32 {
-    let mut z = seed ^ ((x as u32 as u64) << 32 | y as u32 as u64).wrapping_mul(0x9E37_79B9_7F4A_7C15) ^ (n as u64).wrapping_mul(0xBF58_476D_1CE4_E5B9);
-    z = (z ^ (z >> 30)).wrapping_mul(0xBF58_476D_1CE4_E5B9);
-    z = (z ^ (z >> 27)).wrapping_mul(0x94D0_49BB_1331_11EB);
-    ((z ^ (z >> 31)) >> 32) as u32
-}
-
-fn seed_of(args: &Args) -> u64 {
-    arg(args, "seed", 0.0) as u64
+/// GEGL 的 `seed` 屬性建出的 `GeglRandom`;亂數依圖層內座標取。
+fn seed_of(args: &Args) -> GeglRandom {
+    GeglRandom::new(arg(args, "seed", 0.0) as u32)
 }
 
 fn color_param(name: &str, label: &str) -> ParamSpec {
@@ -66,12 +61,14 @@ fn noise_hurl(args: &Args) -> TileFn {
     let seed = seed_of(args);
     pixelwise(move |win, x, y| {
         let mut p = win.raw(x, y);
-        for cnt in (0..repeat).rev() {
-            let n = 4 * cnt;
-            if random_unit(seed, x, y, n) * 100.0 <= pct {
-                p[0] = random_unit(seed, x, y, n + 1);
-                p[1] = random_unit(seed, x, y, n + 2);
-                p[2] = random_unit(seed, x, y, n + 3);
+        let (lx, ly) = (x - win.layer.x, y - win.layer.y);
+        let (index, total) = (lx + win.layer.w as i32 * ly, win.layer.w as i32 * win.layer.h as i32);
+        for cnt in (0..repeat as i32).rev() {
+            let n = 4i32.wrapping_mul(index.wrapping_add(cnt.wrapping_mul(total)));
+            if seed.float(lx, ly, n) * 100.0 <= pct {
+                p[0] = seed.float(lx, ly, n.wrapping_add(1));
+                p[1] = seed.float(lx, ly, n.wrapping_add(2));
+                p[2] = seed.float(lx, ly, n.wrapping_add(3));
                 break;
             }
         }
@@ -87,7 +84,7 @@ fn noise_pick(args: &Args) -> TileFn {
     pixelwise(move |win, x, y| {
         let (mut px, mut py) = (x, y);
         for r in 0..repeat {
-            let rand = rand_u32(seed, px, py, r);
+            let rand = seed.int(px - win.layer.x, py - win.layer.y, r as i32);
             // `RAND_UINT_TO_FLOAT`:只用低 16 位元。
             let p = (rand & 0xffff) as f32 * 0.000_015_259_021_896_696_421_75 * 100.0;
             if p <= pct {
@@ -108,7 +105,7 @@ fn noise_slur(args: &Args) -> TileFn {
     pixelwise(move |win, x, y| {
         let (mut px, mut py) = (x, y);
         for r in 0..repeat {
-            let rand = rand_u32(seed, px, py, r);
+            let rand = seed.int(px - win.layer.x, py - win.layer.y, r as i32);
             if (rand & 0xffff) as f32 * 0.000_015_259_021_896_696_421_75 * 100.0 <= pct {
                 py -= 1;
                 match rand % 10 {
@@ -159,9 +156,10 @@ fn noise_spread(args: &Args) -> TileFn {
     let ay = (arg(args, "amount-y", 5.0).max(0.0) as i32 + 1) / 2;
     let seed = seed_of(args);
     pixelwise(move |win, x, y| {
-        let range = |n: u32, amount: i32| if amount > 0 { -amount + (rand_u32(seed, x, y, n) % (2 * amount as u32 + 1)) as i32 } else { 0 };
+        let (lx, ly) = (x - win.layer.x, y - win.layer.y);
+        let range = |n: i32, amount: i32| if amount > 0 { -amount + (seed.int(lx, ly, n) % (2 * amount as u32 + 1)) as i32 } else { 0 };
         let (xd, yd) = (range(0, ax), range(1, ay));
-        let angle = -std::f64::consts::PI + random_unit(seed, x, y, 2) as f64 * std::f64::consts::TAU;
+        let angle = -std::f64::consts::PI + seed.float(lx, ly, 2) as f64 * std::f64::consts::TAU;
         let sx = x + (angle.sin() * xd as f64).floor() as i32;
         let sy = y + (angle.cos() * yd as f64).floor() as i32;
         win.get(sx, sy, Abyss::Clamp)
@@ -170,14 +168,14 @@ fn noise_spread(args: &Args) -> TileFn {
 
 /// `noise-hsv.c` / `noise-cie-lch.c` 共用的 `randomize_value`:取 `holdness` 個隨機值的最小者,正負隨機,以 `fmod(rand_max · r, steps)` 位移。
 #[allow(clippy::too_many_arguments)]
-fn randomize(now: f32, (min, max): (f32, f32), wraps: bool, rand_max: f32, holdness: u32, steps: f32, seed: u64, x: i32, y: i32, n: u32) -> f32 {
-    let mut r = random_unit(seed, x, y, n);
+fn randomize(now: f32, (min, max): (f32, f32), wraps: bool, rand_max: f32, holdness: u32, steps: f32, seed: GeglRandom, x: i32, y: i32, n: i32) -> f32 {
+    let mut r = seed.float(x, y, n);
     let mut n = n.wrapping_add(1);
     for _ in 1..holdness {
-        r = r.min(random_unit(seed, x, y, n));
+        r = r.min(seed.float(x, y, n));
         n = n.wrapping_add(1);
     }
-    let flag = if random_unit(seed, x, y, n) < 0.5 { -1.0 } else { 1.0 };
+    let flag = if seed.float(x, y, n) < 0.5 { -1.0 } else { 1.0 };
     let mut v = now + flag * ((rand_max * r) % steps);
     if v < min {
         v = if wraps { v + steps } else { min };
@@ -221,8 +219,8 @@ fn hsv_to_rgb(hsv: [f32; 3]) -> [f32; 3] {
 }
 
 /// 兩個 Noise 運算共用的 `n` 起點:與像素位置有關、與分塊無關(`(3 · holdness + 4) · (x + 圖層寬 · y)`)。
-fn noise_base(win: &Win, holdness: u32, x: i32, y: i32) -> u32 {
-    (3 * holdness + 4).wrapping_mul((x as u32).wrapping_add(win.layer.w.wrapping_mul(y as u32)))
+fn noise_base(win: &Win, holdness: u32, x: i32, y: i32) -> i32 {
+    (3 * holdness as i32 + 4).wrapping_mul(x.wrapping_add((win.layer.w as i32).wrapping_mul(y)))
 }
 
 /// `noise-hsv.c`:色相(去飽和的像素不動)、飽和度(飽和度 0 的像素先給隨機色相)、明度各自隨機位移。
@@ -233,18 +231,19 @@ fn noise_hsv(args: &Args) -> TileFn {
     pixelwise(move |win, x, y| {
         let p = win.raw(x, y);
         let [mut h, mut s, mut v] = rgb_to_hsv([p[0], p[1], p[2]]);
+        let (x, y) = (x - win.layer.x, y - win.layer.y);
         let n0 = noise_base(win, hold, x, y);
         if hue_d > 0.0 && s > 0.0 {
             h = randomize(h, (0.0, 1.0), true, hue_d / 360.0, hold, 1.0, seed, x, y, n0);
         }
-        let n1 = n0.wrapping_add(hold + 1);
+        let n1 = n0.wrapping_add(hold as i32 + 1);
         if sat_d > 0.0 {
             if s == 0.0 {
-                h = random_unit(seed, x, y, n1);
+                h = seed.float(x, y, n1);
             }
             s = randomize(s, (0.0, 1.0), false, sat_d, hold, 1.0, seed, x, y, n1.wrapping_add(1));
         }
-        let n2 = n1.wrapping_add(hold + 2);
+        let n2 = n1.wrapping_add(hold as i32 + 2);
         if val_d > 0.0 {
             v = randomize(v, (0.0, 1.0), false, val_d, hold, 1.0, seed, x, y, n2);
         }
@@ -266,18 +265,19 @@ fn noise_cie_lch(args: &Args) -> TileFn {
         if h < 0.0 {
             h += 360.0;
         }
+        let (x, y) = (x - win.layer.x, y - win.layer.y);
         let n0 = noise_base(win, hold, x, y);
         if h_d > 0.0 && c > 0.0 {
             h = randomize(h, (0.0, 359.0), true, h_d, hold, 359.5, seed, x, y, n0);
         }
-        let n1 = n0.wrapping_add(hold + 1);
+        let n1 = n0.wrapping_add(hold as i32 + 1);
         if c_d > 0.0 {
             if c == 0.0 {
-                h = random_unit(seed, x, y, n1) * 360.0;
+                h = seed.float(x, y, n1) * 360.0;
             }
             c = randomize(c, (0.0, 100.0), false, c_d, hold, 100.5, seed, x, y, n1.wrapping_add(1));
         }
-        let n2 = n1.wrapping_add(hold + 2);
+        let n2 = n1.wrapping_add(hold as i32 + 2);
         if l_d > 0.0 {
             l = randomize(l, (0.0, 100.0), false, l_d, hold, 100.5, seed, x, y, n2);
         }

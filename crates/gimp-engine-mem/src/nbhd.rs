@@ -824,31 +824,23 @@ fn propagate(white: bool) -> TileFn {
     })
 }
 
-/// 位置與序號決定的 [0, 1) 亂數(splitmix64 雜湊;不是 `gegl_random` 的數列)。
-fn random_unit(seed: u64, x: i32, y: i32, n: u32) -> f32 {
-    let mut z = seed ^ ((x as u32 as u64) << 32 | y as u32 as u64).wrapping_mul(0x9E37_79B9_7F4A_7C15) ^ (n as u64).wrapping_mul(0xBF58_476D_1CE4_E5B9);
-    z = (z ^ (z >> 30)).wrapping_mul(0xBF58_476D_1CE4_E5B9);
-    z = (z ^ (z >> 27)).wrapping_mul(0x94D0_49BB_1331_11EB);
-    z ^= z >> 31;
-    ((z >> 40) as f32) / (1u64 << 24) as f32
-}
-
 /// `noise-rgb.c`:每個通道加 `amount · 隨機 · 0.5`(`correlated` 時乘上通道值),夾到 0..1。
 /// `independent` 為 false 時 RGB 共用同一個雜訊(用 red 的量)。
 fn noise_rgb(args: &Args) -> TileFn {
     let (correlated, independent, gaussian) = (arg(args, "correlated", 0.0) != 0.0, arg(args, "independent", 1.0) != 0.0, arg(args, "gaussian", 1.0) != 0.0);
     let amounts = [arg(args, "red", 0.2), arg(args, "green", 0.2), arg(args, "blue", 0.2), arg(args, "alpha", 0.0)];
-    let seed = arg(args, "seed", 0.0) as u64;
+    let seed = crate::gegl_random::GeglRandom::new(arg(args, "seed", 0.0) as u32);
     pixelwise(move |win, x, y| {
         let p = win.raw(x, y);
-        let mut n = 0u32;
+        let (x, y) = (x - win.layer.x, y - win.layer.y);
+        let mut n = 0i32;
         let mut sample = || -> f32 {
             if gaussian {
                 loop {
-                    let v = random_unit(seed, x, y, n);
+                    let v = seed.float(x, y, n);
                     n += 1;
                     let u = loop {
-                        let u = random_unit(seed, x, y, n);
+                        let u = seed.float(x, y, n);
                         n += 1;
                         if u != 0.0 {
                             break u;
@@ -860,7 +852,7 @@ fn noise_rgb(args: &Args) -> TileFn {
                     }
                 }
             } else {
-                let r = random_unit(seed, x, y, n) * 2.0 - 1.0;
+                let r = seed.float(x, y, n) * 2.0 - 1.0;
                 n += 1;
                 r
             }
