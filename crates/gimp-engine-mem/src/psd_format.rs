@@ -1,0 +1,872 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+//! PSD:實作 `FileFormat`。
+//!
+//! 行為照 GIMP `plug-ins/file-psd`:`psd-load.c`(圖層、群組、遮罩、合併影像)、`psd-util.c`
+//! (`layer_mode_map`、`convert_psd_mode`、`gimp_to_psd_blend_mode`)、`psd-image-res-load.c`(解析度、ICC)、
+//! `psd-export.c`(匯出用 RLE)。支援灰階、索引色、RGB 的 8 / 16 位元。
+//!
+//! 未對齊:
+//! - 不讀寫 PSB、1 / 32 位元、CMYK、Lab;
+//! - 剪裁群組(clipping)的圖層當一般圖層;圖層效果、調整圖層、文字、向量圖層、智慧型物件只取點陣內容;
+//!   填滿不透明度(fill opacity)與色版忽略;
+//! - 16 位元檔的群組攤開(引擎的群組只支援 8 位元),群組的模式與遮罩丟掉;
+//! - 匯出不帶圖層濾鏡、路徑、參考線與色版;PSD 沒有的混合模式(Grain extract / merge、Erase 類)寫成 Normal。
+
+use std::io::{Read, Write};
+use std::path::Path;
+
+use gimp_engine::extension::{Args, LoadedContent, LoadedImage, LoadedLayer, PixelBuffer, SaveInput};
+use gimp_engine::{BlendMode, EngineError, FileFormat, FormatCapabilities, LayerInfo, LayerKind, PixelFormat, Point, Precision, Resolution, Result, Size};
+
+use crate::raster_formats::{err, read_all, single_layer};
+
+pub struct PsdFormat;
+
+/// 單邊上限(PSD 版本 1)與這裡能配置的總像素數。
+const MAX_SIDE: u32 = 30_000;
+const MAX_PIXELS: u64 = 1 << 28;
+
+/// 讀檔時取第一個相符的;寫檔時找自己的那一列。
+const MODES: &[(BlendMode, &[u8; 4])] = &[
+    (BlendMode::Normal, b"norm"),
+    (BlendMode::Dissolve, b"diss"),
+    (BlendMode::Multiply, b"mul "),
+    (BlendMode::Screen, b"scrn"),
+    (BlendMode::Overlay, b"over"),
+    (BlendMode::Difference, b"diff"),
+    (BlendMode::Addition, b"lddg"),
+    (BlendMode::Subtract, b"fsub"),
+    (BlendMode::Darken, b"dark"),
+    (BlendMode::Lighten, b"lite"),
+    (BlendMode::LchHue, b"hue "),
+    (BlendMode::HsvHue, b"hue "),
+    (BlendMode::LchChroma, b"sat "),
+    (BlendMode::HsvSaturation, b"sat "),
+    (BlendMode::LchColor, b"colr"),
+    (BlendMode::HslColor, b"colr"),
+    (BlendMode::LchLightness, b"lum "),
+    (BlendMode::HsvValue, b"lum "),
+    (BlendMode::Luminance, b"lum "),
+    (BlendMode::Divide, b"fdiv"),
+    (BlendMode::Dodge, b"div "),
+    (BlendMode::Burn, b"idiv"),
+    (BlendMode::HardLight, b"hLit"),
+    (BlendMode::SoftLight, b"sLit"),
+    (BlendMode::VividLight, b"vLit"),
+    (BlendMode::PinLight, b"pLit"),
+    (BlendMode::LinearLight, b"lLit"),
+    (BlendMode::HardMix, b"hMix"),
+    (BlendMode::Exclusion, b"smud"),
+    (BlendMode::LinearBurn, b"lbrn"),
+    (BlendMode::LumaDarken, b"dkCl"),
+    (BlendMode::LumaLighten, b"lgCl"),
+    (BlendMode::PassThrough, b"pass"),
+];
+
+fn mode_from(key: &[u8]) -> BlendMode {
+    MODES.iter().find(|m| m.1.eq_ignore_ascii_case(key)).map_or(BlendMode::Normal, |m| m.0)
+}
+
+fn mode_key(mode: BlendMode) -> &'static [u8; 4] {
+    MODES.iter().find(|m| m.0 == mode).map_or(b"norm", |m| m.1)
+}
+
+fn bad() -> EngineError {
+    err("not a valid PSD file")
+}
+
+// ───────────── 讀取 ─────────────
+
+struct Reader<'a> {
+    data: &'a [u8],
+    at: usize,
+}
+
+impl<'a> Reader<'a> {
+    fn take(&mut self, n: usize) -> Result<&'a [u8]> {
+        let s = self.data.get(self.at..self.at.saturating_add(n)).ok_or_else(bad)?;
+        self.at += n;
+        Ok(s)
+    }
+
+    fn u8(&mut self) -> Result<u8> {
+        Ok(self.take(1)?[0])
+    }
+
+    fn u16(&mut self) -> Result<u16> {
+        Ok(u16::from_be_bytes(self.take(2)?.try_into().map_err(|_| bad())?))
+    }
+
+    fn u32(&mut self) -> Result<u32> {
+        Ok(u32::from_be_bytes(self.take(4)?.try_into().map_err(|_| bad())?))
+    }
+
+    /// 前面帶 32 位元長度的區塊。
+    fn block(&mut self) -> Result<Reader<'a>> {
+        let n = self.u32()? as usize;
+        Ok(Reader { data: self.take(n)?, at: 0 })
+    }
+
+    fn left(&self) -> usize {
+        self.data.len() - self.at
+    }
+}
+
+fn unpackbits(src: &[u8], out: &mut Vec<u8>, len: usize) {
+    let end = out.len() + len;
+    let mut i = 0;
+    while i < src.len() && out.len() < end {
+        let n = src[i] as i8;
+        i += 1;
+        if n >= 0 {
+            let to = (i + n as usize + 1).min(src.len());
+            out.extend_from_slice(&src[i..to]);
+            i = to;
+        } else if n != -128 {
+            let Some(&v) = src.get(i) else { break };
+            out.resize(out.len() + (1 - n as isize) as usize, v);
+            i += 1;
+        }
+    }
+    out.resize(end, 0);
+}
+
+/// 解出 `planes` 個 `w × h` 的色版(大端樣本);`r` 停在壓縮方式之後。
+fn channel_data(r: &mut Reader, compression: u16, w: usize, h: usize, sample: usize, planes: usize) -> Result<Vec<u8>> {
+    let row = w * sample;
+    let len = row * h * planes;
+    Ok(match compression {
+        0 => {
+            let mut out = r.data[r.at..].iter().take(len).copied().collect::<Vec<_>>();
+            out.resize(len, 0);
+            out
+        }
+        1 => {
+            let counts: Vec<usize> = (0..h * planes).map(|_| r.u16().map(usize::from)).collect::<Result<_>>()?;
+            let mut out = Vec::with_capacity(len);
+            for n in counts {
+                let src = r.take(n.min(r.left()))?;
+                unpackbits(src, &mut out, row);
+            }
+            out
+        }
+        2 | 3 => {
+            let mut out = Vec::new();
+            let _ = flate2::read::ZlibDecoder::new(&r.data[r.at..]).take(len as u64).read_to_end(&mut out);
+            out.resize(len, 0);
+            if compression == 3 && row > 0 {
+                // 每一列是與左邊樣本的差。
+                for line in out.chunks_exact_mut(row) {
+                    if sample == 2 {
+                        for i in 1..w {
+                            let v = u16::from_be_bytes([line[i * 2], line[i * 2 + 1]]).wrapping_add(u16::from_be_bytes([line[i * 2 - 2], line[i * 2 - 1]]));
+                            line[i * 2..i * 2 + 2].copy_from_slice(&v.to_be_bytes());
+                        }
+                    } else {
+                        for i in 1..w {
+                            line[i] = line[i].wrapping_add(line[i - 1]);
+                        }
+                    }
+                }
+            }
+            out
+        }
+        _ => return Err(err("unsupported compression in PSD file")),
+    })
+}
+
+struct Header {
+    channels: usize,
+    size: Size,
+    deep: bool,
+    /// 1 灰階、2 索引色、3 RGB、8 雙色調(當灰階)。
+    mode: u16,
+    colormap: Option<Vec<[u8; 3]>>,
+}
+
+impl Header {
+    fn gray(&self) -> bool {
+        matches!(self.mode, 1 | 8)
+    }
+
+    fn colors(&self) -> usize {
+        if self.mode == 3 { 3 } else { 1 }
+    }
+
+    fn sample(&self) -> usize {
+        if self.deep { 2 } else { 1 }
+    }
+
+    fn format(&self) -> PixelFormat {
+        match (self.deep, self.gray()) {
+            (false, false) => PixelFormat::RGBA8,
+            (true, false) => PixelFormat::RGBA16,
+            (false, true) => PixelFormat::GRAY_A8,
+            (true, true) => PixelFormat::GRAY_A16,
+        }
+    }
+
+    /// 色版組成非預乘 RGBA(16 位元是小端)。
+    fn rgba(&self, pixels: usize, colors: &[Vec<u8>], alpha: Option<&[u8]>) -> Vec<u8> {
+        let s = self.sample();
+        let mut out = vec![0u8; pixels * 4 * s];
+        for i in 0..pixels {
+            let read = |plane: &[u8]| {
+                if self.deep {
+                    u16::from_be_bytes([plane[i * 2], plane[i * 2 + 1]])
+                } else {
+                    plane[i] as u16
+                }
+            };
+            let a = alpha.map_or(if self.deep { u16::MAX } else { 255 }, &read);
+            let c = match (&self.colormap, colors.len()) {
+                (Some(map), _) => map.get(colors[0][i] as usize).map_or([0; 3], |c| c.map(u16::from)),
+                (None, 1) => [read(&colors[0]); 3],
+                _ => [read(&colors[0]), read(&colors[1]), read(&colors[2])],
+            };
+            for (k, v) in c.into_iter().chain([a]).enumerate() {
+                if self.deep {
+                    out[i * 8 + k * 2..i * 8 + k * 2 + 2].copy_from_slice(&v.to_le_bytes());
+                } else {
+                    out[i * 4 + k] = v as u8;
+                }
+            }
+        }
+        out
+    }
+}
+
+#[derive(Clone, Copy)]
+struct Area {
+    top: i64,
+    left: i64,
+    w: usize,
+    h: usize,
+}
+
+fn area(r: &mut Reader, total: &mut u64) -> Result<Area> {
+    let [top, left, bottom, right] = [r.u32()?, r.u32()?, r.u32()?, r.u32()?].map(|v| v as i32 as i64);
+    let (w, h) = ((right - left).max(0), (bottom - top).max(0));
+    if w > MAX_SIDE as i64 || h > MAX_SIDE as i64 || top.abs() > 1 << 20 || left.abs() > 1 << 20 {
+        return Err(bad());
+    }
+    *total += (w * h) as u64;
+    if *total > MAX_PIXELS {
+        return Err(err("the PSD file is too large"));
+    }
+    Ok(Area { top, left, w: w as usize, h: h as usize })
+}
+
+struct Record {
+    area: Area,
+    /// (色版編號, 資料長度)
+    channels: Vec<(i16, usize)>,
+    mode: BlendMode,
+    opacity: u8,
+    visible: bool,
+    /// (範圍, 預設值, 旗標)
+    mask: Option<(Area, u8, u8)>,
+    name: String,
+    /// `lsct`:1 / 2 是群組本身,3 是群組下緣的分隔。
+    section: u32,
+    section_mode: Option<BlendMode>,
+}
+
+fn record(r: &mut Reader, total: &mut u64) -> Result<Record> {
+    let rect = area(r, total)?;
+    let n = r.u16()?;
+    if n > 64 {
+        return Err(bad());
+    }
+    let channels = (0..n).map(|_| Ok((r.u16()? as i16, r.u32()? as usize))).collect::<Result<Vec<_>>>()?;
+    if r.take(4)? != b"8BIM" {
+        return Err(bad());
+    }
+    let mode = mode_from(r.take(4)?);
+    let opacity = r.u8()?;
+    let _clipping = r.u8()?;
+    let flags = r.u8()?;
+    r.u8()?;
+    let mut extra = r.block()?;
+    let mut m = extra.block()?;
+    let mask = if m.left() >= 18 {
+        let rect = area(&mut m, total)?;
+        let default = m.u8()?;
+        Some((rect, default, m.u8()?))
+    } else {
+        None
+    };
+    extra.block()?;
+    let len = extra.u8()? as usize;
+    let mut name = String::from_utf8_lossy(extra.take(len)?).into_owned();
+    extra.take((4 - (len + 1) % 4) % 4)?;
+    let (mut section, mut section_mode) = (0, None);
+    while extra.left() >= 12 {
+        if !matches!(extra.take(4)?, b"8BIM" | b"8B64") {
+            break;
+        }
+        let key = extra.take(4)?;
+        let mut body = extra.block()?;
+        match key {
+            b"luni" => {
+                let n = body.u32()? as usize;
+                let units: Vec<u16> = (0..n.min(body.left() / 2)).map(|_| body.u16()).collect::<Result<_>>()?;
+                name = String::from_utf16_lossy(&units).trim_end_matches('\0').to_owned();
+            }
+            b"lsct" | b"lsdk" => {
+                section = body.u32()?;
+                if body.left() >= 8 {
+                    body.take(4)?;
+                    section_mode = Some(mode_from(body.take(4)?));
+                }
+            }
+            _ => {}
+        }
+        // 區塊長度是奇數時有一個補位。
+        if body.data.len() % 2 == 1 && extra.left() > 0 {
+            extra.take(1)?;
+        }
+    }
+    Ok(Record { area: rect, channels, mode, opacity, visible: flags & 2 == 0, mask, name, section, section_mode })
+}
+
+/// 一層的像素與遮罩組成 `LoadedLayer`(群組的內容之後換掉)。
+fn layer(header: &Header, r: &mut Reader, rec: &Record) -> Result<LoadedLayer> {
+    let Area { w, h, .. } = rec.area;
+    let s = header.sample();
+    let mut colors: Vec<Vec<u8>> = vec![vec![0; w * h * s]; header.colors()];
+    let (mut alpha, mut mask) = (None, None);
+    for &(id, len) in &rec.channels {
+        let mut data = Reader { data: r.take(len.min(r.left()))?, at: 0 };
+        if data.left() < 2 {
+            continue;
+        }
+        let compression = data.u16()?;
+        let (cw, ch) = match (id, rec.mask) {
+            (-2, Some((m, _, _))) => (m.w, m.h),
+            (-3, _) => continue,
+            _ => (w, h),
+        };
+        let plane = channel_data(&mut data, compression, cw, ch, s, 1)?;
+        match id {
+            -2 => mask = Some(plane),
+            -1 => alpha = Some(plane),
+            i if i >= 0 && (i as usize) < colors.len() => colors[i as usize] = plane,
+            _ => {}
+        }
+    }
+    let has_alpha = alpha.is_some();
+    let rgba = header.rgba(w * h, &colors, alpha.as_deref());
+    let mut out = single_layer(Size { w: w as u32, h: h as u32 }, rgba, has_alpha, None, None).layers.remove(0);
+    if let LoadedContent::Raster(b) = &mut out.content {
+        b.format = header.format();
+    }
+    // 遮罩鋪成圖層大小:範圍外是預設值。
+    if let (Some((m, default, flags)), Some(plane)) = (rec.mask, mask) {
+        let relative = flags & 1 != 0;
+        let (dx, dy) = if relative { (m.left, m.top) } else { (m.left - rec.area.left, m.top - rec.area.top) };
+        let mut data = vec![default; w * h];
+        for y in 0..m.h as i64 {
+            for x in 0..m.w as i64 {
+                let (tx, ty) = (x + dx, y + dy);
+                if tx >= 0 && ty >= 0 && tx < w as i64 && ty < h as i64 {
+                    data[ty as usize * w + tx as usize] = plane[(y as usize * m.w + x as usize) * s];
+                }
+            }
+        }
+        out.mask = Some(PixelBuffer { size: Size { w: w as u32, h: h as u32 }, format: PixelFormat::GRAY8, data });
+        out.mask_apply = flags & 2 == 0;
+    }
+    out.name = rec.name.clone();
+    out.visible = rec.visible;
+    out.opacity = rec.opacity as f32 / 255.0;
+    out.blend = rec.section_mode.unwrap_or(rec.mode);
+    out.offset = Point { x: rec.area.left as i32, y: rec.area.top as i32 };
+    Ok(out)
+}
+
+/// 圖層資訊區段(由下到上)組成圖層樹(由上到下)。
+fn layer_tree(header: &Header, r: &mut Reader, total: &mut u64) -> Result<(Vec<LoadedLayer>, bool)> {
+    if r.left() < 2 {
+        return Ok((vec![], false));
+    }
+    let count = r.u16()? as i16;
+    let merged_alpha = count < 0;
+    let records: Vec<Record> = (0..count.unsigned_abs()).map(|_| record(r, total)).collect::<Result<_>>()?;
+    let mut stack: Vec<Vec<LoadedLayer>> = vec![vec![]];
+    for rec in &records {
+        let mut l = layer(header, r, rec)?;
+        match rec.section {
+            3 => stack.push(vec![]),
+            1 | 2 => {
+                let mut children = if stack.len() > 1 { stack.pop().unwrap_or_default() } else { vec![] };
+                children.reverse();
+                l.content = LoadedContent::Group(children);
+                stack.last_mut().ok_or_else(bad)?.push(l);
+            }
+            _ => stack.last_mut().ok_or_else(bad)?.push(l),
+        }
+    }
+    // 沒有收尾的群組分隔:內容併回上一層。
+    while stack.len() > 1 {
+        let children = stack.pop().unwrap_or_default();
+        stack.last_mut().ok_or_else(bad)?.extend(children);
+    }
+    let mut layers = stack.pop().unwrap_or_default();
+    layers.reverse();
+    Ok((layers, merged_alpha))
+}
+
+/// 群組換成它的子圖層,可見性與不透明度乘進去。
+fn ungroup(layers: Vec<LoadedLayer>) -> Vec<LoadedLayer> {
+    let mut out = Vec::new();
+    for mut l in layers {
+        match std::mem::replace(&mut l.content, LoadedContent::Group(vec![])) {
+            LoadedContent::Group(children) => out.extend(ungroup(children).into_iter().map(|mut c| {
+                c.visible &= l.visible;
+                c.opacity *= l.opacity;
+                c
+            })),
+            content => {
+                l.content = content;
+                out.push(l);
+            }
+        }
+    }
+    out
+}
+
+fn decode(bytes: &[u8]) -> Result<LoadedImage> {
+    let mut r = Reader { data: bytes, at: 0 };
+    if r.take(4)? != b"8BPS" {
+        return Err(bad());
+    }
+    match r.u16()? {
+        1 => {}
+        2 => return Err(err("PSB files are not supported")),
+        _ => return Err(bad()),
+    }
+    r.take(6)?;
+    let channels = r.u16()? as usize;
+    let (h, w) = (r.u32()?, r.u32()?);
+    let depth = r.u16()?;
+    let mode = r.u16()?;
+    if !matches!(mode, 1 | 2 | 3 | 8) || !matches!(depth, 8 | 16) || (mode == 2 && depth != 8) {
+        return Err(err("this PSD color mode or bit depth is not supported"));
+    }
+    if w == 0 || h == 0 || w > MAX_SIDE || h > MAX_SIDE || w as u64 * h as u64 > MAX_PIXELS || channels == 0 || channels > 56 {
+        return Err(bad());
+    }
+    let color_data = r.block()?.data;
+    let colormap = (mode == 2 && color_data.len() >= 768).then(|| (0..256).map(|i| [color_data[i], color_data[256 + i], color_data[512 + i]]).collect::<Vec<_>>());
+    if mode == 2 && colormap.is_none() {
+        return Err(bad());
+    }
+    let mut header = Header { channels, size: Size { w, h }, deep: depth == 16, mode, colormap };
+
+    let (mut resolution, mut icc, mut used_colors) = (None, None, None);
+    let mut resources = r.block()?;
+    while resources.left() >= 12 {
+        if resources.take(4)? != b"8BIM" {
+            break;
+        }
+        let id = resources.u16()?;
+        let name = resources.u8()? as usize;
+        resources.take(name + (name + 1) % 2)?;
+        let mut body = resources.block()?;
+        if body.data.len() % 2 == 1 && resources.left() > 0 {
+            resources.take(1)?;
+        }
+        match id {
+            1005 if body.left() >= 16 => {
+                // 16.16 定點數,一律是每英吋像素。
+                let x = body.u32()? as f64 / 65536.0;
+                body.take(4)?;
+                let y = body.u32()? as f64 / 65536.0;
+                resolution = (x > 0.0 && y > 0.0).then_some(Resolution { x, y });
+            }
+            1039 => icc = Some(body.data.to_vec()),
+            // 索引色實際用到的色數。
+            1046 if body.left() >= 2 => used_colors = Some(body.u16()? as usize),
+            _ => {}
+        }
+    }
+
+    let mut total = w as u64 * h as u64;
+    let mut section = r.block()?;
+    let (mut layers, mut merged_alpha) = (vec![], false);
+    if section.left() >= 4 {
+        let mut info = section.block()?;
+        (layers, merged_alpha) = layer_tree(&header, &mut info, &mut total)?;
+        // 16 位元檔的圖層放在後面的 `Lr16` 區塊。
+        if layers.is_empty() && section.left() >= 4 {
+            section.block()?;
+            while section.left() >= 12 {
+                if !matches!(section.take(4)?, b"8BIM" | b"8B64") {
+                    break;
+                }
+                let key = section.take(4)?;
+                let mut body = section.block()?;
+                if key == b"Lr16" {
+                    (layers, merged_alpha) = layer_tree(&header, &mut body, &mut total)?;
+                    break;
+                }
+                let pad = (4 - body.data.len() % 4) % 4;
+                section.take(pad.min(section.left()))?;
+            }
+        }
+    }
+
+    // 沒有圖層時用合併影像。
+    if layers.is_empty() {
+        let compression = r.u16()?;
+        let pixels = w as usize * h as usize;
+        let len = pixels * header.sample();
+        let data = channel_data(&mut r, compression, w as usize, h as usize, header.sample(), header.channels)?;
+        let n = header.colors();
+        if header.channels < n {
+            return Err(bad());
+        }
+        let colors: Vec<Vec<u8>> = (0..n).map(|i| data[i * len..(i + 1) * len].to_vec()).collect();
+        let alpha = (merged_alpha && header.channels > n).then(|| &data[n * len..(n + 1) * len]);
+        let rgba = header.rgba(pixels, &colors, alpha);
+        let mut l = single_layer(header.size, rgba, alpha.is_some(), None, None).layers.remove(0);
+        if let LoadedContent::Raster(b) = &mut l.content {
+            b.format = header.format();
+        }
+        layers.push(l);
+    }
+
+    // 引擎的圖層群組只支援 8 位元:16 位元檔把群組攤開。
+    if header.deep {
+        layers = ungroup(layers);
+    }
+
+    let mut image = single_layer(header.size, vec![], false, icc, resolution);
+    image.format = header.format();
+    image.colormap = header.colormap.take().map(|mut m| {
+        m.truncate(used_colors.filter(|&n| n > 0).unwrap_or(256));
+        m
+    });
+    image.layers = layers;
+    Ok(image)
+}
+
+// ───────────── 寫出 ─────────────
+
+fn packbits(row: &[u8], out: &mut Vec<u8>) {
+    let mut i = 0;
+    while i < row.len() {
+        let run = row[i..].iter().take(128).take_while(|&&v| v == row[i]).count();
+        if run >= 3 {
+            out.extend_from_slice(&[(1 - run as i32) as u8, row[i]]);
+            i += run;
+            continue;
+        }
+        let start = i;
+        while i < row.len() && i - start < 128 && !(i + 2 < row.len() && row[i] == row[i + 1] && row[i] == row[i + 2]) {
+            i += 1;
+        }
+        out.push((i - start - 1) as u8);
+        out.extend_from_slice(&row[start..i]);
+    }
+}
+
+/// 一個色版:各列的位元組數,接著各列的 PackBits 資料。
+fn rle(plane: &[u8], row: usize) -> (Vec<u8>, Vec<u8>) {
+    let (mut counts, mut data) = (Vec::new(), Vec::new());
+    for line in plane.chunks(row.max(1)) {
+        let start = data.len();
+        packbits(line, &mut data);
+        counts.extend_from_slice(&((data.len() - start) as u16).to_be_bytes());
+    }
+    (counts, data)
+}
+
+struct Writer<'a> {
+    input: &'a SaveInput<'a>,
+    deep: bool,
+    records: Vec<u8>,
+    pixels: Vec<u8>,
+    count: u16,
+}
+
+/// 匯出用的 8 或 16 位元非預乘 RGBA(浮點是線性值,先編成 sRGB)。
+fn integer_rgba(p: PixelBuffer) -> Result<Vec<u8>> {
+    Ok(match p.format.precision {
+        Precision::U8 | Precision::U16 => p.data,
+        _ if p.format.is_float() => p
+            .data
+            .chunks_exact(16)
+            .flat_map(|px| {
+                let f = |c: usize| f32::from_le_bytes([px[c * 4], px[c * 4 + 1], px[c * 4 + 2], px[c * 4 + 3]]);
+                let e = |v: f32| ((v.clamp(0.0, 1.0) * 65535.0 + 0.5) as u16).to_le_bytes();
+                [e(crate::fcomp::encode(f(0))), e(crate::fcomp::encode(f(1))), e(crate::fcomp::encode(f(2))), e(f(3))].concat()
+            })
+            .collect(),
+        _ => return Err(err("this precision cannot be exported")),
+    })
+}
+
+impl Writer<'_> {
+    /// RGBA 拆成要寫的色版(大端)。
+    fn planes(&self, rgba: &[u8], alpha: bool) -> Vec<(i16, Vec<u8>)> {
+        let s = if self.deep { 2 } else { 1 };
+        let plane = |k: usize| -> Vec<u8> {
+            if let (Some(map), 0) = (&self.input.info.colormap, k) {
+                return rgba.chunks_exact(4).map(|p| map.iter().position(|c| c[..] == p[..3]).unwrap_or(0) as u8).collect();
+            }
+            rgba.chunks_exact(4 * s).flat_map(|p| p[k * s..(k + 1) * s].iter().rev().copied()).collect()
+        };
+        let colors = if self.input.info.colormap.is_some() || self.input.info.format.is_gray() { 1 } else { 3 };
+        let mut out: Vec<(i16, Vec<u8>)> = (0..colors).map(|k| (k as i16, plane(k))).collect();
+        if alpha {
+            let a = rgba.chunks_exact(4 * s).flat_map(|p| p[3 * s..].iter().rev().copied()).collect();
+            out.insert(0, (-1, a));
+        }
+        out
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn record(&mut self, name: &str, rect: (Point, Size), planes: Vec<(i16, Vec<u8>)>, mask: Option<(Vec<u8>, bool)>, mode: BlendMode, opacity: f32, visible: bool, section: Option<u32>) {
+        let (at, size) = rect;
+        let r = &mut self.records;
+        let edges = [at.y, at.x, at.y + size.h as i32, at.x + size.w as i32];
+        for v in edges {
+            r.extend_from_slice(&v.to_be_bytes());
+        }
+        let row = size.w as usize * if self.deep { 2 } else { 1 };
+        let mut channels = planes;
+        if let Some((data, _)) = &mask {
+            // 遮罩的深度跟著影像。
+            let data = if self.deep { data.iter().flat_map(|&v| [v, v]).collect() } else { data.clone() };
+            channels.push((-2, data));
+        }
+        r.extend_from_slice(&(channels.len() as u16).to_be_bytes());
+        for (id, plane) in channels {
+            let (counts, data) = rle(&plane, row);
+            r.extend_from_slice(&id.to_be_bytes());
+            r.extend_from_slice(&((2 + counts.len() + data.len()) as u32).to_be_bytes());
+            self.pixels.extend_from_slice(&1u16.to_be_bytes());
+            self.pixels.extend(counts);
+            self.pixels.extend(data);
+        }
+        r.extend_from_slice(b"8BIM");
+        // 群組的模式寫在 `lsct`;紀錄本身的穿透寫成 Normal。
+        r.extend_from_slice(if mode == BlendMode::PassThrough { b"norm" } else { mode_key(mode) });
+        r.extend_from_slice(&[(opacity.clamp(0.0, 1.0) * 255.0 + 0.5) as u8, 0, 8 | if visible { 0 } else { 2 }, 0]);
+
+        let mut extra = Vec::new();
+        match &mask {
+            Some((_, apply)) => {
+                extra.extend_from_slice(&20u32.to_be_bytes());
+                for v in edges {
+                    extra.extend_from_slice(&v.to_be_bytes());
+                }
+                extra.extend_from_slice(&[0, if *apply { 0 } else { 2 }, 0, 0]);
+            }
+            None => extra.extend_from_slice(&0u32.to_be_bytes()),
+        }
+        extra.extend_from_slice(&0u32.to_be_bytes());
+        let ascii: Vec<u8> = name.chars().map(|c| if c.is_ascii() { c as u8 } else { b'?' }).take(255).collect();
+        extra.push(ascii.len() as u8);
+        extra.extend_from_slice(&ascii);
+        extra.resize(extra.len().next_multiple_of(4), 0);
+        let units: Vec<u16> = name.encode_utf16().collect();
+        let mut uni = (units.len() as u32).to_be_bytes().to_vec();
+        uni.extend(units.iter().flat_map(|u| u.to_be_bytes()));
+        uni.resize(uni.len().next_multiple_of(4), 0);
+        let mut block = |key: &[u8; 4], body: &[u8]| {
+            extra.extend_from_slice(b"8BIM");
+            extra.extend_from_slice(key);
+            extra.extend_from_slice(&(body.len() as u32).to_be_bytes());
+            extra.extend_from_slice(body);
+        };
+        block(b"luni", &uni);
+        if let Some(section) = section {
+            let mut body = section.to_be_bytes().to_vec();
+            body.extend_from_slice(b"8BIM");
+            body.extend_from_slice(mode_key(mode));
+            block(b"lsct", &body);
+        }
+        self.records.extend_from_slice(&(extra.len() as u32).to_be_bytes());
+        self.records.extend(extra);
+        self.count += 1;
+    }
+
+    /// 由下到上寫;群組是「分隔、子圖層、群組本身」。
+    fn layers(&mut self, layers: &[LayerInfo]) -> Result<()> {
+        for l in layers.iter().rev().filter(|l| !l.floating) {
+            let mask = if l.has_mask { (self.input.read_mask)(l.id)?.map(|m| (m.data, l.mask_apply)) } else { None };
+            if l.kind == LayerKind::Group {
+                let empty = (Point { x: 0, y: 0 }, Size { w: 0, h: 0 });
+                let none = |w: &Self| w.planes(&[], true);
+                let planes = none(self);
+                self.record("</Layer group>", empty, planes, None, BlendMode::Normal, 1.0, true, Some(3));
+                self.layers(&l.children)?;
+                let planes = none(self);
+                let rect = if mask.is_some() { (l.offset, l.size) } else { empty };
+                // 有遮罩時紀錄要有範圍,像素色版保持空的。
+                let planes = if mask.is_some() {
+                    let zero = vec![0u8; l.size.w as usize * l.size.h as usize * 4 * if self.deep { 2 } else { 1 }];
+                    self.planes(&zero, true)
+                } else {
+                    planes
+                };
+                self.record(&l.name, rect, planes, mask, l.blend, l.opacity, l.visible, Some(1));
+            } else {
+                let pixels = (self.input.read_layer)(Some(l.id))?;
+                let size = pixels.size;
+                let planes = self.planes(&integer_rgba(pixels)?, l.has_alpha);
+                self.record(&l.name, (l.offset, size), planes, mask, l.blend, l.opacity, l.visible, None);
+            }
+        }
+        Ok(())
+    }
+}
+
+fn save(input: &SaveInput<'_>) -> Result<Vec<u8>> {
+    let info = input.info;
+    let size = info.size;
+    if size.w > MAX_SIDE || size.h > MAX_SIDE {
+        return Err(err("PSD images are limited to 30000 pixels per side"));
+    }
+    let merged = (input.read_layer)(None)?;
+    let deep = merged.format.precision != Precision::U8;
+    let merged = integer_rgba(merged)?;
+    let s = if deep { 2 } else { 1 };
+    let merged_alpha = merged.chunks_exact(4 * s).any(|p| p[3 * s..].iter().any(|&v| v != 255));
+    let mut w = Writer { input, deep, records: vec![], pixels: vec![], count: 0 };
+    // GIMP 匯出索引色影像時只寫合併影像,沒有圖層區段。
+    if info.colormap.is_none() {
+        w.layers(&info.layers)?;
+    }
+
+    let mode: u16 = if info.colormap.is_some() { 2 } else if info.format.is_gray() { 1 } else { 3 };
+    // 合併影像:色版順序是顏色在前、alpha 在後。
+    let mut planes: Vec<Vec<u8>> = w.planes(&merged, merged_alpha).into_iter().map(|p| p.1).collect();
+    if merged_alpha {
+        planes.rotate_left(1);
+    }
+
+    let mut out = b"8BPS\0\x01\0\0\0\0\0\0".to_vec();
+    let be32 = |out: &mut Vec<u8>, v: usize| out.extend_from_slice(&(v as u32).to_be_bytes());
+    out.extend_from_slice(&(planes.len() as u16).to_be_bytes());
+    be32(&mut out, size.h as usize);
+    be32(&mut out, size.w as usize);
+    out.extend_from_slice(&(if deep { 16u16 } else { 8 }).to_be_bytes());
+    out.extend_from_slice(&mode.to_be_bytes());
+    match &info.colormap {
+        Some(map) => {
+            be32(&mut out, 768);
+            for k in 0..3 {
+                out.extend((0..256).map(|i| map.get(i).map_or(0, |c| c[k])));
+            }
+        }
+        None => be32(&mut out, 0),
+    }
+    let mut resources = Vec::new();
+    let mut resource = |id: u16, body: &[u8]| {
+        resources.extend_from_slice(b"8BIM");
+        resources.extend_from_slice(&id.to_be_bytes());
+        resources.extend_from_slice(&[0, 0]);
+        resources.extend_from_slice(&(body.len() as u32).to_be_bytes());
+        resources.extend_from_slice(body);
+        if body.len() % 2 == 1 {
+            resources.push(0);
+        }
+    };
+    let fixed = |v: f64| ((v * 65536.0 + 0.5) as u32).to_be_bytes();
+    // hRes、單位(1 = 每英吋)、寬度單位、vRes、單位、高度單位。
+    let mut res = Vec::new();
+    for v in [info.resolution.x, info.resolution.y] {
+        res.extend_from_slice(&fixed(v));
+        res.extend_from_slice(&[0, 1, 0, 1]);
+    }
+    resource(1005, &res);
+    if let Some(icc) = &info.icc_profile {
+        resource(1039, icc);
+    }
+    if let Some(map) = &info.colormap {
+        resource(1046, &(map.len() as u16).to_be_bytes());
+    }
+    be32(&mut out, resources.len());
+    out.extend(resources);
+
+    // 圖層資訊:層數(負數表示合併影像的第四個色版是透明)、紀錄、像素。
+    let count = if merged_alpha { -(w.count as i32) } else { w.count as i32 } as i16;
+    let mut layer_info = count.to_be_bytes().to_vec();
+    layer_info.extend(w.records);
+    layer_info.extend(w.pixels);
+    layer_info.resize(layer_info.len().next_multiple_of(2), 0);
+    be32(&mut out, layer_info.len() + 8);
+    be32(&mut out, layer_info.len());
+    out.extend(layer_info);
+    be32(&mut out, 0);
+
+    out.extend_from_slice(&1u16.to_be_bytes());
+    let row = size.w as usize * s;
+    let encoded: Vec<_> = planes.iter().map(|p| rle(p, row)).collect();
+    for (counts, _) in &encoded {
+        out.extend_from_slice(counts);
+    }
+    for (_, data) in &encoded {
+        out.extend_from_slice(data);
+    }
+    Ok(out)
+}
+
+impl FileFormat for PsdFormat {
+    fn name(&self) -> &str {
+        "psd"
+    }
+
+    fn extensions(&self) -> &[&str] {
+        &["psd"]
+    }
+
+    fn probe(&self, header: &[u8]) -> bool {
+        header.starts_with(b"8BPS")
+    }
+
+    fn capabilities(&self) -> FormatCapabilities {
+        FormatCapabilities { color_profiles: true, high_precision: true, layers: true, groups: true, masks: true, blend_modes: true, ..Default::default() }
+    }
+
+    fn can_write(&self) -> bool {
+        true
+    }
+
+    fn load(&self, source: &mut dyn Read, _path_hint: Option<&Path>) -> Result<LoadedImage> {
+        decode(&read_all(source)?)
+    }
+
+    fn save(&self, input: &SaveInput<'_>, sink: &mut dyn Write, _options: &Args) -> Result<()> {
+        sink.write_all(&save(input)?)?;
+        Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn packbits_round_trips_runs_and_literals() {
+        for row in [vec![5u8; 300], vec![1, 2, 3, 4, 4, 4, 4, 5], (0..200).collect(), vec![9], vec![7, 7]] {
+            let mut packed = Vec::new();
+            packbits(&row, &mut packed);
+            let mut back = Vec::new();
+            unpackbits(&packed, &mut back, row.len());
+            assert_eq!(back, row);
+        }
+    }
+
+    #[test]
+    fn blend_keys_follow_the_gimp_table() {
+        assert_eq!(mode_from(b"lum "), BlendMode::LchLightness);
+        assert_eq!(mode_from(b"smud"), BlendMode::Exclusion);
+        assert_eq!(mode_key(BlendMode::HsvValue), b"lum ");
+        assert_eq!(mode_key(BlendMode::GrainMerge), b"norm");
+    }
+}
