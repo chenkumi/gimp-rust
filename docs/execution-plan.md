@@ -179,10 +179,10 @@
 
 | 序 | 項目 | 內容 | 驗證 | 狀態 |
 |---|---|---|---|---|
-| 1 | 過期的 `colors` 測試 | 選單項目改成開對話框後的新流程 | 該測試 | |
-| 2 | Histogram 擠掉濾鏡清單 | 右側欄高度分配 | 無視窗測試 | |
-| 3 | View 選單缺口 | Dot for Dot、Show All、貼齊路徑 / 邊界 / 等距、Display Filters | app-core 與無視窗測試 | |
-| 4 | File 選單缺口 | Open Location、Open as Link Layer、Copy Image Location(依賴引擎沒有的模型時,先記錄做得到的範圍) | 同上 | |
+| 1 | 過期的 `colors` 測試 | 選單項目改成開對話框後的新流程 | 該測試 | 完成 |
+| 2 | Histogram 擠掉濾鏡清單 | 右側欄高度分配 | 無視窗測試 | 完成 |
+| 3 | View 選單缺口 | Dot for Dot、Show All、貼齊路徑 / 邊界 / 等距、Display Filters | app-core 與無視窗測試 | 完成:貼齊路徑 / 邊界、Dot for Dot、Display Filters。未做:Show All(合成只算畫布範圍)、等距吸附(GIMP 只用在矩形吸附,本專案沒有) |
+| 4 | File 選單缺口 | Open Location、Open as Link Layer、Copy Image Location(依賴引擎沒有的模型時,先記錄做得到的範圍) | 同上 | 完成:Open Location、Copy Image Location。未做:Open as Link Layer(引擎沒有連結圖層) |
 | 5 | 非破壞性濾鏡 | 遮罩顯示與編輯、沒有選項的濾鏡可保持可編輯、群組圖層 | 引擎測試、XCF 往返 | |
 | 6 | 前景選取 | Levin 演算法(GIMP 預設)、套用前的遮罩預覽 | 引擎與 app-core 測試 | |
 | 7 | 慢濾鏡加速 | Diffraction、Focus Blur、Waterpixels;輸出不變 | 既有測試、perf 前後比較 | |

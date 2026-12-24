@@ -6,8 +6,8 @@
 
 | 選單 | 缺 | 備註 |
 |---|---|---|
-| File | Open Location、Open as Link Layer、Copy Image Location | |
-| View | Dot for Dot、Show All、Snap 到路徑 / 邊界 / 等距、Display Filters | |
+| File | Open as Link Layer | |
+| View | Show All、Snap 到等距 | |
 | Image | Indexed 模式(Image > Mode)、32 位元整數 / 64 位元浮點 | 完成 |
 | Filters / Generic | GEGL Graph | 需要通用運算圖 |
 | Filters / Render | — | 完成 |
@@ -27,3 +27,5 @@ View 選單與 GIMP 的差異:視圖旋轉 / 翻轉時尺規不跟著轉,文字�
 扭曲與對應(Apply Lens、Engrave、Newsprint、Value Propagate、Fractal Trace、Illusion、Little Planet、Panorama Projection、Recursive Transform、Paper Tile)的差異:Apply Lens 背景固定透明;Fractal Trace 與兩個投影沒有縮小時的區域取樣,投影的寬高固定用圖層大小;Recursive Transform 只有一個矩陣,以縮放 / 旋轉 / 位移設定(GIMP 在畫布上拖四角、可多個矩陣),沒有 Fade color;Paper Tile 的種子預設 0。
 通用類(Convolution Matrix、Distance Map、Normal Map):矩陣對話框沒有 GIMP 的旋轉 / 翻轉按鈕;選項超過 12 個的濾鏡對話框中段會捲動。
 格線顏色只有前景色(GIMP 另有背景色,虛線的另一段固定白色),以四個預設色設定、沒有顏色對話框,畫面上半透明;Print Size 的 X / Y 解析度相等時連動,沒有連動開關。
+
+Display Filters 是 View 下的子選單,一次只能套一個(GIMP 可疊多個),沒有 ACES 曲線與 Clip Warning。Dot for Dot 以 96 ppi 當螢幕解析度,只看影像的水平解析度。Open Location 下載用系統的 curl,存到暫存資料夾再開啟。
