@@ -239,7 +239,7 @@
 | 3 | TIFF | 依 `plug-ins/file-tiff`:8/16 位元、灰階 / RGB / Alpha、多頁開成多圖層、常見壓縮、ICC、解析度 | 同上 | 完成:8 種(含 LZW、deflate、PackBits、灰階、索引色、16 位元、多圖層)與 GIMP 3.2.8 比對差 ≤1。自己解析格式(`tiff` 套件不支援索引色與灰階加 alpha)。未做:BigTIFF、浮點、CMYK、JPEG / 傳真壓縮、匯出選項 |
 | 4 | GIF | 依 `file-gif-load.c`、`file-gif-export.c`:讀(多格開成多圖層、透明)、寫(索引色) | 同上 | 完成:靜態、透明、交錯、動畫與 GIMP 3.2.8 像素一致,圖層名稱相同。未做:匯出動畫與交錯、註解 |
 | 5 | PSD | 依 `plug-ins/file-psd`:先讀(圖層、群組、混合模式、遮罩、不透明度),再寫;範圍與做不到的記在檔頭 | 引擎測試、與 GIMP 互讀 | 完成:讀寫;8 / 16 位元、灰階、索引色、群組、遮罩、混合模式與 GIMP 3.2.8 互讀,像素差 0。未做:PSB、CMYK、剪裁群組、圖層效果與文字;16 位元檔的群組攤開(引擎群組只支援 8 位元) |
-| 6 | 濾鏡比對收尾 | `filter-compare.md` 未查清的項目 | 重跑比對工具;修正處加引擎測試 | |
+| 6 | 濾鏡比對收尾 | `filter-compare.md` 未查清的項目 | 重跑比對工具;修正處加引擎測試 | 部分完成:重跑比對;Noise Reduction 改為照 GEGL 就地更新;Whirl Pinch 查出是取樣器缺縮小濾波。其餘(Perlin、Waterpixels、Fractal Trace、Newsprint 非預設、各類取樣邊界差)維持 `filter-compare.md` 的未查清清單 |
 | 7 | 選取與填色缺口 | 矩形選取的位置 / 大小欄位、構圖參考線、自動縮小;油漆桶即時預覽與 Ctrl 取色 | app-core 測試 |完成:矩形 / 橢圓選取的高亮、構圖參考線、可輸入的 X / Y / 寬 / 高、Auto shrink;油漆桶按下即預覽、拖曳加填、放開成一步,Ctrl 吸色。畫面待第 11 項檢查 |
 | 8 | 漸層編輯 | 依 GIMP 色標對話框:顏色、位置、混合曲線;存成自訂漸層 | app-core 與無視窗測試 | |
 | 9 | 筆刷進階 | 自訂與編輯筆刷動態、mandala / tiling 對稱、筆刷編輯器 | 引擎與 app-core 測試 | |

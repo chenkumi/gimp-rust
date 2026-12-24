@@ -397,6 +397,27 @@ fn iterate_3x3(win: &Win, out: Rect, n: u32, abyss: Abyss, step: fn(&[f32], usiz
     }).collect()
 }
 
+/// `noise-reduction.c` 的 `process`:同一個緩衝區反覆就地處理,每次範圍縮一圈;輸出取離邊界 `n` 的部分。
+fn reduce_noise(win: &Win, out: Rect, n: u32) -> Vec<[f32; 4]> {
+    let stride = (out.w + 2 * n) as usize;
+    let rows = (out.h + 2 * n) as usize;
+    let mut buf = vec![0.0f32; stride * rows * 4];
+    for j in 0..rows {
+        for i in 0..stride {
+            let p = win.get(out.x - n as i32 + i as i32, out.y - n as i32 + j as i32, Abyss::None);
+            buf[(j * stride + i) * 4..][..4].copy_from_slice(&p);
+        }
+    }
+    for it in 0..n as usize {
+        let grow = (n as usize - 1 - it) * 2;
+        noise_reduction_step(&mut buf, stride, out.w as usize + grow, out.h as usize + grow);
+    }
+    (0..out.h as usize).flat_map(|j| (0..out.w as usize).map(move |i| (i, j))).map(|(i, j)| {
+        let o = ((j + n as usize) * stride + i + n as usize) * 4;
+        [buf[o], buf[o + 1], buf[o + 2], buf[o + 3]]
+    }).collect()
+}
+
 /// 8 個鄰居(左上起列優先、不含中心)在 `src` 裡相對中心的偏移(以 f32 計)。
 fn neighbour_offsets(stride: usize) -> [isize; 8] {
     let s = stride as isize;
@@ -433,7 +454,8 @@ fn mean_curvature_flow(src: &[f32], stride: usize, dst: &mut [f32], w: usize, h:
 }
 
 /// `noise-reduction.c` 的 `noise_reduction`:每個通道試著往 8 個鄰居各「抹」一半,只收下不讓任何一軸的二階差變大的,取平均。
-fn noise_reduction_step(src: &[f32], stride: usize, dst: &mut [f32], w: usize, h: usize) {
+/// GEGL 就地更新(`INPLACE`):後面的像素讀到左邊與上面剛算出的值。
+fn noise_reduction_step(buf: &mut [f32], stride: usize, w: usize, h: usize) {
     let o = neighbour_offsets(stride);
     let metric = |before: f32, center: f32, after: f32| {
         let m = center * 2.0 - before - after;
@@ -442,10 +464,9 @@ fn noise_reduction_step(src: &[f32], stride: usize, dst: &mut [f32], w: usize, h
     for y in 0..h {
         for x in 0..w {
             let center = ((y + 1) * stride + x + 1) * 4;
-            let at = |off: isize, c: usize| src[(center as isize + off) as usize + c];
-            let d = (y * stride + x) * 4;
             for c in 0..3 {
-                let cen = src[center + c];
+                let at = |off: isize, c: usize| buf[(center as isize + off) as usize + c];
+                let cen = buf[center + c];
                 let reference: [f32; 4] = std::array::from_fn(|axis| metric(at(o[axis], c), cen, at(o[7 - axis], c)));
                 let (mut sum, mut count) = (cen, 1);
                 for dir in 0..8 {
@@ -456,9 +477,8 @@ fn noise_reduction_step(src: &[f32], stride: usize, dst: &mut [f32], w: usize, h
                         count += 1;
                     }
                 }
-                dst[d + c] = sum / count as f32;
+                buf[center + c] = sum / count as f32;
             }
-            dst[d + 3] = src[center + 3];
         }
     }
 }
@@ -1221,7 +1241,7 @@ pub(super) fn procs() -> Vec<NbhdProc> {
             space: |_| Space::NonLinear,
             build: |a| {
                 let n = arg(a, "iterations", 4.0).max(0.0) as u32;
-                Box::new(move |win, out| iterate_3x3(win, out, n, Abyss::None, noise_reduction_step))
+                Box::new(move |win, out| reduce_noise(win, out, n))
             },
         },
         NbhdProc {
@@ -1485,13 +1505,14 @@ mod tests {
 
     #[test]
     fn noise_reduction_smears_a_spike_by_the_gegl_rule() {
-        let f: TileFn = Box::new(|win, out| iterate_3x3(win, out, 1, Abyss::None, noise_reduction_step));
+        let f: TileFn = Box::new(|win, out| reduce_noise(win, out, 1));
         let out = run(&f, 7, 7, |x, y| if (x, y) == (3, 3) { [1.0, 1.0, 1.0, 1.0] } else { [0.0, 0.0, 0.0, 1.0] });
         // 中心:8 個鄰居的一半值 0.5 都不讓二階差變大 → (1 + 8 · 0.5) / 9。
         assert!((at(&out, 7, 3, 3)[0] - 5.0 / 9.0).abs() < 1e-6, "{}", at(&out, 7, 3, 3)[0]);
         assert_eq!(at(&out, 7, 3, 3)[3], 1.0, "alpha is copied");
-        let flat = run(&f, 5, 5, |_, _| [0.3, 0.3, 0.3, 1.0]);
-        assert!(flat.iter().skip(6).take(3).all(|p| (p[0] - 0.3).abs() < 1e-6));
+        // 就地更新:右邊的像素讀到中心剛算出的值;平坦的內部不變。
+        let flat = run(&f, 9, 9, |_, _| [0.3, 0.3, 0.3, 1.0]);
+        assert!((at(&flat, 9, 4, 4)[0] - 0.3).abs() < 1e-6, "{}", at(&flat, 9, 4, 4)[0]);
     }
 
     #[test]

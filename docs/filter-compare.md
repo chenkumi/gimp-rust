@@ -15,6 +15,8 @@
 - Curves:端點不在 0 / 1 的對角線曲線不是 identity。
 - Edge、Convolution Matrix 的 `Loop` 邊界(原本當成 Clamp;Edge 的選單也補上)。
 
+- Noise Reduction:GEGL 是就地更新(後面的像素讀到剛算出的值),原本用兩個緩衝區;改正後相異像素由 7% 降到 1% 以下,剩下的落在 64 像素欄邊界(GEGL 分塊處理,結果本身取決於分塊)。
+
 ## 刻意不照抄
 
 - Sobel:GEGL 取像素少位移一格,整張輸出往右下偏 1 像素(GIMP 的 (x, y) 等於我們的 (x−1, y−1))。
@@ -43,5 +45,6 @@ Displace、Variable Blur、Bump Map 的差異來自 GIMP 端沒有遮罩圖,不�
 | Little Planet、Panorama Projection | 248 / ≤ 2% | 少量像素 |
 | Median Blur、Tile Paper、Wind、Deinterlace | 115–175 / ≤ 5% | 少量像素,多為單一通道 |
 | Waves、Ripple、Lens Distortion、Circular Motion Blur | 12–125 / ≤ 0.5% | 少量像素 |
-| Kaleidoscope、Whirl Pinch、Mosaic、Zoom Motion Blur、Noise Reduction、Color to Alpha | 7–41 / ≤ 16% | 多在邊界或半透明處 |
+| Kaleidoscope、Mosaic、Zoom Motion Blur、Color to Alpha | 7–41 / ≤ 16% | 多在邊界或半透明處 |
+| Whirl Pinch | 41 / 6% | GEGL 以 `gegl_sampler_compute_scale` 把局部縮放矩陣傳給 NoHalo,縮小處多做面積濾波;本專案的取樣器沒有這一段 |
 | Color Rotate、Red Eye、Oilify、Noise Spread、CIE LCh Noise、Bloom、Linear Motion Blur | 3–35 / 極少(Bloom 6%) | |
