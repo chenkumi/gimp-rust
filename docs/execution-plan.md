@@ -388,3 +388,4 @@
 | 20 | JPEG 匯出選項 Progressive、Optimize、Subsampling | 引擎測試(檔頭標記) | 完成:沒有 smoothing、restart、DCT、算術編碼、CMYK;匯出對話框只編譯 |
 | 21 | 濾鏡比對:Median Blur、Deinterlace 對齊;Paper Tile 查明原因 | GIMP 3.2.8 逐像素比對(181 / 227 一致) | 完成 |
 | 22 | 圖層合成模式 clip-to-backdrop(*Layer > Clip to backdrop*)與 PSD 剪裁群組 | 引擎測試、畫面檢查、GIMP 3.2.8 開我們寫的 XCF / PSD | 完成:沒有 union / clip-to-layer / intersection;PSD 多個連續剪裁圖層的匯出沒有和 Photoshop 比對 |
+| 23 | 濾鏡比對:Perlin Noise、Newsprint、Fractal Trace、Whirl Pinch、全景投影、Waterpixels | GIMP 3.2.8 逐像素比對(181 → 187 / 227 一致,見 `filter-compare.md`) | 完成 |
