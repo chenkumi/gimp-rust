@@ -121,9 +121,15 @@ fn deinterlace(args: &Args) -> TileFn {
         if size == 0 || at.rem_euclid(2) != keep {
             return original;
         }
+        // 超出右 / 下緣的列、欄是透明的:GEGL 的來源矩形只夾起點,長度超出影像,用 `ABYSS_NONE` 讀。
         let read = |p: i32| {
-            let p = p.clamp(0, length - 1);
-            if vertical { win.raw(l.x + p, y) } else { win.raw(x, l.y + p) }
+            if !(0..length).contains(&p) {
+                [0.0; 4]
+            } else if vertical {
+                win.raw(l.x + p, y)
+            } else {
+                win.raw(x, l.y + p)
+            }
         };
         let mut sum = [0.0f32; 3];
         let mut alpha = 0.0f32;
