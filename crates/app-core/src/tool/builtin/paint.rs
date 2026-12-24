@@ -377,6 +377,7 @@ mod tests {
         let mut options = ToolOptions::defaults(&paint_options());
         options.set("stabilizer", Value::String(stabilizer.into()));
         let env = ToolEnv {
+            quick_mask: false,
             doc: DocId(1),
             revision: 0,
             doc_size: Size { w: 100, h: 100 },

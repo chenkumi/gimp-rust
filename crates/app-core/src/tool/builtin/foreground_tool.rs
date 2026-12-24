@@ -2,10 +2,15 @@
 //!
 //! Source: `app/tools/gimpforegroundselecttool.c` and `gimpforegroundselectoptions.c` (GPL-3.0-or-later): the outline
 //! makes the unknown area, strokes mark foreground, background or unknown (`draw-mode`, `stroke-width` 10,
-//! `engine` Levin, `iterations` 2 for Global), Enter makes the selection. The pixels are worked out by the engine (`SelectionShape::Matting`).
+//! `engine` Levin, `iterations` 2 for Global). The pixels are worked out by the engine (`SelectionShape::Matting`).
+//! The first Enter shows the mask (`gimp_foreground_select_tool_preview`), a new or undone stroke recomputes it, and
+//! the second Enter makes the selection (`gimp_foreground_select_tool_commit`). The preview is an open transaction:
+//! the selection plus Quick Mask, which tints what is not selected; applying turns Quick Mask off again.
 //!
-//! Not aligned: the outline is one free-hand drag (GIMP also takes polygon vertices), there is no preview of the mask
-//! before Enter, the strokes are shown as thin lines, and Backspace removes the last stroke instead of Undo.
+//! Not aligned: the outline is one free-hand drag (GIMP also takes polygon vertices); the preview is Quick Mask's red
+//! (GIMP: `mask-color`, blue, and a grayscale `preview-mode`) and shows the result combined with the selection in
+//! Add / Subtract / Intersect mode; no preview while Quick Mask is already on; the strokes are shown as thin lines;
+//! a computation that has started is not interrupted by the next stroke.
 
 use gimp_engine::command::{MattingEngine, SelectionOp, SelectionShape, TrimapMark, TrimapStroke};
 use gimp_engine::extension::ParamType;
@@ -58,11 +63,13 @@ pub struct ForegroundTool {
     pending: Option<Pending>,
     /// The button is down, drawing the outline or a stroke.
     drawing: bool,
+    /// The transaction that shows the mask is open.
+    previewing: bool,
 }
 
 impl ForegroundTool {
     pub fn new() -> Self {
-        Self { info: foreground_info(), pending: None, drawing: false }
+        Self { info: foreground_info(), pending: None, drawing: false, previewing: false }
     }
 
     fn overlay(&self) -> Overlay {
@@ -91,26 +98,60 @@ impl ForegroundTool {
         vec![]
     }
 
-    /// Enter or leaving the tool. Without a stroke there is nothing to work from.
-    fn commit(&mut self, env: &ToolEnv) -> ToolOutput {
-        self.drawing = false;
-        let mut out = ToolOutput::none().with_overlay(Overlay::empty());
-        if let Some(p) = self.pending.take().filter(|p| !p.strokes.is_empty()) {
-            let iterations = env.options.float("iterations").unwrap_or(2.0) as u32;
-            let engine = match env.options.get("engine") {
-                Some(Value::String(s)) if s == "global" => MattingEngine::Global,
-                _ => MattingEngine::Levin,
-            };
-            let shape = SelectionShape::Matting { layer: p.layer, outline: p.outline, strokes: p.strokes, engine, iterations };
-            out.actions.push(Action::Task { label: "Foreground Select".into(), command: Command::Select { doc: env.doc, op: p.op, shape } });
+    fn select(&self, env: &ToolEnv) -> Option<Command> {
+        let p = self.pending.as_ref().filter(|p| !p.strokes.is_empty())?;
+        let iterations = env.options.float("iterations").unwrap_or(2.0) as u32;
+        let engine = match env.options.get("engine") {
+            Some(Value::String(s)) if s == "global" => MattingEngine::Global,
+            _ => MattingEngine::Levin,
+        };
+        let shape = SelectionShape::Matting { layer: p.layer, outline: p.outline.clone(), strokes: p.strokes.clone(), engine, iterations };
+        Some(Command::Select { doc: env.doc, op: p.op, shape })
+    }
+
+    /// (Re)computes the shown mask; without a stroke the preview is closed.
+    fn preview(&mut self, env: &ToolEnv) -> Vec<Action> {
+        let mut out = Vec::new();
+        if std::mem::take(&mut self.previewing) {
+            out.push(Action::AbortTransaction);
+        }
+        if let Some(command) = self.select(env) {
+            self.previewing = true;
+            out.push(Action::BeginTransaction { label: "Foreground Select".into() });
+            out.push(Action::TxTask { label: "Foreground Select".into(), command });
+            out.push(Action::TxExecute(Command::SetQuickMask { doc: env.doc, enabled: true }));
         }
         out
     }
 
+    /// The second Enter, or leaving the tool. Without a stroke there is nothing to work from.
+    fn commit(&mut self, env: &ToolEnv) -> ToolOutput {
+        self.drawing = false;
+        let mut out = ToolOutput::none().with_overlay(Overlay::empty());
+        if std::mem::take(&mut self.previewing) {
+            out.actions = vec![Action::TxExecute(Command::SetQuickMask { doc: env.doc, enabled: false }), Action::CommitTransaction];
+        } else if let Some(command) = self.select(env) {
+            out.actions.push(Action::Task { label: "Foreground Select".into(), command });
+        }
+        self.pending = None;
+        out
+    }
+
     fn discard(&mut self) -> ToolOutput {
+        let mut out = ToolOutput::none().with_overlay(Overlay::empty());
+        if std::mem::take(&mut self.previewing) {
+            out.actions.push(Action::AbortTransaction);
+        }
         self.pending = None;
         self.drawing = false;
-        ToolOutput::none().with_overlay(Overlay::empty())
+        out
+    }
+
+    /// Takes the last stroke back and, while the mask is shown, computes it again.
+    fn unstroke(&mut self, env: &ToolEnv) -> Option<ToolOutput> {
+        self.pending.as_mut()?.strokes.pop()?;
+        let actions = if self.previewing { self.preview(env) } else { vec![] };
+        Some(ToolOutput { actions, overlay: Some(self.overlay()), consumed: true, ..Default::default() })
     }
 }
 
@@ -141,8 +182,10 @@ impl Tool for ForegroundTool {
                     if self.pending.as_ref().is_some_and(|p| p.strokes.is_empty() && p.outline.len() < 3) {
                         self.pending = None;
                     }
+                    if self.previewing { self.preview(env) } else { vec![] }
+                } else {
+                    vec![]
                 }
-                vec![]
             }
             PointerPhase::Cancel if self.drawing => {
                 self.drawing = false;
@@ -163,19 +206,31 @@ impl Tool for ForegroundTool {
             return ToolOutput::none();
         }
         match e.key {
+            // Quick Mask already on: turning it off again would lose what the user painted, so apply at once.
+            Key::Enter if !self.previewing && !env.quick_mask && self.select(env).is_some() => {
+                let actions = self.preview(env);
+                ToolOutput { actions, ..Default::default() }.consumed()
+            }
             Key::Enter => self.commit(env).consumed(),
             Key::Escape => self.discard().consumed(),
-            Key::Backspace => {
-                if let Some(p) = &mut self.pending {
-                    p.strokes.pop();
-                }
-                ToolOutput::none().with_overlay(self.overlay()).consumed()
-            }
+            Key::Backspace => self.unstroke(env).unwrap_or_else(|| ToolOutput::none().consumed()),
             _ => ToolOutput::none(),
         }
     }
 
-    fn control(&mut self, action: ControlAction, _: ControlReason, env: &ToolEnv) -> ToolOutput {
+    fn undo(&mut self, env: &ToolEnv) -> Option<ToolOutput> {
+        self.unstroke(env)
+    }
+
+    fn busy(&self) -> bool {
+        self.previewing
+    }
+
+    fn control(&mut self, action: ControlAction, reason: ControlReason, env: &ToolEnv) -> ToolOutput {
+        // A failed command already rolled the transaction back.
+        if reason == ControlReason::ExecutionFailed {
+            self.previewing = false;
+        }
         match action {
             ControlAction::Commit => self.commit(env),
             ControlAction::Halt => self.discard(),

@@ -21,6 +21,8 @@ pub enum Action {
     BeginTransaction { label: String },
     /// A command inside the open transaction, including `StrokeBegin` / `StrokeSegment` / `StrokeEnd`.
     TxExecute(Command),
+    /// A slow `TxExecute`: `label` names it on the progress bar.
+    TxTask { label: String, command: Command },
     CommitTransaction,
     AbortTransaction,
 

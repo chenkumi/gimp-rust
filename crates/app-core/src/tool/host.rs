@@ -31,6 +31,7 @@ pub struct EnvData {
     pub doc_size: Size,
     pub active_layer: Option<LayerId>,
     pub layers: Vec<LayerRow>,
+    pub quick_mask: bool,
     pub selection_bounds: Option<Rect>,
     pub selection_gen: u64,
     pub path: Option<gimp_engine::PathInfo>,
@@ -65,6 +66,7 @@ impl EnvSource for EngineEnvSource {
             doc_size: info.size,
             active_layer: info.active_layer,
             layers: LayerRow::rows_of(&info, &self.selected.lock().unwrap()),
+            quick_mask: info.quick_mask,
             selection_bounds: info.selection_bounds,
             selection_gen: self.selection_gen.load(std::sync::atomic::Ordering::SeqCst),
             path: info.active_path.and_then(|id| info.paths.iter().find(|p| p.id == id)).cloned(),
@@ -285,6 +287,7 @@ impl ToolHost {
             doc_size: data.doc_size,
             active_layer: data.active_layer,
             layers: &data.layers,
+            quick_mask: data.quick_mask,
             selection_bounds: data.selection_bounds,
             selection_gen: data.selection_gen,
             path: data.path.as_ref(),
@@ -418,6 +421,10 @@ impl ToolHost {
                     }
                     let i = self.ensure_interaction();
                     self.executor.tx_execute(i, c);
+                }
+                Action::TxTask { label, command } => {
+                    let i = self.ensure_interaction();
+                    self.executor.tx_execute_labelled(i, &label, command);
                 }
                 Action::CommitTransaction => {
                     let i = self.ensure_interaction();

@@ -44,6 +44,7 @@ pub struct ToolEnv<'a> {
     pub doc_size: Size,
     pub active_layer: Option<LayerId>,
     pub layers: &'a [LayerRow],
+    pub quick_mask: bool,
     pub selection_bounds: Option<Rect>,
     pub selection_gen: u64,
     /// The path the Paths tool edits (`None` = there is none yet).

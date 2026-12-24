@@ -541,6 +541,7 @@ fn crop_selected_layers_only_resizes_the_layer_and_fills_what_is_new() {
 #[test]
 fn foreground_select_takes_what_is_painted_on_enter() {
     use app_core::tool::builtin::foreground_tool::FOREGROUND_SELECT;
+    use gimp_engine::Engine;
     let white = gimp_engine::Rgba { r: 1.0, g: 1.0, b: 1.0, a: 1.0 };
     let s = app_core::Session::new_blank((400, 300), gimp_engine::Resolution::default(), gimp_engine::Unit::Pixel, Some(white), gimp_engine::PixelFormat::RGBA8, gimp_engine::ColorSpace::SRGB, None);
     // A black square on the white background, then a loose outline around it and one stroke inside.
@@ -557,9 +558,20 @@ fn foreground_select_takes_what_is_painted_on_enter() {
     s.pointer_up(&at(80.0, 82.0, 40, Mods::default()), Button::Primary);
     settle(&s);
     drag(&s, (110.0, 125.0), (140.0, 125.0), Mods::default());
-    // Leaving the tool makes the selection.
-    use_tool(&s, select::RECT_SELECT);
-    settle(&s);
-    let b = s.model().selection_bounds.expect("selection");
+    // The first Enter shows the mask (selection + Quick Mask, not committed), the second applies it.
+    let enter = || {
+        s.tool_key(&app_core::tool::KeyEvent { key: app_core::tool::Key::Enter, pressed: true, mods: Mods::default() });
+        settle(&s);
+    };
+    let doc = s.engine().documents()[0];
+    let steps = s.engine().undo_state(doc).unwrap().steps.len();
+    enter();
+    assert_eq!(s.engine().undo_state(doc).unwrap().steps.len(), steps, "the preview is not in the history");
+    assert_eq!(s.engine().document(doc).unwrap().selection_bounds, None);
+    enter();
+    let info = s.engine().document(doc).unwrap();
+    assert!(!info.quick_mask);
+    assert_eq!(s.engine().undo_state(doc).unwrap().steps.len(), steps + 1);
+    let b = info.selection_bounds.expect("selection");
     assert_eq!((b.x, b.y, b.w, b.h), (100, 100, 50, 50));
 }

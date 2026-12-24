@@ -640,6 +640,7 @@ mod tests {
             doc_size: Size { w: 100, h: 100 },
             active_layer: layer,
             layers: &[],
+            quick_mask: false,
             selection_bounds: sel,
             selection_gen: 0,
             path: None, paths: &[], gradient: None, pattern: None, font: "Sans-serif",
@@ -731,6 +732,7 @@ mod tests {
         let mut options = ToolOptions::defaults(&specs);
         options.set("antialias", gimp_engine::Value::Bool(false));
         let env = ToolEnv {
+            quick_mask: false,
             doc: DocId(1), revision: 0, doc_size: Size { w: 1, h: 1 }, active_layer: None, layers: &[], selection_bounds: None,
             selection_gen: 0, path: None, paths: &[], gradient: None, pattern: None, font: "Sans-serif", in_flight: 0, image_per_screen: 1.0, fg: Rgba { r: 0.0, g: 0.0, b: 0.0, a: 1.0 }, bg: Rgba { r: 1.0, g: 1.0, b: 1.0, a: 1.0 },
             options: &options, unit: gimp_engine::Unit::Pixel, resolution: gimp_engine::Resolution::default(), query: &NoQuery,
@@ -746,6 +748,7 @@ mod tests {
             options.set(name, value.clone());
         }
         let env = ToolEnv {
+            quick_mask: false,
             doc: DocId(1), revision: 0, doc_size: Size { w: 100, h: 100 }, active_layer: None, layers: &[], selection_bounds: None,
             selection_gen: 0, path: None, paths: &[], gradient: None, pattern: None, font: "Sans-serif", in_flight: 0, image_per_screen: 1.0, fg: Rgba { r: 0.0, g: 0.0, b: 0.0, a: 1.0 }, bg: Rgba { r: 1.0, g: 1.0, b: 1.0, a: 1.0 },
             options: &options, unit: gimp_engine::Unit::Pixel, resolution: gimp_engine::Resolution::default(), query: &NoQuery,
