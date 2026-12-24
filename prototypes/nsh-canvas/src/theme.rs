@@ -144,6 +144,8 @@ pub const ICON: f32 = 22.0;
 pub const FIELD_H: f32 = 32.0;
 pub const FIELD_S: f32 = 56.0;
 pub const FIELD_L: f32 = 72.0;
+/// 選項很多的濾鏡對話框,中段最多這麼高,超過就捲動。
+pub const DIALOG_BODY_MAX: f32 = 520.0;
 /// 版面間距:區塊內部 padding 16、元件之間 gap 8(輸入欄位、按鈕自己的 padding 不在此列)。
 pub const PAD: f32 = 16.0;
 pub const GAP: f32 = 8.0;

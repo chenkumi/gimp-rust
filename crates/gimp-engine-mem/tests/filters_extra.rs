@@ -90,6 +90,29 @@ fn distort_and_map_filters_run_and_keep_what_their_sources_keep() {
     assert!(data.chunks(4).any(|p| p == [0, 255, 255, 255]));
 }
 
+#[test]
+fn generic_filters_follow_the_matrix_and_distance_rules() {
+    // The default matrix (only the centre) changes nothing.
+    let e = MemEngine::new();
+    let ids = doc(&e, RED);
+    assert_eq!(apply(&e, ids, "gimp:convolution-matrix", vec![])[..4], [255, 0, 0, 255]);
+    // A matrix summing to zero is normalised to offset 0.5: a flat layer becomes mid gray (linear), alpha kept at 0.5 offset.
+    let e = MemEngine::new();
+    let ids = doc(&e, RED);
+    let data = apply(&e, ids, "gimp:convolution-matrix", vec![("c3", Value::Float(1.0)), ("c2", Value::Float(-1.0)), ("alpha", Value::Bool(false))]);
+    assert_eq!(data[4 * 27..4 * 28], [188, 188, 188, 255]);
+    // Distance Map with the abyss below the threshold: the border is 1 step away, the centre of 8×8 is 4, normalised.
+    let e = MemEngine::new();
+    let ids = doc(&e, RED);
+    let data = apply(&e, ids, "gimp:distance-map", vec![("metric", Value::Int(1))]);
+    assert!(data[0] < data[4 * 27]);
+    assert_eq!(data[4 * 27..4 * 28], [255, 255, 255, 255]);
+    // A flat layer has a flat normal map pointing straight up.
+    let e = MemEngine::new();
+    let ids = doc(&e, RED);
+    assert_eq!(apply(&e, ids, "gimp:normal-map", vec![])[4 * 27..4 * 28], [128, 128, 255, 255]);
+}
+
 const RED: Rgba = Rgba { r: 1.0, g: 0.0, b: 0.0, a: 1.0 };
 
 #[test]

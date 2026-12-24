@@ -364,6 +364,8 @@ enum ExtraWidget {
     /// A choice of one of the image's layers (title, whether "None" is allowed). The list is read while the dialog is
     /// shown: the menus are built before the layers they will offer exist.
     Layer(String, bool),
+    /// One number of Convolution Matrix; all of them show together as the 5 × 5 grid.
+    Cell,
 }
 
 /// The layers a filter's second input can be (`ExtraWidget::Layer`).
@@ -5596,6 +5598,20 @@ fn adjust_panel(a: Rc<DialogSpec>) -> View {
         global::<AdjustOpen>().set(AdjustOpen(None));
     };
     let mut p = panel().min_w(px(420.0)).child(text({ let l = a.label; move || l }).text_color(rgb(MUTED())));
+    // Everything between the title and the buttons; a filter with many options scrolls.
+    let mut body = view().flex_col().gap(px(GAP));
+    let cells: Vec<(&'static str, f64)> = a.extras.iter().filter(|e| matches!(e.widget, ExtraWidget::Cell)).map(|e| (e.key, e.default)).collect();
+    if cells.len() == 25 {
+        // The keys run column by column (the letter is the column), as GIMP lays the matrix out.
+        for y in 0..5 {
+            let mut row = view().flex_row().gap(px(GAP));
+            for x in 0..5 {
+                let ((key, default), shown, set) = (cells[x * 5 + y], a.clone(), a.clone());
+                row = row.child(number_field(FIELD_S, move || Some(color_value(shown.filter, key, default)), None, None, move |v| set.set(key, v)));
+            }
+            body = body.child(row);
+        }
+    }
     if a.levels_tools {
         use app_core::levels_pick::Pick;
         let auto = a.clone();
@@ -5603,7 +5619,7 @@ fn adjust_panel(a: Rc<DialogSpec>) -> View {
         for (label, kind) in [("Black", Pick::Black), ("Gray", Pick::Gray), ("White", Pick::White)] {
             row = row.child(chip(move || label.into(), || false, move || global::<AdjustPick>().set(AdjustPick(Some(kind)))));
         }
-        p = p.child(row);
+        body = body.child(row);
     }
     if !a.ranges.is_empty() {
         let (mut row, filter, n) = (radio_row(), a.filter, a.ranges.len());
@@ -5611,7 +5627,7 @@ fn adjust_panel(a: Rc<DialogSpec>) -> View {
             let s = a.clone();
             row = row.child(radio_chip(move || (*label).into(), move || (color_value(filter, "range", 0.0) as usize).min(n - 1) == i, move || s.set("range", i as f64)));
         }
-        p = p.child(row);
+        body = body.child(row);
     }
     for e in &a.extras {
         let (key, default, s) = (e.key, e.default, a.clone());
@@ -5622,22 +5638,23 @@ fn adjust_panel(a: Rc<DialogSpec>) -> View {
                     let s = s.clone();
                     row = row.child(radio_chip(move || label.clone(), move || color_value(filter, key, default) == v, { let s = s.clone(); move || s.set(key, v) }));
                 }
-                p = p.child(text({ let t = title.clone(); move || t.clone() }).text_color(rgb(MUTED()))).child(row);
+                body = body.child(text({ let t = title.clone(); move || t.clone() }).text_color(rgb(MUTED()))).child(row);
             }
             ExtraWidget::Layer(title, optional) => {
                 let optional = *optional;
-                p = p.child(text({ let t = title.clone(); move || t.clone() }).text_color(rgb(MUTED())));
+                body = body.child(text({ let t = title.clone(); move || t.clone() }).text_color(rgb(MUTED())));
                 let mut row = radio_row();
                 for (label, v) in input_layers(optional) {
                     let (shown, set) = (s.clone(), s.clone());
                     row = row.child(radio_chip(move || label.clone(), move || shown.value(key, default) == v, move || set.set(key, v)));
                 }
-                p = p.child(row);
+                body = body.child(row);
             }
             ExtraWidget::Toggle(label) => {
                 let (l, s2) = (label.clone(), s.clone());
-                p = p.child(toggle_chip(move || l.clone(), move || color_value(s.filter, key, default) != 0.0, move || s2.set(key, if color_value(s2.filter, key, default) != 0.0 { 0.0 } else { 1.0 })));
+                body = body.child(toggle_chip(move || l.clone(), move || color_value(s.filter, key, default) != 0.0, move || s2.set(key, if color_value(s2.filter, key, default) != 0.0 { 0.0 } else { 1.0 })));
             }
+            ExtraWidget::Cell => {}
         }
     }
     if let Some(markers) = a.histogram {
@@ -5661,11 +5678,11 @@ fn adjust_panel(a: Rc<DialogSpec>) -> View {
                 drag.set("high", start.max(bin));
             });
         }
-        p = p.child(graph.child(image(move || adjust_histogram(&s, markers)).w_full().h_full()));
+        body = body.child(graph.child(image(move || adjust_histogram(&s, markers)).w_full().h_full()));
         // `gimp_threshold_tool_auto_clicked`: Otsu's threshold up to the top.
         if a.filter == "threshold" {
             let auto = a.clone();
-            p = p.child(view().flex_row().child(chip(|| "Auto".into(), || false, move || {
+            body = body.child(view().flex_row().child(chip(|| "Auto".into(), || false, move || {
                 let Some(low) = session().auto_threshold(color_value("threshold", "channel", 0.0) as usize) else { return };
                 auto.set("low", low as f64);
                 auto.set("high", 255.0);
@@ -5678,8 +5695,10 @@ fn adjust_panel(a: Rc<DialogSpec>) -> View {
         let k = move || if is_ranged { range_key(s.range(), key) } else { key };
         let (get, set) = (k.clone(), k.clone());
         let s2 = a.clone();
-        p = p.child(value_field_step(label, "", move || color_value(filter, get(), default), range, range.1, slider_step(range), move |v| s2.set(set(), v)));
+        body = body.child(value_field_step(label, "", move || color_value(filter, get(), default), range, range.1, slider_step(range), move |v| s2.set(set(), v)));
     }
+    let long = a.params.len() + a.extras.len() > 12;
+    p = if long { p.child(scroll().max_h(px(DIALOG_BODY_MAX)).child(body)) } else { p.child(body) };
     let merge = a.clone();
     p = p.child(merge_toggle(move || merge.preview()));
     let (reset, cancel, apply) = (a.clone(), a.clone(), a.clone());
@@ -6498,6 +6517,8 @@ fn generic_filter(name: &str, choices: &[(&str, &[&str])]) -> Entry {
             let choices = [("Black", 0.0), ("White", 1.0), ("Foreground", 2.0), ("Background", 3.0)];
             let widget = ExtraWidget::Choice(p.label.clone(), choices.map(|(n, v)| (n.to_owned(), v)).to_vec());
             extras.push(Extra { key, default, widget });
+        } else if p.name.len() == 2 && info.name == "gimp:convolution-matrix" {
+            extras.push(Extra { key, default, widget: ExtraWidget::Cell });
         } else if p.ty == ParamType::Bool {
             extras.push(Extra { key, default, widget: ExtraWidget::Toggle(p.label.clone()) });
         } else if let Some(range) = p.range {
@@ -7118,7 +7139,14 @@ fn filters_entries() -> Vec<Entry> {
                 ]),
             ],
         ),
-        Entry::Sub("Generic".to_owned(), vec![color_action("Dilate", "gimp:dilate"), color_action("Erode", "gimp:erode")]),
+        Entry::Sub("Generic".to_owned(), vec![
+            generic_filter("gimp:convolution-matrix", &[("border", &["None", "Clamp", "Loop", "Black", "White"])]),
+            generic_filter("gimp:distance-map", &[("metric", &["Euclidean", "Manhattan", "Chebyshev"]), ("edge-handling", &["Above threshold", "Below threshold"])]),
+            generic_filter("gimp:normal-map", &[("x-component", &["Red", "Green", "Blue"]), ("y-component", &["Red", "Green", "Blue"])]),
+            Entry::Sep,
+            color_action("Dilate", "gimp:dilate"),
+            color_action("Erode", "gimp:erode"),
+        ]),
     ]
 }
 
