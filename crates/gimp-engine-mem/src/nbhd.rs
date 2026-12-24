@@ -514,33 +514,37 @@ fn median_blur(args: &Args) -> TileFn {
         }
         // 緩衝區每個執行緒重複使用:每像素配置記憶體比排序本身還貴。
         thread_local! {
-            static SCRATCH: std::cell::RefCell<(Vec<[f32; 4]>, Vec<(f32, f32)>)> = const { std::cell::RefCell::new((Vec::new(), Vec::new())) };
+            static SCRATCH: std::cell::RefCell<(Vec<[u32; 4]>, Vec<(u32, u32)>)> = const { std::cell::RefCell::new((Vec::new(), Vec::new())) };
         }
+        // `high-precision` 關閉(預設):每個分量量化成 1024 階,顏色以 alpha 的階數加權(`convert_values_to_bins`)。
+        const TOP: f32 = 1023.0;
+        let bin = |v: f32| (v.clamp(0.0, 1.0) * TOP + 0.5) as u32;
         SCRATCH.with_borrow_mut(|(items, v)| {
         items.clear();
         for dy in -r..=r {
             let w = outline[dy.unsigned_abs() as usize];
             for dx in -w..=w {
-                items.push(win.get(x + dx, y + dy, abyss));
+                items.push(win.get(x + dx, y + dy, abyss).map(bin));
             }
         }
         let mut pick = |c: usize, weighted: bool| -> f32 {
             v.clear();
-            v.extend(items.iter().map(|px| (px[c], if weighted { px[3] } else { 1.0 })));
-            let total: f32 = v.iter().map(|e| e.1).sum();
-            if total <= 0.0 {
+            v.extend(items.iter().map(|px| (px[c], if weighted { px[3] } else { 1 })));
+            let total: u64 = v.iter().map(|e| e.1 as u64).sum();
+            if total == 0 {
                 return 0.0;
             }
-            v.sort_unstable_by(|a, b| a.0.total_cmp(&b.0));
-            let need = (total as f64 * if weighted { p } else { ap }).ceil().max(1.0).min(total as f64) as f32 - 1e-4;
-            let mut acc = 0.0;
-            for (value, w) in v.iter() {
-                acc += w;
+            v.sort_unstable_by_key(|e| e.0);
+            // `histogram_get_median`。
+            let need = ((total as f64 * if weighted { p } else { ap }).ceil() as u64).max(1);
+            let mut acc = 0;
+            for &(value, w) in v.iter() {
+                acc += w as u64;
                 if acc >= need {
-                    return *value;
+                    return value as f32 / TOP;
                 }
             }
-            v.last().map_or(0.0, |e| e.0)
+            v.last().map_or(0.0, |e| e.0 as f32 / TOP)
         };
         [pick(0, true), pick(1, true), pick(2, true), pick(3, false)]
         })
@@ -1062,13 +1066,15 @@ mod tests {
         let spike = |x: i32, y: i32| if (x, y) == (2, 2) { [1.0, 1.0, 1.0, 1.0] } else { [0.2, 0.2, 0.2, 1.0] };
         let f = median_blur(&args(&[("radius", 1.0), ("neighborhood", 0.0)]));
         let out = run(&f, 5, 5, spike);
-        assert_eq!(at(&out, 5, 2, 2)[0], 0.2);
+        // 值量化成 1024 階(GEGL 的 `high-precision` 關閉)。
+        let low = 205.0 / 1023.0;
+        assert_eq!(at(&out, 5, 2, 2)[0], low);
         // 負半徑 = 百分位取補數:50% 不變;百分位 0 → 補成 100(最大值)。
         let inv = median_blur(&args(&[("radius", -1.0), ("neighborhood", 0.0), ("percentile", 0.0)]));
         assert_eq!(at(&run(&inv, 5, 5, spike), 5, 1, 1)[0], 1.0);
         // 菱形半徑 1 不含對角:(1,1) 的鄰域看不到 (2,2) 的尖點。
         let diamond = median_blur(&args(&[("radius", 1.0), ("neighborhood", 2.0), ("percentile", 100.0)]));
-        assert_eq!(at(&run(&diamond, 5, 5, spike), 5, 1, 1)[0], 0.2);
+        assert_eq!(at(&run(&diamond, 5, 5, spike), 5, 1, 1)[0], low);
         let square = median_blur(&args(&[("radius", 1.0), ("neighborhood", 0.0), ("percentile", 100.0)]));
         assert_eq!(at(&run(&square, 5, 5, spike), 5, 1, 1)[0], 1.0);
     }
