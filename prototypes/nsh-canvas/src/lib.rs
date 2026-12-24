@@ -321,7 +321,8 @@ fn preview_values(label: &'static str, proc: &'static str, args: Vec<(&'static s
 /// "Merge filter", off by default as in GIMP; an edited filter stays where it is.
 fn merge_toggle(again: impl Fn() + 'static) -> impl IntoElement {
     let again = Rc::new(again);
-    view().flex_row().child(when(
+    // 直排加置中:核取方塊在 Curves 的按鈕列裡要和按鈕對齊。
+    view().flex_col().justify_center().child(when(
         || global::<EffectEdit>().get().0.is_none(),
         move || {
             let again = again.clone();
@@ -1440,6 +1441,10 @@ fn refresh_model() {
 }
 
 fn dispatch(intent: Intent) {
+    // 檔案提示(「Opened …」)蓋在引擎訊息之上:下一個動作就收掉,否則這個動作的錯誤看不到。
+    if !global::<FileStatus>().get_untracked().0.is_empty() {
+        global::<FileStatus>().set(FileStatus(String::new()));
+    }
     session().dispatch(intent);
     refresh_model();
 }
@@ -3765,11 +3770,11 @@ fn effect_list() -> impl IntoElement {
     view()
         .flex_col()
         .gap(px(GAP))
-        .child(view().flex_row().items_center().justify_between().child(text(|| "Filters").text_color(rgb(MUTED()))).child(chip(|| "Merge filters".into(), || false, || {
+        .child(view().flex_row().items_center().justify_between().child(text(|| "Filters").text_color(rgb(MUTED()))).child(when(|| active_layer().is_some_and(|l| !l.group), || chip(|| "Merge filters".into(), || false, || {
             if let Some(l) = active_layer() {
                 dispatch(Intent::MergeEffects(l.id));
             }
-        })))
+        }))))
         .child(each(rows, |r: &(gimp_engine::LayerId, gimp_engine::EffectId, String, bool)| (r.1 .0, r.3), |item, _| {
             let (layer, effect, procedure, enabled) = item.get_untracked();
             use gimp_engine::Engine;
@@ -5608,7 +5613,16 @@ fn preview_overlay(open: impl Fn() -> bool + 'static, label: &'static str, close
 }
 
 fn placed_overlay(aside: bool, open: impl Fn() -> bool + 'static, label: &'static str, close: impl Fn() + Clone + 'static, panel: impl IntoElement + Clone + 'static) -> impl IntoElement {
-    when(open, move || {
+    // 有焦點的輸入欄位隨對話框卸載時不會收到 `on_blur`,停用快捷鍵的旗標要在這裡收掉。
+    let open = Rc::new(open);
+    let (shown, was) = (open.clone(), Cell::new(false));
+    effect(move || {
+        let now = shown();
+        if was.replace(now) && !now {
+            global::<ChooserOpen>().set(ChooserOpen(false));
+        }
+    });
+    when(move || open(), move || {
         let close = close.clone();
         let frame = view().absolute().top_0().left_0().right_0().bottom_0().flex_col();
         let frame = if aside { frame.items_end().justify_start().p(px(PAD)) } else { frame.items_center().justify_center() };

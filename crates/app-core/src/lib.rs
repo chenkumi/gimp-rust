@@ -2482,7 +2482,7 @@ impl Session {
                 mt.busy = true;
                 mt.pending.push(Pending { name, t0, is_async: true, base_rev, committed: None });
                 drop(mt);
-                self.edit_model(|m| m.task = Some(TaskView { fraction: 0.0, label: label.to_owned() }));
+                self.edit_model(|m| (m.task, m.message) = (Some(TaskView { fraction: 0.0, label: label.to_owned() }), None));
             }
             Err(e) => self.fail(e),
         }

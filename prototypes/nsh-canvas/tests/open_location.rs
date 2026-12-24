@@ -17,4 +17,11 @@ fn open_location_opens_a_file_url() {
     app.type_text("label:Name", &format!("file:///{}", path.display())).unwrap();
     app.press("role:button[Open]").unwrap();
     app.wait_for("gimp-rust-open-location").unwrap();
+    // 開檔提示不能蓋住之後的引擎錯誤訊息。
+    app.press("Filters").unwrap();
+    app.press("Generic").unwrap();
+    app.press("GEGL Graph…").unwrap();
+    app.type_text("label:Name", "nonsense").unwrap();
+    app.press("role:button[Apply]").unwrap();
+    app.wait_for("text:GEGL graph: unknown operation gegl:nonsense").unwrap();
 }

@@ -16,6 +16,16 @@ fn a_rebound_key_drives_the_action() {
     app.wait_for("Advanced Options").unwrap();
     app.press("Create").unwrap();
     app.wait_for("Background").unwrap();
+    // 對話框的輸入欄位取得焦點後隨對話框消失:快捷鍵要恢復作用。
+    app.press("Filters").unwrap();
+    app.press("Generic").unwrap();
+    app.press("GEGL Graph…").unwrap();
+    app.type_text("label:Name", "invert-gamma").unwrap();
+    app.press("role:button[Cancel]").unwrap();
+    let before = nsh_canvas::session().model().foreground;
+    app.press_key("Tab").unwrap();
+    app.press_key("x").unwrap();
+    assert_ne!(nsh_canvas::session().model().foreground, before, "shortcuts work after the dialog closed");
     app.press("Edit").unwrap();
     app.press("Keyboard Shortcuts…").unwrap();
     app.wait_for("Reset all").unwrap();
