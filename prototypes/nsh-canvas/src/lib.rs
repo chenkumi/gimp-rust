@@ -791,6 +791,7 @@ struct Chrome {
     presets: bool,
     document_history: bool,
     buffers: bool,
+    templates: bool,
     /// Window menu: the Images section (the open documents).
     images: bool,
     hide_docks: bool,
@@ -798,7 +799,7 @@ struct Chrome {
 
 impl Default for Chrome {
     fn default() -> Self {
-        Self { rulers: true, statusbar: true, toolbox: true, tool_options: true, layers: true, channels: false, paths: false, undo_history: false, histogram: false, navigation: false, pointer: false, sample_points: false, selection_editor: false, colormap: false, brushes: false, gradients: false, palettes: false, patterns: false, dynamics: false, mypaint_brushes: false, fonts: false, presets: false, document_history: false, buffers: false, images: false, hide_docks: false }
+        Self { rulers: true, statusbar: true, toolbox: true, tool_options: true, layers: true, channels: false, paths: false, undo_history: false, histogram: false, navigation: false, pointer: false, sample_points: false, selection_editor: false, colormap: false, brushes: false, gradients: false, palettes: false, patterns: false, dynamics: false, mypaint_brushes: false, fonts: false, presets: false, document_history: false, buffers: false, templates: false, images: false, hide_docks: false }
     }
 }
 
@@ -835,6 +836,7 @@ fn window_entries() -> Vec<Entry> {
         chrome_check("Images", |c| c.images, |c| c.images = !c.images),
         chrome_check("Document History", |c| c.document_history, |c| c.document_history = !c.document_history),
         chrome_check("Buffers", |c| c.buffers, |c| c.buffers = !c.buffers),
+        chrome_check("Templates", |c| c.templates, |c| c.templates = !c.templates),
         chrome_check("Navigation", |c| c.navigation, |c| c.navigation = !c.navigation),
         chrome_check("Pointer", |c| c.pointer, |c| c.pointer = !c.pointer),
         chrome_check("Sample Points", |c| c.sample_points, |c| c.sample_points = !c.sample_points),
@@ -8317,12 +8319,7 @@ fn template_picker() -> impl IntoElement {
                     .px(px(MENU_ITEM_PX))
                     .py(px(6.0))
                     .on_press(move || {
-                        let t = TEMPLATES[i];
-                        let mut d = global::<NewDraft>().get();
-                        (d.w, d.h, d.unit, d.xres, d.yres, d.linked) = (t.size.0 as f64, t.size.1 as f64, t.unit, t.ppi, t.ppi, true);
-                        d.template = Some(i);
-                        d.confirm = false;
-                        global::<NewDraft>().set(d);
+                        apply_template(i);
                         open.set(false);
                     })
                     .child(text(move || t.name).text_color(rgb(TEXT())))
@@ -8361,14 +8358,7 @@ fn template_picker() -> impl IntoElement {
                         .px(px(MENU_ITEM_PX))
                         .py(px(6.0))
                         .on_press(move || {
-                            let t = item.get_untracked();
-                            let mut d = global::<NewDraft>().get();
-                            (d.w, d.h, d.unit, d.xres, d.yres, d.linked) = (t.width as f64, t.height as f64, t.unit, t.xres, t.yres, t.xres == t.yres);
-                            (d.gray, d.linear) = (t.gray, t.linear);
-                            d.depth = [Depth::U8, Depth::U16, Depth::F16, Depth::F32, Depth::U32, Depth::F64][t.depth.min(5) as usize];
-                            d.template = None;
-                            d.confirm = false;
-                            global::<NewDraft>().set(d);
+                            apply_user_template(&item.get_untracked());
                             open.set(false);
                         })
                         .child(text(move || item.get().name).text_color(rgb(TEXT())));
@@ -8394,6 +8384,61 @@ fn template_picker() -> impl IntoElement {
 /// Bumped when the user's templates change.
 #[derive(Clone, Default, PartialEq)]
 struct TemplatesSerial(u64);
+
+/// Puts a built-in template into the New Image fields.
+fn apply_template(i: usize) {
+    let t = app_core::new_image::TEMPLATES[i];
+    let mut d = global::<NewDraft>().get();
+    (d.w, d.h, d.unit, d.xres, d.yres, d.linked) = (t.size.0 as f64, t.size.1 as f64, t.unit, t.ppi, t.ppi, true);
+    d.template = Some(i);
+    d.confirm = false;
+    global::<NewDraft>().set(d);
+}
+
+/// Puts a template of File > Create Template into the New Image fields.
+fn apply_user_template(t: &app_core::templates::UserTemplate) {
+    let mut d = global::<NewDraft>().get();
+    (d.w, d.h, d.unit, d.xres, d.yres, d.linked) = (t.width as f64, t.height as f64, t.unit, t.xres, t.yres, t.xres == t.yres);
+    (d.gray, d.linear) = (t.gray, t.linear);
+    d.depth = [Depth::U8, Depth::U16, Depth::F16, Depth::F32, Depth::U32, Depth::F64][t.depth.min(5) as usize];
+    d.template = None;
+    d.confirm = false;
+    global::<NewDraft>().set(d);
+}
+
+/// GIMP's Templates dock: the user's templates, then the built-in ones; pressing one opens New Image filled in from it.
+fn templates_section() -> impl IntoElement {
+    let user = || {
+        global::<TemplatesSerial>().get();
+        app_core::templates::list()
+    };
+    let open_new = || {
+        global::<NewDraft>().set(NewDraft::default());
+        global::<NewOpen>().set(NewOpen(true));
+    };
+    view().flex_col().child(hairline()).child(section_header("Templates", 4194304)).child(when(
+        || !folded(4194304),
+        move || {
+            let mut list = view().flex_col().gap(px(GAP)).p(px(PAD)).child(each(
+                user,
+                |t: &app_core::templates::UserTemplate| t.name.clone(),
+                move |item: ReadSignal<app_core::templates::UserTemplate>, _: ReadSignal<usize>| {
+                    chip(move || item.get().name, || false, move || {
+                        open_new();
+                        apply_user_template(&item.get_untracked());
+                    })
+                },
+            ));
+            for (i, t) in app_core::new_image::TEMPLATES.iter().enumerate() {
+                list = list.child(chip(move || t.name.to_owned(), || false, move || {
+                    open_new();
+                    apply_template(i);
+                }));
+            }
+            list
+        },
+    ))
+}
 
 fn templates_changed() {
     let n = global::<TemplatesSerial>().get_untracked().0;
@@ -9877,6 +9922,7 @@ pub fn App() -> impl IntoElement {
                     .child(when(|| global::<Chrome>().get().images, images_section))
                     .child(when(|| global::<Chrome>().get().document_history, document_history_section))
                     .child(when(|| global::<Chrome>().get().buffers, buffers_section))
+                    .child(when(|| global::<Chrome>().get().templates, templates_section))
                     .child(when(|| global::<Chrome>().get().pointer, pointer_section))
                     .child(when(|| global::<Chrome>().get().sample_points, sample_points_section))
                     .child(when(|| global::<Chrome>().get().histogram, histogram_section))
@@ -10109,7 +10155,7 @@ pub fn App() -> impl IntoElement {
                                     .child(when(|| !no_document(), move || document.clone())),
                             ))
                             .child(when(
-                                || docks_shown() && { let c = global::<Chrome>().get(); c.tool_options || c.layers || c.histogram || c.undo_history || c.navigation || c.images || c.pointer || c.sample_points || c.selection_editor || c.colormap || c.brushes || c.channels || c.paths || c.gradients || c.palettes || c.patterns || c.fonts || c.presets || c.dynamics || c.mypaint_brushes || c.document_history || c.buffers },
+                                || docks_shown() && { let c = global::<Chrome>().get(); c.tool_options || c.layers || c.histogram || c.undo_history || c.navigation || c.images || c.pointer || c.sample_points || c.selection_editor || c.colormap || c.brushes || c.channels || c.paths || c.gradients || c.palettes || c.patterns || c.fonts || c.presets || c.dynamics || c.mypaint_brushes || c.document_history || c.buffers || c.templates },
                                 move || {
                                     nsh_base::resizable_panel()
                                         .size(px(global::<SideWidth>().get_untracked().0))

@@ -317,7 +317,7 @@
 - 濾鏡與 GIMP 仍不一致的部分(`filter-compare.md`)。
 
 **功能缺口:面板(`menu-inventory.md`〈面板盤點〉)**
-- 沒有的面板:Templates、Error Console、Dashboard、Device Status(功能多半在別處)。
+- 沒有的面板:Error Console、Dashboard、Device Status(訊息顯示在狀態列;後兩者是診斷用途)。
 
 **功能缺口:工具與檔案**
 - 檔案格式:PSD 的寫出 CMYK、圖層效果與文字;TIFF 寫出 CMYK、傳真壓縮與含 alpha 的 JPEG,讀二維 G3 / Modified Huffman / 舊式 JPEG;各格式其餘的匯出選項。
@@ -390,3 +390,4 @@
 | 22 | 圖層合成模式 clip-to-backdrop(*Layer > Clip to backdrop*)與 PSD 剪裁群組 | 引擎測試、畫面檢查、GIMP 3.2.8 開我們寫的 XCF / PSD | 完成:沒有 union / clip-to-layer / intersection;PSD 多個連續剪裁圖層的匯出沒有和 Photoshop 比對 |
 | 23 | 濾鏡比對:Perlin Noise、Newsprint、Fractal Trace、Whirl Pinch、全景投影、Waterpixels | GIMP 3.2.8 逐像素比對(181 → 187 / 227 一致,見 `filter-compare.md`) | 完成 |
 | 24 | Document History 與 Buffers 面板 | 畫面:清單、貼成新圖層、刪除 | 完成:只顯示檔名,沒有縮圖與單項移除;「Clear history」沒有按 |
+| 25 | Templates 面板(使用者範本與內建範本,按下開 New Image 並帶入) | 畫面:內建範本帶入對話框 | 完成:使用者範本列沒有在畫面上試;面板內不能刪除範本(在 New Image 的清單刪) |
