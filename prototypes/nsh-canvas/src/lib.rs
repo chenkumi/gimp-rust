@@ -1325,7 +1325,8 @@ fn refresh_model() {
         static LAST_EPOCH: Cell<u64> = const { Cell::new(0) };
     }
     let ws = workspace();
-    if LAST_EPOCH.replace(ws.epoch()) != ws.epoch() {
+    let switched = LAST_EPOCH.replace(ws.epoch()) != ws.epoch();
+    if switched {
         global::<Vp>().set(Vp(None));
         REVERT_ZOOM.set((None, None));
         global::<Turn>().set(Turn::default());
@@ -1388,7 +1389,8 @@ fn refresh_model() {
             }
         }
     }
-    if global::<ModelSig>().get().0.serial != m.serial {
+    // Two documents can be at the same serial (a new one starts where the empty default does).
+    if switched || global::<ModelSig>().get().0.serial != m.serial {
         global::<ModelSig>().set(ModelSig(m));
     }
 }
