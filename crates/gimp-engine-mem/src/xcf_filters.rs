@@ -102,6 +102,14 @@ const SAME: &[(&str, &str, &[(&str, Kind)])] = &[
     ("gimp:maze", "gegl:maze", &[("x", I), ("y", I), ("tileable", B), ("seed", U)]),
     ("gimp:softglow", "gegl:softglow", &[("glow-radius", F), ("brightness", F), ("sharpness", F)]),
     ("gimp:photocopy", "gegl:photocopy", &[("mask-radius", F), ("sharpness", F), ("black", F), ("white", F)]),
+    ("gimp:focus-blur", "gegl:focus-blur", &[("blur-type", E), ("blur-radius", F), ("highlight-factor", F), ("highlight-threshold-low", F), ("highlight-threshold-high", F), ("shape", E), ("x", F), ("y", F), ("radius", F), ("focus", F), ("midpoint", F), ("aspect-ratio", F), ("rotation", F), ("high-quality", B)]),
+    ("gimp:deinterlace", "gegl:deinterlace", &[("keep", E), ("orientation", E), ("size", I)]),
+    ("gimp:edge-neon", "gegl:edge-neon", &[("radius", F), ("amount", F)]),
+    ("gimp:cell-noise", "gegl:cell-noise", &[("scale", F), ("shape", F), ("rank", I), ("iterations", I), ("palettize", B), ("seed", U)]),
+    ("gimp:simplex-noise", "gegl:simplex-noise", &[("scale", F), ("iterations", I), ("seed", U)]),
+    ("gimp:diffraction-patterns", "gegl:diffraction-patterns", &[("red-frequency", F), ("green-frequency", F), ("blue-frequency", F), ("red-contours", F), ("green-contours", F), ("blue-contours", F), ("red-sedges", F), ("green-sedges", F), ("blue-sedges", F), ("brightness", F), ("scattering", F), ("polarization", F)]),
+    ("gimp:linear-sinusoid", "gegl:linear-sinusoid", &[("x-period", F), ("y-period", F), ("x-amplitude", F), ("y-amplitude", F), ("x-phase", F), ("y-phase", F), ("angle", F), ("offset", F), ("exponent", F), ("x-offset", F), ("y-offset", F), ("rotation", F), ("supersampling", I)]),
+    ("gimp:spiral", "gegl:spiral", &[("type", E), ("x", F), ("y", F), ("radius", F), ("base", F), ("balance", F), ("rotation", F), ("direction", E)]),
 ];
 
 /// 我們的分量編號(R、G、B、A、HSV 三個、HSL 三個、Y'CbCr 三個)對到 `GeglComponentExtract`;HSL 色相就是 HSV 色相。

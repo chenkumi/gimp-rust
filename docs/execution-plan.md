@@ -143,7 +143,7 @@
 | 2 | 圖層縮圖反映濾鏡 | 有非破壞性濾鏡時縮圖用套用後的像素 | 引擎或 app-core 測試 | 完成 |
 | 3 | 濾鏡對話框不擋預覽 | 先確認 NSH 對話框能否移動或靠邊 | 無視窗測試、畫面 | 完成(有即時預覽的對話框改靠右上;不能拖曳;畫面待目視) |
 | 4 | N 點變形格線密度 | 照 `gimpnpointdeformationtool.c` 的顯示預設對齊 | app-core 測試 | 不改:GIMP 預設即 `square-size` 20、顯示完整格線,現況已一致(可用 Density 或 Mesh visible 調整) |
-| 5 | 濾鏡:簡單類 | Focus Blur、Deinterlace、Neon、Cell / Simplex Noise、Diffraction、Sinusoid、Spiral | 引擎像素測試、`examples/perf.rs` | |
+| 5 | 濾鏡:簡單類 | Focus Blur、Deinterlace、Neon、Cell / Simplex Noise、Diffraction、Sinusoid、Spiral | 引擎像素測試、`examples/perf.rs` | 完成(畫面待目視;4000×3000:Diffraction 約 13 s、Focus Blur 約 9 s、Neon 約 3 s,其餘 < 0.6 s) |
 | 6 | 濾鏡:藝術類 | Apply Canvas、Glass Tile、SLIC、Waterpixels | 同上 | |
 | 7 | 濾鏡:扭曲與對應 | Apply Lens、Engrave、Newsprint、Value Propagate、Fractal Trace、Illusion、Little Planet、Panorama、Recursive Transform、Paper Tile | 同上 | |
 | 8 | 濾鏡:通用類 | Convolution Matrix、Distance Map、Normal Map(GEGL Graph 需要通用運算圖,不做) | 同上 | |

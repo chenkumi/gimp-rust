@@ -29,6 +29,30 @@ fn apply(e: &MemEngine, (doc, layer): (DocId, LayerId), name: &str, args: Vec<(&
     e.flatten(doc).unwrap().data.to_vec()
 }
 
+/// 每個新濾鏡都能以預設值套在 8×8 圖層上;下面鎖住幾個從原始碼讀出的行為。
+#[test]
+fn group_five_filters_run_with_defaults() {
+    for name in ["gimp:focus-blur", "gimp:deinterlace", "gimp:edge-neon", "gimp:cell-noise", "gimp:simplex-noise", "gimp:diffraction-patterns", "gimp:linear-sinusoid", "gimp:spiral"] {
+        let e = MemEngine::new();
+        let ids = doc(&e, RED);
+        let data = apply(&e, ids, name, vec![]);
+        assert_eq!(data.len(), 8 * 8 * 4, "{name}");
+    }
+    let e = MemEngine::new();
+    let ids = doc(&e, RED);
+    assert_eq!(apply(&e, ids, "gimp:deinterlace", vec![])[..4], [255, 0, 0, 255], "flat colour stays");
+    // Period 0: a flat value of (offset + .5) everywhere.
+    assert_eq!(apply(&e, ids, "gimp:linear-sinusoid", vec![("x-period", Value::Float(0.0))])[..4], [128, 128, 128, 255]);
+    // Neon on a flat image: the derivative is zero, so it turns black (alpha stays opaque).
+    let e = MemEngine::new();
+    let ids = doc(&e, RED);
+    assert_eq!(apply(&e, ids, "gimp:edge-neon", vec![])[4 * 27..4 * 28], [0, 0, 0, 255]);
+    // Focus blur keeps a flat colour.
+    let e = MemEngine::new();
+    let ids = doc(&e, RED);
+    assert_eq!(apply(&e, ids, "gimp:focus-blur", vec![])[..4], [255, 0, 0, 255]);
+}
+
 const RED: Rgba = Rgba { r: 1.0, g: 0.0, b: 0.0, a: 1.0 };
 
 #[test]

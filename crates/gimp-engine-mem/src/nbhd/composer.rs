@@ -206,7 +206,7 @@ fn blurred(source: &[[f32; 4]], w: usize, h: usize, sigma: f64) -> Vec<[f32; 4]>
     plane
 }
 
-fn variable_blur(args: &Args, [mask, _]: [Plane; 2]) -> TileFn {
+pub(super) fn variable_blur(args: &Args, [mask, _]: [Plane; 2]) -> TileFn {
     const GAMMA: f64 = 1.5;
     let radius = arg(args, "radius", 10.0).clamp(0.0, 200.0);
     let linear_mask = arg(args, "linear-mask", 0.0) != 0.0;
@@ -246,7 +246,7 @@ fn variable_blur(args: &Args, [mask, _]: [Plane; 2]) -> TileFn {
 }
 
 /// `lens-blur.cc`:圓盤平均(alpha 與亮部加權);有遮罩時半徑逐像素,改成把每個來源像素灑到它的圓盤上。
-fn lens_blur(args: &Args, [mask, _]: [Plane; 2]) -> TileFn {
+pub(super) fn lens_blur(args: &Args, [mask, _]: [Plane; 2]) -> TileFn {
     let radius = arg(args, "radius", 10.0).clamp(0.0, 200.0) as f32;
     let low = arg(args, "highlight-threshold-low", 0.0) as f32;
     let high = arg(args, "highlight-threshold-high", 1.0) as f32;

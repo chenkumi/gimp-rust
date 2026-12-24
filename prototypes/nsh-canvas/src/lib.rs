@@ -6926,6 +6926,7 @@ fn filters_entries() -> Vec<Entry> {
                 generic_filter("gimp:gaussian-blur-selective", &[]),
                 generic_filter("gimp:variable-blur", &[]),
                 generic_filter("gimp:lens-blur", &[]),
+                generic_filter("gimp:focus-blur", &[("blur-type", &["Gaussian", "Lens"]), ("shape", &["Circle", "Square", "Diamond", "Horizontal", "Vertical"])]),
             ],
         ),
         Entry::Sub(
@@ -6933,6 +6934,7 @@ fn filters_entries() -> Vec<Entry> {
             vec![
                 generic_filter("gegl:red-eye-removal", &[]),
                 color_action("Antialias", "gimp:antialias"),
+                generic_filter("gimp:deinterlace", &[("keep", &["Even fields", "Odd fields"]), ("orientation", &["Horizontal", "Vertical"])]),
                 generic_filter("gimp:snn-mean", &[]),
                 color_filter("Unsharp Mask", "unsharp", "gimp:unsharp-mask", &[("std-dev", "Radius", 3.0, (0.0, 1500.0)), ("scale", "Amount", 0.5, (0.0, 300.0))], vec![]),
                 color_filter("High Pass", "highpass", "gimp:high-pass", &[("std-dev", "Standard deviation", 4.0, (0.0, 200.0)), ("contrast", "Contrast", 1.0, (0.0, 5.0))], vec![]),
@@ -7075,6 +7077,11 @@ fn filters_entries() -> Vec<Entry> {
             generic_filter("gimp:noise-solid", &[]),
             generic_filter("gimp:plasma", &[]),
             generic_filter("gimp:perlin-noise", &[]),
+            generic_filter("gimp:cell-noise", &[]),
+            generic_filter("gimp:simplex-noise", &[]),
+            generic_filter("gimp:diffraction-patterns", &[]),
+            generic_filter("gimp:linear-sinusoid", &[]),
+            generic_filter("gimp:spiral", &[("type", &["Linear", "Logarithmic"]), ("direction", &["Clockwise", "Counter-clockwise"])]),
         ]),
         Entry::Sub("Artistic".to_owned(), vec![generic_filter("gimp:oilify", &[]), generic_filter("gimp:cartoon", &[]), generic_filter("gimp:cubism", &[]), generic_filter("gimp:softglow", &[]), generic_filter("gimp:photocopy", &[])]),
         Entry::Sub("Map".to_owned(), vec![
@@ -7091,6 +7098,7 @@ fn filters_entries() -> Vec<Entry> {
                     color_choice("edge", "border-behavior", "Border behavior", 1.0, &border),
                 ]),
                 color_action("Laplace", "gimp:edge-laplace"),
+                generic_filter("gimp:edge-neon", &[]),
                 generic_filter("gimp:difference-of-gaussians", &[]),
                 generic_filter("gimp:image-gradient", &[("output-mode", &["Magnitude", "Direction"])]),
                 color_filter("Sobel", "sobel", "gimp:edge-sobel", &[], vec![

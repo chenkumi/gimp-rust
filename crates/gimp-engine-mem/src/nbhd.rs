@@ -27,6 +27,7 @@ use crate::colorprocs::{convert, decode_bytes, encode_tile, Space};
 
 mod extra;
 mod extra2;
+mod extra3;
 mod artistic;
 mod composer;
 mod light;
@@ -93,10 +94,10 @@ fn unpremultiply(p: [f32; 4]) -> [f32; 4] {
 }
 
 /// 對輸出矩形(圖層座標)算出每個像素,列優先。
-type TileFn = Box<dyn Fn(&Win, Rect) -> Vec<[f32; 4]> + Sync>;
+type TileFn = Box<dyn Fn(&Win, Rect) -> Vec<[f32; 4]> + Send + Sync>;
 
 /// 逐像素的運算包成 `TileFn`。
-fn pixelwise(f: impl Fn(&Win, i32, i32) -> [f32; 4] + Sync + 'static) -> TileFn {
+fn pixelwise(f: impl Fn(&Win, i32, i32) -> [f32; 4] + Send + Sync + 'static) -> TileFn {
     Box::new(move |win, out| {
         let mut v = Vec::with_capacity((out.w * out.h) as usize);
         for y in out.y..out.y + out.h as i32 {
@@ -414,7 +415,7 @@ pub fn register(r: &mut gimp_engine::ProcedureRegistry) {
             build: noise_rgb,
         },
     ];
-    for p in procs.into_iter().chain(more::procs()).chain(extra::procs()).chain(extra2::procs()).chain(light::procs()).chain(optics::procs()).chain(artistic::procs()).chain(noisegen::procs()).chain(mosaic::procs()) {
+    for p in procs.into_iter().chain(more::procs()).chain(extra::procs()).chain(extra2::procs()).chain(extra3::procs()).chain(light::procs()).chain(optics::procs()).chain(artistic::procs()).chain(noisegen::procs()).chain(mosaic::procs()) {
         r.register(Arc::new(p)).expect("unique");
     }
     for p in composer::procs() {
