@@ -172,3 +172,22 @@
 未逐一目視:第 7、8 項新增的濾鏡(除 Convolution Matrix 對話框)、View 的旋轉角度欄位與 Show Sample Points。
 
 觀察到、未改:開著 Histogram 時右側欄把圖層的濾鏡清單擠掉。
+
+## 第七輪
+
+順序:先收尾小項,再功能缺口與效能,版面改版放在功能之後(改版才不用重做),畫面檢查最後一次涵蓋。每項一個提交,只跑改到的測試,不 push。動 GIMP / GEGL 的功能前先讀原始碼。
+
+| 序 | 項目 | 內容 | 驗證 | 狀態 |
+|---|---|---|---|---|
+| 1 | 過期的 `colors` 測試 | 選單項目改成開對話框後的新流程 | 該測試 | |
+| 2 | Histogram 擠掉濾鏡清單 | 右側欄高度分配 | 無視窗測試 | |
+| 3 | View 選單缺口 | Dot for Dot、Show All、貼齊路徑 / 邊界 / 等距、Display Filters | app-core 與無視窗測試 | |
+| 4 | File 選單缺口 | Open Location、Open as Link Layer、Copy Image Location(依賴引擎沒有的模型時,先記錄做得到的範圍) | 同上 | |
+| 5 | 非破壞性濾鏡 | 遮罩顯示與編輯、沒有選項的濾鏡可保持可編輯、群組圖層 | 引擎測試、XCF 往返 | |
+| 6 | 前景選取 | Levin 演算法(GIMP 預設)、套用前的遮罩預覽 | 引擎與 app-core 測試 | |
+| 7 | 慢濾鏡加速 | Diffraction、Focus Blur、Waterpixels;輸出不變 | 既有測試、perf 前後比較 | |
+| 8 | GEGL Graph | 依 `operations/common/gegl.c` 的字串語法串接本專案已有的濾鏡(線性鏈;不做通用運算圖,不支援的語法明確報錯) | 引擎測試 | |
+| 9 | 版面統一改版 | `ui-drafts.md` 全部採建議案(1A–6A) | 無視窗測試 | |
+| 10 | 畫面檢查 | 本輪項目,加上上一輪未目視的濾鏡、旋轉角度欄位、Show Sample Points | 桌面操作,**動手前先取得使用者同意** | |
+| — | 手寫筆筆尾橡皮擦 | 需要實體筆,由使用者驗證 | | 待使用者 |
+
