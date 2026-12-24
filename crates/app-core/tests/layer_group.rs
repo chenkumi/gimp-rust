@@ -66,3 +66,13 @@ fn merging_a_group_leaves_one_layer() {
     assert!(m.layers.iter().all(|l| !l.group && l.depth == 0), "{:?}", rows(&s));
     assert_eq!(m.layers.len(), 2);
 }
+
+#[test]
+fn the_duplicate_becomes_the_active_layer() {
+    let s = blank();
+    let id = s.model().layers[0].id;
+    do_intent(&s, Intent::DuplicateLayer(id));
+    let m = s.model();
+    let active: Vec<_> = m.layers.iter().filter(|l| l.active).map(|l| l.name.as_str()).collect();
+    assert_eq!(active, ["Background copy"], "{:?}", rows(&s));
+}

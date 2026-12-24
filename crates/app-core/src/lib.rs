@@ -3064,7 +3064,10 @@ impl Session {
                 self.host().edit("Merge Layer Group", Command::MergeGroup { doc, layer });
             }
             Intent::RemoveLayer(layer) => sync(Command::RemoveLayer { doc, layer }),
-            Intent::DuplicateLayer(layer) => sync(Command::DuplicateLayer { doc, layer }),
+            // The copy becomes the active layer (`layers_duplicate_cmd_callback`), as with several layers.
+            Intent::DuplicateLayer(layer) => {
+                self.layer_batch(name, "Duplicate Layer", vec![Command::DuplicateLayer { doc, layer }]);
+            }
             Intent::SetEffectBlend(layer, effect, opacity, mode) => sync(Command::SetEffectBlend { doc, layer, effect, opacity, mode }),
             Intent::ShowEffect(layer, effect, enabled) => sync(Command::SetEffect { doc, layer, effect, args: None, enabled: Some(enabled) }),
             Intent::RemoveEffect(layer, effect) => sync(Command::RemoveEffect { doc, layer, effect }),
