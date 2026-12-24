@@ -320,7 +320,7 @@
 - 沒有的面板:Templates、Buffers、Document History、Error Console、Dashboard、Device Status(功能多半在別處)。
 
 **功能缺口:工具與檔案**
-- 檔案格式:PSD 的寫出 CMYK、剪裁群組(引擎沒有圖層合成模式)、圖層效果與文字;TIFF 的 JPEG / 傳真壓縮、寫出 BigTIFF / CMYK;各格式其餘的匯出選項。
+- 檔案格式:PSD 的寫出 CMYK、剪裁群組(引擎沒有圖層合成模式)、圖層效果與文字;TIFF 寫出 CMYK、傳真壓縮與含 alpha 的 JPEG,讀二維 G3 / Modified Huffman / 舊式 JPEG;各格式其餘的匯出選項。
 - 其他:多視窗。
 - 不做:繪畫選取(GIMP 的實驗工具)、任意運算圖的 GEGL Graph。
 
@@ -384,3 +384,4 @@
 | 16 | 筆刷動態的圖形曲線編輯(任意控制點、角點) | 引擎與文字格式測試;畫面拖曳控制點後關閉再開 | 完成:引擎存 33 點取樣(GIMP 是 256 點);用拖過的曲線下筆沒有在畫面上看 |
 | 17 | Dynamics 與 MyPaint Brushes 面板 | 畫面:選取、切換工具、高亮 | 完成:只有清單選取,沒有新增 / 複製 / 刪除 |
 | 18 | 3D 變形的區域座標系與軸心 | app-core 測試;畫面旋轉、換軸心、區域平移 | 完成:軸心只有九個位置;區域座標系的旋轉與 Alt 鍵沒有在畫面上試 |
+| 19 | TIFF:讀 JPEG 與傳真壓縮(G3 一維、G4);寫 JPEG 與 BigTIFF | 引擎測試;GIMP 3.2.8 雙向 | 完成:JPEG 只寫 8 位元無 alpha;超過 4 GiB 的檔案沒有實際寫過;匯出對話框只編譯 |

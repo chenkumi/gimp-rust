@@ -8,10 +8,12 @@
 //! 未對齊:
 //! - 浮點(16 / 32 / 64 位元,預測子 1、2、3;64 位元不支援 2)與 32 位元整數開成對應的精度;沒有線性描述檔的當作 sRGB
 //!   編碼值(同 GIMP)。灰階浮點在記憶體裡是 RGBA;
-//! - 不讀 Lab / YCbCr、JPEG 與傳真壓縮;CMYK 開成 sRGB(見 `colormgmt::cmyk_to_srgb`),不寫 CMYK 與 BigTIFF;
+//! - JPEG(新式,壓縮 7;YCbCr 只在這種壓縮下讀)與傳真壓縮(CCITT T.4 一維、T.6)可讀;不讀 Lab、舊式 JPEG(6)、
+//!   二維 T.4 與 Modified Huffman(2);CMYK 開成 sRGB(見 `colormgmt::cmyk_to_srgb`),不寫 CMYK;
 //! - alpha 以外的額外通道丟棄;縮圖頁(reduced image)略過;不讀 Photoshop 的圖層資料;
-//! - 匯出選項只有 `compression`(`none` / `lzw` / `packbits` / `adobe_deflate`,預設不壓縮;RGB 與灰階的 LZW、
-//!   Deflate 加水平預測子 2,同 `file-tiff-export.c`),沒有 JPEG、傳真壓縮、BigTIFF、CMYK;整頁是一條 strip
+//! - 匯出選項是 `compression`(`none` / `lzw` / `packbits` / `adobe_deflate` / `jpeg`,預設不壓縮)與 `bigtiff`(RGB 與灰階的 LZW、
+//!   Deflate 加水平預測子 2,同 `file-tiff-export.c`),JPEG 只收 8 位元、沒有 alpha 的灰階與
+//!   RGB(GIMP 也能寫含 alpha 的),品質固定 75;沒有傳真壓縮與 CMYK;整頁是一條 strip
 //!   (GIMP 每 64 列一條);浮點與 32 位元文件照原精度寫出,不加預測子,沒有線性描述檔時寫 sRGB 編碼值(GIMP 依文件是否線性,
 //!   並嵌入線性描述檔);不寫 EXIF、XMP、縮圖。
 
@@ -27,6 +29,8 @@ use crate::raster_formats::{err, orient, read_all, single_layer};
 
 pub struct TiffFormat;
 
+/// GIMP(libtiff)的 JPEG 壓縮預設品質。
+const JPEG_QUALITY: u8 = 75;
 const MAX_PAGES: usize = 65_536;
 /// 這裡能配置的總像素數(所有頁面合計)。
 const MAX_PIXELS: u64 = 1 << 28;
@@ -59,6 +63,10 @@ mod tag {
     pub const TILE_COUNTS: u16 = 325;
     pub const EXTRA_SAMPLES: u16 = 338;
     pub const SAMPLE_FORMAT: u16 = 339;
+    pub const FILL_ORDER: u16 = 266;
+    pub const T4_OPTIONS: u16 = 292;
+    pub const JPEG_TABLES: u16 = 347;
+    pub const YCBCR_SUBSAMPLING: u16 = 530;
     pub const ICC: u16 = 34675;
 }
 
@@ -214,6 +222,68 @@ fn unpack(src: &[u8], compression: u64, len: usize) -> Result<Vec<u8>> {
     Ok(out)
 }
 
+/// CCITT T.4(一維)/ T.6 的一條 strip:解成每像素 1 位元(黑 = 1),每列補到整數位元組。
+fn unfax(src: &[u8], compression: u64, width: usize, rows: usize, lsb_first: bool) -> Result<Vec<u8>> {
+    let width16 = u16::try_from(width).map_err(|_| err("this TIFF fax strip is too wide"))?;
+    let bytes = src.iter().map(|&b| if lsb_first { b.reverse_bits() } else { b });
+    let row_bytes = width.div_ceil(8);
+    let mut out = vec![0u8; row_bytes * rows];
+    let mut y = 0;
+    let line = |edges: &[u16]| {
+        if y < rows {
+            for (x, color) in fax::decoder::pels(edges, width16).enumerate() {
+                if color == fax::Color::Black {
+                    out[y * row_bytes + x / 8] |= 0x80 >> (x % 8);
+                }
+            }
+            y += 1;
+        }
+    };
+    // 壞掉的資料保留解得出來的列。
+    if compression == 4 {
+        let _ = fax::decoder::decode_g4(bytes, width16, u16::try_from(rows).ok(), line);
+    } else {
+        let _ = fax::decoder::decode_g3(bytes, line);
+    }
+    Ok(out)
+}
+
+/// 新式 JPEG 壓縮(7)的一條 strip 或 tile:`JPEGTables` 接在前面。RGB(photometric 2)的資料沒有做過色彩轉換,
+/// 所以要原樣取出分量;YCbCr(6)才轉成 RGB。
+fn unjpeg(src: &[u8], tables: &[u8], stored: u64, channels: usize, width: usize, rows: usize) -> Result<Vec<u8>> {
+    use zune_jpeg::zune_core::{bytestream::ZCursor, colorspace::ColorSpace, options::DecoderOptions};
+    let mut stream = Vec::new();
+    if tables.len() > 4 && src.len() > 2 {
+        // 去掉表格的 EOI 與資料的 SOI。
+        stream.extend_from_slice(&tables[..tables.len() - 2]);
+        stream.extend_from_slice(&src[2..]);
+    } else {
+        stream.extend_from_slice(src);
+    }
+    let options = DecoderOptions::default().set_max_width(65535).set_max_height(65535);
+    let mut decoder = zune_jpeg::JpegDecoder::new_with_options(ZCursor::new(&stream), options);
+    decoder.decode_headers().map_err(err)?;
+    let out_space = match (channels, stored, decoder.input_colorspace()) {
+        (1, _, _) => ColorSpace::Luma,
+        // 原樣取出:資料流被認成什麼就要什麼,不做轉換。
+        (3, 2, Some(space)) => space,
+        (3, 6, _) => ColorSpace::RGB,
+        _ => return Err(err("this JPEG-compressed TIFF layout is not supported")),
+    };
+    decoder.set_options(options.jpeg_set_out_colorspace(out_space));
+    let pixels = decoder.decode().map_err(err)?;
+    let info = decoder.info().ok_or_else(|| err("the JPEG has no header"))?;
+    let (w, h) = (info.width as usize, info.height as usize);
+    let mut out = vec![0u8; width * channels * rows];
+    for y in 0..rows.min(h) {
+        let n = width.min(w) * channels;
+        if let Some(line) = pixels.get(y * w * channels..y * w * channels + n) {
+            out[y * width * channels..][..n].copy_from_slice(line);
+        }
+    }
+    Ok(out)
+}
+
 struct Page {
     size: Size,
     /// 非預乘 RGBA,`deep` 時每通道是小端 `u16`。
@@ -236,8 +306,10 @@ fn page(bytes: &[u8], ifd: &Ifd<'_>) -> Result<Page> {
     let (w, h) = (w as usize, h as usize);
     let bps = ifd.get(tag::BITS, 1) as usize;
     let spp = ifd.get(tag::SAMPLES, 1) as usize;
-    let photometric = ifd.get(tag::PHOTOMETRIC, if spp >= 3 { 2 } else { 1 });
+    let stored = ifd.get(tag::PHOTOMETRIC, if spp >= 3 { 2 } else { 1 });
     let compression = ifd.get(tag::COMPRESSION, 1);
+    // JPEG 的 YCbCr 解出來就是 RGB。
+    let photometric = if stored == 6 && compression == 7 { 2 } else { stored };
     let planar = ifd.get(tag::PLANAR, 1) == 2;
     let predictor = ifd.get(tag::PREDICTOR, 1);
     let colors = match photometric {
@@ -287,6 +359,18 @@ fn page(bytes: &[u8], ifd: &Ifd<'_>) -> Result<Page> {
     let across = w.div_ceil(cw);
     let chunks = across * h.div_ceil(ch);
 
+    if matches!(compression, 3 | 4) && (bps != 1 || spp != 1) {
+        return Err(err("fax compression needs a monochrome TIFF"));
+    }
+    if compression == 3 && ifd.get(tag::T4_OPTIONS, 0) & 1 != 0 {
+        return Err(err("two-dimensional Group 3 fax compression is not supported"));
+    }
+    if compression == 7 && bps != 8 {
+        return Err(err("this JPEG-compressed TIFF layout is not supported"));
+    }
+    let tables = ifd.fields.get(&tag::JPEG_TABLES).map_or(&[][..], |f| f.data);
+    let lsb_first = ifd.get(tag::FILL_ORDER, 1) == 2;
+
     // 整數是樣本值;16 / 32 位元的浮點與整數是原始位元;64 位元浮點先換成 f32 的位元。
     let mut samples = vec![0u32; w * h * spp];
     for plane in 0..planes {
@@ -298,7 +382,11 @@ fn page(bytes: &[u8], ifd: &Ifd<'_>) -> Result<Page> {
             let (left, top) = (i % across * cw, i / across * ch);
             // 最後一條 strip 只有剩下的列;tile 一律是完整大小。
             let rows = if tiled { ch } else { ch.min(h - top) };
-            let data = unpack(src, compression, row_bytes * rows)?;
+            let data = match compression {
+                3 | 4 => unfax(src, compression, cw, rows, lsb_first)?,
+                7 => unjpeg(src, tables, stored, per_pixel, cw, rows)?,
+                _ => unpack(src, compression, row_bytes * rows)?,
+            };
             for y in 0..rows.min(h - top) {
                 let mut row = std::borrow::Cow::Borrowed(&data[y * row_bytes..(y + 1) * row_bytes]);
                 if predictor == 3 {
@@ -539,8 +627,10 @@ struct Common<'a> {
     colormap: Option<&'a [[u8; 3]]>,
     resolution: Resolution,
     icc: Option<&'a [u8]>,
-    /// TIFF 的壓縮代號:1 不壓縮、5 LZW、8 Deflate、32773 Pack Bits。
+    /// TIFF 的壓縮代號:1 不壓縮、5 LZW、7 JPEG、8 Deflate、32773 Pack Bits。
     compression: u16,
+    /// BigTIFF:位置與長度都是 64 位元。
+    big: bool,
 }
 
 /// Pack Bits:一列一列壓,重複三個以上才用重複段。
@@ -597,13 +687,14 @@ fn pack(mut data: Vec<u8>, compression: u16, row: usize) -> Vec<u8> {
 }
 
 fn encode(pages: &[Out], c: &Common<'_>) -> Vec<u8> {
-    let mut out = b"II\x2a\0\0\0\0\0".to_vec();
-    // 目前要填「下一個 IFD 位置」的地方。
-    let mut link = 4;
+    let mut out = if c.big { b"II\x2b\0\x08\0\0\0\0\0\0\0\0\0\0\0".to_vec() } else { b"II\x2a\0\0\0\0\0".to_vec() };
+    // 位置欄位的寬度,與目前要填「下一個 IFD 位置」的地方。
+    let wide = if c.big { 8 } else { 4 };
+    let mut link = if c.big { 8 } else { 4 };
     for (n, p) in pages.iter().enumerate() {
         let channels = if c.colormap.is_some() { 1 } else if c.gray { 1 + p.alpha as usize } else { 3 + p.alpha as usize };
         let sample = c.sample;
-        let strip = out.len() as u32;
+        let strip = out.len() as u64;
         let mut data = Vec::new();
         for px in p.rgba.chunks_exact(4 * sample) {
             match c.colormap {
@@ -622,11 +713,22 @@ fn encode(pages: &[Out], c: &Common<'_>) -> Vec<u8> {
         if predictor {
             difference(&mut data, row, channels, sample);
         }
-        out.extend_from_slice(&pack(data, c.compression, row));
-        let count = out.len() as u32 - strip;
+        if c.compression == 7 {
+            // 一頁一條完整的 JPEG;尺寸與型態在 `save` 檢查過。
+            let mut jpeg = Vec::new();
+            let mut encoder = jpeg_encoder::Encoder::new(&mut jpeg, JPEG_QUALITY);
+            encoder.set_sampling_factor(jpeg_encoder::SamplingFactor::F_1_1);
+            let kind = if channels == 1 { jpeg_encoder::ColorType::Luma } else { jpeg_encoder::ColorType::Rgb };
+            let _ = encoder.encode(&data, p.size.w as u16, p.size.h as u16, kind);
+            out.extend_from_slice(&jpeg);
+        } else {
+            out.extend_from_slice(&pack(data, c.compression, row));
+        }
+        let count = out.len() as u64 - strip;
         let bits = (sample * 8) as u16;
         let short = |v: &[u16]| (3u16, v.len(), v.iter().flat_map(|x| x.to_le_bytes()).collect::<Vec<u8>>());
         let long = |v: u32| (4u16, 1, v.to_le_bytes().to_vec());
+        let offset = |v: u64| if c.big { (16u16, 1, v.to_le_bytes().to_vec()) } else { (4u16, 1, (v as u32).to_le_bytes().to_vec()) };
         let ratio = |v: f64| {
             let (n, d) = ((v * 1000.0).round().clamp(0.0, u32::MAX as f64) as u32, 1000u32);
             (5u16, 1, [n.to_le_bytes(), d.to_le_bytes()].concat())
@@ -645,13 +747,14 @@ fn encode(pages: &[Out], c: &Common<'_>) -> Vec<u8> {
         if c.float {
             fields.push((tag::SAMPLE_FORMAT, short(&vec![3; channels])));
         }
-        let photometric = if c.colormap.is_some() { 3 } else if c.gray { 1 } else { 2 };
+        let ycbcr = c.compression == 7 && !c.gray;
+        let photometric = if c.colormap.is_some() { 3 } else if c.gray { 1 } else if ycbcr { 6 } else { 2 };
         fields.push((tag::PHOTOMETRIC, short(&[photometric])));
-        fields.push((tag::STRIP_OFFSETS, long(strip)));
+        fields.push((tag::STRIP_OFFSETS, offset(strip)));
         fields.push((tag::ORIENTATION, short(&[1])));
         fields.push((tag::SAMPLES, short(&[channels as u16])));
         fields.push((tag::ROWS_PER_STRIP, long(p.size.h)));
-        fields.push((tag::STRIP_COUNTS, long(count)));
+        fields.push((tag::STRIP_COUNTS, offset(count)));
         fields.push((tag::X_RESOLUTION, ratio(c.resolution.x)));
         fields.push((tag::Y_RESOLUTION, ratio(c.resolution.y)));
         fields.push((tag::PLANAR, short(&[1])));
@@ -675,36 +778,38 @@ fn encode(pages: &[Out], c: &Common<'_>) -> Vec<u8> {
         if p.alpha && c.colormap.is_none() {
             fields.push((tag::EXTRA_SAMPLES, short(&[2])));
         }
+        if ycbcr {
+            fields.push((tag::YCBCR_SUBSAMPLING, short(&[1, 1])));
+        }
         if let Some(icc) = c.icc {
             fields.push((tag::ICC, (7, icc.len(), icc.to_vec())));
         }
-        // 超過 4 位元組的值放在 IFD 前面。
-        let entries: Vec<(u16, u16, usize, [u8; 4])> = fields
+        // 放不進欄位的值放在 IFD 前面。
+        let entries: Vec<(u16, u16, usize, Vec<u8>)> = fields
             .into_iter()
             .map(|(t, (kind, n, data))| {
-                let mut value = [0u8; 4];
-                if data.len() <= 4 {
-                    value[..data.len()].copy_from_slice(&data);
-                } else {
+                let mut value = data.clone();
+                if data.len() > wide {
                     out.resize(out.len().next_multiple_of(2), 0);
-                    value = (out.len() as u32).to_le_bytes();
+                    value = (out.len() as u64).to_le_bytes()[..wide].to_vec();
                     out.extend_from_slice(&data);
                 }
+                value.resize(wide, 0);
                 (t, kind, n, value)
             })
             .collect();
         out.resize(out.len().next_multiple_of(2), 0);
-        let at = out.len() as u32;
-        out[link..link + 4].copy_from_slice(&at.to_le_bytes());
-        out.extend_from_slice(&(entries.len() as u16).to_le_bytes());
+        let at = out.len() as u64;
+        out[link..link + wide].copy_from_slice(&at.to_le_bytes()[..wide]);
+        out.extend_from_slice(&(entries.len() as u64).to_le_bytes()[..if c.big { 8 } else { 2 }]);
         for (t, kind, n, value) in entries {
             out.extend_from_slice(&t.to_le_bytes());
             out.extend_from_slice(&kind.to_le_bytes());
-            out.extend_from_slice(&(n as u32).to_le_bytes());
+            out.extend_from_slice(&(n as u64).to_le_bytes()[..wide]);
             out.extend_from_slice(&value);
         }
         link = out.len();
-        out.extend_from_slice(&[0; 4]);
+        out.resize(link + wide, 0);
     }
     out
 }
@@ -827,10 +932,24 @@ impl FileFormat for TiffFormat {
                 Some(Value::String(s)) if s == "lzw" => 5,
                 Some(Value::String(s)) if s == "packbits" => 32773,
                 Some(Value::String(s)) if s == "adobe_deflate" => 8,
+                Some(Value::String(s)) if s == "jpeg" => 7,
                 _ => 1,
             },
+            big: matches!(options.get("bigtiff"), Some(Value::Bool(true))),
         };
-        sink.write_all(&encode(&pages, &common))?;
+        if common.compression == 7 {
+            if common.sample != 1 || common.colormap.is_some() || pages.iter().any(|p| p.alpha) {
+                return Err(err("JPEG compression needs an 8-bit image without an alpha channel"));
+            }
+            if pages.iter().any(|p| p.size.w > 65535 || p.size.h > 65535) {
+                return Err(err("the image is too large for JPEG compression"));
+            }
+        }
+        let bytes = encode(&pages, &common);
+        if !common.big && bytes.len() > u32::MAX as usize {
+            return Err(err("the image is too large for TIFF; export it as BigTIFF"));
+        }
+        sink.write_all(&bytes)?;
         Ok(())
     }
 }
@@ -847,10 +966,36 @@ mod tests {
     }
 
     #[test]
+    fn jpeg_and_bigtiff_round_trip() {
+        let rgba: Vec<u8> = (0..16 * 8).flat_map(|i| if i % 16 < 8 { [200, 40, 10, 255] } else { [20, 60, 220, 255] }).collect();
+        for (compression, big) in [(7, false), (1, true), (7, true)] {
+            let page = Out { size: Size { w: 16, h: 8 }, rgba: rgba.clone(), name: "p".into(), offset: Point { x: 0, y: 0 }, alpha: false };
+            let c = Common { sample: 1, float: false, gray: false, colormap: None, resolution: Resolution { x: 72.0, y: 72.0 }, icc: None, compression, big };
+            let bytes = encode(&[page], &c);
+            assert_eq!(bytes[2], if big { 43 } else { 42 });
+            let image = decode(&bytes).unwrap();
+            let got = raster(&image, 0);
+            assert!(got.iter().zip(&rgba).all(|(a, b)| a.abs_diff(*b) <= 4), "compression {compression}, big {big}");
+        }
+    }
+
+    #[test]
+    fn fax_strips_decode_to_bits() {
+        // 8×2:第一列右半黑,第二列全白;用 fax 的 T.6 編碼器產生資料。
+        let mut encoder = fax::encoder::Encoder::new(fax::VecWriter::new());
+        for line in [[0, 0, 0, 0, 1, 1, 1, 1u8], [0; 8]] {
+            let pels = line.iter().map(|&b| if b == 1 { fax::Color::Black } else { fax::Color::White });
+            encoder.encode_line(pels, 8).unwrap();
+        }
+        let data = encoder.finish().unwrap().finish();
+        assert_eq!(unfax(&data, 4, 8, 2, false).unwrap(), [0x0f, 0x00]);
+    }
+
+    #[test]
     fn pages_become_layers_with_their_names_and_offsets() {
         let bottom = Out { size: Size { w: 2, h: 1 }, rgba: vec![1, 2, 3, 255, 4, 5, 6, 128], name: "low".into(), offset: Point { x: 0, y: 0 }, alpha: true };
         let top = Out { size: Size { w: 1, h: 1 }, rgba: vec![7, 8, 9, 255], name: "high".into(), offset: Point { x: 3, y: 2 }, alpha: false };
-        let c = Common { sample: 1, float: false, gray: false, colormap: None, resolution: Resolution { x: 300.0, y: 300.0 }, icc: None, compression: 1 };
+        let c = Common { sample: 1, float: false, gray: false, colormap: None, resolution: Resolution { x: 300.0, y: 300.0 }, icc: None, compression: 1, big: false };
         let image = decode(&encode(&[bottom, top], &c)).unwrap();
         assert_eq!((image.size.w, image.size.h), (4, 3));
         assert_eq!((image.layers[0].name.as_str(), image.layers[1].name.as_str()), ("high", "low"));
@@ -866,7 +1011,7 @@ mod tests {
         let pixels = PixelBuffer { size: Size { w: 2, h: 1 }, format: PixelFormat::RGBA_F32, data: linear };
         for (precision, sample, tolerance) in [(Precision::F32, 4, 1e-5), (Precision::F16, 2, 2e-3), (Precision::F64, 8, 1e-5), (Precision::U32, 4, 1e-5)] {
             let rgba = file_rgba(PixelBuffer { size: pixels.size, format: pixels.format, data: pixels.data.clone() }, precision, true).unwrap();
-            let c = Common { sample, float: precision != Precision::U32, gray: false, colormap: None, resolution: Resolution { x: 72.0, y: 72.0 }, icc: None, compression: 8 };
+            let c = Common { sample, float: precision != Precision::U32, gray: false, colormap: None, resolution: Resolution { x: 72.0, y: 72.0 }, icc: None, compression: 8, big: false };
             let out = Out { size: pixels.size, rgba, name: "a".into(), offset: Point { x: 0, y: 0 }, alpha: true };
             let image = decode(&encode(&[out], &c)).unwrap();
             assert_eq!(image.format.precision, precision);
@@ -894,7 +1039,7 @@ mod tests {
     fn packbits_and_premultiplied_alpha_are_undone() {
         // PackBits:`254 9` = 三個 9;`1 5 6` = 照抄兩個位元組。
         assert_eq!(unpack(&[254, 9, 1, 5, 6], 32773, 5).unwrap(), [9, 9, 9, 5, 6]);
-        let c = Common { sample: 1, float: false, gray: false, colormap: None, resolution: Resolution { x: 300.0, y: 300.0 }, icc: None, compression: 1 };
+        let c = Common { sample: 1, float: false, gray: false, colormap: None, resolution: Resolution { x: 300.0, y: 300.0 }, icc: None, compression: 1, big: false };
         let p = Out { size: Size { w: 1, h: 1 }, rgba: vec![64, 32, 0, 128], name: "a".into(), offset: Point { x: 0, y: 0 }, alpha: true };
         let mut file = encode(&[p], &c);
         // 把 ExtraSamples 從非預乘(2)改成預乘(1)。
@@ -909,7 +1054,7 @@ mod tests {
         for (compression, deep) in [(5, false), (8, false), (32773, false), (5, true)] {
             let data = if deep { rgba.iter().flat_map(|&v| [v, v]).collect() } else { rgba.clone() };
             let page = Out { size: Size { w: 64, h: 3 }, rgba: data.clone(), name: "a".into(), offset: Point { x: 0, y: 0 }, alpha: true };
-            let c = Common { sample: if deep { 2 } else { 1 }, float: false, gray: false, colormap: None, resolution: Resolution { x: 72.0, y: 72.0 }, icc: None, compression };
+            let c = Common { sample: if deep { 2 } else { 1 }, float: false, gray: false, colormap: None, resolution: Resolution { x: 72.0, y: 72.0 }, icc: None, compression, big: false };
             assert_eq!(raster(&decode(&encode(&[page], &c)).unwrap(), 0), &data[..], "compression {compression}");
         }
     }

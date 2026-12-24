@@ -6058,11 +6058,12 @@ struct ExportChoices {
     force_delay: bool,
     force_dispose: bool,
     compression: &'static str,
+    bigtiff: bool,
 }
 
 impl Default for ExportChoices {
     fn default() -> Self {
-        ExportChoices { quality: 90.0, lossless: false, animation: false, forever: true, delay: 100.0, dispose: "unspecified", force_delay: false, force_dispose: false, compression: "none" }
+        ExportChoices { quality: 90.0, lossless: false, animation: false, forever: true, delay: 100.0, dispose: "unspecified", force_delay: false, force_dispose: false, compression: "none", bigtiff: false }
     }
 }
 
@@ -6073,7 +6074,7 @@ impl ExportChoices {
             // The JPEG writer takes 0–1, WebP 0–100.
             ExportKind::Jpeg => vec![("quality", V::Float(self.quality / 100.0))],
             ExportKind::Webp => vec![("quality", V::Float(self.quality)), ("lossless", V::Bool(self.lossless))],
-            ExportKind::Tiff => vec![("compression", V::String(self.compression.into()))],
+            ExportKind::Tiff => vec![("compression", V::String(self.compression.into())), ("bigtiff", V::Bool(self.bigtiff))],
             ExportKind::Gif => vec![
                 ("as-animation", V::Bool(self.animation)),
                 ("loop", V::Bool(self.forever)),
@@ -6107,12 +6108,12 @@ fn export_panel(kind: ExportKind) -> View {
         ExportKind::Webp => p.child(quality()).child(export_switch("Lossless", |c| c.lossless, |c| c.lossless = !c.lossless)),
         ExportKind::Tiff => {
             let mut row = radio_row();
-            for (label, value) in [("None", "none"), ("LZW", "lzw"), ("Pack Bits", "packbits"), ("Deflate", "adobe_deflate")] {
+            for (label, value) in [("None", "none"), ("LZW", "lzw"), ("Pack Bits", "packbits"), ("Deflate", "adobe_deflate"), ("JPEG", "jpeg")] {
                 row = row.child(radio_chip(move || label.into(), move || global::<ExportChoices>().get().compression == value, move || {
                     global::<ExportChoices>().set(ExportChoices { compression: value, ..global::<ExportChoices>().get_untracked() })
                 }));
             }
-            p.child(text(|| "Compression".to_owned()).text_color(rgb(MUTED()))).child(row)
+            p.child(text(|| "Compression".to_owned()).text_color(rgb(MUTED()))).child(row).child(export_switch("BigTIFF", |c| c.bigtiff, |c| c.bigtiff = !c.bigtiff))
         }
         ExportKind::Gif => p.child(export_switch("As animation", |c| c.animation, |c| c.animation = !c.animation)).child(when(
             || global::<ExportChoices>().get().animation,
