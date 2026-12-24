@@ -5279,13 +5279,24 @@ fn close_dialog() -> impl IntoElement {
 /// A modal dialog (NSH's `dialog`: keyboard focus stays inside, screen readers hear `label`, Escape reports `close`)
 /// centring `panel` over the whole window, so nothing underneath takes clicks.
 fn overlay(open: impl Fn() -> bool + 'static, label: &'static str, close: impl Fn() + Clone + 'static, panel: impl IntoElement + Clone + 'static) -> impl IntoElement {
+    placed_overlay(false, open, label, close, panel)
+}
+
+/// `overlay` for a dialog that previews on the canvas: at the top right, so the middle of the image stays visible.
+fn preview_overlay(open: impl Fn() -> bool + 'static, label: &'static str, close: impl Fn() + Clone + 'static, panel: impl IntoElement + Clone + 'static) -> impl IntoElement {
+    placed_overlay(true, open, label, close, panel)
+}
+
+fn placed_overlay(aside: bool, open: impl Fn() -> bool + 'static, label: &'static str, close: impl Fn() + Clone + 'static, panel: impl IntoElement + Clone + 'static) -> impl IntoElement {
     when(open, move || {
         let close = close.clone();
+        let frame = view().absolute().top_0().left_0().right_0().bottom_0().flex_col();
+        let frame = if aside { frame.items_end().justify_start().p(px(PAD)) } else { frame.items_center().justify_center() };
         nsh_base::dialog()
             .label(label)
             .animation(nsh_core::ModalAnimation::None)
             .on_cancel(move || close())
-            .child(view().absolute().top_0().left_0().right_0().bottom_0().flex_col().items_center().justify_center().child(panel.clone()))
+            .child(frame.child(panel.clone()))
     })
 }
 
@@ -5702,7 +5713,7 @@ fn adjust_dialog() -> impl IntoElement {
     };
     let shown = || global::<AdjustOpen>().get().0.is_some() && global::<AdjustPick>().get().0.is_none();
     let content = view().child(when(shown, || adjust_panel(global::<AdjustOpen>().get_untracked().0.expect("open"))));
-    overlay(shown, "Adjust colors", close, content)
+    preview_overlay(shown, "Adjust colors", close, content)
 }
 
 /// A menu entry that opens `spec`'s dialog with its preview showing.
@@ -5837,7 +5848,7 @@ fn curves_dialog() -> impl IntoElement {
                     },
                 )),
         );
-    overlay(|| global::<CurvesOpen>().get().0 && !global::<CurvesPick>().get().0, "Curves", close, content)
+    preview_overlay(|| global::<CurvesOpen>().get().0 && !global::<CurvesPick>().get().0, "Curves", close, content)
 }
 
 thread_local! {
