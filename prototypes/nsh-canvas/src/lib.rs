@@ -5578,15 +5578,167 @@ fn export_image() {
             .save_file()
             .await;
         let note = match picked {
-            Ok(Some(path)) => match session().export(path.clone()) {
-                Ok(()) => format!("Exported {}", path.display()),
-                Err(e) => format!("Export failed: {e}"),
-            },
+            Ok(Some(path)) => {
+                if export_kind(&path).is_some() {
+                    global::<ExportAsk>().set(ExportAsk(Some(path)));
+                    return;
+                }
+                export_to(path, vec![]);
+                return;
+            }
             Ok(None) => return,
             Err(e) => format!("Export failed: {e}"),
         };
         global::<FileStatus>().set(FileStatus(note));
     });
+}
+
+fn export_to(path: std::path::PathBuf, options: Vec<(String, gimp_engine::Value)>) {
+    let note = match session().export_with(path.clone(), options) {
+        Ok(()) => format!("Exported {}", path.display()),
+        Err(e) => format!("Export failed: {e}"),
+    };
+    global::<FileStatus>().set(FileStatus(note));
+}
+
+/// The formats that have something to ask before writing.
+#[derive(Clone, Copy, PartialEq)]
+enum ExportKind {
+    Jpeg,
+    Webp,
+    Tiff,
+    /// Only with several layers: they may become the frames of an animation.
+    Gif,
+}
+
+fn export_kind(path: &std::path::Path) -> Option<ExportKind> {
+    match path.extension()?.to_str()?.to_ascii_lowercase().as_str() {
+        "jpg" | "jpeg" | "jpe" => Some(ExportKind::Jpeg),
+        "webp" => Some(ExportKind::Webp),
+        "tif" | "tiff" => Some(ExportKind::Tiff),
+        "gif" if model().layers.len() > 1 => Some(ExportKind::Gif),
+        _ => None,
+    }
+}
+
+/// The file the export options dialog is about to write.
+#[derive(Clone, Default, PartialEq)]
+struct ExportAsk(Option<std::path::PathBuf>);
+
+/// The options as last used (GIMP's defaults at first).
+#[derive(Clone, PartialEq)]
+struct ExportChoices {
+    quality: f64,
+    lossless: bool,
+    animation: bool,
+    forever: bool,
+    delay: f64,
+    dispose: &'static str,
+    force_delay: bool,
+    force_dispose: bool,
+    compression: &'static str,
+}
+
+impl Default for ExportChoices {
+    fn default() -> Self {
+        ExportChoices { quality: 90.0, lossless: false, animation: false, forever: true, delay: 100.0, dispose: "unspecified", force_delay: false, force_dispose: false, compression: "none" }
+    }
+}
+
+impl ExportChoices {
+    fn options(&self, kind: ExportKind) -> Vec<(String, gimp_engine::Value)> {
+        use gimp_engine::Value as V;
+        let list: Vec<(&str, V)> = match kind {
+            // The JPEG writer takes 0–1, WebP 0–100.
+            ExportKind::Jpeg => vec![("quality", V::Float(self.quality / 100.0))],
+            ExportKind::Webp => vec![("quality", V::Float(self.quality)), ("lossless", V::Bool(self.lossless))],
+            ExportKind::Tiff => vec![("compression", V::String(self.compression.into()))],
+            ExportKind::Gif => vec![
+                ("as-animation", V::Bool(self.animation)),
+                ("loop", V::Bool(self.forever)),
+                ("default-delay", V::Int(self.delay as i64)),
+                ("default-dispose", V::String(self.dispose.into())),
+                ("force-delay", V::Bool(self.force_delay)),
+                ("force-dispose", V::Bool(self.force_dispose)),
+            ],
+        };
+        list.into_iter().map(|(k, v)| (k.to_owned(), v)).collect()
+    }
+}
+
+fn export_switch(label: &'static str, get: fn(&ExportChoices) -> bool, flip: fn(&mut ExportChoices)) -> impl IntoElement {
+    check_box(move || label.into(), move || get(&global::<ExportChoices>().get()), move || {
+        let mut c = global::<ExportChoices>().get_untracked();
+        flip(&mut c);
+        global::<ExportChoices>().set(c);
+    })
+}
+
+fn export_panel(kind: ExportKind) -> View {
+    let quality = || {
+        value_field("Quality", "", || global::<ExportChoices>().get().quality, (0.0, 100.0), 100.0, |quality| {
+            global::<ExportChoices>().set(ExportChoices { quality, ..global::<ExportChoices>().get_untracked() })
+        })
+    };
+    let mut p = panel().min_w(px(DIALOG_W)).child(text(|| "Export options".to_owned()).text_color(rgb(TEXT())));
+    p = match kind {
+        ExportKind::Jpeg => p.child(quality()),
+        ExportKind::Webp => p.child(quality()).child(export_switch("Lossless", |c| c.lossless, |c| c.lossless = !c.lossless)),
+        ExportKind::Tiff => {
+            let mut row = radio_row();
+            for (label, value) in [("None", "none"), ("LZW", "lzw"), ("Pack Bits", "packbits"), ("Deflate", "adobe_deflate")] {
+                row = row.child(radio_chip(move || label.into(), move || global::<ExportChoices>().get().compression == value, move || {
+                    global::<ExportChoices>().set(ExportChoices { compression: value, ..global::<ExportChoices>().get_untracked() })
+                }));
+            }
+            p.child(text(|| "Compression".to_owned()).text_color(rgb(MUTED()))).child(row)
+        }
+        ExportKind::Gif => p.child(export_switch("As animation", |c| c.animation, |c| c.animation = !c.animation)).child(when(
+            || global::<ExportChoices>().get().animation,
+            || {
+                let mut dispose = radio_row();
+                for (label, value) in [("I don't care", "unspecified"), ("Combine", "combine"), ("Replace", "replace")] {
+                    dispose = dispose.child(radio_chip(move || label.into(), move || global::<ExportChoices>().get().dispose == value, move || {
+                        global::<ExportChoices>().set(ExportChoices { dispose: value, ..global::<ExportChoices>().get_untracked() })
+                    }));
+                }
+                let delay = number_field(FIELD_L, || Some(global::<ExportChoices>().get().delay), Some(0.0), None, |delay| {
+                    global::<ExportChoices>().set(ExportChoices { delay, ..global::<ExportChoices>().get_untracked() })
+                });
+                view()
+                    .flex_col()
+                    .gap(px(GAP))
+                    .child(export_switch("Loop forever", |c| c.forever, |c| c.forever = !c.forever))
+                    .child(view().flex_row().items_center().gap(px(GAP)).child(text(|| "Delay (ms)".to_owned()).text_color(rgb(MUTED()))).child(delay))
+                    .child(export_switch("Use this delay for all frames", |c| c.force_delay, |c| c.force_delay = !c.force_delay))
+                    .child(text(|| "Frame disposal".to_owned()).text_color(rgb(MUTED())))
+                    .child(dispose)
+                    .child(export_switch("Use this disposal for all frames", |c| c.force_dispose, |c| c.force_dispose = !c.force_dispose))
+            },
+        )),
+    };
+    p.child(
+        view()
+            .flex_row()
+            .justify_end()
+            .gap(px(GAP))
+            .child(chip(|| "Cancel".into(), || false, || global::<ExportAsk>().set(ExportAsk(None))))
+            .child(chip(|| "Export".into(), || false, move || {
+                if let Some(path) = global::<ExportAsk>().get_untracked().0 {
+                    export_to(path, global::<ExportChoices>().get_untracked().options(kind));
+                }
+                global::<ExportAsk>().set(ExportAsk(None));
+            })),
+    )
+}
+
+fn export_dialog() -> impl IntoElement {
+    let shown = || global::<ExportAsk>().get().0.is_some();
+    let content = view().child(when(shown, || match global::<ExportAsk>().get_untracked().0.as_deref().and_then(export_kind) {
+        Some(kind) => export_panel(kind),
+        None => view(),
+    }));
+    placed_overlay(false, shown, "Export options", || global::<ExportAsk>().set(ExportAsk(None)), content)
 }
 
 /// File > Save: writes the XCF the document lives in, or asks where when it has none yet.
@@ -9451,6 +9603,7 @@ pub fn App() -> impl IntoElement {
             .child(display_dialog())
             .child(curves_dialog())
             .child(adjust_dialog())
+            .child(export_dialog())
             .child(new_dialog())
         })
     })

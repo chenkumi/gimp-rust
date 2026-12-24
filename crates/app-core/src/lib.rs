@@ -1340,7 +1340,12 @@ impl Session {
 
     /// File > Export As: the format follows the file extension (PNG, JPEG or WebP).
     pub fn export(&self, path: std::path::PathBuf) -> gimp_engine::Result<()> {
-        self.0.engine.execute(Command::ExportImage { doc: self.0.doc, path, format: None, options: vec![] })?;
+        self.export_with(path, vec![])
+    }
+
+    /// [`Self::export`] with the format's own options (quality, GIF animation).
+    pub fn export_with(&self, path: std::path::PathBuf, options: Vec<(String, gimp_engine::Value)>) -> gimp_engine::Result<()> {
+        self.0.engine.execute(Command::ExportImage { doc: self.0.doc, path, format: None, options })?;
         Ok(())
     }
 
