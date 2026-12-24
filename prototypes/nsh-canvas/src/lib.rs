@@ -3786,9 +3786,6 @@ fn effect_list() -> impl IntoElement {
                 .gap(px(GAP))
                 .child(icon_button(if enabled { "eye" } else { "eye-off" }, || true, move || dispatch(Intent::ShowEffect(layer, effect, !enabled))))
                 .child(view().flex_1().child(text(move || label.clone()).text_color(rgb(TEXT()))))
-                // 堆疊由下往上套用,清單由上往下顯示:「上移」= 往後套用。
-                .child(icon_button("chevron-up", || true, move || move_effect(layer, effect, 1)))
-                .child(icon_button("chevron", || true, move || move_effect(layer, effect, -1)))
                 .child(when(move || editable, move || {
                     let proc = proc.clone();
                     icon_button("pencil", || true, move || edit_effect(layer, effect, &proc))
@@ -3812,7 +3809,6 @@ fn effect_blend(layer: gimp_engine::LayerId, effect: gimp_engine::EffectId) -> i
             .items_center()
             .justify_between()
             .gap(px(GAP))
-            .w(px(130.0))
             .h(px(FIELD_H))
             .px_2()
             .bg(rgb(BTN()))
@@ -3823,7 +3819,15 @@ fn effect_blend(layer: gimp_engine::LayerId, effect: gimp_engine::EffectId) -> i
             .child(icon("chevron", 16.0)),
         entries,
     );
-    view().flex_row().items_center().justify_end().gap(px(GAP)).child(select).child(number_field(
+    view()
+        .flex_row()
+        .items_center()
+        .gap(px(GAP))
+        // 堆疊由下往上套用,清單由上往下顯示:「上移」= 往後套用。
+        .child(icon_button("chevron-up", || true, move || move_effect(layer, effect, 1)))
+        .child(icon_button("chevron", || true, move || move_effect(layer, effect, -1)))
+        .child(view().flex_1().flex_col().child(select))
+        .child(number_field(
         FIELD_S,
         move || Some((current().0 as f64 * 100.0).round()),
         Some(0.0),
@@ -6565,6 +6569,7 @@ fn new_dialog() -> impl IntoElement {
         ));
     let content = panel()
         .min_w(px(DIALOG_WIDE))
+        .child(text(|| "New Image").text_color(rgb(TEXT())))
         .child(form_row("Template", template_picker()))
         .child(size_rows)
         .child(summary)
