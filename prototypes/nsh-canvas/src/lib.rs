@@ -3729,7 +3729,7 @@ fn effect_list() -> impl IntoElement {
                 .items_center()
                 .gap(px(GAP))
                 .child(icon_button(if enabled { "eye" } else { "eye-off" }, || true, move || dispatch(Intent::ShowEffect(layer, effect, !enabled))))
-                .child(view().flex_1().child(text(move || label.clone())))
+                .child(view().flex_1().child(text(move || label.clone()).text_color(rgb(TEXT()))))
                 // 堆疊由下往上套用,清單由上往下顯示:「上移」= 往後套用。
                 .child(icon_button("chevron-up", || true, move || move_effect(layer, effect, 1)))
                 .child(icon_button("chevron", || true, move || move_effect(layer, effect, -1)))
