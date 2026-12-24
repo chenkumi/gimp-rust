@@ -69,6 +69,33 @@ fn effects_survive_an_xcf_round_trip() {
     assert_eq!(pixel(&e, opened), pixel(&e, doc));
 }
 
+#[test]
+fn opacity_mode_and_mask_apply_and_survive_an_xcf_round_trip() {
+    let e = MemEngine::new();
+    let (d, layer) = doc(&e);
+    // The selection at the time of adding becomes the filter's mask: only the left half is inverted.
+    let rect = gimp_engine::Rect::new(0, 0, 4, 8);
+    e.execute(Command::Select { doc: d, op: gimp_engine::command::SelectionOp::Replace, shape: gimp_engine::command::SelectionShape::Rect(rect) }).unwrap();
+    let filter = ProcedureCall { name: "gimp:invert".into(), args: vec![] };
+    let effect = e.execute(Command::AddEffect { doc: d, layer, filter, at: None }).unwrap().created_effects[0];
+    e.execute(Command::Select { doc: d, op: gimp_engine::command::SelectionOp::Replace, shape: gimp_engine::command::SelectionShape::None }).unwrap();
+    let at = |e: &MemEngine, d: DocId, x: usize| e.flatten(d).unwrap().data[x * 4..x * 4 + 3].to_vec();
+    assert_eq!((at(&e, d, 0), at(&e, d, 7)), (vec![0, 255, 255], vec![255, 0, 0]));
+    // Difference of the inverted red (cyan) with red is white; at half opacity it is halfway from red.
+    e.execute(Command::SetEffectBlend { doc: d, layer, effect, opacity: 1.0, mode: Some(gimp_engine::BlendMode::Difference) }).unwrap();
+    assert_eq!((at(&e, d, 0), at(&e, d, 7)), (vec![255, 255, 255], vec![255, 0, 0]));
+    e.execute(Command::SetEffectBlend { doc: d, layer, effect, opacity: 0.5, mode: None }).unwrap();
+    let half = at(&e, d, 0);
+    assert!(half[0] > 100 && half[0] < 200 && half[1] > 100 && half[1] < 200, "{half:?}");
+    let path = std::env::temp_dir().join(format!("gimp-rust-effect-blend-{}.xcf", std::process::id()));
+    e.execute(Command::SaveDocument { doc: d, path: path.clone() }).unwrap();
+    let back = e.execute(Command::OpenDocument { path: path.clone() }).unwrap().created_docs[0];
+    let _ = std::fs::remove_file(path);
+    let got = e.document(back).unwrap().layers[0].effects[0].clone();
+    assert_eq!((got.opacity, got.mode), (0.5, None));
+    assert_eq!(e.flatten(back).unwrap().data, e.flatten(d).unwrap().data);
+}
+
 /// XCF 裡用的是 GIMP 的運算名稱、屬性型別與單位(見 `xcf_filters.rs`);自己重開要得到同樣的濾鏡與畫面。
 #[test]
 fn filters_gimp_stores_differently_survive_a_round_trip() {

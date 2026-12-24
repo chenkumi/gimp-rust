@@ -44,7 +44,7 @@
 | 7 | 裁切:固定比例 / 大小、構圖參考線、Allow growing | `gimpcropoptions.c`、`gimptoolrectangle.c` | app-core 測試 | 完成(畫面未驗證) |
 | 8 | 變形工具數值欄位、限制、共用待定變形 | `gimptransformgridtool.c` 與各工具 | app-core 測試 | 完成(手感未驗證) |
 | 9 | 通用濾鏡表單 | 依 `ProcedureInfo` 參數規格產生,再批次補濾鏡 | 引擎與 app-core 測試 | 完成(畫面未驗證) |
-| 10 | 非破壞性濾鏡(效果堆疊) | `AddEffect` 等五個命令、合成、XCF | 引擎測試 | 完成(畫面未驗證) |
+| 10 | 非破壞性濾鏡(效果堆疊) | `AddEffect` 等五個命令、合成、XCF | 引擎測試 | 完成(畫面待目視) |
 | 11 | 智慧剪刀 | `gimpiscissorstool.c` | 引擎與 app-core 測試 | 完成(手感與畫面未驗證) |
 | 12 | 文件更新 | `tool-roadmap.md` 過期描述 | 對照程式碼 | 完成 |
 
@@ -148,7 +148,7 @@
 | 7 | 濾鏡:扭曲與對應 | Apply Lens、Engrave、Newsprint、Value Propagate、Fractal Trace、Illusion、Little Planet、Panorama、Recursive Transform、Paper Tile | 同上 | 完成(畫面待目視;4000×3000:Recursive Transform 約 2.2 s,其餘 0.3–1.7 s;Recursive Transform 只有單一矩陣) |
 | 8 | 濾鏡:通用類 | Convolution Matrix、Distance Map、Normal Map(GEGL Graph 需要通用運算圖,不做) | 同上 | 完成(畫面待目視;4000×3000 約 0.7–1 s;GEGL Graph 未做:需要通用運算圖) |
 | 9 | 小型選單缺口 | Colors > Histogram 對話框、Print Size、格線顏色、自訂視圖旋轉角度、Show Sample Points | app-core 與無視窗測試 | 完成(畫面待目視) |
-| 10 | 非破壞性濾鏡補齊 | 濾鏡遮罩、不透明度、混合模式(含 XCF) | 引擎測試、XCF 往返 | |
+| 10 | 非破壞性濾鏡補齊 | 濾鏡遮罩、不透明度、混合模式(含 XCF) | 引擎測試、XCF 往返 | 完成(畫面待目視) |
 | 11 | Preferences 與快速鍵重新綁定 | 範圍依 GIMP 原始碼定,只放本專案有作用的項目 | app-core 與無視窗測試 | |
 | 12 | UI 統一改版 | 依 `ui-audit.md`、`nsh-design-guides` 出草稿,**使用者選定後**才實作 | 畫面 | |
 | 13 | 畫面檢查 | 本輪項目,加上 Foreground Select、Indexed XCF 重開、Seamless / Perspective Clone 套用 | 前景操作,**先取得使用者同意** | |

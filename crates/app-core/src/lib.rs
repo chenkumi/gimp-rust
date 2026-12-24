@@ -414,6 +414,8 @@ pub enum Intent {
     RemoveLayer(LayerId),
     /// Non-destructive filters of a layer: show / hide one, delete one, or merge them all into the pixels.
     ShowEffect(LayerId, gimp_engine::EffectId, bool),
+    /// A filter's opacity (0–1) and blend mode (`None` = Replace).
+    SetEffectBlend(LayerId, gimp_engine::EffectId, f32, Option<gimp_engine::BlendMode>),
     RemoveEffect(LayerId, gimp_engine::EffectId),
     MergeEffects(LayerId),
     /// Moves a filter in the layer's stack; `to` counts from the bottom (the one applied first).
@@ -658,6 +660,7 @@ impl Intent {
             Intent::MergeGroup => "merge-group",
             Intent::RemoveLayer(_) => "remove-layer",
             Intent::ShowEffect(..) => "show-effect",
+            Intent::SetEffectBlend(..) => "set-effect-blend",
             Intent::RemoveEffect(..) => "remove-effect",
             Intent::MergeEffects(_) => "merge-effects",
             Intent::MoveEffect(..) => "move-effect",
@@ -1539,10 +1542,11 @@ impl Session {
     }
 
     /// Like [`Self::preview_procedure`] but as a non-destructive filter on top of the layer's stack (GIMP's dialogs
-    /// without "Merge filter"). With a selection, or for a filter that cannot stay editable, it is the merged one.
+    /// without "Merge filter"). For a filter that cannot stay editable, it is the merged one; a selection becomes the
+    /// filter's mask.
     pub fn preview_effect(&self, label: &str, proc: &'static str, args: Vec<(&'static str, f64)>) {
         let capable = self.0.engine.procedures().iter().any(|p| p.name == proc && p.effect_capable);
-        let merged = !capable || self.model().selection_bounds.is_some();
+        let merged = !capable;
         let command = self.procedure_command(proc, args).map(|c| match c {
             Command::ApplyFilter { doc, layer, filter, .. } if !merged => Command::AddEffect { doc, layer, filter, at: None },
             c => c,
@@ -2700,6 +2704,7 @@ impl Session {
             }
             Intent::RemoveLayer(layer) => sync(Command::RemoveLayer { doc, layer }),
             Intent::DuplicateLayer(layer) => sync(Command::DuplicateLayer { doc, layer }),
+            Intent::SetEffectBlend(layer, effect, opacity, mode) => sync(Command::SetEffectBlend { doc, layer, effect, opacity, mode }),
             Intent::ShowEffect(layer, effect, enabled) => sync(Command::SetEffect { doc, layer, effect, args: None, enabled: Some(enabled) }),
             Intent::RemoveEffect(layer, effect) => sync(Command::RemoveEffect { doc, layer, effect }),
             Intent::MergeEffects(layer) => sync(Command::MergeEffects { doc, layer, effect: None }),

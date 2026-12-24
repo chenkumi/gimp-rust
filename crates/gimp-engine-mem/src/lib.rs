@@ -1060,7 +1060,7 @@ fn doc_of(cmd: &Command) -> Option<DocId> {
     match cmd {
         AddLayer { doc, .. } | RemoveLayer { doc, .. } | DuplicateLayer { doc, .. } | MoveLayer { doc, .. } | MergeGroup { doc, .. }
         | MergeDown { doc, .. } | SetLayer { doc, .. } | SetActiveLayer { doc, .. } | SetLayerMask { doc, .. } | ApplyLayerMask { doc, .. } | SetMaskState { doc, .. } | FillMask { doc, .. }
-        | AddEffect { doc, .. } | SetEffect { doc, .. } | RemoveEffect { doc, .. } | MoveEffect { doc, .. }
+        | AddEffect { doc, .. } | SetEffect { doc, .. } | SetEffectBlend { doc, .. } | RemoveEffect { doc, .. } | MoveEffect { doc, .. }
         | MergeEffects { doc, .. } | Select { doc, .. } | ApplyFilter { doc, .. } | Transform { doc, .. } | Warp { doc, .. } | Flip { doc, .. } | FloatSelection { doc, .. } | Paste { doc, .. } | PasteNamed { doc, .. } | CopyNamed { doc, .. } | FillSelectionOutline { doc, .. } | PasteInto { doc, .. } | Copy { doc, .. } | AnchorFloating { doc } | FloatingToLayer { doc } | CancelFloating { doc } | BucketFill { doc, .. } | Gradient { doc, .. } | AddTextLayer { doc, .. } | SetText { doc, .. } | PatternFill { doc, .. } | StrokeSelection { doc, .. } | AddSamplePoint { doc, .. } | MoveSamplePoint { doc, .. } | RemoveSamplePoint { doc, .. } | SetSamplePointMode { doc, .. } | EditPath { doc, .. } | TransformPath { doc, .. } | SetActivePath { doc, .. } | SetPathVisible { doc, .. } | DeletePath { doc, .. } | RenamePath { doc, .. } | DuplicatePath { doc, .. } | SelectionToPath { doc, .. } | TextToPath { doc, .. } | DistortSelection { doc, .. } | FillPath { doc, .. } | DrawShape { doc, .. } | StrokePath { doc, .. } | StrokeWithBrush { doc, .. } | SaveSelectionToChannel { doc } | SetActiveChannel { doc, .. } | SetChannelProps { doc, .. } | FillChannel { doc, .. } | SetQuickMask { doc, .. } | SetQuickMaskInverted { doc, .. } | DeleteChannel { doc, .. } | RenameChannel { doc, .. } | DuplicateChannel { doc, .. }
         | Fill { doc, .. } | StrokeBegin { doc, .. } | CloneBegin { doc, .. } | RetouchBegin { doc, .. } | AirbrushBegin { doc, .. } | AntiEraseBegin { doc, .. } | InkBegin { doc, .. } | MyPaintBegin { doc, .. } | ConvertToIndexed { doc, .. } | ConvertToRgb { doc } | StrokeStamp { doc, .. } | AlignLayers { doc, .. } | StrokeSegment { doc, .. } | StrokeEnd { doc, .. }
         | ResizeLayer { doc, .. } | ScaleImage { doc, .. } | ScaleLayer { doc, .. } | FlipImage { doc, .. } | RotateImage { doc, .. } | RotateImageBy { doc, .. } | Rasterize { doc, .. } | FlipLayer { doc, .. } | RotateLayer { doc, .. } | FlattenImage { doc, .. } | AddAlphaChannel { doc, .. } | RemoveAlphaChannel { doc, .. } | MergeVisibleLayers { doc, .. } | CopyFloatSelection { doc, .. } | NewLayerFromVisible { doc } | CropLayerToContent { doc, .. } | SaveCopy { doc, .. } | CopyVisible { doc } | CropImageToContent { doc }
@@ -1385,7 +1385,15 @@ fn add_loaded(st: &mut State, layers: Vec<LoadedLayer>, parent: Option<LayerId>,
         layer.effects = l
             .effects
             .into_iter()
-            .map(|(procedure, args, enabled)| gimp_engine::EffectInfo { id: apply::next_effect_id(), procedure, args: args.into_iter().collect(), enabled })
+            .map(|e| gimp_engine::EffectInfo {
+                id: apply::next_effect_id(),
+                procedure: e.procedure,
+                args: e.args.into_iter().collect(),
+                enabled: e.enabled,
+                opacity: e.opacity,
+                mode: e.mode,
+                mask: e.mask.map(std::sync::Arc::new),
+            })
             .collect();
         layer.mask = l.mask.as_ref().map(|m| layermask::from_pixels(m, (l.mask_show, l.mask_edit, l.mask_apply)));
         if let Some(t) = l.text {

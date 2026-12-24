@@ -100,7 +100,7 @@ pub trait Procedure: Send + Sync {
 
 /// 像素緩衝區:緊密排列、格式由 `format` 決定。作為**交換格式**(小區域、匯入匯出)很方便,
 /// 不是核心儲存模型;大面積處理請用分塊存取。
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub struct PixelBuffer {
     pub size: Size,
     pub format: PixelFormat,
@@ -201,6 +201,17 @@ pub enum LossKind {
     MetadataLost,
 }
 
+/// 檔案裡的一個非破壞性濾鏡(欄位意義見 [`crate::EffectInfo`])。
+#[derive(Clone, Debug, PartialEq)]
+pub struct LoadedEffect {
+    pub procedure: String,
+    pub args: Args,
+    pub enabled: bool,
+    pub opacity: f32,
+    pub mode: Option<crate::BlendMode>,
+    pub mask: Option<PixelBuffer>,
+}
+
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct LossWarning {
     pub kind: LossKind,
@@ -223,8 +234,8 @@ pub struct LoadedLayer {
     pub mask_show: bool,
     pub mask_edit: bool,
     pub mask_apply: bool,
-    /// 非破壞性濾鏡(程序名稱、參數、是否啟用),由下到上。
-    pub effects: Vec<(String, Args, bool)>,
+    /// 非破壞性濾鏡,由下到上。
+    pub effects: Vec<LoadedEffect>,
     /// 檔案指定它為作用中圖層(整張圖最多一個;都沒有時引擎選最上面的)。
     pub active: bool,
     /// 文字圖層的文字參數(檔案帶有文字資料時)。

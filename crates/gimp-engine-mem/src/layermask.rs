@@ -288,21 +288,45 @@ pub fn from_pixels(buf: &gimp_engine::extension::PixelBuffer, state: (bool, bool
 /// 邊緣的透明度由圖層自己的 Alpha 負責。
 pub fn both<R>(layer: &mut Layer, f: impl Fn(&mut Layer, bool) -> Result<R>) -> Result<R> {
     let mut stand_in = as_layer(layer);
+    // 濾鏡遮罩走同一條路:各自當成一個暫時的遮罩圖層。
+    let effect_masks: Vec<(usize, Layer)> = layer
+        .effects
+        .iter()
+        .enumerate()
+        .filter_map(|(i, e)| {
+            let mut alone = Layer::new(layer.id, "mask".into(), layer.size);
+            (alone.offset, alone.mask) = (layer.offset, Some(from_pixels(e.mask.as_deref()?, (false, false, true))));
+            as_layer(&alone).map(|ml| (i, ml))
+        })
+        .collect();
     let r = f(layer, false)?;
+    for (i, mut ml) in effect_masks {
+        f(&mut ml, true)?;
+        let mut alone = Layer::new(ml.id, "mask".into(), ml.size);
+        alone.mask = Some(mask_of(&ml, (false, false, true)));
+        if let (Some(e), Some(buffer)) = (layer.effects.get_mut(i), pixels(&alone)) {
+            e.mask = Some(std::sync::Arc::new(buffer));
+        }
+    }
     if let Some(ml) = stand_in.as_mut() {
         f(ml, true)?;
         let (show, edit, apply) = layer.mask.as_ref().map_or((false, true, true), |m| (m.show, m.edit, m.apply));
-        let tiles = ml
-            .tiles
-            .iter()
-            .filter_map(|(c, t)| {
-                let v: Vec<u8> = t.chunks_exact(4).map(|p| p[0]).collect();
-                v.iter().any(|&b| b != 0).then(|| (*c, TileData::from(v)))
-            })
-            .collect();
-        layer.mask = Some(LayerMask { tiles, show, edit, apply, clip: None });
+        layer.mask = Some(mask_of(ml, (show, edit, apply)));
     }
     Ok(r)
+}
+
+/// 遮罩替身圖層換回遮罩(取紅色分量)。
+fn mask_of(ml: &Layer, (show, edit, apply): (bool, bool, bool)) -> LayerMask {
+    let tiles = ml
+        .tiles
+        .iter()
+        .filter_map(|(c, t)| {
+            let v: Vec<u8> = t.chunks_exact(4).map(|p| p[0]).collect();
+            v.iter().any(|&b| b != 0).then(|| (*c, TileData::from(v)))
+        })
+        .collect();
+    LayerMask { tiles, show, edit, apply, clip: None }
 }
 
 fn as_layer(layer: &Layer) -> Option<Layer> {

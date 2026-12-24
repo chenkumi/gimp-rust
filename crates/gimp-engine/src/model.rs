@@ -303,6 +303,12 @@ pub struct EffectInfo {
     pub procedure: String,
     pub args: Vec<(String, Value)>,
     pub enabled: bool,
+    /// 濾鏡結果蓋回輸入的不透明度(0–1,`gimp_drawable_filter_set_opacity`)。
+    pub opacity: f32,
+    /// 蓋回去的混合模式;`None` = Replace(GIMP 的預設)。
+    pub mode: Option<crate::BlendMode>,
+    /// 濾鏡遮罩(`GRAY8`,圖層座標):加入濾鏡時的選取範圍;`None` = 整層。
+    pub mask: Option<std::sync::Arc<crate::extension::PixelBuffer>>,
 }
 
 /// 一個自訂通道:與影像同大的 8 位元灰階遮罩(值 = 選取程度)。

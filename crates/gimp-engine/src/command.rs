@@ -816,6 +816,8 @@ pub enum Command {
     AddEffect { doc: DocId, layer: LayerId, filter: ProcedureCall, at: Option<usize> },
     SetEffect { doc: DocId, layer: LayerId, effect: EffectId, args: Option<Vec<(String, Value)>>, enabled: Option<bool> },
     RemoveEffect { doc: DocId, layer: LayerId, effect: EffectId },
+    /// 濾鏡結果蓋回輸入的不透明度與混合模式(`mode: None` = Replace)。
+    SetEffectBlend { doc: DocId, layer: LayerId, effect: EffectId, opacity: f32, mode: Option<crate::BlendMode> },
     MoveEffect { doc: DocId, layer: LayerId, effect: EffectId, to: usize },
     /// 把效果「烘焙」進圖層像素(破壞性),`effect = None` 表示全部;之後它們從堆疊移除。
     MergeEffects { doc: DocId, layer: LayerId, effect: Option<EffectId> },

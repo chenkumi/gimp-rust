@@ -569,7 +569,16 @@ fn write_layer(o: &mut Out, l: &gimp_engine::LayerInfo, rgba: &PixelBuffer, mask
     for (i, e) in effects.iter().enumerate() {
         let at = o.pos();
         o.patch_offset(slot + (2 + i as u64) * 8, at);
-        write_effect(o, e, w, h, &mask_bytes(&vec![255; (w * h) as usize], precision))?;
+        // 濾鏡遮罩依圖層大小寫出;沒有遮罩寫全白。
+        let mut full = vec![255u8; (w * h) as usize];
+        if let Some(m) = &e.mask {
+            full.fill(0);
+            for (y, row) in full.chunks_exact_mut(w as usize).enumerate().take(m.size.h as usize) {
+                let n = row.len().min(m.size.w as usize);
+                row[..n].copy_from_slice(&m.data[y * m.size.w as usize..][..n]);
+            }
+        }
+        write_effect(o, e, w, h, &mask_bytes(&full, precision))?;
     }
     Ok(())
 }
@@ -588,16 +597,16 @@ const FILTER_PROP_UINT: u32 = 7;
 const FILTER_PROP_COLOR: u32 = 8;
 
 /// `xcf_save_effect`:名稱、圖示、運算名稱、運算版本、屬性、遮罩偏移、遮罩通道。運算版本寫空字串(GIMP 讀成 NULL,不比對)。
-/// 名稱與參數是這個引擎的程序;`gegl:` 開頭且參數同名的 GIMP 讀得回來,其他的 GIMP 會丟掉。遮罩一律全白。
-fn write_effect(o: &mut Out, e: &gimp_engine::EffectInfo, w: u32, h: u32, white: &(Vec<u8>, u32)) -> Result<()> {
+/// 名稱與參數是這個引擎的程序;`gegl:` 開頭且參數同名的 GIMP 讀得回來,其他的 GIMP 會丟掉。
+fn write_effect(o: &mut Out, e: &gimp_engine::EffectInfo, w: u32, h: u32, mask: &(Vec<u8>, u32)) -> Result<()> {
     use crate::xcf_filters::Prop;
     let (operation, version, props) = crate::xcf_filters::to_gimp(&e.procedure, &e.args);
     for text in ["", "", operation.as_str(), version] {
         o.string(text);
     }
     o.prop_u32(PROP_VISIBLE, e.enabled as u32);
-    o.prop(PROP_FLOAT_OPACITY, &1.0f32.to_be_bytes());
-    o.prop_u32(PROP_MODE, MODE_REPLACE);
+    o.prop(PROP_FLOAT_OPACITY, &e.opacity.to_be_bytes());
+    o.prop_u32(PROP_MODE, e.mode.map_or(MODE_REPLACE, mode_id));
     for (name, value) in &props {
         let mut data = Out { b: Vec::new() };
         data.string(name);
@@ -646,24 +655,30 @@ fn write_effect(o: &mut Out, e: &gimp_engine::EffectInfo, w: u32, h: u32, white:
     o.prop(PROP_END, &[]);
     let at = o.pos() + 8;
     o.offset(at);
-    write_channel(o, w, h, "effect mask", &ChannelLook::default(), &white.0, white.1)?;
+    write_channel(o, w, h, "effect mask", &ChannelLook::default(), &mask.0, mask.1)?;
     // 通道結尾的「沒有效果」已由 `write_channel` 寫出。
     Ok(())
 }
 
-/// `xcf_load_effect`:回傳 (程序, 參數, 啟用)。遮罩不讀。
-fn read_effect(r: &mut In) -> Result<(String, gimp_engine::extension::Args, bool)> {
+/// `xcf_load_effect`:回傳濾鏡(不含遮罩)與遮罩通道的偏移。
+fn read_effect(r: &mut In) -> Result<(gimp_engine::extension::LoadedEffect, u64)> {
     use crate::xcf_filters::Prop;
     let _name = r.string()?;
     let _icon = r.string()?;
     let operation = r.string()?;
     let _version = r.string()?;
-    let (mut props, mut enabled) = (Vec::new(), true);
+    let (mut props, mut enabled, mut opacity, mut mode) = (Vec::new(), true, 1.0f32, None);
     loop {
         let (kind, size) = (r.u32()?, r.u32()? as usize);
         match kind {
             PROP_END => break,
             PROP_VISIBLE => enabled = r.u32()? != 0,
+            PROP_FLOAT_OPACITY => opacity = r.f32()?.clamp(0.0, 1.0),
+            // Replace 與這裡沒有的模式都當 Replace。
+            PROP_MODE => {
+                let id = r.u32()?;
+                mode = MODES.iter().find(|m| m.1 == id).map(|m| m.0).filter(|&m| m != BlendMode::PassThrough);
+            }
             PROP_FILTER_ARGUMENT => {
                 let name = r.string()?;
                 let value = match r.u32()? {
@@ -696,8 +711,9 @@ fn read_effect(r: &mut In) -> Result<(String, gimp_engine::extension::Args, bool
             }
         }
     }
+    let mask_at = r.offset()?;
     let (procedure, args) = crate::xcf_filters::from_gimp(&operation, &props);
-    Ok((procedure, args, enabled))
+    Ok((gimp_engine::extension::LoadedEffect { procedure, args, enabled, opacity, mode, mask: None }, mask_at))
 }
 
 /// GIMP 存的顏色:常見的幾種 RGB(A) 編碼。
@@ -1697,7 +1713,13 @@ fn read_layer(r: &mut In, head: &Header, compression: u8, dpi_y: f32) -> Result<
     let size = Size { w, h };
     // 遮罩只讀 8 位元的文件(更深的精度,遮罩的儲存格式還沒對照過,維持以前的行為:略過)。
     // 讀不懂的濾鏡丟掉(GIMP 對不支援的運算也是丟掉)。
-    let effects = effect_offsets.into_iter().filter_map(|at| r.seek(at).ok().and_then(|()| read_effect(r).ok())).collect();
+    let mut effects = Vec::new();
+    for at in effect_offsets {
+        let Some((mut e, mask_at)) = r.seek(at).ok().and_then(|()| read_effect(r).ok()) else { continue };
+        // 遮罩讀不了或全白就當沒有遮罩。
+        e.mask = (mask_at != 0).then(|| read_mask(r, head, mask_at, w, h, compression).ok()).flatten().filter(|m| m.data.iter().any(|&v| v != 255));
+        effects.push(e);
+    }
     let mask = if mask_offset != 0 { Some(read_mask(r, head, mask_offset, w, h, compression)?) } else { None };
     let layer = LoadedLayer {
         name,

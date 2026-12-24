@@ -378,7 +378,7 @@ pub fn label_of(cmd: &Command) -> String {
         Command::CancelFloating { .. } => "Cancel Floating Selection",
         Command::ApplyFilter { filter, .. } => return format!("Filter {}", filter.name),
         Command::AddEffect { filter, .. } => return format!("Add Filter {}", filter.name),
-        Command::SetEffect { .. } => "Edit Filter",
+        Command::SetEffect { .. } | Command::SetEffectBlend { .. } => "Edit Filter",
         Command::RemoveEffect { .. } => "Remove Filter",
         Command::MoveEffect { .. } => "Reorder Filter",
         Command::MergeEffects { .. } => "Merge Filters",
@@ -439,6 +439,7 @@ fn supports_16_bit(cmd: &Command) -> bool {
         | Command::SetPathVisible { .. }
         | Command::AddEffect { .. }
         | Command::SetEffect { .. }
+        | Command::SetEffectBlend { .. }
         | Command::RemoveEffect { .. }
         | Command::MoveEffect { .. }
         | Command::MergeEffects { .. }
@@ -538,6 +539,7 @@ fn supports_float(cmd: &Command) -> bool {
             | Command::SetPathVisible { .. }
             | Command::AddEffect { .. }
             | Command::SetEffect { .. }
+            | Command::SetEffectBlend { .. }
             | Command::RemoveEffect { .. }
             | Command::MoveEffect { .. }
             | Command::MergeEffects { .. }
@@ -685,10 +687,72 @@ fn run_effects(work: &Work, env: &Env<'_>, id: LayerId, effects: &[gimp_engine::
     let mut alone = Work::new(state, work.next_layer_id.clone());
     alone.background = work.background;
     for e in effects {
+        let before = alone.state.layers[0].clone();
         let call = ProcedureCall { name: e.procedure.clone(), args: e.args.clone() };
         run_procedure(&mut alone, env, &call, Some(id), None)?;
+        if e.opacity < 1.0 || e.mode.is_some() || e.mask.is_some() {
+            blend_effect(&mut alone, env, before, e)?;
+        }
     }
     Ok(alone.state.layers.remove(0).tiles)
+}
+
+/// 濾鏡遮罩在一個分塊上的值(乘過不透明度);遮罩以外是 0。
+fn effect_weight(e: &gimp_engine::EffectInfo, coord: TileCoord) -> Vec<u8> {
+    let t = STORE_TILE as i32;
+    let opacity = e.opacity.clamp(0.0, 1.0);
+    let flat = (opacity * 255.0).round() as u8;
+    let Some(mask) = &e.mask else { return vec![flat; (t * t) as usize] };
+    let (w, h) = (mask.size.w as i32, mask.size.h as i32);
+    let r = Layer::tile_rect(coord);
+    (0..t * t)
+        .map(|i| {
+            let (x, y) = (r.x + i % t, r.y + i / t);
+            let v = if x >= 0 && y >= 0 && x < w && y < h { mask.data[(y * w + x) as usize] } else { 0 };
+            (v as f32 * opacity).round() as u8
+        })
+        .collect()
+}
+
+/// 濾鏡結果(`alone` 唯一的圖層)依不透明度、混合模式與遮罩蓋回輸入(`before`)。
+/// Replace 用選取範圍的分塊混合;其他模式把結果當成上層圖層向下合併。
+fn blend_effect(alone: &mut Work, env: &Env<'_>, before: Layer, e: &gimp_engine::EffectInfo) -> Result<()> {
+    let light = alone.state.light();
+    let mut after = alone.state.layers.remove(0);
+    let coords: std::collections::HashSet<TileCoord> = before.tiles.keys().chain(after.tiles.keys()).copied().collect();
+    let Some(mode) = e.mode else {
+        let empty = vec![0u8; (STORE_TILE * STORE_TILE) as usize * before.bpp];
+        for coord in coords {
+            let mask = effect_weight(e, coord);
+            let old = before.tiles.get(&coord).map(|t| &t[..]);
+            let new = after.tiles.get(&coord).map_or(&empty[..], |t| &t[..]);
+            let blended = match before.bpp {
+                16 => crate::selection::blend_tile_f32(old, new, &mask),
+                8 => crate::selection::blend_tile16(old, new, &mask, light),
+                _ => crate::selection::blend_tile(old, new, &mask, light),
+            };
+            after.tiles.insert(coord, blended.into());
+        }
+        alone.state.layers.push(after);
+        return Ok(());
+    };
+    let mut bottom = before;
+    (bottom.visible, bottom.opacity, bottom.blend, bottom.mask) = (true, 1.0, gimp_engine::BlendMode::Normal, None);
+    bottom.id = alone.new_layer_id();
+    let mask = e.mask.as_deref().map(|m| {
+        let mut data = vec![0u8; (after.size.w * after.size.h) as usize];
+        for (y, row) in data.chunks_exact_mut(after.size.w as usize).enumerate().take(m.size.h as usize) {
+            let n = row.len().min(m.size.w as usize);
+            row[..n].copy_from_slice(&m.data[y * m.size.w as usize..][..n]);
+        }
+        crate::layermask::from_pixels(&gimp_engine::extension::PixelBuffer { size: after.size, format: gimp_engine::PixelFormat::GRAY8, data }, (false, false, true))
+    });
+    let top = after.id;
+    (after.visible, after.opacity, after.blend, after.mask) = (true, e.opacity.clamp(0.0, 1.0), mode, mask);
+    alone.state.layers = vec![after, bottom];
+    let mut out = CommandOutcome::default();
+    crate::merge::merge_down(alone, env.doc, top, &mut out)?;
+    Ok(())
 }
 
 /// 效果命令的共同檢查:圖層存在、有自己的像素、沒有鎖定。
@@ -1659,11 +1723,8 @@ fn apply_inner(work: &mut Work, cmd: Command, env: &Env<'_>) -> Result<CommandOu
             paint_path_mask(work, env, layer, color, mask)?;
         }
         // ── 非破壞性濾鏡堆疊(`gimpdrawablefilter.c`)──
-        // 未對齊:GIMP 把加入時的選取範圍存成濾鏡的遮罩;這裡沒有濾鏡遮罩,有選取時拒絕。沒有濾鏡自己的不透明度與混合模式。
+        // 加入時的選取範圍存成濾鏡的遮罩;不透明度與混合模式用 `SetEffectBlend` 改。
         Command::AddEffect { layer, filter, at, .. } => {
-            if work.state.selection.is_some() {
-                return Err(EngineError::NotAllowed("a non-destructive filter cannot be limited to a selection; select none or merge the filter".into()));
-            }
             let proc = env.registry.get(&filter.name).ok_or_else(|| EngineError::UnknownProcedure(filter.name.clone()))?;
             if !proc.info().effect_capable {
                 return Err(EngineError::NotAllowed("this filter cannot be used non-destructively".into()));
@@ -1678,10 +1739,17 @@ fn apply_inner(work: &mut Work, cmd: Command, env: &Env<'_>) -> Result<CommandOu
                 }
             }
             let id = next_effect_id();
+            let selection = work.state.selection.clone();
             let l = effect_layer(work, layer, env.doc)?;
             let at = at.unwrap_or(l.effects.len()).min(l.effects.len());
             let args = filter.args.into_iter().filter(|(k, _)| k != "layer").collect();
-            l.effects.insert(at, gimp_engine::EffectInfo { id, procedure: filter.name, args, enabled: true });
+            // 有選取範圍時,它就是這個濾鏡的遮罩(`gimp_drawable_filter` 的 mask)。
+            let mask = selection.and_then(|s| {
+                let mut masked = Layer::new(l.id, "mask".into(), l.size);
+                masked.mask = Some(crate::layermask::clip_to(&s, l.offset, l.size));
+                crate::layermask::pixels(&masked).map(std::sync::Arc::new)
+            });
+            l.effects.insert(at, gimp_engine::EffectInfo { id, procedure: filter.name, args, enabled: true, opacity: 1.0, mode: None, mask });
             out.created_effects.push(id);
         }
         Command::SetEffect { layer, effect, args, enabled, .. } => {
@@ -1693,6 +1761,14 @@ fn apply_inner(work: &mut Work, cmd: Command, env: &Env<'_>) -> Result<CommandOu
             if let Some(enabled) = enabled {
                 l.effects[i].enabled = enabled;
             }
+        }
+        Command::SetEffectBlend { layer, effect, opacity, mode, .. } => {
+            if !(0.0..=1.0).contains(&opacity) || mode == Some(gimp_engine::BlendMode::PassThrough) {
+                return Err(EngineError::InvalidArgument { name: "opacity".into(), reason: "the filter opacity or mode is out of range".into() });
+            }
+            let l = effect_layer(work, layer, env.doc)?;
+            let i = effect_index(l, effect)?;
+            (l.effects[i].opacity, l.effects[i].mode) = (opacity, mode);
         }
         Command::RemoveEffect { layer, effect, .. } => {
             let l = effect_layer(work, layer, env.doc)?;

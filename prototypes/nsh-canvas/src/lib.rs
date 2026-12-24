@@ -3734,7 +3734,7 @@ fn effect_list() -> impl IntoElement {
             use gimp_engine::Engine;
             let (editable, proc): (bool, Rc<str>) = (editable_effect(&procedure), Rc::from(&*procedure));
             let label = session().engine().procedures().into_iter().find(|p| p.name == procedure).map_or(procedure, |p| p.label);
-            view()
+            let row = view()
                 .flex_row()
                 .items_center()
                 .gap(px(GAP))
@@ -3747,8 +3747,43 @@ fn effect_list() -> impl IntoElement {
                     let proc = proc.clone();
                     icon_button("pencil", || true, move || edit_effect(layer, effect, &proc))
                 }))
-                .child(icon_button("trash", || true, move || dispatch(Intent::RemoveEffect(layer, effect))))
+                .child(icon_button("trash", || true, move || dispatch(Intent::RemoveEffect(layer, effect))));
+            view().flex_col().gap(px(GAP)).child(row).child(effect_blend(layer, effect))
         }))
+}
+
+/// A filter's blend mode ("Replace" is GIMP's default for filters) and opacity in percent.
+fn effect_blend(layer: gimp_engine::LayerId, effect: gimp_engine::EffectId) -> impl IntoElement {
+    let current = move || {
+        active_layer().and_then(|l| l.effects.iter().find(|e| e.id == effect).map(|e| (e.opacity, e.mode))).unwrap_or((1.0, None))
+    };
+    let modes = move || std::iter::once((None, "Replace")).chain(gimp_engine::BlendMode::LIST.into_iter().map(|(m, n)| (Some(m), n)));
+    let entries = modes().map(|(mode, name)| entry(name, move || dispatch(Intent::SetEffectBlend(layer, effect, current().0, mode)))).collect();
+    let select = native_select(
+        "Filter mode",
+        view()
+            .flex_row()
+            .items_center()
+            .justify_between()
+            .gap(px(GAP))
+            .w(px(130.0))
+            .h(px(FIELD_H))
+            .px_2()
+            .bg(rgb(BTN()))
+            .border_1()
+            .border_color(rgb(BORDER()))
+            .text_color(rgb(TEXT()))
+            .child(text(move || modes().find(|(m, _)| *m == current().1).map_or("Replace", |(_, n)| n).to_owned()).text_color(rgb(TEXT())))
+            .child(icon("chevron", 16.0)),
+        entries,
+    );
+    view().flex_row().items_center().justify_end().gap(px(GAP)).child(select).child(number_field(
+        FIELD_S,
+        move || Some((current().0 as f64 * 100.0).round()),
+        Some(0.0),
+        Some(100.0),
+        move |v| dispatch(Intent::SetEffectBlend(layer, effect, (v / 100.0) as f32, current().1)),
+    ))
 }
 
 /// Every layer mode. "Pass through" only works on a layer group (the engine refuses it for anything else).
