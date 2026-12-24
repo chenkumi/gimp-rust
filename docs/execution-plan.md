@@ -202,7 +202,7 @@
 | 3 | 濾鏡比對:執行與修正 | 兩邊都有的濾鏡全部跑預設值與一組非預設值。可修的移植錯誤就修;原因是取整、浮點或已記錄的差異就寫進 `docs/filter-compare.md` | 修正處加引擎測試 | 部分完成:228 組中 162 組一致;修了 XCF 對照、雜訊亂數、正弦、梯度、掃描範圍。未查清的見 `filter-compare.md` |
 | 4 | 大圖效能 | 4000×3000、多圖層:濾鏡預覽、前景選取、群組濾鏡、筆刷。以 app-core 量「操作到畫面」時間,超過 1 秒又沒有進度標籤的要處理;輸出不變 | 修改前後數字;既有測試逐位元相同 | 完成(量測):4000×3000 的濾鏡預覽 0.4–5.3 秒,期間都有進度(標籤改為濾鏡名稱);前景選取(Levin,大橢圓)41 秒、有進度。未加速:要把共軛梯度換成 GEGL 那樣的直接解或多重網格,結果數值會略有不同 |
 | 5 | 前景選取遮罩預覽 | 依 `gimpforegroundselecttool.c`:筆劃後在背景算摳圖,遮罩以色彩疊在畫布上,Enter 才套用 | 引擎與 app-core 測試 | |
-| 6 | View > Show All | 依 `gimpdisplayshell` 的 show-all:顯示畫布外的圖層內容 | 引擎與 app-core 測試 | |
+| 6 | View > Show All | 依 `gimpdisplayshell` 的 show-all:顯示畫布外的圖層內容 | 引擎與 app-core 測試 |完成:View > Show all(畫到可見圖層的範圍,畫布邊界畫線);未做:padding 顏色選項、通道 / Quick Mask 覆蓋色、尚未套用的變形預覽、捲動範圍跟著擴大 |
 | 7 | 等距吸附 | 依 `gimpimage-snap.c` 的 equidistance 與 View 選單的預設值 | app-core 測試 |完成:矩形吸附(移動圖層與選取)與 View > Snap to equidistance;路徑只看中心點、不畫吸附提示線、其他工具沒有矩形吸附 |
 | 8 | File > Open as Link Layer | 依 `gimplinklayer.c` / `gimplink.c`:圖層記來源檔,重新讀取、轉為一般圖層、XCF 存讀。先列出做得到的範圍,做不到的(例如監看檔案變更、向量重新取樣)記在檔頭與文件 | 引擎測試、XCF 往返、用 GIMP 開啟我們存的檔 | |
 | 9 | 畫面檢查 | 第 1、5–8 項的畫面 | 桌面操作,**動手前先取得使用者同意** | |

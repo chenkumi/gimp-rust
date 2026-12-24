@@ -7,7 +7,6 @@
 | 選單 | 缺 | 備註 |
 |---|---|---|
 | File | Open as Link Layer | |
-| View | Show All、Snap 到等距 | |
 | Image | Indexed 模式(Image > Mode)、32 位元整數 / 64 位元浮點 | 完成 |
 | Filters / Generic | — | GEGL Graph 只支援線性串接(見 `gegl_graph.rs` 檔頭) |
 | Filters / Render | — | 完成 |

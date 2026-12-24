@@ -173,6 +173,8 @@ pub struct CanvasRenderer {
     tiles: HashMap<DisplayTileKey, Tile>,
     visible: Vec<DisplayTileKey>,
     level: u8,
+    /// Image coordinates of tile (0, 0), see `app_core::Frame::origin`.
+    origin: (i32, i32),
     frame_no: u64,
 
     /// Viewport from the UI thread: zoom and pan in points. `None` = fit the window.
@@ -548,6 +550,7 @@ impl GpuRenderer for CanvasRenderer {
                 uploads += 1;
             }
             self.level = f.level;
+            self.origin = f.origin;
             self.visible = f.visible.clone();
             session.presented(f.revision, f.pulled_at);
             if !self.announced_ready {
@@ -567,7 +570,8 @@ impl GpuRenderer for CanvasRenderer {
             let Some(tile) = self.tiles.get_mut(key) else { continue };
             tile.last_used = frame_no;
             let (ox, oy) = ((key.tx * TILE) as f32, (key.ty * TILE) as f32);
-            let to_screen = |lx: f32, ly: f32| ((lx * step) * vp.zoom + vp.pan_x, (ly * step) * vp.zoom + vp.pan_y);
+            let origin = (self.origin.0 as f32, self.origin.1 as f32);
+            let to_screen = |lx: f32, ly: f32| ((lx * step + origin.0) * vp.zoom + vp.pan_x, (ly * step + origin.1) * vp.zoom + vp.pan_y);
             let (sx, sy) = to_screen(ox, oy);
             let (ex, ey) = to_screen(ox + tile.w as f32, oy + tile.h as f32);
             let checks = self.checks.unwrap_or_else(|| checks_of(1, 1, [[0.6; 3], [0.4; 3]]));
@@ -583,6 +587,17 @@ impl GpuRenderer for CanvasRenderer {
         let mut lines: Vec<AntVertex> = Vec::new();
         let to_px = |x: f32, y: f32| (x * vp.zoom + vp.pan_x, y * vp.zoom + vp.pan_y);
         let half = 0.5 * scale.max(1.0);
+        // Show All: the edges of the canvas (GIMP's canvas boundary).
+        if session.model().show_all {
+            let ((l, t), (r, b)) = (to_px(0.0, 0.0), to_px(iw as f32, ih as f32));
+            let ndc = |p: (f32, f32)| [p.0 / vw * 2.0 - 1.0, 1.0 - p.1 / vh * 2.0];
+            for (a, c) in [((l, t), (r, t)), ((l, b), (r, b)), ((l, t), (l, b)), ((r, t), (r, b))] {
+                let q = [(a.0 - half, a.1 - half), (a.0 - half, c.1 + half), (c.0 + half, a.1 - half), (c.0 + half, c.1 + half)];
+                for i in [0, 1, 2, 2, 1, 3] {
+                    lines.push(AntVertex { pos: ndc(q[i]), shade: 0.0 });
+                }
+            }
+        }
         for f in &self.fills {
             let (a, b) = (to_px(f[0], f[1]), to_px(f[2], f[3]));
             let ndc = |p: (f32, f32)| [p.0 / vw * 2.0 - 1.0, 1.0 - p.1 / vh * 2.0];

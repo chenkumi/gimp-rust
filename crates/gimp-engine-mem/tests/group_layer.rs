@@ -443,3 +443,21 @@ fn a_filter_on_a_group_applies_to_what_its_children_compose() {
     assert!(near(flat_px(&e, d), [0, 0, 255]), "{:?}", flat_px(&e, d));
 }
 
+
+/// View > Show All(`render_bounds`):畫布外的圖層像素也畫得出來,座標相對於範圍的左上角。
+#[test]
+fn render_bounds_shows_what_is_outside_the_canvas() {
+    let e = MemEngine::new();
+    let d = doc(&e);
+    let background = e.document(d).unwrap().layers[0].id;
+    let layer = add(&e, d, "red", LayerKind::Raster, LayerPosition::Top);
+    e.execute(Command::SetLayer { doc: d, layer: background, patch: LayerPatch { visible: Some(false), ..Default::default() } }).unwrap();
+    e.execute(Command::Fill { doc: d, layer, color: RED }).unwrap();
+    e.execute(Command::SetLayer { doc: d, layer, patch: LayerPatch { offset: Some(Point { x: -4, y: 0 }), ..Default::default() } }).unwrap();
+    let bounds = Rect::new(-4, 0, 104, 80);
+    let request = RenderRequest { doc: d, level: 0, region: Rect::new(0, 0, 104, 80), format: DisplayFormat::Bgra8, output: ColorSpace::SRGB, include_pending: false, prefer_gpu: false };
+    let batch = e.render_bounds(bounds, &request, &[]).unwrap();
+    let TilePixels::Cpu(data) = &batch.tiles[0].pixels else { panic!("cpu tile") };
+    let alpha = |x: usize| data[x * 4 + 3];
+    assert_eq!((batch.tiles[0].width, alpha(0), alpha(99), alpha(100)), (104, 255, 255, 0));
+}

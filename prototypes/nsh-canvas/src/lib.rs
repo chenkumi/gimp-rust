@@ -7961,6 +7961,7 @@ fn menu_bar() -> impl IntoElement {
                 check_entry("Show statusbar", || global::<Chrome>().get().statusbar, || global::<Chrome>().set(Chrome { statusbar: !global::<Chrome>().get().statusbar, ..global::<Chrome>().get() })),
                 Entry::Sep,
                 check_entry("Show guides", || !model().hide_guides, || dispatch(Intent::ShowGuides(model().hide_guides))),
+                check_entry("Show all", || model().show_all, || dispatch(Intent::ShowAll(!model().show_all))),
                 check_entry("Show grid", || model().show_grid, || dispatch(Intent::ShowGrid(!model().show_grid))),
                 check_entry("Snap to grid", || model().snap_to_grid, || dispatch(Intent::SnapToGrid(!model().snap_to_grid))),
                 check_entry("Snap to canvas edges", || model().snap_to_canvas, || dispatch(Intent::SnapToCanvas(!model().snap_to_canvas))),

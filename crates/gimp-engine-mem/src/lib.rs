@@ -176,6 +176,35 @@ struct Preview {
     moving: preview::MovePreview,
 }
 
+/// 顯示的色彩管理:只轉這次要回傳的分塊(`unchanged` 的前端已經有),版本號沿用(設定一變就清快取、換新版本號)。
+/// 灰階文件:線性文件的顯示分塊是 sRGB 編碼,與灰階描述檔的曲線對不上,當作內建灰階(不轉)。
+fn display_color(slot: &DocSlot, batch: &mut RenderBatch) {
+    let (doc_profile, gray, simulation) = {
+        let core = slot.core.lock().unwrap();
+        let st = core.state();
+        let gray = st.format.is_gray();
+        let linear = st.color_space.transfer == gimp_engine::TransferFunction::Linear;
+        (if gray && linear { None } else { st.icc_profile.clone() }, gray, core.simulation.clone())
+    };
+    let xform = {
+        let mut d = slot.display.lock().unwrap();
+        if d.built.as_ref().map(|(p, g, s, _)| (p, *g, s)) != Some((&doc_profile, gray, &simulation)) {
+            let x = colormgmt::DisplayXform::new(doc_profile.as_deref().map(|v| v.as_slice()), gray, &d.settings, &simulation).ok().flatten();
+            d.built = Some((doc_profile, gray, simulation, x.map(Arc::new)));
+        }
+        d.built.as_ref().and_then(|(_, _, _, x)| x.clone())
+    };
+    if let Some(x) = xform {
+        use rayon::prelude::*;
+        use gimp_engine::TilePixels;
+        batch.tiles.par_iter_mut().for_each(|t| {
+            if let TilePixels::Cpu(data) = &t.pixels {
+                t.pixels = TilePixels::Cpu(x.apply(data));
+            }
+        });
+    }
+}
+
 struct DocSlot {
     id: DocId,
     core: Mutex<Core>,
@@ -190,6 +219,16 @@ struct DocSlot {
     snapshot: RwLock<DocumentSnapshot>,
     /// 顯示的色彩管理(螢幕描述檔、軟校樣):不屬於文件狀態,不進 Undo。
     display: Mutex<DisplayState>,
+    /// View > Show All 的畫面(見 `render_bounds`)。
+    expanded: Mutex<Option<Expanded>>,
+}
+
+/// 把畫布換成任意範圍後的合成:`source` 換了或範圍變了就整個重做(顯示模式,不追蹤髒區域)。
+struct Expanded {
+    source: Arc<State>,
+    bounds: Rect,
+    shifted: State,
+    cache: CompositeCache,
 }
 
 /// 顯示設定與依文件描述檔建好的轉換(文件描述檔變了才重建)。
@@ -292,6 +331,34 @@ impl MemEngine {
                 background: Mutex::new(Rgba { r: 1.0, g: 1.0, b: 1.0, a: 1.0 }),
             }),
         }
+    }
+
+    /// View > Show All:以 `bounds`(文件座標)當畫布合成。`request.region` 與分塊座標都相對於 `bounds` 的左上角;
+    /// `include_pending` 時用開啟中交易的狀態。未包含:通道與 Quick Mask 的覆蓋色、尚未套用的變形預覽。
+    pub fn render_bounds(&self, bounds: Rect, request: &RenderRequest, known: &[TileVersion]) -> Result<RenderBatch> {
+        let slot = self.inner.slot(request.doc)?;
+        let pending = request.include_pending.then(|| slot.preview.lock().unwrap().as_ref().map(|p| p.state.clone())).flatten();
+        let (source, revision) = {
+            let core = slot.core.lock().unwrap();
+            (pending.clone().unwrap_or_else(|| core.state().clone()), core.revision)
+        };
+        let mut batch = {
+            let mut guard = slot.expanded.lock().unwrap();
+            if !guard.as_ref().is_some_and(|e| Arc::ptr_eq(&e.source, &source) && e.bounds == bounds) {
+                let mut shifted = source.projected().into_owned();
+                shifted.size = Size { w: bounds.w, h: bounds.h };
+                for l in &mut shifted.layers {
+                    l.offset = Point { x: l.offset.x - bounds.x, y: l.offset.y - bounds.y };
+                }
+                shifted.channels.clear();
+                *guard = Some(Expanded { source, bounds, shifted, cache: CompositeCache::default() });
+            }
+            let e = guard.as_mut().expect("just built");
+            e.cache.render(&e.shifted, revision, request, known)?
+        };
+        batch.pending = pending.is_some();
+        display_color(&slot, &mut batch);
+        Ok(batch)
     }
 
     fn render_untransformed(&self, slot: &Arc<DocSlot>, request: &RenderRequest, known: &[TileVersion]) -> Result<RenderBatch> {
@@ -546,6 +613,7 @@ impl Inner {
             next_history: AtomicU64::new(1),
             snapshot: RwLock::new(snapshot),
             display: Mutex::default(),
+            expanded: Mutex::new(None),
         });
         self.docs.lock().unwrap().insert(id, slot.clone());
         self.emit(EngineEvent::DocumentOpened(id));
@@ -1889,32 +1957,7 @@ impl Engine for MemEngine {
     fn render_tiles(&self, request: &RenderRequest, known: &[TileVersion]) -> Result<RenderBatch> {
         let slot = self.inner.slot(request.doc)?;
         let mut batch = self.render_untransformed(&slot, request, known)?;
-        // 顯示的色彩管理:只轉這次要回傳的分塊(`unchanged` 的前端已經有),版本號沿用(設定一變就清快取、換新版本號)。
-        // 灰階文件:線性文件的顯示分塊是 sRGB 編碼,與灰階描述檔的曲線對不上,當作內建灰階(不轉)。
-        let (doc_profile, gray, simulation) = {
-            let core = slot.core.lock().unwrap();
-            let st = core.state();
-            let gray = st.format.is_gray();
-            let linear = st.color_space.transfer == gimp_engine::TransferFunction::Linear;
-            (if gray && linear { None } else { st.icc_profile.clone() }, gray, core.simulation.clone())
-        };
-        let xform = {
-            let mut d = slot.display.lock().unwrap();
-            if d.built.as_ref().map(|(p, g, s, _)| (p, *g, s)) != Some((&doc_profile, gray, &simulation)) {
-                let x = colormgmt::DisplayXform::new(doc_profile.as_deref().map(|v| v.as_slice()), gray, &d.settings, &simulation).ok().flatten();
-                d.built = Some((doc_profile, gray, simulation, x.map(Arc::new)));
-            }
-            d.built.as_ref().and_then(|(_, _, _, x)| x.clone())
-        };
-        if let Some(x) = xform {
-            use rayon::prelude::*;
-            use gimp_engine::TilePixels;
-            batch.tiles.par_iter_mut().for_each(|t| {
-                if let TilePixels::Cpu(data) = &t.pixels {
-                    t.pixels = TilePixels::Cpu(x.apply(data));
-                }
-            });
-        }
+        display_color(&slot, &mut batch);
         Ok(batch)
     }
 

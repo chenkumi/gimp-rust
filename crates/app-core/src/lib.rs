@@ -330,6 +330,8 @@ pub struct Model {
     /// The image's soft-proofing settings (Image > Color Management).
     pub simulation: gimp_engine::Simulation,
     pub show_grid: bool,
+    /// View > Show All: what the layers have outside the canvas is shown too.
+    pub show_all: bool,
     /// View > Show Selection (the marching ants); the selection itself is not affected.
     pub show_selection: bool,
     pub snap_to_grid: bool,
@@ -487,6 +489,7 @@ pub enum Intent {
     /// Settings > Layout: resolution and unit, one undo step ("Change Image Resolution").
     SetResolution(gimp_engine::Resolution, gimp_engine::Unit),
     ShowGrid(bool),
+    ShowAll(bool),
     SnapToGrid(bool),
     SnapToCanvas(bool),
     SnapToPath(bool),
@@ -710,6 +713,7 @@ impl Intent {
             Intent::SetGrid(_) => "set-grid",
             Intent::SetResolution(..) => "set-resolution",
             Intent::ShowGrid(_) => "show-grid",
+            Intent::ShowAll(_) => "show-all",
             Intent::SnapToGrid(_) => "snap-to-grid",
             Intent::SnapToCanvas(_) => "snap-to-canvas",
             Intent::SnapToPath(_) => "snap-to-path",
@@ -1350,6 +1354,7 @@ impl Session {
             grid: info.grid,
             simulation: info.simulation.clone(),
             show_grid: m.show_grid,
+            show_all: m.show_all,
             show_selection: m.show_selection,
             snap_to_grid: m.snap_to_grid,
             snap_to_canvas: m.snap_to_canvas,
@@ -3302,6 +3307,7 @@ impl Session {
             Intent::SnapToBbox(on) => self.set_snap(|m| m.snap_to_bbox = on),
             Intent::SnapToEquidistance(on) => self.set_snap(|m| m.snap_to_equidistance = on),
             Intent::ShowGrid(on) => self.edit_model(|m| m.show_grid = on),
+            Intent::ShowAll(on) => self.edit_model(|m| m.show_all = on),
             Intent::SetGrid(grid) => sync(Command::SetGrid { doc, grid }),
             Intent::SetResolution(resolution, unit) => sync(Command::SetResolution { doc, resolution, unit }),
             Intent::ShowGuides(show) => {
@@ -3360,10 +3366,25 @@ impl Session {
         self.0.metrics.lock().unwrap().report(title)
     }
 
-    /// Pulls display tiles; the engine only resends tiles whose version differs from `known`.
-    fn render(&self, level: u8, region: Rect, known: &[TileVersion]) -> gimp_engine::Result<gimp_engine::render::RenderBatch> {
-        self.0.engine.render_tiles(
-            &RenderRequest {
+    /// What is displayed, in image coordinates: the canvas, and with Show All also the visible layers
+    /// (`gimp_image_get_bounding_box`).
+    pub fn display_bounds(&self) -> Rect {
+        let (w, h) = self.image_size();
+        let m = self.0.model.lock().unwrap();
+        let (mut x0, mut y0, mut x1, mut y1) = (0, 0, w as i32, h as i32);
+        if m.show_all {
+            for l in m.layers.iter().filter(|l| l.visible) {
+                (x0, y0) = (x0.min(l.offset.x), y0.min(l.offset.y));
+                (x1, y1) = (x1.max(l.offset.x + l.size.w as i32), y1.max(l.offset.y + l.size.h as i32));
+            }
+        }
+        Rect { x: x0, y: y0, w: (x1 - x0) as u32, h: (y1 - y0) as u32 }
+    }
+
+    /// Pulls display tiles; the engine only resends tiles whose version differs from `known`. `region` and the tile
+    /// keys are relative to the top left of `bounds`.
+    fn render(&self, bounds: Option<Rect>, level: u8, region: Rect, known: &[TileVersion]) -> gimp_engine::Result<gimp_engine::render::RenderBatch> {
+        let request = RenderRequest {
                 doc: self.0.doc,
                 level,
                 region,
@@ -3372,9 +3393,11 @@ impl Session {
                 prefer_gpu: false,
                 // Show an open stroke while it is being drawn; identical to the committed view when no transaction is open.
                 include_pending: true,
-            },
-            known,
-        )
+        };
+        match bounds {
+            Some(bounds) => self.0.engine.render_bounds(bounds, &request, known),
+            None => self.0.engine.render_tiles(&request, known),
+        }
     }
 }
 
@@ -3392,6 +3415,8 @@ pub struct Tile {
 
 pub struct Frame {
     pub level: u8,
+    /// Image coordinates of tile (0, 0); not (0, 0) only with Show All.
+    pub origin: (i32, i32),
     pub revision: u64,
     /// Tiles whose version changed (new or modified): upload these.
     pub changed: Vec<Tile>,
@@ -3416,17 +3441,21 @@ impl TileSource {
     pub fn pull(&mut self, s: &Session, vp: &Viewport, view: (f32, f32)) -> Option<Frame> {
         let level = vp.mip_level(s.max_level()) as u8;
         let (iw, ih) = s.image_size();
+        let bounds = s.display_bounds();
+        // Only what reaches outside the canvas needs its own composite.
+        let expanded = (bounds != Rect { x: 0, y: 0, w: iw, h: ih }).then_some(bounds);
+        let (ox, oy) = (bounds.x as f32, bounds.y as f32);
         let (x0, y0) = vp.screen_to_image(0.0, 0.0);
         let (x1, y1) = vp.screen_to_image(view.0, view.1);
-        let (x0, y0) = (x0.floor().max(0.0), y0.floor().max(0.0));
-        let (x1, y1) = (x1.ceil().min(iw as f32), y1.ceil().min(ih as f32));
+        let (x0, y0) = ((x0 - ox).floor().max(0.0), (y0 - oy).floor().max(0.0));
+        let (x1, y1) = ((x1 - ox).ceil().min(bounds.w as f32), (y1 - oy).ceil().min(bounds.h as f32));
         if x1 <= x0 || y1 <= y0 {
             return None;
         }
         let region = Rect::new(x0 as i32, y0 as i32, (x1 - x0) as u32, (y1 - y0) as u32);
         let known: Vec<TileVersion> = self.known.iter().map(|(k, v)| TileVersion { key: *k, version: *v }).collect();
         let t0 = Instant::now();
-        let batch = s.render(level, region, &known).ok()?;
+        let batch = s.render(expanded, level, region, &known).ok()?;
         if !batch.tiles.is_empty() {
             let mut mt = s.0.metrics.lock().unwrap();
             let ms = t0.elapsed().as_secs_f32() * 1000.0;
@@ -3442,7 +3471,7 @@ impl TileSource {
             self.known.insert(t.key, t.version);
             changed.push(Tile { key: t.key, width: t.width, height: t.height, version: t.version, data });
         }
-        Some(Frame { level, revision: batch.revision.0, changed, visible, pulled_at: t0 })
+        Some(Frame { level, origin: (bounds.x, bounds.y), revision: batch.revision.0, changed, visible, pulled_at: t0 })
     }
 }
 
