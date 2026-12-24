@@ -13,7 +13,7 @@ use gimp_engine::extension::{Args, ParamSpec, ParamType};
 use gimp_engine::Value;
 
 use super::extra4::image;
-use super::more::{sample, sampler_of};
+use super::more::{compute_scale, sample, sample_scaled, sampler_of, Sampler};
 use super::{arg, bool_param, float_param, info, int_param, pixelwise, premultiply, unpremultiply, Abyss, NbhdProc, TileFn, Win};
 use crate::colorprocs::{eotf, oetf, Space};
 use crate::gegl_random::GeglRandom;
@@ -346,17 +346,23 @@ fn fractal_trace(args: &Args) -> TileFn {
     pixelwise(move |win, x, y| {
         let l = win.layer;
         let (sx, sy) = ((x2 - x1) / l.w as f64, (y2 - y1) / l.h as f64);
-        let (cx, cy) = (x1 + (x - l.x) as f64 * sx, y1 + (y - l.y) as f64 * sy);
-        let (kx, ky) = if julia { (jx, jy) } else { (cx, cy) };
-        let (mut u, mut v) = (cx, cy);
-        for _ in 0..depth {
-            let (u2, v2) = (u * u, v * v);
-            (u, v) = (u2 - v2 + kx, 2.0 * u * v + ky);
-            if u2 + v2 > bailout * bailout {
-                break;
+        let unmap = |px: f64, py: f64| {
+            let (cx, cy) = (x1 + px * sx, y1 + py * sy);
+            let (kx, ky) = if julia { (jx, jy) } else { (cx, cy) };
+            let (mut u, mut v) = (cx, cy);
+            for _ in 0..depth {
+                let (u2, v2) = (u * u, v * v);
+                (u, v) = (u2 - v2 + kx, 2.0 * u * v + ky);
+                if u2 + v2 > bailout * bailout {
+                    break;
+                }
             }
-        }
-        sample_policy(win, (u - x1) / sx, (v - y1) / sy, 2.0, policy)
+            ((u - x1) / sx, (v - y1) / sy)
+        };
+        let (lx, ly) = ((x - l.x) as f64, (y - l.y) as f64);
+        let (px, py) = unmap(lx, ly);
+        let abyss = if policy == 2 { Abyss::Loop } else { Abyss::from_arg(policy as f64) };
+        sample_scaled(win, l.x as f64 + px, l.y as f64 + py, sampler_of(2.0), abyss, compute_scale(unmap, lx, ly))
     })
 }
 
@@ -467,6 +473,7 @@ impl Projection {
 fn projection(args: &Args, stereographic: bool) -> TileFn {
     let p = Projection::new(args, stereographic);
     let sampler = arg(args, "sampler-type", 0.0);
+    let tilt = arg(args, "tilt", if stereographic { 90.0 } else { 0.0 });
     pixelwise(move |win, x, y| {
         let l = win.layer;
         let (w, h) = (l.w as f32, l.h as f32);
@@ -474,9 +481,27 @@ fn projection(args: &Args, stereographic: bool) -> TileFn {
         let (lx, ly) = ((x - l.x) as f32, (y - l.y) as f32);
         // 正向:輸出是邊長 h 的正方形座標;反向:寬高與輸入交換。
         let ((u, v), (in_w, in_h)) = if p.inverse { ((lx / w, ly / h), (h, h)) } else { ((lx / h, ly / h), (w, h)) };
-        let (cx, cy) = if p.inverse { p.plane(u, v, xoffset) } else { p.lon_lat(u, v, xoffset) };
-        let policy = if p.inverse { 0 } else { 2 };
-        sample_policy(win, (cx * in_w + 0.5) as f64, (cy * in_h + 0.5) as f64, sampler, policy)
+        let map = |u: f32, v: f32| if p.inverse { p.plane(u, v, xoffset) } else { p.lon_lat(u, v, xoffset) };
+        let (cx, cy) = map(u, v);
+        let (sx, sy) = (l.x as f64 + (cx * in_w + 0.5) as f64, l.y as f64 + (cy * in_h + 0.5) as f64);
+        let abyss = if p.inverse { Abyss::None } else { Abyss::Loop };
+        let mut s = sampler_of(sampler);
+        // 反向時 NoHalo / LoHalo 會出現瑕疵,原始碼改用 cubic。
+        if p.inverse && matches!(s, Sampler::NoHalo | Sampler::LoHalo) {
+            s = sampler_of(2.0);
+        }
+        // `!(o->inverse == FALSE && abs (o->tilt < 33))`:正向且 tilt 小於 33 時不算縮放矩陣。
+        if matches!(s, Sampler::Nearest) || (!p.inverse && tilt < 33.0) {
+            return sample(win, sx, sy, s, abyss);
+        }
+        // 取樣點四周的差分:以正規化座標的半個像素為步長,經度方向跨過接縫時補回一圈。
+        let half = 0.5 / if p.inverse { w } else { h };
+        let diff = |a: (f32, f32), b: (f32, f32)| (a.0 - b.0, a.1 - b.1);
+        let du = diff(map(u + half, v), map(u - half, v));
+        let dv = diff(map(u, v + half), map(u, v - half));
+        let turn = |d: f32| (if d > 0.5 { d - 1.0 } else if d < -0.5 { d + 1.0 } else { d }) * in_w;
+        let m = [turn(du.0) as f64, turn(dv.0) as f64, (du.1 * in_h) as f64, (dv.1 * in_h) as f64];
+        sample_scaled(win, sx, sy, s, abyss, m)
     })
 }
 

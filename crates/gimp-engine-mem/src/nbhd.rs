@@ -94,7 +94,7 @@ impl Win {
             Abyss::None => [0.0; 4],
             Abyss::Black => [0.0, 0.0, 0.0, 1.0],
             Abyss::White => [1.0; 4],
-            Abyss::Loop => self.raw(l.x + (x - l.x).rem_euclid(l.w as i32), l.y + (y - l.y).rem_euclid(l.h as i32)),
+            Abyss::Loop => self.raw(l.x + x.saturating_sub(l.x).rem_euclid(l.w as i32), l.y + y.saturating_sub(l.y).rem_euclid(l.h as i32)),
             Abyss::Clamp => self.raw(x.clamp(l.x, l.x + l.w as i32 - 1), y.clamp(l.y, l.y + l.h as i32 - 1)),
         }
     }

@@ -653,11 +653,62 @@ pub(super) fn sample(win: &Win, x: f64, y: f64, s: Sampler, abyss: Abyss) -> [f3
     }
 }
 
+/// GEGL 的 `gegl_sampler_get` 帶 `scale`(`gegl_sampler_compute_scale` 的結果):`m` 是 `[a, b, c, d]` =
+/// `scale->coeff`(來源座標對目的座標的偏微分,列優先)。NoHalo / LoHalo 拿它做面積濾波;linear / cubic 在任一方向
+/// 放大率 ≥ 2 時改成超取樣平均(`gegl-sampler-private.h` 的 `_gegl_sampler_box_get`)。
+pub(super) fn sample_scaled(win: &Win, x: f64, y: f64, s: Sampler, abyss: Abyss, m: [f64; 4]) -> [f32; 4] {
+    let (x, y) = (if x.is_finite() { x } else { 0.0 }, if y.is_finite() { y } else { 0.0 });
+    let max = match s {
+        Sampler::Nearest => return sample(win, x, y, s, abyss),
+        Sampler::Linear => 4,
+        Sampler::Cubic(..) => 5,
+        Sampler::NoHalo | Sampler::LoHalo => {
+            let get = |i: i32, j: i32| premultiply(win.get(i, j, abyss));
+            let f = if matches!(s, Sampler::NoHalo) { crate::halo::nohalo } else { crate::halo::lohalo };
+            return unpremultiply(f(&get, x, y, Some(m)));
+        }
+    };
+    let [a, b, c, d] = m;
+    let (u2, v2) = (a * a + c * c, b * b + d * d);
+    if !(u2 >= 4.0 || v2 >= 4.0) {
+        return sample(win, x, y, s, abyss);
+    }
+    let count = |n2: f64| (n2.sqrt().floor() as i64).clamp(1, max);
+    let (nu, nv) = (count(u2), count(v2));
+    let (udx, udy) = (a / nu as f64, c / nu as f64);
+    let (vdx, vdy) = (b / nv as f64, d / nv as f64);
+    let (mut x0, mut y0) = (x - (a - udx + b - vdx) / 2.0, y - (c - udy + d - vdy) / 2.0);
+    let mut sum = [0.0f32; 4];
+    for _ in 0..nv {
+        let (mut px, mut py) = (x0, y0);
+        for _ in 0..nu {
+            let p = premultiply(sample(win, px, py, s, abyss));
+            for k in 0..4 {
+                sum[k] += p[k];
+            }
+            px += udx;
+            py += udy;
+        }
+        x0 += vdx;
+        y0 += vdy;
+    }
+    unpremultiply(sum.map(|v| v / (nu * nv) as f32))
+}
+
+/// `gegl_sampler_compute_scale`:`unmap` 是目的座標到來源座標,在 (x, y) 四周半個像素處求差。
+pub(super) fn compute_scale(unmap: impl Fn(f64, f64) -> (f64, f64), x: f64, y: f64) -> [f64; 4] {
+    let diff = |p: (f64, f64), q: (f64, f64)| (p.0 as f32 - q.0 as f32, p.1 as f32 - q.1 as f32);
+    let h = diff(unmap(x + 0.5, y), unmap(x - 0.5, y));
+    let v = diff(unmap(x, y + 0.5), unmap(x, y - 0.5));
+    [h.0 as f64, v.0 as f64, h.1 as f64, v.1 as f64]
+}
+
 fn combine(win: &Win, ix: i32, iy: i32, wx: &[(i32, f32)], wy: &[(i32, f32)], abyss: Abyss) -> [f32; 4] {
     let mut sum = [0.0f32; 4];
     for &(j, ky) in wy {
         for &(i, kx) in wx {
-            let p = premultiply(win.get(ix + i, iy + j, abyss));
+            // 超出整數範圍的取樣點(碎形的發散點)權重全是 0、結果透明,同 GIMP;這裡只要索引不溢位。
+            let p = premultiply(win.get(ix.saturating_add(i), iy.saturating_add(j), abyss));
             for c in 0..4 {
                 sum[c] += p[c] * kx * ky;
             }
@@ -775,8 +826,10 @@ fn whirl_pinch(args: &Args) -> TileFn {
         let l = win.layer;
         let center = (l.w as f64 / 2.0, l.h as f64 / 2.0);
         let scale = (1.0, l.w as f64 / l.h as f64);
-        let (ux, uy) = whirl_pinch_coords((x - l.x) as f64, (y - l.y) as f64, center, scale, whirl, pinch, radius);
-        sample(win, ux + l.x as f64, uy + l.y as f64, Sampler::NoHalo, Abyss::Clamp)
+        let unmap = |u, v| whirl_pinch_coords(u, v, center, scale, whirl, pinch, radius);
+        let (lx, ly) = ((x - l.x) as f64, (y - l.y) as f64);
+        let (ux, uy) = unmap(lx, ly);
+        sample_scaled(win, ux + l.x as f64, uy + l.y as f64, Sampler::NoHalo, Abyss::Clamp, compute_scale(unmap, lx, ly))
     })
 }
 
