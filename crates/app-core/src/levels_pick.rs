@@ -54,6 +54,18 @@ pub fn adjust(mut input: Input, pick: Pick, channel: usize, c: [f64; 4]) -> Inpu
     input
 }
 
+/// 直方圖下 Gamma 把手的位置(0–255,`gimplevelstool.c`):低、高中點往外 `log10(1/gamma)` 個半寬。
+pub fn gamma_position(low: f64, high: f64, gamma: f64) -> f64 {
+    let delta = (high - low) / 2.0;
+    low + delta + delta * (1.0 / gamma).log10()
+}
+
+/// `levels_linear_gamma_changed`:把手拖到 `x` 時的 Gamma(0.1–10,同 GIMP 的範圍);低高幾乎重合時不改。
+pub fn gamma_at(low: f64, high: f64, x: f64) -> Option<f64> {
+    let delta = (high - low) / 2.0;
+    (delta >= 0.5).then(|| (1.0 / 10f64.powf((x - low - delta) / delta)).clamp(0.1, 10.0))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -81,5 +93,14 @@ mod tests {
         assert_eq!(adjust(FLAT, Pick::Gray, 0, [1.0; 4]).gamma, 1.0);
         let raised = Input { low: 0.5, ..FLAT };
         assert_eq!(adjust(raised, Pick::Gray, 0, [0.4, 0.4, 0.4, 1.0]).gamma, 1.0);
+    }
+
+    #[test]
+    fn the_gamma_handle_sits_between_the_inputs() {
+        assert_eq!(gamma_position(0.0, 255.0, 1.0), 127.5);
+        assert!((gamma_at(0.0, 255.0, 0.0).unwrap() - 10.0).abs() < 1e-9);
+        let x = gamma_position(20.0, 200.0, 2.0);
+        assert!(x < 110.0 && (gamma_at(20.0, 200.0, x).unwrap() - 2.0).abs() < 1e-9);
+        assert_eq!(gamma_at(100.0, 100.0, 50.0), None);
     }
 }

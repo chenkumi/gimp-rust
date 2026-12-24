@@ -362,6 +362,10 @@ fn edit_effect(layer: gimp_engine::LayerId, effect: gimp_engine::EffectId, proc:
 #[derive(Clone, Default, PartialEq)]
 struct AdjustPick(Option<app_core::levels_pick::Pick>);
 
+/// The next drag on the image changes the open dialog's brightness and contrast.
+#[derive(Clone, Default, PartialEq)]
+struct AdjustDrag(bool);
+
 /// What a filter's option beyond the sliders is: a choice of one (title, choices) or an on / off switch (label).
 #[derive(Clone)]
 enum ExtraWidget {
@@ -1605,6 +1609,29 @@ fn tool_touch(e: &nsh_core::TouchEvent) {
         }
         if matches!(e.phase, TouchPhase::End | TouchPhase::Cancel) {
             global::<CurvesPick>().set(CurvesPick(false));
+        }
+        return;
+    }
+    // Brightness-Contrast's drag (`gimp_brightness_contrast_tool_motion`): right raises the contrast, up the brightness, one
+    // step per image pixel.
+    if global::<AdjustDrag>().get_untracked().0 {
+        thread_local! {
+            static FROM: Cell<Option<(f32, f32, f64, f64)>> = const { Cell::new(None) };
+        }
+        let (x, y) = img(p.location.x.0, p.location.y.0);
+        let Some(a) = global::<AdjustOpen>().get_untracked().0 else { return };
+        let value = |key: &'static str| color_value(a.filter, key, 0.0);
+        match e.phase {
+            TouchPhase::Start => FROM.set(Some((x, y, value("brightness"), value("contrast")))),
+            TouchPhase::Move => {
+                let Some((x0, y0, brightness, contrast)) = FROM.get() else { return };
+                a.set("brightness", (brightness + f64::from(y0 - y)).round().clamp(-127.0, 127.0));
+                a.set("contrast", (contrast + f64::from(x - x0)).round().clamp(-127.0, 127.0));
+            }
+            _ => {
+                FROM.set(None);
+                global::<AdjustDrag>().set(AdjustDrag(false));
+            }
         }
         return;
     }
@@ -6688,6 +6715,11 @@ fn adjust_histogram(a: &DialogSpec, markers: &'static [&'static str]) -> ImageSr
             color_value(a.filter, key, d).round().clamp(0.0, 255.0) as usize
         })
         .collect();
+    let mut lines = lines;
+    if a.levels_tools {
+        let value = |name: &'static str, default: f64| color_value(a.filter, range_key(a.range(), name), default);
+        lines.push(app_core::levels_pick::gamma_position(value("low-input", 0.0), value("high-input", 255.0), value("gamma", 1.0)).round().clamp(0.0, 255.0) as usize);
+    }
     let rgb8 = |c: u32| [(c >> 16) as u8, (c >> 8) as u8, c as u8, 255];
     let mut px = vec![0u8; W * HT * 4];
     for (i, p) in px.chunks_exact_mut(4).enumerate() {
@@ -6773,6 +6805,10 @@ fn adjust_panel(a: Rc<DialogSpec>) -> View {
             body = body.child(row);
         }
     }
+    // GIMP's Brightness-Contrast tool takes a drag on the image; the dialog gets out of the way meanwhile.
+    if a.proc == "gimp:brightness-contrast" {
+        body = body.child(view().flex_row().child(chip(|| "Drag on image".into(), || false, || global::<AdjustDrag>().set(AdjustDrag(true)))));
+    }
     if a.levels_tools {
         use app_core::levels_pick::Pick;
         let auto = a.clone();
@@ -6839,6 +6875,37 @@ fn adjust_panel(a: Rc<DialogSpec>) -> View {
                 drag.set("high", start.max(bin));
             });
         }
+        // Levels: the handles under the histogram (low input, gamma, high input) are dragged on it.
+        if a.levels_tools {
+            let (drag, held) = (a.clone(), signal(0));
+            graph = graph.on_touch(move |e: &nsh_core::TouchEvent| {
+                use nsh_core::TouchPhase;
+                let Some(p) = e.points.iter().find(|p| p.changed).or(e.points.first()) else { return };
+                let x = ((p.location.x.0 - 1.0) / 254.0 * 255.0).clamp(0.0, 255.0) as f64;
+                let start = match e.phase {
+                    TouchPhase::Start => true,
+                    TouchPhase::Move => false,
+                    _ => return,
+                };
+                let key = |name: &'static str| range_key(drag.range(), name);
+                let value = |name: &'static str, default: f64| color_value(drag.filter, key(name), default);
+                let (low, high, gamma) = (value("low-input", 0.0), value("high-input", 255.0), value("gamma", 1.0));
+                if start {
+                    let at = [low, app_core::levels_pick::gamma_position(low, high, gamma), high];
+                    let nearest = (0..3).min_by(|&i, &j| (at[i] - x).abs().total_cmp(&(at[j] - x).abs()));
+                    held.set(nearest.unwrap_or(1));
+                }
+                match held.get_untracked() {
+                    0 => drag.set(key("low-input"), x.round().min(high)),
+                    2 => drag.set(key("high-input"), x.round().max(low)),
+                    _ => {
+                        if let Some(g) = app_core::levels_pick::gamma_at(low, high, x) {
+                            drag.set(key("gamma"), (g * 100.0).round() / 100.0);
+                        }
+                    }
+                }
+            });
+        }
         body = body.child(graph.child(image(move || adjust_histogram(&s, markers)).w_full().h_full()));
         // `gimp_threshold_tool_auto_clicked`: Otsu's threshold up to the top.
         if a.filter == "threshold" {
@@ -6891,7 +6958,7 @@ fn adjust_dialog() -> impl IntoElement {
         }
         global::<AdjustOpen>().set(AdjustOpen(None));
     };
-    let shown = || global::<AdjustOpen>().get().0.is_some() && global::<AdjustPick>().get().0.is_none();
+    let shown = || global::<AdjustOpen>().get().0.is_some() && global::<AdjustPick>().get().0.is_none() && !global::<AdjustDrag>().get().0;
     let content = view().child(when(shown, || adjust_panel(global::<AdjustOpen>().get_untracked().0.expect("open"))));
     preview_overlay(shown, "Adjust colors", close, content)
 }
