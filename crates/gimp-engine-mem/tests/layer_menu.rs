@@ -147,3 +147,16 @@ fn arbitrary_rotation_grows_the_canvas_and_takes_guides_and_selection() {
     assert_eq!((data[3], data[(6 * 12 + 6) * 4..][..4].to_vec()), (0, vec![255, 0, 0, 255]), "the corner is empty, the middle is red");
     assert!(info.guides.iter().all(|g| (0..=12).contains(&g.position)));
 }
+
+#[test]
+fn clearing_the_undo_history_keeps_the_picture_and_the_unsaved_state() {
+    let e = MemEngine::new();
+    let (d, layer) = doc(&e, Some(RED));
+    e.execute(Command::Fill { doc: d, layer, color: Rgba { r: 0.0, g: 1.0, b: 0.0, a: 1.0 } }).unwrap();
+    let before = e.flatten(d).unwrap().data.to_vec();
+    e.clear_history(d).unwrap();
+    assert!(e.undo_state(d).unwrap().steps.is_empty());
+    e.undo(d).unwrap();
+    assert_eq!(e.flatten(d).unwrap().data.to_vec(), before);
+    assert!(e.document(d).unwrap().is_dirty());
+}

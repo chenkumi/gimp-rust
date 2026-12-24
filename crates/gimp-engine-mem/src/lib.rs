@@ -1953,6 +1953,25 @@ impl Engine for MemEngine {
         })
     }
 
+    fn clear_history(&self, doc: DocId) -> Result<()> {
+        let slot = self.inner.slot(doc)?;
+        if slot.busy.compare_exchange(false, true, Ordering::AcqRel, Ordering::Acquire).is_err() {
+            return Err(EngineError::DocumentBusy(doc));
+        }
+        let revision = {
+            let mut core = slot.core.lock().unwrap();
+            (core.initial, core.initial_id) = (core.state().clone(), core.history_id());
+            core.steps.clear();
+            core.current = 0;
+            core.revision = Revision(core.revision.0 + 1);
+            self.inner.refresh_snapshot(&slot, &core);
+            core.revision
+        };
+        slot.busy.store(false, Ordering::Release);
+        self.inner.emit(EngineEvent::StructureChanged { doc, revision });
+        Ok(())
+    }
+
     fn documents(&self) -> Vec<DocId> {
         let mut v: Vec<DocId> = self.inner.docs.lock().unwrap().keys().copied().collect();
         v.sort();

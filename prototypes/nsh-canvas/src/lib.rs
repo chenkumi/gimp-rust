@@ -2368,7 +2368,8 @@ fn option_widget(item: ReadSignal<app_core::OptionRow>, _index: ReadSignal<usize
         .gap(px(GAP))
         .child(when(move || matches!(item.get().value, OptionValue::Color(_)), move || color.clone()))
         .child(when(move || dropped(&item.get().name), move || dropdown.clone()))
-        .child(radio_row().max_w_full().child(each(choices, |c: &(String, String, String, bool)| c.1.clone(), choice_button)))
+        // 空的 radio group 仍會佔一個 gap,所以只有選項按鈕時才放。
+        .child(when(move || !choices().is_empty(), move || radio_row().max_w_full().child(each(choices, |c: &(String, String, String, bool)| c.1.clone(), choice_button))))
         .child(when(move || matches!(item.get().value, OptionValue::Bool(_)), move || toggle.clone()))
         .child(when(move || matches!(item.get().value, OptionValue::Text(_)), move || line.clone()))
         .child(when(move || matches!(item.get().value, OptionValue::Float { slider: false, .. }), move || number.clone()))
@@ -5485,6 +5486,23 @@ fn name_dialog() -> impl IntoElement {
     overlay(|| global::<NameAsk>().get().0.is_some(), "Name", close, p)
 }
 
+/// Edit > Clear Undo History asks first, as GIMP does: it cannot be undone.
+#[derive(Clone, Default, PartialEq)]
+struct ClearAsk(bool);
+
+fn clear_history_dialog() -> impl IntoElement {
+    let close = || global::<ClearAsk>().set(ClearAsk(false));
+    let p = panel()
+        .min_w(px(DIALOG_W))
+        .child(text(|| "Clear Undo History").text_color(rgb(TEXT())))
+        .child(text(|| "Really clear the image's undo history?").text_color(rgb(MUTED())))
+        .child(dialog_buttons(close, || "Clear".into(), move || {
+            close();
+            dispatch(Intent::ClearUndoHistory);
+        }));
+    overlay(|| global::<ClearAsk>().get().0, "Clear Undo History", close, p)
+}
+
 /// Edit > Paste Named: the buffers, `None` while the dialog is closed.
 #[derive(Clone, Default, PartialEq)]
 struct BuffersOpen(Option<Vec<String>>);
@@ -8106,6 +8124,11 @@ fn menu_bar() -> impl IntoElement {
             needs_doc(vec![
                 intent_entry("Undo", Intent::Undo),
                 intent_entry("Redo", Intent::Redo),
+                entry("Clear Undo History…", || {
+                    if !no_document() {
+                        global::<ClearAsk>().set(ClearAsk(true));
+                    }
+                }),
                 Entry::Sep,
                 intent_entry("Cut", Intent::Cut),
                 intent_entry("Copy", Intent::Copy),
@@ -8903,6 +8926,7 @@ pub fn App() -> impl IntoElement {
             .child(preferences_dialog())
             .child(recent_dialog())
             .child(name_dialog())
+            .child(clear_history_dialog())
             .child(turn_dialog())
             .child(buffers_dialog())
             .child(shortcuts_dialog())

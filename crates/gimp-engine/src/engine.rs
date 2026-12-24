@@ -77,6 +77,8 @@ pub trait Engine: Send + Sync {
     /// 跳到歷史面板中的任一狀態。
     fn goto_history(&self, doc: DocId, state: HistoryId) -> Result<()>;
     fn undo_state(&self, doc: DocId) -> Result<UndoState>;
+    /// Edit > Clear Undo History(`gimp_image_undo_free`):丟掉復原與重做的步驟,目前的內容與是否已存檔不變。
+    fn clear_history(&self, doc: DocId) -> Result<()>;
 
     // ── 查詢(唯讀快照)────────────────────────────────────
 

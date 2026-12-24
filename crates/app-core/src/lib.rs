@@ -492,6 +492,8 @@ pub enum Intent {
     RenameLayer(LayerId, String),
     /// Turns a lock of the layer on or off; with several layers selected they all get the same.
     ToggleLock(LayerId, LayerLock),
+    /// Edit > Clear Undo History.
+    ClearUndoHistory,
     /// A layer dragged in the panel and dropped on `target`. A selected layer takes the whole selection with it.
     DropLayer { layer: LayerId, target: LayerId, place: DropPlace },
     /// `GimpColorTag` (0 = none), for the selected layers.
@@ -757,6 +759,7 @@ impl Intent {
             Intent::RenameLayer(..) => "rename-layer",
             Intent::ToggleLock(..) => "lock-layer",
             Intent::DropLayer { .. } => "drop-layer",
+            Intent::ClearUndoHistory => "clear-undo-history",
             Intent::SetColorTag(..) => "color-tag",
             Intent::SetBlend(..) => "set-blend",
             Intent::SetOpacity(..) => "set-opacity",
@@ -2866,6 +2869,10 @@ impl Session {
                 let visible = m.layers.iter().find(|l| l.id == layer).is_some_and(|l| l.visible);
                 sync(Command::SetLayer { doc, layer, patch: LayerPatch { visible: Some(!visible), ..Default::default() } })
             }
+            Intent::ClearUndoHistory => match self.0.engine.clear_history(doc) {
+                Ok(()) => self.sync_done(intent.name(), t0),
+                Err(e) => self.fail(e),
+            },
             Intent::DropLayer { layer, target, place } => {
                 let commands: Vec<Command> = drop_moves(&m.layers, layer, target, place).into_iter().map(|(layer, to)| Command::MoveLayer { doc, layer, to }).collect();
                 if !commands.is_empty() {
