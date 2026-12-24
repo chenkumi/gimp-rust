@@ -191,7 +191,7 @@ pub(crate) fn alpha_row(light: Light, dst: &mut [u8], src: &[u8], bpp: usize, op
         }
         let l = std::array::from_fn(|c| (if bpp == 8 { t.dec16[src16(s, c) as usize] } else { t.dec[s[c] as usize] }) as f32 * K);
         let v = load(d);
-        let out = crate::blend::over_alpha_premultiplied(mode, std::array::from_fn(|c| v[c] as f32 * K), l, sa, roll);
+        let out = crate::blend::over_alpha_premultiplied(mode, std::array::from_fn(|c| v[c] as f32 * K), l, sa, roll, op, true);
         save(d, out.map(|x| (x * MAX as f32 + 0.5).clamp(0.0, MAX as f32) as u32));
     }
 }

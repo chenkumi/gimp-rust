@@ -122,7 +122,7 @@ fn blend_row(acc: &mut [f32], src: &[u8], opacity: f32, mode: BlendMode, at: (i3
         match mode {
             m if crate::blend::changes_alpha(m) => {
                 let p = [d[0], d[1], d[2], d[3]];
-                d.copy_from_slice(&crate::blend::over_alpha_premultiplied(m, p, std::array::from_fn(|c| rd(s, c)), sa, roll));
+                d.copy_from_slice(&crate::blend::over_alpha_premultiplied(m, p, std::array::from_fn(|c| rd(s, c)), sa, roll, opacity, true));
             }
             m if crate::blend::is_extended(m) => {
                 let cb = std::array::from_fn(|c| if ab > 0.0 { d[c] / ab } else { 0.0 });

@@ -27,8 +27,134 @@ pub(crate) enum Space {
     Lab,
 }
 
+/// 要自己處理 alpha 的模式(舊版模式的合成是 clip-to-backdrop,也走這條路)。
 pub(crate) fn changes_alpha(mode: M) -> bool {
-    matches!(mode, M::Dissolve | M::ColorErase | M::Erase | M::Merge | M::Split)
+    matches!(mode, M::Dissolve | M::ColorErase | M::Erase | M::Merge | M::Split) || is_legacy(mode)
+}
+
+pub(crate) fn is_legacy(mode: M) -> bool {
+    M::LEGACY.iter().any(|m| m.0 == mode)
+}
+
+/// `gimp_rgb_to_hsv_legacy`。
+fn hsv([r, g, b]: [f32; 3]) -> [f32; 3] {
+    let (max, delta) = (r.max(g).max(b), r.max(g).max(b) - r.min(g).min(b));
+    if delta <= 0.0001 {
+        return [0.0, 0.0, max];
+    }
+    let h = if r == max { ((g - b) / delta).rem_euclid(6.0) } else if g == max { 2.0 + (b - r) / delta } else { 4.0 + (r - g) / delta };
+    [h / 6.0, delta / max, max]
+}
+
+/// `gimp_hsv_to_rgb_legacy`。
+fn from_hsv([h, s, v]: [f32; 3]) -> [f32; 3] {
+    if s == 0.0 {
+        return [v; 3];
+    }
+    let hue = if h == 1.0 { 0.0 } else { h * 6.0 };
+    let f = hue - hue.floor();
+    let (w, q, t) = (v * (1.0 - s), v * (1.0 - s * f), v * (1.0 - s * (1.0 - f)));
+    match hue as i32 {
+        0 => [v, t, w],
+        1 => [q, v, w],
+        2 => [w, v, t],
+        3 => [w, q, v],
+        4 => [t, w, v],
+        _ => [v, w, q],
+    }
+}
+
+/// `gimp_rgb_to_hsl_legacy`;灰色的色相沒有意義(飽和度 0)。
+fn hsl([r, g, b]: [f32; 3]) -> [f32; 3] {
+    let (max, min) = (r.max(g).max(b), r.min(g).min(b));
+    let l = (max + min) / 2.0;
+    if max == min {
+        return [0.0, 0.0, l];
+    }
+    let delta = max - min;
+    let s = if l <= 0.5 { delta / (max + min) } else { delta / (2.0 - max - min) };
+    let h = if r == max { (g - b) / delta } else if g == max { 2.0 + (b - r) / delta } else { 4.0 + (r - g) / delta };
+    [(h / 6.0).rem_euclid(1.0), s, l]
+}
+
+/// `gimp_hsl_to_rgb_legacy`。
+fn from_hsl([h, s, l]: [f32; 3]) -> [f32; 3] {
+    if s == 0.0 {
+        return [l; 3];
+    }
+    let m2 = if l <= 0.5 { l * (1.0 + s) } else { l + s - l * s };
+    let m1 = 2.0 * l - m2;
+    let value = |hue: f32| {
+        let hue = if hue > 6.0 { hue - 6.0 } else if hue < 0.0 { hue + 6.0 } else { hue };
+        if hue < 1.0 {
+            m1 + (m2 - m1) * hue
+        } else if hue < 3.0 {
+            m2
+        } else if hue < 4.0 {
+            m1 + (m2 - m1) * (4.0 - hue)
+        } else {
+            m1
+        }
+    };
+    [value(h * 6.0 + 2.0), value(h * 6.0), value(h * 6.0 - 2.0)]
+}
+
+/// 舊版模式的混合值(`gimpoperation*legacy.c`),`b`、`l` 都是感知編碼值。
+fn legacy(mode: M, b: [f32; 3], l: [f32; 3]) -> [f32; 3] {
+    const HALF: f32 = 128.0 / 255.0;
+    // 0 / 0 依 GIMP 當 1。
+    let unit = |v: f32| if v.is_nan() { 1.0 } else { v.clamp(0.0, 1.0) };
+    let each = |f: &dyn Fn(f32, f32) -> f32| std::array::from_fn(|c| f(b[c], l[c]));
+    match mode {
+        M::LegacyMultiply => each(&|b, l| b * l),
+        M::LegacyScreen => each(&|b, l| 1.0 - (1.0 - b) * (1.0 - l)),
+        // Overlay (legacy) 在 GIMP 用的是 Soft light 的公式(bug #673501)。
+        M::LegacyOverlay | M::LegacySoftLight => each(&|b, l| (1.0 - b) * (b * l) + b * (1.0 - (1.0 - b) * (1.0 - l))),
+        M::LegacyDifference => each(&|b, l| (b - l).abs()),
+        M::LegacyAddition => each(&|b, l| (b + l).clamp(0.0, 1.0)),
+        M::LegacySubtract => each(&|b, l| (b - l).clamp(0.0, 1.0)),
+        M::LegacyDarken => each(&|b, l| b.min(l)),
+        M::LegacyLighten => each(&|b, l| b.max(l)),
+        M::LegacyDivide => each(&|b, l| unit(b / l)),
+        M::LegacyDodge => each(&|b, l| unit(b / (1.0 - l))),
+        M::LegacyBurn => each(&|b, l| unit(1.0 - (1.0 - b) / l)),
+        M::LegacyHardLight => each(&|b, l| if l > HALF { (1.0 - (1.0 - b) * (1.0 - (l - HALF) * 2.0)).min(1.0) } else { (b * (l * 2.0)).min(1.0) }),
+        M::LegacyGrainExtract => each(&|b, l| (b - l + HALF).clamp(0.0, 1.0)),
+        M::LegacyGrainMerge => each(&|b, l| (b + l - HALF).clamp(0.0, 1.0)),
+        M::LegacyHsvHue | M::LegacyHsvSaturation | M::LegacyHsvValue => {
+            let (mut out, from) = (hsv(b), hsv(l));
+            match mode {
+                // 圖層沒有飽和度時不動色相(否則黑色會畫成紅色)。
+                M::LegacyHsvHue if from[1] != 0.0 => out[0] = from[0],
+                M::LegacyHsvSaturation => out[1] = from[1],
+                M::LegacyHsvValue => out[2] = from[2],
+                _ => {}
+            }
+            from_hsv(out)
+        }
+        M::LegacyHslColor => {
+            let from = hsl(l);
+            from_hsl([from[0], from[1], hsl(b)[2]])
+        }
+        _ => l,
+    }
+}
+
+/// 舊版模式的合成:`comp_alpha = min(下方, 圖層) × 不透明度`,下方的 alpha 不變。`sa` 已乘上 `opacity`。
+fn legacy_over(mode: M, b: [f32; 4], l: [f32; 3], sa: f32, opacity: f32, linear: bool) -> [f32; 4] {
+    let da = b[3];
+    let amount = (da * opacity).min(sa);
+    let new = da + (1.0 - da) * amount;
+    if amount <= 0.0 || new <= 0.0 {
+        return b;
+    }
+    let ratio = amount / new;
+    let (below, above) = ([b[0], b[1], b[2]], l);
+    let (below, above) = if linear { (below.map(fcomp::encode), above.map(fcomp::encode)) } else { (below, above) };
+    let comp = legacy(mode, below, above);
+    let out: [f32; 3] = std::array::from_fn(|c| comp[c] * ratio + below[c] * (1.0 - ratio));
+    let out = if linear { out.map(fcomp::decode) } else { out };
+    [out[0], out[1], out[2], da]
 }
 
 /// Color erase:從 `b` 抽掉顏色 `l`,回傳剩下的顏色與不透明度(`gimp_operation_layer_mode_blend_color_erase`)。
@@ -48,8 +174,11 @@ fn color_erase(b: [f32; 3], l: [f32; 3]) -> [f32; 4] {
 }
 
 /// 會改變 alpha 的模式:`b` 是下方(非預乘),`l` 是圖層的顏色,`sa` 是圖層 alpha × 不透明度 × 覆蓋率。回傳非預乘結果。
-/// `dice` 只有 Dissolve 用([`Dice::roll`])。
-pub(crate) fn over_alpha(mode: M, b: [f32; 4], l: [f32; 3], sa: f32, dice: u32) -> [f32; 4] {
+/// `dice` 只有 Dissolve 用([`Dice::roll`])。`opacity` 與 `linear`(輸入是線性光)只有舊版模式用。
+pub(crate) fn over_alpha(mode: M, b: [f32; 4], l: [f32; 3], sa: f32, dice: u32, opacity: f32, linear: bool) -> [f32; 4] {
+    if is_legacy(mode) {
+        return legacy_over(mode, b, l, sa, opacity, linear);
+    }
     let da = b[3];
     let keep = |a: f32| [b[0], b[1], b[2], a];
     match mode {
@@ -87,9 +216,9 @@ pub(crate) fn over_alpha(mode: M, b: [f32; 4], l: [f32; 3], sa: f32, dice: u32) 
 }
 
 /// [`over_alpha`] 的預乘版,給合成累加器用。
-pub(crate) fn over_alpha_premultiplied(mode: M, p: [f32; 4], l: [f32; 3], sa: f32, dice: u32) -> [f32; 4] {
+pub(crate) fn over_alpha_premultiplied(mode: M, p: [f32; 4], l: [f32; 3], sa: f32, dice: u32, opacity: f32, linear: bool) -> [f32; 4] {
     let k = if p[3] > 0.0 { 1.0 / p[3] } else { 0.0 };
-    let out = over_alpha(mode, [p[0] * k, p[1] * k, p[2] * k, p[3]], l, sa, dice);
+    let out = over_alpha(mode, [p[0] * k, p[1] * k, p[2] * k, p[3]], l, sa, dice, opacity, linear);
     let a = out[3];
     [out[0] * a, out[1] * a, out[2] * a, a]
 }

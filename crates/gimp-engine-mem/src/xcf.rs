@@ -114,15 +114,15 @@ const COMPRESS_RLE: u8 = 1;
 const COMPRESS_ZLIB: u8 = 2;
 
 /// `GIMP_LAYER_MODE_*`(operations-enums.h)與引擎的 `BlendMode`:新舊兩組編號都認得。
-const MODES: [(BlendMode, u32, u32); 39] = [
+const MODES: [(BlendMode, u32, u32); 58] = [
     (BlendMode::PassThrough, 61, u32::MAX),
     (BlendMode::Normal, 28, 0),
-    (BlendMode::Multiply, 30, 3),
-    (BlendMode::Screen, 31, 4),
-    (BlendMode::Overlay, 23, 5),
-    (BlendMode::Darken, 35, 9),
-    (BlendMode::Lighten, 36, 10),
-    (BlendMode::Difference, 32, 6),
+    (BlendMode::Multiply, 30, u32::MAX),
+    (BlendMode::Screen, 31, u32::MAX),
+    (BlendMode::Overlay, 23, u32::MAX),
+    (BlendMode::Darken, 35, u32::MAX),
+    (BlendMode::Lighten, 36, u32::MAX),
+    (BlendMode::Difference, 32, u32::MAX),
     (BlendMode::LchHue, 24, u32::MAX),
     (BlendMode::LchChroma, 25, u32::MAX),
     (BlendMode::LchColor, 26, u32::MAX),
@@ -155,6 +155,25 @@ const MODES: [(BlendMode, u32, u32); 39] = [
     (BlendMode::Erase, 58, u32::MAX),
     (BlendMode::Merge, 59, u32::MAX),
     (BlendMode::Split, 60, u32::MAX),
+    (BlendMode::LegacyMultiply, 3, u32::MAX),
+    (BlendMode::LegacyScreen, 4, u32::MAX),
+    (BlendMode::LegacyOverlay, 5, u32::MAX),
+    (BlendMode::LegacyDifference, 6, u32::MAX),
+    (BlendMode::LegacyAddition, 7, u32::MAX),
+    (BlendMode::LegacySubtract, 8, u32::MAX),
+    (BlendMode::LegacyDarken, 9, u32::MAX),
+    (BlendMode::LegacyLighten, 10, u32::MAX),
+    (BlendMode::LegacyHsvHue, 11, u32::MAX),
+    (BlendMode::LegacyHsvSaturation, 12, u32::MAX),
+    (BlendMode::LegacyHslColor, 13, u32::MAX),
+    (BlendMode::LegacyHsvValue, 14, u32::MAX),
+    (BlendMode::LegacyDivide, 15, u32::MAX),
+    (BlendMode::LegacyDodge, 16, u32::MAX),
+    (BlendMode::LegacyBurn, 17, u32::MAX),
+    (BlendMode::LegacyHardLight, 18, u32::MAX),
+    (BlendMode::LegacySoftLight, 19, u32::MAX),
+    (BlendMode::LegacyGrainExtract, 20, u32::MAX),
+    (BlendMode::LegacyGrainMerge, 21, u32::MAX),
 ];
 
 /// `GIMP_LAYER_COLOR_SPACE_RGB_PERCEPTUAL`
@@ -1647,8 +1666,7 @@ fn read_layer(r: &mut In, head: &Header, compression: u8, dpi_y: f32) -> Result<
             PROP_OFFSETS => offset = Point { x: r.i32()?, y: r.i32()? },
             PROP_MODE => {
                 let m = r.u32()?;
-                // 新舊兩組編號不重疊,而新版檔案也可能帶 legacy 模式,所以兩組都找。legacy 模式(例如 Multiply (legacy))
-                // 的運算與新模式不完全相同,這裡當成對應的新模式(未對齊 GIMP);其他模式當 Normal。
+                // 0 是 Normal (legacy)、22 是 Color erase (legacy),當成對應的新模式(未對齊:前者的合成空間);其他不認得的當 Normal。
                 blend = MODES.iter().find(|x| x.1 == m || x.2 == m).map_or(BlendMode::Normal, |x| x.0);
             }
             PROP_BLEND_SPACE => perceptual |= r.i32()? == COLOR_SPACE_PERCEPTUAL,

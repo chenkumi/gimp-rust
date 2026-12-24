@@ -202,7 +202,7 @@ fn the_active_layer_and_a_legacy_blend_mode_survive_a_file() {
     let info = open(path.clone());
     let active = info.layers.iter().find(|l| Some(l.id) == info.active_layer).unwrap();
     assert_eq!(active.name, "Background");
-    // `GIMP_LAYER_MODE_MULTIPLY_LEGACY` (3) in a file of the current version is still Multiply, not Normal.
+    // `GIMP_LAYER_MODE_MULTIPLY_LEGACY` (3) in a file of the current version is the legacy mode, not Multiply.
     let mut bytes = std::fs::read(&path).unwrap();
     let multiply = [7u32, 4, 30].map(u32::to_be_bytes).concat();
     let legacy = [7u32, 4, 3].map(u32::to_be_bytes).concat();
@@ -210,7 +210,7 @@ fn the_active_layer_and_a_legacy_blend_mode_survive_a_file() {
     let patched = tmp("legacy-mode.xcf");
     std::fs::write(&patched, bytes).unwrap();
     let info = open(patched);
-    assert_eq!(info.layers.iter().find(|l| l.name == "Blue 層").unwrap().blend, BlendMode::Multiply);
+    assert_eq!(info.layers.iter().find(|l| l.name == "Blue 層").unwrap().blend, BlendMode::LegacyMultiply);
 }
 
 #[test]

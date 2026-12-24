@@ -923,7 +923,7 @@ fn alpha_row(dst: &mut [u8], src: &[u8], opacity: u32, mode: BlendMode, at: (i32
             continue;
         }
         let p = std::array::from_fn(|c| d[c] as f32 / 255.0);
-        let out = crate::blend::over_alpha_premultiplied(mode, p, std::array::from_fn(|c| s[c] as f32 / 255.0), sa, roll);
+        let out = crate::blend::over_alpha_premultiplied(mode, p, std::array::from_fn(|c| s[c] as f32 / 255.0), sa, roll, op, false);
         for c in 0..4 {
             d[c] = (out[c] * 255.0 + 0.5).clamp(0.0, 255.0) as u8;
         }

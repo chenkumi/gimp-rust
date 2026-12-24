@@ -4098,7 +4098,7 @@ fn layers_panel() -> impl IntoElement {
     let has_layer = || active_layer().is_some();
     let blend_name = || {
         let mode = active_layer().map(|l| l.blend);
-        blends().find(|(m, _)| Some(*m) == mode).map_or("Normal", |(_, n)| n).to_owned()
+        blends().chain(gimp_engine::BlendMode::LEGACY).find(|(m, _)| Some(*m) == mode).map_or("Normal", |(_, n)| n).to_owned()
     };
     let entries = blends()
         .map(|(mode, name)| {
@@ -4108,10 +4108,23 @@ fn layers_panel() -> impl IntoElement {
                 }
             })
         })
+        .chain([Entry::Sub(
+            "Legacy".into(),
+            gimp_engine::BlendMode::LEGACY
+                .into_iter()
+                .map(|(mode, name)| {
+                    entry(name, move || {
+                        if let Some(l) = active_layer() {
+                            dispatch(Intent::SetBlend(l.id, mode));
+                        }
+                    })
+                })
+                .collect(),
+        )])
         .collect();
-    let blend = native_select(
-        "Layer mode",
-        view()
+    let blend = native_dropdown(
+        button()
+            .accessibility_label("Layer mode")
             .flex_row()
             .items_center()
             .justify_between()
@@ -4123,7 +4136,8 @@ fn layers_panel() -> impl IntoElement {
             .border_1()
             .border_color(rgb(BORDER()))
             .text_color(rgb(TEXT()))
-            .child(text(move || blend_name()).text_color(rgb(TEXT())))
+            // "… (legacy)" names are longer than the box.
+            .child(view().flex_1().min_w(px(0.0)).overflow_hidden().whitespace_nowrap().child(text(move || blend_name()).text_color(rgb(TEXT()))))
             .child(icon("chevron", 16.0)),
         entries,
     );

@@ -43,7 +43,7 @@ pub(crate) fn over(mode: PaintMode, light: Light, old: [f32; 4], src: [f32; 4], 
         return old;
     }
     if let Some(m) = mode.blend().filter(|&m| blend::changes_alpha(m)) {
-        return blend::over_alpha(m, old, [src[0], src[1], src[2]], a, dice);
+        return blend::over_alpha(m, old, [src[0], src[1], src[2]], a, dice, 1.0, light.on());
     }
     if mode == PaintMode::Behind {
         let oa = da + (1.0 - da) * a;

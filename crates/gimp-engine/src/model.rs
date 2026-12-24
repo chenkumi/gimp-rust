@@ -57,9 +57,52 @@ pub enum BlendMode {
     Erase,
     Merge,
     Split,
+    // 舊版模式(GIMP 2.8 以前;`operations/layer-modes-legacy`):在感知色彩空間運算、不改變下方的 alpha。
+    LegacyMultiply,
+    LegacyScreen,
+    LegacyOverlay,
+    LegacyDifference,
+    LegacyAddition,
+    LegacySubtract,
+    LegacyDarken,
+    LegacyLighten,
+    LegacyHsvHue,
+    LegacyHsvSaturation,
+    LegacyHslColor,
+    LegacyHsvValue,
+    LegacyDivide,
+    LegacyDodge,
+    LegacyBurn,
+    LegacyHardLight,
+    LegacySoftLight,
+    LegacyGrainExtract,
+    LegacyGrainMerge,
 }
 
 impl BlendMode {
+    /// 舊版模式與顯示名稱(另列,只用於圖層;繪圖模式不提供)。
+    pub const LEGACY: [(BlendMode, &'static str); 19] = [
+        (Self::LegacyMultiply, "Multiply (legacy)"),
+        (Self::LegacyScreen, "Screen (legacy)"),
+        (Self::LegacyOverlay, "Old broken Overlay (legacy)"),
+        (Self::LegacyDifference, "Difference (legacy)"),
+        (Self::LegacyAddition, "Addition (legacy)"),
+        (Self::LegacySubtract, "Subtract (legacy)"),
+        (Self::LegacyDarken, "Darken only (legacy)"),
+        (Self::LegacyLighten, "Lighten only (legacy)"),
+        (Self::LegacyHsvHue, "HSV Hue (legacy)"),
+        (Self::LegacyHsvSaturation, "HSV Saturation (legacy)"),
+        (Self::LegacyHslColor, "HSL Color (legacy)"),
+        (Self::LegacyHsvValue, "HSV Value (legacy)"),
+        (Self::LegacyDivide, "Divide (legacy)"),
+        (Self::LegacyDodge, "Dodge (legacy)"),
+        (Self::LegacyBurn, "Burn (legacy)"),
+        (Self::LegacyHardLight, "Hard light (legacy)"),
+        (Self::LegacySoftLight, "Soft light (legacy)"),
+        (Self::LegacyGrainExtract, "Grain extract (legacy)"),
+        (Self::LegacyGrainMerge, "Grain merge (legacy)"),
+    ];
+
     /// 所有圖層模式(穿透除外)與顯示名稱,依 GIMP 選單的分組順序。
     pub const LIST: [(BlendMode, &'static str); 38] = [
         (Self::Normal, "Normal"),
