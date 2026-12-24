@@ -160,3 +160,15 @@ fn undo_and_redo_of_a_filter_refresh_the_display() {
     e.redo(d).unwrap();
     assert_eq!(shown(&e, d), inverted, "redo");
 }
+
+#[test]
+fn a_filter_can_follow_one_with_a_blend_mode() {
+    let e = MemEngine::new();
+    let (d, layer) = doc(&e);
+    let invert = || ProcedureCall { name: "gimp:invert".into(), args: vec![] };
+    let first = e.execute(Command::AddEffect { doc: d, layer, filter: invert(), at: None }).unwrap().created_effects[0];
+    // Red against its inversion (cyan): the difference is white, which the second filter turns black.
+    e.execute(Command::SetEffectBlend { doc: d, layer, effect: first, opacity: 1.0, mode: Some(gimp_engine::BlendMode::Difference) }).unwrap();
+    e.execute(Command::AddEffect { doc: d, layer, filter: invert(), at: None }).unwrap();
+    assert_eq!(pixel(&e, d), [0, 0, 0, 255]);
+}

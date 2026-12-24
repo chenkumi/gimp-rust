@@ -752,6 +752,9 @@ fn blend_effect(alone: &mut Work, env: &Env<'_>, before: Layer, e: &gimp_engine:
     alone.state.layers = vec![after, bottom];
     let mut out = CommandOutcome::default();
     crate::merge::merge_down(alone, env.doc, top, &mut out)?;
+    // 合併結果沿用下層的 id;後面的濾鏡仍要找得到原本的圖層。
+    alone.state.layers[0].id = top;
+    alone.state.active = Some(top);
     Ok(())
 }
 
