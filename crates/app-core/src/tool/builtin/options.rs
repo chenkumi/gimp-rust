@@ -392,17 +392,28 @@ pub fn paint_options() -> Vec<ToolOptionSpec> {
     v
 }
 
-/// The brush tools (paintbrush, pencil, eraser, airbrush): the paint options plus GIMP's jitter and force
-/// (`gimppaintoptions.c`: `use-jitter` off, `jitter-amount` 0.2 in 0..50, `brush-force` 0.5 in 0..1). Clone, Heal and
-/// the retouch tools do not have them yet.
-pub fn brush_tool_options() -> Vec<ToolOptionSpec> {
-    let mut v = paint_options();
+/// GIMP's jitter and force (`gimppaintoptions.c`: `use-jitter` off, `jitter-amount` 0.2 in 0..50,
+/// `brush-force` 0.5 in 0..1). Every brush tool has them; the pencil has no force (`gimppaintoptions-gui.c`).
+pub fn jitter_force_options() -> Vec<ToolOptionSpec> {
     let use_jitter = ("use-jitter", vec![Value::Bool(true)]);
-    v.extend([
+    vec![
         spec("force", "Force", ParamType::Float, Value::Float(0.5), Some((0.0, 1.0)), OptionWidget::Slider, "Dynamics"),
         spec("use-jitter", "Apply jitter", ParamType::Bool, Value::Bool(false), None, OptionWidget::Checkbox, "Dynamics"),
         shown_when(spec("jitter-amount", "Jitter amount", ParamType::Float, Value::Float(0.2), Some((0.0, 50.0)), OptionWidget::Slider, "Dynamics"), [use_jitter]),
-    ]);
+    ]
+}
+
+/// (jitter amount, force) as `BrushSettings` wants them.
+pub fn jitter_force(options: &ToolOptions) -> (f32, f32) {
+    let use_jitter = matches!(options.get("use-jitter"), Some(Value::Bool(true)));
+    let jitter = if use_jitter { options.float("jitter-amount").unwrap_or(0.2) as f32 } else { 0.0 };
+    (jitter, options.float("force").unwrap_or(0.5) as f32)
+}
+
+/// The brush tools (paintbrush, pencil, eraser, airbrush): the paint options plus jitter and force.
+pub fn brush_tool_options() -> Vec<ToolOptionSpec> {
+    let mut v = paint_options();
+    v.extend(jitter_force_options());
     v
 }
 
@@ -411,6 +422,7 @@ pub fn brush_tool_options() -> Vec<ToolOptionSpec> {
 pub fn clone_options(pattern: bool) -> Vec<ToolOptionSpec> {
     let mut specs = paint_options();
     specs.retain(|s| !matches!(s.param.name.as_str(), "incremental" | "stabilizer"));
+    specs.extend(jitter_force_options());
     let choices = [("none", "None"), ("aligned", "Aligned"), ("registered", "Registered"), ("fixed", "Fixed")]
         .into_iter()
         .map(|(v, l)| OptionChoice { value: Value::String(v.into()), label: l.into() })
@@ -432,6 +444,7 @@ pub fn clone_options(pattern: bool) -> Vec<ToolOptionSpec> {
 pub fn retouch_options(kind: Kind) -> Vec<ToolOptionSpec> {
     let mut specs = paint_options();
     specs.retain(|s| !matches!(s.param.name.as_str(), "incremental" | "stabilizer" | "mode"));
+    specs.extend(jitter_force_options());
     let choice = |values: &[(&str, &str)]| {
         OptionWidget::Choice(values.iter().map(|(v, l)| OptionChoice { value: Value::String((*v).into()), label: (*l).into() }).collect())
     };

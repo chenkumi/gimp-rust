@@ -63,7 +63,8 @@ fn info(id: &str, label: &str, icon: &str, shortcut: Shortcut) -> ToolInfo {
         group: "Paint".into(),
         icon: icon.into(),
         shortcut: Some(shortcut),
-        options: brush_tool_options(),
+        // 鉛筆的遮罩是硬邊,沒有力道。
+        options: brush_tool_options().into_iter().filter(|o| id != PENCIL || o.param.name != "force").collect(),
         traits: ToolTraits::default(),
     }
 }
@@ -251,9 +252,7 @@ impl Tool for PaintTool {
                 let interval = (self.airbrush && rate > 0.0 && !motion_only).then(|| (1000.0 / 60.0) / (rate / 100.0));
                 self.stroke = Some(Stroke { doc: env.doc, stabilizer, ctx, start_us: e.time_us, last: first, interval, since: None, moved: true });
                 let dynamics = super::options::dynamics(env.options);
-                let use_jitter = matches!(env.options.get("use-jitter"), Some(gimp_engine::Value::Bool(true)));
-                let jitter = if use_jitter { env.options.float("jitter-amount").unwrap_or(0.2) as f32 } else { 0.0 };
-                let force = env.options.float("force").unwrap_or(0.5) as f32;
+                let (jitter, force) = super::options::jitter_force(env.options);
                 // 顏色輸出啟用時,把目前漸層取樣交給引擎。
                 let ramp = match dynamics {
                     gimp_engine::command::Dynamics::Custom(c) if c.inputs[gimp_engine::command::CustomDynamics::COLOR] != 0 => {

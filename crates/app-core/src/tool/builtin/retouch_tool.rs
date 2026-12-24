@@ -118,10 +118,11 @@ impl RetouchTool {
         if matches!(env.options.get("lock-to-view"), Some(Value::Bool(true))) {
             size = (size * e.image_per_screen).min(10_000.0);
         }
+        let (jitter, force) = super::options::jitter_force(env.options);
         let brush = BrushSettings {
             mode: Default::default(),
             dynamics: super::options::dynamics(env.options),
-            mirror: Default::default(), reflect: false, jitter: 0.0, force: 0.5, ramp: None,
+            mirror: Default::default(), reflect: false, jitter, force, ramp: None,
             aspect_ratio: float("aspect-ratio", 0.0),
             angle: float("angle", 0.0),
             brush: match env.options.get("brush") {

@@ -213,3 +213,22 @@ fn a_mirrored_dodge_stroke_changes_both_sides() {
     assert!(at(&after, 10) > at(&before, 10));
     assert_eq!(at(&after, 10), at(&after, 53), "the copy lands on the other side of x = 32");
 }
+
+/// `brush-force` 是遮罩值的倍數(0.5 = 原遮罩),修飾工具的印章也要跟著。
+#[test]
+fn force_scales_the_retouch_mask() {
+    let dodged = |force| {
+        let e = MemEngine::new();
+        let (d, l) = doc(&e, 0.5, 0.5);
+        let brush = BrushSettings { hardness: 0.0, force, ..brush(21.0) };
+        let mut tx = e.transaction(d, "Stroke").unwrap();
+        tx.execute(Command::RetouchBegin { doc: d, layer: l, brush, effect: RetouchEffect::Dodge { range: DodgeBurnRange::Midtones, exposure: 100.0 } }).unwrap();
+        let s = StrokeSample { pos: (50.0, 20.0), pressure: 1.0, tilt: (0.0, 0.0), time_ms: 0 };
+        tx.execute(Command::StrokeSegment { doc: d, samples: vec![s] }).unwrap();
+        tx.execute(Command::StrokeEnd { doc: d }).unwrap();
+        tx.commit().unwrap();
+        px(&e, d, 56)[0]
+    };
+    let (weak, normal, strong) = (dodged(0.1), dodged(0.5), dodged(1.0));
+    assert!(weak < normal && normal < strong, "halfway out of a soft brush: {weak} {normal} {strong}");
+}

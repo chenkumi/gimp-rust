@@ -320,7 +320,7 @@
 - 沒有的面板:Dynamics、MyPaint 筆刷面板等。
 
 **功能缺口:工具與檔案**
-- 繪圖:動態的圖形曲線編輯(任意控制點);Clone / Heal / 修飾工具的抖動與力道。
+- 繪圖:動態的圖形曲線編輯(任意控制點)。
 - 選取與變形:以軸心縮放;3D 變形的區域座標系與軸心。
 - 檔案格式:PSD 的寫出 PSB / CMYK、剪裁群組(引擎沒有圖層合成模式)、圖層效果與文字,16 位元檔的群組;TIFF 的浮點、JPEG / 傳真壓縮、寫出 BigTIFF / CMYK;各格式其餘的匯出選項。
 - 其他:多視窗。
@@ -378,3 +378,4 @@
 | 8 | Tool Presets 面板:儲存目前工具、選項、筆刷、圖樣、漸層,按名稱套用、刪除 | 存檔格式測試、畫面 | 完成:存自己的文字檔(不讀寫 `.gtp`);沒有改名、沒有逐項勾選套用哪些、沒有內建預設 |
 | 9 | 動態的顏色、力道、抖動輸出;筆刷工具的 Force、Apply jitter、Jitter amount;Tool Presets 補存 Incremental、Lock to view、穩定器 | 引擎像素測試、畫面(選項) | 完成:抖動的亂數由位置決定(GIMP 用 `g_random`);顏色取目前漸層,不理會漸層工具的反向與重複;實際下筆未在畫面上看 |
 | 10 | 變形工具的 Clipping:Adjust、Clip、Crop to result、Crop with aspect(移植 `gimp-transform-resize.c`) | 與 GIMP 原始 C 編譯後的輸出比對十組矩形、畫面(選項) | 完成:拖曳中的預覽一律是 Adjust;Straighten 仍固定 Adjust;實際套用的像素未在畫面上看 |
+| 11 | Clone / Heal / 塗抹 / 模糊 / 加深的抖動與力道(`gimppaintoptions-gui.c`:筆刷工具都有;鉛筆沒有力道) | 引擎測試、畫面(選項) | 完成:實際筆劃未在畫面上試 |

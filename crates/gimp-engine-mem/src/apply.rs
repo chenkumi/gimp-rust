@@ -3034,6 +3034,8 @@ fn stroke_segment(work: &mut Work, samples: &[StrokeSample], doc: DocId, again: 
                     _ => base_colors,
                 };
                 let force = f.force.unwrap_or(stroke.brush.force);
+                // 力道是遮罩值的倍數(0.5 = 原遮罩);硬邊遮罩不受影響。
+                let push = if stroke.brush.hard { 1.0 } else { 2.0 * force };
                 for &(slot, (cx, cy), sym) in &copies {
                     // 視圖反射的筆刷:對稱的角度要反向(`gimp_brush_core_get_angle`)。
                     let sym = if stroke.brush.reflect { (-sym.0, !sym.1) } else { sym };
@@ -3060,7 +3062,7 @@ fn stroke_segment(work: &mut Work, samples: &[StrokeSample], doc: DocId, again: 
                     if let Some(r) = stroke.retouch.as_mut() {
                         r.rate_scale = f.rate;
                     }
-                    let done = stroke.retouch.as_mut().map(|r| retouch_stamp(layer, tiles, cx as f32, cy as f32, &mut cache.1, &stroke.brush, sel.as_deref(), rgbaf_perceptual, merged_state.as_ref(), r, slot, f.opacity));
+                    let done = stroke.retouch.as_mut().map(|r| retouch_stamp(layer, tiles, cx as f32, cy as f32, &mut cache.1, &stroke.brush, sel.as_deref(), rgbaf_perceptual, merged_state.as_ref(), r, slot, f.opacity, push));
                     if let Some(m) = merged_state.as_mut() {
                         if let Some(l) = m.layer_mut(stroke.layer) {
                             *l = layer.clone();
@@ -3068,8 +3070,8 @@ fn stroke_segment(work: &mut Work, samples: &[StrokeSample], doc: DocId, again: 
                     }
                     dirty = union(dirty, match clone {
                         _ if done.is_some() => done.flatten(),
-                        Some((s, map)) if s.spec.heal => heal_stamp(layer, cx as f32, cy as f32, &mut cache.1, &stroke.brush, sel.as_deref(), light, s, map),
-                        _ => stamp(layer, tiles, cx as f32, cy as f32, &mut cache.1, &stroke.brush, rgba, rgba16, rgbaf, sel.as_deref(), light, clone, stroke.flow * f.flow, f.opacity, stroke.anti, if stroke.brush.hard { 1.0 } else { 2.0 * force }),
+                        Some((s, map)) if s.spec.heal => heal_stamp(layer, cx as f32, cy as f32, &mut cache.1, &stroke.brush, sel.as_deref(), light, s, map, push),
+                        _ => stamp(layer, tiles, cx as f32, cy as f32, &mut cache.1, &stroke.brush, rgba, rgba16, rgbaf, sel.as_deref(), light, clone, stroke.flow * f.flow, f.opacity, stroke.anti, push),
                     });
                     stroke.stamps[slot] = Some(cache);
                 }
@@ -3108,6 +3110,7 @@ fn heal_stamp(
     light: Light,
     sampler: &crate::clone::Sampler,
     map: crate::clone::Map,
+    force: f32,
 ) -> Option<Rect> {
     let off = layer.offset;
     let origin = |m: &BrushMask| (cx.floor() as i32 - (m.w >> 1) as i32, cy.floor() as i32 - (m.h >> 1) as i32);
@@ -3124,7 +3127,7 @@ fn heal_stamp(
         i >= 0 && j >= 0 && (i as usize) < hard.w && (j as usize) < hard.h && hard.data[j as usize * hard.w + i as usize] > 0.0
     };
     let opacity = brush.opacity.clamp(0.0, 1.0);
-    let cover = |x: i32, y: i32| soft[(y - sy) as usize * sw + (x - sx) as usize] * opacity * sel.map_or(255, |s| s.get(x + off.x, y + off.y)) as f32 / 255.0;
+    let cover = |x: i32, y: i32| (soft[(y - sy) as usize * sw + (x - sx) as usize] * force).min(1.0) * opacity * sel.map_or(255, |s| s.get(x + off.x, y + off.y)) as f32 / 255.0;
     crate::clone::heal_dab(layer, sampler, area, map, inside, cover, light).then_some(area)
 }
 
@@ -3144,6 +3147,7 @@ fn retouch_stamp(
     // 對稱的第幾個複本(塗抹的累積緩衝各自獨立)與動態的不透明度倍數。
     slot: usize,
     dynamic_opacity: f32,
+    force: f32,
 ) -> Option<Rect> {
     use gimp_engine::command::RetouchEffect;
     let off = layer.offset;
@@ -3153,7 +3157,7 @@ fn retouch_stamp(
     if area.is_empty() {
         return None;
     }
-    let cover = |x: i32, y: i32| data[(y - my) as usize * mw + (x - mx) as usize] * sel.map_or(255, |s| s.get(x + off.x, y + off.y)) as f32 / 255.0;
+    let cover = |x: i32, y: i32| (data[(y - my) as usize * mw + (x - mx) as usize] * force).min(1.0) * sel.map_or(255, |s| s.get(x + off.x, y + off.y)) as f32 / 255.0;
     // 只有加深 / 加亮有 constant 模式(`gimp_dodge_burn_motion` 依 `application_mode` 選來源)。
     let constant = !brush.incremental && matches!(state.effect, RetouchEffect::Dodge { .. } | RetouchEffect::Burn { .. });
     let merged = merged.map(|st| crate::merged_linear(st, Rect::new(area.x + off.x, area.y + off.y, area.w, area.h)));
