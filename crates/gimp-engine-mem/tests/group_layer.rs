@@ -470,3 +470,39 @@ fn render_bounds_shows_what_is_outside_the_canvas() {
     let TilePixels::Cpu(data) = &batch.tiles[0].pixels else { panic!("cpu tile") };
     assert_eq!((data[3], data[99 * 4 + 3], data[100 * 4 + 3]), (255, 255, 0), "the preview is drawn left of the canvas");
 }
+
+/// 16 位元文件的群組與 8 位元的結果一致:不透明度、群組內的混合模式、群組遮罩、穿透。
+#[test]
+fn a_16_bit_group_composites_like_an_8_bit_one() {
+    use gimp_engine::BlendMode;
+    let run = |format: PixelFormat, blend: BlendMode| {
+        let e = MemEngine::new();
+        let d = e
+            .execute(Command::NewDocument {
+                size: Size { w: 100, h: 80 },
+                format,
+                color_space: ColorSpace::SRGB,
+                blend_space: BlendSpace::Linear,
+                background: Some(Rgba { r: 0.5, g: 0.8, b: 0.2, a: 1.0 }),
+                resolution: Default::default(),
+                unit: Default::default(),
+                icc_profile: None,
+            })
+            .unwrap()
+            .created_docs[0];
+        let g = add(&e, d, "Group", LayerKind::Group, LayerPosition::Top);
+        let r = add(&e, d, "Red", LayerKind::Raster, LayerPosition::IntoGroup(g));
+        fill(&e, d, r, Rgba { r: 0.9, g: 0.4, b: 0.6, a: 1.0 });
+        set(&e, d, r, LayerPatch { blend: Some(BlendMode::Multiply), ..Default::default() });
+        set(&e, d, g, LayerPatch { opacity: Some(0.5), blend: Some(blend), ..Default::default() });
+        let f = e.flatten(d).unwrap();
+        let at = (5 * 100 + 5) * if format == PixelFormat::RGBA16 { 8 } else { 4 };
+        let px: [u8; 3] = std::array::from_fn(|c| if format == PixelFormat::RGBA16 { (u16::from_le_bytes([f.data[at + c * 2], f.data[at + c * 2 + 1]]) as u32 * 255 / 65535) as u8 } else { f.data[at + c] });
+        (px, shown_px(&e, d))
+    };
+    for blend in [BlendMode::Normal, BlendMode::PassThrough, BlendMode::Difference] {
+        let (eight, sixteen) = (run(PixelFormat::RGBA8, blend), run(PixelFormat::RGBA16, blend));
+        assert!(near(eight.0, sixteen.0), "{blend:?} flattened: {eight:?} vs {sixteen:?}");
+        assert!(near(eight.1, sixteen.1), "{blend:?} displayed: {eight:?} vs {sixteen:?}");
+    }
+}

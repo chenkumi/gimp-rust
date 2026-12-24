@@ -11,7 +11,6 @@
 //! - 不寫 PSB 與 CMYK;不讀 1 / 32 位元、Lab;CMYK 轉換後維持原位元深度(GIMP 用浮點);
 //! - 剪裁群組(clipping)的圖層當一般圖層;圖層效果、調整圖層、文字、向量圖層、智慧型物件只取點陣內容;
 //!   填滿不透明度(fill opacity)與色版忽略;
-//! - 16 位元檔的群組攤開(引擎的群組只支援 8 位元),群組的模式與遮罩丟掉;
 //! - 匯出不帶圖層濾鏡、路徑、參考線與色版;PSD 沒有的混合模式(Grain extract / merge、Erase 類)寫成 Normal。
 
 use std::io::{Read, Write};
@@ -466,25 +465,6 @@ fn layer_tree(header: &Header, r: &mut Reader, total: &mut u64) -> Result<(Vec<L
     Ok((layers, merged_alpha))
 }
 
-/// 群組換成它的子圖層,可見性與不透明度乘進去。
-fn ungroup(layers: Vec<LoadedLayer>) -> Vec<LoadedLayer> {
-    let mut out = Vec::new();
-    for mut l in layers {
-        match std::mem::replace(&mut l.content, LoadedContent::Group(vec![])) {
-            LoadedContent::Group(children) => out.extend(ungroup(children).into_iter().map(|mut c| {
-                c.visible &= l.visible;
-                c.opacity *= l.opacity;
-                c
-            })),
-            content => {
-                l.content = content;
-                out.push(l);
-            }
-        }
-    }
-    out
-}
-
 fn decode(bytes: &[u8]) -> Result<LoadedImage> {
     let mut r = Reader { data: bytes, at: 0 };
     if r.take(4)? != b"8BPS" {
@@ -593,11 +573,6 @@ fn decode(bytes: &[u8]) -> Result<LoadedImage> {
             b.format = header.format();
         }
         layers.push(l);
-    }
-
-    // 引擎的圖層群組只支援 8 位元:16 位元檔把群組攤開。
-    if header.deep {
-        layers = ungroup(layers);
     }
 
     let mut image = single_layer(header.size, vec![], false, icc, resolution);
@@ -984,4 +959,29 @@ mod tests {
         let LoadedContent::Raster(b) = &image.layers[0].content else { panic!("expected a raster layer") };
         assert_eq!((image.layers[0].name.as_str(), &b.data[..]), ("a", &[10, 20, 30, 255, 10, 20, 30, 255][..]));
     }
+
+    #[test]
+    fn a_16_bit_file_keeps_its_groups() {
+        use gimp_engine::command::LayerPosition;
+        use gimp_engine::{BlendSpace, ColorSpace, Command, Engine, LayerKind, Rgba};
+        let e = crate::MemEngine::new();
+        let d = e
+            .execute(Command::NewDocument { size: Size { w: 4, h: 4 }, format: PixelFormat::RGBA16, color_space: ColorSpace::SRGB, blend_space: BlendSpace::Linear, background: Some(Rgba { r: 1.0, g: 1.0, b: 1.0, a: 1.0 }), resolution: Default::default(), unit: Default::default(), icc_profile: None })
+            .unwrap()
+            .created_docs[0];
+        let add = |name: &str, kind, at| e.execute(Command::AddLayer { doc: d, name: name.into(), kind, at }).unwrap().created_layers[0];
+        let g = add("Set", LayerKind::Group, LayerPosition::Top);
+        let inner = add("Inner", LayerKind::Raster, LayerPosition::IntoGroup(g));
+        e.execute(Command::Fill { doc: d, layer: inner, color: Rgba { r: 1.0, g: 0.0, b: 0.0, a: 1.0 } }).unwrap();
+        let path = std::env::temp_dir().join(format!("gimp-rust-psd-group-{}.psd", std::process::id()));
+        e.execute(Command::ExportImage { doc: d, path: path.clone(), format: None, options: vec![] }).unwrap();
+        let reopened = e.execute(Command::OpenDocument { path: path.clone() }).unwrap().created_docs[0];
+        std::fs::remove_file(path).unwrap();
+        let info = e.document(reopened).unwrap();
+        assert_eq!(info.format.precision, Precision::U16);
+        assert_eq!((info.layers[0].name.as_str(), info.layers[0].kind.clone()), ("Set", LayerKind::Group));
+        assert_eq!(info.layers[0].children.len(), 1);
+        assert_eq!(e.flatten(reopened).unwrap().data, e.flatten(d).unwrap().data);
+    }
 }
+

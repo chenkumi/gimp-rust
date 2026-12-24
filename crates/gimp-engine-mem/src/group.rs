@@ -8,7 +8,7 @@
 //! 再用群組的不透明度、混合模式與可見性當作一般圖層疊上去(GIMP 的群組預設是隔離群組,結果相同)。
 //!
 //! **未能對齊 GIMP 之處**:
-//! - 只支援 8 位元、像素存 sRGB 編碼值的文件(與合併圖層相同的限制,因為投影的結果要原樣存回圖層)。
+//! - 只支援 8 / 16 位元整數、像素存 sRGB 編碼值的文件(因為投影的結果要原樣存回圖層)。
 //! - 群組的圖層遮罩:可以新增、顯示/停用、用筆刷在遮罩上畫(編輯目標是遮罩時);不能 Apply(群組沒有像素)、不能用
 //!   填色/漸層等其他工具畫在群組遮罩上。群組範圍改變時,遮罩依文件座標對齊重新取樣,新增的範圍是白(可見)。
 //! - 穿透(pass-through,`gimpoperationpassthrough.c`,行為同 REPLACE):群組沒有自己的合成,內部圖層直接與下方圖層混合。
@@ -288,10 +288,10 @@ fn realign_mask(g: &mut Layer, offset: Point, size: Size) {
     g.mask = Some(crate::layermask::from_pixels(&gimp_engine::extension::PixelBuffer { size, format: gimp_engine::PixelFormat::GRAY8, data }, m));
 }
 
-/// 群組只有 8 位元、像素存 sRGB 編碼值的文件才支援(投影的結果要原樣存成圖層)。
+/// 群組只有 8 / 16 位元整數、像素存 sRGB 編碼值的文件才支援(投影的結果要原樣存成圖層;`flatten` 輸出的是編碼值)。
 pub fn check_supported(st: &State) -> Result<()> {
-    if st.format.precision != gimp_engine::Precision::U8 || st.light().raw() {
-        return Err(EngineError::NotAllowed("layer groups only support 8-bit images with non-linear pixel storage".into()));
+    if !matches!(st.format.precision, gimp_engine::Precision::U8 | gimp_engine::Precision::U16) || st.light().raw() {
+        return Err(EngineError::NotAllowed("layer groups only support 8 and 16-bit integer images with non-linear pixel storage".into()));
     }
     Ok(())
 }
