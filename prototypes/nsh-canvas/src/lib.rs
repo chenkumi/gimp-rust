@@ -5860,7 +5860,7 @@ fn open_files() {
         let picked = FileDialog::new()
             .title("Open")
             .button_label("Open")
-            .filter(FileFilter::new("Images", ["xcf", "png", "jpg", "jpeg", "webp", "bmp", "tif", "tiff", "gif", "psd"]))
+            .filter(FileFilter::new("Images", ["xcf", "png", "jpg", "jpeg", "webp", "bmp", "tif", "tiff", "gif", "psd", "psb"]))
             .open_files()
             .await;
         match picked {
@@ -6430,7 +6430,7 @@ fn open_as_layers() {
         let picked = FileDialog::new()
             .title("Open as Layers")
             .button_label("Open")
-            .filter(FileFilter::new("Images", ["xcf", "png", "jpg", "jpeg", "webp", "bmp", "tif", "tiff", "gif", "psd"]))
+            .filter(FileFilter::new("Images", ["xcf", "png", "jpg", "jpeg", "webp", "bmp", "tif", "tiff", "gif", "psd", "psb"]))
             .open_files()
             .await;
         match picked {
@@ -6446,7 +6446,7 @@ fn open_as_link_layer() {
         let picked = FileDialog::new()
             .title("Open as Link Layer")
             .button_label("Open")
-            .filter(FileFilter::new("Images", ["xcf", "png", "jpg", "jpeg", "webp", "bmp", "tif", "tiff", "gif", "psd"]))
+            .filter(FileFilter::new("Images", ["xcf", "png", "jpg", "jpeg", "webp", "bmp", "tif", "tiff", "gif", "psd", "psb"]))
             .open_files()
             .await;
         match picked {

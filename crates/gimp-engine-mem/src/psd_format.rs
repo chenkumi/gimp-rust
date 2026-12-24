@@ -3,10 +3,12 @@
 //!
 //! 行為照 GIMP `plug-ins/file-psd`:`psd-load.c`(圖層、群組、遮罩、合併影像)、`psd-util.c`
 //! (`layer_mode_map`、`convert_psd_mode`、`gimp_to_psd_blend_mode`)、`psd-image-res-load.c`(解析度、ICC)、
-//! `psd-export.c`(匯出用 RLE)。支援灰階、索引色、RGB 的 8 / 16 位元。
+//! `psd-export.c`(匯出用 RLE)。支援灰階、索引色、RGB、CMYK 的 8 / 16 位元,讀取另支援 PSB(版本 2)。
+//! CMYK 開成 sRGB 的 RGB 影像(`psd_convert_cmyk_to_srgb`):有 CMYK 描述檔時用它(相對色度),沒有就用
+//! R = (1-C)(1-K) 的簡式。
 //!
 //! 未對齊:
-//! - 不讀寫 PSB、1 / 32 位元、CMYK、Lab;
+//! - 不寫 PSB 與 CMYK;不讀 1 / 32 位元、Lab;CMYK 轉換後維持原位元深度(GIMP 用浮點);
 //! - 剪裁群組(clipping)的圖層當一般圖層;圖層效果、調整圖層、文字、向量圖層、智慧型物件只取點陣內容;
 //!   填滿不透明度(fill opacity)與色版忽略;
 //! - 16 位元檔的群組攤開(引擎的群組只支援 8 位元),群組的模式與遮罩丟掉;
@@ -14,6 +16,8 @@
 
 use std::io::{Read, Write};
 use std::path::Path;
+
+use lcms2::{ColorSpaceSignature, Intent, Profile, Transform};
 
 use gimp_engine::extension::{Args, LoadedContent, LoadedImage, LoadedLayer, PixelBuffer, SaveInput};
 use gimp_engine::{BlendMode, EngineError, FileFormat, FormatCapabilities, LayerInfo, LayerKind, PixelFormat, Point, Precision, Resolution, Result, Size};
@@ -25,6 +29,14 @@ pub struct PsdFormat;
 /// 單邊上限(PSD 版本 1)與這裡能配置的總像素數。
 const MAX_SIDE: u32 = 30_000;
 const MAX_PIXELS: u64 = 1 << 28;
+
+/// PSB 的單邊上限。
+const MAX_PSB_SIDE: u32 = 300_000;
+
+/// PSB 裡長度是 64 位元的區塊(`psd-layer-res-load.c`)。
+fn wide_key(key: &[u8]) -> bool {
+    matches!(key, b"LMsk" | b"Lr16" | b"Lr32" | b"Layr" | b"Mt16" | b"Mt32" | b"Mtrn" | b"Alph" | b"FMsk" | b"lnk2" | b"FEid" | b"FXid" | b"PxSD" | b"lnkE" | b"pths")
+}
 
 /// 讀檔時取第一個相符的;寫檔時找自己的那一列。
 const MODES: &[(BlendMode, &[u8; 4])] = &[
@@ -103,7 +115,17 @@ impl<'a> Reader<'a> {
 
     /// 前面帶 32 位元長度的區塊。
     fn block(&mut self) -> Result<Reader<'a>> {
-        let n = self.u32()? as usize;
+        self.sized_block(false)
+    }
+
+    /// PSB 的部分長度是 64 位元(`wide`)。
+    fn length(&mut self, wide: bool) -> Result<usize> {
+        let high = if wide { self.u32()? as u64 } else { 0 };
+        usize::try_from((high << 32) | self.u32()? as u64).map_err(|_| bad())
+    }
+
+    fn sized_block(&mut self, wide: bool) -> Result<Reader<'a>> {
+        let n = self.length(wide)?;
         Ok(Reader { data: self.take(n)?, at: 0 })
     }
 
@@ -132,7 +154,8 @@ fn unpackbits(src: &[u8], out: &mut Vec<u8>, len: usize) {
 }
 
 /// 解出 `planes` 個 `w × h` 的色版(大端樣本);`r` 停在壓縮方式之後。
-fn channel_data(r: &mut Reader, compression: u16, w: usize, h: usize, sample: usize, planes: usize) -> Result<Vec<u8>> {
+/// `psb`:RLE 的每列長度是 32 位元。
+fn channel_data(r: &mut Reader, compression: u16, w: usize, h: usize, sample: usize, planes: usize, psb: bool) -> Result<Vec<u8>> {
     let row = w * sample;
     let len = row * h * planes;
     Ok(match compression {
@@ -142,7 +165,7 @@ fn channel_data(r: &mut Reader, compression: u16, w: usize, h: usize, sample: us
             out
         }
         1 => {
-            let counts: Vec<usize> = (0..h * planes).map(|_| r.u16().map(usize::from)).collect::<Result<_>>()?;
+            let counts: Vec<usize> = (0..h * planes).map(|_| if psb { r.length(false) } else { r.u16().map(usize::from) }).collect::<Result<_>>()?;
             let mut out = Vec::with_capacity(len);
             for n in counts {
                 let src = r.take(n.min(r.left()))?;
@@ -179,9 +202,12 @@ struct Header {
     channels: usize,
     size: Size,
     deep: bool,
-    /// 1 灰階、2 索引色、3 RGB、8 雙色調(當灰階)。
+    /// 1 灰階、2 索引色、3 RGB、4 CMYK、8 雙色調(當灰階)。
     mode: u16,
     colormap: Option<Vec<[u8; 3]>>,
+    psb: bool,
+    /// 內嵌的 CMYK 描述檔到 sRGB。
+    cmyk: Option<Transform<[u16; 4], [u16; 3]>>,
 }
 
 impl Header {
@@ -190,7 +216,35 @@ impl Header {
     }
 
     fn colors(&self) -> usize {
-        if self.mode == 3 { 3 } else { 1 }
+        match self.mode {
+            3 => 3,
+            4 => 4,
+            _ => 1,
+        }
+    }
+
+    /// CMYK 色版(檔案裡是反的:全滿 = 沒有墨)轉成三個 RGB 色版,樣本寬度不變。
+    fn cmyk_to_rgb(&self, colors: &[Vec<u8>]) -> Vec<Vec<u8>> {
+        let pixels = colors[0].len() / self.sample();
+        let stored = |k: usize, i: usize| if self.deep { u16::from_be_bytes([colors[k][i * 2], colors[k][i * 2 + 1]]) } else { colors[k][i] as u16 * 257 };
+        let mut rgb = vec![[0u16; 3]; pixels];
+        if let Some(t) = &self.cmyk {
+            let ink: Vec<[u16; 4]> = (0..pixels).map(|i| std::array::from_fn(|k| u16::MAX - stored(k, i))).collect();
+            t.transform_pixels(&ink, &mut rgb);
+        } else {
+            for (i, out) in rgb.iter_mut().enumerate() {
+                *out = std::array::from_fn(|c| ((stored(c, i) as u32 * stored(3, i) as u32 + 32767) / 65535) as u16);
+            }
+        }
+        (0..3)
+            .map(|c| {
+                if self.deep {
+                    rgb.iter().flat_map(|p| p[c].to_be_bytes()).collect()
+                } else {
+                    rgb.iter().map(|p| ((p[c] as u32 + 128) / 257) as u8).collect()
+                }
+            })
+            .collect()
     }
 
     fn sample(&self) -> usize {
@@ -208,6 +262,8 @@ impl Header {
 
     /// 色版組成非預乘 RGBA(16 位元是小端)。
     fn rgba(&self, pixels: usize, colors: &[Vec<u8>], alpha: Option<&[u8]>) -> Vec<u8> {
+        let converted = (self.mode == 4).then(|| self.cmyk_to_rgb(colors));
+        let colors = converted.as_deref().unwrap_or(colors);
         let s = self.sample();
         let mut out = vec![0u8; pixels * 4 * s];
         for i in 0..pixels {
@@ -272,13 +328,13 @@ struct Record {
     section_mode: Option<BlendMode>,
 }
 
-fn record(r: &mut Reader, total: &mut u64) -> Result<Record> {
+fn record(r: &mut Reader, total: &mut u64, psb: bool) -> Result<Record> {
     let rect = area(r, total)?;
     let n = r.u16()?;
     if n > 64 {
         return Err(bad());
     }
-    let channels = (0..n).map(|_| Ok((r.u16()? as i16, r.u32()? as usize))).collect::<Result<Vec<_>>>()?;
+    let channels = (0..n).map(|_| Ok((r.u16()? as i16, r.length(psb)?))).collect::<Result<Vec<_>>>()?;
     if r.take(4)? != b"8BIM" {
         return Err(bad());
     }
@@ -306,7 +362,7 @@ fn record(r: &mut Reader, total: &mut u64) -> Result<Record> {
             break;
         }
         let key = extra.take(4)?;
-        let mut body = extra.block()?;
+        let mut body = extra.sized_block(psb && wide_key(key))?;
         match key {
             b"luni" => {
                 let n = body.u32()? as usize;
@@ -347,7 +403,7 @@ fn layer(header: &Header, r: &mut Reader, rec: &Record) -> Result<LoadedLayer> {
             (-3, _) => continue,
             _ => (w, h),
         };
-        let plane = channel_data(&mut data, compression, cw, ch, s, 1)?;
+        let plane = channel_data(&mut data, compression, cw, ch, s, 1, header.psb)?;
         match id {
             -2 => mask = Some(plane),
             -1 => alpha = Some(plane),
@@ -392,7 +448,7 @@ fn layer_tree(header: &Header, r: &mut Reader, total: &mut u64) -> Result<(Vec<L
     }
     let count = r.u16()? as i16;
     let merged_alpha = count < 0;
-    let records: Vec<Record> = (0..count.unsigned_abs()).map(|_| record(r, total)).collect::<Result<_>>()?;
+    let records: Vec<Record> = (0..count.unsigned_abs()).map(|_| record(r, total, header.psb)).collect::<Result<_>>()?;
     let mut stack: Vec<Vec<LoadedLayer>> = vec![vec![]];
     for rec in &records {
         let mut l = layer(header, r, rec)?;
@@ -441,20 +497,21 @@ fn decode(bytes: &[u8]) -> Result<LoadedImage> {
     if r.take(4)? != b"8BPS" {
         return Err(bad());
     }
-    match r.u16()? {
-        1 => {}
-        2 => return Err(err("PSB files are not supported")),
+    let psb = match r.u16()? {
+        1 => false,
+        2 => true,
         _ => return Err(bad()),
-    }
+    };
     r.take(6)?;
     let channels = r.u16()? as usize;
     let (h, w) = (r.u32()?, r.u32()?);
     let depth = r.u16()?;
     let mode = r.u16()?;
-    if !matches!(mode, 1 | 2 | 3 | 8) || !matches!(depth, 8 | 16) || (mode == 2 && depth != 8) {
+    if !matches!(mode, 1 | 2 | 3 | 4 | 8) || !matches!(depth, 8 | 16) || (mode == 2 && depth != 8) {
         return Err(err("this PSD color mode or bit depth is not supported"));
     }
-    if w == 0 || h == 0 || w > MAX_SIDE || h > MAX_SIDE || w as u64 * h as u64 > MAX_PIXELS || channels == 0 || channels > 56 {
+    let max_side = if psb { MAX_PSB_SIDE } else { MAX_SIDE };
+    if w == 0 || h == 0 || w > max_side || h > max_side || w as u64 * h as u64 > MAX_PIXELS || channels == 0 || channels > 56 {
         return Err(bad());
     }
     let color_data = r.block()?.data;
@@ -462,7 +519,10 @@ fn decode(bytes: &[u8]) -> Result<LoadedImage> {
     if mode == 2 && colormap.is_none() {
         return Err(bad());
     }
-    let mut header = Header { channels, size: Size { w, h }, deep: depth == 16, mode, colormap };
+    let mut header = Header { channels, size: Size { w, h }, deep: depth == 16, mode, colormap, psb, cmyk: None };
+    if mode == 4 && channels < 4 {
+        return Err(bad());
+    }
 
     let (mut resolution, mut icc, mut used_colors) = (None, None, None);
     let mut resources = r.block()?;
@@ -492,11 +552,19 @@ fn decode(bytes: &[u8]) -> Result<LoadedImage> {
         }
     }
 
+    // 轉成 RGB 之後,檔案的 CMYK 描述檔不能留在影像上。
+    if mode == 4 {
+        header.cmyk = icc.take().and_then(|bytes: Vec<u8>| {
+            let profile = Profile::new_icc(&bytes).ok().filter(|p| p.color_space() == ColorSpaceSignature::CmykData)?;
+            Transform::new(&profile, lcms2::PixelFormat::CMYK_16, &Profile::new_srgb(), lcms2::PixelFormat::RGB_16, Intent::RelativeColorimetric).ok()
+        });
+    }
+
     let mut total = w as u64 * h as u64;
-    let mut section = r.block()?;
+    let mut section = r.sized_block(psb)?;
     let (mut layers, mut merged_alpha) = (vec![], false);
     if section.left() >= 4 {
-        let mut info = section.block()?;
+        let mut info = section.sized_block(psb)?;
         (layers, merged_alpha) = layer_tree(&header, &mut info, &mut total)?;
         // 16 位元檔的圖層放在後面的 `Lr16` 區塊。
         if layers.is_empty() && section.left() >= 4 {
@@ -506,7 +574,7 @@ fn decode(bytes: &[u8]) -> Result<LoadedImage> {
                     break;
                 }
                 let key = section.take(4)?;
-                let mut body = section.block()?;
+                let mut body = section.sized_block(psb && wide_key(key))?;
                 if key == b"Lr16" {
                     (layers, merged_alpha) = layer_tree(&header, &mut body, &mut total)?;
                     break;
@@ -522,7 +590,7 @@ fn decode(bytes: &[u8]) -> Result<LoadedImage> {
         let compression = r.u16()?;
         let pixels = w as usize * h as usize;
         let len = pixels * header.sample();
-        let data = channel_data(&mut r, compression, w as usize, h as usize, header.sample(), header.channels)?;
+        let data = channel_data(&mut r, compression, w as usize, h as usize, header.sample(), header.channels, psb)?;
         let n = header.colors();
         if header.channels < n {
             return Err(bad());
@@ -868,5 +936,62 @@ mod tests {
         assert_eq!(mode_from(b"smud"), BlendMode::Exclusion);
         assert_eq!(mode_key(BlendMode::HsvValue), b"lum ");
         assert_eq!(mode_key(BlendMode::GrainMerge), b"norm");
+    }
+
+    /// 沒有圖層的 PSB / PSD 標頭到圖層區段。
+    fn head(version: u16, channels: u16, size: (u32, u32), mode: u16) -> Vec<u8> {
+        let mut f = b"8BPS".to_vec();
+        f.extend(version.to_be_bytes());
+        f.extend([0; 6]);
+        f.extend(channels.to_be_bytes());
+        f.extend(size.1.to_be_bytes());
+        f.extend(size.0.to_be_bytes());
+        f.extend(8u16.to_be_bytes());
+        f.extend(mode.to_be_bytes());
+        f.extend([0; 8]);
+        f
+    }
+
+    #[test]
+    fn a_flat_cmyk_file_opens_as_rgb() {
+        let mut f = head(1, 4, (2, 1), 4);
+        f.extend([0; 4]);
+        f.extend([0, 0]);
+        // 存的是反值:第一個像素全部沒有墨(白),第二個只有滿的青墨。
+        f.extend([255, 0, 255, 255, 255, 255, 255, 255]);
+        let image = decode(&f).unwrap();
+        let LoadedContent::Raster(b) = &image.layers[0].content else { panic!("expected a raster layer") };
+        assert_eq!(b.data, [255, 255, 255, 255, 0, 255, 255, 255]);
+    }
+
+    #[test]
+    fn a_psb_layer_with_wide_lengths_and_rle_is_read() {
+        let mut record = Vec::new();
+        for v in [0u32, 0, 1, 2] {
+            record.extend(v.to_be_bytes());
+        }
+        record.extend(3u16.to_be_bytes());
+        for id in 0..3i16 {
+            record.extend(id.to_be_bytes());
+            record.extend(8u64.to_be_bytes());
+        }
+        record.extend(b"8BIMnorm");
+        record.extend([255, 0, 0, 0]);
+        record.extend(12u32.to_be_bytes());
+        record.extend([0; 8]);
+        record.extend([1, b'a', 0, 0]);
+        let mut info = 1u16.to_be_bytes().to_vec();
+        info.extend(record);
+        for value in [10u8, 20, 30] {
+            // RLE:一列的長度是 32 位元,內容是「重複兩次」。
+            info.extend([0, 1, 0, 0, 0, 2, 0xff, value]);
+        }
+        let mut f = head(2, 3, (2, 1), 3);
+        f.extend((info.len() as u64 + 8).to_be_bytes());
+        f.extend((info.len() as u64).to_be_bytes());
+        f.extend(info);
+        let image = decode(&f).unwrap();
+        let LoadedContent::Raster(b) = &image.layers[0].content else { panic!("expected a raster layer") };
+        assert_eq!((image.layers[0].name.as_str(), &b.data[..]), ("a", &[10, 20, 30, 255, 10, 20, 30, 255][..]));
     }
 }
