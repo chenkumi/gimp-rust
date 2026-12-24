@@ -135,6 +135,16 @@ pub trait Engine: Send + Sync {
 
     /// 登錄一支筆刷(`.gbr` 檔的位元組),之後 `BrushSettings::brush` 可用它的名稱。同名的取代舊的。
     /// 不支援筆刷檔的實作回傳 `UnsupportedFormat`。
+    /// 把筆刷從庫裡拿掉(檔案由呼叫端處理);沒有這支或是內建的回傳 `false`。
+    fn remove_brush(&self, _name: &str) -> bool {
+        false
+    }
+
+    /// 筆刷原生大小的 8 位元遮罩(寬、高、覆蓋率)。
+    fn brush_mask(&self, _name: &str) -> Option<(usize, usize, Vec<u8>)> {
+        None
+    }
+
     fn register_brush(&self, _gbr: &[u8]) -> Result<crate::model::BrushInfo> {
         Err(crate::EngineError::UnsupportedFormat("brush files".into()))
     }

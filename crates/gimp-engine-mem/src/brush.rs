@@ -1293,6 +1293,30 @@ impl Default for BrushLibrary {
 }
 
 impl BrushLibrary {
+    /// 拿掉一支筆刷;預設的 `"round"` 留著。
+    pub fn remove(&self, name: &str) -> bool {
+        let mut all = self.brushes.lock().expect("brush library");
+        let before = all.len();
+        all.retain(|b| b.name() != name || name == "round");
+        all.len() != before
+    }
+
+    /// 原生大小的遮罩(面板的縮圖用);管線取第一支。
+    pub fn mask(&self, name: &str) -> Option<(usize, usize, Vec<u8>)> {
+        let source = self.all().into_iter().find(|b| b.name() == name)?;
+        match source.lead() {
+            BrushSource::Pipe(_) => unreachable!("lead() is never a pipe"),
+            BrushSource::Generated(g) => {
+                let m = generated_mask(g.shape, g.radius, g.spikes, g.hardness, g.aspect_ratio, g.angle, false);
+                Some((m.w, m.h, m.data.iter().map(|v| (v * 255.0 + 0.5) as u8).collect()))
+            }
+            BrushSource::Bitmap(b) => {
+                let m = b.mips.lock().expect("mip cache").get(&(0, 0))?.clone();
+                Some((m.w, m.h, m.data.to_vec()))
+            }
+        }
+    }
+
     /// 登錄一支筆刷;同名的取代舊的。
     pub fn register(&self, brush: LibraryBrush) -> BrushSource {
         let source = brush.source();

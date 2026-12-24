@@ -771,6 +771,7 @@ struct Chrome {
     pointer: bool,
     sample_points: bool,
     selection_editor: bool,
+    brushes: bool,
     gradients: bool,
     palettes: bool,
     patterns: bool,
@@ -782,7 +783,7 @@ struct Chrome {
 
 impl Default for Chrome {
     fn default() -> Self {
-        Self { rulers: true, statusbar: true, toolbox: true, tool_options: true, layers: true, channels: false, paths: false, undo_history: false, histogram: false, navigation: false, pointer: false, sample_points: false, selection_editor: false, gradients: false, palettes: false, patterns: false, fonts: false, images: false, hide_docks: false }
+        Self { rulers: true, statusbar: true, toolbox: true, tool_options: true, layers: true, channels: false, paths: false, undo_history: false, histogram: false, navigation: false, pointer: false, sample_points: false, selection_editor: false, brushes: false, gradients: false, palettes: false, patterns: false, fonts: false, images: false, hide_docks: false }
     }
 }
 
@@ -807,6 +808,7 @@ fn window_entries() -> Vec<Entry> {
         chrome_check("Channels", |c| c.channels, |c| c.channels = !c.channels),
         chrome_check("Paths", |c| c.paths, |c| c.paths = !c.paths),
         chrome_check("Selection Editor", |c| c.selection_editor, |c| c.selection_editor = !c.selection_editor),
+        chrome_check("Brushes", |c| c.brushes, |c| c.brushes = !c.brushes),
         chrome_check("Gradients", |c| c.gradients, |c| c.gradients = !c.gradients),
         chrome_check("Palettes", |c| c.palettes, |c| c.palettes = !c.palettes),
         chrome_check("Patterns", |c| c.patterns, |c| c.patterns = !c.patterns),
@@ -4428,13 +4430,80 @@ fn gradient_row(item: ReadSignal<String>, _index: ReadSignal<usize>) -> impl Int
 }
 
 /// Gradients: the list with a preview in the current colours; the chosen one is what the Gradient tool draws.
+thread_local! {
+    /// Brush thumbnails by name.
+    static BRUSH_TIPS: RefCell<HashMap<String, ImageSrc>> = RefCell::new(HashMap::new());
+}
+
+const BRUSH_TILE: usize = 48;
+
+/// The brush drawn black on white in a `BRUSH_TILE` square, scaled down when larger.
+fn brush_tip(name: &str) -> ImageSrc {
+    let Some((w, h, mask)) = session().brush_mask(name) else { return ImageSrc::rgba(1, 1, vec![0; 4]) };
+    let step = w.max(h).div_ceil(BRUSH_TILE).max(1);
+    let (tw, th) = (w.div_ceil(step), h.div_ceil(step));
+    let mut px = vec![255u8; BRUSH_TILE * BRUSH_TILE * 4];
+    let (ox, oy) = ((BRUSH_TILE - tw) / 2, (BRUSH_TILE - th) / 2);
+    for y in 0..th {
+        for x in 0..tw {
+            let v = 255 - mask[(y * step).min(h - 1) * w + (x * step).min(w - 1)];
+            let at = ((y + oy) * BRUSH_TILE + x + ox) * 4;
+            px[at..at + 3].fill(v);
+        }
+    }
+    ImageSrc::rgba(BRUSH_TILE as u32, BRUSH_TILE as u32, px)
+}
+
+/// Brushes: the library as thumbnails; pressing one picks it for the paint tools.
+fn brushes_section() -> impl IntoElement {
+    let tile = |item: ReadSignal<String>, _index: ReadSignal<usize>| {
+        let picked = item.get_untracked();
+        let shown = picked.clone();
+        let src = move || {
+            // An edited brush keeps its name, so the thumbnail follows the brush settings.
+            let spec = model().brush_specs.iter().find(|s| s.name == shown).map(|s| s.to_vbr()).unwrap_or_default();
+            let key = format!("{shown}\n{spec}");
+            BRUSH_TIPS.with(|c| c.borrow_mut().entry(key).or_insert_with(|| brush_tip(&shown)).clone())
+        };
+        let name = picked.clone();
+        view()
+            .w(px(BRUSH_TILE as f32 + 4.0))
+            .h(px(BRUSH_TILE as f32 + 4.0))
+            .border_2()
+            .border_color(move || rgb(if model().brush_name == item.get() { BTN_ON() } else { BORDER() }))
+            .tooltip(hint(move || name.clone().into()))
+            .on_press(move || dispatch(Intent::PickBrush(picked.clone())))
+            .child(image(src).w_full().h_full())
+    };
+    view().flex_col().child(hairline()).child(section_header("Brushes", 32768)).child(when(
+        || !folded(32768),
+        move || {
+            view()
+                .flex_col()
+                .gap(px(GAP))
+                .p(px(PAD))
+                .child(
+                    view()
+                        .flex_row()
+                        .flex_wrap()
+                        .gap(px(GAP))
+                        .child(chip(|| "New".into(), || false, || session().new_brush()))
+                        .child(chip(|| "Duplicate".into(), || false, || dispatch(Intent::DuplicateBrush)))
+                        .child(chip(|| "Delete".into(), || false, || dispatch(Intent::DeleteBrush)))
+                        .child(chip(|| "Import…".into(), || false, import_resource)),
+                )
+                .child(view().flex_row().flex_wrap().gap(px(GAP)).child(each(|| model().brush_names.clone(), |n: &String| n.clone(), tile)))
+        },
+    ))
+}
+
 /// What the gradient name field holds until Rename is pressed.
 #[derive(Clone, Default, PartialEq)]
 struct GradientName(String);
 
 fn import_resource() {
     spawn_detached(async move {
-        let picked = FileDialog::new().title("Import").button_label("Import").filter(FileFilter::new("Patterns, gradients and palettes", ["pat", "ggr", "gpl"])).open_file().await;
+        let picked = FileDialog::new().title("Import").button_label("Import").filter(FileFilter::new("Brushes, patterns, gradients and palettes", ["gbr", "gpb", "gih", "vbr", "pat", "ggr", "gpl"])).open_file().await;
         match picked {
             Ok(Some(path)) => dispatch(Intent::ImportResource(path)),
             Ok(None) => {}
@@ -8834,6 +8903,7 @@ pub fn App() -> impl IntoElement {
                 .child(channels_section())
                     .child(paths_section())
                     .child(when(|| global::<Chrome>().get().selection_editor, selection_editor_section))
+                    .child(when(|| global::<Chrome>().get().brushes, brushes_section))
                     .child(when(|| global::<Chrome>().get().gradients, gradients_section))
                     .child(when(|| global::<Chrome>().get().palettes, palettes_section))
                     .child(when(|| global::<Chrome>().get().patterns, patterns_section))
@@ -9072,7 +9142,7 @@ pub fn App() -> impl IntoElement {
                                     .child(when(|| !no_document(), move || document.clone())),
                             ))
                             .child(when(
-                                || docks_shown() && { let c = global::<Chrome>().get(); c.tool_options || c.layers || c.histogram || c.undo_history || c.navigation || c.images || c.pointer || c.sample_points || c.selection_editor || c.gradients || c.palettes || c.patterns || c.fonts },
+                                || docks_shown() && { let c = global::<Chrome>().get(); c.tool_options || c.layers || c.histogram || c.undo_history || c.navigation || c.images || c.pointer || c.sample_points || c.selection_editor || c.brushes || c.channels || c.paths || c.gradients || c.palettes || c.patterns || c.fonts },
                                 move || {
                                     nsh_base::resizable_panel()
                                         .size(px(global::<SideWidth>().get_untracked().0))

@@ -1891,6 +1891,14 @@ impl Engine for MemEngine {
         Ok(brush_info(&self.inner.brushes.register(brush)))
     }
 
+    fn remove_brush(&self, name: &str) -> bool {
+        self.inner.brushes.remove(name)
+    }
+
+    fn brush_mask(&self, name: &str) -> Option<(usize, usize, Vec<u8>)> {
+        self.inner.brushes.mask(name)
+    }
+
     fn brushes(&self) -> Vec<gimp_engine::model::BrushInfo> {
         self.inner.brushes.all().iter().map(brush_info).collect()
     }

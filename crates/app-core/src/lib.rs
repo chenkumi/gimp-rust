@@ -452,6 +452,16 @@ fn drop_moves(rows: &[LayerRow], layer: LayerId, target: LayerId, place: DropPla
     dragged.into_iter().map(|id| (id, to)).collect()
 }
 
+/// The file each user brush came from, by brush name (all documents share the brush folder).
+fn brush_files() -> std::sync::MutexGuard<'static, std::collections::HashMap<String, std::path::PathBuf>> {
+    static FILES: std::sync::LazyLock<std::sync::Mutex<std::collections::HashMap<String, std::path::PathBuf>>> = std::sync::LazyLock::new(Default::default);
+    FILES.lock().expect("brush files")
+}
+
+fn is_brush_file(path: &std::path::Path) -> bool {
+    path.extension().is_some_and(|x| ["gbr", "gpb", "gih", "vbr"].iter().any(|e| x.eq_ignore_ascii_case(e)))
+}
+
 /// The four locks of a layer (GIMP's lock button in the layers dock).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum LayerLock {
@@ -710,6 +720,9 @@ pub enum Intent {
     DeleteGradient,
     RenameGradient(String),
     DeletePattern,
+    /// The current brush: copy it (generated brushes only, as in GIMP) or delete it and its file.
+    DuplicateBrush,
+    DeleteBrush,
     /// Append the foreground colour to the selected palette (user palettes only).
     AddForegroundToPalette,
     SelectPattern(String),
@@ -876,6 +889,8 @@ impl Intent {
             Intent::DeleteGradient => "delete-gradient",
             Intent::RenameGradient(_) => "rename-gradient",
             Intent::DeletePattern => "delete-pattern",
+            Intent::DuplicateBrush => "duplicate-brush",
+            Intent::DeleteBrush => "delete-brush",
             Intent::SelectPattern(_) => "select-pattern",
             Intent::SelectFont(_) => "select-font",
             Intent::SetLayerText(_) => "set-layer-text",
@@ -1898,6 +1913,56 @@ impl Session {
         Ok(info.name)
     }
 
+    /// The mask of a brush, for its thumbnail in the Brushes panel.
+    pub fn brush_mask(&self, name: &str) -> Option<(usize, usize, Vec<u8>)> {
+        self.0.engine.brush_mask(name)
+    }
+
+    fn duplicate_brush(&self, name: &str) {
+        let m = self.model();
+        let Some(mut spec) = m.brush_specs.iter().find(|s| s.name == name).cloned() else {
+            return self.fail("Only generated brushes can be duplicated".to_owned());
+        };
+        let base = format!("{name} copy");
+        spec.name = std::iter::once(base.clone()).chain((2..).map(|i| format!("{base} {i}"))).find(|n| !m.brush_names.contains(n)).expect("endless");
+        self.save_brush(spec);
+    }
+
+    fn delete_brush(&self, name: &str) {
+        let file = brush_files().get(name).cloned();
+        let Some(file) = file else {
+            return self.fail("This brush is read-only".to_owned());
+        };
+        if let Err(e) = std::fs::remove_file(&file) {
+            return self.fail(format!("Cannot delete the brush: {e}"));
+        }
+        brush_files().remove(name);
+        self.0.engine.remove_brush(name);
+        let names: Vec<String> = self.0.engine.brushes().into_iter().map(|b| b.name).collect();
+        self.edit_model(|m| {
+            m.brush_names = names;
+            m.brush_specs.retain(|s| s.name != name);
+        });
+        self.dispatch(Intent::PickBrush("round".into()));
+    }
+
+    /// Copies a brush file into the brush folder and picks it.
+    fn import_brush(&self, path: &std::path::Path) {
+        let result = std::fs::read(path).map_err(|e| e.to_string()).and_then(|bytes| {
+            let name = self.register_brush(&bytes)?;
+            if let (Some(dir), Some(file)) = (self.model().brush_dir, path.file_name()) {
+                let target = dir.join(file);
+                std::fs::create_dir_all(&dir).and_then(|_| std::fs::write(&target, &bytes)).map_err(|e| format!("Cannot save the brush: {e}"))?;
+                brush_files().insert(name.clone(), target);
+            }
+            Ok(name)
+        });
+        match result {
+            Ok(name) => self.dispatch(Intent::PickBrush(name)),
+            Err(e) => self.fail(e),
+        }
+    }
+
     /// The brush editor's "new brush": a generated brush under an unused name, saved and picked.
     pub fn new_brush(&self) {
         let taken = self.model().brush_names;
@@ -1911,10 +1976,12 @@ impl Session {
         if let Err(e) = self.register_brush(text.as_bytes()) {
             return self.fail(e);
         }
-        if let Some(dir) = self.model().brush_dir
-            && let Err(e) = std::fs::create_dir_all(&dir).and_then(|_| std::fs::write(dir.join(format!("{}.vbr", spec.name)), text))
-        {
-            self.fail(format!("Cannot save the brush: {e}"));
+        if let Some(dir) = self.model().brush_dir {
+            let file = dir.join(format!("{}.vbr", spec.name));
+            match std::fs::create_dir_all(&dir).and_then(|_| std::fs::write(&file, text)) {
+                Ok(()) => brush_files().insert(spec.name.clone(), file),
+                Err(e) => return self.fail(format!("Cannot save the brush: {e}")),
+            };
         }
         self.dispatch(Intent::PickBrush(spec.name));
     }
@@ -1929,7 +1996,10 @@ impl Session {
         for path in paths {
             let result = std::fs::read(&path).map_err(|e| e.to_string()).and_then(|b| self.register_brush(&b));
             match result {
-                Ok(_) => added += 1,
+                Ok(name) => {
+                    brush_files().insert(name, path);
+                    added += 1;
+                }
                 Err(e) => self.fail(format!("{}: {e}", path.display())),
             }
         }
@@ -3141,6 +3211,9 @@ impl Session {
                     self.edit_model(|m| (m.palette, m.palette_color) = (name, None));
                 }
             }
+            Intent::DuplicateBrush => self.duplicate_brush(&m.brush_name),
+            Intent::DeleteBrush => self.delete_brush(&m.brush_name),
+            Intent::ImportResource(ref path) if is_brush_file(path) => self.import_brush(path),
             Intent::ImportResource(ref path) => match resources::import(path) {
                 Ok(resources::Imported::Pattern(name)) => self.dispatch(Intent::SelectPattern(name)),
                 Ok(resources::Imported::Gradient(name)) => self.dispatch(Intent::SelectGradient(name)),

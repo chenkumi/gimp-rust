@@ -145,3 +145,25 @@ fn the_brush_editor_creates_and_changes_a_generated_brush() {
     assert_eq!(m.brush_names.iter().filter(|n| *n == "Custom brush 1").count(), 1);
     assert_eq!(m.brush_specs.iter().find(|b| b.name == "Custom brush 1").unwrap().radius, 12.0);
 }
+
+#[test]
+fn a_user_brush_can_be_duplicated_and_deleted_with_its_file() {
+    let dir = std::env::temp_dir().join(format!("gimp-rust-brush-files-{}", std::process::id()));
+    std::fs::remove_dir_all(&dir).ok();
+    let s = Session::new(32, 32);
+    s.load_brush_dir(&dir);
+    s.new_brush();
+    let first = s.model().brush_name;
+    let (w, h, mask) = s.brush_mask(&first).unwrap();
+    assert!(mask.len() == w * h && mask.iter().any(|&v| v > 200) && mask[0] == 0);
+    s.dispatch(Intent::DuplicateBrush);
+    assert_eq!(s.model().brush_name, format!("{first} copy"));
+    assert_eq!(std::fs::read_dir(&dir).unwrap().count(), 2);
+    s.dispatch(Intent::DeleteBrush);
+    assert_eq!(std::fs::read_dir(&dir).unwrap().count(), 1);
+    assert!(!s.model().brush_names.contains(&format!("{first} copy")));
+    s.dispatch(Intent::PickBrush("round".into()));
+    s.dispatch(Intent::DeleteBrush);
+    assert!(s.model().brush_names.contains(&"round".to_owned()), "built in");
+    std::fs::remove_dir_all(dir).ok();
+}
