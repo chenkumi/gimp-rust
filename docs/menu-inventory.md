@@ -49,4 +49,4 @@ Display Filters 是 View 下的子選單,一次只能套一個(GIMP 可疊多個
 | Palettes | 匯入、複製、欄數、顏色名稱、排序 | |
 | Undo History | 步驟縮圖 | 清除歷史在 Edit 選單 |
 | Color | RGB / HSV / CMYK 滑桿、顏色歷史 | |
-| 沒有的面板 | Tool Presets、Dynamics 與 MyPaint 筆刷面板、Templates、Buffers、Document History、Error Console、Dashboard、Device Status | 範本在 New Image、具名緩衝區在「Paste Named…」、最近檔案在 Open Recent |
+| 沒有的面板 | Dynamics 與 MyPaint 筆刷面板、Templates、Buffers、Document History、Error Console、Dashboard、Device Status | 範本在 New Image、具名緩衝區在「Paste Named…」、最近檔案在 Open Recent |

@@ -782,6 +782,7 @@ struct Chrome {
     palettes: bool,
     patterns: bool,
     fonts: bool,
+    presets: bool,
     /// Window menu: the Images section (the open documents).
     images: bool,
     hide_docks: bool,
@@ -789,7 +790,7 @@ struct Chrome {
 
 impl Default for Chrome {
     fn default() -> Self {
-        Self { rulers: true, statusbar: true, toolbox: true, tool_options: true, layers: true, channels: false, paths: false, undo_history: false, histogram: false, navigation: false, pointer: false, sample_points: false, selection_editor: false, colormap: false, brushes: false, gradients: false, palettes: false, patterns: false, fonts: false, images: false, hide_docks: false }
+        Self { rulers: true, statusbar: true, toolbox: true, tool_options: true, layers: true, channels: false, paths: false, undo_history: false, histogram: false, navigation: false, pointer: false, sample_points: false, selection_editor: false, colormap: false, brushes: false, gradients: false, palettes: false, patterns: false, fonts: false, presets: false, images: false, hide_docks: false }
     }
 }
 
@@ -820,6 +821,7 @@ fn window_entries() -> Vec<Entry> {
         chrome_check("Palettes", |c| c.palettes, |c| c.palettes = !c.palettes),
         chrome_check("Patterns", |c| c.patterns, |c| c.patterns = !c.patterns),
         chrome_check("Fonts", |c| c.fonts, |c| c.fonts = !c.fonts),
+        chrome_check("Tool Presets", |c| c.presets, |c| c.presets = !c.presets),
         chrome_check("Images", |c| c.images, |c| c.images = !c.images),
         chrome_check("Navigation", |c| c.navigation, |c| c.navigation = !c.navigation),
         chrome_check("Pointer", |c| c.pointer, |c| c.pointer = !c.pointer),
@@ -5245,6 +5247,57 @@ fn patterns_section() -> impl IntoElement {
     ))
 }
 
+/// Counts the preset list's changes, so the panel reads it again.
+#[derive(Clone, Default, PartialEq)]
+struct PresetsSerial(u64);
+
+fn presets_changed() {
+    global::<PresetsSerial>().set(PresetsSerial(global::<PresetsSerial>().get_untracked().0 + 1));
+}
+
+/// Tool Presets: pressing a name sets the tool, its options and its brush, pattern and gradient as they were saved.
+fn presets_section() -> impl IntoElement {
+    let row = |item: ReadSignal<String>, _index: ReadSignal<usize>| {
+        let picked = item.get_untracked();
+        let shown = picked.clone();
+        view()
+            .flex_row()
+            .items_center()
+            .gap(px(GAP))
+            .px(px(PAD))
+            .h(px(48.0))
+            .child(chip(move || shown.clone(), || false, move || session().apply_tool_preset(&picked)))
+            .child(view().flex_1())
+            .child(chip(
+                move || if global::<PendingDelete>().get().0 == format!("preset {}", item.get()) { "Confirm delete".into() } else { "Delete".into() },
+                || false,
+                move || {
+                    let key = format!("preset {}", item.get_untracked());
+                    if global::<PendingDelete>().get().0 == key {
+                        global::<PendingDelete>().set(PendingDelete::default());
+                        app_core::tool_presets::remove(&item.get_untracked());
+                        presets_changed();
+                    } else {
+                        global::<PendingDelete>().set(PendingDelete(key));
+                    }
+                },
+            ))
+    };
+    view().flex_col().child(hairline()).child(section_header("Tool Presets", 131072)).child(when(
+        || !folded(131072),
+        move || {
+            let names = || {
+                let _ = global::<PresetsSerial>().get();
+                app_core::tool_presets::list().into_iter().map(|p| p.name).collect::<Vec<_>>()
+            };
+            view().flex_col().child(each(names, |n: &String| n.clone(), row)).child(view().flex_row().p(px(PAD)).child(chip(|| "New".into(), || false, || {
+                session().save_tool_preset();
+                presets_changed();
+            })))
+        },
+    ))
+}
+
 /// Fonts: the installed font families (read in the background); the chosen one is for the Text tool.
 fn fonts_section() -> impl IntoElement {
     let row = |item: ReadSignal<String>, _index: ReadSignal<usize>| {
@@ -9552,6 +9605,7 @@ pub fn App() -> impl IntoElement {
                     .child(when(|| global::<Chrome>().get().palettes, palettes_section))
                     .child(when(|| global::<Chrome>().get().patterns, patterns_section))
                     .child(when(|| global::<Chrome>().get().fonts, fonts_section))
+                    .child(when(|| global::<Chrome>().get().presets, presets_section))
                     .child(when(|| global::<Chrome>().get().navigation, navigation_section))
                     .child(when(|| global::<Chrome>().get().images, images_section))
                     .child(when(|| global::<Chrome>().get().pointer, pointer_section))
@@ -9786,7 +9840,7 @@ pub fn App() -> impl IntoElement {
                                     .child(when(|| !no_document(), move || document.clone())),
                             ))
                             .child(when(
-                                || docks_shown() && { let c = global::<Chrome>().get(); c.tool_options || c.layers || c.histogram || c.undo_history || c.navigation || c.images || c.pointer || c.sample_points || c.selection_editor || c.colormap || c.brushes || c.channels || c.paths || c.gradients || c.palettes || c.patterns || c.fonts },
+                                || docks_shown() && { let c = global::<Chrome>().get(); c.tool_options || c.layers || c.histogram || c.undo_history || c.navigation || c.images || c.pointer || c.sample_points || c.selection_editor || c.colormap || c.brushes || c.channels || c.paths || c.gradients || c.palettes || c.patterns || c.fonts || c.presets },
                                 move || {
                                     nsh_base::resizable_panel()
                                         .size(px(global::<SideWidth>().get_untracked().0))

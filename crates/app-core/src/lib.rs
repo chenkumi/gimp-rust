@@ -33,6 +33,7 @@ pub mod levels_pick;
 pub mod mypaint_brushes;
 mod builtin_data;
 pub mod templates;
+pub mod tool_presets;
 pub mod prefs;
 pub mod color_history;
 pub mod recent;
@@ -2311,6 +2312,51 @@ impl Session {
         self.0.metrics.lock().unwrap().pending.push(Pending { name, t0, is_async: true, base_rev, committed: None });
         input();
         self.0.metrics.lock().unwrap().ui_blocking_ms.push((name, t0.elapsed().as_secs_f32() * 1000.0));
+    }
+
+    /// Tool Presets > New: the active tool with its options, brush, pattern and gradient, under the tool's id.
+    pub fn save_tool_preset(&self) -> Option<String> {
+        let m = self.model();
+        let tool = m.tool_id.as_ref()?.0.clone();
+        let mut options: Vec<(String, Value)> = Vec::new();
+        if m.has_brush {
+            let fields = [("size", m.brush_size), ("opacity", m.brush_opacity), ("hardness", m.brush_hardness), ("spacing", m.brush_spacing), ("aspect-ratio", m.brush_aspect), ("angle", m.brush_angle)];
+            options.extend(fields.map(|(name, v)| (name.to_owned(), Value::Float(v as f64))));
+        }
+        options.extend(m.tool_options.iter().map(|row| {
+            let value = match &row.value {
+                OptionValue::Choice { current, .. } => Value::String(current.clone()),
+                OptionValue::Bool(v) => Value::Bool(*v),
+                OptionValue::Float { value, .. } => Value::Float(*value),
+                OptionValue::Color(c) => Value::Color(*c),
+                OptionValue::Text(t) => Value::String(t.clone()),
+            };
+            (row.name.clone(), value)
+        }));
+        let label = self.tools().into_iter().find(|t| t.id.0 == tool).map_or_else(|| tool.clone(), |t| t.label);
+        let preset = tool_presets::ToolPreset { name: label, tool, brush: m.brush_name.clone(), pattern: m.pattern.clone(), gradient: m.gradient.clone(), options };
+        drop(m);
+        let name = tool_presets::add(preset);
+        self.notify();
+        Some(name)
+    }
+
+    pub fn apply_tool_preset(&self, name: &str) {
+        let Some(preset) = tool_presets::list().into_iter().find(|p| p.name == name) else { return };
+        self.set_tool(&tool::ToolId::new(&preset.tool));
+        // 筆刷先選:選筆刷會把大小等換成筆刷的原值,之後再套記下的值。
+        self.dispatch(Intent::PickBrush(preset.brush));
+        self.dispatch(Intent::SelectPattern(preset.pattern));
+        self.dispatch(Intent::SelectGradient(preset.gradient));
+        {
+            let mut host = self.host();
+            for (name, value) in preset.options {
+                // 目前工具沒有的選項(例如筆刷欄位)略過。
+                let _ = host.set_option(&name, value);
+            }
+        }
+        self.sync_tool_state();
+        self.notify();
     }
 
     /// Sets an option of the active tool (checkbox / number in the option bar).
