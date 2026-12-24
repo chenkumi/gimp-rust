@@ -152,8 +152,12 @@ fn the_font_list_arrives_in_the_background() {
     assert!(s.model().fonts_serial >= 1);
 }
 
+/// 使用者調色盤的資料夾是整個行程共用的:這兩個測試不能同時跑。
+static PALETTES: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
 #[test]
 fn user_palettes_are_saved_as_gpl_and_built_in_ones_are_read_only() {
+    let _guard = PALETTES.lock().unwrap_or_else(|e| e.into_inner());
     let dir = std::env::temp_dir().join(format!("gimp-rust-palettes-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&dir);
     resources::set_user_palette_dir(dir.clone());
@@ -169,7 +173,9 @@ fn user_palettes_are_saved_as_gpl_and_built_in_ones_are_read_only() {
 
 #[test]
 fn user_palettes_can_be_edited_renamed_and_deleted() {
-    // 使用者調色盤是整個程式共用的,所以只用自己建立的那一個,不換資料夾。
+    // 使用者調色盤是整個程式共用的:用暫存資料夾,不碰使用者自己的。
+    let _guard = PALETTES.lock().unwrap_or_else(|e| e.into_inner());
+    resources::set_user_palette_dir(std::env::temp_dir().join(format!("gimp-rust-palettes-edit-{}", std::process::id())));
     let name = resources::new_palette().unwrap();
     resources::add_palette_color(&name, [1, 2, 3]).unwrap();
     resources::add_palette_color(&name, [4, 5, 6]).unwrap();
