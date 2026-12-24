@@ -34,6 +34,25 @@ fn bad(reason: impl Into<String>) -> EngineError {
     EngineError::InvalidArgument { name: "profile".into(), reason: reason.into() }
 }
 
+/// 讀 CMYK 檔案用(`psd_convert_cmyk_to_srgb`):墨量(0 = 沒有墨)轉 sRGB。內嵌的 CMYK 描述檔能用就用它
+/// (相對色度),否則 R = (1-C)(1-K)。
+pub(crate) fn cmyk_to_srgb(ink: &[[u16; 4]], icc: Option<&[u8]>) -> Vec<[u16; 3]> {
+    let mut rgb = vec![[0u16; 3]; ink.len()];
+    let transform = icc.and_then(|bytes| {
+        let profile = Profile::new_icc(bytes).ok().filter(|p| p.color_space() == ColorSpaceSignature::CmykData)?;
+        Transform::<[u16; 4], [u16; 3]>::new(&profile, PixelFormat::CMYK_16, &Profile::new_srgb(), PixelFormat::RGB_16, Intent::RelativeColorimetric).ok()
+    });
+    match transform {
+        Some(t) => t.transform_pixels(ink, &mut rgb),
+        None => {
+            for (out, p) in rgb.iter_mut().zip(ink) {
+                *out = std::array::from_fn(|c| (((65535 - p[c]) as u32 * (65535 - p[3]) as u32 + 32767) / 65535) as u16);
+            }
+        }
+    }
+    rgb
+}
+
 /// 只檢查描述檔位元組能開啟(軟校樣的模擬描述檔:RGB、CMYK、灰階都可以)。
 pub(crate) fn validate_any(bytes: &[u8]) -> Result<()> {
     Profile::new_icc(bytes).map(|_| ()).map_err(|_| bad("the data is not a valid ICC profile"))

@@ -6,7 +6,7 @@
 //! 沒標明類型的 alpha 當作非預乘;匯出不壓縮,每個頂層圖層一頁並套用圖層遮罩。
 //!
 //! 未對齊:
-//! - 不讀 BigTIFF、浮點與 32 位元、CMYK / Lab / YCbCr、JPEG 與傳真壓縮;
+//! - 不讀浮點與 32 位元、Lab / YCbCr、JPEG 與傳真壓縮;CMYK 開成 sRGB(見 `colormgmt::cmyk_to_srgb`),不寫 CMYK 與 BigTIFF;
 //! - alpha 以外的額外通道丟棄;縮圖頁(reduced image)略過;不讀 Photoshop 的圖層資料;
 //! - 匯出選項只有 `compression`(`none` / `lzw` / `packbits` / `adobe_deflate`,預設不壓縮;RGB 與灰階的 LZW、
 //!   Deflate 加水平預測子 2,同 `file-tiff-export.c`),沒有 JPEG、傳真壓縮、BigTIFF、CMYK;整頁是一條 strip
@@ -19,6 +19,7 @@ use gimp_engine::command::Value;
 use gimp_engine::extension::{Args, LoadedContent, LoadedImage, PixelBuffer, SaveInput};
 use gimp_engine::{EngineError, FileFormat, FormatCapabilities, PixelFormat, Point, Precision, Resolution, Result, Size};
 
+use crate::colormgmt::cmyk_to_srgb;
 use crate::raster_formats::{err, orient, read_all, single_layer};
 
 pub struct TiffFormat;
@@ -113,7 +114,7 @@ fn type_size(kind: u16) -> usize {
         1 | 2 | 6 | 7 => 1,
         3 | 8 => 2,
         4 | 9 | 11 => 4,
-        5 | 10 | 12 => 8,
+        5 | 10 | 12 | 16..=18 => 8,
         _ => 0,
     }
 }
@@ -126,27 +127,33 @@ fn directories(bytes: &[u8]) -> Result<Vec<Ifd<'_>>> {
     };
     let probe = Ifd { big_endian, fields: Default::default() };
     let at = |i: usize, n: usize| bytes.get(i..i.saturating_add(n)).map(|b| probe.number(b));
-    match at(2, 2) {
-        Some(42) => {}
-        Some(43) => return Err(err("BigTIFF files are not supported")),
+    // BigTIFF(43)的位置與個數是 8 位元組。
+    let big = match at(2, 2) {
+        Some(42) => false,
+        Some(43) if at(4, 2) == Some(8) => true,
         _ => return Err(bad()),
-    }
-    let mut next = at(4, 4).ok_or_else(bad)? as usize;
+    };
+    // (IFD 個數欄寬, 欄位大小, 位置欄寬)
+    let (head, entry, word) = if big { (8, 20, 8) } else { (2, 12, 4) };
+    let mut next = at(if big { 8 } else { 4 }, word).ok_or_else(bad)? as usize;
     let mut seen = std::collections::HashSet::new();
     let mut out = Vec::new();
     while next != 0 && out.len() < MAX_PAGES && seen.insert(next) {
-        let Some(count) = at(next, 2) else { break };
+        let Some(count) = at(next, head) else { break };
+        // 個數不可能比檔案放得下的多。
+        let count = count.min((bytes.len() / entry) as u64) as usize;
         let mut ifd = Ifd { big_endian, fields: Default::default() };
-        for i in 0..count as usize {
-            let e = next + 2 + i * 12;
-            let (Some(t), Some(kind), Some(n)) = (at(e, 2), at(e + 2, 2), at(e + 4, 4)) else { break };
+        for i in 0..count {
+            let e = next.saturating_add(head + i * entry);
+            let (Some(t), Some(kind), Some(n)) = (at(e, 2), at(e.saturating_add(2), 2), at(e.saturating_add(4), word)) else { break };
             let len = type_size(kind as u16).saturating_mul(n as usize);
-            let from = if len <= 4 { Some(e + 8) } else { at(e + 8, 4).map(|v| v as usize) };
+            let value = e.saturating_add(4 + word);
+            let from = if len <= word { Some(value) } else { at(value, word).map(|v| v as usize) };
             if let Some(data) = from.and_then(|f| bytes.get(f..f.saturating_add(len))) {
                 ifd.fields.insert(t as u16, Field { kind: kind as u16, data });
             }
         }
-        next = at(next + 2 + count as usize * 12, 4).unwrap_or(0) as usize;
+        next = at(next.saturating_add(head + count * entry), word).unwrap_or(0) as usize;
         out.push(ifd);
     }
     if out.is_empty() {
@@ -231,6 +238,7 @@ fn page(bytes: &[u8], ifd: &Ifd<'_>) -> Result<Page> {
     let colors = match photometric {
         0 | 1 | 3 => 1,
         2 => 3,
+        5 if matches!(bps, 8 | 16) => 4,
         _ => return Err(err("this TIFF color model is not supported")),
     };
     if !matches!(bps, 1 | 2 | 4 | 8 | 16) || ifd.get(tag::SAMPLE_FORMAT, 1) != 1 || spp < colors || spp > 64 {
@@ -314,14 +322,21 @@ fn page(bytes: &[u8], ifd: &Ifd<'_>) -> Result<Page> {
         None
     };
     let gray = colors == 1 && colormap.is_none();
+    // CMYK:0 = 沒有墨,先整頁轉成 sRGB(16 位元),下面當 RGB 用。
+    let cmyk = (photometric == 5).then(|| {
+        let full = |v: u16| if bps == 16 { v } else { v * 257 };
+        let ink: Vec<[u16; 4]> = samples.chunks_exact(spp).map(|p| std::array::from_fn(|k| full(p[k]))).collect();
+        cmyk_to_srgb(&ink, ifd.fields.get(&tag::ICC).map(|f| f.data))
+    });
     let unit = if deep { 8 } else { 4 };
     let mut rgba = vec![0u8; w * h * unit];
-    for (p, out) in samples.chunks_exact(spp).zip(rgba.chunks_exact_mut(unit)) {
+    for (i, (p, out)) in samples.chunks_exact(spp).zip(rgba.chunks_exact_mut(unit)).enumerate() {
         let a = if alpha { scale(p[colors]) } else { top };
         let c = match photometric {
             3 => colormap.as_ref().map_or([0; 3], |m| m[p[0] as usize].map(u32::from)),
             2 => [scale(p[0]), scale(p[1]), scale(p[2])],
             0 => [top - scale(p[0]); 3],
+            5 => cmyk.as_ref().map_or([0; 3], |c| c[i].map(|v| (v as u32 * top + 32767) / 65535)),
             _ => [scale(p[0]); 3],
         };
         let c = if premultiplied { c.map(|v| if a == 0 { 0 } else { ((v * top + a / 2) / a).min(top) }) } else { c };
@@ -376,7 +391,8 @@ fn decode(bytes: &[u8]) -> Result<LoadedImage> {
         .then(|| Some(Resolution { x: first.rational(tag::X_RESOLUTION)? * per_inch, y: first.rational(tag::Y_RESOLUTION)? * per_inch }))
         .flatten()
         .filter(|r| r.x > 0.0 && r.y > 0.0);
-    let icc = first.fields.get(&tag::ICC).map(|f| f.data.to_vec());
+    // CMYK 描述檔不能留在轉成 RGB 的影像上。
+    let icc = first.fields.get(&tag::ICC).filter(|_| first.get(tag::PHOTOMETRIC, 0) != 5).map(|f| f.data.to_vec());
 
     // 畫布包住所有頁面;負的位置整體平移回來。
     let left = pages.iter().map(|p| p.position.0).min().unwrap_or(0).min(0);
@@ -738,5 +754,23 @@ mod tests {
             let c = Common { deep, gray: false, colormap: None, resolution: Resolution { x: 72.0, y: 72.0 }, icc: None, compression };
             assert_eq!(raster(&decode(&encode(&[page], &c)).unwrap(), 0), &data[..], "compression {compression}");
         }
+    }
+
+    #[test]
+    fn a_bigtiff_cmyk_page_opens_as_rgb() {
+        let mut f = b"II\x2b\0\x08\0\0\0".to_vec();
+        f.extend(24u64.to_le_bytes());
+        // 兩個像素:沒有墨、滿的青墨。
+        f.extend([0, 0, 0, 0, 255, 0, 0, 0]);
+        let fields: [(u16, u64); 6] = [(tag::WIDTH, 2), (tag::HEIGHT, 1), (tag::BITS, 8), (tag::PHOTOMETRIC, 5), (tag::STRIP_OFFSETS, 16), (tag::SAMPLES, 4)];
+        f.extend((fields.len() as u64 + 1).to_le_bytes());
+        for (t, v) in fields.into_iter().chain([(tag::STRIP_COUNTS, 8)]) {
+            f.extend(t.to_le_bytes());
+            f.extend(3u16.to_le_bytes());
+            f.extend(1u64.to_le_bytes());
+            f.extend(v.to_le_bytes());
+        }
+        f.extend(0u64.to_le_bytes());
+        assert_eq!(raster(&decode(&f).unwrap(), 0), &[255, 255, 255, 255, 0, 255, 255, 255]);
     }
 }

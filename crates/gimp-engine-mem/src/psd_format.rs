@@ -17,11 +17,10 @@
 use std::io::{Read, Write};
 use std::path::Path;
 
-use lcms2::{ColorSpaceSignature, Intent, Profile, Transform};
-
 use gimp_engine::extension::{Args, LoadedContent, LoadedImage, LoadedLayer, PixelBuffer, SaveInput};
 use gimp_engine::{BlendMode, EngineError, FileFormat, FormatCapabilities, LayerInfo, LayerKind, PixelFormat, Point, Precision, Resolution, Result, Size};
 
+use crate::colormgmt::cmyk_to_srgb;
 use crate::raster_formats::{err, read_all, single_layer};
 
 pub struct PsdFormat;
@@ -206,8 +205,8 @@ struct Header {
     mode: u16,
     colormap: Option<Vec<[u8; 3]>>,
     psb: bool,
-    /// 內嵌的 CMYK 描述檔到 sRGB。
-    cmyk: Option<Transform<[u16; 4], [u16; 3]>>,
+    /// 內嵌的 CMYK 描述檔。
+    cmyk: Option<Vec<u8>>,
 }
 
 impl Header {
@@ -227,15 +226,9 @@ impl Header {
     fn cmyk_to_rgb(&self, colors: &[Vec<u8>]) -> Vec<Vec<u8>> {
         let pixels = colors[0].len() / self.sample();
         let stored = |k: usize, i: usize| if self.deep { u16::from_be_bytes([colors[k][i * 2], colors[k][i * 2 + 1]]) } else { colors[k][i] as u16 * 257 };
-        let mut rgb = vec![[0u16; 3]; pixels];
-        if let Some(t) = &self.cmyk {
-            let ink: Vec<[u16; 4]> = (0..pixels).map(|i| std::array::from_fn(|k| u16::MAX - stored(k, i))).collect();
-            t.transform_pixels(&ink, &mut rgb);
-        } else {
-            for (i, out) in rgb.iter_mut().enumerate() {
-                *out = std::array::from_fn(|c| ((stored(c, i) as u32 * stored(3, i) as u32 + 32767) / 65535) as u16);
-            }
-        }
+        // 檔案存的是反值,轉回墨量。
+        let ink: Vec<[u16; 4]> = (0..pixels).map(|i| std::array::from_fn(|k| u16::MAX - stored(k, i))).collect();
+        let rgb = cmyk_to_srgb(&ink, self.cmyk.as_deref());
         (0..3)
             .map(|c| {
                 if self.deep {
@@ -554,10 +547,7 @@ fn decode(bytes: &[u8]) -> Result<LoadedImage> {
 
     // 轉成 RGB 之後,檔案的 CMYK 描述檔不能留在影像上。
     if mode == 4 {
-        header.cmyk = icc.take().and_then(|bytes: Vec<u8>| {
-            let profile = Profile::new_icc(&bytes).ok().filter(|p| p.color_space() == ColorSpaceSignature::CmykData)?;
-            Transform::new(&profile, lcms2::PixelFormat::CMYK_16, &Profile::new_srgb(), lcms2::PixelFormat::RGB_16, Intent::RelativeColorimetric).ok()
-        });
+        header.cmyk = icc.take();
     }
 
     let mut total = w as u64 * h as u64;
