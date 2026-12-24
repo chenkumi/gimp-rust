@@ -43,6 +43,56 @@ fn vs(@builtin(vertex_index) i: u32) -> VOut {
     return o;
 }
 
+// View > Display Filters, ported from GIMP (GPL-3.0-or-later) `modules/display-filter-color-blind.c`
+// (`cdisplay_colorblind_convert_buffer` / `_changed`, Brettel-Vienot-Mollon), `-gamma.c` and `-high-contrast.c`.
+// `u.pad.y`: 0 none, 1 protanopia, 2 deuteranopia, 3 tritanopia, 4 gamma, 5 contrast; `u.cb.w`: gamma or cycles.
+fn to_linear(v: vec3<f32>) -> vec3<f32> {
+    return select(pow((v + 0.055) / 1.055, vec3<f32>(2.4)), v / 12.92, v <= vec3<f32>(0.04045));
+}
+fn to_gamma(v: vec3<f32>) -> vec3<f32> {
+    let c = max(v, vec3<f32>(0.0));
+    return select(1.055 * pow(c, vec3<f32>(1.0 / 2.4)) - 0.055, c * 12.92, c <= vec3<f32>(0.0031308));
+}
+fn colorblind(rgb: vec3<f32>, kind: i32) -> vec3<f32> {
+    let r0 = vec3<f32>(0.05059983, 0.08585369, 0.00952420);
+    let r1 = vec3<f32>(0.01893033, 0.08925308, 0.01370054);
+    let r2 = vec3<f32>(0.00292202, 0.00975732, 0.07145979);
+    let e = vec3<f32>(r0.x + r0.y + r0.z, r1.x + r1.y + r1.z, r2.x + r2.y + r2.z);
+    let lin = to_linear(rgb);
+    var l = dot(lin, r0);
+    var m = dot(lin, r1);
+    var s = dot(lin, r2);
+    if (kind == 3) {
+        // Anchors 575 nm and 475 nm replaced by 660 nm / 485 nm for tritans.
+        let p = vec3<f32>(0.0914, 0.007009, 0.0);
+        let q = vec3<f32>(0.1284, 0.2237, 0.3636);
+        let n = select(cross(e, q), cross(e, p), m / max(l, 1e-6) < e.y / e.x);
+        s = -(n.x * l + n.y * m) / n.z;
+    } else {
+        let p = vec3<f32>(0.9856, 0.7325, 0.001079);
+        let q = vec3<f32>(0.08008, 0.1579, 0.5897);
+        if (kind == 2) {
+            let n = select(cross(e, q), cross(e, p), s / max(l, 1e-6) < e.z / e.x);
+            m = -(n.x * l + n.z * s) / n.y;
+        } else {
+            let n = select(cross(e, q), cross(e, p), s / max(m, 1e-6) < e.z / e.y);
+            l = -(n.y * m + n.z * s) / n.x;
+        }
+    }
+    let lms = vec3<f32>(l, m, s);
+    return to_gamma(vec3<f32>(
+        dot(lms, vec3<f32>(30.830854, -29.832659, 1.610474)),
+        dot(lms, vec3<f32>(-6.481468, 17.715578, -2.532642)),
+        dot(lms, vec3<f32>(-0.375690, -1.199062, 14.273846))));
+}
+fn display_filter(rgb: vec3<f32>) -> vec3<f32> {
+    let kind = i32(u.pad.y);
+    if (kind >= 1 && kind <= 3) { return colorblind(rgb, kind); }
+    if (kind == 4) { return pow(rgb, vec3<f32>(1.0 / u.cb.w)); }
+    if (kind == 5) { return 0.5 * (1.0 + sin(u.cb.w * 6.2831853 * rgb)); }
+    return rgb;
+}
+
 @fragment
 fn fs(i: VOut) -> @location(0) vec4<f32> {
     // Tiles are premultiplied; what is transparent shows the checkerboard (`u.ca` / `u.cb`: the two colours, the size in
@@ -51,7 +101,7 @@ fn fs(i: VOut) -> @location(0) vec4<f32> {
     let cell = floor(i.pos.xy / (u.ca.w * u.pad.x));
     let dark = (i32(cell.x) + i32(cell.y)) & 1;
     let g = select(u.ca.rgb, u.cb.rgb, dark == 1);
-    return vec4<f32>(c.rgb + (1.0 - c.a) * g, 1.0);
+    return vec4<f32>(display_filter(c.rgb + (1.0 - c.a) * g), 1.0);
 }
 "#;
 
@@ -139,6 +189,8 @@ pub struct CanvasRenderer {
     grid_color: u32,
     /// The transparency checkerboard: the two greys and the size in screen pixels (GIMP's default: mid-tone, medium).
     checks: Option<[f32; 7]>,
+    /// View > Display Filters: kind and its parameter (see `display_filter` in the tile shader).
+    filter: [f32; 2],
     /// The part of the image the crop frame keeps; the rest is darkened.
     shade: Option<[f32; 5]>,
     /// Translucent filled rectangles in image coordinates (selected text).
@@ -346,6 +398,11 @@ impl GpuRenderer for CanvasRenderer {
             }
             // Any model change (layer toggled, task progress, ...) must produce a frame.
             "serial" | "redraw" => self.touch(),
+            "filter" => {
+                let at = |i| value.and_then(|v| v.get(i)).and_then(JsonValue::as_f64).unwrap_or(0.0) as f32;
+                self.filter = [at(0), at(1)];
+                self.touch();
+            }
             "brush_cursor" => {
                 self.brush_cursor = value.and_then(|v| serde_json::from_value(v.clone()).ok());
             }
@@ -515,7 +572,7 @@ impl GpuRenderer for CanvasRenderer {
             let (ex, ey) = to_screen(ox + tile.w as f32, oy + tile.h as f32);
             let checks = self.checks.unwrap_or_else(|| checks_of(1, 1, [[0.6; 3], [0.4; 3]]));
             let m = turn.matrix();
-            let data: [f32; 24] = [sx, sy, ex - sx, ey - sy, screen.0, screen.1, scale, 0.0, checks[0], checks[1], checks[2], checks[6], checks[3], checks[4], checks[5], 0.0, m[0], m[1], m[2], m[3], vw / 2.0, vh / 2.0, screen.0 / 2.0, screen.1 / 2.0];
+            let data: [f32; 24] = [sx, sy, ex - sx, ey - sy, screen.0, screen.1, scale, self.filter[0], checks[0], checks[1], checks[2], checks[6], checks[3], checks[4], checks[5], self.filter[1], m[0], m[1], m[2], m[3], vw / 2.0, vh / 2.0, screen.0 / 2.0, screen.1 / 2.0];
             queue.write_buffer(&tile.uniform, 0, f32s_as_bytes(&data));
             drawn.push(*key);
         }

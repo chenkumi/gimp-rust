@@ -1204,11 +1204,15 @@ struct ViewShow {
     sample_points: bool,
     /// View > Dot for Dot is off: "100%" shows the image at its physical size (by its resolution).
     physical_size: bool,
+    /// View > Display Filters: 0 none, 1..3 colour deficiency (protan, deutan, tritan), 4 gamma, 5 contrast.
+    filter: u8,
+    gamma: f32,
+    contrast: f32,
 }
 
 impl Default for ViewShow {
     fn default() -> Self {
-        Self { layer_boundary: true, canvas_boundary: true, padding: None, padding_mode: 0, fullscreen: false, sample_points: true, physical_size: false }
+        Self { layer_boundary: true, canvas_boundary: true, padding: None, padding_mode: 0, fullscreen: false, sample_points: true, physical_size: false, filter: 0, gamma: 1.0, contrast: 1.0 }
     }
 }
 
@@ -1269,9 +1273,27 @@ fn view_menu_entries() -> Vec<Entry> {
         check_entry("Show sample points", || global::<ViewShow>().get().sample_points, || global::<ViewShow>().update(|v| v.sample_points = !v.sample_points)),
         Entry::Sub("Padding Color".into(), vec![padding("From theme", 0), padding("Light check color", 1), padding("Dark check color", 2), padding("Foreground color", 3)]),
         check_entry("Fullscreen", || global::<ViewShow>().get().fullscreen, toggle_fullscreen),
+        Entry::Sub("Display Filters".into(), display_filter_entries()),
         check_entry("Dot for dot", || !global::<ViewShow>().get().physical_size, toggle_dot_for_dot),
         Entry::Sep,
     ])
+}
+
+/// GIMP's Display Filters dialog stacks any number of filters; here one at a time, without the ACES tone curve and
+/// Clip Warning (8-bit display values never clip).
+fn display_filter_entries() -> Vec<Entry> {
+    let kind = |label: &str, k: u8| check_entry(label, move || global::<ViewShow>().get().filter == k, move || global::<ViewShow>().update(|v| v.filter = k));
+    vec![
+        kind("No filter", 0),
+        kind("Protanopia", 1),
+        kind("Deuteranopia", 2),
+        kind("Tritanopia", 3),
+        kind("Gamma", 4),
+        kind("High contrast", 5),
+        Entry::Sep,
+        Entry::Field("Gamma value", Rc::new(|| global::<ViewShow>().get().gamma as f64), Rc::new(|x| global::<ViewShow>().update(|v| v.gamma = x as f32)), (0.01, 10.0)),
+        Entry::Field("Contrast cycles", Rc::new(|| global::<ViewShow>().get().contrast as f64), Rc::new(|x| global::<ViewShow>().update(|v| v.contrast = x as f32)), (0.01, 10.0)),
+    ]
 }
 
 /// The zoom that counts as 100%. With Dot for Dot off (`gimp_display_shell_scale_set_dot_for_dot`) an image inch covers
@@ -8285,6 +8307,10 @@ pub fn App() -> impl IntoElement {
                         });
                         v.extend(show.padding.map_or([None; 3], |c| c.map(Some)));
                         serde_json::json!(v)
+                    })
+                    .prop("filter", || {
+                        let v = global::<ViewShow>().get();
+                        serde_json::json!([v.filter, if v.filter == 4 { v.gamma } else { v.contrast }])
                     })
                     .prop("checks", || {
                         let (c, k) = (global::<Checks>().get(), check_rgb(global::<CheckColors>().get().0));
