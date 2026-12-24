@@ -8,7 +8,7 @@
 //! GEGL 讀成 `Y'A`,未知因此是 0.7366 而不是 0.502。輸出的 `Y'` 寫進選取遮罩時 GIMP 不做轉換
 //! (`gimp_gegl_mask_combine_buffer`),這裡也直接用。
 //! 照原樣保留:`matting_convolve5` 寫回時整體往上偏兩列。
-//! 未對齊:GEGL 用 UMFPACK 直接解,這裡用 Jacobi 預條件的共軛梯度(殘差 1e-6 或 `CG_LIMIT` 次);
+//! 未對齊:GEGL 用 UMFPACK 直接解,這裡用 Jacobi 預條件的共軛梯度(殘差 1e-6 或 `CG_LIMIT` 次,起點由較小的影像解出,見 `initial_guess`);
 //! 只解未知區外框(加邊界)內的像素,框外全是已知像素。
 
 use gimp_engine::{EngineError, Result};
@@ -69,27 +69,31 @@ impl Plane {
     /// `matting_convolve5`(可分離的 5 點核)。
     fn convolve5(&mut self, kernel: [f64; 5]) {
         let (w, h, n) = (self.w, self.h, self.n);
+        if w == 0 || h == 0 {
+            return;
+        }
+        // 兩趟都依列平行;每個像素的加法順序固定,結果與執行緒數無關。
         let mut temp = vec![0.0; w * h * n];
-        for y in 0..h {
+        temp.par_chunks_mut(w * n).zip(self.data.par_chunks(w * n)).for_each(|(out, row)| {
             for x in 2..w.saturating_sub(2) {
                 for (i, k) in kernel.iter().enumerate() {
                     for c in 0..n {
-                        temp[self.at(x, y) + c] += self.data[self.at(x + i - 2, y) + c] * k;
+                        out[x * n + c] += row[(x + i - 2) * n + c] * k;
                     }
                 }
             }
-        }
+        });
+        // 寫回時整體往上偏兩列:第 r 列取自 temp 的第 r … r+4 列。
         self.data.fill(0.0);
-        for y in 2..h.saturating_sub(2) {
+        self.data.par_chunks_mut(w * n).take(h.saturating_sub(4)).enumerate().for_each(|(r, out)| {
             for x in 0..w {
                 for (i, k) in kernel.iter().enumerate() {
                     for c in 0..n {
-                        let to = self.at(x, y - 2) + c;
-                        self.data[to] += temp[self.at(x, y + i - 2) + c] * k;
+                        out[x * n + c] += temp[((r + i) * w + x) * n + c] * k;
                     }
                 }
             }
-        }
+        });
         self.fill_borders(3);
     }
 
@@ -148,7 +152,7 @@ fn solve<const N: usize>(mut m: [[f64; N]; N], mut v: [f64; N]) -> [f64; N] {
 fn linear_coefficients(image: &Plane, alpha: &[f64]) -> Plane {
     let (w, h) = (image.w, image.h);
     let mut out = Plane::new(w, h, 4);
-    for y in RADIUS..h - RADIUS {
+    out.data.par_chunks_mut(w * 4).enumerate().take(h - RADIUS).skip(RADIUS).for_each(|(y, out)| {
         for x in RADIUS..w - RADIUS {
             let mut m = [[0.0; 4]; 4];
             let mut v = [0.0; 4];
@@ -167,10 +171,9 @@ fn linear_coefficients(image: &Plane, alpha: &[f64]) -> Plane {
             for (a, row) in m.iter_mut().enumerate().take(3) {
                 row[a] += EPSILON;
             }
-            let to = out.at(x, y);
-            out.data[to..to + 4].copy_from_slice(&solve(m, v));
+            out[x * 4..x * 4 + 4].copy_from_slice(&solve(m, v));
         }
-    }
+    });
     out.fill_borders(RADIUS);
     out
 }
@@ -188,7 +191,12 @@ impl Banded {
         let (w, h) = (image.w, image.h);
         let mut rows = vec![[0.0; 25]; w * h];
         const N: usize = 9;
-        for y in RADIUS..h - RADIUS {
+        // 每塊只寫自己的列,但要走訪會寫到這些列的視窗中心(上下各多一列);累加順序與逐列走訪相同。
+        const BLOCK: usize = 32;
+        rows.par_chunks_mut(w * BLOCK).enumerate().for_each(|(block, rows)| {
+        let first = block * BLOCK;
+        let end = first + rows.len() / w;
+        for y in first.saturating_sub(1).max(RADIUS)..(end + 1).min(h - RADIUS) {
             for x in RADIUS..w - RADIUS {
                 if known[y * w + x] {
                     continue;
@@ -218,7 +226,11 @@ impl Banded {
                 }
                 let inverse_times: [[f64; 3]; N] = colors.map(|c| solve(cov, c));
                 for a in 0..N {
-                    let row = (y + a / 3 - 1) * w + (x + a % 3 - 1);
+                    let line = y + a / 3 - 1;
+                    if line < first || line >= end {
+                        continue;
+                    }
+                    let row = (line - first) * w + (x + a % 3 - 1);
                     for b in 0..N {
                         let value = (1.0 + (0..3).map(|i| colors[a][i] * inverse_times[b][i]).sum::<f64>()) / N as f64;
                         let (dx, dy) = ((b % 3) + 2 - (a % 3), (b / 3) + 2 - (a / 3));
@@ -229,6 +241,7 @@ impl Banded {
                 }
             }
         }
+        });
         for (row, &k) in rows.iter_mut().zip(known) {
             if k {
                 row[12] += LAMBDA;
@@ -297,6 +310,53 @@ impl Banded {
     }
 }
 
+/// 沒有上一層結果時的起點:縮小一半先解一次(遞迴到太小為止,那時未知像素從 0.5 開始)再放大。
+/// 只影響共軛梯度從哪裡出發,不改方程式;GEGL 是直接解,沒有對應的步驟。
+fn initial_guess(image: &Plane, trimap: &Plane, is_cancelled: &dyn Fn() -> bool) -> Result<Vec<f64>> {
+    let (w, h) = (image.w, image.h);
+    if w < 2 * MIN_LEVEL_DIAMETER || h < 2 * MIN_LEVEL_DIAMETER {
+        return Ok(trimap.data.chunks_exact(2).map(|t| if t[0] > 0.1 && t[0] < 0.9 { 0.5 } else { t[0] }).collect());
+    }
+    let small = image.downsample();
+    let mut small_trimap = trimap.downsample();
+    for v in &mut small_trimap.data {
+        *v = v.round();
+    }
+    let guess = initial_guess(&small, &small_trimap, is_cancelled)?;
+    let guess = solve_alpha(&small, &small_trimap, guess, is_cancelled)?;
+    let coefficients = linear_coefficients(&small, &guess).upsample(w, h);
+    // 放大後邊界一圈沒有值(`upsample` 只填奇數座標再卷積),已知像素直接用三分圖。
+    Ok(trimap
+        .data
+        .chunks_exact(2)
+        .enumerate()
+        .map(|(i, t)| {
+            if t[1] >= TRIMAP_ALPHA_THRESHOLD && !(t[0] > 0.1 && t[0] < 0.9) {
+                t[0]
+            } else {
+                coefficients.data[i * 4 + 3] + (0..3).map(|c| coefficients.data[i * 4 + c] * image.data[i * 3 + c]).sum::<f64>()
+            }
+        })
+        .collect())
+}
+
+/// 依三分圖建立拉普拉斯系統,從 `x` 開始解;輸入與輸出都夾到 0..1。
+fn solve_alpha(image: &Plane, trimap: &Plane, mut x: Vec<f64>, is_cancelled: &dyn Fn() -> bool) -> Result<Vec<f64>> {
+    let known: Vec<bool> = trimap.data.chunks_exact(2).map(|t| t[1] >= TRIMAP_ALPHA_THRESHOLD).collect();
+    let b: Vec<f64> = trimap.data.chunks_exact(2).zip(&known).map(|(t, &k)| if k { LAMBDA * t[0] } else { 0.0 }).collect();
+    for v in &mut x {
+        *v = v.clamp(0.0, 1.0);
+    }
+    if is_cancelled() {
+        return Err(EngineError::Cancelled);
+    }
+    Banded::laplacian(image, &known).solve(&b, &mut x, is_cancelled)?;
+    for v in &mut x {
+        *v = v.clamp(0.0, 1.0);
+    }
+    Ok(x)
+}
+
 /// `matting_solve_level`。`trimap` 每像素兩個分量:值與「已知」(alpha)。
 fn solve_level(image: &Plane, trimap: &mut Plane, active: u32, mut levels: u32, is_cancelled: &dyn Fn() -> bool) -> Result<Vec<f64>> {
     let (w, h) = (image.w, image.h);
@@ -349,25 +409,14 @@ fn solve_level(image: &Plane, trimap: &mut Plane, active: u32, mut levels: u32, 
         alpha = Some(up);
     }
     if active >= levels || levels == 0 {
-        let known: Vec<bool> = trimap.data.chunks_exact(2).map(|t| t[1] >= TRIMAP_ALPHA_THRESHOLD).collect();
-        let b: Vec<f64> = trimap.data.chunks_exact(2).zip(&known).map(|(t, &k)| if k { LAMBDA * t[0] } else { 0.0 }).collect();
-        // 上一層的結果當起點,讓共軛梯度快很多;沒有上一層時,未知像素從 0.5 開始。
+        // 上一層的結果當起點,讓共軛梯度快很多。
         // 注意:起點在條件很差的方向上仍看得出來(例如一個視窗只有兩種顏色時,像素值只由 epsilon 項決定),
         // 直接解沒有這個問題。
-        let mut x = alpha.unwrap_or_else(|| {
-            trimap.data.chunks_exact(2).map(|t| if t[0] > 0.1 && t[0] < 0.9 { 0.5 } else { t[0] }).collect()
-        });
-        for v in &mut x {
-            *v = v.clamp(0.0, 1.0);
-        }
-        if is_cancelled() {
-            return Err(EngineError::Cancelled);
-        }
-        Banded::laplacian(image, &known).solve(&b, &mut x, is_cancelled)?;
-        for v in &mut x {
-            *v = v.clamp(0.0, 1.0);
-        }
-        return Ok(x);
+        let x = match alpha {
+            Some(alpha) => alpha,
+            None => initial_guess(image, trimap, is_cancelled)?,
+        };
+        return solve_alpha(image, trimap, x, is_cancelled);
     }
     Ok(alpha.expect("levels > 0"))
 }
