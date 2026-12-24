@@ -9,7 +9,9 @@
 //!
 //! 未對齊:
 //! - 不寫 CMYK;不讀 1 / 32 位元、Lab;CMYK 轉換後維持原位元深度(GIMP 用浮點);
-//! - 剪裁群組(clipping)的圖層當一般圖層;圖層效果、調整圖層、文字、向量圖層、智慧型物件只取點陣內容;
+//! - 剪裁圖層讀成 clip-to-backdrop 並與底層包成群組(`psd-load.c` 的剪裁群組);匯出時把旗標寫成剪裁位元,
+//!   群組以外的排列在 Photoshop 裡剪裁的對象可能不同;
+//! - 圖層效果、調整圖層、文字、向量圖層、智慧型物件只取點陣內容;
 //!   填滿不透明度(fill opacity)與色版忽略;
 //! - 匯出不帶圖層濾鏡、路徑、參考線與色版;PSD 沒有的混合模式(Grain extract / merge、Erase 類)寫成 Normal。
 
@@ -314,6 +316,8 @@ struct Record {
     mode: BlendMode,
     opacity: u8,
     visible: bool,
+    /// 剪裁到下方第一個沒有剪裁的圖層。
+    clipping: bool,
     /// (範圍, 預設值, 旗標)
     mask: Option<(Area, u8, u8)>,
     name: String,
@@ -334,7 +338,7 @@ fn record(r: &mut Reader, total: &mut u64, psb: bool) -> Result<Record> {
     }
     let mode = mode_from(r.take(4)?);
     let opacity = r.u8()?;
-    let _clipping = r.u8()?;
+    let clipping = r.u8()? != 0;
     let flags = r.u8()?;
     r.u8()?;
     let mut extra = r.block()?;
@@ -377,7 +381,7 @@ fn record(r: &mut Reader, total: &mut u64, psb: bool) -> Result<Record> {
             extra.take(1)?;
         }
     }
-    Ok(Record { area: rect, channels, mode, opacity, visible: flags & 2 == 0, mask, name, section, section_mode })
+    Ok(Record { area: rect, channels, mode, opacity, visible: flags & 2 == 0, clipping, mask, name, section, section_mode })
 }
 
 /// 一層的像素與遮罩組成 `LoadedLayer`(群組的內容之後換掉)。
@@ -431,8 +435,41 @@ fn layer(header: &Header, r: &mut Reader, rec: &Record) -> Result<LoadedLayer> {
     out.visible = rec.visible;
     out.opacity = rec.opacity as f32 / 255.0;
     out.blend = rec.section_mode.unwrap_or(rec.mode);
+    out.flags.clip_to_backdrop = rec.clipping;
     out.offset = Point { x: rec.area.left as i32, y: rec.area.top as i32 };
     Ok(out)
+}
+
+/// Photoshop 的剪裁圖層只畫在底層上:把它們(由上到下排在底層之前)和底層包進一個群組,裡面的剪裁圖層是
+/// clip-to-backdrop(`psd-load.c` 的 `add_clipping_group`)。整個群組剛好就是一串剪裁時不再包一層
+/// (`check_duplicate_clipping_group`)。
+fn clipping_groups(layers: Vec<LoadedLayer>, in_group: bool) -> Vec<LoadedLayer> {
+    let total = layers.len();
+    let (mut out, mut run) = (Vec::with_capacity(total), Vec::new());
+    for l in layers {
+        if l.flags.clip_to_backdrop {
+            run.push(l);
+            continue;
+        }
+        if run.is_empty() {
+            out.push(l);
+        } else if in_group && run.len() + 1 == total {
+            out.append(&mut run);
+            out.push(l);
+        } else {
+            let mut group = single_layer(Size { w: 0, h: 0 }, vec![], true, None, None).layers.remove(0);
+            group.name = "Group added by GIMP".into();
+            run.push(l);
+            group.content = LoadedContent::Group(std::mem::take(&mut run));
+            out.push(group);
+        }
+    }
+    // 下面沒有底層的剪裁圖層照一般圖層。
+    for mut l in run {
+        l.flags.clip_to_backdrop = false;
+        out.push(l);
+    }
+    out
 }
 
 /// 圖層資訊區段(由下到上)組成圖層樹(由上到下)。
@@ -451,7 +488,7 @@ fn layer_tree(header: &Header, r: &mut Reader, total: &mut u64) -> Result<(Vec<L
             1 | 2 => {
                 let mut children = if stack.len() > 1 { stack.pop().unwrap_or_default() } else { vec![] };
                 children.reverse();
-                l.content = LoadedContent::Group(children);
+                l.content = LoadedContent::Group(clipping_groups(children, true));
                 stack.last_mut().ok_or_else(bad)?.push(l);
             }
             _ => stack.last_mut().ok_or_else(bad)?.push(l),
@@ -464,7 +501,7 @@ fn layer_tree(header: &Header, r: &mut Reader, total: &mut u64) -> Result<(Vec<L
     }
     let mut layers = stack.pop().unwrap_or_default();
     layers.reverse();
-    Ok((layers, merged_alpha))
+    Ok((clipping_groups(layers, false), merged_alpha))
 }
 
 fn decode(bytes: &[u8]) -> Result<LoadedImage> {
@@ -670,7 +707,7 @@ impl Writer<'_> {
     }
 
     #[allow(clippy::too_many_arguments)]
-    fn record(&mut self, name: &str, rect: (Point, Size), planes: Vec<(i16, Vec<u8>)>, mask: Option<(Vec<u8>, bool)>, mode: BlendMode, opacity: f32, visible: bool, section: Option<u32>) {
+    fn record(&mut self, name: &str, rect: (Point, Size), planes: Vec<(i16, Vec<u8>)>, mask: Option<(Vec<u8>, bool)>, mode: BlendMode, opacity: f32, visible: bool, section: Option<u32>, clip: bool) {
         let (at, size) = rect;
         let r = &mut self.records;
         let edges = [at.y, at.x, at.y + size.h as i32, at.x + size.w as i32];
@@ -696,7 +733,7 @@ impl Writer<'_> {
         r.extend_from_slice(b"8BIM");
         // 群組的模式寫在 `lsct`;紀錄本身的穿透寫成 Normal。
         r.extend_from_slice(if mode == BlendMode::PassThrough { b"norm" } else { mode_key(mode) });
-        r.extend_from_slice(&[(opacity.clamp(0.0, 1.0) * 255.0 + 0.5) as u8, 0, 8 | if visible { 0 } else { 2 }, 0]);
+        r.extend_from_slice(&[(opacity.clamp(0.0, 1.0) * 255.0 + 0.5) as u8, clip as u8, 8 | if visible { 0 } else { 2 }, 0]);
 
         let mut extra = Vec::new();
         match &mask {
@@ -744,7 +781,7 @@ impl Writer<'_> {
                 let empty = (Point { x: 0, y: 0 }, Size { w: 0, h: 0 });
                 let none = |w: &Self| w.planes(&[], true);
                 let planes = none(self);
-                self.record("</Layer group>", empty, planes, None, BlendMode::Normal, 1.0, true, Some(3));
+                self.record("</Layer group>", empty, planes, None, BlendMode::Normal, 1.0, true, Some(3), false);
                 self.layers(&l.children)?;
                 let planes = none(self);
                 let rect = if mask.is_some() { (l.offset, l.size) } else { empty };
@@ -755,12 +792,12 @@ impl Writer<'_> {
                 } else {
                     planes
                 };
-                self.record(&l.name, rect, planes, mask, l.blend, l.opacity, l.visible, Some(1));
+                self.record(&l.name, rect, planes, mask, l.blend, l.opacity, l.visible, Some(1), l.flags.clip_to_backdrop);
             } else {
                 let pixels = (self.input.read_layer)(Some(l.id))?;
                 let size = pixels.size;
                 let planes = self.planes(&integer_rgba(pixels)?, l.has_alpha);
-                self.record(&l.name, (l.offset, size), planes, mask, l.blend, l.opacity, l.visible, None);
+                self.record(&l.name, (l.offset, size), planes, mask, l.blend, l.opacity, l.visible, None, l.flags.clip_to_backdrop);
             }
         }
         Ok(())

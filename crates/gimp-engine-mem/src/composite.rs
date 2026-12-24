@@ -725,6 +725,9 @@ fn blend_tile(
     let opacity = (layer.opacity.clamp(0.0, 1.0) * 65535.0 + 0.5) as u32;
     let alpha_mode = crate::blend::changes_alpha(layer.blend);
     let kernel = if force_general && !alpha_mode { Kernel::Reference } else { Kernel::of(layer.blend) };
+    // 剪裁到下方的 Normal 圖層走「只改顏色」的核心(各深度的非 Normal 核心給 Normal 就是這個算式)。
+    let clip = layer.flags.clip_to_backdrop && matches!(layer.blend, BlendMode::Normal | BlendMode::PassThrough);
+    let kernel = if clip { Kernel::Extended } else { kernel };
     let mut dice = crate::blend::Dice::default();
     let bpp = layer.bpp;
     let n = part.w as usize * bpp;

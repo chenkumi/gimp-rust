@@ -1,7 +1,7 @@
 //! JPEG 與 WebP 的匯出 / 開啟往返。
 
-use gimp_engine::command::Command;
-use gimp_engine::{BlendSpace, ColorSpace, DocId, Engine, PixelFormat, Resolution, Rgba, Size, Unit, Value};
+use gimp_engine::command::{Command, LayerPatch, LayerPosition};
+use gimp_engine::{BlendSpace, ColorSpace, DocId, Engine, LayerKind, PixelFormat, Resolution, Rgba, Size, Unit, Value};
 use gimp_engine_mem::MemEngine;
 
 fn new_doc(e: &MemEngine, background: Option<Rgba>) -> DocId {
@@ -70,4 +70,28 @@ fn webp_keeps_alpha_and_lossless_is_exact() {
     let d = new_doc(&e, Some(Rgba { r: 1.0, g: 1.0, b: 1.0, a: 1.0 }));
     let (_, data) = round_trip(&e, d, "c.webp", vec![("lossless".into(), Value::Bool(true))]);
     assert_eq!(data[..4], [255, 255, 255, 255]);
+}
+
+#[test]
+fn a_clipped_layer_only_paints_on_the_backdrop_and_survives_xcf_and_psd() {
+    let e = MemEngine::new();
+    let d = new_doc(&e, Some(Rgba { r: 0.0, g: 0.0, b: 1.0, a: 0.5 }));
+    let layer = e
+        .execute(Command::AddLayer { doc: d, name: "clip".into(), kind: LayerKind::Raster, at: LayerPosition::Top })
+        .unwrap()
+        .created_layers[0];
+    e.execute(Command::Fill { doc: d, layer, color: Rgba { r: 1.0, g: 0.0, b: 0.0, a: 1.0 } }).unwrap();
+    assert_eq!(e.flatten(d).unwrap().data[3], 255);
+    let patch = LayerPatch { clip_to_backdrop: Some(true), ..Default::default() };
+    e.execute(Command::SetLayer { doc: d, layer, patch }).unwrap();
+    let before = e.flatten(d).unwrap().data;
+    assert!(close(&before[..4], [255, 0, 0, 128]), "clipped pixel: {:?}", &before[..4]);
+    for name in ["d.xcf", "d.psd"] {
+        let (opened, data) = round_trip(&e, d, name, vec![]);
+        assert!(close(&data[..4], [255, 0, 0, 128]), "{name}: {:?}", &data[..4]);
+        let info = e.document(opened).unwrap();
+        // PSD 把剪裁圖層和底層包成一個群組(同 GIMP)。
+        let layers = if name.ends_with("psd") { &info.layers[0].children } else { &info.layers };
+        assert_eq!((layers.len(), layers[0].flags.clip_to_backdrop, layers[1].flags.clip_to_backdrop), (2, true, false), "{name}");
+    }
 }

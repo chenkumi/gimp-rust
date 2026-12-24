@@ -250,6 +250,7 @@ pub struct LayerPatch {
     pub lock_visibility: Option<bool>,
     /// `GimpColorTag`(0..=8)。
     pub color_tag: Option<u8>,
+    pub clip_to_backdrop: Option<bool>,
     pub opacity: Option<f32>,
     pub blend: Option<BlendMode>,
     pub offset: Option<Point>,

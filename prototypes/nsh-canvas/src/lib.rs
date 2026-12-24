@@ -4046,6 +4046,11 @@ fn layer_menu_entries() -> Vec<Entry> {
         ask_name(Naming::Layer),
         ask_name(Naming::SelectLayers),
         Entry::Sub("Lock and color tag".into(), lock_entries()),
+        check_entry("Clip to backdrop", || active_layer().is_some_and(|l| l.flags.clip_to_backdrop), || {
+            if let Some(l) = active_layer() {
+                dispatch(Intent::SetClipToBackdrop(l.id, !l.flags.clip_to_backdrop));
+            }
+        }),
         intent_entry("New from visible", Intent::NewFromVisible),
         intent_entry("New layer group", Intent::AddLayerGroup),
         entry("Duplicate layer", || {

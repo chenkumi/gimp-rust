@@ -1259,7 +1259,7 @@ fn diff_dirty(old: &State, new: &State) -> Option<Rect> {
     }
     let mut dirty: Option<Rect> = None;
     for (a, b) in old.layers.iter().zip(&new.layers) {
-        if a.id != b.id || a.visible != b.visible || a.opacity != b.opacity || a.blend != b.blend || a.offset != b.offset {
+        if a.id != b.id || a.visible != b.visible || a.opacity != b.opacity || a.blend != b.blend || a.flags != b.flags || a.offset != b.offset {
             return None;
         }
         // 效果堆疊的輸出與圖層遮罩不在 `tiles` 裡,有變就整張重畫。

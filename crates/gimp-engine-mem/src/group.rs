@@ -211,7 +211,7 @@ impl State {
 
     /// 穿透群組(索引 `i`,連同後代共 `n` 格)的可見內容有沒有非 Normal 的混合模式(有的話結果取決於下方的圖層)。
     fn needs_backdrop(&self, i: usize, n: usize) -> bool {
-        self.layers[i + 1..i + n].iter().any(|l| l.visible && l.opacity > 0.0 && !matches!(l.blend, BlendMode::Normal))
+        self.layers[i + 1..i + n].iter().any(|l| l.visible && l.opacity > 0.0 && (l.flags.clip_to_backdrop || !matches!(l.blend, BlendMode::Normal)))
     }
 
     /// 群組(索引 `i`,連同後代共 `n` 格)合成後的普通圖層:保有群組的 ID 與屬性,像素是後代合成的結果。

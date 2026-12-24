@@ -320,7 +320,7 @@
 - 沒有的面板:Templates、Buffers、Document History、Error Console、Dashboard、Device Status(功能多半在別處)。
 
 **功能缺口:工具與檔案**
-- 檔案格式:PSD 的寫出 CMYK、剪裁群組(引擎沒有圖層合成模式)、圖層效果與文字;TIFF 寫出 CMYK、傳真壓縮與含 alpha 的 JPEG,讀二維 G3 / Modified Huffman / 舊式 JPEG;各格式其餘的匯出選項。
+- 檔案格式:PSD 的寫出 CMYK、圖層效果與文字;TIFF 寫出 CMYK、傳真壓縮與含 alpha 的 JPEG,讀二維 G3 / Modified Huffman / 舊式 JPEG;各格式其餘的匯出選項。
 - 其他:多視窗。
 - 不做:繪畫選取(GIMP 的實驗工具)、任意運算圖的 GEGL Graph。
 
@@ -387,3 +387,4 @@
 | 19 | TIFF:讀 JPEG 與傳真壓縮(G3 一維、G4);寫 JPEG 與 BigTIFF | 引擎測試;GIMP 3.2.8 雙向 | 完成:JPEG 只寫 8 位元無 alpha;超過 4 GiB 的檔案沒有實際寫過;匯出對話框只編譯 |
 | 20 | JPEG 匯出選項 Progressive、Optimize、Subsampling | 引擎測試(檔頭標記) | 完成:沒有 smoothing、restart、DCT、算術編碼、CMYK;匯出對話框只編譯 |
 | 21 | 濾鏡比對:Median Blur、Deinterlace 對齊;Paper Tile 查明原因 | GIMP 3.2.8 逐像素比對(181 / 227 一致) | 完成 |
+| 22 | 圖層合成模式 clip-to-backdrop(*Layer > Clip to backdrop*)與 PSD 剪裁群組 | 引擎測試、畫面檢查、GIMP 3.2.8 開我們寫的 XCF / PSD | 完成:沒有 union / clip-to-layer / intersection;PSD 多個連續剪裁圖層的匯出沒有和 Photoshop 比對 |
