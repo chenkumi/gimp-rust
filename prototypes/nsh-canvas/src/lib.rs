@@ -3970,6 +3970,191 @@ fn thumbnail(layer: &LayerRow) -> (ImageSrc, f32, f32) {
     (src, w as f32, h as f32)
 }
 
+/// The three fixed rotations of the Transform submenus.
+fn rotations(make: fn(gimp_engine::Rotation) -> Intent) -> Vec<Entry> {
+    vec![
+        intent_entry("Rotate 90° clockwise", make(gimp_engine::Rotation::Cw90)),
+        intent_entry("Rotate 90° counter-clockwise", make(gimp_engine::Rotation::Ccw90)),
+        intent_entry("Rotate 180°", make(gimp_engine::Rotation::Half)),
+    ]
+}
+
+/// The Layer menu, also the menu of a secondary click on a row of the Layers panel.
+fn layer_menu_entries() -> Vec<Entry> {
+    let offset_field = |label: &'static str, y: bool| {
+        Entry::Field(
+            label,
+            Rc::new(move || {
+                let d = global::<OffsetDraft>().get();
+                if y { d.y } else { d.x }
+            }),
+            Rc::new(move |v| {
+                let mut d = global::<OffsetDraft>().get();
+                if y { d.y = v.round() } else { d.x = v.round() }
+                global::<OffsetDraft>().set(d);
+            }),
+            (-262_144.0, 262_144.0),
+        )
+    };
+    let offset_entry = |label: &str, edge: app_core::OffsetEdge| {
+        entry(label, move || {
+            let d = global::<OffsetDraft>().get();
+            dispatch(Intent::OffsetLayer { x: d.x as i32, y: d.y as i32, edge });
+        })
+    };
+    let layer_field = |get: fn(&LayerBoundsDraft) -> f64, set: fn(&mut LayerBoundsDraft, f64)| -> (Rc<dyn Fn() -> f64>, Rc<dyn Fn(f64)>) {
+        (
+            Rc::new(move || get(&global::<LayerBoundsDraft>().get())),
+            Rc::new(move |v| {
+                let mut d = global::<LayerBoundsDraft>().get();
+                set(&mut d, v);
+                global::<LayerBoundsDraft>().set(d);
+            }),
+        )
+    };
+    let (get_lw, set_lw) = layer_field(|d| layer_bounds_size(d).0 as f64, |d, v| d.w = Some(v));
+    let (get_lh, set_lh) = layer_field(|d| layer_bounds_size(d).1 as f64, |d, v| d.h = Some(v));
+    let (get_lox, set_lox) = layer_field(|d| d.ox, |d, v| d.ox = v.round());
+    let (get_loy, set_loy) = layer_field(|d| d.oy, |d, v| d.oy = v.round());
+    needs_doc(vec![
+        intent_entry("New layer", Intent::AddLayer),
+        ask_name(Naming::Layer),
+        Entry::Sub("Lock and color tag".into(), lock_entries()),
+        intent_entry("New from visible", Intent::NewFromVisible),
+        intent_entry("New layer group", Intent::AddLayerGroup),
+        entry("Duplicate layer", || {
+            if let Some(l) = active_layer() {
+                dispatch(Intent::DuplicateLayer(l.id));
+            }
+        }),
+        entry("Delete layer", || {
+            if let Some(l) = active_layer() {
+                dispatch(Intent::RemoveLayer(l.id));
+            }
+        }),
+        entry("Text to Path", || {
+            if let Some(l) = active_layer().filter(|l| l.text.is_some()) {
+                dispatch(Intent::TextToPath(l.id));
+            }
+        }),
+        entry("Text along Path", || {
+            let path = model().paths.iter().find(|p| p.active).map(|p| p.id);
+            if let (Some(l), Some(path)) = (active_layer().filter(|l| l.text.is_some()), path) {
+                dispatch(Intent::TextAlongPath(l.id, path));
+            }
+        }),
+        intent_entry("Merge down", Intent::MergeDown),
+        intent_entry("Merge layer group", Intent::MergeGroup),
+        Entry::Sep,
+        Entry::Sub(
+            "Mask".into(),
+            {
+                use app_core::MaskFlag;
+                use gimp_engine::command::MaskInit;
+                let flag = |label: &str, f: fn(&app_core::LayerRow) -> bool, flag: MaskFlag| check_entry(label, move || active_layer().is_some_and(|l| f(&l)), move || dispatch(Intent::ToggleMask(flag)));
+                vec![
+                    Entry::Sub(
+                        "Add layer mask".into(),
+                        vec![
+                            intent_entry("White (full opacity)", Intent::AddLayerMask(MaskInit::White)),
+                            intent_entry("Black (full transparency)", Intent::AddLayerMask(MaskInit::Black)),
+                            intent_entry("Selection", Intent::AddLayerMask(MaskInit::FromSelection)),
+                            intent_entry("Alpha channel", Intent::AddLayerMask(MaskInit::FromLayerAlpha)),
+                        ],
+                    ),
+                    intent_entry("Apply layer mask", Intent::ApplyLayerMask),
+                    intent_entry("Delete layer mask", Intent::DeleteLayerMask),
+                    Entry::Sep,
+                    flag("Show layer mask", |l| l.mask_show, MaskFlag::Show),
+                    flag("Edit layer mask", |l| l.mask_edit, MaskFlag::Edit),
+                    flag("Disable layer mask", |l| !l.mask_apply, MaskFlag::Disable),
+                    Entry::Sep,
+                    intent_entry("Mask to selection", Intent::MaskToSelection(app_core::SelectionOp::Replace)),
+                    intent_entry("Add mask to selection", Intent::MaskToSelection(app_core::SelectionOp::Add)),
+                    intent_entry("Subtract mask from selection", Intent::MaskToSelection(app_core::SelectionOp::Subtract)),
+                    intent_entry("Intersect mask with selection", Intent::MaskToSelection(app_core::SelectionOp::Intersect)),
+                ]
+            },
+        ),
+        Entry::Sub(
+            "Transparency".into(),
+            vec![
+                intent_entry("Add alpha channel", Intent::AddAlphaChannel),
+                intent_entry("Remove alpha channel", Intent::RemoveAlphaChannel),
+                Entry::Sep,
+                intent_entry("Alpha to selection", Intent::AlphaToSelection(app_core::SelectionOp::Replace)),
+                intent_entry("Add alpha to selection", Intent::AlphaToSelection(app_core::SelectionOp::Add)),
+                intent_entry("Subtract alpha from selection", Intent::AlphaToSelection(app_core::SelectionOp::Subtract)),
+                intent_entry("Intersect alpha with selection", Intent::AlphaToSelection(app_core::SelectionOp::Intersect)),
+                Entry::Sep,
+                color_filter("Threshold alpha", "talpha", "gimp:threshold-alpha", &[("value", "Value", 0.5, (0.0, 1.0))], vec![]),
+            ],
+        ),
+        Entry::Sub(
+            "Transform".into(),
+            [
+                vec![
+                    intent_entry("Flip horizontally", Intent::FlipLayer { horizontal: true }),
+                    intent_entry("Flip vertically", Intent::FlipLayer { horizontal: false }),
+                    Entry::Sep,
+                ],
+                rotations(Intent::RotateLayer),
+                // GIMP `tools-rotate-arbitrary`: the Rotate tool on the layer.
+                vec![entry("Arbitrary rotation…", || set_tool(&ToolId::new(app_core::tool::builtin::transform_tool::ROTATE)))],
+            ]
+            .concat(),
+        ),
+        Entry::Sub(
+            "Stack".into(),
+            vec![
+                intent_entry("Raise layer", Intent::RaiseLayer),
+                intent_entry("Lower layer", Intent::LowerLayer),
+                intent_entry("Layer to top", Intent::LayerToTop),
+                intent_entry("Layer to bottom", Intent::LayerToBottom),
+                Entry::Sep,
+                intent_entry("Select previous layer", Intent::SelectAdjacentLayer(app_core::LayerStep::Previous)),
+                intent_entry("Select next layer", Intent::SelectAdjacentLayer(app_core::LayerStep::Next)),
+                intent_entry("Select top layer", Intent::SelectAdjacentLayer(app_core::LayerStep::Top)),
+                intent_entry("Select bottom layer", Intent::SelectAdjacentLayer(app_core::LayerStep::Bottom)),
+            ],
+        ),
+        intent_entry("Layer to image size", Intent::LayersToImageSize),
+        intent_entry("Rasterize", Intent::Rasterize),
+        intent_entry("Reload linked layer", Intent::ReloadLinkLayer),
+        intent_entry("Resize layers to selection", Intent::LayersToSelection),
+        intent_entry("Crop to content", Intent::CropLayerToContent),
+        Entry::Sub("Scale layer".into(), layer_scale_entries()),
+        Entry::Sub(
+            "Layer boundary size".into(),
+            vec![
+                Entry::Field("Layer width", get_lw, set_lw, (1.0, 262_144.0)),
+                Entry::Field("Layer height", get_lh, set_lh, (1.0, 262_144.0)),
+                Entry::Field("Offset X", get_lox, set_lox, (-262_144.0, 262_144.0)),
+                Entry::Field("Offset Y", get_loy, set_loy, (-262_144.0, 262_144.0)),
+                entry("Center offset", || {
+                    let mut d = global::<LayerBoundsDraft>().get();
+                    let (w, h) = layer_bounds_size(&d);
+                    let (lw, lh) = active_layer().map_or((w, h), |l| (l.size.w as i64, l.size.h as i64));
+                    (d.ox, d.oy) = (((w - lw) / 2) as f64, ((h - lh) / 2) as f64);
+                    global::<LayerBoundsDraft>().set(d);
+                }),
+                entry("Resize layer", || {
+                    let d = global::<LayerBoundsDraft>().get();
+                    let (w, h) = layer_bounds_size(&d);
+                    dispatch(Intent::ResizeLayer { width: w.max(1) as u32, height: h.max(1) as u32, offset_x: d.ox as i32, offset_y: d.oy as i32 });
+                    global::<LayerBoundsDraft>().set(LayerBoundsDraft::default());
+                }),
+            ],
+        ),
+        Entry::Sep,
+        offset_field("Offset X", false),
+        offset_field("Offset Y", true),
+        offset_entry("Offset, wrap around", app_core::OffsetEdge::Wrap),
+        offset_entry("Offset, fill with background", app_core::OffsetEdge::Background),
+        offset_entry("Offset, make transparent", app_core::OffsetEdge::Transparent),
+    ])
+}
+
 thread_local! {
     /// Ctrl / Shift held when a layer's name was last touched: `button()` presses carry no modifiers.
     static ROW_MODS: std::cell::Cell<(bool, bool)> = const { std::cell::Cell::new((false, false)) };
@@ -3985,7 +4170,7 @@ fn layer_row(item: ReadSignal<LayerRow>, _index: ReadSignal<usize>) -> impl Into
     let id = now.id;
     // The insertion line above or below the row, or the frame around a group, while a layer is dragged over it.
     let hinted = move |place: DropPlace| global::<DropHint>().get().0 == Some((id.0, place));
-    view()
+    let row = view()
         .drag_value(nsh_core::DragValue::new(id))
         .can_drop(|v: &nsh_core::DragValue| v.downcast_ref::<gimp_engine::LayerId>().is_some())
         .on_drag_over(move |e: &nsh_core::DragEvent| {
@@ -4104,7 +4289,19 @@ fn layer_row(item: ReadSignal<LayerRow>, _index: ReadSignal<usize>) -> impl Into
                 .child(text(move || item.get().name).text_color(move || rgb(fg_on(item.get().selected))))
                 .child(when(move || item.get().floating, || text(|| "Floating").text_color(rgb(MUTED())))),)
         )
-        .child(when(move || is_locked(&item.get()), move || icon_fg("lock", 16.0, move || item.get().selected)))
+        .child(when(move || is_locked(&item.get()), move || icon_fg("lock", 16.0, move || item.get().selected)));
+    // A secondary click: the row's layer becomes the active one and the Layer menu opens there (GIMP's layers popup).
+    nsh_base::context_menu()
+        .popup_style(|s| s.bg(rgb(PANEL())).p(px(MENU_PAD)).border_1().border_color(rgb(BORDER())).min_w(px(200.0)))
+        .on_open_change(move |e: &nsh_base::ContextMenuEvents| {
+            if let nsh_base::ContextMenuEvents::OpenChange(true, _) = e
+                && !item.get_untracked().active
+            {
+                dispatch(Intent::SelectLayer(id));
+            }
+        })
+        .trigger(row)
+        .children(menu_rows(layer_menu_entries()))
 }
 
 /// The row the dragged layer is over and where it would land.
@@ -8636,20 +8833,6 @@ fn menu_bar() -> impl IntoElement {
             }),
         )
     };
-    let layer_field = |get: fn(&LayerBoundsDraft) -> f64, set: fn(&mut LayerBoundsDraft, f64)| -> (Rc<dyn Fn() -> f64>, Rc<dyn Fn(f64)>) {
-        (
-            Rc::new(move || get(&global::<LayerBoundsDraft>().get())),
-            Rc::new(move |v| {
-                let mut d = global::<LayerBoundsDraft>().get();
-                set(&mut d, v);
-                global::<LayerBoundsDraft>().set(d);
-            }),
-        )
-    };
-    let (get_lw, set_lw) = layer_field(|d| layer_bounds_size(d).0 as f64, |d, v| d.w = Some(v));
-    let (get_lh, set_lh) = layer_field(|d| layer_bounds_size(d).1 as f64, |d, v| d.h = Some(v));
-    let (get_lox, set_lox) = layer_field(|d| d.ox, |d, v| d.ox = v.round());
-    let (get_loy, set_loy) = layer_field(|d| d.oy, |d, v| d.oy = v.round());
     let size_of = canvas_size;
     let (get_w, set_w) = canvas(|d| canvas_size(d).0 as f64, |d, v| d.w = Some(v));
     let (get_h, set_h) = canvas(|d| canvas_size(d).1 as f64, |d, v| d.h = Some(v));
@@ -8698,13 +8881,6 @@ fn menu_bar() -> impl IntoElement {
             g.style = style;
             global::<GridDraft>().set(GridDraft(Some(g)));
         })
-    };
-    let rotations = |make: fn(gimp_engine::Rotation) -> Intent| {
-        vec![
-            intent_entry("Rotate 90° clockwise", make(gimp_engine::Rotation::Cw90)),
-            intent_entry("Rotate 90° counter-clockwise", make(gimp_engine::Rotation::Ccw90)),
-            intent_entry("Rotate 180°", make(gimp_engine::Rotation::Half)),
-        ]
     };
     let image_menu = vec![
         Entry::Sub(
@@ -8816,27 +8992,6 @@ fn menu_bar() -> impl IntoElement {
         }),
         entry("Discard color profile", || dispatch(Intent::AssignProfile(None))),
     ];
-    let offset_field = |label: &'static str, y: bool| {
-        Entry::Field(
-            label,
-            Rc::new(move || {
-                let d = global::<OffsetDraft>().get();
-                if y { d.y } else { d.x }
-            }),
-            Rc::new(move |v| {
-                let mut d = global::<OffsetDraft>().get();
-                if y { d.y = v.round() } else { d.x = v.round() }
-                global::<OffsetDraft>().set(d);
-            }),
-            (-262_144.0, 262_144.0),
-        )
-    };
-    let offset_entry = |label: &str, edge: app_core::OffsetEdge| {
-        entry(label, move || {
-            let d = global::<OffsetDraft>().get();
-            dispatch(Intent::OffsetLayer { x: d.x as i32, y: d.y as i32, edge });
-        })
-    };
     view()
         .flex_row()
         .items_center()
@@ -9063,146 +9218,7 @@ fn menu_bar() -> impl IntoElement {
             .collect(),
         ))
         .child(native_dropdown(title("Image"), needs_doc(image_menu)))
-        .child(native_dropdown(
-            title("Layer"),
-            needs_doc(vec![
-                intent_entry("New layer", Intent::AddLayer),
-                ask_name(Naming::Layer),
-                Entry::Sub("Lock and color tag".into(), lock_entries()),
-                intent_entry("New from visible", Intent::NewFromVisible),
-                intent_entry("New layer group", Intent::AddLayerGroup),
-                entry("Duplicate layer", || {
-                    if let Some(l) = active_layer() {
-                        dispatch(Intent::DuplicateLayer(l.id));
-                    }
-                }),
-                entry("Delete layer", || {
-                    if let Some(l) = active_layer() {
-                        dispatch(Intent::RemoveLayer(l.id));
-                    }
-                }),
-                entry("Text to Path", || {
-                    if let Some(l) = active_layer().filter(|l| l.text.is_some()) {
-                        dispatch(Intent::TextToPath(l.id));
-                    }
-                }),
-                entry("Text along Path", || {
-                    let path = model().paths.iter().find(|p| p.active).map(|p| p.id);
-                    if let (Some(l), Some(path)) = (active_layer().filter(|l| l.text.is_some()), path) {
-                        dispatch(Intent::TextAlongPath(l.id, path));
-                    }
-                }),
-                intent_entry("Merge down", Intent::MergeDown),
-                intent_entry("Merge layer group", Intent::MergeGroup),
-                Entry::Sep,
-                Entry::Sub(
-                    "Mask".into(),
-                    {
-                        use app_core::MaskFlag;
-                        use gimp_engine::command::MaskInit;
-                        let flag = |label: &str, f: fn(&app_core::LayerRow) -> bool, flag: MaskFlag| check_entry(label, move || active_layer().is_some_and(|l| f(&l)), move || dispatch(Intent::ToggleMask(flag)));
-                        vec![
-                            Entry::Sub(
-                                "Add layer mask".into(),
-                                vec![
-                                    intent_entry("White (full opacity)", Intent::AddLayerMask(MaskInit::White)),
-                                    intent_entry("Black (full transparency)", Intent::AddLayerMask(MaskInit::Black)),
-                                    intent_entry("Selection", Intent::AddLayerMask(MaskInit::FromSelection)),
-                                    intent_entry("Alpha channel", Intent::AddLayerMask(MaskInit::FromLayerAlpha)),
-                                ],
-                            ),
-                            intent_entry("Apply layer mask", Intent::ApplyLayerMask),
-                            intent_entry("Delete layer mask", Intent::DeleteLayerMask),
-                            Entry::Sep,
-                            flag("Show layer mask", |l| l.mask_show, MaskFlag::Show),
-                            flag("Edit layer mask", |l| l.mask_edit, MaskFlag::Edit),
-                            flag("Disable layer mask", |l| !l.mask_apply, MaskFlag::Disable),
-                            Entry::Sep,
-                            intent_entry("Mask to selection", Intent::MaskToSelection(app_core::SelectionOp::Replace)),
-                            intent_entry("Add mask to selection", Intent::MaskToSelection(app_core::SelectionOp::Add)),
-                            intent_entry("Subtract mask from selection", Intent::MaskToSelection(app_core::SelectionOp::Subtract)),
-                            intent_entry("Intersect mask with selection", Intent::MaskToSelection(app_core::SelectionOp::Intersect)),
-                        ]
-                    },
-                ),
-                Entry::Sub(
-                    "Transparency".into(),
-                    vec![
-                        intent_entry("Add alpha channel", Intent::AddAlphaChannel),
-                        intent_entry("Remove alpha channel", Intent::RemoveAlphaChannel),
-                        Entry::Sep,
-                        intent_entry("Alpha to selection", Intent::AlphaToSelection(app_core::SelectionOp::Replace)),
-                        intent_entry("Add alpha to selection", Intent::AlphaToSelection(app_core::SelectionOp::Add)),
-                        intent_entry("Subtract alpha from selection", Intent::AlphaToSelection(app_core::SelectionOp::Subtract)),
-                        intent_entry("Intersect alpha with selection", Intent::AlphaToSelection(app_core::SelectionOp::Intersect)),
-                        Entry::Sep,
-                        color_filter("Threshold alpha", "talpha", "gimp:threshold-alpha", &[("value", "Value", 0.5, (0.0, 1.0))], vec![]),
-                    ],
-                ),
-                Entry::Sub(
-                    "Transform".into(),
-                    [
-                        vec![
-                            intent_entry("Flip horizontally", Intent::FlipLayer { horizontal: true }),
-                            intent_entry("Flip vertically", Intent::FlipLayer { horizontal: false }),
-                            Entry::Sep,
-                        ],
-                        rotations(Intent::RotateLayer),
-                        // GIMP `tools-rotate-arbitrary`: the Rotate tool on the layer.
-                        vec![entry("Arbitrary rotation…", || set_tool(&ToolId::new(app_core::tool::builtin::transform_tool::ROTATE)))],
-                    ]
-                    .concat(),
-                ),
-                Entry::Sub(
-                    "Stack".into(),
-                    vec![
-                        intent_entry("Raise layer", Intent::RaiseLayer),
-                        intent_entry("Lower layer", Intent::LowerLayer),
-                        intent_entry("Layer to top", Intent::LayerToTop),
-                        intent_entry("Layer to bottom", Intent::LayerToBottom),
-                        Entry::Sep,
-                        intent_entry("Select previous layer", Intent::SelectAdjacentLayer(app_core::LayerStep::Previous)),
-                        intent_entry("Select next layer", Intent::SelectAdjacentLayer(app_core::LayerStep::Next)),
-                        intent_entry("Select top layer", Intent::SelectAdjacentLayer(app_core::LayerStep::Top)),
-                        intent_entry("Select bottom layer", Intent::SelectAdjacentLayer(app_core::LayerStep::Bottom)),
-                    ],
-                ),
-                intent_entry("Layer to image size", Intent::LayersToImageSize),
-                intent_entry("Rasterize", Intent::Rasterize),
-                intent_entry("Reload linked layer", Intent::ReloadLinkLayer),
-                intent_entry("Resize layers to selection", Intent::LayersToSelection),
-                intent_entry("Crop to content", Intent::CropLayerToContent),
-                Entry::Sub("Scale layer".into(), layer_scale_entries()),
-                Entry::Sub(
-                    "Layer boundary size".into(),
-                    vec![
-                        Entry::Field("Layer width", get_lw, set_lw, (1.0, 262_144.0)),
-                        Entry::Field("Layer height", get_lh, set_lh, (1.0, 262_144.0)),
-                        Entry::Field("Offset X", get_lox, set_lox, (-262_144.0, 262_144.0)),
-                        Entry::Field("Offset Y", get_loy, set_loy, (-262_144.0, 262_144.0)),
-                        entry("Center offset", || {
-                            let mut d = global::<LayerBoundsDraft>().get();
-                            let (w, h) = layer_bounds_size(&d);
-                            let (lw, lh) = active_layer().map_or((w, h), |l| (l.size.w as i64, l.size.h as i64));
-                            (d.ox, d.oy) = (((w - lw) / 2) as f64, ((h - lh) / 2) as f64);
-                            global::<LayerBoundsDraft>().set(d);
-                        }),
-                        entry("Resize layer", || {
-                            let d = global::<LayerBoundsDraft>().get();
-                            let (w, h) = layer_bounds_size(&d);
-                            dispatch(Intent::ResizeLayer { width: w.max(1) as u32, height: h.max(1) as u32, offset_x: d.ox as i32, offset_y: d.oy as i32 });
-                            global::<LayerBoundsDraft>().set(LayerBoundsDraft::default());
-                        }),
-                    ],
-                ),
-                Entry::Sep,
-                offset_field("Offset X", false),
-                offset_field("Offset Y", true),
-                offset_entry("Offset, wrap around", app_core::OffsetEdge::Wrap),
-                offset_entry("Offset, fill with background", app_core::OffsetEdge::Background),
-                offset_entry("Offset, make transparent", app_core::OffsetEdge::Transparent),
-            ]),
-        ))
+        .child(native_dropdown(title("Layer"), layer_menu_entries()))
         .child(native_dropdown(title("Colors"), needs_doc(colors_entries())))
         .child(native_dropdown(title("Filters"), needs_doc([entry("Repeat Last", repeat_last_filter), entry("Re-Show Last", reshow_last_filter), entry("Reset all Filters", reset_all_filters), Entry::Sep].into_iter().chain(filters_entries()).collect())))
         .child(native_dropdown(title("Window"), window_entries()))
