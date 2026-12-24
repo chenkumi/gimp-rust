@@ -4,8 +4,8 @@
 **只代表這台機器**;用途是遷移前後同條件比較,不是效能承諾。重跑:
 
 ```powershell
-cargo run --release -p app-core --example live_stroke   # 直接在呼叫端執行(現況)
-cargo run --release -p app-core --example queue_probe   # 經執行緒佇列(草案的執行模型)
+cargo run --profile dist -p app-core --example live_stroke   # 直接在呼叫端執行(現況)
+cargo run --profile dist -p app-core --example queue_probe   # 經執行緒佇列(草案的執行模型)
 ```
 
 ## 畫筆串流(240 次移動,約 120 Hz)
@@ -51,7 +51,7 @@ cargo run --release -p app-core --example queue_probe   # 經執行緒佇列(草
 
 ## 階段 5:畫筆遷移後(2026-12-17,同機器,`live_stroke` 8 次對 8 次)
 
-`cargo run --release -p app-core --example live_stroke [-- --legacy]`;預設走工具框架(`Session::pointer_*` → `ToolHost` → 文件執行者執行緒),`--legacy` 走舊的 `Intent` 路徑。兩者筆刷大小與顏色不同(框架用 GIMP 預設 20、前景黑;舊路徑 24、橘紅),負載差異很小。
+`cargo run --profile dist -p app-core --example live_stroke [-- --legacy]`;預設走工具框架(`Session::pointer_*` → `ToolHost` → 文件執行者執行緒),`--legacy` 走舊的 `Intent` 路徑。兩者筆刷大小與顏色不同(框架用 GIMP 預設 20、前景黑;舊路徑 24、橘紅),負載差異很小。
 
 | 指標 | 舊路徑(呼叫端執行緒) | 工具框架(執行者執行緒) |
 |---|---|---|

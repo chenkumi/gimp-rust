@@ -1,6 +1,6 @@
 //! 整體效能檢查:每個功能在同一張影像上跑一次,印出耗時與結果像素的雜湊(改最佳化後雜湊必須不變)。
 //!
-//!   cargo run --release -p gimp-engine-mem --example perf [-- WxH [filter]]
+//!   cargo run --profile dist -p gimp-engine-mem --example perf [-- WxH [filter]]
 
 use std::time::Instant;
 

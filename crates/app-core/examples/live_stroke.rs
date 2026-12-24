@@ -3,7 +3,7 @@
 //! For every pointer move it measures how long until a frame that contains that move is available to the front end
 //! (dispatch -> frame handed over; GPU upload and presentation are not included).
 //!
-//!   cargo run --release -p app-core --example live_stroke [-- WxH]   (default 8000x6000; CANVAS_SIZE also works)
+//!   cargo run --profile dist -p app-core --example live_stroke [-- WxH]   (default 8000x6000; CANVAS_SIZE also works)
 //!
 //! The stroke goes through the tool framework (`Session::pointer_*` -> `ToolHost` -> document executor thread).
 

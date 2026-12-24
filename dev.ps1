@@ -25,7 +25,7 @@ param(
     # nsh: after every stroke write stroke-trace.txt (pointer event rate, spacing, and how long until the screen shows it).
     [switch]$Trace,
 
-    # Debug build instead of release (much slower at runtime).
+    # Debug build instead of an optimised one (much slower at runtime).
     [switch]$DebugBuild,
 
     # Extra arguments passed to the program (bench / bench-view / gpu).
@@ -52,7 +52,10 @@ function Use-Llvm {
     $env:RUST_MIN_STACK = '268435456'
 }
 
-$profileArgs = if ($DebugBuild) { @() } else { @('--release') }
+# Benchmarks use the fully optimised 'dist' profile; everything else 'release', which builds fast. (GPUI has no 'dist'.)
+$bench = $Scenario -or $Target -in 'live', 'headless', 'bench', 'bench-view'
+$profileName = if ($DebugBuild) { 'debug' } elseif ($bench -and $Target -ne 'gpui') { 'dist' } else { 'release' }
+$profileArgs = switch ($profileName) { 'debug' { @() } 'release' { @('--release') } 'dist' { @('--profile', 'dist') } }
 if ($Size) {
     if ($Size -notmatch '^\d+x\d+$') { throw "-Size must look like 8000x6000, got '$Size'" }
     $env:CANVAS_SIZE = $Size
@@ -81,7 +84,7 @@ switch ($Target) {
         $dir = Join-Path $root 'prototypes\nsh-canvas'
         # Build first (incremental), then start the exe directly so the window is a normal, visible one.
         Invoke-Cargo $dir (@('build') + $profileArgs) -QuietOnSuccess
-        $exe = Join-Path $dir ("target\" + $(if ($DebugBuild) { 'debug' } else { 'release' }) + '\nsh-canvas.exe')
+        $exe = Join-Path $dir "target\$profileName\nsh-canvas.exe"
         if ($Scenario) { $env:CANVAS_SCENARIO = '1' } else { Remove-Item Env:CANVAS_SCENARIO -ErrorAction SilentlyContinue }
         if ($Trace) { $env:CANVAS_TRACE = '1' } else { Remove-Item Env:CANVAS_TRACE -ErrorAction SilentlyContinue }
         Write-Host "Starting $exe  (left-drag paints, right-drag pans, wheel zooms)" -ForegroundColor Cyan

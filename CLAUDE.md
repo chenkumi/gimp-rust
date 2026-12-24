@@ -16,7 +16,7 @@ This file provides guidance to Claude Code (claude.ai/code) when working with co
 - **`gimp-engine` 是命令層(對應 GIMP 的 PDB),只有型別與 trait(介面草案 v2.1);唯一實作是 `gimp-engine-mem` 垂直切片:稀疏 256px 儲存分塊 + COW、以 `Arc<State>` 為單位的 Undo、引擎內維持 512px 顯示分塊合成快取(髒區域失效)。`ProcedureContext` 的 `progress`/`is_cancelled` 是 `+ Sync`,程序可在工作執行緒內使用。**關鍵規則**:所有修改都經引擎(`execute` / `submit` / `Transaction`);**每份文件單一寫入者**(第二個交易得 `DocumentBusy`,不阻塞),Drop 未提交的交易 = 回復;外掛只能透過分塊式 `ImageAccess` 讀寫像素;查詢回傳 O(1) 的 `Arc` 快照;所有可能過期的資料都帶 `Revision`;**交易中的即時預覽**走 `RenderRequest::include_pending` + `EngineEvent::PreviewChanged`(預覽只影響畫面,不影響 `document()`/Undo/dirty;提交時接手預覽快取)(事件、`RenderBatch`、命令結果);**「有未存檔修改」看 `HistoryId`、不看 `Revision`**(Undo 回存檔狀態要恢復乾淨);非破壞性編輯是圖層上的**有序效果堆疊**(對齊 GIMP 3 的 `GimpDrawableFilter`),不是通用運算圖。型別化 `Command` 與動態 `ProcedureCall` 走同一入口;內建濾鏡與外掛實作同一組 `Procedure`/`FileFormat`/`PluginHost` trait。設計、審查意見的處理對照與待決問題見 `docs/engine-api-draft.md`,審查原文在 `docs/engine-draft-review.md`。`crates/gimp-engine/tests/contracts.rs` 鎖住不靠實作也能檢查的契約(dirty 判斷、事件投遞策略、trait 的 object safety),改介面時它們會失敗,那是在提醒這是行為變更。
 - **顯示管線是「分塊 + mip + 版本號」**:`proto-common::Pyramid` 以 512px 分塊儲存 BGRA、mip 鏈到 ≤512px,每個分塊有版本號,UI 只在版本變動時重新上傳。`gimp-engine::render` 沿用同一約定,但**公開 API 刻意不含固定分塊尺寸**(顯示分塊自帶 `tile_size`;儲存分塊尺寸由引擎經 `ImageAccess::tile_size()` 回報,不可假設)。原型是顯示端的先行驗證,**尚未驗證**「引擎事件 → render thread 拉分塊」整條管線與合成成本。
 - **`proto-common` 與 UI 框架無關**:視口數學(`Viewport`)、金字塔(`Pyramid`,含模糊壓力負載)、決定性的自動化基準腳本(`Bench`,同一時間 t 永遠得到同一視口,所以兩個原型的數字可直接比較)。
-- **`app-core` 是兩個 UI 前端共用的應用層**:`Session`(持有引擎與文件,把工具輸入(經 `ToolHost`)與 `Intent`(圖層、濾鏡、Undo、選單式選取)轉成引擎命令,事件經 `pump()` 進 `Model`)、`TileSource`/`TileWorker`(在**背景執行緒**拉顯示分塊;絕不可在繪製執行緒同步拉,實測會卡 300–450 ms)、`Scenario`(可重現的腳本情境)、`Metrics`(意圖到畫面延遲與分幀統計)。兩個前端只負責畫面與輸入;`cargo run --release -p app-core --example headless` 是無 UI 基準,`--example live_stroke` 量串流筆劃(指標事件,交易開著、畫面走即時預覽)的延遲。結果見 `docs/prototype-results.md` 第二輪。
+- **`app-core` 是兩個 UI 前端共用的應用層**:`Session`(持有引擎與文件,把工具輸入(經 `ToolHost`)與 `Intent`(圖層、濾鏡、Undo、選單式選取)轉成引擎命令,事件經 `pump()` 進 `Model`)、`TileSource`/`TileWorker`(在**背景執行緒**拉顯示分塊;絕不可在繪製執行緒同步拉,實測會卡 300–450 ms)、`Scenario`(可重現的腳本情境)、`Metrics`(意圖到畫面延遲與分幀統計)。兩個前端只負責畫面與輸入;`cargo run --profile dist -p app-core --example headless` 是無 UI 基準,`--example live_stroke` 量串流筆劃(指標事件,交易開著、畫面走即時預覽)的延遲。結果見 `docs/prototype-results.md` 第二輪。
 - **GPUI 原型已凍結**:`prototypes/gpui-canvas` 停在最初提交,不再維護,**不要求它能編譯新的 `app-core`**(舊的 `Tool` 列舉與筆劃 `Intent` 已移除,所以它現在編不過)。它只作為框架比較的紀錄;新功能與遷移只做 NSH。
 - **兩個原型畫同一個東西、做法不同**(GPUI 部分為凍結前的狀態):`gpui-canvas` 在 UI 執行緒用 `paint_image` 經 GPUI 紋理圖集上傳(Windows 上沒有 `paint_surface`,那只在 macOS/iOS);`nsh-canvas` 把影像與 wgpu 渲染放在 NSH 的 render thread(`GpuRenderer`),UI 執行緒只把視口當 prop 傳過去。
 
@@ -36,7 +36,7 @@ cargo test -p proto-common                       # 全部測試
 cargo test -p proto-common blur_bumps_versions   # 單一測試(名稱子字串)
 cargo check -p gimp-engine
 cargo test --workspace                           # 契約 + 引擎切片(tests/slice.rs)+ proto-common
-cargo run --release -p gimp-cli -- bench         # 引擎基準:合成、快取、模糊
+cargo run --profile dist -p gimp-cli -- bench    # 引擎基準:合成、快取、模糊
 cargo run --release -p gimp-cli -- blur in.png out.png --radius 8
 ```
 
@@ -52,8 +52,9 @@ NSH 原型(`prototypes/nsh-canvas`)額外需要 LLVM(QuickJS 綁定要 libclang)
 
 ```powershell
 $env:Path += ";D:\LLVM\bin"; $env:LIBCLANG_PATH = "D:\LLVM\bin"; $env:RUST_MIN_STACK = "268435456"
-cargo build --release
-$env:CANVAS_BENCH = 1; .\target\release\nsh-canvas.exe    # 結果寫 bench-nsh.txt;CANVAS_SIZE=WxH 可改影像大小
+cargo build --release                                     # 開發:不做 LTO、增量編譯
+cargo build --profile dist                                # 最終發佈與效能基準:lto = "fat",改一行也要重做約十分鐘
+$env:CANVAS_BENCH = 1; .\target\dist\nsh-canvas.exe    # 結果寫 bench-nsh.txt;CANVAS_SIZE=WxH 可改影像大小
 ```
 
 用 `Start-Process` 啟動原型時,`-ArgumentList` 不可為空(給 `--` 即可)。基準結束後程式自己退出。

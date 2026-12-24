@@ -115,7 +115,7 @@ v2 吸收了 [`engine-draft-review.md`](engine-draft-review.md) 的審查意見�
 - 每段發布一次 `State` 快照:`HashMap` 複製的成本與圖層數×分塊數成正比;10 層 3840 個儲存分塊的文件上量到的 `execute` 約 0.4 ms,更大的文件(幾十層、上萬分塊)未量測。
 - 前端的串流筆劃已接上 `app-core`(`Intent::StrokeStart/Move/End/Cancel`,`Session` 持有開啟中的交易)與 NSH 原型(左鍵拖曳即時顯示、放開提交一個 Undo 步驟);GPUI 原型仍是放開時整筆提交。**筆刷手感(實際拖曳的流暢度、筆壓)還沒有人工評估**,下面只有無 UI 的延遲數字。
 - 單一寫入者的規則不變:預覽期間其他命令仍得到 `DocumentBusy`。
-**前端串流筆劃的延遲**(`cargo run --release -p app-core --example live_stroke`,8000×6000、視窗 1280×800 fit、240 次指標移動、約 120 Hz;量測「送出移動 → 背景 `TileWorker` 交出含該次移動的畫面」,不含 GPU 上傳與呈現):
+**前端串流筆劃的延遲**(`cargo run --profile dist -p app-core --example live_stroke`,8000×6000、視窗 1280×800 fit、240 次指標移動、約 120 Hz;量測「送出移動 → 背景 `TileWorker` 交出含該次移動的畫面」,不含 GPU 上傳與呈現):
 
 | 指標 | 數值 |
 |---|---|

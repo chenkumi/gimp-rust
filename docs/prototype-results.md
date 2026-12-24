@@ -1,5 +1,7 @@
 # 畫布原型結果:GPUI vs NSH
 
+> 本文的數字以 `lto = "fat"`、`codegen-units = 1` 建置。這組設定現在在 `dist` profile,NSH 與根 workspace 的基準要用 `--profile dist` 才能比較;`--release` 是開發用的快速建置。
+
 測試條件:8000×6000 影像(243 MiB 含 mip)、512px 分塊、1280×800 視窗、60 Hz 螢幕、NVIDIA RTX A2000、Windows 11、release 建置。
 兩者使用同一份 `proto-common`(視口、金字塔、基準腳本),腳本以時間決定視口,結果可直接比較。
 
@@ -9,7 +11,7 @@
 # GPUI(在 prototypes/gpui-canvas)
 cargo run --release -- --bench           # CANVAS_BASELINE=1 = 不畫分塊,量框架自己的節奏
 # NSH(在 prototypes/nsh-canvas;需要 LIBCLANG_PATH 指向 LLVM)
-$env:CANVAS_BENCH=1; cargo run --release
+$env:CANVAS_BENCH=1; cargo run --profile dist
 ```
 
 ## 數字(fps,越高越好;數字是連續多次的結果)
@@ -53,11 +55,11 @@ $env:CANVAS_BENCH=1; cargo run --release
 重跑:
 
 ```powershell
-cargo run --release -p app-core --example headless                 # 無 UI 基準,寫 bench-headless.txt
+cargo run --profile dist -p app-core --example headless                 # 無 UI 基準,寫 bench-headless.txt
 # GPUI(prototypes/gpui-canvas)
 .\target\release\gpui-canvas.exe --scenario                        # 寫 bench-gpui-app.txt,自動結束
 # NSH(prototypes/nsh-canvas;需 LLVM 環境變數)
-$env:CANVAS_SCENARIO=1; .\target\release\nsh-canvas.exe            # 寫 bench-nsh-app.txt,自動結束
+$env:CANVAS_SCENARIO=1; .\target\dist\nsh-canvas.exe            # 寫 bench-nsh-app.txt,自動結束
 $env:APP_CORE_VERBOSE=1                                            # 報告多印每次分塊拉取的時間線
 ```
 
