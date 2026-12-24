@@ -33,6 +33,7 @@ fn an_effect_changes_what_is_shown_but_not_the_pixels() {
     let filter = ProcedureCall { name: "gimp:invert".into(), args: vec![] };
     let effect = e.execute(Command::AddEffect { doc, layer, filter, at: None }).unwrap().created_effects[0];
     assert_eq!(pixel(&e, doc), [0, 255, 255, 255]);
+    assert_eq!(e.layer_preview(doc, layer, 1, 1).unwrap(), [0, 255, 255, 255], "the thumbnail shows the filter");
     // Painting goes to the unfiltered pixels and is shown filtered.
     e.execute(Command::Fill { doc, layer, color: Rgba { r: 0.0, g: 0.0, b: 1.0, a: 1.0 } }).unwrap();
     assert_eq!(pixel(&e, doc), [255, 255, 0, 255]);

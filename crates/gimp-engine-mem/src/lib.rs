@@ -398,13 +398,15 @@ impl MemEngine {
         let slot = self.inner.slot(doc)?;
         let st = slot.core.lock().unwrap().state().clone();
         let layer = st.layer(layer).ok_or(EngineError::LayerNotFound(doc, layer))?;
+        // 有非破壞性濾鏡時縮圖顯示套用後的像素。
+        let tiles = layer.effected.as_ref().map_or(&layer.tiles, |e| &e.tiles);
         let mut pixels = vec![0; len];
         for y in 0..h {
             for x in 0..w {
                 let lx = ((2 * x as u64 + 1) * layer.size.w as u64 / (2 * w as u64)) as u32;
                 let ly = ((2 * y as u64 + 1) * layer.size.h as u64 / (2 * h as u64)) as u32;
                 let coord = TileCoord { tx: (lx / STORE_TILE) as _, ty: (ly / STORE_TILE) as _ };
-                if let Some(tile) = layer.tiles.get(&coord) {
+                if let Some(tile) = tiles.get(&coord) {
                     let src = ((ly % STORE_TILE * STORE_TILE + lx % STORE_TILE) as usize) * layer.bpp;
                     let dst = ((y * w + x) * 4) as usize;
                     pixels[dst..dst + 4].copy_from_slice(&px8(&tile[src..src + layer.bpp], layer.raw));
