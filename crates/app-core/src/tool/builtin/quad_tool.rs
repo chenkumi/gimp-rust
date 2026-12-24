@@ -101,6 +101,9 @@ pub fn info(kind: Kind) -> ToolInfo {
         };
         options.push(option("constrain-axis", "Constrain axis", ParamType::Bool, Value::Bool(false), OptionWidget::Checkbox));
         options.push(option("rotation-order", "Rotation order", ParamType::String, Value::String("xyz".into()), OptionWidget::Choice(choices)));
+        options.push(option("local-frame", "Local frame", ParamType::Bool, Value::Bool(false), OptionWidget::Checkbox));
+        let choices = PIVOTS.iter().map(|(v, l, _)| OptionChoice { value: Value::String((*v).into()), label: (*l).into() }).collect();
+        options.push(option("pivot", "Pivot", ParamType::String, Value::String("center".into()), OptionWidget::Choice(choices)));
     }
     if kind == Kind::Unified {
         options.push(ToolOptionSpec {
@@ -217,9 +220,22 @@ impl State {
         self.three.unwrap_or_else(|| Three::new(self.start_box().0))
     }
 
+    /// [`Self::three`] restated for the "Rotation order" and "Pivot" options; the shape stays.
+    fn three_for(&self, env: &ToolEnv) -> Three {
+        let (min, size) = self.start_corner();
+        self.three().reordered(rotation_order(env)).pivoted(pivot_anchor(env), min, size)
+    }
+
+    /// The top left corner and size of [`Self::start_box`].
+    fn start_corner(&self) -> (P, (f32, f32)) {
+        let (middle, size) = self.start_box();
+        ((middle.0 - size.0 / 2.0, middle.1 - size.1 / 2.0), size)
+    }
+
     /// Moves the corners to where `three` puts them; refused (unchanged) when one would be behind the camera.
     fn set_three(&mut self, three: Three) {
-        let (pivot, size) = self.start_box();
+        let (min, size) = self.start_corner();
+        let pivot = three.pivot(min, size);
         let to = self.start.map(|p| three.project(p, pivot, size));
         if to.iter().all(Option::is_some) {
             (self.three, self.to) = (Some(three), to.map(|p| p.unwrap_or_default()));
@@ -545,6 +561,26 @@ fn rotation_order(env: &ToolEnv) -> u8 {
     }
 }
 
+/// The nine places of GIMP's pivot selector, as fractions of the box.
+const PIVOTS: [(&str, &str, (f64, f64)); 9] = [
+    ("top-left", "Top left", (0.0, 0.0)),
+    ("top", "Top", (0.5, 0.0)),
+    ("top-right", "Top right", (1.0, 0.0)),
+    ("left", "Left", (0.0, 0.5)),
+    ("center", "Center", (0.5, 0.5)),
+    ("right", "Right", (1.0, 0.5)),
+    ("bottom-left", "Bottom left", (0.0, 1.0)),
+    ("bottom", "Bottom", (0.5, 1.0)),
+    ("bottom-right", "Bottom right", (1.0, 1.0)),
+];
+
+fn pivot_anchor(env: &ToolEnv) -> (f64, f64) {
+    match env.options.get("pivot") {
+        Some(Value::String(s)) => PIVOTS.iter().find(|p| p.0 == s).map_or((0.5, 0.5), |p| p.2),
+        _ => (0.5, 0.5),
+    }
+}
+
 /// In the order of GIMP's `rotation_order` numbers.
 const ROTATION_ORDERS: [(&str, &str); 6] = [("xyz", "X, Y, Z"), ("zyx", "Z, Y, X"), ("yzx", "Y, Z, X"), ("xzy", "X, Z, Y"), ("zxy", "Z, X, Y"), ("yxz", "Y, X, Z")];
 
@@ -726,29 +762,65 @@ impl QuadTool {
             Grab::Unified(part) => unified(&drag.from, part, drag.start, e.pos, e.mods.ctrl || e.mods.shift),
             Grab::Camera | Grab::Slide | Grab::Turn => {
                 let mut next = drag.from.clone();
-                let three = next.three().reordered(rotation_order(env));
+                let three = next.three_for(env);
                 // "Constrain axis" (Shift flips it) keeps the drag to one direction; not along the Z axis (Ctrl).
                 let constrain = env.options.bool("constrain-axis").unwrap_or(false) != e.mods.shift;
-                let pos = if constrain && !(e.mods.ctrl && !matches!(drag.grab, Grab::Camera)) {
-                    if drag.axis.is_none() && d.0.hypot(d.1) >= CONSTRAINT_MIN_DIST * e.image_per_screen {
-                        drag.axis = Some(d.0.abs() >= d.1.abs());
-                    }
-                    match drag.axis {
-                        Some(true) => (e.pos.0, drag.start.1),
-                        Some(false) => (drag.start.0, e.pos.1),
-                        None => drag.start,
-                    }
-                } else {
-                    e.pos
+                let constrain = constrain && !(e.mods.ctrl && !matches!(drag.grab, Grab::Camera));
+                // "Local frame" (Alt flips it). Rotation only uses it for a constrained or Z drag, as in GIMP.
+                let local = env.options.bool("local-frame").unwrap_or(false) != e.mods.alt;
+                let local = match drag.grab {
+                    Grab::Slide => local,
+                    Grab::Turn => local && (constrain || e.mods.ctrl),
+                    _ => false,
                 };
-                let d = sub(pos, drag.start);
+                if constrain && drag.axis.is_none() && !local && d.0.hypot(d.1) >= CONSTRAINT_MIN_DIST * e.image_per_screen {
+                    drag.axis = Some(d.0.abs() >= d.1.abs());
+                }
+                let pos = match drag.axis.filter(|_| constrain && !local) {
+                    Some(true) => (e.pos.0, drag.start.1),
+                    Some(false) => (drag.start.0, e.pos.1),
+                    None if constrain && !local => drag.start,
+                    None => e.pos,
+                };
+                // In the local frame the constraint is on the plane's own axes.
+                let mut keep = |v: (f64, f64)| {
+                    if !constrain {
+                        return Some(v);
+                    }
+                    if drag.axis.is_none() && d.0.hypot(d.1) >= CONSTRAINT_MIN_DIST * e.image_per_screen {
+                        drag.axis = Some(v.0.abs() >= v.1.abs());
+                    }
+                    drag.axis.map(|x| if x { (v.0, 0.0) } else { (0.0, v.1) })
+                };
+                let (min, size) = next.start_corner();
+                let pivot = three.pivot(min, size);
+                let screen = 1.0 / e.image_per_screen;
                 let three = match drag.grab {
-                    Grab::Camera => Three { camera: (three.camera.0 + d.0 as f64, three.camera.1 + d.1 as f64), ..three },
+                    Grab::Camera => {
+                        let d = sub(pos, drag.start);
+                        Three { camera: (three.camera.0 + d.0 as f64, three.camera.1 + d.1 as f64), ..three }
+                    }
+                    Grab::Slide if local && e.mods.ctrl => three.moved_along_normal((pos.0 - drag.start.0) as f64),
+                    Grab::Slide if local => match three.local_delta(drag.start, pos, pivot, size).and_then(&mut keep) {
+                        Some(delta) => three.moved_local(delta),
+                        None => three,
+                    },
                     Grab::Slide => three.moved(drag.start, pos, e.mods.ctrl),
                     _ => {
-                        let (pivot, _) = next.start_box();
-                        let shift = (three.offset[0] as f32, three.offset[1] as f32);
-                        three.rotated(drag.start, pos, add(pivot, shift), 1.0 / e.image_per_screen, e.mods.ctrl)
+                        let Some(center) = three.project(pivot, pivot, size) else { return ToolOutput::none() };
+                        if local && e.mods.ctrl {
+                            let angle = |p: P| ((p.1 - center.1) as f64).atan2((p.0 - center.0) as f64);
+                            let mut turn = angle(pos) - angle(drag.start);
+                            turn -= (turn / std::f64::consts::TAU).round() * std::f64::consts::TAU;
+                            three.turned_local([0.0, 0.0, -turn * three.facing(pivot, size)])
+                        } else if local {
+                            match three.local_turn(drag.start, pos, pivot, size, screen).and_then(&mut keep) {
+                                Some((x, y)) => three.turned_local([x, y, 0.0]),
+                                None => three,
+                            }
+                        } else {
+                            three.rotated(drag.start, pos, center, screen, e.mods.ctrl)
+                        }
                     }
                 };
                 next.set_three(three);
@@ -809,10 +881,10 @@ impl Tool for QuadTool {
         self.state.as_ref().map_or_else(ToolOutput::none, |s| self.shown(s))
     }
 
-    /// A new rotation order restates the angles; the shape stays.
+    /// A new rotation order or pivot restates the angles and offset; the shape stays.
     fn option_changed(&mut self, name: &str, _: &Value, env: &ToolEnv) -> ToolOutput {
-        let Some(s) = self.state.as_mut().filter(|_| name == "rotation-order") else { return ToolOutput::none() };
-        s.set_three(s.three().reordered(rotation_order(env)));
+        let Some(s) = self.state.as_mut().filter(|_| matches!(name, "rotation-order" | "pivot")) else { return ToolOutput::none() };
+        s.set_three(s.three_for(env));
         let shown = s.clone();
         self.shown(&shown)
     }
@@ -841,7 +913,7 @@ impl Tool for QuadTool {
     fn set_field(&mut self, name: &str, value: f64, env: &ToolEnv) -> ToolOutput {
         let Some(s) = self.state.as_mut().filter(|s| frame::valid(&s.base, env)) else { return ToolOutput::none() };
         if self.kind == Kind::Depth {
-            let mut t = s.three().reordered(rotation_order(env));
+            let mut t = s.three_for(env);
             match name {
                 "angle-x" => t.angle[0] = value.to_radians(),
                 "angle-y" => t.angle[1] = value.to_radians(),
