@@ -601,8 +601,8 @@ const FILTER_PROP_COLOR: u32 = 8;
 fn write_effect(o: &mut Out, e: &gimp_engine::EffectInfo, w: u32, h: u32, mask: &(Vec<u8>, u32)) -> Result<()> {
     use crate::xcf_filters::Prop;
     let (operation, version, mut props) = crate::xcf_filters::to_gimp(&e.procedure, &e.args);
-    // 這兩個運算自己決定輸出大小(GEGL 預設 1024×768);我們固定用圖層大小。
-    if matches!(operation.as_str(), "gegl:noise-solid" | "gegl:plasma") {
+    // 這些產生器自己決定輸出大小(GEGL 預設 1024×768);我們固定用圖層大小。
+    if matches!(operation.as_str(), "gegl:noise-solid" | "gegl:plasma" | "gegl:sinus" | "gegl:spiral" | "gegl:diffraction-patterns") {
         props.extend([("width".into(), Prop::Int(w as i32)), ("height".into(), Prop::Int(h as i32))]);
     }
     for text in ["", "", operation.as_str(), version] {
