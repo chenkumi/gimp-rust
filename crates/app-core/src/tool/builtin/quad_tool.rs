@@ -102,6 +102,15 @@ pub fn info(kind: Kind) -> ToolInfo {
         options.push(option("constrain-axis", "Constrain axis", ParamType::Bool, Value::Bool(false), OptionWidget::Checkbox));
         options.push(option("rotation-order", "Rotation order", ParamType::String, Value::String("xyz".into()), OptionWidget::Choice(choices)));
     }
+    if kind == Kind::Unified {
+        options.push(ToolOptionSpec {
+            param: ParamSpec { name: "frompivot-scale".into(), label: "Scale around pivot".into(), ty: ParamType::Bool, default: Some(Value::Bool(false)), range: None },
+            scope: OptionScope::Snapshot,
+            widget: OptionWidget::Checkbox,
+            group: "Transform".into(),
+            when: vec![],
+        });
+    }
     if matches!(kind, Kind::Perspective | Kind::Unified) {
         for (name, label) in [("constrain-perspective", "Constrain handles"), ("frompivot-perspective", "Around center")] {
             options.push(ToolOptionSpec {
@@ -354,16 +363,19 @@ fn perspective(from: &State, i: usize, d: P, constrain: bool, around: bool) -> S
     let mut s = from.clone();
     s.to[i] = add(from.to[i], d);
     if around {
-        let pivot = from.pivot.unwrap_or_else(|| from.middle());
-        if let (Some(before), Some(after)) = (from.matrix(), s.matrix()) {
-            if let Some((x, y)) = invert_point(before, pivot) {
-                let w = after[6] * x + after[7] * y + 1.0;
-                let moved = ((after[0] * x + after[2] * y + after[4]) / w, (after[1] * x + after[3] * y + after[5]) / w);
-                s.to = s.to.map(|p| sub(p, sub(moved, pivot)));
-            }
-        }
+        keep_pivot(from, &mut s);
     }
     s
+}
+
+/// Shifts `s` so that the point under the pivot stays where it was (`get_pivot_delta`).
+fn keep_pivot(from: &State, s: &mut State) {
+    let pivot = from.pivot.unwrap_or_else(|| from.middle());
+    let (Some(before), Some(after)) = (from.matrix(), s.matrix()) else { return };
+    let Some((x, y)) = invert_point(before, pivot) else { return };
+    let w = after[6] * x + after[7] * y + 1.0;
+    let moved = ((after[0] * x + after[2] * y + after[4]) / w, (after[1] * x + after[3] * y + after[5]) / w);
+    s.to = s.to.map(|p| sub(p, sub(moved, pivot)));
 }
 
 /// A Unified Transform drag of `part` from `start` to `now`.
@@ -703,6 +715,14 @@ impl QuadTool {
                 let on = |name: &str| env.options.bool(name).unwrap_or(false);
                 perspective(&drag.from, i, d, on("constrain-perspective") != e.mods.shift, on("frompivot-perspective") != e.mods.ctrl)
             }
+            // Scaling: Shift keeps the aspect, Ctrl flips "Scale around pivot" (`gimptooltransformgrid.c`).
+            Grab::Unified(part @ (Part::Scale(_) | Part::Side(_))) => {
+                let mut next = unified(&drag.from, part, drag.start, e.pos, e.mods.shift);
+                if env.options.bool("frompivot-scale").unwrap_or(false) != e.mods.ctrl {
+                    keep_pivot(&drag.from, &mut next);
+                }
+                next
+            }
             Grab::Unified(part) => unified(&drag.from, part, drag.start, e.pos, e.mods.ctrl || e.mods.shift),
             Grab::Camera | Grab::Slide | Grab::Turn => {
                 let mut next = drag.from.clone();
@@ -975,6 +995,16 @@ mod tests {
         assert!(close(side.to[0], (0.0, 0.0)) && close(side.to[3], (15.0, 10.0)), "{:?}", side.to);
         let sheared = unified(&state(), Part::Shear((0, 1)), (2.0, 0.0), (6.0, 7.0), false);
         assert!(close(sheared.to[0], (4.0, 0.0)) && close(sheared.to[2], (0.0, 10.0)));
+    }
+
+    #[test]
+    fn scaling_around_the_pivot_leaves_it_in_place() {
+        let mut from = state();
+        from.pivot = Some((5.0, 5.0));
+        let mut s = unified(&from, Part::Scale(3), (10.0, 10.0), (15.0, 15.0), false);
+        keep_pivot(&from, &mut s);
+        assert!(close(at(s.matrix().unwrap(), (5.0, 5.0)), (5.0, 5.0)), "{:?}", s.to);
+        assert!(close(sub(s.to[3], s.to[0]), (15.0, 15.0)), "the size is the one the drag gave: {:?}", s.to);
     }
 
     #[test]
