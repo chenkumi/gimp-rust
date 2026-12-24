@@ -73,7 +73,9 @@ fn image_gradient(a: &Args) -> TileFn {
                 max = 2;
             }
             let v = if direction { g[max].2.atan2(g[max].1) } else { g[max].0 };
-            [v, v, v, win.get(x, y, Abyss::None)[3]]
+            // GEGL 的輸出是沒有 alpha 的浮點單通道,當線性灰階:換回這裡的非線性空間,alpha 為 1。
+            let v = crate::colorprocs::oetf(v.clamp(0.0, 1.0));
+            [v, v, v, 1.0]
         })
     })
 }
@@ -158,8 +160,9 @@ fn sinus(a: &Args) -> TileFn {
     }
     if arg(a, "tiling", 1.0) != 0.0 {
         for row in &mut c {
-            row[0] = (row[0] / turn).round() * turn;
-            row[1] = (row[1] / turn).round() * turn;
+            // 原始碼的 `ROUND` 是 `(int) (x + 0.5)`:負數往零截斷,不是四捨五入。
+            row[0] = (row[0] / turn + 0.5).trunc() * turn;
+            row[1] = (row[1] / turn + 0.5).trunc() * turn;
         }
     }
     Box::new(move |win, out| {

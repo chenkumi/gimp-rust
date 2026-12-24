@@ -105,7 +105,12 @@ fn run_point(cx: &mut ProcedureContext<'_>, space: Space, build: &dyn Fn(Scan<'_
             for ty in 0..tiles_y {
                 for tx in 0..tiles_x {
                     match image.read_tile(layer, TileCoord { tx, ty }) {
-                        Ok(Some(t)) => decode_tile(&t).into_iter().for_each(|p| visit(to_space(p))),
+                        // 分塊是滿格的:圖層以外的部分(透明黑)不能算進統計。
+                        Ok(Some(t)) => decode_tile(&t)
+                            .into_iter()
+                            .enumerate()
+                            .filter(|(i, _)| ((t.rect.x + (*i as u32 % tile) as i32) as i64) < bounds.w as i64 && ((t.rect.y + (*i as u32 / tile) as i32) as i64) < bounds.h as i64)
+                            .for_each(|(_, p)| visit(to_space(p))),
                         _ => missing = true,
                     }
                 }

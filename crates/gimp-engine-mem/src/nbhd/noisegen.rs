@@ -241,8 +241,8 @@ fn perlin_noise(args: &Args) -> TileFn {
     let alpha = arg(args, "alpha", 1.2);
     let beta = arg(args, "scale", 1.8);
     let n = arg(args, "n", 3.0).clamp(0.0, 20.0) as u32;
-    pixelwise(move |_, x, y| {
-        let (mut px, mut py) = (x as f64 / 50.0, y as f64 / 50.0);
+    pixelwise(move |win, x, y| {
+        let (mut px, mut py) = ((x - win.layer.x) as f64 / 50.0, (y - win.layer.y) as f64 / 50.0);
         let (mut sum, mut scale) = (0.0, 1.0);
         for _ in 0..n {
             sum += noise2(px, py) / scale;
@@ -250,7 +250,8 @@ fn perlin_noise(args: &Args) -> TileFn {
             px *= beta;
             py *= beta;
         }
-        let v = sum as f32;
+        // `gegl:perlin-noise`(`zoff` 預設 -1,所以是二維):`值 · 0.5 + 0.5`,線性灰階(`Y float`)。
+        let v = sum as f32 * 0.5 + 0.5;
         [v, v, v, 1.0]
     })
 }

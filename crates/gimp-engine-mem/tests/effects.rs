@@ -189,3 +189,18 @@ fn a_gegl_graph_runs_its_steps_in_order() {
     e.execute(Command::AddEffect { doc, layer, filter: graph("gegl:invert-gamma gegl:invert-gamma invert-gamma"), at: None }).unwrap();
     assert_eq!(pixel(&e, doc), [255, 0, 0, 255], "three inversions as a filter");
 }
+
+/// 先掃描再處理的濾鏡只看圖層內的像素:分塊邊緣以外的透明黑不能把最小值拉到 0。
+#[test]
+fn a_filter_that_scans_the_layer_ignores_the_tile_padding() {
+    let path = std::env::temp_dir().join(format!("gimp-rust-scan-{}.png", std::process::id()));
+    let mut enc = png::Encoder::new(std::fs::File::create(&path).unwrap(), 2, 1);
+    enc.set_color(png::ColorType::Rgba);
+    enc.write_header().unwrap().write_image_data(&[50, 50, 50, 255, 200, 200, 200, 255]).unwrap();
+    let e = MemEngine::new();
+    let doc = e.execute(Command::OpenDocument { path: path.clone() }).unwrap().created_docs[0];
+    let _ = std::fs::remove_file(path);
+    let layer = e.document(doc).unwrap().layers[0].id;
+    e.execute(Command::ApplyFilter { doc, layer, filter: ProcedureCall::new("gegl:stretch-contrast-hsv"), region: None }).unwrap();
+    assert_eq!(e.flatten(doc).unwrap().data[..8], [0, 0, 0, 255, 255, 255, 255, 255]);
+}
