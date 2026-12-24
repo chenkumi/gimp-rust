@@ -1,6 +1,6 @@
 # 選單功能盤點
 
-依 `gimp-master` 的 `menus/image-menu.ui.in.in` 對照 NSH 前端的選單(2026-12-23;2026-12-25 對照現況更新)。用標籤比對後人工複核;只列**缺的**,名稱不同但功能已有的不列(例如 Raise / Lower layer、遮罩操作、Sharpen (Unsharp Mask)、Color to Grayscale、Clip RGB)。停靠面板類(Windows、Histogram、Undo History)已是面板;Tools 選單等同工具列,缺的工具見 `tool-roadmap.md`;Debug、Help 不列。
+依 `gimp-master` 的 `menus/image-menu.ui.in.in` 對照 NSH 前端的選單(2026-12-23;2026-12-25 對照現況更新)。用標籤比對後人工複核;只列**缺的**,名稱不同但功能已有的不列(例如 Raise / Lower layer、遮罩操作、Sharpen (Unsharp Mask)、Color to Grayscale、Clip RGB)。停靠面板另見下方〈面板盤點〉;Tools 選單等同工具列,缺的工具見 `tool-roadmap.md`;Debug、Help 不列。
 
 「小」= 引擎已有對應能力,只差選單或少量程式。
 
@@ -25,3 +25,33 @@ View 選單與 GIMP 的差異:視圖旋轉 / 翻轉時尺規不跟著轉,文字�
 格線顏色只有前景色(GIMP 另有背景色,虛線的另一段固定白色),以四個預設色設定、沒有顏色對話框,畫面上半透明;Print Size 的 X / Y 解析度相等時連動,沒有連動開關。
 
 Display Filters 是 View 下的子選單,一次只能套一個(GIMP 可疊多個),沒有 ACES 曲線與 Clip Warning。Dot for Dot 以 96 ppi 當螢幕解析度,只看影像的水平解析度。Open Location 下載用系統的 curl,存到暫存資料夾再開啟。
+
+# 面板盤點
+
+2026-12-25。GIMP 端依 `app/dialogs/dialogs.c` 的可停靠面板註冊與 `menus/*-menu.ui` 的動作;本專案端讀 `prototypes/nsh-canvas/src/lib.rs` 的各 `*_section` / `*_panel` 與 `app-core`。用程式碼比對,沒有逐一在畫面上操作;只列缺的,功能在別處有(例如選單列)的不算缺。
+
+已有的面板:Toolbox、工具選項(含 Color 分頁與對稱設定)、Layers(含濾鏡清單)、Channels、Paths(後兩者在有項目時出現)、Selection Editor、Gradients、Palettes、Patterns、Fonts、Images、Navigation、Pointer、Sample Points、Histogram、Undo History。
+
+## 圖層、通道、路徑
+
+| 面板 | 缺 | 備註 |
+|---|---|---|
+| Layers | **改圖層名稱** | 引擎的 `LayerPatch` 有 `name`,介面沒有入口 |
+| Layers | **鎖定 / 解鎖** | 引擎有 `locked`(XCF 會讀寫),介面沒有開關:開到鎖定圖層的 XCF 無法解鎖。透明度鎖與位置鎖引擎也沒有 |
+| Layers | **拖曳排序、把圖層移入或移出群組** | Raise / Lower / to top / to bottom 只在同一層內移動;新增圖層可以加進作用中的群組 |
+| Layers | 色彩標籤、右鍵選單、圖層清單搜尋、混合色彩空間與合成模式選項 | |
+| Channels | 新增空白通道、調整順序、色彩標籤、顏色分量(R / G / B / A)的顯示與編輯開關 | 通道目前由 Selection 的「Save to Channel」產生 |
+| Paths | 新增空白路徑、調整順序、合併可見路徑、複製 / 貼上、SVG 匯入 / 匯出、色彩標籤、轉向量圖層 | |
+
+## 資源與其他
+
+| 面板 | 缺 | 備註 |
+|---|---|---|
+| Brushes | 整個面板(縮圖、複製、刪除、重新整理) | 目前只在工具選項有名稱清單與產生式筆刷編輯器 |
+| Gradients | 新增、複製、刪除、改名、匯入 | 編輯在漸層工具上做;使用者 `.ggr` 會讀入 |
+| Patterns | 使用者圖樣檔(`.pat`)、複製 / 刪除 | 只有內建圖樣 |
+| Palettes | 匯入、複製、欄數、顏色名稱、排序 | |
+| Undo History | 清除歷史、步驟縮圖 | |
+| Sample Points / Pointer | LAB / LCh / CMYK 讀值;Pointer 只有座標與 RGB | 檢色工具有 LAB / LCh / CMYK |
+| Color | RGB / HSV / CMYK 滑桿、顏色歷史 | |
+| 沒有的面板 | Colormap(Indexed 色表)、Tool Presets、Dynamics 與 MyPaint 筆刷面板、Templates、Buffers、Document History、Error Console、Dashboard、Device Status | 範本在 New Image、具名緩衝區在「Paste Named…」、最近檔案在 Open Recent |

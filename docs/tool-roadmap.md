@@ -124,5 +124,5 @@
 
 - GIMP 的**選單功能**:見 `menu-inventory.md`。
 - **檔案格式**(XCF、PNG、JPEG、WebP、BMP、TIFF、GIF、PSD;各格式未做的部分見各 `*_format.rs` 檔頭與 `execution-plan.md` 第十輪)與**色彩管理**。
-- 面板(圖層、通道、路徑、歷史、筆刷、圖樣、漸層、調色盤)。
+- 面板:見 `menu-inventory.md` 的〈面板盤點〉。
 - 每個工具的**選項細節**要在動工時從原始碼對齊,這份清單只標了「缺什麼」的大項。
