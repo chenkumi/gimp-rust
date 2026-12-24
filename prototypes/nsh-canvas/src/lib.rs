@@ -771,6 +771,7 @@ struct Chrome {
     pointer: bool,
     sample_points: bool,
     selection_editor: bool,
+    colormap: bool,
     brushes: bool,
     gradients: bool,
     palettes: bool,
@@ -783,7 +784,7 @@ struct Chrome {
 
 impl Default for Chrome {
     fn default() -> Self {
-        Self { rulers: true, statusbar: true, toolbox: true, tool_options: true, layers: true, channels: false, paths: false, undo_history: false, histogram: false, navigation: false, pointer: false, sample_points: false, selection_editor: false, brushes: false, gradients: false, palettes: false, patterns: false, fonts: false, images: false, hide_docks: false }
+        Self { rulers: true, statusbar: true, toolbox: true, tool_options: true, layers: true, channels: false, paths: false, undo_history: false, histogram: false, navigation: false, pointer: false, sample_points: false, selection_editor: false, colormap: false, brushes: false, gradients: false, palettes: false, patterns: false, fonts: false, images: false, hide_docks: false }
     }
 }
 
@@ -808,6 +809,7 @@ fn window_entries() -> Vec<Entry> {
         chrome_check("Channels", |c| c.channels, |c| c.channels = !c.channels),
         chrome_check("Paths", |c| c.paths, |c| c.paths = !c.paths),
         chrome_check("Selection Editor", |c| c.selection_editor, |c| c.selection_editor = !c.selection_editor),
+        chrome_check("Colormap", |c| c.colormap, |c| c.colormap = !c.colormap),
         chrome_check("Brushes", |c| c.brushes, |c| c.brushes = !c.brushes),
         chrome_check("Gradients", |c| c.gradients, |c| c.gradients = !c.gradients),
         chrome_check("Palettes", |c| c.palettes, |c| c.palettes = !c.palettes),
@@ -1006,7 +1008,7 @@ struct FileStatus(String);
 
 /// Which side panel sections are folded: the layers (mask 2).
 #[derive(Clone, Default, PartialEq)]
-struct Folded(u16);
+struct Folded(u32);
 
 /// The layer groups the layers panel shows collapsed (layer ids).
 #[derive(Clone, Default, PartialEq)]
@@ -4173,7 +4175,7 @@ fn layers_panel() -> impl IntoElement {
         )
 }
 
-fn folded(bit: u16) -> bool {
+fn folded(bit: u32) -> bool {
     global::<Folded>().get().0 & bit != 0
 }
 
@@ -4489,7 +4491,7 @@ fn brushes_section() -> impl IntoElement {
                         .gap(px(GAP))
                         .child(chip(|| "New".into(), || false, || session().new_brush()))
                         .child(chip(|| "Duplicate".into(), || false, || dispatch(Intent::DuplicateBrush)))
-                        .child(chip(|| "Delete".into(), || false, || dispatch(Intent::DeleteBrush)))
+                        .child(delete_chip(|| format!("brush {}", model().brush_name), || Intent::DeleteBrush))
                         .child(chip(|| "Import…".into(), || false, import_resource)),
                 )
                 .child(view().flex_row().flex_wrap().gap(px(GAP)).child(each(|| model().brush_names.clone(), |n: &String| n.clone(), tile)))
@@ -4523,7 +4525,7 @@ fn gradient_tools() -> impl IntoElement {
                 .flex_wrap()
                 .gap(px(GAP))
                 .child(chip(|| "Duplicate".into(), || false, || dispatch(Intent::DuplicateGradient)))
-                .child(chip(|| "Delete".into(), || false, || dispatch(Intent::DeleteGradient)))
+                .child(delete_chip(|| format!("gradient {}", model().gradient), || Intent::DeleteGradient))
                 .child(chip(|| "Import…".into(), || false, import_resource)),
         )
         .child(
@@ -4577,6 +4579,73 @@ fn gradients_section() -> impl IntoElement {
 /// The palette whose Delete button was pressed once.
 #[derive(Clone, Default, PartialEq)]
 struct PaletteDelete(String);
+
+/// Which other resource is waiting for its second Delete press.
+#[derive(Clone, Default, PartialEq)]
+struct PendingDelete(String);
+
+/// Deleting removes a file, so it takes a second press; `key` names the thing that would go.
+fn delete_chip(key: impl Fn() -> String + Clone + 'static, intent: impl Fn() -> Intent + 'static) -> impl IntoElement {
+    let shown = key.clone();
+    chip(
+        move || if global::<PendingDelete>().get().0 == shown() { "Confirm delete".into() } else { "Delete".into() },
+        || false,
+        move || {
+            let key = key();
+            if global::<PendingDelete>().get().0 == key {
+                global::<PendingDelete>().set(PendingDelete::default());
+                dispatch(intent());
+            } else {
+                global::<PendingDelete>().set(PendingDelete(key));
+            }
+        },
+    )
+}
+
+/// The colormap of an indexed image: picking a swatch selects the entry and makes it the foreground colour.
+fn colormap_section() -> impl IntoElement {
+    let swatch = |item: ReadSignal<(usize, [u8; 3])>, _index: ReadSignal<usize>| {
+        view()
+            .w(px(20.0))
+            .h(px(20.0))
+            .bg(move || {
+                let [r, g, b] = item.get().1;
+                rgb(u32::from_be_bytes([0, r, g, b]))
+            })
+            .border_1()
+            .border_color(move || rgb(if model().colormap_entry == Some(item.get().0) { TEXT() } else { BORDER() }))
+            .on_press(move || {
+                let (index, [r, g, b]) = item.get_untracked();
+                dispatch(Intent::SelectColormapEntry(index));
+                let a = |v: u8| v as f32 / 255.0;
+                session().set_color(false, gimp_engine::Rgba { r: a(r), g: a(g), b: a(b), a: model().foreground_alpha });
+                refresh_model();
+            })
+    };
+    view().flex_col().child(hairline()).child(section_header("Colormap", 65536)).child(when(
+        || !folded(65536),
+        move || {
+            view()
+                .flex_col()
+                .gap(px(GAP))
+                .p(px(PAD))
+                .child(
+                    view()
+                        .flex_row()
+                        .flex_wrap()
+                        .gap(px(GAP))
+                        .child(chip(|| "Change color".into(), || false, || dispatch(Intent::SetColormapEntry)))
+                        .child(chip(|| "Add color".into(), || false, || dispatch(Intent::AddColormapEntry)))
+                        .child(chip(|| "Delete".into(), || false, || dispatch(Intent::DeleteColormapEntry))),
+                )
+                .child(view().flex_row().flex_wrap().gap(px(SWATCH_GAP)).child(each(
+                    || model().colormap.into_iter().enumerate().collect::<Vec<_>>(),
+                    |&(i, c): &(usize, [u8; 3])| (i, c),
+                    swatch,
+                )))
+        },
+    ))
+}
 /// What the palette name field holds until Rename is pressed.
 #[derive(Clone, Default, PartialEq)]
 struct PaletteName(String);
@@ -4719,7 +4788,7 @@ fn patterns_section() -> impl IntoElement {
                 .flex_col()
                 .gap(px(GAP))
                 .p(px(PAD))
-                .child(view().flex_row().flex_wrap().gap(px(GAP)).child(chip(|| "Import…".into(), || false, import_resource)).child(chip(|| "Delete".into(), || false, || dispatch(Intent::DeletePattern))))
+                .child(view().flex_row().flex_wrap().gap(px(GAP)).child(chip(|| "Import…".into(), || false, import_resource)).child(delete_chip(|| format!("pattern {}", model().pattern), || Intent::DeletePattern)))
                 .child(view().flex_row().flex_wrap().gap(px(GAP)).child(each(names, |n: &String| n.clone(), tile)))
         },
     ))
@@ -4780,22 +4849,40 @@ fn pointer_section() -> impl IntoElement {
                 .child(text(|| {
                     let Some(c) = pointer_pixel().and_then(|at| session().color_at(at)) else { return String::new() };
                     let byte = |v: f32| (v.clamp(0.0, 1.0) * 255.0).round() as u32;
-                    format!("{}   #{:02X}{:02X}{:02X}", app_core::pick_text(gimp_engine::ColorPickMode::RgbU8, c), byte(c.r), byte(c.g), byte(c.b))
+                    format!("{}   #{:02X}{:02X}{:02X}", app_core::pick_text(pointer_mode(), c), byte(c.r), byte(c.g), byte(c.b))
                 }).text_color(rgb(MUTED())))
+                .child(view().child(native_dropdown(
+                    button().accessibility_label("Pointer color mode").h(px(FIELD_H)).px_2().flex_row().items_center().bg(rgb(BTN())).child(text(|| pick_mode_name(pointer_mode())).text_color(rgb(TEXT()))),
+                    PICK_MODES.iter().map(|&(label, mode)| check_entry(label, move || pointer_mode() == mode, move || set_color_value("pointer", "mode", mode.index() as f64))).collect(),
+                )))
         }))
+}
+
+const PICK_MODES: [(&str, gimp_engine::ColorPickMode); 10] = [
+    ("Pixel", gimp_engine::ColorPickMode::Pixel),
+    ("RGB (%)", gimp_engine::ColorPickMode::RgbPercent),
+    ("RGB (0..255)", gimp_engine::ColorPickMode::RgbU8),
+    ("Grayscale (%)", gimp_engine::ColorPickMode::Grayscale),
+    ("HSV", gimp_engine::ColorPickMode::Hsv),
+    ("CIE LCh", gimp_engine::ColorPickMode::Lch),
+    ("CIE LAB", gimp_engine::ColorPickMode::Lab),
+    ("CMYK", gimp_engine::ColorPickMode::Cmyk),
+    ("CIE xyY", gimp_engine::ColorPickMode::Xyy),
+    ("CIE Yu'v'", gimp_engine::ColorPickMode::Yuv),
+];
+
+fn pick_mode_name(mode: gimp_engine::ColorPickMode) -> String {
+    PICK_MODES.iter().find(|m| m.1 == mode).map_or_else(String::new, |m| m.0.to_owned())
+}
+
+fn pointer_mode() -> gimp_engine::ColorPickMode {
+    gimp_engine::ColorPickMode::from_index(color_value("pointer", "mode", gimp_engine::ColorPickMode::RgbU8.index() as f64) as u32)
 }
 
 /// One sample point: its number and position, its colour in the chosen mode, a menu for the mode and a button to remove it.
 fn sample_point_row(item: ReadSignal<app_core::SamplePointRow>, index: ReadSignal<usize>) -> impl IntoElement {
     let id = item.get_untracked().id;
-    let modes = [
-        ("Pixel", gimp_engine::ColorPickMode::Pixel),
-        ("RGB (%)", gimp_engine::ColorPickMode::RgbPercent),
-        ("RGB (0..255)", gimp_engine::ColorPickMode::RgbU8),
-        ("Grayscale (%)", gimp_engine::ColorPickMode::Grayscale),
-        ("HSV", gimp_engine::ColorPickMode::Hsv),
-    ];
-    let entries = modes
+    let entries = PICK_MODES
         .iter()
         .map(|&(label, mode)| check_entry(label, move || item.get().mode == mode, move || dispatch(Intent::SetSamplePointMode(id, mode))))
         .collect();
@@ -5296,7 +5383,7 @@ fn export_paths(path: Option<gimp_engine::PathId>) {
     });
 }
 
-fn section_header(label: &'static str, bit: u16) -> impl IntoElement {
+fn section_header(label: &'static str, bit: u32) -> impl IntoElement {
     button()
         .flex_row()
         .items_center()
@@ -8903,6 +8990,7 @@ pub fn App() -> impl IntoElement {
                 .child(channels_section())
                     .child(paths_section())
                     .child(when(|| global::<Chrome>().get().selection_editor, selection_editor_section))
+                    .child(when(|| global::<Chrome>().get().colormap, colormap_section))
                     .child(when(|| global::<Chrome>().get().brushes, brushes_section))
                     .child(when(|| global::<Chrome>().get().gradients, gradients_section))
                     .child(when(|| global::<Chrome>().get().palettes, palettes_section))
@@ -9142,7 +9230,7 @@ pub fn App() -> impl IntoElement {
                                     .child(when(|| !no_document(), move || document.clone())),
                             ))
                             .child(when(
-                                || docks_shown() && { let c = global::<Chrome>().get(); c.tool_options || c.layers || c.histogram || c.undo_history || c.navigation || c.images || c.pointer || c.sample_points || c.selection_editor || c.brushes || c.channels || c.paths || c.gradients || c.palettes || c.patterns || c.fonts },
+                                || docks_shown() && { let c = global::<Chrome>().get(); c.tool_options || c.layers || c.histogram || c.undo_history || c.navigation || c.images || c.pointer || c.sample_points || c.selection_editor || c.colormap || c.brushes || c.channels || c.paths || c.gradients || c.palettes || c.patterns || c.fonts },
                                 move || {
                                     nsh_base::resizable_panel()
                                         .size(px(global::<SideWidth>().get_untracked().0))

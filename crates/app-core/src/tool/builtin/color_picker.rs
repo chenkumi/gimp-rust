@@ -55,13 +55,6 @@ pub fn color_picker_info() -> ToolInfo {
     }
 }
 
-/// babl's CMYK without a profile, from linear RGB; black is 100 % of all four.
-fn cmyk(linear: [f32; 3]) -> [f32; 4] {
-    let max = linear.into_iter().fold(0.0f32, f32::max);
-    let [c, m, y] = linear.map(|v| if max > 0.0 { (max - v) / max } else { 1.0 });
-    [c, m, y, 1.0 - max]
-}
-
 /// The info window's rows for the pixel at `at`.
 fn info_rows(at: (i32, i32), c: Rgba) -> Vec<(String, String)> {
     let byte = |v: f32| (v.clamp(0.0, 1.0) * 255.0).round() as u32;
@@ -71,7 +64,7 @@ fn info_rows(at: (i32, i32), c: Rgba) -> Vec<(String, String)> {
     let [l, a, b] = gimp_engine_mem::rgb_to_lab(linear);
     let chroma = a.hypot(b);
     let hue = if chroma < 0.05 { 0.0 } else { b.atan2(a).to_degrees().rem_euclid(360.0) };
-    let [cy, m, y, k] = cmyk(linear);
+    let [cy, m, y, k] = crate::sample::cmyk(linear);
     // 捨入成 0 的負值不顯示負號。
     let zero = |v: f32| if v.abs() < 0.05 { 0.0 } else { v };
     [

@@ -279,6 +279,9 @@ pub struct Model {
     pub channels: Vec<ChannelRow>,
     /// Which of R, G, B, A are shown and painted on.
     pub components: gimp_engine::command::Components,
+    /// The colormap of an indexed image and the entry picked in its panel.
+    pub colormap: Vec<[u8; 3]>,
+    pub colormap_entry: Option<usize>,
     /// Quick Mask is on, and whether it marks the selected areas (default: the masked ones).
     pub quick_mask: bool,
     pub quick_mask_inverted: bool,
@@ -645,6 +648,11 @@ pub enum Intent {
     ConvertToIndexed { palette: gimp_engine::command::IndexedPalette, dither: gimp_engine::command::IndexedDither, dither_alpha: bool, remove_unused: bool },
     /// Image > Mode > RGB (indexed images).
     ConvertToRgb,
+    /// The Colormap panel: pick an entry, then change it to the foreground colour, add the foreground or delete it.
+    SelectColormapEntry(usize),
+    SetColormapEntry,
+    AddColormapEntry,
+    DeleteColormapEntry,
     /// Layer > Stack: one step up or down, or to the very top or bottom, for the active layer.
     RaiseLayer,
     LowerLayer,
@@ -941,6 +949,10 @@ impl Intent {
             Intent::FlattenImage => "flatten-image",
             Intent::ConvertToIndexed { .. } => "convert-to-indexed",
             Intent::ConvertToRgb => "convert-to-rgb",
+            Intent::SelectColormapEntry(_) => "select-colormap-entry",
+            Intent::SetColormapEntry => "set-colormap-entry",
+            Intent::AddColormapEntry => "add-colormap-entry",
+            Intent::DeleteColormapEntry => "delete-colormap-entry",
             Intent::RaiseLayer => "raise-layer",
             Intent::LowerLayer => "lower-layer",
             Intent::LayerToTop => "layer-to-top",
@@ -1468,6 +1480,8 @@ impl Session {
                 .map(|c| ChannelRow { id: c.id, name: c.name.clone(), color: c.color, visible: c.visible, show_masked: c.show_masked, active: info.active_channel == Some(c.id) })
                 .collect(),
             components: s.engine.components(s.doc).unwrap_or_default(),
+            colormap: info.colormap.clone().unwrap_or_default(),
+            colormap_entry: m.colormap_entry,
             quick_mask: info.quick_mask,
             quick_mask_inverted: info.quick_mask_inverted,
             sample_points: info.sample_points.iter().map(|p| SamplePointRow { id: p.id, x: p.x, y: p.y, mode: p.pick_mode }).collect(),
@@ -3121,6 +3135,19 @@ impl Session {
                 self.host().edit("Convert Image to Indexed", Command::ConvertToIndexed { doc, palette, dither, dither_alpha, remove_unused });
             }
             Intent::ConvertToRgb => self.host().edit("Convert Image to RGB", Command::ConvertToRgb { doc }),
+            Intent::SelectColormapEntry(i) => self.edit_model(|m| m.colormap_entry = Some(i)),
+            Intent::SetColormapEntry | Intent::AddColormapEntry | Intent::DeleteColormapEntry => {
+                use gimp_engine::command::ColormapChange;
+                let c = self.host().foreground();
+                let color = [byte(c.r), byte(c.g), byte(c.b)];
+                let (label, change) = match (intent, m.colormap_entry) {
+                    (Intent::AddColormapEntry, _) => ("Add Color to Colormap", ColormapChange::Add(color)),
+                    (Intent::SetColormapEntry, Some(index)) => ("Change Colormap entry", ColormapChange::Set { index, color }),
+                    (Intent::DeleteColormapEntry, Some(index)) => ("Delete Colormap entry", ColormapChange::Delete(index)),
+                    _ => return self.fail("No colormap entry is selected".to_owned()),
+                };
+                self.host().edit(label, Command::EditColormap { doc, change });
+            }
             Intent::FlattenImage => {
                 let background = self.host().background();
                 self.host().edit("Flatten Image", Command::FlattenImage { doc, background });

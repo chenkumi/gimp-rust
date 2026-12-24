@@ -491,6 +491,15 @@ pub struct MyPaintBrush {
     pub no_erasing: bool,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ColormapChange {
+    /// 換掉一個色;用那個色的像素跟著換。
+    Set { index: usize, color: [u8; 3] },
+    Add([u8; 3]),
+    /// 只能刪沒有像素在用的色。
+    Delete(usize),
+}
+
 /// 轉成索引色時的色表(`GimpConvertPaletteType`)。
 #[derive(Clone, Debug, PartialEq)]
 pub enum IndexedPalette {
@@ -1137,6 +1146,8 @@ pub enum Command {
     ConvertToIndexed { doc: DocId, palette: IndexedPalette, dither: IndexedDither, dither_alpha: bool, remove_unused: bool },
     /// Image > Mode > RGB:索引色影像丟掉色表(像素不變)。
     ConvertToRgb { doc: DocId },
+    /// 色表面板的改色、加色、刪色(`gimpimage-colormap.c`)。
+    EditColormap { doc: DocId, change: ColormapChange },
     /// 對齊或分散圖層(`gimpimage-arrange.c`),一個 Undo 步驟。`anchor` 是各圖層上拿來對齊的點(0..1,GIMP 預設中央;
     /// 等間距分散不使用);`contents` = 用內容範圍而不是圖層邊界。分散至少要三個圖層,否則不動。
     AlignLayers { doc: DocId, layers: Vec<LayerId>, kind: AlignKind, reference: AlignReference, anchor: (f32, f32), contents: bool },

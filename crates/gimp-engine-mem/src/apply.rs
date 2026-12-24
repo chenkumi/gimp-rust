@@ -130,6 +130,54 @@ pub fn union(a: Option<Rect>, b: impl Into<Option<Rect>>) -> Option<Rect> {
     })
 }
 
+/// `gimp_image_set_colormap_entry` / `add_colormap_entry` / `delete_colormap_entry`。
+///
+/// 未對齊:這裡的像素存顏色而不是索引,所以色表裡有兩個相同的色時分不出哪個像素用哪一個(改色會一起改,
+/// 刪掉其中一個不算「使用中」)。
+fn edit_colormap(work: &mut Work, change: gimp_engine::command::ColormapChange) -> Result<(), EngineError> {
+    use gimp_engine::command::ColormapChange;
+    let Some(map) = work.state.colormap.clone() else { return Err(EngineError::NotAllowed("the image is not indexed".into())) };
+    let mut colors = map.colors.clone();
+    let missing = || EngineError::NotAllowed("there is no such colormap entry".into());
+    let opaque = |p: &[u8], c: [u8; 3]| p[3] != 0 && p[..3] == c;
+    match change {
+        ColormapChange::Add(color) => {
+            if colors.len() >= 256 {
+                return Err(EngineError::NotAllowed("the colormap is full".into()));
+            }
+            colors.push(color);
+        }
+        ColormapChange::Delete(index) => {
+            let old = *colors.get(index).ok_or_else(missing)?;
+            if colors.len() == 1 {
+                return Err(EngineError::NotAllowed("the last colormap entry cannot be deleted".into()));
+            }
+            colors.remove(index);
+            let used = !colors.contains(&old) && work.state.layers.iter().filter(|l| l.kind != LayerKind::Group).any(|l| l.tiles.values().any(|t| t.chunks_exact(4).any(|p| opaque(p, old))));
+            if used {
+                return Err(EngineError::NotAllowed("this color is used by the image".into()));
+            }
+        }
+        ColormapChange::Set { index, color } => {
+            let old = std::mem::replace(colors.get_mut(index).ok_or_else(missing)?, color);
+            if old != color {
+                for layer in work.state.layers.iter_mut().filter(|l| l.kind != LayerKind::Group) {
+                    for tile in layer.tiles.values_mut().filter(|t| t.chunks_exact(4).any(|p| opaque(p, old))) {
+                        for p in tile_mut(tile).chunks_exact_mut(4).filter(|p| opaque(p, old)) {
+                            p[..3].copy_from_slice(&color);
+                        }
+                    }
+                }
+                let size = work.state.size;
+                work.mark_dirty(Rect::new(0, 0, size.w, size.h));
+            }
+        }
+    }
+    work.state.colormap = Some(crate::indexed::Colormap::new(colors));
+    work.mark_structure();
+    Ok(())
+}
+
 impl Work {
     pub fn new(state: State, next_layer_id: Arc<AtomicU64>) -> Self {
         // 交易開始時的分塊本來就在色表上。
@@ -407,6 +455,11 @@ pub fn label_of(cmd: &Command) -> String {
         Command::MyPaintBegin { .. } => "MyPaint Brush",
         Command::ConvertToIndexed { .. } => "Convert Image to Indexed",
         Command::ConvertToRgb { .. } => "Convert Image to RGB",
+        Command::EditColormap { change, .. } => match change {
+            gimp_engine::command::ColormapChange::Set { .. } => "Change Colormap entry",
+            gimp_engine::command::ColormapChange::Add(_) => "Add Color to Colormap",
+            gimp_engine::command::ColormapChange::Delete(_) => "Delete Colormap entry",
+        },
         Command::Call(c) => return c.name.clone(),
         Command::Select { shape, .. } => shape_label(shape),
         _ => "Edit",
@@ -2133,6 +2186,7 @@ fn apply_inner(work: &mut Work, cmd: Command, env: &Env<'_>) -> Result<CommandOu
             work.mark_dirty(Rect::new(0, 0, size.w, size.h));
             work.mark_structure();
         }
+        Command::EditColormap { change, .. } => edit_colormap(work, change)?,
         Command::ConvertToRgb { .. } => {
             if work.state.colormap.take().is_none() {
                 return Err(EngineError::NotAllowed("the image is not indexed".into()));

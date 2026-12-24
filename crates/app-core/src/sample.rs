@@ -197,8 +197,10 @@ pub(crate) fn to_hsv(c: Rgba) -> (f32, f32, f32) {
 
 /// A colour as the Pointer and Sample Points panels show it (`gimp_color_frame_update`, the modes the front end offers).
 ///
+/// LCh, LAB, CMYK, xyY and Yu'v' follow babl without a profile: LAB and XYZ relative to D50, CMYK as `K = 1 - max`.
+///
 /// Not aligned: the pixel value is the 8-bit sRGB display value whatever the image's precision (GIMP prints the image's
-/// own values); the modes LCh, LAB, CMYK, xyY and Yu'v' need colour management and show as Pixel.
+/// own values), and the image's ICC and CMYK profiles are not applied.
 pub fn pick_text(mode: gimp_engine::ColorPickMode, c: Rgba) -> String {
     use gimp_engine::ColorPickMode as M;
     let u8s = |v: f32| (v.clamp(0.0, 1.0) * 255.0).round() as u32;
@@ -210,8 +212,43 @@ pub fn pick_text(mode: gimp_engine::ColorPickMode, c: Rgba) -> String {
             let (h, s, v) = to_hsv(c);
             format!("H {:.1}°  S {:.1}%  V {:.1}%  A {:.1}%", h * 360.0, pct(s), pct(v), pct(c.a))
         }
-        M::RgbU8 | M::Pixel | M::Lch | M::Lab | M::Cmyk | M::Xyy | M::Yuv => {
-            format!("R {}  G {}  B {}  A {}", u8s(c.r), u8s(c.g), u8s(c.b), u8s(c.a))
+        M::RgbU8 | M::Pixel => format!("R {}  G {}  B {}  A {}", u8s(c.r), u8s(c.g), u8s(c.b), u8s(c.a)),
+        M::Lab | M::Lch => {
+            let [l, a, b] = gimp_engine_mem::rgb_to_lab([c.r, c.g, c.b].map(to_linear));
+            // 捨入成 0 的負值不顯示負號。
+            let zero = |v: f32| if v.abs() < 0.05 { 0.0 } else { v };
+            if mode == M::Lab {
+                format!("L* {:.1}  a* {:.1}  b* {:.1}  A {:.1}%", zero(l), zero(a), zero(b), pct(c.a))
+            } else {
+                let chroma = a.hypot(b);
+                let hue = if chroma < 0.05 { 0.0 } else { b.atan2(a).to_degrees().rem_euclid(360.0) };
+                format!("L* {:.1}  C* {:.1}  h° {:.1}  A {:.1}%", zero(l), chroma, hue, pct(c.a))
+            }
+        }
+        M::Cmyk => {
+            let [cy, m, y, k] = cmyk([c.r, c.g, c.b].map(to_linear));
+            format!("C {:.0}%  M {:.0}%  Y {:.0}%  K {:.0}%  A {:.1}%", cy * 100.0, m * 100.0, y * 100.0, k * 100.0, pct(c.a))
+        }
+        M::Xyy | M::Yuv => {
+            let l = [c.r, c.g, c.b].map(to_linear);
+            // 線性 sRGB → XYZ(D50,Bradford 適應)。
+            let [x, y, z] = [[0.4360747, 0.3850649, 0.1430804], [0.2225045, 0.7168786, 0.0606169], [0.0139322, 0.0971045, 0.7141733]].map(|r: [f32; 3]| r[0] * l[0] + r[1] * l[1] + r[2] * l[2]);
+            // 黑色沒有色度,用 D50 白點的。
+            let [x, y_, z] = if x + y + z > 0.0 { [x, y, z] } else { [0.964_22, 1.0, 0.825_21] };
+            if mode == M::Xyy {
+                let sum = x + y_ + z;
+                format!("x {:.6}  y {:.6}  Y {:.6}  A {:.1}%", x / sum, y_ / sum, y, pct(c.a))
+            } else {
+                let d = x + 15.0 * y_ + 3.0 * z;
+                format!("Y {:.6}  u' {:.6}  v' {:.6}  A {:.1}%", y, 4.0 * x / d, 9.0 * y_ / d, pct(c.a))
+            }
         }
     }
+}
+
+/// babl's CMYK without a profile, from linear RGB; black is 100 % of all four.
+pub(crate) fn cmyk(linear: [f32; 3]) -> [f32; 4] {
+    let max = linear.into_iter().fold(0.0f32, f32::max);
+    let [c, m, y] = linear.map(|v| if max > 0.0 { (max - v) / max } else { 1.0 });
+    [c, m, y, 1.0 - max]
 }

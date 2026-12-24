@@ -30,7 +30,7 @@ Display Filters 是 View 下的子選單,一次只能套一個(GIMP 可疊多個
 
 2026-12-25。GIMP 端依 `app/dialogs/dialogs.c` 的可停靠面板註冊與 `menus/*-menu.ui` 的動作;本專案端讀 `prototypes/nsh-canvas/src/lib.rs` 的各 `*_section` / `*_panel` 與 `app-core`。用程式碼比對,沒有逐一在畫面上操作;只列缺的,功能在別處有(例如選單列)的不算缺。
 
-已有的面板:Toolbox、工具選項(含 Color 分頁與對稱設定)、Layers(含濾鏡清單)、Channels、Paths(後兩者在有項目時出現)、Selection Editor、Gradients、Palettes、Patterns、Fonts、Images、Navigation、Pointer、Sample Points、Histogram、Undo History。
+已有的面板:Toolbox、工具選項(含 Color 分頁與對稱設定)、Layers(含濾鏡清單)、Channels、Paths(後兩者在有項目時出現)、Selection Editor、Brushes、Colormap、Gradients、Palettes、Patterns、Fonts、Images、Navigation、Pointer、Sample Points、Histogram、Undo History。
 
 ## 圖層、通道、路徑
 
@@ -44,11 +44,9 @@ Display Filters 是 View 下的子選單,一次只能套一個(GIMP 可疊多個
 
 | 面板 | 缺 | 備註 |
 |---|---|---|
-| Brushes | 整個面板(縮圖、複製、刪除、重新整理) | 目前只在工具選項有名稱清單與產生式筆刷編輯器 |
-| Gradients | 新增、複製、刪除、改名、匯入 | 編輯在漸層工具上做;使用者 `.ggr` 會讀入 |
-| Patterns | 使用者圖樣檔(`.pat`)、複製 / 刪除 | 只有內建圖樣 |
+| Brushes | 重新整理 | 面板(第十三輪):縮圖、新增、複製、刪除、匯入 |
+| Patterns | 複製、改名 | 面板可匯入與刪除使用者的 `.pat` |
 | Palettes | 匯入、複製、欄數、顏色名稱、排序 | |
 | Undo History | 步驟縮圖 | 清除歷史在 Edit 選單 |
-| Sample Points / Pointer | LAB / LCh / CMYK 讀值;Pointer 只有座標與 RGB | 檢色工具有 LAB / LCh / CMYK |
 | Color | RGB / HSV / CMYK 滑桿、顏色歷史 | |
-| 沒有的面板 | Colormap(Indexed 色表)、Tool Presets、Dynamics 與 MyPaint 筆刷面板、Templates、Buffers、Document History、Error Console、Dashboard、Device Status | 範本在 New Image、具名緩衝區在「Paste Named…」、最近檔案在 Open Recent |
+| 沒有的面板 | Tool Presets、Dynamics 與 MyPaint 筆刷面板、Templates、Buffers、Document History、Error Console、Dashboard、Device Status | 範本在 New Image、具名緩衝區在「Paste Named…」、最近檔案在 Open Recent |
