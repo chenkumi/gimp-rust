@@ -2,12 +2,12 @@
 //!
 //! Source: `app/tools/gimpforegroundselecttool.c` and `gimpforegroundselectoptions.c` (GPL-3.0-or-later): the outline
 //! makes the unknown area, strokes mark foreground, background or unknown (`draw-mode`, `stroke-width` 10,
-//! `iterations` 2), Enter makes the selection. The pixels are worked out by the engine (`SelectionShape::Matting`).
+//! `engine` Levin, `iterations` 2 for Global), Enter makes the selection. The pixels are worked out by the engine (`SelectionShape::Matting`).
 //!
 //! Not aligned: the outline is one free-hand drag (GIMP also takes polygon vertices), there is no preview of the mask
 //! before Enter, the strokes are shown as thin lines, and Backspace removes the last stroke instead of Undo.
 
-use gimp_engine::command::{SelectionOp, SelectionShape, TrimapMark, TrimapStroke};
+use gimp_engine::command::{MattingEngine, SelectionOp, SelectionShape, TrimapMark, TrimapStroke};
 use gimp_engine::extension::ParamType;
 use gimp_engine::{Command, LayerId, Value};
 
@@ -26,6 +26,10 @@ pub fn foreground_info() -> ToolInfo {
         .into_iter()
         .map(|(v, l)| OptionChoice { value: Value::String(v.into()), label: l.into() })
         .collect();
+    let engines = [("levin", "Matting Levin"), ("global", "Matting Global")]
+        .into_iter()
+        .map(|(v, l)| OptionChoice { value: Value::String(v.into()), label: l.into() })
+        .collect();
     ToolInfo {
         id: ToolId::new(FOREGROUND_SELECT),
         label: "Foreground Select".into(),
@@ -35,6 +39,7 @@ pub fn foreground_info() -> ToolInfo {
         options: vec![
             spec("draw-mode", "Draw mode", ParamType::String, Value::String("foreground".into()), None, OptionWidget::Choice(modes), "Foreground Select"),
             spec("stroke-width", "Stroke width", ParamType::Float, Value::Float(10.0), Some((1.0, 6000.0)), OptionWidget::Slider, "Foreground Select"),
+            spec("engine", "Engine", ParamType::String, Value::String("levin".into()), None, OptionWidget::Choice(engines), "Foreground Select"),
             spec("iterations", "Iterations", ParamType::Float, Value::Float(2.0), Some((1.0, 10.0)), OptionWidget::Slider, "Foreground Select"),
         ],
         traits: ToolTraits::default(),
@@ -92,7 +97,11 @@ impl ForegroundTool {
         let mut out = ToolOutput::none().with_overlay(Overlay::empty());
         if let Some(p) = self.pending.take().filter(|p| !p.strokes.is_empty()) {
             let iterations = env.options.float("iterations").unwrap_or(2.0) as u32;
-            let shape = SelectionShape::Matting { layer: p.layer, outline: p.outline, strokes: p.strokes, iterations };
+            let engine = match env.options.get("engine") {
+                Some(Value::String(s)) if s == "global" => MattingEngine::Global,
+                _ => MattingEngine::Levin,
+            };
+            let shape = SelectionShape::Matting { layer: p.layer, outline: p.outline, strokes: p.strokes, engine, iterations };
             out.actions.push(Action::Task { label: "Foreground Select".into(), command: Command::Select { doc: env.doc, op: p.op, shape } });
         }
         out

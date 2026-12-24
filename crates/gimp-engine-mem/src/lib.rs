@@ -9,6 +9,7 @@ mod align;
 mod clone;
 mod seamless;
 mod matting;
+mod matting_levin;
 mod meshwarp;
 mod cage;
 mod indexed;

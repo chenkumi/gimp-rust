@@ -2,10 +2,10 @@
 //!
 //! 移植自 GEGL `operations/common/matting-global.c`(GPL-3.0-or-later);三分圖的畫法照 GIMP
 //! `app/tools/gimpforegroundselecttool.c`(輪廓內未知、輪廓外背景、筆劃以圓頭線寫入 1 / 0 / 0.5)。
-//! 未對齊:GIMP 預設的引擎是 `matting-levin`(稀疏矩陣解算),這裡只有 GIMP 可選的 global 引擎;
-//! 亂數種子固定為 0;筆劃邊緣沒有反鋸齒。
+//! GIMP 預設的 Levin 引擎在 `matting_levin.rs`,這裡是可選的 global 引擎與兩者共用的三分圖。
+//! 未對齊:global 的亂數種子固定為 0;筆劃邊緣沒有反鋸齒。
 
-use gimp_engine::command::{TrimapMark, TrimapStroke};
+use gimp_engine::command::{MattingEngine, TrimapMark, TrimapStroke};
 use gimp_engine::{EngineError, Rect, Result, Size};
 
 use crate::clone::{perceptual, read};
@@ -155,7 +155,15 @@ fn near(points: &[(f32, f32)], p: (f32, f32), radius: f32) -> bool {
 }
 
 /// 文件座標的輪廓與筆劃 → 圖層上的 matting → 文件大小的選取。
-pub(crate) fn select(size: Size, layer: &Layer, outline: &[(f32, f32)], strokes: &[TrimapStroke], iterations: u32) -> Result<Option<Selection>> {
+pub(crate) fn select(
+    size: Size,
+    layer: &Layer,
+    outline: &[(f32, f32)],
+    strokes: &[TrimapStroke],
+    engine: MattingEngine,
+    iterations: u32,
+    is_cancelled: &dyn Fn() -> bool,
+) -> Result<Option<Selection>> {
     let Some(inside) = Selection::polygon(size, outline, false) else { return Ok(None) };
     let (w, h, off, bpp) = (layer.size.w as i32, layer.size.h as i32, layer.offset, layer.bpp);
     let mut trimap = vec![BACKGROUND; (w * h) as usize];
@@ -193,7 +201,10 @@ pub(crate) fn select(size: Size, layer: &Layer, outline: &[(f32, f32)], strokes:
             [p[0], p[1], p[2]]
         })
         .collect();
-    let result = matte(w, h, &colors, &trimap, iterations)?;
+    let result = match engine {
+        MattingEngine::Levin => crate::matting_levin::matte(w as usize, h as usize, &colors, &trimap, is_cancelled)?,
+        MattingEngine::Global => matte(w, h, &colors, &trimap, iterations)?,
+    };
     Ok(Selection::from_fn(size, Rect { x: off.x, y: off.y, w: layer.size.w, h: layer.size.h }, |x, y| {
         let (lx, ly) = (x - off.x, y - off.y);
         if lx < 0 || ly < 0 || lx >= w || ly >= h {

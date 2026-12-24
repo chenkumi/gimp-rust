@@ -375,6 +375,14 @@ pub struct TrimapStroke {
     pub points: Vec<(f32, f32)>,
 }
 
+/// `GimpMattingEngine`;GIMP 預設 Levin。
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum MattingEngine {
+    #[default]
+    Levin,
+    Global,
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum TrimapMark {
     Foreground,
@@ -420,8 +428,8 @@ pub enum SelectionShape {
     /// 修改現有選取:補起被選取包住的洞(GIMP *Select > Remove Holes*,`gimp_channel_flood`);碰到選取外框的洞不算。
     RemoveHoles,
     /// 前景選取(`gimpforegroundselecttool.c`):`outline` 內是未知區、外面是背景,`strokes` 標出前景與背景,
-    /// 再從 `layer` 的像素估計遮罩(`iterations` 次)。
-    Matting { layer: LayerId, outline: Vec<(f32, f32)>, strokes: Vec<TrimapStroke>, iterations: u32 },
+    /// 再從 `layer` 的像素估計遮罩(`iterations` 只有 global 引擎用)。
+    Matting { layer: LayerId, outline: Vec<(f32, f32)>, strokes: Vec<TrimapStroke>, engine: MattingEngine, iterations: u32 },
     /// 由圖層 alpha 產生。
     FromLayerAlpha(LayerId),
     /// Layer > Mask > Mask to Selection:圖層遮罩的值。
