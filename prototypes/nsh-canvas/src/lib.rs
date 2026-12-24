@@ -4996,6 +4996,58 @@ async fn open_paths(paths: Vec<std::path::PathBuf>) {
     }
 }
 
+/// File > Open Location (`file_open_location`): http, https and ftp are downloaded with the system's curl into the
+/// temporary folder and opened from there; anything else is taken as a local path (`file://` stripped).
+async fn open_location(url: String) {
+    let url = url.trim().to_owned();
+    let lower = url.to_ascii_lowercase();
+    if !["http://", "https://", "ftp://"].iter().any(|p| lower.starts_with(p)) {
+        let path = url.strip_prefix("file://").map_or(url.as_str(), |p| p.trim_start_matches('/'));
+        if !path.is_empty() {
+            open_paths(vec![path.into()]).await;
+        }
+        return;
+    }
+    global::<FileStatus>().set(FileStatus(format!("Downloading {url}")));
+    let from = url.clone();
+    let downloaded = blocking(move || {
+        let tail = from.split(['?', '#']).next().unwrap_or("").rsplit('/').next().unwrap_or("");
+        let name: String = tail.chars().filter(|c| c.is_alphanumeric() || "._-".contains(*c)).collect();
+        let dir = std::env::temp_dir().join("gimp-rust-downloads");
+        std::fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
+        let file = dir.join(if name.trim_matches('.').is_empty() { "download".to_owned() } else { name });
+        let out = std::process::Command::new("curl")
+            .args(["-fsSL", "--proto", "=http,https,ftp", "-o"])
+            .arg(&file)
+            .arg("--")
+            .arg(&from)
+            .output()
+            .map_err(|e| e.to_string())?;
+        if !out.status.success() {
+            return Err(String::from_utf8_lossy(&out.stderr).trim().to_owned());
+        }
+        Ok(file)
+    })
+    .await
+    .map_err(|e| e.to_string())
+    .and_then(|r| r);
+    match downloaded {
+        Ok(file) => open_paths(vec![file]).await,
+        Err(e) => global::<FileStatus>().set(FileStatus(format!("Open failed: {url}: {e}"))),
+    }
+}
+
+fn copy_image_location() {
+    let s = session();
+    let Some(path) = s.overwrite_path().or_else(|| s.revert_path()) else {
+        global::<FileStatus>().set(FileStatus("The image has no file yet".into()));
+        return;
+    };
+    spawn_detached(async move {
+        let _ = nsh_core::element::set_clipboard_text(path.display().to_string()).await;
+    });
+}
+
 /// File > Open Recent is showing: the list as it was when opened.
 #[derive(Clone, Default, PartialEq)]
 struct RecentOpen(Option<Vec<std::path::PathBuf>>);
@@ -5042,6 +5094,8 @@ enum Naming {
     Copy,
     CopyVisible,
     Template,
+    /// File > Open Location: the text is a URL.
+    Location,
 }
 
 impl Naming {
@@ -5051,6 +5105,7 @@ impl Naming {
             Naming::Copy => "Copy Named",
             Naming::CopyVisible => "Copy Visible Named",
             Naming::Template => "Create New Template",
+            Naming::Location => "Open Location",
         }
     }
 }
@@ -5065,6 +5120,7 @@ fn ask_name(what: Naming) -> Entry {
         Naming::Cut => "Cut Named…",
         Naming::Copy => "Copy Named…",
         Naming::CopyVisible => "Copy Visible Named…",
+        Naming::Location => "Open Location…",
     };
     entry(label, move || global::<NameAsk>().set(NameAsk(Some(what), String::new())))
 }
@@ -5073,6 +5129,7 @@ fn name_given() {
     let NameAsk(Some(what), name) = global::<NameAsk>().get_untracked() else { return };
     global::<NameAsk>().set(NameAsk::default());
     match what {
+        Naming::Location => spawn_detached(open_location(name)),
         Naming::Cut | Naming::Copy | Naming::CopyVisible => dispatch(Intent::CopyNamed { name, cut: what == Naming::Cut, visible: what == Naming::CopyVisible }),
         Naming::Template => {
             let m = model();
@@ -7733,10 +7790,11 @@ fn menu_bar() -> impl IntoElement {
                     global::<NewOpen>().set(NewOpen(true));
                 }),
                 entry("Open…", open_files),
+                ask_name(Naming::Location),
                 entry("Open Recent…", || global::<RecentOpen>().set(RecentOpen(Some(app_core::recent::files())))),
             ]
             .into_iter()
-            .chain(needs_doc(vec![entry("Open as layers…", open_as_layers), Entry::Sep, entry("Save", save_xcf), entry("Save As…", save_xcf_as), entry("Save a Copy…", save_copy), entry("Export As…", export_image), entry("Overwrite", overwrite_source), entry("Revert", ask_revert), Entry::Sep, ask_name(Naming::Template), entry("Show in File Manager", show_in_file_manager), Entry::Sep, entry("Close view", || close_tab(global::<Tabs>().get().1)), entry("Close all", close_all_tabs)]))
+            .chain(needs_doc(vec![entry("Open as layers…", open_as_layers), Entry::Sep, entry("Save", save_xcf), entry("Save As…", save_xcf_as), entry("Save a Copy…", save_copy), entry("Export As…", export_image), entry("Overwrite", overwrite_source), entry("Revert", ask_revert), Entry::Sep, ask_name(Naming::Template), entry("Copy Image Location", copy_image_location), entry("Show in File Manager", show_in_file_manager), Entry::Sep, entry("Close view", || close_tab(global::<Tabs>().get().1)), entry("Close all", close_all_tabs)]))
             .chain([Entry::Sep, entry("Quit", request_close)])
             .collect(),
         ))
