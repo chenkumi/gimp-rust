@@ -416,6 +416,12 @@ impl Tool for ShapeSelectTool {
         out
     }
 
+    /// Highlight and guides are drawn with the handles: show a changed option at once.
+    fn option_changed(&mut self, _: &str, _: &Value, env: &ToolEnv) -> ToolOutput {
+        let shown = !self.pending && self.drag.is_none() && self.editable.as_ref().is_some_and(|e| e.revision.is_some());
+        ToolOutput { overlay: shown.then(|| self.frame_overlay(env)), ..Default::default() }
+    }
+
     fn refresh(&mut self, env: &ToolEnv) -> ToolOutput {
         if env.in_flight > 0 || self.adjust.is_some() || self.drag.is_some() {
             return ToolOutput::none();

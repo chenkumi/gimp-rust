@@ -604,3 +604,16 @@ fn an_abort_skips_the_task_waiting_in_front_of_it() {
     assert_eq!(done.len(), 3);
     assert!(done.iter().all(|c| c.result.is_ok()), "a superseded task is not a failure: {done:?}");
 }
+
+/// 改選項要立刻反映在已放下的矩形上,不必等下一個指標事件。
+#[test]
+fn turning_highlight_on_shades_the_pending_rectangle_at_once() {
+    let s = session();
+    use_tool(&s, select::RECT_SELECT);
+    drag(&s, (50.0, 40.0), (150.0, 100.0), Mods::default());
+    wait_for_handover(&s);
+    let shaded = || s.host().overlay().shapes.iter().any(|(_, sh)| matches!(sh, OverlayShape::Shade { .. }));
+    assert!(!shaded());
+    s.set_tool_option("highlight", gimp_engine::Value::Bool(true));
+    assert!(shaded(), "the outside is darkened right after the option changes");
+}

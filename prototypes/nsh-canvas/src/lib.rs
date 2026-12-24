@@ -2120,7 +2120,7 @@ fn field_widget(item: ReadSignal<app_core::tool::ToolField>, _index: ReadSignal<
         .gap(px(GAP))
         .child(text(move || item.get().label.to_owned()).text_color(rgb(TEXT())))
         .child(
-            named_number_field(Some(now.label.to_string().into()), FIELD_L, move || Some(item.get().value), Some(now.min), Some(now.max), move |v| {
+            named_number_field(Some(now.label.to_string().into()), FIELD_L, move || Some(round3(item.get().value)), Some(now.min), Some(now.max), move |v| {
                 session().set_tool_field(item.get_untracked().name, v);
                 refresh_model();
             }),
@@ -3712,6 +3712,7 @@ fn stop_color_button() -> impl IntoElement {
                 view()
                     .flex_row()
                     .flex_wrap()
+                    .w_full()
                     .gap(px(GAP))
                     .child(command("Linear", "blend-linear"))
                     .child(command("Curved", "blend-curved"))
