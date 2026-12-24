@@ -6104,6 +6104,7 @@ fn name_given() {
                 },
                 linear: color_space == gimp_engine::ColorSpace::LINEAR_SRGB,
             });
+            templates_changed();
             global::<FileStatus>().set(FileStatus(format!("Template \"{name}\" created")));
         }
     }
@@ -7681,45 +7682,75 @@ fn template_picker() -> impl IntoElement {
             },
         ));
     }
-    // The user's own templates (File > Create Template), a category after the built-in ones.
+    // The user's own templates (File > Create Template), a category after the built-in ones. The list is read again whenever
+    // one is added or deleted.
     let mine = CATEGORIES.len();
-    let user = app_core::templates::list();
-    if !user.is_empty() {
-        categories = categories.child(
+    let user = || {
+        global::<TemplatesSerial>().get();
+        app_core::templates::list()
+    };
+    categories = categories.child(when(
+        move || !user().is_empty(),
+        move || {
             button()
                 .flex_row()
                 .px(px(MENU_ITEM_PX))
                 .py(px(6.0))
                 .bg(move || rgb(if category.get() == mine { BTN() } else { PANEL() }))
                 .on_press(move || category.set(mine))
-                .child(text(|| "User").text_color(rgb(TEXT()))),
-        );
-    }
-    for t in user {
-        templates = templates.child(when(
-            move || category.get() == mine,
-            move || {
-                let (t, name) = (t.clone(), t.name.clone());
-                button()
-                    .flex_row()
-                    .px(px(MENU_ITEM_PX))
-                    .py(px(6.0))
-                    .on_press(move || {
-                        let mut d = global::<NewDraft>().get();
-                        (d.w, d.h, d.unit, d.xres, d.yres, d.linked) = (t.width as f64, t.height as f64, t.unit, t.xres, t.yres, t.xres == t.yres);
-                        (d.gray, d.linear) = (t.gray, t.linear);
-                        d.depth = [Depth::U8, Depth::U16, Depth::F16, Depth::F32, Depth::U32, Depth::F64][t.depth.min(5) as usize];
-                        d.template = None;
-                        d.confirm = false;
-                        global::<NewDraft>().set(d);
-                        open.set(false);
-                    })
-                    .child(text(move || name.clone()).text_color(rgb(TEXT())))
-            },
-        ));
-    }
+                .child(text(|| "User").text_color(rgb(TEXT())))
+        },
+    ));
+    templates = templates.child(when(
+        move || category.get() == mine,
+        move || {
+            view().flex_col().child(each(
+                user,
+                |t: &app_core::templates::UserTemplate| t.name.clone(),
+                move |item: ReadSignal<app_core::templates::UserTemplate>, _: ReadSignal<usize>| {
+                    let pick = button()
+                        .flex_1()
+                        .flex_row()
+                        .px(px(MENU_ITEM_PX))
+                        .py(px(6.0))
+                        .on_press(move || {
+                            let t = item.get_untracked();
+                            let mut d = global::<NewDraft>().get();
+                            (d.w, d.h, d.unit, d.xres, d.yres, d.linked) = (t.width as f64, t.height as f64, t.unit, t.xres, t.yres, t.xres == t.yres);
+                            (d.gray, d.linear) = (t.gray, t.linear);
+                            d.depth = [Depth::U8, Depth::U16, Depth::F16, Depth::F32, Depth::U32, Depth::F64][t.depth.min(5) as usize];
+                            d.template = None;
+                            d.confirm = false;
+                            global::<NewDraft>().set(d);
+                            open.set(false);
+                        })
+                        .child(text(move || item.get().name).text_color(rgb(TEXT())));
+                    let delete = button()
+                        .flex_row()
+                        .items_center()
+                        .px(px(GAP))
+                        .tooltip(hint(|| "Delete template".into()))
+                        .on_press(move || {
+                            app_core::templates::remove(&item.get_untracked().name);
+                            templates_changed();
+                        })
+                        .child(icon("close", 16.0));
+                    view().flex_row().items_center().child(pick).child(delete)
+                },
+            ))
+        },
+    ));
     let trigger = select_trigger(300.0, || global::<NewDraft>().get().template.map_or("Custom", |i| TEMPLATES[i].name).to_owned());
     popup("New from template", open, trigger, view().flex_row().gap(px(GAP)).child(categories).child(templates))
+}
+
+/// Bumped when the user's templates change.
+#[derive(Clone, Default, PartialEq)]
+struct TemplatesSerial(u64);
+
+fn templates_changed() {
+    let n = global::<TemplatesSerial>().get_untracked().0;
+    global::<TemplatesSerial>().set(TemplatesSerial(n + 1));
 }
 
 /// One Colors filter: parameter key, label, default and range (the same defaults and ranges as the engine procedure).

@@ -54,6 +54,13 @@ pub fn add(mut template: UserTemplate) -> String {
     name
 }
 
+/// Templates 對話框的刪除(編輯 = 刪掉後由影像再建一個)。
+pub fn remove(name: &str) {
+    let mut t = TEMPLATES.lock().unwrap();
+    t.list.retain(|o| o.name != name);
+    write(&t);
+}
+
 fn line(t: &UserTemplate) -> String {
     format!("{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\n", t.name, t.width, t.height, t.xres, t.yres, t.unit.abbreviation(), t.gray, t.depth, t.linear)
 }
@@ -93,5 +100,7 @@ mod tests {
         let a = UserTemplate { name: "Card".into(), width: 1050, height: 600, xres: 300.0, yres: 300.0, unit: Unit::Inch, gray: true, depth: 1, linear: false };
         assert_eq!(parse(line(&a).trim_end()), Some(a.clone()));
         assert_eq!((add(a.clone()), add(a)), ("Card".into(), "Card #1".into()));
+        remove("Card");
+        assert_eq!(list().iter().map(|t| t.name.as_str()).collect::<Vec<_>>(), ["Card #1"]);
     }
 }
