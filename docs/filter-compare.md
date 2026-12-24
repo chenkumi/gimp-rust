@@ -1,6 +1,6 @@
 # 濾鏡與 GIMP 的比對
 
-做法見 `crates/gimp-engine-mem/examples/filter_compare.rs`:256×192 的測試圖(右下角半透明),每個可當效果的濾鏡跑預設值與一組非預設值,本專案匯出 PNG,同一個效果存成 XCF 由 GIMP 3.2.8 套用後匯出,逐像素比較。不套濾鏡時兩邊最大差 1,所以最大差 ≤ 2 視為一致。第十輪重跑的結果:可比的 227 組中 179 組一致。另有 7 組沒有 GIMP 輸出。
+做法見 `crates/gimp-engine-mem/examples/filter_compare.rs`:256×192 的測試圖(右下角半透明),每個可當效果的濾鏡跑預設值與一組非預設值,本專案匯出 PNG,同一個效果存成 XCF 由 GIMP 3.2.8 套用後匯出,逐像素比較。不套濾鏡時兩邊最大差 1,所以最大差 ≤ 2 視為一致。2026-12-25 重跑的結果:可比的 227 組中 181 組一致。另有 7 組沒有 GIMP 輸出。
 
 ## 這次修掉的
 
@@ -17,9 +17,13 @@
 
 - Noise Reduction:GEGL 是就地更新(後面的像素讀到剛算出的值),原本用兩個緩衝區;改正後相異像素由 7% 降到 1% 以下,剩下的(最大差 44,相異約 1%)落在 64 像素欄邊界(GEGL 分塊處理,結果本身取決於分塊)。
 
+- Median Blur:GEGL(`high-precision` 關閉)把值量化成 1024 階、用整數 alpha 加權;原本的浮點權重在半透明處選到別的值(最大差 147 → 1)。
+- Deinterlace:超出影像右、下緣的讀取是透明(最大差 115 → 3)。
+
 ## 刻意不照抄
 
 - Sobel:GEGL 取像素少位移一格,整張輸出往右下偏 1 像素(GIMP 的 (x, y) 等於我們的 (x−1, y−1))。
+- Paper Tile:GEGL 的排序比較式 `a.z - b.z` 會整數溢位,重疊的磚誰在上面取決於平台的 `qsort`;這裡照 `z` 正確排序(預設值最大差 175;暫時照 MSVC 的順序排就一致)。
 - Reinhard 2005:GEGL 最後的正規化連 alpha 一起做;這裡保持 alpha(差異只在半透明處,最大 59)。
 
 ## 不在選單上的近似實作
@@ -43,7 +47,6 @@ Displace、Variable Blur、Bump Map 的差異來自 GIMP 端沒有遮罩圖,不�
 | Waterpixels | 249 / 100% | |
 | Fractal Trace | 255 / 48% | 部分像素一致,差在邊緣取樣與 alpha |
 | Little Planet、Panorama Projection | 248 / ≤ 2% | 少量像素 |
-| Median Blur、Tile Paper、Wind、Deinterlace | 115–175 / ≤ 5% | 少量像素,多為單一通道 |
 | Waves、Ripple、Lens Distortion、Circular Motion Blur | 12–125 / ≤ 0.5% | 少量像素 |
 | Kaleidoscope、Mosaic、Zoom Motion Blur、Color to Alpha | 7–41 / ≤ 16% | 多在邊界或半透明處 |
 | Whirl Pinch | 41 / 6% | GEGL 以 `gegl_sampler_compute_scale` 把局部縮放矩陣傳給 NoHalo,縮小處多做面積濾波;本專案的取樣器沒有這一段 |
