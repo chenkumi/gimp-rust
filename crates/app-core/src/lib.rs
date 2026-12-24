@@ -336,6 +336,7 @@ pub struct Model {
     pub snap_to_canvas: bool,
     pub snap_to_path: bool,
     pub snap_to_bbox: bool,
+    pub snap_to_equidistance: bool,
     /// How pointer samples are turned into stroke points (applies to the next stroke).
     pub stabilizer: StabilizerKind,
     pub blur_radius: f64,
@@ -490,6 +491,7 @@ pub enum Intent {
     SnapToCanvas(bool),
     SnapToPath(bool),
     SnapToBbox(bool),
+    SnapToEquidistance(bool),
     /// View > Color Management: monitor profile and soft-proofing of this image. Not an undo step.
     SetDisplayColor(gimp_engine::DisplayColor),
     /// The image's soft-proofing profile, intent and black point compensation (not an undo step).
@@ -712,6 +714,7 @@ impl Intent {
             Intent::SnapToCanvas(_) => "snap-to-canvas",
             Intent::SnapToPath(_) => "snap-to-path",
             Intent::SnapToBbox(_) => "snap-to-bbox",
+            Intent::SnapToEquidistance(_) => "snap-to-equidistance",
             Intent::SetDisplayColor(_) => "set-display-color",
             Intent::SetSimulation { .. } => "set-simulation",
             Intent::AssignProfile(_) => "assign-profile",
@@ -1352,6 +1355,7 @@ impl Session {
             snap_to_canvas: m.snap_to_canvas,
             snap_to_path: m.snap_to_path,
             snap_to_bbox: m.snap_to_bbox,
+            snap_to_equidistance: m.snap_to_equidistance,
             stabilizer: m.stabilizer,
             blur_radius: m.blur_radius,
             select_radius: m.select_radius,
@@ -1755,7 +1759,7 @@ impl Session {
     fn set_snap(&self, change: impl FnOnce(&mut Model)) {
         self.edit_model(change);
         let m = self.model();
-        self.host().set_snap(tool::guides::SnapTo { guides: m.snap_to_guides, grid: m.snap_to_grid, canvas: m.snap_to_canvas, path: m.snap_to_path, bbox: m.snap_to_bbox });
+        self.host().set_snap(tool::guides::SnapTo { guides: m.snap_to_guides, grid: m.snap_to_grid, canvas: m.snap_to_canvas, path: m.snap_to_path, bbox: m.snap_to_bbox, equidistance: m.snap_to_equidistance });
     }
 
     /// `gimp-image-add-hguide` / `-vguide`: the position has to lie inside the image.
@@ -3296,6 +3300,7 @@ impl Session {
             Intent::SnapToCanvas(on) => self.set_snap(|m| m.snap_to_canvas = on),
             Intent::SnapToPath(on) => self.set_snap(|m| m.snap_to_path = on),
             Intent::SnapToBbox(on) => self.set_snap(|m| m.snap_to_bbox = on),
+            Intent::SnapToEquidistance(on) => self.set_snap(|m| m.snap_to_equidistance = on),
             Intent::ShowGrid(on) => self.edit_model(|m| m.show_grid = on),
             Intent::SetGrid(grid) => sync(Command::SetGrid { doc, grid }),
             Intent::SetResolution(resolution, unit) => sync(Command::SetResolution { doc, resolution, unit }),

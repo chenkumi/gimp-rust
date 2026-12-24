@@ -202,6 +202,10 @@ pub trait Tool: Send {
     fn control(&mut self, action: ControlAction, reason: ControlReason, env: &ToolEnv) -> ToolOutput;
 
     fn pointer(&mut self, e: &PointerEvent, env: &ToolEnv) -> ToolOutput;
+    /// 拖曳一個矩形時回傳它相對指標的位置:吸附就改用矩形的邊與中心,而不是指標本身。
+    fn snap_box(&self) -> Option<guides::SnapBox> {
+        None
+    }
 
     fn modifiers_changed(&mut self, _c: &ModifierChange, _env: &ToolEnv) -> ToolOutput {
         ToolOutput::none()

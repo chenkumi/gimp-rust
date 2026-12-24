@@ -37,7 +37,7 @@ pub struct EnvData {
     pub paths: Vec<gimp_engine::PathInfo>,
     pub guides: Vec<gimp_engine::Guide>,
     /// Visible top-level layers, as image rectangles (Snap to Bounding Boxes).
-    pub boxes: Vec<Rect>,
+    pub boxes: Vec<(LayerId, Rect)>,
     pub grid: gimp_engine::Grid,
     pub unit: gimp_engine::Unit,
     pub resolution: gimp_engine::Resolution,
@@ -70,7 +70,7 @@ impl EnvSource for EngineEnvSource {
             path: info.active_path.and_then(|id| info.paths.iter().find(|p| p.id == id)).cloned(),
             paths: info.paths.clone(),
             guides: info.guides.clone(),
-            boxes: info.layers.iter().filter(|l| l.visible).map(|l| Rect { x: l.offset.x, y: l.offset.y, w: l.size.w, h: l.size.h }).collect(),
+            boxes: info.layers.iter().filter(|l| l.visible).map(|l| (l.id, Rect { x: l.offset.x, y: l.offset.y, w: l.size.w, h: l.size.h })).collect(),
             grid: info.grid,
             unit: info.unit,
             resolution: info.resolution,
@@ -468,8 +468,10 @@ impl ToolHost {
     /// unless the active tool turns snapping off.
     fn snapped(&self, mut e: PointerEvent) -> PointerEvent {
         use super::builtin::{color_picker::COLOR_PICKER, flip_tool::FLIP, magnify::MAGNIFY, move_tool::MOVE};
+        let dragged = self.active.as_ref().and_then(|a| a.tool.snap_box());
         let off = self.active.as_ref().is_none_or(|a| [MOVE, FLIP, COLOR_PICKER, MAGNIFY].contains(&a.id.0.as_str()));
-        if off || self.snap == (super::guides::SnapTo { guides: false, grid: false, canvas: false, path: false, bbox: false }) {
+        let none = super::guides::SnapTo { guides: false, grid: false, canvas: false, path: false, bbox: false, equidistance: false };
+        if (off && dragged.is_none()) || self.snap == none {
             return e;
         }
         let data = self.env.snapshot();
@@ -479,13 +481,28 @@ impl ToolHost {
         let mut grid = data.grid;
         grid.xspacing *= super::guides::grid_multiplier(grid.xspacing, zoom, super::guides::GRID_MIN_PX) as f64;
         grid.yspacing *= super::guides::grid_multiplier(grid.yspacing, zoom, super::guides::GRID_MIN_PX) as f64;
+        // 矩形吸附不算自己:搬動中的是已選取的圖層。
+        let moving = |id: LayerId| dragged.is_some() && data.layers.iter().any(|l| l.id == id && (l.selected || l.active));
+        let boxes: Vec<Rect> = data.boxes.iter().filter(|b| !moving(b.0)).map(|b| b.1).collect();
         let candidates = super::guides::SnapData {
             guides: &data.guides,
             grid: &grid,
             size: data.doc_size,
             path: data.path.as_ref().map_or(&[], |p| &p.strokes),
-            boxes: &data.boxes,
+            boxes: &boxes,
         };
+        if let Some(b) = dragged {
+            let shift = |p: (f32, f32)| {
+                let from = (p.0 as f64 + b.dx, p.1 as f64 + b.dy);
+                let to = super::guides::snap_rect(&candidates, self.snap, from, (from.0 + b.w, from.1 + b.h), eps);
+                ((to.0 - b.dx) as f32, (to.1 - b.dy) as f32)
+            };
+            e.pos = shift(e.pos);
+            for c in &mut e.coalesced {
+                c.pos = shift(c.pos);
+            }
+            return e;
+        }
         let snap = |p: (f32, f32)| {
             let (x, y, _) = super::guides::snap_point(&candidates, self.snap, p.0 as f64, p.1 as f64, eps, eps);
             (x as f32, y as f32)

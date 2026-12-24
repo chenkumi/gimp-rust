@@ -12,8 +12,9 @@
 //! 邊緣、作用中路徑、圖層邊界)。`gimp_display_shell_snap_coords` 對每個事件的座標做吸附,但 `gimp_tool_control_set_snap_to(FALSE)` 的
 //! 工具(移動、翻轉、顏色選擇、放大鏡、參考線工具)不吸附;預設距離 `snap-distance` = 8 螢幕像素,View > Snap to
 //! Guides 預設開。
-//! 未對齊:GIMP 在游標離開顯示視窗時也算移除(這裡只看影像範圍);沒有工具的吸附位移 / 矩形吸附(`gimp_image_snap_rectangle`,矩形選取的拖曳邊緣等),所以也沒有等距吸附
-//! (GIMP 只在矩形吸附做);
+//! 矩形吸附(`gimp_image_snap_rectangle`,含只在這裡做的等距吸附)用在移動工具搬圖層與選取時。
+//! 未對齊:GIMP 在游標離開顯示視窗時也算移除(這裡只看影像範圍);其他工具(矩形選取的拖曳邊緣等)沒有矩形吸附;
+//! 矩形吸附的路徑只看中心點(GIMP 還有四邊與路徑的切點、交點);不畫吸附提示線;
 //! 鏡射軸是自訂參考線,不吸附(`gimp_guide_is_custom`)。
 
 use gimp_engine::{Command, DocId, Guide, GuideId, Orientation, Rect, Size};
@@ -87,12 +88,14 @@ pub struct SnapTo {
     pub canvas: bool,
     pub path: bool,
     pub bbox: bool,
+    /// 只影響矩形吸附。
+    pub equidistance: bool,
 }
 
 impl Default for SnapTo {
     /// GIMP 的預設:只有參考線。
     fn default() -> Self {
-        Self { guides: true, grid: false, canvas: false, path: false, bbox: false }
+        Self { guides: true, grid: false, canvas: false, path: false, bbox: false, equidistance: false }
     }
 }
 
@@ -186,6 +189,153 @@ pub fn snap_point(data: &SnapData, on: SnapTo, x: f64, y: f64, epsilon_x: f64, e
         }
     }
     (tx, ty, snapped)
+}
+
+/// 拖曳中的東西相對指標的位置(`gimp_tool_control_set_snap_offsets`):左上角 = 指標 + `(dx, dy)`。
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct SnapBox {
+    pub dx: f64,
+    pub dy: f64,
+    pub w: f64,
+    pub h: f64,
+}
+
+/// 一個圖層外框沿著某一軸看:`a` 是該軸的起訖,`b` 是另一軸的起訖。
+#[derive(Clone, Copy)]
+struct Span {
+    a: (f64, f64),
+    b: (f64, f64),
+}
+
+#[derive(Clone, Copy, PartialEq)]
+enum Edge {
+    Start,
+    Center,
+    End,
+}
+
+/// 單一軸的候選。`guides` 是這一軸的參考線位置,`boxes` 是沒有在移動的可見圖層。
+struct Axis {
+    guides: Vec<f64>,
+    grid: Option<(f64, f64)>,
+    length: f64,
+    boxes: Vec<Span>,
+    /// 移動中的矩形在另一軸的範圍。
+    cross: (f64, f64),
+}
+
+fn overlaps(p: (f64, f64), q: (f64, f64)) -> bool {
+    p.0 <= q.1 && q.0 <= p.1
+}
+
+impl Axis {
+    /// `gimp_image_snap_x` / `_y`。
+    fn snap(&self, on: SnapTo, v: f64, epsilon: f64, edge: Edge) -> Option<f64> {
+        if v < -epsilon || v >= self.length + epsilon {
+            return None;
+        }
+        let (mut mindist, mut target, mut snapped) = (f64::MAX, v, false);
+        let near = |to: f64, mindist: &mut f64, target: &mut f64| snap_distance(v, to, epsilon, mindist, target);
+        if on.guides {
+            for &g in &self.guides {
+                snapped |= near(g, &mut mindist, &mut target);
+            }
+        }
+        if let Some((offset, spacing)) = self.grid.filter(|g| on.grid && g.1 > 0.0) {
+            snapped |= near(offset + ((v - offset) / spacing).round_ties_even() * spacing, &mut mindist, &mut target);
+        }
+        if on.canvas {
+            for to in [0.0, self.length] {
+                snapped |= near(to, &mut mindist, &mut target);
+            }
+        }
+        if on.bbox {
+            for s in self.boxes.iter().filter(|s| v.trunc() >= s.a.0 && v.trunc() <= s.a.1) {
+                for to in [s.a.0, s.a.1, (s.a.0 + s.a.1) / 2.0] {
+                    snapped |= near(to, &mut mindist, &mut target);
+                }
+            }
+        }
+        if on.equidistance && edge != Edge::Center {
+            // 同一排裡最靠近的鄰居,再找它外側的下一個:吸到兩段間距相等的位置。
+            let row = self.boxes.iter().filter(|s| overlaps(s.b, self.cross));
+            let first = if edge == Edge::Start {
+                row.filter(|s| s.a.1 < v.trunc()).fold(None, |best: Option<&Span>, s| match best {
+                    Some(b) if b.a.1 >= s.a.1 => Some(b),
+                    _ => Some(s),
+                })
+            } else {
+                row.filter(|s| s.a.0 > v.trunc()).fold(None, |best: Option<&Span>, s| match best {
+                    Some(b) if b.a.0 <= s.a.0 => Some(b),
+                    _ => Some(s),
+                })
+            };
+            if let Some(&first) = first {
+                for s in self.boxes.iter().filter(|s| overlaps(s.b, first.b)) {
+                    let to = match edge {
+                        Edge::Start if s.a.1 < first.a.0 => first.a.1 + (first.a.0 - s.a.1),
+                        Edge::End if s.a.0 > first.a.1 => first.a.0 - (s.a.0 - first.a.1),
+                        _ => continue,
+                    };
+                    if near(to, &mut mindist, &mut target) || target == to {
+                        snapped = true;
+                        break;
+                    }
+                }
+            }
+        }
+        snapped.then_some(target)
+    }
+
+    /// 中心、起邊、終邊依序比,回傳 `(起邊的新位置, 距離)`。
+    fn snap_span(&self, on: SnapTo, lo: f64, hi: f64, epsilon: f64) -> (f64, f64) {
+        let (mut best, mut mindist) = (lo, f64::MAX);
+        for (at, edge) in [((lo + hi) / 2.0, Edge::Center), (lo, Edge::Start), (hi, Edge::End)] {
+            if let Some(to) = self.snap(on, at, epsilon.min(mindist), edge) {
+                mindist = (to - at).abs();
+                best = if edge == Edge::Start { to } else { (lo + (to - at)).round_ties_even() };
+            }
+        }
+        (best, mindist)
+    }
+}
+
+/// `gimp_image_snap_rectangle`:回傳矩形 `(x1, y1)-(x2, y2)` 吸附後的左上角。`data.boxes` 只放沒有在移動的圖層。
+pub fn snap_rect(data: &SnapData, on: SnapTo, (x1, y1): (f64, f64), (x2, y2): (f64, f64), epsilon: f64) -> (f64, f64) {
+    let &SnapData { guides, grid, size, path, boxes } = data;
+    let axis = |vertical: bool| {
+        let want = if vertical { Orientation::Horizontal } else { Orientation::Vertical };
+        let spans = boxes.iter().map(|r| {
+            let x = (r.x as f64, r.x as f64 + r.w as f64);
+            let y = (r.y as f64, r.y as f64 + r.h as f64);
+            if vertical { Span { a: y, b: x } } else { Span { a: x, b: y } }
+        });
+        Axis {
+            guides: guides.iter().filter(|g| g.orientation == want && g.style != gimp_engine::GuideStyle::Mirror).map(|g| g.position as f64).collect(),
+            grid: Some(if vertical { (grid.yoffset, grid.yspacing) } else { (grid.xoffset, grid.xspacing) }),
+            length: if vertical { size.h } else { size.w } as f64,
+            boxes: spans.collect(),
+            cross: if vertical { (x1, x2) } else { (y1, y2) },
+        }
+    };
+    let (mut tx, mut mx) = axis(false).snap_span(on, x1, x2, epsilon);
+    let (mut ty, mut my) = axis(true).snap_span(on, y1, y2, epsilon);
+    if on.path {
+        let center = ((x1 + x2) / 2.0, (y1 + y2) / 2.0);
+        for stroke in path {
+            if let Some((nx, ny)) = nearest_on_polyline(&stroke.flatten(), stroke.closed, center) {
+                let (mut to, mut d) = (center.0, mx);
+                if snap_distance(center.0, nx, epsilon, &mut d, &mut to) {
+                    (tx, mx) = ((x1 + (to - center.0)).round_ties_even(), d);
+                }
+                let (mut to, mut d) = (center.1, my);
+                if snap_distance(center.1, ny, epsilon, &mut d, &mut to) {
+                    (ty, my) = ((y1 + (to - center.1)).round_ties_even(), d);
+                }
+            }
+        }
+    }
+    (tx, ty)
 }
 
 /// 拖曳中的一條參考線。

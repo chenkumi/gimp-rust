@@ -25,6 +25,7 @@ use gimp_engine::command::{LayerPatch, SelectionOp, SelectionShape};
 use gimp_engine::{Command, DocId, LayerId, Point, Rect, Value};
 
 use super::options::move_options;
+use crate::tool::guides::SnapBox;
 use super::transform_frame::{self as frame, Frame, Handles, Shared};
 use crate::LayerRow;
 use crate::tool::{
@@ -67,6 +68,8 @@ struct Drag {
     layers: Vec<(LayerId, Point)>,
     start: (f32, f32),
     delta: (i32, i32),
+    /// The bounds of the layers that move, at the press (for snapping).
+    bounds: Rect,
     /// A transaction is open (the pointer has moved at least a pixel).
     open: bool,
 }
@@ -320,7 +323,13 @@ impl MoveTool {
             out.push(Action::Message("The layer's position is locked".into()));
             return out;
         };
-        self.drag = Some(Drag { doc: env.doc, layers, start: e.pos, delta: (0, 0), open: false });
+        let rects = layers.iter().filter_map(|&(id, at)| {
+            let size = env.layers.iter().find(|l| l.id == id)?.size;
+            Some((at.x, at.y, at.x + size.w as i32, at.y + size.h as i32))
+        });
+        let (x0, y0, x1, y1) = rects.reduce(|a, b| (a.0.min(b.0), a.1.min(b.1), a.2.max(b.2), a.3.max(b.3))).unwrap_or_default();
+        let bounds = Rect { x: x0, y: y0, w: (x1 - x0) as u32, h: (y1 - y0) as u32 };
+        self.drag = Some(Drag { doc: env.doc, layers, start: e.pos, delta: (0, 0), bounds, open: false });
         out
     }
 
@@ -382,6 +391,11 @@ impl MoveTool {
 impl Tool for MoveTool {
     fn info(&self) -> &ToolInfo {
         &self.info
+    }
+
+    fn snap_box(&self) -> Option<SnapBox> {
+        let (bounds, start) = self.drag.as_ref().map(|d| (d.bounds, d.start)).or_else(|| self.sel_drag.as_ref().map(|d| (d.bounds, d.start)))?;
+        Some(SnapBox { dx: bounds.x as f64 - start.0 as f64, dy: bounds.y as f64 - start.1 as f64, w: bounds.w as f64, h: bounds.h as f64 })
     }
 
     fn busy(&self) -> bool {

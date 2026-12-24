@@ -244,7 +244,7 @@ fn snapping_to_the_grid_and_the_canvas_edges_follows_gimps_order_and_ties() {
     use gimp_engine::{Grid, Size};
     let size = Size { w: 100, h: 60 };
     let grid = Grid { xspacing: 10.0, yspacing: 20.0, xoffset: 3.0, ..Default::default() };
-    let on = SnapTo { guides: true, grid: true, canvas: true, path: false, bbox: false };
+    let on = SnapTo { guides: true, grid: true, canvas: true, path: false, bbox: false, equidistance: false };
     let at = |x, y| snap_point(&data(&grid, size), on, x, y, 4.0, 4.0);
     // Nearest line is offset + RINT((x - offset) / spacing) * spacing.
     assert_eq!(at(14.0, 21.0), (13.0, 20.0, true));
@@ -257,8 +257,8 @@ fn snapping_to_the_grid_and_the_canvas_edges_follows_gimps_order_and_ties() {
     assert_eq!((at(99.0, 59.0).0, at(99.0, 59.0).1), (100.0, 60.0));
     // A zero spacing means no lines in that direction; switched off means nothing snaps.
     let none = Grid { xspacing: 0.0, yspacing: 0.0, ..grid };
-    assert_eq!(snap_point(&data(&none, size), SnapTo { guides: false, grid: true, canvas: false, path: false, bbox: false }, 14.0, 21.0, 4.0, 4.0).2, false);
-    assert_eq!(snap_point(&data(&grid, size), SnapTo { guides: true, grid: false, canvas: false, path: false, bbox: false }, 14.0, 21.0, 4.0, 4.0).2, false);
+    assert_eq!(snap_point(&data(&none, size), SnapTo { guides: false, grid: true, canvas: false, path: false, bbox: false, equidistance: false }, 14.0, 21.0, 4.0, 4.0).2, false);
+    assert_eq!(snap_point(&data(&grid, size), SnapTo { guides: true, grid: false, canvas: false, path: false, bbox: false, equidistance: false }, 14.0, 21.0, 4.0, 4.0).2, false);
     // Off the canvas by more than the snap distance: grid and edges are skipped.
     assert_eq!(snap_point(&data(&grid, size), on, -6.0, 5.0, 4.0, 4.0).2, false);
 }
@@ -305,7 +305,7 @@ fn a_dense_grid_is_drawn_every_nth_line_and_stays_on_the_grid() {
     // The snapped grid is the drawn one: zoomed out to 25 % a pointer at x = 38 goes to 40 (multiples of 4 * 10).
     use app_core::tool::guides::{snap_point, SnapTo};
     let grid = gimp_engine::Grid { xspacing: 40.0, yspacing: 40.0, ..Default::default() };
-    let on = SnapTo { guides: false, grid: true, canvas: false, path: false, bbox: false };
+    let on = SnapTo { guides: false, grid: true, canvas: false, path: false, bbox: false, equidistance: false };
     assert_eq!(snap_point(&data(&grid, gimp_engine::Size { w: 400, h: 400 }), on, 38.0, 100.0, 32.0, 32.0).0, 40.0);
 }
 
@@ -324,10 +324,42 @@ fn snaps_to_the_active_path_and_layer_boxes() {
     let path = [PathStroke { nodes: vec![node(0.0, 50.0), node(100.0, 50.0)], closed: false }];
     let boxes = [Rect { x: 10, y: 10, w: 20, h: 40 }];
     let data = SnapData { guides: &[], grid: &grid, size: Size { w: 200, h: 200 }, path: &path, boxes: &boxes };
-    let off = SnapTo { guides: false, grid: false, canvas: false, path: false, bbox: false };
+    let off = SnapTo { guides: false, grid: false, canvas: false, path: false, bbox: false, equidistance: false };
     assert_eq!(snap_point(&data, SnapTo { path: true, ..off }, 60.0, 53.0, 8.0, 8.0), (60.0, 50.0, true));
     let bbox = SnapTo { bbox: true, ..off };
     assert_eq!(snap_point(&data, bbox, 22.0, 13.0, 4.0, 4.0), (20.0, 10.0, true), "centre line and top edge");
     assert_eq!(snap_point(&data, bbox, 31.0, 120.0, 4.0, 4.0).2, false, "beside the box on both axes");
 }
 
+
+/// `gimp_image_snap_rectangle` 與 `gimp_image_snap_x` 的等距段:左邊兩個鄰居間隔 20,所以左邊界吸到 60。
+#[test]
+fn a_dragged_rectangle_snaps_by_its_edges_and_to_equal_gaps() {
+    use app_core::tool::guides::{snap_rect, SnapData, SnapTo};
+    use gimp_engine::{Grid, Size};
+    let grid = Grid::default();
+    let boxes = [Rect::new(0, 0, 10, 10), Rect::new(30, 0, 10, 10)];
+    let data = SnapData { guides: &[], grid: &grid, size: Size { w: 200, h: 100 }, path: &[], boxes: &boxes };
+    let off = SnapTo { guides: false, grid: false, canvas: false, path: false, bbox: false, equidistance: false };
+    let equal = SnapTo { equidistance: true, ..off };
+    assert_eq!(snap_rect(&data, equal, (62.0, 0.0), (72.0, 10.0), 8.0), (60.0, 0.0));
+    // 不同排的圖層不算鄰居。
+    assert_eq!(snap_rect(&data, equal, (62.0, 50.0), (72.0, 60.0), 8.0), (62.0, 50.0));
+    // 右邊界貼到畫布右緣:矩形整個跟著移。
+    assert_eq!(snap_rect(&data, SnapTo { canvas: true, ..off }, (187.0, 40.0), (197.0, 50.0), 8.0), (190.0, 40.0));
+}
+
+/// 移動工具用圖層的邊吸附(`gimp_tool_control_set_snap_offsets`),不是用指標。
+#[test]
+fn the_move_tool_snaps_the_layer_bounds_not_the_pointer() {
+    let s = Session::new(200, 100);
+    s.dispatch(Intent::AddGuide { orientation: V, position: 250 - 50 });
+    s.dispatch(Intent::SnapToCanvas(true));
+    settle(&s);
+    s.set_tool(&ToolId::new("gimp:move"));
+    // 抓在圖層中間拖 196 像素:左邊界離參考線 4 像素,吸到 200。
+    drag(&s, (100.0, 50.0), (296.0, 50.0));
+    let doc = s.engine().documents()[0];
+    let info = s.engine().document(doc).unwrap();
+    assert_eq!(info.layers.iter().find(|l| Some(l.id) == info.active_layer).unwrap().offset.x, 200);
+}
