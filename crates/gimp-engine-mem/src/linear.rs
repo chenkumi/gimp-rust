@@ -177,6 +177,25 @@ pub(crate) fn normal_row(light: Light, dst: &mut [u8], src: &[u8], opacity: u32)
     }
 }
 
+/// 會改變 alpha 的模式(16 位元線性累加器);`src` 是 `bpp` 4(RGBA8)或 8(RGBA16)的圖層像素。
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn alpha_row(light: Light, dst: &mut [u8], src: &[u8], bpp: usize, opacity: u32, mode: BlendMode, at: (i32, i32), dice: &mut crate::blend::Dice) {
+    let t = tabs(light);
+    const K: f32 = 1.0 / MAX as f32;
+    let op = opacity as f32 * K;
+    for (i, (d, s)) in dst.chunks_exact_mut(BPP).zip(src.chunks_exact(bpp)).enumerate() {
+        let sa = if bpp == 8 { src16(s, 3) as f32 * K } else { s[3] as f32 / 255.0 } * op;
+        let roll = dice.roll(mode, at.0 + i as i32, at.1);
+        if sa <= 0.0 {
+            continue;
+        }
+        let l = std::array::from_fn(|c| (if bpp == 8 { t.dec16[src16(s, c) as usize] } else { t.dec[s[c] as usize] }) as f32 * K);
+        let v = load(d);
+        let out = crate::blend::over_alpha_premultiplied(mode, std::array::from_fn(|c| v[c] as f32 * K), l, sa, roll);
+        save(d, out.map(|x| (x * MAX as f32 + 0.5).clamp(0.0, MAX as f32) as u32));
+    }
+}
+
 /// 非 Normal 混合(clip-to-backdrop):co = as·ab·B(cb,cs) + p·(1−as);ao = ab,全部在線性光。
 pub(crate) fn mode_row(light: Light, dst: &mut [u8], src: &[u8], opacity: u32, mode: BlendMode) {
     let t = tabs(light);

@@ -115,6 +115,7 @@ pub fn fill_with(
                 }
             }
             let mut out: Option<Vec<u8>> = None;
+            let mut dice = crate::blend::Dice::default();
             for y in part.y..part.y + part.h as i32 {
                 for x in part.x..part.x + part.w as i32 {
                     let i = ((y - c.ty * t) * t + x - c.tx * t) as usize;
@@ -122,7 +123,8 @@ pub fn fill_with(
                         continue;
                     }
                     let out = out.get_or_insert_with(|| layer.tiles.get(&c).map_or_else(|| vec![0; n * bpp], |d| d.to_vec()));
-                    paste_mode(&mut out[i * bpp..i * bpp + bpp], source.at(x + layer.offset.x, y + layer.offset.y, bpp), mask[i], mode, light);
+                    let roll = mode.blend().map_or(0, |m| dice.roll(m, x, y));
+                    paste_mode(&mut out[i * bpp..i * bpp + bpp], source.at(x + layer.offset.x, y + layer.offset.y, bpp), mask[i], mode, light, roll);
                 }
             }
             let doc = Rect::new(part.x + layer.offset.x, part.y + layer.offset.y, part.w, part.h);

@@ -299,3 +299,17 @@ fn a_transformed_link_layer_keeps_its_transform_on_reload() {
     }
     std::fs::remove_dir_all(dir).ok();
 }
+
+#[test]
+fn the_alpha_changing_layer_modes_survive_a_save() {
+    let e = MemEngine::new();
+    for mode in [BlendMode::Dissolve, BlendMode::ColorErase, BlendMode::Erase, BlendMode::Merge, BlendMode::Split] {
+        let doc = doc_with_layers(&e, 20, 20);
+        let top = e.document(doc).unwrap().layers[0].id;
+        e.execute(Command::SetLayer { doc, layer: top, patch: LayerPatch { blend: Some(mode), ..Default::default() } }).unwrap();
+        let path = tmp("modes.xcf");
+        e.execute(Command::SaveDocument { doc, path: path.clone() }).unwrap();
+        let doc2 = e.execute(Command::OpenDocument { path }).unwrap().created_docs[0];
+        assert_eq!(e.document(doc2).unwrap().layers[0].blend, mode);
+    }
+}

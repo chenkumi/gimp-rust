@@ -3,11 +3,16 @@
 //! 混合空間照 `gimp-layer-modes.c` 的模式表(線性、感知 / 非線性(這裡都是 sRGB 編碼)、CIE LAB)。
 //!
 //! 未對齊:8 / 16 位元整數圖層的混合結果先夾到 0..1 再依 alpha 混合(GIMP 在浮點裡混合後才夾);
-//! Dissolve、Color erase、Erase、Merge、Split 會改變 alpha,沒有做。
+//!
+//! Dissolve、Color erase、Erase、Merge、Split 會改變 alpha([`changes_alpha`]):移植自 `gimpoperationdissolve.c`、
+//! `gimpoperationerase.c`、`gimpoperationmerge.c`、`gimpoperationsplit.c`,以及 `gimpoperationlayermode-blend.c` 的
+//! `color_erase` 與 `gimpoperationlayermode-composite.c` 的 `clip_to_backdrop_sub`。合成模式照 GIMP 的模式表:
+//! Dissolve、Merge 是聯集,Color erase、Erase、Split 只動下方已有的 alpha。
 
 use gimp_engine::BlendMode as M;
 
 use crate::fcomp;
+use crate::gegl_random::GRand;
 use crate::nbhd::{lab_to_rgb, rgb_to_lab};
 
 /// `EPSILON` / `SAFE_DIV_MIN`。
@@ -20,6 +25,116 @@ pub(crate) enum Space {
     Linear,
     Perceptual,
     Lab,
+}
+
+pub(crate) fn changes_alpha(mode: M) -> bool {
+    matches!(mode, M::Dissolve | M::ColorErase | M::Erase | M::Merge | M::Split)
+}
+
+/// Color erase:從 `b` 抽掉顏色 `l`,回傳剩下的顏色與不透明度(`gimp_operation_layer_mode_blend_color_erase`)。
+fn color_erase(b: [f32; 3], l: [f32; 3]) -> [f32; 4] {
+    let mut alpha = 0.0f32;
+    for c in 0..3 {
+        let (col, bg) = (b[c].clamp(0.0, 1.0), l[c].clamp(0.0, 1.0));
+        if (col - bg).abs() > EPS {
+            alpha = alpha.max(if col > bg { (col - bg) / (1.0 - bg) } else { (bg - col) / bg });
+        }
+    }
+    let rgb: [f32; 3] = std::array::from_fn(|c| {
+        let (col, bg) = (b[c].clamp(0.0, 1.0), l[c].clamp(0.0, 1.0));
+        if alpha > EPS { (col - bg) / alpha + bg } else { 0.0 }
+    });
+    [rgb[0], rgb[1], rgb[2], alpha]
+}
+
+/// 會改變 alpha 的模式:`b` 是下方(非預乘),`l` 是圖層的顏色,`sa` 是圖層 alpha × 不透明度 × 覆蓋率。回傳非預乘結果。
+/// `dice` 只有 Dissolve 用([`Dice::roll`])。
+pub(crate) fn over_alpha(mode: M, b: [f32; 4], l: [f32; 3], sa: f32, dice: u32) -> [f32; 4] {
+    let da = b[3];
+    let keep = |a: f32| [b[0], b[1], b[2], a];
+    match mode {
+        M::Dissolve => {
+            if dice as f32 >= sa * 255.0 { b } else { [l[0], l[1], l[2], 1.0] }
+        }
+        M::Erase => keep(da * (1.0 - sa)),
+        M::Split => keep((da - sa).max(0.0)),
+        M::Merge => {
+            let kept = da.min(1.0 - sa);
+            let a = kept + sa;
+            if a <= 0.0 {
+                return keep(a);
+            }
+            let ratio = sa / a;
+            let c = |i: usize| b[i] + (l[i] - b[i]) * ratio;
+            [c(0), c(1), c(2), a]
+        }
+        M::ColorErase => {
+            if sa <= 0.0 {
+                return b;
+            }
+            let comp = if da > 0.0 { color_erase([b[0], b[1], b[2]], l) } else { [0.0; 4] };
+            let comp_alpha = comp[3] * sa;
+            let a = 1.0 - sa + comp_alpha;
+            if da <= 0.0 || comp_alpha <= 0.0 {
+                return keep(a * da);
+            }
+            let ratio = comp_alpha / a;
+            let c = |i: usize| comp[i] * ratio + b[i] * (1.0 - ratio);
+            [c(0), c(1), c(2), a * da]
+        }
+        _ => b,
+    }
+}
+
+/// [`over_alpha`] 的預乘版,給合成累加器用。
+pub(crate) fn over_alpha_premultiplied(mode: M, p: [f32; 4], l: [f32; 3], sa: f32, dice: u32) -> [f32; 4] {
+    let k = if p[3] > 0.0 { 1.0 / p[3] } else { 0.0 };
+    let out = over_alpha(mode, [p[0] * k, p[1] * k, p[2] * k, p[3]], l, sa, dice);
+    let a = out[3];
+    [out[0] * a, out[1] * a, out[2] * a, a]
+}
+
+/// `gimpoperationdissolve.c` 的亂數:每一列依列號取固定的種子,序列裡第 `x` 個值屬於第 `x` 欄。
+#[derive(Default)]
+pub(crate) struct Dice {
+    row: Option<(i32, i32, GRand)>,
+}
+
+/// `g_rand_int_range (gr, 0, 255)`
+fn below_255(rng: &mut GRand) -> u32 {
+    // 2^31 mod 255 的兩倍超過 255,扣一次之後剩 1。
+    loop {
+        let v = rng.int();
+        if v <= u32::MAX - 1 {
+            return v % 255;
+        }
+    }
+}
+
+impl Dice {
+    /// Dissolve 在 `(x, y)` 的值(0..255);其他模式回傳 0。同一列由左往右取最快。
+    pub(crate) fn roll(&mut self, mode: M, x: i32, y: i32) -> u32 {
+        if mode != M::Dissolve {
+            return 0;
+        }
+        const ROWS: usize = 4096;
+        static SEEDS: std::sync::OnceLock<Vec<u32>> = std::sync::OnceLock::new();
+        let x = x.max(0);
+        if !matches!(&self.row, Some((row, next, _)) if *row == y && *next <= x) {
+            let seeds = SEEDS.get_or_init(|| {
+                let mut rng = GRand::new_with_seed(314_159_265);
+                (0..ROWS).map(|_| rng.int()).collect()
+            });
+            self.row = Some((y, 0, GRand::new_with_seed(seeds[y.rem_euclid(ROWS as i32) as usize])));
+        }
+        let (_, next, rng) = self.row.as_mut().expect("just set");
+        while *next < x {
+            rng.int();
+            *next += 1;
+        }
+        *next += 1;
+        below_255(rng)
+    }
 }
 
 pub(crate) fn space(mode: M) -> Space {
@@ -208,5 +323,31 @@ mod tests {
         // LCh color 保留下方的 L。
         let out = linear(M::LchColor, [0.5; 3], [0.8, 0.1, 0.1]);
         assert!((rgb_to_lab(out)[0] - rgb_to_lab([0.5; 3])[0]).abs() < 0.01);
+    }
+
+    #[test]
+    fn modes_that_change_alpha_follow_gimp() {
+        let b = [0.2, 0.4, 0.8, 0.8];
+        let l = [0.6, 0.4, 0.2];
+        let over = |m, sa| over_alpha(m, b, l, sa, 0);
+        let near = |got: [f32; 4], want: [f32; 4]| assert!(got.iter().zip(want).all(|(g, w)| (g - w).abs() < 1e-5), "{got:?} {want:?}");
+        near(over(M::Erase, 0.5), [0.2, 0.4, 0.8, 0.4]);
+        near(over(M::Split, 0.5), [0.2, 0.4, 0.8, 0.3]);
+        near(over(M::Split, 0.9), [0.2, 0.4, 0.8, 0.0]);
+        // Merge:下方只保留 1 − 0.5 的 alpha。
+        near(over(M::Merge, 0.5), [0.4, 0.4, 0.5, 1.0]);
+        // 抽掉自己的顏色:完全透明。
+        near(over_alpha(M::ColorErase, b, [0.2, 0.4, 0.8], 1.0, 0), [0.2, 0.4, 0.8, 0.0]);
+        near(over(M::Dissolve, 0.5), [0.6, 0.4, 0.2, 1.0]);
+        near(over_alpha(M::Dissolve, b, l, 0.5, 128), b);
+    }
+
+    #[test]
+    fn dissolve_rolls_depend_only_on_the_position() {
+        let mut dice = Dice::default();
+        let row: Vec<u32> = (0..20).map(|x| dice.roll(M::Dissolve, x, 7)).collect();
+        assert_eq!(Dice::default().roll(M::Dissolve, 13, 7), row[13]);
+        assert_eq!(dice.roll(M::Dissolve, 2, 7), row[2]);
+        assert!(row.iter().all(|&v| v < 255));
     }
 }

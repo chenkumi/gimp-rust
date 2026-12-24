@@ -198,6 +198,7 @@ fn paint(
             mask: vec![0; (STORE_TILE * STORE_TILE) as usize],
         });
         let tile = layer.tile_for_write(coord);
+        let mut dice = crate::blend::Dice::default();
         for y in part.y..part.y + part.h as i32 {
             for x in part.x..part.x + part.w as i32 {
                 let cov = cover[(y - area.y) as usize * area.w as usize + (x - area.x) as usize].min(1.0);
@@ -213,7 +214,8 @@ fn paint(
                 stroke.mask[k] = cov;
                 let old = stroke.original.as_ref().map_or([0.0; 4], |t| crate::mode::read(light, &t[k * bpp..k * bpp + bpp]));
                 let a = cov as f32 / 65535.0 * opacity * m as f32 / 255.0;
-                crate::mode::paint(brush.mode, light, &mut tile[k * bpp..k * bpp + bpp], old, src, a);
+                let roll = brush.mode.blend().map_or(0, |m| dice.roll(m, x, y));
+                crate::mode::paint(brush.mode, light, &mut tile[k * bpp..k * bpp + bpp], old, src, a, roll);
             }
         }
     }

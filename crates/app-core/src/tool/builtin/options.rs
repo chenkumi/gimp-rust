@@ -185,9 +185,13 @@ pub fn text_options() -> Vec<ToolOptionSpec> {
 /// The paint modes: Normal, Behind and every blend mode, with the value kept in the option (the label, lower case).
 fn paint_modes() -> impl Iterator<Item = (String, &'static str, PaintMode)> {
     let id = |label: &str| label.to_ascii_lowercase().replace(' ', "-");
-    [("Normal", PaintMode::Normal), ("Behind", PaintMode::Behind)]
+    // GIMP 的順序:Normal、Dissolve、Behind、Color erase…
+    let blend = |&(m, label): &(gimp_engine::BlendMode, &'static str)| (label, PaintMode::Blend(m));
+    [("Normal", PaintMode::Normal)]
         .into_iter()
-        .chain(gimp_engine::BlendMode::LIST.iter().skip(1).map(|&(m, label)| (label, PaintMode::Blend(m))))
+        .chain(gimp_engine::BlendMode::LIST[1..2].iter().map(blend))
+        .chain([("Behind", PaintMode::Behind)])
+        .chain(gimp_engine::BlendMode::LIST[2..].iter().map(blend))
         .map(move |(label, mode)| (id(label), label, mode))
 }
 

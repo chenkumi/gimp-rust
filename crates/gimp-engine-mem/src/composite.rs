@@ -723,7 +723,9 @@ fn blend_tile(
     let tr = Layer::tile_rect(coord);
     let part = intersect(local, tr);
     let opacity = (layer.opacity.clamp(0.0, 1.0) * 65535.0 + 0.5) as u32;
-    let kernel = if force_general { Kernel::Reference } else { Kernel::of(layer.blend) };
+    let alpha_mode = crate::blend::changes_alpha(layer.blend);
+    let kernel = if force_general && !alpha_mode { Kernel::Reference } else { Kernel::of(layer.blend) };
+    let mut dice = crate::blend::Dice::default();
     let bpp = layer.bpp;
     let n = part.w as usize * bpp;
     for y in part.y..part.y + part.h as i32 {
@@ -731,6 +733,13 @@ fn blend_tile(
         let (dx, dy) = (part.x + layer.offset.x - region.x, y + layer.offset.y - region.y);
         let pixel = (dy as u32 * region.w + dx as u32) as usize;
         let src = &tile[ti..ti + n];
+        // Dissolve 的亂數看影像座標。
+        let at = (part.x + layer.offset.x, y + layer.offset.y);
+        if alpha_mode && (bpp == 8 || light.on()) {
+            let dst = &mut acc[pixel * linear::BPP..][..part.w as usize * linear::BPP];
+            linear::alpha_row(light, dst, src, bpp, opacity, layer.blend, at, &mut dice);
+            continue;
+        }
         if bpp == 8 {
             // 16 位元圖層只在線性光合成(`NewDocument` 與 XCF 讀入都不給 16 位元的感知空間文件)。
             debug_assert!(light.on());
@@ -756,6 +765,7 @@ fn blend_tile(
             Kernel::Mode(m) => mode_row(dst, src, opacity, m),
             Kernel::Reference => reference_row(dst, src, opacity, layer.blend),
             Kernel::Extended => extended_row(dst, src, opacity, layer.blend),
+            Kernel::Alpha => alpha_row(dst, src, opacity, layer.blend, at, &mut dice),
         }
     }
 }
@@ -771,6 +781,8 @@ enum Kernel {
     Reference,
     /// 原本六個以外的模式(`blend.rs`),逐像素。
     Extended,
+    /// 會改變 alpha 的模式,逐像素。
+    Alpha,
 }
 
 const M_MULTIPLY: u8 = 0;
@@ -791,6 +803,7 @@ impl Kernel {
             BlendMode::Overlay => Kernel::Mode(M_OVERLAY),
             // `blend_fn` 對 Normal 與未知模式都是 B = cs,數學上就是 Normal。
             BlendMode::Normal | BlendMode::PassThrough => Kernel::Normal,
+            m if crate::blend::changes_alpha(m) => Kernel::Alpha,
             _ => Kernel::Extended,
         }
     }
@@ -900,6 +913,23 @@ fn mode_row_impl<const M: u8>(dst: &mut [u8], src: &[u8], opacity: u32) {
         }
     }
 }
+/// 感知混合文件裡會改變 alpha 的模式;`at` 是這一列第一個像素的影像座標。
+fn alpha_row(dst: &mut [u8], src: &[u8], opacity: u32, mode: BlendMode, at: (i32, i32), dice: &mut crate::blend::Dice) {
+    let op = opacity as f32 / 65535.0;
+    for (i, (d, s)) in dst.chunks_exact_mut(4).zip(src.chunks_exact(4)).enumerate() {
+        let sa = s[3] as f32 / 255.0 * op;
+        let roll = dice.roll(mode, at.0 + i as i32, at.1);
+        if sa <= 0.0 {
+            continue;
+        }
+        let p = std::array::from_fn(|c| d[c] as f32 / 255.0);
+        let out = crate::blend::over_alpha_premultiplied(mode, p, std::array::from_fn(|c| s[c] as f32 / 255.0), sa, roll);
+        for c in 0..4 {
+            d[c] = (out[c] * 255.0 + 0.5).clamp(0.0, 255.0) as u8;
+        }
+    }
+}
+
 /// 感知混合文件的其他模式(clip-to-backdrop,同 [`mode_row`],逐像素)。
 fn extended_row(dst: &mut [u8], src: &[u8], opacity: u32, mode: BlendMode) {
     let op = opacity as f32 / 65535.0;

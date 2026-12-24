@@ -224,13 +224,17 @@ pub fn anchor(state: &mut State, doc: DocId, light: Light) -> Result<Rect> {
             let part = intersect(Layer::tile_rect(c), area);
             let mut out = target.tiles.get(&c).map_or_else(|| vec![0u8; (t * t) as usize * bpp], |d| d.to_vec());
             let mut above = vec![0u8; part.w as usize * bpp];
+            let mut dice = crate::blend::Dice::default();
             for y in part.y..part.y + part.h as i32 {
                 read_run(&floating.tiles, part.x - (fo.x - to.x), y - (fo.y - to.y), &mut above, bpp);
                 let row = ((y - c.ty * t) * t + part.x - c.tx * t) as usize * bpp;
-                for (px, f) in out[row..row + above.len()].chunks_exact_mut(bpp).zip(above.chunks_exact(bpp)) {
+                for (i, (px, f)) in out[row..row + above.len()].chunks_exact_mut(bpp).zip(above.chunks_exact(bpp)).enumerate() {
                     match mode {
                         None => paste(px, f, opacity, 0, light),
-                        Some(mode) => crate::mode::clipped(mode, light, px, f, opacity as f32 / 255.0),
+                        Some(mode) => {
+                            let roll = mode.blend().map_or(0, |m| dice.roll(m, part.x + i as i32, y));
+                            crate::mode::clipped(mode, light, px, f, opacity as f32 / 255.0, roll)
+                        }
                     }
                 }
             }

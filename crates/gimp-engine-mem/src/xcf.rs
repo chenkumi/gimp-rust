@@ -111,7 +111,7 @@ const COMPRESS_RLE: u8 = 1;
 const COMPRESS_ZLIB: u8 = 2;
 
 /// `GIMP_LAYER_MODE_*`(operations-enums.h)與引擎的 `BlendMode`:新舊兩組編號都認得。
-const MODES: [(BlendMode, u32, u32); 34] = [
+const MODES: [(BlendMode, u32, u32); 39] = [
     (BlendMode::PassThrough, 61, u32::MAX),
     (BlendMode::Normal, 28, 0),
     (BlendMode::Multiply, 30, 3),
@@ -146,6 +146,12 @@ const MODES: [(BlendMode, u32, u32); 34] = [
     (BlendMode::LumaDarken, 54, u32::MAX),
     (BlendMode::LumaLighten, 55, u32::MAX),
     (BlendMode::Luminance, 56, u32::MAX),
+    // Dissolve 只有一個編號。
+    (BlendMode::Dissolve, 1, u32::MAX),
+    (BlendMode::ColorErase, 57, 22),
+    (BlendMode::Erase, 58, u32::MAX),
+    (BlendMode::Merge, 59, u32::MAX),
+    (BlendMode::Split, 60, u32::MAX),
 ];
 
 /// `GIMP_LAYER_COLOR_SPACE_RGB_PERCEPTUAL`

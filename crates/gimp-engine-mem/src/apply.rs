@@ -2848,6 +2848,7 @@ fn stamp(
             mask: vec![0; (STORE_TILE * STORE_TILE) as usize],
         });
         let tile = layer.tile_for_write(coord);
+        let mut dice = crate::blend::Dice::default();
         for y in part.y..part.y + part.h as i32 {
             for x in part.x..part.x + part.w as i32 {
                 let cov = mask.data[(y - my) as usize * mask.w + (x - mx) as usize] * flow;
@@ -2892,7 +2893,8 @@ fn stamp(
                         _ => crate::mode::read(light, &rgba),
                     };
                     let a = covered * opacity * (m as f32 / 255.0) * cloned.as_ref().map_or(1.0, |_| src[3]);
-                    crate::mode::paint(brush.mode, light, &mut tile[k * bpp..k * bpp + bpp], old, src, a);
+                    let roll = brush.mode.blend().map_or(0, |m| dice.roll(m, x, y));
+                    crate::mode::paint(brush.mode, light, &mut tile[k * bpp..k * bpp + bpp], old, src, a, roll);
                     continue;
                 }
                 if float {

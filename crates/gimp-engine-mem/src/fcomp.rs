@@ -111,14 +111,19 @@ pub(crate) fn map_rgb_f32(data: &mut [u8], f: impl Fn(f32) -> f32) {
 }
 
 /// 一列圖層像素(非預乘 f32)疊到累加器(預乘 f32)。
-fn blend_row(acc: &mut [f32], src: &[u8], opacity: f32, mode: BlendMode) {
-    for (d, s) in acc.chunks_exact_mut(4).zip(src.chunks_exact(BPP)) {
+fn blend_row(acc: &mut [f32], src: &[u8], opacity: f32, mode: BlendMode, at: (i32, i32), dice: &mut crate::blend::Dice) {
+    for (i, (d, s)) in acc.chunks_exact_mut(4).zip(src.chunks_exact(BPP)).enumerate() {
         let sa = rd(s, 3).clamp(0.0, 1.0) * opacity;
+        let roll = dice.roll(mode, at.0 + i as i32, at.1);
         if sa <= 0.0 {
             continue;
         }
         let ab = d[3];
         match mode {
+            m if crate::blend::changes_alpha(m) => {
+                let p = [d[0], d[1], d[2], d[3]];
+                d.copy_from_slice(&crate::blend::over_alpha_premultiplied(m, p, std::array::from_fn(|c| rd(s, c)), sa, roll));
+            }
             m if crate::blend::is_extended(m) => {
                 let cb = std::array::from_fn(|c| if ab > 0.0 { d[c] / ab } else { 0.0 });
                 let b = crate::blend::linear(m, cb, std::array::from_fn(|c| rd(s, c)));
@@ -208,11 +213,12 @@ pub(crate) fn compose_tile(st: &State, tx: u32, ty: u32, start: Option<(usize, &
             };
             let tr = Layer::tile_rect(coord);
             let p = intersect(local, tr);
+            let mut dice = crate::blend::Dice::default();
             for y in p.y..p.y + p.h as i32 {
                 let ti = (((y - tr.y) * STORE_TILE as i32 + (p.x - tr.x)) as usize) * BPP;
                 let (dx, dy) = (p.x + layer.offset.x - region.x, y + layer.offset.y - region.y);
                 let pixel = (dy as u32 * region.w + dx as u32) as usize;
-                blend_row(&mut acc[pixel * 4..(pixel + p.w as usize) * 4], &tile[ti..ti + p.w as usize * BPP], layer.opacity.clamp(0.0, 1.0), layer.blend);
+                blend_row(&mut acc[pixel * 4..(pixel + p.w as usize) * 4], &tile[ti..ti + p.w as usize * BPP], layer.opacity.clamp(0.0, 1.0), layer.blend, (p.x + layer.offset.x, y + layer.offset.y), &mut dice);
             }
         }
     }

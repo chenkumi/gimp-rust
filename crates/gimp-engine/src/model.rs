@@ -51,12 +51,23 @@ pub enum BlendMode {
     LchColor,
     LchLightness,
     Luminance,
+    // 以下會改變 alpha(公式見 `gimp-engine-mem/src/blend.rs`)。
+    Dissolve,
+    ColorErase,
+    Erase,
+    Merge,
+    Split,
 }
 
 impl BlendMode {
     /// 所有圖層模式(穿透除外)與顯示名稱,依 GIMP 選單的分組順序。
-    pub const LIST: [(BlendMode, &'static str); 33] = [
+    pub const LIST: [(BlendMode, &'static str); 38] = [
         (Self::Normal, "Normal"),
+        (Self::Dissolve, "Dissolve"),
+        (Self::ColorErase, "Color erase"),
+        (Self::Erase, "Erase"),
+        (Self::Merge, "Merge"),
+        (Self::Split, "Split"),
         (Self::Lighten, "Lighten only"),
         (Self::LumaLighten, "Luma lighten only"),
         (Self::Screen, "Screen"),

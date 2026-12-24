@@ -153,12 +153,12 @@ fn as_pixels(bytes: &mut [u8]) -> &mut [[u8; 4]] {
 }
 
 /// 填色用:`mode` 不是 Normal 時走 `mode.rs`;`cover` 是覆蓋率(0..=255)。
-pub(crate) fn paste_mode(dst: &mut [u8], src: &[u8], cover: u8, mode: gimp_engine::command::PaintMode, light: Light) {
+pub(crate) fn paste_mode(dst: &mut [u8], src: &[u8], cover: u8, mode: gimp_engine::command::PaintMode, light: Light, dice: u32) {
     if mode == gimp_engine::command::PaintMode::Normal {
         return paste(dst, src, cover, 0, light);
     }
     let (old, src) = (crate::mode::read(light, dst), crate::mode::read(light, src));
-    crate::mode::paint(mode, light, dst, old, src, src[3] * cover as f32 / 255.0);
+    crate::mode::paint(mode, light, dst, old, src, src[3] * cover as f32 / 255.0, dice);
 }
 
 /// `dst` 先被剪掉 `to_mask` 的部分,再把浮動像素(`float` 乘上 `from_mask`)以 Normal 疊上去(非預乘 RGBA8,或 8 位元組的 RGBA16)。
