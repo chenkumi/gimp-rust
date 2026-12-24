@@ -2277,7 +2277,7 @@ fn option_widget(item: ReadSignal<app_core::OptionRow>, _index: ReadSignal<usize
             .items_center()
             .gap(px(GAP))
             .child(text(move || item.get().label).text_color(rgb(TEXT())))
-            .child(native_select("Option", trigger, entries))
+            .child(native_select(intern(&row.label), trigger, entries))
     };
     let choices = move || {
         let row = item.get();
@@ -3410,11 +3410,11 @@ fn mirror_options() -> impl IntoElement {
         )
         .child(when(
             || model().mirror.vertical || model().mirror.point,
-            || value_field("Axis X", "px", || model().mirror.x, (0.0, 100_000.0), 100.0, |v| set_mirror_axis(Some(v), None)),
+            || value_field("Axis X", "px", || model().mirror.x, (0.0, 100_000.0), session().image_size().0 as f64, |v| set_mirror_axis(Some(v), None)),
         ))
         .child(when(
             || model().mirror.horizontal || model().mirror.point,
-            || value_field("Axis Y", "px", || model().mirror.y, (0.0, 100_000.0), 100.0, |v| set_mirror_axis(None, Some(v))),
+            || value_field("Axis Y", "px", || model().mirror.y, (0.0, 100_000.0), session().image_size().1 as f64, |v| set_mirror_axis(None, Some(v))),
         ))
         .child(
             view()
@@ -3448,8 +3448,8 @@ fn mandala_options() -> impl IntoElement {
             set_mandala(gimp_engine::command::Mandala { kaleidoscope: !get().kaleidoscope, ..get() })
         }))
         .child(mirror_chip_keep())
-        .child(value_field("Center X", "px", || model().mirror.x, (0.0, 100_000.0), 100.0, |v| set_mirror_axis(Some(v), None)))
-        .child(value_field("Center Y", "px", || model().mirror.y, (0.0, 100_000.0), 100.0, |v| set_mirror_axis(None, Some(v))))
+        .child(value_field("Center X", "px", || model().mirror.x, (0.0, 100_000.0), session().image_size().0 as f64, |v| set_mirror_axis(Some(v), None)))
+        .child(value_field("Center Y", "px", || model().mirror.y, (0.0, 100_000.0), session().image_size().1 as f64, |v| set_mirror_axis(None, Some(v))))
 }
 
 fn set_mandala(mandala: gimp_engine::command::Mandala) {
@@ -3472,12 +3472,13 @@ fn tiling_options() -> impl IntoElement {
             dispatch(Intent::SetMirror(gimp_engine::command::Mirror { tiling: Some(t), ..model().mirror }));
         })
     };
+    let (w, h) = session().image_size();
     view()
         .flex_col()
         .gap(px(GAP))
-        .child(field("Interval X", "px", 100_000.0, |t| t.interval_x, |t, v| t.interval_x = v))
-        .child(field("Interval Y", "px", 100_000.0, |t| t.interval_y, |t, v| t.interval_y = v))
-        .child(field("Shift", "px", 100_000.0, |t| t.shift, |t, v| t.shift = v))
+        .child(field("Interval X", "px", w as f64, |t| t.interval_x, |t, v| t.interval_x = v))
+        .child(field("Interval Y", "px", h as f64, |t| t.interval_y, |t, v| t.interval_y = v))
+        .child(field("Shift", "px", w as f64, |t| t.shift, |t, v| t.shift = v))
         .child(field("Max strokes X", "", 100.0, |t| t.max_x as f64, |t, v| t.max_x = v.round() as u32))
         .child(field("Max strokes Y", "", 100.0, |t| t.max_y as f64, |t, v| t.max_y = v.round() as u32))
 }
