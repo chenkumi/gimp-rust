@@ -973,7 +973,7 @@ impl ToolHost {
         if let Some((label, command)) = update {
             let i = self.executor.new_interaction();
             self.executor.begin_transaction(i, &label);
-            self.executor.tx_execute(i, command);
+            self.executor.tx_execute_labelled(i, &label, command);
             self.filter_preview.0 = Some(i);
         }
     }

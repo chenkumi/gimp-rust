@@ -351,7 +351,12 @@ impl Executor {
     }
 
     pub fn tx_execute(&self, interaction: InteractionId, command: Command) -> CommandId {
-        self.submit(interaction, "Edit", Kind::TxExecute(command))
+        self.tx_execute_labelled(interaction, "Edit", command)
+    }
+
+    /// 耗時的命令用這個:`label` 是進度列顯示的名稱。
+    pub fn tx_execute_labelled(&self, interaction: InteractionId, label: &str, command: Command) -> CommandId {
+        self.submit(interaction, label, Kind::TxExecute(command))
     }
 
     pub fn commit_transaction(&self, interaction: InteractionId) -> CommandId {
