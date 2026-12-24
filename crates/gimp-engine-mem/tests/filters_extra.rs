@@ -53,6 +53,21 @@ fn group_five_filters_run_with_defaults() {
     assert_eq!(apply(&e, ids, "gimp:focus-blur", vec![])[..4], [255, 0, 0, 255]);
 }
 
+#[test]
+fn artistic_filters_keep_a_flat_colour_as_their_sources_say() {
+    for name in ["gimp:tile-glass", "gimp:slic", "gimp:waterpixels"] {
+        let e = MemEngine::new();
+        let ids = doc(&e, RED);
+        let data = apply(&e, ids, name, vec![]);
+        assert!(data.chunks(4).all(|p| p == [255, 0, 0, 255]), "{name}: {:?}", &data[..4]);
+    }
+    // Apply Canvas: depth 4 adds the texture value itself; the first cell of the table is 0, the second +5/255.
+    let e = MemEngine::new();
+    let ids = doc(&e, Rgba { r: 0.0, g: 0.0, b: 0.0, a: 1.0 });
+    let data = apply(&e, ids, "gimp:apply-canvas", vec![]);
+    assert_eq!([data[0], data[4]], [0, 5]);
+}
+
 const RED: Rgba = Rgba { r: 1.0, g: 0.0, b: 0.0, a: 1.0 };
 
 #[test]

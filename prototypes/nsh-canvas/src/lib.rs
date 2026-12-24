@@ -7083,7 +7083,7 @@ fn filters_entries() -> Vec<Entry> {
             generic_filter("gimp:linear-sinusoid", &[]),
             generic_filter("gimp:spiral", &[("type", &["Linear", "Logarithmic"]), ("direction", &["Clockwise", "Counter-clockwise"])]),
         ]),
-        Entry::Sub("Artistic".to_owned(), vec![generic_filter("gimp:oilify", &[]), generic_filter("gimp:cartoon", &[]), generic_filter("gimp:cubism", &[]), generic_filter("gimp:softglow", &[]), generic_filter("gimp:photocopy", &[])]),
+        Entry::Sub("Artistic".to_owned(), vec![generic_filter("gimp:oilify", &[]), generic_filter("gimp:cartoon", &[]), generic_filter("gimp:cubism", &[]), generic_filter("gimp:softglow", &[]), generic_filter("gimp:photocopy", &[]), generic_filter("gimp:apply-canvas", &[("direction", &["Top-right", "Top-left", "Bottom-left", "Bottom-right"])]), generic_filter("gimp:tile-glass", &[]), generic_filter("gimp:slic", &[]), generic_filter("gimp:waterpixels", &[("fill", &["Average", "Random"])])]),
         Entry::Sub("Map".to_owned(), vec![
             generic_filter("gimp:bump-map", &[("type", &["Linear", "Spherical", "Sinusoidal"])]),
             generic_filter("gimp:displace", &[("displace-mode", &["Cartesian", "Polar"]), ("sampler-type", &["Nearest", "Linear", "Cubic", "NoHalo", "LoHalo"]), ("abyss-policy", &["None", "Clamp", "Loop", "Black", "White"])]),

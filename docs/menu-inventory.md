@@ -14,7 +14,6 @@
 | Colors | Histogram 對話框(面板已有) | |
 | Filters / Distorts | Apply Lens、Engrave、Newsprint、Value Propagate(只有 Dilate / Erode) | GEGL 移植 |
 | Filters / Generic | Convolution Matrix、Distance Map、Normal Map、GEGL Graph | |
-| Filters / Artistic | Apply Canvas、Glass Tile、SLIC、Waterpixels | GEGL 移植 |
 | Filters / Map | Fractal Trace、Illusion、Little Planet、Panorama、Recursive Transform、Paper Tile | GEGL 移植 |
 | Filters / Render | — | 完成 |
 
@@ -29,3 +28,4 @@ View 選單與 GIMP 的差異:視圖旋轉 / 翻轉時尺規不跟著轉,文字�
 第五輪第二批(Wind、Oilify、Cartoon、Cubism、Solid Noise、Plasma、Perlin Noise、Bump Map、Displace、Variable Blur)的差異:雜訊與 Cubism 的種子預設 0(GEGL 是隨機),寬高固定用圖層大小;Cubism 背景固定透明;Oilify 不接逐點調整半徑 / 指數的 aux 圖;第二張輸入圖在對話框裡選圖層(預設目前圖層),沒有 GIMP 的影像來源挑選器;Variable Blur 半徑上限 200,σ ≥ 2 用三次方框近似;Displace 的 Loop 邊界是把取樣點折回圖內;Lens Blur 半徑上限 200,沒有「不裁到輸入大小」;Mosaic 的 Rough tile surface 亂數由種子決定。
 
 第六輪濾鏡(Focus Blur、Deinterlace、Neon、Cell / Simplex Noise、Diffraction Patterns、Linear Sinusoid、Spiral)與 GEGL 的差異:種子預設 0(GEGL 隨機);寬高固定用圖層大小;Focus Blur 半徑上限 200,焦點只能用數值設定(沒有畫布上的控制)。
+藝術類(Apply Canvas、Glass Tile、SLIC、Waterpixels):Glass Tile 把整層當一塊處理;Waterpixels 亂數種子固定、梯度前的高斯用截斷 FIR、平滑度上限 100。
