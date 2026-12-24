@@ -943,9 +943,10 @@ pub enum Command {
     StrokeWithBrush { doc: DocId, layer: LayerId, source: StrokeSource, brush: BrushSettings },
     /// 油漆桶:填入與 `at`(文件座標)相連、顏色相近的區域(判定同 [`WandOptions`]),受選取範圍限制;
     /// `at = None` 填整個選取範圍。`opacity` 為 0–1,以 `mode` 疊上。
-    BucketFill { doc: DocId, layer: LayerId, at: Option<Point>, color: Rgba, opacity: f32, options: WandOptions, mode: PaintMode },
+    /// `also`:和 `at` 一起填的其他起點(油漆桶拖曳);各點的相似色區域取聯集後只填一次。
+    BucketFill { doc: DocId, layer: LayerId, at: Option<Point>, also: Vec<Point>, color: Rgba, opacity: f32, options: WandOptions, mode: PaintMode },
     /// 同 `BucketFill`,但填的是平鋪的圖樣(對齊影像原點);`opacity` 乘上圖樣自己的 alpha。
-    PatternFill { doc: DocId, layer: LayerId, at: Option<Point>, pattern: std::sync::Arc<crate::pattern::Pattern>, opacity: f32, options: WandOptions, mode: PaintMode },
+    PatternFill { doc: DocId, layer: LayerId, at: Option<Point>, also: Vec<Point>, pattern: std::sync::Arc<crate::pattern::Pattern>, opacity: f32, options: WandOptions, mode: PaintMode },
 
     /// 文字圖層:`at` 是圖層左上角(文件座標);圖層大小由排版結果決定,名稱取文字的第一行。內容不能是空的。
     AddTextLayer { doc: DocId, text: crate::model::TextParams, at: Point },

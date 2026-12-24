@@ -142,7 +142,7 @@ pub(crate) fn adjusted(from: Sides, grab: Grab, dx: i32, dy: i32) -> Sides {
 }
 
 /// The composition guides of `gimpcanvasrectangleguides.c`, as line segments.
-fn guide_lines(kind: &str, x0: f32, y0: f32, x1: f32, y1: f32) -> Vec<((f32, f32), (f32, f32))> {
+pub(crate) fn guide_lines(kind: &str, x0: f32, y0: f32, x1: f32, y1: f32) -> Vec<((f32, f32), (f32, f32))> {
     let (w, h) = (x1 - x0, y1 - y0);
     // Fractions of the width / height at which a vertical / horizontal line is drawn.
     let golden = 1.0 / (3.0 + 5.0f32.sqrt()) * 2.0;

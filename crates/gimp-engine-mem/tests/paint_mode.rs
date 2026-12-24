@@ -82,7 +82,7 @@ fn bucket_fill_takes_the_mode() {
         .unwrap();
     let doc = created.created_docs[0];
     let layer = e.document(doc).unwrap().layers[0].id;
-    e.execute(Command::BucketFill { doc, layer, at: None, color: gray, opacity: 1.0, options: WandOptions::default(), mode: PaintMode::Blend(BlendMode::Multiply) }).unwrap();
+    e.execute(Command::BucketFill { doc, layer, at: None, also: Vec::new(), color: gray, opacity: 1.0, options: WandOptions::default(), mode: PaintMode::Blend(BlendMode::Multiply) }).unwrap();
     assert_eq!(e.flatten(doc).unwrap().data[0], 61);
 }
 
@@ -130,4 +130,36 @@ fn opacity_dynamics_cap_the_whole_stroke() {
     tx.commit().unwrap();
     // 印章大量重疊,仍停在上限。
     assert_eq!(e.flatten(doc).unwrap().data[(20 * 60 + 30) * 4 + 3], 37);
+}
+
+/// 油漆桶拖曳:各起點的區域取聯集後只填一次,落在已填區域裡的起點不重複上色。
+#[test]
+fn bucket_fill_with_more_seeds_fills_their_union_once() {
+    let e = MemEngine::new();
+    let white = Rgba { r: 1.0, g: 1.0, b: 1.0, a: 1.0 };
+    let black = Rgba { r: 0.0, g: 0.0, b: 0.0, a: 1.0 };
+    let created = e
+        .execute(Command::NewDocument {
+            size: Size { w: 9, h: 3 },
+            format: PixelFormat::RGBA8,
+            color_space: ColorSpace::SRGB,
+            blend_space: BlendSpace::Linear,
+            background: Some(white),
+            resolution: Resolution::default(),
+            unit: Unit::Pixel,
+            icc_profile: None,
+        })
+        .unwrap();
+    let doc = created.created_docs[0];
+    let layer = e.document(doc).unwrap().layers[0].id;
+    // 中間一條黑線把畫面分成左右兩區。
+    e.execute(Command::Select { doc, shape: gimp_engine::command::SelectionShape::Rect(gimp_engine::Rect::new(4, 0, 1, 3)), op: gimp_engine::command::SelectionOp::Replace }).unwrap();
+    e.execute(Command::BucketFill { doc, layer, at: None, also: Vec::new(), color: black, opacity: 1.0, options: WandOptions::default(), mode: Default::default() }).unwrap();
+    e.execute(Command::Select { doc, shape: gimp_engine::command::SelectionShape::None, op: gimp_engine::command::SelectionOp::Replace }).unwrap();
+    let at = gimp_engine::Point { x: 0, y: 0 };
+    let also = vec![gimp_engine::Point { x: 1, y: 0 }, gimp_engine::Point { x: 8, y: 0 }];
+    e.execute(Command::BucketFill { doc, layer, at: Some(at), also, color: black, opacity: 0.5, options: WandOptions::default(), mode: Default::default() }).unwrap();
+    let data = e.flatten(doc).unwrap().data;
+    assert_eq!(data[0], data[8 * 4], "both areas are filled");
+    assert!(data[0] > 100 && data[0] < 255, "filled once, at half opacity: {}", data[0]);
 }

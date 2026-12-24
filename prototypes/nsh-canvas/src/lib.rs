@@ -2146,6 +2146,17 @@ fn pending_fields() -> impl IntoElement {
         .items_center()
         .gap(px(GAP))
         .child(each(|| global::<Fields>().get().0, |f: &app_core::tool::ToolField| f.name, field_widget))
+        .child(when(
+            || model().tool_id.as_ref().is_some_and(|t| t.0 == "gimp:rect-select" || t.0 == "gimp:ellipse-select"),
+            || {
+                control!(button(), || BTN())
+                    .on_press(|| {
+                        session().set_tool_field("auto-shrink", 0.0);
+                        refresh_model();
+                    })
+                    .child(text("Auto shrink").text_color(rgb(TEXT())))
+            },
+        ))
         .child(action("Apply", app_core::tool::Key::Enter))
         .child(action("Cancel", app_core::tool::Key::Escape))
 }

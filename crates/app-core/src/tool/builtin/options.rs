@@ -468,7 +468,31 @@ pub fn shape_select_options(rect: bool) -> Vec<ToolOptionSpec> {
     }
     v.push(spec("fixed-center", "Expand from center", ParamType::Bool, Value::Bool(false), None, OptionWidget::Checkbox, "Rectangle"));
     fixed_rule_options(&mut v);
+    // `gimprectangleselectoptions.c`: `highlight` (off), `highlight-opacity` (0.5); `guide` (none). The ellipse select
+    // has them too, its options derive from these.
+    let g = "Rectangle";
+    v.push(spec("highlight", "Highlight", ParamType::Bool, Value::Bool(false), None, OptionWidget::Checkbox, g));
+    v.push(shown_when(
+        spec("highlight-opacity", "Highlight opacity", ParamType::Float, Value::Float(0.5), Some((0.0, 1.0)), OptionWidget::Slider, g),
+        [("highlight", vec![Value::Bool(true)])],
+    ));
+    v.push(spec("guide", "Guides", ParamType::String, Value::String("none".into()), None, OptionWidget::Choice(guide_choices()), g));
     v
+}
+
+/// `GimpGuidesType` without "Number of lines" and "Line spacing".
+fn guide_choices() -> Vec<OptionChoice> {
+    [
+        ("none", "No guides"),
+        ("center-lines", "Center lines"),
+        ("thirds", "Rule of thirds"),
+        ("fifths", "Rule of fifths"),
+        ("golden", "Golden sections"),
+        ("diagonals", "Diagonal lines"),
+    ]
+    .into_iter()
+    .map(|(value, label)| OptionChoice { value: Value::String(value.into()), label: label.into() })
+    .collect()
 }
 
 /// The fixed rule of the rectangle tools (selection and crop).
@@ -608,12 +632,12 @@ mod tests {
             specs.iter().filter(|s| s.visible(&o)).map(|s| s.param.name.clone()).collect::<Vec<_>>()
         };
         let rule = |r: &str| [("fixed-rule-active", Value::Bool(true)), ("fixed-rule", Value::String(r.into()))];
-        let base = ["antialias", "feather", "round-corners", "fixed-center", "fixed-rule-active"];
+        let base = ["antialias", "feather", "round-corners", "fixed-center", "fixed-rule-active", "highlight", "guide"];
         assert_eq!(shown(&[]), base, "everything else is hidden by default");
-        assert_eq!(shown(&rule("aspect"))[5..], ["fixed-rule", "aspect-numerator", "aspect-denominator"]);
-        assert_eq!(shown(&rule("width"))[5..], ["fixed-rule", "fixed-width"]);
-        assert_eq!(shown(&rule("height"))[5..], ["fixed-rule", "fixed-height"]);
-        assert_eq!(shown(&rule("size"))[5..], ["fixed-rule", "fixed-width", "fixed-height"]);
+        assert_eq!(shown(&rule("aspect"))[5..], ["fixed-rule", "aspect-numerator", "aspect-denominator", "highlight", "guide"]);
+        assert_eq!(shown(&rule("width"))[5..], ["fixed-rule", "fixed-width", "highlight", "guide"]);
+        assert_eq!(shown(&rule("height"))[5..], ["fixed-rule", "fixed-height", "highlight", "guide"]);
+        assert_eq!(shown(&rule("size"))[5..], ["fixed-rule", "fixed-width", "fixed-height", "highlight", "guide"]);
         // A rule that is chosen but not active shows nothing.
         assert_eq!(shown(&[("fixed-rule", Value::String("size".into()))]), base);
         assert!(shown(&[("feather", Value::Bool(true))]).contains(&"feather-radius".to_string()));
@@ -691,17 +715,7 @@ mod tests {
 pub fn crop_options() -> Vec<ToolOptionSpec> {
     // `gimpcropoptions.c` (`allow-growing` FALSE) and `gimprectangleoptions.c` (`guide` none). "Number of lines" and
     // "Line spacing" of GIMP's guides are not offered.
-    let guides = [
-        ("none", "No guides"),
-        ("center-lines", "Center lines"),
-        ("thirds", "Rule of thirds"),
-        ("fifths", "Rule of fifths"),
-        ("golden", "Golden sections"),
-        ("diagonals", "Diagonal lines"),
-    ]
-    .into_iter()
-    .map(|(value, label)| OptionChoice { value: Value::String(value.into()), label: label.into() })
-    .collect();
+    let guides = guide_choices();
     // `GimpFillType` without the pattern and middle gray.
     let fills = [("transparent", "Transparency"), ("foreground", "Foreground color"), ("background", "Background color"), ("white", "White")]
         .into_iter()

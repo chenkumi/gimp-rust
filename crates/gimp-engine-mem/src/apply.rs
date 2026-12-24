@@ -1473,7 +1473,7 @@ fn apply_inner(work: &mut Work, cmd: Command, env: &Env<'_>) -> Result<CommandOu
             work.mark_dirty(rect);
             work.mark_structure();
         }
-        Command::BucketFill { layer, at, color, opacity, options, mode, .. } => {
+        Command::BucketFill { layer, at, also, color, opacity, options, mode, .. } => {
             work.layer(layer, env.doc)?;
             let mut px = color_px(work.state.format, work.state.light(), color);
             // alpha 是每像素最後的 1 個(8 位元)或 2 個(16 位元)位元組。
@@ -1487,11 +1487,11 @@ fn apply_inner(work: &mut Work, cmd: Command, env: &Env<'_>) -> Result<CommandOu
             } else {
                 px[3] = (px[3] as f32 * opacity + 0.5) as u8;
             }
-            if let Some(changed) = crate::bucket::bucket_fill(&mut work.state, layer, at, &px, &options, mode)? {
+            if let Some(changed) = crate::bucket::bucket_fill(&mut work.state, layer, at, &also, &px, &options, mode)? {
                 work.mark_dirty(changed);
             }
         }
-        Command::PatternFill { layer, at, pattern, opacity, options, mode, .. } => {
+        Command::PatternFill { layer, at, also, pattern, opacity, options, mode, .. } => {
             let bpp = work.layer(layer, env.doc)?.bpp;
             let (format, light) = (work.state.format, work.state.light());
             let mut table = Vec::with_capacity(pattern.w as usize * pattern.h as usize * bpp);
@@ -1500,7 +1500,7 @@ fn apply_inner(work: &mut Work, cmd: Command, env: &Env<'_>) -> Result<CommandOu
                 table.extend(color_px(format, light, c));
             }
             let source = crate::bucket::Source::Pattern { w: pattern.w, h: pattern.h, table: &table };
-            if let Some(changed) = crate::bucket::fill_with(&mut work.state, layer, at, source, &options, mode)? {
+            if let Some(changed) = crate::bucket::fill_with(&mut work.state, layer, at, &also, source, &options, mode)? {
                 work.mark_dirty(changed);
             }
         }
@@ -1518,7 +1518,7 @@ fn apply_inner(work: &mut Work, cmd: Command, env: &Env<'_>) -> Result<CommandOu
                 return Err(EngineError::NotAllowed("there is no selection to fill".into()));
             };
             work.state.selection = Some(std::sync::Arc::new(outline));
-            let fill = Command::BucketFill { doc, layer, at: None, color, opacity: 1.0, options: Default::default(), mode: Default::default() };
+            let fill = Command::BucketFill { doc, layer, at: None, also: Vec::new(), color, opacity: 1.0, options: Default::default(), mode: Default::default() };
             let filled = apply_command(work, fill, env);
             work.state.selection = old;
             filled?;

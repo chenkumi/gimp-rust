@@ -46,11 +46,12 @@ pub fn bucket_fill(
     state: &mut State,
     id: LayerId,
     at: Option<Point>,
+    also: &[Point],
     color: &[u8],
     options: &WandOptions,
     mode: PaintMode,
 ) -> Result<Option<Rect>> {
-    fill_with(state, id, at, Source::Color(color), options, mode)
+    fill_with(state, id, at, also, Source::Color(color), options, mode)
 }
 
 /// [`bucket_fill`],內容可以是圖樣。
@@ -58,6 +59,7 @@ pub fn fill_with(
     state: &mut State,
     id: LayerId,
     at: Option<Point>,
+    also: &[Point],
     source: Source,
     options: &WandOptions,
     mode: PaintMode,
@@ -70,18 +72,29 @@ pub fn fill_with(
     if !layer.visible {
         return Err(EngineError::NotAllowed("layer is not visible".into()));
     }
+    // 已經在前面區域裡的起點不用再找(GIMP 拖曳時也是跳過已填的像素)。
     let region = match at {
         None => None,
-        Some(at) => {
-            let found = if options.sample_merged {
-                let flat = crate::flatten8(state);
-                let mut src = FlatPixels { w: flat.size.w as i32, h: flat.size.h as i32, data: &flat.data };
-                Selection::wand(state.size, &mut src, Point { x: 0, y: 0 }, at, options)
-            } else {
-                Selection::wand(state.size, &mut LayerPixels::new(layer), layer.offset, at, options)
-            };
-            let Some(found) = found else { return Ok(None) };
-            Some(found)
+        Some(first) => {
+            let flat = options.sample_merged.then(|| crate::flatten8(state));
+            let mut union: Option<Selection> = None;
+            for &at in std::iter::once(&first).chain(also) {
+                if union.as_ref().is_some_and(|u| u.get(at.x, at.y) > 0) {
+                    continue;
+                }
+                let found = match &flat {
+                    Some(flat) => {
+                        let mut src = FlatPixels { w: flat.size.w as i32, h: flat.size.h as i32, data: &flat.data };
+                        Selection::wand(state.size, &mut src, Point { x: 0, y: 0 }, at, options)
+                    }
+                    None => Selection::wand(state.size, &mut LayerPixels::new(layer), layer.offset, at, options),
+                };
+                if found.is_some() {
+                    union = Selection::combine(union.as_ref(), gimp_engine::command::SelectionOp::Add, found);
+                }
+            }
+            let Some(union) = union else { return Ok(None) };
+            Some(union)
         }
     };
     let selection = state.selection.clone();

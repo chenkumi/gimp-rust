@@ -1,12 +1,13 @@
 //! Bucket fill: click to fill the area of similar colour (or the whole selection).
 //!
 //! Ported behaviour (GPL-3.0-or-later): `app/tools/gimpbucketfilltool.c` `gimp_bucket_fill_tool_button_press` /
-//! `_release` (a cancelled button fills nothing) and `gimp_bucket_fill_tool_modifier_key` (Alt swaps FG / BG, Shift
-//! swaps "similar colors" / "selection"); defaults from `gimpbucketfilloptions.c`.
+//! `_motion` / `_release` (the area under the press shows at once, dragging adds further areas, the release applies them
+//! as one undo step, a cancelled button fills nothing) and `gimp_bucket_fill_tool_modifier_key` (Alt swaps FG / BG, Shift
+//! swaps "similar colors" / "selection", Ctrl picks a colour from the composite, into the background colour when the fill
+//! mode is BG); defaults from `gimpbucketfilloptions.c`.
 //!
-//! Not aligned: the fill happens on release, without the live preview, and dragging does not add further areas; no
-//! Ctrl colour picking, line art, fill criterion (composite only) or paint modes. GIMP offers feathering only for line art fill; here it is also
-//! available for similar colours, as in the selection tools.
+//! Not aligned: no line art, fill criterion (composite only); the modifiers are read at the press. GIMP offers feathering
+//! only for line art fill; here it is also available for similar colours, as in the selection tools.
 
 use gimp_engine::{Command, Point, Value};
 
@@ -31,34 +32,58 @@ pub fn bucket_fill_info() -> ToolInfo {
     }
 }
 
+/// The button held down.
+enum Press {
+    /// Ctrl: picking the colour under the pointer.
+    Pick,
+    /// Filling from these pixels (none when the whole selection is filled).
+    Fill { seeds: Vec<Point>, mods: Mods },
+}
+
 pub struct BucketFillTool {
     info: ToolInfo,
-    /// Where the button went down.
-    pressed: Option<(f32, f32)>,
+    press: Option<Press>,
 }
 
 impl BucketFillTool {
     pub fn new() -> Self {
-        Self { info: bucket_fill_info(), pressed: None }
+        Self { info: bucket_fill_info(), press: None }
     }
 
-    fn fill(&self, at: (f32, f32), mods: Mods, env: &ToolEnv) -> ToolOutput {
-        let Some(layer) = env.active_layer else {
-            return ToolOutput::action(Action::Message("No active layer".into()));
-        };
+    /// The fill from `seeds` (none = the selection).
+    fn fill_command(&self, seeds: &[Point], mods: Mods, env: &ToolEnv) -> Option<Command> {
+        let layer = env.active_layer?;
         let is = |name: &str, value: &str| matches!(env.options.get(name), Some(Value::String(s)) if s == value);
         let color = if is("fill-mode", "bg") != mods.alt { env.bg } else { env.fg };
         let pattern = if is("fill-mode", "pattern") { env.pattern.cloned() } else { None };
-        let at = (is("fill-area", "selection") == mods.shift)
-            .then(|| Point { x: at.0.floor() as i32, y: at.1.floor() as i32 });
+        let (at, also) = (seeds.first().copied(), seeds.get(1..).unwrap_or_default().to_vec());
         let opacity = (env.options.float("opacity").unwrap_or(100.0) / 100.0) as f32;
-        let options = wand_options(env.options, true);
+        let options = wand_options(env.options, true);
         let mode = super::options::paint_mode(env.options);
-        let command = match pattern {
-            Some(pattern) => Command::PatternFill { doc: env.doc, layer, at, pattern, opacity, options, mode },
-            None => Command::BucketFill { doc: env.doc, layer, at, color, opacity, options, mode },
-        };
-        ToolOutput::action(Action::Task { label: "Bucket Fill".into(), command })
+        Some(match pattern {
+            Some(pattern) => Command::PatternFill { doc: env.doc, layer, at, also, pattern, opacity, options, mode },
+            None => Command::BucketFill { doc: env.doc, layer, at, also, color, opacity, options, mode },
+        })
+    }
+
+    fn preview(command: Option<Command>) -> Action {
+        // The label becomes the undo step's name.
+        let label = if matches!(command, Some(Command::PatternFill { .. })) { "Fill with Pattern" } else { "Bucket Fill" };
+        Action::PreviewCommand { label: label.into(), command }
+    }
+
+    fn pick(at: Point, env: &ToolEnv) -> ToolOutput {
+        let Some(color) = env.query.sample_pixel((at.x, at.y), true, 0) else { return ToolOutput::none() };
+        let background = matches!(env.options.get("fill-mode"), Some(Value::String(s)) if s == "bg");
+        ToolOutput::action(if background { Action::SetBackground(color) } else { Action::SetForeground(color) })
+    }
+
+    /// Takes the preview down.
+    fn drop_press(&mut self) -> ToolOutput {
+        match self.press.take() {
+            Some(Press::Fill { .. }) => ToolOutput::action(Self::preview(None)),
+            _ => ToolOutput::none(),
+        }
     }
 }
 
@@ -74,29 +99,51 @@ impl Tool for BucketFillTool {
     }
 
     fn control(&mut self, _: ControlAction, _: ControlReason, _: &ToolEnv) -> ToolOutput {
-        self.pressed = None;
-        ToolOutput::none()
+        self.drop_press()
     }
 
     fn pointer(&mut self, e: &PointerEvent, env: &ToolEnv) -> ToolOutput {
+        let pixel = Point { x: e.pos.0.floor() as i32, y: e.pos.1.floor() as i32 };
         match e.phase {
-            PointerPhase::Down => self.pressed = Some(e.pos),
+            PointerPhase::Down => {
+                if e.mods.ctrl {
+                    self.press = Some(Press::Pick);
+                    return Self::pick(pixel, env);
+                }
+                let selection = matches!(env.options.get("fill-area"), Some(Value::String(s)) if s == "selection");
+                let seeds = if selection == e.mods.shift { vec![pixel] } else { Vec::new() };
+                let Some(command) = self.fill_command(&seeds, e.mods, env) else {
+                    return ToolOutput::action(Action::Message("No active layer".into()));
+                };
+                self.press = Some(Press::Fill { seeds, mods: e.mods });
+                return ToolOutput::action(Self::preview(Some(command)));
+            }
+            PointerPhase::Move => match &mut self.press {
+                Some(Press::Pick) => return Self::pick(pixel, env),
+                Some(Press::Fill { seeds, mods }) if seeds.last().is_some_and(|&p| p != pixel) => {
+                    seeds.push(pixel);
+                    let (seeds, mods) = (seeds.clone(), *mods);
+                    return ToolOutput::action(Self::preview(self.fill_command(&seeds, mods, env)));
+                }
+                _ => {}
+            },
             PointerPhase::Up => {
-                if let Some(at) = self.pressed.take()
-                    && e.release != Some(ReleaseKind::Cancel)
-                {
-                    return self.fill(at, e.mods, env);
+                if e.release == Some(ReleaseKind::Cancel) {
+                    return self.drop_press();
+                }
+                if let Some(Press::Fill { .. }) = self.press.take() {
+                    return ToolOutput::action(Action::CommitPreview);
                 }
             }
-            PointerPhase::Cancel => self.pressed = None,
-            PointerPhase::Move | PointerPhase::Hover => {}
+            PointerPhase::Cancel => return self.drop_press(),
+            PointerPhase::Hover => {}
         }
         ToolOutput::none()
     }
 
     fn key(&mut self, e: &KeyEvent, _: &ToolEnv) -> ToolOutput {
-        if e.pressed && e.key == Key::Escape && self.pressed.take().is_some() {
-            return ToolOutput { consumed: true, ..Default::default() };
+        if e.pressed && e.key == Key::Escape && self.press.is_some() {
+            return ToolOutput { consumed: true, ..self.drop_press() };
         }
         ToolOutput::none()
     }

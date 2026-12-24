@@ -893,7 +893,7 @@ fn bucket_fill_fills_the_similar_area_inside_the_selection() {
     e.execute(select(SelectionShape::Rect(Rect::new(40, 0, 5, 40)))).unwrap();
     e.execute(Command::Fill { doc, layer, color: BLUE }).unwrap();
     e.execute(select(SelectionShape::None)).unwrap();
-    let fill = |at, color, opacity| Command::BucketFill { doc, layer, at, color, opacity, options: Default::default(), mode: Default::default() };
+    let fill = |at, color, opacity| Command::BucketFill { doc, layer, at, also: Vec::new(), color, opacity, options: Default::default(), mode: Default::default() };
     let px = |x: usize| e.flatten(doc).unwrap().data[(10 * 100 + x) * 4..][..4].to_vec();
 
     e.execute(fill(Some(gimp_engine::Point { x: 5, y: 10 }), RED, 1.0)).unwrap();

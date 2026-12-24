@@ -30,19 +30,22 @@
 //! - Fixed rule (`fixed-rule-active`, `fixed-rule`: aspect ratio, width, height, size): applied to the drag as
 //!   `gimp_tool_rectangle_apply_fixed_rule` does for a new rectangle (no constraint to the image), see [`ShapeSelectTool::corners`].
 //!   Size reuses the width and height values (GIMP has separate `desired-fixed-size-*`).
-//! - Not aligned: the position / size fields (`x`, `y`, `width`, `height`), the highlight and composition guides, auto shrink, and toggling "expand from
-//!   center" / the fixed rule with Ctrl / Shift while dragging (the modifiers at the press choose the operation here).
+//! - The editable rectangle's position / size can be typed (`x`, `y`, `width`, `height`), and "Auto shrink"
+//!   (`gimp_pickable_auto_shrink`, active layer only; "Shrink merged" is not offered) is the field `auto-shrink`.
+//!   Highlight and composition guides as in the crop tool.
+//! - Not aligned: toggling "expand from center" / the fixed rule with Ctrl / Shift while dragging (the modifiers at the
+//!   press choose the operation here).
 
 use crate::tool::RegionRequest;
 use gimp_engine::command::{SelectionOp, SelectionShape};
 use gimp_engine::{Command, Point, Rect, Value};
 
-use super::crop_tool::{adjusted, border, grab_sides, handles, normalized, sides_of, Grab, Sides};
+use super::crop_tool::{adjusted, border, grab_sides, guide_lines, handles, normalized, sides_of, Grab, Sides};
 use super::options::{by_color_select_options, fuzzy_select_options, shape_select_options, wand_options};
 use crate::tool::{
     Action, ActiveModifiers, ControlAction, ControlReason, CoordPrecision, CursorHint, Key, KeyEvent, Mods, Overlay,
     OverlayShape, OverlayStyle, PointerEvent, PointerPhase, ReleaseKind, Shortcut, Tool, ToolEnv, ToolId, ToolInfo,
-    ToolEvent, ToolOptionSpec, ToolOutput, ToolTraits, DirtyKind,
+    ToolEvent, ToolField, ToolOptionSpec, ToolOutput, ToolTraits, DirtyKind,
 };
 
 pub const RECT_SELECT: &str = "gimp:rect-select";
@@ -169,6 +172,39 @@ struct Adjust {
     now: Sides,
 }
 
+/// `gimp_pickable_auto_shrink` (`app/core/gimppickable-auto-shrink.c`) within `rect` of a `width` x `height` RGBA8
+/// buffer: two transparent neighbouring corners trim transparency, otherwise two equal neighbouring corners trim that
+/// colour. `None`: nothing to trim, nothing but background, or no background to be told.
+pub(crate) fn auto_shrink(data: &[u8], width: i32, height: i32, rect: Rect) -> Option<Rect> {
+    let (mut x0, mut y0) = (rect.x.max(0), rect.y.max(0));
+    let (mut x1, mut y1) = ((rect.x + rect.w as i32).min(width), (rect.y + rect.h as i32).min(height));
+    if x0 >= x1 || y0 >= y1 {
+        return None;
+    }
+    let pixel = |x: i32, y: i32| {
+        let i = (y as usize * width as usize + x as usize) * 4;
+        &data[i..i + 4]
+    };
+    let (a, b, c, d) = (pixel(x0, y0), pixel(x0, y1 - 1), pixel(x1 - 1, y0), pixel(x1 - 1, y1 - 1));
+    let clear = |p: &[u8]| p[3] == 0;
+    let background = if (clear(a) && clear(b)) || (clear(a) && clear(c)) || (clear(b) && clear(d)) || (clear(c) && clear(d)) {
+        None
+    } else if a == b || a == c {
+        Some(a)
+    } else if d == c || d == b {
+        Some(d)
+    } else {
+        return None;
+    };
+    let empty = |x: i32, y: i32| background.map_or_else(|| clear(pixel(x, y)), |bg| pixel(x, y) == bg);
+    y0 = (y0..y1).find(|&y| (x0..x1).any(|x| !empty(x, y)))?;
+    y1 = (y0..y1).rev().find(|&y| (x0..x1).any(|x| !empty(x, y)))? + 1;
+    x0 = (x0..x1).find(|&x| (y0..y1).any(|y| !empty(x, y)))?;
+    x1 = (x0..x1).rev().find(|&x| (y0..y1).any(|y| !empty(x, y)))? + 1;
+    let shrunk = Rect::new(x0, y0, (x1 - x0) as u32, (y1 - y0) as u32);
+    (shrunk != rect).then_some(shrunk)
+}
+
 /// Rectangle and ellipse select: a drag draws a rubber band, the release selects.
 pub struct ShapeSelectTool {
     info: ToolInfo,
@@ -203,19 +239,41 @@ impl ShapeSelectTool {
             Shape::Rect => OverlayShape::Rect { from, to },
             Shape::Ellipse => OverlayShape::Ellipse { from, to },
         };
-        Overlay::single(OverlayStyle::Rubber, shape)
+        let mut overlay = Self::decoration(env, from, to);
+        overlay.shapes.push((OverlayStyle::Rubber, shape));
+        overlay
+    }
+
+    /// The highlight (the outside darkened) and the composition guides of the rectangle from `from` to `to`.
+    fn decoration(env: &ToolEnv, (x0, y0): (f32, f32), (x1, y1): (f32, f32)) -> Overlay {
+        let mut shapes = Vec::new();
+        if env.options.bool("highlight").unwrap_or(false) {
+            let opacity = env.options.float("highlight-opacity").unwrap_or(0.5) as f32;
+            shapes.push((OverlayStyle::Guide, OverlayShape::Shade { keep: ((x0, y0), (x1, y1)), opacity }));
+        }
+        if let Some(Value::String(kind)) = env.options.get("guide") {
+            shapes.extend(guide_lines(kind, x0, y0, x1, y1).into_iter().map(|(a, b)| {
+                (OverlayStyle::Guide, OverlayShape::Polyline { points: vec![a, b], closed: false })
+            }));
+        }
+        Overlay { shapes }
     }
 
     /// Forget the drag and clear the rubber band.
-    fn drop_drag(&mut self) -> ToolOutput {
+    fn drop_drag(&mut self, env: &ToolEnv) -> ToolOutput {
         let had = self.drag.take().is_some() | std::mem::take(&mut self.pending) | self.adjust.take().is_some();
-        ToolOutput { overlay: had.then(|| self.frame_overlay()), ..Default::default() }
+        ToolOutput { overlay: had.then(|| self.frame_overlay(env)), ..Default::default() }
     }
 
     /// The handles of the editable rectangle (empty without one, or while its command is out).
-    fn frame_overlay(&self) -> Overlay {
+    fn frame_overlay(&self, env: &ToolEnv) -> Overlay {
         match &self.editable {
-            Some(e) if e.revision.is_some() => Overlay { shapes: handles(e.sides).collect() },
+            Some(e) if e.revision.is_some() => {
+                let [x0, y0, x1, y1] = e.sides;
+                let mut overlay = Self::decoration(env, (x0 as f32, y0 as f32), (x1 as f32, y1 as f32));
+                overlay.shapes.extend(handles(e.sides));
+                overlay
+            }
             _ => Overlay::empty(),
         }
     }
@@ -232,7 +290,7 @@ impl ShapeSelectTool {
         let sides = normalized(a.now);
         let (w, h) = ((sides[2] - sides[0]) as u32, (sides[3] - sides[1]) as u32);
         if sides == a.from || w == 0 || h == 0 {
-            return ToolOutput { overlay: Some(self.frame_overlay()), ..Default::default() };
+            return ToolOutput { overlay: Some(self.frame_overlay(env)), ..Default::default() };
         }
         let undo = e.own_step.then_some(Action::Undo);
         (e.sides, e.revision, e.sent_at, e.own_step) = (sides, None, env.revision, true);
@@ -347,14 +405,14 @@ impl Tool for ShapeSelectTool {
         &self.info
     }
 
-    fn control(&mut self, _: ControlAction, reason: ControlReason, _: &ToolEnv) -> ToolOutput {
+    fn control(&mut self, _: ControlAction, reason: ControlReason, env: &ToolEnv) -> ToolOutput {
         // Commit and Halt both end here: nothing is applied before the release. A changed selection is most often the
         // tool's own command; `refresh` compares revisions to tell.
         if !matches!(reason, ControlReason::Dirty(_)) {
             self.editable = None;
         }
-        let mut out = self.drop_drag();
-        out.overlay = Some(self.frame_overlay());
+        let mut out = self.drop_drag(env);
+        out.overlay = Some(self.frame_overlay(env));
         out
     }
 
@@ -368,7 +426,7 @@ impl Tool for ShapeSelectTool {
                 e.own_step &= env.revision != e.sent_at;
                 e.revision = Some(env.revision);
                 // While the band is still up (the new outline is not ready), `control` brings the handles.
-                ToolOutput { overlay: (!self.pending).then(|| self.frame_overlay()), ..Default::default() }
+                ToolOutput { overlay: (!self.pending).then(|| self.frame_overlay(env)), ..Default::default() }
             }
             Some(at) if at != env.revision => self.close_frame(),
             Some(_) => ToolOutput::none(),
@@ -407,11 +465,11 @@ impl Tool for ShapeSelectTool {
             PointerPhase::Up if self.adjust.is_some() => {
                 let mut a = self.adjust.take().expect("checked");
                 if e.release == Some(ReleaseKind::Cancel) {
-                    return ToolOutput { overlay: Some(self.frame_overlay()), ..Default::default() };
+                    return ToolOutput { overlay: Some(self.frame_overlay(env)), ..Default::default() };
                 }
                 if e.release == Some(ReleaseKind::Click) {
                     // A click inside confirms; on a handle it does nothing.
-                    return if a.grab == Grab::Move { self.close_frame() } else { ToolOutput { overlay: Some(self.frame_overlay()), ..Default::default() } };
+                    return if a.grab == Grab::Move { self.close_frame() } else { ToolOutput { overlay: Some(self.frame_overlay(env)), ..Default::default() } };
                 }
                 a.now = adjusted(a.from, a.grab, border(e.pos.0) - border(a.start.0), border(e.pos.1) - border(a.start.1));
                 self.apply_adjustment(env, e.image_per_screen, a)
@@ -446,13 +504,13 @@ impl Tool for ShapeSelectTool {
                         let (x, y) = (round(d.start.0), round(d.start.1));
                         if x >= b.x && y >= b.y && x < b.x + b.w as i32 && y < b.y + b.h as i32 {
                             self.editable = Some(Editable { sides: sides_of(b), op: SelectionOp::Replace, revision: Some(env.revision), sent_at: env.revision, own_step: false });
-                            out.overlay = Some(self.frame_overlay());
+                            out.overlay = Some(self.frame_overlay(env));
                         }
                     }
                 }
                 out
             }
-            PointerPhase::Cancel => self.drop_drag(),
+            PointerPhase::Cancel => self.drop_drag(env),
             PointerPhase::Hover => ToolOutput::none(),
         }
     }
@@ -472,9 +530,40 @@ impl Tool for ShapeSelectTool {
         }
     }
 
-    fn key(&mut self, e: &KeyEvent, _: &ToolEnv) -> ToolOutput {
+    fn fields(&self) -> Vec<ToolField> {
+        let Some(e) = self.editable.as_ref().filter(|e| e.revision.is_some() && self.adjust.is_none()) else { return Vec::new() };
+        let [x0, y0, x1, y1] = e.sides;
+        let limit = f64::from(1 << 19);
+        let field = |name, label, value: i32, min| ToolField { name, label, value: f64::from(value), min, max: limit };
+        vec![field("x", "X", x0, -limit), field("y", "Y", y0, -limit), field("width", "Width", x1 - x0, 1.0), field("height", "Height", y1 - y0, 1.0)]
+    }
+
+    fn set_field(&mut self, name: &str, value: f64, env: &ToolEnv) -> ToolOutput {
+        let Some(e) = self.editable.as_ref().filter(|e| e.revision == Some(env.revision)) else { return ToolOutput::none() };
+        let from = e.sides;
+        let [x0, y0, x1, y1] = from;
+        let v = value.round() as i32;
+        let now = match name {
+            "x" => [v, y0, v + (x1 - x0), y1],
+            "y" => [x0, v, x1, v + (y1 - y0)],
+            "width" => [x0, y0, x0 + v.max(1), y1],
+            "height" => [x0, y0, x1, y0 + v.max(1)],
+            "auto-shrink" => {
+                let Some((pixels, at)) = env.active_layer.and_then(|l| env.query.source_handle(l)).and_then(|h| (h.read)(false)) else {
+                    return ToolOutput::none();
+                };
+                let rect = Rect::new(x0 - at.x, y0 - at.y, (x1 - x0) as u32, (y1 - y0) as u32);
+                let Some(r) = auto_shrink(&pixels.data, pixels.size.w as i32, pixels.size.h as i32, rect) else { return ToolOutput::none() };
+                sides_of(Rect::new(r.x + at.x, r.y + at.y, r.w, r.h))
+            }
+            _ => return ToolOutput::none(),
+        };
+        self.apply_adjustment(env, env.image_per_screen, Adjust { grab: Grab::Move, start: (0.0, 0.0), from, now })
+    }
+
+    fn key(&mut self, e: &KeyEvent, env: &ToolEnv) -> ToolOutput {
         if e.pressed && e.key == Key::Escape && (self.drag.is_some() || self.adjust.is_some()) {
-            let mut out = self.drop_drag();
+            let mut out = self.drop_drag(env);
             out.consumed = true;
             return out;
         }
@@ -1070,5 +1159,23 @@ mod tests {
         assert!(!fuzzy_select_info().traits.wants_click);
         let keys: Vec<_> = [rect_select_info(), ellipse_select_info(), fuzzy_select_info()].iter().map(|i| i.shortcut.unwrap().key).collect();
         assert_eq!(keys, [Key::Char('r'), Key::Char('e'), Key::Char('u')]);
+    }
+
+    /// `gimp_pickable_auto_shrink`: the background is told from two equal neighbouring corners, or from transparency.
+    #[test]
+    fn auto_shrink_trims_to_the_content() {
+        let (w, h) = (8, 6);
+        let buffer = |bg: [u8; 4]| {
+            let mut data = bg.repeat((w * h) as usize);
+            for (x, y) in [(2, 1), (4, 3)] {
+                data[(y * w + x) as usize * 4..][..4].copy_from_slice(&[9, 9, 9, 255]);
+            }
+            data
+        };
+        for bg in [[0, 0, 0, 0], [255, 255, 255, 255]] {
+            assert_eq!(auto_shrink(&buffer(bg), w, h, Rect::new(0, 0, 8, 6)), Some(Rect::new(2, 1, 3, 3)));
+        }
+        assert_eq!(auto_shrink(&buffer([0; 4]), w, h, Rect::new(2, 1, 3, 3)), None);
+        assert_eq!(auto_shrink(&[0; 8 * 6 * 4], w, h, Rect::new(0, 0, 8, 6)), None);
     }
 }
