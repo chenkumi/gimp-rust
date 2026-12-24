@@ -3,23 +3,26 @@
 //!
 //! 行為照 GIMP `plug-ins/common/file-gif-load.c`(`ReadGIF`、`ReadImage`)與 `file-gif-export.c`:每一格是一個
 //! 圖層(第一格在最下面),名稱帶延遲與上一格的處置方式;各格色表相同時開成索引色影像,否則開成 RGB。
-//! 匯出照預設值(不做動畫):合成成一格,非索引色影像照 `libgimp/gimpexportoptions.c`
-//! (`export_convert_indexed`)轉索引色,有透明時 255 色加一個透明色,不抖色。
+//! 匯出預設合成成一格;選項 `as-animation` 時每個頂層圖層一格(最下面先),延遲與處置方式從圖層名稱讀
+//! (`parse_ms_tag`、`parse_disposal_tag`),選項 `loop`、`number-of-repeats`、`default-delay`、`default-dispose`
+//! (`unspecified` / `combine` / `replace`)、`force-delay`、`force-dispose` 與預設值同 GIMP。非索引色影像照
+//! `libgimp/gimpexportoptions.c`(`export_convert_indexed`)轉索引色,有透明時 255 色加一個透明色,不抖色。
 //!
 //! 未對齊:
 //! - 解碼與 LZW 用 `gif` 套件;延遲 0、沒有透明也沒有處置方式的格視為沒有圖形控制區塊,名稱不帶時間;
 //! - 灰階影像沒有灰階 GIF 的開啟(一律是索引色或 RGB);
-//! - 不能匯出動畫、交錯;不寫註解。
+//! - 不能匯出交錯;不寫註解;
+//! - 超出畫布的圖層直接裁掉(GIMP 非互動時相同,互動時會先問)。
 
 use std::io::{Read, Write};
 use std::path::Path;
 
-use gimp_engine::command::{IndexedDither, IndexedPalette};
+use gimp_engine::command::{IndexedDither, IndexedPalette, Value};
 use gimp_engine::extension::{Args, LoadedContent, LoadedImage, SaveInput};
 use gimp_engine::{FileFormat, FormatCapabilities, Point, Result, Size};
 
 use crate::indexed::{convert, Plane};
-use crate::raster_formats::{err, flattened_rgba8, single_layer};
+use crate::raster_formats::{err, flattened_rgba8, single_layer, to_rgba8};
 
 pub struct GifFormat;
 
@@ -114,27 +117,110 @@ fn decode(bytes: &[u8]) -> Result<LoadedImage> {
 }
 
 /// 合成好的 RGBA 寫成一格。`colormap` 是索引色影像的色表。
-fn encode(size: (u32, u32), mut rgba: Vec<u8>, colormap: Option<&[[u8; 3]]>, sink: &mut dyn Write) -> Result<()> {
-    let (Ok(width), Ok(height)) = (u16::try_from(size.0), u16::try_from(size.1)) else {
-        return Err(err("GIF images are limited to 65535 pixels per side"));
+/// `parse_ms_tag`:名稱裡第一個「(數字ms)」的毫秒數。
+fn delay_tag(name: &str) -> Option<u32> {
+    name.split('(').skip(1).find_map(|part| {
+        let digits = part.len() - part.trim_start_matches(|c: char| c.is_ascii_digit()).len();
+        let rest = &part.as_bytes()[digits..];
+        // GIMP 在第一個「(數字」就停下,後面不是 `ms` 就當作沒有。
+        (digits > 0).then(|| (rest.len() > 2 && rest[..2].eq_ignore_ascii_case(b"ms")).then(|| part[..digits].parse().ok()).flatten())
+    })?
+}
+
+/// `parse_disposal_tag`
+fn disposal_tag(name: &str) -> Option<gif::DisposalMethod> {
+    let at = |tag: &str| name.find(tag);
+    match (at("(combine)"), at("(replace)")) {
+        (Some(c), Some(r)) if r < c => Some(gif::DisposalMethod::Background),
+        (Some(_), _) => Some(gif::DisposalMethod::Keep),
+        (None, Some(_)) => Some(gif::DisposalMethod::Background),
+        (None, None) => None,
+    }
+}
+
+/// 動畫的匯出選項(名稱與預設值同 GIMP)。
+struct Animation {
+    repeats: Option<u16>,
+    default_delay: u32,
+    default_dispose: gif::DisposalMethod,
+    force_delay: bool,
+    force_dispose: bool,
+}
+
+impl Animation {
+    fn from(options: &Args) -> Option<Self> {
+        let flag = |name: &str, default: bool| match options.get(name) {
+            Some(Value::Bool(b)) => *b,
+            _ => default,
+        };
+        let int = |name: &str, default: i64| match options.get(name) {
+            Some(Value::Int(i)) => *i,
+            Some(Value::Float(f)) => *f as i64,
+            _ => default,
+        };
+        flag("as-animation", false).then(|| {
+            let loops = flag("loop", true);
+            let repeats = int("number-of-repeats", 0).clamp(0, i16::MAX as i64 - 1) as u16;
+            Animation {
+                repeats: if loops { Some(0) } else { (repeats > 0).then_some(repeats) },
+                default_delay: int("default-delay", 100).clamp(0, i32::MAX as i64) as u32,
+                default_dispose: match options.get("default-dispose") {
+                    Some(Value::String(s)) if s == "combine" => gif::DisposalMethod::Keep,
+                    Some(Value::String(s)) if s == "replace" => gif::DisposalMethod::Background,
+                    _ => gif::DisposalMethod::Any,
+                },
+                force_delay: flag("force-delay", false),
+                force_dispose: flag("force-dispose", false),
+            }
+        })
+    }
+}
+
+/// 一格:RGBA8 像素、大小與在畫布上的位置(已裁到畫布內),名稱帶延遲與處置方式。
+struct Cel {
+    name: String,
+    at: (u16, u16),
+    size: (u16, u16),
+    rgba: Vec<u8>,
+}
+
+/// 把圖層裁到畫布內;完全在外面的剩一個透明像素,格數與延遲才不會少。
+fn crop(name: String, offset: Point, (w, h): (u32, u32), rgba: &[u8], canvas: (u16, u16)) -> Cel {
+    let span = |off: i32, len: u32, max: u16| {
+        let from = (off as i64).clamp(0, max as i64);
+        (from, (off as i64 + len as i64).clamp(0, max as i64) - from)
     };
-    let has_alpha = rgba.chunks_exact(4).any(|p| p[3] <= 127);
-    let (mut palette, indices) = match colormap {
+    let ((x, cw), (y, ch)) = (span(offset.x, w, canvas.0), span(offset.y, h, canvas.1));
+    if cw == 0 || ch == 0 {
+        return Cel { name, at: (0, 0), size: (1, 1), rgba: vec![0; 4] };
+    }
+    let mut out = Vec::with_capacity((cw * ch * 4) as usize);
+    for row in y..y + ch {
+        let start = ((row - offset.y as i64) * w as i64 + x - offset.x as i64) as usize * 4;
+        out.extend_from_slice(&rgba[start..start + cw as usize * 4]);
+    }
+    Cel { name, at: (x as u16, y as u16), size: (cw as u16, ch as u16), rgba: out }
+}
+
+/// 整張影像共用一份色表;回傳色表、每格的索引與透明色。
+type Indexed = (Vec<[u8; 3]>, Vec<Vec<u8>>, Option<u8>);
+
+fn index(frames: Vec<(u32, u32, Vec<u8>)>, colormap: Option<&[[u8; 3]]>) -> Result<Indexed> {
+    let has_alpha = frames.iter().any(|f| f.2.chunks_exact(4).any(|p| p[3] <= 127));
+    let mut planes: Vec<Plane> = frames.into_iter().map(|(w, h, rgba)| Plane { w: w as usize, h: h as usize, offset: (0, 0), rgba }).collect();
+    let (mut palette, mut indices): (Vec<[u8; 3]>, Vec<Vec<u8>>) = match colormap {
         Some(map) => {
-            let indices: Vec<u8> = rgba.chunks_exact(4).map(|p| map.iter().position(|c| c[..] == p[..3]).unwrap_or(0) as u8).collect();
-            (map.to_vec(), indices)
+            let find = |p: &[u8]| map.iter().position(|c| c[..] == p[..3]).unwrap_or(0) as u8;
+            (map.to_vec(), planes.iter().map(|plane| plane.rgba.chunks_exact(4).map(find).collect()).collect())
         }
         None => {
-            let mut planes = [Plane { w: size.0 as usize, h: size.1 as usize, offset: (0, 0), rgba: std::mem::take(&mut rgba) }];
             let colors = if has_alpha { 255 } else { 256 };
             let map = convert(&mut planes, &IndexedPalette::Generate { colors }, IndexedDither::None, false, false);
-            rgba = std::mem::take(&mut planes[0].rgba);
             let colors = map.as_ref().map_or_else(|| vec![[0; 3]], |m| m.colors.clone());
-            let indices = rgba.chunks_exact(4).map(|p| map.as_ref().map_or(0, |m| m.nearest([p[0], p[1], p[2]]))).collect();
-            (colors, indices)
+            let nearest = |p: &[u8]| map.as_ref().map_or(0, |m| m.nearest([p[0], p[1], p[2]]));
+            (colors, planes.iter().map(|plane| plane.rgba.chunks_exact(4).map(nearest).collect()).collect())
         }
     };
-    let mut indices: Vec<u8> = indices;
     let transparent = if has_alpha {
         // 透明色:色表還有空位就接在後面,滿了就借一個沒用到的。
         let index = if palette.len() < 256 {
@@ -142,18 +228,60 @@ fn encode(size: (u32, u32), mut rgba: Vec<u8>, colormap: Option<&[[u8; 3]]>, sin
             palette.len() - 1
         } else {
             let mut used = [false; 256];
-            rgba.chunks_exact(4).zip(&indices).filter(|(p, _)| p[3] > 127).for_each(|(_, &i)| used[i as usize] = true);
+            for (plane, frame) in planes.iter().zip(&indices) {
+                plane.rgba.chunks_exact(4).zip(frame).filter(|(p, _)| p[3] > 127).for_each(|(_, &i)| used[i as usize] = true);
+            }
             used.iter().position(|&u| !u).ok_or_else(|| err("the colormap has no free entry for transparency"))?
         } as u8;
-        indices.iter_mut().zip(rgba.chunks_exact(4)).filter(|(_, p)| p[3] <= 127).for_each(|(i, _)| *i = index);
+        for (plane, frame) in planes.iter().zip(&mut indices) {
+            frame.iter_mut().zip(plane.rgba.chunks_exact(4)).filter(|(_, p)| p[3] <= 127).for_each(|(i, _)| *i = index);
+        }
         Some(index)
     } else {
         None
     };
+    Ok((palette, indices, transparent))
+}
+
+fn canvas_size(size: (u32, u32)) -> Result<(u16, u16)> {
+    match (u16::try_from(size.0), u16::try_from(size.1)) {
+        (Ok(w), Ok(h)) => Ok((w, h)),
+        _ => Err(err("GIF images are limited to 65535 pixels per side")),
+    }
+}
+
+fn encode(size: (u32, u32), rgba: Vec<u8>, colormap: Option<&[[u8; 3]]>, sink: &mut dyn Write) -> Result<()> {
+    let (width, height) = canvas_size(size)?;
+    let (palette, mut indices, transparent) = index(vec![(size.0, size.1, rgba)], colormap)?;
     let flat: Vec<u8> = palette.iter().flatten().copied().collect();
     let mut encoder = gif::Encoder::new(sink, width, height, &flat).map_err(err)?;
-    let frame = gif::Frame { width, height, transparent, buffer: indices.into(), ..Default::default() };
+    let frame = gif::Frame { width, height, transparent, buffer: indices.remove(0).into(), ..Default::default() };
     encoder.write_frame(&frame).map_err(err)?;
+    Ok(())
+}
+
+/// `cels` 由下到上。一格的處置方式寫在它上面那一層的名稱裡(最上面那格用預設值)。
+fn encode_animation(canvas: (u16, u16), mut cels: Vec<Cel>, colormap: Option<&[[u8; 3]]>, a: &Animation, sink: &mut dyn Write) -> Result<()> {
+    let pixels = cels.iter_mut().map(|c| (c.size.0 as u32, c.size.1 as u32, std::mem::take(&mut c.rgba))).collect();
+    let (palette, indices, transparent) = index(pixels, colormap)?;
+    let flat: Vec<u8> = palette.iter().flatten().copied().collect();
+    let mut encoder = gif::Encoder::new(sink, canvas.0, canvas.1, &flat).map_err(err)?;
+    let many = cels.len() > 1;
+    if let Some(repeats) = a.repeats.filter(|_| many) {
+        encoder.set_repeat(if repeats == 0 { gif::Repeat::Infinite } else { gif::Repeat::Finite(repeats) }).map_err(err)?;
+    }
+    for (i, (cel, buffer)) in cels.iter().zip(indices).enumerate() {
+        let dispose = cels.get(i + 1).filter(|_| !a.force_dispose).and_then(|next| disposal_tag(&next.name)).unwrap_or(a.default_dispose);
+        let ms = delay_tag(&cel.name).filter(|_| !a.force_delay).unwrap_or(a.default_delay);
+        let mut delay = ((ms as u64 + 5) / 10).min(u16::MAX as u64) as u16;
+        // 無限重播又沒有延遲會佔滿 CPU,GIMP 補 1。
+        if many && a.repeats == Some(0) && delay == 0 {
+            delay = 1;
+        }
+        let ((left, top), (width, height)) = (cel.at, cel.size);
+        let frame = gif::Frame { left, top, width, height, delay, dispose, transparent, buffer: buffer.into(), ..Default::default() };
+        encoder.write_frame(&frame).map_err(err)?;
+    }
     Ok(())
 }
 
@@ -184,9 +312,25 @@ impl FileFormat for GifFormat {
         decode(&bytes)
     }
 
-    fn save(&self, input: &SaveInput<'_>, sink: &mut dyn Write, _options: &Args) -> Result<()> {
-        let (w, h, rgba) = flattened_rgba8(input)?;
-        encode((w, h), rgba, input.info.colormap.as_deref().map(|c| &c[..]), sink)
+    fn save(&self, input: &SaveInput<'_>, sink: &mut dyn Write, options: &Args) -> Result<()> {
+        let colormap = input.info.colormap.as_deref().map(|c| &c[..]);
+        let Some(animation) = Animation::from(options) else {
+            let (w, h, rgba) = flattened_rgba8(input)?;
+            return encode((w, h), rgba, colormap, sink);
+        };
+        let info = input.info;
+        let canvas = canvas_size((info.size.w, info.size.h))?;
+        let mut cels = Vec::new();
+        for l in info.layers.iter().rev().filter(|l| !l.floating) {
+            let (w, h, mut rgba) = to_rgba8((input.read_layer)(Some(l.id))?)?;
+            if l.has_mask && l.mask_apply
+                && let Some(mask) = (input.read_mask)(l.id)?
+            {
+                rgba.chunks_exact_mut(4).zip(&mask.data).for_each(|(p, &m)| p[3] = ((p[3] as u32 * m as u32 + 127) / 255) as u8);
+            }
+            cels.push(crop(l.name.clone(), l.offset, (w, h), &rgba, canvas));
+        }
+        encode_animation(canvas, cels, colormap, &animation, sink)
     }
 }
 
@@ -205,6 +349,19 @@ mod tests {
         assert_eq!(b.data[11], 0);
         assert!(image.layers[0].has_alpha);
         assert_eq!(image.colormap.map(|c| c.len()), Some(4));
+    }
+
+    #[test]
+    fn an_animation_takes_delay_and_disposal_from_the_layer_names() {
+        assert_eq!((delay_tag("Frame 2 (50ms)"), delay_tag("a (x) (7MS)"), delay_tag("b (3s) (9ms)")), (Some(50), Some(7), None));
+        let cel = |name: &str, color: [u8; 4]| crop(name.into(), Point { x: -1, y: 0 }, (3, 1), &color.repeat(3), (2, 1));
+        let options: Args = [("as-animation".to_owned(), Value::Bool(true))].into_iter().collect();
+        let mut file = Vec::new();
+        let cels = vec![cel("low", [255, 0, 0, 255]), cel("high (40ms) (replace)", [0, 0, 255, 255])];
+        encode_animation((2, 1), cels, None, &Animation::from(&options).unwrap(), &mut file).unwrap();
+        let image = decode(&file).unwrap();
+        let names: Vec<_> = image.layers.iter().map(|l| l.name.as_str()).collect();
+        assert_eq!(names, ["Frame 2 (40ms) (replace)", "Background (100ms)"]);
     }
 
     #[test]

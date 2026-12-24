@@ -126,7 +126,10 @@ pub(crate) fn single_layer(size: Size, data: Vec<u8>, has_alpha: bool, icc_profi
 
 /// 合成結果換成 8 位元非預乘 RGBA(浮點文件是線性值,先編成 sRGB)。
 pub(crate) fn flattened_rgba8(input: &SaveInput<'_>) -> Result<(u32, u32, Vec<u8>)> {
-    let p = (input.read_layer)(None)?;
+    to_rgba8((input.read_layer)(None)?)
+}
+
+pub(crate) fn to_rgba8(p: PixelBuffer) -> Result<(u32, u32, Vec<u8>)> {
     let to8 = |v: f32| (v.clamp(0.0, 1.0) * 255.0 + 0.5) as u8;
     let data = match p.format.precision {
         Precision::U8 => p.data,
