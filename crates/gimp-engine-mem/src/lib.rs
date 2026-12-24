@@ -1083,6 +1083,22 @@ fn diff_dirty(old: &State, new: &State) -> Option<Rect> {
         if a.id != b.id || a.visible != b.visible || a.opacity != b.opacity || a.blend != b.blend || a.offset != b.offset {
             return None;
         }
+        // 效果堆疊的輸出與圖層遮罩不在 `tiles` 裡,有變就整張重畫。
+        let same_effected = match (&a.effected, &b.effected) {
+            (None, None) => true,
+            (Some(x), Some(y)) => Arc::ptr_eq(x, y),
+            _ => false,
+        };
+        let same_mask = match (&a.mask, &b.mask) {
+            (None, None) => true,
+            (Some(x), Some(y)) => {
+                (x.show, x.apply) == (y.show, y.apply) && x.tiles.len() == y.tiles.len() && x.tiles.iter().all(|(c, t)| y.tiles.get(c).is_some_and(|u| Arc::ptr_eq(t, u)))
+            }
+            _ => false,
+        };
+        if !same_effected || !same_mask {
+            return None;
+        }
         let mut coords: Vec<TileCoord> = a.tiles.keys().chain(b.tiles.keys()).copied().collect();
         coords.sort();
         coords.dedup();

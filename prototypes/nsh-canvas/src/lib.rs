@@ -3774,6 +3774,7 @@ fn effect_blend(layer: gimp_engine::LayerId, effect: gimp_engine::EffectId) -> i
         Some(100.0),
         move |v| dispatch(Intent::SetEffectBlend(layer, effect, (v / 100.0) as f32, current().1)),
     ))
+    .child(text(|| "%").text_color(rgb(MUTED())))
 }
 
 /// Every layer mode. "Pass through" only works on a layer group (the engine refuses it for anything else).

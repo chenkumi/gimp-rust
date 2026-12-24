@@ -130,3 +130,33 @@ fn filters_gimp_stores_differently_survive_a_round_trip() {
     assert_eq!(effects(&after).len(), cases.len());
     assert_eq!(e.flatten(back).unwrap().data, e.flatten(d).unwrap().data);
 }
+
+/// 經顯示管線(快取)看到的第一個像素(BGRA)。
+fn shown(e: &MemEngine, doc: DocId) -> Vec<u8> {
+    let request = gimp_engine::RenderRequest {
+        doc,
+        level: 0,
+        region: gimp_engine::Rect::new(0, 0, 8, 8),
+        format: gimp_engine::DisplayFormat::Bgra8,
+        output: ColorSpace::SRGB,
+        include_pending: false,
+        prefer_gpu: false,
+    };
+    let batch = e.render_tiles(&request, &[]).unwrap();
+    let gimp_engine::TilePixels::Cpu(data) = &batch.tiles[0].pixels else { panic!("cpu tiles") };
+    data[..4].to_vec()
+}
+
+#[test]
+fn undo_and_redo_of_a_filter_refresh_the_display() {
+    let e = MemEngine::new();
+    let (d, layer) = doc(&e);
+    let red = shown(&e, d);
+    e.execute(Command::AddEffect { doc: d, layer, filter: ProcedureCall { name: "gimp:invert".into(), args: vec![] }, at: None }).unwrap();
+    let inverted = shown(&e, d);
+    assert_ne!(inverted, red);
+    e.undo(d).unwrap();
+    assert_eq!(shown(&e, d), red, "undo");
+    e.redo(d).unwrap();
+    assert_eq!(shown(&e, d), inverted, "redo");
+}
