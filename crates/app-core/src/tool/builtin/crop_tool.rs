@@ -18,11 +18,12 @@
 //! a fixed aspect ratio grows the other direction on both sides. "Selected layers only" resizes the
 //! selected raster layers to the frame, "Fill with" (only there, as GIMP) fills what is new; its pattern and middle gray
 //! are missing, and the frame is still limited to the image, not to the drawable. Missing: the "Number of lines" /
-//! "Line spacing" guides and auto shrink.
+//! "Line spacing" guides (GIMP offers them for the rectangle but draws nothing).
 
 use gimp_engine::{Command, Point, Rect, Rgba, Size, Value};
 
 use super::options::crop_options;
+use super::select::auto_shrink;
 use crate::tool::guides::SnapBox;
 use crate::tool::{
     Action, ControlAction, ControlReason, CursorHint, HandleKind, Key, KeyEvent, Mods, Overlay, OverlayShape, OverlayStyle,
@@ -151,6 +152,8 @@ pub(crate) fn guide_lines(kind: &str, x0: f32, y0: f32, x1: f32, y1: f32) -> Vec
         "thirds" => vec![1.0 / 3.0, 2.0 / 3.0],
         "fifths" => (1..5).map(|i| i as f32 / 5.0).collect(),
         "golden" => vec![1.0 - golden, golden],
+        // GIMP's rectangle always draws four (`gimp_tool_rectangle_update_int_rect`), the first on the frame's edge.
+        "n-lines" => (0..4).map(|i| i as f32 / 4.0).collect(),
         "diagonals" => {
             let side = w.min(h);
             return vec![
@@ -444,6 +447,21 @@ impl Tool for CropTool {
 
     fn refresh(&mut self, env: &ToolEnv) -> ToolOutput {
         self.sync(env)
+    }
+
+    /// "Auto shrink" (`gimp_tool_rectangle_auto_shrink`): the frame closes in on what it holds, in the active layer or,
+    /// with "Shrink merged", in the image as shown.
+    fn command(&mut self, name: &str, env: &ToolEnv) -> ToolOutput {
+        let merged = env.options.bool("shrink-merged").unwrap_or(false);
+        let (true, Some(frame)) = (name == "auto-shrink", self.frame) else { return ToolOutput::none() };
+        let Some((pixels, at)) = env.active_layer.and_then(|l| env.query.source_handle(l)).and_then(|h| (h.read)(merged)) else {
+            return ToolOutput::none();
+        };
+        let [x0, y0, x1, y1] = normalized(frame);
+        let rect = Rect::new(x0 - at.x, y0 - at.y, (x1 - x0) as u32, (y1 - y0) as u32);
+        let Some(r) = auto_shrink(&pixels.data, pixels.size.w as i32, pixels.size.h as i32, rect) else { return ToolOutput::none() };
+        self.frame = Some(sides_of(Rect::new(r.x + at.x, r.y + at.y, r.w, r.h)));
+        self.shown(env)
     }
 
     fn event(&mut self, e: &ToolEvent, env: &ToolEnv) -> ToolOutput {

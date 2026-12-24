@@ -556,7 +556,7 @@ pub fn shape_select_options(rect: bool) -> Vec<ToolOptionSpec> {
     v
 }
 
-/// `GimpGuidesType` without "Number of lines" and "Line spacing".
+/// `GimpGuidesType` without "Line spacing", which draws nothing on a rectangle.
 fn guide_choices() -> Vec<OptionChoice> {
     [
         ("none", "No guides"),
@@ -565,6 +565,7 @@ fn guide_choices() -> Vec<OptionChoice> {
         ("fifths", "Rule of fifths"),
         ("golden", "Golden sections"),
         ("diagonals", "Diagonal lines"),
+        ("n-lines", "Number of lines"),
     ]
     .into_iter()
     .map(|(value, label)| OptionChoice { value: Value::String(value.into()), label: label.into() })
@@ -790,8 +791,7 @@ mod tests {
 /// which cannot leave the image), "Selected layers only" and "Fill with" (they need to resize one layer), the highlight
 /// and the rectangle options.
 pub fn crop_options() -> Vec<ToolOptionSpec> {
-    // `gimpcropoptions.c` (`allow-growing` FALSE) and `gimprectangleoptions.c` (`guide` none). "Number of lines" and
-    // "Line spacing" of GIMP's guides are not offered.
+    // `gimpcropoptions.c` (`allow-growing` FALSE) and `gimprectangleoptions.c` (`guide` none).
     let guides = guide_choices();
     // `GimpFillType` without the pattern and middle gray.
     let fills = [("transparent", "Transparency"), ("foreground", "Foreground color"), ("background", "Background color"), ("white", "White")]
@@ -802,6 +802,7 @@ pub fn crop_options() -> Vec<ToolOptionSpec> {
         spec("delete-pixels", "Delete cropped pixels", ParamType::Bool, Value::Bool(false), None, OptionWidget::Checkbox, "Crop"),
         spec("allow-growing", "Allow growing", ParamType::Bool, Value::Bool(false), None, OptionWidget::Checkbox, "Crop"),
         spec("guide", "Guides", ParamType::String, Value::String("none".into()), None, OptionWidget::Choice(guides), "Crop"),
+        spec("shrink-merged", "Shrink merged", ParamType::Bool, Value::Bool(false), None, OptionWidget::Checkbox, "Crop"),
         spec("highlight-opacity", "Highlight opacity", ParamType::Float, Value::Float(0.5), Some((0.0, 1.0)), OptionWidget::Slider, "Crop"),
         spec("layer-only", "Selected layers only", ParamType::Bool, Value::Bool(false), None, OptionWidget::Checkbox, "Crop"),
         spec("fill-type", "Fill with", ParamType::String, Value::String("transparent".into()), None, OptionWidget::Choice(fills), "Crop"),

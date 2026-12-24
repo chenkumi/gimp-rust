@@ -2872,6 +2872,7 @@ fn settings_panel(labels: Rc<HashMap<String, String>>) -> impl IntoElement {
         .child(when(|| !global::<Hand>().get().0 && model().tool_id.as_ref().is_some_and(|t| t.0 == measure_tool::MEASURE), straighten_button))
         .child(when(|| !global::<Hand>().get().0 && model().tool_id.as_ref().is_some_and(|t| t.0 == app_core::tool::builtin::gradient::GRADIENT), stop_color_button))
         .child(when(|| !global::<Hand>().get().0 && model().tool_id.as_ref().is_some_and(|t| t.0 == warp_tool::WARP), animate_button))
+        .child(when(|| !global::<Hand>().get().0 && model().tool_id.as_ref().is_some_and(|t| t.0 == app_core::tool::builtin::crop_tool::CROP), shrink_button))
         .child(when(|| !global::<Hand>().get().0 && !model().tool_info.is_empty(), info_window))
         .child(when(|| !global::<Hand>().get().0 && model().tool_id.as_ref().is_some_and(|t| t.0 == align_tool::ALIGN), align_buttons))
         .child(when(|| !global::<Fields>().get().0.is_empty(), pending_fields))
@@ -3706,6 +3707,10 @@ fn align_buttons() -> impl IntoElement {
         .child(title("Distribute"))
         .child(row(&[("Across", "distribute-horizontally"), ("Down", "distribute-vertically")]))
         .child(row(&[("Even gaps across", "gap-horizontally"), ("Even gaps down", "gap-vertically")]))
+}
+
+fn shrink_button() -> impl IntoElement {
+    view().flex_row().child(chip(|| "Auto shrink".into(), || false, || session().tool_command("auto-shrink")))
 }
 
 fn straighten_button() -> impl IntoElement {
