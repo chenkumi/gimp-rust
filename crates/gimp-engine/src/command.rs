@@ -294,6 +294,27 @@ pub struct WandOptions {
     pub feather_radius: f32,
     /// GIMP 的「Select by」。預設 Composite。
     pub criterion: SelectCriterion,
+    /// 油漆桶的線稿填色(`Some` 時不看顏色相近,只看線稿圍出的區域)。
+    pub line_art: Option<LineArt>,
+}
+
+/// 線稿填色的選項;預設值同 `gimpbucketfilloptions.c`。
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct LineArt {
+    /// 0..1:越大越多像素算線條。
+    pub threshold: f32,
+    /// 自動封住缺口。
+    pub closure: bool,
+    /// 可封的最大缺口(像素)。
+    pub max_gap: u32,
+    /// 往線條下方長的最大像素數。
+    pub max_grow: u32,
+}
+
+impl Default for LineArt {
+    fn default() -> Self {
+        Self { threshold: 0.92, closure: true, max_gap: 100, max_grow: 3 }
+    }
 }
 
 /// 兩個顏色比什麼(`GimpSelectCriterion`)。差異值都換成 0..1 再與門檻比。
@@ -315,7 +336,7 @@ pub enum SelectCriterion {
 
 impl Default for WandOptions {
     fn default() -> Self {
-        Self { threshold: 15.0, antialias: true, select_transparent: true, diagonal: false, contiguous: true, sample_merged: false, feather_radius: 0.0, criterion: SelectCriterion::Composite }
+        Self { threshold: 15.0, antialias: true, select_transparent: true, diagonal: false, contiguous: true, sample_merged: false, feather_radius: 0.0, criterion: SelectCriterion::Composite, line_art: None }
     }
 }
 

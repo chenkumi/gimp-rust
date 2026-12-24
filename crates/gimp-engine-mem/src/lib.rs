@@ -19,6 +19,7 @@ mod colormgmt;
 mod brush;
 mod interpolate;
 mod bucket;
+mod lineart;
 mod group;
 mod text;
 mod gradient;

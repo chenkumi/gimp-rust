@@ -6,9 +6,12 @@
 //! swaps "similar colors" / "selection", Ctrl picks a colour from the composite, into the background colour when the fill
 //! mode is BG); defaults from `gimpbucketfilloptions.c`.
 //!
-//! Not aligned: no line art, fill criterion (composite only); the modifiers are read at the press. GIMP offers feathering
+//! Line art fill is a third affected area, as in GIMP (`gimp-engine-mem/src/lineart.rs`).
+//!
+//! Not aligned: the modifiers are read at the press. GIMP offers feathering
 //! only for line art fill; here it is also available for similar colours, as in the selection tools.
 
+use gimp_engine::command::LineArt;
 use gimp_engine::{Command, Point, Value};
 
 use super::options::{bucket_fill_options, wand_options};
@@ -58,7 +61,18 @@ impl BucketFillTool {
         let pattern = if is("fill-mode", "pattern") { env.pattern.cloned() } else { None };
         let (at, also) = (seeds.first().copied(), seeds.get(1..).unwrap_or_default().to_vec());
         let opacity = (env.options.float("opacity").unwrap_or(100.0) / 100.0) as f32;
-        let options = wand_options(env.options, true);
+        let mut options = wand_options(env.options, true);
+        if is("fill-area", "line-art") {
+            let d = LineArt::default();
+            let pixels = |name: &str, fallback: u32| env.options.float(name).map_or(fallback, |v| v as u32);
+            options.sample_merged = env.options.bool("line-art-sample-merged").unwrap_or(true);
+            options.line_art = Some(LineArt {
+                threshold: env.options.float("line-art-threshold").map_or(d.threshold, |v| v as f32),
+                closure: env.options.bool("line-art-closure").unwrap_or(d.closure),
+                max_gap: pixels("line-art-max-gap", d.max_gap),
+                max_grow: pixels("line-art-max-grow", d.max_grow),
+            });
+        }
         let mode = super::options::paint_mode(env.options);
         Some(match pattern {
             Some(pattern) => Command::PatternFill { doc: env.doc, layer, at, also, pattern, opacity, options, mode },

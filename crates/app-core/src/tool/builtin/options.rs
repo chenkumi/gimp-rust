@@ -86,11 +86,23 @@ pub fn bucket_fill_options() -> Vec<ToolOptionSpec> {
     let mut v = vec![
         mode_option(),
         spec("fill-mode", "Fill", ParamType::String, text("fg"), None, choice(&[("fg", "FG color"), ("bg", "BG color"), ("pattern", "Pattern")]), "Fill"),
-        spec("fill-area", "Area", ParamType::String, text("similar"), None, choice(&[("similar", "Similar colors"), ("selection", "Selection")]), "Fill"),
+        spec("fill-area", "Area", ParamType::String, text("similar"), None, choice(&[("similar", "Similar colors"), ("selection", "Selection"), ("line-art", "Line art")]), "Fill"),
         spec("opacity", "Opacity", ParamType::Float, Value::Float(100.0), Some((0.0, 100.0)), OptionWidget::Slider, "Fill"),
     ];
     v.extend(region_options());
     v.push(spec("diagonal", "Diagonal neighbors", ParamType::Bool, Value::Bool(false), None, OptionWidget::Checkbox, "Region"));
+    // Colour similarity has no part in line art fill.
+    let similar = ["threshold", "select-criterion", "sample_merged", "diagonal"];
+    for spec in v.iter_mut().filter(|s| similar.contains(&s.param.name.as_str())) {
+        spec.when.push(("fill-area".into(), vec![text("similar"), text("selection")]));
+    }
+    // `gimpbucketfilloptions.c`.
+    let line = |s| shown_when(s, [("fill-area", vec![text("line-art")])]);
+    v.push(line(spec("line-art-sample-merged", "Sample merged", ParamType::Bool, Value::Bool(true), None, OptionWidget::Checkbox, "Line art")));
+    v.push(line(spec("line-art-threshold", "Line art detection threshold", ParamType::Float, Value::Float(0.92), Some((0.0, 1.0)), OptionWidget::Slider, "Line art")));
+    v.push(line(spec("line-art-max-grow", "Maximum growing size", ParamType::Float, Value::Float(3.0), Some((1.0, 100.0)), OptionWidget::Slider, "Line art")));
+    v.push(line(spec("line-art-closure", "Automatic closure", ParamType::Bool, Value::Bool(true), None, OptionWidget::Checkbox, "Line art")));
+    v.push(line(spec("line-art-max-gap", "Maximum gap length", ParamType::Float, Value::Float(100.0), Some((0.0, 1000.0)), OptionWidget::Slider, "Line art")));
     v
 }
 
@@ -658,6 +670,7 @@ pub fn wand_options(o: &ToolOptions, contiguous_when_unset: bool) -> WandOptions
             Some(Value::String(n)) => SELECT_CRITERIA.iter().find(|(v, ..)| v == n).map_or(d.criterion, |c| c.2),
             _ => d.criterion,
         },
+        line_art: None,
     }
 }
 

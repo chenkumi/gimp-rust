@@ -150,6 +150,14 @@ fn row_distance(g: &[f64], out: &mut [f64]) {
 
 /// `inside`(`w × h`)每個像素到外部的距離,除以最大值。區域外一律算外部。
 fn distance_map(inside: &[bool], w: usize, h: usize) -> Vec<f64> {
+    let mut map = distances(inside, w, h);
+    let max = map.iter().copied().fold(1e-12, f64::max);
+    map.iter_mut().for_each(|v| *v /= max);
+    map
+}
+
+/// `gegl:distance-transform`(歐氏距離,不正規化)。
+pub(crate) fn distances(inside: &[bool], w: usize, h: usize) -> Vec<f64> {
     let mut column = vec![0.0f64; w * h];
     for x in 0..w {
         let mut run = 0.0;
@@ -165,8 +173,6 @@ fn distance_map(inside: &[bool], w: usize, h: usize) -> Vec<f64> {
     }
     let mut map = vec![0.0; w * h];
     map.par_chunks_mut(w).zip(column.par_chunks(w)).for_each(|(out, g)| row_distance(g, out));
-    let max = map.iter().copied().fold(1e-12, f64::max);
-    map.iter_mut().for_each(|v| *v /= max);
     map
 }
 

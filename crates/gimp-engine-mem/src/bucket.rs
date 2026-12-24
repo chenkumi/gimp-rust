@@ -6,7 +6,9 @@
 //!
 //! 圖樣填充(`GIMP_FILL_PATTERN`)以影像原點為平鋪起點。
 //!
-//! 未對齊:只有 Normal 模式、沒有線稿填充。羽化(GIMP 只給線稿填充)在這裡也用於相似色。選取遮罩只有畫布大小,所以圖層超出畫布的部分在依相似顏色
+//! 線稿填色見 `lineart.rs`。
+//!
+//! 未對齊:羽化(GIMP 只給線稿填充)在這裡也用於相似色。選取遮罩只有畫布大小,所以圖層超出畫布的部分在依相似顏色
 //! 填充時不會填到。
 
 use std::sync::Arc;
@@ -17,7 +19,7 @@ use rayon::prelude::*;
 
 use crate::apply::intersect;
 use crate::flip::paste_mode;
-use crate::selection::{FlatPixels, LayerPixels, Selection};
+use crate::selection::{FlatPixels, LayerPixels, PixelSource, Selection};
 use crate::state::{Layer, State, TileData, STORE_TILE};
 
 /// 填入的內容:單一顏色,或對齊影像原點平鋪的圖樣。像素都是儲存位元組(非預乘 RGBA8 或小端 RGBA16,alpha 已含不透明度)。
@@ -54,6 +56,42 @@ pub fn bucket_fill(
     fill_with(state, id, at, also, Source::Color(color), options, mode)
 }
 
+/// 線稿填色的區域(文件座標):每個起點填一次再聯集,最後才羽化(`gimp_drawable_get_line_art_fill_buffer`)。
+fn line_art_region(state: &State, layer: &Layer, seeds: impl Iterator<Item = Point>, options: &WandOptions) -> Option<Selection> {
+    let art = options.line_art?;
+    let flat;
+    let (mut merged, mut single);
+    let (src, origin): (&mut dyn PixelSource, Point) = if options.sample_merged {
+        flat = crate::flatten8(state);
+        merged = FlatPixels { w: flat.size.w as i32, h: flat.size.h as i32, data: &flat.data };
+        (&mut merged, Point { x: 0, y: 0 })
+    } else {
+        single = LayerPixels::new(layer);
+        (&mut single, layer.offset)
+    };
+    let (w, h) = src.size();
+    let closed = crate::lineart::prepare(src, &art, options.select_transparent);
+    let mut union: Option<Vec<u8>> = None;
+    for at in seeds {
+        let (x, y) = (at.x - origin.x, at.y - origin.y);
+        if union.as_ref().is_some_and(|u| x >= 0 && y >= 0 && x < w && y < h && u[(y * w + x) as usize] != 0) {
+            continue;
+        }
+        let Some(found) = closed.fill(x, y, art.max_grow) else { continue };
+        match union.as_mut() {
+            Some(u) => u.iter_mut().zip(found).for_each(|(a, b)| *a = (*a).max(b)),
+            None => union = Some(found),
+        }
+    }
+    let union = union?;
+    let area = Rect::new(origin.x, origin.y, w as u32, h as u32);
+    let region = Selection::from_rows(state.size, area, |y, x0, out| {
+        let row = ((y - origin.y) * w + x0 - origin.x) as usize;
+        out.copy_from_slice(&union[row..row + out.len()]);
+    })?;
+    if options.feather_radius > 0.0 { region.feather(options.feather_radius) } else { Some(region) }
+}
+
 /// [`bucket_fill`],內容可以是圖樣。
 pub fn fill_with(
     state: &mut State,
@@ -74,6 +112,11 @@ pub fn fill_with(
     }
     // 已經在前面區域裡的起點不用再找(GIMP 拖曳時也是跳過已填的像素)。
     let region = match at {
+        Some(first) if options.line_art.is_some() => {
+            let found = line_art_region(state, layer, std::iter::once(first).chain(also.iter().copied()), options);
+            let Some(found) = found else { return Ok(None) };
+            Some(found)
+        }
         None => None,
         Some(first) => {
             let flat = options.sample_merged.then(|| crate::flatten8(state));
