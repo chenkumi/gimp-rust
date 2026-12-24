@@ -4019,6 +4019,7 @@ fn layer_menu_entries() -> Vec<Entry> {
     needs_doc(vec![
         intent_entry("New layer", Intent::AddLayer),
         ask_name(Naming::Layer),
+        ask_name(Naming::SelectLayers),
         Entry::Sub("Lock and color tag".into(), lock_entries()),
         intent_entry("New from visible", Intent::NewFromVisible),
         intent_entry("New layer group", Intent::AddLayerGroup),
@@ -6218,6 +6219,8 @@ enum Naming {
     Location,
     /// Filters > Generic > GEGL Graph: the text is the pipeline.
     GeglGraph,
+    /// Layer > Select by name (the search of GIMP's Layers dock): selects the layers whose names match.
+    SelectLayers,
 }
 
 impl Naming {
@@ -6230,6 +6233,7 @@ impl Naming {
             Naming::Layer => "Rename",
             Naming::Location => "Open",
             Naming::GeglGraph => "Apply",
+            Naming::SelectLayers => "Select",
         }
     }
 
@@ -6242,6 +6246,7 @@ impl Naming {
             Naming::Layer => "Rename Layer",
             Naming::Location => "Open Location",
             Naming::GeglGraph => "GEGL Graph",
+            Naming::SelectLayers => "Select Layers by Name",
         }
     }
 }
@@ -6259,6 +6264,7 @@ fn ask_name(what: Naming) -> Entry {
         Naming::CopyVisible => "Copy Visible Named…",
         Naming::Location => "Open Location…",
         Naming::GeglGraph => "GEGL Graph…",
+        Naming::SelectLayers => "Select by name…",
     };
     entry(label, move || open_name(what))
 }
@@ -6280,6 +6286,7 @@ fn name_given() {
     match what {
         Naming::Location => spawn_detached(open_location(name)),
         Naming::GeglGraph => dispatch(Intent::GeglGraph(name)),
+        Naming::SelectLayers => dispatch(Intent::SelectLayersByName(name)),
         Naming::Layer => {
             if let Some(l) = active_layer() {
                 dispatch(Intent::RenameLayer(l.id, name));

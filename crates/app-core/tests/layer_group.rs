@@ -76,3 +76,14 @@ fn the_duplicate_becomes_the_active_layer() {
     let active: Vec<_> = m.layers.iter().filter(|l| l.active).map(|l| l.name.as_str()).collect();
     assert_eq!(active, ["Background copy"], "{:?}", rows(&s));
 }
+
+#[test]
+fn selecting_by_name_takes_every_layer_whose_words_start_with_the_term() {
+    let s = blank();
+    do_intent(&s, Intent::AddLayer);
+    do_intent(&s, Intent::AddLayer);
+    do_intent(&s, Intent::SelectLayersByName("lay".into()));
+    let selected: Vec<_> = s.model().layers.iter().filter(|l| l.selected).map(|l| l.name.clone()).collect();
+    assert_eq!(selected, ["Layer 3", "Layer 2"], "{:?}", rows(&s));
+    assert!(app_core::name_matches("GROUND back", "back-ground") && !app_core::name_matches("ground", "Background"));
+}

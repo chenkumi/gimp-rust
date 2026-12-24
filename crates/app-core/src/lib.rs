@@ -93,6 +93,14 @@ pub struct LayerRow {
 /// anything that activates a layer outside it (a new layer, undo) falls back to that layer alone.
 pub type LayerSelection = Arc<Mutex<Vec<LayerId>>>;
 
+/// `g_str_match_string` (GIMP's plain-text item search): every word of the term starts some word of the name, ignoring case.
+/// GLib also matches ASCII spellings of accented letters; that is not done.
+pub fn name_matches(term: &str, name: &str) -> bool {
+    let words = |s: &str| s.to_lowercase().split(|c: char| !c.is_alphanumeric()).filter(|w| !w.is_empty()).map(str::to_owned).collect::<Vec<_>>();
+    let (term, name) = (words(term), words(name));
+    !term.is_empty() && term.iter().all(|t| name.iter().any(|n| n.starts_with(t.as_str())))
+}
+
 /// The selected rows without those inside a selected group (`layers_delete_cmd_callback`): moving or removing the
 /// group already takes them along.
 pub fn selected_roots(rows: &[LayerRow]) -> Vec<&LayerRow> {
@@ -503,6 +511,8 @@ impl LayerLock {
 #[derive(Clone, Debug)]
 pub enum Intent {
     SelectLayer(LayerId),
+    /// The item search of GIMP's Layers dock (plain text): selects every layer whose name matches.
+    SelectLayersByName(String),
     /// Ctrl+click / Shift+click on a row of the layers panel: add or remove one, or take the range from the active one.
     ToggleLayerSelected(LayerId),
     ExtendLayerSelection(LayerId),
@@ -799,7 +809,7 @@ pub enum Intent {
 impl Intent {
     fn name(&self) -> &'static str {
         match self {
-            Intent::SelectLayer(_) | Intent::ToggleLayerSelected(_) | Intent::ExtendLayerSelection(_) => "select-layer",
+            Intent::SelectLayer(_) | Intent::ToggleLayerSelected(_) | Intent::ExtendLayerSelection(_) | Intent::SelectLayersByName(_) => "select-layer",
             Intent::ToggleVisible(_) => "toggle-visibility",
             Intent::RenameLayer(..) => "rename-layer",
             Intent::ToggleLock(..) => "lock-layer",
@@ -2988,6 +2998,14 @@ impl Session {
         }
         match intent {
             Intent::SelectLayer(layer) => self.select_layers(layer, vec![layer]),
+            Intent::SelectLayersByName(ref term) => {
+                let ids: Vec<LayerId> = m.layers.iter().filter(|l| name_matches(term, &l.name)).map(|l| l.id).collect();
+                // Nothing matching leaves the selection as it is (this program always has a selected layer).
+                match ids.first() {
+                    Some(&first) => self.select_layers(first, ids),
+                    None => self.edit_model(|m| m.message = Some("No layer matches".into())),
+                }
+            }
             Intent::ToggleLayerSelected(layer) => {
                 let mut ids = self.selected_ids();
                 match ids.iter().position(|&id| id == layer) {
