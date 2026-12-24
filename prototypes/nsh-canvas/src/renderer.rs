@@ -375,7 +375,6 @@ impl GpuRenderer for CanvasRenderer {
                     let f = |i: usize| a.get(i).and_then(JsonValue::as_f64).map(|x| x as f32);
                     Some([f(0)?, f(1)?, f(2)?, f(3)?, f(4)?])
                 });
-                self.grid_color = value.and_then(|v| v.as_array()?.get(5)?.as_u64()).unwrap_or(0) as u32;
                 self.fills = value
                     .as_ref()
                     .and_then(|v| v.get(3))
@@ -389,6 +388,7 @@ impl GpuRenderer for CanvasRenderer {
                 self.touch();
             }
             "grid" => {
+                self.grid_color = value.as_ref().and_then(|v| v.get(5)).and_then(JsonValue::as_u64).unwrap_or(0) as u32;
                 self.grid = value.and_then(|v| {
                     let a = v.as_array()?;
                     let f = |i: usize| a.get(i).and_then(JsonValue::as_f64).map(|x| x as f32);
