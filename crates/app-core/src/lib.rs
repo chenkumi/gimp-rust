@@ -27,6 +27,7 @@ pub mod workspace;
 pub use workspace::{Tab, Workspace};
 pub use gimp_engine_mem::{buffer_names, delete_buffer};
 pub mod ants;
+pub mod brush_spec;
 pub mod curve_editor;
 pub mod levels_pick;
 pub mod mypaint_brushes;
@@ -319,6 +320,10 @@ pub struct Model {
     /// The active brush ("round" = the generated default) and the names the library offers besides it.
     pub brush_name: String,
     pub brush_names: Vec<String>,
+    /// The generated brushes (`.vbr`), which the brush editor can change.
+    pub brush_specs: Vec<brush_spec::BrushSpec>,
+    /// Where brush files are read from and written to.
+    pub brush_dir: Option<std::path::PathBuf>,
     /// GIMP `brush-aspect-ratio` (-20..20) and `brush-angle` (degrees).
     pub brush_aspect: f32,
     pub brush_angle: f32,
@@ -1357,6 +1362,8 @@ impl Session {
             brush_lock_to_view: m.brush_lock_to_view,
             brush_name: m.brush_name.clone(),
             brush_names: m.brush_names.clone(),
+            brush_specs: m.brush_specs.clone(),
+            brush_dir: m.brush_dir.clone(),
             brush_aspect: m.brush_aspect,
             brush_angle: m.brush_angle,
             mirror: m.mirror,
@@ -1757,12 +1764,41 @@ impl Session {
     pub fn register_brush(&self, gbr: &[u8]) -> Result<String, String> {
         let info = self.0.engine.register_brush(gbr).map_err(|e| format!("{e}"))?;
         let names: Vec<String> = self.0.engine.brushes().into_iter().map(|b| b.name).collect();
-        self.edit_model(|m| m.brush_names = names);
+        let spec = std::str::from_utf8(gbr).ok().and_then(brush_spec::BrushSpec::parse);
+        self.edit_model(|m| {
+            m.brush_names = names;
+            if let Some(spec) = spec {
+                m.brush_specs.retain(|s| s.name != spec.name);
+                m.brush_specs.push(spec);
+            }
+        });
         Ok(info.name)
+    }
+
+    /// The brush editor's "new brush": a generated brush under an unused name, saved and picked.
+    pub fn new_brush(&self) {
+        let taken = self.model().brush_names;
+        let name = (1..).map(|i| format!("Custom brush {i}")).find(|n| !taken.contains(n)).expect("endless");
+        self.save_brush(brush_spec::BrushSpec::new(&name));
+    }
+
+    /// Registers the edited brush (replacing the one of the same name), writes its `.vbr` and picks it.
+    pub fn save_brush(&self, spec: brush_spec::BrushSpec) {
+        let text = spec.to_vbr();
+        if let Err(e) = self.register_brush(text.as_bytes()) {
+            return self.fail(e);
+        }
+        if let Some(dir) = self.model().brush_dir
+            && let Err(e) = std::fs::create_dir_all(&dir).and_then(|_| std::fs::write(dir.join(format!("{}.vbr", spec.name)), text))
+        {
+            self.fail(format!("Cannot save the brush: {e}"));
+        }
+        self.dispatch(Intent::PickBrush(spec.name));
     }
 
     /// Loads every brush file (`.gbr`, `.gpb`, `.gih`, `.vbr`) of `dir` (files that fail are skipped and reported). Returns how many were added.
     pub fn load_brush_dir(&self, dir: &std::path::Path) -> usize {
+        self.edit_model(|m| m.brush_dir = Some(dir.to_owned()));
         let Ok(entries) = std::fs::read_dir(dir) else { return 0 };
         let mut paths: Vec<_> = entries.flatten().map(|e| e.path()).filter(|p| p.extension().is_some_and(|x| ["gbr", "gpb", "gih", "vbr"].iter().any(|e| x.eq_ignore_ascii_case(e)))).collect();
         paths.sort();

@@ -3334,6 +3334,7 @@ fn brush_more() -> impl IntoElement {
                 }))
             },
         ))
+        .child(brush_editor())
         .child(toggle_chip(
             || "Lock to view".into(),
             || model().brush_lock_to_view,
@@ -3342,6 +3343,49 @@ fn brush_more() -> impl IntoElement {
         // Clone, Heal and the retouch tools have no paint mode or stabilizer (their own options are listed with the tool's).
         .child(when(|| !is_source_tool(), paint_more))
         .child(when(is_source_tool, mirror_options))
+}
+
+/// The brush editor (`gimpbrusheditor.c`): a new generated brush, or the values of the picked one.
+fn brush_editor() -> impl IntoElement {
+    fn spec() -> Option<app_core::brush_spec::BrushSpec> {
+        let m = model();
+        m.brush_specs.into_iter().find(|s| s.name == m.brush_name)
+    }
+    fn change(edit: impl FnOnce(&mut app_core::brush_spec::BrushSpec)) {
+        if let Some(mut s) = spec() {
+            edit(&mut s);
+            session().save_brush(s);
+            refresh_model();
+        }
+    }
+    let field = |label: &'static str, range: (f64, f64), get: fn(&app_core::brush_spec::BrushSpec) -> f64, set: fn(&mut app_core::brush_spec::BrushSpec, f64)| {
+        value_field(label, "", move || spec().map_or(range.0, |s| get(&s)), range, range.1, move |v| change(|s| set(s, v)))
+    };
+    let shape = |label: &'static str, value: &'static str| {
+        radio_chip(move || label.to_string(), move || spec().is_some_and(|s| s.shape == value), move || change(|s| s.shape = value.into()))
+    };
+    view()
+        .flex_col()
+        .gap(px(GAP))
+        .child(view().flex_row().child(chip(|| "New brush".into(), || false, || {
+            session().new_brush();
+            refresh_model();
+        })))
+        .child(when(
+            || spec().is_some(),
+            move || {
+                view()
+                    .flex_col()
+                    .gap(px(GAP))
+                    .child(radio_row().child(shape("Circle", "circle")).child(shape("Square", "square")).child(shape("Diamond", "diamond")))
+                    .child(field("Radius", (0.1, 1000.0), |s| s.radius, |s, v| s.radius = v))
+                    .child(field("Spikes", (2.0, 20.0), |s| s.spikes as f64, |s, v| s.spikes = v.round() as u32))
+                    .child(field("Brush hardness", (0.0, 1.0), |s| s.hardness, |s, v| s.hardness = v))
+                    .child(field("Brush aspect", (1.0, 20.0), |s| s.aspect_ratio, |s, v| s.aspect_ratio = v))
+                    .child(field("Brush angle", (0.0, 180.0), |s| s.angle, |s, v| s.angle = v))
+                    .child(field("Brush spacing", (1.0, 1000.0), |s| s.spacing as f64, |s, v| s.spacing = v.round() as u32))
+            },
+        ))
 }
 
 fn is_source_tool() -> bool {

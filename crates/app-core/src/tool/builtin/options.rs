@@ -16,7 +16,7 @@ use gimp_engine::command::{SelectCriterion, WandOptions};
 use gimp_engine::Value;
 
 use super::retouch_tool::Kind;
-use gimp_engine::command::{Dynamics, InkSettings, InkShape, PaintMode};
+use gimp_engine::command::{CustomDynamics, Dynamics, InkSettings, InkShape, PaintMode};
 use crate::tool::{OptionChoice, OptionScope, OptionWidget, ToolOptionSpec, ToolOptions};
 use crate::StabilizerKind;
 
@@ -223,8 +223,33 @@ const DYNAMICS: [(&str, &str, Dynamics); 8] = [
 
 /// GIMP's dynamics resource, as the built-in sets (`GIMP_DEFAULT_DYNAMICS` "Pressure Size").
 fn dynamics_option() -> ToolOptionSpec {
-    let choices = DYNAMICS.iter().map(|(v, l, _)| OptionChoice { value: Value::String((*v).into()), label: (*l).into() }).collect();
+    let choices = DYNAMICS.iter().map(|(v, l, _)| (*v, *l)).chain([("custom", "Custom")]).map(|(v, l)| OptionChoice { value: Value::String(v.into()), label: l.into() }).collect();
     spec("dynamics", "Dynamics", ParamType::String, Value::String("pressure-size".into()), None, OptionWidget::Choice(choices), "Dynamics")
+}
+
+/// The dynamics editor's matrix for "Custom": which inputs drive each output.
+const CUSTOM_OUTPUTS: [(&str, &str); 3] = [("size", "Size"), ("opacity", "Opacity"), ("angle", "Angle")];
+const CUSTOM_INPUTS: [(&str, &str, u8); 5] = [
+    ("pressure", "pressure", CustomDynamics::PRESSURE),
+    ("velocity", "velocity", CustomDynamics::VELOCITY),
+    ("direction", "direction", CustomDynamics::DIRECTION),
+    ("tilt", "tilt", CustomDynamics::TILT),
+    ("fade", "fade", CustomDynamics::FADE),
+];
+
+fn custom_dynamics_options() -> Vec<ToolOptionSpec> {
+    let mut out = Vec::new();
+    for (o, output) in CUSTOM_OUTPUTS {
+        for (i, input, _) in CUSTOM_INPUTS {
+            // "Pressure Size", the default: pressure drives the size.
+            let on = o == "size" && i == "pressure";
+            out.push(shown_when(
+                spec(&format!("dynamics-{o}-{i}"), &format!("{output}: {input}"), ParamType::Bool, Value::Bool(on), None, OptionWidget::Checkbox, "Dynamics"),
+                [("dynamics", vec![Value::String("custom".into())])],
+            ));
+        }
+    }
+    out
 }
 
 pub fn dynamics(options: &ToolOptions) -> Dynamics {
@@ -232,6 +257,10 @@ pub fn dynamics(options: &ToolOptions) -> Dynamics {
         Some(Value::String(s)) => s.as_str(),
         _ => "pressure-size",
     };
+    if name == "custom" {
+        let inputs = |output: &str| CUSTOM_INPUTS.iter().filter(|i| options.bool(&format!("dynamics-{output}-{}", i.0)).unwrap_or(false)).fold(0, |m, i| m | i.2);
+        return Dynamics::Custom(CustomDynamics { size: inputs("size"), opacity: inputs("opacity"), angle: inputs("angle") });
+    }
     DYNAMICS.iter().find(|d| d.0 == name).map_or_else(Dynamics::default, |d| d.2)
 }
 
@@ -240,7 +269,7 @@ pub fn paint_options() -> Vec<ToolOptionSpec> {
         .iter()
         .map(|k| OptionChoice { value: Value::String(stabilizer_name(*k).into()), label: k.label().into() })
         .collect();
-    vec![
+    let mut v = vec![
         mode_option(),
         dynamics_option(),
         // GIMP `gimpcontext.c`: opacity 0..1, default 1.
@@ -273,7 +302,10 @@ pub fn paint_options() -> Vec<ToolOptionSpec> {
                 "Stroke",
             )
         },
-    ]
+    ];
+    // Right after the "Dynamics" choice.
+    v.splice(2..2, custom_dynamics_options());
+    v
 }
 
 /// Clone and Heal: the paintbrush's shape options plus GIMP's source options (`gimpsourceoptions.c`).

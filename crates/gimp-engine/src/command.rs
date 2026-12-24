@@ -530,6 +530,24 @@ pub enum Dynamics {
     FadeTapering,
     TiltAngle,
     TrackDirection,
+    /// 自選每個輸出用哪些輸入(GIMP 的動態編輯器;曲線固定是直線)。
+    Custom(CustomDynamics),
+}
+
+/// 每個輸出的輸入集合,位元見 [`CustomDynamics::PRESSURE`] 等常數。
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct CustomDynamics {
+    pub size: u8,
+    pub opacity: u8,
+    pub angle: u8,
+}
+
+impl CustomDynamics {
+    pub const PRESSURE: u8 = 1;
+    pub const VELOCITY: u8 = 2;
+    pub const DIRECTION: u8 = 4;
+    pub const TILT: u8 = 8;
+    pub const FADE: u8 = 16;
 }
 
 /// 墨水筆尖的形狀(`blob-type`)。

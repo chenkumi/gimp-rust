@@ -129,3 +129,19 @@ fn the_session_mirror_copies_a_tool_stroke() {
     assert!(changed(20, 30) && changed(79, 30), "the stroke and its copy across x = 50");
     assert!(!changed(50, 30) && !changed(20, 5));
 }
+
+/// 筆刷編輯器:新增的產生式筆刷被選用,改值後以同名取代;自訂動態把勾選的輸入交給引擎。
+#[test]
+fn the_brush_editor_creates_and_changes_a_generated_brush() {
+    let s = app_core::Session::new(100, 100);
+    s.new_brush();
+    let m = s.model();
+    assert_eq!(m.brush_name, "Custom brush 1");
+    let mut spec = m.brush_specs.iter().find(|b| b.name == m.brush_name).unwrap().clone();
+    assert_eq!(app_core::brush_spec::BrushSpec::parse(&spec.to_vbr()), Some(spec.clone()));
+    spec.radius = 12.0;
+    s.save_brush(spec);
+    let m = s.model();
+    assert_eq!(m.brush_names.iter().filter(|n| *n == "Custom brush 1").count(), 1);
+    assert_eq!(m.brush_specs.iter().find(|b| b.name == "Custom brush 1").unwrap().radius, 12.0);
+}

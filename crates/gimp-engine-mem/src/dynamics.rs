@@ -3,10 +3,10 @@
 //! `app/display/gimpmotionbuffer.c`(速度與方向)、`app/paint/gimppaintoptions.c` `gimp_paint_options_get_fade`,
 //! 預設組合取自 `data/dynamics/*.gdyn`。
 //!
-//! 與 GIMP 的差異:只有大小、不透明度、角度三個輸出;速度以**影像像素**計(GIMP 用螢幕像素,引擎不知道縮放);
+//! 與 GIMP 的差異:只有大小、不透明度、角度三個輸出,自訂動態的曲線固定是直線;速度以**影像像素**計(GIMP 用螢幕像素,引擎不知道縮放);
 //! 淡出長度固定 100 px、不重複不反向(GIMP 的預設值);沒有隨機、滾輪、旋轉輸入。
 
-use gimp_engine::command::Dynamics;
+use gimp_engine::command::{CustomDynamics, Dynamics};
 
 /// `VELOCITY_UNIT` 與 `SMOOTH_FACTOR`。
 const VELOCITY_UNIT: f32 = 3.0;
@@ -106,6 +106,20 @@ fn tilt_turns((x, y): (f32, f32)) -> f32 {
     (t + 0.5).rem_euclid(1.0)
 }
 
+/// `gimp_dynamics_output_get_linear_value` / `_angular_value`:啟用的輸入取平均;沒有啟用的輸入回傳 `None`。
+fn average(inputs: u8, m: &Motion, angular: bool) -> Option<f32> {
+    let (tx, ty) = (m.tilt.0 / 90.0, m.tilt.1 / 90.0);
+    let values = [
+        (CustomDynamics::PRESSURE, m.pressure.clamp(0.0, 1.0)),
+        (CustomDynamics::VELOCITY, 1.0 - m.velocity.clamp(0.0, 1.0)),
+        (CustomDynamics::DIRECTION, if angular { m.direction } else { (m.direction + 0.5).rem_euclid(1.0) }),
+        (CustomDynamics::TILT, if angular { tilt_turns(m.tilt) } else { (1.0 - tx.hypot(ty)).clamp(0.0, 1.0) }),
+        (CustomDynamics::FADE, (m.distance / FADE_LENGTH).clamp(0.0, 1.0)),
+    ];
+    let used: Vec<f32> = values.iter().filter(|v| inputs & v.0 != 0).map(|v| v.1).collect();
+    (!used.is_empty()).then(|| used.iter().sum::<f32>() / used.len() as f32)
+}
+
 pub(crate) fn factors(dynamics: Dynamics, m: &Motion) -> Factors {
     let none = Factors { size: 1.0, opacity: 1.0, angle: 0.0 };
     let pressure = m.pressure.clamp(0.0, 1.0);
@@ -120,6 +134,11 @@ pub(crate) fn factors(dynamics: Dynamics, m: &Motion) -> Factors {
         Dynamics::FadeTapering => Factors { opacity: fade, size: fade, ..none },
         Dynamics::TiltAngle => Factors { angle: tilt_turns(m.tilt), ..none },
         Dynamics::TrackDirection => Factors { angle: m.direction, ..none },
+        Dynamics::Custom(c) => Factors {
+            size: average(c.size, m, false).unwrap_or(1.0),
+            opacity: average(c.opacity, m, false).unwrap_or(1.0),
+            angle: average(c.angle, m, true).unwrap_or(0.0),
+        },
     }
 }
 
@@ -137,6 +156,14 @@ mod tests {
         assert!((m.velocity - 0.9475).abs() < 1e-3, "{}", m.velocity);
         assert_eq!((m.distance, factors(Dynamics::FadeTapering, &m).size), (50.0, 0.5));
         assert_eq!(m.next((50.0, 10.0), 1100, 0.5, (0.0, 0.0)).direction, 0.25);
+    }
+
+    #[test]
+    fn custom_dynamics_average_the_chosen_inputs() {
+        let m = Motion::begin((0.0, 0.0), 0, 0.5, (0.0, 0.0));
+        let c = CustomDynamics { size: CustomDynamics::PRESSURE | CustomDynamics::TILT, opacity: CustomDynamics::VELOCITY, angle: 0 };
+        // 壓力 0.5 與直立的筆(1.0)平均;第一個事件速度是 1 → 0。
+        assert_eq!(factors(Dynamics::Custom(c), &m), Factors { size: 0.75, opacity: 0.0, angle: 0.0 });
     }
 
     #[test]
