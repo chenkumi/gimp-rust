@@ -5915,7 +5915,7 @@ fn hairline() -> impl IntoElement {
     view().h(px(1.0)).bg(rgb(BORDER()))
 }
 
-/// Exports the flattened image (PNG, JPEG, WebP, BMP, TIFF, GIF or PSD, by extension) to a file picked in the system dialog.
+/// Exports the flattened image (PNG, JPEG, WebP, BMP, TIFF, GIF, PSD or PSB, by extension) to a file picked in the system dialog.
 fn export_image() {
     if workspace().is_empty() {
         return;
@@ -5933,6 +5933,7 @@ fn export_image() {
             .filter(FileFilter::new("TIFF image", ["tif", "tiff"]))
             .filter(FileFilter::new("GIF image", ["gif"]))
             .filter(FileFilter::new("Photoshop image", ["psd"]))
+            .filter(FileFilter::new("Photoshop large document", ["psb"]))
             .save_file()
             .await;
         let note = match picked {

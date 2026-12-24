@@ -8,7 +8,7 @@
 //! R = (1-C)(1-K) 的簡式。
 //!
 //! 未對齊:
-//! - 不寫 PSB 與 CMYK;不讀 1 / 32 位元、Lab;CMYK 轉換後維持原位元深度(GIMP 用浮點);
+//! - 不寫 CMYK;不讀 1 / 32 位元、Lab;CMYK 轉換後維持原位元深度(GIMP 用浮點);
 //! - 剪裁群組(clipping)的圖層當一般圖層;圖層效果、調整圖層、文字、向量圖層、智慧型物件只取點陣內容;
 //!   填滿不透明度(fill opacity)與色版忽略;
 //! - 匯出不帶圖層濾鏡、路徑、參考線與色版;PSD 沒有的混合模式(Grain extract / merge、Erase 類)寫成 Normal。
@@ -23,6 +23,8 @@ use crate::colormgmt::cmyk_to_srgb;
 use crate::raster_formats::{err, read_all, single_layer};
 
 pub struct PsdFormat;
+/// PSB(大型文件,版本 2):只負責寫出;讀取由 [`PsdFormat`] 認檔頭。
+pub struct PsbFormat;
 
 /// 單邊上限(PSD 版本 1)與這裡能配置的總像素數。
 const MAX_SIDE: u32 = 30_000;
@@ -605,13 +607,18 @@ fn packbits(row: &[u8], out: &mut Vec<u8>) {
     }
 }
 
-/// 一個色版:各列的位元組數,接著各列的 PackBits 資料。
-fn rle(plane: &[u8], row: usize) -> (Vec<u8>, Vec<u8>) {
+/// 一個色版:各列的位元組數(PSB 是 4 位元組),接著各列的 PackBits 資料。
+fn rle(plane: &[u8], row: usize, psb: bool) -> (Vec<u8>, Vec<u8>) {
     let (mut counts, mut data) = (Vec::new(), Vec::new());
     for line in plane.chunks(row.max(1)) {
         let start = data.len();
         packbits(line, &mut data);
-        counts.extend_from_slice(&((data.len() - start) as u16).to_be_bytes());
+        let n = data.len() - start;
+        if psb {
+            counts.extend_from_slice(&(n as u32).to_be_bytes());
+        } else {
+            counts.extend_from_slice(&(n as u16).to_be_bytes());
+        }
     }
     (counts, data)
 }
@@ -619,6 +626,8 @@ fn rle(plane: &[u8], row: usize) -> (Vec<u8>, Vec<u8>) {
 struct Writer<'a> {
     input: &'a SaveInput<'a>,
     deep: bool,
+    /// 版本 2:區段、色版資料的長度與 RLE 的列長度加寬(`psd-export.c` 的 `options->psb`)。
+    psb: bool,
     records: Vec<u8>,
     pixels: Vec<u8>,
     count: u16,
@@ -677,9 +686,9 @@ impl Writer<'_> {
         }
         r.extend_from_slice(&(channels.len() as u16).to_be_bytes());
         for (id, plane) in channels {
-            let (counts, data) = rle(&plane, row);
+            let (counts, data) = rle(&plane, row, self.psb);
             r.extend_from_slice(&id.to_be_bytes());
-            r.extend_from_slice(&((2 + counts.len() + data.len()) as u32).to_be_bytes());
+            push_length(r, 2 + counts.len() + data.len(), self.psb);
             self.pixels.extend_from_slice(&1u16.to_be_bytes());
             self.pixels.extend(counts);
             self.pixels.extend(data);
@@ -758,18 +767,30 @@ impl Writer<'_> {
     }
 }
 
-fn save(input: &SaveInput<'_>) -> Result<Vec<u8>> {
+/// 區段長度:PSD 4 位元組,PSB 8 位元組。
+fn push_length(out: &mut Vec<u8>, v: usize, psb: bool) {
+    if psb {
+        out.extend_from_slice(&(v as u64).to_be_bytes());
+    } else {
+        out.extend_from_slice(&(v as u32).to_be_bytes());
+    }
+}
+
+fn save(input: &SaveInput<'_>, psb: bool) -> Result<Vec<u8>> {
     let info = input.info;
     let size = info.size;
-    if size.w > MAX_SIDE || size.h > MAX_SIDE {
-        return Err(err("PSD images are limited to 30000 pixels per side"));
+    if !psb && (size.w > MAX_SIDE || size.h > MAX_SIDE) {
+        return Err(err("PSD images are limited to 30000 pixels per side; export as PSB"));
+    }
+    if size.w > MAX_PSB_SIDE || size.h > MAX_PSB_SIDE {
+        return Err(err("PSB images are limited to 300000 pixels per side"));
     }
     let merged = (input.read_layer)(None)?;
     let deep = merged.format.precision != Precision::U8;
     let merged = integer_rgba(merged)?;
     let s = if deep { 2 } else { 1 };
     let merged_alpha = merged.chunks_exact(4 * s).any(|p| p[3 * s..].iter().any(|&v| v != 255));
-    let mut w = Writer { input, deep, records: vec![], pixels: vec![], count: 0 };
+    let mut w = Writer { input, deep, psb, records: vec![], pixels: vec![], count: 0 };
     // GIMP 匯出索引色影像時只寫合併影像,沒有圖層區段。
     if info.colormap.is_none() {
         w.layers(&info.layers)?;
@@ -783,6 +804,7 @@ fn save(input: &SaveInput<'_>) -> Result<Vec<u8>> {
     }
 
     let mut out = b"8BPS\0\x01\0\0\0\0\0\0".to_vec();
+    out[5] = if psb { 2 } else { 1 };
     let be32 = |out: &mut Vec<u8>, v: usize| out.extend_from_slice(&(v as u32).to_be_bytes());
     out.extend_from_slice(&(planes.len() as u16).to_be_bytes());
     be32(&mut out, size.h as usize);
@@ -832,14 +854,15 @@ fn save(input: &SaveInput<'_>) -> Result<Vec<u8>> {
     layer_info.extend(w.records);
     layer_info.extend(w.pixels);
     layer_info.resize(layer_info.len().next_multiple_of(2), 0);
-    be32(&mut out, layer_info.len() + 8);
-    be32(&mut out, layer_info.len());
+    // 區段 = 圖層資訊的長度欄、內容,加上 4 位元組的全域遮罩長度。
+    push_length(&mut out, layer_info.len() + if psb { 8 } else { 4 } + 4, psb);
+    push_length(&mut out, layer_info.len(), psb);
     out.extend(layer_info);
     be32(&mut out, 0);
 
     out.extend_from_slice(&1u16.to_be_bytes());
     let row = size.w as usize * s;
-    let encoded: Vec<_> = planes.iter().map(|p| rle(p, row)).collect();
+    let encoded: Vec<_> = planes.iter().map(|p| rle(p, row, psb)).collect();
     for (counts, _) in &encoded {
         out.extend_from_slice(counts);
     }
@@ -875,7 +898,38 @@ impl FileFormat for PsdFormat {
     }
 
     fn save(&self, input: &SaveInput<'_>, sink: &mut dyn Write, _options: &Args) -> Result<()> {
-        sink.write_all(&save(input)?)?;
+        sink.write_all(&save(input, false)?)?;
+        Ok(())
+    }
+}
+
+impl FileFormat for PsbFormat {
+    fn name(&self) -> &str {
+        "psb"
+    }
+
+    fn extensions(&self) -> &[&str] {
+        &["psb"]
+    }
+
+    fn probe(&self, _header: &[u8]) -> bool {
+        false
+    }
+
+    fn capabilities(&self) -> FormatCapabilities {
+        PsdFormat.capabilities()
+    }
+
+    fn can_write(&self) -> bool {
+        true
+    }
+
+    fn load(&self, source: &mut dyn Read, path_hint: Option<&Path>) -> Result<LoadedImage> {
+        PsdFormat.load(source, path_hint)
+    }
+
+    fn save(&self, input: &SaveInput<'_>, sink: &mut dyn Write, _options: &Args) -> Result<()> {
+        sink.write_all(&save(input, true)?)?;
         Ok(())
     }
 }
@@ -962,6 +1016,15 @@ mod tests {
 
     #[test]
     fn a_16_bit_file_keeps_its_groups() {
+        keeps_groups("psd");
+    }
+
+    #[test]
+    fn a_psb_export_reads_back() {
+        keeps_groups("psb");
+    }
+
+    fn keeps_groups(extension: &str) {
         use gimp_engine::command::LayerPosition;
         use gimp_engine::{BlendSpace, ColorSpace, Command, Engine, LayerKind, Rgba};
         let e = crate::MemEngine::new();
@@ -973,9 +1036,10 @@ mod tests {
         let g = add("Set", LayerKind::Group, LayerPosition::Top);
         let inner = add("Inner", LayerKind::Raster, LayerPosition::IntoGroup(g));
         e.execute(Command::Fill { doc: d, layer: inner, color: Rgba { r: 1.0, g: 0.0, b: 0.0, a: 1.0 } }).unwrap();
-        let path = std::env::temp_dir().join(format!("gimp-rust-psd-group-{}.psd", std::process::id()));
+        let path = std::env::temp_dir().join(format!("gimp-rust-psd-group-{}.{extension}", std::process::id()));
         e.execute(Command::ExportImage { doc: d, path: path.clone(), format: None, options: vec![] }).unwrap();
         let reopened = e.execute(Command::OpenDocument { path: path.clone() }).unwrap().created_docs[0];
+        assert_eq!(std::fs::read(&path).unwrap()[5], if extension == "psb" { 2 } else { 1 });
         std::fs::remove_file(path).unwrap();
         let info = e.document(reopened).unwrap();
         assert_eq!(info.format.precision, Precision::U16);
