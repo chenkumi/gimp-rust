@@ -9,7 +9,7 @@
 | File | Open as Link Layer | |
 | View | Show All、Snap 到等距 | |
 | Image | Indexed 模式(Image > Mode)、32 位元整數 / 64 位元浮點 | 完成 |
-| Filters / Generic | GEGL Graph | 需要通用運算圖 |
+| Filters / Generic | — | GEGL Graph 只支援線性串接(見 `gegl_graph.rs` 檔頭) |
 | Filters / Render | — | 完成 |
 
 View 選單與 GIMP 的差異:視圖旋轉 / 翻轉時尺規不跟著轉,文字輸入框只移動位置、本身不旋轉;Padding Color 沒有顏色對話框,「Custom Color」改為取前景色;Fullscreen 只切換視窗模式,停靠面板維持原樣(GIMP 另有一組全螢幕顯示設定)。

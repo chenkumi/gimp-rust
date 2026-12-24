@@ -434,6 +434,8 @@ pub enum Intent {
     Invert,
     /// A Colors-menu filter (`gimp:threshold`, …) with numeric arguments on the active layer, runs as a background task.
     ApplyProcedure { label: &'static str, name: &'static str, args: Vec<(&'static str, f64)> },
+    /// Filters > Generic > GEGL Graph on the active layer: the pipeline as typed.
+    GeglGraph(String),
     /// Image > Canvas Size (GIMP's `gimp_image_resize` with no layer resizing): the new size, and where the old image's
     /// top left corner lands on it.
     ResizeCanvas { width: u32, height: u32, offset_x: i32, offset_y: i32 },
@@ -675,6 +677,7 @@ impl Intent {
             Intent::Blur => "blur (background task)",
             Intent::Invert => "invert (background task)",
             Intent::ApplyProcedure { .. } => "apply-procedure (background task)",
+            Intent::GeglGraph(_) => "gegl-graph (background task)",
             Intent::ResizeCanvas { .. } | Intent::ResizeCanvasAndLayers { .. } => "resize-canvas",
             Intent::CropImageToContent => "crop-to-content",
             Intent::OffsetLayer { .. } => "offset-layer (background task)",
@@ -2620,6 +2623,7 @@ impl Session {
             Intent::Blur
             | Intent::Invert
             | Intent::ApplyProcedure { .. }
+            | Intent::GeglGraph(_)
             | Intent::MergeGroup
             | Intent::OffsetLayer { .. }
             | Intent::ResizeLayer { .. }
@@ -2743,6 +2747,11 @@ impl Session {
             Intent::ApplyProcedure { label, name: proc, args } => {
                 let Some(command) = self.procedure_command(proc, args) else { return };
                 self.start_task(label, command, name, t0);
+            }
+            Intent::GeglGraph(pipeline) => {
+                let Some(layer) = self.model().layers.iter().find(|l| l.active).map(|l| l.id) else { return };
+                let filter = ProcedureCall { name: "gimp:gegl-graph".into(), args: vec![("string".into(), Value::String(pipeline))] };
+                self.start_task("GEGL Graph", Command::ApplyFilter { doc: self.0.doc, layer, filter, region: None }, name, t0);
             }
             Intent::ResizeCanvas { width, height, offset_x, offset_y } => {
                 let (size, offset) = (Size { w: width, h: height }, Point { x: offset_x, y: offset_y });

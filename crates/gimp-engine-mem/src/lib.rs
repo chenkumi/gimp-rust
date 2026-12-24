@@ -23,6 +23,7 @@ mod group;
 mod text;
 mod gradient;
 mod flip;
+mod gegl_graph;
 mod fcomp;
 mod float;
 mod clipboard;

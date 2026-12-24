@@ -19,6 +19,7 @@ pub fn builtin_registry() -> ProcedureRegistry {
     r.register(Arc::new(GaussianBlur::new())).expect("unique");
     r.register(Arc::new(Invert::new())).expect("unique");
     r.register(Arc::new(Offset::new())).expect("unique");
+    r.register(Arc::new(GeglGraph::new())).expect("unique");
     crate::colorprocs::register(&mut r);
     crate::nbhd::register(&mut r);
     r
@@ -258,6 +259,28 @@ fn box_pass(src: &[f32], dst: &mut [f32], w: usize, h: usize, r: usize, horizont
 
 pub struct Invert {
     info: ProcedureInfo,
+}
+
+/// 只是登記名稱與參數:`apply::run_procedure` 把它展開成各步驟(只有引擎拿得到其他程序)。
+struct GeglGraph {
+    info: ProcedureInfo,
+}
+
+impl GeglGraph {
+    fn new() -> Self {
+        let pipeline = ParamSpec { name: "string".into(), label: "Pipeline".into(), ty: ParamType::String, default: Some(Value::String(String::new())), range: None };
+        Self { info: info(crate::gegl_graph::NAME, "GEGL Graph", vec![pipeline], true) }
+    }
+}
+
+impl Procedure for GeglGraph {
+    fn info(&self) -> &ProcedureInfo {
+        &self.info
+    }
+
+    fn run(&self, _cx: &mut ProcedureContext<'_>, _args: &Args) -> Result<Vec<Value>> {
+        Err(EngineError::NotAllowed("a GEGL graph is run by the engine".into()))
+    }
 }
 
 impl Invert {

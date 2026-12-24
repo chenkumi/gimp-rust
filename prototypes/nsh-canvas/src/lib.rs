@@ -5096,6 +5096,8 @@ enum Naming {
     Template,
     /// File > Open Location: the text is a URL.
     Location,
+    /// Filters > Generic > GEGL Graph: the text is the pipeline.
+    GeglGraph,
 }
 
 impl Naming {
@@ -5106,6 +5108,7 @@ impl Naming {
             Naming::CopyVisible => "Copy Visible Named",
             Naming::Template => "Create New Template",
             Naming::Location => "Open Location",
+            Naming::GeglGraph => "GEGL Graph",
         }
     }
 }
@@ -5121,6 +5124,7 @@ fn ask_name(what: Naming) -> Entry {
         Naming::Copy => "Copy Named…",
         Naming::CopyVisible => "Copy Visible Named…",
         Naming::Location => "Open Location…",
+        Naming::GeglGraph => "GEGL Graph…",
     };
     entry(label, move || global::<NameAsk>().set(NameAsk(Some(what), String::new())))
 }
@@ -5130,6 +5134,7 @@ fn name_given() {
     global::<NameAsk>().set(NameAsk::default());
     match what {
         Naming::Location => spawn_detached(open_location(name)),
+        Naming::GeglGraph => dispatch(Intent::GeglGraph(name)),
         Naming::Cut | Naming::Copy | Naming::CopyVisible => dispatch(Intent::CopyNamed { name, cut: what == Naming::Cut, visible: what == Naming::CopyVisible }),
         Naming::Template => {
             let m = model();
@@ -7539,6 +7544,8 @@ fn filters_entries() -> Vec<Entry> {
             Entry::Sep,
             color_action("Dilate", "gimp:dilate"),
             color_action("Erode", "gimp:erode"),
+            Entry::Sep,
+            ask_name(Naming::GeglGraph),
         ]),
     ]
 }

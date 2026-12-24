@@ -203,6 +203,13 @@ pub fn to_gimp(name: &str, args: &[(String, Value)]) -> (String, &'static str, V
         return done(op, props);
     }
     match name {
+        "gimp:gegl-graph" => {
+            let pipeline = args.iter().find_map(|(k, v)| match v {
+                Value::String(s) if k == "string" => Some(s.clone()),
+                _ => None,
+            });
+            done("gegl:gegl", vec![("string".into(), Prop::String(pipeline.unwrap_or_default()))])
+        }
         "gimp:dilate" | "gimp:erode" => done("gegl:value-propagate", vec![("mode".into(), Prop::Enum((name == "gimp:erode") as i32))]),
         "gimp:gaussian-blur" => {
             let sigma = box_sigma(v("radius", 5.0));
@@ -396,6 +403,13 @@ pub fn from_gimp(op: &str, props: &[(String, Prop)]) -> (String, Args) {
         return (op.to_owned(), config_args(op, text));
     }
     match op {
+        "gegl:gegl" => {
+            let mut args = Args::new();
+            if let Some(Prop::String(s)) = find("string") {
+                args.extend([("string".to_owned(), Value::String(s.clone()))]);
+            }
+            return ("gimp:gegl-graph".to_owned(), args);
+        }
         "gegl:value-propagate" => return (if num("mode") == Some(1.0) { "gimp:erode" } else { "gimp:dilate" }.to_owned(), Args::new()),
         "gegl:gaussian-blur" => {
             let (x, y) = (num("std-dev-x").unwrap_or(1.5), num("std-dev-y").unwrap_or(1.5));

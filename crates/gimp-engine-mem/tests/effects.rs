@@ -172,3 +172,18 @@ fn a_filter_can_follow_one_with_a_blend_mode() {
     e.execute(Command::AddEffect { doc: d, layer, filter: invert(), at: None }).unwrap();
     assert_eq!(pixel(&e, d), [0, 0, 0, 255]);
 }
+
+/// GEGL Graph:線性串接依序套用;解析不了的整串不套。
+#[test]
+fn a_gegl_graph_runs_its_steps_in_order() {
+    let e = MemEngine::new();
+    let (doc, layer) = doc(&e);
+    let graph = |text: &str| ProcedureCall { name: "gimp:gegl-graph".into(), args: vec![("string".into(), Value::String(text.into()))] };
+    assert!(e.execute(Command::ApplyFilter { doc, layer, filter: graph("invert-gamma nonsense"), region: None }).is_err());
+    assert!(e.execute(Command::ApplyFilter { doc, layer, filter: graph("over aux=[ load ]"), region: None }).is_err());
+    assert_eq!(pixel(&e, doc), [255, 0, 0, 255], "nothing was applied");
+    e.execute(Command::ApplyFilter { doc, layer, filter: graph("invert-gamma # cyan\n"), region: None }).unwrap();
+    assert_eq!(pixel(&e, doc), [0, 255, 255, 255]);
+    e.execute(Command::AddEffect { doc, layer, filter: graph("gegl:invert-gamma gegl:invert-gamma invert-gamma"), at: None }).unwrap();
+    assert_eq!(pixel(&e, doc), [255, 0, 0, 255], "three inversions as a filter");
+}

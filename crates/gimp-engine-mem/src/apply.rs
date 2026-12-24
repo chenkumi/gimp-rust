@@ -2246,6 +2246,17 @@ fn run_procedure(
     layer: Option<LayerId>,
     region: Option<Rect>,
 ) -> Result<Vec<Value>> {
+    if call.name == crate::gegl_graph::NAME {
+        let pipeline = call.args.iter().find_map(|(k, v)| match v {
+            Value::String(s) if k == "string" => Some(s.as_str()),
+            _ => None,
+        });
+        // 先整串解析完再動像素:打錯字不會套到一半。
+        for step in crate::gegl_graph::parse(pipeline.unwrap_or(""), env.registry)? {
+            run_procedure(work, env, &step, layer, region)?;
+        }
+        return Ok(Vec::new());
+    }
     let proc = env.registry.get(&call.name).ok_or_else(|| EngineError::UnknownProcedure(call.name.clone()))?.clone();
     if proc.info().needs_layer {
         let id = layer.ok_or_else(|| EngineError::NotAllowed("this procedure needs a layer".into()))?;
