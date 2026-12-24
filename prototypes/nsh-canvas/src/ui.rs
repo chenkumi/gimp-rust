@@ -77,6 +77,44 @@ pub(crate) fn toggle_chip(label: impl Fn() -> String + 'static, active: impl Fn(
         .child(text(move || label()).text_color(move || rgb(fg_on(fg()))))
 }
 
+/// An on / off option of a dialog (NSH's `checkbox`: checked state for screen readers, Space/Return). The tool panel
+/// keeps the compact [`toggle_chip`].
+pub(crate) fn check_box(label: impl Fn() -> String + 'static, checked: impl Fn() -> bool + Clone + 'static, press: impl Fn() + 'static) -> impl IntoElement {
+    let on = checked.clone();
+    let shown = checked.clone();
+    let mark = view()
+        .w(px(CHECK))
+        .h(px(CHECK))
+        .flex_row()
+        .items_center()
+        .justify_center()
+        .rounded(px(RADIUS))
+        .border_1()
+        .border_color(move || rgb(if on() { BTN_ON() } else { BORDER() }))
+        .bg(move || rgb(if shown() { BTN_ON() } else { BTN() }))
+        .text_color(rgb(ON_ACCENT()))
+        .child(when(checked.clone(), || icon("check", CHECK - 4.0)));
+    nsh_base::checkbox()
+        .checked(checked)
+        .on_change(move |_: &bool| press())
+        .self_start()
+        .flex_row()
+        .items_center()
+        .gap(px(GAP))
+        .focus_visible(|s| s.bg(rgb(BTN())))
+        .child(mark)
+        .child(text(move || label()).text_color(rgb(TEXT())))
+}
+
+/// The buttons at the foot of a dialog: at the right, extra ones first, then cancel, then the action.
+pub(crate) fn button_row() -> View {
+    view().flex_row().justify_end().gap(px(GAP))
+}
+
+pub(crate) fn dialog_buttons(cancel: impl Fn() + 'static, confirm: impl Fn() -> String + 'static, action: impl Fn() + 'static) -> View {
+    button_row().child(chip(|| "Cancel".into(), || false, cancel)).child(chip(confirm, || false, action))
+}
+
 /// One choice of a [`radio_row`] (NSH's `radio`: the arrow keys move between the choices and choose). Looks like [`chip`].
 pub(crate) fn radio_chip(label: impl Fn() -> String + 'static, active: impl Fn() -> bool + Clone + 'static, press: impl Fn() + 'static) -> impl IntoElement {
     let on = active.clone();

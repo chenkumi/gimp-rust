@@ -140,6 +140,11 @@ pub const SIDE_MAX_W: f32 = 560.0;
 /// 工具列與屬性列上的圖示按鈕邊長。
 pub const HIT: f32 = 40.0;
 pub const ICON: f32 = 22.0;
+/// 對話框寬度只有兩種:一般,以及內容需要橫向空間的寬版(色彩曲線、新影像)。
+pub const DIALOG_W: f32 = 420.0;
+pub const DIALOG_WIDE: f32 = 560.0;
+/// 核取方塊的邊長。
+pub const CHECK: f32 = 18.0;
 /// 輸入欄位標準:高度、短欄(短數字)與寬欄(座標、尺寸)的寬度;底色 `BTN`、1 px `BORDER` 邊框、橫向 `px_2`。
 pub const FIELD_H: f32 = 32.0;
 pub const FIELD_S: f32 = 56.0;

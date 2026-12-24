@@ -325,7 +325,7 @@ fn merge_toggle(again: impl Fn() + 'static) -> impl IntoElement {
         || global::<EffectEdit>().get().0.is_none(),
         move || {
             let again = again.clone();
-            toggle_chip(|| "Merge filter".into(), || color_value("filter", "merge", 0.0) != 0.0, move || {
+            check_box(|| "Merge filter".into(), || color_value("filter", "merge", 0.0) != 0.0, move || {
                 set_color_value("filter", "merge", if color_value("filter", "merge", 0.0) != 0.0 { 0.0 } else { 1.0 });
                 again();
             })
@@ -5055,7 +5055,7 @@ struct RecentOpen(Option<Vec<std::path::PathBuf>>);
 fn recent_dialog() -> impl IntoElement {
     let files = || global::<RecentOpen>().get().0.unwrap_or_default();
     let close = || global::<RecentOpen>().set(RecentOpen(None));
-    let mut p = panel().min_w(px(420.0)).child(text(|| "Open Recent").text_color(rgb(TEXT())));
+    let mut p = panel().min_w(px(DIALOG_W)).child(text(|| "Open Recent").text_color(rgb(TEXT())));
     // As many rows as the list can hold; the empty ones are not built.
     for i in 0..10 {
         p = p.child(when(
@@ -5101,6 +5101,17 @@ enum Naming {
 }
 
 impl Naming {
+    /// The dialog's action button.
+    fn verb(self) -> &'static str {
+        match self {
+            Naming::Cut => "Cut",
+            Naming::Copy | Naming::CopyVisible => "Copy",
+            Naming::Template => "Create",
+            Naming::Location => "Open",
+            Naming::GeglGraph => "Apply",
+        }
+    }
+
     fn title(self) -> &'static str {
         match self {
             Naming::Cut => "Cut Named",
@@ -5167,7 +5178,7 @@ fn name_dialog() -> impl IntoElement {
     let close = || global::<NameAsk>().set(NameAsk::default());
     let title = || global::<NameAsk>().get().0.map_or("", Naming::title);
     let p = panel()
-        .min_w(px(360.0))
+        .min_w(px(DIALOG_W))
         .child(text(move || title()).text_color(rgb(TEXT())))
         .child(
             nsh_core::element::input()
@@ -5186,12 +5197,7 @@ fn name_dialog() -> impl IntoElement {
                 .text_color(rgb(TEXT())),
         )
         .child(
-            view()
-                .flex_row()
-                .justify_end()
-                .gap(px(GAP))
-                .child(chip(|| "Cancel".into(), || false, close))
-                .child(chip(|| "OK".into(), || false, name_given)),
+            dialog_buttons(close, || global::<NameAsk>().get().0.map_or("", Naming::verb).into(), name_given),
         );
     overlay(|| global::<NameAsk>().get().0.is_some(), "Name", close, p)
 }
@@ -5208,7 +5214,7 @@ fn buffers_dialog() -> impl IntoElement {
         close();
         dispatch(Intent::PasteNamed { name: name(i), floating });
     };
-    let mut p = panel().min_w(px(420.0)).child(text(|| "Paste Named").text_color(rgb(TEXT())));
+    let mut p = panel().min_w(px(DIALOG_W)).child(text(|| "Paste Named").text_color(rgb(TEXT())));
     // As many rows as a screen holds; the empty ones are not built.
     for i in 0..20 {
         p = p.child(when(
@@ -5266,20 +5272,15 @@ fn turn_dialog() -> impl IntoElement {
     let close = || global::<TurnAsk>().set(TurnAsk(None));
     let angle = || global::<TurnAsk>().get().0.unwrap_or(0.0);
     let p = panel()
-        .min_w(px(420.0))
+        .min_w(px(DIALOG_W))
         .child(text(|| "Arbitrary Rotation").text_color(rgb(TEXT())))
         .child(value_field("Angle", "°", angle, (-180.0, 180.0), 180.0, |v| global::<TurnAsk>().set(TurnAsk(Some(v)))))
         .child(
-            view()
-                .flex_row()
-                .justify_end()
-                .gap(px(GAP))
-                .child(chip(|| "Cancel".into(), || false, close))
-                .child(chip(|| "Rotate".into(), || false, move || {
-                    let degrees = global::<TurnAsk>().get_untracked().0.unwrap_or(0.0) as f32;
-                    close();
-                    dispatch(Intent::RotateImageBy(degrees));
-                })),
+            dialog_buttons(close, || "Rotate".into(), move || {
+                let degrees = global::<TurnAsk>().get_untracked().0.unwrap_or(0.0) as f32;
+                close();
+                dispatch(Intent::RotateImageBy(degrees));
+            }),
         );
     overlay(|| global::<TurnAsk>().get().0.is_some(), "Arbitrary Rotation", close, p)
 }
@@ -5477,7 +5478,7 @@ fn preferences_dialog() -> impl IntoElement {
     };
     let title = |t: &'static str| text(move || t).text_color(rgb(MUTED()));
     let p = panel()
-        .min_w(px(420.0))
+        .min_w(px(DIALOG_W))
         .child(text(|| "Preferences").text_color(rgb(TEXT())))
         .child(title("Theme"))
         .child(choice("theme", &THEMES.map(|t| t.0), || {
@@ -5738,7 +5739,7 @@ fn print_size_dialog() -> impl IntoElement {
         view().child(number_field(FIELD_L, move || Some(if axis == 0 { layout_draft().2 } else { layout_draft().3 }), Some(low), Some(high), move |v| set_resolution(axis, v)))
     };
     let content = panel()
-        .min_w(px(300.0))
+        .min_w(px(DIALOG_W))
         .child(text(|| "Print Size").text_color(rgb(TEXT())))
         .child(row("Width", side(0)))
         .child(row("Height", side(1)))
@@ -5746,12 +5747,7 @@ fn print_size_dialog() -> impl IntoElement {
         .child(row("X resolution (ppi)", resolution(0)))
         .child(row("Y resolution (ppi)", resolution(1)))
         .child(
-            view()
-                .flex_row()
-                .justify_end()
-                .gap(px(GAP))
-                .child(chip(|| "Cancel".into(), || false, close))
-                .child(chip(|| "OK".into(), || false, apply)),
+            dialog_buttons(close, || "Apply".into(), apply),
         );
     overlay(|| global::<PrintSizeOpen>().get().0, "Print Size", close, content)
 }
@@ -5778,7 +5774,7 @@ fn image_properties() -> Vec<(&'static str, String)> {
 
 fn properties_dialog() -> impl IntoElement {
     let close = || global::<PropertiesOpen>().set(PropertiesOpen(false));
-    let mut p = panel().child(text(|| "Image Properties").text_color(rgb(TEXT())));
+    let mut p = panel().min_w(px(DIALOG_W)).child(text(|| "Image Properties").text_color(rgb(TEXT())));
     for i in 0..image_properties().len() {
         p = p.child(
             view()
@@ -5813,7 +5809,7 @@ fn settings_dialog() -> impl IntoElement {
     };
     let ppi = (gimp_engine::model::MIN_RESOLUTION, gimp_engine::model::MAX_RESOLUTION);
     let content = panel()
-        .min_w(px(420.0))
+        .min_w(px(DIALOG_W))
         .child(
             view()
                 .flex_row()
@@ -5988,7 +5984,7 @@ fn adjust_panel(a: Rc<DialogSpec>) -> View {
         session().preview_procedure(a.label, a.proc, None);
         global::<AdjustOpen>().set(AdjustOpen(None));
     };
-    let mut p = panel().min_w(px(420.0)).child(text({ let l = a.label; move || l }).text_color(rgb(MUTED())));
+    let mut p = panel().min_w(px(DIALOG_W)).child(text({ let l = a.label; move || l }).text_color(rgb(TEXT())));
     // Everything between the title and the buttons; a filter with many options scrolls.
     let mut body = view().flex_col().gap(px(GAP));
     let cells: Vec<(&'static str, f64)> = a.extras.iter().filter(|e| matches!(e.widget, ExtraWidget::Cell)).map(|e| (e.key, e.default)).collect();
@@ -6043,7 +6039,7 @@ fn adjust_panel(a: Rc<DialogSpec>) -> View {
             }
             ExtraWidget::Toggle(label) => {
                 let (l, s2) = (label.clone(), s.clone());
-                body = body.child(toggle_chip(move || l.clone(), move || color_value(s.filter, key, default) != 0.0, move || s2.set(key, if color_value(s2.filter, key, default) != 0.0 { 0.0 } else { 1.0 })));
+                body = body.child(check_box(move || l.clone(), move || color_value(s.filter, key, default) != 0.0, move || s2.set(key, if color_value(s2.filter, key, default) != 0.0 { 0.0 } else { 1.0 })));
             }
             ExtraWidget::Cell => {}
         }
@@ -6220,6 +6216,7 @@ fn curves_dialog() -> impl IntoElement {
             }
         });
     let content = panel()
+        .min_w(px(DIALOG_WIDE))
         .on_key_down(move |e: &nsh_core::KeyEvent| {
             let key = match e.code.as_ref() {
                 "ArrowLeft" => CurveKey::Left,
@@ -6233,7 +6230,7 @@ fn curves_dialog() -> impl IntoElement {
                 d.key(key, e.modifiers.shift);
             });
         })
-        .child(text(|| "Curves").text_color(rgb(MUTED())))
+        .child(text(|| "Curves").text_color(rgb(TEXT())))
         .child(channels)
         .child(graph)
         .child(text(move || readout().unwrap_or_default()).text_color(rgb(MUTED())))
@@ -6297,10 +6294,10 @@ fn display_dialog() -> impl IntoElement {
         dispatch(Intent::SetSimulation { profile: sim.profile.map(|p| (*p).clone()), intent: sim.intent, black_point_compensation: sim.black_point_compensation });
     };
     let content = panel()
-        .min_w(px(420.0))
-        .child(text(|| "Display").text_color(rgb(MUTED())))
+        .min_w(px(DIALOG_W))
+        .child(text(|| "Display").text_color(rgb(TEXT())))
         .child(intents(|| display_pref(|d| d.intent), |v| set_display(|d| d.intent = v)))
-        .child(toggle_chip(|| "Black point compensation".into(), || display_pref(|d| d.bpc), || set_display(|d| d.bpc = !d.bpc)))
+        .child(check_box(|| "Black point compensation".into(), || display_pref(|d| d.bpc), || set_display(|d| d.bpc = !d.bpc)))
         .child(text(|| "Out of gamut color (R, G, B)").text_color(rgb(MUTED())))
         .child({
             let mut row = view().flex_row().gap(px(GAP));
@@ -6315,7 +6312,7 @@ fn display_dialog() -> impl IntoElement {
             sim.intent = v;
             dispatch(Intent::SetSimulation { profile: sim.profile.map(|p| (*p).clone()), intent: sim.intent, black_point_compensation: sim.black_point_compensation });
         }))
-        .child(toggle_chip(|| "Black point compensation".into(), || model().simulation.black_point_compensation, move || simulate(|s| s.black_point_compensation = !s.black_point_compensation)))
+        .child(check_box(|| "Black point compensation".into(), || model().simulation.black_point_compensation, move || simulate(|s| s.black_point_compensation = !s.black_point_compensation)))
         .child(view().flex_row().justify_end().child(chip(|| "Close".into(), || false, || global::<DisplayOpen>().set(DisplayOpen(false)))));
     overlay(|| global::<DisplayOpen>().get().0, "Display intents", || global::<DisplayOpen>().set(DisplayOpen(false)), content)
 }
@@ -6365,7 +6362,7 @@ fn convert_dialog() -> impl IntoElement {
     };
     use gimp_engine::RenderingIntent as I;
     let content = panel()
-        .min_w(px(420.0))
+        .min_w(px(DIALOG_W))
         .child(target)
         .child(
             view()
@@ -6377,18 +6374,13 @@ fn convert_dialog() -> impl IntoElement {
                     .child(intent("Saturation", I::Saturation))
                     .child(intent("Absolute colorimetric", I::AbsoluteColorimetric))),
         )
-        .child(toggle_chip(|| "Black point compensation".into(), || global::<ConvertDraft>().get().bpc, move || edit(|d| d.bpc = !d.bpc)))
+        .child(check_box(|| "Black point compensation".into(), || global::<ConvertDraft>().get().bpc, move || edit(|d| d.bpc = !d.bpc)))
         .child(
-            view()
-                .flex_row()
-                .justify_end()
-                .gap(px(GAP))
-                .child(chip(|| "Convert".into(), || false, || {
-                    let d = global::<ConvertDraft>().get();
-                    global::<ConvertOpen>().set(ConvertOpen(false));
-                    dispatch(Intent::ConvertProfile { profile: d.profile.map(|(_, b)| b), intent: d.intent, black_point_compensation: d.bpc });
-                }))
-                .child(chip(|| "Cancel".into(), || false, || global::<ConvertOpen>().set(ConvertOpen(false)))),
+            dialog_buttons(|| global::<ConvertOpen>().set(ConvertOpen(false)), || "Convert".into(), || {
+                let d = global::<ConvertDraft>().get();
+                global::<ConvertOpen>().set(ConvertOpen(false));
+                dispatch(Intent::ConvertProfile { profile: d.profile.map(|(_, b)| b), intent: d.intent, black_point_compensation: d.bpc });
+            }),
         );
     overlay(|| global::<ConvertOpen>().get().0, "Convert", || global::<ConvertOpen>().set(ConvertOpen(false)), content)
 }
@@ -6535,12 +6527,12 @@ fn new_dialog() -> impl IntoElement {
                             .flex_col()
                             .gap(px(GAP))
                             .child(form_row("Rendering intent", sim_intent_dropdown()))
-                            .child(form_row("Black point compensation", toggle_chip(|| if draft().sim_bpc { "On" } else { "Off" }.to_owned(), || draft().sim_bpc, || edit_new(|d| d.sim_bpc = !d.sim_bpc))))
+                            .child(form_row("", check_box(|| "Black point compensation".into(), || draft().sim_bpc, || edit_new(|d| d.sim_bpc = !d.sim_bpc))))
                     }))
                     .child(form_row("X resolution", view().flex_row().items_center().gap(px(GAP)).child(res(true)).child(res_unit)))
                     .child(form_row(
                         "Y resolution",
-                        view().flex_row().items_center().gap(px(GAP)).child(res(false)).child(toggle_chip(
+                        view().flex_row().items_center().gap(px(GAP)).child(res(false)).child(check_box(
                             || "Link".into(),
                             || draft().linked,
                             || edit_new(|d| {
@@ -6554,7 +6546,7 @@ fn new_dialog() -> impl IntoElement {
             },
         ));
     let content = panel()
-        .min_w(px(560.0))
+        .min_w(px(DIALOG_WIDE))
         .child(form_row("Template", template_picker()))
         .child(size_rows)
         .child(summary)
@@ -6562,12 +6554,7 @@ fn new_dialog() -> impl IntoElement {
         .child(advanced)
         .child(when(|| draft().confirm, || text(|| format!("The image needs about {}.", memory_text({ let d = draft(); d.w as u64 * d.h as u64 * d.bytes_per_pixel() }))).text_color(rgb(MUTED()))))
         .child(
-            view()
-                .flex_row()
-                .justify_end()
-                .gap(px(GAP))
-                .child(chip(|| "Cancel".into(), || false, || global::<NewOpen>().set(NewOpen(false))))
-                .child(chip(|| if draft().confirm { "Create anyway".into() } else { "Create".into() }, || false, create_new)),
+            dialog_buttons(|| global::<NewOpen>().set(NewOpen(false)), || if draft().confirm { "Create anyway".into() } else { "Create".into() }, create_new),
         );
     overlay(|| global::<NewOpen>().get().0, "New image", || global::<NewOpen>().set(NewOpen(false)), content)
 }

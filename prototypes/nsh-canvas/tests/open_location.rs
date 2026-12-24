@@ -15,6 +15,6 @@ fn open_location_opens_a_file_url() {
     app.press("File").unwrap();
     app.press("Open Location…").unwrap();
     app.type_text("label:Name", &format!("file:///{}", path.display())).unwrap();
-    app.press("OK").unwrap();
+    app.press("role:button[Open]").unwrap();
     app.wait_for("gimp-rust-open-location").unwrap();
 }

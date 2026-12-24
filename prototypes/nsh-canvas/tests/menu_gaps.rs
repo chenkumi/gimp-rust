@@ -17,7 +17,7 @@ fn print_size_histogram_and_view_entries() {
     app.press("Image").unwrap();
     app.press("Print Size…").unwrap();
     app.wait_for("Y resolution (ppi)").unwrap();
-    app.press("OK").unwrap();
+    app.press("role:button[Apply]").unwrap();
     app.press("Colors").unwrap();
     app.press("Info").unwrap();
     app.press("Histogram").unwrap();

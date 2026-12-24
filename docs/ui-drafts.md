@@ -1,4 +1,4 @@
-# UI 統一改版草案(待選,尚未實作)
+# UI 統一改版草案(已依建議項 A 實作;第 5 項工具列原本就是 `nsh_base::toolbar`)
 
 依據 `docs/ui-audit.md` 與 NSH Design Guides,只列讀程式碼看得出的不一致。每項擇一;沒選的不動。
 
