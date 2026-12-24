@@ -142,7 +142,7 @@
 | 1 | 開啟 / 新增不卡畫面 | File > Open、New、Revert 移到背景工作並顯示標籤 | app-core 與無視窗測試 | 完成(New 原本就在背景;Open、Open Recent、Revert 改為背景,沒有百分比與取消) |
 | 2 | 圖層縮圖反映濾鏡 | 有非破壞性濾鏡時縮圖用套用後的像素 | 引擎或 app-core 測試 | 完成 |
 | 3 | 濾鏡對話框不擋預覽 | 先確認 NSH 對話框能否移動或靠邊 | 無視窗測試、畫面 | 完成(有即時預覽的對話框改靠右上;不能拖曳;畫面待目視) |
-| 4 | N 點變形格線密度 | 照 `gimpnpointdeformationtool.c` 的顯示預設對齊 | app-core 測試 | |
+| 4 | N 點變形格線密度 | 照 `gimpnpointdeformationtool.c` 的顯示預設對齊 | app-core 測試 | 不改:GIMP 預設即 `square-size` 20、顯示完整格線,現況已一致(可用 Density 或 Mesh visible 調整) |
 | 5 | 濾鏡:簡單類 | Focus Blur、Deinterlace、Neon、Cell / Simplex Noise、Diffraction、Sinusoid、Spiral | 引擎像素測試、`examples/perf.rs` | |
 | 6 | 濾鏡:藝術類 | Apply Canvas、Glass Tile、SLIC、Waterpixels | 同上 | |
 | 7 | 濾鏡:扭曲與對應 | Apply Lens、Engrave、Newsprint、Value Propagate、Fractal Trace、Illusion、Little Planet、Panorama、Recursive Transform、Paper Tile | 同上 | |
