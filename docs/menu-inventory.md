@@ -1,20 +1,18 @@
 # 選單功能盤點
 
-依 `gimp-master` 的 `menus/image-menu.ui.in.in` 對照 NSH 前端的選單(2026-12-23)。用標籤比對後人工複核;只列**缺的**,名稱不同但功能已有的不列(例如 Raise / Lower layer、遮罩操作、Sharpen (Unsharp Mask)、Color to Grayscale、Clip RGB)。停靠面板類(Windows、Histogram、Undo History)已是面板;Tools 選單等同工具列,缺的工具見 `tool-roadmap.md`;Debug、Help 不列。
+依 `gimp-master` 的 `menus/image-menu.ui.in.in` 對照 NSH 前端的選單(2026-12-23;2026-12-25 對照現況更新)。用標籤比對後人工複核;只列**缺的**,名稱不同但功能已有的不列(例如 Raise / Lower layer、遮罩操作、Sharpen (Unsharp Mask)、Color to Grayscale、Clip RGB)。停靠面板類(Windows、Histogram、Undo History)已是面板;Tools 選單等同工具列,缺的工具見 `tool-roadmap.md`;Debug、Help 不列。
 
 「小」= 引擎已有對應能力,只差選單或少量程式。
 
 | 選單 | 缺 | 備註 |
 |---|---|---|
-| Image | Indexed 模式(Image > Mode)、32 位元整數 / 64 位元浮點 | 完成 |
 | Filters / Generic | — | GEGL Graph 只支援線性串接(見 `gegl_graph.rs` 檔頭) |
-| Filters / Render | — | 完成 |
 
 View 選單與 GIMP 的差異:視圖旋轉 / 翻轉時尺規不跟著轉,文字輸入框只移動位置、本身不旋轉;Padding Color 沒有顏色對話框,「Custom Color」改為取前景色;Fullscreen 只切換視窗模式,停靠面板維持原樣(GIMP 另有一組全螢幕顯示設定)。
 
 具名緩衝區只活在本次執行(同 GIMP),管理在「Paste Named…」對話框(GIMP 是 Buffers 停靠面板);Fill Selection Outline 直接用前景色,沒有填色對話框與圖樣;使用者範本只記尺寸、解析度、單位與像素型態,出現在 New Image 的「User」分類,尚無編輯 / 刪除範本的介面。
 
-任意角度旋轉:影像走角度對話框(裁切方式固定為 Adjust、線性內插),圖層直接切到旋轉工具(同 GIMP);整張旋轉時文字圖層會先點陣化。Rasterize 只支援文字圖層,沒有 GIMP 3 的「還原為文字」。
+任意角度旋轉:影像走角度對話框(裁切方式固定為 Adjust、線性內插),圖層直接切到旋轉工具(同 GIMP);整張旋轉時文字圖層會先點陣化。Rasterize 只支援文字圖層與連結圖層,沒有 GIMP 3 的「還原為文字」。
 
 第五輪濾鏡第一批(Kaleidoscope、Lens Distortion、Selective Gaussian Blur、Bloom、Supernova、Lens Flare)與 GEGL 的差異:Kaleidoscope 沒有 Expand 與「不裁到輸入大小」;Lens Distortion 沒有背景色(超出部分透明);Selective Gaussian 只以自己當比較依據;Supernova 的種子預設 0(GEGL 是隨機);Bloom 的高斯一律用截斷 FIR。
 

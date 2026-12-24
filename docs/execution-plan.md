@@ -1,5 +1,7 @@
 # 執行計畫
 
+各輪的「狀態」欄記的是**該輪結束時**的情況;之後補上的以後面各輪為準。目前仍缺的項目見最後的〈目前未完成〉。
+
 每一項:先讀 GIMP 原始碼 → 實作 → 只跑受影響 crate 的測試 → NSH 建置 → 更新 `tool-roadmap.md` → 單獨 commit。不自動 push。
 
 ## 順序
@@ -95,7 +97,7 @@
 | 5 | 下一批濾鏡 | Difference of Gaussians、Image Gradient、Tile Seamless、Bayer Matrix、Sinus、Maze、Softglow、Photocopy | 引擎像素測試 |完成(Maze 沒有 Prim;畫面未點過) |
 | 6 | 介面功能 | Open Recent、Preferences、Keyboard Shortcuts(範圍動工時依 GIMP 原始碼定) | app-core 與無視窗測試 |完成 Open Recent 與快速鍵清單(唯讀);Preferences 未做:目前沒有設定以外的偏好項目 |
 | 7 | 大型移植:3D 變形 | 選它是因為能沿用現有的 3×3 透視變形(`gimptransform3dtool.c`) | 引擎與 app-core 測試 |完成(拖曳手感與畫面未驗證) |
-| 8 | 畫面檢查 | 啟動程式檢查第三、四輪的功能,修掉發現的問題;使用者不在用電腦時才操作 | 畫面 |未做:檢查時使用者正在使用電腦,不搶焦點 |
+| 8 | 畫面檢查 | 啟動程式檢查第三、四輪的功能,修掉發現的問題;使用者不在用電腦時才操作 | 畫面 |未做(當時使用者正在使用電腦);第六輪第 13 項補做 |
 
 規則同第三輪:只跑改到部分的測試與 NSH 建置;每項各自 commit;不自動 push;只關閉自己啟動的程式。
 
@@ -109,10 +111,10 @@
 
 | 序 | 項目 | 內容 | 驗證 | 狀態 |
 |---|---|---|---|---|
-| 1 | 小型選單缺口 | Paste Into Selection、Revert Zoom、Fill Window、Resize Layers to Selection | 引擎與 app-core 測試 || 完成 |
-| 2 | 檢視功能 | Show Layer / Canvas Boundary、Padding Color、Fullscreen、視圖旋轉與翻轉 | 座標換算單元測試、無視窗測試 || 完成(畫面待目視) |
-| 3 | 檔案與編輯功能 | 具名緩衝區、Fill Selection Outline、Create Template、Show in File Manager | app-core 與無視窗測試 || 完成(畫面待目視) |
-| 4 | 圖層與影像能力 | 任意角度旋轉、Rasterize、多圖層遮罩操作 | 引擎測試 || 完成(畫面待目視) |
+| 1 | 小型選單缺口 | Paste Into Selection、Revert Zoom、Fill Window、Resize Layers to Selection | 引擎與 app-core 測試 | 完成 |
+| 2 | 檢視功能 | Show Layer / Canvas Boundary、Padding Color、Fullscreen、視圖旋轉與翻轉 | 座標換算單元測試、無視窗測試 | 完成(畫面待目視) |
+| 3 | 檔案與編輯功能 | 具名緩衝區、Fill Selection Outline、Create Template、Show in File Manager | app-core 與無視窗測試 | 完成(畫面待目視) |
+| 4 | 圖層與影像能力 | 任意角度旋轉、Rasterize、多圖層遮罩操作 | 引擎測試 | 完成(畫面待目視) |
 | 5 | 濾鏡:模糊、扭曲、光影 | Lens / Selective Gaussian / Variable Blur、Lens Distortion、Kaleidoscope、Mosaic、Wind、Bloom、Lens Flare、Supernova | 引擎像素測試、`examples/perf.rs` 量耗時 | 完成(畫面待目視) |
 | 6 | 濾鏡:藝術、雜訊、對應 | Oilify、Cartoon、Cubism、Perlin / Plasma / Solid Noise、Bump Map、Displace | 同上 | 完成(畫面待目視) |
 | 7 | 透視仿製 | `gimpperspectiveclonetool.c` | 引擎與 app-core 測試 | 完成(畫面待目視;透視框只能拖四角) |
@@ -205,7 +207,7 @@
 | 6 | View > Show All | 依 `gimpdisplayshell` 的 show-all:顯示畫布外的圖層內容 | 引擎與 app-core 測試 |完成:View > Show all(畫到可見圖層的範圍,畫布邊界畫線);未做:padding 顏色選項、通道 / Quick Mask 覆蓋色、尚未套用的變形預覽、捲動範圍跟著擴大 |
 | 7 | 等距吸附 | 依 `gimpimage-snap.c` 的 equidistance 與 View 選單的預設值 | app-core 測試 |完成:矩形吸附(移動圖層與選取)與 View > Snap to equidistance;路徑只看中心點、不畫吸附提示線、其他工具沒有矩形吸附 |
 | 8 | File > Open as Link Layer | 依 `gimplinklayer.c` / `gimplink.c`:圖層記來源檔,重新讀取、轉為一般圖層、XCF 存讀。先列出做得到的範圍,做不到的(例如監看檔案變更、向量重新取樣)記在檔頭與文件 | 引擎測試、XCF 往返、用 GIMP 開啟我們存的檔 |完成:匯入、重新載入(Layer > Reload linked layer)、Rasterize 解除、XCF 存取(無視窗 GIMP 3.2.8 認得)。未做:監看來源檔自動更新、縮放 / 旋轉後依變換重算(重新載入回到原尺寸)、手繪後凍結 / 還原 |
-| 9 | 畫面檢查 | 第 1、5–8 項的畫面 | 桌面操作,**動手前先取得使用者同意** | |
+| 9 | 畫面檢查 | 第 1、5–8 項的畫面 | 桌面操作,**動手前先取得使用者同意** | 完成:修了移動工具在選取清除後殘留選取框 |
 | 10 | 既有的測試失敗 | `text`、`toolbar_theme`(介面)與 `resources` 的兩個調色盤測試(共用全域目錄而互相干擾);第 1 項跑相關測試時發現,修改前就失敗 | 該三個測試檔 | 完成:都是測試本身的問題(時序、View 選單高過測試視窗、共用目錄) |
 | — | 手寫筆筆尾橡皮擦、版面與手感 | 需要使用者實際操作 | | 待使用者 |
 
@@ -246,3 +248,23 @@
 | 10 | 發佈版建置與效能基準 | `--profile dist` 建置,跑 `headless`、`live_stroke` 與畫面基準,和 `prototype-results.md` 比 | 數字寫進文件 | 完成:數字寫在 `prototype-results.md`。幀率約 60;本輪沒有變慢,但筆劃與模糊比早期紀錄慢,原因未查 |
 | 11 | 畫面檢查 | 本輪有畫面變化的項目 | 桌面操作,**動手前先取得使用者同意** | 完成:以桌面操作看過矩形選取、油漆桶拖曳、漸層色標、筆刷編輯器、Mandala / Tiling、自訂動態,修了 5 個問題(對稱滑桿上限、下拉選單名稱、改選項後高亮 / 參考線不立刻重畫、混色按鈕不換行而被裁掉、欄位未取位數)。未檢查:油漆桶 Ctrl 吸色(工具無法按住修飾鍵)。已知未修:開關按鈕多縮排 8 px |
 | — | 手寫筆筆尾橡皮擦、版面與手感 | 需要使用者實際操作 | | 待使用者 |
+
+# 目前未完成
+
+整理自以上各輪、`tool-roadmap.md`、`menu-inventory.md` 與 `filter-compare.md`(第十輪之後)。細節以各文件為準。
+
+**需要使用者實際操作**
+- 手寫筆:筆尾橡皮擦、壓感與傾斜的手感。
+- 版面與拖曳手感。
+- 油漆桶的 Ctrl 吸色、漸層端點色標與「Stop color from FG」(第十輪畫面檢查沒做到)。
+
+**已知問題**
+- 筆劃與背景模糊比早期量測慢,原因未查(`prototype-results.md`)。
+- 工具面板的開關按鈕比選項按鈕組多縮排 8 px。
+- 濾鏡與 GIMP 仍不一致的部分(`filter-compare.md`)。
+
+**功能缺口**
+- 工具:裁切的 Number of lines / Line spacing 參考線與自動縮小;油漆桶線稿填色;漸層色標的兩側異色與 Undo;動態的曲線編輯與其他輸出 / 輸入;墨水與 MyPaint 的對稱。
+- 檔案格式:PSD 的 PSB、CMYK、剪裁群組、圖層效果與文字,16 位元檔的群組;TIFF 的 BigTIFF、浮點、CMYK、JPEG / 傳真壓縮;GIF 匯出動畫;各格式的匯出選項。
+- 新增影像:註解欄、圖樣填入;使用者範本的編輯 / 刪除。
+- 不做:繪畫選取(GIMP 的實驗工具)、任意運算圖的 GEGL Graph。

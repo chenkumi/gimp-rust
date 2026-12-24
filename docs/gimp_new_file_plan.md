@@ -1,5 +1,7 @@
 # 檔案 › 新增:補齊計畫與畫面草稿
 
+> **現況(2026-12-25)**:階段 1–3 與使用者範本已完成;階段 4 剩註解欄(`gimp-comment`)與圖樣填入未做。下方的「現況與缺口」表是規劃當時的情況。
+
 依據 `docs/gimp_new_file.md`(GIMP 3.3.1 的「新增影像」對話方塊)。動手前仍須逐項對照 GIMP 原始碼
 (`app/dialogs/image-new-dialog.c`、`app/widgets/gimptemplateeditor.c`、`app/core/gimptemplate.c`、`etc/templaterc`),
 文件只當索引。
