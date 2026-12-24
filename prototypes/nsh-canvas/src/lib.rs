@@ -6109,6 +6109,8 @@ enum ExportKind {
     Jpeg,
     Webp,
     Tiff,
+    /// PSD and PSB.
+    Psd,
     /// Only with several layers: they may become the frames of an animation.
     Gif,
 }
@@ -6118,6 +6120,7 @@ fn export_kind(path: &std::path::Path) -> Option<ExportKind> {
         "jpg" | "jpeg" | "jpe" => Some(ExportKind::Jpeg),
         "webp" => Some(ExportKind::Webp),
         "tif" | "tiff" => Some(ExportKind::Tiff),
+        "psd" | "psb" => Some(ExportKind::Psd),
         "gif" if model().layers.len() > 1 => Some(ExportKind::Gif),
         _ => None,
     }
@@ -6143,11 +6146,12 @@ struct ExportChoices {
     progressive: bool,
     optimize: bool,
     subsampling: &'static str,
+    cmyk: bool,
 }
 
 impl Default for ExportChoices {
     fn default() -> Self {
-        ExportChoices { quality: 90.0, lossless: false, animation: false, forever: true, delay: 100.0, dispose: "unspecified", force_delay: false, force_dispose: false, compression: "none", bigtiff: false, progressive: true, optimize: true, subsampling: "sub-sampling-1x1" }
+        ExportChoices { quality: 90.0, lossless: false, animation: false, forever: true, delay: 100.0, dispose: "unspecified", force_delay: false, force_dispose: false, compression: "none", bigtiff: false, progressive: true, optimize: true, subsampling: "sub-sampling-1x1", cmyk: false }
     }
 }
 
@@ -6164,6 +6168,7 @@ impl ExportChoices {
             ],
             ExportKind::Webp => vec![("quality", V::Float(self.quality)), ("lossless", V::Bool(self.lossless))],
             ExportKind::Tiff => vec![("compression", V::String(self.compression.into())), ("bigtiff", V::Bool(self.bigtiff))],
+            ExportKind::Psd => vec![("cmyk", V::Bool(self.cmyk))],
             ExportKind::Gif => vec![
                 ("as-animation", V::Bool(self.animation)),
                 ("loop", V::Bool(self.forever)),
@@ -6216,6 +6221,7 @@ fn export_panel(kind: ExportKind) -> View {
             }
             p.child(text(|| "Compression".to_owned()).text_color(rgb(MUTED()))).child(row).child(export_switch("BigTIFF", |c| c.bigtiff, |c| c.bigtiff = !c.bigtiff))
         }
+        ExportKind::Psd => p.child(export_switch("CMYK", |c| c.cmyk, |c| c.cmyk = !c.cmyk)),
         ExportKind::Gif => p.child(export_switch("As animation", |c| c.animation, |c| c.animation = !c.animation)).child(when(
             || global::<ExportChoices>().get().animation,
             || {

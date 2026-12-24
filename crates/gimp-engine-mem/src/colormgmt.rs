@@ -35,7 +35,7 @@ fn bad(reason: impl Into<String>) -> EngineError {
 }
 
 /// 讀 CMYK 檔案用(`psd_convert_cmyk_to_srgb`):墨量(0 = 沒有墨)轉 sRGB。內嵌的 CMYK 描述檔能用就用它
-/// (相對色度),否則 R = (1-C)(1-K)。
+/// (相對色度),否則照 babl 沒有描述檔的轉換:**線性光**的 R = (1-C)(1-K)(用 GIMP 3.2.8 讀檔比對過)。
 pub(crate) fn cmyk_to_srgb(ink: &[[u16; 4]], icc: Option<&[u8]>) -> Vec<[u16; 3]> {
     let mut rgb = vec![[0u16; 3]; ink.len()];
     let transform = icc.and_then(|bytes| {
@@ -46,7 +46,10 @@ pub(crate) fn cmyk_to_srgb(ink: &[[u16; 4]], icc: Option<&[u8]>) -> Vec<[u16; 3]
         Some(t) => t.transform_pixels(ink, &mut rgb),
         None => {
             for (out, p) in rgb.iter_mut().zip(ink) {
-                *out = std::array::from_fn(|c| (((65535 - p[c]) as u32 * (65535 - p[3]) as u32 + 32767) / 65535) as u16);
+                *out = std::array::from_fn(|c| {
+                    let linear = (65535 - p[c]) as f32 / 65535.0 * ((65535 - p[3]) as f32 / 65535.0);
+                    (crate::colorprocs::oetf(linear) * 65535.0 + 0.5) as u16
+                });
             }
         }
     }

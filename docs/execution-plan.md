@@ -320,7 +320,7 @@
 - 沒有的面板:Dashboard、Device Status(診斷用途)。
 
 **功能缺口:工具與檔案**
-- 檔案格式:PSD 的寫出 CMYK、圖層效果與文字;TIFF 寫出 CMYK、傳真壓縮與含 alpha 的 JPEG,讀二維 G3 / Modified Huffman / 舊式 JPEG;各格式其餘的匯出選項。
+- 檔案格式:PSD 的圖層效果與文字;TIFF 寫出 CMYK、傳真壓縮與含 alpha 的 JPEG,讀二維 G3 / Modified Huffman / 舊式 JPEG;各格式其餘的匯出選項。
 - 其他:多視窗。
 - 不做:繪畫選取(GIMP 的實驗工具)、任意運算圖的 GEGL Graph。
 
@@ -392,3 +392,4 @@
 | 24 | Document History 與 Buffers 面板 | 畫面:清單、貼成新圖層、刪除 | 完成:只顯示檔名,沒有縮圖與單項移除;「Clear history」沒有按 |
 | 25 | Templates 面板(使用者範本與內建範本,按下開 New Image 並帶入) | 畫面:內建範本帶入對話框 | 完成:使用者範本列沒有在畫面上試;面板內不能刪除範本(在 New Image 的清單刪) |
 | 26 | Error Console 面板 | 畫面:三則狀態訊息、清單 | 完成:只記狀態列出現過的訊息,沒有嚴重度圖示與另存 |
+| 27 | PSD / PSB 匯出 CMYK;CMYK 讀取改照 babl(線性光) | 引擎往返測試;GIMP 3.2.8 開 8 / 16 位元檔 | 完成:只有無描述檔的簡式;匯出對話框只編譯;沒和 Photoshop 比對 |

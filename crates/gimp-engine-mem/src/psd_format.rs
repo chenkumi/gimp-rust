@@ -5,10 +5,10 @@
 //! (`layer_mode_map`、`convert_psd_mode`、`gimp_to_psd_blend_mode`)、`psd-image-res-load.c`(解析度、ICC)、
 //! `psd-export.c`(匯出用 RLE)。支援灰階、索引色、RGB、CMYK 的 8 / 16 位元,讀取另支援 PSB(版本 2)。
 //! CMYK 開成 sRGB 的 RGB 影像(`psd_convert_cmyk_to_srgb`):有 CMYK 描述檔時用它(相對色度),沒有就用
-//! R = (1-C)(1-K) 的簡式。
+//! 線性光的 R = (1-C)(1-K)。
 //!
 //! 未對齊:
-//! - 不寫 CMYK;不讀 1 / 32 位元、Lab;CMYK 轉換後維持原位元深度(GIMP 用浮點);
+//! - 寫 CMYK 只用簡式,不用軟打樣的 CMYK 描述檔(`gimp_image_get_simulation_profile`);不讀 1 / 32 位元、Lab;CMYK 轉換後維持原位元深度(GIMP 用浮點);
 //! - 剪裁圖層讀成 clip-to-backdrop 並與底層包成群組(`psd-load.c` 的剪裁群組);匯出時把旗標寫成剪裁位元,
 //!   群組以外的排列在 Photoshop 裡剪裁的對象可能不同;
 //! - 圖層效果、調整圖層、文字、向量圖層、智慧型物件只取點陣內容;
@@ -662,6 +662,8 @@ fn rle(plane: &[u8], row: usize, psb: bool) -> (Vec<u8>, Vec<u8>) {
 
 struct Writer<'a> {
     input: &'a SaveInput<'a>,
+    /// 色版寫成 CMYK。
+    cmyk: bool,
     deep: bool,
     /// 版本 2:區段、色版資料的長度與 RLE 的列長度加寬(`psd-export.c` 的 `options->psb`)。
     psb: bool,
@@ -691,6 +693,9 @@ impl Writer<'_> {
     /// RGBA 拆成要寫的色版(大端)。
     fn planes(&self, rgba: &[u8], alpha: bool) -> Vec<(i16, Vec<u8>)> {
         let s = if self.deep { 2 } else { 1 };
+        if self.cmyk {
+            return cmyk_planes(rgba, self.deep, alpha);
+        }
         let plane = |k: usize| -> Vec<u8> {
             if let (Some(map), 0) = (&self.input.info.colormap, k) {
                 return rgba.chunks_exact(4).map(|p| map.iter().position(|c| c[..] == p[..3]).unwrap_or(0) as u8).collect();
@@ -813,7 +818,39 @@ fn push_length(out: &mut Vec<u8>, v: usize, psb: bool) {
     }
 }
 
-fn save(input: &SaveInput<'_>, psb: bool) -> Result<Vec<u8>> {
+/// RGB 轉 CMYK 的簡式(`colormgmt::cmyk_to_srgb` 沒有描述檔時的反向):在線性光上 `K = 1 - max(R, G, B)`。
+/// 檔案裡存反值(255 = 沒有墨),所以青、洋紅、黃是 `分量 / max`,黑版是 `max`。色版大端序。
+fn cmyk_planes(rgba: &[u8], deep: bool, alpha: bool) -> Vec<(i16, Vec<u8>)> {
+    let s = if deep { 2 } else { 1 };
+    let full = if deep { 65535.0f32 } else { 255.0 };
+    let at = |p: &[u8], k: usize| if deep { u16::from_le_bytes([p[k * 2], p[k * 2 + 1]]) as f32 } else { p[k] as f32 };
+    let mut planes = vec![Vec::with_capacity(rgba.len() / 4); 4];
+    let mut a = Vec::new();
+    for p in rgba.chunks_exact(4 * s) {
+        let rgb = [0, 1, 2].map(|k| crate::colorprocs::eotf(at(p, k) / full));
+        let max = rgb[0].max(rgb[1]).max(rgb[2]);
+        let ink = rgb.map(|v| if max <= 0.0 { full as u32 } else { (v / max * full + 0.5) as u32 });
+        let max = (max * full + 0.5) as u32;
+        for (plane, v) in planes.iter_mut().zip([ink[0], ink[1], ink[2], max]) {
+            if deep {
+                plane.extend_from_slice(&(v as u16).to_be_bytes());
+            } else {
+                plane.push(v as u8);
+            }
+        }
+        if alpha {
+            a.extend(p[3 * s..].iter().rev().copied());
+        }
+    }
+    let mut out: Vec<(i16, Vec<u8>)> = planes.into_iter().enumerate().map(|(k, p)| (k as i16, p)).collect();
+    if alpha {
+        out.insert(0, (-1, a));
+    }
+    out
+}
+
+fn save(input: &SaveInput<'_>, psb: bool, options: &Args) -> Result<Vec<u8>> {
+    let cmyk = matches!(options.get("cmyk"), Some(gimp_engine::Value::Bool(true)));
     let info = input.info;
     let size = info.size;
     if !psb && (size.w > MAX_SIDE || size.h > MAX_SIDE) {
@@ -827,13 +864,16 @@ fn save(input: &SaveInput<'_>, psb: bool) -> Result<Vec<u8>> {
     let merged = integer_rgba(merged)?;
     let s = if deep { 2 } else { 1 };
     let merged_alpha = merged.chunks_exact(4 * s).any(|p| p[3 * s..].iter().any(|&v| v != 255));
-    let mut w = Writer { input, deep, psb, records: vec![], pixels: vec![], count: 0 };
+    if cmyk && (info.colormap.is_some() || info.format.is_gray()) {
+        return Err(err("Only RGB images can be exported as CMYK"));
+    }
+    let mut w = Writer { input, deep, psb, cmyk, records: vec![], pixels: vec![], count: 0 };
     // GIMP 匯出索引色影像時只寫合併影像,沒有圖層區段。
     if info.colormap.is_none() {
         w.layers(&info.layers)?;
     }
 
-    let mode: u16 = if info.colormap.is_some() { 2 } else if info.format.is_gray() { 1 } else { 3 };
+    let mode: u16 = if info.colormap.is_some() { 2 } else if info.format.is_gray() { 1 } else if cmyk { 4 } else { 3 };
     // 合併影像:色版順序是顏色在前、alpha 在後。
     let mut planes: Vec<Vec<u8>> = w.planes(&merged, merged_alpha).into_iter().map(|p| p.1).collect();
     if merged_alpha {
@@ -876,7 +916,8 @@ fn save(input: &SaveInput<'_>, psb: bool) -> Result<Vec<u8>> {
         res.extend_from_slice(&[0, 1, 0, 1]);
     }
     resource(1005, &res);
-    if let Some(icc) = &info.icc_profile {
+    // RGB 的描述檔不能放進 CMYK 檔。
+    if let Some(icc) = info.icc_profile.as_ref().filter(|_| !cmyk) {
         resource(1039, icc);
     }
     if let Some(map) = &info.colormap {
@@ -934,8 +975,8 @@ impl FileFormat for PsdFormat {
         decode(&read_all(source)?)
     }
 
-    fn save(&self, input: &SaveInput<'_>, sink: &mut dyn Write, _options: &Args) -> Result<()> {
-        sink.write_all(&save(input, false)?)?;
+    fn save(&self, input: &SaveInput<'_>, sink: &mut dyn Write, options: &Args) -> Result<()> {
+        sink.write_all(&save(input, false, options)?)?;
         Ok(())
     }
 }
@@ -965,8 +1006,8 @@ impl FileFormat for PsbFormat {
         PsdFormat.load(source, path_hint)
     }
 
-    fn save(&self, input: &SaveInput<'_>, sink: &mut dyn Write, _options: &Args) -> Result<()> {
-        sink.write_all(&save(input, true)?)?;
+    fn save(&self, input: &SaveInput<'_>, sink: &mut dyn Write, options: &Args) -> Result<()> {
+        sink.write_all(&save(input, true, options)?)?;
         Ok(())
     }
 }
