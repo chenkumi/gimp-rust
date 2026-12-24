@@ -280,7 +280,7 @@ fn dynamics_option() -> ToolOptionSpec {
 }
 
 /// The dynamics editor for "Custom": which inputs drive the output being edited, and each pair's response curve
-/// (five values in percent at 0, 25, 50, 75 and 100 % of the input). The order is that of `CustomDynamics`.
+/// (control points in percent, `CurveEditor::to_text`). The order is that of `CustomDynamics`.
 const CUSTOM_OUTPUTS: [(&str, &str); CustomDynamics::OUTPUTS] = [("size", "Size"), ("opacity", "Opacity"), ("angle", "Angle"), ("hardness", "Hardness"), ("aspect", "Aspect ratio"), ("spacing", "Spacing"), ("flow", "Flow"), ("rate", "Rate"), ("color", "Color"), ("force", "Force"), ("jitter", "Jitter")];
 const CUSTOM_INPUTS: [(&str, &str, u8); CustomDynamics::INPUTS] = [
     ("pressure", "Pressure", CustomDynamics::PRESSURE),
@@ -290,7 +290,7 @@ const CUSTOM_INPUTS: [(&str, &str, u8); CustomDynamics::INPUTS] = [
     ("fade", "Fade", CustomDynamics::FADE),
     ("random", "Random", CustomDynamics::RANDOM),
 ];
-const LINEAR_CURVE: &str = "0 25 50 75 100";
+const LINEAR_CURVE: &str = "0,0 100,100";
 
 fn custom_dynamics_options() -> Vec<ToolOptionSpec> {
     let custom = ("dynamics", vec![Value::String("custom".into())]);
@@ -317,13 +317,16 @@ fn custom_dynamics_options() -> Vec<ToolOptionSpec> {
     out
 }
 
-/// Five percentages separated by spaces; anything else is the straight line.
-fn parse_curve(text: &str) -> [u8; 5] {
-    let values: Vec<f32> = text.split_whitespace().filter_map(|v| v.parse().ok()).collect();
-    match <[f32; 5]>::try_from(values) {
-        Ok(v) => v.map(|v| (v.clamp(0.0, 100.0) * 2.55).round() as u8),
-        Err(_) => CustomDynamics::LINEAR,
-    }
+/// The curve the text describes, sampled for the engine (`gimp_curve_calculate`).
+fn parse_curve(text: &str) -> [u8; CustomDynamics::SAMPLES] {
+    let samples = crate::curve_editor::CurveEditor::from_text(text).samples();
+    let last = (samples.len() - 1) as f64 / (CustomDynamics::SAMPLES - 1) as f64;
+    std::array::from_fn(|i| {
+        let t = i as f64 * last;
+        let (low, f) = (t.floor() as usize, t.fract());
+        let high = (low + 1).min(samples.len() - 1);
+        ((samples[low] * (1.0 - f) + samples[high] * f) * 255.0).round() as u8
+    })
 }
 
 pub fn dynamics(options: &ToolOptions) -> Dynamics {

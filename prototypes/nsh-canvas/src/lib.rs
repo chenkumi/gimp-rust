@@ -276,6 +276,10 @@ impl Default for SideWidth {
     }
 }
 
+/// A brush dynamics response curve being edited: the option's name and label and the editor.
+#[derive(Clone, Default, PartialEq)]
+struct ResponseCurve(Option<(String, String, app_core::curve_editor::CurveEditor)>);
+
 /// Colors > Curves: whether the dialog is open, and the curves being edited (kept between openings).
 #[derive(Clone, Default, PartialEq)]
 struct CurvesOpen(bool);
@@ -1919,7 +1923,7 @@ fn handle_key(e: &nsh_core::KeyEvent) {
         return;
     }
     // The Curves dialog takes the arrow keys and Delete for its selected point.
-    if global::<CurvesOpen>().get().0 {
+    if global::<CurvesOpen>().get().0 || global::<ResponseCurve>().get().0.is_some() {
         return;
     }
     // Pan mode: the tool must not receive keys.
@@ -2320,6 +2324,19 @@ fn option_widget(item: ReadSignal<app_core::OptionRow>, _index: ReadSignal<usize
         };
         view().w_full().child(value_field_step(intern(&row.label), "", value, (min, max), max, slider_step((min, max)), move |v| set_option(&item.get_untracked().name, gimp_engine::Value::Float(v))))
     };
+    // A response curve is edited on a graph, not typed.
+    let is_curve = move || item.get().name.ends_with("-curve");
+    let curve = view().child(chip(
+        move || format!("{}…", item.get().label),
+        || false,
+        move || {
+            let row = item.get_untracked();
+            if let OptionValue::Text(text) = row.value {
+                let editor = app_core::curve_editor::CurveEditor::from_text(&text);
+                global::<ResponseCurve>().set(ResponseCurve(Some((row.name.to_string(), row.label.to_string(), editor))));
+            }
+        },
+    ));
     // Long lists drop down instead of a row of buttons.
     let dropped = |name: &str| matches!(name, "mode" | "dynamics" | "dynamics-output" | "rotation-order" | "base-direction" | "shape-type" | "handle-mode");
     let dropdown = {
@@ -2448,7 +2465,8 @@ fn option_widget(item: ReadSignal<app_core::OptionRow>, _index: ReadSignal<usize
         // 空的 radio group 仍會佔一個 gap,所以只有選項按鈕時才放。
         .child(when(move || !choices().is_empty(), move || radio_row().max_w_full().child(each(choices, |c: &(String, String, String, bool)| c.1.clone(), choice_button))))
         .child(when(move || matches!(item.get().value, OptionValue::Bool(_)), move || toggle.clone()))
-        .child(when(move || matches!(item.get().value, OptionValue::Text(_)), move || line.clone()))
+        .child(when(move || matches!(item.get().value, OptionValue::Text(_)) && !is_curve(), move || line.clone()))
+        .child(when(is_curve, move || curve.clone()))
         .child(when(move || matches!(item.get().value, OptionValue::Float { slider: false, .. }), move || number.clone()))
         .child(when(move || matches!(item.get().value, OptionValue::Float { slider: true, .. }), slid))
 }
@@ -7246,6 +7264,107 @@ fn curve_picture() -> ImageSrc {
     ImageSrc::rgba(CURVE_SIZE, CURVE_SIZE, px)
 }
 
+/// The dialog for one response curve of the brush dynamics: the same points as Curves, applied as they move.
+fn response_curve_dialog() -> impl IntoElement {
+    use app_core::curve_editor::{CurveEditor, CurveKey};
+    let editor = || global::<ResponseCurve>().get().0.map_or_else(CurveEditor::default, |c| c.2);
+    let edit = move |f: &dyn Fn(&mut CurveEditor)| {
+        let Some((name, label, mut curve)) = global::<ResponseCurve>().get().0 else { return };
+        let before = curve.serial;
+        f(&mut curve);
+        if curve.serial != before {
+            set_option(&name, gimp_engine::Value::String(curve.to_text()));
+        }
+        global::<ResponseCurve>().set(ResponseCurve(Some((name, label, curve))));
+    };
+    let close = || global::<ResponseCurve>().set(ResponseCurve(None));
+    let to_unit = |e: &nsh_core::TouchEvent| {
+        let p = e.points.iter().find(|p| p.changed).or(e.points.first())?;
+        let s = CURVE_SIZE as f64;
+        Some((p.location.x.0 as f64 / s, 1.0 - p.location.y.0 as f64 / s))
+    };
+    let picture = move || {
+        let n = CURVE_SIZE as usize;
+        let samples = editor().samples();
+        let rgb8 = |c: u32| [(c >> 16) as u8, (c >> 8) as u8, c as u8, 255];
+        let mut pixels = vec![0u8; n * n * 4];
+        for (i, p) in pixels.chunks_exact_mut(4).enumerate() {
+            let (x, y) = (i % n, i / n);
+            let on_grid = x % (n / 4) == 0 || y % (n / 4) == 0 || x == n - 1 || y == n - 1;
+            p.copy_from_slice(&rgb8(if on_grid { BORDER() } else { BG() }));
+        }
+        let row = |v: f64| (n - 1) - (v.clamp(0.0, 1.0) * (n - 1) as f64).round() as usize;
+        let mut previous = row(samples[0]);
+        for x in 0..n {
+            let current = row(samples[x * (samples.len() - 1) / (n - 1)]);
+            for y in previous.min(current)..=previous.max(current) {
+                pixels[(y * n + x) * 4..][..4].copy_from_slice(&rgb8(TEXT()));
+            }
+            previous = current;
+        }
+        ImageSrc::rgba(CURVE_SIZE, CURVE_SIZE, pixels)
+    };
+    let handles = each(
+        move || editor().points().iter().enumerate().map(|(i, p)| (i, *p)).collect::<Vec<_>>(),
+        |h: &(usize, (f64, f64))| h.0,
+        move |item: ReadSignal<(usize, (f64, f64))>, _| {
+            view()
+                .absolute()
+                .w(px(CURVE_HANDLE * 2.0))
+                .h(px(CURVE_HANDLE * 2.0))
+                .left(move || px(item.get().1.0 as f32 * CURVE_SIZE as f32 - CURVE_HANDLE))
+                .top(move || px((1.0 - item.get().1.1) as f32 * CURVE_SIZE as f32 - CURVE_HANDLE))
+                .border_1()
+                .border_color(rgb(TEXT()))
+                .bg(move || rgb(if editor().selected() == Some(item.get().0) { TEXT() } else { BG() }))
+                .pointer_events(nsh_core::PointerEvents::None)
+        },
+    );
+    let graph = view()
+        .relative()
+        .w(px(CURVE_SIZE as f32))
+        .h(px(CURVE_SIZE as f32))
+        .test_id("response-curve-graph")
+        .child(image(picture).w_full().h_full())
+        .child(handles)
+        .on_touch(move |e: &nsh_core::TouchEvent| {
+            use nsh_core::TouchPhase;
+            let Some((x, y)) = to_unit(e) else { return };
+            match e.phase {
+                TouchPhase::Start => edit(&|c| c.press(x, y, CURVE_SIZE as f64, e.modifiers.ctrl)),
+                TouchPhase::Move => edit(&|c| c.drag(x, y, e.modifiers.ctrl)),
+                _ => edit(&|c| c.release()),
+            }
+        });
+    let content = panel()
+        .min_w(px(DIALOG_WIDE))
+        .on_key_down(move |e: &nsh_core::KeyEvent| {
+            let key = match e.code.as_ref() {
+                "ArrowLeft" => CurveKey::Left,
+                "ArrowRight" => CurveKey::Right,
+                "ArrowUp" => CurveKey::Up,
+                "ArrowDown" => CurveKey::Down,
+                "Delete" => CurveKey::Delete,
+                _ => return,
+            };
+            edit(&|c| {
+                c.key(key, e.modifiers.shift);
+            });
+        })
+        .child(text(|| global::<ResponseCurve>().get().0.map_or_else(String::new, |c| c.1)).text_color(rgb(TEXT())))
+        .child(graph)
+        .child(
+            view()
+                .flex_row()
+                .justify_end()
+                .gap(px(GAP))
+                .child(chip(|| "Corner".into(), move || editor().selected_is_corner(), move || edit(&|c| c.toggle_corner())))
+                .child(chip(|| "Reset".into(), || false, move || edit(&|c| c.reset_channel())))
+                .child(chip(|| "Close".into(), || false, close)),
+        );
+    preview_overlay(|| global::<ResponseCurve>().get().0.is_some(), "Response curve", close, content)
+}
+
 /// The histogram strip of [`DialogSpec::histogram`]: the layer's bins (the channel the dialog picks, Value without one) in
 /// linear scale as `gimphistogramview.c` draws them by default, and the marker parameters as vertical lines.
 fn adjust_histogram(a: &DialogSpec, markers: &'static [&'static str]) -> ImageSrc {
@@ -9871,6 +9990,7 @@ pub fn App() -> impl IntoElement {
             .child(convert_dialog())
             .child(display_dialog())
             .child(curves_dialog())
+            .child(response_curve_dialog())
             .child(adjust_dialog())
             .child(export_dialog())
             .child(new_dialog())

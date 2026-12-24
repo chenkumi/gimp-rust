@@ -594,12 +594,13 @@ pub enum Dynamics {
 
 /// 每個輸出的輸入集合(位元見 [`CustomDynamics::PRESSURE`] 等常數)與每個「輸出 × 輸入」的反應曲線。
 ///
-/// 未對齊:GIMP 的曲線可以有任意控制點;這裡固定是 x = 0、¼、½、¾、1 的五點(值 0..=255,預設直線)。
-/// 沒有滾輪與旋轉輸入(指標事件沒有這些資料)。
+/// 曲線是 x = 0..=1 上等距的 [`CustomDynamics::SAMPLES`] 個取樣(值 0..=255,預設直線),中間線性內插;
+/// 控制點由呼叫端用 GIMP 的曲線公式取樣。
+/// 未對齊:GIMP 的曲線取樣 256 點;沒有滾輪與旋轉輸入(指標事件沒有這些資料)。
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct CustomDynamics {
     pub inputs: [u8; CustomDynamics::OUTPUTS],
-    pub curves: [[[u8; 5]; CustomDynamics::INPUTS]; CustomDynamics::OUTPUTS],
+    pub curves: [[[u8; CustomDynamics::SAMPLES]; CustomDynamics::INPUTS]; CustomDynamics::OUTPUTS],
 }
 
 impl Default for CustomDynamics {
@@ -611,7 +612,16 @@ impl Default for CustomDynamics {
 impl CustomDynamics {
     pub const OUTPUTS: usize = 11;
     pub const INPUTS: usize = 6;
-    pub const LINEAR: [u8; 5] = [0, 64, 128, 191, 255];
+    pub const SAMPLES: usize = 33;
+    pub const LINEAR: [u8; Self::SAMPLES] = {
+        let mut curve = [0; Self::SAMPLES];
+        let mut i = 0;
+        while i < Self::SAMPLES {
+            curve[i] = ((i * 255 + (Self::SAMPLES - 1) / 2) / (Self::SAMPLES - 1)) as u8;
+            i += 1;
+        }
+        curve
+    };
     // 輸出。
     pub const SIZE: usize = 0;
     pub const OPACITY: usize = 1;

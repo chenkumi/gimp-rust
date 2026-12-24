@@ -146,6 +146,35 @@ impl CurveEditor {
         self.serial += 1;
     }
 
+    /// 一條曲線的文字形式(筆刷動態的選項):每點 `x,y`(百分比),角點再加 `,c`,以空白分隔。
+    pub fn to_text(&self) -> String {
+        let percent = |v: f64| (v * 1000.0).round() / 10.0;
+        let points = self.points().iter().zip(&self.corners[self.channel]);
+        points.map(|(&(x, y), &c)| format!("{},{}{}", percent(x), percent(y), if c { ",c" } else { "" })).collect::<Vec<_>>().join(" ")
+    }
+
+    /// [`Self::to_text`] 的反向;也接受舊的形式(x = 0、25、50、75、100 的五個高度)。讀不懂的是直線。
+    pub fn from_text(text: &str) -> Self {
+        let number = |v: &str| v.parse::<f64>().ok().filter(|v| v.is_finite()).map(|v| v.clamp(0.0, 100.0) / 100.0);
+        let words: Vec<&str> = text.split_whitespace().collect();
+        let points: Option<Vec<((f64, f64), bool)>> = if text.contains(',') {
+            words.iter().map(|w| {
+                let mut parts = w.split(',');
+                Some(((number(parts.next()?)?, number(parts.next()?)?), parts.next() == Some("c")))
+            }).collect()
+        } else if words.len() == 5 {
+            words.iter().enumerate().map(|(i, w)| Some(((i as f64 * 0.25, number(w)?), false))).collect()
+        } else {
+            None
+        };
+        let mut editor = Self::default();
+        if let Some(mut points) = points.filter(|p| (2..=MAX_POINTS).contains(&p.len())) {
+            points.sort_by(|a, b| a.0.0.total_cmp(&b.0.0));
+            (editor.curves[0], editor.corners[0]) = points.into_iter().unzip();
+        }
+        editor
+    }
+
     /// 曲線在 `x` 的高度(`gimp_curve_map_value`)。
     fn height_at(&self, x: f64) -> f64 {
         let s = self.samples();
@@ -308,6 +337,14 @@ mod tests {
 
     fn editor() -> CurveEditor {
         CurveEditor::default()
+    }
+
+    #[test]
+    fn response_curve_text_round_trips_and_reads_the_old_five_heights() {
+        let text = "0,0 75,25,c 100,100";
+        assert_eq!(CurveEditor::from_text(text).to_text(), text);
+        assert_eq!(CurveEditor::from_text("0 25 50 75 100").to_text(), "0,0 25,25 50,50 75,75 100,100");
+        assert_eq!(CurveEditor::from_text("nonsense").to_text(), "0,0 100,100");
     }
 
     #[test]

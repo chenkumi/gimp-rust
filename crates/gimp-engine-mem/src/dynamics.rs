@@ -136,6 +136,14 @@ fn curve(points: &[(f32, f32)], x: f32) -> f32 {
     y.clamp(0.0, 1.0)
 }
 
+/// 自訂曲線的取樣表上線性內插(`gimp_curve_map_value_inline`)。
+fn sampled(curve: &[u8], x: f32) -> f32 {
+    let t = x.clamp(0.0, 1.0) * (curve.len() - 1) as f32;
+    let i = (t as usize).min(curve.len() - 2);
+    let f = t - i as f32;
+    (curve[i] as f32 * (1.0 - f) + curve[i + 1] as f32 * f) / 255.0
+}
+
 /// 傾斜方向轉成圈數(`gimp_dynamics_output_get_angular_value` 的 tilt 分支)。
 fn tilt_turns((x, y): (f32, f32)) -> f32 {
     let t = if x == 0.0 {
@@ -181,9 +189,7 @@ fn average(c: &CustomDynamics, output: usize, m: &Motion, kind: Kind) -> Option<
             CustomDynamics::FADE => m.distance / FADE_LENGTH,
             _ => random(m, output as u32),
         };
-        let y = c.curves[output][i];
-        let points: [(f32, f32); 5] = std::array::from_fn(|k| (k as f32 * 0.25, y[k] as f32 / 255.0));
-        let mut v = curve(&points, x.clamp(0.0, 1.0));
+        let mut v = sampled(&c.curves[output][i], x);
         // 長寬比的方向輸入只決定正負號。
         if kind == Kind::Aspect && bit == CustomDynamics::DIRECTION {
             if v > 0.875 || (v > 0.0 && v < 0.125) || (v > 0.375 && v < 0.625) {
@@ -253,7 +259,7 @@ mod tests {
         c.inputs[CustomDynamics::SIZE] = CustomDynamics::PRESSURE | CustomDynamics::TILT;
         c.inputs[CustomDynamics::OPACITY] = CustomDynamics::VELOCITY;
         c.inputs[CustomDynamics::HARDNESS] = CustomDynamics::PRESSURE;
-        c.curves[CustomDynamics::HARDNESS][0] = [0, 0, 0, 0, 255];
+        c.curves[CustomDynamics::HARDNESS][0] = std::array::from_fn(|k| if k == CustomDynamics::SAMPLES - 1 { 255 } else { 0 });
         let f = factors(Dynamics::Custom(c), &m);
         // 壓力 0.5 與直立的筆(1.0)平均(直線曲線);第一個事件速度是 1 → 0。
         assert!((f.size - 0.75).abs() < 0.005, "{}", f.size);
