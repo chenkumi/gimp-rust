@@ -411,6 +411,14 @@ impl Tool for MoveTool {
     }
 
     fn refresh(&mut self, env: &ToolEnv) -> ToolOutput {
+        // 選取消失後(Select > None 等)舊的框不能留在畫面上;已拖動未套用的預覽一併丟棄。
+        if env.selection_bounds.is_none() && self.frame_drag.is_none() && self.current().is_some_and(|f| f.selection) {
+            if self.changed() {
+                return frame::discard(&self.shared);
+            }
+            *self.shared.lock().unwrap() = None;
+            return ToolOutput { overlay: Some(Overlay::empty()), ..Default::default() };
+        }
         if !self.framed(env) {
             return ToolOutput::none();
         }

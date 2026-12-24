@@ -337,6 +337,28 @@ fn move_rotate_scale_on_a_selection_make_one_undo_step() {
     assert!(!s.engine().document(doc).unwrap().layers.iter().any(|l| l.floating));
 }
 
+#[test]
+fn deselecting_removes_the_move_tools_selection_frame() {
+    let s = Session::new(400, 300);
+    let settle = || {
+        s.host().executor().flush();
+        s.pump();
+    };
+    s.dispatch(app_core::Intent::SelectAll);
+    settle();
+    s.set_tool(&ToolId::new(move_tool::MOVE));
+    s.pointer_down(&RawPointer::mouse(120.0, 120.0, 0), Button::Primary);
+    s.pointer_moved(&RawPointer::mouse(170.0, 140.0, 10_000));
+    s.pointer_up(&RawPointer::mouse(170.0, 140.0, 20_000), Button::Primary);
+    settle();
+    assert!(s.tool_key(&KeyEvent { key: Key::Escape, mods: Mods::default(), pressed: true }));
+    settle();
+    assert!(!s.host().overlay().is_empty(), "the frame is shown while there is a selection");
+    s.dispatch(app_core::Intent::SelectNone);
+    settle();
+    assert!(s.host().overlay().is_empty(), "no selection, no frame");
+}
+
 /// Scale is around the centre by default (GIMP `frompivot-scale`, off there): the opposite side moves the other way.
 /// Ctrl turns it off for one drag.
 #[test]
