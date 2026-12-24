@@ -339,6 +339,10 @@ impl ShapeSelectTool {
 }
 
 impl Tool for ShapeSelectTool {
+    fn snap_box(&self) -> Option<crate::tool::guides::SnapBox> {
+        self.adjust.as_ref().and_then(|a| super::crop_tool::frame_snap_box(a.from, a.grab, a.start))
+    }
+
     fn info(&self) -> &ToolInfo {
         &self.info
     }

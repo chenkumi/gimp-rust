@@ -489,7 +489,8 @@ impl ToolHost {
         grid.xspacing *= super::guides::grid_multiplier(grid.xspacing, zoom, super::guides::GRID_MIN_PX) as f64;
         grid.yspacing *= super::guides::grid_multiplier(grid.yspacing, zoom, super::guides::GRID_MIN_PX) as f64;
         // 矩形吸附不算自己:搬動中的是已選取的圖層。
-        let moving = |id: LayerId| dragged.is_some() && data.layers.iter().any(|l| l.id == id && (l.selected || l.active));
+        let carries_layers = self.active.as_ref().is_some_and(|a| a.id.0 == MOVE);
+        let moving = |id: LayerId| carries_layers && dragged.is_some() && data.layers.iter().any(|l| l.id == id && (l.selected || l.active));
         let boxes: Vec<Rect> = data.boxes.iter().filter(|b| !moving(b.0)).map(|b| b.1).collect();
         let candidates = super::guides::SnapData {
             guides: &data.guides,

@@ -243,6 +243,14 @@ fn interpolation(env: &ToolEnv) -> Interpolation {
 }
 
 impl Tool for TransformTool {
+    /// `gimptooltransformgrid.c`:拖控制點(或旋轉軸)時吸附的是控制點,不是指標。
+    fn snap_box(&self) -> Option<crate::tool::guides::SnapBox> {
+        let drag = self.drag.as_ref()?;
+        let handle = drag.handle?;
+        let at = if self.rotate { drag.from.pivot_or_center() } else { drag.from.to_doc(handle_at(drag.from.local_rect(), handle)) };
+        Some(crate::tool::guides::SnapBox { dx: (at.0 - drag.start.0) as f64, dy: (at.1 - drag.start.1) as f64, w: 0.0, h: 0.0 })
+    }
+
     fn info(&self) -> &ToolInfo {
         &self.info
     }

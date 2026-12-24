@@ -363,3 +363,24 @@ fn the_move_tool_snaps_the_layer_bounds_not_the_pointer() {
     let info = s.engine().document(doc).unwrap();
     assert_eq!(info.layers.iter().find(|l| Some(l.id) == info.active_layer).unwrap().offset.x, 200);
 }
+
+/// `gimptoolrectangle.c`:拖邊角時吸附的是那個角,不是按下時離角有一段距離的指標。
+#[test]
+fn resizing_the_crop_frame_snaps_the_corner() {
+    let s = Session::new(200, 100);
+    s.dispatch(Intent::AddGuide { orientation: V, position: 150 });
+    settle(&s);
+    s.set_tool(&ToolId::new("gimp:rect-select"));
+    drag(&s, (20.0, 20.0), (100.0, 80.0));
+    s.set_tool(&ToolId::new("gimp:crop"));
+    settle(&s);
+    // 在右下角內側 5 像素按下,往右拖到角落離參考線 4 像素:角落吸到 150。
+    drag(&s, (95.0, 75.0), (141.0, 75.0));
+    s.tool_key(&app_core::tool::KeyEvent { key: app_core::tool::Key::Enter, mods: Default::default(), pressed: true });
+    let start = std::time::Instant::now();
+    while s.model().image_size == (200, 100) && start.elapsed() < std::time::Duration::from_secs(5) {
+        s.pump();
+        std::thread::sleep(std::time::Duration::from_millis(5));
+    }
+    assert_eq!(s.model().image_size, (130, 60));
+}

@@ -23,6 +23,7 @@
 use gimp_engine::{Command, Point, Rect, Rgba, Size, Value};
 
 use super::options::crop_options;
+use crate::tool::guides::SnapBox;
 use crate::tool::{
     Action, ControlAction, ControlReason, CursorHint, HandleKind, Key, KeyEvent, Mods, Overlay, OverlayShape, OverlayStyle,
     PointerEvent, PointerPhase, Shortcut, Tool, ToolEnv, ToolEvent, ToolId, ToolInfo, ToolOutput, ToolTraits,
@@ -101,6 +102,21 @@ pub(crate) fn grab_sides([x0, y0, x1, y1]: Sides, pos: (f32, f32), per_screen: f
     }
     let (hx, hy) = (near(pos.0, x0, x1), near(pos.1, y0, y1));
     if hx != 0 || hy != 0 { Grab::Resize(hx, hy) } else { Grab::Move }
+}
+
+/// `gimptoolrectangle.c` 的吸附位移:搬動整個框吸附它的邊與中心,拖邊角吸附那個角(指標按下時離角有一段距離)。
+pub(crate) fn frame_snap_box(from: Sides, grab: Grab, start: (f32, f32)) -> Option<SnapBox> {
+    let [x0, y0, x1, y1] = normalized(from);
+    let off = |side: i8, low: i32, high: i32, at: f32| match side {
+        -1 => low as f64 - at as f64,
+        1 => high as f64 - at as f64,
+        _ => 0.0,
+    };
+    match grab {
+        Grab::None => None,
+        Grab::Move => Some(SnapBox { dx: off(-1, x0, x1, start.0), dy: off(-1, y0, y1, start.1), w: (x1 - x0) as f64, h: (y1 - y0) as f64 }),
+        Grab::Resize(hx, hy) => Some(SnapBox { dx: off(hx, x0, x1, start.0), dy: off(hy, y0, y1, start.1), w: 0.0, h: 0.0 }),
+    }
 }
 
 /// The frame after dragging what was grabbed by `(dx, dy)`; sides may cross (normalize afterwards).
@@ -390,6 +406,10 @@ impl Default for CropTool {
 }
 
 impl Tool for CropTool {
+    fn snap_box(&self) -> Option<SnapBox> {
+        self.drag.as_ref().and_then(|d| frame_snap_box(d.from, d.grab, d.start))
+    }
+
     fn info(&self) -> &ToolInfo {
         &self.info
     }
