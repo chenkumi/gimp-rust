@@ -2918,7 +2918,13 @@ fn model() -> Model {
 /// The standard number field (`FIELD_S` or `FIELD_L` wide; the height, padding, colours and border are `theme`'s field
 /// standard, which the hex field shares). Keys typed in it are not tool shortcuts. `set` gets the typed number.
 fn number_field(width: f32, value: impl Fn() -> Option<f64> + 'static, min: Option<f64>, max: Option<f64>, set: impl Fn(f64) + 'static) -> impl IntoElement {
+    named_number_field(None, width, value, min, max, set)
+}
+
+/// [`number_field`] with the name screen readers say; a visible label beside a field does not name it.
+fn named_number_field(name: Option<&'static str>, width: f32, value: impl Fn() -> Option<f64> + 'static, min: Option<f64>, max: Option<f64>, set: impl Fn(f64) + 'static) -> impl IntoElement {
     number_input()
+        .accessibility_label(name.map(SharedString::from))
         .value(value)
         .min(min)
         .max(max)
@@ -2978,7 +2984,7 @@ fn value_field_step(
                 .thumb_style(|s| s.size(px(12.0)).rounded(px(6.0)).bg(rgb(ON_ACCENT()))),
         )
         .child(
-            number_field(FIELD_S, move || Some(shown()), Some(range.0), Some(range.1), set_field),
+            named_number_field((!label.is_empty()).then_some(label), FIELD_S, move || Some(shown()), Some(range.0), Some(range.1), set_field),
         )
         .child(view().w(px(16.0)).child(text(move || unit).text_color(rgb(MUTED()))))
 }
@@ -6433,10 +6439,10 @@ fn new_dialog() -> impl IntoElement {
         let k = 10f64.powi(unit.digits() as i32);
         (unit.from_pixels(px_, res) * k).round() / k
     };
-    let width = number_field(FIELD_L, move || { let d = draft(); Some(shown(d.w, d.xres, d.unit)) }, Some(0.0), Some(524_288.0), move |v| {
+    let width = named_number_field(Some("Width"), FIELD_L, move || { let d = draft(); Some(shown(d.w, d.xres, d.unit)) }, Some(0.0), Some(524_288.0), move |v| {
         edit_new(|d| d.w = d.unit.to_pixels(v, d.xres).round().clamp(1.0, 524_288.0));
     });
-    let height = number_field(FIELD_L, move || { let d = draft(); Some(shown(d.h, d.yres, d.unit)) }, Some(0.0), Some(524_288.0), move |v| {
+    let height = named_number_field(Some("Height"), FIELD_L, move || { let d = draft(); Some(shown(d.h, d.yres, d.unit)) }, Some(0.0), Some(524_288.0), move |v| {
         edit_new(|d| d.h = d.unit.to_pixels(v, d.yres).round().clamp(1.0, 524_288.0));
     });
     let units = gimp_engine::Unit::ALL

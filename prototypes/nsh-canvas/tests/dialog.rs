@@ -13,6 +13,9 @@ fn the_new_dialog_opens_and_creates_an_image() {
     app.press("File").unwrap();
     app.press("New…").unwrap();
     app.wait_for("Advanced Options").unwrap();
+    // 寬高欄位有自己的名稱(旁邊的文字標籤不會替欄位命名)。
+    app.wait_for("label:Width").unwrap();
+    app.wait_for("label:Height").unwrap();
     app.press("Create").unwrap();
     app.wait_for("Untitled").unwrap();
 }
