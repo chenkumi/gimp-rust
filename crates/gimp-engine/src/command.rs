@@ -709,6 +709,10 @@ pub enum Command {
     ExportImage { doc: DocId, path: PathBuf, format: Option<String>, options: Vec<(String, Value)> },
     /// 把外部檔案的圖層匯入現有文件。
     ImportLayers { doc: DocId, path: PathBuf, at: LayerPosition },
+    /// *File > Open as Link Layer*:整張影像成為一個記住來源檔的圖層。
+    ImportLinkLayer { doc: DocId, path: PathBuf, at: LayerPosition },
+    /// 從來源檔重新算連結圖層的像素(GIMP 監看檔案自動做,這裡由使用者要求)。
+    ReloadLink { doc: DocId, layer: LayerId },
     CloseDocument { doc: DocId },
     /// 改變畫布大小(GIMP 的 *Image > Canvas Size*,圖層「None」):`offset` 是舊影像原點在新畫布上的位置
     /// (置中放大時為正,縮小時為負)。圖層與選取遮罩跟著平移,圖層的像素都保留(不裁切、不填色),等同

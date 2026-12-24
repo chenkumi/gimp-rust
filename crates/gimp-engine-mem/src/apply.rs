@@ -288,6 +288,8 @@ pub fn label_of(cmd: &Command) -> String {
         Command::RemoveAlphaChannel { .. } => "Remove Alpha Channel",
         Command::MergeVisibleLayers { .. } => "Merge Visible Layers",
         Command::ImportLayers { .. } => "Open as Layers",
+        Command::ImportLinkLayer { .. } => "Open as Link Layer",
+        Command::ReloadLink { .. } => "Reload Linked Layer",
         Command::FlipImage { horizontal, .. } => crate::imgxform::ImageOp::from_flip(*horizontal).label(),
         Command::RotateImage { rotation, .. } => crate::imgxform::ImageOp::Rot(*rotation).label(),
         Command::RotateImageBy { .. } => "Rotate Image",
@@ -1278,8 +1280,8 @@ fn apply_inner(work: &mut Work, cmd: Command, env: &Env<'_>) -> Result<CommandOu
         }
         Command::Rasterize { layer, .. } => {
             let l = work.state.layer_mut(layer).ok_or(EngineError::LayerNotFound(env.doc, layer))?;
-            if l.text.is_none() {
-                return Err(EngineError::NotAllowed("only text layers can be rasterized".into()));
+            if l.text.is_none() && l.link.is_none() {
+                return Err(EngineError::NotAllowed("only text and link layers can be rasterized".into()));
             }
             crate::imgxform::rasterize(l);
             work.mark_structure();

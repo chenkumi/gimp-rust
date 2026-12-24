@@ -5525,6 +5525,22 @@ fn open_as_layers() {
     });
 }
 
+/// File > Open as Link Layer: a layer that remembers its file.
+fn open_as_link_layer() {
+    spawn_detached(async move {
+        let picked = FileDialog::new()
+            .title("Open as Link Layer")
+            .button_label("Open")
+            .filter(FileFilter::new("Images", ["xcf", "png", "jpg", "jpeg", "webp"]))
+            .open_files()
+            .await;
+        match picked {
+            Ok(paths) => paths.into_iter().for_each(|path| dispatch(Intent::OpenAsLinkLayer(path))),
+            Err(e) => global::<FileStatus>().set(FileStatus(format!("Open failed: {e}"))),
+        }
+    });
+}
+
 /// The tab strip: one tab per document (name, unsaved mark, close button); the active one is on the accent colour.
 fn doc_tab() -> impl IntoElement {
     let tab = |item: ReadSignal<(usize, Tab)>, _i: ReadSignal<usize>| {
@@ -7811,7 +7827,7 @@ fn menu_bar() -> impl IntoElement {
                 entry("Open Recent…", || global::<RecentOpen>().set(RecentOpen(Some(app_core::recent::files())))),
             ]
             .into_iter()
-            .chain(needs_doc(vec![entry("Open as layers…", open_as_layers), Entry::Sep, entry("Save", save_xcf), entry("Save As…", save_xcf_as), entry("Save a Copy…", save_copy), entry("Export As…", export_image), entry("Overwrite", overwrite_source), entry("Revert", ask_revert), Entry::Sep, ask_name(Naming::Template), entry("Copy Image Location", copy_image_location), entry("Show in File Manager", show_in_file_manager), Entry::Sep, entry("Close view", || close_tab(global::<Tabs>().get().1)), entry("Close all", close_all_tabs)]))
+            .chain(needs_doc(vec![entry("Open as layers…", open_as_layers), entry("Open as link layer…", open_as_link_layer), Entry::Sep, entry("Save", save_xcf), entry("Save As…", save_xcf_as), entry("Save a Copy…", save_copy), entry("Export As…", export_image), entry("Overwrite", overwrite_source), entry("Revert", ask_revert), Entry::Sep, ask_name(Naming::Template), entry("Copy Image Location", copy_image_location), entry("Show in File Manager", show_in_file_manager), Entry::Sep, entry("Close view", || close_tab(global::<Tabs>().get().1)), entry("Close all", close_all_tabs)]))
             .chain([Entry::Sep, entry("Quit", request_close)])
             .collect(),
         ))
@@ -8118,6 +8134,7 @@ fn menu_bar() -> impl IntoElement {
                 ),
                 intent_entry("Layer to image size", Intent::LayersToImageSize),
                 intent_entry("Rasterize", Intent::Rasterize),
+                intent_entry("Reload linked layer", Intent::ReloadLinkLayer),
                 intent_entry("Resize layers to selection", Intent::LayersToSelection),
                 intent_entry("Crop to content", Intent::CropLayerToContent),
                 Entry::Sub("Scale layer".into(), layer_scale_entries()),

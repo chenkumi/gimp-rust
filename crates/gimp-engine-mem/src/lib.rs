@@ -95,7 +95,7 @@ use gimp_engine::{Interpolation, Point, Projective};
 use gimp_engine::command::WandOptions;
 use apply::{apply, label_of, Env, Work};
 use composite::{composite_l0, CompositeCache};
-use state::{Layer, State, STORE_TILE};
+use state::{Layer, Link, State, STORE_TILE};
 
 pub use composite::{profile, DISPLAY_TILE};
 pub use text::{caret_index_at as text_caret_index_at, caret_position as text_caret_position, caret_vertical as text_caret_vertical};
@@ -801,6 +801,12 @@ impl Inner {
         Ok(new.id)
     }
 
+    /// 連結圖層的像素:整個來源影像合併後的樣子(`gimp_link_layer_render_link`)。
+    fn link_source(&self, path: &Path, doc: DocId) -> Result<(gimp_engine::extension::LoadedImage, PixelBuffer)> {
+        let pixels = flatten(&self.with_effects(state_from_loaded(self.load_file(path)?)?, doc)?);
+        Ok((self.load_file(path)?, pixels))
+    }
+
     fn load_file(&self, path: &Path) -> Result<gimp_engine::extension::LoadedImage> {
         let mut file = std::fs::File::open(path)?;
         let mut header = [0u8; 16];
@@ -930,6 +936,31 @@ impl Inner {
                 let mut tx = self.begin(doc, "Open as Layers", ctl)?;
                 let out = tx.import(src, at)?;
                 tx.commit_inner(out)
+            }
+            Command::ImportLinkLayer { doc, path, at } => {
+                let (img, pixels) = self.link_source(&path, doc)?;
+                let mut src = state_from_loaded(LoadedImage { layers: vec![], ..img })?;
+                let name = path.file_name().and_then(|n| n.to_str()).unwrap_or("Link").to_owned();
+                let mut layer = Layer::new(LayerId(1), name, pixels.size).with_format(src.format, src.light());
+                write_pixels(&mut layer, &pixels)?;
+                layer.link = Some(Arc::new(Link { path, rendered: layer.tiles.clone() }));
+                src.layers.push(layer);
+                let mut tx = self.begin(doc, "Open as Link Layer", ctl)?;
+                let out = tx.import(src, at)?;
+                tx.commit_inner(out)
+            }
+            Command::ReloadLink { doc, layer } => {
+                let path = {
+                    let slot = self.slot(doc)?;
+                    let core = slot.core.lock().unwrap();
+                    let l = core.state().layer(layer).ok_or(EngineError::LayerNotFound(doc, layer))?;
+                    l.link.as_ref().ok_or_else(|| EngineError::NotAllowed("not a link layer".into()))?.path.clone()
+                };
+                let (img, pixels) = self.link_source(&path, doc)?;
+                let format = img.format;
+                let mut tx = self.begin(doc, "Reload Linked Layer", ctl)?;
+                tx.reload_link(layer, format, &pixels)?;
+                tx.commit_inner(CommandOutcome::default())
             }
             Command::OpenDocument { path } => {
                 let loaded = self.load_file(&path)?;
@@ -1398,6 +1429,42 @@ pub(crate) fn flatten(st: &State) -> PixelBuffer {
     PixelBuffer { size: Size { w, h }, format: gimp_engine::PixelFormat::RGBA8, data }
 }
 
+/// 把一整塊像素寫進圖層的稀疏分塊(全透明的分塊不配置)。
+fn write_pixels(layer: &mut Layer, buf: &PixelBuffer) -> Result<()> {
+    let (w, h) = (buf.size.w as i32, buf.size.h as i32);
+    let bpp = layer.bpp as i32;
+    if buf.data.len() != (w as usize) * (h as usize) * bpp as usize {
+        return Err(EngineError::NotAllowed("a loaded layer's pixels do not match the document's precision".into()));
+    }
+    for coord in Layer::coords_in(layer.local_rect()) {
+        let tr = Layer::tile_rect(coord);
+        let (x1, y1) = ((tr.x + tr.w as i32).min(w), (tr.y + tr.h as i32).min(h));
+        // 全透明的分塊不配置(稀疏)。alpha 是每像素最後的 1 個(8 位元)或 2 個(16 位元)位元組。
+        let mut any = false;
+        'scan: for y in tr.y..y1 {
+            let row = ((y * w + tr.x) * bpp) as usize;
+            for x in 0..(x1 - tr.x) as usize {
+                let p = row + x * bpp as usize;
+                if buf.data[p + bpp as usize - bpp as usize / 4..p + bpp as usize].iter().any(|&b| b != 0) {
+                    any = true;
+                    break 'scan;
+                }
+            }
+        }
+        if !any {
+            continue;
+        }
+        let t = layer.tile_for_write(coord);
+        for y in tr.y..y1 {
+            let src = ((y * w + tr.x) * bpp) as usize;
+            let dst = (((y - tr.y) * STORE_TILE as i32) * bpp) as usize;
+            let n = ((x1 - tr.x) * bpp) as usize;
+            t[dst..dst + n].copy_from_slice(&buf.data[src..src + n]);
+        }
+    }
+    Ok(())
+}
+
 fn state_from_loaded(img: LoadedImage) -> Result<State> {
     let mut st = State {
         colormap: img.colormap.map(indexed::Colormap::new),
@@ -1495,36 +1562,12 @@ fn add_loaded(st: &mut State, layers: Vec<LoadedLayer>, parent: Option<LayerId>,
             layer.kind = gimp_engine::LayerKind::Text;
             layer.text = Some(Arc::new(t));
         }
-        let (w, h) = (buf.size.w as i32, buf.size.h as i32);
-        let bpp = layer.bpp as i32;
-        if buf.data.len() != (w as usize) * (h as usize) * bpp as usize {
-            return Err(EngineError::NotAllowed("a loaded layer's pixels do not match the document's precision".into()));
-        }
-        for coord in Layer::coords_in(layer.local_rect()) {
-            let tr = Layer::tile_rect(coord);
-            let (x1, y1) = ((tr.x + tr.w as i32).min(w), (tr.y + tr.h as i32).min(h));
-            // 全透明的分塊不配置(稀疏)。alpha 是每像素最後的 1 個(8 位元)或 2 個(16 位元)位元組。
-            let mut any = false;
-            'scan: for y in tr.y..y1 {
-                let row = ((y * w + tr.x) * bpp) as usize;
-                for x in 0..(x1 - tr.x) as usize {
-                    let p = row + x * bpp as usize;
-                    if buf.data[p + bpp as usize - bpp as usize / 4..p + bpp as usize].iter().any(|&b| b != 0) {
-                        any = true;
-                        break 'scan;
-                    }
-                }
-            }
-            if !any {
-                continue;
-            }
-            let t = layer.tile_for_write(coord);
-            for y in tr.y..y1 {
-                let src = ((y * w + tr.x) * bpp) as usize;
-                let dst = (((y - tr.y) * STORE_TILE as i32) * bpp) as usize;
-                let n = ((x1 - tr.x) * bpp) as usize;
-                t[dst..dst + n].copy_from_slice(&buf.data[src..src + n]);
-            }
+        let link = l.link;
+        write_pixels(&mut layer, &buf)?;
+        if let Some(k) = link {
+            // 改過的連結圖層:快照留空,永遠算「改過」。
+            let rendered = if k.modified { Default::default() } else { layer.tiles.clone() };
+            layer.link = Some(Arc::new(Link { path: k.path, rendered }));
         }
         st.layers.push(layer);
     }
@@ -1544,6 +1587,28 @@ struct MemTx {
 
 impl MemTx {
     /// File > Open as Layers:把載入的檔案(`src`)的圖層加進這個交易的文件。
+    fn reload_link(&mut self, layer: LayerId, format: gimp_engine::PixelFormat, pixels: &PixelBuffer) -> Result<()> {
+        let work = self.work.as_mut().ok_or(EngineError::TransactionClosed)?;
+        if format != work.state.format {
+            return Err(EngineError::NotAllowed("the file's pixel format differs from the image's; converting is not implemented".into()));
+        }
+        let doc = self.slot.id;
+        let l = work.state.layer_mut(layer).ok_or(EngineError::LayerNotFound(doc, layer))?;
+        let old = l.doc_rect();
+        let path = l.link.as_ref().ok_or_else(|| EngineError::NotAllowed("not a link layer".into()))?.path.clone();
+        l.size = pixels.size;
+        l.tiles.clear();
+        write_pixels(l, pixels)?;
+        l.link = Some(Arc::new(Link { path, rendered: l.tiles.clone() }));
+        let new = l.doc_rect();
+        work.edited = true;
+        work.mark_dirty(old);
+        work.mark_dirty(new);
+        work.mark_structure();
+        self.publish_preview();
+        Ok(())
+    }
+
     fn import(&mut self, src: State, at: gimp_engine::command::LayerPosition) -> Result<CommandOutcome> {
         let work = self.work.as_mut().ok_or(EngineError::TransactionClosed)?;
         let mut out = CommandOutcome::default();

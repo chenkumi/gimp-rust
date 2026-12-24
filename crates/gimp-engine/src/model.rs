@@ -100,6 +100,14 @@ pub enum LayerKind {
     Text,
 }
 
+/// 連結圖層:像素來自 `path` 這個檔案,可以重新載入。
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct LinkInfo {
+    pub path: std::path::PathBuf,
+    /// 像素在算出之後又改過(GIMP 的 `LINK_LAYER_XCF_MODIFIED`)。
+    pub modified: bool,
+}
+
 /// 文字圖層的對齊(`GimpTextJustification`,順序同 GIMP)。
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum TextJustify {
@@ -433,6 +441,8 @@ pub struct LayerInfo {
     pub children: Vec<LayerInfo>,
     /// 文字圖層的內容(`kind == Text`);改過像素之後不再保證與畫面一致,下一次改文字會重畫。
     pub text: Option<std::sync::Arc<TextParams>>,
+    /// 連結圖層(GIMP 的 `GimpLinkLayer`)的來源檔。
+    pub link: Option<LinkInfo>,
 }
 
 /// 影像的軟校樣設定(`simulation-icc-profile`、`image-simulation-intent`、`image-simulation-bpc`):

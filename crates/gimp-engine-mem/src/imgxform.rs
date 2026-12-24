@@ -222,7 +222,7 @@ pub fn transform_image(work: &mut Work, op: ImageOp) -> Result<()> {
 
 /// 文字內容丟掉,留下像素(`gimp_rasterizable_rasterize`;未對齊:GIMP 3 可以再還原成文字圖層,這裡只能 Undo)。
 pub fn rasterize(layer: &mut Layer) {
-    if layer.text.take().is_some() {
+    if layer.text.take().is_some() | layer.link.take().is_some() {
         layer.kind = gimp_engine::LayerKind::Raster;
         layer.generation = next_gen();
     }

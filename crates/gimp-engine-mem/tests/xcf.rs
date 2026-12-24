@@ -232,3 +232,37 @@ fn a_document_too_large_to_flatten_is_refused_by_save_and_export() {
     assert!(e.execute(Command::SaveDocument { doc, path: tmp("too-large.xcf") }).is_err());
     assert!(e.execute(Command::ExportImage { doc, path: tmp("too-large.png"), format: None, options: vec![] }).is_err());
 }
+
+/// Open as Link Layer:記住來源檔;XCF 存取保留連結;Reload 讀新內容;改過像素的記為 modified;Rasterize 解除。
+#[test]
+fn a_link_layer_keeps_its_file_across_xcf_and_reload() {
+    use gimp_engine::command::LayerPosition;
+    let dir = std::env::temp_dir().join(format!("gimp-rust-link-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let (png, xcf) = (dir.join("source.png"), dir.join("doc.xcf"));
+    let e = MemEngine::new();
+    let make = |w: u32, color: Rgba| {
+        let d = e.execute(Command::NewDocument { size: Size { w, h: 4 }, format: PixelFormat::RGBA8, color_space: ColorSpace::SRGB, blend_space: gimp_engine::BlendSpace::Perceptual, background: Some(color), resolution: Default::default(), unit: Default::default(), icc_profile: None }).unwrap().created_docs[0];
+        e.execute(Command::ExportImage { doc: d, path: png.clone(), format: None, options: vec![] }).unwrap();
+        d
+    };
+    let red = Rgba { r: 1.0, g: 0.0, b: 0.0, a: 1.0 };
+    let doc = make(4, red);
+    let layer = e.execute(Command::ImportLinkLayer { doc, path: png.clone(), at: LayerPosition::Top }).unwrap().created_layers[0];
+    let info = |d| e.document(d).unwrap().layers[0].clone();
+    let link = info(doc).link.expect("linked");
+    assert_eq!((info(doc).name.as_str(), link.path.as_path(), link.modified), ("source.png", png.as_path(), false));
+
+    e.execute(Command::SaveDocument { doc, path: xcf.clone() }).unwrap();
+    let opened = e.execute(Command::OpenDocument { path: xcf.clone() }).unwrap().created_docs[0];
+    assert_eq!(info(opened).link, Some(link.clone()));
+
+    make(6, Rgba { r: 0.0, g: 0.0, b: 1.0, a: 1.0 });
+    e.execute(Command::ReloadLink { doc, layer }).unwrap();
+    assert_eq!((info(doc).size.w, info(doc).link.unwrap().modified), (6, false));
+    e.execute(Command::Fill { doc, layer, color: red }).unwrap();
+    assert!(info(doc).link.unwrap().modified);
+    e.execute(Command::Rasterize { doc, layer }).unwrap();
+    assert_eq!(info(doc).link, None);
+    std::fs::remove_dir_all(dir).ok();
+}

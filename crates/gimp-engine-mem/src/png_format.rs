@@ -94,6 +94,7 @@ impl FileFormat for PngFormat {
                 effects: vec![],
                 active: false,
                 text: None,
+                link: None,
                 content: LoadedContent::Raster(PixelBuffer { size, format, data: rgba }),
             }],
             selection: None,

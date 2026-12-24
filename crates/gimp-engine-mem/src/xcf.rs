@@ -48,6 +48,10 @@ const MAX_SIDE: u32 = 524_288;
 
 // `PropType`(xcf-private.h)
 const PROP_END: u32 = 0;
+/// `PROP_LINK_LAYER`:旗標、來源檔路徑(可相對於 XCF)、寬高。
+const PROP_LINK_LAYER: u32 = 48;
+/// `LINK_LAYER_XCF_MODIFIED`(`gimplinklayer.c`)。
+const LINK_LAYER_MODIFIED: u32 = 2;
 const PROP_ACTIVE_LAYER: u32 = 2;
 const PROP_ACTIVE_CHANNEL: u32 = 3;
 const PROP_SELECTION: u32 = 4;
@@ -455,6 +459,17 @@ fn walk<'a>(layers: &'a [gimp_engine::LayerInfo], path: &mut Vec<u32>, out: &mut
     }
 }
 
+fn resolve_links(layers: &mut [LoadedLayer], folder: &Path) {
+    for l in layers {
+        if let Some(k) = &mut l.link {
+            k.path = folder.join(&k.path);
+        }
+        if let LoadedContent::Group(children) = &mut l.content {
+            resolve_links(children, folder);
+        }
+    }
+}
+
 fn write_layer(o: &mut Out, l: &gimp_engine::LayerInfo, rgba: &PixelBuffer, mask: Option<(Vec<u8>, u32)>, active: bool, place: &Place, perceptual: bool, gray: bool, colormap: Option<&[[u8; 3]]>, precision: gimp_engine::Precision) -> Result<()> {
     let (w, h) = (l.size.w, l.size.h);
     let sample = sample_bytes(precision);
@@ -502,6 +517,15 @@ fn write_layer(o: &mut Out, l: &gimp_engine::LayerInfo, rgba: &PixelBuffer, mask
     o.prop_u32(PROP_MODE, mode_id(l.blend));
     if perceptual {
         o.prop(PROP_BLEND_SPACE, &COLOR_SPACE_PERCEPTUAL.to_be_bytes());
+    }
+    if let Some(k) = &l.link {
+        // 寫絕對路徑(GIMP 兩種都讀)。
+        let mut data = Out { b: Vec::new() };
+        data.u32(if k.modified { LINK_LAYER_MODIFIED } else { 0 });
+        data.string(&k.path.to_string_lossy());
+        data.u32(l.size.w);
+        data.u32(l.size.h);
+        o.prop(PROP_LINK_LAYER, &data.b);
     }
     if let Some(t) = &l.text {
         o.prop_u32(PROP_TEXT_LAYER_FLAGS, 0);
@@ -850,10 +874,15 @@ impl FileFormat for XcfFormat {
         true
     }
 
-    fn load(&self, source: &mut dyn Read, _path_hint: Option<&Path>) -> Result<LoadedImage> {
+    fn load(&self, source: &mut dyn Read, path_hint: Option<&Path>) -> Result<LoadedImage> {
         let mut bytes = Vec::new();
         source.read_to_end(&mut bytes).map_err(err)?;
-        load(&bytes)
+        let mut image = load(&bytes)?;
+        // GIMP 存的是相對於 XCF 所在資料夾的路徑。
+        if let Some(folder) = path_hint.and_then(Path::parent) {
+            resolve_links(&mut image.layers, folder);
+        }
+        Ok(image)
     }
 
     fn save(&self, input: &SaveInput<'_>, sink: &mut dyn Write, _options: &Args) -> Result<()> {
@@ -862,7 +891,12 @@ impl FileFormat for XcfFormat {
             return Err(err("this precision cannot be saved as XCF"));
         }
         let mut o = Out { b: Vec::new() };
-        o.b.extend_from_slice(format!("gimp xcf v{VERSION:03}").as_bytes());
+        // 連結圖層要版本 25(`gimp_image_get_xcf_version`)。
+        fn linked(layers: &[gimp_engine::LayerInfo]) -> bool {
+            layers.iter().any(|l| l.link.is_some() || linked(&l.children))
+        }
+        let version = if linked(&info.layers) { VERSION.max(25) } else { VERSION };
+        o.b.extend_from_slice(format!("gimp xcf v{version:03}").as_bytes());
         o.b.push(0);
         o.u32(info.size.w);
         o.u32(info.size.h);
@@ -1532,12 +1566,20 @@ fn read_layer(r: &mut In, head: &Header, compression: u8, dpi_y: f32) -> Result<
     let (mut mask_apply, mut mask_edit, mut mask_show) = (false, false, false);
     let (mut group, mut path) = (false, Vec::new());
     let mut text = None;
+    let mut link = None;
     let mut padding = None;
     loop {
         let (prop, size) = (r.u32()?, r.u32()? as usize);
         let end = r.p + size;
         match prop {
             PROP_END => break,
+            PROP_LINK_LAYER => {
+                let flags = r.u32()?;
+                let path = r.string()?;
+                if !path.is_empty() {
+                    link = Some(gimp_engine::LinkInfo { path: path.into(), modified: flags & LINK_LAYER_MODIFIED != 0 });
+                }
+            }
             PROP_ACTIVE_LAYER => active = true,
             PROP_ITEM_PATH => {
                 while r.p + 4 <= end {
@@ -1605,6 +1647,7 @@ fn read_layer(r: &mut In, head: &Header, compression: u8, dpi_y: f32) -> Result<
             effects,
             active,
             text: None,
+            link: None,
             content: LoadedContent::Group(Vec::new()),
         };
         return Ok((layer, perceptual, path));
@@ -1755,6 +1798,7 @@ fn read_layer(r: &mut In, head: &Header, compression: u8, dpi_y: f32) -> Result<
         effects,
         active,
         text,
+        link,
         content: LoadedContent::Raster(PixelBuffer { size, format: if head.float { PixelFormat::RGBA_F32 } else if head.deep { PixelFormat::RGBA16 } else { PixelFormat::RGBA8 }, data: rgba }),
     };
     let _ = head.base;

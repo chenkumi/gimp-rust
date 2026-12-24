@@ -73,6 +73,8 @@ pub struct LayerRow {
     pub effects: Vec<gimp_engine::EffectInfo>,
     /// The content of a text layer.
     pub text: Option<Arc<gimp_engine::TextParams>>,
+    /// Comes from an external file (Open as Link Layer).
+    pub link: bool,
     /// Layer group: the rows that follow it with a larger `depth` are its children (pre-order, top to bottom).
     pub group: bool,
     /// Nesting depth (0 = top level) and the group the layer is in.
@@ -126,6 +128,7 @@ impl LayerRow {
                     floating: l.floating,
                     effects: l.effects.clone(),
                     text: l.text.clone(),
+                    link: l.link.is_some(),
                     group: l.kind == LayerKind::Group,
                     depth,
                     parent,
@@ -552,6 +555,9 @@ pub enum Intent {
     LayerToBottom,
     /// File > Open as Layers: the file's layers go above the active layer, centred on the image.
     OpenAsLayers(std::path::PathBuf),
+    OpenAsLinkLayer(std::path::PathBuf),
+    /// Renders the selected link layers from their files again.
+    ReloadLinkLayer,
     /// Layer > Transparency > Alpha to Selection (replace, add, subtract or intersect) from the active layer.
     AlphaToSelection(gimp_engine::command::SelectionOp),
     /// Edit > Fill with FG / BG Color: the selection (the whole layer without one) of the active layer, Normal mode.
@@ -802,6 +808,8 @@ impl Intent {
             Intent::LayerToTop => "layer-to-top",
             Intent::LayerToBottom => "layer-to-bottom",
             Intent::OpenAsLayers(_) => "open-as-layers",
+            Intent::OpenAsLinkLayer(_) => "open-as-link-layer",
+            Intent::ReloadLinkLayer => "reload-link-layer",
             Intent::AlphaToSelection(_) => "alpha-to-selection",
             Intent::FillWithColor { .. } => "fill-with-color",
             Intent::Clear => "clear",
@@ -2793,9 +2801,9 @@ impl Session {
             Intent::RotateImageBy(degrees) => self.host().edit("Rotate Image", Command::RotateImageBy { doc, degrees, interpolation: Default::default() }),
             // `layers_rasterize_cmd_callback`: the selected layers that can be rasterized.
             Intent::Rasterize => {
-                let commands: Vec<Command> = m.layers.iter().filter(|l| (l.selected || l.active) && l.text.is_some()).map(|l| Command::Rasterize { doc, layer: l.id }).collect();
+                let commands: Vec<Command> = m.layers.iter().filter(|l| (l.selected || l.active) && (l.text.is_some() || l.link)).map(|l| Command::Rasterize { doc, layer: l.id }).collect();
                 if commands.is_empty() {
-                    return self.fail("No text layer is selected");
+                    return self.fail("No text or link layer is selected");
                 }
                 self.host().edit_many("Rasterize Layers", commands);
             }
@@ -3193,6 +3201,19 @@ impl Session {
             Intent::OpenAsLayers(path) => {
                 let at = active.map_or(LayerPosition::Top, LayerPosition::Above);
                 self.host().edit("Open as Layers", Command::ImportLayers { doc, path, at });
+            }
+            Intent::OpenAsLinkLayer(path) => {
+                let at = active.map_or(LayerPosition::Top, LayerPosition::Above);
+                self.host().edit("Open as Link Layer", Command::ImportLinkLayer { doc, path, at });
+            }
+            Intent::ReloadLinkLayer => {
+                let commands: Vec<Command> = m.layers.iter().filter(|l| (l.selected || l.active) && l.link).map(|l| Command::ReloadLink { doc, layer: l.id }).collect();
+                if commands.is_empty() {
+                    return self.fail("No link layer is selected");
+                }
+                for c in commands {
+                    self.host().edit("Reload Linked Layer", c);
+                }
             }
             Intent::OffsetLayer { x, y, edge } => {
                 let Some(layer) = active else { return };

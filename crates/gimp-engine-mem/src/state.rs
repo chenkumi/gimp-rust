@@ -79,11 +79,25 @@ pub struct Layer {
     pub mask: Option<LayerMask>,
     /// 文字圖層的內容(`kind == Text`),見 `text.rs`。
     pub text: Option<Arc<gimp_engine::TextParams>>,
+    /// 連結圖層的來源。
+    pub link: Option<Arc<Link>>,
     /// 所在的群組(`kind == Group` 的圖層)。`State.layers` 是依樹狀前序攤平的清單:群組後面緊接著它的所有後代,見 `group.rs`。
     pub parent: Option<LayerId>,
     /// 只出現在 `projected()` 的結果裡:要和下方圖層一起合成的穿透群組內容(由上到下)。合成時先存下群組下方的累加結果,
     /// 疊完內容後依「不透明度 × 遮罩」在兩者之間內插(`gimp:pass-through`,見 `group.rs` 檔頭)。
     pub pass: Option<Arc<Vec<Layer>>>,
+}
+
+/// 連結圖層的來源檔,與從它算出的分塊(共享 `Arc`,沒改過就不佔額外記憶體)。
+pub struct Link {
+    pub path: std::path::PathBuf,
+    pub rendered: HashMap<TileCoord, TileData>,
+}
+
+impl Link {
+    pub fn modified(&self, tiles: &HashMap<TileCoord, TileData>) -> bool {
+        tiles.len() != self.rendered.len() || tiles.iter().any(|(k, t)| !self.rendered.get(k).is_some_and(|r| Arc::ptr_eq(r, t)))
+    }
 }
 
 /// 效果堆疊的輸出分塊,與算出它時圖層的世代號。
@@ -183,6 +197,7 @@ impl Layer {
             float_origin: None,
             mask: None,
             text: None,
+            link: None,
             parent: None,
             pass: None,
         }
@@ -248,6 +263,7 @@ impl Layer {
             floating: self.floating_of.is_some(),
             children: Vec::new(),
             text: self.text.clone(),
+            link: self.link.as_ref().map(|k| gimp_engine::LinkInfo { path: k.path.clone(), modified: k.modified(&self.tiles) }),
         }
     }
 }

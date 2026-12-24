@@ -204,7 +204,7 @@
 | 5 | 前景選取遮罩預覽 | 依 `gimpforegroundselecttool.c`:筆劃後在背景算摳圖,遮罩以色彩疊在畫布上,Enter 才套用 | 引擎與 app-core 測試 |完成:第一次 Enter 在背景算遮罩並以 Quick Mask 疊色預覽,補筆畫 / Undo 會重算,第二次 Enter 套用;未對齊:顏色為紅(GIMP 藍)、沒有灰階預覽模式、算到一半不中斷 |
 | 6 | View > Show All | 依 `gimpdisplayshell` 的 show-all:顯示畫布外的圖層內容 | 引擎與 app-core 測試 |完成:View > Show all(畫到可見圖層的範圍,畫布邊界畫線);未做:padding 顏色選項、通道 / Quick Mask 覆蓋色、尚未套用的變形預覽、捲動範圍跟著擴大 |
 | 7 | 等距吸附 | 依 `gimpimage-snap.c` 的 equidistance 與 View 選單的預設值 | app-core 測試 |完成:矩形吸附(移動圖層與選取)與 View > Snap to equidistance;路徑只看中心點、不畫吸附提示線、其他工具沒有矩形吸附 |
-| 8 | File > Open as Link Layer | 依 `gimplinklayer.c` / `gimplink.c`:圖層記來源檔,重新讀取、轉為一般圖層、XCF 存讀。先列出做得到的範圍,做不到的(例如監看檔案變更、向量重新取樣)記在檔頭與文件 | 引擎測試、XCF 往返、用 GIMP 開啟我們存的檔 | |
+| 8 | File > Open as Link Layer | 依 `gimplinklayer.c` / `gimplink.c`:圖層記來源檔,重新讀取、轉為一般圖層、XCF 存讀。先列出做得到的範圍,做不到的(例如監看檔案變更、向量重新取樣)記在檔頭與文件 | 引擎測試、XCF 往返、用 GIMP 開啟我們存的檔 |完成:匯入、重新載入(Layer > Reload linked layer)、Rasterize 解除、XCF 存取(無視窗 GIMP 3.2.8 認得)。未做:監看來源檔自動更新、縮放 / 旋轉後依變換重算(重新載入回到原尺寸)、手繪後凍結 / 還原 |
 | 9 | 畫面檢查 | 第 1、5–8 項的畫面 | 桌面操作,**動手前先取得使用者同意** | |
 | 10 | 既有的測試失敗 | `text`、`toolbar_theme`(介面)與 `resources` 的兩個調色盤測試(共用全域目錄而互相干擾);第 1 項跑相關測試時發現,修改前就失敗 | 該三個測試檔 | 完成:都是測試本身的問題(時序、View 選單高過測試視窗、共用目錄) |
 | — | 手寫筆筆尾橡皮擦、版面與手感 | 需要使用者實際操作 | | 待使用者 |

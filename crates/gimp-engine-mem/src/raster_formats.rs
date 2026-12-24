@@ -105,6 +105,7 @@ fn single_layer(size: Size, data: Vec<u8>, has_alpha: bool, icc_profile: Option<
             effects: vec![],
             active: false,
             text: None,
+            link: None,
             content: LoadedContent::Raster(PixelBuffer { size, format, data }),
         }],
         selection: None,

@@ -220,6 +220,8 @@ pub struct LossWarning {
 
 /// 載入時的圖層節點。圖層樹原樣保留,**不可**在載入階段攤平。
 pub struct LoadedLayer {
+    /// 連結圖層的來源檔(XCF 的 `PROP_LINK_LAYER`)。
+    pub link: Option<crate::model::LinkInfo>,
     pub name: String,
     pub visible: bool,
     pub locked: bool,
