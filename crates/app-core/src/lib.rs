@@ -248,6 +248,7 @@ pub struct ChannelRow {
     pub color: gimp_engine::Rgba,
     pub visible: bool,
     pub show_masked: bool,
+    pub color_tag: u8,
     /// The edit target: brushes and Fill / Clear paint it.
     pub active: bool,
 }
@@ -260,6 +261,7 @@ pub struct PathRow {
     pub visible: bool,
     /// The path the Paths tool edits.
     pub active: bool,
+    pub color_tag: u8,
     pub strokes: Vec<gimp_engine::PathStroke>,
 }
 
@@ -767,6 +769,9 @@ pub enum Intent {
     /// Paths panel: the path the Paths tool edits (`None` = no path), eye, rename, duplicate, delete.
     SelectPath(Option<gimp_engine::PathId>),
     SetPathVisible(gimp_engine::PathId, bool),
+    SetItemColorTag(gimp_engine::command::TaggedItem, u8),
+    /// Reads the brush folder again (Brushes > Refresh).
+    RefreshBrushes,
     RenamePath(gimp_engine::PathId, String),
     DuplicatePath(gimp_engine::PathId),
     NewChannel,
@@ -931,6 +936,8 @@ impl Intent {
             Intent::PathToSelection(..) => "path-to-selection",
             Intent::SelectPath(_) => "select-path",
             Intent::SetPathVisible(..) => "set-path-visible",
+            Intent::SetItemColorTag(..) => "set-item-color-tag",
+            Intent::RefreshBrushes => "refresh-brushes",
             Intent::RenamePath(..) => "rename-path",
             Intent::DuplicatePath(_) => "duplicate-path",
             Intent::NewChannel => "new-channel",
@@ -1514,7 +1521,7 @@ impl Session {
             channels: info
                 .channels
                 .iter()
-                .map(|c| ChannelRow { id: c.id, name: c.name.clone(), color: c.color, visible: c.visible, show_masked: c.show_masked, active: info.active_channel == Some(c.id) })
+                .map(|c| ChannelRow { id: c.id, name: c.name.clone(), color: c.color, visible: c.visible, show_masked: c.show_masked, color_tag: c.color_tag, active: info.active_channel == Some(c.id) })
                 .collect(),
             components: s.engine.components(s.doc).unwrap_or_default(),
             colormap: info.colormap.clone().unwrap_or_default(),
@@ -1522,7 +1529,7 @@ impl Session {
             quick_mask: info.quick_mask,
             quick_mask_inverted: info.quick_mask_inverted,
             sample_points: info.sample_points.iter().map(|p| SamplePointRow { id: p.id, x: p.x, y: p.y, mode: p.pick_mode }).collect(),
-            paths: info.paths.iter().map(|p| PathRow { id: p.id, name: p.name.clone(), visible: p.visible, active: info.active_path == Some(p.id), strokes: p.strokes.clone() }).collect(),
+            paths: info.paths.iter().map(|p| PathRow { id: p.id, name: p.name.clone(), visible: p.visible, active: info.active_path == Some(p.id), color_tag: p.color_tag, strokes: p.strokes.clone() }).collect(),
             revision: info.revision.0,
             can_undo: us.current > 0,
             dirty: info.is_dirty(),
@@ -2055,6 +2062,26 @@ impl Session {
             }
         }
         added
+    }
+
+    /// `gimp_data_factory_data_refresh` for the brush folder: brushes whose file is gone are dropped, the rest are read
+    /// again and new files are added.
+    fn refresh_brushes(&self) {
+        let Some(dir) = self.model().brush_dir else { return };
+        let gone: Vec<String> = brush_files().iter().filter(|(_, path)| path.parent() == Some(dir.as_path()) && !path.exists()).map(|(name, _)| name.clone()).collect();
+        for name in gone {
+            brush_files().remove(&name);
+            self.0.engine.remove_brush(&name);
+        }
+        self.load_brush_dir(&dir);
+        let names: Vec<String> = self.0.engine.brushes().into_iter().map(|b| b.name).collect();
+        self.edit_model(|m| {
+            m.brush_specs.retain(|s| names.contains(&s.name));
+            if !names.contains(&m.brush_name) {
+                m.brush_name = names.first().cloned().unwrap_or_default();
+            }
+            m.brush_names = names;
+        });
     }
 
     /// Picks the brush of the active paint tool. GIMP links the brush's own values into the options when the brush
@@ -3448,6 +3475,8 @@ impl Session {
             Intent::PathToSelection(path, op) => self.host().edit("Path to Selection", Command::Select { doc, op, shape: SelectionShape::FromPath(path) }),
             Intent::SelectPath(path) => sync(Command::SetActivePath { doc, path }),
             Intent::SetPathVisible(path, visible) => self.host().edit("Path Visibility", Command::SetPathVisible { doc, path, visible }),
+            Intent::SetItemColorTag(item, tag) => self.host().edit("Set Item Color Tag", Command::SetItemColorTag { doc, item, tag }),
+            Intent::RefreshBrushes => self.refresh_brushes(),
             Intent::RenamePath(path, name) => self.host().edit("Rename Path", Command::RenamePath { doc, path, name }),
             Intent::DuplicatePath(path) => self.host().edit("Duplicate Path", Command::DuplicatePath { doc, path }),
             Intent::DeletePath(path) => self.host().edit("Delete Path", Command::DeletePath { doc, path }),

@@ -889,6 +889,13 @@ impl Mirror {
     }
 }
 
+/// `Command::SetItemColorTag` 的對象。
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum TaggedItem {
+    Channel(ChannelId),
+    Path(crate::PathId),
+}
+
 #[derive(Clone, Debug, PartialEq)]
 #[non_exhaustive]
 pub enum Command {
@@ -1015,6 +1022,8 @@ pub enum Command {
     SetActiveChannel { doc: DocId, channel: Option<ChannelId> },
     /// 通道的疊色屬性(`gimp_channel_set_color`、`gimp_item_set_visible`、`gimp_channel_set_show_masked`)。
     SetChannelProps { doc: DocId, channel: ChannelId, visible: Option<bool>, color: Option<Rgba>, show_masked: Option<bool> },
+    /// 通道或路徑的色彩標籤(`gimp_item_set_color_tag`;圖層走 `SetLayerProps`)。
+    SetItemColorTag { doc: DocId, item: TaggedItem, tag: u8 },
     /// 把通道在選取範圍內的值設成 `value`(沒有選取時整個通道),Edit > Fill / Clear 在通道上用。
     FillChannel { doc: DocId, channel: ChannelId, value: u8 },
     /// Select > Toggle Quick Mask。

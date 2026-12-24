@@ -830,13 +830,14 @@ fn effect_color(encoding: &str, pixel: &[u8]) -> Result<[f32; 4]> {
 struct ChannelLook {
     opacity: f32,
     visible: bool,
+    color_tag: u8,
     /// 自訂通道才有:(顏色 RGB, show_masked, 是編輯目標)。
     custom: Option<([u8; 3], bool, bool)>,
 }
 
 impl Default for ChannelLook {
     fn default() -> Self {
-        ChannelLook { opacity: 1.0, visible: true, custom: None }
+        ChannelLook { opacity: 1.0, visible: true, color_tag: 0, custom: None }
     }
 }
 
@@ -855,6 +856,9 @@ fn write_path(o: &mut Out, p: &gimp_engine::PathInfo, active: bool, tattoo: u32)
         o.prop(PROP_SELECTED_PATH, &[]);
     }
     o.prop_u32(PROP_VISIBLE, p.visible as u32);
+    if p.color_tag != 0 {
+        o.prop_u32(PROP_COLOR_TAG, p.color_tag as u32);
+    }
     o.prop_u32(PROP_TATTOO, tattoo);
     o.prop(PROP_END, &[]);
     o.u32(1);
@@ -1013,6 +1017,9 @@ fn write_channel(o: &mut Out, w: u32, h: u32, name: &str, look: &ChannelLook, da
     o.prop_u32(PROP_OPACITY, (look.opacity * 255.0 + 0.5) as u32);
     o.prop(PROP_FLOAT_OPACITY, &look.opacity.to_be_bytes());
     o.prop_u32(PROP_VISIBLE, look.visible as u32);
+    if look.color_tag != 0 {
+        o.prop_u32(PROP_COLOR_TAG, look.color_tag as u32);
+    }
     if let Some((rgb, show_masked, _)) = look.custom {
         o.prop_u32(PROP_SHOW_MASKED, show_masked as u32);
         o.prop(PROP_COLOR, &rgb);
@@ -1238,7 +1245,7 @@ impl FileFormat for XcfFormat {
             o.patch_offset(table + (n + 1 + i) as u64 * 8, at);
             let (data, bpp) = mask_bytes(&(input.read_channel)(c.id)?.data, info.format.precision);
             let rgb = [c.color.r, c.color.g, c.color.b].map(|v| (v.clamp(0.0, 1.0) * 255.0 + 0.5) as u8);
-            let look = ChannelLook { opacity: c.color.a.clamp(0.0, 1.0), visible: c.visible, custom: Some((rgb, c.show_masked, info.active_channel == Some(c.id))) };
+            let look = ChannelLook { opacity: c.color.a.clamp(0.0, 1.0), visible: c.visible, color_tag: c.color_tag, custom: Some((rgb, c.show_masked, info.active_channel == Some(c.id))) };
             write_channel(&mut o, info.size.w, info.size.h, &c.name, &look, &data, bpp)?;
         }
         // 路徑接在通道後面(通道結尾的 0 之後)。
@@ -1541,6 +1548,7 @@ fn load(bytes: &[u8]) -> Result<LoadedImage> {
                 color: gimp_engine::Rgba { r: look.rgb[0] as f32 / 255.0, g: look.rgb[1] as f32 / 255.0, b: look.rgb[2] as f32 / 255.0, a: look.opacity },
                 visible: look.visible,
                 show_masked: look.show_masked,
+                color_tag: look.color_tag,
                 active: look.active,
             });
         }
@@ -2027,7 +2035,7 @@ fn read_path(r: &mut In, at: u64) -> Result<Option<(gimp_engine::PathInfo, bool,
     let name = r.string()?;
     let len = r.u32()? as usize;
     let base = r.p;
-    let (mut visible, mut active, mut tattoo) = (true, false, 0);
+    let (mut visible, mut active, mut tattoo, mut color_tag) = (true, false, 0, 0);
     loop {
         let (prop, size) = (r.u32()?, r.u32()? as usize);
         if prop == PROP_END {
@@ -2038,6 +2046,7 @@ fn read_path(r: &mut In, at: u64) -> Result<Option<(gimp_engine::PathInfo, bool,
             PROP_SELECTED_PATH => active = true,
             PROP_VISIBLE if size >= 4 => visible = r.u32()? != 0,
             PROP_TATTOO if size >= 4 => tattoo = r.u32()?,
+            PROP_COLOR_TAG if size >= 4 => color_tag = r.u32()?.min(8) as u8,
             _ => {}
         }
         r.seek(end as u64)?;
@@ -2067,7 +2076,7 @@ fn read_path(r: &mut In, at: u64) -> Result<Option<(gimp_engine::PathInfo, bool,
         }
     }
     r.seek((base + len) as u64)?;
-    Ok(Some((gimp_engine::PathInfo { id: gimp_engine::PathId(0), name, visible, strokes }, active, tattoo)))
+    Ok(Some((gimp_engine::PathInfo { id: gimp_engine::PathId(0), name, visible, strokes, color_tag }, active, tattoo)))
 }
 
 /// `xcf_load_channel`(圖層遮罩):8 位元灰階的第一層級分塊 → `GRAY8`。
@@ -2083,6 +2092,7 @@ struct ChannelProps {
     opacity: f32,
     visible: bool,
     show_masked: bool,
+    color_tag: u8,
     active: bool,
 }
 
@@ -2093,7 +2103,7 @@ fn read_channel(r: &mut In, head: &Header, at: u64, w: u32, h: u32, compression:
         return Err(err("a channel does not match its image's or layer's size"));
     }
     let name = r.string()?;
-    let mut p = ChannelProps { name, is_selection: false, rgb: [0; 3], opacity: 1.0, visible: false, show_masked: false, active: false };
+    let mut p = ChannelProps { name, is_selection: false, rgb: [0; 3], opacity: 1.0, visible: false, show_masked: false, color_tag: 0, active: false };
     let mut float_opacity = None;
     loop {
         let (prop, size) = (r.u32()?, r.u32()? as usize);
@@ -2108,6 +2118,7 @@ fn read_channel(r: &mut In, head: &Header, at: u64, w: u32, h: u32, compression:
             PROP_FLOAT_OPACITY if size >= 4 => float_opacity = Some(r.f32()?.clamp(0.0, 1.0)),
             PROP_VISIBLE if size >= 4 => p.visible = r.u32()? != 0,
             PROP_SHOW_MASKED if size >= 4 => p.show_masked = r.u32()? != 0,
+            PROP_COLOR_TAG if size >= 4 => p.color_tag = r.u32()?.min(8) as u8,
             PROP_COLOR if size >= 3 => p.rgb = [r.u8()?, r.u8()?, r.u8()?],
             _ => {}
         }

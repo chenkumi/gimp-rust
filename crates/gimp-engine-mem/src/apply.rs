@@ -389,6 +389,7 @@ pub fn label_of(cmd: &Command) -> String {
         Command::TransformPath { .. } => "Transform Path",
         Command::SetActivePath { .. } => "Select Path",
         Command::SetPathVisible { .. } => "Path Visibility",
+        Command::SetItemColorTag { .. } => "Set Item Color Tag",
         Command::DeletePath { .. } => "Delete Path",
         Command::RenamePath { .. } => "Rename Path",
         Command::DuplicatePath { .. } => "Duplicate Path",
@@ -504,6 +505,7 @@ fn supports_16_bit(cmd: &Command) -> bool {
         | Command::EditPath { .. }
         | Command::SetActivePath { .. }
         | Command::SetPathVisible { .. }
+        | Command::SetItemColorTag { .. }
         | Command::AddEffect { .. }
         | Command::SetEffect { .. }
         | Command::SetEffectBlend { .. }
@@ -610,6 +612,7 @@ fn supports_float(cmd: &Command) -> bool {
             | Command::EditPath { .. }
             | Command::SetActivePath { .. }
             | Command::SetPathVisible { .. }
+            | Command::SetItemColorTag { .. }
             | Command::AddEffect { .. }
             | Command::SetEffect { .. }
             | Command::SetEffectBlend { .. }
@@ -966,7 +969,7 @@ fn restore_masked(state: &mut crate::state::State, kept: Vec<Masked>) {
 fn add_path(work: &mut Work, name: &str, strokes: Vec<gimp_engine::PathStroke>) {
     let id = crate::path::next_id(&work.state.paths);
     let name = unique_name(work.state.paths.iter().map(|p| p.name.as_str()), name, "Path");
-    work.state.paths.insert(0, gimp_engine::PathInfo { id, name, visible: true, strokes });
+    work.state.paths.insert(0, gimp_engine::PathInfo { id, name, visible: true, strokes, color_tag: 0 });
     work.state.active_path = Some(id);
     work.mark_structure();
 }
@@ -1884,7 +1887,7 @@ fn apply_inner(work: &mut Work, cmd: Command, env: &Env<'_>) -> Result<CommandOu
                 Some(id) => id,
                 None => {
                     let id = crate::path::next_id(&work.state.paths);
-                    work.state.paths.push(gimp_engine::PathInfo { id, name: "Unnamed".into(), visible: true, strokes: vec![] });
+                    work.state.paths.push(gimp_engine::PathInfo { id, name: "Unnamed".into(), visible: true, strokes: vec![], color_tag: 0 });
                     work.state.active_path = Some(id);
                     id
                 }
@@ -1897,6 +1900,16 @@ fn apply_inner(work: &mut Work, cmd: Command, env: &Env<'_>) -> Result<CommandOu
                 find_path_mut(&mut work.state, id)?;
             }
             work.state.active_path = path;
+            work.mark_structure();
+        }
+        Command::SetItemColorTag { item, tag, .. } => {
+            let tag = tag.min(8);
+            match item {
+                gimp_engine::command::TaggedItem::Channel(id) => {
+                    work.state.channels.iter_mut().find(|c| c.id == id).ok_or_else(|| EngineError::NotAllowed("the channel does not exist".into()))?.color_tag = tag;
+                }
+                gimp_engine::command::TaggedItem::Path(id) => find_path_mut(&mut work.state, id)?.color_tag = tag,
+            }
             work.mark_structure();
         }
         Command::SetPathVisible { path, visible, .. } => {
@@ -1923,7 +1936,7 @@ fn apply_inner(work: &mut Work, cmd: Command, env: &Env<'_>) -> Result<CommandOu
             let id = crate::channel::next_id(&work.state.channels);
             let name = unique_name(work.state.channels.iter().map(|c| c.name.as_str()), "Channel", "Channel");
             let color = Rgba { r: 0.0, g: 0.0, b: 0.0, a: 0.5 };
-            work.state.channels.insert(0, crate::channel::Channel { id, name, mask: None, color, visible: true, show_masked: false });
+            work.state.channels.insert(0, crate::channel::Channel { id, name, mask: None, color, visible: true, show_masked: false, color_tag: 0 });
             work.state.active_channel = Some(id);
             let size = work.state.size;
             work.mark_dirty(Rect::new(0, 0, size.w, size.h));
@@ -1987,7 +2000,7 @@ fn apply_inner(work: &mut Work, cmd: Command, env: &Env<'_>) -> Result<CommandOu
                 return Err(EngineError::NotAllowed("the selection has no outline".into()));
             }
             let id = crate::path::next_id(&work.state.paths);
-            work.state.paths.push(gimp_engine::PathInfo { id, name: "Selection".into(), visible: true, strokes });
+            work.state.paths.push(gimp_engine::PathInfo { id, name: "Selection".into(), visible: true, strokes, color_tag: 0 });
             work.state.active_path = Some(id);
             work.mark_structure();
         }
@@ -2011,7 +2024,7 @@ fn apply_inner(work: &mut Work, cmd: Command, env: &Env<'_>) -> Result<CommandOu
                 }
             }
             let id = crate::path::next_id(&work.state.paths);
-            work.state.paths.push(gimp_engine::PathInfo { id, name, visible: true, strokes });
+            work.state.paths.push(gimp_engine::PathInfo { id, name, visible: true, strokes, color_tag: 0 });
             work.state.active_path = Some(id);
             work.mark_structure();
         }

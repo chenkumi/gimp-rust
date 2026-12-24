@@ -22,6 +22,7 @@ pub struct Channel {
     pub color: Rgba,
     pub visible: bool,
     pub show_masked: bool,
+    pub color_tag: u8,
 }
 
 /// 存下來的選取範圍的預設屬性(`gimp_channel_init` 的黑色,`select_save_cmd_callback`:預設不可見;
@@ -33,13 +34,13 @@ pub const QUICK_MASK_NAME: &str = "Quick Mask";
 
 impl Channel {
     pub fn saved(id: ChannelId, name: String, mask: Option<Arc<Selection>>) -> Self {
-        Channel { id, name, mask, color: BLACK, visible: false, show_masked: true }
+        Channel { id, name, mask, color: BLACK, visible: false, show_masked: true, color_tag: 0 }
     }
 }
 
 impl Channel {
     pub fn info(&self) -> ChannelInfo {
-        ChannelInfo { id: self.id, name: self.name.clone(), color: self.color, visible: self.visible, show_masked: self.show_masked }
+        ChannelInfo { id: self.id, name: self.name.clone(), color: self.color, visible: self.visible, show_masked: self.show_masked, color_tag: self.color_tag }
     }
 }
 

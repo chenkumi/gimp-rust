@@ -313,3 +313,21 @@ fn the_alpha_changing_layer_modes_survive_a_save() {
         assert_eq!(e.document(doc2).unwrap().layers[0].blend, mode);
     }
 }
+
+#[test]
+fn channel_and_path_colour_tags_survive_a_file() {
+    use gimp_engine::command::TaggedItem;
+    let e = MemEngine::new();
+    let doc = doc_with_layers(&e, 32, 16);
+    e.execute(Command::NewChannel { doc }).unwrap();
+    e.execute(Command::AddPath { doc, name: "P".into(), strokes: vec![] }).unwrap();
+    let info = e.document(doc).unwrap();
+    e.execute(Command::SetItemColorTag { doc, item: TaggedItem::Channel(info.channels[0].id), tag: 6 }).unwrap();
+    e.execute(Command::SetItemColorTag { doc, item: TaggedItem::Path(info.paths[0].id), tag: 200 }).unwrap();
+    let path = tmp("tags.xcf");
+    e.execute(Command::SaveDocument { doc, path: path.clone() }).unwrap();
+    let e2 = MemEngine::new();
+    let doc2 = e2.execute(Command::OpenDocument { path }).unwrap().created_docs[0];
+    let got = e2.document(doc2).unwrap();
+    assert_eq!((got.channels[0].color_tag, got.paths[0].color_tag), (6, 8), "tags above 8 are clamped");
+}

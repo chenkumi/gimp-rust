@@ -429,6 +429,8 @@ pub struct ChannelInfo {
     pub visible: bool,
     /// `true`:顏色蓋在遮罩值低(未選取)的地方(Quick Mask 與存下來的選取範圍),`false`:蓋在遮罩值高的地方。
     pub show_masked: bool,
+    /// `GimpColorTag`(同 `LayerFlags::color_tag`)。
+    pub color_tag: u8,
 }
 
 /// 貝茲筆劃的一個錨點與它的兩個控制柄(`GimpAnchor` 的 handle / anchor / handle 三元組),座標是影像座標。
@@ -512,6 +514,8 @@ pub struct PathInfo {
     pub name: String,
     pub visible: bool,
     pub strokes: Vec<PathStroke>,
+    /// `GimpColorTag`(同 `LayerFlags::color_tag`)。
+    pub color_tag: u8,
 }
 
 /// 內容鎖(`locked`)以外的鎖定與色彩標籤(`GimpItem` / `GimpLayer`)。

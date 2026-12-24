@@ -4323,6 +4323,18 @@ fn is_locked(l: &LayerRow) -> bool {
     [LayerLock::Pixels, LayerLock::Position, LayerLock::Alpha, LayerLock::Visibility].into_iter().any(|k| k.is_set(l))
 }
 
+/// GIMP's colour tag names; the index is the `GimpColorTag` value.
+const COLOR_TAGS: [&str; 9] = ["None", "Blue", "Green", "Yellow", "Orange", "Brown", "Red", "Violet", "Gray"];
+
+/// The Color Tag submenu of a channel or a path.
+fn tag_entries(item: gimp_engine::command::TaggedItem, current: impl Fn() -> u8 + Clone + 'static) -> Entry {
+    let entries = COLOR_TAGS.iter().enumerate().map(|(i, label)| {
+        let current = current.clone();
+        check_entry(label, move || current() == i as u8, move || dispatch(Intent::SetItemColorTag(item, i as u8)))
+    });
+    Entry::Sub("Color Tag".into(), entries.collect())
+}
+
 /// The active layer's locks and colour tag (the layers panel's lock button and Layer > Lock / Color Tag).
 fn lock_entries() -> Vec<Entry> {
     let lock = |label: &str, kind: LayerLock| {
@@ -4332,8 +4344,7 @@ fn lock_entries() -> Vec<Entry> {
             }
         })
     };
-    let tags = ["None", "Blue", "Green", "Yellow", "Orange", "Brown", "Red", "Violet", "Gray"];
-    let tags = tags.iter().enumerate().map(|(i, label)| {
+    let tags = COLOR_TAGS.iter().enumerate().map(|(i, label)| {
         check_entry(label, move || active_layer().is_some_and(|l| l.flags.color_tag == i as u8), move || {
             if let Some(l) = active_layer() {
                 dispatch(Intent::SetColorTag(l.id, i as u8));
@@ -4864,7 +4875,8 @@ fn brushes_section() -> impl IntoElement {
                         .child(chip(|| "New".into(), || false, || session().new_brush()))
                         .child(chip(|| "Duplicate".into(), || false, || dispatch(Intent::DuplicateBrush)))
                         .child(delete_chip(|| format!("brush {}", model().brush_name), || Intent::DeleteBrush))
-                        .child(chip(|| "Import…".into(), || false, import_resource)),
+                        .child(chip(|| "Import…".into(), || false, import_resource))
+                        .child(chip(|| "Refresh".into(), || false, || dispatch(Intent::RefreshBrushes))),
                 )
                 .child(view().flex_row().flex_wrap().gap(px(GAP)).child(each(|| model().brush_names.clone(), |n: &String| n.clone(), tile)))
         },
@@ -5593,6 +5605,7 @@ fn channel_row(item: ReadSignal<app_core::ChannelRow>, _index: ReadSignal<usize>
         to_selection("Intersect with Selection", app_core::SelectionOp::Intersect),
         Entry::Sep,
         Entry::Sub("Channel Attributes".into(), attributes),
+        tag_entries(gimp_engine::command::TaggedItem::Channel(id), move || row().map_or(0, |c| c.color_tag)),
         intent_entry("Raise Channel", Intent::MoveChannel(id, -1)),
         intent_entry("Lower Channel", Intent::MoveChannel(id, 1)),
         intent_entry("Duplicate Channel", Intent::DuplicateChannel(id)),
@@ -5605,6 +5618,7 @@ fn channel_row(item: ReadSignal<app_core::ChannelRow>, _index: ReadSignal<usize>
         .px(px(PAD))
         .h(px(48.0))
         .bg(move || rgb(if item.get().active { BTN_ON() } else { PANEL() }))
+        .child(when(move || item.get().color_tag != 0, move || view().w(px(4.0)).h(px(36.0)).bg(move || rgb(color_tag(item.get().color_tag)))))
         .child(
             button()
                 .accessibility_label("Channel visibility").tooltip(hint(|| "Channel visibility".into()))
@@ -5662,6 +5676,7 @@ fn path_row(item: ReadSignal<app_core::PathRow>, _index: ReadSignal<usize>) -> i
         entry("Export Path…", move || export_paths(Some(id))),
         intent_entry("Duplicate Path", Intent::DuplicatePath(id)),
         intent_entry("Delete Path", Intent::DeletePath(id)),
+        tag_entries(gimp_engine::command::TaggedItem::Path(id), move || model().paths.into_iter().find(|p| p.id == id).map_or(0, |p| p.color_tag)),
     ];
     view()
         .flex_row()
@@ -5670,6 +5685,7 @@ fn path_row(item: ReadSignal<app_core::PathRow>, _index: ReadSignal<usize>) -> i
         .px(px(PAD))
         .h(px(48.0))
         .bg(move || rgb(if item.get().active { BTN_ON() } else { PANEL() }))
+        .child(when(move || item.get().color_tag != 0, move || view().w(px(4.0)).h(px(36.0)).bg(move || rgb(color_tag(item.get().color_tag)))))
         .child(
             button()
                 .accessibility_label("Path visibility").tooltip(hint(|| "Path visibility".into()))
