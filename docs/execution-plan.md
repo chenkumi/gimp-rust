@@ -236,7 +236,7 @@
 |---|---|---|---|---|
 | 1 | 文件整理 | `tool-roadmap.md` 對照程式,改掉已完成卻寫缺的內容 | 逐項在程式裡找到依據 | 完成 |
 | 2 | BMP | 依 `plug-ins/file-bmp`:讀(1/4/8/16/24/32 位元、RLE、由下往上)、寫(預設值照 GIMP) | 引擎測試、與 GIMP 互讀 | 完成:8 種 GIMP 匯出的檔案雙向比對差 0。未做:OS/2 Huffman、64 位元浮點、匯出選項 |
-| 3 | TIFF | 依 `plug-ins/file-tiff`:8/16 位元、灰階 / RGB / Alpha、多頁開成多圖層、常見壓縮、ICC、解析度 | 同上 | |
+| 3 | TIFF | 依 `plug-ins/file-tiff`:8/16 位元、灰階 / RGB / Alpha、多頁開成多圖層、常見壓縮、ICC、解析度 | 同上 | 完成:8 種(含 LZW、deflate、PackBits、灰階、索引色、16 位元、多圖層)與 GIMP 3.2.8 比對差 ≤1。自己解析格式(`tiff` 套件不支援索引色與灰階加 alpha)。未做:BigTIFF、浮點、CMYK、JPEG / 傳真壓縮、匯出選項 |
 | 4 | GIF | 依 `file-gif-load.c`、`file-gif-export.c`:讀(多格開成多圖層、透明)、寫(索引色) | 同上 | |
 | 5 | PSD | 依 `plug-ins/file-psd`:先讀(圖層、群組、混合模式、遮罩、不透明度),再寫;範圍與做不到的記在檔頭 | 引擎測試、與 GIMP 互讀 | |
 | 6 | 濾鏡比對收尾 | `filter-compare.md` 未查清的項目 | 重跑比對工具;修正處加引擎測試 | |

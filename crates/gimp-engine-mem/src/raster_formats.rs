@@ -55,12 +55,13 @@ fn orientation(exif: &[u8]) -> u16 {
     (0..count).map(|n| ifd + 2 + n * 12).find(|&e| u16_at(e) == Some(0x0112)).and_then(|e| u16_at(e + 8)).filter(|v| (1..=8).contains(v)).unwrap_or(1)
 }
 
-/// 依 EXIF 方向把 RGBA8 轉正;回傳新的寬高與像素。
-fn orient(w: u32, h: u32, data: Vec<u8>, o: u16) -> (u32, u32, Vec<u8>) {
+/// 依 EXIF / TIFF 方向把 RGBA(8 或 16 位元)轉正;回傳新的寬高與像素。
+pub(crate) fn orient(w: u32, h: u32, data: Vec<u8>, o: u16) -> (u32, u32, Vec<u8>) {
     if o == 1 {
         return (w, h, data);
     }
     let (nw, nh) = if o >= 5 { (h, w) } else { (w, h) };
+    let unit = data.len() / (w as usize * h as usize).max(1);
     let mut out = Vec::with_capacity(data.len());
     for y in 0..nh {
         for x in 0..nw {
@@ -73,8 +74,8 @@ fn orient(w: u32, h: u32, data: Vec<u8>, o: u16) -> (u32, u32, Vec<u8>) {
                 7 => (w - 1 - y, h - 1 - x),
                 _ => (w - 1 - y, x),
             };
-            let i = (sy as usize * w as usize + sx as usize) * 4;
-            out.extend_from_slice(&data[i..i + 4]);
+            let i = (sy as usize * w as usize + sx as usize) * unit;
+            out.extend_from_slice(&data[i..i + unit]);
         }
     }
     (nw, nh, out)
