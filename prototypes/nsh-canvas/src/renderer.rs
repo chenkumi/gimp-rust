@@ -69,7 +69,7 @@ fn vs(@location(0) p: vec2<f32>, @location(1) s: f32) -> VOut {
 fn fs(i: VOut) -> @location(0) vec4<f32> {
     // 2 and 3: the grid's black and white, half transparent; -(1 + 0xRRGGBB): a grid colour of the image.
     if (i.shade < -0.5) {
-        let c = u32(-i.shade - 0.5);
+        let c = u32(-i.shade) - 1u;
         return vec4<f32>(f32((c >> 16u) & 255u) / 255.0, f32((c >> 8u) & 255u) / 255.0, f32(c & 255u) / 255.0, 0.5);
     }
     // 4: the selected text's highlight, translucent blue (the characters stay readable).
