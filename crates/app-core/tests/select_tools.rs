@@ -575,3 +575,32 @@ fn foreground_select_takes_what_is_painted_on_enter() {
     let b = info.selection_bounds.expect("selection");
     assert_eq!((b.x, b.y, b.w, b.h), (100, 100, 50, 50));
 }
+
+/// Abort 排在耗時計算後面時,那個計算要略過且不算失敗。用 waker 讓執行緒停在 Begin 完成處,順序就是確定的。
+#[test]
+fn an_abort_skips_the_task_waiting_in_front_of_it() {
+    use gimp_engine::command::{Command, SelectionOp, SelectionShape};
+    let s = app_core::Session::new(200, 200);
+    let doc = gimp_engine::Engine::documents(s.engine())[0];
+    settle(&s);
+    let (release, blocked) = std::sync::mpsc::channel::<()>();
+    let blocked = std::sync::Mutex::new(Some(blocked));
+    let host = s.host();
+    let executor = host.executor();
+    executor.set_waker(move || {
+        if let Some(b) = blocked.lock().unwrap().take() {
+            let _ = b.recv();
+        }
+    });
+    let i = executor.new_interaction();
+    executor.begin_transaction(i, "Test");
+    // 這個命令真的執行的話會失敗(沒有這個圖層)。
+    let shape = SelectionShape::Matting { layer: gimp_engine::LayerId(u64::MAX), outline: vec![], strokes: vec![], engine: Default::default(), iterations: 2 };
+    executor.tx_task(i, "Task", Command::Select { doc, op: SelectionOp::Replace, shape });
+    executor.abort_transaction(i);
+    release.send(()).unwrap();
+    executor.flush();
+    let done = executor.poll();
+    assert_eq!(done.len(), 3);
+    assert!(done.iter().all(|c| c.result.is_ok()), "a superseded task is not a failure: {done:?}");
+}

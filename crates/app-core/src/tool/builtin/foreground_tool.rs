@@ -10,7 +10,8 @@
 //! Not aligned: the outline is one free-hand drag (GIMP also takes polygon vertices); the preview is Quick Mask's red
 //! (GIMP: `mask-color`, blue, and a grayscale `preview-mode`) and shows the result combined with the selection in
 //! Add / Subtract / Intersect mode; no preview while Quick Mask is already on; the strokes are shown as thin lines;
-//! a computation that has started is not interrupted by the next stroke.
+//! a new or undone stroke cancels the
+//! computation still running (when the stroke is released, not while it is drawn).
 
 use gimp_engine::command::{MattingEngine, SelectionOp, SelectionShape, TrimapMark, TrimapStroke};
 use gimp_engine::extension::ParamType;

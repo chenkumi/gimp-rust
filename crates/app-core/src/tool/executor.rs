@@ -13,9 +13,11 @@
 //! - Adjacent `StrokeSegment`s of one interaction in the queue are merged into one (flow control, not a speed-up).
 //!   Adjacent layer offsets (a move drag) are replaced by the latest one: each costs a recomposite of the preview.
 //!   So are adjacent transform / warp previews.
+//! - An `Abort` makes the interaction's earlier `TxTask` (a long computation) pointless: a running one is cancelled,
+//!   a waiting one is skipped, and neither counts as a failure.
 
 use std::collections::{HashSet, VecDeque};
-use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
 use std::sync::mpsc::{channel, Sender};
 use std::sync::{Arc, Mutex};
 use std::thread::JoinHandle;
@@ -43,6 +45,8 @@ enum Kind {
     Execute(Command),
     Begin(String),
     TxExecute(Command),
+    /// A long `TxExecute` that a later `Abort` may cancel.
+    TxTask(Command),
     Commit,
     Abort,
     Undo,
@@ -78,7 +82,15 @@ pub struct Running {
     pub since: Instant,
 }
 
+/// What lets `abort_transaction` stop the computation in front of it.
+#[derive(Default)]
+struct Cancel {
+    abort: Option<(InteractionId, CommandId)>,
+    running: Option<(InteractionId, CommandId, Arc<AtomicBool>)>,
+}
+
 struct Shared {
+    cancel: Mutex<Cancel>,
     done: Mutex<Vec<Completion>>,
     in_flight: AtomicUsize,
     running: Mutex<Option<Running>>,
@@ -93,11 +105,13 @@ struct Worker {
     tx: Option<(InteractionId, Box<dyn Transaction>)>,
     failed: HashSet<InteractionId>,
     deferred: VecDeque<Msg>,
+    /// A `TxTask` of the open transaction was cancelled: it only waits for its `Abort`.
+    abandoned: bool,
 }
 
 impl Worker {
     fn new(engine: Arc<dyn Engine>, doc: DocId, shared: Arc<Shared>) -> Self {
-        Self { engine, doc, shared, tx: None, failed: HashSet::new(), deferred: VecDeque::new() }
+        Self { engine, doc, shared, tx: None, failed: HashSet::new(), deferred: VecDeque::new(), abandoned: false }
     }
 
     /// Handles a message; `next` yields further queued messages (used to merge stroke segments).
@@ -166,6 +180,26 @@ impl Worker {
         }
     }
 
+    fn task(&mut self, interaction: InteractionId, id: CommandId, command: Command) -> Result<(), String> {
+        let Some((_, tx)) = self.tx.as_mut().filter(|(o, _)| *o == interaction) else { return Err("no transaction open".to_string()) };
+        let flag = tx.cancel_flag().unwrap_or_default();
+        {
+            let mut cancel = self.shared.cancel.lock().unwrap();
+            if self.abandoned || cancel.abort.is_some_and(|(i, abort)| i == interaction && abort > id) {
+                self.abandoned = true;
+                return Ok(());
+            }
+            cancel.running = Some((interaction, id, flag.clone()));
+        }
+        let result = tx.execute(command).map(|_| ()).map_err(|e| e.to_string());
+        self.shared.cancel.lock().unwrap().running = None;
+        if flag.load(Ordering::SeqCst) {
+            self.abandoned = true;
+            return Ok(());
+        }
+        result
+    }
+
     fn finish(&self, interaction: InteractionId, command: CommandId, result: Result<(), String>) {
         self.shared.done.lock().unwrap().push(Completion { interaction, command, result });
         if let Some(w) = self.shared.waker.lock().unwrap().as_ref() {
@@ -220,13 +254,16 @@ impl Worker {
                 if self.tx.is_some() {
                     Err("a transaction is already open".to_string())
                 } else {
+                    self.abandoned = false;
                     self.engine.transaction(doc, &label).map(|t| self.tx = Some((interaction, t))).map_err(|e| e.to_string())
                 }
             }
             Kind::TxExecute(c) => match &mut self.tx {
+                Some((owner, _)) if *owner == interaction && self.abandoned => Ok(()),
                 Some((owner, t)) if *owner == interaction => t.execute(c).map(|_| ()).map_err(|e| e.to_string()),
                 _ => Err("no transaction open".to_string()),
             },
+            Kind::TxTask(c) => self.task(interaction, id, c),
             Kind::Commit => match self.tx.take() {
                 Some((owner, t)) if owner == interaction => t.commit().map(|_| ()).map_err(|e| e.to_string()),
                 other => {
@@ -306,7 +343,7 @@ impl Executor {
     }
 
     fn shared() -> Arc<Shared> {
-        Arc::new(Shared { done: Mutex::new(Vec::new()), in_flight: AtomicUsize::new(0), running: Mutex::new(None), waker: Mutex::new(None) })
+        Arc::new(Shared { cancel: Mutex::default(), done: Mutex::new(Vec::new()), in_flight: AtomicUsize::new(0), running: Mutex::new(None), waker: Mutex::new(None) })
     }
 
     /// Called from the executor thread after each completion, so the front end can wake up and `poll`.
@@ -336,6 +373,13 @@ impl Executor {
 
     fn submit(&self, interaction: InteractionId, label: &str, kind: Kind) -> CommandId {
         let id = CommandId(self.next_command.fetch_add(1, Ordering::SeqCst));
+        if matches!(kind, Kind::Abort) {
+            let mut cancel = self.shared.cancel.lock().unwrap();
+            cancel.abort = Some((interaction, id));
+            if let Some((_, _, flag)) = cancel.running.as_ref().filter(|(i, task, _)| *i == interaction && *task < id) {
+                flag.store(true, Ordering::SeqCst);
+            }
+        }
         self.shared.in_flight.fetch_add(1, Ordering::SeqCst);
         self.send(Msg::Cmd { interaction, id, label: label.to_string(), kind });
         id
@@ -357,6 +401,11 @@ impl Executor {
     /// 耗時的命令用這個:`label` 是進度列顯示的名稱。
     pub fn tx_execute_labelled(&self, interaction: InteractionId, label: &str, command: Command) -> CommandId {
         self.submit(interaction, label, Kind::TxExecute(command))
+    }
+
+    /// A `tx_execute_labelled` that a later `abort_transaction` of the same interaction cancels.
+    pub fn tx_task(&self, interaction: InteractionId, label: &str, command: Command) -> CommandId {
+        self.submit(interaction, label, Kind::TxTask(command))
     }
 
     pub fn commit_transaction(&self, interaction: InteractionId) -> CommandId {

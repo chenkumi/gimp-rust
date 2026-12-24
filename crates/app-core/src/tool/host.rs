@@ -424,7 +424,7 @@ impl ToolHost {
                 }
                 Action::TxTask { label, command } => {
                     let i = self.ensure_interaction();
-                    self.executor.tx_execute_labelled(i, &label, command);
+                    self.executor.tx_task(i, &label, command);
                 }
                 Action::CommitTransaction => {
                     let i = self.ensure_interaction();

@@ -14,6 +14,9 @@
 //! - 長時間運算(濾鏡)可以在不可變快照上平行執行;提交時若文件在期間被改動,
 //!   以 `EngineError::Conflict` 失敗,呼叫端決定重試或放棄。
 
+use std::sync::atomic::AtomicBool;
+use std::sync::Arc;
+
 use crate::command::{Command, CommandOutcome};
 use crate::error::Result;
 use crate::ids::{DocId, TransactionId};
@@ -31,4 +34,10 @@ pub trait Transaction: Send {
 
     /// 放棄所有修改,文件回到交易開始前的狀態,Undo 不留痕跡。
     fn rollback(self: Box<Self>) -> Result<()>;
+
+    /// 取消旗標:別的執行緒設為 true 後,進行中與之後的耗時命令以 `EngineError::Cancelled` 結束,
+    /// 交易只能回復。`None` = 不支援。
+    fn cancel_flag(&self) -> Option<Arc<AtomicBool>> {
+        None
+    }
 }

@@ -59,7 +59,7 @@ fn cost(f: Sample, b: Sample, color: [f32; 3], at: (i32, i32), record: &mut Reco
 }
 
 /// `matting_process`:回傳每個像素的 alpha(已知像素是 0 或 1)。
-fn matte(w: i32, h: i32, colors: &[[f32; 3]], trimap: &[u8], iterations: u32) -> Result<Vec<f32>> {
+fn matte(w: i32, h: i32, colors: &[[f32; 3]], trimap: &[u8], iterations: u32, is_cancelled: &dyn Fn() -> bool) -> Result<Vec<f32>> {
     let at = |x: i32, y: i32| (y * w + x) as usize;
     let neighbours = move |x: i32, y: i32| {
         (-1..=1).flat_map(move |dy| (-1..=1).map(move |dx| (x + dx, y + dy))).filter(move |&(x, y)| x >= 0 && y >= 0 && x < w && y < h)
@@ -93,6 +93,9 @@ fn matte(w: i32, h: i32, colors: &[[f32; 3]], trimap: &[u8], iterations: u32) ->
     fg.sort_by(|a, b| brightness(a).total_cmp(&brightness(b)));
     bg.sort_by(|a, b| brightness(a).total_cmp(&brightness(b)));
     for _ in 0..iterations {
+        if is_cancelled() {
+            return Err(EngineError::Cancelled);
+        }
         // 隨機搜尋:範圍每次減半。
         for &(x, y) in &unknown {
             let color = colors[at(x, y)];
@@ -203,7 +206,7 @@ pub(crate) fn select(
         .collect();
     let result = match engine {
         MattingEngine::Levin => crate::matting_levin::matte(w as usize, h as usize, &colors, &trimap, is_cancelled)?,
-        MattingEngine::Global => matte(w, h, &colors, &trimap, iterations)?,
+        MattingEngine::Global => matte(w, h, &colors, &trimap, iterations, is_cancelled)?,
     };
     Ok(Selection::from_fn(size, Rect { x: off.x, y: off.y, w: layer.size.w, h: layer.size.h }, |x, y| {
         let (lx, ly) = (x - off.x, y - off.y);
@@ -224,10 +227,10 @@ mod tests {
         let (w, h) = (20, 4);
         let colors: Vec<[f32; 3]> = (0..w * h).map(|i| [if i % w < w / 2 { 0.0 } else { 1.0 }; 3]).collect();
         let trimap: Vec<u8> = (0..w * h).map(|i| match i % w { 0 => BACKGROUND, x if x == w - 1 => FOREGROUND, _ => UNKNOWN }).collect();
-        let out = matte(w, h, &colors, &trimap, 2).unwrap();
+        let out = matte(w, h, &colors, &trimap, 2, &|| false).unwrap();
         for (i, a) in out.iter().enumerate() {
             assert_eq!(*a, colors[i][0], "pixel {i}");
         }
-        assert!(matte(w, h, &colors, &vec![BACKGROUND; (w * h) as usize], 2).is_err());
+        assert!(matte(w, h, &colors, &vec![BACKGROUND; (w * h) as usize], 2, &|| false).is_err());
     }
 }

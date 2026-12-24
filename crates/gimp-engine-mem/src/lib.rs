@@ -1757,6 +1757,10 @@ impl Transaction for MemTx {
     fn rollback(self: Box<Self>) -> Result<()> {
         Ok(())
     }
+
+    fn cancel_flag(&self) -> Option<Arc<AtomicBool>> {
+        Some(self.ctl.cancel.clone())
+    }
 }
 
 // ───────────────────────── 任務 ─────────────────────────

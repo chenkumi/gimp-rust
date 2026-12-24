@@ -305,6 +305,9 @@ fn solve_level(image: &Plane, trimap: &mut Plane, active: u32, mut levels: u32, 
     if w < MIN_LEVEL_DIAMETER || h < MIN_LEVEL_DIAMETER {
         levels = 0;
     }
+    if is_cancelled() {
+        return Err(EngineError::Cancelled);
+    }
     let mut alpha = None;
     if levels > 0 {
         let small = image.downsample();
@@ -349,6 +352,9 @@ fn solve_level(image: &Plane, trimap: &mut Plane, active: u32, mut levels: u32, 
         let mut x = alpha.unwrap_or_else(|| trimap.data.chunks_exact(2).map(|t| t[0]).collect());
         for v in &mut x {
             *v = v.clamp(0.0, 1.0);
+        }
+        if is_cancelled() {
+            return Err(EngineError::Cancelled);
         }
         Banded::laplacian(image, &known).solve(&b, &mut x, is_cancelled)?;
         for v in &mut x {
