@@ -4,6 +4,9 @@
 //! `matting_solve_level`、`matting_get_laplacian`、`matting_get_linear_coefficients`、`matting_downsample` /
 //! `_upsample` / `_convolve5` / `_fill_borders` / `_erode_range`。參數是 GIMP 傳的 levels = active-levels = 2,
 //! 其餘用 GEGL 預設(epsilon 1e-6、radius 1、threshold 0.02、lambda 100)。
+//! 三分圖的值照 GIMP 實際送進去的:GIMP 以線性 `Y u8` 畫三分圖(`gimpforegroundselecttool.c`,未知 = 128),
+//! GEGL 讀成 `Y'A`,未知因此是 0.7366 而不是 0.502。輸出的 `Y'` 寫進選取遮罩時 GIMP 不做轉換
+//! (`gimp_gegl_mask_combine_buffer`),這裡也直接用。
 //! 照原樣保留:`matting_convolve5` 寫回時整體往上偏兩列。
 //! 未對齊:GEGL 用 UMFPACK 直接解,這裡用 Jacobi 預條件的共軛梯度(殘差 1e-6 或 `CG_LIMIT` 次);
 //! 只解未知區外框(加邊界)內的像素,框外全是已知像素。
@@ -348,8 +351,12 @@ fn solve_level(image: &Plane, trimap: &mut Plane, active: u32, mut levels: u32, 
     if active >= levels || levels == 0 {
         let known: Vec<bool> = trimap.data.chunks_exact(2).map(|t| t[1] >= TRIMAP_ALPHA_THRESHOLD).collect();
         let b: Vec<f64> = trimap.data.chunks_exact(2).zip(&known).map(|(t, &k)| if k { LAMBDA * t[0] } else { 0.0 }).collect();
-        // 上一層的結果當起點:不影響解,只讓共軛梯度快很多。
-        let mut x = alpha.unwrap_or_else(|| trimap.data.chunks_exact(2).map(|t| t[0]).collect());
+        // 上一層的結果當起點,讓共軛梯度快很多;沒有上一層時,未知像素從 0.5 開始。
+        // 注意:起點在條件很差的方向上仍看得出來(例如一個視窗只有兩種顏色時,像素值只由 epsilon 項決定),
+        // 直接解沒有這個問題。
+        let mut x = alpha.unwrap_or_else(|| {
+            trimap.data.chunks_exact(2).map(|t| if t[0] > 0.1 && t[0] < 0.9 { 0.5 } else { t[0] }).collect()
+        });
         for v in &mut x {
             *v = v.clamp(0.0, 1.0);
         }
@@ -363,6 +370,12 @@ fn solve_level(image: &Plane, trimap: &mut Plane, active: u32, mut levels: u32, 
         return Ok(x);
     }
     Ok(alpha.expect("levels > 0"))
+}
+
+/// 線性的 8 位元值在 sRGB 曲線下的數值(babl 的 `Y u8` → `Y'`)。
+fn encoded(v: u8) -> f64 {
+    let v = v as f64 / 255.0;
+    if v <= 0.0031308 { v * 12.92 } else { 1.055 * v.powf(1.0 / 2.4) - 0.055 }
 }
 
 /// `colors` 是感知空間的 RGB,`trimap` 是 0 / 128 / 255(背景 / 未知 / 前景)。回傳每個像素的 alpha。
@@ -391,7 +404,7 @@ pub(crate) fn matte(w: usize, h: usize, colors: &[[f32; 3]], trimap: &[u8], is_c
             for c in 0..3 {
                 image.data[to * 3 + c] = colors[from][c] as f64;
             }
-            map.data[to * 2] = trimap[from] as f64 / 255.0;
+            map.data[to * 2] = encoded(trimap[from]);
             map.data[to * 2 + 1] = 1.0;
         }
     }
@@ -409,6 +422,14 @@ mod tests {
     use super::*;
 
     /// 兩色影像、中間一段是兩色各半的混合:closed-form matting 解出 0、0.5、1。
+    /// GIMP 3.2.8 實測:`Y u8` 128 轉 `Y'A` 是 0.7366,0 與 255 不變。
+    #[test]
+    fn the_trimap_values_are_what_gimp_hands_to_gegl() {
+        assert!((super::encoded(128) - 0.7366).abs() < 1e-4);
+        assert_eq!(super::encoded(0), 0.0);
+        assert!((super::encoded(255) - 1.0).abs() < 1e-12);
+    }
+
     #[test]
     fn a_blend_of_the_two_sides_gets_the_matching_alpha() {
         let (w, h) = (24, 12);
