@@ -702,6 +702,14 @@ pub enum Intent {
     ReplacePaletteColor,
     RenamePalette(String),
     DeletePalette,
+    DuplicatePalette,
+    /// A `.pat`, `.ggr` or `.gpl` file; the imported resource becomes the current one.
+    ImportResource(std::path::PathBuf),
+    /// These act on the current gradient / pattern.
+    DuplicateGradient,
+    DeleteGradient,
+    RenameGradient(String),
+    DeletePattern,
     /// Append the foreground colour to the selected palette (user palettes only).
     AddForegroundToPalette,
     SelectPattern(String),
@@ -862,6 +870,12 @@ impl Intent {
             Intent::ReplacePaletteColor => "replace-palette-color",
             Intent::RenamePalette(_) => "rename-palette",
             Intent::DeletePalette => "delete-palette",
+            Intent::DuplicatePalette => "duplicate-palette",
+            Intent::ImportResource(_) => "import-resource",
+            Intent::DuplicateGradient => "duplicate-gradient",
+            Intent::DeleteGradient => "delete-gradient",
+            Intent::RenameGradient(_) => "rename-gradient",
+            Intent::DeletePattern => "delete-pattern",
             Intent::SelectPattern(_) => "select-pattern",
             Intent::SelectFont(_) => "select-font",
             Intent::SetLayerText(_) => "set-layer-text",
@@ -3127,6 +3141,32 @@ impl Session {
                     self.edit_model(|m| (m.palette, m.palette_color) = (name, None));
                 }
             }
+            Intent::ImportResource(ref path) => match resources::import(path) {
+                Ok(resources::Imported::Pattern(name)) => self.dispatch(Intent::SelectPattern(name)),
+                Ok(resources::Imported::Gradient(name)) => self.dispatch(Intent::SelectGradient(name)),
+                Ok(resources::Imported::Palette(name)) => self.dispatch(Intent::SelectPalette(name)),
+                Err(e) => self.edit_model(|m| m.message = Some(e)),
+            },
+            Intent::DuplicatePalette => match resources::duplicate_palette(&m.palette) {
+                Ok(name) => self.dispatch(Intent::SelectPalette(name)),
+                Err(e) => self.edit_model(|m| m.message = Some(e)),
+            },
+            Intent::DuplicateGradient => match resources::duplicate_gradient(&m.gradient) {
+                Ok(name) => self.dispatch(Intent::SelectGradient(name)),
+                Err(e) => self.edit_model(|m| m.message = Some(e)),
+            },
+            Intent::DeleteGradient => match resources::delete_gradient(&m.gradient) {
+                Ok(()) => self.dispatch(Intent::SelectGradient(resources::DEFAULT_GRADIENT.into())),
+                Err(e) => self.edit_model(|m| m.message = Some(e)),
+            },
+            Intent::RenameGradient(ref new) => match resources::rename_gradient(&m.gradient, new) {
+                Ok(()) => self.dispatch(Intent::SelectGradient(new.trim().to_owned())),
+                Err(e) => self.edit_model(|m| m.message = Some(e)),
+            },
+            Intent::DeletePattern => match resources::delete_pattern(&m.pattern) {
+                Ok(()) => self.dispatch(Intent::SelectPattern(resources::DEFAULT_PATTERN.into())),
+                Err(e) => self.edit_model(|m| m.message = Some(e)),
+            },
             Intent::SelectPaletteColor(i) => self.edit_model(|m| m.palette_color = Some(i)),
             Intent::RemovePaletteColor | Intent::ReplacePaletteColor => {
                 let (name, selected) = self.edit_palette_target();
@@ -3174,7 +3214,7 @@ impl Session {
                 self.add_to_palette(color);
             }
             Intent::SelectPattern(name) => {
-                let Some(p) = resources::all().pattern(&name).cloned() else { return };
+                let Some(p) = resources::pattern(&name) else { return };
                 self.host().set_pattern(Some(p));
                 self.edit_model(|m| m.pattern = name);
             }
@@ -3221,7 +3261,7 @@ impl Session {
             }
             Intent::FillWithPattern => {
                 let Some(layer) = active else { return };
-                let Some(pattern) = resources::all().pattern(&m.pattern).cloned() else { return };
+                let Some(pattern) = resources::pattern(&m.pattern) else { return };
                 let fill = Command::PatternFill { doc, layer, at: None, also: Vec::new(), pattern, opacity: 1.0, options: Default::default(), mode: Default::default() };
                 self.host().edit("Fill with Pattern", fill);
             }

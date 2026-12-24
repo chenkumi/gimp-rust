@@ -280,6 +280,173 @@ pub fn save_gradient(g: &Gradient) -> Result<Arc<Gradient>, String> {
     Ok(g)
 }
 
+/// 使用者的圖樣(`.pat`):檔案路徑與內容。
+static USER_PATTERNS: RwLock<(Option<PathBuf>, Vec<(PathBuf, Arc<Pattern>)>)> = RwLock::new((None, Vec::new()));
+
+/// 設定使用者圖樣的資料夾並讀入其中的 `.pat`(名稱取檔頭裡的,重複時加「 #n」)。
+pub fn set_user_pattern_dir(dir: PathBuf) {
+    let mut paths: Vec<PathBuf> = std::fs::read_dir(&dir).into_iter().flatten().filter_map(|e| Some(e.ok()?.path())).filter(|p| p.extension().is_some_and(|x| x.eq_ignore_ascii_case("pat"))).collect();
+    paths.sort();
+    let mut user = USER_PATTERNS.write().unwrap();
+    *user = (Some(dir), Vec::new());
+    for path in paths {
+        let Ok(mut p) = std::fs::read(&path).map_err(|e| e.to_string()).and_then(|b| Pattern::parse_pat(&b)) else { continue };
+        p.name = unused(&p.name, " #", &user.1.iter().map(|(_, p)| p.name.clone()).chain(all().patterns.iter().map(|p| p.name.clone())).collect::<Vec<_>>());
+        user.1.push((path, Arc::new(p)));
+    }
+}
+
+/// 使用者的(在前)與內建的圖樣。
+pub fn patterns() -> Vec<Arc<Pattern>> {
+    USER_PATTERNS.read().unwrap().1.iter().map(|(_, p)| p).chain(&all().patterns).cloned().collect()
+}
+
+pub fn pattern(name: &str) -> Option<Arc<Pattern>> {
+    patterns().into_iter().find(|p| p.name == name)
+}
+
+/// `name`,已被使用時加上 `separator` 與最小的沒用過的號碼。
+fn unused(name: &str, separator: &str, taken: &[String]) -> String {
+    let free = |n: &str| !taken.iter().any(|t| t.eq_ignore_ascii_case(n));
+    std::iter::once(name.to_owned()).chain((1..).map(|i| format!("{name}{separator}{i}"))).find(|n| free(n)).expect("endless")
+}
+
+/// 可以當檔名的資源名稱。
+fn valid_name(name: &str) -> bool {
+    !name.is_empty() && !name.starts_with('.') && !name.chars().any(|c| c.is_control() || "\\/:*?\"<>|".contains(c))
+}
+
+/// 匯入的資源種類與它在清單裡的名稱。
+#[derive(Debug, PartialEq, Eq)]
+pub enum Imported {
+    Pattern(String),
+    Gradient(String),
+    Palette(String),
+}
+
+/// 把 `.pat` / `.ggr` / `.gpl` 讀進使用者資料夾。
+pub fn import(path: &std::path::Path) -> Result<Imported, String> {
+    let extension = path.extension().and_then(|x| x.to_str()).map(str::to_ascii_lowercase).unwrap_or_default();
+    let stem = path.file_stem().and_then(|s| s.to_str()).unwrap_or("Imported").to_owned();
+    let data = std::fs::read(path).map_err(|e| format!("Cannot read the file: {e}"))?;
+    let text = || String::from_utf8(data.clone()).map_err(|_| "The file is not text".to_owned());
+    let write = |dir: &Option<PathBuf>, file: String, bytes: &[u8]| -> Result<PathBuf, String> {
+        let Some(dir) = dir else { return Ok(PathBuf::from(file)) };
+        std::fs::create_dir_all(dir).and_then(|_| std::fs::write(dir.join(&file), bytes)).map_err(|e| format!("Cannot save the file: {e}"))?;
+        Ok(dir.join(file))
+    };
+    match extension.as_str() {
+        "pat" => {
+            let mut p = Pattern::parse_pat(&data)?;
+            p.name = unused(&p.name, " #", &patterns().iter().map(|p| p.name.clone()).collect::<Vec<_>>());
+            let mut user = USER_PATTERNS.write().unwrap();
+            // 檔名另外找沒用過的:兩個檔案的檔頭名稱與檔名互不相干。
+            let used: Vec<String> = user.1.iter().filter_map(|(p, _)| p.file_stem()?.to_str().map(str::to_owned)).collect();
+            let file = write(&user.0, format!("{}.pat", unused(&stem, "-", &used)), &data)?;
+            let name = p.name.clone();
+            user.1.insert(0, (file, Arc::new(p)));
+            Ok(Imported::Pattern(name))
+        }
+        "ggr" => {
+            let g = Gradient::parse_ggr(&text()?, &stem).map_err(|e| format!("Cannot read the gradient: {e}"))?;
+            let name = unused(&stem, " ", &gradients().iter().map(|g| g.name.clone()).collect::<Vec<_>>());
+            add_gradient(Gradient { name: name.clone(), ..g })?;
+            Ok(Imported::Gradient(name))
+        }
+        "gpl" => {
+            let p = Palette::parse_gpl(&text()?, &stem)?;
+            let name = unused(&stem, " ", &palettes().iter().map(|p| p.name.clone()).collect::<Vec<_>>());
+            add_palette(Palette { name: name.clone(), ..p })?;
+            Ok(Imported::Palette(name))
+        }
+        _ => Err("Only .pat, .ggr and .gpl files can be imported".into()),
+    }
+}
+
+/// 刪除使用者圖樣與它的檔案。
+pub fn delete_pattern(name: &str) -> Result<(), String> {
+    let mut user = USER_PATTERNS.write().unwrap();
+    let Some(i) = user.1.iter().position(|(_, p)| p.name == name) else {
+        return Err("This pattern is read-only".into());
+    };
+    if user.0.is_some() {
+        std::fs::remove_file(&user.1[i].0).map_err(|e| format!("Cannot delete the pattern: {e}"))?;
+    }
+    user.1.remove(i);
+    Ok(())
+}
+
+fn add_palette(p: Palette) -> Result<(), String> {
+    let mut user = USER.write().unwrap();
+    user.save(&p)?;
+    user.list.insert(0, Arc::new(p));
+    Ok(())
+}
+
+/// 任何調色盤(含內建)的可編輯複本,名稱是「… copy」(`gimp_data_factory_data_duplicate`)。
+pub fn duplicate_palette(name: &str) -> Result<String, String> {
+    let p = palette(name).ok_or("There is no such palette")?;
+    let copy = unused(&format!("{name} copy"), " ", &palettes().iter().map(|p| p.name.clone()).collect::<Vec<_>>());
+    add_palette(Palette { name: copy.clone(), ..(*p).clone() })?;
+    Ok(copy)
+}
+
+fn add_gradient(g: Gradient) -> Result<(), String> {
+    let mut user = USER_GRADIENTS.write().unwrap();
+    if let Some(dir) = &user.0 {
+        std::fs::create_dir_all(dir)
+            .and_then(|_| std::fs::write(dir.join(format!("{}.ggr", g.name)), g.to_ggr()))
+            .map_err(|e| format!("Cannot save the gradient: {e}"))?;
+    }
+    user.1.insert(0, Arc::new(g));
+    Ok(())
+}
+
+pub fn duplicate_gradient(name: &str) -> Result<String, String> {
+    let g = gradient(name).ok_or("There is no such gradient")?;
+    let copy = unused(&format!("{name} copy"), " ", &gradients().iter().map(|g| g.name.clone()).collect::<Vec<_>>());
+    add_gradient(Gradient { name: copy.clone(), ..(*g).clone() })?;
+    Ok(copy)
+}
+
+/// 刪除使用者漸層與它的檔案。
+pub fn delete_gradient(name: &str) -> Result<(), String> {
+    let mut user = USER_GRADIENTS.write().unwrap();
+    let Some(i) = user.1.iter().position(|g| g.name == name) else {
+        return Err("This gradient is read-only".into());
+    };
+    if let Some(dir) = &user.0 {
+        std::fs::remove_file(dir.join(format!("{name}.ggr"))).map_err(|e| format!("Cannot delete the gradient: {e}"))?;
+    }
+    user.1.remove(i);
+    Ok(())
+}
+
+pub fn rename_gradient(name: &str, new: &str) -> Result<(), String> {
+    let new = new.trim();
+    if new == name {
+        return Ok(());
+    }
+    if !valid_name(new) {
+        return Err("This is not a valid gradient name".into());
+    }
+    if gradients().iter().any(|g| g.name != name && g.name.eq_ignore_ascii_case(new)) {
+        return Err("A gradient with this name already exists".into());
+    }
+    let mut user = USER_GRADIENTS.write().unwrap();
+    let Some(i) = user.1.iter().position(|g| g.name == name) else {
+        return Err("This gradient is read-only".into());
+    };
+    let g = Gradient { name: new.to_owned(), ..(*user.1[i]).clone() };
+    if let Some(dir) = &user.0 {
+        std::fs::rename(dir.join(format!("{name}.ggr")), dir.join(format!("{new}.ggr")))
+            .and_then(|_| std::fs::write(dir.join(format!("{new}.ggr")), g.to_ggr()))
+            .map_err(|e| format!("Cannot rename the gradient: {e}"))?;
+    }
+    user.1[i] = Arc::new(g);
+    Ok(())
+}
+
 /// 一次載入、之後唯讀的資源。
 pub struct Resources {
     pub gradients: Vec<Arc<Gradient>>,

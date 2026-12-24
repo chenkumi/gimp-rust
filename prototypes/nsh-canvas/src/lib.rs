@@ -4428,11 +4428,71 @@ fn gradient_row(item: ReadSignal<String>, _index: ReadSignal<usize>) -> impl Int
 }
 
 /// Gradients: the list with a preview in the current colours; the chosen one is what the Gradient tool draws.
+/// What the gradient name field holds until Rename is pressed.
+#[derive(Clone, Default, PartialEq)]
+struct GradientName(String);
+
+fn import_resource() {
+    spawn_detached(async move {
+        let picked = FileDialog::new().title("Import").button_label("Import").filter(FileFilter::new("Patterns, gradients and palettes", ["pat", "ggr", "gpl"])).open_file().await;
+        match picked {
+            Ok(Some(path)) => dispatch(Intent::ImportResource(path)),
+            Ok(None) => {}
+            Err(e) => global::<FileStatus>().set(FileStatus(format!("Import failed: {e}"))),
+        }
+    });
+}
+
+fn gradient_tools() -> impl IntoElement {
+    view()
+        .flex_col()
+        .gap(px(GAP))
+        .p(px(PAD))
+        .child(
+            view()
+                .flex_row()
+                .flex_wrap()
+                .gap(px(GAP))
+                .child(chip(|| "Duplicate".into(), || false, || dispatch(Intent::DuplicateGradient)))
+                .child(chip(|| "Delete".into(), || false, || dispatch(Intent::DeleteGradient)))
+                .child(chip(|| "Import…".into(), || false, import_resource)),
+        )
+        .child(
+            view()
+                .flex_row()
+                .items_center()
+                .gap(px(GAP))
+                .child(
+                    nsh_core::element::input()
+                        .label("Gradient name")
+                        .value(|| model().gradient)
+                        .on_change(|t: &str| global::<GradientName>().set(GradientName(t.to_owned())))
+                        .on_focus(|| global::<ChooserOpen>().set(ChooserOpen(true)))
+                        .on_blur(|| global::<ChooserOpen>().set(ChooserOpen(false)))
+                        .flex_1()
+                        .h(px(FIELD_H))
+                        .px_2()
+                        .rounded(px(RADIUS))
+                        .bg(rgb(BTN()))
+                        .border_1()
+                        .border_color(rgb(BORDER()))
+                        .text_color(rgb(TEXT())),
+                )
+                .child(chip(|| "Rename".into(), || false, || {
+                    let GradientName(name) = global::<GradientName>().get();
+                    if !name.is_empty() {
+                        dispatch(Intent::RenameGradient(name));
+                        global::<GradientName>().set(GradientName::default());
+                    }
+                })),
+        )
+}
+
 fn gradients_section() -> impl IntoElement {
     view().flex_col().child(hairline()).child(section_header("Gradients", 1024)).child(when(
         || !folded(1024),
         || {
-            scroll().h(px(200.0)).child(each(
+            view().flex_col().child(gradient_tools()).child(scroll().h(px(200.0)).child(each(
                 || {
                     // A saved gradient becomes the active one: reading it brings the new name into the list.
                     let _ = model().gradient;
@@ -4440,7 +4500,7 @@ fn gradients_section() -> impl IntoElement {
                 },
                 |n: &String| n.clone(),
                 gradient_row,
-            ))
+            )))
         },
     ))
 }
@@ -4504,6 +4564,8 @@ fn palettes_section() -> impl IntoElement {
                     .flex_wrap()
                     .gap(px(GAP))
                     .child(chip(|| "New".into(), || false, || dispatch(Intent::NewPalette)))
+                    .child(chip(|| "Duplicate".into(), || false, || dispatch(Intent::DuplicatePalette)))
+                    .child(chip(|| "Import…".into(), || false, import_resource))
                     .child(chip(|| "Add color".into(), || false, || dispatch(Intent::AddForegroundToPalette)))
                     .child(chip(|| "Replace color".into(), || false, || dispatch(Intent::ReplacePaletteColor)))
                     .child(chip(|| "Remove color".into(), || false, || dispatch(Intent::RemovePaletteColor)))
@@ -4561,7 +4623,7 @@ fn patterns_section() -> impl IntoElement {
             TILES.with(|c| {
                 c.borrow_mut()
                     .entry(name.clone())
-                    .or_insert_with(|| match app_core::resources::all().pattern(&name) {
+                    .or_insert_with(|| match app_core::resources::pattern(&name) {
                         Some(p) => ImageSrc::rgba(p.w, p.h, p.rgba.clone()),
                         None => ImageSrc::rgba(1, 1, vec![0; 4]),
                     })
@@ -4579,7 +4641,17 @@ fn patterns_section() -> impl IntoElement {
     view().flex_col().child(hairline()).child(section_header("Patterns", 4096)).child(when(
         || !folded(4096),
         move || {
-            view().flex_row().flex_wrap().gap(px(GAP)).p(px(PAD)).child(each(|| app_core::resources::all().patterns.iter().map(|p| p.name.clone()).collect::<Vec<_>>(), |n: &String| n.clone(), tile))
+            // Importing and deleting change the model's pattern, which refreshes the list.
+            let names = || {
+                let _ = model().pattern;
+                app_core::resources::patterns().iter().map(|p| p.name.clone()).collect::<Vec<_>>()
+            };
+            view()
+                .flex_col()
+                .gap(px(GAP))
+                .p(px(PAD))
+                .child(view().flex_row().flex_wrap().gap(px(GAP)).child(chip(|| "Import…".into(), || false, import_resource)).child(chip(|| "Delete".into(), || false, || dispatch(Intent::DeletePattern))))
+                .child(view().flex_row().flex_wrap().gap(px(GAP)).child(each(names, |n: &String| n.clone(), tile)))
         },
     ))
 }

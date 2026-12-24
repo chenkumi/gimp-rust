@@ -242,3 +242,36 @@ fn an_edited_gradient_is_saved_as_custom() {
     assert_eq!(g.segments[0].kind, gimp_engine::SegmentType::Step);
     assert_eq!(gimp_engine::Gradient::parse_ggr(&g.to_ggr(), "x").unwrap().segments, g.segments);
 }
+
+#[test]
+fn imported_resources_can_be_copied_renamed_and_deleted() {
+    use app_core::resources as r;
+    let dir = std::env::temp_dir().join(format!("gimp-rust-import-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let mut pat = Vec::new();
+    for n in [24 + 4u32, 1, 1, 1, 3, u32::from_be_bytes(*b"GPAT")] {
+        pat.extend(n.to_be_bytes());
+    }
+    pat.extend(b"Red\0");
+    pat.extend([255, 0, 0]);
+    let file = dir.join("red.pat");
+    std::fs::write(&file, &pat).unwrap();
+    r::set_user_pattern_dir(dir.join("patterns"));
+    assert_eq!(r::import(&file), Ok(r::Imported::Pattern("Red".into())));
+    assert_eq!(r::import(&file), Ok(r::Imported::Pattern("Red #1".into())));
+    assert_eq!(std::fs::read_dir(dir.join("patterns")).unwrap().count(), 2);
+    r::delete_pattern("Red").unwrap();
+    r::set_user_pattern_dir(dir.join("patterns"));
+    assert_eq!(r::patterns()[0].name, "Red");
+    assert!(r::delete_pattern("Checks").is_err(), "built in");
+
+    r::set_user_gradient_dir(dir.join("gradients"));
+    let copy = r::duplicate_gradient(r::DEFAULT_GRADIENT).unwrap();
+    r::rename_gradient(&copy, "Mine").unwrap();
+    r::set_user_gradient_dir(dir.join("gradients"));
+    assert_eq!(r::gradients()[0].name, "Mine");
+    assert!(r::rename_gradient("Mine", "a/b").is_err());
+    r::delete_gradient("Mine").unwrap();
+    assert!(r::gradient("Mine").is_none());
+    std::fs::remove_dir_all(dir).ok();
+}
