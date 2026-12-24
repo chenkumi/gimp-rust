@@ -44,7 +44,7 @@
 | 7 | 裁切:固定比例 / 大小、構圖參考線、Allow growing | `gimpcropoptions.c`、`gimptoolrectangle.c` | app-core 測試 | 完成(畫面未驗證) |
 | 8 | 變形工具數值欄位、限制、共用待定變形 | `gimptransformgridtool.c` 與各工具 | app-core 測試 | 完成(手感未驗證) |
 | 9 | 通用濾鏡表單 | 依 `ProcedureInfo` 參數規格產生,再批次補濾鏡 | 引擎與 app-core 測試 | 完成(畫面未驗證) |
-| 10 | 非破壞性濾鏡(效果堆疊) | `AddEffect` 等五個命令、合成、XCF | 引擎測試 | 完成(畫面待目視) |
+| 10 | 非破壞性濾鏡(效果堆疊) | `AddEffect` 等五個命令、合成、XCF | 引擎測試 | 完成 |
 | 11 | 智慧剪刀 | `gimpiscissorstool.c` | 引擎與 app-core 測試 | 完成(手感與畫面未驗證) |
 | 12 | 文件更新 | `tool-roadmap.md` 過期描述 | 對照程式碼 | 草案完成(`ui-drafts.md`),待選 |
 
@@ -118,8 +118,8 @@
 | 7 | 透視仿製 | `gimpperspectiveclonetool.c` | 引擎與 app-core 測試 | 完成(畫面待目視;透視框只能拖四角) |
 | 8 | 無縫仿製 | `gimpseamlessclonetool.c` | 同上 | 完成(畫面待目視;網格改 8 px 方格內插) |
 | 9 | 前景選取、繪畫選取 | `gimpforegroundselecttool.c`、`gimppaintselecttool.c` | 同上 | 前景選取完成(global matting,GIMP 預設的 Levin 未移植;畫面待目視)。繪畫選取不做:GIMP 的 Playground 實驗工具,依賴 GEGL workshop 與外部 maxflow |
-| 10 | N 點變形、籠形變形 | `gimpnpointdeformationtool.c`、`gimpcagetool.c` | 同上 | 完成(畫面待目視)。N 點變形:控制點一次拖一個;籠形:頂點一次拖一個,閉合後不增減 |
-| 11 | MyPaint 畫筆 | `gimpmybrushtool.c`;動工時先決定移植或綁定 libmypaint | 同上 | 完成(畫面待目視)。決定移植:libmypaint(ISC)的動態引擎 + GIMP 自己的 surface。內建 6 支自訂筆刷;mypaint-brushes 的 `.myb` 放到 `%APPDATA%/gimp-rust/mypaint-brushes` 才會出現。沒有對稱繪畫 |
+| 10 | N 點變形、籠形變形 | `gimpnpointdeformationtool.c`、`gimpcagetool.c` | 同上 | 完成。N 點變形:控制點一次拖一個;籠形:頂點一次拖一個,閉合後不增減 |
+| 11 | MyPaint 畫筆 | `gimpmybrushtool.c`;動工時先決定移植或綁定 libmypaint | 同上 | 完成。決定移植:libmypaint(ISC)的動態引擎 + GIMP 自己的 surface。內建 6 支自訂筆刷;mypaint-brushes 的 `.myb` 放到 `%APPDATA%/gimp-rust/mypaint-brushes` 才會出現。沒有對稱繪畫 |
 | 12 | Indexed 模式、32 位元整數與 64 位元浮點 | 儲存、合成、轉換、XCF | 引擎測試、XCF 往返 | 草案完成(`ui-drafts.md`),待選 |
 
 ## 驗證
@@ -148,10 +148,10 @@
 | 7 | 濾鏡:扭曲與對應 | Apply Lens、Engrave、Newsprint、Value Propagate、Fractal Trace、Illusion、Little Planet、Panorama、Recursive Transform、Paper Tile | 同上 | 完成(畫面待目視;4000×3000:Recursive Transform 約 2.2 s,其餘 0.3–1.7 s;Recursive Transform 只有單一矩陣) |
 | 8 | 濾鏡:通用類 | Convolution Matrix、Distance Map、Normal Map(GEGL Graph 需要通用運算圖,不做) | 同上 | 完成(畫面待目視;4000×3000 約 0.7–1 s;GEGL Graph 未做:需要通用運算圖) |
 | 9 | 小型選單缺口 | Colors > Histogram 對話框、Print Size、格線顏色、自訂視圖旋轉角度、Show Sample Points | app-core 與無視窗測試 | 完成(畫面待目視) |
-| 10 | 非破壞性濾鏡補齊 | 濾鏡遮罩、不透明度、混合模式(含 XCF) | 引擎測試、XCF 往返 | 完成(畫面待目視) |
-| 11 | Preferences 與快速鍵重新綁定 | 範圍依 GIMP 原始碼定,只放本專案有作用的項目 | app-core 與無視窗測試 | 完成(畫面待目視) |
+| 10 | 非破壞性濾鏡補齊 | 濾鏡遮罩、不透明度、混合模式(含 XCF) | 引擎測試、XCF 往返 | 完成 |
+| 11 | Preferences 與快速鍵重新綁定 | 範圍依 GIMP 原始碼定,只放本專案有作用的項目 | app-core 與無視窗測試 | 完成 |
 | 12 | UI 統一改版 | 依 `ui-audit.md`、`nsh-design-guides` 出草稿,**使用者選定後**才實作 | 畫面 | 草案完成(`ui-drafts.md`),待選 |
-| 13 | 畫面檢查 | 本輪項目,加上 Foreground Select、Indexed XCF 重開、Seamless / Perspective Clone 套用 | 前景操作,**先取得使用者同意** | |
+| 13 | 畫面檢查 | 本輪項目,加上 Foreground Select、Indexed XCF 重開、Seamless / Perspective Clone 套用 | 前景操作,**先取得使用者同意** | 完成,修掉的問題見下 |
 
 ## 驗證
 
@@ -164,3 +164,11 @@
 - Edit > Keyboard Shortcuts:點一個動作再按新按鍵;Esc 放棄、Backspace / Delete 清掉(同 `gimpactioneditor` 的行為);按鍵已屬其他動作時移給新動作(GIMP 會先詢問,這裡直接移);「Reset all」回預設。可綁定的是:Undo、Redo、Invert selection、Toggle Quick Mask、Swap / Default colors 與所有工具。選單裡其他項目、`Enter` / `Esc` / 方向鍵、Text 工具的樣式鍵不能改。
 - Edit > Preferences:布景、透明格樣式、格子大小、自訂格色。只放目前有作用、且 GIMP 也記住的項目;View 選單的同名項目只改這一次,Preferences 的才存檔。
 - 存放:`%APPDATA%\gimp-rust\preferences`,`名稱=值` 一行一項(`app-core/src/prefs.rs`)。
+
+### 第 13 項:畫面檢查結果(2026-12-24)
+
+修掉的問題:復原濾鏡後畫布不重畫;濾鏡帶混合模式時後面的濾鏡(含對話框預覽)找不到圖層;格線顏色沒有傳到畫布,白色另有編碼精度問題;新建 / 開啟文件後尺規用英寸;深色布景下濾鏡名稱看不見。
+
+未逐一目視:第 7、8 項新增的濾鏡(除 Convolution Matrix 對話框)、View 的旋轉角度欄位與 Show Sample Points。
+
+觀察到、未改:開著 Histogram 時右側欄把圖層的濾鏡清單擠掉。
