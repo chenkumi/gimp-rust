@@ -7331,7 +7331,7 @@ fn filters_entries() -> Vec<Entry> {
     let neighborhood = [("Square", 0.0), ("Circle", 1.0), ("Diamond", 2.0)];
     let emboss = [("Emboss", 0.0), ("Bumpmap (preserve original colors)", 1.0)];
     let algorithm = [("Sobel", 0.0), ("Prewitt compass", 1.0), ("Gradient", 2.0), ("Roberts", 3.0), ("Differential", 4.0), ("Laplace", 5.0)];
-    let border = [("None", 0.0), ("Clamp", 1.0), ("Black", 3.0), ("White", 4.0)];
+    let border = [("None", 0.0), ("Clamp", 1.0), ("Loop", 2.0), ("Black", 3.0), ("White", 4.0)];
     let wave = [("Sine", 0.0), ("Triangle", 1.0), ("Sawtooth", 2.0)];
     let sampler = [("Nearest", 0.0), ("Linear", 1.0), ("Cubic", 2.0)];
     let spherize = [("Radial", 0.0), ("Horizontal", 1.0), ("Vertical", 2.0)];

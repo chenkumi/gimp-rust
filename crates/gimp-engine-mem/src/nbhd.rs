@@ -37,6 +37,7 @@ mod light;
 mod mosaic;
 mod noisegen;
 mod optics;
+mod gblur;
 mod more;
 
 /// 讀窗口以外(圖層以外)時怎麼取值,數值同 `GeglAbyssPolicy`(沒有 Loop)。
@@ -46,9 +47,16 @@ enum Abyss {
     Clamp,
     Black,
     White,
+    /// 迴繞(需要整層的窗口)。
+    Loop,
 }
 
 impl Abyss {
+    /// 含 `Loop` 的版本;呼叫端的 margin 要在 `Loop` 時取整層。
+    fn from_arg_looping(v: f64) -> Self {
+        if v as i64 == 2 { Abyss::Loop } else { Self::from_arg(v) }
+    }
+
     fn from_arg(v: f64) -> Self {
         match v as i64 {
             0 => Abyss::None,
@@ -69,7 +77,11 @@ pub(crate) struct Win {
 impl Win {
     /// 窗口內(必須在 `rect` 內)的像素。
     fn raw(&self, x: i32, y: i32) -> [f32; 4] {
-        self.px[(y - self.rect.y) as usize * self.rect.w as usize + (x - self.rect.x) as usize]
+        self.px[self.index(x, y)]
+    }
+
+    fn index(&self, x: i32, y: i32) -> usize {
+        (y - self.rect.y) as usize * self.rect.w as usize + (x - self.rect.x) as usize
     }
 
     /// 任意座標;圖層以外依 `abyss`。圖層以內的座標必須落在窗口內(`margin` 要夠)。
@@ -82,6 +94,7 @@ impl Win {
             Abyss::None => [0.0; 4],
             Abyss::Black => [0.0, 0.0, 0.0, 1.0],
             Abyss::White => [1.0; 4],
+            Abyss::Loop => self.raw(l.x + (x - l.x).rem_euclid(l.w as i32), l.y + (y - l.y).rem_euclid(l.h as i32)),
             Abyss::Clamp => self.raw(x.clamp(l.x, l.x + l.w as i32 - 1), y.clamp(l.y, l.y + l.h as i32 - 1)),
         }
     }
@@ -94,6 +107,13 @@ fn premultiply(p: [f32; 4]) -> [f32; 4] {
 
 fn unpremultiply(p: [f32; 4]) -> [f32; 4] {
     if p[3] <= 0.0 { [0.0, 0.0, 0.0, 0.0] } else { [p[0] / p[3], p[1] / p[3], p[2] / p[3], p[3]] }
+}
+
+/// 整個窗口(margin = `WHOLE_LAYER` 時就是整層)預乘後做 `gegl:gaussian-blur`;結果仍是預乘的。
+fn layer_blur(win: &Win, sigma: f32) -> Vec<[f32; 4]> {
+    let mut plane: Vec<[f32; 4]> = win.px.iter().map(|&p| premultiply(p)).collect();
+    gblur::blur(&mut plane, win.rect.w as usize, win.rect.h as usize, sigma, sigma);
+    plane
 }
 
 /// 對輸出矩形(圖層座標)算出每個像素,列優先。
@@ -111,6 +131,9 @@ fn pixelwise(f: impl Fn(&Win, i32, i32) -> [f32; 4] + Send + Sync + 'static) -> 
         v
     })
 }
+
+/// 窗口取整個圖層的邊界寬度。
+const WHOLE_LAYER: u32 = 1 << 20;
 
 struct NbhdProc {
     info: ProcedureInfo,
@@ -326,13 +349,13 @@ pub fn register(r: &mut gimp_engine::ProcedureRegistry) {
         },
         NbhdProc {
             info: info("gimp:gaussian-blur-fir", &["Blur", "Gaussian Blur"], vec![float_param("std-dev-x", "Size X", 1.5, (0.0, 200.0)), float_param("std-dev-y", "Size Y", 1.5, (0.0, 200.0))]),
-            margin: |a| (arg(a, "std-dev-x", 1.5).max(0.0).max(arg(a, "std-dev-y", 1.5).max(0.0)) * 4.0).ceil() as u32,
+            margin: |_| WHOLE_LAYER,
             space: |_| Space::Linear,
             build: gaussian_blur,
         },
         NbhdProc {
             info: info("gimp:unsharp-mask", &["Enhance", "Unsharp Mask"], vec![float_param("std-dev", "Radius", 3.0, (0.0, 1500.0)), float_param("scale", "Amount", 0.5, (0.0, 300.0))]),
-            margin: |a| (arg(a, "std-dev", 3.0).max(0.0) * 4.0).ceil() as u32,
+            margin: |_| WHOLE_LAYER,
             space: |_| Space::Linear,
             build: unsharp_mask,
         },
@@ -353,7 +376,7 @@ pub fn register(r: &mut gimp_engine::ProcedureRegistry) {
         },
         NbhdProc {
             info: info("gimp:edge", &["Edge-Detect", "Edge"], vec![int_param("algorithm", "Algorithm", 0, (0.0, 5.0)), float_param("amount", "Amount", 2.0, (1.0, 10.0)), abyss()]),
-            margin: |_| 1,
+            margin: |a| if arg(a, "border-behavior", 1.0) as i64 == 2 { WHOLE_LAYER } else { 1 },
             space: |_| Space::NonLinear,
             build: edge,
         },
@@ -553,50 +576,22 @@ fn motion_blur_linear(args: &Args) -> TileFn {
     })
 }
 
-/// `gaussian-blur.c`(`gegl:gaussian-blur`,filter = FIR):X、Y 各自的標準差,預乘後可分離高斯,邊界夾住(abyss-policy 預設 clamp)。
-/// 未對齊:核心截在 4σ(GEGL 的 FIR 長度另有算法,σ 大時它改用 IIR);沒有 abyss-policy 與 filter 選項;
-/// 標準差上限 200(GIMP 是 1500,這個實作每像素是 O(σ))。
+/// `gaussian-blur.c`(`gegl:gaussian-blur`,filter = auto):見 `gblur.rs`。IIR 是整列遞迴,所以整層算一次、各分塊共用。
+/// 未對齊:沒有 abyss-policy 與 filter 選項;標準差上限 200(GIMP 是 1500)。
 fn gaussian_blur(args: &Args) -> TileFn {
-    let kernel = |sigma: f64| -> Vec<f32> {
-        let radius = (sigma * 4.0).ceil() as i32;
-        if radius == 0 {
-            return vec![1.0];
-        }
-        let w: Vec<f64> = (-radius..=radius).map(|i| (-((i * i) as f64) / (2.0 * sigma * sigma)).exp()).collect();
-        let sum: f64 = w.iter().sum();
-        w.iter().map(|v| (v / sum) as f32).collect()
-    };
-    let (kx, ky) = (kernel(arg(args, "std-dev-x", 1.5).max(0.0)), kernel(arg(args, "std-dev-y", 1.5).max(0.0)));
+    let (sx, sy) = (arg(args, "std-dev-x", 1.5).max(0.0) as f32, arg(args, "std-dev-y", 1.5).max(0.0) as f32);
+    let whole = std::sync::OnceLock::new();
     Box::new(move |win, out| {
-        let (rx, ry) = ((kx.len() / 2) as i32, (ky.len() / 2) as i32);
-        // 先水平再垂直:水平那一遍涵蓋輸出矩形上下各 ry 列。
-        let (w, h) = (out.w as usize, out.h as usize + 2 * ry as usize);
-        let mut tmp = vec![[0.0f32; 4]; w * h];
-        for j in 0..h {
-            let y = out.y - ry + j as i32;
-            for i in 0..w {
-                let x = out.x + i as i32;
-                let mut s = [0.0f32; 4];
-                for (k, wt) in kx.iter().enumerate() {
-                    let p = premultiply(win.get(x + k as i32 - rx, y, Abyss::Clamp));
-                    for c in 0..4 {
-                        s[c] += p[c] * wt;
-                    }
-                }
-                tmp[j * w + i] = s;
-            }
-        }
-        (0..out.h as usize)
-            .flat_map(|j| (0..w).map(move |i| (i, j)))
-            .map(|(i, j)| {
-                let mut s = [0.0f32; 4];
-                for (k, wt) in ky.iter().enumerate() {
-                    let p = tmp[(j + k) * w + i];
-                    for c in 0..4 {
-                        s[c] += p[c] * wt;
-                    }
-                }
-                unpremultiply(s)
+        let blurred: &Vec<[f32; 4]> = whole.get_or_init(|| {
+            let mut plane: Vec<[f32; 4]> = win.px.iter().map(|&p| premultiply(p)).collect();
+            gblur::blur(&mut plane, win.rect.w as usize, win.rect.h as usize, sx, sy);
+            plane
+        });
+        let w = win.rect.w as usize;
+        (out.y..out.y + out.h as i32)
+            .flat_map(|y| {
+                let start = (y - win.rect.y) as usize * w + (out.x - win.rect.x) as usize;
+                blurred[start..start + out.w as usize].iter().map(|&p| unpremultiply(p))
             })
             .collect()
     })
@@ -604,51 +599,12 @@ fn gaussian_blur(args: &Args) -> TileFn {
 
 /// `unsharp-mask.c`:`in + (in − blur) · scale`(線性 RGB,alpha 取原圖),blur 是預乘高斯(clamp 邊界)再還原。
 fn unsharp_mask(args: &Args) -> TileFn {
-    let sigma = arg(args, "std-dev", 3.0).max(0.0);
+    let sigma = arg(args, "std-dev", 3.0).max(0.0) as f32;
     let scale = arg(args, "scale", 0.5) as f32;
-    let radius = (sigma * 4.0).ceil() as i32;
-    let kernel: Vec<f32> = if radius == 0 {
-        vec![1.0]
-    } else {
-        let w: Vec<f64> = (-radius..=radius).map(|i| (-((i * i) as f64) / (2.0 * sigma * sigma)).exp()).collect();
-        let sum: f64 = w.iter().sum();
-        w.iter().map(|v| (v / sum) as f32).collect()
-    };
+    let whole = std::sync::OnceLock::new();
     Box::new(move |win, out| {
-        if radius == 0 {
-            return unsharp_combine(win, out, scale, |_, _| None);
-        }
-        // 先水平再垂直:水平那一遍涵蓋輸出矩形上下各 radius 列。
-        let (w, h) = (out.w as usize, out.h as usize + 2 * radius as usize);
-        let mut tmp = vec![[0.0f32; 4]; w * h];
-        for j in 0..h {
-            let y = out.y - radius + j as i32;
-            for i in 0..w {
-                let x = out.x + i as i32;
-                let mut s = [0.0f32; 4];
-                for (k, wt) in kernel.iter().enumerate() {
-                    let p = premultiply(win.get(x + k as i32 - radius, y, Abyss::Clamp));
-                    for c in 0..4 {
-                        s[c] += p[c] * wt;
-                    }
-                }
-                tmp[j * w + i] = s;
-            }
-        }
-        let blurred: Vec<[f32; 4]> = (0..out.h as usize)
-            .flat_map(|j| (0..w).map(move |i| (i, j)))
-            .map(|(i, j)| {
-                let mut s = [0.0f32; 4];
-                for (k, wt) in kernel.iter().enumerate() {
-                    let p = tmp[(j + k) * w + i];
-                    for c in 0..4 {
-                        s[c] += p[c] * wt;
-                    }
-                }
-                unpremultiply(s)
-            })
-            .collect();
-        unsharp_combine(win, out, scale, |x, y| Some(blurred[(y - out.y) as usize * w + (x - out.x) as usize]))
+        let blurred: &Vec<[f32; 4]> = whole.get_or_init(|| layer_blur(win, sigma));
+        unsharp_combine(win, out, scale, |x, y| Some(unpremultiply(blurred[win.index(x, y)])))
     })
 }
 
@@ -707,7 +663,7 @@ fn emboss(args: &Args) -> TileFn {
 fn edge(args: &Args) -> TileFn {
     let algorithm = arg(args, "algorithm", 0.0) as i64;
     let amount = arg(args, "amount", 2.0);
-    let abyss = Abyss::from_arg(arg(args, "border-behavior", 1.0));
+    let abyss = Abyss::from_arg_looping(arg(args, "border-behavior", 1.0));
     let gradient = move |w: &[f32; 9], v: [i32; 9], h: [i32; 9]| -> f32 {
         let (mut vg, mut hg) = (0.0f32, 0.0f32);
         for i in 0..9 {
@@ -1071,6 +1027,22 @@ mod tests {
         v[(y * w + x) as usize]
     }
 
+    /// `engrave_row` 的 `inten` 是整數;`Loop` 邊界取另一側的像素。
+    #[test]
+    fn engrave_truncates_the_column_total_and_edge_can_wrap() {
+        let engraved = |v: f32| {
+            let f = extra5::engrave(&args(&[("row-height", 4.0)]));
+            run(&f, 1, 4, |_, _| [v, v, v, 1.0]).iter().filter(|p| p[0] == 1.0).count()
+        };
+        assert_eq!((engraved(0.2), engraved(0.6)), (0, 2), "totals 0.8 and 2.4");
+
+        let wrapped = |border: f64| {
+            let f = edge(&args(&[("algorithm", 0.0), ("border-behavior", border)]));
+            at(&run(&f, 5, 1, |x, _| if x == 4 { [1.0; 4] } else { [0.0, 0.0, 0.0, 1.0] }), 5, 0, 0)[0]
+        };
+        assert!(wrapped(2.0) > 0.0 && wrapped(1.0) == 0.0, "Loop sees the far side");
+    }
+
     #[test]
     fn pixelize_averages_each_block_and_crops_at_the_edge() {
         let f = pixelize(&args(&[("size-x", 2.0), ("size-y", 2.0)]));
@@ -1113,7 +1085,7 @@ mod tests {
     #[test]
     fn gaussian_blur_spreads_an_impulse_per_axis_and_keeps_the_total() {
         // 只在 X 方向模糊:衝擊只沿列擴散,總和不變,左右對稱。
-        let f = gaussian_blur(&args(&[("std-dev-x", 1.0), ("std-dev-y", 0.0)]));
+        let f = gaussian_blur(&args(&[("std-dev-x", 0.9), ("std-dev-y", 0.0)]));
         let out = run(&f, 15, 5, |x, y| if (x, y) == (7, 2) { [1.0, 1.0, 1.0, 1.0] } else { [0.0, 0.0, 0.0, 1.0] });
         assert_eq!(at(&out, 15, 7, 1)[0], 0.0, "no blur along Y");
         assert!(at(&out, 15, 6, 2)[0] > 0.0 && at(&out, 15, 6, 2)[0] == at(&out, 15, 8, 2)[0]);
@@ -1126,10 +1098,10 @@ mod tests {
 
     #[test]
     fn unsharp_mask_leaves_flat_areas_and_boosts_edges() {
-        let f = unsharp_mask(&args(&[("std-dev", 1.0), ("scale", 1.0)]));
-        let flat = run(&f, 7, 7, |_, _| [0.4, 0.4, 0.4, 1.0]);
+        let f = || unsharp_mask(&args(&[("std-dev", 1.0), ("scale", 1.0)]));
+        let flat = run(&f(), 7, 7, |_, _| [0.4, 0.4, 0.4, 1.0]);
         assert!(flat.iter().all(|p| (p[0] - 0.4).abs() < 1e-5));
-        let edge = run(&f, 9, 3, |x, _| if x < 4 { [0.2, 0.2, 0.2, 1.0] } else { [0.8, 0.8, 0.8, 1.0] });
+        let edge = run(&f(), 9, 3, |x, _| if x < 4 { [0.2, 0.2, 0.2, 1.0] } else { [0.8, 0.8, 0.8, 1.0] });
         assert!(at(&edge, 9, 3, 1)[0] < 0.2 && at(&edge, 9, 4, 1)[0] > 0.8, "overshoot on both sides of the edge");
         assert_eq!(at(&edge, 9, 4, 1)[3], 1.0);
     }

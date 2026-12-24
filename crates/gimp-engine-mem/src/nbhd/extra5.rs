@@ -75,7 +75,7 @@ fn luma(p: [f32; 4]) -> f32 {
     oetf(0.222_488_4 * eotf(p[0]) + 0.716_903_7 * eotf(p[1]) + 0.060_607_91 * eotf(p[2]))
 }
 
-fn engrave(args: &Args) -> TileFn {
+pub(super) fn engrave(args: &Args) -> TileFn {
     let height = arg(args, "row-height", 10.0).clamp(2.0, 16.0) as i32;
     let limit = arg(args, "limit", 0.0) != 0.0;
     pixelwise(move |win, x, y| {
@@ -83,7 +83,8 @@ fn engrave(args: &Args) -> TileFn {
         let row = y - l.y;
         let top = row - row % height;
         let rows = height.min(l.h as i32 - top);
-        let sum: f32 = (0..rows).map(|i| luma(win.raw(x, l.y + top + i))).sum();
+        // `engrave_row` 的 `inten` 是 `gint`:整欄總和截成整數再比。
+        let sum = (0..rows).map(|i| luma(win.raw(x, l.y + top + i))).sum::<f32>().trunc();
         let at = row - top;
         let mut v = if sum > at as f32 { 1.0 } else { 0.0 };
         if limit {

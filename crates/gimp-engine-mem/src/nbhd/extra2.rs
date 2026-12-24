@@ -43,17 +43,15 @@ fn std_dev(args: &Args, name: &str, default: f64) -> f64 {
 }
 
 fn difference_of_gaussians(a: &Args) -> TileFn {
-    let (k1, k2) = (more::gauss_kernel(std_dev(a, "radius1", 1.0)), more::gauss_kernel(std_dev(a, "radius2", 2.0)));
+    let (s1, s2) = (std_dev(a, "radius1", 1.0) as f32, std_dev(a, "radius2", 2.0) as f32);
+    let whole = OnceLock::new();
     Box::new(move |win, out| {
-        let get = |x, y| premultiply(win.get(x, y, Abyss::Clamp));
-        let (one, two) = (more::blur_plane(&get, out, &k1, &k1), more::blur_plane(&get, out, &k2, &k2));
-        one.into_iter()
-            .zip(two)
-            .map(|(p, q)| {
-                let (p, q) = (unpremultiply(p), unpremultiply(q));
-                [p[0] - q[0], p[1] - q[1], p[2] - q[2], p[3]]
-            })
-            .collect()
+        let (one, two): &(Vec<[f32; 4]>, Vec<[f32; 4]>) = whole.get_or_init(|| (super::layer_blur(win, s1), super::layer_blur(win, s2)));
+        each(out, |x, y| {
+            let at = win.index(x, y);
+            let (p, q) = (unpremultiply(one[at]), unpremultiply(two[at]));
+            [p[0] - q[0], p[1] - q[1], p[2] - q[2], p[3]]
+        })
     })
 }
 
@@ -321,24 +319,31 @@ fn encoded(v: f32) -> f32 {
 
 fn softglow(a: &Args) -> TileFn {
     let (brightness, sharpness) = (arg(a, "brightness", 0.3) as f32, arg(a, "sharpness", 0.85) as f32);
-    let k = more::gauss_kernel(glow_sigma(arg(a, "glow-radius", 10.0)));
+    let sigma = glow_sigma(arg(a, "glow-radius", 10.0)) as f32;
+    let whole = OnceLock::new();
     Box::new(move |win, out| {
-        // 亮度(sRGB 編碼的 Y')經 S 曲線後模糊,再以濾色疊回線性的原圖。
-        let get = |x, y| {
-            let p = win.get(x, y, Abyss::None);
-            if p == [0.0; 4] {
-                return [0.0; 4];
-            }
-            let v = encoded(luminance(p));
-            let v = (brightness / (1.0 + (-(2.0 + sharpness * 20.0) * (v - 0.5)).exp())).clamp(0.0, 1.0);
-            [v, 0.0, 0.0, 0.0]
-        };
-        let glow = more::blur_plane(&get, out, &k, &k);
-        let mut i = 0;
+        // 亮度(sRGB 編碼的 Y')經 S 曲線後模糊(`abyss-policy = none`),再以濾色疊回線性的原圖。
+        // 模糊節點收到 `Y'` 緩衝時在線性的 `Y` 上運算(`gblur-1d.c` 的 prepare),所以前後各轉一次。
+        let glow: &Vec<[f32; 4]> = whole.get_or_init(|| {
+            let mut plane: Vec<[f32; 4]> = win
+                .px
+                .iter()
+                .map(|&p| {
+                    if p == [0.0; 4] {
+                        return [0.0; 4];
+                    }
+                    let v = encoded(luminance(p));
+                    let v = (brightness / (1.0 + (-(2.0 + sharpness * 20.0) * (v - 0.5)).exp())).clamp(0.0, 1.0);
+                    [crate::colorprocs::eotf(v), 0.0, 0.0, 0.0]
+                })
+                .collect();
+            super::gblur::blur_abyss_none(&mut plane, win.rect.w as usize, win.rect.h as usize, sigma, sigma);
+            plane.iter_mut().for_each(|p| p[0] = encoded(p[0]));
+            plane
+        });
         each(out, |x, y| {
             let p = win.get(x, y, Abyss::None);
-            let g = glow[i][0];
-            i += 1;
+            let g = glow[win.index(x, y)][0];
             let screen = |v: f32| (1.0 - (1.0 - v) * (1.0 - g)).clamp(0.0, 1.0);
             [screen(p[0]), screen(p[1]), screen(p[2]), p[3]]
         })
@@ -364,17 +369,20 @@ fn threshold_of(hist: &[u32], pct: f64, count: u32, under: bool) -> f64 {
 
 fn photocopy(a: &Args) -> TileFn {
     let sharpness = arg(a, "sharpness", 0.5);
-    let narrow = more::gauss_kernel(glow_sigma((10.0 * (1.0 - sharpness)).max(1.0)));
-    let wide = more::gauss_kernel(glow_sigma(arg(a, "mask-radius", 10.0)));
+    let narrow = glow_sigma((10.0 * (1.0 - sharpness)).max(1.0)) as f32;
+    let wide = glow_sigma(arg(a, "mask-radius", 10.0)) as f32;
     let (black, white) = (arg(a, "black", 0.2), arg(a, "white", 0.2));
     // 門檻看整個圖層的統計,所以整張算一次。
     let whole: OnceLock<Vec<f32>> = OnceLock::new();
     Box::new(move |win, out| {
         let l = win.layer;
         let result = whole.get_or_init(|| {
-            let get = |x, y| [luminance(win.get(x, y, Abyss::Clamp)), 0.0, 0.0, 0.0];
-            let one = more::blur_plane(&get, l, &narrow, &narrow);
-            let two = more::blur_plane(&get, l, &wide, &wide);
+            let blurred = |sigma| {
+                let mut plane: Vec<[f32; 4]> = win.px.iter().map(|&p| [luminance(p), 0.0, 0.0, 0.0]).collect();
+                super::gblur::blur(&mut plane, win.rect.w as usize, win.rect.h as usize, sigma, sigma);
+                plane
+            };
+            let (one, two) = (blurred(narrow), blurred(wide));
             let ratio: Vec<f64> = one.iter().zip(&two).map(|(p, q)| p[0] as f64 / q[0] as f64).collect();
             // 原始碼只統計低於門檻的那一側(另一個直方圖是空的,所以 black 只分 0 與非 0)。
             let (mut hist, mut count) = (vec![0u32; 2000], 0);
@@ -401,7 +409,8 @@ fn photocopy(a: &Args) -> TileFn {
         });
         each(out, |x, y| {
             let v = result[((y - l.y) * l.w as i32 + x - l.x) as usize];
-            [v, v, v, win.get(x, y, Abyss::None)[3]]
+            // 輸出格式是 `Y float`(沒有 alpha),結果不透明。
+            [v, v, v, 1.0]
         })
     })
 }
@@ -428,7 +437,7 @@ pub(super) fn procs() -> Vec<NbhdProc> {
             "gimp:difference-of-gaussians",
             &["Edge-Detect", "Difference of Gaussians"],
             vec![float_param("radius1", "Radius 1", 1.0, (0.0, 100.0)), float_param("radius2", "Radius 2", 2.0, (0.0, 100.0))],
-            |a| (std_dev(a, "radius1", 1.0).max(std_dev(a, "radius2", 2.0)) * 4.0).ceil() as u32,
+            whole,
             |_| Space::Linear,
             difference_of_gaussians,
         ),
@@ -495,7 +504,7 @@ pub(super) fn procs() -> Vec<NbhdProc> {
                 float_param("brightness", "Brightness", 0.3, (0.0, 1.0)),
                 float_param("sharpness", "Sharpness", 0.85, (0.0, 1.0)),
             ],
-            |a| (glow_sigma(arg(a, "glow-radius", 10.0)) * 4.0).ceil() as u32,
+            whole,
             |_| Space::Linear,
             softglow,
         ),

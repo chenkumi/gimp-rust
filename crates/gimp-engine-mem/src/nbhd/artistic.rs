@@ -11,7 +11,6 @@ use gimp_engine::extension::Args;
 use gimp_engine::Rect;
 use rayon::prelude::*;
 
-use super::more::{blur_plane, gauss_kernel};
 use super::{arg, bool_param, float_param, info, int_param, pixelwise, unpremultiply, Abyss, NbhdProc, TileFn, Win};
 use crate::colorprocs::{eotf, oetf, Space};
 use crate::gegl_random::GRand;
@@ -92,21 +91,13 @@ fn luma_plane(win: &Win) -> Vec<[f32; 4]> {
         .collect()
 }
 
-/// `plane` 高斯模糊後的非線性(Y')值;分成橫條平行算。
+/// `plane` 高斯模糊後的非線性(Y')值。
 fn blurred_luma(plane: &[[f32; 4]], layer: Rect, mask_radius: f64) -> Vec<f32> {
     let radius = mask_radius.abs() + 1.0;
-    let std = (-(radius * radius) / (2.0 * (1.0f64 / 255.0).ln())).sqrt();
-    let k = gauss_kernel(std);
-    let (w, h) = (layer.w as i32, layer.h as i32);
-    let get = |x: i32, y: i32| plane[((y - layer.y).clamp(0, h - 1) * w + (x - layer.x).clamp(0, w - 1)) as usize];
-    const STRIP: u32 = 128;
-    (0..layer.h.div_ceil(STRIP))
-        .into_par_iter()
-        .flat_map_iter(|i| {
-            let part = Rect::new(layer.x, layer.y + (i * STRIP) as i32, layer.w, STRIP.min(layer.h - i * STRIP));
-            blur_plane(&get, part, &k, &k).into_iter().map(|p| oetf(unpremultiply(p)[0]))
-        })
-        .collect()
+    let std = (-(radius * radius) / (2.0 * (1.0f64 / 255.0).ln())).sqrt() as f32;
+    let mut blurred = plane.to_vec();
+    super::gblur::blur(&mut blurred, layer.w as usize, layer.h as usize, std, std);
+    blurred.into_iter().map(|p| oetf(unpremultiply(p)[0])).collect()
 }
 
 /// 直方圖找出讓 `pct-black` 比例的像素變黑的斜率。

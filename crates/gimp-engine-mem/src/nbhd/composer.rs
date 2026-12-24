@@ -9,8 +9,8 @@ use std::sync::{Arc, OnceLock};
 use gimp_engine::extension::{Args, ParamSpec, ParamType, Procedure, ProcedureContext, ProcedureInfo};
 use gimp_engine::{Rect, Result, Value};
 
-use super::more::{blur_plane, gauss_kernel, sample};
-use super::{arg, bool_param, box_blur3, float_param, info, int_param, pixelwise, premultiply, unpremultiply, Abyss, TileFn, Win};
+use super::more::sample;
+use super::{arg, bool_param, float_param, info, int_param, pixelwise, premultiply, unpremultiply, Abyss, TileFn, Win};
 use crate::colorprocs::{eotf, oetf, Space};
 
 /// 一張輔助圖:`rect` 是它在目標圖層座標裡的位置,像素是儲存編碼的非預乘 RGBA。
@@ -193,15 +193,10 @@ fn displace(args: &Args, maps: [Plane; 2]) -> TileFn {
     })
 }
 
-/// `source`(預乘)模糊 σ;小的 σ 用 FIR,大的用三次方框。
+/// `source`(預乘)做 `gegl:gaussian-blur`(`variable-blur.c` 的各個模糊層)。
 fn blurred(source: &[[f32; 4]], w: usize, h: usize, sigma: f64) -> Vec<[f32; 4]> {
-    if sigma < 2.0 {
-        let k = gauss_kernel(sigma);
-        let get = |x: i32, y: i32| source[y.clamp(0, h as i32 - 1) as usize * w + x.clamp(0, w as i32 - 1) as usize];
-        return blur_plane(&get, Rect::new(0, 0, w as u32, h as u32), &k, &k);
-    }
     let mut plane = source.to_vec();
-    box_blur3(&mut plane, w, h, (((1.0 + 4.0 * sigma * sigma).sqrt() - 1.0) / 2.0).round() as usize);
+    super::gblur::blur(&mut plane, w, h, sigma as f32, sigma as f32);
     plane
 }
 

@@ -239,7 +239,7 @@ pub fn to_gimp(name: &str, args: &[(String, Value)]) -> (String, &'static str, V
             let sigma = box_sigma(v("radius", 5.0));
             done("gegl:gaussian-blur", vec![float("std-dev-x", sigma), float("std-dev-y", sigma)])
         }
-        "gimp:gaussian-blur-fir" => done("gegl:gaussian-blur", vec![float("std-dev-x", v("std-dev-x", 1.5)), float("std-dev-y", v("std-dev-y", 1.5)), ("filter".into(), Prop::Enum(1))]),
+        "gimp:gaussian-blur-fir" => done("gegl:gaussian-blur", vec![float("std-dev-x", v("std-dev-x", 1.5)), float("std-dev-y", v("std-dev-y", 1.5)), ("filter".into(), Prop::Enum(0))]),
         "gimp:extract-component" => {
             let gegl = COMPONENTS.get(v("component", 0.0) as usize).copied().unwrap_or(0);
             done("gegl:component-extract", vec![("component".into(), Prop::Enum(gegl)), ("invert".into(), Prop::Bool(v("invert", 0.0) != 0.0)), ("linear".into(), Prop::Bool(v("linear", 0.0) != 0.0))])
@@ -439,7 +439,7 @@ pub fn from_gimp(op: &str, props: &[(String, Prop)]) -> (String, Args) {
             let (x, y) = (num("std-dev-x").unwrap_or(1.5), num("std-dev-y").unwrap_or(1.5));
             // 正好是某個方框半徑的標準差、又沒有指定 FIR:是我們的 `gimp:gaussian-blur`。
             let r = ((-1.0 + (1.0 + 4.0 * x * x).sqrt()) / 2.0).round();
-            if num("filter") != Some(1.0) && x == y && (box_sigma(r * 3.0) - x).abs() < 1e-4 {
+            if num("filter").is_none() && x == y && (box_sigma(r * 3.0) - x).abs() < 1e-4 {
                 return pairs("gimp:gaussian-blur", vec![("radius", r * 3.0)]);
             }
             return pairs("gimp:gaussian-blur-fir", vec![("std-dev-x", x), ("std-dev-y", y)]);

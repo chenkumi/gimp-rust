@@ -83,7 +83,7 @@ impl Matrix {
         if self.divisor == 0.0 {
             return centre;
         }
-        let abyss = Abyss::from_arg(self.border);
+        let abyss = Abyss::from_arg_looping(self.border);
         let inverse = 1.0 / self.divisor;
         let half = self.size / 2;
         let total: f32 = self.m.iter().flatten().map(|v| v.abs()).sum();
@@ -314,7 +314,7 @@ pub(super) fn procs() -> Vec<NbhdProc> {
         int_param("border", "Border", 1, (0.0, 4.0)),
     ]);
     vec![
-        NbhdProc { info: info("gimp:convolution-matrix", &["Generic", "Convolution Matrix"], matrix), margin: near, space: linear, build: convolution_matrix },
+        NbhdProc { info: info("gimp:convolution-matrix", &["Generic", "Convolution Matrix"], matrix), margin: |a| if arg(a, "border", 1.0) as i64 == 2 { super::WHOLE_LAYER } else { near(a) }, space: linear, build: convolution_matrix },
         NbhdProc {
             info: info(
                 "gimp:distance-map",

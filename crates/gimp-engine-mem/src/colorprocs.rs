@@ -1232,8 +1232,15 @@ fn curves(args: &Args) -> PixelFn {
         .iter()
         .map(|(key, _)| curve_samples_typed(&curve_points(args, key)))
         .collect();
-    // `curve->identity`:控制點都在預設位置(對角線)的曲線不動值,只夾到 0..1。
-    let identity: Vec<bool> = CURVE_CHANNELS.iter().map(|(key, _)| curve_points(args, key).iter().all(|&(x, y, _)| x == y)).collect();
+    // `curve->identity`:控制點都在對角線、且兩端是 0 與 1 的曲線不動值,只夾到 0..1;
+    // 端點縮進去的曲線在範圍外是平的,要照取樣表走。
+    let identity: Vec<bool> = CURVE_CHANNELS
+        .iter()
+        .map(|(key, _)| {
+            let points = curve_points(args, key);
+            points.iter().all(|&(x, y, _)| x == y) && points.first().is_some_and(|p| p.0 == 0.0) && points.last().is_some_and(|p| p.0 == 1.0)
+        })
+        .collect();
     Box::new(move |p| {
         let m = |c: usize, v: f32| if identity[c] { v.clamp(0.0, 1.0) } else { curve_map(&table[c], v) };
         [m(0, m(1, p[0])), m(0, m(2, p[1])), m(0, m(3, p[2])), if identity[4] { p[3] } else { curve_map(&table[4], p[3]) }]
@@ -1711,6 +1718,13 @@ mod tests {
 
     fn args(list: &[(&str, f64)]) -> Args {
         list.iter().map(|(k, v)| (k.to_string(), Value::Float(*v))).collect()
+    }
+
+    /// 對角線上但端點不在 0 / 1 的曲線不是 identity:範圍外是平的。
+    #[test]
+    fn curves_with_pulled_in_endpoints_flatten_outside_them() {
+        let f = curves(&args(&[("value-n", 2.0), ("value-x0", 0.2), ("value-y0", 0.2), ("value-x1", 1.0), ("value-y1", 1.0)]));
+        assert!((f([0.05, 0.5, 0.9, 1.0])[0] - 0.2).abs() < 1e-3);
     }
 
     #[test]

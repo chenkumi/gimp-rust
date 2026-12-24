@@ -342,14 +342,14 @@ fn pow_signed(v: f32, e: f32) -> f32 {
 fn high_pass(args: &Args) -> TileFn {
     let sigma = arg(args, "std-dev", 4.0).max(0.0);
     let contrast = arg(args, "contrast", 1.0) as f32;
-    let k = gauss_kernel(sigma);
+    let whole = std::sync::OnceLock::new();
     Box::new(move |win, out| {
-        let blurred = blur_plane(&|x, y| premultiply(win.get(x, y, Abyss::Clamp)), out, &k, &k);
-        let mut v = Vec::with_capacity(blurred.len());
-        for (i, b) in blurred.iter().enumerate() {
+        let blurred: &Vec<[f32; 4]> = whole.get_or_init(|| super::layer_blur(win, sigma as f32));
+        let mut v = Vec::with_capacity((out.w * out.h) as usize);
+        for i in 0..(out.w * out.h) as usize {
             let (x, y) = (out.x + (i % out.w as usize) as i32, out.y + (i / out.w as usize) as i32);
             let src = win.raw(x, y);
-            let b = unpremultiply(*b);
+            let b = unpremultiply(blurred[win.index(x, y)]);
             // invert-gamma(感知空間、非預乘)+ opacity 0.5 → aux(感知預乘)。
             let aux_a = b[3] * 0.5;
             let aux: [f32; 3] = std::array::from_fn(|c| (1.0 - crate::colorprocs::oetf(b[c])) * aux_a);
@@ -359,13 +359,13 @@ fn high_pass(args: &Args) -> TileFn {
             let mut px = [0.0f32, 0.0, 0.0, alpha];
             for c in 0..3 {
                 let perceptual = aux[c] + inp[c] * (1.0 - aux_a);
-                // 感知預乘 → 線性預乘。
-                let linear = if alpha > 0.0 { crate::colorprocs::eotf(perceptual / alpha) * alpha } else { 0.0 };
+                // 之後的 gamma / add / multiply 作用在非預乘的線性值上(與 GIMP 的輸出比對確認)。
+                let linear = if alpha > 0.0 { crate::colorprocs::eotf(perceptual / alpha) } else { 0.0 };
                 let g = pow_signed(linear, 0.4545);
                 let m = (g - 0.5) * contrast + 0.5;
                 px[c] = pow_signed(m, 2.2);
             }
-            v.push(unpremultiply(px));
+            v.push(px);
         }
         v
     })
@@ -1211,7 +1211,7 @@ pub(super) fn procs() -> Vec<NbhdProc> {
         },
         NbhdProc {
             info: info("gimp:high-pass", &["Enhance", "High Pass"], vec![float_param("std-dev", "Standard deviation", 4.0, (0.0, 200.0)), float_param("contrast", "Contrast", 1.0, (0.0, 5.0))]),
-            margin: |a| (arg(a, "std-dev", 4.0).max(0.0) * 4.0).ceil() as u32,
+            margin: |_| super::WHOLE_LAYER,
             space: |_| Space::Linear,
             build: high_pass,
         },
@@ -1458,12 +1458,13 @@ mod tests {
 
     #[test]
     fn high_pass_of_a_flat_area_is_mid_grey_whatever_the_input() {
-        let f = high_pass(&args(&[("std-dev", 1.0), ("contrast", 1.0)]));
-        let (a, b) = (run(&f, 9, 9, |_, _| [0.9, 0.9, 0.9, 1.0]), run(&f, 9, 9, |_, _| [0.1, 0.1, 0.1, 1.0]));
+        // 整層的模糊會記在運算裡,每個影像要各自建立(同一次執行只有一個影像)。
+        let f = || high_pass(&args(&[("std-dev", 1.0), ("contrast", 1.0)]));
+        let (a, b) = (run(&f(), 9, 9, |_, _| [0.9, 0.9, 0.9, 1.0]), run(&f(), 9, 9, |_, _| [0.1, 0.1, 0.1, 1.0]));
         let mid = crate::colorprocs::eotf(0.5);
         assert!((at(&a, 9, 4, 4)[0] - mid).abs() < 0.01 && (at(&b, 9, 4, 4)[0] - mid).abs() < 0.01, "{:?} {:?}", at(&a, 9, 4, 4), at(&b, 9, 4, 4));
         // 邊緣:亮的一側比暗的一側亮,而且兩側都被拉向中灰。
-        let edge = run(&f, 9, 9, |x, _| if x < 4 { [0.1, 0.1, 0.1, 1.0] } else { [0.9, 0.9, 0.9, 1.0] });
+        let edge = run(&f(), 9, 9, |x, _| if x < 4 { [0.1, 0.1, 0.1, 1.0] } else { [0.9, 0.9, 0.9, 1.0] });
         assert!(at(&edge, 9, 4, 4)[0] > at(&edge, 9, 3, 4)[0]);
     }
 
