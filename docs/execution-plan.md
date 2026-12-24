@@ -385,3 +385,5 @@
 | 17 | Dynamics 與 MyPaint Brushes 面板 | 畫面:選取、切換工具、高亮 | 完成:只有清單選取,沒有新增 / 複製 / 刪除 |
 | 18 | 3D 變形的區域座標系與軸心 | app-core 測試;畫面旋轉、換軸心、區域平移 | 完成:軸心只有九個位置;區域座標系的旋轉與 Alt 鍵沒有在畫面上試 |
 | 19 | TIFF:讀 JPEG 與傳真壓縮(G3 一維、G4);寫 JPEG 與 BigTIFF | 引擎測試;GIMP 3.2.8 雙向 | 完成:JPEG 只寫 8 位元無 alpha;超過 4 GiB 的檔案沒有實際寫過;匯出對話框只編譯 |
+| 20 | JPEG 匯出選項 Progressive、Optimize、Subsampling | 引擎測試(檔頭標記) | 完成:沒有 smoothing、restart、DCT、算術編碼、CMYK;匯出對話框只編譯 |
+| 21 | 濾鏡比對:Median Blur、Deinterlace 對齊;Paper Tile 查明原因 | GIMP 3.2.8 逐像素比對(181 / 227 一致) | 完成 |

@@ -6,10 +6,10 @@
 //! (同影像平面化的 Normal 模式)。ICC 描述檔兩個方向都保留;JPEG 的 JFIF 解析度兩個方向都保留。
 //!
 //! 未對齊:
+//! - 匯出沒有 smoothing、restart、DCT 方法、算術編碼與 CMYK 選項;
 //! - 解碼與編碼用 `zune-jpeg`、`jpeg-encoder`、libwebp,不是 libjpeg,同樣的品質值位元組不會相同;
 //! - 灰階 JPEG 和 PNG 一樣開成 RGB 文件;CMYK JPEG 由解碼器直接轉 RGB(不經描述檔);
 //! - EXIF 的方向一律套用(GIMP 會先詢問);EXIF、XMP、IPTC、註解、縮圖不保留;
-//! - 沒有匯出對話框(品質等選項固定為預設,命令列與引擎可傳 `quality`、`lossless`);
 //! - WebP 動畫只讀第一格,解析度不讀寫。
 
 use std::collections::BTreeMap;
@@ -216,9 +216,16 @@ impl FileFormat for JpegFormat {
         let quality = number(options, "quality").unwrap_or(0.9).clamp(0.0, 1.0);
         let mut out = Vec::new();
         let mut encoder = jpeg_encoder::Encoder::new(&mut out, ((quality * 100.0).round() as u8).max(1));
-        encoder.set_sampling_factor(jpeg_encoder::SamplingFactor::F_1_1);
-        encoder.set_progressive(true);
-        encoder.set_optimized_huffman_tables(true);
+        // 匯出選項 `sub-sampling`、`progressive`、`optimize`,名稱與預設同 `jpeg.c`。
+        use jpeg_encoder::SamplingFactor;
+        encoder.set_sampling_factor(match options.get("sub-sampling") {
+            Some(Value::String(s)) if s == "sub-sampling-2x1" => SamplingFactor::F_2_1,
+            Some(Value::String(s)) if s == "sub-sampling-1x2" => SamplingFactor::F_1_2,
+            Some(Value::String(s)) if s == "sub-sampling-2x2" => SamplingFactor::F_2_2,
+            _ => SamplingFactor::F_1_1,
+        });
+        encoder.set_progressive(!matches!(options.get("progressive"), Some(Value::Bool(false))));
+        encoder.set_optimized_huffman_tables(!matches!(options.get("optimize"), Some(Value::Bool(false))));
         let r = input.info.resolution;
         let dpi = |v: f64| v.round().clamp(1.0, u16::MAX as f64) as u16;
         encoder.set_density(jpeg_encoder::PixelDensity { density: (dpi(r.x), dpi(r.y)), unit: jpeg_encoder::PixelDensityUnit::Inches });

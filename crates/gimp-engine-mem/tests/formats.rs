@@ -44,6 +44,24 @@ fn jpeg_flattens_transparency_onto_the_background() {
 }
 
 #[test]
+fn jpeg_export_options_change_the_file() {
+    let e = MemEngine::new();
+    let d = new_doc(&e, Some(Rgba { r: 1.0, g: 0.0, b: 0.0, a: 1.0 }));
+    let export = |options: Vec<(&str, Value)>| {
+        let path = std::env::temp_dir().join(format!("gimp-rust-formats-{}-o.jpg", std::process::id()));
+        let options = options.into_iter().map(|(k, v)| (k.to_string(), v)).collect();
+        e.execute(Command::ExportImage { doc: d, path: path.clone(), format: None, options }).unwrap();
+        let bytes = std::fs::read(&path).unwrap();
+        let _ = std::fs::remove_file(path);
+        bytes
+    };
+    // SOF 標記:漸進式是 FFC2,基準式是 FFC0;其後第 8 位元組是第一個分量的取樣係數。
+    let frame = |bytes: &[u8]| bytes.windows(2).position(|w| w == [0xff, 0xc2] || w == [0xff, 0xc0]).map(|i| (bytes[i + 1], bytes[i + 11])).unwrap();
+    assert_eq!(frame(&export(vec![])), (0xc2, 0x11));
+    assert_eq!(frame(&export(vec![("progressive", Value::Bool(false)), ("sub-sampling", Value::String("sub-sampling-2x2".into()))])), (0xc0, 0x22));
+}
+
+#[test]
 fn webp_keeps_alpha_and_lossless_is_exact() {
     let e = MemEngine::new();
     let d = new_doc(&e, None);

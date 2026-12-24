@@ -6059,11 +6059,14 @@ struct ExportChoices {
     force_dispose: bool,
     compression: &'static str,
     bigtiff: bool,
+    progressive: bool,
+    optimize: bool,
+    subsampling: &'static str,
 }
 
 impl Default for ExportChoices {
     fn default() -> Self {
-        ExportChoices { quality: 90.0, lossless: false, animation: false, forever: true, delay: 100.0, dispose: "unspecified", force_delay: false, force_dispose: false, compression: "none", bigtiff: false }
+        ExportChoices { quality: 90.0, lossless: false, animation: false, forever: true, delay: 100.0, dispose: "unspecified", force_delay: false, force_dispose: false, compression: "none", bigtiff: false, progressive: true, optimize: true, subsampling: "sub-sampling-1x1" }
     }
 }
 
@@ -6072,7 +6075,12 @@ impl ExportChoices {
         use gimp_engine::Value as V;
         let list: Vec<(&str, V)> = match kind {
             // The JPEG writer takes 0–1, WebP 0–100.
-            ExportKind::Jpeg => vec![("quality", V::Float(self.quality / 100.0))],
+            ExportKind::Jpeg => vec![
+                ("quality", V::Float(self.quality / 100.0)),
+                ("progressive", V::Bool(self.progressive)),
+                ("optimize", V::Bool(self.optimize)),
+                ("sub-sampling", V::String(self.subsampling.into())),
+            ],
             ExportKind::Webp => vec![("quality", V::Float(self.quality)), ("lossless", V::Bool(self.lossless))],
             ExportKind::Tiff => vec![("compression", V::String(self.compression.into())), ("bigtiff", V::Bool(self.bigtiff))],
             ExportKind::Gif => vec![
@@ -6104,7 +6112,19 @@ fn export_panel(kind: ExportKind) -> View {
     };
     let mut p = panel().min_w(px(DIALOG_W)).child(text(|| "Export options".to_owned()).text_color(rgb(TEXT())));
     p = match kind {
-        ExportKind::Jpeg => p.child(quality()),
+        ExportKind::Jpeg => {
+            let mut row = radio_row();
+            for (label, value) in [("4:4:4", "sub-sampling-1x1"), ("4:2:2", "sub-sampling-2x1"), ("4:4:0", "sub-sampling-1x2"), ("4:2:0", "sub-sampling-2x2")] {
+                row = row.child(radio_chip(move || label.into(), move || global::<ExportChoices>().get().subsampling == value, move || {
+                    global::<ExportChoices>().set(ExportChoices { subsampling: value, ..global::<ExportChoices>().get_untracked() })
+                }));
+            }
+            p.child(quality())
+                .child(text(|| "Subsampling".to_owned()).text_color(rgb(MUTED())))
+                .child(row)
+                .child(export_switch("Progressive", |c| c.progressive, |c| c.progressive = !c.progressive))
+                .child(export_switch("Optimize", |c| c.optimize, |c| c.optimize = !c.optimize))
+        }
         ExportKind::Webp => p.child(quality()).child(export_switch("Lossless", |c| c.lossless, |c| c.lossless = !c.lossless)),
         ExportKind::Tiff => {
             let mut row = radio_row();
