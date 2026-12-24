@@ -12,6 +12,21 @@ use crate::geometry::{Affine, Projective, Point, Rect, Rgba, Size};
 use crate::ids::{ChannelId, DocId, EffectId, GuideId, LayerId, Revision};
 use crate::model::{BlendMode, LayerKind, Orientation, Rotation};
 
+/// 影像的分量開關,順序 R、G、B、A(`gimp_image_set_component_visible` / `_active`)。
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Components {
+    /// 看不見的顏色分量顯示成 0,看不見的 Alpha 顯示成不透明(`gimp:mask-components`)。只影響畫面。
+    pub visible: [bool; 4],
+    /// 沒有啟用的分量,畫圖時不會被改寫(`gimp_drawable_get_active_mask`)。
+    pub active: [bool; 4],
+}
+
+impl Default for Components {
+    fn default() -> Self {
+        Components { visible: [true; 4], active: [true; 4] }
+    }
+}
+
 /// 顯示的色彩管理設定(GIMP 的 View › Color Management 與偏好設定的 Color Management 頁)。
 ///
 /// 轉換路徑:文件描述檔(沒有就是內建 sRGB)→(可選的軟校樣)→ 螢幕描述檔(`None` = 內建 sRGB)。三者都沒有指定、
@@ -914,6 +929,8 @@ pub enum Command {
     /// 顯示的色彩管理(螢幕描述檔與軟校樣):**不進 Undo、不算文件修改**,立即生效,整張圖的顯示分塊重算。
     /// 只影響畫面(`render_tiles`),不影響像素、`flatten`、匯出。預設值 = 沒有轉換(文件描述檔當作螢幕的色彩)。
     SetDisplayColor { doc: DocId, display: DisplayColor },
+    /// Channels dock 的 R / G / B / A 列。同 GIMP,不進 Undo,也不存檔。
+    SetComponents { doc: DocId, components: Components },
     /// 影像自己的軟校樣設定(`gimp_image_set_simulation_profile` / `_intent` / `_bpc`):不進 Undo、不算修改(GIMP 以不可還原的 parasite 存)。
     /// `profile` 為 `None` = 沒有模擬描述檔。
     SetSimulation { doc: DocId, profile: Option<Vec<u8>>, intent: RenderingIntent, black_point_compensation: bool },

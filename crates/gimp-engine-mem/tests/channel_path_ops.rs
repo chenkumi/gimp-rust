@@ -83,3 +83,21 @@ fn exported_svg_reads_back_and_shapes_and_transforms_are_imported() {
     assert_eq!(paths[1].strokes[0].nodes[0].pos, (20.0, 10.0));
     assert_eq!(paths[1].strokes[0].nodes[2].pos, (60.0, 30.0));
 }
+
+#[test]
+fn an_inactive_component_is_not_painted_and_an_invisible_one_is_not_shown() {
+    use gimp_engine::command::Components;
+    let e = MemEngine::new();
+    let d = doc(&e);
+    let layer = e.document(d).unwrap().layers[0].id;
+    let set = |visible, active| e.execute(Command::SetComponents { doc: d, components: Components { visible, active } }).unwrap();
+    set([true; 4], [false, true, true, true]);
+    e.execute(Command::Fill { doc: d, layer, color: gimp_engine::Rgba { r: 1.0, g: 1.0, b: 1.0, a: 1.0 } }).unwrap();
+    assert_eq!(e.flatten(d).unwrap().data[..4], [0, 255, 255, 255]);
+    let request = gimp_engine::RenderRequest { doc: d, level: 0, region: gimp_engine::Rect::new(0, 0, 200, 100), output: ColorSpace::SRGB, format: gimp_engine::DisplayFormat::Bgra8, prefer_gpu: false, include_pending: false };
+    set([true, false, true, true], [true; 4]);
+    let batch = e.render_tiles(&request, &[]).unwrap();
+    let gimp_engine::TilePixels::Cpu(px) = &batch.tiles[0].pixels else { panic!("CPU tiles") };
+    assert_eq!(px[..4], [255, 0, 0, 255], "BGRA: green hidden");
+    assert_eq!(e.flatten(d).unwrap().data[..4], [0, 255, 255, 255], "export is not affected");
+}

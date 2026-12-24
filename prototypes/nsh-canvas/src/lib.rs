@@ -5079,11 +5079,33 @@ fn channels_section() -> impl IntoElement {
                 .child(when(|| !folded(4), || {
                     view()
                         .flex_col()
+                        .child(when(|| !session().pixel_type().0.is_gray(), component_rows))
                         .child(each(|| model().channels, |c: &app_core::ChannelRow| c.id.0, channel_row))
                         .child(view().flex_row().p(px(PAD)).child(chip(|| "New".into(), || false, || dispatch(Intent::NewChannel))))
                 }))
         },
     )
+}
+
+/// GIMP's channels dock lists the image's components: which are shown and which are painted on.
+fn component_rows() -> impl IntoElement {
+    let row = |label: &'static str, shown: bool| {
+        let mut r = view().flex_row().items_center().gap(px(GAP)).child(view().w(px(56.0)).child(text(move || label).text_color(rgb(MUTED()))));
+        for (i, name) in ["Red", "Green", "Blue", "Alpha"].into_iter().enumerate() {
+            let on = move || {
+                let c = model().components;
+                if shown { c.visible[i] } else { c.active[i] }
+            };
+            r = r.child(toggle_chip(move || name[..1].to_owned(), on, move || {
+                let mut c = model().components;
+                let v = if shown { &mut c.visible[i] } else { &mut c.active[i] };
+                *v = !*v;
+                dispatch(Intent::SetComponents(c));
+            }));
+        }
+        r
+    };
+    view().flex_col().gap(px(GAP)).px(px(PAD)).py(px(GAP)).child(row("Visible", true)).child(row("Edit", false))
 }
 
 /// Copy Path puts the path on the clipboard as SVG, as GIMP's paths dock does.

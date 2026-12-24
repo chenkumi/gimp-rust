@@ -201,6 +201,26 @@ fn display_color(slot: &DocSlot, batch: &mut RenderBatch) {
         }
         d.built.as_ref().and_then(|(_, _, _, x)| x.clone())
     };
+    let visible = slot.components.lock().unwrap().visible;
+    if visible != [true; 4] {
+        for t in &mut batch.tiles {
+            if let gimp_engine::TilePixels::Cpu(data) = &t.pixels {
+                // 顯示分塊是 BGRA。
+                let mut px = data.to_vec();
+                for p in px.chunks_exact_mut(4) {
+                    for (at, c) in [(2, 0), (1, 1), (0, 2)] {
+                        if !visible[c] {
+                            p[at] = 0;
+                        }
+                    }
+                    if !visible[3] {
+                        p[3] = 255;
+                    }
+                }
+                t.pixels = gimp_engine::TilePixels::Cpu(px.into());
+            }
+        }
+    }
     if let Some(x) = xform {
         use rayon::prelude::*;
         use gimp_engine::TilePixels;
@@ -226,6 +246,8 @@ struct DocSlot {
     snapshot: RwLock<DocumentSnapshot>,
     /// 顯示的色彩管理(螢幕描述檔、軟校樣):不屬於文件狀態,不進 Undo。
     display: Mutex<DisplayState>,
+    /// Channels dock 的分量開關(不進 Undo)。
+    components: Mutex<gimp_engine::command::Components>,
     /// View > Show All 的畫面(見 `render_bounds`)。
     expanded: Mutex<Option<Expanded>>,
 }
@@ -612,7 +634,7 @@ impl Inner {
             st.refresh_groups();
         }
         let mut work = Work::new(st, Arc::new(AtomicU64::new(1)));
-        let env = Env { doc, registry: &self.registry, brushes: &self.brushes, is_cancelled: &|| false, progress: &|_, _| {} };
+        let env = Env { doc, registry: &self.registry, brushes: &self.brushes, is_cancelled: &|| false, progress: &|_, _| {}, active: [true; 4] };
         apply::refresh_effects(&mut work, &env)?;
         Ok(work.state)
     }
@@ -624,6 +646,7 @@ impl Inner {
         let st = Arc::new(st);
         let snapshot = Arc::new(st.info(id, Revision(0), initial_id, saved.then_some(initial_id)));
         let slot = Arc::new(DocSlot {
+            components: Default::default(),
             id,
             core: Mutex::new(Core {
                 initial: st,
@@ -1156,6 +1179,22 @@ impl Inner {
                     let mut core = slot.core.lock().unwrap();
                     core.simulation = simulation;
                     self.refresh_snapshot(&slot, &core);
+                    (core.revision, core.state().size)
+                };
+                self.emit(EngineEvent::PixelsChanged { doc, revision, region: Rect::new(0, 0, size.w, size.h) });
+                Ok(CommandOutcome { revision, ..Default::default() })
+            }
+            Command::SetComponents { doc, components } => {
+                let slot = self.slot(doc)?;
+                *slot.components.lock().unwrap() = components;
+                let (revision, size) = {
+                    let mut preview = slot.preview.lock().unwrap();
+                    if let Some(c) = preview.as_mut().and_then(|p| p.cache.as_mut()) {
+                        c.clear();
+                    }
+                    let mut cache = slot.cache.lock().unwrap();
+                    cache.clear();
+                    let core = slot.core.lock().unwrap();
                     (core.revision, core.state().size)
                 };
                 self.emit(EngineEvent::PixelsChanged { doc, revision, region: Rect::new(0, 0, size.w, size.h) });
@@ -1720,7 +1759,7 @@ impl MemTx {
                 eng.emit(EngineEvent::TaskChanged { task, doc: Some(doc), state: TaskState::Running, fraction, label: label.to_owned() });
             }
         };
-        let env = Env { doc, registry: &self.eng.registry, brushes: &self.eng.brushes, is_cancelled: &is_cancelled, progress: &progress };
+        let env = Env { doc, registry: &self.eng.registry, brushes: &self.eng.brushes, is_cancelled: &is_cancelled, progress: &progress, active: self.slot.components.lock().unwrap().active };
         let result = apply(work, cmd, &env);
         // 失敗的命令也可能已改了一部分(沒有自動回復),所以不論成敗都發布。
         self.publish_preview();
@@ -1971,6 +2010,10 @@ impl Engine for MemEngine {
         slot.busy.store(false, Ordering::Release);
         self.inner.emit(EngineEvent::StructureChanged { doc, revision });
         Ok(())
+    }
+
+    fn components(&self, doc: DocId) -> Result<gimp_engine::command::Components> {
+        Ok(*self.inner.slot(doc)?.components.lock().unwrap())
     }
 
     fn export_paths(&self, doc: DocId, path: Option<gimp_engine::PathId>) -> Result<String> {

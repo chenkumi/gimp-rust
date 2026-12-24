@@ -277,6 +277,8 @@ pub struct Model {
     pub layers: Vec<LayerRow>,
     /// The custom channels (Select > Save to Channel), in creation order.
     pub channels: Vec<ChannelRow>,
+    /// Which of R, G, B, A are shown and painted on.
+    pub components: gimp_engine::command::Components,
     /// Quick Mask is on, and whether it marks the selected areas (default: the masked ones).
     pub quick_mask: bool,
     pub quick_mask_inverted: bool,
@@ -727,6 +729,8 @@ pub enum Intent {
     MergeVisiblePaths,
     /// The text of an SVG file or of the clipboard.
     ImportPaths(String),
+    /// The R, G, B, A switches of the channels dock.
+    SetComponents(gimp_engine::command::Components),
     DeletePath(gimp_engine::PathId),
     /// Edit > Fill Path (foreground colour) and Stroke Path (a line `width` pixels wide in the foreground colour), on the active layer.
     FillPath(gimp_engine::PathId),
@@ -875,6 +879,7 @@ impl Intent {
             Intent::MovePath(..) => "move-path",
             Intent::MergeVisiblePaths => "merge-visible-paths",
             Intent::ImportPaths(_) => "import-paths",
+            Intent::SetComponents(_) => "set-components",
             Intent::DeletePath(_) => "delete-path",
             Intent::FillPath(_) => "fill-path",
             Intent::StrokePath(..) => "stroke-path",
@@ -1433,6 +1438,7 @@ impl Session {
                 .iter()
                 .map(|c| ChannelRow { id: c.id, name: c.name.clone(), color: c.color, visible: c.visible, show_masked: c.show_masked, active: info.active_channel == Some(c.id) })
                 .collect(),
+            components: s.engine.components(s.doc).unwrap_or_default(),
             quick_mask: info.quick_mask,
             quick_mask_inverted: info.quick_mask_inverted,
             sample_points: info.sample_points.iter().map(|p| SamplePointRow { id: p.id, x: p.x, y: p.y, mode: p.pick_mode }).collect(),
@@ -2888,6 +2894,10 @@ impl Session {
                 let visible = m.layers.iter().find(|l| l.id == layer).is_some_and(|l| l.visible);
                 sync(Command::SetLayer { doc, layer, patch: LayerPatch { visible: Some(!visible), ..Default::default() } })
             }
+            Intent::SetComponents(components) => match self.0.engine.execute(Command::SetComponents { doc, components }) {
+                Ok(_) => self.sync_done(intent.name(), t0),
+                Err(e) => self.fail(e),
+            },
             Intent::ClearUndoHistory => match self.0.engine.clear_history(doc) {
                 Ok(()) => self.sync_done(intent.name(), t0),
                 Err(e) => self.fail(e),

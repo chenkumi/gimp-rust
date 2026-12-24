@@ -111,6 +111,8 @@ pub struct Env<'a> {
     pub brushes: &'a BrushLibrary,
     pub is_cancelled: &'a (dyn Fn() -> bool + Sync),
     pub progress: &'a (dyn Fn(f32, &str) + Sync),
+    /// 啟用中的分量(R、G、B、A)。
+    pub active: [bool; 4],
 }
 
 pub fn union(a: Option<Rect>, b: impl Into<Option<Rect>>) -> Option<Rect> {
@@ -845,24 +847,32 @@ fn keeps_alpha(cmd: &Command) -> bool {
         )
 }
 
-type KeptAlpha = (LayerId, Size, Point, std::collections::HashMap<gimp_engine::TileCoord, crate::state::TileData>);
+/// 不能全部改寫的圖層:執行命令前的分塊(只複製 `Arc`)與要放回原值的分量(R、G、B、A)。
+type Masked = (LayerId, Size, Point, std::collections::HashMap<gimp_engine::TileCoord, crate::state::TileData>, [bool; 4]);
 
-/// 有像素又鎖了 Alpha 的圖層,執行命令前的分塊(只複製 `Arc`)。
-fn alpha_locked(state: &crate::state::State) -> Vec<KeptAlpha> {
+fn masked_layers(state: &crate::state::State, active: [bool; 4]) -> Vec<Masked> {
+    // 分量開關只對 RGB 影像有意義。
+    let active = if state.format.is_gray() { [true; 4] } else { active };
     state
         .layers
         .iter()
-        .filter(|l| l.has_alpha && l.kind != LayerKind::Group && locked_in(state, l.id, |l| l.flags.lock_alpha))
-        .map(|l| (l.id, l.size, l.offset, l.tiles.clone()))
+        .filter(|l| l.kind != LayerKind::Group)
+        .filter_map(|l| {
+            let mut keep = active.map(|on| !on);
+            keep[3] |= l.has_alpha && locked_in(state, l.id, |l| l.flags.lock_alpha);
+            // 沒有 Alpha 色版的圖層,Alpha 一律不透明,不必保護。
+            keep[3] &= l.has_alpha;
+            keep.contains(&true).then(|| (l.id, l.size, l.offset, l.tiles.clone(), keep))
+        })
         .collect()
 }
 
-/// `gimp_layer_get_active_mask`:鎖定 Alpha 時畫圖只寫顏色分量,所以把改過的分塊的 Alpha 放回原值。
-fn restore_alpha(state: &mut crate::state::State, kept: Vec<KeptAlpha>) {
-    for (id, size, offset, before) in kept {
+/// `gimp_layer_get_active_mask`:畫圖只寫啟用的分量(鎖定 Alpha 時沒有 Alpha),所以把改過的分塊裡其餘的分量放回原值。
+fn restore_masked(state: &mut crate::state::State, kept: Vec<Masked>) {
+    for (id, size, offset, before, keep) in kept {
         let Some(l) = state.layers.iter_mut().find(|l| l.id == id && l.size == size && l.offset == offset) else { continue };
         let bpp = l.bpp;
-        let alpha = bpp / 4;
+        let comp = bpp / 4;
         for (coord, tile) in l.tiles.iter_mut() {
             let old = before.get(coord);
             if old.is_some_and(|o| std::sync::Arc::ptr_eq(o, tile)) {
@@ -870,9 +880,12 @@ fn restore_alpha(state: &mut crate::state::State, kept: Vec<KeptAlpha>) {
             }
             let mut px = tile.to_vec();
             for (i, p) in px.chunks_exact_mut(bpp).enumerate() {
-                match old {
-                    Some(o) => p[bpp - alpha..].copy_from_slice(&o[i * bpp + bpp - alpha..(i + 1) * bpp]),
-                    None => p[bpp - alpha..].fill(0),
+                for c in (0..4).filter(|&c| keep[c]) {
+                    let at = c * comp..(c + 1) * comp;
+                    match old {
+                        Some(o) => p[at.clone()].copy_from_slice(&o[i * bpp + at.start..i * bpp + at.end]),
+                        None => p[at].fill(0),
+                    }
                 }
             }
             *tile = px.into();
@@ -947,9 +960,9 @@ fn apply_command(work: &mut Work, cmd: Command, env: &Env<'_>) -> Result<Command
             return Err(EngineError::NotAllowed("layer position is locked".into()));
         }
     }
-    let kept = if keeps_alpha(&cmd) { alpha_locked(&work.state) } else { Vec::new() };
+    let kept = if keeps_alpha(&cmd) { masked_layers(&work.state, env.active) } else { Vec::new() };
     let out = apply_inner(work, cmd, env)?;
-    restore_alpha(&mut work.state, kept);
+    restore_masked(&mut work.state, kept);
     if work.state.has_groups() {
         work.state.refresh_groups();
     }
