@@ -244,8 +244,8 @@ fn snapping_to_the_grid_and_the_canvas_edges_follows_gimps_order_and_ties() {
     use gimp_engine::{Grid, Size};
     let size = Size { w: 100, h: 60 };
     let grid = Grid { xspacing: 10.0, yspacing: 20.0, xoffset: 3.0, ..Default::default() };
-    let on = SnapTo { guides: true, grid: true, canvas: true };
-    let at = |x, y| snap_point(&[], &grid, size, on, x, y, 4.0, 4.0);
+    let on = SnapTo { guides: true, grid: true, canvas: true, path: false, bbox: false };
+    let at = |x, y| snap_point(&data(&grid, size), on, x, y, 4.0, 4.0);
     // Nearest line is offset + RINT((x - offset) / spacing) * spacing.
     assert_eq!(at(14.0, 21.0), (13.0, 20.0, true));
     // Out of reach: not snapped (strictly less than the distance).
@@ -257,10 +257,10 @@ fn snapping_to_the_grid_and_the_canvas_edges_follows_gimps_order_and_ties() {
     assert_eq!((at(99.0, 59.0).0, at(99.0, 59.0).1), (100.0, 60.0));
     // A zero spacing means no lines in that direction; switched off means nothing snaps.
     let none = Grid { xspacing: 0.0, yspacing: 0.0, ..grid };
-    assert_eq!(snap_point(&[], &none, size, SnapTo { guides: false, grid: true, canvas: false }, 14.0, 21.0, 4.0, 4.0).2, false);
-    assert_eq!(snap_point(&[], &grid, size, SnapTo { guides: true, grid: false, canvas: false }, 14.0, 21.0, 4.0, 4.0).2, false);
+    assert_eq!(snap_point(&data(&none, size), SnapTo { guides: false, grid: true, canvas: false, path: false, bbox: false }, 14.0, 21.0, 4.0, 4.0).2, false);
+    assert_eq!(snap_point(&data(&grid, size), SnapTo { guides: true, grid: false, canvas: false, path: false, bbox: false }, 14.0, 21.0, 4.0, 4.0).2, false);
     // Off the canvas by more than the snap distance: grid and edges are skipped.
-    assert_eq!(snap_point(&[], &grid, size, on, -6.0, 5.0, 4.0, 4.0).2, false);
+    assert_eq!(snap_point(&data(&grid, size), on, -6.0, 5.0, 4.0, 4.0).2, false);
 }
 
 #[test]
@@ -305,6 +305,29 @@ fn a_dense_grid_is_drawn_every_nth_line_and_stays_on_the_grid() {
     // The snapped grid is the drawn one: zoomed out to 25 % a pointer at x = 38 goes to 40 (multiples of 4 * 10).
     use app_core::tool::guides::{snap_point, SnapTo};
     let grid = gimp_engine::Grid { xspacing: 40.0, yspacing: 40.0, ..Default::default() };
-    let on = SnapTo { guides: false, grid: true, canvas: false };
-    assert_eq!(snap_point(&[], &grid, gimp_engine::Size { w: 400, h: 400 }, on, 38.0, 100.0, 32.0, 32.0).0, 40.0);
+    let on = SnapTo { guides: false, grid: true, canvas: false, path: false, bbox: false };
+    assert_eq!(snap_point(&data(&grid, gimp_engine::Size { w: 400, h: 400 }), on, 38.0, 100.0, 32.0, 32.0).0, 40.0);
 }
+
+fn data(grid: &gimp_engine::Grid, size: gimp_engine::Size) -> app_core::tool::guides::SnapData<'_> {
+    app_core::tool::guides::SnapData { guides: &[], grid, size, path: &[], boxes: &[] }
+}
+
+/// `gimp_image_snap_point` 的路徑與圖層邊界:各軸吸附到路徑上最近的點;圖層的邊與中線只在游標落在該軸範圍內才算。
+#[test]
+fn snaps_to_the_active_path_and_layer_boxes() {
+    use app_core::tool::guides::{snap_point, SnapData, SnapTo};
+    use gimp_engine::{PathNode, PathStroke, Rect, Size};
+
+    let grid = gimp_engine::Grid::default();
+    let node = |x, y| PathNode { pos: (x, y), handle_in: (x, y), handle_out: (x, y) };
+    let path = [PathStroke { nodes: vec![node(0.0, 50.0), node(100.0, 50.0)], closed: false }];
+    let boxes = [Rect { x: 10, y: 10, w: 20, h: 40 }];
+    let data = SnapData { guides: &[], grid: &grid, size: Size { w: 200, h: 200 }, path: &path, boxes: &boxes };
+    let off = SnapTo { guides: false, grid: false, canvas: false, path: false, bbox: false };
+    assert_eq!(snap_point(&data, SnapTo { path: true, ..off }, 60.0, 53.0, 8.0, 8.0), (60.0, 50.0, true));
+    let bbox = SnapTo { bbox: true, ..off };
+    assert_eq!(snap_point(&data, bbox, 22.0, 13.0, 4.0, 4.0), (20.0, 10.0, true), "centre line and top edge");
+    assert_eq!(snap_point(&data, bbox, 31.0, 120.0, 4.0, 4.0).2, false, "beside the box on both axes");
+}
+

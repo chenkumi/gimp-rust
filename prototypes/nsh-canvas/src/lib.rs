@@ -7840,6 +7840,8 @@ fn menu_bar() -> impl IntoElement {
                 check_entry("Show grid", || model().show_grid, || dispatch(Intent::ShowGrid(!model().show_grid))),
                 check_entry("Snap to grid", || model().snap_to_grid, || dispatch(Intent::SnapToGrid(!model().snap_to_grid))),
                 check_entry("Snap to canvas edges", || model().snap_to_canvas, || dispatch(Intent::SnapToCanvas(!model().snap_to_canvas))),
+                check_entry("Snap to active path", || model().snap_to_path, || dispatch(Intent::SnapToPath(!model().snap_to_path))),
+                check_entry("Snap to bounding boxes", || model().snap_to_bbox, || dispatch(Intent::SnapToBbox(!model().snap_to_bbox))),
                 check_entry("Snap to guides", || model().snap_to_guides, || dispatch(Intent::SnapToGuides(!model().snap_to_guides))),
                 Entry::Sub("Theme".into(), vec![
                     check_entry("Light", || theme::mode() == theme::ThemeMode::Light, || set_theme(theme::ThemeMode::Light)),

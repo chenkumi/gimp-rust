@@ -36,6 +36,8 @@ pub struct EnvData {
     pub path: Option<gimp_engine::PathInfo>,
     pub paths: Vec<gimp_engine::PathInfo>,
     pub guides: Vec<gimp_engine::Guide>,
+    /// Visible top-level layers, as image rectangles (Snap to Bounding Boxes).
+    pub boxes: Vec<Rect>,
     pub grid: gimp_engine::Grid,
     pub unit: gimp_engine::Unit,
     pub resolution: gimp_engine::Resolution,
@@ -68,6 +70,7 @@ impl EnvSource for EngineEnvSource {
             path: info.active_path.and_then(|id| info.paths.iter().find(|p| p.id == id)).cloned(),
             paths: info.paths.clone(),
             guides: info.guides.clone(),
+            boxes: info.layers.iter().filter(|l| l.visible).map(|l| Rect { x: l.offset.x, y: l.offset.y, w: l.size.w, h: l.size.h }).collect(),
             grid: info.grid,
             unit: info.unit,
             resolution: info.resolution,
@@ -466,7 +469,7 @@ impl ToolHost {
     fn snapped(&self, mut e: PointerEvent) -> PointerEvent {
         use super::builtin::{color_picker::COLOR_PICKER, flip_tool::FLIP, magnify::MAGNIFY, move_tool::MOVE};
         let off = self.active.as_ref().is_none_or(|a| [MOVE, FLIP, COLOR_PICKER, MAGNIFY].contains(&a.id.0.as_str()));
-        if off || !(self.snap.guides || self.snap.grid || self.snap.canvas) {
+        if off || self.snap == (super::guides::SnapTo { guides: false, grid: false, canvas: false, path: false, bbox: false }) {
             return e;
         }
         let data = self.env.snapshot();
@@ -476,8 +479,15 @@ impl ToolHost {
         let mut grid = data.grid;
         grid.xspacing *= super::guides::grid_multiplier(grid.xspacing, zoom, super::guides::GRID_MIN_PX) as f64;
         grid.yspacing *= super::guides::grid_multiplier(grid.yspacing, zoom, super::guides::GRID_MIN_PX) as f64;
+        let candidates = super::guides::SnapData {
+            guides: &data.guides,
+            grid: &grid,
+            size: data.doc_size,
+            path: data.path.as_ref().map_or(&[], |p| &p.strokes),
+            boxes: &data.boxes,
+        };
         let snap = |p: (f32, f32)| {
-            let (x, y, _) = super::guides::snap_point(&data.guides, &grid, data.doc_size, self.snap, p.0 as f64, p.1 as f64, eps, eps);
+            let (x, y, _) = super::guides::snap_point(&candidates, self.snap, p.0 as f64, p.1 as f64, eps, eps);
             (x as f32, y as f32)
         };
         e.pos = snap(e.pos);

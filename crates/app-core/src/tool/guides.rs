@@ -9,13 +9,14 @@
 //! 則不建立);一次可以抓住一條水平與一條垂直(游標靠近交叉處);放開時多條一起移動 / 移除成一個 Undo 步驟
 //! 「Move Guides」/「Remove Guides」。
 //! 吸附:`app/core/gimpimage-snap.c` 的 `gimp_image_snap_point` 與 `gimp_image_snap_distance`(參考線、格線、畫布
-//! 邊緣三項)。`gimp_display_shell_snap_coords` 對每個事件的座標做吸附,但 `gimp_tool_control_set_snap_to(FALSE)` 的
+//! 邊緣、作用中路徑、圖層邊界)。`gimp_display_shell_snap_coords` 對每個事件的座標做吸附,但 `gimp_tool_control_set_snap_to(FALSE)` 的
 //! 工具(移動、翻轉、顏色選擇、放大鏡、參考線工具)不吸附;預設距離 `snap-distance` = 8 螢幕像素,View > Snap to
 //! Guides 預設開。
-//! 未對齊:GIMP 在游標離開顯示視窗時也算移除(這裡只看影像範圍);吸附沒有路徑、圖層邊界與等距吸附;沒有工具的吸附位移 / 矩形吸附(`gimp_image_snap_rectangle`,矩形選取的拖曳邊緣等);
+//! 未對齊:GIMP 在游標離開顯示視窗時也算移除(這裡只看影像範圍);沒有工具的吸附位移 / 矩形吸附(`gimp_image_snap_rectangle`,矩形選取的拖曳邊緣等),所以也沒有等距吸附
+//! (GIMP 只在矩形吸附做);
 //! 鏡射軸是自訂參考線,不吸附(`gimp_guide_is_custom`)。
 
-use gimp_engine::{Command, DocId, Guide, GuideId, Orientation, Size};
+use gimp_engine::{Command, DocId, Guide, GuideId, Orientation, Rect, Size};
 
 /// `gimp_image_pick_guide_internal`:`orientation` 為 `None` 時兩種都考慮。GIMP 的清單是新的在前,同距離時先遇到的
 /// 贏,所以這裡從最新的往回找。垂直線的距離換算成水平解析度(`epsilon_y / epsilon_x`),兩軸相同時等於原距離。
@@ -78,25 +79,56 @@ pub fn grid_multiplier(spacing: f64, zoom: f64, min_px: f64) -> u32 {
 /// 格線自動細分時,螢幕上至少要隔多少邏輯像素。
 pub const GRID_MIN_PX: f64 = 8.0;
 
-/// 吸附的開關(View > Snap to Guides / Snap to Grid / Snap to Canvas Edges)。
+/// 吸附的開關(View > Snap to Guides / Grid / Canvas Edges / Active Path / Bounding Boxes)。
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct SnapTo {
     pub guides: bool,
     pub grid: bool,
     pub canvas: bool,
+    pub path: bool,
+    pub bbox: bool,
 }
 
 impl Default for SnapTo {
     /// GIMP 的預設:只有參考線。
     fn default() -> Self {
-        Self { guides: true, grid: false, canvas: false }
+        Self { guides: true, grid: false, canvas: false, path: false, bbox: false }
     }
 }
 
-/// `gimp_image_snap_point`(沒有路徑、圖層邊界):x、y 各自吸附到最近的候選,依序是一般參考線、格線、畫布邊緣,
+/// `gimp_stroke_nearest_point_get`(精度 1 像素):攤平後的折線上離 `p` 最近的點。
+fn nearest_on_polyline(points: &[(f32, f32)], closed: bool, p: (f64, f64)) -> Option<(f64, f64)> {
+    let at = |i: usize| (points[i].0 as f64, points[i].1 as f64);
+    let mut best = (points.len() == 1).then(|| at(0));
+    let mut best_d = f64::MAX;
+    for i in 0..points.len().saturating_sub(usize::from(!closed)) {
+        let (a, b) = (at(i), at((i + 1) % points.len()));
+        let (dx, dy) = (b.0 - a.0, b.1 - a.1);
+        let len = dx * dx + dy * dy;
+        let t = if len > 0.0 { (((p.0 - a.0) * dx + (p.1 - a.1) * dy) / len).clamp(0.0, 1.0) } else { 0.0 };
+        let q = (a.0 + dx * t, a.1 + dy * t);
+        let d = (q.0 - p.0).powi(2) + (q.1 - p.1).powi(2);
+        if d < best_d {
+            (best, best_d) = (Some(q), d);
+        }
+    }
+    best
+}
+
+/// `gimp_image_snap_point` 的候選。`path` 是作用中路徑的筆劃,`boxes` 是可見的頂層圖層外框。
+pub struct SnapData<'a> {
+    pub guides: &'a [Guide],
+    pub grid: &'a gimp_engine::Grid,
+    pub size: Size,
+    pub path: &'a [gimp_engine::PathStroke],
+    pub boxes: &'a [Rect],
+}
+
+/// `gimp_image_snap_point`:x、y 各自吸附到最近的候選,依序是一般參考線、格線、畫布邊緣、路徑、圖層邊界,
 /// 距離相同時先遇到的贏。回傳 `(x, y, 是否吸附)`。游標在影像外超過一個吸附距離時,格線與畫布邊緣不吸附
 /// (GIMP:畫布外的格線看不見;`show_all` 關閉時)。
-pub fn snap_point(guides: &[Guide], grid: &gimp_engine::Grid, size: Size, on: SnapTo, x: f64, y: f64, epsilon_x: f64, epsilon_y: f64) -> (f64, f64, bool) {
+pub fn snap_point(data: &SnapData, on: SnapTo, x: f64, y: f64, epsilon_x: f64, epsilon_y: f64) -> (f64, f64, bool) {
+    let &SnapData { guides, grid, size, path, boxes } = data;
     let (mut mx, mut my) = (f64::MAX, f64::MAX);
     let (mut tx, mut ty) = (x, y);
     let mut snapped = false;
@@ -126,6 +158,31 @@ pub fn snap_point(guides: &[Guide], grid: &gimp_engine::Grid, size: Size, on: Sn
         }
         for edge in [0.0, h] {
             snapped |= snap_distance(y, edge, epsilon_y, &mut my, &mut ty);
+        }
+    }
+    if on.path {
+        for stroke in path {
+            if let Some((nx, ny)) = nearest_on_polyline(&stroke.flatten(), stroke.closed, (x, y)) {
+                snapped |= snap_distance(x, nx, epsilon_x, &mut mx, &mut tx);
+                snapped |= snap_distance(y, ny, epsilon_y, &mut my, &mut ty);
+            }
+        }
+    }
+    if on.bbox {
+        for r in boxes {
+            let (left, top) = (r.x as f64, r.y as f64);
+            let (right, bottom) = (left + r.w as f64, top + r.h as f64);
+            // GIMP 以 `(gint)` 截斷後的座標判斷游標是否在這個圖層的範圍內。
+            if x.trunc() >= left && x.trunc() <= right {
+                for edge in [left, right, (left + right) / 2.0] {
+                    snapped |= snap_distance(x, edge, epsilon_x, &mut mx, &mut tx);
+                }
+            }
+            if y.trunc() >= top && y.trunc() <= bottom {
+                for edge in [top, bottom, (top + bottom) / 2.0] {
+                    snapped |= snap_distance(y, edge, epsilon_y, &mut my, &mut ty);
+                }
+            }
         }
     }
     (tx, ty, snapped)
