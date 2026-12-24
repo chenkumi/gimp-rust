@@ -26,13 +26,15 @@ type Px = [f32; 4];
 /// 一筆的狀態。
 pub(crate) struct Retouch {
     pub effect: RetouchEffect,
+    /// 動態的速率倍數(模糊 / 銳利化 / 塗抹)。
+    pub rate_scale: f32,
     /// 塗抹的累積緩衝(邊長, 像素),第一個印章時建立;鏡射對稱的每個複本一份(`gimpsmudge.c` 每個筆劃各有緩衝)。
     accum: [Option<(usize, Vec<Px>)>; 4],
 }
 
 impl Retouch {
     pub fn new(effect: RetouchEffect) -> Self {
-        Self { effect, accum: Default::default() }
+        Self { effect, rate_scale: 1.0, accum: Default::default() }
     }
 }
 
@@ -147,8 +149,8 @@ pub(crate) fn dab(
     let (w, h) = (area.w as usize, area.h as usize);
     // 要貼上去的顏色(線性);加深 / 加亮逐像素算,因為 constant 模式要從下筆前的像素算。
     let paint: Option<Vec<Px>> = match state.effect {
-        RetouchEffect::Blur { rate } => Some(convolve(&region(layer, area), w, h, center_weight(false, rate))),
-        RetouchEffect::Sharpen { rate } => Some(convolve(&region(layer, area), w, h, center_weight(true, rate))),
+        RetouchEffect::Blur { rate } => Some(convolve(&region(layer, area), w, h, center_weight(false, rate * state.rate_scale))),
+        RetouchEffect::Sharpen { rate } => Some(convolve(&region(layer, area), w, h, center_weight(true, rate * state.rate_scale))),
         RetouchEffect::Smudge { rate, flow, no_erasing, .. } => {
             // `gimp_smudge_accumulator_size`。
             let n = (2.0 * (brush_size as f64 + 1.0).powi(2)).sqrt() + 2.0;
@@ -170,7 +172,7 @@ pub(crate) fn dab(
                 (n, buf)
             });
             let n = *size;
-            let rate = (rate / 100.0).clamp(0.0, 1.0);
+            let rate = (rate * state.rate_scale / 100.0).clamp(0.0, 1.0);
             let flow = (flow / 100.0).clamp(0.0, 1.0);
             let color = to_linear(color);
             let mut out = Vec::with_capacity(w * h);

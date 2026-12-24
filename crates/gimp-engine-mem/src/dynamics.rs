@@ -3,8 +3,8 @@
 //! `app/display/gimpmotionbuffer.c`(速度與方向)、`app/paint/gimppaintoptions.c` `gimp_paint_options_get_fade`,
 //! 預設組合取自 `data/dynamics/*.gdyn`。
 //!
-//! 與 GIMP 的差異:只有大小、不透明度、角度三個輸出,自訂動態的曲線固定是直線;速度以**影像像素**計(GIMP 用螢幕像素,引擎不知道縮放);
-//! 淡出長度固定 100 px、不重複不反向(GIMP 的預設值);沒有隨機、滾輪、旋轉輸入。
+//! 與 GIMP 的差異:輸出與曲線的限制見 [`CustomDynamics`];速度以**影像像素**計(GIMP 用螢幕像素,引擎不知道縮放);
+//! 淡出長度固定 100 px、不重複不反向(GIMP 的預設值);隨機輸入由位置決定(GIMP 用 `g_random`)。
 
 use gimp_engine::command::{CustomDynamics, Dynamics};
 
@@ -71,6 +71,33 @@ pub(crate) struct Factors {
     pub size: f32,
     pub opacity: f32,
     pub angle: f32,
+    pub hardness: f32,
+    /// -1..1,套在長寬比上;`None` = 沒啟用。
+    pub aspect: Option<f32>,
+    /// `None` = 沒啟用(見 [`spacing`])。
+    pub spacing: Option<f32>,
+    pub flow: f32,
+    pub rate: f32,
+}
+
+impl Default for Factors {
+    fn default() -> Self {
+        Self { size: 1.0, opacity: 1.0, angle: 0.0, hardness: 1.0, aspect: None, spacing: None, flow: 1.0, rate: 1.0 }
+    }
+}
+
+/// 動態間距(`gimp_brush_core_interpolate`):原本的間距是下限,上限是 200%。
+pub(crate) fn spacing(base: f64, f: &Factors) -> f64 {
+    f.spacing.map_or(base, |v| (base + (2.0 - base) * (1.0 - v as f64)).max(base))
+}
+
+/// `[0, 1)` 的值,由印章的位置與 `salt` 決定。
+fn random(m: &Motion, salt: u32) -> f32 {
+    let mut h = m.distance.to_bits() ^ m.pos.0.to_bits().rotate_left(11) ^ m.pos.1.to_bits().rotate_left(22) ^ salt.wrapping_mul(0x9e37_79b9);
+    for _ in 0..3 {
+        h = (h ^ (h >> 16)).wrapping_mul(0x45d9_f3b5);
+    }
+    (h >> 8) as f32 / (1u32 << 24) as f32
 }
 
 /// `Pressure Opacity` 的壓力曲線控制點(`data/dynamics/Basic/Pressure-Opacity.gdyn`)。
@@ -106,22 +133,59 @@ fn tilt_turns((x, y): (f32, f32)) -> f32 {
     (t + 0.5).rem_euclid(1.0)
 }
 
-/// `gimp_dynamics_output_get_linear_value` / `_angular_value`:啟用的輸入取平均;沒有啟用的輸入回傳 `None`。
-fn average(inputs: u8, m: &Motion, angular: bool) -> Option<f32> {
+#[derive(Clone, Copy, PartialEq)]
+enum Kind {
+    Linear,
+    Angular,
+    Aspect,
+}
+
+/// `gimp_dynamics_output_get_linear_value` / `_angular_value` / `_aspect_value`:啟用的輸入各自查曲線後取平均;
+/// 沒有啟用的輸入回傳 `None`。
+fn average(c: &CustomDynamics, output: usize, m: &Motion, kind: Kind) -> Option<f32> {
+    let inputs = c.inputs[output];
+    if inputs == 0 {
+        return None;
+    }
     let (tx, ty) = (m.tilt.0 / 90.0, m.tilt.1 / 90.0);
-    let values = [
-        (CustomDynamics::PRESSURE, m.pressure.clamp(0.0, 1.0)),
-        (CustomDynamics::VELOCITY, 1.0 - m.velocity.clamp(0.0, 1.0)),
-        (CustomDynamics::DIRECTION, if angular { m.direction } else { (m.direction + 0.5).rem_euclid(1.0) }),
-        (CustomDynamics::TILT, if angular { tilt_turns(m.tilt) } else { (1.0 - tx.hypot(ty)).clamp(0.0, 1.0) }),
-        (CustomDynamics::FADE, (m.distance / FADE_LENGTH).clamp(0.0, 1.0)),
-    ];
-    let used: Vec<f32> = values.iter().filter(|v| inputs & v.0 != 0).map(|v| v.1).collect();
-    (!used.is_empty()).then(|| used.iter().sum::<f32>() / used.len() as f32)
+    let fast = m.velocity.clamp(0.0, 1.0);
+    let mut sign = 1.0;
+    let (mut total, mut count) = (0.0, 0);
+    for i in 0..CustomDynamics::INPUTS {
+        let bit = 1u8 << i;
+        if inputs & bit == 0 {
+            continue;
+        }
+        let x = match bit {
+            CustomDynamics::PRESSURE => m.pressure,
+            CustomDynamics::VELOCITY => if kind == Kind::Aspect { fast } else { 1.0 - fast },
+            CustomDynamics::DIRECTION => if kind == Kind::Linear { (m.direction + 0.5).rem_euclid(1.0) } else { m.direction },
+            CustomDynamics::TILT => match kind {
+                Kind::Angular => tilt_turns(m.tilt),
+                Kind::Linear => 1.0 - tx.hypot(ty),
+                Kind::Aspect => tx.abs().max(ty.abs()),
+            },
+            CustomDynamics::FADE => m.distance / FADE_LENGTH,
+            _ => random(m, output as u32),
+        };
+        let y = c.curves[output][i];
+        let points: [(f32, f32); 5] = std::array::from_fn(|k| (k as f32 * 0.25, y[k] as f32 / 255.0));
+        let mut v = curve(&points, x.clamp(0.0, 1.0));
+        // 長寬比的方向輸入只決定正負號。
+        if kind == Kind::Aspect && bit == CustomDynamics::DIRECTION {
+            if v > 0.875 || (v > 0.0 && v < 0.125) || (v > 0.375 && v < 0.625) {
+                sign = -1.0;
+            }
+            v = 1.0;
+        }
+        total += v;
+        count += 1;
+    }
+    (count > 0).then(|| sign * total / count as f32)
 }
 
 pub(crate) fn factors(dynamics: Dynamics, m: &Motion) -> Factors {
-    let none = Factors { size: 1.0, opacity: 1.0, angle: 0.0 };
+    let none = Factors::default();
     let pressure = m.pressure.clamp(0.0, 1.0);
     let fast = 1.0 - m.velocity.clamp(0.0, 1.0);
     let fade = (m.distance / FADE_LENGTH).clamp(0.0, 1.0);
@@ -129,16 +193,24 @@ pub(crate) fn factors(dynamics: Dynamics, m: &Motion) -> Factors {
         Dynamics::Off => none,
         Dynamics::PressureSize => Factors { size: pressure, ..none },
         Dynamics::PressureOpacity => Factors { opacity: curve(&PRESSURE_OPACITY, pressure), ..none },
-        Dynamics::Basic => Factors { opacity: (pressure + fade) / 2.0, size: fast, angle: tilt_turns(m.tilt) },
+        Dynamics::Basic => Factors { opacity: (pressure + fade) / 2.0, size: fast, angle: tilt_turns(m.tilt), ..none },
         Dynamics::VelocityTapering => Factors { opacity: fast, size: fast, ..none },
         Dynamics::FadeTapering => Factors { opacity: fade, size: fade, ..none },
         Dynamics::TiltAngle => Factors { angle: tilt_turns(m.tilt), ..none },
         Dynamics::TrackDirection => Factors { angle: m.direction, ..none },
-        Dynamics::Custom(c) => Factors {
-            size: average(c.size, m, false).unwrap_or(1.0),
-            opacity: average(c.opacity, m, false).unwrap_or(1.0),
-            angle: average(c.angle, m, true).unwrap_or(0.0),
-        },
+        Dynamics::Custom(c) => {
+            let linear = |output| average(&c, output, m, Kind::Linear);
+            Factors {
+                size: linear(CustomDynamics::SIZE).unwrap_or(1.0),
+                opacity: linear(CustomDynamics::OPACITY).unwrap_or(1.0),
+                angle: average(&c, CustomDynamics::ANGLE, m, Kind::Angular).unwrap_or(0.0),
+                hardness: linear(CustomDynamics::HARDNESS).unwrap_or(1.0),
+                aspect: average(&c, CustomDynamics::ASPECT, m, Kind::Aspect),
+                spacing: linear(CustomDynamics::SPACING),
+                flow: linear(CustomDynamics::FLOW).unwrap_or(1.0),
+                rate: linear(CustomDynamics::RATE).unwrap_or(1.0),
+            }
+        }
     }
 }
 
@@ -159,11 +231,20 @@ mod tests {
     }
 
     #[test]
-    fn custom_dynamics_average_the_chosen_inputs() {
+    fn custom_dynamics_average_the_chosen_inputs_through_their_curves() {
         let m = Motion::begin((0.0, 0.0), 0, 0.5, (0.0, 0.0));
-        let c = CustomDynamics { size: CustomDynamics::PRESSURE | CustomDynamics::TILT, opacity: CustomDynamics::VELOCITY, angle: 0 };
-        // 壓力 0.5 與直立的筆(1.0)平均;第一個事件速度是 1 → 0。
-        assert_eq!(factors(Dynamics::Custom(c), &m), Factors { size: 0.75, opacity: 0.0, angle: 0.0 });
+        let mut c = CustomDynamics::default();
+        c.inputs[CustomDynamics::SIZE] = CustomDynamics::PRESSURE | CustomDynamics::TILT;
+        c.inputs[CustomDynamics::OPACITY] = CustomDynamics::VELOCITY;
+        c.inputs[CustomDynamics::HARDNESS] = CustomDynamics::PRESSURE;
+        c.curves[CustomDynamics::HARDNESS][0] = [0, 0, 0, 0, 255];
+        let f = factors(Dynamics::Custom(c), &m);
+        // 壓力 0.5 與直立的筆(1.0)平均(直線曲線);第一個事件速度是 1 → 0。
+        assert!((f.size - 0.75).abs() < 0.005, "{}", f.size);
+        assert_eq!((f.opacity, f.hardness, f.angle, f.flow), (0.0, 0.0, 0.0, 1.0));
+        assert_eq!((f.aspect, f.spacing), (None, None));
+        assert_eq!(spacing(0.1, &Factors { spacing: Some(0.0), ..f }), 2.0);
+        assert_eq!(spacing(0.1, &Factors { spacing: Some(1.0), ..f }), 0.1);
     }
 
     #[test]

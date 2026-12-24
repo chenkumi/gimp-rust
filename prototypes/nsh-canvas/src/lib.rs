@@ -2257,7 +2257,7 @@ fn option_widget(item: ReadSignal<app_core::OptionRow>, _index: ReadSignal<usize
         view().w_full().child(value_field_step(intern(&row.label), "", value, (min, max), max, slider_step((min, max)), move |v| set_option(&item.get_untracked().name, gimp_engine::Value::Float(v))))
     };
     // Long lists drop down instead of a row of buttons.
-    let dropped = |name: &str| matches!(name, "mode" | "dynamics" | "shape-type" | "handle-mode");
+    let dropped = |name: &str| matches!(name, "mode" | "dynamics" | "dynamics-output" | "shape-type" | "handle-mode");
     let dropdown = {
         let row = item.get_untracked();
         let entries = match row.value {

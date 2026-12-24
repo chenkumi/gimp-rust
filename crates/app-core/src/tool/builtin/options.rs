@@ -227,29 +227,51 @@ fn dynamics_option() -> ToolOptionSpec {
     spec("dynamics", "Dynamics", ParamType::String, Value::String("pressure-size".into()), None, OptionWidget::Choice(choices), "Dynamics")
 }
 
-/// The dynamics editor's matrix for "Custom": which inputs drive each output.
-const CUSTOM_OUTPUTS: [(&str, &str); 3] = [("size", "Size"), ("opacity", "Opacity"), ("angle", "Angle")];
-const CUSTOM_INPUTS: [(&str, &str, u8); 5] = [
-    ("pressure", "pressure", CustomDynamics::PRESSURE),
-    ("velocity", "velocity", CustomDynamics::VELOCITY),
-    ("direction", "direction", CustomDynamics::DIRECTION),
-    ("tilt", "tilt", CustomDynamics::TILT),
-    ("fade", "fade", CustomDynamics::FADE),
+/// The dynamics editor for "Custom": which inputs drive the output being edited, and each pair's response curve
+/// (five values in percent at 0, 25, 50, 75 and 100 % of the input). The order is that of `CustomDynamics`.
+const CUSTOM_OUTPUTS: [(&str, &str); CustomDynamics::OUTPUTS] = [("size", "Size"), ("opacity", "Opacity"), ("angle", "Angle"), ("hardness", "Hardness"), ("aspect", "Aspect ratio"), ("spacing", "Spacing"), ("flow", "Flow"), ("rate", "Rate")];
+const CUSTOM_INPUTS: [(&str, &str, u8); CustomDynamics::INPUTS] = [
+    ("pressure", "Pressure", CustomDynamics::PRESSURE),
+    ("velocity", "Velocity", CustomDynamics::VELOCITY),
+    ("direction", "Direction", CustomDynamics::DIRECTION),
+    ("tilt", "Tilt", CustomDynamics::TILT),
+    ("fade", "Fade", CustomDynamics::FADE),
+    ("random", "Random", CustomDynamics::RANDOM),
 ];
+const LINEAR_CURVE: &str = "0 25 50 75 100";
 
 fn custom_dynamics_options() -> Vec<ToolOptionSpec> {
-    let mut out = Vec::new();
-    for (o, output) in CUSTOM_OUTPUTS {
+    let custom = ("dynamics", vec![Value::String("custom".into())]);
+    let choices = CUSTOM_OUTPUTS.iter().map(|(v, l)| OptionChoice { value: Value::String((*v).into()), label: (*l).into() }).collect();
+    let mut out = vec![shown_when(
+        spec("dynamics-output", "Dynamics output", ParamType::String, Value::String("size".into()), None, OptionWidget::Choice(choices), "Dynamics"),
+        [custom.clone()],
+    )];
+    for (o, _) in CUSTOM_OUTPUTS {
+        let edited = ("dynamics-output", vec![Value::String(o.into())]);
         for (i, input, _) in CUSTOM_INPUTS {
             // "Pressure Size", the default: pressure drives the size.
             let on = o == "size" && i == "pressure";
             out.push(shown_when(
-                spec(&format!("dynamics-{o}-{i}"), &format!("{output}: {input}"), ParamType::Bool, Value::Bool(on), None, OptionWidget::Checkbox, "Dynamics"),
-                [("dynamics", vec![Value::String("custom".into())])],
+                spec(&format!("dynamics-{o}-{i}"), input, ParamType::Bool, Value::Bool(on), None, OptionWidget::Checkbox, "Dynamics"),
+                [custom.clone(), edited.clone()],
+            ));
+            out.push(shown_when(
+                spec(&format!("dynamics-{o}-{i}-curve"), &format!("{input} curve"), ParamType::String, Value::String(LINEAR_CURVE.into()), None, OptionWidget::Text, "Dynamics"),
+                [custom.clone(), edited.clone(), (&format!("dynamics-{o}-{i}"), vec![Value::Bool(true)])],
             ));
         }
     }
     out
+}
+
+/// Five percentages separated by spaces; anything else is the straight line.
+fn parse_curve(text: &str) -> [u8; 5] {
+    let values: Vec<f32> = text.split_whitespace().filter_map(|v| v.parse().ok()).collect();
+    match <[f32; 5]>::try_from(values) {
+        Ok(v) => v.map(|v| (v.clamp(0.0, 100.0) * 2.55).round() as u8),
+        Err(_) => CustomDynamics::LINEAR,
+    }
 }
 
 pub fn dynamics(options: &ToolOptions) -> Dynamics {
@@ -258,8 +280,18 @@ pub fn dynamics(options: &ToolOptions) -> Dynamics {
         _ => "pressure-size",
     };
     if name == "custom" {
-        let inputs = |output: &str| CUSTOM_INPUTS.iter().filter(|i| options.bool(&format!("dynamics-{output}-{}", i.0)).unwrap_or(false)).fold(0, |m, i| m | i.2);
-        return Dynamics::Custom(CustomDynamics { size: inputs("size"), opacity: inputs("opacity"), angle: inputs("angle") });
+        let mut c = CustomDynamics::default();
+        for (o, (output, _)) in CUSTOM_OUTPUTS.iter().enumerate() {
+            for (i, (input, _, bit)) in CUSTOM_INPUTS.iter().enumerate() {
+                if options.bool(&format!("dynamics-{output}-{input}")).unwrap_or(false) {
+                    c.inputs[o] |= bit;
+                    if let Some(Value::String(text)) = options.get(&format!("dynamics-{output}-{input}-curve")) {
+                        c.curves[o][i] = parse_curve(text);
+                    }
+                }
+            }
+        }
+        return Dynamics::Custom(c);
     }
     DYNAMICS.iter().find(|d| d.0 == name).map_or_else(Dynamics::default, |d| d.2)
 }

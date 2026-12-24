@@ -561,24 +561,46 @@ pub enum Dynamics {
     FadeTapering,
     TiltAngle,
     TrackDirection,
-    /// 自選每個輸出用哪些輸入(GIMP 的動態編輯器;曲線固定是直線)。
+    /// 自選每個輸出用哪些輸入與反應曲線(GIMP 的動態編輯器)。
     Custom(CustomDynamics),
 }
 
-/// 每個輸出的輸入集合,位元見 [`CustomDynamics::PRESSURE`] 等常數。
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+/// 每個輸出的輸入集合(位元見 [`CustomDynamics::PRESSURE`] 等常數)與每個「輸出 × 輸入」的反應曲線。
+///
+/// 未對齊:GIMP 的曲線可以有任意控制點;這裡固定是 x = 0、¼、½、¾、1 的五點(值 0..=255,預設直線)。
+/// 沒有滾輪與旋轉輸入(指標事件沒有這些資料),沒有顏色、力道與抖動輸出。
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct CustomDynamics {
-    pub size: u8,
-    pub opacity: u8,
-    pub angle: u8,
+    pub inputs: [u8; CustomDynamics::OUTPUTS],
+    pub curves: [[[u8; 5]; CustomDynamics::INPUTS]; CustomDynamics::OUTPUTS],
+}
+
+impl Default for CustomDynamics {
+    fn default() -> Self {
+        Self { inputs: [0; Self::OUTPUTS], curves: [[Self::LINEAR; Self::INPUTS]; Self::OUTPUTS] }
+    }
 }
 
 impl CustomDynamics {
+    pub const OUTPUTS: usize = 8;
+    pub const INPUTS: usize = 6;
+    pub const LINEAR: [u8; 5] = [0, 64, 128, 191, 255];
+    // 輸出。
+    pub const SIZE: usize = 0;
+    pub const OPACITY: usize = 1;
+    pub const ANGLE: usize = 2;
+    pub const HARDNESS: usize = 3;
+    pub const ASPECT: usize = 4;
+    pub const SPACING: usize = 5;
+    pub const FLOW: usize = 6;
+    pub const RATE: usize = 7;
+    // 輸入(位元;曲線的索引是位元位置)。
     pub const PRESSURE: u8 = 1;
     pub const VELOCITY: u8 = 2;
     pub const DIRECTION: u8 = 4;
     pub const TILT: u8 = 8;
     pub const FADE: u8 = 16;
+    pub const RANDOM: u8 = 32;
 }
 
 /// 墨水筆尖的形狀(`blob-type`)。

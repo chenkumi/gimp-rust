@@ -40,7 +40,7 @@ struct Stroke {
     tiles: HashMap<TileCoord, StrokeTile>,
     /// 目前大小的筆刷遮罩與子像素快取(大小隨壓力變,變了才重算)。
     /// 每個對稱筆畫(原筆畫、水平、垂直、中心)各一份,因為各自有自己的翻轉 / 旋轉。
-    stamps: Vec<Option<((f32, f32), StampBrush)>>,
+    stamps: Vec<Option<((f32, f32, f32, f32), StampBrush)>>,
     /// 仿製 / 修復的來源;`None` = 一般筆刷。
     clone: Option<Arc<crate::clone::Sampler>>,
     /// 塗抹 / 模糊 / 加深之類的效果;`None` = 一般筆刷。
@@ -2930,6 +2930,7 @@ fn stroke_segment(work: &mut Work, samples: &[StrokeSample], doc: DocId, again: 
                         scale: size_of(crate::dynamics::factors(dynamics, &motion)) as f64 / stroke.source.max_side() as f64,
                         turns: -(stroke.brush.angle as f64) / 360.0,
                     };
+                    let spacing = crate::dynamics::spacing(spacing, &crate::dynamics::factors(dynamics, &motion));
                     interp.interpolate((x as f64, y as f64), spacing, axes).into_iter().map(|d| (d.pos, last.lerp(&motion, d.progress as f32))).collect()
                 }
             };
@@ -2945,20 +2946,24 @@ fn stroke_segment(work: &mut Work, samples: &[StrokeSample], doc: DocId, again: 
                 }
                 let f = crate::dynamics::factors(dynamics, &p);
                 let (size, turn) = (size_of(f), f.angle * 360.0);
+                let hardness = stroke.brush.hardness * f.hardness;
+                // `gimpbrushcore.c`:長寬比是 0 時動態用整個範圍的一半(±10),否則當倍數。
+                let base_aspect = stroke.brush.aspect_ratio;
+                let aspect = f.aspect.map_or(base_aspect, |v| if base_aspect == 0.0 { 10.0 * v } else { base_aspect * v });
                 for &(slot, (cx, cy), sym) in &copies {
                     // 視圖反射的筆刷:對稱的角度要反向(`gimp_brush_core_get_angle`)。
                     let sym = if stroke.brush.reflect { (-sym.0, !sym.1) } else { sym };
                     let mut cache = match stroke.stamps[slot].take() {
-                        Some((k, b)) if k == (size, turn) => (k, b),
+                        Some((k, b)) if k == (size, turn, hardness, aspect) => (k, b),
                         _ => {
                             let b = &stroke.brush;
                             match &stroke.pipe {
                                 // 縮放比用整條管線的長邊,遮罩取目前選到的那支。
                                 Some((pipe, state, _)) => {
                                     let current = BrushSource::Bitmap(pipe.brushes[state.current].clone());
-                                    ((size, turn), StampBrush::with_scale(&current, size as f64 / stroke.source.max_side() as f64, b.aspect_ratio, b.angle - turn, b.hardness, sym))
+                                    ((size, turn, hardness, aspect), StampBrush::with_scale(&current, size as f64 / stroke.source.max_side() as f64, aspect, b.angle - turn, hardness, sym))
                                 }
-                                None => ((size, turn), StampBrush::with_scale(&stroke.source, size as f64 / stroke.source.max_side() as f64, b.aspect_ratio, b.angle - turn, b.hardness, sym)),
+                                None => ((size, turn, hardness, aspect), StampBrush::with_scale(&stroke.source, size as f64 / stroke.source.max_side() as f64, aspect, b.angle - turn, hardness, sym)),
                             }
                         }
                     };
@@ -2968,6 +2973,9 @@ fn stroke_segment(work: &mut Work, samples: &[StrokeSample], doc: DocId, again: 
                     let flip = (mirrored && (slot == 2 || slot == 3), mirrored && (slot == 1 || slot == 3));
                     let doc_at = |x: f64, y: f64| (x as f32 + off.x as f32, y as f32 + off.y as f32);
                     let clone = stroke.clone.as_deref().map(|s| (s, s.map(doc_at(cx, cy), doc_at(dx, dy), flip)));
+                    if let Some(r) = stroke.retouch.as_mut() {
+                        r.rate_scale = f.rate;
+                    }
                     let done = stroke.retouch.as_mut().map(|r| retouch_stamp(layer, tiles, cx as f32, cy as f32, &mut cache.1, &stroke.brush, sel.as_deref(), rgbaf_perceptual, merged_state.as_ref(), r, slot, f.opacity));
                     if let Some(m) = merged_state.as_mut() {
                         if let Some(l) = m.layer_mut(stroke.layer) {
@@ -2977,7 +2985,7 @@ fn stroke_segment(work: &mut Work, samples: &[StrokeSample], doc: DocId, again: 
                     dirty = union(dirty, match clone {
                         _ if done.is_some() => done.flatten(),
                         Some((s, map)) if s.spec.heal => heal_stamp(layer, cx as f32, cy as f32, &mut cache.1, &stroke.brush, sel.as_deref(), light, s, map),
-                        _ => stamp(layer, tiles, cx as f32, cy as f32, &mut cache.1, &stroke.brush, rgba, rgba16, rgbaf, sel.as_deref(), light, clone, stroke.flow, f.opacity, stroke.anti),
+                        _ => stamp(layer, tiles, cx as f32, cy as f32, &mut cache.1, &stroke.brush, rgba, rgba16, rgbaf, sel.as_deref(), light, clone, stroke.flow * f.flow, f.opacity, stroke.anti),
                     });
                     stroke.stamps[slot] = Some(cache);
                 }
