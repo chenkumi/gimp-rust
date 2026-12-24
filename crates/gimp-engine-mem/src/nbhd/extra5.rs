@@ -122,9 +122,10 @@ fn spachrotyze(x: f32, y: f32, part_white: f32, offset: f32, hue: f32, screen: &
         let u = (x + xi - 0.5 * width) % (blocksize * width);
         let v = (y + yi - 0.5 * width) % (blocksize * width);
         let w = vec0 * u + vec1 * v;
+        // 原始碼寫 `fmodf`(負值保留負號),但 GIMP 3.2.8 的實際輸出是兩個相位都取正餘數(逐像素比對過)。
         let q = vec1 * u - vec0 * v;
-        let wphase = ((w % width) / width) * 2.0 - 1.0;
-        let qphase = ((q % width) / width) * 2.0 - 1.0;
+        let wphase = (w.rem_euclid(width) / width) * 2.0 - 1.0;
+        let qphase = (q.rem_euclid(width) / width) * 2.0 - 1.0;
         let hit = match screen.pattern {
             0 => wphase.abs() < part_white,
             1 => qphase * qphase + wphase * wphase < part_white * part_white * 2.0,
