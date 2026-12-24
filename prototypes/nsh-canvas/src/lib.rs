@@ -2900,7 +2900,7 @@ fn tool_panel(labels: Rc<HashMap<String, String>>) -> impl IntoElement {
         // 工具選項比圖層列表長:拿到的高度是圖層區的兩倍;圖層有濾鏡清單時兩區平分,清單才放得下。
         .flex_grow(|| if active_layer().is_some_and(|l| !l.effects.is_empty()) { 1.0 } else { 2.0 })
         .flex_col()
-        .min_h(px(0.0))
+        .min_h(px(TOOL_PANEL_MIN))
         .child(when(uses_color, move || tabs()))
         .child(
             scroll()
@@ -3841,9 +3841,13 @@ fn blends() -> impl Iterator<Item = (gimp_engine::BlendMode, &'static str)> {
 const LAYER_ROW_MIN: f32 = 44.0;
 /// One filter of the list stays visible (its button row and its mode row).
 const FILTERS_MIN: f32 = 2.0 * FIELD_H + GAP;
-/// The Layers section with filters: header, padding, blend row, one layer row, one filter, buttons and the gaps between.
-/// Without this floor the panels below it (Histogram) squeeze the filter list away.
-const LAYERS_WITH_FILTERS_MIN: f32 = 2.0 * PAD + 4.0 * FIELD_H + LAYER_ROW_MIN + FILTERS_MIN + 3.0 * GAP;
+/// The Layers section: header, padding, blend row, three layer rows, buttons and the gaps between. The panels below
+/// it scroll in what is left, so they cannot squeeze the list away.
+const LAYERS_MIN: f32 = 2.0 * PAD + 4.0 * FIELD_H + 3.0 * LAYER_ROW_MIN + 2.0 * GAP;
+/// The same with one filter under the list.
+const LAYERS_WITH_FILTERS_MIN: f32 = LAYERS_MIN + FILTERS_MIN + GAP;
+/// The floor of the tool panel above (tabs and a few options; it scrolls).
+const TOOL_PANEL_MIN: f32 = 6.0 * FIELD_H;
 
 /// Blend mode and opacity of the active layer, the scrolling layer list, and the layer buttons that stay at the bottom.
 fn layers_panel() -> impl IntoElement {
@@ -8327,23 +8331,32 @@ pub fn App() -> impl IntoElement {
                 view()
                     .flex_1()
                     .flex_col()
-                    .min_h(|| px(if !folded(2) && active_layer().is_some_and(|l| !l.effects.is_empty()) { LAYERS_WITH_FILTERS_MIN } else { 0.0 }))
+                    .min_h(|| px(match () {
+                        _ if folded(2) => 0.0,
+                        _ if active_layer().is_some_and(|l| !l.effects.is_empty()) => LAYERS_WITH_FILTERS_MIN,
+                        _ => LAYERS_MIN,
+                    }))
                     .child(section_header("Layers", 2))
                     .child(view().flex_1().flex_col().min_h(px(0.0)).child(when(|| !folded(2), layers_panel)))
             }))
-            .child(channels_section())
-            .child(paths_section())
-            .child(when(|| global::<Chrome>().get().selection_editor, selection_editor_section))
-            .child(when(|| global::<Chrome>().get().gradients, gradients_section))
-            .child(when(|| global::<Chrome>().get().palettes, palettes_section))
-            .child(when(|| global::<Chrome>().get().patterns, patterns_section))
-            .child(when(|| global::<Chrome>().get().fonts, fonts_section))
-            .child(when(|| global::<Chrome>().get().navigation, navigation_section))
-            .child(when(|| global::<Chrome>().get().images, images_section))
-            .child(when(|| global::<Chrome>().get().pointer, pointer_section))
-            .child(when(|| global::<Chrome>().get().sample_points, sample_points_section))
-            .child(when(|| global::<Chrome>().get().histogram, histogram_section))
-            .child(when(|| global::<Chrome>().get().undo_history, history_section));
+            // 下方的面板合在一個捲動區:只佔需要的高度,放不下時在裡面捲動。
+            .child(scroll().flex_shrink_1().min_h(px(0.0)).child(
+                view()
+                    .flex_col()
+                .child(channels_section())
+                    .child(paths_section())
+                    .child(when(|| global::<Chrome>().get().selection_editor, selection_editor_section))
+                    .child(when(|| global::<Chrome>().get().gradients, gradients_section))
+                    .child(when(|| global::<Chrome>().get().palettes, palettes_section))
+                    .child(when(|| global::<Chrome>().get().patterns, patterns_section))
+                    .child(when(|| global::<Chrome>().get().fonts, fonts_section))
+                    .child(when(|| global::<Chrome>().get().navigation, navigation_section))
+                    .child(when(|| global::<Chrome>().get().images, images_section))
+                    .child(when(|| global::<Chrome>().get().pointer, pointer_section))
+                    .child(when(|| global::<Chrome>().get().sample_points, sample_points_section))
+                    .child(when(|| global::<Chrome>().get().histogram, histogram_section))
+                    .child(when(|| global::<Chrome>().get().undo_history, history_section)),
+            ));
 
         let canvas = view()
             .flex_1()
