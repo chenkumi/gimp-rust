@@ -245,6 +245,8 @@ fn an_edited_gradient_is_saved_as_custom() {
 
 #[test]
 fn imported_resources_can_be_copied_renamed_and_deleted() {
+    // 使用者資料夾是行程內全域的:改它的測試輪流跑。
+    let _lock = PALETTES.lock().unwrap_or_else(|e| e.into_inner());
     use app_core::resources as r;
     let dir = std::env::temp_dir().join(format!("gimp-rust-import-{}", std::process::id()));
     std::fs::create_dir_all(&dir).unwrap();
@@ -274,4 +276,31 @@ fn imported_resources_can_be_copied_renamed_and_deleted() {
     r::delete_gradient("Mine").unwrap();
     assert!(r::gradient("Mine").is_none());
     std::fs::remove_dir_all(dir).ok();
+}
+
+#[test]
+fn a_pattern_copy_is_renamed_and_palette_entries_keep_names_and_columns() {
+    // 使用者資料夾是行程內全域的:改它的測試輪流跑。
+    let _lock = PALETTES.lock().unwrap_or_else(|e| e.into_inner());
+    let base = std::env::temp_dir().join(format!("gimp-rust-resource-edit-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&base);
+    resources::set_user_pattern_dir(base.join("patterns"));
+    resources::set_user_palette_dir(base.join("palettes"));
+
+    assert!(resources::rename_pattern(resources::DEFAULT_PATTERN, "Mine").is_err(), "a built-in pattern is read-only");
+    let copy = resources::duplicate_pattern(resources::DEFAULT_PATTERN).unwrap();
+    resources::rename_pattern(&copy, "Mine").unwrap();
+    let pixels = resources::pattern(resources::DEFAULT_PATTERN).unwrap().rgba.clone();
+    // 重新讀資料夾:名稱來自檔頭。
+    resources::set_user_pattern_dir(base.join("patterns"));
+    assert_eq!(resources::pattern("Mine").unwrap().rgba, pixels);
+
+    let palette = resources::new_palette().unwrap();
+    resources::add_palette_color(&palette, [1, 2, 3]).unwrap();
+    resources::set_palette_color_name(&palette, 0, "Ink").unwrap();
+    resources::set_palette_columns(&palette, 99).unwrap();
+    resources::set_user_palette_dir(base.join("palettes"));
+    let p = resources::palette(&palette).unwrap();
+    assert_eq!((p.colors[0].name.as_str(), p.columns), ("Ink", 64));
+    let _ = std::fs::remove_dir_all(&base);
 }

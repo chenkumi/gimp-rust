@@ -5119,7 +5119,58 @@ fn palettes_section() -> impl IntoElement {
                             global::<PaletteName>().set(PaletteName::default());
                         }
                     })),
-            ).child(view().flex_row().flex_wrap().gap(px(SWATCH_GAP)).child(each(colors, |c: &(usize, [u8; 3])| c.0, swatch)))
+            ).child(
+                // The selected colour's name, and how many colours a row holds (0 = as many as fit).
+                view()
+                    .flex_row()
+                    .items_center()
+                    .gap(px(GAP))
+                    .child(
+                        nsh_core::element::input()
+                            .label("Color name")
+                            .placeholder("Color name")
+                            .value(|| {
+                                let _ = model().palette_serial;
+                                app_core::resources::palette(&model().palette).and_then(|p| Some(p.colors.get(model().palette_color?)?.name.clone())).unwrap_or_default()
+                            })
+                            .on_submit(|t: &str| dispatch(Intent::RenamePaletteColor(t.to_owned())))
+                            .on_focus(|| global::<ChooserOpen>().set(ChooserOpen(true)))
+                            .on_blur(|| global::<ChooserOpen>().set(ChooserOpen(false)))
+                            .flex_1()
+                            .h(px(FIELD_H))
+                            .px_2()
+                            .rounded(px(RADIUS))
+                            .bg(rgb(BTN()))
+                            .border_1()
+                            .border_color(rgb(BORDER()))
+                            .text_color(rgb(TEXT())),
+                    )
+                    .child(text(|| "Columns").text_color(rgb(MUTED())))
+                    .child(named_number_field(
+                        Some("Columns".into()),
+                        FIELD_S,
+                        || {
+                            let _ = model().palette_serial;
+                            Some(app_core::resources::palette(&model().palette).map_or(0.0, |p| p.columns as f64))
+                        },
+                        Some(0.0),
+                        Some(64.0),
+                        |v| dispatch(Intent::SetPaletteColumns(v as u32)),
+                    )),
+            ).child(
+                view()
+                    .flex_row()
+                    .flex_wrap()
+                    .gap(px(SWATCH_GAP))
+                    .max_w(move || {
+                        let _ = model().palette_serial;
+                        px(match app_core::resources::palette(&model().palette).map_or(0, |p| p.columns) {
+                            0 => 10_000.0,
+                            n => n as f32 * (20.0 + SWATCH_GAP),
+                        })
+                    })
+                    .child(each(colors, |c: &(usize, [u8; 3])| c.0, swatch)),
+            )
         },
     ))
 }
@@ -5160,7 +5211,22 @@ fn patterns_section() -> impl IntoElement {
                 .flex_col()
                 .gap(px(GAP))
                 .p(px(PAD))
-                .child(view().flex_row().flex_wrap().gap(px(GAP)).child(chip(|| "Import…".into(), || false, import_resource)).child(delete_chip(|| format!("pattern {}", model().pattern), || Intent::DeletePattern)))
+                .child(view().flex_row().flex_wrap().gap(px(GAP)).child(chip(|| "Import…".into(), || false, import_resource)).child(chip(|| "Duplicate".into(), || false, || dispatch(Intent::DuplicatePattern))).child(delete_chip(|| format!("pattern {}", model().pattern), || Intent::DeletePattern)))
+                .child(
+                    nsh_core::element::input()
+                        .label("Pattern name")
+                        .value(|| model().pattern)
+                        .on_submit(|t: &str| dispatch(Intent::RenamePattern(t.to_owned())))
+                        .on_focus(|| global::<ChooserOpen>().set(ChooserOpen(true)))
+                        .on_blur(|| global::<ChooserOpen>().set(ChooserOpen(false)))
+                        .h(px(FIELD_H))
+                        .px_2()
+                        .rounded(px(RADIUS))
+                        .bg(rgb(BTN()))
+                        .border_1()
+                        .border_color(rgb(BORDER()))
+                        .text_color(rgb(TEXT())),
+                )
                 .child(view().flex_row().flex_wrap().gap(px(GAP)).child(each(names, |n: &String| n.clone(), tile)))
         },
     ))

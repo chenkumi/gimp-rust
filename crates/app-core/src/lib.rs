@@ -742,6 +742,11 @@ pub enum Intent {
     DeleteGradient,
     RenameGradient(String),
     DeletePattern,
+    DuplicatePattern,
+    RenamePattern(String),
+    /// The selected palette colour's name.
+    RenamePaletteColor(String),
+    SetPaletteColumns(u32),
     /// The current brush: copy it (generated brushes only, as in GIMP) or delete it and its file.
     DuplicateBrush,
     DeleteBrush,
@@ -911,6 +916,10 @@ impl Intent {
             Intent::DeleteGradient => "delete-gradient",
             Intent::RenameGradient(_) => "rename-gradient",
             Intent::DeletePattern => "delete-pattern",
+            Intent::DuplicatePattern => "duplicate-pattern",
+            Intent::RenamePattern(_) => "rename-pattern",
+            Intent::RenamePaletteColor(_) => "rename-palette-color",
+            Intent::SetPaletteColumns(_) => "set-palette-columns",
             Intent::DuplicateBrush => "duplicate-brush",
             Intent::DeleteBrush => "delete-brush",
             Intent::SelectPattern(_) => "select-pattern",
@@ -3330,6 +3339,33 @@ impl Session {
                             m.palette_color = None;
                         }
                     }
+                    Err(e) => m.message = Some(e),
+                });
+            }
+            Intent::DuplicatePattern => {
+                let result = resources::duplicate_pattern(&m.pattern);
+                match result {
+                    Ok(name) => self.dispatch(Intent::SelectPattern(name)),
+                    Err(e) => self.edit_model(|m| m.message = Some(e)),
+                }
+            }
+            Intent::RenamePattern(new) => match resources::rename_pattern(&m.pattern, &new) {
+                Ok(()) => self.dispatch(Intent::SelectPattern(new.trim().to_owned())),
+                Err(e) => self.edit_model(|m| m.message = Some(e)),
+            },
+            Intent::RenamePaletteColor(new) => {
+                let (name, index) = self.edit_palette_target();
+                let result = index.ok_or_else(|| "No colour is selected".to_owned()).and_then(|i| resources::set_palette_color_name(&name, i, &new));
+                self.edit_model(|m| match result {
+                    Ok(()) => m.palette_serial += 1,
+                    Err(e) => m.message = Some(e),
+                });
+            }
+            Intent::SetPaletteColumns(columns) => {
+                let (name, _) = self.edit_palette_target();
+                let result = resources::set_palette_columns(&name, columns);
+                self.edit_model(|m| match result {
+                    Ok(()) => m.palette_serial += 1,
                     Err(e) => m.message = Some(e),
                 });
             }

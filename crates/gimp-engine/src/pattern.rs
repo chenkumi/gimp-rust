@@ -60,6 +60,19 @@ impl Pattern {
         }
         Ok(Self { name, w, h, rgba })
     }
+
+    /// `.pat` 第 1 版(RGBA);使用者圖樣的複製與改名寫回檔案用。
+    pub fn to_pat(&self) -> Vec<u8> {
+        let name = self.name.as_bytes();
+        let mut v = Vec::with_capacity(HEADER + name.len() + 1 + self.rgba.len());
+        for n in [(HEADER + name.len() + 1) as u32, 1, self.w, self.h, 4, MAGIC] {
+            v.extend(n.to_be_bytes());
+        }
+        v.extend(name);
+        v.push(0);
+        v.extend(&self.rgba);
+        v
+    }
 }
 
 #[cfg(test)]

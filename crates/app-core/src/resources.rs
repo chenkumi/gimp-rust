@@ -376,6 +376,73 @@ pub fn delete_pattern(name: &str) -> Result<(), String> {
     Ok(())
 }
 
+/// 把使用者圖樣寫進資料夾(檔名取沒用過的),放在清單最前面。
+fn add_pattern(p: Pattern) -> Result<(), String> {
+    let mut user = USER_PATTERNS.write().unwrap();
+    let used: Vec<String> = user.1.iter().filter_map(|(p, _)| p.file_stem()?.to_str().map(str::to_owned)).collect();
+    let stem: String = p.name.chars().map(|c| if c.is_control() || "\\/:*?\"<>|".contains(c) { '-' } else { c }).collect();
+    let file = format!("{}.pat", unused(stem.trim_start_matches('.'), "-", &used));
+    let path = match &user.0 {
+        Some(dir) => {
+            let path = dir.join(file);
+            std::fs::create_dir_all(dir).and_then(|_| std::fs::write(&path, p.to_pat())).map_err(|e| format!("Cannot save the pattern: {e}"))?;
+            path
+        }
+        None => PathBuf::from(file),
+    };
+    user.1.insert(0, (path, Arc::new(p)));
+    Ok(())
+}
+
+/// 任何圖樣(含內建)的使用者複本「… copy」(`gimp_data_factory_data_duplicate`)。
+pub fn duplicate_pattern(name: &str) -> Result<String, String> {
+    let p = pattern(name).ok_or("There is no such pattern")?;
+    let copy = unused(&format!("{name} copy"), " ", &patterns().iter().map(|p| p.name.clone()).collect::<Vec<_>>());
+    add_pattern(Pattern { name: copy.clone(), ..(*p).clone() })?;
+    Ok(copy)
+}
+
+/// 改使用者圖樣的名稱(名稱存在 `.pat` 檔頭,檔名不動)。
+pub fn rename_pattern(name: &str, new: &str) -> Result<(), String> {
+    let new = new.trim();
+    if new == name {
+        return Ok(());
+    }
+    if new.is_empty() || new.len() >= 256 {
+        return Err("This is not a valid pattern name".into());
+    }
+    if patterns().iter().any(|p| p.name.eq_ignore_ascii_case(new) && p.name != name) {
+        return Err("A pattern with this name already exists".into());
+    }
+    let mut user = USER_PATTERNS.write().unwrap();
+    let dir = user.0.is_some();
+    let Some((path, slot)) = user.1.iter_mut().find(|(_, p)| p.name == name) else {
+        return Err("This pattern is read-only".into());
+    };
+    let renamed = Pattern { name: new.to_owned(), ..(**slot).clone() };
+    if dir {
+        std::fs::write(path, renamed.to_pat()).map_err(|e| format!("Cannot save the pattern: {e}"))?;
+    }
+    *slot = Arc::new(renamed);
+    Ok(())
+}
+
+/// 使用者調色盤第 `index` 個顏色的名稱(`gimp_palette_set_entry_name`)。
+pub fn set_palette_color_name(name: &str, index: usize, new: &str) -> Result<(), String> {
+    edit_palette(name, |p| {
+        p.colors.get_mut(index).ok_or("No colour is selected")?.name = new.replace(['\n', '\r'], " ").trim().to_owned();
+        Ok(())
+    })
+}
+
+/// 面板每列幾格(`gimp_palette_set_columns`,0 = 由面板決定,最多 64)。
+pub fn set_palette_columns(name: &str, columns: u32) -> Result<(), String> {
+    edit_palette(name, |p| {
+        p.columns = columns.min(64);
+        Ok(())
+    })
+}
+
 fn add_palette(p: Palette) -> Result<(), String> {
     let mut user = USER.write().unwrap();
     user.save(&p)?;
