@@ -22,11 +22,11 @@ use gimp_engine::{BlendMode, BlendSpace, ColorSpace, EngineError, FileFormat, Fo
 pub struct JpegFormat;
 pub struct WebpFormat;
 
-fn err(e: impl std::fmt::Display) -> EngineError {
+pub(crate) fn err(e: impl std::fmt::Display) -> EngineError {
     EngineError::UnsupportedFormat(e.to_string())
 }
 
-fn read_all(source: &mut dyn Read) -> Result<Vec<u8>> {
+pub(crate) fn read_all(source: &mut dyn Read) -> Result<Vec<u8>> {
     let mut bytes = Vec::new();
     source.read_to_end(&mut bytes)?;
     Ok(bytes)
@@ -80,7 +80,7 @@ fn orient(w: u32, h: u32, data: Vec<u8>, o: u16) -> (u32, u32, Vec<u8>) {
     (nw, nh, out)
 }
 
-fn single_layer(size: Size, data: Vec<u8>, has_alpha: bool, icc_profile: Option<Vec<u8>>, resolution: Option<Resolution>) -> LoadedImage {
+pub(crate) fn single_layer(size: Size, data: Vec<u8>, has_alpha: bool, icc_profile: Option<Vec<u8>>, resolution: Option<Resolution>) -> LoadedImage {
     let format = PixelFormat::RGBA8;
     LoadedImage {
         colormap: None,
@@ -123,7 +123,7 @@ fn single_layer(size: Size, data: Vec<u8>, has_alpha: bool, icc_profile: Option<
 }
 
 /// 合成結果換成 8 位元非預乘 RGBA(浮點文件是線性值,先編成 sRGB)。
-fn flattened_rgba8(input: &SaveInput<'_>) -> Result<(u32, u32, Vec<u8>)> {
+pub(crate) fn flattened_rgba8(input: &SaveInput<'_>) -> Result<(u32, u32, Vec<u8>)> {
     let p = (input.read_layer)(None)?;
     let to8 = |v: f32| (v.clamp(0.0, 1.0) * 255.0 + 0.5) as u8;
     let data = match p.format.precision {

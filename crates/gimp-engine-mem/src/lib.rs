@@ -35,6 +35,7 @@ mod crop;
 mod imgxform;
 mod scale;
 mod blend;
+mod bmp_format;
 mod colorprocs;
 mod gegl_random;
 mod gimptext;
@@ -326,7 +327,7 @@ impl MemEngine {
                 subs: Mutex::default(),
                 registry: procs::builtin_registry(),
                 brushes: brush::BrushLibrary::default(),
-                formats: vec![Arc::new(png_format::PngFormat), Arc::new(raster_formats::JpegFormat), Arc::new(raster_formats::WebpFormat), Arc::new(xcf::XcfFormat)],
+                formats: vec![Arc::new(png_format::PngFormat), Arc::new(raster_formats::JpegFormat), Arc::new(raster_formats::WebpFormat), Arc::new(bmp_format::BmpFormat), Arc::new(xcf::XcfFormat)],
                 next_doc: AtomicU64::new(1),
                 next_tx: AtomicU64::new(1),
                 next_task: AtomicU64::new(1),
