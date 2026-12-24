@@ -50,6 +50,8 @@ const MAX_SIDE: u32 = 524_288;
 const PROP_END: u32 = 0;
 /// `PROP_LINK_LAYER`:旗標、來源檔路徑(可相對於 XCF)、寬高。
 const PROP_LINK_LAYER: u32 = 48;
+/// `PROP_TRANSFORM`:連結圖層的變換(位移、插值、3×3 浮點矩陣)。
+const PROP_TRANSFORM: u32 = 49;
 /// `LINK_LAYER_XCF_MODIFIED`(`gimplinklayer.c`)。
 const LINK_LAYER_MODIFIED: u32 = 2;
 const PROP_ACTIVE_LAYER: u32 = 2;
@@ -523,9 +525,19 @@ fn write_layer(o: &mut Out, l: &gimp_engine::LayerInfo, rgba: &PixelBuffer, mask
         let mut data = Out { b: Vec::new() };
         data.u32(if k.modified { LINK_LAYER_MODIFIED } else { 0 });
         data.string(&k.path.to_string_lossy());
-        data.u32(l.size.w);
-        data.u32(l.size.h);
+        data.u32(k.source.w);
+        data.u32(k.source.h);
         o.prop(PROP_LINK_LAYER, &data.b);
+        if let Some((m, interpolation)) = k.transform {
+            let mut data = Out { b: Vec::new() };
+            data.u32(0); // offset x / y:矩陣已經包含位置
+            data.u32(0);
+            data.u32(interpolation as u32);
+            for v in [m[0], m[2], m[4], m[1], m[3], m[5], m[6], m[7], m[8]] {
+                data.b.extend_from_slice(&(v as f32).to_be_bytes());
+            }
+            o.prop(PROP_TRANSFORM, &data.b);
+        }
     }
     if let Some(t) = &l.text {
         o.prop_u32(PROP_TEXT_LAYER_FLAGS, 0);
@@ -1576,8 +1588,24 @@ fn read_layer(r: &mut In, head: &Header, compression: u8, dpi_y: f32) -> Result<
             PROP_LINK_LAYER => {
                 let flags = r.u32()?;
                 let path = r.string()?;
+                let source = gimp_engine::Size { w: r.u32()?, h: r.u32()? };
                 if !path.is_empty() {
-                    link = Some(gimp_engine::LinkInfo { path: path.into(), modified: flags & LINK_LAYER_MODIFIED != 0 });
+                    link = Some(gimp_engine::LinkInfo { path: path.into(), modified: flags & LINK_LAYER_MODIFIED != 0, source, transform: None });
+                }
+            }
+            PROP_TRANSFORM => {
+                // 矩陣套用前圖層放在 (x, y):併進矩陣。
+                let (x, y, i) = (r.i32()? as f64, r.i32()? as f64, r.u32()?);
+                let mut c = [0.0f64; 9];
+                for v in &mut c {
+                    *v = r.f32()? as f64;
+                }
+                use gimp_engine::Interpolation as I;
+                let interpolation = [I::None, I::Linear, I::Cubic, I::NoHalo, I::LoHalo].get(i as usize).copied().unwrap_or(I::Cubic);
+                if let Some(k) = &mut link {
+                    let m = [c[0], c[3], c[1], c[4], c[2], c[5], c[6], c[7], c[8]];
+                    let shifted = [m[0], m[1], m[2], m[3], m[0] * x + m[2] * y + m[4], m[1] * x + m[3] * y + m[5], m[6], m[7], m[6] * x + m[7] * y + m[8]];
+                    k.transform = Some((shifted, interpolation));
                 }
             }
             PROP_ACTIVE_LAYER => active = true,

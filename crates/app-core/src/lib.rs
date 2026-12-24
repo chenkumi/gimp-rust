@@ -21,6 +21,7 @@ use gimp_engine_mem::MemEngine;
 pub use gimp_engine_mem::{Histogram, HistogramChannel, HISTOGRAM_BINS};
 pub use proto_common::Viewport;
 
+mod link_watch;
 pub mod new_image;
 pub mod workspace;
 pub use workspace::{Tab, Workspace};
@@ -961,6 +962,8 @@ struct Shared {
     /// Called after intents that make new engine content available, so a waiting `TileWorker` pulls right away
     /// instead of at its next poll tick.
     wakers: Mutex<Vec<Box<dyn Fn() + Send + Sync>>>,
+    /// 連結圖層來源檔的修改時間。
+    link_watch: Mutex<link_watch::LinkWatch>,
     metrics: Mutex<Metrics>,
     /// Outline of the selection, cached per `Model::selection_gen`.
     outline: Mutex<Option<(u64, Arc<gimp_engine::SelectionOutline>)>>,
@@ -1228,6 +1231,7 @@ impl Session {
             file: Mutex::new(None),
             source: Mutex::new(None),
             wakers: Mutex::new(Vec::new()),
+            link_watch: Default::default(),
             metrics: Mutex::new(Metrics::default()),
             outline: Mutex::new(None),
             floating: Mutex::new((None, None)),
@@ -1464,6 +1468,7 @@ impl Session {
         if changed {
             self.refresh();
         }
+        self.reload_changed_links();
         // Results of tool commands go back to the tool that issued them; errors become the model's message.
         // The tools hear about a selection change only once its marching ants can be drawn, so a rubber band can stay
         // on screen until then and the hand-over has no gap and no flash of the previous selection's outline.
@@ -2484,6 +2489,20 @@ impl Session {
     /// "working" before the engine has reported anything.
     /// Runs `command` as a background task and shows `label` in the model right away, so the UI can say
     /// "working" before the engine has reported anything.
+    /// 來源檔寫好新內容的連結圖層在背景重新載入(見 `link_watch.rs`)。
+    fn reload_changed_links(&self) {
+        let mut watch = self.0.link_watch.lock().unwrap();
+        if !watch.due() {
+            return;
+        }
+        let Ok(doc) = self.0.engine.document(self.0.doc) else { return };
+        let busy = self.0.task.lock().unwrap().is_some();
+        if let Some(layer) = watch.changed(&doc.layers, busy) {
+            drop(watch);
+            self.start_task("Reload Linked Layer", Command::ReloadLink { doc: self.0.doc, layer }, "reload-link-layer", Instant::now());
+        }
+    }
+
     fn start_task(&self, label: &str, command: Command, name: &'static str, t0: Instant) {
         let s = &self.0;
         if s.task.lock().unwrap().is_some() {
@@ -3397,6 +3416,11 @@ impl Session {
             for l in m.layers.iter().filter(|l| l.visible) {
                 (x0, y0) = (x0.min(l.offset.x), y0.min(l.offset.y));
                 (x1, y1) = (x1.max(l.offset.x + l.size.w as i32), y1.max(l.offset.y + l.size.h as i32));
+            }
+            // 尚未套用的變形也要看得到;透視把角點拉到很遠時,限制在影像大小的兩倍以內。
+            if let Some(r) = self.0.engine.transform_preview_extent(self.0.doc) {
+                (x0, y0) = (x0.min(r.x.max(-2 * w as i32)), y0.min(r.y.max(-2 * h as i32)));
+                (x1, y1) = (x1.max((r.x + r.w as i32).min(3 * w as i32)), y1.max((r.y + r.h as i32).min(3 * h as i32)));
             }
         }
         Rect { x: x0, y: y0, w: (x1 - x0) as u32, h: (y1 - y0) as u32 }

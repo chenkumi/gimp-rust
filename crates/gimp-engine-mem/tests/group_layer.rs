@@ -460,4 +460,13 @@ fn render_bounds_shows_what_is_outside_the_canvas() {
     let TilePixels::Cpu(data) = &batch.tiles[0].pixels else { panic!("cpu tile") };
     let alpha = |x: usize| data[x * 4 + 3];
     assert_eq!((batch.tiles[0].width, alpha(0), alpha(99), alpha(100)), (104, 255, 255, 0));
+
+    // 尚未套用的變形(往左再移 10)也畫得到畫布外,外框用來擴大顯示範圍。
+    e.preview_transform(d, Some((layer, [1.0, 0.0, 0.0, 1.0, -10.0, 0.0, 0.0, 0.0], gimp_engine::Interpolation::None))).unwrap();
+    assert_eq!(e.transform_preview_extent(d), Some(Rect::new(-14, 0, 100, 80)));
+    let wide = Rect::new(-14, 0, 114, 80);
+    let request = RenderRequest { region: Rect::new(0, 0, 114, 80), include_pending: true, ..request };
+    let batch = e.render_bounds(wide, &request, &[]).unwrap();
+    let TilePixels::Cpu(data) = &batch.tiles[0].pixels else { panic!("cpu tile") };
+    assert_eq!((data[3], data[99 * 4 + 3], data[100 * 4 + 3]), (255, 255, 0), "the preview is drawn left of the canvas");
 }

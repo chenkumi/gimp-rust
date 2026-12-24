@@ -73,3 +73,27 @@ fn layers_resize_to_the_selection_and_the_view_fills_the_window() {
     app_core::tool::ViewAction::FillWindow.apply(&mut v, (200.0, 100.0), (50.0, 50.0));
     assert_eq!((v.zoom, v.pan_x, v.pan_y), (4.0, 0.0, -50.0));
 }
+
+#[test]
+fn a_link_layer_reloads_when_its_file_is_written_again() {
+    let path = std::env::temp_dir().join(format!("gimp-rust-watched-{}.png", std::process::id()));
+    let write = |w: u32| Session::new_blank((w, 4), Default::default(), Default::default(), None, PixelFormat::RGBA8, ColorSpace::SRGB, None).export(path.clone()).unwrap();
+    write(4);
+    let s = Session::new_blank((20, 20), Default::default(), Default::default(), None, PixelFormat::RGBA8, ColorSpace::SRGB, None);
+    s.dispatch(Intent::OpenAsLinkLayer(path.clone()));
+    let wait = |width: u32| {
+        let start = std::time::Instant::now();
+        while s.model().layers[0].size.w != width && start.elapsed() < std::time::Duration::from_secs(5) {
+            s.pump();
+            std::thread::sleep(std::time::Duration::from_millis(50));
+        }
+        assert_eq!(s.model().layers[0].size.w, width);
+    };
+    wait(4);
+    // 第一次查到的時間當基準,之後寫新內容。
+    std::thread::sleep(std::time::Duration::from_millis(600));
+    s.pump();
+    write(6);
+    wait(6);
+    std::fs::remove_file(path).ok();
+}

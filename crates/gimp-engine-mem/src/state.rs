@@ -92,6 +92,10 @@ pub struct Layer {
 pub struct Link {
     pub path: std::path::PathBuf,
     pub rendered: HashMap<TileCoord, TileData>,
+    /// 來源影像的大小。
+    pub source: Size,
+    /// 累積的變換(見 `linked.rs`)。
+    pub transform: Option<(crate::transform::Matrix, gimp_engine::Interpolation)>,
 }
 
 impl Link {
@@ -263,7 +267,13 @@ impl Layer {
             floating: self.floating_of.is_some(),
             children: Vec::new(),
             text: self.text.clone(),
-            link: self.link.as_ref().map(|k| gimp_engine::LinkInfo { path: k.path.clone(), modified: k.modified(&self.tiles) }),
+            link: self.link.as_ref().map(|k| gimp_engine::LinkInfo {
+                path: k.path.clone(),
+                modified: k.modified(&self.tiles),
+                source: k.source,
+                // XCF 要的是放到目前位置的矩陣。
+                transform: k.transform.map(|(_, i)| (crate::linked::placed(k, self.offset), i)),
+            }),
         }
     }
 }

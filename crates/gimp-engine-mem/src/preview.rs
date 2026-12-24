@@ -37,7 +37,7 @@ pub struct MovePreview {
     /// 尚未提交的 Warp(位移圖);與 `transform` 一樣讓第 0 層也走這條路徑。
     warp: Option<(LayerId, Arc<gimp_engine::warp::WarpMap>, Interpolation)>,
     /// 目前 `tiles` 涵蓋的請求範圍:變形只算看得到的部分,範圍變了要重算。
-    viewed: Option<(Rect, u8)>,
+    viewed: Option<(Rect, Rect, u8)>,
 }
 
 /// `pending` 和 `committed` 是否只差在圖層位移(且確實有移動)。
@@ -70,6 +70,11 @@ impl MovePreview {
         }
     }
 
+    /// 尚未套用的變形(圖層、矩陣)。
+    pub fn transform(&self) -> Option<(LayerId, Matrix)> {
+        self.transform.map(|(layer, m, _)| (layer, m))
+    }
+
     /// 設定要預覽的位移圖;`None` 取消。回傳是否有變。
     pub fn set_warp(&mut self, warp: Option<(LayerId, Arc<gimp_engine::warp::WarpMap>, Interpolation)>) -> bool {
         if self.warp == warp {
@@ -90,21 +95,23 @@ impl MovePreview {
         self.tiles.clear();
     }
 
-    pub fn render(&mut self, st: &State, revision: Revision, req: &RenderRequest, known: &[TileVersion]) -> RenderBatch {
+    /// `bounds`(View > Show All):以這個範圍(文件座標)當畫布,`req.region` 與分塊座標相對於它的左上角。
+    pub fn render(&mut self, st: &State, revision: Revision, req: &RenderRequest, known: &[TileVersion], bounds: Option<Rect>) -> RenderBatch {
         let projected = st.projected();
         let st = &*projected;
         let level = req.level;
         let mut batch = RenderBatch { revision, format: DisplayFormat::Bgra8, tiles: vec![], unchanged: vec![], pending: true };
-        let r = intersect(req.region, Rect::new(0, 0, st.size.w, st.size.h));
+        let canvas = bounds.unwrap_or(Rect::new(0, 0, st.size.w, st.size.h));
+        let r = intersect(req.region, Rect::new(0, 0, canvas.w, canvas.h));
         if r.is_empty() {
             return batch;
         }
-        if (self.transform.is_some() || self.warp.is_some()) && self.viewed != Some((r, level)) {
-            self.viewed = Some((r, level));
+        if (self.transform.is_some() || self.warp.is_some()) && self.viewed != Some((canvas, r, level)) {
+            self.viewed = Some((canvas, r, level));
             self.tiles.clear();
         }
         // 先用縮小後的大小算出要哪些分塊;全部已在快取就不必重建影子狀態與重算變形(同一視口重複拉取時很常見)。
-        let (shadow_w, shadow_h) = (level_dim(st.size.w, level), level_dim(st.size.h, level));
+        let (shadow_w, shadow_h) = (level_dim(canvas.w, level), level_dim(canvas.h, level));
         let (tx0, ty0) = (((r.x as u32) >> level) / DISPLAY_TILE, ((r.y as u32) >> level) / DISPLAY_TILE);
         let tx1 = (level_dim(r.x as u32 + r.w, level).min(shadow_w) - 1) / DISPLAY_TILE;
         let ty1 = (level_dim(r.y as u32 + r.h, level).min(shadow_h) - 1) / DISPLAY_TILE;
@@ -114,11 +121,23 @@ impl MovePreview {
         let missing: Vec<DisplayTileKey> = wanted.iter().copied().filter(|k| !self.tiles.contains_key(k)).collect();
         if !missing.is_empty() {
             let mut shadow = self.shadow(st, level);
+            // 變形與位移都在文件座標算,最後才把各圖層移到畫布原點。
+            let factor = 1i32 << level;
+            let origin = Point { x: (canvas.x + factor / 2).div_euclid(factor), y: (canvas.y + factor / 2).div_euclid(factor) };
+            let region = Rect::new(r.x + canvas.x, r.y + canvas.y, r.w, r.h);
             if let Some((layer, m, interpolation)) = self.transform {
-                apply_transform(st, &mut shadow, layer, m, interpolation, level, r);
+                let keep = Rect::new(origin.x, origin.y, shadow_w, shadow_h);
+                apply_transform(st, &mut shadow, layer, m, interpolation, level, region, keep);
             }
             if let Some((layer, map, interpolation)) = &self.warp {
-                apply_warp(st, &mut shadow, *layer, map, *interpolation, level, r);
+                apply_warp(st, &mut shadow, *layer, map, *interpolation, level, region);
+            }
+            if bounds.is_some() {
+                for l in &mut shadow.layers {
+                    l.offset = Point { x: l.offset.x - origin.x, y: l.offset.y - origin.y };
+                }
+                shadow.size = Size { w: shadow_w, h: shadow_h };
+                shadow.channels.clear();
             }
             let done: Vec<(DisplayTileKey, CachedTile)> = pool().install(|| {
                 missing
@@ -200,12 +219,13 @@ fn apply_transform(
     interpolation: Interpolation,
     level: u8,
     region: Rect,
+    keep: Rect,
 ) {
     let f = (1u32 << level) as f64;
     let factor = 1i32 << level;
-    let (size, light) = (shadow.size, full.light());
-    let clip = Rect::new(region.x / factor, region.y / factor, level_dim(region.w, level) + 1, level_dim(region.h, level) + 1);
-    let clip = intersect(clip, Rect::new(0, 0, size.w, size.h));
+    let light = full.light();
+    let clip = Rect::new(region.x.div_euclid(factor), region.y.div_euclid(factor), level_dim(region.w, level) + 1, level_dim(region.h, level) + 1);
+    let clip = intersect(clip, keep);
     let Some(at) = shadow.layers.iter().position(|l| l.id == layer) else { return };
     let l = &mut shadow.layers[at];
     // 縮小層級的座標 = 文件座標 / f,所以線性部分不變、平移除以 f。
@@ -240,7 +260,7 @@ fn apply_warp(full: &State, shadow: &mut State, layer: LayerId, map: &gimp_engin
     let (shadow_off, orig_off) = (l.offset, original.offset);
     // 縮小圖層的本地座標對到原圖層本地座標:`x' · f + f / 2 + shift`。
     let shift = (shadow_off.x * factor - orig_off.x, shadow_off.y * factor - orig_off.y);
-    let clip = Rect::new(region.x / factor - shadow_off.x, region.y / factor - shadow_off.y, level_dim(region.w, level) + 2, level_dim(region.h, level) + 2);
+    let clip = Rect::new(region.x.div_euclid(factor) - shadow_off.x, region.y.div_euclid(factor) - shadow_off.y, level_dim(region.w, level) + 2, level_dim(region.h, level) + 2);
     let selection = full.selection.as_deref();
     let half = factor / 2;
     let mask = selection.map(|s| move |x: i32, y: i32| s.get((x + shadow_off.x) * factor + half, (y + shadow_off.y) * factor + half));

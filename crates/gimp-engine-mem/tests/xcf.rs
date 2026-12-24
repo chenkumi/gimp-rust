@@ -266,3 +266,36 @@ fn a_link_layer_keeps_its_file_across_xcf_and_reload() {
     assert_eq!(info(doc).link, None);
     std::fs::remove_dir_all(dir).ok();
 }
+
+/// 連結圖層的旋轉、縮放記成矩陣(`gimplinklayer.c`):重新載入時對來源重做,XCF 存取後仍然有效。
+#[test]
+fn a_transformed_link_layer_keeps_its_transform_on_reload() {
+    use gimp_engine::command::LayerPosition;
+    let dir = std::env::temp_dir().join(format!("gimp-rust-link-transform-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let (png, xcf) = (dir.join("source.png"), dir.join("doc.xcf"));
+    let e = MemEngine::new();
+    let make = |w: u32, color: Rgba| {
+        let d = e.execute(Command::NewDocument { size: Size { w, h: 4 }, format: PixelFormat::RGBA8, color_space: ColorSpace::SRGB, blend_space: gimp_engine::BlendSpace::Perceptual, background: Some(color), resolution: Default::default(), unit: Default::default(), icc_profile: None }).unwrap().created_docs[0];
+        e.execute(Command::ExportImage { doc: d, path: png.clone(), format: None, options: vec![] }).unwrap();
+        d
+    };
+    let doc = make(8, Rgba { r: 1.0, g: 0.0, b: 0.0, a: 1.0 });
+    let layer = e.execute(Command::ImportLinkLayer { doc, path: png.clone(), at: LayerPosition::Top }).unwrap().created_layers[0];
+    let info = |d| e.document(d).unwrap().layers[0].clone();
+    e.execute(Command::RotateLayer { doc, layer, rotation: gimp_engine::Rotation::Cw90 }).unwrap();
+    e.execute(Command::ScaleLayer { doc, layer, size: Size { w: 8, h: 16 }, interpolation: gimp_engine::Interpolation::None }).unwrap();
+    assert!(!info(doc).link.unwrap().modified, "transforms keep it linked");
+    let offset = info(doc).offset;
+
+    e.execute(Command::SaveDocument { doc, path: xcf.clone() }).unwrap();
+    let opened = e.execute(Command::OpenDocument { path: xcf.clone() }).unwrap().created_docs[0];
+    // 來源加寬成 12:旋轉 90 度、放大兩倍之後是 8 × 24。
+    make(12, Rgba { r: 0.0, g: 0.0, b: 1.0, a: 1.0 });
+    for d in [doc, opened] {
+        let layer = info(d).id;
+        e.execute(Command::ReloadLink { doc: d, layer }).unwrap();
+        assert_eq!((info(d).size, info(d).offset, info(d).link.unwrap().modified), (Size { w: 8, h: 24 }, offset, false));
+    }
+    std::fs::remove_dir_all(dir).ok();
+}

@@ -101,11 +101,15 @@ pub enum LayerKind {
 }
 
 /// 連結圖層:像素來自 `path` 這個檔案,可以重新載入。
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq)]
 pub struct LinkInfo {
     pub path: std::path::PathBuf,
     /// 像素在算出之後又改過(GIMP 的 `LINK_LAYER_XCF_MODIFIED`)。
     pub modified: bool,
+    /// 來源影像的大小(變換前)。
+    pub source: Size,
+    /// 累積的變換(來源座標 → 文件座標,`[a, b, c, d, e, f, g, h, i]`)與插值;`None` = 沒有變換過。
+    pub transform: Option<([f64; 9], crate::command::Interpolation)>,
 }
 
 /// 文字圖層的對齊(`GimpTextJustification`,順序同 GIMP)。

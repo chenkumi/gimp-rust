@@ -647,7 +647,11 @@ fn may_leave_transparency(cmd: &Command) -> bool {
 /// 處理:完全透明 = 背景色(清除、變形露出的邊緣、浮動選取剪掉的洞),其餘半透明的只是把 alpha 設成不透明
 /// (濾鏡邊緣的殘值)。GIMP 在各個運算裡各自處理,結果相同,只在半透明邊緣的顏色上可能差一點點。
 pub fn apply(work: &mut Work, cmd: Command, env: &Env<'_>) -> Result<CommandOutcome> {
+    let linked = crate::linked::before(&work.state, &cmd);
     let out = apply_command(work, cmd, env)?;
+    if let Some(linked) = linked {
+        crate::linked::after(&mut work.state, linked);
+    }
     refresh_effects(work, env)?;
     crate::layermask::reclip(&mut work.state);
     Ok(out)

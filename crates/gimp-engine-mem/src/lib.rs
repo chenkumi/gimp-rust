@@ -53,6 +53,7 @@ mod histogram;
 mod nbhd;
 mod merge;
 mod linear;
+mod linked;
 mod dynamics;
 mod ink;
 mod mode;
@@ -333,10 +334,34 @@ impl MemEngine {
         }
     }
 
+    /// 尚未套用的變形會把圖層畫到哪裡(文件座標的外框);View > Show All 用它擴大顯示範圍。
+    pub fn transform_preview_extent(&self, doc: DocId) -> Option<Rect> {
+        let slot = self.inner.slot(doc).ok()?;
+        let (layer, matrix) = slot.transforming.lock().unwrap().as_ref()?.transform()?;
+        let core = slot.core.lock().unwrap();
+        let l = core.state().layers.iter().find(|l| l.id == layer)?;
+        Some(transform::transformed_bounds(&matrix, Rect::new(l.offset.x, l.offset.y, l.size.w, l.size.h)))
+    }
+
     /// View > Show All:以 `bounds`(文件座標)當畫布合成。`request.region` 與分塊座標都相對於 `bounds` 的左上角;
-    /// `include_pending` 時用開啟中交易的狀態。未包含:通道與 Quick Mask 的覆蓋色、尚未套用的變形預覽。
+    /// `include_pending` 時用開啟中交易的狀態或尚未套用的變形預覽。未包含:通道與 Quick Mask 的覆蓋色。
     pub fn render_bounds(&self, bounds: Rect, request: &RenderRequest, known: &[TileVersion]) -> Result<RenderBatch> {
         let slot = self.inner.slot(request.doc)?;
+        if request.include_pending && request.format == DisplayFormat::Bgra8 {
+            if let Some(t) = slot.transforming.lock().unwrap().as_mut() {
+                if request.level == 0 || preview::MovePreview::supports(request.level) {
+                    let (committed, revision) = {
+                        let core = slot.core.lock().unwrap();
+                        (core.state().clone(), core.revision)
+                    };
+                    if !committed.has_groups() {
+                        let mut batch = t.render(&committed, revision, request, known, Some(bounds));
+                        display_color(&slot, &mut batch);
+                        return Ok(batch);
+                    }
+                }
+            }
+        }
         let pending = request.include_pending.then(|| slot.preview.lock().unwrap().as_ref().map(|p| p.state.clone())).flatten();
         let (source, revision) = {
             let core = slot.core.lock().unwrap();
@@ -370,7 +395,7 @@ impl MemEngine {
                         (core.state().clone(), core.revision)
                     };
                     if !committed.has_groups() {
-                        return Ok(t.render(&committed, revision, request, known));
+                        return Ok(t.render(&committed, revision, request, known, None));
                     }
                 }
             }
@@ -401,7 +426,7 @@ impl MemEngine {
             // 有群組時不走這條捷徑:群組的投影圖層不能以(圖層, 層級)為鍵重用。
             if committed.format.precision == gimp_engine::Precision::U8 && !committed.has_groups() && preview::only_offsets_differ(&committed, &p.state) {
                 let state = p.state.clone();
-                return Ok(Some(p.moving.render(&state, revision, request, known)));
+                return Ok(Some(p.moving.render(&state, revision, request, known, None)));
             }
         }
         if p.cache.is_none() {
@@ -943,7 +968,7 @@ impl Inner {
                 let name = path.file_name().and_then(|n| n.to_str()).unwrap_or("Link").to_owned();
                 let mut layer = Layer::new(LayerId(1), name, pixels.size).with_format(src.format, src.light());
                 write_pixels(&mut layer, &pixels)?;
-                layer.link = Some(Arc::new(Link { path, rendered: layer.tiles.clone() }));
+                layer.link = Some(Arc::new(Link { path, rendered: layer.tiles.clone(), source: layer.size, transform: None }));
                 src.layers.push(layer);
                 let mut tx = self.begin(doc, "Open as Link Layer", ctl)?;
                 let out = tx.import(src, at)?;
@@ -1567,7 +1592,7 @@ fn add_loaded(st: &mut State, layers: Vec<LoadedLayer>, parent: Option<LayerId>,
         if let Some(k) = link {
             // 改過的連結圖層:快照留空,永遠算「改過」。
             let rendered = if k.modified { Default::default() } else { layer.tiles.clone() };
-            layer.link = Some(Arc::new(Link { path: k.path, rendered }));
+            layer.link = Some(Arc::new(Link { path: k.path, rendered, source: k.source, transform: k.transform }));
         }
         st.layers.push(layer);
     }
@@ -1595,11 +1620,19 @@ impl MemTx {
         let doc = self.slot.id;
         let l = work.state.layer_mut(layer).ok_or(EngineError::LayerNotFound(doc, layer))?;
         let old = l.doc_rect();
-        let path = l.link.as_ref().ok_or_else(|| EngineError::NotAllowed("not a link layer".into()))?.path.clone();
+        let link = l.link.clone().ok_or_else(|| EngineError::NotAllowed("not a link layer".into()))?;
+        let light = work.state.light();
+        let l = work.state.layer_mut(layer).ok_or(EngineError::LayerNotFound(doc, layer))?;
         l.size = pixels.size;
         l.tiles.clear();
         write_pixels(l, pixels)?;
-        l.link = Some(Arc::new(Link { path, rendered: l.tiles.clone() }));
+        // 變換過的:對來源重做一次,結果放在圖層目前的位置。
+        let offset = l.offset;
+        if let Some((matrix, interpolation)) = link.transform {
+            transform::transform_layer(l, None, &matrix, interpolation, light, None)?;
+            l.offset = offset;
+        }
+        l.link = Some(Arc::new(Link { path: link.path.clone(), rendered: l.tiles.clone(), source: pixels.size, transform: link.transform }));
         let new = l.doc_rect();
         work.edited = true;
         work.mark_dirty(old);

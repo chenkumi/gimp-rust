@@ -217,9 +217,9 @@
 |---|---|---|---|---|
 | 1 | Levin 的色彩轉換 | 依 `gimpforegroundselecttool.c`、`gimpchannel-select.c`、`matting-levin.c` 追三分圖與輸出的格式轉換,有出入就對齊 | 無視窗 GIMP 確認遮罩格式與 babl 轉換值;引擎測試 | 完成:輸出端 GIMP 不做轉換(一致);輸入端未知值原為 0.502,改為 GIMP 送進 GEGL 的 0.7366。另發現共軛梯度在病態處停在起始值,併入第 9 項 |
 | 2 | 濾鏡比對收尾 | `filter-compare.md` 未查清的項目逐一查原因;可修的修,其餘記原因 | 重跑比對工具;修正處加引擎測試 | 完成:一致的組數 162 → 179;其餘記在 `filter-compare.md`,仍有未查明的 |
-| 3 | 無障礙名稱與狀態 | New Image 的 Width / Height 名稱;選單勾選狀態可被輔助工具讀到(若 NSH 元件做不到就記錄) | 無視窗測試 | |
-| 4 | View > Show All 缺口 | 捲動範圍隨可見圖層擴大;尚未套用的變形預覽畫到畫布外 | 引擎與 app-core 測試 | |
-| 5 | 連結圖層缺口 | 依 `gimplinklayer.c` / `gimplink.c`:來源檔變動時自動更新;縮放 / 旋轉後重新載入保留變換 | 引擎測試、XCF 往返 | |
+| 3 | 無障礙名稱與狀態 | New Image 的 Width / Height 名稱;選單勾選狀態可被輔助工具讀到(若 NSH 元件做不到就記錄) | 無視窗測試 | 完成:New Image 的 Width / Height 與數值欄有名稱;選單勾選項目 NSH 本來就以 UIA TogglePattern 提供狀態,第 10 項畫面檢查時確認 |
+| 4 | View > Show All 缺口 | 捲動範圍隨可見圖層擴大;尚未套用的變形預覽畫到畫布外 | 引擎與 app-core 測試 | 完成:尚未套用的變形預覽畫到畫布外(顯示範圍隨預覽擴大,最多影像大小的兩倍)。捲動範圍:畫布沒有捲動列、平移本來就不設限,沒有要改的 |
+| 5 | 連結圖層缺口 | 依 `gimplinklayer.c` / `gimplink.c`:來源檔變動時自動更新;縮放 / 旋轉後重新載入保留變換 | 引擎測試、XCF 往返 | 完成:來源檔寫入後自動重新載入(定時查修改時間);縮放、旋轉、翻轉、變形記成矩陣,重新載入與 XCF 存取後保留(GIMP 3.2.8 認得)。未做:自動更新不進復原記錄(這裡是一般步驟)、有選取時的變形不記矩陣、開啟 XCF 時不立刻依來源重算 |
 | 6 | 吸附缺口 | 依 `gimpimage-snap.c`、各工具的 snap 設定:其他工具的矩形吸附、吸附提示線 | app-core 測試 | |
 | 7 | 工具小缺口 | 色階自動與吸管、檢色資訊 LCh / LAB / CMYK、噴槍筆刷動態(先對照程式,已有的不做) | 引擎與 app-core 測試 | |
 | 8 | 繪圖模式 | Dissolve、Color erase、Erase、Merge、Split,公式照 `app/operations/layer-modes` | 引擎測試、XCF 往返、與 GIMP 比對 | |
