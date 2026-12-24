@@ -6,11 +6,14 @@
 //! 沒標明類型的 alpha 當作非預乘;匯出不壓縮,每個頂層圖層一頁並套用圖層遮罩。
 //!
 //! 未對齊:
-//! - 不讀浮點與 32 位元、Lab / YCbCr、JPEG 與傳真壓縮;CMYK 開成 sRGB(見 `colormgmt::cmyk_to_srgb`),不寫 CMYK 與 BigTIFF;
+//! - 浮點(16 / 32 / 64 位元,預測子 1、2、3;64 位元不支援 2)與 32 位元整數開成對應的精度;沒有線性描述檔的當作 sRGB
+//!   編碼值(同 GIMP)。灰階浮點在記憶體裡是 RGBA;
+//! - 不讀 Lab / YCbCr、JPEG 與傳真壓縮;CMYK 開成 sRGB(見 `colormgmt::cmyk_to_srgb`),不寫 CMYK 與 BigTIFF;
 //! - alpha 以外的額外通道丟棄;縮圖頁(reduced image)略過;不讀 Photoshop 的圖層資料;
 //! - 匯出選項只有 `compression`(`none` / `lzw` / `packbits` / `adobe_deflate`,預設不壓縮;RGB 與灰階的 LZW、
 //!   Deflate 加水平預測子 2,同 `file-tiff-export.c`),沒有 JPEG、傳真壓縮、BigTIFF、CMYK;整頁是一條 strip
-//!   (GIMP 每 64 列一條);浮點文件匯出成 16 位元;不寫 EXIF、XMP、縮圖。
+//!   (GIMP 每 64 列一條);浮點與 32 位元文件照原精度寫出,不加預測子,沒有線性描述檔時寫 sRGB 編碼值(GIMP 依文件是否線性,
+//!   並嵌入線性描述檔);不寫 EXIF、XMP、縮圖。
 
 use std::io::{Read, Write};
 use std::path::Path;
@@ -216,6 +219,8 @@ struct Page {
     /// 非預乘 RGBA,`deep` 時每通道是小端 `u16`。
     rgba: Vec<u8>,
     deep: bool,
+    /// 浮點或 32 位元整數的頁面:`rgba` 每通道是小端 f32(線性)。
+    wide: Option<Precision>,
     gray: bool,
     alpha: bool,
     colormap: Option<Vec<[u8; 3]>>,
@@ -238,10 +243,24 @@ fn page(bytes: &[u8], ifd: &Ifd<'_>) -> Result<Page> {
     let colors = match photometric {
         0 | 1 | 3 => 1,
         2 => 3,
-        5 if matches!(bps, 8 | 16) => 4,
+        5 if matches!(bps, 8 | 16) && ifd.get(tag::SAMPLE_FORMAT, 1) == 1 => 4,
         _ => return Err(err("this TIFF color model is not supported")),
     };
-    if !matches!(bps, 1 | 2 | 4 | 8 | 16) || ifd.get(tag::SAMPLE_FORMAT, 1) != 1 || spp < colors || spp > 64 {
+    let wide = match (ifd.get(tag::SAMPLE_FORMAT, 1), bps) {
+        (1, 1 | 2 | 4 | 8 | 16) => None,
+        (1, 32) => Some(Precision::U32),
+        (3, 16) => Some(Precision::F16),
+        (3, 32) => Some(Precision::F32),
+        (3, 64) => Some(Precision::F64),
+        _ => return Err(err("this TIFF sample layout is not supported")),
+    };
+    let bad_predictor = match predictor {
+        1 => false,
+        2 => bps == 64,
+        3 => !matches!(wide, Some(Precision::F16 | Precision::F32 | Precision::F64)),
+        _ => true,
+    };
+    if spp < colors || spp > 64 || (wide.is_some() && photometric > 2) || bad_predictor {
         return Err(err("this TIFF sample layout is not supported"));
     }
     // 第一個額外通道是 alpha(1 = 預乘;0 未指定與缺欄位都當非預乘)。
@@ -268,7 +287,8 @@ fn page(bytes: &[u8], ifd: &Ifd<'_>) -> Result<Page> {
     let across = w.div_ceil(cw);
     let chunks = across * h.div_ceil(ch);
 
-    let mut samples = vec![0u16; w * h * spp];
+    // 整數是樣本值;16 / 32 位元的浮點與整數是原始位元;64 位元浮點先換成 f32 的位元。
+    let mut samples = vec![0u32; w * h * spp];
     for plane in 0..planes {
         for i in 0..chunks {
             let n = plane * chunks + i;
@@ -280,14 +300,21 @@ fn page(bytes: &[u8], ifd: &Ifd<'_>) -> Result<Page> {
             let rows = if tiled { ch } else { ch.min(h - top) };
             let data = unpack(src, compression, row_bytes * rows)?;
             for y in 0..rows.min(h - top) {
-                let row = &data[y * row_bytes..(y + 1) * row_bytes];
-                let mut line: Vec<u16> = match bps {
-                    16 => row.chunks_exact(2).map(|b| if ifd.big_endian { u16::from_be_bytes([b[0], b[1]]) } else { u16::from_le_bytes([b[0], b[1]]) }).collect(),
-                    8 => row.iter().map(|&b| b as u16).collect(),
-                    _ => (0..cw * per_pixel).map(|s| ((row[s * bps / 8] >> (8 - bps - s * bps % 8)) as u16) & ((1 << bps) - 1)).collect(),
+                let mut row = std::borrow::Cow::Borrowed(&data[y * row_bytes..(y + 1) * row_bytes]);
+                if predictor == 3 {
+                    row = float_predictor(&row, per_pixel, bps / 8).into();
+                }
+                // 浮點預測子的結果一律是大端。
+                let big = ifd.big_endian || predictor == 3;
+                let mut line: Vec<u32> = match bps {
+                    64 => row.chunks_exact(8).map(|b| { let b: [u8; 8] = b.try_into().expect("8 bytes"); (if big { f64::from_be_bytes(b) } else { f64::from_le_bytes(b) } as f32).to_bits() }).collect(),
+                    32 => row.chunks_exact(4).map(|b| { let b: [u8; 4] = b.try_into().expect("4 bytes"); if big { u32::from_be_bytes(b) } else { u32::from_le_bytes(b) } }).collect(),
+                    16 => row.chunks_exact(2).map(|b| if big { u16::from_be_bytes([b[0], b[1]]) } else { u16::from_le_bytes([b[0], b[1]]) } as u32).collect(),
+                    8 => row.iter().map(|&b| b as u32).collect(),
+                    _ => (0..cw * per_pixel).map(|s| ((row[s * bps / 8] >> (8 - bps - s * bps % 8)) as u32) & ((1 << bps) - 1)).collect(),
                 };
                 if predictor == 2 {
-                    let mask = if bps == 16 { u16::MAX } else { (1u16 << bps) - 1 };
+                    let mask = u32::MAX >> (32 - bps);
                     for s in per_pixel..line.len() {
                         line[s] = line[s].wrapping_add(line[s - per_pixel]) & mask;
                     }
@@ -304,10 +331,37 @@ fn page(bytes: &[u8], ifd: &Ifd<'_>) -> Result<Page> {
         }
     }
 
+    if let Some(precision) = wide {
+        let linear = ifd.fields.get(&tag::ICC).is_some_and(|f| crate::colormgmt::is_linear_profile(f.data));
+        let value = |v: u32| match precision {
+            Precision::F16 => crate::fcomp::half_to_f32(v as u16),
+            Precision::U32 => (v as f64 / u32::MAX as f64) as f32,
+            _ => f32::from_bits(v),
+        };
+        let mut rgba = Vec::with_capacity(w * h * 16);
+        for p in samples.chunks_exact(spp) {
+            let a = if alpha { value(p[colors]) } else { 1.0 };
+            let mut c: [f32; 3] = match photometric {
+                2 => [value(p[0]), value(p[1]), value(p[2])],
+                0 => [1.0 - value(p[0]); 3],
+                _ => [value(p[0]); 3],
+            };
+            if premultiplied {
+                c = c.map(|v| if a == 0.0 { 0.0 } else { v / a });
+            }
+            if !linear {
+                c = c.map(crate::fcomp::decode_ext);
+            }
+            rgba.extend(c.into_iter().chain([a]).flat_map(f32::to_le_bytes));
+        }
+        let (w, h, rgba) = orient(w as u32, h as u32, rgba, ifd.get(tag::ORIENTATION, 1) as u16);
+        return Ok(Page { size: Size { w, h }, rgba, deep: false, wide, gray: colors == 1, alpha, colormap: None, name: ifd.text(tag::PAGE_NAME), position: position(ifd) });
+    }
+
     let deep = bps == 16 && photometric != 3;
     let max = ((1u32 << bps) - 1) as u32;
     let top = if deep { 65535u32 } else { 255 };
-    let scale = |v: u16| (v as u32 * top + max / 2) / max;
+    let scale = |v: u32| (v * top + max / 2) / max;
     // 1 位元黑白與色表影像開成索引色(同 GIMP)。
     let colormap: Option<Vec<[u8; 3]>> = if photometric == 3 {
         let map = ifd.list(tag::COLORMAP);
@@ -324,7 +378,7 @@ fn page(bytes: &[u8], ifd: &Ifd<'_>) -> Result<Page> {
     let gray = colors == 1 && colormap.is_none();
     // CMYK:0 = 沒有墨,先整頁轉成 sRGB(16 位元),下面當 RGB 用。
     let cmyk = (photometric == 5).then(|| {
-        let full = |v: u16| if bps == 16 { v } else { v * 257 };
+        let full = |v: u32| if bps == 16 { v as u16 } else { v as u16 * 257 };
         let ink: Vec<[u16; 4]> = samples.chunks_exact(spp).map(|p| std::array::from_fn(|k| full(p[k]))).collect();
         cmyk_to_srgb(&ink, ifd.fields.get(&tag::ICC).map(|f| f.data))
     });
@@ -351,21 +405,37 @@ fn page(bytes: &[u8], ifd: &Ifd<'_>) -> Result<Page> {
 
     let turn = ifd.get(tag::ORIENTATION, 1) as u16;
     let (w, h, rgba) = orient(w as u32, h as u32, rgba, turn);
-    // 位置以解析度的單位記錄。
-    let position = |t: u16, res: u16| match (ifd.rational(t), ifd.rational(res)) {
-        (Some(p), Some(r)) => (p * r).round().clamp(-524_288.0, 524_288.0) as i64,
-        _ => 0,
-    };
     Ok(Page {
         size: Size { w, h },
         rgba,
         deep,
+        wide: None,
         gray,
         alpha,
         colormap,
         name: ifd.text(tag::PAGE_NAME),
-        position: (position(tag::X_POSITION, tag::X_RESOLUTION), position(tag::Y_POSITION, tag::Y_RESOLUTION)),
+        position: position(ifd),
     })
+}
+
+/// 位置以解析度的單位記錄。
+fn position(ifd: &Ifd<'_>) -> (i64, i64) {
+    let axis = |t: u16, res: u16| match (ifd.rational(t), ifd.rational(res)) {
+        (Some(p), Some(r)) => (p * r).round().clamp(-524_288.0, 524_288.0) as i64,
+        _ => 0,
+    };
+    (axis(tag::X_POSITION, tag::X_RESOLUTION), axis(tag::Y_POSITION, tag::Y_RESOLUTION))
+}
+
+/// 浮點預測子(TIFF 預測子 3,libtiff `fpAcc`):一列的位元組先依序累加(間隔是每像素的樣本數),再把
+/// 依位元組權重分開的平面組回大端的值。
+fn float_predictor(row: &[u8], channels: usize, width: usize) -> Vec<u8> {
+    let mut sum = row.to_vec();
+    for i in channels..sum.len() {
+        sum[i] = sum[i].wrapping_add(sum[i - channels]);
+    }
+    let count = sum.len() / width;
+    (0..count).flat_map(|i| (0..width).map(move |k| (i, k))).map(|(i, k)| sum[k * count + i]).collect()
 }
 
 fn decode(bytes: &[u8]) -> Result<LoadedImage> {
@@ -400,6 +470,7 @@ fn decode(bytes: &[u8]) -> Result<LoadedImage> {
     let width = pages.iter().map(|p| p.position.0 - left + p.size.w as i64).max().unwrap_or(1) as u32;
     let height = pages.iter().map(|p| p.position.1 - top + p.size.h as i64).max().unwrap_or(1) as u32;
 
+    let wide = pages.iter().find_map(|p| p.wide);
     let deep = pages.iter().any(|p| p.deep);
     let gray = pages.iter().all(|p| p.gray);
     let colormap = pages[0].colormap.clone().filter(|_| pages.iter().all(|p| p.colormap == pages[0].colormap));
@@ -412,12 +483,24 @@ fn decode(bytes: &[u8]) -> Result<LoadedImage> {
 
     let mut layers = Vec::new();
     for (n, p) in pages.into_iter().enumerate() {
-        let data = if deep && !p.deep { p.rgba.iter().flat_map(|&v| (v as u16 * 257).to_le_bytes()).collect() } else { p.rgba };
+        let data = if wide.is_some() && p.wide.is_none() {
+            // 整數頁面混在浮點檔裡:換成線性 f32。
+            let values: Vec<f32> = if p.deep {
+                p.rgba.chunks_exact(2).map(|b| u16::from_le_bytes([b[0], b[1]]) as f32 / 65535.0).collect()
+            } else {
+                p.rgba.iter().map(|&v| v as f32 / 255.0).collect()
+            };
+            values.iter().enumerate().flat_map(|(i, &v)| if i % 4 == 3 { v } else { crate::fcomp::decode(v) }.to_le_bytes()).collect()
+        } else if wide.is_none() && deep && !p.deep {
+            p.rgba.iter().flat_map(|&v| (v as u16 * 257).to_le_bytes()).collect()
+        } else {
+            p.rgba
+        };
         let mut layer = single_layer(p.size, data, p.alpha, None, None).layers.remove(0);
         layer.name = p.name.unwrap_or_else(|| if n == 0 { "Background".into() } else { format!("Page {n}") });
         layer.offset = Point { x: (p.position.0 - left) as i32, y: (p.position.1 - top) as i32 };
         if let LoadedContent::Raster(buffer) = &mut layer.content {
-            buffer.format = format;
+            buffer.format = if wide.is_some() { PixelFormat::RGBA_F32 } else { format };
         }
         layers.push(layer);
     }
@@ -425,7 +508,13 @@ fn decode(bytes: &[u8]) -> Result<LoadedImage> {
     layers.reverse();
 
     let mut image = single_layer(Size { w: width, h: height }, vec![], false, icc, resolution);
-    image.format = format;
+    image.format = match wide {
+        Some(precision) => PixelFormat::new(if gray { gimp_engine::ColorModel::Gray } else { gimp_engine::ColorModel::Rgb }, precision, gimp_engine::AlphaMode::Straight),
+        None => format,
+    };
+    if wide.is_some() && image.icc_profile.as_deref().is_some_and(|p| crate::colormgmt::is_linear_profile(p)) {
+        image.color_space = gimp_engine::ColorSpace::LINEAR_SRGB;
+    }
     image.colormap = colormap;
     image.layers = layers;
     Ok(image)
@@ -434,7 +523,7 @@ fn decode(bytes: &[u8]) -> Result<LoadedImage> {
 /// 匯出的一頁。
 struct Out {
     size: Size,
-    /// 非預乘 RGBA,`deep` 時每通道是小端 `u16`。
+    /// 非預乘 RGBA,每通道 `Common::sample` 位元組的小端值。
     rgba: Vec<u8>,
     name: String,
     offset: Point,
@@ -442,7 +531,10 @@ struct Out {
 }
 
 struct Common<'a> {
-    deep: bool,
+    /// 每通道的位元組數:1、2(整數或半精度)、4、8。
+    sample: usize,
+    /// 樣本是浮點數(`SampleFormat` 3)。
+    float: bool,
     gray: bool,
     colormap: Option<&'a [[u8; 3]]>,
     resolution: Resolution,
@@ -510,7 +602,7 @@ fn encode(pages: &[Out], c: &Common<'_>) -> Vec<u8> {
     let mut link = 4;
     for (n, p) in pages.iter().enumerate() {
         let channels = if c.colormap.is_some() { 1 } else if c.gray { 1 + p.alpha as usize } else { 3 + p.alpha as usize };
-        let sample = if c.deep { 2 } else { 1 };
+        let sample = c.sample;
         let strip = out.len() as u32;
         let mut data = Vec::new();
         for px in p.rgba.chunks_exact(4 * sample) {
@@ -526,13 +618,13 @@ fn encode(pages: &[Out], c: &Common<'_>) -> Vec<u8> {
             }
         }
         let row = (p.size.w as usize * channels * if c.colormap.is_some() { 1 } else { sample }).max(1);
-        let predictor = matches!(c.compression, 5 | 8) && c.colormap.is_none();
+        let predictor = matches!(c.compression, 5 | 8) && c.colormap.is_none() && !c.float && sample <= 2;
         if predictor {
             difference(&mut data, row, channels, sample);
         }
         out.extend_from_slice(&pack(data, c.compression, row));
         let count = out.len() as u32 - strip;
-        let bits = if c.deep { 16u16 } else { 8 };
+        let bits = (sample * 8) as u16;
         let short = |v: &[u16]| (3u16, v.len(), v.iter().flat_map(|x| x.to_le_bytes()).collect::<Vec<u8>>());
         let long = |v: u32| (4u16, 1, v.to_le_bytes().to_vec());
         let ratio = |v: f64| {
@@ -549,6 +641,9 @@ fn encode(pages: &[Out], c: &Common<'_>) -> Vec<u8> {
         fields.push((tag::COMPRESSION, short(&[c.compression])));
         if predictor {
             fields.push((tag::PREDICTOR, short(&[2])));
+        }
+        if c.float {
+            fields.push((tag::SAMPLE_FORMAT, short(&vec![3; channels])));
         }
         let photometric = if c.colormap.is_some() { 3 } else if c.gray { 1 } else { 2 };
         fields.push((tag::PHOTOMETRIC, short(&[photometric])));
@@ -614,21 +709,55 @@ fn encode(pages: &[Out], c: &Common<'_>) -> Vec<u8> {
     out
 }
 
-/// 換成匯出用的 8 或 16 位元非預乘 RGBA(浮點是線性值,先編成 sRGB)。
-fn integer_rgba(p: PixelBuffer) -> Result<Vec<u8>> {
-    Ok(match p.format.precision {
-        Precision::U8 | Precision::U16 => p.data,
-        _ if p.format.is_float() => p
-            .data
-            .chunks_exact(16)
-            .flat_map(|px| {
-                let f = |c: usize| f32::from_le_bytes([px[c * 4], px[c * 4 + 1], px[c * 4 + 2], px[c * 4 + 3]]);
-                let e = |v: f32| ((v.clamp(0.0, 1.0) * 65535.0 + 0.5) as u16).to_le_bytes();
-                [e(crate::fcomp::encode(f(0))), e(crate::fcomp::encode(f(1))), e(crate::fcomp::encode(f(2))), e(f(3))].concat()
-            })
-            .collect(),
-        _ => return Err(err("this precision cannot be exported")),
+/// 換成匯出用的非預乘 RGBA。整數文件原樣;浮點與 32 位元文件(記憶體裡是線性 f32)換成檔案的型別,
+/// `encode`:色彩寫成 sRGB 編碼值。
+fn file_rgba(p: PixelBuffer, precision: Precision, encode: bool) -> Result<Vec<u8>> {
+    if matches!(precision, Precision::U8 | Precision::U16) {
+        return Ok(p.data);
+    }
+    if !p.format.is_float() {
+        return Err(err("this precision cannot be exported"));
+    }
+    let mut data = p.data;
+    if encode {
+        crate::fcomp::map_rgb_f32(&mut data, crate::fcomp::encode_ext);
+    }
+    let value = |b: &[u8]| f32::from_le_bytes([b[0], b[1], b[2], b[3]]);
+    Ok(match precision {
+        Precision::F16 => data.chunks_exact(4).flat_map(|b| crate::fcomp::f32_to_half(value(b)).to_le_bytes()).collect(),
+        Precision::U32 => data.chunks_exact(4).flat_map(|b| ((value(b).clamp(0.0, 1.0) as f64 * u32::MAX as f64).round() as u32).to_le_bytes()).collect(),
+        Precision::F64 => data.chunks_exact(4).flat_map(|b| (value(b) as f64).to_le_bytes()).collect(),
+        _ => data,
     })
+}
+
+/// 把圖層遮罩乘進 `file_rgba` 的 alpha。
+fn apply_mask(rgba: &mut [u8], precision: Precision, mask: &[u8]) {
+    let unit = rgba.len() / mask.len().max(1);
+    for (px, &m) in rgba.chunks_exact_mut(unit).zip(mask) {
+        let a = &mut px[unit / 4 * 3..];
+        let k = m as f64 / 255.0;
+        match precision {
+            Precision::U8 => a[0] = ((a[0] as u32 * m as u32 + 127) / 255) as u8,
+            Precision::U16 => a.copy_from_slice(&(((u16::from_le_bytes([a[0], a[1]]) as u32 * m as u32 + 127) / 255) as u16).to_le_bytes()),
+            Precision::F16 => {
+                let v = crate::fcomp::half_to_f32(u16::from_le_bytes([a[0], a[1]])) as f64 * k;
+                a.copy_from_slice(&crate::fcomp::f32_to_half(v as f32).to_le_bytes());
+            }
+            Precision::U32 => {
+                let v = u32::from_le_bytes([a[0], a[1], a[2], a[3]]) as f64 * k;
+                a.copy_from_slice(&(v.round() as u32).to_le_bytes());
+            }
+            Precision::F32 => {
+                let v = f32::from_le_bytes([a[0], a[1], a[2], a[3]]) * k as f32;
+                a.copy_from_slice(&v.to_le_bytes());
+            }
+            _ => {
+                let v = f64::from_le_bytes(a[..8].try_into().expect("8 bytes")) * k;
+                a.copy_from_slice(&v.to_le_bytes());
+            }
+        }
+    }
 }
 
 impl FileFormat for TiffFormat {
@@ -659,39 +788,37 @@ impl FileFormat for TiffFormat {
     fn save(&self, input: &SaveInput<'_>, sink: &mut dyn Write, options: &Args) -> Result<()> {
         let info = input.info;
         let mut pages = Vec::new();
-        let mut deep = false;
+        let precision = info.format.precision;
+        // 沒有線性描述檔的浮點值,讀回時當作 sRGB 編碼值。
+        let encode_values = !info.icc_profile.as_deref().is_some_and(|p| crate::colormgmt::is_linear_profile(p));
         if info.layers.len() > 1 {
             // 一個頂層圖層一頁,最下面的先寫。
             for l in info.layers.iter().rev().filter(|l| !l.floating) {
                 let pixels = (input.read_layer)(Some(l.id))?;
                 let size = pixels.size;
-                deep |= pixels.format.precision != Precision::U8;
-                let mut rgba = integer_rgba(pixels)?;
+                let mut rgba = file_rgba(pixels, precision, encode_values)?;
                 let mask = if l.has_mask && l.mask_apply { (input.read_mask)(l.id)? } else { None };
                 let has_mask = mask.is_some();
                 if let Some(mask) = mask {
-                    let unit = rgba.len() / mask.data.len().max(1);
-                    for (px, &m) in rgba.chunks_exact_mut(unit).zip(&mask.data) {
-                        if unit == 8 {
-                            let a = u16::from_le_bytes([px[6], px[7]]) as u32;
-                            px[6..8].copy_from_slice(&(((a * m as u32 + 127) / 255) as u16).to_le_bytes());
-                        } else {
-                            px[3] = ((px[3] as u32 * m as u32 + 127) / 255) as u8;
-                        }
-                    }
+                    apply_mask(&mut rgba, precision, &mask.data);
                 }
                 pages.push(Out { size, rgba, name: l.name.clone(), offset: l.offset, alpha: l.has_alpha || has_mask });
             }
         } else {
             let pixels = (input.read_layer)(None)?;
             let size = pixels.size;
-            deep = pixels.format.precision != Precision::U8;
             let name = info.layers.first().map_or_else(String::new, |l| l.name.clone());
             let alpha = !(info.layers.len() == 1 && !info.layers[0].has_alpha);
-            pages.push(Out { size, rgba: integer_rgba(pixels)?, name, offset: Point { x: 0, y: 0 }, alpha });
+            pages.push(Out { size, rgba: file_rgba(pixels, precision, encode_values)?, name, offset: Point { x: 0, y: 0 }, alpha });
         }
         let common = Common {
-            deep,
+            sample: match precision {
+                Precision::U8 => 1,
+                Precision::U16 | Precision::F16 => 2,
+                Precision::F64 => 8,
+                _ => 4,
+            },
+            float: matches!(precision, Precision::F16 | Precision::F32 | Precision::F64),
             gray: info.format.is_gray(),
             colormap: info.colormap.as_deref(),
             resolution: info.resolution,
@@ -723,7 +850,7 @@ mod tests {
     fn pages_become_layers_with_their_names_and_offsets() {
         let bottom = Out { size: Size { w: 2, h: 1 }, rgba: vec![1, 2, 3, 255, 4, 5, 6, 128], name: "low".into(), offset: Point { x: 0, y: 0 }, alpha: true };
         let top = Out { size: Size { w: 1, h: 1 }, rgba: vec![7, 8, 9, 255], name: "high".into(), offset: Point { x: 3, y: 2 }, alpha: false };
-        let c = Common { deep: false, gray: false, colormap: None, resolution: Resolution { x: 300.0, y: 300.0 }, icc: None, compression: 1 };
+        let c = Common { sample: 1, float: false, gray: false, colormap: None, resolution: Resolution { x: 300.0, y: 300.0 }, icc: None, compression: 1 };
         let image = decode(&encode(&[bottom, top], &c)).unwrap();
         assert_eq!((image.size.w, image.size.h), (4, 3));
         assert_eq!((image.layers[0].name.as_str(), image.layers[1].name.as_str()), ("high", "low"));
@@ -733,10 +860,41 @@ mod tests {
     }
 
     #[test]
+    fn float_and_32_bit_pages_keep_their_precision() {
+        // 兩個像素的線性 RGBA;超出 0..1 的值要保留。
+        let linear: Vec<u8> = [0.25f32, 0.5, 2.0, 1.0, 0.0, 1.0, 0.003, 0.5].iter().flat_map(|v| v.to_le_bytes()).collect();
+        let pixels = PixelBuffer { size: Size { w: 2, h: 1 }, format: PixelFormat::RGBA_F32, data: linear };
+        for (precision, sample, tolerance) in [(Precision::F32, 4, 1e-5), (Precision::F16, 2, 2e-3), (Precision::F64, 8, 1e-5), (Precision::U32, 4, 1e-5)] {
+            let rgba = file_rgba(PixelBuffer { size: pixels.size, format: pixels.format, data: pixels.data.clone() }, precision, true).unwrap();
+            let c = Common { sample, float: precision != Precision::U32, gray: false, colormap: None, resolution: Resolution { x: 72.0, y: 72.0 }, icc: None, compression: 8 };
+            let out = Out { size: pixels.size, rgba, name: "a".into(), offset: Point { x: 0, y: 0 }, alpha: true };
+            let image = decode(&encode(&[out], &c)).unwrap();
+            assert_eq!(image.format.precision, precision);
+            for (i, (got, want)) in raster(&image, 0).chunks_exact(4).zip(pixels.data.chunks_exact(4)).enumerate() {
+                let value = |b: &[u8]| f32::from_le_bytes([b[0], b[1], b[2], b[3]]);
+                // 整數只能放 0..1。
+                let want = if precision == Precision::U32 { value(want).min(1.0) } else { value(want) };
+                assert!((value(got) - want).abs() <= tolerance * want.max(1.0), "{precision:?} sample {i}: {} vs {want}", value(got));
+            }
+        }
+    }
+
+    /// libtiff 的浮點預測子:先把各值的位元組依權重分成平面,再做位元組差分。
+    #[test]
+    fn the_floating_point_predictor_is_undone() {
+        let values = [1.0f32, -2.5, 0.125];
+        let mut planes: Vec<u8> = (0..4).flat_map(|k| values.iter().map(move |v| v.to_be_bytes()[k])).collect();
+        for i in (1..planes.len()).rev() {
+            planes[i] = planes[i].wrapping_sub(planes[i - 1]);
+        }
+        assert_eq!(float_predictor(&planes, 1, 4), values.iter().flat_map(|v| v.to_be_bytes()).collect::<Vec<u8>>());
+    }
+
+    #[test]
     fn packbits_and_premultiplied_alpha_are_undone() {
         // PackBits:`254 9` = 三個 9;`1 5 6` = 照抄兩個位元組。
         assert_eq!(unpack(&[254, 9, 1, 5, 6], 32773, 5).unwrap(), [9, 9, 9, 5, 6]);
-        let c = Common { deep: false, gray: false, colormap: None, resolution: Resolution { x: 300.0, y: 300.0 }, icc: None, compression: 1 };
+        let c = Common { sample: 1, float: false, gray: false, colormap: None, resolution: Resolution { x: 300.0, y: 300.0 }, icc: None, compression: 1 };
         let p = Out { size: Size { w: 1, h: 1 }, rgba: vec![64, 32, 0, 128], name: "a".into(), offset: Point { x: 0, y: 0 }, alpha: true };
         let mut file = encode(&[p], &c);
         // 把 ExtraSamples 從非預乘(2)改成預乘(1)。
@@ -751,7 +909,7 @@ mod tests {
         for (compression, deep) in [(5, false), (8, false), (32773, false), (5, true)] {
             let data = if deep { rgba.iter().flat_map(|&v| [v, v]).collect() } else { rgba.clone() };
             let page = Out { size: Size { w: 64, h: 3 }, rgba: data.clone(), name: "a".into(), offset: Point { x: 0, y: 0 }, alpha: true };
-            let c = Common { deep, gray: false, colormap: None, resolution: Resolution { x: 72.0, y: 72.0 }, icc: None, compression };
+            let c = Common { sample: if deep { 2 } else { 1 }, float: false, gray: false, colormap: None, resolution: Resolution { x: 72.0, y: 72.0 }, icc: None, compression };
             assert_eq!(raster(&decode(&encode(&[page], &c)).unwrap(), 0), &data[..], "compression {compression}");
         }
     }

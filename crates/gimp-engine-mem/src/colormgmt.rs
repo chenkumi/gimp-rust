@@ -53,6 +53,16 @@ pub(crate) fn cmyk_to_srgb(ink: &[[u16; 4]], icc: Option<&[u8]>) -> Vec<[u16; 3]
     rgb
 }
 
+/// 傳輸曲線是直線的矩陣 / 灰階描述檔(`gimp_color_profile_is_linear`)。
+pub(crate) fn is_linear_profile(bytes: &[u8]) -> bool {
+    let Ok(p) = Profile::new_icc(bytes) else { return false };
+    let straight = |sig| matches!(p.read_tag(sig), Tag::ToneCurve(c) if c.is_linear());
+    match p.color_space() {
+        ColorSpaceSignature::GrayData => straight(TagSignature::GrayTRCTag),
+        _ => straight(TagSignature::RedTRCTag) && straight(TagSignature::GreenTRCTag) && straight(TagSignature::BlueTRCTag),
+    }
+}
+
 /// 只檢查描述檔位元組能開啟(軟校樣的模擬描述檔:RGB、CMYK、灰階都可以)。
 pub(crate) fn validate_any(bytes: &[u8]) -> Result<()> {
     Profile::new_icc(bytes).map(|_| ()).map_err(|_| bad("the data is not a valid ICC profile"))

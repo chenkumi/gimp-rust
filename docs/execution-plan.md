@@ -322,7 +322,7 @@
 **功能缺口:工具與檔案**
 - 繪圖:動態的圖形曲線編輯(任意控制點)。
 - 選取與變形:3D 變形的區域座標系與軸心。
-- 檔案格式:PSD 的寫出 PSB / CMYK、剪裁群組(引擎沒有圖層合成模式)、圖層效果與文字,16 位元檔的群組;TIFF 的浮點、JPEG / 傳真壓縮、寫出 BigTIFF / CMYK;各格式其餘的匯出選項。
+- 檔案格式:PSD 的寫出 PSB / CMYK、剪裁群組(引擎沒有圖層合成模式)、圖層效果與文字,16 位元檔的群組;TIFF 的 JPEG / 傳真壓縮、寫出 BigTIFF / CMYK;各格式其餘的匯出選項。
 - 其他:多視窗。
 - 不做:繪畫選取(GIMP 的實驗工具)、任意運算圖的 GEGL Graph。
 
@@ -380,3 +380,4 @@
 | 10 | 變形工具的 Clipping:Adjust、Clip、Crop to result、Crop with aspect(移植 `gimp-transform-resize.c`) | 與 GIMP 原始 C 編譯後的輸出比對十組矩形、畫面(選項) | 完成:拖曳中的預覽一律是 Adjust;Straighten 仍固定 Adjust;實際套用的像素未在畫面上看 |
 | 11 | Clone / Heal / 塗抹 / 模糊 / 加深的抖動與力道(`gimppaintoptions-gui.c`:筆刷工具都有;鉛筆沒有力道) | 引擎測試、畫面(選項) | 完成:實際筆劃未在畫面上試 |
 | 12 | 統一變形的「Scale around pivot」(`frompivot-scale`) | 單元測試 | 完成:未在畫面上拖曳 |
+| 13 | TIFF 的浮點(16 / 32 / 64 位元,預測子 2、3)與 32 位元整數讀寫 | 單元測試;與 GIMP 3.2.8 雙向比對 f32 / half / u32 | 完成:灰階浮點在記憶體裡是 RGBA;64 位元與預測子 3 只有單元測試 / 未與 GIMP 比 |
