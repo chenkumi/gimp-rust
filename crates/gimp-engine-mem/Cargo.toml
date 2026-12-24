@@ -21,3 +21,5 @@ image-webp = "0.2"
 webp = { version = "0.3.1", default-features = false }
 gif = "0.14.2"
 weezl = "0.1"
+roxmltree = "0.21"
+svgtypes = "0.16"

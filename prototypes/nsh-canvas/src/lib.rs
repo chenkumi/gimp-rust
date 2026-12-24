@@ -760,6 +760,9 @@ struct Chrome {
     toolbox: bool,
     tool_options: bool,
     layers: bool,
+    /// Window menu: keep the Channels / Paths sections open even while there is nothing in them.
+    channels: bool,
+    paths: bool,
     /// Window menu: the Undo History and Histogram sections (off until asked for).
     undo_history: bool,
     histogram: bool,
@@ -779,7 +782,7 @@ struct Chrome {
 
 impl Default for Chrome {
     fn default() -> Self {
-        Self { rulers: true, statusbar: true, toolbox: true, tool_options: true, layers: true, undo_history: false, histogram: false, navigation: false, pointer: false, sample_points: false, selection_editor: false, gradients: false, palettes: false, patterns: false, fonts: false, images: false, hide_docks: false }
+        Self { rulers: true, statusbar: true, toolbox: true, tool_options: true, layers: true, channels: false, paths: false, undo_history: false, histogram: false, navigation: false, pointer: false, sample_points: false, selection_editor: false, gradients: false, palettes: false, patterns: false, fonts: false, images: false, hide_docks: false }
     }
 }
 
@@ -801,6 +804,8 @@ fn window_entries() -> Vec<Entry> {
         chrome_check("Toolbox", |c| c.toolbox, |c| c.toolbox = !c.toolbox),
         chrome_check("Tool Options", |c| c.tool_options, |c| c.tool_options = !c.tool_options),
         chrome_check("Layers", |c| c.layers, |c| c.layers = !c.layers),
+        chrome_check("Channels", |c| c.channels, |c| c.channels = !c.channels),
+        chrome_check("Paths", |c| c.paths, |c| c.paths = !c.paths),
         chrome_check("Selection Editor", |c| c.selection_editor, |c| c.selection_editor = !c.selection_editor),
         chrome_check("Gradients", |c| c.gradients, |c| c.gradients = !c.gradients),
         chrome_check("Palettes", |c| c.palettes, |c| c.palettes = !c.palettes),
@@ -4922,6 +4927,8 @@ fn channel_row(item: ReadSignal<app_core::ChannelRow>, _index: ReadSignal<usize>
         to_selection("Intersect with Selection", app_core::SelectionOp::Intersect),
         Entry::Sep,
         Entry::Sub("Channel Attributes".into(), attributes),
+        intent_entry("Raise Channel", Intent::MoveChannel(id, -1)),
+        intent_entry("Lower Channel", Intent::MoveChannel(id, 1)),
         intent_entry("Duplicate Channel", Intent::DuplicateChannel(id)),
         intent_entry("Delete Channel", Intent::DeleteChannel(id)),
     ];
@@ -4983,6 +4990,10 @@ fn path_row(item: ReadSignal<app_core::PathRow>, _index: ReadSignal<usize>) -> i
         intent_entry("Fill Path", Intent::FillPath(id)),
         entry("Stroke Path", move || dispatch(Intent::StrokePath(id, color_value("stroke", "width", 6.0) as u32, stroke_style()))),
         Entry::Sep,
+        intent_entry("Raise Path", Intent::MovePath(id, -1)),
+        intent_entry("Lower Path", Intent::MovePath(id, 1)),
+        entry("Copy Path", move || copy_path(Some(id))),
+        entry("Export Path…", move || export_paths(Some(id))),
         intent_entry("Duplicate Path", Intent::DuplicatePath(id)),
         intent_entry("Delete Path", Intent::DeletePath(id)),
     ];
@@ -5030,32 +5041,96 @@ fn path_row(item: ReadSignal<app_core::PathRow>, _index: ReadSignal<usize>) -> i
         ))
 }
 
-/// The Paths section; it only exists while the document has paths.
+/// The Paths section: shown while the document has paths, or when ticked in the Window menu.
 fn paths_section() -> impl IntoElement {
     when(
-        || !no_document() && !model().paths.is_empty(),
+        || !no_document() && (!model().paths.is_empty() || global::<Chrome>().get().paths),
         || {
+            let buttons = || {
+                view()
+                    .flex_row()
+                    .flex_wrap()
+                    .gap(px(GAP))
+                    .p(px(PAD))
+                    .child(chip(|| "New".into(), || false, || dispatch(Intent::NewPath)))
+                    .child(chip(|| "Paste".into(), || false, paste_path))
+                    .child(chip(|| "Import…".into(), || false, import_paths))
+                    .child(chip(|| "Export all…".into(), || false, || export_paths(None)))
+                    .child(chip(|| "Merge visible".into(), || false, || dispatch(Intent::MergeVisiblePaths)))
+            };
             view()
                 .flex_col()
                 .child(hairline())
                 .child(section_header("Paths", 32))
-                .child(when(|| !folded(32), || view().flex_col().child(each(|| model().paths, |p: &app_core::PathRow| p.id.0, path_row))))
+                .child(when(|| !folded(32), move || view().flex_col().child(each(|| model().paths, |p: &app_core::PathRow| p.id.0, path_row)).child(buttons())))
         },
     )
 }
 
-/// The Channels section; it only exists while the document has custom channels.
+/// The Channels section: shown while the document has custom channels, or when ticked in the Window menu.
 fn channels_section() -> impl IntoElement {
     when(
-        || !no_document() && !model().channels.is_empty(),
+        || !no_document() && (!model().channels.is_empty() || global::<Chrome>().get().channels),
         || {
             view()
                 .flex_col()
                 .child(hairline())
                 .child(section_header("Channels", 4))
-                .child(when(|| !folded(4), || view().flex_col().child(each(|| model().channels, |c: &app_core::ChannelRow| c.id.0, channel_row))))
+                .child(when(|| !folded(4), || {
+                    view()
+                        .flex_col()
+                        .child(each(|| model().channels, |c: &app_core::ChannelRow| c.id.0, channel_row))
+                        .child(view().flex_row().p(px(PAD)).child(chip(|| "New".into(), || false, || dispatch(Intent::NewChannel))))
+                }))
         },
     )
+}
+
+/// Copy Path puts the path on the clipboard as SVG, as GIMP's paths dock does.
+fn copy_path(path: Option<gimp_engine::PathId>) {
+    match session().export_paths(path) {
+        Ok(svg) => {
+            let _ = set_clipboard_text(svg);
+        }
+        Err(e) => global::<FileStatus>().set(FileStatus(format!("Copy failed: {e}"))),
+    }
+}
+
+fn paste_path() {
+    spawn_detached(async move {
+        let text = clipboard_text().await;
+        dispatch(Intent::ImportPaths(text.to_string()));
+    });
+}
+
+fn import_paths() {
+    spawn_detached(async move {
+        let picked = FileDialog::new().title("Import Paths").button_label("Import").filter(FileFilter::new("SVG image", ["svg"])).open_file().await;
+        match picked {
+            Ok(Some(path)) => match std::fs::read_to_string(&path) {
+                Ok(svg) => dispatch(Intent::ImportPaths(svg)),
+                Err(e) => global::<FileStatus>().set(FileStatus(format!("Import failed: {e}"))),
+            },
+            Ok(None) => {}
+            Err(e) => global::<FileStatus>().set(FileStatus(format!("Import failed: {e}"))),
+        }
+    });
+}
+
+fn export_paths(path: Option<gimp_engine::PathId>) {
+    spawn_detached(async move {
+        let name = format!("{}.svg", model().doc_name);
+        let picked = FileDialog::new().title("Export Path").button_label("Export").file_name(name).filter(FileFilter::new("SVG image", ["svg"])).save_file().await;
+        let note = match picked {
+            Ok(Some(file)) => match session().export_paths(path).map_err(|e| e.to_string()).and_then(|svg| std::fs::write(&file, svg).map_err(|e| e.to_string())) {
+                Ok(()) => format!("Exported {}", file.display()),
+                Err(e) => format!("Export failed: {e}"),
+            },
+            Ok(None) => return,
+            Err(e) => format!("Export failed: {e}"),
+        };
+        global::<FileStatus>().set(FileStatus(note));
+    });
 }
 
 fn section_header(label: &'static str, bit: u16) -> impl IntoElement {

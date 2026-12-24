@@ -70,6 +70,7 @@ mod preview;
 mod transform;
 mod procs;
 mod state;
+mod svg_paths;
 
 use std::collections::HashMap;
 use std::io::{Read, Write};
@@ -1196,7 +1197,7 @@ fn doc_of(cmd: &Command) -> Option<DocId> {
         AddLayer { doc, .. } | RemoveLayer { doc, .. } | DuplicateLayer { doc, .. } | MoveLayer { doc, .. } | MergeGroup { doc, .. }
         | MergeDown { doc, .. } | SetLayer { doc, .. } | SetActiveLayer { doc, .. } | SetLayerMask { doc, .. } | ApplyLayerMask { doc, .. } | SetMaskState { doc, .. } | FillMask { doc, .. }
         | AddEffect { doc, .. } | SetEffect { doc, .. } | SetEffectBlend { doc, .. } | RemoveEffect { doc, .. } | MoveEffect { doc, .. }
-        | MergeEffects { doc, .. } | Select { doc, .. } | ApplyFilter { doc, .. } | Transform { doc, .. } | Warp { doc, .. } | Flip { doc, .. } | FloatSelection { doc, .. } | Paste { doc, .. } | PasteNamed { doc, .. } | CopyNamed { doc, .. } | FillSelectionOutline { doc, .. } | PasteInto { doc, .. } | Copy { doc, .. } | AnchorFloating { doc } | FloatingToLayer { doc } | CancelFloating { doc } | BucketFill { doc, .. } | Gradient { doc, .. } | AddTextLayer { doc, .. } | SetText { doc, .. } | PatternFill { doc, .. } | StrokeSelection { doc, .. } | AddSamplePoint { doc, .. } | MoveSamplePoint { doc, .. } | RemoveSamplePoint { doc, .. } | SetSamplePointMode { doc, .. } | EditPath { doc, .. } | TransformPath { doc, .. } | SetActivePath { doc, .. } | SetPathVisible { doc, .. } | DeletePath { doc, .. } | RenamePath { doc, .. } | DuplicatePath { doc, .. } | SelectionToPath { doc, .. } | TextToPath { doc, .. } | DistortSelection { doc, .. } | FillPath { doc, .. } | DrawShape { doc, .. } | StrokePath { doc, .. } | StrokeWithBrush { doc, .. } | SaveSelectionToChannel { doc } | SetActiveChannel { doc, .. } | SetChannelProps { doc, .. } | FillChannel { doc, .. } | SetQuickMask { doc, .. } | SetQuickMaskInverted { doc, .. } | DeleteChannel { doc, .. } | RenameChannel { doc, .. } | DuplicateChannel { doc, .. }
+        | MergeEffects { doc, .. } | Select { doc, .. } | ApplyFilter { doc, .. } | Transform { doc, .. } | Warp { doc, .. } | Flip { doc, .. } | FloatSelection { doc, .. } | Paste { doc, .. } | PasteNamed { doc, .. } | CopyNamed { doc, .. } | FillSelectionOutline { doc, .. } | PasteInto { doc, .. } | Copy { doc, .. } | AnchorFloating { doc } | FloatingToLayer { doc } | CancelFloating { doc } | BucketFill { doc, .. } | Gradient { doc, .. } | AddTextLayer { doc, .. } | SetText { doc, .. } | PatternFill { doc, .. } | StrokeSelection { doc, .. } | AddSamplePoint { doc, .. } | MoveSamplePoint { doc, .. } | RemoveSamplePoint { doc, .. } | SetSamplePointMode { doc, .. } | EditPath { doc, .. } | TransformPath { doc, .. } | SetActivePath { doc, .. } | SetPathVisible { doc, .. } | DeletePath { doc, .. } | RenamePath { doc, .. } | DuplicatePath { doc, .. } | SelectionToPath { doc, .. } | TextToPath { doc, .. } | DistortSelection { doc, .. } | FillPath { doc, .. } | DrawShape { doc, .. } | StrokePath { doc, .. } | StrokeWithBrush { doc, .. } | SaveSelectionToChannel { doc } | SetActiveChannel { doc, .. } | SetChannelProps { doc, .. } | FillChannel { doc, .. } | SetQuickMask { doc, .. } | SetQuickMaskInverted { doc, .. } | DeleteChannel { doc, .. } | RenameChannel { doc, .. } | DuplicateChannel { doc, .. } | NewChannel { doc } | MoveChannel { doc, .. } | AddPath { doc, .. } | MovePath { doc, .. } | MergeVisiblePaths { doc } | ImportPaths { doc, .. }
         | Fill { doc, .. } | StrokeBegin { doc, .. } | CloneBegin { doc, .. } | RetouchBegin { doc, .. } | AirbrushBegin { doc, .. } | AntiEraseBegin { doc, .. } | InkBegin { doc, .. } | MyPaintBegin { doc, .. } | ConvertToIndexed { doc, .. } | ConvertToRgb { doc } | StrokeStamp { doc, .. } | AlignLayers { doc, .. } | StrokeSegment { doc, .. } | StrokeEnd { doc, .. }
         | ResizeLayer { doc, .. } | ScaleImage { doc, .. } | ScaleLayer { doc, .. } | FlipImage { doc, .. } | RotateImage { doc, .. } | RotateImageBy { doc, .. } | Rasterize { doc, .. } | FlipLayer { doc, .. } | RotateLayer { doc, .. } | FlattenImage { doc, .. } | AddAlphaChannel { doc, .. } | RemoveAlphaChannel { doc, .. } | MergeVisibleLayers { doc, .. } | CopyFloatSelection { doc, .. } | NewLayerFromVisible { doc } | CropLayerToContent { doc, .. } | SaveCopy { doc, .. } | CopyVisible { doc } | CropImageToContent { doc }
         | ResizeCanvas { doc, .. } | Crop { doc, .. } | ImportLayers { doc, .. } | AddGuide { doc, .. } | SetGrid { doc, .. } | SetResolution { doc, .. } | AssignProfile { doc, .. } | ConvertProfile { doc, .. } | MoveGuide { doc, .. } | RemoveGuide { doc, .. } => Some(*doc),
@@ -1970,6 +1971,14 @@ impl Engine for MemEngine {
         slot.busy.store(false, Ordering::Release);
         self.inner.emit(EngineEvent::StructureChanged { doc, revision });
         Ok(())
+    }
+
+    fn export_paths(&self, doc: DocId, path: Option<gimp_engine::PathId>) -> Result<String> {
+        let slot = self.inner.slot(doc)?;
+        let core = slot.core.lock().unwrap();
+        let st = core.state();
+        let paths: Vec<_> = st.paths.iter().filter(|p| path.is_none_or(|id| p.id == id)).cloned().collect();
+        Ok(crate::svg_paths::export(st.size, st.resolution, st.unit, &paths))
     }
 
     fn documents(&self) -> Vec<DocId> {

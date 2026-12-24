@@ -340,6 +340,12 @@ pub fn label_of(cmd: &Command) -> String {
         Command::DeletePath { .. } => "Delete Path",
         Command::RenamePath { .. } => "Rename Path",
         Command::DuplicatePath { .. } => "Duplicate Path",
+        Command::NewChannel { .. } => "New Channel",
+        Command::MoveChannel { by, .. } => if *by < 0 { "Raise Channel" } else { "Lower Channel" },
+        Command::AddPath { .. } => "New Path",
+        Command::MovePath { by, .. } => if *by < 0 { "Raise Path" } else { "Lower Path" },
+        Command::MergeVisiblePaths { .. } => "Merge Visible Paths",
+        Command::ImportPaths { .. } => "Import Paths",
         Command::SelectionToPath { .. } => "Selection to Path",
         Command::TextToPath { along, .. } => if along.is_some() { "Text along Path" } else { "Text to Path" },
         Command::DistortSelection { .. } => "Distort Selection",
@@ -448,6 +454,12 @@ fn supports_16_bit(cmd: &Command) -> bool {
         | Command::DeletePath { .. }
         | Command::RenamePath { .. }
         | Command::DuplicatePath { .. }
+        | Command::NewChannel { .. }
+        | Command::MoveChannel { .. }
+        | Command::AddPath { .. }
+        | Command::MovePath { .. }
+        | Command::MergeVisiblePaths { .. }
+        | Command::ImportPaths { .. }
         | Command::SelectionToPath { .. }
         | Command::TextToPath { .. }
         | Command::FillPath { .. }
@@ -548,6 +560,12 @@ fn supports_float(cmd: &Command) -> bool {
             | Command::DeletePath { .. }
             | Command::RenamePath { .. }
             | Command::DuplicatePath { .. }
+            | Command::NewChannel { .. }
+            | Command::MoveChannel { .. }
+            | Command::AddPath { .. }
+            | Command::MovePath { .. }
+            | Command::MergeVisiblePaths { .. }
+            | Command::ImportPaths { .. }
             | Command::SelectionToPath { .. }
             | Command::TextToPath { .. }
             | Command::FillPath { .. }
@@ -862,6 +880,15 @@ fn restore_alpha(state: &mut crate::state::State, kept: Vec<KeptAlpha>) {
     }
 }
 
+/// 新路徑放在清單最上面並成為目前路徑。
+fn add_path(work: &mut Work, name: &str, strokes: Vec<gimp_engine::PathStroke>) {
+    let id = crate::path::next_id(&work.state.paths);
+    let name = unique_name(work.state.paths.iter().map(|p| p.name.as_str()), name, "Path");
+    work.state.paths.insert(0, gimp_engine::PathInfo { id, name, visible: true, strokes });
+    work.state.active_path = Some(id);
+    work.mark_structure();
+}
+
 fn apply_command(work: &mut Work, cmd: Command, env: &Env<'_>) -> Result<CommandOutcome> {
     if matches!(cmd, Command::SetActiveLayer { .. }) {
         work.activated = true;
@@ -1087,11 +1114,11 @@ fn gray_tile_u8(tile: &[u8], precision: gimp_engine::Precision) -> Vec<u8> {
 }
 
 /// `gimp_item_rename` + `gimp_item_tree_uniquefy_name` (gimpitem.c / gimpitemtree.c): an empty name becomes the
-/// default, trailing whitespace goes, and a name another layer has gets the next free "#n" (keeping leading zeros).
-fn unique_layer_name(layers: &[crate::state::Layer], this: LayerId, name: &str) -> String {
+/// default, trailing whitespace goes, and a name another item has gets the next free "#n" (keeping leading zeros).
+fn unique_name<'a>(others: impl Iterator<Item = &'a str> + Clone, name: &str, default: &str) -> String {
     let name = name.trim_end();
-    let name = if name.is_empty() { "Layer" } else { name };
-    let taken = |n: &str| layers.iter().any(|l| l.id != this && l.name == n);
+    let name = if name.is_empty() { default } else { name };
+    let taken = |n: &str| others.clone().any(|o| o == n);
     if !taken(name) {
         return name.to_owned();
     }
@@ -1223,7 +1250,7 @@ fn apply_inner(work: &mut Work, cmd: Command, env: &Env<'_>) -> Result<CommandOu
                     work.mark_dirty(after);
                 }
             }
-            let name = patch.name.map(|n| unique_layer_name(&work.state.layers, layer, &n));
+            let name = patch.name.map(|n| unique_name(work.state.layers.iter().filter(|l| l.id != layer).map(|l| l.name.as_str()), &n, "Layer"));
             // `gimp_item_set_visible` / `gimp_item_is_position_locked`。
             let pinned = patch.offset.is_some() && locked_in(&work.state, layer, |l| l.flags.lock_position);
             let l = work.state.layer_mut(layer).ok_or(EngineError::LayerNotFound(env.doc, layer))?;
@@ -1775,6 +1802,56 @@ fn apply_inner(work: &mut Work, cmd: Command, env: &Env<'_>) -> Result<CommandOu
             work.state.active_path = Some(copy.id);
             work.state.paths.insert(at + 1, copy);
             work.mark_structure();
+        }
+        Command::NewChannel { .. } => {
+            let id = crate::channel::next_id(&work.state.channels);
+            let name = unique_name(work.state.channels.iter().map(|c| c.name.as_str()), "Channel", "Channel");
+            let color = Rgba { r: 0.0, g: 0.0, b: 0.0, a: 0.5 };
+            work.state.channels.insert(0, crate::channel::Channel { id, name, mask: None, color, visible: true, show_masked: false });
+            work.state.active_channel = Some(id);
+            let size = work.state.size;
+            work.mark_dirty(Rect::new(0, 0, size.w, size.h));
+            work.mark_structure();
+        }
+        Command::MoveChannel { channel, by, .. } => {
+            let at = work.state.channels.iter().position(|c| c.id == channel).ok_or_else(|| EngineError::NotAllowed("the channel does not exist".into()))?;
+            let to = at.saturating_add_signed(by as isize).min(work.state.channels.len() - 1);
+            let c = work.state.channels.remove(at);
+            work.state.channels.insert(to, c);
+            // 疊色的上下順序跟著清單。
+            let size = work.state.size;
+            work.mark_dirty(Rect::new(0, 0, size.w, size.h));
+            work.mark_structure();
+        }
+        Command::AddPath { name, strokes, .. } => {
+            add_path(work, &name, strokes);
+        }
+        Command::MovePath { path, by, .. } => {
+            let at = work.state.paths.iter().position(|p| p.id == path).ok_or_else(|| EngineError::NotAllowed("the path does not exist".into()))?;
+            let to = at.saturating_add_signed(by as isize).min(work.state.paths.len() - 1);
+            let p = work.state.paths.remove(at);
+            work.state.paths.insert(to, p);
+            work.mark_structure();
+        }
+        Command::MergeVisiblePaths { .. } => {
+            if work.state.paths.iter().filter(|p| p.visible).count() < 2 {
+                return Err(EngineError::NotAllowed("there must be at least two visible paths to merge".into()));
+            }
+            // 合併後用第一條的名稱與位置。
+            let at = work.state.paths.iter().position(|p| p.visible).expect("counted above");
+            let mut target = work.state.paths[at].clone();
+            target.strokes = work.state.paths.iter().filter(|p| p.visible).flat_map(|p| p.strokes.clone()).collect();
+            target.id = crate::path::next_id(&work.state.paths);
+            work.state.paths.retain(|p| !p.visible);
+            work.state.active_path = Some(target.id);
+            work.state.paths.insert(at, target);
+            work.mark_structure();
+        }
+        Command::ImportPaths { svg, merge, scale, .. } => {
+            let paths = crate::svg_paths::import(&svg, work.state.size, work.state.resolution, merge, scale)?;
+            for (name, strokes) in paths {
+                add_path(work, &name, strokes);
+            }
         }
         Command::DeletePath { path, .. } => {
             let at = work.state.paths.iter().position(|p| p.id == path).ok_or_else(|| EngineError::NotAllowed("the path does not exist".into()))?;

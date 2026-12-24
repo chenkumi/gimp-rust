@@ -719,6 +719,14 @@ pub enum Intent {
     SetPathVisible(gimp_engine::PathId, bool),
     RenamePath(gimp_engine::PathId, String),
     DuplicatePath(gimp_engine::PathId),
+    NewChannel,
+    /// -1 raises in the list, 1 lowers.
+    MoveChannel(gimp_engine::ChannelId, i32),
+    NewPath,
+    MovePath(gimp_engine::PathId, i32),
+    MergeVisiblePaths,
+    /// The text of an SVG file or of the clipboard.
+    ImportPaths(String),
     DeletePath(gimp_engine::PathId),
     /// Edit > Fill Path (foreground colour) and Stroke Path (a line `width` pixels wide in the foreground colour), on the active layer.
     FillPath(gimp_engine::PathId),
@@ -861,6 +869,12 @@ impl Intent {
             Intent::SetPathVisible(..) => "set-path-visible",
             Intent::RenamePath(..) => "rename-path",
             Intent::DuplicatePath(_) => "duplicate-path",
+            Intent::NewChannel => "new-channel",
+            Intent::MoveChannel(..) => "move-channel",
+            Intent::NewPath => "new-path",
+            Intent::MovePath(..) => "move-path",
+            Intent::MergeVisiblePaths => "merge-visible-paths",
+            Intent::ImportPaths(_) => "import-paths",
             Intent::DeletePath(_) => "delete-path",
             Intent::FillPath(_) => "fill-path",
             Intent::StrokePath(..) => "stroke-path",
@@ -1285,6 +1299,11 @@ impl Session {
     }
 
     /// The selection mask as a grey picture (the Selection Editor's preview), see `MemEngine::selection_preview`.
+    /// One path (or all of them) as SVG text, for Export Path and Copy Path.
+    pub fn export_paths(&self, path: Option<gimp_engine::PathId>) -> gimp_engine::Result<String> {
+        self.0.engine.export_paths(self.0.doc, path)
+    }
+
     pub fn selection_preview(&self, w: u32, h: u32) -> gimp_engine::Result<Vec<u8>> {
         self.0.engine.selection_preview(self.0.doc, w, h)
     }
@@ -3202,6 +3221,13 @@ impl Session {
             Intent::RenamePath(path, name) => self.host().edit("Rename Path", Command::RenamePath { doc, path, name }),
             Intent::DuplicatePath(path) => self.host().edit("Duplicate Path", Command::DuplicatePath { doc, path }),
             Intent::DeletePath(path) => self.host().edit("Delete Path", Command::DeletePath { doc, path }),
+            Intent::NewChannel => self.host().edit("New Channel", Command::NewChannel { doc }),
+            Intent::MoveChannel(channel, by) => self.host().edit("Move Channel", Command::MoveChannel { doc, channel, by }),
+            Intent::NewPath => self.host().edit("New Path", Command::AddPath { doc, name: "Path".into(), strokes: Vec::new() }),
+            Intent::MovePath(path, by) => self.host().edit("Move Path", Command::MovePath { doc, path, by }),
+            Intent::MergeVisiblePaths => self.host().edit("Merge Visible Paths", Command::MergeVisiblePaths { doc }),
+            // GIMP's import dialog starts with both "merge" and "scale to fit" off.
+            Intent::ImportPaths(ref svg) => self.host().edit("Import Paths", Command::ImportPaths { doc, svg: svg.clone(), merge: false, scale: false }),
             Intent::FillPath(path) => {
                 let Some(layer) = active else { return };
                 let color = self.host().foreground();

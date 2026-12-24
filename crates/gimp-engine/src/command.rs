@@ -1036,6 +1036,17 @@ pub enum Command {
     RenameChannel { doc: DocId, channel: ChannelId, name: String },
     /// 複製通道;副本叫「原名 copy」,排在原通道之後。
     DuplicateChannel { doc: DocId, channel: ChannelId },
+    /// Channels dock > New Channel:全空的通道,黑色 50%。
+    NewChannel { doc: DocId },
+    /// Raise / Lower Channel:清單上移(-1)或下移(1)。
+    MoveChannel { doc: DocId, channel: ChannelId, by: i32 },
+    /// New Path(空的)與 Paste Path。名稱重複時加「 #n」。
+    AddPath { doc: DocId, name: String, strokes: Vec<crate::PathStroke> },
+    MovePath { doc: DocId, path: crate::PathId, by: i32 },
+    /// `gimp_image_merge_visible_paths`:至少要兩條可見路徑。
+    MergeVisiblePaths { doc: DocId },
+    /// Paths dock > Import Path(`gimp_path_import`);`svg` 是檔案內容。
+    ImportPaths { doc: DocId, svg: String, merge: bool, scale: bool },
     /// 在影像的 `(x, y)` 加一個取樣點(`gimp_image_add_sample_point_at_pos`);落在影像外失敗。
     AddSamplePoint { doc: DocId, x: i32, y: i32 },
     MoveSamplePoint { doc: DocId, id: crate::SamplePointId, x: i32, y: i32 },

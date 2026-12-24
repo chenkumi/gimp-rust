@@ -79,6 +79,8 @@ pub trait Engine: Send + Sync {
     fn undo_state(&self, doc: DocId) -> Result<UndoState>;
     /// Edit > Clear Undo History(`gimp_image_undo_free`):丟掉復原與重做的步驟,目前的內容與是否已存檔不變。
     fn clear_history(&self, doc: DocId) -> Result<()>;
+    /// 路徑寫成 SVG 文字(`gimp_path_export_string`);`path` 是 `None` 時是全部。
+    fn export_paths(&self, doc: DocId, path: Option<crate::PathId>) -> Result<String>;
 
     // ── 查詢(唯讀快照)────────────────────────────────────
 
