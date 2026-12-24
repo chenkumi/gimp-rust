@@ -36,10 +36,7 @@ Display Filters 是 View 下的子選單,一次只能套一個(GIMP 可疊多個
 
 | 面板 | 缺 | 備註 |
 |---|---|---|
-| Layers | **改圖層名稱** | 引擎的 `LayerPatch` 有 `name`,介面沒有入口 |
-| Layers | **鎖定 / 解鎖** | 引擎有 `locked`(XCF 會讀寫),介面沒有開關:開到鎖定圖層的 XCF 無法解鎖。透明度鎖與位置鎖引擎也沒有 |
-| Layers | **拖曳排序、把圖層移入或移出群組** | Raise / Lower / to top / to bottom 只在同一層內移動;新增圖層可以加進作用中的群組 |
-| Layers | 色彩標籤、右鍵選單、圖層清單搜尋、混合色彩空間與合成模式選項 | |
+| Layers | 右鍵選單、圖層清單搜尋、混合色彩空間與合成模式選項 | 改名、四種鎖定、色彩標籤、拖曳排序已做(第十一輪) |
 | Channels | 新增空白通道、調整順序、色彩標籤、顏色分量(R / G / B / A)的顯示與編輯開關 | 通道目前由 Selection 的「Save to Channel」產生 |
 | Paths | 新增空白路徑、調整順序、合併可見路徑、複製 / 貼上、SVG 匯入 / 匯出、色彩標籤、轉向量圖層 | |
 
@@ -51,7 +48,7 @@ Display Filters 是 View 下的子選單,一次只能套一個(GIMP 可疊多個
 | Gradients | 新增、複製、刪除、改名、匯入 | 編輯在漸層工具上做;使用者 `.ggr` 會讀入 |
 | Patterns | 使用者圖樣檔(`.pat`)、複製 / 刪除 | 只有內建圖樣 |
 | Palettes | 匯入、複製、欄數、顏色名稱、排序 | |
-| Undo History | 清除歷史、步驟縮圖 | |
+| Undo History | 步驟縮圖 | 清除歷史在 Edit 選單 |
 | Sample Points / Pointer | LAB / LCh / CMYK 讀值;Pointer 只有座標與 RGB | 檢色工具有 LAB / LCh / CMYK |
 | Color | RGB / HSV / CMYK 滑桿、顏色歷史 | |
 | 沒有的面板 | Colormap(Indexed 色表)、Tool Presets、Dynamics 與 MyPaint 筆刷面板、Templates、Buffers、Document History、Error Console、Dashboard、Device Status | 範本在 New Image、具名緩衝區在「Paste Named…」、最近檔案在 Open Recent |
