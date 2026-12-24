@@ -20,68 +20,68 @@ fn colors_menu_applies_filters_as_undoable_tasks() {
     app.wait_for("Advanced Options").unwrap();
     app.press("Create").unwrap();
     app.wait_for("Background").unwrap();
-    let undo = || nsh_canvas::session().model().undo_label;
+    // 有對話框的濾鏡預設加成非破壞性濾鏡(看圖層的濾鏡清單),沒有選項的直接合併(看 Undo 標籤)。
+    let applied = |name: &str| {
+        let m = nsh_canvas::session().model();
+        m.undo_label.is_some_and(|l| l.contains(name)) || m.layers.iter().any(|l| l.effects.iter().any(|e| e.procedure == name))
+    };
 
     app.press("Colors").unwrap();
-    app.press("Threshold").unwrap();
+    app.press("Threshold…").unwrap();
     app.press("Apply").unwrap();
-    wait(&mut app, "threshold applied", || undo().is_some_and(|l| l.contains("gimp:threshold")));
+    wait(&mut app, "threshold applied", || applied("gimp:threshold"));
     app.wait_for_gone("Apply", Duration::from_secs(5)).unwrap();
 
     app.press("Colors").unwrap();
     app.press("Desaturate").unwrap();
     app.press("Luma").unwrap();
-    wait(&mut app, "desaturate applied", || undo().is_some_and(|l| l.contains("gimp:desaturate")));
+    wait(&mut app, "desaturate applied", || applied("gimp:desaturate"));
     app.wait_for_gone("Luma", Duration::from_secs(5)).unwrap();
 
     // Components › Extract Component:選項(核取)再 Apply。
     app.press("Colors").unwrap();
     app.press("Components").unwrap();
-    app.press("Mono Mixer").unwrap();
+    app.press("Mono Mixer…").unwrap();
     app.press("Apply").unwrap();
-    wait(&mut app, "mono mixer applied", || undo().is_some_and(|l| l.contains("gimp:mono-mixer")));
+    wait(&mut app, "mono mixer applied", || applied("gimp:mono-mixer"));
     app.wait_for_gone("Apply", Duration::from_secs(5)).unwrap();
 
     // Filters › Blur › Pixelize、Edge-Detect › Laplace(經鄰域運算的框架)。
     app.press("Filters").unwrap();
     app.press("Blur").unwrap();
-    app.press("Pixelize").unwrap();
+    app.press("Pixelize…").unwrap();
     app.press("Apply").unwrap();
-    wait(&mut app, "pixelize applied", || undo().is_some_and(|l| l.contains("gimp:pixelize")));
+    wait(&mut app, "pixelize applied", || applied("gimp:pixelize"));
     app.wait_for_gone("Apply", Duration::from_secs(5)).unwrap();
     app.press("Filters").unwrap();
     app.press("Edge-Detect").unwrap();
     app.press("Laplace").unwrap();
-    wait(&mut app, "laplace applied", || undo().is_some_and(|l| l.contains("gimp:edge-laplace")));
+    wait(&mut app, "laplace applied", || applied("gimp:edge-laplace"));
     app.wait_for_gone("Laplace", Duration::from_secs(5)).unwrap();
 
     // 第二批:Noise › Hurl、Distorts › Spherize(整層窗口)、Light and Shadow › Vignette。
-    for (menu, item, name) in [("Noise", "Hurl", "gimp:noise-hurl"), ("Distorts", "Spherize", "gimp:spherize"), ("Light and Shadow", "Vignette", "gimp:vignette")] {
+    for (menu, item, name) in [("Noise", "Hurl…", "gimp:noise-hurl"), ("Distorts", "Spherize…", "gimp:spherize"), ("Light and Shadow", "Vignette…", "gimp:vignette")] {
         app.press("Filters").unwrap();
         app.press(menu).unwrap();
         app.press(item).unwrap();
         app.press("Apply").unwrap();
-        wait(&mut app, item, || undo().is_some_and(|l| l.contains(name)));
+        wait(&mut app, item, || applied(name));
         app.wait_for_gone("Apply", Duration::from_secs(5)).unwrap();
     }
 
-    // Hue-Saturation:先選色域(Red),滑桿改的是那個色域,Apply 把七個色域一起送出。
+    // Hue-Saturation:對話框裡先選色域(Red),滑桿改的是那個色域,Apply 把七個色域一起送出。
     app.press("Colors").unwrap();
-    app.press("Hue-Saturation").unwrap();
-    app.press("Range").unwrap();
+    app.press("Hue-Saturation…").unwrap();
     app.press("Red").unwrap();
-    app.wait_for_gone("Magenta", Duration::from_secs(5)).unwrap();
-    app.press("Colors").unwrap();
-    app.press("Hue-Saturation").unwrap();
     app.clear("role:spinbutton >> nth=0").unwrap();
     app.type_text("role:spinbutton >> nth=0", "30").unwrap();
     app.press("Apply").unwrap();
-    wait(&mut app, "hue-saturation applied", || undo().is_some_and(|l| l.contains("gimp:hue-saturation")));
+    wait(&mut app, "hue-saturation applied", || applied("gimp:hue-saturation"));
     app.wait_for_gone("Apply", Duration::from_secs(5)).unwrap();
 
     // Auto › Equalize(沒有選項,直接套用)。
     app.press("Colors").unwrap();
     app.press("Auto").unwrap();
     app.press("Equalize").unwrap();
-    wait(&mut app, "equalize applied", || undo().is_some_and(|l| l.contains("gimp:equalize")));
+    wait(&mut app, "equalize applied", || applied("gimp:equalize"));
 }
