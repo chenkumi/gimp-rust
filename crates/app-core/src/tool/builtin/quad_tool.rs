@@ -90,6 +90,18 @@ pub fn info(kind: Kind) -> ToolInfo {
             when: vec![],
         });
     }
+    if kind == Kind::Depth {
+        let choices = ROTATION_ORDERS.iter().map(|(v, l)| OptionChoice { value: Value::String((*v).into()), label: (*l).into() }).collect();
+        let option = |name: &str, label: &str, ty, default, widget| ToolOptionSpec {
+            param: ParamSpec { name: name.into(), label: label.into(), ty, default: Some(default), range: None },
+            scope: OptionScope::Snapshot,
+            widget,
+            group: "Transform".into(),
+            when: vec![],
+        };
+        options.push(option("constrain-axis", "Constrain axis", ParamType::Bool, Value::Bool(false), OptionWidget::Checkbox));
+        options.push(option("rotation-order", "Rotation order", ParamType::String, Value::String("xyz".into()), OptionWidget::Choice(choices)));
+    }
     if matches!(kind, Kind::Perspective | Kind::Unified) {
         for (name, label) in [("constrain-perspective", "Constrain handles"), ("frompivot-perspective", "Around center")] {
             options.push(ToolOptionSpec {
@@ -509,7 +521,23 @@ struct Drag {
     last: P,
     from: State,
     grab: Grab,
+    /// The axis a constrained 3D drag keeps to, once it has moved far enough to tell: `true` = horizontal.
+    axis: Option<bool>,
 }
+
+/// `rotation_order` of the "Rotation order" option.
+fn rotation_order(env: &ToolEnv) -> u8 {
+    match env.options.get("rotation-order") {
+        Some(Value::String(s)) => ROTATION_ORDERS.iter().position(|o| o.0 == s).unwrap_or(0) as u8,
+        _ => 0,
+    }
+}
+
+/// In the order of GIMP's `rotation_order` numbers.
+const ROTATION_ORDERS: [(&str, &str); 6] = [("xyz", "X, Y, Z"), ("zyx", "Z, Y, X"), ("yzx", "Y, Z, X"), ("xzy", "X, Z, Y"), ("zxy", "Z, X, Y"), ("yxz", "Y, X, Z")];
+
+/// `CONSTRAINT_MIN_DIST`: screen pixels before a constrained drag picks its axis.
+const CONSTRAINT_MIN_DIST: f32 = 8.0;
 
 pub struct QuadTool {
     info: ToolInfo,
@@ -654,7 +682,7 @@ impl QuadTool {
         };
         let from = if matches!(grab, Some(Grab::Handle(..))) { s.clone() } else { from };
         let shown = s.clone();
-        self.drag = grab.map(|grab| Drag { start: e.pos, last: e.pos, from, grab });
+        self.drag = grab.map(|grab| Drag { start: e.pos, last: e.pos, from, grab, axis: None });
         self.shown(&shown)
     }
 
@@ -678,14 +706,29 @@ impl QuadTool {
             Grab::Unified(part) => unified(&drag.from, part, drag.start, e.pos, e.mods.ctrl || e.mods.shift),
             Grab::Camera | Grab::Slide | Grab::Turn => {
                 let mut next = drag.from.clone();
-                let three = next.three();
+                let three = next.three().reordered(rotation_order(env));
+                // "Constrain axis" (Shift flips it) keeps the drag to one direction; not along the Z axis (Ctrl).
+                let constrain = env.options.bool("constrain-axis").unwrap_or(false) != e.mods.shift;
+                let pos = if constrain && !(e.mods.ctrl && !matches!(drag.grab, Grab::Camera)) {
+                    if drag.axis.is_none() && d.0.hypot(d.1) >= CONSTRAINT_MIN_DIST * e.image_per_screen {
+                        drag.axis = Some(d.0.abs() >= d.1.abs());
+                    }
+                    match drag.axis {
+                        Some(true) => (e.pos.0, drag.start.1),
+                        Some(false) => (drag.start.0, e.pos.1),
+                        None => drag.start,
+                    }
+                } else {
+                    e.pos
+                };
+                let d = sub(pos, drag.start);
                 let three = match drag.grab {
                     Grab::Camera => Three { camera: (three.camera.0 + d.0 as f64, three.camera.1 + d.1 as f64), ..three },
-                    Grab::Slide => three.moved(drag.start, e.pos, e.mods.ctrl),
+                    Grab::Slide => three.moved(drag.start, pos, e.mods.ctrl),
                     _ => {
                         let (pivot, _) = next.start_box();
                         let shift = (three.offset[0] as f32, three.offset[1] as f32);
-                        three.rotated(drag.start, e.pos, add(pivot, shift), 1.0 / e.image_per_screen, e.mods.ctrl)
+                        three.rotated(drag.start, pos, add(pivot, shift), 1.0 / e.image_per_screen, e.mods.ctrl)
                     }
                 };
                 next.set_three(three);
@@ -746,6 +789,14 @@ impl Tool for QuadTool {
         self.state.as_ref().map_or_else(ToolOutput::none, |s| self.shown(s))
     }
 
+    /// A new rotation order restates the angles; the shape stays.
+    fn option_changed(&mut self, name: &str, _: &Value, env: &ToolEnv) -> ToolOutput {
+        let Some(s) = self.state.as_mut().filter(|_| name == "rotation-order") else { return ToolOutput::none() };
+        s.set_three(s.three().reordered(rotation_order(env)));
+        let shown = s.clone();
+        self.shown(&shown)
+    }
+
     fn fields(&self) -> Vec<ToolField> {
         if let Some(s) = self.state.as_ref().filter(|_| self.kind == Kind::Depth) {
             let t = s.three();
@@ -770,7 +821,7 @@ impl Tool for QuadTool {
     fn set_field(&mut self, name: &str, value: f64, env: &ToolEnv) -> ToolOutput {
         let Some(s) = self.state.as_mut().filter(|s| frame::valid(&s.base, env)) else { return ToolOutput::none() };
         if self.kind == Kind::Depth {
-            let mut t = s.three();
+            let mut t = s.three().reordered(rotation_order(env));
             match name {
                 "angle-x" => t.angle[0] = value.to_radians(),
                 "angle-y" => t.angle[1] = value.to_radians(),
