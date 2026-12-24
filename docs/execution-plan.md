@@ -315,7 +315,6 @@
 
 **已知問題**
 - 筆劃與背景模糊比早期量測慢,原因未查(`prototype-results.md`)。
-- 工具面板的開關按鈕比選項按鈕組多縮排 8 px。
 - 濾鏡與 GIMP 仍不一致的部分(`filter-compare.md`)。
 
 **功能缺口:面板(`menu-inventory.md`〈面板盤點〉)**
