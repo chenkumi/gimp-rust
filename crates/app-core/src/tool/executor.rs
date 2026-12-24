@@ -373,6 +373,9 @@ impl Executor {
 
     fn submit(&self, interaction: InteractionId, label: &str, kind: Kind) -> CommandId {
         let id = CommandId(self.next_command.fetch_add(1, Ordering::SeqCst));
+        if let Kind::Execute(c) | Kind::TxExecute(c) | Kind::TxTask(c) = &kind {
+            crate::color_history::note(label, c);
+        }
         if matches!(kind, Kind::Abort) {
             let mut cancel = self.shared.cancel.lock().unwrap();
             cancel.abort = Some((interaction, id));

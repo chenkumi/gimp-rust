@@ -2672,6 +2672,33 @@ fn text_input() -> impl IntoElement {
 /// The Color tab: saturation / brightness area with the hue slider, the common colours, the two colours with a hex field
 /// and the picker, and the alpha. It edits the foreground colour, or the background after pressing that swatch. The alpha
 /// belongs to the colour (painting multiplies it with the brush), so the painting tools have no opacity option of their own.
+/// One row of the colour history, padded with empty places so the swatches keep the palette's width.
+fn color_history() -> Vec<(usize, Option<[u8; 3]>)> {
+    // Read through the model so the row follows each refresh.
+    let _ = model().revision;
+    let used = app_core::color_history::colors();
+    if used.is_empty() {
+        return Vec::new();
+    }
+    (0..10).map(|i| (i, used.get(i).copied())).collect()
+}
+
+/// One channel (0 = R) of the colour being edited, 0–255 (GIMP's FG/BG editor sliders).
+fn rgb_slider(label: &'static str, channel: usize) -> impl IntoElement {
+    let value = move || {
+        let m = model();
+        f64::from(if global::<EditBg>().get().0 { m.background } else { m.foreground }[channel])
+    };
+    value_field(label, "", value, (0.0, 255.0), 255.0, move |v| {
+        let (s, bg) = (session(), global::<EditBg>().get().0);
+        let c = if bg { s.host().background() } else { s.host().foreground() };
+        let mut rgb = [c.r, c.g, c.b];
+        rgb[channel] = (v.round().clamp(0.0, 255.0) / 255.0) as f32;
+        s.set_color(bg, gimp_engine::Rgba { r: rgb[0], g: rgb[1], b: rgb[2], a: c.a });
+        refresh_model();
+    })
+}
+
 fn color_panel() -> impl IntoElement {
     let editing_bg = || global::<EditBg>().get().0;
     let color_of = |background: bool| {
@@ -2744,6 +2771,26 @@ fn color_panel() -> impl IntoElement {
                         ),
                 )
                 .child(swatches)
+                // GIMP's Color History: the colours painted with, newest first.
+                .child(when(
+                    || !color_history().is_empty(),
+                    move || {
+                        view().flex_row().gap(px(SWATCH_GAP)).child(each(color_history, |c: &(usize, Option<[u8; 3]>)| (c.0, c.1), move |c: ReadSignal<(usize, Option<[u8; 3]>)>, _| {
+                            let color = move || c.get().1;
+                            view()
+                                .focusable(true)
+                                .label(move || color().map_or_else(String::new, |[r, g, b]| format!("History #{r:02x}{g:02x}{b:02x}")))
+                                .flex_1()
+                                .h(px(24.0))
+                                .bg(move || color().map_or_else(|| rgb(PANEL()), |[r, g, b]| rgb(u32::from_be_bytes([0, r, g, b]))))
+                                .on_press(move || {
+                                    if let Some([r, g, b]) = c.get_untracked().1 {
+                                        set_rgb(r as f32 / 255.0, g as f32 / 255.0, b as f32 / 255.0);
+                                    }
+                                })
+                        }))
+                    },
+                ))
                 .child(
                     view()
                         .flex_row()
@@ -2766,6 +2813,9 @@ fn color_panel() -> impl IntoElement {
                             .tooltip(hint(|| "Color Picker".into()))
                             .child(icon_fg("picker", 20.0, || model().tool_id.as_ref().is_some_and(|t| t.0 == color_picker::COLOR_PICKER)))),
                 )
+                .child(rgb_slider("R", 0))
+                .child(rgb_slider("G", 1))
+                .child(rgb_slider("B", 2))
                 .child(value_field("", "%", move || (alpha() * 100.0).round() as f64, (0.0, 100.0), 100.0, move |v| {
                     let s = session();
                     let c = if editing_bg() { s.host().background() } else { s.host().foreground() };

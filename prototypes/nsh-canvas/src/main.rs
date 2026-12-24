@@ -16,6 +16,7 @@ fn main() -> impl std::process::Termination {
         app_core::resources::set_user_gradient_dir(dir.join("gradients"));
         app_core::resources::set_user_pattern_dir(dir.join("patterns"));
         app_core::recent::set_recent_file(dir.join("recent"));
+        app_core::color_history::set_file(dir.join("color-history"));
         app_core::prefs::set_prefs_file(dir.join("preferences"));
         app_core::templates::set_templates_file(dir.join("templates"));
         app_core::mypaint_brushes::set_user_dir(dir.join("mypaint-brushes"));

@@ -34,6 +34,7 @@ pub mod mypaint_brushes;
 mod builtin_data;
 pub mod templates;
 pub mod prefs;
+pub mod color_history;
 pub mod recent;
 pub mod resources;
 mod sample;
