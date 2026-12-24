@@ -792,6 +792,7 @@ struct Chrome {
     document_history: bool,
     buffers: bool,
     templates: bool,
+    error_console: bool,
     /// Window menu: the Images section (the open documents).
     images: bool,
     hide_docks: bool,
@@ -799,7 +800,7 @@ struct Chrome {
 
 impl Default for Chrome {
     fn default() -> Self {
-        Self { rulers: true, statusbar: true, toolbox: true, tool_options: true, layers: true, channels: false, paths: false, undo_history: false, histogram: false, navigation: false, pointer: false, sample_points: false, selection_editor: false, colormap: false, brushes: false, gradients: false, palettes: false, patterns: false, dynamics: false, mypaint_brushes: false, fonts: false, presets: false, document_history: false, buffers: false, templates: false, images: false, hide_docks: false }
+        Self { rulers: true, statusbar: true, toolbox: true, tool_options: true, layers: true, channels: false, paths: false, undo_history: false, histogram: false, navigation: false, pointer: false, sample_points: false, selection_editor: false, colormap: false, brushes: false, gradients: false, palettes: false, patterns: false, dynamics: false, mypaint_brushes: false, fonts: false, presets: false, document_history: false, buffers: false, templates: false, error_console: false, images: false, hide_docks: false }
     }
 }
 
@@ -837,6 +838,7 @@ fn window_entries() -> Vec<Entry> {
         chrome_check("Document History", |c| c.document_history, |c| c.document_history = !c.document_history),
         chrome_check("Buffers", |c| c.buffers, |c| c.buffers = !c.buffers),
         chrome_check("Templates", |c| c.templates, |c| c.templates = !c.templates),
+        chrome_check("Error Console", |c| c.error_console, |c| c.error_console = !c.error_console),
         chrome_check("Navigation", |c| c.navigation, |c| c.navigation = !c.navigation),
         chrome_check("Pointer", |c| c.pointer, |c| c.pointer = !c.pointer),
         chrome_check("Sample Points", |c| c.sample_points, |c| c.sample_points = !c.sample_points),
@@ -8440,6 +8442,42 @@ fn templates_section() -> impl IntoElement {
     ))
 }
 
+/// What the status bar has said this run, oldest first (GIMP's Error Console).
+#[derive(Clone, Default, PartialEq)]
+struct MessageLog(Vec<String>);
+
+const MESSAGE_LOG_MAX: usize = 200;
+
+/// Records every new status message. The progress notes ("Opening …") are messages too, as in GIMP's console.
+fn collect_messages() {
+    let record = |message: String| {
+        let mut log = global::<MessageLog>().get_untracked().0;
+        if !message.is_empty() && log.last() != Some(&message) {
+            log.push(message);
+            log.drain(..log.len().saturating_sub(MESSAGE_LOG_MAX));
+            global::<MessageLog>().set(MessageLog(log));
+        }
+    };
+    effect(move || record(global::<FileStatus>().get().0));
+    effect(move || record(model().message.unwrap_or_default()));
+}
+
+fn error_console_section() -> impl IntoElement {
+    view().flex_col().child(hairline()).child(section_header("Error Console", 8388608)).child(when(
+        || !folded(8388608),
+        || {
+            view()
+                .flex_col()
+                .gap(px(GAP))
+                .p(px(PAD))
+                .child(text(|| global::<MessageLog>().get().0.join("\n")).text_color(rgb(TEXT())))
+                .child(view().flex_row().justify_end().child(chip(|| "Clear".into(), || false, || {
+                    global::<MessageLog>().set(MessageLog::default());
+                })))
+        },
+    ))
+}
+
 fn templates_changed() {
     let n = global::<TemplatesSerial>().get_untracked().0;
     global::<TemplatesSerial>().set(TemplatesSerial(n + 1));
@@ -9795,6 +9833,7 @@ fn set_theme(m: theme::ThemeMode) {
 
 #[component]
 pub fn App() -> impl IntoElement {
+    collect_messages();
     // NSH's own parts (menus, pop-ups) follow the app's theme (light by default, `CANVAS_THEME=dark`, see `theme::is_light`).
     apply_color_scheme();
     apply_preferences();
@@ -9923,6 +9962,7 @@ pub fn App() -> impl IntoElement {
                     .child(when(|| global::<Chrome>().get().document_history, document_history_section))
                     .child(when(|| global::<Chrome>().get().buffers, buffers_section))
                     .child(when(|| global::<Chrome>().get().templates, templates_section))
+                    .child(when(|| global::<Chrome>().get().error_console, error_console_section))
                     .child(when(|| global::<Chrome>().get().pointer, pointer_section))
                     .child(when(|| global::<Chrome>().get().sample_points, sample_points_section))
                     .child(when(|| global::<Chrome>().get().histogram, histogram_section))
@@ -10155,7 +10195,7 @@ pub fn App() -> impl IntoElement {
                                     .child(when(|| !no_document(), move || document.clone())),
                             ))
                             .child(when(
-                                || docks_shown() && { let c = global::<Chrome>().get(); c.tool_options || c.layers || c.histogram || c.undo_history || c.navigation || c.images || c.pointer || c.sample_points || c.selection_editor || c.colormap || c.brushes || c.channels || c.paths || c.gradients || c.palettes || c.patterns || c.fonts || c.presets || c.dynamics || c.mypaint_brushes || c.document_history || c.buffers || c.templates },
+                                || docks_shown() && { let c = global::<Chrome>().get(); c.tool_options || c.layers || c.histogram || c.undo_history || c.navigation || c.images || c.pointer || c.sample_points || c.selection_editor || c.colormap || c.brushes || c.channels || c.paths || c.gradients || c.palettes || c.patterns || c.fonts || c.presets || c.dynamics || c.mypaint_brushes || c.document_history || c.buffers || c.templates || c.error_console },
                                 move || {
                                     nsh_base::resizable_panel()
                                         .size(px(global::<SideWidth>().get_untracked().0))

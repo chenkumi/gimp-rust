@@ -317,7 +317,7 @@
 - 濾鏡與 GIMP 仍不一致的部分(`filter-compare.md`)。
 
 **功能缺口:面板(`menu-inventory.md`〈面板盤點〉)**
-- 沒有的面板:Error Console、Dashboard、Device Status(訊息顯示在狀態列;後兩者是診斷用途)。
+- 沒有的面板:Dashboard、Device Status(診斷用途)。
 
 **功能缺口:工具與檔案**
 - 檔案格式:PSD 的寫出 CMYK、圖層效果與文字;TIFF 寫出 CMYK、傳真壓縮與含 alpha 的 JPEG,讀二維 G3 / Modified Huffman / 舊式 JPEG;各格式其餘的匯出選項。
@@ -391,3 +391,4 @@
 | 23 | 濾鏡比對:Perlin Noise、Newsprint、Fractal Trace、Whirl Pinch、全景投影、Waterpixels | GIMP 3.2.8 逐像素比對(181 → 187 / 227 一致,見 `filter-compare.md`) | 完成 |
 | 24 | Document History 與 Buffers 面板 | 畫面:清單、貼成新圖層、刪除 | 完成:只顯示檔名,沒有縮圖與單項移除;「Clear history」沒有按 |
 | 25 | Templates 面板(使用者範本與內建範本,按下開 New Image 並帶入) | 畫面:內建範本帶入對話框 | 完成:使用者範本列沒有在畫面上試;面板內不能刪除範本(在 New Image 的清單刪) |
+| 26 | Error Console 面板 | 畫面:三則狀態訊息、清單 | 完成:只記狀態列出現過的訊息,沒有嚴重度圖示與另存 |
