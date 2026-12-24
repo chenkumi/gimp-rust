@@ -192,8 +192,9 @@ fn perlin_tables() -> &'static (Vec<usize>, Vec<[f64; 2]>) {
     static TABLES: OnceLock<(Vec<usize>, Vec<[f64; 2]>)> = OnceLock::new();
     TABLES.get_or_init(|| {
         let mut rand = GRand::new_with_seed(1_234_567_890);
-        let mut next = move || (rand.int() % (2 * B as u32)) as i32;
-        let value = |next: &mut dyn FnMut() -> i32| (next() - B as i32) as f64 / B as f64;
+        let mut next = move || rand.int() % (2 * B as u32);
+        // `(double) ((random () % (B + B)) - B) / B`:`g_rand_int` 是無號數,減法在小於 B 時回繞成很大的正數。
+        let value = |next: &mut dyn FnMut() -> u32| next().wrapping_sub(B as u32) as f64 / B as f64;
         let mut g2 = vec![[0.0; 2]; B];
         for g in &mut g2 {
             value(&mut next);

@@ -1,6 +1,6 @@
 # 濾鏡與 GIMP 的比對
 
-做法見 `crates/gimp-engine-mem/examples/filter_compare.rs`:256×192 的測試圖(右下角半透明),每個可當效果的濾鏡跑預設值與一組非預設值,本專案匯出 PNG,同一個效果存成 XCF 由 GIMP 3.2.8 套用後匯出,逐像素比較。不套濾鏡時兩邊最大差 1,所以最大差 ≤ 2 視為一致。2026-12-25 重跑的結果:可比的 227 組中 181 組一致。另有 7 組沒有 GIMP 輸出。
+做法見 `crates/gimp-engine-mem/examples/filter_compare.rs`:256×192 的測試圖(右下角半透明),每個可當效果的濾鏡跑預設值與一組非預設值,本專案匯出 PNG,同一個效果存成 XCF 由 GIMP 3.2.8 套用後匯出,逐像素比較。不套濾鏡時兩邊最大差 1,所以最大差 ≤ 2 視為一致。2026-12-25 重跑的結果:可比的 227 組中 183 組一致。另有 7 組沒有 GIMP 輸出。
 
 ## 這次修掉的
 
@@ -19,6 +19,7 @@
 
 - Median Blur:GEGL(`high-precision` 關閉)把值量化成 1024 階、用整數 alpha 加權;原本的浮點權重在半透明處選到別的值(最大差 147 → 1)。
 - Deinterlace:超出影像右、下緣的讀取是透明(最大差 115 → 3)。
+- Perlin Noise:梯度表的 `(g_rand_int () % (B + B)) - B` 是無號減法,小於 B 的值回繞成很大的正數;原本用有號數(最大差 219 → 1)。
 
 ## 刻意不照抄
 
@@ -43,7 +44,6 @@ Displace、Variable Blur、Bump Map 的差異來自 GIMP 端沒有遮罩圖,不�
 | 濾鏡 | 最大差 / 相異像素 | 目前知道的 |
 |---|---|---|
 | Newsprint(非預設) | 255 / 52% | 預設值一致;GIMP 收到的參數正確,照 `newsprint.c` 獨立重算的結果和本專案相同 |
-| Perlin Noise | 219 / 97% | 以獨立程式照 `perlin.c` 重算,結果和本專案相同;GIMP 的值對不上任何試過的參數 |
 | Waterpixels | 249 / 100% | |
 | Fractal Trace | 255 / 48% | 部分像素一致,差在邊緣取樣與 alpha |
 | Little Planet、Panorama Projection | 248 / ≤ 2% | 少量像素 |
