@@ -11,8 +11,7 @@ use std::sync::OnceLock;
 use gimp_engine::extension::{Args, ParamSpec};
 use rayon::prelude::*;
 
-use super::more::{blur_plane, gauss_kernel};
-use super::{arg, float_param, info, int_param, lab_to_rgb, pixelwise, premultiply, rgb_to_lab, unpremultiply, NbhdProc, TileFn, Win};
+use super::{arg, float_param, info, int_param, lab_to_rgb, pixelwise, rgb_to_lab, NbhdProc, TileFn, Win};
 use crate::colorprocs::{eotf, oetf, Space};
 use crate::gegl_random::GeglRandom;
 
@@ -226,24 +225,11 @@ fn watershed(labels: &mut [u32], priority: &[u8], w: usize, h: usize) {
 
 fn waterpixels_image(win: &Win, size: i32, smoothness: f64, regularization: i32, random: bool) -> Vec<[f32; 4]> {
     let (w, h) = (win.layer.w as usize, win.layer.h as usize);
-    // 窗口是非線性值;模糊在線性預乘上做。
+    // 窗口是非線性值;`gegl:gaussian-blur` 在線性預乘上做。op 的輸入是 `R'G'B' float`(沒有 alpha)。
     let smoothed: Vec<[f32; 4]> = if smoothness > 0.0 {
-        let linear: Vec<[f32; 4]> = win.px.par_iter().map(|p| premultiply([eotf(p[0]), eotf(p[1]), eotf(p[2]), p[3]])).collect();
-        let k = gauss_kernel(smoothness);
-        let get = |x: i32, y: i32| linear[y.clamp(0, h as i32 - 1) as usize * w + x.clamp(0, w as i32 - 1) as usize];
-        const BAND: usize = 256;
-        let bands: Vec<Vec<[f32; 4]>> = (0..h.div_ceil(BAND))
-            .into_par_iter()
-            .map(|b| blur_plane(&get, gimp_engine::Rect::new(0, (b * BAND) as i32, w as u32, BAND.min(h - b * BAND) as u32), &k, &k))
-            .collect();
-        bands
-            .into_par_iter()
-            .flatten_iter()
-            .map(|p| {
-                let q = unpremultiply(p);
-                [oetf(q[0]), oetf(q[1]), oetf(q[2]), q[3]]
-            })
-            .collect()
+        let mut plane: Vec<[f32; 4]> = win.px.par_iter().map(|p| [eotf(p[0]), eotf(p[1]), eotf(p[2]), 1.0]).collect();
+        super::gblur::blur(&mut plane, w, h, smoothness as f32, smoothness as f32);
+        plane.into_par_iter().map(|p| [oetf(p[0]), oetf(p[1]), oetf(p[2]), 1.0]).collect()
     } else {
         win.px.to_vec()
     };

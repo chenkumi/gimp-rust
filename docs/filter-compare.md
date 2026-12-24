@@ -21,6 +21,7 @@
 - Deinterlace:超出影像右、下緣的讀取是透明(最大差 115 → 3)。
 - Perlin Noise:梯度表的 `(g_rand_int () % (B + B)) - B` 是無號減法,小於 B 的值回繞成很大的正數;原本用有號數(最大差 219 → 1)。
 - Newsprint:網點相位在座標為負時,原始碼的 `fmodf` 保留負號,GIMP 3.2.8 的實際輸出是正餘數;改照實際輸出(最大差 255 → 1)。
+- Waterpixels:前置模糊改用移植的 `gaussian-blur`(原本是舊的近似),預設值相異像素 52% → 4%。
 - Fractal Trace、Whirl Pinch、Little Planet、Panorama Projection:GEGL 取樣時帶局部縮放矩陣(NoHalo 面積濾波;cubic 在放大率 ≥ 2 時超取樣),原本沒有這一段。Fractal Trace 預設值最大差 177 → 2,Whirl Pinch 41 → 2。
 
 ## 刻意不照抄
@@ -45,9 +46,9 @@ Displace、Variable Blur、Bump Map 的差異來自 GIMP 端沒有遮罩圖,不�
 
 | 濾鏡 | 最大差 / 相異像素 | 目前知道的 |
 |---|---|---|
-| Waterpixels | 249 / 100% | |
 | Fractal Trace(非預設) | 255 / 9% | 參數極端、大量發散點;遠處取樣的結果和 GEGL 不同 |
 | Little Planet、Panorama Projection | 241 / ≤ 3% | 少量像素 |
+| Waterpixels | 159 / 4%(預設) | 少量區域邊界。非預設值是隨機填色,GEGL 每次用 `g_random_int ()` 當種子,無法比 |
 | Waves、Ripple、Lens Distortion、Circular Motion Blur | 12–125 / ≤ 0.5% | 少量像素 |
 | Kaleidoscope、Mosaic、Zoom Motion Blur、Color to Alpha | 7–41 / ≤ 16% | 多在邊界或半透明處 |
 | Color Rotate、Red Eye、Oilify、Noise Spread、CIE LCh Noise、Bloom、Linear Motion Blur | 3–35 / 極少(Bloom 6%) | |
