@@ -6946,6 +6946,10 @@ fn filters_entries() -> Vec<Entry> {
             vec![
                 generic_filter("gimp:kaleidoscope", &[]),
                 generic_filter("gimp:lens-distortion", &[]),
+                generic_filter("gimp:apply-lens", &[]),
+                generic_filter("gimp:engrave", &[]),
+                generic_filter("gimp:newsprint", &[("color-model", &["White on Black", "Black on White", "RGB", "CMYK"]), ("pattern", &["Line", "Circle", "Diamond", "PSSquare", "Cross"]), ("pattern2", &["Line", "Circle", "Diamond", "PSSquare", "Cross"]), ("pattern3", &["Line", "Circle", "Diamond", "PSSquare", "Cross"]), ("pattern4", &["Line", "Circle", "Diamond", "PSSquare", "Cross"])]),
+                generic_filter("gimp:value-propagate", &[("mode", &["More white", "More black", "Middle to peaks", "Color to peaks", "Only color", "More opaque", "More transparent"])]),
                 generic_filter("gimp:mosaic", &[("tile-type", &["Squares", "Hexagons", "Octagons", "Triangles"])]),
                 generic_filter("gimp:wind", &[("style", &["Wind", "Blast"]), ("direction", &["Left", "Right", "Top", "Bottom"]), ("edge", &["Both", "Leading", "Trailing"])]),
                 generic_filter("gimp:shift", &[("direction", &["Horizontal", "Vertical"])]),
@@ -7088,6 +7092,12 @@ fn filters_entries() -> Vec<Entry> {
             generic_filter("gimp:bump-map", &[("type", &["Linear", "Spherical", "Sinusoidal"])]),
             generic_filter("gimp:displace", &[("displace-mode", &["Cartesian", "Polar"]), ("sampler-type", &["Nearest", "Linear", "Cubic", "NoHalo", "LoHalo"]), ("abyss-policy", &["None", "Clamp", "Loop", "Black", "White"])]),
             color_action("Tile Seamless", "gimp:tile-seamless"),
+            generic_filter("gimp:fractal-trace", &[("fractal", &["Mandelbrot", "Julia"]), ("abyss-policy", &["None", "Clamp", "Loop", "Black", "White"])]),
+            generic_filter("gimp:illusion", &[("illusion-type", &["Type 1", "Type 2"])]),
+            generic_filter("gimp:little-planet", &[("sampler-type", &["Nearest", "Linear", "Cubic", "NoHalo", "LoHalo"])]),
+            generic_filter("gimp:panorama-projection", &[("sampler-type", &["Nearest", "Linear", "Cubic", "NoHalo", "LoHalo"])]),
+            generic_filter("gimp:recursive-transform", &[("sampler-type", &["Nearest", "Linear", "Cubic", "NoHalo", "LoHalo"])]),
+            generic_filter("gimp:tile-paper", &[("fractional-type", &["Background", "Ignore", "Force"]), ("background-type", &["Transparent", "Inverted image", "Image", "Color"])]),
         ]),
         Entry::Sub("Web".to_owned(), vec![generic_filter("gimp:semi-flatten", &[])]),
         Entry::Sub(

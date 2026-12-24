@@ -12,9 +12,7 @@
 | Image | 格線顏色、Print Size | |
 | Image | Indexed 模式(Image > Mode)、32 位元整數 / 64 位元浮點 | 完成 |
 | Colors | Histogram 對話框(面板已有) | |
-| Filters / Distorts | Apply Lens、Engrave、Newsprint、Value Propagate(只有 Dilate / Erode) | GEGL 移植 |
 | Filters / Generic | Convolution Matrix、Distance Map、Normal Map、GEGL Graph | |
-| Filters / Map | Fractal Trace、Illusion、Little Planet、Panorama、Recursive Transform、Paper Tile | GEGL 移植 |
 | Filters / Render | — | 完成 |
 
 View 選單與 GIMP 的差異:視圖旋轉 / 翻轉時尺規不跟著轉,文字輸入框只移動位置、本身不旋轉;Padding Color 沒有顏色對話框,「Custom Color」改為取前景色;Fullscreen 只切換視窗模式,停靠面板維持原樣(GIMP 另有一組全螢幕顯示設定)。
@@ -29,3 +27,4 @@ View 選單與 GIMP 的差異:視圖旋轉 / 翻轉時尺規不跟著轉,文字�
 
 第六輪濾鏡(Focus Blur、Deinterlace、Neon、Cell / Simplex Noise、Diffraction Patterns、Linear Sinusoid、Spiral)與 GEGL 的差異:種子預設 0(GEGL 隨機);寬高固定用圖層大小;Focus Blur 半徑上限 200,焦點只能用數值設定(沒有畫布上的控制)。
 藝術類(Apply Canvas、Glass Tile、SLIC、Waterpixels):Glass Tile 把整層當一塊處理;Waterpixels 亂數種子固定、梯度前的高斯用截斷 FIR、平滑度上限 100。
+扭曲與對應(Apply Lens、Engrave、Newsprint、Value Propagate、Fractal Trace、Illusion、Little Planet、Panorama Projection、Recursive Transform、Paper Tile)的差異:Apply Lens 背景固定透明;Fractal Trace 與兩個投影沒有縮小時的區域取樣,投影的寬高固定用圖層大小;Recursive Transform 只有一個矩陣,以縮放 / 旋轉 / 位移設定(GIMP 在畫布上拖四角、可多個矩陣),沒有 Fade color;Paper Tile 的種子預設 0。

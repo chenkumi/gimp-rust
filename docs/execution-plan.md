@@ -145,7 +145,7 @@
 | 4 | N 點變形格線密度 | 照 `gimpnpointdeformationtool.c` 的顯示預設對齊 | app-core 測試 | 不改:GIMP 預設即 `square-size` 20、顯示完整格線,現況已一致(可用 Density 或 Mesh visible 調整) |
 | 5 | 濾鏡:簡單類 | Focus Blur、Deinterlace、Neon、Cell / Simplex Noise、Diffraction、Sinusoid、Spiral | 引擎像素測試、`examples/perf.rs` | 完成(畫面待目視;4000×3000:Diffraction 約 13 s、Focus Blur 約 9 s、Neon 約 3 s,其餘 < 0.6 s) |
 | 6 | 濾鏡:藝術類 | Apply Canvas、Glass Tile、SLIC、Waterpixels | 同上 | 完成(畫面待目視;4000×3000:Waterpixels 約 5–11 s、SLIC 約 2 s) |
-| 7 | 濾鏡:扭曲與對應 | Apply Lens、Engrave、Newsprint、Value Propagate、Fractal Trace、Illusion、Little Planet、Panorama、Recursive Transform、Paper Tile | 同上 | |
+| 7 | 濾鏡:扭曲與對應 | Apply Lens、Engrave、Newsprint、Value Propagate、Fractal Trace、Illusion、Little Planet、Panorama、Recursive Transform、Paper Tile | 同上 | 完成(畫面待目視;4000×3000:Recursive Transform 約 2.2 s,其餘 0.3–1.7 s;Recursive Transform 只有單一矩陣) |
 | 8 | 濾鏡:通用類 | Convolution Matrix、Distance Map、Normal Map(GEGL Graph 需要通用運算圖,不做) | 同上 | |
 | 9 | 小型選單缺口 | Colors > Histogram 對話框、Print Size、格線顏色、自訂視圖旋轉角度、Show Sample Points | app-core 與無視窗測試 | |
 | 10 | 非破壞性濾鏡補齊 | 濾鏡遮罩、不透明度、混合模式(含 XCF) | 引擎測試、XCF 往返 | |

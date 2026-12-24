@@ -68,6 +68,28 @@ fn artistic_filters_keep_a_flat_colour_as_their_sources_say() {
     assert_eq!([data[0], data[4]], [0, 5]);
 }
 
+#[test]
+fn distort_and_map_filters_run_and_keep_what_their_sources_keep() {
+    // Flat colour through filters that only move pixels (or take neighbours) stays flat.
+    for name in ["gimp:value-propagate", "gimp:fractal-trace", "gimp:illusion", "gimp:little-planet", "gimp:recursive-transform"] {
+        let e = MemEngine::new();
+        let ids = doc(&e, RED);
+        let data = apply(&e, ids, name, vec![]);
+        assert_eq!(data[4 * 27..4 * 28], [255, 0, 0, 255], "{name}");
+    }
+    for name in ["gimp:apply-lens", "gimp:engrave", "gimp:newsprint", "gimp:panorama-projection", "gimp:tile-paper"] {
+        let e = MemEngine::new();
+        let ids = doc(&e, RED);
+        assert_eq!(apply(&e, ids, name, vec![]).len(), 8 * 8 * 4, "{name}");
+    }
+    // Paper Tile with one tile covering the layer and an inverted background: the tile moves, the gap shows cyan.
+    let e = MemEngine::new();
+    let ids = doc(&e, RED);
+    let data = apply(&e, ids, "gimp:tile-paper", vec![("move-rate", Value::Float(100.0))]);
+    assert!(data.chunks(4).all(|p| p == [255, 0, 0, 255] || p == [0, 255, 255, 255]));
+    assert!(data.chunks(4).any(|p| p == [0, 255, 255, 255]));
+}
+
 const RED: Rgba = Rgba { r: 1.0, g: 0.0, b: 0.0, a: 1.0 };
 
 #[test]

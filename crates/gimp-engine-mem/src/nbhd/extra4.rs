@@ -21,7 +21,7 @@ fn whole(_: &Args) -> u32 {
 }
 
 /// 整層只算一次,各分塊從結果取值。
-fn image(compute: impl Fn(&Win) -> Vec<[f32; 4]> + Send + Sync + 'static) -> TileFn {
+pub(super) fn image(compute: impl Fn(&Win) -> Vec<[f32; 4]> + Send + Sync + 'static) -> TileFn {
     let done: OnceLock<Vec<[f32; 4]>> = OnceLock::new();
     pixelwise(move |win, x, y| {
         let l = win.layer;
