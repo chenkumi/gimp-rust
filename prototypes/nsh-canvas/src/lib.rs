@@ -785,6 +785,8 @@ struct Chrome {
     gradients: bool,
     palettes: bool,
     patterns: bool,
+    dynamics: bool,
+    mypaint_brushes: bool,
     fonts: bool,
     presets: bool,
     /// Window menu: the Images section (the open documents).
@@ -794,7 +796,7 @@ struct Chrome {
 
 impl Default for Chrome {
     fn default() -> Self {
-        Self { rulers: true, statusbar: true, toolbox: true, tool_options: true, layers: true, channels: false, paths: false, undo_history: false, histogram: false, navigation: false, pointer: false, sample_points: false, selection_editor: false, colormap: false, brushes: false, gradients: false, palettes: false, patterns: false, fonts: false, presets: false, images: false, hide_docks: false }
+        Self { rulers: true, statusbar: true, toolbox: true, tool_options: true, layers: true, channels: false, paths: false, undo_history: false, histogram: false, navigation: false, pointer: false, sample_points: false, selection_editor: false, colormap: false, brushes: false, gradients: false, palettes: false, patterns: false, dynamics: false, mypaint_brushes: false, fonts: false, presets: false, images: false, hide_docks: false }
     }
 }
 
@@ -825,6 +827,8 @@ fn window_entries() -> Vec<Entry> {
         chrome_check("Palettes", |c| c.palettes, |c| c.palettes = !c.palettes),
         chrome_check("Patterns", |c| c.patterns, |c| c.patterns = !c.patterns),
         chrome_check("Fonts", |c| c.fonts, |c| c.fonts = !c.fonts),
+        chrome_check("Dynamics", |c| c.dynamics, |c| c.dynamics = !c.dynamics),
+        chrome_check("MyPaint Brushes", |c| c.mypaint_brushes, |c| c.mypaint_brushes = !c.mypaint_brushes),
         chrome_check("Tool Presets", |c| c.presets, |c| c.presets = !c.presets),
         chrome_check("Images", |c| c.images, |c| c.images = !c.images),
         chrome_check("Navigation", |c| c.navigation, |c| c.navigation = !c.navigation),
@@ -5261,6 +5265,46 @@ fn patterns_section() -> impl IntoElement {
                         .text_color(rgb(TEXT())),
                 )
                 .child(view().flex_row().flex_wrap().gap(px(GAP)).child(each(names, |n: &String| n.clone(), tile)))
+        },
+    ))
+}
+
+/// The Dynamics and MyPaint Brushes docks: one tool option's choices as a list. Pressing one sets it on the active tool,
+/// or first switches to `home` when the active tool has no such option (GIMP keeps both in the context instead).
+fn choice_section(title: &'static str, bit: u32, home: &'static str, option: &'static str) -> impl IntoElement {
+    let active = move || {
+        model().tool_options.into_iter().find(|o| o.name == option).and_then(|o| match o.value {
+            app_core::OptionValue::Choice { current, .. } => Some(current),
+            _ => None,
+        })
+    };
+    let choices = move || {
+        let info = session().tools().into_iter().find(|t| t.id.0 == home);
+        let choices = info.into_iter().flat_map(|t| t.options).find(|o| o.param.name == option).map(|o| match o.widget {
+            app_core::tool::OptionWidget::Choice(choices) => choices,
+            _ => Vec::new(),
+        });
+        choices.unwrap_or_default().into_iter().filter_map(|c| match c.value {
+            gimp_engine::Value::String(value) => Some((value, c.label.to_string())),
+            _ => None,
+        }).collect::<Vec<_>>()
+    };
+    view().flex_col().child(hairline()).child(section_header(title, bit)).child(when(
+        move || !folded(bit),
+        move || {
+            let row = move |item: ReadSignal<(String, String)>, _index: ReadSignal<usize>| {
+                chip(
+                    move || item.get().1,
+                    move || active().is_some_and(|a| a == item.get().0),
+                    move || {
+                        if active().is_none() {
+                            session().set_tool(&app_core::tool::ToolId::new(home));
+                        }
+                        set_option(option, gimp_engine::Value::String(item.get_untracked().0));
+                    },
+                )
+            };
+            view().flex_row().flex_wrap().gap(px(GAP)).p(px(PAD)).child(each(choices, |c: &(String, String)| c.0.clone(), row))
         },
     ))
 }
@@ -9724,6 +9768,8 @@ pub fn App() -> impl IntoElement {
                     .child(when(|| global::<Chrome>().get().gradients, gradients_section))
                     .child(when(|| global::<Chrome>().get().palettes, palettes_section))
                     .child(when(|| global::<Chrome>().get().patterns, patterns_section))
+                    .child(when(|| global::<Chrome>().get().dynamics, || choice_section("Dynamics", 262144, paint::PAINTBRUSH, "dynamics")))
+                    .child(when(|| global::<Chrome>().get().mypaint_brushes, || choice_section("MyPaint Brushes", 524288, mypaint_tool::MYPAINT, "brush")))
                     .child(when(|| global::<Chrome>().get().fonts, fonts_section))
                     .child(when(|| global::<Chrome>().get().presets, presets_section))
                     .child(when(|| global::<Chrome>().get().navigation, navigation_section))
@@ -9960,7 +10006,7 @@ pub fn App() -> impl IntoElement {
                                     .child(when(|| !no_document(), move || document.clone())),
                             ))
                             .child(when(
-                                || docks_shown() && { let c = global::<Chrome>().get(); c.tool_options || c.layers || c.histogram || c.undo_history || c.navigation || c.images || c.pointer || c.sample_points || c.selection_editor || c.colormap || c.brushes || c.channels || c.paths || c.gradients || c.palettes || c.patterns || c.fonts || c.presets },
+                                || docks_shown() && { let c = global::<Chrome>().get(); c.tool_options || c.layers || c.histogram || c.undo_history || c.navigation || c.images || c.pointer || c.sample_points || c.selection_editor || c.colormap || c.brushes || c.channels || c.paths || c.gradients || c.palettes || c.patterns || c.fonts || c.presets || c.dynamics || c.mypaint_brushes },
                                 move || {
                                     nsh_base::resizable_panel()
                                         .size(px(global::<SideWidth>().get_untracked().0))
