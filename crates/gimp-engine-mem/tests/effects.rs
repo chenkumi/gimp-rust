@@ -101,7 +101,7 @@ fn opacity_mode_and_mask_apply_and_survive_an_xcf_round_trip() {
 fn filters_gimp_stores_differently_survive_a_round_trip() {
     let e = MemEngine::new();
     let (d, l) = doc(&e);
-    let cases: [(&str, &[(&str, f64)]); 8] = [
+    let cases: [(&str, &[(&str, f64)]); 10] = [
         ("gimp:levels", &[("low-input", 51.0), ("gamma-1", 2.0)]),
         ("gimp:hue-saturation", &[("hue", 90.0), ("saturation-3", -50.0)]),
         ("gimp:color-balance", &[("cyan-red-midtones", 40.0)]),
@@ -110,6 +110,8 @@ fn filters_gimp_stores_differently_survive_a_round_trip() {
         ("gimp:extract-component", &[("component", 10.0)]),
         ("gimp:color-to-alpha", &[("red", 255.0), ("green", 0.0), ("blue", 0.0)]),
         ("gimp:erode", &[]),
+        ("gimp:kaleidoscope", &[("n-segs", 4.0)]),
+        ("gimp:lens-distortion", &[("main", 20.0)]),
     ];
     for (name, args) in cases {
         let mut call = ProcedureCall::new(name);

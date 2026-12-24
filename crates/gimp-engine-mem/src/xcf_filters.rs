@@ -126,6 +126,24 @@ const SAME: &[(&str, &str, &[(&str, Kind)])] = &[
     ("gimp:diffraction-patterns", "gegl:diffraction-patterns", &[("red-frequency", F), ("green-frequency", F), ("blue-frequency", F), ("red-contours", F), ("green-contours", F), ("blue-contours", F), ("red-sedges", F), ("green-sedges", F), ("blue-sedges", F), ("brightness", F), ("scattering", F), ("polarization", F)]),
     ("gimp:linear-sinusoid", "gegl:linear-sinusoid", &[("x-period", F), ("y-period", F), ("x-amplitude", F), ("y-amplitude", F), ("x-phase", F), ("y-phase", F), ("angle", F), ("offset", F), ("exponent", F), ("x-offset", F), ("y-offset", F), ("rotation", F), ("supersampling", I)]),
     ("gimp:spiral", "gegl:spiral", &[("type", E), ("x", F), ("y", F), ("radius", F), ("base", F), ("balance", F), ("rotation", F), ("direction", E)]),
+    ("gimp:bloom", "gegl:bloom", &[("threshold", F), ("softness", F), ("radius", F), ("strength", F), ("limit-exposure", B)]),
+    ("gimp:bump-map", "gegl:bump-map", &[("type", E), ("compensate", B), ("invert", B), ("tiled", B), ("azimuth", F), ("elevation", F), ("depth", I), ("offset-x", I), ("offset-y", I), ("waterlevel", F), ("ambient", F)]),
+    ("gimp:cartoon", "gegl:cartoon", &[("mask-radius", F), ("pct-black", F)]),
+    ("gimp:cubism", "gegl:cubism", &[("tile-size", F), ("tile-saturation", F), ("seed", U)]),
+    ("gimp:displace", "gegl:displace", &[("displace-mode", E), ("sampler-type", E), ("abyss-policy", E), ("amount-x", F), ("amount-y", F), ("center", B), ("center-x", F), ("center-y", F)]),
+    ("gimp:gaussian-blur-selective", "gegl:gaussian-blur-selective", &[("blur-radius", F), ("max-delta", F)]),
+    ("gimp:kaleidoscope", "gegl:mirrors", &[("m-angle", F), ("r-angle", F), ("n-segs", I), ("c-x", F), ("c-y", F), ("o-x", F), ("o-y", F), ("trim-x", F), ("trim-y", F), ("input-scale", F), ("warp", B)]),
+    ("gimp:lens-blur", "gegl:lens-blur", &[("radius", F), ("highlight-factor", F), ("highlight-threshold-low", F), ("highlight-threshold-high", F), ("linear-mask", B)]),
+    ("gimp:lens-distortion", "gegl:lens-distortion", &[("main", F), ("edge", F), ("zoom", F), ("x-shift", F), ("y-shift", F), ("brighten", F)]),
+    ("gimp:lens-flare", "gegl:lens-flare", &[("pos-x", F), ("pos-y", F)]),
+    ("gimp:mosaic", "gegl:mosaic", &[("tile-type", E), ("tile-size", F), ("tile-height", F), ("tile-neatness", F), ("color-variation", F), ("color-averaging", B), ("tile-surface", B), ("tile-allow-split", B), ("tile-spacing", F), ("light-dir", F), ("antialiasing", B), ("seed", U)]),
+    ("gimp:noise-solid", "gegl:noise-solid", &[("x-size", F), ("y-size", F), ("detail", I), ("tileable", B), ("turbulent", B), ("seed", U)]),
+    ("gimp:oilify", "gegl:oilify", &[("mask-radius", I), ("exponent", I), ("intensities", I), ("use-inten", B)]),
+    ("gimp:perlin-noise", "gegl:perlin-noise", &[("alpha", F), ("scale", F), ("n", I)]),
+    ("gimp:plasma", "gegl:plasma", &[("turbulence", F), ("seed", U)]),
+    ("gimp:supernova", "gegl:supernova", &[("center-x", F), ("center-y", F), ("radius", I), ("spokes-count", I), ("random-hue", I), ("seed", U)]),
+    ("gimp:variable-blur", "gegl:variable-blur", &[("radius", F), ("linear-mask", B), ("high-quality", B)]),
+    ("gimp:wind", "gegl:wind", &[("style", E), ("direction", E), ("edge", E), ("threshold", I), ("strength", I), ("seed", U)]),
 ];
 
 /// 我們的分量編號(R、G、B、A、HSV 三個、HSL 三個、Y'CbCr 三個)對到 `GeglComponentExtract`;HSL 色相就是 HSV 色相。
@@ -195,10 +213,16 @@ pub fn to_gimp(name: &str, args: &[(String, Value)]) -> (String, &'static str, V
                 Some((k.to_owned(), prop))
             })
             .collect();
-        for key in ["color", "color1", "color2", "fg-color", "bg-color"] {
+        for key in ["color", "color1", "color2", "fg-color", "bg-color", "joints-color", "light-color"] {
             if let Some(c) = color_of(args, key) {
                 props.push((key.into(), Prop::Color(c)));
             }
+        }
+        // 我們固定透明的背景色(GEGL 有自己的預設色)。
+        match name {
+            "gimp:cubism" => props.push(("bg-color".into(), Prop::Color([0.0; 4]))),
+            "gimp:lens-distortion" => props.push(("background".into(), Prop::Color([0.0; 4]))),
+            _ => {}
         }
         return done(op, props);
     }
