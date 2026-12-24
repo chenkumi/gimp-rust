@@ -33,15 +33,19 @@ pub(super) fn spec(name: &str, label: &str, ty: ParamType, default: Value, range
 /// Move: GIMP `gimpmoveoptions.c` `move-current`. GIMP's default is off (pick the layer under the pointer); here it is
 /// on, so the layer selected in the layer list is the one that moves.
 pub fn move_options() -> Vec<ToolOptionSpec> {
-    // `move-type`: GIMP `gimpmoveoptions.c` (default layer; path is not supported yet). Alt switches to selection while
+    // `move-type`: GIMP `gimpmoveoptions.c` (default layer). Alt switches to selection while
     // it is held at the press, as in `gimp_move_tool_modifier_key`.
-    let choices = [("layer", "Layer"), ("selection", "Selection")]
+    let choices = [("layer", "Layer"), ("selection", "Selection"), ("path", "Path")]
         .into_iter()
         .map(|(value, label)| OptionChoice { value: Value::String(value.into()), label: label.into() })
         .collect();
     vec![
         spec("move-type", "Move", ParamType::String, Value::String("layer".into()), None, OptionWidget::Choice(choices), "Move"),
-        spec("move-current", "Move the active layer", ParamType::Bool, Value::Bool(true), None, OptionWidget::Checkbox, "Move"),
+        // Only layers can be picked under the pointer; the selection and the path always are the active ones.
+        shown_when(
+            spec("move-current", "Move the active layer", ParamType::Bool, Value::Bool(true), None, OptionWidget::Checkbox, "Move"),
+            [("move-type", vec![Value::String("layer".into())])],
+        ),
     ]
 }
 

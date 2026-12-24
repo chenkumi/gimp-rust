@@ -16,7 +16,10 @@
 //! selection's bounds follows the pointer and the mask moves once on release; an arrow key is one step of the
 //! transaction that lasts until the key is released (as for a layer).
 //!
-//! Not aligned: only layers (no "selection" / "path" move type, no guides, no floating selection), the selected layers move together;
+//! Move: Path drags the active path (GIMP also picks the path under the pointer when "move the active path" is off, and
+//! moves it with the arrow keys).
+//!
+//! Not aligned: layers, the selection and the active path (no guides, no floating selection), the selected layers move together;
 //! "move the active layer" is on by default (GIMP picks the layer under the pointer); a plain arrow moves one *screen*
 //! pixel when zoomed out (GIMP: always one image pixel, invisible on a large canvas); one undo step per key press and
 //! release (GIMP also groups separate consecutive presses).
@@ -47,6 +50,12 @@ pub fn move_info() -> ToolInfo {
         // With a selection the three transform tools share one pending frame, see `transform_frame.rs`.
         traits: ToolTraits { handoff_group: Some("transform"), ..Default::default() },
     }
+}
+
+/// A drag of the active path (Move: Path).
+struct PathDrag {
+    start: (f32, f32),
+    strokes: Vec<gimp_engine::PathStroke>,
 }
 
 /// A drag of the selection's frame.
@@ -89,6 +98,7 @@ pub struct MoveTool {
     shared: Shared,
     frame_drag: Option<FrameDrag>,
     sel_drag: Option<SelDrag>,
+    path_drag: Option<PathDrag>,
     /// An arrow key moves the selection: its transaction stays open until the release.
     sel_nudge: bool,
 }
@@ -112,12 +122,58 @@ fn constrain_45(d: (f32, f32)) -> (f32, f32) {
 
 impl MoveTool {
     pub fn new(shared: Shared) -> Self {
-        Self { info: move_info(), drag: None, nudge: None, moved: Vec::new(), shared, frame_drag: None, sel_drag: None, sel_nudge: false }
+        Self { info: move_info(), drag: None, nudge: None, moved: Vec::new(), shared, frame_drag: None, sel_drag: None, path_drag: None, sel_nudge: false }
     }
 
     /// Move: Selection is chosen (the option, or Alt held, `gimp_move_tool_modifier_key`).
     fn selection_mode(env: &ToolEnv, alt: bool) -> bool {
         alt || matches!(env.options.get("move-type"), Some(Value::String(s)) if s == "selection")
+    }
+
+    /// The path's outline moved by `by`.
+    fn path_overlay(strokes: &[gimp_engine::PathStroke], by: (f32, f32)) -> Overlay {
+        let line = |s: &gimp_engine::PathStroke| {
+            let points = s.flatten().into_iter().map(|p| (p.0 + by.0, p.1 + by.1)).collect();
+            (OverlayStyle::Rubber, OverlayShape::Polyline { points, closed: s.closed })
+        };
+        Overlay { shapes: strokes.iter().map(line).collect() }
+    }
+
+    /// `gimp_move_tool` with move type Path: the active path follows the pointer (Ctrl: 45° steps) and moves once on release.
+    fn path_pointer(&mut self, e: &PointerEvent, env: &ToolEnv) -> ToolOutput {
+        let shift = |start: (f32, f32)| {
+            let by = (e.pos.0 - start.0, e.pos.1 - start.1);
+            let by = if e.mods.ctrl { constrain_45(by) } else { by };
+            (by.0.round(), by.1.round())
+        };
+        match e.phase {
+            PointerPhase::Down => {
+                let Some(path) = env.path else {
+                    return ToolOutput::action(Action::Message("There is no path to move.".into()));
+                };
+                self.path_drag = Some(PathDrag { start: e.pos, strokes: path.strokes.clone() });
+                ToolOutput::none()
+            }
+            PointerPhase::Move => match &self.path_drag {
+                Some(d) => ToolOutput { overlay: Some(Self::path_overlay(&d.strokes, shift(d.start))), ..Default::default() },
+                None => ToolOutput::none(),
+            },
+            PointerPhase::Up => {
+                let Some(d) = self.path_drag.take() else { return ToolOutput::none() };
+                let (dx, dy) = shift(d.start);
+                let actions = if (dx, dy) == (0.0, 0.0) {
+                    vec![]
+                } else {
+                    vec![Action::Execute(Command::TransformPath { doc: env.doc, matrix: [1.0, 0.0, 0.0, 1.0, dx, dy] })]
+                };
+                ToolOutput { actions, overlay: Some(Overlay::empty()), ..Default::default() }
+            }
+            PointerPhase::Cancel => {
+                self.path_drag = None;
+                ToolOutput { overlay: Some(Overlay::empty()), ..Default::default() }
+            }
+            PointerPhase::Hover => ToolOutput::none(),
+        }
     }
 
     fn sel_overlay(bounds: Rect, by: (i32, i32)) -> Overlay {
@@ -276,6 +332,7 @@ impl MoveTool {
 
     fn abort(&mut self) -> Vec<Action> {
         self.sel_drag = None;
+        self.path_drag = None;
         if std::mem::take(&mut self.sel_nudge) {
             return vec![Action::AbortTransaction];
         }
@@ -399,7 +456,7 @@ impl Tool for MoveTool {
     }
 
     fn busy(&self) -> bool {
-        self.drag.is_some() || self.nudge.is_some() || self.frame_drag.is_some() || self.sel_drag.is_some() || self.sel_nudge
+        self.drag.is_some() || self.nudge.is_some() || self.frame_drag.is_some() || self.sel_drag.is_some() || self.path_drag.is_some() || self.sel_nudge
     }
 
     /// A frame handed over from Rotate or Scale is shown again (the host cleared the overlay with the old tool).
@@ -460,6 +517,10 @@ impl Tool for MoveTool {
     }
 
     fn pointer(&mut self, e: &PointerEvent, env: &ToolEnv) -> ToolOutput {
+        let path_mode = matches!(env.options.get("move-type"), Some(Value::String(s)) if s == "path") && !e.mods.alt;
+        if self.path_drag.is_some() || (e.phase == PointerPhase::Down && self.drag.is_none() && self.frame_drag.is_none() && path_mode) {
+            return self.path_pointer(e, env);
+        }
         if self.sel_drag.is_some() || (e.phase == PointerPhase::Down && self.frame_drag.is_none() && Self::selection_mode(env, e.mods.alt)) {
             return self.sel_pointer(e, env);
         }
