@@ -507,6 +507,10 @@ impl Inner {
         for l in &mut st.layers {
             l.effects.retain(|e| self.registry.get(&e.procedure).is_some_and(|p| p.info().effect_capable));
         }
+        // 群組的範圍由後代決定,濾鏡要在它之後算。
+        if st.has_groups() {
+            st.refresh_groups();
+        }
         let mut work = Work::new(st, Arc::new(AtomicU64::new(1)));
         let env = Env { doc, registry: &self.registry, brushes: &self.brushes, is_cancelled: &|| false, progress: &|_, _| {} };
         apply::refresh_effects(&mut work, &env)?;
@@ -1359,6 +1363,22 @@ fn state_from_loaded(img: LoadedImage) -> Result<State> {
     Ok(st)
 }
 
+/// 檔案裡的濾鏡,配上新的效果 ID。
+fn loaded_effects(effects: Vec<gimp_engine::extension::LoadedEffect>) -> Vec<gimp_engine::EffectInfo> {
+    effects
+        .into_iter()
+        .map(|e| gimp_engine::EffectInfo {
+            id: apply::next_effect_id(),
+            procedure: e.procedure,
+            args: e.args.into_iter().collect(),
+            enabled: e.enabled,
+            opacity: e.opacity,
+            mode: e.mode,
+            mask: e.mask.map(std::sync::Arc::new),
+        })
+        .collect()
+}
+
 /// 把載入的圖層樹依前序加進 `st`(群組在前、子層在後),ID 依序編號。
 fn add_loaded(st: &mut State, layers: Vec<LoadedLayer>, parent: Option<LayerId>, next: &mut u64, active: &mut Option<LayerId>) -> Result<()> {
     for l in layers {
@@ -1378,6 +1398,7 @@ fn add_loaded(st: &mut State, layers: Vec<LoadedLayer>, parent: Option<LayerId>,
                 g.opacity = l.opacity;
                 g.blend = l.blend as BlendMode;
                 g.parent = parent;
+                g.effects = loaded_effects(l.effects);
                 // 遮罩依檔案裡群組的矩形;子層加完後 `refresh_groups` 會把範圍換成後代的聯集(遮罩依文件座標對齊)。
                 if let Some(m) = &l.mask {
                     g.offset = l.offset;
@@ -1398,19 +1419,7 @@ fn add_loaded(st: &mut State, layers: Vec<LoadedLayer>, parent: Option<LayerId>,
         layer.opacity = l.opacity;
         layer.blend = l.blend as BlendMode;
         layer.offset = l.offset;
-        layer.effects = l
-            .effects
-            .into_iter()
-            .map(|e| gimp_engine::EffectInfo {
-                id: apply::next_effect_id(),
-                procedure: e.procedure,
-                args: e.args.into_iter().collect(),
-                enabled: e.enabled,
-                opacity: e.opacity,
-                mode: e.mode,
-                mask: e.mask.map(std::sync::Arc::new),
-            })
-            .collect();
+        layer.effects = loaded_effects(l.effects);
         layer.mask = l.mask.as_ref().map(|m| layermask::from_pixels(m, (l.mask_show, l.mask_edit, l.mask_apply)));
         if let Some(t) = l.text {
             layer.kind = gimp_engine::LayerKind::Text;

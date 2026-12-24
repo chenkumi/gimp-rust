@@ -183,7 +183,7 @@
 | 2 | Histogram 擠掉濾鏡清單 | 右側欄高度分配 | 無視窗測試 | 完成 |
 | 3 | View 選單缺口 | Dot for Dot、Show All、貼齊路徑 / 邊界 / 等距、Display Filters | app-core 與無視窗測試 | 完成:貼齊路徑 / 邊界、Dot for Dot、Display Filters。未做:Show All(合成只算畫布範圍)、等距吸附(GIMP 只用在矩形吸附,本專案沒有) |
 | 4 | File 選單缺口 | Open Location、Open as Link Layer、Copy Image Location(依賴引擎沒有的模型時,先記錄做得到的範圍) | 同上 | 完成:Open Location、Copy Image Location。未做:Open as Link Layer(引擎沒有連結圖層) |
-| 5 | 非破壞性濾鏡 | 遮罩顯示與編輯、沒有選項的濾鏡可保持可編輯、群組圖層 | 引擎測試、XCF 往返 | |
+| 5 | 非破壞性濾鏡 | 遮罩顯示與編輯、沒有選項的濾鏡可保持可編輯、群組圖層 | 引擎測試、XCF 往返 | 完成:群組圖層的濾鏡(含 XCF)。遮罩編輯與無選項濾鏡經查 GIMP 本來就沒有,不做 |
 | 6 | 前景選取 | Levin 演算法(GIMP 預設)、套用前的遮罩預覽 | 引擎與 app-core 測試 | |
 | 7 | 慢濾鏡加速 | Diffraction、Focus Blur、Waterpixels;輸出不變 | 既有測試、perf 前後比較 | |
 | 8 | GEGL Graph | 依 `operations/common/gegl.c` 的字串語法串接本專案已有的濾鏡(線性鏈;不做通用運算圖,不支援的語法明確報錯) | 引擎測試 | |

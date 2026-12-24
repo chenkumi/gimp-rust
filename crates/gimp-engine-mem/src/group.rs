@@ -170,11 +170,11 @@ impl State {
                     shown.effects.clear();
                 }
                 out.push(shown);
-            } else if l.blend == BlendMode::PassThrough && l.mask.is_none() && l.opacity >= 1.0 {
+            } else if l.blend == BlendMode::PassThrough && l.mask.is_none() && l.opacity >= 1.0 && !l.has_effects() {
                 if l.visible {
                     self.project_range(i + 1, i + n, out, true_pass);
                 }
-            } else if true_pass && l.blend == BlendMode::PassThrough && !l.mask.as_ref().is_some_and(|m| m.show) && self.needs_backdrop(i, n) {
+            } else if true_pass && l.blend == BlendMode::PassThrough && !l.has_effects() && !l.mask.as_ref().is_some_and(|m| m.show) && self.needs_backdrop(i, n) {
                 if l.visible && l.opacity > 0.0 && l.size.w > 0 && l.size.h > 0 {
                     let mut children = Vec::new();
                     self.project_range(i + 1, i + n, &mut children, true_pass);
@@ -198,6 +198,17 @@ impl State {
         }
     }
 
+    /// 群組合成結果的指紋:範圍與每個後代的內容版本。
+    pub(crate) fn group_key(&self, i: usize, n: usize) -> u64 {
+        let g = &self.layers[i];
+        let mut h = DefaultHasher::new();
+        (g.offset.x, g.offset.y, g.size.w, g.size.h).hash(&mut h);
+        for l in &self.layers[i + 1..i + n] {
+            (l.id.0, l.generation).hash(&mut h);
+        }
+        h.finish()
+    }
+
     /// 穿透群組(索引 `i`,連同後代共 `n` 格)的可見內容有沒有非 Normal 的混合模式(有的話結果取決於下方的圖層)。
     fn needs_backdrop(&self, i: usize, n: usize) -> bool {
         self.layers[i + 1..i + n].iter().any(|l| l.visible && l.opacity > 0.0 && !matches!(l.blend, BlendMode::Normal))
@@ -219,13 +230,13 @@ impl State {
         if g.size.w == 0 || g.size.h == 0 || (!force && (!g.visible || g.opacity <= 0.0)) {
             return out;
         }
-        let descendants = &self.layers[i + 1..i + n];
-        let mut h = DefaultHasher::new();
-        (g.offset.x, g.offset.y, g.size.w, g.size.h).hash(&mut h);
-        for l in descendants {
-            (l.id.0, l.generation).hash(&mut h);
+        // 群組自己的非破壞性濾鏡:套用後的像素在命令之後就算好了(`apply::refresh_effects`)。
+        if let Some(e) = &g.effected {
+            out.tiles = e.tiles.clone();
+            return out;
         }
-        let key = h.finish();
+        let descendants = &self.layers[i + 1..i + n];
+        let key = self.group_key(i, n);
         if let Some(tiles) = cache().lock().unwrap().get(&key) {
             out.tiles = (**tiles).clone();
             return out;
@@ -294,7 +305,6 @@ pub fn pixel_target(cmd: &Command) -> Option<LayerId> {
         | Command::AddAlphaChannel { layer, .. }
         | Command::RemoveAlphaChannel { layer, .. }
         | Command::ApplyLayerMask { layer, .. }
-        | Command::AddEffect { layer, .. }
         | Command::ApplyFilter { layer, .. }
         | Command::Transform { layer, .. }
         | Command::Warp { layer, .. }

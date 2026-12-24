@@ -418,3 +418,28 @@ fn merge_visible_and_flatten_keep_what_a_pass_through_group_does_with_the_layers
     e.execute(Command::FlattenImage { doc: d, background: Rgba { r: 1.0, g: 1.0, b: 1.0, a: 1.0 } }).unwrap();
     assert!(near(flat_px(&e, d), shown), "flattened: {:?}", flat_px(&e, d));
 }
+
+/// GIMP 3 的群組圖層可以掛非破壞性濾鏡:濾鏡套在子層合成的結果上,子層改變時跟著重算,群組本身沒有像素可合併。
+#[test]
+fn a_filter_on_a_group_applies_to_what_its_children_compose() {
+    let e = MemEngine::new();
+    let (d, group, child) = red_group(&e);
+    let filter = gimp_engine::command::ProcedureCall { name: "gimp:invert".into(), args: vec![] };
+    let effect = e.execute(Command::AddEffect { doc: d, layer: group, filter, at: None }).unwrap().created_effects[0];
+    assert!(near(flat_px(&e, d), [0, 255, 255]), "{:?}", flat_px(&e, d));
+    fill(&e, d, child, Rgba { r: 0.0, g: 0.0, b: 1.0, a: 1.0 });
+    assert!(near(flat_px(&e, d), [255, 255, 0]), "a child edit recomputes the filter: {:?}", flat_px(&e, d));
+    assert!(e.execute(Command::MergeEffects { doc: d, layer: group, effect: None }).is_err());
+
+    let path = std::env::temp_dir().join(format!("gimp-rust-group-effect-{}.xcf", std::process::id()));
+    e.execute(Command::SaveDocument { doc: d, path: path.clone() }).unwrap();
+    let other = MemEngine::new();
+    let loaded = other.execute(Command::OpenDocument { path: path.clone() }).unwrap().created_docs[0];
+    std::fs::remove_file(path).unwrap();
+    assert!(near(flat_px(&other, loaded), [255, 255, 0]), "{:?}", flat_px(&other, loaded));
+    assert_eq!(other.document(loaded).unwrap().layers[0].effects.len(), 1);
+
+    e.execute(Command::RemoveEffect { doc: d, layer: group, effect }).unwrap();
+    assert!(near(flat_px(&e, d), [0, 0, 255]), "{:?}", flat_px(&e, d));
+}
+

@@ -525,7 +525,7 @@ fn write_layer(o: &mut Out, l: &gimp_engine::LayerInfo, rgba: &PixelBuffer, mask
     o.prop(PROP_END, &[]);
     // 階層、遮罩、效果的偏移(版本 20 以上有效果偏移;沒有效果時只有一個結尾的 0):階層緊接在三個欄位之後。
     let slot = o.pos();
-    let effects = if place.group { &[][..] } else { &l.effects[..] };
+    let effects = &l.effects[..];
     o.offset(slot + (3 + effects.len() as u64) * 8);
     for _ in 0..2 + effects.len() {
         o.offset(0);
@@ -1487,6 +1487,33 @@ fn read_image_props(r: &mut In, head: &Header) -> Result<ImageProps> {
     Ok(p)
 }
 
+/// 階層與遮罩偏移之後的效果偏移(版本 20 起),以 0 結尾。
+fn read_effect_offsets(r: &mut In, head: &Header) -> Result<Vec<u64>> {
+    let mut offsets = Vec::new();
+    if head.version >= 20 {
+        loop {
+            match r.offset()? {
+                0 => break,
+                at => offsets.push(at),
+            }
+        }
+    }
+    Ok(offsets)
+}
+
+fn read_effects(r: &mut In, head: &Header, offsets: Vec<u64>, w: u32, h: u32, compression: u8) -> Vec<gimp_engine::extension::LoadedEffect> {
+    // 遮罩只讀 8 位元的文件(更深的精度,遮罩的儲存格式還沒對照過,維持以前的行為:略過)。
+    // 讀不懂的濾鏡丟掉(GIMP 對不支援的運算也是丟掉)。
+    let mut effects = Vec::new();
+    for at in offsets {
+        let Some((mut e, mask_at)) = r.seek(at).ok().and_then(|()| read_effect(r).ok()) else { continue };
+        // 遮罩讀不了或全白就當沒有遮罩。
+        e.mask = (mask_at != 0).then(|| read_mask(r, head, mask_at, w, h, compression).ok()).flatten().filter(|m| m.data.iter().any(|&v| v != 255));
+        effects.push(e);
+    }
+    effects
+}
+
 /// `xcf_load_layer`:回傳圖層與它是否用感知混合空間。
 /// 回傳圖層、是否用感知混合空間,以及 `PROP_ITEM_PATH`(最上層的圖層沒有)。群組只讀屬性,像素是子層的合成結果,不看。
 fn read_layer(r: &mut In, head: &Header, compression: u8, dpi_y: f32) -> Result<(LoadedLayer, bool, Vec<u32>)> {
@@ -1556,7 +1583,9 @@ fn read_layer(r: &mut In, head: &Header, compression: u8, dpi_y: f32) -> Result<
         // 群組也有遮罩(階層偏移之後的第二個偏移);範圍是檔案裡群組的矩形。
         let _hierarchy = r.offset()?;
         let mask_offset = r.offset()?;
+        let effect_offsets = read_effect_offsets(r, head)?;
         let mask = if mask_offset != 0 { Some(read_mask(r, head, mask_offset, w, h, compression)?) } else { None };
+        let effects = read_effects(r, head, effect_offsets, w, h, compression);
         let layer = LoadedLayer {
             name,
             visible,
@@ -1569,7 +1598,7 @@ fn read_layer(r: &mut In, head: &Header, compression: u8, dpi_y: f32) -> Result<
             mask_show,
             mask_edit,
             mask_apply,
-            effects: vec![],
+            effects,
             active,
             text: None,
             content: LoadedContent::Group(Vec::new()),
@@ -1578,15 +1607,7 @@ fn read_layer(r: &mut In, head: &Header, compression: u8, dpi_y: f32) -> Result<
     }
     let hierarchy = r.offset()?;
     let mask_offset = r.offset()?;
-    let mut effect_offsets = Vec::new();
-    if head.version >= 20 {
-        loop {
-            match r.offset()? {
-                0 => break,
-                at => effect_offsets.push(at),
-            }
-        }
-    }
+    let effect_offsets = read_effect_offsets(r, head)?;
     // 圖層的像素:第一層級的分塊。
     r.seek(hierarchy)?;
     let (hw, hh, bpp) = (r.u32()?, r.u32()?, r.u32()? as usize);
@@ -1713,13 +1734,7 @@ fn read_layer(r: &mut In, head: &Header, compression: u8, dpi_y: f32) -> Result<
     let size = Size { w, h };
     // 遮罩只讀 8 位元的文件(更深的精度,遮罩的儲存格式還沒對照過,維持以前的行為:略過)。
     // 讀不懂的濾鏡丟掉(GIMP 對不支援的運算也是丟掉)。
-    let mut effects = Vec::new();
-    for at in effect_offsets {
-        let Some((mut e, mask_at)) = r.seek(at).ok().and_then(|()| read_effect(r).ok()) else { continue };
-        // 遮罩讀不了或全白就當沒有遮罩。
-        e.mask = (mask_at != 0).then(|| read_mask(r, head, mask_at, w, h, compression).ok()).flatten().filter(|m| m.data.iter().any(|&v| v != 255));
-        effects.push(e);
-    }
+    let effects = read_effects(r, head, effect_offsets, w, h, compression);
     let mask = if mask_offset != 0 { Some(read_mask(r, head, mask_offset, w, h, compression)?) } else { None };
     let layer = LoadedLayer {
         name,

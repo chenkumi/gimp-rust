@@ -653,32 +653,40 @@ pub fn apply(work: &mut Work, cmd: Command, env: &Env<'_>) -> Result<CommandOutc
 
 /// 像素或效果變了的圖層重算效果堆疊的輸出。整層重算(未對齊:GIMP 只重算髒區域),所以髒區域是整個圖層。
 pub(crate) fn refresh_effects(work: &mut Work, env: &Env<'_>) -> Result<()> {
-    let stale: Vec<LayerId> = work
-        .state
-        .layers
-        .iter()
-        .filter(|l| if l.has_effects() { l.effected.as_ref().is_none_or(|e| e.from != l.generation) } else { l.effected.is_some() })
-        .map(|l| l.id)
-        .collect();
-    for id in stale {
-        let layer = work.state.layer(id).expect("just listed");
-        let (rect, generation) = (layer.doc_rect(), layer.generation);
+    // 由後往前:群組排在後代前面,後代(含它們的濾鏡)要先算好。
+    for i in (0..work.state.layers.len()).rev() {
+        let layer = &work.state.layers[i];
+        let group = layer.kind == LayerKind::Group;
+        let n = if group { work.state.subtree_len(i) } else { 1 };
+        let from = if group { work.state.group_key(i, n) ^ layer.generation.rotate_left(32) } else { layer.generation };
+        let empty = layer.size.w == 0 || layer.size.h == 0;
+        let stale = if layer.has_effects() && !empty { layer.effected.as_ref().is_none_or(|e| e.from != from) } else { layer.effected.is_some() };
+        if !stale {
+            continue;
+        }
+        let (rect, id) = (layer.doc_rect(), layer.id);
         let effects: Vec<_> = layer.effects.iter().filter(|e| e.enabled).cloned().collect();
-        let effected = if effects.is_empty() {
+        work.state.layers[i].effected = None;
+        let effected = if effects.is_empty() || empty {
             None
         } else {
-            let tiles = run_effects(work, env, id, &effects)?;
-            Some(std::sync::Arc::new(crate::state::Effected { from: generation, tiles }))
+            // 群組的濾鏡套在後代合成出來的像素上;群組自己的遮罩、不透明度與模式在濾鏡之後。
+            let mut source = if group { work.state.project_group(i, n, true) } else { work.state.layer(id).ok_or(EngineError::LayerNotFound(env.doc, id))?.clone() };
+            if group {
+                (source.visible, source.opacity, source.blend, source.mask) = (true, 1.0, gimp_engine::BlendMode::Normal, None);
+            }
+            let tiles = run_effects(work, env, source, &effects)?;
+            Some(std::sync::Arc::new(crate::state::Effected { from, tiles }))
         };
-        work.state.layers.iter_mut().find(|l| l.id == id).expect("just listed").effected = effected;
+        work.state.layers[i].effected = effected;
         work.mark_dirty(rect);
     }
     Ok(())
 }
 
 /// 在只有這一層的暫時文件上依序執行濾鏡,回傳結果分塊(不受目前選取範圍影響)。
-fn run_effects(work: &Work, env: &Env<'_>, id: LayerId, effects: &[gimp_engine::EffectInfo]) -> Result<std::collections::HashMap<TileCoord, TileData>> {
-    let mut layer = work.state.layer(id).ok_or(EngineError::LayerNotFound(env.doc, id))?.clone();
+fn run_effects(work: &Work, env: &Env<'_>, mut layer: Layer, effects: &[gimp_engine::EffectInfo]) -> Result<std::collections::HashMap<TileCoord, TileData>> {
+    let id = layer.id;
     (layer.locked, layer.parent, layer.floating_of, layer.effected) = (false, None, None, None);
     layer.effects.clear();
     let mut state = work.state.clone();
@@ -761,9 +769,6 @@ fn blend_effect(alone: &mut Work, env: &Env<'_>, before: Layer, e: &gimp_engine:
 /// 效果命令的共同檢查:圖層存在、有自己的像素、沒有鎖定。
 fn effect_layer(work: &mut Work, id: LayerId, doc: DocId) -> Result<&mut Layer> {
     let l = work.layer(id, doc)?;
-    if l.kind == LayerKind::Group {
-        return Err(EngineError::NotAllowed("a layer group has no pixels of its own".into()));
-    }
     if l.locked {
         return Err(EngineError::NotAllowed("layer is locked".into()));
     }
@@ -1787,11 +1792,15 @@ fn apply_inner(work: &mut Work, cmd: Command, env: &Env<'_>) -> Result<CommandOu
         // `gimp_drawable_merge_filter`:指定一個就只烘焙它(停用的也照做);全部時只烘焙啟用的,停用的丟掉。
         Command::MergeEffects { layer, effect, .. } => {
             let l = effect_layer(work, layer, env.doc)?;
+            if l.kind == LayerKind::Group {
+                return Err(EngineError::NotAllowed("a layer group has no pixels of its own".into()));
+            }
             let chosen: Vec<_> = match effect {
                 Some(e) => vec![l.effects.remove(effect_index(l, e)?)],
                 None => std::mem::take(&mut l.effects).into_iter().filter(|e| e.enabled).collect(),
             };
-            let tiles = run_effects(work, env, layer, &chosen)?;
+            let source = work.state.layer(layer).expect("checked").clone();
+            let tiles = run_effects(work, env, source, &chosen)?;
             let l = work.state.layer_mut(layer).expect("checked");
             l.tiles = tiles;
             if l.text.take().is_some() {
