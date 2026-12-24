@@ -231,6 +231,55 @@ fn atoi(s: &str) -> i32 {
     (if neg { -n } else { n }) as i32
 }
 
+/// 使用者存下的漸層:整個程式共用一份;沒有設定資料夾時只留在記憶體。
+static USER_GRADIENTS: RwLock<(Option<PathBuf>, Vec<Arc<Gradient>>)> = RwLock::new((None, Vec::new()));
+
+/// 設定使用者漸層的資料夾並讀入其中的 `.ggr`(名稱以檔名為準)。
+pub fn set_user_gradient_dir(dir: PathBuf) {
+    let mut list: Vec<Arc<Gradient>> = std::fs::read_dir(&dir)
+        .into_iter()
+        .flatten()
+        .filter_map(|entry| {
+            let path = entry.ok()?.path();
+            if path.extension()?.to_str()? != "ggr" {
+                return None;
+            }
+            let stem = path.file_stem()?.to_str()?.to_owned();
+            let text = std::fs::read_to_string(&path).ok()?;
+            Gradient::parse_ggr(&text, &stem).ok().map(|g| Arc::new(Gradient { name: stem, ..g }))
+        })
+        .collect();
+    list.sort_by(|a, b| a.name.cmp(&b.name));
+    *USER_GRADIENTS.write().unwrap() = (Some(dir), list);
+}
+
+/// 使用者的(在前)與內建的漸層。
+pub fn gradients() -> Vec<Arc<Gradient>> {
+    USER_GRADIENTS.read().unwrap().1.iter().chain(&all().gradients).cloned().collect()
+}
+
+pub fn gradient(name: &str) -> Option<Arc<Gradient>> {
+    gradients().into_iter().find(|g| g.name == name)
+}
+
+/// 把編輯過的漸層存成新的使用者漸層,名稱是沒有用過的 "Custom"。
+pub fn save_gradient(g: &Gradient) -> Result<Arc<Gradient>, String> {
+    let taken: Vec<String> = gradients().iter().map(|g| g.name.clone()).collect();
+    let name = std::iter::once("Custom".to_owned())
+        .chain((2..).map(|i| format!("Custom {i}")))
+        .find(|n| !taken.contains(n))
+        .expect("endless");
+    let g = Arc::new(Gradient { name, ..g.clone() });
+    let mut user = USER_GRADIENTS.write().unwrap();
+    if let Some(dir) = &user.0 {
+        std::fs::create_dir_all(dir)
+            .and_then(|_| std::fs::write(dir.join(format!("{}.ggr", g.name)), g.to_ggr()))
+            .map_err(|e| format!("Cannot save the gradient: {e}"))?;
+    }
+    user.1.insert(0, g.clone());
+    Ok(g)
+}
+
 /// 一次載入、之後唯讀的資源。
 pub struct Resources {
     pub gradients: Vec<Arc<Gradient>>,

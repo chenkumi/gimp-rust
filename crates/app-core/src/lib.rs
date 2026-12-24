@@ -1212,7 +1212,7 @@ impl Session {
             let env = tool::EngineEnvSource { engine: e.clone(), doc, selection_gen: Arc::new(std::sync::atomic::AtomicU64::new(0)), selected: selected.clone() };
             let pixels = sample::EnginePixels { engine: engine.clone(), doc, key };
             let mut host = tool::ToolHost::new(registry, tool::Executor::threaded(e, doc), Arc::new(env), Arc::new(pixels));
-            host.set_gradient(resources::all().gradient(resources::DEFAULT_GRADIENT).cloned());
+            host.set_gradient(resources::gradient(resources::DEFAULT_GRADIENT));
             host.set_pattern(resources::all().pattern(resources::DEFAULT_PATTERN).cloned());
             host
         };
@@ -1644,6 +1644,13 @@ impl Session {
         let color = self.0.host.lock().unwrap().take_palette_color();
         if let Some(c) = color {
             self.add_to_palette(c);
+        }
+        let saved = self.0.host.lock().unwrap().take_saved_gradient();
+        if let Some(g) = saved {
+            match resources::save_gradient(&g) {
+                Ok(g) => self.dispatch(Intent::SelectGradient(g.name.clone())),
+                Err(e) => self.edit_model(|m| m.message = Some(e)),
+            }
         }
         let status = self.host().status();
         let (busy, size, opacity, tip, shape, stab, rows, running, colors, alphas, info) = {
@@ -2927,7 +2934,7 @@ impl Session {
             }
             Intent::SelectionToPath(options) => self.host().edit("Selection to Path", Command::SelectionToPath { doc, options }),
             Intent::SelectGradient(name) => {
-                let Some(g) = resources::all().gradient(&name).cloned() else { return };
+                let Some(g) = resources::gradient(&name) else { return };
                 self.host().set_gradient(Some(g));
                 self.edit_model(|m| m.gradient = name);
             }

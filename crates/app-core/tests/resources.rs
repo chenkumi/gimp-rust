@@ -218,3 +218,27 @@ fn gradient_stops_are_added_moved_and_torn_off_on_the_line() {
     drag((40.0, 50.0), (40.0, 95.0));
     assert!(stops().is_empty());
 }
+
+/// 色標對話框:中點可改混合函數與位置;「Save gradient」把畫布上編輯的漸層存成新的 "Custom" 並選用。
+#[test]
+fn an_edited_gradient_is_saved_as_custom() {
+
+    let s = app_core::Session::new(400, 300);
+    s.set_tool(&ToolId::new(GRADIENT));
+    s.pointer_down(&RawPointer::mouse(100.0, 100.0, 0), Button::Primary);
+    s.pointer_moved(&RawPointer::mouse(300.0, 100.0, 10_000));
+    s.pointer_up(&RawPointer::mouse(300.0, 100.0, 20_000), Button::Primary);
+    // 按線中央的中點。
+    s.pointer_down(&RawPointer::mouse(200.0, 100.0, 1_000_000), Button::Primary);
+    s.pointer_up(&RawPointer::mouse(200.0, 100.0, 1_010_000), Button::Primary);
+    assert_eq!(s.tool_fields()[0].name, "middle-position");
+    s.set_tool_field("middle-position", 25.0);
+    s.tool_command("blend-step");
+    s.tool_command("save-gradient");
+    s.pump();
+    assert_eq!(s.model().gradient, "Custom");
+    let g = app_core::resources::gradient("Custom").unwrap();
+    assert_eq!(g.segments[0].middle, 0.25);
+    assert_eq!(g.segments[0].kind, gimp_engine::SegmentType::Step);
+    assert_eq!(gimp_engine::Gradient::parse_ggr(&g.to_ggr(), "x").unwrap().segments, g.segments);
+}

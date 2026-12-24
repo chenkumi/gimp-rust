@@ -14,17 +14,21 @@
 //! stop dragged 30 screen pixels off the line is removed on release. The edited gradient is a copy that lives with the
 //! pending gradient.
 //!
-//! Not aligned: a stop's colour is set with the "Stop color from FG" button (GIMP opens a dialog with colour types,
-//! blend functions and positions); the edited gradient is not kept as "Custom" and its edits have no undo of their own;
-//! no Shapeburst distance metric choice (Euclidean).
+//! The dialog of the editor (`gimp_gradient_tool_editor_gui`) is the tool's fields and commands: the position of the
+//! selected stop or midpoint, "Stop color from FG" for a stop or an end, the blending function and coloring type of a
+//! selected midpoint's segment, and "Save gradient" (a new user gradient "Custom").
+//!
+//! Not aligned: a stop's two sides always get the same colour, and colours come from the foreground colour (no colour
+//! types); edits have no undo of their own; no Shapeburst distance metric choice (Euclidean).
 
 use gimp_engine::command::{GradientOptions, GradientRepeat, GradientShape};
+use gimp_engine::gradient::{EndColor, SegmentColor, SegmentType};
 use gimp_engine::{Command, Gradient, Value};
 
 use super::options::gradient_options;
 use crate::tool::{
     Action, ControlAction, ControlReason, CursorHint, HandleKind, Key, KeyEvent, Mods, Overlay, OverlayShape, OverlayStyle, PointerEvent,
-    PointerPhase, ReleaseKind, Shortcut, Tool, ToolEnv, ToolEvent, ToolId, ToolInfo, ToolOutput, ToolTraits,
+    PointerPhase, ReleaseKind, Shortcut, Tool, ToolEnv, ToolEvent, ToolField, ToolId, ToolInfo, ToolOutput, ToolTraits,
 };
 
 pub const GRADIENT: &str = "gimp:gradient";
@@ -54,7 +58,18 @@ struct Pending {
 struct Edit {
     source: std::sync::Arc<Gradient>,
     gradient: Gradient,
-    selected: Option<usize>,
+    selected: Option<Selected>,
+}
+
+/// What the fields and commands act on.
+#[derive(Clone, Copy, PartialEq)]
+enum Selected {
+    /// The stop between segment `i` and `i + 1`.
+    Stop(usize),
+    /// The midpoint of segment `i`.
+    Middle(usize),
+    /// An end of the line: the first (`false`) or last (`true`) colour.
+    End(bool),
 }
 
 /// What a drag moves.
@@ -99,10 +114,11 @@ impl GradientTool {
             let selected = p.edit.as_ref().and_then(|e| e.selected);
             for (i, s) in g.segments.iter().enumerate() {
                 if s.right - s.left > 1e-9 {
-                    shapes.push(handle(at_value(p, env, s.middle), HandleKind::Circle));
+                    let kind = if selected == Some(Selected::Middle(i)) { HandleKind::Selected } else { HandleKind::Circle };
+                    shapes.push(handle(at_value(p, env, s.middle), kind));
                 }
                 if i + 1 < g.segments.len() {
-                    shapes.push(handle(at_value(p, env, s.right), if selected == Some(i) { HandleKind::Selected } else { HandleKind::Square }));
+                    shapes.push(handle(at_value(p, env, s.right), if selected == Some(Selected::Stop(i)) { HandleKind::Selected } else { HandleKind::Square }));
                 }
             }
         }
@@ -132,10 +148,11 @@ impl GradientTool {
         let g = Self::drawn(p, env)?.clone();
         let stop = (0..g.segments.len() - 1).find(|&i| near(at_value(p, env, g.segments[i].right)));
         if let Some(i) = stop {
-            Self::edit(p, env)?.selected = Some(i);
+            Self::edit(p, env)?.selected = Some(Selected::Stop(i));
             return Some(Grab::Stop { i, added: false, off: false });
         }
         if let Some(i) = (0..g.segments.len()).find(|&i| near(at_value(p, env, g.segments[i].middle))) {
+            Self::edit(p, env)?.selected = Some(Selected::Middle(i));
             return Some(Grab::Middle(i));
         }
         let (t, off) = project(p, pos);
@@ -146,7 +163,7 @@ impl GradientTool {
         let edit = Self::edit(p, env)?;
         self.before_add = Some(edit.gradient.clone());
         let i = edit.gradient.split_at(value, env.fg, env.bg);
-        edit.selected = Some(i);
+        edit.selected = Some(Selected::Stop(i));
         Some(Grab::Stop { i, added: true, off: false })
     }
 
@@ -310,6 +327,13 @@ impl Tool for GradientTool {
                     Some(p) if p.layer == layer => self.grab_line(e.pos, env),
                     _ => None,
                 };
+                if let (Some(Grab::Start | Grab::End), Some(p)) = (ends, self.pending.as_mut())
+                    && let Some(edit) = Self::edit(p, env)
+                {
+                    // `reverse` swaps which colour sits on which end of the line.
+                    let reverse = env.options.bool("reverse").unwrap_or(false);
+                    edit.selected = Some(Selected::End((ends == Some(Grab::End)) != reverse));
+                }
                 self.grab = ends.or_else(|| {
                     self.pending = Some(Pending { layer, start: e.pos, end: e.pos, edit: None });
                     Some(Grab::End)
@@ -365,11 +389,62 @@ impl Tool for GradientTool {
         }
     }
 
+    fn fields(&self) -> Vec<ToolField> {
+        let Some(edit) = self.pending.as_ref().and_then(|p| p.edit.as_ref()) else { return Vec::new() };
+        let segments = &edit.gradient.segments;
+        let field = |name, value: f64, min: f64, max: f64| vec![ToolField { name, label: "Position %", value: value * 100.0, min: min * 100.0, max: max * 100.0 }];
+        match edit.selected {
+            Some(Selected::Stop(i)) if i + 1 < segments.len() => field("position", segments[i].right, segments[i].left, segments[i + 1].right),
+            Some(Selected::Middle(i)) if i < segments.len() => field("middle-position", segments[i].middle, segments[i].left, segments[i].right),
+            _ => Vec::new(),
+        }
+    }
+
+    fn set_field(&mut self, name: &str, value: f64, env: &ToolEnv) -> ToolOutput {
+        let Some(edit) = self.pending.as_mut().and_then(|p| p.edit.as_mut()) else { return ToolOutput::none() };
+        match (name, edit.selected) {
+            ("position", Some(Selected::Stop(i))) => edit.gradient.move_stop(i, value / 100.0),
+            ("middle-position", Some(Selected::Middle(i))) => edit.gradient.set_middle(i, value / 100.0),
+            _ => return ToolOutput::none(),
+        }
+        self.preview(env)
+    }
+
     fn command(&mut self, name: &str, env: &ToolEnv) -> ToolOutput {
-        let edit = self.pending.as_mut().and_then(|p| p.edit.as_mut());
-        let (true, Some(edit)) = (name == "stop-color", edit) else { return ToolOutput::none() };
-        let Some(i) = edit.selected else { return ToolOutput::none() };
-        edit.gradient.set_stop_color(i, env.fg);
+        let Some(p) = self.pending.as_mut() else { return ToolOutput::none() };
+        if name == "save-gradient" {
+            let Some(g) = Self::drawn(p, env) else { return ToolOutput::none() };
+            return ToolOutput::action(Action::SaveGradient(Box::new(g.clone())));
+        }
+        let Some(edit) = p.edit.as_mut() else { return ToolOutput::none() };
+        match edit.selected {
+            Some(Selected::Stop(i)) if name == "stop-color" => edit.gradient.set_stop_color(i, env.fg),
+            Some(Selected::End(last)) if name == "stop-color" => {
+                let i = if last { edit.gradient.segments.len() - 1 } else { 0 };
+                let s = &mut edit.gradient.segments[i];
+                if last {
+                    (s.right_color, s.right_type) = (env.fg, EndColor::Fixed);
+                } else {
+                    (s.left_color, s.left_type) = (env.fg, EndColor::Fixed);
+                }
+            }
+            Some(Selected::Middle(i)) if i < edit.gradient.segments.len() => {
+                let s = &mut edit.gradient.segments[i];
+                match name {
+                    "blend-linear" => s.kind = SegmentType::Linear,
+                    "blend-curved" => s.kind = SegmentType::Curved,
+                    "blend-sine" => s.kind = SegmentType::Sine,
+                    "blend-sphere-increasing" => s.kind = SegmentType::SphereIncreasing,
+                    "blend-sphere-decreasing" => s.kind = SegmentType::SphereDecreasing,
+                    "blend-step" => s.kind = SegmentType::Step,
+                    "color-rgb" => s.color = SegmentColor::Rgb,
+                    "color-hsv-ccw" => s.color = SegmentColor::HsvCcw,
+                    "color-hsv-cw" => s.color = SegmentColor::HsvCw,
+                    _ => return ToolOutput::none(),
+                }
+            }
+            _ => return ToolOutput::none(),
+        }
         self.preview(env)
     }
 

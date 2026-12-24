@@ -3585,8 +3585,34 @@ fn straighten_button() -> impl IntoElement {
     view().flex_row().child(chip(|| "Straighten".into(), || false, || session().tool_command("straighten")))
 }
 
+/// The gradient editor's commands (`gimpgradienttool-editor.c`): the stop colour and saving; with a midpoint selected, its
+/// segment's blending function and coloring type.
 fn stop_color_button() -> impl IntoElement {
-    view().flex_row().child(chip(|| "Stop color from FG".into(), || false, || session().tool_command("stop-color")))
+    let command = |label: &'static str, name: &'static str| chip(move || label.to_owned(), || false, move || session().tool_command(name));
+    view()
+        .flex_row()
+        .flex_wrap()
+        .gap(px(GAP))
+        .child(command("Stop color from FG", "stop-color"))
+        .child(command("Save gradient", "save-gradient"))
+        .child(when(
+            || global::<Fields>().get().0.iter().any(|f| f.name == "middle-position"),
+            move || {
+                view()
+                    .flex_row()
+                    .flex_wrap()
+                    .gap(px(GAP))
+                    .child(command("Linear", "blend-linear"))
+                    .child(command("Curved", "blend-curved"))
+                    .child(command("Sinusoidal", "blend-sine"))
+                    .child(command("Spherical (increasing)", "blend-sphere-increasing"))
+                    .child(command("Spherical (decreasing)", "blend-sphere-decreasing"))
+                    .child(command("Step", "blend-step"))
+                    .child(command("RGB", "color-rgb"))
+                    .child(command("HSV (counter-clockwise hue)", "color-hsv-ccw"))
+                    .child(command("HSV (clockwise hue)", "color-hsv-cw"))
+            },
+        ))
 }
 
 fn zoom_controls() -> impl IntoElement {
@@ -4185,9 +4211,9 @@ fn gradient_row(item: ReadSignal<String>, _index: ReadSignal<usize>) -> impl Int
             c.borrow_mut()
                 .entry((name.clone(), key))
                 .or_insert_with(|| {
-                    let Some(g) = app_core::resources::all().gradient(&name) else { return ImageSrc::rgba(1, 1, vec![0; 4]) };
+                    let Some(g) = app_core::resources::gradient(&name) else { return ImageSrc::rgba(1, 1, vec![0; 4]) };
                     let color = |c: [u8; 3], a: f32| gimp_engine::Rgba { r: c[0] as f32 / 255.0, g: c[1] as f32 / 255.0, b: c[2] as f32 / 255.0, a };
-                    ImageSrc::rgba(96, 16, app_core::resources::gradient_strip(g, 96, 16, color(fg, m.foreground_alpha), color(bg, m.background_alpha)))
+                    ImageSrc::rgba(96, 16, app_core::resources::gradient_strip(&g, 96, 16, color(fg, m.foreground_alpha), color(bg, m.background_alpha)))
                 })
                 .clone()
         })
@@ -4208,7 +4234,17 @@ fn gradient_row(item: ReadSignal<String>, _index: ReadSignal<usize>) -> impl Int
 fn gradients_section() -> impl IntoElement {
     view().flex_col().child(hairline()).child(section_header("Gradients", 1024)).child(when(
         || !folded(1024),
-        || scroll().h(px(200.0)).child(each(|| app_core::resources::all().gradients.iter().map(|g| g.name.clone()).collect::<Vec<_>>(), |n: &String| n.clone(), gradient_row)),
+        || {
+            scroll().h(px(200.0)).child(each(
+                || {
+                    // A saved gradient becomes the active one: reading it brings the new name into the list.
+                    let _ = model().gradient;
+                    app_core::resources::gradients().iter().map(|g| g.name.clone()).collect::<Vec<_>>()
+                },
+                |n: &String| n.clone(),
+                gradient_row,
+            ))
+        },
     ))
 }
 

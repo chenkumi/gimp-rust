@@ -126,6 +126,7 @@ pub struct ToolHost {
     info: Vec<(String, String)>,
     layer_request: Option<(LayerId, Vec<LayerId>)>,
     palette_request: Option<Rgba>,
+    gradient_request: Option<gimp_engine::Gradient>,
     animation: Option<(LayerId, std::sync::Arc<gimp_engine::warp::WarpMap>, gimp_engine::Interpolation, u32)>,
 }
 
@@ -164,6 +165,7 @@ impl ToolHost {
             info: Vec::new(),
             layer_request: None,
             palette_request: None,
+            gradient_request: None,
             animation: None,
         }
     }
@@ -259,6 +261,11 @@ impl ToolHost {
     /// The colour a tool asked to add to the palette since the last call.
     pub fn take_palette_color(&mut self) -> Option<Rgba> {
         self.palette_request.take()
+    }
+
+    /// The gradient a tool asked to save since the last call.
+    pub fn take_saved_gradient(&mut self) -> Option<gimp_engine::Gradient> {
+        self.gradient_request.take()
     }
 
     pub fn info(&self) -> &[(String, String)] {
@@ -446,6 +453,7 @@ impl ToolHost {
                 }
                 Action::SetForeground(c) => self.fg = c,
                 Action::AddPaletteColor(c) => self.palette_request = Some(c),
+                Action::SaveGradient(g) => self.gradient_request = Some(*g),
                 Action::SetBackground(c) => self.bg = c,
                 Action::View(v) => self.view_actions.push(v),
                 Action::Message(m) => self.messages.push(m),

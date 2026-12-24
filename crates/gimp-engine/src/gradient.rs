@@ -84,6 +84,19 @@ impl Gradient {
         g
     }
 
+    /// 寫成 .ggr(`gimp_gradient_save`)。
+    pub fn to_ggr(&self) -> String {
+        let mut out = format!("GIMP Gradient\nName: {}\n{}\n", self.name, self.segments.len());
+        for s in &self.segments {
+            out += &format!("{:.6} {:.6} {:.6}", s.left, s.middle, s.right);
+            for c in [s.left_color, s.right_color] {
+                out += &format!(" {:.6} {:.6} {:.6} {:.6}", c.r, c.g, c.b, c.a);
+            }
+            out += &format!(" {} {} {} {}\n", s.kind as u8, s.color as u8, s.left_type as u8, s.right_type as u8);
+        }
+        out
+    }
+
     /// 解析 .ggr(`gimp_gradient_load`):第一行 `GIMP Gradient`,可有 `Name:`,接著片段數與每片段一行。
     pub fn parse_ggr(text: &str, file_name: &str) -> Result<Self, String> {
         let mut lines = text.lines();
