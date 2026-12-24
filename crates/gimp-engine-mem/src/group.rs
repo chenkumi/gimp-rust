@@ -221,6 +221,7 @@ impl State {
         let mut out = Layer::new(g.id, g.name.clone(), g.size).with_format(self.format, self.light());
         out.visible = g.visible;
         out.locked = g.locked;
+        out.flags = g.flags;
         out.opacity = g.opacity;
         // 沒有資格穿透的群組(有遮罩或不透明度不到 100%)當 Normal 隔離群組合成。
         out.blend = if g.blend == BlendMode::PassThrough { BlendMode::Normal } else { g.blend };

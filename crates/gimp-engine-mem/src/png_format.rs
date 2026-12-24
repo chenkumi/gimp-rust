@@ -83,6 +83,7 @@ impl FileFormat for PngFormat {
                 name: "Background".into(),
                 visible: true,
                 locked: false,
+                flags: Default::default(),
                 opacity: 1.0,
                 blend: BlendMode::Normal,
                 offset: Point { x: 0, y: 0 },

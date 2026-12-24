@@ -118,6 +118,10 @@ pub fn MUTED() -> u32 {
 pub fn BORDER() -> u32 {
     pick(0x3d444f, 0xc8cdd5)
 }
+/// `gimp_get_color_tag_color` (gimpwidgets-utils.c): tags 1..=8.
+pub fn color_tag(tag: u8) -> u32 {
+    [0, 0x54669f, 0x6f8f30, 0xd2b62d, 0xd97a26, 0x573519, 0xaa2a2f, 0x6342ae, 0x575757][tag.min(8) as usize]
+}
 /// The Histogram's colour channels.
 pub fn CH_RED() -> u32 {
     pick(0xe5534b, 0xc9372f)

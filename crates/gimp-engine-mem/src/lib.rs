@@ -1562,6 +1562,7 @@ fn add_loaded(st: &mut State, layers: Vec<LoadedLayer>, parent: Option<LayerId>,
                 g.kind = gimp_engine::LayerKind::Group;
                 g.visible = l.visible;
                 g.locked = l.locked;
+                g.flags = l.flags;
                 g.opacity = l.opacity;
                 g.blend = l.blend as BlendMode;
                 g.parent = parent;
@@ -1583,6 +1584,7 @@ fn add_loaded(st: &mut State, layers: Vec<LoadedLayer>, parent: Option<LayerId>,
         layer.has_alpha = l.has_alpha;
         layer.visible = l.visible;
         layer.locked = l.locked;
+        layer.flags = l.flags;
         layer.opacity = l.opacity;
         layer.blend = l.blend as BlendMode;
         layer.offset = l.offset;

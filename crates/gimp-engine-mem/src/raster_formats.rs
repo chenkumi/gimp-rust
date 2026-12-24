@@ -95,6 +95,7 @@ pub(crate) fn single_layer(size: Size, data: Vec<u8>, has_alpha: bool, icc_profi
             name: "Background".into(),
             visible: true,
             locked: false,
+            flags: Default::default(),
             opacity: 1.0,
             blend: BlendMode::Normal,
             offset: Point { x: 0, y: 0 },

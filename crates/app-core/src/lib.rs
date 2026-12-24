@@ -60,6 +60,8 @@ pub struct LayerRow {
     /// Selected in the layers panel (GIMP's selected layers). The active layer is always among them.
     pub selected: bool,
     pub locked: bool,
+    /// Position / alpha / visibility locks and the colour tag.
+    pub flags: gimp_engine::LayerFlags,
     pub offset: Point,
     pub size: Size,
     /// Without an alpha channel the layer is always opaque: Clear and the eraser paint the background colour.
@@ -120,6 +122,7 @@ impl LayerRow {
                     active: active == Some(l.id),
                     selected: active == Some(l.id),
                     locked: l.locked,
+                    flags: l.flags,
                     offset: l.offset,
                     size: l.size,
                     has_alpha: l.has_alpha,
@@ -412,6 +415,37 @@ pub enum LayerStep {
     Bottom,
 }
 
+/// The four locks of a layer (GIMP's lock button in the layers dock).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum LayerLock {
+    Pixels,
+    Position,
+    Alpha,
+    Visibility,
+}
+
+impl LayerLock {
+    pub fn is_set(self, l: &LayerRow) -> bool {
+        match self {
+            LayerLock::Pixels => l.locked,
+            LayerLock::Position => l.flags.lock_position,
+            LayerLock::Alpha => l.flags.lock_alpha,
+            LayerLock::Visibility => l.flags.lock_visibility,
+        }
+    }
+
+    fn patch(self, on: bool) -> LayerPatch {
+        let mut p = LayerPatch::default();
+        match self {
+            LayerLock::Pixels => p.locked = Some(on),
+            LayerLock::Position => p.lock_position = Some(on),
+            LayerLock::Alpha => p.lock_alpha = Some(on),
+            LayerLock::Visibility => p.lock_visibility = Some(on),
+        }
+        p
+    }
+}
+
 #[derive(Clone, Debug)]
 pub enum Intent {
     SelectLayer(LayerId),
@@ -421,6 +455,10 @@ pub enum Intent {
     ToggleVisible(LayerId),
     /// Layer > Edit Layer Attributes, the name only.
     RenameLayer(LayerId, String),
+    /// Turns a lock of the layer on or off; with several layers selected they all get the same.
+    ToggleLock(LayerId, LayerLock),
+    /// `GimpColorTag` (0 = none), for the selected layers.
+    SetColorTag(LayerId, u8),
     SetOpacity(LayerId, f32),
     SetBlend(LayerId, gimp_engine::BlendMode),
     AddLayer,
@@ -680,6 +718,8 @@ impl Intent {
             Intent::SelectLayer(_) | Intent::ToggleLayerSelected(_) | Intent::ExtendLayerSelection(_) => "select-layer",
             Intent::ToggleVisible(_) => "toggle-visibility",
             Intent::RenameLayer(..) => "rename-layer",
+            Intent::ToggleLock(..) => "lock-layer",
+            Intent::SetColorTag(..) => "color-tag",
             Intent::SetBlend(..) => "set-blend",
             Intent::SetOpacity(..) => "set-opacity",
             Intent::AddLayer => "add-layer",
@@ -2663,6 +2703,13 @@ impl Session {
             Intent::SetBlend(layer, mode) if primary(layer) => {
                 self.layer_batch(name, "Set Layers Mode", patch(LayerPatch { blend: Some(mode), ..Default::default() }));
             }
+            Intent::ToggleLock(layer, lock) if primary(layer) => {
+                let on = !rows.iter().find(|l| l.id == layer).is_some_and(|l| lock.is_set(l));
+                self.layer_batch(name, "Set Layers Lock", patch(lock.patch(on)));
+            }
+            Intent::SetColorTag(layer, tag) if primary(layer) => {
+                self.layer_batch(name, "Set Layers Color Tag", patch(LayerPatch { color_tag: Some(tag), ..Default::default() }));
+            }
             Intent::SetOpacity(layer, v) if primary(layer) => {
                 self.layer_batch(name, "Set Layers Opacity", patch(LayerPatch { opacity: Some(v), ..Default::default() }));
             }
@@ -2780,6 +2827,14 @@ impl Session {
             Intent::ToggleVisible(layer) => {
                 let visible = m.layers.iter().find(|l| l.id == layer).is_some_and(|l| l.visible);
                 sync(Command::SetLayer { doc, layer, patch: LayerPatch { visible: Some(!visible), ..Default::default() } })
+            }
+            Intent::ToggleLock(layer, lock) => {
+                let Some(l) = m.layers.iter().find(|l| l.id == layer) else { return };
+                let patch = lock.patch(!lock.is_set(l));
+                sync(Command::SetLayer { doc, layer, patch })
+            }
+            Intent::SetColorTag(layer, tag) => {
+                sync(Command::SetLayer { doc, layer, patch: LayerPatch { color_tag: Some(tag), ..Default::default() } })
             }
             Intent::RenameLayer(layer, ref name) => {
                 sync(Command::SetLayer { doc, layer, patch: LayerPatch { name: Some(name.clone()), ..Default::default() } })

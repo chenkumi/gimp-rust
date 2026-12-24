@@ -18,6 +18,7 @@ fn body(name: &str) -> &'static str {
         "warp" => r#"<path d="M3 9c3-4 6 4 9 0s6 4 9 0M3 15c3-4 6 4 9 0s6 4 9 0"/>"#,
         "flip" => r#"<path d="M12 3v18M8 7l-5 5 5 5zM16 7l5 5-5 5z"/>"#,
         "brush" => r#"<path d="M20 4l-9 9M9 13c-2.5 0-4 1.5-4 4 0 1.5-1 2.5-2 3 3 1 7 0 8-3 .5-1.5 0-3-2-4z"/>"#,
+        "lock" => r#"<rect x="5" y="11" width="14" height="9"/><path d="M8 11V8a4 4 0 0 1 8 0v3"/>"#,
         "pencil" => r#"<path d="M4 20l1-4L16 5l3 3L8 19l-4 1zM14 7l3 3"/>"#,
         "eraser" => r#"<path d="M9 20h11M5 15l9-9 5 5-7 7H8zM9 11l5 5"/>"#,
         "bucket" => r#"<path d="M5 11l7-7 7 7-6 6a2 2 0 0 1-3 0zM4 11h15M20 15c1 1.5 1.5 2.5 1.5 3.5a1.5 1.5 0 0 1-3 0c0-1 .5-2 1.5-3.5z"/>"#,

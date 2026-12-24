@@ -429,6 +429,17 @@ pub struct PathInfo {
     pub strokes: Vec<PathStroke>,
 }
 
+/// 內容鎖(`locked`)以外的鎖定與色彩標籤(`GimpItem` / `GimpLayer`)。
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct LayerFlags {
+    pub lock_position: bool,
+    /// 畫圖時保留 Alpha(`gimp_layer_get_active_mask` 拿掉 alpha 分量)。
+    pub lock_alpha: bool,
+    pub lock_visibility: bool,
+    /// `GimpColorTag`:0 = 無,1 blue、2 green、3 yellow、4 orange、5 brown、6 red、7 violet、8 gray。
+    pub color_tag: u8,
+}
+
 #[derive(Clone, Debug, PartialEq)]
 pub struct LayerInfo {
     pub id: LayerId,
@@ -436,6 +447,7 @@ pub struct LayerInfo {
     pub kind: LayerKind,
     pub visible: bool,
     pub locked: bool,
+    pub flags: LayerFlags,
     pub opacity: f32,
     pub blend: BlendMode,
     /// 圖層左上角在文件中的位置。

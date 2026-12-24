@@ -24,7 +24,7 @@ use app_core::tool::action::clamp_pan;
 use app_core::tool::builtin::magnify::MAGNIFY;
 use app_core::tool::builtin::{align_tool, bucket_fill, cage_tool, clone_tool, color_picker, crop_tool, flip_tool, foreground_tool, free_select, iscissors, gradient, magnify, measure_tool, move_tool, mypaint_tool, npd_tool, paint, path_tool, quad_tool, shape_tool, retouch_tool, seamless_tool, select, text_tool, transform_tool, warp_tool};
 use app_core::tool::{ToolId, ViewAction};
-use app_core::{Intent, LayerRow, Model, Scenario, Session, StabilizerKind, Tab, Viewport, Workspace, image_size_from_env};
+use app_core::{Intent, LayerLock, LayerRow, Model, Scenario, Session, StabilizerKind, Tab, Viewport, Workspace, image_size_from_env};
 use icons::icon;
 use nsh_base::{ColorChannel, ColorPickerEvent, ColorSpace, SliderValue, button, color_area, color_field, color_picker as color_picker_widget, color_slider, number_input, popover, slider};
 use theme::*;
@@ -3820,6 +3820,7 @@ fn layer_row(item: ReadSignal<LayerRow>, _index: ReadSignal<usize>) -> impl Into
         .h(px(48.0))
         .bg(move || rgb(if item.get().selected { BTN_ON() } else { PANEL() }))
         .text_color(move || rgb(fg_on(item.get().selected)))
+        .child(when(move || item.get().flags.color_tag != 0, move || view().w(px(4.0)).h(px(36.0)).bg(move || rgb(color_tag(item.get().flags.color_tag)))))
         .child(view().w(px(16.0 * now.depth as f32)).h(px(1.0)))
         .child(when(is_group, move || {
             let id = item.get_untracked().id.0;
@@ -3906,6 +3907,38 @@ fn layer_row(item: ReadSignal<LayerRow>, _index: ReadSignal<usize>) -> impl Into
                 .child(text(move || item.get().name).text_color(move || rgb(fg_on(item.get().selected))))
                 .child(when(move || item.get().floating, || text(|| "Floating").text_color(rgb(MUTED())))),)
         )
+        .child(when(move || is_locked(&item.get()), move || icon_fg("lock", 16.0, move || item.get().selected)))
+}
+
+fn is_locked(l: &LayerRow) -> bool {
+    [LayerLock::Pixels, LayerLock::Position, LayerLock::Alpha, LayerLock::Visibility].into_iter().any(|k| k.is_set(l))
+}
+
+/// The active layer's locks and colour tag (the layers panel's lock button and Layer > Lock / Color Tag).
+fn lock_entries() -> Vec<Entry> {
+    let lock = |label: &str, kind: LayerLock| {
+        check_entry(label, move || active_layer().is_some_and(|l| kind.is_set(&l)), move || {
+            if let Some(l) = active_layer() {
+                dispatch(Intent::ToggleLock(l.id, kind));
+            }
+        })
+    };
+    let tags = ["None", "Blue", "Green", "Yellow", "Orange", "Brown", "Red", "Violet", "Gray"];
+    let tags = tags.iter().enumerate().map(|(i, label)| {
+        check_entry(label, move || active_layer().is_some_and(|l| l.flags.color_tag == i as u8), move || {
+            if let Some(l) = active_layer() {
+                dispatch(Intent::SetColorTag(l.id, i as u8));
+            }
+        })
+    });
+    vec![
+        lock("Lock pixels", LayerLock::Pixels),
+        lock("Lock position and size", LayerLock::Position),
+        lock("Lock alpha channel", LayerLock::Alpha),
+        lock("Lock visibility", LayerLock::Visibility),
+        Entry::Sep,
+        Entry::Sub("Color tag".into(), tags.collect()),
+    ]
 }
 
 /// One step up (`1`, applied later) or down the stack.
@@ -4073,6 +4106,10 @@ fn layers_panel() -> impl IntoElement {
                 .gap(px(GAP))
                 .child(icon_button("plus", || true, || dispatch(Intent::AddLayer)))
                 .child(icon_button("folder", || true, || dispatch(Intent::AddLayerGroup)))
+                .child(native_dropdown(
+                    button().accessibility_label("Lock and color tag").tooltip(hint(|| "Lock and color tag".into())).w(px(HIT)).h(px(HIT)).flex_row().items_center().justify_center().bg(rgb(BTN())).text_color(rgb(TEXT())).child(icon("lock", ICON)),
+                    needs_doc(lock_entries()),
+                ))
                 .child(icon_button("pencil", has_layer, || open_name(Naming::Layer)))
                 .child(icon_button("duplicate", has_layer, || {
                     if let Some(l) = active_layer() {
@@ -8227,6 +8264,7 @@ fn menu_bar() -> impl IntoElement {
             needs_doc(vec![
                 intent_entry("New layer", Intent::AddLayer),
                 ask_name(Naming::Layer),
+                Entry::Sub("Lock and color tag".into(), lock_entries()),
                 intent_entry("New from visible", Intent::NewFromVisible),
                 intent_entry("New layer group", Intent::AddLayerGroup),
                 entry("Duplicate layer", || {

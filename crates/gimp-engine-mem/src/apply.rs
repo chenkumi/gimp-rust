@@ -788,6 +788,80 @@ fn effect_index(layer: &Layer, effect: gimp_engine::EffectId) -> Result<usize> {
     layer.effects.iter().position(|e| e.id == effect).ok_or_else(|| EngineError::NotAllowed("there is no such filter".into()))
 }
 
+/// 圖層或它的任何一層群組符合 `lock`。
+fn locked_in(state: &crate::state::State, id: LayerId, lock: impl Fn(&Layer) -> bool) -> bool {
+    let mut next = Some(id);
+    while let Some(l) = next.and_then(|id| state.layer(id)) {
+        if lock(l) {
+            return true;
+        }
+        next = l.parent;
+    }
+    false
+}
+
+/// 會改變單一圖層位置或幾何的命令。
+fn moves_layer(cmd: &Command) -> Option<LayerId> {
+    match cmd {
+        Command::Transform { layer, .. }
+        | Command::Flip { layer, .. }
+        | Command::FlipLayer { layer, .. }
+        | Command::RotateLayer { layer, .. }
+        | Command::ScaleLayer { layer, .. }
+        | Command::ResizeLayer { layer, .. } => Some(*layer),
+        _ => None,
+    }
+}
+
+/// 畫圖類的命令要保留鎖定圖層的 Alpha;改幾何、尺寸或刻意改 Alpha 的不受限。
+fn keeps_alpha(cmd: &Command) -> bool {
+    moves_layer(cmd).is_none()
+        && !matches!(
+            cmd,
+            Command::ApplyLayerMask { .. }
+                | Command::AddAlphaChannel { .. }
+                | Command::RemoveAlphaChannel { .. }
+                | Command::MergeDown { .. }
+                | Command::MergeGroup { .. }
+                | Command::SetText { .. }
+        )
+}
+
+type KeptAlpha = (LayerId, Size, Point, std::collections::HashMap<gimp_engine::TileCoord, crate::state::TileData>);
+
+/// 有像素又鎖了 Alpha 的圖層,執行命令前的分塊(只複製 `Arc`)。
+fn alpha_locked(state: &crate::state::State) -> Vec<KeptAlpha> {
+    state
+        .layers
+        .iter()
+        .filter(|l| l.has_alpha && l.kind != LayerKind::Group && locked_in(state, l.id, |l| l.flags.lock_alpha))
+        .map(|l| (l.id, l.size, l.offset, l.tiles.clone()))
+        .collect()
+}
+
+/// `gimp_layer_get_active_mask`:鎖定 Alpha 時畫圖只寫顏色分量,所以把改過的分塊的 Alpha 放回原值。
+fn restore_alpha(state: &mut crate::state::State, kept: Vec<KeptAlpha>) {
+    for (id, size, offset, before) in kept {
+        let Some(l) = state.layers.iter_mut().find(|l| l.id == id && l.size == size && l.offset == offset) else { continue };
+        let bpp = l.bpp;
+        let alpha = bpp / 4;
+        for (coord, tile) in l.tiles.iter_mut() {
+            let old = before.get(coord);
+            if old.is_some_and(|o| std::sync::Arc::ptr_eq(o, tile)) {
+                continue;
+            }
+            let mut px = tile.to_vec();
+            for (i, p) in px.chunks_exact_mut(bpp).enumerate() {
+                match old {
+                    Some(o) => p[bpp - alpha..].copy_from_slice(&o[i * bpp + bpp - alpha..(i + 1) * bpp]),
+                    None => p[bpp - alpha..].fill(0),
+                }
+            }
+            *tile = px.into();
+        }
+    }
+}
+
 fn apply_command(work: &mut Work, cmd: Command, env: &Env<'_>) -> Result<CommandOutcome> {
     if matches!(cmd, Command::SetActiveLayer { .. }) {
         work.activated = true;
@@ -835,7 +909,20 @@ fn apply_command(work: &mut Work, cmd: Command, env: &Env<'_>) -> Result<Command
             return Err(EngineError::NotAllowed("a layer group has no pixels of its own".into()));
         }
     }
+    // 鎖定向下傳給群組裡的圖層(`gimp_item_real_is_content_locked` / `_position_locked`)。`Copy` 只讀像素。
+    if let Some(id) = crate::group::pixel_target(&cmd).filter(|_| !matches!(cmd, Command::Copy { .. })) {
+        if locked_in(&work.state, id, |l| l.locked) {
+            return Err(EngineError::NotAllowed("layer is locked".into()));
+        }
+    }
+    if let Some(id) = moves_layer(&cmd) {
+        if locked_in(&work.state, id, |l| l.flags.lock_position) {
+            return Err(EngineError::NotAllowed("layer position is locked".into()));
+        }
+    }
+    let kept = if keeps_alpha(&cmd) { alpha_locked(&work.state) } else { Vec::new() };
     let out = apply_inner(work, cmd, env)?;
+    restore_alpha(&mut work.state, kept);
     if work.state.has_groups() {
         work.state.refresh_groups();
     }
@@ -1137,8 +1224,28 @@ fn apply_inner(work: &mut Work, cmd: Command, env: &Env<'_>) -> Result<CommandOu
                 }
             }
             let name = patch.name.map(|n| unique_layer_name(&work.state.layers, layer, &n));
+            // `gimp_item_set_visible` / `gimp_item_is_position_locked`。
+            let pinned = patch.offset.is_some() && locked_in(&work.state, layer, |l| l.flags.lock_position);
             let l = work.state.layer_mut(layer).ok_or(EngineError::LayerNotFound(env.doc, layer))?;
+            if pinned {
+                return Err(EngineError::NotAllowed("layer position is locked".into()));
+            }
+            if l.flags.lock_visibility && patch.visible.is_some_and(|v| v != l.visible) {
+                return Err(EngineError::NotAllowed("layer visibility is locked".into()));
+            }
             let before = l.doc_rect();
+            if let Some(v) = patch.lock_position {
+                l.flags.lock_position = v;
+            }
+            if let Some(v) = patch.lock_alpha {
+                l.flags.lock_alpha = v;
+            }
+            if let Some(v) = patch.lock_visibility {
+                l.flags.lock_visibility = v;
+            }
+            if let Some(v) = patch.color_tag {
+                l.flags.color_tag = v.min(8);
+            }
             if let Some(v) = name {
                 l.name = v;
             }

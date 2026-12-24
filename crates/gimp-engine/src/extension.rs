@@ -225,6 +225,7 @@ pub struct LoadedLayer {
     pub name: String,
     pub visible: bool,
     pub locked: bool,
+    pub flags: crate::model::LayerFlags,
     pub opacity: f32,
     pub blend: BlendMode,
     pub offset: Point,

@@ -180,3 +180,15 @@ fn renaming_a_layer_keeps_names_unique_as_gimp_does() {
     settle(&s);
     assert_eq!(name(ids[0]), "Layer");
 }
+
+#[test]
+fn a_lock_or_colour_tag_goes_to_every_selected_layer() {
+    use app_core::LayerLock;
+    let (s, ids) = three();
+    s.dispatch(Intent::ToggleLayerSelected(ids[1]));
+    s.dispatch(Intent::ToggleLock(ids[0], LayerLock::Alpha));
+    s.dispatch(Intent::SetColorTag(ids[0], 3));
+    settle(&s);
+    let got: Vec<(bool, u8)> = s.model().layers.iter().map(|l| (l.flags.lock_alpha, l.flags.color_tag)).collect();
+    assert_eq!(got, [(true, 3), (true, 3), (false, 0)]);
+}

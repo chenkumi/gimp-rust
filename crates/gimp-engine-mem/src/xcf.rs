@@ -104,6 +104,9 @@ const PROP_ITEM_PATH: u32 = 30;
 const PROP_GROUP_ITEM_FLAGS: u32 = 31;
 const PROP_FLOAT_OPACITY: u32 = 33;
 const PROP_LOCK_CONTENT: u32 = 28;
+const PROP_LOCK_POSITION: u32 = 32;
+const PROP_COLOR_TAG: u32 = 34;
+const PROP_LOCK_VISIBILITY: u32 = 42;
 const PROP_BLEND_SPACE: u32 = 37;
 
 const COMPRESS_NONE: u8 = 0;
@@ -514,7 +517,16 @@ fn write_layer(o: &mut Out, l: &gimp_engine::LayerInfo, rgba: &PixelBuffer, mask
     o.prop(PROP_FLOAT_OPACITY, &l.opacity.clamp(0.0, 1.0).to_be_bytes());
     o.prop_u32(PROP_VISIBLE, l.visible as u32);
     o.prop_u32(PROP_LOCK_CONTENT, l.locked as u32);
-    o.prop_u32(PROP_LOCK_ALPHA, 0);
+    o.prop_u32(PROP_LOCK_ALPHA, l.flags.lock_alpha as u32);
+    if l.flags.lock_position {
+        o.prop_u32(PROP_LOCK_POSITION, 1);
+    }
+    if l.flags.lock_visibility {
+        o.prop_u32(PROP_LOCK_VISIBILITY, 1);
+    }
+    if l.flags.color_tag != 0 {
+        o.prop_u32(PROP_COLOR_TAG, l.flags.color_tag as u32);
+    }
     o.prop_u32(PROP_APPLY_MASK, (mask.is_some() && l.mask_apply) as u32);
     o.prop_u32(PROP_EDIT_MASK, (mask.is_some() && l.mask_edit) as u32);
     o.prop_u32(PROP_SHOW_MASK, (mask.is_some() && l.mask_show) as u32);
@@ -1586,6 +1598,7 @@ fn read_layer(r: &mut In, head: &Header, compression: u8, dpi_y: f32) -> Result<
     let mut text = None;
     let mut link = None;
     let mut padding = None;
+    let mut flags = gimp_engine::LayerFlags::default();
     loop {
         let (prop, size) = (r.u32()?, r.u32()? as usize);
         let end = r.p + size;
@@ -1627,6 +1640,10 @@ fn read_layer(r: &mut In, head: &Header, compression: u8, dpi_y: f32) -> Result<
             PROP_FLOAT_OPACITY => float_opacity = Some(r.f32()?.clamp(0.0, 1.0)),
             PROP_VISIBLE => visible = r.u32()? != 0,
             PROP_LOCK_CONTENT => locked = r.u32()? != 0,
+            PROP_LOCK_ALPHA => flags.lock_alpha = r.u32()? != 0,
+            PROP_LOCK_POSITION => flags.lock_position = r.u32()? != 0,
+            PROP_LOCK_VISIBILITY => flags.lock_visibility = r.u32()? != 0,
+            PROP_COLOR_TAG => flags.color_tag = r.u32()?.min(8) as u8,
             PROP_OFFSETS => offset = Point { x: r.i32()?, y: r.i32()? },
             PROP_MODE => {
                 let m = r.u32()?;
@@ -1670,6 +1687,7 @@ fn read_layer(r: &mut In, head: &Header, compression: u8, dpi_y: f32) -> Result<
             name,
             visible,
             locked,
+            flags,
             opacity: float_opacity.unwrap_or(opacity),
             blend,
             offset,
@@ -1821,6 +1839,7 @@ fn read_layer(r: &mut In, head: &Header, compression: u8, dpi_y: f32) -> Result<
         name,
         visible,
         locked,
+        flags,
         opacity: float_opacity.unwrap_or(opacity),
         blend,
         offset,

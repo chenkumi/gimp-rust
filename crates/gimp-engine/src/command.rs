@@ -230,6 +230,11 @@ pub struct LayerPatch {
     pub name: Option<String>,
     pub visible: Option<bool>,
     pub locked: Option<bool>,
+    pub lock_position: Option<bool>,
+    pub lock_alpha: Option<bool>,
+    pub lock_visibility: Option<bool>,
+    /// `GimpColorTag`(0..=8)。
+    pub color_tag: Option<u8>,
     pub opacity: Option<f32>,
     pub blend: Option<BlendMode>,
     pub offset: Option<Point>,
