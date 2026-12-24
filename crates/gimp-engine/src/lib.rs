@@ -57,7 +57,7 @@ pub use pattern::Pattern;
 pub use gradient::{EndColor, Gradient, Segment, SegmentColor, SegmentType};
 pub use geometry::{projective, Affine, Projective, Point, Rect, Rgba, Size, TileCoord};
 pub use ids::{SamplePointId, PathId, ChannelId, DocId, EffectId, GuideId, HistoryId, LayerId, Revision, TaskId, TransactionId};
-pub use model::{MAX_CUSTOM_DASH, TextCap, TextDash, TextJoin, TextJustify, TextOutline, TextOutlineDirection, TextOutlineMode, TextParams, ColorPickMode, SamplePoint, PathInfo, PathNode, PathStroke, BlendMode, ChannelInfo, DocumentInfo, Simulation, EffectInfo, Grid, GridStyle, Resolution, Unit, Guide, GuideStyle, LayerFlags, LayerInfo, LinkInfo, Orientation, Rotation, LayerKind, SelectionOutline, VectorParams, VectorStroke};
+pub use model::{MAX_CUSTOM_DASH, TextCap, TextDash, TextDirection, TextJoin, TextJustify, TextOutline, TextOutlineDirection, TextOutlineMode, TextParams, ColorPickMode, SamplePoint, PathInfo, PathNode, PathStroke, BlendMode, ChannelInfo, DocumentInfo, Simulation, EffectInfo, Grid, GridStyle, Resolution, Unit, Guide, GuideStyle, LayerFlags, LayerInfo, LinkInfo, Orientation, Rotation, LayerKind, SelectionOutline, VectorParams, VectorStroke};
 pub use render::{DisplayFormat, RenderBatch, RenderRequest, RenderedTile, TilePixels};
 pub use task::{TaskHandle, TaskState};
 pub use transaction::Transaction;

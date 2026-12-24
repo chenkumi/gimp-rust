@@ -19,7 +19,7 @@
 //! 字形仍是每個字元一個(邏輯順序),插入點與選取靠字形的層級找左右邊緣。
 //!
 //! 未對齊:基準方向固定由左到右(沒有 `base-direction` / 自動偵測、右對齊的預設)、雙向的括號配對(UAX #9 的 BD16 / N0 由函式庫處理,沒另外驗證)、
-//! 阿拉伯文的字形選擇沒目視驗證、直排、微調(hinting);Pango 的
+//! 阿拉伯文的字形選擇沒目視驗證、直排時的左右鍵換行與 Pango 的重心細節(直立與否只看是不是中日韓字元,沒和 GIMP 比對像素)、微調(hinting);Pango 的
 //! 其他標記(`tt`、`span` 的字型家族、背景色、透明度、字距等)當作沒有;斷行規則只是 UAX #14 的近似(不處理禁則);
 //! 外框的圖樣填色不畫;虛線的自訂樣式最多 8 個長度,更長的原樣留在 `extra`;虛線從各輪廓的第一個點起算,GIMP 是從 cairo 路徑的起點,字形輪廓的起點與字型引擎有關,所以樣式的相位可能和 GIMP 不同;底線與刪除線一律用文字顏色;
 //! 對齊與外框的位置沒有逐像素對照過 Pango;字型找不到時換成系統的 sans-serif,再不行就報錯。
@@ -30,7 +30,7 @@
 
 use std::sync::OnceLock;
 
-use gimp_engine::{EngineError, Result, Rgba, Size, TextCap, TextJoin, TextJustify, TextOutline, TextOutlineDirection, TextOutlineMode, TextParams};
+use gimp_engine::{TextDirection, EngineError, Result, Rgba, Size, TextCap, TextJoin, TextJustify, TextOutline, TextOutlineDirection, TextOutlineMode, TextParams};
 use skrifa::instance::{LocationRef, Size as FontSize};
 use skrifa::outline::{DrawSettings, OutlinePen};
 use skrifa::{FontRef, GlyphId, MetadataProvider};
@@ -473,6 +473,8 @@ fn with_params_fonts<R>(params: &TextParams, chars: &[(char, Style)], f: &mut dy
 
 #[derive(Clone, Copy)]
 struct Glyph {
+    /// 直排時直立的字(`stands`)。
+    upright: bool,
     /// 在 `text` 裡的字元序號(換行也算一個)。
     index: usize,
     gid: GlyphId,
@@ -572,7 +574,7 @@ fn shape_paragraph(fonts: &[Option<FontRef<'_>>], params: &TextParams, para: &[(
         let f = font(face);
         let gid = f.charmap().map(*ch).unwrap_or_default();
         let adv = if *ch == '\r' { 0.0 } else { f.glyph_metrics(FontSize::new(style.size), LocationRef::default()).advance_width(gid).unwrap_or(0.0) + params.letter_spacing };
-        Glyph { index: para_first + k, gid, style: *style, face, x: 0.0, adv, space: *ch == ' ' || *ch == '\t', hidden: false, off: (0.0, 0.0), level: levels[k] }
+        Glyph { index: para_first + k, gid, style: *style, face, x: 0.0, adv, space: *ch == ' ' || *ch == '\t', hidden: false, off: (0.0, 0.0), level: levels[k], upright: false }
     };
     let mut out: Vec<Glyph> = Vec::with_capacity(para.len());
     let mut start = 0;
@@ -633,7 +635,7 @@ fn shape_paragraph(fonts: &[Option<FontRef<'_>>], params: &TextParams, para: &[(
                     let at = if rtl { i + chars - 1 - n } else { i + n };
                     let (ch, style) = &para[k];
                     let adv = if *ch == '\r' { 0.0 } else { pos[at].x_advance as f32 * scale + params.letter_spacing };
-                    g.push(Glyph { index: para_first + k, gid: skrifa::GlyphId::new(infos[at].glyph_id), style: *style, face, x: 0.0, adv, space: *ch == ' ' || *ch == '\t', hidden: false, off: (pos[at].x_offset as f32 * scale, pos[at].y_offset as f32 * scale), level: levels[k] });
+                    g.push(Glyph { index: para_first + k, gid: skrifa::GlyphId::new(infos[at].glyph_id), style: *style, face, x: 0.0, adv, space: *ch == ' ' || *ch == '\t', hidden: false, off: (pos[at].x_offset as f32 * scale, pos[at].y_offset as f32 * scale), level: levels[k], upright: false });
                 }
             } else if glyphs == 1 {
                 // 連字:第一個字元畫整個字形,其餘不畫。
@@ -641,7 +643,7 @@ fn shape_paragraph(fonts: &[Option<FontRef<'_>>], params: &TextParams, para: &[(
                 for n in 0..chars {
                     let k = start + first + n;
                     let (ch, style) = &para[k];
-                    g.push(Glyph { index: para_first + k, gid: skrifa::GlyphId::new(infos[i].glyph_id), style: *style, face, x: 0.0, adv: if n == 0 { adv } else { 0.0 }, space: *ch == ' ' || *ch == '\t', hidden: n > 0, off: (0.0, 0.0), level: levels[k] });
+                    g.push(Glyph { index: para_first + k, gid: skrifa::GlyphId::new(infos[i].glyph_id), style: *style, face, x: 0.0, adv: if n == 0 { adv } else { 0.0 }, space: *ch == ' ' || *ch == '\t', hidden: n > 0, off: (0.0, 0.0), level: levels[k], upright: false });
                 }
             } else {
                 g.extend((first..last).map(|k| single(start + k)));
@@ -654,6 +656,47 @@ fn shape_paragraph(fonts: &[Option<FontRef<'_>>], params: &TextParams, para: &[(
         start = end;
     }
     out
+}
+
+/// 直排:版面照水平排好後整個轉 90°(`gimptextlayout-render.c`;順時針 = 由右到左)。`w` × `h` 是水平版面的大小。
+#[derive(Clone, Copy)]
+struct Turn {
+    cw: bool,
+    w: f32,
+    h: f32,
+}
+
+impl Turn {
+    fn of(params: &TextParams, size: (u32, u32)) -> Option<Turn> {
+        let cw = matches!(params.direction, TextDirection::TtbRtl | TextDirection::TtbRtlUpright);
+        params.direction.is_vertical().then_some(Turn { cw, w: size.0 as f32, h: size.1 as f32 })
+    }
+
+    fn point(self, (x, y): (f32, f32)) -> (f32, f32) {
+        if self.cw { (self.h - y, x) } else { (y, self.w - x) }
+    }
+
+    fn back(self, (x, y): (f32, f32)) -> (f32, f32) {
+        if self.cw { (y, self.h - x) } else { (self.w - y, x) }
+    }
+
+    /// 直立的字形:以格子中心先反向轉 90°,整個版面轉完就是正的。
+    fn stand(self, (x, y): (f32, f32), c: (f32, f32)) -> (f32, f32) {
+        if self.cw { (c.0 + (y - c.1), c.1 - (x - c.0)) } else { (c.0 - (y - c.1), c.1 + (x - c.0)) }
+    }
+}
+
+/// 中日韓等直排時本來就直立的文字(東亞寬字元)。
+fn is_east_asian(c: char) -> bool {
+    matches!(c as u32, 0x1100..=0x11FF | 0x2E80..=0xA4CF | 0xAC00..=0xD7AF | 0xF900..=0xFAFF | 0xFE30..=0xFE4F | 0xFF00..=0xFF60 | 0xFFE0..=0xFFE6 | 0x20000..=0x3FFFF)
+}
+
+fn stands(direction: TextDirection, c: char) -> bool {
+    match direction {
+        TextDirection::Horizontal => false,
+        TextDirection::TtbRtlUpright | TextDirection::TtbLtrUpright => true,
+        TextDirection::TtbRtl | TextDirection::TtbLtr => is_east_asian(c),
+    }
 }
 
 fn layout(fonts: &[Option<FontRef<'_>>], params: &TextParams, chars: &[(char, Style)]) -> Result<Layout> {
@@ -676,14 +719,25 @@ fn layout(fonts: &[Option<FontRef<'_>>], params: &TextParams, chars: &[(char, St
     };
     let font = |i: usize| fonts[i].as_ref().expect("the regular face is always loaded");
     let metrics_of = |face: usize, size: f32| font(face).metrics(FontSize::new(size), LocationRef::default());
-    let wrap = params.box_size.map(|b| b.0);
+    // 直排時框的寬高對調:排版的行寬是框的高。
+    let box_size = params.box_size.map(|(w, h)| if params.direction.is_vertical() { (h, w) } else { (w, h) });
+    let wrap = box_size.map(|b| b.0);
     let mut lines: Vec<Line> = Vec::new();
     let mut para_first = 0usize;
     for para in chars.split(|(c, _)| *c == '\n') {
         let n = para.len();
         // 每個字元的字形與前進量。
         let levels = bidi_levels(para);
-        let glyphs = shape_paragraph(fonts, params, para, &levels, para_first, &face_of);
+        let mut glyphs = shape_paragraph(fonts, params, para, &levels, para_first, &face_of);
+        // 直立的字沿行前進的是字高,不是字寬。
+        for (g, (c, _)) in glyphs.iter_mut().zip(para) {
+            if stands(params.direction, *c) && *c != '\r' {
+                g.upright = true;
+                let m = metrics_of(g.face, g.style.size);
+                g.adv = m.ascent - m.descent + params.letter_spacing;
+                g.off = (0.0, 0.0);
+            }
+        }
         let mut start = 0usize;
         let mut first_line = true;
         loop {
@@ -758,7 +812,7 @@ fn layout(fonts: &[Option<FontRef<'_>>], params: &TextParams, chars: &[(char, St
     let o = &params.outline;
     let border = if o.mode != TextOutlineMode::None && o.direction != TextOutlineDirection::Inner { o.width.max(0.0) } else { 0.0 };
     let widest = lines.iter().map(|l| l.width).fold(0.0, f32::max);
-    let (align_w, size) = match params.box_size {
+    let (align_w, size) = match box_size {
         Some((w, h)) => (w, (w.ceil().max(1.0), h.ceil().max(1.0))),
         None => (widest.ceil().max(1.0), ((widest.ceil() + 2.0 * border).max(1.0), (y.ceil() + 2.0 * border).max(1.0))),
     };
@@ -772,7 +826,7 @@ fn layout(fonts: &[Option<FontRef<'_>>], params: &TextParams, chars: &[(char, St
             TextJustify::Left | TextJustify::Fill => 0.0,
         };
         // Fill:折了行的行把多出來的寬度平均分給行內的空白(最後一行與動態框不動)。
-        if params.justify == TextJustify::Fill && l.wrapped && params.box_size.is_some() {
+        if params.justify == TextJustify::Fill && l.wrapped && box_size.is_some() {
             let content = l.glyphs.iter().rposition(|g| !g.space).map_or(0, |p| p + 1);
             let gaps = l.glyphs[..content].iter().filter(|g| g.space).count();
             let extra = align_w - l.width;
@@ -1060,6 +1114,14 @@ impl OutlinePen for PathPen<'_> {
     }
 }
 
+fn map_nodes(strokes: &mut [gimp_engine::PathStroke], f: impl Fn((f32, f32)) -> (f32, f32)) {
+    for n in strokes.iter_mut().flat_map(|s| &mut s.nodes) {
+        for q in [&mut n.pos, &mut n.handle_in, &mut n.handle_out] {
+            *q = f(*q);
+        }
+    }
+}
+
 /// 文字圖層的字形輪廓(含底線與刪除線的矩形)成貝茲筆劃,圖層座標(`Command::TextToPath`)。
 /// GIMP(`text-vectors.c`)取 Pango 版面的 cairo 路徑,排版與這裡的引擎相同(見檔頭),曲線是字型的原曲線,不是攤平的折線。
 pub fn outline_strokes(params: &TextParams) -> Result<Vec<gimp_engine::PathStroke>> {
@@ -1079,8 +1141,12 @@ pub fn outline_strokes(params: &TextParams) -> Result<Vec<gimp_engine::PathStrok
                 let font = fonts[g.face].as_ref().expect("loaded");
                 let origin = (lay.border + l.dx + g.x + g.off.0, baseline - g.style.rise - g.off.1);
                 if let Some(outline) = font.outline_glyphs().get(g.gid).filter(|_| !g.hidden) {
-                    let mut pen = PathPen { out: &mut out, origin };
+                    let (from, stood) = (out.len(), upright_cell(font, g, origin, Turn::of(params, lay.size)));
+                    let mut pen = PathPen { out: &mut out, origin: stood.map_or(origin, |s| s.0) };
                     let _ = outline.draw(DrawSettings::unhinted(FontSize::new(g.style.size), LocationRef::default()), &mut pen);
+                    if let Some((_, center, turn)) = stood {
+                        map_nodes(&mut out[from..], |p| turn.stand(p, center));
+                    }
                 }
                 let m = font.metrics(FontSize::new(g.style.size), LocationRef::default());
                 let mut bar = |d: Option<skrifa::metrics::Decoration>| {
@@ -1097,6 +1163,9 @@ pub fn outline_strokes(params: &TextParams) -> Result<Vec<gimp_engine::PathStrok
                     bar(m.strikeout);
                 }
             }
+        }
+        if let Some(turn) = Turn::of(params, lay.size) {
+            map_nodes(&mut out, |p| turn.point(p));
         }
         Ok(out)
     })
@@ -1115,6 +1184,27 @@ pub fn outline_strokes(params: &TextParams) -> Result<Vec<gimp_engine::PathStrok
         .collect())
 }
 
+/// 把畫好的覆蓋率轉成直排。
+fn turned(r: Rendered, turn: Option<Turn>) -> Rendered {
+    let Some(turn) = turn else { return r };
+    let (w, h) = (r.size.w as usize, r.size.h as usize);
+    let planes = r
+        .planes
+        .into_iter()
+        .map(|p| {
+            let mut coverage = vec![0u8; p.coverage.len()];
+            for y in 0..h {
+                for x in 0..w {
+                    let (tx, ty) = if turn.cw { (h - 1 - y, x) } else { (y, w - 1 - x) };
+                    coverage[ty * h + tx] = p.coverage[y * w + x];
+                }
+            }
+            Plane { color: p.color, coverage }
+        })
+        .collect();
+    Rendered { size: Size { w: r.size.h, h: r.size.w }, planes }
+}
+
 /// 內距取整數像素(圖層是整數像素),負值與非數字當 0。
 fn padding_of(params: &TextParams) -> u32 {
     if params.padding.is_finite() { params.padding.max(0.0).round().min(4096.0) as u32 } else { 0 }
@@ -1124,6 +1214,16 @@ fn padding_of(params: &TextParams) -> u32 {
 fn unpadded(params: &TextParams, p: u32) -> TextParams {
     let p2 = 2.0 * p as f32;
     TextParams { padding: 0.0, box_size: params.box_size.map(|(w, h)| ((w - p2).max(1.0), (h - p2).max(1.0))), ..params.clone() }
+}
+
+/// 直立字形畫在哪裡:`(原點, 格子中心, 轉向)`;格子是沿行寬 `adv`、從 ascent 到 descent。
+fn upright_cell(font: &FontRef<'_>, g: &Glyph, origin: (f32, f32), turn: Option<Turn>) -> Option<((f32, f32), (f32, f32), Turn)> {
+    let turn = turn.filter(|_| g.upright)?;
+    let size = FontSize::new(g.style.size);
+    let m = font.metrics(size, LocationRef::default());
+    let width = font.glyph_metrics(size, LocationRef::default()).advance_width(g.gid).unwrap_or(g.adv);
+    let center = (origin.0 + g.adv / 2.0, origin.1 - (m.ascent + m.descent) / 2.0);
+    Some(((origin.0 + (g.adv - width) / 2.0, origin.1), center, turn))
 }
 
 fn render_inner(params: &TextParams) -> Result<Rendered> {
@@ -1158,9 +1258,15 @@ fn render_inner(params: &TextParams) -> Result<Rendered> {
                 };
                 let origin = (lay.border + l.dx + g.x + g.off.0, baseline - g.style.rise - g.off.1);
                 if let Some(outline) = font.outline_glyphs().get(g.gid).filter(|_| !g.hidden) {
-                    let mut pen = Pen { out: &mut groups[at].2, origin, start: (0.0, 0.0), at: (0.0, 0.0) };
+                    let (from, stood) = (groups[at].2.len(), upright_cell(font, g, origin, Turn::of(params, lay.size)));
+                    let mut pen = Pen { out: &mut groups[at].2, origin: stood.map_or(origin, |s| s.0), start: (0.0, 0.0), at: (0.0, 0.0) };
                     // 輪廓以像素大小取得(skrifa 已縮放)。
                     let _ = outline.draw(DrawSettings::unhinted(FontSize::new(g.style.size), LocationRef::default()), &mut pen);
+                    if let Some((_, center, turn)) = stood {
+                        for p in groups[at].2[from..].iter_mut().flatten() {
+                            *p = turn.stand(*p, center);
+                        }
+                    }
                 }
                 let m = font.metrics(FontSize::new(g.style.size), LocationRef::default());
                 let mut bar = |d: Option<skrifa::metrics::Decoration>| {
@@ -1193,8 +1299,9 @@ fn render_inner(params: &TextParams) -> Result<Rendered> {
             fills[0].coverage = union(&fills[0].coverage, &d);
         }
         let o = &params.outline;
+        let turn = Turn::of(params, lay.size);
         if o.mode == TextOutlineMode::None || o.width <= 0.0 {
-            return Ok(Rendered { size: Size { w: lay.size.0, h: lay.size.1 }, planes: fills });
+            return Ok(turned(Rendered { size: Size { w: lay.size.0, h: lay.size.1 }, planes: fills }, turn));
         }
         let all: Contours = groups.iter().flat_map(|g| g.2.iter().cloned()).chain(deco.iter().cloned()).collect();
         let stroke = stroke_accum(w, h, &all, o).coverage(o.antialias);
@@ -1216,7 +1323,7 @@ fn render_inner(params: &TextParams) -> Result<Rendered> {
             (_, true) => std::iter::once(stroke_plane).chain(fills).collect(),
             _ => fills.into_iter().chain(std::iter::once(stroke_plane)).collect(),
         };
-        Ok(Rendered { size: Size { w: lay.size.0, h: lay.size.1 }, planes })
+        Ok(turned(Rendered { size: Size { w: lay.size.0, h: lay.size.1 }, planes }, turn))
     })
     .ok_or_else(|| bad("the font cannot be read"))?
 }
@@ -1240,7 +1347,8 @@ fn line_of(lay: &Layout, index: usize) -> &Line {
         .unwrap_or_else(|| lay.lines.last().expect("at least one line"))
 }
 
-/// 第 `index` 個字元(從 0 算,換行也算一個字元)前面的插入點:`(x, y, 高)`,圖層座標。`index` 超過字數時在最後。
+/// 第 `index` 個字元(從 0 算,換行也算一個字元)前面的插入點:`(x, y, 高)`,圖層座標(直排時是水平線的左端與長度)。
+/// `index` 超過字數時在最後。
 /// 排版規則與 `render` 相同;讀不到字型時是 `None`。
 pub fn caret_position(params: &TextParams, index: usize) -> Option<(f32, f32, f32)> {
     let p = padding_of(params);
@@ -1252,8 +1360,29 @@ pub fn caret_position(params: &TextParams, index: usize) -> Option<(f32, f32, f3
     with_params_fonts(params, &chars, &mut |fonts| {
         let lay = layout(fonts, params, &chars).ok()?;
         let l = line_of(&lay, index);
-        Some((lay.border + line_x(l, index), lay.border + l.y, l.height))
+        let (x, y) = (lay.border + line_x(l, index), lay.border + l.y);
+        // 直排時插入點是水平線:回傳左端與長度。
+        Some(match Turn::of(params, lay.size) {
+            None => (x, y, l.height),
+            Some(t) if t.cw => (t.point((x, y + l.height)).0, t.point((x, y)).1, l.height),
+            Some(t) => (t.point((x, y)).0, t.point((x, y)).1, l.height),
+        })
     })?
+}
+
+/// 版面座標(不含外框)最近的插入點。
+fn index_at(lay: &Layout, x: f32, y: f32) -> usize {
+    let l = lay.lines.iter().find(|l| y < l.y + l.height).unwrap_or_else(|| lay.lines.last().expect("at least one line"));
+    // 折行的行尾邊界同時是下一行的開頭,不收。
+    let top = if l.wrapped { l.last.saturating_sub(1).max(l.first) } else { l.last };
+    let (mut best, mut best_d) = (l.first, f32::MAX);
+    for index in l.first..=top {
+        let d = (x - line_x(l, index)).abs();
+        if d < best_d {
+            (best, best_d) = (index, d);
+        }
+    }
+    best
 }
 
 /// `caret_position` 的反函數:圖層座標 `(x, y)` 最近的插入點是第幾個字元之前。`y` 取所在的行(超出就取最前或最後一行),
@@ -1266,18 +1395,8 @@ pub fn caret_index_at(params: &TextParams, x: f32, y: f32) -> Option<usize> {
     let chars = styled_chars(params);
     with_params_fonts(params, &chars, &mut |fonts| {
         let lay = layout(fonts, params, &chars).ok()?;
-        let (x, y) = (x - lay.border, y - lay.border);
-        let l = lay.lines.iter().find(|l| y < l.y + l.height).unwrap_or_else(|| lay.lines.last().expect("at least one line"));
-        // 折行的行尾邊界同時是下一行的開頭,不收。
-        let top = if l.wrapped { l.last.saturating_sub(1).max(l.first) } else { l.last };
-        let (mut best, mut best_d) = (l.first, f32::MAX);
-        for index in l.first..=top {
-            let d = (x - line_x(l, index)).abs();
-            if d < best_d {
-                (best, best_d) = (index, d);
-            }
-        }
-        Some(best)
+        let (x, y) = Turn::of(params, lay.size).map_or((x, y), |t| t.back((x, y)));
+        Some(index_at(&lay, x - lay.border, y - lay.border))
     })?
 }
 
@@ -1289,18 +1408,14 @@ pub fn caret_vertical(params: &TextParams, index: usize, down: bool) -> Option<u
     }
     let chars = styled_chars(params);
     let total = chars.len();
-    let at: std::result::Result<(f32, f32), usize> = with_params_fonts(params, &chars, &mut |fonts| {
+    with_params_fonts(params, &chars, &mut |fonts| {
         let lay = layout(fonts, params, &chars).ok()?;
         let here = line_of(&lay, index);
         let row = lay.lines.iter().position(|l| std::ptr::eq(l, here))?;
-        let Some(target) = (if down { Some(row + 1) } else { row.checked_sub(1) }) else { return Some(Err(0)) };
-        let Some(t) = lay.lines.get(target) else { return Some(Err(total)) };
-        Some(Ok((line_x(here, index) + lay.border, lay.border + t.y + t.height / 2.0)))
-    })??;
-    match at {
-        Ok((x, y)) => caret_index_at(params, x, y),
-        Err(end) => Some(end),
-    }
+        let Some(target) = (if down { Some(row + 1) } else { row.checked_sub(1) }) else { return Some(0) };
+        let Some(t) = lay.lines.get(target) else { return Some(total) };
+        Some(index_at(&lay, line_x(here, index), t.y + t.height / 2.0))
+    })?
 }
 
 /// 把排好的文字畫進圖層(圖層先清空、改成排版後的大小):依序疊上每組覆蓋率,每個像素是該組的顏色
@@ -1683,5 +1798,35 @@ mod shaping_tests {
         let (x1, y1, _) = caret_position(&boxed, 0).unwrap();
         assert_eq!((x1, y1), (x0 + 10.0, y0 + 10.0), "the caret moves with the text");
         assert_eq!(caret_index_at(&boxed, x1 + 1.0, y1 + 1.0), Some(0));
+    }
+}
+
+#[cfg(test)]
+mod vertical_tests {
+    use super::*;
+
+    #[test]
+    fn vertical_text_is_the_turned_layout() {
+        let flat = TextParams { text: "Ilm".into(), size: 40.0, ..Default::default() };
+        let ink = |p: &TextParams| render(p).unwrap().planes[0].coverage.iter().map(|&c| c as u64).sum::<u64>();
+        let size = render(&flat).unwrap().size;
+        for direction in [TextDirection::TtbRtl, TextDirection::TtbLtr] {
+            let tall = TextParams { direction, ..flat.clone() };
+            let r = render(&tall).unwrap();
+            assert_eq!(r.size, Size { w: size.h, h: size.w }, "{direction:?}");
+            // 只是轉了 90°:墨量相同。
+            assert_eq!(ink(&tall), ink(&flat));
+            // 插入點橫躺;點它會回到同一個位置。
+            let (x, y, len) = caret_position(&tall, 2).unwrap();
+            assert!(len > 30.0);
+            assert_eq!(caret_index_at(&tall, x + len / 2.0, y), Some(2));
+        }
+        // 直立:每個字佔一個字高,所以比轉倒的長。
+        let upright = TextParams { direction: TextDirection::TtbRtlUpright, ..flat.clone() };
+        assert!(render(&upright).unwrap().size.h > size.w);
+        assert!(!outline_strokes(&upright).unwrap().is_empty());
+        // 固定框的寬高指直排後的樣子。
+        let boxed = TextParams { direction: TextDirection::TtbRtl, box_size: Some((60.0, 200.0)), ..flat };
+        assert_eq!(render(&boxed).unwrap().size, Size { w: 60, h: 200 });
     }
 }

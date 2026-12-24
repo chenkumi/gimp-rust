@@ -323,10 +323,34 @@ impl Default for TextOutline {
     }
 }
 
+/// `GimpTextDirection` 的直排四種:整個版面轉 90°(`gimptextlayout-render.c`)。由右到左是順時針,由左到右是逆時針;
+/// `Upright` 讓每個字都直立,否則只有中日韓文字直立、其他跟著轉。
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum TextDirection {
+    #[default]
+    Horizontal,
+    TtbRtl,
+    TtbRtlUpright,
+    TtbLtr,
+    TtbLtrUpright,
+}
+
+impl TextDirection {
+    pub fn is_vertical(self) -> bool {
+        self != TextDirection::Horizontal
+    }
+
+    /// GIMP 列舉的暱稱(`base-direction`)。
+    pub const VERTICAL: [(TextDirection, &str); 4] =
+        [(Self::TtbRtl, "ttb-rtl"), (Self::TtbRtlUpright, "ttb-rtl-upright"), (Self::TtbLtr, "ttb-ltr"), (Self::TtbLtrUpright, "ttb-ltr-upright")];
+}
+
 /// 文字圖層的內容(GIMP `GimpText` 的一部分)。預設值取自 `gimptext.c`:大小 24 px、反鋸齒開、靠左、行距與字距 0、黑色。
 #[derive(Clone, Debug, PartialEq)]
 pub struct TextParams {
     pub text: String,
+    /// `base-direction` 的直排值;水平(含 `rtl`,雙向排版自動處理)是預設。
+    pub direction: TextDirection,
     /// 字型家族名稱;`Sans-serif`、`Serif`、`Monospace` 取系統的對應字型。
     pub font: String,
     /// 像素。
@@ -358,6 +382,7 @@ impl Default for TextParams {
     fn default() -> Self {
         Self {
             text: String::new(),
+            direction: TextDirection::Horizontal,
             font: "Sans-serif".into(),
             size: 24.0,
             color: Rgba { r: 0.0, g: 0.0, b: 0.0, a: 1.0 },

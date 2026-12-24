@@ -115,9 +115,11 @@ pub fn params_from(options: &ToolOptions, text: String, font: &str, color: Rgba)
         dash_offset: options.float("outline-dash-offset").unwrap_or(0.0) as f32,
         ..Default::default()
     };
+    let direction = gimp_engine::TextDirection::VERTICAL.iter().find(|d| d.1 == name("base-direction")).map_or_else(Default::default, |d| d.0);
     TextParams {
         outline,
         text,
+        direction,
         font: font.to_owned(),
         size: options.float("font-size").unwrap_or(24.0) as f32,
         color,
@@ -134,7 +136,9 @@ pub fn params_from(options: &ToolOptions, text: String, font: &str, color: Rgba)
 fn pending_overlay(at: Point, box_size: Option<(f32, f32)>, options: &ToolOptions) -> Overlay {
     let (x, y) = (at.x as f32, at.y as f32);
     let size = options.float("font-size").unwrap_or(24.0) as f32;
-    let mut shapes = vec![(OverlayStyle::Guide, OverlayShape::Polyline { points: vec![(x, y), (x, y + size * 1.2)], closed: false })];
+    let vertical = matches!(options.get("base-direction"), Some(Value::String(s)) if s.starts_with("ttb"));
+    let end = if vertical { (x + size * 1.2, y) } else { (x, y + size * 1.2) };
+    let mut shapes = vec![(OverlayStyle::Guide, OverlayShape::Polyline { points: vec![(x, y), end], closed: false })];
     if let Some((w, h)) = box_size {
         shapes.push((OverlayStyle::Guide, OverlayShape::Polyline { points: vec![(x, y), (x + w, y), (x + w, y + h), (x, y + h)], closed: true }));
     }

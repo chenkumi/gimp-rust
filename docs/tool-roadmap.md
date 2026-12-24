@@ -57,7 +57,7 @@
 | 工具 | GIMP 原始檔 | 狀態 | 缺什麼 | 規模 |
 |---|---|---|---|---|
 | 無縫仿製 | `gimpseamlessclonetool.c` | ◐ | `seamless_tool.rs`;網格改用 8 px 方格內插 | S |
-| 文字 | `gimptexttool.c`、`gimptexttool-editor.c` | ◐ | 文字圖層、排版、畫布上的文字框(控制點、移動、選字、輸入法、快速樣式列)、Text to Path 與 Text along Path 已有,與 GIMP 的對照與未對齊處見 `docs/text-tool.md`。缺:組字文字插進文字內、直排 | M |
+| 文字 | `gimptexttool.c`、`gimptexttool-editor.c` | ◐ | 文字圖層、排版、畫布上的文字框(控制點、移動、選字、輸入法、快速樣式列)、Text to Path 與 Text along Path 已有,與 GIMP 的對照與未對齊處見 `docs/text-tool.md`。直排(四種方向)已有。缺:組字文字插進文字內 | M |
 | 油漆桶 | `gimpbucketfilltool.c`、`gimpdrawable-bucket-fill.c` | ✓ | 前景 / 背景色 / 圖樣、相似色 / 選取、不透明度、門檻、繪圖模式;按下即預覽、拖曳加填、放開成一步;Ctrl 吸色。線稿填色(自動封缺口、向線下生長)已有。缺:線稿的「填色顏色當線稿」與描邊;修飾鍵只在按下時讀;羽化半徑和模糊選取 / 依顏色選取共用(GIMP 的油漆桶只給線稿填充) | S–M |
 | 漸層 | `gimpgradienttool.c`、`gimpdrawable-gradient.c` | ◐ | 已有:內建漸層、八種形狀、重複、反向、位移、拖曳時即時預覽、兩端把手可再拖、Enter 確認(切換工具也確認)、Esc 取消。Shapeburst 三種形狀(歐氏距離;GIMP 另可選距離度量)、抖色(預設開,雜訊由座標決定)與自適應超取樣已有。畫布上的色標:線上按一下新增、拖曳移動色標與中點、拖離 30 像素移除、「Stop color from FG」設顏色。色標 / 中點可輸入位置,中點可改混合函數與著色類型,「Save gradient」存成使用者漸層 Custom(`.ggr`)。色標兩側可分別取色與設顏色類型(固定 / 前景 / 背景及其透明),Undo / Redo 先退色標編輯。缺:固定色的顏色對話框(只能取前景色)、拖端點的 Undo | M |
 | 鉛筆 | `gimppenciltool.c` | ✓ | 畫筆的遮罩非零即全滿(`gimp_brush_core_solidify_mask`);壓感與選項同畫筆 | S |

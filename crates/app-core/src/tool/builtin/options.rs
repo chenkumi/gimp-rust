@@ -176,6 +176,15 @@ pub fn text_options() -> Vec<ToolOptionSpec> {
     };
     vec![
         spec("font-size", "Size", ParamType::Float, Value::Float(24.0), Some((1.0, 1000.0)), OptionWidget::Slider, "Text"),
+        spec(
+            "base-direction",
+            "Direction",
+            ParamType::String,
+            Value::String("ltr".into()),
+            None,
+            choice(&[("ltr", "Horizontal"), ("ttb-rtl", "Vertical, right to left"), ("ttb-rtl-upright", "Vertical, right to left, upright"), ("ttb-ltr", "Vertical, left to right"), ("ttb-ltr-upright", "Vertical, left to right, upright")]),
+            "Text",
+        ),
         spec("justify", "Justify", ParamType::String, Value::String("left".into()), None, OptionWidget::Choice(choices), "Text"),
         spec("antialias", "Antialiasing", ParamType::Bool, Value::Bool(true), None, OptionWidget::Checkbox, "Text"),
         spec("line-spacing", "Line spacing", ParamType::Float, Value::Float(0.0), Some((-100.0, 100.0)), OptionWidget::Slider, "Text"),

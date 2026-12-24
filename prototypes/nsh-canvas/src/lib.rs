@@ -608,8 +608,8 @@ struct Guides {
     shade: Option<[f32; 5]>,
     /// Translucent filled rectangles (`[x0, y0, x1, y1]`): the Text tool's selected characters.
     fills: Vec<[f32; 4]>,
-    /// The Text tool's insertion point (`[x, y, height]`, image coordinates): a solid bar, not marching ants.
-    caret: Option<[f32; 3]>,
+    /// The Text tool's insertion point (a segment `[x0, y0, x1, y1]`, image coordinates): a solid bar, not marching ants.
+    caret: Option<[f32; 4]>,
 }
 
 /// The typed values of the active tool's pending operation.
@@ -1954,9 +1954,11 @@ fn handle_key(e: &nsh_core::KeyEvent) {
             let text = layer.text.as_ref().map(|t| t.text.clone()).unwrap_or_default();
             let state = text_caret(layer.id, &text);
             // Up and Down keep the horizontal position, which the character columns of `apply_key` cannot.
+            // In vertical text they go along the column, which is what Left and Right do for `apply_key`.
+            let along = layer.text.as_ref().is_some_and(|t| t.direction.is_vertical());
             let vertical = match &*e.key {
-                "ArrowUp" => s.text_index_vertical(state.caret, false),
-                "ArrowDown" => s.text_index_vertical(state.caret, true),
+                "ArrowUp" if !along => s.text_index_vertical(state.caret, false),
+                "ArrowDown" if !along => s.text_index_vertical(state.caret, true),
                 _ => None,
             };
             if let Some(i) = vertical {
@@ -1964,7 +1966,12 @@ fn handle_key(e: &nsh_core::KeyEvent) {
                 refresh_model();
                 return;
             }
-            if let Some((t, c)) = app_core::text_edit::apply_key(&text, state, &e.key, m.shift) {
+            let key = match &*e.key {
+                "ArrowUp" if along => "ArrowLeft",
+                "ArrowDown" if along => "ArrowRight",
+                key => key,
+            };
+            if let Some((t, c)) = app_core::text_edit::apply_key(&text, state, key, m.shift) {
                 TEXT_CARET.set(Some((layer.id, c)));
                 if t != text {
                     dispatch(Intent::SetLayerText(t));
@@ -2060,7 +2067,9 @@ fn publish_rubber() {
                 }
             }
             if let Some((x, y, h)) = s.text_caret_rect(c.caret) {
-                guides.caret = Some([x, y, h]);
+                // Vertical text: the insertion point lies across the column.
+                let vertical = layer.text.as_ref().is_some_and(|t| t.direction.is_vertical());
+                guides.caret = Some(if vertical { [x, y, x + h, y] } else { [x, y, x, y + h] });
             }
             let (lo, hi) = c.range();
             if lo != hi {
@@ -2070,7 +2079,8 @@ fn publish_rubber() {
                 while from < hi {
                     let to = chars[from..hi].iter().position(|ch| *ch == '\n').map_or(hi, |p| from + p);
                     if let (Some(a), Some(b)) = (s.text_caret_rect(from), s.text_caret_rect(to)) {
-                        guides.fills.push([a.0, a.1, b.0, b.1 + b.2]);
+                        let vertical = layer.text.as_ref().is_some_and(|t| t.direction.is_vertical());
+                        guides.fills.push(if vertical { [a.0, a.1, a.0 + a.2, b.1] } else { [a.0, a.1, b.0, b.1 + b.2] });
                     }
                     from = to + 1;
                 }
@@ -2257,7 +2267,7 @@ fn option_widget(item: ReadSignal<app_core::OptionRow>, _index: ReadSignal<usize
         view().w_full().child(value_field_step(intern(&row.label), "", value, (min, max), max, slider_step((min, max)), move |v| set_option(&item.get_untracked().name, gimp_engine::Value::Float(v))))
     };
     // Long lists drop down instead of a row of buttons.
-    let dropped = |name: &str| matches!(name, "mode" | "dynamics" | "dynamics-output" | "rotation-order" | "shape-type" | "handle-mode");
+    let dropped = |name: &str| matches!(name, "mode" | "dynamics" | "dynamics-output" | "rotation-order" | "base-direction" | "shape-type" | "handle-mode");
     let dropdown = {
         let row = item.get_untracked();
         let entries = match row.value {
@@ -2543,7 +2553,10 @@ fn move_text_caret_vertically(down: bool) {
     let Some(layer) = active_layer().filter(|l| l.text.is_some()) else { return };
     let text = layer.text.as_ref().map(|t| t.text.clone()).unwrap_or_default();
     let state = text_caret(layer.id, &text);
-    if let Some(i) = session().text_index_vertical(state.caret, down) {
+    // In vertical text Up and Down go along the column: the previous or next character.
+    let along = layer.text.as_ref().is_some_and(|t| t.direction.is_vertical());
+    let next = if along { Some(if down { (state.caret + 1).min(text.chars().count()) } else { state.caret.saturating_sub(1) }) } else { session().text_index_vertical(state.caret, down) };
+    if let Some(i) = next {
         let c = app_core::text_edit::Caret::at(i);
         TEXT_CARET.set(Some((layer.id, c)));
         focus_text_field(Some((&text, c)));

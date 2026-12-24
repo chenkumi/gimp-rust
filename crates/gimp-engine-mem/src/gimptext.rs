@@ -129,6 +129,9 @@ pub(crate) fn to_config(t: &TextParams) -> String {
         t.color.a as f64,
         justify
     );
+    if let Some((_, nick)) = gimp_engine::TextDirection::VERTICAL.iter().find(|d| d.0 == t.direction) {
+        s.push_str(&format!("(base-direction {nick})\n"));
+    }
     if t.line_spacing != 0.0 {
         s.push_str(&format!("(line-spacing {})\n", t.line_spacing as f64));
     }
@@ -419,6 +422,10 @@ pub(crate) fn from_config(data: &[u8], dpi_y: f32) -> Option<TextParams> {
                     _ => TextJustify::Left,
                 }
             }
+            "base-direction" => match gimp_engine::TextDirection::VERTICAL.iter().find(|d| value.and_then(atom) == Some(d.1)) {
+                Some(d) => t.direction = d.0,
+                None => keep(&mut t.extra, items),
+            },
             "line-spacing" => t.line_spacing = value.and_then(number).unwrap_or(0.0) as f32,
             "letter-spacing" => t.letter_spacing = value.and_then(number).unwrap_or(0.0) as f32,
             "indent" => t.indent = value.and_then(number).unwrap_or(0.0).max(0.0) as f32,
@@ -453,6 +460,7 @@ mod tests {
 
     fn sample() -> TextParams {
         TextParams {
+            direction: gimp_engine::TextDirection::TtbRtlUpright,
             text: "Hello \"quoted\"\nsecond \\ line 中文".into(),
             font: "Sans-serif".into(),
             size: 31.5,
