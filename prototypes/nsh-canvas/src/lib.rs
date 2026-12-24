@@ -3721,7 +3721,22 @@ fn stop_color_button() -> impl IntoElement {
         .flex_wrap()
         .gap(px(GAP))
         .child(command("Stop color from FG", "stop-color"))
+        .child(color_type_dropdown("Color type", "both"))
         .child(command("Save gradient", "save-gradient"))
+        .child(when(
+            || global::<Fields>().get().0.iter().any(|f| f.name == "position"),
+            move || {
+                view()
+                    .flex_row()
+                    .flex_wrap()
+                    .w_full()
+                    .gap(px(GAP))
+                    .child(command("Left from FG", "color-left"))
+                    .child(command("Right from FG", "color-right"))
+                    .child(color_type_dropdown("Left type", "left"))
+                    .child(color_type_dropdown("Right type", "right"))
+            },
+        ))
         .child(when(
             || global::<Fields>().get().0.iter().any(|f| f.name == "middle-position"),
             move || {
@@ -3741,6 +3756,16 @@ fn stop_color_button() -> impl IntoElement {
                     .child(command("HSV (clockwise hue)", "color-hsv-cw"))
             },
         ))
+}
+
+/// A gradient stop's colour type, for both sides or one of them.
+fn color_type_dropdown(label: &'static str, side: &'static str) -> impl IntoElement {
+    let kinds = [("Fixed", "fixed"), ("Foreground", "foreground"), ("Foreground (transparent)", "foreground-transparent"), ("Background", "background"), ("Background (transparent)", "background-transparent")];
+    let entries = kinds
+        .into_iter()
+        .map(|(name, kind)| entry(name, move || session().tool_command(&format!("type-{side}-{kind}"))))
+        .collect::<Vec<_>>();
+    native_dropdown(control!(button(), || BTN()).child(text(move || label.to_string()).text_color(rgb(TEXT()))), entries)
 }
 
 fn zoom_controls() -> impl IntoElement {

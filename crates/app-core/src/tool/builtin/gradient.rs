@@ -18,8 +18,11 @@
 //! selected stop or midpoint, "Stop color from FG" for a stop or an end, the blending function and coloring type of a
 //! selected midpoint's segment, and "Save gradient" (a new user gradient "Custom").
 //!
-//! Not aligned: a stop's two sides always get the same colour, and colours come from the foreground colour (no colour
-//! types); edits have no undo of their own; no Shapeburst distance metric choice (Euclidean).
+//! Each side of a stop can take the foreground colour or a colour type of its own, and Undo / Redo step through the
+//! edits of the gradient (`gimpgradienttool-editor.c` keeps its own undo stack).
+//!
+//! Not aligned: fixed colours come from the foreground colour (no colour dialog); dragging the line's ends is not
+//! undoable; no Shapeburst distance metric choice (Euclidean).
 
 use gimp_engine::command::{GradientOptions, GradientRepeat, GradientShape};
 use gimp_engine::gradient::{EndColor, SegmentColor, SegmentType};
@@ -59,6 +62,28 @@ struct Edit {
     source: std::sync::Arc<Gradient>,
     gradient: Gradient,
     selected: Option<Selected>,
+    /// The gradient as it was before each edit, and the edits taken back.
+    past: Vec<Gradient>,
+    future: Vec<Gradient>,
+}
+
+impl Edit {
+    /// Remembers `before` as an undo step if the gradient is no longer it.
+    fn record(&mut self, before: Gradient) {
+        if before != self.gradient {
+            self.past.push(before);
+            self.future.clear();
+        }
+    }
+
+    /// One step back (`redo`: forward); `false` when there is none.
+    fn step(&mut self, redo: bool) -> bool {
+        let (from, to) = if redo { (&mut self.future, &mut self.past) } else { (&mut self.past, &mut self.future) };
+        let Some(g) = from.pop() else { return false };
+        to.push(std::mem::replace(&mut self.gradient, g));
+        self.selected = None;
+        true
+    }
 }
 
 /// What the fields and commands act on.
@@ -70,6 +95,41 @@ enum Selected {
     Middle(usize),
     /// An end of the line: the first (`false`) or last (`true`) colour.
     End(bool),
+}
+
+/// Which side of the selected stop a command changes.
+#[derive(Clone, Copy, PartialEq)]
+enum Side {
+    Both,
+    Left,
+    Right,
+}
+
+/// `color-left` / `color-right` / `stop-color` (the foreground colour) and `type-<side>-<colour type>`: the colour type
+/// to set (`None` = the foreground colour, fixed) and the side.
+fn side_command(name: &str) -> Option<(Option<EndColor>, Side)> {
+    let side = |s: &str| match s {
+        "both" => Some(Side::Both),
+        "left" => Some(Side::Left),
+        "right" => Some(Side::Right),
+        _ => None,
+    };
+    if name == "stop-color" {
+        return Some((None, Side::Both));
+    }
+    if let Some(s) = name.strip_prefix("color-") {
+        return Some((None, side(s)?));
+    }
+    let (s, kind) = name.strip_prefix("type-")?.split_once('-')?;
+    let kind = match kind {
+        "fixed" => EndColor::Fixed,
+        "foreground" => EndColor::Foreground,
+        "foreground-transparent" => EndColor::ForegroundTransparent,
+        "background" => EndColor::Background,
+        "background-transparent" => EndColor::BackgroundTransparent,
+        _ => return None,
+    };
+    Some((Some(kind), side(s)?))
 }
 
 /// What a drag moves.
@@ -94,11 +154,13 @@ pub struct GradientTool {
     grab: Option<Grab>,
     /// The gradient before the stop grabbed by this press was added.
     before_add: Option<Gradient>,
+    /// The gradient before this press, for the undo step the drag makes.
+    before_drag: Option<Gradient>,
 }
 
 impl GradientTool {
     pub fn new() -> Self {
-        Self { info: gradient_info(), pending: None, grab: None, before_add: None }
+        Self { info: gradient_info(), pending: None, grab: None, before_add: None, before_drag: None }
     }
 
     /// The line with a handle on each end, the stops and the midpoints.
@@ -135,7 +197,7 @@ impl GradientTool {
     fn edit<'a>(p: &'a mut Pending, env: &ToolEnv) -> Option<&'a mut Edit> {
         let active = env.gradient?;
         if p.edit.as_ref().is_none_or(|e| e.source != *active) {
-            p.edit = Some(Edit { source: active.clone(), gradient: (**active).clone(), selected: None });
+            p.edit = Some(Edit { source: active.clone(), gradient: (**active).clone(), selected: None, past: Vec::new(), future: Vec::new() });
         }
         p.edit.as_mut()
     }
@@ -317,6 +379,7 @@ impl Tool for GradientTool {
                 let Some(layer) = env.active_layer else {
                     return ToolOutput::action(Action::Message("No active layer".into()));
                 };
+                self.before_drag = self.pending.as_ref().and_then(|p| Self::drawn(p, env)).cloned();
                 let reach = GRAB_PX * env.image_per_screen;
                 let near = |a: (f32, f32)| (a.0 - e.pos.0).hypot(a.1 - e.pos.1) <= reach;
                 // A press on the gradient in place moves an end, a stop or a midpoint, or adds a stop on the line;
@@ -375,6 +438,9 @@ impl Tool for GradientTool {
                         edit.selected = None;
                     }
                 }
+                if let (Some(before), Some(edit)) = (self.before_drag.take(), self.pending.as_mut().and_then(|p| p.edit.as_mut())) {
+                    edit.record(before);
+                }
                 if e.release == Some(ReleaseKind::Cancel) {
                     return self.discard();
                 }
@@ -402,12 +468,22 @@ impl Tool for GradientTool {
 
     fn set_field(&mut self, name: &str, value: f64, env: &ToolEnv) -> ToolOutput {
         let Some(edit) = self.pending.as_mut().and_then(|p| p.edit.as_mut()) else { return ToolOutput::none() };
+        let before = edit.gradient.clone();
         match (name, edit.selected) {
             ("position", Some(Selected::Stop(i))) => edit.gradient.move_stop(i, value / 100.0),
             ("middle-position", Some(Selected::Middle(i))) => edit.gradient.set_middle(i, value / 100.0),
             _ => return ToolOutput::none(),
         }
+        edit.record(before);
         self.preview(env)
+    }
+
+    fn undo(&mut self, env: &ToolEnv) -> Option<ToolOutput> {
+        self.pending.as_mut()?.edit.as_mut()?.step(false).then(|| self.preview(env))
+    }
+
+    fn redo(&mut self, env: &ToolEnv) -> Option<ToolOutput> {
+        self.pending.as_mut()?.edit.as_mut()?.step(true).then(|| self.preview(env))
     }
 
     fn command(&mut self, name: &str, env: &ToolEnv) -> ToolOutput {
@@ -417,15 +493,26 @@ impl Tool for GradientTool {
             return ToolOutput::action(Action::SaveGradient(Box::new(g.clone())));
         }
         let Some(edit) = p.edit.as_mut() else { return ToolOutput::none() };
+        let before = edit.gradient.clone();
         match edit.selected {
             Some(Selected::Stop(i)) if name == "stop-color" => edit.gradient.set_stop_color(i, env.fg),
-            Some(Selected::End(last)) if name == "stop-color" => {
-                let i = if last { edit.gradient.segments.len() - 1 } else { 0 };
-                let s = &mut edit.gradient.segments[i];
-                if last {
-                    (s.right_color, s.right_type) = (env.fg, EndColor::Fixed);
-                } else {
-                    (s.left_color, s.left_type) = (env.fg, EndColor::Fixed);
+            // An end has one side only.
+            Some(selected @ (Selected::Stop(_) | Selected::End(_))) => {
+                let Some((what, side)) = side_command(name) else { return ToolOutput::none() };
+                let last = edit.gradient.segments.len() - 1;
+                // (segment, its right end) for each side the command names.
+                let ends = match selected {
+                    Selected::Stop(i) if i < last => [(side != Side::Right).then_some((i, true)), (side != Side::Left).then_some((i + 1, false))],
+                    Selected::End(end) => [Some((if end { last } else { 0 }, end)), None],
+                    _ => return ToolOutput::none(),
+                };
+                for (i, right) in ends.into_iter().flatten() {
+                    let s = &mut edit.gradient.segments[i];
+                    let (color, kind) = if right { (&mut s.right_color, &mut s.right_type) } else { (&mut s.left_color, &mut s.left_type) };
+                    match what {
+                        Some(to) => *kind = to,
+                        None => (*color, *kind) = (env.fg, EndColor::Fixed),
+                    }
                 }
             }
             Some(Selected::Middle(i)) if i < edit.gradient.segments.len() => {
@@ -445,6 +532,7 @@ impl Tool for GradientTool {
             }
             _ => return ToolOutput::none(),
         }
+        edit.record(before);
         self.preview(env)
     }
 
