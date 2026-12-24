@@ -8,11 +8,14 @@
 //! 未對齊:
 //! - 不讀 BigTIFF、浮點與 32 位元、CMYK / Lab / YCbCr、JPEG 與傳真壓縮;
 //! - alpha 以外的額外通道丟棄;縮圖頁(reduced image)略過;不讀 Photoshop 的圖層資料;
-//! - 沒有匯出選項(壓縮、BigTIFF、CMYK);浮點文件匯出成 16 位元;不寫 EXIF、XMP、縮圖。
+//! - 匯出選項只有 `compression`(`none` / `lzw` / `packbits` / `adobe_deflate`,預設不壓縮;RGB 與灰階的 LZW、
+//!   Deflate 加水平預測子 2,同 `file-tiff-export.c`),沒有 JPEG、傳真壓縮、BigTIFF、CMYK;整頁是一條 strip
+//!   (GIMP 每 64 列一條);浮點文件匯出成 16 位元;不寫 EXIF、XMP、縮圖。
 
 use std::io::{Read, Write};
 use std::path::Path;
 
+use gimp_engine::command::Value;
 use gimp_engine::extension::{Args, LoadedContent, LoadedImage, PixelBuffer, SaveInput};
 use gimp_engine::{EngineError, FileFormat, FormatCapabilities, PixelFormat, Point, Precision, Resolution, Result, Size};
 
@@ -428,6 +431,61 @@ struct Common<'a> {
     colormap: Option<&'a [[u8; 3]]>,
     resolution: Resolution,
     icc: Option<&'a [u8]>,
+    /// TIFF 的壓縮代號:1 不壓縮、5 LZW、8 Deflate、32773 Pack Bits。
+    compression: u16,
+}
+
+/// Pack Bits:一列一列壓,重複三個以上才用重複段。
+fn packbits(row: &[u8], out: &mut Vec<u8>) {
+    let run = |i: usize| row[i..].iter().take(128).take_while(|&&b| b == row[i]).count();
+    let mut i = 0;
+    while i < row.len() {
+        let n = run(i);
+        if n >= 3 {
+            out.push((1 - n as isize) as u8);
+            out.push(row[i]);
+            i += n;
+        } else {
+            let start = i;
+            while i < row.len() && i - start < 128 && run(i) < 3 {
+                i += 1;
+            }
+            out.push((i - start - 1) as u8);
+            out.extend_from_slice(&row[start..i]);
+        }
+    }
+}
+
+/// 水平預測子:每個取樣減掉左邊像素的同一個通道。
+fn difference(data: &mut [u8], row: usize, channels: usize, sample: usize) {
+    for line in data.chunks_exact_mut(row) {
+        for i in (channels..row / sample).rev() {
+            if sample == 2 {
+                let at = |line: &[u8], i: usize| u16::from_le_bytes([line[i * 2], line[i * 2 + 1]]);
+                let v = at(line, i).wrapping_sub(at(line, i - channels));
+                line[i * 2..i * 2 + 2].copy_from_slice(&v.to_le_bytes());
+            } else {
+                line[i] = line[i].wrapping_sub(line[i - channels]);
+            }
+        }
+    }
+}
+
+fn pack(mut data: Vec<u8>, compression: u16, row: usize) -> Vec<u8> {
+    match compression {
+        5 => weezl::encode::Encoder::with_tiff_size_switch(weezl::BitOrder::Msb, 8).encode(&data).unwrap_or_default(),
+        8 => {
+            let mut z = flate2::write::ZlibEncoder::new(Vec::new(), flate2::Compression::default());
+            let _ = z.write_all(&data);
+            z.finish().unwrap_or_default()
+        }
+        32773 => {
+            let mut out = Vec::new();
+            data.chunks(row).for_each(|line| packbits(line, &mut out));
+            out
+        }
+        _ => std::mem::take(&mut data),
+    }
 }
 
 fn encode(pages: &[Out], c: &Common<'_>) -> Vec<u8> {
@@ -438,18 +496,25 @@ fn encode(pages: &[Out], c: &Common<'_>) -> Vec<u8> {
         let channels = if c.colormap.is_some() { 1 } else if c.gray { 1 + p.alpha as usize } else { 3 + p.alpha as usize };
         let sample = if c.deep { 2 } else { 1 };
         let strip = out.len() as u32;
+        let mut data = Vec::new();
         for px in p.rgba.chunks_exact(4 * sample) {
             match c.colormap {
-                Some(map) => out.push(map.iter().position(|e| e[..] == px[..3]).unwrap_or(0) as u8),
+                Some(map) => data.push(map.iter().position(|e| e[..] == px[..3]).unwrap_or(0) as u8),
                 None => {
                     let color = if c.gray { 1 } else { 3 };
-                    out.extend_from_slice(&px[..color * sample]);
+                    data.extend_from_slice(&px[..color * sample]);
                     if p.alpha {
-                        out.extend_from_slice(&px[3 * sample..]);
+                        data.extend_from_slice(&px[3 * sample..]);
                     }
                 }
             }
         }
+        let row = (p.size.w as usize * channels * if c.colormap.is_some() { 1 } else { sample }).max(1);
+        let predictor = matches!(c.compression, 5 | 8) && c.colormap.is_none();
+        if predictor {
+            difference(&mut data, row, channels, sample);
+        }
+        out.extend_from_slice(&pack(data, c.compression, row));
         let count = out.len() as u32 - strip;
         let bits = if c.deep { 16u16 } else { 8 };
         let short = |v: &[u16]| (3u16, v.len(), v.iter().flat_map(|x| x.to_le_bytes()).collect::<Vec<u8>>());
@@ -465,7 +530,10 @@ fn encode(pages: &[Out], c: &Common<'_>) -> Vec<u8> {
         fields.push((tag::WIDTH, long(p.size.w)));
         fields.push((tag::HEIGHT, long(p.size.h)));
         fields.push((tag::BITS, short(&vec![bits; channels])));
-        fields.push((tag::COMPRESSION, short(&[1])));
+        fields.push((tag::COMPRESSION, short(&[c.compression])));
+        if predictor {
+            fields.push((tag::PREDICTOR, short(&[2])));
+        }
         let photometric = if c.colormap.is_some() { 3 } else if c.gray { 1 } else { 2 };
         fields.push((tag::PHOTOMETRIC, short(&[photometric])));
         fields.push((tag::STRIP_OFFSETS, long(strip)));
@@ -572,7 +640,7 @@ impl FileFormat for TiffFormat {
         decode(&read_all(source)?)
     }
 
-    fn save(&self, input: &SaveInput<'_>, sink: &mut dyn Write, _options: &Args) -> Result<()> {
+    fn save(&self, input: &SaveInput<'_>, sink: &mut dyn Write, options: &Args) -> Result<()> {
         let info = input.info;
         let mut pages = Vec::new();
         let mut deep = false;
@@ -612,6 +680,12 @@ impl FileFormat for TiffFormat {
             colormap: info.colormap.as_deref(),
             resolution: info.resolution,
             icc: info.icc_profile.as_deref().map(Vec::as_slice),
+            compression: match options.get("compression") {
+                Some(Value::String(s)) if s == "lzw" => 5,
+                Some(Value::String(s)) if s == "packbits" => 32773,
+                Some(Value::String(s)) if s == "adobe_deflate" => 8,
+                _ => 1,
+            },
         };
         sink.write_all(&encode(&pages, &common))?;
         Ok(())
@@ -633,7 +707,7 @@ mod tests {
     fn pages_become_layers_with_their_names_and_offsets() {
         let bottom = Out { size: Size { w: 2, h: 1 }, rgba: vec![1, 2, 3, 255, 4, 5, 6, 128], name: "low".into(), offset: Point { x: 0, y: 0 }, alpha: true };
         let top = Out { size: Size { w: 1, h: 1 }, rgba: vec![7, 8, 9, 255], name: "high".into(), offset: Point { x: 3, y: 2 }, alpha: false };
-        let c = Common { deep: false, gray: false, colormap: None, resolution: Resolution { x: 300.0, y: 300.0 }, icc: None };
+        let c = Common { deep: false, gray: false, colormap: None, resolution: Resolution { x: 300.0, y: 300.0 }, icc: None, compression: 1 };
         let image = decode(&encode(&[bottom, top], &c)).unwrap();
         assert_eq!((image.size.w, image.size.h), (4, 3));
         assert_eq!((image.layers[0].name.as_str(), image.layers[1].name.as_str()), ("high", "low"));
@@ -646,12 +720,23 @@ mod tests {
     fn packbits_and_premultiplied_alpha_are_undone() {
         // PackBits:`254 9` = 三個 9;`1 5 6` = 照抄兩個位元組。
         assert_eq!(unpack(&[254, 9, 1, 5, 6], 32773, 5).unwrap(), [9, 9, 9, 5, 6]);
-        let c = Common { deep: false, gray: false, colormap: None, resolution: Resolution { x: 300.0, y: 300.0 }, icc: None };
+        let c = Common { deep: false, gray: false, colormap: None, resolution: Resolution { x: 300.0, y: 300.0 }, icc: None, compression: 1 };
         let p = Out { size: Size { w: 1, h: 1 }, rgba: vec![64, 32, 0, 128], name: "a".into(), offset: Point { x: 0, y: 0 }, alpha: true };
         let mut file = encode(&[p], &c);
         // 把 ExtraSamples 從非預乘(2)改成預乘(1)。
         let at = file.windows(10).position(|w| w == [82, 1, 3, 0, 1, 0, 0, 0, 2, 0]).unwrap();
         file[at + 8] = 1;
         assert_eq!(raster(&decode(&file).unwrap(), 0), [128, 64, 0, 128]);
+    }
+
+    #[test]
+    fn compressed_pages_read_back_the_same() {
+        let rgba: Vec<u8> = (0..64u32 * 3).flat_map(|i| [(i % 7) as u8, (i / 64) as u8, 9, 255]).collect();
+        for (compression, deep) in [(5, false), (8, false), (32773, false), (5, true)] {
+            let data = if deep { rgba.iter().flat_map(|&v| [v, v]).collect() } else { rgba.clone() };
+            let page = Out { size: Size { w: 64, h: 3 }, rgba: data.clone(), name: "a".into(), offset: Point { x: 0, y: 0 }, alpha: true };
+            let c = Common { deep, gray: false, colormap: None, resolution: Resolution { x: 72.0, y: 72.0 }, icc: None, compression };
+            assert_eq!(raster(&decode(&encode(&[page], &c)).unwrap(), 0), &data[..], "compression {compression}");
+        }
     }
 }
