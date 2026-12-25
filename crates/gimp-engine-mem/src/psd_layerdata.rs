@@ -423,7 +423,7 @@ fn effect(procedure: &str, args: Vec<(&str, Value)>, opacity: f64, mode: Option<
 /// `add_layer_effects`:由檔案的最後一項往前加(結果由下到上)。
 pub fn effects(descriptor: &Data, global_angle: f64) -> Vec<LoadedEffect> {
     let Data::Obj(_, items) = descriptor else { return Vec::new() };
-    let mut out = Vec::new();
+    let (mut out, mut strokes) = (Vec::new(), Vec::new());
     for (_, item) in items.iter().rev() {
         let Data::Obj(class, _) = item else { continue };
         let num = |key: &str, default: f64| item.get(key).and_then(Data::num).unwrap_or(default);
@@ -443,16 +443,31 @@ pub fn effects(descriptor: &Data, global_angle: f64) -> Vec<LoadedEffect> {
         let radians = angle.to_radians();
         let (mut x, mut y) = (-distance * radians.cos(), distance * radians.sin());
         let blur = num("blur", 40.0) / 250.0 * 100.0;
-        let (mut grow, mut radius, strength) = (0.0, blur, opacity);
+        let (mut grow, radius, strength) = (0.0, blur, opacity);
+        if class == "FrFX" {
+            // `Styl`:外側(預設)、內側、置中(內外各半)。內側那一半用沒有模糊的內光暈;`gimp-master` 只做外側。
+            let size = num("Sz  ", 0.0);
+            let (outside, inside) = match item.get("Styl").and_then(Data::text) {
+                Some("InsF" | "insetFrame") => (0.0, size),
+                Some("CtrF" | "centeredFrame") => (size / 2.0, size / 2.0),
+                _ => (size, 0.0),
+            };
+            if outside > 0.0 {
+                let args = vec![("x", Value::Float(0.0)), ("y", Value::Float(0.0)), ("color", color(item)), ("grow-shape", Value::Int(1)), ("grow-radius", Value::Float(outside.min(100.0))), ("radius", Value::Float(0.0)), ("opacity", Value::Float(opacity.clamp(0.0, 1.0)))];
+                out.push(effect("gimp:drop-shadow", args, 1.0, None));
+            }
+            if inside > 0.0 {
+                // `gimp:inner-glow` 的收縮量上限是 30。
+                let args = vec![("x", Value::Float(0.0)), ("y", Value::Float(0.0)), ("value", color(item)), ("grow-shape", Value::Int(1)), ("grow-radius", Value::Float(inside.clamp(1.0, 30.0))), ("radius", Value::Float(0.0)), ("opacity", Value::Float(1.0))];
+                strokes.push(effect("gimp:inner-glow", args, opacity, mode.or(Some(BlendMode::Normal))));
+            }
+            continue;
+        }
         match class.as_str() {
             "IrSh" => grow = 1.0,
             "OrGl" => {
                 (x, y) = (0.0, 0.0);
                 grow = num("Inpr", 50.0) / 100.0 * blur;
-            }
-            "FrFX" => {
-                (x, y, radius) = (0.0, 0.0, 0.0);
-                grow = num("Sz  ", 0.0);
             }
             _ => {}
         }
@@ -460,14 +475,17 @@ pub fn effects(descriptor: &Data, global_angle: f64) -> Vec<LoadedEffect> {
         out.push(if class == "IrSh" {
             let mut args = args;
             args.extend([("grow-radius", Value::Float(grow.clamp(1.0, 30.0))), ("radius", Value::Float(radius.clamp(0.0, 40.0))), ("opacity", Value::Float(strength.clamp(0.0, 2.0)))]);
-            effect("gimp:inner-glow", args, 1.0, mode)
+            // 內光暈濾鏡只輸出光暈本身,要用混合模式蓋回圖層;Replace 會把圖層內容換掉。
+            effect("gimp:inner-glow", args, 1.0, mode.or(Some(BlendMode::Normal)))
         } else {
             let mut args = args;
             args.extend([("grow-radius", Value::Float(grow.clamp(0.0, 100.0))), ("radius", Value::Float(radius.clamp(0.0, 200.0))), ("opacity", Value::Float(strength.clamp(0.0, 1.0)))]);
-            // Drop Shadow、Outer Glow、Stroke 一律用 Replace。
+            // Drop Shadow、Outer Glow 一律用 Replace。
             effect("gimp:drop-shadow", args, 1.0, None)
         });
     }
+    // 內側外框畫在顏色覆蓋之上,排在最後。
+    out.extend(strokes);
     out
 }
 
@@ -482,7 +500,9 @@ pub fn margin(effects: &[LoadedEffect]) -> u32 {
         .filter(|e| e.procedure == "gimp:drop-shadow")
         .map(|e| (value(e, "radius") * 3.0).ceil() + value(e, "grow-radius").ceil() + value(e, "x").max(value(e, "y")).ceil() + 1.0)
         .sum();
-    total.min(1024.0) as u32
+    // 內側的效果要靠形狀外的透明像素找邊緣;點陣貼著形狀裁切時至少補一圈。
+    let inside = effects.iter().any(|e| e.procedure == "gimp:inner-glow");
+    total.max(if inside { 1.0 } else { 0.0 }).min(1024.0) as u32
 }
 
 #[cfg(test)]
@@ -499,6 +519,20 @@ mod tests {
         let channels = vec![("redFloat".to_owned(), Data::Num(0.5)), ("greenFloat".to_owned(), Data::Num(0.5)), ("blueFloat".to_owned(), Data::Num(0.5))];
         let effect = Data::Obj("OrGl".into(), vec![("Clr ".into(), Data::Obj("RGBC".into(), channels))]);
         assert_eq!(color(&effect), Value::Color(Rgba { r: 0.5, g: 0.5, b: 0.5, a: 1.0 }));
+    }
+
+    /// 外框的位置:外側是向外長的陰影,內側是蓋在上面的收縮邊,置中各一半。
+    #[test]
+    fn stroke_position_picks_outer_and_inner_parts() {
+        let stroke = |style: &str| {
+            let items = vec![("enab".to_owned(), Data::Bool(true)), ("Styl".to_owned(), Data::Text(style.into())), ("Sz  ".to_owned(), Data::Num(6.0))];
+            let root = Data::Obj("null".into(), vec![("FrFX".to_owned(), Data::Obj("FrFX".into(), items))]);
+            effects(&root, 0.0).iter().map(|e| (e.procedure.clone(), e.args["grow-radius"].clone())).collect::<Vec<_>>()
+        };
+        let part = |name: &str, size: f64| (name.to_owned(), Value::Float(size));
+        assert_eq!(stroke("OutF"), [part("gimp:drop-shadow", 6.0)]);
+        assert_eq!(stroke("InsF"), [part("gimp:inner-glow", 6.0)]);
+        assert_eq!(stroke("CtrF"), [part("gimp:drop-shadow", 3.0), part("gimp:inner-glow", 3.0)]);
     }
 
     #[test]
