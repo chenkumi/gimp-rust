@@ -479,7 +479,7 @@ pub fn align_options() -> Vec<ToolOptionSpec> {
         spec(name, label, ParamType::String, Value::String(default.into()), None, OptionWidget::Choice(choices), "Align")
     };
     vec![
-        choice("relative-to", "Relative to", "image", &[("image", "Image"), ("selection", "Selection"), ("picked", "Picked layer")]),
+        choice("relative-to", "Relative to", "image", &[("image", "Image"), ("selection", "Selection"), ("picked", "Picked object")]),
         choice("anchor-x", "Anchor across", "middle", &[("start", "Left edge"), ("middle", "Center"), ("end", "Right edge")]),
         choice("anchor-y", "Anchor down", "middle", &[("start", "Top edge"), ("middle", "Middle"), ("end", "Bottom edge")]),
         spec("align-contents", "Use extents of layer contents", ParamType::Bool, Value::Bool(true), None, OptionWidget::Checkbox, "Align"),

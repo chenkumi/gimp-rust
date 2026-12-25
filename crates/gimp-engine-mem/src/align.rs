@@ -4,7 +4,7 @@
 //! 以及 `app/core/gimppickable-auto-shrink.c` 的 `gimp_pickable_auto_shrink` / `gimp_pickable_guess_bgcolor`
 //! (「以內容範圍對齊」)。
 //!
-//! 未對齊:只有圖層(沒有路徑與參考線);圖層群組用群組的外框,不再往內縮。
+//! 未對齊:被移動的只有圖層(沒有路徑與參考線);參考物件可以是參考線;圖層群組用群組的外框,不再往內縮。
 
 use gimp_engine::command::{AlignKind, AlignReference};
 use gimp_engine::{DocId, EngineError, LayerId, LayerKind, Rect, Result};
@@ -133,15 +133,23 @@ pub(crate) fn translations(
         }
     } else {
         let canvas = Rect::new(0, 0, st.size.w, st.size.h);
-        let target = match reference {
-            AlignReference::Image => canvas,
-            AlignReference::Selection => st.selection.as_ref().map_or(canvas, |s| s.bounds()),
-            AlignReference::Layer(id) => bounds(st, doc, id, contents)?,
-        };
         let edge = match kind {
             K::Left | K::Top => 0.0,
             K::HCenter | K::VCenter => 0.5,
             _ => 1.0,
+        };
+        let target = match reference {
+            AlignReference::Guide(id) => {
+                let vertical = st.guides.iter().find(|g| g.id == id).map(|g| (g.orientation == gimp_engine::Orientation::Vertical, g.position));
+                let Some((vertical, position)) = vertical else { return Err(EngineError::NotAllowed("there is no such guide".into())) };
+                if vertical != horizontal {
+                    return Ok(Vec::new());
+                }
+                Rect::new(position, position, 0, 0)
+            }
+            AlignReference::Image => canvas,
+            AlignReference::Selection => st.selection.as_ref().map_or(canvas, |s| s.bounds()),
+            AlignReference::Layer(id) => bounds(st, doc, id, contents)?,
         };
         let z0 = along(target, (edge, edge));
         out.extend(items.iter().map(|&(id, z1, _)| by(id, z0 - z1)));

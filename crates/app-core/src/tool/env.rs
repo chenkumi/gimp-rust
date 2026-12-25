@@ -51,6 +51,8 @@ pub struct ToolEnv<'a> {
     pub path: Option<&'a gimp_engine::PathInfo>,
     /// All the document's paths (the Paths tool picks one by clicking on it).
     pub paths: &'a [gimp_engine::PathInfo],
+    /// The image's guides (Align picks one as its reference).
+    pub guides: &'a [gimp_engine::Guide],
     /// The active gradient (what the Gradient tool draws).
     pub gradient: Option<&'a std::sync::Arc<gimp_engine::Gradient>>,
     /// The active pattern (what Bucket Fill's pattern mode fills with).

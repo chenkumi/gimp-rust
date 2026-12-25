@@ -302,6 +302,7 @@ impl ToolHost {
             selection_gen: data.selection_gen,
             path: data.path.as_ref(),
             paths: &data.paths,
+            guides: &data.guides,
             gradient: self.gradient.as_ref(),
             pattern: self.pattern.as_ref(),
             font: &self.font,

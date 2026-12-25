@@ -88,3 +88,19 @@ fn content_extents_ignore_transparent_borders() {
     align(&e, d, &l, AlignKind::Left, AlignReference::Image, (0.0, 0.0), false);
     assert_eq!(offsets(&e, d, &l)[0].0, 0);
 }
+
+#[test]
+fn a_guide_as_reference_only_works_across_its_own_direction() {
+    let e = MemEngine::new();
+    let (d, l) = doc(&e, &[(20, 5), (50, 30)]);
+    e.execute(Command::AddGuide { doc: d, orientation: gimp_engine::Orientation::Vertical, position: 40 }).unwrap();
+    let guide = e.document(d).unwrap().guides[0].id;
+    // 垂直線:水平方向的對齊有效,錨點放到線上。
+    align(&e, d, &l, AlignKind::Left, AlignReference::Guide(guide), (0.0, 0.0), false);
+    assert_eq!(offsets(&e, d, &l), [(40, 5), (40, 30)]);
+    align(&e, d, &l, AlignKind::HCenter, AlignReference::Guide(guide), (0.5, 0.5), false);
+    assert_eq!(offsets(&e, d, &l), [(35, 5), (35, 30)]);
+    // 垂直方向不理垂直線(`gimpimage-arrange.c` 直接返回)。
+    align(&e, d, &l, AlignKind::Top, AlignReference::Guide(guide), (0.0, 0.0), false);
+    assert_eq!(offsets(&e, d, &l), [(35, 5), (35, 30)]);
+}

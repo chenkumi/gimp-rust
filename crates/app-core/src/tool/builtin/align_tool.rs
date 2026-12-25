@@ -5,11 +5,11 @@
 //! default image, `align-contents` TRUE, `pivot-x` / `pivot-y` 0.5).
 //!
 //! The targets are the layers selected in the layers panel; a click on the canvas selects one, Shift+click adds or
-//! removes. With "Picked layer" as the reference a plain click picks the reference instead. Not aligned: no paths, no
-//! guides, no rubber band.
+//! removes. With "Picked object" as the reference a plain click picks the reference instead: a guide under the pointer
+//! comes before a layer (`gimp_align_tool_button_release`). Not aligned: paths and guides are not moved, no rubber band.
 
 use gimp_engine::command::{AlignKind, AlignReference};
-use gimp_engine::{Command, DocId, LayerId, Value};
+use gimp_engine::{Command, DocId, GuideId, LayerId, Orientation, Value};
 
 use super::options::align_options;
 use crate::tool::{
@@ -18,6 +18,9 @@ use crate::tool::{
 };
 
 pub const ALIGN: &str = "gimp:align";
+
+/// Screen pixels around a guide that pick it (`snap-distance`).
+const GUIDE_REACH: f64 = 8.0;
 
 pub fn align_info() -> ToolInfo {
     ToolInfo {
@@ -35,7 +38,7 @@ pub fn align_info() -> ToolInfo {
 pub struct AlignTool {
     info: ToolInfo,
     doc: Option<DocId>,
-    reference: Option<LayerId>,
+    reference: Option<AlignReference>,
     shown: (Overlay, Vec<(String, String)>),
 }
 
@@ -55,8 +58,15 @@ impl AlignTool {
         if self.doc != Some(env.doc) {
             (self.doc, self.reference) = (Some(env.doc), None);
         }
-        let exists = |id: &LayerId| env.layers.iter().any(|l| l.id == *id);
-        self.reference = self.reference.filter(exists);
+        self.reference = self.reference.filter(|r| match r {
+            AlignReference::Layer(id) => env.layers.iter().any(|l| l.id == *id),
+            AlignReference::Guide(id) => Self::guide(env, *id).is_some(),
+            AlignReference::Image | AlignReference::Selection => true,
+        });
+    }
+
+    fn guide<'a>(env: &'a ToolEnv, id: GuideId) -> Option<&'a gimp_engine::Guide> {
+        env.guides.iter().find(|g| g.id == id)
     }
 
     fn targets(env: &ToolEnv) -> Vec<LayerId> {
@@ -84,13 +94,32 @@ impl AlignTool {
             outline(id, OverlayStyle::Rubber);
         }
         let reference = self.reference.filter(|_| Self::picked_reference(env));
-        if let Some(id) = reference {
-            outline(id, OverlayStyle::Rubber);
+        match reference {
+            Some(AlignReference::Layer(id)) => outline(id, OverlayStyle::Rubber),
+            Some(AlignReference::Guide(id)) => {
+                if let Some(g) = Self::guide(env, id) {
+                    let at = g.position as f32;
+                    let points = match g.orientation {
+                        Orientation::Vertical => vec![(at, 0.0), (at, env.doc_size.h as f32)],
+                        Orientation::Horizontal => vec![(0.0, at), (env.doc_size.w as f32, at)],
+                    };
+                    overlay.shapes.push((OverlayStyle::Rubber, OverlayShape::Polyline { points, closed: false }));
+                }
+            }
+            _ => {}
         }
         let name = |id: LayerId| row(id).map(|l| l.name.clone()).unwrap_or_default();
         let mut info = vec![("Layers".to_string(), targets.iter().map(|&id| name(id)).collect::<Vec<_>>().join(", "))];
         if Self::picked_reference(env) {
-            info.push(("Reference".into(), reference.map_or_else(|| "Click a layer".into(), name)));
+            let shown = match reference {
+                Some(AlignReference::Layer(id)) => name(id),
+                Some(AlignReference::Guide(id)) => Self::guide(env, id).map_or_else(String::new, |g| {
+                    let way = if g.orientation == Orientation::Vertical { "Vertical" } else { "Horizontal" };
+                    format!("{way} guide at {}", g.position)
+                }),
+                _ => "Click a layer or a guide".into(),
+            };
+            info.push(("Reference".into(), shown));
         }
         if (&overlay, &info) == (&self.shown.0, &self.shown.1) {
             return ToolOutput::none();
@@ -116,9 +145,9 @@ impl AlignTool {
         let reference = match choice("relative-to").as_str() {
             "selection" => AlignReference::Selection,
             "picked" => match self.reference {
-                Some(id) => AlignReference::Layer(id),
+                Some(reference) => reference,
                 None if distribute => AlignReference::Image,
-                None => return ToolOutput::action(Action::Message("Click the reference layer first.".into())),
+                None => return ToolOutput::action(Action::Message("Click the reference layer or guide first.".into())),
             },
             _ => AlignReference::Image,
         };
@@ -153,6 +182,13 @@ impl Tool for AlignTool {
             return ToolOutput { cursor: Some(CursorHint::Crosshair), ..Default::default() };
         }
         self.prune(env);
+        if Self::picked_reference(env) && !e.mods.shift {
+            let reach = GUIDE_REACH * e.image_per_screen as f64;
+            if let Some(guide) = crate::tool::guides::pick(env.guides, e.pos.0 as f64, e.pos.1 as f64, reach, reach, None) {
+                self.reference = Some(AlignReference::Guide(guide));
+                return ToolOutput { cursor: Some(CursorHint::Crosshair), ..self.show(env) };
+            }
+        }
         let Some(id) = env.query.pick_layer((e.pos.0.floor() as i32, e.pos.1.floor() as i32)) else {
             return ToolOutput::none();
         };
@@ -170,7 +206,7 @@ impl Tool for AlignTool {
                 }
             }
         } else if Self::picked_reference(env) {
-            self.reference = Some(id);
+            self.reference = Some(AlignReference::Layer(id));
             return ToolOutput { cursor: Some(CursorHint::Crosshair), ..self.show(env) };
         } else {
             layers = vec![id];

@@ -754,6 +754,8 @@ pub enum AlignReference {
     /// 沒有選取時等於整張影像。
     Selection,
     Layer(LayerId),
+    /// 參考線:垂直線只用於水平方向的對齊,水平線只用於垂直方向;方向不合時不移動。分散不看參考。
+    Guide(crate::GuideId),
 }
 
 /// 用畫面本身算出印章顏色的繪圖工具。數值都是 0..100,同 GIMP 的選項。
