@@ -9,7 +9,7 @@ use std::path::Path;
 use std::sync::Arc;
 
 use crate::color::{BlendSpace, ColorSpace, PixelFormat};
-use crate::command::Value;
+use crate::command::{ProcedureCall, Value};
 use crate::error::{EngineError, Result};
 use crate::geometry::{Point, Rect, Size, TileCoord};
 use crate::ids::{DocId, LayerId};
@@ -147,6 +147,25 @@ pub trait ImageAccess {
     /// 便利方法:讀取任意矩形(可跨多個分塊)。大面積請改用分塊存取。
     fn read_region(&self, layer: LayerId, region: Rect) -> Result<PixelBuffer>;
     fn write_region(&mut self, layer: LayerId, at: Point, pixels: &PixelBuffer) -> Result<()>;
+
+    /// 影像的所有圖層(由上到下),給要讀寫其他圖層的外掛。
+    fn layers(&self) -> Result<Vec<LayerEntry>> {
+        Err(EngineError::NotAllowed("listing layers is not available here".into()))
+    }
+
+    /// 在 `layer` 上執行另一個程序(外掛回呼引擎);結果和同一次套用一起復原。
+    fn call(&mut self, _layer: LayerId, _call: &ProcedureCall) -> Result<()> {
+        Err(EngineError::NotAllowed("calling procedures is not available here".into()))
+    }
+}
+
+/// [`ImageAccess::layers`] 的一筆。
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct LayerEntry {
+    pub id: LayerId,
+    pub name: String,
+    /// 可以寫入像素:點陣圖層且沒有鎖定。
+    pub writable: bool,
 }
 
 /// 已註冊的程序表。內建功能啟動時註冊;外掛宿主發現外掛後也註冊進來。

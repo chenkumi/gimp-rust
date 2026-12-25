@@ -10,7 +10,7 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::Arc;
 
 use gimp_engine::command::{BrushSettings, LayerPosition, SelectionShape, StrokeSample};
-use gimp_engine::extension::{PixelBuffer, PixelTile, ProcedureContext};
+use gimp_engine::extension::{LayerEntry, PixelBuffer, PixelTile, ProcedureContext};
 use gimp_engine::{
     Command, CommandOutcome, DocId, EngineError, Guide, GuideId, GuideStyle, ImageAccess, LayerId, LayerKind, Orientation, PixelFormat, Point, ProcedureCall,
     ProcedureRegistry, Rect, Result, Rgba, Size, TileCoord, Value,
@@ -2830,7 +2830,7 @@ fn run_procedure(
         _ => region,
     };
     let args: BTreeMap<String, Value> = call.args.iter().cloned().collect();
-    let mut image = WorkImage { work };
+    let mut image = WorkImage { work, env };
     let mut cx = ProcedureContext {
         doc: Some(env.doc),
         layer,
@@ -2852,17 +2852,33 @@ pub(crate) fn storage_format(bpp: usize) -> PixelFormat {
 }
 
 /// `ImageAccess` 的實作:程序只能透過它碰像素,寫入自動標記髒區域。
-struct WorkImage<'a> {
+struct WorkImage<'a, 'e> {
     work: &'a mut Work,
+    env: &'a Env<'e>,
 }
 
-impl WorkImage<'_> {
+impl WorkImage<'_, '_> {
     fn layer(&self, id: LayerId) -> Result<&Layer> {
         self.work.state.layer(id).ok_or(EngineError::LayerNotFound(DocId(0), id))
     }
 }
 
-impl ImageAccess for WorkImage<'_> {
+impl ImageAccess for WorkImage<'_, '_> {
+    fn layers(&self) -> Result<Vec<LayerEntry>> {
+        Ok(self.work.state.layers.iter().map(|l| LayerEntry { id: l.id, name: l.name.clone(), writable: l.kind == LayerKind::Raster && !l.locked }).collect())
+    }
+
+    fn call(&mut self, layer: LayerId, call: &ProcedureCall) -> Result<()> {
+        // 外掛不能再叫外掛,免得互相呼叫停不下來。
+        if call.name.starts_with("plugin:") {
+            return Err(EngineError::NotAllowed("a plug-in cannot call a plug-in".into()));
+        }
+        if self.layer(layer)?.kind != LayerKind::Raster {
+            return Err(EngineError::NotAllowed("only raster layers can be changed".into()));
+        }
+        run_procedure(self.work, self.env, call, Some(layer), None).map(|_| ())
+    }
+
     fn tile_size(&self) -> u32 {
         STORE_TILE
     }

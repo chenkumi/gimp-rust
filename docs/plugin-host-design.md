@@ -31,6 +31,24 @@
 
 範圍是作用中圖層(有選取時是選取外框);引擎負責依選取遮罩混合與 Undo。可以取消,超過 60 秒終止。
 
-## 範圍外(第一版沒有)
+## 第二版協定(查詢回應帶 `"protocol": 2`)
 
-讀寫其他圖層、建立圖層或影像、回呼引擎命令、進度回報、記憶體上限、非破壞性效果(XCF 存不了外掛效果)。
+用來讀寫其他圖層、呼叫引擎的程序、回報進度。`--run <name>` 時引擎先送一行標頭 `{"protocol":2,"args":…,"layer":作用中圖層,"width","height","format","linear"}`,**不附像素**;之後外掛在 stdout 一行一個 JSON 訊息(帶 `bytes` 的後面接那麼多位元組),引擎在 stdin 回一行 `{"ok":true,…}` 或 `{"ok":false,"error":…}`。結束碼 0 = 完成。
+
+| 訊息 | 回覆 |
+|---|---|
+| `{"op":"layers"}` | `layers`:`id`、`name`、`x`、`y`、`width`、`height`、`active`、`writable`(由上到下) |
+| `{"op":"read","layer":id}` | `x`、`y`、`width`、`height`、`format`、`linear`、`bytes` + 像素 |
+| `{"op":"write","layer":id,"bytes":N}` + 像素 | 範圍同 `read` |
+| `{"op":"call","layer":id,"procedure":"gimp:invert","args":{…}}` | 執行完才回;不能呼叫其他外掛 |
+| `{"op":"progress","fraction":0.5,"message":"…"}` | 不回覆 |
+
+`layer` 省略時是作用中圖層。作用中圖層讀寫的範圍是選取外框,其他圖層是整層;寫入一律依選取遮罩混合。只能改沒有鎖定的點陣圖層。整次套用是一個復原步驟,失敗時全部不生效。
+
+## 資源限制
+
+60 秒逾時、可取消。記憶體上限只在 Windows 實作(Job Object,含子行程),預設 4096 MiB,程序可在查詢回應用 `max_memory_mib` 另訂。
+
+## 範圍外
+
+建立圖層或影像、讀寫遮罩與通道、非破壞性效果(XCF 存不了外掛效果)、非 Windows 的記憶體上限。
