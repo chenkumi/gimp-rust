@@ -1,0 +1,40 @@
+//! PSD 的文字圖層與圖層樣式(測試檔見 `data/ag-psd-LICENSE.txt`)。
+
+use gimp_engine::{Command, DocId, Engine, LayerInfo, LayerKind};
+use gimp_engine_mem::MemEngine;
+
+fn data(name: &str) -> std::path::PathBuf {
+    std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/data").join(name)
+}
+
+fn open(e: &MemEngine, path: std::path::PathBuf) -> DocId {
+    e.execute(Command::OpenDocument { path }).unwrap().created_docs[0]
+}
+
+fn styles(layers: &[LayerInfo]) -> Vec<(String, Vec<(String, Option<gimp_engine::BlendMode>)>)> {
+    layers.iter().filter(|l| !l.effects.is_empty()).map(|l| (l.name.clone(), l.effects.iter().map(|f| (f.procedure.clone(), f.mode)).collect())).collect()
+}
+
+#[test]
+fn a_text_layer_keeps_its_text_font_and_size() {
+    let e = MemEngine::new();
+    let doc = open(&e, data("ag-psd-text.psd"));
+    let layers = e.document(doc).unwrap().layers.clone();
+    let layer = layers.iter().find(|l| l.kind == LayerKind::Text).expect("a text layer");
+    let text = layer.text.as_ref().unwrap();
+    assert_eq!((text.text.as_str(), text.size), ("a", 48.0));
+}
+
+#[test]
+fn layer_styles_become_filters_and_survive_xcf() {
+    let e = MemEngine::new();
+    let doc = open(&e, data("ag-psd-effects.psd"));
+    let loaded = styles(&e.document(doc).unwrap().layers);
+    let names: Vec<_> = loaded.iter().flat_map(|l| l.1.iter().map(|f| f.0.as_str())).collect();
+    assert_eq!(names, ["gimp:color-overlay", "gimp:drop-shadow", "gimp:inner-glow", "gimp:drop-shadow"]);
+    let path = std::env::temp_dir().join(format!("psd-styles-{}.xcf", std::process::id()));
+    e.execute(Command::SaveCopy { doc, path: path.clone() }).unwrap();
+    let again = open(&e, path.clone());
+    let _ = std::fs::remove_file(path);
+    assert_eq!(styles(&e.document(again).unwrap().layers), loaded);
+}

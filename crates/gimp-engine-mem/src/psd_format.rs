@@ -11,7 +11,7 @@
 //! - 寫 CMYK 只用簡式,不用軟打樣的 CMYK 描述檔(`gimp_image_get_simulation_profile`);1 / 32 位元與 Lab 只讀不寫(Lab 轉成浮點 sRGB);CMYK 轉換後維持原位元深度(GIMP 用浮點);
 //! - 剪裁圖層讀成 clip-to-backdrop 並與底層包成群組(`psd-load.c` 的剪裁群組);匯出時把旗標寫成剪裁位元,
 //!   群組以外的排列在 Photoshop 裡剪裁的對象可能不同;
-//! - 圖層效果、調整圖層、文字、向量圖層、智慧型物件只取點陣內容;
+//! - 文字與圖層樣式見 `psd_layerdata.rs`;調整圖層、向量圖層、智慧型物件只取點陣內容;
 //!   填滿不透明度(fill opacity)與色版忽略;
 //! - 匯出不帶圖層濾鏡、路徑、參考線與色版;PSD 沒有的混合模式(Grain extract / merge、Erase 類)寫成 Normal。
 
@@ -19,9 +19,10 @@ use std::io::{Read, Write};
 use std::path::Path;
 
 use gimp_engine::extension::{Args, LoadedContent, LoadedImage, LoadedLayer, PixelBuffer, SaveInput};
-use gimp_engine::{AlphaMode, ColorModel, BlendMode, EngineError, FileFormat, FormatCapabilities, LayerInfo, LayerKind, PixelFormat, Point, Precision, Resolution, Result, Size};
+use gimp_engine::{AlphaMode, BlendSpace, ColorModel, BlendMode, EngineError, FileFormat, FormatCapabilities, LayerInfo, LayerKind, PixelFormat, Point, Precision, Resolution, Result, Size};
 
 use crate::colormgmt::cmyk_to_srgb;
+use crate::psd_layerdata as layerdata;
 use crate::raster_formats::{err, read_all, single_layer};
 
 pub struct PsdFormat;
@@ -378,6 +379,9 @@ struct Record {
     /// `lsct`:1 / 2 是群組本身,3 是群組下緣的分隔。
     section: u32,
     section_mode: Option<BlendMode>,
+    /// `TySh` 與 `lfx2` 區塊的原始資料。
+    type_tool: Option<Vec<u8>>,
+    styles: Option<Vec<u8>>,
 }
 
 fn record(r: &mut Reader, total: &mut u64, psb: bool) -> Result<Record> {
@@ -409,6 +413,7 @@ fn record(r: &mut Reader, total: &mut u64, psb: bool) -> Result<Record> {
     let mut name = String::from_utf8_lossy(extra.take(len)?).into_owned();
     extra.take((4 - (len + 1) % 4) % 4)?;
     let (mut section, mut section_mode) = (0, None);
+    let (mut type_tool, mut styles) = (None, None);
     while extra.left() >= 12 {
         if !matches!(extra.take(4)?, b"8BIM" | b"8B64") {
             break;
@@ -416,6 +421,8 @@ fn record(r: &mut Reader, total: &mut u64, psb: bool) -> Result<Record> {
         let key = extra.take(4)?;
         let mut body = extra.sized_block(psb && wide_key(key))?;
         match key {
+            b"TySh" => type_tool = Some(body.data.to_vec()),
+            b"lfx2" => styles = Some(body.data.to_vec()),
             b"luni" => {
                 let n = body.u32()? as usize;
                 let units: Vec<u16> = (0..n.min(body.left() / 2)).map(|_| body.u16()).collect::<Result<_>>()?;
@@ -435,7 +442,7 @@ fn record(r: &mut Reader, total: &mut u64, psb: bool) -> Result<Record> {
             extra.take(1)?;
         }
     }
-    Ok(Record { area: rect, channels, mode, opacity, visible: flags & 2 == 0, clipping, mask, name, section, section_mode })
+    Ok(Record { area: rect, channels, mode, opacity, visible: flags & 2 == 0, clipping, mask, name, section, section_mode, type_tool, styles })
 }
 
 /// 一層的像素與遮罩組成 `LoadedLayer`(群組的內容之後換掉)。
@@ -491,8 +498,49 @@ fn layer(header: &Header, r: &mut Reader, rec: &Record) -> Result<LoadedLayer> {
     out.opacity = rec.opacity as f32 / 255.0;
     out.blend = rec.section_mode.unwrap_or(rec.mode);
     out.flags.clip_to_backdrop = rec.clipping;
+    perceptual(&mut out);
     out.offset = Point { x: rec.area.left as i32, y: rec.area.top as i32 };
     Ok(out)
+}
+
+/// 文字與圖層樣式;有畫到圖層外的樣式時,點陣與遮罩四周補透明邊界。
+fn layer_data(out: &mut LoadedLayer, rec: &Record, dpi: f32, global_angle: f64) {
+    out.effects = rec.styles.as_deref().and_then(layerdata::parse_effects).map_or_else(Vec::new, |d| layerdata::effects(&d, global_angle));
+    let LoadedContent::Raster(buf) = &mut out.content else { return };
+    if rec.area.w == 0 || rec.area.h == 0 {
+        return;
+    }
+    out.text = rec.type_tool.as_deref().and_then(layerdata::parse_type_tool).and_then(|d| layerdata::text_params(&d, dpi));
+    let m = layerdata::margin(&out.effects);
+    let (w, h) = (buf.size.w as usize, buf.size.h as usize);
+    let (nw, nh) = (w + 2 * m as usize, h + 2 * m as usize);
+    if m == 0 || nw as u64 * nh as u64 > MAX_PIXELS {
+        return;
+    }
+    let pad = |buf: &mut PixelBuffer, fill: u8| {
+        let bpp = buf.data.len() / (w * h);
+        let mut data = vec![fill; nw * nh * bpp];
+        for (y, row) in buf.data.chunks_exact(w * bpp).enumerate() {
+            let at = ((y + m as usize) * nw + m as usize) * bpp;
+            data[at..at + row.len()].copy_from_slice(row);
+        }
+        buf.data = data;
+        buf.size = Size { w: nw as u32, h: nh as u32 };
+    };
+    pad(buf, 0);
+    if let Some(mask) = &mut out.mask {
+        pad(mask, rec.mask.map_or(255, |(_, default, _)| default));
+    }
+    out.has_alpha = true;
+    out.offset = Point { x: out.offset.x - m as i32, y: out.offset.y - m as i32 };
+    if let Some(text) = &mut out.text {
+        text.padding = m as f32;
+    }
+}
+
+/// PSD 圖層一律在感知(非線性)空間混合與合成(`psd_to_gimp_blend_mode`)。
+fn perceptual(layer: &mut LoadedLayer) {
+    (layer.flags.blend_space, layer.flags.composite_space) = (Some(BlendSpace::Perceptual), Some(BlendSpace::Perceptual));
 }
 
 /// Photoshop 的剪裁圖層只畫在底層上:把它們(由上到下排在底層之前)和底層包進一個群組,裡面的剪裁圖層是
@@ -514,6 +562,7 @@ fn clipping_groups(layers: Vec<LoadedLayer>, in_group: bool) -> Vec<LoadedLayer>
         } else {
             let mut group = single_layer(Size { w: 0, h: 0 }, vec![], true, None, None).layers.remove(0);
             group.name = "Group added by GIMP".into();
+            perceptual(&mut group);
             run.push(l);
             group.content = LoadedContent::Group(std::mem::take(&mut run));
             out.push(group);
@@ -528,7 +577,7 @@ fn clipping_groups(layers: Vec<LoadedLayer>, in_group: bool) -> Vec<LoadedLayer>
 }
 
 /// 圖層資訊區段(由下到上)組成圖層樹(由上到下)。
-fn layer_tree(header: &Header, r: &mut Reader, total: &mut u64) -> Result<(Vec<LoadedLayer>, bool)> {
+fn layer_tree(header: &Header, r: &mut Reader, total: &mut u64, dpi: f32, global_angle: f64) -> Result<(Vec<LoadedLayer>, bool)> {
     if r.left() < 2 {
         return Ok((vec![], false));
     }
@@ -538,6 +587,7 @@ fn layer_tree(header: &Header, r: &mut Reader, total: &mut u64) -> Result<(Vec<L
     let mut stack: Vec<Vec<LoadedLayer>> = vec![vec![]];
     for rec in &records {
         let mut l = layer(header, r, rec)?;
+        layer_data(&mut l, rec, dpi, global_angle);
         match rec.section {
             3 => stack.push(vec![]),
             1 | 2 => {
@@ -601,6 +651,8 @@ fn decode(bytes: &[u8]) -> Result<LoadedImage> {
     }
 
     let (mut resolution, mut icc, mut used_colors) = (None, None, None);
+    // 全域光源角度(影像資源 1037),沒有時是 Photoshop 的預設 30 度。
+    let mut global_angle = 30.0;
     let mut resources = r.block()?;
     while resources.left() >= 12 {
         if resources.take(4)? != b"8BIM" {
@@ -621,6 +673,7 @@ fn decode(bytes: &[u8]) -> Result<LoadedImage> {
                 let y = body.u32()? as f64 / 65536.0;
                 resolution = (x > 0.0 && y > 0.0).then_some(Resolution { x, y });
             }
+            1037 if body.left() >= 4 => global_angle = body.u32()? as i32 as f64,
             1039 => icc = Some(body.data.to_vec()),
             // 索引色實際用到的色數。
             1046 if body.left() >= 2 => used_colors = Some(body.u16()? as usize),
@@ -633,12 +686,14 @@ fn decode(bytes: &[u8]) -> Result<LoadedImage> {
         header.cmyk = icc.take();
     }
 
+    // 文字大小換算用;沒有解析度時同引擎預設。
+    let dpi = resolution.map_or(300.0, |r| r.y as f32);
     let mut total = w as u64 * h as u64;
     let mut section = r.sized_block(psb)?;
     let (mut layers, mut merged_alpha) = (vec![], false);
     if section.left() >= 4 {
         let mut info = section.sized_block(psb)?;
-        (layers, merged_alpha) = layer_tree(&header, &mut info, &mut total)?;
+        (layers, merged_alpha) = layer_tree(&header, &mut info, &mut total, dpi, global_angle)?;
         // 16 位元檔的圖層放在後面的 `Lr16` 區塊。
         if layers.is_empty() && section.left() >= 4 {
             section.block()?;
@@ -649,7 +704,7 @@ fn decode(bytes: &[u8]) -> Result<LoadedImage> {
                 let key = section.take(4)?;
                 let mut body = section.sized_block(psb && wide_key(key))?;
                 if key == b"Lr16" || key == b"Lr32" {
-                    (layers, merged_alpha) = layer_tree(&header, &mut body, &mut total)?;
+                    (layers, merged_alpha) = layer_tree(&header, &mut body, &mut total, dpi, global_angle)?;
                     break;
                 }
                 let pad = (4 - body.data.len() % 4) % 4;

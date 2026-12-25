@@ -53,6 +53,8 @@ const SAME: &[(&str, &str, &[(&str, Kind)])] = &[
     ("gimp:color-temperature", "gegl:color-temperature", &[("original-temperature", F), ("intended-temperature", F)]),
     ("gimp:desaturate", "gimp:desaturate", &[("mode", E)]),
     ("gimp:drop-shadow", "gegl:dropshadow", &[("x", F), ("y", F), ("radius", F), ("grow-shape", E), ("grow-radius", F), ("opacity", F)]),
+    ("gimp:color-overlay", "gegl:color-overlay", &[]),
+    ("gimp:inner-glow", "gegl:inner-glow", &[("x", F), ("y", F), ("radius", F), ("grow-shape", E), ("grow-radius", F), ("opacity", F), ("cover", F)]),
     ("gimp:edge", "gegl:edge", &[("algorithm", E), ("amount", F), ("border-behavior", E)]),
     ("gimp:edge-laplace", "gegl:edge-laplace", &[]),
     ("gimp:edge-sobel", "gegl:edge-sobel", &[("horizontal", B), ("vertical", B), ("keep-sign", B)]),
@@ -213,7 +215,7 @@ pub fn to_gimp(name: &str, args: &[(String, Value)]) -> (String, &'static str, V
                 Some((k.to_owned(), prop))
             })
             .collect();
-        for key in ["color", "color1", "color2", "fg-color", "bg-color", "joints-color", "light-color"] {
+        for key in ["color", "color1", "color2", "fg-color", "bg-color", "joints-color", "light-color", "value"] {
             if let Some(c) = color_of(args, key) {
                 props.push((key.into(), Prop::Color(c)));
             }
@@ -468,7 +470,7 @@ pub fn from_gimp(op: &str, props: &[(String, Prop)]) -> (String, Args) {
     let mut args = Args::new();
     for (k, prop) in props {
         // 只留我們有的參數。
-        if same.is_some_and(|(.., table)| !k.starts_with("color") && !k.ends_with("-color") && !table.iter().any(|(n, _)| n == k)) {
+        if same.is_some_and(|(.., table)| !k.starts_with("color") && *k != "value" && !k.ends_with("-color") && !table.iter().any(|(n, _)| n == k)) {
             continue;
         }
         let value = match prop {

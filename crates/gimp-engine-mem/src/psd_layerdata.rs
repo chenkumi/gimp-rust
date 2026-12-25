@@ -1,0 +1,505 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+//! PSD 的文字圖層(`TySh`)與圖層樣式(`lfx2`)。
+//!
+//! 換算規則移植自 GIMP `plug-ins/file-psd/psd-load.c` 的 `get_text_layer`、`get_font_info_list`、`create_text_markup`、
+//! `add_layer_effects`、`json_read_shadow`、`json_read_solidfill`,與 `psd-util.c` 的 `descriptor_mode_map`。
+//!
+//! 和 GIMP 一樣:樣式只轉 SoFi、DrSh、IrSh、OrGl、FrFX(漸層、圖樣、斜角浮雕等忽略);文字的變形矩陣與對齊方式忽略。
+//!
+//! 和 GIMP 不同:
+//! - 文字圖層保留檔案裡的點陣(Photoshop 畫出來的樣子),改文字時才用引擎重排;GIMP 開檔就重排。
+//! - 樣式會畫到圖層範圍外,引擎的濾鏡裁在圖層內,所以匯入時把圖層四周補透明邊界([`margin`])。
+//! - 缺字級或字型的段落取文件的預設樣式(GIMP 放棄後面的段落);引擎的標記不支援段落各用不同字型(只有粗、斜、字級、顏色)。
+//! - 段落字級寫成像素換算後的 Pango 值(GIMP 直接當點數)。
+//! - 只有舊式 `lrFX`(Photoshop 5)的樣式不讀。
+
+use gimp_engine::extension::{Args, LoadedEffect};
+use gimp_engine::{BlendMode, Rgba, TextParams, Value};
+
+/// ActionDescriptor 與 EngineData 共用的值。
+pub enum Data {
+    Obj(String, Vec<(String, Data)>),
+    List(Vec<Data>),
+    Num(f64),
+    Text(String),
+    Bool(bool),
+    Raw(Vec<u8>),
+}
+
+impl Data {
+    fn get(&self, key: &str) -> Option<&Data> {
+        match self {
+            Data::Obj(_, items) => items.iter().find(|(k, _)| k == key).map(|(_, v)| v),
+            _ => None,
+        }
+    }
+
+    fn path(&self, keys: &[&str]) -> Option<&Data> {
+        keys.iter().try_fold(self, |d, k| d.get(k))
+    }
+
+    fn list(&self) -> &[Data] {
+        match self {
+            Data::List(v) => v,
+            _ => &[],
+        }
+    }
+
+    fn num(&self) -> Option<f64> {
+        match self {
+            Data::Num(v) => Some(*v),
+            _ => None,
+        }
+    }
+
+    fn text(&self) -> Option<&str> {
+        match self {
+            Data::Text(v) => Some(v),
+            _ => None,
+        }
+    }
+
+    fn flag(&self) -> Option<bool> {
+        match self {
+            Data::Bool(v) => Some(*v),
+            _ => None,
+        }
+    }
+}
+
+// ───────────── ActionDescriptor ─────────────
+
+struct Bytes<'a>(&'a [u8]);
+
+impl<'a> Bytes<'a> {
+    fn take(&mut self, n: usize) -> Option<&'a [u8]> {
+        let (head, tail) = (self.0.get(..n)?, self.0.get(n..)?);
+        self.0 = tail;
+        Some(head)
+    }
+
+    fn array<const N: usize>(&mut self) -> Option<[u8; N]> {
+        self.take(N)?.try_into().ok()
+    }
+
+    fn u32(&mut self) -> Option<u32> {
+        self.array().map(u32::from_be_bytes)
+    }
+
+    fn f64(&mut self) -> Option<f64> {
+        self.array().map(f64::from_be_bytes)
+    }
+
+    fn unicode(&mut self) -> Option<String> {
+        let n = self.u32()? as usize;
+        let units: Vec<u16> = self.take(n.checked_mul(2)?)?.chunks_exact(2).map(|p| u16::from_be_bytes([p[0], p[1]])).collect();
+        Some(String::from_utf16_lossy(&units).trim_end_matches('\0').to_owned())
+    }
+
+    /// 長度 0 的識別字是 4 個位元組的代碼。
+    fn id(&mut self) -> Option<String> {
+        let n = self.u32()? as usize;
+        Some(String::from_utf8_lossy(self.take(if n == 0 { 4 } else { n })?).into_owned())
+    }
+
+    fn descriptor(&mut self, depth: u32) -> Option<Data> {
+        self.unicode()?;
+        let class = self.id()?;
+        let mut items = Vec::new();
+        for _ in 0..self.u32()? {
+            let key = self.id()?;
+            items.push((key, self.value(depth)?));
+        }
+        Some(Data::Obj(class, items))
+    }
+
+    /// 不認得的型別回傳 `None`(不知道長度,整個區塊放棄)。
+    fn value(&mut self, depth: u32) -> Option<Data> {
+        if depth > 32 {
+            return None;
+        }
+        Some(match &self.array::<4>()? {
+            b"Objc" | b"GlbO" => self.descriptor(depth + 1)?,
+            b"VlLs" => {
+                let mut list = Vec::new();
+                for _ in 0..self.u32()? {
+                    list.push(self.value(depth + 1)?);
+                }
+                Data::List(list)
+            }
+            b"doub" => Data::Num(self.f64()?),
+            b"UntF" => {
+                self.take(4)?;
+                Data::Num(self.f64()?)
+            }
+            b"long" => Data::Num(self.u32()? as i32 as f64),
+            b"comp" => Data::Num(i64::from_be_bytes(self.array()?) as f64),
+            b"bool" => Data::Bool(self.take(1)?[0] != 0),
+            b"TEXT" => Data::Text(self.unicode()?),
+            b"enum" => {
+                self.id()?;
+                Data::Text(self.id()?)
+            }
+            b"type" | b"GlbC" => {
+                self.unicode()?;
+                Data::Text(self.id()?)
+            }
+            b"tdta" | b"alis" => {
+                let n = self.u32()? as usize;
+                Data::Raw(self.take(n)?.to_vec())
+            }
+            b"UnFl" => {
+                self.take(4)?;
+                let mut list = Vec::new();
+                for _ in 0..self.u32()? {
+                    list.push(Data::Num(self.f64()?));
+                }
+                Data::List(list)
+            }
+            _ => return None,
+        })
+    }
+}
+
+/// `lfx2`:物件效果版本、descriptor 版本、descriptor。
+pub fn parse_effects(block: &[u8]) -> Option<Data> {
+    let mut b = Bytes(block);
+    b.take(8)?;
+    b.descriptor(0)
+}
+
+/// `TySh`:版本、變形矩陣(6 個 double)、文字版本、descriptor 版本、descriptor;後面的扭曲資料不讀。
+pub fn parse_type_tool(block: &[u8]) -> Option<Data> {
+    let mut b = Bytes(block);
+    b.take(2 + 6 * 8 + 2 + 4)?;
+    b.descriptor(0)
+}
+
+// ───────────── EngineData ─────────────
+
+/// EngineData:`<< /Key value >>`、`[ ]`、`( )` 字串(帶 BOM 的 UTF-16BE)、數字與布林。
+struct Engine<'a> {
+    data: &'a [u8],
+    at: usize,
+}
+
+impl Engine<'_> {
+    fn skip(&mut self) {
+        while self.data.get(self.at).is_some_and(|b| b.is_ascii_whitespace() || *b == 0) {
+            self.at += 1;
+        }
+    }
+
+    fn word(&mut self) -> String {
+        let start = self.at;
+        while self.data.get(self.at).is_some_and(|&b| !b.is_ascii_whitespace() && !b"[]<>()/".contains(&b)) {
+            self.at += 1;
+        }
+        String::from_utf8_lossy(&self.data[start..self.at]).into_owned()
+    }
+
+    fn starts(&mut self, token: &[u8]) -> bool {
+        self.skip();
+        let found = self.data[self.at..].starts_with(token);
+        if found {
+            self.at += token.len();
+        }
+        found
+    }
+
+    fn value(&mut self, depth: u32) -> Option<Data> {
+        if depth > 32 {
+            return None;
+        }
+        if self.starts(b"<<") {
+            let mut items = Vec::new();
+            while !self.starts(b">>") {
+                if !self.starts(b"/") {
+                    return None;
+                }
+                let key = self.word();
+                items.push((key, self.value(depth + 1)?));
+            }
+            return Some(Data::Obj(String::new(), items));
+        }
+        if self.starts(b"[") {
+            let mut list = Vec::new();
+            while !self.starts(b"]") {
+                list.push(self.value(depth + 1)?);
+            }
+            return Some(Data::List(list));
+        }
+        if self.starts(b"(") {
+            let mut raw = Vec::new();
+            loop {
+                let mut b = *self.data.get(self.at)?;
+                self.at += 1;
+                if b == b')' {
+                    break;
+                }
+                if b == b'\\' {
+                    b = *self.data.get(self.at)?;
+                    self.at += 1;
+                }
+                raw.push(b);
+            }
+            let text = match raw.strip_prefix(&[0xfe, 0xff]) {
+                Some(wide) => String::from_utf16_lossy(&wide.chunks_exact(2).map(|p| u16::from_be_bytes([p[0], p[1]])).collect::<Vec<_>>()),
+                None => String::from_utf8_lossy(&raw).into_owned(),
+            };
+            return Some(Data::Text(text.trim_end_matches('\0').to_owned()));
+        }
+        if self.starts(b"/") {
+            return Some(Data::Text(self.word()));
+        }
+        let word = self.word();
+        Some(match word.as_str() {
+            "true" => Data::Bool(true),
+            "false" => Data::Bool(false),
+            _ => Data::Num(word.parse().ok()?),
+        })
+    }
+}
+
+fn parse_engine_data(data: &[u8]) -> Option<Data> {
+    Engine { data, at: 0 }.value(0)
+}
+
+// ───────────── 文字 ─────────────
+
+#[derive(Clone, PartialEq)]
+struct Run {
+    bold: bool,
+    italic: bool,
+    underline: bool,
+    strike: bool,
+    size: f32,
+    color: [u8; 3],
+    font: String,
+}
+
+fn run(sheet: Option<&Data>, default: Option<&Data>, fonts: &[&str]) -> Run {
+    let get = |key: &str| sheet.and_then(|s| s.get(key)).or_else(|| default.and_then(|s| s.get(key)));
+    let flag = |key: &str| get(key).and_then(Data::flag).unwrap_or(false);
+    let font = get("Font").and_then(Data::num).and_then(|i| fonts.get(i as usize)).copied().unwrap_or("");
+    let found = crate::text::find_postscript(font);
+    let (family, bold, italic) = found.unwrap_or_else(|| (font.to_owned(), false, false));
+    // `FillColor/Values` 是 [alpha, r, g, b]。
+    let values = get("FillColor").and_then(|c| c.get("Values")).map(Data::list).unwrap_or(&[]);
+    let color = std::array::from_fn(|k| (values.get(k + 1).and_then(Data::num).unwrap_or(0.0).clamp(0.0, 1.0) * 255.0) as u8);
+    Run {
+        bold: bold || flag("FauxBold"),
+        italic: italic || flag("FauxItalic"),
+        underline: flag("Underline"),
+        strike: flag("Strikethrough"),
+        size: get("FontSize").and_then(Data::num).unwrap_or(12.0) as f32,
+        color,
+        font: family,
+    }
+}
+
+fn escape(text: &str) -> String {
+    text.replace('&', "&amp;").replace('<', "&lt;").replace('>', "&gt;")
+}
+
+/// `TySh` 的 descriptor → 文字參數;沒有文字或字級不合理時是 `None`(圖層照一般點陣)。
+pub fn text_params(descriptor: &Data, dpi: f32) -> Option<TextParams> {
+    // Photoshop 的換行是 CR,Shift+Enter 是 ETX。
+    let text = descriptor.get("Txt ")?.text()?.replace("\r\n", "\n").replace(['\r', '\u{3}'], "\n");
+    let mut params = TextParams { text, dpi, antialias: descriptor.get("AntA").and_then(Data::text) != Some("Anno"), ..Default::default() };
+    let engine = match descriptor.get("EngineData") {
+        Some(Data::Raw(raw)) => parse_engine_data(raw),
+        _ => None,
+    };
+    let Some(engine) = engine else { return Some(params) };
+    let fonts: Vec<&str> = engine.path(&["ResourceDict", "FontSet"]).map(Data::list).unwrap_or(&[]).iter().map(|f| f.get("Name").and_then(Data::text).unwrap_or("")).collect();
+    let default = engine.path(&["ResourceDict", "StyleSheetSet"]).map(Data::list).and_then(|s| s.first()).and_then(|s| s.get("StyleSheetData"));
+    let runs: Vec<Run> = engine.path(&["EngineDict", "StyleRun", "RunArray"]).map(Data::list).unwrap_or(&[]).iter().map(|r| run(r.path(&["StyleSheet", "StyleSheetData"]), default, &fonts)).collect();
+    let lengths: Vec<usize> = engine.path(&["EngineDict", "StyleRun", "RunLengthArray"]).map(Data::list).unwrap_or(&[]).iter().map(|n| n.num().unwrap_or(0.0) as usize).collect();
+    let Some(first) = runs.first() else { return Some(params) };
+    if !(first.size > 0.0 && first.size <= 8192.0) {
+        return None;
+    }
+    params.size = first.size;
+    params.color = Rgba { r: first.color[0] as f32 / 255.0, g: first.color[1] as f32 / 255.0, b: first.color[2] as f32 / 255.0, a: 1.0 };
+    if !first.font.is_empty() {
+        params.font = first.font.clone();
+    }
+    // 段落長度以 UTF-16 單位計(結尾多一個換行,超出的部分自然沒有字)。
+    let (mut markup, mut styled, mut chars) = (String::new(), false, params.text.chars());
+    for (r, mut left) in runs.iter().zip(lengths) {
+        let mut piece = String::new();
+        while left > 0 {
+            let Some(c) = chars.next() else { break };
+            left = left.saturating_sub(c.len_utf16());
+            piece.push(c);
+        }
+        let mut piece = escape(&piece);
+        let mut wrap = |open: String, close: &str| {
+            piece = format!("{open}{piece}{close}");
+            styled = true;
+        };
+        if r.color != first.color {
+            wrap(format!("<span foreground='#{:02x}{:02x}{:02x}'>", r.color[0], r.color[1], r.color[2]), "</span>");
+        }
+        if r.size != first.size && dpi > 0.0 {
+            wrap(format!("<span size='{}'>", (r.size * 72.0 / dpi * 1024.0).round() as i64), "</span>");
+        }
+        for (on, tag) in [(r.strike, "s"), (r.underline, "u"), (r.italic, "i"), (r.bold, "b")] {
+            if on {
+                wrap(format!("<{tag}>"), &format!("</{tag}>"));
+            }
+        }
+        markup.push_str(&piece);
+    }
+    markup.push_str(&escape(chars.as_str()));
+    params.markup = styled.then(|| format!("<markup>{markup}</markup>"));
+    Some(params)
+}
+
+// ───────────── 圖層樣式 ─────────────
+
+/// `descriptor_mode_map`(前 4 個字元,不分大小寫);`None` = Replace,查不到也是(引擎沒有 Behind,同樣當 Replace)。
+fn effect_mode(psd: &str) -> Option<BlendMode> {
+    const MODES: [(&str, BlendMode); 17] = [
+        ("Nrml", BlendMode::Normal),
+        ("Dslv", BlendMode::Dissolve),
+        ("Clar", BlendMode::ColorErase),
+        ("Mltp", BlendMode::Multiply),
+        ("Scrn", BlendMode::Screen),
+        ("Ovrl", BlendMode::Overlay),
+        ("SftL", BlendMode::SoftLight),
+        ("HrdL", BlendMode::HardLight),
+        ("Drkn", BlendMode::Darken),
+        ("Dfrn", BlendMode::Difference),
+        ("H   ", BlendMode::LchHue),
+        ("Strt", BlendMode::LchChroma),
+        ("Clr ", BlendMode::LchColor),
+        ("Lmns", BlendMode::LchLightness),
+        ("Xclu", BlendMode::Exclusion),
+        ("CDdg", BlendMode::Dodge),
+        ("CBrn", BlendMode::Burn),
+    ];
+    let head = psd.get(..4)?;
+    MODES.iter().find(|m| m.0.eq_ignore_ascii_case(head)).map(|m| m.1)
+}
+
+/// `get_json_color`:RGB 0..=255;沒有顏色是透明(GEGL 的 `none`)。
+fn color(effect: &Data) -> Value {
+    let part = |c: &Data, key: &str| (c.get(key).and_then(Data::num).unwrap_or(0.0) / 255.0) as f32;
+    Value::Color(match effect.get("Clr ") {
+        Some(c) => Rgba { r: part(c, "Rd  "), g: part(c, "Grn "), b: part(c, "Bl  "), a: 1.0 },
+        None => Rgba { r: 0.0, g: 0.0, b: 0.0, a: 0.0 },
+    })
+}
+
+fn effect(procedure: &str, args: Vec<(&str, Value)>, opacity: f64, mode: Option<BlendMode>) -> LoadedEffect {
+    let args: Args = args.into_iter().map(|(k, v)| (k.to_owned(), v)).collect();
+    LoadedEffect { procedure: procedure.to_owned(), args, enabled: true, opacity: opacity.clamp(0.0, 1.0) as f32, mode, mask: None }
+}
+
+/// `add_layer_effects`:由檔案的最後一項往前加(結果由下到上)。
+pub fn effects(descriptor: &Data, global_angle: f64) -> Vec<LoadedEffect> {
+    let Data::Obj(_, items) = descriptor else { return Vec::new() };
+    let mut out = Vec::new();
+    for (_, item) in items.iter().rev() {
+        let Data::Obj(class, _) = item else { continue };
+        let num = |key: &str, default: f64| item.get(key).and_then(Data::num).unwrap_or(default);
+        let flag = |key: &str, default: bool| item.get(key).and_then(Data::flag).unwrap_or(default);
+        if !matches!(class.as_str(), "SoFi" | "DrSh" | "IrSh" | "OrGl" | "FrFX") || !flag("enab", false) || !flag("present", true) {
+            continue;
+        }
+        let mode = effect_mode(item.get("Md  ").and_then(Data::text).unwrap_or("Nrml"));
+        let opacity = num("Opct", 100.0) / 100.0;
+        if class == "SoFi" {
+            out.push(effect("gimp:color-overlay", vec![("value", color(item))], opacity, mode));
+            continue;
+        }
+        let angle = if flag("uglg", false) { global_angle } else { num("lagl", 90.0) };
+        let distance = num("Dstn", 18.0);
+        let radians = angle.to_radians();
+        let (mut x, mut y) = (distance * radians.cos(), distance * radians.sin());
+        let angle = if angle.abs() > 180.0 { angle % 180.0 } else { angle };
+        y = if angle < 0.0 { -y.abs() } else { y.abs() };
+        x = if (angle > 90.0 && angle < 180.0) || (angle > -90.0 && angle < 0.0) { -x.abs() } else { x.abs() };
+        let blur = num("blur", 40.0) / 250.0 * 100.0;
+        let (mut grow, mut radius, mut strength) = (0.0, blur, opacity);
+        match class.as_str() {
+            "IrSh" => {
+                grow = 1.0;
+                strength *= 2.0;
+            }
+            "OrGl" => {
+                (x, y) = (0.0, 0.0);
+                grow = num("Inpr", 50.0) / 100.0 * blur;
+            }
+            "FrFX" => {
+                (x, y, radius) = (0.0, 0.0, 0.0);
+                grow = num("Sz  ", 0.0);
+            }
+            _ => {}
+        }
+        let args = vec![("x", Value::Float(x)), ("y", Value::Float(y)), (if class == "IrSh" { "value" } else { "color" }, color(item)), ("grow-shape", Value::Int(1))];
+        out.push(if class == "IrSh" {
+            let mut args = args;
+            args.extend([("grow-radius", Value::Float(grow.clamp(1.0, 30.0))), ("radius", Value::Float(radius.clamp(0.0, 40.0))), ("opacity", Value::Float(strength.clamp(0.0, 2.0)))]);
+            effect("gimp:inner-glow", args, 1.0, mode)
+        } else {
+            let mut args = args;
+            args.extend([("grow-radius", Value::Float(grow.clamp(0.0, 100.0))), ("radius", Value::Float(radius.clamp(0.0, 200.0))), ("opacity", Value::Float(strength.clamp(0.0, 1.0)))]);
+            // Drop Shadow、Outer Glow、Stroke 一律用 Replace。
+            effect("gimp:drop-shadow", args, 1.0, None)
+        });
+    }
+    out
+}
+
+/// 樣式畫到圖層外的最大距離:陰影類濾鏡串接,距離累加。
+pub fn margin(effects: &[LoadedEffect]) -> u32 {
+    let value = |e: &LoadedEffect, key: &str| match e.args.get(key) {
+        Some(Value::Float(v)) => v.abs(),
+        _ => 0.0,
+    };
+    let total: f64 = effects
+        .iter()
+        .filter(|e| e.procedure == "gimp:drop-shadow")
+        .map(|e| (value(e, "radius") * 3.0).ceil() + value(e, "grow-radius").ceil() + value(e, "x").max(value(e, "y")).ceil() + 1.0)
+        .sum();
+    total.min(1024.0) as u32
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn engine_data_strings_are_utf16_with_escapes() {
+        let mut raw = b"<< /A (".to_vec();
+        raw.extend([0xfe, 0xff, 0, b'a', 0, b'\\', b')', 0, b'b']);
+        raw.extend(b") /B [ 1.5 true /n ] >>");
+        let d = parse_engine_data(&raw).unwrap();
+        assert_eq!(d.get("A").and_then(Data::text), Some("a)b"));
+        assert_eq!(d.get("B").map(Data::list).map(|l| l.len()), Some(3));
+    }
+
+    /// `json_read_shadow` 的角度換算與各效果的參數。
+    #[test]
+    fn shadows_follow_gimps_parameter_mapping() {
+        let item = |class: &str, extra: Vec<(&str, Data)>| {
+            let mut items = vec![("enab".to_owned(), Data::Bool(true)), ("Opct".to_owned(), Data::Num(40.0))];
+            items.extend(extra.into_iter().map(|(k, v)| (k.to_owned(), v)));
+            (class.to_owned(), Data::Obj(class.to_owned(), items))
+        };
+        let root = Data::Obj(
+            "null".into(),
+            vec![item("DrSh", vec![("lagl", Data::Num(120.0)), ("Dstn", Data::Num(10.0)), ("blur", Data::Num(5.0))]), item("IrSh", vec![("Md  ", Data::Text("Mltp".into()))])],
+        );
+        let out = effects(&root, 30.0);
+        assert_eq!(out.iter().map(|e| e.procedure.as_str()).collect::<Vec<_>>(), ["gimp:inner-glow", "gimp:drop-shadow"]);
+        assert_eq!(out[0].mode, Some(BlendMode::Multiply));
+        assert_eq!(out[0].args["opacity"], Value::Float(0.8));
+        let Value::Float(x) = out[1].args["x"] else { panic!("x is a number") };
+        assert!((x + 5.0).abs() < 1e-9, "120 degrees points left: {x}");
+        assert_eq!(out[1].args["radius"], Value::Float(2.0));
+    }
+}

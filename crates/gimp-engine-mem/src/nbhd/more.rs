@@ -1127,6 +1127,95 @@ fn drop_shadow(args: &Args) -> TileFn {
     })
 }
 
+/// `color-overlay.c`(`srgb` 關閉,線性值):顏色依自己的 alpha 蓋在輸入上,輸入的 alpha 不變。
+fn color_overlay(args: &Args) -> TileFn {
+    let c = color_arg(args, "value");
+    pixelwise(move |win, x, y| {
+        let p = win.raw(x, y);
+        std::array::from_fn(|k| if k == 3 { p[3] } else { p[k] * (1.0 - c[3]) + c[k] * c[3] })
+    })
+}
+
+fn inner_glow_margin(args: &Args) -> u32 {
+    let blur = (arg(args, "radius", 7.5).clamp(0.0, 40.0) * 4.0).ceil() as u32;
+    blur + arg(args, "grow-radius", 4.0).abs() as u32 + arg(args, "x", 0.0).abs().max(arg(args, "y", 0.0).abs()).ceil() as u32 + 2
+}
+
+/// `inner-glow.c`:alpha 向內縮(`median-blur` 百分位 0)→ 高斯模糊 → 位移 → 原圖扣掉它(`src-out`)→ 填色 → 乘不透明度 →
+/// 半徑 1 的中值(alpha 取百分位 `cover`)。結果只有光暈本身,由濾鏡的混合模式蓋回圖層。
+fn inner_glow(args: &Args) -> TileFn {
+    let (dx, dy) = (arg(args, "x", 0.0).round() as i32, arg(args, "y", 0.0).round() as i32);
+    let sigma = arg(args, "radius", 7.5).clamp(0.0, 40.0);
+    let (grow, shape) = (arg(args, "grow-radius", 4.0).clamp(1.0, 30.0) as i32, arg(args, "grow-shape", 1.0) as i64);
+    let color = color_arg(args, "value");
+    let opacity = arg(args, "opacity", 1.2).clamp(0.0, 2.0) as f32;
+    let cover = arg(args, "cover", 60.0).clamp(50.0, 100.0) / 100.0;
+    let outline: Vec<i32> = (0..=grow)
+        .map(|i| match shape {
+            0 => grow,
+            2 => grow - i,
+            _ => (((grow as f64 + 0.5).powi(2) - (i * i) as f64).sqrt()) as i32,
+        })
+        .collect();
+    let k = gauss_kernel(sigma);
+    Box::new(move |win, out| {
+        let r = (k.len() / 2) as i32;
+        let wide = Rect::new(out.x - 1, out.y - 1, out.w + 2, out.h + 2);
+        let shifted = Rect::new(wide.x - dx, wide.y - dy, wide.w, wide.h);
+        let plane = Rect::new(shifted.x - r, shifted.y - r, shifted.w + 2 * r as u32, shifted.h + 2 * r as u32);
+        let mut shrunk = Vec::with_capacity((plane.w * plane.h) as usize);
+        for y in plane.y..plane.y + plane.h as i32 {
+            for x in plane.x..plane.x + plane.w as i32 {
+                let mut least = 1.0f32;
+                for oy in -grow..=grow {
+                    let w = outline[oy.unsigned_abs() as usize];
+                    for ox in -w..=w {
+                        least = least.min(win.get(x + ox, y + oy, Abyss::Clamp)[3]);
+                    }
+                }
+                shrunk.push(least);
+            }
+        }
+        let get = |x: i32, y: i32| -> [f32; 4] {
+            let inside = x >= plane.x && y >= plane.y && x < plane.x + plane.w as i32 && y < plane.y + plane.h as i32;
+            [0.0, 0.0, 0.0, if inside { shrunk[(y - plane.y) as usize * plane.w as usize + (x - plane.x) as usize] } else { 0.0 }]
+        };
+        let blurred = blur_plane(&get, shifted, &k, &k);
+        let glow: Vec<[f32; 4]> = blurred
+            .iter()
+            .enumerate()
+            .map(|(i, b)| {
+                let p = win.get(wide.x + (i % wide.w as usize) as i32, wide.y + (i / wide.w as usize) as i32, Abyss::None);
+                let a = (p[3] * (1.0 - b[3]) * opacity).clamp(0.0, 1.0);
+                std::array::from_fn(|c| if c == 3 { a } else { p[c] * (1.0 - color[3]) + color[c] * color[3] })
+            })
+            .collect();
+        // 中值的百分位:alpha 用 `cover`,顏色用 50%(以 alpha 加權)。
+        let mut v = Vec::with_capacity((out.w * out.h) as usize);
+        for y in 0..out.h as usize {
+            for x in 0..out.w as usize {
+                let near: [[f32; 4]; 9] = std::array::from_fn(|n| glow[(y + n / 3) * wide.w as usize + x + n % 3]);
+                v.push(std::array::from_fn(|c| {
+                    let mut items = near.map(|p| (p[c], if c == 3 { 1.0 } else { p[3] }));
+                    items.sort_unstable_by(|a, b| a.0.total_cmp(&b.0));
+                    let total: f32 = items.iter().map(|i| i.1).sum();
+                    if total <= 0.0 {
+                        return 0.0;
+                    }
+                    let need = total * if c == 3 { cover as f32 } else { 0.5 };
+                    let mut sum = 0.0;
+                    items.iter().find(|i| {
+                        sum += i.1;
+                        i.1 > 0.0 && sum >= need
+                    })
+                    .map_or(items[8].0, |i| i.0)
+                }));
+            }
+        }
+        v
+    })
+}
+
 fn long_shadow_margin(args: &Args) -> u32 {
     match arg(args, "style", 0.0) as i64 {
         0 | 3 => arg(args, "length", 100.0).max(0.0).ceil() as u32 + 2,
@@ -1448,6 +1537,31 @@ pub(super) fn procs() -> Vec<NbhdProc> {
             margin: drop_shadow_margin,
             space: |_| Space::Linear,
             build: drop_shadow,
+        },
+        NbhdProc {
+            info: info("gimp:color-overlay", &["Light and Shadow", "Color Overlay"], vec![color_param("value", "Color")]),
+            margin: |_| 0,
+            space: |_| Space::Linear,
+            build: color_overlay,
+        },
+        NbhdProc {
+            info: info(
+                "gimp:inner-glow",
+                &["Light and Shadow", "Inner Glow"],
+                vec![
+                    float_param("x", "X", 0.0, (-400.0, 400.0)),
+                    float_param("y", "Y", 0.0, (-400.0, 400.0)),
+                    float_param("radius", "Blur radius", 7.5, (0.0, 40.0)),
+                    int_param("grow-shape", "Grow shape", 1, (0.0, 2.0)),
+                    float_param("grow-radius", "Grow radius", 4.0, (1.0, 30.0)),
+                    color_param("value", "Color"),
+                    float_param("opacity", "Opacity", 1.2, (0.0, 2.0)),
+                    float_param("cover", "Cover", 60.0, (50.0, 100.0)),
+                ],
+            ),
+            margin: inner_glow_margin,
+            space: |_| Space::Linear,
+            build: inner_glow,
         },
         NbhdProc {
             info: info(

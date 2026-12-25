@@ -56,6 +56,13 @@ fn database() -> &'static fontdb::Database {
     })
 }
 
+/// 依 PostScript 名稱找字型:(家族名稱, 粗體, 斜體)。
+pub(crate) fn find_postscript(name: &str) -> Option<(String, bool, bool)> {
+    let face = database().faces().find(|f| f.post_script_name == name)?;
+    let (family, _) = face.families.first()?;
+    Some((family.clone(), face.weight.0 >= 600, face.style != fontdb::Style::Normal))
+}
+
 fn find_face(font: &str) -> Option<fontdb::ID> {
     let db = database();
     let generic = |name: &str| match name.to_ascii_lowercase().as_str() {
