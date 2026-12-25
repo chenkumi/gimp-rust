@@ -420,6 +420,52 @@ fn effect(procedure: &str, args: Vec<(&str, Value)>, opacity: f64, mode: Option<
     LoadedEffect { procedure: procedure.to_owned(), args, enabled: true, opacity: opacity.clamp(0.0, 1.0) as f32, mode, mask: None }
 }
 
+/// 漸層覆蓋的參數。色標位置是 0..4096,中點是百分比、記在右邊的色標上;雜訊漸層(沒有色標)不支援。
+fn gradient_args(item: &Data) -> Option<Vec<(&'static str, Value)>> {
+    let num = |d: &Data, key: &str, default: f64| d.get(key).and_then(Data::num).unwrap_or(default);
+    let gradient = item.get("Grad")?;
+    let list = |key: &str| match gradient.get(key) {
+        Some(Data::List(l)) => l.as_slice(),
+        _ => &[],
+    };
+    let encode = |stops: &[Data], values: &dyn Fn(&Data) -> Vec<f64>| {
+        let part = |i: usize| {
+            let mid = stops.get(i + 1).map_or(50.0, |next| num(next, "Mdpn", 50.0));
+            let mut v = vec![num(&stops[i], "Lctn", 0.0) / 4096.0];
+            v.extend(values(&stops[i]));
+            v.push(mid / 100.0);
+            v.iter().map(f64::to_string).collect::<Vec<_>>().join(" ")
+        };
+        (0..stops.len()).map(part).collect::<Vec<_>>().join(";")
+    };
+    let colors = encode(list("Clrs"), &|stop| match color(stop) {
+        Value::Color(c) => vec![c.r.into(), c.g.into(), c.b.into()],
+        _ => vec![0.0; 3],
+    });
+    if colors.is_empty() {
+        return None;
+    }
+    let alphas = encode(list("Trns"), &|stop| vec![num(stop, "Opct", 100.0) / 100.0]);
+    let shape = match item.get("Type").and_then(Data::text) {
+        Some("Rdl " | "radial") => 1,
+        Some("Angl" | "angle") => 2,
+        Some("Rflc" | "reflected") => 3,
+        Some("Dmnd" | "diamond") => 4,
+        _ => 0,
+    };
+    let offset = |key: &str| item.get("Ofst").map_or(0.0, |o| num(o, key, 0.0));
+    Some(vec![
+        ("colors", Value::String(colors)),
+        ("alphas", Value::String(alphas)),
+        ("type", Value::Int(shape)),
+        ("angle", Value::Float(num(item, "Angl", 90.0))),
+        ("scale", Value::Float(num(item, "Scl ", 100.0))),
+        ("reverse", Value::Bool(item.get("Rvrs").and_then(Data::flag).unwrap_or(false))),
+        ("offset-x", Value::Float(offset("Hrzn"))),
+        ("offset-y", Value::Float(offset("Vrtc"))),
+    ])
+}
+
 /// `add_layer_effects`:由檔案的最後一項往前加(結果由下到上)。
 pub fn effects(descriptor: &Data, global_angle: f64) -> Vec<LoadedEffect> {
     let Data::Obj(_, items) = descriptor else { return Vec::new() };
@@ -428,11 +474,15 @@ pub fn effects(descriptor: &Data, global_angle: f64) -> Vec<LoadedEffect> {
         let Data::Obj(class, _) = item else { continue };
         let num = |key: &str, default: f64| item.get(key).and_then(Data::num).unwrap_or(default);
         let flag = |key: &str, default: bool| item.get(key).and_then(Data::flag).unwrap_or(default);
-        if !matches!(class.as_str(), "SoFi" | "DrSh" | "IrSh" | "OrGl" | "FrFX") || !flag("enab", false) || !flag("present", true) {
+        if !matches!(class.as_str(), "SoFi" | "GrFl" | "DrSh" | "IrSh" | "OrGl" | "FrFX") || !flag("enab", false) || !flag("present", true) {
             continue;
         }
         let mode = effect_mode(item.get("Md  ").and_then(Data::text).unwrap_or("Nrml"));
         let opacity = num("Opct", 100.0) / 100.0;
+        if class == "GrFl" {
+            out.extend(gradient_args(item).map(|args| effect("gimp:gradient-overlay", args, opacity, mode)));
+            continue;
+        }
         if class == "SoFi" {
             out.push(effect("gimp:color-overlay", vec![("value", color(item))], opacity, mode));
             continue;
@@ -533,6 +583,19 @@ mod tests {
         assert_eq!(stroke("OutF"), [part("gimp:drop-shadow", 6.0)]);
         assert_eq!(stroke("InsF"), [part("gimp:inner-glow", 6.0)]);
         assert_eq!(stroke("CtrF"), [part("gimp:drop-shadow", 3.0), part("gimp:inner-glow", 3.0)]);
+    }
+
+    /// 色標寫成「位置 值… 中點」:位置 0..4096,中點記在右邊的色標上。
+    #[test]
+    fn gradient_stops_are_encoded_with_midpoints() {
+        let stop = |at: f64, mid: f64, opacity: f64| Data::Obj("Trns".into(), vec![("Lctn".into(), Data::Num(at)), ("Mdpn".into(), Data::Num(mid)), ("Opct".into(), Data::Num(opacity))]);
+        let color = |at: f64| Data::Obj("Clrt".into(), vec![("Lctn".into(), Data::Num(at))]);
+        let gradient = Data::Obj("Grdn".into(), vec![("Clrs".into(), Data::List(vec![color(0.0), color(4096.0)])), ("Trns".into(), Data::List(vec![stop(0.0, 50.0, 100.0), stop(2048.0, 25.0, 0.0)]))]);
+        let item = Data::Obj("GrFl".into(), vec![("Grad".into(), gradient), ("Type".into(), Data::Text("Rdl ".into()))]);
+        let args: Args = gradient_args(&item).unwrap().into_iter().map(|(k, v)| (k.to_owned(), v)).collect();
+        assert_eq!(args["colors"], Value::String("0 0 0 0 0.5;1 0 0 0 0.5".into()));
+        assert_eq!(args["alphas"], Value::String("0 1 0.25;0.5 0 0.5".into()));
+        assert_eq!(args["type"], Value::Int(1));
     }
 
     #[test]

@@ -44,6 +44,10 @@ fn color_param(name: &str, label: &str) -> ParamSpec {
     }
 }
 
+fn string_param(name: &str, label: &str, default: &str) -> ParamSpec {
+    ParamSpec { name: name.into(), label: label.into(), ty: ParamType::String, default: Some(Value::String(default.into())), range: None }
+}
+
 /// 顏色參數(預設黑色)→ 線性、**非**預乘的 RGBA。
 fn color_arg(args: &Args, name: &str) -> [f32; 4] {
     match args.get(name) {
@@ -1136,6 +1140,64 @@ fn color_overlay(args: &Args) -> TileFn {
     })
 }
 
+/// 色標字串:每個色標是以空白分隔的數字,色標間用 `;`;第一個數是位置(0..1),最後一個是到下一個色標的中點(0..1)。
+fn stops(args: &Args, name: &str, width: usize) -> Vec<Vec<f32>> {
+    let Some(Value::String(text)) = args.get(name) else { return Vec::new() };
+    text.split(';').map(|s| s.split_whitespace().filter_map(|v| v.parse().ok()).collect::<Vec<f32>>()).filter(|v| v.len() == width).collect()
+}
+
+/// 依色標在 `t` 取第 `k` 個值;中點把兩個色標間的一半移到該處。
+fn stop_value(stops: &[Vec<f32>], k: usize, t: f32) -> f32 {
+    let next = stops.iter().position(|s| s[0] > t).unwrap_or(stops.len());
+    if next == 0 || next == stops.len() {
+        return stops[next.min(stops.len() - 1)][k];
+    }
+    let (a, b) = (&stops[next - 1], &stops[next]);
+    let (u, mid) = ((t - a[0]) / (b[0] - a[0]), a[a.len() - 1].clamp(0.01, 0.99));
+    let u = if u < mid { 0.5 * u / mid } else { 0.5 + 0.5 * (u - mid) / (1.0 - mid) };
+    a[k] + (b[k] - a[k]) * u
+}
+
+/// Photoshop 圖層樣式的漸層覆蓋(GEGL 與 GIMP 沒有對應的運算,幾何依 Photoshop 合成圖推得):在指定的框(預設整個圖層)內,
+/// 依型式算出每個像素的位置,把漸層色蓋上去,alpha 不動。色標之間線性內插,不做 Photoshop 的平滑度曲線。
+fn gradient_overlay(args: &Args) -> TileFn {
+    let colors = stops(args, "colors", 5);
+    let alphas = stops(args, "alphas", 3);
+    let shape = arg(args, "type", 0.0) as i64;
+    let angle = arg(args, "angle", 90.0).to_radians() as f32;
+    let scale = (arg(args, "scale", 100.0) / 100.0).max(0.01) as f32;
+    let reverse = arg(args, "reverse", 0.0) != 0.0;
+    let (ox, oy) = (arg(args, "offset-x", 0.0) as f32 / 100.0, arg(args, "offset-y", 0.0) as f32 / 100.0);
+    let frame = [arg(args, "x", 0.0), arg(args, "y", 0.0), arg(args, "width", 0.0), arg(args, "height", 0.0)].map(|v| v as f32);
+    pixelwise(move |win, x, y| {
+        let p = win.raw(x, y);
+        if colors.is_empty() {
+            return p;
+        }
+        let [fx, fy, mut w, mut h] = frame;
+        if w <= 0.0 || h <= 0.0 {
+            (w, h) = (win.layer.w as f32, win.layer.h as f32);
+        }
+        let dx = x as f32 + 0.5 - (fx + w * (0.5 + ox));
+        let dy = y as f32 + 0.5 - (fy + h * (0.5 + oy));
+        let (sin, cos) = angle.sin_cos();
+        // 漸層軸的長度:通過中心、沿角度的直線被框裁出的長度;`u`、`v` 是沿軸與垂直軸的距離。
+        let half = 0.5 * (w / cos.abs().max(1e-6)).min(h / sin.abs().max(1e-6)) * scale;
+        let (u, v) = (dx * cos - dy * sin, dx * sin + dy * cos);
+        let t = match shape {
+            1 => dx.hypot(dy) / half,
+            2 => ((-dy).atan2(dx) - angle).rem_euclid(std::f32::consts::TAU) / std::f32::consts::TAU,
+            3 => u.abs() / half,
+            4 => (u.abs() + v.abs()) / half,
+            _ => 0.5 + u / (2.0 * half),
+        }
+        .clamp(0.0, 1.0);
+        let t = if reverse { 1.0 - t } else { t };
+        let a = if alphas.is_empty() { 1.0 } else { stop_value(&alphas, 1, t) };
+        std::array::from_fn(|k| if k == 3 { p[3] } else { p[k] * (1.0 - a) + stop_value(&colors, k + 1, t) * a })
+    })
+}
+
 fn inner_glow_margin(args: &Args) -> u32 {
     let blur = (arg(args, "radius", 7.5).clamp(0.0, 40.0) * 4.0).ceil() as u32;
     blur + arg(args, "grow-radius", 4.0).abs() as u32 + arg(args, "x", 0.0).abs().max(arg(args, "y", 0.0).abs()).ceil() as u32 + 2
@@ -1543,6 +1605,29 @@ pub(super) fn procs() -> Vec<NbhdProc> {
             margin: |_| 0,
             space: |_| Space::Linear,
             build: color_overlay,
+        },
+        NbhdProc {
+            info: info(
+                "gimp:gradient-overlay",
+                &["Light and Shadow", "Gradient Overlay"],
+                vec![
+                    string_param("colors", "Color stops", "0 0 0 0 0.5;1 1 1 1 0.5"),
+                    string_param("alphas", "Opacity stops", ""),
+                    int_param("type", "Shape", 0, (0.0, 4.0)),
+                    float_param("angle", "Angle", 90.0, (-360.0, 360.0)),
+                    float_param("scale", "Scale", 100.0, (1.0, 1000.0)),
+                    bool_param("reverse", "Reverse", false),
+                    float_param("offset-x", "Offset X", 0.0, (-1000.0, 1000.0)),
+                    float_param("offset-y", "Offset Y", 0.0, (-1000.0, 1000.0)),
+                    float_param("x", "Box X", 0.0, (-100000.0, 100000.0)),
+                    float_param("y", "Box Y", 0.0, (-100000.0, 100000.0)),
+                    float_param("width", "Box width", 0.0, (0.0, 100000.0)),
+                    float_param("height", "Box height", 0.0, (0.0, 100000.0)),
+                ],
+            ),
+            margin: |_| 0,
+            space: |_| Space::NonLinear,
+            build: gradient_overlay,
         },
         NbhdProc {
             info: info(

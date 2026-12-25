@@ -19,7 +19,7 @@ use std::io::{Read, Write};
 use std::path::Path;
 
 use gimp_engine::extension::{Args, LoadedContent, LoadedImage, LoadedLayer, PixelBuffer, SaveInput};
-use gimp_engine::{AlphaMode, BlendSpace, ColorModel, BlendMode, EngineError, FileFormat, FormatCapabilities, LayerInfo, LayerKind, PixelFormat, Point, Precision, Resolution, Result, Size};
+use gimp_engine::{AlphaMode, BlendSpace, ColorModel, BlendMode, EngineError, FileFormat, FormatCapabilities, LayerInfo, LayerKind, PixelFormat, Point, Precision, Rect, Resolution, Result, Size, Value};
 
 use crate::colormgmt::cmyk_to_srgb;
 use crate::psd_layerdata as layerdata;
@@ -548,6 +548,16 @@ fn layer_data(out: &mut LoadedLayer, rec: &Record, dpi: f32, global_angle: f64) 
     if let Some(text) = &mut out.text {
         text.padding = m as f32;
     }
+    frame_gradients(&mut out.effects, Rect::new(m as i32, m as i32, w as u32, h as u32));
+}
+
+/// 漸層覆蓋以圖層內容的框定位;點陣四周補邊或換了座標系時,把框記到參數裡。
+fn frame_gradients(effects: &mut [gimp_engine::extension::LoadedEffect], frame: Rect) {
+    for e in effects.iter_mut().filter(|e| e.procedure == "gimp:gradient-overlay") {
+        for (key, v) in [("x", frame.x as f64), ("y", frame.y as f64), ("width", frame.w as f64), ("height", frame.h as f64)] {
+            e.args.insert(key.into(), Value::Float(v));
+        }
+    }
 }
 
 /// Photoshop 的遮罩決定圖層的形狀,樣式畫在形狀外;引擎和 GIMP 一樣先套濾鏡再套遮罩,陰影會被裁掉。
@@ -559,6 +569,14 @@ fn shaped_by_mask(mut layer: LoadedLayer) -> LoadedLayer {
     let mut group = single_layer(Size { w: 0, h: 0 }, vec![], true, None, None).layers.remove(0);
     group.name = layer.name.clone();
     group.effects = std::mem::take(&mut layer.effects);
+    // 群組用畫布座標。
+    for e in &mut group.effects {
+        for (key, by) in [("x", layer.offset.x), ("y", layer.offset.y)] {
+            if let (true, Some(Value::Float(v))) = (e.procedure == "gimp:gradient-overlay", e.args.get_mut(key)) {
+                *v += by as f64;
+            }
+        }
+    }
     (group.visible, group.opacity, group.blend, group.flags) = (layer.visible, layer.opacity, layer.blend, layer.flags);
     (layer.visible, layer.opacity, layer.blend) = (true, 1.0, BlendMode::Normal);
     (layer.flags.clip_to_backdrop, layer.flags.union) = (false, true);
