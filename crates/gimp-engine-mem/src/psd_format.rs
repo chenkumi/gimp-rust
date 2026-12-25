@@ -852,7 +852,7 @@ impl Writer<'_> {
     /// 由下到上寫;群組是「分隔、子圖層、群組本身」。
     fn layers(&mut self, layers: &[LayerInfo]) -> Result<()> {
         for l in layers.iter().rev().filter(|l| !l.floating) {
-            let mask = if l.has_mask { (self.input.read_mask)(l.id)?.map(|m| (m.data, l.mask_apply)) } else { None };
+            let mask = if l.has_mask { (self.input.read_mask)(l.id)?.map(|m| (crate::layermask::gray8(&m), l.mask_apply)) } else { None };
             if l.kind == LayerKind::Group {
                 let empty = (Point { x: 0, y: 0 }, Size { w: 0, h: 0 });
                 let none = |w: &Self| w.planes(&[], true);

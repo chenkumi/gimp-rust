@@ -382,8 +382,8 @@ fn painting_on_a_layer_mask_works_in_a_16_bit_document() {
     assert_eq!((alpha(0), alpha(149), alpha(150)), (65535, 65535, 0));
     e.execute(Command::Select { doc, op: SelectionOp::Replace, shape: SelectionShape::None }).unwrap();
     e.execute(Command::Fill { doc, layer: l, color: gray(0.5) }).unwrap();
-    // The mask stays 8-bit: 0.5 → 128 → 128 · 257 in the 16-bit result.
-    assert_eq!((alpha(0), alpha(299)), (128 * 257, 128 * 257));
+    // The mask has the document precision: 0.5 → 32768, not 128 · 257.
+    assert_eq!((alpha(0), alpha(299)), (32768, 32768));
     e.undo(doc).unwrap();
     assert_eq!((alpha(0), alpha(299)), (65535, 0));
 }

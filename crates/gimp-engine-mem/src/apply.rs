@@ -962,13 +962,14 @@ fn blend_effect(alone: &mut Work, env: &Env<'_>, before: Layer, e: &gimp_engine:
     (bottom.visible, bottom.opacity, bottom.blend, bottom.mask) = (true, 1.0, gimp_engine::BlendMode::Normal, None);
     (bottom.flags.clip_to_backdrop, bottom.flags.clip_to_layer) = (false, false);
     bottom.id = alone.new_layer_id();
+    let bytes = crate::layermask::bytes(&after);
     let mask = e.mask.as_deref().map(|m| {
         let mut data = vec![0u8; (after.size.w * after.size.h) as usize];
         for (y, row) in data.chunks_exact_mut(after.size.w as usize).enumerate().take(m.size.h as usize) {
             let n = row.len().min(m.size.w as usize);
             row[..n].copy_from_slice(&m.data[y * m.size.w as usize..][..n]);
         }
-        crate::layermask::from_pixels(&gimp_engine::extension::PixelBuffer { size: after.size, format: gimp_engine::PixelFormat::GRAY8, data }, (false, false, true))
+        crate::layermask::from_pixels(&gimp_engine::extension::PixelBuffer { size: after.size, format: gimp_engine::PixelFormat::GRAY8, data }, (false, false, true), bytes)
     });
     let top = after.id;
     (after.visible, after.opacity, after.blend, after.mask) = (true, e.opacity.clamp(0.0, 1.0), mode, mask);
@@ -1230,8 +1231,7 @@ fn gray_target(work: &Work, layer: LayerId) -> Option<GrayTarget> {
 /// 填色、漸層、油漆桶、圖樣填色與描線畫在通道或圖層遮罩上(`GimpDrawable` 是通道 / 遮罩時 GIMP 直接對它的緩衝區運算,
 /// 灰階值就是像素亮度):命令照常對一個 RGBA8 的替身圖層運算(替身暫時換掉真正的圖層),完成後取每個像素的亮度
 /// (Rec. 709,對儲存值,同 `layermask::gray_u8`)寫回。顏色的 Alpha 因此是與原值的混合;替身不透明,透明區域不存在。
-/// 16 位元整數與浮點的影像:遮罩與通道仍存 8 位元,替身圖層換成文件的格式(值 v / 255 對應 v · 257 / 65535 / v / 255.0),
-/// 寫回前再取亮度(夾到 0–1)量化回 8 位元。
+/// 16 位元整數與浮點的影像:圖層遮罩以文件精度運算與寫回;通道仍是 8 位元,替身換成文件的格式,寫回前量化回 8 位元。
 /// 未對齊:彩色填色取亮度而不是 GIMP 的 Y 轉換(同筆刷在遮罩上的作法);線性光混合的文件裡,部分透明的顏色在線性值上混合
 /// (8 位元的感知文件是在編碼值上混合),與 GIMP 的 Y 緩衝區細節未逐項核對。
 fn apply_on_gray(work: &mut Work, cmd: Command, env: &Env<'_>, id: LayerId, target: GrayTarget) -> Result<CommandOutcome> {
@@ -1242,19 +1242,23 @@ fn apply_on_gray(work: &mut Work, cmd: Command, env: &Env<'_>, id: LayerId, targ
             let ch = work.state.channels.iter().find(|x| x.id == c).expect("checked");
             crate::channel::stand_in(size, ch)
         }
-        GrayTarget::Mask => layermask::stand_in(&work.state.layers[idx]).ok_or_else(|| EngineError::NotAllowed("the layer has no mask".into()))?,
+        GrayTarget::Mask => layermask::stand_in_native(&work.state.layers[idx]).ok_or_else(|| EngineError::NotAllowed("the layer has no mask".into()))?,
     };
     stand.id = id;
     stand.parent = work.state.layers[idx].parent;
     let (format, light) = (work.state.format, work.state.light());
-    stand = stand_in_format(stand, format, light);
+    // 遮罩的替身本來就是文件精度;通道是 8 位元,要換格式。
+    if matches!(target, GrayTarget::Channel(_)) {
+        stand = stand_in_format(stand, format, light);
+    }
     let real = std::mem::replace(&mut work.state.layers[idx], stand);
     let result = apply_inner(work, cmd, env);
     let mut stand = std::mem::replace(&mut work.state.layers[idx], real);
     let out = result?;
     // R = G = B = 亮度,寫回(RGBA8)。
+    let deep_mask = matches!(target, GrayTarget::Mask);
     for t in stand.tiles.values_mut() {
-        *t = TileData::from(gray_tile_u8(t, format.precision));
+        *t = TileData::from(if deep_mask { gray_tile(t, format.precision) } else { gray_tile_u8(t, format.precision) });
     }
     let area = stand.local_rect();
     match target {
@@ -1298,6 +1302,21 @@ fn stand_in_format(mut stand: Layer, format: gimp_engine::PixelFormat, light: cr
 
 /// 替身圖層的一個分塊(文件的格式)→ RGBA8,R = G = B = 亮度(Rec. 709,對儲存值)、Alpha 255。
 fn gray_tile_u8(tile: &[u8], precision: gimp_engine::Precision) -> Vec<u8> {
+    let n = match precision {
+        gimp_engine::Precision::U8 => 1,
+        gimp_engine::Precision::U16 => 2,
+        _ => 4,
+    };
+    let narrow = |v: &[u8]| match n {
+        1 => v[0],
+        2 => ((u16::from_le_bytes([v[0], v[1]]) as u32 * 255 + 32767) / 65535) as u8,
+        _ => (f32::from_le_bytes([v[0], v[1], v[2], v[3]]) * 255.0 + 0.5) as u8,
+    };
+    gray_tile(tile, precision).chunks_exact(4 * n).flat_map(|p| { let v = narrow(p); [v, v, v, 255] }).collect()
+}
+
+/// 每個像素換成亮度:R = G = B,不透明,精度不變。
+fn gray_tile(tile: &[u8], precision: gimp_engine::Precision) -> Vec<u8> {
     let rgb = |p: &[u8]| -> [f32; 3] {
         match precision {
             gimp_engine::Precision::U8 => [p[0] as f32 / 255.0, p[1] as f32 / 255.0, p[2] as f32 / 255.0],
@@ -1313,8 +1332,14 @@ fn gray_tile_u8(tile: &[u8], precision: gimp_engine::Precision) -> Vec<u8> {
     tile.chunks_exact(bpp)
         .flat_map(|p| {
             let [r, g, b] = rgb(p);
-            let v = ((0.2126 * r + 0.7152 * g + 0.0722 * b).clamp(0.0, 1.0) * 255.0 + 0.5) as u8;
-            [v, v, v, 255]
+            let y = (0.2126 * r + 0.7152 * g + 0.0722 * b).clamp(0.0, 1.0);
+            let sample = |v: f32| match precision {
+                gimp_engine::Precision::U8 => vec![(v * 255.0 + 0.5) as u8],
+                gimp_engine::Precision::U16 => ((v * 65535.0 + 0.5) as u16).to_le_bytes().to_vec(),
+                _ => v.to_le_bytes().to_vec(),
+            };
+            let (v, one) = (sample(y), sample(1.0));
+            [v.clone(), v.clone(), v, one].concat()
         })
         .collect()
 }
@@ -2259,8 +2284,9 @@ fn apply_inner(work: &mut Work, cmd: Command, env: &Env<'_>) -> Result<CommandOu
             // 有選取範圍時,它就是這個濾鏡的遮罩(`gimp_drawable_filter` 的 mask)。
             let mask = selection.and_then(|s| {
                 let mut masked = Layer::new(l.id, "mask".into(), l.size);
-                masked.mask = Some(crate::layermask::clip_to(&s, l.offset, l.size));
-                crate::layermask::pixels(&masked).map(std::sync::Arc::new)
+                masked.mask = Some(crate::layermask::clip_to(&s, l.offset, l.size, crate::layermask::bytes(&l)));
+                // 濾鏡遮罩是 8 位元。
+                crate::layermask::pixels(&masked).map(|p| std::sync::Arc::new(gimp_engine::extension::PixelBuffer { size: p.size, format: gimp_engine::PixelFormat::GRAY8, data: crate::layermask::gray8(&p) }))
             });
             l.effects.insert(at, gimp_engine::EffectInfo { id, procedure: filter.name, args, enabled: true, opacity: 1.0, mode: None, mask });
             out.created_effects.push(id);
@@ -2490,7 +2516,7 @@ fn apply_inner(work: &mut Work, cmd: Command, env: &Env<'_>) -> Result<CommandOu
                     }
                     let mut mask = layermask::create(l, init, sel.as_deref());
                     if invert {
-                        layermask::invert(&mut mask, l.local_rect());
+                        layermask::invert(&mut mask, l.local_rect(), layermask::bytes(l));
                     }
                     if transfer {
                         layermask::clear_alpha(l);

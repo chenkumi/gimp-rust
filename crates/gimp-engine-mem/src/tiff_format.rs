@@ -1075,14 +1075,19 @@ fn file_rgba(p: PixelBuffer, precision: Precision, encode: bool) -> Result<Vec<u
 }
 
 /// 把圖層遮罩乘進 `file_rgba` 的 alpha。
-fn apply_mask(rgba: &mut [u8], precision: Precision, mask: &[u8]) {
-    let unit = rgba.len() / mask.len().max(1);
-    for (px, &m) in rgba.chunks_exact_mut(unit).zip(mask) {
+fn apply_mask(rgba: &mut [u8], precision: Precision, mask: &PixelBuffer) {
+    let count = (mask.size.w as usize * mask.size.h as usize).max(1);
+    let (unit, bytes) = (rgba.len() / count, mask.data.len() / count);
+    for (px, s) in rgba.chunks_exact_mut(unit).zip(mask.data.chunks_exact(bytes.max(1))) {
         let a = &mut px[unit / 4 * 3..];
-        let k = m as f64 / 255.0;
+        let k = match s.len() {
+            1 => s[0] as f64 / 255.0,
+            2 => u16::from_le_bytes([s[0], s[1]]) as f64 / 65535.0,
+            _ => f32::from_le_bytes([s[0], s[1], s[2], s[3]]) as f64,
+        };
         match precision {
-            Precision::U8 => a[0] = ((a[0] as u32 * m as u32 + 127) / 255) as u8,
-            Precision::U16 => a.copy_from_slice(&(((u16::from_le_bytes([a[0], a[1]]) as u32 * m as u32 + 127) / 255) as u16).to_le_bytes()),
+            Precision::U8 => a[0] = (a[0] as f64 * k).round() as u8,
+            Precision::U16 => a.copy_from_slice(&((u16::from_le_bytes([a[0], a[1]]) as f64 * k).round() as u16).to_le_bytes()),
             Precision::F16 => {
                 let v = crate::fcomp::half_to_f32(u16::from_le_bytes([a[0], a[1]])) as f64 * k;
                 a.copy_from_slice(&crate::fcomp::f32_to_half(v as f32).to_le_bytes());
@@ -1143,7 +1148,7 @@ impl FileFormat for TiffFormat {
                 let mask = if l.has_mask && l.mask_apply { (input.read_mask)(l.id)? } else { None };
                 let has_mask = mask.is_some();
                 if let Some(mask) = mask {
-                    apply_mask(&mut rgba, precision, &mask.data);
+                    apply_mask(&mut rgba, precision, &mask);
                 }
                 pages.push(Out { size, rgba, name: l.name.clone(), offset: l.offset, alpha: l.has_alpha || has_mask });
             }

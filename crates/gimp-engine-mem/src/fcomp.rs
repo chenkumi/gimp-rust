@@ -245,7 +245,7 @@ fn lerp_pass_through(acc: &mut [f32], backdrop: &[f32], region: Rect, part: Rect
                 let (lx, ly) = (x - group.offset.x, y - group.offset.y);
                 let t = STORE_TILE as i32;
                 let tile = m.tiles.get(&gimp_engine::TileCoord { tx: lx.div_euclid(t), ty: ly.div_euclid(t) });
-                opacity * tile.map_or(0, |v| v[(ly.rem_euclid(t) * t + lx.rem_euclid(t)) as usize]) as f32 / 255.0
+                opacity * tile.map_or(0.0, |v| crate::layermask::get(v, (ly.rem_euclid(t) * t + lx.rem_euclid(t)) as usize))
             });
             let at = ((y - region.y) as usize * region.w as usize + (x - region.x) as usize) * 4;
             for (a, b) in acc[at..at + 4].iter_mut().zip(&backdrop[at..at + 4]) {

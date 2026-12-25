@@ -274,18 +274,25 @@ impl State {
 fn realign_mask(g: &mut Layer, offset: Point, size: Size) {
     let Some(old) = crate::layermask::pixels(g) else { return };
     let (nw, nh) = (size.w as usize, size.h as usize);
-    let mut data = vec![255u8; nw * nh];
+    let n = crate::layermask::bytes(g);
+    let white: Vec<u8> = match n {
+        1 => vec![255],
+        2 => vec![255, 255],
+        _ => 1.0f32.to_le_bytes().to_vec(),
+    };
+    let mut data = white.repeat(nw * nh);
     let (dx, dy) = (g.offset.x - offset.x, g.offset.y - offset.y);
     for y in 0..g.size.h as i32 {
         for x in 0..g.size.w as i32 {
             let (nx, ny) = (x + dx, y + dy);
             if nx >= 0 && ny >= 0 && (nx as usize) < nw && (ny as usize) < nh {
-                data[ny as usize * nw + nx as usize] = old.data[y as usize * g.size.w as usize + x as usize];
+                let (d, s) = ((ny as usize * nw + nx as usize) * n, (y as usize * g.size.w as usize + x as usize) * n);
+                data[d..d + n].copy_from_slice(&old.data[s..s + n]);
             }
         }
     }
     let m = g.mask.as_ref().map(|m| (m.show, m.edit, m.apply)).unwrap_or((false, false, true));
-    g.mask = Some(crate::layermask::from_pixels(&gimp_engine::extension::PixelBuffer { size, format: gimp_engine::PixelFormat::GRAY8, data }, m));
+    g.mask = Some(crate::layermask::from_pixels(&gimp_engine::extension::PixelBuffer { size, format: old.format, data }, m, n));
 }
 
 /// 命令要改的圖層像素(群組沒有像素,這些命令對群組不適用)。

@@ -387,7 +387,7 @@ impl FileFormat for GifFormat {
             if l.has_mask && l.mask_apply
                 && let Some(mask) = (input.read_mask)(l.id)?
             {
-                rgba.chunks_exact_mut(4).zip(&mask.data).for_each(|(p, &m)| p[3] = ((p[3] as u32 * m as u32 + 127) / 255) as u8);
+                rgba.chunks_exact_mut(4).zip(crate::layermask::gray8(&mask)).for_each(|(p, m)| p[3] = ((p[3] as u32 * m as u32 + 127) / 255) as u8);
             }
             cels.push(crop(l.name.clone(), l.offset, (w, h), &rgba, canvas));
         }

@@ -745,8 +745,8 @@ fn lerp_pass_through(acc: &mut [u8], backdrop: &[u8], region: Rect, part: Rect, 
                             t
                         }
                     };
-                    let v = tile.map_or(0, |t| t[(ly.rem_euclid(STORE_TILE as i32) as usize) * STORE_TILE as usize + lx.rem_euclid(STORE_TILE as i32) as usize]);
-                    opacity * v as f32 / 255.0
+                    let v = tile.map_or(0.0, |t| crate::layermask::get(t, (ly.rem_euclid(STORE_TILE as i32) as usize) * STORE_TILE as usize + lx.rem_euclid(STORE_TILE as i32) as usize));
+                    opacity * v
                 }
             };
             let at = ((y - region.y) as usize * region.w as usize + (x - region.x) as usize) * bpp;

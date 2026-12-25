@@ -132,7 +132,7 @@ pub fn paste(work: &mut Work, doc: DocId, clip: &State, floating: bool, in_place
         }
         l.floating_of = Some(target.ok_or_else(|| EngineError::NotAllowed("there is no layer to paste into".into()))?);
         if let Some(s) = &selection {
-            l.mask = Some(crate::layermask::clip_to(s, l.offset, l.size));
+            l.mask = Some(crate::layermask::clip_to(s, l.offset, l.size, crate::layermask::bytes(&l)));
         } else if !into && work.state.selection.take().is_some() {
             work.selection_changed = true;
         }

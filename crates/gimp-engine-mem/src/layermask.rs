@@ -1,4 +1,4 @@
-//! 圖層遮罩:每個圖層最多一個灰階遮罩(8 位元,稀疏 256px 分塊,沒配置的分塊 = 0 = 完全透明)。
+//! 圖層遮罩:每個圖層最多一個灰階遮罩(文件精度:u8 / u16 / f32,稀疏 256px 分塊,沒配置的分塊 = 0 = 完全透明)。
 //!
 //! 移植自 GIMP(GPL-3.0-or-later):`app/core/gimplayer.c` 的 `gimp_layer_create_mask`(白、黑、選取、Alpha 四種初始內容)、
 //! `gimp_layer_apply_mask`(套用 = 遮罩乘進 Alpha 色版,沒有 Alpha 色版時先加上;刪除 = 直接丟掉)、
@@ -6,11 +6,12 @@
 //! 合成時圖層的 Alpha 乘上遮罩(`gimp_layer_get_mask` 在 `gimp_drawable_get_buffer` 之後的 apply-mask 運算)。
 //!
 //! 未對齊:
-//! - 遮罩一律存 8 位元,16 位元與浮點文件也一樣(精度比 GIMP 低;XCF 存成文件精度的 Y,與 GIMP 實際檔案的對照只讀過原始碼);
+//! - 遮罩依文件精度儲存;選取、通道、濾鏡遮罩仍是 8 位元,由它們建立的遮罩只有 8 位元的值。筆劃與 Warp 畫到的像素也是 8 位元。
 //! - 「Add Layer Mask」沒有「反相」選項,也沒有 Grayscale copy / Channel 兩種初始內容;
 //! - 編輯目標是遮罩時,筆刷、橡皮擦、填色、漸層與描線畫在灰階替身上(見 `apply.rs`),顏色取 Rec. 709 亮度;
 //! - 變形、翻轉、旋轉、縮放圖層、裁切會讓遮罩跟著動(見 `both`);合併與拼合把遮罩併進結果(停用的遮罩不算)。
 
+use gimp_engine::Precision;
 use std::collections::HashMap;
 
 use gimp_engine::command::MaskInit;
@@ -21,27 +22,86 @@ use crate::state::{Layer, LayerMask, TileData, STORE_TILE};
 
 const T: usize = (STORE_TILE * STORE_TILE) as usize;
 
-fn full_tile(v: u8) -> TileData {
-    TileData::from(vec![v; T])
+/// 遮罩一個樣本的位元組數:跟著圖層的儲存精度(1 = u8、2 = 小端 u16、4 = 小端 f32)。文件精度建立後不會改變。
+pub fn bytes(layer: &Layer) -> usize {
+    layer.bpp / 4
 }
 
-fn alpha_of(px: &[u8]) -> u8 {
-    match px.len() {
-        4 => px[3],
-        8 => (u16::from_le_bytes([px[6], px[7]]) as u32 * 255 / 65535) as u8,
-        _ => (f32::from_le_bytes([px[12], px[13], px[14], px[15]]).clamp(0.0, 1.0) * 255.0 + 0.5) as u8,
+/// 分塊第 `i` 個樣本(0..1);樣本大小由分塊長度得知。
+pub fn get(tile: &[u8], i: usize) -> f32 {
+    match tile.len() / T {
+        1 => tile[i] as f32 / 255.0,
+        2 => u16::from_le_bytes([tile[i * 2], tile[i * 2 + 1]]) as f32 / 65535.0,
+        _ => f32::from_le_bytes([tile[i * 4], tile[i * 4 + 1], tile[i * 4 + 2], tile[i * 4 + 3]]),
     }
 }
 
-/// 遮罩在圖層範圍內反相。
-pub fn invert(mask: &mut LayerMask, layer: Rect) {
+fn put(tile: &mut [u8], i: usize, v: f32) {
+    let v = v.clamp(0.0, 1.0);
+    match tile.len() / T {
+        1 => tile[i] = (v * 255.0 + 0.5) as u8,
+        2 => tile[i * 2..i * 2 + 2].copy_from_slice(&((v * 65535.0 + 0.5) as u16).to_le_bytes()),
+        _ => tile[i * 4..i * 4 + 4].copy_from_slice(&v.to_le_bytes()),
+    }
+}
+
+/// 樣本量化成 8 位元。
+pub fn get8(tile: &[u8], i: usize) -> u8 {
+    if tile.len() == T { tile[i] } else { (get(tile, i).clamp(0.0, 1.0) * 255.0 + 0.5) as u8 }
+}
+
+fn full_tile(bytes: usize) -> TileData {
+    let mut tile = vec![0u8; T * bytes];
+    (0..T).for_each(|i| put(&mut tile, i, 1.0));
+    TileData::from(tile)
+}
+
+fn any_set(tile: &[u8]) -> bool {
+    tile.iter().any(|&v| v != 0)
+}
+
+/// 任一精度的灰階緩衝區(`GRAY8` / 16 位元 / 浮點)量化成 `GRAY8`。
+pub fn gray8(buf: &gimp_engine::extension::PixelBuffer) -> Vec<u8> {
+    match buf.format.precision {
+        Precision::U8 => buf.data.clone(),
+        Precision::U16 => buf.data.chunks_exact(2).map(|p| ((u16::from_le_bytes([p[0], p[1]]) as u32 * 255 + 32767) / 65535) as u8).collect(),
+        _ => buf.data.chunks_exact(4).map(|p| (f32::from_le_bytes([p[0], p[1], p[2], p[3]]).clamp(0.0, 1.0) * 255.0 + 0.5) as u8).collect(),
+    }
+}
+
+/// 遮罩緩衝區的格式。
+pub fn gray_format(bytes: usize) -> gimp_engine::PixelFormat {
+    let precision = match bytes {
+        1 => Precision::U8,
+        2 => Precision::U16,
+        _ => Precision::F32,
+    };
+    gimp_engine::PixelFormat { precision, ..gimp_engine::PixelFormat::GRAY8 }
+}
+
+/// 圖層儲存像素的四個分量(0..1),RGB 是編碼值(同 `px8`,但保留精度)。
+fn encoded(p: &[u8], raw: bool) -> [f32; 4] {
+    let v16 = |c: usize| u16::from_le_bytes([p[c * 2], p[c * 2 + 1]]) as f32 / 65535.0;
+    let v32 = |c: usize| f32::from_le_bytes([p[c * 4], p[c * 4 + 1], p[c * 4 + 2], p[c * 4 + 3]]);
+    match p.len() {
+        4 => crate::px8(p, raw).map(|v| v as f32 / 255.0),
+        8 if raw => [v16(0), v16(1), v16(2), v16(3)],
+        8 => [crate::fcomp::encode(v16(0)), crate::fcomp::encode(v16(1)), crate::fcomp::encode(v16(2)), v16(3)],
+        _ => [crate::fcomp::encode(v32(0)), crate::fcomp::encode(v32(1)), crate::fcomp::encode(v32(2)), v32(3)],
+    }
+}
+
+pub fn invert(mask: &mut LayerMask, layer: Rect, bytes: usize) {
     for c in Layer::coords_in(layer) {
         let tr = Layer::tile_rect(c);
         let part = crate::apply::intersect(tr, layer);
-        let mut tile = mask.tiles.get(&c).map_or_else(|| vec![0u8; T], |t| t.to_vec());
+        let mut tile = mask.tiles.get(&c).map_or_else(|| vec![0u8; T * bytes], |t| t.to_vec());
         for y in part.y..part.y + part.h as i32 {
             let at = (y - tr.y) as usize * STORE_TILE as usize + (part.x - tr.x) as usize;
-            tile[at..at + part.w as usize].iter_mut().for_each(|v| *v = 255 - *v);
+            for i in at..at + part.w as usize {
+                let v = get(&tile, i);
+                put(&mut tile, i, 1.0 - v);
+            }
         }
         mask.tiles.insert(c, TileData::from(tile));
     }
@@ -77,10 +137,11 @@ pub fn clear_alpha(layer: &mut Layer) {
 pub fn create(layer: &Layer, init: MaskInit, selection: Option<&Selection>) -> LayerMask {
     let mut tiles: HashMap<TileCoord, TileData> = HashMap::new();
     let local = layer.local_rect();
+    let n = bytes(layer);
     match init {
         MaskInit::White => {
             for c in Layer::coords_in(local) {
-                tiles.insert(c, full_tile(255));
+                tiles.insert(c, full_tile(n));
             }
         }
         MaskInit::Black => {}
@@ -88,16 +149,16 @@ pub fn create(layer: &Layer, init: MaskInit, selection: Option<&Selection>) -> L
             for c in Layer::coords_in(local) {
                 let tr = Layer::tile_rect(c);
                 let part = crate::apply::intersect(tr, local);
-                let mut tile = vec![0u8; T];
+                let mut tile = vec![0u8; T * n];
                 if let Some(s) = selection {
                     let mut row = vec![0u8; part.w as usize];
                     for y in part.y..part.y + part.h as i32 {
                         s.fill_mask(Rect::new(part.x + layer.offset.x, y + layer.offset.y, part.w, 1), &mut row);
                         let at = ((y - tr.y) as usize) * STORE_TILE as usize + (part.x - tr.x) as usize;
-                        tile[at..at + row.len()].copy_from_slice(&row);
+                        row.iter().enumerate().for_each(|(i, &v)| put(&mut tile, at + i, v as f32 / 255.0));
                     }
                 }
-                if tile.iter().any(|&v| v != 0) {
+                if any_set(&tile) {
                     tiles.insert(c, TileData::from(tile));
                 }
             }
@@ -109,17 +170,17 @@ pub fn create(layer: &Layer, init: MaskInit, selection: Option<&Selection>) -> L
                 let Some(src) = layer.tiles.get(&c) else { continue };
                 let tr = Layer::tile_rect(c);
                 let part = crate::apply::intersect(tr, local);
-                let mut tile = vec![0u8; T];
+                let mut tile = vec![0u8; T * n];
                 for y in part.y..part.y + part.h as i32 {
                     for x in part.x..part.x + part.w as i32 {
                         let at = (y - tr.y) as usize * STORE_TILE as usize + (x - tr.x) as usize;
-                        let p = crate::px8(&src[at * bpp..(at + 1) * bpp], layer.raw).map(|v| v as f32 / 255.0);
+                        let p = encoded(&src[at * bpp..(at + 1) * bpp], layer.raw);
                         let gray = crate::apply::gray_of(gimp_engine::Rgba { r: p[0], g: p[1], b: p[2], a: 1.0 }).r;
                         let v = if layer.has_alpha { crate::fcomp::encode(crate::fcomp::decode(gray) * p[3]) } else { gray };
-                        tile[at] = (v.clamp(0.0, 1.0) * 255.0 + 0.5) as u8;
+                        put(&mut tile, at, v);
                     }
                 }
-                if tile.iter().any(|&v| v != 0) {
+                if any_set(&tile) {
                     tiles.insert(c, TileData::from(tile));
                 }
             }
@@ -131,24 +192,24 @@ pub fn create(layer: &Layer, init: MaskInit, selection: Option<&Selection>) -> L
                 let tr = Layer::tile_rect(c);
                 let tile = if layer.has_alpha {
                     let Some(src) = layer.tiles.get(&c) else { continue };
-                    let mut tile = vec![0u8; T];
+                    let mut tile = vec![0u8; T * n];
                     for y in part.y..part.y + part.h as i32 {
                         for x in part.x..part.x + part.w as i32 {
                             let i = ((y - tr.y) as usize * STORE_TILE as usize + (x - tr.x) as usize) * bpp;
-                            tile[i / bpp] = alpha_of(&src[i..i + bpp]);
+                            tile[i / bpp * n..(i / bpp + 1) * n].copy_from_slice(&src[i + bpp - n..i + bpp]);
                         }
                     }
                     tile
                 } else {
                     // 沒有 Alpha 色版 = 整層不透明。
-                    let mut tile = vec![0u8; T];
+                    let mut tile = vec![0u8; T * n];
                     for y in part.y..part.y + part.h as i32 {
                         let at = (y - tr.y) as usize * STORE_TILE as usize + (part.x - tr.x) as usize;
-                        tile[at..at + part.w as usize].fill(255);
+                        (at..at + part.w as usize).for_each(|i| put(&mut tile, i, 1.0));
                     }
                     tile
                 };
-                if tile.iter().any(|&v| v != 0) {
+                if any_set(&tile) {
                     tiles.insert(c, TileData::from(tile));
                 }
             }
@@ -169,8 +230,8 @@ pub fn apply_to_alpha(layer: &mut Layer) {
         match mask.tiles.get(&c) {
             None => out.fill(0),
             Some(m) => {
-                for (px, &v) in out.chunks_exact_mut(bpp).zip(m.iter()) {
-                    scale_alpha(px, v);
+                for (i, px) in out.chunks_exact_mut(bpp).enumerate() {
+                    scale_alpha(px, m, i);
                 }
             }
         }
@@ -182,16 +243,17 @@ pub fn apply_to_alpha(layer: &mut Layer) {
     }
 }
 
-/// 像素的 Alpha 乘上 `m / 255`(四捨五入);Alpha 成 0 時整個像素清成 0。
-pub fn scale_alpha(px: &mut [u8], m: u8) {
+/// 像素的 Alpha 乘上遮罩第 `i` 個樣本(整數精度四捨五入);Alpha 成 0 時整個像素清成 0。
+pub fn scale_alpha(px: &mut [u8], mask: &[u8], i: usize) {
     match px.len() {
-        4 => px[3] = ((px[3] as u32 * m as u32 + 127) / 255) as u8,
+        4 => px[3] = ((px[3] as u32 * get8(mask, i) as u32 + 127) / 255) as u8,
         8 => {
-            let a = u16::from_le_bytes([px[6], px[7]]) as u32;
-            px[6..8].copy_from_slice(&(((a * m as u32 + 127) / 255) as u16).to_le_bytes());
+            let a = u16::from_le_bytes([px[6], px[7]]) as u64;
+            let m = (get(mask, i) * 65535.0 + 0.5) as u64;
+            px[6..8].copy_from_slice(&(((a * m + 32767) / 65535) as u16).to_le_bytes());
         }
         _ => {
-            let a = f32::from_le_bytes([px[12], px[13], px[14], px[15]]) * m as f32 / 255.0;
+            let a = f32::from_le_bytes([px[12], px[13], px[14], px[15]]) * get(mask, i);
             px[12..16].copy_from_slice(&a.to_le_bytes());
         }
     }
@@ -206,10 +268,10 @@ pub fn scale_alpha(px: &mut [u8], m: u8) {
 }
 
 /// 浮動圖層被選取裁切時的遮罩(見 `LayerMask::clip`)。
-pub fn clip_to(selection: &std::sync::Arc<Selection>, offset: gimp_engine::Point, size: gimp_engine::Size) -> LayerMask {
+pub fn clip_to(selection: &std::sync::Arc<Selection>, offset: gimp_engine::Point, size: gimp_engine::Size, bytes: usize) -> LayerMask {
     let mut data = vec![0u8; (size.w * size.h) as usize];
     selection.fill_mask(gimp_engine::Rect::new(offset.x, offset.y, size.w, size.h), &mut data);
-    let mut m = from_pixels(&gimp_engine::extension::PixelBuffer { size, format: gimp_engine::PixelFormat::GRAY8, data }, (false, false, true));
+    let mut m = from_pixels(&gimp_engine::extension::PixelBuffer { size, format: gimp_engine::PixelFormat::GRAY8, data }, (false, false, true), bytes);
     m.clip = Some((selection.clone(), offset));
     m
 }
@@ -219,7 +281,7 @@ pub fn reclip(state: &mut crate::state::State) {
     for l in state.layers.iter_mut().filter(|l| l.floating_of.is_some()) {
         if let Some((sel, at)) = l.mask.as_ref().and_then(|m| m.clip.clone()) {
             if at != l.offset {
-                l.mask = Some(clip_to(&sel, l.offset, l.size));
+                l.mask = Some(clip_to(&sel, l.offset, l.size, bytes(l)));
                 l.generation = crate::state::next_gen();
             }
         }
@@ -232,22 +294,26 @@ pub fn composite_tile(layer: &Layer, mask: &LayerMask, coord: TileCoord, tile: O
     let bpp = layer.bpp;
     let m = mask.tiles.get(&coord);
     if mask.show {
-        let m = m.map_or_else(|| vec![0u8; T], |m| m.to_vec());
+        let zero = vec![0u8; T * bytes(layer)];
+        let m = m.map_or(&zero[..], |m| &m[..]);
         let mut out = vec![0u8; T * bpp];
-        for (px, &v) in out.chunks_exact_mut(bpp).zip(&m) {
+        for (i, px) in out.chunks_exact_mut(bpp).enumerate() {
             match bpp {
-                4 => px.copy_from_slice(&[v, v, v, 255]),
+                4 => {
+                    let v = get8(m, i);
+                    px.copy_from_slice(&[v, v, v, 255]);
+                }
                 8 => {
-                    let w = (v as u16 * 257).to_le_bytes();
-                    for i in 0..3 {
-                        px[i * 2..i * 2 + 2].copy_from_slice(&w);
+                    let w = ((get(m, i) * 65535.0 + 0.5) as u16).to_le_bytes();
+                    for c in 0..3 {
+                        px[c * 2..c * 2 + 2].copy_from_slice(&w);
                     }
                     px[6..8].copy_from_slice(&65535u16.to_le_bytes());
                 }
                 _ => {
-                    let f = (v as f32 / 255.0).to_le_bytes();
-                    for i in 0..3 {
-                        px[i * 4..i * 4 + 4].copy_from_slice(&f);
+                    let f = get(m, i).to_le_bytes();
+                    for c in 0..3 {
+                        px[c * 4..c * 4 + 4].copy_from_slice(&f);
                     }
                     px[12..16].copy_from_slice(&1.0f32.to_le_bytes());
                 }
@@ -261,9 +327,10 @@ pub fn composite_tile(layer: &Layer, mask: &LayerMask, coord: TileCoord, tile: O
     }
     let m = m?;
     let mut out = tile.to_vec();
-    for (px, &v) in out.chunks_exact_mut(bpp).zip(m.iter()) {
-        if v != 255 {
-            scale_alpha(px, v);
+    let one = full_tile(bytes(layer));
+    if m[..] != one[..] {
+        for (i, px) in out.chunks_exact_mut(bpp).enumerate() {
+            scale_alpha(px, m, i);
         }
     }
     Some(out)
@@ -273,22 +340,29 @@ pub fn composite_tile(layer: &Layer, mask: &LayerMask, coord: TileCoord, tile: O
 pub fn fill(layer: &mut Layer, value: u8, selection: Option<&Selection>) -> Result<Rect> {
     let local = layer.local_rect();
     let offset = layer.offset;
+    let n = bytes(layer);
     let mask = layer.mask.as_mut().ok_or_else(|| EngineError::NotAllowed("the layer has no mask".into()))?;
     for c in Layer::coords_in(local) {
         let tr = Layer::tile_rect(c);
         let part = crate::apply::intersect(tr, local);
-        let mut tile = mask.tiles.get(&c).map_or_else(|| vec![0u8; T], |t| t.to_vec());
+        let mut tile = mask.tiles.get(&c).map_or_else(|| vec![0u8; T * n], |t| t.to_vec());
         let mut row = vec![255u8; part.w as usize];
         for y in part.y..part.y + part.h as i32 {
             if let Some(s) = selection {
                 s.fill_mask(Rect::new(part.x + offset.x, y + offset.y, part.w, 1), &mut row);
             }
             let at = (y - tr.y) as usize * STORE_TILE as usize + (part.x - tr.x) as usize;
-            for (d, &w) in tile[at..at + row.len()].iter_mut().zip(&row) {
-                *d = ((*d as u32 * (255 - w as u32) + value as u32 * w as u32 + 127) / 255) as u8;
+            for (i, &w) in row.iter().enumerate() {
+                if n == 1 {
+                    let d = &mut tile[at + i];
+                    *d = ((*d as u32 * (255 - w as u32) + value as u32 * w as u32 + 127) / 255) as u8;
+                } else {
+                    let (d, w) = (get(&tile, at + i), w as f32 / 255.0);
+                    put(&mut tile, at + i, d + (value as f32 / 255.0 - d) * w);
+                }
             }
         }
-        if tile.iter().all(|&v| v == 0) {
+        if !any_set(&tile) {
             mask.tiles.remove(&c);
         } else {
             mask.tiles.insert(c, TileData::from(tile));
@@ -303,39 +377,55 @@ pub fn to_selection(size: gimp_engine::Size, layer: &Layer) -> Result<Option<Sel
     let t = STORE_TILE as i32;
     Ok(Selection::from_fn(size, layer.doc_rect(), |x, y| {
         let (lx, ly) = (x - layer.offset.x, y - layer.offset.y);
-        mask.tiles.get(&TileCoord { tx: lx.div_euclid(t), ty: ly.div_euclid(t) }).map_or(0, |m| m[(ly.rem_euclid(t) * t + lx.rem_euclid(t)) as usize])
+        mask.tiles.get(&TileCoord { tx: lx.div_euclid(t), ty: ly.div_euclid(t) }).map_or(0, |m| get8(m, (ly.rem_euclid(t) * t + lx.rem_euclid(t)) as usize))
     }))
 }
 
-/// 圖層遮罩的像素(`GRAY8`,與圖層同大),沒有遮罩為 `None`。
+/// 圖層遮罩的像素(灰階,文件精度;與圖層同大),沒有遮罩為 `None`。
 pub fn pixels(layer: &Layer) -> Option<gimp_engine::extension::PixelBuffer> {
     let mask = layer.mask.as_ref()?;
-    let (w, h) = (layer.size.w as usize, layer.size.h as usize);
-    let mut data = vec![0u8; w * h];
+    let (w, h, n) = (layer.size.w as usize, layer.size.h as usize, bytes(layer));
+    let mut data = vec![0u8; w * h * n];
     let t = STORE_TILE as usize;
     for (c, tile) in &mask.tiles {
         let (x0, y0) = (c.tx as usize * t, c.ty as usize * t);
         for y in y0..(y0 + t).min(h) {
-            let n = (x0 + t).min(w).saturating_sub(x0);
-            data[y * w + x0..y * w + x0 + n].copy_from_slice(&tile[(y - y0) * t..(y - y0) * t + n]);
+            let len = (x0 + t).min(w).saturating_sub(x0) * n;
+            let (d, s) = ((y * w + x0) * n, (y - y0) * t * n);
+            data[d..d + len].copy_from_slice(&tile[s..s + len]);
         }
     }
-    Some(gimp_engine::extension::PixelBuffer { size: layer.size, format: gimp_engine::PixelFormat::GRAY8, data })
+    Some(gimp_engine::extension::PixelBuffer { size: layer.size, format: gray_format(n), data })
 }
 
-/// 載入的遮罩(`GRAY8`)變成圖層遮罩;`state` = (顯示, 編輯, 有作用)。
-pub fn from_pixels(buf: &gimp_engine::extension::PixelBuffer, state: (bool, bool, bool)) -> LayerMask {
+/// 灰階緩衝區(任一精度)變成 `bytes` 位元組樣本的圖層遮罩;`state` = (顯示, 編輯, 有作用)。
+pub fn from_pixels(buf: &gimp_engine::extension::PixelBuffer, state: (bool, bool, bool), bytes: usize) -> LayerMask {
     let (w, h) = (buf.size.w as usize, buf.size.h as usize);
     let t = STORE_TILE as usize;
+    let from = match buf.format.precision {
+        Precision::U8 => 1,
+        Precision::U16 => 2,
+        _ => 4,
+    };
+    let sample = |i: usize| match from {
+        1 => buf.data[i] as f32 / 255.0,
+        2 => u16::from_le_bytes([buf.data[i * 2], buf.data[i * 2 + 1]]) as f32 / 65535.0,
+        _ => f32::from_le_bytes([buf.data[i * 4], buf.data[i * 4 + 1], buf.data[i * 4 + 2], buf.data[i * 4 + 3]]),
+    };
     let mut tiles = HashMap::new();
     for ty in 0..h.div_ceil(t) {
         for tx in 0..w.div_ceil(t) {
-            let mut tile = vec![0u8; T];
+            let mut tile = vec![0u8; T * bytes];
             for y in ty * t..((ty + 1) * t).min(h) {
-                let n = ((tx + 1) * t).min(w) - tx * t;
-                tile[(y - ty * t) * t..(y - ty * t) * t + n].copy_from_slice(&buf.data[y * w + tx * t..y * w + tx * t + n]);
+                let len = ((tx + 1) * t).min(w) - tx * t;
+                let (d, s) = ((y - ty * t) * t, y * w + tx * t);
+                if from == bytes {
+                    tile[d * bytes..(d + len) * bytes].copy_from_slice(&buf.data[s * bytes..(s + len) * bytes]);
+                } else {
+                    (0..len).for_each(|i| put(&mut tile, d + i, sample(s + i)));
+                }
             }
-            if tile.iter().any(|&v| v != 0) {
+            if any_set(&tile) {
                 tiles.insert(TileCoord { tx: tx as i32, ty: ty as i32 }, TileData::from(tile));
             }
         }
@@ -357,7 +447,8 @@ pub fn both<R>(layer: &mut Layer, f: impl Fn(&mut Layer, bool) -> Result<R>) -> 
         .enumerate()
         .filter_map(|(i, e)| {
             let mut alone = Layer::new(layer.id, "mask".into(), layer.size);
-            (alone.offset, alone.mask) = (layer.offset, Some(from_pixels(e.mask.as_deref()?, (false, false, true))));
+            // 濾鏡遮罩一律 8 位元,替身也是(`alone` 的 bpp 是 4)。
+            (alone.offset, alone.mask) = (layer.offset, Some(from_pixels(e.mask.as_deref()?, (false, false, true), 1)));
             as_layer(&alone).map(|ml| (i, ml))
         })
         .collect();
@@ -378,33 +469,39 @@ pub fn both<R>(layer: &mut Layer, f: impl Fn(&mut Layer, bool) -> Result<R>) -> 
     Ok(r)
 }
 
-/// 遮罩替身圖層換回遮罩(取紅色分量)。
+/// 遮罩替身圖層換回遮罩(取紅色分量,精度跟著替身)。
 fn mask_of(ml: &Layer, (show, edit, apply): (bool, bool, bool)) -> LayerMask {
-    let tiles = ml
-        .tiles
-        .iter()
-        .filter_map(|(c, t)| {
-            let v: Vec<u8> = t.chunks_exact(4).map(|p| p[0]).collect();
-            v.iter().any(|&b| b != 0).then(|| (*c, TileData::from(v)))
-        })
-        .collect();
+    let tiles = ml.tiles.iter().map(|(c, t)| (*c, red(t))).filter(|(_, v)| any_set(v)).map(|(c, v)| (c, TileData::from(v))).collect();
     LayerMask { tiles, show, edit, apply, clip: None }
+}
+
+fn red(tile: &[u8]) -> Vec<u8> {
+    let bpp = tile.len() / T;
+    tile.chunks_exact(bpp).flat_map(|p| p[..bpp / 4].to_vec()).collect()
 }
 
 fn as_layer(layer: &Layer) -> Option<Layer> {
     let mask = layer.mask.as_ref()?;
     let mut ml = Layer::new(layer.id, "mask".into(), layer.size);
     ml.offset = layer.offset;
+    (ml.bpp, ml.raw) = (layer.bpp, layer.raw);
+    let n = bytes(layer);
+    let opaque = full_tile(n);
     let (w, h) = (layer.size.w as i32, layer.size.h as i32);
     let t = STORE_TILE as i32;
     for c in Layer::coords_in(layer.local_rect()) {
-        let mut tile = vec![0u8; T * 4];
+        let mut tile = vec![0u8; T * layer.bpp];
         let m = mask.tiles.get(&c);
         for y in 0..t.min(h - c.ty * t) {
             for x in 0..t.min(w - c.tx * t) {
                 let i = (y * t + x) as usize;
-                let v = m.map_or(0, |m| m[i]);
-                tile[i * 4..i * 4 + 4].copy_from_slice(&[v, v, v, 255]);
+                let px = &mut tile[i * 4 * n..(i + 1) * 4 * n];
+                if let Some(m) = m {
+                    for c in 0..3 {
+                        px[c * n..(c + 1) * n].copy_from_slice(&m[i * n..(i + 1) * n]);
+                    }
+                }
+                px[3 * n..].copy_from_slice(&opaque[i * n..(i + 1) * n]);
             }
         }
         ml.tiles.insert(c, TileData::from(tile));
@@ -412,9 +509,27 @@ fn as_layer(layer: &Layer) -> Option<Layer> {
     Some(ml)
 }
 
-/// 筆劃用的替身圖層(遮罩當成 RGBA8 圖層,見 `both`)。
-pub fn stand_in(layer: &Layer) -> Option<Layer> {
+/// 文件精度的遮罩替身(填色、漸層等直接在上面運算)。
+pub fn stand_in_native(layer: &Layer) -> Option<Layer> {
     as_layer(layer)
+}
+
+/// 筆劃與 Warp 用的 8 位元替身(遮罩當成 RGBA8 圖層);寫回時沒改到的像素保留原精度,見 `sync_tiles`。
+pub fn stand_in(layer: &Layer) -> Option<Layer> {
+    let mut ml = as_layer(layer)?;
+    let n = bytes(layer);
+    if n > 1 {
+        (ml.bpp, ml.raw) = (4, false);
+        for t in ml.tiles.values_mut() {
+            let red = red(t);
+            let narrow: Vec<u8> = (0..T).flat_map(|i| {
+                let v = get8(&red, i);
+                [v, v, v, 255]
+            }).collect();
+            *t = TileData::from(narrow);
+        }
+    }
+    Some(ml)
 }
 
 /// 顏色在遮罩上的值:亮度(Rec. 709,對儲存值)× Alpha,存成 RGBA8 的 [v, v, v, 255 × Alpha]。
@@ -424,13 +539,26 @@ pub fn gray_u8(c: gimp_engine::Rgba) -> [u8; 4] {
     [v, v, v, (c.a.clamp(0.0, 1.0) * 255.0 + 0.5) as u8]
 }
 
-/// 把替身圖層在 `area`(圖層座標)內的分塊寫回遮罩。
+/// 把替身圖層在 `area`(圖層座標)內的分塊寫回遮罩。8 位元替身寫回較高精度的遮罩時,量化值沒變的像素保留原值。
 pub fn sync_tiles(layer: &mut Layer, stand_in: &Layer, area: Rect) {
+    let n = bytes(layer);
     let Some(mask) = layer.mask.as_mut() else { return };
     for c in Layer::coords_in(area) {
-        let v: Option<Vec<u8>> = stand_in.tiles.get(&c).map(|t| t.chunks_exact(4).map(|p| p[0]).collect());
+        let v: Option<Vec<u8>> = stand_in.tiles.get(&c).map(|t| {
+            let new = red(t);
+            if new.len() == T * n {
+                return new;
+            }
+            let mut out = mask.tiles.get(&c).map_or_else(|| vec![0u8; T * n], |t| t.to_vec());
+            for (i, &v) in new.iter().enumerate() {
+                if get8(&out, i) != v {
+                    put(&mut out, i, v as f32 / 255.0);
+                }
+            }
+            out
+        });
         match v {
-            Some(v) if v.iter().any(|&b| b != 0) => {
+            Some(v) if any_set(&v) => {
                 mask.tiles.insert(c, TileData::from(v));
             }
             _ => {

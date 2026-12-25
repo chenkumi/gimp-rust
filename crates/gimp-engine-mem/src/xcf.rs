@@ -524,7 +524,7 @@ fn write_hierarchy(o: &mut Out, w: u32, h: u32, pixels: &[u8], bpp: u32) -> Resu
 }
 
 /// 遮罩(8 位元灰階)寫成文件精度的 `Y`(`gimp_babl_mask_format`:線性,16 位元與浮點都是大端):回傳位元組與每像素大小。
-/// 8 位元以外的遮罩精度是依 GIMP 原始碼推得,沒有與 GIMP 實際存的檔比對過。
+/// 16 位元整數與 32 位元浮點已和 GIMP 3.2.8 雙向比對(逐值相同);其他精度依 GIMP 原始碼推得。
 fn mask_bytes(data: &[u8], precision: gimp_engine::Precision) -> (Vec<u8>, u32) {
     use gimp_engine::Precision;
     match precision {
@@ -534,6 +534,20 @@ fn mask_bytes(data: &[u8], precision: gimp_engine::Precision) -> (Vec<u8>, u32) 
         Precision::U32 => (data.iter().flat_map(|&v| (v as u32 * 0x0101_0101).to_be_bytes()).collect(), 4),
         Precision::F64 => (data.iter().flat_map(|&v| (v as f64 / 255.0).to_be_bytes()).collect(), 8),
         _ => (data.to_vec(), 1),
+    }
+}
+
+/// 圖層遮罩寫成文件精度:緩衝區已是該精度的小端樣本,換成大端;半精度與 32 / 64 位元由 f32 換算。
+fn deep_mask_bytes(m: &PixelBuffer, precision: gimp_engine::Precision) -> (Vec<u8>, u32) {
+    use gimp_engine::Precision;
+    let wide = |f: &dyn Fn(f32) -> Vec<u8>| m.data.chunks_exact(4).flat_map(|p| f(f32::from_le_bytes([p[0], p[1], p[2], p[3]]))).collect();
+    match (m.format.precision, precision) {
+        (Precision::U8, _) => mask_bytes(&m.data, precision),
+        (Precision::U16, _) => (m.data.chunks_exact(2).flat_map(|p| [p[1], p[0]]).collect(), 2),
+        (_, Precision::F16) => (wide(&|v| crate::fcomp::f32_to_half(v).to_be_bytes().to_vec()), 2),
+        (_, Precision::U32) => (wide(&|v| ((v.clamp(0.0, 1.0) as f64 * u32::MAX as f64).round() as u32).to_be_bytes().to_vec()), 4),
+        (_, Precision::F64) => (wide(&|v| (v as f64).to_be_bytes().to_vec()), 8),
+        _ => (wide(&|v| v.to_be_bytes().to_vec()), 4),
     }
 }
 
@@ -1340,7 +1354,7 @@ impl FileFormat for XcfFormat {
             if info.format.precision == gimp_engine::Precision::F64 {
                 pixels.data = pixels.data.chunks_exact(4).flat_map(|b| value(b).to_le_bytes()).collect();
             }
-            let mask = if l.has_mask { (input.read_mask)(l.id)?.map(|m| mask_bytes(&m.data, info.format.precision)) } else { None };
+            let mask = if l.has_mask { (input.read_mask)(l.id)?.map(|m| deep_mask_bytes(&m, info.format.precision)) } else { None };
             write_layer(&mut o, l, &pixels, mask, info.active_layer == Some(l.id), place, perceptual, info.format.is_gray(), info.colormap.as_deref(), info.format.precision, l.vector.as_ref().and_then(|v| info.paths.iter().position(|p| p.id == v.path)).map(|i| i as u32 + 1), input.extra)?;
         }
         // 自訂通道接在圖層後面(偏移表裡圖層的 0 之後)。
@@ -1647,7 +1661,7 @@ fn load(bytes: &[u8]) -> Result<LoadedImage> {
     // 自訂通道;影像的選取範圍(`PROP_SELECTION`)也存成通道,這裡不載入。
     let mut channels = Vec::new();
     for o in channel_offsets {
-        let (look, buf) = read_channel(&mut r, &head, o, head.width, head.height, props.compression)?;
+        let (look, buf) = read_channel(&mut r, &head, o, head.width, head.height, props.compression, 1)?;
         if !look.is_selection {
             // 引擎依清單順序從 1 配發通道 ID(路徑同)。
             let prefix = format!("{CHANNEL_KEY}{}:", channels.len() + 1);
@@ -1867,7 +1881,6 @@ fn read_effect_offsets(r: &mut In, head: &Header) -> Result<Vec<u64>> {
 }
 
 fn read_effects(r: &mut In, head: &Header, offsets: Vec<u64>, w: u32, h: u32, compression: u8) -> Vec<gimp_engine::extension::LoadedEffect> {
-    // 遮罩只讀 8 位元的文件(更深的精度,遮罩的儲存格式還沒對照過,維持以前的行為:略過)。
     // 讀不懂的濾鏡丟掉(GIMP 對不支援的運算也是丟掉)。
     let mut effects = Vec::new();
     for at in offsets {
@@ -1991,7 +2004,7 @@ fn read_layer(r: &mut In, head: &Header, compression: u8, dpi_y: f32) -> Result<
         let _hierarchy = r.offset()?;
         let mask_offset = r.offset()?;
         let effect_offsets = read_effect_offsets(r, head)?;
-        let mask = if mask_offset != 0 { Some(read_mask(r, head, mask_offset, w, h, compression)?) } else { None };
+        let mask = if mask_offset != 0 { Some(read_layer_mask(r, head, mask_offset, w, h, compression)?) } else { None };
         let effects = read_effects(r, head, effect_offsets, w, h, compression);
         let layer = LoadedLayer {
             extra: kept,
@@ -2142,10 +2155,9 @@ fn read_layer(r: &mut In, head: &Header, compression: u8, dpi_y: f32) -> Result<
         }
     }
     let size = Size { w, h };
-    // 遮罩只讀 8 位元的文件(更深的精度,遮罩的儲存格式還沒對照過,維持以前的行為:略過)。
     // 讀不懂的濾鏡丟掉(GIMP 對不支援的運算也是丟掉)。
     let effects = read_effects(r, head, effect_offsets, w, h, compression);
-    let mask = if mask_offset != 0 { Some(read_mask(r, head, mask_offset, w, h, compression)?) } else { None };
+    let mask = if mask_offset != 0 { Some(read_layer_mask(r, head, mask_offset, w, h, compression)?) } else { None };
     let layer = LoadedLayer {
         extra: kept,
         name,
@@ -2365,7 +2377,13 @@ fn read_path(r: &mut In, at: u64, kept: &mut Vec<gimp_engine::extension::ExtraBl
 
 /// `xcf_load_channel`(圖層遮罩):8 位元灰階的第一層級分塊 → `GRAY8`。
 fn read_mask(r: &mut In, head: &Header, at: u64, w: u32, h: u32, compression: u8) -> Result<PixelBuffer> {
-    read_channel(r, head, at, w, h, compression).map(|(_, buf)| buf)
+    read_channel(r, head, at, w, h, compression, 1).map(|(_, buf)| buf)
+}
+
+/// 圖層遮罩:保留文件精度(浮點儲存的文件回傳 f32,16 位元回傳 u16,小端)。
+fn read_layer_mask(r: &mut In, head: &Header, at: u64, w: u32, h: u32, compression: u8) -> Result<PixelBuffer> {
+    let bytes = if head.wide.is_some() { 4 } else if head.deep { 2 } else { 1 };
+    read_channel(r, head, at, w, h, compression, bytes).map(|(_, buf)| buf)
 }
 
 /// 讀到的通道屬性(`xcf_load_channel_props`);沒寫的用 GIMP 的預設:黑色、不透明、不可見。
@@ -2382,7 +2400,8 @@ struct ChannelProps {
 }
 
 /// 同 `read_mask`,另回傳通道名稱與它是不是影像的選取範圍(`PROP_SELECTION`)。
-fn read_channel(r: &mut In, head: &Header, at: u64, w: u32, h: u32, compression: u8) -> Result<(ChannelProps, PixelBuffer)> {
+/// `bytes` 是回傳樣本的位元組數(1、2、4)。
+fn read_channel(r: &mut In, head: &Header, at: u64, w: u32, h: u32, compression: u8, bytes: usize) -> Result<(ChannelProps, PixelBuffer)> {
     r.seek(at)?;
     if (r.u32()?, r.u32()?) != (w, h) {
         return Err(err("a channel does not match its image's or layer's size"));
@@ -2440,7 +2459,7 @@ fn read_channel(r: &mut In, head: &Header, at: u64, w: u32, h: u32, compression:
         offsets.push(o);
     }
     let max_len = (TILE * TILE) as usize * sample * 3 / 2;
-    let mut data = vec![0u8; (w as usize) * (h as usize)];
+    let mut data = vec![0u8; (w as usize) * (h as usize) * bytes];
     for t in 0..n_tiles {
         let start = offsets[t] as usize;
         let next = offsets.get(t + 1).map(|&o| o as usize).unwrap_or(start + max_len);
@@ -2473,11 +2492,15 @@ fn read_channel(r: &mut In, head: &Header, at: u64, w: u32, h: u32, compression:
                     (false, 2) => (if be { u16::from_be_bytes([p[0], p[1]]) } else { u16::from_le_bytes([p[0], p[1]]) }) as f32 / 65535.0,
                     _ => p[0] as f32 / 255.0,
                 };
-                data[d + x] = (v * 255.0 + 0.5) as u8;
+                match bytes {
+                    1 => data[d + x] = (v * 255.0 + 0.5) as u8,
+                    2 => data[(d + x) * 2..(d + x) * 2 + 2].copy_from_slice(&((v * 65535.0 + 0.5) as u16).to_le_bytes()),
+                    _ => data[(d + x) * 4..(d + x) * 4 + 4].copy_from_slice(&v.to_le_bytes()),
+                }
             }
         }
     }
-    Ok((p, PixelBuffer { size: Size { w, h }, format: PixelFormat::GRAY8, data }))
+    Ok((p, PixelBuffer { size: Size { w, h }, format: crate::layermask::gray_format(bytes), data }))
 }
 
 fn bytes_len(r: &In) -> usize {

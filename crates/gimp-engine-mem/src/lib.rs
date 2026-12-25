@@ -1753,7 +1753,7 @@ fn add_loaded(st: &mut State, layers: Vec<LoadedLayer>, parent: Option<LayerId>,
                 if let Some(m) = &l.mask {
                     g.offset = l.offset;
                     g.size = m.size;
-                    g.mask = Some(layermask::from_pixels(m, (l.mask_show, l.mask_edit, l.mask_apply)));
+                    g.mask = Some(layermask::from_pixels(m, (l.mask_show, l.mask_edit, l.mask_apply), layermask::bytes(&g)));
                 }
                 st.layers.push(g);
                 keep_parasites(st, id, l.extra);
@@ -1773,7 +1773,7 @@ fn add_loaded(st: &mut State, layers: Vec<LoadedLayer>, parent: Option<LayerId>,
         layer.blend = l.blend as BlendMode;
         layer.offset = l.offset;
         layer.effects = loaded_effects(l.effects);
-        layer.mask = l.mask.as_ref().map(|m| layermask::from_pixels(m, (l.mask_show, l.mask_edit, l.mask_apply)));
+        layer.mask = l.mask.as_ref().map(|m| layermask::from_pixels(m, (l.mask_show, l.mask_edit, l.mask_apply), layermask::bytes(&layer)));
         if let Some(t) = l.text {
             layer.kind = gimp_engine::LayerKind::Text;
             layer.text = Some(Arc::new(t));
