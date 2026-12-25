@@ -1438,6 +1438,11 @@ impl Session {
         self.0.engine.print_image(self.0.doc)
     }
 
+    /// Which metadata the document carries: (Exif, XMP, IPTC).
+    pub fn metadata_kinds(&self) -> (bool, bool, bool) {
+        self.0.engine.metadata_kinds(self.0.doc).unwrap_or_default()
+    }
+
     /// File > Export As: the format follows the file extension (PNG, JPEG or WebP).
     pub fn export(&self, path: std::path::PathBuf) -> gimp_engine::Result<()> {
         self.export_with(path, vec![])

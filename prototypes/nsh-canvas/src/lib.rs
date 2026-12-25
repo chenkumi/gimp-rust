@@ -1245,7 +1245,8 @@ async fn load_session(path: std::path::PathBuf) -> Result<Session, String> {
 fn overwrite_source() {
     let note = match session().overwrite_path() {
         None => "There is no imported file to overwrite".to_owned(),
-        Some(path) => match session().export(path.clone()) {
+        // The same metadata choice as in Export As, so overwriting does not bring back what was left out.
+        Some(path) => match session().export_with(path.clone(), global::<ExportChoices>().get_untracked().metadata()) {
             Ok(()) => format!("Exported {}", path.display()),
             Err(e) => format!("Export failed: {e}"),
         },
@@ -6599,7 +6600,9 @@ fn export_image() {
             .await;
         let note = match picked {
             Ok(Some(path)) => {
-                if export_kind(&path).is_some() {
+                // PNG only has metadata switches to ask about.
+                let ask = export_kind(&path).is_some_and(|k| k != ExportKind::Png || k.metadata(session().metadata_kinds()) != (false, false, false));
+                if ask {
                     global::<ExportAsk>().set(ExportAsk(Some(path)));
                     return;
                 }
@@ -6624,6 +6627,7 @@ fn export_to(path: std::path::PathBuf, options: Vec<(String, gimp_engine::Value)
 /// The formats that have something to ask before writing.
 #[derive(Clone, Copy, PartialEq)]
 enum ExportKind {
+    Png,
     Jpeg,
     Webp,
     Tiff,
@@ -6635,6 +6639,7 @@ enum ExportKind {
 
 fn export_kind(path: &std::path::Path) -> Option<ExportKind> {
     match path.extension()?.to_str()?.to_ascii_lowercase().as_str() {
+        "png" => Some(ExportKind::Png),
         "jpg" | "jpeg" | "jpe" => Some(ExportKind::Jpeg),
         "webp" => Some(ExportKind::Webp),
         "tif" | "tiff" => Some(ExportKind::Tiff),
@@ -6642,6 +6647,14 @@ fn export_kind(path: &std::path::Path) -> Option<ExportKind> {
         "gif" => Some(ExportKind::Gif),
         "bmp" => Some(ExportKind::Bmp),
         _ => None,
+    }
+}
+
+impl ExportKind {
+    /// Of the metadata the document has, what this format writes: (Exif, XMP, IPTC).
+    fn metadata(self, (exif, xmp, iptc): (bool, bool, bool)) -> (bool, bool, bool) {
+        let writes_exif = matches!(self, ExportKind::Png | ExportKind::Jpeg | ExportKind::Webp);
+        (exif && writes_exif, xmp && (writes_exif || self == ExportKind::Tiff), iptc && self == ExportKind::Jpeg)
     }
 }
 
@@ -6671,18 +6684,26 @@ struct ExportChoices {
     rgb_format: &'static str,
     rle: bool,
     color_space: bool,
+    exif: bool,
+    xmp: bool,
+    iptc: bool,
 }
 
 impl Default for ExportChoices {
     fn default() -> Self {
-        ExportChoices { quality: 90.0, lossless: false, animation: false, forever: true, delay: 100.0, dispose: "unspecified", force_delay: false, force_dispose: false, compression: "none", bigtiff: false, progressive: true, optimize: true, subsampling: "sub-sampling-1x1", cmyk: false, interlace: false, rgb_format: "", rle: false, color_space: true }
+        ExportChoices { quality: 90.0, lossless: false, animation: false, forever: true, delay: 100.0, dispose: "unspecified", force_delay: false, force_dispose: false, compression: "none", bigtiff: false, progressive: true, optimize: true, subsampling: "sub-sampling-1x1", cmyk: false, interlace: false, rgb_format: "", rle: false, color_space: true, exif: true, xmp: true, iptc: true }
     }
 }
 
 impl ExportChoices {
+    fn metadata(&self) -> Vec<(String, gimp_engine::Value)> {
+        [("include-exif", self.exif), ("include-xmp", self.xmp), ("include-iptc", self.iptc)].map(|(k, v)| (k.to_owned(), gimp_engine::Value::Bool(v))).into()
+    }
+
     fn options(&self, kind: ExportKind) -> Vec<(String, gimp_engine::Value)> {
         use gimp_engine::Value as V;
         let list: Vec<(&str, V)> = match kind {
+            ExportKind::Png => vec![],
             // The JPEG writer takes 0–1, WebP 0–100.
             ExportKind::Jpeg => vec![
                 ("quality", V::Float(self.quality / 100.0)),
@@ -6710,7 +6731,7 @@ impl ExportChoices {
                 ("force-dispose", V::Bool(self.force_dispose)),
             ],
         };
-        list.into_iter().map(|(k, v)| (k.to_owned(), v)).collect()
+        list.into_iter().map(|(k, v)| (k.to_owned(), v)).chain(self.metadata()).collect()
     }
 }
 
@@ -6730,6 +6751,7 @@ fn export_panel(kind: ExportKind) -> View {
     };
     let mut p = panel().min_w(px(DIALOG_W)).child(text(|| "Export options".to_owned()).text_color(rgb(TEXT())));
     p = match kind {
+        ExportKind::Png => p,
         ExportKind::Jpeg => {
             let mut row = radio_row();
             for (label, value) in [("4:4:4", "sub-sampling-1x1"), ("4:2:2", "sub-sampling-2x1"), ("4:4:0", "sub-sampling-1x2"), ("4:2:0", "sub-sampling-2x2")] {
@@ -6793,6 +6815,16 @@ fn export_panel(kind: ExportKind) -> View {
             },
         )),
     };
+    let (exif, xmp, iptc) = kind.metadata(session().metadata_kinds());
+    if exif {
+        p = p.child(export_switch("Include Exif", |c| c.exif, |c| c.exif = !c.exif));
+    }
+    if xmp {
+        p = p.child(export_switch("Include XMP", |c| c.xmp, |c| c.xmp = !c.xmp));
+    }
+    if iptc {
+        p = p.child(export_switch("Include IPTC", |c| c.iptc, |c| c.iptc = !c.iptc));
+    }
     p.child(
         view()
             .flex_row()

@@ -1,6 +1,6 @@
 //! EXIF / XMP / IPTC 經過 JPEG → XCF → PNG → JPEG 仍在;EXIF 方向改回 1。
 
-use gimp_engine::{BlendSpace, ColorSpace, Command, Engine, PixelFormat, Resolution, Size, Unit};
+use gimp_engine::{BlendSpace, ColorSpace, Command, Engine, PixelFormat, Resolution, Size, Unit, Value};
 use gimp_engine_mem::MemEngine;
 
 fn has(bytes: &[u8], part: &[u8]) -> bool {
@@ -55,6 +55,13 @@ fn metadata_survives_format_changes() {
     // IPTC 只有 JPEG 寫得出來,經 XCF 保留。
     let again = std::fs::read(export(open(dir.join("b.xcf")), "e.jpg")).unwrap();
     assert!(has(&again, b"8BIM-iptc"));
+    // `include-*` 關掉的那幾種不寫進匯出檔。
+    let doc = open(dir.join("b.xcf"));
+    let path = dir.join("j.jpg");
+    let options = ["include-exif", "include-xmp", "include-iptc"].map(|k| (k.to_owned(), Value::Bool(false))).into();
+    e.execute(Command::ExportImage { doc, path: path.clone(), format: None, options }).unwrap();
+    let bare = std::fs::read(path).unwrap();
+    assert!(!has(&bare, &exif(1)) && !has(&bare, b"<xmp/>") && !has(&bare, b"8BIM-iptc"));
     let _ = std::fs::remove_dir_all(dir);
 }
 

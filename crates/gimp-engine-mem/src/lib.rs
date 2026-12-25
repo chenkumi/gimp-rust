@@ -1182,7 +1182,9 @@ impl Inner {
                         args.extend([(name.into(), gimp_engine::Value::Float(v as f64))]);
                     }
                 }
-                fmt.save(&SaveInput { info: &info, read_layer: &read_layer, read_mask: &read_mask, read_channel: &read_channel, extra: &st.extra }, &mut out, &args)?;
+                // `include-exif` / `include-xmp` / `include-iptc`(名稱照 `GimpExportProcedure`,預設都帶出)。
+                let extra = metadata::included(&st.extra, &args);
+                fmt.save(&SaveInput { info: &info, read_layer: &read_layer, read_mask: &read_mask, read_channel: &read_channel, extra: &extra }, &mut out, &args)?;
                 Ok(CommandOutcome { revision: info.revision, ..Default::default() })
             }
             command @ (Command::SaveDocument { .. } | Command::SaveCopy { .. }) => {

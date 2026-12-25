@@ -4,13 +4,29 @@
 //! 未對齊:不解析內容(只把 EXIF 方向改回 1),所以尺寸、縮圖等欄位不更新;沒有關掉寫出的選項;TIFF 的 EXIF(子 IFD)與 IPTC 不處理;
 //! XCF 用本專案自己的 parasite,不與 GIMP 的 `gimp-image-metadata` 互轉。
 
-use gimp_engine::extension::ExtraBlock;
+use gimp_engine::extension::{Args, ExtraBlock};
+use gimp_engine::{DocId, Result, Value};
 
 /// TIFF 結構(不含 `Exif\0\0`)。
 pub(crate) const EXIF: &str = "meta:exif";
 pub(crate) const XMP: &str = "meta:xmp";
 /// JPEG APP13 在 `Photoshop 3.0\0` 之後的內容。
 pub(crate) const IPTC: &str = "meta:iptc";
+
+/// 匯出要帶出的區塊:`include-*` 選項為 `false` 的那一種拿掉。
+pub(crate) fn included(extra: &[ExtraBlock], options: &Args) -> Vec<ExtraBlock> {
+    let dropped = |key: &str| [(EXIF, "include-exif"), (XMP, "include-xmp"), (IPTC, "include-iptc")].iter().any(|(k, name)| *k == key && matches!(options.get(*name), Some(Value::Bool(false))));
+    extra.iter().filter(|b| !dropped(&b.key)).cloned().collect()
+}
+
+impl crate::MemEngine {
+    /// 文件帶有哪些 metadata:(Exif, XMP, IPTC)。
+    pub fn metadata_kinds(&self, doc: DocId) -> Result<(bool, bool, bool)> {
+        let st = self.inner.slot(doc)?.core.lock().unwrap().state().clone();
+        let has = |key: &str| st.extra.iter().any(|b| b.key == key);
+        Ok((has(EXIF), has(XMP), has(IPTC)))
+    }
+}
 
 const JPEG_HEADERS: [(&str, u8, &[u8]); 3] = [(EXIF, 0xE1, b"Exif\0\0"), (XMP, 0xE1, b"http://ns.adobe.com/xap/1.0/\0"), (IPTC, 0xED, b"Photoshop 3.0\0")];
 const PNG_XMP: &[u8] = b"XML:com.adobe.xmp\0\0\0\0\0";
