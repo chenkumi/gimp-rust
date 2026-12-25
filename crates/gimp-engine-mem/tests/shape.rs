@@ -1,7 +1,7 @@
-//! 形狀(`gimpshapetool.c`):直接畫在圖層上或新圖層上;先填滿再描邊。
+//! 形狀(`gimpshapetool.c`):直接畫在圖層上或新的向量圖層上;先填滿再描邊。
 
 use gimp_engine::command::StrokeStyle;
-use gimp_engine::{BlendSpace, ColorSpace, Command, Engine, PathNode, PathStroke, PixelFormat, Resolution, Rgba, Size, Unit};
+use gimp_engine::{BlendSpace, ColorSpace, Command, Engine, LayerKind, PathNode, PathStroke, PixelFormat, Resolution, Rgba, Size, Unit};
 use gimp_engine_mem::MemEngine;
 
 #[test]
@@ -36,6 +36,9 @@ fn a_shape_goes_on_a_new_layer_filled_then_stroked_in_one_undo_step() {
     let added = out.created_layers[0];
     let info = e.document(doc).unwrap();
     assert_eq!((info.layers.len(), info.layers.iter().find(|l| l.id == added).unwrap().name.as_str()), (2, "Rectangle"));
+    assert_eq!(info.layers.iter().find(|l| l.id == added).unwrap().kind, LayerKind::Vector);
+    assert_eq!((info.paths.len(), info.paths[0].name.as_str()), (1, "Rectangle"));
     e.undo(doc).unwrap();
-    assert_eq!(e.document(doc).unwrap().layers.len(), 1, "one undo step");
+    let info = e.document(doc).unwrap();
+    assert_eq!((info.layers.len(), info.paths.len()), (1, 0), "one undo step");
 }

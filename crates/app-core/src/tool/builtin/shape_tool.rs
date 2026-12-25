@@ -5,8 +5,9 @@
 //! `gimpshapeoptions.c` (defaults: line, fixed aspect ratio and expand from center off, 3 sides, clockwise, fill and
 //! stroke on, stroke width 6, miter limit 10).
 //!
-//! Not aligned: there are no vector layers, so without "Draw on active layer" the shape is rasterized onto a new layer;
-//! the fill takes the background colour and the stroke the foreground colour (GIMP has its own two colours, white and
+//! Without "Draw on active layer" the engine makes a vector layer and keeps the path, like GIMP.
+//!
+//! Not aligned: the fill takes the background colour and the stroke the foreground colour (GIMP has its own two colours, white and
 //! black by default); no patterns, dashes, cap or join choices.
 
 use gimp_engine::command::StrokeStyle;
@@ -267,8 +268,9 @@ fn command(start: Point, current: Point, env: &ToolEnv) -> Option<Command> {
     let on_layer = o.bool("draw-on-layers").unwrap_or(false);
     let open = matches!(p.shape, Shape::Line | Shape::Spiral);
     let fill = (o.bool("enable-fill").unwrap_or(true) && !open).then_some(env.bg);
-    // With neither there would be nothing to see, so the outline is drawn (as GIMP does on a raster layer).
-    let stroked = o.bool("enable-stroke").unwrap_or(true) || fill.is_none();
+    // With neither there would be nothing to see, so the outline is drawn on a raster layer, as GIMP does; a vector
+    // layer follows the switches.
+    let stroked = o.bool("enable-stroke").unwrap_or(true) || (on_layer && fill.is_none());
     let width = o.float("stroke-width").unwrap_or(6.0) as f32;
     Some(Command::DrawShape {
         doc: env.doc,

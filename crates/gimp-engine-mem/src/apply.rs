@@ -2057,16 +2057,15 @@ fn apply_inner(work: &mut Work, cmd: Command, env: &Env<'_>) -> Result<CommandOu
             if strokes.iter().all(|s| s.nodes.len() < 2) {
                 return Err(EngineError::NotAllowed("not enough points to draw".into()));
             }
-            let layer = match new_layer {
-                Some(name) => {
-                    let add = Command::AddLayer { doc: env.doc, name, kind: LayerKind::Raster, at: LayerPosition::Above(layer) };
-                    let added = apply_inner(work, add, env)?;
-                    let id = added.created_layers[0];
-                    out.created_layers.push(id);
-                    id
-                }
-                None => layer,
-            };
+            // 新圖層是向量圖層(`gimp_shape_tool_button_release`):路徑留在清單裡、名稱同形狀,一起算一個復原步驟。
+            if let Some(name) = new_layer {
+                add_path(work, &name, strokes);
+                let path = work.state.paths[0].id;
+                work.state.active = Some(layer);
+                let stroke = stroke.map(|(color, width, style)| gimp_engine::VectorStroke { width, color, style });
+                let params = gimp_engine::VectorParams { path, fill, stroke };
+                return apply_inner(work, Command::AddVectorLayer { doc: env.doc, params }, env);
+            }
             if let Some(color) = fill {
                 let mask = crate::path::to_selection(work.state.size, &strokes);
                 paint_path_mask(work, env, layer, color, mask)?;
