@@ -112,7 +112,9 @@ fn diff(dir: &Path) {
             if p[3] == 0 && q[3] == 0 {
                 continue;
             }
-            let d = (0..4).map(|i| p[i].abs_diff(q[i])).max().unwrap();
+            // 顏色比預乘後的值:半透明處攤平時顏色由預乘 8 位元還原,低 alpha 的幾階差異只是量化。
+            let pm = |v: u8, a: u8| ((u32::from(v) * u32::from(a) + 127) / 255) as u8;
+            let d = (0..3).map(|i| pm(p[i], p[3]).abs_diff(pm(q[i], q[3]))).max().unwrap().max(p[3].abs_diff(q[3]));
             max = max.max(d);
             sum += d as u64;
             differing += (d > 1) as u64;

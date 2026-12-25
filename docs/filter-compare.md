@@ -1,9 +1,10 @@
 # 濾鏡與 GIMP 的比對
 
-做法見 `crates/gimp-engine-mem/examples/filter_compare.rs`:256×192 的測試圖(右下角半透明),每個可當效果的濾鏡跑預設值與一組非預設值,本專案匯出 PNG,同一個效果存成 XCF 由 GIMP 3.2.8 套用後匯出,逐像素比較。不套濾鏡時兩邊最大差 1,所以最大差 ≤ 2 視為一致。2026-12-25 重跑的結果:可比的 227 組中 187 組一致。另有 7 組沒有 GIMP 輸出。
+做法見 `crates/gimp-engine-mem/examples/filter_compare.rs`:256×192 的測試圖(右下角半透明),每個可當效果的濾鏡跑預設值與一組非預設值,本專案匯出 PNG,同一個效果存成 XCF 由 GIMP 3.2.8 套用後匯出,逐像素比較。顏色比的是預乘 alpha 後的值(半透明處攤平時顏色由預乘 8 位元還原,低 alpha 的幾階差異只是量化)。不套濾鏡時兩邊最大差 1,所以最大差 ≤ 2 視為一致。2026-12-25 重跑的結果:可比的 228 組中 197 組一致。另有 7 組沒有 GIMP 輸出。
 
 ## 這次修掉的
 
+- Red Eye:GEGL 的係數是 `double`,剛好在邊界的像素用 f32 算會判錯(最大差 35 → 一致)。
 - XCF:第五、六輪的濾鏡沒有對照表,GIMP 開檔時整個丟掉;產生器濾鏡沒寫圖層寬高,GIMP 用 1024×768。
 - 雜訊濾鏡(RGB、HSV、LCH、Hurl、Pick、Slur、Spread)用自製亂數:改用 `GeglRandom`。
 - 正弦的 `ROUND`、image-gradient 的輸出色彩空間與 alpha。
@@ -50,5 +51,6 @@ Displace、Variable Blur、Bump Map 的差異來自 GIMP 端沒有遮罩圖,不�
 | Little Planet、Panorama Projection | 241 / ≤ 3% | 少量像素 |
 | Waterpixels | 159 / 4%(預設) | 少量區域邊界。非預設值是隨機填色,GEGL 每次用 `g_random_int ()` 當種子,無法比 |
 | Waves、Ripple、Lens Distortion、Circular Motion Blur | 12–125 / ≤ 0.5% | 少量像素 |
-| Kaleidoscope、Mosaic、Zoom Motion Blur、Color to Alpha | 7–41 / ≤ 16% | 多在邊界或半透明處 |
-| Color Rotate、Red Eye、Oilify、Noise Spread、CIE LCh Noise、Bloom、Linear Motion Blur | 3–35 / 極少(Bloom 6%) | |
+| Kaleidoscope、Mosaic | 27–41 / ≤ 16% | 多在邊界或半透明處 |
+| Color Rotate(非預設) | 21 / 3 個像素 | 飽和度剛好等於灰色門檻 0.1:8 位元轉浮點和 babl 差一個尾數 |
+| Oilify、Noise Spread、CIE LCh Noise、Bloom | 3–13 / 極少(Bloom 5%) | |

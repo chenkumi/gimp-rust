@@ -1045,8 +1045,10 @@ fn saturation(args: &Args) -> PixelFn {
 fn red_eye_removal(args: &Args) -> PixelFn {
     let adjust = ((arg(args, "threshold", 0.4) - 0.4) * 2.0) as f32;
     Box::new(move |[r, g, b, a]| {
-        let (red, green, blue) = (r * 0.513_333_3, g, b * 0.193_333_3);
-        let r = if red >= green - adjust && red >= blue - adjust { ((green + blue) / (2.0 * 0.513_333_3)).clamp(0.0, 1.0) } else { r };
+        // GEGL 的係數是 double:乘積與商用 double 算完才截成 float,剛好在邊界的像素結果不同。
+        const RED: f64 = 0.5133333;
+        let (red, green, blue) = ((f64::from(r) * RED) as f32, g, (f64::from(b) * 0.1933333) as f32);
+        let r = if red >= green - adjust && red >= blue - adjust { ((f64::from(green + blue) / (2.0 * RED)) as f32).clamp(0.0, 1.0) } else { r };
         [r, g, b, a]
     })
 }
@@ -1893,6 +1895,13 @@ mod tests {
         // 灰色「改成」指定的色相與飽和度(預設色相 0、飽和度 0 還是灰);threshold 0.1、飽和度 1 → 暗紅。
         let g = color_rotate(&args(&[("threshold", 0.1), ("saturation", 1.0)]))([0.5, 0.5, 0.5, 1.0]);
         assert!((g[0] - 0.5).abs() < 1e-5 && g[1].abs() < 1e-5 && g[2].abs() < 1e-5, "{g:?}");
+    }
+
+    /// (150, 77, ·):紅色分量乘上 GEGL 的 double 係數後略小於綠色,不算紅眼;用 f32 算會判成相等。
+    #[test]
+    fn red_eye_boundary_is_evaluated_in_double_precision() {
+        let p = [150.0 / 255.0, 77.0 / 255.0, 215.0 / 255.0, 1.0];
+        assert_eq!(red_eye_removal(&args(&[]))(p), p);
     }
 
     #[test]
