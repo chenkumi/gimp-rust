@@ -901,6 +901,44 @@ fn set_chrome(f: impl FnOnce(&mut Chrome)) {
     global::<Chrome>().set(c);
 }
 
+#[derive(Debug, PartialEq)]
+enum WheelAction {
+    Zoom(f32),
+    /// How far the image moves on screen.
+    Pan(f32, f32),
+}
+
+/// GIMP's wheel (`gimpdisplayshell-tool-events.c` `GDK_SCROLL`, `gimp_scroll_adjustment_values`,
+/// `GIMP_ZOOM_SMOOTH`): Ctrl zooms by 1.1 a notch, otherwise the view scrolls, with Shift swapping the axes. A notch
+/// scrolls `min(page / 2, page^(2/3))`; a precision device (touchpad, tablet gestures) scrolls by its own points.
+fn wheel_action((dx, dy): (f32, f32), precise: bool, control: bool, shift: bool, page: (f32, f32)) -> WheelAction {
+    let notch = if precise { 48.0 } else { 3.0 };
+    if control {
+        let n = dy / notch;
+        return WheelAction::Zoom(if n < 0.0 { 1.0 - 0.1 * n } else { 1.0 / (1.0 + 0.1 * n) });
+    }
+    let (x, y) = if shift { (dy, dx) } else { (dx, dy) };
+    let unit = |page: f32| if precise { 1.0 } else { (page / 2.0).min(page.powf(2.0 / 3.0)) / notch };
+    WheelAction::Pan(-x * unit(page.0), -y * unit(page.1))
+}
+
+#[cfg(test)]
+mod wheel_tests {
+    use super::{WheelAction, wheel_action};
+
+    #[test]
+    fn the_wheel_scrolls_and_control_zooms_like_gimp() {
+        let page = (1000.0, 512.0);
+        // One notch down (3 lines): the view goes down, so the image moves up by 512^(2/3) = 64.
+        let WheelAction::Pan(x, y) = wheel_action((0.0, 3.0), false, false, false, page) else { panic!("not a pan") };
+        assert!(x == 0.0 && (y + 64.0).abs() < 0.01, "{x} {y}");
+        let WheelAction::Pan(x, y) = wheel_action((0.0, 3.0), false, false, true, page) else { panic!("not a pan") };
+        assert!((x + 100.0).abs() < 0.01 && y == 0.0, "shift scrolls sideways: {x} {y}");
+        assert_eq!(wheel_action((10.0, -20.0), true, false, false, page), WheelAction::Pan(-10.0, 20.0));
+        assert_eq!(wheel_action((0.0, -3.0), false, true, false, page), WheelAction::Zoom(1.1));
+    }
+}
+
 /// Window menu: the dockable panels (only the ones this front end has) and "Hide Docks". GIMP also lists the open images here;
 /// menus are static, so that list is the Images panel.
 fn window_entries() -> Vec<Entry> {
@@ -10851,13 +10889,24 @@ pub fn App() -> impl IntoElement {
                         _ => {}
                     })
                     .on_wheel(|e: &WheelEvent| {
-                        let dy = match e.delta {
-                            WheelDelta::Points(p) => p.y.0,
-                            WheelDelta::Lines(l) => l.y * 20.0,
+                        // NSH counts scrolling right and down as positive; a mouse notch is 3 lines or 48 points.
+                        let (delta, precise) = match e.delta {
+                            WheelDelta::Points(p) => ((p.x.0, p.y.0), true),
+                            WheelDelta::Lines(l) => ((l.x, l.y), false),
                         };
                         let mut v = effective_vp();
-                        let (x, y) = unturned(e.position.x.0, e.position.y.0);
-                        v.zoom_at(x, y, (dy * 0.002).exp());
+                        let size = global::<ViewSize>().get_untracked();
+                        match wheel_action(delta, precise, e.modifiers.ctrl, e.modifiers.shift, (size.0, size.1)) {
+                            WheelAction::Zoom(factor) => {
+                                let (x, y) = unturned(e.position.x.0, e.position.y.0);
+                                v.zoom_at(x, y, factor);
+                            }
+                            WheelAction::Pan(x, y) => {
+                                // Screen directions, also when the view is rotated or flipped.
+                                let (from, to) = (unturned(0.0, 0.0), unturned(x, y));
+                                v.pan_by(to.0 - from.0, to.1 - from.1);
+                            }
+                        }
                         store_user_vp(v);
                     })
                     .on_mouse_move(|e: &MouseEvent| {
