@@ -476,10 +476,15 @@ fn layer(header: &Header, r: &mut Reader, rec: &Record) -> Result<LoadedLayer> {
     if let LoadedContent::Raster(b) = &mut out.content {
         b.format = header.format();
     }
-    // 遮罩鋪成圖層大小:範圍外是預設值。
+    // 遮罩鋪成圖層大小:範圍外是預設值。群組紀錄的矩形是空的,遮罩和畫布同大(`psd-load.c` 的群組 `l_w`、`l_h`)。
+    let target = match rec.section {
+        1 | 2 => Area { top: 0, left: 0, w: header.size.w as usize, h: header.size.h as usize },
+        _ => rec.area,
+    };
+    let Area { w, h, .. } = target;
     if let (Some((m, default, flags)), Some(plane)) = (rec.mask, mask) {
         let relative = flags & 1 != 0;
-        let (dx, dy) = if relative { (m.left, m.top) } else { (m.left - rec.area.left, m.top - rec.area.top) };
+        let (dx, dy) = if relative { (m.left, m.top) } else { (m.left - target.left, m.top - target.top) };
         let mut data = vec![default; w * h];
         for y in 0..m.h as i64 {
             for x in 0..m.w as i64 {
@@ -499,7 +504,7 @@ fn layer(header: &Header, r: &mut Reader, rec: &Record) -> Result<LoadedLayer> {
     out.blend = rec.section_mode.unwrap_or(rec.mode);
     out.flags.clip_to_backdrop = rec.clipping;
     perceptual(&mut out);
-    out.offset = Point { x: rec.area.left as i32, y: rec.area.top as i32 };
+    out.offset = Point { x: target.left as i32, y: target.top as i32 };
     Ok(out)
 }
 

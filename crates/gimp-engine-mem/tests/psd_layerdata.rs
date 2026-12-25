@@ -1,4 +1,4 @@
-//! PSD 的文字圖層與圖層樣式(測試檔見 `data/ag-psd-LICENSE.txt`)。
+//! PSD 的文字圖層與圖層樣式(測試檔的來源與授權見 `data/*-LICENSE.txt`)。
 
 use gimp_engine::{Command, DocId, Engine, LayerInfo, LayerKind};
 use gimp_engine_mem::MemEngine;
@@ -58,3 +58,15 @@ fn a_filter_with_a_blend_mode_survives_reopening() {
     let _ = std::fs::remove_file(path);
     assert_eq!(e.document(again).unwrap().layers[0].effects.len(), 1);
 }
+
+/// 群組紀錄的矩形是空的,遮罩要依自己的矩形讀(這個檔案的群組遮罩挖出 MASK 字樣)。
+#[test]
+fn a_group_mask_is_loaded() {
+    let e = MemEngine::new();
+    let doc = open(&e, data("psd-tools-group-mask.psd"));
+    e.execute(Command::NewLayerFromVisible { doc }).unwrap();
+    let top = e.document(doc).unwrap().layers[0].id;
+    let (pixels, _) = e.read_layer(doc, top, gimp_engine::Rect::new(19, 20, 1, 1)).unwrap();
+    assert_eq!(pixels.data, [255, 255, 255, 255], "the cutout shows the white background");
+}
+
