@@ -50,10 +50,10 @@ pub fn move_options() -> Vec<ToolOptionSpec> {
 }
 
 /// 顏色輸出啟用時,把目前漸層取樣交給引擎(`gimp_paint_options_get_gradient_color`)。
-pub(super) fn color_ramp(dynamics: gimp_engine::command::Dynamics, env: &crate::tool::ToolEnv) -> Option<Vec<gimp_engine::Rgba>> {
+pub(super) fn color_ramp(dynamics: gimp_engine::command::Dynamics, env: &crate::tool::ToolEnv) -> Option<std::sync::Arc<[gimp_engine::Rgba]>> {
     match dynamics {
         gimp_engine::command::Dynamics::Custom(c) if c.inputs[gimp_engine::command::CustomDynamics::COLOR] != 0 => {
-            env.gradient.map(|g| (0..256).map(|i| g.color_at(i as f64 / 255.0, false, env.fg, env.bg)).collect())
+            env.gradient.map(|g| (0..256).map(|i| g.color_at(i as f64 / 255.0, false, env.fg, env.bg)).collect::<Vec<_>>().into())
         }
         _ => None,
     }
