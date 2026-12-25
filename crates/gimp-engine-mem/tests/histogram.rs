@@ -63,3 +63,21 @@ fn only_the_selection_counts_and_its_value_is_the_weight() {
     assert_eq!(h.value(Ch::Blue, 255), 4.0);
     assert_eq!(h.count(Ch::Value, 0, 255), 4.0);
 }
+
+/// 16 位元文件用 1024 格:8 位元分不開的兩個值落在不同的格。
+#[test]
+fn deep_documents_use_1024_bins() {
+    use gimp_engine::{BlendSpace, ColorSpace, Command, Engine, PixelFormat, Resolution, Rgba, Size, Unit};
+    let e = gimp_engine_mem::MemEngine::new();
+    let v = 0.5 + 0.002;
+    let doc = e
+        .execute(Command::NewDocument { size: Size { w: 2, h: 2 }, format: PixelFormat::RGBA16, color_space: ColorSpace::SRGB, blend_space: BlendSpace::Linear, background: Some(Rgba { r: v, g: 0.5, b: 0.5, a: 1.0 }), resolution: Resolution::default(), unit: Unit::Pixel, icc_profile: None })
+        .unwrap()
+        .created_docs[0];
+    let h = e.histogram(doc, e.document(doc).unwrap().layers[0].id).unwrap();
+    assert_eq!(h.len(), 1024);
+    use gimp_engine_mem::HistogramChannel::{Green, Red};
+    let at = |ch| (0..h.len()).find(|&i| h.value(ch, i) > 0.0).unwrap();
+    assert_eq!(at(Green), 512);
+    assert!(at(Red) > at(Green), "{} {}", at(Red), at(Green));
+}

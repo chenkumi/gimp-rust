@@ -6068,7 +6068,7 @@ fn histogram_columns() -> Vec<(usize, f32)> {
     if max <= 0.0 {
         return (0..HISTO_COLUMNS).map(|i| (i, 0.0)).collect();
     }
-    let per = app_core::HISTOGRAM_BINS / HISTO_COLUMNS;
+    let per = h.len() / HISTO_COLUMNS;
     // `gimphistogramview.c`: the logarithmic scale draws log(value) against log(max).
     let scale = |v: f64| if ch.log { if v > 1.0 { v.ln() / max.ln().max(f64::MIN_POSITIVE) } else { 0.0 } } else { v / max };
     (0..HISTO_COLUMNS)
@@ -6083,7 +6083,7 @@ fn histogram_stats() -> String {
     let _ = model().histogram_serial;
     let ch = global::<HistoView>().get().channel;
     let Some(h) = session().histogram() else { return String::new() };
-    let last = app_core::HISTOGRAM_BINS - 1;
+    let last = h.len() - 1;
     let rgb = ch == app_core::HistogramChannel::Rgb;
     // As the editor: RGB combines three histograms, so pixel counts are divided by three.
     let div = if rgb { 3.0 } else { 1.0 };
@@ -6136,7 +6136,7 @@ fn histogram_section() -> impl IntoElement {
                         .on_touch(|e: &nsh_core::TouchEvent| {
                             use nsh_core::TouchPhase;
                             let Some(p) = e.points.iter().find(|p| p.changed).or(e.points.first()) else { return };
-                            let bins = app_core::HISTOGRAM_BINS;
+                            let bins = session().histogram().map_or(app_core::HISTOGRAM_BINS, |h| h.len());
                             let bin = ((p.location.x.0 / (global::<SideWidth>().get().0 - 2.0 * PAD) * bins as f32) as i64).clamp(0, bins as i64 - 1) as usize;
                             let v = global::<HistoView>().get();
                             let range = match (e.phase, v.range) {
@@ -6151,7 +6151,7 @@ fn histogram_section() -> impl IntoElement {
                         .child(each(histogram_columns, |c: &(usize, f32)| c.0, move |item: ReadSignal<(usize, f32)>, _| {
                             let col = move || item.get().0;
                             let inside = move || {
-                                let per = app_core::HISTOGRAM_BINS / HISTO_COLUMNS;
+                                let per = session().histogram().map_or(app_core::HISTOGRAM_BINS, |h| h.len()) / HISTO_COLUMNS;
                                 global::<HistoView>().get().range.is_none_or(|(a, b)| {
                                     let (a, b) = (a.min(b), a.max(b));
                                     col() * per <= b && (col() + 1) * per > a
@@ -7846,7 +7846,7 @@ fn curve_picture() -> ImageSrc {
         let on_grid = x % (n / 4) == 0 || y % (n / 4) == 0 || x == n - 1 || y == n - 1;
         let filled = max > 0.0
             && histogram.as_ref().is_some_and(|h| {
-                let bin = x * app_core::HISTOGRAM_BINS / n;
+                let bin = x * h.len() / n;
                 let v = h.value(channel, bin);
                 // `gimphistogramview.c`:對數刻度畫 log(value) 對 log(max)。
                 let h = if editor.log_scale { if v > 1.0 { v.ln() / max.ln().max(f64::MIN_POSITIVE) } else { 0.0 } } else { v / max };
@@ -8007,7 +8007,7 @@ fn adjust_histogram(a: &DialogSpec, markers: &'static [&'static str]) -> ImageSr
     let mut px = vec![0u8; W * HT * 4];
     for (i, p) in px.chunks_exact_mut(4).enumerate() {
         let (x, y) = (i % W, i / W);
-        let filled = max > 0.0 && histogram.as_ref().is_some_and(|h| (HT - 1 - y) as f64 <= h.value(channel, x * app_core::HISTOGRAM_BINS / W) / max * (HT - 1) as f64);
+        let filled = max > 0.0 && histogram.as_ref().is_some_and(|h| (HT - 1 - y) as f64 <= h.value(channel, x * h.len() / W) / max * (HT - 1) as f64);
         p.copy_from_slice(&rgb8(if lines.contains(&x) { TEXT() } else if filled { BTN() } else { BG() }));
     }
     ImageSrc::rgba(W as u32, HT as u32, px)
