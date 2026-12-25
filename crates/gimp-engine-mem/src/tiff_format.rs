@@ -812,6 +812,37 @@ fn fax4(data: &[u8], row: usize, width: u16) -> Vec<u8> {
     encoder.finish().map(|w| w.finish()).unwrap_or_default()
 }
 
+/// CCITT Group 3(T.4 一維,libtiff 的預設):每列是 EOL 接黑白交替的長度碼,從白開始。
+fn fax3(data: &[u8], row: usize, width: usize) -> Vec<u8> {
+    use fax::BitWriter;
+    let mut out = fax::VecWriter::new();
+    for line in data.chunks(row) {
+        // `VecWriter` 寫入不會失敗。
+        let _ = out.write(fax::maps::EOL);
+        let black = |x: usize| line[x / 8] >> (7 - x % 8) & 1 == 1;
+        let (mut x, mut colour) = (0, false);
+        while x < width {
+            let start = x;
+            while x < width && black(x) == colour {
+                x += 1;
+            }
+            let table = if colour { &fax::maps::black::ENTRIES } else { &fax::maps::white::ENTRIES };
+            // 表的前 64 項是終止碼(長度 = 索引),之後是 64 的倍數的補充碼,最大 2560。
+            let mut n = x - start;
+            while n >= 2560 {
+                let _ = out.write(table[63 + 2560 / 64].1);
+                n -= 2560;
+            }
+            if n >= 64 {
+                let _ = out.write(table[63 + n / 64].1);
+            }
+            let _ = out.write(table[n % 64].1);
+            colour = !colour;
+        }
+    }
+    out.finish()
+}
+
 fn pack(mut data: Vec<u8>, compression: u16, row: usize) -> Vec<u8> {
     match compression {
         5 => weezl::encode::Encoder::with_tiff_size_switch(weezl::BitOrder::Msb, 8).encode(&data).unwrap_or_default(),
@@ -875,7 +906,9 @@ fn encode(pages: &[Out], c: &Common<'_>) -> Vec<u8> {
         if predictor {
             difference(&mut data, row, channels, sample);
         }
-        if c.compression == 4 {
+        if c.compression == 3 {
+            out.extend_from_slice(&fax3(&data, row, p.size.w as usize));
+        } else if c.compression == 4 {
             out.extend_from_slice(&fax4(&data, row, p.size.w as u16));
         } else if c.compression == 7 {
             // 一頁一條完整的 JPEG;尺寸與型態在 `save` 檢查過。
@@ -907,6 +940,9 @@ fn encode(pages: &[Out], c: &Common<'_>) -> Vec<u8> {
         fields.push((tag::COMPRESSION, short(&[c.compression])));
         if predictor {
             fields.push((tag::PREDICTOR, short(&[2])));
+        }
+        if c.compression == 3 {
+            fields.push((tag::T4_OPTIONS, long(0)));
         }
         if c.float {
             fields.push((tag::SAMPLE_FORMAT, short(&vec![3; channels])));
@@ -949,6 +985,8 @@ fn encode(pages: &[Out], c: &Common<'_>) -> Vec<u8> {
         if let Some(icc) = c.icc.filter(|_| !c.cmyk) {
             fields.push((tag::ICC, (7, icc.len(), icc.to_vec())));
         }
+        // TIFF 規定欄位依標籤編號遞增。
+        fields.sort_by_key(|f| f.0);
         // 放不進欄位的值放在 IFD 前面。
         let entries: Vec<(u16, u16, usize, Vec<u8>)> = fields
             .into_iter()
@@ -1098,6 +1136,7 @@ impl FileFormat for TiffFormat {
                 Some(Value::String(s)) if s == "packbits" => 32773,
                 Some(Value::String(s)) if s == "adobe_deflate" => 8,
                 Some(Value::String(s)) if s == "jpeg" => 7,
+                Some(Value::String(s)) if s == "ccittfax3" => 3,
                 Some(Value::String(s)) if s == "ccittfax4" => 4,
                 _ => 1,
             },
@@ -1107,8 +1146,8 @@ impl FileFormat for TiffFormat {
         if common.cmyk && (common.gray || common.colormap.is_some() || common.float || common.sample > 2 || common.compression == 7) {
             return Err(err("CMYK needs an 8 or 16-bit RGB image and is not available with JPEG compression"));
         }
-        if common.compression == 4 && (!common.colormap.is_some_and(is_black_and_white) || pages.iter().any(|p| p.alpha || p.size.w > 65535)) {
-            return Err(err("CCITT Group 4 compression needs a black and white indexed image without an alpha channel"));
+        if matches!(common.compression, 3 | 4) && (!common.colormap.is_some_and(is_black_and_white) || pages.iter().any(|p| p.alpha || p.size.w > 65535)) {
+            return Err(err("CCITT fax compression needs a black and white indexed image without an alpha channel"));
         }
         if common.compression == 7 {
             if common.sample != 1 || common.colormap.is_some() || pages.iter().any(|p| p.alpha) {
@@ -1181,7 +1220,7 @@ mod tests {
     fn black_and_white_pages_are_one_bit_and_take_group_4() {
         let rgba: Vec<u8> = (0..20 * 4).flat_map(|i| if i % 20 < 7 { [0, 0, 0, 255] } else { [255, 255, 255, 255] }).collect();
         let map = [[0, 0, 0], [255, 255, 255]];
-        for compression in [1, 4, 5] {
+        for compression in [1, 3, 4, 5] {
             let page = Out { size: Size { w: 20, h: 4 }, rgba: rgba.clone(), name: "p".into(), offset: Point { x: 0, y: 0 }, alpha: false };
             let c = Common { sample: 1, float: false, gray: false, colormap: Some(&map), resolution: Resolution { x: 72.0, y: 72.0 }, icc: None, compression, big: false, cmyk: false };
             let image = decode(&encode(&[page], &c)).unwrap();

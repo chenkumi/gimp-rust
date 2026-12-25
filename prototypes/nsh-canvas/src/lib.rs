@@ -6229,7 +6229,7 @@ fn export_panel(kind: ExportKind) -> View {
         ExportKind::Webp => p.child(quality()).child(export_switch("Lossless", |c| c.lossless, |c| c.lossless = !c.lossless)),
         ExportKind::Tiff => {
             let mut row = radio_row();
-            for (label, value) in [("None", "none"), ("LZW", "lzw"), ("Pack Bits", "packbits"), ("Deflate", "adobe_deflate"), ("JPEG", "jpeg"), ("CCITT Group 4", "ccittfax4")] {
+            for (label, value) in [("None", "none"), ("LZW", "lzw"), ("Pack Bits", "packbits"), ("Deflate", "adobe_deflate"), ("JPEG", "jpeg"), ("CCITT Group 3", "ccittfax3"), ("CCITT Group 4", "ccittfax4")] {
                 row = row.child(radio_chip(move || label.into(), move || global::<ExportChoices>().get().compression == value, move || {
                     global::<ExportChoices>().set(ExportChoices { compression: value, ..global::<ExportChoices>().get_untracked() })
                 }));
