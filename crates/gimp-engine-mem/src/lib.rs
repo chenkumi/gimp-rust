@@ -738,7 +738,9 @@ impl Inner {
         if st.has_groups() {
             st.refresh_groups();
         }
-        let mut work = Work::new(st, Arc::new(AtomicU64::new(1)));
+        // 濾鏡帶混合模式時要配新的圖層 ID,不能和載入的圖層撞號。
+        let next = st.layers.iter().map(|l| l.id.0).max().unwrap_or(0) + 1;
+        let mut work = Work::new(st, Arc::new(AtomicU64::new(next)));
         let env = Env { doc, registry: &self.registry, brushes: &self.brushes, is_cancelled: &|| false, progress: &|_, _| {}, active: [true; 4] };
         apply::refresh_effects(&mut work, &env)?;
         Ok(work.state)

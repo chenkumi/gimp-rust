@@ -38,3 +38,23 @@ fn layer_styles_become_filters_and_survive_xcf() {
     let _ = std::fs::remove_file(path);
     assert_eq!(styles(&e.document(again).unwrap().layers), loaded);
 }
+
+/// 只有一個圖層、濾鏡帶混合模式的檔案:開檔算濾鏡時配的暫時 ID 不能和它撞號。
+#[test]
+fn a_filter_with_a_blend_mode_survives_reopening() {
+    let e = MemEngine::new();
+    let doc = open(&e, data("ag-psd-text.psd"));
+    let layer = e.document(doc).unwrap().layers.iter().find(|l| l.name == "a").unwrap().id;
+    let others: Vec<_> = e.document(doc).unwrap().layers.iter().map(|l| l.id).filter(|&id| id != layer).collect();
+    for other in others {
+        e.execute(Command::RemoveLayer { doc, layer: other }).unwrap();
+    }
+    let effect = gimp_engine::ProcedureCall { name: "gimp:color-overlay".into(), args: Default::default() };
+    let id = e.execute(Command::AddEffect { doc, layer, filter: effect, at: None }).unwrap().created_effects[0];
+    e.execute(Command::SetEffectBlend { doc, layer, effect: id, opacity: 1.0, mode: Some(gimp_engine::BlendMode::Multiply) }).unwrap();
+    let path = std::env::temp_dir().join(format!("psd-mode-{}.xcf", std::process::id()));
+    e.execute(Command::SaveCopy { doc, path: path.clone() }).unwrap();
+    let again = open(&e, path.clone());
+    let _ = std::fs::remove_file(path);
+    assert_eq!(e.document(again).unwrap().layers[0].effects.len(), 1);
+}
