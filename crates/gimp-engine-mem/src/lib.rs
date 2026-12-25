@@ -1050,9 +1050,9 @@ impl Inner {
                     l.link.as_ref().ok_or_else(|| EngineError::NotAllowed("not a link layer".into()))?.path.clone()
                 };
                 let (img, pixels) = self.link_source(&path, doc)?;
-                let format = img.format;
+                let from = state_from_loaded(LoadedImage { layers: vec![], ..img })?;
                 let mut tx = self.begin(doc, "Reload Linked Layer", ctl)?;
-                tx.reload_link(layer, format, &pixels)?;
+                tx.reload_link(layer, &from, &pixels)?;
                 tx.commit_inner(CommandOutcome::default())
             }
             Command::OpenDocument { path } => {
@@ -1272,7 +1272,7 @@ impl Inner {
 fn doc_of(cmd: &Command) -> Option<DocId> {
     use Command::*;
     match cmd {
-        AddLayer { doc, .. } | RemoveLayer { doc, .. } | DuplicateLayer { doc, .. } | MoveLayer { doc, .. } | MergeGroup { doc, .. }
+        MeshWarp { doc, .. } | CageTransform { doc, .. } | SeamlessClone { doc, .. } | AddLayer { doc, .. } | RemoveLayer { doc, .. } | DuplicateLayer { doc, .. } | MoveLayer { doc, .. } | MergeGroup { doc, .. }
         | MergeDown { doc, .. } | SetLayer { doc, .. } | SetActiveLayer { doc, .. } | SetLayerMask { doc, .. } | ApplyLayerMask { doc, .. } | SetMaskState { doc, .. } | FillMask { doc, .. }
         | AddEffect { doc, .. } | SetEffect { doc, .. } | SetEffectBlend { doc, .. } | RemoveEffect { doc, .. } | MoveEffect { doc, .. }
         | MergeEffects { doc, .. } | Select { doc, .. } | ApplyFilter { doc, .. } | Transform { doc, .. } | Warp { doc, .. } | Flip { doc, .. } | FloatSelection { doc, .. } | Paste { doc, .. } | PasteNamed { doc, .. } | CopyNamed { doc, .. } | FillSelectionOutline { doc, .. } | PasteInto { doc, .. } | Copy { doc, .. } | AnchorFloating { doc } | FloatingToLayer { doc } | CancelFloating { doc } | BucketFill { doc, .. } | Gradient { doc, .. } | AddTextLayer { doc, .. } | SetText { doc, .. } | AddVectorLayer { doc, .. } | SetVectorLayer { doc, .. } | PatternFill { doc, .. } | StrokeSelection { doc, .. } | AddSamplePoint { doc, .. } | MoveSamplePoint { doc, .. } | RemoveSamplePoint { doc, .. } | SetSamplePointMode { doc, .. } | EditPath { doc, .. } | TransformPath { doc, .. } | SetActivePath { doc, .. } | SetPathVisible { doc, .. } | SetItemColorTag { doc, .. } | DeletePath { doc, .. } | RenamePath { doc, .. } | DuplicatePath { doc, .. } | SelectionToPath { doc, .. } | TextToPath { doc, .. } | DistortSelection { doc, .. } | FillPath { doc, .. } | DrawShape { doc, .. } | StrokePath { doc, .. } | StrokeWithBrush { doc, .. } | SaveSelectionToChannel { doc } | SetActiveChannel { doc, .. } | SetChannelProps { doc, .. } | FillChannel { doc, .. } | SetQuickMask { doc, .. } | SetQuickMaskInverted { doc, .. } | DeleteChannel { doc, .. } | RenameChannel { doc, .. } | DuplicateChannel { doc, .. } | NewChannel { doc } | MoveChannel { doc, .. } | AddPath { doc, .. } | MovePath { doc, .. } | MergeVisiblePaths { doc } | ImportPaths { doc, .. }
@@ -1721,11 +1721,12 @@ struct MemTx {
 
 impl MemTx {
     /// File > Open as Layers:把載入的檔案(`src`)的圖層加進這個交易的文件。
-    fn reload_link(&mut self, layer: LayerId, format: gimp_engine::PixelFormat, pixels: &PixelBuffer) -> Result<()> {
+    fn reload_link(&mut self, layer: LayerId, from: &State, pixels: &PixelBuffer) -> Result<()> {
         let work = self.work.as_mut().ok_or(EngineError::TransactionClosed)?;
-        if format != work.state.format {
-            return Err(EngineError::NotAllowed("the file's pixel format differs from the image's; converting is not implemented".into()));
-        }
+        // 來源的像素先寫成來源格式,再轉成影像的格式。
+        let mut fresh = Layer::new(layer, String::new(), pixels.size).with_format(from.format, from.light());
+        write_pixels(&mut fresh, pixels)?;
+        let fresh = merge::convert_layer(&fresh, from, &work.state)?;
         let doc = self.slot.id;
         let l = work.state.layer_mut(layer).ok_or(EngineError::LayerNotFound(doc, layer))?;
         let old = l.doc_rect();
@@ -1733,8 +1734,7 @@ impl MemTx {
         let light = work.state.light();
         let l = work.state.layer_mut(layer).ok_or(EngineError::LayerNotFound(doc, layer))?;
         l.size = pixels.size;
-        l.tiles.clear();
-        write_pixels(l, pixels)?;
+        l.tiles = fresh.tiles;
         // 變換過的:對來源重做一次,結果放在圖層目前的位置。
         let offset = l.offset;
         if let Some((matrix, interpolation)) = link.transform {

@@ -50,15 +50,15 @@ pub fn copy_visible(state: &State, doc: DocId) -> Result<State> {
     copy(&tmp, doc, LayerId(u64::MAX - 1))
 }
 
-/// 貼上前把剪貼簿圖層轉成目標文件的儲存方式(精度、線性 / 編碼、灰階)。索引色影像不做量化,拒絕。
+/// 貼上或匯入前把圖層轉成目標文件的儲存方式(精度、線性 / 編碼、灰階)。索引色影像不做量化,拒絕。
 /// 未對齊:不做描述檔之間的色彩轉換。
-fn convert(mut l: Layer, from: &State, dest: &State) -> Result<Layer> {
+pub(crate) fn convert(mut l: Layer, from: &State, dest: &State) -> Result<Layer> {
     let (src_raw, dst_raw) = (from.light().raw(), dest.light().raw());
     if from.format == dest.format && src_raw == dst_raw {
         return Ok(l);
     }
     if dest.colormap.is_some() {
-        return Err(EngineError::NotAllowed("converting the clipboard to indexed colors is not implemented".into()));
+        return Err(EngineError::NotAllowed("converting to indexed colors is not implemented".into()));
     }
     let bpp = match dest.format.precision {
         Precision::U8 => 4,

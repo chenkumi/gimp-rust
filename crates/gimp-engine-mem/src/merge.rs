@@ -299,11 +299,18 @@ pub fn flatten_image(work: &mut Work, background: Rgba, out: &mut CommandOutcome
     Ok(())
 }
 
-/// File > Open as Layers:`src` 是剛載入的檔案;它的圖層(格式必須與影像相同)置中後放在 `at`。
-pub fn import_layers(work: &mut Work, doc: DocId, src: State, at: LayerPosition, out: &mut CommandOutcome) -> Result<()> {
-    if src.format != work.state.format || src.light().raw() != work.state.light().raw() {
-        return Err(EngineError::NotAllowed("the file's pixel format or color space differs from the image's; converting is not implemented".into()));
+/// File > Open as Layers:`src` 是剛載入的檔案;它的圖層轉成影像的格式,置中後放在 `at`。
+pub(crate) fn convert_layer(l: &Layer, from: &State, to: &State) -> Result<Layer> {
+    // 沒改過的連結圖層:快照跟著換,才不會轉完就被當成改過。
+    let pristine = l.link.as_ref().is_some_and(|k| k.rendered.len() == l.tiles.len() && l.tiles.iter().all(|(c, t)| k.rendered.get(c).is_some_and(|r| std::sync::Arc::ptr_eq(r, t))));
+    let mut out = crate::clipboard::convert(l.clone(), from, to)?;
+    if let Some(k) = out.link.clone().filter(|_| pristine) {
+        out.link = Some(std::sync::Arc::new(crate::state::Link { path: k.path.clone(), rendered: out.tiles.clone(), source: k.source, transform: k.transform }));
     }
+    Ok(out)
+}
+
+pub fn import_layers(work: &mut Work, doc: DocId, src: State, at: LayerPosition, out: &mut CommandOutcome) -> Result<()> {
     // `gimp_image_add_layers`:所有圖層的外框置中在影像上。
     let mut bounds: Option<Rect> = None;
     for l in &src.layers {
@@ -313,7 +320,7 @@ pub fn import_layers(work: &mut Work, doc: DocId, src: State, at: LayerPosition,
     let (iw, ih) = (work.state.size.w as i32, work.state.size.h as i32);
     let dx = (iw - b.w as i32) / 2 - b.x;
     let dy = (ih - b.h as i32) / 2 - b.y;
-    let mut layers = src.layers;
+    let mut layers = src.layers.iter().map(|l| convert_layer(l, &src, &work.state)).collect::<Result<Vec<_>>>()?;
     let mut renamed = std::collections::HashMap::new();
     for l in &mut layers {
         let id = work.new_layer_id();
