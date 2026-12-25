@@ -860,6 +860,14 @@ impl ToolHost {
     /// Sets an option of the active tool. The value is checked against the spec (type, range, choices). Where it is
     /// stored depends on the scope: per tool, shared by key, or per tool but not seen by the tool before the next press
     /// (`Snapshot`).
+    /// A resource list behind a tool's choices changed: takes the new description, also for the active tool.
+    pub fn update_tool_info(&mut self, info: crate::tool::ToolInfo) {
+        if let Some(a) = self.active.as_mut().filter(|a| a.id == info.id) {
+            a.specs = info.options.clone();
+        }
+        self.registry.update_info(info);
+    }
+
     pub fn set_option(&mut self, name: &str, value: Value) -> Result<(), String> {
         let a = self.active.as_ref().ok_or_else(|| "no active tool".to_string())?;
         let spec = a.specs.iter().find(|s| s.param.name == name).ok_or_else(|| format!("unknown option: {name}"))?;

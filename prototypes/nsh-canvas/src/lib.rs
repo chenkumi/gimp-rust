@@ -5417,6 +5417,8 @@ fn choice_section(title: &'static str, bit: u32, home: &'static str, option: &'s
         })
     };
     let choices = move || {
+        // Refreshing and deleting resources change the list.
+        let _ = global::<PresetsSerial>().get();
         let info = session().tools().into_iter().find(|t| t.id.0 == home);
         let choices = info.into_iter().flat_map(|t| t.options).find(|o| o.param.name == option).map(|o| match o.widget {
             app_core::tool::OptionWidget::Choice(choices) => choices,
@@ -5443,6 +5445,47 @@ fn choice_section(title: &'static str, bit: u32, home: &'static str, option: &'s
                 )
             };
             view().flex_row().flex_wrap().gap(px(GAP)).p(px(PAD)).child(each(choices, |c: &(String, String)| c.0.clone(), row))
+        },
+    ))
+}
+
+/// Refresh and Delete (the chosen brush, when it is one of the user's files).
+fn mypaint_buttons() -> impl IntoElement {
+    let chosen = || {
+        model().tool_options.into_iter().find(|o| o.name == "brush").and_then(|o| match o.value {
+            app_core::OptionValue::Choice { current, .. } => Some(current),
+            _ => None,
+        })
+    };
+    view().flex_col().child(when(
+        || !folded(524288),
+        move || {
+            view().flex_row().gap(px(GAP)).p(px(PAD))
+                .child(chip(|| "Refresh".into(), || false, || {
+                    session().refresh_mypaint_brushes(None);
+                    presets_changed();
+                }))
+                .child(when(
+                    move || chosen().is_some_and(|c| app_core::mypaint_brushes::deletable(&c)),
+                    move || {
+                        let key = move || format!("mypaint {}", chosen().unwrap_or_default());
+                        chip(
+                            move || if global::<PendingDelete>().get().0 == key() { "Confirm delete".into() } else { "Delete".into() },
+                            || false,
+                            move || {
+                                if global::<PendingDelete>().get().0 == key() {
+                                    global::<PendingDelete>().set(PendingDelete::default());
+                                    if let Some(name) = chosen() {
+                                        session().refresh_mypaint_brushes(Some(&name));
+                                        presets_changed();
+                                    }
+                                } else {
+                                    global::<PendingDelete>().set(PendingDelete(key()));
+                                }
+                            },
+                        )
+                    },
+                ))
         },
     ))
 }
@@ -10247,7 +10290,7 @@ pub fn App() -> impl IntoElement {
                     .child(when(|| global::<Chrome>().get().palettes, palettes_section))
                     .child(when(|| global::<Chrome>().get().patterns, patterns_section))
                     .child(when(|| global::<Chrome>().get().dynamics, || view().flex_col().child(choice_section("Dynamics", 262144, paint::PAINTBRUSH, "dynamics")).child(saved_dynamics())))
-                    .child(when(|| global::<Chrome>().get().mypaint_brushes, || choice_section("MyPaint Brushes", 524288, mypaint_tool::MYPAINT, "brush")))
+                    .child(when(|| global::<Chrome>().get().mypaint_brushes, || view().flex_col().child(choice_section("MyPaint Brushes", 524288, mypaint_tool::MYPAINT, "brush")).child(mypaint_buttons())))
                     .child(when(|| global::<Chrome>().get().fonts, fonts_section))
                     .child(when(|| global::<Chrome>().get().presets, presets_section))
                     .child(when(|| global::<Chrome>().get().navigation, navigation_section))

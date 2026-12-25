@@ -55,7 +55,12 @@ const BUILTIN: [(&str, &str); 6] = [
     ("Wet Paint", r#"{"version":3,"settings":{"radius_logarithmic":{"base_value":2.6,"inputs":{}},"hardness":{"base_value":0.6,"inputs":{}},"dabs_per_actual_radius":{"base_value":5.0,"inputs":{}},"smudge":{"base_value":0.8,"inputs":{}},"smudge_length":{"base_value":0.6,"inputs":{}}}}"#),
 ];
 
-static USER: RwLock<Vec<Arc<Brush>>> = RwLock::new(Vec::new());
+struct User {
+    dir: Option<PathBuf>,
+    brushes: Vec<(PathBuf, Arc<Brush>)>,
+}
+
+static USER: RwLock<User> = RwLock::new(User { dir: None, brushes: Vec::new() });
 
 /// `.myb` 檔,含子資料夾(mypaint-brushes 依作者分組)。
 fn scan(dir: &Path, depth: u32, out: &mut Vec<PathBuf>) {
@@ -74,19 +79,65 @@ pub fn set_user_dir(dir: PathBuf) {
     let mut paths = Vec::new();
     scan(&dir, 2, &mut paths);
     paths.sort();
-    *USER.write().unwrap() = paths
-        .iter()
-        .filter_map(|path| parse(path.file_stem()?.to_str()?, &std::fs::read_to_string(path).ok()?).map(Arc::new))
+    let brushes = paths
+        .into_iter()
+        .filter_map(|path| {
+            let brush = parse(path.file_stem()?.to_str()?, &std::fs::read_to_string(&path).ok()?)?;
+            Some((path, Arc::new(brush)))
+        })
         .collect();
+    *USER.write().unwrap() = User { dir: Some(dir), brushes };
+}
+
+/// 重讀使用者資料夾(GIMP 的 Refresh)。
+pub fn refresh() {
+    let dir = USER.read().unwrap().dir.clone();
+    if let Some(dir) = dir {
+        set_user_dir(dir);
+    }
+}
+
+/// 是不是使用者的筆刷(只有這些能刪除)。
+pub fn deletable(name: &str) -> bool {
+    USER.read().unwrap().brushes.iter().any(|b| b.1.name == name)
+}
+
+/// 刪除使用者的筆刷與它的檔案。GIMP 的 MyPaint 筆刷資料沒有 `new` 與存檔,所以沒有新增與複製。
+pub fn delete(name: &str) -> Result<(), String> {
+    let mut user = USER.write().unwrap();
+    let i = user.brushes.iter().position(|b| b.1.name == name).ok_or("This brush is read-only")?;
+    std::fs::remove_file(&user.brushes[i].0).map_err(|e| format!("Cannot delete the brush: {e}"))?;
+    user.brushes.remove(i);
+    Ok(())
 }
 
 /// 內建的(在前)與使用者的筆刷。
 pub fn all() -> Vec<Arc<Brush>> {
     static BUILT: std::sync::OnceLock<Vec<Arc<Brush>>> = std::sync::OnceLock::new();
     let built = BUILT.get_or_init(|| BUILTIN.iter().map(|(n, t)| Arc::new(parse(n, t).expect("built-in brush"))).collect());
-    built.iter().cloned().chain(USER.read().unwrap().iter().cloned()).collect()
+    built.iter().cloned().chain(USER.read().unwrap().brushes.iter().map(|b| b.1.clone())).collect()
 }
 
 pub fn get(name: &str) -> Option<Arc<Brush>> {
     all().into_iter().find(|b| b.name == name)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn refresh_finds_new_files_and_delete_removes_only_user_brushes() {
+        let dir = std::env::temp_dir().join(format!("gimp-rust-myb-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        set_user_dir(dir.clone());
+        std::fs::write(dir.join("zz mine.myb"), r#"{"version":3,"settings":{"hardness":{"base_value":1.0,"inputs":{}}}}"#).unwrap();
+        assert!(get("zz mine").is_none());
+        refresh();
+        assert!(deletable("zz mine") && !deletable("Basic"));
+        assert!(delete("Basic").is_err());
+        delete("zz mine").unwrap();
+        assert!(get("zz mine").is_none() && !dir.join("zz mine.myb").exists());
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
 }

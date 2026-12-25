@@ -2356,6 +2356,33 @@ impl Session {
         Some(name)
     }
 
+    /// MyPaint Brushes > Refresh and Delete (`delete` names the brush to remove first).
+    pub fn refresh_mypaint_brushes(&self, delete: Option<&str>) {
+        match delete {
+            Some(name) => {
+                if let Err(e) = mypaint_brushes::delete(name) {
+                    self.fail(e);
+                }
+            }
+            None => mypaint_brushes::refresh(),
+        }
+        {
+            let mut host = self.host();
+            host.update_tool_info(tool::builtin::mypaint_tool::info());
+            // The chosen brush may be gone.
+            let id = tool::ToolId::new(tool::builtin::mypaint_tool::MYPAINT);
+            let gone = host.options(&id).and_then(|o| match o.get("brush") {
+                Some(Value::String(n)) => mypaint_brushes::get(n).is_none().then_some(()),
+                _ => None,
+            });
+            if gone.is_some() && host.active_tool() == Some(&id) {
+                let _ = host.set_option("brush", Value::String(mypaint_brushes::all()[0].name.clone()));
+            }
+        }
+        self.sync_tool_state();
+        self.notify();
+    }
+
     /// Dynamics > New: the active painting tool's "Custom" settings as a new set.
     pub fn save_dynamics(&self) {
         let tool = self.host().active_tool().cloned();

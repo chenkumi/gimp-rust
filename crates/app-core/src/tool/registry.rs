@@ -32,6 +32,13 @@ impl ToolRegistry {
         Ok(())
     }
 
+    /// Replaces the description of a registered tool (its option choices follow a resource list).
+    pub fn update_info(&mut self, info: ToolInfo) {
+        if let Some(&i) = self.index.get(&info.id) {
+            self.entries[i].info = info;
+        }
+    }
+
     pub fn len(&self) -> usize {
         self.entries.len()
     }
