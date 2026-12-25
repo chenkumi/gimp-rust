@@ -30,6 +30,7 @@ mod fcomp;
 mod float;
 mod clipboard;
 mod history;
+mod exif;
 mod metadata;
 mod print;
 pub use print::PrintImage;

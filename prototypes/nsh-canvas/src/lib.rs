@@ -6708,8 +6708,8 @@ fn export_kind(path: &std::path::Path) -> Option<ExportKind> {
 impl ExportKind {
     /// Of the metadata the document has, what this format writes: (Exif, XMP, IPTC).
     fn metadata(self, (exif, xmp, iptc): (bool, bool, bool)) -> (bool, bool, bool) {
-        let writes_exif = matches!(self, ExportKind::Png | ExportKind::Jpeg | ExportKind::Webp);
-        (exif && writes_exif, xmp && (writes_exif || self == ExportKind::Tiff), iptc && self == ExportKind::Jpeg)
+        let writes_exif = matches!(self, ExportKind::Png | ExportKind::Jpeg | ExportKind::Webp | ExportKind::Tiff);
+        (exif && writes_exif, xmp && writes_exif, iptc && matches!(self, ExportKind::Jpeg | ExportKind::Tiff))
     }
 }
 
