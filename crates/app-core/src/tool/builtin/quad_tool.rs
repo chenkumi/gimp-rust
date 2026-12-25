@@ -26,7 +26,7 @@
 use gimp_engine::{Interpolation, Projective, Rect, Value};
 use gimp_engine::extension::{ParamSpec, ParamType};
 
-use super::options::transform_options;
+use super::options::{shown_when, target_option, transform_options};
 use super::transform3d::Three;
 use super::transform_frame::{self as frame, Frame, Shared};
 use crate::tool::{
@@ -80,6 +80,14 @@ pub fn info(kind: Kind) -> ToolInfo {
         Kind::Depth => (TRANSFORM_3D, "3D Transform", "transform-3d", 'w'),
     };
     let mut options: Vec<ToolOptionSpec> = transform_options(true).into_iter().filter(|o| o.param.name == "interpolation" || o.param.name == "clip").collect();
+    if kind == Kind::Shear {
+        // Shear is affine, so it can also transform the selection or the path; clipping only applies to a layer.
+        options = options.into_iter().map(|s| match s.param.name.as_str() {
+            "clip" => shown_when(s, [("transform-type", vec![Value::String("layer".into())])]),
+            _ => s,
+        }).collect();
+        options.insert(0, target_option());
+    }
     if kind == Kind::Handle {
         let choices = [("add", "Add / Transform"), ("move", "Move"), ("remove", "Remove")];
         options.push(ToolOptionSpec {
@@ -269,7 +277,8 @@ impl State {
 
     fn preview(&self) -> Action {
         let matrix = self.matrix().filter(|_| self.changed() && self.base.others.is_empty());
-        Action::PreviewTransform(matrix.map(|m| (self.base.layer, m, self.base.interpolation)))
+        let pixels = self.base.target == frame::Target::Layer;
+        Action::PreviewTransform(matrix.filter(|_| pixels).map(|m| (self.base.layer, m, self.base.interpolation)))
     }
 
     fn overlay(&self, kind: Kind, image_per_screen: f32) -> Overlay {
@@ -883,6 +892,10 @@ impl Tool for QuadTool {
 
     /// A new rotation order or pivot restates the angles and offset; the shape stays.
     fn option_changed(&mut self, name: &str, _: &Value, env: &ToolEnv) -> ToolOutput {
+        if name == "transform-type" {
+            // Another target: drop what was pending and frame it.
+            return self.reset(env);
+        }
         let Some(s) = self.state.as_mut().filter(|_| matches!(name, "rotation-order" | "pivot")) else { return ToolOutput::none() };
         s.set_three(s.three_for(env));
         let shown = s.clone();

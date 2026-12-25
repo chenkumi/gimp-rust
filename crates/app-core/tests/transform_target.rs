@@ -1,6 +1,6 @@
 //! Rotate / Scale with *Transform: Selection* and *Path* (through `Session`).
 
-use app_core::tool::builtin::{flip_tool, paint, transform_tool};
+use app_core::tool::builtin::{flip_tool, paint, quad_tool, transform_tool};
 use app_core::tool::{Button, Key, KeyEvent, Mods, RawPointer, ToolId};
 use app_core::{Intent, Session};
 use gimp_engine::{Command, Engine, PathNode, PathStroke, Value};
@@ -73,4 +73,22 @@ fn flipping_a_path_mirrors_it_in_its_own_box() {
     settle(&s);
     let points: Vec<_> = s.engine().document(doc).unwrap().paths[0].strokes[0].nodes.iter().map(|n| n.pos).collect();
     assert_eq!(points, [(30.0, 10.0), (10.0, 20.0)]);
+}
+
+#[test]
+fn shearing_a_path_leaves_the_layer_alone() {
+    let s = Session::new(200, 100);
+    let doc = s.engine().documents()[0];
+    let node = |x: f32, y: f32| PathNode { pos: (x, y), handle_in: (x, y), handle_out: (x, y) };
+    let strokes = vec![PathStroke { nodes: vec![node(10.0, 10.0), node(30.0, 30.0)], closed: false }];
+    s.engine().execute(Command::EditPath { doc, strokes }).unwrap();
+    s.set_tool(&ToolId::new(quad_tool::SHEAR));
+    s.set_tool_option("transform-type", Value::String("path".into()));
+    settle(&s);
+    // Frame = the path's box (10..30); a horizontal shear of 10 moves the top left by 5 one way, the bottom the other.
+    s.set_tool_field("shear-x", 10.0);
+    enter(&s);
+    let points: Vec<_> = s.engine().document(doc).unwrap().paths[0].strokes[0].nodes.iter().map(|n| n.pos).collect();
+    assert!((points[0].0 - 5.0).abs() < 1e-3 && (points[1].0 - 35.0).abs() < 1e-3, "{points:?}");
+    assert!((points[0].1 - 10.0).abs() < 1e-3 && (points[1].1 - 30.0).abs() < 1e-3, "{points:?}");
 }
