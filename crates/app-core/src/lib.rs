@@ -744,6 +744,8 @@ pub enum Intent {
     RenamePalette(String),
     DeletePalette,
     DuplicatePalette,
+    /// Palettes: sort the colours of the chosen palette by a channel (ascending or not).
+    SortPalette(resources::SortChannel, bool),
     /// A `.pat`, `.ggr` or `.gpl` file; the imported resource becomes the current one.
     ImportResource(std::path::PathBuf),
     /// These act on the current gradient / pattern.
@@ -925,6 +927,7 @@ impl Intent {
             Intent::RenamePalette(_) => "rename-palette",
             Intent::DeletePalette => "delete-palette",
             Intent::DuplicatePalette => "duplicate-palette",
+            Intent::SortPalette(..) => "sort-palette",
             Intent::ImportResource(_) => "import-resource",
             Intent::DuplicateGradient => "duplicate-gradient",
             Intent::DeleteGradient => "delete-gradient",
@@ -3401,6 +3404,13 @@ impl Session {
             },
             Intent::DuplicatePalette => match resources::duplicate_palette(&m.palette) {
                 Ok(name) => self.dispatch(Intent::SelectPalette(name)),
+                Err(e) => self.edit_model(|m| m.message = Some(e)),
+            },
+            Intent::SortPalette(channel, ascending) => match resources::sort_palette(&m.palette, channel, ascending) {
+                Ok(name) => {
+                    self.dispatch(Intent::SelectPalette(name));
+                    self.edit_model(|m| m.palette_serial += 1);
+                }
                 Err(e) => self.edit_model(|m| m.message = Some(e)),
             },
             Intent::DuplicateGradient => match resources::duplicate_gradient(&m.gradient) {

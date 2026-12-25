@@ -458,6 +458,69 @@ pub fn duplicate_palette(name: &str) -> Result<String, String> {
     Ok(copy)
 }
 
+/// 色盤排序的通道(`plug-ins/python/palette-sort.py` 的 `AVAILABLE_CHANNELS`;Lab、LCh 與 Random 未做)。
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum SortChannel {
+    Red,
+    Green,
+    Blue,
+    Luma,
+    Hue,
+    Saturation,
+    Value,
+    SaturationHsl,
+    LightnessHsl,
+    /// 原本的順序(遞減即反轉)。
+    Index,
+}
+
+impl SortChannel {
+    /// R、G、B、Luma 是線性光(`GeglColor.get_rgba`),HSV、HSL 是 sRGB 值。Luma 那行原始碼把藍色寫成綠色,照舊。
+    fn of(self, rgb: [u8; 3], index: usize) -> f64 {
+        let srgb = rgb.map(|v| f64::from(v) / 255.0);
+        let linear = |v: f64| if v <= 0.04045 { v / 12.92 } else { ((v + 0.055) / 1.055).powf(2.4) };
+        let max = srgb[0].max(srgb[1]).max(srgb[2]);
+        let min = srgb[0].min(srgb[1]).min(srgb[2]);
+        let hsv = || gimp_engine_mem::rgb_to_hsv(srgb.map(|v| v as f32));
+        match self {
+            SortChannel::Red => linear(srgb[0]),
+            SortChannel::Green => linear(srgb[1]),
+            SortChannel::Blue => linear(srgb[2]),
+            SortChannel::Luma => 0.30 * linear(srgb[0]) + 0.59 * linear(srgb[1]) + 0.11 * linear(srgb[1]),
+            SortChannel::Hue => f64::from(hsv()[0]),
+            SortChannel::Saturation => f64::from(hsv()[1]),
+            SortChannel::Value => f64::from(hsv()[2]),
+            SortChannel::SaturationHsl => {
+                let d = 1.0 - (max + min - 1.0).abs();
+                if d <= 0.0 { 0.0 } else { (max - min) / d }
+            }
+            SortChannel::LightnessHsl => (max + min) / 2.0,
+            SortChannel::Index => index as f64,
+        }
+    }
+}
+
+/// 排序整個色盤(GIMP 的 *All*,次要鍵是預設的 Saturation 遞增,量化 0)。唯讀的色盤先複製再排;回傳排好的色盤名稱。
+pub fn sort_palette(name: &str, channel: SortChannel, ascending: bool) -> Result<String, String> {
+    let name = if USER.read().unwrap().list.iter().any(|p| p.name == name) { name.to_owned() } else { duplicate_palette(name)? };
+    edit_palette(&name, |p| {
+        // 量化 0 的顆粒是 0.00001。
+        let grain = |v: f64| v - v.rem_euclid(0.00001);
+        let mut keyed: Vec<((f64, f64), PaletteColor)> = std::mem::take(&mut p.colors)
+            .into_iter()
+            .enumerate()
+            .map(|(i, c)| {
+                let first = if channel == SortChannel::Index { i as f64 } else { grain(channel.of(c.rgb, i)) };
+                ((if ascending { first } else { -first }, grain(SortChannel::Saturation.of(c.rgb, i))), c)
+            })
+            .collect();
+        keyed.sort_by(|a, b| a.0.0.total_cmp(&b.0.0).then(a.0.1.total_cmp(&b.0.1)));
+        p.colors = keyed.into_iter().map(|k| k.1).collect();
+        Ok(())
+    })?;
+    Ok(name)
+}
+
 fn add_gradient(g: Gradient) -> Result<(), String> {
     let mut user = USER_GRADIENTS.write().unwrap();
     if let Some(dir) = &user.0 {
@@ -646,4 +709,23 @@ mod tests {
 pub fn all() -> &'static Resources {
     static ALL: std::sync::OnceLock<Resources> = std::sync::OnceLock::new();
     ALL.get_or_init(Resources::builtin)
+}
+
+#[cfg(test)]
+mod sort_tests {
+    use super::*;
+
+    #[test]
+    fn a_palette_sorts_like_the_gimp_plug_in() {
+        let p = Palette::parse_gpl("GIMP Palette\nName: zz sort\n0 0 255 b\n0 255 0 g\n255 0 0 r\n", "zz").unwrap();
+        add_palette(p).unwrap();
+        let names = || palette("zz sort").unwrap().colors.iter().map(|c| c.name.clone()).collect::<String>();
+        // Luma 的藍色項寫成綠色:r = 0.30、g = 0.70、b = 0。
+        sort_palette("zz sort", SortChannel::Luma, true).unwrap();
+        assert_eq!(names(), "brg");
+        sort_palette("zz sort", SortChannel::Hue, false).unwrap();
+        assert_eq!(names(), "bgr");
+        sort_palette("zz sort", SortChannel::Index, false).unwrap();
+        assert_eq!(names(), "rgb");
+    }
 }

@@ -5127,6 +5127,26 @@ fn colormap_section() -> impl IntoElement {
 #[derive(Clone, Default, PartialEq)]
 struct PaletteName(String);
 
+/// Sort by a channel, smallest first (`palette-sort.py`); "Reverse order" turns the palette around.
+fn palette_sort_entries() -> Vec<Entry> {
+    use app_core::resources::SortChannel as C;
+    [
+        ("Luma", C::Luma, true),
+        ("Hue", C::Hue, true),
+        ("Saturation", C::Saturation, true),
+        ("Value", C::Value, true),
+        ("Red", C::Red, true),
+        ("Green", C::Green, true),
+        ("Blue", C::Blue, true),
+        ("Saturation (HSL)", C::SaturationHsl, true),
+        ("Lightness (HSL)", C::LightnessHsl, true),
+        ("Reverse order", C::Index, false),
+    ]
+    .into_iter()
+    .map(|(name, channel, ascending)| check_entry(name, || false, move || dispatch(Intent::SortPalette(channel, ascending))))
+    .collect()
+}
+
 /// Palettes: pick a palette, press a colour to make it the foreground (with Ctrl, the background).
 fn palettes_section() -> impl IntoElement {
     let entries = || {
@@ -5181,6 +5201,10 @@ fn palettes_section() -> impl IntoElement {
                     .child(chip(|| "New".into(), || false, || dispatch(Intent::NewPalette)))
                     .child(chip(|| "Duplicate".into(), || false, || dispatch(Intent::DuplicatePalette)))
                     .child(chip(|| "Import…".into(), || false, import_resource))
+                    .child(native_dropdown(
+                        button().accessibility_label("Sort palette").h(px(FIELD_H)).px_2().flex_row().items_center().bg(rgb(BTN())).child(text(|| "Sort").text_color(rgb(TEXT()))),
+                        palette_sort_entries(),
+                    ))
                     .child(chip(|| "Add color".into(), || false, || dispatch(Intent::AddForegroundToPalette)))
                     .child(chip(|| "Replace color".into(), || false, || dispatch(Intent::ReplacePaletteColor)))
                     .child(chip(|| "Remove color".into(), || false, || dispatch(Intent::RemovePaletteColor)))
