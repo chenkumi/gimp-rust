@@ -109,3 +109,13 @@ fn a_layer_mask_does_not_clip_the_shadow() {
     assert_eq!(at(310, 200), [0, 0, 0, 255], "the shadow to the right of the shape");
 }
 
+/// 沒有樣式的圖層,填色不透明度併入不透明度;這個 1×1 樣本和 Photoshop 的合成圖一致。
+#[test]
+fn fill_opacity_fades_a_layer_without_styles() {
+    let e = MemEngine::new();
+    let doc = open(&e, data("ag-psd-fill-opacity.psd"));
+    e.execute(Command::NewLayerFromVisible { doc }).unwrap();
+    let top = e.document(doc).unwrap().layers[0].id;
+    let (pixels, _) = e.read_layer(doc, top, gimp_engine::Rect::new(0, 0, 1, 1)).unwrap();
+    assert_eq!(pixels.data, [63, 78, 66, 206]);
+}

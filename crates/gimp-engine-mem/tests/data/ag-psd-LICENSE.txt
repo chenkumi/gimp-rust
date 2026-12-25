@@ -1,4 +1,4 @@
-ag-psd-text.psd、ag-psd-effects.psd 取自 ag-psd(https://github.com/Agamnentzar/ag-psd)的測試檔:test/text-simple.psd、test/read/effects/src.psd。
+ag-psd-text.psd、ag-psd-effects.psd 取自 ag-psd(https://github.com/Agamnentzar/ag-psd)的測試檔:test/text-simple.psd、test/read/effects/src.psd;ag-psd-fill-opacity.psd 是 test/read/fill-opacity/src.psd。
 
 The MIT License (MIT)
 

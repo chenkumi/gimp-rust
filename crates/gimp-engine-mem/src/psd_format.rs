@@ -382,6 +382,9 @@ struct Record {
     /// `TySh` 與 `lfx2` 區塊的原始資料。
     type_tool: Option<Vec<u8>>,
     styles: Option<Vec<u8>>,
+    /// `iOpa`(填色不透明度)與 `knko`(挖空)。
+    fill: u8,
+    knockout: bool,
 }
 
 fn record(r: &mut Reader, total: &mut u64, psb: bool) -> Result<Record> {
@@ -414,6 +417,7 @@ fn record(r: &mut Reader, total: &mut u64, psb: bool) -> Result<Record> {
     extra.take((4 - (len + 1) % 4) % 4)?;
     let (mut section, mut section_mode) = (0, None);
     let (mut type_tool, mut styles) = (None, None);
+    let (mut fill, mut knockout) = (255, false);
     while extra.left() >= 12 {
         if !matches!(extra.take(4)?, b"8BIM" | b"8B64") {
             break;
@@ -423,6 +427,8 @@ fn record(r: &mut Reader, total: &mut u64, psb: bool) -> Result<Record> {
         match key {
             b"TySh" => type_tool = Some(body.data.to_vec()),
             b"lfx2" => styles = Some(body.data.to_vec()),
+            b"iOpa" => fill = body.u8()?,
+            b"knko" => knockout = body.u8()? != 0,
             b"luni" => {
                 let n = body.u32()? as usize;
                 let units: Vec<u16> = (0..n.min(body.left() / 2)).map(|_| body.u16()).collect::<Result<_>>()?;
@@ -442,7 +448,7 @@ fn record(r: &mut Reader, total: &mut u64, psb: bool) -> Result<Record> {
             extra.take(1)?;
         }
     }
-    Ok(Record { area: rect, channels, mode, opacity, visible: flags & 2 == 0, clipping, mask, name, section, section_mode, type_tool, styles })
+    Ok(Record { area: rect, channels, mode, opacity, visible: flags & 2 == 0, clipping, mask, name, section, section_mode, type_tool, styles, fill, knockout })
 }
 
 /// 一層的像素與遮罩組成 `LoadedLayer`(群組的內容之後換掉)。
@@ -608,9 +614,16 @@ fn layer_tree(header: &Header, r: &mut Reader, total: &mut u64, dpi: f32, global
     let merged_alpha = count < 0;
     let records: Vec<Record> = (0..count.unsigned_abs()).map(|_| record(r, total, header.psb)).collect::<Result<_>>()?;
     let mut stack: Vec<Vec<LoadedLayer>> = vec![vec![]];
-    for rec in &records {
+    for (i, rec) in records.iter().enumerate() {
         let mut l = layer(header, r, rec)?;
         layer_data(&mut l, rec, dpi, global_angle);
+        // 填色不透明度只淡化圖層自己的像素:沒有樣式時就等於不透明度(GIMP 不讀,這裡照 Photoshop)。
+        // 不適用的情況維持原樣:有樣式、是剪裁底層(剪裁上來的圖層不跟著淡)、挖空(淡掉的部分是挖穿的量)。
+        // Color Burn、Linear Light 等模式在 Photoshop 的填色不透明度算法不同,這裡沒有分開。
+        let clipping_base = records.get(i + 1).is_some_and(|above| above.clipping);
+        if rec.styles.is_none() && !rec.knockout && !clipping_base {
+            l.opacity *= rec.fill as f32 / 255.0;
+        }
         match rec.section {
             3 => stack.push(vec![]),
             1 | 2 => {
