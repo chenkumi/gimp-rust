@@ -6,7 +6,7 @@
 
 | 選單 | 缺 | 備註 |
 |---|---|---|
-| File | Page Setup | GIMP 由 `plug-ins/print` 提供;Print… 已有(沒有版面分頁) |
+| File | — | Page Setup、Print… 已有(沒有列印預覽) |
 | Filters | Script-Fu、Python-Fu 子選單與第三方外掛的項目 | 只有濾鏡外掛(見 `plugin-host-design.md`);腳本主控台與 GIMP 外掛相容未做 |
 | Filters / Generic | — | GEGL Graph 只支援線性串接(見 `gegl_graph.rs` 檔頭) |
 

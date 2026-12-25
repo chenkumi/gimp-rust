@@ -6,7 +6,8 @@
 fn an_image_prints_to_pdf() {
     let image = app_core::PrintImage { width: 4, height: 2, bgrx: [[0u8, 0, 255, 0]; 8].concat(), resolution: (72.0, 72.0) };
     let path = std::env::temp_dir().join(format!("gimp-rust-print-{}.pdf", std::process::id()));
-    nsh_canvas::print::print_to_file(&image, "Microsoft Print to PDF", &path).unwrap();
+    let layout = nsh_canvas::print::PrintLayout { center: 0, left: 72.0, top: 72.0, full_page: true, crop_marks: true, ..Default::default() };
+    nsh_canvas::print::print_to_file(&image, "Microsoft Print to PDF", &path, &layout).unwrap();
     // 列印佇列寫檔是非同步的。
     let mut bytes = Vec::new();
     for _ in 0..100 {

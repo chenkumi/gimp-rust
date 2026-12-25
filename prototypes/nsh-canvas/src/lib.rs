@@ -9984,19 +9984,92 @@ fn color_label(group: &str, item: &str) -> &'static str {
     leak_str(format!("{group} {item}"))
 }
 
-/// File > Print…. The dialog is modal, so it runs on its own thread.
+/// The File > Print… layout dialog is open.
+#[cfg(all(windows, target_pointer_width = "64"))]
+#[derive(Clone, Default, PartialEq)]
+struct PrintAsk(bool);
+
+/// The layout as last used (GIMP's Image Settings tab).
+#[cfg(all(windows, target_pointer_width = "64"))]
+#[derive(Clone, Default, PartialEq)]
+struct PrintChoices(print::PrintLayout);
+
+/// File > Print…: the layout first, then the system's printer dialog.
 fn print_image() {
     #[cfg(all(windows, target_pointer_width = "64"))]
+    global::<PrintAsk>().set(PrintAsk(true));
+}
+
+/// File > Page Setup…. System dialogs are modal, so they run on their own threads.
+fn page_setup() {
+    #[cfg(all(windows, target_pointer_width = "64"))]
+    std::thread::spawn(print::page_setup);
+}
+
+#[cfg(all(windows, target_pointer_width = "64"))]
+fn run_print() {
+    global::<PrintAsk>().set(PrintAsk(false));
+    let layout = global::<PrintChoices>().get_untracked().0;
     match session().print_image() {
         Ok(image) => {
             std::thread::spawn(move || {
-                if let Err(e) = print::print_with_dialog(&image, "gimp-rust") {
+                if let Err(e) = print::print_with_dialog(&image, "gimp-rust", &layout) {
                     eprintln!("cannot print: {e}");
                 }
             });
         }
         Err(e) => eprintln!("cannot print: {e}"),
     }
+}
+
+#[cfg(all(windows, target_pointer_width = "64"))]
+fn print_panel() -> View {
+    fn edit(f: impl FnOnce(&mut print::PrintLayout)) {
+        let mut c = global::<PrintChoices>().get_untracked();
+        f(&mut c.0);
+        global::<PrintChoices>().set(c);
+    }
+    let layout = || global::<PrintChoices>().get().0;
+    let row = |label: &'static str, field: View| view().flex_row().items_center().justify_between().gap(px(GAP)).child(text(move || label.to_owned()).text_color(rgb(MUTED()))).child(field);
+    let number = |value: fn(&print::PrintLayout) -> f64, set: fn(&mut print::PrintLayout, f64)| {
+        view().child(number_field(FIELD_L, move || Some(value(&global::<PrintChoices>().get().0)), Some(0.0), None, move |v| edit(|l| set(l, v))))
+    };
+    let mut center = radio_row();
+    for (label, value) in [("None", 0u8), ("Horizontally", 1), ("Vertically", 2), ("Both", 3)] {
+        center = center.child(radio_chip(move || label.into(), move || layout().center == value, move || edit(|l| l.center = value)));
+    }
+    let flag = |label: &'static str, get: fn(&print::PrintLayout) -> bool, flip: fn(&mut print::PrintLayout)| check_box(move || label.into(), move || get(&global::<PrintChoices>().get().0), move || edit(flip));
+    panel()
+        .min_w(px(DIALOG_W))
+        .child(text(|| "Print".to_owned()).text_color(rgb(TEXT())))
+        // 0 keeps the image's own resolution.
+        .child(row("X resolution (ppi)", number(|l| l.xres, |l, v| l.xres = v)))
+        .child(row("Y resolution (ppi)", number(|l| l.yres, |l, v| l.yres = v)))
+        .child(text(|| "Center".to_owned()).text_color(rgb(MUTED())))
+        .child(center)
+        .child(row("Left (pt)", number(|l| l.left, |l, v| l.left = v)))
+        .child(row("Top (pt)", number(|l| l.top, |l, v| l.top = v)))
+        .child(flag("Ignore page margins", |l| l.full_page, |l| l.full_page = !l.full_page))
+        .child(flag("Draw crop marks", |l| l.crop_marks, |l| l.crop_marks = !l.crop_marks))
+        .child(
+            view()
+                .flex_row()
+                .justify_end()
+                .gap(px(GAP))
+                .child(chip(|| "Cancel".into(), || false, || global::<PrintAsk>().set(PrintAsk(false))))
+                .child(chip(|| "Print".into(), || false, run_print)),
+        )
+}
+
+fn print_dialog() -> impl IntoElement {
+    #[cfg(all(windows, target_pointer_width = "64"))]
+    {
+        let shown = || global::<PrintAsk>().get().0;
+        let content = view().child(when(shown, print_panel));
+        placed_overlay(false, shown, "Print", || global::<PrintAsk>().set(PrintAsk(false)), content)
+    }
+    #[cfg(not(all(windows, target_pointer_width = "64")))]
+    view()
 }
 
 /// The menu bar. Entries call the same intents the rest of the UI does.
@@ -10215,7 +10288,7 @@ fn menu_bar() -> impl IntoElement {
                 entry("Open Recent…", || global::<RecentOpen>().set(RecentOpen(Some(app_core::recent::files())))),
             ]
             .into_iter()
-            .chain(needs_doc(vec![entry("Open as layers…", open_as_layers), entry("Open as link layer…", open_as_link_layer), Entry::Sep, entry("Save", save_xcf), entry("Save As…", save_xcf_as), entry("Save a Copy…", save_copy), entry("Export As…", export_image), entry("Overwrite", overwrite_source), entry("Revert", ask_revert), Entry::Sep, entry("Print…", print_image), Entry::Sep, ask_name(Naming::Template), entry("Copy Image Location", copy_image_location), entry("Show in File Manager", show_in_file_manager), Entry::Sep, entry("Close view", || close_tab(global::<Tabs>().get().1)), entry("Close all", close_all_tabs)]))
+            .chain(needs_doc(vec![entry("Open as layers…", open_as_layers), entry("Open as link layer…", open_as_link_layer), Entry::Sep, entry("Save", save_xcf), entry("Save As…", save_xcf_as), entry("Save a Copy…", save_copy), entry("Export As…", export_image), entry("Overwrite", overwrite_source), entry("Revert", ask_revert), Entry::Sep, entry("Page Setup…", page_setup), entry("Print…", print_image), Entry::Sep, ask_name(Naming::Template), entry("Copy Image Location", copy_image_location), entry("Show in File Manager", show_in_file_manager), Entry::Sep, entry("Close view", || close_tab(global::<Tabs>().get().1)), entry("Close all", close_all_tabs)]))
             .chain([Entry::Sep, entry("Quit", request_close)])
             .collect(),
         ))
@@ -10915,6 +10988,7 @@ pub fn App() -> impl IntoElement {
             .child(response_curve_dialog())
             .child(adjust_dialog())
             .child(export_dialog())
+            .child(print_dialog())
             .child(new_dialog())
         })
     })
