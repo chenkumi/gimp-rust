@@ -45,6 +45,13 @@ fn metadata_survives_format_changes() {
     assert!(has(&bytes, &exif(1)) && has(&bytes, b"<xmp/>"));
     let last = std::fs::read(export(open(png), "d.jpg")).unwrap();
     assert!(has(&last, &exif(1)) && has(&last, b"<xmp/>"));
+    // WebP 帶 EXIF 與 XMP;TIFF 只帶 XMP。
+    let webp = export(open(dir.join("b.xcf")), "f.webp");
+    let back = std::fs::read(export(open(webp), "g.jpg")).unwrap();
+    assert!(has(&back, &exif(1)) && has(&back, b"<xmp/>"));
+    let tiff = export(open(dir.join("b.xcf")), "h.tif");
+    let back = std::fs::read(export(open(tiff), "i.jpg")).unwrap();
+    assert!(!has(&back, &exif(1)) && has(&back, b"<xmp/>"));
     // IPTC 只有 JPEG 寫得出來,經 XCF 保留。
     let again = std::fs::read(export(open(dir.join("b.xcf")), "e.jpg")).unwrap();
     assert!(has(&again, b"8BIM-iptc"));

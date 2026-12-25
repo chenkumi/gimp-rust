@@ -284,9 +284,10 @@ fn add_jpeg_comment(jpeg: &mut Vec<u8>, comment: &str) {
     jpeg.splice(at..at, segment);
 }
 
-/// 簡單格式的 WebP(`VP8 ` / `VP8L` 一個區塊)加上 ICC:改寫成 `VP8X` + `ICCP` + 原區塊。
-fn with_icc(webp: &[u8], icc: &[u8], w: u32, h: u32, alpha: bool) -> Vec<u8> {
-    let chunk = |out: &mut Vec<u8>, id: &[u8; 4], data: &[u8]| {
+/// 把描述檔與 metadata 放進 WebP 容器(需要 `VP8X` 標頭)。
+fn extended_webp(webp: &[u8], icc: Option<&[u8]>, exif: Option<&[u8]>, xmp: Option<&[u8]>, w: u32, h: u32, alpha: bool) -> Vec<u8> {
+    let chunk = |out: &mut Vec<u8>, id: &[u8; 4], data: Option<&[u8]>| {
+        let Some(data) = data else { return };
         out.extend_from_slice(id);
         out.extend_from_slice(&(data.len() as u32).to_le_bytes());
         out.extend_from_slice(data);
@@ -295,8 +296,9 @@ fn with_icc(webp: &[u8], icc: &[u8], w: u32, h: u32, alpha: bool) -> Vec<u8> {
         }
     };
     let mut body = b"WEBP".to_vec();
-    // 旗標:0x20 = 有 ICC,0x10 = 有 Alpha;畫布寬高各 24 位元,存「值 − 1」。
-    let mut header = vec![0x20 | if alpha { 0x10 } else { 0 }, 0, 0, 0];
+    // 旗標:0x20 = ICC、0x10 = Alpha、0x08 = EXIF、0x04 = XMP;畫布寬高各 24 位元,存「值 − 1」。
+    let flag = |present: bool, bit: u8| if present { bit } else { 0 };
+    let mut header = vec![flag(icc.is_some(), 0x20) | flag(alpha, 0x10) | flag(exif.is_some(), 0x08) | flag(xmp.is_some(), 0x04), 0, 0, 0];
     header.extend_from_slice(&(w - 1).to_le_bytes()[..3]);
     header.extend_from_slice(&(h - 1).to_le_bytes()[..3]);
     let mut rest = &webp[12..];
@@ -304,9 +306,11 @@ fn with_icc(webp: &[u8], icc: &[u8], w: u32, h: u32, alpha: bool) -> Vec<u8> {
     if rest.starts_with(b"VP8X") {
         rest = &rest[18..];
     }
-    chunk(&mut body, b"VP8X", &header);
+    chunk(&mut body, b"VP8X", Some(&header));
     chunk(&mut body, b"ICCP", icc);
     body.extend_from_slice(rest);
+    chunk(&mut body, b"EXIF", exif);
+    chunk(&mut body, b"XMP ", xmp);
     let mut out = b"RIFF".to_vec();
     out.extend_from_slice(&(body.len() as u32).to_le_bytes());
     out.extend_from_slice(&body);
@@ -342,7 +346,11 @@ impl FileFormat for WebpFormat {
         let mut buf = vec![0u8; decoder.output_buffer_size().ok_or_else(|| err("the WebP image is too large"))?];
         decoder.read_image(&mut buf).map_err(err)?;
         let rgba = if alpha { buf } else { buf.chunks_exact(3).flat_map(|p| [p[0], p[1], p[2], 255]).collect() };
-        Ok(single_layer(Size { w, h }, rgba, alpha, icc, None))
+        let exif = decoder.exif_metadata().map_err(err)?;
+        let xmp = decoder.xmp_metadata().map_err(err)?;
+        let mut image = single_layer(Size { w, h }, rgba, alpha, icc, None);
+        image.extra = crate::metadata::from_webp(exif.as_deref(), xmp.as_deref());
+        Ok(image)
     }
 
     fn save(&self, input: &SaveInput<'_>, sink: &mut dyn Write, options: &Args) -> Result<()> {
@@ -361,9 +369,13 @@ impl FileFormat for WebpFormat {
             webp::Encoder::from_rgb(&rgb, w, h)
         };
         let encoded = encoder.encode_simple(lossless, if lossless { 75.0 } else { quality }).map_err(|e| err(format!("WebP encoding failed: {e:?}")))?;
-        match input.info.icc_profile.as_ref() {
-            Some(icc) => sink.write_all(&with_icc(&encoded, icc, w, h, alpha))?,
-            None => sink.write_all(&encoded)?,
+        let icc = input.info.icc_profile.as_deref().map(Vec::as_slice);
+        let find = |key: &str| input.extra.iter().find(|b| b.key == key).map(|b| b.data.as_slice());
+        let (exif, xmp) = (find(crate::metadata::EXIF), find(crate::metadata::XMP));
+        if icc.is_some() || exif.is_some() || xmp.is_some() {
+            sink.write_all(&extended_webp(&encoded, icc, exif, xmp, w, h, alpha))?;
+        } else {
+            sink.write_all(&encoded)?;
         }
         Ok(())
     }

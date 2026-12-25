@@ -1,7 +1,7 @@
-//! EXIF / XMP / IPTC 的原樣保留:讀檔時放進 `ExtraBlock`,存成 JPEG、PNG、XCF 時寫回。
+//! EXIF / XMP / IPTC 的原樣保留:讀檔時放進 `ExtraBlock`,存成 JPEG、PNG、WebP、TIFF(只有 XMP)、XCF 時寫回。
 //! GIMP 匯出這三種的預設都是開(`app/config/gimpcoreconfig.c` 的 `export-metadata-*`)。
 //!
-//! 未對齊:不解析內容(只把 EXIF 方向改回 1),所以尺寸、縮圖等欄位不更新;沒有關掉寫出的選項;TIFF 與 WebP 不處理;
+//! 未對齊:不解析內容(只把 EXIF 方向改回 1),所以尺寸、縮圖等欄位不更新;沒有關掉寫出的選項;TIFF 的 EXIF(子 IFD)與 IPTC 不處理;
 //! XCF 用本專案自己的 parasite,不與 GIMP 的 `gimp-image-metadata` 互轉。
 
 use gimp_engine::extension::ExtraBlock;
@@ -70,6 +70,12 @@ pub(crate) fn add_to_jpeg(jpeg: &mut Vec<u8>, extra: &[ExtraBlock]) {
         _ => 2,
     };
     jpeg.splice(at..at, segments);
+}
+
+/// WebP 的 `EXIF` 與 `XMP ` 區塊;有些檔案的 EXIF 帶 JPEG 的開頭。
+pub(crate) fn from_webp(exif: Option<&[u8]>, xmp: Option<&[u8]>) -> Vec<ExtraBlock> {
+    let exif = exif.map(|d| block(EXIF, d.strip_prefix(JPEG_HEADERS[0].2).unwrap_or(d)));
+    exif.into_iter().chain(xmp.map(|d| block(XMP, d))).collect()
 }
 
 pub(crate) fn from_png(bytes: &[u8]) -> Vec<ExtraBlock> {
