@@ -554,6 +554,11 @@ fn supports_16_bit(cmd: &Command) -> bool {
         | Command::ResizeCanvas { .. }
         | Command::FloatSelection { .. }
         | Command::CopyFloatSelection { .. }
+        | Command::MergeDown { .. }
+        | Command::MergeVisibleLayers { .. }
+        | Command::FlattenImage { .. }
+        | Command::RemoveAlphaChannel { .. }
+        | Command::ImportLayers { .. }
         | Command::NewLayerFromVisible { .. }
         | Command::CropLayerToContent { .. }
         | Command::CropImageToContent { .. }
@@ -674,6 +679,11 @@ fn supports_float(cmd: &Command) -> bool {
             | Command::ResizeCanvas { .. }
             | Command::FloatSelection { .. }
         | Command::CopyFloatSelection { .. }
+        | Command::MergeDown { .. }
+        | Command::MergeVisibleLayers { .. }
+        | Command::FlattenImage { .. }
+        | Command::RemoveAlphaChannel { .. }
+        | Command::ImportLayers { .. }
         | Command::NewLayerFromVisible { .. }
         | Command::CropLayerToContent { .. }
         | Command::CropImageToContent { .. }

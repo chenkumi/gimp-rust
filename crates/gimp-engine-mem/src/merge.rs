@@ -9,13 +9,12 @@
 //!   *Open as Layers* 把檔案的圖層當一組,**置中**在影像上(`x + (width - layers_width) / 2 - layers_x`),放在目前圖層的上方。
 //!
 //! 未對齊:
-//! - 合成沿用顯示用的 8 位元合成(`flatten`),所以只支援 8 位元、非線性儲存的文件;16 位元、浮點與線性儲存的文件明確拒絕。
-//!   GIMP 是在 GEGL 的浮點管線合成,8 位元結果可能與我們差一個色階。
+//! - 合成沿用顯示用的合成器(`flatten_stored`:結果是文件的儲存格式與編碼)。GIMP 是在 GEGL 的浮點管線合成,
+//!   8 / 16 位元結果可能與我們差一個色階。
 //! - Flatten 的結果沒有「不帶 Alpha 色版」的型態:圖層仍是 RGBA,但因為墊了不透明的背景色,每個像素的 Alpha 都是 255。
 //! - *Open as Layers* 不做色彩描述檔轉換(GIMP 會把來源轉到影像的描述檔),所以來源的像素格式與儲存的編碼(線性或 sRGB)必須與影像相同;混合空間不同無妨(圖層會跟著影像的混合空間)。
 //! - *Merge Visible* 與 *Flatten* 的穿透群組照 `gimp_image_merge_layers` 的 mode node:內容與下方圖層混合(合成用顯示的投影);
 //!   *Merge Down* 則與 GIMP 一樣拒絕穿透群組。合併結果的範圍用群組的邊界,GIMP 用 mode node 的 bounding box。
-//! - 效果堆疊:引擎還沒有,不處理。
 
 use gimp_engine::command::{LayerPosition, MergeType};
 use gimp_engine::{CommandOutcome, DocId, EngineError, LayerId, Point, Rect, Result, Rgba, Size};
@@ -23,14 +22,6 @@ use gimp_engine::{CommandOutcome, DocId, EngineError, LayerId, Point, Rect, Resu
 use crate::apply::{color_px, fill_layer, intersect, union, Work};
 use crate::imgxform::set_pixels;
 use crate::state::{Layer, State};
-
-/// 合併與整平只在這種文件上做:8 位元、像素存 sRGB 編碼值(合成結果可以原樣寫回圖層)。
-fn check_supported(st: &State) -> Result<()> {
-    if st.format.precision != gimp_engine::Precision::U8 || st.light().raw() {
-        return Err(EngineError::NotAllowed("this operation only supports 8-bit images with non-linear pixel storage".into()));
-    }
-    Ok(())
-}
 
 /// 把群組(索引 `idx`)原地換成它合成後的普通圖層(同一個 ID 與屬性),合併時群組當成一個圖層。
 /// 穿透群組在這裡也當隔離群組合成(`merge_down` 會先拒絕穿透群組,與 GIMP 相同)。
@@ -76,7 +67,7 @@ fn compose(st: &State, ids: &[LayerId], rect: Rect, backdrop: Option<Rgba>, name
         l.flags.clip_to_backdrop = false;
         l.flags.clip_to_layer = false;
     }
-    let flat = crate::flatten(&tmp);
+    let flat = crate::flatten_stored(&tmp);
     let mut out = Layer::new(id, name, tmp.size).with_format(st.format, st.light());
     set_pixels(&mut out, tmp.size, &flat.data);
     out.offset = Point { x: rect.x, y: rect.y };
@@ -85,7 +76,6 @@ fn compose(st: &State, ids: &[LayerId], rect: Rect, backdrop: Option<Rgba>, name
 
 /// Layer > Merge Down。
 pub fn merge_down(work: &mut Work, doc: DocId, layer: LayerId, out: &mut CommandOutcome) -> Result<()> {
-    check_supported(&work.state)?;
     let st = &work.state;
     let top_idx = st.index_of(layer).ok_or(EngineError::LayerNotFound(doc, layer))?;
     let top = &st.layers[top_idx];
@@ -145,7 +135,6 @@ pub fn merge_down(work: &mut Work, doc: DocId, layer: LayerId, out: &mut Command
 /// 結果放在最下面那個可見圖層原來的位置(以上方剩下的圖層數決定)。GIMP 以 `n_children - index` 當位置,
 /// 在下方還有圖層時看起來會算到更下面;這裡採「原位」,未與 GIMP 實測核對。
 pub fn merge_visible(work: &mut Work, merge: MergeType, discard_invisible: bool, out: &mut CommandOutcome) -> Result<()> {
-    check_supported(&work.state)?;
     // 只合併最上層(`merge_active_group` = FALSE);群組當成一個圖層。穿透群組的內容會跟下方的圖層混合
     // (GIMP 的 `gimp_image_merge_layers` 取群組的 mode node,連同下方姊妹圖層一起合成),所以合成用投影後的狀態
     // (與顯示相同:穿透群組不隔離),移除的圖層則照原本的最上層可見圖層。
@@ -194,7 +183,6 @@ pub fn merge_visible(work: &mut Work, merge: MergeType, discard_invisible: bool,
 }
 /// Layer > New from Visible(`layers_new_from_visible_cmd_callback`):看得到的圖層合成到與影像同大的透明圖層。
 pub fn new_from_visible(work: &mut Work, out: &mut CommandOutcome) -> Result<()> {
-    check_supported(&work.state)?;
     let rect = Rect::new(0, 0, work.state.size.w, work.state.size.h);
     let parent = work.state.active.and_then(|a| work.state.layer(a)).and_then(|l| l.parent);
     let id = work.new_layer_id();
@@ -256,7 +244,6 @@ pub fn content_rect(l: &Layer) -> Option<Rect> {
 
 /// (GIMP 用 `gimp_gegl_apply_flatten`,與圖層不透明度和混合模式無關)。
 pub fn remove_alpha(work: &mut Work, doc: DocId, layer: LayerId) -> Result<()> {
-    check_supported(&work.state)?;
     let l = work.state.layer(layer).ok_or(EngineError::LayerNotFound(doc, layer))?;
     if !l.has_alpha {
         return Ok(());
@@ -285,7 +272,6 @@ pub fn remove_alpha(work: &mut Work, doc: DocId, layer: LayerId) -> Result<()> {
 
 /// Image > Flatten Image。
 pub fn flatten_image(work: &mut Work, background: Rgba, out: &mut CommandOutcome) -> Result<()> {
-    check_supported(&work.state)?;
     // 群組先各自合成成一個圖層(整平之後本來就沒有結構了)。
     if work.state.has_groups() {
         let layers = work.state.projected().into_owned().layers;
@@ -315,7 +301,6 @@ pub fn flatten_image(work: &mut Work, background: Rgba, out: &mut CommandOutcome
 
 /// File > Open as Layers:`src` 是剛載入的檔案;它的圖層(格式必須與影像相同)置中後放在 `at`。
 pub fn import_layers(work: &mut Work, doc: DocId, src: State, at: LayerPosition, out: &mut CommandOutcome) -> Result<()> {
-    check_supported(&work.state)?;
     if src.format != work.state.format || src.light().raw() != work.state.light().raw() {
         return Err(EngineError::NotAllowed("the file's pixel format or color space differs from the image's; converting is not implemented".into()));
     }

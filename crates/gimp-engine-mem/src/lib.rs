@@ -1370,7 +1370,7 @@ fn layer_pixels(l: &Layer) -> PixelBuffer {
 }
 
 /// 16 位元文件:合成整張圖 → RGBA16 非預乘(sRGB 編碼)。直接取線性累加器,不經過 8 位元的顯示分塊。
-fn flatten16(st: &State) -> PixelBuffer {
+fn flatten16(st: &State, light: linear::Light) -> PixelBuffer {
     let (w, h) = (st.size.w, st.size.h);
     let mut data = vec![0u8; (w * h * 8) as usize];
     let end = st.layers.len();
@@ -1379,8 +1379,7 @@ fn flatten16(st: &State) -> PixelBuffer {
             let c = composite::compose_tile(st, tx, ty, false, None, Some(end));
             let acc = c.snapshot.expect("a snapshot was asked for");
             let mut out = vec![0u8; (c.w * c.h * 8) as usize];
-            // 匯出與檢色要的是 sRGB 編碼的結果,不管文件怎麼儲存(累加器永遠是線性的)。
-            linear::to_rgba16(linear::Light::Srgb, &mut out, &acc);
+            linear::to_rgba16(light, &mut out, &acc);
             for y in 0..c.h {
                 let s = (y * c.w * 8) as usize;
                 let d = (((ty * DISPLAY_TILE + y) * w + tx * DISPLAY_TILE) * 8) as usize;
@@ -1473,12 +1472,27 @@ pub(crate) fn flatten8(st: &State) -> PixelBuffer {
     flat
 }
 
+/// 合成整張圖,結果是文件自己的儲存格式與編碼(可以原樣寫回圖層):線性儲存的整數文件給線性值,其他同 [`flatten`]。
+pub(crate) fn flatten_stored(st: &State) -> PixelBuffer {
+    if !st.light().raw() || st.format.is_float() {
+        return flatten(st);
+    }
+    let projected = st.projected();
+    let mut flat = flatten16(&projected, linear::Light::Raw);
+    if st.format.precision == gimp_engine::Precision::U8 {
+        flat.data = flat.data.chunks_exact(2).map(|v| ((u16::from_le_bytes([v[0], v[1]]) as u32 * 255 + 32767) / 65535) as u8).collect();
+        flat.format = gimp_engine::PixelFormat::RGBA8;
+    }
+    flat
+}
+
 /// 合成整張圖 → RGBA8 非預乘。
 pub(crate) fn flatten(st: &State) -> PixelBuffer {
     let projected = st.projected();
     let st = &*projected;
     if st.format.precision == gimp_engine::Precision::U16 {
-        return flatten16(st);
+        // 匯出與檢色要的是 sRGB 編碼的結果,不管文件怎麼儲存(累加器永遠是線性的)。
+        return flatten16(st, linear::Light::Srgb);
     }
     if st.format.is_float() {
         return flatten_f32(st);
