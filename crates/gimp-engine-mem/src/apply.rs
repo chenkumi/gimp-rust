@@ -694,6 +694,7 @@ fn supports_float(cmd: &Command) -> bool {
         | Command::SetText { .. }
         | Command::AddVectorLayer { .. }
         | Command::SetVectorLayer { .. }
+        | Command::MergeGroup { .. }
         | Command::NewLayerFromVisible { .. }
         | Command::CropLayerToContent { .. }
         | Command::CropImageToContent { .. }
@@ -1280,7 +1281,6 @@ fn apply_inner(work: &mut Work, cmd: Command, env: &Env<'_>) -> Result<CommandOu
             }
             let mut layer = Layer::new(work.new_layer_id(), name, work.state.size).with_format(work.state.format, work.state.light());
             if kind == LayerKind::Group {
-                crate::group::check_supported(&work.state)?;
                 layer.kind = LayerKind::Group;
                 layer.size = Size { w: 0, h: 0 };
             }

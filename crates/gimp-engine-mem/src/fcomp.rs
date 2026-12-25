@@ -187,6 +187,16 @@ fn blend_layer(acc: &mut [f32], region: Rect, layer: &Layer) -> u32 {
     if part.is_empty() {
         return 0;
     }
+    if let Some(children) = &layer.pass {
+        // 穿透群組:內容直接疊在背景上,再依群組的不透明度與遮罩和原本的背景內插(同 `composite::lerp_pass_through`)。
+        let backdrop = acc.to_vec();
+        let mut n = 1;
+        for child in children.iter().rev() {
+            n += blend_layer(acc, region, child);
+        }
+        lerp_pass_through(acc, &backdrop, region, part, layer);
+        return n;
+    }
     let local = Rect::new(part.x - layer.offset.x, part.y - layer.offset.y, part.w, part.h);
     for coord in Layer::coords_in(local) {
         let masked;
@@ -224,6 +234,25 @@ fn blend_layer(acc: &mut [f32], region: Rect, layer: &Layer) -> u32 {
         }
     }
     1
+}
+
+fn lerp_pass_through(acc: &mut [f32], backdrop: &[f32], region: Rect, part: Rect, group: &Layer) {
+    let opacity = group.opacity.clamp(0.0, 1.0);
+    let mask = group.mask.as_ref().filter(|m| m.apply);
+    for y in part.y..part.y + part.h as i32 {
+        for x in part.x..part.x + part.w as i32 {
+            let w = mask.map_or(opacity, |m| {
+                let (lx, ly) = (x - group.offset.x, y - group.offset.y);
+                let t = STORE_TILE as i32;
+                let tile = m.tiles.get(&gimp_engine::TileCoord { tx: lx.div_euclid(t), ty: ly.div_euclid(t) });
+                opacity * tile.map_or(0, |v| v[(ly.rem_euclid(t) * t + lx.rem_euclid(t)) as usize]) as f32 / 255.0
+            });
+            let at = ((y - region.y) as usize * region.w as usize + (x - region.x) as usize) * 4;
+            for (a, b) in acc[at..at + 4].iter_mut().zip(&backdrop[at..at + 4]) {
+                *a = b + (*a - b) * w;
+            }
+        }
+    }
 }
 
 /// clip-to-layer 與 intersection:和整數路徑的 `composite::blend_clipped` 同一組算式。

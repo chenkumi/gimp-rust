@@ -1623,7 +1623,6 @@ fn add_loaded(st: &mut State, layers: Vec<LoadedLayer>, parent: Option<LayerId>,
                 raster
             }
             LoadedContent::Group(children) => {
-                group::check_supported(st)?;
                 let mut g = Layer::new(id, l.name, Size { w: 0, h: 0 }).with_format(st.format, st.light());
                 g.kind = gimp_engine::LayerKind::Group;
                 g.visible = l.visible;

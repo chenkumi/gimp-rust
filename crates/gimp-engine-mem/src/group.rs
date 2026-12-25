@@ -259,7 +259,7 @@ impl State {
                 l
             })
             .collect();
-        let flat = crate::flatten(&tmp);
+        let flat = crate::flatten_stored(&tmp);
         crate::imgxform::set_pixels(&mut out, g.size, &flat.data);
         let mut c = cache().lock().unwrap();
         if c.len() >= CACHE_LIMIT {
@@ -286,14 +286,6 @@ fn realign_mask(g: &mut Layer, offset: Point, size: Size) {
     }
     let m = g.mask.as_ref().map(|m| (m.show, m.edit, m.apply)).unwrap_or((false, false, true));
     g.mask = Some(crate::layermask::from_pixels(&gimp_engine::extension::PixelBuffer { size, format: gimp_engine::PixelFormat::GRAY8, data }, m));
-}
-
-/// 群組只有 8 / 16 位元整數、像素存 sRGB 編碼值的文件才支援(投影的結果要原樣存成圖層;`flatten` 輸出的是編碼值)。
-pub fn check_supported(st: &State) -> Result<()> {
-    if !matches!(st.format.precision, gimp_engine::Precision::U8 | gimp_engine::Precision::U16) || st.light().raw() {
-        return Err(EngineError::NotAllowed("layer groups only support 8 and 16-bit integer images with non-linear pixel storage".into()));
-    }
-    Ok(())
 }
 
 /// 命令要改的圖層像素(群組沒有像素,這些命令對群組不適用)。
@@ -398,7 +390,6 @@ pub fn duplicate_layer(work: &mut Work, layer: LayerId, doc: DocId, out: &mut Co
 
 /// Layer > Merge Layer Group(`gimp_image_merge_group_layer`):群組換成一個普通圖層,保有群組的不透明度、混合模式與可見性。
 pub fn merge_group(work: &mut Work, layer: LayerId, doc: DocId, out: &mut CommandOutcome) -> Result<()> {
-    check_supported(&work.state)?;
     let idx = work.state.index_of(layer).ok_or(EngineError::LayerNotFound(doc, layer))?;
     if work.state.layers[idx].kind != LayerKind::Group {
         return Err(EngineError::NotAllowed("the layer is not a layer group".into()));
