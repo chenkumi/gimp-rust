@@ -638,6 +638,8 @@ struct CanvasDraft {
     h: Option<f64>,
     ox: f64,
     oy: f64,
+    /// The dialog's chain (`keep-aspect`, off by default): typing one size sets the other in the image's ratio.
+    keep: bool,
 }
 
 /// What the Layer > Layer boundary size fields hold: the size follows the active layer until the user types one.
@@ -9713,8 +9715,20 @@ fn menu_bar() -> impl IntoElement {
         )
     };
     let size_of = canvas_size;
-    let (get_w, set_w) = canvas(|d| canvas_size(d).0 as f64, |d, v| d.w = Some(v));
-    let (get_h, set_h) = canvas(|d| canvas_size(d).1 as f64, |d, v| d.h = Some(v));
+    let (get_w, set_w) = canvas(|d| canvas_size(d).0 as f64, |d, v| {
+        d.w = Some(v);
+        if d.keep {
+            let (w, h) = session().image_size();
+            d.h = Some((v * h as f64 / w.max(1) as f64).round().max(1.0));
+        }
+    });
+    let (get_h, set_h) = canvas(|d| canvas_size(d).1 as f64, |d, v| {
+        d.h = Some(v);
+        if d.keep {
+            let (w, h) = session().image_size();
+            d.w = Some((v * w as f64 / h.max(1) as f64).round().max(1.0));
+        }
+    });
     let (get_ox, set_ox) = canvas(|d| d.ox, |d, v| d.ox = v.round());
     let (get_oy, set_oy) = canvas(|d| d.oy, |d, v| d.oy = v.round());
     let guide_field = |label: &'static str, percent: bool| {
@@ -9792,6 +9806,11 @@ fn menu_bar() -> impl IntoElement {
         Entry::Sep,
         Entry::Field("Canvas width", get_w, set_w, (1.0, 262_144.0)),
         Entry::Field("Canvas height", get_h, set_h, (1.0, 262_144.0)),
+        check_entry("Keep canvas aspect ratio", || global::<CanvasDraft>().get().keep, || {
+            let mut d = global::<CanvasDraft>().get();
+            d.keep = !d.keep;
+            global::<CanvasDraft>().set(d);
+        }),
         Entry::Field("Offset X", get_ox, set_ox, (-262_144.0, 262_144.0)),
         Entry::Field("Offset Y", get_oy, set_oy, (-262_144.0, 262_144.0)),
         entry("Center offset", move || {
