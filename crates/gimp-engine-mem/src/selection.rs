@@ -826,22 +826,42 @@ impl Selection {
         let mut vals = vec![0u8; (w as usize) * (h as usize)];
         let mut seen = vec![0u64; vals.len().div_ceil(64)];
         let is_seen = |seen: &[u64], x: i32, y: i32| seen[idx(x, y) / 64] >> (idx(x, y) % 64) & 1 == 1;
+        // 每個像素的差異只算一次(擴張時同一個像素會被問好幾次):0 = 還沒算,1 = 不選,`0x100 | 遮罩值` = 選。
+        // 相鄰像素常是同一個顏色,再記住上一個顏色的結果。
+        let mut known = vec![0u16; vals.len()];
+        let mut last: Option<([u8; 4], u16)> = None;
+        let mut look = |src: &mut dyn PixelSource, x: i32, y: i32| -> u16 {
+            let i = idx(x, y);
+            if known[i] == 0 {
+                let p = src.get(x, y);
+                known[i] = match (p, last) {
+                    (Some(p), Some((q, v))) if p == q => v,
+                    _ => {
+                        let d = p.map_or(0.0, |p| pixel_difference(start, p, o.antialias, threshold, select_transparent, o.criterion));
+                        let v = if d > 0.0 { 0x100 | q8(d) as u16 } else { 1 };
+                        last = p.map(|p| (p, v));
+                        v
+                    }
+                };
+            }
+            known[i]
+        };
         let (mut bx0, mut by0, mut bx1, mut by1) = (i32::MAX, i32::MAX, i32::MIN, i32::MIN);
         let mut stack = vec![(sx, sy)];
         while let Some((x, y)) = stack.pop() {
-            if x < 0 || y < 0 || x >= w || y >= h || is_seen(&seen, x, y) || diff(src, x, y, threshold) == 0.0 {
+            if x < 0 || y < 0 || x >= w || y >= h || is_seen(&seen, x, y) || look(src, x, y) < 0x100 {
                 continue;
             }
             let (mut l, mut r) = (x, x);
-            while l > 0 && !is_seen(&seen, l - 1, y) && diff(src, l - 1, y, threshold) > 0.0 {
+            while l > 0 && !is_seen(&seen, l - 1, y) && look(src, l - 1, y) >= 0x100 {
                 l -= 1;
             }
-            while r < w - 1 && !is_seen(&seen, r + 1, y) && diff(src, r + 1, y, threshold) > 0.0 {
+            while r < w - 1 && !is_seen(&seen, r + 1, y) && look(src, r + 1, y) >= 0x100 {
                 r += 1;
             }
             for xx in l..=r {
                 let i = idx(xx, y);
-                vals[i] = q8(diff(src, xx, y, threshold));
+                vals[i] = look(src, xx, y) as u8;
                 seen[i / 64] |= 1 << (i % 64);
             }
             bx0 = bx0.min(l);
@@ -855,7 +875,7 @@ impl Selection {
                 }
                 let mut run = false;
                 for xx in ql..=qr {
-                    let ok = !is_seen(&seen, xx, ny) && diff(src, xx, ny, threshold) > 0.0;
+                    let ok = !is_seen(&seen, xx, ny) && look(src, xx, ny) >= 0x100;
                     if ok && !run {
                         stack.push((xx, ny));
                     }
