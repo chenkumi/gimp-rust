@@ -157,9 +157,10 @@ fn a_pattern_overlay_becomes_a_tiled_layer() {
     // 檔名 `nrml-screen`:覆蓋是 Normal,底下的圖層是 Screen。
     let base = layers.iter().find(|l| over.name == format!("{} (Pattern Overlay)", l.name)).expect("the base layer");
     assert_eq!((over.blend, base.blend), (gimp_engine::BlendMode::Normal, gimp_engine::BlendMode::Screen));
-    let (pixels, _) = e.read_layer(doc, over.id, gimp_engine::Rect::new(0, over.size.h as i32 / 2, over.size.w, 1)).unwrap();
-    let row: Vec<_> = pixels.data.chunks_exact(4).collect();
-    assert!(row.iter().any(|p| p[3] == 255) && row.windows(2).any(|w| w[0] != w[1]), "the pattern varies across the layer");
+    // 這個樣本的圖樣是單一灰色;原圖層是橘色,形狀外透明。
+    let at = |x, y| e.read_layer(doc, over.id, gimp_engine::Rect::new(x, y, 1, 1)).unwrap().0.data;
+    assert_eq!(at(over.size.w as i32 / 2, over.size.h as i32 / 2), [150, 150, 150, 255], "the pattern fills the shape");
+    assert_eq!(at(0, 0)[3], 0, "nothing outside the shape");
 }
 
 /// 調整圖層:下方圖層收進群組,調整是群組的濾鏡,遮罩跟著濾鏡;存成 XCF 再開仍在。
