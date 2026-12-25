@@ -16,7 +16,7 @@
 //!   `gimpbrush-mipmap.cc`:位圖筆刷的縮放、旋轉、長寬比與硬度(雙線性 + 模糊)。
 //! - `libgimpmath/gimpmatrix.c`:`GimpMatrix3` 的 `translate`、`scale`、`rotate`、`invert`、`transform_point`。
 //!
-//! 未對齊:RGBA 的 `.gbr` 只取 alpha 當遮罩,彩色像素圖(`gimp_brush_core_color_area_with_pixmap`)沒有;
+//! 未對齊:
 //! `.gbr` 版本 3(CinePaint 16 位浮點)與舊的 `.gpb` 附帶圖樣不支援;位圖筆刷的 `reflect` 與符號對稱沒有
 //! (`gimp_brush_transform_matrix` 的 `reflect` 已移植,但還沒有東西會設它)。預設筆刷 `2. Hardness 050` 的原生值(半徑 25、尖角 2、硬度 0.5、
 //! 長寬比 1、角度 0)取自 GIMP 的資料檔,該檔不在原始碼樹內,數值依記憶,未對照檔案。
