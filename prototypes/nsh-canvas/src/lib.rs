@@ -476,6 +476,9 @@ fn slider_step(range: (f64, f64)) -> f64 {
 /// The pointer's place on the curve graph (0..1, y up) while it is pressed; the readout shows it.
 #[derive(Clone, Default, PartialEq)]
 struct CurvesCursor(Option<(f64, f64)>);
+/// The nib editor's handle is being dragged.
+#[derive(Clone, Default, PartialEq)]
+struct NibDrag(bool);
 /// Curves is waiting for a colour from the image (its dialog is hidden meanwhile).
 #[derive(Clone, Default, PartialEq)]
 struct CurvesPick(bool);
@@ -3072,6 +3075,7 @@ fn settings_panel(labels: Rc<HashMap<String, String>>) -> impl IntoElement {
             |o: &app_core::OptionRow| o.name.clone(),
             option_widget,
         )))
+        .child(when(|| !global::<Hand>().get().0 && model().tool_id.as_ref().is_some_and(|t| t.0 == paint::INK), nib_editor))
         .child(when(|| !global::<Hand>().get().0 && model().tool_id.as_ref().is_some_and(|t| t.0 == MAGNIFY), zoom_controls))
         .child(when(|| !global::<Hand>().get().0 && model().tool_id.as_ref().is_some_and(|t| t.0 == measure_tool::MEASURE), straighten_button))
         .child(when(|| !global::<Hand>().get().0 && model().tool_id.as_ref().is_some_and(|t| t.0 == app_core::tool::builtin::gradient::GRADIENT), stop_color_button))
@@ -3082,6 +3086,101 @@ fn settings_panel(labels: Rc<HashMap<String, String>>) -> impl IntoElement {
         .child(when(|| !global::<Hand>().get().0 && model().tool_id.as_ref().is_some_and(|t| t.0 == align_tool::ALIGN), align_buttons))
         .child(when(|| !global::<Fields>().get().0.is_empty(), pending_fields))
         .child(when(|| model().layers.iter().any(|l| l.floating), move || float_controls.clone()))
+}
+
+/// Side of the nib editor, in pixels.
+const NIB_SIZE: u32 = 128;
+
+/// The ink nib's shape, aspect ratio and angle (degrees) from the tool options.
+fn nib_options() -> (String, f32, f32) {
+    let options = model().tool_options;
+    let find = |name: &str| options.iter().find(|o| o.name == name).map(|o| o.value.clone());
+    let number = |name: &str, default: f32| match find(name) {
+        Some(app_core::OptionValue::Float { value, .. }) => value as f32,
+        _ => default,
+    };
+    let shape = match find("blob-type") {
+        Some(app_core::OptionValue::Choice { current, .. }) => current,
+        _ => "circle".into(),
+    };
+    (shape, number("blob-aspect", 1.0).max(1.0), number("blob-angle", 0.0))
+}
+
+/// Where the handle is, from the middle of the editor (`gimp_blob_editor_get_handle`).
+fn nib_handle(aspect: f32, degrees: f32) -> (f32, f32) {
+    let r = 0.85 * (NIB_SIZE / 2) as f32 * aspect / 10.0;
+    let (sin, cos) = degrees.to_radians().sin_cos();
+    (r * cos, r * sin)
+}
+
+/// The blob as a picture, with its handle (`gimpblobeditor.c` `gimp_blob_editor_draw_blob`).
+fn nib_picture() -> ImageSrc {
+    let (shape, aspect, degrees) = nib_options();
+    let n = NIB_SIZE as usize;
+    let middle = n as f32 / 2.0;
+    let radius = 0.9 * middle;
+    let (sin, cos) = degrees.to_radians().sin_cos();
+    let (hx, hy) = nib_handle(aspect, degrees);
+    let parts = |c: u32| [(c >> 16) as u8 as f32, (c >> 8) as u8 as f32, c as u8 as f32];
+    let (back, ink) = (parts(BG()), parts(TEXT()));
+    let mut px = vec![0u8; n * n * 4];
+    for (i, p) in px.chunks_exact_mut(4).enumerate() {
+        let (x, y) = ((i % n) as f32, (i / n) as f32);
+        // 2 × 2 samples for a smooth outline.
+        let covered = [(0.25, 0.25), (0.75, 0.25), (0.25, 0.75), (0.75, 0.75)].iter().filter(|(dx, dy)| {
+            let (px, py) = (x + dx - middle, y + dy - middle);
+            let u = (px * cos + py * sin) / radius;
+            let v = (py * cos - px * sin) / (radius / aspect);
+            match shape.as_str() {
+                "square" => u.abs().max(v.abs()) <= 1.0,
+                "diamond" => u.abs() + v.abs() <= 1.0,
+                _ => u * u + v * v <= 1.0,
+            }
+        }).count() as f32 / 4.0;
+        let (ox, oy) = ((x + 0.5 - middle - hx).abs(), (y + 0.5 - middle - hy).abs());
+        let edge = ox.max(oy);
+        let color: [f32; 3] = if edge <= 4.0 {
+            back
+        } else if edge <= 5.0 {
+            ink
+        } else {
+            std::array::from_fn(|c| back[c] + (ink[c] - back[c]) * covered)
+        };
+        p.copy_from_slice(&[color[0] as u8, color[1] as u8, color[2] as u8, 255]);
+    }
+    ImageSrc::rgba(NIB_SIZE, NIB_SIZE, px)
+}
+
+/// GIMP's blob editor: dragging the handle sets the nib's aspect ratio and angle (`gimp_blob_editor_motion_notify`).
+fn nib_editor() -> impl IntoElement {
+    view()
+        .relative()
+        .w(px(NIB_SIZE as f32))
+        .h(px(NIB_SIZE as f32))
+        .border_1()
+        .border_color(|| rgb(BORDER()))
+        .test_id("nib-editor")
+        .child(image(nib_picture).w_full().h_full())
+        .on_touch(|e: &nsh_core::TouchEvent| {
+            use nsh_core::TouchPhase;
+            let Some(point) = e.points.iter().find(|p| p.changed).or(e.points.first()) else { return };
+            let middle = (NIB_SIZE / 2) as f32;
+            let (x, y) = (point.location.x.0 - middle, point.location.y.0 - middle);
+            match e.phase {
+                TouchPhase::Start => {
+                    let (_, aspect, degrees) = nib_options();
+                    let (hx, hy) = nib_handle(aspect, degrees);
+                    global::<NibDrag>().set(NibDrag((x - hx).abs() <= 5.0 && (y - hy).abs() <= 5.0));
+                }
+                TouchPhase::Move if global::<NibDrag>().get().0 && x * x + y * y > 0.0 => {
+                    let aspect = (10.0 * x.hypot(y) / middle / 0.85).clamp(1.0, 10.0);
+                    set_option("blob-aspect", gimp_engine::Value::Float((f64::from(aspect) * 100.0).round() / 100.0));
+                    set_option("blob-angle", gimp_engine::Value::Float(y.atan2(x).to_degrees().round() as f64));
+                }
+                TouchPhase::Move => {}
+                _ => global::<NibDrag>().set(NibDrag(false)),
+            }
+        })
 }
 
 /// The tool's info window (the Measure tool's Distance, Angle, Width, Height): label and value, one row each.
