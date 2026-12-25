@@ -4111,6 +4111,17 @@ fn layer_menu_entries() -> Vec<Entry> {
             dispatch(Intent::OffsetLayer { x: d.x as i32, y: d.y as i32, edge });
         })
     };
+    // `gimpoffsettool.c`: half of the drawable's width and / or height.
+    let offset_half = |label: &str, x: bool, y: bool| {
+        entry(label, move || {
+            if let Some(l) = active_layer() {
+                let mut d = global::<OffsetDraft>().get();
+                if x { d.x = f64::from(l.size.w / 2) }
+                if y { d.y = f64::from(l.size.h / 2) }
+                global::<OffsetDraft>().set(d);
+            }
+        })
+    };
     let layer_field = |get: fn(&LayerBoundsDraft) -> f64, set: fn(&mut LayerBoundsDraft, f64)| -> (Rc<dyn Fn() -> f64>, Rc<dyn Fn(f64)>) {
         (
             Rc::new(move || get(&global::<LayerBoundsDraft>().get())),
@@ -4260,6 +4271,9 @@ fn layer_menu_entries() -> Vec<Entry> {
         Entry::Sep,
         offset_field("Offset X", false),
         offset_field("Offset Y", true),
+        offset_half("By width/2, height/2", true, true),
+        offset_half("By width/2", true, false),
+        offset_half("By height/2", false, true),
         offset_entry("Offset, wrap around", app_core::OffsetEdge::Wrap),
         offset_entry("Offset, fill with background", app_core::OffsetEdge::Background),
         offset_entry("Offset, make transparent", app_core::OffsetEdge::Transparent),

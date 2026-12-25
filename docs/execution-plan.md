@@ -414,3 +414,4 @@
 | 41 | Color 面板的 LCh 滑桿 | 換算單元測試(含紅色的 D50 值) | 完成:畫面只編譯(與其他三組同一套版面) |
 | 42 | 圖層合成模式 Clip to layer、Intersection(含 XCF 讀寫) | 單元測試;XCF 給 GIMP 3.2.8 合併後逐像素比對(Normal、Multiply,差 ≤1) | 完成:穿透群組與改 alpha 的模式不支援這兩種 |
 | 43 | 漸層色標的固定色可輸入十六進位 | 解析單元測試 | 完成:欄位只編譯 |
+| 44 | Offset 的「By width/2, height/2」三個按鈕(`gimpoffsettool.c`) | 畫面:繞回偏移後筆點移動寬高的一半 | 完成 |
