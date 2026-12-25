@@ -1598,18 +1598,13 @@ fn load(bytes: &[u8]) -> Result<LoadedImage> {
         }
     }
     resolve_vectors(&mut layers, &tattoos);
-    // 文件層級的感知混合就涵蓋了圖層自己的指定。
-    let perceptual = !layers.is_empty() && all_perceptual(&layers);
+    // 全部圖層都是感知式的 8 位元非線性影像當成感知混合的文件,圖層自己的指定就不用留。16 位元、浮點與線性儲存的
+    // 文件只能在線性光合成,保留各圖層的指定(合成器逐層換空間,同 GIMP)。
+    let perceptual = !(head.deep || head.float || head.linear) && !layers.is_empty() && all_perceptual(&layers);
     if perceptual {
         clear_spaces(&mut layers);
     }
-    if (head.deep || head.float) && perceptual {
-        return Err(err("16-bit and floating point images with perceptual blending cannot be opened yet"));
-    }
-    // 線性精度的像素原樣保留(引擎也存線性值);線性儲存只在線性光合成下成立。
-    if head.linear && perceptual {
-        return Err(err("linear-light images with perceptual blending cannot be opened"));
-    }
+    // 線性精度的像素原樣保留(引擎也存線性值)。
     let float_precision = head.wide.unwrap_or(gimp_engine::Precision::F32);
     let format = match (head.base == 1, head.deep, head.float) {
         (false, _, true) => PixelFormat::new(gimp_engine::ColorModel::Rgb, float_precision, gimp_engine::AlphaMode::Straight),
