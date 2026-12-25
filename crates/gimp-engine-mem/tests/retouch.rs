@@ -94,6 +94,29 @@ fn smudge_flow_mixes_in_the_foreground() {
     assert_eq!(px(&e, d, 20), [255, 0, 0, 255]);
 }
 
+/// 彩色筆刷(RGBA `.gbr`)的 flow 混入像素圖的顏色,不是前景色(`gimp_smudge_motion`)。
+#[test]
+fn smudge_flow_mixes_in_the_pixmap_of_a_colored_brush() {
+    let e = MemEngine::new();
+    let mut gbr = Vec::new();
+    for x in [28 + 2, 2, 9, 9, 4, u32::from_be_bytes(*b"GIMP"), 10] {
+        gbr.extend_from_slice(&u32::to_be_bytes(x));
+    }
+    gbr.extend_from_slice(b"G\0");
+    gbr.extend([0, 255, 0, 255].repeat(81));
+    e.register_brush(&gbr).unwrap();
+    let (d, l) = doc(&e, 1.0, 1.0);
+    let brush = BrushSettings { brush: "G".into(), ..brush(9.0) };
+    let effect = RetouchEffect::Smudge { rate: 50.0, flow: 100.0, no_erasing: false, sample_merged: false };
+    let mut tx = e.transaction(d, "Stroke").unwrap();
+    tx.execute(Command::RetouchBegin { doc: d, layer: l, brush, effect }).unwrap();
+    let s = StrokeSample { pos: (20.5, 20.5), pressure: 1.0, tilt: (0.0, 0.0), time_ms: 0 };
+    tx.execute(Command::StrokeSegment { doc: d, samples: vec![s] }).unwrap();
+    tx.execute(Command::StrokeEnd { doc: d }).unwrap();
+    tx.commit().unwrap();
+    assert_eq!(px(&e, d, 20), [0, 255, 0, 255]);
+}
+
 #[test]
 fn blur_softens_an_edge_and_sharpen_raises_its_contrast() {
     let e = MemEngine::new();

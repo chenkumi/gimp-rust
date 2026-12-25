@@ -119,10 +119,13 @@ impl RetouchTool {
             size = (size * e.image_per_screen).min(10_000.0);
         }
         let (jitter, force) = super::options::jitter_force(env.options);
+        let dynamics = super::options::dynamics(env.options);
+        // 只有塗抹會混入顏色(`gimp_smudge_motion`)。
+        let ramp = matches!(self.kind, Kind::Smudge).then(|| super::options::color_ramp(dynamics, env)).flatten();
         let brush = BrushSettings {
             mode: Default::default(),
-            dynamics: super::options::dynamics(env.options),
-            mirror: Default::default(), reflect: false, jitter, force, ramp: None,
+            dynamics,
+            mirror: Default::default(), reflect: false, jitter, force, ramp,
             aspect_ratio: float("aspect-ratio", 0.0),
             angle: float("angle", 0.0),
             brush: match env.options.get("brush") {

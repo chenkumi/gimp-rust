@@ -17,7 +17,7 @@ use gimp_engine::{
 };
 
 use std::collections::HashMap;
-use crate::brush::{coords_direction, BrushLibrary, BrushMask, BrushPipe, BrushSource, PipeCoords, PipeState, StampBrush};
+use crate::brush::{coords_direction, BrushLibrary, BrushMask, BrushPipe, BrushSource, MaskU8, PipeCoords, PipeState, StampBrush};
 use crate::interpolate::{BrushAxes, Interpolator};
 use crate::selection::{blend_px, blend_tile, FlatPixels, LayerPixels, Selection};
 use crate::state::{tile_mut, Layer, State, TileData, STORE_TILE};
@@ -3087,7 +3087,8 @@ fn stroke_segment(work: &mut Work, samples: &[StrokeSample], doc: DocId, again: 
                     if let Some(r) = stroke.retouch.as_mut() {
                         r.rate_scale = f.rate;
                     }
-                    let done = stroke.retouch.as_mut().map(|r| retouch_stamp(layer, tiles, cx as f32, cy as f32, &mut cache.1, &stroke.brush, sel.as_deref(), rgbaf_perceptual, merged_state.as_ref(), r, slot, f.opacity, push));
+                    let from_gradient = f.color.is_some() && stroke.brush.ramp.as_ref().is_some_and(|r| !r.is_empty());
+                    let done = stroke.retouch.as_mut().map(|r| retouch_stamp(layer, tiles, cx as f32, cy as f32, &mut cache.1, &stroke.brush, sel.as_deref(), rgbaf_perceptual, from_gradient, merged_state.as_ref(), r, slot, f.opacity, push));
                     if let Some(m) = merged_state.as_mut() {
                         if let Some(l) = m.layer_mut(stroke.layer) {
                             *l = layer.clone();
@@ -3167,6 +3168,8 @@ fn retouch_stamp(
     brush: &BrushSettings,
     sel: Option<&Selection>,
     color: [f32; 4],
+    // `color` 來自漸層(色彩動態);否則彩色筆刷用自己的像素圖。
+    from_gradient: bool,
     merged: Option<&crate::state::State>,
     state: &mut crate::retouch::Retouch,
     // 對稱的第幾個複本(塗抹的累積緩衝各自獨立)與動態的不透明度倍數。
@@ -3186,8 +3189,29 @@ fn retouch_stamp(
     // 只有加深 / 加亮有 constant 模式(`gimp_dodge_burn_motion` 依 `application_mode` 選來源)。
     let constant = !brush.incremental && matches!(state.effect, RetouchEffect::Dodge { .. } | RetouchEffect::Burn { .. });
     let merged = merged.map(|st| crate::merged_linear(st, Rect::new(area.x + off.x, area.y + off.y, area.w, area.h)));
-    crate::retouch::dab(layer, state, slot, area, (cx, cy), brush.size, color, merged.as_deref(), (brush.opacity * dynamic_opacity).clamp(0.0, 1.0), cover, constant.then_some(tiles));
+    // 塗抹的 flow 混入什麼顏色(`gimp_smudge_motion`):漸層色、彩色筆刷的像素圖、前景色,依序。
+    let pixmap = (!from_gradient && matches!(state.effect, RetouchEffect::Smudge { .. })).then(|| brush_mask.pixmap()).flatten();
+    let ul = pixmap.as_ref().map(|p| pixmap_origin(p, cx, cy));
+    let paint = |x: i32, y: i32| match (&pixmap, ul) {
+        (Some(p), Some(ul)) => pixmap_at(p, ul, x, y),
+        _ => color,
+    };
+    crate::retouch::dab(layer, state, slot, area, (cx, cy), brush.size, paint, merged.as_deref(), (brush.opacity * dynamic_opacity).clamp(0.0, 1.0), cover, constant.then_some(tiles));
     Some(area)
+}
+
+/// 彩色像素圖的左上角(`gimp_brush_core_color_area_with_pixmap`)。
+fn pixmap_origin(p: &MaskU8, cx: f32, cy: f32) -> (i32, i32) {
+    let adjust = |n: usize, c: f32| if n % 2 == 0 { (c + 0.5) as i32 - c.floor() as i32 } else { 0 };
+    (cx.floor() as i32 - (p.w >> 1) as i32 + adjust(p.w, cx), cy.floor() as i32 - (p.h >> 1) as i32 + adjust(p.h, cy))
+}
+
+/// 像素圖在 `(x, y)` 的顏色(感知值,不透明);超出處取最近的邊緣像素。
+fn pixmap_at(p: &MaskU8, (ux, uy): (i32, i32), x: i32, y: i32) -> [f32; 4] {
+    let (px, py) = ((x - ux).clamp(0, p.w as i32 - 1) as usize, (y - uy).clamp(0, p.h as i32 - 1) as usize);
+    let o = (py * p.w + px) * 3;
+    let v = |c: usize| p.data[o + c] as f32 / 255.0;
+    [v(0), v(1), v(2), 1.0]
 }
 
 /// 蓋一個印章(圖層座標),回傳受影響的矩形(圖層座標)。
@@ -3223,10 +3247,7 @@ fn stamp(
     // 偶數邊長再加 `ROUND(座標) − floor(座標)`。遮罩之外、像素圖之外的地方 GIMP 不複製(沿用緩衝的舊內容),
     // 這裡取最近的邊緣像素。像素圖一律用 incremental(`gimp_paintbrush_real_get_paint_params`)。
     let pixmap = brush_mask.pixmap();
-    let ul = pixmap.as_ref().map(|p| {
-        let adjust = |n: usize, c: f32| if n % 2 == 0 { (c + 0.5) as i32 - c.floor() as i32 } else { 0 };
-        (cx.floor() as i32 - (p.w >> 1) as i32 + adjust(p.w, cx), cy.floor() as i32 - (p.h >> 1) as i32 + adjust(p.h, cy))
-    });
+    let ul = pixmap.as_ref().map(|p| pixmap_origin(p, cx, cy));
     let mask: &BrushMask = brush_mask.mask_at(cx, cy, brush.hard);
     let (mx, my) = (cx.floor() as i32 - (mask.w >> 1) as i32, cy.floor() as i32 - (mask.h >> 1) as i32);
     let bounds = intersect(Rect::new(mx, my, mask.w as u32, mask.h as u32), layer.local_rect());

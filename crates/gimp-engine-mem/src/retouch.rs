@@ -129,7 +129,7 @@ fn dodge_burn(v: f32, range: DodgeBurnRange, exposure: f32) -> f32 {
 }
 
 /// 一個印章。`area` 是筆刷遮罩矩形與圖層的交集;`center` 是指標位置(圖層座標);`cover(x, y)` 是遮罩 × 選取的覆蓋率,
-/// `opacity` 是整筆的不透明度;`color` 是前景色(感知空間,塗抹的 flow 用)。
+/// `opacity` 是整筆的不透明度;`color(x, y)` 是塗抹的 flow 混入的顏色(感知空間)。
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn dab(
     layer: &mut Layer,
@@ -138,7 +138,7 @@ pub(crate) fn dab(
     area: Rect,
     center: (f32, f32),
     brush_size: f32,
-    color: Px,
+    color: impl Fn(i32, i32) -> Px,
     // 塗抹的合併取樣:`area` 內合成影像的像素(線性、非預乘);`None` = 只看目前圖層。
     merged: Option<&[Px]>,
     opacity: f32,
@@ -174,13 +174,13 @@ pub(crate) fn dab(
             let n = *size;
             let rate = (rate * state.rate_scale / 100.0).clamp(0.0, 1.0);
             let flow = (flow / 100.0).clamp(0.0, 1.0);
-            let color = to_linear(color);
             let mut out = Vec::with_capacity(w * h);
             for y in area.y..area.y + h as i32 {
                 for x in area.x..area.x + w as i32 {
                     let (i, j) = ((x - ax).clamp(0, n as i32 - 1) as usize, (y - ay).clamp(0, n as i32 - 1) as usize);
                     let k = j * n + i;
                     accum[k] = blend(accum[k], rate, canvas(x, y), 1.0 - rate, no_erasing);
+                    let color = if flow > 0.0 { to_linear(color(x, y)) } else { [0.0; 4] };
                     out.push(if flow * color[3] == 0.0 { accum[k] } else { blend(color, flow, accum[k], 1.0 - flow, no_erasing) });
                 }
             }

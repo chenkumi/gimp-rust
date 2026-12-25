@@ -253,13 +253,7 @@ impl Tool for PaintTool {
                 self.stroke = Some(Stroke { doc: env.doc, stabilizer, ctx, start_us: e.time_us, last: first, interval, since: None, moved: true });
                 let dynamics = super::options::dynamics(env.options);
                 let (jitter, force) = super::options::jitter_force(env.options);
-                // 顏色輸出啟用時,把目前漸層取樣交給引擎。
-                let ramp = match dynamics {
-                    gimp_engine::command::Dynamics::Custom(c) if c.inputs[gimp_engine::command::CustomDynamics::COLOR] != 0 => {
-                        env.gradient.map(|g| (0..256).map(|i| g.color_at(i as f64 / 255.0, false, env.fg, env.bg)).collect())
-                    }
-                    _ => None,
-                };
+                let ramp = super::options::color_ramp(dynamics, env);
                 let brush = BrushSettings { mode: super::options::paint_mode(env.options), dynamics, mirror: Default::default(), reflect, jitter, force, ramp, aspect_ratio, angle, brush: name, size, hardness, spacing, opacity, incremental, hard: self.hard, color: env.fg, erase: self.erase };
                 let mut a = vec![
                     Action::BeginTransaction { label: self.label().into() },
