@@ -4321,6 +4321,37 @@ fn rotations(make: fn(gimp_engine::Rotation) -> Intent) -> Vec<Entry> {
 }
 
 /// The Layer menu, also the menu of a secondary click on a row of the Layers panel.
+/// Layer > Mask > Add layer mask: GIMP's "Initialize layer mask to" choices and "Invert mask".
+fn add_mask_entries() -> Vec<Entry> {
+    use gimp_engine::command::MaskInit;
+    fn add(label: &str, init: MaskInit) -> Entry {
+        entry(label, move || dispatch(Intent::AddLayerMask(init, global::<InvertMask>().get_untracked().0)))
+    }
+    let mut entries = vec![
+        add("White (full opacity)", MaskInit::White),
+        add("Black (full transparency)", MaskInit::Black),
+        add("Selection", MaskInit::FromSelection),
+        add("Alpha channel", MaskInit::FromLayerAlpha),
+        add("Transfer alpha channel", MaskInit::AlphaTransfer),
+        add("Grayscale copy of layer", MaskInit::GrayCopy),
+    ];
+    // Menus are built once, so the channel is the one selected in the Channels dock (GIMP's default in its dialog),
+    // else the first one.
+    entries.push(entry("Selected channel", || {
+        let channels = model().channels;
+        if let Some(c) = channels.iter().find(|c| c.active).or(channels.first()) {
+            dispatch(Intent::AddLayerMask(MaskInit::Channel(c.id), global::<InvertMask>().get_untracked().0));
+        }
+    }));
+    entries.push(Entry::Sep);
+    entries.push(check_entry("Invert mask", || global::<InvertMask>().get().0, || global::<InvertMask>().set(InvertMask(!global::<InvertMask>().get_untracked().0))));
+    entries
+}
+
+/// The "Invert mask" check of the add-mask menu, kept as last used.
+#[derive(Clone, Default, PartialEq)]
+struct InvertMask(bool);
+
 fn layer_menu_entries() -> Vec<Entry> {
     let offset_field = |label: &'static str, y: bool| {
         Entry::Field(
@@ -4409,17 +4440,7 @@ fn layer_menu_entries() -> Vec<Entry> {
                 use gimp_engine::command::MaskInit;
                 let flag = |label: &str, f: fn(&app_core::LayerRow) -> bool, flag: MaskFlag| check_entry(label, move || active_layer().is_some_and(|l| f(&l)), move || dispatch(Intent::ToggleMask(flag)));
                 vec![
-                    Entry::Sub(
-                        "Add layer mask".into(),
-                        vec![
-                            intent_entry("White (full opacity)", Intent::AddLayerMask(MaskInit::White)),
-                            intent_entry("Black (full transparency)", Intent::AddLayerMask(MaskInit::Black)),
-                            intent_entry("Selection", Intent::AddLayerMask(MaskInit::FromSelection)),
-                            intent_entry("Alpha channel", Intent::AddLayerMask(MaskInit::FromLayerAlpha)),
-                            intent_entry("Transfer alpha channel", Intent::AddLayerMask(MaskInit::AlphaTransfer)),
-                            intent_entry("Grayscale copy of layer", Intent::AddLayerMask(MaskInit::GrayCopy)),
-                        ],
-                    ),
+                    Entry::Sub("Add layer mask".into(), add_mask_entries()),
                     intent_entry("Apply layer mask", Intent::ApplyLayerMask),
                     intent_entry("Delete layer mask", Intent::DeleteLayerMask),
                     Entry::Sep,
@@ -6608,8 +6629,8 @@ enum ExportKind {
     Tiff,
     /// PSD and PSB.
     Psd,
-    /// Only with several layers: they may become the frames of an animation.
     Gif,
+    Bmp,
 }
 
 fn export_kind(path: &std::path::Path) -> Option<ExportKind> {
@@ -6618,7 +6639,8 @@ fn export_kind(path: &std::path::Path) -> Option<ExportKind> {
         "webp" => Some(ExportKind::Webp),
         "tif" | "tiff" => Some(ExportKind::Tiff),
         "psd" | "psb" => Some(ExportKind::Psd),
-        "gif" if model().layers.len() > 1 => Some(ExportKind::Gif),
+        "gif" => Some(ExportKind::Gif),
+        "bmp" => Some(ExportKind::Bmp),
         _ => None,
     }
 }
@@ -6644,11 +6666,16 @@ struct ExportChoices {
     optimize: bool,
     subsampling: &'static str,
     cmyk: bool,
+    interlace: bool,
+    /// Empty = the format GIMP picks for the image (24 or 32 bits).
+    rgb_format: &'static str,
+    rle: bool,
+    color_space: bool,
 }
 
 impl Default for ExportChoices {
     fn default() -> Self {
-        ExportChoices { quality: 90.0, lossless: false, animation: false, forever: true, delay: 100.0, dispose: "unspecified", force_delay: false, force_dispose: false, compression: "none", bigtiff: false, progressive: true, optimize: true, subsampling: "sub-sampling-1x1", cmyk: false }
+        ExportChoices { quality: 90.0, lossless: false, animation: false, forever: true, delay: 100.0, dispose: "unspecified", force_delay: false, force_dispose: false, compression: "none", bigtiff: false, progressive: true, optimize: true, subsampling: "sub-sampling-1x1", cmyk: false, interlace: false, rgb_format: "", rle: false, color_space: true }
     }
 }
 
@@ -6666,7 +6693,15 @@ impl ExportChoices {
             ExportKind::Webp => vec![("quality", V::Float(self.quality)), ("lossless", V::Bool(self.lossless))],
             ExportKind::Tiff => vec![("compression", V::String(self.compression.into())), ("bigtiff", V::Bool(self.bigtiff)), ("cmyk", V::Bool(self.cmyk))],
             ExportKind::Psd => vec![("cmyk", V::Bool(self.cmyk))],
+            ExportKind::Bmp => {
+                let mut list = vec![("use-rle", V::Bool(self.rle)), ("write-color-space", V::Bool(self.color_space))];
+                if !self.rgb_format.is_empty() {
+                    list.push(("rgb-format", V::String(self.rgb_format.into())));
+                }
+                list
+            }
             ExportKind::Gif => vec![
+                ("interlace", V::Bool(self.interlace)),
                 ("as-animation", V::Bool(self.animation)),
                 ("loop", V::Bool(self.forever)),
                 ("default-delay", V::Int(self.delay as i64)),
@@ -6719,8 +6754,23 @@ fn export_panel(kind: ExportKind) -> View {
             p.child(text(|| "Compression".to_owned()).text_color(rgb(MUTED()))).child(row).child(export_switch("BigTIFF", |c| c.bigtiff, |c| c.bigtiff = !c.bigtiff)).child(export_switch("CMYK", |c| c.cmyk, |c| c.cmyk = !c.cmyk))
         }
         ExportKind::Psd => p.child(export_switch("CMYK", |c| c.cmyk, |c| c.cmyk = !c.cmyk)),
-        ExportKind::Gif => p.child(export_switch("As animation", |c| c.animation, |c| c.animation = !c.animation)).child(when(
-            || global::<ExportChoices>().get().animation,
+        ExportKind::Bmp => {
+            let mut row = radio_row();
+            for (label, value) in [("Automatic", ""), ("RGB 565", "rgb-565"), ("RGBA 5551", "rgba-5551"), ("RGB 555", "rgb-555"), ("RGB 888", "rgb-888"), ("RGBA 8888", "rgba-8888"), ("RGBX 8888", "rgbx-8888")] {
+                row = row.child(radio_chip(move || label.into(), move || global::<ExportChoices>().get().rgb_format == value, move || {
+                    global::<ExportChoices>().set(ExportChoices { rgb_format: value, ..global::<ExportChoices>().get_untracked() })
+                }));
+            }
+            p.child(text(|| "Pixel format".to_owned()).text_color(rgb(MUTED())))
+                .child(row)
+                .child(export_switch("Run-length encoding", |c| c.rle, |c| c.rle = !c.rle))
+                .child(export_switch("Write color space information", |c| c.color_space, |c| c.color_space = !c.color_space))
+        }
+        ExportKind::Gif => p.child(export_switch("Interlace", |c| c.interlace, |c| c.interlace = !c.interlace)).child(when(
+            || model().layers.len() > 1,
+            || export_switch("As animation", |c| c.animation, |c| c.animation = !c.animation),
+        )).child(when(
+            || model().layers.len() > 1 && global::<ExportChoices>().get().animation,
             || {
                 let mut dispose = radio_row();
                 for (label, value) in [("I don't care", "unspecified"), ("Combine", "combine"), ("Replace", "replace")] {

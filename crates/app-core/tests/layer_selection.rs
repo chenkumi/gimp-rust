@@ -158,7 +158,7 @@ fn the_mask_actions_work_on_every_selected_layer() {
     let (s, ids) = three();
     s.dispatch(Intent::ToggleLayerSelected(ids[1]));
     let masks = |s: &Session| s.model().layers.iter().map(|l| l.has_mask).collect::<Vec<_>>();
-    s.dispatch(Intent::AddLayerMask(gimp_engine::command::MaskInit::White));
+    s.dispatch(Intent::AddLayerMask(gimp_engine::command::MaskInit::White, false));
     settle(&s);
     assert_eq!(masks(&s), [true, true, false]);
     s.dispatch(Intent::DeleteLayerMask);

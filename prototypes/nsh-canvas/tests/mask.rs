@@ -43,4 +43,18 @@ fn layer_mask_menu_adds_toggles_and_applies() {
     app.press("Mask").unwrap();
     app.press("Apply layer mask").unwrap();
     app.wait_until("mask applied", Duration::from_secs(5), |_| !layer().has_mask).unwrap();
+    app.wait_for_gone("Apply layer mask", Duration::from_secs(5)).unwrap();
+
+    // A channel initializes the mask; "Invert mask" turns its black (empty) content white.
+    nsh_canvas::session().dispatch(app_core::Intent::NewChannel);
+    app.wait_until("channel added", Duration::from_secs(5), |_| !nsh_canvas::session().model().channels.is_empty()).unwrap();
+    app.press("Layer").unwrap();
+    app.press("Mask").unwrap();
+    app.press("Add layer mask").unwrap();
+    app.press("Invert mask").unwrap();
+    app.press("Layer").unwrap();
+    app.press("Mask").unwrap();
+    app.press("Add layer mask").unwrap();
+    app.press("Selected channel").unwrap();
+    app.wait_until("mask from channel", Duration::from_secs(5), |_| layer().has_mask).unwrap();
 }

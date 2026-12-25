@@ -88,7 +88,7 @@
 | R3 | XCF:tattoo、item set、通道與路徑的 parasite | XCF 往返 | 完成:tattoo、item set、圖層 / 通道 / 路徑的 parasite 原樣保留(用 GIMP 3.2.8 產生的檔案驗證並讀回)。另修:版本 18 以前的路徑(`PROP_PATHS` / `PROP_VECTORS`)原本整個不讀。限制:路徑 tattoo 依清單順序重編;GIMP 以相容格式存的隱藏路徑本來就不帶 parasite |
 | R4 | TIFF 的 EXIF / XMP、WebP 的 metadata | 各格式往返 | 完成:WebP 保留 EXIF、XMP;TIFF 保留 XMP。未做:TIFF 的 EXIF(要搬移子 IFD)與 IPTC。沒有與 GIMP 互讀 |
 | R5 | TIFF Lab、BMP 匯出選項、GIF 交錯匯出 | 引擎測試 | 完成:TIFF 讀 8 位元 CIELab / ICCLab(轉換不是 libtiff 的,可能差幾個色階);BMP 匯出選項 `rgb-format`、`use-rle`(只用重複模式)、`write-color-space`;GIF `interlace`。BMP / GIF 的新選項只有引擎介面,匯出對話框併到 R6 |
-| R6 | 通道與反相遮罩的介面 | 無視窗 UI 測試 | 未開始 |
+| R6 | 通道與反相遮罩的介面 | 無視窗 UI 測試 | 完成:Add layer mask 多了 Selected channel(Channels 面板選取的通道,沒有則第一個;選單是靜態的,不另做通道下拉)與 Invert mask;BMP、GIF 匯出選項進匯出對話框(GIF 單圖層現在也出現對話框)。無視窗測試通過;BMP 對話框沒有測試 |
 | R7 | 列印的 Page Setup 與版面(位置、解析度) | 列印到 PDF | 未開始 |
 | R8 | 鄰域濾鏡的局部重算;其餘 GIMP 濾鏡差異 | 與整層重算逐位元相同;比對工具 | 未開始 |
 | R9 | 遮罩與通道依文件精度儲存(A6,先寫設計) | 遮罩往返、XCF、16 位元邊界值 | 未開始 |

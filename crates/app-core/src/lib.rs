@@ -699,7 +699,8 @@ pub enum Intent {
     /// Edit > Stroke Selection: a line `width` pixels wide in the foreground colour along the selection's boundary, on the active layer.
     StrokeSelection { width: u32, style: gimp_engine::StrokeStyle },
     /// Layer > Mask > Add Layer Mask (initialised from white, black, the selection or the layer's alpha) / Apply / Delete.
-    AddLayerMask(gimp_engine::command::MaskInit),
+    /// 第二個值:建立後反相。
+    AddLayerMask(gimp_engine::command::MaskInit, bool),
     ApplyLayerMask,
     DeleteLayerMask,
     /// Layer > Mask > Show / Edit / Disable Layer Mask: flips the one that is given.
@@ -900,7 +901,7 @@ impl Intent {
             Intent::SetSimulation { .. } => "set-simulation",
             Intent::AssignProfile(_) => "assign-profile",
             Intent::ConvertProfile { .. } => "convert-profile",
-            Intent::AddLayerMask(_) => "add-layer-mask",
+            Intent::AddLayerMask(..) => "add-layer-mask",
             Intent::ApplyLayerMask => "apply-layer-mask",
             Intent::DeleteLayerMask => "delete-layer-mask",
             Intent::ToggleMask(_) => "toggle-mask",
@@ -3205,8 +3206,8 @@ impl Session {
             | Intent::CropLayerToContent
             | Intent::ScaleLayer { .. } => self.fail("Select only one layer"),
             // `layers-actions.c`: the mask actions work on every selected layer that can take them.
-            Intent::AddLayerMask(init) => {
-                let commands = rows.iter().filter(|l| !l.has_mask).map(|l| Command::SetLayerMask { doc, layer: l.id, mask: Some(init), invert: false }).collect();
+            Intent::AddLayerMask(init, invert) => {
+                let commands = rows.iter().filter(|l| !l.has_mask).map(|l| Command::SetLayerMask { doc, layer: l.id, mask: Some(init), invert }).collect();
                 self.layer_batch(name, "Add Layer Masks", commands);
             }
             Intent::ApplyLayerMask => {
@@ -3460,9 +3461,9 @@ impl Session {
                 let Some(layer) = active else { return };
                 self.host().edit("Alpha to Selection", Command::Select { doc, op, shape: SelectionShape::FromLayerAlpha(layer) });
             }
-            Intent::AddLayerMask(init) => {
+            Intent::AddLayerMask(init, invert) => {
                 let Some(layer) = active else { return };
-                sync(Command::SetLayerMask { doc, layer, mask: Some(init), invert: false })
+                sync(Command::SetLayerMask { doc, layer, mask: Some(init), invert })
             }
             Intent::ApplyLayerMask => {
                 let Some(layer) = active else { return };
