@@ -288,6 +288,7 @@ dependencies = [
  "png",
  "rayon",
  "roxmltree",
+ "serde_json",
  "skrifa",
  "svgtypes",
  "unicode-bidi",
