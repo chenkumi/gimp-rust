@@ -1254,7 +1254,7 @@ pub enum Command {
     InkBegin { doc: DocId, layer: LayerId, brush: BrushSettings, ink: InkSettings },
     /// 仿製 / 修復的一筆:之後同樣接 `StrokeSegment` 與 `StrokeEnd`。鏡射對稱與筆刷動態同畫筆。
     CloneBegin { doc: DocId, layer: LayerId, brush: BrushSettings, source: CloneSource, external: Option<ExternalSource> },
-    /// 塗抹 / 模糊 / 銳利化 / 加深 / 加亮的一筆:之後同樣接 `StrokeSegment` 與 `StrokeEnd`。不支援鏡射對稱。
+    /// 塗抹 / 模糊 / 銳利化 / 加深 / 加亮的一筆:之後同樣接 `StrokeSegment` 與 `StrokeEnd`。鏡射對稱與筆刷動態同畫筆。
     /// `brush.incremental` 是加深 / 加亮的繪圖模式,`brush.color` 是塗抹 `flow` 混入的顏色。
     RetouchBegin { doc: DocId, layer: LayerId, brush: BrushSettings, effect: RetouchEffect },
     /// MyPaint 畫筆的一筆:之後同樣接 `StrokeSegment` 與 `StrokeEnd`。`brush` 只用顏色;其餘在 `mypaint`。

@@ -255,3 +255,18 @@ fn force_scales_the_retouch_mask() {
     let (weak, normal, strong) = (dodged(0.1), dodged(0.5), dodged(1.0));
     assert!(weak < normal && normal < strong, "halfway out of a soft brush: {weak} {normal} {strong}");
 }
+
+#[test]
+fn symmetry_copies_the_retouch_stamps() {
+    let e = MemEngine::new();
+    let (doc, layer) = doc(&e, 0.5, 0.5);
+    let mirror = gimp_engine::command::Mirror { vertical: true, x: 50.0, y: 20.0, ..Default::default() };
+    let brush = BrushSettings { mirror, ..brush(9.0) };
+    let mut tx = e.transaction(doc, "Stroke").unwrap();
+    tx.execute(Command::RetouchBegin { doc, layer, brush, effect: RetouchEffect::Dodge { range: DodgeBurnRange::Midtones, exposure: 50.0 } }).unwrap();
+    tx.execute(Command::StrokeSegment { doc, samples: vec![StrokeSample { pos: (20.0, 20.0), pressure: 1.0, tilt: (0.0, 0.0), time_ms: 0 }] }).unwrap();
+    tx.execute(Command::StrokeEnd { doc }).unwrap();
+    tx.commit().unwrap();
+    assert!(px(&e, doc, 20)[0] > px(&e, doc, 50)[0], "the original stamp");
+    assert_eq!(px(&e, doc, 80), px(&e, doc, 20), "the mirrored stamp");
+}
