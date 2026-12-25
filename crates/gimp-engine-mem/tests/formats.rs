@@ -97,10 +97,12 @@ fn a_clipped_layer_only_paints_on_the_backdrop_and_survives_xcf_and_psd() {
 }
 
 #[test]
-fn psd_cmyk_export_round_trips_the_colours() {
+fn cmyk_export_round_trips_the_colours() {
     let e = MemEngine::new();
     let d = new_doc(&e, Some(Rgba { r: 0.8, g: 0.4, b: 0.2, a: 1.0 }));
     let before = e.flatten(d).unwrap().data;
-    let (_, after) = round_trip(&e, d, "cmyk.psd", vec![("cmyk".into(), Value::Bool(true))]);
-    assert!(after[..4].iter().zip(&before[..4]).all(|(a, b)| a.abs_diff(*b) <= 2), "{:?} vs {:?}", &after[..4], &before[..4]);
+    for name in ["cmyk.psd", "cmyk.tif"] {
+        let (_, after) = round_trip(&e, d, name, vec![("cmyk".into(), Value::Bool(true))]);
+        assert!(after[..4].iter().zip(&before[..4]).all(|(a, b)| a.abs_diff(*b) <= 2), "{name}: {:?} vs {:?}", &after[..4], &before[..4]);
+    }
 }

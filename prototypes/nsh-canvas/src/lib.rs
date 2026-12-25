@@ -6167,7 +6167,7 @@ impl ExportChoices {
                 ("sub-sampling", V::String(self.subsampling.into())),
             ],
             ExportKind::Webp => vec![("quality", V::Float(self.quality)), ("lossless", V::Bool(self.lossless))],
-            ExportKind::Tiff => vec![("compression", V::String(self.compression.into())), ("bigtiff", V::Bool(self.bigtiff))],
+            ExportKind::Tiff => vec![("compression", V::String(self.compression.into())), ("bigtiff", V::Bool(self.bigtiff)), ("cmyk", V::Bool(self.cmyk))],
             ExportKind::Psd => vec![("cmyk", V::Bool(self.cmyk))],
             ExportKind::Gif => vec![
                 ("as-animation", V::Bool(self.animation)),
@@ -6219,7 +6219,7 @@ fn export_panel(kind: ExportKind) -> View {
                     global::<ExportChoices>().set(ExportChoices { compression: value, ..global::<ExportChoices>().get_untracked() })
                 }));
             }
-            p.child(text(|| "Compression".to_owned()).text_color(rgb(MUTED()))).child(row).child(export_switch("BigTIFF", |c| c.bigtiff, |c| c.bigtiff = !c.bigtiff))
+            p.child(text(|| "Compression".to_owned()).text_color(rgb(MUTED()))).child(row).child(export_switch("BigTIFF", |c| c.bigtiff, |c| c.bigtiff = !c.bigtiff)).child(export_switch("CMYK", |c| c.cmyk, |c| c.cmyk = !c.cmyk))
         }
         ExportKind::Psd => p.child(export_switch("CMYK", |c| c.cmyk, |c| c.cmyk = !c.cmyk)),
         ExportKind::Gif => p.child(export_switch("As animation", |c| c.animation, |c| c.animation = !c.animation)).child(when(

@@ -818,8 +818,7 @@ fn push_length(out: &mut Vec<u8>, v: usize, psb: bool) {
     }
 }
 
-/// RGB 轉 CMYK 的簡式(`colormgmt::cmyk_to_srgb` 沒有描述檔時的反向):在線性光上 `K = 1 - max(R, G, B)`。
-/// 檔案裡存反值(255 = 沒有墨),所以青、洋紅、黃是 `分量 / max`,黑版是 `max`。色版大端序。
+/// CMYK 的四個色版(`colormgmt::srgb_to_ink`);檔案裡存反值(255 = 沒有墨)。色版大端序。
 fn cmyk_planes(rgba: &[u8], deep: bool, alpha: bool) -> Vec<(i16, Vec<u8>)> {
     let s = if deep { 2 } else { 1 };
     let full = if deep { 65535.0f32 } else { 255.0 };
@@ -827,11 +826,9 @@ fn cmyk_planes(rgba: &[u8], deep: bool, alpha: bool) -> Vec<(i16, Vec<u8>)> {
     let mut planes = vec![Vec::with_capacity(rgba.len() / 4); 4];
     let mut a = Vec::new();
     for p in rgba.chunks_exact(4 * s) {
-        let rgb = [0, 1, 2].map(|k| crate::colorprocs::eotf(at(p, k) / full));
-        let max = rgb[0].max(rgb[1]).max(rgb[2]);
-        let ink = rgb.map(|v| if max <= 0.0 { full as u32 } else { (v / max * full + 0.5) as u32 });
-        let max = (max * full + 0.5) as u32;
-        for (plane, v) in planes.iter_mut().zip([ink[0], ink[1], ink[2], max]) {
+        let ink = crate::colormgmt::srgb_to_ink([0, 1, 2].map(|k| at(p, k) / full));
+        for (plane, ink) in planes.iter_mut().zip(ink) {
+            let v = ((1.0 - ink) * full + 0.5) as u32;
             if deep {
                 plane.extend_from_slice(&(v as u16).to_be_bytes());
             } else {

@@ -9,7 +9,7 @@
 //! - 浮點(16 / 32 / 64 位元,預測子 1、2、3;64 位元不支援 2)與 32 位元整數開成對應的精度;沒有線性描述檔的當作 sRGB
 //!   編碼值(同 GIMP)。灰階浮點在記憶體裡是 RGBA;
 //! - JPEG(新式,壓縮 7;YCbCr 只在這種壓縮下讀)與傳真壓縮(CCITT T.4 一維、T.6)可讀;不讀 Lab、舊式 JPEG(6)、
-//!   二維 T.4 與 Modified Huffman(2);CMYK 開成 sRGB(見 `colormgmt::cmyk_to_srgb`),不寫 CMYK;
+//!   二維 T.4 與 Modified Huffman(2);CMYK 開成 sRGB(見 `colormgmt::cmyk_to_srgb`),寫 CMYK 只用反向的簡式(不用 CMYK 描述檔);
 //! - alpha 以外的額外通道丟棄;縮圖頁(reduced image)略過;不讀 Photoshop 的圖層資料;
 //! - 匯出選項是 `compression`(`none` / `lzw` / `packbits` / `adobe_deflate` / `jpeg`,預設不壓縮)與 `bigtiff`(RGB 與灰階的 LZW、
 //!   Deflate 加水平預測子 2,同 `file-tiff-export.c`),JPEG 只收 8 位元、沒有 alpha 的灰階與
@@ -631,6 +631,8 @@ struct Common<'a> {
     compression: u16,
     /// BigTIFF:位置與長度都是 64 位元。
     big: bool,
+    /// 8 / 16 位元 RGB 寫成 CMYK(photometric 5,存墨量)。
+    cmyk: bool,
 }
 
 /// Pack Bits:一列一列壓,重複三個以上才用重複段。
@@ -692,7 +694,8 @@ fn encode(pages: &[Out], c: &Common<'_>) -> Vec<u8> {
     let wide = if c.big { 8 } else { 4 };
     let mut link = if c.big { 8 } else { 4 };
     for (n, p) in pages.iter().enumerate() {
-        let channels = if c.colormap.is_some() { 1 } else if c.gray { 1 + p.alpha as usize } else { 3 + p.alpha as usize };
+        let color = if c.colormap.is_some() || c.gray { 1 } else if c.cmyk { 4 } else { 3 };
+        let channels = color + (p.alpha && c.colormap.is_none()) as usize;
         let sample = c.sample;
         let strip = out.len() as u64;
         let mut data = Vec::new();
@@ -700,8 +703,16 @@ fn encode(pages: &[Out], c: &Common<'_>) -> Vec<u8> {
             match c.colormap {
                 Some(map) => data.push(map.iter().position(|e| e[..] == px[..3]).unwrap_or(0) as u8),
                 None => {
-                    let color = if c.gray { 1 } else { 3 };
-                    data.extend_from_slice(&px[..color * sample]);
+                    if c.cmyk {
+                        let full = if sample == 2 { 65535.0 } else { 255.0 };
+                        let at = |k: usize| if sample == 2 { u16::from_le_bytes([px[k * 2], px[k * 2 + 1]]) as f32 } else { px[k] as f32 };
+                        for ink in crate::colormgmt::srgb_to_ink([0, 1, 2].map(|k| at(k) / full)) {
+                            let v = (ink * full + 0.5) as u16;
+                            data.extend_from_slice(&v.to_le_bytes()[..sample]);
+                        }
+                    } else {
+                        data.extend_from_slice(&px[..color * sample]);
+                    }
                     if p.alpha {
                         data.extend_from_slice(&px[3 * sample..]);
                     }
@@ -748,7 +759,7 @@ fn encode(pages: &[Out], c: &Common<'_>) -> Vec<u8> {
             fields.push((tag::SAMPLE_FORMAT, short(&vec![3; channels])));
         }
         let ycbcr = c.compression == 7 && !c.gray;
-        let photometric = if c.colormap.is_some() { 3 } else if c.gray { 1 } else if ycbcr { 6 } else { 2 };
+        let photometric = if c.colormap.is_some() { 3 } else if c.gray { 1 } else if c.cmyk { 5 } else if ycbcr { 6 } else { 2 };
         fields.push((tag::PHOTOMETRIC, short(&[photometric])));
         fields.push((tag::STRIP_OFFSETS, offset(strip)));
         fields.push((tag::ORIENTATION, short(&[1])));
@@ -781,7 +792,8 @@ fn encode(pages: &[Out], c: &Common<'_>) -> Vec<u8> {
         if ycbcr {
             fields.push((tag::YCBCR_SUBSAMPLING, short(&[1, 1])));
         }
-        if let Some(icc) = c.icc {
+        // RGB 的描述檔不能放進 CMYK 檔。
+        if let Some(icc) = c.icc.filter(|_| !c.cmyk) {
             fields.push((tag::ICC, (7, icc.len(), icc.to_vec())));
         }
         // 放不進欄位的值放在 IFD 前面。
@@ -936,7 +948,11 @@ impl FileFormat for TiffFormat {
                 _ => 1,
             },
             big: matches!(options.get("bigtiff"), Some(Value::Bool(true))),
+            cmyk: matches!(options.get("cmyk"), Some(Value::Bool(true))),
         };
+        if common.cmyk && (common.gray || common.colormap.is_some() || common.float || common.sample > 2 || common.compression == 7) {
+            return Err(err("CMYK needs an 8 or 16-bit RGB image and is not available with JPEG compression"));
+        }
         if common.compression == 7 {
             if common.sample != 1 || common.colormap.is_some() || pages.iter().any(|p| p.alpha) {
                 return Err(err("JPEG compression needs an 8-bit image without an alpha channel"));
@@ -970,7 +986,7 @@ mod tests {
         let rgba: Vec<u8> = (0..16 * 8).flat_map(|i| if i % 16 < 8 { [200, 40, 10, 255] } else { [20, 60, 220, 255] }).collect();
         for (compression, big) in [(7, false), (1, true), (7, true)] {
             let page = Out { size: Size { w: 16, h: 8 }, rgba: rgba.clone(), name: "p".into(), offset: Point { x: 0, y: 0 }, alpha: false };
-            let c = Common { sample: 1, float: false, gray: false, colormap: None, resolution: Resolution { x: 72.0, y: 72.0 }, icc: None, compression, big };
+            let c = Common { sample: 1, float: false, gray: false, colormap: None, resolution: Resolution { x: 72.0, y: 72.0 }, icc: None, compression, big, cmyk: false };
             let bytes = encode(&[page], &c);
             assert_eq!(bytes[2], if big { 43 } else { 42 });
             let image = decode(&bytes).unwrap();
@@ -995,7 +1011,7 @@ mod tests {
     fn pages_become_layers_with_their_names_and_offsets() {
         let bottom = Out { size: Size { w: 2, h: 1 }, rgba: vec![1, 2, 3, 255, 4, 5, 6, 128], name: "low".into(), offset: Point { x: 0, y: 0 }, alpha: true };
         let top = Out { size: Size { w: 1, h: 1 }, rgba: vec![7, 8, 9, 255], name: "high".into(), offset: Point { x: 3, y: 2 }, alpha: false };
-        let c = Common { sample: 1, float: false, gray: false, colormap: None, resolution: Resolution { x: 300.0, y: 300.0 }, icc: None, compression: 1, big: false };
+        let c = Common { sample: 1, float: false, gray: false, colormap: None, resolution: Resolution { x: 300.0, y: 300.0 }, icc: None, compression: 1, big: false, cmyk: false };
         let image = decode(&encode(&[bottom, top], &c)).unwrap();
         assert_eq!((image.size.w, image.size.h), (4, 3));
         assert_eq!((image.layers[0].name.as_str(), image.layers[1].name.as_str()), ("high", "low"));
@@ -1011,7 +1027,7 @@ mod tests {
         let pixels = PixelBuffer { size: Size { w: 2, h: 1 }, format: PixelFormat::RGBA_F32, data: linear };
         for (precision, sample, tolerance) in [(Precision::F32, 4, 1e-5), (Precision::F16, 2, 2e-3), (Precision::F64, 8, 1e-5), (Precision::U32, 4, 1e-5)] {
             let rgba = file_rgba(PixelBuffer { size: pixels.size, format: pixels.format, data: pixels.data.clone() }, precision, true).unwrap();
-            let c = Common { sample, float: precision != Precision::U32, gray: false, colormap: None, resolution: Resolution { x: 72.0, y: 72.0 }, icc: None, compression: 8, big: false };
+            let c = Common { sample, float: precision != Precision::U32, gray: false, colormap: None, resolution: Resolution { x: 72.0, y: 72.0 }, icc: None, compression: 8, big: false , cmyk: false };
             let out = Out { size: pixels.size, rgba, name: "a".into(), offset: Point { x: 0, y: 0 }, alpha: true };
             let image = decode(&encode(&[out], &c)).unwrap();
             assert_eq!(image.format.precision, precision);
@@ -1039,7 +1055,7 @@ mod tests {
     fn packbits_and_premultiplied_alpha_are_undone() {
         // PackBits:`254 9` = 三個 9;`1 5 6` = 照抄兩個位元組。
         assert_eq!(unpack(&[254, 9, 1, 5, 6], 32773, 5).unwrap(), [9, 9, 9, 5, 6]);
-        let c = Common { sample: 1, float: false, gray: false, colormap: None, resolution: Resolution { x: 300.0, y: 300.0 }, icc: None, compression: 1, big: false };
+        let c = Common { sample: 1, float: false, gray: false, colormap: None, resolution: Resolution { x: 300.0, y: 300.0 }, icc: None, compression: 1, big: false, cmyk: false };
         let p = Out { size: Size { w: 1, h: 1 }, rgba: vec![64, 32, 0, 128], name: "a".into(), offset: Point { x: 0, y: 0 }, alpha: true };
         let mut file = encode(&[p], &c);
         // 把 ExtraSamples 從非預乘(2)改成預乘(1)。
@@ -1054,7 +1070,7 @@ mod tests {
         for (compression, deep) in [(5, false), (8, false), (32773, false), (5, true)] {
             let data = if deep { rgba.iter().flat_map(|&v| [v, v]).collect() } else { rgba.clone() };
             let page = Out { size: Size { w: 64, h: 3 }, rgba: data.clone(), name: "a".into(), offset: Point { x: 0, y: 0 }, alpha: true };
-            let c = Common { sample: if deep { 2 } else { 1 }, float: false, gray: false, colormap: None, resolution: Resolution { x: 72.0, y: 72.0 }, icc: None, compression, big: false };
+            let c = Common { sample: if deep { 2 } else { 1 }, float: false, gray: false, colormap: None, resolution: Resolution { x: 72.0, y: 72.0 }, icc: None, compression, big: false , cmyk: false };
             assert_eq!(raster(&decode(&encode(&[page], &c)).unwrap(), 0), &data[..], "compression {compression}");
         }
     }
