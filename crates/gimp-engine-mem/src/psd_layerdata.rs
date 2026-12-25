@@ -7,6 +7,8 @@
 //! 和 GIMP 一樣:樣式只轉 SoFi、DrSh、IrSh、OrGl、FrFX(漸層、圖樣、斜角浮雕等忽略);文字的變形矩陣與對齊方式忽略。
 //!
 //! 和 GIMP 不同:
+//! - 陰影方向照 Photoshop(光源的反方向);GIMP 在 90°–180° 把陰影畫到左下,和原稿相反。
+//! - 內陰影的不透明度照檔案的值;`gimp-master` 乘 2(3.2.8 沒有),結果比原稿深。
 //! - 文字圖層保留檔案裡的點陣(Photoshop 畫出來的樣子),改文字時才用引擎重排;GIMP 開檔就重排。
 //! - 樣式會畫到圖層範圍外,引擎的濾鏡裁在圖層內,所以匯入時把圖層四周補透明邊界([`margin`])。
 //! - 缺字級或字型的段落取文件的預設樣式(GIMP 放棄後面的段落);引擎的標記不支援段落各用不同字型(只有粗、斜、字級、顏色)。
@@ -417,18 +419,13 @@ pub fn effects(descriptor: &Data, global_angle: f64) -> Vec<LoadedEffect> {
         }
         let angle = if flag("uglg", false) { global_angle } else { num("lagl", 90.0) };
         let distance = num("Dstn", 18.0);
+        // 角度是光源方向(逆時針,影像的 y 向下),陰影往反方向。
         let radians = angle.to_radians();
-        let (mut x, mut y) = (distance * radians.cos(), distance * radians.sin());
-        let angle = if angle.abs() > 180.0 { angle % 180.0 } else { angle };
-        y = if angle < 0.0 { -y.abs() } else { y.abs() };
-        x = if (angle > 90.0 && angle < 180.0) || (angle > -90.0 && angle < 0.0) { -x.abs() } else { x.abs() };
+        let (mut x, mut y) = (-distance * radians.cos(), distance * radians.sin());
         let blur = num("blur", 40.0) / 250.0 * 100.0;
         let (mut grow, mut radius, mut strength) = (0.0, blur, opacity);
         match class.as_str() {
-            "IrSh" => {
-                grow = 1.0;
-                strength *= 2.0;
-            }
+            "IrSh" => grow = 1.0,
             "OrGl" => {
                 (x, y) = (0.0, 0.0);
                 grow = num("Inpr", 50.0) / 100.0 * blur;
@@ -482,7 +479,7 @@ mod tests {
         assert_eq!(d.get("B").map(Data::list).map(|l| l.len()), Some(3));
     }
 
-    /// `json_read_shadow` 的角度換算與各效果的參數。
+    /// 各效果的參數換算;陰影在光源的反方向。
     #[test]
     fn shadows_follow_gimps_parameter_mapping() {
         let item = |class: &str, extra: Vec<(&str, Data)>| {
@@ -497,9 +494,9 @@ mod tests {
         let out = effects(&root, 30.0);
         assert_eq!(out.iter().map(|e| e.procedure.as_str()).collect::<Vec<_>>(), ["gimp:inner-glow", "gimp:drop-shadow"]);
         assert_eq!(out[0].mode, Some(BlendMode::Multiply));
-        assert_eq!(out[0].args["opacity"], Value::Float(0.8));
-        let Value::Float(x) = out[1].args["x"] else { panic!("x is a number") };
-        assert!((x + 5.0).abs() < 1e-9, "120 degrees points left: {x}");
+        assert_eq!(out[0].args["opacity"], Value::Float(0.4));
+        let (Value::Float(x), Value::Float(y)) = (&out[1].args["x"], &out[1].args["y"]) else { panic!("offsets are numbers") };
+        assert!((x - 5.0).abs() < 1e-9 && *y > 8.6, "light from 120 degrees casts the shadow down and right: {x}, {y}");
         assert_eq!(out[1].args["radius"], Value::Float(2.0));
     }
 }
