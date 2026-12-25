@@ -2821,11 +2821,11 @@ fn scale_slider(label: &'static str, max: f64, channel: usize) -> impl IntoEleme
 fn scale_sliders() -> impl IntoElement {
     use color_scales::Scale;
     let mut chips = view().flex_row().gap(px(GAP));
-    for (name, scale) in [("RGB", Scale::Rgb), ("HSV", Scale::Hsv), ("CMYK", Scale::Cmyk)] {
+    for (name, scale) in [("RGB", Scale::Rgb), ("LCh", Scale::Lch), ("HSV", Scale::Hsv), ("CMYK", Scale::Cmyk)] {
         chips = chips.child(chip(move || name.into(), move || global::<Scales>().get().scale == scale, move || global::<Scales>().set(Scales { scale, set: None })));
     }
     let mut column = view().flex_col().gap(px(GAP)).child(chips);
-    for scale in [Scale::Rgb, Scale::Hsv, Scale::Cmyk] {
+    for scale in [Scale::Rgb, Scale::Lch, Scale::Hsv, Scale::Cmyk] {
         column = column.child(when(
             move || global::<Scales>().get().scale == scale,
             move || {

@@ -109,7 +109,7 @@ use state::{Layer, Link, State, STORE_TILE};
 pub use composite::{profile, DISPLAY_TILE};
 pub use text::{caret_index_at as text_caret_index_at, caret_position as text_caret_position, caret_vertical as text_caret_vertical};
 pub use colorprocs::{curve_samples, curve_samples_typed};
-pub use nbhd::rgb_to_lab;
+pub use nbhd::{lab_to_rgb, rgb_to_lab};
 pub use colorprocs::{hsv_to_rgb, rgb_to_hsv};
 pub use colormgmt::{ink_to_srgb, srgb_to_ink};
 pub use histogram::{Histogram, HistogramChannel, BINS as HISTOGRAM_BINS};

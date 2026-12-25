@@ -407,7 +407,8 @@
 | 34 | TIFF 黑白索引色寫成 1 位元,CCITT Group 4 壓縮 | 引擎往返測試;GIMP 3.2.8 開檔 | 完成:沒有 Group 3 匯出(`fax` 套件沒有編碼器);匯出對話框只編譯 |
 | 35 | TIFF 讀取 Modified Huffman、二維 Group 3;修正一維 Group 3 讀錯像素 | 單元測試;libtiff(Pillow)產生的 10 個檔案逐像素比對 | 完成 |
 | 36 | TIFF 匯出 CCITT Group 3;IFD 欄位依標籤排序 | 單元測試;libtiff(Pillow)讀回四種壓縮零差異 | 完成:匯出對話框只編譯 |
-| 37 | Color 面板的 HSV、CMYK 滑桿 | 換算單元測試;畫面切換三組滑桿 | 完成:沒有 LCh;CMYK 是沒有描述檔的簡式 |
+| 37 | Color 面板的 HSV、CMYK 滑桿 | 換算單元測試;畫面切換三組滑桿 | 完成:LCh 於第 41 項補上;CMYK 是沒有描述檔的簡式 |
 | 38 | PNG 讀寫解析度與影像註解,索引色寫成索引色,無 alpha 不寫 alpha | 單元測試;Pillow 與 GIMP 3.2.8 讀回 | 完成:沒有單位的 pHYs(只有長寬比)忽略 |
 | 39 | JPEG 讀寫影像註解(COM 區段) | 單元測試;GIMP 3.2.8 讀回 | 完成 |
 | 40 | 色盤排序 | 單元測試;畫面依色相排序內建色盤(先複製) | 完成:只有 All 模式,次要鍵固定為 Saturation |
+| 41 | Color 面板的 LCh 滑桿 | 換算單元測試(含紅色的 D50 值) | 完成:畫面只編譯(與其他三組同一套版面) |
