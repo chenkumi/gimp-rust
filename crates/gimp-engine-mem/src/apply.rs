@@ -3042,11 +3042,9 @@ fn stroked_fill(work: &mut Work, env: &Env<'_>, layer: LayerId, at: Option<Point
     result
 }
 
-/// 投影變形不可讓 `area` 的任何一角跑到地平線後面。
+/// 投影變形不可讓整個 `area` 跑到地平線後面(部分越過時裁切)。
 fn check_horizon(m: &crate::transform::Matrix, area: Rect) -> Result<()> {
-    let (x0, y0) = (area.x as f64, area.y as f64);
-    let (x1, y1) = (x0 + area.w as f64, y0 + area.h as f64);
-    if [(x0, y0), (x1, y0), (x0, y1), (x1, y1)].iter().any(|&(x, y)| crate::transform::map(m, x, y).is_none()) {
+    if crate::transform::polygon(m, area).is_empty() {
         return Err(EngineError::NotAllowed("the transformation goes past the horizon".into()));
     }
     Ok(())

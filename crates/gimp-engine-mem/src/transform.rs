@@ -11,7 +11,7 @@
 //! 有選取時,引擎先把選取剪成浮動選取(見 `float.rs`),變形的是浮動圖層(GIMP 的 `gimp_drawable_transform_paste`)。
 //! `Mask` 路徑只給預覽用:在縮小後的影子狀態上原地剪下,變形後的像素放進另一個浮動圖層(外框不受原圖層限制),畫面與浮動後相同。
 //! NoHalo / LoHalo 見 `halo.rs`:取樣器自己處理縮小(EWA),所以不走上面的超取樣。
-//! 未對齊:裁切方式只有「調整」;透視變形越過地平線(某個角的 w ≤ 0)時拒絕,GIMP 會裁切後照畫。
+//! 未對齊:裁切方式只有「調整」;透視變形越過地平線時只有「調整」與「裁切」尺寸能用(其他兩種需要完整的四角,拒絕);路徑不裁切,仍拒絕。
 
 use std::collections::HashMap;
 
@@ -42,14 +42,36 @@ pub(crate) fn map(m: &Matrix, x: f64, y: f64) -> Option<(f64, f64)> {
     (w > 1e-9).then(|| ((m[0] * x + m[2] * y + m[4]) / w, (m[1] * x + m[3] * y + m[5]) / w))
 }
 
-/// `area` 變形後的外框。呼叫端已確定四角都在地平線前面。
-pub fn transformed_bounds(m: &Matrix, area: Rect) -> Rect {
+/// `GIMP_TRANSFORM_NEAR_Z`:w 小於它的部分裁掉。
+const NEAR_Z: f64 = 0.02;
+
+/// `area` 變形後的多邊形(`gimp_transform_polygon`):地平線後面的部分沿近平面裁掉;整塊都在後面時是空的。
+pub(crate) fn polygon(m: &Matrix, area: Rect) -> Vec<(f64, f64)> {
     let (x0, y0) = (area.x as f64, area.y as f64);
     let (x1, y1) = (x0 + area.w as f64, y0 + area.h as f64);
-    let corners = [(x0, y0), (x1, y0), (x0, y1), (x1, y1)];
+    let h = [(x0, y0), (x1, y0), (x1, y1), (x0, y1)].map(|(x, y)| [m[0] * x + m[2] * y + m[4], m[1] * x + m[3] * y + m[5], m[6] * x + m[7] * y + m[8]]);
+    let mut out = Vec::with_capacity(5);
+    for i in 0..4 {
+        let (curr, next) = (h[i], h[(i + 1) % 4]);
+        if curr[2] >= NEAR_Z {
+            out.push((curr[0] / curr[2], curr[1] / curr[2]));
+        }
+        if (curr[2] >= NEAR_Z) != (next[2] >= NEAR_Z) {
+            let t = (curr[2] - NEAR_Z) / (curr[2] - next[2]);
+            out.push(((curr[0] + (next[0] - curr[0]) * t) / NEAR_Z, (curr[1] + (next[1] - curr[1]) * t) / NEAR_Z));
+        }
+    }
+    out
+}
+
+/// `area` 變形後的外框;整塊都在地平線後面時原樣傳回。
+pub fn transformed_bounds(m: &Matrix, area: Rect) -> Rect {
+    let points = polygon(m, area);
+    if points.is_empty() {
+        return area;
+    }
     let (mut min, mut max) = ((f64::MAX, f64::MAX), (f64::MIN, f64::MIN));
-    for (x, y) in corners {
-        let p = map(m, x, y).unwrap_or((x, y));
+    for p in points {
         min = (min.0.min(p.0), min.1.min(p.1));
         max = (max.0.max(p.0), max.1.max(p.1));
     }
@@ -333,11 +355,14 @@ pub fn transform_layer(
     let doc_area = Rect::new(area.x + ox, area.y + oy, area.w, area.h);
     let (right, bottom) = ((doc_area.x + doc_area.w as i32) as f64, (doc_area.y + doc_area.h as i32) as f64);
     let (left, top) = (doc_area.x as f64, doc_area.y as f64);
-    if [(left, top), (right, top), (left, bottom), (right, bottom)].iter().any(|&(x, y)| map(matrix, x, y).is_none()) {
-        return Err(EngineError::NotAllowed("the transformation is degenerate".into()));
+    let behind = [(left, top), (right, top), (left, bottom), (right, bottom)].iter().any(|&(x, y)| map(matrix, x, y).is_none());
+    let needs_corners = matches!(resize, gimp_engine::command::TransformResize::Crop | gimp_engine::command::TransformResize::CropWithAspect);
+    if polygon(matrix, doc_area).is_empty() || (behind && needs_corners) {
+        return Err(EngineError::NotAllowed("the transformation goes past the horizon".into()));
     }
     let bounds = match resize {
         gimp_engine::command::TransformResize::Adjust => transformed_bounds(matrix, doc_area),
+        gimp_engine::command::TransformResize::Clip => doc_area,
         resize => {
             let corners = [(left, top), (right, top), (right, bottom), (left, bottom)].map(|(x, y)| map(matrix, x, y).expect("checked above"));
             crate::transform_resize::boundary(doc_area, corners, resize)

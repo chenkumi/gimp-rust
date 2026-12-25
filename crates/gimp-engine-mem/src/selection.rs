@@ -329,7 +329,7 @@ impl Selection {
         self.transformed_into(self.size, m, interpolation)
     }
 
-    /// 投影變形(透視):以 3×3 反矩陣逐像素取樣。四角都要在地平線前面(呼叫端先檢查)。
+    /// 投影變形(透視):以 3×3 反矩陣逐像素取樣。越過地平線的部分裁掉(呼叫端先檢查整塊不在後面)。
     pub fn warped(&self, m: &crate::transform::Matrix, interpolation: gimp_engine::Interpolation) -> Option<Selection> {
         use crate::transform as t;
         let b = self.bounds;

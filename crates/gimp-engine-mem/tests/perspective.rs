@@ -32,7 +32,7 @@ fn a_perspective_transform_narrows_the_far_side_and_is_one_step() {
     assert_eq!((alpha(35, 1), alpha(35, 18), alpha(10, 18)), (255, 0, 255), "the far side is half as wide");
     e.undo(doc).unwrap();
     assert_eq!(e.document(doc).unwrap().layers[0].size.h, 40);
-    // 越過地平線時拒絕。
+    // 部分越過地平線時裁切後照畫(見 `transform_horizon.rs`)。
     let through = [1.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, -1.0 / 20.0];
-    assert!(e.execute(Command::Transform { doc, layer, matrix: through, interpolation: Interpolation::None, resize: Default::default() }).is_err());
+    assert!(e.execute(Command::Transform { doc, layer, matrix: through, interpolation: Interpolation::None, resize: Default::default() }).is_ok());
 }
