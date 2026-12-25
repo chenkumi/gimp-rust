@@ -81,6 +81,8 @@ const PROP_RESOLUTION: u32 = 19;
 const PROP_PARASITES: u32 = 21;
 /// [`gimp_engine::extension::ExtraBlock::key`] 的前綴:影像 parasite。
 const IMAGE_PARASITE_KEY: &str = "xcf:image-parasite:";
+/// 圖層 parasite 在影像狀態裡的鍵:前綴、圖層 ID、`:`、名稱。
+pub(crate) const LAYER_PARASITE_KEY: &str = "xcf:layer-parasite:";
 /// 本專案自己的 parasite 前綴:`metadata.rs` 的 EXIF / XMP / IPTC。
 const OWN_METADATA_PARASITE: &str = "gimp-rust-";
 /// `GIMP_ICC_PROFILE_PARASITE_NAME`(`app/core/gimpimage-color-profile.h`)。
@@ -518,7 +520,7 @@ fn resolve_links(layers: &mut [LoadedLayer], folder: &Path) {
     }
 }
 
-fn write_layer(o: &mut Out, l: &gimp_engine::LayerInfo, rgba: &PixelBuffer, mask: Option<(Vec<u8>, u32)>, active: bool, place: &Place, perceptual: bool, gray: bool, colormap: Option<&[[u8; 3]]>, precision: gimp_engine::Precision, path_tattoo: Option<u32>) -> Result<()> {
+fn write_layer(o: &mut Out, l: &gimp_engine::LayerInfo, rgba: &PixelBuffer, mask: Option<(Vec<u8>, u32)>, active: bool, place: &Place, perceptual: bool, gray: bool, colormap: Option<&[[u8; 3]]>, precision: gimp_engine::Precision, path_tattoo: Option<u32>, kept: &[gimp_engine::extension::ExtraBlock]) -> Result<()> {
     let (w, h) = (l.size.w, l.size.h);
     let sample = sample_bytes(precision);
     let stored = 4 * sample;
@@ -628,6 +630,19 @@ fn write_layer(o: &mut Out, l: &gimp_engine::LayerInfo, rgba: &PixelBuffer, mask
             para.b.extend_from_slice(pad.as_bytes());
             para.b.push(0);
         }
+        o.prop(PROP_PARASITES, &para.b);
+    }
+    // 開檔時保留下來的圖層 parasite(讀取端接受多個 `PROP_PARASITES`)。
+    let prefix = format!("{LAYER_PARASITE_KEY}{}:", l.id.0);
+    let mut para = Out { b: Vec::new() };
+    for block in kept {
+        let (Some(name), Some((flags, data))) = (block.key.strip_prefix(&prefix), block.data.split_first_chunk::<4>()) else { continue };
+        para.string(name);
+        para.u32(u32::from_be_bytes(*flags));
+        para.u32(data.len() as u32);
+        para.b.extend_from_slice(data);
+    }
+    if !para.b.is_empty() {
         o.prop(PROP_PARASITES, &para.b);
     }
     o.prop(PROP_END, &[]);
@@ -1287,7 +1302,7 @@ impl FileFormat for XcfFormat {
                 pixels.data = pixels.data.chunks_exact(4).flat_map(|b| value(b).to_le_bytes()).collect();
             }
             let mask = if l.has_mask { (input.read_mask)(l.id)?.map(|m| mask_bytes(&m.data, info.format.precision)) } else { None };
-            write_layer(&mut o, l, &pixels, mask, info.active_layer == Some(l.id), place, perceptual, info.format.is_gray(), info.colormap.as_deref(), info.format.precision, l.vector.as_ref().and_then(|v| info.paths.iter().position(|p| p.id == v.path)).map(|i| i as u32 + 1))?;
+            write_layer(&mut o, l, &pixels, mask, info.active_layer == Some(l.id), place, perceptual, info.format.is_gray(), info.colormap.as_deref(), info.format.precision, l.vector.as_ref().and_then(|v| info.paths.iter().position(|p| p.id == v.path)).map(|i| i as u32 + 1), input.extra)?;
         }
         // 自訂通道接在圖層後面(偏移表裡圖層的 0 之後)。
         for (i, c) in info.channels.iter().enumerate() {
@@ -1806,6 +1821,7 @@ fn read_effects(r: &mut In, head: &Header, offsets: Vec<u64>, w: u32, h: u32, co
 /// `xcf_load_layer`:回傳圖層與它是否用感知混合空間。
 /// 回傳圖層、是否用感知混合空間,以及 `PROP_ITEM_PATH`(最上層的圖層沒有)。群組只讀屬性,像素是子層的合成結果,不看。
 fn read_layer(r: &mut In, head: &Header, compression: u8, dpi_y: f32) -> Result<(LoadedLayer, Vec<u32>)> {
+    let mut kept = Vec::new();
     let (w, h, kind) = (r.u32()?, r.u32()?, r.u32()?);
     let name = r.string()?;
     if kind > 5 || (kind > 3) != (head.base == 2) {
@@ -1886,7 +1902,7 @@ fn read_layer(r: &mut In, head: &Header, compression: u8, dpi_y: f32) -> Result<
             PROP_PARASITES => {
                 while r.p < end {
                     let name = r.string()?;
-                    let _flags = r.u32()?;
+                    let flags = r.u32()?;
                     let n = r.u32()? as usize;
                     let data = r.take(n)?;
                     let body = data.strip_suffix(&[0]).unwrap_or(data);
@@ -1896,6 +1912,8 @@ fn read_layer(r: &mut In, head: &Header, compression: u8, dpi_y: f32) -> Result<
                         padding = String::from_utf8_lossy(body).trim().parse::<f32>().ok();
                     } else if name == TEXT_PARASITE && text.is_none() {
                         text = text_from_parasite(&String::from_utf8_lossy(data.strip_suffix(&[0]).unwrap_or(data)));
+                    } else if ![GIMP_TEXT_PARASITE, TEXT_PADDING_PARASITE, TEXT_PARASITE].contains(&name.as_str()) {
+                        kept.push(gimp_engine::extension::ExtraBlock { key: name, data: [&flags.to_be_bytes()[..], data].concat() });
                     }
                 }
             }
@@ -1914,6 +1932,7 @@ fn read_layer(r: &mut In, head: &Header, compression: u8, dpi_y: f32) -> Result<
         let mask = if mask_offset != 0 { Some(read_mask(r, head, mask_offset, w, h, compression)?) } else { None };
         let effects = read_effects(r, head, effect_offsets, w, h, compression);
         let layer = LoadedLayer {
+            extra: kept,
             name,
             visible,
             locked,
@@ -2066,6 +2085,7 @@ fn read_layer(r: &mut In, head: &Header, compression: u8, dpi_y: f32) -> Result<
     let effects = read_effects(r, head, effect_offsets, w, h, compression);
     let mask = if mask_offset != 0 { Some(read_mask(r, head, mask_offset, w, h, compression)?) } else { None };
     let layer = LoadedLayer {
+        extra: kept,
         name,
         visible,
         locked,

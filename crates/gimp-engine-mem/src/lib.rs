@@ -1670,6 +1670,13 @@ fn loaded_effects(effects: Vec<gimp_engine::extension::LoadedEffect>) -> Vec<gim
         .collect()
 }
 
+/// 圖層 parasite 放在影像狀態裡,鍵帶圖層 ID(複製圖層時不跟著複製)。
+fn keep_parasites(st: &mut State, id: LayerId, blocks: Vec<gimp_engine::extension::ExtraBlock>) {
+    if !blocks.is_empty() {
+        std::sync::Arc::make_mut(&mut st.extra).extend(blocks.into_iter().map(|b| gimp_engine::extension::ExtraBlock { key: format!("{}{}:{}", xcf::LAYER_PARASITE_KEY, id.0, b.key), data: b.data }));
+    }
+}
+
 /// 把載入的圖層樹依前序加進 `st`(群組在前、子層在後),ID 依序編號。
 fn add_loaded(st: &mut State, layers: Vec<LoadedLayer>, parent: Option<LayerId>, next: &mut u64, active: &mut Option<LayerId>) -> Result<()> {
     for l in layers {
@@ -1702,11 +1709,13 @@ fn add_loaded(st: &mut State, layers: Vec<LoadedLayer>, parent: Option<LayerId>,
                     g.mask = Some(layermask::from_pixels(m, (l.mask_show, l.mask_edit, l.mask_apply)));
                 }
                 st.layers.push(g);
+                keep_parasites(st, id, l.extra);
                 add_loaded(st, children, Some(id), next, active)?;
                 continue;
             }
             _ => return Err(EngineError::NotAllowed("the in-memory engine only supports raster layers and layer groups".into())),
         };
+        keep_parasites(st, id, l.extra);
         let mut layer = Layer::new(id, l.name, buf.size).with_format(st.format, st.light());
         layer.parent = parent;
         layer.has_alpha = l.has_alpha;

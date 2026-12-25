@@ -41,7 +41,7 @@
 
 | 序 | 項目 | 驗證 | 狀態 |
 |---|---|---|---|
-| D1 | XCF:連結圖層資訊、metadata、item set、tattoo、未知 parasite 保留 | XCF 往返、與 GIMP 互讀 | 部分完成:不認得的影像 parasite(含 GIMP 的 metadata)原樣保留;連結圖層資訊原本就讀寫。item set、tattoo、圖層與通道的 parasite 未做。沒有與 GIMP 互讀驗證 |
+| D1 | XCF:連結圖層資訊、metadata、item set、tattoo、未知 parasite 保留 | XCF 往返、與 GIMP 互讀 | 部分完成:不認得的影像 parasite(含 GIMP 的 metadata)原樣保留;連結圖層資訊原本就讀寫。圖層的陌生 parasite 也保留(放在影像狀態,複製圖層不跟著複製)。item set、tattoo、通道與路徑的 parasite 未做。沒有與 GIMP 互讀驗證 |
 | D2 | EXIF / XMP / IPTC / 註解的讀寫保留 | 各格式往返 | 部分完成:EXIF、XMP、IPTC 經 JPEG、PNG、XCF 保留(EXIF 方向改回 1;IPTC 只有 JPEG、XCF;註解原本就支援)。匯出會帶出原圖 EXIF(可能含 GPS),與 GIMP 預設相同,沒有關閉選項。TIFF、WebP 未做 |
 | D3 | PSD:1 / 32 位元與 Lab 讀取(文字與圖層樣式缺樣本,不含) | 手組檔案、與 GIMP 互讀 | 完成:1 位元(黑白,開成索引色)、32 位元浮點、Lab(8 / 16 位元,開成浮點 sRGB)可讀;匯出不寫這三種。只用手組檔案驗證,沒有與 GIMP 互讀 |
 | D4 | TIFF / BMP / GIF 剩下的變體與匯出選項 | 引擎測試 | 部分完成:GIF 註解讀寫(只寫 7 位元 ASCII,同 GIMP)。未做:TIFF 的 Lab、含 alpha 的 JPEG 壓縮、EXIF / XMP;BMP 的 OS/2 Huffman、64 位元浮點、匯出選項;GIF 交錯匯出 |

@@ -122,6 +122,7 @@ impl FileFormat for PngFormat {
             simulation: Default::default(),
             blend_space: BlendSpace::Linear,
             layers: vec![LoadedLayer {
+                extra: Vec::new(),
                 name: "Background".into(),
                 visible: true,
                 locked: false,

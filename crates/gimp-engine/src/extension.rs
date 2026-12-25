@@ -231,6 +231,8 @@ pub struct LoadedLayer {
     pub offset: Point,
     /// 圖層有沒有 Alpha 色版(XCF 的圖層型態 RGB / GRAY 沒有,RGBA / GRAYA 有)。
     pub has_alpha: bool,
+    /// 引擎不認得、要原樣存回去的圖層資料。
+    pub extra: Vec<ExtraBlock>,
     /// 圖層遮罩(`PixelFormat::GRAY8`,與圖層同大),沒有則為 `None`。
     pub mask: Option<PixelBuffer>,
     /// 遮罩的狀態(`PROP_SHOW_MASK` / `PROP_EDIT_MASK` / `PROP_APPLY_MASK`)。

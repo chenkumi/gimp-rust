@@ -92,6 +92,7 @@ pub(crate) fn single_layer(size: Size, data: Vec<u8>, has_alpha: bool, icc_profi
         simulation: Default::default(),
         blend_space: BlendSpace::Linear,
         layers: vec![LoadedLayer {
+            extra: Vec::new(),
             name: "Background".into(),
             visible: true,
             locked: false,
