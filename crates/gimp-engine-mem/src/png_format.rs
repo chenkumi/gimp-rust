@@ -1,5 +1,7 @@
 //! PNG:實作 `FileFormat` trait。載入成 `LoadedImage`(單一 Raster 圖層),
-//! 儲存時把合成結果寫成 RGBA8 PNG。
+//! 儲存時寫合成結果:灰階、索引色寫成對應的色彩型態,沒有 alpha 的單一圖層不寫 alpha。
+//! 解析度(pHYs)與影像註解(`Comment` 文字區塊)讀寫照 `plug-ins/common/file-png.c`(GPL-3.0-or-later);
+//! 不寫 bKGD、oFFs、tIME,沒有交錯與壓縮等級選項。
 
 use std::collections::BTreeMap;
 use std::io::{Read, Write};
@@ -9,10 +11,35 @@ use gimp_engine::extension::{
     Args, ExtraBlock, LoadedContent, LoadedImage, LoadedLayer, PixelBuffer, SaveInput,
 };
 use gimp_engine::{
-    BlendMode, BlendSpace, ColorSpace, EngineError, FileFormat, FormatCapabilities, PixelFormat, Point, Result, Size,
+    BlendMode, BlendSpace, ColorSpace, EngineError, FileFormat, FormatCapabilities, PixelFormat, Point, Resolution, Result, Size,
+    Unit,
 };
 
 pub struct PngFormat;
+
+/// 索引色 PNG 的像素、色表與透明索引。色表已滿 256 色又需要透明,或有色表裡沒有的顏色時回傳 `None`。
+fn indices(rgba: &[u8], map: &[[u8; 3]]) -> Option<(Vec<u8>, Vec<u8>, Option<usize>)> {
+    let clear = map.len();
+    let index: std::collections::HashMap<[u8; 3], u8> = map.iter().enumerate().rev().map(|(i, c)| (*c, i as u8)).collect();
+    let mut transparent = None;
+    let mut data = Vec::with_capacity(rgba.len() / 4);
+    for p in rgba.chunks_exact(4) {
+        if p[3] < 128 {
+            if clear > 255 {
+                return None;
+            }
+            transparent = Some(clear);
+            data.push(clear as u8);
+        } else {
+            data.push(*index.get(&[p[0], p[1], p[2]])?);
+        }
+    }
+    let mut palette: Vec<u8> = map.concat();
+    if transparent.is_some() {
+        palette.extend([0; 3]);
+    }
+    Some((data, palette, transparent))
+}
 
 fn err(e: impl std::fmt::Display) -> EngineError {
     EngineError::UnsupportedFormat(e.to_string())
@@ -47,6 +74,19 @@ impl FileFormat for PngFormat {
         let mut buf = vec![0u8; reader.output_buffer_size()];
         let info = reader.next_frame(&mut buf).map_err(err)?;
         buf.truncate(info.buffer_size());
+        // 影像資料之後也可能有文字區塊;讀不到(檔尾損壞)不影響影像。
+        let _ = reader.finish();
+        let head = reader.info();
+        let latin1 = head.uncompressed_latin1_text.iter().find(|t| t.keyword == "Comment").map(|t| t.text.clone());
+        let comment = latin1
+            .or_else(|| head.utf8_text.iter().find(|t| t.keyword == "Comment").and_then(|t| t.get_text().ok()))
+            .unwrap_or_default();
+        // pHYs 單位是公尺:換成 DPI,單位設成公厘(GIMP)。沒有單位的只有長寬比,忽略(未對齊)。
+        let resolution = head
+            .pixel_dims
+            .filter(|d| d.unit == png::Unit::Meter && d.xppu > 0 && d.yppu > 0)
+            .map(|d| Resolution { x: d.xppu as f64 * 0.0254, y: d.yppu as f64 * 0.0254 });
+        let has_alpha = matches!(info.color_type, png::ColorType::Rgba | png::ColorType::GrayscaleAlpha);
         let icc_profile = reader.info().icc_profile.as_ref().map(|p| p.to_vec());
         let deep = info.bit_depth == png::BitDepth::Sixteen;
         // 16 位元:取樣是大端的 `u16`,讀成小端 RGBA16;灰階補成 R = G = B,沒有 alpha 的補滿。
@@ -87,7 +127,7 @@ impl FileFormat for PngFormat {
                 opacity: 1.0,
                 blend: BlendMode::Normal,
                 offset: Point { x: 0, y: 0 },
-                has_alpha: true,
+                has_alpha,
                 mask: None,
                 mask_show: false,
                 mask_edit: false,
@@ -105,10 +145,10 @@ impl FileFormat for PngFormat {
             sample_points: vec![],
             metadata: BTreeMap::new(),
             extra: Vec::<ExtraBlock>::new(),
-            resolution: None,
-            unit: None,
+            resolution,
+            unit: resolution.map(|_| Unit::Millimeter),
             guides: vec![],
-            comment: String::new(),
+            comment,
             grid: None,
         })
     }
@@ -131,22 +171,74 @@ impl FileFormat for PngFormat {
         }
         let mut head = png::Info::with_size(pixels.size.w, pixels.size.h);
         head.icc_profile = input.info.icc_profile.as_ref().map(|p| std::borrow::Cow::Owned(p.to_vec()));
+        let r = input.info.resolution;
+        let per_meter = |dpi: f64| (dpi / 0.0254).round() as u32;
+        head.pixel_dims = Some(png::PixelDimensions { xppu: per_meter(r.x), yppu: per_meter(r.y), unit: png::Unit::Meter });
         let mut enc = png::Encoder::with_info(sink, head).map_err(err)?;
+        let comment = &input.info.comment;
+        if !comment.is_empty() {
+            // tEXt 只能放 Latin-1,其他用 iTXt(兩種 GIMP 都讀)。
+            if comment.chars().all(|c| u32::from(c) < 256) {
+                enc.add_text_chunk("Comment".into(), comment.clone()).map_err(err)?;
+            } else {
+                enc.add_itxt_chunk("Comment".into(), comment.clone()).map_err(err)?;
+            }
+        }
         let gray = input.info.format.is_gray();
         let deep = pixels.format == PixelFormat::RGBA16;
         let bytes = if deep { 8 } else { 4 };
-        enc.set_color(if gray { png::ColorType::GrayscaleAlpha } else { png::ColorType::Rgba });
+        // 沒有 alpha 的單一圖層:不寫 alpha 色版(透明像素不可能出現)。
+        let alpha = !matches!(&input.info.layers[..], [only] if !only.has_alpha);
+        // 索引色:每個像素找回色表的索引;透明像素另用一個索引(tRNS)。色表放不下或有色表外的顏色就寫 RGB(A)。
+        let indexed = input.info.colormap.as_ref().filter(|_| !deep).and_then(|map| indices(&pixels.data, map));
+        if let Some((data, palette, transparent)) = indexed {
+            enc.set_color(png::ColorType::Indexed);
+            enc.set_depth(png::BitDepth::Eight);
+            enc.set_palette(palette);
+            if let Some(t) = transparent {
+                let mut trns = vec![255u8; t + 1];
+                trns[t] = 0;
+                enc.set_trns(trns);
+            }
+            let mut w = enc.write_header().map_err(err)?;
+            w.write_image_data(&data).map_err(err)?;
+            return w.finish().map_err(err);
+        }
+        enc.set_color(match (gray, alpha) {
+            (false, true) => png::ColorType::Rgba,
+            (false, false) => png::ColorType::Rgb,
+            (true, true) => png::ColorType::GrayscaleAlpha,
+            (true, false) => png::ColorType::Grayscale,
+        });
         enc.set_depth(if deep { png::BitDepth::Sixteen } else { png::BitDepth::Eight });
         let mut w = enc.write_header().map_err(err)?;
-        // 灰階文件(像素 R = G = B)輸出成灰階加 alpha 的 PNG;16 位元的取樣在 PNG 裡是大端。
-        let out: Vec<u8> = match (gray, deep) {
-            (false, false) => pixels.data,
-            (true, false) => pixels.data.chunks_exact(bytes).flat_map(|p| [p[0], p[3]]).collect(),
-            (false, true) => pixels.data.chunks_exact(2).flat_map(|b| [b[1], b[0]]).collect(),
-            (true, true) => pixels.data.chunks_exact(bytes).flat_map(|p| [p[1], p[0], p[7], p[6]]).collect(),
+        // 灰階文件(像素 R = G = B)只取一個色版;16 位元的取樣在 PNG 裡是大端。
+        let channels: &[usize] = match (gray, alpha) {
+            (false, true) => &[0, 1, 2, 3],
+            (false, false) => &[0, 1, 2],
+            (true, true) => &[0, 3],
+            (true, false) => &[0],
         };
+        let out: Vec<u8> = pixels
+            .data
+            .chunks_exact(bytes)
+            .flat_map(|p| channels.iter().flat_map(move |&c| if deep { vec![p[c * 2 + 1], p[c * 2]] } else { vec![p[c]] }))
+            .collect();
         w.write_image_data(&out).map_err(err)?;
         w.finish().map_err(err)?;
         Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::indices;
+
+    #[test]
+    fn indexed_pixels_take_an_extra_transparent_entry() {
+        let map = [[255, 0, 0], [0, 0, 255]];
+        let (data, palette, transparent) = indices(&[0, 0, 255, 255, 9, 9, 9, 0, 255, 0, 0, 255], &map).unwrap();
+        assert_eq!((data, palette.len(), transparent), (vec![1, 2, 0], 9, Some(2)));
+        assert!(indices(&[1, 2, 3, 255], &map).is_none());
     }
 }
