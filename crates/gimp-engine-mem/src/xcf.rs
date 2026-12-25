@@ -13,7 +13,7 @@
 //! **讀入**:版本 0 到 27,RLE / zlib / 無壓縮,RGB 與灰階(含 alpha),上述精度。
 //!
 //! **未對齊(不存 / 不讀,讀到時略過):**
-//! - tattoo、item set;圖層、通道與路徑上不認得的 parasite(影像上的原樣保留,含 GIMP 的 metadata)。
+//! - tattoo、item set、不認得的 parasite(含 GIMP 的 metadata)只原樣保留,引擎不解讀;路徑的 tattoo 依清單順序重編。
 //! - 索引色影像讀入時回錯誤。
 //! - 圖層模式:引擎沒有的模式(Dissolve、Color erase、Erase、Merge、Split 與舊版)讀成 Normal。
 //! - 每個圖層自己指定的混合 / 合成空間讀寫 `PROP_BLEND_SPACE` / `PROP_COMPOSITE_SPACE`(非線性併入感知式,LAB 不支援);
@@ -51,6 +51,41 @@ const MAX_SIDE: u32 = 524_288;
 const PROP_END: u32 = 0;
 /// `PROP_LINK_LAYER`:旗標、來源檔路徑(可相對於 XCF)、寬高。
 const PROP_LINK_LAYER: u32 = 48;
+fn raw_block(kind: u32, data: &[u8]) -> gimp_engine::extension::ExtraBlock {
+    gimp_engine::extension::ExtraBlock { key: format!("{RAW_PROP}{kind}"), data: data.to_vec() }
+}
+
+/// `PROP_PARASITES` 的內容;每一筆存成旗標(4 位元組)加資料。
+fn read_kept_parasites(r: &mut In, end: usize, out: &mut Vec<gimp_engine::extension::ExtraBlock>) -> Result<()> {
+    while r.p < end {
+        let name = r.string()?;
+        let flags = r.u32()?;
+        let n = r.u32()? as usize;
+        out.push(gimp_engine::extension::ExtraBlock { key: name, data: [&flags.to_be_bytes()[..], r.take(n)?].concat() });
+    }
+    Ok(())
+}
+
+/// 鍵以 `prefix` 開頭的保留資料編成屬性(讀取端接受多個 `PROP_PARASITES`)。
+fn kept_props(prefix: &str, kept: &[gimp_engine::extension::ExtraBlock]) -> Vec<u8> {
+    let (mut o, mut para) = (Out { b: Vec::new() }, Out { b: Vec::new() });
+    for block in kept {
+        let Some(name) = block.key.strip_prefix(prefix) else { continue };
+        if let Some(kind) = name.strip_prefix(RAW_PROP).and_then(|k| k.parse().ok()) {
+            o.prop(kind, &block.data);
+        } else if let Some((flags, data)) = block.data.split_first_chunk::<4>() {
+            para.string(name);
+            para.u32(u32::from_be_bytes(*flags));
+            para.u32(data.len() as u32);
+            para.b.extend_from_slice(data);
+        }
+    }
+    if !para.b.is_empty() {
+        o.prop(PROP_PARASITES, &para.b);
+    }
+    o.b
+}
+
 /// `PROP_VECTOR_LAYER`:是否點陣化、路徑的 tattoo、要不要填色 / 描邊、`xcf_save_fill_options`、`xcf_save_stroke_options`。
 const PROP_VECTOR_LAYER: u32 = 47;
 const PROP_TATTOO: u32 = 20;
@@ -81,6 +116,16 @@ const PROP_RESOLUTION: u32 = 19;
 const PROP_PARASITES: u32 = 21;
 /// [`gimp_engine::extension::ExtraBlock::key`] 的前綴:影像 parasite。
 const IMAGE_PARASITE_KEY: &str = "xcf:image-parasite:";
+/// 版本 18 以前的路徑:`PROP_PATHS`(隱藏且最多一條開放筆劃時 GIMP 寫這個)與 `PROP_VECTORS`。
+const PROP_PATHS: u32 = 23;
+const PROP_VECTORS: u32 = 25;
+const PROP_ITEM_SET: u32 = 40;
+const PROP_ITEM_SET_ITEM: u32 = 41;
+/// 原樣保留的屬性(tattoo、item set)與 parasite 共用鍵的格式:前綴之後是 parasite 名稱,或 [`RAW_PROP`] 加屬性編號。
+const RAW_PROP: char = '\u{1}';
+const IMAGE_KEY: &str = "xcf:image:";
+const CHANNEL_KEY: &str = "xcf:channel:";
+const PATH_KEY: &str = "xcf:path:";
 /// 圖層 parasite 在影像狀態裡的鍵:前綴、圖層 ID、`:`、名稱。
 pub(crate) const LAYER_PARASITE_KEY: &str = "xcf:layer-parasite:";
 /// 本專案自己的 parasite 前綴:`metadata.rs` 的 EXIF / XMP / IPTC。
@@ -632,19 +677,8 @@ fn write_layer(o: &mut Out, l: &gimp_engine::LayerInfo, rgba: &PixelBuffer, mask
         }
         o.prop(PROP_PARASITES, &para.b);
     }
-    // 開檔時保留下來的圖層 parasite(讀取端接受多個 `PROP_PARASITES`)。
-    let prefix = format!("{LAYER_PARASITE_KEY}{}:", l.id.0);
-    let mut para = Out { b: Vec::new() };
-    for block in kept {
-        let (Some(name), Some((flags, data))) = (block.key.strip_prefix(&prefix), block.data.split_first_chunk::<4>()) else { continue };
-        para.string(name);
-        para.u32(u32::from_be_bytes(*flags));
-        para.u32(data.len() as u32);
-        para.b.extend_from_slice(data);
-    }
-    if !para.b.is_empty() {
-        o.prop(PROP_PARASITES, &para.b);
-    }
+    // 開檔時保留下來的 tattoo、item set 歸屬與 parasite。
+    o.b.extend(kept_props(&format!("{LAYER_PARASITE_KEY}{}:", l.id.0), kept));
     o.prop(PROP_END, &[]);
     // 階層、遮罩、效果的偏移(版本 20 以上有效果偏移;沒有效果時只有一個結尾的 0):階層緊接在三個欄位之後。
     let slot = o.pos();
@@ -872,6 +906,8 @@ fn effect_color(encoding: &str, pixel: &[u8]) -> Result<[f32; 4]> {
 
 /// 通道的疊色屬性(`xcf_save_channel_props`);圖層遮罩用預設值,只有自訂通道寫顏色與 `show_masked`。
 struct ChannelLook {
+    /// 開檔時保留下來、已編成屬性的資料。
+    kept: Vec<u8>,
     opacity: f32,
     visible: bool,
     color_tag: u8,
@@ -881,7 +917,7 @@ struct ChannelLook {
 
 impl Default for ChannelLook {
     fn default() -> Self {
-        ChannelLook { opacity: 1.0, visible: true, color_tag: 0, custom: None }
+        ChannelLook { kept: Vec::new(), opacity: 1.0, visible: true, color_tag: 0, custom: None }
     }
 }
 
@@ -891,7 +927,7 @@ const ANCHOR_CONTROL: u32 = 1;
 
 /// 一條路徑(`xcf_save_path`):名稱、內容大小、屬性、版本 1、筆劃數、各筆劃(貝茲 = 1、封閉、2 軸、控制點數)與控制點
 /// (類型 + x、y)。控制點是 handle / anchor / handle 三元組。
-fn write_path(o: &mut Out, p: &gimp_engine::PathInfo, active: bool, tattoo: u32) {
+fn write_path(o: &mut Out, p: &gimp_engine::PathInfo, active: bool, tattoo: u32, kept: &[u8]) {
     o.string(&p.name);
     let size_at = o.pos();
     o.u32(0);
@@ -903,6 +939,7 @@ fn write_path(o: &mut Out, p: &gimp_engine::PathInfo, active: bool, tattoo: u32)
     if p.color_tag != 0 {
         o.prop_u32(PROP_COLOR_TAG, p.color_tag as u32);
     }
+    o.b.extend_from_slice(kept);
     o.prop_u32(PROP_TATTOO, tattoo);
     o.prop(PROP_END, &[]);
     o.u32(1);
@@ -1068,6 +1105,7 @@ fn write_channel(o: &mut Out, w: u32, h: u32, name: &str, look: &ChannelLook, da
         o.prop_u32(PROP_SHOW_MASKED, show_masked as u32);
         o.prop(PROP_COLOR, &rgb);
     }
+    o.b.extend_from_slice(&look.kept);
     o.prop(PROP_END, &[]);
     let here = o.pos();
     o.offset(here + 16);
@@ -1260,6 +1298,7 @@ impl FileFormat for XcfFormat {
             para.b.extend_from_slice(data);
         }
         o.prop(PROP_PARASITES, &para.b);
+        o.b.extend(kept_props(IMAGE_KEY, input.extra));
         o.prop(PROP_END, &[]);
 
         // 圖層偏移表:圖層 + 結尾的 0,通道結尾的 0,路徑結尾的 0(版本 18 以上有路徑表)。
@@ -1310,14 +1349,14 @@ impl FileFormat for XcfFormat {
             o.patch_offset(table + (n + 1 + i) as u64 * 8, at);
             let (data, bpp) = mask_bytes(&(input.read_channel)(c.id)?.data, info.format.precision);
             let rgb = [c.color.r, c.color.g, c.color.b].map(|v| (v.clamp(0.0, 1.0) * 255.0 + 0.5) as u8);
-            let look = ChannelLook { opacity: c.color.a.clamp(0.0, 1.0), visible: c.visible, color_tag: c.color_tag, custom: Some((rgb, c.show_masked, info.active_channel == Some(c.id))) };
+            let look = ChannelLook { kept: kept_props(&format!("{CHANNEL_KEY}{}:", c.id.0), input.extra), opacity: c.color.a.clamp(0.0, 1.0), visible: c.visible, color_tag: c.color_tag, custom: Some((rgb, c.show_masked, info.active_channel == Some(c.id))) };
             write_channel(&mut o, info.size.w, info.size.h, &c.name, &look, &data, bpp)?;
         }
         // 路徑接在通道後面(通道結尾的 0 之後)。
         for (i, p) in info.paths.iter().enumerate() {
             let at = o.pos();
             o.patch_offset(table + (n + 2 + info.channels.len() + i) as u64 * 8, at);
-            write_path(&mut o, p, info.active_path == Some(p.id), i as u32 + 1);
+            write_path(&mut o, p, info.active_path == Some(p.id), i as u32 + 1, &kept_props(&format!("{PATH_KEY}{}:", p.id.0), input.extra));
         }
         sink.write_all(&o.b).map_err(err)?;
         Ok(())
@@ -1511,6 +1550,9 @@ struct Header {
 }
 
 struct ImageProps {
+    /// 版本 18 以前存在影像屬性裡的路徑(與它的 tattoo),以及目前路徑的位置。
+    old_paths: Vec<(gimp_engine::PathInfo, u32)>,
+    old_active: usize,
     comment: String,
     extra: Vec<gimp_engine::extension::ExtraBlock>,
     colormap: Vec<[u8; 3]>,
@@ -1607,6 +1649,9 @@ fn load(bytes: &[u8]) -> Result<LoadedImage> {
     for o in channel_offsets {
         let (look, buf) = read_channel(&mut r, &head, o, head.width, head.height, props.compression)?;
         if !look.is_selection {
+            // 引擎依清單順序從 1 配發通道 ID(路徑同)。
+            let prefix = format!("{CHANNEL_KEY}{}:", channels.len() + 1);
+            props.extra.extend(look.kept.into_iter().map(|b| gimp_engine::extension::ExtraBlock { key: format!("{prefix}{}", b.key), data: b.data }));
             channels.push(gimp_engine::extension::LoadedChannel {
                 name: look.name,
                 mask: buf,
@@ -1621,8 +1666,18 @@ fn load(bytes: &[u8]) -> Result<LoadedImage> {
     let mut paths = Vec::new();
     let mut active_path = None;
     let mut tattoos = Vec::new();
+    for (path, tattoo) in std::mem::take(&mut props.old_paths) {
+        if paths.len() == props.old_active {
+            active_path = Some(paths.len());
+        }
+        tattoos.push(tattoo);
+        paths.push(path);
+    }
     for o in path_offsets {
-        if let Some((path, active, tattoo)) = read_path(&mut r, o)? {
+        let mut kept = Vec::new();
+        if let Some((path, active, tattoo)) = read_path(&mut r, o, &mut kept)? {
+            let prefix = format!("{PATH_KEY}{}:", paths.len() + 1);
+            props.extra.extend(kept.into_iter().map(|b| gimp_engine::extension::ExtraBlock { key: format!("{prefix}{}", b.key), data: b.data }));
             tattoos.push(tattoo);
             if active {
                 active_path = Some(paths.len());
@@ -1674,12 +1729,18 @@ fn load(bytes: &[u8]) -> Result<LoadedImage> {
 
 /// `xcf_load_image_props`:認得的屬性取值,其餘依大小略過。
 fn read_image_props(r: &mut In, head: &Header) -> Result<ImageProps> {
-    let mut p = ImageProps { extra: Vec::new(), comment: String::new(), colormap: vec![], compression: COMPRESS_NONE, guides: vec![], sample_points: vec![], resolution: None, unit: None, grid: None, icc_profile: None, simulation: Default::default() };
+    let mut p = ImageProps { old_paths: Vec::new(), old_active: 0, extra: Vec::new(), comment: String::new(), colormap: vec![], compression: COMPRESS_NONE, guides: vec![], sample_points: vec![], resolution: None, unit: None, grid: None, icc_profile: None, simulation: Default::default() };
     loop {
         let (kind, size) = (r.u32()?, r.u32()? as usize);
         let end = r.p + size;
         match kind {
             PROP_END => break,
+            PROP_PATHS => read_old_paths(r, &mut p)?,
+            PROP_VECTORS => read_old_vectors(r, &mut p)?,
+            PROP_TATTOO | PROP_ITEM_SET => {
+                let data = r.take(size)?;
+                p.extra.push(gimp_engine::extension::ExtraBlock { key: format!("{IMAGE_KEY}{RAW_PROP}{kind}"), data: data.to_vec() });
+            }
             PROP_COMPRESSION => p.compression = r.u8()?,
             PROP_COLORMAP => {
                 let n = r.u32()? as usize;
@@ -1899,6 +1960,7 @@ fn read_layer(r: &mut In, head: &Header, compression: u8, dpi_y: f32) -> Result<
                 flags.clip_to_layer = mode == COMPOSITE_CLIP_TO_LAYER || mode == COMPOSITE_INTERSECTION;
             }
             PROP_GROUP_ITEM => group = true,
+            PROP_TATTOO | PROP_ITEM_SET_ITEM => kept.push(raw_block(prop, r.take(size)?)),
             PROP_PARASITES => {
                 while r.p < end {
                     let name = r.string()?;
@@ -2144,7 +2206,114 @@ fn clear_spaces(layers: &mut [LoadedLayer]) {
 }
 
 /// `xcf_load_path`:名稱、內容大小、屬性、版本、各筆劃。認不得的版本或筆劃類型略過(`None` / 略過該筆劃)。
-fn read_path(r: &mut In, at: u64) -> Result<Option<(gimp_engine::PathInfo, bool, u32)>> {
+fn path_info(name: String, visible: bool, strokes: Vec<gimp_engine::PathStroke>) -> gimp_engine::PathInfo {
+    gimp_engine::PathInfo { id: gimp_engine::PathId(0), name, visible, strokes, color_tag: 0 }
+}
+
+/// 貝茲控制點是 handle / anchor / handle 三元組。
+fn bezier_stroke(points: &[(f32, f32)], closed: bool) -> gimp_engine::PathStroke {
+    let nodes = points.chunks_exact(3).map(|t| gimp_engine::PathNode { handle_in: t[0], pos: t[1], handle_out: t[2] }).collect();
+    gimp_engine::PathStroke { nodes, closed }
+}
+
+/// `xcf_load_old_paths` + `gimp_path_compat_new`。這種格式的路徑都是隱藏的,不存 parasite。
+fn read_old_paths(r: &mut In, p: &mut ImageProps) -> Result<()> {
+    let (active, count) = (r.u32()?, r.u32()?);
+    p.old_active = active as usize;
+    for _ in 0..count {
+        let name = r.string()?;
+        let _linked = r.u32()?;
+        let _state = r.u8()?;
+        let closed = r.u32()? != 0;
+        let n = r.u32()? as usize;
+        let version = r.u32()?;
+        let mut tattoo = 0;
+        match version {
+            1 => {}
+            2 => {
+                r.u32()?;
+            }
+            3 => {
+                r.u32()?;
+                tattoo = r.u32()?;
+            }
+            _ => return Err(err("unknown path version")),
+        }
+        if n == 0 || n > r.b.len() / 12 {
+            return Err(err("bad number of points in a path"));
+        }
+        // 開頭空一格放第一個控制點。型態 3 = 新筆劃開始。
+        let mut coords = vec![(0.0f32, 0.0f32); n + 1];
+        let mut strokes = Vec::new();
+        let (mut start, mut at) = (0, 1);
+        for _ in 0..n {
+            let kind = r.u32()?;
+            coords[at] = if version == 1 { (r.i32()? as f32, r.i32()? as f32) } else { (r.f32()?, r.f32()?) };
+            if at == start + 1 {
+                coords[start] = coords[at];
+            }
+            if kind == 3 {
+                coords[start] = coords[at - 1];
+                strokes.push(bezier_stroke(&coords[start..at - 1], true));
+                start = at - 1;
+                coords[start] = coords[at];
+            }
+            at += 1;
+        }
+        if closed {
+            at -= 1;
+            coords[start] = coords[at];
+        }
+        strokes.push(bezier_stroke(&coords[start..at], closed));
+        p.old_paths.push((path_info(name, false, strokes), tattoo));
+    }
+    Ok(())
+}
+
+/// `xcf_load_old_vectors`。
+fn read_old_vectors(r: &mut In, p: &mut ImageProps) -> Result<()> {
+    if r.u32()? != 1 {
+        return Err(err("unknown path version"));
+    }
+    let (active, count) = (r.u32()?, r.u32()?);
+    p.old_active = active as usize;
+    for _ in 0..count {
+        let name = r.string()?;
+        let (tattoo, visible, _linked) = (r.u32()?, r.u32()? != 0, r.u32()?);
+        let (parasites, stroke_count) = (r.u32()?, r.u32()?);
+        let prefix = format!("{PATH_KEY}{}:", p.old_paths.len() + 1);
+        for _ in 0..parasites {
+            let parasite = r.string()?;
+            let flags = r.u32()?;
+            let n = r.u32()? as usize;
+            let data = [&flags.to_be_bytes()[..], r.take(n)?].concat();
+            p.extra.push(gimp_engine::extension::ExtraBlock { key: format!("{prefix}{parasite}"), data });
+        }
+        let mut strokes = Vec::new();
+        for _ in 0..stroke_count {
+            let (kind, closed, axes, n) = (r.u32()?, r.u32()? != 0, r.u32()? as usize, r.u32()? as usize);
+            if !(2..=6).contains(&axes) || n > r.b.len() / 12 {
+                return Err(err("bad path stroke"));
+            }
+            let mut points = Vec::with_capacity(n);
+            for _ in 0..n {
+                let _anchor_type = r.u32()?;
+                let mut v = [0f32; 6];
+                for a in v.iter_mut().take(axes) {
+                    *a = r.f32()?;
+                }
+                points.push((v[0], v[1]));
+            }
+            if kind == 1 {
+                strokes.push(bezier_stroke(&points, closed));
+            }
+        }
+        p.old_paths.push((path_info(name, visible, strokes), tattoo));
+    }
+    Ok(())
+}
+
+fn read_path(r: &mut In, at: u64, kept: &mut Vec<gimp_engine::extension::ExtraBlock>) -> Result<Option<(gimp_engine::PathInfo, bool, u32)>> {
     r.seek(at)?;
     let name = r.string()?;
     let len = r.u32()? as usize;
@@ -2157,6 +2326,7 @@ fn read_path(r: &mut In, at: u64) -> Result<Option<(gimp_engine::PathInfo, bool,
         }
         let end = r.p + size;
         match prop {
+            PROP_PARASITES => read_kept_parasites(r, end, kept)?,
             PROP_SELECTED_PATH => active = true,
             PROP_VISIBLE if size >= 4 => visible = r.u32()? != 0,
             PROP_TATTOO if size >= 4 => tattoo = r.u32()?,
@@ -2200,6 +2370,7 @@ fn read_mask(r: &mut In, head: &Header, at: u64, w: u32, h: u32, compression: u8
 
 /// 讀到的通道屬性(`xcf_load_channel_props`);沒寫的用 GIMP 的預設:黑色、不透明、不可見。
 struct ChannelProps {
+    kept: Vec<gimp_engine::extension::ExtraBlock>,
     name: String,
     is_selection: bool,
     rgb: [u8; 3],
@@ -2217,7 +2388,7 @@ fn read_channel(r: &mut In, head: &Header, at: u64, w: u32, h: u32, compression:
         return Err(err("a channel does not match its image's or layer's size"));
     }
     let name = r.string()?;
-    let mut p = ChannelProps { name, is_selection: false, rgb: [0; 3], opacity: 1.0, visible: false, show_masked: false, color_tag: 0, active: false };
+    let mut p = ChannelProps { kept: Vec::new(), name, is_selection: false, rgb: [0; 3], opacity: 1.0, visible: false, show_masked: false, color_tag: 0, active: false };
     let mut float_opacity = None;
     loop {
         let (prop, size) = (r.u32()?, r.u32()? as usize);
@@ -2228,6 +2399,8 @@ fn read_channel(r: &mut In, head: &Header, at: u64, w: u32, h: u32, compression:
         match prop {
             PROP_SELECTION => p.is_selection = true,
             PROP_ACTIVE_CHANNEL => p.active = true,
+            PROP_TATTOO | PROP_ITEM_SET_ITEM => p.kept.push(raw_block(prop, r.take(size)?)),
+            PROP_PARASITES => read_kept_parasites(r, end, &mut p.kept)?,
             PROP_OPACITY if size >= 4 => p.opacity = r.u32()?.min(255) as f32 / 255.0,
             PROP_FLOAT_OPACITY if size >= 4 => float_opacity = Some(r.f32()?.clamp(0.0, 1.0)),
             PROP_VISIBLE if size >= 4 => p.visible = r.u32()? != 0,

@@ -85,7 +85,7 @@
 |---|---|---|---|
 | R1 | 驗證 `dd77f52` 的效能改動 | 引擎、app-core 測試;前端建置與無視窗測試;開檔 / 分頁 / 預覽基準 | 完成:`dd77f52` 的引擎、app-core、CLI 測試全部通過;前端建置與 7 個開檔 / 分頁 / 存檔測試通過。`bench-view --progressive`(dist):首張草稿約 20 ms,精確畫面 250–460 ms;沒有改動前的同條件數字可比。分頁切換與開檔延遲沒有量 |
 | R2 | B2 現況補記(單色分塊共用、非作用中分頁的顯示快取壓縮) | 對照程式 | 完成:見下方進度紀錄 |
-| R3 | XCF:tattoo、item set、通道與路徑的 parasite | XCF 往返 | 未開始 |
+| R3 | XCF:tattoo、item set、通道與路徑的 parasite | XCF 往返 | 完成:tattoo、item set、圖層 / 通道 / 路徑的 parasite 原樣保留(用 GIMP 3.2.8 產生的檔案驗證並讀回)。另修:版本 18 以前的路徑(`PROP_PATHS` / `PROP_VECTORS`)原本整個不讀。限制:路徑 tattoo 依清單順序重編;GIMP 以相容格式存的隱藏路徑本來就不帶 parasite |
 | R4 | TIFF 的 EXIF / XMP、WebP 的 metadata | 各格式往返 | 未開始 |
 | R5 | TIFF Lab、BMP 匯出選項、GIF 交錯匯出 | 引擎測試 | 未開始 |
 | R6 | 通道與反相遮罩的介面 | 無視窗 UI 測試 | 未開始 |

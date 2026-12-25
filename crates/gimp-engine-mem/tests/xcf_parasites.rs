@@ -59,3 +59,46 @@ fn unknown_layer_parasites_survive_a_round_trip() {
     assert!(saved.windows(record.len()).any(|w| w == record));
     let _ = std::fs::remove_dir_all(dir);
 }
+
+/// `data/gimp_items.xcf` 由 GIMP 3.2.8 產生:圖層、通道、路徑各附一個 parasite,tattoo 是 2、3、4。
+#[test]
+fn item_tattoos_and_parasites_from_gimp_survive() {
+    let out = std::env::temp_dir().join(format!("gimp-rust-items-{}.xcf", std::process::id()));
+    // 要和 GIMP 互讀時,用這個環境變數留下輸出。
+    let out = std::env::var_os("XCF_ITEMS_OUT").map_or(out, Into::into);
+    let e = MemEngine::new();
+    let source = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/data/gimp_items.xcf");
+    let doc = e.execute(Command::OpenDocument { path: source }).unwrap().created_docs[0];
+    e.execute(Command::SaveDocument { doc, path: out.clone() }).unwrap();
+    let saved = std::fs::read(&out).unwrap();
+    let has = |needle: &[u8]| saved.windows(needle.len()).any(|w| w == needle);
+    // 這個檔案是版本 11,路徑用 GIMP 的相容格式存(GIMP 自己在這個格式丟掉路徑的 parasite)。
+    let paths = e.document(doc).unwrap().paths.clone();
+    assert_eq!((paths.len(), paths[0].name.as_str(), paths[0].visible), (1, "path", false));
+    assert_eq!(paths[0].strokes[0].nodes.len(), 2);
+    assert_eq!((paths[0].strokes[0].nodes[0].pos, paths[0].strokes[0].nodes[1].pos), ((1.0, 1.0), (5.0, 5.0)));
+    for name in ["test-layer", "test-channel"] {
+        assert!(has(format!("{name}\0").as_bytes()), "{name}");
+    }
+    // PROP_TATTOO(20),長度 4;圖層與通道保留原值。
+    for tattoo in [2u32, 3] {
+        assert!(has(&[20u32, 4, tattoo].map(u32::to_be_bytes).concat()), "tattoo {tattoo}");
+    }
+    if std::env::var_os("XCF_ITEMS_OUT").is_none() {
+        let _ = std::fs::remove_file(out);
+    }
+}
+
+/// 顯示中的路徑 GIMP 在版本 11 用 `PROP_VECTORS` 存,含 parasite。
+#[test]
+fn old_vector_paths_keep_their_parasites() {
+    let out = std::env::temp_dir().join(format!("gimp-rust-vectors-{}.xcf", std::process::id()));
+    let e = MemEngine::new();
+    let source = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/data/gimp_vectors.xcf");
+    let doc = e.execute(Command::OpenDocument { path: source }).unwrap().created_docs[0];
+    let paths = e.document(doc).unwrap().paths.clone();
+    assert_eq!((paths.len(), paths[0].visible, paths[0].strokes[0].nodes.len()), (1, true, 2));
+    e.execute(Command::SaveDocument { doc, path: out.clone() }).unwrap();
+    assert!(std::fs::read(&out).unwrap().windows(10).any(|w| w == b"test-path\0"));
+    let _ = std::fs::remove_file(out);
+}
