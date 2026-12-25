@@ -1,4 +1,5 @@
-//! Flip: click the canvas (or press an arrow key) to mirror the active layer.
+//! Flip: click the canvas (or press an arrow key) to mirror the active layer, the selection or the active path
+//! (*Transform:*). A selection or a path flips about the middle of the frame, see `transform_frame.rs`.
 //!
 //! Ported behaviour (GPL-3.0-or-later): `app/tools/gimpfliptool.c` `gimp_flip_tool_button_press` (a click anywhere
 //! flips), `gimp_flip_tool_key_press` (Left/Right flip horizontally, Up/Down vertically, without changing the option),
@@ -6,14 +7,14 @@
 //!
 //! Several selected layers flip together.
 //!
-//! Not aligned: (no "selection" / "path" / "image" flip type, no flipping at a guide, no clipping
+//! Not aligned: (no "image" flip type, no flipping at a guide, no clipping
 //! option: the layer keeps its bounds anyway because the axis is its centre). A selection floats first, as in GIMP.
 
 use gimp_engine::command::LayerPatch;
-use gimp_engine::{Command, Point, Value};
+use gimp_engine::{projective, Command, Interpolation, Point, Value};
 
 use super::options::flip_options;
-use super::transform_frame::{bounds, targets};
+use super::transform_frame::{self as frame, bounds, targets, Frame, Target};
 use crate::LayerRow;
 use crate::tool::{
     Action, ControlAction, ControlReason, Dir, Key, KeyEvent, PointerEvent, PointerPhase, Shortcut, Tool, ToolEnv,
@@ -72,7 +73,27 @@ fn flip_all(rows: &[&LayerRow], horizontal: bool, env: &ToolEnv) -> Vec<Action> 
     actions
 }
 
+/// The selection or the path mirrored about the middle of its frame.
+fn flip_outline(horizontal: bool, env: &ToolEnv) -> Vec<Action> {
+    let mut outline = match Frame::begin(env) {
+        Ok(f) => f,
+        Err(message) => return vec![Action::Message(message.into())],
+    };
+    // A mirror moves whole pixels.
+    outline.interpolation = Interpolation::None;
+    let a = outline.area;
+    let matrix = if horizontal {
+        [-1.0, 0.0, 0.0, 1.0, (2 * a.x + a.w as i32) as f32, 0.0]
+    } else {
+        [1.0, 0.0, 0.0, -1.0, 0.0, (2 * a.y + a.h as i32) as f32]
+    };
+    frame::commit(&outline, projective(matrix), env, "Flip").actions
+}
+
 fn flip(horizontal: bool, env: &ToolEnv) -> Vec<Action> {
+    if Target::of(env) != Target::Layer {
+        return flip_outline(horizontal, env);
+    }
     let rows = targets(env);
     if rows.len() > 1 {
         return flip_all(&rows, horizontal, env);

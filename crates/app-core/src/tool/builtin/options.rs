@@ -99,6 +99,15 @@ pub fn transform_options(rotate: bool) -> Vec<ToolOptionSpec> {
     v
 }
 
+/// GIMP `gimptransformoptions.c` `type`(*Transform:*):圖層、選取或路徑。
+pub(super) fn target_option() -> ToolOptionSpec {
+    let choices = [("layer", "Layer"), ("selection", "Selection"), ("path", "Path")]
+        .into_iter()
+        .map(|(value, label)| OptionChoice { value: Value::String(value.into()), label: label.into() })
+        .collect();
+    spec("transform-type", "Transform", ParamType::String, Value::String("layer".into()), None, OptionWidget::Choice(choices), "Transform")
+}
+
 /// Flip: GIMP `gimpflipoptions.c` `flip-type`, default horizontal.
 pub fn flip_options() -> Vec<ToolOptionSpec> {
     let choices = [("horizontal", "Horizontal"), ("vertical", "Vertical")]
@@ -106,7 +115,7 @@ pub fn flip_options() -> Vec<ToolOptionSpec> {
         .map(|(value, label)| OptionChoice { value: Value::String(value.into()), label: label.into() })
         .collect();
     let default = Value::String("horizontal".into());
-    vec![spec("flip-type", "Direction", ParamType::String, default, None, OptionWidget::Choice(choices), "Flip")]
+    vec![target_option(), spec("flip-type", "Direction", ParamType::String, default, None, OptionWidget::Choice(choices), "Flip")]
 }
 
 /// Bucket fill: GIMP `gimpbucketfilloptions.c` (fill foreground, similar colours, threshold 15, antialiasing and

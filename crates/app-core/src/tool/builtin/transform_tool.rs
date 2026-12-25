@@ -22,14 +22,13 @@
 //! sit in the option bar, without units, percentages or a pivot selector; no scale from the pivot, clipping modes,
 //! guides or pivot snapping.
 
-use gimp_engine::extension::ParamType;
 use gimp_engine::{Interpolation, Value};
 
-use super::options::{shown_when, spec, transform_options};
+use super::options::{shown_when, target_option, transform_options};
 use super::transform_frame::{self as frame, handle_at, handle_grid, Frame, Handles, Shared};
 use crate::tool::{
     Action, ControlAction, ControlReason, Key, KeyEvent, Mods, Overlay, PointerEvent, PointerPhase,
-    OptionChoice, OptionWidget, Shortcut, Tool, ToolEnv, ToolField, ToolId, ToolInfo, ToolOptionSpec, ToolOutput, ToolTraits,
+    Shortcut, Tool, ToolEnv, ToolField, ToolId, ToolInfo, ToolOptionSpec, ToolOutput, ToolTraits,
 };
 
 pub const ROTATE: &str = "gimp:rotate";
@@ -63,13 +62,8 @@ pub fn scale_info() -> ToolInfo {
 
 /// The shared options plus GIMP's *Transform:* selector; clipping only applies to a layer.
 fn options(rotate: bool) -> Vec<ToolOptionSpec> {
-    let choices = [("layer", "Layer"), ("selection", "Selection"), ("path", "Path")]
-        .into_iter()
-        .map(|(value, label)| OptionChoice { value: Value::String(value.into()), label: label.into() })
-        .collect();
     let layer = Value::String("layer".into());
-    let target = spec("transform-type", "Transform", ParamType::String, layer.clone(), None, OptionWidget::Choice(choices), "Transform");
-    let mut all = vec![target];
+    let mut all = vec![target_option()];
     all.extend(transform_options(rotate).into_iter().map(|s| match s.param.name.as_str() {
         "clip" => shown_when(s, [("transform-type", vec![layer.clone()])]),
         _ => s,
