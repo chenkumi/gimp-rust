@@ -36,6 +36,7 @@ pub mod templates;
 pub mod tool_presets;
 pub mod prefs;
 pub mod color_history;
+pub mod color_scales;
 pub mod recent;
 pub mod resources;
 mod sample;

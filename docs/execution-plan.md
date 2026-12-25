@@ -407,3 +407,4 @@
 | 34 | TIFF 黑白索引色寫成 1 位元,CCITT Group 4 壓縮 | 引擎往返測試;GIMP 3.2.8 開檔 | 完成:沒有 Group 3 匯出(`fax` 套件沒有編碼器);匯出對話框只編譯 |
 | 35 | TIFF 讀取 Modified Huffman、二維 Group 3;修正一維 Group 3 讀錯像素 | 單元測試;libtiff(Pillow)產生的 10 個檔案逐像素比對 | 完成 |
 | 36 | TIFF 匯出 CCITT Group 3;IFD 欄位依標籤排序 | 單元測試;libtiff(Pillow)讀回四種壓縮零差異 | 完成:匯出對話框只編譯 |
+| 37 | Color 面板的 HSV、CMYK 滑桿 | 換算單元測試;畫面切換三組滑桿 | 完成:沒有 LCh;CMYK 是沒有描述檔的簡式 |

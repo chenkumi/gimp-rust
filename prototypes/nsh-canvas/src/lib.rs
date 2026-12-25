@@ -19,6 +19,7 @@ use std::rc::Rc;
 use std::sync::{Mutex, OnceLock};
 use std::time::{Duration, Instant};
 
+use app_core::color_scales;
 use app_core::prefs::{self, Binding};
 use app_core::tool::ViewTurn;
 use app_core::tool::action::clamp_pan;
@@ -2782,20 +2783,61 @@ fn color_history() -> Vec<(usize, Option<[u8; 3]>)> {
     (0..10).map(|i| (i, used.get(i).copied())).collect()
 }
 
-/// One channel (0 = R) of the colour being edited, 0–255 (GIMP's FG/BG editor sliders).
-fn rgb_slider(label: &'static str, channel: usize) -> impl IntoElement {
-    let value = move || {
-        let m = model();
-        f64::from(if global::<EditBg>().get().0 { m.background } else { m.foreground }[channel])
-    };
-    value_field(label, "", value, (0.0, 255.0), 255.0, move |v| {
+/// Which sliders the Color tab shows, and the values last set with them: a colour without saturation has no hue (and CMYK has
+/// many spellings), so the sliders keep what was set for as long as the colour is still the one they made.
+#[derive(Clone, Copy, Default, PartialEq)]
+struct Scales {
+    scale: color_scales::Scale,
+    set: Option<([f32; 3], [f32; 4])>,
+}
+
+fn scale_values() -> [f32; 4] {
+    let m = model();
+    let [r, g, b] = if global::<EditBg>().get().0 { m.background } else { m.foreground };
+    let (scales, rgb) = (global::<Scales>().get(), [r, g, b].map(|v| f32::from(v) / 255.0));
+    match scales.set {
+        // The model holds bytes.
+        Some((set, values)) if set.iter().zip(rgb).all(|(a, b)| (a - b).abs() < 1.0 / 255.0) => values,
+        _ => scales.scale.values(rgb),
+    }
+}
+
+/// One channel of the colour being edited (GIMP's FG/BG editor scales).
+fn scale_slider(label: &'static str, max: f64, channel: usize) -> impl IntoElement {
+    value_field(label, "", move || f64::from(scale_values()[channel]).round(), (0.0, max), max, move |v| {
         let (s, bg) = (session(), global::<EditBg>().get().0);
+        let scale = global::<Scales>().get().scale;
         let c = if bg { s.host().background() } else { s.host().foreground() };
-        let mut rgb = [c.r, c.g, c.b];
-        rgb[channel] = (v.round().clamp(0.0, 255.0) / 255.0) as f32;
-        s.set_color(bg, gimp_engine::Rgba { r: rgb[0], g: rgb[1], b: rgb[2], a: c.a });
+        let mut values = scale_values();
+        values[channel] = v.clamp(0.0, max) as f32;
+        let [r, g, b] = scale.rgb(values);
+        global::<Scales>().set(Scales { scale, set: Some(([r, g, b], values)) });
+        s.set_color(bg, gimp_engine::Rgba { r, g, b, a: c.a });
         refresh_model();
     })
+}
+
+/// The choice of scales and their sliders.
+fn scale_sliders() -> impl IntoElement {
+    use color_scales::Scale;
+    let mut chips = view().flex_row().gap(px(GAP));
+    for (name, scale) in [("RGB", Scale::Rgb), ("HSV", Scale::Hsv), ("CMYK", Scale::Cmyk)] {
+        chips = chips.child(chip(move || name.into(), move || global::<Scales>().get().scale == scale, move || global::<Scales>().set(Scales { scale, set: None })));
+    }
+    let mut column = view().flex_col().gap(px(GAP)).child(chips);
+    for scale in [Scale::Rgb, Scale::Hsv, Scale::Cmyk] {
+        column = column.child(when(
+            move || global::<Scales>().get().scale == scale,
+            move || {
+                let mut sliders = view().flex_col().gap(px(GAP));
+                for (channel, &(label, max)) in scale.channels().iter().enumerate() {
+                    sliders = sliders.child(scale_slider(label, max, channel));
+                }
+                sliders
+            },
+        ));
+    }
+    column
 }
 
 fn color_panel() -> impl IntoElement {
@@ -2912,9 +2954,7 @@ fn color_panel() -> impl IntoElement {
                             .tooltip(hint(|| "Color Picker".into()))
                             .child(icon_fg("picker", 20.0, || model().tool_id.as_ref().is_some_and(|t| t.0 == color_picker::COLOR_PICKER)))),
                 )
-                .child(rgb_slider("R", 0))
-                .child(rgb_slider("G", 1))
-                .child(rgb_slider("B", 2))
+                .child(scale_sliders())
                 .child(value_field("", "%", move || (alpha() * 100.0).round() as f64, (0.0, 100.0), 100.0, move |v| {
                     let s = session();
                     let c = if editing_bg() { s.host().background() } else { s.host().foreground() };

@@ -533,7 +533,7 @@ pub fn register(r: &mut gimp_engine::ProcedureRegistry) {
 }
 
 /// HSV(babl 的 `HSVA`,色相 0–1):`gegl:color-rotate` 內的轉換,與 babl 相同。
-pub(crate) fn rgb_to_hsv(rgb: [f32; 3]) -> [f32; 3] {
+pub fn rgb_to_hsv(rgb: [f32; 3]) -> [f32; 3] {
     let [r, g, b] = rgb;
     let v = r.max(g).max(b);
     let delta = v - r.min(g).min(b);
@@ -551,7 +551,7 @@ pub(crate) fn rgb_to_hsv(rgb: [f32; 3]) -> [f32; 3] {
     [h / 6.0, delta / v, v]
 }
 
-fn hsv_to_rgb(hsv: [f32; 3]) -> [f32; 3] {
+pub fn hsv_to_rgb(hsv: [f32; 3]) -> [f32; 3] {
     let [h, s, v] = hsv;
     if s == 0.0 {
         return [v; 3];

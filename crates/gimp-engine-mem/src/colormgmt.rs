@@ -58,11 +58,16 @@ pub(crate) fn cmyk_to_srgb(ink: &[[u16; 4]], icc: Option<&[u8]>) -> Vec<[u16; 3]
 
 /// [`cmyk_to_srgb`] 沒有描述檔時的反向:sRGB 編碼的 RGB 轉成 `[C, M, Y, K]` 墨量(0 = 沒有墨),
 /// 在線性光上 `K = 1 - max(R, G, B)`。
-pub(crate) fn srgb_to_ink(rgb: [f32; 3]) -> [f32; 4] {
+pub fn srgb_to_ink(rgb: [f32; 3]) -> [f32; 4] {
     let linear = rgb.map(crate::colorprocs::eotf);
     let max = linear[0].max(linear[1]).max(linear[2]);
     let ink = linear.map(|v| if max <= 0.0 { 0.0 } else { 1.0 - v / max });
     [ink[0], ink[1], ink[2], 1.0 - max]
+}
+
+/// [`srgb_to_ink`] 的反向(浮點版,Color 面板用)。
+pub fn ink_to_srgb(ink: [f32; 4]) -> [f32; 3] {
+    std::array::from_fn(|c| crate::colorprocs::oetf((1.0 - ink[c]) * (1.0 - ink[3])))
 }
 
 /// 傳輸曲線是直線的矩陣 / 灰階描述檔(`gimp_color_profile_is_linear`)。
