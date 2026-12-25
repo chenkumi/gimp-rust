@@ -137,7 +137,7 @@
 - 一併修正:PSD 圖層改用感知空間混合與合成(`psd_to_gimp_blend_mode`),原本半透明像素偏亮。
 - 未做:漸層、圖樣、斜角浮雕、內光暈(GIMP 也沒做)、舊式 `lrFX`、PSD 匯出文字與樣式、段落各用不同字型。
 
-和 GIMP 3.2.8 比對同一批樣本:文字樣本最大差 1;`color-overlay` 濾鏡完全相同,`inner-glow` alpha 最大差 7。樣式樣本的剩餘差異來自 3.2.8 沒有的兩段 `gimp-master` 程式(外框、內陰影不透明度加倍)。
+和 GIMP 3.2.8 比對同一批樣本:文字樣本最大差 1;`color-overlay` 濾鏡完全相同,`inner-glow` alpha 最大差 7。注意 3.2.8 只讀舊式 `lrFX`、不讀 `lfx2`,樣式樣本和它的比對不能代表 `gimp-master`(見 `psd-gaps.md`)。
 
 刻意和 GIMP 不同(2026-12-25 決定照 Photoshop 原稿):
 
@@ -159,17 +159,4 @@ ag-psd 與 psd-tools 測試目錄的 855 個 PSD / PSB,開檔後匯出 PNG,和 G
 
 union 是 `LayerFlags::union`,對應 XCF 的 `GIMP_LAYER_COMPOSITE_UNION`;圖層選單改合成模式時清掉,選單沒有 Union 項目。
 
-剩下 107 個不相符,依檔案裡出現的區段粗分(沒有逐一確認原因):
-
-| 類別 | 數量 |
-|---|---|
-| 圖層樣式(未轉換的種類、轉換的近似差) | 87 |
-| CMYK(換算差約 10 階) | 11 |
-| 填色 / 向量圖層 | 6 |
-| 其他 | 3 |
-
-填色不透明度(`iOpa`)GIMP 和我們都沒做:260 個檔案的值小於 100%,其中 236 個相符,所以它不是和 GIMP 有差的原因(和 Photoshop 會有差)。
-
-「其他」裡的 `read/fill-opacity/src.psd` 是兩層 Linear light 相疊:GIMP 在圖層之間保留超出 0–1 的值,整數文件的合成每層截斷,**未改**。
-
-另外:16 位元 multichannel 不支援(1 個,GIMP 開得了)。`write/float-size/expected.psd` 不是讀入問題:PNG 匯出遇到單一、沒有 alpha 的圖層就寫 RGB,圖層沒蓋滿畫布時空白處變黑。已修(PNG、BMP、TIFF 共用 `exports_without_alpha`)。
+剩下 107 個不相符的逐項歸因與缺口清單見 `psd-gaps.md`。
