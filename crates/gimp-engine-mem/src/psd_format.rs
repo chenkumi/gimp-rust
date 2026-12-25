@@ -8,7 +8,7 @@
 //! 線性光的 R = (1-C)(1-K)。
 //!
 //! 未對齊:
-//! - 寫 CMYK 只用簡式,不用軟打樣的 CMYK 描述檔(`gimp_image_get_simulation_profile`);不讀 1 / 32 位元、Lab;CMYK 轉換後維持原位元深度(GIMP 用浮點);
+//! - 寫 CMYK 只用簡式,不用軟打樣的 CMYK 描述檔(`gimp_image_get_simulation_profile`);1 / 32 位元與 Lab 只讀不寫(Lab 轉成浮點 sRGB);CMYK 轉換後維持原位元深度(GIMP 用浮點);
 //! - 剪裁圖層讀成 clip-to-backdrop 並與底層包成群組(`psd-load.c` 的剪裁群組);匯出時把旗標寫成剪裁位元,
 //!   群組以外的排列在 Photoshop 裡剪裁的對象可能不同;
 //! - 圖層效果、調整圖層、文字、向量圖層、智慧型物件只取點陣內容;
@@ -19,7 +19,7 @@ use std::io::{Read, Write};
 use std::path::Path;
 
 use gimp_engine::extension::{Args, LoadedContent, LoadedImage, LoadedLayer, PixelBuffer, SaveInput};
-use gimp_engine::{BlendMode, EngineError, FileFormat, FormatCapabilities, LayerInfo, LayerKind, PixelFormat, Point, Precision, Resolution, Result, Size};
+use gimp_engine::{AlphaMode, ColorModel, BlendMode, EngineError, FileFormat, FormatCapabilities, LayerInfo, LayerKind, PixelFormat, Point, Precision, Resolution, Result, Size};
 
 use crate::colormgmt::cmyk_to_srgb;
 use crate::raster_formats::{err, read_all, single_layer};
@@ -179,7 +179,18 @@ fn channel_data(r: &mut Reader, compression: u16, w: usize, h: usize, sample: us
             let mut out = Vec::new();
             let _ = flate2::read::ZlibDecoder::new(&r.data[r.at..]).take(len as u64).read_to_end(&mut out);
             out.resize(len, 0);
-            if compression == 3 && row > 0 {
+            if compression == 3 && sample == 4 && row > 0 {
+                // `decode_32_bit_predictor`:整列逐位元組累加,再把四個位元組平面交錯回大端的樣本。
+                for line in out.chunks_exact_mut(row) {
+                    for i in 1..row {
+                        line[i] = line[i].wrapping_add(line[i - 1]);
+                    }
+                    let planes = line.to_vec();
+                    for (i, v) in line.iter_mut().enumerate() {
+                        *v = planes[i % 4 * w + i / 4];
+                    }
+                }
+            } else if compression == 3 && row > 0 {
                 // 每一列是與左邊樣本的差。
                 for line in out.chunks_exact_mut(row) {
                     if sample == 2 {
@@ -204,7 +215,9 @@ struct Header {
     channels: usize,
     size: Size,
     deep: bool,
-    /// 1 灰階、2 索引色、3 RGB、4 CMYK、8 雙色調(當灰階)。
+    /// 32 位元浮點(檔案裡是非線性的)。
+    float: bool,
+    /// 0 黑白(當索引色)、1 灰階、2 索引色、3 RGB、4 CMYK、8 雙色調(當灰階)、9 Lab。
     mode: u16,
     colormap: Option<Vec<[u8; 3]>>,
     psb: bool,
@@ -219,7 +232,7 @@ impl Header {
 
     fn colors(&self) -> usize {
         match self.mode {
-            3 => 3,
+            3 | 9 => 3,
             4 => 4,
             _ => 1,
         }
@@ -244,10 +257,23 @@ impl Header {
     }
 
     fn sample(&self) -> usize {
-        if self.deep { 2 } else { 1 }
+        match (self.float, self.deep) {
+            (true, _) => 4,
+            (_, true) => 2,
+            _ => 1,
+        }
+    }
+
+    /// 讀成浮點文件:32 位元,以及 Lab(`psd-load.c` 轉成非線性浮點的 sRGB)。
+    fn to_float(&self) -> bool {
+        self.float || self.mode == 9
     }
 
     fn format(&self) -> PixelFormat {
+        if self.to_float() {
+            let model = if self.gray() { ColorModel::Gray } else { ColorModel::Rgb };
+            return PixelFormat::new(model, Precision::F32, AlphaMode::Straight);
+        }
         match (self.deep, self.gray()) {
             (false, false) => PixelFormat::RGBA8,
             (true, false) => PixelFormat::RGBA16,
@@ -256,8 +282,36 @@ impl Header {
         }
     }
 
+    /// 浮點文件的色版組成線性 f32 RGBA(引擎裡浮點一律存線性值)。
+    fn linear_rgba(&self, pixels: usize, colors: &[Vec<u8>], alpha: Option<&[u8]>) -> Vec<u8> {
+        // 一個樣本:32 位元是浮點值,整數換算到 0..=1。
+        let read = |plane: &[u8], i: usize| match self.sample() {
+            4 => f32::from_be_bytes([plane[i * 4], plane[i * 4 + 1], plane[i * 4 + 2], plane[i * 4 + 3]]),
+            2 => u16::from_be_bytes([plane[i * 2], plane[i * 2 + 1]]) as f32 / 65535.0,
+            _ => plane[i] as f32 / 255.0,
+        };
+        let mut out = Vec::with_capacity(pixels * 16);
+        for i in 0..pixels {
+            let c = if self.mode == 9 {
+                // Lab:L 是 0..=100,a、b 的 0..=1 對應 -128..=127。
+                let [l, a, b] = std::array::from_fn(|k| read(&colors[k], i));
+                gimp_engine::color::lab_to_rgb([l * 100.0, a * 255.0 - 128.0, b * 255.0 - 128.0])
+            } else {
+                std::array::from_fn(|k| crate::fcomp::decode_ext(read(&colors[k.min(colors.len() - 1)], i)))
+            };
+            let a = alpha.map_or(1.0, |p| read(p, i));
+            for v in c.into_iter().chain([a]) {
+                out.extend_from_slice(&v.to_le_bytes());
+            }
+        }
+        out
+    }
+
     /// 色版組成非預乘 RGBA(16 位元是小端)。
     fn rgba(&self, pixels: usize, colors: &[Vec<u8>], alpha: Option<&[u8]>) -> Vec<u8> {
+        if self.to_float() {
+            return self.linear_rgba(pixels, colors, alpha);
+        }
         let converted = (self.mode == 4).then(|| self.cmyk_to_rgb(colors));
         let colors = converted.as_deref().unwrap_or(colors);
         let s = self.sample();
@@ -424,7 +478,8 @@ fn layer(header: &Header, r: &mut Reader, rec: &Record) -> Result<LoadedLayer> {
             for x in 0..m.w as i64 {
                 let (tx, ty) = (x + dx, y + dy);
                 if tx >= 0 && ty >= 0 && tx < w as i64 && ty < h as i64 {
-                    data[ty as usize * w + tx as usize] = plane[(y as usize * m.w + x as usize) * s];
+                    let at = (y as usize * m.w + x as usize) * s;
+                    data[ty as usize * w + tx as usize] = if s == 4 { (f32::from_be_bytes([plane[at], plane[at + 1], plane[at + 2], plane[at + 3]]).clamp(0.0, 1.0) * 255.0 + 0.5) as u8 } else { plane[at] };
                 }
             }
         }
@@ -519,7 +574,14 @@ fn decode(bytes: &[u8]) -> Result<LoadedImage> {
     let (h, w) = (r.u32()?, r.u32()?);
     let depth = r.u16()?;
     let mode = r.u16()?;
-    if !matches!(mode, 1 | 2 | 3 | 4 | 8) || !matches!(depth, 8 | 16) || (mode == 2 && depth != 8) {
+    let supported = match mode {
+        0 => depth == 1,
+        2 => depth == 8,
+        4 | 9 => matches!(depth, 8 | 16),
+        1 | 3 | 8 => matches!(depth, 8 | 16 | 32),
+        _ => false,
+    };
+    if !supported {
         return Err(err("this PSD color mode or bit depth is not supported"));
     }
     let max_side = if psb { MAX_PSB_SIDE } else { MAX_SIDE };
@@ -528,10 +590,12 @@ fn decode(bytes: &[u8]) -> Result<LoadedImage> {
     }
     let color_data = r.block()?.data;
     let colormap = (mode == 2 && color_data.len() >= 768).then(|| (0..256).map(|i| [color_data[i], color_data[256 + i], color_data[512 + i]]).collect::<Vec<_>>());
+    // 黑白影像當兩色的索引色(`psd-load.c`)。
+    let colormap = if mode == 0 { Some(vec![[0; 3], [255; 3]]) } else { colormap };
     if mode == 2 && colormap.is_none() {
         return Err(bad());
     }
-    let mut header = Header { channels, size: Size { w, h }, deep: depth == 16, mode, colormap, psb, cmyk: None };
+    let mut header = Header { channels, size: Size { w, h }, deep: depth == 16, float: depth == 32, mode, colormap, psb, cmyk: None };
     if mode == 4 && channels < 4 {
         return Err(bad());
     }
@@ -584,7 +648,7 @@ fn decode(bytes: &[u8]) -> Result<LoadedImage> {
                 }
                 let key = section.take(4)?;
                 let mut body = section.sized_block(psb && wide_key(key))?;
-                if key == b"Lr16" {
+                if key == b"Lr16" || key == b"Lr32" {
                     (layers, merged_alpha) = layer_tree(&header, &mut body, &mut total)?;
                     break;
                 }
@@ -599,7 +663,14 @@ fn decode(bytes: &[u8]) -> Result<LoadedImage> {
         let compression = r.u16()?;
         let pixels = w as usize * h as usize;
         let len = pixels * header.sample();
-        let data = channel_data(&mut r, compression, w as usize, h as usize, header.sample(), header.channels, psb)?;
+        let data = if header.mode == 0 {
+            // 每列補齊到整個位元組;位元 1 是黑(`convert_1_bit`)。
+            let row = (w as usize).div_ceil(8);
+            let bits = channel_data(&mut r, compression, row, h as usize, 1, header.channels, psb)?;
+            bits[..row * h as usize].chunks_exact(row).flat_map(|line| (0..w as usize).map(|x| u8::from(line[x / 8] & 0x80 >> (x % 8) == 0))).collect()
+        } else {
+            channel_data(&mut r, compression, w as usize, h as usize, header.sample(), header.channels, psb)?
+        };
         let n = header.colors();
         if header.channels < n {
             return Err(bad());
