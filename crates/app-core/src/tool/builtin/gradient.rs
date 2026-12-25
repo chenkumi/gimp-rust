@@ -19,10 +19,10 @@
 //! selected midpoint's segment, and "Save gradient" (a new user gradient "Custom").
 //!
 //! Each side of a stop can take the foreground colour or a colour type of its own, and Undo / Redo step through the
-//! edits of the gradient (`gimpgradienttool-editor.c` keeps its own undo stack).
+//! edits of the gradient and through drags of the line's ends (`gimpgradienttool-editor.c` keeps its own undo stack).
 //!
-//! Not aligned: fixed colours come from the foreground colour (no colour dialog); dragging the line's ends is not
-//! undoable; no Shapeburst distance metric choice (Euclidean).
+//! Not aligned: fixed colours come from the foreground colour (no colour dialog); no Shapeburst distance metric choice
+//! (Euclidean).
 
 use gimp_engine::command::{GradientOptions, GradientRepeat, GradientShape};
 use gimp_engine::gradient::{EndColor, SegmentColor, SegmentType};
@@ -55,6 +55,46 @@ struct Pending {
     start: (f32, f32),
     end: (f32, f32),
     edit: Option<Edit>,
+    /// The line and the gradient as they were before each change, and the changes taken back.
+    past: Vec<Snapshot>,
+    future: Vec<Snapshot>,
+}
+
+#[derive(Clone, PartialEq)]
+struct Snapshot {
+    start: (f32, f32),
+    end: (f32, f32),
+    gradient: Option<Gradient>,
+}
+
+impl Pending {
+    /// Remembers `before` as an undo step if something is no longer as it was; a gradient not yet copied for editing
+    /// counts as unchanged.
+    fn record(&mut self, before: Snapshot) {
+        let gradient = self.edit.as_ref().map(|e| &e.gradient);
+        if before.start != self.start || before.end != self.end || before.gradient.as_ref().zip(gradient).is_some_and(|(a, b)| a != b) {
+            self.past.push(before);
+            self.future.clear();
+        }
+    }
+
+    /// The line as it is, with `gradient` as the gradient on it.
+    fn snapshot(&self, gradient: Option<Gradient>) -> Snapshot {
+        Snapshot { start: self.start, end: self.end, gradient }
+    }
+
+    /// One step back (`redo`: forward); `false` when there is none.
+    fn step(&mut self, redo: bool) -> bool {
+        let Some(to) = (if redo { self.future.pop() } else { self.past.pop() }) else { return false };
+        let now = self.snapshot(self.edit.as_ref().map(|e| e.gradient.clone()));
+        (self.start, self.end) = (to.start, to.end);
+        if let (Some(edit), Some(gradient)) = (self.edit.as_mut(), to.gradient) {
+            edit.gradient = gradient;
+            edit.selected = None;
+        }
+        if redo { self.past.push(now) } else { self.future.push(now) }
+        true
+    }
 }
 
 /// The stops as edited on the canvas: the gradient they started from, and the copy that is drawn.
@@ -62,28 +102,6 @@ struct Edit {
     source: std::sync::Arc<Gradient>,
     gradient: Gradient,
     selected: Option<Selected>,
-    /// The gradient as it was before each edit, and the edits taken back.
-    past: Vec<Gradient>,
-    future: Vec<Gradient>,
-}
-
-impl Edit {
-    /// Remembers `before` as an undo step if the gradient is no longer it.
-    fn record(&mut self, before: Gradient) {
-        if before != self.gradient {
-            self.past.push(before);
-            self.future.clear();
-        }
-    }
-
-    /// One step back (`redo`: forward); `false` when there is none.
-    fn step(&mut self, redo: bool) -> bool {
-        let (from, to) = if redo { (&mut self.future, &mut self.past) } else { (&mut self.past, &mut self.future) };
-        let Some(g) = from.pop() else { return false };
-        to.push(std::mem::replace(&mut self.gradient, g));
-        self.selected = None;
-        true
-    }
 }
 
 /// What the fields and commands act on.
@@ -164,8 +182,8 @@ pub struct GradientTool {
     grab: Option<Grab>,
     /// The gradient before the stop grabbed by this press was added.
     before_add: Option<Gradient>,
-    /// The gradient before this press, for the undo step the drag makes.
-    before_drag: Option<Gradient>,
+    /// The line and gradient before this press, for the undo step the drag makes.
+    before_drag: Option<Snapshot>,
 }
 
 impl GradientTool {
@@ -207,7 +225,7 @@ impl GradientTool {
     fn edit<'a>(p: &'a mut Pending, env: &ToolEnv) -> Option<&'a mut Edit> {
         let active = env.gradient?;
         if p.edit.as_ref().is_none_or(|e| e.source != *active) {
-            p.edit = Some(Edit { source: active.clone(), gradient: (**active).clone(), selected: None, past: Vec::new(), future: Vec::new() });
+            p.edit = Some(Edit { source: active.clone(), gradient: (**active).clone(), selected: None });
         }
         p.edit.as_mut()
     }
@@ -389,7 +407,7 @@ impl Tool for GradientTool {
                 let Some(layer) = env.active_layer else {
                     return ToolOutput::action(Action::Message("No active layer".into()));
                 };
-                self.before_drag = self.pending.as_ref().and_then(|p| Self::drawn(p, env)).cloned();
+                self.before_drag = self.pending.as_ref().map(|p| p.snapshot(Self::drawn(p, env).cloned()));
                 let reach = GRAB_PX * env.image_per_screen;
                 let near = |a: (f32, f32)| (a.0 - e.pos.0).hypot(a.1 - e.pos.1) <= reach;
                 // A press on the gradient in place moves an end, a stop or a midpoint, or adds a stop on the line;
@@ -408,7 +426,8 @@ impl Tool for GradientTool {
                     edit.selected = Some(Selected::End((ends == Some(Grab::End)) != reverse));
                 }
                 self.grab = ends.or_else(|| {
-                    self.pending = Some(Pending { layer, start: e.pos, end: e.pos, edit: None });
+                    self.before_drag = None;
+                    self.pending = Some(Pending { layer, start: e.pos, end: e.pos, edit: None, past: Vec::new(), future: Vec::new() });
                     Some(Grab::End)
                 });
                 self.preview(env)
@@ -448,8 +467,8 @@ impl Tool for GradientTool {
                         edit.selected = None;
                     }
                 }
-                if let (Some(before), Some(edit)) = (self.before_drag.take(), self.pending.as_mut().and_then(|p| p.edit.as_mut())) {
-                    edit.record(before);
+                if let (Some(before), Some(p)) = (self.before_drag.take(), self.pending.as_mut()) {
+                    p.record(before);
                 }
                 if e.release == Some(ReleaseKind::Cancel) {
                     return self.discard();
@@ -477,23 +496,24 @@ impl Tool for GradientTool {
     }
 
     fn set_field(&mut self, name: &str, value: f64, env: &ToolEnv) -> ToolOutput {
-        let Some(edit) = self.pending.as_mut().and_then(|p| p.edit.as_mut()) else { return ToolOutput::none() };
-        let before = edit.gradient.clone();
+        let Some(p) = self.pending.as_mut() else { return ToolOutput::none() };
+        let before = p.snapshot(p.edit.as_ref().map(|e| e.gradient.clone()));
+        let Some(edit) = p.edit.as_mut() else { return ToolOutput::none() };
         match (name, edit.selected) {
             ("position", Some(Selected::Stop(i))) => edit.gradient.move_stop(i, value / 100.0),
             ("middle-position", Some(Selected::Middle(i))) => edit.gradient.set_middle(i, value / 100.0),
             _ => return ToolOutput::none(),
         }
-        edit.record(before);
+        p.record(before);
         self.preview(env)
     }
 
     fn undo(&mut self, env: &ToolEnv) -> Option<ToolOutput> {
-        self.pending.as_mut()?.edit.as_mut()?.step(false).then(|| self.preview(env))
+        self.pending.as_mut()?.step(false).then(|| self.preview(env))
     }
 
     fn redo(&mut self, env: &ToolEnv) -> Option<ToolOutput> {
-        self.pending.as_mut()?.edit.as_mut()?.step(true).then(|| self.preview(env))
+        self.pending.as_mut()?.step(true).then(|| self.preview(env))
     }
 
     fn command(&mut self, name: &str, env: &ToolEnv) -> ToolOutput {
@@ -511,8 +531,8 @@ impl Tool for GradientTool {
             let Some(g) = Self::drawn(p, env) else { return ToolOutput::none() };
             return ToolOutput::action(Action::SaveGradient(Box::new(g.clone())));
         }
+        let before = p.snapshot(p.edit.as_ref().map(|e| e.gradient.clone()));
         let Some(edit) = p.edit.as_mut() else { return ToolOutput::none() };
-        let before = edit.gradient.clone();
         match edit.selected {
             Some(Selected::Stop(i)) if name == "stop-color" => edit.gradient.set_stop_color(i, picked),
             // An end has one side only.
@@ -551,7 +571,7 @@ impl Tool for GradientTool {
             }
             _ => return ToolOutput::none(),
         }
-        edit.record(before);
+        p.record(before);
         self.preview(env)
     }
 
@@ -577,5 +597,24 @@ mod hex_tests {
         assert_eq!((c.r, c.g, c.b, (c.a * 255.0).round()), (1.0, 0.0, 0.0, 128.0));
         assert_eq!(parse_hex("00ff00").unwrap().a, 1.0);
         assert!(parse_hex("#12345").is_none() && parse_hex("zzzzzz").is_none());
+    }
+}
+
+#[cfg(test)]
+mod undo_tests {
+    use super::*;
+
+    #[test]
+    fn moving_an_end_can_be_undone_and_redone() {
+        let mut p = Pending { layer: gimp_engine::LayerId(1), start: (0.0, 0.0), end: (10.0, 0.0), edit: None, past: Vec::new(), future: Vec::new() };
+        // 按了端點沒有移動:不留步驟。
+        p.record(p.snapshot(None));
+        assert!(!p.step(false));
+        let before = p.snapshot(None);
+        p.end = (10.0, 5.0);
+        p.record(before);
+        assert!(p.step(false) && p.end == (10.0, 0.0));
+        assert!(p.step(true) && p.end == (10.0, 5.0));
+        assert!(!p.step(true));
     }
 }
