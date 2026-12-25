@@ -308,6 +308,10 @@
 
 整理自以上各輪、`tool-roadmap.md`、`menu-inventory.md` 與 `filter-compare.md`(第十輪之後)。細節以各文件為準。
 
+**尚未開始的功能**
+- 外掛與腳本系統(Script-Fu、Python-Fu、第三方外掛):引擎只有 `PluginHost` 介面,沒有實作;跨行程傳像素的方式待決(`engine-api-draft.md`)。
+- File > Print 與 Page Setup(GIMP 的 `plug-ins/print`)。
+
 **需要使用者實際操作**
 - 手寫筆:筆尾橡皮擦、壓感與傾斜的手感。
 - 版面與拖曳手感。
