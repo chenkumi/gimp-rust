@@ -502,13 +502,19 @@ pub fn effects(descriptor: &Data, global_angle: f64) -> Vec<LoadedEffect> {
                 Some("CtrF" | "centeredFrame") => (size / 2.0, size / 2.0),
                 _ => (size, 0.0),
             };
+            // `PntT`:漸層填色的外框把漸層參數一併交給濾鏡;圖樣填色未支援(仍用純色)。
+            let gradient = if matches!(item.get("PntT").and_then(Data::text), Some("GrFl" | "gradientFill")) { gradient_args(item).unwrap_or_default() } else { Vec::new() };
             if outside > 0.0 {
                 let args = vec![("x", Value::Float(0.0)), ("y", Value::Float(0.0)), ("color", color(item)), ("grow-shape", Value::Int(1)), ("grow-radius", Value::Float(outside.min(100.0))), ("radius", Value::Float(0.0)), ("opacity", Value::Float(opacity.clamp(0.0, 1.0)))];
+                let mut args = args;
+                args.extend(gradient.iter().cloned());
                 out.push(effect("gimp:drop-shadow", args, 1.0, None));
             }
             if inside > 0.0 {
                 // `gimp:inner-glow` 的收縮量上限是 30。
                 let args = vec![("x", Value::Float(0.0)), ("y", Value::Float(0.0)), ("value", color(item)), ("grow-shape", Value::Int(1)), ("grow-radius", Value::Float(inside.clamp(1.0, 30.0))), ("radius", Value::Float(0.0)), ("opacity", Value::Float(1.0))];
+                let mut args = args;
+                args.extend(gradient.iter().cloned());
                 strokes.push(effect("gimp:inner-glow", args, opacity, mode.or(Some(BlendMode::Normal))));
             }
             continue;
@@ -583,6 +589,14 @@ mod tests {
         assert_eq!(stroke("OutF"), [part("gimp:drop-shadow", 6.0)]);
         assert_eq!(stroke("InsF"), [part("gimp:inner-glow", 6.0)]);
         assert_eq!(stroke("CtrF"), [part("gimp:drop-shadow", 3.0), part("gimp:inner-glow", 3.0)]);
+        // 漸層外框借用陰影濾鏡:漸層參數不可蓋掉位移 `x`、`y`。
+        let color = Data::Obj("Clrt".into(), vec![("Lctn".into(), Data::Num(0.0))]);
+        let gradient = Data::Obj("Grdn".into(), vec![("Clrs".into(), Data::List(vec![color]))]);
+        let items = vec![("enab".to_owned(), Data::Bool(true)), ("PntT".to_owned(), Data::Text("GrFl".into())), ("Sz  ".to_owned(), Data::Num(6.0)), ("Grad".to_owned(), gradient)];
+        let root = Data::Obj("null".into(), vec![("FrFX".to_owned(), Data::Obj("FrFX".into(), items))]);
+        let args = &effects(&root, 0.0)[0].args;
+        assert!(args.contains_key("colors"));
+        assert_eq!((&args["x"], &args["y"]), (&Value::Float(0.0), &Value::Float(0.0)));
     }
 
     /// 色標寫成「位置 值… 中點」:位置 0..4096,中點記在右邊的色標上。

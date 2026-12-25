@@ -1106,6 +1106,7 @@ fn drop_shadow(args: &Args) -> TileFn {
     let (grow, shape) = (arg(args, "grow-radius", 0.0) as i32, arg(args, "grow-shape", 1.0) as i64);
     let color = color_arg(args, "color");
     let opacity = arg(args, "opacity", 0.5) as f32;
+    let paint = gradient_paint(args);
     let k = gauss_kernel(sigma);
     Box::new(move |win, out| {
         let r = (k.len() / 2) as i32;
@@ -1122,6 +1123,7 @@ fn drop_shadow(args: &Args) -> TileFn {
         let mut v = Vec::with_capacity(blurred.len());
         for (i, b) in blurred.iter().enumerate() {
             let (x, y) = (out.x + (i % out.w as usize) as i32, out.y + (i / out.w as usize) as i32);
+            let color = paint_or(&paint, color, win, x, y);
             let a = b[3] * color[3] * opacity;
             let shadow = premultiply([color[0], color[1], color[2], a]);
             let top = premultiply(win.raw(x, y));
@@ -1158,9 +1160,11 @@ fn stop_value(stops: &[Vec<f32>], k: usize, t: f32) -> f32 {
     a[k] + (b[k] - a[k]) * u
 }
 
-/// Photoshop 圖層樣式的漸層覆蓋(GEGL 與 GIMP 沒有對應的運算,幾何依 Photoshop 合成圖推得):在指定的框(預設整個圖層)內,
-/// 依型式算出每個像素的位置,把漸層色蓋上去,alpha 不動。色標之間線性內插,不做 Photoshop 的平滑度曲線。
-fn gradient_overlay(args: &Args) -> TileFn {
+type Paint = Box<dyn Fn(&Win, i32, i32) -> [f32; 4] + Send + Sync>;
+
+/// Photoshop 圖層樣式的漸層(GEGL 與 GIMP 沒有對應的運算,幾何依 Photoshop 合成圖推得):在指定的框(預設整個圖層)內,
+/// 依型式算出每個像素的 sRGB 顏色與 alpha。色標之間線性內插,不做 Photoshop 的平滑度曲線。沒有色標時回 `None`。
+fn gradient_paint(args: &Args) -> Option<Paint> {
     let colors = stops(args, "colors", 5);
     let alphas = stops(args, "alphas", 3);
     let shape = arg(args, "type", 0.0) as i64;
@@ -1168,12 +1172,12 @@ fn gradient_overlay(args: &Args) -> TileFn {
     let scale = (arg(args, "scale", 100.0) / 100.0).max(0.01) as f32;
     let reverse = arg(args, "reverse", 0.0) != 0.0;
     let (ox, oy) = (arg(args, "offset-x", 0.0) as f32 / 100.0, arg(args, "offset-y", 0.0) as f32 / 100.0);
-    let frame = [arg(args, "x", 0.0), arg(args, "y", 0.0), arg(args, "width", 0.0), arg(args, "height", 0.0)].map(|v| v as f32);
-    pixelwise(move |win, x, y| {
-        let p = win.raw(x, y);
-        if colors.is_empty() {
-            return p;
-        }
+    // 框的參數另外命名:外框借用陰影濾鏡,那裡的 `x`、`y` 是位移。
+    let frame = ["frame-x", "frame-y", "frame-width", "frame-height"].map(|name| arg(args, name, 0.0) as f32);
+    if colors.is_empty() {
+        return None;
+    }
+    Some(Box::new(move |win, x, y| {
         let [fx, fy, mut w, mut h] = frame;
         if w <= 0.0 || h <= 0.0 {
             (w, h) = (win.layer.w as f32, win.layer.h as f32);
@@ -1194,8 +1198,25 @@ fn gradient_overlay(args: &Args) -> TileFn {
         .clamp(0.0, 1.0);
         let t = if reverse { 1.0 - t } else { t };
         let a = if alphas.is_empty() { 1.0 } else { stop_value(&alphas, 1, t) };
-        std::array::from_fn(|k| if k == 3 { p[3] } else { p[k] * (1.0 - a) + stop_value(&colors, k + 1, t) * a })
+        std::array::from_fn(|k| if k == 3 { a } else { stop_value(&colors, k + 1, t) })
+    }))
+}
+
+/// 漸層覆蓋:漸層蓋在圖層上,alpha 不動(在 sRGB 值上混合)。
+fn gradient_overlay(args: &Args) -> TileFn {
+    let paint = gradient_paint(args);
+    pixelwise(move |win, x, y| {
+        let p = win.raw(x, y);
+        let Some(c) = paint.as_ref().map(|f| f(win, x, y)) else { return p };
+        std::array::from_fn(|k| if k == 3 { p[3] } else { p[k] * (1.0 - c[3]) + c[k] * c[3] })
     })
+}
+
+/// 外框用漸層上色時的每像素顏色(線性值);沒有色標時用固定顏色。
+fn paint_or(paint: &Option<Paint>, solid: [f32; 4], win: &Win, x: i32, y: i32) -> [f32; 4] {
+    let Some(f) = paint else { return solid };
+    let c = f(win, x, y);
+    [crate::colorprocs::eotf(c[0]), crate::colorprocs::eotf(c[1]), crate::colorprocs::eotf(c[2]), c[3]]
 }
 
 fn inner_glow_margin(args: &Args) -> u32 {
@@ -1212,6 +1233,7 @@ fn inner_glow(args: &Args) -> TileFn {
     let color = color_arg(args, "value");
     let opacity = arg(args, "opacity", 1.2).clamp(0.0, 2.0) as f32;
     let cover = arg(args, "cover", 60.0).clamp(50.0, 100.0) / 100.0;
+    let paint = gradient_paint(args);
     let outline: Vec<i32> = (0..=grow)
         .map(|i| match shape {
             0 => grow,
@@ -1247,7 +1269,9 @@ fn inner_glow(args: &Args) -> TileFn {
             .iter()
             .enumerate()
             .map(|(i, b)| {
-                let p = win.get(wide.x + (i % wide.w as usize) as i32, wide.y + (i / wide.w as usize) as i32, Abyss::None);
+                let (x, y) = (wide.x + (i % wide.w as usize) as i32, wide.y + (i / wide.w as usize) as i32);
+                let p = win.get(x, y, Abyss::None);
+                let color = paint_or(&paint, color, win, x, y);
                 let a = (p[3] * (1.0 - b[3]) * opacity).clamp(0.0, 1.0);
                 std::array::from_fn(|c| if c == 3 { a } else { p[c] * (1.0 - color[3]) + color[c] * color[3] })
             })
@@ -1619,10 +1643,10 @@ pub(super) fn procs() -> Vec<NbhdProc> {
                     bool_param("reverse", "Reverse", false),
                     float_param("offset-x", "Offset X", 0.0, (-1000.0, 1000.0)),
                     float_param("offset-y", "Offset Y", 0.0, (-1000.0, 1000.0)),
-                    float_param("x", "Box X", 0.0, (-100000.0, 100000.0)),
-                    float_param("y", "Box Y", 0.0, (-100000.0, 100000.0)),
-                    float_param("width", "Box width", 0.0, (0.0, 100000.0)),
-                    float_param("height", "Box height", 0.0, (0.0, 100000.0)),
+                    float_param("frame-x", "Box X", 0.0, (-100000.0, 100000.0)),
+                    float_param("frame-y", "Box Y", 0.0, (-100000.0, 100000.0)),
+                    float_param("frame-width", "Box width", 0.0, (0.0, 100000.0)),
+                    float_param("frame-height", "Box height", 0.0, (0.0, 100000.0)),
                 ],
             ),
             margin: |_| 0,

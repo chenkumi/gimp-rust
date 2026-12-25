@@ -553,8 +553,8 @@ fn layer_data(out: &mut LoadedLayer, rec: &Record, dpi: f32, global_angle: f64) 
 
 /// 漸層覆蓋以圖層內容的框定位;點陣四周補邊或換了座標系時,把框記到參數裡。
 fn frame_gradients(effects: &mut [gimp_engine::extension::LoadedEffect], frame: Rect) {
-    for e in effects.iter_mut().filter(|e| e.procedure == "gimp:gradient-overlay") {
-        for (key, v) in [("x", frame.x as f64), ("y", frame.y as f64), ("width", frame.w as f64), ("height", frame.h as f64)] {
+    for e in effects.iter_mut().filter(|e| e.args.contains_key("colors")) {
+        for (key, v) in [("frame-x", frame.x as f64), ("frame-y", frame.y as f64), ("frame-width", frame.w as f64), ("frame-height", frame.h as f64)] {
             e.args.insert(key.into(), Value::Float(v));
         }
     }
@@ -570,9 +570,9 @@ fn shaped_by_mask(mut layer: LoadedLayer) -> LoadedLayer {
     group.name = layer.name.clone();
     group.effects = std::mem::take(&mut layer.effects);
     // 群組用畫布座標。
-    for e in &mut group.effects {
-        for (key, by) in [("x", layer.offset.x), ("y", layer.offset.y)] {
-            if let (true, Some(Value::Float(v))) = (e.procedure == "gimp:gradient-overlay", e.args.get_mut(key)) {
+    for e in group.effects.iter_mut().filter(|e| e.args.contains_key("colors")) {
+        for (key, by) in [("frame-x", layer.offset.x), ("frame-y", layer.offset.y)] {
+            if let Some(Value::Float(v)) = e.args.get_mut(key) {
                 *v += by as f64;
             }
         }
