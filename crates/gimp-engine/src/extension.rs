@@ -95,6 +95,12 @@ pub trait Procedure: Send + Sync {
         output
     }
 
+    /// 回傳 `Some(n)`:程序逐分塊運算,一個輸出分塊只依賴它向外 `n` 像素內的輸入(位置以圖層為準),所以效果堆疊可以
+    /// 只重算受影響的分塊。預設 `None`(要看整層,或不確定)。
+    fn tile_margin(&self, _args: &Args) -> Option<u32> {
+        None
+    }
+
     fn run(&self, cx: &mut ProcedureContext<'_>, args: &Args) -> Result<Vec<Value>>;
 }
 

@@ -157,6 +157,10 @@ impl Procedure for NbhdProc {
         output.inflate((self.margin)(args))
     }
 
+    fn tile_margin(&self, args: &Args) -> Option<u32> {
+        Some((self.margin)(args))
+    }
+
     fn run(&self, cx: &mut ProcedureContext<'_>, args: &Args) -> Result<Vec<Value>> {
         let f = (self.build)(args);
         run_tiles(cx, &self.info, (self.space)(args), |out| self.required_input_region(out, args), f)
