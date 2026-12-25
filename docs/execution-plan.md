@@ -320,7 +320,7 @@
 - 面板盤點的面板都有了;個別面板缺的按鈕見 `menu-inventory.md`。
 
 **功能缺口:工具與檔案**
-- 檔案格式:PSD 的圖層效果與文字;TIFF 的 Group 3 傳真匯出與含 alpha 的 JPEG,讀二維 G3 / Modified Huffman / 舊式 JPEG;各格式其餘的匯出選項。
+- 檔案格式:PSD 的圖層效果與文字;TIFF 的 Group 3 傳真匯出與含 alpha 的 JPEG,讀舊式 JPEG(壓縮 6);各格式其餘的匯出選項。
 - 其他:多視窗。
 - 不做:繪畫選取(GIMP 的實驗工具)、任意運算圖的 GEGL Graph。
 
@@ -400,3 +400,4 @@
 | 32 | 魔術棒 / 油漆桶的相連區域搜尋加速 | 選取測試;dist 建置量測 | 完成:整片同色 4000×4000 由 1.2 s 降到 0.46 s(2000×2000:0.30 → 0.11 s);仍超過 100 ms,且沒有量雜訊照片 |
 | 33 | Dashboard 與 Device Status 面板 | 畫面:數值與畫一筆後的裝置、工具 | 完成:記憶體、CPU 只支援 Windows |
 | 34 | TIFF 黑白索引色寫成 1 位元,CCITT Group 4 壓縮 | 引擎往返測試;GIMP 3.2.8 開檔 | 完成:沒有 Group 3 匯出(`fax` 套件沒有編碼器);匯出對話框只編譯 |
+| 35 | TIFF 讀取 Modified Huffman、二維 Group 3;修正一維 Group 3 讀錯像素 | 單元測試;libtiff(Pillow)產生的 10 個檔案逐像素比對 | 完成 |

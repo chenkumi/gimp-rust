@@ -8,8 +8,8 @@
 //! 未對齊:
 //! - 浮點(16 / 32 / 64 位元,預測子 1、2、3;64 位元不支援 2)與 32 位元整數開成對應的精度;沒有線性描述檔的當作 sRGB
 //!   編碼值(同 GIMP)。灰階浮點在記憶體裡是 RGBA;
-//! - JPEG(新式,壓縮 7;YCbCr 只在這種壓縮下讀)與傳真壓縮(CCITT T.4 一維、T.6)可讀;不讀 Lab、舊式 JPEG(6)、
-//!   二維 T.4 與 Modified Huffman(2);CMYK 開成 sRGB(見 `colormgmt::cmyk_to_srgb`),寫 CMYK 只用反向的簡式(不用 CMYK 描述檔);
+//! - JPEG(新式,壓縮 7;YCbCr 只在這種壓縮下讀)與傳真壓縮(Modified Huffman、CCITT T.4 一維與二維、T.6)可讀;
+//!   不讀 Lab、舊式 JPEG(6);CMYK 開成 sRGB(見 `colormgmt::cmyk_to_srgb`),寫 CMYK 只用反向的簡式(不用 CMYK 描述檔);
 //! - alpha 以外的額外通道丟棄;縮圖頁(reduced image)略過;不讀 Photoshop 的圖層資料;
 //! - 匯出選項是 `compression`(`none` / `lzw` / `packbits` / `adobe_deflate` / `jpeg`,預設不壓縮)與 `bigtiff`(RGB 與灰階的 LZW、
 //!   Deflate 加水平預測子 2,同 `file-tiff-export.c`),JPEG 只收 8 位元、沒有 alpha 的灰階與
@@ -222,8 +222,137 @@ fn unpack(src: &[u8], compression: u64, len: usize) -> Result<Vec<u8>> {
     Ok(out)
 }
 
-/// CCITT T.4(一維)/ T.6 的一條 strip:解成每像素 1 位元(黑 = 1),每列補到整數位元組。
-fn unfax(src: &[u8], compression: u64, width: usize, rows: usize, lsb_first: bool) -> Result<Vec<u8>> {
+/// 依位元位置讀 strip(MSB 在前);超出結尾讀到 0。
+struct FaxBits<'a> {
+    data: &'a [u8],
+    at: usize,
+}
+
+impl fax::BitReader for FaxBits<'_> {
+    type Error = ();
+
+    fn peek(&self, bits: u8) -> Option<u16> {
+        if self.at >= self.data.len() * 8 {
+            return None;
+        }
+        Some((self.at..self.at + bits as usize).fold(0, |v, i| v << 1 | (self.data.get(i / 8).map_or(0, |b| b >> (7 - i % 8) & 1)) as u16))
+    }
+
+    fn consume(&mut self, bits: u8) -> std::result::Result<(), ()> {
+        self.at += bits as usize;
+        Ok(())
+    }
+
+    fn bits_to_byte_boundary(&self) -> u8 {
+        ((8 - self.at % 8) % 8) as u8
+    }
+}
+
+/// 一段同色的長度:任意個補充碼(≥ 64)接一個終止碼(T.4)。
+fn fax_run(bits: &mut FaxBits<'_>, black: bool) -> Option<usize> {
+    let mut sum = 0;
+    loop {
+        let n = if black { fax::maps::black::decode(bits)? } else { fax::maps::white::decode(bits)? } as usize;
+        sum += n;
+        if n < 64 {
+            return Some(sum);
+        }
+    }
+}
+
+/// 一列的變色位置(白→黑、黑→白交替)。`reference` 是上一列的,`None` = 一維編碼。
+fn fax_line(bits: &mut FaxBits<'_>, width: usize, reference: Option<&[usize]>) -> Option<Vec<usize>> {
+    use fax::maps::Mode;
+    let mut out = Vec::new();
+    let (mut a0, mut black, mut first) = (0usize, false, true);
+    while a0 < width {
+        let mode = match reference {
+            Some(_) => fax::maps::mode::decode(bits)?,
+            None => {
+                a0 += fax_run(bits, black)?;
+                out.push(a0.min(width));
+                black = !black;
+                continue;
+            }
+        };
+        // b1:參考列上在 a0 右邊、變成和目前顏色相反的第一個位置;b2:它的下一個。
+        let reference = reference.expect("two-dimensional");
+        let mut i = usize::from(black);
+        while i < reference.len() && (reference[i] < a0 || (reference[i] == a0 && !first)) {
+            i += 2;
+        }
+        let b1 = reference.get(i).copied().unwrap_or(width);
+        match mode {
+            Mode::Pass => a0 = reference.get(i + 1).copied().unwrap_or(width),
+            Mode::Vertical(delta) => {
+                a0 = usize::try_from(b1 as isize + delta as isize).ok()?;
+                out.push(a0.min(width));
+                black = !black;
+            }
+            Mode::Horizontal => {
+                for colour in [black, !black] {
+                    a0 += fax_run(bits, colour)?;
+                    out.push(a0.min(width));
+                }
+            }
+            _ => return None,
+        }
+        first = false;
+    }
+    Some(out)
+}
+
+/// 一列怎麼排在 strip 裡。
+#[derive(Clone, Copy, PartialEq)]
+enum FaxRows {
+    /// Modified Huffman(TIFF 壓縮 2):一維、沒有 EOL、列尾對齊位元組。
+    Huffman,
+    /// Group 3:EOL、內容(一維)。
+    Group3,
+    /// Group 3 且 T4Options 開了二維:EOL、一個指明一維 / 二維的位元、內容。
+    Group3TwoDimensional,
+}
+
+/// T.4 的三種排法(T.6 走 [`unfax`])。壞掉的資料保留解得出來的列。
+fn unfax_rows(src: &[u8], layout: FaxRows, width: usize, rows: usize, lsb_first: bool) -> Vec<u8> {
+    let data: Vec<u8> = src.iter().map(|&b| if lsb_first { b.reverse_bits() } else { b }).collect();
+    let mut bits = FaxBits { data: &data, at: 0 };
+    let row_bytes = width.div_ceil(8);
+    let mut out = vec![0u8; row_bytes * rows];
+    let mut reference: Vec<usize> = Vec::new();
+    for y in 0..rows {
+        let line = if layout != FaxRows::Huffman {
+            // EOL 前面可能有補零(T4Options 的 fill bits)。
+            while fax::BitReader::peek(&bits, 12) == Some(0) {
+                bits.at += 1;
+            }
+            if fax::BitReader::peek(&bits, 12) != Some(1) {
+                break;
+            }
+            bits.at += 12;
+            let one = layout == FaxRows::Group3 || {
+                bits.at += 1;
+                fax::BitReader::peek(&FaxBits { data: bits.data, at: bits.at - 1 }, 1) == Some(1)
+            };
+            fax_line(&mut bits, width, (!one).then_some(&reference[..]))
+        } else {
+            let line = fax_line(&mut bits, width, None);
+            bits.at = bits.at.next_multiple_of(8);
+            line
+        };
+        let Some(line) = line else { break };
+        for run in line.chunks(2) {
+            for x in run[0]..run.get(1).copied().unwrap_or(width) {
+                out[y * row_bytes + x / 8] |= 0x80 >> (x % 8);
+            }
+        }
+        reference = line;
+    }
+    out
+}
+
+/// CCITT T.6 的一條 strip:解成每像素 1 位元(黑 = 1),每列補到整數位元組。
+fn unfax(src: &[u8], width: usize, rows: usize, lsb_first: bool) -> Result<Vec<u8>> {
     let width16 = u16::try_from(width).map_err(|_| err("this TIFF fax strip is too wide"))?;
     let bytes = src.iter().map(|&b| if lsb_first { b.reverse_bits() } else { b });
     let row_bytes = width.div_ceil(8);
@@ -240,11 +369,7 @@ fn unfax(src: &[u8], compression: u64, width: usize, rows: usize, lsb_first: boo
         }
     };
     // 壞掉的資料保留解得出來的列。
-    if compression == 4 {
-        let _ = fax::decoder::decode_g4(bytes, width16, u16::try_from(rows).ok(), line);
-    } else {
-        let _ = fax::decoder::decode_g3(bytes, line);
-    }
+    let _ = fax::decoder::decode_g4(bytes, width16, u16::try_from(rows).ok(), line);
     Ok(out)
 }
 
@@ -359,11 +484,8 @@ fn page(bytes: &[u8], ifd: &Ifd<'_>) -> Result<Page> {
     let across = w.div_ceil(cw);
     let chunks = across * h.div_ceil(ch);
 
-    if matches!(compression, 3 | 4) && (bps != 1 || spp != 1) {
+    if matches!(compression, 2..=4) && (bps != 1 || spp != 1) {
         return Err(err("fax compression needs a monochrome TIFF"));
-    }
-    if compression == 3 && ifd.get(tag::T4_OPTIONS, 0) & 1 != 0 {
-        return Err(err("two-dimensional Group 3 fax compression is not supported"));
     }
     if compression == 7 && bps != 8 {
         return Err(err("this JPEG-compressed TIFF layout is not supported"));
@@ -383,7 +505,10 @@ fn page(bytes: &[u8], ifd: &Ifd<'_>) -> Result<Page> {
             // 最後一條 strip 只有剩下的列;tile 一律是完整大小。
             let rows = if tiled { ch } else { ch.min(h - top) };
             let data = match compression {
-                3 | 4 => unfax(src, compression, cw, rows, lsb_first)?,
+                2 => unfax_rows(src, FaxRows::Huffman, cw, rows, lsb_first),
+                3 if ifd.get(tag::T4_OPTIONS, 0) & 1 != 0 => unfax_rows(src, FaxRows::Group3TwoDimensional, cw, rows, lsb_first),
+                3 => unfax_rows(src, FaxRows::Group3, cw, rows, lsb_first),
+                4 => unfax(src, cw, rows, lsb_first)?,
                 7 => unjpeg(src, tables, stored, per_pixel, cw, rows)?,
                 _ => unpack(src, compression, row_bytes * rows)?,
             };
@@ -1036,7 +1161,20 @@ mod tests {
             encoder.encode_line(pels, 8).unwrap();
         }
         let data = encoder.finish().unwrap().finish();
-        assert_eq!(unfax(&data, 4, 8, 2, false).unwrap(), [0x0f, 0x00]);
+        assert_eq!(unfax(&data, 8, 2, false).unwrap(), [0x0f, 0x00]);
+    }
+
+    #[test]
+    fn group_3_and_modified_huffman_rows_decode() {
+        // 兩列 8 像素:第一列白 4 黑 4,第二列同第一列(二維時兩個 V0)。碼照 T.4 的表。
+        let pack = |bits: &str| -> Vec<u8> { bits.as_bytes().chunks(8).map(|c| c.iter().enumerate().fold(0, |v, (i, &b)| v | u8::from(b == b'1') << (7 - i))).collect() };
+        let (eol, white4, black4) = ("000000000001", "1011", "011");
+        let huffman = pack(&format!("{white4}{black4}0{white4}{black4}"));
+        assert_eq!(unfax_rows(&huffman, FaxRows::Huffman, 8, 2, false), [0x0f, 0x0f]);
+        let one = pack(&format!("{eol}{white4}{black4}{eol}{white4}{black4}"));
+        assert_eq!(unfax_rows(&one, FaxRows::Group3, 8, 2, false), [0x0f, 0x0f]);
+        let two = pack(&format!("{eol}1{white4}{black4}{eol}011"));
+        assert_eq!(unfax_rows(&two, FaxRows::Group3TwoDimensional, 8, 2, false), [0x0f, 0x0f]);
     }
 
     #[test]
