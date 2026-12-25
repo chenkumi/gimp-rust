@@ -5447,6 +5447,65 @@ fn choice_section(title: &'static str, bit: u32, home: &'static str, option: &'s
     ))
 }
 
+/// The saved dynamics under the built-in ones: press to use, New (from the "Custom" settings), Duplicate, Delete, Refresh.
+fn saved_dynamics() -> impl IntoElement {
+    let row = |item: ReadSignal<String>, _index: ReadSignal<usize>| {
+        let picked = item.get_untracked();
+        let shown = picked.clone();
+        view()
+            .flex_row()
+            .items_center()
+            .gap(px(GAP))
+            .px(px(PAD))
+            .h(px(48.0))
+            .child(chip(move || shown.clone(), || false, move || session().apply_dynamics(&picked)))
+            .child(view().flex_1())
+            .child(chip(|| "Duplicate".into(), || false, move || {
+                if let Some(d) = app_core::dynamics_files::list().into_iter().find(|d| d.name == item.get_untracked()) {
+                    let _ = app_core::dynamics_files::add(app_core::dynamics_files::Dynamics { name: format!("{} copy", d.name), ..d });
+                    presets_changed();
+                }
+            }))
+            .child(chip(
+                move || if global::<PendingDelete>().get().0 == format!("dynamics {}", item.get()) { "Confirm delete".into() } else { "Delete".into() },
+                || false,
+                move || {
+                    let key = format!("dynamics {}", item.get_untracked());
+                    if global::<PendingDelete>().get().0 == key {
+                        global::<PendingDelete>().set(PendingDelete::default());
+                        let _ = app_core::dynamics_files::remove(&item.get_untracked());
+                        presets_changed();
+                    } else {
+                        global::<PendingDelete>().set(PendingDelete(key));
+                    }
+                },
+            ))
+    };
+    view().flex_col().child(when(
+        || !folded(262144),
+        move || {
+            let names = || {
+                let _ = global::<PresetsSerial>().get();
+                app_core::dynamics_files::list().into_iter().map(|d| d.name).collect::<Vec<_>>()
+            };
+            view().flex_col().child(each(names, |n: &String| n.clone(), row)).child(
+                view()
+                    .flex_row()
+                    .gap(px(GAP))
+                    .p(px(PAD))
+                    .child(chip(|| "New".into(), || false, || {
+                        session().save_dynamics();
+                        presets_changed();
+                    }))
+                    .child(chip(|| "Refresh".into(), || false, || {
+                        app_core::dynamics_files::refresh();
+                        presets_changed();
+                    })),
+            )
+        },
+    ))
+}
+
 /// Counts the preset list's changes, so the panel reads it again.
 #[derive(Clone, Default, PartialEq)]
 struct PresetsSerial(u64);
@@ -10187,7 +10246,7 @@ pub fn App() -> impl IntoElement {
                     .child(when(|| global::<Chrome>().get().gradients, gradients_section))
                     .child(when(|| global::<Chrome>().get().palettes, palettes_section))
                     .child(when(|| global::<Chrome>().get().patterns, patterns_section))
-                    .child(when(|| global::<Chrome>().get().dynamics, || choice_section("Dynamics", 262144, paint::PAINTBRUSH, "dynamics")))
+                    .child(when(|| global::<Chrome>().get().dynamics, || view().flex_col().child(choice_section("Dynamics", 262144, paint::PAINTBRUSH, "dynamics")).child(saved_dynamics())))
                     .child(when(|| global::<Chrome>().get().mypaint_brushes, || choice_section("MyPaint Brushes", 524288, mypaint_tool::MYPAINT, "brush")))
                     .child(when(|| global::<Chrome>().get().fonts, fonts_section))
                     .child(when(|| global::<Chrome>().get().presets, presets_section))

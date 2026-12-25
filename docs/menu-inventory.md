@@ -47,7 +47,7 @@ Display Filters 是 View 下的子選單,一次只能套一個(GIMP 可疊多個
 | Brushes | - | 面板(第十三輪):縮圖、新增、複製、刪除、匯入 |
 | Patterns | - | 面板:匯入、複製、改名、刪除使用者的 `.pat` |
 | Palettes | - | 匯入、複製、欄數、顏色名稱、排序(`palette-sort.py` 的 All;沒有 Lab / LCh、切片與分區)已做 |
-| Dynamics / MyPaint Brushes | 新增、複製、刪除、重新整理 | 只是清單選取:套到目前工具,目前工具沒有該選項時先切到畫筆 / MyPaint 筆刷(GIMP 記在共用的 context);自訂動態可用 Tool Presets 存 |
+| Dynamics / MyPaint Brushes | MyPaint 筆刷的新增、複製、刪除、重新整理 | 動態:New(存目前的 Custom 設定)、Duplicate、Delete、Refresh,讀寫 `.gdyn`(沒有滾輪與旋轉輸入、沒有改名)。MyPaint 筆刷只是清單選取。選取時目前工具沒有該選項就先切到畫筆 / MyPaint 筆刷(GIMP 記在共用的 context) |
 | Undo History | - | 步驟縮圖在該步驟是目前狀態時產生;面板關著時做的步驟沒有縮圖(GIMP 一律產生)。清除歷史在 Edit 選單 |
 | Color | - | RGB / LCh / HSV / CMYK 滑桿與顏色歷史已做;CMYK 不用描述檔,沒有超出色域的標示 |
 | Dashboard / Device Status | Dashboard 的快取、置換檔群組;Device Status 的各裝置獨立設定 | 本專案沒有分塊快取上限與置換檔;工具與顏色由所有裝置共用,只列最後使用的裝置 |

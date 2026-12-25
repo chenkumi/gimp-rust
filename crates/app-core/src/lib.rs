@@ -37,6 +37,7 @@ pub mod tool_presets;
 pub mod prefs;
 pub mod color_history;
 pub mod color_scales;
+pub mod dynamics_files;
 pub mod recent;
 pub mod resources;
 mod sample;
@@ -2353,6 +2354,43 @@ impl Session {
         let name = tool_presets::add(preset);
         self.notify();
         Some(name)
+    }
+
+    /// Dynamics > New: the active painting tool's "Custom" settings as a new set.
+    pub fn save_dynamics(&self) {
+        let tool = self.host().active_tool().cloned();
+        let options = tool.and_then(|t| {
+            let host = self.host();
+            let o = host.options(&t)?;
+            Some(dynamics_files::Dynamics::option_names().filter_map(|n| o.get(&n).cloned().map(|v| (n, v))).collect::<Vec<_>>())
+        });
+        match options {
+            Some(options) if !options.is_empty() => {
+                if let Err(e) = dynamics_files::add(dynamics_files::Dynamics { name: "Untitled".into(), options }) {
+                    self.fail(e);
+                }
+                self.notify();
+            }
+            _ => self.fail("Choose a painting tool first"),
+        }
+    }
+
+    /// Sets the active painting tool to a saved set of dynamics.
+    pub fn apply_dynamics(&self, name: &str) {
+        let Some(saved) = dynamics_files::list().into_iter().find(|d| d.name == name) else { return };
+        let result = {
+            let mut host = self.host();
+            host.set_option("dynamics", Value::String("custom".into())).map(|_| {
+                for (name, value) in saved.options {
+                    let _ = host.set_option(&name, value);
+                }
+            })
+        };
+        if let Err(e) = result {
+            self.fail(e);
+        }
+        self.sync_tool_state();
+        self.notify();
     }
 
     pub fn apply_tool_preset(&self, name: &str) {
