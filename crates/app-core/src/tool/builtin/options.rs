@@ -678,7 +678,7 @@ fn fixed_rule_options(v: &mut Vec<ToolOptionSpec>) {
 }
 
 /// `spec` that the option bar shows only while every `(option, accepted values)` holds.
-fn shown_when<const N: usize>(mut s: ToolOptionSpec, when: [(&str, Vec<Value>); N]) -> ToolOptionSpec {
+pub(super) fn shown_when<const N: usize>(mut s: ToolOptionSpec, when: [(&str, Vec<Value>); N]) -> ToolOptionSpec {
     s.when = when.into_iter().map(|(name, values)| (name.to_string(), values)).collect();
     s
 }

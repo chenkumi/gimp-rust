@@ -22,13 +22,14 @@
 //! sit in the option bar, without units, percentages or a pivot selector; no scale from the pivot, clipping modes,
 //! guides or pivot snapping.
 
+use gimp_engine::extension::ParamType;
 use gimp_engine::{Interpolation, Value};
 
-use super::options::transform_options;
+use super::options::{shown_when, spec, transform_options};
 use super::transform_frame::{self as frame, handle_at, handle_grid, Frame, Handles, Shared};
 use crate::tool::{
     Action, ControlAction, ControlReason, Key, KeyEvent, Mods, Overlay, PointerEvent, PointerPhase,
-    Shortcut, Tool, ToolEnv, ToolField, ToolId, ToolInfo, ToolOutput, ToolTraits,
+    OptionChoice, OptionWidget, Shortcut, Tool, ToolEnv, ToolField, ToolId, ToolInfo, ToolOptionSpec, ToolOutput, ToolTraits,
 };
 
 pub const ROTATE: &str = "gimp:rotate";
@@ -44,7 +45,7 @@ fn info(id: &str, label: &str, icon: &str, key: char, rotate: bool) -> ToolInfo 
         group: "Transform".into(),
         icon: icon.into(),
         shortcut: Some(Shortcut { key: Key::Char(key), mods: Mods { shift: true, ..Default::default() } }),
-        options: transform_options(rotate),
+        options: options(rotate),
         // With a selection the three transform tools (move, rotate, scale) share one pending frame, see `transform_frame.rs`.
         traits: ToolTraits { handoff_group: Some("transform"), ..Default::default() },
     }
@@ -58,6 +59,22 @@ pub fn rotate_info() -> ToolInfo {
 /// Shortcut from `gimpscaletool.c` (Shift+S).
 pub fn scale_info() -> ToolInfo {
     info(SCALE, "Scale", "scale", 's', false)
+}
+
+/// The shared options plus GIMP's *Transform:* selector; clipping only applies to a layer.
+fn options(rotate: bool) -> Vec<ToolOptionSpec> {
+    let choices = [("layer", "Layer"), ("selection", "Selection"), ("path", "Path")]
+        .into_iter()
+        .map(|(value, label)| OptionChoice { value: Value::String(value.into()), label: label.into() })
+        .collect();
+    let layer = Value::String("layer".into());
+    let target = spec("transform-type", "Transform", ParamType::String, layer.clone(), None, OptionWidget::Choice(choices), "Transform");
+    let mut all = vec![target];
+    all.extend(transform_options(rotate).into_iter().map(|s| match s.param.name.as_str() {
+        "clip" => shown_when(s, [("transform-type", vec![layer.clone()])]),
+        _ => s,
+    }));
+    all
 }
 
 struct Drag {
@@ -286,6 +303,15 @@ impl Tool for TransformTool {
                 ToolOutput::none()
             }
         }
+    }
+
+    fn option_changed(&mut self, name: &str, _: &Value, env: &ToolEnv) -> ToolOutput {
+        if name != "transform-type" {
+            return ToolOutput::none();
+        }
+        // Another target: drop what was pending and frame it.
+        self.drag = None;
+        frame::reset(&self.shared, env, self.handles())
     }
 
     fn refresh(&mut self, env: &ToolEnv) -> ToolOutput {

@@ -1015,6 +1015,7 @@ mod tests {
 
     fn state() -> State {
         State::new(Frame {
+            target: frame::Target::Layer,
             layer: LayerId(1),
             others: Vec::new(),
             area: Rect::new(0, 0, 10, 10),

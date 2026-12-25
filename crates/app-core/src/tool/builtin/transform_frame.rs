@@ -12,7 +12,8 @@
 
 use std::sync::{Arc, Mutex};
 
-use gimp_engine::{projective, Affine, Command, Interpolation, LayerId, Projective, Rect};
+use gimp_engine::command::{SelectionOp, SelectionShape};
+use gimp_engine::{projective, Affine, Command, Interpolation, LayerId, Projective, Rect, Value};
 
 use crate::LayerRow;
 use crate::tool::{Action, CursorHint, Overlay, OverlayShape, OverlayStyle, HandleKind, ToolEnv, ToolOutput};
@@ -24,8 +25,29 @@ pub fn new_shared() -> Shared {
     Arc::new(Mutex::new(None))
 }
 
+/// GIMP 變形工具的 *Transform:*(`gimptransformoptions.c` `type`):圖層、選取或路徑。
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum Target {
+    #[default]
+    Layer,
+    Selection,
+    Path,
+}
+
+impl Target {
+    /// The option of the tools that offer it (Rotate and Scale); the others always transform the layer.
+    pub fn of(env: &ToolEnv) -> Target {
+        match env.options.get("transform-type") {
+            Some(Value::String(s)) if s == "selection" => Target::Selection,
+            Some(Value::String(s)) if s == "path" => Target::Path,
+            _ => Target::Layer,
+        }
+    }
+}
+
 #[derive(Clone, Debug, PartialEq)]
 pub struct Frame {
+    pub target: Target,
     pub layer: LayerId,
     /// The other selected layers, transformed by the same matrix. The canvas then shows only the outline: the engine
     /// previews one layer at a time.
@@ -81,6 +103,10 @@ impl Frame {
     /// The area to transform: the active layer, clipped to the selection's bounds when there is a selection; with
     /// several layers selected, the box around all of them.
     pub fn begin(env: &ToolEnv) -> Result<Frame, &'static str> {
+        let target = Target::of(env);
+        if target != Target::Layer {
+            return Self::begin_outline(target, env);
+        }
         let rows = targets(env);
         let Some(row) = rows.first() else { return Err("No active layer") };
         if rows.iter().any(|l| l.locked || !l.visible) {
@@ -101,12 +127,39 @@ impl Frame {
         }
         let center = (area.x as f32 + area.w as f32 / 2.0, area.y as f32 + area.h as f32 / 2.0);
         Ok(Frame {
+            target,
             layer: row.id,
             others: rows[1..].iter().map(|l| l.id).collect(),
             area,
             revision: env.revision,
             selection: env.selection_bounds.is_some(),
             center,
+            angle: 0.0,
+            size: (area.w as f32, area.h as f32),
+            pivot: None,
+            interpolation: Interpolation::Linear,
+            warp: None,
+        })
+    }
+
+    /// The selection or the active path: only the outline is previewed. A path is framed by the selection when there is
+    /// one, else by its own bounds (`gimptransformtool.c` `gimp_transform_tool_bounds`).
+    fn begin_outline(target: Target, env: &ToolEnv) -> Result<Frame, &'static str> {
+        let area = match target {
+            Target::Selection => env.selection_bounds.ok_or("There is no selection")?,
+            _ => {
+                let path = env.path.ok_or("There is no path")?;
+                env.selection_bounds.unwrap_or_else(|| path_bounds(path, env))
+            }
+        };
+        Ok(Frame {
+            target,
+            layer: env.active_layer.unwrap_or(LayerId(0)),
+            others: Vec::new(),
+            area,
+            revision: env.revision,
+            selection: false,
+            center: (area.x as f32 + area.w as f32 / 2.0, area.y as f32 + area.h as f32 / 2.0),
             angle: 0.0,
             size: (area.w as f32, area.h as f32),
             pivot: None,
@@ -190,7 +243,8 @@ impl Frame {
     /// An identity transform clears the display preview instead of installing one, so a click without a move or a drag
     /// back to the start cannot leave a stale preview.
     pub fn preview(&self) -> Action {
-        Action::PreviewTransform((self.changed() && self.others.is_empty()).then(|| (self.layer, self.total(), self.interpolation)))
+        let pixels = self.target == Target::Layer && self.changed() && self.others.is_empty();
+        Action::PreviewTransform(pixels.then(|| (self.layer, self.total(), self.interpolation)))
     }
 
     pub fn overlay(&self, handles: Handles) -> Overlay {
@@ -254,7 +308,19 @@ pub fn bounds(rows: &[&LayerRow]) -> Rect {
 
 /// Whether the frame can still be used for the current document: same revision, same layer.
 pub fn valid(frame: &Frame, env: &ToolEnv) -> bool {
-    frame.revision == env.revision && std::iter::once(frame.layer).chain(frame.others.iter().copied()).eq(targets(env).iter().map(|l| l.id))
+    let layers = || std::iter::once(frame.layer).chain(frame.others.iter().copied()).eq(targets(env).iter().map(|l| l.id));
+    frame.revision == env.revision && frame.target == Target::of(env) && (frame.target != Target::Layer || layers())
+}
+
+/// The box around the path's flattened strokes; a path with no extent is framed by the canvas.
+fn path_bounds(path: &gimp_engine::PathInfo, env: &ToolEnv) -> Rect {
+    let points = path.strokes.iter().flat_map(|s| s.flatten());
+    let (x0, y0, x1, y1) = points.fold((f32::MAX, f32::MAX, f32::MIN, f32::MIN), |b, p| (b.0.min(p.0), b.1.min(p.1), b.2.max(p.0), b.3.max(p.1)));
+    let (x, y) = (x0.floor() as i32, y0.floor() as i32);
+    if x1 - x0 < 1.0 || y1 - y0 < 1.0 {
+        return Rect::new(0, 0, env.doc_size.w, env.doc_size.h);
+    }
+    Rect::new(x, y, (x1.ceil() as i32 - x) as u32, (y1.ceil() as i32 - y) as u32)
 }
 
 /// Makes sure there is a usable frame; starts one from the document when there is none or it is out of date.
@@ -290,6 +356,18 @@ pub fn apply(shared: &Shared, env: &ToolEnv, label: &str) -> ToolOutput {
 
 /// The commands that apply `matrix` to what `frame` was begun on.
 pub fn commit(frame: &Frame, matrix: Projective, env: &ToolEnv, label: &str) -> ToolOutput {
+    if frame.target != Target::Layer {
+        // Shear and perspective are not offered for these targets, so the matrix is affine.
+        let [a, b, c, d, tx, ty, ..] = matrix;
+        let matrix = [a, b, c, d, tx, ty];
+        let command = match frame.target {
+            Target::Path => Command::TransformPath { doc: env.doc, matrix },
+            _ => Command::Select { doc: env.doc, op: SelectionOp::Replace, shape: SelectionShape::Transform { matrix, interpolation: frame.interpolation } },
+        };
+        let mut out = ToolOutput::action(Action::Execute(command));
+        out.overlay = Some(Overlay::empty());
+        return out;
+    }
     let command = Command::Transform { doc: env.doc, layer: frame.layer, matrix, interpolation: frame.interpolation, resize: super::options::resize_of(env.options) };
     let mut out = if !frame.others.is_empty() {
         let mut actions = vec![Action::BeginTransaction { label: label.into() }];
@@ -334,6 +412,7 @@ mod tests {
     fn frame(area: Rect) -> Frame {
         let center = (area.x as f32 + area.w as f32 / 2.0, area.y as f32 + area.h as f32 / 2.0);
         Frame {
+            target: Target::Layer,
             layer: LayerId(1),
             others: Vec::new(),
             area,
