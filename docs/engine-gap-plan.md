@@ -169,4 +169,4 @@ union 是 `LayerFlags::union`,對應 XCF 的 `GIMP_LAYER_COMPOSITE_UNION`;圖層
 | 填色 / 向量圖層 | 6 |
 | 其他 | 3 |
 
-另外:16 位元 multichannel 不支援(1 個,GIMP 開得了)。`write/float-size/expected.psd` 不是讀入問題:PNG 匯出遇到單一、沒有 alpha 的圖層就寫 RGB(`png_format.rs`),圖層沒蓋滿畫布時空白處變黑,**尚未修**。
+另外:16 位元 multichannel 不支援(1 個,GIMP 開得了)。`write/float-size/expected.psd` 不是讀入問題:PNG 匯出遇到單一、沒有 alpha 的圖層就寫 RGB,圖層沒蓋滿畫布時空白處變黑。已修(PNG、BMP、TIFF 共用 `exports_without_alpha`)。

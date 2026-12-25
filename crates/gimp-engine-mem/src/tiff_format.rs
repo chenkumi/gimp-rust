@@ -1154,7 +1154,7 @@ impl FileFormat for TiffFormat {
             let pixels = (input.read_layer)(None)?;
             let size = pixels.size;
             let name = info.layers.first().map_or_else(String::new, |l| l.name.clone());
-            let alpha = !(info.layers.len() == 1 && !info.layers[0].has_alpha);
+            let alpha = !crate::raster_formats::exports_without_alpha(info);
             pages.push(Out { size, rgba: file_rgba(pixels, precision, encode_values)?, name, offset: Point { x: 0, y: 0 }, alpha });
         }
         let common = Common {

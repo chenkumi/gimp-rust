@@ -511,8 +511,8 @@ impl FileFormat for BmpFormat {
         } else if info.format.is_gray() {
             Kind::Gray
         } else {
-            // 只有一個沒有 alpha 的圖層時,GIMP 匯出的是 RGB。
-            Kind::Rgb { alpha: !(info.layers.len() == 1 && !info.layers[0].has_alpha) }
+            // 只有一個沒有 alpha、蓋滿畫布的圖層時,GIMP 匯出的是 RGB。
+            Kind::Rgb { alpha: !crate::raster_formats::exports_without_alpha(info) }
         };
         let flag = |name: &str, default: bool| match options.get(name) {
             Some(Value::Bool(b)) => *b,

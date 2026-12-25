@@ -190,8 +190,8 @@ impl FileFormat for PngFormat {
         let gray = input.info.format.is_gray();
         let deep = pixels.format == PixelFormat::RGBA16;
         let bytes = if deep { 8 } else { 4 };
-        // 沒有 alpha 的單一圖層:不寫 alpha 色版(透明像素不可能出現)。
-        let alpha = !matches!(&input.info.layers[..], [only] if !only.has_alpha);
+        // 不可能有透明像素時不寫 alpha 色版。
+        let alpha = !crate::raster_formats::exports_without_alpha(input.info);
         // 索引色:每個像素找回色表的索引;透明像素另用一個索引(tRNS)。色表放不下或有色表外的顏色就寫 RGB(A)。
         let indexed = input.info.colormap.as_ref().filter(|_| !deep).and_then(|map| indices(&pixels.data, map));
         if let Some((data, palette, transparent)) = indexed {

@@ -1,7 +1,7 @@
 //! JPEG 與 WebP 的匯出 / 開啟往返。
 
 use gimp_engine::command::{Command, LayerPatch, LayerPosition};
-use gimp_engine::{BlendSpace, ColorSpace, DocId, Engine, LayerKind, PixelFormat, Resolution, Rgba, Size, Unit, Value};
+use gimp_engine::{BlendSpace, ColorSpace, DocId, Engine, LayerKind, PixelFormat, Point, Resolution, Rgba, Size, Unit, Value};
 use gimp_engine_mem::MemEngine;
 
 fn new_doc(e: &MemEngine, background: Option<Rgba>) -> DocId {
@@ -106,3 +106,18 @@ fn cmyk_export_round_trips_the_colours() {
         assert!(after[..4].iter().zip(&before[..4]).all(|(a, b)| a.abs_diff(*b) <= 2), "{name}: {:?} vs {:?}", &after[..4], &before[..4]);
     }
 }
+
+/// 沒有 alpha 的圖層沒蓋滿畫布時,空白處要匯出成透明,不是黑色。
+#[test]
+fn an_opaque_layer_smaller_than_the_canvas_exports_transparency() {
+    let e = MemEngine::new();
+    let doc = new_doc(&e, Some(Rgba { r: 1.0, g: 1.0, b: 1.0, a: 1.0 }));
+    e.execute(Command::ResizeCanvas { doc, size: Size { w: 20, h: 8 }, offset: Point { x: 0, y: 0 } }).unwrap();
+    for name in ["gap.png", "gap.bmp", "gap.tif"] {
+        let (again, _) = round_trip(&e, doc, name, vec![]);
+        let top = e.document(again).unwrap().layers[0].id;
+        let (pixels, _) = e.read_layer(again, top, gimp_engine::Rect::new(18, 4, 1, 1)).unwrap();
+        assert_eq!(pixels.data[3], 0, "{name}");
+    }
+}
+

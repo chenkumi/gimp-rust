@@ -81,6 +81,15 @@ pub(crate) fn orient(w: u32, h: u32, data: Vec<u8>, o: u16) -> (u32, u32, Vec<u8
     (nw, nh, out)
 }
 
+/// 匯出可以省掉 alpha 色版:只有一個沒有 alpha 的圖層,而且它把整張畫布蓋成不透明。
+/// 沒蓋滿、隱藏、半透明或套用遮罩時,合併結果會有透明像素。
+pub(crate) fn exports_without_alpha(info: &gimp_engine::DocumentInfo) -> bool {
+    matches!(&info.layers[..], [l] if !l.has_alpha && l.visible && l.opacity >= 1.0 && !(l.has_mask && l.mask_apply)
+        && l.offset.x <= 0 && l.offset.y <= 0
+        && i64::from(l.offset.x) + i64::from(l.size.w) >= i64::from(info.size.w)
+        && i64::from(l.offset.y) + i64::from(l.size.h) >= i64::from(info.size.h))
+}
+
 pub(crate) fn single_layer(size: Size, data: Vec<u8>, has_alpha: bool, icc_profile: Option<Vec<u8>>, resolution: Option<Resolution>) -> LoadedImage {
     let format = PixelFormat::RGBA8;
     LoadedImage {
