@@ -1,6 +1,6 @@
 # 濾鏡與 GIMP 的比對
 
-做法見 `crates/gimp-engine-mem/examples/filter_compare.rs`:256×192 的測試圖(右下角半透明),每個可當效果的濾鏡跑預設值與一組非預設值,本專案匯出 PNG,同一個效果存成 XCF 由 GIMP 3.2.8 套用後匯出,逐像素比較。顏色比的是預乘 alpha 後的值(半透明處攤平時顏色由預乘 8 位元還原,低 alpha 的幾階差異只是量化)。不套濾鏡時兩邊最大差 1,所以最大差 ≤ 2 視為一致。2026-12-25 重跑的結果:可比的 228 組中 197 組一致。另有 7 組沒有 GIMP 輸出。
+做法見 `crates/gimp-engine-mem/examples/filter_compare.rs`:256×192 的測試圖(右下角半透明),每個可當效果的濾鏡跑預設值與一組非預設值,本專案匯出 PNG,同一個效果存成 XCF 由 GIMP 3.2.8 套用後匯出,逐像素比較。顏色比的是預乘 alpha 後的值(半透明處攤平時顏色由預乘 8 位元還原,低 alpha 的幾階差異只是量化)。不套濾鏡時兩邊最大差 1,所以最大差 ≤ 2 視為一致。2026-12-25 重跑的結果:可比的 228 組中 199 組一致。另有 7 組沒有 GIMP 輸出。
 
 ## 這次修掉的
 
@@ -24,6 +24,9 @@
 - Newsprint:網點相位在座標為負時,原始碼的 `fmodf` 保留負號,GIMP 3.2.8 的實際輸出是正餘數;改照實際輸出(最大差 255 → 1)。
 - Waterpixels:前置模糊改用移植的 `gaussian-blur`(原本是舊的近似),預設值相異像素 52% → 4%。
 - Fractal Trace、Whirl Pinch、Little Planet、Panorama Projection:GEGL 取樣時帶局部縮放矩陣(NoHalo 面積濾波;cubic 在放大率 ≥ 2 時超取樣),原本沒有這一段。Fractal Trace 預設值最大差 177 → 2,Whirl Pinch 41 → 2。
+
+- Kaleidoscope:`get_effective_area` 的 `width - xt` 是整個截成整數,原本先截 `xt` 再減(非預設值最大差 41 → 1)。
+- Circular Motion Blur:取樣座標以 `double` 算完才轉 `float`(預設值最大差 12 → 1)。
 
 ## 刻意不照抄
 
@@ -51,7 +54,8 @@ Displace、Variable Blur、Bump Map 的差異來自 GIMP 端沒有遮罩圖,不�
 | Little Planet、Panorama Projection | 241 / ≤ 3% | 少量像素 |
 | Wind(非預設,Blast) | 171 / 0.3% | 只差第 48 列:GEGL 依執行緒把影像切成水平條,「跳列」跨過切塊邊界時結果取決於切法。不處理 |
 | Waterpixels | 159 / 4%(預設) | 少量區域邊界。非預設值是隨機填色,GEGL 每次用 `g_random_int ()` 當種子,無法比 |
-| Waves、Ripple、Lens Distortion、Circular Motion Blur | 12–125 / ≤ 0.5% | 少量像素 |
-| Kaleidoscope、Mosaic | 27–41 / ≤ 16% | 多在邊界或半透明處 |
+| Circular Motion Blur(非預設) | 61 / < 0.1% | 22 個像素,在上緣一帶;取樣點剛好落在影像邊界上 |
+| Mosaic | 27–28 / ≤ 1.4% | 個別磚塊的明暗不同(同一塊內整片差一個固定量),部分在半透明處;要逐磚對照 GEGL 的光影計算 |
+| Noise Reduction | 25–44 / ≤ 0.7% | GEGL 分塊就地處理,結果取決於分塊 |
 | Color Rotate(非預設) | 21 / 3 個像素 | 飽和度剛好等於灰色門檻 0.1:8 位元轉浮點和 babl 差一個尾數 |
 | Oilify、Noise Spread、CIE LCh Noise、Bloom | 3–13 / 極少(Bloom 5%) | |

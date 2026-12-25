@@ -530,7 +530,8 @@ fn motion_blur_circular(args: &Args) -> TileFn {
         for i in 0..n {
             let phi = phi_start - i as f64 * phi_step;
             let (s, c) = ((phi.sin()) as f32, (phi.cos()) as f32);
-            let (ix, iy) = (cx as f32 + radius as f32 * c, cy as f32 + radius as f32 * s);
+            // 原始碼的 `gfloat ix = center_x + radius * c_val` 以 `double` 算完才轉 `float`,邊緣取樣算不算在圖內看這個。
+            let (ix, iy) = ((cx + radius * f64::from(c)) as f32, (cy + radius * f64::from(s)) as f32);
             if ix >= l.x as f32 && ix < (l.x + l.w as i32) as f32 && iy >= l.y as f32 && iy < (l.y + l.h as i32) as f32 {
                 let p = bilinear_trunc(win, ix, iy);
                 for k in 0..4 {

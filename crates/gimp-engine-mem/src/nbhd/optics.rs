@@ -48,9 +48,10 @@ fn mirrors(args: &Args) -> TileFn {
     let warp = arg(args, "warp", 1.0) != 0.0;
     pixelwise(move |win, x, y| {
         let (w, h) = (win.layer.w as i32, win.layer.h as i32);
-        // `get_effective_area`(整數矩形,修剪量截斷)。
-        let (bx, by) = ((tx * w as f64) as i32, (ty * h as f64) as i32);
-        let (bw, bh) = (w - bx, h - by);
+        // `get_effective_area`:整數矩形的 `x += xt`、`width = width - xt` 各自截斷(256 − 12.8 是 243,不是 256 − 12)。
+        let (xt, yt) = (tx * w as f64, ty * h as f64);
+        let (bx, by) = (xt as i32, yt as i32);
+        let (bw, bh) = ((w as f64 - xt) as i32, (h as f64 - yt) as i32);
         let (bx, by, bw, bh) = (bx as f64, by as f64, bw as f64, bh as f64);
         let offset = (ox * (bw - bx) + bx, oy * (bh - by) + by);
         let (px, py) = fold(x as f64 + 0.01, y as f64 - 0.01, mirror, result, segments, (cx * w as f64, cy * h as f64), (offset.0 * scale, offset.1 * scale));
