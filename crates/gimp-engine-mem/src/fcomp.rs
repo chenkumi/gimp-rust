@@ -178,6 +178,68 @@ fn to_bytes(v: &[f32]) -> Vec<u8> {
     v.iter().flat_map(|f| f.to_le_bytes()).collect()
 }
 
+/// 一個圖層疊到累加器上;回傳有沒有疊到東西。
+fn blend_layer(acc: &mut [f32], region: Rect, layer: &Layer) -> u32 {
+    if !layer.visible || layer.opacity <= 0.0 {
+        return 0;
+    }
+    let part = intersect(region, layer.doc_rect());
+    if part.is_empty() {
+        return 0;
+    }
+    let local = Rect::new(part.x - layer.offset.x, part.y - layer.offset.y, part.w, part.h);
+    for coord in Layer::coords_in(local) {
+        let masked;
+        let tile: &[u8] = match &layer.mask {
+            Some(m) if m.show || m.apply => {
+                let Some(t) = crate::layermask::composite_tile(layer, m, coord, layer.tiles.get(&coord).map(|t| &t[..])) else { continue };
+                masked = t;
+                &masked
+            }
+            _ => match layer.tiles.get(&coord) {
+                Some(t) => t,
+                None => continue,
+            },
+        };
+        let tr = Layer::tile_rect(coord);
+        let p = intersect(local, tr);
+        let mut dice = crate::blend::Dice::default();
+        for y in p.y..p.y + p.h as i32 {
+            let ti = (((y - tr.y) * STORE_TILE as i32 + (p.x - tr.x)) as usize) * BPP;
+            let (dx, dy) = (p.x + layer.offset.x - region.x, y + layer.offset.y - region.y);
+            let pixel = (dy as u32 * region.w + dx as u32) as usize;
+            blend_row(&mut acc[pixel * 4..(pixel + p.w as usize) * 4], &tile[ti..ti + p.w as usize * BPP], layer.opacity.clamp(0.0, 1.0), layer.blend, layer.flags.clip_to_backdrop, (p.x + layer.offset.x, y + layer.offset.y), &mut dice);
+        }
+    }
+    1
+}
+
+/// clip-to-layer 與 intersection:和整數路徑的 `composite::blend_clipped` 同一組算式。
+fn blend_clipped(acc: &mut [f32], region: Rect, layer: &Layer) -> u32 {
+    let mut union = layer.clone();
+    union.flags.clip_to_layer = false;
+    union.flags.clip_to_backdrop = false;
+    let backdrop = acc.to_vec();
+    let n = blend_layer(acc, region, &union);
+    let mut alone = vec![0f32; acc.len()];
+    union.blend = BlendMode::Normal;
+    blend_layer(&mut alone, region, &union);
+    let both = layer.flags.clip_to_backdrop;
+    let is_union = matches!(layer.blend, BlendMode::Normal);
+    for ((d, bk), own) in acc.chunks_exact_mut(4).zip(backdrop.chunks_exact(4)).zip(alone.chunks_exact(4)) {
+        let (ab, a) = (bk[3], own[3]);
+        for c in 0..3 {
+            let mut v = d[c] - bk[c] * (1.0 - a);
+            if is_union != !both {
+                v += if is_union { -own[c] } else { own[c] } * (1.0 - ab);
+            }
+            d[c] = v.max(0.0);
+        }
+        d[3] = if both { a * ab } else { a };
+    }
+    n
+}
+
 /// 對應 `composite::compose_tile`:`start` 與 `snapshot_at` 的語意相同,快照是累加器的 f32 小端位元組。
 pub(crate) fn compose_tile(st: &State, tx: u32, ty: u32, start: Option<(usize, &[u8])>, snapshot_at: Option<usize>) -> Composed {
     let (x0, y0) = ((tx * DISPLAY_TILE) as i32, (ty * DISPLAY_TILE) as i32);
@@ -195,37 +257,13 @@ pub(crate) fn compose_tile(st: &State, tx: u32, ty: u32, start: Option<(usize, &
         if snapshot_at == Some(i) {
             snapshot = Some(to_bytes(&acc));
         }
-        if !layer.visible || layer.opacity <= 0.0 {
+        if !layer.visible {
             continue;
         }
-        let part = intersect(region, layer.doc_rect());
-        if part.is_empty() {
-            continue;
-        }
-        blends += 1;
-        let local = Rect::new(part.x - layer.offset.x, part.y - layer.offset.y, part.w, part.h);
-        for coord in Layer::coords_in(local) {
-            let masked;
-            let tile: &[u8] = match &layer.mask {
-                Some(m) if m.show || m.apply => {
-                    let Some(t) = crate::layermask::composite_tile(layer, m, coord, layer.tiles.get(&coord).map(|t| &t[..])) else { continue };
-                    masked = t;
-                    &masked
-                }
-                _ => match layer.tiles.get(&coord) {
-                    Some(t) => t,
-                    None => continue,
-                },
-            };
-            let tr = Layer::tile_rect(coord);
-            let p = intersect(local, tr);
-            let mut dice = crate::blend::Dice::default();
-            for y in p.y..p.y + p.h as i32 {
-                let ti = (((y - tr.y) * STORE_TILE as i32 + (p.x - tr.x)) as usize) * BPP;
-                let (dx, dy) = (p.x + layer.offset.x - region.x, y + layer.offset.y - region.y);
-                let pixel = (dy as u32 * region.w + dx as u32) as usize;
-                blend_row(&mut acc[pixel * 4..(pixel + p.w as usize) * 4], &tile[ti..ti + p.w as usize * BPP], layer.opacity.clamp(0.0, 1.0), layer.blend, layer.flags.clip_to_backdrop, (p.x + layer.offset.x, y + layer.offset.y), &mut dice);
-            }
+        if layer.flags.clip_to_layer && layer.pass.is_none() {
+            blends += blend_clipped(&mut acc, region, layer);
+        } else {
+            blends += blend_layer(&mut acc, region, layer);
         }
     }
     if snapshot_at == Some(st.layers.len()) {

@@ -1227,9 +1227,9 @@ mod composite_mode_tests {
     /// 左半是紅色背景;上面圖層在中間兩欄是藍色。四種模式在四欄的結果。
     #[test]
     fn the_four_composite_modes_cover_what_gimp_covers() {
-        for blend_space in [BlendSpace::Linear, BlendSpace::Perceptual] {
+        for (blend_space, format) in [(BlendSpace::Linear, PixelFormat::RGBA8), (BlendSpace::Perceptual, PixelFormat::RGBA8), (BlendSpace::Linear, PixelFormat::RGBA_F32)] {
             let e = crate::MemEngine::new();
-            let d = e.execute(Command::NewDocument { size: Size { w: 4, h: 1 }, format: PixelFormat::RGBA8, color_space: ColorSpace::SRGB, blend_space, background: None, resolution: Default::default(), unit: Unit::Pixel, icc_profile: None }).unwrap().created_docs[0];
+            let d = e.execute(Command::NewDocument { size: Size { w: 4, h: 1 }, format, color_space: ColorSpace::SRGB, blend_space, background: None, resolution: Default::default(), unit: Unit::Pixel, icc_profile: None }).unwrap().created_docs[0];
             let paint = |layer, x, color| {
                 e.execute(Command::Select { doc: d, shape: SelectionShape::Rect(Rect::new(x, 0, 2, 1)), op: SelectionOp::Replace }).unwrap();
                 e.execute(Command::Fill { doc: d, layer, color }).unwrap();
@@ -1241,7 +1241,10 @@ mod composite_mode_tests {
             paint(top, 1, Rgba { r: 0.0, g: 0.0, b: 1.0, a: 1.0 });
             let seen = |backdrop, own| {
                 e.execute(Command::SetLayer { doc: d, layer: top, patch: LayerPatch { clip_to_backdrop: Some(backdrop), clip_to_layer: Some(own), ..Default::default() } }).unwrap();
-                e.flatten(d).unwrap().data.chunks(4).map(|p| match (p[0], p[2], p[3]) { (_, _, 0) => '.', (255, 0, 255) => 'r', (0, 255, 255) => 'b', _ => '?' }).collect::<String>()
+                let flat = e.flatten(d).unwrap().data;
+                // 浮點文件的像素是 f32。
+                let flat: Vec<u8> = if format == PixelFormat::RGBA_F32 { flat.chunks(4).map(|v| (f32::from_le_bytes(v.try_into().unwrap()) * 255.0 + 0.5) as u8).collect() } else { flat };
+                flat.chunks(4).map(|p| match (p[0], p[2], p[3]) { (_, _, 0) => '.', (255, 0, 255) => 'r', (0, 255, 255) => 'b', _ => '?' }).collect::<String>()
             };
             assert_eq!(seen(false, false), "rbb.", "union");
             assert_eq!(seen(true, false), "rb..", "clip to backdrop");
