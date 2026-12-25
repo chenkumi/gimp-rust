@@ -190,6 +190,7 @@ struct Animation {
     default_dispose: gif::DisposalMethod,
     force_delay: bool,
     force_dispose: bool,
+    interlace: bool,
 }
 
 impl Animation {
@@ -216,6 +217,7 @@ impl Animation {
                 },
                 force_delay: flag("force-delay", false),
                 force_dispose: flag("force-dispose", false),
+                interlace: flag("interlace", false),
             }
         })
     }
@@ -295,15 +297,25 @@ fn canvas_size(size: (u32, u32)) -> Result<(u16, u16)> {
     }
 }
 
-fn encode(size: (u32, u32), rgba: Vec<u8>, colormap: Option<&[[u8; 3]]>, comment: &str, sink: &mut dyn Write) -> Result<()> {
+fn encode(size: (u32, u32), rgba: Vec<u8>, colormap: Option<&[[u8; 3]]>, interlace: bool, comment: &str, sink: &mut dyn Write) -> Result<()> {
     let (width, height) = canvas_size(size)?;
     let (palette, mut indices, transparent) = index(vec![(size.0, size.1, rgba)], colormap)?;
     let flat: Vec<u8> = palette.iter().flatten().copied().collect();
     let mut encoder = gif::Encoder::new(sink, width, height, &flat).map_err(err)?;
     write_comment(&mut encoder, comment)?;
-    let frame = gif::Frame { width, height, transparent, buffer: indices.remove(0).into(), ..Default::default() };
+    let mut buffer = indices.remove(0);
+    if interlace {
+        buffer = interlaced(&buffer, width as usize);
+    }
+    let frame = gif::Frame { width, height, transparent, interlaced: interlace, buffer: buffer.into(), ..Default::default() };
     encoder.write_frame(&frame).map_err(err)?;
     Ok(())
+}
+
+/// 交錯 GIF 的列順序:0 起每 8 列、4 起每 8 列、2 起每 4 列、1 起每 2 列。
+fn interlaced(rows: &[u8], width: usize) -> Vec<u8> {
+    let lines: Vec<&[u8]> = rows.chunks(width.max(1)).collect();
+    [(0, 8), (4, 8), (2, 4), (1, 2)].iter().flat_map(|&(from, step)| lines.iter().skip(from).step_by(step).flat_map(|l| l.iter().copied())).collect()
 }
 
 /// `cels` 由下到上。一格的處置方式寫在它上面那一層的名稱裡(最上面那格用預設值)。
@@ -326,7 +338,8 @@ fn encode_animation(canvas: (u16, u16), mut cels: Vec<Cel>, colormap: Option<&[[
             delay = 1;
         }
         let ((left, top), (width, height)) = (cel.at, cel.size);
-        let frame = gif::Frame { left, top, width, height, delay, dispose, transparent, buffer: buffer.into(), ..Default::default() };
+        let buffer = if a.interlace { interlaced(&buffer, width as usize) } else { buffer };
+        let frame = gif::Frame { left, top, width, height, delay, dispose, transparent, interlaced: a.interlace, buffer: buffer.into(), ..Default::default() };
         encoder.write_frame(&frame).map_err(err)?;
     }
     Ok(())
@@ -363,7 +376,8 @@ impl FileFormat for GifFormat {
         let colormap = input.info.colormap.as_deref().map(|c| &c[..]);
         let Some(animation) = Animation::from(options) else {
             let (w, h, rgba) = flattened_rgba8(input)?;
-            return encode((w, h), rgba, colormap, &input.info.comment, sink);
+            let interlace = matches!(options.get("interlace"), Some(Value::Bool(true)));
+            return encode((w, h), rgba, colormap, interlace, &input.info.comment, sink);
         };
         let info = input.info;
         let canvas = canvas_size((info.size.w, info.size.h))?;
@@ -389,7 +403,7 @@ mod tests {
     fn a_few_colors_and_transparency_survive_the_round_trip() {
         let rgba = vec![255, 0, 0, 255, 0, 255, 0, 255, 9, 9, 9, 0];
         let mut file = Vec::new();
-        encode((3, 1), rgba, None, "", &mut file).unwrap();
+        encode((3, 1), rgba, None, false, "", &mut file).unwrap();
         let image = decode(&file).unwrap();
         let LoadedContent::Raster(b) = &image.layers[0].content else { panic!("expected a raster layer") };
         assert_eq!(b.data[..8], [255, 0, 0, 255, 0, 255, 0, 255]);

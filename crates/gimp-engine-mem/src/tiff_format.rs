@@ -443,6 +443,8 @@ fn page(bytes: &[u8], ifd: &Ifd<'_>) -> Result<Page> {
     let colors = match photometric {
         0 | 1 | 3 => 1,
         2 => 3,
+        // CIELab(8)與 ICCLab(9),8 位元。
+        8 | 9 if bps == 8 && ifd.get(tag::SAMPLE_FORMAT, 1) == 1 => 3,
         5 if matches!(bps, 8 | 16) && ifd.get(tag::SAMPLE_FORMAT, 1) == 1 => 4,
         _ => return Err(err("this TIFF color model is not supported")),
     };
@@ -623,6 +625,7 @@ fn page(bytes: &[u8], ifd: &Ifd<'_>) -> Result<Page> {
             2 => [scale(p[0]), scale(p[1]), scale(p[2])],
             0 => [top - scale(p[0]); 3],
             5 => cmyk.as_ref().map_or([0; 3], |c| c[i].map(|v| (v as u32 * top + 32767) / 65535)),
+            8 | 9 => lab_to_srgb8([p[0], p[1], p[2]], photometric == 9),
             _ => [scale(p[0]); 3],
         };
         let c = if premultiplied { c.map(|v| if a == 0 { 0 } else { ((v * top + a / 2) / a).min(top) }) } else { c };
@@ -751,6 +754,13 @@ fn decode(bytes: &[u8]) -> Result<LoadedImage> {
     image.layers = layers;
     image.extra = first.fields.get(&tag::XMP).map(|f| gimp_engine::extension::ExtraBlock { key: crate::metadata::XMP.into(), data: f.data.to_vec() }).into_iter().collect();
     Ok(image)
+}
+
+/// 8 位元 Lab 轉 sRGB:L 0..=255 對應 0..=100;a、b 在 CIELab 是有號數,在 ICCLab 是加 128。
+/// GIMP 用 libtiff 的 `TIFFReadRGBAImage` 轉換,結果可能差幾個色階。
+fn lab_to_srgb8(p: [u32; 3], icc_lab: bool) -> [u32; 3] {
+    let ab = |v: u32| if icc_lab { v as f32 - 128.0 } else { v as u8 as i8 as f32 };
+    gimp_engine::color::lab_to_rgb([p[0] as f32 * 100.0 / 255.0, ab(p[1]), ab(p[2])]).map(|v| (crate::fcomp::encode(v).clamp(0.0, 1.0) * 255.0 + 0.5) as u32)
 }
 
 /// 匯出的一頁。
@@ -1215,6 +1225,23 @@ mod tests {
             let got = raster(&image, 0);
             assert!(got.iter().zip(&rgba).all(|(a, b)| a.abs_diff(*b) <= 4), "compression {compression}, big {big}");
         }
+    }
+
+    #[test]
+    fn lab_pixels_become_srgb() {
+        // 2×1 的 8 位元 CIELab:白與黑。
+        let entry = |tag: u16, kind: u16, value: u32| [&tag.to_le_bytes()[..], &kind.to_le_bytes(), &1u32.to_le_bytes(), &value.to_le_bytes()].concat();
+        let mut file = b"II\x2a\0".to_vec();
+        file.extend_from_slice(&14u32.to_le_bytes());
+        file.extend_from_slice(&[255, 0, 0, 0, 0, 0]);
+        let entries = [(256, 3, 2), (257, 3, 1), (258, 3, 8), (259, 3, 1), (262, 3, 8), (273, 4, 8), (277, 3, 3), (279, 4, 6)];
+        file.extend_from_slice(&(entries.len() as u16).to_le_bytes());
+        for (tag, kind, value) in entries {
+            file.extend(entry(tag, kind, value));
+        }
+        file.extend_from_slice(&[0; 4]);
+        let image = decode(&file).unwrap();
+        assert_eq!(raster(&image, 0), [255, 255, 255, 255, 0, 0, 0, 255]);
     }
 
     #[test]

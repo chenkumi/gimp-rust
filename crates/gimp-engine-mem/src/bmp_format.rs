@@ -9,13 +9,13 @@
 //! 未對齊:
 //! - 不讀 OS/2 的 1 位元 Huffman 與 64 位元浮點;
 //! - 通道超過 8 位元的 16 / 32 位元檔一律開成 16 位元(GIMP:超過 16 位元開成 32 位元整數);
-//! - 沒有匯出選項(16 位元格式、RLE、不寫色彩空間);灰階的透明處照灰階值寫出。
+//! - 匯出選項 `rgb-format`、`use-rle`、`write-color-space` 有引擎介面,沒有匯出對話框;RLE 只用重複模式;灰階的透明處照灰階值寫出。
 
 use std::io::{Read, Write};
 use std::path::Path;
 
 use gimp_engine::extension::{Args, LoadedContent, LoadedImage, SaveInput};
-use gimp_engine::{EngineError, FileFormat, FormatCapabilities, PixelFormat, Resolution, Result, Size};
+use gimp_engine::{EngineError, FileFormat, FormatCapabilities, PixelFormat, Resolution, Result, Size, Value};
 
 use crate::raster_formats::{err, flattened_rgba8, read_all, single_layer};
 
@@ -314,67 +314,167 @@ enum Kind {
     Indexed(Vec<[u8; 3]>),
 }
 
-fn encode(size: (u32, u32), rgba: &[u8], kind: Kind, resolution: Resolution) -> Vec<u8> {
+/// 匯出選項,名稱與預設同 `bmp-export.c`。
+#[derive(Clone, Copy)]
+struct Options {
+    /// `rgb-format`;只對 RGB 影像有作用。
+    format: Option<RgbFormat>,
+    /// `use-rle`;只對 4 / 8 位元(灰階與索引色)有作用。
+    rle: bool,
+    /// `write-color-space`。
+    color_space: bool,
+}
+
+impl Default for Options {
+    fn default() -> Self {
+        Self { format: None, rle: false, color_space: true }
+    }
+}
+
+#[derive(Clone, Copy, PartialEq)]
+enum RgbFormat {
+    Rgb565,
+    Rgba5551,
+    Rgb555,
+    Rgb888,
+    Rgba8888,
+    Rgbx8888,
+}
+
+impl RgbFormat {
+    fn bits_and_masks(self) -> (u32, [u32; 4]) {
+        match self {
+            Self::Rgb565 => (16, [0xf800, 0x7e0, 0x1f, 0]),
+            Self::Rgba5551 => (16, [0x7c00, 0x3e0, 0x1f, 0x8000]),
+            Self::Rgb555 => (16, [0x7c00, 0x3e0, 0x1f, 0]),
+            Self::Rgb888 => (24, [0x00ff_0000, 0x0000_ff00, 0x0000_00ff, 0]),
+            Self::Rgba8888 => (32, [0x00ff_0000, 0x0000_ff00, 0x0000_00ff, 0xff00_0000]),
+            Self::Rgbx8888 => (32, [0x00ff_0000, 0x0000_ff00, 0x0000_00ff, 0]),
+        }
+    }
+
+    /// 沒有 alpha 的格式把全透明的像素寫成白色(`write_image`)。
+    fn write(self, p: &[u8], alpha: bool, out: &mut Vec<u8>) {
+        let [mut r, mut g, mut b, a] = [p[0], p[1], p[2], p[3]];
+        if alpha && a == 0 && !matches!(self, Self::Rgba8888 | Self::Rgba5551) {
+            (r, g, b) = (255, 255, 255);
+        }
+        let to = |v: u8, max: f64| (v as f64 / 255.0 * max + 0.5) as u16;
+        match self {
+            Self::Rgb888 => out.extend_from_slice(&[b, g, r]),
+            Self::Rgba8888 => out.extend_from_slice(&[b, g, r, a]),
+            Self::Rgbx8888 => out.extend_from_slice(&[b, g, r, 0]),
+            Self::Rgb565 => out.extend_from_slice(&(to(r, 31.0) << 11 | to(g, 63.0) << 5 | to(b, 31.0)).to_le_bytes()),
+            Self::Rgb555 | Self::Rgba5551 => {
+                let top = if self == Self::Rgba5551 { to(a, 1.0) << 15 } else { 0 };
+                out.extend_from_slice(&(to(r, 31.0) << 10 | to(g, 31.0) << 5 | to(b, 31.0) | top).to_le_bytes());
+            }
+        }
+    }
+}
+
+/// 一列的 RLE8 / RLE4,只用重複模式(GIMP 另外用絕對模式壓縮,解開的結果相同,位元組不同)。
+fn rle_row(indices: &[u8], bpp: u32, out: &mut Vec<u8>) {
+    let mut at = 0;
+    while at < indices.len() {
+        // RLE4 一次重複兩個交替的像素。
+        let period = if bpp == 4 { 2 } else { 1 };
+        let mut n = period.min(indices.len() - at);
+        while n < 255 && at + n < indices.len() && indices[at + n] == indices[at + n - period] {
+            n += 1;
+        }
+        let value = if bpp == 4 { indices[at] << 4 | indices.get(at + 1).filter(|_| n > 1).copied().unwrap_or(0) } else { indices[at] };
+        out.extend_from_slice(&[n as u8, value]);
+        at += n;
+    }
+    out.extend_from_slice(&[0, 0]);
+}
+
+fn encode(size: (u32, u32), rgba: &[u8], kind: Kind, resolution: Resolution, options: Options) -> Vec<u8> {
     let (w, rows) = (size.0 as usize, size.1 as usize);
-    let (bpp, colormap): (u32, Vec<[u8; 3]>) = match &kind {
-        Kind::Rgb { alpha } => (if *alpha { 32 } else { 24 }, vec![]),
-        Kind::Gray => (8, (0..=255).map(|g| [g; 3]).collect()),
-        Kind::Indexed(c) => (if c.len() > 16 { 8 } else if c.len() > 2 { 4 } else { 1 }, c.clone()),
+    let rgb = match &kind {
+        Kind::Rgb { alpha } => Some((options.format.unwrap_or(if *alpha { RgbFormat::Rgba8888 } else { RgbFormat::Rgb888 }), *alpha)),
+        _ => None,
     };
+    let colormap: Vec<[u8; 3]> = match &kind {
+        Kind::Rgb { .. } => vec![],
+        Kind::Gray => (0..=255).map(|g| [g; 3]).collect(),
+        Kind::Indexed(c) => c.clone(),
+    };
+    let (bpp, masks) = match (&kind, rgb) {
+        (_, Some((format, _))) => format.bits_and_masks(),
+        (Kind::Indexed(c), _) => (if c.len() > 16 { 8 } else if c.len() > 2 { 4 } else { 1 }, [0x00ff_0000, 0x0000_ff00, 0x0000_00ff, 0]),
+        _ => (8, [0x00ff_0000, 0x0000_ff00, 0x0000_00ff, 0]),
+    };
+    let rle = options.rle && rgb.is_none() && bpp > 1;
     let stride = (w * bpp as usize).div_ceil(32) * 4;
-    let offset = 54 + colormap.len() * 4 + 16 + 68;
+    let mut pixels = Vec::with_capacity(stride * rows);
+    for y in (0..rows).rev() {
+        let row = &rgba[y * w * 4..(y + 1) * w * 4];
+        let start = pixels.len();
+        if let Some((format, alpha)) = rgb {
+            row.chunks_exact(4).for_each(|p| format.write(p, alpha, &mut pixels));
+        } else {
+            let indices: Vec<u8> = match &kind {
+                Kind::Indexed(c) => row.chunks_exact(4).map(|p| c.iter().position(|e| e[..] == p[..3]).unwrap_or(0) as u8).collect(),
+                _ => row.chunks_exact(4).map(|p| p[0]).collect(),
+            };
+            if rle {
+                rle_row(&indices, bpp, &mut pixels);
+                continue;
+            }
+            let per = 8 / bpp as usize;
+            pixels.extend(indices.chunks(per).map(|group| group.iter().enumerate().fold(0u8, |byte, (i, &index)| byte | index << (8 - bpp as usize * (i + 1)))));
+        }
+        pixels.resize(start + stride, 0);
+    }
+    if rle {
+        pixels.extend_from_slice(&[0, 1]);
+    }
+    let mask_size = if options.color_space || matches!(bpp, 16 | 32) { 16 } else { 0 };
+    let header = 40 + mask_size + if options.color_space { 68 } else { 0 };
+    let offset = 14 + header + colormap.len() * 4;
+    let compression = match (rle, bpp) {
+        (true, 8) => BI_RLE8,
+        (true, _) => BI_RLE4,
+        (false, 16 | 32) => BI_BITFIELDS,
+        _ => BI_RGB,
+    };
     let ppm = |v: f64| (v * 100.0 / 2.54 + 0.5) as u32;
-    let mut out = Vec::with_capacity(offset + stride * rows);
+    let mut out = Vec::with_capacity(offset + pixels.len());
     let put = |v: u32, out: &mut Vec<u8>| out.extend_from_slice(&v.to_le_bytes());
     out.extend_from_slice(b"BM");
-    put((offset + stride * rows) as u32, &mut out);
+    put((offset + pixels.len()) as u32, &mut out);
     put(0, &mut out);
     put(offset as u32, &mut out);
-    put(40 + 16 + 68, &mut out);
+    put(header as u32, &mut out);
     put(w as u32, &mut out);
     put(rows as u32, &mut out);
     put(1 | bpp << 16, &mut out);
-    put(if bpp == 32 { BI_BITFIELDS } else { BI_RGB }, &mut out);
-    put((stride * rows) as u32, &mut out);
+    put(compression, &mut out);
+    put(pixels.len() as u32, &mut out);
     put(ppm(resolution.x), &mut out);
     put(ppm(resolution.y), &mut out);
     put(colormap.len() as u32, &mut out);
     put(colormap.len() as u32, &mut out);
-    for mask in [0x00ff_0000, 0x0000_ff00, 0x0000_00ff, if bpp == 32 { 0xff00_0000 } else { 0 }] {
-        put(mask, &mut out);
+    if mask_size > 0 {
+        masks.iter().for_each(|&m| put(m, &mut out));
     }
-    // bV5CSType = LCS_sRGB,端點與 gamma 為 0,intent = LCS_GM_GRAPHICS。
-    put(0x7352_4742, &mut out);
-    for _ in 0..12 {
-        put(0, &mut out);
-    }
-    put(2, &mut out);
-    for _ in 0..3 {
-        put(0, &mut out);
+    if options.color_space {
+        // bV5CSType = LCS_sRGB,端點與 gamma 為 0,intent = LCS_GM_GRAPHICS。
+        put(0x7352_4742, &mut out);
+        for _ in 0..12 {
+            put(0, &mut out);
+        }
+        put(2, &mut out);
+        for _ in 0..3 {
+            put(0, &mut out);
+        }
     }
     for c in &colormap {
         out.extend_from_slice(&[c[2], c[1], c[0], 0]);
     }
-    for y in (0..rows).rev() {
-        let row = &rgba[y * w * 4..(y + 1) * w * 4];
-        let start = out.len();
-        match &kind {
-            Kind::Rgb { alpha: true } => row.chunks_exact(4).for_each(|p| out.extend_from_slice(&[p[2], p[1], p[0], p[3]])),
-            Kind::Rgb { alpha: false } => row.chunks_exact(4).for_each(|p| out.extend_from_slice(&[p[2], p[1], p[0]])),
-            Kind::Gray => out.extend(row.chunks_exact(4).map(|p| p[0])),
-            Kind::Indexed(c) => {
-                let per = 8 / bpp as usize;
-                for group in row.chunks(per * 4) {
-                    let byte = group.chunks_exact(4).enumerate().fold(0u8, |byte, (i, p)| {
-                        let index = c.iter().position(|e| e[..] == p[..3]).unwrap_or(0) as u8;
-                        byte | index << (8 - bpp as usize * (i + 1))
-                    });
-                    out.push(byte);
-                }
-            }
-        }
-        out.resize(start + stride, 0);
-    }
+    out.extend_from_slice(&pixels);
     out
 }
 
@@ -403,7 +503,7 @@ impl FileFormat for BmpFormat {
         decode(&read_all(source)?)
     }
 
-    fn save(&self, input: &SaveInput<'_>, sink: &mut dyn Write, _options: &Args) -> Result<()> {
+    fn save(&self, input: &SaveInput<'_>, sink: &mut dyn Write, options: &Args) -> Result<()> {
         let (w, h, rgba) = flattened_rgba8(input)?;
         let info = input.info;
         let kind = if let Some(c) = &info.colormap {
@@ -414,7 +514,24 @@ impl FileFormat for BmpFormat {
             // 只有一個沒有 alpha 的圖層時,GIMP 匯出的是 RGB。
             Kind::Rgb { alpha: !(info.layers.len() == 1 && !info.layers[0].has_alpha) }
         };
-        sink.write_all(&encode((w, h), &rgba, kind, info.resolution))?;
+        let flag = |name: &str, default: bool| match options.get(name) {
+            Some(Value::Bool(b)) => *b,
+            _ => default,
+        };
+        let format = match options.get("rgb-format") {
+            Some(Value::String(s)) => Some(match s.as_str() {
+                "rgb-565" => RgbFormat::Rgb565,
+                "rgba-5551" => RgbFormat::Rgba5551,
+                "rgb-555" => RgbFormat::Rgb555,
+                "rgb-888" => RgbFormat::Rgb888,
+                "rgba-8888" => RgbFormat::Rgba8888,
+                "rgbx-8888" => RgbFormat::Rgbx8888,
+                _ => return Err(err("unknown BMP rgb-format")),
+            }),
+            _ => None,
+        };
+        let options = Options { format, rle: flag("use-rle", false), color_space: flag("write-color-space", true) };
+        sink.write_all(&encode((w, h), &rgba, kind, info.resolution, options))?;
         Ok(())
     }
 }
@@ -435,14 +552,14 @@ mod tests {
     fn written_files_read_back_with_the_gimp_defaults() {
         let rgba = [10, 20, 30, 255, 40, 50, 60, 128, 70, 80, 90, 0, 1, 2, 3, 255, 4, 5, 6, 255, 7, 8, 9, 255];
         let res = Resolution { x: 300.0, y: 300.0 };
-        let with_alpha = encode((3, 2), &rgba, Kind::Rgb { alpha: true }, res);
+        let with_alpha = encode((3, 2), &rgba, Kind::Rgb { alpha: true }, res, Options::default());
         assert_eq!((u32_at(&with_alpha, 14), u16_at(&with_alpha, 28), u32_at(&with_alpha, 30)), (124, 32, BI_BITFIELDS));
         let back = decode(&with_alpha).unwrap();
         assert_eq!(pixels(&back).data, rgba);
         assert!(back.layers[0].has_alpha);
         assert!((back.resolution.unwrap().x - 300.0).abs() < 0.02);
 
-        let opaque = encode((3, 2), &rgba, Kind::Rgb { alpha: false }, res);
+        let opaque = encode((3, 2), &rgba, Kind::Rgb { alpha: false }, res, Options::default());
         assert_eq!((u16_at(&opaque, 28), u32_at(&opaque, 30)), (24, BI_RGB));
         let back = decode(&opaque).unwrap();
         assert!(!back.layers[0].has_alpha);
@@ -451,11 +568,30 @@ mod tests {
         // 三色的索引色:4 位元;開回來保留色表。
         let map = vec![[1, 2, 3], [4, 5, 6], [7, 8, 9]];
         let indexed: Vec<u8> = [2, 0, 1].iter().flat_map(|&i: &usize| [map[i][0], map[i][1], map[i][2], 255]).collect();
-        let file = encode((3, 1), &indexed, Kind::Indexed(map.clone()), res);
+        let file = encode((3, 1), &indexed, Kind::Indexed(map.clone()), res, Options::default());
         assert_eq!(u16_at(&file, 28), 4);
         let back = decode(&file).unwrap();
         assert_eq!(back.colormap, Some(map));
         assert_eq!(pixels(&back).data, indexed);
+    }
+
+    #[test]
+    fn export_options_round_trip() {
+        let rgba = [255, 0, 0, 255, 0, 255, 0, 255, 0, 0, 255, 0, 8, 8, 8, 255];
+        let res = Resolution { x: 72.0, y: 72.0 };
+        let options = Options { format: Some(RgbFormat::Rgb565), color_space: false, ..Default::default() };
+        let file = encode((4, 1), &rgba, Kind::Rgb { alpha: true }, res, options);
+        assert_eq!((u32_at(&file, 14), u16_at(&file, 28), u32_at(&file, 30)), (56, 16, BI_BITFIELDS));
+        // 全透明的像素在沒有 alpha 的格式是白色。
+        assert_eq!(pixels(&decode(&file).unwrap()).data[8..12], [255, 255, 255, 255]);
+        for (colors, bpp, compression) in [(3usize, 4, BI_RLE4), (20, 8, BI_RLE8)] {
+            let map: Vec<[u8; 3]> = (0..colors as u8).map(|i| [i * 10, 0, 0]).collect();
+            let line = [1usize, 1, 1, 1, 1, 2, 0, 2, 0, 1, 2];
+            let indexed: Vec<u8> = line.iter().flat_map(|&i| [map[i][0], map[i][1], map[i][2], 255]).collect();
+            let file = encode((line.len() as u32, 1), &indexed, Kind::Indexed(map), res, Options { rle: true, ..Default::default() });
+            assert_eq!((u16_at(&file, 28), u32_at(&file, 30)), (bpp, compression));
+            assert_eq!(pixels(&decode(&file).unwrap()).data, indexed);
+        }
     }
 
     #[test]
