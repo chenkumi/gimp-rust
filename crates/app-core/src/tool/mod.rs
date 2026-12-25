@@ -251,6 +251,11 @@ pub trait Tool: Send {
         ToolOutput::none()
     }
 
+    /// A rotation gesture by `clockwise` degrees on the image. `None` = the tool has nothing to turn.
+    fn turn(&mut self, _clockwise: f32, _env: &ToolEnv) -> Option<ToolOutput> {
+        None
+    }
+
     /// Tool-internal undo (e.g. remove the last polygon vertex). `Some` = handled, the document is not undone.
     fn undo(&mut self, _env: &ToolEnv) -> Option<ToolOutput> {
         None

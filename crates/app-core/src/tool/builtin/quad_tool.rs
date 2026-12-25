@@ -902,6 +902,31 @@ impl Tool for QuadTool {
         self.shown(&shown)
     }
 
+    /// The rotation gesture for a pending 3D or Unified Transform (not in GIMP, where it turns the view).
+    fn turn(&mut self, clockwise: f32, env: &ToolEnv) -> Option<ToolOutput> {
+        let takes = matches!(self.kind, Kind::Depth | Kind::Unified);
+        let s = self.state.as_mut().filter(|s| takes && frame::valid(&s.base, env))?;
+        if self.drag.is_some() {
+            return Some(ToolOutput::none());
+        }
+        if self.kind == Kind::Depth {
+            let mut t = s.three_for(env);
+            // Angle Z grows counter-clockwise.
+            t.angle[2] = (t.angle[2] - f64::from(clockwise).to_radians() + std::f64::consts::PI).rem_euclid(std::f64::consts::TAU) - std::f64::consts::PI;
+            s.set_three(t);
+        } else {
+            let pivot = s.pivot.unwrap_or_else(|| s.middle());
+            let (sin, cos) = clockwise.to_radians().sin_cos();
+            s.to = s.to.map(|p| {
+                let (x, y) = sub(p, pivot);
+                add(pivot, (cos * x - sin * y, sin * x + cos * y))
+            });
+        }
+        s.base.interpolation = interpolation(env);
+        let shown = s.clone();
+        Some(self.shown(&shown))
+    }
+
     fn fields(&self) -> Vec<ToolField> {
         if let Some(s) = self.state.as_ref().filter(|_| self.kind == Kind::Depth) {
             let t = s.three();

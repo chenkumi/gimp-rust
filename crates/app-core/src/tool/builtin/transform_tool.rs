@@ -374,6 +374,19 @@ impl Tool for TransformTool {
         out
     }
 
+    /// Only the Rotate tool takes the rotation gesture (not in GIMP, where it turns the view).
+    fn turn(&mut self, clockwise: f32, env: &ToolEnv) -> Option<ToolOutput> {
+        let f = self.current().filter(|f| self.rotate && frame::valid(f, env))?;
+        if self.drag.is_some() {
+            return Some(ToolOutput::none());
+        }
+        let mut next = f.rotated(clockwise, f.pivot_or_center());
+        next.interpolation = interpolation(env);
+        let out = next.shown(self.handles());
+        self.store(next);
+        Some(out)
+    }
+
     fn pointer(&mut self, e: &PointerEvent, env: &ToolEnv) -> ToolOutput {
         match e.phase {
             PointerPhase::Down => self.press(e, env),

@@ -2707,6 +2707,11 @@ impl Session {
         self.host().fields()
     }
 
+    /// A rotation gesture for the pending transform; `false` when there is none, so the view can take it.
+    pub fn turn_tool(&self, clockwise: f32) -> bool {
+        self.host().turn(clockwise)
+    }
+
     pub fn set_tool_field(&self, name: &str, value: f64) {
         self.host().set_field(name, value);
     }

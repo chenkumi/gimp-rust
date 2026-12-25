@@ -2103,19 +2103,16 @@ fn text_caret(id: gimp_engine::LayerId, text: &str) -> app_core::text_edit::Care
     }
 }
 
-/// A two-finger rotation by `clockwise` degrees on screen: it turns a pending 3D Transform (its Angle Z), else the
-/// view. GIMP's rotate gesture only ever turns the view.
+/// A two-finger rotation by `clockwise` degrees on screen: it turns a pending Rotate, Unified or 3D Transform, else
+/// the view. GIMP's rotate gesture only ever turns the view.
 fn gesture_rotate(clockwise: f32) {
-    let s = session();
-    let Some(z) = s.tool_fields().into_iter().find(|f| f.name == "angle-z") else {
-        global::<Turn>().update(|t| t.0.rotate(clockwise));
-        return;
-    };
-    // Angle Z grows counter-clockwise on the image; a view flipped once shows it the other way round.
+    // A view flipped once shows a turn of the image the other way round.
     let view = global::<Turn>().get_untracked().0;
-    let by = f64::from(if view.flip_h != view.flip_v { clockwise } else { -clockwise });
-    s.set_tool_field("angle-z", (z.value + by + 180.0).rem_euclid(360.0) - 180.0);
-    refresh_model();
+    if session().turn_tool(if view.flip_h != view.flip_v { -clockwise } else { clockwise }) {
+        refresh_model();
+    } else {
+        global::<Turn>().update(|t| t.0.rotate(clockwise));
+    }
 }
 
 /// Keyboard: the active tool gets the key first (Escape cancels a stroke); otherwise GIMP's default shortcuts: each

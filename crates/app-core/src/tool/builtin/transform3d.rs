@@ -273,4 +273,11 @@ mod tests {
         let p = t.project((100.0, 50.0), PIVOT, SIZE).unwrap();
         assert!((p.0 - 50.0).abs() < 1e-3 && (p.1 - 100.0).abs() < 1e-3, "{p:?}");
     }
+
+    #[test]
+    fn a_negative_angle_z_turns_clockwise_on_the_image() {
+        let t = super::Three { angle: [0.0, 0.0, -std::f64::consts::FRAC_PI_2], ..super::Three::new((50.0, 50.0)) };
+        let (x, y) = t.project((60.0, 50.0), (50.0, 50.0), (100.0, 100.0)).unwrap();
+        assert!((x - 50.0).abs() < 1e-3 && (y - 60.0).abs() < 1e-3, "{x} {y}");
+    }
 }

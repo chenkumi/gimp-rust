@@ -956,6 +956,14 @@ impl ToolHost {
         }
     }
 
+    /// A rotation gesture; `false` when the active tool has nothing to turn.
+    pub fn turn(&mut self, clockwise: f32) -> bool {
+        let Some(Some(out)) = self.with_tool(|t, env| t.turn(clockwise, env)) else { return false };
+        self.apply(out);
+        self.settle();
+        true
+    }
+
     /// Undo / Redo: the tool gets the first chance (e.g. remove the last polygon vertex).
     pub fn undo(&mut self) {
         if let Some(Some(out)) = self.with_tool(|t, env| t.undo(env)) {
