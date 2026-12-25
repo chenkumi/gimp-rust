@@ -265,6 +265,12 @@ pub enum MaskInit {
     Black,
     FromSelection,
     FromLayerAlpha,
+    /// *Transfer layer's alpha channel*:同 `FromLayerAlpha`,之後圖層本身改成完全不透明。
+    AlphaTransfer,
+    /// 某個通道。
+    Channel(crate::ChannelId),
+    /// *Grayscale copy of layer*。
+    GrayCopy,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -1075,7 +1081,8 @@ pub enum Command {
     /// Quick Mask 標記被選取的區域(`true`)或被遮住的區域(`false`);Quick Mask 開著時通道當場反相。
     SetQuickMaskInverted { doc: DocId, inverted: bool },
     /// 新增或移除圖層遮罩。
-    SetLayerMask { doc: DocId, layer: LayerId, mask: Option<MaskInit> },
+    /// `invert`:建立後反相(`layer-add-mask-invert`);移除遮罩時忽略。
+    SetLayerMask { doc: DocId, layer: LayerId, mask: Option<MaskInit>, invert: bool },
     /// Layer > Mask > Apply Layer Mask:遮罩乘進 Alpha 色版後移除(沒有 Alpha 色版時先加上)。
     ApplyLayerMask { doc: DocId, layer: LayerId },
     /// Layer > Mask > Show / Edit / Disable Layer Mask(`None` = 不改)。

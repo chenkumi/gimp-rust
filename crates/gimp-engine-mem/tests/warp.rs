@@ -144,7 +144,7 @@ fn animation_frames_scale_the_map_and_the_source_is_untouched() {
 #[test]
 fn warp_with_the_mask_being_edited_warps_the_mask() {
     let (e, doc, layer) = setup();
-    e.execute(Command::SetLayerMask { doc, layer, mask: Some(gimp_engine::command::MaskInit::White) }).unwrap();
+    e.execute(Command::SetLayerMask { doc, layer, mask: Some(gimp_engine::command::MaskInit::White), invert: false }).unwrap();
     e.execute(Command::Warp { doc, layer, map: drag_right(), interpolation: Interpolation::None }).unwrap();
     // The colour bar stays where it was; the (all white) mask has nothing to show of the drag, so the picture is unchanged.
     assert!(!red(&e, doc, 31, 32));

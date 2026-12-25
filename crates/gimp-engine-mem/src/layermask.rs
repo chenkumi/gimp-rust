@@ -33,7 +33,47 @@ fn alpha_of(px: &[u8]) -> u8 {
     }
 }
 
-/// 新遮罩;`selection` 是文件目前的選取(沒有選取 = 全 0,與 GIMP 相同)。
+/// 遮罩在圖層範圍內反相。
+pub fn invert(mask: &mut LayerMask, layer: Rect) {
+    for c in Layer::coords_in(layer) {
+        let tr = Layer::tile_rect(c);
+        let part = crate::apply::intersect(tr, layer);
+        let mut tile = mask.tiles.get(&c).map_or_else(|| vec![0u8; T], |t| t.to_vec());
+        for y in part.y..part.y + part.h as i32 {
+            let at = (y - tr.y) as usize * STORE_TILE as usize + (part.x - tr.x) as usize;
+            tile[at..at + part.w as usize].iter_mut().for_each(|v| *v = 255 - *v);
+        }
+        mask.tiles.insert(c, TileData::from(tile));
+    }
+}
+
+/// *Transfer layer's alpha channel* 的後半:圖層的 Alpha 全部設成不透明(顏色不動,沒有分塊的地方成為不透明黑)。
+pub fn clear_alpha(layer: &mut Layer) {
+    if !layer.has_alpha {
+        return;
+    }
+    let bpp = layer.bpp;
+    let opaque: Vec<u8> = match bpp {
+        16 => 1.0f32.to_le_bytes().to_vec(),
+        8 => vec![255, 255],
+        _ => vec![255],
+    };
+    let local = layer.local_rect();
+    for c in Layer::coords_in(local) {
+        let tr = Layer::tile_rect(c);
+        let part = crate::apply::intersect(tr, local);
+        let tile = layer.tile_for_write(c);
+        for y in part.y..part.y + part.h as i32 {
+            for x in part.x..part.x + part.w as i32 {
+                let end = ((y - tr.y) as usize * STORE_TILE as usize + (x - tr.x) as usize + 1) * bpp;
+                tile[end - opaque.len()..end].copy_from_slice(&opaque);
+            }
+        }
+    }
+    layer.generation = crate::state::next_gen();
+}
+
+/// 新遮罩;`selection` 是文件目前的選取(`Channel` 時是那個通道的內容)(沒有選取 = 全 0,與 GIMP 相同)。
 pub fn create(layer: &Layer, init: MaskInit, selection: Option<&Selection>) -> LayerMask {
     let mut tiles: HashMap<TileCoord, TileData> = HashMap::new();
     let local = layer.local_rect();
@@ -44,7 +84,7 @@ pub fn create(layer: &Layer, init: MaskInit, selection: Option<&Selection>) -> L
             }
         }
         MaskInit::Black => {}
-        MaskInit::FromSelection => {
+        MaskInit::FromSelection | MaskInit::Channel(_) => {
             for c in Layer::coords_in(local) {
                 let tr = Layer::tile_rect(c);
                 let part = crate::apply::intersect(tr, local);
@@ -62,7 +102,29 @@ pub fn create(layer: &Layer, init: MaskInit, selection: Option<&Selection>) -> L
                 }
             }
         }
-        MaskInit::FromLayerAlpha => {
+        MaskInit::GrayCopy => {
+            // `gimp_layer_create_mask` 的 `GIMP_ADD_MASK_COPY`:轉灰階;有 Alpha 時在線性光下壓平到透明上(乘上 Alpha)。
+            let bpp = layer.bpp;
+            for c in Layer::coords_in(local) {
+                let Some(src) = layer.tiles.get(&c) else { continue };
+                let tr = Layer::tile_rect(c);
+                let part = crate::apply::intersect(tr, local);
+                let mut tile = vec![0u8; T];
+                for y in part.y..part.y + part.h as i32 {
+                    for x in part.x..part.x + part.w as i32 {
+                        let at = (y - tr.y) as usize * STORE_TILE as usize + (x - tr.x) as usize;
+                        let p = crate::px8(&src[at * bpp..(at + 1) * bpp], layer.raw).map(|v| v as f32 / 255.0);
+                        let gray = crate::apply::gray_of(gimp_engine::Rgba { r: p[0], g: p[1], b: p[2], a: 1.0 }).r;
+                        let v = if layer.has_alpha { crate::fcomp::encode(crate::fcomp::decode(gray) * p[3]) } else { gray };
+                        tile[at] = (v.clamp(0.0, 1.0) * 255.0 + 0.5) as u8;
+                    }
+                }
+                if tile.iter().any(|&v| v != 0) {
+                    tiles.insert(c, TileData::from(tile));
+                }
+            }
+        }
+        MaskInit::FromLayerAlpha | MaskInit::AlphaTransfer => {
             let bpp = layer.bpp;
             for c in Layer::coords_in(local) {
                 let part = crate::apply::intersect(Layer::tile_rect(c), local);

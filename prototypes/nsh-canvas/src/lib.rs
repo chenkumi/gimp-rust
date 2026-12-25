@@ -4285,6 +4285,8 @@ fn layer_menu_entries() -> Vec<Entry> {
                             intent_entry("Black (full transparency)", Intent::AddLayerMask(MaskInit::Black)),
                             intent_entry("Selection", Intent::AddLayerMask(MaskInit::FromSelection)),
                             intent_entry("Alpha channel", Intent::AddLayerMask(MaskInit::FromLayerAlpha)),
+                            intent_entry("Transfer alpha channel", Intent::AddLayerMask(MaskInit::AlphaTransfer)),
+                            intent_entry("Grayscale copy of layer", Intent::AddLayerMask(MaskInit::GrayCopy)),
                         ],
                     ),
                     intent_entry("Apply layer mask", Intent::ApplyLayerMask),

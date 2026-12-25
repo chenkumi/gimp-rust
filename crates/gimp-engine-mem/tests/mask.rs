@@ -42,9 +42,9 @@ fn a_mask_hides_shows_applies_and_converts_to_a_selection() {
     assert!(e.execute(Command::FillMask { doc: d, layer: l, value: 255 }).is_err(), "no mask yet");
 
     // 黑色遮罩:整層看不見;填入選取範圍(左半邊)的白色後,左半邊出現。
-    e.execute(Command::SetLayerMask { doc: d, layer: l, mask: Some(MaskInit::Black) }).unwrap();
+    e.execute(Command::SetLayerMask { doc: d, layer: l, mask: Some(MaskInit::Black), invert: false }).unwrap();
     assert!(has_mask());
-    assert!(e.execute(Command::SetLayerMask { doc: d, layer: l, mask: Some(MaskInit::White) }).is_err(), "only one mask");
+    assert!(e.execute(Command::SetLayerMask { doc: d, layer: l, mask: Some(MaskInit::White), invert: false }).is_err(), "only one mask");
     assert_eq!(px(&e, d, 0, 0), CLEAR);
     select(&e, d, SelectionShape::Rect(Rect::new(0, 0, 4, 4)));
     e.execute(Command::FillMask { doc: d, layer: l, value: 255 }).unwrap();
@@ -88,7 +88,7 @@ fn a_mask_hides_shows_applies_and_converts_to_a_selection() {
     assert_eq!(px(&e, d, 7, 0), CLEAR);
 
     // 刪除:圖層完整顯示(右半邊從未被填色,仍是紅色像素,只是之前被遮罩藏住)。
-    e.execute(Command::SetLayerMask { doc: d, layer: l, mask: None }).unwrap();
+    e.execute(Command::SetLayerMask { doc: d, layer: l, mask: None, invert: false }).unwrap();
     assert!(!has_mask());
     assert_eq!(px(&e, d, 7, 0), RED);
 }
@@ -97,22 +97,22 @@ fn a_mask_hides_shows_applies_and_converts_to_a_selection() {
 fn masks_start_from_white_selection_or_alpha() {
     let e = MemEngine::new();
     let (d, l) = doc(&e);
-    e.execute(Command::SetLayerMask { doc: d, layer: l, mask: Some(MaskInit::White) }).unwrap();
+    e.execute(Command::SetLayerMask { doc: d, layer: l, mask: Some(MaskInit::White), invert: false }).unwrap();
     assert_eq!(px(&e, d, 5, 2), RED);
-    e.execute(Command::SetLayerMask { doc: d, layer: l, mask: None }).unwrap();
+    e.execute(Command::SetLayerMask { doc: d, layer: l, mask: None, invert: false }).unwrap();
     // 從選取:選取外看不見;沒有選取時是黑的(GIMP 同)。
     select(&e, d, SelectionShape::Rect(Rect::new(2, 0, 3, 4)));
-    e.execute(Command::SetLayerMask { doc: d, layer: l, mask: Some(MaskInit::FromSelection) }).unwrap();
+    e.execute(Command::SetLayerMask { doc: d, layer: l, mask: Some(MaskInit::FromSelection), invert: false }).unwrap();
     assert_eq!(px(&e, d, 1, 0), CLEAR);
     assert_eq!(px(&e, d, 2, 0), RED);
     assert_eq!(px(&e, d, 5, 0), CLEAR);
-    e.execute(Command::SetLayerMask { doc: d, layer: l, mask: None }).unwrap();
+    e.execute(Command::SetLayerMask { doc: d, layer: l, mask: None, invert: false }).unwrap();
     select(&e, d, SelectionShape::None);
-    e.execute(Command::SetLayerMask { doc: d, layer: l, mask: Some(MaskInit::FromSelection) }).unwrap();
+    e.execute(Command::SetLayerMask { doc: d, layer: l, mask: Some(MaskInit::FromSelection), invert: false }).unwrap();
     assert_eq!(px(&e, d, 2, 0), CLEAR, "an empty selection makes an empty mask");
-    e.execute(Command::SetLayerMask { doc: d, layer: l, mask: None }).unwrap();
+    e.execute(Command::SetLayerMask { doc: d, layer: l, mask: None, invert: false }).unwrap();
     // 從 Alpha:沒有 Alpha 色版的圖層整層不透明 = 白。
-    e.execute(Command::SetLayerMask { doc: d, layer: l, mask: Some(MaskInit::FromLayerAlpha) }).unwrap();
+    e.execute(Command::SetLayerMask { doc: d, layer: l, mask: Some(MaskInit::FromLayerAlpha), invert: false }).unwrap();
     assert_eq!(px(&e, d, 7, 3), RED);
 }
 
@@ -120,7 +120,7 @@ fn masks_start_from_white_selection_or_alpha() {
 fn masks_survive_an_xcf_round_trip() {
     let e = MemEngine::new();
     let (d, l) = doc(&e);
-    e.execute(Command::SetLayerMask { doc: d, layer: l, mask: Some(MaskInit::Black) }).unwrap();
+    e.execute(Command::SetLayerMask { doc: d, layer: l, mask: Some(MaskInit::Black), invert: false }).unwrap();
     select(&e, d, SelectionShape::Rect(Rect::new(1, 1, 3, 2)));
     e.execute(Command::FillMask { doc: d, layer: l, value: 255 }).unwrap();
     select(&e, d, SelectionShape::None);
@@ -160,7 +160,7 @@ fn masks_work_and_round_trip_in_16_bit_images() {
         u16::from_le_bytes([f.data[x * 8 + 6], f.data[x * 8 + 7]])
     };
     assert_eq!(alpha(0), 65535);
-    e.execute(Command::SetLayerMask { doc: d, layer: l, mask: Some(MaskInit::Black) }).unwrap();
+    e.execute(Command::SetLayerMask { doc: d, layer: l, mask: Some(MaskInit::Black), invert: false }).unwrap();
     assert_eq!(alpha(0), 0);
     select(&e, d, SelectionShape::Rect(Rect::new(0, 0, 2, 4)));
     e.execute(Command::FillMask { doc: d, layer: l, value: 128 }).unwrap();
@@ -180,7 +180,7 @@ fn masks_work_and_round_trip_in_16_bit_images() {
 fn geometry_and_merges_carry_the_mask() {
     let e = MemEngine::new();
     let (d, l) = doc(&e); // 8×4
-    e.execute(Command::SetLayerMask { doc: d, layer: l, mask: Some(MaskInit::Black) }).unwrap();
+    e.execute(Command::SetLayerMask { doc: d, layer: l, mask: Some(MaskInit::Black), invert: false }).unwrap();
     select(&e, d, SelectionShape::Rect(Rect::new(0, 0, 4, 4)));
     e.execute(Command::FillMask { doc: d, layer: l, value: 255 }).unwrap();
     select(&e, d, SelectionShape::None);
@@ -238,7 +238,7 @@ fn paint(e: &MemEngine, d: DocId, l: LayerId, color: Rgba, erase: bool, x: f32) 
 fn the_brush_paints_the_mask_when_it_is_the_edit_target() {
     let e = MemEngine::new();
     let (d, l) = doc(&e);
-    e.execute(Command::SetLayerMask { doc: d, layer: l, mask: Some(MaskInit::Black) }).unwrap();
+    e.execute(Command::SetLayerMask { doc: d, layer: l, mask: Some(MaskInit::Black), invert: false }).unwrap();
     // 白色畫在遮罩上:圖層在那裡出現,圖層本身的像素沒被畫。
     paint(&e, d, l, Rgba { r: 1.0, g: 1.0, b: 1.0, a: 1.0 }, false, 4.0);
     assert_eq!(px(&e, d, 4, 2), RED);
@@ -272,7 +272,7 @@ fn masks_round_trip_in_float_images() {
             .unwrap()
             .created_docs[0];
         let l = e.document(d).unwrap().layers[0].id;
-        e.execute(Command::SetLayerMask { doc: d, layer: l, mask: Some(MaskInit::Black) }).unwrap();
+        e.execute(Command::SetLayerMask { doc: d, layer: l, mask: Some(MaskInit::Black), invert: false }).unwrap();
         select(&e, d, SelectionShape::Rect(Rect::new(0, 0, 2, 4)));
         e.execute(Command::FillMask { doc: d, layer: l, value: 255 }).unwrap();
         let path = std::env::temp_dir().join(format!("gimp-rust-mask-{name}-{}.xcf", std::process::id()));

@@ -265,11 +265,11 @@ fn a_pass_through_group_blends_its_children_with_the_layers_below() {
     set(&e, d, g, LayerPatch { opacity: Some(0.5), ..Default::default() });
     assert!(near(flat_px(&e, d), [128, 0, 0]), "{:?}", flat_px(&e, d));
     assert!(near(shown_px(&e, d), [128, 0, 0]), "{:?}", shown_px(&e, d));
-    e.execute(Command::SetLayerMask { doc: d, layer: g, mask: Some(gimp_engine::command::MaskInit::White) }).unwrap();
+    e.execute(Command::SetLayerMask { doc: d, layer: g, mask: Some(gimp_engine::command::MaskInit::White), invert: false }).unwrap();
     assert!(near(flat_px(&e, d), [128, 0, 0]), "{:?}", flat_px(&e, d));
     set(&e, d, g, LayerPatch { opacity: Some(1.0), ..Default::default() });
-    e.execute(Command::SetLayerMask { doc: d, layer: g, mask: None }).unwrap();
-    e.execute(Command::SetLayerMask { doc: d, layer: g, mask: Some(gimp_engine::command::MaskInit::Black) }).unwrap();
+    e.execute(Command::SetLayerMask { doc: d, layer: g, mask: None, invert: false }).unwrap();
+    e.execute(Command::SetLayerMask { doc: d, layer: g, mask: Some(gimp_engine::command::MaskInit::Black), invert: false }).unwrap();
     assert!(near(flat_px(&e, d), [255, 0, 0]), "{:?}", flat_px(&e, d));
     assert!(near(shown_px(&e, d), [255, 0, 0]), "{:?}", shown_px(&e, d));
     // Showing the mask turns the group into a plain Normal layer showing the mask's grey (`gimp_layer_update_effective_mode`):
@@ -280,7 +280,7 @@ fn a_pass_through_group_blends_its_children_with_the_layers_below() {
     assert!(near(shown_px(&e, d), [255, 0, 0]), "{:?}", shown_px(&e, d));
     // Children that are all Normal give the same result as an isolated group (GIMP strength-reduces it to one).
     set(&e, d, child, LayerPatch { blend: Some(BlendMode::Normal), ..Default::default() });
-    e.execute(Command::SetLayerMask { doc: d, layer: g, mask: None }).unwrap();
+    e.execute(Command::SetLayerMask { doc: d, layer: g, mask: None, invert: false }).unwrap();
     set(&e, d, g, LayerPatch { opacity: Some(0.5), ..Default::default() });
     assert!(near(flat_px(&e, d), [128, 0, 128]), "{:?}", flat_px(&e, d));
     // Only a group can pass through.
@@ -292,7 +292,7 @@ fn a_group_mask_hides_the_group_and_follows_the_group_when_it_grows() {
     use gimp_engine::command::MaskInit;
     let e = MemEngine::new();
     let (d, g, r) = red_group(&e);
-    e.execute(Command::SetLayerMask { doc: d, layer: g, mask: Some(MaskInit::Black) }).unwrap();
+    e.execute(Command::SetLayerMask { doc: d, layer: g, mask: Some(MaskInit::Black), invert: false }).unwrap();
     assert!(near(flat_px(&e, d), [255, 255, 255]), "a black mask hides the group");
     assert!(near(shown_px(&e, d), [255, 255, 255]));
     e.execute(Command::FillMask { doc: d, layer: g, value: 255 }).unwrap();
@@ -340,7 +340,7 @@ fn a_group_mask_and_the_pass_through_mode_survive_xcf() {
     use gimp_engine::command::MaskInit;
     let e = MemEngine::new();
     let (d, g, _) = red_group(&e);
-    e.execute(Command::SetLayerMask { doc: d, layer: g, mask: Some(MaskInit::Black) }).unwrap();
+    e.execute(Command::SetLayerMask { doc: d, layer: g, mask: Some(MaskInit::Black), invert: false }).unwrap();
     let path = std::env::temp_dir().join(format!("gimp-rust-group-mask-{}.xcf", std::process::id()));
     e.execute(Command::SaveDocument { doc: d, path: path.clone() }).unwrap();
     let e2 = MemEngine::new();
@@ -349,7 +349,7 @@ fn a_group_mask_and_the_pass_through_mode_survive_xcf() {
     assert!(near(flat_px(&e2, n), [255, 255, 255]), "the black mask is still there: {:?}", flat_px(&e2, n));
     let g2 = e2.document(n).unwrap().layers[0].id;
     e2.execute(Command::SetLayer { doc: n, layer: g2, patch: LayerPatch { blend: Some(gimp_engine::BlendMode::PassThrough), ..Default::default() } }).unwrap();
-    e2.execute(Command::SetLayerMask { doc: n, layer: g2, mask: None }).unwrap();
+    e2.execute(Command::SetLayerMask { doc: n, layer: g2, mask: None, invert: false }).unwrap();
     let path = std::env::temp_dir().join(format!("gimp-rust-group-pt-{}.xcf", std::process::id()));
     e2.execute(Command::SaveDocument { doc: n, path: path.clone() }).unwrap();
     let e3 = MemEngine::new();
@@ -379,7 +379,7 @@ fn fill_paints_the_group_mask_when_the_mask_is_the_edit_target() {
     use gimp_engine::command::MaskInit;
     let e = MemEngine::new();
     let (d, g, _) = red_group(&e);
-    e.execute(Command::SetLayerMask { doc: d, layer: g, mask: Some(MaskInit::Black) }).unwrap();
+    e.execute(Command::SetLayerMask { doc: d, layer: g, mask: Some(MaskInit::Black), invert: false }).unwrap();
     assert!(near(flat_px(&e, d), [255, 255, 255]));
     e.execute(Command::Fill { doc: d, layer: g, color: Rgba { r: 1.0, g: 1.0, b: 1.0, a: 1.0 } }).unwrap();
     assert!(near(flat_px(&e, d), [255, 0, 0]), "a white fill on the mask shows the group");

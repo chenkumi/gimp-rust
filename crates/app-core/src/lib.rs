@@ -3167,7 +3167,7 @@ impl Session {
             | Intent::ScaleLayer { .. } => self.fail("Select only one layer"),
             // `layers-actions.c`: the mask actions work on every selected layer that can take them.
             Intent::AddLayerMask(init) => {
-                let commands = rows.iter().filter(|l| !l.has_mask).map(|l| Command::SetLayerMask { doc, layer: l.id, mask: Some(init) }).collect();
+                let commands = rows.iter().filter(|l| !l.has_mask).map(|l| Command::SetLayerMask { doc, layer: l.id, mask: Some(init), invert: false }).collect();
                 self.layer_batch(name, "Add Layer Masks", commands);
             }
             Intent::ApplyLayerMask => {
@@ -3175,7 +3175,7 @@ impl Session {
                 self.layer_batch(name, "Apply Layer Masks", commands);
             }
             Intent::DeleteLayerMask => {
-                let commands = rows.iter().filter(|l| l.has_mask).map(|l| Command::SetLayerMask { doc, layer: l.id, mask: None }).collect();
+                let commands = rows.iter().filter(|l| l.has_mask).map(|l| Command::SetLayerMask { doc, layer: l.id, mask: None, invert: false }).collect();
                 self.layer_batch(name, "Delete Layer Masks", commands);
             }
             _ => return false,
@@ -3423,7 +3423,7 @@ impl Session {
             }
             Intent::AddLayerMask(init) => {
                 let Some(layer) = active else { return };
-                sync(Command::SetLayerMask { doc, layer, mask: Some(init) })
+                sync(Command::SetLayerMask { doc, layer, mask: Some(init), invert: false })
             }
             Intent::ApplyLayerMask => {
                 let Some(layer) = active else { return };
@@ -3431,7 +3431,7 @@ impl Session {
             }
             Intent::DeleteLayerMask => {
                 let Some(layer) = active else { return };
-                sync(Command::SetLayerMask { doc, layer, mask: None })
+                sync(Command::SetLayerMask { doc, layer, mask: None, invert: false })
             }
             Intent::ToggleMask(flag) => {
                 let Some(l) = m.layers.iter().find(|l| l.active) else { return };

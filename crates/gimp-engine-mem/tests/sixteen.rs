@@ -372,7 +372,7 @@ fn painting_on_a_layer_mask_works_in_a_16_bit_document() {
     let e = MemEngine::new();
     let doc = new_doc(&e, PixelFormat::RGBA16, BlendSpace::Linear, Some(Rgba { r: 1.0, g: 0.0, b: 0.0, a: 1.0 })).unwrap();
     let l = e.document(doc).unwrap().layers[0].id;
-    e.execute(Command::SetLayerMask { doc: doc, layer: l, mask: Some(MaskInit::Black) }).unwrap();
+    e.execute(Command::SetLayerMask { doc: doc, layer: l, mask: Some(MaskInit::Black), invert: false }).unwrap();
     let alpha = |x: usize| u16_at(&e.flatten(doc).unwrap().data, x, 3);
     assert_eq!((alpha(0), alpha(299)), (0, 0), "a black mask hides the layer");
 

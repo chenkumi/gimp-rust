@@ -2388,15 +2388,29 @@ fn apply_inner(work: &mut Work, cmd: Command, env: &Env<'_>) -> Result<CommandOu
                 s.retouch = Some(crate::retouch::Retouch::new(effect));
             }
         }
-        Command::SetLayerMask { layer, mask, .. } => {
-            let sel = work.state.selection.clone();
+        Command::SetLayerMask { layer, mask, invert, .. } => {
+            let sel = match mask {
+                Some(gimp_engine::command::MaskInit::Channel(id)) => work.state.channels.iter().find(|c| c.id == id).ok_or_else(|| EngineError::NotAllowed("no such channel".into()))?.mask.clone(),
+                _ => work.state.selection.clone(),
+            };
             let l = work.state.layer_mut(layer).ok_or(EngineError::LayerNotFound(env.doc, layer))?;
             match mask {
                 Some(init) => {
                     if l.mask.is_some() {
                         return Err(EngineError::NotAllowed("the layer already has a mask".into()));
                     }
-                    l.mask = Some(layermask::create(l, init, sel.as_deref()));
+                    let transfer = init == gimp_engine::command::MaskInit::AlphaTransfer;
+                    if transfer && l.locked {
+                        return Err(EngineError::NotAllowed("layer is locked".into()));
+                    }
+                    let mut mask = layermask::create(l, init, sel.as_deref());
+                    if invert {
+                        layermask::invert(&mut mask, l.local_rect());
+                    }
+                    if transfer {
+                        layermask::clear_alpha(l);
+                    }
+                    l.mask = Some(mask);
                 }
                 None => {
                     if l.mask.take().is_none() {
