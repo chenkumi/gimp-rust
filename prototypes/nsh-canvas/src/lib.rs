@@ -5858,11 +5858,28 @@ fn histogram_section() -> impl IntoElement {
 /// One Undo History row: the state's name, dimmed once undone, highlighted while current.
 fn history_row(item: ReadSignal<(usize, gimp_engine::HistoryId, String)>, _index: ReadSignal<usize>) -> impl IntoElement {
     let at = move || item.get().0;
+    // The step's picture, once it has been computed.
+    let picture = move || {
+        let _ = model().overview_serial;
+        session().history_thumbnail(item.get().1)
+    };
+    let source = move || picture().map(|o| ImageSrc::rgba(o.w, o.h, o.rgba.clone()));
     button()
         .flex_row()
         .items_center()
+        .gap(px(GAP))
         .px(px(PAD))
-        .h(px(28.0))
+        .h(px(32.0))
+        .child(view().w(px(28.0)).h(px(28.0)).flex_row().items_center().justify_center().child(when(
+            move || picture().is_some(),
+            move || {
+                let size = move || picture().map_or((28.0, 28.0), |o| {
+                    let k = 28.0 / o.w.max(o.h).max(1) as f32;
+                    ((o.w as f32 * k).max(1.0), (o.h as f32 * k).max(1.0))
+                });
+                image(move || source().unwrap_or_else(|| ImageSrc::rgba(1, 1, vec![0; 4]))).w(move || Length::from(px(size().0))).h(move || Length::from(px(size().1)))
+            },
+        )))
         .bg(move || rgb(if model().history_current == at() { BTN_ON() } else { PANEL() }))
         .on_press(move || dispatch(Intent::GotoHistory(item.get().1)))
         .child(text(move || item.get().2).text_color(move || rgb(if at() == model().history_current { ON_ACCENT() } else if at() < model().history_current { TEXT() } else { MUTED() })))
@@ -5871,6 +5888,8 @@ fn history_row(item: ReadSignal<(usize, gimp_engine::HistoryId, String)>, _index
 /// Rows of the Undo History: the initial state (index 0), then every step with its 1-based position.
 fn history_rows() -> Vec<(usize, gimp_engine::HistoryId, String)> {
     let m = model();
+    // Starts computing the current step's picture.
+    let _ = session().overview();
     std::iter::once((0, m.history_initial, "Original".to_owned())).chain(m.history.iter().enumerate().map(|(i, (id, label))| (i + 1, *id, label.clone()))).collect()
 }
 

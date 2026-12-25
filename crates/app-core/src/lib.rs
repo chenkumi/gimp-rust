@@ -1171,6 +1171,8 @@ struct Shared {
     /// The Navigation panel's picture with the revision it shows, and the revision a background job runs for.
     overview: Mutex<Option<(u64, Arc<Overview>)>>,
     overview_job: Mutex<Option<u64>>,
+    /// Undo History 各步驟的縮圖:步驟是目前狀態時算出的總覽圖(GIMP 在步驟產生時做 `gimp_undo_create_preview`)。
+    history_thumbs: Mutex<Vec<(gimp_engine::HistoryId, Arc<Overview>)>>,
     /// The selection changed and the tool has not been told yet (it is told once the new outline is ready).
     selection_unannounced: std::sync::atomic::AtomicBool,
     /// The text layer whose font, size and so on the Text tool options last took over.
@@ -1457,6 +1459,7 @@ impl Session {
             histogram_job: Mutex::new(None),
             overview: Mutex::new(None),
             overview_job: Mutex::new(None),
+            history_thumbs: Mutex::new(Vec::new()),
             region: Mutex::new(None),
             region_job: Default::default(),
             selection_unannounced: std::sync::atomic::AtomicBool::new(false),
@@ -2769,9 +2772,23 @@ impl Session {
         if *job != Some(revision) {
             *job = Some(revision);
             let sh = self.0.clone();
+            let step = {
+                let m = s.model.lock().unwrap();
+                m.history_current.checked_sub(1).and_then(|i| m.history.get(i)).map_or(m.history_initial, |h| h.0)
+            };
             std::thread::spawn(move || {
                 let picture = sample::overview(&sh.engine, sh.doc).map(|(w, h, rgba)| Arc::new(Overview { w, h, rgba }));
                 if let Some(p) = picture {
+                    // 計算期間文件又變了就不知道這張圖屬於哪一步。
+                    let history: Option<Vec<gimp_engine::HistoryId>> = {
+                        let m = sh.model.lock().unwrap();
+                        (m.revision == revision).then(|| std::iter::once(m.history_initial).chain(m.history.iter().map(|h| h.0)).collect())
+                    };
+                    if let Some(history) = history {
+                        let mut thumbs = sh.history_thumbs.lock().unwrap();
+                        thumbs.retain(|(id, _)| *id != step && history.contains(id));
+                        thumbs.push((step, p.clone()));
+                    }
                     *sh.overview.lock().unwrap() = Some((revision, p));
                 }
                 let mut job = sh.overview_job.lock().unwrap();
@@ -2789,6 +2806,11 @@ impl Session {
             });
         }
         stale
+    }
+
+    /// The picture of an Undo History step, when it has been the current one while the overview was computed.
+    pub fn history_thumbnail(&self, id: gimp_engine::HistoryId) -> Option<Arc<Overview>> {
+        self.0.history_thumbs.lock().unwrap().iter().find(|(i, _)| *i == id).map(|(_, o)| o.clone())
     }
 
     /// The installed font families. The first call starts reading them on a thread and returns `None`;
