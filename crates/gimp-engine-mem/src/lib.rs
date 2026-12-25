@@ -69,6 +69,7 @@ fn exchange_file() -> std::path::PathBuf {
 }
 mod layermask;
 mod selection;
+mod cold;
 mod composite;
 mod crop;
 mod imgxform;
@@ -281,6 +282,9 @@ struct DocSlot {
     core: Mutex<Core>,
     cache: Mutex<CompositeCache>,
     preview: Mutex<Option<Preview>>,
+    interactive: AtomicBool,
+    draft_once: AtomicBool,
+    draft: Mutex<Option<RenderBatch>>,
     /// 尚未套用的變形預覽(不屬於任何交易);鎖的順序在 `core` 之前。
     transforming: Mutex<Option<preview::MovePreview>>,
     /// 每份文件單一寫入者。
@@ -542,6 +546,50 @@ impl MemEngine {
         Ok(())
     }
 
+    /// The canvas may show a reduced filter result while the exact transaction runs.
+    pub fn interactive_tiles(&self, request: &RenderRequest, known: &[TileVersion]) -> Result<RenderBatch> {
+        let slot = self.inner.slot(request.doc)?;
+        if request.include_pending && request.format == DisplayFormat::Bgra8 {
+            slot.interactive.store(true, Ordering::Relaxed);
+            if let Some(mut batch) = slot.draft.lock().unwrap().clone() {
+                batch.tiles.retain(|t| {
+                    if known.iter().any(|v| v.key == t.key && v.version == t.version) {
+                        batch.unchanged.push(t.key);
+                        false
+                    } else {
+                        true
+                    }
+                });
+                return Ok(batch);
+            }
+            if slot.draft_once.swap(false, Ordering::Relaxed) && !slot.busy.load(Ordering::Relaxed) {
+                let (state, revision) = {
+                    let core = slot.core.lock().unwrap();
+                    (core.state().clone(), core.revision)
+                };
+                if let Some(mut batch) = preview::canvas_draft(&state, request, revision) {
+                    display_color(&slot, &mut batch);
+                    return Ok(batch);
+                }
+            }
+        }
+        self.render_tiles(request, known)
+    }
+
+    /// Only the foreground document needs resident display and prefix caches.
+    pub fn park_display_cache(&self, doc: DocId) -> Result<()> {
+        let slot = self.inner.slot(doc)?;
+        {
+            let mut preview = slot.preview.lock().unwrap();
+            if let Some(cache) = preview.as_mut().and_then(|p| p.cache.as_mut()) {
+                cache.clear();
+            }
+        }
+        slot.cache.lock().unwrap().park();
+        slot.expanded.lock().unwrap().take();
+        Ok(())
+    }
+
     pub fn stats(&self, doc: DocId) -> Result<Stats> {
         let slot = self.inner.slot(doc)?;
         let preview = slot.preview.lock().unwrap();
@@ -716,6 +764,9 @@ impl Inner {
             }),
             cache: Mutex::default(),
             preview: Mutex::new(None),
+            interactive: AtomicBool::new(false),
+            draft_once: AtomicBool::new(true),
+            draft: Mutex::new(None),
             transforming: Mutex::new(None),
             busy: AtomicBool::new(false),
             next_layer_id: Arc::new(AtomicU64::new(max_layer + 1)),
@@ -792,6 +843,9 @@ impl Inner {
         }
         if let Some((m, old, new)) = turned {
             imgxform::turn_guides(&mut core.mirror_guides, &m, old, new);
+        }
+        if state.layers.len() > 1 && state.layers.iter().zip(&core.state().layers).any(|(a, b)| a.id == b.id && a.opacity != b.opacity) {
+            slot.draft_once.store(true, Ordering::Relaxed);
         }
         let keep = core.current;
         core.steps.truncate(keep);
@@ -1037,14 +1091,7 @@ impl Inner {
                 let mut bg = Layer::new(LayerId(1), "Background".into(), size).with_format(format, st.light());
                 if let Some(c) = background {
                     let px = apply::color_px(format, st.light(), c);
-                    for coord in Layer::coords_in(bg.local_rect()) {
-                        let t = bg.tile_for_write(coord);
-                        // 8 位元用固定長度的複製(編譯成一個 32 位元寫入),比變長的快很多。
-                        match <[u8; 4]>::try_from(&px[..]) {
-                            Ok(p4) => t.chunks_exact_mut(4).for_each(|p| p.copy_from_slice(&p4)),
-                            Err(_) => t.chunks_exact_mut(px.len()).for_each(|p| p.copy_from_slice(&px)),
-                        }
-                    }
+                    bg.fill_solid(&px, true);
                 }
                 // GIMP:用不透明顏色填的 Background 沒有 Alpha 色版;填透明(或帶透明度的顏色)才有。
                 bg.has_alpha = background.is_none_or(|c| c.a < 1.0);
@@ -1860,9 +1907,23 @@ impl MemTx {
             }
         };
         let env = Env { doc, registry: &self.eng.registry, brushes: &self.eng.brushes, is_cancelled: &is_cancelled, progress: &progress, active: self.slot.components.lock().unwrap().active };
+        let draft = if self.slot.interactive.load(Ordering::Relaxed)
+            && matches!(cmd, Command::ApplyFilter { .. } | Command::AddEffect { .. })
+            && let Some(mut batch) = preview::filter_draft(&work.state, &cmd, &env, self.slot.snapshot.read().unwrap().revision)
+        {
+            display_color(&self.slot, &mut batch);
+            *self.slot.draft.lock().unwrap() = Some(batch);
+            self.eng.emit(EngineEvent::PreviewChanged { doc, region: Rect::new(0, 0, work.state.size.w, work.state.size.h) });
+            true
+        } else {
+            false
+        };
         let result = apply(work, cmd, &env);
         // 失敗的命令也可能已改了一部分(沒有自動回復),所以不論成敗都發布。
         self.publish_preview();
+        if draft {
+            self.slot.draft.lock().unwrap().take();
+        }
         result
     }
 

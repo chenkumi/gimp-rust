@@ -41,6 +41,43 @@ use nsh_gpu::GpuViewExt;
 use renderer::CanvasRenderer;
 
 static WORKSPACE: OnceLock<Workspace> = OnceLock::new();
+static STARTUP: OnceLock<Instant> = OnceLock::new();
+static INITIAL_OPEN: Mutex<Option<std::path::PathBuf>> = Mutex::new(None);
+
+pub fn start_timing() {
+    if std::env::var_os("CANVAS_STARTUP").is_some() {
+        STARTUP.get_or_init(Instant::now);
+    }
+}
+
+pub fn startup_mark(stage: &str) {
+    if let Some(start) = STARTUP.get() {
+        let ms = start.elapsed().as_secs_f64() * 1000.0;
+        let memory = sysstat::read().map(|s| format!(", working set {} MiB", s.used >> 20)).unwrap_or_default();
+        eprintln!("startup {ms:.1} ms {stage}{memory}");
+    }
+}
+
+#[cfg(test)]
+mod startup_tests {
+    use super::*;
+
+    #[test]
+    fn deferred_open_loads_the_first_tab() {
+        let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/data/1x1.png");
+        assert!(workspace().is_empty());
+        *INITIAL_OPEN.lock().unwrap() = Some(path);
+        let config = nsh_engine::EngineConfig {
+            viewport: nsh_core::Size::new(px(1280.0), px(800.0)),
+            ..nsh_engine::EngineConfig::new(nsh_testing::windowed_root::<App>())
+        };
+        let mut app = nsh_testing::Headless::start(config).unwrap();
+        app.first_render().unwrap();
+        app.wait_for("1x1").unwrap();
+        assert_eq!(workspace().len(), 1);
+    }
+}
+
 /// Why `--open` fell back to the demo document.
 static OPEN_ERROR: OnceLock<String> = OnceLock::new();
 
@@ -186,9 +223,13 @@ fn start_session() -> Option<Session> {
     {
         let (w, h) = image_size_from_env();
         let t = Instant::now();
-        // `--open <png>`: start on that file (File > Open starts another window this way).
         let args: Vec<String> = std::env::args().collect();
         if let Some(path) = args.iter().position(|a| a == "--open").and_then(|i| args.get(i + 1)) {
+            // Keep benchmark timing and the --new fallback deterministic.
+            if std::env::var_os("CANVAS_SCENARIO").is_none() && std::env::var_os("CANVAS_BENCH").is_none() && !args.iter().any(|a| a == "--new") {
+                *INITIAL_OPEN.lock().unwrap() = Some(path.into());
+                return None;
+            }
             match Session::open(path.into()) {
                 Ok(s) => return Some(s),
                 Err(e) => {
@@ -10422,6 +10463,7 @@ fn set_theme(m: theme::ThemeMode) {
 
 #[component]
 pub fn App() -> impl IntoElement {
+    startup_mark("App entered");
     collect_messages();
     // NSH's own parts (menus, pop-ups) follow the app's theme (light by default, `CANVAS_THEME=dark`, see `theme::is_light`).
     apply_color_scheme();
@@ -10443,6 +10485,9 @@ pub fn App() -> impl IntoElement {
             global::<ThemeGen>().set(ThemeGen(global::<ThemeGen>().get_untracked().0 + 1));
         }
     });
+    if let Some(path) = INITIAL_OPEN.lock().unwrap().take() {
+        spawn_detached(open_paths(vec![path]));
+    }
     let scenario_mode = std::env::var_os("CANVAS_SCENARIO").is_some();
     let scenario: Rc<RefCell<Option<Scenario>>> = Rc::new(RefCell::new(scenario_mode.then(|| Scenario::new(&session()))));
     let start: Rc<Cell<Option<Instant>>> = Rc::default();
@@ -10645,6 +10690,7 @@ pub fn App() -> impl IntoElement {
                         "ready" => {
                             if on_ready.get().is_none() {
                                 on_ready.set(Some(Instant::now()));
+                                startup_mark("first canvas ready event");
                             }
                         }
                         _ => {}

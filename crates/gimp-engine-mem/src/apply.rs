@@ -2690,6 +2690,10 @@ fn anchor_floating(work: &mut Work, env: &Env<'_>) -> Result<bool> {
 pub(crate) fn fill_layer(layer: &mut Layer, px: &[u8], sel: Option<&Selection>, light: Light) {
     let bpp = layer.bpp;
     debug_assert_eq!(px.len(), bpp);
+    let Some(selection) = sel else {
+        layer.fill_solid(px, false);
+        return;
+    };
     let (w, h) = (layer.size.w as i32, layer.size.h as i32);
     let off = layer.offset;
     for coord in Layer::coords_in(layer.local_rect()) {
@@ -2709,22 +2713,17 @@ pub(crate) fn fill_layer(layer: &mut Layer, px: &[u8], sel: Option<&Selection>, 
                 }
             }
         }
-        let data = match sel {
-            None => fresh,
-            Some(s) => {
-                let tr = Layer::tile_rect(coord);
-                let doc = Rect::new(tr.x + off.x, tr.y + off.y, STORE_TILE, STORE_TILE);
-                let mut mask = vec![0u8; (STORE_TILE * STORE_TILE) as usize];
-                s.fill_mask(doc, &mut mask);
-                let old = layer.tiles.get(&coord).map(|t| &t[..]);
-                if bpp == 16 {
-                    crate::selection::blend_tile_f32(old, &fresh, &mask)
-                } else if bpp == 8 {
-                    crate::selection::blend_tile16(old, &fresh, &mask, light)
-                } else {
-                    blend_tile(old, &fresh, &mask, light)
-                }
-            }
+        let tr = Layer::tile_rect(coord);
+        let doc = Rect::new(tr.x + off.x, tr.y + off.y, STORE_TILE, STORE_TILE);
+        let mut mask = vec![0u8; (STORE_TILE * STORE_TILE) as usize];
+        selection.fill_mask(doc, &mut mask);
+        let old = layer.tiles.get(&coord).map(|t| &t[..]);
+        let data = if bpp == 16 {
+            crate::selection::blend_tile_f32(old, &fresh, &mask)
+        } else if bpp == 8 {
+            crate::selection::blend_tile16(old, &fresh, &mask, light)
+        } else {
+            blend_tile(old, &fresh, &mask, light)
         };
         layer.tiles.insert(coord, Arc::from(data));
     }

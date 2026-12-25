@@ -8,6 +8,7 @@ use nsh_platform_macos as platform;
 use nsh_platform_windows as platform;
 
 fn main() -> impl std::process::Termination {
+    nsh_canvas::start_timing();
     env_logger::init();
     // The user's palettes (GIMP keeps them in its configuration folder).
     if let Some(base) = std::env::var_os("APPDATA").or_else(|| std::env::var_os("XDG_CONFIG_HOME")) {
@@ -26,8 +27,8 @@ fn main() -> impl std::process::Termination {
             eprintln!("cannot load plug-ins: {e}");
         }
     }
-    // Build the engine session up front so the window does not wait for it.
     nsh_canvas::session();
+    nsh_canvas::startup_mark("workspace ready");
     platform::run_app(
         platform::AppSource::Rust(platform::Root::of::<nsh_canvas::App>()),
         platform::AppOptions {

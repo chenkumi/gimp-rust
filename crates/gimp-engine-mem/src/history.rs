@@ -46,7 +46,21 @@ pub(crate) fn retained(old: &State, new: &State) -> u64 {
     for layer in &old.layers {
         let now = new.layers.iter().find(|l| l.id == layer.id);
         let mut add = |tiles: &std::collections::HashMap<_, Arc<[u8]>>, kept: Option<&std::collections::HashMap<_, Arc<[u8]>>>| {
-            bytes += tiles.iter().filter(|(c, t)| !kept.and_then(|k| k.get(*c)).is_some_and(|k| Arc::ptr_eq(k, t))).map(|(_, t)| t.len() as u64).sum::<u64>();
+            // A solid fill can share one allocation across many coordinates.
+            let mut discarded = std::collections::HashMap::new();
+            for (coord, tile) in tiles {
+                if !kept.and_then(|k| k.get(coord)).is_some_and(|k| Arc::ptr_eq(k, tile)) {
+                    discarded.insert(tile.as_ptr(), tile.len() as u64);
+                }
+            }
+            if !discarded.is_empty() {
+                if let Some(kept) = kept {
+                    for tile in kept.values() {
+                        discarded.remove(&tile.as_ptr());
+                    }
+                }
+                bytes += discarded.values().sum::<u64>();
+            }
         };
         add(&layer.tiles, now.map(|l| &l.tiles));
         if let Some(e) = &layer.effected {

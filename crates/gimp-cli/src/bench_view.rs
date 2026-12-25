@@ -1,7 +1,7 @@
 //! `gimp-cli bench-view`: display-compositing benchmark with many dense layers and a 4K viewport.
 //!
 //! Measures how long it takes until the tiles covering the viewport are ready after an edit, at three zoom
-//! levels. Every layer is fully allocated (worst case for compositing; no sparse shortcuts).
+//! levels. Dense solid layers share storage. `--progressive` times the first draft and exact full canvas.
 //!
 //!   gimp-cli bench-view [--size WxH] [--layers N] [--view WxH] [--repeat N] [--multiply-every N]
 //!
@@ -126,6 +126,27 @@ pub fn run(args: &[String]) -> gimp_engine::Result<()> {
         s.allocated_storage_tiles * 256 * 256 * 4 / (1 << 20)
     );
 
+    if args.iter().any(|arg| arg == "--progressive") {
+        let request = RenderRequest {
+            doc, level: 0, region: Rect::new(0, 0, w, h), output: ColorSpace::SRGB,
+            format: DisplayFormat::Bgra8, prefer_gpu: false, include_pending: true,
+        };
+        for step in 0..=repeat {
+            let start = Instant::now();
+            if step > 0 {
+                let opacity = if step % 2 == 1 { 0.5 } else { 1.0 };
+                e.execute(Command::SetLayer { doc, layer: mid, patch: LayerPatch { opacity: Some(opacity), ..Default::default() } })?;
+            }
+            let first = e.interactive_tiles(&request, &[])?;
+            let ms = start.elapsed().as_secs_f64() * 1e3;
+            if first.pending {
+                e.interactive_tiles(&request, &[])?;
+            }
+            let action = if step == 0 { "first view" } else { "opacity" };
+            println!("{action}: first {ms:.1} ms (level {}), exact {:.1} ms", first.tiles[0].key.level, start.elapsed().as_secs_f64() * 1e3);
+        }
+        return Ok(());
+    }
     let fit = Viewport::fit(w as f32, h as f32, vw as f32, vh as f32);
     let centered = |zoom: f32| Viewport {
         zoom,

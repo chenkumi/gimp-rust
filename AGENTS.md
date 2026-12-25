@@ -40,3 +40,9 @@ Keep Rust `#[test]` cases in the source module’s `#[cfg(test)]` block. Name te
 ## Commits and Pull Requests
 
 The repository has no commits yet. Use short, imperative subjects such as `Fix tile invalidation after blur`. Describe the change, link relevant issues, and list validation commands and results. Include screenshots for visible UI changes and comparable benchmark results for performance claims.
+
+## Reference
+
+GIMP Source Code: "D:\GitHub\gimp-master"
+GIMP GEGL Source Code: "D:\GitHub\gegl"
+NSH Source Code: "D:\GitHub\nsh-main"

@@ -28,6 +28,8 @@ const MAX_LEVEL: u8 = 6;
 /// 交易中的低解析度預覽狀態。
 #[derive(Default)]
 pub struct MovePreview {
+    /// A disposable filter draft samples one pixel per block instead of averaging the whole source.
+    sample: bool,
     /// (圖層, 層級) → 縮小後的分塊。只要圖層像素沒變就可重用。
     layers: HashMap<(LayerId, u8), Arc<HashMap<TileCoord, TileData>>>,
     /// 目前位置下合成好的顯示分塊;位置一變就清掉。
@@ -186,7 +188,7 @@ impl MovePreview {
                         Arc::new(match factor {
                             _ if !l.visible => HashMap::new(),
                             1 => l.tiles.clone(),
-                            _ => shrink(l, factor, light),
+                            _ => shrink(l, factor, light, self.sample),
                         })
                     })
                     .clone();
@@ -270,7 +272,7 @@ fn apply_warp(full: &State, shadow: &mut State, layer: LayerId, map: &gimp_engin
 }
 
 /// 圖層的分塊以 `factor`×`factor` 平均縮小(非預乘 RGBA8;顏色依 alpha 加權,線性光文件在線性值上平均)。
-fn shrink(layer: &Layer, factor: u32, light: Light) -> HashMap<TileCoord, TileData> {
+fn shrink(layer: &Layer, factor: u32, light: Light, sample: bool) -> HashMap<TileCoord, TileData> {
     let f = factor as i32;
     let mut targets: Vec<TileCoord> = layer.tiles.keys().map(|c| TileCoord { tx: c.tx.div_euclid(f), ty: c.ty.div_euclid(f) }).collect();
     targets.sort_by_key(|c| (c.ty, c.tx));
@@ -288,6 +290,12 @@ fn shrink(layer: &Layer, factor: u32, light: Light) -> HashMap<TileCoord, TileDa
                         let Some(src) = layer.tiles.get(&source) else { continue };
                         for y in 0..part {
                             for x in 0..part {
+                                if sample {
+                                    let at = ((sy * part + y) * size + sx * part + x) * 4;
+                                    let start = (y * factor * size + x * factor) * 4;
+                                    out[at..at + 4].copy_from_slice(&src[start..start + 4]);
+                                    continue;
+                                }
                                 let block = (0..factor).flat_map(|j| {
                                     let row = ((y * factor + j) * size + x * factor) * 4;
                                     src[row..row + factor * 4].chunks_exact(4)
@@ -302,4 +310,78 @@ fn shrink(layer: &Layer, factor: u32, light: Light) -> HashMap<TileCoord, TileDa
             })
             .collect()
     })
+}
+
+/// Best-effort reduced copy for a live filter. Never used by save, commit, or exact rendering.
+pub(crate) fn filter_draft(st: &State, cmd: &gimp_engine::Command, env: &crate::apply::Env<'_>, revision: Revision) -> Option<RenderBatch> {
+    use crate::apply::{apply, Work};
+    use gimp_engine::{Command, Value};
+
+    let (layer, filter) = match cmd {
+        Command::ApplyFilter { layer, filter, region: None, .. } | Command::AddEffect { layer, filter, at: None, .. } => (*layer, filter),
+        _ => return None,
+    };
+    if !st.layer(layer)?.visible || (env.is_cancelled)() {
+        return None;
+    }
+    let level = draft_level(st)?;
+    let scale = (1u32 << level) as f64;
+    let mut filter = filter.clone();
+    match filter.name.as_str() {
+        "gimp:brightness-contrast" => {}
+        "gimp:gaussian-blur" | "gimp:gaussian-blur-fir" => {
+            for (name, value) in &mut filter.args {
+                if matches!(name.as_str(), "radius" | "std-dev-x" | "std-dev-y") {
+                    let Value::Float(v) = value else { return None };
+                    *v /= scale;
+                }
+            }
+        }
+        _ => return None,
+    }
+    let shadow = MovePreview { sample: true, ..Default::default() }.shadow(st, level);
+    let doc = env.doc;
+    let mut work = Work::new(shadow, Arc::new(std::sync::atomic::AtomicU64::new(1)));
+    let cmd = Command::ApplyFilter { doc, layer, filter, region: None };
+    let quiet = crate::apply::Env { progress: &|_, _| {}, ..*env };
+    apply(&mut work, cmd, &quiet).ok()?;
+    render_draft(&work.state, doc, level, revision)
+}
+
+fn draft_level(st: &State) -> Option<u8> {
+    let area = u64::from(st.size.w) * u64::from(st.size.h);
+    if area < 4_000_000 || st.format != gimp_engine::PixelFormat::RGBA8 || st.selection.is_some()
+        || !st.channels.is_empty() || st.quick_mask || st.colormap.is_some() || st.layers.len() > 16
+        || st.layers.iter().any(|l| l.kind != gimp_engine::LayerKind::Raster || l.mask.is_some() || !l.effects.is_empty()
+            || l.size != st.size || l.offset.x != 0 || l.offset.y != 0 || l.floating_of.is_some())
+    {
+        return None;
+    }
+    // Bound work across all layers. Only the first frame uses this resolution.
+    (2..=MAX_LEVEL).find(|&l| (area >> (2 * l)) * st.layers.len() as u64 <= 2_000_000)
+}
+
+pub(crate) fn canvas_draft(st: &State, request: &RenderRequest, revision: Revision) -> Option<RenderBatch> {
+    if u64::from(request.region.w) * u64::from(request.region.h) < 4_000_000 {
+        return None;
+    }
+    let level = draft_level(st)?;
+    if level <= request.level {
+        return None;
+    }
+    let shadow = MovePreview { sample: true, ..Default::default() }.shadow(st, level);
+    render_draft(&shadow, request.doc, level, revision)
+}
+
+fn render_draft(st: &State, doc: gimp_engine::DocId, level: u8, revision: Revision) -> Option<RenderBatch> {
+    let request = RenderRequest {
+        doc, level: 0, region: Rect::new(0, 0, st.size.w, st.size.h),
+        output: gimp_engine::ColorSpace::SRGB, format: DisplayFormat::Bgra8, prefer_gpu: false, include_pending: false,
+    };
+    let mut batch = crate::composite::CompositeCache::default().render(st, revision, &request, &[]).ok()?;
+    for tile in &mut batch.tiles {
+        tile.key.level = level;
+    }
+    batch.pending = true;
+    Some(batch)
 }

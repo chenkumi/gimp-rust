@@ -99,6 +99,7 @@ pub const DEFAULT_PREFIX_BUDGET: usize = 512 << 20;
 #[derive(Clone)]
 pub struct CompositeCache {
     map: HashMap<DisplayTileKey, CachedTile>,
+    cold: crate::cold::ColdTiles,
     prefixes: HashMap<(u32, u32), Prefix>,
     /// 前綴快取的位元組上限;超過時逐出最久沒用的分塊前綴(那些分塊下次編輯會從第 0 層重疊一次)。
     pub prefix_budget: usize,
@@ -119,6 +120,7 @@ impl Default for CompositeCache {
     fn default() -> Self {
         Self {
             map: HashMap::new(),
+            cold: Default::default(),
             prefixes: HashMap::new(),
             prefix_budget: DEFAULT_PREFIX_BUDGET,
             prefix_bytes: 0,
@@ -142,7 +144,17 @@ impl CompositeCache {
         self.invalidate(region);
     }
 
+    pub fn park(&mut self) {
+        if !self.map.is_empty() {
+            self.cold = crate::cold::ColdTiles::park(std::mem::take(&mut self.map));
+        }
+        self.tile_bytes = 0;
+        self.prefixes.clear();
+        self.prefix_bytes = 0;
+    }
+
     pub fn clear(&mut self) {
+        self.cold = Default::default();
         self.map.clear();
         self.tile_bytes = 0;
         self.prefixes.clear();
@@ -211,6 +223,7 @@ impl CompositeCache {
 
     /// 讓與 `dirty`(文件座標)相交的分塊失效。
     pub fn invalidate(&mut self, dirty: Rect) {
+        self.cold = Default::default();
         self.map.retain(|k, _| {
             let span = (DISPLAY_TILE as i64) << k.level;
             let (x0, y0) = (k.tx as i64 * span, k.ty as i64 * span);
@@ -247,6 +260,12 @@ impl CompositeCache {
             .flat_map(|ty| (tx0..=tx1).map(move |tx| DisplayTileKey { level, tx, ty }))
             .collect();
 
+        for &key in &wanted {
+            if !self.map.contains_key(&key) && let Some(tile) = self.cold.load(key) {
+                self.tile_bytes += tile.data.len();
+                self.map.insert(key, tile);
+            }
+        }
         self.ensure_level0(st, &wanted);
         self.ensure_mips(st, &wanted);
         let known: HashMap<DisplayTileKey, u64> = known.iter().map(|k| (k.key, k.version)).collect();
@@ -1142,6 +1161,69 @@ mod tests {
             comment: String::new(),
             extra: Default::default(),
         }
+    }
+
+    #[test]
+    fn canvas_draft_is_replaced_by_exact_tiles_after_an_opacity_change() {
+        use gimp_engine::{Command, Engine, command::LayerPatch};
+        let size = Size { w: 2048, h: 2048 };
+        let mut top = Layer::new(LayerId(1), "top".into(), size);
+        top.fill_solid(&[255, 0, 0, 255], true);
+        let bottom = Layer::new(LayerId(2), "bottom".into(), size);
+        let engine = crate::MemEngine::new();
+        let slot = engine.inner.make_slot(doc(vec![top, bottom], size), true);
+        let request = RenderRequest {
+            doc: slot.id, level: 1, region: Rect::new(0, 0, size.w, size.h),
+            output: ColorSpace::SRGB, format: DisplayFormat::Bgra8, prefer_gpu: false, include_pending: true,
+        };
+        assert!(engine.interactive_tiles(&request, &[]).unwrap().pending);
+        engine.execute(Command::SetLayer {
+            doc: slot.id, layer: LayerId(1), patch: LayerPatch { opacity: Some(0.5), ..Default::default() },
+        }).unwrap();
+        let draft = engine.interactive_tiles(&request, &[]).unwrap();
+        assert!(draft.pending);
+        let exact = engine.interactive_tiles(&request, &[]).unwrap();
+        assert!(!exact.pending);
+        assert!(exact.tiles.iter().all(|t| t.key.level == request.level));
+        let pixels = |batch: &RenderBatch| match &batch.tiles[0].pixels {
+            TilePixels::Cpu(bytes) => bytes[..4].to_vec(),
+            _ => panic!(),
+        };
+        assert_eq!(pixels(&draft), pixels(&exact));
+        engine.park_display_cache(slot.id).unwrap();
+        assert_eq!(engine.stats(slot.id).unwrap().display_bytes, 0);
+        assert_eq!(pixels(&engine.render_tiles(&request, &[]).unwrap()), pixels(&exact));
+    }
+
+    #[test]
+    fn filter_draft_is_reduced_and_does_not_change_source_pixels() {
+        use gimp_engine::{Command, DocId, ProcedureCall, Value};
+        let size = Size { w: 2048, h: 2048 };
+        let mut layer = Layer::new(LayerId(1), "background".into(), size);
+        layer.fill_solid(&[64, 64, 64, 255], true);
+        let mut st = doc(vec![layer], size);
+        st.active = Some(LayerId(1));
+        let env = crate::apply::Env {
+            doc: DocId(1),
+            registry: &crate::procs::builtin_registry(),
+            brushes: &crate::brush::BrushLibrary::default(),
+            is_cancelled: &|| false,
+            progress: &|_, _| {},
+            active: [true; 4],
+        };
+        let mut filter = ProcedureCall::new("gimp:brightness-contrast");
+        filter.args.push(("brightness".into(), Value::Float(64.0)));
+        filter.args.push(("contrast".into(), Value::Float(0.0)));
+        let cmd = Command::AddEffect { doc: env.doc, layer: LayerId(1), filter, at: None };
+        let batch = crate::preview::filter_draft(&st, &cmd, &env, Revision(1)).unwrap();
+        assert!(batch.pending);
+        assert_eq!(batch.tiles.len(), 1);
+        assert_eq!(batch.tiles[0].key.level, 2);
+        let TilePixels::Cpu(data) = &batch.tiles[0].pixels else { panic!() };
+        assert!(data[0] > 64);
+        assert_eq!(st.layers[0].tiles.values().next().unwrap()[0], 64);
+        st.quick_mask = true;
+        assert!(crate::preview::filter_draft(&st, &cmd, &env, Revision(1)).is_none());
     }
 
     #[test]

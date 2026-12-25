@@ -23,7 +23,7 @@ use nsh_gpu::{GpuContext, GpuFrame, GpuRenderer, wgpu};
 
 const WGSL: &str = r#"
 // `turn`: the view's rotation and mirroring (row-major 2×2); `centre`: of the unturned view (xy) and of the screen (zw).
-struct U { rect: vec4<f32>, view: vec2<f32>, pad: vec2<f32>, ca: vec4<f32>, cb: vec4<f32>, turn: vec4<f32>, centre: vec4<f32> };
+struct U { rect: vec4<f32>, view: vec2<f32>, pad: vec2<f32>, ca: vec4<f32>, cb: vec4<f32>, turn: vec4<f32>, centre: vec4<f32>, preview: vec4<f32> };
 @group(0) @binding(0) var<uniform> u: U;
 @group(0) @binding(1) var tex: texture_2d<f32>;
 @group(0) @binding(2) var samp: sampler;
@@ -97,7 +97,7 @@ fn display_filter(rgb: vec3<f32>) -> vec3<f32> {
 fn fs(i: VOut) -> @location(0) vec4<f32> {
     // Tiles are premultiplied; what is transparent shows the checkerboard (`u.ca` / `u.cb`: the two colours, the size in
     // screen pixels in `ca.w`; from `transparency-type` / `transparency-size`), fixed to the view.
-    let c = textureSample(tex, samp, i.uv);
+    let c = textureSample(tex, samp, i.uv) * u.preview.x;
     let cell = floor(i.pos.xy / (u.ca.w * u.pad.x));
     let dark = (i32(cell.x) + i32(cell.y)) & 1;
     let g = select(u.ca.rgb, u.cb.rgb, dark == 1);
@@ -172,6 +172,7 @@ pub struct CanvasRenderer {
     gpu: Option<Gpu>,
     tiles: HashMap<DisplayTileKey, Tile>,
     visible: Vec<DisplayTileKey>,
+    uploaded_opacity: Option<(u64, gimp_engine::LayerId, f32)>,
     level: u8,
     /// Image coordinates of tile (0, 0), see `app_core::Frame::origin`.
     origin: (i32, i32),
@@ -361,7 +362,7 @@ impl CanvasRenderer {
         });
         let uniform = device.create_buffer(&wgpu::BufferDescriptor {
             label: Some("tile uniform"),
-            size: 96,
+            size: 112,
             usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
             mapped_at_creation: false,
         });
@@ -379,6 +380,24 @@ impl CanvasRenderer {
         };
         let (bind_linear, bind_nearest) = (bind(&gpu.linear), bind(&gpu.nearest));
         Tile { w, h, texture, uniform, bind_linear, bind_nearest, last_used: 0 }
+    }
+}
+
+// Frames are deltas. Keep the last write per texture, including keys absent from the last frame.
+fn retain_latest_uploads(frames: &mut [app_core::Frame]) {
+    if frames.len() > 1 {
+        let mut seen = std::collections::HashSet::new();
+        for f in frames.iter_mut().rev() {
+            f.changed.retain(|tile| seen.insert(tile.key));
+        }
+    }
+}
+
+// A single premultiplied layer can be faded immediately while the exact tiles are in flight.
+fn opacity_factor(uploaded: Option<(u64, gimp_engine::LayerId, f32)>, current: Option<(u64, gimp_engine::LayerId, f32)>) -> f32 {
+    match (uploaded, current) {
+        (Some((from, id, old)), Some((to, next, new))) if to == from + 1 && id == next && old > 0.0 => new / old,
+        _ => 1.0,
     }
 }
 
@@ -525,6 +544,7 @@ impl GpuRenderer for CanvasRenderer {
             self.worker = Some(TileWorker::spawn(session.clone()));
             self.tiles.clear();
             self.visible.clear();
+            self.uploaded_opacity = None;
         }
         let worker = self.worker.as_ref().expect("prepared");
         worker.set_view(vp, (vw, vh));
@@ -535,7 +555,15 @@ impl GpuRenderer for CanvasRenderer {
 
         // Upload tiles the worker finished.
         let mut uploads = 0;
-        for f in worker.poll() {
+        let model = session.model();
+        let opacity = match model.layers.as_slice() {
+            [l] if l.visible && !l.group && !l.has_mask && l.blend == gimp_engine::BlendMode::Normal
+                && !model.quick_mask && model.channels.is_empty() && model.components.visible[3] => Some((model.revision, l.id, l.opacity)),
+            _ => None,
+        };
+        let mut frames = worker.poll();
+        retain_latest_uploads(&mut frames);
+        for f in frames {
             for t in &f.changed {
                 let tile = match self.tiles.get_mut(&t.key) {
                     Some(tile) if (tile.w, tile.h) == (t.width, t.height) => tile,
@@ -549,9 +577,10 @@ impl GpuRenderer for CanvasRenderer {
                 );
                 uploads += 1;
             }
+            self.uploaded_opacity = opacity.filter(|(revision, _, _)| *revision == f.revision);
             self.level = f.level;
             self.origin = f.origin;
-            self.visible = f.visible.clone();
+            self.visible = f.visible;
             session.presented(f.revision, f.pulled_at);
             if !self.announced_ready {
                 self.announced_ready = true;
@@ -565,6 +594,7 @@ impl GpuRenderer for CanvasRenderer {
 
         // Position and draw the visible tiles.
         let step = (1u32 << self.level) as f32;
+        let alpha = opacity_factor(self.uploaded_opacity, opacity);
         let mut drawn = Vec::with_capacity(self.visible.len());
         for key in &self.visible {
             let Some(tile) = self.tiles.get_mut(key) else { continue };
@@ -576,7 +606,7 @@ impl GpuRenderer for CanvasRenderer {
             let (ex, ey) = to_screen(ox + tile.w as f32, oy + tile.h as f32);
             let checks = self.checks.unwrap_or_else(|| checks_of(1, 1, [[0.6; 3], [0.4; 3]]));
             let m = turn.matrix();
-            let data: [f32; 24] = [sx, sy, ex - sx, ey - sy, screen.0, screen.1, scale, self.filter[0], checks[0], checks[1], checks[2], checks[6], checks[3], checks[4], checks[5], self.filter[1], m[0], m[1], m[2], m[3], vw / 2.0, vh / 2.0, screen.0 / 2.0, screen.1 / 2.0];
+            let data: [f32; 28] = [sx, sy, ex - sx, ey - sy, screen.0, screen.1, scale, self.filter[0], checks[0], checks[1], checks[2], checks[6], checks[3], checks[4], checks[5], self.filter[1], m[0], m[1], m[2], m[3], vw / 2.0, vh / 2.0, screen.0 / 2.0, screen.1 / 2.0, alpha, 0.0, 0.0, 0.0];
             queue.write_buffer(&tile.uniform, 0, f32s_as_bytes(&data));
             drawn.push(*key);
         }
@@ -588,7 +618,7 @@ impl GpuRenderer for CanvasRenderer {
         let to_px = |x: f32, y: f32| (x * vp.zoom + vp.pan_x, y * vp.zoom + vp.pan_y);
         let half = 0.5 * scale.max(1.0);
         // Show All: the edges of the canvas (GIMP's canvas boundary).
-        if session.model().show_all {
+        if model.show_all {
             let ((l, t), (r, b)) = (to_px(0.0, 0.0), to_px(iw as f32, ih as f32));
             let ndc = |p: (f32, f32)| [p.0 / vw * 2.0 - 1.0, 1.0 - p.1 / vh * 2.0];
             for (a, c) in [((l, t), (r, t)), ((l, b), (r, b)), ((l, t), (l, b)), ((r, t), (r, b))] {
@@ -683,7 +713,7 @@ impl GpuRenderer for CanvasRenderer {
         }
         // The crop frame stands for the selection (it starts as the selection's bounds), so the ants are not drawn
         // under it: two outlines at once would look like a duplicate.
-        if session.model().selection_bounds.is_some() && session.model().show_selection && self.shade.is_none() {
+        if model.selection_bounds.is_some() && model.show_selection && self.shade.is_none() {
             let outline = session.selection_outline_ready();
             for l in &outline.loops {
                 let pts: Vec<(f32, f32)> = l.iter().map(|p| to_px(p.x as f32, p.y as f32)).collect();
@@ -691,7 +721,7 @@ impl GpuRenderer for CanvasRenderer {
             }
         }
         // The floating selection's own boundary.
-        if session.model().show_selection {
+        if model.show_selection {
             if let Some(outline) = session.floating_outline_ready() {
                 for l in &outline.loops {
                     let pts: Vec<(f32, f32)> = l.iter().map(|p| to_px(p.x as f32, p.y as f32)).collect();
@@ -901,7 +931,7 @@ impl GpuRenderer for CanvasRenderer {
                         self.tiles.len(),
                         self.last_work_ms,
                         self.fps_ema,
-                        session.model().revision,
+                        model.revision,
                     ),
                     "zoom": vp.zoom / scale * 100.0
                 }),
@@ -962,6 +992,39 @@ fn f32s_as_bytes(v: &[f32]) -> &[u8] {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn opacity_preview_stops_when_exact_tiles_arrive() {
+        let id = gimp_engine::LayerId(1);
+        let next = Some((2, id, 0.25));
+        assert_eq!(opacity_factor(Some((1, id, 1.0)), next), 0.25);
+        assert_eq!(opacity_factor(next, next), 1.0);
+        assert_eq!(opacity_factor(Some((1, id, 0.0)), next), 1.0);
+        assert_eq!(opacity_factor(None, next), 1.0);
+    }
+
+    #[test]
+    fn uploads_keep_unique_tiles_and_latest_version() {
+        let tile = |tx, version| app_core::Tile {
+            key: DisplayTileKey { level: 0, tx, ty: 0 },
+            version,
+            width: 1,
+            height: 1,
+            data: vec![0; 4].into(),
+        };
+        let frame = |changed| app_core::Frame {
+            level: 0,
+            origin: (0, 0),
+            revision: 1,
+            changed,
+            visible: vec![],
+            pulled_at: Instant::now(),
+        };
+        let mut frames = [frame(vec![tile(0, 1), tile(1, 1)]), frame(vec![tile(0, 2)])];
+        retain_latest_uploads(&mut frames);
+        let uploads: Vec<_> = frames.iter().flat_map(|f| &f.changed).map(|t| (t.key.tx, t.version)).collect();
+        assert_eq!(uploads, [(1, 1), (0, 2)]);
+    }
 
     /// 兩支 WGSL 都要能通過 naga 驗證(著色器寫錯時 wgpu 在執行時才報錯,畫布整片不畫)。
     #[test]

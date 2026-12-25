@@ -91,3 +91,9 @@ $env:CANVAS_BENCH = 1; .\target\dist\nsh-canvas.exe    # 結果寫 bench-nsh.txt
 GIMP Source Code: "D:\GitHub\gimp-master"
 GIMP GEGL Source Code: "D:\GitHub\gegl"
 NSH Source Code: "D:\GitHub\nsh-main"
+
+## Computer Use
+
+Use `agent-desktop` to see and operate desktop apps. Before the first use, run
+
+`agent-desktop skills get desktop` and `agent-desktop skills get platform`, and follow them.

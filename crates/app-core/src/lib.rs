@@ -1064,6 +1064,20 @@ pub struct Metrics {
     first_frame: Option<Instant>,
 }
 
+fn verbose_metrics() -> bool {
+    static VERBOSE: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *VERBOSE.get_or_init(|| std::env::var_os("APP_CORE_VERBOSE").is_some())
+}
+
+// Keep recent samples in interactive sessions. Drop a batch at once to amortize the copy.
+fn record_sample<T>(samples: &mut Vec<T>, value: T) {
+    const LIMIT: usize = 8192;
+    if samples.len() == LIMIT && !verbose_metrics() && std::env::var_os("CANVAS_SCENARIO").is_none() && std::env::var_os("CANVAS_BENCH").is_none() {
+        samples.drain(..LIMIT / 2);
+    }
+    samples.push(value);
+}
+
 fn pct(v: &[f32], p: f32) -> f32 {
     if v.is_empty() {
         return 0.0;
@@ -1071,6 +1085,25 @@ fn pct(v: &[f32], p: f32) -> f32 {
     let mut s = v.to_vec();
     s.sort_by(|a, b| a.total_cmp(b));
     s[((s.len() - 1) as f32 * p).round() as usize]
+}
+
+#[cfg(test)]
+mod metrics_tests {
+    use super::*;
+
+    #[test]
+    fn interactive_metrics_keep_recent_samples() {
+        let mut samples = Vec::new();
+        for i in 0..20_000 {
+            record_sample(&mut samples, i);
+        }
+        assert_eq!(samples.last(), Some(&19_999));
+        if !verbose_metrics() && std::env::var_os("CANVAS_SCENARIO").is_none() && std::env::var_os("CANVAS_BENCH").is_none() {
+            assert!(samples.len() <= 8192);
+        } else {
+            assert_eq!(samples.len(), 20_000);
+        }
+    }
 }
 
 impl Metrics {
@@ -1111,7 +1144,7 @@ impl Metrics {
                 ms.iter().cloned().fold(0.0, f32::max)
             );
         }
-        if std::env::var_os("APP_CORE_VERBOSE").is_some() {
+        if verbose_metrics() {
             for l in &self.timeline {
                 s += l;
                 s += "\n";
@@ -2331,7 +2364,7 @@ impl Session {
         let base_rev = self.model().revision;
         self.0.metrics.lock().unwrap().pending.push(Pending { name, t0, is_async: true, base_rev, committed: None });
         input();
-        self.0.metrics.lock().unwrap().ui_blocking_ms.push((name, t0.elapsed().as_secs_f32() * 1000.0));
+        record_sample(&mut self.0.metrics.lock().unwrap().ui_blocking_ms, (name, t0.elapsed().as_secs_f32() * 1000.0));
     }
 
     /// Tool Presets > New: the active tool with its options, brush, pattern and gradient, under the tool's id.
@@ -3018,7 +3051,7 @@ impl Session {
     fn sync_done(&self, name: &'static str, t0: Instant) {
         let rev = self.0.engine.document(self.0.doc).map(|d| d.revision.0).unwrap_or(0);
         let mut mt = self.0.metrics.lock().unwrap();
-        mt.ui_blocking_ms.push((name, t0.elapsed().as_secs_f32() * 1000.0));
+        record_sample(&mut mt.ui_blocking_ms, (name, t0.elapsed().as_secs_f32() * 1000.0));
         mt.pending.push(Pending { name, t0, is_async: false, base_rev: rev, committed: Some((rev, Instant::now())) });
     }
 
@@ -3986,7 +4019,7 @@ impl Session {
             match committed {
                 Some((r, t_commit)) if r <= revision => {
                     let p = mt.pending.remove(i);
-                    mt.done.push(OpResult {
+                    record_sample(&mut mt.done, OpResult {
                         name: p.name,
                         engine_ms: t_commit.duration_since(p.t0).as_secs_f32() * 1000.0,
                         to_screen_ms: now.duration_since(t_commit).as_secs_f32() * 1000.0,
@@ -4004,9 +4037,9 @@ impl Session {
         if let Some(prev) = mt.last_frame {
             let dt = now.duration_since(prev).as_secs_f32() * 1000.0;
             if mt.busy {
-                mt.busy_frames.push(dt)
+                record_sample(&mut mt.busy_frames, dt)
             } else {
-                mt.idle_frames.push(dt)
+                record_sample(&mut mt.idle_frames, dt)
             }
         }
         mt.last_frame = Some(now);
@@ -4038,7 +4071,7 @@ impl Session {
 
     /// Pulls display tiles; the engine only resends tiles whose version differs from `known`. `region` and the tile
     /// keys are relative to the top left of `bounds`.
-    fn render(&self, bounds: Option<Rect>, level: u8, region: Rect, known: &[TileVersion]) -> gimp_engine::Result<gimp_engine::render::RenderBatch> {
+    fn render(&self, bounds: Option<Rect>, level: u8, region: Rect, known: &[TileVersion], progressive: bool) -> gimp_engine::Result<gimp_engine::render::RenderBatch> {
         let request = RenderRequest {
                 doc: self.0.doc,
                 level,
@@ -4051,6 +4084,7 @@ impl Session {
         };
         match bounds {
             Some(bounds) => self.0.engine.render_bounds(bounds, &request, known),
+            None if progressive => self.0.engine.interactive_tiles(&request, known),
             None => self.0.engine.render_tiles(&request, known),
         }
     }
@@ -4084,6 +4118,7 @@ pub struct Frame {
 /// One per consumer (UI thread or render thread). Remembers which tile versions the consumer already holds.
 #[derive(Default)]
 pub struct TileSource {
+    progressive: bool,
     known: HashMap<DisplayTileKey, u64>,
 }
 
@@ -4110,14 +4145,17 @@ impl TileSource {
         let region = Rect::new(x0 as i32, y0 as i32, (x1 - x0) as u32, (y1 - y0) as u32);
         let known: Vec<TileVersion> = self.known.iter().map(|(k, v)| TileVersion { key: *k, version: *v }).collect();
         let t0 = Instant::now();
-        let batch = s.render(expanded, level, region, &known).ok()?;
+        let batch = s.render(expanded, level, region, &known, self.progressive).ok()?;
         if !batch.tiles.is_empty() {
             let mut mt = s.0.metrics.lock().unwrap();
             let ms = t0.elapsed().as_secs_f32() * 1000.0;
-            mt.pulls.push((ms, batch.tiles.len()));
-            let at = mt.first_frame.map_or(0.0, |f| f.elapsed().as_secs_f32());
-            mt.timeline.push(format!("t={at:5.2}s level {level} rev {} tiles {:3} pull {ms:7.1} ms", batch.revision.0, batch.tiles.len()));
+            record_sample(&mut mt.pulls, (ms, batch.tiles.len()));
+            if verbose_metrics() {
+                let at = mt.first_frame.map_or(0.0, |f| f.elapsed().as_secs_f32());
+                mt.timeline.push(format!("t={at:5.2}s level {level} rev {} tiles {:3} pull {ms:7.1} ms", batch.revision.0, batch.tiles.len()));
+            }
         }
+        let level = batch.tiles.first().map(|t| t.key.level).or_else(|| batch.unchanged.first().map(|k| k.level)).unwrap_or(level);
         let mut visible: Vec<DisplayTileKey> = batch.unchanged.clone();
         let mut changed = Vec::with_capacity(batch.tiles.len());
         for t in batch.tiles {
@@ -4165,7 +4203,7 @@ impl TileWorker {
         std::thread::Builder::new()
             .name("tile-worker".into())
             .spawn(move || {
-                let mut src = TileSource::default();
+                let mut src = TileSource { progressive: true, ..Default::default() };
                 let mut last_sent: Option<(u8, u64, HashSet<DisplayTileKey>)> = None;
                 while !w.stop.load(std::sync::atomic::Ordering::Relaxed) {
                     let req = {

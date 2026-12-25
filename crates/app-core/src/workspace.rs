@@ -80,11 +80,23 @@ impl Workspace {
         self.0.epoch.load(Ordering::Relaxed)
     }
 
+    // Hand the resident display budget to the new foreground tab. Never wait on a render on the UI thread.
+    fn park(&self, session: Session) {
+        let ws = self.clone();
+        let _ = std::thread::Builder::new().name("park-display".into()).spawn(move || {
+            if !Arc::ptr_eq(&ws.active().0, &session.0) {
+                let _ = session.0.engine.park_display_cache(session.0.doc);
+            }
+        });
+    }
+
     /// 新增分頁並切過去(GIMP:開啟的影像成為目前的分頁)。
     pub fn add(&self, session: Session) {
         let mut docs = self.0.docs.lock().unwrap();
         if !docs.is_empty() {
-            session.adopt_clone_sources(&self.current(&docs));
+            let previous = self.current(&docs);
+            session.adopt_clone_sources(&previous);
+            self.park(previous);
         }
         docs.push(session);
         self.0.active.store(docs.len() - 1, Ordering::Relaxed);
@@ -94,7 +106,9 @@ impl Workspace {
     pub fn activate(&self, index: usize) {
         let docs = self.0.docs.lock().unwrap();
         if index < docs.len() && index != self.0.active.load(Ordering::Relaxed) {
-            docs[index].adopt_clone_sources(&self.current(&docs));
+            let previous = self.current(&docs);
+            docs[index].adopt_clone_sources(&previous);
+            self.park(previous);
             self.0.active.store(index, Ordering::Relaxed);
             self.0.epoch.fetch_add(1, Ordering::Relaxed);
         }
@@ -127,6 +141,9 @@ impl Workspace {
         session.adopt_clone_sources(slot);
         let old = std::mem::replace(slot, session);
         docs[index].forget_clone_source(&old);
+        if index != self.0.active.load(Ordering::Relaxed) {
+            self.park(docs[index].clone());
+        }
         self.0.epoch.fetch_add(1, Ordering::Relaxed);
         true
     }

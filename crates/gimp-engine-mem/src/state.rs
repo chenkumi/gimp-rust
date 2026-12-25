@@ -189,6 +189,31 @@ pub fn zero_tile(bpp: usize) -> TileData {
 }
 
 impl Layer {
+    /// Identical full tiles share their backing bytes until the first write.
+    pub fn fill_solid(&mut self, pixel: &[u8], pad_edges: bool) {
+        let side = STORE_TILE as usize;
+        let row = pixel.repeat(side);
+        let full: TileData = row.repeat(side).into();
+        let mut edges = HashMap::new();
+        for coord in Self::coords_in(self.local_rect()) {
+            let w = (self.size.w - coord.tx as u32 * STORE_TILE).min(STORE_TILE) as usize;
+            let h = (self.size.h - coord.ty as u32 * STORE_TILE).min(STORE_TILE) as usize;
+            let tile = if pad_edges || (w == side && h == side) {
+                &full
+            } else {
+                edges.entry((w, h)).or_insert_with(|| {
+                    let mut bytes = vec![0; full.len()];
+                    for line in bytes.chunks_exact_mut(row.len()).take(h) {
+                        let len = w * pixel.len();
+                        line[..len].copy_from_slice(&row[..len]);
+                    }
+                    TileData::from(bytes)
+                })
+            };
+            self.tiles.insert(coord, tile.clone());
+        }
+    }
+
     pub fn new(id: LayerId, name: String, size: Size) -> Self {
         Self {
             id,
@@ -357,6 +382,24 @@ impl State {
 
     /// 已配置的分塊總數(測試與基準用,證明稀疏儲存確實只配置寫過的部分)。
     pub fn allocated_tiles(&self) -> usize {
-        self.layers.iter().map(|l| l.tiles.len()).sum()
+        self.layers.iter().flat_map(|l| l.tiles.values()).map(|tile| tile.as_ptr()).collect::<std::collections::HashSet<_>>().len()
+    }
+}
+
+#[cfg(test)]
+mod solid_tests {
+    use super::*;
+
+    #[test]
+    fn solid_tiles_share_until_written_and_preserve_edge_padding() {
+        let mut layer = Layer::new(LayerId(1), String::new(), Size { w: STORE_TILE * 2 + 1, h: STORE_TILE });
+        let key = |tx| TileCoord { tx, ty: 0 };
+        layer.fill_solid(&[7; 4], false);
+        assert!(Arc::ptr_eq(&layer.tiles[&key(0)], &layer.tiles[&key(1)]));
+        assert_eq!(&layer.tiles[&key(2)][..8], &[7, 7, 7, 7, 0, 0, 0, 0]);
+        layer.tile_for_write(key(0))[0] = 42;
+        assert_eq!(layer.tiles[&key(1)][0], 7);
+        layer.fill_solid(&[9; 4], true);
+        assert!(Arc::ptr_eq(&layer.tiles[&key(0)], &layer.tiles[&key(2)]));
     }
 }
