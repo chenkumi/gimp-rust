@@ -788,7 +788,7 @@ fn apply_linked(work: &mut Work, cmd: Command, env: &Env<'_>) -> Result<CommandO
     Ok(out)
 }
 
-/// 像素或效果變了的圖層重算效果堆疊的輸出。效果全是逐像素濾鏡時只重算變動的儲存分塊([`refresh_tiles`]);
+/// 像素或效果變了的圖層重算效果堆疊的輸出。效果是逐像素或範圍有限的鄰域濾鏡時只重算受影響的儲存分塊([`refresh_tiles`]);
 /// 否則整層重算(未對齊:GIMP 一律只重算髒區域),髒區域是整個圖層。
 pub(crate) fn refresh_effects(work: &mut Work, env: &Env<'_>) -> Result<()> {
     // 由後往前:群組排在後代前面,後代(含它們的濾鏡)要先算好。
@@ -804,10 +804,8 @@ pub(crate) fn refresh_effects(work: &mut Work, env: &Env<'_>) -> Result<()> {
         }
         let (rect, id) = (layer.doc_rect(), layer.id);
         let effects: Vec<_> = layer.effects.iter().filter(|e| e.enabled).cloned().collect();
-        if !group && !empty && refresh_tiles(work, env, i, &effects)? {
-            continue;
-        }
-        work.state.layers[i].effected = None;
+        // 先取走舊的輸出:群組的合成不能把自己上次的濾鏡結果算進去。
+        let old = work.state.layers[i].effected.take();
         let effected = if effects.is_empty() || empty {
             None
         } else {
@@ -817,8 +815,11 @@ pub(crate) fn refresh_effects(work: &mut Work, env: &Env<'_>) -> Result<()> {
                 (source.visible, source.opacity, source.blend, source.mask) = (true, 1.0, gimp_engine::BlendMode::Normal, None);
                 (source.flags.clip_to_backdrop, source.flags.clip_to_layer) = (false, false);
             }
+            if refresh_tiles(work, env, i, old, &source, from, &effects)? {
+                continue;
+            }
             let (kept, area) = (source.tiles.clone(), source.doc_rect());
-            let tiles = run_effects(work, env, source, &effects, None)?;
+            let tiles = run_effects(work, env, source, &effects, &[])?;
             Some(std::sync::Arc::new(crate::state::Effected { from, tiles, source: kept, effects, area }))
         };
         work.state.layers[i].effected = effected;
@@ -833,19 +834,24 @@ const POINTWISE: [&str; 10] = [
     "gimp:color-balance", "gimp:colorize", "gimp:posterize", "gimp:threshold", "gimp:desaturate",
 ];
 
-/// 只重算原始像素變了的分塊:每個分塊當成一個分塊大小的小圖層跑效果堆疊。不適用時回傳 `false`。
-fn refresh_tiles(work: &mut Work, env: &Env<'_>, i: usize, effects: &[gimp_engine::EffectInfo]) -> Result<bool> {
-    let layer = &work.state.layers[i];
-    let Some(old) = layer.effected.clone() else { return Ok(false) };
+/// 只重算原始像素(`layer`:圖層本身,或群組的合成結果)變了的分塊。全是逐像素濾鏡時,每個分塊當成一個分塊大小的
+/// 小圖層跑效果堆疊;有鄰域濾鏡時在整層上逐分塊算。不適用時回傳 `false`。
+fn refresh_tiles(work: &mut Work, env: &Env<'_>, i: usize, old: Option<std::sync::Arc<crate::state::Effected>>, layer: &Layer, from: u64, effects: &[gimp_engine::EffectInfo]) -> Result<bool> {
+    let Some(old) = old else { return Ok(false) };
     let plain = |e: &gimp_engine::EffectInfo| e.mask.is_none() && e.mode.is_none();
     let pointwise = effects.iter().all(|e| POINTWISE.contains(&e.procedure.as_str()) && plain(e));
-    // 單一個逐分塊的鄰域濾鏡:變動分塊周圍 `margin` 內的輸出分塊要重算。多個串接時前一個的中間結果沒有保留。
-    let margin = match effects {
-        _ if pointwise => Some(0),
-        [e] if plain(e) && e.opacity >= 1.0 => env.registry.get(&e.procedure).and_then(|p| p.tile_margin(&e.args.iter().cloned().collect())),
-        _ => None,
-    };
-    let Some(margin) = margin else { return Ok(false) };
+    // 鄰域濾鏡各自要讀周圍 `margin` 內的像素;串接時往後累加:變動分塊周圍「總和」內的輸出分塊要重算,
+    // 而前面的濾鏡要多算後面濾鏡會讀到的那一圈。
+    let margins: Option<Vec<u32>> = effects
+        .iter()
+        .map(|e| match POINTWISE.contains(&e.procedure.as_str()) {
+            true if plain(e) && (pointwise || e.opacity >= 1.0) => Some(0),
+            false if plain(e) && e.opacity >= 1.0 => env.registry.get(&e.procedure).and_then(|p| p.tile_margin(&e.args.iter().cloned().collect())),
+            _ => None,
+        })
+        .collect();
+    let Some(margins) = margins else { return Ok(false) };
+    let margin = margins.iter().fold(0u32, |sum, &m| sum.saturating_add(m)).min(1 << 20);
     if effects.is_empty() || old.effects != effects || old.area != layer.doc_rect() {
         return Ok(false);
     }
@@ -856,7 +862,6 @@ fn refresh_tiles(work: &mut Work, env: &Env<'_>, i: usize, effects: &[gimp_engin
     if changed.len() * 2 > layer.tiles.len() {
         return Ok(false);
     }
-    let layer = layer.clone();
     let (mut tiles, origin) = (old.tiles.clone(), TileCoord { tx: 0, ty: 0 });
     let bounds = Rect::new(0, 0, layer.size.w, layer.size.h);
     if !pointwise {
@@ -869,7 +874,15 @@ fn refresh_tiles(work: &mut Work, env: &Env<'_>, i: usize, effects: &[gimp_engin
         for coord in affected {
             // 在整層上只算這一個分塊:它讀到的窗口和整層重算時相同,結果逐位元一樣。
             let region = intersect(Layer::tile_rect(coord), bounds);
-            match run_effects(work, env, layer.clone(), effects, Some(region))?.remove(&coord) {
+            let mut after = margin;
+            let regions: Vec<Rect> = margins
+                .iter()
+                .map(|&m| {
+                    after = after.saturating_sub(m);
+                    intersect(region.inflate(after), bounds)
+                })
+                .collect();
+            match run_effects(work, env, layer.clone(), effects, &regions)?.remove(&coord) {
                 Some(t) => tiles.insert(coord, t),
                 None => tiles.remove(&coord),
             };
@@ -886,20 +899,20 @@ fn refresh_tiles(work: &mut Work, env: &Env<'_>, i: usize, effects: &[gimp_engin
         part.size = Size { w: r.w, h: r.h };
         part.tiles = layer.tiles.get(&coord).map(|t| (origin, t.clone())).into_iter().collect();
         part.mask = None;
-        match run_effects(work, env, part, effects, None)?.remove(&origin) {
+        match run_effects(work, env, part, effects, &[])?.remove(&origin) {
             Some(t) => tiles.insert(coord, t),
             None => tiles.remove(&coord),
         };
         let at = Rect::new(layer.offset.x + r.x, layer.offset.y + r.y, r.w, r.h);
         work.mark_dirty(at);
     }
-    let from = layer.generation;
-    work.state.layers[i].effected = Some(std::sync::Arc::new(crate::state::Effected { from, tiles, source: layer.tiles, effects: effects.to_vec(), area: old.area }));
+    work.state.layers[i].effected = Some(std::sync::Arc::new(crate::state::Effected { from, tiles, source: layer.tiles.clone(), effects: effects.to_vec(), area: old.area }));
     Ok(true)
 }
 
-/// 在只有這一層的暫時文件上依序執行濾鏡,回傳結果分塊(不受目前選取範圍影響)。
-fn run_effects(work: &Work, env: &Env<'_>, mut layer: Layer, effects: &[gimp_engine::EffectInfo], region: Option<Rect>) -> Result<std::collections::HashMap<TileCoord, TileData>> {
+/// 在只有這一層的暫時文件上依序執行濾鏡,回傳結果分塊(不受目前選取範圍影響)。`regions` 是每個濾鏡要算的範圍,
+/// 空的就是整層。
+fn run_effects(work: &Work, env: &Env<'_>, mut layer: Layer, effects: &[gimp_engine::EffectInfo], regions: &[Rect]) -> Result<std::collections::HashMap<TileCoord, TileData>> {
     let id = layer.id;
     (layer.locked, layer.parent, layer.floating_of, layer.effected) = (false, None, None, None);
     layer.effects.clear();
@@ -908,10 +921,10 @@ fn run_effects(work: &Work, env: &Env<'_>, mut layer: Layer, effects: &[gimp_eng
     (state.selection, state.active) = (None, Some(id));
     let mut alone = Work::new(state, work.next_layer_id.clone());
     alone.background = work.background;
-    for e in effects {
+    for (n, e) in effects.iter().enumerate() {
         let before = alone.state.layers[0].clone();
         let call = ProcedureCall { name: e.procedure.clone(), args: e.args.clone() };
-        run_procedure(&mut alone, env, &call, Some(id), region)?;
+        run_procedure(&mut alone, env, &call, Some(id), regions.get(n).copied())?;
         if e.opacity < 1.0 || e.mode.is_some() || e.mask.is_some() {
             blend_effect(&mut alone, env, before, e)?;
         }
@@ -2331,7 +2344,7 @@ fn apply_inner(work: &mut Work, cmd: Command, env: &Env<'_>) -> Result<CommandOu
                 None => std::mem::take(&mut l.effects).into_iter().filter(|e| e.enabled).collect(),
             };
             let source = work.state.layer(layer).expect("checked").clone();
-            let tiles = run_effects(work, env, source, &chosen, None)?;
+            let tiles = run_effects(work, env, source, &chosen, &[])?;
             let l = work.state.layer_mut(layer).expect("checked");
             l.tiles = tiles;
             if l.text.take().is_some() {

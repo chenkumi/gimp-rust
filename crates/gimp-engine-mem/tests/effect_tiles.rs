@@ -1,7 +1,8 @@
-//! 逐像素效果與單一鄰域效果只重算受影響的分塊,結果與整層重算逐位元相同。
+//! 逐像素、鄰域、串接與群組上的效果只重算受影響的分塊,結果與整層重算逐位元相同。
 
 use gimp_engine::command::{SelectionOp, SelectionShape};
-use gimp_engine::{BlendSpace, ColorSpace, Command, DocId, Engine, LayerId, PixelFormat, ProcedureCall, Rect, Resolution, Rgba, Size, Unit, Value};
+use gimp_engine::{BlendSpace, ColorSpace, Command, DocId, Engine, LayerId, LayerKind, PixelFormat, ProcedureCall, Rect, Resolution, Rgba, Size, Unit, Value};
+use gimp_engine::command::LayerPosition;
 use gimp_engine_mem::MemEngine;
 
 fn new_doc(e: &MemEngine) -> (DocId, LayerId) {
@@ -60,5 +61,44 @@ fn a_neighbourhood_effect_recomputes_only_nearby_tiles_with_the_same_result() {
         paint(&e, full, b);
         add(full, b);
         assert!(e.flatten(partial).unwrap().data == e.flatten(full).unwrap().data, "{name}");
+    }
+}
+
+/// 串接(鄰域、逐像素、鄰域)與群組上的濾鏡:先套濾鏡再畫(走局部重算)和先畫再套濾鏡(整層)要相同。
+#[test]
+fn chained_and_group_effects_recompute_partially_with_the_same_result() {
+    let e = MemEngine::new();
+    for group in [false, true] {
+        let build = |filtered_first: bool| {
+            let grey = Rgba { r: 0.2, g: 0.4, b: 0.6, a: 1.0 };
+            let doc = e
+                .execute(Command::NewDocument { size: Size { w: 1500, h: 1500 }, format: PixelFormat::RGBA8, color_space: ColorSpace::SRGB, blend_space: BlendSpace::Linear, background: Some(grey), resolution: Resolution::default(), unit: Unit::Pixel, icc_profile: None })
+                .unwrap()
+                .created_docs[0];
+            let background = e.document(doc).unwrap().layers[0].id;
+            let (target, painted) = if group {
+                let add = |kind, at| e.execute(Command::AddLayer { doc, name: "L".into(), kind, at }).unwrap().created_layers[0];
+                let g = add(LayerKind::Group, LayerPosition::Top);
+                let child = add(LayerKind::Raster, LayerPosition::IntoGroup(g));
+                e.execute(Command::Fill { doc, layer: child, color: grey }).unwrap();
+                (g, child)
+            } else {
+                (background, background)
+            };
+            let filters = || {
+                for name in ["gimp:antialias", "gimp:invert", "gimp:pixelize"] {
+                    e.execute(Command::AddEffect { doc, layer: target, filter: ProcedureCall::new(name), at: None }).expect(name);
+                }
+            };
+            if filtered_first {
+                filters();
+                paint(&e, doc, painted);
+            } else {
+                paint(&e, doc, painted);
+                filters();
+            }
+            e.flatten(doc).unwrap().data
+        };
+        assert!(build(true) == build(false), "group {group}");
     }
 }
