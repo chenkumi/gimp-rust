@@ -23,6 +23,7 @@ use gimp_engine::extension::{Args, LoadedContent, LoadedImage, LoadedLayer, Pixe
 use gimp_engine::{AlphaMode, BlendSpace, ColorModel, BlendMode, EngineError, FileFormat, FormatCapabilities, LayerInfo, LayerKind, PixelFormat, Point, Precision, Rect, Resolution, Result, Size, Value};
 
 use crate::colormgmt::cmyk_to_srgb;
+use crate::psd_adjustments;
 use crate::psd_layerdata as layerdata;
 use crate::psd_patterns::{self, Pattern};
 use crate::raster_formats::{err, read_all, single_layer};
@@ -379,6 +380,8 @@ struct Record {
     mask: Option<(Area, u8, u8)>,
     /// 遮罩的濃度(0..255)與羽化(像素)。
     soft: (u8, f64),
+    /// 調整圖層的區塊(名稱, 內容)。
+    adjust: Option<([u8; 4], Vec<u8>)>,
     /// 沒有向量遮罩的純色填色圖層(`SoCo`);形狀圖層的形狀在自己的 alpha 裡,不可鋪滿。
     solid: bool,
     name: String,
@@ -427,6 +430,7 @@ fn record(r: &mut Reader, total: &mut u64, psb: bool) -> Result<Record> {
     extra.take((4 - (len + 1) % 4) % 4)?;
     let (mut section, mut section_mode) = (0, None);
     let (mut type_tool, mut styles, mut solid, mut vector) = (None, None, false, false);
+    let mut adjust: Option<([u8; 4], Vec<u8>)> = None;
     let (mut fill, mut knockout) = (255, false);
     while extra.left() >= 12 {
         if !matches!(extra.take(4)?, b"8BIM" | b"8B64") {
@@ -438,6 +442,7 @@ fn record(r: &mut Reader, total: &mut u64, psb: bool) -> Result<Record> {
             b"TySh" => type_tool = Some(body.data.to_vec()),
             b"lfx2" => styles = Some(body.data.to_vec()),
             b"SoCo" => solid = true,
+            k if psd_adjustments::KEYS.iter().any(|a| a[..] == *k) => adjust = Some((k.try_into().map_err(|_| bad())?, body.data.to_vec())),
             b"vmsk" | b"vsms" => vector = true,
             b"iOpa" => fill = body.u8()?,
             b"knko" => knockout = body.u8()? != 0,
@@ -460,7 +465,7 @@ fn record(r: &mut Reader, total: &mut u64, psb: bool) -> Result<Record> {
             extra.take(1)?;
         }
     }
-    Ok(Record { area: rect, channels, mode, opacity, visible: flags & 2 == 0, clipping, mask, soft, solid: solid && !vector, name, section, section_mode, type_tool, styles, fill, knockout })
+    Ok(Record { area: rect, channels, mode, opacity, visible: flags & 2 == 0, clipping, mask, soft, adjust, solid: solid && !vector, name, section, section_mode, type_tool, styles, fill, knockout })
 }
 
 /// 一層的像素與遮罩組成 `LoadedLayer`(群組的內容之後換掉)。
@@ -497,9 +502,14 @@ fn layer(header: &Header, r: &mut Reader, rec: &Record) -> Result<LoadedLayer> {
     if spread {
         rgba = rgba[..rgba.len() / (w * h)].repeat(canvas.w * canvas.h);
     }
+    // 會換成濾鏡的調整圖層只需要它的遮罩(鋪成畫布大小來檢查);像素不會用到。
+    let adjusting = rec.adjust.as_ref().is_some_and(|(key, data)| psd_adjustments::filter(key, data).is_some());
+    if adjusting {
+        rgba = vec![0; canvas.w * canvas.h * 4 * header.sample()];
+    }
     let target = match rec.section {
         1 | 2 => canvas,
-        _ if spread => canvas,
+        _ if spread || adjusting => canvas,
         _ => rec.area,
     };
     let Area { w, h, .. } = target;
@@ -675,6 +685,75 @@ fn clipping_groups(layers: Vec<LoadedLayer>, in_group: bool) -> Vec<LoadedLayer>
     out
 }
 
+/// 調整作用在同一層裡它下面的所有圖層:把它們收進一個群組,調整是群組的非破壞性濾鏡(連續的調整疊在同一個群組)。
+/// 剪裁的調整只掛在下面那一個圖層上。調整的不透明度、混合模式與遮罩就是濾鏡的。
+fn adjust_below(level: &mut Vec<LoadedLayer>, adjustment: &LoadedLayer, procedure: &str, args: Args, rec: &Record) {
+    if level.is_empty() {
+        return;
+    }
+    let mut effect = gimp_engine::extension::LoadedEffect {
+        procedure: procedure.to_owned(),
+        args,
+        enabled: adjustment.visible,
+        opacity: adjustment.opacity,
+        mode: (rec.mode != BlendMode::Normal).then_some(rec.mode),
+        mask: None,
+    };
+    let outside = rec.mask.map_or(255, |(_, default, _)| default);
+    if rec.clipping {
+        if let Some(base) = level.last_mut() {
+            effect.mask = bounds(base).and_then(|area| crop_mask(adjustment, area, outside));
+            base.effects.push(effect);
+        }
+        return;
+    }
+    let merged = level.len() == 1 && matches!(level[0].content, LoadedContent::Group(_)) && !level[0].effects.is_empty() && level[0].effects.iter().all(|e| ADJUSTMENTS.contains(&e.procedure.as_str()));
+    if !merged {
+        let mut group = single_layer(Size { w: 0, h: 0 }, vec![], true, None, None).layers.remove(0);
+        group.name = adjustment.name.clone();
+        group.flags.union = true;
+        perceptual(&mut group);
+        let mut below = std::mem::take(level);
+        below.reverse();
+        group.content = LoadedContent::Group(clipping_groups(below, true));
+        level.push(group);
+    }
+    effect.mask = bounds(&level[0]).and_then(|area| crop_mask(adjustment, area, outside));
+    level[0].effects.push(effect);
+}
+
+/// 圖層在畫布上的範圍;群組是後代範圍的聯集(和引擎的 `refresh_groups` 相同)。
+fn bounds(layer: &LoadedLayer) -> Option<Rect> {
+    let size = match &layer.content {
+        LoadedContent::Group(children) => {
+            return children.iter().filter_map(bounds).reduce(|a, b| {
+                let (x, y) = (a.x.min(b.x), a.y.min(b.y));
+                let (right, bottom) = ((a.x + a.w as i32).max(b.x + b.w as i32), (a.y + a.h as i32).max(b.y + b.h as i32));
+                Rect::new(x, y, (right - x) as u32, (bottom - y) as u32)
+            });
+        }
+        LoadedContent::Raster(buf) => buf.size,
+        _ => return None,
+    };
+    (size.w > 0 && size.h > 0).then(|| Rect::new(layer.offset.x, layer.offset.y, size.w, size.h))
+}
+
+/// 畫布大小的調整遮罩裁成濾鏡所在圖層的範圍(畫布外是遮罩的預設值);全白或停用時不需要遮罩。
+fn crop_mask(adjustment: &LoadedLayer, area: Rect, outside: u8) -> Option<PixelBuffer> {
+    let mask = adjustment.mask.as_ref().filter(|_| adjustment.mask_apply)?;
+    let (w, h) = (mask.size.w as i64, mask.size.h as i64);
+    let data: Vec<u8> = (0..area.h as i64 * area.w as i64)
+        .map(|i| {
+            let (x, y) = (area.x as i64 + i % area.w as i64, area.y as i64 + i / area.w as i64);
+            if x >= 0 && y >= 0 && x < w && y < h { mask.data[(y * w + x) as usize] } else { outside }
+        })
+        .collect();
+    data.iter().any(|&v| v != 255).then(|| PixelBuffer { size: Size { w: area.w, h: area.h }, format: PixelFormat::GRAY8, data })
+}
+
+/// `psd_adjustments::filter` 會給出的程序。
+const ADJUSTMENTS: [&str; 7] = ["gimp:levels", "gimp:posterize", "gimp:threshold", "gimp:curves", "gimp:exposure", "gimp:hue-saturation", "gimp:color-balance"];
+
 /// 只有覆蓋類樣式的一般圖層,在填色不透明度或混合模式讓「先混圖層、再疊覆蓋」和濾鏡的結果不同時拆開。圖樣覆蓋沒有對應的
 /// 濾鏡,只要可以拆就拆(另有陰影也行,陰影留在原圖層)。其他樣式要看原形狀,和剪裁中的圖層一樣維持濾鏡。
 fn splits_overlays(rec: &Record, l: &LoadedLayer) -> bool {
@@ -813,6 +892,13 @@ fn layer_tree(header: &Header, r: &mut Reader, total: &mut u64, dpi: f32, global
             }
         }
         l.effects.retain(|e| e.procedure != layerdata::PATTERN_OVERLAY);
+        if let Some((key, data)) = &rec.adjust {
+            // 調整圖層沒有像素:換成濾鏡掛在它影響的圖層上,本身不加進圖層樹。
+            if let Some((procedure, args)) = psd_adjustments::filter(key, data) {
+                adjust_below(stack.last_mut().ok_or_else(bad)?, &l, procedure, args, rec);
+                continue;
+            }
+        }
         match rec.section {
             3 => stack.push(vec![]),
             1 | 2 => {

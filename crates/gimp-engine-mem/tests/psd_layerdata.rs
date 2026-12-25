@@ -161,3 +161,20 @@ fn a_pattern_overlay_becomes_a_tiled_layer() {
     let row: Vec<_> = pixels.data.chunks_exact(4).collect();
     assert!(row.iter().any(|p| p[3] == 255) && row.windows(2).any(|w| w[0] != w[1]), "the pattern varies across the layer");
 }
+
+/// 調整圖層:下方圖層收進群組,調整是群組的濾鏡,遮罩跟著濾鏡;存成 XCF 再開仍在。
+#[test]
+fn an_adjustment_layer_becomes_a_masked_filter_on_a_group() {
+    let e = MemEngine::new();
+    let doc = open(&e, data("psd-tools-invert-adjustment.psd"));
+    let layers = e.document(doc).unwrap().layers.clone();
+    let group = &layers[0];
+    assert_eq!((group.kind == LayerKind::Group, group.effects.len()), (true, 1), "{}", group.name);
+    assert_eq!(group.effects[0].procedure, "gimp:levels");
+    assert!(group.effects[0].mask.is_some() && !group.children.is_empty());
+    let path = std::env::temp_dir().join(format!("psd-adjust-{}.xcf", std::process::id()));
+    e.execute(Command::SaveCopy { doc, path: path.clone() }).unwrap();
+    let again = open(&e, path.clone());
+    let _ = std::fs::remove_file(path);
+    assert_eq!(styles(&e.document(again).unwrap().layers), styles(&layers));
+}

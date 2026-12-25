@@ -1,4 +1,4 @@
-psd-tools-group-mask.psd 取自 psd-tools(https://github.com/psd-tools/psd-tools)的測試檔:tests/psd_files/masks3.psd;psd-tools-overlay-fill.psd 是 tests/psd_files/overlay-blend-mode/grad-nrml-dodge-fill128-lop255.psd;psd-tools-pattern-overlay.psd 是 tests/psd_files/overlay-blend-mode/patt-nrml-screen-fill128-lop255.psd;psd-tools-mask-shadow.psd 是 tests/psd_files/masks/mask-fill-canvas-edge-shadow-135.psd。
+psd-tools-group-mask.psd 取自 psd-tools(https://github.com/psd-tools/psd-tools)的測試檔:tests/psd_files/masks3.psd;psd-tools-overlay-fill.psd 是 tests/psd_files/overlay-blend-mode/grad-nrml-dodge-fill128-lop255.psd;psd-tools-pattern-overlay.psd 是 tests/psd_files/overlay-blend-mode/patt-nrml-screen-fill128-lop255.psd;psd-tools-invert-adjustment.psd 是 tests/psd_files/adjustments/invert_grayscale.psd;psd-tools-mask-shadow.psd 是 tests/psd_files/masks/mask-fill-canvas-edge-shadow-135.psd。
 
 Copyright (c) 2019 Kota Yamaguchi
 

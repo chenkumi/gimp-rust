@@ -78,6 +78,7 @@ mod scale;
 mod blend;
 mod bmp_format;
 mod psd_format;
+mod psd_adjustments;
 mod psd_layerdata;
 mod psd_patterns;
 mod gif_format;
