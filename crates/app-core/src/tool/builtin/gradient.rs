@@ -24,7 +24,7 @@
 //! Not aligned: fixed colours come from the foreground colour (no colour dialog); no Shapeburst distance metric choice
 //! (Euclidean).
 
-use gimp_engine::command::{GradientOptions, GradientRepeat, GradientShape};
+use gimp_engine::command::{GradientBlendSpace, GradientOptions, GradientRepeat, GradientShape};
 use gimp_engine::gradient::{EndColor, SegmentColor, SegmentType};
 use gimp_engine::{Command, Gradient, Rgba, Value};
 
@@ -366,7 +366,12 @@ pub fn options_of(env: &ToolEnv) -> GradientOptions {
     let supersample = env.options.bool("supersample").unwrap_or(false).then(|| {
         (env.options.float("supersample-depth").unwrap_or(3.0).round() as u8, env.options.float("supersample-threshold").unwrap_or(0.2))
     });
+    let blend_space = [("linear", GradientBlendSpace::Linear), ("cie-lab", GradientBlendSpace::CieLab)]
+        .into_iter()
+        .find(|(n, _)| is("blend-color-space", n))
+        .map_or(GradientBlendSpace::Perceptual, |(_, s)| s);
     GradientOptions {
+        blend_space,
         shape,
         repeat,
         reverse: env.options.bool("reverse").unwrap_or(false),

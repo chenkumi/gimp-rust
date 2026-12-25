@@ -5,6 +5,8 @@
 //!
 //! 未對齊:混色空間只有 GIMP 預設的「感知 RGB」(R'G'B',也就是直接用編碼值內插;`Blend color space` 的線性 RGB 與 CIE Lab 沒做)。
 
+use crate::color::{lab_to_rgb, rgb_to_lab};
+use crate::command::GradientBlendSpace;
 use crate::geometry::Rgba;
 
 const EPSILON: f64 = 1e-10;
@@ -156,6 +158,14 @@ impl Gradient {
 
     /// 位置 `pos`(0..1)的顏色(`gimp_gradient_get_color_at`,有 `context` 的版本:前景 / 背景端點換成 `fg` / `bg`)。
     pub fn color_at(&self, pos: f64, reverse: bool, fg: Rgba, bg: Rgba) -> Rgba {
+        self.color_at_in(pos, reverse, fg, bg, GradientBlendSpace::Perceptual)
+    }
+
+    /// `color_at` 加上 RGB 線段的混色空間(傳入與傳回的顏色都是 sRGB 編碼)。
+    ///
+    /// 與 GIMP 的差異:`gimp_gradient_get_color_at` 的線性分支少了 `break`,讀到的是感知值卻當線性值寫回;
+    /// 這裡照它的本意在線性光下內插。
+    pub fn color_at_in(&self, pos: f64, reverse: bool, fg: Rgba, bg: Rgba, space: GradientBlendSpace) -> Rgba {
         let mut pos = pos.clamp(0.0, 1.0);
         if reverse {
             pos = 1.0 - pos;
@@ -188,7 +198,17 @@ impl Gradient {
         let lerp = |a: f32, b: f32| (a as f64 + (b as f64 - a as f64) * factor) as f32;
         let alpha = lerp(l.a, r.a);
         match seg.color {
-            SegmentColor::Rgb => Rgba { r: lerp(l.r, r.r), g: lerp(l.g, r.g), b: lerp(l.b, r.b), a: alpha },
+            SegmentColor::Rgb => {
+                let mix = |a: [f32; 3], b: [f32; 3]| [lerp(a[0], b[0]), lerp(a[1], b[1]), lerp(a[2], b[2])];
+                let dec = |c: Rgba| [c.r, c.g, c.b].map(|v| if v <= 0.040_45 { v / 12.92 } else { ((v + 0.055) / 1.055).powf(2.4) });
+                let enc = |v: f32| if v <= 0.003_130_8 { 12.92 * v.max(0.0) } else { 1.055 * v.powf(1.0 / 2.4) - 0.055 }.clamp(0.0, 1.0);
+                let [cr, cg, cb] = match space {
+                    GradientBlendSpace::Perceptual => mix([l.r, l.g, l.b], [r.r, r.g, r.b]),
+                    GradientBlendSpace::Linear => mix(dec(l), dec(r)).map(enc),
+                    GradientBlendSpace::CieLab => lab_to_rgb(mix(rgb_to_lab(dec(l)), rgb_to_lab(dec(r)))).map(enc),
+                };
+                Rgba { r: cr, g: cg, b: cb, a: alpha }
+            }
             mode => {
                 let (mut lh, rh) = (to_hsv(l), to_hsv(r));
                 lh[1] += (rh[1] - lh[1]) * factor;

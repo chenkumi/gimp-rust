@@ -262,7 +262,7 @@ pub fn gradient_fill(
     };
     let size = ((dist.ceil() * SAMPLES_PER_PIXEL) as usize).clamp(2, CACHE_MAX);
     let opacity = opacity.clamp(0.0, 1.0);
-    let colors: Vec<Rgba> = (0..size).map(|i| gradient.color_at(i as f64 / (size - 1) as f64, options.reverse, fg, bg)).collect();
+    let colors: Vec<Rgba> = (0..size).map(|i| gradient.color_at_in(i as f64 / (size - 1) as f64, options.reverse, fg, bg, options.blend_space)).collect();
     let storage = |mut c: Rgba| {
         c.a *= opacity;
         color_px(format, light, c)

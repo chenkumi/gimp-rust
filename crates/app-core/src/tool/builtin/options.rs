@@ -179,6 +179,7 @@ pub fn gradient_options() -> Vec<ToolOptionSpec> {
         mode_option(),
         spec("shape", "Shape", ParamType::String, text("linear"), None, choice(&shapes), "Gradient"),
         spec("repeat", "Repeat", ParamType::String, text("none"), None, choice(&repeats), "Gradient"),
+        spec("blend-color-space", "Blend color space", ParamType::String, text("perceptual"), None, choice(&[("perceptual", "Perceptual RGB"), ("linear", "Linear RGB"), ("cie-lab", "CIE Lab")]), "Gradient"),
         spec("reverse", "Reverse", ParamType::Bool, Value::Bool(false), None, OptionWidget::Checkbox, "Gradient"),
         spec("offset", "Offset", ParamType::Float, Value::Float(0.0), Some((0.0, 100.0)), OptionWidget::Slider, "Gradient"),
         spec("dither", "Dithering", ParamType::Bool, Value::Bool(true), None, OptionWidget::Checkbox, "Gradient"),

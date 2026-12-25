@@ -381,9 +381,19 @@ pub enum GradientRepeat {
     Truncate,
 }
 
+/// 兩端顏色之間在哪個色彩空間內插(`GimpGradientBlendColorSpace`);只影響 RGB 類型的線段。
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum GradientBlendSpace {
+    #[default]
+    Perceptual,
+    Linear,
+    CieLab,
+}
+
 /// 漸層工具的選項(`gimpgradientoptions.c`:形狀線性、重複無、位移 0、不反轉)。
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub struct GradientOptions {
+    pub blend_space: GradientBlendSpace,
     pub shape: GradientShape,
     pub repeat: GradientRepeat,
     pub reverse: bool,
