@@ -23,6 +23,14 @@ pub struct Channel {
     pub visible: bool,
     pub show_masked: bool,
     pub color_tag: u8,
+    /// 開檔讀到的高位元資料(見 [`Fine`])。
+    pub fine: Option<Arc<Fine>>,
+}
+
+/// 通道在遮罩裡只有 8 位元;高位元 XCF 讀入的原資料另外留著,通道沒被改過(`mask` 還是同一個物件)就原樣存回去。
+pub struct Fine {
+    data: PixelBuffer,
+    of: Option<Arc<Selection>>,
 }
 
 /// 存下來的選取範圍的預設屬性(`gimp_channel_init` 的黑色,`select_save_cmd_callback`:預設不可見;
@@ -34,7 +42,7 @@ pub const QUICK_MASK_NAME: &str = "Quick Mask";
 
 impl Channel {
     pub fn saved(id: ChannelId, name: String, mask: Option<Arc<Selection>>) -> Self {
-        Channel { id, name, mask, color: BLACK, visible: false, show_masked: true, color_tag: 0 }
+        Channel { id, name, mask, color: BLACK, visible: false, show_masked: true, color_tag: 0, fine: None }
     }
 }
 
@@ -50,6 +58,10 @@ pub fn next_id(channels: &[Channel]) -> ChannelId {
 
 /// 通道的整張 8 位元灰階(存檔用)。
 pub fn pixels(size: Size, channel: &Channel) -> PixelBuffer {
+    let unchanged = |f: &&Arc<Fine>| f.data.size == size && f.of.as_ref().map(Arc::as_ptr) == channel.mask.as_ref().map(Arc::as_ptr);
+    if let Some(f) = channel.fine.as_ref().filter(unchanged) {
+        return f.data.clone();
+    }
     let mut data = vec![0u8; size.w as usize * size.h as usize];
     if let Some(m) = &channel.mask {
         m.fill_mask(Rect::new(0, 0, size.w, size.h), &mut data);
@@ -57,7 +69,14 @@ pub fn pixels(size: Size, channel: &Channel) -> PixelBuffer {
     PixelBuffer { size, format: gimp_engine::PixelFormat::GRAY8, data }
 }
 
-/// 載入的 `GRAY8` 通道;全 0 = 沒有遮罩。
+/// 載入的灰階通道:遮罩(8 位元;全 0 = 沒有),與高位元時要保留的原資料。
+pub fn loaded(buf: &PixelBuffer) -> (Option<Arc<Selection>>, Option<Arc<Fine>>) {
+    let mask = from_pixels(&PixelBuffer { size: buf.size, format: gimp_engine::PixelFormat::GRAY8, data: crate::layermask::gray8(buf) });
+    let fine = (buf.format.precision != gimp_engine::Precision::U8).then(|| Arc::new(Fine { data: buf.clone(), of: mask.clone() }));
+    (mask, fine)
+}
+
+/// `GRAY8` 緩衝區換成遮罩;全 0 = 沒有遮罩。
 pub fn from_pixels(buf: &PixelBuffer) -> Option<Arc<Selection>> {
     let w = buf.size.w as usize;
     Selection::from_rows(buf.size, Rect::new(0, 0, buf.size.w, buf.size.h), |y, x0, row| {
@@ -155,5 +174,23 @@ pub fn overlay_tile(st: &crate::state::State, tx: u32, ty: u32, composed: &mut c
             }
             px[3] = ((px[3] as u32 * (255 - a) + 255 * a + 127) / 255) as u8;
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// 高位元讀入的通道沒改過就原樣寫出;遮罩換掉之後只剩 8 位元。
+    #[test]
+    fn a_wide_channel_keeps_its_data_until_it_changes() {
+        let size = Size { w: 4, h: 1 };
+        let wide = PixelBuffer { size, format: crate::layermask::gray_format(2), data: [30000u16, 30001, 30002, 30003].into_iter().flat_map(u16::to_le_bytes).collect() };
+        let (mask, fine) = loaded(&wide);
+        let mut channel = Channel::saved(ChannelId(1), "ramp".into(), mask);
+        channel.fine = fine;
+        assert!(pixels(size, &channel).data == wide.data, "untouched channel");
+        channel.mask = from_pixels(&PixelBuffer { size, format: gimp_engine::PixelFormat::GRAY8, data: vec![117; 4] });
+        assert_eq!(pixels(size, &channel).data, vec![117; 4]);
     }
 }

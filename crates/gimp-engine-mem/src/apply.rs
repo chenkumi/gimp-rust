@@ -2127,7 +2127,7 @@ fn apply_inner(work: &mut Work, cmd: Command, env: &Env<'_>) -> Result<CommandOu
             let id = crate::channel::next_id(&work.state.channels);
             let name = unique_name(work.state.channels.iter().map(|c| c.name.as_str()), "Channel", "Channel");
             let color = Rgba { r: 0.0, g: 0.0, b: 0.0, a: 0.5 };
-            work.state.channels.insert(0, crate::channel::Channel { id, name, mask: None, color, visible: true, show_masked: false, color_tag: 0 });
+            work.state.channels.insert(0, crate::channel::Channel { id, name, mask: None, color, visible: true, show_masked: false, color_tag: 0, fine: None });
             work.state.active_channel = Some(id);
             let size = work.state.size;
             work.mark_dirty(Rect::new(0, 0, size.w, size.h));

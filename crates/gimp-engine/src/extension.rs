@@ -289,7 +289,7 @@ pub struct ExtraBlock {
     pub data: Vec<u8>,
 }
 
-/// 載入的自訂通道(8 位元灰階遮罩,與影像同大)與它的疊色屬性。
+/// 載入的自訂通道(灰階遮罩,與影像同大,精度同檔案)與它的疊色屬性。
 pub struct LoadedChannel {
     pub name: String,
     pub mask: PixelBuffer,

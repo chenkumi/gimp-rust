@@ -1677,7 +1677,10 @@ fn state_from_loaded(img: LoadedImage) -> Result<State> {
         icc_profile: img.icc_profile.map(Arc::new),
         blend_space: img.blend_space,
         layers: vec![],
-        channels: img.channels.iter().enumerate().map(|(i, c)| channel::Channel { id: gimp_engine::ChannelId(i as u64 + 1), name: c.name.clone(), mask: channel::from_pixels(&c.mask), color: c.color, visible: c.visible, show_masked: c.show_masked, color_tag: c.color_tag }).collect(),
+        channels: img.channels.iter().enumerate().map(|(i, c)| {
+            let (mask, fine) = channel::loaded(&c.mask);
+            channel::Channel { id: gimp_engine::ChannelId(i as u64 + 1), name: c.name.clone(), mask, color: c.color, visible: c.visible, show_masked: c.show_masked, color_tag: c.color_tag, fine }
+        }).collect(),
         active_channel: img.channels.iter().position(|c| c.active).map(|i| gimp_engine::ChannelId(i as u64 + 1)),
         quick_mask: false,
         quick_mask_inverted: false,

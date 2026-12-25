@@ -1361,7 +1361,7 @@ impl FileFormat for XcfFormat {
         for (i, c) in info.channels.iter().enumerate() {
             let at = o.pos();
             o.patch_offset(table + (n + 1 + i) as u64 * 8, at);
-            let (data, bpp) = mask_bytes(&(input.read_channel)(c.id)?.data, info.format.precision);
+            let (data, bpp) = deep_mask_bytes(&(input.read_channel)(c.id)?, info.format.precision);
             let rgb = [c.color.r, c.color.g, c.color.b].map(|v| (v.clamp(0.0, 1.0) * 255.0 + 0.5) as u8);
             let look = ChannelLook { kept: kept_props(&format!("{CHANNEL_KEY}{}:", c.id.0), input.extra), opacity: c.color.a.clamp(0.0, 1.0), visible: c.visible, color_tag: c.color_tag, custom: Some((rgb, c.show_masked, info.active_channel == Some(c.id))) };
             write_channel(&mut o, info.size.w, info.size.h, &c.name, &look, &data, bpp)?;
@@ -1661,7 +1661,7 @@ fn load(bytes: &[u8]) -> Result<LoadedImage> {
     // 自訂通道;影像的選取範圍(`PROP_SELECTION`)也存成通道,這裡不載入。
     let mut channels = Vec::new();
     for o in channel_offsets {
-        let (look, buf) = read_channel(&mut r, &head, o, head.width, head.height, props.compression, 1)?;
+        let (look, buf) = read_channel(&mut r, &head, o, head.width, head.height, props.compression, mask_sample(&head))?;
         if !look.is_selection {
             // 引擎依清單順序從 1 配發通道 ID(路徑同)。
             let prefix = format!("{CHANNEL_KEY}{}:", channels.len() + 1);
@@ -2382,8 +2382,12 @@ fn read_mask(r: &mut In, head: &Header, at: u64, w: u32, h: u32, compression: u8
 
 /// 圖層遮罩:保留文件精度(浮點儲存的文件回傳 f32,16 位元回傳 u16,小端)。
 fn read_layer_mask(r: &mut In, head: &Header, at: u64, w: u32, h: u32, compression: u8) -> Result<PixelBuffer> {
-    let bytes = if head.wide.is_some() { 4 } else if head.deep { 2 } else { 1 };
-    read_channel(r, head, at, w, h, compression, bytes).map(|(_, buf)| buf)
+    read_channel(r, head, at, w, h, compression, mask_sample(head)).map(|(_, buf)| buf)
+}
+
+/// 遮罩與通道保留的樣本大小(位元組):浮點儲存的文件是 f32,16 位元是 u16。
+fn mask_sample(head: &Header) -> usize {
+    if head.wide.is_some() { 4 } else if head.deep { 2 } else { 1 }
 }
 
 /// 讀到的通道屬性(`xcf_load_channel_props`);沒寫的用 GIMP 的預設:黑色、不透明、不可見。
