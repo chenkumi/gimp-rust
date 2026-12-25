@@ -671,6 +671,22 @@ fn difference(data: &mut [u8], row: usize, channels: usize, sample: usize) {
     }
 }
 
+/// 色盤是黑、白,或兩者之一(`file-tiff-export.c` 的 `bw_map` / `wb_map`)。
+fn is_black_and_white(map: &[[u8; 3]]) -> bool {
+    matches!(map, [[0, 0, 0]] | [[255, 255, 255]] | [[0, 0, 0], [255, 255, 255]] | [[255, 255, 255], [0, 0, 0]])
+}
+
+/// CCITT Group 4(T.6);`data` 是一列列打包好的位元,1 = 黑。
+fn fax4(data: &[u8], row: usize, width: u16) -> Vec<u8> {
+    let mut encoder = fax::encoder::Encoder::new(fax::VecWriter::new());
+    for line in data.chunks(row) {
+        let pels = (0..width as usize).map(|x| if line[x / 8] >> (7 - x % 8) & 1 == 1 { fax::Color::Black } else { fax::Color::White });
+        // `VecWriter` 寫入不會失敗。
+        let _ = encoder.encode_line(pels, width);
+    }
+    encoder.finish().map(|w| w.finish()).unwrap_or_default()
+}
+
 fn pack(mut data: Vec<u8>, compression: u16, row: usize) -> Vec<u8> {
     match compression {
         5 => weezl::encode::Encoder::with_tiff_size_switch(weezl::BitOrder::Msb, 8).encode(&data).unwrap_or_default(),
@@ -719,12 +735,24 @@ fn encode(pages: &[Out], c: &Common<'_>) -> Vec<u8> {
                 }
             }
         }
-        let row = (p.size.w as usize * channels * if c.colormap.is_some() { 1 } else { sample }).max(1);
+        // 只有黑白的索引色頁寫成 1 位元、MINISWHITE(1 = 黑),同 `file-tiff-export.c`。
+        let mono = !p.alpha && c.colormap.is_some_and(is_black_and_white);
+        let mut row = (p.size.w as usize * channels * if c.colormap.is_some() { 1 } else { sample }).max(1);
+        if mono {
+            let map = c.colormap.expect("mono");
+            row = (p.size.w as usize).div_ceil(8).max(1);
+            data = data
+                .chunks(p.size.w.max(1) as usize)
+                .flat_map(|line| line.chunks(8).map(|eight| eight.iter().enumerate().fold(0u8, |byte, (i, &v)| byte | u8::from(map[v as usize][0] == 0) << (7 - i))))
+                .collect();
+        }
         let predictor = matches!(c.compression, 5 | 8) && c.colormap.is_none() && !c.float && sample <= 2;
         if predictor {
             difference(&mut data, row, channels, sample);
         }
-        if c.compression == 7 {
+        if c.compression == 4 {
+            out.extend_from_slice(&fax4(&data, row, p.size.w as u16));
+        } else if c.compression == 7 {
             // 一頁一條完整的 JPEG;尺寸與型態在 `save` 檢查過。
             let mut jpeg = Vec::new();
             let mut encoder = jpeg_encoder::Encoder::new(&mut jpeg, JPEG_QUALITY);
@@ -750,7 +778,7 @@ fn encode(pages: &[Out], c: &Common<'_>) -> Vec<u8> {
         }
         fields.push((tag::WIDTH, long(p.size.w)));
         fields.push((tag::HEIGHT, long(p.size.h)));
-        fields.push((tag::BITS, short(&vec![bits; channels])));
+        fields.push((tag::BITS, short(&vec![if mono { 1 } else { bits }; channels])));
         fields.push((tag::COMPRESSION, short(&[c.compression])));
         if predictor {
             fields.push((tag::PREDICTOR, short(&[2])));
@@ -759,7 +787,7 @@ fn encode(pages: &[Out], c: &Common<'_>) -> Vec<u8> {
             fields.push((tag::SAMPLE_FORMAT, short(&vec![3; channels])));
         }
         let ycbcr = c.compression == 7 && !c.gray;
-        let photometric = if c.colormap.is_some() { 3 } else if c.gray { 1 } else if c.cmyk { 5 } else if ycbcr { 6 } else { 2 };
+        let photometric = if mono { 0 } else if c.colormap.is_some() { 3 } else if c.gray { 1 } else if c.cmyk { 5 } else if ycbcr { 6 } else { 2 };
         fields.push((tag::PHOTOMETRIC, short(&[photometric])));
         fields.push((tag::STRIP_OFFSETS, offset(strip)));
         fields.push((tag::ORIENTATION, short(&[1])));
@@ -781,7 +809,7 @@ fn encode(pages: &[Out], c: &Common<'_>) -> Vec<u8> {
         if pages.len() > 1 {
             fields.push((tag::PAGE_NUMBER, short(&[n as u16, pages.len() as u16])));
         }
-        if let Some(map) = c.colormap {
+        if let Some(map) = c.colormap.filter(|_| !mono) {
             let n = 256;
             let values: Vec<u16> = (0..3).flat_map(|k| (0..n).map(move |i| map.get(i).map_or(0, |e| e[k] as u16 * 257))).collect();
             fields.push((tag::COLORMAP, short(&values)));
@@ -945,6 +973,7 @@ impl FileFormat for TiffFormat {
                 Some(Value::String(s)) if s == "packbits" => 32773,
                 Some(Value::String(s)) if s == "adobe_deflate" => 8,
                 Some(Value::String(s)) if s == "jpeg" => 7,
+                Some(Value::String(s)) if s == "ccittfax4" => 4,
                 _ => 1,
             },
             big: matches!(options.get("bigtiff"), Some(Value::Bool(true))),
@@ -952,6 +981,9 @@ impl FileFormat for TiffFormat {
         };
         if common.cmyk && (common.gray || common.colormap.is_some() || common.float || common.sample > 2 || common.compression == 7) {
             return Err(err("CMYK needs an 8 or 16-bit RGB image and is not available with JPEG compression"));
+        }
+        if common.compression == 4 && (!common.colormap.is_some_and(is_black_and_white) || pages.iter().any(|p| p.alpha || p.size.w > 65535)) {
+            return Err(err("CCITT Group 4 compression needs a black and white indexed image without an alpha channel"));
         }
         if common.compression == 7 {
             if common.sample != 1 || common.colormap.is_some() || pages.iter().any(|p| p.alpha) {
@@ -1005,6 +1037,18 @@ mod tests {
         }
         let data = encoder.finish().unwrap().finish();
         assert_eq!(unfax(&data, 4, 8, 2, false).unwrap(), [0x0f, 0x00]);
+    }
+
+    #[test]
+    fn black_and_white_pages_are_one_bit_and_take_group_4() {
+        let rgba: Vec<u8> = (0..20 * 4).flat_map(|i| if i % 20 < 7 { [0, 0, 0, 255] } else { [255, 255, 255, 255] }).collect();
+        let map = [[0, 0, 0], [255, 255, 255]];
+        for compression in [1, 4, 5] {
+            let page = Out { size: Size { w: 20, h: 4 }, rgba: rgba.clone(), name: "p".into(), offset: Point { x: 0, y: 0 }, alpha: false };
+            let c = Common { sample: 1, float: false, gray: false, colormap: Some(&map), resolution: Resolution { x: 72.0, y: 72.0 }, icc: None, compression, big: false, cmyk: false };
+            let image = decode(&encode(&[page], &c)).unwrap();
+            assert_eq!(raster(&image, 0).iter().step_by(4).take(20).collect::<Vec<_>>(), rgba.iter().step_by(4).take(20).collect::<Vec<_>>(), "compression {compression}");
+        }
     }
 
     #[test]
