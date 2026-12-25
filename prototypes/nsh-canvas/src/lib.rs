@@ -11,6 +11,8 @@ mod icons;
 mod renderer;
 #[allow(non_snake_case)]
 mod theme;
+#[cfg(all(windows, target_pointer_width = "64"))]
+pub mod print;
 mod ui;
 
 use std::cell::{Cell, RefCell};
@@ -9891,6 +9893,21 @@ fn color_label(group: &str, item: &str) -> &'static str {
     leak_str(format!("{group} {item}"))
 }
 
+/// File > Print…. The dialog is modal, so it runs on its own thread.
+fn print_image() {
+    #[cfg(all(windows, target_pointer_width = "64"))]
+    match session().print_image() {
+        Ok(image) => {
+            std::thread::spawn(move || {
+                if let Err(e) = print::print_with_dialog(&image, "gimp-rust") {
+                    eprintln!("cannot print: {e}");
+                }
+            });
+        }
+        Err(e) => eprintln!("cannot print: {e}"),
+    }
+}
+
 /// The menu bar. Entries call the same intents the rest of the UI does.
 fn menu_bar() -> impl IntoElement {
     let title = |label: &'static str| {
@@ -10107,7 +10124,7 @@ fn menu_bar() -> impl IntoElement {
                 entry("Open Recent…", || global::<RecentOpen>().set(RecentOpen(Some(app_core::recent::files())))),
             ]
             .into_iter()
-            .chain(needs_doc(vec![entry("Open as layers…", open_as_layers), entry("Open as link layer…", open_as_link_layer), Entry::Sep, entry("Save", save_xcf), entry("Save As…", save_xcf_as), entry("Save a Copy…", save_copy), entry("Export As…", export_image), entry("Overwrite", overwrite_source), entry("Revert", ask_revert), Entry::Sep, ask_name(Naming::Template), entry("Copy Image Location", copy_image_location), entry("Show in File Manager", show_in_file_manager), Entry::Sep, entry("Close view", || close_tab(global::<Tabs>().get().1)), entry("Close all", close_all_tabs)]))
+            .chain(needs_doc(vec![entry("Open as layers…", open_as_layers), entry("Open as link layer…", open_as_link_layer), Entry::Sep, entry("Save", save_xcf), entry("Save As…", save_xcf_as), entry("Save a Copy…", save_copy), entry("Export As…", export_image), entry("Overwrite", overwrite_source), entry("Revert", ask_revert), Entry::Sep, entry("Print…", print_image), Entry::Sep, ask_name(Naming::Template), entry("Copy Image Location", copy_image_location), entry("Show in File Manager", show_in_file_manager), Entry::Sep, entry("Close view", || close_tab(global::<Tabs>().get().1)), entry("Close all", close_all_tabs)]))
             .chain([Entry::Sep, entry("Quit", request_close)])
             .collect(),
         ))

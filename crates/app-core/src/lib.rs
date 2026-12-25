@@ -25,7 +25,7 @@ mod link_watch;
 pub mod new_image;
 pub mod workspace;
 pub use workspace::{Tab, Workspace};
-pub use gimp_engine_mem::{buffer_names, delete_buffer, load_plugins};
+pub use gimp_engine_mem::{buffer_names, delete_buffer, load_plugins, PrintImage};
 pub mod system_clipboard;
 pub mod ants;
 pub mod brush_spec;
@@ -1397,6 +1397,11 @@ impl Session {
         if let Some(id) = *self.0.task.lock().unwrap() {
             *self.0.pending_save.lock().unwrap() = Some((id, path));
         }
+    }
+
+    /// The pixels File > Print… puts on paper.
+    pub fn print_image(&self) -> gimp_engine::Result<PrintImage> {
+        self.0.engine.print_image(self.0.doc)
     }
 
     /// File > Export As: the format follows the file extension (PNG, JPEG or WebP).

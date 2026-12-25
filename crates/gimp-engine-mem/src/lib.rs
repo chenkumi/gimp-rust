@@ -31,6 +31,8 @@ mod float;
 mod clipboard;
 mod history;
 mod metadata;
+mod print;
+pub use print::PrintImage;
 mod plugin_host;
 pub use plugin_host::{load_plugins, ProcessHost};
 pub use clipboard::{buffer_names, clipboard_size, delete_buffer};
