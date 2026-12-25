@@ -169,6 +169,7 @@ const COLOR_SPACE_LINEAR: i32 = 1;
 const COLOR_SPACE_NON_LINEAR: i32 = 2;
 const PROP_COMPOSITE_MODE: u32 = 35;
 /// `GimpLayerCompositeMode`。
+const COMPOSITE_UNION: i32 = 1;
 const COMPOSITE_CLIP_TO_BACKDROP: i32 = 2;
 const COMPOSITE_CLIP_TO_LAYER: i32 = 3;
 const COMPOSITE_INTERSECTION: i32 = 4;
@@ -637,7 +638,7 @@ fn write_layer(o: &mut Out, l: &gimp_engine::LayerInfo, rgba: &PixelBuffer, mask
         (true, false) => Some(COMPOSITE_CLIP_TO_BACKDROP),
         (false, true) => Some(COMPOSITE_CLIP_TO_LAYER),
         (true, true) => Some(COMPOSITE_INTERSECTION),
-        (false, false) => None,
+        (false, false) => l.flags.union.then_some(COMPOSITE_UNION),
     };
     if let Some(mode) = composite {
         o.prop(PROP_COMPOSITE_MODE, &mode.to_be_bytes());
@@ -1971,6 +1972,7 @@ fn read_layer(r: &mut In, head: &Header, compression: u8, dpi_y: f32) -> Result<
                 let mode = r.i32()?;
                 flags.clip_to_backdrop = mode == COMPOSITE_CLIP_TO_BACKDROP || mode == COMPOSITE_INTERSECTION;
                 flags.clip_to_layer = mode == COMPOSITE_CLIP_TO_LAYER || mode == COMPOSITE_INTERSECTION;
+                flags.union = mode == COMPOSITE_UNION;
             }
             PROP_GROUP_ITEM => group = true,
             PROP_TATTOO | PROP_ITEM_SET_ITEM => kept.push(raw_block(prop, r.take(size)?)),

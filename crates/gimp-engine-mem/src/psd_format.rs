@@ -503,6 +503,7 @@ fn layer(header: &Header, r: &mut Reader, rec: &Record) -> Result<LoadedLayer> {
     out.opacity = rec.opacity as f32 / 255.0;
     out.blend = rec.section_mode.unwrap_or(rec.mode);
     out.flags.clip_to_backdrop = rec.clipping;
+    out.flags.union = !rec.clipping;
     perceptual(&mut out);
     out.offset = Point { x: target.left as i32, y: target.top as i32 };
     Ok(out)
@@ -568,6 +569,7 @@ fn clipping_groups(layers: Vec<LoadedLayer>, in_group: bool) -> Vec<LoadedLayer>
             let mut group = single_layer(Size { w: 0, h: 0 }, vec![], true, None, None).layers.remove(0);
             group.name = "Group added by GIMP".into();
             perceptual(&mut group);
+            group.flags.union = true;
             run.push(l);
             group.content = LoadedContent::Group(std::mem::take(&mut run));
             out.push(group);
@@ -575,7 +577,7 @@ fn clipping_groups(layers: Vec<LoadedLayer>, in_group: bool) -> Vec<LoadedLayer>
     }
     // 下面沒有底層的剪裁圖層照一般圖層。
     for mut l in run {
-        l.flags.clip_to_backdrop = false;
+        (l.flags.clip_to_backdrop, l.flags.union) = (false, true);
         out.push(l);
     }
     out

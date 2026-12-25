@@ -813,7 +813,7 @@ pub(crate) fn refresh_effects(work: &mut Work, env: &Env<'_>) -> Result<()> {
             let mut source = if group { work.state.project_group(i, n, true) } else { work.state.layer(id).ok_or(EngineError::LayerNotFound(env.doc, id))?.clone() };
             if group {
                 (source.visible, source.opacity, source.blend, source.mask) = (true, 1.0, gimp_engine::BlendMode::Normal, None);
-                (source.flags.clip_to_backdrop, source.flags.clip_to_layer) = (false, false);
+                (source.flags.clip_to_backdrop, source.flags.clip_to_layer, source.flags.union) = (false, false, false);
             }
             if refresh_tiles(work, env, i, old, &source, from, &effects)? {
                 continue;
@@ -973,7 +973,7 @@ fn blend_effect(alone: &mut Work, env: &Env<'_>, before: Layer, e: &gimp_engine:
     };
     let mut bottom = before;
     (bottom.visible, bottom.opacity, bottom.blend, bottom.mask) = (true, 1.0, gimp_engine::BlendMode::Normal, None);
-    (bottom.flags.clip_to_backdrop, bottom.flags.clip_to_layer) = (false, false);
+    (bottom.flags.clip_to_backdrop, bottom.flags.clip_to_layer, bottom.flags.union) = (false, false, false);
     bottom.id = alone.new_layer_id();
     let bytes = crate::layermask::bytes(&after);
     let mask = e.mask.as_deref().map(|m| {
@@ -1555,6 +1555,10 @@ fn apply_inner(work: &mut Work, cmd: Command, env: &Env<'_>) -> Result<CommandOu
             }
             if let Some(v) = patch.composite_space {
                 l.flags.composite_space = v;
+            }
+            // 指定合成模式(含回到 Auto)會取代檔案帶來的 union。
+            if patch.clip_to_backdrop.is_some() || patch.clip_to_layer.is_some() {
+                l.flags.union = false;
             }
             if let Some(v) = patch.clip_to_backdrop {
                 l.flags.clip_to_backdrop = v;

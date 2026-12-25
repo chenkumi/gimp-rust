@@ -4779,7 +4779,7 @@ fn composite_entries() -> Vec<Entry> {
     [("Auto", false, false), ("Clip to backdrop", true, false), ("Clip to layer", false, true), ("Intersection", true, true)]
         .into_iter()
         .map(|(name, backdrop, own)| {
-            check_entry(name, move || active_layer().is_some_and(|l| (l.flags.clip_to_backdrop, l.flags.clip_to_layer) == (backdrop, own)), move || {
+            check_entry(name, move || active_layer().is_some_and(|l| (l.flags.clip_to_backdrop, l.flags.clip_to_layer) == (backdrop, own) && (backdrop || own || !l.flags.union || l.blend == gimp_engine::BlendMode::Normal)), move || {
                 if let Some(l) = active_layer() {
                     dispatch(Intent::SetCompositeMode(l.id, backdrop, own));
                 }

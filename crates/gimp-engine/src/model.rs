@@ -530,8 +530,11 @@ pub struct LayerFlags {
     /// Normal 圖層的合成模式是 clip-to-backdrop(只畫在下方已有像素的地方);其他模式本來就是。
     pub clip_to_backdrop: bool,
     /// 合成模式 clip-to-layer(圖層範圍之外的下方影像消失);和 `clip_to_backdrop` 一起開就是 intersection,
-    /// 兩個都關是模式的預設(Normal 是 union,其他是 clip-to-backdrop);不能讓 Normal 以外的模式明確指定 union。
+    /// 兩個都關是模式的預設(Normal 是 union,其他是 clip-to-backdrop);Normal 以外的模式要 union 看 [`Self::union`]。
     pub clip_to_layer: bool,
+    /// 明確指定 union(`GIMP_LAYER_COMPOSITE_UNION`):Normal 本來就是,其他模式預設是 clip-to-backdrop。
+    /// 上面兩個旗標任一開著時沒有作用。PSD 的圖層一律如此(`psd_to_gimp_blend_mode`)。
+    pub union: bool,
     /// 這個圖層的混合 / 合成空間(`gimp_layer_set_blend_space` / `set_composite_space`);`None` 是 Auto(模式的預設)。
     /// 混合空間固定的模式(Normal、LCh、HSV、Luminance、Darken/Lighten only)忽略前者;改 alpha 的模式兩者都忽略。
     pub blend_space: Option<crate::BlendSpace>,

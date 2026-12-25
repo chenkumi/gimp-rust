@@ -70,3 +70,31 @@ fn a_group_mask_is_loaded() {
     assert_eq!(pixels.data, [255, 255, 255, 255], "the cutout shows the white background");
 }
 
+/// PSD 圖層是 union:非 Normal 模式的圖層在下面沒有像素的地方照樣畫出來,存成 XCF 再開也一樣。
+#[test]
+fn a_mode_layer_over_nothing_stays_visible() {
+    let e = MemEngine::new();
+    let doc = open(&e, data("ag-psd-text.psd"));
+    let top_pixels = |doc: DocId| {
+        let layers = e.document(doc).unwrap().layers.clone();
+        for l in &layers[1..] {
+            e.execute(Command::RemoveLayer { doc, layer: l.id }).unwrap();
+        }
+        e.execute(Command::NewLayerFromVisible { doc }).unwrap();
+        let top = e.document(doc).unwrap().layers[0].id;
+        e.read_layer(doc, top, gimp_engine::Rect::new(0, 0, 200, 200)).unwrap().0.data
+    };
+    let plain = top_pixels(doc);
+    assert!(plain.chunks_exact(4).any(|p| p[3] != 0), "the top layer has something to show");
+    let doc = open(&e, data("ag-psd-text.psd"));
+    let layer = e.document(doc).unwrap().layers[0].id;
+    let patch = gimp_engine::command::LayerPatch { blend: Some(gimp_engine::BlendMode::Multiply), ..Default::default() };
+    e.execute(Command::SetLayer { doc, layer, patch }).unwrap();
+    let path = std::env::temp_dir().join(format!("psd-union-{}.xcf", std::process::id()));
+    e.execute(Command::SaveCopy { doc, path: path.clone() }).unwrap();
+    let again = open(&e, path.clone());
+    let _ = std::fs::remove_file(path);
+    assert_eq!(top_pixels(doc), plain);
+    assert_eq!(top_pixels(again), plain);
+}
+

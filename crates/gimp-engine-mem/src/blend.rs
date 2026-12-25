@@ -427,7 +427,7 @@ pub(crate) fn linear(mode: M, b: [f32; 3], l: [f32; 3]) -> [f32; 3] {
 /// 圖層有自己的混合 / 合成空間時走的路徑(`gimpoperationlayermode.c`:輸入換到合成空間,混合函式再換到混合空間)。
 /// 改 alpha 的模式不支援覆寫。
 pub(crate) fn has_space_override(mode: M, flags: &gimp_engine::LayerFlags) -> bool {
-    (flags.blend_space.is_some() || flags.composite_space.is_some()) && !changes_alpha(mode)
+    (flags.blend_space.is_some() || flags.composite_space.is_some() || (flags.union && !matches!(mode, M::Normal | M::PassThrough))) && !changes_alpha(mode)
 }
 
 /// `p`:文件合成空間的預乘背景;`s`:同一空間的非預乘來源;`linear`:文件在線性光合成。回傳同 `p` 的形式。
@@ -456,13 +456,14 @@ pub(crate) fn over_in_space(mode: M, flags: &gimp_engine::LayerFlags, linear_doc
         };
         convert(rgb(mode, convert(cb, comp, space_linear), convert(cs, comp, space_linear)), space_linear, comp)
     };
-    let clip = flags.clip_to_backdrop || !normal;
+    let clip = flags.clip_to_backdrop || (!normal && !flags.union);
     let a = if clip { ab } else { sa + ab * (1.0 - sa) };
     let color: [f32; 3] = std::array::from_fn(|c| {
         if clip {
             sa * blended[c] + (1.0 - sa) * cb[c]
         } else if a > 0.0 {
-            (sa * cs[c] + (1.0 - sa) * ab * cb[c]) / a
+            // union:圖層蓋到空白處的部分是自己的顏色(Normal 的 `blended` 就是 `cs`)。
+            (sa * ((1.0 - ab) * cs[c] + ab * blended[c]) + (1.0 - sa) * ab * cb[c]) / a
         } else {
             0.0
         }
