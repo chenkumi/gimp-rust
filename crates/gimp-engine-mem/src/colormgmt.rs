@@ -225,17 +225,20 @@ pub(crate) fn convert(work: &mut Work, profile: Option<Vec<u8>>, intent: Renderi
 /// 所以線性值不變、只換描述檔。
 fn convert_gray(work: &mut Work, dest: Option<Arc<Vec<u8>>>, intent: RenderingIntent, bpc: bool, env: &Env<'_>) -> Result<()> {
     let precision = work.state.format.precision;
-    // 浮點文件(含非線性的)只換描述檔:灰階的浮點轉換還沒做(未對齊:非線性浮點灰階的曲線差異不會重新編碼)。
-    if work.state.color_space.transfer != TransferFunction::Linear && !work.state.format.is_float() {
+    // 非線性浮點文件記憶體裡是線性值,轉換前後在邊界編碼 / 解碼。
+    if work.state.color_space.transfer != TransferFunction::Linear {
         let ctx = ThreadContext::new();
         let open = |bytes: &Option<Arc<Vec<u8>>>| builtin_or_icc_gray(&ctx, bytes.as_deref().map(|v| v.as_slice()));
         let (src_p, dst_p) = (open(&work.state.icc_profile)?, open(&dest)?);
         let deep = precision == Precision::U16;
+        let float = work.state.format.is_float();
+        let half = precision == Precision::F16;
         let flags = Flags::NO_CACHE | if deep { Flags::NO_OPTIMIZE } else { Flags::default() } | if bpc { Flags::BLACKPOINT_COMPENSATION } else { Flags::default() };
         let intent = lcms_intent(intent);
         let fail = |_| EngineError::NotAllowed("the profiles cannot be used for this conversion".into());
-        let t8 = (!deep).then(|| Transform::<u8, u8, _, _>::new_flags_context(&ctx, &src_p, PixelFormat::GRAY_8, &dst_p, PixelFormat::GRAY_8, intent, flags)).transpose().map_err(fail)?;
+        let t8 = (!deep && !float).then(|| Transform::<u8, u8, _, _>::new_flags_context(&ctx, &src_p, PixelFormat::GRAY_8, &dst_p, PixelFormat::GRAY_8, intent, flags)).transpose().map_err(fail)?;
         let t16 = deep.then(|| Transform::<u16, u16, _, _>::new_flags_context(&ctx, &src_p, PixelFormat::GRAY_16, &dst_p, PixelFormat::GRAY_16, intent, flags)).transpose().map_err(fail)?;
+        let tf = float.then(|| Transform::<f32, f32, _, _>::new_flags_context(&ctx, &src_p, PixelFormat::GRAY_FLT, &dst_p, PixelFormat::GRAY_FLT, intent, flags)).transpose().map_err(fail)?;
         let total: usize = work.state.layers.iter().map(|l| l.tiles.len()).sum();
         let done = AtomicUsize::new(0);
         let mut all = Vec::new();
@@ -247,7 +250,23 @@ fn convert_gray(work: &mut Work, dest: Option<Arc<Vec<u8>>>, intent: RenderingIn
                     if (env.is_cancelled)() {
                         return Err(EngineError::Cancelled);
                     }
-                    let data: Arc<[u8]> = if let Some(t) = &t8 {
+                    let data: Arc<[u8]> = if let Some(t) = &tf {
+                        let read = |p: &[u8], c: usize| f32::from_le_bytes([p[c * 4], p[c * 4 + 1], p[c * 4 + 2], p[c * 4 + 3]]);
+                        let mut v: Vec<f32> = tile.chunks_exact(16).map(|p| crate::fcomp::encode_ext(read(p, 0))).collect();
+                        t.transform_in_place(&mut v);
+                        tile.chunks_exact(16)
+                            .zip(&v)
+                            .flat_map(|(p, &g)| {
+                                let g = crate::fcomp::decode_ext(g);
+                                let g = if half { crate::fcomp::quantize_half(g) } else { g }.to_le_bytes();
+                                let mut out = [0u8; 16];
+                                (0..3).for_each(|c| out[c * 4..c * 4 + 4].copy_from_slice(&g));
+                                out[12..].copy_from_slice(&p[12..16]);
+                                out
+                            })
+                            .collect::<Vec<u8>>()
+                            .into()
+                    } else if let Some(t) = &t8 {
                         let mut v: Vec<u8> = tile.chunks_exact(4).map(|p| p[0]).collect();
                         t.transform_in_place(&mut v);
                         tile.chunks_exact(4).zip(&v).flat_map(|(p, &g)| [g, g, g, p[3]]).collect::<Vec<u8>>().into()

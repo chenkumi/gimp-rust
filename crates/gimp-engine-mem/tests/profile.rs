@@ -506,3 +506,17 @@ fn a_non_linear_float_document_converts_like_an_8_bit_one() {
         assert!((back[c] - srgb(v)).abs() < 1e-4, "round trip channel {c}");
     }
 }
+
+#[test]
+fn non_linear_float_gray_documents_re_encode_their_values() {
+    use gimp_engine::{AlphaMode, ColorModel, Precision};
+    let e = MemEngine::new();
+    let format = PixelFormat::new(ColorModel::Gray, Precision::F32, AlphaMode::Straight);
+    let doc = new_doc(&e, format, ColorSpace::SRGB, OPAQUE);
+    let before = floats(&e.flatten(doc).unwrap().data);
+    e.execute(convert(doc, Some(gray_profile(1.0)))).unwrap();
+    let after = floats(&e.flatten(doc).unwrap().data);
+    // 目的曲線是直線:編碼值變成原本的亮度,記憶體裡的值(再經 sRGB 解碼)因此變小。
+    assert!(after[0] < before[0], "{} vs {}", after[0], before[0]);
+    assert_eq!(after[3], before[3]);
+}
