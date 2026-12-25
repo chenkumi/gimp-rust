@@ -50,4 +50,4 @@ Display Filters 是 View 下的子選單,一次只能套一個(GIMP 可疊多個
 | Dynamics / MyPaint Brushes | 新增、複製、刪除、重新整理 | 只是清單選取:套到目前工具,目前工具沒有該選項時先切到畫筆 / MyPaint 筆刷(GIMP 記在共用的 context);自訂動態可用 Tool Presets 存 |
 | Undo History | 步驟縮圖 | 清除歷史在 Edit 選單 |
 | Color | RGB / HSV / CMYK 滑桿、顏色歷史 | |
-| 沒有的面板 | Dashboard、Device Status | 診斷用途 |
+| Dashboard / Device Status | Dashboard 的快取、置換檔群組;Device Status 的各裝置獨立設定 | 本專案沒有分塊快取上限與置換檔;工具與顏色由所有裝置共用,只列最後使用的裝置 |

@@ -6,6 +6,7 @@
 //! Input: left-drag paints (live preview while dragging, one undo step on release); right-drag pans; wheel zooms at the cursor.
 //! Env: `CANVAS_SCENARIO=1` runs the scripted workload, writes `bench-nsh-app.txt`, then exits; `CANVAS_SIZE=WxH`.
 
+mod sysstat;
 mod icons;
 mod renderer;
 #[allow(non_snake_case)]
@@ -793,6 +794,8 @@ struct Chrome {
     buffers: bool,
     templates: bool,
     error_console: bool,
+    dashboard: bool,
+    device_status: bool,
     /// Window menu: the Images section (the open documents).
     images: bool,
     hide_docks: bool,
@@ -800,7 +803,7 @@ struct Chrome {
 
 impl Default for Chrome {
     fn default() -> Self {
-        Self { rulers: true, statusbar: true, toolbox: true, tool_options: true, layers: true, channels: false, paths: false, undo_history: false, histogram: false, navigation: false, pointer: false, sample_points: false, selection_editor: false, colormap: false, brushes: false, gradients: false, palettes: false, patterns: false, dynamics: false, mypaint_brushes: false, fonts: false, presets: false, document_history: false, buffers: false, templates: false, error_console: false, images: false, hide_docks: false }
+        Self { rulers: true, statusbar: true, toolbox: true, tool_options: true, layers: true, channels: false, paths: false, undo_history: false, histogram: false, navigation: false, pointer: false, sample_points: false, selection_editor: false, colormap: false, brushes: false, gradients: false, palettes: false, patterns: false, dynamics: false, mypaint_brushes: false, fonts: false, presets: false, document_history: false, buffers: false, templates: false, error_console: false, dashboard: false, device_status: false, images: false, hide_docks: false }
     }
 }
 
@@ -839,6 +842,8 @@ fn window_entries() -> Vec<Entry> {
         chrome_check("Buffers", |c| c.buffers, |c| c.buffers = !c.buffers),
         chrome_check("Templates", |c| c.templates, |c| c.templates = !c.templates),
         chrome_check("Error Console", |c| c.error_console, |c| c.error_console = !c.error_console),
+        chrome_check("Dashboard", |c| c.dashboard, |c| c.dashboard = !c.dashboard),
+        chrome_check("Device Status", |c| c.device_status, |c| c.device_status = !c.device_status),
         chrome_check("Navigation", |c| c.navigation, |c| c.navigation = !c.navigation),
         chrome_check("Pointer", |c| c.pointer, |c| c.pointer = !c.pointer),
         chrome_check("Sample Points", |c| c.sample_points, |c| c.sample_points = !c.sample_points),
@@ -1624,6 +1629,16 @@ fn tool_touch(e: &nsh_core::TouchEvent) {
             _ => drag.set(Drag(None)),
         }
         return;
+    }
+    // Device Status:最後一次輸入的裝置;只在換裝置時更新。
+    let device = match p.pointer_type {
+        PointerType::Mouse => "Mouse",
+        PointerType::Pen if p.eraser => "Pen eraser",
+        PointerType::Pen => "Pen",
+        _ => "Touch",
+    };
+    if global::<LastDevice>().get_untracked().0 != device {
+        global::<LastDevice>().set(LastDevice(device));
     }
     global::<Hover>().set(Hover(match e.phase {
         TouchPhase::Cancel => None,
@@ -8484,6 +8499,90 @@ fn error_console_section() -> impl IntoElement {
     ))
 }
 
+/// The device of the last pointer input on the canvas.
+#[derive(Clone, PartialEq)]
+struct LastDevice(&'static str);
+
+impl Default for LastDevice {
+    fn default() -> Self {
+        LastDevice("Mouse")
+    }
+}
+
+/// A label and its value, one row of the diagnostic panels.
+fn stat_row(label: &'static str, value: impl Fn() -> String + 'static) -> impl IntoElement {
+    view()
+        .flex_row()
+        .justify_between()
+        .gap(px(GAP))
+        .child(text(move || label.to_owned()).text_color(rgb(MUTED())))
+        .child(text(value).text_color(rgb(TEXT())))
+}
+
+/// GIMP's Device Status: the tool and what it paints with. There is one shared context, so only the last device used
+/// is listed.
+fn device_status_section() -> impl IntoElement {
+    let hex = |c: [u8; 3]| format!("#{:02x}{:02x}{:02x}", c[0], c[1], c[2]);
+    view().flex_col().child(hairline()).child(section_header("Device Status", 16777216)).child(when(
+        || !folded(16777216),
+        move || {
+            view()
+                .flex_col()
+                .gap(px(GAP))
+                .p(px(PAD))
+                .child(stat_row("Device", || global::<LastDevice>().get().0.to_owned()))
+                .child(stat_row("Tool", || {
+                    let id = model().tool_id;
+                    session().tools().into_iter().find(|t| Some(&t.id) == id.as_ref()).map(|t| t.label.to_string()).unwrap_or_default()
+                }))
+                .child(stat_row("Foreground", move || hex(model().foreground)))
+                .child(stat_row("Background", move || hex(model().background)))
+                .child(stat_row("Brush", || model().brush_name))
+                .child(stat_row("Pattern", || model().pattern))
+                .child(stat_row("Gradient", || model().gradient))
+        },
+    ))
+}
+
+#[derive(Clone, Copy, Default, PartialEq)]
+struct Usage {
+    stats: sysstat::Stats,
+    /// Share of all processors since the previous reading, in percent.
+    cpu: f32,
+}
+
+/// GIMP's Dashboard, the groups this program has: memory, CPU and the undo history. No tile cache or swap.
+fn dashboard_section() -> impl IntoElement {
+    let size = |b: u64| format!("{:.0} MB", b as f64 / 1_048_576.0);
+    view().flex_col().child(hairline()).child(section_header("Dashboard", 33554432)).child(when(
+        || !folded(33554432),
+        move || {
+            let processors = std::thread::available_parallelism().map_or(1, |n| n.get()) as f32;
+            let previous = std::cell::Cell::new(None::<(Instant, u64)>);
+            let sample = move || {
+                let Some(stats) = sysstat::read() else { return };
+                let now = Instant::now();
+                let cpu = previous.replace(Some((now, stats.cpu_time))).map_or(0.0, |(t, busy)| {
+                    let elapsed = now.duration_since(t).as_secs_f32().max(1e-3);
+                    (stats.cpu_time.saturating_sub(busy) as f32 / 1e7 / elapsed / processors * 100.0).min(100.0)
+                });
+                global::<Usage>().set(Usage { stats, cpu });
+            };
+            sample();
+            set_interval(Duration::from_secs(1), sample);
+            view()
+                .flex_col()
+                .gap(px(GAP))
+                .p(px(PAD))
+                .child(stat_row("Memory used", move || size(global::<Usage>().get().stats.used)))
+                .child(stat_row("Memory available", move || size(global::<Usage>().get().stats.available)))
+                .child(stat_row("Memory size", move || size(global::<Usage>().get().stats.total)))
+                .child(stat_row("CPU usage", || format!("{:.0} %", global::<Usage>().get().cpu)))
+                .child(stat_row("Undo steps", || model().history.len().to_string()))
+        },
+    ))
+}
+
 fn templates_changed() {
     let n = global::<TemplatesSerial>().get_untracked().0;
     global::<TemplatesSerial>().set(TemplatesSerial(n + 1));
@@ -9969,6 +10068,8 @@ pub fn App() -> impl IntoElement {
                     .child(when(|| global::<Chrome>().get().buffers, buffers_section))
                     .child(when(|| global::<Chrome>().get().templates, templates_section))
                     .child(when(|| global::<Chrome>().get().error_console, error_console_section))
+                    .child(when(|| global::<Chrome>().get().dashboard, dashboard_section))
+                    .child(when(|| global::<Chrome>().get().device_status, device_status_section))
                     .child(when(|| global::<Chrome>().get().pointer, pointer_section))
                     .child(when(|| global::<Chrome>().get().sample_points, sample_points_section))
                     .child(when(|| global::<Chrome>().get().histogram, histogram_section))
@@ -10201,7 +10302,7 @@ pub fn App() -> impl IntoElement {
                                     .child(when(|| !no_document(), move || document.clone())),
                             ))
                             .child(when(
-                                || docks_shown() && { let c = global::<Chrome>().get(); c.tool_options || c.layers || c.histogram || c.undo_history || c.navigation || c.images || c.pointer || c.sample_points || c.selection_editor || c.colormap || c.brushes || c.channels || c.paths || c.gradients || c.palettes || c.patterns || c.fonts || c.presets || c.dynamics || c.mypaint_brushes || c.document_history || c.buffers || c.templates || c.error_console },
+                                || docks_shown() && { let c = global::<Chrome>().get(); c.tool_options || c.layers || c.histogram || c.undo_history || c.navigation || c.images || c.pointer || c.sample_points || c.selection_editor || c.colormap || c.brushes || c.channels || c.paths || c.gradients || c.palettes || c.patterns || c.fonts || c.presets || c.dynamics || c.mypaint_brushes || c.document_history || c.buffers || c.templates || c.error_console || c.dashboard || c.device_status },
                                 move || {
                                     nsh_base::resizable_panel()
                                         .size(px(global::<SideWidth>().get_untracked().0))
