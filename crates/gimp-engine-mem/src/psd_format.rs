@@ -673,6 +673,13 @@ fn clipping_groups(layers: Vec<LoadedLayer>, in_group: bool) -> Vec<LoadedLayer>
     out
 }
 
+/// 只有覆蓋類樣式的一般圖層,在填色不透明度或混合模式讓「先混圖層、再疊覆蓋」和濾鏡的結果不同時拆開。
+/// 陰影、外框等樣式要看原形狀,和剪裁中的圖層一樣維持濾鏡。
+fn splits_overlays(rec: &Record, l: &LoadedLayer) -> bool {
+    let overlays = !l.effects.is_empty() && l.effects.iter().all(|e| matches!(e.procedure.as_str(), "gimp:color-overlay" | "gimp:gradient-overlay"));
+    overlays && rec.section == 0 && !rec.clipping && !rec.knockout && (rec.fill < 255 || l.blend != BlendMode::Normal)
+}
+
 /// 圖層資訊區段(由下到上)組成圖層樹(由上到下)。
 fn layer_tree(header: &Header, r: &mut Reader, total: &mut u64, dpi: f32, global_angle: f64) -> Result<(Vec<LoadedLayer>, bool)> {
     if r.left() < 2 {
@@ -683,13 +690,33 @@ fn layer_tree(header: &Header, r: &mut Reader, total: &mut u64, dpi: f32, global
     let records: Vec<Record> = (0..count.unsigned_abs()).map(|_| record(r, total, header.psb)).collect::<Result<_>>()?;
     let mut stack: Vec<Vec<LoadedLayer>> = vec![vec![]];
     for (i, rec) in records.iter().enumerate() {
+        let at = r.at;
         let mut l = layer(header, r, rec)?;
         layer_data(&mut l, rec, dpi, global_angle);
         // 填色不透明度只淡化圖層自己的像素:沒有樣式時就等於不透明度(GIMP 不讀,這裡照 Photoshop)。
         // 不適用的情況維持原樣:有樣式、是剪裁底層(剪裁上來的圖層不跟著淡)、挖空(淡掉的部分是挖穿的量)。
         // Color Burn、Linear Light 等模式在 Photoshop 的填色不透明度算法不同,這裡沒有分開。
         let clipping_base = records.get(i + 1).is_some_and(|above| above.clipping);
+        let mut overlays = Vec::new();
         if rec.styles.is_none() && !rec.knockout && !clipping_base {
+            l.opacity *= rec.fill as f32 / 255.0;
+        } else if splits_overlays(rec, &l) && !clipping_base {
+            // Photoshop 先把圖層(套填色不透明度)混到下方,覆蓋再照原形狀混上去:拆成上方同形狀的圖層。
+            for e in std::mem::take(&mut l.effects) {
+                let end = r.at;
+                r.at = at;
+                let mut over = layer(header, r, rec)?;
+                layer_data(&mut over, rec, dpi, global_angle);
+                r.at = end;
+                let label = if e.procedure == "gimp:color-overlay" { "Color Overlay" } else { "Gradient Overlay" };
+                over.name = format!("{} ({label})", l.name);
+                over.text = None;
+                over.blend = e.mode.unwrap_or(BlendMode::Normal);
+                over.opacity = l.opacity * e.opacity;
+                // 漸層框以這份點陣的 `layer_data` 為準,所以沿用拆出來的參數。
+                over.effects = vec![gimp_engine::extension::LoadedEffect { opacity: 1.0, mode: None, ..e }];
+                overlays.push(over);
+            }
             l.opacity *= rec.fill as f32 / 255.0;
         }
         match rec.section {
@@ -700,7 +727,11 @@ fn layer_tree(header: &Header, r: &mut Reader, total: &mut u64, dpi: f32, global
                 l.content = LoadedContent::Group(clipping_groups(children, true));
                 stack.last_mut().ok_or_else(bad)?.push(l);
             }
-            _ => stack.last_mut().ok_or_else(bad)?.push(shaped_by_mask(l)),
+            _ => {
+                let level = stack.last_mut().ok_or_else(bad)?;
+                level.push(shaped_by_mask(l));
+                level.extend(overlays);
+            }
         }
     }
     // 沒有收尾的群組分隔:內容併回上一層。

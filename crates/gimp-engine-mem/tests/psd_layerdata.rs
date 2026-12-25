@@ -31,7 +31,7 @@ fn layer_styles_become_filters_and_survive_xcf() {
     let doc = open(&e, data("ag-psd-effects.psd"));
     let loaded = styles(&e.document(doc).unwrap().layers);
     let names: Vec<_> = loaded.iter().flat_map(|l| l.1.iter().map(|f| f.0.as_str())).collect();
-    assert_eq!(names, ["gimp:color-overlay", "gimp:drop-shadow", "gimp:inner-glow", "gimp:drop-shadow"]);
+    assert_eq!(names, ["gimp:color-overlay", "gimp:drop-shadow", "gimp:inner-glow", "gimp:drop-shadow", "gimp:gradient-overlay"]);
     let path = std::env::temp_dir().join(format!("psd-styles-{}.xcf", std::process::id()));
     e.execute(Command::SaveCopy { doc, path: path.clone() }).unwrap();
     let again = open(&e, path.clone());
@@ -133,3 +133,16 @@ fn the_mask_preview_shows_the_mask() {
     assert_eq!((at(3, 3), at(20, 15)), (0, 255));
 }
 
+
+/// 覆蓋類樣式加填色不透明度:圖層淡化,覆蓋拆成上方同形狀的圖層,照原形狀畫。
+#[test]
+fn an_overlay_with_fill_opacity_becomes_its_own_layer() {
+    let e = MemEngine::new();
+    let doc = open(&e, data("psd-tools-overlay-fill.psd"));
+    let layers = e.document(doc).unwrap().layers.clone();
+    let at = layers.iter().position(|l| l.name.ends_with("(Gradient Overlay)")).expect("an overlay layer");
+    let (over, base) = (&layers[at], &layers[at + 1]);
+    assert_eq!(over.name, format!("{} (Gradient Overlay)", base.name));
+    assert!(base.effects.is_empty() && (base.opacity - 128.0 / 255.0).abs() < 1e-3, "{}", base.opacity);
+    assert_eq!((over.opacity, over.effects[0].procedure.as_str()), (1.0, "gimp:gradient-overlay"));
+}

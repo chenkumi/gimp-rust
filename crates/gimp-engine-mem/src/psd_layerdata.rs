@@ -540,6 +540,12 @@ pub fn effects(descriptor: &Data, global_angle: f64) -> Vec<LoadedEffect> {
             effect("gimp:drop-shadow", args, 1.0, None)
         });
     }
+    // Photoshop 的顏色覆蓋固定疊在漸層覆蓋之上,不看檔案裡的順序。
+    let find = |name: &str| out.iter().position(|e: &LoadedEffect| e.procedure == name);
+    if let (Some(color), Some(gradient)) = (find("gimp:color-overlay"), find("gimp:gradient-overlay")) && color < gradient {
+        let color = out.remove(color);
+        out.insert(gradient, color);
+    }
     // 內側外框畫在顏色覆蓋之上,排在最後。
     out.extend(strokes);
     out
