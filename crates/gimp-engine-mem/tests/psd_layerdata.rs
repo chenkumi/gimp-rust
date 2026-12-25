@@ -31,7 +31,7 @@ fn layer_styles_become_filters_and_survive_xcf() {
     let doc = open(&e, data("ag-psd-effects.psd"));
     let loaded = styles(&e.document(doc).unwrap().layers);
     let names: Vec<_> = loaded.iter().flat_map(|l| l.1.iter().map(|f| f.0.as_str())).collect();
-    assert_eq!(names, ["gimp:color-overlay", "gimp:drop-shadow", "gimp:inner-glow", "gimp:drop-shadow", "gimp:gradient-overlay"]);
+    assert_eq!(names, ["gimp:color-overlay", "gimp:inner-glow", "gimp:drop-shadow", "gimp:inner-glow", "gimp:drop-shadow", "gimp:gradient-overlay"]);
     let path = std::env::temp_dir().join(format!("psd-styles-{}.xcf", std::process::id()));
     e.execute(Command::SaveCopy { doc, path: path.clone() }).unwrap();
     let again = open(&e, path.clone());

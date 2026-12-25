@@ -477,7 +477,7 @@ pub fn effects(descriptor: &Data, global_angle: f64) -> Vec<LoadedEffect> {
         let Data::Obj(class, _) = item else { continue };
         let num = |key: &str, default: f64| item.get(key).and_then(Data::num).unwrap_or(default);
         let flag = |key: &str, default: bool| item.get(key).and_then(Data::flag).unwrap_or(default);
-        if !matches!(class.as_str(), "SoFi" | "GrFl" | "patternFill" | "DrSh" | "IrSh" | "OrGl" | "FrFX") || !flag("enab", false) || !flag("present", true) {
+        if !matches!(class.as_str(), "SoFi" | "GrFl" | "patternFill" | "DrSh" | "IrSh" | "OrGl" | "IrGl" | "FrFX") || !flag("enab", false) || !flag("present", true) {
             continue;
         }
         let mode = effect_mode(item.get("Md  ").and_then(Data::text).unwrap_or("Nrml"));
@@ -537,16 +537,26 @@ pub fn effects(descriptor: &Data, global_angle: f64) -> Vec<LoadedEffect> {
             }
             continue;
         }
+        // 由中心發出的內光暈(`SrcC`)沒有對應,不讀。
+        if class == "IrGl" && item.get("glwS").and_then(Data::text) == Some("SrcC") {
+            continue;
+        }
+        // 內光暈是不位移的內陰影;`Ckmt` 是向內收的百分比。
+        let inner = matches!(class.as_str(), "IrSh" | "IrGl");
         match class.as_str() {
             "IrSh" => grow = 1.0,
+            "IrGl" => {
+                (x, y) = (0.0, 0.0);
+                grow = num("Ckmt", 0.0) / 100.0 * blur;
+            }
             "OrGl" => {
                 (x, y) = (0.0, 0.0);
                 grow = num("Inpr", 50.0) / 100.0 * blur;
             }
             _ => {}
         }
-        let args = vec![("x", Value::Float(x)), ("y", Value::Float(y)), (if class == "IrSh" { "value" } else { "color" }, color(item)), ("grow-shape", Value::Int(1))];
-        out.push(if class == "IrSh" {
+        let args = vec![("x", Value::Float(x)), ("y", Value::Float(y)), (if inner { "value" } else { "color" }, color(item)), ("grow-shape", Value::Int(1))];
+        out.push(if inner {
             let mut args = args;
             args.extend([("grow-radius", Value::Float(grow.clamp(1.0, 30.0))), ("radius", Value::Float(radius.clamp(0.0, 40.0))), ("opacity", Value::Float(strength.clamp(0.0, 2.0)))]);
             // 內光暈濾鏡只輸出光暈本身,要用混合模式蓋回圖層;Replace 會把圖層內容換掉。
@@ -639,6 +649,19 @@ mod tests {
         assert_eq!(args["colors"], Value::String("0 0 0 0 0.5;1 0 0 0 0.5".into()));
         assert_eq!(args["alphas"], Value::String("0 1 0.25;0.5 0 0.5".into()));
         assert_eq!(args["type"], Value::Int(1));
+    }
+
+    /// 內光暈:不位移的內光暈濾鏡,用自己的混合模式;由中心發出的不讀。
+    #[test]
+    fn inner_glow_reads_edge_glows_only() {
+        let glow = |source: &str| {
+            let items = vec![("enab".to_owned(), Data::Bool(true)), ("Md  ".to_owned(), Data::Text("Scrn".into())), ("glwS".to_owned(), Data::Text(source.into())), ("blur".to_owned(), Data::Num(10.0))];
+            effects(&Data::Obj("null".into(), vec![("IrGl".into(), Data::Obj("IrGl".into(), items))]), 30.0)
+        };
+        let edge = glow("SrcE");
+        assert_eq!((edge[0].procedure.as_str(), edge[0].mode), ("gimp:inner-glow", Some(BlendMode::Screen)));
+        assert_eq!((&edge[0].args["x"], &edge[0].args["y"], &edge[0].args["radius"]), (&Value::Float(0.0), &Value::Float(0.0), &Value::Float(4.0)));
+        assert!(glow("SrcC").is_empty());
     }
 
     #[test]
