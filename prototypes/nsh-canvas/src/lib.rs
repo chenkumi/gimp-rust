@@ -3929,6 +3929,24 @@ fn straighten_button() -> impl IntoElement {
     view().flex_row().child(chip(|| "Straighten".into(), || false, || session().tool_command("straighten")))
 }
 
+/// A fixed colour typed as `#rrggbb` for one of the gradient editor's colour commands (GIMP opens its colour chooser).
+fn hex_command_input(label: &'static str, name: &'static str) -> impl IntoElement {
+    nsh_core::element::input()
+        .label(label)
+        .placeholder(label)
+        .on_submit(move |t: &str| session().tool_command(&format!("{name} {}", t.trim())))
+        .on_focus(|| global::<ChooserOpen>().set(ChooserOpen(true)))
+        .on_blur(|| global::<ChooserOpen>().set(ChooserOpen(false)))
+        .w(px(120.0))
+        .h(px(FIELD_H))
+        .px_2()
+        .rounded(px(RADIUS))
+        .bg(rgb(BTN()))
+        .border_1()
+        .border_color(rgb(BORDER()))
+        .text_color(rgb(TEXT()))
+}
+
 /// The gradient editor's commands (`gimpgradienttool-editor.c`): the stop colour and saving; with a midpoint selected, its
 /// segment's blending function and coloring type.
 fn stop_color_button() -> impl IntoElement {
@@ -3938,6 +3956,7 @@ fn stop_color_button() -> impl IntoElement {
         .flex_wrap()
         .gap(px(GAP))
         .child(command("Stop color from FG", "stop-color"))
+        .child(hex_command_input("Stop color", "stop-color"))
         .child(color_type_dropdown("Color type", "both"))
         .child(command("Save gradient", "save-gradient"))
         .child(when(
@@ -3950,6 +3969,8 @@ fn stop_color_button() -> impl IntoElement {
                     .gap(px(GAP))
                     .child(command("Left from FG", "color-left"))
                     .child(command("Right from FG", "color-right"))
+                    .child(hex_command_input("Left color", "color-left"))
+                    .child(hex_command_input("Right color", "color-right"))
                     .child(color_type_dropdown("Left type", "left"))
                     .child(color_type_dropdown("Right type", "right"))
             },

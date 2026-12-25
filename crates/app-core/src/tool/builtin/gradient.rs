@@ -26,7 +26,7 @@
 
 use gimp_engine::command::{GradientOptions, GradientRepeat, GradientShape};
 use gimp_engine::gradient::{EndColor, SegmentColor, SegmentType};
-use gimp_engine::{Command, Gradient, Value};
+use gimp_engine::{Command, Gradient, Rgba, Value};
 
 use super::options::gradient_options;
 use crate::tool::{
@@ -107,6 +107,16 @@ enum Side {
 
 /// `color-left` / `color-right` / `stop-color` (the foreground colour) and `type-<side>-<colour type>`: the colour type
 /// to set (`None` = the foreground colour, fixed) and the side.
+/// `#rrggbb` 或 `#rrggbbaa`(`#` 可省略)。
+fn parse_hex(text: &str) -> Option<Rgba> {
+    let text = text.trim().trim_start_matches('#');
+    if !matches!(text.len(), 6 | 8) || !text.is_ascii() {
+        return None;
+    }
+    let byte = |i: usize| u8::from_str_radix(&text[i * 2..i * 2 + 2], 16).ok().map(|v| f32::from(v) / 255.0);
+    Some(Rgba { r: byte(0)?, g: byte(1)?, b: byte(2)?, a: if text.len() == 8 { byte(3)? } else { 1.0 } })
+}
+
 fn side_command(name: &str) -> Option<(Option<EndColor>, Side)> {
     let side = |s: &str| match s {
         "both" => Some(Side::Both),
@@ -487,6 +497,15 @@ impl Tool for GradientTool {
     }
 
     fn command(&mut self, name: &str, env: &ToolEnv) -> ToolOutput {
+        // 顏色指令後面可以帶輸入的固定色(`color-left #rrggbb[aa]`);沒帶就取前景色。
+        let (name, typed) = match name.split_once(' ') {
+            Some((command, hex)) => match parse_hex(hex) {
+                Some(color) => (command, Some(color)),
+                None => return ToolOutput::none(),
+            },
+            None => (name, None),
+        };
+        let picked = typed.unwrap_or(env.fg);
         let Some(p) = self.pending.as_mut() else { return ToolOutput::none() };
         if name == "save-gradient" {
             let Some(g) = Self::drawn(p, env) else { return ToolOutput::none() };
@@ -495,7 +514,7 @@ impl Tool for GradientTool {
         let Some(edit) = p.edit.as_mut() else { return ToolOutput::none() };
         let before = edit.gradient.clone();
         match edit.selected {
-            Some(Selected::Stop(i)) if name == "stop-color" => edit.gradient.set_stop_color(i, env.fg),
+            Some(Selected::Stop(i)) if name == "stop-color" => edit.gradient.set_stop_color(i, picked),
             // An end has one side only.
             Some(selected @ (Selected::Stop(_) | Selected::End(_))) => {
                 let Some((what, side)) = side_command(name) else { return ToolOutput::none() };
@@ -511,7 +530,7 @@ impl Tool for GradientTool {
                     let (color, kind) = if right { (&mut s.right_color, &mut s.right_type) } else { (&mut s.left_color, &mut s.left_type) };
                     match what {
                         Some(to) => *kind = to,
-                        None => (*color, *kind) = (env.fg, EndColor::Fixed),
+                        None => (*color, *kind) = (picked, EndColor::Fixed),
                     }
                 }
             }
@@ -545,5 +564,18 @@ impl Tool for GradientTool {
             Key::Escape => self.discard().consumed(),
             _ => ToolOutput::none(),
         }
+    }
+}
+
+#[cfg(test)]
+mod hex_tests {
+    use super::parse_hex;
+
+    #[test]
+    fn typed_stop_colours_are_hex_with_optional_alpha() {
+        let c = parse_hex("#ff000080").unwrap();
+        assert_eq!((c.r, c.g, c.b, (c.a * 255.0).round()), (1.0, 0.0, 0.0, 128.0));
+        assert_eq!(parse_hex("00ff00").unwrap().a, 1.0);
+        assert!(parse_hex("#12345").is_none() && parse_hex("zzzzzz").is_none());
     }
 }
