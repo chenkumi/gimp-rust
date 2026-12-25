@@ -64,3 +64,18 @@ fn ctrl_swaps_the_type_of_blur_sharpen_and_dodge_burn() {
     drag(&s, 60.0, 60.0);
     assert!(red(&s, 60) > red(&s, 150), "dodge lightens");
 }
+
+/// 筆劃中途按下 Ctrl:之後的印章改用另一種類型(這裡是 Dodge 下筆、中途變 Burn)。
+#[test]
+fn pressing_ctrl_during_a_stroke_switches_the_type_from_there_on() {
+    let s = session(DODGE_BURN);
+    let grey = red(&s, 150);
+    s.pointer_down(&RawPointer::mouse(60.0, 20.0, 0), Button::Primary);
+    s.pointer_moved(&RawPointer::mouse(80.0, 20.0, 20_000));
+    let ctrl = |x: f32, t: u64| RawPointer { mods: Mods { ctrl: true, ..Mods::default() }, ..RawPointer::mouse(x, 20.0, t) };
+    s.pointer_moved(&ctrl(140.0, 40_000));
+    s.pointer_up(&ctrl(140.0, 60_000), Button::Primary);
+    settle(&s);
+    assert!(red(&s, 62) > grey, "dodged before Ctrl");
+    assert!(red(&s, 130) < grey, "burned after Ctrl");
+}

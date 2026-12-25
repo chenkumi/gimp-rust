@@ -7,7 +7,8 @@
 //! by the engine (`Command::RetouchBegin`).
 //!
 //! Mirror symmetry and the built-in dynamics (size, opacity, angle) work as with the paintbrush.
-//! Not aligned: Ctrl is read when the stroke starts, no stabilizer and no "Hard edge".
+//! Pressing or releasing Ctrl during a stroke switches the type from the next dab on. Not aligned: no stabilizer and no
+//! "Hard edge".
 
 use gimp_engine::command::{BrushSettings, DodgeBurnRange, RetouchEffect, StrokeSample};
 use gimp_engine::{Command, DocId, Value};
@@ -50,15 +51,17 @@ pub fn info(kind: Kind) -> ToolInfo {
 pub struct RetouchTool {
     info: ToolInfo,
     kind: Kind,
+    /// The stroke in progress: document, start time and the effect the engine is using.
     stroke: Option<(DocId, u64)>,
+    applied: Option<RetouchEffect>,
 }
 
 impl RetouchTool {
     pub fn new(kind: Kind) -> Self {
-        Self { info: info(kind), kind, stroke: None }
+        Self { info: info(kind), kind, stroke: None, applied: None }
     }
 
-    fn effect(&self, e: &PointerEvent, env: &ToolEnv) -> RetouchEffect {
+    fn effect(&self, ctrl: bool, env: &ToolEnv) -> RetouchEffect {
         let float = |name: &str, default: f64| env.options.float(name).unwrap_or(default) as f32;
         let is = |name: &str, value: &str| matches!(env.options.get(name), Some(Value::String(v)) if v == value);
         match self.kind {
@@ -70,7 +73,7 @@ impl RetouchTool {
             },
             Kind::Convolve => {
                 let rate = float("rate", 50.0);
-                if is("type", "sharpen") != e.mods.ctrl { RetouchEffect::Sharpen { rate } } else { RetouchEffect::Blur { rate } }
+                if is("type", "sharpen") != ctrl { RetouchEffect::Sharpen { rate } } else { RetouchEffect::Blur { rate } }
             }
             Kind::DodgeBurn => {
                 let exposure = float("exposure", 50.0);
@@ -81,13 +84,23 @@ impl RetouchTool {
                 } else {
                     DodgeBurnRange::Midtones
                 };
-                if is("type", "burn") != e.mods.ctrl {
+                if is("type", "burn") != ctrl {
                     RetouchEffect::Burn { range, exposure }
                 } else {
                     RetouchEffect::Dodge { range, exposure }
                 }
             }
         }
+    }
+
+    /// Tells the engine when the Ctrl key has changed what the stroke does.
+    fn switch(&mut self, ctrl: bool, env: &ToolEnv) -> Option<Action> {
+        let (doc, _) = self.stroke?;
+        let effect = self.effect(ctrl, env);
+        (self.applied != Some(effect)).then(|| {
+            self.applied = Some(effect);
+            Action::TxExecute(Command::RetouchSetEffect { doc, effect })
+        })
     }
 
     fn sample(&self, e: &PointerEvent) -> Vec<Action> {
@@ -141,7 +154,8 @@ impl RetouchTool {
             color: env.fg,
             erase: false,
         };
-        let effect = self.effect(e, env);
+        let effect = self.effect(e.mods.ctrl, env);
+        self.applied = Some(effect);
         let label = match effect {
             RetouchEffect::Smudge { .. } => "Smudge",
             RetouchEffect::Blur { .. } => "Blur",
@@ -179,7 +193,11 @@ impl Tool for RetouchTool {
     fn pointer(&mut self, e: &PointerEvent, env: &ToolEnv) -> ToolOutput {
         let actions = match e.phase {
             PointerPhase::Down if self.stroke.is_none() => self.press(e, env),
-            PointerPhase::Move => self.sample(e),
+            PointerPhase::Move => {
+                let mut actions: Vec<Action> = self.switch(e.mods.ctrl, env).into_iter().collect();
+                actions.extend(self.sample(e));
+                actions
+            }
             PointerPhase::Up => self.finish(),
             PointerPhase::Cancel => self.abort(),
             PointerPhase::Down | PointerPhase::Hover => vec![],

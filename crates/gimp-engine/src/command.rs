@@ -1261,6 +1261,8 @@ pub enum Command {
     /// 在筆劃目前的位置再蓋一次(噴槍停住不動時由計時器送出)。
     StrokeStamp { doc: DocId },
     StrokeSegment { doc: DocId, samples: Vec<StrokeSample> },
+    /// 換掉進行中的修飾筆劃的效果(筆劃中途按放 Ctrl 切換類型,GIMP 改的是工具選項,下一個印章就生效)。
+    RetouchSetEffect { doc: DocId, effect: RetouchEffect },
     StrokeEnd { doc: DocId },
 
     /// 其他已註冊的程序(外掛、腳本)。

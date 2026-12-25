@@ -452,7 +452,7 @@ pub fn label_of(cmd: &Command) -> String {
             gimp_engine::command::RetouchEffect::Dodge { .. } => "Dodge",
             gimp_engine::command::RetouchEffect::Burn { .. } => "Burn",
         },
-        Command::StrokeBegin { .. } | Command::StrokeSegment { .. } | Command::StrokeStamp { .. } | Command::StrokeEnd { .. } => "Paint Stroke",
+        Command::RetouchSetEffect { .. } | Command::StrokeBegin { .. } | Command::StrokeSegment { .. } | Command::StrokeStamp { .. } | Command::StrokeEnd { .. } => "Paint Stroke",
         Command::AirbrushBegin { .. } => "Airbrush",
         Command::AntiEraseBegin { .. } => "Anti Erase",
         Command::InkBegin { .. } => "Ink",
@@ -581,6 +581,7 @@ fn supports_16_bit(cmd: &Command) -> bool {
         | Command::StrokeStamp { .. }
         | Command::StrokeBegin { .. }
         | Command::StrokeSegment { .. }
+        | Command::RetouchSetEffect { .. }
         | Command::StrokeEnd { .. }
         | Command::SetMirrorGuide { .. } => true,
         // 魔術棒在 8 位元視圖上比較顏色(見 `flatten8`)。
@@ -656,6 +657,7 @@ fn supports_float(cmd: &Command) -> bool {
             | Command::StrokeStamp { .. }
             | Command::StrokeBegin { .. }
             | Command::StrokeSegment { .. }
+            | Command::RetouchSetEffect { .. }
             | Command::StrokeEnd { .. }
             | Command::Flip { .. }
             | Command::ResizeLayer { .. }
@@ -2438,6 +2440,10 @@ fn apply_inner(work: &mut Work, cmd: Command, env: &Env<'_>) -> Result<CommandOu
             if let Some(last) = last {
                 stroke_segment(work, &[last], env.doc, true)?;
             }
+        }
+        Command::RetouchSetEffect { effect, .. } => {
+            let retouch = work.stroke.as_mut().and_then(|s| s.retouch.as_mut()).ok_or_else(|| EngineError::NotAllowed("no retouch stroke in progress".into()))?;
+            retouch.effect = effect;
         }
         Command::StrokeEnd { .. } => {
             work.stroke = None;
