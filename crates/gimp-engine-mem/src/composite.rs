@@ -1298,6 +1298,23 @@ mod composite_mode_tests {
         }
     }
 
+    /// 舊版 Dodge / Divide / Burn 的除以零,期望值是 GIMP 3.2.8 量到的(`SAFE_CLAMP` 把 NaN 給 0,Burn 的三元式給 1)。
+    #[test]
+    fn legacy_division_edges_match_gimp() {
+        use gimp_engine::BlendMode as M;
+        let e = crate::MemEngine::new();
+        let d = e.execute(Command::NewDocument { size: Size { w: 1, h: 1 }, format: PixelFormat::RGBA8, color_space: ColorSpace::SRGB, blend_space: BlendSpace::Linear, background: None, resolution: Default::default(), unit: Unit::Pixel, icc_profile: None }).unwrap().created_docs[0];
+        let gray = |v: f32| Rgba { r: v, g: v, b: v, a: 1.0 };
+        let bottom = e.document(d).unwrap().layers[0].id;
+        let top = e.execute(Command::AddLayer { doc: d, name: "top".into(), kind: LayerKind::Raster, at: LayerPosition::Top }).unwrap().created_layers[0];
+        for (mode, b, l, expected) in [(M::LegacyDodge, 0.0, 1.0, 0), (M::LegacyDivide, 0.0, 0.0, 0), (M::LegacyBurn, 1.0, 0.0, 255)] {
+            e.execute(Command::Fill { doc: d, layer: bottom, color: gray(b) }).unwrap();
+            e.execute(Command::Fill { doc: d, layer: top, color: gray(l) }).unwrap();
+            e.execute(Command::SetLayer { doc: d, layer: top, patch: LayerPatch { blend: Some(mode), ..Default::default() } }).unwrap();
+            assert_eq!(e.flatten(d).unwrap().data[0], expected, "{mode:?} backdrop {b} layer {l}");
+        }
+    }
+
     /// 左半是紅色背景;上面圖層在中間兩欄是藍色。四種模式在四欄的結果。
     #[test]
     fn the_four_composite_modes_cover_what_gimp_covers() {

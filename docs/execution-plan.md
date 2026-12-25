@@ -421,3 +421,4 @@
 | 48 | MyPaint Brushes 的 Refresh 與 Delete | 單元測試;畫面放入檔案後重新整理、選取、刪除 | 完成:GIMP 沒有新增與複製 |
 | 49 | 每個圖層的 Blend space / Composite space,XCF 讀寫 | 單元測試(GIMP 3.2.8 的值,8 位元與浮點);六組 XCF 和 GIMP 相差 ≤1,我方另存後 GIMP 合併結果相同 | 完成:沒有 from color profile 與 LAB;16 位元 / 浮點檔裡單一圖層指定感知式現在可以開 |
 | 50 | Canvas Size 的寬高鎖 | 畫面:勾選後改寬,高度依比例變動 | 完成 |
+| 51 | 舊版模式 Dodge / Divide / Burn 的 0/0 修正 | 單元測試(GIMP 量到的值);19 個舊版模式 × 1024 個隨機像素與 GIMP 3.2.8 比對(預乘值相差 ≤1),修正前 Divide、Burn 有 168 個像素不符 | 完成;路線圖「缺舊版模式」是過時記載,已更正 |

@@ -102,8 +102,8 @@ fn from_hsl([h, s, l]: [f32; 3]) -> [f32; 3] {
 /// 舊版模式的混合值(`gimpoperation*legacy.c`),`b`、`l` 都是感知編碼值。
 fn legacy(mode: M, b: [f32; 3], l: [f32; 3]) -> [f32; 3] {
     const HALF: f32 = 128.0 / 255.0;
-    // 0 / 0 依 GIMP 當 1。
-    let unit = |v: f32| if v.is_nan() { 1.0 } else { v.clamp(0.0, 1.0) };
+    // `SAFE_CLAMP`:0 / 0(NaN)落到下限。
+    let unit = |v: f32| if v.is_nan() { 0.0 } else { v.clamp(0.0, 1.0) };
     let each = |f: &dyn Fn(f32, f32) -> f32| std::array::from_fn(|c| f(b[c], l[c]));
     match mode {
         M::LegacyMultiply => each(&|b, l| b * l),
@@ -117,7 +117,12 @@ fn legacy(mode: M, b: [f32; 3], l: [f32; 3]) -> [f32; 3] {
         M::LegacyLighten => each(&|b, l| b.max(l)),
         M::LegacyDivide => each(&|b, l| unit(b / l)),
         M::LegacyDodge => each(&|b, l| unit(b / (1.0 - l))),
-        M::LegacyBurn => each(&|b, l| unit(1.0 - (1.0 - b) / l)),
+        // Burn 用的是三元式,0 / 0 落到 1。背景經線性往返可能差一個浮點尾數,會讓 0 / 0 變成 -∞,所以先貼齊。
+        M::LegacyBurn => each(&|b, l| {
+            let rest = if (1.0 - b).abs() < 1e-5 { 0.0 } else { 1.0 - b };
+            let v = 1.0 - rest / l;
+            if v < 0.0 { 0.0 } else if v < 1.0 { v } else { 1.0 }
+        }),
         M::LegacyHardLight => each(&|b, l| if l > HALF { (1.0 - (1.0 - b) * (1.0 - (l - HALF) * 2.0)).min(1.0) } else { (b * (l * 2.0)).min(1.0) }),
         M::LegacyGrainExtract => each(&|b, l| (b - l + HALF).clamp(0.0, 1.0)),
         M::LegacyGrainMerge => each(&|b, l| (b + l - HALF).clamp(0.0, 1.0)),
