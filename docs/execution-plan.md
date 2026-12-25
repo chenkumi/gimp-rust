@@ -324,7 +324,7 @@
 - 多視窗(GIMP 的非單一視窗模式):會改變已定案的版面。
 
 **效益低,未做**
-- TIFF 含 alpha 的 JPEG、讀舊式 JPEG(壓縮 6);各格式其餘的匯出選項(PNG 的交錯與壓縮等級、JPEG 的註解等)。
+- TIFF 含 alpha 的 JPEG、讀舊式 JPEG(壓縮 6);各格式其餘的匯出選項(PNG 的交錯與壓縮等級等)。
 - 各工具列在 `tool-roadmap.md` 的小項目。
 - 面板盤點的面板都有了;個別面板缺的按鈕見 `menu-inventory.md`。
 - 不做:繪畫選取(GIMP 的實驗工具)、任意運算圖的 GEGL Graph。
@@ -409,3 +409,4 @@
 | 36 | TIFF 匯出 CCITT Group 3;IFD 欄位依標籤排序 | 單元測試;libtiff(Pillow)讀回四種壓縮零差異 | 完成:匯出對話框只編譯 |
 | 37 | Color 面板的 HSV、CMYK 滑桿 | 換算單元測試;畫面切換三組滑桿 | 完成:沒有 LCh;CMYK 是沒有描述檔的簡式 |
 | 38 | PNG 讀寫解析度與影像註解,索引色寫成索引色,無 alpha 不寫 alpha | 單元測試;Pillow 與 GIMP 3.2.8 讀回 | 完成:沒有單位的 pHYs(只有長寬比)忽略 |
+| 39 | JPEG 讀寫影像註解(COM 區段) | 單元測試;GIMP 3.2.8 讀回 | 完成 |

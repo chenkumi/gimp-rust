@@ -186,7 +186,9 @@ impl FileFormat for JpegFormat {
         let turn = decoder.exif().map_or(1, |e| orientation(e));
         let (w, h, data) = orient(info.width as u32, info.height as u32, rgba, turn);
         let resolution = resolution.map(|r| if turn >= 5 { Resolution { x: r.y, y: r.x } } else { r });
-        Ok(single_layer(Size { w, h }, data, false, decoder.icc_profile(), resolution))
+        let mut image = single_layer(Size { w, h }, data, false, decoder.icc_profile(), resolution);
+        image.comment = jpeg_comment(&bytes).unwrap_or_default();
+        Ok(image)
     }
 
     fn save(&self, input: &SaveInput<'_>, sink: &mut dyn Write, options: &Args) -> Result<()> {
@@ -234,9 +236,49 @@ impl FileFormat for JpegFormat {
         }
         let color = if gray { jpeg_encoder::ColorType::Luma } else { jpeg_encoder::ColorType::Rgb };
         encoder.encode(&rgb, w as u16, h as u16, color).map_err(err)?;
+        add_jpeg_comment(&mut out, &input.info.comment);
         sink.write_all(&out)?;
         Ok(())
     }
+}
+
+/// COM 區段的註解(`jpeg-load.c` 把它們接起來;多個時用換行相接;這裡只看掃描資料之前的)。不是 UTF-8 時當 Latin-1。
+fn jpeg_comment(bytes: &[u8]) -> Option<String> {
+    let (mut at, mut found) = (2, Vec::new());
+    while let [0xFF, marker, hi, lo] = *bytes.get(at..at + 4)? {
+        if marker == 0xDA {
+            break;
+        }
+        let len = usize::from(u16::from_be_bytes([hi, lo]));
+        if marker == 0xFE {
+            let data = bytes.get(at + 4..(at + 2 + len).max(at + 4))?;
+            if !found.is_empty() {
+                found.push(b'\n');
+            }
+            found.extend_from_slice(data.strip_suffix(&[0]).unwrap_or(data));
+        }
+        at += 2 + len;
+    }
+    (!found.is_empty()).then(|| String::from_utf8(found).unwrap_or_else(|e| e.into_bytes().into_iter().map(char::from).collect()))
+}
+
+/// 在 SOI 與 JFIF(APP0)之後插入 COM 區段;超過區段上限的部分截掉(`jpeg-export.c` 寫 UTF-8 原文)。
+fn add_jpeg_comment(jpeg: &mut Vec<u8>, comment: &str) {
+    if comment.is_empty() {
+        return;
+    }
+    let mut n = comment.len().min(65533);
+    while !comment.is_char_boundary(n) {
+        n -= 1;
+    }
+    let at = match jpeg.get(2..6) {
+        Some(&[0xFF, 0xE0, hi, lo]) => 4 + usize::from(u16::from_be_bytes([hi, lo])),
+        _ => 2,
+    };
+    let mut segment = vec![0xFF, 0xFE];
+    segment.extend((n as u16 + 2).to_be_bytes());
+    segment.extend_from_slice(&comment.as_bytes()[..n]);
+    jpeg.splice(at..at, segment);
 }
 
 /// 簡單格式的 WebP(`VP8 ` / `VP8L` 一個區塊)加上 ICC:改寫成 `VP8X` + `ICCP` + 原區塊。
@@ -321,5 +363,19 @@ impl FileFormat for WebpFormat {
             None => sink.write_all(&encoded)?,
         }
         Ok(())
+    }
+}
+
+#[cfg(test)]
+mod jpeg_comment_tests {
+    use super::{add_jpeg_comment, jpeg_comment};
+
+    #[test]
+    fn the_comment_segment_follows_the_jfif_header() {
+        let mut jpeg = vec![0xFF, 0xD8, 0xFF, 0xE0, 0, 4, 1, 2, 0xFF, 0xDA, 0, 2];
+        assert_eq!(jpeg_comment(&jpeg), None);
+        add_jpeg_comment(&mut jpeg, "hi 中");
+        assert_eq!(&jpeg[8..12], [0xFF, 0xFE, 0, 8]);
+        assert_eq!(jpeg_comment(&jpeg).as_deref(), Some("hi 中"));
     }
 }
