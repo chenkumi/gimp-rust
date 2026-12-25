@@ -5,6 +5,7 @@ use gimp_engine::*;
 fn doc(history: u64, saved: Option<u64>, revision: u64) -> DocumentInfo {
     DocumentInfo {
         colormap: None,
+        comment: String::new(),
         id: DocId(1),
         name: "t".into(),
         size: Size { w: 8, h: 8 },
