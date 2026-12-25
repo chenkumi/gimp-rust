@@ -98,12 +98,12 @@ fn a_gray_document_survives_xcf_and_exports_a_gray_png() {
     let d2 = e2.execute(Command::OpenDocument { path }).unwrap().created_docs[0];
     assert_eq!(e2.document(d2).unwrap().format, PixelFormat::GRAY_A8);
     assert_eq!(e2.flatten(d2).unwrap().data, e.flatten(doc).unwrap().data);
-    // PNG:灰階加 alpha,讀回來是同一張圖。
+    // PNG:圖層沒有 alpha,寫成純灰階。
     let png = tmp("gray.png");
     e.execute(Command::ExportImage { doc, path: png.clone(), format: None, options: vec![] }).unwrap();
     let decoder = png::Decoder::new(std::fs::File::open(&png).unwrap());
     let reader = decoder.read_info().unwrap();
-    assert_eq!(reader.info().color_type, png::ColorType::GrayscaleAlpha);
+    assert_eq!(reader.info().color_type, png::ColorType::Grayscale);
 }
 
 /// 檔頭:`gimp xcf v023\0`(14 位元組)之後是寬、高,再來是基底型別。

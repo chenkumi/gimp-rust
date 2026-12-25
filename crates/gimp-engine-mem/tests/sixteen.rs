@@ -212,7 +212,7 @@ fn a_gray_16_bit_document_survives_xcf_and_png() {
     let png = tmp("deep_gray.png");
     e.execute(Command::ExportImage { doc, path: png.clone(), format: None, options: vec![] }).unwrap();
     let reader = png::Decoder::new(std::fs::File::open(&png).unwrap()).read_info().unwrap();
-    assert_eq!((reader.info().color_type, reader.info().bit_depth), (png::ColorType::GrayscaleAlpha, png::BitDepth::Sixteen));
+    assert_eq!((reader.info().color_type, reader.info().bit_depth), (png::ColorType::Grayscale, png::BitDepth::Sixteen));
 }
 
 /// 左半邊白、右半邊黑的 16 位元圖,數值不能用 8 位元表示。
