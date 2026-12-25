@@ -50,3 +50,21 @@ fn metadata_survives_format_changes() {
     assert!(has(&again, b"8BIM-iptc"));
     let _ = std::fs::remove_dir_all(dir);
 }
+
+#[test]
+fn gif_keeps_ascii_comments() {
+    let e = MemEngine::new();
+    let doc = e
+        .execute(Command::NewDocument { size: Size { w: 2, h: 2 }, format: PixelFormat::RGBA8, color_space: ColorSpace::SRGB, blend_space: BlendSpace::Linear, background: None, resolution: Resolution::default(), unit: Unit::Pixel, icc_profile: None })
+        .unwrap()
+        .created_docs[0];
+    let path = std::env::temp_dir().join(format!("gimp-rust-comment-{}.gif", std::process::id()));
+    // 超過一個子區塊(255 位元組)的註解。
+    for (comment, kept) in [("a".repeat(300), 300), ("中文".into(), 0)] {
+        e.execute(Command::SetImageComment { doc, comment }).unwrap();
+        e.execute(Command::ExportImage { doc, path: path.clone(), format: None, options: vec![] }).unwrap();
+        let opened = e.execute(Command::OpenDocument { path: path.clone() }).unwrap().created_docs[0];
+        assert_eq!(e.document(opened).unwrap().comment.len(), kept);
+    }
+    let _ = std::fs::remove_file(path);
+}

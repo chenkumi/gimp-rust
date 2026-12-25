@@ -11,7 +11,7 @@
 //! 未對齊:
 //! - 解碼與 LZW 用 `gif` 套件;延遲 0、沒有透明也沒有處置方式的格視為沒有圖形控制區塊,名稱不帶時間;
 //! - 灰階影像沒有灰階 GIF 的開啟(一律是索引色或 RGB);
-//! - 不能匯出交錯;不寫註解;
+//! - 不能匯出交錯;註解沒有關掉寫出的選項;
 //! - 超出畫布的圖層直接裁掉(GIMP 非互動時相同,互動時會先問)。
 
 use std::io::{Read, Write};
@@ -52,6 +52,50 @@ struct Frame {
     indices: Vec<u8>,
     palette: Vec<[u8; 3]>,
     transparent: Option<u8>,
+}
+
+/// 最後一個註解擴充區塊(`ReadGIF`);不是 UTF-8 的不收。GIMP 每個子區塊各自覆蓋,長註解只剩最後 255 位元組,
+/// 這裡接起來(未照抄)。
+fn comment_of(bytes: &[u8]) -> Option<String> {
+    // 調色盤:旗標的最高位元表示有,最低三位元是大小。
+    let table = |flags: u8| if flags & 0x80 != 0 { 3 << ((flags & 7) + 1) } else { 0 };
+    let mut at = 13 + table(*bytes.get(10)?);
+    let mut found = None;
+    loop {
+        let comment = match *bytes.get(at)? {
+            0x21 => {
+                let is_comment = *bytes.get(at + 1)? == 0xFE;
+                at += 2;
+                is_comment
+            }
+            0x2C => {
+                // 影像描述、區域色表、LZW 起始碼長。
+                at += 11 + table(*bytes.get(at + 9)?);
+                false
+            }
+            _ => return found,
+        };
+        let mut data = Vec::new();
+        loop {
+            let n = usize::from(*bytes.get(at)?);
+            data.extend_from_slice(bytes.get(at + 1..at + 1 + n)?);
+            at += 1 + n;
+            if n == 0 {
+                break;
+            }
+        }
+        if comment {
+            found = String::from_utf8(data).ok().map(|t| t.trim_end_matches('\0').to_owned()).or(found);
+        }
+    }
+}
+
+/// GIF 的註解只收 7 位元 ASCII,其他的不寫(`file-gif-export.c`)。
+fn write_comment<W: Write>(encoder: &mut gif::Encoder<W>, comment: &str) -> Result<()> {
+    if !comment.is_empty() && comment.is_ascii() {
+        encoder.write_raw_extension(gif::AnyExtension(0xFE), &[comment.as_bytes()]).map_err(err)?;
+    }
+    Ok(())
 }
 
 fn decode(bytes: &[u8]) -> Result<LoadedImage> {
@@ -112,6 +156,7 @@ fn decode(bytes: &[u8]) -> Result<LoadedImage> {
     let mut image = single_layer(screen, vec![], false, None, None);
     image.colormap = shared;
     image.layers = layers;
+    image.comment = comment_of(bytes).unwrap_or_default();
     debug_assert!(image.layers.iter().all(|l| matches!(l.content, LoadedContent::Raster(_))));
     Ok(image)
 }
@@ -250,22 +295,24 @@ fn canvas_size(size: (u32, u32)) -> Result<(u16, u16)> {
     }
 }
 
-fn encode(size: (u32, u32), rgba: Vec<u8>, colormap: Option<&[[u8; 3]]>, sink: &mut dyn Write) -> Result<()> {
+fn encode(size: (u32, u32), rgba: Vec<u8>, colormap: Option<&[[u8; 3]]>, comment: &str, sink: &mut dyn Write) -> Result<()> {
     let (width, height) = canvas_size(size)?;
     let (palette, mut indices, transparent) = index(vec![(size.0, size.1, rgba)], colormap)?;
     let flat: Vec<u8> = palette.iter().flatten().copied().collect();
     let mut encoder = gif::Encoder::new(sink, width, height, &flat).map_err(err)?;
+    write_comment(&mut encoder, comment)?;
     let frame = gif::Frame { width, height, transparent, buffer: indices.remove(0).into(), ..Default::default() };
     encoder.write_frame(&frame).map_err(err)?;
     Ok(())
 }
 
 /// `cels` 由下到上。一格的處置方式寫在它上面那一層的名稱裡(最上面那格用預設值)。
-fn encode_animation(canvas: (u16, u16), mut cels: Vec<Cel>, colormap: Option<&[[u8; 3]]>, a: &Animation, sink: &mut dyn Write) -> Result<()> {
+fn encode_animation(canvas: (u16, u16), mut cels: Vec<Cel>, colormap: Option<&[[u8; 3]]>, a: &Animation, comment: &str, sink: &mut dyn Write) -> Result<()> {
     let pixels = cels.iter_mut().map(|c| (c.size.0 as u32, c.size.1 as u32, std::mem::take(&mut c.rgba))).collect();
     let (palette, indices, transparent) = index(pixels, colormap)?;
     let flat: Vec<u8> = palette.iter().flatten().copied().collect();
     let mut encoder = gif::Encoder::new(sink, canvas.0, canvas.1, &flat).map_err(err)?;
+    write_comment(&mut encoder, comment)?;
     let many = cels.len() > 1;
     if let Some(repeats) = a.repeats.filter(|_| many) {
         encoder.set_repeat(if repeats == 0 { gif::Repeat::Infinite } else { gif::Repeat::Finite(repeats) }).map_err(err)?;
@@ -316,7 +363,7 @@ impl FileFormat for GifFormat {
         let colormap = input.info.colormap.as_deref().map(|c| &c[..]);
         let Some(animation) = Animation::from(options) else {
             let (w, h, rgba) = flattened_rgba8(input)?;
-            return encode((w, h), rgba, colormap, sink);
+            return encode((w, h), rgba, colormap, &input.info.comment, sink);
         };
         let info = input.info;
         let canvas = canvas_size((info.size.w, info.size.h))?;
@@ -330,7 +377,7 @@ impl FileFormat for GifFormat {
             }
             cels.push(crop(l.name.clone(), l.offset, (w, h), &rgba, canvas));
         }
-        encode_animation(canvas, cels, colormap, &animation, sink)
+        encode_animation(canvas, cels, colormap, &animation, &info.comment, sink)
     }
 }
 
@@ -342,7 +389,7 @@ mod tests {
     fn a_few_colors_and_transparency_survive_the_round_trip() {
         let rgba = vec![255, 0, 0, 255, 0, 255, 0, 255, 9, 9, 9, 0];
         let mut file = Vec::new();
-        encode((3, 1), rgba, None, &mut file).unwrap();
+        encode((3, 1), rgba, None, "", &mut file).unwrap();
         let image = decode(&file).unwrap();
         let LoadedContent::Raster(b) = &image.layers[0].content else { panic!("expected a raster layer") };
         assert_eq!(b.data[..8], [255, 0, 0, 255, 0, 255, 0, 255]);
@@ -358,7 +405,7 @@ mod tests {
         let options: Args = [("as-animation".to_owned(), Value::Bool(true))].into_iter().collect();
         let mut file = Vec::new();
         let cels = vec![cel("low", [255, 0, 0, 255]), cel("high (40ms) (replace)", [0, 0, 255, 255])];
-        encode_animation((2, 1), cels, None, &Animation::from(&options).unwrap(), &mut file).unwrap();
+        encode_animation((2, 1), cels, None, &Animation::from(&options).unwrap(), "", &mut file).unwrap();
         let image = decode(&file).unwrap();
         let names: Vec<_> = image.layers.iter().map(|l| l.name.as_str()).collect();
         assert_eq!(names, ["Frame 2 (40ms) (replace)", "Background (100ms)"]);
