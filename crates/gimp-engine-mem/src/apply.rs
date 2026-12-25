@@ -1040,7 +1040,6 @@ fn apply_command(work: &mut Work, cmd: Command, env: &Env<'_>) -> Result<Command
                 | Command::ConvertToIndexed { .. }
                 | Command::FlattenImage { .. }
                 | Command::MergeVisibleLayers { .. }
-                | Command::Select { shape: SelectionShape::FromLayerAlpha(_) | SelectionShape::FromLayerMask(_), .. }
         ) {
             return Err(EngineError::NotAllowed("anchor the floating selection first".into()));
         }
