@@ -2141,6 +2141,12 @@ fn handle_key(e: &nsh_core::KeyEvent) {
     if no_document() {
         return;
     }
+    // Wacom's two-finger rotation arrives as Alt+F13 (clockwise) and Alt+F14, several presses per gesture.
+    if e.modifiers.alt && matches!(&*e.code, "F13" | "F14") {
+        let step = if &*e.code == "F13" { 5.0 } else { -5.0 };
+        global::<Turn>().update(|t| t.0.rotate(step));
+        return;
+    }
     if e.modifiers.ctrl && e.modifiers.alt && &*e.code == "KeyF" {
         show_in_file_manager();
         return;
