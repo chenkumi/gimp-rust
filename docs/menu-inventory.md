@@ -36,7 +36,7 @@ Display Filters 是 View 下的子選單,一次只能套一個(GIMP 可疊多個
 
 | 面板 | 缺 | 備註 |
 |---|---|---|
-| Layers | 每個圖層的混合 / 合成色彩空間;Normal 以外的模式明確指定 Union | 改名、四種鎖定、色彩標籤、拖曳排序已做(第十一輪);右鍵選單、依名稱選取(第二十輪);合成模式 Auto / Clip to backdrop / Clip to layer / Intersection |
+| Layers | Normal 以外的模式明確指定 Union | 改名、四種鎖定、色彩標籤、拖曳排序已做(第十一輪);右鍵選單、依名稱選取(第二十輪);合成模式 Auto / Clip to backdrop / Clip to layer / Intersection;Blend space 與 Composite space(Auto / RGB (linear) / RGB (perceptual),沒有 GIMP 的 from color profile 與 LAB,改 alpha 的模式忽略) |
 | Channels | - | 新增、排序、分量開關已做(第十二輪);色彩標籤(第二十輪) |
 | Paths | - | 色彩標籤(第二十輪)、新增、排序、合併、複製貼上、SVG 匯入匯出、轉向量圖層(路徑工具的按鈕)已做 |
 

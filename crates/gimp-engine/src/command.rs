@@ -252,6 +252,8 @@ pub struct LayerPatch {
     pub color_tag: Option<u8>,
     pub clip_to_backdrop: Option<bool>,
     pub clip_to_layer: Option<bool>,
+    pub blend_space: Option<Option<BlendSpace>>,
+    pub composite_space: Option<Option<BlendSpace>>,
     pub opacity: Option<f32>,
     pub blend: Option<BlendMode>,
     pub offset: Option<Point>,

@@ -208,6 +208,18 @@ fn blend_layer(acc: &mut [f32], region: Rect, layer: &Layer) -> u32 {
             let ti = (((y - tr.y) * STORE_TILE as i32 + (p.x - tr.x)) as usize) * BPP;
             let (dx, dy) = (p.x + layer.offset.x - region.x, y + layer.offset.y - region.y);
             let pixel = (dy as u32 * region.w + dx as u32) as usize;
+            if crate::blend::has_space_override(layer.blend, &layer.flags) {
+                // 浮點文件一定是線性光合成;超出 [0, 1] 的值不截。
+                for (d, s) in acc[pixel * 4..(pixel + p.w as usize) * 4].chunks_exact_mut(4).zip(tile[ti..ti + p.w as usize * BPP].chunks_exact(BPP)) {
+                    let v = |c: usize| f32::from_le_bytes([s[c * 4], s[c * 4 + 1], s[c * 4 + 2], s[c * 4 + 3]]);
+                    let sa = v(3) * layer.opacity.clamp(0.0, 1.0);
+                    if sa > 0.0 {
+                        let out = crate::blend::over_in_space(layer.blend, &layer.flags, true, [d[0], d[1], d[2], d[3]], [v(0), v(1), v(2)], sa);
+                        d.copy_from_slice(&out);
+                    }
+                }
+                continue;
+            }
             blend_row(&mut acc[pixel * 4..(pixel + p.w as usize) * 4], &tile[ti..ti + p.w as usize * BPP], layer.opacity.clamp(0.0, 1.0), layer.blend, layer.flags.clip_to_backdrop, (p.x + layer.offset.x, y + layer.offset.y), &mut dice);
         }
     }

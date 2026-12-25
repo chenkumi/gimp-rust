@@ -419,3 +419,4 @@
 | 46 | Undo History 步驟縮圖 | 畫面:兩筆後三列各有不同縮圖 | 完成:面板關著時做的步驟沒有縮圖 |
 | 47 | Dynamics 的 New / Duplicate / Delete / Refresh,讀寫 `.gdyn` | 單元測試;讀 GIMP 附的 7 個檔;GIMP 3.2.8 載入寫出的檔;畫面新增、套用、刪除 | 完成:沒有改名與匯入按鈕 |
 | 48 | MyPaint Brushes 的 Refresh 與 Delete | 單元測試;畫面放入檔案後重新整理、選取、刪除 | 完成:GIMP 沒有新增與複製 |
+| 49 | 每個圖層的 Blend space / Composite space,XCF 讀寫 | 單元測試(GIMP 3.2.8 的值,8 位元與浮點);六組 XCF 和 GIMP 相差 ≤1,我方另存後 GIMP 合併結果相同 | 完成:沒有 from color profile 與 LAB;16 位元 / 浮點檔裡單一圖層指定感知式現在可以開 |

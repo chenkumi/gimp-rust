@@ -4142,6 +4142,8 @@ fn layer_menu_entries() -> Vec<Entry> {
         ask_name(Naming::SelectLayers),
         Entry::Sub("Lock and color tag".into(), lock_entries()),
         Entry::Sub("Composite mode".into(), composite_entries()),
+        Entry::Sub("Blend space".into(), space_entries(false)),
+        Entry::Sub("Composite space".into(), space_entries(true)),
         intent_entry("New from visible", Intent::NewFromVisible),
         intent_entry("New layer group", Intent::AddLayerGroup),
         entry("Duplicate layer", || {
@@ -4469,6 +4471,21 @@ fn composite_entries() -> Vec<Entry> {
             check_entry(name, move || active_layer().is_some_and(|l| (l.flags.clip_to_backdrop, l.flags.clip_to_layer) == (backdrop, own)), move || {
                 if let Some(l) = active_layer() {
                     dispatch(Intent::SetCompositeMode(l.id, backdrop, own));
+                }
+            })
+        })
+        .collect()
+}
+
+/// The layer's blend or composite space (`GimpLayerColorSpace`; "Auto" is the mode's default).
+fn space_entries(composite: bool) -> Vec<Entry> {
+    use gimp_engine::BlendSpace;
+    [("Auto", None), ("RGB (linear)", Some(BlendSpace::Linear)), ("RGB (perceptual)", Some(BlendSpace::Perceptual))]
+        .into_iter()
+        .map(|(name, space)| {
+            check_entry(name, move || active_layer().is_some_and(|l| if composite { l.flags.composite_space == space } else { l.flags.blend_space == space }), move || {
+                if let Some(l) = active_layer() {
+                    dispatch(Intent::SetLayerSpace(l.id, composite, space));
                 }
             })
         })

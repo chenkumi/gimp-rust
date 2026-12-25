@@ -419,6 +419,53 @@ pub(crate) fn linear(mode: M, b: [f32; 3], l: [f32; 3]) -> [f32; 3] {
     linear_with(mode, b, l, fcomp::encode, fcomp::decode)
 }
 
+/// 圖層有自己的混合 / 合成空間時走的路徑(`gimpoperationlayermode.c`:輸入換到合成空間,混合函式再換到混合空間)。
+/// 改 alpha 的模式不支援覆寫。
+pub(crate) fn has_space_override(mode: M, flags: &gimp_engine::LayerFlags) -> bool {
+    (flags.blend_space.is_some() || flags.composite_space.is_some()) && !changes_alpha(mode)
+}
+
+/// `p`:文件合成空間的預乘背景;`s`:同一空間的非預乘來源;`linear`:文件在線性光合成。回傳同 `p` 的形式。
+pub(crate) fn over_in_space(mode: M, flags: &gimp_engine::LayerFlags, linear_doc: bool, p: [f32; 4], s: [f32; 3], sa: f32) -> [f32; 4] {
+    use gimp_engine::BlendSpace as B;
+    let convert = |v: [f32; 3], from_linear: bool, to_linear: bool| match (from_linear, to_linear) {
+        (true, false) => v.map(fcomp::encode),
+        (false, true) => v.map(fcomp::decode),
+        _ => v,
+    };
+    let comp = flags.composite_space.map_or(linear_doc, |c| c == B::Linear);
+    let ab = p[3];
+    let cb = convert(if ab > 0.0 { [p[0] / ab, p[1] / ab, p[2] / ab] } else { [0.0; 3] }, linear_doc, comp);
+    let cs = convert(s, linear_doc, comp);
+    let normal = matches!(mode, M::Normal | M::PassThrough);
+    // 混合空間固定的模式(`GIMP_LAYER_MODE_FLAG_BLEND_SPACE_IMMUTABLE`)。
+    let fixed = matches!(mode, M::Darken | M::Lighten | M::LchHue | M::LchChroma | M::LchColor | M::LchLightness | M::HsvHue | M::HsvSaturation | M::HslColor | M::HsvValue | M::Luminance);
+    let blended = if normal {
+        cs
+    } else if space(mode) == Space::Lab {
+        convert(linear(mode, convert(cb, comp, true), convert(cs, comp, true)), true, comp)
+    } else {
+        let space_linear = match flags.blend_space.filter(|_| !fixed) {
+            Some(b) => b == B::Linear,
+            None => linear_doc && space(mode) == Space::Linear,
+        };
+        convert(rgb(mode, convert(cb, comp, space_linear), convert(cs, comp, space_linear)), space_linear, comp)
+    };
+    let clip = flags.clip_to_backdrop || !normal;
+    let a = if clip { ab } else { sa + ab * (1.0 - sa) };
+    let color: [f32; 3] = std::array::from_fn(|c| {
+        if clip {
+            sa * blended[c] + (1.0 - sa) * cb[c]
+        } else if a > 0.0 {
+            (sa * cs[c] + (1.0 - sa) * ab * cb[c]) / a
+        } else {
+            0.0
+        }
+    });
+    let color = convert(color, comp, linear_doc);
+    [color[0] * a, color[1] * a, color[2] * a, a]
+}
+
 /// 感知混合的文件:輸入輸出都是編碼值,只有 LAB 模式要先解碼。
 pub(crate) fn encoded(mode: M, b: [f32; 3], l: [f32; 3]) -> [f32; 3] {
     match space(mode) {

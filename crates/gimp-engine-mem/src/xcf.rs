@@ -16,7 +16,8 @@
 //! - 連結圖層的可編輯資訊(只讀得到像素)、顏色標籤、tattoo、item set、metadata。
 //! - 索引色影像讀入時回錯誤。
 //! - 圖層模式:引擎沒有的模式(Dissolve、Color erase、Erase、Merge、Split 與舊版)讀成 Normal。
-//! - 每個圖層的混合 / 合成空間與合成模式:只用文件層級的 `BlendSpace`(任一圖層的混合空間是感知式就視為感知式)。
+//! - 每個圖層自己指定的混合 / 合成空間讀寫 `PROP_BLEND_SPACE` / `PROP_COMPOSITE_SPACE`(非線性併入感知式,LAB 不支援);
+//!   所有圖層兩者都是感知式時整份文件當成感知混合。
 //! - 浮動選取當一般圖層存。
 //! - 濾鏡換成 GIMP 的運算名稱、屬性與單位(`xcf_filters.rs`);`gimp:equalize`、`gimp:white-balance` 與
 //!   `gimp:polar-coordinates` GIMP 不收(它不讓這幾個當非破壞性濾鏡)。濾鏡遮罩寫成全白、讀入時忽略(見 `write_effect`)。
@@ -111,6 +112,10 @@ const PROP_LOCK_POSITION: u32 = 32;
 const PROP_COLOR_TAG: u32 = 34;
 const PROP_LOCK_VISIBILITY: u32 = 42;
 const PROP_BLEND_SPACE: u32 = 37;
+const PROP_COMPOSITE_SPACE: u32 = 36;
+/// `GIMP_LAYER_COLOR_SPACE_RGB_LINEAR` 與 `RGB_NON_LINEAR`。
+const COLOR_SPACE_LINEAR: i32 = 1;
+const COLOR_SPACE_NON_LINEAR: i32 = 2;
 const PROP_COMPOSITE_MODE: u32 = 35;
 /// `GimpLayerCompositeMode`。
 const COMPOSITE_CLIP_TO_BACKDROP: i32 = 2;
@@ -572,8 +577,13 @@ fn write_layer(o: &mut Out, l: &gimp_engine::LayerInfo, rgba: &PixelBuffer, mask
     if let Some(mode) = composite {
         o.prop(PROP_COMPOSITE_MODE, &mode.to_be_bytes());
     }
-    if perceptual {
-        o.prop(PROP_BLEND_SPACE, &COLOR_SPACE_PERCEPTUAL.to_be_bytes());
+    // 感知混合的文件:每個圖層的兩個空間都寫感知式;否則只寫圖層自己指定的。
+    for (prop, own) in [(PROP_BLEND_SPACE, l.flags.blend_space), (PROP_COMPOSITE_SPACE, l.flags.composite_space)] {
+        let space = if perceptual { Some(BlendSpace::Perceptual) } else { own };
+        if let Some(space) = space {
+            let value = if space == BlendSpace::Linear { COLOR_SPACE_LINEAR } else { COLOR_SPACE_PERCEPTUAL };
+            o.prop(prop, &value.to_be_bytes());
+        }
     }
     if let Some(k) = &l.link {
         // 寫絕對路徑(GIMP 兩種都讀)。
@@ -1545,11 +1555,9 @@ fn load(bytes: &[u8]) -> Result<LoadedImage> {
         }
     }
     let mut layers = Vec::new();
-    let mut perceptual = false;
     for o in layer_offsets {
         r.seek(o)?;
-        let (layer, p, path) = read_layer(&mut r, &head, props.compression, props.resolution.map_or(72.0, |res| res.y as f32))?;
-        perceptual |= p;
+        let (layer, path) = read_layer(&mut r, &head, props.compression, props.resolution.map_or(72.0, |res| res.y as f32))?;
         // 檔案是前序:群組一定在它的子層前面。`PROP_ITEM_PATH` 的最後一個索引是它在同層的位置,前面的是各層祖先。
         let mut list: &mut Vec<LoadedLayer> = &mut layers;
         for &i in path.split_last().map_or(&[][..], |(_, parents)| parents) {
@@ -1590,6 +1598,11 @@ fn load(bytes: &[u8]) -> Result<LoadedImage> {
         }
     }
     resolve_vectors(&mut layers, &tattoos);
+    // 文件層級的感知混合就涵蓋了圖層自己的指定。
+    let perceptual = !layers.is_empty() && all_perceptual(&layers);
+    if perceptual {
+        clear_spaces(&mut layers);
+    }
     if (head.deep || head.float) && perceptual {
         return Err(err("16-bit and floating point images with perceptual blending cannot be opened yet"));
     }
@@ -1774,14 +1787,14 @@ fn read_effects(r: &mut In, head: &Header, offsets: Vec<u64>, w: u32, h: u32, co
 
 /// `xcf_load_layer`:回傳圖層與它是否用感知混合空間。
 /// 回傳圖層、是否用感知混合空間,以及 `PROP_ITEM_PATH`(最上層的圖層沒有)。群組只讀屬性,像素是子層的合成結果,不看。
-fn read_layer(r: &mut In, head: &Header, compression: u8, dpi_y: f32) -> Result<(LoadedLayer, bool, Vec<u32>)> {
+fn read_layer(r: &mut In, head: &Header, compression: u8, dpi_y: f32) -> Result<(LoadedLayer, Vec<u32>)> {
     let (w, h, kind) = (r.u32()?, r.u32()?, r.u32()?);
     let name = r.string()?;
     if kind > 5 || (kind > 3) != (head.base == 2) {
         return Err(err("a layer type does not match the image"));
     }
     let (mut visible, mut locked, mut opacity, mut float_opacity) = (true, false, 1.0f32, None::<f32>);
-    let (mut blend, mut offset, mut perceptual) = (BlendMode::Normal, Point { x: 0, y: 0 }, false);
+    let (mut blend, mut offset) = (BlendMode::Normal, Point { x: 0, y: 0 });
     let mut active = false;
     let (mut mask_apply, mut mask_edit, mut mask_show) = (false, false, false);
     let (mut group, mut path) = (false, Vec::new());
@@ -1842,7 +1855,9 @@ fn read_layer(r: &mut In, head: &Header, compression: u8, dpi_y: f32) -> Result<
                 // 0 是 Normal (legacy)、22 是 Color erase (legacy),當成對應的新模式(未對齊:前者的合成空間);其他不認得的當 Normal。
                 blend = MODES.iter().find(|x| x.1 == m || x.2 == m).map_or(BlendMode::Normal, |x| x.0);
             }
-            PROP_BLEND_SPACE => perceptual |= r.i32()? == COLOR_SPACE_PERCEPTUAL,
+            // 正值是明確指定的空間;負值是 Auto。
+            PROP_BLEND_SPACE => flags.blend_space = space_of(r.i32()?),
+            PROP_COMPOSITE_SPACE => flags.composite_space = space_of(r.i32()?),
             // 負值是「Auto」(絕對值是當時 Auto 對到的模式),這裡沒有旗標就是 Auto。
             PROP_COMPOSITE_MODE => {
                 let mode = r.i32()?;
@@ -1899,7 +1914,7 @@ fn read_layer(r: &mut In, head: &Header, compression: u8, dpi_y: f32) -> Result<
             link: None,
             content: LoadedContent::Group(Vec::new()),
         };
-        return Ok((layer, perceptual, path));
+        return Ok((layer, path));
     }
     let hierarchy = r.offset()?;
     let mask_offset = r.offset()?;
@@ -2059,7 +2074,35 @@ fn read_layer(r: &mut In, head: &Header, compression: u8, dpi_y: f32) -> Result<
     };
     let _ = head.base;
     let _ = head.height;
-    Ok((layer, perceptual, path))
+    Ok((layer, path))
+}
+
+fn space_of(value: i32) -> Option<BlendSpace> {
+    match value {
+        COLOR_SPACE_LINEAR => Some(BlendSpace::Linear),
+        COLOR_SPACE_NON_LINEAR | COLOR_SPACE_PERCEPTUAL => Some(BlendSpace::Perceptual),
+        _ => None,
+    }
+}
+
+/// 每個圖層(含群組裡的)的兩個空間都明確是感知式,整份文件才當成感知混合。
+fn all_perceptual(layers: &[LoadedLayer]) -> bool {
+    layers.iter().all(|l| {
+        (l.flags.blend_space, l.flags.composite_space) == (Some(BlendSpace::Perceptual), Some(BlendSpace::Perceptual))
+            && match &l.content {
+                LoadedContent::Group(children) => all_perceptual(children),
+                _ => true,
+            }
+    })
+}
+
+fn clear_spaces(layers: &mut [LoadedLayer]) {
+    for l in layers {
+        (l.flags.blend_space, l.flags.composite_space) = (None, None);
+        if let LoadedContent::Group(children) = &mut l.content {
+            clear_spaces(children);
+        }
+    }
 }
 
 /// `xcf_load_path`:名稱、內容大小、屬性、版本、各筆劃。認不得的版本或筆劃類型略過(`None` / 略過該筆劃)。

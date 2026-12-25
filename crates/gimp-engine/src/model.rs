@@ -532,6 +532,10 @@ pub struct LayerFlags {
     /// 合成模式 clip-to-layer(圖層範圍之外的下方影像消失);和 `clip_to_backdrop` 一起開就是 intersection,
     /// 兩個都關是模式的預設(Normal 是 union,其他是 clip-to-backdrop);不能讓 Normal 以外的模式明確指定 union。
     pub clip_to_layer: bool,
+    /// 這個圖層的混合 / 合成空間(`gimp_layer_set_blend_space` / `set_composite_space`);`None` 是 Auto(模式的預設)。
+    /// 混合空間固定的模式(Normal、LCh、HSV、Luminance、Darken/Lighten only)忽略前者;改 alpha 的模式兩者都忽略。
+    pub blend_space: Option<crate::BlendSpace>,
+    pub composite_space: Option<crate::BlendSpace>,
 }
 
 #[derive(Clone, Debug, PartialEq)]

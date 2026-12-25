@@ -785,7 +785,7 @@ pub(crate) fn refresh_effects(work: &mut Work, env: &Env<'_>) -> Result<()> {
             let mut source = if group { work.state.project_group(i, n, true) } else { work.state.layer(id).ok_or(EngineError::LayerNotFound(env.doc, id))?.clone() };
             if group {
                 (source.visible, source.opacity, source.blend, source.mask) = (true, 1.0, gimp_engine::BlendMode::Normal, None);
-                source.flags.clip_to_backdrop = false;
+                (source.flags.clip_to_backdrop, source.flags.clip_to_layer) = (false, false);
             }
             let tiles = run_effects(work, env, source, &effects)?;
             Some(std::sync::Arc::new(crate::state::Effected { from, tiles }))
@@ -858,7 +858,7 @@ fn blend_effect(alone: &mut Work, env: &Env<'_>, before: Layer, e: &gimp_engine:
     };
     let mut bottom = before;
     (bottom.visible, bottom.opacity, bottom.blend, bottom.mask) = (true, 1.0, gimp_engine::BlendMode::Normal, None);
-    bottom.flags.clip_to_backdrop = false;
+    (bottom.flags.clip_to_backdrop, bottom.flags.clip_to_layer) = (false, false);
     bottom.id = alone.new_layer_id();
     let mask = e.mask.as_deref().map(|m| {
         let mut data = vec![0u8; (after.size.w * after.size.h) as usize];
@@ -1408,6 +1408,12 @@ fn apply_inner(work: &mut Work, cmd: Command, env: &Env<'_>) -> Result<CommandOu
             }
             if let Some(v) = patch.color_tag {
                 l.flags.color_tag = v.min(8);
+            }
+            if let Some(v) = patch.blend_space {
+                l.flags.blend_space = v;
+            }
+            if let Some(v) = patch.composite_space {
+                l.flags.composite_space = v;
             }
             if let Some(v) = patch.clip_to_backdrop {
                 l.flags.clip_to_backdrop = v;

@@ -536,6 +536,8 @@ pub enum Intent {
     SetColorTag(LayerId, u8),
     /// Composite mode of the selected layers: `(clip to backdrop, clip to layer)`; both is Intersection, neither Union.
     SetCompositeMode(LayerId, bool, bool),
+    /// The selected layers' blend space (`composite` false) or composite space; `None` is Auto.
+    SetLayerSpace(LayerId, bool, Option<gimp_engine::BlendSpace>),
     SetOpacity(LayerId, f32),
     SetBlend(LayerId, gimp_engine::BlendMode),
     AddLayer,
@@ -837,6 +839,7 @@ impl Intent {
             Intent::ClearUndoHistory => "clear-undo-history",
             Intent::SetColorTag(..) => "color-tag",
             Intent::SetCompositeMode(..) => "composite-mode",
+            Intent::SetLayerSpace(..) => "layer-space",
             Intent::SetBlend(..) => "set-blend",
             Intent::SetOpacity(..) => "set-opacity",
             Intent::AddLayer => "add-layer",
@@ -3102,6 +3105,9 @@ impl Session {
             Intent::SetCompositeMode(layer, backdrop, own) if primary(layer) => {
                 self.layer_batch(name, "Set Layers Composite Mode", patch(LayerPatch { clip_to_backdrop: Some(backdrop), clip_to_layer: Some(own), ..Default::default() }));
             }
+            Intent::SetLayerSpace(layer, composite, space) if primary(layer) => {
+                self.layer_batch(name, "Set Layers Color Space", patch(space_patch(composite, space)));
+            }
             Intent::SetOpacity(layer, v) if primary(layer) => {
                 self.layer_batch(name, "Set Layers Opacity", patch(LayerPatch { opacity: Some(v), ..Default::default() }));
             }
@@ -3253,6 +3259,7 @@ impl Session {
             Intent::SetCompositeMode(layer, backdrop, own) => {
                 sync(Command::SetLayer { doc, layer, patch: LayerPatch { clip_to_backdrop: Some(backdrop), clip_to_layer: Some(own), ..Default::default() } })
             }
+            Intent::SetLayerSpace(layer, composite, space) => sync(Command::SetLayer { doc, layer, patch: space_patch(composite, space) }),
             Intent::RenameLayer(layer, ref name) => {
                 sync(Command::SetLayer { doc, layer, patch: LayerPatch { name: Some(name.clone()), ..Default::default() } })
             }
@@ -4316,4 +4323,12 @@ impl Scenario {
 /// 0..1 的色彩分量 → 8 位元。
 fn byte(v: f32) -> u8 {
     (|v: f32| (v.clamp(0.0, 1.0) * 255.0).round() as u8)(v)
+}
+
+fn space_patch(composite: bool, space: Option<gimp_engine::BlendSpace>) -> LayerPatch {
+    if composite {
+        LayerPatch { composite_space: Some(space), ..Default::default() }
+    } else {
+        LayerPatch { blend_space: Some(space), ..Default::default() }
+    }
 }

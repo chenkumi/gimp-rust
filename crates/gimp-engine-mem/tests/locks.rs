@@ -70,5 +70,5 @@ fn locks_and_colour_tag_survive_xcf() {
     std::fs::remove_file(path).ok();
     let l = e.document(again).unwrap().layers[0].clone();
     assert!(l.locked);
-    assert_eq!(l.flags, gimp_engine::LayerFlags { lock_position: true, lock_alpha: true, lock_visibility: true, color_tag: 6, clip_to_backdrop: false });
+    assert_eq!(l.flags, gimp_engine::LayerFlags { lock_position: true, lock_alpha: true, lock_visibility: true, color_tag: 6, ..Default::default() });
 }

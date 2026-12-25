@@ -779,6 +779,10 @@ fn blend_tile(
     // 剪裁到下方的 Normal 圖層走「只改顏色」的核心(各深度的非 Normal 核心給 Normal 就是這個算式)。
     let clip = layer.flags.clip_to_backdrop && matches!(layer.blend, BlendMode::Normal | BlendMode::PassThrough);
     let kernel = if clip { Kernel::Extended } else { kernel };
+    if crate::blend::has_space_override(layer.blend, &layer.flags) {
+        spaced_tile(acc, region, layer, tr, tile, part, light);
+        return;
+    }
     let mut dice = crate::blend::Dice::default();
     let bpp = layer.bpp;
     let n = part.w as usize * bpp;
@@ -820,6 +824,39 @@ fn blend_tile(
             Kernel::Reference => reference_row(dst, src, opacity, layer.blend),
             Kernel::Extended => extended_row(dst, src, opacity, layer.blend),
             Kernel::Alpha => alpha_row(dst, src, opacity, layer.blend, at, &mut dice),
+        }
+    }
+}
+
+/// 有自己的混合 / 合成空間的圖層:逐像素走 [`crate::blend::over_in_space`]。累加器是預乘的 8 位元,或線性光的 16 位元。
+fn spaced_tile(acc: &mut [u8], region: Rect, layer: &Layer, tr: Rect, tile: &[u8], part: Rect, light: Light) {
+    let opacity = layer.opacity.clamp(0.0, 1.0);
+    let (bpp, wide) = (layer.bpp, light.on());
+    for y in part.y..part.y + part.h as i32 {
+        for x in part.x..part.x + part.w as i32 {
+            let ti = (((y - tr.y) * STORE_TILE as i32 + (x - tr.x)) as usize) * bpp;
+            let value = |c: usize| if bpp == 8 { f32::from(u16::from_le_bytes([tile[ti + c * 2], tile[ti + c * 2 + 1]])) / 65535.0 } else { f32::from(tile[ti + c]) / 255.0 };
+            let sa = value(3) * opacity;
+            if sa <= 0.0 {
+                continue;
+            }
+            let (dx, dy) = (x + layer.offset.x - region.x, y + layer.offset.y - region.y);
+            let pixel = (dy as u32 * region.w + dx as u32) as usize;
+            let max = if wide { 65535.0 } else { 255.0 };
+            let step = if wide { 2 } else { 1 };
+            let d = &mut acc[pixel * 4 * step..][..4 * step];
+            let p: [f32; 4] = std::array::from_fn(|c| if wide { f32::from(u16::from_le_bytes([d[c * 2], d[c * 2 + 1]])) / max } else { f32::from(d[c]) / max });
+            // 線性儲存與感知文件的儲存值就是合成空間的值;sRGB 儲存的線性光文件要解碼。
+            let cs = std::array::from_fn(|c| if light == Light::Srgb { crate::fcomp::decode(value(c)) } else { value(c) });
+            let out = crate::blend::over_in_space(layer.blend, &layer.flags, wide, p, cs, sa);
+            for c in 0..4 {
+                let v = (out[c].clamp(0.0, out[3].min(1.0)) * max + 0.5) as u16;
+                if wide {
+                    d[c * 2..c * 2 + 2].copy_from_slice(&v.to_le_bytes());
+                } else {
+                    d[c] = v as u8;
+                }
+            }
         }
     }
 }
@@ -1223,6 +1260,43 @@ mod tests {
 mod composite_mode_tests {
     use gimp_engine::command::{LayerPatch, LayerPosition, SelectionOp, SelectionShape};
     use gimp_engine::{BlendSpace, ColorSpace, Command, Engine, LayerKind, PixelFormat, Rect, Rgba, Size, Unit};
+
+    /// 圖層指定混合 / 合成空間的結果,期望值是 GIMP 3.2.8 合併同樣兩層得到的位元組。
+    #[test]
+    fn per_layer_spaces_match_gimp() {
+        use gimp_engine::{BlendMode as M, BlendSpace as B};
+        for format in [PixelFormat::RGBA8, PixelFormat::RGBA_F32] {
+            let e = crate::MemEngine::new();
+            let d = e.execute(Command::NewDocument { size: Size { w: 1, h: 1 }, format, color_space: ColorSpace::SRGB, blend_space: BlendSpace::Linear, background: None, resolution: Default::default(), unit: Unit::Pixel, icc_profile: None }).unwrap().created_docs[0];
+            let rgba = |v: [u8; 4]| Rgba { r: v[0] as f32 / 255.0, g: v[1] as f32 / 255.0, b: v[2] as f32 / 255.0, a: v[3] as f32 / 255.0 };
+            let bottom = e.document(d).unwrap().layers[0].id;
+            e.execute(Command::Fill { doc: d, layer: bottom, color: rgba([200, 90, 30, 180]) }).unwrap();
+            let top = e.execute(Command::AddLayer { doc: d, name: "top".into(), kind: LayerKind::Raster, at: LayerPosition::Top }).unwrap().created_layers[0];
+            e.execute(Command::Fill { doc: d, layer: top, color: rgba([60, 170, 220, 140]) }).unwrap();
+            let cases = [
+                (M::Normal, None, Some(B::Perceptual), [111, 141, 150, 221]),
+                (M::Screen, Some(B::Linear), None, [202, 149, 170, 180]),
+                (M::Multiply, Some(B::Perceptual), None, [143, 75, 28, 180]),
+                (M::Screen, None, Some(B::Perceptual), [207, 150, 137, 180]),
+                (M::Overlay, Some(B::Linear), Some(B::Perceptual), [157, 85, 34, 180]),
+                (M::Normal, None, None, [135, 147, 180, 221]),
+            ];
+            for (mode, blend, comp, expected) in cases {
+                e.execute(Command::SetLayer { doc: d, layer: top, patch: LayerPatch { blend: Some(mode), blend_space: Some(blend), composite_space: Some(comp), ..Default::default() } }).unwrap();
+                let flat = e.flatten(d).unwrap().data;
+                // 浮點文件的像素是線性的 f32;顏色換回 sRGB 再比。
+                let flat: Vec<u8> = if format == PixelFormat::RGBA_F32 {
+                    flat.chunks(4).enumerate().map(|(c, v)| {
+                        let v = f32::from_le_bytes(v.try_into().unwrap());
+                        ((if c == 3 { v } else { crate::fcomp::encode(v) }) * 255.0 + 0.5) as u8
+                    }).collect()
+                } else {
+                    flat
+                };
+                assert!(flat.iter().zip(expected).all(|(&a, b)| a.abs_diff(b) <= 1), "{mode:?} {blend:?} {comp:?} {format:?}: {flat:?} vs {expected:?}");
+            }
+        }
+    }
 
     /// 左半是紅色背景;上面圖層在中間兩欄是藍色。四種模式在四欄的結果。
     #[test]
