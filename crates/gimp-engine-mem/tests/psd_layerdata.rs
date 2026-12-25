@@ -98,3 +98,14 @@ fn a_mode_layer_over_nothing_stays_visible() {
     assert_eq!(top_pixels(again), plain);
 }
 
+/// 遮罩決定形狀,陰影落在形狀外(這個檔案是遮罩挖出的紅色方塊,陰影往右下)。
+#[test]
+fn a_layer_mask_does_not_clip_the_shadow() {
+    let e = MemEngine::new();
+    let doc = open(&e, data("psd-tools-mask-shadow.psd"));
+    e.execute(Command::NewLayerFromVisible { doc }).unwrap();
+    let top = e.document(doc).unwrap().layers[0].id;
+    let at = |x, y| e.read_layer(doc, top, gimp_engine::Rect::new(x, y, 1, 1)).unwrap().0.data;
+    assert_eq!(at(310, 200), [0, 0, 0, 255], "the shadow to the right of the shape");
+}
+

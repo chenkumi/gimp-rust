@@ -544,6 +544,22 @@ fn layer_data(out: &mut LoadedLayer, rec: &Record, dpi: f32, global_angle: f64) 
     }
 }
 
+/// Photoshop 的遮罩決定圖層的形狀,樣式畫在形狀外;引擎和 GIMP 一樣先套濾鏡再套遮罩,陰影會被裁掉。
+/// 有遮罩又有畫到形狀外的樣式時包一個同名群組:遮罩留在裡面的圖層,樣式與圖層的合成設定移到群組上。
+fn shaped_by_mask(mut layer: LoadedLayer) -> LoadedLayer {
+    if layerdata::margin(&layer.effects) == 0 || layer.mask.is_none() || !layer.mask_apply {
+        return layer;
+    }
+    let mut group = single_layer(Size { w: 0, h: 0 }, vec![], true, None, None).layers.remove(0);
+    group.name = layer.name.clone();
+    group.effects = std::mem::take(&mut layer.effects);
+    (group.visible, group.opacity, group.blend, group.flags) = (layer.visible, layer.opacity, layer.blend, layer.flags);
+    (layer.visible, layer.opacity, layer.blend) = (true, 1.0, BlendMode::Normal);
+    (layer.flags.clip_to_backdrop, layer.flags.union) = (false, true);
+    group.content = LoadedContent::Group(vec![layer]);
+    group
+}
+
 /// PSD 圖層一律在感知(非線性)空間混合與合成(`psd_to_gimp_blend_mode`)。
 fn perceptual(layer: &mut LoadedLayer) {
     (layer.flags.blend_space, layer.flags.composite_space) = (Some(BlendSpace::Perceptual), Some(BlendSpace::Perceptual));
@@ -603,7 +619,7 @@ fn layer_tree(header: &Header, r: &mut Reader, total: &mut u64, dpi: f32, global
                 l.content = LoadedContent::Group(clipping_groups(children, true));
                 stack.last_mut().ok_or_else(bad)?.push(l);
             }
-            _ => stack.last_mut().ok_or_else(bad)?.push(l),
+            _ => stack.last_mut().ok_or_else(bad)?.push(shaped_by_mask(l)),
         }
     }
     // 沒有收尾的群組分隔:內容併回上一層。

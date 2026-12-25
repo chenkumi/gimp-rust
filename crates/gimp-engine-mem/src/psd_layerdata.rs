@@ -361,35 +361,55 @@ pub fn text_params(descriptor: &Data, dpi: f32) -> Option<TextParams> {
 
 // ───────────── 圖層樣式 ─────────────
 
-/// `descriptor_mode_map`(前 4 個字元,不分大小寫);`None` = Replace,查不到也是(引擎沒有 Behind,同樣當 Replace)。
+/// 樣式的混合模式:4 字代碼(`descriptor_mode_map`,不分大小寫)或新版檔案寫的長名稱(`gimp-master` 不認得)。
+/// `None` = Replace,查不到也是(引擎沒有 Behind,同樣當 Replace)。長名稱 `normal` 刻意不列:
+/// 覆蓋類樣式要保留圖層的 alpha,Replace 才是對的(Normal 會讓半透明處變實)。
 fn effect_mode(psd: &str) -> Option<BlendMode> {
-    const MODES: [(&str, BlendMode); 17] = [
-        ("Nrml", BlendMode::Normal),
-        ("Dslv", BlendMode::Dissolve),
-        ("Clar", BlendMode::ColorErase),
-        ("Mltp", BlendMode::Multiply),
-        ("Scrn", BlendMode::Screen),
-        ("Ovrl", BlendMode::Overlay),
-        ("SftL", BlendMode::SoftLight),
-        ("HrdL", BlendMode::HardLight),
-        ("Drkn", BlendMode::Darken),
-        ("Dfrn", BlendMode::Difference),
-        ("H   ", BlendMode::LchHue),
-        ("Strt", BlendMode::LchChroma),
-        ("Clr ", BlendMode::LchColor),
-        ("Lmns", BlendMode::LchLightness),
-        ("Xclu", BlendMode::Exclusion),
-        ("CDdg", BlendMode::Dodge),
-        ("CBrn", BlendMode::Burn),
+    use BlendMode as M;
+    const MODES: [(&str, &str, BlendMode); 27] = [
+        ("Nrml", "", M::Normal),
+        ("Dslv", "dissolve", M::Dissolve),
+        ("Clar", "clear", M::ColorErase),
+        ("Mltp", "multiply", M::Multiply),
+        ("Scrn", "screen", M::Screen),
+        ("Ovrl", "overlay", M::Overlay),
+        ("SftL", "softLight", M::SoftLight),
+        ("HrdL", "hardLight", M::HardLight),
+        ("Drkn", "darken", M::Darken),
+        ("Lghn", "lighten", M::Lighten),
+        ("Dfrn", "difference", M::Difference),
+        ("H   ", "hue", M::LchHue),
+        ("Strt", "saturation", M::LchChroma),
+        ("Clr ", "color", M::LchColor),
+        ("Lmns", "luminosity", M::LchLightness),
+        ("Xclu", "exclusion", M::Exclusion),
+        ("CDdg", "colorDodge", M::Dodge),
+        ("CBrn", "colorBurn", M::Burn),
+        ("lbrn", "linearBurn", M::LinearBurn),
+        ("lddg", "linearDodge", M::Addition),
+        ("dkCl", "darkerColor", M::LumaDarken),
+        ("lgCl", "lighterColor", M::LumaLighten),
+        ("vLit", "vividLight", M::VividLight),
+        ("lLit", "linearLight", M::LinearLight),
+        ("pLit", "pinLight", M::PinLight),
+        ("hMix", "hardMix", M::HardMix),
+        ("fsub", "blendSubtraction", M::Subtract),
     ];
-    let head = psd.get(..4)?;
-    MODES.iter().find(|m| m.0.eq_ignore_ascii_case(head)).map(|m| m.1)
+    if psd == "blendDivide" || psd.eq_ignore_ascii_case("fdiv") {
+        return Some(M::Divide);
+    }
+    MODES.iter().find(|m| m.0.eq_ignore_ascii_case(psd) || m.1 == psd).map(|m| m.2)
 }
 
 /// `get_json_color`:RGB 0..=255;沒有顏色是透明(GEGL 的 `none`)。
 fn color(effect: &Data) -> Value {
     let part = |c: &Data, key: &str| (c.get(key).and_then(Data::num).unwrap_or(0.0) / 255.0) as f32;
     Value::Color(match effect.get("Clr ") {
+        // 浮點顏色是 0..=1。
+        Some(c) if c.get("redFloat").is_some() => {
+            let part = |key: &str| c.get(key).and_then(Data::num).unwrap_or(0.0) as f32;
+            Rgba { r: part("redFloat"), g: part("greenFloat"), b: part("blueFloat"), a: 1.0 }
+        }
         Some(c) => Rgba { r: part(c, "Rd  "), g: part(c, "Grn "), b: part(c, "Bl  "), a: 1.0 },
         None => Rgba { r: 0.0, g: 0.0, b: 0.0, a: 0.0 },
     })
@@ -468,6 +488,18 @@ pub fn margin(effects: &[LoadedEffect]) -> u32 {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn effect_modes_and_float_colors_are_read() {
+        assert_eq!(effect_mode("multiply"), Some(BlendMode::Multiply));
+        assert_eq!(effect_mode("linearBurn"), Some(BlendMode::LinearBurn));
+        assert_eq!(effect_mode("Lghn"), Some(BlendMode::Lighten));
+        assert_eq!(effect_mode("Mltp"), Some(BlendMode::Multiply));
+        assert_eq!(effect_mode("normal"), None);
+        let channels = vec![("redFloat".to_owned(), Data::Num(0.5)), ("greenFloat".to_owned(), Data::Num(0.5)), ("blueFloat".to_owned(), Data::Num(0.5))];
+        let effect = Data::Obj("OrGl".into(), vec![("Clr ".into(), Data::Obj("RGBC".into(), channels))]);
+        assert_eq!(color(&effect), Value::Color(Rgba { r: 0.5, g: 0.5, b: 0.5, a: 1.0 }));
+    }
 
     #[test]
     fn engine_data_strings_are_utf16_with_escapes() {
