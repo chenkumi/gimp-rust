@@ -125,7 +125,7 @@ fn main() {
     run("select invert", &selected, &|e, doc, _| select(e, doc, SelectionShape::Invert));
     run("wand by color", &none, &|e, doc, layer| select(e, doc, SelectionShape::Wand { layer, at: Point { x: 10, y: 10 }, options: WandOptions { contiguous: false, ..Default::default() } }));
     let red = Rgba { r: 1.0, g: 0.0, b: 0.0, a: 1.0 };
-    run("bucket fill whole", &none, &|e, doc, layer| cmd(e, Command::BucketFill { doc, layer, at: Some(Point { x: 10, y: 10 }), also: Vec::new(), color: red, opacity: 1.0, options: WandOptions { threshold: 255.0, ..Default::default() }, mode: Default::default() }));
+    run("bucket fill whole", &none, &|e, doc, layer| cmd(e, Command::BucketFill { doc, layer, at: Some(Point { x: 10, y: 10 }), also: Vec::new(), color: red, opacity: 1.0, options: WandOptions { threshold: 255.0, ..Default::default() }, mode: Default::default(), border: None }));
     run("fill layer", &none, &|e, doc, layer| cmd(e, Command::Fill { doc, layer, color: red }));
     run("crop to half", &none, &|e, doc, _| cmd(e, Command::Crop { doc, rect: Rect::new(0, 0, w / 2, h / 2), delete_pixels: true }));
     run("flatten", &none, &|e, doc, _| cmd(e, Command::FlattenImage { doc, background: red }));

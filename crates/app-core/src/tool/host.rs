@@ -290,6 +290,7 @@ impl ToolHost {
         let effective = self.effective_options(&id);
         let options = &effective;
         let query: &dyn ToolQuery = &*self.query;
+        let pencil = self.options(&ToolId::new(super::builtin::paint::PENCIL)).cloned();
         let env = ToolEnv {
             view: self.view,
             doc: data.doc,
@@ -303,6 +304,7 @@ impl ToolHost {
             path: data.path.as_ref(),
             paths: &data.paths,
             guides: &data.guides,
+            pencil: pencil.as_ref(),
             gradient: self.gradient.as_ref(),
             pattern: self.pattern.as_ref(),
             font: &self.font,

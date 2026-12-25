@@ -27,7 +27,7 @@ fn a_gap_in_the_outline_is_closed_and_the_fill_reaches_under_the_line() {
         [data[(y * 200 + x) * 4], data[(y * 200 + x) * 4 + 1]]
     };
     let fill = |art: LineArt| {
-        e.execute(Command::BucketFill { doc, layer, at: Some(Point { x: 100, y: 100 }), also: Vec::new(), color: red, opacity: 1.0, options: WandOptions { line_art: Some(art), antialias: false, ..Default::default() }, mode: Default::default() }).unwrap();
+        e.execute(Command::BucketFill { doc, layer, at: Some(Point { x: 100, y: 100 }), also: Vec::new(), color: red, opacity: 1.0, options: WandOptions { line_art: Some(art), antialias: false, ..Default::default() }, mode: Default::default(), border: None }).unwrap();
         let out = (pixel(&e, 100, 100), pixel(&e, 100, 10), pixel(&e, 46 - 2, 100), pixel(&e, 40, 100));
         e.undo(doc).unwrap();
         out
@@ -41,7 +41,7 @@ fn a_gap_in_the_outline_is_closed_and_the_fill_reaches_under_the_line() {
     e.execute(Command::Select { doc, shape: SelectionShape::None, op: SelectionOp::Replace }).unwrap();
     for fill_as_line_art in [Some(15.0 / 255.0), None] {
         let art = LineArt { closure: false, fill_as_line_art, ..Default::default() };
-        e.execute(Command::BucketFill { doc, layer, at: Some(Point { x: 100, y: 100 }), also: Vec::new(), color: pale, opacity: 1.0, options: WandOptions { line_art: Some(art), antialias: false, ..Default::default() }, mode: Default::default() }).unwrap();
+        e.execute(Command::BucketFill { doc, layer, at: Some(Point { x: 100, y: 100 }), also: Vec::new(), color: pale, opacity: 1.0, options: WandOptions { line_art: Some(art), antialias: false, ..Default::default() }, mode: Default::default(), border: None }).unwrap();
         let outside = e.flatten(doc).unwrap().data[(10 * 200 + 100) * 4 + 2];
         assert_eq!(outside == 255, fill_as_line_art.is_some(), "fill-coloured pixels close the gap only with the option");
         e.undo(doc).unwrap();
@@ -54,4 +54,15 @@ fn a_gap_in_the_outline_is_closed_and_the_fill_reaches_under_the_line() {
     assert_eq!(inside, [255, 0]);
     assert_eq!(outside, [255, 255], "the closed gap keeps the outside white");
     assert_eq!((under, edge), ([255, 0], [0, 0]), "3 px of the line are painted over, its outer part is not");
+
+    // *Stroke borders*:沿填色邊界描一圈,線被蓋得更多;累積的區域外仍不動,暫存圖層不留下。
+    let brush = gimp_engine::command::BrushSettings {
+        mode: Default::default(), dynamics: Default::default(), mirror: Default::default(), reflect: false, jitter: 0.0, force: 0.5, ramp: None,
+        aspect_ratio: 0.0, angle: 0.0, brush: "round".into(), size: 8.0, hardness: 1.0, spacing: 0.1, opacity: 1.0, incremental: false, hard: true, color: black, erase: false,
+    };
+    e.execute(Command::BucketFill { doc, layer, at: Some(Point { x: 100, y: 100 }), also: Vec::new(), color: red, opacity: 1.0, options: WandOptions { line_art: Some(LineArt::default()), antialias: false, ..Default::default() }, mode: Default::default(), border: Some(Box::new(brush)) }).unwrap();
+    assert_eq!(pixel(&e, 41, 100), [255, 0], "the stroke reaches further into the line, in the fill colour");
+    assert_eq!(pixel(&e, 100, 10), [255, 255]);
+    let info = e.document(doc).unwrap();
+    assert_eq!((info.layers.len(), info.selection_bounds.is_none()), (1, true));
 }

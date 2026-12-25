@@ -275,7 +275,7 @@ fn the_bucket_fills_a_region_found_on_the_8_bit_view() {
     let e = MemEngine::new();
     let (doc, layer) = halves(&e); // 左 100 像素與右邊是兩種顏色
     let fill = Rgba { r: 0.0, g: 0.0, b: 1.0, a: 1.0 };
-    e.execute(Command::BucketFill { doc, layer, at: Some(gimp_engine::Point { x: 150, y: 5 }), also: Vec::new(), color: fill, opacity: 1.0, options: WandOptions::default(), mode: Default::default() })
+    e.execute(Command::BucketFill { doc, layer, at: Some(gimp_engine::Point { x: 150, y: 5 }), also: Vec::new(), color: fill, opacity: 1.0, options: WandOptions::default(), mode: Default::default(), border: None })
         .unwrap();
     let flat = e.flatten(doc).unwrap();
     assert_eq!(u16_at(&flat.data, 150, 2), 65535, "the right region is now blue");

@@ -42,18 +42,19 @@ impl Source<'_> {
     }
 }
 
-/// 把 `color`(一個像素的儲存位元組:非預乘 RGBA8 或小端 RGBA16,alpha 已含不透明度)填進圖層。`at = None` 填整個選取範圍(沒有選取 = 整個圖層)。
-/// 回傳改變的文件範圍;沒有任何像素要填時回傳 `None`。
-pub fn bucket_fill(
-    state: &mut State,
-    id: LayerId,
-    at: Option<Point>,
-    also: &[Point],
-    color: &[u8],
-    options: &WandOptions,
-    mode: PaintMode,
-) -> Result<Option<Rect>> {
-    fill_with(state, id, at, also, Source::Color(color), options, mode)
+/// 16 位元的顏色位元組是小端序,取高位。
+fn high_bytes(c: &[u8]) -> Option<[u8; 3]> {
+    match c.len() {
+        8 => Some([c[1], c[3], c[5]]),
+        4 => Some([c[0], c[1], c[2]]),
+        _ => None,
+    }
+}
+
+/// 線稿填色在羽化之前的區域;不是線稿填色或起點填不到時回 `None`。*Stroke borders* 沿它的邊界描。
+pub(crate) fn line_art_mask(state: &State, id: LayerId, at: Point, also: &[Point], color: Option<&[u8]>, options: &WandOptions) -> Option<Selection> {
+    let sharp = WandOptions { feather_radius: 0.0, ..*options };
+    line_art_region(state, state.layer(id)?, std::iter::once(at).chain(also.iter().copied()), color.and_then(high_bytes), &sharp)
 }
 
 /// 線稿填色的區域(文件座標):每個起點填一次再聯集,最後才羽化(`gimp_drawable_get_line_art_fill_buffer`)。
@@ -99,7 +100,8 @@ fn line_art_region(state: &State, layer: &Layer, seeds: impl Iterator<Item = Poi
     if options.feather_radius > 0.0 { region.feather(options.feather_radius) } else { Some(region) }
 }
 
-/// [`bucket_fill`],內容可以是圖樣。
+/// 把顏色(一個像素的儲存位元組:非預乘 RGBA8 或小端 RGBA16,alpha 已含不透明度)或圖樣填進圖層。`at = None` 填整個選取範圍(沒有選取 = 整個圖層)。
+/// 回傳改變的文件範圍;沒有任何像素要填時回傳 `None`。
 pub fn fill_with(
     state: &mut State,
     id: LayerId,
@@ -108,6 +110,8 @@ pub fn fill_with(
     source: Source,
     options: &WandOptions,
     mode: PaintMode,
+    // 線稿填色已經算好的區域(描過邊界);`None` = 這裡自己算。
+    prepared: Option<Selection>,
 ) -> Result<Option<Rect>> {
     let light = state.light();
     let layer = state.layer(id).ok_or_else(|| EngineError::NotAllowed("no such layer".into()))?;
@@ -120,13 +124,11 @@ pub fn fill_with(
     // 已經在前面區域裡的起點不用再找(GIMP 拖曳時也是跳過已填的像素)。
     let region = match at {
         Some(first) if options.line_art.is_some() => {
-            // 16 位元的顏色位元組是小端序,取高位。
             let fill = match source {
-                Source::Color(c) if c.len() == 8 => Some([c[1], c[3], c[5]]),
-                Source::Color(c) if c.len() == 4 => Some([c[0], c[1], c[2]]),
+                Source::Color(c) => high_bytes(c),
                 _ => None,
             };
-            let found = line_art_region(state, layer, std::iter::once(first).chain(also.iter().copied()), fill, options);
+            let found = prepared.or_else(|| line_art_region(state, layer, std::iter::once(first).chain(also.iter().copied()), fill, options));
             let Some(found) = found else { return Ok(None) };
             Some(found)
         }

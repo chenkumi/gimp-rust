@@ -1375,7 +1375,7 @@ impl Session {
     pub fn fill_new_with_pattern(&self, name: &str) -> gimp_engine::Result<()> {
         let (engine, doc) = (&self.0.engine, self.0.doc);
         let (Some(pattern), Some(layer)) = (resources::pattern(name), engine.document(doc)?.layers.first().map(|l| l.id)) else { return Ok(()) };
-        engine.execute(Command::PatternFill { doc, layer, at: None, also: Vec::new(), pattern, opacity: 1.0, options: Default::default(), mode: Default::default() })?;
+        engine.execute(Command::PatternFill { doc, layer, at: None, also: Vec::new(), pattern, opacity: 1.0, options: Default::default(), mode: Default::default(), border: None })?;
         engine.clear_history(doc)
     }
 
@@ -3645,7 +3645,7 @@ impl Session {
             Intent::FillWithPattern => {
                 let Some(layer) = active else { return };
                 let Some(pattern) = resources::pattern(&m.pattern) else { return };
-                let fill = Command::PatternFill { doc, layer, at: None, also: Vec::new(), pattern, opacity: 1.0, options: Default::default(), mode: Default::default() };
+                let fill = Command::PatternFill { doc, layer, at: None, also: Vec::new(), pattern, opacity: 1.0, options: Default::default(), mode: Default::default(), border: None };
                 self.host().edit("Fill with Pattern", fill);
             }
             Intent::PathToSelection(path, op) => self.host().edit("Path to Selection", Command::Select { doc, op, shape: SelectionShape::FromPath(path) }),
@@ -3674,27 +3674,7 @@ impl Session {
                     let h = self.host();
                     (h.foreground(), h.options(&tool::ToolId::new(tool::builtin::paint::PAINTBRUSH)).cloned().unwrap_or_default())
                 };
-                let float = |k: &str, d: f64| o.float(k).unwrap_or(d) as f32;
-                let name = match o.get("brush") {
-                    Some(Value::String(n)) => n.clone(),
-                    _ => "round".into(),
-                };
-                let brush = BrushSettings {
-                    mode: Default::default(),
-                    dynamics: Default::default(),
-                    mirror: Default::default(), reflect: false, jitter: 0.0, force: 0.5, ramp: None,
-                    aspect_ratio: float("aspect-ratio", 0.0),
-                    angle: float("angle", 0.0),
-                    brush: name,
-                    size: float("size", 20.0),
-                    hardness: float("hardness", 0.5),
-                    spacing: float("spacing", 0.1),
-                    opacity: 1.0,
-                    incremental: matches!(o.get("incremental"), Some(Value::Bool(true))),
-                    hard: false,
-                    color: fg,
-                    erase: false,
-                };
+                let brush = tool::builtin::paint::stroke_brush(&o, fg);
                 self.host().edit("Stroke", Command::StrokeWithBrush { doc, layer, source, brush });
             }
             Intent::StrokePath(path, width, style) => {
@@ -3738,7 +3718,7 @@ impl Session {
                 let color = if foreground { self.host().foreground() } else { self.host().background() };
                 let label = if foreground { "Fill with Foreground Color" } else { "Fill with Background Color" };
                 // GIMP fills with Normal mode, so a colour with alpha composites like a brush stroke does.
-                let fill = Command::BucketFill { doc, layer, at: None, also: Vec::new(), color, opacity: 1.0, options: Default::default(), mode: Default::default() };
+                let fill = Command::BucketFill { doc, layer, at: None, also: Vec::new(), color, opacity: 1.0, options: Default::default(), mode: Default::default(), border: None };
                 self.host().edit(label, fill);
             }
             Intent::FillSelectionOutline => {
@@ -3776,7 +3756,7 @@ impl Session {
                 // `gimp_drawable_edit_clear`: transparent with an alpha channel, the background colour without one.
                 if m.layers.iter().any(|l| l.id == layer && !l.has_alpha) {
                     let color = self.host().background();
-                    let fill = Command::BucketFill { doc, layer, at: None, also: Vec::new(), color, opacity: 1.0, options: Default::default(), mode: Default::default() };
+                    let fill = Command::BucketFill { doc, layer, at: None, also: Vec::new(), color, opacity: 1.0, options: Default::default(), mode: Default::default(), border: None };
                     return self.host().edit("Clear", fill);
                 }
                 let color = gimp_engine::Rgba { r: 0.0, g: 0.0, b: 0.0, a: 0.0 };

@@ -1801,7 +1801,7 @@ fn apply_inner(work: &mut Work, cmd: Command, env: &Env<'_>) -> Result<CommandOu
             work.mark_dirty(rect);
             work.mark_structure();
         }
-        Command::BucketFill { layer, at, also, color, opacity, options, mode, .. } => {
+        Command::BucketFill { layer, at, also, color, opacity, options, mode, border, .. } => {
             work.layer(layer, env.doc)?;
             let mut px = color_px(work.state.format, work.state.light(), color);
             // alpha 是每像素最後的 1 個(8 位元)或 2 個(16 位元)位元組。
@@ -1815,11 +1815,12 @@ fn apply_inner(work: &mut Work, cmd: Command, env: &Env<'_>) -> Result<CommandOu
             } else {
                 px[3] = (px[3] as f32 * opacity + 0.5) as u8;
             }
-            if let Some(changed) = crate::bucket::bucket_fill(&mut work.state, layer, at, &also, &px, &options, mode)? {
+            let stroked = stroked_fill(work, env, layer, at, &also, Some(&px), &options, border)?;
+            if let Some(changed) = crate::bucket::fill_with(&mut work.state, layer, at, &also, crate::bucket::Source::Color(&px), &options, mode, stroked)? {
                 work.mark_dirty(changed);
             }
         }
-        Command::PatternFill { layer, at, also, pattern, opacity, options, mode, .. } => {
+        Command::PatternFill { layer, at, also, pattern, opacity, options, mode, border, .. } => {
             let bpp = work.layer(layer, env.doc)?.bpp;
             let (format, light) = (work.state.format, work.state.light());
             let mut table = Vec::with_capacity(pattern.w as usize * pattern.h as usize * bpp);
@@ -1828,7 +1829,8 @@ fn apply_inner(work: &mut Work, cmd: Command, env: &Env<'_>) -> Result<CommandOu
                 table.extend(color_px(format, light, c));
             }
             let source = crate::bucket::Source::Pattern { w: pattern.w, h: pattern.h, table: &table };
-            if let Some(changed) = crate::bucket::fill_with(&mut work.state, layer, at, &also, source, &options, mode)? {
+            let stroked = stroked_fill(work, env, layer, at, &also, None, &options, border)?;
+            if let Some(changed) = crate::bucket::fill_with(&mut work.state, layer, at, &also, source, &options, mode, stroked)? {
                 work.mark_dirty(changed);
             }
         }
@@ -1846,7 +1848,7 @@ fn apply_inner(work: &mut Work, cmd: Command, env: &Env<'_>) -> Result<CommandOu
                 return Err(EngineError::NotAllowed("there is no selection to fill".into()));
             };
             work.state.selection = Some(std::sync::Arc::new(outline));
-            let fill = Command::BucketFill { doc, layer, at: None, also: Vec::new(), color, opacity: 1.0, options: Default::default(), mode: Default::default() };
+            let fill = Command::BucketFill { doc, layer, at: None, also: Vec::new(), color, opacity: 1.0, options: Default::default(), mode: Default::default(), border: None };
             let filled = apply_command(work, fill, env);
             work.state.selection = old;
             filled?;
@@ -2439,14 +2441,7 @@ fn apply_inner(work: &mut Work, cmd: Command, env: &Env<'_>) -> Result<CommandOu
             if lines.is_empty() {
                 return Err(EngineError::NotAllowed("nothing to stroke".into()));
             }
-            for pts in lines {
-                apply_inner(work, Command::StrokeBegin { doc: env.doc, layer, brush: brush.clone() }, env)?;
-                let samples: Vec<StrokeSample> =
-                    pts.iter().enumerate().map(|(i, &pos)| StrokeSample { pos, pressure: 1.0, tilt: (0.0, 0.0), time_ms: i as u32 * 10 }).collect();
-                let r = stroke_segment(work, &samples, env.doc, false);
-                work.stroke = None;
-                r?;
-            }
+            stroke_lines(work, env, layer, lines, &brush)?;
         }
         Command::StrokeSegment { samples, .. } => stroke_segment(work, &samples, env.doc, false)?,
         Command::StrokeStamp { .. } => {
@@ -2960,6 +2955,54 @@ fn set_quick_mask(work: &mut Work, enabled: bool) -> Result<()> {
     work.mark_dirty(full);
     work.mark_structure();
     Ok(())
+}
+
+/// 每條折線畫一筆。
+fn stroke_lines(work: &mut Work, env: &Env<'_>, layer: LayerId, lines: Vec<Vec<(f32, f32)>>, brush: &gimp_engine::command::BrushSettings) -> Result<()> {
+    for pts in lines {
+        apply_inner(work, Command::StrokeBegin { doc: env.doc, layer, brush: brush.clone() }, env)?;
+        let samples: Vec<StrokeSample> = pts.iter().enumerate().map(|(i, &pos)| StrokeSample { pos, pressure: 1.0, tilt: (0.0, 0.0), time_ms: i as u32 * 10 }).collect();
+        let r = stroke_segment(work, &samples, env.doc, false);
+        work.stroke = None;
+        r?;
+    }
+    Ok(())
+}
+
+/// 外框折線接回起點。
+fn closed_outline(sel: &Selection) -> Vec<Vec<(f32, f32)>> {
+    sel.outline().iter().filter(|l| !l.is_empty()).map(|l| l.iter().chain(l.first()).map(|p| (p.x as f32, p.y as f32)).collect()).collect()
+}
+
+/// 線稿填色的 *Stroke borders*:沿填色區域(羽化前)的邊界用 `brush` 以白色描在暫存圖層上,
+/// 描到的地方併進(羽化後的)區域。依 GIMP(GPL-3.0-or-later)`app/core/gimpdrawable-bucket-fill.c` 的
+/// `gimp_drawable_get_line_art_fill_buffer`(`line_art_stroke`)。暫存圖層用完後整個狀態還原。
+#[allow(clippy::too_many_arguments)]
+fn stroked_fill(work: &mut Work, env: &Env<'_>, layer: LayerId, at: Option<Point>, also: &[Point], color: Option<&[u8]>, options: &gimp_engine::command::WandOptions, border: Option<Box<gimp_engine::command::BrushSettings>>) -> Result<Option<Selection>> {
+    use gimp_engine::command::{LayerPosition, SelectionOp, SelectionShape};
+    let (Some(brush), Some(at), true) = (border, at, options.line_art.is_some()) else { return Ok(None) };
+    let Some(region) = crate::bucket::line_art_mask(&work.state, layer, at, also, color, options) else { return Ok(None) };
+    let lines = closed_outline(&region);
+    let feathered = if options.feather_radius > 0.0 { region.feather(options.feather_radius) } else { Some(region) };
+    let Some(feathered) = feathered else { return Ok(None) };
+    let saved = work.state.clone();
+    let doc = env.doc;
+    let result = (|| -> Result<Option<Selection>> {
+        let id = apply_inner(work, Command::AddLayer { doc, name: "Stroke Border Scratch Layer".into(), kind: LayerKind::Raster, at: LayerPosition::Top }, env)?.created_layers[0];
+        work.state.selection = None;
+        work.state.active_channel = None;
+        let mut brush = *brush;
+        brush.color = Rgba { r: 1.0, g: 1.0, b: 1.0, a: 1.0 };
+        brush.opacity = 1.0;
+        brush.erase = false;
+        brush.mode = Default::default();
+        stroke_lines(work, env, id, lines, &brush)?;
+        work.state.selection = Some(std::sync::Arc::new(feathered));
+        apply_inner(work, Command::Select { doc, op: SelectionOp::Add, shape: SelectionShape::FromLayerAlpha(id) }, env)?;
+        Ok(work.state.selection.as_deref().cloned())
+    })();
+    work.state = saved;
+    result
 }
 
 /// 投影變形不可讓 `area` 的任何一角跑到地平線後面。

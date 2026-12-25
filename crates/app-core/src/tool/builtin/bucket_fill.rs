@@ -76,9 +76,11 @@ impl BucketFillTool {
             });
         }
         let mode = super::options::paint_mode(env.options);
+        let border = (options.line_art.is_some() && env.options.bool("line-art-stroke-border") == Some(true))
+            .then(|| Box::new(super::paint::stroke_brush(&env.pencil.cloned().unwrap_or_default(), color)));
         Some(match pattern {
-            Some(pattern) => Command::PatternFill { doc: env.doc, layer, at, also, pattern, opacity, options, mode },
-            None => Command::BucketFill { doc: env.doc, layer, at, also, color, opacity, options, mode },
+            Some(pattern) => Command::PatternFill { doc: env.doc, layer, at, also, pattern, opacity, options, mode, border },
+            None => Command::BucketFill { doc: env.doc, layer, at, also, color, opacity, options, mode, border },
         })
     }
 

@@ -13,7 +13,7 @@
 //! opacity or paint mode; "Smooth stroke" defaults to our `Smooth` stabilizer instead of GIMP's "off".
 
 use gimp_engine::command::{BrushSettings, StrokeSample};
-use gimp_engine::{Command, DocId};
+use gimp_engine::{Command, DocId, Rgba, Value};
 
 use super::options::{airbrush_options, ink_options, eraser_options, brush_tool_options, paint_options, stabilizer_kind};
 use crate::stabilizer::{Pt, RawSample, StrokeContext, StrokeStabilizer};
@@ -26,6 +26,31 @@ use crate::StabilizerKind;
 pub const PAINTBRUSH: &str = "gimp:paintbrush";
 pub const ERASER: &str = "gimp:eraser";
 pub const PENCIL: &str = "gimp:pencil";
+
+/// The brush that strokes an outline with a paint tool: that tool's brush settings at full opacity, no dynamics.
+pub(crate) fn stroke_brush(o: &crate::tool::ToolOptions, color: Rgba) -> BrushSettings {
+    let float = |k: &str, d: f64| o.float(k).unwrap_or(d) as f32;
+    let name = match o.get("brush") {
+        Some(Value::String(n)) => n.clone(),
+        _ => "round".into(),
+    };
+    BrushSettings {
+        mode: Default::default(),
+        dynamics: Default::default(),
+        mirror: Default::default(), reflect: false, jitter: 0.0, force: 0.5, ramp: None,
+        aspect_ratio: float("aspect-ratio", 0.0),
+        angle: float("angle", 0.0),
+        brush: name,
+        size: float("size", 20.0),
+        hardness: float("hardness", 0.5),
+        spacing: float("spacing", 0.1),
+        opacity: 1.0,
+        incremental: matches!(o.get("incremental"), Some(Value::Bool(true))),
+        hard: false,
+        color,
+        erase: false,
+    }
+}
 pub const AIRBRUSH: &str = "gimp:airbrush";
 pub const INK: &str = "gimp:ink";
 
@@ -418,7 +443,7 @@ mod tests {
             layers: &[],
             selection_bounds: None,
             selection_gen: 0,
-            path: None, paths: &[], guides: &[], gradient: None, pattern: None, font: "Sans-serif",
+            path: None, paths: &[], guides: &[], pencil: None, gradient: None, pattern: None, font: "Sans-serif",
             in_flight: 0,
             image_per_screen: 1.0,
             fg: Rgba { r: 0.2, g: 0.4, b: 0.6, a: 1.0 },

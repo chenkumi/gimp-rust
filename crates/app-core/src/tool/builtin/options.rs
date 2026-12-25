@@ -146,6 +146,8 @@ pub fn bucket_fill_options() -> Vec<ToolOptionSpec> {
     v.push(line(spec("line-art-max-grow", "Maximum growing size", ParamType::Float, Value::Float(3.0), Some((1.0, 100.0)), OptionWidget::Slider, "Line art")));
     v.push(line(spec("line-art-closure", "Automatic closure", ParamType::Bool, Value::Bool(true), None, OptionWidget::Checkbox, "Line art")));
     v.push(line(spec("line-art-max-gap", "Maximum gap length", ParamType::Float, Value::Float(100.0), Some((0.0, 1000.0)), OptionWidget::Slider, "Line art")));
+    // GIMP's default stroke tool is the pencil; choosing another tool is not offered.
+    v.push(line(spec("line-art-stroke-border", "Stroke borders with the pencil", ParamType::Bool, Value::Bool(false), None, OptionWidget::Checkbox, "Line art")));
     v.push(line(spec("fill-color-as-line-art", "Manual closure in fill layer", ParamType::Bool, Value::Bool(false), None, OptionWidget::Checkbox, "Line art")));
     v.push(shown_when(spec("fill-color-as-line-art-threshold", "Threshold", ParamType::Float, Value::Float(15.0), Some((0.0, 255.0)), OptionWidget::Slider, "Line art"), [("fill-area", vec![text("line-art")]), ("fill-color-as-line-art", vec![Value::Bool(true)])]));
     v
