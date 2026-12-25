@@ -31,6 +31,8 @@ fn layer_operations_wait_for_the_anchor_and_the_boundary_follows_the_pixels() {
 
     assert!(e.execute(Command::DuplicateLayer { doc, layer: floating }).is_err());
     assert!(e.execute(Command::MergeDown { doc, layer: floating }).is_err());
+    assert!(e.execute(Command::MergeVisibleLayers { doc, merge: gimp_engine::command::MergeType::ExpandAsNecessary, discard_invisible: false }).is_err());
+    assert!(e.execute(Command::FlattenImage { doc, background: gimp_engine::Rgba { r: 1.0, g: 1.0, b: 1.0, a: 1.0 } }).is_err());
     // 「新增圖層」把浮動選取變成一般圖層。
     let new = e.execute(Command::AddLayer { doc, name: "n".into(), kind: LayerKind::Raster, at: LayerPosition::Top }).unwrap().created_layers[0];
     assert_eq!(new, floating);
