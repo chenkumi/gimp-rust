@@ -29,6 +29,7 @@ mod gegl_graph;
 mod fcomp;
 mod float;
 mod clipboard;
+mod history;
 mod metadata;
 mod plugin_host;
 pub use plugin_host::{load_plugins, ProcessHost};
@@ -164,6 +165,8 @@ struct Step {
     id: HistoryId,
     label: String,
     after: Arc<State>,
+    /// 前一個狀態只為了復原而留著的位元組(`history::retained`)。
+    bytes: u64,
 }
 
 struct Core {
@@ -320,6 +323,7 @@ struct TaskInner {
 }
 
 struct Inner {
+    undo_size: AtomicU64,
     docs: Mutex<HashMap<DocId, Arc<DocSlot>>>,
     tasks: Mutex<HashMap<TaskId, Arc<TaskInner>>>,
     subs: Mutex<Vec<Subscriber>>,
@@ -397,6 +401,7 @@ impl MemEngine {
                 },
                 brushes: brush::BrushLibrary::default(),
                 formats: vec![Arc::new(png_format::PngFormat), Arc::new(raster_formats::JpegFormat), Arc::new(raster_formats::WebpFormat), Arc::new(bmp_format::BmpFormat), Arc::new(tiff_format::TiffFormat), Arc::new(gif_format::GifFormat), Arc::new(psd_format::PsdFormat), Arc::new(psd_format::PsbFormat), Arc::new(xcf::XcfFormat)],
+                undo_size: AtomicU64::new(history::default_size()),
                 next_doc: AtomicU64::new(1),
                 next_tx: AtomicU64::new(1),
                 next_task: AtomicU64::new(1),
@@ -629,6 +634,11 @@ impl MemEngine {
         Ok((PixelBuffer { size: Size { w: region.w, h: region.h }, format: gimp_engine::PixelFormat::RGBA8, data }, bounds))
     }
 
+    /// 復原歷史的記憶體上限(位元組);下一次提交起生效。
+    pub fn set_undo_size(&self, bytes: u64) {
+        self.inner.undo_size.store(bytes, Ordering::Relaxed);
+    }
+
     /// 合成後的整張圖(RGBA8 非預乘),給匯出與測試用。
     pub fn flatten(&self, doc: DocId) -> Result<PixelBuffer> {
         let slot = self.inner.slot(doc)?;
@@ -787,9 +797,20 @@ impl Inner {
         // 連續改同一個文字圖層的文字只算一步(GIMP 的文字 Undo 也是這樣合併);新的歷史 ID 讓「有未存檔修改」的判斷仍然正確。
         let merge = label == "Edit Text" && core.steps.last().is_some_and(|s| s.label == "Edit Text" && s.after.active == state.active);
         if merge {
-            *core.steps.last_mut().expect("checked") = Step { id, label: label.to_owned(), after: Arc::new(state) };
+            let last = core.steps.last_mut().expect("checked");
+            let bytes = last.bytes + history::retained(&last.after, &state);
+            *last = Step { id, label: label.to_owned(), after: Arc::new(state), bytes };
         } else {
-            core.steps.push(Step { id, label: label.to_owned(), after: Arc::new(state) });
+            let bytes = history::retained(core.state(), &state);
+            core.steps.push(Step { id, label: label.to_owned(), after: Arc::new(state), bytes });
+        }
+        // 超過上限:最舊的一步併進起點。
+        let limit = self.undo_size.load(Ordering::Relaxed);
+        let mut total: u64 = core.steps.iter().map(|s| s.bytes).sum();
+        while core.steps.len() > history::MAX_STEPS || (core.steps.len() > history::MIN_STEPS && total > limit) {
+            let oldest = core.steps.remove(0);
+            total -= oldest.bytes;
+            (core.initial, core.initial_id) = (oldest.after, oldest.id);
         }
         core.current = core.steps.len();
         core.revision = Revision(core.revision.0 + 1);

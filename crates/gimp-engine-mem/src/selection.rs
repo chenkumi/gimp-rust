@@ -58,6 +58,13 @@ pub struct Selection {
     bounds: Rect,
 }
 
+impl Selection {
+    /// 有配置像素的分塊數(單一值的分塊只佔一個位元組,不算)。
+    pub(crate) fn stored_tiles(&self) -> usize {
+        self.tiles.values().filter(|t| !matches!(t, MaskTile::Solid(_))).count()
+    }
+}
+
 /// GIMP 的遮罩組合(`gimp_gegl_mask_combine_buffer`):加 = 相加、減 = 相減(皆截斷在 0..1),交集 = 取小。
 fn op_px(op: SelectionOp, a: u8, b: u8) -> u8 {
     match op {
