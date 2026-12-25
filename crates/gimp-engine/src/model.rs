@@ -528,8 +528,10 @@ pub struct LayerFlags {
     /// `GimpColorTag`:0 = 無,1 blue、2 green、3 yellow、4 orange、5 brown、6 red、7 violet、8 gray。
     pub color_tag: u8,
     /// Normal 圖層的合成模式是 clip-to-backdrop(只畫在下方已有像素的地方);其他模式本來就是。
-    /// GIMP 的 union / clip-to-layer / intersection 沒有。
     pub clip_to_backdrop: bool,
+    /// 合成模式 clip-to-layer(圖層範圍之外的下方影像消失);和 `clip_to_backdrop` 一起開就是 intersection,
+    /// 兩個都關是模式的預設(Normal 是 union,其他是 clip-to-backdrop);不能讓 Normal 以外的模式明確指定 union。
+    pub clip_to_layer: bool,
 }
 
 #[derive(Clone, Debug, PartialEq)]

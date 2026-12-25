@@ -533,8 +533,8 @@ pub enum Intent {
     DropLayer { layer: LayerId, target: LayerId, place: DropPlace },
     /// `GimpColorTag` (0 = none), for the selected layers.
     SetColorTag(LayerId, u8),
-    /// Composite mode of the selected layers: clip to backdrop or the default.
-    SetClipToBackdrop(LayerId, bool),
+    /// Composite mode of the selected layers: `(clip to backdrop, clip to layer)`; both is Intersection, neither Union.
+    SetCompositeMode(LayerId, bool, bool),
     SetOpacity(LayerId, f32),
     SetBlend(LayerId, gimp_engine::BlendMode),
     AddLayer,
@@ -835,7 +835,7 @@ impl Intent {
             Intent::DropLayer { .. } => "drop-layer",
             Intent::ClearUndoHistory => "clear-undo-history",
             Intent::SetColorTag(..) => "color-tag",
-            Intent::SetClipToBackdrop(..) => "clip-to-backdrop",
+            Intent::SetCompositeMode(..) => "composite-mode",
             Intent::SetBlend(..) => "set-blend",
             Intent::SetOpacity(..) => "set-opacity",
             Intent::AddLayer => "add-layer",
@@ -3012,8 +3012,8 @@ impl Session {
             Intent::SetColorTag(layer, tag) if primary(layer) => {
                 self.layer_batch(name, "Set Layers Color Tag", patch(LayerPatch { color_tag: Some(tag), ..Default::default() }));
             }
-            Intent::SetClipToBackdrop(layer, on) if primary(layer) => {
-                self.layer_batch(name, "Set Layers Composite Mode", patch(LayerPatch { clip_to_backdrop: Some(on), ..Default::default() }));
+            Intent::SetCompositeMode(layer, backdrop, own) if primary(layer) => {
+                self.layer_batch(name, "Set Layers Composite Mode", patch(LayerPatch { clip_to_backdrop: Some(backdrop), clip_to_layer: Some(own), ..Default::default() }));
             }
             Intent::SetOpacity(layer, v) if primary(layer) => {
                 self.layer_batch(name, "Set Layers Opacity", patch(LayerPatch { opacity: Some(v), ..Default::default() }));
@@ -3163,8 +3163,8 @@ impl Session {
             Intent::SetColorTag(layer, tag) => {
                 sync(Command::SetLayer { doc, layer, patch: LayerPatch { color_tag: Some(tag), ..Default::default() } })
             }
-            Intent::SetClipToBackdrop(layer, on) => {
-                sync(Command::SetLayer { doc, layer, patch: LayerPatch { clip_to_backdrop: Some(on), ..Default::default() } })
+            Intent::SetCompositeMode(layer, backdrop, own) => {
+                sync(Command::SetLayer { doc, layer, patch: LayerPatch { clip_to_backdrop: Some(backdrop), clip_to_layer: Some(own), ..Default::default() } })
             }
             Intent::RenameLayer(layer, ref name) => {
                 sync(Command::SetLayer { doc, layer, patch: LayerPatch { name: Some(name.clone()), ..Default::default() } })

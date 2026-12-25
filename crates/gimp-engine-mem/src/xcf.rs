@@ -112,8 +112,10 @@ const PROP_COLOR_TAG: u32 = 34;
 const PROP_LOCK_VISIBILITY: u32 = 42;
 const PROP_BLEND_SPACE: u32 = 37;
 const PROP_COMPOSITE_MODE: u32 = 35;
-/// `GIMP_LAYER_COMPOSITE_CLIP_TO_BACKDROP`。
+/// `GimpLayerCompositeMode`。
 const COMPOSITE_CLIP_TO_BACKDROP: i32 = 2;
+const COMPOSITE_CLIP_TO_LAYER: i32 = 3;
+const COMPOSITE_INTERSECTION: i32 = 4;
 
 const COMPRESS_NONE: u8 = 0;
 const COMPRESS_RLE: u8 = 1;
@@ -561,8 +563,14 @@ fn write_layer(o: &mut Out, l: &gimp_engine::LayerInfo, rgba: &PixelBuffer, mask
     off.extend_from_slice(&l.offset.y.to_be_bytes());
     o.prop(PROP_OFFSETS, &off);
     o.prop_u32(PROP_MODE, mode_id(l.blend));
-    if l.flags.clip_to_backdrop {
-        o.prop(PROP_COMPOSITE_MODE, &COMPOSITE_CLIP_TO_BACKDROP.to_be_bytes());
+    let composite = match (l.flags.clip_to_backdrop, l.flags.clip_to_layer) {
+        (true, false) => Some(COMPOSITE_CLIP_TO_BACKDROP),
+        (false, true) => Some(COMPOSITE_CLIP_TO_LAYER),
+        (true, true) => Some(COMPOSITE_INTERSECTION),
+        (false, false) => None,
+    };
+    if let Some(mode) = composite {
+        o.prop(PROP_COMPOSITE_MODE, &mode.to_be_bytes());
     }
     if perceptual {
         o.prop(PROP_BLEND_SPACE, &COLOR_SPACE_PERCEPTUAL.to_be_bytes());
@@ -1836,7 +1844,11 @@ fn read_layer(r: &mut In, head: &Header, compression: u8, dpi_y: f32) -> Result<
             }
             PROP_BLEND_SPACE => perceptual |= r.i32()? == COLOR_SPACE_PERCEPTUAL,
             // 負值是「Auto」(絕對值是當時 Auto 對到的模式),這裡沒有旗標就是 Auto。
-            PROP_COMPOSITE_MODE => flags.clip_to_backdrop = r.i32()? == COMPOSITE_CLIP_TO_BACKDROP,
+            PROP_COMPOSITE_MODE => {
+                let mode = r.i32()?;
+                flags.clip_to_backdrop = mode == COMPOSITE_CLIP_TO_BACKDROP || mode == COMPOSITE_INTERSECTION;
+                flags.clip_to_layer = mode == COMPOSITE_CLIP_TO_LAYER || mode == COMPOSITE_INTERSECTION;
+            }
             PROP_GROUP_ITEM => group = true,
             PROP_PARASITES => {
                 while r.p < end {

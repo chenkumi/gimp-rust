@@ -74,6 +74,7 @@ fn compose(st: &State, ids: &[LayerId], rect: Rect, backdrop: Option<Rgba>, name
     // 最底下的圖層沒有背景可剪裁,照一般圖層合成(否則結果是空的)。
     if let Some(l) = tmp.layers.last_mut() {
         l.flags.clip_to_backdrop = false;
+        l.flags.clip_to_layer = false;
     }
     let flat = crate::flatten(&tmp);
     let mut out = Layer::new(id, name, tmp.size).with_format(st.format, st.light());

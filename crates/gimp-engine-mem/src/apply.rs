@@ -730,6 +730,18 @@ fn may_leave_transparency(cmd: &Command) -> bool {
 /// 處理:完全透明 = 背景色(清除、變形露出的邊緣、浮動選取剪掉的洞),其餘半透明的只是把 alpha 設成不透明
 /// (濾鏡邊緣的殘值)。GIMP 在各個運算裡各自處理,結果相同,只在半透明邊緣的顏色上可能差一點點。
 pub fn apply(work: &mut Work, cmd: Command, env: &Env<'_>) -> Result<CommandOutcome> {
+    // clip-to-layer 的圖層讓自己範圍之外的下方影像消失:它出現、消失或改變時整張圖都要重算。
+    let clipping = |work: &Work| work.state.layers.iter().any(|l| l.flags.clip_to_layer);
+    let had = clipping(work);
+    let out = apply_linked(work, cmd, env)?;
+    if (had || clipping(work)) && (work.dirty.is_some() || work.structure_changed) {
+        let size = work.state.size;
+        work.mark_dirty(Rect::new(0, 0, size.w, size.h));
+    }
+    Ok(out)
+}
+
+fn apply_linked(work: &mut Work, cmd: Command, env: &Env<'_>) -> Result<CommandOutcome> {
     let linked = crate::linked::before(&work.state, &cmd);
     let out = apply_command(work, cmd, env)?;
     if let Some(linked) = linked {
@@ -1399,6 +1411,9 @@ fn apply_inner(work: &mut Work, cmd: Command, env: &Env<'_>) -> Result<CommandOu
             }
             if let Some(v) = patch.clip_to_backdrop {
                 l.flags.clip_to_backdrop = v;
+            }
+            if let Some(v) = patch.clip_to_layer {
+                l.flags.clip_to_layer = v;
             }
             if let Some(v) = name {
                 l.name = v;

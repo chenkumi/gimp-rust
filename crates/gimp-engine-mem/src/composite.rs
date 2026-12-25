@@ -616,7 +616,13 @@ pub(crate) fn compose_tile(
 /// 把一個圖層疊到累加器上;回傳實際混合了幾個圖層(統計用)。穿透群組(`Layer::pass`)先存下下方的累加結果,
 /// 疊完內容後依「不透明度 × 遮罩」在兩者之間內插。
 fn blend_layer(acc: &mut Vec<u8>, region: Rect, layer: &Layer, force_general: bool, light: Light) -> u32 {
-    if !layer.visible || layer.opacity <= 0.0 {
+    if !layer.visible {
+        return 0;
+    }
+    if layer.flags.clip_to_layer && layer.pass.is_none() {
+        return blend_clipped(acc, region, layer, force_general, light);
+    }
+    if layer.opacity <= 0.0 {
         return 0;
     }
     let part = intersect(region, layer.doc_rect());
@@ -650,6 +656,51 @@ fn blend_layer(acc: &mut Vec<u8>, region: Rect, layer: &Layer, force_general: bo
         blend_tile(acc, region, layer, coord, tile, local, force_general, light);
     }
     1
+}
+
+/// clip-to-layer 與 intersection(`gimpoperationlayermode-composite.c`):先照這個模式的預設疊,再扣掉下方影像在圖層
+/// 範圍之外的部分。預乘值:Normal 預設是 union = `S(1−ab) + Bk(1−as) + B·as·ab`,其他模式是 clip-to-backdrop =
+/// `Bk(1−as) + B·as·ab`。clip-to-layer = `S(1−ab) + B·as·ab`、alpha = `as`;intersection = `B·as·ab`、
+/// alpha = `as·ab`。`S` 是圖層單獨疊在空白上的結果。
+fn blend_clipped(acc: &mut Vec<u8>, region: Rect, layer: &Layer, force_general: bool, light: Light) -> u32 {
+    let mut union = layer.clone();
+    union.flags.clip_to_layer = false;
+    union.flags.clip_to_backdrop = false;
+    let backdrop = acc.clone();
+    let n = blend_layer(acc, region, &union, force_general, light);
+    let mut alone = vec![0u8; acc.len()];
+    union.blend = BlendMode::Normal;
+    blend_layer(&mut alone, region, &union, force_general, light);
+    let both = layer.flags.clip_to_backdrop;
+    let is_union = matches!(layer.blend, BlendMode::Normal);
+    // 8 位元累加器或 16 位元(線性光)累加器。
+    let wide = light.on();
+    let (step, max) = if wide { (2, 65535.0) } else { (1, 255.0) };
+    let get = |b: &[u8], i: usize| if wide { f32::from(u16::from_le_bytes([b[i * 2], b[i * 2 + 1]])) } else { f32::from(b[i]) };
+    for i in (0..acc.len() / step).step_by(4) {
+        let (ab, a) = (get(&backdrop, i + 3) / max, get(&alone, i + 3) / max);
+        let alpha = if both { a * ab } else { a };
+        for c in 0..4 {
+            let v = if c == 3 {
+                alpha * max
+            } else {
+                let mut v = get(acc, i + c) - get(&backdrop, i + c) * (1.0 - a);
+                // 結果裡要不要有「圖層蓋到空白處」的部分,和疊出來的結果本來有沒有。
+                if is_union != !both {
+                    let own = get(&alone, i + c) * (1.0 - ab);
+                    v += if is_union { -own } else { own };
+                }
+                v.clamp(0.0, alpha * max)
+            };
+            let v = (v + 0.5) as u16;
+            if wide {
+                acc[(i + c) * 2..(i + c) * 2 + 2].copy_from_slice(&v.to_le_bytes());
+            } else {
+                acc[i + c] = v as u8;
+            }
+        }
+    }
+    n
 }
 
 /// 穿透群組的最後一步(`gimp:pass-through` = REPLACE):`acc = backdrop + (acc − backdrop) · w`,
@@ -1165,5 +1216,37 @@ mod tests {
         // BGRA of the top layer's first pixel.
         assert_eq!(&out[0..4], &[t[2], t[1], t[0], 255]);
         let _ = STORE_TILE;
+    }
+}
+
+#[cfg(test)]
+mod composite_mode_tests {
+    use gimp_engine::command::{LayerPatch, LayerPosition, SelectionOp, SelectionShape};
+    use gimp_engine::{BlendSpace, ColorSpace, Command, Engine, LayerKind, PixelFormat, Rect, Rgba, Size, Unit};
+
+    /// 左半是紅色背景;上面圖層在中間兩欄是藍色。四種模式在四欄的結果。
+    #[test]
+    fn the_four_composite_modes_cover_what_gimp_covers() {
+        for blend_space in [BlendSpace::Linear, BlendSpace::Perceptual] {
+            let e = crate::MemEngine::new();
+            let d = e.execute(Command::NewDocument { size: Size { w: 4, h: 1 }, format: PixelFormat::RGBA8, color_space: ColorSpace::SRGB, blend_space, background: None, resolution: Default::default(), unit: Unit::Pixel, icc_profile: None }).unwrap().created_docs[0];
+            let paint = |layer, x, color| {
+                e.execute(Command::Select { doc: d, shape: SelectionShape::Rect(Rect::new(x, 0, 2, 1)), op: SelectionOp::Replace }).unwrap();
+                e.execute(Command::Fill { doc: d, layer, color }).unwrap();
+                e.execute(Command::Select { doc: d, shape: SelectionShape::None, op: SelectionOp::Replace }).unwrap();
+            };
+            let bottom = e.document(d).unwrap().layers[0].id;
+            paint(bottom, 0, Rgba { r: 1.0, g: 0.0, b: 0.0, a: 1.0 });
+            let top = e.execute(Command::AddLayer { doc: d, name: "top".into(), kind: LayerKind::Raster, at: LayerPosition::Top }).unwrap().created_layers[0];
+            paint(top, 1, Rgba { r: 0.0, g: 0.0, b: 1.0, a: 1.0 });
+            let seen = |backdrop, own| {
+                e.execute(Command::SetLayer { doc: d, layer: top, patch: LayerPatch { clip_to_backdrop: Some(backdrop), clip_to_layer: Some(own), ..Default::default() } }).unwrap();
+                e.flatten(d).unwrap().data.chunks(4).map(|p| match (p[0], p[2], p[3]) { (_, _, 0) => '.', (255, 0, 255) => 'r', (0, 255, 255) => 'b', _ => '?' }).collect::<String>()
+            };
+            assert_eq!(seen(false, false), "rbb.", "union");
+            assert_eq!(seen(true, false), "rb..", "clip to backdrop");
+            assert_eq!(seen(false, true), ".bb.", "clip to layer");
+            assert_eq!(seen(true, true), ".b..", "intersection");
+        }
     }
 }

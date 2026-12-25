@@ -4109,11 +4109,7 @@ fn layer_menu_entries() -> Vec<Entry> {
         ask_name(Naming::Layer),
         ask_name(Naming::SelectLayers),
         Entry::Sub("Lock and color tag".into(), lock_entries()),
-        check_entry("Clip to backdrop", || active_layer().is_some_and(|l| l.flags.clip_to_backdrop), || {
-            if let Some(l) = active_layer() {
-                dispatch(Intent::SetClipToBackdrop(l.id, !l.flags.clip_to_backdrop));
-            }
-        }),
+        Entry::Sub("Composite mode".into(), composite_entries()),
         intent_entry("New from visible", Intent::NewFromVisible),
         intent_entry("New layer group", Intent::AddLayerGroup),
         entry("Duplicate layer", || {
@@ -4429,6 +4425,21 @@ fn tag_entries(item: gimp_engine::command::TaggedItem, current: impl Fn() -> u8 
 }
 
 /// The active layer's locks and colour tag (the layers panel's lock button and Layer > Lock / Color Tag).
+/// The layer's composite mode (`GimpLayerCompositeMode`).
+fn composite_entries() -> Vec<Entry> {
+    // "Auto" is the mode's default: Union for Normal, Clip to backdrop for the others.
+    [("Auto", false, false), ("Clip to backdrop", true, false), ("Clip to layer", false, true), ("Intersection", true, true)]
+        .into_iter()
+        .map(|(name, backdrop, own)| {
+            check_entry(name, move || active_layer().is_some_and(|l| (l.flags.clip_to_backdrop, l.flags.clip_to_layer) == (backdrop, own)), move || {
+                if let Some(l) = active_layer() {
+                    dispatch(Intent::SetCompositeMode(l.id, backdrop, own));
+                }
+            })
+        })
+        .collect()
+}
+
 fn lock_entries() -> Vec<Entry> {
     let lock = |label: &str, kind: LayerLock| {
         check_entry(label, move || active_layer().is_some_and(|l| kind.is_set(&l)), move || {
