@@ -111,6 +111,10 @@ impl Link {
 pub struct Effected {
     pub from: u64,
     pub tiles: HashMap<TileCoord, TileData>,
+    /// 算出 `tiles` 時的原始分塊(共享 `Arc`)、效果與位置:只有部分分塊變了時,據此只重算那些分塊。
+    pub source: HashMap<TileCoord, TileData>,
+    pub effects: Vec<EffectInfo>,
+    pub area: Rect,
 }
 
 impl Layer {

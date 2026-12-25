@@ -788,7 +788,8 @@ fn apply_linked(work: &mut Work, cmd: Command, env: &Env<'_>) -> Result<CommandO
     Ok(out)
 }
 
-/// 像素或效果變了的圖層重算效果堆疊的輸出。整層重算(未對齊:GIMP 只重算髒區域),所以髒區域是整個圖層。
+/// 像素或效果變了的圖層重算效果堆疊的輸出。效果全是逐像素濾鏡時只重算變動的儲存分塊([`refresh_tiles`]);
+/// 否則整層重算(未對齊:GIMP 一律只重算髒區域),髒區域是整個圖層。
 pub(crate) fn refresh_effects(work: &mut Work, env: &Env<'_>) -> Result<()> {
     // 由後往前:群組排在後代前面,後代(含它們的濾鏡)要先算好。
     for i in (0..work.state.layers.len()).rev() {
@@ -803,6 +804,9 @@ pub(crate) fn refresh_effects(work: &mut Work, env: &Env<'_>) -> Result<()> {
         }
         let (rect, id) = (layer.doc_rect(), layer.id);
         let effects: Vec<_> = layer.effects.iter().filter(|e| e.enabled).cloned().collect();
+        if !group && !empty && refresh_tiles(work, env, i, &effects)? {
+            continue;
+        }
         work.state.layers[i].effected = None;
         let effected = if effects.is_empty() || empty {
             None
@@ -813,13 +817,60 @@ pub(crate) fn refresh_effects(work: &mut Work, env: &Env<'_>) -> Result<()> {
                 (source.visible, source.opacity, source.blend, source.mask) = (true, 1.0, gimp_engine::BlendMode::Normal, None);
                 (source.flags.clip_to_backdrop, source.flags.clip_to_layer) = (false, false);
             }
+            let (kept, area) = (source.tiles.clone(), source.doc_rect());
             let tiles = run_effects(work, env, source, &effects)?;
-            Some(std::sync::Arc::new(crate::state::Effected { from, tiles }))
+            Some(std::sync::Arc::new(crate::state::Effected { from, tiles, source: kept, effects, area }))
         };
         work.state.layers[i].effected = effected;
         work.mark_dirty(rect);
     }
     Ok(())
+}
+
+/// 只依像素本身、與位置和其他像素無關的濾鏡。
+const POINTWISE: [&str; 10] = [
+    "gimp:invert", "gimp:brightness-contrast", "gimp:curves", "gimp:levels", "gimp:hue-saturation",
+    "gimp:color-balance", "gimp:colorize", "gimp:posterize", "gimp:threshold", "gimp:desaturate",
+];
+
+/// 只重算原始像素變了的分塊:每個分塊當成一個分塊大小的小圖層跑效果堆疊。不適用時回傳 `false`。
+fn refresh_tiles(work: &mut Work, env: &Env<'_>, i: usize, effects: &[gimp_engine::EffectInfo]) -> Result<bool> {
+    let layer = &work.state.layers[i];
+    let Some(old) = layer.effected.clone() else { return Ok(false) };
+    let pointwise = effects.iter().all(|e| POINTWISE.contains(&e.procedure.as_str()) && e.mask.is_none() && e.mode.is_none());
+    if !pointwise || effects.is_empty() || old.effects != effects || old.area != layer.doc_rect() {
+        return Ok(false);
+    }
+    // 有些運算(填色)整層換新分塊,指標不同再比內容。
+    let same = |c: &TileCoord| matches!((old.source.get(c), layer.tiles.get(c)), (Some(a), Some(b)) if std::sync::Arc::ptr_eq(a, b) || a == b);
+    let changed: std::collections::HashSet<TileCoord> = old.source.keys().chain(layer.tiles.keys()).copied().filter(|c| !same(c)).collect();
+    // 大半都變了(整層操作、格式轉換)就整層重算。
+    if changed.len() * 2 > layer.tiles.len() {
+        return Ok(false);
+    }
+    let layer = layer.clone();
+    let (mut tiles, origin) = (old.tiles.clone(), TileCoord { tx: 0, ty: 0 });
+    let bounds = Rect::new(0, 0, layer.size.w, layer.size.h);
+    for &coord in &changed {
+        let r = intersect(Layer::tile_rect(coord), bounds);
+        if r.w == 0 || r.h == 0 {
+            continue;
+        }
+        let mut part = layer.clone();
+        part.offset = Point { x: layer.offset.x + r.x, y: layer.offset.y + r.y };
+        part.size = Size { w: r.w, h: r.h };
+        part.tiles = layer.tiles.get(&coord).map(|t| (origin, t.clone())).into_iter().collect();
+        part.mask = None;
+        match run_effects(work, env, part, effects)?.remove(&origin) {
+            Some(t) => tiles.insert(coord, t),
+            None => tiles.remove(&coord),
+        };
+        let at = Rect::new(layer.offset.x + r.x, layer.offset.y + r.y, r.w, r.h);
+        work.mark_dirty(at);
+    }
+    let from = layer.generation;
+    work.state.layers[i].effected = Some(std::sync::Arc::new(crate::state::Effected { from, tiles, source: layer.tiles, effects: effects.to_vec(), area: old.area }));
+    Ok(true)
 }
 
 /// 在只有這一層的暫時文件上依序執行濾鏡,回傳結果分塊(不受目前選取範圍影響)。
