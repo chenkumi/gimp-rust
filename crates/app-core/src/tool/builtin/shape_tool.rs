@@ -3,14 +3,14 @@
 //! Ported behaviour (GPL-3.0-or-later): `app/tools/gimpshapetool.c` (`gimp_shape_tool_create_path`,
 //! `_create_spiral`, `_update_polygon`, `_button_release`: lines and spirals are stroked only),
 //! `gimpshapeoptions.c` (defaults: line, fixed aspect ratio and expand from center off, 3 sides, clockwise, fill and
-//! stroke on, stroke width 6, miter limit 10).
+//! stroke on, stroke width 6, miter limit 10, butt cap, miter join, solid line).
 //!
 //! Without "Draw on active layer" the engine makes a vector layer and keeps the path, like GIMP.
 //!
 //! Not aligned: the fill takes the background colour and the stroke the foreground colour (GIMP has its own two colours, white and
-//! black by default); no patterns, dashes, cap or join choices.
+//! black by default); no patterns, custom dashes or dash offset.
 
-use gimp_engine::command::StrokeStyle;
+use gimp_engine::command::{StrokeCap, StrokeJoin, StrokeStyle};
 use gimp_engine::extension::{ParamSpec, ParamType};
 use gimp_engine::{Command, PathNode, PathStroke, Value};
 
@@ -43,6 +43,10 @@ pub fn shape_info() -> ToolInfo {
         s.when = vec![("shape-type".into(), shapes.iter().map(|v| Value::String((*v).into())).collect())];
         s
     };
+    let stroked = |mut s: ToolOptionSpec| {
+        s.when = vec![("enable-stroke".into(), vec![Value::Bool(true)])];
+        s
+    };
     let shapes = [("line", "Line"), ("rectangle", "Rectangle"), ("ellipse", "Ellipse"), ("polygon", "Polygon"), ("star", "Star"), ("spiral", "Spiral")];
     ToolInfo {
         id: ToolId::new(SHAPE),
@@ -60,6 +64,10 @@ pub fn shape_info() -> ToolInfo {
             check("enable-fill", "Fill", true),
             check("enable-stroke", "Stroke", true),
             number("stroke-width", "Stroke width", 6.0, (0.0, 2000.0)),
+            stroked(spec("cap-style", "Cap style", ParamType::String, text("butt"), None, choice(&[("butt", "Butt"), ("round", "Round"), ("square", "Square")]))),
+            stroked(spec("join-style", "Join style", ParamType::String, text("miter"), None, choice(&[("miter", "Miter"), ("round", "Round"), ("bevel", "Bevel")]))),
+            stroked(number("miter-limit", "Miter limit", 10.0, (0.0, 100.0))),
+            stroked(spec("dash-pattern", "Dash pattern", ParamType::String, text(crate::DASH_PRESETS[0].0), None, choice(&crate::DASH_PRESETS.map(|d| (d.0, d.0))))),
         ],
         traits: ToolTraits::default(),
     }
@@ -261,6 +269,30 @@ fn params(env: &ToolEnv) -> Params {
     }
 }
 
+fn style(env: &ToolEnv) -> StrokeStyle {
+    let o = env.options;
+    let is = |name: &str, value: &str| matches!(o.get(name), Some(Value::String(s)) if s == value);
+    StrokeStyle {
+        cap: if is("cap-style", "round") {
+            StrokeCap::Round
+        } else if is("cap-style", "square") {
+            StrokeCap::Square
+        } else {
+            StrokeCap::Butt
+        },
+        join: if is("join-style", "round") {
+            StrokeJoin::Round
+        } else if is("join-style", "bevel") {
+            StrokeJoin::Bevel
+        } else {
+            StrokeJoin::Miter
+        },
+        miter_limit: o.float("miter-limit").unwrap_or(10.0) as f32,
+        dashes: crate::DASH_PRESETS.iter().find(|d| is("dash-pattern", d.0)).map(|d| d.1.to_vec()).unwrap_or_default(),
+        dash_offset: 0.0,
+    }
+}
+
 fn command(start: Point, current: Point, env: &ToolEnv) -> Option<Command> {
     let p = params(env);
     let o = env.options;
@@ -278,7 +310,7 @@ fn command(start: Point, current: Point, env: &ToolEnv) -> Option<Command> {
         new_layer: (!on_layer).then(|| p.shape.label().into()),
         strokes: vec![outline(start, current, p)],
         fill,
-        stroke: stroked.then(|| (env.fg, width, StrokeStyle::default())),
+        stroke: stroked.then(|| (env.fg, width, style(env))),
     })
 }
 

@@ -2350,7 +2350,7 @@ fn option_widget(item: ReadSignal<app_core::OptionRow>, _index: ReadSignal<usize
         },
     ));
     // Long lists drop down instead of a row of buttons.
-    let dropped = |name: &str| matches!(name, "mode" | "dynamics" | "dynamics-output" | "rotation-order" | "pivot" | "base-direction" | "shape-type" | "handle-mode");
+    let dropped = |name: &str| matches!(name, "mode" | "dynamics" | "dynamics-output" | "rotation-order" | "pivot" | "base-direction" | "shape-type" | "handle-mode" | "cap-style" | "join-style" | "dash-pattern");
     let dropdown = {
         let row = item.get_untracked();
         let entries = match row.value {
