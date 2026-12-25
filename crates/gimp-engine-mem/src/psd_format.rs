@@ -375,6 +375,10 @@ struct Record {
     clipping: bool,
     /// (範圍, 預設值, 旗標)
     mask: Option<(Area, u8, u8)>,
+    /// 遮罩的濃度(0..255)與羽化(像素)。
+    soft: (u8, f64),
+    /// 沒有向量遮罩的純色填色圖層(`SoCo`);形狀圖層的形狀在自己的 alpha 裡,不可鋪滿。
+    solid: bool,
     name: String,
     /// `lsct`:1 / 2 是群組本身,3 是群組下緣的分隔。
     section: u32,
@@ -411,12 +415,16 @@ fn record(r: &mut Reader, total: &mut u64, psb: bool) -> Result<Record> {
     } else {
         None
     };
+    let soft = match mask {
+        Some((_, _, flags)) if flags & 16 != 0 => mask_parameters(&mut m, flags, channels.iter().any(|c| c.0 == -3))?,
+        _ => (255, 0.0),
+    };
     extra.block()?;
     let len = extra.u8()? as usize;
     let mut name = String::from_utf8_lossy(extra.take(len)?).into_owned();
     extra.take((4 - (len + 1) % 4) % 4)?;
     let (mut section, mut section_mode) = (0, None);
-    let (mut type_tool, mut styles) = (None, None);
+    let (mut type_tool, mut styles, mut solid, mut vector) = (None, None, false, false);
     let (mut fill, mut knockout) = (255, false);
     while extra.left() >= 12 {
         if !matches!(extra.take(4)?, b"8BIM" | b"8B64") {
@@ -427,6 +435,8 @@ fn record(r: &mut Reader, total: &mut u64, psb: bool) -> Result<Record> {
         match key {
             b"TySh" => type_tool = Some(body.data.to_vec()),
             b"lfx2" => styles = Some(body.data.to_vec()),
+            b"SoCo" => solid = true,
+            b"vmsk" | b"vsms" => vector = true,
             b"iOpa" => fill = body.u8()?,
             b"knko" => knockout = body.u8()? != 0,
             b"luni" => {
@@ -448,7 +458,7 @@ fn record(r: &mut Reader, total: &mut u64, psb: bool) -> Result<Record> {
             extra.take(1)?;
         }
     }
-    Ok(Record { area: rect, channels, mode, opacity, visible: flags & 2 == 0, clipping, mask, name, section, section_mode, type_tool, styles, fill, knockout })
+    Ok(Record { area: rect, channels, mode, opacity, visible: flags & 2 == 0, clipping, mask, soft, solid: solid && !vector, name, section, section_mode, type_tool, styles, fill, knockout })
 }
 
 /// 一層的像素與遮罩組成 `LoadedLayer`(群組的內容之後換掉)。
@@ -477,17 +487,25 @@ fn layer(header: &Header, r: &mut Reader, rec: &Record) -> Result<LoadedLayer> {
         }
     }
     let has_alpha = alpha.is_some();
-    let rgba = header.rgba(w * h, &colors, alpha.as_deref());
-    let mut out = single_layer(Size { w: w as u32, h: h as u32 }, rgba, has_alpha, None, None).layers.remove(0);
-    if let LoadedContent::Raster(b) = &mut out.content {
-        b.format = header.format();
-    }
+    let mut rgba = header.rgba(w * h, &colors, alpha.as_deref());
     // 遮罩鋪成圖層大小:範圍外是預設值。群組紀錄的矩形是空的,遮罩和畫布同大(`psd-load.c` 的群組 `l_w`、`l_h`)。
+    // 純色填色圖層的點陣只有遮罩大小;遮罩有羽化時鋪滿畫布,才有地方向外淡出。
+    let canvas = Area { top: 0, left: 0, w: header.size.w as usize, h: header.size.h as usize };
+    let spread = rec.solid && rec.mask.is_some_and(|m| m.2 & 8 == 0) && rec.soft.1 > 0.0 && w > 0 && h > 0;
+    if spread {
+        rgba = rgba[..rgba.len() / (w * h)].repeat(canvas.w * canvas.h);
+    }
     let target = match rec.section {
-        1 | 2 => Area { top: 0, left: 0, w: header.size.w as usize, h: header.size.h as usize },
+        1 | 2 => canvas,
+        _ if spread => canvas,
         _ => rec.area,
     };
     let Area { w, h, .. } = target;
+    let size = Size { w: if rec.section == 0 { w } else { rec.area.w } as u32, h: if rec.section == 0 { h } else { rec.area.h } as u32 };
+    let mut out = single_layer(size, rgba, has_alpha, None, None).layers.remove(0);
+    if let LoadedContent::Raster(b) = &mut out.content {
+        b.format = header.format();
+    }
     if let (Some((m, default, flags)), Some(plane)) = (rec.mask, mask) {
         let relative = flags & 1 != 0;
         let (dx, dy) = if relative { (m.left, m.top) } else { (m.left - target.left, m.top - target.top) };
@@ -501,6 +519,7 @@ fn layer(header: &Header, r: &mut Reader, rec: &Record) -> Result<LoadedLayer> {
                 }
             }
         }
+        soften_mask(&mut data, w, h, rec.soft);
         out.mask = Some(PixelBuffer { size: Size { w: w as u32, h: h as u32 }, format: PixelFormat::GRAY8, data });
         out.mask_apply = flags & 2 == 0;
     }
@@ -513,6 +532,37 @@ fn layer(header: &Header, r: &mut Reader, rec: &Record) -> Result<LoadedLayer> {
     perceptual(&mut out);
     out.offset = Point { x: target.left as i32, y: target.top as i32 };
     Ok(out)
+}
+
+/// 遮罩參數(`flags` 第 4 位):有真實使用者遮罩(-3 色版)時先跳過它的欄位。由向量遮罩產生的點陣(第 3 位)用向量的
+/// 那組參數。`gimp-master` 直接跳過這些參數。
+fn mask_parameters(m: &mut Reader, flags: u8, real: bool) -> Result<(u8, f64)> {
+    if real && m.left() >= 18 {
+        m.take(18)?;
+    }
+    let present = m.u8()?;
+    let mut values = [(255u8, 0.0f64); 2];
+    for (i, v) in values.iter_mut().enumerate() {
+        if present & (1 << (2 * i)) != 0 {
+            v.0 = m.u8()?;
+        }
+        if present & (2 << (2 * i)) != 0 {
+            v.1 = f64::from_be_bytes(m.take(8)?.try_into().map_err(|_| bad())?);
+        }
+    }
+    Ok(values[usize::from(flags & 8 != 0)])
+}
+
+/// 先羽化、再套濃度(濃度越低,遮住的地方越透出來)。羽化的像素值當高斯模糊的 σ,圖層邊界夾住(和 Photoshop 合成圖一致)。
+fn soften_mask(data: &mut [u8], w: usize, h: usize, (density, feather): (u8, f64)) {
+    if feather > 0.0 && w > 0 && h > 0 {
+        crate::nbhd::blur_gray(data, w, h, feather.min(1000.0) as f32);
+    }
+    if density < 255 {
+        for v in data {
+            *v = 255 - ((255 - *v as u32) * density as u32 / 255) as u8;
+        }
+    }
 }
 
 /// 文字與圖層樣式;有畫到圖層外的樣式時,點陣與遮罩四周補透明邊界。
@@ -1192,6 +1242,18 @@ impl FileFormat for PsbFormat {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn mask_density_and_feather_soften_the_mask() {
+        // 濃度 128:全黑的遮罩透出一半;白的不變。
+        let mut mask = vec![0, 255];
+        soften_mask(&mut mask, 2, 1, (128, 0.0));
+        assert_eq!(mask, [127, 255]);
+        // 羽化讓黑白交界變成漸層,邊界夾住使兩端接近原值。
+        let mut mask: Vec<u8> = (0..64).map(|x| if x < 32 { 0 } else { 255 }).collect();
+        soften_mask(&mut mask, 64, 1, (255, 4.0));
+        assert!(mask[0] == 0 && mask[63] == 255 && (100..156).contains(&mask[32]), "{mask:?}");
+    }
 
     #[test]
     fn packbits_round_trips_runs_and_literals() {

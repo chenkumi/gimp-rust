@@ -38,6 +38,15 @@ mod mosaic;
 mod noisegen;
 mod optics;
 mod gblur;
+
+/// 灰階平面就地做高斯模糊(邊界夾住):PSD 遮罩的羽化。
+pub(crate) fn blur_gray(data: &mut [u8], w: usize, h: usize, sigma: f32) {
+    let mut plane: Vec<[f32; 4]> = data.iter().map(|&v| [v as f32 / 255.0; 4]).collect();
+    gblur::blur(&mut plane, w, h, sigma, sigma);
+    for (v, p) in data.iter_mut().zip(plane) {
+        *v = (p[0].clamp(0.0, 1.0) * 255.0 + 0.5) as u8;
+    }
+}
 mod more;
 
 /// 讀窗口以外(圖層以外)時怎麼取值,數值同 `GeglAbyssPolicy`(沒有 Loop)。
