@@ -13,7 +13,7 @@
 //! **讀入**:版本 0 到 27,RLE / zlib / 無壓縮,RGB 與灰階(含 alpha),上述精度。
 //!
 //! **未對齊(不存 / 不讀,讀到時略過):**
-//! - 連結圖層的可編輯資訊(只讀得到像素)、顏色標籤、tattoo、item set、metadata。
+//! - tattoo、item set;圖層、通道與路徑上不認得的 parasite(影像上的原樣保留,含 GIMP 的 metadata)。
 //! - 索引色影像讀入時回錯誤。
 //! - 圖層模式:引擎沒有的模式(Dissolve、Color erase、Erase、Merge、Split 與舊版)讀成 Normal。
 //! - 每個圖層自己指定的混合 / 合成空間讀寫 `PROP_BLEND_SPACE` / `PROP_COMPOSITE_SPACE`(非線性併入感知式,LAB 不支援);
@@ -21,7 +21,7 @@
 //! - 浮動選取當一般圖層存。
 //! - 濾鏡換成 GIMP 的運算名稱、屬性與單位(`xcf_filters.rs`);`gimp:equalize`、`gimp:white-balance` 與
 //!   `gimp:polar-coordinates` GIMP 不收(它不讓這幾個當非破壞性濾鏡)。濾鏡遮罩寫成全白、讀入時忽略(見 `write_effect`)。
-//! - `icc-profile` parasite 原樣保留(不轉換);其他 parasite 不保留(寫出時也沒有)。
+//! - `icc-profile` parasite 原樣保留(不轉換)。
 
 use std::collections::BTreeMap;
 use std::io::{Read, Write};
@@ -79,6 +79,8 @@ const PROP_OLD_SAMPLE_POINTS: u32 = 27;
 const PROP_SAMPLE_POINTS: u32 = 39;
 const PROP_RESOLUTION: u32 = 19;
 const PROP_PARASITES: u32 = 21;
+/// [`gimp_engine::extension::ExtraBlock::key`] 的前綴:影像 parasite。
+const IMAGE_PARASITE_KEY: &str = "xcf:image-parasite:";
 /// `GIMP_ICC_PROFILE_PARASITE_NAME`(`app/core/gimpimage-color-profile.h`)。
 const ICC_PARASITE: &str = "icc-profile";
 /// 軟校樣:`GIMP_SIMULATION_ICC_PROFILE_PARASITE_NAME`、`image-simulation-intent`、`image-simulation-bpc`(各一個位元組,旗標 PERSISTENT)。
@@ -1227,6 +1229,14 @@ impl FileFormat for XcfFormat {
             para.u32(1);
             para.b.push(1);
         }
+        // 開檔時保留下來的 parasite:內容是旗標(4 位元組)加資料。
+        for block in input.extra {
+            let (Some(name), Some((flags, data))) = (block.key.strip_prefix(IMAGE_PARASITE_KEY), block.data.split_first_chunk::<4>()) else { continue };
+            para.string(name);
+            para.u32(u32::from_be_bytes(*flags));
+            para.u32(data.len() as u32);
+            para.b.extend_from_slice(data);
+        }
         o.prop(PROP_PARASITES, &para.b);
         o.prop(PROP_END, &[]);
 
@@ -1480,6 +1490,7 @@ struct Header {
 
 struct ImageProps {
     comment: String,
+    extra: Vec<gimp_engine::extension::ExtraBlock>,
     colormap: Vec<[u8; 3]>,
     compression: u8,
     guides: Vec<(Orientation, i32)>,
@@ -1630,18 +1641,18 @@ fn load(bytes: &[u8]) -> Result<LoadedImage> {
         active_path,
         sample_points: props.sample_points,
         metadata: BTreeMap::new(),
-        extra: vec![],
         resolution: props.resolution,
         unit: props.unit,
         guides: props.guides,
         grid: props.grid,
         comment: props.comment,
+        extra: props.extra,
     })
 }
 
 /// `xcf_load_image_props`:認得的屬性取值,其餘依大小略過。
 fn read_image_props(r: &mut In, head: &Header) -> Result<ImageProps> {
-    let mut p = ImageProps { comment: String::new(), colormap: vec![], compression: COMPRESS_NONE, guides: vec![], sample_points: vec![], resolution: None, unit: None, grid: None, icc_profile: None, simulation: Default::default() };
+    let mut p = ImageProps { extra: Vec::new(), comment: String::new(), colormap: vec![], compression: COMPRESS_NONE, guides: vec![], sample_points: vec![], resolution: None, unit: None, grid: None, icc_profile: None, simulation: Default::default() };
     loop {
         let (kind, size) = (r.u32()?, r.u32()? as usize);
         let end = r.p + size;
@@ -1725,7 +1736,7 @@ fn read_image_props(r: &mut In, head: &Header) -> Result<ImageProps> {
             PROP_PARASITES => {
                 while r.p < end {
                     let name = r.string()?;
-                    let _flags = r.u32()?;
+                    let flags = r.u32()?;
                     let n = r.u32()? as usize;
                     let data = r.take(n)?;
                     if name == GRID_PARASITE {
@@ -1743,6 +1754,9 @@ fn read_image_props(r: &mut In, head: &Header) -> Result<ImageProps> {
                         }
                     } else if name == SIMULATION_BPC_PARASITE && data.len() == 1 {
                         p.simulation.black_point_compensation = data[0] != 0;
+                    } else if ![SIMULATION_INTENT_PARASITE, SIMULATION_BPC_PARASITE].contains(&name.as_str()) {
+                        let data = flags.to_be_bytes().into_iter().chain(data.iter().copied()).collect();
+                        p.extra.push(gimp_engine::extension::ExtraBlock { key: format!("{IMAGE_PARASITE_KEY}{name}"), data });
                     }
                 }
             }

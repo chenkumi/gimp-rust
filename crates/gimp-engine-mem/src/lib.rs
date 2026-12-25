@@ -1002,6 +1002,7 @@ impl Inner {
                     resolution,
                     unit,
                     comment: String::new(),
+                    extra: Default::default(),
                 };
                 let mut bg = Layer::new(LayerId(1), "Background".into(), size).with_format(format, st.light());
                 if let Some(c) = background {
@@ -1104,7 +1105,7 @@ impl Inner {
                         args.extend([(name.into(), gimp_engine::Value::Float(v as f64))]);
                     }
                 }
-                fmt.save(&SaveInput { info: &info, read_layer: &read_layer, read_mask: &read_mask, read_channel: &read_channel, extra: &[] }, &mut out, &args)?;
+                fmt.save(&SaveInput { info: &info, read_layer: &read_layer, read_mask: &read_mask, read_channel: &read_channel, extra: &st.extra }, &mut out, &args)?;
                 Ok(CommandOutcome { revision: info.revision, ..Default::default() })
             }
             command @ (Command::SaveDocument { .. } | Command::SaveCopy { .. }) => {
@@ -1142,7 +1143,7 @@ impl Inner {
                 let tmp = path.with_extension("xcf.tmp");
                 {
                     let mut out = std::io::BufWriter::new(std::fs::File::create(&tmp)?);
-                    let result = fmt.save(&SaveInput { info: &info, read_layer: &read_layer, read_mask: &read_mask, read_channel: &read_channel, extra: &[] }, &mut out, &Default::default());
+                    let result = fmt.save(&SaveInput { info: &info, read_layer: &read_layer, read_mask: &read_mask, read_channel: &read_channel, extra: &st.extra }, &mut out, &Default::default());
                     if let Err(e) = result.and_then(|_| out.flush().map_err(Into::into)) {
                         drop(out);
                         let _ = std::fs::remove_file(&tmp);
@@ -1614,6 +1615,7 @@ fn state_from_loaded(img: LoadedImage) -> Result<State> {
         resolution: img.resolution.unwrap_or_default(),
         unit: img.unit.unwrap_or_default(),
         comment: img.comment,
+        extra: Arc::new(img.extra),
     };
     let (mut active, mut next) = (None, 1u64);
     add_loaded(&mut st, img.layers, None, &mut next, &mut active)?;

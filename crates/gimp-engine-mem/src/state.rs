@@ -168,6 +168,8 @@ pub struct State {
     pub resolution: gimp_engine::Resolution,
     pub unit: gimp_engine::Unit,
     pub comment: String,
+    /// 開檔時保留、存檔時原樣寫回的資料(XCF 不認得的影像 parasite,GIMP 的 metadata 也在裡面)。
+    pub extra: std::sync::Arc<Vec<gimp_engine::extension::ExtraBlock>>,
 }
 
 /// 取得分塊的可寫切片;分塊被別的歷史狀態共享時才會複製。

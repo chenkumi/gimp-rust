@@ -1140,6 +1140,7 @@ mod tests {
             resolution: Default::default(),
             unit: Default::default(),
             comment: String::new(),
+            extra: Default::default(),
         }
     }
 

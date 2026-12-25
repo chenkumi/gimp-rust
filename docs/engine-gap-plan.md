@@ -41,7 +41,7 @@
 
 | 序 | 項目 | 驗證 | 狀態 |
 |---|---|---|---|
-| D1 | XCF:連結圖層資訊、metadata、item set、tattoo、未知 parasite 保留 | XCF 往返、與 GIMP 互讀 | 未開始 |
+| D1 | XCF:連結圖層資訊、metadata、item set、tattoo、未知 parasite 保留 | XCF 往返、與 GIMP 互讀 | 部分完成:不認得的影像 parasite(含 GIMP 的 metadata)原樣保留;連結圖層資訊原本就讀寫。item set、tattoo、圖層與通道的 parasite 未做。沒有與 GIMP 互讀驗證 |
 | D2 | EXIF / XMP / IPTC / 註解的讀寫保留 | 各格式往返 | 未開始 |
 | D3 | PSD:1 / 32 位元與 Lab 讀取(文字與圖層樣式缺樣本,不含) | 手組檔案、與 GIMP 互讀 | 未開始 |
 | D4 | TIFF / BMP / GIF 剩下的變體與匯出選項 | 引擎測試 | 未開始 |
