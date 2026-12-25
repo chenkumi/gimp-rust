@@ -72,6 +72,8 @@ fn prepare_session(s: &Session) {
 /// View > color management settings shared by every document (GIMP keeps the profiles in the preferences).
 struct DisplayPrefs {
     monitor: Option<Vec<u8>>,
+    /// GIMP's `display-profile-from-gdk` (off by default): use the profile the system assigns to the screen.
+    system_monitor: bool,
     soft_proof: bool,
     gamut_check: bool,
     /// Out of gamut warning colour, sRGB (GIMP's `out-of-gamut-color`).
@@ -93,6 +95,7 @@ fn display_pref<T>(read: impl Fn(&DisplayPrefs) -> T) -> T {
 
 static DISPLAY: Mutex<DisplayPrefs> = Mutex::new(DisplayPrefs {
     monitor: None,
+    system_monitor: false,
     soft_proof: false,
     gamut_check: false,
     alarm: gimp_engine::SoftProof { gamut_check: false, alarm: [255, 0, 255] }.alarm,
@@ -100,10 +103,42 @@ static DISPLAY: Mutex<DisplayPrefs> = Mutex::new(DisplayPrefs {
     bpc: true,
 });
 
+/// The ICC profile Windows assigns to the primary screen (`GetICMProfileW`).
+// ponytail: primary screen only, and read again on every change of the display settings.
+#[cfg(windows)]
+fn system_monitor_profile() -> Option<Vec<u8>> {
+    use std::os::windows::ffi::OsStringExt;
+    #[link(name = "user32")]
+    unsafe extern "system" {
+        fn GetDC(window: isize) -> isize;
+        fn ReleaseDC(window: isize, dc: isize) -> i32;
+    }
+    #[link(name = "gdi32")]
+    unsafe extern "system" {
+        fn GetICMProfileW(dc: isize, len: *mut u32, name: *mut u16) -> i32;
+    }
+    let mut name = [0u16; 1024];
+    let mut len = name.len() as u32;
+    // SAFETY: the device context is released, and `len` is the size of `name` in characters.
+    let found = unsafe {
+        let dc = GetDC(0);
+        let found = GetICMProfileW(dc, &mut len, name.as_mut_ptr()) != 0;
+        ReleaseDC(0, dc);
+        found
+    };
+    let end = name.iter().position(|&c| c == 0)?;
+    found.then(|| std::fs::read(std::ffi::OsString::from_wide(&name[..end])).ok()).flatten()
+}
+
+#[cfg(not(windows))]
+fn system_monitor_profile() -> Option<Vec<u8>> {
+    None
+}
+
 fn apply_display(s: &Session) {
     let p = DISPLAY.lock().unwrap();
     let soft_proof = p.soft_proof.then_some(gimp_engine::SoftProof { gamut_check: p.gamut_check, alarm: p.alarm });
-    s.dispatch(Intent::SetDisplayColor(gimp_engine::DisplayColor { monitor_profile: p.monitor.clone(), intent: p.intent, black_point_compensation: p.bpc, soft_proof }));
+    s.dispatch(Intent::SetDisplayColor(gimp_engine::DisplayColor { monitor_profile: if p.system_monitor { system_monitor_profile() } else { p.monitor.clone() }, intent: p.intent, black_point_compensation: p.bpc, soft_proof }));
 }
 
 /// 目前的色域警告色(測試用)。
@@ -10198,8 +10233,9 @@ fn menu_bar() -> impl IntoElement {
             .into_iter()
             .chain([
                 Entry::Sep,
-                entry("Monitor profile…", || pick_profile("Monitor profile", |_, p| set_display(|d| d.monitor = Some(p)))),
-                check_entry("Monitor profile: built-in sRGB", || display_pref(|d| d.monitor.is_none()), || set_display(|d| d.monitor = None)),
+                entry("Monitor profile…", || pick_profile("Monitor profile", |_, p| set_display(|d| (d.monitor, d.system_monitor) = (Some(p), false)))),
+                check_entry("Use the system monitor profile", || display_pref(|d| d.system_monitor), || set_display(|d| d.system_monitor = !d.system_monitor)),
+                check_entry("Monitor profile: built-in sRGB", || display_pref(|d| d.monitor.is_none() && !d.system_monitor), || set_display(|d| (d.monitor, d.system_monitor) = (None, false))),
                 entry("Soft-proof profile…", || {
                     pick_profile("Soft-proof profile", |_, p| match Session::check_simulation_profile(&p) {
                         Ok(()) => {
