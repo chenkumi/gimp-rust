@@ -30,6 +30,37 @@ mod fcomp;
 mod float;
 mod clipboard;
 pub use clipboard::{buffer_names, clipboard_size, delete_buffer};
+
+/// 剪貼簿內容的 PNG,給前端放上系統剪貼簿;空的回傳 `None`。
+pub fn clipboard_png() -> Option<Vec<u8>> {
+    let clip = clipboard::CLIPBOARD.lock().unwrap().clone()?;
+    let e = MemEngine::new();
+    let doc = e.inner.make_slot(clipboard::as_new_image(&clip).ok()?, false).id;
+    let path = exchange_file();
+    let done = e.execute(Command::ExportImage { doc, path: path.clone(), format: None, options: vec![] });
+    let bytes = done.ok().and_then(|_| std::fs::read(&path).ok());
+    let _ = std::fs::remove_file(path);
+    bytes
+}
+
+/// 系統剪貼簿上的圖片(PNG、JPEG…,依內容辨認)變成剪貼簿內容。
+pub fn set_clipboard_image_file(bytes: &[u8], extension: &str) -> gimp_engine::Result<()> {
+    let path = exchange_file().with_extension(extension);
+    std::fs::write(&path, bytes).map_err(|e| EngineError::Io(e))?;
+    let e = MemEngine::new();
+    let opened = e.execute(Command::OpenDocument { path: path.clone() });
+    let _ = std::fs::remove_file(path);
+    let doc = *opened?.created_docs.first().ok_or_else(|| EngineError::NotAllowed("the image cannot be read".into()))?;
+    let layer = e.document(doc)?.layers.first().map(|l| l.id).ok_or_else(|| EngineError::NotAllowed("the image is empty".into()))?;
+    let st = e.inner.slot(doc)?.core.lock().unwrap().state().clone();
+    *clipboard::CLIPBOARD.lock().unwrap() = Some(Arc::new(clipboard::copy(&st, doc, layer)?));
+    Ok(())
+}
+
+fn exchange_file() -> std::path::PathBuf {
+    static NEXT: AtomicU64 = AtomicU64::new(0);
+    std::env::temp_dir().join(format!("gimp-rust-clipboard-{}-{}.png", std::process::id(), NEXT.fetch_add(1, Ordering::Relaxed)))
+}
 mod layermask;
 mod selection;
 mod composite;

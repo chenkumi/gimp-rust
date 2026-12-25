@@ -8,6 +8,7 @@ use nsh_testing::Headless;
 
 #[test]
 fn edit_menu_copies_and_pastes() {
+    nsh_canvas::disable_system_clipboard();
     let config = EngineConfig { viewport: Size::new(px(1280.0), px(800.0)), ..EngineConfig::new(nsh_testing::windowed_root::<nsh_canvas::App>()) };
     let mut app = Headless::start(config).unwrap();
     app.first_render().unwrap();

@@ -26,6 +26,7 @@ pub mod new_image;
 pub mod workspace;
 pub use workspace::{Tab, Workspace};
 pub use gimp_engine_mem::{buffer_names, delete_buffer};
+pub mod system_clipboard;
 pub mod ants;
 pub mod brush_spec;
 pub mod curve_editor;

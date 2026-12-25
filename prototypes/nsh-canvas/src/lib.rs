@@ -1547,8 +1547,61 @@ fn dispatch(intent: Intent) {
     if !global::<FileStatus>().get_untracked().0.is_empty() {
         global::<FileStatus>().set(FileStatus(String::new()));
     }
-    session().dispatch(intent);
-    refresh_model();
+    match intent {
+        // The system clipboard is where Paste takes its picture from, so it is read first (`gimp_clipboard`).
+        Intent::Paste { .. } | Intent::PasteInto => spawn_detached(async move {
+            take_system_image().await;
+            session().dispatch(intent);
+            refresh_model();
+        }),
+        _ => {
+            let copies = matches!(intent, Intent::Copy | Intent::Cut | Intent::CopyVisible);
+            session().dispatch(intent);
+            refresh_model();
+            if copies {
+                offer_system_image();
+            }
+        }
+    }
+}
+
+/// The system clipboard's image as it was after our last copy or paste: while it is unchanged, Paste uses the engine's
+/// own clipboard, which keeps the precision and the position.
+static SYSTEM_IMAGE: Mutex<Option<String>> = Mutex::new(None);
+
+/// Off for headless tests: only a real platform answers a read of the system clipboard's image.
+static SYSTEM_EXCHANGE: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(true);
+
+#[doc(hidden)]
+pub fn disable_system_clipboard() {
+    SYSTEM_EXCHANGE.store(false, std::sync::atomic::Ordering::Relaxed);
+}
+
+// ponytail: encodes and decodes on the UI thread; move to a worker if large copies feel slow.
+fn offer_system_image() {
+    if !SYSTEM_EXCHANGE.load(std::sync::atomic::Ordering::Relaxed) {
+        return;
+    }
+    let Some(png) = app_core::system_clipboard::clipboard_png() else { return };
+    nsh_core::element::set_clipboard_image(app_core::system_clipboard::png_data_uri(&png));
+    spawn_detached(async {
+        let image = nsh_core::element::clipboard_image().await;
+        *SYSTEM_IMAGE.lock().unwrap() = image.map(|i| i.url);
+    });
+}
+
+async fn take_system_image() {
+    if !SYSTEM_EXCHANGE.load(std::sync::atomic::Ordering::Relaxed) {
+        return;
+    }
+    let Some(image) = nsh_core::element::clipboard_image().await else { return };
+    if SYSTEM_IMAGE.lock().unwrap().as_deref() == Some(image.url.as_str()) {
+        return;
+    }
+    let Some((extension, bytes)) = app_core::system_clipboard::decode_data_uri(&image.url) else { return };
+    if app_core::system_clipboard::set_clipboard_image_file(&bytes, extension).is_ok() {
+        *SYSTEM_IMAGE.lock().unwrap() = Some(image.url);
+    }
 }
 
 // ---- input trace (CANVAS_TRACE=1): how fast the pointer events arrive and how long they take to reach the screen ----

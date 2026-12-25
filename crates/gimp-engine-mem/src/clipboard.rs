@@ -7,18 +7,18 @@
 //! 剪貼簿是行程內共用的一個單圖層 `State`(像素格式與色彩空間跟來源文件一致),圖層偏移保留來源位置,
 //! 所以「貼在原位」與「貼成新影像」都不必另存資料。
 //!
+//! 系統剪貼簿由前端交換(`clipboard_png` / `set_clipboard_png`,PNG)。
+//!
 //! 未對齊(GIMP 有、這裡沒有):
-//! - 沒有 Copy Visible(合成後的影像)與 Named Copy;
-//! - 剪貼簿不進系統剪貼簿(不能與其他程式交換),也不存 PNG;
-//! - 貼上置中於整張影像(GIMP 優先置中於檢視視窗);貼上後不把選取範圍設成貼上的形狀;
-//! - 貼上的格式必須與目標文件相同(與 Open as Layers 同一限制,不轉換)。
+//! - 系統剪貼簿只交換 8 位元以上的 PNG,不保留圖層位置;
+//! - 貼上置中於整張影像(GIMP 優先置中於檢視視窗);貼上後不把選取範圍設成貼上的形狀。
 
 use std::sync::Arc;
 
-use gimp_engine::{DocId, EngineError, LayerId, Point, Result};
+use gimp_engine::{DocId, EngineError, LayerId, Point, Precision, Result, Rgba};
 
 use crate::apply::Work;
-use crate::state::{Layer, State};
+use crate::state::{Layer, State, TileData};
 
 /// 取出 `layer` 上選取的像素(沒有選取時整層)。
 pub fn copy(state: &State, doc: DocId, layer: LayerId) -> Result<State> {
@@ -50,19 +50,67 @@ pub fn copy_visible(state: &State, doc: DocId) -> Result<State> {
     copy(&tmp, doc, LayerId(u64::MAX - 1))
 }
 
-fn check_format(clip: &State, dest: &State) -> Result<()> {
-    if clip.format != dest.format || clip.light().raw() != dest.light().raw() {
-        return Err(EngineError::NotAllowed("the clipboard's pixel format or color space differs from the image's; converting is not implemented".into()));
+/// 貼上前把剪貼簿圖層轉成目標文件的儲存方式(精度、線性 / 編碼、灰階)。索引色影像不做量化,拒絕。
+/// 未對齊:不做描述檔之間的色彩轉換。
+fn convert(mut l: Layer, from: &State, dest: &State) -> Result<Layer> {
+    let (src_raw, dst_raw) = (from.light().raw(), dest.light().raw());
+    if from.format == dest.format && src_raw == dst_raw {
+        return Ok(l);
     }
-    Ok(())
+    if dest.colormap.is_some() {
+        return Err(EngineError::NotAllowed("converting the clipboard to indexed colors is not implemented".into()));
+    }
+    let bpp = match dest.format.precision {
+        Precision::U8 => 4,
+        Precision::U16 => 8,
+        _ => 16,
+    };
+    let (from_bpp, gray, half) = (l.bpp, dest.format.is_gray(), dest.format.precision == Precision::F16);
+    // 一個像素讀成線性值,再寫成目標的儲存位元組。
+    let pixel = |p: &[u8], out: &mut [u8]| {
+        let [r, g, b, a] = std::array::from_fn(|c| match from_bpp {
+            4 => p[c] as f32 / 255.0,
+            8 => u16::from_le_bytes([p[c * 2], p[c * 2 + 1]]) as f32 / 65535.0,
+            _ => f32::from_le_bytes([p[c * 4], p[c * 4 + 1], p[c * 4 + 2], p[c * 4 + 3]]),
+        });
+        let mut v = [r, g, b];
+        if from_bpp != 16 && !src_raw {
+            v = v.map(crate::fcomp::decode);
+        }
+        if gray {
+            let e = v.map(crate::fcomp::encode_ext);
+            v = [crate::fcomp::decode_ext(crate::apply::gray_of(Rgba { r: e[0], g: e[1], b: e[2], a: 1.0 }).r); 3];
+        }
+        if bpp != 16 && !dst_raw {
+            v = v.map(crate::fcomp::encode);
+        }
+        for (c, x) in [v[0], v[1], v[2], a].into_iter().enumerate() {
+            match bpp {
+                4 => out[c] = (x.clamp(0.0, 1.0) * 255.0 + 0.5) as u8,
+                8 => out[c * 2..c * 2 + 2].copy_from_slice(&((x.clamp(0.0, 1.0) * 65535.0 + 0.5) as u16).to_le_bytes()),
+                _ => out[c * 4..c * 4 + 4].copy_from_slice(&if half { crate::fcomp::quantize_half(x) } else { x }.to_le_bytes()),
+            }
+        }
+    };
+    l.tiles = l
+        .tiles
+        .iter()
+        .map(|(&coord, tile)| {
+            let mut out = vec![0u8; tile.len() / from_bpp * bpp];
+            tile.chunks_exact(from_bpp).zip(out.chunks_exact_mut(bpp)).for_each(|(p, o)| pixel(p, o));
+            (coord, TileData::from(out))
+        })
+        .collect();
+    (l.bpp, l.raw) = (bpp, dst_raw);
+    Ok(l)
 }
 
 /// 貼上:`floating` = 浮動選取(附著在作用中圖層),否則新圖層;`in_place` = 保留來源位置,否則置中。
 /// `into` = 「Paste Into Selection」(`GIMP_PASTE_TYPE_FLOATING_INTO`):保留選取、置中於選取外框、只在選取內顯示;
 /// 一般的浮動貼上則清除選取(`gimp_edit_paste`)。未對齊:貼入後改變選取,裁切範圍不跟著變。
 pub fn paste(work: &mut Work, doc: DocId, clip: &State, floating: bool, in_place: bool, into: bool) -> Result<LayerId> {
-    check_format(clip, &work.state)?;
-    let mut l: Layer = clip.layers.first().cloned().ok_or_else(|| EngineError::NotAllowed("the clipboard is empty".into()))?;
+    let l = clip.layers.first().cloned().ok_or_else(|| EngineError::NotAllowed("the clipboard is empty".into()))?;
+    let mut l = convert(l, clip, &work.state)?;
     l.id = work.new_layer_id();
     l.generation = crate::state::next_gen();
     if !in_place {
