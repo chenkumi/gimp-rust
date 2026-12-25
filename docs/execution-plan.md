@@ -324,7 +324,7 @@
 - 多視窗(GIMP 的非單一視窗模式):會改變已定案的版面。
 
 **效益低,未做**
-- TIFF 含 alpha 的 JPEG、讀舊式 JPEG(壓縮 6);各格式其餘的匯出選項(PNG 的交錯與壓縮等級等)。
+- TIFF 含 alpha 的 JPEG(需要四分量的 JPEG 編解碼,現有套件沒有);各格式其餘的匯出選項(PNG 的交錯與壓縮等級等)。
 - 各工具列在 `tool-roadmap.md` 的小項目。
 - 面板盤點的面板都有了;個別面板缺的按鈕見 `menu-inventory.md`。
 - 不做:繪畫選取(GIMP 的實驗工具)、任意運算圖的 GEGL Graph。
@@ -415,3 +415,4 @@
 | 42 | 圖層合成模式 Clip to layer、Intersection(含 XCF 讀寫) | 單元測試;XCF 給 GIMP 3.2.8 合併後逐像素比對(Normal、Multiply,差 ≤1) | 完成:穿透群組與改 alpha 的模式不支援這兩種 |
 | 43 | 漸層色標的固定色可輸入十六進位 | 解析單元測試 | 完成:欄位只編譯 |
 | 44 | Offset 的「By width/2, height/2」三個按鈕(`gimpoffsettool.c`) | 畫面:繞回偏移後筆點移動寬高的一半 | 完成 |
+| 45 | TIFF 讀取舊式 JPEG(壓縮 6,整張一個串流) | 自製 RGB、灰階檔案,與 libtiff 逐像素相同 | 完成:分條各自帶表格的寫法不讀 |

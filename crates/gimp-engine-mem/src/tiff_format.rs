@@ -9,7 +9,7 @@
 //! - 浮點(16 / 32 / 64 位元,預測子 1、2、3;64 位元不支援 2)與 32 位元整數開成對應的精度;沒有線性描述檔的當作 sRGB
 //!   編碼值(同 GIMP)。灰階浮點在記憶體裡是 RGBA;
 //! - JPEG(新式,壓縮 7;YCbCr 只在這種壓縮下讀)與傳真壓縮(Modified Huffman、CCITT T.4 一維與二維、T.6)可讀;
-//!   不讀 Lab、舊式 JPEG(6);CMYK 開成 sRGB(見 `colormgmt::cmyk_to_srgb`),寫 CMYK 只用反向的簡式(不用 CMYK 描述檔);
+//!   舊式 JPEG(6)只讀整張圖一個串流的寫法;不讀 Lab;CMYK 開成 sRGB(見 `colormgmt::cmyk_to_srgb`),寫 CMYK 只用反向的簡式(不用 CMYK 描述檔);
 //! - alpha 以外的額外通道丟棄;縮圖頁(reduced image)略過;不讀 Photoshop 的圖層資料;
 //! - 匯出選項是 `compression`(`none` / `lzw` / `packbits` / `adobe_deflate` / `jpeg`,預設不壓縮)與 `bigtiff`(RGB 與灰階的 LZW、
 //!   Deflate 加水平預測子 2,同 `file-tiff-export.c`),JPEG 只收 8 位元、沒有 alpha 的灰階與
@@ -66,6 +66,8 @@ mod tag {
     pub const FILL_ORDER: u16 = 266;
     pub const T4_OPTIONS: u16 = 292;
     pub const JPEG_TABLES: u16 = 347;
+    pub const JPEG_INTERCHANGE: u16 = 513;
+    pub const JPEG_INTERCHANGE_LENGTH: u16 = 514;
     pub const YCBCR_SUBSAMPLING: u16 = 530;
     pub const ICC: u16 = 34675;
 }
@@ -434,7 +436,7 @@ fn page(bytes: &[u8], ifd: &Ifd<'_>) -> Result<Page> {
     let stored = ifd.get(tag::PHOTOMETRIC, if spp >= 3 { 2 } else { 1 });
     let compression = ifd.get(tag::COMPRESSION, 1);
     // JPEG 的 YCbCr 解出來就是 RGB。
-    let photometric = if stored == 6 && compression == 7 { 2 } else { stored };
+    let photometric = if stored == 6 && matches!(compression, 6 | 7) { 2 } else { stored };
     let planar = ifd.get(tag::PLANAR, 1) == 2;
     let predictor = ifd.get(tag::PREDICTOR, 1);
     let colors = match photometric {
@@ -464,16 +466,31 @@ fn page(bytes: &[u8], ifd: &Ifd<'_>) -> Result<Page> {
     let alpha = spp > colors;
     let premultiplied = alpha && ifd.list(tag::EXTRA_SAMPLES).first() == Some(&1);
 
-    let tiled = ifd.fields.contains_key(&tag::TILE_OFFSETS);
+    // 舊式 JPEG(6):常見的寫法是整張圖一個 JFIF 串流,由 JPEGInterchangeFormat 指出;其他寫法不讀。
+    let interchange = if compression == 6 {
+        let (at, len) = (ifd.get(tag::JPEG_INTERCHANGE, 0), ifd.get(tag::JPEG_INTERCHANGE_LENGTH, 0));
+        if at == 0 || planar || bps != 8 {
+            return Err(err("this old-style JPEG TIFF layout is not supported"));
+        }
+        // 長度沒寫就讀到檔尾(解碼器停在 EOI)。
+        Some((at, if len == 0 { bytes.len() as u64 } else { len }))
+    } else {
+        None
+    };
+    let tiled = interchange.is_none() && ifd.fields.contains_key(&tag::TILE_OFFSETS);
     let (cw, ch) = if tiled {
         (ifd.get(tag::TILE_WIDTH, 0) as usize, ifd.get(tag::TILE_HEIGHT, 0) as usize)
+    } else if interchange.is_some() {
+        (w, h)
     } else {
         (w, (ifd.get(tag::ROWS_PER_STRIP, h as u64) as usize).min(h))
     };
     if cw == 0 || ch == 0 || cw > 65_536.max(w) || ch > 65_536.max(h) {
         return Err(bad());
     }
-    let (offsets, counts) = if tiled {
+    let (offsets, counts) = if let Some((at, len)) = interchange {
+        (vec![at], vec![len])
+    } else if tiled {
         (ifd.list(tag::TILE_OFFSETS), ifd.list(tag::TILE_COUNTS))
     } else {
         (ifd.list(tag::STRIP_OFFSETS), ifd.list(tag::STRIP_COUNTS))
@@ -509,6 +526,7 @@ fn page(bytes: &[u8], ifd: &Ifd<'_>) -> Result<Page> {
                 3 if ifd.get(tag::T4_OPTIONS, 0) & 1 != 0 => unfax_rows(src, FaxRows::Group3TwoDimensional, cw, rows, lsb_first),
                 3 => unfax_rows(src, FaxRows::Group3, cw, rows, lsb_first),
                 4 => unfax(src, cw, rows, lsb_first)?,
+                6 => unjpeg(src, &[], stored, per_pixel, cw, rows)?,
                 7 => unjpeg(src, tables, stored, per_pixel, cw, rows)?,
                 _ => unpack(src, compression, row_bytes * rows)?,
             };
