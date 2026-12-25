@@ -466,19 +466,37 @@ fn gradient_args(item: &Data) -> Option<Vec<(&'static str, Value)>> {
     ])
 }
 
+/// 圖樣覆蓋的佔位名稱(見 `effects`)。
+pub const PATTERN_OVERLAY: &str = "psd:pattern-overlay";
+
 /// `add_layer_effects`:由檔案的最後一項往前加(結果由下到上)。
 pub fn effects(descriptor: &Data, global_angle: f64) -> Vec<LoadedEffect> {
     let Data::Obj(_, items) = descriptor else { return Vec::new() };
-    let (mut out, mut strokes) = (Vec::new(), Vec::new());
+    let (mut out, mut strokes, mut pattern) = (Vec::new(), Vec::new(), None);
     for (_, item) in items.iter().rev() {
         let Data::Obj(class, _) = item else { continue };
         let num = |key: &str, default: f64| item.get(key).and_then(Data::num).unwrap_or(default);
         let flag = |key: &str, default: bool| item.get(key).and_then(Data::flag).unwrap_or(default);
-        if !matches!(class.as_str(), "SoFi" | "GrFl" | "DrSh" | "IrSh" | "OrGl" | "FrFX") || !flag("enab", false) || !flag("present", true) {
+        if !matches!(class.as_str(), "SoFi" | "GrFl" | "patternFill" | "DrSh" | "IrSh" | "OrGl" | "FrFX") || !flag("enab", false) || !flag("present", true) {
             continue;
         }
         let mode = effect_mode(item.get("Md  ").and_then(Data::text).unwrap_or("Nrml"));
         let opacity = num("Opct", 100.0) / 100.0;
+        if class == "patternFill" {
+            // 不是濾鏡:載入端拆成上方的圖樣圖層(`PATTERN_OVERLAY`),做不到的圖層丟掉。
+            let text = |d: Option<&Data>| d.and_then(Data::text).unwrap_or("").to_owned();
+            let part = |key: &str| item.get("phase").and_then(|p| p.get(key)).and_then(Data::num).unwrap_or(0.0);
+            let args = vec![
+                ("id", Value::String(text(item.get("Ptrn").and_then(|p| p.get("Idnt"))))),
+                ("scale", Value::Float(num("Scl ", 100.0))),
+                ("angle", Value::Float(num("Angl", 0.0))),
+                ("linked", Value::Bool(flag("Algn", true))),
+                ("phase-x", Value::Float(part("Hrzn"))),
+                ("phase-y", Value::Float(part("Vrtc"))),
+            ];
+            pattern = Some(effect(PATTERN_OVERLAY, args, opacity, mode));
+            continue;
+        }
         if class == "GrFl" {
             out.extend(gradient_args(item).map(|args| effect("gimp:gradient-overlay", args, opacity, mode)));
             continue;
@@ -545,6 +563,11 @@ pub fn effects(descriptor: &Data, global_angle: f64) -> Vec<LoadedEffect> {
     if let (Some(color), Some(gradient)) = (find("gimp:color-overlay"), find("gimp:gradient-overlay")) && color < gradient {
         let color = out.remove(color);
         out.insert(gradient, color);
+    }
+    // 圖樣覆蓋在漸層、顏色覆蓋之下。
+    if let Some(pattern) = pattern {
+        let at = out.iter().position(|e| matches!(e.procedure.as_str(), "gimp:color-overlay" | "gimp:gradient-overlay"));
+        out.insert(at.unwrap_or(out.len()), pattern);
     }
     // 內側外框畫在顏色覆蓋之上,排在最後。
     out.extend(strokes);

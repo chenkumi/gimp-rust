@@ -79,6 +79,7 @@ mod blend;
 mod bmp_format;
 mod psd_format;
 mod psd_layerdata;
+mod psd_patterns;
 mod gif_format;
 mod tiff_format;
 mod colorprocs;

@@ -146,3 +146,18 @@ fn an_overlay_with_fill_opacity_becomes_its_own_layer() {
     assert!(base.effects.is_empty() && (base.opacity - 128.0 / 255.0).abs() < 1e-3, "{}", base.opacity);
     assert_eq!((over.opacity, over.effects[0].procedure.as_str()), (1.0, "gimp:gradient-overlay"));
 }
+
+/// 圖樣覆蓋:`Patt` 區塊的圖樣平鋪成上方的圖層,帶覆蓋的混合模式。
+#[test]
+fn a_pattern_overlay_becomes_a_tiled_layer() {
+    let e = MemEngine::new();
+    let doc = open(&e, data("psd-tools-pattern-overlay.psd"));
+    let layers = e.document(doc).unwrap().layers.clone();
+    let over = layers.iter().find(|l| l.name.ends_with("(Pattern Overlay)")).expect("a pattern layer");
+    // 檔名 `nrml-screen`:覆蓋是 Normal,底下的圖層是 Screen。
+    let base = layers.iter().find(|l| over.name == format!("{} (Pattern Overlay)", l.name)).expect("the base layer");
+    assert_eq!((over.blend, base.blend), (gimp_engine::BlendMode::Normal, gimp_engine::BlendMode::Screen));
+    let (pixels, _) = e.read_layer(doc, over.id, gimp_engine::Rect::new(0, over.size.h as i32 / 2, over.size.w, 1)).unwrap();
+    let row: Vec<_> = pixels.data.chunks_exact(4).collect();
+    assert!(row.iter().any(|p| p[3] == 255) && row.windows(2).any(|w| w[0] != w[1]), "the pattern varies across the layer");
+}

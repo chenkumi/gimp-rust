@@ -17,12 +17,14 @@
 
 use std::io::{Read, Write};
 use std::path::Path;
+use std::collections::HashMap;
 
 use gimp_engine::extension::{Args, LoadedContent, LoadedImage, LoadedLayer, PixelBuffer, SaveInput};
 use gimp_engine::{AlphaMode, BlendSpace, ColorModel, BlendMode, EngineError, FileFormat, FormatCapabilities, LayerInfo, LayerKind, PixelFormat, Point, Precision, Rect, Resolution, Result, Size, Value};
 
 use crate::colormgmt::cmyk_to_srgb;
 use crate::psd_layerdata as layerdata;
+use crate::psd_patterns::{self, Pattern};
 use crate::raster_formats::{err, read_all, single_layer};
 
 pub struct PsdFormat;
@@ -673,15 +675,89 @@ fn clipping_groups(layers: Vec<LoadedLayer>, in_group: bool) -> Vec<LoadedLayer>
     out
 }
 
-/// 只有覆蓋類樣式的一般圖層,在填色不透明度或混合模式讓「先混圖層、再疊覆蓋」和濾鏡的結果不同時拆開。
-/// 陰影、外框等樣式要看原形狀,和剪裁中的圖層一樣維持濾鏡。
+/// 只有覆蓋類樣式的一般圖層,在填色不透明度或混合模式讓「先混圖層、再疊覆蓋」和濾鏡的結果不同時拆開。圖樣覆蓋沒有對應的
+/// 濾鏡,只要可以拆就拆(另有陰影也行,陰影留在原圖層)。其他樣式要看原形狀,和剪裁中的圖層一樣維持濾鏡。
 fn splits_overlays(rec: &Record, l: &LoadedLayer) -> bool {
-    let overlays = !l.effects.is_empty() && l.effects.iter().all(|e| matches!(e.procedure.as_str(), "gimp:color-overlay" | "gimp:gradient-overlay"));
-    overlays && rec.section == 0 && !rec.clipping && !rec.knockout && (rec.fill < 255 || l.blend != BlendMode::Normal)
+    if rec.section != 0 || rec.clipping || rec.knockout {
+        return false;
+    }
+    let overlay = |name: &str| matches!(name, "gimp:color-overlay" | "gimp:gradient-overlay" | layerdata::PATTERN_OVERLAY);
+    if l.effects.iter().any(|e| e.procedure == layerdata::PATTERN_OVERLAY) {
+        return l.effects.iter().all(|e| overlay(&e.procedure) || e.procedure == "gimp:drop-shadow");
+    }
+    !l.effects.is_empty() && l.effects.iter().all(|e| overlay(&e.procedure)) && (rec.fill < 255 || l.blend != BlendMode::Normal)
+}
+
+/// 把圖層的像素換成平鋪的圖樣,形狀(alpha)與遮罩不變。`linked` 時圖樣原點跟著圖層左上角,否則是畫布原點。
+/// 找不到圖樣或不是 8 位元圖層時回 `false`。
+fn fill_with_pattern(out: &mut LoadedLayer, rec: &Record, args: &Args, patterns: &HashMap<String, Pattern>) -> bool {
+    let number = |key: &str| if let Some(Value::Float(v)) = args.get(key) { *v as f32 } else { 0.0 };
+    let Some(Value::String(id)) = args.get("id") else { return false };
+    let (Some(pattern), LoadedContent::Raster(buf)) = (patterns.get(id), &mut out.content) else { return false };
+    if buf.format != PixelFormat::RGBA8 || buf.size.w == 0 {
+        return false;
+    }
+    let linked = args.get("linked") == Some(&Value::Bool(true));
+    let (ox, oy) = if linked { (rec.area.left as f32, rec.area.top as f32) } else { (0.0, 0.0) };
+    let (ox, oy) = (ox + number("phase-x"), oy + number("phase-y"));
+    let scale = (number("scale") / 100.0).max(0.01);
+    let (sin, cos) = number("angle").to_radians().sin_cos();
+    // 縮小時每個像素取多個樣本平均,避免摺疊。
+    let n = (1.0 / scale).ceil().clamp(1.0, 8.0) as usize;
+    let width = buf.size.w as usize;
+    for (i, px) in buf.data.chunks_exact_mut(4).enumerate() {
+        let x = out.offset.x as f32 + (i % width) as f32;
+        let y = out.offset.y as f32 + (i / width) as f32;
+        let mut c = [0.0f32; 4];
+        for j in 0..n * n {
+            let (dx, dy) = (x + ((j % n) as f32 + 0.5) / n as f32 - ox, y + ((j / n) as f32 + 0.5) / n as f32 - oy);
+            let s = psd_patterns::sample(pattern, (dx * cos - dy * sin) / scale, (dx * sin + dy * cos) / scale);
+            for k in 0..3 {
+                c[k] += s[k] * s[3];
+            }
+            c[3] += s[3];
+        }
+        if c[3] > 0.0 {
+            for k in 0..3 {
+                c[k] /= c[3];
+            }
+            c[3] /= (n * n) as f32;
+        }
+        let alpha = px[3] as f32 * c[3];
+        for k in 0..3 {
+            px[k] = (c[k] * 255.0 + 0.5) as u8;
+        }
+        px[3] = (alpha + 0.5) as u8;
+    }
+    out.has_alpha = true;
+    true
+}
+
+/// 圖層資訊區段後面的全域區塊裡的圖樣。`section` 停在圖層資訊區段之後。
+fn read_patterns(mut section: Reader, psb: bool) -> HashMap<String, Pattern> {
+    let mut found = HashMap::new();
+    if section.left() < 4 || section.block().is_err() {
+        return found;
+    }
+    while section.left() >= 12 {
+        if !matches!(section.take(4), Ok(b"8BIM" | b"8B64")) {
+            break;
+        }
+        let Ok(key) = section.take(4) else { break };
+        let Ok(body) = section.sized_block(psb && wide_key(key)) else { break };
+        if matches!(key, b"Patt" | b"Pat2" | b"Pat3") {
+            psd_patterns::parse(body.data, &mut found);
+        }
+        let pad = (4 - body.data.len() % 4) % 4;
+        if section.take(pad.min(section.left())).is_err() {
+            break;
+        }
+    }
+    found
 }
 
 /// 圖層資訊區段(由下到上)組成圖層樹(由上到下)。
-fn layer_tree(header: &Header, r: &mut Reader, total: &mut u64, dpi: f32, global_angle: f64) -> Result<(Vec<LoadedLayer>, bool)> {
+fn layer_tree(header: &Header, r: &mut Reader, total: &mut u64, dpi: f32, global_angle: f64, patterns: &HashMap<String, Pattern>) -> Result<(Vec<LoadedLayer>, bool)> {
     if r.left() < 2 {
         return Ok((vec![], false));
     }
@@ -700,25 +776,43 @@ fn layer_tree(header: &Header, r: &mut Reader, total: &mut u64, dpi: f32, global
         let mut overlays = Vec::new();
         if rec.styles.is_none() && !rec.knockout && !clipping_base {
             l.opacity *= rec.fill as f32 / 255.0;
-        } else if splits_overlays(rec, &l) && !clipping_base {
+        } else if !clipping_base && splits_overlays(rec, &l) {
             // Photoshop 先把圖層(套填色不透明度)混到下方,覆蓋再照原形狀混上去:拆成上方同形狀的圖層。
-            for e in std::mem::take(&mut l.effects) {
+            let (split, keep): (Vec<_>, Vec<_>) = std::mem::take(&mut l.effects).into_iter().partition(|e| e.procedure != "gimp:drop-shadow");
+            l.effects = keep;
+            for e in split {
                 let end = r.at;
                 r.at = at;
                 let mut over = layer(header, r, rec)?;
                 layer_data(&mut over, rec, dpi, global_angle);
                 r.at = end;
-                let label = if e.procedure == "gimp:color-overlay" { "Color Overlay" } else { "Gradient Overlay" };
-                over.name = format!("{} ({label})", l.name);
                 over.text = None;
                 over.blend = e.mode.unwrap_or(BlendMode::Normal);
                 over.opacity = l.opacity * e.opacity;
-                // 漸層框以這份點陣的 `layer_data` 為準,所以沿用拆出來的參數。
-                over.effects = vec![gimp_engine::extension::LoadedEffect { opacity: 1.0, mode: None, ..e }];
+                let label = match e.procedure.as_str() {
+                    layerdata::PATTERN_OVERLAY => {
+                        if !fill_with_pattern(&mut over, rec, &e.args, patterns) {
+                            continue;
+                        }
+                        over.effects.clear();
+                        "Pattern Overlay"
+                    }
+                    name => {
+                        let label = if name == "gimp:color-overlay" { "Color Overlay" } else { "Gradient Overlay" };
+                        // 漸層框以這份點陣的 `layer_data` 為準,所以沿用拆出來的參數。
+                        over.effects = vec![gimp_engine::extension::LoadedEffect { opacity: 1.0, mode: None, ..e }];
+                        label
+                    }
+                };
+                over.name = format!("{} ({label})", l.name);
                 overlays.push(over);
             }
-            l.opacity *= rec.fill as f32 / 255.0;
+            // 底下還有陰影時不淡化:填色不透明度不影響樣式。
+            if l.effects.is_empty() {
+                l.opacity *= rec.fill as f32 / 255.0;
+            }
         }
+        l.effects.retain(|e| e.procedure != layerdata::PATTERN_OVERLAY);
         match rec.section {
             3 => stack.push(vec![]),
             1 | 2 => {
@@ -828,7 +922,8 @@ fn decode(bytes: &[u8]) -> Result<LoadedImage> {
     let (mut layers, mut merged_alpha) = (vec![], false);
     if section.left() >= 4 {
         let mut info = section.sized_block(psb)?;
-        (layers, merged_alpha) = layer_tree(&header, &mut info, &mut total, dpi, global_angle)?;
+        let patterns = read_patterns(Reader { data: section.data, at: section.at }, psb);
+        (layers, merged_alpha) = layer_tree(&header, &mut info, &mut total, dpi, global_angle, &patterns)?;
         // 16 位元檔的圖層放在後面的 `Lr16` 區塊。
         if layers.is_empty() && section.left() >= 4 {
             section.block()?;
@@ -839,7 +934,7 @@ fn decode(bytes: &[u8]) -> Result<LoadedImage> {
                 let key = section.take(4)?;
                 let mut body = section.sized_block(psb && wide_key(key))?;
                 if key == b"Lr16" || key == b"Lr32" {
-                    (layers, merged_alpha) = layer_tree(&header, &mut body, &mut total, dpi, global_angle)?;
+                    (layers, merged_alpha) = layer_tree(&header, &mut body, &mut total, dpi, global_angle, &patterns)?;
                     break;
                 }
                 let pad = (4 - body.data.len() % 4) % 4;
