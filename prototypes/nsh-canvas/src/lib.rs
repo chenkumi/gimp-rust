@@ -4324,6 +4324,8 @@ fn apply_view_action(action: ViewAction) {
 }
 
 thread_local! {
+    /// Mask chips of one document revision.
+    static MASK_THUMBS: RefCell<(u64, HashMap<u64, ImageSrc>)> = RefCell::new((0, HashMap::new()));
     /// Layer thumbnails of one document revision.
     static THUMBS: RefCell<(u64, HashMap<u64, ImageSrc>)> = RefCell::new((0, HashMap::new()));
 }
@@ -4363,6 +4365,21 @@ fn thumbnail(layer: &LayerRow) -> (ImageSrc, f32, f32) {
                 ImageSrc::rgba(w, h, pixels)
             })
             .clone()
+    });
+    (src, w as f32, h as f32)
+}
+
+/// The mask chip of a layer row: the mask itself, in grey.
+fn mask_thumbnail(layer: &LayerRow) -> (ImageSrc, f32, f32) {
+    let scale = THUMB / layer.size.w.max(layer.size.h).max(1) as f32;
+    let (w, h) = (((layer.size.w as f32 * scale).round() as u32).max(1), ((layer.size.h as f32 * scale).round() as u32).max(1));
+    let revision = model().revision;
+    let src = MASK_THUMBS.with(|t| {
+        let mut t = t.borrow_mut();
+        if t.0 != revision {
+            *t = (revision, HashMap::new());
+        }
+        t.1.entry(layer.id.0).or_insert_with(|| ImageSrc::rgba(w, h, session().mask_preview(layer.id, w, h).unwrap_or_else(|_| vec![0; (w * h * 4) as usize]))).clone()
     });
     (src, w as f32, h as f32)
 }
@@ -4604,6 +4621,7 @@ fn layer_row(item: ReadSignal<LayerRow>, _index: ReadSignal<usize>) -> impl Into
     };
     let now = item.get_untracked();
     let (_, tw, th) = if now.group { (ImageSrc::rgba(1, 1, vec![0; 4]), 0.0, 0.0) } else { thumbnail(&now) };
+    let (_, mw, mh) = if now.has_mask { mask_thumbnail(&now) } else { (ImageSrc::rgba(1, 1, vec![0; 4]), 0.0, 0.0) };
     let is_group = move || item.get().group;
     let id = now.id;
     // The insertion line above or below the row, or the frame around a group, while a layer is dragged over it.
@@ -4701,7 +4719,7 @@ fn layer_row(item: ReadSignal<LayerRow>, _index: ReadSignal<usize>) -> impl Into
                 .border_2()
                 .border_color(move || rgb(if item.get().mask_edit && item.get().active { BTN_ON() } else { BG() }))
                 .on_press(move || dispatch(Intent::SelectEditTarget { layer: item.get().id, mask: true }))
-                .child(view().w(px(THUMB - 8.0)).h(px(THUMB - 8.0)).bg(move || rgb(if item.get().mask_apply { MUTED() } else { BORDER() })))
+                .child(image(move || mask_thumbnail(&item.get()).0).w(px(mw)).h(px(mh)).opacity(if item.get_untracked().mask_apply { 1.0 } else { 0.4 }))
         }))
         .child(view().flex_1().flex_row()
                 .on_touch(|e: &nsh_core::TouchEvent| {
@@ -4891,7 +4909,8 @@ fn effect_blend(layer: gimp_engine::LayerId, effect: gimp_engine::EffectId) -> i
             .border_1()
             .border_color(rgb(BORDER()))
             .text_color(rgb(TEXT()))
-            .child(text(move || modes().find(|(m, _)| *m == current().1).map_or("Replace", |(_, n)| n).to_owned()).text_color(rgb(TEXT())))
+            // Long mode names are cut off instead of pushing the chevron out of the box.
+            .child(view().flex_1().min_w(px(0.0)).overflow_hidden().whitespace_nowrap().child(text(move || modes().find(|(m, _)| *m == current().1).map_or("Replace", |(_, n)| n).to_owned()).text_color(rgb(TEXT()))))
             .child(icon("chevron", 16.0)),
         entries,
     );
@@ -4902,7 +4921,7 @@ fn effect_blend(layer: gimp_engine::LayerId, effect: gimp_engine::EffectId) -> i
         // 堆疊由下往上套用,清單由上往下顯示:「上移」= 往後套用。
         .child(icon_button("chevron-up", || true, move || move_effect(layer, effect, 1)))
         .child(icon_button("chevron", || true, move || move_effect(layer, effect, -1)))
-        .child(view().flex_1().flex_col().child(select))
+        .child(view().flex_1().min_w(px(0.0)).flex_col().child(select))
         .child(number_field(
         FIELD_S,
         move || Some((current().0 as f64 * 100.0).round()),

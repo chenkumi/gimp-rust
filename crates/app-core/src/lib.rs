@@ -1458,6 +1458,11 @@ impl Session {
         self.0.engine.layer_preview(self.0.doc, layer, w, h)
     }
 
+    /// The layer mask as a grey picture, see `MemEngine::mask_preview`.
+    pub fn mask_preview(&self, layer: LayerId, w: u32, h: u32) -> gimp_engine::Result<Vec<u8>> {
+        self.0.engine.mask_preview(self.0.doc, layer, w, h)
+    }
+
     /// The selection mask as a grey picture (the Selection Editor's preview), see `MemEngine::selection_preview`.
     /// One path (or all of them) as SVG text, for Export Path and Copy Path.
     pub fn export_paths(&self, path: Option<gimp_engine::PathId>) -> gimp_engine::Result<String> {
