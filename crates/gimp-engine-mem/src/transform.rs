@@ -37,7 +37,7 @@ pub struct Mask<'a> {
 pub type Matrix = [f64; 9];
 
 /// 點 `(x, y)` 變形後的位置;在地平線後面(w ≤ 0)時沒有。
-fn map(m: &Matrix, x: f64, y: f64) -> Option<(f64, f64)> {
+pub(crate) fn map(m: &Matrix, x: f64, y: f64) -> Option<(f64, f64)> {
     let w = m[6] * x + m[7] * y + m[8];
     (w > 1e-9).then(|| ((m[0] * x + m[2] * y + m[4]) / w, (m[1] * x + m[3] * y + m[5]) / w))
 }
@@ -60,7 +60,7 @@ pub fn transformed_bounds(m: &Matrix, area: Rect) -> Rect {
     Rect::new(left as i32, top as i32, (right - left).max(1.0) as u32, (bottom - top).max(1.0) as u32)
 }
 
-fn invert(m: &Matrix) -> Option<Matrix> {
+pub(crate) fn invert(m: &Matrix) -> Option<Matrix> {
     let [a, b, c, d, e, f, g, h, i] = *m;
     let det = a * (d * i - f * h) - c * (b * i - f * g) + e * (b * h - d * g);
     if !det.is_finite() || det.abs() < 1e-9 {

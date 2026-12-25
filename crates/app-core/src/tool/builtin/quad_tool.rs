@@ -80,8 +80,8 @@ pub fn info(kind: Kind) -> ToolInfo {
         Kind::Depth => (TRANSFORM_3D, "3D Transform", "transform-3d", 'w'),
     };
     let mut options: Vec<ToolOptionSpec> = transform_options(true).into_iter().filter(|o| o.param.name == "interpolation" || o.param.name == "clip").collect();
-    if kind == Kind::Shear {
-        // Shear is affine, so it can also transform the selection or the path; clipping only applies to a layer.
+    {
+        // GIMP's *Transform:* selector; clipping only applies to a layer.
         options = options.into_iter().map(|s| match s.param.name.as_str() {
             "clip" => shown_when(s, [("transform-type", vec![Value::String("layer".into())])]),
             _ => s,

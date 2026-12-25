@@ -164,7 +164,7 @@ impl MoveTool {
                 let actions = if (dx, dy) == (0.0, 0.0) {
                     vec![]
                 } else {
-                    vec![Action::Execute(Command::TransformPath { doc: env.doc, matrix: [1.0, 0.0, 0.0, 1.0, dx, dy] })]
+                    vec![Action::Execute(Command::TransformPath { doc: env.doc, matrix: gimp_engine::projective([1.0, 0.0, 0.0, 1.0, dx, dy]) })]
                 };
                 ToolOutput { actions, overlay: Some(Overlay::empty()), ..Default::default() }
             }

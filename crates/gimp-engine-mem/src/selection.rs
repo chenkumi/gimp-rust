@@ -329,6 +329,23 @@ impl Selection {
         self.transformed_into(self.size, m, interpolation)
     }
 
+    /// 投影變形(透視):以 3×3 反矩陣逐像素取樣。四角都要在地平線前面(呼叫端先檢查)。
+    pub fn warped(&self, m: &crate::transform::Matrix, interpolation: gimp_engine::Interpolation) -> Option<Selection> {
+        use crate::transform as t;
+        let b = self.bounds;
+        let area = intersect(t::transformed_bounds(m, b), Rect::new(0, 0, self.size.w, self.size.h));
+        if area.is_empty() {
+            return None;
+        }
+        // 來源座標以遮罩外框左上角為原點:反矩陣的結果再平移 (−x, −y)。
+        let [a, b1, c, d, e, f, g, h, i] = t::invert(m)?;
+        let (x, y) = (b.x as f64, b.y as f64);
+        let inv = [a - x * g, b1 - y * g, c - x * h, d - y * h, e - x * i, f - y * i, g, h, i];
+        let values: Vec<u8> = (0..b.h as i32).flat_map(|j| (0..b.w as i32).map(move |k| (k, j))).map(|(k, j)| self.get(b.x + k, b.y + j)).collect();
+        let src = t::Source::from_mask(&values, b.w as i32, b.h as i32);
+        Self::from_fn(self.size, area, |x, y| t::render(&src, &inv, x, y, interpolation, crate::linear::Light::Off)[3])
+    }
+
     /// 同 [`Self::transformed`],但結果放在 `size` 大小的畫布上(整張影像旋轉時畫布會變)。
     pub fn transformed_into(&self, size: gimp_engine::Size, m: &[f64; 6], interpolation: gimp_engine::Interpolation) -> Option<Selection> {
         use gimp_engine::Interpolation as I;

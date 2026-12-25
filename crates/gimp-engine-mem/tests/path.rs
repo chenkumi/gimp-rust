@@ -300,12 +300,12 @@ fn stroking_with_the_paint_tool_paints_dabs_along_a_path_and_a_selection_in_one_
 fn transform_path_moves_every_anchor_and_handle_of_the_active_path_in_one_undo_step() {
     let e = MemEngine::new();
     let d = doc(&e);
-    assert!(e.execute(Command::TransformPath { doc: d, matrix: [1.0, 0.0, 0.0, 1.0, 3.0, 2.0] }).is_err(), "no active path");
+    assert!(e.execute(Command::TransformPath { doc: d, matrix: gimp_engine::projective([1.0, 0.0, 0.0, 1.0, 3.0, 2.0]) }).is_err(), "no active path");
     let mut stroke = square(1.0, 1.0, 5.0, 4.0);
     stroke.nodes[0].handle_out = (2.0, 1.0);
     edit(&e, d, vec![stroke]);
     // Scale by 2 about the origin, then 1 right and 2 down.
-    e.execute(Command::TransformPath { doc: d, matrix: [2.0, 0.0, 0.0, 2.0, 1.0, 2.0] }).unwrap();
+    e.execute(Command::TransformPath { doc: d, matrix: gimp_engine::projective([2.0, 0.0, 0.0, 2.0, 1.0, 2.0]) }).unwrap();
     let nodes = e.document(d).unwrap().paths[0].strokes[0].nodes.clone();
     assert_eq!((nodes[0].pos, nodes[0].handle_out, nodes[0].handle_in), ((3.0, 4.0), (5.0, 4.0), (3.0, 4.0)));
     assert_eq!(nodes[2].pos, (11.0, 10.0));

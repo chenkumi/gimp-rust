@@ -26,7 +26,7 @@ fn a_vector_layer_follows_its_path() {
     assert_eq!(pixel(&e, 40, 40), [255, 0, 0], "fill");
     assert_eq!(pixel(&e, 20, 40), [0, 0, 255], "stroke");
 
-    e.execute(Command::TransformPath { doc, matrix: [1.0, 0.0, 0.0, 1.0, 10.0, 0.0] }).unwrap();
+    e.execute(Command::TransformPath { doc, matrix: gimp_engine::projective([1.0, 0.0, 0.0, 1.0, 10.0, 0.0]) }).unwrap();
     assert_eq!(info(&e).offset, Point { x: 28, y: 18 }, "redrawn where the path went");
     assert_eq!(pixel(&e, 20, 40), [255, 255, 255]);
 

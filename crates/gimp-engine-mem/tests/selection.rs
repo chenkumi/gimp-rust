@@ -1062,7 +1062,7 @@ fn distort_selection_roughens_the_outline_in_one_undo_step() {
 fn a_selection_is_transformed_by_the_matrix_and_clipped_to_the_canvas() {
     let e = MemEngine::new();
     let (d, _) = new_doc(&e, 40, 40, Some(RED));
-    let shape = |matrix| SelectionShape::Transform { matrix, interpolation: gimp_engine::Interpolation::Linear };
+    let shape = |matrix| SelectionShape::Transform { matrix: gimp_engine::projective(matrix), interpolation: gimp_engine::Interpolation::Linear };
     // Nothing selected: nothing happens and no history step is added.
     let steps = || e.undo_state(d).unwrap().steps.len();
     let before = steps();
@@ -1085,7 +1085,7 @@ fn a_transformed_selection_follows_the_interpolation() {
     let (d, layer) = new_doc(&e, 40, 40, Some(RED));
     for interpolation in [gimp_engine::Interpolation::Cubic, gimp_engine::Interpolation::NoHalo, gimp_engine::Interpolation::LoHalo] {
         select(&e, d, SelectionOp::Replace, SelectionShape::Rect(Rect::new(5, 5, 10, 10)));
-        select(&e, d, SelectionOp::Replace, SelectionShape::Transform { matrix: [2.0, 0.0, 0.0, 2.0, 0.0, 0.0], interpolation });
+        select(&e, d, SelectionOp::Replace, SelectionShape::Transform { matrix: gimp_engine::projective([2.0, 0.0, 0.0, 2.0, 0.0, 0.0]), interpolation });
         let b = e.document(d).unwrap().selection_bounds.unwrap();
         // Twice as large (10, 10, 20, 20); the sampler may blur the rim by a pixel but not move it.
         assert!(b.x >= 9 && b.x <= 11 && b.w >= 19 && b.w <= 22, "{interpolation:?} {b:?}");

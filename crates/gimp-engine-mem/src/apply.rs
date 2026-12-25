@@ -1521,9 +1521,18 @@ fn apply_inner(work: &mut Work, cmd: Command, env: &Env<'_>) -> Result<CommandOu
                 SelectionShape::Grow { radius } => old.as_deref().and_then(|s| s.grow(radius)),
                 SelectionShape::Translate { dx: 0, dy: 0 } => return Ok(out),
                 SelectionShape::Translate { dx, dy } => old.as_deref().and_then(|s| s.translate(dx, dy)),
-                SelectionShape::Transform { matrix, interpolation } => {
-                    old.as_deref().and_then(|s| s.transformed(&crate::transform::widen_affine(matrix), interpolation))
-                }
+                SelectionShape::Transform { matrix, interpolation } => match old.as_deref() {
+                    Some(s) if matrix[6] != 0.0 || matrix[7] != 0.0 => {
+                        let m = crate::transform::widen(matrix);
+                        check_horizon(&m, s.bounds())?;
+                        s.warped(&m, interpolation)
+                    }
+                    Some(s) => {
+                        let affine = [matrix[0], matrix[1], matrix[2], matrix[3], matrix[4], matrix[5]];
+                        s.transformed(&crate::transform::widen_affine(affine), interpolation)
+                    }
+                    None => None,
+                },
                 SelectionShape::Shrink { radius } => old.as_deref().and_then(|s| s.shrink(radius, false)),
                 SelectionShape::Border { radius, style, edge_lock } => old.as_deref().and_then(|s| s.border(radius, style, edge_lock)),
                 SelectionShape::Sharpen => old.as_deref().and_then(|s| s.sharpen()),
@@ -2067,9 +2076,14 @@ fn apply_inner(work: &mut Work, cmd: Command, env: &Env<'_>) -> Result<CommandOu
         }
         Command::TransformPath { matrix, .. } => {
             let id = work.state.active_path.ok_or_else(|| EngineError::NotAllowed("there is no active path".into()))?;
-            let m = matrix.map(|v| v as f32);
-            let map = |p: (f32, f32)| (m[0] * p.0 + m[2] * p.1 + m[4], m[1] * p.0 + m[3] * p.1 + m[5]);
-            for stroke in &mut find_path_mut(&mut work.state, id)?.strokes {
+            let m = crate::transform::widen(matrix);
+            // 錨點與控制柄逐點變形;越過地平線的點沒有位置,整個指令拒絕。
+            let strokes = &mut find_path_mut(&mut work.state, id)?.strokes;
+            if strokes.iter().flat_map(|s| &s.nodes).any(|n| [n.pos, n.handle_in, n.handle_out].iter().any(|p| crate::transform::map(&m, p.0 as f64, p.1 as f64).is_none())) {
+                return Err(EngineError::NotAllowed("the transformation goes past the horizon".into()));
+            }
+            let map = |p: (f32, f32)| crate::transform::map(&m, p.0 as f64, p.1 as f64).map_or(p, |q| (q.0 as f32, q.1 as f32));
+            for stroke in strokes {
                 for n in &mut stroke.nodes {
                     (n.pos, n.handle_in, n.handle_out) = (map(n.pos), map(n.handle_in), map(n.handle_out));
                 }
@@ -2945,6 +2959,16 @@ fn set_quick_mask(work: &mut Work, enabled: bool) -> Result<()> {
     work.selection_changed = true;
     work.mark_dirty(full);
     work.mark_structure();
+    Ok(())
+}
+
+/// 投影變形不可讓 `area` 的任何一角跑到地平線後面。
+fn check_horizon(m: &crate::transform::Matrix, area: Rect) -> Result<()> {
+    let (x0, y0) = (area.x as f64, area.y as f64);
+    let (x1, y1) = (x0 + area.w as f64, y0 + area.h as f64);
+    if [(x0, y0), (x1, y0), (x0, y1), (x1, y1)].iter().any(|&(x, y)| crate::transform::map(m, x, y).is_none()) {
+        return Err(EngineError::NotAllowed("the transformation goes past the horizon".into()));
+    }
     Ok(())
 }
 

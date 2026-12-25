@@ -357,9 +357,6 @@ pub fn apply(shared: &Shared, env: &ToolEnv, label: &str) -> ToolOutput {
 /// The commands that apply `matrix` to what `frame` was begun on.
 pub fn commit(frame: &Frame, matrix: Projective, env: &ToolEnv, label: &str) -> ToolOutput {
     if frame.target != Target::Layer {
-        // Shear and perspective are not offered for these targets, so the matrix is affine.
-        let [a, b, c, d, tx, ty, ..] = matrix;
-        let matrix = [a, b, c, d, tx, ty];
         let command = match frame.target {
             Target::Path => Command::TransformPath { doc: env.doc, matrix },
             _ => Command::Select { doc: env.doc, op: SelectionOp::Replace, shape: SelectionShape::Transform { matrix, interpolation: frame.interpolation } },
