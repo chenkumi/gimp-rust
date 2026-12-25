@@ -831,7 +831,26 @@ impl Selection {
             // 依顏色選取:門檻加 EPSILON,容許轉換誤差(GIMP issue #1554)。
             threshold += EPSILON;
             let area = Rect::new(origin.x, origin.y, w as u32, h as u32);
-            return Self::from_fn(size, area, |x, y| q8(diff(src, x - origin.x, y - origin.y, threshold)));
+            // 逐列平行(GIMP 同:`gegl_parallel_distribute_area`);不能分身的來源循序讀。
+            let area = intersect(area, Rect::new(0, 0, size.w, size.h));
+            if area.is_empty() || src.fork().is_none() {
+                return Self::from_fn(size, area, |x, y| q8(diff(src, x - origin.x, y - origin.y, threshold)));
+            }
+            let shared: &dyn PixelSource = src;
+            let mut mask = vec![0u8; area.w as usize * area.h as usize];
+            mask.par_chunks_mut(area.w as usize).enumerate().for_each_init(
+                || shared.fork().expect("forkable"),
+                |own, (j, row)| {
+                    let y = area.y + j as i32 - origin.y;
+                    for (i, v) in row.iter_mut().enumerate() {
+                        *v = q8(diff(own.as_mut(), area.x + i as i32 - origin.x, y, threshold));
+                    }
+                },
+            );
+            return Self::from_rows(size, area, |y, x0, row| {
+                let at = (y - area.y) as usize * area.w as usize + (x0 - area.x) as usize;
+                row.copy_from_slice(&mask[at..at + row.len()]);
+            });
         }
 
         // 相連區域:與 GIMP 的 `find_contiguous_region` 相同,從種子往外擴張所有差異 > 0 的像素,
@@ -1266,9 +1285,13 @@ fn pixel_difference(col1: [u8; 4], col2: [u8; 4], antialias: bool, threshold: f3
 }
 
 /// 魔術棒取樣的像素來源。座標是來源自己的座標(左上為原點),超出範圍回傳 `None`。
-pub trait PixelSource {
+pub trait PixelSource: Sync {
     fn size(&self) -> (i32, i32);
     fn get(&mut self, x: i32, y: i32) -> Option<[u8; 4]>;
+    /// 給另一條執行緒用的同一個來源(快取各自獨立);`None` = 只能循序讀。
+    fn fork(&self) -> Option<Box<dyn PixelSource + '_>> {
+        None
+    }
 }
 
 /// 每 `step`×`step` 個文件像素取格子中央的一個,給低解析度預覽用。
@@ -1314,6 +1337,10 @@ impl<'a> LayerPixels<'a> {
 }
 
 impl PixelSource for LayerPixels<'_> {
+    fn fork(&self) -> Option<Box<dyn PixelSource + '_>> {
+        Some(Box::new(LayerPixels::new(self.layer)))
+    }
+
     fn size(&self) -> (i32, i32) {
         (self.layer.size.w as i32, self.layer.size.h as i32)
     }
@@ -1350,6 +1377,10 @@ pub struct FlatPixels<'a> {
 }
 
 impl PixelSource for FlatPixels<'_> {
+    fn fork(&self) -> Option<Box<dyn PixelSource + '_>> {
+        Some(Box::new(FlatPixels { w: self.w, h: self.h, data: self.data }))
+    }
+
     fn size(&self) -> (i32, i32) {
         (self.w, self.h)
     }
@@ -1577,6 +1608,21 @@ mod tests {
         let a = Selection::rect(SZ, Rect::new(10, 10, 50, 50));
         let all = Some(Selection::all(SZ));
         assert!(Selection::combine(a.as_ref(), SelectionOp::Subtract, all).is_none());
+    }
+
+    #[test]
+    fn by_color_selects_every_matching_pixel_across_tiles() {
+        let size = Size { w: 700, h: 600 };
+        let red = |x: i32, y: i32| (x * 7 + y * 13) % 31 == 0;
+        let data: Vec<u8> = (0..600).flat_map(|y| (0..700).map(move |x| (x, y))).flat_map(|(x, y)| if red(x, y) { [255, 0, 0, 255] } else { [0, 0, 255, 255] }).collect();
+        let mut src = FlatPixels { w: 700, h: 600, data: &data };
+        let o = WandOptions { contiguous: false, ..opts(10.0) };
+        let s = Selection::wand(size, &mut src, Point { x: 0, y: 0 }, Point { x: 0, y: 0 }, &o).unwrap();
+        for y in 0..600 {
+            for x in 0..700 {
+                assert_eq!(s.get(x, y), if red(x, y) { 255 } else { 0 }, "at {x}, {y}");
+            }
+        }
     }
 
     #[test]
