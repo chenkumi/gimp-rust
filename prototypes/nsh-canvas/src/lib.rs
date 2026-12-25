@@ -2103,6 +2103,21 @@ fn text_caret(id: gimp_engine::LayerId, text: &str) -> app_core::text_edit::Care
     }
 }
 
+/// A two-finger rotation by `clockwise` degrees on screen: it turns a pending 3D Transform (its Angle Z), else the
+/// view. GIMP's rotate gesture only ever turns the view.
+fn gesture_rotate(clockwise: f32) {
+    let s = session();
+    let Some(z) = s.tool_fields().into_iter().find(|f| f.name == "angle-z") else {
+        global::<Turn>().update(|t| t.0.rotate(clockwise));
+        return;
+    };
+    // Angle Z grows counter-clockwise on the image; a view flipped once shows it the other way round.
+    let view = global::<Turn>().get_untracked().0;
+    let by = f64::from(if view.flip_h != view.flip_v { clockwise } else { -clockwise });
+    s.set_tool_field("angle-z", (z.value + by + 180.0).rem_euclid(360.0) - 180.0);
+    refresh_model();
+}
+
 /// Keyboard: the active tool gets the key first (Escape cancels a stroke); otherwise GIMP's default shortcuts: each
 /// tool's own (from the registry), X swap colours, D default colours (`context-actions.c`).
 fn handle_key(e: &nsh_core::KeyEvent) {
@@ -2143,8 +2158,7 @@ fn handle_key(e: &nsh_core::KeyEvent) {
     }
     // Wacom's two-finger rotation arrives as Alt+F13 (clockwise) and Alt+F14, several presses per gesture.
     if e.modifiers.alt && matches!(&*e.code, "F13" | "F14") {
-        let step = if &*e.code == "F13" { 5.0 } else { -5.0 };
-        global::<Turn>().update(|t| t.0.rotate(step));
+        gesture_rotate(if &*e.code == "F13" { 5.0 } else { -5.0 });
         return;
     }
     if e.modifiers.ctrl && e.modifiers.alt && &*e.code == "KeyF" {
