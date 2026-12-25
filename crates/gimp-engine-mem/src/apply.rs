@@ -559,6 +559,9 @@ fn supports_16_bit(cmd: &Command) -> bool {
         | Command::FlattenImage { .. }
         | Command::RemoveAlphaChannel { .. }
         | Command::ImportLayers { .. }
+        | Command::TransformPath { .. }
+        | Command::DistortSelection { .. }
+        | Command::AlignLayers { .. }
         | Command::NewLayerFromVisible { .. }
         | Command::CropLayerToContent { .. }
         | Command::CropImageToContent { .. }
@@ -684,6 +687,13 @@ fn supports_float(cmd: &Command) -> bool {
         | Command::FlattenImage { .. }
         | Command::RemoveAlphaChannel { .. }
         | Command::ImportLayers { .. }
+        | Command::TransformPath { .. }
+        | Command::DistortSelection { .. }
+        | Command::AlignLayers { .. }
+        | Command::AddTextLayer { .. }
+        | Command::SetText { .. }
+        | Command::AddVectorLayer { .. }
+        | Command::SetVectorLayer { .. }
         | Command::NewLayerFromVisible { .. }
         | Command::CropLayerToContent { .. }
         | Command::CropImageToContent { .. }
