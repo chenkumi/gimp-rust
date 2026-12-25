@@ -65,7 +65,7 @@ fn options(rotate: bool) -> Vec<ToolOptionSpec> {
     let layer = Value::String("layer".into());
     let mut all = vec![target_option()];
     all.extend(transform_options(rotate).into_iter().map(|s| match s.param.name.as_str() {
-        "clip" => shown_when(s, [("transform-type", vec![layer.clone()])]),
+        "clip" => shown_when(s, [("transform-type", vec![layer.clone(), Value::String("image".into())])]),
         _ => s,
     }));
     all

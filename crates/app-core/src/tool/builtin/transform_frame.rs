@@ -25,13 +25,14 @@ pub fn new_shared() -> Shared {
     Arc::new(Mutex::new(None))
 }
 
-/// GIMP 變形工具的 *Transform:*(`gimptransformoptions.c` `type`):圖層、選取或路徑。
+/// GIMP 變形工具的 *Transform:*(`gimptransformoptions.c` `type`):圖層、選取、路徑或整張影像。
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum Target {
     #[default]
     Layer,
     Selection,
     Path,
+    Image,
 }
 
 impl Target {
@@ -40,6 +41,7 @@ impl Target {
         match env.options.get("transform-type") {
             Some(Value::String(s)) if s == "selection" => Target::Selection,
             Some(Value::String(s)) if s == "path" => Target::Path,
+            Some(Value::String(s)) if s == "image" => Target::Image,
             _ => Target::Layer,
         }
     }
@@ -142,11 +144,12 @@ impl Frame {
         })
     }
 
-    /// The selection or the active path: only the outline is previewed. A path is framed by the selection when there is
+    /// The selection, the active path or the whole image: only the outline is previewed. A path is framed by the selection when there is
     /// one, else by its own bounds (`gimptransformtool.c` `gimp_transform_tool_bounds`).
     fn begin_outline(target: Target, env: &ToolEnv) -> Result<Frame, &'static str> {
         let area = match target {
             Target::Selection => env.selection_bounds.ok_or("There is no selection")?,
+            Target::Image => Rect::new(0, 0, env.doc_size.w, env.doc_size.h),
             _ => {
                 let path = env.path.ok_or("There is no path")?;
                 env.selection_bounds.unwrap_or_else(|| path_bounds(path, env))
@@ -359,6 +362,7 @@ pub fn commit(frame: &Frame, matrix: Projective, env: &ToolEnv, label: &str) -> 
     if frame.target != Target::Layer {
         let command = match frame.target {
             Target::Path => Command::TransformPath { doc: env.doc, matrix },
+            Target::Image => Command::TransformImage { doc: env.doc, matrix, interpolation: frame.interpolation, resize: super::options::resize_of(env.options) },
             _ => Command::Select { doc: env.doc, op: SelectionOp::Replace, shape: SelectionShape::Transform { matrix, interpolation: frame.interpolation } },
         };
         let mut out = ToolOutput::action(Action::Execute(command));

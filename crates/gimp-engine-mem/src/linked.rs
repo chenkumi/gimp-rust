@@ -45,6 +45,7 @@ pub(crate) fn before(state: &State, cmd: &Command) -> Option<Before> {
         Command::Flip { horizontal, .. } if free => Shape::By(mirror(*horizontal), Interpolation::None),
         Command::FlipLayer { horizontal, .. } | Command::FlipImage { horizontal, .. } => Shape::By(mirror(*horizontal), Interpolation::None),
         Command::RotateLayer { rotation, .. } | Command::RotateImage { rotation, .. } => Shape::By(quarter(*rotation), Interpolation::None),
+        Command::TransformImage { matrix, interpolation, .. } => Shape::By(crate::transform::widen(*matrix), *interpolation),
         Command::RotateImageBy { degrees, interpolation, .. } => {
             let (s, c) = (*degrees as f64).to_radians().sin_cos();
             Shape::By(turn(s, c), *interpolation)

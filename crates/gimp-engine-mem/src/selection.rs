@@ -331,9 +331,14 @@ impl Selection {
 
     /// 投影變形(透視):以 3×3 反矩陣逐像素取樣。越過地平線的部分裁掉(呼叫端先檢查整塊不在後面)。
     pub fn warped(&self, m: &crate::transform::Matrix, interpolation: gimp_engine::Interpolation) -> Option<Selection> {
+        self.warped_into(self.size, m, interpolation)
+    }
+
+    /// `warped` 到另一個畫布大小。
+    pub fn warped_into(&self, size: Size, m: &crate::transform::Matrix, interpolation: gimp_engine::Interpolation) -> Option<Selection> {
         use crate::transform as t;
         let b = self.bounds;
-        let area = intersect(t::transformed_bounds(m, b), Rect::new(0, 0, self.size.w, self.size.h));
+        let area = intersect(t::transformed_bounds(m, b), Rect::new(0, 0, size.w, size.h));
         if area.is_empty() {
             return None;
         }
@@ -343,7 +348,7 @@ impl Selection {
         let inv = [a - x * g, b1 - y * g, c - x * h, d - y * h, e - x * i, f - y * i, g, h, i];
         let values: Vec<u8> = (0..b.h as i32).flat_map(|j| (0..b.w as i32).map(move |k| (k, j))).map(|(k, j)| self.get(b.x + k, b.y + j)).collect();
         let src = t::Source::from_mask(&values, b.w as i32, b.h as i32);
-        Self::from_fn(self.size, area, |x, y| t::render(&src, &inv, x, y, interpolation, crate::linear::Light::Off)[3])
+        Self::from_fn(size, area, |x, y| t::render(&src, &inv, x, y, interpolation, crate::linear::Light::Off)[3])
     }
 
     /// 同 [`Self::transformed`],但結果放在 `size` 大小的畫布上(整張影像旋轉時畫布會變)。

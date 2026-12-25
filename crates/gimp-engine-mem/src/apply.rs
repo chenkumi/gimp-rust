@@ -345,6 +345,7 @@ pub fn label_of(cmd: &Command) -> String {
         Command::FlipImage { horizontal, .. } => crate::imgxform::ImageOp::from_flip(*horizontal).label(),
         Command::RotateImage { rotation, .. } => crate::imgxform::ImageOp::Rot(*rotation).label(),
         Command::RotateImageBy { .. } => "Rotate Image",
+        Command::TransformImage { .. } => "Transform Image",
         Command::Rasterize { .. } => "Rasterize Layers",
         Command::FlipLayer { horizontal: true, .. } => "Flip Layer Horizontally",
         Command::FlipLayer { .. } => "Flip Layer Vertically",
@@ -547,6 +548,7 @@ fn supports_16_bit(cmd: &Command) -> bool {
         | Command::FlipImage { .. }
         | Command::RotateImage { .. }
         | Command::RotateImageBy { .. }
+        | Command::TransformImage { .. }
         | Command::Rasterize { .. }
         | Command::FlipLayer { .. }
         | Command::RotateLayer { .. }
@@ -675,6 +677,7 @@ fn supports_float(cmd: &Command) -> bool {
             | Command::FlipImage { .. }
             | Command::RotateImage { .. }
             | Command::RotateImageBy { .. }
+            | Command::TransformImage { .. }
             | Command::Rasterize { .. }
             | Command::FlipLayer { .. }
             | Command::RotateLayer { .. }
@@ -1622,6 +1625,10 @@ fn apply_inner(work: &mut Work, cmd: Command, env: &Env<'_>) -> Result<CommandOu
         Command::RotateImage { rotation, .. } => {
             anchor_floating(work, env)?;
             crate::imgxform::transform_image(work, crate::imgxform::ImageOp::Rot(rotation))?;
+        }
+        Command::TransformImage { matrix, interpolation, resize, .. } => {
+            anchor_floating(work, env)?;
+            crate::imgxform::transform_image_by(work, &crate::transform::widen(matrix), interpolation, resize)?;
         }
         Command::RotateImageBy { degrees, interpolation, .. } => {
             anchor_floating(work, env)?;

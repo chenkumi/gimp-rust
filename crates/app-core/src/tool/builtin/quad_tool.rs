@@ -83,7 +83,7 @@ pub fn info(kind: Kind) -> ToolInfo {
     {
         // GIMP's *Transform:* selector; clipping only applies to a layer.
         options = options.into_iter().map(|s| match s.param.name.as_str() {
-            "clip" => shown_when(s, [("transform-type", vec![Value::String("layer".into())])]),
+            "clip" => shown_when(s, [("transform-type", vec![Value::String("layer".into()), Value::String("image".into())])]),
             _ => s,
         }).collect();
         options.insert(0, target_option());

@@ -99,9 +99,9 @@ pub fn transform_options(rotate: bool) -> Vec<ToolOptionSpec> {
     v
 }
 
-/// GIMP `gimptransformoptions.c` `type`(*Transform:*):圖層、選取或路徑。
+/// GIMP `gimptransformoptions.c` `type`(*Transform:*):圖層、選取、路徑或整張影像。
 pub(super) fn target_option() -> ToolOptionSpec {
-    let choices = [("layer", "Layer"), ("selection", "Selection"), ("path", "Path")]
+    let choices = [("layer", "Layer"), ("selection", "Selection"), ("path", "Path"), ("image", "Image")]
         .into_iter()
         .map(|(value, label)| OptionChoice { value: Value::String(value.into()), label: label.into() })
         .collect();

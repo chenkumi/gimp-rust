@@ -19,6 +19,8 @@ use gimp_engine::{EngineError, Guide, Orientation, Point, Rect, Result, Rotation
 use crate::apply::Work;
 use crate::flip::flip_layer;
 use crate::selection::Selection;
+use crate::transform::Matrix;
+use gimp_engine::command::TransformResize;
 use crate::state::{next_gen, Layer, TileData, STORE_TILE};
 
 /// 影像層級的一個變換。
@@ -228,16 +230,20 @@ pub fn rasterize(layer: &mut Layer) {
     }
 }
 
-/// 參考線跟著任意的仿射變換(`gimp_image_transform_guides`):取線上兩點變換,依較接近水平或垂直決定新方向,
-/// 落在新畫布外的移除。
+/// 參考線跟著任意的仿射變換。
 pub fn turn_guides(guides: &mut Vec<Guide>, m: &[f64; 6], old: Size, new: Size) {
-    let map = |x: f64, y: f64| (m[0] * x + m[2] * y + m[4], m[1] * x + m[3] * y + m[5]);
+    transform_guides(guides, &|x, y| Some((m[0] * x + m[2] * y + m[4], m[1] * x + m[3] * y + m[5])), old, new);
+}
+
+/// `gimp_image_transform_guides`:取線上兩點變換,依較接近水平或垂直決定新方向,落在新畫布外(或地平線後)的移除。
+fn transform_guides(guides: &mut Vec<Guide>, map: &dyn Fn(f64, f64) -> Option<(f64, f64)>, old: Size, new: Size) {
     guides.retain_mut(|g| {
         let p = g.position as f64;
-        let (a, b) = match g.orientation {
+        let ends = match g.orientation {
             Orientation::Horizontal => (map(0.0, p), map(old.w as f64 / 2.0, p)),
             Orientation::Vertical => (map(p, 0.0), map(p, old.h as f64 / 2.0)),
         };
+        let (Some(a), Some(b)) = ends else { return false };
         let (orientation, at, max) = if (b.0 - a.0).abs() >= (b.1 - a.1).abs() {
             (Orientation::Horizontal, b.1.round(), new.h)
         } else {
@@ -260,12 +266,55 @@ pub fn rotate_image_by(work: &mut Work, degrees: f32, interpolation: gimp_engine
     let (sin, cos) = (degrees as f64).to_radians().sin_cos();
     let (cx, cy) = (old.w as f64 / 2.0, old.h as f64 / 2.0);
     let turn = [cos, sin, -sin, cos, cx - cos * cx + sin * cy, cy - sin * cx - cos * cy];
-    let bounds = crate::transform::transformed_bounds(&crate::transform::affine(&turn), Rect::new(0, 0, old.w, old.h));
+    transform_image_by(work, &crate::transform::affine(&turn), interpolation, TransformResize::Adjust)
+}
+
+/// `gimp_image_transform`:所有圖層、遮罩、選取、通道、路徑、參考線與取樣點跟著 `matrix`(正向)走。
+/// 圖層一律取變形後的外框;`resize` 決定畫布,選取與通道跟著畫布。
+pub fn transform_image_by(work: &mut Work, matrix: &Matrix, interpolation: gimp_engine::Interpolation, resize: TransformResize) -> Result<()> {
+    let past = || EngineError::NotAllowed("the transformation goes past the horizon".into());
+    let old = work.state.size;
+    let canvas = Rect::new(0, 0, old.w, old.h);
+    if crate::transform::polygon(matrix, canvas).is_empty() {
+        return Err(past());
+    }
+    let bounds = match resize {
+        TransformResize::Adjust => crate::transform::transformed_bounds(matrix, canvas),
+        TransformResize::Clip => canvas,
+        resize => {
+            let (w, h) = (old.w as f64, old.h as f64);
+            let corners = [(0.0, 0.0), (w, 0.0), (w, h), (0.0, h)].map(|(x, y)| crate::transform::map(matrix, x, y));
+            let [Some(a), Some(b), Some(c), Some(d)] = corners else { return Err(past()) };
+            crate::transform_resize::boundary(canvas, [a, b, c, d], resize)
+        }
+    };
     let new = Size { w: bounds.w, h: bounds.h };
-    let mut m = turn;
-    m[4] -= bounds.x as f64;
-    m[5] -= bounds.y as f64;
-    let full = crate::transform::affine(&m);
+    if new.w as u64 * new.h as u64 > 1 << 29 {
+        return Err(EngineError::NotAllowed("the transformed image is too large".into()));
+    }
+    // 平移到新畫布:x′ − bx(分子減去 bx·w)。
+    let mut full = *matrix;
+    for (row, origin) in [(0, bounds.x as f64), (1, bounds.y as f64)] {
+        full[row] -= origin * full[6];
+        full[row + 2] -= origin * full[7];
+        full[row + 4] -= origin * full[8];
+    }
+    let point = |x: f64, y: f64| crate::transform::map(&full, x, y);
+    // 路徑不裁切:有點越過地平線就整個拒絕。
+    let behind = std::cell::Cell::new(false);
+    crate::path::map_all(&mut work.state.paths, |p| {
+        point(p.0 as f64, p.1 as f64).map_or_else(
+            || {
+                behind.set(true);
+                p
+            },
+            |q| (q.0 as f32, q.1 as f32),
+        )
+    });
+    if behind.get() {
+        return Err(past());
+    }
+    let affine = (full[6] == 0.0 && full[7] == 0.0).then(|| [full[0], full[1], full[2], full[3], full[4], full[5]].map(|v| v / full[8]));
     let light = work.state.light();
     for layer in &mut work.state.layers {
         rasterize(layer);
@@ -279,24 +328,23 @@ pub fn rotate_image_by(work: &mut Work, degrees: f32, interpolation: gimp_engine
         done?;
         layer.generation = next_gen();
     }
+    let warp = |sel: &Selection| match affine {
+        Some(m) => sel.transformed_into(new, &m, interpolation),
+        None => sel.warped_into(new, &full, interpolation),
+    };
     if let Some(sel) = work.state.selection.take() {
-        work.state.selection = sel.transformed_into(new, &m, interpolation).map(Arc::new);
+        work.state.selection = warp(&sel).map(Arc::new);
         work.selection_changed = true;
     }
-    crate::channel::map_all(&mut work.state.channels, |s| s.transformed_into(new, &m, interpolation));
-    let point = |x: f64, y: f64| (m[0] * x + m[2] * y + m[4], m[1] * x + m[3] * y + m[5]);
-    crate::path::map_all(&mut work.state.paths, |p| {
-        let q = point(p.0 as f64, p.1 as f64);
-        (q.0 as f32, q.1 as f32)
-    });
-    turn_guides(&mut work.state.guides, &m, old, new);
+    crate::channel::map_all(&mut work.state.channels, warp);
+    transform_guides(&mut work.state.guides, &point, old, new);
     work.state.sample_points.retain_mut(|p| {
-        let q = point(p.x as f64, p.y as f64);
+        let Some(q) = point(p.x as f64, p.y as f64) else { return false };
         (p.x, p.y) = (q.0.round() as i32, q.1.round() as i32);
         p.x >= 0 && p.y >= 0 && p.x < new.w as i32 && p.y < new.h as i32
     });
     work.state.size = new;
-    work.turned = Some((m, old, new));
+    work.turned = affine.map(|m| (m, old, new));
     work.resized = true;
     work.mark_dirty(Rect::new(0, 0, new.w, new.h));
     work.mark_structure();

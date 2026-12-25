@@ -72,7 +72,7 @@ pub fn measure_info() -> ToolInfo {
                     range: None,
                 },
                 group: "Straighten".into(),
-                widget: OptionWidget::Choice(vec![choice("layer", "Layer"), choice("selection", "Selection"), choice("path", "Path")]),
+                widget: OptionWidget::Choice(vec![choice("layer", "Layer"), choice("selection", "Selection"), choice("path", "Path"), choice("image", "Image")]),
                 scope: OptionScope::PerTool,
                 when: vec![],
             },
@@ -340,6 +340,7 @@ impl Tool for MeasureTool {
         out.actions.push(Action::Execute(match env.options.get("transform-type") {
             Some(Value::String(s)) if s == "selection" => Command::Select { doc, op: SelectionOp::Replace, shape: SelectionShape::Transform { matrix: gimp_engine::projective(matrix), interpolation } },
             Some(Value::String(s)) if s == "path" => Command::TransformPath { doc, matrix: gimp_engine::projective(matrix) },
+            Some(Value::String(s)) if s == "image" => Command::TransformImage { doc, matrix: gimp_engine::projective(matrix), interpolation, resize: Default::default() },
             _ => Command::Transform { doc, layer, matrix: gimp_engine::projective(matrix), interpolation, resize: Default::default() },
         }));
         out
