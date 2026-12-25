@@ -67,7 +67,9 @@ impl FileFormat for PngFormat {
     }
 
     fn load(&self, source: &mut dyn Read, _path_hint: Option<&Path>) -> Result<LoadedImage> {
-        let mut decoder = png::Decoder::new(source);
+        let mut bytes = Vec::new();
+        source.read_to_end(&mut bytes)?;
+        let mut decoder = png::Decoder::new(&bytes[..]);
         // 16 位元的 PNG 保持 16 位元(得到 16 位元文件);其餘展開成 8 位元。
         decoder.set_transformations(png::Transformations::EXPAND);
         let mut reader = decoder.read_info().map_err(err)?;
@@ -144,7 +146,7 @@ impl FileFormat for PngFormat {
             active_path: None,
             sample_points: vec![],
             metadata: BTreeMap::new(),
-            extra: Vec::<ExtraBlock>::new(),
+            extra: crate::metadata::from_png(&bytes),
             resolution,
             unit: resolution.map(|_| Unit::Millimeter),
             guides: vec![],
@@ -201,6 +203,7 @@ impl FileFormat for PngFormat {
                 enc.set_trns(trns);
             }
             let mut w = enc.write_header().map_err(err)?;
+            write_metadata(&mut w, input.extra)?;
             w.write_image_data(&data).map_err(err)?;
             return w.finish().map_err(err);
         }
@@ -212,6 +215,7 @@ impl FileFormat for PngFormat {
         });
         enc.set_depth(if deep { png::BitDepth::Sixteen } else { png::BitDepth::Eight });
         let mut w = enc.write_header().map_err(err)?;
+        write_metadata(&mut w, input.extra)?;
         // 灰階文件(像素 R = G = B)只取一個色版;16 位元的取樣在 PNG 裡是大端。
         let channels: &[usize] = match (gray, alpha) {
             (false, true) => &[0, 1, 2, 3],
@@ -228,6 +232,13 @@ impl FileFormat for PngFormat {
         w.finish().map_err(err)?;
         Ok(())
     }
+}
+
+fn write_metadata<W: std::io::Write>(w: &mut png::Writer<W>, extra: &[ExtraBlock]) -> Result<()> {
+    for (name, data) in crate::metadata::png_chunks(extra) {
+        w.write_chunk(png::chunk::ChunkType(name), &data).map_err(err)?;
+    }
+    Ok(())
 }
 
 #[cfg(test)]

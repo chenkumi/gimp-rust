@@ -81,6 +81,8 @@ const PROP_RESOLUTION: u32 = 19;
 const PROP_PARASITES: u32 = 21;
 /// [`gimp_engine::extension::ExtraBlock::key`] 的前綴:影像 parasite。
 const IMAGE_PARASITE_KEY: &str = "xcf:image-parasite:";
+/// 本專案自己的 parasite 前綴:`metadata.rs` 的 EXIF / XMP / IPTC。
+const OWN_METADATA_PARASITE: &str = "gimp-rust-";
 /// `GIMP_ICC_PROFILE_PARASITE_NAME`(`app/core/gimpimage-color-profile.h`)。
 const ICC_PARASITE: &str = "icc-profile";
 /// 軟校樣:`GIMP_SIMULATION_ICC_PROFILE_PARASITE_NAME`、`image-simulation-intent`、`image-simulation-bpc`(各一個位元組,旗標 PERSISTENT)。
@@ -1231,9 +1233,14 @@ impl FileFormat for XcfFormat {
         }
         // 開檔時保留下來的 parasite:內容是旗標(4 位元組)加資料。
         for block in input.extra {
-            let (Some(name), Some((flags, data))) = (block.key.strip_prefix(IMAGE_PARASITE_KEY), block.data.split_first_chunk::<4>()) else { continue };
-            para.string(name);
-            para.u32(u32::from_be_bytes(*flags));
+            let (name, flags, data) = if block.key.starts_with("meta:") {
+                (format!("{OWN_METADATA_PARASITE}{}", block.key), 1, &block.data[..])
+            } else {
+                let (Some(name), Some((flags, data))) = (block.key.strip_prefix(IMAGE_PARASITE_KEY), block.data.split_first_chunk::<4>()) else { continue };
+                (name.to_owned(), u32::from_be_bytes(*flags), data)
+            };
+            para.string(&name);
+            para.u32(flags);
             para.u32(data.len() as u32);
             para.b.extend_from_slice(data);
         }
@@ -1754,6 +1761,8 @@ fn read_image_props(r: &mut In, head: &Header) -> Result<ImageProps> {
                         }
                     } else if name == SIMULATION_BPC_PARASITE && data.len() == 1 {
                         p.simulation.black_point_compensation = data[0] != 0;
+                    } else if let Some(key) = name.strip_prefix(OWN_METADATA_PARASITE) {
+                        p.extra.push(gimp_engine::extension::ExtraBlock { key: key.to_owned(), data: data.to_vec() });
                     } else if ![SIMULATION_INTENT_PARASITE, SIMULATION_BPC_PARASITE].contains(&name.as_str()) {
                         let data = flags.to_be_bytes().into_iter().chain(data.iter().copied()).collect();
                         p.extra.push(gimp_engine::extension::ExtraBlock { key: format!("{IMAGE_PARASITE_KEY}{name}"), data });

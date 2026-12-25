@@ -29,6 +29,7 @@ mod gegl_graph;
 mod fcomp;
 mod float;
 mod clipboard;
+mod metadata;
 pub use clipboard::{buffer_names, clipboard_size, delete_buffer};
 
 /// 剪貼簿內容的 PNG,給前端放上系統剪貼簿;空的回傳 `None`。

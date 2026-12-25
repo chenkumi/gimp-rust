@@ -9,7 +9,7 @@
 //! - 匯出沒有 smoothing、restart、DCT 方法、算術編碼與 CMYK 選項;
 //! - 解碼與編碼用 `zune-jpeg`、`jpeg-encoder`、libwebp,不是 libjpeg,同樣的品質值位元組不會相同;
 //! - 灰階 JPEG 和 PNG 一樣開成 RGB 文件;CMYK JPEG 由解碼器直接轉 RGB(不經描述檔);
-//! - EXIF 的方向一律套用(GIMP 會先詢問);EXIF、XMP、IPTC、註解、縮圖不保留;
+//! - EXIF 的方向一律套用(GIMP 會先詢問);縮圖不保留(EXIF、XMP、IPTC 見 `metadata.rs`);
 //! - WebP 動畫只讀第一格,解析度不讀寫。
 
 use std::collections::BTreeMap;
@@ -188,6 +188,7 @@ impl FileFormat for JpegFormat {
         let resolution = resolution.map(|r| if turn >= 5 { Resolution { x: r.y, y: r.x } } else { r });
         let mut image = single_layer(Size { w, h }, data, false, decoder.icc_profile(), resolution);
         image.comment = jpeg_comment(&bytes).unwrap_or_default();
+        image.extra = crate::metadata::from_jpeg(&bytes);
         Ok(image)
     }
 
@@ -237,6 +238,7 @@ impl FileFormat for JpegFormat {
         let color = if gray { jpeg_encoder::ColorType::Luma } else { jpeg_encoder::ColorType::Rgb };
         encoder.encode(&rgb, w as u16, h as u16, color).map_err(err)?;
         add_jpeg_comment(&mut out, &input.info.comment);
+        crate::metadata::add_to_jpeg(&mut out, input.extra);
         sink.write_all(&out)?;
         Ok(())
     }

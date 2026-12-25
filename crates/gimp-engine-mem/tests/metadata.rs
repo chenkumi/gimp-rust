@@ -1,0 +1,52 @@
+//! EXIF / XMP / IPTC 經過 JPEG → XCF → PNG → JPEG 仍在;EXIF 方向改回 1。
+
+use gimp_engine::{BlendSpace, ColorSpace, Command, Engine, PixelFormat, Resolution, Size, Unit};
+use gimp_engine_mem::MemEngine;
+
+fn has(bytes: &[u8], part: &[u8]) -> bool {
+    bytes.windows(part.len()).any(|w| w == part)
+}
+
+#[test]
+fn metadata_survives_format_changes() {
+    let dir = std::env::temp_dir().join(format!("gimp-rust-metadata-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let e = MemEngine::new();
+    let doc = e
+        .execute(Command::NewDocument { size: Size { w: 8, h: 4 }, format: PixelFormat::RGBA8, color_space: ColorSpace::SRGB, blend_space: BlendSpace::Linear, background: None, resolution: Resolution::default(), unit: Unit::Pixel, icc_profile: None })
+        .unwrap()
+        .created_docs[0];
+    let export = |doc, name: &str| {
+        let path = dir.join(name);
+        e.execute(Command::ExportImage { doc, path: path.clone(), format: None, options: vec![] }).unwrap();
+        path
+    };
+    let first = export(doc, "a.jpg");
+    // 在 SOI 之後塞入 EXIF(只有方向 = 6)、XMP、IPTC 三個區段。
+    let exif = |turn: u8| [&b"II*\0\x08\0\0\0\x01\0\x12\x01\x03\0\x01\0\0\0"[..], &[turn, 0, 0, 0, 0, 0, 0, 0]].concat();
+    let segment = |marker: u8, body: Vec<u8>| [&[0xFF, marker][..], &(body.len() as u16 + 2).to_be_bytes(), &body].concat();
+    let mut jpeg = std::fs::read(&first).unwrap();
+    let added = [
+        segment(0xE1, [&b"Exif\0\0"[..], &exif(6)].concat()),
+        segment(0xE1, b"http://ns.adobe.com/xap/1.0/\0<xmp/>".to_vec()),
+        segment(0xED, b"Photoshop 3.0\x008BIM-iptc".to_vec()),
+    ]
+    .concat();
+    jpeg.splice(2..2, added);
+    std::fs::write(&first, jpeg).unwrap();
+
+    let open = |path| e.execute(Command::OpenDocument { path }).unwrap().created_docs[0];
+    let doc = open(first);
+    assert_eq!(e.document(doc).unwrap().size, Size { w: 4, h: 8 });
+    let xcf = dir.join("b.xcf");
+    e.execute(Command::SaveDocument { doc, path: xcf.clone() }).unwrap();
+    let png = export(open(xcf), "c.png");
+    let bytes = std::fs::read(&png).unwrap();
+    assert!(has(&bytes, &exif(1)) && has(&bytes, b"<xmp/>"));
+    let last = std::fs::read(export(open(png), "d.jpg")).unwrap();
+    assert!(has(&last, &exif(1)) && has(&last, b"<xmp/>"));
+    // IPTC 只有 JPEG 寫得出來,經 XCF 保留。
+    let again = std::fs::read(export(open(dir.join("b.xcf")), "e.jpg")).unwrap();
+    assert!(has(&again, b"8BIM-iptc"));
+    let _ = std::fs::remove_dir_all(dir);
+}
