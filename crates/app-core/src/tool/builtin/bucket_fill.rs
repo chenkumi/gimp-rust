@@ -71,6 +71,8 @@ impl BucketFillTool {
                 closure: env.options.bool("line-art-closure").unwrap_or(d.closure),
                 max_gap: pixels("line-art-max-gap", d.max_gap),
                 max_grow: pixels("line-art-max-grow", d.max_grow),
+                fill_as_line_art: env.options.bool("fill-color-as-line-art").unwrap_or(false)
+                    .then(|| (env.options.float("fill-color-as-line-art-threshold").unwrap_or(15.0) / 255.0) as f32),
             });
         }
         let mode = super::options::paint_mode(env.options);

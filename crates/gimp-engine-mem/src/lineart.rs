@@ -537,13 +537,18 @@ pub(crate) fn prepare(src: &mut dyn PixelSource, o: &LineArt, select_transparent
 
 impl Closed {
     /// 從 `(x, y)` 填色的遮罩(0 / 255,來源大小);起點在圖外時回傳 `None`。
-    pub(crate) fn fill(&self, x: i32, y: i32, max_grow: u32) -> Option<Vec<u8>> {
+    pub(crate) fn fill(&self, x: i32, y: i32, max_grow: u32, barrier: Option<&[bool]>) -> Option<Vec<u8>> {
         let m = &self.mask;
         if !m.inside(x, y) {
             return None;
         }
         let mut out = vec![0u8; m.v.len()];
-        let start = m.get(x, y);
+        // 手動封口的像素和自動封口一樣是 2(`gimp_pickable_contiguous_region_by_line_art`);距離圖不受影響。
+        let at = |x: i32, y: i32| match m.get(x, y) {
+            0 if barrier.is_some_and(|b| b[(y * m.w + x) as usize]) => 2,
+            v => v,
+        };
+        let start = at(x, y);
         // 點在線上:只填那一點。點在封口上(看不見):從周圍八個像素填。
         if start == 1 {
             out[(y * m.w + x) as usize] = 255;
@@ -552,7 +557,7 @@ impl Closed {
         let seeds: Vec<(i32, i32)> = if start == 0 { vec![(x, y)] } else { AROUND.iter().map(|&(dx, dy)| (x + dx, y + dy)).collect() };
         let mut stack = seeds;
         while let Some((x, y)) = stack.pop() {
-            if !m.inside(x, y) || m.get(x, y) != 0 || out[(y * m.w + x) as usize] != 0 {
+            if !m.inside(x, y) || at(x, y) != 0 || out[(y * m.w + x) as usize] != 0 {
                 continue;
             }
             out[(y * m.w + x) as usize] = 255;

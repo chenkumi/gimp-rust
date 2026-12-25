@@ -34,6 +34,22 @@ fn a_gap_in_the_outline_is_closed_and_the_fill_reaches_under_the_line() {
     };
     let (inside, outside, ..) = fill(LineArt { closure: false, ..Default::default() });
     assert_eq!((inside, outside), ([255, 0], [255, 0]), "without closure the fill leaks through the gap");
+    // 手動封口:缺口處用很淺的填色畫一段(亮度高,不會被當成線),開 `fill_as_line_art` 才擋得住。
+    let pale = Rgba { r: 1.0, g: 1.0, b: 0.6, a: 1.0 };
+    e.execute(Command::Select { doc, shape: SelectionShape::Rect(Rect::new(92, 40, 16, 6)), op: SelectionOp::Replace }).unwrap();
+    e.execute(Command::Fill { doc, layer, color: pale }).unwrap();
+    e.execute(Command::Select { doc, shape: SelectionShape::None, op: SelectionOp::Replace }).unwrap();
+    for fill_as_line_art in [Some(15.0 / 255.0), None] {
+        let art = LineArt { closure: false, fill_as_line_art, ..Default::default() };
+        e.execute(Command::BucketFill { doc, layer, at: Some(Point { x: 100, y: 100 }), also: Vec::new(), color: pale, opacity: 1.0, options: WandOptions { line_art: Some(art), antialias: false, ..Default::default() }, mode: Default::default() }).unwrap();
+        let outside = e.flatten(doc).unwrap().data[(10 * 200 + 100) * 4 + 2];
+        assert_eq!(outside == 255, fill_as_line_art.is_some(), "fill-coloured pixels close the gap only with the option");
+        e.undo(doc).unwrap();
+    }
+    // 選取、填色、取消選取各是一個復原步驟。
+    for _ in 0..3 {
+        e.undo(doc).unwrap();
+    }
     let (inside, outside, under, edge) = fill(LineArt::default());
     assert_eq!(inside, [255, 0]);
     assert_eq!(outside, [255, 255], "the closed gap keeps the outside white");

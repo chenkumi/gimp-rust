@@ -57,7 +57,7 @@ pub fn bucket_fill(
 }
 
 /// 線稿填色的區域(文件座標):每個起點填一次再聯集,最後才羽化(`gimp_drawable_get_line_art_fill_buffer`)。
-fn line_art_region(state: &State, layer: &Layer, seeds: impl Iterator<Item = Point>, options: &WandOptions) -> Option<Selection> {
+fn line_art_region(state: &State, layer: &Layer, seeds: impl Iterator<Item = Point>, fill: Option<[u8; 3]>, options: &WandOptions) -> Option<Selection> {
     let art = options.line_art?;
     let flat;
     let (mut merged, mut single);
@@ -71,13 +71,20 @@ fn line_art_region(state: &State, layer: &Layer, seeds: impl Iterator<Item = Poi
     };
     let (w, h) = src.size();
     let closed = crate::lineart::prepare(src, &art, options.select_transparent);
+    // 手動封口:作用中圖層上不透明、顏色接近填色的像素(座標換到線稿來源)。
+    let barrier: Option<Vec<bool>> = art.fill_as_line_art.zip(fill).map(|(threshold, color)| {
+        let mut own = LayerPixels::new(layer);
+        let near = |p: [u8; 4]| p[3] == 255 && p[..3].iter().zip(color).all(|(&a, b)| a.abs_diff(b) as f32 / 255.0 <= threshold);
+        let (dx, dy) = (origin.x - layer.offset.x, origin.y - layer.offset.y);
+        (0..h).flat_map(|y| (0..w).map(move |x| (x, y))).map(|(x, y)| own.get(x + dx, y + dy).is_some_and(near)).collect()
+    });
     let mut union: Option<Vec<u8>> = None;
     for at in seeds {
         let (x, y) = (at.x - origin.x, at.y - origin.y);
         if union.as_ref().is_some_and(|u| x >= 0 && y >= 0 && x < w && y < h && u[(y * w + x) as usize] != 0) {
             continue;
         }
-        let Some(found) = closed.fill(x, y, art.max_grow) else { continue };
+        let Some(found) = closed.fill(x, y, art.max_grow, barrier.as_deref()) else { continue };
         match union.as_mut() {
             Some(u) => u.iter_mut().zip(found).for_each(|(a, b)| *a = (*a).max(b)),
             None => union = Some(found),
@@ -113,7 +120,13 @@ pub fn fill_with(
     // 已經在前面區域裡的起點不用再找(GIMP 拖曳時也是跳過已填的像素)。
     let region = match at {
         Some(first) if options.line_art.is_some() => {
-            let found = line_art_region(state, layer, std::iter::once(first).chain(also.iter().copied()), options);
+            // 16 位元的顏色位元組是小端序,取高位。
+            let fill = match source {
+                Source::Color(c) if c.len() == 8 => Some([c[1], c[3], c[5]]),
+                Source::Color(c) if c.len() == 4 => Some([c[0], c[1], c[2]]),
+                _ => None,
+            };
+            let found = line_art_region(state, layer, std::iter::once(first).chain(also.iter().copied()), fill, options);
             let Some(found) = found else { return Ok(None) };
             Some(found)
         }
