@@ -414,7 +414,7 @@ pub fn register(r: &mut gimp_engine::ProcedureRegistry) {
                 i.menu_path = vec!["Colors".into(), "Shadows-Highlights".into()];
                 i
             },
-            margin: |a| 3 * shadows_blur_radius(a),
+            margin: |_| WHOLE_LAYER,
             space: |_| Space::Linear,
             build: shadows_highlights,
         },
@@ -832,78 +832,17 @@ fn noise_rgb(args: &Args) -> TileFn {
     })
 }
 
-fn shadows_blur_radius(args: &Args) -> u32 {
-    // 三次方框模糊的半寬 b:變異數 b(b+1) ≈ σ²。
-    let sigma = arg(args, "radius", 100.0).max(0.1);
-    (((4.0 * sigma * sigma + 1.0).sqrt() - 1.0) / 2.0).round().max(1.0) as u32
-}
-
 pub use gimp_engine::color::{lab_to_rgb, rgb_to_lab};
-
-/// 三次方框模糊(夾邊),`plane` 是 w×h 的 4 通道平面。
-fn box_blur3(plane: &mut [[f32; 4]], w: usize, h: usize, b: usize) {
-    let run = |line: &mut Vec<[f32; 4]>| {
-        let n = line.len();
-        let src = line.clone();
-        // 夾邊:索引 i − b … i + b,超出範圍取端點。
-        let at = |i: isize| src[i.clamp(0, n as isize - 1) as usize];
-        let mut sum = [0.0f32; 4];
-        for k in -(b as isize)..=b as isize {
-            let v = at(k);
-            for c in 0..4 {
-                sum[c] += v[c];
-            }
-        }
-        let inv = 1.0 / (2 * b + 1) as f32;
-        for i in 0..n {
-            line[i] = sum.map(|v| v * inv);
-            let (add, sub) = (at(i as isize + b as isize + 1), at(i as isize - b as isize));
-            for c in 0..4 {
-                sum[c] += add[c] - sub[c];
-            }
-        }
-    };
-    // 直向一次搬 16 行:逐行跨列讀取會讓快取幾乎全部落空。
-    const COLUMNS: usize = 16;
-    for _ in 0..3 {
-        plane.par_chunks_mut(w).for_each(|row| {
-            let mut line = row.to_vec();
-            run(&mut line);
-            row.copy_from_slice(&line);
-        });
-        let done: Vec<Vec<Vec<[f32; 4]>>> = (0..w.div_ceil(COLUMNS))
-            .into_par_iter()
-            .map(|block| {
-                let from = block * COLUMNS;
-                let mut lines: Vec<Vec<[f32; 4]>> = (from..(from + COLUMNS).min(w)).map(|_| Vec::with_capacity(h)).collect();
-                for y in 0..h {
-                    for (i, line) in lines.iter_mut().enumerate() {
-                        line.push(plane[y * w + from + i]);
-                    }
-                }
-                lines.iter_mut().for_each(&run);
-                lines
-            })
-            .collect();
-        for (block, lines) in done.iter().enumerate() {
-            for y in 0..h {
-                for (i, line) in lines.iter().enumerate() {
-                    plane[y * w + block * COLUMNS + i] = line[y];
-                }
-            }
-        }
-    }
-}
 
 /// `shadows-highlights.c` + `shadows-highlights-correction.c`(GEGL,GPL-3.0-or-later):
 /// 線性亮度 Y(以 alpha 預乘)模糊後轉成 CIE L 當遮罩,再在 CIE Lab 裡分別提亮陰影與壓暗高光。
-/// 未對齊:高斯模糊用三次方框模糊近似(同本引擎的 Gaussian Blur),Lab 用 D50 的標準公式。
+/// 模糊是 `gegl:gaussian-blur`(標準差 = radius,見 `gblur.rs`)。未對齊:Lab 用 D50 的標準公式。
 fn shadows_highlights(args: &Args) -> TileFn {
     let (shadows_100, highlights_100) = ((arg(args, "shadows", 0.0) / 100.0) as f32, (arg(args, "highlights", 0.0) / 100.0) as f32);
     let whitepoint = 1.0 - (arg(args, "whitepoint", 0.0) / 100.0) as f32;
     let compress = ((arg(args, "compress", 50.0) / 100.0) as f32).min(0.99);
     let (shadows_cc_100, highlights_cc_100) = ((arg(args, "shadows-ccorrect", 100.0) / 100.0) as f32, (arg(args, "highlights-ccorrect", 50.0) / 100.0) as f32);
-    let b = shadows_blur_radius(args) as usize;
+    let sigma = arg(args, "radius", 100.0).max(0.1) as f32;
     let nop = shadows_100.abs() < 1e-6 && highlights_100.abs() < 1e-6 && (whitepoint - 1.0).abs() < 1e-4;
     let sign = |x: f32| if x < 0.0 { -1.0f32 } else { 1.0 };
     let highlights = 2.0 * highlights_100;
@@ -914,18 +853,22 @@ fn shadows_highlights(args: &Args) -> TileFn {
     let shadows_ccorrect = (shadows_cc_100 - 0.5) * shadows_sign + 0.5;
     let whitepoint = whitepoint.max(0.01);
     let low = 0.01f32;
+    let whole = std::sync::OnceLock::new();
     Box::new(move |win, out| {
         let read = |x: i32, y: i32| win.raw(x, y);
         if nop {
             return (out.y..out.y + out.h as i32).flat_map(|y| (out.x..out.x + out.w as i32).map(move |x| (x, y))).map(|(x, y)| read(x, y)).collect();
         }
-        // 模糊的是 [Y·a, a](預乘亮度與 alpha)。
-        let (w, h) = (win.rect.w as usize, win.rect.h as usize);
-        let mut plane: Vec<[f32; 4]> = win.px.iter().map(|p| {
-            let y = 0.222_488_4 * p[0] + 0.716_903_7 * p[1] + 0.060_607_91 * p[2];
-            [y * p[3], p[3], 0.0, 0.0]
-        }).collect();
-        box_blur3(&mut plane, w, h, b);
+        // 模糊的是 [Y·a, a](預乘亮度與 alpha),整層算一次。
+        let w = win.rect.w as usize;
+        let plane: &Vec<[f32; 4]> = whole.get_or_init(|| {
+            let mut plane: Vec<[f32; 4]> = win.px.iter().map(|p| {
+                let y = 0.222_488_4 * p[0] + 0.716_903_7 * p[1] + 0.060_607_91 * p[2];
+                [y * p[3], p[3], 0.0, 0.0]
+            }).collect();
+            gblur::blur(&mut plane, w, win.rect.h as usize, sigma, sigma);
+            plane
+        });
         let mut v = Vec::with_capacity((out.w * out.h) as usize);
         for y in out.y..out.y + out.h as i32 {
             for x in out.x..out.x + out.w as i32 {
@@ -1167,6 +1110,7 @@ mod tests {
         let lift = shadows_highlights(&args(&[("shadows", 100.0), ("radius", 1.0)]));
         let dark = at(&run(&lift, 6, 6, |_, _| [0.02, 0.02, 0.02, 1.0]), 6, 3, 3);
         assert!(dark[0] > 0.02, "shadows lifted: {dark:?}");
+        let lift = shadows_highlights(&args(&[("shadows", 100.0), ("radius", 1.0)]));
         let bright = at(&run(&lift, 6, 6, |_, _| [0.9, 0.9, 0.9, 1.0]), 6, 3, 3);
         assert!((bright[0] - 0.9).abs() < 1e-3, "highlights untouched: {bright:?}");
         let cut = shadows_highlights(&args(&[("highlights", -100.0), ("radius", 1.0)]));

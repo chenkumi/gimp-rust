@@ -51,7 +51,7 @@
 | 序 | 項目 | 驗證 | 狀態 |
 |---|---|---|---|
 | E1 | `filter-compare.md`「還沒查清」的濾鏡 | 比對工具 | 未開始 |
-| E2 | 方框模糊近似改為 GEGL 的高斯 | 比對工具 | 未開始 |
+| E2 | 方框模糊近似改為 GEGL 的高斯 | 比對工具 | 部分完成:Shadows-Highlights 改用 `gegl:gaussian-blur`(std-dev = radius),尚未用比對工具和 GIMP 比。舊的 `gimp:gaussian-blur`(方框近似,選單沒有用到)保留 |
 | E3 | 效果堆疊只重算髒區域 | 與整層重算逐位元相同、基準時間 | 未開始 |
 
 ## 第五階段:大型基礎
