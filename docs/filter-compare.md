@@ -49,6 +49,7 @@ Displace、Variable Blur、Bump Map 的差異來自 GIMP 端沒有遮罩圖,不�
 |---|---|---|
 | Fractal Trace(非預設) | 255 / 9% | 參數極端、大量發散點;遠處取樣的結果和 GEGL 不同 |
 | Little Planet、Panorama Projection | 241 / ≤ 3% | 少量像素 |
+| Wind(非預設,Blast) | 171 / 0.3% | 只差第 48 列:GEGL 依執行緒把影像切成水平條,「跳列」跨過切塊邊界時結果取決於切法。不處理 |
 | Waterpixels | 159 / 4%(預設) | 少量區域邊界。非預設值是隨機填色,GEGL 每次用 `g_random_int ()` 當種子,無法比 |
 | Waves、Ripple、Lens Distortion、Circular Motion Blur | 12–125 / ≤ 0.5% | 少量像素 |
 | Kaleidoscope、Mosaic | 27–41 / ≤ 16% | 多在邊界或半透明處 |
