@@ -9869,6 +9869,16 @@ fn filters_entries() -> Vec<Entry> {
             ask_name(Naming::GeglGraph),
         ]),
     ]
+    .into_iter()
+    .chain(plugin_entries())
+    .collect()
+}
+
+/// Filters > Plug-ins: what was found in the plug-in folder; no submenu when there is none.
+fn plugin_entries() -> Option<Entry> {
+    use gimp_engine::Engine;
+    let names: Vec<String> = session().engine().procedures().into_iter().filter(|p| p.name.starts_with("plugin:")).map(|p| p.name).collect();
+    (!names.is_empty()).then(|| Entry::Sub("Plug-ins".to_owned(), names.iter().map(|n| generic_filter(n, &[])).collect()))
 }
 
 /// Menu labels and argument names must be `&'static str`: keep one leaked copy per distinct text.

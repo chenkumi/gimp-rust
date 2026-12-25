@@ -30,6 +30,8 @@ mod fcomp;
 mod float;
 mod clipboard;
 mod metadata;
+mod plugin_host;
+pub use plugin_host::{load_plugins, ProcessHost};
 pub use clipboard::{buffer_names, clipboard_size, delete_buffer};
 
 /// 剪貼簿內容的 PNG,給前端放上系統剪貼簿;空的回傳 `None`。
@@ -388,7 +390,11 @@ impl MemEngine {
                 docs: Mutex::default(),
                 tasks: Mutex::default(),
                 subs: Mutex::default(),
-                registry: procs::builtin_registry(),
+                registry: {
+                    let mut registry = procs::builtin_registry();
+                    plugin_host::register(&mut registry);
+                    registry
+                },
                 brushes: brush::BrushLibrary::default(),
                 formats: vec![Arc::new(png_format::PngFormat), Arc::new(raster_formats::JpegFormat), Arc::new(raster_formats::WebpFormat), Arc::new(bmp_format::BmpFormat), Arc::new(tiff_format::TiffFormat), Arc::new(gif_format::GifFormat), Arc::new(psd_format::PsdFormat), Arc::new(psd_format::PsbFormat), Arc::new(xcf::XcfFormat)],
                 next_doc: AtomicU64::new(1),

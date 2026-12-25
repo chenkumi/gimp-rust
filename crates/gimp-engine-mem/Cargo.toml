@@ -6,6 +6,7 @@ edition.workspace = true
 publish.workspace = true
 
 [dependencies]
+serde_json = "1"
 gimp-engine = { path = "../gimp-engine" }
 png = "0.17"
 rayon = "1"

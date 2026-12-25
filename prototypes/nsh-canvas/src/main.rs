@@ -22,6 +22,9 @@ fn main() -> impl std::process::Termination {
         app_core::tool_presets::set_presets_file(dir.join("tool-presets"));
         app_core::dynamics_files::set_dir(dir.join("dynamics"));
         app_core::mypaint_brushes::set_user_dir(dir.join("mypaint-brushes"));
+        if let Err(e) = app_core::load_plugins(&dir.join("plug-ins")) {
+            eprintln!("cannot load plug-ins: {e}");
+        }
     }
     // Build the engine session up front so the window does not wait for it.
     nsh_canvas::session();
