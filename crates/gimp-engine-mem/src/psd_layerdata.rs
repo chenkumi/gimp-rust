@@ -423,7 +423,7 @@ pub fn effects(descriptor: &Data, global_angle: f64) -> Vec<LoadedEffect> {
         let radians = angle.to_radians();
         let (mut x, mut y) = (-distance * radians.cos(), distance * radians.sin());
         let blur = num("blur", 40.0) / 250.0 * 100.0;
-        let (mut grow, mut radius, mut strength) = (0.0, blur, opacity);
+        let (mut grow, mut radius, strength) = (0.0, blur, opacity);
         match class.as_str() {
             "IrSh" => grow = 1.0,
             "OrGl" => {
