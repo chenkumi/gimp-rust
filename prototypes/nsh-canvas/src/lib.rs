@@ -10042,9 +10042,9 @@ fn print_panel() -> View {
     panel()
         .min_w(px(DIALOG_W))
         .child(text(|| "Print".to_owned()).text_color(rgb(TEXT())))
-        // 0 keeps the image's own resolution.
-        .child(row("X resolution (ppi)", number(|l| l.xres, |l, v| l.xres = v)))
-        .child(row("Y resolution (ppi)", number(|l| l.yres, |l, v| l.yres = v)))
+        // 0 keeps the image's own resolution, which is what the field then shows.
+        .child(row("X resolution (ppi)", number(|l| if l.xres > 0.0 { l.xres } else { model().resolution.x }, |l, v| l.xres = v)))
+        .child(row("Y resolution (ppi)", number(|l| if l.yres > 0.0 { l.yres } else { model().resolution.y }, |l, v| l.yres = v)))
         .child(text(|| "Center".to_owned()).text_color(rgb(MUTED())))
         .child(center)
         .child(row("Left (pt)", number(|l| l.left, |l, v| l.left = v)))
