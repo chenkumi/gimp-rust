@@ -40,6 +40,16 @@ fn number(options: &Args, name: &str) -> Option<f64> {
     })
 }
 
+/// JPEG 檔的 EXIF 方向(只讀檔頭)。
+pub(crate) fn jpeg_orientation(bytes: &[u8]) -> u16 {
+    use zune_jpeg::zune_core::bytestream::ZCursor;
+    let mut decoder = zune_jpeg::JpegDecoder::new(ZCursor::new(bytes));
+    if decoder.decode_headers().is_err() {
+        return 1;
+    }
+    decoder.exif().map_or(1, |e| orientation(e))
+}
+
 /// EXIF(TIFF 結構)的方向值 1–8;讀不到就是 1。
 fn orientation(exif: &[u8]) -> u16 {
     let t = exif.strip_prefix(b"Exif\0\0").unwrap_or(exif);
@@ -179,11 +189,16 @@ impl FileFormat for JpegFormat {
         true
     }
 
-    fn load(&self, source: &mut dyn Read, _path_hint: Option<&Path>) -> Result<LoadedImage> {
+    fn load(&self, source: &mut dyn Read, path_hint: Option<&Path>) -> Result<LoadedImage> {
+        self.load_with(source, path_hint, &Args::default())
+    }
+
+    /// 選項 `rotate`(布林,預設 true):照 EXIF 方向轉正;false 保留檔案裡的方向。
+    fn load_with(&self, source: &mut dyn Read, _path_hint: Option<&Path>, options: &Args) -> Result<LoadedImage> {
         use zune_jpeg::zune_core::{bytestream::ZCursor, colorspace::ColorSpace as Jpeg, options::DecoderOptions};
         let bytes = read_all(source)?;
-        let options = DecoderOptions::default().set_max_width(65535).set_max_height(65535).jpeg_set_out_colorspace(Jpeg::RGBA);
-        let mut decoder = zune_jpeg::JpegDecoder::new_with_options(ZCursor::new(&bytes), options);
+        let decoding = DecoderOptions::default().set_max_width(65535).set_max_height(65535).jpeg_set_out_colorspace(Jpeg::RGBA);
+        let mut decoder = zune_jpeg::JpegDecoder::new_with_options(ZCursor::new(&bytes), decoding);
         let rgba = decoder.decode().map_err(err)?;
         let info = decoder.info().ok_or_else(|| err("the JPEG has no header"))?;
         // JFIF:1 = 每英吋,2 = 每公分;0 只是長寬比。
@@ -193,7 +208,10 @@ impl FileFormat for JpegFormat {
             _ => None,
         };
         let resolution = per_inch.filter(|_| info.x_density > 0 && info.y_density > 0).map(|k| Resolution { x: info.x_density as f64 * k, y: info.y_density as f64 * k });
-        let turn = decoder.exif().map_or(1, |e| orientation(e));
+        let turn = match options.get("rotate") {
+            Some(Value::Bool(false)) => 1,
+            _ => decoder.exif().map_or(1, |e| orientation(e)),
+        };
         let (w, h, data) = orient(info.width as u32, info.height as u32, rgba, turn);
         let resolution = resolution.map(|r| if turn >= 5 { Resolution { x: r.y, y: r.x } } else { r });
         let mut image = single_layer(Size { w, h }, data, false, decoder.icc_profile(), resolution);

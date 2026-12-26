@@ -33,6 +33,7 @@ mod history;
 mod exif;
 mod metadata;
 mod print;
+pub use import::{inspect_import, ImportInfo};
 pub use print::PrintImage;
 mod plugin_host;
 pub use plugin_host::{load_plugins, ProcessHost};
@@ -103,6 +104,7 @@ mod merge;
 mod linear;
 mod linked;
 mod dynamics;
+mod import;
 mod ink;
 mod mode;
 mod png_format;
@@ -153,7 +155,7 @@ pub use text::{caret_index_at as text_caret_index_at, caret_position as text_car
 pub use colorprocs::{curve_samples, curve_samples_typed};
 pub use nbhd::{lab_to_rgb, rgb_to_lab};
 pub use colorprocs::{hsv_to_rgb, rgb_to_hsv};
-pub use colormgmt::{ink_to_srgb, srgb_to_ink};
+pub use colormgmt::{ink_to_srgb, is_srgb_profile, srgb_to_ink};
 pub use histogram::{Histogram, HistogramChannel, BINS as HISTOGRAM_BINS};
 
 /// 檢查描述檔位元組能不能當作軟校樣的模擬描述檔(只要是有效的 ICC)。
@@ -1013,12 +1015,16 @@ impl Inner {
     }
 
     fn load_file(&self, path: &Path) -> Result<gimp_engine::extension::LoadedImage> {
+        self.load_file_with(path, &[])
+    }
+
+    fn load_file_with(&self, path: &Path, options: &[(String, Value)]) -> Result<gimp_engine::extension::LoadedImage> {
         let mut file = std::fs::File::open(path)?;
         let mut header = [0u8; 16];
         let n = file.read(&mut header)?;
         let fmt = self.find_format(None, path, Some(&header[..n])).ok_or_else(|| EngineError::UnsupportedFormat(path.display().to_string()))?;
         let mut file = std::fs::File::open(path)?;
-        fmt.load(&mut file, Some(path))
+        fmt.load_with(&mut file, Some(path), &options.iter().cloned().collect())
     }
 
     /// 執行任何命令(文件層級命令在這裡處理,其餘走隱含的單命令交易)。
@@ -1065,6 +1071,10 @@ impl Inner {
         if let Some(r) = self.mirror_guide_command(&cmd) {
             return r;
         }
+        let cmd = match cmd {
+            Command::OpenDocument { path } => Command::OpenDocumentWith { path, options: Vec::new() },
+            other => other,
+        };
         match cmd {
             Command::NewDocument { size, format, color_space, blend_space, background, resolution, unit, icc_profile } => {
                 // 儲存有 8 位元與 16 位元整數;其他精度(浮點)要等 `docs/gimp_new_file_phase3_design.md` 的 3b 後段,
@@ -1162,8 +1172,8 @@ impl Inner {
                 tx.reload_link(layer, &from, &pixels)?;
                 tx.commit_inner(CommandOutcome::default())
             }
-            Command::OpenDocument { path } => {
-                let loaded = self.load_file(&path)?;
+            Command::OpenDocumentWith { path, options } => {
+                let loaded = self.load_file_with(&path, &options)?;
                 let simulation = loaded.simulation.clone();
                 let mut st = self.with_effects(state_from_loaded(loaded)?, DocId(0))?;
                 st.name = path.file_stem().and_then(|s| s.to_str()).unwrap_or("Untitled").to_owned();

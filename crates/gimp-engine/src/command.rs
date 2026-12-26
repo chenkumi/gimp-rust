@@ -972,6 +972,8 @@ pub enum Command {
     },
     /// 開啟**可完整編輯**的文件(XCF 等原生格式;其他格式則等同匯入成新文件)。
     OpenDocument { path: PathBuf },
+    /// 帶匯入選項的開檔(見 [`crate::extension::FileFormat::load_with`])。
+    OpenDocumentWith { path: PathBuf, options: Vec<(String, Value)> },
     /// 儲存成原生格式,保留所有可編輯內容;成功後 `saved_history` 更新。
     SaveDocument { doc: DocId, path: PathBuf },
     /// 輸出成指定格式的**影像結果**(合成後的圖,或格式支援時的多圖層)。

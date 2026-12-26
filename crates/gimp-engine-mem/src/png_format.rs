@@ -66,7 +66,12 @@ impl FileFormat for PngFormat {
         true
     }
 
-    fn load(&self, source: &mut dyn Read, _path_hint: Option<&Path>) -> Result<LoadedImage> {
+    fn load(&self, source: &mut dyn Read, path_hint: Option<&Path>) -> Result<LoadedImage> {
+        self.load_with(source, path_hint, &Args::default())
+    }
+
+    /// 選項 `apply-offset`(布林,預設 false):把 `oFFs` 的偏移套到圖層。
+    fn load_with(&self, source: &mut dyn Read, _path_hint: Option<&Path>, options: &Args) -> Result<LoadedImage> {
         let mut bytes = Vec::new();
         source.read_to_end(&mut bytes)?;
         let mut decoder = png::Decoder::new(&bytes[..]);
@@ -129,7 +134,10 @@ impl FileFormat for PngFormat {
                 flags: Default::default(),
                 opacity: 1.0,
                 blend: BlendMode::Normal,
-                offset: Point { x: 0, y: 0 },
+                offset: match options.get("apply-offset") {
+                    Some(gimp_engine::Value::Bool(true)) => crate::import::png_offset(&bytes).map_or(Point { x: 0, y: 0 }, |(x, y)| Point { x, y }),
+                    _ => Point { x: 0, y: 0 },
+                },
                 has_alpha,
                 mask: None,
                 mask_show: false,

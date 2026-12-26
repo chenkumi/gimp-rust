@@ -80,6 +80,19 @@ pub(crate) fn is_linear_profile(bytes: &[u8]) -> bool {
     }
 }
 
+/// RGB 描述檔是否就是 sRGB(開檔時不必詢問保留或轉換):取樣顏色轉到內建 sRGB 後差不超過 1。
+pub fn is_srgb_profile(bytes: &[u8]) -> bool {
+    let Ok(p) = lcms2::Profile::new_icc(bytes) else { return false };
+    let to = lcms2::Profile::new_srgb();
+    let format = lcms2::PixelFormat::RGB_8;
+    let Ok(t) = lcms2::Transform::<[u8; 3], [u8; 3]>::new(&p, format, &to, format, lcms2::Intent::RelativeColorimetric) else { return false };
+    let steps = [0u8, 32, 64, 128, 192, 255];
+    let colors: Vec<[u8; 3]> = (0..216).map(|i| [steps[i / 36], steps[i / 6 % 6], steps[i % 6]]).collect();
+    let mut out = vec![[0u8; 3]; colors.len()];
+    t.transform_pixels(&colors, &mut out);
+    colors.iter().zip(&out).all(|(a, b)| a.iter().zip(b).all(|(&x, &y)| x.abs_diff(y) <= 1))
+}
+
 /// 只檢查描述檔位元組能開啟(軟校樣的模擬描述檔:RGB、CMYK、灰階都可以)。
 pub(crate) fn validate_any(bytes: &[u8]) -> Result<()> {
     Profile::new_icc(bytes).map(|_| ()).map_err(|_| bad("the data is not a valid ICC profile"))

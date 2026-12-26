@@ -18,6 +18,7 @@ use gimp_engine::{Point,
     ProcedureCall, Rect, Rgba, Size, SubscribeOptions, TaskId, TaskState, TextParams, Value,
 };
 use gimp_engine_mem::MemEngine;
+pub use gimp_engine_mem::{inspect_import, ImportInfo};
 pub use gimp_engine_mem::{Histogram, HistogramChannel, HISTOGRAM_BINS};
 pub use proto_common::Viewport;
 
@@ -1368,9 +1369,14 @@ impl Session {
     }
 
     pub fn open(path: std::path::PathBuf) -> gimp_engine::Result<Self> {
+        Self::open_with(path, Vec::new())
+    }
+
+    /// `open` with the answers to the import questions (`FileFormat::load_with`).
+    pub fn open_with(path: std::path::PathBuf, options: Vec<(String, Value)>) -> gimp_engine::Result<Self> {
         let engine = MemEngine::new();
         let events = engine.subscribe(SubscribeOptions { capacity: 4096 });
-        let doc = engine.execute(Command::OpenDocument { path: path.clone() })?.created_docs[0];
+        let doc = engine.execute(Command::OpenDocumentWith { path: path.clone(), options })?.created_docs[0];
         let Size { w, h } = engine.document(doc)?.size;
         // Save does not write back to the opened file: the loader drops what the engine has no model for (layer masks,
         // channels, paths, parasites), so overwriting it silently would lose that data. Save asks for a file instead.
@@ -2976,6 +2982,11 @@ impl Session {
         if let Some(id) = picked {
             self.dispatch(Intent::SelectLayer(id));
         }
+    }
+
+    /// The image carries an embedded RGB profile that is not sRGB: opening it asks whether to keep or convert it.
+    pub fn has_foreign_profile(&self) -> bool {
+        self.0.engine.document(self.0.doc).is_ok_and(|d| !d.format.is_gray() && d.icc_profile.as_deref().is_some_and(|p| !gimp_engine_mem::is_srgb_profile(p)))
     }
 
     pub fn layer_color_at(&self, at: (i32, i32)) -> Option<gimp_engine::Rgba> {

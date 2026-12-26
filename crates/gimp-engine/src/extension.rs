@@ -360,6 +360,11 @@ pub trait FileFormat: Send + Sync {
         false
     }
     fn load(&self, source: &mut dyn Read, path_hint: Option<&Path>) -> Result<LoadedImage>;
+    /// 帶匯入選項的開檔(使用者對匯入詢問的回答);沒有選項的格式照 `load`。
+    fn load_with(&self, source: &mut dyn Read, path_hint: Option<&Path>, options: &Args) -> Result<LoadedImage> {
+        let _ = options;
+        self.load(source, path_hint)
+    }
     fn save(&self, input: &SaveInput<'_>, sink: &mut dyn Write, options: &Args) -> Result<()>;
 }
 

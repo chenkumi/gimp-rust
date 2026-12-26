@@ -675,11 +675,32 @@ fn float_predictor(row: &[u8], channels: usize, width: usize) -> Vec<u8> {
     (0..count).flat_map(|i| (0..width).map(move |k| (i, k))).map(|(i, k)| sum[k * count + i]).collect()
 }
 
-fn decode(bytes: &[u8]) -> Result<LoadedImage> {
+/// 影像頁:縮圖頁(FILETYPE_REDUCEDIMAGE)略過,除非整個檔案只有它。
+fn image_directories(bytes: &[u8]) -> Result<Vec<Ifd<'_>>> {
     let mut ifds = directories(bytes)?;
-    // 縮圖頁(FILETYPE_REDUCEDIMAGE)略過,除非整個檔案只有它。
     if ifds.iter().any(|i| i.get(tag::SUBFILE_TYPE, 0) & 1 == 0) {
         ifds.retain(|i| i.get(tag::SUBFILE_TYPE, 0) & 1 == 0);
+    }
+    Ok(ifds)
+}
+
+/// 每一頁的名稱(匯入時選頁用)。
+pub(crate) fn page_names(bytes: &[u8]) -> Result<Vec<String>> {
+    let ifds = image_directories(bytes)?;
+    Ok((1..=ifds.len()).map(|n| format!("Page {n}")).collect())
+}
+
+fn decode(bytes: &[u8], wanted: Option<&[usize]>) -> Result<LoadedImage> {
+    let mut ifds = image_directories(bytes)?;
+    if let Some(wanted) = wanted {
+        let mut n = 0;
+        ifds.retain(|_| {
+            n += 1;
+            wanted.contains(&(n - 1))
+        });
+        if ifds.is_empty() {
+            return Err(err("no TIFF page was selected"));
+        }
     }
     let mut pages = Vec::new();
     let mut total = 0u64;
@@ -1128,7 +1149,16 @@ impl FileFormat for TiffFormat {
     }
 
     fn load(&self, source: &mut dyn Read, _path_hint: Option<&Path>) -> Result<LoadedImage> {
-        decode(&read_all(source)?)
+        decode(&read_all(source)?, None)
+    }
+
+    /// 選項 `pages`(字串,例如 `"0,2"`):只開這些頁(索引不含縮圖頁);沒給就全部。
+    fn load_with(&self, source: &mut dyn Read, _path_hint: Option<&Path>, options: &Args) -> Result<LoadedImage> {
+        let pages = match options.get("pages") {
+            Some(Value::String(s)) => Some(s.split(',').filter_map(|p| p.trim().parse().ok()).collect::<Vec<usize>>()),
+            _ => None,
+        };
+        decode(&read_all(source)?, pages.as_deref())
     }
 
     fn save(&self, input: &SaveInput<'_>, sink: &mut dyn Write, options: &Args) -> Result<()> {
@@ -1226,7 +1256,7 @@ mod tests {
             let c = Common { sample: 1, float: false, gray: false, colormap: None, resolution: Resolution { x: 72.0, y: 72.0 }, icc: None, xmp: None, exif: None, iptc: None, compression, big, cmyk: false };
             let bytes = encode(&[page], &c);
             assert_eq!(bytes[2], if big { 43 } else { 42 });
-            let image = decode(&bytes).unwrap();
+            let image = decode(&bytes, None).unwrap();
             let got = raster(&image, 0);
             assert!(got.iter().zip(&rgba).all(|(a, b)| a.abs_diff(*b) <= 4), "compression {compression}, big {big}");
         }
@@ -1245,7 +1275,7 @@ mod tests {
             file.extend(entry(tag, kind, value));
         }
         file.extend_from_slice(&[0; 4]);
-        let image = decode(&file).unwrap();
+        let image = decode(&file, None).unwrap();
         assert_eq!(raster(&image, 0), [255, 255, 255, 255, 0, 0, 0, 255]);
     }
 
@@ -1281,7 +1311,7 @@ mod tests {
         for compression in [1, 3, 4, 5] {
             let page = Out { size: Size { w: 20, h: 4 }, rgba: rgba.clone(), name: "p".into(), offset: Point { x: 0, y: 0 }, alpha: false };
             let c = Common { sample: 1, float: false, gray: false, colormap: Some(&map), resolution: Resolution { x: 72.0, y: 72.0 }, icc: None, xmp: None, exif: None, iptc: None, compression, big: false, cmyk: false };
-            let image = decode(&encode(&[page], &c)).unwrap();
+            let image = decode(&encode(&[page], &c), None).unwrap();
             assert_eq!(raster(&image, 0).iter().step_by(4).take(20).collect::<Vec<_>>(), rgba.iter().step_by(4).take(20).collect::<Vec<_>>(), "compression {compression}");
         }
     }
@@ -1291,7 +1321,7 @@ mod tests {
         let bottom = Out { size: Size { w: 2, h: 1 }, rgba: vec![1, 2, 3, 255, 4, 5, 6, 128], name: "low".into(), offset: Point { x: 0, y: 0 }, alpha: true };
         let top = Out { size: Size { w: 1, h: 1 }, rgba: vec![7, 8, 9, 255], name: "high".into(), offset: Point { x: 3, y: 2 }, alpha: false };
         let c = Common { sample: 1, float: false, gray: false, colormap: None, resolution: Resolution { x: 300.0, y: 300.0 }, icc: None, xmp: None, exif: None, iptc: None, compression: 1, big: false, cmyk: false };
-        let image = decode(&encode(&[bottom, top], &c)).unwrap();
+        let image = decode(&encode(&[bottom, top], &c), None).unwrap();
         assert_eq!((image.size.w, image.size.h), (4, 3));
         assert_eq!((image.layers[0].name.as_str(), image.layers[1].name.as_str()), ("high", "low"));
         assert_eq!(image.layers[0].offset, Point { x: 3, y: 2 });
@@ -1308,7 +1338,7 @@ mod tests {
             let rgba = file_rgba(PixelBuffer { size: pixels.size, format: pixels.format, data: pixels.data.clone() }, precision, true).unwrap();
             let c = Common { sample, float: precision != Precision::U32, gray: false, colormap: None, resolution: Resolution { x: 72.0, y: 72.0 }, icc: None, xmp: None, exif: None, iptc: None, compression: 8, big: false , cmyk: false };
             let out = Out { size: pixels.size, rgba, name: "a".into(), offset: Point { x: 0, y: 0 }, alpha: true };
-            let image = decode(&encode(&[out], &c)).unwrap();
+            let image = decode(&encode(&[out], &c), None).unwrap();
             assert_eq!(image.format.precision, precision);
             for (i, (got, want)) in raster(&image, 0).chunks_exact(4).zip(pixels.data.chunks_exact(4)).enumerate() {
                 let value = |b: &[u8]| f32::from_le_bytes([b[0], b[1], b[2], b[3]]);
@@ -1340,7 +1370,7 @@ mod tests {
         // 把 ExtraSamples 從非預乘(2)改成預乘(1)。
         let at = file.windows(10).position(|w| w == [82, 1, 3, 0, 1, 0, 0, 0, 2, 0]).unwrap();
         file[at + 8] = 1;
-        assert_eq!(raster(&decode(&file).unwrap(), 0), [128, 64, 0, 128]);
+        assert_eq!(raster(&decode(&file, None).unwrap(), 0), [128, 64, 0, 128]);
     }
 
     #[test]
@@ -1350,7 +1380,7 @@ mod tests {
             let data = if deep { rgba.iter().flat_map(|&v| [v, v]).collect() } else { rgba.clone() };
             let page = Out { size: Size { w: 64, h: 3 }, rgba: data.clone(), name: "a".into(), offset: Point { x: 0, y: 0 }, alpha: true };
             let c = Common { sample: if deep { 2 } else { 1 }, float: false, gray: false, colormap: None, resolution: Resolution { x: 72.0, y: 72.0 }, icc: None, xmp: None, exif: None, iptc: None, compression, big: false , cmyk: false };
-            assert_eq!(raster(&decode(&encode(&[page], &c)).unwrap(), 0), &data[..], "compression {compression}");
+            assert_eq!(raster(&decode(&encode(&[page], &c), None).unwrap(), 0), &data[..], "compression {compression}");
         }
     }
 
@@ -1369,6 +1399,6 @@ mod tests {
             f.extend(v.to_le_bytes());
         }
         f.extend(0u64.to_le_bytes());
-        assert_eq!(raster(&decode(&f).unwrap(), 0), &[255, 255, 255, 255, 0, 255, 255, 255]);
+        assert_eq!(raster(&decode(&f, None).unwrap(), 0), &[255, 255, 255, 255, 0, 255, 255, 255]);
     }
 }

@@ -1283,8 +1283,12 @@ fn revert(index: usize) {
 
 /// Opens a file as a ready-to-show document without blocking the UI thread.
 async fn load_session(path: std::path::PathBuf) -> Result<Session, String> {
+    load_session_with(path, Vec::new()).await
+}
+
+async fn load_session_with(path: std::path::PathBuf, options: Vec<(String, gimp_engine::Value)>) -> Result<Session, String> {
     let loaded = blocking(move || {
-        let s = Session::open(path).map_err(|e| e.to_string())?;
+        let s = Session::open_with(path, options).map_err(|e| e.to_string())?;
         prepare_session(&s);
         Ok(s)
     })
@@ -7136,20 +7140,132 @@ fn open_files() {
     });
 }
 
-/// Opens each file in a new tab, one after another; the status bar names the one being read.
+/// A file waiting for the answers to its import questions, and the files after it.
+#[derive(Clone, PartialEq)]
+struct Ask {
+    path: std::path::PathBuf,
+    info: app_core::ImportInfo,
+    /// JPEG: turn the image upright; PNG: apply the offset; TIFF: the pages to open.
+    rotate: bool,
+    offset: bool,
+    pages: Vec<bool>,
+    rest: Vec<std::path::PathBuf>,
+}
+
+#[derive(Clone, Default, PartialEq)]
+struct ImportAsk(Option<Ask>);
+
+/// The image just opened has its own colour profile: keep it or convert to sRGB; the files still to open.
+#[derive(Clone, Default, PartialEq)]
+struct ProfileAsk(Option<Vec<std::path::PathBuf>>);
+
+/// Opens each file in a new tab, one after another; the status bar names the one being read. A file with an import
+/// question stops the queue until its dialog is answered.
 async fn open_paths(paths: Vec<std::path::PathBuf>) {
-    for path in paths {
-        global::<FileStatus>().set(FileStatus(format!("Opening {}", path.display())));
-        let note = match load_session(path.clone()).await {
-            Ok(s) => {
-                workspace().add(s);
-                refresh_model();
-                format!("Opened {}", path.display())
-            }
-            Err(e) => format!("Open failed: {}: {e}", path.display()),
-        };
-        global::<FileStatus>().set(FileStatus(note));
+    let mut paths = paths.into_iter();
+    while let Some(path) = paths.next() {
+        let from = path.clone();
+        let info = blocking(move || app_core::inspect_import(&from)).await.unwrap_or_default();
+        if info != app_core::ImportInfo::default() {
+            let pages = vec![true; info.pages.len()];
+            global::<ImportAsk>().set(ImportAsk(Some(Ask { path, info, rotate: true, offset: true, pages, rest: paths.collect() })));
+            return;
+        }
+        if open_one(path, Vec::new()).await {
+            global::<ProfileAsk>().set(ProfileAsk(Some(paths.collect())));
+            return;
+        }
     }
+}
+
+/// Opens one file; true when its colour profile has to be asked about.
+async fn open_one(path: std::path::PathBuf, options: Vec<(String, gimp_engine::Value)>) -> bool {
+    global::<FileStatus>().set(FileStatus(format!("Opening {}", path.display())));
+    let (ask, note) = match load_session_with(path.clone(), options).await {
+        Ok(s) => {
+            let ask = s.has_foreign_profile();
+            workspace().add(s);
+            refresh_model();
+            (ask, format!("Opened {}", path.display()))
+        }
+        Err(e) => (false, format!("Open failed: {}: {e}", path.display())),
+    };
+    global::<FileStatus>().set(FileStatus(note));
+    ask
+}
+
+/// The Open button of the import dialog.
+fn answer_import() {
+    let Some(ask) = global::<ImportAsk>().get().0 else { return };
+    global::<ImportAsk>().set(ImportAsk(None));
+    let mut options = Vec::new();
+    if ask.info.rotated {
+        options.push(("rotate".to_owned(), gimp_engine::Value::Bool(ask.rotate)));
+    }
+    if ask.info.offset.is_some() {
+        options.push(("apply-offset".to_owned(), gimp_engine::Value::Bool(ask.offset)));
+    }
+    if !ask.pages.is_empty() {
+        let pages = ask.pages.iter().enumerate().filter(|p| *p.1).map(|p| p.0.to_string()).collect::<Vec<_>>().join(",");
+        options.push(("pages".to_owned(), gimp_engine::Value::String(pages)));
+    }
+    spawn_detached(async move {
+        if open_one(ask.path, options).await {
+            global::<ProfileAsk>().set(ProfileAsk(Some(ask.rest)));
+        } else {
+            open_paths(ask.rest).await;
+        }
+    });
+}
+
+fn import_dialog() -> impl IntoElement {
+    let edit = |f: &dyn Fn(&mut Ask)| {
+        let mut ask = global::<ImportAsk>().get();
+        if let Some(a) = ask.0.as_mut() {
+            f(a);
+        }
+        global::<ImportAsk>().set(ask);
+    };
+    let has = |f: fn(&Ask) -> bool| move || global::<ImportAsk>().get().0.is_some_and(|a| f(&a));
+    let pages = || global::<ImportAsk>().get().0.map_or_else(Vec::new, |a| a.info.pages.into_iter().enumerate().collect());
+    let page = move |item: ReadSignal<(usize, String)>, _: ReadSignal<usize>| {
+        check_box(move || item.get().1, move || global::<ImportAsk>().get().0.is_some_and(|a| a.pages.get(item.get().0) == Some(&true)), move || {
+            let i = item.get_untracked().0;
+            edit(&move |a| a.pages[i] = !a.pages[i]);
+        })
+    };
+    let content = panel()
+        .min_w(px(DIALOG_W))
+        .child(text(|| global::<ImportAsk>().get().0.map_or_else(String::new, |a| a.path.file_name().map_or_else(String::new, |n| n.to_string_lossy().into_owned()))).text_color(rgb(TEXT())))
+        .child(when(has(|a| a.info.rotated), move || check_box(|| "Rotate to upright (EXIF orientation)".into(), has(|a| a.rotate), move || edit(&|a| a.rotate = !a.rotate))))
+        .child(when(has(|a| a.info.offset.is_some()), move || {
+            check_box(
+                || global::<ImportAsk>().get().0.and_then(|a| a.info.offset).map_or_else(String::new, |(x, y)| format!("Apply the PNG offset ({x}, {y})")),
+                has(|a| a.offset),
+                move || edit(&|a| a.offset = !a.offset),
+            )
+        }))
+        .child(when(has(|a| !a.pages.is_empty()), move || {
+            scroll().max_h(px(DIALOG_BODY_MAX)).child(view().flex_col().gap(px(GAP)).child(each(pages, |p: &(usize, String)| p.clone(), page)))
+        }))
+        .child(dialog_buttons(|| global::<ImportAsk>().set(ImportAsk(None)), || "Open".into(), answer_import));
+    overlay(|| global::<ImportAsk>().get().0.is_some(), "Import", || global::<ImportAsk>().set(ImportAsk(None)), content)
+}
+
+fn profile_dialog() -> impl IntoElement {
+    let done = |convert: bool| {
+        let Some(rest) = global::<ProfileAsk>().get().0 else { return };
+        global::<ProfileAsk>().set(ProfileAsk(None));
+        if convert {
+            dispatch(Intent::ConvertProfile { profile: None, intent: gimp_engine::RenderingIntent::default(), black_point_compensation: true });
+        }
+        spawn_detached(open_paths(rest));
+    };
+    let content = panel()
+        .min_w(px(DIALOG_W))
+        .child(text(|| "The image has an embedded color profile.").text_color(rgb(TEXT())))
+        .child(button_row().child(chip(|| "Keep".into(), || false, move || done(false))).child(chip(|| "Convert to sRGB".into(), || false, move || done(true))));
+    overlay(|| global::<ProfileAsk>().get().0.is_some(), "Color profile", move || done(false), content)
 }
 
 /// File > Open Location (`file_open_location`): http, https and ftp are downloaded with the system's curl into the
@@ -11665,6 +11781,8 @@ pub fn App() -> impl IntoElement {
             .child(turn_dialog())
             .child(layer_switch_popup())
             .child(offset_dialog())
+            .child(import_dialog())
+            .child(profile_dialog())
             .child(buffers_dialog())
             .child(shortcuts_dialog())
             .child(convert_dialog())
