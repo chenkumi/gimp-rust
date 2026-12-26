@@ -1329,6 +1329,10 @@ fn uses_color() -> bool {
 #[derive(Clone, Default, PartialEq)]
 struct Recent([usize; GROUPS.len()]);
 
+/// 工具列分組改過幾次;工具列依它重建。
+#[derive(Clone, Default, PartialEq)]
+struct ToolboxRev(u64);
+
 /// Toolbox groups: one button each, showing the tool used last; the property bar's first slot switches within a group.
 const GROUPS: [&[&str]; 20] = [
     // Fixed shapes (rectangle, ellipse; later polygon and the like), then the region selects (wand, by colour; later others).
@@ -1400,8 +1404,67 @@ fn tool_icon(id: &str) -> &'static str {
     }
 }
 
+/// 使用者的工具排列:扁平順序,加上每個工具是否和前一個同組(GIMP *Preferences > Toolbox* 的分組與順序)。
+type Toolbox = Vec<(&'static str, bool)>;
+
+static TOOLBOX: Mutex<Option<Toolbox>> = Mutex::new(None);
+
+fn default_toolbox() -> Toolbox {
+    GROUPS.iter().flat_map(|g| g.iter().enumerate().map(|(i, &id)| (id, i > 0))).collect()
+}
+
+/// 設定檔的格式:組之間用 `,`,組內用 `|`。不認得的工具丟掉,缺的各自成一組接在後面。
+fn parse_toolbox(text: &str) -> Toolbox {
+    let known = default_toolbox();
+    let mut out: Toolbox = Vec::new();
+    for group in text.split(',') {
+        let mut joined = false;
+        for name in group.split('|') {
+            if let Some(&(id, _)) = known.iter().find(|k| k.0 == name) {
+                if !out.iter().any(|o| o.0 == id) {
+                    out.push((id, joined));
+                    joined = true;
+                }
+            }
+        }
+    }
+    for (id, _) in known {
+        if !out.iter().any(|o| o.0 == id) {
+            out.push((id, false));
+        }
+    }
+    out
+}
+
+fn toolbox() -> Toolbox {
+    TOOLBOX.lock().unwrap().get_or_insert_with(|| prefs::get("toolbox").map_or_else(default_toolbox, |t| parse_toolbox(&t))).clone()
+}
+
+/// `None` = 回到預設排列。
+fn set_toolbox(toolbox: Option<Toolbox>) {
+    let text = toolbox.as_ref().map(|t| {
+        t.iter().enumerate().map(|(i, &(id, joined))| if i == 0 { id.to_owned() } else { format!("{}{id}", if joined { '|' } else { ',' }) }).collect::<String>()
+    });
+    prefs::set("toolbox", text.as_deref());
+    *TOOLBOX.lock().unwrap() = Some(toolbox.unwrap_or_else(default_toolbox));
+    // 組的編號變了:各組「最近用的工具」重來。
+    global::<Recent>().set(Recent::default());
+    global::<ToolboxRev>().set(ToolboxRev(global::<ToolboxRev>().get_untracked().0 + 1));
+}
+
+fn tool_groups() -> Vec<Vec<&'static str>> {
+    let mut groups: Vec<Vec<&'static str>> = Vec::new();
+    for (id, joined) in toolbox() {
+        match groups.last_mut() {
+            Some(g) if joined => g.push(id),
+            _ => groups.push(vec![id]),
+        }
+    }
+    groups
+}
+
 fn group_of(id: &str) -> Option<usize> {
-    GROUPS.iter().position(|g| g.contains(&id))
+    tool_groups().iter().position(|g| g.contains(&id))
 }
 
 fn active_group() -> Option<usize> {
@@ -1931,7 +1994,7 @@ fn refresh_model() {
     // Remember which tool each toolbox group showed last.
     if let Some(t) = &m.tool_id {
         if let Some(g) = group_of(&t.0) {
-            let i = GROUPS[g].iter().position(|x| *x == t.0).unwrap_or(0);
+            let i = tool_groups()[g].iter().position(|x| *x == t.0).unwrap_or(0);
             let recent = global::<Recent>();
             if recent.get().0[g] != i {
                 let mut all = recent.get().0;
@@ -4109,7 +4172,8 @@ fn native_select(name: &'static str, trigger: impl IntoElement + 'static, entrie
 /// The group the active tool belongs to shows its own way to pick a variant: the tools of the group, or the brush.
 fn tool_switcher(labels: Rc<HashMap<String, String>>) -> impl IntoElement {
     let mut row = view().flex_row().items_center();
-    for g in 0..GROUPS.len() {
+    // 組數最多是工具數;超出目前組數的格子永遠不會顯示。
+    for g in 0..default_toolbox().len() {
         let labels = labels.clone();
         row = row.child(when(move || active_group() == Some(g), move || switcher_for(g, labels.clone())));
     }
@@ -4117,7 +4181,7 @@ fn tool_switcher(labels: Rc<HashMap<String, String>>) -> impl IntoElement {
 }
 
 fn switcher_for(g: usize, labels: Rc<HashMap<String, String>>) -> impl IntoElement {
-    let tools = GROUPS[g];
+    let tools = tool_groups()[g].clone();
 
     let label_of = {
         let labels = labels.clone();
@@ -4535,22 +4599,30 @@ fn toolbox_colors() -> impl IntoElement {
 }
 
 fn rail_button(g: usize, labels: &HashMap<String, String>) -> impl IntoElement {
-    let tools = GROUPS[g];
+    let tools: Rc<Vec<&'static str>> = Rc::new(tool_groups()[g].clone());
+    // 剛重建時 `Recent` 可能還是舊的分組,超出範圍取第一個。
+    let current = {
+        let tools = tools.clone();
+        move || tools[global::<Recent>().get().0[g].min(tools.len() - 1)]
+    };
     let mut icons = view().flex_row().items_center().justify_center().label({
-        let labels = labels.clone();
-        move || labels.get(tools[global::<Recent>().get().0[g]]).cloned().unwrap_or_default()
+        let (labels, current) = (labels.clone(), current.clone());
+        move || labels.get(current()).cloned().unwrap_or_default()
     });
-    for id in tools {
-        let id = *id;
-        icons = icons.child(when(move || tools[global::<Recent>().get().0[g]] == id, move || icon_fg(tool_icon(id), ICON, move || active_group() == Some(g))));
+    for &id in tools.iter() {
+        let current = current.clone();
+        icons = icons.child(when(move || current() == id, move || icon_fg(tool_icon(id), ICON, move || active_group() == Some(g))));
     }
-    let shown = move || tools[global::<Recent>().get().0[g]];
+    let shown = current;
     let open = signal(false);
     let main = control_look!(button().w(px(HIT)).h(px(HIT)).flex_row().items_center().justify_center(), move || if active_group() == Some(g) { BTN_ON() } else { PANEL() })
         .text_color(move || rgb(fg_on(active_group() == Some(g))))
-        .on_press(move || set_tool(&ToolId::new(shown())))
+        .on_press({
+            let shown = shown.clone();
+            move || set_tool(&ToolId::new(shown()))
+        })
         .tooltip(hint({
-            let labels = labels.clone();
+            let (labels, shown) = (labels.clone(), shown.clone());
             move || labels.get(shown()).cloned().unwrap_or_default()
         }))
         .child(icons);
@@ -7753,6 +7825,54 @@ fn copy_image_location() {
     spawn_detached(async move {
         let _ = nsh_core::element::set_clipboard_text(path.display().to_string()).await;
     });
+}
+
+/// Edit > Customize Toolbox… is showing.
+#[derive(Clone, Default, PartialEq)]
+struct ToolboxOpen(bool);
+
+/// 工具列的排列:每個工具一列,可上下移動,或併入 / 離開上一組。
+fn toolbox_dialog() -> impl IntoElement {
+    let close = || global::<ToolboxOpen>().set(ToolboxOpen(false));
+    let rows = move || {
+        global::<ToolboxRev>().get();
+        toolbox().into_iter().enumerate().map(|(i, (id, joined))| (i, id, joined)).collect::<Vec<_>>()
+    };
+    let change = |f: Box<dyn Fn(&mut Toolbox)>| {
+        let mut t = toolbox();
+        f(&mut t);
+        t[0].1 = false;
+        set_toolbox(Some(t));
+    };
+    let list = view().flex_col().gap(px(SWATCH_GAP)).child(each(
+        rows,
+        |r: &(usize, &'static str, bool)| *r,
+        move |row: ReadSignal<(usize, &'static str, bool)>, _: ReadSignal<usize>| {
+            let (i, id, joined) = row.get_untracked();
+            let name = session().tools().into_iter().find(|t| t.id.0 == id).map_or_else(|| id.to_owned(), |t| t.label.to_owned());
+            let swap = move |other: usize| {
+                change(Box::new(move |t| {
+                    if other < t.len() {
+                        let (a, b) = (t[i].0, t[other].0);
+                        (t[i].0, t[other].0) = (b, a);
+                    }
+                }))
+            };
+            view()
+                .flex_row()
+                .items_center()
+                .gap(px(GAP))
+                .child(view().w(px(220.0)).pl(px(if joined { PAD } else { 0.0 })).child(text(move || name.clone()).text_color(rgb(TEXT()))))
+                .child(chip(|| "Up".into(), || false, move || swap(i.wrapping_sub(1))))
+                .child(chip(|| "Down".into(), || false, move || swap(i + 1)))
+                .child(chip(move || if joined { "Separate".into() } else { "Join above".into() }, || false, move || change(Box::new(move |t| t[i].1 = !t[i].1))))
+        },
+    ));
+    let p = panel()
+        .child(text(|| "Customize Toolbox").text_color(rgb(TEXT())))
+        .child(scroll().h(px(420.0)).child(list))
+        .child(view().flex_row().justify_end().gap(px(GAP)).child(chip(|| "Reset to defaults".into(), || false, || set_toolbox(None))).child(chip(|| "Close".into(), || false, close)));
+    overlay(|| global::<ToolboxOpen>().get().0, "Customize Toolbox", close, p)
 }
 
 /// Layer > Layer Sets… is showing: the sets' names.
@@ -12356,6 +12476,7 @@ fn menus() -> Vec<(&'static str, Vec<Entry>)> {
                 Entry::Sep,
                 entry("Keyboard Shortcuts…", || global::<ShortcutsOpen>().set(ShortcutsOpen(true))),
                 entry("Preferences…", || global::<PrefsOpen>().set(PrefsOpen(true))),
+                entry("Customize Toolbox…", || global::<ToolboxOpen>().set(ToolboxOpen(true))),
                 entry("Settings…", || {
                     global::<LayoutDraft>().set(LayoutDraft::default());
                     global::<SettingsOpen>().set(SettingsOpen(true));
@@ -12691,7 +12812,7 @@ pub fn App() -> impl IntoElement {
         // NSH's `toolbar`: one stop of Tab, the arrow keys move between the tools.
         let rail = { let labels = labels.clone(); move || {
         let mut rail = nsh_base::toolbar().axis(Axis::Vertical).accessibility_label("Tools").flex_col().items_center().gap(px(GAP)).py(px(PAD)).w(px(RAIL_W)).bg(rgb(PANEL()));
-        for g in 0..GROUPS.len() {
+        for g in 0..tool_groups().len() {
             rail = rail.child(rail_button(g, &labels));
         }
 
@@ -13015,7 +13136,7 @@ pub fn App() -> impl IntoElement {
                 view()
                     .flex_1()
                     .flex_row()
-                    .child(when(|| docks_shown() && global::<Chrome>().get().toolbox, move || view().flex_row().child(scroll().w(px(RAIL_W)).h_full().bg(rgb(PANEL())).child(rail())).child(view().w(px(1.0)).bg(rgb(BORDER())))))
+                    .child(when(|| docks_shown() && global::<Chrome>().get().toolbox, { move || { let rail = rail.clone(); view().flex_row().child(scroll().w(px(RAIL_W)).h_full().bg(rgb(PANEL())).child(view().child(each(|| vec![global::<ToolboxRev>().get().0], |r| *r, move |_: ReadSignal<u64>, _: ReadSignal<usize>| rail())))).child(view().w(px(1.0)).bg(rgb(BORDER()))) } }))
                     // The right-hand column is NSH's `resizable`: its handle is the hairline and is dragged to widen it.
                     .child(
                         nsh_base::h_resizable()
@@ -13057,6 +13178,7 @@ pub fn App() -> impl IntoElement {
             .child(preferences_dialog())
             .child(recent_dialog())
             .child(layer_sets_dialog())
+            .child(toolbox_dialog())
             .child(clear_history_dialog())
             .child(turn_dialog())
             .child(layer_switch_popup())
