@@ -142,7 +142,7 @@ fn main() {
         hash(e, doc);
         Ok(())
     });
-    run("merge visible 5 layers", &layered, &|e, doc, _| cmd(e, Command::MergeVisibleLayers { doc, merge: MergeType::ExpandAsNecessary, discard_invisible: false }));
+    run("merge visible 5 layers", &layered, &|e, doc, _| cmd(e, Command::MergeVisibleLayers { doc, merge: MergeType::ExpandAsNecessary, discard_invisible: false, active_group_only: false }));
     let _ = BlendSpace::Linear;
     let _ = PixelFormat::RGBA8;
 }

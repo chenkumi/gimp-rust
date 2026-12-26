@@ -297,6 +297,8 @@ pub struct LoadedChannel {
     pub visible: bool,
     pub show_masked: bool,
     pub color_tag: u8,
+    pub lock_pixels: bool,
+    pub lock_position: bool,
     /// 檔案指定它為編輯目標。
     pub active: bool,
 }

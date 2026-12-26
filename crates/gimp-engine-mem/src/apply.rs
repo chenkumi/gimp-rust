@@ -357,6 +357,8 @@ pub fn label_of(cmd: &Command) -> String {
         Command::SetActiveLayer { .. } => "Select Layer",
         Command::SetActiveChannel { .. } => "Select Channel",
         Command::SetChannelProps { .. } => "Edit Channel Attributes",
+        Command::SetChannelLock { .. } => "Lock/Unlock Channel",
+        Command::NewLayer { .. } => "New Layer",
         Command::FillChannel { .. } => "Fill Channel",
         Command::SetQuickMask { enabled: true, .. } => "Enable Quick Mask",
         Command::SetQuickMask { enabled: false, .. } => "Disable Quick Mask",
@@ -500,6 +502,8 @@ fn supports_16_bit(cmd: &Command) -> bool {
         | Command::SetActiveLayer { .. }
         | Command::SetActiveChannel { .. }
         | Command::SetChannelProps { .. }
+        | Command::SetChannelLock { .. }
+        | Command::NewLayer { .. }
         | Command::FillChannel { .. }
         | Command::SetQuickMask { .. }
         | Command::SetQuickMaskInverted { .. }
@@ -625,6 +629,8 @@ fn supports_float(cmd: &Command) -> bool {
             | Command::SetActiveLayer { .. }
             | Command::SetActiveChannel { .. }
             | Command::SetChannelProps { .. }
+            | Command::SetChannelLock { .. }
+            | Command::NewLayer { .. }
             | Command::FillChannel { .. }
             | Command::SetQuickMask { .. }
             | Command::SetQuickMaskInverted { .. }
@@ -1248,6 +1254,61 @@ enum GrayTarget {
     Mask,
 }
 
+#[derive(Clone, Copy)]
+enum GrayTransform {
+    Matrix(gimp_engine::Projective, gimp_engine::Interpolation),
+    Flip(bool),
+}
+
+fn transform_gray(work: &mut Work, doc: DocId, layer: LayerId, op: GrayTransform) -> Result<()> {
+    let size = work.state.size;
+    let (w, h) = (size.w as f64, size.h as f64);
+    match gray_target(work, layer) {
+        Some(GrayTarget::Channel(id)) => {
+            let c = work.state.channels.iter_mut().find(|c| c.id == id).expect("found by gray_target");
+            if c.lock_position || c.lock_pixels {
+                return Err(EngineError::NotAllowed("the channel is locked".into()));
+            }
+            let Some(mask) = c.mask.clone() else { return Ok(()) };
+            let new = match op {
+                GrayTransform::Flip(true) => mask.transformed(&crate::transform::widen_affine([-1.0, 0.0, 0.0, 1.0, w as f32, 0.0]), gimp_engine::Interpolation::None),
+                GrayTransform::Flip(false) => mask.transformed(&crate::transform::widen_affine([1.0, 0.0, 0.0, -1.0, 0.0, h as f32]), gimp_engine::Interpolation::None),
+                GrayTransform::Matrix(m, i) if m[6] != 0.0 || m[7] != 0.0 => {
+                    let m = crate::transform::widen(m);
+                    check_horizon(&m, mask.bounds())?;
+                    mask.warped(&m, i)
+                }
+                GrayTransform::Matrix(m, i) => mask.transformed(&crate::transform::widen_affine([m[0], m[1], m[2], m[3], m[4], m[5]]), i),
+            };
+            c.mask = new.map(Arc::new);
+            work.mark_dirty(Rect::new(0, 0, size.w, size.h));
+            work.mark_structure();
+        }
+        Some(GrayTarget::Mask) => {
+            let l = work.state.layer_mut(layer).ok_or(EngineError::LayerNotFound(doc, layer))?;
+            if l.flags.lock_position || l.locked {
+                return Err(EngineError::NotAllowed("layer is locked".into()));
+            }
+            let Some(mut stand) = layermask::stand_in_native(l) else { return Ok(()) };
+            match op {
+                GrayTransform::Flip(horizontal) => {
+                    crate::flip::flip_layer(&mut stand, horizontal)?;
+                }
+                GrayTransform::Matrix(m, i) => {
+                    crate::transform::transform_layer(&mut stand, None, &crate::transform::widen(m), i, crate::linear::Light::Off, None, gimp_engine::command::TransformResize::Clip)?;
+                }
+            }
+            let area = stand.local_rect();
+            layermask::sync_tiles(l, &stand, area);
+            let area = l.doc_rect();
+            work.mark_dirty(area);
+            work.mark_structure();
+        }
+        None => {}
+    }
+    Ok(())
+}
+
 fn gray_target(work: &Work, layer: LayerId) -> Option<GrayTarget> {
     if let Some(c) = work.state.active_channel.filter(|c| work.state.channels.iter().any(|x| x.id == *c)) {
         return Some(GrayTarget::Channel(c));
@@ -1420,6 +1481,23 @@ fn apply_inner(work: &mut Work, cmd: Command, env: &Env<'_>) -> Result<CommandOu
             out.created_layers.push(layer.id);
             work.state.active = Some(layer.id);
             work.insert_at(layer, at, env.doc)?;
+            work.mark_structure();
+        }
+        Command::NewLayer { name, at, size, offset, opacity, blend, fill, .. } => {
+            if size.w < 1 || size.h < 1 || size.w > 262_144 || size.h > 262_144 {
+                return Err(EngineError::NotAllowed("the layer size is out of range".into()));
+            }
+            let (format, light) = (work.state.format, work.state.light());
+            let mut layer = Layer::new(work.new_layer_id(), name, size).with_format(format, light);
+            (layer.offset, layer.opacity, layer.blend) = (offset, opacity.clamp(0.0, 1.0), blend);
+            if let Some(color) = fill {
+                layer.fill_solid(&color_px(format, light, color), false);
+            }
+            out.created_layers.push(layer.id);
+            work.state.active = Some(layer.id);
+            let area = layer.doc_rect();
+            work.insert_at(layer, at, env.doc)?;
+            work.mark_dirty(area);
             work.mark_structure();
         }
         Command::AddTextLayer { mut text, at, .. } => {
@@ -1635,7 +1713,16 @@ fn apply_inner(work: &mut Work, cmd: Command, env: &Env<'_>) -> Result<CommandOu
             }
             work.mark_structure();
         }
+        Command::SetChannelLock { channel, pixels, position, .. } => {
+            let c = work.state.channels.iter_mut().find(|c| c.id == channel).ok_or_else(|| EngineError::NotAllowed("the channel does not exist".into()))?;
+            c.lock_pixels = pixels.unwrap_or(c.lock_pixels);
+            c.lock_position = position.unwrap_or(c.lock_position);
+            work.mark_structure();
+        }
         Command::FillChannel { channel, value, .. } => {
+            if find_channel(&work.state, channel)?.lock_pixels {
+                return Err(EngineError::NotAllowed("the channel's pixels are locked".into()));
+            }
             let size = work.state.size;
             let sel = work.state.selection.clone();
             let filled = crate::channel::filled(size, find_channel(&work.state, channel)?, value, sel.as_deref());
@@ -1706,6 +1793,13 @@ fn apply_inner(work: &mut Work, cmd: Command, env: &Env<'_>) -> Result<CommandOu
             work.selection_changed = true;
         }
         // 有選取時先剪成浮動選取,變形與翻轉都作用在浮動圖層上(GIMP 的 `gimp_drawable_transform_paste`)。
+        // 編輯目標是通道或圖層遮罩時只變形它(一律裁在原本的大小內)。未對齊:有選取時 GIMP 只變形選取的部分。
+        Command::Transform { layer, matrix, interpolation, .. } if gray_target(work, layer).is_some() => {
+            transform_gray(work, env.doc, layer, GrayTransform::Matrix(matrix, interpolation))?;
+        }
+        Command::Flip { layer, horizontal, .. } if gray_target(work, layer).is_some() => {
+            transform_gray(work, env.doc, layer, GrayTransform::Flip(horizontal))?;
+        }
         Command::Transform { layer, matrix, interpolation, resize, .. } => {
             let layer = float_if_selected(work, env, layer, &mut out)?;
             let light = work.state.light();
@@ -1818,9 +1912,9 @@ fn apply_inner(work: &mut Work, cmd: Command, env: &Env<'_>) -> Result<CommandOu
         }
         Command::ScaleLayer { layer, size, interpolation, .. } => crate::scale::scale_layer(work, env.doc, layer, size, interpolation)?,
         Command::MergeDown { layer, .. } => crate::merge::merge_down(work, env.doc, layer, &mut out)?,
-        Command::MergeVisibleLayers { merge, discard_invisible, .. } => {
+        Command::MergeVisibleLayers { merge, discard_invisible, active_group_only, .. } => {
             anchor_floating(work, env)?;
-            crate::merge::merge_visible(work, merge, discard_invisible, &mut out)?;
+            crate::merge::merge_visible(work, merge, discard_invisible, active_group_only, &mut out)?;
         }
         Command::AddAlphaChannel { layer, .. } => {
             let l = work.state.layer_mut(layer).ok_or(EngineError::LayerNotFound(env.doc, layer))?;
@@ -2163,7 +2257,7 @@ fn apply_inner(work: &mut Work, cmd: Command, env: &Env<'_>) -> Result<CommandOu
             let id = crate::channel::next_id(&work.state.channels);
             let name = unique_name(work.state.channels.iter().map(|c| c.name.as_str()), "Channel", "Channel");
             let color = Rgba { r: 0.0, g: 0.0, b: 0.0, a: 0.5 };
-            work.state.channels.insert(0, crate::channel::Channel { id, name, mask: None, color, visible: true, show_masked: false, color_tag: 0, fine: None });
+            work.state.channels.insert(0, crate::channel::Channel { id, name, mask: None, color, visible: true, show_masked: false, color_tag: 0, lock_pixels: false, lock_position: false, fine: None });
             work.state.active_channel = Some(id);
             let size = work.state.size;
             work.mark_dirty(Rect::new(0, 0, size.w, size.h));
@@ -2404,6 +2498,9 @@ fn apply_inner(work: &mut Work, cmd: Command, env: &Env<'_>) -> Result<CommandOu
             if l.locked && target_channel.is_none() {
                 return Err(EngineError::NotAllowed("layer is locked".into()));
             }
+            if target_channel.is_some_and(|c| c.lock_pixels) {
+                return Err(EngineError::NotAllowed("the channel's pixels are locked".into()));
+            }
             let channel = target_channel.map(|c| c.id);
             // 編輯目標是遮罩或通道:畫的是灰階值(顏色的亮度 × 顏色的 Alpha),橡皮擦畫黑(0),都用 Normal。
             let stand_in = match target_channel {
@@ -2438,7 +2535,7 @@ fn apply_inner(work: &mut Work, cmd: Command, env: &Env<'_>) -> Result<CommandOu
                 s.flow = flow.clamp(0.0, 1.0);
             }
         }
-        Command::ConvertToIndexed { palette, dither, dither_alpha, remove_unused, .. } => {
+        Command::ConvertToIndexed { palette, dither, dither_alpha, dither_text, remove_unused, .. } => {
             if work.state.colormap.is_some() {
                 return Err(EngineError::NotAllowed("the image is already indexed".into()));
             }
@@ -2456,7 +2553,7 @@ fn apply_inner(work: &mut Work, cmd: Command, env: &Env<'_>) -> Result<CommandOu
                     for (i, px) in rgba.chunks_exact_mut(4).enumerate() {
                         crate::clone::read(l, (i % w) as i32, (i / w) as i32, px);
                     }
-                    crate::indexed::Plane { w, h, offset: (l.offset.x, l.offset.y), rgba }
+                    crate::indexed::Plane { w, h, offset: (l.offset.x, l.offset.y), rgba, dither: dither_text || l.text.is_none() }
                 })
                 .collect();
             let map = crate::indexed::convert(&mut planes, &palette, dither, dither_alpha, remove_unused).ok_or_else(|| EngineError::NotAllowed("the palette is empty".into()))?;

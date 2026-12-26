@@ -14,7 +14,7 @@ fn colormap_entries_can_be_changed_added_and_removed_when_unused() {
     let layer = engine.document(doc).unwrap().layers[0].id;
     let red = Rgba { r: 1.0, g: 0.0, b: 0.0, a: 1.0 };
     engine.execute(Command::Fill { doc, layer, color: red }).unwrap();
-    engine.execute(Command::ConvertToIndexed { doc, palette: IndexedPalette::Mono, dither: IndexedDither::None, dither_alpha: false, remove_unused: false }).unwrap();
+    engine.execute(Command::ConvertToIndexed { doc, palette: IndexedPalette::Mono, dither: IndexedDither::None, dither_alpha: false, dither_text: false, remove_unused: false }).unwrap();
     let map = || engine.document(doc).unwrap().colormap.clone().unwrap();
     let pixel = || engine.flatten(doc).unwrap().data[..3].to_vec();
     let used = map().iter().position(|&c| pixel() == c).expect("the fill is on the colormap");

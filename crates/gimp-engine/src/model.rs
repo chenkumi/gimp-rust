@@ -431,6 +431,8 @@ pub struct ChannelInfo {
     pub show_masked: bool,
     /// `GimpColorTag`(同 `LayerFlags::color_tag`)。
     pub color_tag: u8,
+    pub lock_pixels: bool,
+    pub lock_position: bool,
 }
 
 /// 貝茲筆劃的一個錨點與它的兩個控制柄(`GimpAnchor` 的 handle / anchor / handle 三元組),座標是影像座標。

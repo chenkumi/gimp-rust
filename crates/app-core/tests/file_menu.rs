@@ -18,7 +18,7 @@ fn an_imported_file_can_be_reverted_and_overwritten() {
 #[test]
 fn canvas_size_can_resize_the_layers_with_it() {
     let s = Session::new_blank((4, 4), Default::default(), Default::default(), None, PixelFormat::RGBA8, ColorSpace::SRGB, None);
-    s.dispatch(Intent::ResizeCanvasAndLayers { width: 8, height: 6, offset_x: 2, offset_y: 1, layers: CanvasLayers::All, fill: None });
+    s.dispatch(Intent::ResizeCanvasAndLayers { width: 8, height: 6, offset_x: 2, offset_y: 1, layers: CanvasLayers::All, fill: None, resize_text: false });
     // The commands run on the tool executor's thread.
     let start = std::time::Instant::now();
     while s.model().image_size != (8, 6) && start.elapsed() < std::time::Duration::from_secs(5) {

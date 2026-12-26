@@ -325,7 +325,7 @@ fn merge_down_and_merge_visible_treat_a_group_as_one_layer() {
     fill(&e, d, blue, BLUE);
     e.execute(Command::MoveLayer { doc: d, layer: blue, to: LayerPosition::Above(g) }).unwrap();
     let before = flat_px(&e, d);
-    e.execute(Command::MergeVisibleLayers { doc: d, merge: MergeType::ExpandAsNecessary, discard_invisible: false }).unwrap();
+    e.execute(Command::MergeVisibleLayers { doc: d, merge: MergeType::ExpandAsNecessary, discard_invisible: false, active_group_only: false }).unwrap();
     let info = e.document(d).unwrap();
     assert_eq!(info.layers.len(), 1);
     assert!(near(flat_px(&e, d), before));
@@ -411,7 +411,7 @@ fn merge_visible_and_flatten_keep_what_a_pass_through_group_does_with_the_layers
     let (e, d) = build();
     let shown = flat_px(&e, d);
     assert!(near(shown, [128, 0, 0]), "{shown:?}");
-    e.execute(Command::MergeVisibleLayers { doc: d, merge: MergeType::ExpandAsNecessary, discard_invisible: false }).unwrap();
+    e.execute(Command::MergeVisibleLayers { doc: d, merge: MergeType::ExpandAsNecessary, discard_invisible: false, active_group_only: false }).unwrap();
     assert_eq!(e.document(d).unwrap().layers.len(), 1);
     assert!(near(flat_px(&e, d), shown), "merged: {:?}", flat_px(&e, d));
     let (e, d) = build();

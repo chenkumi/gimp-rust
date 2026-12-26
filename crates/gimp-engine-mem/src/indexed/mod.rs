@@ -234,6 +234,8 @@ pub(crate) struct Plane {
     pub h: usize,
     pub offset: (i32, i32),
     pub rgba: Vec<u8>,
+    /// 文字圖層在沒有要求時不抖色(`dither_text_layers`)。
+    pub dither: bool,
 }
 
 fn transparent(alpha: u8, x: i32, y: i32, dither_alpha: bool) -> bool {
@@ -397,7 +399,7 @@ pub(crate) fn convert(planes: &mut [Plane], palette: &IndexedPalette, dither: In
         return None;
     }
     let map = Colormap::new(colors);
-    let indices: Vec<Vec<Option<u8>>> = planes.iter().map(|p| remap(p, &map, dither, dither_alpha)).collect();
+    let indices: Vec<Vec<Option<u8>>> = planes.iter().map(|p| remap(p, &map, if p.dither { dither } else { IndexedDither::None }, dither_alpha)).collect();
     for (plane, indices) in planes.iter_mut().zip(&indices) {
         for (p, index) in plane.rgba.chunks_exact_mut(4).zip(indices) {
             match index {
@@ -431,7 +433,7 @@ mod tests {
 
     fn gradient() -> Plane {
         let rgba = (0..64 * 64).flat_map(|i| [(i % 64 * 4) as u8, (i / 64 * 4) as u8, 128, 255]).collect();
-        Plane { w: 64, h: 64, offset: (0, 0), rgba }
+        Plane { w: 64, h: 64, offset: (0, 0), rgba, dither: true }
     }
 
     #[test]
@@ -440,7 +442,7 @@ mod tests {
             let back = cell_to_rgb(cell(c).map(|v| v as f64));
             assert!((0..3).all(|i| (back[i] as i32 - c[i] as i32).abs() <= 4), "{c:?} -> {back:?}");
         }
-        let mut planes = [Plane { w: 2, h: 1, offset: (0, 0), rgba: vec![10, 20, 30, 255, 200, 100, 0, 100] }];
+        let mut planes = [Plane { w: 2, h: 1, offset: (0, 0), rgba: vec![10, 20, 30, 255, 200, 100, 0, 100], dither: true }];
         let map = convert(&mut planes, &IndexedPalette::Generate { colors: 256 }, IndexedDither::None, false, true).unwrap();
         assert_eq!(map.colors, vec![[10, 20, 30]]);
         assert_eq!(planes[0].rgba, vec![10, 20, 30, 255, 0, 0, 0, 0]);

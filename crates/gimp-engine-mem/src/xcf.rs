@@ -928,11 +928,13 @@ struct ChannelLook {
     color_tag: u8,
     /// 自訂通道才有:(顏色 RGB, show_masked, 是編輯目標)。
     custom: Option<([u8; 3], bool, bool)>,
+    /// (鎖定像素, 鎖定位置)。
+    locks: (bool, bool),
 }
 
 impl Default for ChannelLook {
     fn default() -> Self {
-        ChannelLook { kept: Vec::new(), opacity: 1.0, visible: true, color_tag: 0, custom: None }
+        ChannelLook { kept: Vec::new(), opacity: 1.0, visible: true, color_tag: 0, custom: None, locks: (false, false) }
     }
 }
 
@@ -1119,6 +1121,12 @@ fn write_channel(o: &mut Out, w: u32, h: u32, name: &str, look: &ChannelLook, da
     if let Some((rgb, show_masked, _)) = look.custom {
         o.prop_u32(PROP_SHOW_MASKED, show_masked as u32);
         o.prop(PROP_COLOR, &rgb);
+    }
+    if look.locks.0 {
+        o.prop_u32(PROP_LOCK_CONTENT, 1);
+    }
+    if look.locks.1 {
+        o.prop_u32(PROP_LOCK_POSITION, 1);
     }
     o.b.extend_from_slice(&look.kept);
     o.prop(PROP_END, &[]);
@@ -1364,7 +1372,7 @@ impl FileFormat for XcfFormat {
             o.patch_offset(table + (n + 1 + i) as u64 * 8, at);
             let (data, bpp) = deep_mask_bytes(&(input.read_channel)(c.id)?, info.format.precision);
             let rgb = [c.color.r, c.color.g, c.color.b].map(|v| (v.clamp(0.0, 1.0) * 255.0 + 0.5) as u8);
-            let look = ChannelLook { kept: kept_props(&format!("{CHANNEL_KEY}{}:", c.id.0), input.extra), opacity: c.color.a.clamp(0.0, 1.0), visible: c.visible, color_tag: c.color_tag, custom: Some((rgb, c.show_masked, info.active_channel == Some(c.id))) };
+            let look = ChannelLook { kept: kept_props(&format!("{CHANNEL_KEY}{}:", c.id.0), input.extra), opacity: c.color.a.clamp(0.0, 1.0), visible: c.visible, color_tag: c.color_tag, custom: Some((rgb, c.show_masked, info.active_channel == Some(c.id))), locks: (c.lock_pixels, c.lock_position) };
             write_channel(&mut o, info.size.w, info.size.h, &c.name, &look, &data, bpp)?;
         }
         // 路徑接在通道後面(通道結尾的 0 之後)。
@@ -1674,6 +1682,8 @@ fn load(bytes: &[u8]) -> Result<LoadedImage> {
                 visible: look.visible,
                 show_masked: look.show_masked,
                 color_tag: look.color_tag,
+                lock_pixels: look.locks.0,
+                lock_position: look.locks.1,
                 active: look.active,
             });
         }
@@ -2402,6 +2412,7 @@ struct ChannelProps {
     visible: bool,
     show_masked: bool,
     color_tag: u8,
+    locks: (bool, bool),
     active: bool,
 }
 
@@ -2413,7 +2424,7 @@ fn read_channel(r: &mut In, head: &Header, at: u64, w: u32, h: u32, compression:
         return Err(err("a channel does not match its image's or layer's size"));
     }
     let name = r.string()?;
-    let mut p = ChannelProps { kept: Vec::new(), name, is_selection: false, rgb: [0; 3], opacity: 1.0, visible: false, show_masked: false, color_tag: 0, active: false };
+    let mut p = ChannelProps { kept: Vec::new(), name, is_selection: false, rgb: [0; 3], opacity: 1.0, visible: false, show_masked: false, color_tag: 0, locks: (false, false), active: false };
     let mut float_opacity = None;
     loop {
         let (prop, size) = (r.u32()?, r.u32()? as usize);
@@ -2431,6 +2442,8 @@ fn read_channel(r: &mut In, head: &Header, at: u64, w: u32, h: u32, compression:
             PROP_VISIBLE if size >= 4 => p.visible = r.u32()? != 0,
             PROP_SHOW_MASKED if size >= 4 => p.show_masked = r.u32()? != 0,
             PROP_COLOR_TAG if size >= 4 => p.color_tag = r.u32()?.min(8) as u8,
+            PROP_LOCK_CONTENT if size >= 4 => p.locks.0 = r.u32()? != 0,
+            PROP_LOCK_POSITION if size >= 4 => p.locks.1 = r.u32()? != 0,
             PROP_COLOR if size >= 3 => p.rgb = [r.u8()?, r.u8()?, r.u8()?],
             _ => {}
         }

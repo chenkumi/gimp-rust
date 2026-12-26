@@ -744,6 +744,48 @@ struct Fields(Vec<app_core::tool::ToolField>);
 #[derive(Clone, Default, PartialEq)]
 struct ChooserOpen(bool);
 
+/// The unit of the Scale and Canvas size fields; physical units go through the image resolution.
+#[derive(Clone, Copy, Default, PartialEq)]
+enum SizeUnit {
+    #[default]
+    Pixel,
+    Percent,
+    Physical(gimp_engine::Unit),
+}
+
+impl SizeUnit {
+    /// `pixels` as the field shows it; `whole` is the current size in pixels.
+    fn show(self, pixels: f64, whole: u32) -> f64 {
+        match self {
+            SizeUnit::Pixel => pixels,
+            SizeUnit::Percent => pixels * 100.0 / whole.max(1) as f64,
+            SizeUnit::Physical(u) => u.from_pixels(pixels, model().resolution.x),
+        }
+    }
+
+    /// The typed value in whole pixels.
+    fn pixels(self, typed: f64, whole: u32) -> f64 {
+        let v = match self {
+            SizeUnit::Pixel => typed,
+            SizeUnit::Percent => typed / 100.0 * whole as f64,
+            SizeUnit::Physical(u) => u.to_pixels(typed, model().resolution.x),
+        };
+        v.round().max(1.0)
+    }
+}
+
+fn size_unit_entries(current: impl Fn() -> SizeUnit + Clone + 'static, set: impl Fn(SizeUnit) + Clone + 'static) -> Vec<Entry> {
+    use gimp_engine::Unit as U;
+    [("Pixels", SizeUnit::Pixel), ("Percent", SizeUnit::Percent)]
+        .into_iter()
+        .chain([("Inches", U::Inch), ("Millimeters", U::Millimeter), ("Centimeters", U::Centimeter), ("Points", U::Point), ("Picas", U::Pica)].map(|(n, u)| (n, SizeUnit::Physical(u))))
+        .map(|(name, unit)| {
+            let (current, set) = (current.clone(), set.clone());
+            check_entry(name, move || current() == unit, move || set(unit))
+        })
+        .collect()
+}
+
 /// What the Image > Canvas size fields hold: the size follows the image until the user types one.
 #[derive(Clone, Default, PartialEq)]
 struct CanvasDraft {
@@ -753,6 +795,8 @@ struct CanvasDraft {
     oy: f64,
     /// The dialog's chain (`keep-aspect`, off by default): typing one size sets the other in the image's ratio.
     keep: bool,
+    /// What the size fields are written in.
+    unit: SizeUnit,
 }
 
 /// What the Layer > Layer boundary size fields hold: the size follows the active layer until the user types one.
@@ -779,6 +823,10 @@ struct ScaleDraft {
     unlinked: bool,
     /// `None` = cubic (GIMP's default `interpolation-type`).
     interpolation: Option<gimp_engine::Interpolation>,
+    /// What the size fields are written in.
+    unit: SizeUnit,
+    /// Image only: the new resolution in ppi (`None` = keep).
+    resolution: Option<f64>,
 }
 
 #[derive(Clone, Default, PartialEq)]
@@ -810,11 +858,15 @@ fn scale_entries(
         Entry::Field(
             name,
             Rc::new(move || {
-                let s = scale_size(&draft(), current());
-                (if height { s.1 } else { s.0 }) as f64
+                let (d, c) = (draft(), current());
+                let s = scale_size(&d, c);
+                let (v, whole) = if height { (s.1, c.1) } else { (s.0, c.0) };
+                d.unit.show(v as f64, whole)
             }),
             Rc::new(move |v| {
                 let mut d = draft();
+                let c = current();
+                let v = d.unit.pixels(v, if height { c.1 } else { c.0 });
                 let (side, other) = if height { (&mut d.h, &mut d.w) } else { (&mut d.w, &mut d.h) };
                 *side = Some(v);
                 if !d.unlinked {
@@ -822,7 +874,7 @@ fn scale_entries(
                 }
                 set_draft(d);
             }),
-            (1.0, 262_144.0),
+            (0.001, 262_144.0),
         )
     };
     let mut entries = vec![
@@ -838,6 +890,11 @@ fn scale_entries(
             }
             set_draft(d);
         }),
+        Entry::Sub("Unit".into(), size_unit_entries(move || draft().unit, move |unit| {
+            let mut d = draft();
+            d.unit = unit;
+            set_draft(d);
+        })),
         Entry::Sep,
     ];
     for (name, kind) in [("None", I::None), ("Linear", I::Linear), ("Cubic", I::Cubic), ("NoHalo", I::NoHalo), ("LoHalo", I::LoHalo)] {
@@ -852,19 +909,37 @@ fn scale_entries(
         let d = draft();
         let (w, h) = scale_size(&d, current());
         dispatch(run(w as u32, h as u32, d.interpolation.unwrap_or(I::Cubic)));
-        set_draft(ScaleDraft { unlinked: d.unlinked, interpolation: d.interpolation, ..ScaleDraft::default() });
+        if let Some(ppi) = d.resolution {
+            dispatch(Intent::SetResolution(gimp_engine::Resolution { x: ppi, y: ppi }, model().unit));
+        }
+        set_draft(ScaleDraft { unlinked: d.unlinked, interpolation: d.interpolation, unit: d.unit, ..ScaleDraft::default() });
     }));
     entries
 }
 
 fn image_scale_entries() -> Vec<Entry> {
-    scale_entries(
+    let mut entries = scale_entries(
         || global::<ImageScaleDraft>().get().0,
         |d| global::<ImageScaleDraft>().set(ImageScaleDraft(d)),
         || session().image_size(),
         "Scale image",
         |width, height, interpolation| Intent::ScaleImage { width, height, interpolation },
-    )
+    );
+    // Above the fields' "Scale image" button: the resolution is applied with it.
+    entries.insert(
+        2,
+        Entry::Field(
+            "Resolution (ppi)",
+            Rc::new(|| global::<ImageScaleDraft>().get().0.resolution.unwrap_or_else(|| model().resolution.x)),
+            Rc::new(|v| {
+                let mut d = global::<ImageScaleDraft>().get().0;
+                d.resolution = Some(v);
+                global::<ImageScaleDraft>().set(ImageScaleDraft(d));
+            }),
+            (gimp_engine::model::MIN_RESOLUTION, gimp_engine::model::MAX_RESOLUTION),
+        ),
+    );
+    entries
 }
 
 fn layer_scale_entries() -> Vec<Entry> {
@@ -4687,6 +4762,10 @@ fn layer_menu_entries() -> Vec<Entry> {
     let (get_loy, set_loy) = layer_field(|d| d.oy, |d, v| d.oy = v.round());
     needs_doc(vec![
         intent_entry("New layer", Intent::AddLayer),
+        entry("New layer…", || {
+            global::<NewLayerDraft>().set(NewLayerDraft::default());
+            global::<NewLayerOpen>().set(NewLayerOpen(true));
+        }),
         ask_name(Naming::Layer),
         ask_name(Naming::SelectLayers),
         Entry::Sub("Lock and color tag".into(), lock_entries()),
@@ -4897,13 +4976,18 @@ fn layer_row(item: ReadSignal<LayerRow>, _index: ReadSignal<usize>) -> impl Into
                 .child(when(move || !global::<Collapsed>().get().0.contains(&id), move || icon_fg("chevron", 16.0, move || item.get().selected)))
         }))
         .child(
-            button()
+            // A plain view: the base button does not pass the press's modifier keys on.
+            view()
+                .role(nsh_core::AccessibilityRole::Button)
                 .flex_row()
                 .items_center()
                 .justify_center()
                 .w(px(28.0))
                 .h(px(28.0))
-                .on_press(move || dispatch(Intent::ToggleVisible(item.get().id)))
+                .on_press(move |e: &nsh_core::PressEvent| {
+                    let id = item.get().id;
+                    dispatch(if e.modifiers.shift { Intent::ShowOnlyLayer(id) } else { Intent::ToggleVisible(id) })
+                })
                 .child(eye("eye", |l| l.visible))
                 .child(eye("eye-off", |l| !l.visible)),
         )
@@ -6596,6 +6680,13 @@ fn channel_row(item: ReadSignal<app_core::ChannelRow>, _index: ReadSignal<usize>
             move || row().is_some_and(|c| c.show_masked),
             move || dispatch(Intent::SetChannelProps { channel: id, visible: None, color: None, show_masked: Some(!row().is_some_and(|c| c.show_masked)) }),
         ),
+        Entry::Sep,
+        check_entry("Lock pixels", move || row().is_some_and(|c| c.lock_pixels), move || {
+            dispatch(Intent::SetChannelLock { channel: id, pixels: Some(!row().is_some_and(|c| c.lock_pixels)), position: None })
+        }),
+        check_entry("Lock position", move || row().is_some_and(|c| c.lock_position), move || {
+            dispatch(Intent::SetChannelLock { channel: id, pixels: None, position: Some(!row().is_some_and(|c| c.lock_position)) })
+        }),
         Entry::Sep,
         set_color("Black", (0.0, 0.0, 0.0)),
         set_color("White", (1.0, 1.0, 1.0)),
@@ -8815,6 +8906,124 @@ fn image_properties() -> Vec<(&'static str, String)> {
     ]
 }
 
+/// What the New Layer dialog holds (`None` size = the image's).
+#[derive(Clone, PartialEq)]
+struct NewLayerDraft {
+    name: String,
+    mode: gimp_engine::BlendMode,
+    opacity: f64,
+    /// Index into `LAYER_FILLS`.
+    fill: usize,
+    size: (Option<f64>, Option<f64>),
+    offset: (f64, f64),
+}
+
+impl Default for NewLayerDraft {
+    fn default() -> Self {
+        // GIMP's defaults: Normal, 100 %, transparency, the image's size.
+        Self { name: "Layer".into(), mode: gimp_engine::BlendMode::Normal, opacity: 100.0, fill: 0, size: (None, None), offset: (0.0, 0.0) }
+    }
+}
+
+const LAYER_FILLS: [&str; 4] = ["Transparency", "Foreground color", "Background color", "White"];
+
+#[derive(Clone, Default, PartialEq)]
+struct NewLayerOpen(bool);
+
+fn new_layer_dialog() -> impl IntoElement {
+    let draft = || global::<NewLayerDraft>().get();
+    let edit = |f: &dyn Fn(&mut NewLayerDraft)| {
+        let mut d = global::<NewLayerDraft>().get_untracked();
+        f(&mut d);
+        global::<NewLayerDraft>().set(d);
+    };
+    let close = || global::<NewLayerOpen>().set(NewLayerOpen(false));
+    let mode_entries = blends().filter(|m| m.0 != gimp_engine::BlendMode::PassThrough).map(|(mode, name)| entry(name, move || edit(&|d| d.mode = mode))).collect();
+    let mode_name = move || blends().find(|m| m.0 == draft().mode).map_or("Normal", |m| m.1).to_owned();
+    let side = |label: &'static str, height: bool| {
+        let current = move || {
+            let (w, h) = model().image_size;
+            let d = draft();
+            Some(if height { d.size.1.unwrap_or(h as f64) } else { d.size.0.unwrap_or(w as f64) })
+        };
+        named_number_field(Some(label.into()), FIELD_L, current, Some(1.0), Some(262_144.0), move |v| edit(&|d| if height { d.size.1 = Some(v) } else { d.size.0 = Some(v) }))
+    };
+    let offset = |label: &'static str, y: bool| {
+        named_number_field(Some(label.into()), FIELD_L, move || Some(if y { draft().offset.1 } else { draft().offset.0 }), Some(-262_144.0), Some(262_144.0), move |v| edit(&|d| if y { d.offset.1 = v } else { d.offset.0 = v }))
+    };
+    let mut fills = radio_row();
+    for (i, label) in LAYER_FILLS.into_iter().enumerate() {
+        fills = fills.child(radio_chip(move || label.into(), move || draft().fill == i, move || edit(&|d| d.fill = i)));
+    }
+    let ok = move || {
+        let d = draft();
+        let m = model();
+        let (w, h) = m.image_size;
+        let rgb = |c: [u8; 3]| gimp_engine::Rgba { r: c[0] as f32 / 255.0, g: c[1] as f32 / 255.0, b: c[2] as f32 / 255.0, a: 1.0 };
+        let fill = [None, Some(rgb(m.foreground)), Some(rgb(m.background)), Some(rgb([255; 3]))][d.fill.min(3)];
+        close();
+        dispatch(Intent::NewLayer {
+            name: d.name,
+            width: d.size.0.map_or(w, |v| v.round() as u32),
+            height: d.size.1.map_or(h, |v| v.round() as u32),
+            offset_x: d.offset.0 as i32,
+            offset_y: d.offset.1 as i32,
+            opacity: (d.opacity / 100.0) as f32,
+            blend: d.mode,
+            fill,
+        });
+    };
+    let p = panel()
+        .min_w(px(DIALOG_W))
+        .child(text(|| "New Layer").text_color(rgb(TEXT())))
+        .child(form_row("Layer name", comment_input("Layer name", move || draft().name, move |t| edit(&|d| d.name = t.to_owned()))))
+        .child(form_row("Mode", native_select("Layer mode", select_trigger(FILL_W, mode_name), mode_entries)))
+        .child(value_field("Opacity", "%", move || draft().opacity, (0.0, 100.0), 100.0, move |v| edit(&|d| d.opacity = v)))
+        .child(view().flex_row().gap(px(GAP)).child(side("Width", false)).child(side("Height", true)))
+        .child(view().flex_row().gap(px(GAP)).child(offset("Offset X", false)).child(offset("Offset Y", true)))
+        .child(fills)
+        .child(dialog_buttons(close, || "Create layer".into(), ok));
+    overlay(|| global::<NewLayerOpen>().get().0, "New Layer", close, p)
+}
+
+/// Image > Merge Visible Layers… (GIMP's defaults: expanded as necessary, within the active group, hidden layers kept).
+#[derive(Clone, Default, PartialEq)]
+struct MergeDraft {
+    open: bool,
+    merge: usize,
+    discard_invisible: bool,
+    any_level: bool,
+}
+
+fn merge_dialog() -> impl IntoElement {
+    use gimp_engine::command::MergeType;
+    let draft = || global::<MergeDraft>().get();
+    let edit = |f: &dyn Fn(&mut MergeDraft)| {
+        let mut d = global::<MergeDraft>().get_untracked();
+        f(&mut d);
+        global::<MergeDraft>().set(d);
+    };
+    let close = move || edit(&|d| d.open = false);
+    let mut kinds = radio_row().flex_col();
+    for (i, label) in ["Expanded as necessary", "Clipped to image", "Clipped to bottom layer"].into_iter().enumerate() {
+        kinds = kinds.child(radio_chip(move || label.into(), move || draft().merge == i, move || edit(&|d| d.merge = i)));
+    }
+    let ok = move || {
+        let d = draft();
+        close();
+        let merge = [MergeType::ExpandAsNecessary, MergeType::ClipToImage, MergeType::ClipToBottomLayer][d.merge.min(2)];
+        dispatch(Intent::MergeVisibleWith { merge, discard_invisible: d.discard_invisible, active_group_only: !d.any_level });
+    };
+    let p = panel()
+        .min_w(px(DIALOG_W))
+        .child(text(|| "Merge Layers").text_color(rgb(TEXT())))
+        .child(kinds)
+        .child(toggle_chip(|| "Merge within active group only".into(), move || !draft().any_level, move || edit(&|d| d.any_level = !d.any_level)))
+        .child(toggle_chip(|| "Discard invisible layers".into(), move || draft().discard_invisible, move || edit(&|d| d.discard_invisible = !d.discard_invisible)))
+        .child(dialog_buttons(close, || "Merge".into(), ok));
+    overlay(move || draft().open, "Merge Layers", close, p)
+}
+
 fn properties_dialog() -> impl IntoElement {
     // 註解在關閉時套用一次,一次編輯只留一個復原步驟。
     let close = || {
@@ -10429,6 +10638,7 @@ fn mode_entries() -> Vec<Entry> {
         Entry::Field("Maximum colors", Rc::new(|| color_value("indexed", "colors", 256.0)), Rc::new(|v| set_color_value("indexed", "colors", v)), (2.0, 256.0)),
         Entry::Sub("Color dithering".into(), stroke_choices_for("indexed", "dither", &["None", "Floyd-Steinberg (normal)", "Floyd-Steinberg (reduced color bleeding)", "Positioned"])),
         toggle("Dither transparency", "alpha", 0.0),
+        toggle("Dither text layers", "text", 0.0),
         toggle("Remove unused and duplicate colors", "unused", 1.0),
         entry("Convert to Indexed", move || {
             let palette = match color_value("indexed", "palette", 0.0) as i64 {
@@ -10439,7 +10649,7 @@ fn mode_entries() -> Vec<Entry> {
             };
             let dither = [IndexedDither::None, IndexedDither::FloydSteinberg, IndexedDither::FloydSteinbergLowBleed, IndexedDither::Positioned]
                 [(color_value("indexed", "dither", 0.0) as usize).min(3)];
-            dispatch(Intent::ConvertToIndexed { palette, dither, dither_alpha: on("alpha", 0.0), remove_unused: on("unused", 1.0) });
+            dispatch(Intent::ConvertToIndexed { palette, dither, dither_alpha: on("alpha", 0.0), dither_text: on("text", 0.0), remove_unused: on("unused", 1.0) });
         }),
     ]
 }
@@ -11143,14 +11353,20 @@ fn menus() -> Vec<(&'static str, Vec<Entry>)> {
         )
     };
     let size_of = canvas_size;
-    let (get_w, set_w) = canvas(|d| canvas_size(d).0 as f64, |d, v| {
+    let (get_w, set_w) = canvas(|d| {
+        d.unit.show(canvas_size(d).0 as f64, session().image_size().0)
+    }, |d, v| {
+        let v = d.unit.pixels(v, session().image_size().0);
         d.w = Some(v);
         if d.keep {
             let (w, h) = session().image_size();
             d.h = Some((v * h as f64 / w.max(1) as f64).round().max(1.0));
         }
     });
-    let (get_h, set_h) = canvas(|d| canvas_size(d).1 as f64, |d, v| {
+    let (get_h, set_h) = canvas(|d| {
+        d.unit.show(canvas_size(d).1 as f64, session().image_size().1)
+    }, |d, v| {
+        let v = d.unit.pixels(v, session().image_size().1);
         d.h = Some(v);
         if d.keep {
             let (w, h) = session().image_size();
@@ -11222,7 +11438,7 @@ fn menus() -> Vec<(&'static str, Vec<Entry>)> {
         intent_entry("Crop to selection", Intent::CropToSelection),
         intent_entry("Fit canvas to layers", Intent::FitCanvasToLayers),
         intent_entry("Fit canvas to selection", Intent::FitCanvasToSelection),
-        intent_entry("Merge visible layers", Intent::MergeVisibleLayers),
+        entry("Merge visible layers…", || global::<MergeDraft>().set(MergeDraft { open: true, ..MergeDraft::default() })),
         intent_entry("Flatten image", Intent::FlattenImage),
         intent_entry("Crop to content", Intent::CropImageToContent),
         Entry::Sub("Mode".into(), mode_entries()),
@@ -11234,8 +11450,13 @@ fn menus() -> Vec<(&'static str, Vec<Entry>)> {
         }),
         entry("Image Properties…", || global::<PropertiesOpen>().set(PropertiesOpen(true))),
         Entry::Sep,
-        Entry::Field("Canvas width", get_w, set_w, (1.0, 262_144.0)),
-        Entry::Field("Canvas height", get_h, set_h, (1.0, 262_144.0)),
+        Entry::Field("Canvas width", get_w, set_w, (0.001, 262_144.0)),
+        Entry::Field("Canvas height", get_h, set_h, (0.001, 262_144.0)),
+        Entry::Sub("Canvas unit".into(), size_unit_entries(|| global::<CanvasDraft>().get().unit, |unit| {
+            let mut d = global::<CanvasDraft>().get();
+            d.unit = unit;
+            global::<CanvasDraft>().set(d);
+        })),
         check_entry("Keep canvas aspect ratio", || global::<CanvasDraft>().get().keep, || {
             let mut d = global::<CanvasDraft>().get();
             d.keep = !d.keep;
@@ -11252,6 +11473,7 @@ fn menus() -> Vec<(&'static str, Vec<Entry>)> {
         }),
         Entry::Sub("Resize layers".into(), stroke_choices_for("canvas", "layers", &["None", "All layers", "Image-sized layers", "All visible layers"])),
         Entry::Sub("Fill resized layers with".into(), stroke_choices_for("canvas", "fill", &["Transparency", "Foreground color", "Background color", "White"])),
+        check_entry("Resize text layers", || color_value("canvas", "text", 0.0) > 0.0, || set_color_value("canvas", "text", if color_value("canvas", "text", 0.0) > 0.0 { 0.0 } else { 1.0 })),
         entry("Resize canvas", move || {
             let d = global::<CanvasDraft>().get();
             let (w, h) = size_of(&d);
@@ -11271,7 +11493,7 @@ fn menus() -> Vec<(&'static str, Vec<Entry>)> {
                 _ => None,
             };
             dispatch(match layers {
-                Some(layers) => Intent::ResizeCanvasAndLayers { width, height, offset_x, offset_y, layers, fill },
+                Some(layers) => Intent::ResizeCanvasAndLayers { width, height, offset_x, offset_y, layers, fill, resize_text: color_value("canvas", "text", 0.0) > 0.0 },
                 None => Intent::ResizeCanvas { width, height, offset_x, offset_y },
             });
             global::<CanvasDraft>().set(CanvasDraft::default());
@@ -12068,6 +12290,8 @@ pub fn App() -> impl IntoElement {
             .child(gallery_dialog())
             .child(settings_dialog())
             .child(properties_dialog())
+            .child(new_layer_dialog())
+            .child(merge_dialog())
             .child(print_size_dialog())
             .child(preferences_dialog())
             .child(recent_dialog())

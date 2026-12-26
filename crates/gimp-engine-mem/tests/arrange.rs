@@ -208,7 +208,7 @@ fn merge_visible_layers_joins_the_visible_ones_in_place() {
     e.execute(Command::Fill { doc, layer: top, color: BLUE }).unwrap();
     e.execute(Command::SetLayer { doc, layer: mid, patch: gimp_engine::command::LayerPatch { visible: Some(false), ..Default::default() } }).unwrap();
     let before = e.flatten(doc).unwrap().data;
-    e.execute(Command::MergeVisibleLayers { doc, merge: MergeType::ExpandAsNecessary, discard_invisible: false }).unwrap();
+    e.execute(Command::MergeVisibleLayers { doc, merge: MergeType::ExpandAsNecessary, discard_invisible: false, active_group_only: false }).unwrap();
     let info = e.document(doc).unwrap();
     let names: Vec<_> = info.layers.iter().map(|l| l.name.as_str()).collect();
     assert_eq!(names, ["Mid", "Background"], "the hidden layer stays; the result takes the bottom layer's name and place");
@@ -216,7 +216,7 @@ fn merge_visible_layers_joins_the_visible_ones_in_place() {
     assert!(info.layers.iter().all(|l| l.id != bottom && l.id != top));
     e.undo(doc).unwrap();
     assert_eq!(e.document(doc).unwrap().layers.len(), 3);
-    e.execute(Command::MergeVisibleLayers { doc, merge: MergeType::ClipToBottomLayer, discard_invisible: true }).unwrap();
+    e.execute(Command::MergeVisibleLayers { doc, merge: MergeType::ClipToBottomLayer, discard_invisible: true, active_group_only: false }).unwrap();
     assert_eq!(e.document(doc).unwrap().layers.len(), 1, "discarding drops the hidden layer");
 }
 

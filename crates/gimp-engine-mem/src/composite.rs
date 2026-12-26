@@ -1143,6 +1143,7 @@ mod tests {
             format: PixelFormat::RGBA8,
             color_space: ColorSpace::SRGB,
             icc_profile: None,
+            hidden_profile: None,
             blend_space: BlendSpace::Perceptual,
             layers,
             channels: vec![],

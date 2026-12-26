@@ -254,7 +254,7 @@ type Indexed = (Vec<[u8; 3]>, Vec<Vec<u8>>, Option<u8>);
 
 fn index(frames: Vec<(u32, u32, Vec<u8>)>, colormap: Option<&[[u8; 3]]>) -> Result<Indexed> {
     let has_alpha = frames.iter().any(|f| f.2.chunks_exact(4).any(|p| p[3] <= 127));
-    let mut planes: Vec<Plane> = frames.into_iter().map(|(w, h, rgba)| Plane { w: w as usize, h: h as usize, offset: (0, 0), rgba }).collect();
+    let mut planes: Vec<Plane> = frames.into_iter().map(|(w, h, rgba)| Plane { w: w as usize, h: h as usize, offset: (0, 0), rgba, dither: true }).collect();
     let (mut palette, mut indices): (Vec<[u8; 3]>, Vec<Vec<u8>>) = match colormap {
         Some(map) => {
             let find = |p: &[u8]| map.iter().position(|c| c[..] == p[..3]).unwrap_or(0) as u8;

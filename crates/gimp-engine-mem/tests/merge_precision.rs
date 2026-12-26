@@ -53,7 +53,7 @@ fn merging_keeps_the_picture_at_every_precision() {
         let top = e.document(doc).unwrap().layers[0].id;
         for (what, command) in [
             ("merge down", Command::MergeDown { doc, layer: top }),
-            ("merge visible", Command::MergeVisibleLayers { doc, merge: MergeType::ExpandAsNecessary, discard_invisible: false }),
+            ("merge visible", Command::MergeVisibleLayers { doc, merge: MergeType::ExpandAsNecessary, discard_invisible: false, active_group_only: false }),
             ("flatten", Command::FlattenImage { doc, background: Rgba { r: 1.0, g: 1.0, b: 1.0, a: 1.0 } }),
         ] {
             e.execute(command).unwrap_or_else(|err| panic!("{name}, {what}: {err:?}"));

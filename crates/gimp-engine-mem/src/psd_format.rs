@@ -1145,6 +1145,8 @@ fn decode(bytes: &[u8]) -> Result<LoadedImage> {
             for (i, plane) in data.chunks_exact(len).enumerate() {
                 let data = if header.deep { plane.chunks_exact(2).flat_map(|v| [v[1], v[0]]).collect() } else { plane.to_vec() };
                 extra_channels.push(LoadedChannel {
+                    lock_pixels: false,
+                    lock_position: false,
                     name: format!("Alpha {}", i + 1),
                     mask: PixelBuffer { size: header.size, format: PixelFormat::new(ColorModel::Gray, precision, AlphaMode::None), data },
                     color: Rgba { r: 1.0, g: 0.0, b: 0.0, a: 0.5 },

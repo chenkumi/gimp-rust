@@ -134,17 +134,21 @@ pub fn merge_down(work: &mut Work, doc: DocId, layer: LayerId, out: &mut Command
 /// Image > Merge Visible Layers(`gimp_image_merge_visible_layers`,`merge_active_group` = FALSE:只合併最上層,群組當成一個圖層)。
 /// 結果放在最下面那個可見圖層原來的位置(以上方剩下的圖層數決定)。GIMP 以 `n_children - index` 當位置,
 /// 在下方還有圖層時看起來會算到更下面;這裡採「原位」,未與 GIMP 實測核對。
-pub fn merge_visible(work: &mut Work, merge: MergeType, discard_invisible: bool, out: &mut CommandOutcome) -> Result<()> {
-    // 只合併最上層(`merge_active_group` = FALSE);群組當成一個圖層。穿透群組的內容會跟下方的圖層混合
+pub fn merge_visible(work: &mut Work, merge: MergeType, discard_invisible: bool, active_group_only: bool, out: &mut CommandOutcome) -> Result<()> {
+    // 合併的是同一層的圖層:`merge_active_group` 時是作用中圖層所在的群組,否則最上層;群組當成一個圖層。穿透群組的內容會跟下方的圖層混合
     // (GIMP 的 `gimp_image_merge_layers` 取群組的 mode node,連同下方姊妹圖層一起合成),所以合成用投影後的狀態
     // (與顯示相同:穿透群組不隔離),移除的圖層則照原本的最上層可見圖層。
-    let proj = work.state.projected().into_owned();
     let st = &work.state;
-    let visible: Vec<&Layer> = st.layers.iter().rev().filter(|l| l.parent.is_none() && l.visible && l.floating_of.is_none()).collect();
+    let group = if active_group_only { st.active.and_then(|id| st.layer(id)).and_then(|l| l.parent) } else { None };
+    let proj = match group {
+        Some(g) => st.projected_group(g),
+        None => st.projected().into_owned(),
+    };
+    let visible: Vec<&Layer> = st.layers.iter().rev().filter(|l| l.parent == group && l.visible && l.floating_of.is_none()).collect();
     let Some(bottom) = visible.first() else {
         return Err(EngineError::NotAllowed("There are no visible layers to merge.".into()));
     };
-    let composed: Vec<&Layer> = proj.layers.iter().rev().filter(|l| l.parent.is_none() && l.visible && l.floating_of.is_none()).collect();
+    let composed: Vec<&Layer> = proj.layers.iter().rev().filter(|l| (group.is_some() || l.parent.is_none()) && l.visible && l.floating_of.is_none()).collect();
     let mut all: Option<Rect> = None;
     for l in &composed {
         all = union(all, l.doc_rect());
@@ -162,7 +166,7 @@ pub fn merge_visible(work: &mut Work, merge: MergeType, discard_invisible: bool,
     // 要拿掉的圖層:合併的、(要求時)看不見的最上層圖層,以及被拿掉的群組的後代。
     let mut gone: Vec<LayerId> = Vec::new();
     for l in &st.layers {
-        let invisible_top = discard_invisible && l.parent.is_none() && !l.visible && l.floating_of.is_none();
+        let invisible_top = discard_invisible && l.parent == group && !l.visible && l.floating_of.is_none();
         if ids.contains(&l.id) || invisible_top || l.parent.is_some_and(|p| gone.contains(&p)) {
             gone.push(l.id);
         }
@@ -170,7 +174,8 @@ pub fn merge_visible(work: &mut Work, merge: MergeType, discard_invisible: bool,
     let drops = |l: &Layer| gone.contains(&l.id);
     let above = st.layers[..bottom_idx].iter().filter(|l| !drops(l)).count();
     let id = work.new_layer_id();
-    let merged = compose(&proj, &composed_ids, rect, None, name, id);
+    let mut merged = compose(&proj, &composed_ids, rect, None, name, id);
+    merged.parent = group;
     let dropped: Vec<Rect> = work.state.layers.iter().filter(|l| drops(l)).map(|l| l.doc_rect()).collect();
     dropped.into_iter().for_each(|r| work.mark_dirty(r));
     work.state.layers.retain(|l| !gone.contains(&l.id));

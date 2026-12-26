@@ -23,6 +23,8 @@ pub struct Channel {
     pub visible: bool,
     pub show_masked: bool,
     pub color_tag: u8,
+    pub lock_pixels: bool,
+    pub lock_position: bool,
     /// 開檔讀到的高位元資料(見 [`Fine`])。
     pub fine: Option<Arc<Fine>>,
 }
@@ -42,13 +44,13 @@ pub const QUICK_MASK_NAME: &str = "Quick Mask";
 
 impl Channel {
     pub fn saved(id: ChannelId, name: String, mask: Option<Arc<Selection>>) -> Self {
-        Channel { id, name, mask, color: BLACK, visible: false, show_masked: true, color_tag: 0, fine: None }
+        Channel { id, name, mask, color: BLACK, visible: false, show_masked: true, color_tag: 0, lock_pixels: false, lock_position: false, fine: None }
     }
 }
 
 impl Channel {
     pub fn info(&self) -> ChannelInfo {
-        ChannelInfo { id: self.id, name: self.name.clone(), color: self.color, visible: self.visible, show_masked: self.show_masked, color_tag: self.color_tag }
+        ChannelInfo { id: self.id, name: self.name.clone(), color: self.color, visible: self.visible, show_masked: self.show_masked, color_tag: self.color_tag, lock_pixels: self.lock_pixels, lock_position: self.lock_position }
     }
 }
 

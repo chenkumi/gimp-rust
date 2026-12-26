@@ -156,6 +156,16 @@ impl State {
         Cow::Owned(out)
     }
 
+    /// 群組裡的圖層投影成合成用的狀態(只合併群組內的圖層時用);群組本身的不透明度、模式與遮罩不算在內。
+    pub(crate) fn projected_group(&self, group: gimp_engine::LayerId) -> State {
+        let mut out = self.clone();
+        out.layers.clear();
+        if let Some(i) = self.index_of(group) {
+            self.project_range(i + 1, i + self.subtree_len(i), &mut out.layers, true);
+        }
+        out
+    }
+
     /// `[from, to)` 這一段同層的圖層:群組換成投影後的普通圖層;可見、不透明度 100%、沒有遮罩的穿透群組不投影,
     /// 直接把內容展開成同層的圖層(與下方圖層混合)。
     fn project_range(&self, from: usize, to: usize, out: &mut Vec<Layer>, true_pass: bool) {

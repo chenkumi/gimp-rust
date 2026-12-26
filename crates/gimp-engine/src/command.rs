@@ -1035,7 +1035,9 @@ pub enum Command {
     /// 合併可見圖層(*Image > Merge Visible Layers*,`gimp_image_merge_visible_layers`):所有可見圖層合成一層,
     /// 取最下面那層的名稱、不透明度 100%、Normal,放在它的位置;隱藏的圖層留著,`discard_invisible` 時丟棄。
     /// 沒有可見圖層時失敗。
-    MergeVisibleLayers { doc: DocId, merge: MergeType, discard_invisible: bool },
+    ///
+    /// `active_group_only`:只合併作用中圖層所在群組裡的圖層(GIMP 預設開)。
+    MergeVisibleLayers { doc: DocId, merge: MergeType, discard_invisible: bool, active_group_only: bool },
 
     // ── 參考線(`gimpimage-guides.c`;每個命令一個 Undo 步驟) ──
     /// 新增參考線。位置不檢查範圍(GIMP 的 PDB 才限制在影像內;拖曳新增的範圍由工具負責)。
@@ -1075,6 +1077,8 @@ pub enum Command {
 
     // ── 圖層 ──
     AddLayer { doc: DocId, name: String, kind: LayerKind, at: LayerPosition },
+    /// Layer > New Layer 對話框:指定大小、位置、不透明度、模式與填色(`None` = 透明)的點陣圖層。
+    NewLayer { doc: DocId, name: String, at: LayerPosition, size: Size, offset: Point, opacity: f32, blend: crate::BlendMode, fill: Option<Rgba> },
     RemoveLayer { doc: DocId, layer: LayerId },
     DuplicateLayer { doc: DocId, layer: LayerId },
     MoveLayer { doc: DocId, layer: LayerId, to: LayerPosition },
@@ -1087,6 +1091,8 @@ pub enum Command {
     SetActiveChannel { doc: DocId, channel: Option<ChannelId> },
     /// 通道的疊色屬性(`gimp_channel_set_color`、`gimp_item_set_visible`、`gimp_channel_set_show_masked`)。
     SetChannelProps { doc: DocId, channel: ChannelId, visible: Option<bool>, color: Option<Rgba>, show_masked: Option<bool> },
+    /// 通道的鎖定(`gimp_item_set_lock_content`、`gimp_item_set_lock_position`)。
+    SetChannelLock { doc: DocId, channel: ChannelId, pixels: Option<bool>, position: Option<bool> },
     /// 通道或路徑的色彩標籤(`gimp_item_set_color_tag`;圖層走 `SetLayerProps`)。
     SetItemColorTag { doc: DocId, item: TaggedItem, tag: u8 },
     /// 把通道在選取範圍內的值設成 `value`(沒有選取時整個通道),Edit > Fill / Clear 在通道上用。
@@ -1269,7 +1275,8 @@ pub enum Command {
     MyPaintBegin { doc: DocId, layer: LayerId, brush: BrushSettings, mypaint: std::sync::Arc<MyPaintBrush> },
     /// Image > Mode > Indexed(`gimp_image_convert_indexed`)。只接受 8 位元影像;灰階影像轉完是 RGB 色表。
     /// `remove_unused` 只用在網頁與自訂色表。
-    ConvertToIndexed { doc: DocId, palette: IndexedPalette, dither: IndexedDither, dither_alpha: bool, remove_unused: bool },
+    /// `dither_text`:文字圖層也抖色(GIMP 預設關)。
+    ConvertToIndexed { doc: DocId, palette: IndexedPalette, dither: IndexedDither, dither_alpha: bool, dither_text: bool, remove_unused: bool },
     /// Image > Mode > RGB:索引色影像丟掉色表、灰階影像改回 RGB(像素都不變)。
     ConvertToRgb { doc: DocId },
     /// Image > Mode > Grayscale(`gimp_image_convert_type`)。

@@ -255,6 +255,8 @@ pub struct ChannelRow {
     pub visible: bool,
     pub show_masked: bool,
     pub color_tag: u8,
+    pub lock_pixels: bool,
+    pub lock_position: bool,
     /// The edit target: brushes and Fill / Clear paint it.
     pub active: bool,
 }
@@ -584,7 +586,7 @@ pub enum Intent {
     /// top left corner lands on it.
     ResizeCanvas { width: u32, height: u32, offset_x: i32, offset_y: i32 },
     /// The same with the Canvas Size dialog's "Resize layers" set; `fill` colours what they gain (`None` = transparent).
-    ResizeCanvasAndLayers { width: u32, height: u32, offset_x: i32, offset_y: i32, layers: CanvasLayers, fill: Option<gimp_engine::Rgba> },
+    ResizeCanvasAndLayers { width: u32, height: u32, offset_x: i32, offset_y: i32, layers: CanvasLayers, fill: Option<gimp_engine::Rgba>, resize_text: bool },
     /// Image > Crop to Content.
     CropImageToContent,
     /// Layer > Transform > Offset on the active layer, runs as a background task.
@@ -684,10 +686,17 @@ pub enum Intent {
     /// Image > Flatten Image, over the background colour.
     FlattenImage,
     /// Image > Mode > Indexed.
-    ConvertToIndexed { palette: gimp_engine::command::IndexedPalette, dither: gimp_engine::command::IndexedDither, dither_alpha: bool, remove_unused: bool },
+    ConvertToIndexed { palette: gimp_engine::command::IndexedPalette, dither: gimp_engine::command::IndexedDither, dither_alpha: bool, dither_text: bool, remove_unused: bool },
     /// Image > Mode > RGB (indexed images).
     ConvertToRgb,
     ConvertToGrayscale,
+    /// Layer > New Layer…
+    NewLayer { name: String, width: u32, height: u32, offset_x: i32, offset_y: i32, opacity: f32, blend: gimp_engine::BlendMode, fill: Option<gimp_engine::Rgba> },
+    /// Image > Merge Visible Layers… with its options (`MergeVisibleLayers` uses GIMP's defaults).
+    MergeVisibleWith { merge: gimp_engine::command::MergeType, discard_invisible: bool, active_group_only: bool },
+    /// Shift+click on a layer's eye: show only it among its siblings, or bring the others back.
+    ShowOnlyLayer(LayerId),
+    SetChannelLock { channel: gimp_engine::ChannelId, pixels: Option<bool>, position: Option<bool> },
     ConvertPrecision { precision: gimp_engine::Precision, linear: bool },
     UseSrgbProfile(bool),
     /// Image > Save Color Profile to File (the built-in profile when the image has none).
@@ -1022,6 +1031,10 @@ impl Intent {
             Intent::ConvertToIndexed { .. } => "convert-to-indexed",
             Intent::ConvertToRgb => "convert-to-rgb",
             Intent::ConvertToGrayscale => "convert-to-grayscale",
+            Intent::NewLayer { .. } => "new-layer",
+            Intent::MergeVisibleWith { .. } => "merge-visible-with",
+            Intent::ShowOnlyLayer(_) => "show-only-layer",
+            Intent::SetChannelLock { .. } => "set-channel-lock",
             Intent::ConvertPrecision { .. } => "convert-precision",
             Intent::UseSrgbProfile(_) => "use-srgb-profile",
             Intent::SaveColorProfile(_) => "save-color-profile",
@@ -1632,7 +1645,7 @@ impl Session {
             channels: info
                 .channels
                 .iter()
-                .map(|c| ChannelRow { id: c.id, name: c.name.clone(), color: c.color, visible: c.visible, show_masked: c.show_masked, color_tag: c.color_tag, active: info.active_channel == Some(c.id) })
+                .map(|c| ChannelRow { id: c.id, name: c.name.clone(), color: c.color, visible: c.visible, show_masked: c.show_masked, color_tag: c.color_tag, lock_pixels: c.lock_pixels, lock_position: c.lock_position, active: info.active_channel == Some(c.id) })
                 .collect(),
             components: s.engine.components(s.doc).unwrap_or_default(),
             colormap: info.colormap.clone().unwrap_or_default(),
@@ -3179,6 +3192,17 @@ impl Session {
         self.model().layers.iter().filter(|l| l.selected).map(|l| l.id).collect()
     }
 
+    /// `gimp_item_tree_get_insert_pos` with the active parent: into the active group (at its top), above the active
+    /// layer when that is inside a group. At the top level the new layer goes above everything (GIMP puts it above the
+    /// active layer; this app has always put it on top).
+    fn new_layer_position(&self) -> LayerPosition {
+        match self.model().layers.iter().find(|l| l.active) {
+            Some(l) if l.group => LayerPosition::IntoGroup(l.id),
+            Some(l) if l.parent.is_some() => LayerPosition::Above(l.id),
+            _ => LayerPosition::Top,
+        }
+    }
+
     fn save_color_profile(&self, path: std::path::PathBuf) {
         let Ok(info) = self.0.engine.document(self.0.doc) else { return };
         let bytes = match &info.icc_profile {
@@ -3410,11 +3434,7 @@ impl Session {
                 // `gimp_item_tree_get_insert_pos` with the active parent: into the active group (at its top), above the
                 // active layer when that is inside a group. At the top level the new layer goes above everything
                 // (GIMP puts it above the active layer; this app has always put it on top).
-                let at = match m.layers.iter().find(|l| l.active) {
-                    Some(l) if l.group => LayerPosition::IntoGroup(l.id),
-                    Some(l) if l.parent.is_some() => LayerPosition::Above(l.id),
-                    _ => LayerPosition::Top,
-                };
+                let at = self.new_layer_position();
                 let name = if group { format!("Layer Group {}", m.layers.iter().filter(|l| l.group).count() + 1) } else { format!("Layer {}", m.layers.len() + 1) };
                 sync(Command::AddLayer { doc, name, kind: if group { LayerKind::Group } else { LayerKind::Raster }, at })
             }
@@ -3467,12 +3487,12 @@ impl Session {
                 let (size, offset) = (Size { w: width, h: height }, Point { x: offset_x, y: offset_y });
                 self.host().edit("Resize Image", Command::ResizeCanvas { doc, size, offset });
             }
-            Intent::ResizeCanvasAndLayers { width, height, offset_x, offset_y, layers, fill } => {
+            Intent::ResizeCanvasAndLayers { width, height, offset_x, offset_y, layers, fill, resize_text } => {
                 // `gimp_image_resize_with_layers`: every layer moves with the canvas, then the chosen ones cover it.
                 let (size, offset) = (Size { w: width, h: height }, Point { x: offset_x, y: offset_y });
                 let (old_w, old_h) = self.image_size();
                 let mut commands = vec![Command::ResizeCanvas { doc, size, offset }];
-                for l in m.layers.iter().filter(|l| !l.group && l.text.is_none() && !l.floating) {
+                for l in m.layers.iter().filter(|l| !l.group && (resize_text || l.text.is_none()) && !l.floating) {
                     let chosen = match layers {
                         CanvasLayers::All => true,
                         CanvasLayers::ImageSized => (l.size.w, l.size.h) == (old_w, old_h),
@@ -3480,6 +3500,10 @@ impl Session {
                     };
                     if chosen {
                         let at = Point { x: l.offset.x + offset_x, y: l.offset.y + offset_y };
+                        // 未對齊:GIMP 的文字圖層放大後仍可編輯(標成改過),這裡先轉成點陣圖層。
+                        if l.text.is_some() {
+                            commands.push(Command::Rasterize { doc, layer: l.id });
+                        }
                         commands.push(Command::ResizeLayer { doc, layer: l.id, size, offset: at, fill });
                     }
                 }
@@ -3516,12 +3540,39 @@ impl Session {
                 let Some(layer) = active else { return };
                 self.host().edit("Merge Down", Command::MergeDown { doc, layer });
             }
-            Intent::ConvertToIndexed { palette, dither, dither_alpha, remove_unused } => {
-                self.host().edit("Convert Image to Indexed", Command::ConvertToIndexed { doc, palette, dither, dither_alpha, remove_unused });
+            Intent::ConvertToIndexed { palette, dither, dither_alpha, dither_text, remove_unused } => {
+                self.host().edit("Convert Image to Indexed", Command::ConvertToIndexed { doc, palette, dither, dither_alpha, dither_text, remove_unused });
             }
             Intent::ConvertToRgb => self.host().edit("Convert Image to RGB", Command::ConvertToRgb { doc }),
             Intent::ConvertToGrayscale => self.start_task("Converting to grayscale", Command::ConvertToGrayscale { doc }, name, t0),
             Intent::ConvertPrecision { precision, linear } => self.start_task("Converting precision", Command::ConvertPrecision { doc, precision, linear }, name, t0),
+            Intent::NewLayer { name, width, height, offset_x, offset_y, opacity, blend, fill } => {
+                let at = self.new_layer_position();
+                let name = if name.is_empty() { format!("Layer {}", m.layers.len() + 1) } else { name };
+                let (size, offset) = (Size { w: width, h: height }, Point { x: offset_x, y: offset_y });
+                sync(Command::NewLayer { doc, name, at, size, offset, opacity, blend, fill })
+            }
+            Intent::MergeVisibleWith { merge, discard_invisible, active_group_only } => {
+                self.host().edit("Merge Visible Layers", Command::MergeVisibleLayers { doc, merge, discard_invisible, active_group_only });
+            }
+            Intent::ShowOnlyLayer(layer) => {
+                let Some(target) = m.layers.iter().find(|l| l.id == layer) else { return };
+                // `gimp_item_toggle_exclusive_visible`: its groups and itself are shown; visible siblings are hidden, and
+                // if there are none, every sibling comes back.
+                let siblings: Vec<_> = m.layers.iter().filter(|l| l.id != layer && l.parent == target.parent && !l.floating && !l.flags.lock_visibility).collect();
+                let hide = siblings.iter().any(|l| l.visible);
+                let mut shown = vec![layer];
+                let mut parent = target.parent;
+                while let Some(id) = parent {
+                    shown.push(id);
+                    parent = m.layers.iter().find(|l| l.id == id).and_then(|l| l.parent);
+                }
+                let show = |id: LayerId, on: bool| Command::SetLayer { doc, layer: id, patch: LayerPatch { visible: Some(on), ..Default::default() } };
+                let mut commands: Vec<Command> = shown.iter().map(|&id| show(id, true)).collect();
+                commands.extend(siblings.iter().filter(|l| l.visible == hide).map(|l| show(l.id, !hide)));
+                self.host().edit_many("Set Item Exclusive Visibility", commands);
+            }
+            Intent::SetChannelLock { channel, pixels, position } => self.host().edit("Lock/Unlock Channel", Command::SetChannelLock { doc, channel, pixels, position }),
             Intent::UseSrgbProfile(on) => sync(Command::SetUseSrgbProfile { doc, on }),
             Intent::SaveColorProfile(path) => self.save_color_profile(path),
             Intent::SelectColormapEntry(i) => self.edit_model(|m| m.colormap_entry = Some(i)),
@@ -4049,7 +4100,7 @@ impl Session {
             Intent::SetBorderEdgeLock(v) => self.edit_model(|m| m.border_edge_lock = v),
             Intent::MergeVisibleLayers => {
                 let merge = gimp_engine::command::MergeType::default();
-                self.host().edit("Merge Visible Layers", Command::MergeVisibleLayers { doc, merge, discard_invisible: false });
+                self.host().edit("Merge Visible Layers", Command::MergeVisibleLayers { doc, merge, discard_invisible: false, active_group_only: true });
             }
             Intent::FloatSelection => {
                 let Some(layer) = active else { return };

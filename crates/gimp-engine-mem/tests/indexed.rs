@@ -21,7 +21,7 @@ fn an_indexed_document_keeps_to_its_colormap_and_survives_xcf() {
         .unwrap()
         .created_docs[0];
     let layer = e.document(doc).unwrap().layers[0].id;
-    let convert = Command::ConvertToIndexed { doc, palette: IndexedPalette::Mono, dither: IndexedDither::None, dither_alpha: false, remove_unused: true };
+    let convert = Command::ConvertToIndexed { doc, palette: IndexedPalette::Mono, dither: IndexedDither::None, dither_alpha: false, dither_text: false, remove_unused: true };
     e.execute(convert.clone()).unwrap();
     assert_eq!(e.document(doc).unwrap().colormap, Some(vec![[0, 0, 0], [255, 255, 255]]));
     assert!(e.execute(convert).is_err(), "already indexed");
