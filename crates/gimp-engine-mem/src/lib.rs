@@ -42,7 +42,7 @@ fn builtin_formats() -> Vec<Arc<dyn FileFormat>> {
     vec![
         Arc::new(png_format::PngFormat), Arc::new(raster_formats::JpegFormat), Arc::new(raster_formats::WebpFormat),
         Arc::new(bmp_format::BmpFormat), Arc::new(tiff_format::TiffFormat), Arc::new(gif_format::GifFormat),
-        Arc::new(psd_format::PsdFormat), Arc::new(psd_format::PsbFormat), Arc::new(xcf::XcfFormat), Arc::new(ora_format::OraFormat),
+        Arc::new(psd_format::PsdFormat), Arc::new(psd_format::PsbFormat), Arc::new(xcf::XcfFormat), Arc::new(ora_format::OraFormat), Arc::new(pcx_format::PcxFormat), Arc::new(pcx_format::DcxFormat),
         Arc::new(xcf_compressed::CompressedXcf(xcf_compressed::Compression::Gzip)), Arc::new(xcf_compressed::CompressedXcf(xcf_compressed::Compression::Bzip2)), Arc::new(xcf_compressed::CompressedXcf(xcf_compressed::Compression::Xz)),
         Arc::new(TgaFormat), Arc::new(QoiFormat), Arc::new(PbmFormat), Arc::new(PgmFormat), Arc::new(PpmFormat), Arc::new(PamFormat), Arc::new(IcoFormat),
     ]
@@ -74,6 +74,8 @@ pub fn file_formats() -> Vec<FormatEntry> {
                 "psb" => "Photoshop large document",
                 "xcf" => "GIMP image",
                 "ora" => "OpenRaster image",
+                "pcx" => "ZSoft PCX image",
+                "dcx" => "ZSoft DCX image",
                 "xcf-gz" | "xcf-bz2" | "xcf-xz" => "Compressed GIMP image",
                 "tga" => "TarGA image",
                 "qoi" => "QOI image",
@@ -168,6 +170,7 @@ mod png_format;
 mod raster_formats;
 mod xcf;
 mod ora_format;
+mod pcx_format;
 mod zipfile;
 mod xcf_compressed;
 mod xcf_filters;
