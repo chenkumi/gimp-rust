@@ -1556,6 +1556,7 @@ dependencies = [
  "image-webp",
  "jpeg-encoder",
  "lcms2",
+ "libwebp-sys",
  "png 0.17.16",
  "qoi",
  "rayon",
