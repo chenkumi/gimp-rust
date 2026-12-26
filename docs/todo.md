@@ -270,15 +270,15 @@
 
 ## 7. 主選單指令
 
-- [ ] Image:Mode > Grayscale(引擎沒有轉灰階指令)(P1・M)
-- [ ] Image:Precision 轉換(8 / 16 / 32 位元整數、16 / 32 / 64 位元浮點;引擎沒有指令,只能在新增影像時指定)(P1・M)
-- [ ] Image:Encoding 轉換(線性 / 非線性 / 感知)(P1・M)
+- [x] Image:Mode > Grayscale(引擎沒有轉灰階指令)(P1・M)
+- [x] Image:Precision 轉換(8 / 16 / 32 位元整數、16 / 32 / 64 位元浮點;引擎沒有指令,只能在新增影像時指定)(P1・M)
+- [x] Image:Encoding 轉換(線性 / 非線性 / 感知)(P1・M)
 
 - [ ] View:自訂縮放倍率(P1・S)
 - [ ] View:輸入任意角度旋轉視圖(P1・S)
 - [ ] Edit:Paste as Single Layer(含原地)(P2・S)
-- [ ] Image:Save Color Profile to File(P2・S)
-- [ ] Image:Use sRGB Profile(P2・S)
+- [x] Image:Save Color Profile to File(P2・S)
+- [x] Image:Use sRGB Profile(P2・S)
 - [ ] Layer:Revert Rasterize(P2・S)
 - [ ] View:Show Menubar、Show Scrollbars(P2・S)
 - [ ] View:色彩管理開關(P2・S)
@@ -341,7 +341,7 @@
 
 - [ ] Scale Image:解析度、單位、百分比(P2・S)
 - [ ] Canvas Size:單位(P2・S)
-- [ ] Image Properties:色彩空間、精度、描述檔、檔案大小、復原步數(P2・S)
+- [x] Image Properties:色彩空間、精度、描述檔、檔案大小、復原步數(P2・S)
 - [ ] Layers:合成模式加「Union」(P2・S)
 - [ ] 顏色選擇器:色輪、Watercolor(P2・S)
 - [ ] 使用者範本的編輯與複製(P2・S)

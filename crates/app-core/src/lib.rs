@@ -403,6 +403,16 @@ pub struct Model {
     pub foreground: [u8; 3],
     /// Image size in pixels, resolution (ppi) and unit: the layout settings (XCF stores all three).
     pub image_size: (u32, u32),
+    /// Image > Mode and Precision: the pixel format, whether colour channels are stored linear, and the colour profile.
+    /// `None` only before the first refresh.
+    pub precision: Option<gimp_engine::Precision>,
+    pub gray: bool,
+    pub linear: bool,
+    pub indexed: bool,
+    /// The embedded profile's description; empty = built-in sRGB / grayscale.
+    pub profile_name: String,
+    /// "Use sRGB Profile" has a profile set aside.
+    pub using_srgb: bool,
     pub resolution: gimp_engine::Resolution,
     pub unit: gimp_engine::Unit,
     /// Image > Image Properties > Comment (`gimp-comment`).
@@ -677,6 +687,11 @@ pub enum Intent {
     ConvertToIndexed { palette: gimp_engine::command::IndexedPalette, dither: gimp_engine::command::IndexedDither, dither_alpha: bool, remove_unused: bool },
     /// Image > Mode > RGB (indexed images).
     ConvertToRgb,
+    ConvertToGrayscale,
+    ConvertPrecision { precision: gimp_engine::Precision, linear: bool },
+    UseSrgbProfile(bool),
+    /// Image > Save Color Profile to File (the built-in profile when the image has none).
+    SaveColorProfile(std::path::PathBuf),
     /// The Colormap panel: pick an entry, then change it to the foreground colour, add the foreground or delete it.
     SelectColormapEntry(usize),
     SetColormapEntry,
@@ -1006,6 +1021,10 @@ impl Intent {
             Intent::FlattenImage => "flatten-image",
             Intent::ConvertToIndexed { .. } => "convert-to-indexed",
             Intent::ConvertToRgb => "convert-to-rgb",
+            Intent::ConvertToGrayscale => "convert-to-grayscale",
+            Intent::ConvertPrecision { .. } => "convert-precision",
+            Intent::UseSrgbProfile(_) => "use-srgb-profile",
+            Intent::SaveColorProfile(_) => "save-color-profile",
             Intent::SelectColormapEntry(_) => "select-colormap-entry",
             Intent::SetColormapEntry => "set-colormap-entry",
             Intent::AddColormapEntry => "add-colormap-entry",
@@ -1683,6 +1702,12 @@ impl Session {
             tool_info: m.tool_info.clone(),
             foreground: m.foreground,
             image_size: (info.size.w, info.size.h),
+            precision: Some(info.format.precision),
+            gray: info.format.is_gray(),
+            linear: info.color_space.transfer == gimp_engine::TransferFunction::Linear,
+            indexed: info.colormap.is_some(),
+            profile_name: info.icc_profile.as_deref().map(|p| gimp_engine_mem::profile_name(p)).unwrap_or_default(),
+            using_srgb: info.has_hidden_profile,
             resolution: info.resolution,
             unit: info.unit,
             comment: info.comment.clone(),
@@ -3154,6 +3179,19 @@ impl Session {
         self.model().layers.iter().filter(|l| l.selected).map(|l| l.id).collect()
     }
 
+    fn save_color_profile(&self, path: std::path::PathBuf) {
+        let Ok(info) = self.0.engine.document(self.0.doc) else { return };
+        let bytes = match &info.icc_profile {
+            Some(p) => p.to_vec(),
+            None => gimp_engine_mem::builtin_profile(info.format.is_gray(), info.color_space.transfer == gimp_engine::TransferFunction::Linear),
+        };
+        let message = match std::fs::write(&path, bytes) {
+            Ok(()) => format!("Color profile saved to {}", path.display()),
+            Err(e) => format!("Cannot save the color profile: {e}"),
+        };
+        self.edit_model(|m| m.message = Some(message));
+    }
+
     /// Several layer commands as one undo step; returns the layers they created.
     fn layer_batch(&self, name: &'static str, label: &str, commands: Vec<Command>) -> Option<Vec<LayerId>> {
         let t0 = Instant::now();
@@ -3482,6 +3520,10 @@ impl Session {
                 self.host().edit("Convert Image to Indexed", Command::ConvertToIndexed { doc, palette, dither, dither_alpha, remove_unused });
             }
             Intent::ConvertToRgb => self.host().edit("Convert Image to RGB", Command::ConvertToRgb { doc }),
+            Intent::ConvertToGrayscale => self.start_task("Converting to grayscale", Command::ConvertToGrayscale { doc }, name, t0),
+            Intent::ConvertPrecision { precision, linear } => self.start_task("Converting precision", Command::ConvertPrecision { doc, precision, linear }, name, t0),
+            Intent::UseSrgbProfile(on) => sync(Command::SetUseSrgbProfile { doc, on }),
+            Intent::SaveColorProfile(path) => self.save_color_profile(path),
             Intent::SelectColormapEntry(i) => self.edit_model(|m| m.colormap_entry = Some(i)),
             Intent::SetColormapEntry | Intent::AddColormapEntry | Intent::DeleteColormapEntry => {
                 use gimp_engine::command::ColormapChange;

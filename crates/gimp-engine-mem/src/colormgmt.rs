@@ -93,6 +93,23 @@ pub fn is_srgb_profile(bytes: &[u8]) -> bool {
     colors.iter().zip(&out).all(|(a, b)| a.iter().zip(b).all(|(&x, &y)| x.abs_diff(y) <= 1))
 }
 
+/// 描述檔的名稱(`desc` 標籤);讀不出來時是 "(unnamed profile)"。
+pub fn profile_name(bytes: &[u8]) -> String {
+    lcms2::Profile::new_icc(bytes).ok().and_then(|p| p.info(lcms2::InfoType::Description, lcms2::Locale::none())).filter(|n| !n.is_empty()).unwrap_or_else(|| "(unnamed profile)".into())
+}
+
+/// 沒有嵌入描述檔時影像實際使用的內建描述檔(Save Color Profile to File)。
+pub fn builtin_profile(gray: bool, linear: bool) -> Vec<u8> {
+    let ctx = ThreadContext::new();
+    let profile = match (gray, linear) {
+        (false, false) => Ok(Profile::new_srgb_context(&ctx)),
+        (false, true) => linear_variant(&ctx, None),
+        (true, false) => builtin_or_icc_gray(&ctx, None),
+        (true, true) => ToneCurve::new_parametric(1, &[1.0]).ok().and_then(|line| Profile::new_gray_context(&ctx, &CIExyY { x: 0.3127, y: 0.3290, Y: 1.0 }, &line).ok()).ok_or_else(|| bad("cannot build a gray profile")),
+    };
+    profile.ok().and_then(|p| p.icc().ok()).expect("the built-in profiles can be written")
+}
+
 /// 只檢查描述檔位元組能開啟(軟校樣的模擬描述檔:RGB、CMYK、灰階都可以)。
 pub(crate) fn validate_any(bytes: &[u8]) -> Result<()> {
     Profile::new_icc(bytes).map(|_| ()).map_err(|_| bad("the data is not a valid ICC profile"))

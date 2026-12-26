@@ -461,6 +461,10 @@ pub fn label_of(cmd: &Command) -> String {
         Command::MyPaintBegin { .. } => "MyPaint Brush",
         Command::ConvertToIndexed { .. } => "Convert Image to Indexed",
         Command::ConvertToRgb { .. } => "Convert Image to RGB",
+        Command::ConvertToGrayscale { .. } => "Convert Image to Grayscale",
+        Command::ConvertPrecision { .. } => "Convert Image Precision",
+        Command::SetUseSrgbProfile { on: true, .. } => "Enable 'Use sRGB Profile'",
+        Command::SetUseSrgbProfile { .. } => "Disable 'Use sRGB Profile'",
         Command::EditColormap { change, .. } => match change {
             gimp_engine::command::ColormapChange::Set { .. } => "Change Colormap entry",
             gimp_engine::command::ColormapChange::Add(_) => "Add Color to Colormap",
@@ -584,6 +588,9 @@ fn supports_16_bit(cmd: &Command) -> bool {
         | Command::SetImageComment { .. }
         | Command::AssignProfile { .. }
         | Command::ConvertProfile { .. }
+        | Command::ConvertToGrayscale { .. }
+        | Command::ConvertPrecision { .. }
+        | Command::SetUseSrgbProfile { .. }
         | Command::CloneBegin { .. }
         | Command::RetouchBegin { .. }
         | Command::AirbrushBegin { .. }
@@ -719,6 +726,9 @@ fn supports_float(cmd: &Command) -> bool {
             | Command::SetImageComment { .. }
             | Command::AssignProfile { .. }
             | Command::ConvertProfile { .. }
+            | Command::ConvertToGrayscale { .. }
+            | Command::ConvertPrecision { .. }
+            | Command::SetUseSrgbProfile { .. }
             | Command::SetMirrorGuide { .. }
             | Command::Select { .. }
     )
@@ -2473,11 +2483,16 @@ fn apply_inner(work: &mut Work, cmd: Command, env: &Env<'_>) -> Result<CommandOu
         }
         Command::EditColormap { change, .. } => edit_colormap(work, change)?,
         Command::ConvertToRgb { .. } => {
-            if work.state.colormap.take().is_none() {
-                return Err(EngineError::NotAllowed("the image is not indexed".into()));
+            if work.state.format.is_gray() {
+                crate::convert_image::gray_to_rgb(work)?;
+            } else if work.state.colormap.take().is_none() {
+                return Err(EngineError::NotAllowed("the image is already RGB".into()));
             }
             work.mark_structure();
         }
+        Command::ConvertToGrayscale { .. } => crate::convert_image::to_grayscale(work)?,
+        Command::ConvertPrecision { precision, linear, .. } => crate::convert_image::convert_precision(work, precision, linear)?,
+        Command::SetUseSrgbProfile { on, .. } => crate::convert_image::use_srgb_profile(work, on)?,
         Command::MyPaintBegin { layer, mut brush, mypaint, .. } => {
             let l = work.layer(layer, env.doc)?;
             if work.state.active_channel.is_some() || l.mask.as_ref().is_some_and(|m| m.edit) {

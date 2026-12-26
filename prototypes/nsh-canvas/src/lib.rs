@@ -8790,6 +8790,14 @@ fn image_properties() -> Vec<(&'static str, String)> {
     let m = model();
     let (w, h) = m.image_size;
     let mm = |px: u32, ppi: f64| px as f64 / ppi * 25.4;
+    let precision = m.precision.and_then(|p| PRECISIONS.iter().find(|q| q.0 == p)).map_or("", |q| q.1);
+    let (bits, kind) = precision.split_once(' ').unwrap_or((precision, ""));
+    let size = m.file.as_ref().and_then(|f| std::fs::metadata(f).ok()).map(|f| format!("{:.1} KiB", f.len() as f64 / 1024.0));
+    let profile = match m.profile_name.as_str() {
+        "" if m.gray => "Built-in grayscale".to_owned(),
+        "" => "Built-in sRGB".to_owned(),
+        name => name.to_owned(),
+    };
     vec![
         ("Size in pixels", format!("{w} × {h} pixels")),
         ("Print size", format!("{:.2} × {:.2} mm", mm(w, m.resolution.x), mm(h, m.resolution.y))),
@@ -8798,6 +8806,12 @@ fn image_properties() -> Vec<(&'static str, String)> {
         ("Layers", m.layers.len().to_string()),
         ("Channels", m.channels.len().to_string()),
         ("Paths", m.paths.len().to_string()),
+        ("Color space", if m.indexed { "Indexed color" } else if m.gray { "Grayscale" } else { "RGB color" }.to_owned()),
+        ("Precision", format!("{bits} {} {kind}", if m.linear { "linear" } else { "non-linear" })),
+        ("Color profile", profile),
+        ("File size", size.unwrap_or_else(|| "(not saved)".into())),
+        ("Undo steps", m.history_current.to_string()),
+        ("Redo steps", (m.history.len() - m.history_current).to_string()),
     ]
 }
 
@@ -10355,6 +10369,51 @@ fn stroke_choices_for(filter: &'static str, key: &'static str, labels: &[&str]) 
     labels.iter().enumerate().map(|(i, l)| check_entry(l, move || color_value(filter, key, 0.0) as usize == i, move || set_color_value(filter, key, i as f64))).collect()
 }
 
+/// GIMP's precisions, in its menu order.
+const PRECISIONS: [(gimp_engine::Precision, &str); 6] = [
+    (gimp_engine::Precision::U8, "8-bit integer"),
+    (gimp_engine::Precision::U16, "16-bit integer"),
+    (gimp_engine::Precision::U32, "32-bit integer"),
+    (gimp_engine::Precision::F16, "16-bit floating point"),
+    (gimp_engine::Precision::F32, "32-bit floating point"),
+    (gimp_engine::Precision::F64, "64-bit floating point"),
+];
+
+fn precision_entries() -> Vec<Entry> {
+    PRECISIONS
+        .iter()
+        .map(|&(precision, label)| {
+            check_entry(label, move || model().precision == Some(precision), move || dispatch(Intent::ConvertPrecision { precision, linear: model().linear }))
+        })
+        .collect()
+}
+
+/// Image > Encoding. "Perceptual" is the same curve as non-linear for the built-in sRGB, so it is not listed.
+fn encoding_entries() -> Vec<Entry> {
+    [("Linear light", true), ("Non-linear", false)]
+        .into_iter()
+        .map(|(label, linear)| {
+            check_entry(label, move || model().linear == linear, move || {
+                if let Some(precision) = model().precision {
+                    dispatch(Intent::ConvertPrecision { precision, linear });
+                }
+            })
+        })
+        .collect()
+}
+
+fn save_color_profile() {
+    let name = format!("{}.icc", model().doc_name);
+    spawn_detached(async move {
+        let picked = FileDialog::new().title("Save Color Profile").button_label("Save").file_name(name).filter(FileFilter::new("ICC color profile", ["icc", "icm"])).save_file().await;
+        match picked {
+            Ok(Some(path)) => dispatch(Intent::SaveColorProfile(path)),
+            Ok(None) => {}
+            Err(e) => global::<FileStatus>().set(FileStatus(format!("Saving the profile failed: {e}"))),
+        }
+    });
+}
+
 /// Image > Mode: the options of the indexed conversion (GIMP's dialog) and the two conversions.
 fn mode_entries() -> Vec<Entry> {
     use gimp_engine::command::{IndexedDither, IndexedPalette};
@@ -10364,6 +10423,7 @@ fn mode_entries() -> Vec<Entry> {
     };
     vec![
         intent_entry("RGB", Intent::ConvertToRgb),
+        intent_entry("Grayscale", Intent::ConvertToGrayscale),
         Entry::Sep,
         Entry::Sub("Palette".into(), stroke_choices_for("indexed", "palette", &["Generate optimum palette", "Web-optimized", "Black and white (1-bit)", "Current palette"])),
         Entry::Field("Maximum colors", Rc::new(|| color_value("indexed", "colors", 256.0)), Rc::new(|v| set_color_value("indexed", "colors", v)), (2.0, 256.0)),
@@ -11166,6 +11226,8 @@ fn menus() -> Vec<(&'static str, Vec<Entry>)> {
         intent_entry("Flatten image", Intent::FlattenImage),
         intent_entry("Crop to content", Intent::CropImageToContent),
         Entry::Sub("Mode".into(), mode_entries()),
+        Entry::Sub("Precision".into(), precision_entries()),
+        Entry::Sub("Encoding".into(), encoding_entries()),
         entry("Print Size…", || {
             global::<LayoutDraft>().set(LayoutDraft::default());
             global::<PrintSizeOpen>().set(PrintSizeOpen(true));
@@ -11257,6 +11319,8 @@ fn menus() -> Vec<(&'static str, Vec<Entry>)> {
             global::<ConvertOpen>().set(ConvertOpen(true));
         }),
         entry("Discard color profile", || dispatch(Intent::AssignProfile(None))),
+        check_entry("Use sRGB Profile", || model().profile_name.is_empty(), || dispatch(Intent::UseSrgbProfile(!model().profile_name.is_empty()))),
+        entry("Save color profile to file…", save_color_profile),
     ];
     vec![
         ("File", vec![

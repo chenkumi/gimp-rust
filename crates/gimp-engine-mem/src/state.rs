@@ -148,6 +148,8 @@ pub struct State {
     pub color_space: ColorSpace,
     /// 嵌入的 ICC 描述檔(只保留,不轉換)。
     pub icc_profile: Option<Arc<Vec<u8>>>,
+    /// 「Use sRGB Profile」暫時收起的描述檔(GIMP 的 hidden profile,不寫進檔案)。
+    pub hidden_profile: Option<Arc<Vec<u8>>>,
     pub blend_space: BlendSpace,
     /// 由上到下。
     pub layers: Vec<Layer>,
@@ -357,6 +359,7 @@ impl State {
             format: self.format,
             color_space: self.color_space,
             icc_profile: self.icc_profile.clone(),
+            has_hidden_profile: self.hidden_profile.is_some(),
             simulation: Default::default(),
             blend_space: self.blend_space,
             layers: self.layer_tree(),

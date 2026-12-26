@@ -16,6 +16,7 @@ mod indexed;
 mod mypaint;
 mod retouch;
 mod colormgmt;
+mod convert_image;
 mod brush;
 mod interpolate;
 mod bucket;
@@ -207,7 +208,7 @@ pub use text::{caret_index_at as text_caret_index_at, caret_position as text_car
 pub use colorprocs::{curve_samples, curve_samples_typed};
 pub use nbhd::{lab_to_rgb, rgb_to_lab};
 pub use colorprocs::{hsv_to_rgb, rgb_to_hsv};
-pub use colormgmt::{ink_to_srgb, is_srgb_profile, srgb_to_ink};
+pub use colormgmt::{builtin_profile, ink_to_srgb, is_srgb_profile, profile_name, srgb_to_ink};
 pub use histogram::{Histogram, HistogramChannel, BINS as HISTOGRAM_BINS};
 
 /// 檢查描述檔位元組能不能當作軟校樣的模擬描述檔(只要是有效的 ICC)。
@@ -1185,6 +1186,7 @@ impl Inner {
                     format,
                     color_space,
                     icc_profile: icc_profile.map(Arc::new),
+                    hidden_profile: None,
                     blend_space,
                     layers: vec![],
                     channels: vec![],
@@ -1471,7 +1473,7 @@ fn doc_of(cmd: &Command) -> Option<DocId> {
         | MergeEffects { doc, .. } | Select { doc, .. } | ApplyFilter { doc, .. } | Transform { doc, .. } | Warp { doc, .. } | Flip { doc, .. } | FloatSelection { doc, .. } | Paste { doc, .. } | PasteNamed { doc, .. } | CopyNamed { doc, .. } | FillSelectionOutline { doc, .. } | PasteInto { doc, .. } | Copy { doc, .. } | AnchorFloating { doc } | FloatingToLayer { doc } | CancelFloating { doc } | BucketFill { doc, .. } | Gradient { doc, .. } | AddTextLayer { doc, .. } | SetText { doc, .. } | AddVectorLayer { doc, .. } | SetVectorLayer { doc, .. } | PatternFill { doc, .. } | StrokeSelection { doc, .. } | AddSamplePoint { doc, .. } | MoveSamplePoint { doc, .. } | RemoveSamplePoint { doc, .. } | SetSamplePointMode { doc, .. } | EditPath { doc, .. } | TransformPath { doc, .. } | SetActivePath { doc, .. } | SetPathVisible { doc, .. } | SetItemColorTag { doc, .. } | DeletePath { doc, .. } | RenamePath { doc, .. } | DuplicatePath { doc, .. } | SelectionToPath { doc, .. } | TextToPath { doc, .. } | DistortSelection { doc, .. } | FillPath { doc, .. } | DrawShape { doc, .. } | StrokePath { doc, .. } | StrokeWithBrush { doc, .. } | SaveSelectionToChannel { doc } | SetActiveChannel { doc, .. } | SetChannelProps { doc, .. } | FillChannel { doc, .. } | SetQuickMask { doc, .. } | SetQuickMaskInverted { doc, .. } | DeleteChannel { doc, .. } | RenameChannel { doc, .. } | DuplicateChannel { doc, .. } | LayerFromChannel { doc, .. } | NewChannel { doc } | MoveChannel { doc, .. } | AddPath { doc, .. } | MovePath { doc, .. } | MergeVisiblePaths { doc } | ImportPaths { doc, .. }
         | Fill { doc, .. } | StrokeBegin { doc, .. } | CloneBegin { doc, .. } | RetouchBegin { doc, .. } | AirbrushBegin { doc, .. } | AntiEraseBegin { doc, .. } | InkBegin { doc, .. } | MyPaintBegin { doc, .. } | ConvertToIndexed { doc, .. } | ConvertToRgb { doc } | EditColormap { doc, .. } | StrokeStamp { doc, .. } | AlignLayers { doc, .. } | StrokeSegment { doc, .. } | RetouchSetEffect { doc, .. } | StrokeEnd { doc, .. }
         | ResizeLayer { doc, .. } | ScaleImage { doc, .. } | ScaleLayer { doc, .. } | FlipImage { doc, .. } | RotateImage { doc, .. } | RotateImageBy { doc, .. } | TransformImage { doc, .. } | Rasterize { doc, .. } | FlipLayer { doc, .. } | RotateLayer { doc, .. } | FlattenImage { doc, .. } | AddAlphaChannel { doc, .. } | RemoveAlphaChannel { doc, .. } | MergeVisibleLayers { doc, .. } | CopyFloatSelection { doc, .. } | NewLayerFromVisible { doc } | CropLayerToContent { doc, .. } | SaveCopy { doc, .. } | CopyVisible { doc } | CropImageToContent { doc }
-        | ResizeCanvas { doc, .. } | Crop { doc, .. } | ImportLayers { doc, .. } | AddGuide { doc, .. } | SetGrid { doc, .. } | SetResolution { doc, .. } | SetImageComment { doc, .. } | AssignProfile { doc, .. } | ConvertProfile { doc, .. } | MoveGuide { doc, .. } | RemoveGuide { doc, .. } => Some(*doc),
+        | ResizeCanvas { doc, .. } | Crop { doc, .. } | ImportLayers { doc, .. } | AddGuide { doc, .. } | SetGrid { doc, .. } | SetResolution { doc, .. } | SetImageComment { doc, .. } | AssignProfile { doc, .. } | ConvertProfile { doc, .. } | ConvertToGrayscale { doc } | ConvertPrecision { doc, .. } | SetUseSrgbProfile { doc, .. } | MoveGuide { doc, .. } | RemoveGuide { doc, .. } => Some(*doc),
         Call(ProcedureCall { args, .. }) => args.iter().find_map(|(k, v)| match (k.as_str(), v) {
             ("doc", Value::Doc(d)) => Some(*d),
             _ => None,
@@ -1789,6 +1791,7 @@ fn state_from_loaded(img: LoadedImage) -> Result<State> {
         format: img.format,
         color_space: img.color_space,
         icc_profile: img.icc_profile.map(Arc::new),
+        hidden_profile: None,
         blend_space: img.blend_space,
         layers: vec![],
         channels: img.channels.iter().enumerate().map(|(i, c)| {

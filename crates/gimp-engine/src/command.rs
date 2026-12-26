@@ -1270,8 +1270,14 @@ pub enum Command {
     /// Image > Mode > Indexed(`gimp_image_convert_indexed`)。只接受 8 位元影像;灰階影像轉完是 RGB 色表。
     /// `remove_unused` 只用在網頁與自訂色表。
     ConvertToIndexed { doc: DocId, palette: IndexedPalette, dither: IndexedDither, dither_alpha: bool, remove_unused: bool },
-    /// Image > Mode > RGB:索引色影像丟掉色表(像素不變)。
+    /// Image > Mode > RGB:索引色影像丟掉色表、灰階影像改回 RGB(像素都不變)。
     ConvertToRgb { doc: DocId },
+    /// Image > Mode > Grayscale(`gimp_image_convert_type`)。
+    ConvertToGrayscale { doc: DocId },
+    /// Image > Precision 與 Encoding(`gimp_image_convert_precision`):`linear` 是顏色通道是否存線性值。
+    ConvertPrecision { doc: DocId, precision: crate::Precision, linear: bool },
+    /// Image > Color Management > Use sRGB Profile:暫時收起嵌入的描述檔(`false` 還原)。
+    SetUseSrgbProfile { doc: DocId, on: bool },
     /// 色表面板的改色、加色、刪色(`gimpimage-colormap.c`)。
     EditColormap { doc: DocId, change: ColormapChange },
     /// 對齊或分散圖層(`gimpimage-arrange.c`),一個 Undo 步驟。`anchor` 是各圖層上拿來對齊的點(0..1,GIMP 預設中央;
