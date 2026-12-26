@@ -38,6 +38,7 @@ mod mosaic;
 mod noisegen;
 mod optics;
 mod gblur;
+mod plugins;
 
 /// 灰階平面就地做高斯模糊(邊界夾住):PSD 遮罩的羽化。
 pub(crate) fn blur_gray(data: &mut [u8], w: usize, h: usize, sigma: f32) {
@@ -195,7 +196,7 @@ fn run_tiles(cx: &mut ProcedureContext<'_>, info: &ProcedureInfo, space: Space, 
     }
     // 先把每個分塊的輸入窗口讀好(讀到的永遠是原始像素),再平行運算,最後逐塊寫回。
     let mut jobs: Vec<(Rect, Win, gimp_engine::PixelFormat)> = Vec::with_capacity(coords.len());
-    let mut whole: Option<(Arc<Vec<[f32; 4]>>, gimp_engine::PixelFormat)> = None;
+    let mut whole: Option<(Rect, Arc<Vec<[f32; 4]>>, gimp_engine::PixelFormat)> = None;
     for c in &coords {
         if (cx.is_cancelled)() {
             return Err(EngineError::Cancelled);
@@ -207,7 +208,7 @@ fn run_tiles(cx: &mut ProcedureContext<'_>, info: &ProcedureInfo, space: Space, 
         let input_rect = intersect(region(out), bounds);
         // 窗口是整個圖層的運算(扭曲、放射模糊)讓所有分塊共用同一份,不然記憶體是 分塊數 × 圖層大小。
         let (px, format) = match &whole {
-            Some((px, format)) if input_rect == bounds => (px.clone(), *format),
+            Some((rect, px, format)) if input_rect == *rect => (px.clone(), *format),
             _ => {
                 let buf = cx.image.read_region(layer, input_rect)?;
                 let px: Arc<Vec<[f32; 4]>> = Arc::new(crate::composite::pool().install(|| {
@@ -225,9 +226,7 @@ fn run_tiles(cx: &mut ProcedureContext<'_>, info: &ProcedureInfo, space: Space, 
                         })
                         .collect()
                 }));
-                if input_rect == bounds {
-                    whole = Some((px.clone(), buf.format));
-                }
+                whole = Some((input_rect, px.clone(), buf.format));
                 (px, buf.format)
             }
         };
@@ -313,6 +312,7 @@ fn info(name: &str, menu: &[&str], params: Vec<ParamSpec>) -> ProcedureInfo {
 }
 
 pub fn register(r: &mut gimp_engine::ProcedureRegistry) {
+    plugins::register(r);
     let abyss = || int_param("border-behavior", "Border behavior", 1, (0.0, 4.0));
     let procs: Vec<NbhdProc> = vec![
         NbhdProc {

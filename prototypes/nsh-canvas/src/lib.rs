@@ -10623,6 +10623,44 @@ fn save_color_profile() {
     });
 }
 
+/// A number of a small menu dialog, kept like the filter drafts.
+fn menu_number(owner: &'static str, key: &'static str, label: &'static str, default: f64, range: (f64, f64)) -> Entry {
+    Entry::Field(label, Rc::new(move || color_value(owner, key, default)), Rc::new(move |v| set_color_value(owner, key, v)), range)
+}
+
+/// An on/off option of a small menu dialog.
+fn menu_toggle(owner: &'static str, key: &'static str, label: &str) -> Entry {
+    let on = move || color_value(owner, key, 0.0) > 0.0;
+    check_entry(label, on, move || set_color_value(owner, key, if on() { 0.0 } else { 1.0 }))
+}
+
+/// Colors > Info > Border Average.
+fn border_average_entry() -> Entry {
+    Entry::Sub("Border Average".into(), vec![
+        menu_number("border", "thickness", "Border size", 3.0, (0.0, 4096.0)),
+        menu_number("border", "exponent", "Bucket size (bits)", 4.0, (0.0, 8.0)),
+        entry("Set foreground color", || {
+            dispatch(Intent::BorderAverage { thickness: color_value("border", "thickness", 3.0) as u32, exponent: color_value("border", "exponent", 4.0) as u32 })
+        }),
+    ])
+}
+
+/// Filters > Render > Difference Clouds.
+fn difference_clouds_entry() -> Entry {
+    Entry::Sub("Difference Clouds".into(), vec![
+        menu_number("clouds", "seed", "Random seed", 0.0, (0.0, 1024.0)),
+        menu_number("clouds", "detail", "Levels", 1.0, (0.0, 15.0)),
+        menu_toggle("clouds", "tileable", "Tileable"),
+        menu_toggle("clouds", "turbulent", "Turbulent"),
+        menu_number("clouds", "x-size", "X size", 4.0, (0.1, 16.0)),
+        menu_number("clouds", "y-size", "Y size", 4.0, (0.1, 16.0)),
+        entry("Render", || {
+            let v = |key, default| color_value("clouds", key, default);
+            dispatch(Intent::DifferenceClouds { seed: v("seed", 0.0).round(), detail: v("detail", 1.0).round(), tileable: v("tileable", 0.0) > 0.0, turbulent: v("turbulent", 0.0) > 0.0, x_size: v("x-size", 4.0), y_size: v("y-size", 4.0) })
+        }),
+    ])
+}
+
 /// Image > Mode: the options of the indexed conversion (GIMP's dialog) and the two conversions.
 fn mode_entries() -> Vec<Entry> {
     use gimp_engine::command::{IndexedDither, IndexedPalette};
@@ -10846,9 +10884,10 @@ fn colors_entries() -> Vec<Entry> {
                 color_action("White Balance", "gimp:white-balance"),
             ],
         ),
+        generic_filter("gimp:hot", &[("mode", &["NTSC", "PAL"]), ("action", &["Reduce luminance", "Reduce saturation", "Blacken"])]),
         Entry::Sub(
             "Map".to_owned(),
-            vec![color_filter("Color Exchange", "exchange", "gegl:color-exchange", &exchange.iter().copied().chain([
+            vec![color_action("Gradient Map", "gimp:gradient-map"), color_action("Palette Map", "gimp:palette-map"), color_filter("Color Exchange", "exchange", "gegl:color-exchange", &exchange.iter().copied().chain([
                 ("red-threshold", "Red threshold", 0.0, (0.0, 1.0)),
                 ("green-threshold", "Green threshold", 0.0, (0.0, 1.0)),
                 ("blue-threshold", "Blue threshold", 0.0, (0.0, 1.0)),
@@ -10880,7 +10919,7 @@ fn colors_entries() -> Vec<Entry> {
                 color_toggle("alien", "cpn-3-keep", "Keep component 3", false),
             ])],
         ),
-        Entry::Sub("Info".to_owned(), vec![entry("Histogram", show_histogram)]),
+        Entry::Sub("Info".to_owned(), vec![entry("Histogram", show_histogram), border_average_entry()]),
         Entry::Sub(
             "Components".to_owned(),
             vec![
@@ -11020,12 +11059,16 @@ fn filters_entries() -> Vec<Entry> {
                 generic_filter("gimp:variable-blur", &[]),
                 generic_filter("gimp:lens-blur", &[]),
                 generic_filter("gimp:focus-blur", &[("blur-type", &["Gaussian", "Lens"]), ("shape", &["Circle", "Square", "Diamond", "Horizontal", "Vertical"])]),
+                generic_filter("gimp:tile-blur", &[]),
             ],
         ),
         Entry::Sub(
             "Enhance".to_owned(),
             vec![
                 generic_filter("gegl:red-eye-removal", &[]),
+                generic_filter("gimp:despeckle", &[("type", &["Median", "Adaptive", "Recursive median", "Recursive adaptive"])]),
+                generic_filter("gimp:destripe", &[]),
+                generic_filter("gimp:nl-filter", &[("filter", &["Alpha trimmed mean", "Optimal estimation", "Edge enhancement"])]),
                 color_action("Antialias", "gimp:antialias"),
                 generic_filter("gimp:deinterlace", &[("keep", &["Even fields", "Odd fields"]), ("orientation", &["Horizontal", "Vertical"])]),
                 generic_filter("gimp:snn-mean", &[]),
@@ -11179,6 +11222,8 @@ fn filters_entries() -> Vec<Entry> {
             generic_filter("gimp:diffraction-patterns", &[]),
             generic_filter("gimp:linear-sinusoid", &[]),
             generic_filter("gimp:spiral", &[("type", &["Linear", "Logarithmic"]), ("direction", &["Clockwise", "Counter-clockwise"])]),
+            generic_filter("gegl:grid", &[]),
+            difference_clouds_entry(),
         ]),
         Entry::Sub("Artistic".to_owned(), vec![generic_filter("gimp:oilify", &[]), generic_filter("gimp:cartoon", &[]), generic_filter("gimp:cubism", &[]), generic_filter("gimp:softglow", &[]), generic_filter("gimp:photocopy", &[]), generic_filter("gimp:apply-canvas", &[("direction", &["Top-right", "Top-left", "Bottom-left", "Bottom-right"])]), generic_filter("gimp:tile-glass", &[]), generic_filter("gimp:slic", &[]), generic_filter("gimp:waterpixels", &[("fill", &["Average", "Random"])])]),
         Entry::Sub("Map".to_owned(), vec![

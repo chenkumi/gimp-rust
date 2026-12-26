@@ -584,6 +584,9 @@ pub enum Intent {
     GeglGraph(String),
     /// Image > Canvas Size (GIMP's `gimp_image_resize` with no layer resizing): the new size, and where the old image's
     /// top left corner lands on it.
+    /// Colors > Info > Border Average: sets the foreground colour.
+    BorderAverage { thickness: u32, exponent: u32 },
+    DifferenceClouds { seed: f64, detail: f64, tileable: bool, turbulent: bool, x_size: f64, y_size: f64 },
     ResizeCanvas { width: u32, height: u32, offset_x: i32, offset_y: i32 },
     /// The same with the Canvas Size dialog's "Resize layers" set; `fill` colours what they gain (`None` = transparent).
     ResizeCanvasAndLayers { width: u32, height: u32, offset_x: i32, offset_y: i32, layers: CanvasLayers, fill: Option<gimp_engine::Rgba>, resize_text: bool },
@@ -890,6 +893,8 @@ impl Intent {
             Intent::Invert => "invert (background task)",
             Intent::ApplyProcedure { .. } => "apply-procedure (background task)",
             Intent::GeglGraph(_) => "gegl-graph (background task)",
+            Intent::BorderAverage { .. } => "border-average",
+            Intent::DifferenceClouds { .. } => "difference-clouds",
             Intent::ResizeCanvas { .. } | Intent::ResizeCanvasAndLayers { .. } => "resize-canvas",
             Intent::CropImageToContent => "crop-to-content",
             Intent::OffsetLayer { .. } => "offset-layer (background task)",
@@ -1849,8 +1854,108 @@ impl Session {
     fn procedure_command(&self, proc: &'static str, args: Vec<(&'static str, f64)>) -> Option<Command> {
         let layer = self.model().layers.iter().find(|l| l.active)?.id;
         let mut filter = ProcedureCall::new(proc);
-        filter.args = args.into_iter().map(|(k, v)| (k.into(), if matches!(k, "color" | "color1" | "color2" | "fg-color" | "bg-color" | "joints-color" | "light-color") { Value::Color(self.menu_color(v)) } else if matches!(k, "aux" | "aux2") { Value::Layer(LayerId(v as u64)) } else { Value::Float(v) })).collect();
+        filter.args = args.into_iter().map(|(k, v)| (k.into(), if matches!(k, "color" | "color1" | "color2" | "fg-color" | "bg-color" | "joints-color" | "light-color" | "line-color") { Value::Color(self.menu_color(v)) } else if matches!(k, "aux" | "aux2") { Value::Layer(LayerId(v as u64)) } else { Value::Float(v) })).collect();
+        // Gradient Map / Palette Map take the colours of the active gradient / palette.
+        if matches!(proc, "gimp:gradient-map" | "gimp:palette-map") {
+            filter.args.push(("colors".into(), Value::List(self.map_colors(proc == "gimp:gradient-map").into_iter().map(Value::Color).collect())));
+        }
         Some(Command::ApplyFilter { doc: self.0.doc, layer, filter, region: None })
+    }
+
+    fn map_colors(&self, gradient: bool) -> Vec<Rgba> {
+        if gradient {
+            let Some(g) = resources::gradient(&self.model().gradient) else { return Vec::new() };
+            // One lock at a time: two `host()` guards in one statement deadlock.
+            let fg = self.host().foreground();
+            let bg = self.host().background();
+            // `gimp_gradient_get_uniform_samples` with `NSAMPLES` (2048).
+            (0..2048).map(|i| g.color_at(i as f64 / 2047.0, false, fg, bg)).collect()
+        } else {
+            let Some(p) = resources::palette(&self.model().palette) else { return Vec::new() };
+            p.colors.iter().map(|c| Rgba { r: c.rgb[0] as f32 / 255.0, g: c.rgb[1] as f32 / 255.0, b: c.rgb[2] as f32 / 255.0, a: 1.0 }).collect()
+        }
+    }
+
+    /// `border-average.c`: the most frequent colour (in buckets) of the border of the active layer becomes the
+    /// foreground colour. `thickness` in pixels, `exponent` = bits of the bucket size (0–8, GIMP's default is 4).
+    fn border_average(&self, thickness: u32, exponent: u32) -> Option<()> {
+        let info = self.0.engine.document(self.0.doc).ok()?;
+        let layer = self.model().layers.iter().find(|l| l.active)?.id;
+        let layer = find_layer(&info.layers, layer)?;
+        let bounds = Rect::new(layer.offset.x, layer.offset.y, layer.size.w, layer.size.h);
+        let region = info.selection_bounds.map_or(bounds, |s| {
+            let (x0, y0) = (s.x.max(bounds.x), s.y.max(bounds.y));
+            let (x1, y1) = ((s.x + s.w as i32).min(bounds.x + bounds.w as i32), (s.y + s.h as i32).min(bounds.y + bounds.h as i32));
+            Rect::new(x0, y0, (x1 - x0).max(0) as u32, (y1 - y0).max(0) as u32)
+        });
+        let pixels = self.0.engine.read_layer(self.0.doc, layer.id, region).ok()?.0;
+        let (w, h, t) = (region.w as usize, region.h as usize, thickness as usize);
+        let exponent = exponent.min(8);
+        let mut buckets = std::collections::BTreeMap::<[u8; 3], u32>::new();
+        for y in 0..h {
+            for x in 0..w {
+                if y >= t && y + t < h && x >= t && x + t < w {
+                    continue;
+                }
+                let p = &pixels.data[(y * w + x) * 4..][..3];
+                let key = std::array::from_fn(|c| (p[c] as u32 >> exponent) as u8);
+                *buckets.entry(key).or_default() += 1;
+            }
+        }
+        // The first bucket with the highest count, in R, G, B order.
+        let best = buckets.iter().fold(None, |best: Option<(&[u8; 3], u32)>, (k, &n)| if best.is_none_or(|(_, m)| n > m) { Some((k, n)) } else { best })?.0;
+        let half = if exponent == 0 { 0 } else { 1u32 << (exponent - 1) };
+        let [r, g, b] = best.map(|v| (((v as u32) << exponent) + half).min(255) as f32 / 255.0);
+        self.set_color(false, Rgba { r, g, b, a: 1.0 });
+        Some(())
+    }
+
+    /// `difference-clouds.scm`: solid noise on a new layer in Difference mode, merged down.
+    fn difference_clouds(&self, seed: f64, detail: f64, tileable: bool, turbulent: bool, x_size: f64, y_size: f64) -> Option<()> {
+        let info = self.0.engine.document(self.0.doc).ok()?;
+        let layer = self.model().layers.iter().find(|l| l.active)?.id;
+        let layer = find_layer(&info.layers, layer)?;
+        let (offset, size) = (layer.offset, layer.size);
+        let filter = [("seed", seed), ("detail", detail), ("tileable", tileable as i64 as f64), ("turbulent", turbulent as i64 as f64), ("x-size", x_size), ("y-size", y_size)]
+            .into_iter()
+            .fold(ProcedureCall::new("gimp:noise-solid"), |f, (k, v)| f.arg(k, Value::Float(v)));
+        let doc = self.0.doc;
+        let mut tx = self.0.engine.transaction(doc, "Difference Clouds").map_err(|e| self.fail(e)).ok()?;
+        let run = (|| -> Result<(), gimp_engine::EngineError> {
+            let clouds = tx
+                .execute(Command::NewLayer { doc, name: "Clouds".into(), at: LayerPosition::Above(layer.id), size, offset, opacity: 1.0, blend: gimp_engine::BlendMode::Difference, fill: None })?
+                .created_layers[0];
+            tx.execute(Command::ApplyFilter { doc, layer: clouds, filter, region: None })?;
+            tx.execute(Command::MergeDown { doc, layer: clouds })?;
+            Ok(())
+        })();
+        match run.and_then(|()| tx.commit().map(|_| ())) {
+            Ok(()) => self.sync_done("difference-clouds", Instant::now()),
+            Err(e) => self.fail(e),
+        }
+        Some(())
+    }
+
+    /// Colors > Hot with "New layer": a copy of the layer that keeps only the pixels that were out of range, corrected.
+    fn hot_on_new_layer(&self, mode: f64, action: f64) -> Option<()> {
+        let layer = self.model().layers.iter().find(|l| l.active)?.id;
+        let doc = self.0.doc;
+        let filter = ProcedureCall::new("gimp:hot").arg("mode", Value::Float(mode)).arg("action", Value::Float(action)).arg("mask-only", Value::Float(1.0));
+        let name = format!("hot mask ({}, {})", if mode == 0.0 { "ntsc" } else { "pal" }, ["lum redux", "sat redux", "flag"][(action as usize).min(2)]);
+        let mut tx = self.0.engine.transaction(doc, "Hot").map_err(|e| self.fail(e)).ok()?;
+        let run = (|| -> Result<(), gimp_engine::EngineError> {
+            let copy = tx.execute(Command::DuplicateLayer { doc, layer })?.created_layers[0];
+            tx.execute(Command::AddAlphaChannel { doc, layer: copy })?;
+            tx.execute(Command::ApplyFilter { doc, layer: copy, filter, region: None })?;
+            tx.execute(Command::SetLayer { doc, layer: copy, patch: LayerPatch { name: Some(name), opacity: Some(1.0), blend: Some(gimp_engine::BlendMode::Normal), ..Default::default() } })?;
+            tx.execute(Command::SetActiveLayer { doc, layer: copy })?;
+            Ok(())
+        })();
+        match run.and_then(|()| tx.commit().map(|_| ())) {
+            Ok(()) => self.sync_done("hot", Instant::now()),
+            Err(e) => self.fail(e),
+        }
+        Some(())
     }
 
     /// 參數 `color` 是選單的四選一:0 黑、1 白、2 前景色、3 背景色。
@@ -3474,6 +3579,11 @@ impl Session {
                 let label = if matches!(intent, Intent::Blur) { "Blur" } else { "Invert" };
                 self.start_task(label, Command::ApplyFilter { doc, layer, filter, region: None }, name, t0);
             }
+            // Colors > Hot with "Create a new layer" adds a layer instead of changing the active one.
+            Intent::ApplyProcedure { name: "gimp:hot", ref args, .. } if args.iter().any(|&(k, v)| k == "mask-only" && v != 0.0) => {
+                let value = |key| args.iter().find(|a| a.0 == key).map_or(0.0, |a| a.1);
+                self.hot_on_new_layer(value("mode"), value("action"));
+            }
             Intent::ApplyProcedure { label, name: proc, args } => {
                 let Some(command) = self.procedure_command(proc, args) else { return };
                 self.start_task(label, command, name, t0);
@@ -3482,6 +3592,12 @@ impl Session {
                 let Some(layer) = self.model().layers.iter().find(|l| l.active).map(|l| l.id) else { return };
                 let filter = ProcedureCall { name: "gimp:gegl-graph".into(), args: vec![("string".into(), Value::String(pipeline))] };
                 self.start_task("GEGL Graph", Command::ApplyFilter { doc: self.0.doc, layer, filter, region: None }, name, t0);
+            }
+            Intent::BorderAverage { thickness, exponent } => {
+                self.border_average(thickness, exponent);
+            }
+            Intent::DifferenceClouds { seed, detail, tileable, turbulent, x_size, y_size } => {
+                self.difference_clouds(seed, detail, tileable, turbulent, x_size, y_size);
             }
             Intent::ResizeCanvas { width, height, offset_x, offset_y } => {
                 let (size, offset) = (Size { w: width, h: height }, Point { x: offset_x, y: offset_y });
@@ -4521,4 +4637,9 @@ fn space_patch(composite: bool, space: Option<gimp_engine::BlendSpace>) -> Layer
     } else {
         LayerPatch { blend_space: Some(space), ..Default::default() }
     }
+}
+
+/// The layer `id` anywhere in the layer tree.
+fn find_layer(layers: &[gimp_engine::LayerInfo], id: LayerId) -> Option<&gimp_engine::LayerInfo> {
+    layers.iter().find_map(|l| if l.id == id { Some(l) } else { find_layer(&l.children, id) })
 }

@@ -46,9 +46,9 @@
 
 ## 3. 濾鏡與操作(外掛 / 腳本)
 
-- [ ] Despeckle(P1・S)
-- [ ] Gradient Map(P1・S)
-- [ ] Palette Map(P1・S)
+- [x] Despeckle(P1・S)
+- [x] Gradient Map(P1・S)
+- [x] Palette Map(P1・S)
 - [ ] Zealous Crop(P1・S)
 - [ ] Align Visible Layers(P1・S)
 - [ ] Add Border(P1・S)
@@ -56,20 +56,20 @@
 
 **小型濾鏡**
 
-- [ ] Destripe(P2・S)
-- [ ] NL Filter(P2・S)
-- [ ] Hot(P2・S)
-- [ ] Border Average(P2・S)
+- [x] Destripe(P2・S)
+- [x] NL Filter(P2・S)
+- [x] Hot(P2・S)
+- [x] Border Average(P2・S)
 - [ ] Add Bevel(P2・S)
 - [ ] Round Corners(P2・S)
 - [ ] Rounded Rectangle(選取)(P2・S)
 - [ ] New Guides from Rule(P2・S)
 - [ ] Slice Using Guides(P2・S)
-- [ ] Tileable Blur(P2・S)
+- [x] Tileable Blur(P2・S)
 - [ ] Fuzzy Border(P2・S)
-- [ ] Difference Clouds(P2・S)
+- [x] Difference Clouds(P2・S)
 - [ ] Grid (legacy)(P2・S)
-- [ ] Grid(Filters > Render > Pattern,gegl:grid)(P2・S)
+- [x] Grid(Filters > Render > Pattern,gegl:grid)(P2・S)
 
 **中型**
 
