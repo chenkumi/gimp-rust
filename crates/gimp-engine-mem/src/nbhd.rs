@@ -39,6 +39,7 @@ mod noisegen;
 mod optics;
 mod gblur;
 mod classic;
+mod colorize;
 mod jigsaw;
 mod plugins;
 
@@ -316,6 +317,7 @@ fn info(name: &str, menu: &[&str], params: Vec<ParamSpec>) -> ProcedureInfo {
 pub fn register(r: &mut gimp_engine::ProcedureRegistry) {
     plugins::register(r);
     classic::register(r);
+    colorize::register(r);
     jigsaw::register(r);
     let abyss = || int_param("border-behavior", "Border behavior", 1, (0.0, 4.0));
     let procs: Vec<NbhdProc> = vec![

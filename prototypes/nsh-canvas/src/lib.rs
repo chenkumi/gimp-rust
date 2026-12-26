@@ -8091,6 +8091,39 @@ fn old_photo_form() {
     });
 }
 
+fn sample_colorize_form() {
+    use FieldKind::{Choice, Number, Switch};
+    let fields = vec![
+        field("Sample", Choice(&["Layer below", "Layer above", "Active gradient", "Reversed gradient"]), 0.0),
+        field("Hold intensity", Switch, 1.0),
+        field("Original intensity", Switch, 1.0),
+        field("Use subcolors", Switch, 0.0),
+        field("Smooth samples", Switch, 1.0),
+        field("Input low", Number(0.0, 254.0), 0.0),
+        field("Input high", Number(1.0, 255.0), 255.0),
+        field("Gamma", Number(0.1, 10.0), 1.0),
+        field("Output low", Number(0.0, 254.0), 0.0),
+        field("Output high", Number(1.0, 255.0), 255.0),
+    ];
+    open_form("Sample Colorize", fields, |v| {
+        use gimp_engine::Value::{Bool, Float, Int};
+        let options = vec![
+            ("hold-inten", Bool(v[1] != 0.0)),
+            ("orig-inten", Bool(v[2] != 0.0)),
+            ("rnd-subcolors", Bool(v[3] != 0.0)),
+            ("guess-missing", Bool(v[4] != 0.0)),
+            ("in-low", Int(v[5] as i64)),
+            ("in-high", Int(v[6] as i64)),
+            ("gamma", Float(v[7])),
+            ("out-low", Int(v[8] as i64)),
+            ("out-high", Int(v[9] as i64)),
+        ];
+        if let Err(e) = session().sample_colorize(v[0] as u32, options) {
+            global::<FileStatus>().set(FileStatus(format!("Sample Colorize failed: {e}")));
+        }
+    });
+}
+
 fn smooth_palette_form() {
     use FieldKind::Number;
     open_form("Smooth Palette", vec![field("Width", Number(2.0, 16384.0), 256.0), field("Height", Number(2.0, 16384.0), 64.0), field("Search depth", Number(1.0, 1024.0), 50.0)], |v| {
@@ -12334,7 +12367,7 @@ fn colors_entries() -> Vec<Entry> {
         generic_filter("gimp:hot", &[("mode", &["NTSC", "PAL"]), ("action", &["Reduce luminance", "Reduce saturation", "Blacken"])]),
         Entry::Sub(
             "Map".to_owned(),
-            vec![entry("Rearrange Colormap…", rearrange_colormap_form), entry("Set Colormap", set_colormap), color_action("Gradient Map", "gimp:gradient-map"), color_action("Palette Map", "gimp:palette-map"), color_filter("Color Exchange", "exchange", "gegl:color-exchange", &exchange.iter().copied().chain([
+            vec![entry("Rearrange Colormap…", rearrange_colormap_form), entry("Set Colormap", set_colormap), entry("Sample Colorize…", sample_colorize_form), color_action("Gradient Map", "gimp:gradient-map"), color_action("Palette Map", "gimp:palette-map"), color_filter("Color Exchange", "exchange", "gegl:color-exchange", &exchange.iter().copied().chain([
                 ("red-threshold", "Red threshold", 0.0, (0.0, 1.0)),
                 ("green-threshold", "Green threshold", 0.0, (0.0, 1.0)),
                 ("blue-threshold", "Blue threshold", 0.0, (0.0, 1.0)),

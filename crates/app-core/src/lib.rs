@@ -1422,6 +1422,45 @@ impl Session {
         made.pop().ok_or_else(|| gimp_engine::EngineError::NotAllowed("no image was produced".into()))
     }
 
+    /// Colors > Map > Sample Colorize on the active layer. `source`: 0 the layer below, 1 the layer above, 2 the active
+    /// gradient, 3 the reversed gradient. `options` are the procedure's other arguments.
+    pub fn sample_colorize(&self, source: u32, options: Vec<(&'static str, gimp_engine::Value)>) -> gimp_engine::Result<()> {
+        use gimp_engine::Value;
+        let refuse = |why: &str| gimp_engine::EngineError::NotAllowed(why.into());
+        let layers = self.model().layers;
+        let active = layers.iter().position(|l| l.active).ok_or_else(|| refuse("a layer is required"))?;
+        let mut call = gimp_engine::command::ProcedureCall::new("gimp:sample-colorize");
+        if source >= 2 {
+            let gradient = resources::gradient(&self.model().gradient).ok_or_else(|| refuse("no gradient is selected"))?;
+            let (fg, bg) = (self.host().foreground(), self.host().background());
+            let colors = (0..256).flat_map(|i| {
+                let at = f64::from(i) / 255.0;
+                let c = gradient.color_at(if source == 3 { 1.0 - at } else { at }, false, fg, bg);
+                [c.r, c.g, c.b].map(|v| Value::Int((v.clamp(0.0, 1.0) * 255.0 + 0.5) as i64))
+            });
+            call = call.arg("gradient", Value::List(colors.collect()));
+        } else {
+            let index = if source == 0 { Some(active + 1) } else { active.checked_sub(1) };
+            let sample = index.and_then(|i| layers.get(i)).map(|l| l.id).ok_or_else(|| refuse("there is no such sample layer"))?;
+            let info = self.0.engine.document(self.0.doc)?;
+            let rect = info.layers.iter().find(|l| l.id == sample).map(|l| Rect::new(l.offset.x, l.offset.y, l.size.w, l.size.h)).ok_or_else(|| refuse("the sample must be a top level layer"))?;
+            let pixels = self.0.engine.read_layer(self.0.doc, sample, rect)?.0;
+            let mut histogram = std::collections::BTreeMap::<[u8; 3], i64>::new();
+            for p in pixels.data.chunks_exact(4).filter(|p| p[3] != 0) {
+                *histogram.entry([p[0], p[1], p[2]]).or_default() += 1;
+            }
+            if histogram.is_empty() {
+                return Err(refuse("the sample layer has no visible pixel"));
+            }
+            let list = histogram.into_iter().flat_map(|(c, n)| [Value::Int(c[0].into()), Value::Int(c[1].into()), Value::Int(c[2].into()), Value::Int(n)]);
+            call = call.arg("samples", Value::List(list.collect()));
+        }
+        let layer = layers[active].id;
+        let call = options.into_iter().fold(call, |call, (name, value)| call.arg(name, value));
+        self.run_command("Sample Colorize", |doc| Command::ApplyFilter { doc, layer, filter: call, region: None });
+        Ok(())
+    }
+
     /// Decompose to layers; the result remembers where it came from so it can be recomposed.
     pub fn decompose(&self, layer: LayerId, kind: u32, as_layers: bool) -> gimp_engine::Result<Vec<Self>> {
         let images = self.new_images(|doc| Command::Decompose { doc, layer, kind, as_layers })?;

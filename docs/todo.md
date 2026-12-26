@@ -76,7 +76,7 @@
 - [x] Wavelet Decompose(P2・M)
 - [x] Decompose(P2・M)
 - [x] Compose / Recompose(P2・M)
-- [ ] Sample Colorize(P2・M)
+- [x] Sample Colorize(P2・M)(樣本限目前圖層的上下層或目前漸層;對話框沒有預覽與色階滑桿)
 - [x] Retinex(P2・M)
 - [x] Smooth Palette(P2・M)
 - [x] Rearrange Colormap(P2・M)(依色相/飽和度/明度排序與反轉;拖曳任意排序未做)
