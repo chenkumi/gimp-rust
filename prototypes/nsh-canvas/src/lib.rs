@@ -906,13 +906,20 @@ enum WheelAction {
     Zoom(f32),
     /// How far the image moves on screen.
     Pan(f32, f32),
+    /// Tool size and opacity steps (GIMP's `controllerrc`: Ctrl+Alt and Alt scroll).
+    Size(f64),
+    Opacity(f64),
 }
 
 /// GIMP's wheel (`gimpdisplayshell-tool-events.c` `GDK_SCROLL`, `gimp_scroll_adjustment_values`,
 /// `GIMP_ZOOM_SMOOTH`): Ctrl zooms by 1.1 a notch, otherwise the view scrolls, with Shift swapping the axes. A notch
 /// scrolls `min(page / 2, page^(2/3))`; a precision device (touchpad, tablet gestures) scrolls by its own points.
-fn wheel_action((dx, dy): (f32, f32), precise: bool, control: bool, shift: bool, page: (f32, f32)) -> WheelAction {
+fn wheel_action((dx, dy): (f32, f32), precise: bool, control: bool, shift: bool, alt: bool, page: (f32, f32)) -> WheelAction {
     let notch = if precise { 48.0 } else { 3.0 };
+    if alt && !shift {
+        let up = if dy < 0.0 { 1.0 } else { -1.0 };
+        return if control { WheelAction::Size(up) } else { WheelAction::Opacity(up * 0.01) };
+    }
     if control {
         let n = dy / notch;
         return WheelAction::Zoom(if n < 0.0 { 1.0 - 0.1 * n } else { 1.0 / (1.0 + 0.1 * n) });
@@ -930,12 +937,14 @@ mod wheel_tests {
     fn the_wheel_scrolls_and_control_zooms_like_gimp() {
         let page = (1000.0, 512.0);
         // One notch down (3 lines): the view goes down, so the image moves up by 512^(2/3) = 64.
-        let WheelAction::Pan(x, y) = wheel_action((0.0, 3.0), false, false, false, page) else { panic!("not a pan") };
+        let WheelAction::Pan(x, y) = wheel_action((0.0, 3.0), false, false, false, false, page) else { panic!("not a pan") };
         assert!(x == 0.0 && (y + 64.0).abs() < 0.01, "{x} {y}");
-        let WheelAction::Pan(x, y) = wheel_action((0.0, 3.0), false, false, true, page) else { panic!("not a pan") };
+        let WheelAction::Pan(x, y) = wheel_action((0.0, 3.0), false, false, true, false, page) else { panic!("not a pan") };
         assert!((x + 100.0).abs() < 0.01 && y == 0.0, "shift scrolls sideways: {x} {y}");
-        assert_eq!(wheel_action((10.0, -20.0), true, false, false, page), WheelAction::Pan(-10.0, 20.0));
-        assert_eq!(wheel_action((0.0, -3.0), false, true, false, page), WheelAction::Zoom(1.1));
+        assert_eq!(wheel_action((10.0, -20.0), true, false, false, false, page), WheelAction::Pan(-10.0, 20.0));
+        assert_eq!(wheel_action((0.0, -3.0), false, true, false, false, page), WheelAction::Zoom(1.1));
+        assert_eq!(wheel_action((0.0, -3.0), false, true, false, true, page), WheelAction::Size(1.0));
+        assert_eq!(wheel_action((0.0, 3.0), false, false, false, true, page), WheelAction::Opacity(-0.01));
     }
 }
 
@@ -2677,7 +2686,7 @@ fn option_widget(item: ReadSignal<app_core::OptionRow>, _index: ReadSignal<usize
         for line in PALETTE.chunks(10) {
             let mut row = view().flex_row().gap(px(SWATCH_GAP));
             for &c in line {
-                row = row.child(view().focusable(true).label(format!("#{c:06x}")).flex_1().h(px(20.0)).bg(rgb(c)).on_press(move || {
+                row = row.child(view().focusable(true).label(format!("#{c:06x}")).drag_value(nsh_core::DragValue::new(DragColor(rgb_bytes(c)))).flex_1().h(px(20.0)).bg(rgb(c)).on_press(move || {
                     let [_, r, g, b] = c.to_be_bytes();
                     pick(gimp_engine::Rgba { r: r as f32 / 255.0, g: g as f32 / 255.0, b: b as f32 / 255.0, a: 1.0 });
                 }));
@@ -3105,6 +3114,10 @@ fn color_panel() -> impl IntoElement {
             .border_2()
             .border_color(move || rgb(if editing_bg() == background { ON_ACCENT() } else { BORDER() }))
             .bg(move || color_of(background))
+            .drag_value(move || {
+                let m = model();
+                nsh_core::DragValue::new(DragColor(if background { m.background } else { m.foreground }))
+            })
             .on_press(move || global::<EditBg>().set(EditBg(background)))
     };
     // Sets the colour being edited, keeping its alpha.
@@ -3117,7 +3130,7 @@ fn color_panel() -> impl IntoElement {
     for line in PALETTE.chunks(10) {
         let mut row = view().flex_row().gap(px(SWATCH_GAP));
         for &c in line {
-            row = row.child(view().focusable(true).label(format!("#{c:06x}")).flex_1().h(px(24.0)).bg(rgb(c)).on_press(move || {
+            row = row.child(view().focusable(true).label(format!("#{c:06x}")).drag_value(nsh_core::DragValue::new(DragColor(rgb_bytes(c)))).flex_1().h(px(24.0)).bg(rgb(c)).on_press(move || {
                 let [_, r, g, b] = c.to_be_bytes();
                 set_rgb(r as f32 / 255.0, g as f32 / 255.0, b as f32 / 255.0);
             }));
@@ -5773,6 +5786,7 @@ fn patterns_section() -> impl IntoElement {
             .h(px(48.0))
             .border_2()
             .border_color(move || rgb(if model().pattern == item.get() { ON_ACCENT() } else { BORDER() }))
+            .drag_value(nsh_core::DragValue::new(DragPattern(picked.clone())))
             .on_press(move || dispatch(Intent::SelectPattern(picked.clone())))
             .child(image(src).w_full().h_full())
     };
@@ -6224,6 +6238,7 @@ fn buffers_section() -> impl IntoElement {
     let row = |item: ReadSignal<String>, _i: ReadSignal<usize>| {
         let paste = move |floating: bool| dispatch(Intent::PasteNamed { name: item.get_untracked(), floating });
         view()
+            .drag_value(nsh_core::DragValue::new(DragBuffer(item.get_untracked())))
             .flex_col()
             .gap(px(GAP))
             .child(text(move || item.get()).text_color(rgb(TEXT())))
@@ -6457,6 +6472,7 @@ fn channel_row(item: ReadSignal<app_core::ChannelRow>, _index: ReadSignal<usize>
         intent_entry("Delete Channel", Intent::DeleteChannel(id)),
     ];
     view()
+        .drag_value(nsh_core::DragValue::new(DragChannel(id)))
         .flex_row()
         .items_center()
         .gap(px(GAP))
@@ -6524,6 +6540,7 @@ fn path_row(item: ReadSignal<app_core::PathRow>, _index: ReadSignal<usize>) -> i
         tag_entries(gimp_engine::command::TaggedItem::Path(id), move || model().paths.into_iter().find(|p| p.id == id).map_or(0, |p| p.color_tag)),
     ];
     view()
+        .drag_value(nsh_core::DragValue::new(DragPath(id)))
         .flex_row()
         .items_center()
         .gap(px(GAP))
@@ -7724,6 +7741,160 @@ fn layer_switch_popup() -> impl IntoElement {
             view().absolute().top(px(80.0)).left(px(80.0)).child(panel().min_w(px(240.0)).child(rows))
         },
     )
+}
+
+/// A colour, pattern, channel, path or named buffer dragged onto the canvas (layers carry their `LayerId`).
+#[derive(Clone)]
+struct DragColor([u8; 3]);
+#[derive(Clone)]
+struct DragPattern(String);
+#[derive(Clone)]
+struct DragChannel(gimp_engine::ChannelId);
+#[derive(Clone)]
+struct DragPath(gimp_engine::PathId);
+#[derive(Clone)]
+struct DragBuffer(String);
+
+fn rgb_bytes(c: u32) -> [u8; 3] {
+    let [_, r, g, b] = c.to_be_bytes();
+    [r, g, b]
+}
+
+fn canvas_accepts(v: &nsh_core::DragValue) -> bool {
+    !no_document()
+        && (v.downcast_ref::<DragColor>().is_some()
+            || v.downcast_ref::<DragPattern>().is_some()
+            || v.downcast_ref::<DragChannel>().is_some()
+            || v.downcast_ref::<DragPath>().is_some()
+            || v.downcast_ref::<DragBuffer>().is_some()
+            || v.downcast_ref::<gimp_engine::LayerId>().is_some())
+}
+
+/// `gimpdisplayshell-dnd.c`: a colour or pattern fills the selection, an item becomes a copy in the image, a buffer is
+/// pasted as a new layer.
+fn drop_on_canvas(v: &nsh_core::DragValue) {
+    if let Some(&DragColor(c)) = v.downcast_ref() {
+        let [r, g, b] = c.map(|v| v as f32 / 255.0);
+        dispatch(Intent::DropColor(gimp_engine::Rgba { r, g, b, a: 1.0 }));
+    } else if let Some(DragPattern(name)) = v.downcast_ref() {
+        dispatch(Intent::DropPattern(name.clone()));
+    } else if let Some(&DragChannel(id)) = v.downcast_ref() {
+        dispatch(Intent::LayerFromChannel(id));
+    } else if let Some(&DragPath(id)) = v.downcast_ref() {
+        dispatch(Intent::DuplicatePath(id));
+    } else if let Some(DragBuffer(name)) = v.downcast_ref() {
+        dispatch(Intent::PasteNamed { name: name.clone(), floating: false });
+    } else if let Some(&id) = v.downcast_ref::<gimp_engine::LayerId>() {
+        dispatch(Intent::DuplicateLayer(id));
+    }
+}
+
+/// The local path of a `file:` URL (percent-encoded UTF-8; `file://host/share` is a network path).
+fn file_path(uri: &str) -> Option<std::path::PathBuf> {
+    let rest = uri.strip_prefix("file://")?;
+    let mut bytes = Vec::with_capacity(rest.len());
+    let mut it = rest.bytes();
+    while let Some(b) = it.next() {
+        if b == b'%' {
+            let hex = [it.next()?, it.next()?];
+            bytes.push(u8::from_str_radix(std::str::from_utf8(&hex).ok()?, 16).ok()?);
+        } else {
+            bytes.push(b);
+        }
+    }
+    let path = String::from_utf8(bytes).ok()?;
+    Some(match path.strip_prefix('/') {
+        // "/C:/..." on Windows.
+        Some(local) if local.as_bytes().get(1) == Some(&b':') => local.into(),
+        Some(_) => path.into(),
+        None => format!("//{path}").into(),
+    })
+}
+
+/// Files dropped from the file manager: onto the canvas they become layers of the image (SVG: paths), anywhere else
+/// they open as images (`gimp_display_shell_drop_uri_list`).
+fn drop_files(uris: &[String], on_canvas: bool) {
+    let paths: Vec<_> = uris.iter().filter_map(|u| file_path(u)).collect();
+    if !on_canvas || no_document() {
+        spawn_detached(open_paths(paths));
+        return;
+    }
+    for path in paths {
+        if path.extension().is_some_and(|e| e.eq_ignore_ascii_case("svg")) {
+            match std::fs::read_to_string(&path) {
+                Ok(svg) => dispatch(Intent::ImportPaths(svg)),
+                Err(e) => global::<FileStatus>().set(FileStatus(format!("Open failed: {}: {e}", path.display()))),
+            }
+        } else {
+            dispatch(Intent::OpenAsLayers(path));
+        }
+    }
+}
+
+thread_local! {
+    /// Where the running view or size drag started (view coordinates) and the view's angle there, not yet snapped.
+    static DRAG_FROM: Cell<Option<((f32, f32), f32)>> = const { Cell::new(None) };
+}
+
+/// One step of a view drag: zoom (`gimp_display_shell_scale_drag`, the distance mode), rotate around the middle
+/// (`gimp_display_shell_rotate_drag`, 15° steps with Ctrl) or pan.
+fn view_drag(e: &MouseEvent, ctrl: bool, shift: bool) {
+    let drag = global::<Drag>();
+    let now = (e.position.x.0, e.position.y.0);
+    let Some(last) = drag.get_untracked().0 else {
+        DRAG_FROM.set(Some((now, global::<Turn>().get_untracked().0.angle)));
+        drag.set(Drag(Some(now)));
+        return;
+    };
+    drag.set(Drag(Some(now)));
+    let Some((start, angle)) = DRAG_FROM.get() else { return };
+    if shift {
+        let size = global::<ViewSize>().get_untracked();
+        let bearing = |p: (f32, f32)| (p.1 - size.1 / 2.0).atan2(p.0 - size.0 / 2.0).to_degrees();
+        let angle = angle + bearing(now) - bearing(last);
+        DRAG_FROM.set(Some((start, angle)));
+        let shown = if ctrl { (angle / 15.0).round() * 15.0 } else { angle };
+        global::<Turn>().update(|t| t.0.angle = shown.rem_euclid(360.0));
+    } else if ctrl {
+        let mut v = effective_vp();
+        let (x, y) = unturned(start.0, start.1);
+        v.zoom_at(x, y, (0.005 * (last.1 - now.1)).exp());
+        store_user_vp(v);
+    } else {
+        let mut v = effective_vp();
+        let (from, to) = (unturned(last.0, last.1), unturned(now.0, now.1));
+        v.pan_by(to.0 - from.0, to.1 - from.1);
+        store_user_vp(v);
+    }
+}
+
+/// The brush size is the distance from where the drag started, in image pixels.
+fn size_drag(e: &MouseEvent) {
+    let now = (e.position.x.0, e.position.y.0);
+    let Some((start, _)) = DRAG_FROM.get() else {
+        DRAG_FROM.set(Some((now, 0.0)));
+        return;
+    };
+    let size = ((now.0 - start.0).hypot(now.1 - start.1) / effective_vp().zoom.max(1e-4)).floor().max(1.0);
+    if model().has_brush || float_option("size").is_some() {
+        set_option("size", gimp_engine::Value::Float(f64::from(size).min(1000.0)));
+    }
+}
+
+/// The canvas's right-click menu: the menu bar's menus as submenus (GIMP's `<Image>` popup).
+fn image_popup() -> Vec<nsh_core::element::desktop::MenuItem> {
+    fn item(entry: Entry, disabled: bool) -> Option<nsh_core::element::desktop::MenuItem> {
+        use nsh_core::element::desktop::MenuItem;
+        Some(match entry {
+            Entry::Item(label, run) => MenuItem::new(label).disabled(disabled).on_select(move || run()),
+            Entry::Check(label, get, run) => MenuItem::new(label).checked(get()).disabled(disabled).on_select(move || run()),
+            Entry::Sep => MenuItem::separator(),
+            Entry::Sub(label, entries) => MenuItem::submenu(label, entries.into_iter().filter_map(|e| item(e, disabled))),
+            Entry::NeedsDoc(inner) => return item(*inner, disabled || no_document()),
+            Entry::Field(..) => return None,
+        })
+    }
+    menus().into_iter().map(|(name, entries)| nsh_core::element::desktop::MenuItem::submenu(name, entries.into_iter().filter_map(|e| item(e, false)))).collect()
 }
 
 /// The float value of the active tool's option `name`, with its range.
@@ -11205,7 +11376,11 @@ pub fn App() -> impl IntoElement {
             .flex_1()
             .bg(rgb(BG()))
             .focusable(true)
+            .label("Canvas")
             .on_key_down(|e: &nsh_core::KeyEvent| handle_key(e, true))
+            .can_drop(canvas_accepts)
+            .on_drop(|e: &nsh_core::DragEvent| drop_on_canvas(&e.value))
+            .on_file_drop(|e: &nsh_core::element::FileDropEvent| drop_files(&e.uris, true))
             .on_key_up(|e: &nsh_core::KeyEvent| handle_key_up(e))
             .child(
                 gpu_view()
@@ -11299,7 +11474,9 @@ pub fn App() -> impl IntoElement {
                         };
                         let mut v = effective_vp();
                         let size = global::<ViewSize>().get_untracked();
-                        match wheel_action(delta, precise, e.modifiers.ctrl, e.modifiers.shift, (size.0, size.1)) {
+                        match wheel_action(delta, precise, e.modifiers.ctrl, e.modifiers.shift, e.modifiers.alt, (size.0, size.1)) {
+                            WheelAction::Size(by) => return step_size(Some(by)),
+                            WheelAction::Opacity(by) => return step_opacity(by),
                             WheelAction::Zoom(factor) => {
                                 let (x, y) = unturned(e.position.x.0, e.position.y.0);
                                 v.zoom_at(x, y, factor);
@@ -11318,30 +11495,23 @@ pub fn App() -> impl IntoElement {
                         if global::<Hand>().get().0 && e.pressed_button != Some(MouseButton::Right) { return; }
                         let drag = global::<Drag>();
                         let space = global::<Panning>().get_untracked().0;
+                        if e.pressed_button.is_none() && !space {
+                            DRAG_FROM.set(None);
+                        }
                         // With the button down the touch events pan.
                         if space && e.pressed_button == Some(MouseButton::Left) { return; }
                         match e.pressed_button {
-                            None if space => {
-                                let (cx, cy) = (e.page_position.x.0, e.page_position.y.0);
-                                if let Some((lx, ly)) = drag.get().0 {
-                                    let mut v = effective_vp();
-                                    let (from, to) = (unturned(lx, ly), unturned(cx, cy));
-                                    v.pan_by(to.0 - from.0, to.1 - from.1);
-                                    store_user_vp(v);
-                                }
-                                drag.set(Drag(Some((cx, cy))));
+                            None if space => view_drag(e, e.modifiers.ctrl, e.modifiers.shift),
+                            // Alt + right drag sizes the brush (`GIMP_MODIFIER_ACTION_BRUSH_PIXEL_SIZE`).
+                            Some(MouseButton::Right) if e.modifiers.alt => {
+                                RIGHT_MOVED.set(true);
+                                size_drag(e);
                             }
                             Some(MouseButton::Right) => {
                                 RIGHT_MOVED.set(true);
-                                let (cx, cy) = (e.page_position.x.0, e.page_position.y.0);
-                                if let Some((lx, ly)) = drag.get().0 {
-                                    let mut v = effective_vp();
-                                    let (from, to) = (unturned(lx, ly), unturned(cx, cy));
-                                    v.pan_by(to.0 - from.0, to.1 - from.1);
-                                    store_user_vp(v);
-                                }
-                                drag.set(Drag(Some((cx, cy))));
+                                view_drag(e, false, false);
                             }
+                            Some(MouseButton::Middle) if !e.modifiers.alt => view_drag(e, e.modifiers.ctrl, e.modifiers.shift),
                             // Every tool takes its input from the touch events (`tool_touch`); the mouse only pans and hovers.
                             button => {
                                 drag.set(Drag(None));
@@ -11354,9 +11524,24 @@ pub fn App() -> impl IntoElement {
                     .on_mouse_leave(|_: &MouseEvent| global::<Hover>().set(Hover(None)))
                     // A right click (no drag) drops the Text tool's pending frame, like Escape.
                     .on_mouse_up(|e: &MouseEvent| {
-                        if e.button == Some(MouseButton::Right) && !RIGHT_MOVED.replace(false) && session().text_pending() {
-                            session().tool_key(&app_core::tool::KeyEvent { key: app_core::tool::Key::Escape, mods: Default::default(), pressed: true });
+                        if matches!(e.button, Some(MouseButton::Right | MouseButton::Middle)) {
+                            DRAG_FROM.set(None);
+                            global::<Drag>().set(Drag(None));
+                        }
+                        if e.button == Some(MouseButton::Middle) && e.modifiers.alt && !no_document() {
+                            let (x, y) = unturned(e.position.x.0, e.position.y.0);
+                            let (x, y) = effective_vp().screen_to_image(x, y);
+                            session().pick_layer_at((x.floor() as i32, y.floor() as i32));
                             refresh_model();
+                        }
+                        // A right click without a drag: cancels the pending text frame, else opens the image menu.
+                        if e.button == Some(MouseButton::Right) && !RIGHT_MOVED.replace(false) {
+                            if session().text_pending() {
+                                session().tool_key(&app_core::tool::KeyEvent { key: app_core::tool::Key::Escape, mods: Default::default(), pressed: true });
+                                refresh_model();
+                            } else {
+                                nsh_core::element::desktop::popup_menu(image_popup());
+                            }
                         }
                     })
                     // The I-beam over the text box (the active text layer's, or the pending frame).
@@ -11428,6 +11613,7 @@ pub fn App() -> impl IntoElement {
             .flex_col()
             .focusable(true)
             .on_key_down(|e: &nsh_core::KeyEvent| handle_key(e, false))
+            .on_file_drop(|e: &nsh_core::element::FileDropEvent| drop_files(&e.uris, false))
             .on_key_up(|e: &nsh_core::KeyEvent| handle_key_up(e))
             .bg(rgb(BG()))
             .child(menu_bar())

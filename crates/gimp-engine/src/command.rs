@@ -1180,6 +1180,8 @@ pub enum Command {
     RenameChannel { doc: DocId, channel: ChannelId, name: String },
     /// 複製通道;副本叫「原名 copy」,排在原通道之後。
     DuplicateChannel { doc: DocId, channel: ChannelId },
+    /// 把通道拖到畫布上(`gimp_display_shell_drop_drawable`):通道的灰階值成為一個不透明的新圖層。
+    LayerFromChannel { doc: DocId, channel: ChannelId },
     /// Channels dock > New Channel:全空的通道,黑色 50%。
     NewChannel { doc: DocId },
     /// Raise / Lower Channel:清單上移(-1)或下移(1)。

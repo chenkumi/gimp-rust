@@ -387,6 +387,7 @@ pub fn label_of(cmd: &Command) -> String {
         Command::DeleteChannel { .. } => "Delete Channel",
         Command::RenameChannel { .. } => "Rename Channel",
         Command::DuplicateChannel { .. } => "Duplicate Channel",
+        Command::LayerFromChannel { .. } => "Drop New Layer",
         Command::EditPath { .. } => "Edit Path",
         Command::TransformPath { .. } => "Transform Path",
         Command::SetActivePath { .. } => "Select Path",
@@ -533,6 +534,7 @@ fn supports_16_bit(cmd: &Command) -> bool {
         | Command::DeleteChannel { .. }
         | Command::RenameChannel { .. }
         | Command::DuplicateChannel { .. }
+        | Command::LayerFromChannel { .. }
         | Command::BucketFill { .. }
         | Command::Gradient { .. }
         | Command::PatternFill { .. }
@@ -651,6 +653,7 @@ fn supports_float(cmd: &Command) -> bool {
             | Command::DeleteChannel { .. }
             | Command::RenameChannel { .. }
             | Command::DuplicateChannel { .. }
+            | Command::LayerFromChannel { .. }
             | Command::BucketFill { .. }
             | Command::Gradient { .. }
             | Command::PatternFill { .. }
@@ -741,6 +744,7 @@ fn may_leave_transparency(cmd: &Command) -> bool {
             | Command::DeleteChannel { .. }
             | Command::RenameChannel { .. }
             | Command::DuplicateChannel { .. }
+            | Command::LayerFromChannel { .. }
             | Command::FloatSelection { .. }
         | Command::CopyFloatSelection { .. }
         | Command::NewLayerFromVisible { .. }
@@ -2059,6 +2063,24 @@ fn apply_inner(work: &mut Work, cmd: Command, env: &Env<'_>) -> Result<CommandOu
             copy.id = crate::channel::next_id(&work.state.channels);
             copy.name = format!("{} copy", copy.name);
             work.state.channels.insert(at + 1, copy);
+            work.mark_structure();
+        }
+        Command::LayerFromChannel { channel, .. } => {
+            let c = work.state.channels.iter().find(|c| c.id == channel).ok_or_else(|| EngineError::NotAllowed("the channel does not exist".into()))?;
+            let (name, mask) = (format!("{} copy", c.name), c.mask.clone());
+            let (size, format, light) = (work.state.size, work.state.format, work.state.light());
+            let mut values = vec![0u8; size.w as usize * size.h as usize];
+            if let Some(m) = &mask {
+                m.fill_mask(Rect::new(0, 0, size.w, size.h), &mut values);
+            }
+            let grey: Vec<Vec<u8>> = (0..=255u8).map(|v| f32::from(v) / 255.0).map(|v| color_px(format, light, Rgba { r: v, g: v, b: v, a: 1.0 })).collect();
+            let data: Vec<u8> = values.iter().flat_map(|&v| grey[v as usize].iter().copied()).collect();
+            let mut layer = Layer::new(work.new_layer_id(), name, size).with_format(format, light);
+            crate::imgxform::set_pixels(&mut layer, size, &data);
+            out.created_layers.push(layer.id);
+            work.state.active = Some(layer.id);
+            work.state.active_channel = None;
+            work.insert_at(layer, gimp_engine::command::LayerPosition::Top, env.doc)?;
             work.mark_structure();
         }
         Command::DeleteChannel { channel, .. } => {

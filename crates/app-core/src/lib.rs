@@ -788,6 +788,10 @@ pub enum Intent {
     RefreshBrushes,
     RenamePath(gimp_engine::PathId, String),
     DuplicatePath(gimp_engine::PathId),
+    /// 拖到畫布上的顏色、圖樣與通道(`gimpdisplayshell-dnd.c`)。顏色與圖樣只用這一次,不改目前的前景色與圖樣。
+    DropColor(gimp_engine::Rgba),
+    DropPattern(String),
+    LayerFromChannel(gimp_engine::ChannelId),
     NewChannel,
     /// -1 raises in the list, 1 lowers.
     MoveChannel(gimp_engine::ChannelId, i32),
@@ -958,6 +962,9 @@ impl Intent {
             Intent::RefreshBrushes => "refresh-brushes",
             Intent::RenamePath(..) => "rename-path",
             Intent::DuplicatePath(_) => "duplicate-path",
+            Intent::DropColor(_) => "drop-color",
+            Intent::DropPattern(_) => "drop-pattern",
+            Intent::LayerFromChannel(_) => "layer-from-channel",
             Intent::NewChannel => "new-channel",
             Intent::MoveChannel(..) => "move-channel",
             Intent::NewPath => "new-path",
@@ -2962,6 +2969,15 @@ impl Session {
 
     /// The active layer's colour at an image pixel (`None` outside it): what the Levels pickers read, the layer as it was
     /// before the dialog's preview.
+    /// Alt + 中鍵點選(`gimp_image_pick_layer`):指標下最上層有像素的圖層成為目前圖層。
+    pub fn pick_layer_at(&self, at: (i32, i32)) {
+        use tool::ToolQuery;
+        let picked = sample::EnginePixels { engine: self.0.engine.clone(), doc: self.0.doc, key: self.0.key }.pick_layer(at);
+        if let Some(id) = picked {
+            self.dispatch(Intent::SelectLayer(id));
+        }
+    }
+
     pub fn layer_color_at(&self, at: (i32, i32)) -> Option<gimp_engine::Rgba> {
         use tool::ToolQuery;
         sample::EnginePixels { engine: self.0.engine.clone(), doc: self.0.doc, key: self.0.key }.sample_pixel(at, false, 0)
@@ -3711,6 +3727,20 @@ impl Session {
             Intent::RenamePath(path, name) => self.host().edit("Rename Path", Command::RenamePath { doc, path, name }),
             Intent::DuplicatePath(path) => self.host().edit("Duplicate Path", Command::DuplicatePath { doc, path }),
             Intent::DeletePath(path) => self.host().edit("Delete Path", Command::DeletePath { doc, path }),
+            Intent::LayerFromChannel(channel) => self.host().edit("Drop New Layer", Command::LayerFromChannel { doc, channel }),
+            Intent::DropColor(color) => {
+                let before = self.host().foreground();
+                self.host().set_foreground(color);
+                drop(m);
+                self.dispatch(Intent::FillWithColor { foreground: true });
+                self.host().set_foreground(before);
+            }
+            Intent::DropPattern(name) => {
+                let before = std::mem::replace(&mut self.0.model.lock().unwrap().pattern, name);
+                drop(m);
+                self.dispatch(Intent::FillWithPattern);
+                self.0.model.lock().unwrap().pattern = before;
+            }
             Intent::NewChannel => self.host().edit("New Channel", Command::NewChannel { doc }),
             Intent::MoveChannel(channel, by) => self.host().edit("Move Channel", Command::MoveChannel { doc, channel, by }),
             Intent::NewPath => self.host().edit("New Path", Command::AddPath { doc, name: "Path".into(), strokes: Vec::new() }),
