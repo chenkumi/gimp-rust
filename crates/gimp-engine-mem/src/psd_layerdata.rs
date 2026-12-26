@@ -466,6 +466,39 @@ fn gradient_args(item: &Data) -> Option<Vec<(&'static str, Value)>> {
     ])
 }
 
+/// 效果清單:`lmfx` 的 `…Multi` 清單攤開(清單前面的在上面)。第二個值是外框項目上方的外框已經往外長的寬度。
+fn flatten_effects(items: &[(String, Data)]) -> Vec<(&Data, f64)> {
+    let mut out = Vec::new();
+    for (_, item) in items {
+        let mut covered = 0.0f64;
+        let start = out.len();
+        for one in if let Data::List(list) = item { list.as_slice() } else { std::slice::from_ref(item) } {
+            out.push((one, covered));
+            let on = |key: &str| one.get(key).and_then(Data::flag);
+            if matches!(one, Data::Obj(class, _) if class == "FrFX") && on("enab") == Some(true) && on("present") != Some(false) {
+                let size = one.get("Sz  ").and_then(Data::num).unwrap_or(0.0);
+                covered = covered.max(match one.get("Styl").and_then(Data::text) {
+                    Some("InsF" | "insetFrame") => 0.0,
+                    Some("CtrF" | "centeredFrame") => size / 2.0,
+                    _ => size,
+                });
+            }
+        }
+        // 呼叫端由後往前處理;外側外框要由上(最靠近圖層)往外套,所以先倒過來。
+        if matches!(out.get(start), Some((Data::Obj(class, _), _)) if class == "FrFX") {
+            out[start..].reverse();
+        }
+    }
+    out
+}
+
+/// 有沒有任何一個啟用中的效果(包含這裡不轉換的種類)。
+pub fn any_enabled(descriptor: &Data) -> bool {
+    let Data::Obj(_, items) = descriptor else { return false };
+    let on = |d: &Data| d.get("enab").and_then(Data::flag) == Some(true) && d.get("present").and_then(Data::flag) != Some(false);
+    flatten_effects(items).into_iter().any(|(d, _)| on(d))
+}
+
 /// 圖樣覆蓋的佔位名稱(見 `effects`)。
 pub const PATTERN_OVERLAY: &str = "psd:pattern-overlay";
 
@@ -473,7 +506,7 @@ pub const PATTERN_OVERLAY: &str = "psd:pattern-overlay";
 pub fn effects(descriptor: &Data, global_angle: f64) -> Vec<LoadedEffect> {
     let Data::Obj(_, items) = descriptor else { return Vec::new() };
     let (mut out, mut strokes, mut pattern) = (Vec::new(), Vec::new(), None);
-    for (_, item) in items.iter().rev() {
+    for (item, under) in flatten_effects(items).into_iter().rev() {
         let Data::Obj(class, _) = item else { continue };
         let num = |key: &str, default: f64| item.get(key).and_then(Data::num).unwrap_or(default);
         let flag = |key: &str, default: bool| item.get(key).and_then(Data::flag).unwrap_or(default);
@@ -522,6 +555,8 @@ pub fn effects(descriptor: &Data, global_angle: f64) -> Vec<LoadedEffect> {
             };
             // `PntT`:漸層填色的外框把漸層參數一併交給濾鏡;圖樣填色未支援(仍用純色)。
             let gradient = if matches!(item.get("PntT").and_then(Data::text), Some("GrFl" | "gradientFill")) { gradient_args(item).unwrap_or_default() } else { Vec::new() };
+            // 同一圖層的多個外側外框:濾鏡一個接一個往外長,只長超出前面(疊在上面)那幾個的部分。
+            let outside = outside - under;
             if outside > 0.0 {
                 let args = vec![("x", Value::Float(0.0)), ("y", Value::Float(0.0)), ("color", color(item)), ("grow-shape", Value::Int(1)), ("grow-radius", Value::Float(outside.min(100.0))), ("radius", Value::Float(0.0)), ("opacity", Value::Float(opacity.clamp(0.0, 1.0)))];
                 let mut args = args;
@@ -568,6 +603,8 @@ pub fn effects(descriptor: &Data, global_angle: f64) -> Vec<LoadedEffect> {
             effect("gimp:drop-shadow", args, 1.0, None)
         });
     }
+    // 內側外框清單前面的在上面,要最後畫。
+    strokes.reverse();
     // Photoshop 的顏色覆蓋固定疊在漸層覆蓋之上,不看檔案裡的順序。
     let find = |name: &str| out.iter().position(|e: &LoadedEffect| e.procedure == name);
     if let (Some(color), Some(gradient)) = (find("gimp:color-overlay"), find("gimp:gradient-overlay")) && color < gradient {
@@ -636,6 +673,15 @@ mod tests {
         let args = &effects(&root, 0.0)[0].args;
         assert!(args.contains_key("colors"));
         assert_eq!((&args["x"], &args["y"]), (&Value::Float(0.0), &Value::Float(0.0)));
+    }
+
+    /// `lmfx` 的多個外側外框:清單前面(上面)的先往外長,下一個只長超出的部分;被上面蓋住的不畫。
+    #[test]
+    fn stacked_outer_strokes_grow_only_beyond_the_ones_above() {
+        let stroke = |size: f64| Data::Obj("FrFX".into(), vec![("enab".into(), Data::Bool(true)), ("Sz  ".into(), Data::Num(size))]);
+        let root = Data::Obj("null".into(), vec![("frameFXMulti".into(), Data::List(vec![stroke(8.0), stroke(3.0), stroke(20.0)]))]);
+        let grown: Vec<_> = effects(&root, 0.0).iter().map(|e| e.args["grow-radius"].clone()).collect();
+        assert_eq!(grown, [Value::Float(8.0), Value::Float(12.0)]);
     }
 
     /// 色標寫成「位置 值… 中點」:位置 0..4096,中點記在右邊的色標上。

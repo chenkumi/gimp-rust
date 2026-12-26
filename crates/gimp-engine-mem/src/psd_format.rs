@@ -440,7 +440,9 @@ fn record(r: &mut Reader, total: &mut u64, psb: bool) -> Result<Record> {
         let mut body = extra.sized_block(psb && wide_key(key))?;
         match key {
             b"TySh" => type_tool = Some(body.data.to_vec()),
-            b"lfx2" => styles = Some(body.data.to_vec()),
+            // `lfxs` 是群組的樣式、`lmfx` 是同一種樣式有多個時(清單)的版本,內容格式同 `lfx2`;`lmfx` 最完整,優先。
+            b"lmfx" => styles = Some(body.data.to_vec()),
+            b"lfx2" | b"lfxs" if styles.is_none() => styles = Some(body.data.to_vec()),
             b"SoCo" => solid = true,
             k if psd_adjustments::KEYS.iter().any(|a| a[..] == *k) => adjust = Some((k.try_into().map_err(|_| bad())?, body.data.to_vec())),
             b"vmsk" | b"vsms" => vector = true,
@@ -586,10 +588,19 @@ fn layer_data(out: &mut LoadedLayer, rec: &Record, dpi: f32, global_angle: f64) 
     }
     out.text = rec.type_tool.as_deref().and_then(layerdata::parse_type_tool).and_then(|d| layerdata::text_params(&d, dpi));
     let m = layerdata::margin(&out.effects);
+    let (w, h) = (buf.size.w, buf.size.h);
+    if pad_raster(out, m, rec.mask.map_or(255, |(_, default, _)| default)) {
+        frame_gradients(&mut out.effects, Rect::new(m as i32, m as i32, w, h));
+    }
+}
+
+/// 點陣圖層(和它的遮罩)四周補 `m` 像素的透明邊界,位置跟著往左上移;沒有補就回傳 `false`。
+fn pad_raster(out: &mut LoadedLayer, m: u32, mask_fill: u8) -> bool {
+    let LoadedContent::Raster(buf) = &mut out.content else { return false };
     let (w, h) = (buf.size.w as usize, buf.size.h as usize);
     let (nw, nh) = (w + 2 * m as usize, h + 2 * m as usize);
-    if m == 0 || nw as u64 * nh as u64 > MAX_PIXELS {
-        return;
+    if m == 0 || w == 0 || h == 0 || nw as u64 * nh as u64 > MAX_PIXELS {
+        return false;
     }
     let pad = |buf: &mut PixelBuffer, fill: u8| {
         let bpp = buf.data.len() / (w * h);
@@ -603,14 +614,34 @@ fn layer_data(out: &mut LoadedLayer, rec: &Record, dpi: f32, global_angle: f64) 
     };
     pad(buf, 0);
     if let Some(mask) = &mut out.mask {
-        pad(mask, rec.mask.map_or(255, |(_, default, _)| default));
+        pad(mask, mask_fill);
     }
     out.has_alpha = true;
     out.offset = Point { x: out.offset.x - m as i32, y: out.offset.y - m as i32 };
     if let Some(text) = &mut out.text {
-        text.padding = m as f32;
+        text.padding += m as f32;
     }
-    frame_gradients(&mut out.effects, Rect::new(m as i32, m as i32, w as u32, h as u32));
+    true
+}
+
+/// 群組的範圍是後代的聯集,引擎的濾鏡不會畫到範圍外:群組有畫到外面的樣式時,幫裡面的點陣圖層補邊。
+/// 補出來的像素是透明的,遮罩填什麼都不影響畫面。
+fn pad_group(layers: &mut [LoadedLayer], m: u32) {
+    for l in layers {
+        if let LoadedContent::Group(children) = &mut l.content {
+            pad_group(children, m);
+            continue;
+        }
+        if pad_raster(l, m, 0) {
+            for e in l.effects.iter_mut().filter(|e| e.args.contains_key("colors")) {
+                for key in ["frame-x", "frame-y"] {
+                    if let Some(Value::Float(v)) = e.args.get_mut(key) {
+                        *v += m as f64;
+                    }
+                }
+            }
+        }
+    }
 }
 
 /// 漸層覆蓋以圖層內容的框定位;點陣四周補邊或換了座標系時,把框記到參數裡。
@@ -853,7 +884,7 @@ fn layer_tree(header: &Header, r: &mut Reader, total: &mut u64, dpi: f32, global
         // Color Burn、Linear Light 等模式在 Photoshop 的填色不透明度算法不同,這裡沒有分開。
         let clipping_base = records.get(i + 1).is_some_and(|above| above.clipping);
         let mut overlays = Vec::new();
-        if rec.styles.is_none() && !rec.knockout && !clipping_base {
+        if !rec.styles.as_deref().and_then(layerdata::parse_effects).is_some_and(|d| layerdata::any_enabled(&d)) && !rec.knockout && !clipping_base {
             l.opacity *= rec.fill as f32 / 255.0;
         } else if !clipping_base && splits_overlays(rec, &l) {
             // Photoshop 先把圖層(套填色不透明度)混到下方,覆蓋再照原形狀混上去:拆成上方同形狀的圖層。
@@ -904,6 +935,7 @@ fn layer_tree(header: &Header, r: &mut Reader, total: &mut u64, dpi: f32, global
             1 | 2 => {
                 let mut children = if stack.len() > 1 { stack.pop().unwrap_or_default() } else { vec![] };
                 children.reverse();
+                pad_group(&mut children, layerdata::margin(&l.effects));
                 l.content = LoadedContent::Group(clipping_groups(children, true));
                 stack.last_mut().ok_or_else(bad)?.push(l);
             }
