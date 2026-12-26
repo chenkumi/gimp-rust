@@ -18,7 +18,7 @@ use gimp_engine::{Point,
     ProcedureCall, Rect, Rgba, Size, SubscribeOptions, TaskId, TaskState, TextParams, Value,
 };
 use gimp_engine_mem::MemEngine;
-pub use gimp_engine_mem::{inspect_import, ImportInfo};
+pub use gimp_engine_mem::{file_formats, inspect_import, FormatEntry, ImportInfo};
 pub use gimp_engine_mem::{Histogram, HistogramChannel, HISTOGRAM_BINS};
 pub use proto_common::Viewport;
 

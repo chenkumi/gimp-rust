@@ -209,10 +209,10 @@
 
 **簡單且常用**
 
-- [ ] ICO(P1・S)
-- [ ] TGA(P1・S)
-- [ ] QOI(P1・S)
-- [ ] PNM(PBM / PGM / PPM / PAM)(P1・S)
+- [x] ICO(P1・S)
+- [x] TGA(P1・S)
+- [x] QOI(P1・S)
+- [x] PNM(PBM / PGM / PPM / PAM)(P1・S)
 - [ ] SVG 匯入(點陣化)(P1・M)
 - [ ] PDF 匯入(P1・M)
 - [ ] PDF 匯出(含多頁)(P2・M)

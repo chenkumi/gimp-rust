@@ -35,6 +35,57 @@ mod metadata;
 mod print;
 pub use import::{inspect_import, ImportInfo};
 pub use print::PrintImage;
+
+fn builtin_formats() -> Vec<Arc<dyn FileFormat>> {
+    use simple_formats::{IcoFormat, PamFormat, PbmFormat, PgmFormat, PpmFormat, QoiFormat, TgaFormat};
+    vec![
+        Arc::new(png_format::PngFormat), Arc::new(raster_formats::JpegFormat), Arc::new(raster_formats::WebpFormat),
+        Arc::new(bmp_format::BmpFormat), Arc::new(tiff_format::TiffFormat), Arc::new(gif_format::GifFormat),
+        Arc::new(psd_format::PsdFormat), Arc::new(psd_format::PsbFormat), Arc::new(xcf::XcfFormat),
+        Arc::new(TgaFormat), Arc::new(QoiFormat), Arc::new(PbmFormat), Arc::new(PgmFormat), Arc::new(PpmFormat), Arc::new(PamFormat), Arc::new(IcoFormat),
+    ]
+}
+
+/// 開檔與匯出對話框列的一種格式。
+#[derive(Clone, Debug, PartialEq)]
+pub struct FormatEntry {
+    pub label: &'static str,
+    pub extensions: Vec<String>,
+    /// 原生格式(XCF)走存檔,不列在匯出。
+    pub native: bool,
+    pub can_write: bool,
+}
+
+/// 內建格式清單(F2:介面的檔案過濾器由此產生)。
+pub fn file_formats() -> Vec<FormatEntry> {
+    builtin_formats()
+        .iter()
+        .map(|f| FormatEntry {
+            label: match f.name() {
+                "png" => "PNG image",
+                "jpeg" => "JPEG image",
+                "webp" => "WebP image",
+                "bmp" => "BMP image",
+                "tiff" => "TIFF image",
+                "gif" => "GIF image",
+                "psd" => "Photoshop image",
+                "psb" => "Photoshop large document",
+                "xcf" => "GIMP image",
+                "tga" => "TarGA image",
+                "qoi" => "QOI image",
+                "pbm" => "PBM image",
+                "pgm" => "PGM image",
+                "ppm" => "PPM image",
+                "pam" => "PAM image",
+                "ico" => "Microsoft Windows icon",
+                _ => "Image",
+            },
+            extensions: f.extensions().iter().map(|e| (*e).to_owned()).collect(),
+            native: f.is_native(),
+            can_write: f.can_write(),
+        })
+        .collect()
+}
 mod plugin_host;
 pub use plugin_host::{load_plugins, ProcessHost};
 pub use clipboard::{buffer_names, clipboard_size, delete_buffer};
@@ -105,6 +156,7 @@ mod linear;
 mod linked;
 mod dynamics;
 mod import;
+mod simple_formats;
 mod ink;
 mod mode;
 mod png_format;
@@ -412,7 +464,7 @@ impl MemEngine {
                     registry
                 },
                 brushes: brush::BrushLibrary::default(),
-                formats: vec![Arc::new(png_format::PngFormat), Arc::new(raster_formats::JpegFormat), Arc::new(raster_formats::WebpFormat), Arc::new(bmp_format::BmpFormat), Arc::new(tiff_format::TiffFormat), Arc::new(gif_format::GifFormat), Arc::new(psd_format::PsdFormat), Arc::new(psd_format::PsbFormat), Arc::new(xcf::XcfFormat)],
+                formats: builtin_formats(),
                 undo_size: AtomicU64::new(history::default_size()),
                 next_doc: AtomicU64::new(1),
                 next_tx: AtomicU64::new(1),

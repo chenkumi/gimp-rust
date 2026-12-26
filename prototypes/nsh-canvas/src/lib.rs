@@ -6734,18 +6734,14 @@ fn export_image() {
     }
     spawn_detached(async move {
         let name = format!("{}.png", model().doc_name);
-        let picked = FileDialog::new()
+        let mut dialog = FileDialog::new()
             .title("Export Image")
             .button_label("Export")
-            .file_name(name)
-            .filter(FileFilter::new("PNG image", ["png"]))
-            .filter(FileFilter::new("JPEG image", ["jpg", "jpeg"]))
-            .filter(FileFilter::new("WebP image", ["webp"]))
-            .filter(FileFilter::new("BMP image", ["bmp"]))
-            .filter(FileFilter::new("TIFF image", ["tif", "tiff"]))
-            .filter(FileFilter::new("GIF image", ["gif"]))
-            .filter(FileFilter::new("Photoshop image", ["psd"]))
-            .filter(FileFilter::new("Photoshop large document", ["psb"]))
+            .file_name(name);
+        for f in app_core::file_formats().into_iter().filter(|f| f.can_write && !f.native) {
+            dialog = dialog.filter(FileFilter::new(f.label, f.extensions.iter().map(String::as_str)));
+        }
+        let picked = dialog
             .save_file()
             .await;
         let note = match picked {
@@ -7130,7 +7126,7 @@ fn open_files() {
         let picked = FileDialog::new()
             .title("Open")
             .button_label("Open")
-            .filter(FileFilter::new("Images", ["xcf", "png", "jpg", "jpeg", "webp", "bmp", "tif", "tiff", "gif", "psd", "psb"]))
+            .filter(images_filter())
             .open_files()
             .await;
         match picked {
@@ -7138,6 +7134,12 @@ fn open_files() {
             Err(e) => global::<FileStatus>().set(FileStatus(format!("Open failed: {e}"))),
         }
     });
+}
+
+/// Every readable format in one filter.
+fn images_filter() -> FileFilter {
+    let all = app_core::file_formats().into_iter().flat_map(|f| f.extensions).collect::<Vec<_>>();
+    FileFilter::new("Images", all.iter().map(String::as_str))
 }
 
 /// A file waiting for the answers to its import questions, and the files after it.
@@ -8263,7 +8265,7 @@ fn open_as_layers() {
         let picked = FileDialog::new()
             .title("Open as Layers")
             .button_label("Open")
-            .filter(FileFilter::new("Images", ["xcf", "png", "jpg", "jpeg", "webp", "bmp", "tif", "tiff", "gif", "psd", "psb"]))
+            .filter(images_filter())
             .open_files()
             .await;
         match picked {
@@ -8279,7 +8281,7 @@ fn open_as_link_layer() {
         let picked = FileDialog::new()
             .title("Open as Link Layer")
             .button_label("Open")
-            .filter(FileFilter::new("Images", ["xcf", "png", "jpg", "jpeg", "webp", "bmp", "tif", "tiff", "gif", "psd", "psb"]))
+            .filter(images_filter())
             .open_files()
             .await;
         match picked {
