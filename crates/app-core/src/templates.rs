@@ -54,7 +54,29 @@ pub fn add(mut template: UserTemplate) -> String {
     name
 }
 
-/// Templates 對話框的刪除(編輯 = 刪掉後由影像再建一個)。
+/// Templates 對話框的複製(`templates-duplicate`):同樣的內容,名稱加上編號。
+pub fn duplicate(name: &str) -> Option<String> {
+    let template = list().into_iter().find(|t| t.name == name)?;
+    Some(add(template))
+}
+
+/// Templates 對話框的編輯:原地換掉 `old`;新名稱和別的範本重名時加編號。
+pub fn replace(old: &str, mut template: UserTemplate) {
+    let mut t = TEMPLATES.lock().unwrap();
+    let Some(at) = t.list.iter().position(|o| o.name == old) else { return };
+    let base = template.name.replace(['\t', '\n', '\r'], " ").trim().to_owned();
+    let base = if base.is_empty() { old.to_owned() } else { base };
+    template.name = base.clone();
+    let mut n = 0;
+    while t.list.iter().enumerate().any(|(i, o)| i != at && o.name == template.name) {
+        n += 1;
+        template.name = format!("{base} #{n}");
+    }
+    t.list[at] = template;
+    write(&t);
+}
+
+/// Templates 對話框的刪除。
 pub fn remove(name: &str) {
     let mut t = TEMPLATES.lock().unwrap();
     t.list.retain(|o| o.name != name);

@@ -754,6 +754,10 @@ const NEW_IMAGE_MAX_BYTES: u64 = 1 << 32;
 #[derive(Clone, Default, PartialEq)]
 struct NewOpen(bool);
 
+/// New Image 對話框正在編輯的使用者範本:原名稱與目前輸入的名稱(`None` = 一般的新增影像)。
+#[derive(Clone, Default, PartialEq)]
+struct TemplateEdit(Option<(String, String)>);
+
 /// UI-thread viewport in points. `None` = not touched by the user yet, show "fit".
 #[derive(Clone, Default, PartialEq)]
 struct Vp(Option<[f32; 3]>);
@@ -10411,7 +10415,14 @@ fn new_dialog() -> impl IntoElement {
         ));
     let content = panel()
         .min_w(px(DIALOG_WIDE))
-        .child(text(|| "New Image").text_color(rgb(TEXT())))
+        .child(text(|| if global::<TemplateEdit>().get().0.is_some() { "Edit Template" } else { "New Image" }).text_color(rgb(TEXT())))
+        .child(when(
+            || global::<TemplateEdit>().get().0.is_some(),
+            || form_row("Name", comment_input("Template name", || global::<TemplateEdit>().get().0.map_or_else(String::new, |e| e.1), |name| {
+                let old = global::<TemplateEdit>().get().0.map(|e| e.0);
+                global::<TemplateEdit>().set(TemplateEdit(old.map(|old| (old, name.to_owned()))));
+            })),
+        ))
         .child(form_row("Template", template_picker()))
         .child(size_rows)
         .child(summary)
@@ -10419,9 +10430,42 @@ fn new_dialog() -> impl IntoElement {
         .child(advanced)
         .child(when(|| draft().confirm, || text(|| format!("The image needs about {}.", memory_text({ let d = draft(); d.w as u64 * d.h as u64 * d.bytes_per_pixel() }))).text_color(rgb(MUTED()))))
         .child(
-            dialog_buttons(|| global::<NewOpen>().set(NewOpen(false)), || if draft().confirm { "Create anyway".into() } else { "Create".into() }, create_new),
+            dialog_buttons(close_new, || if global::<TemplateEdit>().get().0.is_some() { "Save Template".into() } else if draft().confirm { "Create anyway".into() } else { "Create".into() }, || {
+                if global::<TemplateEdit>().get().0.is_some() { save_template() } else { create_new() }
+            }),
         );
-    overlay(|| global::<NewOpen>().get().0, "New image", || global::<NewOpen>().set(NewOpen(false)), content)
+    overlay(|| global::<NewOpen>().get().0, "New image", close_new, content)
+}
+
+fn close_new() {
+    global::<NewOpen>().set(NewOpen(false));
+    global::<TemplateEdit>().set(TemplateEdit(None));
+}
+
+/// Templates 面板的 Edit:用 New Image 對話框的欄位編輯範本。
+fn edit_template(t: &app_core::templates::UserTemplate) {
+    global::<NewDraft>().set(NewDraft::default());
+    apply_user_template(t);
+    global::<TemplateEdit>().set(TemplateEdit(Some((t.name.clone(), t.name.clone()))));
+    global::<NewOpen>().set(NewOpen(true));
+}
+
+fn save_template() {
+    let d = global::<NewDraft>().get();
+    let Some((old, name)) = global::<TemplateEdit>().get().0 else { return };
+    app_core::templates::replace(&old, app_core::templates::UserTemplate {
+        name,
+        width: d.w.max(1.0) as u32,
+        height: d.h.max(1.0) as u32,
+        xres: d.xres,
+        yres: d.yres,
+        unit: d.unit,
+        gray: d.gray,
+        depth: [Depth::U8, Depth::U16, Depth::F16, Depth::F32, Depth::U32, Depth::F64].iter().position(|x| *x == d.depth).unwrap_or(0) as u8,
+        linear: d.linear,
+    });
+    templates_changed();
+    close_new();
 }
 
 const FILL_W: f32 = 240.0;
@@ -10624,10 +10668,25 @@ fn templates_section() -> impl IntoElement {
                 user,
                 |t: &app_core::templates::UserTemplate| t.name.clone(),
                 move |item: ReadSignal<app_core::templates::UserTemplate>, _: ReadSignal<usize>| {
-                    chip(move || item.get().name, || false, move || {
+                    let pick = chip(move || item.get().name, || false, move || {
                         open_new();
                         apply_user_template(&item.get_untracked());
-                    })
+                    });
+                    let action = |name: &'static str, run: Box<dyn Fn()>| chip(move || name.into(), || false, move || run());
+                    view()
+                        .flex_col()
+                        .gap(px(SWATCH_GAP))
+                        .child(pick)
+                        .child(view().flex_row().gap(px(GAP))
+                            .child(action("Duplicate", Box::new(move || {
+                                app_core::templates::duplicate(&item.get_untracked().name);
+                                templates_changed();
+                            })))
+                            .child(action("Edit", Box::new(move || edit_template(&item.get_untracked()))))
+                            .child(action("Delete", Box::new(move || {
+                                app_core::templates::remove(&item.get_untracked().name);
+                                templates_changed();
+                            }))))
                 },
             ));
             for (i, t) in app_core::new_image::TEMPLATES.iter().enumerate() {

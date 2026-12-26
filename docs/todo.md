@@ -344,7 +344,7 @@
 - [x] Image Properties:色彩空間、精度、描述檔、檔案大小、復原步數(P2・S)
 - [ ] Layers:合成模式加「Union」(P2・S)
 - [ ] 顏色選擇器:色輪、Watercolor(P2・S)
-- [ ] 使用者範本的編輯與複製(P2・S)
+- [x] 使用者範本的編輯與複製(P2・S)
 - [ ] 格線顏色對話框與背景色(P3・S)
 - [ ] Padding Color 顏色對話框(P3・S)
 - [ ] Display Filters:ACES RRT、Clip Warning、可疊多個(P3・S)
