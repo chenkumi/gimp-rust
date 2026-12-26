@@ -34,11 +34,56 @@ fn place(page: (f64, f64), dpi: (f64, f64), image: (u32, u32, f64, f64), layout:
     let res = |own: f64, image: f64| if own > 0.0 { own } else { image.max(1.0) };
     let w = image.0 as f64 / res(layout.xres, image.2) * dpi.0;
     let h = image.1 as f64 / res(layout.yres, image.3) * dpi.1;
-    let fit = (page.0 / w).min(page.1 / h).min(1.0);
-    let (w, h) = (w * fit, h * fit);
+    // GIMP 不縮放:大於紙張時照原尺寸印,超出的部分被裁掉。
     let x = if layout.center & 1 != 0 { (page.0 - w) / 2.0 } else { layout.left / 72.0 * dpi.0 };
     let y = if layout.center & 2 != 0 { (page.1 - h) / 2.0 } else { layout.top / 72.0 * dpi.1 };
     [x, y, w, h]
+}
+
+/// 版面預覽用:頁面大小與影像矩形(點,1/72 吋)。
+pub fn preview(page: (f64, f64), image: (u32, u32, f64, f64), layout: &PrintLayout) -> [f64; 4] {
+    place(page, (72.0, 72.0), image, layout)
+}
+
+/// 目前印表機(Page Setup 選的,否則系統預設)的頁面大小(點);查不到時是 A4。
+pub fn page_points(full_page: bool) -> (f64, f64) {
+    const A4: (f64, f64) = (595.3, 841.9);
+    let (dev_mode, dev_names) = *SETUP.lock().unwrap();
+    // SAFETY: the handles come from the common dialogs and stay allocated for the process's life; strings are NUL-terminated.
+    unsafe {
+        let mut buffer = [0u16; 512];
+        let (mode, device) = if dev_names != 0 {
+            // `DEVNAMES`:驅動、裝置、輸出三個字串的偏移(以字元計)。
+            let names = GlobalLock(dev_names) as *const u16;
+            if names.is_null() {
+                return A4;
+            }
+            let device = names.add(*names.add(1) as usize);
+            (if dev_mode != 0 { GlobalLock(dev_mode) as usize } else { 0 }, device)
+        } else {
+            let mut len = buffer.len() as u32;
+            if GetDefaultPrinterW(buffer.as_mut_ptr(), &mut len) == 0 {
+                return A4;
+            }
+            (0, buffer.as_ptr())
+        };
+        let driver = wide("WINSPOOL");
+        let dc = CreateDCW(driver.as_ptr(), device, std::ptr::null(), mode);
+        if dev_names != 0 {
+            GlobalUnlock(dev_names);
+            if mode != 0 {
+                GlobalUnlock(dev_mode);
+            }
+        }
+        if dc == 0 {
+            return A4;
+        }
+        let caps = |i| GetDeviceCaps(dc, i) as f64;
+        let (w, h) = if full_page { (caps(110), caps(111)) } else { (caps(8), caps(10)) };
+        let size = (w * 72.0 / caps(88).max(1.0), h * 72.0 / caps(90).max(1.0));
+        DeleteDC(dc);
+        size
+    }
 }
 
 /// Page Setup 與上一次列印留下的 `DEVMODE` / `DEVNAMES`(下一個對話框沿用)。
@@ -90,6 +135,17 @@ struct BitmapHeader {
     planes: u16,
     bits: u16,
     rest: [u32; 6],
+}
+
+#[link(name = "kernel32")]
+unsafe extern "system" {
+    fn GlobalLock(handle: usize) -> *mut std::ffi::c_void;
+    fn GlobalUnlock(handle: usize) -> i32;
+}
+
+#[link(name = "winspool")]
+unsafe extern "system" {
+    fn GetDefaultPrinterW(buffer: *mut u16, len: *mut u32) -> i32;
 }
 
 #[link(name = "comdlg32")]
@@ -220,5 +276,7 @@ mod tests {
         assert_eq!(place((1000.0, 800.0), (600.0, 600.0), image, &layout), [200.0, 250.0, 600.0, 300.0]);
         layout = PrintLayout { center: 1, top: 72.0, xres: 600.0, yres: 600.0, ..layout };
         assert_eq!(place((1000.0, 800.0), (600.0, 600.0), image, &layout), [350.0, 600.0, 300.0, 150.0]);
+        // 大於紙張時照原尺寸,置中後兩邊超出。
+        assert_eq!(place((500.0, 800.0), (600.0, 600.0), image, &PrintLayout::default()), [-50.0, 250.0, 600.0, 300.0]);
     }
 }

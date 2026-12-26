@@ -3118,6 +3118,25 @@ impl Session {
         }
     }
 
+    /// 輸入法組字中的文字:插在作用中文字圖層的 `[lo, hi)`(字元)並加底線,只出現在畫面上
+    /// (`gimptexttool-editor.c` 的 `gimp_text_tool_editor_update_preedit`)。空字串收掉預覽;提交組好的字之前要先收掉。
+    pub fn preview_preedit(&self, lo: usize, hi: usize, preedit: &str) {
+        let layer = self.model().layers.iter().find(|l| l.active).and_then(|l| Some((l.id, l.text.clone()?)));
+        let Some((layer, base)) = layer.filter(|_| !preedit.is_empty()) else { return self.host().clear_filter_preview() };
+        let chars: Vec<char> = base.text.chars().collect();
+        let (lo, hi) = (lo.min(chars.len()), hi.clamp(lo.min(chars.len()), chars.len()));
+        let text: String = chars[..lo].iter().copied().chain(preedit.chars()).chain(chars[hi..].iter().copied()).collect();
+        let n = preedit.chars().count();
+        let mut markup = text_markup::after_edit(&base.text, base.markup.as_deref(), &text);
+        if !text_markup::has_style(&text, markup.as_deref(), lo, lo + n, text_markup::StyleChange::Underline) {
+            if let Some(m) = text_markup::apply(&text, markup.as_deref(), lo, lo + n, text_markup::StyleChange::Underline) {
+                markup = m;
+            }
+        }
+        let doc = self.0.doc;
+        self.host().preview_filter("Edit Text", Some(Command::SetText { doc, layer, text: TextParams { text, markup, ..(*base).clone() } }));
+    }
+
     fn set_text(&self, text: TextParams) {
         let Some(layer) = self.model().layers.iter().find(|l| l.active).map(|l| l.id) else { return };
         let doc = self.0.doc;

@@ -1251,6 +1251,12 @@ impl ToolHost {
         self.flush_filter_preview(false);
     }
 
+    /// 立刻取消預覽(不等背景算完;回復排在已送出的工作之後),接著的編輯才拿得到文件。
+    pub fn clear_filter_preview(&mut self) {
+        self.filter_preview.1 = Some(None);
+        self.flush_filter_preview(true);
+    }
+
     /// 把目前的預覽提交成一個 Undo 步驟(沒有預覽就什麼都不做)。
     pub fn commit_filter_preview(&mut self) {
         self.flush_filter_preview(true);

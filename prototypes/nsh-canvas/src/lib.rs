@@ -3278,6 +3278,7 @@ fn text_box_on_screen() -> Option<(f32, f32, f32, f32, f32)> {
 /// Text entered in `text_field`: the first characters make the layer of a pending frame, then it is the layer's text.
 fn text_field_changed(t: &str) {
     let s = session();
+    s.preview_preedit(0, 0, "");
     if s.text_pending() {
         use app_core::tool::{Key, KeyEvent, Mods};
         let Some(first) = t.chars().find(|c| !c.is_control()) else { return };
@@ -3299,6 +3300,20 @@ fn text_field_changed(t: &str) {
             dispatch(Intent::SetLayerText(t.to_owned()));
         }
     }
+}
+
+/// The input method composes `text` at the insertion point: it goes into the layer for the screen only, underlined. With no
+/// layer yet (a pending frame) it is drawn at the insertion point by `preedit_view`.
+fn composition_changed(text: &str) {
+    global::<Preedit>().set(Preedit(text.to_owned()));
+    let s = session();
+    if s.text_pending() {
+        return;
+    }
+    let Some(layer) = active_layer().filter(|l| l.text.is_some()) else { return };
+    let plain = layer.text.as_ref().map(|t| t.text.clone()).unwrap_or_default();
+    let c = text_caret(layer.id, &plain);
+    s.preview_preedit(c.anchor.min(c.caret), c.anchor.max(c.caret), text);
 }
 
 /// Puts the selection of the Text tool into the transparent input and gives it the keyboard.
@@ -3368,8 +3383,7 @@ fn move_text_caret_vertically(down: bool) {
 
 /// A transparent input over the canvas: the input method, the typing, the selection keys and copy / cut / paste of the Text tool
 /// come from it (as in `nsh_base::otp_input`: the input is there for the keyboard, what the user sees is drawn by the engine).
-/// GIMP does the same with a `GtkIMContext` (`gimptexttool-editor.c`: key presses go to the input method first). The text being
-/// composed is not part of the layer (GIMP inserts it into the buffer, underlined): it is drawn at the insertion point.
+/// GIMP does the same with a `GtkIMContext` (`gimptexttool-editor.c`: key presses go to the input method first).
 fn text_field() -> impl IntoElement {
     let field = nsh_core::element::element_ref();
     TEXT_FIELD.set(Some(field));
@@ -3404,7 +3418,7 @@ fn text_field() -> impl IntoElement {
                 global::<CaretShift>().set(CaretShift(shift.0 + d.0, shift.1 + d.1));
             }
         })
-        .on_composition_change(|c: &nsh_core::element::Composition| global::<Preedit>().set(Preedit(c.text.clone())))
+        .on_composition_change(|c: &nsh_core::element::Composition| composition_changed(&c.text))
         // Up and Down follow the engine's layout (wrapped lines, the same horizontal position), not the input's own.
         .on_focus(|| {
             TEXT_FOCUS.set(true);
@@ -3431,12 +3445,10 @@ fn caret_on_screen() -> Option<(f32, f32, f32, f32)> {
     Some((x * vp.zoom + vp.pan_x, y * vp.zoom + vp.pan_y, h * vp.zoom, layer.text.as_ref().map_or(24.0, |t| t.size) * vp.zoom))
 }
 
-/// The text composed by the input method, at the insertion point, underlined. GIMP inserts it into the text buffer (underlined)
-/// and takes it out again at every change (`im_preedit_changed`); here the layer keeps its text until the composition is
-/// committed and the composed text is drawn over it.
+/// The text composed before there is a layer, at the insertion point, underlined (see `composition_changed`).
 fn preedit_view() -> impl IntoElement {
     when(
-        || !global::<Preedit>().get().0.is_empty(),
+        || !global::<Preedit>().get().0.is_empty() && session().text_pending(),
         || {
             text(|| global::<Preedit>().get().0)
                 .text_color(rgb(TEXT()))
@@ -13106,7 +13118,21 @@ struct PrintChoices(print::PrintLayout);
 /// File > Print…: the layout first, then the system's printer dialog.
 fn print_image() {
     #[cfg(all(windows, target_pointer_width = "64"))]
-    global::<PrintAsk>().set(PrintAsk(true));
+    {
+        global::<PrintChoices>().set(PrintChoices(saved_print_layout()));
+        global::<PrintAsk>().set(PrintAsk(true));
+    }
+}
+
+/// The layout kept in the preferences (GIMP saves its Image Settings tab).
+#[cfg(all(windows, target_pointer_width = "64"))]
+fn saved_print_layout() -> print::PrintLayout {
+    let saved = prefs::get("print-layout").unwrap_or_default();
+    let v: Vec<f64> = saved.split(',').filter_map(|n| n.parse().ok()).collect();
+    match v[..] {
+        [xres, yres, center, left, top, full, marks] => print::PrintLayout { xres, yres, center: center as u8, left, top, full_page: full != 0.0, crop_marks: marks != 0.0 },
+        _ => Default::default(),
+    }
 }
 
 /// File > Page Setup…. System dialogs are modal, so they run on their own threads.
@@ -13119,6 +13145,8 @@ fn page_setup() {
 fn run_print() {
     global::<PrintAsk>().set(PrintAsk(false));
     let layout = global::<PrintChoices>().get_untracked().0;
+    let print::PrintLayout { xres, yres, center, left, top, full_page, crop_marks } = layout;
+    prefs::set("print-layout", Some(&format!("{xres},{yres},{center},{left},{top},{},{}", u8::from(full_page), u8::from(crop_marks))));
     match session().print_image() {
         Ok(image) => {
             std::thread::spawn(move || {
@@ -13160,6 +13188,7 @@ fn print_panel() -> View {
         .child(row("Top (pt)", number(|l| l.top, |l, v| l.top = v)))
         .child(flag("Ignore page margins", |l| l.full_page, |l| l.full_page = !l.full_page))
         .child(flag("Draw crop marks", |l| l.crop_marks, |l| l.crop_marks = !l.crop_marks))
+        .child(print_preview())
         .child(
             view()
                 .flex_row()
@@ -13168,6 +13197,41 @@ fn print_panel() -> View {
                 .child(chip(|| "Cancel".into(), || false, || global::<PrintAsk>().set(PrintAsk(false))))
                 .child(chip(|| "Print".into(), || false, run_print)),
         )
+}
+
+/// The page with the image where it will print; what falls outside the page is cut off.
+#[cfg(all(windows, target_pointer_width = "64"))]
+fn print_preview() -> impl IntoElement {
+    const SIDE: f64 = 200.0;
+    // The page and the image's rectangle, in screen points of the preview.
+    let boxes = || {
+        let layout = global::<PrintChoices>().get().0;
+        let page = print::page_points(layout.full_page);
+        let (w, h) = session().image_size();
+        let r = model().resolution;
+        let [x, y, iw, ih] = print::preview(page, (w, h, r.x, r.y), &layout);
+        let k = SIDE / page.0.max(page.1).max(1.0);
+        [page.0 * k, page.1 * k, x * k, y * k, iw * k, ih * k].map(|v| v as f32)
+    };
+    view().flex_row().justify_center().child(
+        view()
+            .relative()
+            .overflow_hidden()
+            .border_1()
+            .border_color(rgb(BORDER()))
+            .bg(rgb(0xffffff))
+            .w(move || Length::from(px(boxes()[0])))
+            .h(move || Length::from(px(boxes()[1])))
+            .child(
+                view()
+                    .absolute()
+                    .bg(rgb(MUTED()))
+                    .left(move || Length::from(px(boxes()[2])))
+                    .top(move || Length::from(px(boxes()[3])))
+                    .w(move || Length::from(px(boxes()[4])))
+                    .h(move || Length::from(px(boxes()[5]))),
+            ),
+    )
 }
 
 fn print_dialog() -> impl IntoElement {

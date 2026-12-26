@@ -393,3 +393,18 @@ fn the_box_handles_resize_from_any_side_and_the_centre_moves_the_box() {
     drag((105.0, 140.0), (330.0, 140.0));
     assert_eq!(rect(&s), (310, 90, 25, 100));
 }
+
+/// 組字中的文字只進畫面的預覽:文件不變,收掉後照常提交。
+#[test]
+fn the_composed_text_is_previewed_and_leaves_the_document_alone() {
+    let s = blank();
+    s.set_tool(&ToolId::new(TEXT));
+    place(&s, (10.0, 10.0), 1);
+    s.preview_preedit(4, 4, "ㄓㄨ");
+    settle(&s);
+    assert_eq!(active_text(&s).as_deref(), Some("Text"), "the document keeps its text");
+    s.preview_preedit(0, 0, "");
+    s.dispatch(Intent::SetLayerText("Text中".into()));
+    settle(&s);
+    assert_eq!(active_text(&s).as_deref(), Some("Text中"), "the preview let go of the document");
+}

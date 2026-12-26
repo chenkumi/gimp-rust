@@ -49,6 +49,13 @@ fn a_text_layer_is_made_by_a_click_and_edited_in_the_panel() {
     app.type_text("text:Layer text", "Hello").unwrap();
     wait(&mut app, "text applied", || text().as_deref() == Some("Hello"));
 
+    // 輸入法組字(畫布上的透明輸入欄):只做畫面預覽,文件不變;之後照常打字。
+    app.compose("Text", "ㄓㄨ").unwrap();
+    assert_eq!(text().as_deref(), Some("Hello"), "composing does not change the document");
+    app.compose("Text", "").unwrap();
+    app.type_text("text:Hello", "!").unwrap();
+    wait(&mut app, "typing after a composition", || text().as_deref() == Some("Hello!"));
+
     // Box:切到 Fixed 時取圖層目前的大小,切回 Dynamic 放掉;Indentation、Hinting、Language 寫進文字圖層。
     let params = || model().layers.iter().find(|l| l.active).and_then(|l| l.text.clone()).unwrap();
     let choose = |s: &str| gimp_engine::Value::String(s.into());
