@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 //! PSD 的圖樣資料(全域區塊 `Patt` / `Pat2` / `Pat3`),給圖樣覆蓋用。`gimp-master` 只認得區塊名稱、不讀內容,格式依
-//! Adobe 的檔案格式規格(Patterns、Virtual Memory Array List)。只支援 8 位元的 RGB 與灰階圖樣。
+//! Adobe 的檔案格式規格(Patterns、Virtual Memory Array List);索引色的色表位置對照 psd-tools。只支援 8 位元的
+//! RGB、灰階與索引色圖樣。
 
 use std::collections::HashMap;
 use std::io::Read as _;
@@ -60,8 +61,16 @@ fn one(mut b: Bytes) -> Option<(String, Pattern)> {
     b.take(name.checked_mul(2)?)?;
     let id = b.u8()? as usize;
     let id = String::from_utf8_lossy(b.take(id)?).into_owned();
+    // 索引色:ID 後面是 256 色的色表與 4 個位元組。
+    let table = if mode == 2 {
+        let table = b.take(768)?;
+        b.take(4)?;
+        Some(table)
+    } else {
+        None
+    };
     let colors = match mode {
-        1 => 1,
+        1 | 2 => 1,
         3 => 3,
         _ => return None,
     };
@@ -99,7 +108,10 @@ fn one(mut b: Bytes) -> Option<(String, Pattern)> {
     let alpha = planes.get(colors).map(|p| &p.1);
     let rgba = (0..w * h)
         .flat_map(|i| {
-            let c = |k: usize| planes[if colors == 1 { 0 } else { k }].1[i];
+            let c = |k: usize| {
+                let v = planes[if colors == 1 { 0 } else { k }].1[i];
+                table.map_or(v, |t| t[v as usize * 3 + k])
+            };
             [c(0), c(1), c(2), alpha.map_or(255, |a| a[i])]
         })
         .collect();

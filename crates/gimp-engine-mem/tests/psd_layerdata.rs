@@ -179,3 +179,12 @@ fn an_adjustment_layer_becomes_a_masked_filter_on_a_group() {
     let _ = std::fs::remove_file(path);
     assert_eq!(styles(&e.document(again).unwrap().layers), styles(&layers));
 }
+
+/// 畫板的背景色變成畫板群組最下面的圖層。
+#[test]
+fn artboard_backgrounds_become_layers() {
+    let e = MemEngine::new();
+    let doc = open(&e, data("psd-tools-artboard.psd"));
+    // 其中一個畫板的自訂背景色是 (18, 108, 200),它的內容沒有這個顏色。
+    assert!(e.flatten(doc).unwrap().data.chunks_exact(4).any(|p| p == [18, 108, 200, 255]));
+}

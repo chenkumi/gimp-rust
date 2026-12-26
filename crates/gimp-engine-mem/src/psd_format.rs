@@ -391,6 +391,8 @@ struct Record {
     /// `TySh` 與 `lfx2` 區塊的原始資料。
     type_tool: Option<Vec<u8>>,
     styles: Option<Vec<u8>>,
+    /// 畫板群組的 `artb` 資料。
+    artboard: Option<Vec<u8>>,
     /// `iOpa`(填色不透明度)與 `knko`(挖空)。
     fill: u8,
     knockout: bool,
@@ -430,6 +432,7 @@ fn record(r: &mut Reader, total: &mut u64, psb: bool) -> Result<Record> {
     extra.take((4 - (len + 1) % 4) % 4)?;
     let (mut section, mut section_mode) = (0, None);
     let (mut type_tool, mut styles, mut solid, mut vector) = (None, None, false, false);
+    let mut artboard = None;
     let mut adjust: Option<([u8; 4], Vec<u8>)> = None;
     let (mut fill, mut knockout) = (255, false);
     while extra.left() >= 12 {
@@ -443,6 +446,7 @@ fn record(r: &mut Reader, total: &mut u64, psb: bool) -> Result<Record> {
             // `lfxs` 是群組的樣式、`lmfx` 是同一種樣式有多個時(清單)的版本,內容格式同 `lfx2`;`lmfx` 最完整,優先。
             b"lmfx" => styles = Some(body.data.to_vec()),
             b"lfx2" | b"lfxs" if styles.is_none() => styles = Some(body.data.to_vec()),
+            b"artb" | b"artd" | b"abdd" => artboard = Some(body.data.to_vec()),
             b"SoCo" => solid = true,
             k if psd_adjustments::KEYS.iter().any(|a| a[..] == *k) => adjust = Some((k.try_into().map_err(|_| bad())?, body.data.to_vec())),
             b"vmsk" | b"vsms" => vector = true,
@@ -467,7 +471,7 @@ fn record(r: &mut Reader, total: &mut u64, psb: bool) -> Result<Record> {
             extra.take(1)?;
         }
     }
-    Ok(Record { area: rect, channels, mode, opacity, visible: flags & 2 == 0, clipping, mask, soft, adjust, solid: solid && !vector, name, section, section_mode, type_tool, styles, fill, knockout })
+    Ok(Record { area: rect, channels, mode, opacity, visible: flags & 2 == 0, clipping, mask, soft, adjust, solid: solid && !vector, artboard, name, section, section_mode, type_tool, styles, fill, knockout })
 }
 
 /// 一層的像素與遮罩組成 `LoadedLayer`(群組的內容之後換掉)。
@@ -936,6 +940,19 @@ fn layer_tree(header: &Header, r: &mut Reader, total: &mut u64, dpi: f32, global
                 let mut children = if stack.len() > 1 { stack.pop().unwrap_or_default() } else { vec![] };
                 children.reverse();
                 pad_group(&mut children, layerdata::margin(&l.effects));
+                // 畫板的背景色鋪成群組最下面的圖層(GIMP 不讀畫板,這裡照 Photoshop;畫板的裁切沒做)。
+                if let Some((area, color)) = rec.artboard.as_deref().and_then(layerdata::artboard_background)
+                    && header.format() == PixelFormat::RGBA8
+                    && area.w as u64 * area.h as u64 <= MAX_PIXELS
+                {
+                    let size = Size { w: area.w, h: area.h };
+                    let pixel = [color.r, color.g, color.b, color.a].map(|v| (v.clamp(0.0, 1.0) * 255.0).round() as u8);
+                    let mut fill = single_layer(size, pixel.repeat(size.w as usize * size.h as usize), true, None, None).layers.remove(0);
+                    fill.name = format!("{} (Background)", l.name);
+                    fill.offset = Point { x: area.x, y: area.y };
+                    perceptual(&mut fill);
+                    children.push(fill);
+                }
                 l.content = LoadedContent::Group(clipping_groups(children, true));
                 stack.last_mut().ok_or_else(bad)?.push(l);
             }

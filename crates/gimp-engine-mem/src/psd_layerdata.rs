@@ -16,7 +16,7 @@
 //! - 只有舊式 `lrFX`(Photoshop 5)的樣式不讀。
 
 use gimp_engine::extension::{Args, LoadedEffect};
-use gimp_engine::{BlendMode, Rgba, TextParams, Value};
+use gimp_engine::{BlendMode, Rect, Rgba, TextParams, Value};
 
 /// ActionDescriptor 與 EngineData 共用的值。
 pub enum Data {
@@ -502,6 +502,26 @@ pub fn any_enabled(descriptor: &Data) -> bool {
 /// 圖樣覆蓋的佔位名稱(見 `effects`)。
 pub const PATTERN_OVERLAY: &str = "psd:pattern-overlay";
 
+/// `artb`(畫板):descriptor 版本、descriptor → 範圍與背景色;背景透明時是 `None`。
+/// `artboardBackgroundType`:1 白、2 黑、3 透明、4 自訂色。
+pub fn artboard_background(block: &[u8]) -> Option<(Rect, Rgba)> {
+    let mut b = Bytes(block);
+    b.take(4)?;
+    let d = b.descriptor(0)?;
+    let side = |key: &str| d.get("artboardRect").and_then(|r| r.get(key)).and_then(Data::num);
+    let (top, left, bottom, right) = (side("Top ")?, side("Left")?, side("Btom")?, side("Rght")?);
+    let color = match d.get("artboardBackgroundType").and_then(Data::num)? as i64 {
+        1 => Rgba { r: 1.0, g: 1.0, b: 1.0, a: 1.0 },
+        2 => Rgba { r: 0.0, g: 0.0, b: 0.0, a: 1.0 },
+        4 => match color(&d) {
+            Value::Color(c) => c,
+            _ => return None,
+        },
+        _ => return None,
+    };
+    (right > left && bottom > top).then(|| (Rect::new(left as i32, top as i32, (right - left) as u32, (bottom - top) as u32), color))
+}
+
 /// `add_layer_effects`:由檔案的最後一項往前加(結果由下到上)。
 pub fn effects(descriptor: &Data, global_angle: f64) -> Vec<LoadedEffect> {
     let Data::Obj(_, items) = descriptor else { return Vec::new() };
@@ -544,7 +564,7 @@ pub fn effects(descriptor: &Data, global_angle: f64) -> Vec<LoadedEffect> {
         let radians = angle.to_radians();
         let (mut x, mut y) = (-distance * radians.cos(), distance * radians.sin());
         let blur = num("blur", 40.0) / 250.0 * 100.0;
-        let (mut grow, radius, strength) = (0.0, blur, opacity);
+        let (mut grow, mut radius, strength) = (0.0, blur, opacity);
         if class == "FrFX" {
             // `Styl`:外側(預設)、內側、置中(內外各半)。內側那一半用沒有模糊的內光暈;`gimp-master` 只做外側。
             let size = num("Sz  ", 0.0);
@@ -579,6 +599,12 @@ pub fn effects(descriptor: &Data, global_angle: f64) -> Vec<LoadedEffect> {
         // 內光暈是不位移的內陰影;`Ckmt` 是向內收的百分比。
         let inner = matches!(class.as_str(), "IrSh" | "IrGl");
         match class.as_str() {
+            // 陰影的擴張(`Ckmt`,百分比):大小裡有這麼多是實心外擴,剩下的才模糊;`gimp-master` 不讀。
+            "DrSh" => {
+                let spread = (num("Ckmt", 0.0) / 100.0).clamp(0.0, 1.0);
+                grow = spread * num("blur", 40.0);
+                radius = blur * (1.0 - spread);
+            }
             "IrSh" => grow = 1.0,
             "IrGl" => {
                 (x, y) = (0.0, 0.0);
@@ -673,6 +699,14 @@ mod tests {
         let args = &effects(&root, 0.0)[0].args;
         assert!(args.contains_key("colors"));
         assert_eq!((&args["x"], &args["y"]), (&Value::Float(0.0), &Value::Float(0.0)));
+    }
+
+    /// 陰影擴張:大小的這個比例改成實心外擴,模糊只算剩下的。
+    #[test]
+    fn drop_shadow_spread_turns_blur_into_growth() {
+        let items = vec![("enab".to_owned(), Data::Bool(true)), ("blur".to_owned(), Data::Num(20.0)), ("Ckmt".to_owned(), Data::Num(25.0))];
+        let out = effects(&Data::Obj("null".into(), vec![("DrSh".into(), Data::Obj("DrSh".into(), items))]), 30.0);
+        assert_eq!((&out[0].args["grow-radius"], &out[0].args["radius"]), (&Value::Float(5.0), &Value::Float(6.0)));
     }
 
     /// `lmfx` 的多個外側外框:清單前面(上面)的先往外長,下一個只長超出的部分;被上面蓋住的不畫。
