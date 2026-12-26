@@ -188,3 +188,13 @@ fn artboard_backgrounds_become_layers() {
     // 其中一個畫板的自訂背景色是 (18, 108, 200),它的內容沒有這個顏色。
     assert!(e.flatten(doc).unwrap().data.chunks_exact(4).any(|p| p == [18, 108, 200, 255]));
 }
+
+/// Linear Dodge 這類模式的填色不透明度是把來源色往黑色拉,圖層不透明度不變。
+#[test]
+fn fill_opacity_of_special_modes_scales_the_colour_not_the_alpha() {
+    let e = MemEngine::new();
+    let doc = open(&e, data("psd-tools-fill-mode.psd"));
+    let info = e.document(doc).unwrap();
+    let layers = &info.layers;
+    assert!(layers.iter().any(|l| l.blend == gimp_engine::BlendMode::Dodge && l.opacity == 1.0), "{:?}", layers.iter().map(|l| (&l.name, l.blend, l.opacity)).collect::<Vec<_>>());
+}

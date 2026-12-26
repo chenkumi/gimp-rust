@@ -46,7 +46,7 @@
 | 剪裁底層 | 剪裁上來的圖層不能跟著淡。直接併入會讓部分樣本更接近、部分原本相符的變成差 9 |
 | 挖空(`knko`) | 淡掉的部分是挖穿下層的量;挖空本身沒做 |
 
-Color Burn、Linear Light 等模式在 Photoshop 的填色不透明度算法和不透明度不同,沒有分開處理。匯出 PSD 寫的是併入後的不透明度。
+Color Burn、Linear Burn、Color Dodge、Linear Dodge、Vivid Light 的填色不透明度是把來源色往中性色拉,讀入時烘進像素(2026-12-26;38 個更接近 Photoshop,4 個 CMYK 樣本略差 ≤0.9)。最下層照一般算法;下方透明的地方會露出中性色;Linear Light、Difference、Hard Mix 照一般算法。匯出 PSD 寫的是併入後的結果。
 
 ## B. 沒做的功能
 

@@ -870,6 +870,41 @@ fn read_patterns(mut section: Reader, psb: bool) -> HashMap<String, Pattern> {
     found
 }
 
+/// Photoshop 在這些模式下,填色不透明度是把來源色往「混合後不改變下方」的中性色拉,不是淡化透明度
+/// (例如 Linear Dodge 是 `B + f·S`)。只做和 Photoshop 比對過的五種(清單同 psd-tools 的 `_FILL_SCALED_MODES`);
+/// Linear Light 的樣本和一般算法相符,Difference、Hard Mix 沒有樣本。直接改像素,之後 `alpha` 照舊;下方沒有東西的地方會露出中性色(最下層不套)。
+/// 其他模式、浮點文件或沒有像素時回 `false`。
+fn fill_towards_neutral(l: &mut LoadedLayer, fill: u8) -> bool {
+    let neutral = match l.blend {
+        BlendMode::Addition | BlendMode::Dodge => 0.0,
+        BlendMode::Burn | BlendMode::LinearBurn => 1.0,
+        BlendMode::VividLight => 0.5,
+        _ => return false,
+    };
+    let LoadedContent::Raster(buf) = &mut l.content else { return false };
+    let f = fill as f32 / 255.0;
+    let mix = |v: f32, max: f32| (neutral * max + f * (v - neutral * max)).round().clamp(0.0, max);
+    let format = buf.format;
+    if format == PixelFormat::RGBA8 || format == PixelFormat::GRAY_A8 {
+        let n = if format == PixelFormat::RGBA8 { 4 } else { 2 };
+        for px in buf.data.chunks_exact_mut(n) {
+            for v in &mut px[..n - 1] {
+                *v = mix(*v as f32, 255.0) as u8;
+            }
+        }
+    } else if format == PixelFormat::RGBA16 || format == PixelFormat::GRAY_A16 {
+        let n = if format == PixelFormat::RGBA16 { 4 } else { 2 };
+        for px in buf.data.chunks_exact_mut(n * 2) {
+            for v in px[..(n - 1) * 2].chunks_exact_mut(2) {
+                v.copy_from_slice(&(mix(u16::from_le_bytes([v[0], v[1]]) as f32, 65535.0) as u16).to_le_bytes());
+            }
+        }
+    } else {
+        return false;
+    }
+    true
+}
+
 /// 圖層資訊區段(由下到上)組成圖層樹(由上到下)。
 fn layer_tree(header: &Header, r: &mut Reader, total: &mut u64, dpi: f32, global_angle: f64, patterns: &HashMap<String, Pattern>) -> Result<(Vec<LoadedLayer>, bool)> {
     if r.left() < 2 {
@@ -885,11 +920,14 @@ fn layer_tree(header: &Header, r: &mut Reader, total: &mut u64, dpi: f32, global
         layer_data(&mut l, rec, dpi, global_angle);
         // 填色不透明度只淡化圖層自己的像素:沒有樣式時就等於不透明度(GIMP 不讀,這裡照 Photoshop)。
         // 不適用的情況維持原樣:有樣式、是剪裁底層(剪裁上來的圖層不跟著淡)、挖空(淡掉的部分是挖穿的量)。
-        // Color Burn、Linear Light 等模式在 Photoshop 的填色不透明度算法不同,這裡沒有分開。
+        // Color Burn、Linear Light 等模式的填色不透明度另有算法(`fill_towards_neutral`)。
         let clipping_base = records.get(i + 1).is_some_and(|above| above.clipping);
         let mut overlays = Vec::new();
         if !rec.styles.as_deref().and_then(layerdata::parse_effects).is_some_and(|d| layerdata::any_enabled(&d)) && !rec.knockout && !clipping_base {
-            l.opacity *= rec.fill as f32 / 255.0;
+            let bottom = stack.len() == 1 && stack[0].is_empty();
+            if rec.section != 0 || bottom || !fill_towards_neutral(&mut l, rec.fill) {
+                l.opacity *= rec.fill as f32 / 255.0;
+            }
         } else if !clipping_base && splits_overlays(rec, &l) {
             // Photoshop 先把圖層(套填色不透明度)混到下方,覆蓋再照原形狀混上去:拆成上方同形狀的圖層。
             let (split, keep): (Vec<_>, Vec<_>) = std::mem::take(&mut l.effects).into_iter().partition(|e| e.procedure != "gimp:drop-shadow");
