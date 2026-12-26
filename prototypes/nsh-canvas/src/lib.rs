@@ -4494,6 +4494,42 @@ fn ruler(orientation: gimp_engine::Orientation) -> impl IntoElement {
 
 /// One toolbox group: shows the tool used last in it and picks that tool. A group with several tools has a small
 /// triangle in its corner (or a long press) that lists them.
+/// 工具列下方的前景 / 背景色塊(GIMP 工具箱的 `gimpfgbgeditor`):按色塊切換顏色面板編輯的那一個,並有對調與
+/// 還原預設(快捷鍵 X、D)。
+fn toolbox_colors() -> impl IntoElement {
+    let well = |background: bool, label: &'static str| {
+        button()
+            .size(px(HIT / 2.0))
+            .border_1()
+            .border_color(move || rgb(if global::<EditBg>().get().0 == background { ON_ACCENT() } else { BORDER() }))
+            .bg(move || {
+                let m = model();
+                let [r, g, b] = if background { m.background } else { m.foreground };
+                rgb(u32::from_be_bytes([0, r, g, b]))
+            })
+            .accessibility_label(label)
+            .tooltip(hint(move || label.into()))
+            .on_press(move || global::<EditBg>().set(EditBg(background)))
+    };
+    let action = |name: &'static str, glyph: &'static str, key: &'static str| {
+        button()
+            .size(px(16.0))
+            .items_center()
+            .justify_center()
+            .text_color(rgb(MUTED()))
+            .child(text(move || glyph.to_string()))
+            .accessibility_label(name)
+            .tooltip(hint(move || name.into()))
+            .on_press(move || run_action(key))
+    };
+    view()
+        .flex_col()
+        .items_center()
+        .gap(px(SWATCH_GAP))
+        .child(view().flex_row().child(well(false, "Foreground color")).child(well(true, "Background color")))
+        .child(view().flex_row().gap(px(SWATCH_GAP)).child(action("Swap colors", "⇄", "swap-colors")).child(action("Default colors", "◩", "default-colors")))
+}
+
 fn rail_button(g: usize, labels: &HashMap<String, String>) -> impl IntoElement {
     let tools = GROUPS[g];
     let mut icons = view().flex_row().items_center().justify_center().label({
@@ -12561,6 +12597,7 @@ pub fn App() -> impl IntoElement {
                 }
                 global::<Hand>().set(Hand(hand));
             }));
+        rail = rail.child(toolbox_colors());
         rail
         } };
 
