@@ -1153,6 +1153,8 @@ pub enum Command {
     /// 新增或移除圖層遮罩。
     /// `invert`:建立後反相(`layer-add-mask-invert`);移除遮罩時忽略。
     SetLayerMask { doc: DocId, layer: LayerId, mask: Option<MaskInit>, invert: bool },
+    /// Filters > Enhance > Wavelet Decompose:把圖層拆成 `scales` 個細節層(Grain merge)與一個剩餘層。
+    WaveletDecompose { doc: DocId, layer: LayerId, scales: u32, create_group: bool, create_masks: bool },
     /// Layer > Mask > Apply Layer Mask:遮罩乘進 Alpha 色版後移除(沒有 Alpha 色版時先加上)。
     ApplyLayerMask { doc: DocId, layer: LayerId },
     /// Layer > Mask > Show / Edit / Disable Layer Mask(`None` = 不改)。

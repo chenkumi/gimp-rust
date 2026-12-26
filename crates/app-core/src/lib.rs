@@ -1408,6 +1408,12 @@ impl Session {
         Ok(Self::from_document(engine, doc, events, (w, h)))
     }
 
+    /// An edit of this document that has no tool or intent of its own (the image commands in the Filters menu).
+    pub fn run_command(&self, label: &str, command: impl FnOnce(DocId) -> Command) {
+        let command = command(self.0.doc);
+        self.host().edit(label, command);
+    }
+
     /// Filters > Animation: the result as a new session.
     pub fn animation(&self, op: gimp_engine::command::AnimationOp) -> gimp_engine::Result<Self> {
         let made = self.0.engine.execute(Command::Animation { doc: self.0.doc, op })?.created_docs[0];

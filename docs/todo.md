@@ -73,7 +73,7 @@
 
 **中型**
 
-- [ ] Wavelet Decompose(P2・M)
+- [x] Wavelet Decompose(P2・M)
 - [ ] Decompose(P2・M)
 - [ ] Compose / Recompose(P2・M)
 - [ ] Sample Colorize(P2・M)

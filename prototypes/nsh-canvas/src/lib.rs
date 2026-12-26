@@ -8174,6 +8174,96 @@ fn answer_import() {
     });
 }
 
+/// A small options dialog for image commands: numbers, switches and one-of-several choices, all held as `f64`.
+#[derive(Clone, Default, PartialEq)]
+struct FormAsk(Option<Form>);
+
+#[derive(Clone, PartialEq)]
+struct Form {
+    title: &'static str,
+    fields: Vec<Field>,
+    run: fn(&[f64]),
+}
+
+#[derive(Clone, Copy, PartialEq)]
+struct Field {
+    label: &'static str,
+    kind: FieldKind,
+    value: f64,
+}
+
+#[derive(Clone, Copy, PartialEq)]
+enum FieldKind {
+    Number(f64, f64),
+    Switch,
+    Choice(&'static [&'static str]),
+}
+
+fn field(label: &'static str, kind: FieldKind, value: f64) -> Field {
+    Field { label, kind, value }
+}
+
+fn open_form(title: &'static str, fields: Vec<Field>, run: fn(&[f64])) {
+    global::<FormAsk>().set(FormAsk(Some(Form { title, fields, run })));
+}
+
+fn form_value(index: usize) -> f64 {
+    global::<FormAsk>().get().0.and_then(|f| f.fields.get(index).map(|f| f.value)).unwrap_or(0.0)
+}
+
+fn set_form_value(index: usize, value: f64) {
+    let mut ask = global::<FormAsk>().get_untracked();
+    if let Some(f) = ask.0.as_mut().and_then(|f| f.fields.get_mut(index)) {
+        f.value = value;
+    }
+    global::<FormAsk>().set(ask);
+}
+
+fn form_field(index: usize, field: Field) -> View {
+    let label = field.label;
+    match field.kind {
+        FieldKind::Number(min, max) => view().child(named_number_field(Some(label.into()), FIELD_L, move || Some(form_value(index)), Some(min), Some(max), move |v| set_form_value(index, v.clamp(min, max)))),
+        FieldKind::Switch => view().child(check_box(move || label.to_owned(), move || form_value(index) != 0.0, move || set_form_value(index, f64::from(form_value(index) == 0.0)))),
+        FieldKind::Choice(names) => {
+            let mut row = radio_row();
+            for (n, name) in names.iter().copied().enumerate() {
+                row = row.child(radio_chip(move || name.to_owned(), move || form_value(index) == n as f64, move || set_form_value(index, n as f64)));
+            }
+            view().flex_col().gap(px(GAP)).child(text(move || label.to_owned()).text_color(rgb(MUTED()))).child(row)
+        }
+    }
+}
+
+fn form_dialog() -> impl IntoElement {
+    let close = || global::<FormAsk>().set(FormAsk(None));
+    // Rebuilt only when another form opens, so typing in a field keeps its focus.
+    let shape = || global::<FormAsk>().get().0.map_or_else(Vec::new, |f| f.fields.iter().enumerate().map(|(i, x)| (i, f.title, Field { value: 0.0, ..*x })).collect());
+    let row = |item: ReadSignal<(usize, &'static str, Field)>, _: ReadSignal<usize>| {
+        let (index, _, field) = item.get_untracked();
+        form_field(index, field)
+    };
+    let content = panel()
+        .min_w(px(DIALOG_W))
+        .child(text(|| global::<FormAsk>().get().0.map_or_else(String::new, |f| f.title.to_owned())).text_color(rgb(TEXT())))
+        .child(view().flex_col().gap(px(GAP)).child(each(shape, |p: &(usize, &'static str, Field)| (p.0, p.1), row)))
+        .child(dialog_buttons(close, || "OK".into(), move || {
+            if let Some(form) = global::<FormAsk>().get_untracked().0 {
+                close();
+                let values: Vec<f64> = form.fields.iter().map(|f| f.value).collect();
+                (form.run)(&values);
+            }
+        }));
+    overlay(|| global::<FormAsk>().get().0.is_some(), "Options", close, content)
+}
+
+fn wavelet_form() {
+    use FieldKind::{Number, Switch};
+    open_form("Wavelet Decompose", vec![field("Scales", Number(1.0, 7.0), 5.0), field("Create a layer group", Switch, 1.0), field("Add a layer mask to each scales layer", Switch, 0.0)], |v| {
+        let Some(layer) = active_layer() else { return };
+        session().run_command("Wavelet Decompose", |doc| gimp_engine::Command::WaveletDecompose { doc, layer: layer.id, scales: v[0] as u32, create_group: v[1] != 0.0, create_masks: v[2] != 0.0 });
+    });
+}
+
 fn import_dialog() -> impl IntoElement {
     let edit = |f: &dyn Fn(&mut Ask)| {
         let mut ask = global::<ImportAsk>().get();
@@ -12349,6 +12439,7 @@ fn filters_entries() -> Vec<Entry> {
                 generic_filter("gegl:red-eye-removal", &[]),
                 generic_filter("gimp:despeckle", &[("type", &["Median", "Adaptive", "Recursive median", "Recursive adaptive"])]),
                 generic_filter("gimp:retinex", &[("scales-mode", &["Uniform", "Low", "High"])]),
+                entry("Wavelet Decompose…", wavelet_form),
                 generic_filter("gimp:destripe", &[]),
                 generic_filter("gimp:nl-filter", &[("filter", &["Alpha trimmed mean", "Optimal estimation", "Edge enhancement"])]),
                 color_action("Antialias", "gimp:antialias"),
@@ -13664,6 +13755,7 @@ pub fn App() -> impl IntoElement {
             .child(offset_dialog())
             .child(import_dialog())
             .child(mismatch_dialog())
+            .child(form_dialog())
         .child(palette_import_dialog())
             .child(profile_dialog())
             .child(buffers_dialog())

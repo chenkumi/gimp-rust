@@ -504,6 +504,7 @@ pub fn label_of(cmd: &Command) -> String {
         Command::FloatSelection { .. } | Command::CopyFloatSelection { .. } => "Float Selection",
         Command::MoveSelectedPixels { .. } => "Move Selection",
         Command::NewLayerFromVisible { .. } => "New from Visible",
+        Command::WaveletDecompose { .. } => "Wavelet Decompose",
         Command::CropLayerToContent { .. } => "Crop Layer to Content",
         Command::CropImageToContent { .. } => "Resize Image",
         Command::Paste { floating: true, .. } | Command::PasteInto { .. } | Command::PasteNamed { floating: true, .. } => "Paste",
@@ -650,6 +651,7 @@ fn supports_16_bit(cmd: &Command) -> bool {
         | Command::DistortSelection { .. }
         | Command::AlignLayers { .. }
         | Command::NewLayerFromVisible { .. }
+        | Command::WaveletDecompose { .. }
         | Command::CropLayerToContent { .. }
         | Command::CropImageToContent { .. }
         | Command::AnchorFloating { .. }
@@ -1563,6 +1565,52 @@ fn apply_inner(work: &mut Work, cmd: Command, env: &Env<'_>) -> Result<CommandOu
     }
     let mut out = CommandOutcome::default();
     match cmd {
+        Command::WaveletDecompose { doc, layer, scales, create_group, create_masks } => {
+            let source = work.layer(layer, doc)?;
+            if source.kind == LayerKind::Group || source.bpp != 4 || source.raw {
+                return Err(EngineError::NotAllowed("wavelet decompose needs an 8-bit non-group layer".into()));
+            }
+            let (size, offset) = (source.size, source.offset);
+            let (w, h) = (size.w as usize, size.h as usize);
+            let mut current = crate::layer_pixels(source).data;
+            let mut details = Vec::new();
+            for level in 0..scales.clamp(1, 7) {
+                let blurred = crate::wavelet::blur(&current, w, h, 1 << level);
+                details.push(crate::wavelet::extract(&current, &blurred));
+                current = blurred;
+            }
+            let at = if create_group {
+                let group = apply_inner(work, Command::AddLayer { doc, name: "Decomposition".into(), kind: LayerKind::Group, at: LayerPosition::Above(layer) }, env)?.created_layers[0];
+                out.created_layers.push(group);
+                LayerPosition::IntoGroup(group)
+            } else {
+                LayerPosition::Above(layer)
+            };
+            // 由下往上建:剩餘層、最粗的細節 … 最細的細節。
+            let count = details.len();
+            let mut previous = None;
+            for (index, pixels) in std::iter::once(current).chain(details.into_iter().rev()).enumerate() {
+                let name = if index == 0 { "Residual".to_owned() } else { format!("Scale {}", count + 1 - index) };
+                let at = match previous {
+                    Some(below) if !create_group => LayerPosition::Above(below),
+                    _ => at,
+                };
+                let id = apply_inner(work, Command::AddLayer { doc, name, kind: LayerKind::Raster, at }, env)?.created_layers[0];
+                let new = work.state.layer_mut(id).ok_or(EngineError::LayerNotFound(doc, id))?;
+                crate::imgxform::set_pixels(new, size, &pixels);
+                new.offset = offset;
+                if index > 0 {
+                    new.blend = gimp_engine::BlendMode::LegacyGrainMerge;
+                    if create_masks {
+                        apply_inner(work, Command::SetLayerMask { doc, layer: id, mask: Some(gimp_engine::command::MaskInit::White), invert: false }, env)?;
+                    }
+                }
+                previous = Some(id);
+                out.created_layers.push(id);
+            }
+            work.mark_dirty(Rect::new(offset.x, offset.y, size.w, size.h));
+            work.mark_structure();
+        }
         Command::AddLayer { name, kind, at, .. } => {
             if !matches!(kind, LayerKind::Raster | LayerKind::Group) {
                 return Err(EngineError::NotAllowed("only raster layers and layer groups can be added this way".into()));
