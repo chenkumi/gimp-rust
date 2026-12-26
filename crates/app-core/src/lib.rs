@@ -2334,6 +2334,15 @@ impl Session {
         self.dispatch(Intent::PickBrush(spec.name));
     }
 
+    /// Registers the generated brushes that ship with the program (not files: the editor saves a copy when one is changed).
+    pub fn load_builtin_brushes(&self) {
+        for spec in brush_spec::builtin() {
+            if let Err(e) = self.register_brush(spec.to_vbr().as_bytes()) {
+                self.fail(e);
+            }
+        }
+    }
+
     /// Loads every brush file (`.gbr`, `.gpb`, `.gih`, `.vbr`) of `dir` (files that fail are skipped and reported). Returns how many were added.
     pub fn load_brush_dir(&self, dir: &std::path::Path) -> usize {
         self.edit_model(|m| m.brush_dir = Some(dir.to_owned()));

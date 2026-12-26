@@ -663,6 +663,18 @@ fn builtin_patterns() -> Vec<Pattern> {
         }),
         tile("Grid", 16, 16, |x, y| grey(if x == 0 || y == 0 { 100 } else { 245 })),
         tile("Diagonal", 16, 16, |x, y| grey(if (x + y) % 16 < 4 { 80 } else { 240 })),
+        // 磚牆:兩列磚,下列錯開半塊,灰縫 1 px。
+        tile("Bricks", 32, 32, |x, y| grey(if y % 16 == 0 || (x + if y < 16 { 0 } else { 16 }) % 32 == 0 { 210 } else { 120 })),
+        tile("Weave", 16, 16, |x, y| {
+            let (along, across) = if (x / 8 + y / 8) % 2 == 0 { (x, y) } else { (y, x) };
+            grey(if across % 8 == 0 { 70 } else { 150 + (along % 8) as u8 * 12 })
+        }),
+        tile("Crosshatch", 16, 16, |x, y| grey(if (x + y) % 8 == 0 || (x + 16 - y) % 8 == 0 { 70 } else { 240 })),
+        // 固定的雜訊(整數雜湊),接縫看不出重複。
+        tile("Noise", 64, 64, |x, y| {
+            let h = (x.wrapping_mul(374_761_393) ^ y.wrapping_mul(668_265_263)).wrapping_mul(1_274_126_177);
+            grey((h >> 24) as u8)
+        }),
     ]
 }
 

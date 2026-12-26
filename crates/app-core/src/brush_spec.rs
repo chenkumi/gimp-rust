@@ -21,6 +21,21 @@ pub struct BrushSpec {
     pub spacing: u32,
 }
 
+/// 隨程式附的產生式筆刷(GIMP 的 gimp-data 筆刷庫不在本專案內,這是自製的一小組)。
+pub fn builtin() -> Vec<BrushSpec> {
+    let brush = |name: &str, shape: &str, radius: f64, hardness: f64, spikes: u32, aspect_ratio: f64, angle: f64| BrushSpec { name: name.into(), shape: shape.into(), radius, spikes, hardness, aspect_ratio, angle, spacing: 10 };
+    vec![
+        brush("Hard Round 5", "circle", 2.5, 1.0, 2, 1.0, 0.0),
+        brush("Hard Round 19", "circle", 9.5, 1.0, 2, 1.0, 0.0),
+        brush("Soft Round 19", "circle", 9.5, 0.25, 2, 1.0, 0.0),
+        brush("Soft Round 100", "circle", 50.0, 0.25, 2, 1.0, 0.0),
+        brush("Square 20", "square", 10.0, 1.0, 2, 1.0, 0.0),
+        brush("Diamond 20", "diamond", 10.0, 1.0, 2, 1.0, 0.0),
+        brush("Star 40", "diamond", 20.0, 1.0, 5, 1.0, 0.0),
+        brush("Calligraphy 25", "circle", 12.5, 1.0, 2, 5.0, 45.0),
+    ]
+}
+
 impl BrushSpec {
     /// `gimp_brush_generated_new` 在編輯器「新增」時的值(`gimp_brush_generated_get_standard`)。
     pub fn new(name: &str) -> Self {

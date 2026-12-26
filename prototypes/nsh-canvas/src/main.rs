@@ -13,6 +13,7 @@ fn main() -> impl std::process::Termination {
     // The user's palettes (GIMP keeps them in its configuration folder).
     if let Some(base) = std::env::var_os("APPDATA").or_else(|| std::env::var_os("XDG_CONFIG_HOME")) {
         let dir = std::path::PathBuf::from(base).join("gimp-rust");
+        nsh_canvas::set_user_brush_dir(dir.join("brushes"));
         app_core::resources::set_user_palette_dir(dir.join("palettes"));
         app_core::resources::set_user_gradient_dir(dir.join("gradients"));
         app_core::resources::set_user_pattern_dir(dir.join("patterns"));

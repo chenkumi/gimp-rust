@@ -100,7 +100,15 @@ pub fn session() -> Session {
     workspace().active()
 }
 
-/// Brush files (`.gbr`): `GIMP_RUST_BRUSHES`, else a `brushes` folder next to where the program runs.
+static USER_BRUSH_DIR: std::sync::OnceLock<std::path::PathBuf> = std::sync::OnceLock::new();
+
+/// 使用者筆刷資料夾(設定資料夾裡的 `brushes`);編輯器存的筆刷也寫在這裡。
+pub fn set_user_brush_dir(dir: std::path::PathBuf) {
+    let _ = USER_BRUSH_DIR.set(dir);
+}
+
+/// Brush files: the built-in ones, then `GIMP_RUST_BRUSHES` (else a `brushes` folder next to where the program runs),
+/// then the user's folder.
 fn prepare_session(s: &Session) {
     apply_display(s);
     // A new tab goes on with the tool in use; the first one with what was saved at the last quit.
@@ -108,9 +116,13 @@ fn prepare_session(s: &Session) {
     s.restore_tool_state(&current.unwrap_or_else(|| work_state::load("state")));
     restore_view(s);
     let dir = std::env::var_os("GIMP_RUST_BRUSHES").map(std::path::PathBuf::from).unwrap_or_else(|| "brushes".into());
-    let n = s.load_brush_dir(&dir);
-    if n > 0 {
-        eprintln!("{n} brushes loaded from {}", dir.display());
+    s.load_builtin_brushes();
+    // 使用者資料夾最後讀:同名的以它為準,之後存檔也寫到它(`brush_dir` 是最後讀的那個)。
+    for dir in [Some(&dir), USER_BRUSH_DIR.get()].into_iter().flatten() {
+        let n = s.load_brush_dir(dir);
+        if n > 0 {
+            eprintln!("{n} brushes loaded from {}", dir.display());
+        }
     }
 }
 
