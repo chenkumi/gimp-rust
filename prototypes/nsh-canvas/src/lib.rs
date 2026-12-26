@@ -2750,17 +2750,7 @@ fn handle_key(e: &nsh_core::KeyEvent, on_canvas: bool) {
     }
     // GIMP's `space-bar-action` (pan): while Space is held the pointer pans, with or without the button.
     if &*e.code == "Space" && !m.ctrl && !m.alt && !m.cmd {
-        match pref_index("space-action", 0) {
-            0 => global::<Panning>().set(Panning(true)),
-            1 => {
-                // Held: the Move tool; released: the tool that was in use.
-                if SPACE_TOOL.with_borrow(Option::is_none) {
-                    SPACE_TOOL.set(model().tool_id);
-                    set_tool(&ToolId(app_core::tool::builtin::move_tool::MOVE.into()));
-                }
-            }
-            _ => {}
-        }
+        space_pressed();
         return;
     }
     // Applies what the active tool holds (rotate, scale).
@@ -3329,6 +3319,38 @@ fn focus_text_field(select: Option<(&str, app_core::text_edit::Caret)>) {
     field.focus();
 }
 
+/// Space went down (GIMP's `space-bar-action`).
+fn space_pressed() {
+    match pref_index("space-action", 0) {
+        0 => global::<Panning>().set(Panning(true)),
+        1 => {
+            // Held: the Move tool; released: the tool that was in use.
+            if SPACE_TOOL.with_borrow(Option::is_none) {
+                SPACE_TOOL.set(model().tool_id);
+                set_tool(&ToolId(app_core::tool::builtin::move_tool::MOVE.into()));
+            }
+        }
+        _ => {}
+    }
+}
+
+thread_local! {
+    static SPACE_KEY: std::cell::RefCell<Option<nsh_core::element::KeyBindingHandle>> = const { std::cell::RefCell::new(None) };
+}
+
+/// A button, layer row or tab that was clicked keeps the keyboard focus, and Space would press it again instead of panning
+/// (GIMP's canvas takes Space). A control focused with the keyboard still gets its Space, as do text inputs.
+fn bind_space_key() {
+    use nsh_core::{element::KeyOptions, keymap::OverFocused};
+    let options = KeyOptions { over_focused: OverFocused::Pointer, repeat: true, ..Default::default() };
+    let handle = nsh_core::element::on_key_with_handle("space", options, |_| {
+        if !global::<ChooserOpen>().get_untracked().0 {
+            space_pressed();
+        }
+    });
+    SPACE_KEY.with(|k| *k.borrow_mut() = Some(handle));
+}
+
 thread_local! {
     static TEXT_KEYS: std::cell::RefCell<Vec<nsh_core::element::KeyBindingHandle>> = const { std::cell::RefCell::new(Vec::new()) };
 }
@@ -3388,6 +3410,7 @@ fn text_field() -> impl IntoElement {
     let field = nsh_core::element::element_ref();
     TEXT_FIELD.set(Some(field));
     bind_text_keys();
+    bind_space_key();
     let geometry = || text_box_on_screen();
     nsh_core::element::input()
         .element_ref(&field)
