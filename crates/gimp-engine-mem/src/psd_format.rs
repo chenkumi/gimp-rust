@@ -396,6 +396,8 @@ struct Record {
     /// `iOpa`(填色不透明度)與 `knko`(挖空)。
     fill: u8,
     knockout: bool,
+    /// `clbl`:剪裁上來的圖層是否和這個底層整組混合(預設是)。
+    clip_as_group: bool,
 }
 
 fn record(r: &mut Reader, total: &mut u64, psb: bool) -> Result<Record> {
@@ -434,7 +436,7 @@ fn record(r: &mut Reader, total: &mut u64, psb: bool) -> Result<Record> {
     let (mut type_tool, mut styles, mut solid, mut vector) = (None, None, false, false);
     let mut artboard = None;
     let mut adjust: Option<([u8; 4], Vec<u8>)> = None;
-    let (mut fill, mut knockout) = (255, false);
+    let (mut fill, mut knockout, mut clip_as_group) = (255, false, true);
     while extra.left() >= 12 {
         if !matches!(extra.take(4)?, b"8BIM" | b"8B64") {
             break;
@@ -454,6 +456,7 @@ fn record(r: &mut Reader, total: &mut u64, psb: bool) -> Result<Record> {
             b"vmsk" | b"vsms" => vector = true,
             b"iOpa" => fill = body.u8()?,
             b"knko" => knockout = body.u8()? != 0,
+            b"clbl" => clip_as_group = body.u8()? != 0,
             b"luni" => {
                 let n = body.u32()? as usize;
                 let units: Vec<u16> = (0..n.min(body.left() / 2)).map(|_| body.u16()).collect::<Result<_>>()?;
@@ -473,7 +476,7 @@ fn record(r: &mut Reader, total: &mut u64, psb: bool) -> Result<Record> {
             extra.take(1)?;
         }
     }
-    Ok(Record { area: rect, channels, mode, opacity, visible: flags & 2 == 0, clipping, mask, soft, adjust, solid: solid && !vector, artboard, name, section, section_mode, type_tool, styles, fill, knockout })
+    Ok(Record { area: rect, channels, mode, opacity, visible: flags & 2 == 0, clipping, mask, soft, adjust, solid: solid && !vector, artboard, name, section, section_mode, type_tool, styles, fill, knockout, clip_as_group })
 }
 
 /// 一層的像素與遮罩組成 `LoadedLayer`(群組的內容之後換掉)。
@@ -688,13 +691,18 @@ fn perceptual(layer: &mut LoadedLayer) {
     (layer.flags.blend_space, layer.flags.composite_space) = (Some(BlendSpace::Perceptual), Some(BlendSpace::Perceptual));
 }
 
+/// 只在讀檔期間用的標記:這個剪裁底層不和剪裁圖層整組混合。
+const CLIP_INDEPENDENT: &str = "psd-clip-independent";
+
 /// Photoshop 的剪裁圖層只畫在底層上:把它們(由上到下排在底層之前)和底層包進一個群組,裡面的剪裁圖層是
 /// clip-to-backdrop(`psd-load.c` 的 `add_clipping_group`)。整個群組剛好就是一串剪裁時不再包一層
 /// (`check_duplicate_clipping_group`)。
 fn clipping_groups(layers: Vec<LoadedLayer>, in_group: bool) -> Vec<LoadedLayer> {
     let total = layers.len();
     let (mut out, mut run) = (Vec::with_capacity(total), Vec::new());
-    for l in layers {
+    for mut l in layers {
+        let independent = l.extra.iter().any(|b| b.key == CLIP_INDEPENDENT);
+        l.extra.retain(|b| b.key != CLIP_INDEPENDENT);
         if l.flags.clip_to_backdrop {
             run.push(l);
             continue;
@@ -709,6 +717,19 @@ fn clipping_groups(layers: Vec<LoadedLayer>, in_group: bool) -> Vec<LoadedLayer>
             group.name = "Group added by GIMP".into();
             perceptual(&mut group);
             group.flags.union = true;
+            // Photoshop 先在底層上疊剪裁圖層,整組再用底層的混合模式與不透明度混到下方;底層藏起來時整組都不見。
+            if independent {
+                run.push(l);
+                group.content = LoadedContent::Group(std::mem::take(&mut run));
+                out.push(group);
+                continue;
+            }
+            group.blend = std::mem::replace(&mut l.blend, BlendMode::Normal);
+            group.opacity = std::mem::replace(&mut l.opacity, 1.0);
+            group.visible = std::mem::replace(&mut l.visible, true);
+            if group.blend == BlendMode::PassThrough {
+                group.blend = BlendMode::Normal;
+            }
             run.push(l);
             group.content = LoadedContent::Group(std::mem::take(&mut run));
             out.push(group);
@@ -967,6 +988,9 @@ fn layer_tree(header: &Header, r: &mut Reader, total: &mut u64, dpi: f32, global
             }
         }
         l.effects.retain(|e| e.procedure != layerdata::PATTERN_OVERLAY);
+        if clipping_base && !rec.clip_as_group {
+            l.extra.push(gimp_engine::extension::ExtraBlock { key: CLIP_INDEPENDENT.into(), data: Vec::new() });
+        }
         if let Some((key, data)) = &rec.adjust {
             // 調整圖層沒有像素:換成濾鏡掛在它影響的圖層上,本身不加進圖層樹。
             if let Some((procedure, args)) = psd_adjustments::filter(key, data) {
@@ -1564,6 +1588,28 @@ impl FileFormat for PsbFormat {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// 剪裁底層的混合模式與不透明度屬於整組;`clbl` 關掉時維持在底層上。
+    #[test]
+    fn the_clipping_base_mode_moves_to_the_group() {
+        let layer = |clipped: bool| {
+            let mut l = single_layer(Size { w: 1, h: 1 }, vec![0; 4], true, None, None).layers.remove(0);
+            l.flags.clip_to_backdrop = clipped;
+            l
+        };
+        for independent in [false, true] {
+            let mut base = layer(false);
+            (base.blend, base.opacity) = (BlendMode::Multiply, 0.5);
+            if independent {
+                base.extra.push(gimp_engine::extension::ExtraBlock { key: CLIP_INDEPENDENT.into(), data: Vec::new() });
+            }
+            let out = clipping_groups(vec![layer(true), base], false);
+            let LoadedContent::Group(children) = &out[0].content else { panic!("a clipping group") };
+            let expected = if independent { (BlendMode::Normal, 1.0, BlendMode::Multiply, 0.5) } else { (BlendMode::Multiply, 0.5, BlendMode::Normal, 1.0) };
+            assert_eq!((out[0].blend, out[0].opacity, children[1].blend, children[1].opacity), expected, "independent: {independent}");
+            assert!(children[1].extra.is_empty());
+        }
+    }
 
     #[test]
     fn mask_density_and_feather_soften_the_mask() {
