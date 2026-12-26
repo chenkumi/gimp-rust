@@ -7517,6 +7517,7 @@ enum ExportKind {
     Psd,
     Gif,
     Bmp,
+    Dds,
 }
 
 fn export_kind(path: &std::path::Path) -> Option<ExportKind> {
@@ -7527,6 +7528,7 @@ fn export_kind(path: &std::path::Path) -> Option<ExportKind> {
         "tif" | "tiff" => Some(ExportKind::Tiff),
         "psd" | "psb" => Some(ExportKind::Psd),
         "gif" => Some(ExportKind::Gif),
+        "dds" => Some(ExportKind::Dds),
         "bmp" => Some(ExportKind::Bmp),
         _ => None,
     }
@@ -7592,11 +7594,13 @@ struct ExportChoices {
     minimize: bool,
     keyframe: f64,
     webp_delay: f64,
+    dds_compression: &'static str,
+    mipmaps: bool,
 }
 
 impl Default for ExportChoices {
     fn default() -> Self {
-        ExportChoices { quality: 90.0, lossless: false, animation: false, forever: true, delay: 100.0, dispose: "unspecified", force_delay: false, force_dispose: false, compression: "none", bigtiff: false, progressive: true, optimize: true, subsampling: "sub-sampling-1x1", cmyk: false, interlace: false, rgb_format: "", rle: false, color_space: true, exif: true, xmp: true, iptc: true, comment: true, profile: true, png_level: 9.0, bkgd: true, phys: true, time: true, keep_transparent: false, optimize_palette: false, png_format: "auto", smoothing: 0.0, use_restart: false, restart: 16.0, save_layers: true, crop_layers: true, tiff_transparent: true, repeats: 0.0, preset: "default", alpha_quality: 100.0, sharp_yuv: false, minimize: true, keyframe: 50.0, webp_delay: 200.0 }
+        ExportChoices { quality: 90.0, lossless: false, animation: false, forever: true, delay: 100.0, dispose: "unspecified", force_delay: false, force_dispose: false, compression: "none", bigtiff: false, progressive: true, optimize: true, subsampling: "sub-sampling-1x1", cmyk: false, interlace: false, rgb_format: "", rle: false, color_space: true, exif: true, xmp: true, iptc: true, comment: true, profile: true, png_level: 9.0, bkgd: true, phys: true, time: true, keep_transparent: false, optimize_palette: false, png_format: "auto", smoothing: 0.0, use_restart: false, restart: 16.0, save_layers: true, crop_layers: true, tiff_transparent: true, repeats: 0.0, preset: "default", alpha_quality: 100.0, sharp_yuv: false, minimize: true, keyframe: 50.0, webp_delay: 200.0, dds_compression: "none", mipmaps: false }
     }
 }
 
@@ -7622,9 +7626,9 @@ macro_rules! export_fields {
 }
 
 /// 文字選項可能的值。
-const EXPORT_WORDS: [&str; 36] = ["", "unspecified", "combine", "replace", "none", "lzw", "packbits", "adobe_deflate", "jpeg", "ccittfax3", "ccittfax4", "sub-sampling-1x1", "sub-sampling-2x1", "sub-sampling-1x2", "sub-sampling-2x2", "rgb-565", "rgba-5551", "rgb-555", "rgb-888", "rgba-8888", "rgbx-8888", "auto", "rgb8", "gray8", "rgba8", "graya8", "rgb16", "gray16", "rgba16", "graya16", "default", "picture", "photo", "drawing", "icon", "text"];
+const EXPORT_WORDS: [&str; 41] = ["", "unspecified", "combine", "replace", "none", "lzw", "packbits", "adobe_deflate", "jpeg", "ccittfax3", "ccittfax4", "sub-sampling-1x1", "sub-sampling-2x1", "sub-sampling-1x2", "sub-sampling-2x2", "rgb-565", "rgba-5551", "rgb-555", "rgb-888", "rgba-8888", "rgbx-8888", "auto", "rgb8", "gray8", "rgba8", "graya8", "rgb16", "gray16", "rgba16", "graya16", "default", "picture", "photo", "drawing", "icon", "text", "bc1", "bc2", "bc3", "bc4", "bc5"];
 
-export_fields!(quality: value, lossless: value, animation: value, forever: value, delay: value, dispose: choice, force_delay: value, force_dispose: value, compression: choice, bigtiff: value, progressive: value, optimize: value, subsampling: choice, cmyk: value, interlace: value, rgb_format: choice, rle: value, color_space: value, exif: value, xmp: value, iptc: value, comment: value, profile: value, png_level: value, bkgd: value, phys: value, time: value, keep_transparent: value, optimize_palette: value, png_format: choice, smoothing: value, use_restart: value, restart: value, save_layers: value, crop_layers: value, tiff_transparent: value, repeats: value, preset: choice, alpha_quality: value, sharp_yuv: value, minimize: value, keyframe: value, webp_delay: value);
+export_fields!(quality: value, lossless: value, animation: value, forever: value, delay: value, dispose: choice, force_delay: value, force_dispose: value, compression: choice, bigtiff: value, progressive: value, optimize: value, subsampling: choice, cmyk: value, interlace: value, rgb_format: choice, rle: value, color_space: value, exif: value, xmp: value, iptc: value, comment: value, profile: value, png_level: value, bkgd: value, phys: value, time: value, keep_transparent: value, optimize_palette: value, png_format: choice, smoothing: value, use_restart: value, restart: value, save_layers: value, crop_layers: value, tiff_transparent: value, repeats: value, preset: choice, alpha_quality: value, sharp_yuv: value, minimize: value, keyframe: value, webp_delay: value, dds_compression: choice, mipmaps: value);
 
 impl ExportChoices {
     fn metadata(&self) -> Vec<(String, gimp_engine::Value)> {
@@ -7670,6 +7674,7 @@ impl ExportChoices {
             ],
             ExportKind::Tiff => vec![("compression", V::String(self.compression.into())), ("bigtiff", V::Bool(self.bigtiff)), ("cmyk", V::Bool(self.cmyk)), ("save-layers", V::Bool(self.save_layers)), ("crop-layers", V::Bool(self.crop_layers)), ("save-transparent-pixels", V::Bool(self.tiff_transparent))],
             ExportKind::Psd => vec![("cmyk", V::Bool(self.cmyk))],
+            ExportKind::Dds => vec![("compression-format", V::String(self.dds_compression.into())), ("mipmaps", V::String(if self.mipmaps { "generate" } else { "none" }.into()))],
             ExportKind::Bmp => {
                 let mut list = vec![("use-rle", V::Bool(self.rle)), ("write-color-space", V::Bool(self.color_space))];
                 if !self.rgb_format.is_empty() {
@@ -7802,6 +7807,15 @@ fn export_panel(kind: ExportKind) -> View {
                 .child(export_switch("Save color values from transparent pixels", |c| c.tiff_transparent, |c| c.tiff_transparent = !c.tiff_transparent))
         }
         ExportKind::Psd => p.child(export_switch("CMYK", |c| c.cmyk, |c| c.cmyk = !c.cmyk)),
+        ExportKind::Dds => {
+            let mut row = radio_row();
+            for (label, value) in [("None", "none"), ("BC1 / DXT1", "bc1"), ("BC2 / DXT3", "bc2"), ("BC3 / DXT5", "bc3"), ("BC4 / ATI1", "bc4"), ("BC5 / ATI2", "bc5")] {
+                row = row.child(radio_chip(move || label.into(), move || global::<ExportChoices>().get().dds_compression == value, move || {
+                    global::<ExportChoices>().set(ExportChoices { dds_compression: value, ..global::<ExportChoices>().get_untracked() })
+                }));
+            }
+            p.child(text(|| "Compression".to_owned()).text_color(rgb(MUTED()))).child(row).child(export_switch("Generate mipmaps", |c| c.mipmaps, |c| c.mipmaps = !c.mipmaps))
+        }
         ExportKind::Bmp => {
             let mut row = radio_row();
             for (label, value) in [("Automatic", ""), ("RGB 565", "rgb-565"), ("RGBA 5551", "rgba-5551"), ("RGB 555", "rgb-555"), ("RGB 888", "rgb-888"), ("RGBA 8888", "rgba-8888"), ("RGBX 8888", "rgbx-8888")] {

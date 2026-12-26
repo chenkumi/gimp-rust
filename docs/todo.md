@@ -220,7 +220,7 @@
 - [ ] HEIF / AVIF(P2・M)
 - [ ] JPEG XL(P2・M)
 - [ ] JPEG 2000(P2・M)
-- [ ] DDS(P2・M)
+- [x] DDS(P2・M)(匯出未做 BC7、RXGB、YCoCg、立方體 / 陣列;匯入未做立體與浮點格式)
 - [x] PCX 與多頁 DCX(P2・M)
 - [x] XCF 壓縮檔(.xcf.gz 等)(P2・M)
 
