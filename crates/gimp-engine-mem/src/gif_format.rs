@@ -163,7 +163,7 @@ fn decode(bytes: &[u8]) -> Result<LoadedImage> {
 
 /// 合成好的 RGBA 寫成一格。`colormap` 是索引色影像的色表。
 /// `parse_ms_tag`:名稱裡第一個「(數字ms)」的毫秒數。
-fn delay_tag(name: &str) -> Option<u32> {
+pub(crate) fn delay_tag(name: &str) -> Option<u32> {
     name.split('(').skip(1).find_map(|part| {
         let digits = part.len() - part.trim_start_matches(|c: char| c.is_ascii_digit()).len();
         let rest = &part.as_bytes()[digits..];

@@ -191,7 +191,7 @@
 - [x] TIFF:儲存圖層、裁切圖層、保留透明像素顏色、保留空白(P2・S)
 - [x] PNG 匯入:套用偏移的詢問(P2・S)
 - [x] TIFF 匯入:選頁(P2・S)
-- [ ] WebP:動畫匯出與讀取、alpha 品質、preset、sharp YUV、keyframe、檔案大小最小化(P2・M)
+- [x] WebP:動畫匯出與讀取、alpha 品質、preset、sharp YUV、keyframe、檔案大小最小化(P2・M)
 - [ ] PSD 匯出:剪裁路徑、duotone(P3・S)
 - [x] 開啟帶描述檔的影像時詢問保留或轉換(P2・S)
 - [x] 記住上次的匯出格式與選項(P2・S)

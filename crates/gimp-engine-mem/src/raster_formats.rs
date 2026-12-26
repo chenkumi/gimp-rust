@@ -32,7 +32,7 @@ pub(crate) fn read_all(source: &mut dyn Read) -> Result<Vec<u8>> {
     Ok(bytes)
 }
 
-fn number(options: &Args, name: &str) -> Option<f64> {
+pub(crate) fn number(options: &Args, name: &str) -> Option<f64> {
     options.iter().find(|(k, _)| k.as_str() == name).and_then(|(_, v)| match v {
         Value::Float(f) => Some(*f),
         Value::Int(i) => Some(*i as f64),
@@ -372,8 +372,9 @@ fn extended_webp(webp: &[u8], icc: Option<&[u8]>, exif: Option<&[u8]>, xmp: Opti
     header.extend_from_slice(&(w - 1).to_le_bytes()[..3]);
     header.extend_from_slice(&(h - 1).to_le_bytes()[..3]);
     let mut rest = &webp[12..];
-    // libwebp 的有損加 Alpha 輸出本來就是 VP8X:跳過它,旗標以上面的為準。
+    // libwebp 的有損加 Alpha 與動畫輸出本來就是 VP8X:跳過它,旗標以上面的為準(動畫旗標沿用)。
     if rest.starts_with(b"VP8X") {
+        header[0] |= rest[8] & 0x02;
         rest = &rest[18..];
     }
     chunk(&mut body, b"VP8X", Some(&header));
@@ -413,6 +414,9 @@ impl FileFormat for WebpFormat {
         let (w, h) = decoder.dimensions();
         let icc = decoder.icc_profile().map_err(err)?;
         let alpha = decoder.has_alpha();
+        if decoder.is_animated() {
+            return crate::webp_anim::load_animation(&mut decoder, icc);
+        }
         let mut buf = vec![0u8; decoder.output_buffer_size().ok_or_else(|| err("the WebP image is too large"))?];
         decoder.read_image(&mut buf).map_err(err)?;
         let rgba = if alpha { buf } else { buf.chunks_exact(3).flat_map(|p| [p[0], p[1], p[2], 255]).collect() };
@@ -428,17 +432,20 @@ impl FileFormat for WebpFormat {
         if w > 16383 || h > 16383 {
             return Err(err("WebP images are limited to 16383 pixels per side"));
         }
-        let lossless = matches!(options.iter().find(|(k, _)| k.as_str() == "lossless"), Some((_, Value::Bool(true))));
-        let quality = number(options, "quality").unwrap_or(90.0).clamp(0.0, 100.0) as f32;
         let alpha = rgba.chunks_exact(4).any(|p| p[3] != 255);
-        let rgb: Vec<u8>;
-        let encoder = if alpha {
-            webp::Encoder::from_rgba(&rgba, w, h)
+        // 匯出選項 `animation`:一個圖層一格。
+        let encoded = if matches!(options.get("animation"), Some(Value::Bool(true))) && input.info.layers.len() > 1 {
+            crate::webp_anim::animation(input, options)?
         } else {
-            rgb = rgba.chunks_exact(4).flat_map(|p| [p[0], p[1], p[2]]).collect();
-            webp::Encoder::from_rgb(&rgb, w, h)
+            let rgb: Vec<u8>;
+            let encoder = if alpha {
+                webp::Encoder::from_rgba(&rgba, w, h)
+            } else {
+                rgb = rgba.chunks_exact(4).flat_map(|p| [p[0], p[1], p[2]]).collect();
+                webp::Encoder::from_rgb(&rgb, w, h)
+            };
+            encoder.encode_advanced(&crate::webp_anim::config(options)?).map_err(|e| err(format!("WebP encoding failed: {e:?}")))?.to_vec()
         };
-        let encoded = encoder.encode_simple(lossless, if lossless { 75.0 } else { quality }).map_err(|e| err(format!("WebP encoding failed: {e:?}")))?;
         let icc = input.info.icc_profile.as_deref().map(Vec::as_slice);
         let find = |key: &str| input.extra.iter().find(|b| b.key == key).map(|b| b.data.as_slice());
         let (exif, xmp) = (find(crate::metadata::EXIF), find(crate::metadata::XMP));

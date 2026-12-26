@@ -7514,11 +7514,17 @@ struct ExportChoices {
     crop_layers: bool,
     tiff_transparent: bool,
     repeats: f64,
+    preset: &'static str,
+    alpha_quality: f64,
+    sharp_yuv: bool,
+    minimize: bool,
+    keyframe: f64,
+    webp_delay: f64,
 }
 
 impl Default for ExportChoices {
     fn default() -> Self {
-        ExportChoices { quality: 90.0, lossless: false, animation: false, forever: true, delay: 100.0, dispose: "unspecified", force_delay: false, force_dispose: false, compression: "none", bigtiff: false, progressive: true, optimize: true, subsampling: "sub-sampling-1x1", cmyk: false, interlace: false, rgb_format: "", rle: false, color_space: true, exif: true, xmp: true, iptc: true, comment: true, profile: true, png_level: 9.0, bkgd: true, phys: true, time: true, keep_transparent: false, optimize_palette: false, png_format: "auto", smoothing: 0.0, use_restart: false, restart: 16.0, save_layers: true, crop_layers: true, tiff_transparent: true, repeats: 0.0 }
+        ExportChoices { quality: 90.0, lossless: false, animation: false, forever: true, delay: 100.0, dispose: "unspecified", force_delay: false, force_dispose: false, compression: "none", bigtiff: false, progressive: true, optimize: true, subsampling: "sub-sampling-1x1", cmyk: false, interlace: false, rgb_format: "", rle: false, color_space: true, exif: true, xmp: true, iptc: true, comment: true, profile: true, png_level: 9.0, bkgd: true, phys: true, time: true, keep_transparent: false, optimize_palette: false, png_format: "auto", smoothing: 0.0, use_restart: false, restart: 16.0, save_layers: true, crop_layers: true, tiff_transparent: true, repeats: 0.0, preset: "default", alpha_quality: 100.0, sharp_yuv: false, minimize: true, keyframe: 50.0, webp_delay: 200.0 }
     }
 }
 
@@ -7544,9 +7550,9 @@ macro_rules! export_fields {
 }
 
 /// 文字選項可能的值。
-const EXPORT_WORDS: [&str; 30] = ["", "unspecified", "combine", "replace", "none", "lzw", "packbits", "adobe_deflate", "jpeg", "ccittfax3", "ccittfax4", "sub-sampling-1x1", "sub-sampling-2x1", "sub-sampling-1x2", "sub-sampling-2x2", "rgb-565", "rgba-5551", "rgb-555", "rgb-888", "rgba-8888", "rgbx-8888", "auto", "rgb8", "gray8", "rgba8", "graya8", "rgb16", "gray16", "rgba16", "graya16"];
+const EXPORT_WORDS: [&str; 36] = ["", "unspecified", "combine", "replace", "none", "lzw", "packbits", "adobe_deflate", "jpeg", "ccittfax3", "ccittfax4", "sub-sampling-1x1", "sub-sampling-2x1", "sub-sampling-1x2", "sub-sampling-2x2", "rgb-565", "rgba-5551", "rgb-555", "rgb-888", "rgba-8888", "rgbx-8888", "auto", "rgb8", "gray8", "rgba8", "graya8", "rgb16", "gray16", "rgba16", "graya16", "default", "picture", "photo", "drawing", "icon", "text"];
 
-export_fields!(quality: value, lossless: value, animation: value, forever: value, delay: value, dispose: choice, force_delay: value, force_dispose: value, compression: choice, bigtiff: value, progressive: value, optimize: value, subsampling: choice, cmyk: value, interlace: value, rgb_format: choice, rle: value, color_space: value, exif: value, xmp: value, iptc: value, comment: value, profile: value, png_level: value, bkgd: value, phys: value, time: value, keep_transparent: value, optimize_palette: value, png_format: choice, smoothing: value, use_restart: value, restart: value, save_layers: value, crop_layers: value, tiff_transparent: value, repeats: value);
+export_fields!(quality: value, lossless: value, animation: value, forever: value, delay: value, dispose: choice, force_delay: value, force_dispose: value, compression: choice, bigtiff: value, progressive: value, optimize: value, subsampling: choice, cmyk: value, interlace: value, rgb_format: choice, rle: value, color_space: value, exif: value, xmp: value, iptc: value, comment: value, profile: value, png_level: value, bkgd: value, phys: value, time: value, keep_transparent: value, optimize_palette: value, png_format: choice, smoothing: value, use_restart: value, restart: value, save_layers: value, crop_layers: value, tiff_transparent: value, repeats: value, preset: choice, alpha_quality: value, sharp_yuv: value, minimize: value, keyframe: value, webp_delay: value);
 
 impl ExportChoices {
     fn metadata(&self) -> Vec<(String, gimp_engine::Value)> {
@@ -7577,7 +7583,19 @@ impl ExportChoices {
                 ("restart", V::Int(self.restart as i64)),
                 ("cmyk", V::Bool(self.cmyk)),
             ],
-            ExportKind::Webp => vec![("quality", V::Float(self.quality)), ("lossless", V::Bool(self.lossless))],
+            ExportKind::Webp => vec![
+                ("quality", V::Float(self.quality)),
+                ("lossless", V::Bool(self.lossless)),
+                ("preset", V::String(self.preset.into())),
+                ("alpha-quality", V::Float(self.alpha_quality)),
+                ("use-sharp-yuv", V::Bool(self.sharp_yuv)),
+                ("animation", V::Bool(self.animation)),
+                ("animation-loop", V::Bool(self.forever)),
+                ("minimize-size", V::Bool(self.minimize)),
+                ("keyframe-distance", V::Int(self.keyframe as i64)),
+                ("default-delay", V::Int(self.webp_delay as i64)),
+                ("force-delay", V::Bool(self.force_delay)),
+            ],
             ExportKind::Tiff => vec![("compression", V::String(self.compression.into())), ("bigtiff", V::Bool(self.bigtiff)), ("cmyk", V::Bool(self.cmyk)), ("save-layers", V::Bool(self.save_layers)), ("crop-layers", V::Bool(self.crop_layers)), ("save-transparent-pixels", V::Bool(self.tiff_transparent))],
             ExportKind::Psd => vec![("cmyk", V::Bool(self.cmyk))],
             ExportKind::Bmp => {
@@ -7600,6 +7618,46 @@ impl ExportChoices {
         };
         list.into_iter().map(|(k, v)| (k.to_owned(), v)).chain(self.metadata()).collect()
     }
+}
+
+/// A slider bound to one of the export choices.
+fn export_value(label: &'static str, range: (f64, f64), get: fn(&ExportChoices) -> f64, set: fn(&mut ExportChoices, f64)) -> impl IntoElement {
+    value_field(label, "", move || get(&global::<ExportChoices>().get()), range, range.1, move |v| {
+        let mut c = global::<ExportChoices>().get_untracked();
+        set(&mut c, v.round());
+        global::<ExportChoices>().set(c);
+    })
+}
+
+/// WebP: the encoder settings and, with several layers, the animation settings.
+fn webp_export_options<P: ParentElement>(p: P) -> P {
+    let lossy = || !global::<ExportChoices>().get().lossless;
+    let animated = || model().layers.len() > 1 && global::<ExportChoices>().get().animation;
+    p.child(when(lossy, || {
+        let mut row = radio_row();
+        for (label, value) in [("Default", "default"), ("Picture", "picture"), ("Photo", "photo"), ("Drawing", "drawing"), ("Icon", "icon"), ("Text", "text")] {
+            row = row.child(radio_chip(move || label.into(), move || global::<ExportChoices>().get().preset == value, move || {
+                global::<ExportChoices>().set(ExportChoices { preset: value, ..global::<ExportChoices>().get_untracked() })
+            }));
+        }
+        view()
+            .flex_col()
+            .gap(px(GAP))
+            .child(row)
+            .child(export_value("Alpha quality", (0.0, 100.0), |c| c.alpha_quality, |c, v| c.alpha_quality = v))
+            .child(export_switch("Use sharp YUV conversion", |c| c.sharp_yuv, |c| c.sharp_yuv = !c.sharp_yuv))
+    }))
+    .child(when(|| model().layers.len() > 1, || export_switch("As animation", |c| c.animation, |c| c.animation = !c.animation)))
+    .child(when(animated, || {
+        view()
+            .flex_col()
+            .gap(px(GAP))
+            .child(export_switch("Loop forever", |c| c.forever, |c| c.forever = !c.forever))
+            .child(export_switch("Minimize output size", |c| c.minimize, |c| c.minimize = !c.minimize))
+            .child(when(|| !global::<ExportChoices>().get().minimize, || export_value("Keyframe distance", (0.0, 1000.0), |c| c.keyframe, |c, v| c.keyframe = v)))
+            .child(export_value("Delay between frames (ms)", (0.0, 10000.0), |c| c.webp_delay, |c, v| c.webp_delay = v))
+            .child(export_switch("Use delay for all frames", |c| c.force_delay, |c| c.force_delay = !c.force_delay))
+    }))
 }
 
 fn export_switch(label: &'static str, get: fn(&ExportChoices) -> bool, flip: fn(&mut ExportChoices)) -> impl IntoElement {
@@ -7658,7 +7716,7 @@ fn export_panel(kind: ExportKind) -> View {
                 })))
                 .child(export_switch("CMYK", |c| c.cmyk, |c| c.cmyk = !c.cmyk))
         }
-        ExportKind::Webp => p.child(quality()).child(export_switch("Lossless", |c| c.lossless, |c| c.lossless = !c.lossless)),
+        ExportKind::Webp => webp_export_options(p.child(export_switch("Lossless", |c| c.lossless, |c| c.lossless = !c.lossless)).child(quality())),
         ExportKind::Tiff => {
             let mut row = radio_row();
             for (label, value) in [("None", "none"), ("LZW", "lzw"), ("Pack Bits", "packbits"), ("Deflate", "adobe_deflate"), ("JPEG", "jpeg"), ("CCITT Group 3", "ccittfax3"), ("CCITT Group 4", "ccittfax4")] {

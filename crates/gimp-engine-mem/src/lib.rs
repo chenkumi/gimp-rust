@@ -136,6 +136,7 @@ mod psd_layerdata;
 mod psd_patterns;
 mod gif_format;
 mod tiff_format;
+mod webp_anim;
 mod colorprocs;
 mod gegl_random;
 mod gimptext;
