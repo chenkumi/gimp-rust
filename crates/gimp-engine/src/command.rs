@@ -258,6 +258,8 @@ pub struct LayerPatch {
     pub composite_union: Option<bool>,
     /// 混合範圍;`Some(None)` 是取消限制。
     pub blend_if: Option<Option<crate::BlendIf>>,
+    /// 淺挖空(值是填色不透明度);`Some(None)` 是取消。
+    pub knockout: Option<Option<u8>>,
     pub blend_space: Option<Option<BlendSpace>>,
     pub composite_space: Option<Option<BlendSpace>>,
     pub opacity: Option<f32>,

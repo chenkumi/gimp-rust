@@ -600,6 +600,10 @@ pub(crate) fn compose_tile(
     let mut snapshot = None;
     let mut blends = 0;
 
+    let mut knockout = Knockout::new(&st.layers);
+    // 挖空要知道群組進入時的累加結果,不能從前綴快取接著疊。
+    let first = if knockout.is_some() { acc.iter_mut().for_each(|v| *v = 0); 0 } else { first };
+
     for (i, layer) in st.layers.iter().rev().enumerate() {
         if i < first {
             continue;
@@ -609,7 +613,11 @@ pub(crate) fn compose_tile(
             snapshot = Some(acc.clone());
             snap_ns += t.elapsed().as_nanos() as u64;
         }
-        blends += blend_layer(&mut acc, region, layer, force_general, light);
+        if let Some(k) = &mut knockout {
+            k.enter(i, &acc);
+        }
+        let base = knockout.as_ref().and_then(|k| k.base(layer));
+        blends += draw(&mut acc, base, region, layer, force_general, light);
     }
     if snapshot_at == Some(st.layers.len()) {
         snapshot = Some(acc.clone());
@@ -655,7 +663,7 @@ fn blend_layer(acc: &mut Vec<u8>, region: Rect, layer: &Layer, force_general: bo
         let backdrop = acc.clone();
         let mut n = 1;
         for child in children.iter().rev() {
-            n += blend_layer(acc, region, child, force_general, light);
+            n += draw(acc, Some(&backdrop), region, child, force_general, light);
         }
         lerp_pass_through(acc, &backdrop, region, part, layer, light);
         return n;
@@ -723,6 +731,90 @@ fn blend_clipped(acc: &mut Vec<u8>, region: Rect, layer: &Layer, force_general: 
         }
     }
     n
+}
+
+/// 有沒有挖空的圖層(含穿透群組裡的)。
+pub(crate) fn knocks_out(layers: &[Layer]) -> bool {
+    layers.iter().any(|l| l.flags.knockout.is_some() || l.pass.as_ref().is_some_and(|c| knocks_out(c)))
+}
+
+/// 由下往上合成時的挖空基底。穿透群組的子層是攤平在清單裡的:群組裡挖空的圖層挖到該群組進入時的累加結果,
+/// 根層的挖到最底下的 Background 圖層(沒有 Alpha),沒有 Background 時是透明。
+pub(crate) struct Knockout<T> {
+    /// (由下往上的索引, 在那裡進入的群組)。
+    starts: Vec<(usize, LayerId)>,
+    entries: Vec<(LayerId, Vec<T>)>,
+    /// 第 0 層是 Background:疊完它的累加結果就是根層的基底。
+    background: bool,
+    root: Option<Vec<T>>,
+}
+
+impl<T: Clone> Knockout<T> {
+    pub(crate) fn new(layers: &[Layer]) -> Option<Self> {
+        if !knocks_out(layers) {
+            return None;
+        }
+        let mut starts = Vec::new();
+        for group in layers.iter().filter(|l| l.flags.knockout.is_some()).filter_map(|l| l.parent) {
+            if let Some(at) = layers.iter().rev().position(|l| l.parent == Some(group)) {
+                starts.push((at, group));
+            }
+        }
+        let background = layers.last().is_some_and(|l| !l.has_alpha);
+        Some(Self { starts, entries: Vec::new(), background, root: None })
+    }
+
+    /// 在疊第 `i` 層之前呼叫。
+    pub(crate) fn enter(&mut self, i: usize, acc: &[T]) {
+        if i == 1 && self.background {
+            self.root = Some(acc.to_vec());
+        }
+        for &(_, group) in self.starts.iter().filter(|s| s.0 == i) {
+            self.entries.push((group, acc.to_vec()));
+        }
+    }
+
+    pub(crate) fn base(&self, layer: &Layer) -> Option<&[T]> {
+        match layer.parent {
+            Some(group) => self.entries.iter().find(|e| e.0 == group).map(|e| e.1.as_slice()),
+            None => self.root.as_deref(),
+        }
+    }
+}
+
+/// 疊一個圖層;挖空的圖層先把形狀內的累加結果換回 `initial`(`None` = 透明)。
+fn draw(acc: &mut Vec<u8>, initial: Option<&[u8]>, region: Rect, layer: &Layer, force_general: bool, light: Light) -> u32 {
+    let Some(fill) = layer.flags.knockout else { return blend_layer(acc, region, layer, force_general, light) };
+    if !layer.visible {
+        return 0;
+    }
+    let mut plain = layer.clone();
+    plain.flags.knockout = None;
+    let mut shape = plain.clone();
+    (shape.blend, shape.opacity) = (BlendMode::Normal, 1.0);
+    (shape.flags.clip_to_backdrop, shape.flags.clip_to_layer) = (false, false);
+    let mut alone = vec![0u8; acc.len()];
+    blend_layer(&mut alone, region, &shape, force_general, light);
+    let wide = light.on();
+    let (step, max) = if wide { (2, 65535.0) } else { (1, 255.0) };
+    let value = |b: &[u8], i: usize| if wide { f32::from(u16::from_le_bytes([b[i * 2], b[i * 2 + 1]])) } else { f32::from(b[i]) };
+    for i in (0..acc.len() / step).step_by(4) {
+        let k = value(&alone, i + 3) / max * layer.opacity.clamp(0.0, 1.0);
+        if k <= 0.0 {
+            continue;
+        }
+        for c in i..i + 4 {
+            let below = initial.map_or(0.0, |b| value(b, c));
+            let v = (value(acc, c) + (below - value(acc, c)) * k + 0.5) as u16;
+            if wide {
+                acc[c * 2..c * 2 + 2].copy_from_slice(&v.to_le_bytes());
+            } else {
+                acc[c] = v as u8;
+            }
+        }
+    }
+    plain.opacity *= f32::from(fill) / 255.0;
+    blend_layer(acc, region, &plain, force_general, light)
 }
 
 /// 混合範圍:照常疊上去,再依圖層自己與下方的像素值決定每個像素保留多少。

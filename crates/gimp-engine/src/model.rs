@@ -565,6 +565,9 @@ pub struct LayerFlags {
     pub composite_space: Option<crate::BlendSpace>,
     /// Photoshop 的混合範圍(blend if;GIMP 沒有)。
     pub blend_if: Option<BlendIf>,
+    /// Photoshop 的淺挖空(GIMP 沒有):圖層形狀內先露回所在群組進入時的背景(根層是透明),值是圖層的填色不透明度,
+    /// 只影響之後畫上去的像素。
+    pub knockout: Option<u8>,
 }
 
 /// 依序是灰、紅、綠、藍四組;每組 8 個值:本圖層的黑色下限、上限、白色下限、上限,接著下方影像的同樣四個(sRGB 0..255)。

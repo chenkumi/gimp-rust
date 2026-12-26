@@ -561,6 +561,7 @@ fn layer(header: &Header, r: &mut Reader, rec: &Record) -> Result<LoadedLayer> {
     out.opacity = rec.opacity as f32 / 255.0;
     out.blend = rec.section_mode.unwrap_or(rec.mode);
     out.flags.blend_if = rec.blend_if;
+    out.flags.knockout = rec.knockout.then_some(rec.fill);
     out.flags.clip_to_backdrop = rec.clipping;
     out.flags.union = !rec.clipping;
     perceptual(&mut out);

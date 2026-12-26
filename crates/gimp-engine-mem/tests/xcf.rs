@@ -402,3 +402,23 @@ fn blend_ranges_hide_pixels_by_value() {
     assert_eq!(shown([open, [0, 0, 255, 255, 0, 0, 100, 100], open, open]), [255, 0, 0, 255]);
     assert_eq!(shown([open; 4]), [0, 255, 0, 255]);
 }
+
+/// 淺挖空:圖層形狀內露回 Background,中間的圖層被挖掉;自己以填色不透明度畫上去;隨 XCF 存回。
+#[test]
+fn a_knockout_layer_punches_through_and_survives_a_file() {
+    let e = MemEngine::new();
+    let doc = doc_with_layers(&e, 8, 8);
+    let top = e.document(doc).unwrap().layers[0].id;
+    let show = LayerPatch { visible: Some(true), opacity: Some(1.0), blend: Some(BlendMode::Normal), offset: Some(Point { x: 0, y: 0 }), ..Default::default() };
+    e.execute(Command::SetLayer { doc, layer: top, patch: show }).unwrap();
+    e.execute(Command::Fill { doc, layer: top, color: Rgba { r: 0.0, g: 1.0, b: 0.0, a: 1.0 } }).unwrap();
+    let knocker = e.execute(Command::AddLayer { doc, name: "knocker".into(), kind: LayerKind::Raster, at: LayerPosition::Top }).unwrap().created_layers[0];
+    e.execute(Command::Fill { doc, layer: knocker, color: Rgba { r: 1.0, g: 1.0, b: 1.0, a: 1.0 } }).unwrap();
+    e.execute(Command::SetLayer { doc, layer: knocker, patch: LayerPatch { knockout: Some(Some(0)), ..Default::default() } }).unwrap();
+    assert_eq!(e.flatten(doc).unwrap().data[..4], [255, 0, 0, 255], "the green layer is punched out down to the red background");
+    let path = tmp("knockout.xcf");
+    e.execute(Command::SaveDocument { doc, path: path.clone() }).unwrap();
+    let e2 = MemEngine::new();
+    let d = e2.execute(Command::OpenDocument { path }).unwrap().created_docs[0];
+    assert_eq!(e2.document(d).unwrap().layers[0].flags.knockout, Some(0));
+}

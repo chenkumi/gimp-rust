@@ -195,7 +195,7 @@ fn blend_layer(acc: &mut [f32], region: Rect, layer: &Layer) -> u32 {
         let backdrop = acc.to_vec();
         let mut n = 1;
         for child in children.iter().rev() {
-            n += blend_layer(acc, region, child);
+            n += draw(acc, Some(&backdrop), region, child);
         }
         lerp_pass_through(acc, &backdrop, region, part, layer);
         return n;
@@ -237,6 +237,27 @@ fn blend_layer(acc: &mut [f32], region: Rect, layer: &Layer) -> u32 {
         }
     }
     1
+}
+
+/// 對應 `composite::draw`。
+fn draw(acc: &mut [f32], initial: Option<&[f32]>, region: Rect, layer: &Layer) -> u32 {
+    let Some(fill) = layer.flags.knockout else { return blend_layer(acc, region, layer) };
+    if !layer.visible {
+        return 0;
+    }
+    let mut plain = layer.clone();
+    plain.flags.knockout = None;
+    let mut shape = plain.clone();
+    (shape.blend, shape.opacity) = (BlendMode::Normal, 1.0);
+    (shape.flags.clip_to_backdrop, shape.flags.clip_to_layer) = (false, false);
+    let mut alone = vec![0f32; acc.len()];
+    blend_layer(&mut alone, region, &shape);
+    for (i, a) in acc.iter_mut().enumerate() {
+        let k = alone[i | 3] * layer.opacity.clamp(0.0, 1.0);
+        *a += (initial.map_or(0.0, |b| b[i]) - *a) * k;
+    }
+    plain.opacity *= f32::from(fill) / 255.0;
+    blend_layer(acc, region, &plain)
 }
 
 /// 對應 `composite::blend_if`。
@@ -317,6 +338,8 @@ pub(crate) fn compose_tile(st: &State, tx: u32, ty: u32, start: Option<(usize, &
         None => (vec![0f32; (w * h) as usize * 4], 0),
     };
     let (mut snapshot, mut blends) = (None, 0);
+    let mut knockout = crate::composite::Knockout::new(&st.layers);
+    let first = if knockout.is_some() { acc.iter_mut().for_each(|v| *v = 0.0); 0 } else { first };
     for (i, layer) in st.layers.iter().rev().enumerate() {
         if i < first {
             continue;
@@ -330,7 +353,11 @@ pub(crate) fn compose_tile(st: &State, tx: u32, ty: u32, start: Option<(usize, &
         if layer.flags.clip_to_layer && layer.pass.is_none() {
             blends += blend_clipped(&mut acc, region, layer);
         } else {
-            blends += blend_layer(&mut acc, region, layer);
+            if let Some(k) = &mut knockout {
+            k.enter(i, &acc);
+        }
+        let base = knockout.as_ref().and_then(|k| k.base(layer));
+        blends += draw(&mut acc, base, region, layer);
         }
     }
     if snapshot_at == Some(st.layers.len()) {
