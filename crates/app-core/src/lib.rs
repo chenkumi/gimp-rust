@@ -46,6 +46,7 @@ pub mod recent;
 pub mod resources;
 pub mod color_selectors;
 pub mod palette_formats;
+pub use gimp_engine_mem::METADATA_FIELDS;
 pub mod screenshot;
 pub mod scripts;
 mod sample;
@@ -1662,6 +1663,11 @@ impl Session {
     /// Which metadata the document carries: (Exif, XMP, IPTC).
     pub fn metadata_kinds(&self) -> (bool, bool, bool) {
         self.0.engine.metadata_kinds(self.0.doc).unwrap_or_default()
+    }
+
+    /// Image > Metadata: the document's Exif, XMP and IPTC entries, and the editable fields' current values.
+    pub fn metadata(&self) -> (Vec<gimp_engine_mem::MetadataEntry>, [String; 5]) {
+        self.0.engine.metadata(self.0.doc).unwrap_or_default()
     }
 
     /// File > Export As: the format follows the file extension (PNG, JPEG or WebP).

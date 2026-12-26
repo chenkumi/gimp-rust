@@ -149,7 +149,7 @@
 - [x] Paste as New Brush(P2・S)
 - [x] Paste as New Pattern(P2・S)
 - [x] Screenshot(P2・M)(整個螢幕與前景視窗、延遲;區域選取與游標未做;僅 Windows)
-- [ ] Edit Metadata / View Metadata(P2・M)
+- [x] Edit Metadata / View Metadata(P2・M)(檢視 Exif/XMP/IPTC;編輯只含標題、作者、描述、關鍵字、版權(寫入 XMP))
 - [ ] Palette to Gradient、Palette to Repeating Gradient、Offset Palette(P3・S)
 - [ ] 匯出:Save Gradient as CSS、Export Histogram、Krita palette、Colored HTML text(P3・S)
 - [ ] 產生筆刷腳本:Elliptical、Elliptical, Feathered、Rectangular、Rectangular, Feathered(P3・S)

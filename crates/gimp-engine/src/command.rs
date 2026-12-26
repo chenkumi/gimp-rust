@@ -1161,6 +1161,8 @@ pub enum Command {
     Decompose { doc: DocId, layer: LayerId, kind: u32, as_layers: bool },
     /// Colors > Components > Compose:目前影像的圖層依序當各分量,合成新的 RGB 影像。
     Compose { doc: DocId, kind: u32 },
+    /// Image > Metadata > Edit Metadata:把 `values`(標題、作者、描述、關鍵字、版權)寫進 XMP;空字串移除。
+    SetMetadata { doc: DocId, values: Vec<String> },
     /// Colors > Info > Smooth Palette:從圖層取樣出漸進排列的顏色,開成 `width`×`height` 的新影像。
     SmoothPalette { doc: DocId, layer: LayerId, width: u32, height: u32, tries: u32 },
     /// Colors > Components > Recompose:把 `rgba` 寫回原圖層(`keep_alpha`:沿用圖層原本的 alpha)。

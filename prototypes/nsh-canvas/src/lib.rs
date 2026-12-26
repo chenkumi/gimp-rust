@@ -10061,6 +10061,63 @@ fn print_size_dialog() -> impl IntoElement {
     overlay(|| global::<PrintSizeOpen>().get().0, "Print Size", close, content)
 }
 
+/// Image > Metadata: `View` lists every entry, `Edit` holds the values being typed.
+#[derive(Clone, Default, PartialEq)]
+enum MetadataDialog {
+    #[default]
+    Closed,
+    View(Vec<String>),
+    Edit([String; 5]),
+}
+
+fn view_metadata() {
+    let lines = session().metadata().0.into_iter().map(|(group, name, value)| format!("{group} · {name}: {value}")).collect();
+    global::<MetadataDialog>().set(MetadataDialog::View(lines));
+}
+
+fn edit_metadata() {
+    global::<MetadataDialog>().set(MetadataDialog::Edit(session().metadata().1));
+}
+
+fn metadata_dialog() -> impl IntoElement {
+    let close = || global::<MetadataDialog>().set(MetadataDialog::Closed);
+    let editing = || matches!(global::<MetadataDialog>().get(), MetadataDialog::Edit(_));
+    let lines = || match global::<MetadataDialog>().get() {
+        MetadataDialog::View(lines) => lines.into_iter().enumerate().collect(),
+        _ => Vec::new(),
+    };
+    let line = |item: ReadSignal<(usize, String)>, _: ReadSignal<usize>| text(move || item.get().1).text_color(rgb(TEXT()));
+    let fields = move || {
+        let mut column = view().flex_col().gap(px(GAP));
+        for (i, (_, label)) in app_core::METADATA_FIELDS.iter().enumerate() {
+            column = column.child(form_row(label, comment_input(label, move || match global::<MetadataDialog>().get() {
+                MetadataDialog::Edit(values) => values[i].clone(),
+                _ => String::new(),
+            }, move |t| {
+                if let MetadataDialog::Edit(mut values) = global::<MetadataDialog>().get_untracked() {
+                    values[i] = t.to_owned();
+                    global::<MetadataDialog>().set(MetadataDialog::Edit(values));
+                }
+            })));
+        }
+        column
+    };
+    let content = panel()
+        .min_w(px(DIALOG_WIDE))
+        .child(text(move || if editing() { "Edit Metadata" } else { "View Metadata" }.to_owned()).text_color(rgb(TEXT())))
+        .child(when(editing, fields))
+        .child(when(move || !editing(), move || scroll().max_h(px(DIALOG_BODY_MAX)).child(view().flex_col().gap(px(GAP)).child(each(lines, |p: &(usize, String)| p.clone(), line)))))
+        .child(button_row()
+            .child(chip(move || if editing() { "Cancel".into() } else { "Close".into() }, || false, close))
+            .child(when(editing, move || chip(|| "OK".into(), || false, move || {
+                if let MetadataDialog::Edit(values) = global::<MetadataDialog>().get_untracked() {
+                    close();
+                    session().run_command("Edit Metadata", |doc| gimp_engine::Command::SetMetadata { doc, values: values.to_vec() });
+                }
+            }))));
+    overlay(|| global::<MetadataDialog>().get() != MetadataDialog::Closed, "Metadata", close, content)
+}
+
 /// Image > Image Properties is showing.
 #[derive(Clone, Default, PartialEq)]
 struct PropertiesOpen(bool);
@@ -13104,6 +13161,8 @@ fn menus() -> Vec<(&'static str, Vec<Entry>)> {
             global::<PrintSizeOpen>().set(PrintSizeOpen(true));
         }),
         entry("Image Properties…", || global::<PropertiesOpen>().set(PropertiesOpen(true))),
+        entry("View Metadata…", view_metadata),
+        entry("Edit Metadata…", edit_metadata),
         Entry::Sep,
         Entry::Field("Canvas width", get_w, set_w, (0.001, 262_144.0)),
         Entry::Field("Canvas height", get_h, set_h, (0.001, 262_144.0)),
@@ -13986,6 +14045,7 @@ pub fn App() -> impl IntoElement {
             .child(import_dialog())
             .child(mismatch_dialog())
             .child(form_dialog())
+            .child(metadata_dialog())
             .child(playback_dialog())
         .child(palette_import_dialog())
             .child(profile_dialog())

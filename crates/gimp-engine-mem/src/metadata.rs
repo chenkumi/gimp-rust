@@ -118,3 +118,286 @@ pub(crate) fn png_chunks(extra: &[ExtraBlock]) -> impl Iterator<Item = ([u8; 4],
         _ => None,
     })
 }
+
+// ───────────── View / Edit Metadata ─────────────
+
+/// 一筆可顯示的中繼資料:(來源, 名稱, 值)。
+pub type Entry = (&'static str, String, String);
+
+/// Edit Metadata 能改的欄位(Dublin Core),依對話框順序。
+pub const EDITABLE: [(&str, &str); 5] = [("dc:title", "Title"), ("dc:creator", "Author"), ("dc:description", "Description"), ("dc:subject", "Keywords"), ("dc:rights", "Copyright")];
+
+const DC: &str = "http://purl.org/dc/elements/1.1/";
+
+fn exif_name(tag: usize) -> Option<&'static str> {
+    Some(match tag {
+        0x010E => "ImageDescription",
+        0x010F => "Make",
+        0x0110 => "Model",
+        0x0112 => "Orientation",
+        0x011A => "XResolution",
+        0x011B => "YResolution",
+        0x0128 => "ResolutionUnit",
+        0x0131 => "Software",
+        0x0132 => "DateTime",
+        0x013B => "Artist",
+        0x8298 => "Copyright",
+        0x829A => "ExposureTime",
+        0x829D => "FNumber",
+        0x8827 => "ISOSpeedRatings",
+        0x9003 => "DateTimeOriginal",
+        0x9004 => "DateTimeDigitized",
+        0x9201 => "ShutterSpeedValue",
+        0x9202 => "ApertureValue",
+        0x9204 => "ExposureBiasValue",
+        0x9209 => "Flash",
+        0x920A => "FocalLength",
+        0xA002 => "PixelXDimension",
+        0xA003 => "PixelYDimension",
+        0xA434 => "LensModel",
+        _ => return None,
+    })
+}
+
+/// TIFF 的 IFD0 與它指向的 Exif、GPS 子目錄。
+fn exif_entries(t: &[u8], out: &mut Vec<Entry>) {
+    let le = match t.get(..2) {
+        Some(b"II") => true,
+        Some(b"MM") => false,
+        _ => return,
+    };
+    let number = |at: usize, n: usize| t.get(at..at + n).map(|b| b.iter().enumerate().fold(0usize, |v, (i, &x)| v | (x as usize) << (8 * if le { i } else { n - 1 - i })));
+    let Some(first) = number(4, 4) else { return };
+    let mut queue = vec![(first, "Exif")];
+    let mut seen = 0;
+    while let Some((ifd, group)) = queue.pop() {
+        seen += 1;
+        if seen > 4 {
+            break;
+        }
+        for n in 0..number(ifd, 2).unwrap_or(0).min(512) {
+            let at = ifd + 2 + n * 12;
+            let (Some(tag), Some(kind), Some(count)) = (number(at, 2), number(at + 2, 2), number(at + 4, 4)) else { return };
+            match tag {
+                0x8769 => queue.extend(number(at + 8, 4).map(|p| (p, "Exif"))),
+                0x8825 => queue.extend(number(at + 8, 4).map(|p| (p, "GPS"))),
+                _ => {
+                    let size = match kind {
+                        1 | 2 | 6 | 7 => 1,
+                        3 | 8 => 2,
+                        4 | 9 | 11 => 4,
+                        _ => 8,
+                    };
+                    let Some(total) = count.checked_mul(size) else { continue };
+                    let start = if total <= 4 { at + 8 } else { number(at + 8, 4).unwrap_or(usize::MAX) };
+                    let Some(data) = start.checked_add(total).and_then(|end| t.get(start..end)) else { continue };
+                    let value = match kind {
+                        2 => String::from_utf8_lossy(data).trim_end_matches(['\0', ' ']).to_owned(),
+                        3 | 4 if count <= 8 => (0..count).filter_map(|i| number(start + i * size, size)).map(|v| v.to_string()).collect::<Vec<_>>().join(", "),
+                        5 | 10 if count <= 8 => (0..count).filter_map(|i| Some(format!("{}/{}", number(start + i * 8, 4)?, number(start + i * 8 + 4, 4)?))).collect::<Vec<_>>().join(", "),
+                        _ => format!("({total} bytes)"),
+                    };
+                    let name = if group == "GPS" { None } else { exif_name(tag) };
+                    out.push((group, name.map_or_else(|| format!("0x{tag:04X}"), str::to_owned), value));
+                }
+            }
+        }
+    }
+}
+
+/// Photoshop 資源區塊裡的 IPTC-IIM(資源 0x0404)。
+fn iptc_entries(mut t: &[u8], out: &mut Vec<Entry>) {
+    while t.len() > 12 && t.starts_with(b"8BIM") {
+        let id = u16::from_be_bytes([t[4], t[5]]);
+        // Pascal 名稱(含長度位元組)補到偶數。
+        let name = (usize::from(t[6]) + 2) & !1;
+        let Some(size) = t.get(6 + name..10 + name).map(|b| u32::from_be_bytes([b[0], b[1], b[2], b[3]]) as usize) else { return };
+        let Some(mut data) = t.get(10 + name..10 + name + size) else { return };
+        if id == 0x0404 {
+            while data.len() >= 5 && data[0] == 0x1C {
+                let (set, len) = (data[2], usize::from(u16::from_be_bytes([data[3], data[4]])));
+                let Some(value) = data.get(5..5 + len) else { return };
+                if data[1] == 2 && set != 0 {
+                    let label = match set {
+                        5 => "Object Name",
+                        25 => "Keywords",
+                        55 => "Date Created",
+                        80 => "By-line",
+                        90 => "City",
+                        101 => "Country",
+                        105 => "Headline",
+                        116 => "Copyright Notice",
+                        120 => "Caption",
+                        _ => "",
+                    };
+                    let label = if label.is_empty() { format!("Dataset 2:{set}") } else { label.to_owned() };
+                    out.push(("IPTC", label, String::from_utf8_lossy(value).into_owned()));
+                }
+                data = &data[5 + len..];
+            }
+        }
+        let next = 10 + name + ((size + 1) & !1);
+        t = t.get(next..).unwrap_or(&[]);
+    }
+}
+
+fn unescape(s: &str) -> String {
+    s.replace("&lt;", "<").replace("&gt;", ">").replace("&quot;", "\"").replace("&apos;", "'").replace("&amp;", "&")
+}
+
+fn escape(s: &str) -> String {
+    s.replace('&', "&amp;").replace('<', "&lt;").replace('>', "&gt;").replace('"', "&quot;")
+}
+
+/// 文字節點歸到最近的非 `rdf:` 祖先;`rdf:Description` 上的屬性也算。
+fn xmp_entries(x: &str, out: &mut Vec<Entry>) {
+    let mut stack: Vec<&str> = Vec::new();
+    let mut rest = x;
+    while let Some(open) = rest.find('<') {
+        let text = rest[..open].trim();
+        if !text.is_empty() {
+            if let Some(name) = stack.iter().rev().find(|n| !n.starts_with("rdf:") && !n.starts_with("x:")) {
+                out.push(("XMP", (*name).to_owned(), unescape(text)));
+            }
+        }
+        let Some(close) = rest[open..].find('>') else { return };
+        let tag = &rest[open + 1..open + close];
+        rest = &rest[open + close + 1..];
+        if tag.starts_with(['?', '!']) {
+            continue;
+        }
+        if tag.starts_with('/') {
+            stack.pop();
+            continue;
+        }
+        let name = tag.split([' ', '\n', '\r', '\t', '/']).next().unwrap_or("");
+        if name == "rdf:Description" {
+            let mut attributes = &tag[name.len()..];
+            while let Some((key, after)) = attributes.split_once("=\"") {
+                let Some((value, next)) = after.split_once('"') else { break };
+                let key = key.trim();
+                if !key.starts_with("xmlns") && !key.starts_with("rdf:") {
+                    out.push(("XMP", key.to_owned(), unescape(value)));
+                }
+                attributes = next;
+            }
+        }
+        if !tag.ends_with('/') {
+            stack.push(name);
+        }
+    }
+}
+
+/// 把 `dc:*` 欄位換成 `values`(空字串 = 移除),其餘內容保留。
+fn set_fields(packet: &str, values: &[String]) -> String {
+    let mut x = if packet.contains("rdf:Description") {
+        packet.to_owned()
+    } else {
+        "<x:xmpmeta xmlns:x=\"adobe:ns:meta/\"><rdf:RDF xmlns:rdf=\"http://www.w3.org/1999/02/22-rdf-syntax-ns#\"><rdf:Description rdf:about=\"\"></rdf:Description></rdf:RDF></x:xmpmeta>".to_owned()
+    };
+    let mut added = String::new();
+    for ((tag, _), value) in EDITABLE.iter().zip(values) {
+        // 移除原有的元素與同名屬性。
+        while let Some(start) = x.find(&format!("<{tag}")).filter(|&i| x[i + tag.len() + 1..].starts_with([' ', '>', '/', '\n', '\r', '\t'])) {
+            let Some(open_end) = x[start..].find('>').map(|i| start + i + 1) else { break };
+            let end = if x[..open_end].ends_with("/>") {
+                open_end
+            } else {
+                let closing = format!("</{tag}>");
+                match x[open_end..].find(&closing) {
+                    Some(i) => open_end + i + closing.len(),
+                    None => break,
+                }
+            };
+            x.replace_range(start..end, "");
+        }
+        if let Some(start) = x.find(&format!(" {tag}=\"")) {
+            if let Some(len) = x[start + tag.len() + 3..].find('"') {
+                x.replace_range(start..start + tag.len() + 3 + len + 1, "");
+            }
+        }
+        if value.trim().is_empty() {
+            continue;
+        }
+        let item = |v: &str| format!("<rdf:li{}>{}</rdf:li>", if matches!(*tag, "dc:creator" | "dc:subject") { "" } else { " xml:lang=\"x-default\"" }, escape(v));
+        let (kind, items) = match *tag {
+            "dc:creator" => ("rdf:Seq", item(value)),
+            "dc:subject" => ("rdf:Bag", value.split(',').map(str::trim).filter(|v| !v.is_empty()).map(item).collect()),
+            _ => ("rdf:Alt", item(value)),
+        };
+        added.push_str(&format!("<{tag} xmlns:dc=\"{DC}\"><{kind}>{items}</{kind}></{tag}>"));
+    }
+    if let Some(at) = x.find("</rdf:Description>") {
+        x.insert_str(at, &added);
+    } else if let Some(start) = x.find("<rdf:Description") {
+        // 只有自我結束的 Description:展開它。
+        if let Some(end) = x[start..].find("/>").map(|i| start + i) {
+            x.replace_range(end..end + 2, &format!(">{added}</rdf:Description>"));
+        }
+    }
+    x
+}
+
+fn xmp_text(extra: &[ExtraBlock]) -> String {
+    extra.iter().find(|b| b.key == XMP).map_or_else(String::new, |b| String::from_utf8_lossy(&b.data).into_owned())
+}
+
+/// Edit Metadata 寫回:換掉 XMP 區塊。
+pub(crate) fn with_fields(extra: &[ExtraBlock], values: &[String]) -> Vec<ExtraBlock> {
+    let packet = set_fields(&xmp_text(extra), values);
+    let mut out: Vec<ExtraBlock> = extra.iter().filter(|b| b.key != XMP).cloned().collect();
+    out.push(block(XMP, packet.as_bytes()));
+    out
+}
+
+impl crate::MemEngine {
+    /// View Metadata 的清單,以及 Edit Metadata 欄位目前的值。
+    pub fn metadata(&self, doc: DocId) -> Result<(Vec<Entry>, [String; 5])> {
+        let st = self.inner.slot(doc)?.core.lock().unwrap().state().clone();
+        let mut out = Vec::new();
+        if let Some(b) = st.extra.iter().find(|b| b.key == EXIF) {
+            exif_entries(&b.data, &mut out);
+        }
+        xmp_entries(&xmp_text(&st.extra), &mut out);
+        if let Some(b) = st.extra.iter().find(|b| b.key == IPTC) {
+            iptc_entries(&b.data, &mut out);
+        }
+        let fields = EDITABLE.map(|(tag, _)| out.iter().filter(|e| e.0 == "XMP" && e.1 == tag).map(|e| e.2.as_str()).collect::<Vec<_>>().join(", "));
+        Ok((out, fields))
+    }
+}
+
+#[cfg(test)]
+mod editor_tests {
+    use super::*;
+
+    #[test]
+    fn fields_round_trip_through_xmp_and_keep_the_rest() {
+        let original = "<x:xmpmeta xmlns:x=\"adobe:ns:meta/\"><rdf:RDF xmlns:rdf=\"r\"><rdf:Description rdf:about=\"\" xmlns:p=\"u\" p:Keep=\"yes\"><dc:title><rdf:Alt><rdf:li>old</rdf:li></rdf:Alt></dc:title></rdf:Description></rdf:RDF></x:xmpmeta>";
+        let values = ["A & B".to_owned(), "me".into(), String::new(), "one, two".into(), String::new()];
+        let mut entries = Vec::new();
+        xmp_entries(&set_fields(original, &values), &mut entries);
+        let of = |name: &str| entries.iter().filter(|e| e.1 == name).map(|e| e.2.clone()).collect::<Vec<_>>();
+        assert_eq!(of("dc:title"), ["A & B"]);
+        assert_eq!(of("dc:subject"), ["one", "two"]);
+        assert_eq!(of("p:Keep"), ["yes"]);
+        // 空白文件也能寫。
+        let mut fresh = Vec::new();
+        xmp_entries(&set_fields("", &values), &mut fresh);
+        assert_eq!(fresh[0], ("XMP", "dc:title".to_owned(), "A & B".to_owned()));
+    }
+
+    #[test]
+    fn exif_and_iptc_are_listed() {
+        // IFD0 一筆 ASCII "Artist"(值放在目錄後面)。
+        let mut tiff = b"II*\0\x08\0\0\0\x01\0\x3B\x01\x02\0\x06\0\0\0\x1A\0\0\0\0\0\0\0".to_vec();
+        tiff.extend_from_slice(b"Alice\0");
+        let mut out = Vec::new();
+        exif_entries(&tiff, &mut out);
+        assert_eq!(out, [("Exif", "Artist".to_owned(), "Alice".to_owned())]);
+        let irb = b"8BIM\x04\x04\0\0\0\0\0\x0a\x1c\x02\x50\0\x05Alice";
+        let mut out = Vec::new();
+        iptc_entries(irb, &mut out);
+        assert_eq!(out, [("IPTC", "By-line".to_owned(), "Alice".to_owned())]);
+    }
+}

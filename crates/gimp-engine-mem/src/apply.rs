@@ -534,6 +534,7 @@ pub fn label_of(cmd: &Command) -> String {
         Command::MoveSelectedPixels { .. } => "Move Selection",
         Command::NewLayerFromVisible { .. } => "New from Visible",
         Command::WaveletDecompose { .. } => "Wavelet Decompose",
+        Command::SetMetadata { .. } => "Edit Metadata",
         Command::ReplacePixels { .. } => "Recompose",
         Command::CropLayerToContent { .. } => "Crop Layer to Content",
         Command::CropImageToContent { .. } => "Resize Image",
@@ -1658,6 +1659,10 @@ fn apply_inner(work: &mut Work, cmd: Command, env: &Env<'_>) -> Result<CommandOu
             let target = work.state.layer_mut(layer).ok_or(EngineError::LayerNotFound(doc, layer))?;
             crate::imgxform::set_pixels(target, size, &data);
             work.mark_dirty(Rect::new(offset.x, offset.y, size.w, size.h));
+        }
+        Command::SetMetadata { values, .. } => {
+            work.state.extra = std::sync::Arc::new(crate::metadata::with_fields(&work.state.extra, &values));
+            work.mark_structure();
         }
         Command::AddLayer { name, kind, at, .. } => {
             if !matches!(kind, LayerKind::Raster | LayerKind::Group) {
