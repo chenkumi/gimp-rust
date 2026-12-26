@@ -10,6 +10,7 @@ use std::path::Path;
 use gimp_engine::extension::{
     Args, ExtraBlock, LoadedContent, LoadedImage, LoadedLayer, PixelBuffer, SaveInput,
 };
+use gimp_engine::Value;
 use gimp_engine::{
     BlendMode, BlendSpace, ColorSpace, EngineError, FileFormat, FormatCapabilities, PixelFormat, Point, Resolution, Result, Size,
     Unit,
@@ -164,7 +165,7 @@ impl FileFormat for PngFormat {
         })
     }
 
-    fn save(&self, input: &SaveInput<'_>, sink: &mut dyn Write, _options: &Args) -> Result<()> {
+    fn save(&self, input: &SaveInput<'_>, sink: &mut dyn Write, options: &Args) -> Result<()> {
         let mut pixels = (input.read_layer)(None)?;
         // 浮點文件(線性、非預乘 f32)匯出成 sRGB 編碼的 16 位元;超出 0..1 的值截斷。
         if pixels.format.is_float() {
@@ -180,67 +181,218 @@ impl FileFormat for PngFormat {
                 .collect();
             pixels.format = PixelFormat::RGBA16;
         }
+        // 選項與預設值照 `plug-ins/common/file-png.c`。
+        let flag = |name: &str, default: bool| match options.get(name) {
+            Some(Value::Bool(v)) => *v,
+            _ => default,
+        };
+        let level = match options.get("compression") {
+            Some(Value::Int(v)) => (*v).clamp(0, 9) as u32,
+            _ => 9,
+        };
+        let interlaced = flag("interlaced", false);
+        let format = match options.get("format") {
+            Some(Value::String(s)) => s.as_str(),
+            _ => "auto",
+        };
+        let gray_image = input.info.format.is_gray();
+        let deep_image = pixels.format == PixelFormat::RGBA16;
+        let alpha_image = !crate::raster_formats::exports_without_alpha(input.info);
+        // (灰階, alpha, 16 位元)。
+        let (gray, alpha, deep) = match format {
+            "rgb8" => (false, false, false),
+            "gray8" => (true, false, false),
+            "rgba8" => (false, true, false),
+            "graya8" => (true, true, false),
+            "rgb16" => (false, false, true),
+            "gray16" => (true, false, true),
+            "rgba16" => (false, true, true),
+            "graya16" => (true, true, true),
+            _ => (gray_image, alpha_image, deep_image),
+        };
+        // 來源樣本一律取成 16 位元,之後依輸出深度取用。
+        let step = if deep_image { 8 } else { 4 };
+        let mut samples: Vec<[u16; 4]> = pixels
+            .data
+            .chunks_exact(step)
+            .map(|p| std::array::from_fn(|c| if deep_image { u16::from_le_bytes([p[c * 2], p[c * 2 + 1]]) } else { u16::from(p[c]) * 257 }))
+            .collect();
+        // 預設不保留完全透明像素的顏色。
+        if !flag("save-transparent", false) {
+            for p in samples.iter_mut().filter(|p| p[3] == 0) {
+                *p = [0; 4];
+            }
+        }
+        let indexed = input.info.colormap.as_ref().filter(|_| format == "auto" && !deep).and_then(|map| {
+            let rgba: Vec<u8> = samples.iter().flat_map(|p| p.map(|v| (v >> 8) as u8)).collect();
+            indices(&rgba, map)
+        });
+        let (w, h) = (pixels.size.w as usize, pixels.size.h as usize);
         let mut head = png::Info::with_size(pixels.size.w, pixels.size.h);
-        head.icc_profile = input.info.icc_profile.as_ref().map(|p| std::borrow::Cow::Owned(p.to_vec()));
-        let r = input.info.resolution;
-        let per_meter = |dpi: f64| (dpi / 0.0254).round() as u32;
-        head.pixel_dims = Some(png::PixelDimensions { xppu: per_meter(r.x), yppu: per_meter(r.y), unit: png::Unit::Meter });
+        head.interlaced = interlaced;
+        if flag("include-color-profile", true) {
+            head.icc_profile = input.info.icc_profile.as_ref().map(|p| std::borrow::Cow::Owned(p.to_vec()));
+        }
+        if flag("phys", true) {
+            let r = input.info.resolution;
+            let per_meter = |dpi: f64| (dpi / 0.0254).round() as u32;
+            head.pixel_dims = Some(png::PixelDimensions { xppu: per_meter(r.x), yppu: per_meter(r.y), unit: png::Unit::Meter });
+        }
         let mut enc = png::Encoder::with_info(sink, head).map_err(err)?;
         let comment = &input.info.comment;
         if !comment.is_empty() {
-            // tEXt 只能放 Latin-1,其他用 iTXt(兩種 GIMP 都讀)。
             if comment.chars().all(|c| u32::from(c) < 256) {
                 enc.add_text_chunk("Comment".into(), comment.clone()).map_err(err)?;
             } else {
                 enc.add_itxt_chunk("Comment".into(), comment.clone()).map_err(err)?;
             }
         }
-        let gray = input.info.format.is_gray();
-        let deep = pixels.format == PixelFormat::RGBA16;
-        let bytes = if deep { 8 } else { 4 };
-        // 不可能有透明像素時不寫 alpha 色版。
-        let alpha = !crate::raster_formats::exports_without_alpha(input.info);
-        // 索引色:每個像素找回色表的索引;透明像素另用一個索引(tRNS)。色表放不下或有色表外的顏色就寫 RGB(A)。
-        let indexed = input.info.colormap.as_ref().filter(|_| !deep).and_then(|map| indices(&pixels.data, map));
-        if let Some((data, palette, transparent)) = indexed {
+        // 原始列資料與每像素位元數。
+        let (raw, bits) = if let Some((data, palette, transparent)) = indexed {
+            let entries = palette.len() / 3;
+            let depth: u8 = if !flag("optimize-palette", false) || entries > 16 { 8 } else if entries > 4 { 4 } else if entries > 2 { 2 } else { 1 };
             enc.set_color(png::ColorType::Indexed);
-            enc.set_depth(png::BitDepth::Eight);
+            enc.set_depth(match depth {
+                1 => png::BitDepth::One,
+                2 => png::BitDepth::Two,
+                4 => png::BitDepth::Four,
+                _ => png::BitDepth::Eight,
+            });
             enc.set_palette(palette);
             if let Some(t) = transparent {
                 let mut trns = vec![255u8; t + 1];
                 trns[t] = 0;
                 enc.set_trns(trns);
             }
-            let mut w = enc.write_header().map_err(err)?;
-            write_metadata(&mut w, input.extra)?;
-            w.write_image_data(&data).map_err(err)?;
-            return w.finish().map_err(err);
-        }
-        enc.set_color(match (gray, alpha) {
-            (false, true) => png::ColorType::Rgba,
-            (false, false) => png::ColorType::Rgb,
-            (true, true) => png::ColorType::GrayscaleAlpha,
-            (true, false) => png::ColorType::Grayscale,
-        });
-        enc.set_depth(if deep { png::BitDepth::Sixteen } else { png::BitDepth::Eight });
-        let mut w = enc.write_header().map_err(err)?;
-        write_metadata(&mut w, input.extra)?;
-        // 灰階文件(像素 R = G = B)只取一個色版;16 位元的取樣在 PNG 裡是大端。
-        let channels: &[usize] = match (gray, alpha) {
-            (false, true) => &[0, 1, 2, 3],
-            (false, false) => &[0, 1, 2],
-            (true, true) => &[0, 3],
-            (true, false) => &[0],
+            let stride = (w * usize::from(depth)).div_ceil(8);
+            let mut packed = vec![0u8; stride * h];
+            for (i, v) in data.iter().enumerate() {
+                let (x, y) = (i % w, i / w);
+                let at = x * usize::from(depth);
+                packed[y * stride + at / 8] |= v << (8 - usize::from(depth) - at % 8);
+            }
+            (packed, usize::from(depth))
+        } else {
+            enc.set_color(match (gray, alpha) {
+                (false, true) => png::ColorType::Rgba,
+                (false, false) => png::ColorType::Rgb,
+                (true, true) => png::ColorType::GrayscaleAlpha,
+                (true, false) => png::ColorType::Grayscale,
+            });
+            enc.set_depth(if deep { png::BitDepth::Sixteen } else { png::BitDepth::Eight });
+            let channels: &[usize] = match (gray, alpha) {
+                (false, true) => &[0, 1, 2, 3],
+                (false, false) => &[0, 1, 2],
+                (true, true) => &[0, 3],
+                (true, false) => &[0],
+            };
+            // 彩色存成灰階時取亮度(Rec. 709);灰階影像三個通道相同。
+            let value = |p: &[u16; 4], c: usize| if gray && c == 0 { (0.2126 * f32::from(p[0]) + 0.7152 * f32::from(p[1]) + 0.0722 * f32::from(p[2])).round() as u16 } else { p[c] };
+            let value = &value;
+            let raw: Vec<u8> = samples
+                .iter()
+                .flat_map(|p| channels.iter().flat_map(move |&c| if deep { value(p, c).to_be_bytes().to_vec() } else { vec![((u32::from(value(p, c)) + 128) / 257) as u8] }))
+                .collect();
+            (raw, channels.len() * if deep { 16 } else { 8 })
         };
-        let out: Vec<u8> = pixels
-            .data
-            .chunks_exact(bytes)
-            .flat_map(|p| channels.iter().flat_map(move |&c| if deep { vec![p[c * 2 + 1], p[c * 2]] } else { vec![p[c]] }))
-            .collect();
-        w.write_image_data(&out).map_err(err)?;
-        w.finish().map_err(err)?;
-        Ok(())
+        let mut writer = enc.write_header().map_err(err)?;
+        // bKGD:目前的背景色(調色盤影像不寫)。
+        if flag("bkgd", true) && !(input.info.colormap.is_some() && bits <= 8) {
+            let bg = |name: &str| match options.get(name) {
+                Some(Value::Float(v)) => v.clamp(0.0, 1.0),
+                _ => 1.0,
+            };
+            let [r, g, b] = ["background-r", "background-g", "background-b"].map(bg);
+            let sample = |v: f64| ((v * if deep { 65535.0 } else { 255.0 }).round() as u16).to_be_bytes();
+            let data = if gray { sample(0.2126 * r + 0.7152 * g + 0.0722 * b).to_vec() } else { [sample(r), sample(g), sample(b)].concat() };
+            writer.write_chunk(png::chunk::ChunkType(*b"bKGD"), &data).map_err(err)?;
+        }
+        if flag("time", true) {
+            writer.write_chunk(png::chunk::ChunkType(*b"tIME"), &time_chunk(std::time::SystemTime::now())).map_err(err)?;
+        }
+        write_metadata(&mut writer, input.extra)?;
+        writer.write_chunk(png::chunk::IDAT, &image_data(&raw, w, h, bits, interlaced, level)?).map_err(err)?;
+        writer.finish().map_err(err)
     }
+}
+
+/// tIME:UTC 的年(2 位元組)、月、日、時、分、秒。
+fn time_chunk(now: std::time::SystemTime) -> [u8; 7] {
+    let secs = now.duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_secs());
+    let (days, rest) = ((secs / 86_400) as i64, secs % 86_400);
+    // 由 1970-01-01 起的日數換成年月日(Howard Hinnant 的 `civil_from_days`)。
+    let z = days + 719_468;
+    let doe = z.rem_euclid(146_097);
+    let yoe = (doe - doe / 1460 + doe / 36_524 - doe / 146_096) / 365;
+    let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
+    let mp = (5 * doy + 2) / 153;
+    let day = (doy - (153 * mp + 2) / 5 + 1) as u8;
+    let month = (if mp < 10 { mp + 3 } else { mp - 9 }) as u8;
+    let year = (yoe + z.div_euclid(146_097) * 400 + i64::from(month <= 2)) as u16;
+    let [a, b] = year.to_be_bytes();
+    [a, b, month, day, (rest / 3600) as u8, (rest / 60 % 60) as u8, (rest % 60) as u8]
+}
+
+/// Adam7 各趟的起點與間距 `(x0, y0, dx, dy)`。
+const ADAM7: [(usize, usize, usize, usize); 7] = [(0, 0, 8, 8), (4, 0, 8, 8), (0, 4, 4, 8), (2, 0, 4, 4), (0, 2, 2, 4), (1, 0, 2, 2), (0, 1, 1, 2)];
+
+/// IDAT 的內容:各列加濾波位元組(取差值絕對值和最小的那種)後以 zlib 壓縮。`bits` 是每像素位元數。
+fn image_data(raw: &[u8], w: usize, h: usize, bits: usize, interlaced: bool, level: u32) -> Result<Vec<u8>> {
+    let stride = (w * bits).div_ceil(8);
+    let passes: &[(usize, usize, usize, usize)] = if interlaced { &ADAM7 } else { &[(0, 0, 1, 1)] };
+    let unit = (bits / 8).max(1);
+    let mut z = flate2::write::ZlibEncoder::new(Vec::new(), flate2::Compression::new(level));
+    for &(x0, y0, dx, dy) in passes {
+        let (pw, ph) = (w.saturating_sub(x0).div_ceil(dx), h.saturating_sub(y0).div_ceil(dy));
+        if pw == 0 || ph == 0 {
+            continue;
+        }
+        let line = (pw * bits).div_ceil(8);
+        let mut prev = vec![0u8; line];
+        for row in 0..ph {
+            let source = &raw[(y0 + row * dy) * stride..][..stride];
+            let mut cur = vec![0u8; line];
+            if dx == 1 {
+                cur.copy_from_slice(&source[..line]);
+            } else if bits >= 8 {
+                for x in 0..pw {
+                    cur[x * unit..][..unit].copy_from_slice(&source[(x0 + x * dx) * unit..][..unit]);
+                }
+            } else {
+                for x in 0..pw {
+                    let from = (x0 + x * dx) * bits;
+                    let v = (source[from / 8] >> (8 - bits - from % 8)) & ((1 << bits) - 1);
+                    cur[x * bits / 8] |= v << (8 - bits - (x * bits) % 8);
+                }
+            }
+            let filtered = |kind: u8| -> Vec<u8> {
+                (0..line)
+                    .map(|i| {
+                        let (a, b, c) = (if i >= unit { cur[i - unit] } else { 0 }, prev[i], if i >= unit { prev[i - unit] } else { 0 });
+                        let predicted = match kind {
+                            1 => a,
+                            2 => b,
+                            3 => ((u16::from(a) + u16::from(b)) / 2) as u8,
+                            4 => {
+                                let p = i16::from(a) + i16::from(b) - i16::from(c);
+                                let (pa, pb, pc) = ((p - i16::from(a)).abs(), (p - i16::from(b)).abs(), (p - i16::from(c)).abs());
+                                if pa <= pb && pa <= pc { a } else if pb <= pc { b } else { c }
+                            }
+                            _ => 0,
+                        };
+                        cur[i].wrapping_sub(predicted)
+                    })
+                    .collect()
+            };
+            // 低於 8 位元的影像照 PNG 規格的建議不濾波。
+            let kinds: &[u8] = if bits < 8 { &[0] } else { &[0, 1, 2, 3, 4] };
+            let (kind, data) = kinds.iter().map(|&k| (k, filtered(k))).min_by_key(|(_, d)| d.iter().map(|&v| u64::from((v as i8).unsigned_abs())).sum::<u64>()).expect("at least one filter");
+            z.write_all(&[kind])?;
+            z.write_all(&data)?;
+            prev = cur;
+        }
+    }
+    Ok(z.finish()?)
 }
 
 fn write_metadata<W: std::io::Write>(w: &mut png::Writer<W>, extra: &[ExtraBlock]) -> Result<()> {

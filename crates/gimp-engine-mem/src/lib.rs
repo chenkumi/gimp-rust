@@ -1304,6 +1304,18 @@ impl Inner {
                 }
                 // `include-exif` / `include-xmp` / `include-iptc`(名稱照 `GimpExportProcedure`,預設都帶出)。
                 let extra = metadata::included(&st.extra, &args);
+                // `include-comment` / `include-color-profile`:關掉時寫檔的那一份文件資訊沒有它們。
+                let mut info = info;
+                let off = |name: &str| matches!(args.get(name), Some(gimp_engine::Value::Bool(false)));
+                if off("include-comment") || off("include-color-profile") {
+                    let info = Arc::make_mut(&mut info);
+                    if off("include-comment") {
+                        info.comment.clear();
+                    }
+                    if off("include-color-profile") {
+                        info.icc_profile = None;
+                    }
+                }
                 fmt.save(&SaveInput { info: &info, read_layer: &read_layer, read_mask: &read_mask, read_channel: &read_channel, extra: &extra }, &mut out, &args)?;
                 Ok(CommandOutcome { revision: info.revision, ..Default::default() })
             }

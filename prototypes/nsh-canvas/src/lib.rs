@@ -7395,7 +7395,9 @@ fn export_image() {
         return;
     }
     spawn_detached(async move {
-        let name = format!("{}.png", model().doc_name);
+        // 上次匯出的格式(GIMP 的匯出對話框也記得)。
+        let extension = prefs::get("export-extension").unwrap_or_else(|| "png".into());
+        let name = format!("{}.{extension}", model().doc_name);
         let mut dialog = FileDialog::new()
             .title("Export Image")
             .button_label("Export")
@@ -7408,9 +7410,9 @@ fn export_image() {
             .await;
         let note = match picked {
             Ok(Some(path)) => {
-                // PNG only has metadata switches to ask about.
-                let ask = export_kind(&path).is_some_and(|k| k != ExportKind::Png || k.metadata(session().metadata_kinds()) != (false, false, false));
-                if ask {
+                prefs::set("export-extension", path.extension().and_then(|e| e.to_str()));
+                if export_kind(&path).is_some() {
+                    global::<ExportChoices>().set(saved_export_choices());
                     global::<ExportAsk>().set(ExportAsk(Some(path)));
                     return;
                 }
@@ -7495,23 +7497,68 @@ struct ExportChoices {
     exif: bool,
     xmp: bool,
     iptc: bool,
+    comment: bool,
+    profile: bool,
+    png_level: f64,
+    bkgd: bool,
+    phys: bool,
+    time: bool,
+    /// PNG 的 `save-transparent`:保留完全透明像素的顏色。
+    keep_transparent: bool,
+    optimize_palette: bool,
+    png_format: &'static str,
 }
 
 impl Default for ExportChoices {
     fn default() -> Self {
-        ExportChoices { quality: 90.0, lossless: false, animation: false, forever: true, delay: 100.0, dispose: "unspecified", force_delay: false, force_dispose: false, compression: "none", bigtiff: false, progressive: true, optimize: true, subsampling: "sub-sampling-1x1", cmyk: false, interlace: false, rgb_format: "", rle: false, color_space: true, exif: true, xmp: true, iptc: true }
+        ExportChoices { quality: 90.0, lossless: false, animation: false, forever: true, delay: 100.0, dispose: "unspecified", force_delay: false, force_dispose: false, compression: "none", bigtiff: false, progressive: true, optimize: true, subsampling: "sub-sampling-1x1", cmyk: false, interlace: false, rgb_format: "", rle: false, color_space: true, exif: true, xmp: true, iptc: true, comment: true, profile: true, png_level: 9.0, bkgd: true, phys: true, time: true, keep_transparent: false, optimize_palette: false, png_format: "auto" }
     }
 }
 
+/// 匯出對話框記住的項目:名稱與讀寫(跨次啟動,存在偏好設定的 `export` 一行)。
+macro_rules! export_fields {
+    ($($field:ident: $kind:ident),*) => {
+        fn saved_export_choices() -> ExportChoices {
+            let mut c = ExportChoices::default();
+            for pair in prefs::get("export").unwrap_or_default().split(';') {
+                let Some((name, value)) = pair.split_once('=') else { continue };
+                $(if name == stringify!($field) { export_fields!(@read $kind, c.$field, value); })*
+            }
+            c
+        }
+
+        fn remember_export_choices(c: &ExportChoices) {
+            let line = [$(format!("{}={}", stringify!($field), c.$field)),*].join(";");
+            prefs::set("export", Some(&line));
+        }
+    };
+    (@read value, $to:expr, $from:ident) => { if let Ok(v) = $from.parse() { $to = v; } };
+    (@read choice, $to:expr, $from:ident) => { if let Some(v) = EXPORT_WORDS.iter().find(|w| **w == $from) { $to = v; } };
+}
+
+/// 文字選項可能的值。
+const EXPORT_WORDS: [&str; 30] = ["", "unspecified", "combine", "replace", "none", "lzw", "packbits", "adobe_deflate", "jpeg", "ccittfax3", "ccittfax4", "sub-sampling-1x1", "sub-sampling-2x1", "sub-sampling-1x2", "sub-sampling-2x2", "rgb-565", "rgba-5551", "rgb-555", "rgb-888", "rgba-8888", "rgbx-8888", "auto", "rgb8", "gray8", "rgba8", "graya8", "rgb16", "gray16", "rgba16", "graya16"];
+
+export_fields!(quality: value, lossless: value, animation: value, forever: value, delay: value, dispose: choice, force_delay: value, force_dispose: value, compression: choice, bigtiff: value, progressive: value, optimize: value, subsampling: choice, cmyk: value, interlace: value, rgb_format: choice, rle: value, color_space: value, exif: value, xmp: value, iptc: value, comment: value, profile: value, png_level: value, bkgd: value, phys: value, time: value, keep_transparent: value, optimize_palette: value, png_format: choice);
+
 impl ExportChoices {
     fn metadata(&self) -> Vec<(String, gimp_engine::Value)> {
-        [("include-exif", self.exif), ("include-xmp", self.xmp), ("include-iptc", self.iptc)].map(|(k, v)| (k.to_owned(), gimp_engine::Value::Bool(v))).into()
+        [("include-exif", self.exif), ("include-xmp", self.xmp), ("include-iptc", self.iptc), ("include-comment", self.comment), ("include-color-profile", self.profile)].map(|(k, v)| (k.to_owned(), gimp_engine::Value::Bool(v))).into()
     }
 
     fn options(&self, kind: ExportKind) -> Vec<(String, gimp_engine::Value)> {
         use gimp_engine::Value as V;
         let list: Vec<(&str, V)> = match kind {
-            ExportKind::Png => vec![],
+            ExportKind::Png => vec![
+                ("interlaced", V::Bool(self.interlace)),
+                ("compression", V::Int(self.png_level as i64)),
+                ("bkgd", V::Bool(self.bkgd)),
+                ("phys", V::Bool(self.phys)),
+                ("time", V::Bool(self.time)),
+                ("save-transparent", V::Bool(self.keep_transparent)),
+                ("optimize-palette", V::Bool(self.optimize_palette)),
+                ("format", V::String(self.png_format.into())),
+            ],
             // The JPEG writer takes 0–1, WebP 0–100.
             ExportKind::Jpeg => vec![
                 ("quality", V::Float(self.quality / 100.0)),
@@ -7559,7 +7606,25 @@ fn export_panel(kind: ExportKind) -> View {
     };
     let mut p = panel().min_w(px(DIALOG_W)).child(text(|| "Export options".to_owned()).text_color(rgb(TEXT())));
     p = match kind {
-        ExportKind::Png => p,
+        ExportKind::Png => {
+            let mut row = radio_row().flex_wrap();
+            for (label, value) in [("Automatic", "auto"), ("RGB 8", "rgb8"), ("Gray 8", "gray8"), ("RGBA 8", "rgba8"), ("GrayA 8", "graya8"), ("RGB 16", "rgb16"), ("Gray 16", "gray16"), ("RGBA 16", "rgba16"), ("GrayA 16", "graya16")] {
+                row = row.child(radio_chip(move || label.into(), move || global::<ExportChoices>().get().png_format == value, move || {
+                    global::<ExportChoices>().set(ExportChoices { png_format: value, ..global::<ExportChoices>().get_untracked() })
+                }));
+            }
+            p.child(value_field("Compression level", "", || global::<ExportChoices>().get().png_level, (0.0, 9.0), 9.0, |v| {
+                global::<ExportChoices>().set(ExportChoices { png_level: v.round().clamp(0.0, 9.0), ..global::<ExportChoices>().get_untracked() })
+            }))
+            .child(text(|| "Pixel format".to_owned()).text_color(rgb(MUTED())))
+            .child(row)
+            .child(export_switch("Interlacing (Adam7)", |c| c.interlace, |c| c.interlace = !c.interlace))
+            .child(export_switch("Save background color", |c| c.bkgd, |c| c.bkgd = !c.bkgd))
+            .child(export_switch("Save resolution", |c| c.phys, |c| c.phys = !c.phys))
+            .child(export_switch("Save creation time", |c| c.time, |c| c.time = !c.time))
+            .child(export_switch("Save color values from transparent pixels", |c| c.keep_transparent, |c| c.keep_transparent = !c.keep_transparent))
+            .child(export_switch("Optimize palette", |c| c.optimize_palette, |c| c.optimize_palette = !c.optimize_palette))
+        }
         ExportKind::Jpeg => {
             let mut row = radio_row();
             for (label, value) in [("4:4:4", "sub-sampling-1x1"), ("4:2:2", "sub-sampling-2x1"), ("4:4:0", "sub-sampling-1x2"), ("4:2:0", "sub-sampling-2x2")] {
@@ -7623,6 +7688,7 @@ fn export_panel(kind: ExportKind) -> View {
             },
         )),
     };
+    p = p.child(export_switch("Include comment", |c| c.comment, |c| c.comment = !c.comment)).child(export_switch("Include color profile", |c| c.profile, |c| c.profile = !c.profile));
     let (exif, xmp, iptc) = kind.metadata(session().metadata_kinds());
     if exif {
         p = p.child(export_switch("Include Exif", |c| c.exif, |c| c.exif = !c.exif));
@@ -7641,7 +7707,9 @@ fn export_panel(kind: ExportKind) -> View {
             .child(chip(|| "Cancel".into(), || false, || global::<ExportAsk>().set(ExportAsk(None))))
             .child(chip(|| "Export".into(), || false, move || {
                 if let Some(path) = global::<ExportAsk>().get_untracked().0 {
-                    export_to(path, global::<ExportChoices>().get_untracked().options(kind));
+                    let choices = global::<ExportChoices>().get_untracked();
+                    remember_export_choices(&choices);
+                    export_to(path, choices.options(kind));
                 }
                 global::<ExportAsk>().set(ExportAsk(None));
             })),
