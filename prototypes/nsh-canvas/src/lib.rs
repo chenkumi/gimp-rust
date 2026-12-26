@@ -7507,11 +7507,18 @@ struct ExportChoices {
     keep_transparent: bool,
     optimize_palette: bool,
     png_format: &'static str,
+    smoothing: f64,
+    use_restart: bool,
+    restart: f64,
+    save_layers: bool,
+    crop_layers: bool,
+    tiff_transparent: bool,
+    repeats: f64,
 }
 
 impl Default for ExportChoices {
     fn default() -> Self {
-        ExportChoices { quality: 90.0, lossless: false, animation: false, forever: true, delay: 100.0, dispose: "unspecified", force_delay: false, force_dispose: false, compression: "none", bigtiff: false, progressive: true, optimize: true, subsampling: "sub-sampling-1x1", cmyk: false, interlace: false, rgb_format: "", rle: false, color_space: true, exif: true, xmp: true, iptc: true, comment: true, profile: true, png_level: 9.0, bkgd: true, phys: true, time: true, keep_transparent: false, optimize_palette: false, png_format: "auto" }
+        ExportChoices { quality: 90.0, lossless: false, animation: false, forever: true, delay: 100.0, dispose: "unspecified", force_delay: false, force_dispose: false, compression: "none", bigtiff: false, progressive: true, optimize: true, subsampling: "sub-sampling-1x1", cmyk: false, interlace: false, rgb_format: "", rle: false, color_space: true, exif: true, xmp: true, iptc: true, comment: true, profile: true, png_level: 9.0, bkgd: true, phys: true, time: true, keep_transparent: false, optimize_palette: false, png_format: "auto", smoothing: 0.0, use_restart: false, restart: 16.0, save_layers: true, crop_layers: true, tiff_transparent: true, repeats: 0.0 }
     }
 }
 
@@ -7539,7 +7546,7 @@ macro_rules! export_fields {
 /// 文字選項可能的值。
 const EXPORT_WORDS: [&str; 30] = ["", "unspecified", "combine", "replace", "none", "lzw", "packbits", "adobe_deflate", "jpeg", "ccittfax3", "ccittfax4", "sub-sampling-1x1", "sub-sampling-2x1", "sub-sampling-1x2", "sub-sampling-2x2", "rgb-565", "rgba-5551", "rgb-555", "rgb-888", "rgba-8888", "rgbx-8888", "auto", "rgb8", "gray8", "rgba8", "graya8", "rgb16", "gray16", "rgba16", "graya16"];
 
-export_fields!(quality: value, lossless: value, animation: value, forever: value, delay: value, dispose: choice, force_delay: value, force_dispose: value, compression: choice, bigtiff: value, progressive: value, optimize: value, subsampling: choice, cmyk: value, interlace: value, rgb_format: choice, rle: value, color_space: value, exif: value, xmp: value, iptc: value, comment: value, profile: value, png_level: value, bkgd: value, phys: value, time: value, keep_transparent: value, optimize_palette: value, png_format: choice);
+export_fields!(quality: value, lossless: value, animation: value, forever: value, delay: value, dispose: choice, force_delay: value, force_dispose: value, compression: choice, bigtiff: value, progressive: value, optimize: value, subsampling: choice, cmyk: value, interlace: value, rgb_format: choice, rle: value, color_space: value, exif: value, xmp: value, iptc: value, comment: value, profile: value, png_level: value, bkgd: value, phys: value, time: value, keep_transparent: value, optimize_palette: value, png_format: choice, smoothing: value, use_restart: value, restart: value, save_layers: value, crop_layers: value, tiff_transparent: value, repeats: value);
 
 impl ExportChoices {
     fn metadata(&self) -> Vec<(String, gimp_engine::Value)> {
@@ -7565,9 +7572,13 @@ impl ExportChoices {
                 ("progressive", V::Bool(self.progressive)),
                 ("optimize", V::Bool(self.optimize)),
                 ("sub-sampling", V::String(self.subsampling.into())),
+                ("smoothing", V::Float(self.smoothing / 100.0)),
+                ("use-restart", V::Bool(self.use_restart)),
+                ("restart", V::Int(self.restart as i64)),
+                ("cmyk", V::Bool(self.cmyk)),
             ],
             ExportKind::Webp => vec![("quality", V::Float(self.quality)), ("lossless", V::Bool(self.lossless))],
-            ExportKind::Tiff => vec![("compression", V::String(self.compression.into())), ("bigtiff", V::Bool(self.bigtiff)), ("cmyk", V::Bool(self.cmyk))],
+            ExportKind::Tiff => vec![("compression", V::String(self.compression.into())), ("bigtiff", V::Bool(self.bigtiff)), ("cmyk", V::Bool(self.cmyk)), ("save-layers", V::Bool(self.save_layers)), ("crop-layers", V::Bool(self.crop_layers)), ("save-transparent-pixels", V::Bool(self.tiff_transparent))],
             ExportKind::Psd => vec![("cmyk", V::Bool(self.cmyk))],
             ExportKind::Bmp => {
                 let mut list = vec![("use-rle", V::Bool(self.rle)), ("write-color-space", V::Bool(self.color_space))];
@@ -7580,6 +7591,7 @@ impl ExportChoices {
                 ("interlace", V::Bool(self.interlace)),
                 ("as-animation", V::Bool(self.animation)),
                 ("loop", V::Bool(self.forever)),
+                ("number-of-repeats", V::Int(self.repeats as i64)),
                 ("default-delay", V::Int(self.delay as i64)),
                 ("default-dispose", V::String(self.dispose.into())),
                 ("force-delay", V::Bool(self.force_delay)),
@@ -7637,6 +7649,14 @@ fn export_panel(kind: ExportKind) -> View {
                 .child(row)
                 .child(export_switch("Progressive", |c| c.progressive, |c| c.progressive = !c.progressive))
                 .child(export_switch("Optimize", |c| c.optimize, |c| c.optimize = !c.optimize))
+                .child(value_field("Smoothing", "%", || global::<ExportChoices>().get().smoothing, (0.0, 100.0), 100.0, |smoothing| {
+                    global::<ExportChoices>().set(ExportChoices { smoothing, ..global::<ExportChoices>().get_untracked() })
+                }))
+                .child(export_switch("Use restart markers", |c| c.use_restart, |c| c.use_restart = !c.use_restart))
+                .child(when(|| global::<ExportChoices>().get().use_restart, || value_field("Restart interval (MCU rows)", "", || global::<ExportChoices>().get().restart, (1.0, 64.0), 64.0, |restart| {
+                    global::<ExportChoices>().set(ExportChoices { restart: restart.round(), ..global::<ExportChoices>().get_untracked() })
+                })))
+                .child(export_switch("CMYK", |c| c.cmyk, |c| c.cmyk = !c.cmyk))
         }
         ExportKind::Webp => p.child(quality()).child(export_switch("Lossless", |c| c.lossless, |c| c.lossless = !c.lossless)),
         ExportKind::Tiff => {
@@ -7647,6 +7667,9 @@ fn export_panel(kind: ExportKind) -> View {
                 }));
             }
             p.child(text(|| "Compression".to_owned()).text_color(rgb(MUTED()))).child(row).child(export_switch("BigTIFF", |c| c.bigtiff, |c| c.bigtiff = !c.bigtiff)).child(export_switch("CMYK", |c| c.cmyk, |c| c.cmyk = !c.cmyk))
+                .child(when(|| model().layers.len() > 1, || export_switch("Save layers", |c| c.save_layers, |c| c.save_layers = !c.save_layers)))
+                .child(when(|| model().layers.len() > 1 && global::<ExportChoices>().get().save_layers, || export_switch("Crop layers", |c| c.crop_layers, |c| c.crop_layers = !c.crop_layers)))
+                .child(export_switch("Save color values from transparent pixels", |c| c.tiff_transparent, |c| c.tiff_transparent = !c.tiff_transparent))
         }
         ExportKind::Psd => p.child(export_switch("CMYK", |c| c.cmyk, |c| c.cmyk = !c.cmyk)),
         ExportKind::Bmp => {
@@ -7680,6 +7703,9 @@ fn export_panel(kind: ExportKind) -> View {
                     .flex_col()
                     .gap(px(GAP))
                     .child(export_switch("Loop forever", |c| c.forever, |c| c.forever = !c.forever))
+                    .child(when(|| !global::<ExportChoices>().get().forever, || value_field("Number of repeats", "", || global::<ExportChoices>().get().repeats, (0.0, 1000.0), 1000.0, |repeats| {
+                        global::<ExportChoices>().set(ExportChoices { repeats: repeats.round(), ..global::<ExportChoices>().get_untracked() })
+                    })))
                     .child(view().flex_row().items_center().gap(px(GAP)).child(text(|| "Delay (ms)".to_owned()).text_color(rgb(MUTED()))).child(delay))
                     .child(export_switch("Use this delay for all frames", |c| c.force_delay, |c| c.force_delay = !c.force_delay))
                     .child(text(|| "Frame disposal".to_owned()).text_color(rgb(MUTED())))
@@ -7882,6 +7908,8 @@ struct Ask {
     rotate: bool,
     offset: bool,
     pages: Vec<bool>,
+    /// TIFF: keep the empty space above and left of the layers.
+    empty_space: bool,
     rest: Vec<std::path::PathBuf>,
 }
 
@@ -7901,7 +7929,7 @@ async fn open_paths(paths: Vec<std::path::PathBuf>) {
         let info = blocking(move || app_core::inspect_import(&from)).await.unwrap_or_default();
         if info != app_core::ImportInfo::default() {
             let pages = vec![true; info.pages.len()];
-            global::<ImportAsk>().set(ImportAsk(Some(Ask { path, info, rotate: true, offset: true, pages, rest: paths.collect() })));
+            global::<ImportAsk>().set(ImportAsk(Some(Ask { path, info, rotate: true, offset: true, pages, empty_space: true, rest: paths.collect() })));
             return;
         }
         if open_one(path, Vec::new()).await {
@@ -7941,6 +7969,7 @@ fn answer_import() {
     if !ask.pages.is_empty() {
         let pages = ask.pages.iter().enumerate().filter(|p| *p.1).map(|p| p.0.to_string()).collect::<Vec<_>>().join(",");
         options.push(("pages".to_owned(), gimp_engine::Value::String(pages)));
+        options.push(("keep-empty-space".to_owned(), gimp_engine::Value::Bool(ask.empty_space)));
     }
     spawn_detached(async move {
         if open_one(ask.path, options).await {
@@ -7981,6 +8010,7 @@ fn import_dialog() -> impl IntoElement {
         .child(when(has(|a| !a.pages.is_empty()), move || {
             scroll().max_h(px(DIALOG_BODY_MAX)).child(view().flex_col().gap(px(GAP)).child(each(pages, |p: &(usize, String)| p.clone(), page)))
         }))
+        .child(when(has(|a| !a.pages.is_empty()), move || check_box(|| "Keep empty space around imported layers".into(), has(|a| a.empty_space), move || edit(&|a| a.empty_space = !a.empty_space))))
         .child(dialog_buttons(|| global::<ImportAsk>().set(ImportAsk(None)), || "Open".into(), answer_import));
     overlay(|| global::<ImportAsk>().get().0.is_some(), "Import", || global::<ImportAsk>().set(ImportAsk(None)), content)
 }

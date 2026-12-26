@@ -244,6 +244,13 @@ impl FileFormat for JpegFormat {
         if gray {
             rgb = rgb.chunks_exact(3).map(|p| p[0]).collect();
         }
+        // `smoothing`(0..1):libjpeg 編碼前的平滑(`jcsample.c` 的 `fullsize_smooth_downsample`,八個鄰點各
+        // factor/1024,factor = 100 × smoothing)。libjpeg 在 YCbCr 上做、縮減取樣的色版另有權重;這裡一律用這一組。
+        let factor = (number(options, "smoothing").unwrap_or(0.0).clamp(0.0, 1.0) * 100.0) as u32;
+        if factor > 0 {
+            rgb = smooth(&rgb, w as usize, h as usize, if gray { 1 } else { 3 }, factor);
+        }
+        let cmyk = !gray && matches!(options.get("cmyk"), Some(Value::Bool(true)));
         let quality = number(options, "quality").unwrap_or(0.9).clamp(0.0, 1.0);
         let mut out = Vec::new();
         let mut encoder = jpeg_encoder::Encoder::new(&mut out, ((quality * 100.0).round() as u8).max(1));
@@ -257,19 +264,55 @@ impl FileFormat for JpegFormat {
         });
         encoder.set_progressive(!matches!(options.get("progressive"), Some(Value::Bool(false))));
         encoder.set_optimized_huffman_tables(!matches!(options.get("optimize"), Some(Value::Bool(false))));
+        // `use-restart` / `restart`:每幾個 MCU 列放一個重啟標記(libjpeg 的 `restart_in_rows`)。
+        if matches!(options.get("use-restart"), Some(Value::Bool(true))) {
+            let mcu_width = match options.get("sub-sampling") {
+                Some(Value::String(s)) if s == "sub-sampling-2x1" || s == "sub-sampling-2x2" => 16,
+                _ => 8,
+            };
+            let rows = number(options, "restart").unwrap_or(1.0).clamp(1.0, 64.0) as u32;
+            encoder.set_restart_interval((rows * w.div_ceil(mcu_width)).min(u32::from(u16::MAX)) as u16);
+        }
         let r = input.info.resolution;
         let dpi = |v: f64| v.round().clamp(1.0, u16::MAX as f64) as u16;
         encoder.set_density(jpeg_encoder::PixelDensity { density: (dpi(r.x), dpi(r.y)), unit: jpeg_encoder::PixelDensityUnit::Inches });
-        if let Some(icc) = input.info.icc_profile.as_ref() {
+        // CMYK 輸出不帶影像的 RGB 描述檔。
+        if let Some(icc) = input.info.icc_profile.as_ref().filter(|_| !cmyk) {
             encoder.add_icc_profile(icc).map_err(err)?;
         }
-        let color = if gray { jpeg_encoder::ColorType::Luma } else { jpeg_encoder::ColorType::Rgb };
+        let mut color = if gray { jpeg_encoder::ColorType::Luma } else { jpeg_encoder::ColorType::Rgb };
+        if cmyk {
+            // 與 TIFF 相同的簡式轉換(不用 CMYK 描述檔)。
+            rgb = rgb.chunks_exact(3).flat_map(|p| crate::colormgmt::srgb_to_ink([0, 1, 2].map(|k| f32::from(p[k]) / 255.0)).map(|ink| (ink * 255.0 + 0.5) as u8)).collect();
+            color = jpeg_encoder::ColorType::Cmyk;
+        }
         encoder.encode(&rgb, w as u16, h as u16, color).map_err(err)?;
         add_jpeg_comment(&mut out, &input.info.comment);
         crate::metadata::add_to_jpeg(&mut out, input.extra);
         sink.write_all(&out)?;
         Ok(())
     }
+}
+
+/// 每個色版與八個鄰點加權平均(邊緣重複)。
+fn smooth(px: &[u8], w: usize, h: usize, channels: usize, factor: u32) -> Vec<u8> {
+    let (member, neighbour) = (65536 - factor * 512, factor * 64);
+    (0..px.len())
+        .map(|i| {
+            let (pixel, c) = (i / channels, i % channels);
+            let (x, y) = (pixel % w, pixel / w);
+            let mut sum = 0u32;
+            for dy in [-1isize, 0, 1] {
+                for dx in [-1isize, 0, 1] {
+                    if (dx, dy) != (0, 0) {
+                        let (nx, ny) = (x.saturating_add_signed(dx).min(w - 1), y.saturating_add_signed(dy).min(h - 1));
+                        sum += u32::from(px[(ny * w + nx) * channels + c]);
+                    }
+                }
+            }
+            ((u32::from(px[i]) * member + sum * neighbour + 32768) >> 16) as u8
+        })
+        .collect()
 }
 
 /// COM 區段的註解(`jpeg-load.c` 把它們接起來;多個時用換行相接;這裡只看掃描資料之前的)。不是 UTF-8 時當 Latin-1。
