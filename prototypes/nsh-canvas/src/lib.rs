@@ -854,6 +854,26 @@ struct CanvasDraft {
     unit: SizeUnit,
 }
 
+// 重新打開對話框時沿用上次的選擇(`gimpdialogconfig.c` 記的那些),尺寸與位移照目前影像重來。
+impl CanvasDraft {
+    fn reopened() -> Self {
+        Self { unit: global::<Self>().get_untracked().unit, ..Self::default() }
+    }
+}
+
+impl NewLayerDraft {
+    fn reopened() -> Self {
+        Self { size: Default::default(), offset: Default::default(), ..global::<Self>().get_untracked() }
+    }
+}
+
+impl ConvertDraft {
+    fn reopened() -> Self {
+        let last = global::<Self>().get_untracked();
+        Self { intent: last.intent, bpc: last.bpc, ..Self::default() }
+    }
+}
+
 /// What the Layer > Layer boundary size fields hold: the size follows the active layer until the user types one.
 #[derive(Clone, Default, PartialEq)]
 struct LayerBoundsDraft {
@@ -1946,7 +1966,7 @@ fn refresh_model() {
         global::<Drag>().set(Drag(None));
         global::<LayoutDraft>().set(LayoutDraft::default());
         global::<GridDraft>().set(GridDraft(None));
-        global::<CanvasDraft>().set(CanvasDraft::default());
+        global::<CanvasDraft>().set(CanvasDraft::reopened());
         global::<LayerBoundsDraft>().set(LayerBoundsDraft::default());
     }
     let tabs = Tabs(ws.tabs(), ws.active_index());
@@ -5131,7 +5151,7 @@ fn layer_menu_entries() -> Vec<Entry> {
     needs_doc(vec![
         intent_entry("New layer", Intent::AddLayer),
         entry("New layer…", || {
-            global::<NewLayerDraft>().set(NewLayerDraft::default());
+            global::<NewLayerDraft>().set(NewLayerDraft::reopened());
             global::<NewLayerOpen>().set(NewLayerOpen(true));
         }),
         ask_name(Naming::Layer),
@@ -12430,7 +12450,7 @@ fn menus() -> Vec<(&'static str, Vec<Entry>)> {
         intent_entry("Crop to selection", Intent::CropToSelection),
         intent_entry("Fit canvas to layers", Intent::FitCanvasToLayers),
         intent_entry("Fit canvas to selection", Intent::FitCanvasToSelection),
-        entry("Merge visible layers…", || global::<MergeDraft>().set(MergeDraft { open: true, ..MergeDraft::default() })),
+        entry("Merge visible layers…", || global::<MergeDraft>().set(MergeDraft { open: true, ..global::<MergeDraft>().get_untracked() })),
         intent_entry("Flatten image", Intent::FlattenImage),
         intent_entry("Crop to content", Intent::CropImageToContent),
         entry("Zealous crop", || run_script(Script::ZealousCrop)),
@@ -12490,7 +12510,7 @@ fn menus() -> Vec<(&'static str, Vec<Entry>)> {
                 Some(layers) => Intent::ResizeCanvasAndLayers { width, height, offset_x, offset_y, layers, fill, resize_text: color_value("canvas", "text", 0.0) > 0.0 },
                 None => Intent::ResizeCanvas { width, height, offset_x, offset_y },
             });
-            global::<CanvasDraft>().set(CanvasDraft::default());
+            global::<CanvasDraft>().set(CanvasDraft::reopened());
         }),
         Entry::Sep,
         guide_field("Guide position", false),
@@ -12533,7 +12553,7 @@ fn menus() -> Vec<(&'static str, Vec<Entry>)> {
         Entry::Sep,
         entry("Assign color profile…", || pick_profile("Assign color profile", |_, p| dispatch(Intent::AssignProfile(Some(p))))),
         entry("Convert color profile…", || {
-            global::<ConvertDraft>().set(ConvertDraft::default());
+            global::<ConvertDraft>().set(ConvertDraft::reopened());
             global::<ConvertOpen>().set(ConvertOpen(true));
         }),
         entry("Discard color profile", || dispatch(Intent::AssignProfile(None))),
