@@ -201,6 +201,97 @@ fn int_range(r: &mut GRand, n: u32) -> u32 {
 }
 
 /// `depth_first` / `depth_first_tileable`:回傳 `w × h` 的格子,true = 通道。
+/// `maze.c` 的 `prim` / `prim_tileable`:從邊緣(frontier)隨機挑一格接進迷宮。
+/// 打哪道牆用 GEGL 的線性同餘(`rnd * 57 + 1`,32 位元繞回),挑格子用 `GRand`。
+fn prim(w: usize, h: usize, tileable: bool, seed: u32) -> Vec<bool> {
+    const OUT: u8 = 0;
+    const FRONTIER: u8 = 1;
+    const IN: u8 = 2;
+    let mut r = GRand::new_with_seed(seed);
+    let mut rnd = seed as i32;
+    let mut maze = vec![OUT; w * h];
+    // 上、下、左、右的鄰格;可拼接時繞回另一側。
+    let cells = |pos: usize| -> [Option<usize>; 4] {
+        let (col, row) = (pos % w, pos / w);
+        if tileable {
+            [
+                Some(((row + h - 2) % h) * w + col),
+                Some(((row + 2) % h) * w + col),
+                Some(row * w + (col + w - 2) % w),
+                Some(row * w + (col + 2) % w),
+            ]
+        } else {
+            [(pos >= w * 2).then(|| pos - w - w), (pos < w * (h - 2)).then(|| pos + w + w), (col > 1).then(|| pos - 2), (col < w - 2).then(|| pos + 2)]
+        }
+    };
+    let wall = |pos: usize, i: usize| -> usize {
+        let (col, row) = (pos % w, pos / w);
+        if tileable {
+            match i {
+                0 => ((row + h - 1) % h) * w + col,
+                1 => ((row + 1) % h) * w + col,
+                2 => row * w + (col + w - 1) % w,
+                _ => row * w + (col + 1) % w,
+            }
+        } else {
+            match i {
+                0 => pos - w,
+                1 => pos + w,
+                2 => pos - 1,
+                _ => pos + 1,
+            }
+        }
+    };
+    let start = if tileable {
+        let row = int_range(&mut r, (h / 2) as u32) as usize;
+        let col = int_range(&mut r, (w / 2) as u32) as usize;
+        w * 2 * row + 2 * col
+    } else {
+        w + 1
+    };
+    maze[start] = IN;
+    let mut front = Vec::new();
+    for cell in cells(start).into_iter().flatten() {
+        maze[cell] = FRONTIER;
+        front.push(cell);
+    }
+    while !front.is_empty() {
+        let current = int_range(&mut r, front.len() as u32) as usize;
+        let pos = front[current];
+        front.retain(|&c| c != pos);
+        maze[pos] = IN;
+        let mut d = 0i32;
+        for (i, cell) in cells(pos).into_iter().enumerate() {
+            let Some(cell) = cell else { continue };
+            match maze[cell] {
+                OUT => {
+                    maze[cell] = FRONTIER;
+                    // 不可拼接的版本把新格子放在串列前面,可拼接的放在後面。
+                    if tileable { front.push(cell) } else { front.insert(0, cell) }
+                }
+                IN => d |= 1 << i,
+                _ => {}
+            }
+        }
+        if d == 0 {
+            break;
+        }
+        let mut pick = None;
+        for _ in 0..100 {
+            rnd = rnd.wrapping_mul(57).wrapping_add(1);
+            let i = 3 & (rnd / d);
+            if d & (1 << i) != 0 {
+                pick = Some(i as usize);
+                break;
+            }
+        }
+        if let Some(i) = pick {
+            maze[wall(pos, i)] = IN;
+        }
+    }
+    maze.into_iter().map(|c| c == IN).collect()
+}
+
 fn carve(w: usize, h: usize, tileable: bool, seed: u32) -> Vec<bool> {
     let mut r = GRand::new_with_seed(seed);
     let mut maze = vec![false; w * h];
@@ -255,6 +346,7 @@ fn maze(a: &Args) -> TileFn {
     let (cw, ch) = ((arg(a, "x", 16.0) as i32).max(1), (arg(a, "y", 16.0) as i32).max(1));
     let tileable = arg(a, "tileable", 0.0) != 0.0;
     let seed = arg(a, "seed", 0.0) as u32;
+    let use_prim = arg(a, "algorithm-type", 0.0) as u32 == 1;
     let fg = color_of(a, "fg-color", [0.0, 0.0, 0.0, 1.0]);
     let bg = color_of(a, "bg-color", [1.0; 4]);
     // 整張迷宮算一次,各分塊共用。
@@ -270,7 +362,8 @@ fn maze(a: &Args) -> TileFn {
             // 可拼接的要偶數格,一般的要奇數格。
             let fix = |n: i32| if tileable { n - (n & 1) } else { n - i32::from(n & 1 == 0) };
             (mw, mh) = (fix(mw), fix(mh));
-            (mw, mh, carve(mw as usize, mh as usize, tileable, seed))
+            let (w, h) = (mw as usize, mh as usize);
+            (mw, mh, if use_prim { prim(w, h, tileable, seed) } else { carve(w, h, tileable, seed) })
         });
         let (mw, mh) = (*mw, *mh);
         each(out, |x, y| {
@@ -489,6 +582,7 @@ pub(super) fn procs() -> Vec<NbhdProc> {
                 int_param("y", "Height", 16, (1.0, 256.0)),
                 bool_param("tileable", "Tileable", false),
                 int_param("seed", "Random seed", 0, (0.0, 1_000_000.0)),
+                int_param("algorithm-type", "Algorithm type", 0, (0.0, 1.0)),
                 color_param("fg-color", "Foreground color", [0.0, 0.0, 0.0]),
                 color_param("bg-color", "Background color", [1.0, 1.0, 1.0]),
             ],

@@ -324,6 +324,10 @@ pub fn register(r: &mut gimp_engine::ProcedureRegistry) {
                     int_param("size-y", "Block height", 16, (1.0, 2048.0)),
                     int_param("offset-x", "Offset X", 0, (-2048.0, 2048.0)),
                     int_param("offset-y", "Offset Y", 0, (-2048.0, 2048.0)),
+                    int_param("norm", "Shape", 2, (0.0, 2.0)),
+                    float_param("ratio-x", "Size ratio X", 1.0, (0.0, 1.0)),
+                    float_param("ratio-y", "Size ratio Y", 1.0, (0.0, 1.0)),
+                    ParamSpec { name: "bg-color".into(), label: "Background color".into(), ty: ParamType::Color, default: Some(Value::Color(gimp_engine::Rgba { r: 1.0, g: 1.0, b: 1.0, a: 1.0 })), range: None },
                 ],
             ),
             margin: |a| arg(a, "size-x", 16.0).max(arg(a, "size-y", 16.0)).max(1.0) as u32,
@@ -361,13 +365,18 @@ pub fn register(r: &mut gimp_engine::ProcedureRegistry) {
             build: motion_blur_linear,
         },
         NbhdProc {
-            info: info("gimp:gaussian-blur-fir", &["Blur", "Gaussian Blur"], vec![float_param("std-dev-x", "Size X", 1.5, (0.0, 200.0)), float_param("std-dev-y", "Size Y", 1.5, (0.0, 200.0))]),
+            info: info("gimp:gaussian-blur-fir", &["Blur", "Gaussian Blur"], vec![
+                float_param("std-dev-x", "Size X", 1.5, (0.0, 200.0)),
+                float_param("std-dev-y", "Size Y", 1.5, (0.0, 200.0)),
+                int_param("filter", "Filter", 0, (0.0, 2.0)),
+                int_param("abyss-policy", "Abyss policy", 1, (0.0, 3.0)),
+            ]),
             margin: |_| WHOLE_LAYER,
             space: |_| Space::Linear,
             build: gaussian_blur,
         },
         NbhdProc {
-            info: info("gimp:unsharp-mask", &["Enhance", "Unsharp Mask"], vec![float_param("std-dev", "Radius", 3.0, (0.0, 1500.0)), float_param("scale", "Amount", 0.5, (0.0, 300.0))]),
+            info: info("gimp:unsharp-mask", &["Enhance", "Unsharp Mask"], vec![float_param("std-dev", "Radius", 3.0, (0.0, 1500.0)), float_param("scale", "Amount", 0.5, (0.0, 300.0)), float_param("threshold", "Threshold", 0.0, (0.0, 1.0))]),
             margin: |_| WHOLE_LAYER,
             space: |_| Space::Linear,
             build: unsharp_mask,
@@ -466,6 +475,26 @@ pub fn register(r: &mut gimp_engine::ProcedureRegistry) {
 fn pixelize(args: &Args) -> TileFn {
     let size = [arg(args, "size-x", 16.0).max(1.0) as i32, arg(args, "size-y", 16.0).max(1.0) as i32];
     let offset = [arg(args, "offset-x", 0.0) as i32, arg(args, "offset-y", 0.0) as i32];
+    // `GeglPixelizeNorm`:0 菱形、1 圓、2 方形;方塊裡只有形狀內的像素塗平均色,其餘是背景色。
+    let norm = arg(args, "norm", 2.0) as u32;
+    let ratio = [arg(args, "ratio-x", 1.0) as f32, arg(args, "ratio-y", 1.0) as f32];
+    let background = match args.get("bg-color") {
+        Some(Value::Color(c)) => {
+            let rgb = convert([c.r, c.g, c.b], Space::NonLinear, Space::Linear);
+            [rgb[0], rgb[1], rgb[2], c.a]
+        }
+        _ => [1.0; 4],
+    };
+    let shape = [(size[0] as f32 * ratio[0]).ceil() as i32, (size[1] as f32 * ratio[1]).ceil() as i32];
+    let shift = [((size[0] as f32 - ratio[0] * size[0] as f32) / 2.0).floor() as i32, ((size[1] as f32 - ratio[1] * size[1] as f32) / 2.0).floor() as i32];
+    let inside = move |dx: i32, dy: i32| {
+        let (cx, cy) = (shift[0] as f32 + shape[0] as f32 / 2.0, shift[1] as f32 + shape[1] as f32 / 2.0);
+        match norm {
+            0 => (cx - dx as f32).abs() * shape[1] as f32 + (cy - dy as f32).abs() * (shape[0] as f32) < (shape[0] * shape[1]) as f32,
+            1 => ((dx as f32 - cx) / shape[0] as f32).powi(2) + ((dy as f32 - cy) / shape[1] as f32).powi(2) <= 1.0,
+            _ => dx >= shift[0] && dy >= shift[1] && dx < shift[0] + shape[0] && dy < shift[1] + shape[1],
+        }
+    };
     Box::new(move |win, out| {
         let l = win.layer;
         // 區塊起點在圖層本地座標:k·size + offset(同 `block_index(pos) * size − align_offset`)。
@@ -495,7 +524,9 @@ fn pixelize(args: &Args) -> TileFn {
         let mut v = Vec::with_capacity((out.w * out.h) as usize);
         for y in out.y..out.y + out.h as i32 {
             for x in out.x..out.x + out.w as i32 {
-                v.push(means[&(cell(x - l.x, 0), cell(y - l.y, 1))]);
+                let (cx, cy) = (cell(x - l.x, 0), cell(y - l.y, 1));
+                let at = (x - l.x - (cx * size[0] + offset[0]), y - l.y - (cy * size[1] + offset[1]));
+                v.push(if inside(at.0, at.1) { means[&(cx, cy)] } else { background });
             }
         }
         v
@@ -597,12 +628,25 @@ fn motion_blur_linear(args: &Args) -> TileFn {
 /// 未對齊:沒有 abyss-policy 與 filter 選項;標準差上限 200(GIMP 是 1500)。
 fn gaussian_blur(args: &Args) -> TileFn {
     let (sx, sy) = (arg(args, "std-dev-x", 1.5).max(0.0) as f32, arg(args, "std-dev-y", 1.5).max(0.0) as f32);
+    // GEGL 的 `clip-extent` 沒有做:結果一律裁在圖層範圍內(我們的濾鏡不改圖層大小)。
+    // `GeglGaussianBlurFilter`(0 auto、1 FIR、2 IIR)與 `GeglGaussianBlurPolicy`(0 none、1 clamp、2 black、3 white)。
+    let filter = arg(args, "filter", 0.0) as u32;
+    let abyss = arg(args, "abyss-policy", 1.0) as u32;
     let whole = std::sync::OnceLock::new();
     Box::new(move |win, out| {
         let blurred: &Vec<[f32; 4]> = whole.get_or_init(|| {
-            let mut plane: Vec<[f32; 4]> = win.px.iter().map(|&p| premultiply(p)).collect();
-            gblur::blur(&mut plane, win.rect.w as usize, win.rect.h as usize, sx, sy);
-            plane
+            let (w, h) = (win.rect.w as usize, win.rect.h as usize);
+            let plane: Vec<[f32; 4]> = win.px.iter().map(|&p| premultiply(p)).collect();
+            // 黑 / 白邊界:四周墊上該顏色,模糊後裁回來(墊到超過核心的範圍)。
+            let fill = match abyss { 2 => Some([0.0, 0.0, 0.0, 1.0]), 3 => Some([1.0; 4]), _ => None };
+            let pad = if fill.is_some() { (4.0 * sx.max(sy)).ceil() as usize + 1 } else { 0 };
+            let (pw, ph) = (w + 2 * pad, h + 2 * pad);
+            let mut wide = vec![fill.unwrap_or_default(); pw * ph];
+            for y in 0..h {
+                wide[(y + pad) * pw + pad..][..w].copy_from_slice(&plane[y * w..][..w]);
+            }
+            gblur::blur_with(&mut wide, pw, ph, sx, sy, abyss == 0, filter);
+            (0..h).flat_map(|y| wide[(y + pad) * pw + pad..][..w].to_vec()).collect()
         });
         let w = win.rect.w as usize;
         (out.y..out.y + out.h as i32)
@@ -618,10 +662,41 @@ fn gaussian_blur(args: &Args) -> TileFn {
 fn unsharp_mask(args: &Args) -> TileFn {
     let sigma = arg(args, "std-dev", 3.0).max(0.0) as f32;
     let scale = arg(args, "scale", 0.5) as f32;
+    let threshold = arg(args, "threshold", 0.0) as f32;
     let whole = std::sync::OnceLock::new();
+    let masked = std::sync::OnceLock::new();
     Box::new(move |win, out| {
         let blurred: &Vec<[f32; 4]> = whole.get_or_init(|| layer_blur(win, sigma));
-        unsharp_combine(win, out, scale, |x, y| Some(unpremultiply(blurred[win.index(x, y)])))
+        if threshold <= 0.0001 {
+            return unsharp_combine(win, out, scale, |x, y| Some(unpremultiply(blurred[win.index(x, y)])));
+        }
+        // `unsharp-mask.c` 的 threshold 分支:差值的絕對值 × 2 過門檻(`gegl:threshold` 看亮度),再做 σ = 1 的模糊當遮罩。
+        let mask: &Vec<[f32; 4]> = masked.get_or_init(|| {
+            let mut plane: Vec<[f32; 4]> = win
+                .px
+                .iter()
+                .zip(blurred)
+                .map(|(&p, &b)| {
+                    let b = unpremultiply(b);
+                    let d: [f32; 3] = std::array::from_fn(|c| (p[c] - b[c]).abs() * 2.0);
+                    let luma = 0.222_488_4 * d[0] + 0.716_903_7 * d[1] + 0.060_607_91 * d[2];
+                    let v = if luma >= threshold { 1.0 } else { 0.0 };
+                    [v, v, v, 1.0]
+                })
+                .collect();
+            gblur::blur(&mut plane, win.rect.w as usize, win.rect.h as usize, 1.0, 1.0);
+            plane
+        });
+        let mut v = Vec::with_capacity((out.w * out.h) as usize);
+        for y in out.y..out.y + out.h as i32 {
+            for x in out.x..out.x + out.w as i32 {
+                let (p, i) = (win.raw(x, y), win.index(x, y));
+                let b = unpremultiply(blurred[i]);
+                let k = mask[i][0] * scale;
+                v.push([p[0] + (p[0] - b[0]) * k, p[1] + (p[1] - b[1]) * k, p[2] + (p[2] - b[2]) * k, p[3]]);
+            }
+        }
+        v
     })
 }
 

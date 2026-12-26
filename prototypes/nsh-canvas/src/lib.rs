@@ -463,9 +463,28 @@ fn edit_effect(layer: gimp_engine::LayerId, effect: gimp_engine::EffectId, proc:
     }
 }
 
-/// A Levels picker is waiting for a click on the image (the dialog is hidden meanwhile).
+/// A picker of the filter dialog is waiting for a click on the image (the dialog is hidden meanwhile).
 #[derive(Clone, Default, PartialEq)]
-struct AdjustPick(Option<app_core::levels_pick::Pick>);
+struct AdjustPick(Option<PickTarget>);
+
+/// What a click on the image sets (`gimp_filter_tool_add_color_picker`).
+#[derive(Clone, Copy, PartialEq)]
+enum PickTarget {
+    Levels(app_core::levels_pick::Pick),
+    /// A colour option; the empty key is Color to Alpha's red, green and blue sliders.
+    Color(&'static str),
+    /// Color to Alpha's thresholds: the largest channel difference from its colour (`threshold_picked`).
+    Threshold(&'static str),
+    /// A centre: the x and y keys, and whether they are fractions of the layer (GEGL's relative coordinates) or pixels.
+    Point(&'static str, &'static str, bool),
+}
+
+/// The presets row: a serial that changes with the stored list, and the preset last chosen (the one Delete removes).
+#[derive(Clone, Default, PartialEq)]
+struct PresetState {
+    serial: u64,
+    selected: Option<String>,
+}
 
 /// The next drag on the image changes the open dialog's brightness and contrast.
 #[derive(Clone, Default, PartialEq)]
@@ -544,8 +563,25 @@ impl DialogSpec {
             _ => v,
         }
     }
+    /// The arguments with the blending options that differ from their defaults (GIMP's Blending Options).
+    fn blended_args(&self) -> Vec<(&'static str, f64)> {
+        let mut args = self.args();
+        for (key, default) in [("filter-opacity", 100.0), ("filter-mode", replace_mode())] {
+            let v = color_value(self.filter, key, default);
+            if v != default {
+                args.push((key, v));
+            }
+        }
+        args
+    }
+    /// Shows the result on the canvas; with Split view only on one side of the layer.
     fn preview(&self) {
-        preview_values(self.label, self.proc, self.args());
+        let mut args = self.blended_args();
+        if global::<EffectEdit>().get_untracked().0.is_none() && color_value(self.filter, "split", 0.0) != 0.0 {
+            args.push(("split-side", color_value(self.filter, "split-side", 1.0)));
+            args.push(("split-at", color_value(self.filter, "split-at", 50.0) / 100.0));
+        }
+        preview_values(self.label, self.proc, args);
     }
     /// Sets one draft value and shows the result.
     fn set(&self, key: &'static str, v: f64) {
@@ -554,7 +590,7 @@ impl DialogSpec {
     }
     fn reset(&self) {
         let mut d = global::<ColorDraft>().get();
-        for (k, v) in self.keys() {
+        for (k, v) in self.keys().into_iter().chain([("filter-opacity", 100.0), ("filter-mode", replace_mode())]) {
             d.0.insert(color_key(self.filter, k), v);
         }
         global::<ColorDraft>().set(d);
@@ -2108,12 +2144,12 @@ fn tool_touch(e: &nsh_core::TouchEvent) {
     thread_local! {
         static PICK_PRESS: Cell<bool> = const { Cell::new(false) };
     }
-    if let (Some(kind), TouchPhase::Start) = (global::<AdjustPick>().get_untracked().0, e.phase) {
+    if let (Some(target), TouchPhase::Start) = (global::<AdjustPick>().get_untracked().0, e.phase) {
         let (x, y) = img(p.location.x.0, p.location.y.0);
         PICK_PRESS.set(true);
         global::<AdjustPick>().set(AdjustPick(None));
-        if let (Some(a), Some(c)) = (global::<AdjustOpen>().get_untracked().0, session().layer_color_at((x.floor() as i32, y.floor() as i32))) {
-            levels_picked(&a, kind, c);
+        if let Some(a) = global::<AdjustOpen>().get_untracked().0 {
+            adjust_picked(&a, target, (x, y));
         }
         return;
     }
@@ -7614,6 +7650,8 @@ enum Naming {
     /// Edit > Paste as > New Brush / New Pattern: the resource's name.
     Brush,
     Pattern,
+    /// A filter dialog's Presets > Save.
+    FilterPreset,
 }
 
 impl Naming {
@@ -7627,6 +7665,7 @@ impl Naming {
             Naming::Location => "Open",
             Naming::GeglGraph => "Apply",
             Naming::SelectLayers => "Select",
+            Naming::FilterPreset => "Save",
         }
     }
 
@@ -7642,6 +7681,7 @@ impl Naming {
             Naming::SelectLayers => "Select Layers by Name",
             Naming::Brush => "Paste as New Brush",
             Naming::Pattern => "Paste as New Pattern",
+            Naming::FilterPreset => "Save Settings",
         }
     }
 }
@@ -7662,6 +7702,7 @@ fn ask_name(what: Naming) -> Entry {
         Naming::SelectLayers => "Select by name…",
         Naming::Brush => "Paste as New Brush…",
         Naming::Pattern => "Paste as New Pattern…",
+        Naming::FilterPreset => "Save Settings…",
     };
     entry(label, move || open_name(what))
 }
@@ -7674,6 +7715,7 @@ fn open_name(what: Naming) {
         },
         Naming::Brush => "My Brush".into(),
         Naming::Pattern => "My Pattern".into(),
+        Naming::FilterPreset => global::<PresetState>().get_untracked().selected.unwrap_or_else(|| "My Settings".into()),
         _ => String::new(),
     };
     global::<NameAsk>().set(NameAsk(Some(what), text));
@@ -7692,6 +7734,16 @@ fn name_given() {
             refresh_model();
         }),
         Naming::SelectLayers => dispatch(Intent::SelectLayersByName(name)),
+        Naming::FilterPreset => {
+            let Some(a) = global::<AdjustOpen>().get_untracked().0 else { return };
+            if name.trim().is_empty() {
+                return;
+            }
+            let args = a.blended_args().into_iter().map(|(k, v)| (k.to_owned(), v)).collect();
+            app_core::filter_presets::save(app_core::filter_presets::FilterPreset { name: name.clone(), proc: a.proc.to_owned(), args });
+            filter_presets_changed();
+            global::<PresetState>().update(|s| s.selected = Some(name));
+        }
         Naming::Layer => {
             if let Some(l) = active_layer() {
                 dispatch(Intent::RenameLayer(l.id, name));
@@ -9372,6 +9424,7 @@ fn adjust_panel(a: Rc<DialogSpec>) -> View {
     let mut p = panel().min_w(px(DIALOG_W)).child(text({ let l = a.label; move || l }).text_color(rgb(TEXT())));
     // Everything between the title and the buttons; a filter with many options scrolls.
     let mut body = view().flex_col().gap(px(GAP));
+    body = body.child(preset_row(a.clone()));
     let cells: Vec<(&'static str, f64)> = a.extras.iter().filter(|e| matches!(e.widget, ExtraWidget::Cell)).map(|e| (e.key, e.default)).collect();
     if cells.len() == 25 {
         // The keys run column by column (the letter is the column), as GIMP lays the matrix out.
@@ -9393,7 +9446,7 @@ fn adjust_panel(a: Rc<DialogSpec>) -> View {
         let auto = a.clone();
         let mut row = view().flex_row().gap(px(GAP)).child(chip(|| "Auto".into(), || false, move || levels_auto(&auto)));
         for (label, kind) in [("Black", Pick::Black), ("Gray", Pick::Gray), ("White", Pick::White)] {
-            row = row.child(chip(move || label.into(), || false, move || global::<AdjustPick>().set(AdjustPick(Some(kind)))));
+            row = row.child(chip(move || label.into(), || false, move || global::<AdjustPick>().set(AdjustPick(Some(PickTarget::Levels(kind))))));
         }
         body = body.child(row);
     }
@@ -9415,6 +9468,14 @@ fn adjust_panel(a: Rc<DialogSpec>) -> View {
                     row = row.child(radio_chip(move || label.clone(), move || color_value(filter, key, default) == v, { let s = s.clone(); move || s.set(key, v) }));
                 }
                 body = body.child(text({ let t = title.clone(); move || t.clone() }).text_color(rgb(MUTED()))).child(row);
+                if is_color_key(key) {
+                    let s = s.clone();
+                    body = body.child(view().flex_row().child(chip(
+                        || "Pick".into(),
+                        move || color_value(s.filter, key, default) >= app_core::PICKED_COLOR as f64,
+                        move || global::<AdjustPick>().set(AdjustPick(Some(PickTarget::Color(key)))),
+                    )));
+                }
             }
             ExtraWidget::Layer(title, optional) => {
                 let optional = *optional;
@@ -9496,6 +9557,25 @@ fn adjust_panel(a: Rc<DialogSpec>) -> View {
             })));
         }
     }
+    // Pickers for a centre (`center-x`/`center-y` and the like) and for Color to Alpha.
+    let has = |k: &str| a.params.iter().any(|p| p.0 == k);
+    let pick_chip = |label: &'static str, target: PickTarget| chip(move || label.into(), || false, move || global::<AdjustPick>().set(AdjustPick(Some(target))));
+    for (x, y, relative) in [("center-x", "center-y", true), ("pos-x", "pos-y", true), ("pole-x", "pole-y", false)] {
+        if has(x) && has(y) {
+            body = body.child(view().flex_row().child(pick_chip("Pick center", PickTarget::Point(x, y, relative))));
+        }
+    }
+    if a.proc == "gimp:color-to-alpha" {
+        body = body.child(
+            view()
+                .flex_row()
+                .flex_wrap()
+                .gap(px(GAP))
+                .child(pick_chip("Pick color", PickTarget::Color("")))
+                .child(pick_chip("Pick transparent", PickTarget::Threshold("transparency-threshold")))
+                .child(pick_chip("Pick opaque", PickTarget::Threshold("opacity-threshold"))),
+        );
+    }
     let sliders: Vec<(ColorParam, bool)> = a.params.iter().map(|&q| (q, false)).chain(a.ranged.iter().map(|&q| (q, true))).collect();
     for ((key, label, default, range), is_ranged) in sliders {
         let (s, filter) = (a.clone(), a.filter);
@@ -9503,6 +9583,17 @@ fn adjust_panel(a: Rc<DialogSpec>) -> View {
         let (get, set) = (k.clone(), k.clone());
         let s2 = a.clone();
         body = body.child(value_field_step(label, "", move || color_value(filter, get(), default), range, range.1, slider_step(range), move |v| s2.set(set(), v)));
+        if key == "seed" {
+            let s = a.clone();
+            body = body.child(view().flex_row().child(chip(|| "New seed".into(), || false, move || s.set(key, new_seed(range)))));
+        }
+    }
+    // GIMP's Split view and Blending Options; a filter being edited in the stack has its own in the Layers panel.
+    if global::<EffectEdit>().get_untracked().0.is_none() {
+        body = body.child(split_view(a.clone()));
+        if session().effect_capable(a.proc) {
+            body = body.child(blending_options(a.clone()));
+        }
     }
     let long = a.params.len() + a.extras.len() > 12;
     p = if long { p.child(scroll().max_h(px(DIALOG_BODY_MAX)).child(body)) } else { p.child(body) };
@@ -9519,13 +9610,175 @@ fn adjust_panel(a: Rc<DialogSpec>) -> View {
             .child(chip(|| "Apply".into(), || false, move || {
                 // Editing a filter already in the stack is not an application of its own.
                 if global::<EffectEdit>().get().0.is_none() {
-                    remember_filter(LastFilter { label: apply.label, proc: apply.proc, dialog: Some(apply.clone()), args: apply.args() });
+                    remember_filter(LastFilter { label: apply.label, proc: apply.proc, dialog: Some(apply.clone()), args: apply.blended_args() });
                 }
-                apply.preview();
+                // Split view only belongs to the preview.
+                preview_values(apply.label, apply.proc, apply.blended_args());
                 session().commit_procedure_preview();
                 global::<AdjustOpen>().set(AdjustOpen(None));
             })),
     )
+}
+
+fn is_color_key(key: &str) -> bool {
+    matches!(key, "color" | "color1" | "color2" | "fg-color" | "bg-color" | "joints-color" | "light-color" | "line-color")
+}
+
+/// The filter dialog's default mode, "Replace": not one of `BlendMode::LIST`, and not sent to the engine.
+fn replace_mode() -> f64 {
+    -1.0
+}
+
+/// GIMP's "New seed" button.
+fn new_seed(range: (f64, f64)) -> f64 {
+    let nanos = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.subsec_nanos() as u64 ^ d.as_secs());
+    let span = (range.1 - range.0).max(0.0) as u64 + 1;
+    // 乘上黃金比例常數打散低位。
+    range.0 + (nanos.wrapping_mul(0x9e37_79b9_7f4a_7c15) >> 32).rem_euclid(span) as f64
+}
+
+/// A click while a picker of the filter dialog waits; `at` is in image coordinates.
+fn adjust_picked(a: &DialogSpec, target: PickTarget, at: (f32, f32)) {
+    let color = session().layer_color_at((at.0.floor() as i32, at.1.floor() as i32));
+    let channels = |c: gimp_engine::Rgba| [c.r as f64 * 255.0, c.g as f64 * 255.0, c.b as f64 * 255.0].map(f64::round);
+    match (target, color) {
+        (PickTarget::Levels(kind), Some(c)) => levels_picked(a, kind, c),
+        (PickTarget::Color(""), Some(c)) => {
+            for (key, v) in ["red", "green", "blue"].into_iter().zip(channels(c)) {
+                set_color_value(a.filter, key, v);
+            }
+            a.preview();
+        }
+        (PickTarget::Color(key), Some(c)) => a.set(key, app_core::picked_color(c)),
+        (PickTarget::Threshold(key), Some(c)) => {
+            let max = ["red", "green", "blue"]
+                .into_iter()
+                .zip(channels(c))
+                .fold(0.0f64, |m, (k, v)| m.max((v - color_value(a.filter, k, 255.0)).abs() / 255.0));
+            a.set(key, max);
+        }
+        (PickTarget::Point(x, y, relative), _) => {
+            let Some(l) = active_layer() else { return };
+            let (mut px, mut py) = ((at.0 - l.offset.x as f32) as f64, (at.1 - l.offset.y as f32) as f64);
+            if relative {
+                (px, py) = (px / l.size.w.max(1) as f64, py / l.size.h.max(1) as f64);
+            } else {
+                (px, py) = (px.floor(), py.floor());
+            }
+            set_color_value(a.filter, x, px);
+            a.set(y, py);
+        }
+        _ => {}
+    }
+}
+
+/// GIMP's Presets row: saved settings of this filter, save, delete, import and export.
+fn preset_row(a: Rc<DialogSpec>) -> impl IntoElement {
+    let proc = a.proc;
+    let names = move || {
+        global::<PresetState>().get();
+        app_core::filter_presets::list(proc).into_iter().map(|p| p.name).collect::<Vec<_>>()
+    };
+    let apply = a.clone();
+    let list = each(names, |n: &String| n.clone(), move |item: ReadSignal<String>, _| {
+        let (spec, name) = (apply.clone(), item);
+        radio_chip(
+            move || name.get(),
+            move || global::<PresetState>().get().selected.as_deref() == Some(name.get().as_str()),
+            move || {
+                let chosen = name.get_untracked();
+                let Some(preset) = app_core::filter_presets::list(spec.proc).into_iter().find(|p| p.name == chosen) else { return };
+                let keys: Vec<_> = spec.keys().into_iter().map(|(k, _)| k).chain(["filter-opacity", "filter-mode"]).collect();
+                for (k, v) in &preset.args {
+                    if let Some(key) = keys.iter().find(|key| **key == k) {
+                        set_color_value(spec.filter, key, *v);
+                    }
+                }
+                global::<PresetState>().update(|s| s.selected = Some(chosen));
+                spec.preview();
+            },
+        )
+    });
+    let buttons = view()
+        .flex_row()
+        .flex_wrap()
+        .gap(px(GAP))
+        .child(chip(|| "Save…".into(), || false, || open_name(Naming::FilterPreset)))
+        .child(chip(|| "Delete".into(), || false, move || {
+            if let Some(name) = global::<PresetState>().get_untracked().selected {
+                app_core::filter_presets::remove(proc, &name);
+                filter_presets_changed();
+            }
+        }))
+        .child(chip(|| "Import…".into(), || false, move || preset_file(proc, false)))
+        .child(chip(|| "Export…".into(), || false, move || preset_file(proc, true)));
+    view().flex_col().gap(px(GAP)).child(text(|| "Presets").text_color(rgb(MUTED()))).child(radio_row().child(list)).child(buttons)
+}
+
+fn filter_presets_changed() {
+    global::<PresetState>().update(|s| {
+        s.serial += 1;
+        s.selected = None;
+    });
+}
+
+fn preset_file(proc: &'static str, export: bool) {
+    spawn_detached(async move {
+        let dialog = FileDialog::new().filter(FileFilter::new("Filter settings", ["settings"]));
+        let picked = if export {
+            dialog.title("Export Settings").button_label("Export").file_name("filter.settings").save_file().await
+        } else {
+            dialog.title("Import Settings").button_label("Import").open_file().await
+        };
+        let note = match picked {
+            Ok(Some(path)) if export => app_core::filter_presets::export(proc, &path).map(|()| format!("Exported {}", path.display())),
+            Ok(Some(path)) => app_core::filter_presets::import(proc, &path).map(|n| format!("Imported {n} settings")),
+            Ok(None) => return,
+            Err(e) => Err(format!("Choosing the file failed: {e}")),
+        };
+        global::<FileStatus>().set(FileStatus(note.unwrap_or_else(|e| e)));
+        filter_presets_changed();
+    });
+}
+
+/// GIMP's Split view: the result only on one side of the layer while previewing.
+fn split_view(a: Rc<DialogSpec>) -> impl IntoElement {
+    let filter = a.filter;
+    let on = move || color_value(filter, "split", 0.0) != 0.0;
+    let toggle = a.clone();
+    let inner = a.clone();
+    view().flex_col().gap(px(GAP))
+        .child(check_box(|| "Split view".into(), on, move || toggle.set("split", if color_value(filter, "split", 0.0) != 0.0 { 0.0 } else { 1.0 })))
+        .child(when(on, move || {
+            let mut row = radio_row();
+            for (side, label) in [(1.0, "Left"), (2.0, "Right"), (3.0, "Top"), (4.0, "Bottom")] {
+                let s = inner.clone();
+                row = row.child(radio_chip(move || label.into(), move || color_value(filter, "split-side", 1.0) == side, move || s.set("split-side", side)));
+            }
+            let s = inner.clone();
+            view().flex_col().gap(px(GAP)).child(row).child(value_field_step("Position", "%", move || color_value(filter, "split-at", 50.0), (0.0, 100.0), 100.0, 1.0, move |v| s.set("split-at", v)))
+        }))
+}
+
+/// GIMP's Blending Options: opacity and mode of the filter's result.
+fn blending_options(a: Rc<DialogSpec>) -> impl IntoElement {
+    let filter = a.filter;
+    let (opacity, modes) = (a.clone(), a.clone());
+    let mut entries = vec![entry("Replace", { let s = modes.clone(); move || s.set("filter-mode", replace_mode()) })];
+    entries.extend(gimp_engine::BlendMode::LIST.into_iter().enumerate().map(|(i, (_, name))| {
+        let s = modes.clone();
+        entry(name, move || s.set("filter-mode", i as f64))
+    }));
+    let mode_name = move || {
+        let i = color_value(filter, "filter-mode", replace_mode());
+        if i < 0.0 { "Replace".to_owned() } else { gimp_engine::BlendMode::LIST.get(i as usize).map_or(String::new(), |&(_, n)| n.to_owned()) }
+    };
+    view()
+        .flex_col()
+        .gap(px(GAP))
+        .child(text(|| "Blending options").text_color(rgb(MUTED())))
+        .child(native_select("Filter mode", select_trigger(FILL_W, mode_name), entries))
+        .child(value_field_step("Filter opacity", "%", move || color_value(filter, "filter-opacity", 100.0), (0.0, 100.0), 100.0, 1.0, move |v| opacity.set("filter-opacity", v)))
 }
 
 /// The dialog of the filters with options: sliders, choices and switches, and every change shows on the canvas at once (inside a
@@ -10546,11 +10799,15 @@ fn generic_filter(name: &str, choices: &[(&str, &[&str])]) -> Entry {
             let default = match (p.name.as_str(), &p.default) {
                 ("color1" | "fg-color", _) => 2.0,
                 ("color2" | "bg-color", _) => 3.0,
+                (_, Some(Value::Color(c))) if c.a == 0.0 => 4.0,
                 (_, Some(Value::Color(c))) if c.r > 0.5 => 1.0,
                 _ => 0.0,
             };
-            let choices = [("Black", 0.0), ("White", 1.0), ("Foreground", 2.0), ("Background", 3.0)];
-            let widget = ExtraWidget::Choice(p.label.clone(), choices.map(|(n, v)| (n.to_owned(), v)).to_vec());
+            let mut choices = vec![("Black", 0.0), ("White", 1.0), ("Foreground", 2.0), ("Background", 3.0)];
+            if default == 4.0 {
+                choices.push(("Transparent", 4.0));
+            }
+            let widget = ExtraWidget::Choice(p.label.clone(), choices.into_iter().map(|(n, v)| (n.to_owned(), v)).collect());
             extras.push(Extra { key, default, widget });
         } else if p.name.len() == 2 && info.name == "gimp:convolution-matrix" {
             extras.push(Extra { key, default, widget: ExtraWidget::Cell });
@@ -11172,19 +11429,14 @@ fn filters_entries() -> Vec<Entry> {
         Entry::Sub(
             "Blur".to_owned(),
             vec![
-                color_filter("Pixelize", "pixelize", "gimp:pixelize", &[
-                    ("size-x", "Block width", 16.0, (1.0, 2048.0)),
-                    ("size-y", "Block height", 16.0, (1.0, 2048.0)),
-                    ("offset-x", "Offset X", 0.0, (-2048.0, 2048.0)),
-                    ("offset-y", "Offset Y", 0.0, (-2048.0, 2048.0)),
-                ], vec![]),
+                generic_filter("gimp:pixelize", &[("norm", &["Diamond", "Round", "Square"])]),
                 color_filter("Median Blur", "median", "gimp:median-blur", &[
                     ("radius", "Radius", 3.0, (-400.0, 400.0)),
                     ("percentile", "Percentile", 50.0, (0.0, 100.0)),
                     ("alpha-percentile", "Alpha percentile", 50.0, (0.0, 100.0)),
                 ], vec![color_choice("median", "neighborhood", "Neighborhood", 1.0, &neighborhood)]),
                 color_filter("Linear Motion Blur", "motion", "gimp:motion-blur-linear", &[("length", "Length", 10.0, (0.0, 1000.0)), ("angle", "Angle", 0.0, (-180.0, 180.0))], vec![]),
-                color_filter("Gaussian Blur", "gaussian", "gimp:gaussian-blur-fir", &[("std-dev-x", "Size X", 1.5, (0.0, 200.0)), ("std-dev-y", "Size Y", 1.5, (0.0, 200.0))], vec![]),
+                generic_filter("gimp:gaussian-blur-fir", &[("filter", &["Auto", "FIR", "IIR"]), ("abyss-policy", &["None", "Clamp", "Black", "White"])]),
                 color_filter("Mean Curvature Blur", "curvature", "gimp:mean-curvature-blur", &[("iterations", "Iterations", 20.0, (0.0, 500.0))], vec![]),
                 color_filter("Circular Motion Blur", "circular", "gimp:motion-blur-circular", &[
                     ("center-x", "Center X", 0.5, (0.0, 1.0)),
@@ -11213,7 +11465,7 @@ fn filters_entries() -> Vec<Entry> {
                 color_action("Antialias", "gimp:antialias"),
                 generic_filter("gimp:deinterlace", &[("keep", &["Even fields", "Odd fields"]), ("orientation", &["Horizontal", "Vertical"])]),
                 generic_filter("gimp:snn-mean", &[]),
-                color_filter("Unsharp Mask", "unsharp", "gimp:unsharp-mask", &[("std-dev", "Radius", 3.0, (0.0, 1500.0)), ("scale", "Amount", 0.5, (0.0, 300.0))], vec![]),
+                color_filter("Unsharp Mask", "unsharp", "gimp:unsharp-mask", &[("std-dev", "Radius", 3.0, (0.0, 1500.0)), ("scale", "Amount", 0.5, (0.0, 300.0)), ("threshold", "Threshold", 0.0, (0.0, 1.0))], vec![]),
                 color_filter("High Pass", "highpass", "gimp:high-pass", &[("std-dev", "Standard deviation", 4.0, (0.0, 200.0)), ("contrast", "Contrast", 1.0, (0.0, 5.0))], vec![]),
                 color_filter("Noise Reduction", "denoise", "gimp:noise-reduction", &[("iterations", "Strength", 4.0, (0.0, 32.0))], vec![]),
             ],
@@ -11354,7 +11606,7 @@ fn filters_entries() -> Vec<Entry> {
             generic_filter("gimp:checkerboard", &[]),
             generic_filter("gimp:bayer-matrix", &[("rotation", &["0°", "90°", "180°", "270°"])]),
             generic_filter("gimp:sinus", &[("blend-mode", &["Linear", "Bilinear", "Sinusoidal"])]),
-            generic_filter("gimp:maze", &[]),
+            generic_filter("gimp:maze", &[("algorithm-type", &["Depth first", "Prim's algorithm"])]),
             generic_filter("gimp:noise-solid", &[]),
             generic_filter("gimp:plasma", &[]),
             generic_filter("gimp:perlin-noise", &[]),
@@ -12494,7 +12746,6 @@ pub fn App() -> impl IntoElement {
             .child(print_size_dialog())
             .child(preferences_dialog())
             .child(recent_dialog())
-            .child(name_dialog())
             .child(clear_history_dialog())
             .child(turn_dialog())
             .child(layer_switch_popup())
@@ -12508,6 +12759,8 @@ pub fn App() -> impl IntoElement {
             .child(curves_dialog())
             .child(response_curve_dialog())
             .child(adjust_dialog())
+            // 在濾鏡對話框之後,Presets > Save… 的命名框才蓋得住它。
+            .child(name_dialog())
             .child(export_dialog())
             .child(print_dialog())
             .child(new_dialog())

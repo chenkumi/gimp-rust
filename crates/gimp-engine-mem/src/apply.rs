@@ -1015,6 +1015,20 @@ fn blend_effect(alone: &mut Work, env: &Env<'_>, before: Layer, e: &gimp_engine:
     Ok(())
 }
 
+/// 對話框 Blending Options 的兩個參數:不透明度 0..100(預設 100)、模式是 `BlendMode::LIST` 的序號(預設 Replace)。
+fn filter_blend(filter: &gimp_engine::ProcedureCall) -> (f32, Option<gimp_engine::BlendMode>) {
+    let number = |key: &str| {
+        filter.args.iter().find(|(k, _)| k == key).and_then(|(_, v)| match v {
+            Value::Float(v) => Some(*v),
+            Value::Int(v) => Some(*v as f64),
+            _ => None,
+        })
+    };
+    let opacity = (number("filter-opacity").unwrap_or(100.0) / 100.0).clamp(0.0, 1.0) as f32;
+    let mode = number("filter-mode").filter(|i| *i >= 0.0).and_then(|i| gimp_engine::BlendMode::LIST.get(i as usize)).map(|&(m, _)| m);
+    (opacity, mode)
+}
+
 /// 效果命令的共同檢查:圖層存在、有自己的像素、沒有鎖定。
 fn effect_layer(work: &mut Work, id: LayerId, doc: DocId) -> Result<&mut Layer> {
     let l = work.layer(id, doc)?;
@@ -2424,7 +2438,10 @@ fn apply_inner(work: &mut Work, cmd: Command, env: &Env<'_>) -> Result<CommandOu
             let selection = work.state.selection.clone();
             let l = effect_layer(work, layer, env.doc)?;
             let at = at.unwrap_or(l.effects.len()).min(l.effects.len());
-            let args = filter.args.into_iter().filter(|(k, _)| k != "layer").collect();
+            // 對話框的 Blending Options:`filter-opacity`(0..100)與 `filter-mode`(`BlendMode::LIST` 的序號)是
+            // 效果本身的屬性,不是濾鏡參數。
+            let (opacity, mode) = filter_blend(&filter);
+            let args = filter.args.into_iter().filter(|(k, _)| !matches!(k.as_str(), "layer" | "filter-opacity" | "filter-mode")).collect();
             // 有選取範圍時,它就是這個濾鏡的遮罩(`gimp_drawable_filter` 的 mask)。
             let mask = selection.and_then(|s| {
                 let mut masked = Layer::new(l.id, "mask".into(), l.size);
@@ -2432,7 +2449,7 @@ fn apply_inner(work: &mut Work, cmd: Command, env: &Env<'_>) -> Result<CommandOu
                 // 濾鏡遮罩是 8 位元。
                 crate::layermask::pixels(&masked).map(|p| std::sync::Arc::new(gimp_engine::extension::PixelBuffer { size: p.size, format: gimp_engine::PixelFormat::GRAY8, data: crate::layermask::gray8(&p) }))
             });
-            l.effects.insert(at, gimp_engine::EffectInfo { id, procedure: filter.name, args, enabled: true, opacity: 1.0, mode: None, mask });
+            l.effects.insert(at, gimp_engine::EffectInfo { id, procedure: filter.name, args, enabled: true, opacity, mode, mask });
             out.created_effects.push(id);
         }
         Command::SetEffect { layer, effect, args, enabled, .. } => {
@@ -2481,6 +2498,24 @@ fn apply_inner(work: &mut Work, cmd: Command, env: &Env<'_>) -> Result<CommandOu
             if l.text.take().is_some() {
                 l.kind = LayerKind::Raster;
             }
+        }
+        Command::ApplyFilter { layer, filter, region, .. } if filter.args.iter().any(|(k, _)| matches!(k.as_str(), "filter-opacity" | "filter-mode")) => {
+            // 帶混合選項的套用 = 加上效果再併入(`ApplyFilter` 的定義)。`region`(分割預覽)限在效果的遮罩裡。
+            let effect = apply_inner(work, Command::AddEffect { doc: env.doc, layer, filter, at: None }, env)?.created_effects[0];
+            if let Some(r) = region {
+                let l = effect_layer(work, layer, env.doc)?;
+                let (size, offset) = (l.size, l.offset);
+                let i = effect_index(l, effect)?;
+                let mut data = l.effects[i].mask.as_ref().map_or_else(|| vec![255; (size.w * size.h) as usize], |m| m.data.clone());
+                for (n, v) in data.iter_mut().enumerate() {
+                    let (x, y) = (offset.x + (n as u32 % size.w) as i32, offset.y + (n as u32 / size.w) as i32);
+                    if x < r.x || y < r.y || x >= r.x + r.w as i32 || y >= r.y + r.h as i32 {
+                        *v = 0;
+                    }
+                }
+                l.effects[i].mask = Some(std::sync::Arc::new(gimp_engine::extension::PixelBuffer { size, format: gimp_engine::PixelFormat::GRAY8, data }));
+            }
+            out = apply_inner(work, Command::MergeEffects { doc: env.doc, layer, effect: Some(effect) }, env)?;
         }
         Command::ApplyFilter { layer, filter, region, .. } => {
             run_procedure(work, env, &filter, Some(layer), region)?;

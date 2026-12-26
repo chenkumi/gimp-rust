@@ -10,8 +10,9 @@ enum Line {
 }
 
 impl Line {
-    fn new(sigma: f32) -> Self {
-        if sigma < 1.0 {
+    /// `filter`:0 auto(σ < 1 用 FIR)、1 FIR、2 IIR。
+    fn new(sigma: f32, filter: u32) -> Self {
+        if filter == 1 || (filter == 0 && sigma < 1.0) || sigma <= 0.0 {
             // `gaussian_func_1d` 降到 1e-3 以下為止。
             let s = sigma as f64;
             let g = |x: f64| 1.0 / (s * (2.0 * std::f64::consts::PI).sqrt()) * (-(x * x) / (2.0 * s * s)).exp();
@@ -103,19 +104,24 @@ impl Line {
 
 /// 整個 `w × h` 平面就地模糊:先水平、再垂直,邊界夾住。
 pub(super) fn blur(plane: &mut [[f32; 4]], w: usize, h: usize, sigma_x: f32, sigma_y: f32) {
-    run(plane, w, h, sigma_x, sigma_y, false);
+    run(plane, w, h, sigma_x, sigma_y, false, 0);
+}
+
+/// 指定 `abyss-policy`(none 或 clamp)與 `filter`。
+pub(super) fn blur_with(plane: &mut [[f32; 4]], w: usize, h: usize, sigma_x: f32, sigma_y: f32, none: bool, filter: u32) {
+    run(plane, w, h, sigma_x, sigma_y, none, filter);
 }
 
 /// 同 [`blur`],但平面以外是 0(`abyss-policy = none`)。
 pub(super) fn blur_abyss_none(plane: &mut [[f32; 4]], w: usize, h: usize, sigma_x: f32, sigma_y: f32) {
-    run(plane, w, h, sigma_x, sigma_y, true);
+    run(plane, w, h, sigma_x, sigma_y, true, 0);
 }
 
-fn run(plane: &mut [[f32; 4]], w: usize, h: usize, sigma_x: f32, sigma_y: f32, none: bool) {
+fn run(plane: &mut [[f32; 4]], w: usize, h: usize, sigma_x: f32, sigma_y: f32, none: bool, filter: u32) {
     if w == 0 || h == 0 {
         return;
     }
-    let (x, y) = (Line::new(sigma_x), Line::new(sigma_y));
+    let (x, y) = (Line::new(sigma_x, filter), Line::new(sigma_y, filter));
     // 用 std 執行緒而不是 rayon:呼叫端在 rayon 工作裡用 `OnceLock` 包住這一步,在裡面偷工作會重入而卡死。
     let threads = std::thread::available_parallelism().map_or(1, |n| n.get());
     std::thread::scope(|scope| {

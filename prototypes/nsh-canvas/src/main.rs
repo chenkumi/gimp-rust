@@ -21,6 +21,7 @@ fn main() -> impl std::process::Termination {
         app_core::prefs::set_prefs_file(dir.join("preferences"));
         app_core::templates::set_templates_file(dir.join("templates"));
         app_core::tool_presets::set_presets_file(dir.join("tool-presets"));
+        app_core::filter_presets::set_file(dir.join("filter-presets"));
         app_core::dynamics_files::set_dir(dir.join("dynamics"));
         app_core::mypaint_brushes::set_user_dir(dir.join("mypaint-brushes"));
         if let Err(e) = app_core::load_plugins(&dir.join("plug-ins")) {

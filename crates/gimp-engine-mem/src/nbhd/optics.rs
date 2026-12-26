@@ -8,12 +8,12 @@
 
 use std::sync::OnceLock;
 
-use gimp_engine::extension::Args;
-use gimp_engine::Rect;
+use gimp_engine::extension::{Args, ParamSpec, ParamType};
+use gimp_engine::{Rect, Value};
 
 use super::more::{sample, Sampler};
 use super::{arg, bool_param, float_param, info, int_param, pixelwise, premultiply, unpremultiply, Abyss, NbhdProc, TileFn, Win};
-use crate::colorprocs::Space;
+use crate::colorprocs::{convert, Space};
 use crate::gegl_random::GeglRandom;
 
 /// `calc_undistorted_coords`:點折回第一個扇形。
@@ -98,6 +98,14 @@ fn catmull(d: f64) -> [f64; 4] {
 fn lens_distortion(args: &Args) -> TileFn {
     let (main, edge, zoom) = (arg(args, "main", 0.0), arg(args, "edge", 0.0), arg(args, "zoom", 0.0));
     let (shift_x, shift_y, brighten) = (arg(args, "x-shift", 0.0), arg(args, "y-shift", 0.0), arg(args, "brighten", 0.0));
+    // 圖層以外取樣到的顏色;GEGL 的預設是 "none"(透明)。
+    let background = match args.get("bg-color") {
+        Some(Value::Color(c)) => {
+            let rgb = convert([c.r, c.g, c.b], Space::NonLinear, Space::Linear);
+            premultiply([rgb[0], rgb[1], rgb[2], c.a])
+        }
+        _ => [0.0; 4],
+    };
     pixelwise(move |win, x, y| {
         let (w, h) = (win.layer.w as f64, win.layer.h as f64);
         let norm = 4.0 / (w * w + h * h);
@@ -116,10 +124,7 @@ fn lens_distortion(args: &Args) -> TileFn {
             let y = iy as i64 - 1 + j as i64;
             for (i, kx) in wx.iter().enumerate() {
                 let x = ix as i64 - 1 + i as i64;
-                if x < 0 || y < 0 || x >= win.layer.w as i64 || y >= win.layer.h as i64 {
-                    continue;
-                }
-                let p = premultiply(win.raw(x as i32, y as i32));
+                let p = if x < 0 || y < 0 || x >= win.layer.w as i64 || y >= win.layer.h as i64 { background } else { premultiply(win.raw(x as i32, y as i32)) };
                 for c in 0..4 {
                     sum[c] += p[c] as f64 * kx * ky;
                 }
@@ -326,6 +331,7 @@ pub(super) fn procs() -> Vec<NbhdProc> {
                     float_param("x-shift", "Shift X", 0.0, (-100.0, 100.0)),
                     float_param("y-shift", "Shift Y", 0.0, (-100.0, 100.0)),
                     float_param("brighten", "Brighten", 0.0, (-100.0, 100.0)),
+                    ParamSpec { name: "bg-color".into(), label: "Background color".into(), ty: ParamType::Color, default: Some(Value::Color(gimp_engine::Rgba { r: 0.0, g: 0.0, b: 0.0, a: 0.0 })), range: None },
                 ],
             ),
             margin: whole,

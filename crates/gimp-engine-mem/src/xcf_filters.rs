@@ -79,7 +79,7 @@ const SAME: &[(&str, &str, &[(&str, Kind)])] = &[
     ("gimp:noise-rgb", "gegl:noise-rgb", &[("correlated", B), ("independent", B), ("linear", B), ("gaussian", B), ("red", F), ("green", F), ("blue", F), ("alpha", F), ("seed", U)]),
     ("gimp:noise-spread", "gegl:noise-spread", &[("amount-x", I), ("amount-y", I), ("seed", U)]),
     ("gimp:offset", "gimp:offset", &[("type", E), ("x", I), ("y", I)]),
-    ("gimp:pixelize", "gegl:pixelize", &[("size-x", I), ("size-y", I), ("offset-x", I), ("offset-y", I)]),
+    ("gimp:pixelize", "gegl:pixelize", &[("size-x", I), ("size-y", I), ("offset-x", I), ("offset-y", I), ("norm", E), ("ratio-x", F), ("ratio-y", F)]),
     ("gimp:polar-coordinates", "gegl:polar-coordinates", &[("depth", F), ("angle", F), ("bw", B), ("top", B), ("polar", B), ("pole-x", I), ("pole-y", I), ("middle", B)]),
     ("gimp:posterize", "gimp:posterize", &[("levels", I)]),
     ("gimp:ripple", "gegl:ripple", &[("amplitude", F), ("period", F), ("phi", F), ("angle", F), ("sampler-type", E), ("wave-type", E), ("abyss-policy", E), ("tileable", B)]),
@@ -87,7 +87,7 @@ const SAME: &[(&str, &str, &[(&str, Kind)])] = &[
     ("gimp:spherize", "gegl:spherize", &[("mode", E), ("angle-of-view", F), ("curvature", F), ("amount", F), ("sampler-type", E)]),
     ("gimp:stretch-contrast", "gegl:stretch-contrast", &[("keep-colors", B), ("perceptual", B)]),
     ("gimp:threshold-alpha", "gimp:threshold-alpha", &[("value", F)]),
-    ("gimp:unsharp-mask", "gegl:unsharp-mask", &[("std-dev", F), ("scale", F)]),
+    ("gimp:unsharp-mask", "gegl:unsharp-mask", &[("std-dev", F), ("scale", F), ("threshold", F)]),
     ("gimp:vignette", "gegl:vignette", &[("shape", E), ("radius", F), ("softness", F), ("gamma", F), ("proportion", F), ("squeeze", F), ("x", F), ("y", F), ("rotation", F)]),
     ("gimp:waves", "gegl:waves", &[("x", F), ("y", F), ("amplitude", F), ("period", F), ("phi", F), ("aspect", F), ("sampler-type", E), ("clamp", B)]),
     ("gimp:whirl-pinch", "gegl:whirl-pinch", &[("whirl", F), ("pinch", F), ("radius", F)]),
@@ -101,7 +101,7 @@ const SAME: &[(&str, &str, &[(&str, Kind)])] = &[
     ("gimp:tile-seamless", "gegl:tile-seamless", &[]),
     ("gimp:bayer-matrix", "gegl:bayer-matrix", &[("subdivisions", I), ("x-scale", I), ("y-scale", I), ("rotation", E), ("reflect", B), ("amplitude", F), ("offset", F), ("exponent", F), ("x-offset", I), ("y-offset", I)]),
     ("gimp:sinus", "gegl:sinus", &[("x-scale", F), ("y-scale", F), ("complexity", F), ("seed", U), ("tiling", B), ("perturbation", B), ("blend-mode", E), ("blend-power", F)]),
-    ("gimp:maze", "gegl:maze", &[("x", I), ("y", I), ("tileable", B), ("seed", U)]),
+    ("gimp:maze", "gegl:maze", &[("x", I), ("y", I), ("algorithm-type", E), ("tileable", B), ("seed", U)]),
     ("gimp:softglow", "gegl:softglow", &[("glow-radius", F), ("brightness", F), ("sharpness", F)]),
     ("gimp:photocopy", "gegl:photocopy", &[("mask-radius", F), ("sharpness", F), ("black", F), ("white", F)]),
     ("gimp:apply-lens", "gegl:apply-lens", &[("refraction-index", F), ("keep-surroundings", B)]),
@@ -217,13 +217,15 @@ pub fn to_gimp(name: &str, args: &[(String, Value)]) -> (String, &'static str, V
             .collect();
         for key in ["color", "color1", "color2", "fg-color", "bg-color", "joints-color", "light-color", "value"] {
             if let Some(c) = color_of(args, key) {
-                props.push((key.into(), Prop::Color(c)));
+                // 這兩個運算的背景色屬性叫 `background`。
+                let gimp_key = if key == "bg-color" && matches!(name, "gimp:pixelize" | "gimp:lens-distortion") { "background" } else { key };
+                props.push((gimp_key.into(), Prop::Color(c)));
             }
         }
         // 我們固定透明的背景色(GEGL 有自己的預設色)。
         match name {
             "gimp:cubism" => props.push(("bg-color".into(), Prop::Color([0.0; 4]))),
-            "gimp:lens-distortion" => props.push(("background".into(), Prop::Color([0.0; 4]))),
+            "gimp:lens-distortion" if color_of(args, "bg-color").is_none() => props.push(("background".into(), Prop::Color([0.0; 4]))),
             _ => {}
         }
         return done(op, props);
@@ -241,7 +243,10 @@ pub fn to_gimp(name: &str, args: &[(String, Value)]) -> (String, &'static str, V
             let sigma = box_sigma(v("radius", 5.0));
             done("gegl:gaussian-blur", vec![float("std-dev-x", sigma), float("std-dev-y", sigma)])
         }
-        "gimp:gaussian-blur-fir" => done("gegl:gaussian-blur", vec![float("std-dev-x", v("std-dev-x", 1.5)), float("std-dev-y", v("std-dev-y", 1.5)), ("filter".into(), Prop::Enum(0))]),
+        "gimp:gaussian-blur-fir" => {
+            let e = |k: &str, d: f64| (k.to_owned(), Prop::Enum(v(k, d) as i32));
+            done("gegl:gaussian-blur", vec![float("std-dev-x", v("std-dev-x", 1.5)), float("std-dev-y", v("std-dev-y", 1.5)), e("filter", 0.0), e("abyss-policy", 1.0)])
+        }
         "gimp:extract-component" => {
             let gegl = COMPONENTS.get(v("component", 0.0) as usize).copied().unwrap_or(0);
             done("gegl:component-extract", vec![("component".into(), Prop::Enum(gegl)), ("invert".into(), Prop::Bool(v("invert", 0.0) != 0.0)), ("linear".into(), Prop::Bool(v("linear", 0.0) != 0.0))])
@@ -444,7 +449,7 @@ pub fn from_gimp(op: &str, props: &[(String, Prop)]) -> (String, Args) {
             if num("filter").is_none() && x == y && (box_sigma(r * 3.0) - x).abs() < 1e-4 {
                 return pairs("gimp:gaussian-blur", vec![("radius", r * 3.0)]);
             }
-            return pairs("gimp:gaussian-blur-fir", vec![("std-dev-x", x), ("std-dev-y", y)]);
+            return pairs("gimp:gaussian-blur-fir", vec![("std-dev-x", x), ("std-dev-y", y), ("filter", num("filter").unwrap_or(0.0)), ("abyss-policy", num("abyss-policy").unwrap_or(1.0))]);
         }
         "gegl:color-to-alpha" => {
             let c = color("color").unwrap_or([1.0; 4]);
@@ -469,8 +474,9 @@ pub fn from_gimp(op: &str, props: &[(String, Prop)]) -> (String, Args) {
     let same = SAME.iter().find(|(_, gimp, _)| *gimp == op);
     let mut args = Args::new();
     for (k, prop) in props {
+        let k = if k == "background" && matches!(op, "gegl:pixelize" | "gegl:lens-distortion") { "bg-color" } else { k.as_str() };
         // 只留我們有的參數。
-        if same.is_some_and(|(.., table)| !k.starts_with("color") && *k != "value" && !k.ends_with("-color") && !table.iter().any(|(n, _)| n == k)) {
+        if same.is_some_and(|(.., table)| !k.starts_with("color") && k != "value" && !k.ends_with("-color") && !table.iter().any(|(n, _)| *n == k)) {
             continue;
         }
         let value = match prop {
@@ -482,7 +488,7 @@ pub fn from_gimp(op: &str, props: &[(String, Prop)]) -> (String, Args) {
             Prop::Color(c) => color_value(*c),
             Prop::Config(_) => continue,
         };
-        args.extend([(k.clone(), value)]);
+        args.extend([(k.to_owned(), value)]);
     }
     (same.map_or(op, |(ours, ..)| *ours).to_owned(), args)
 }

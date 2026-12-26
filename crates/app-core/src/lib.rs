@@ -41,6 +41,7 @@ pub mod prefs;
 pub mod color_history;
 pub mod color_scales;
 pub mod dynamics_files;
+pub mod filter_presets;
 pub mod recent;
 pub mod resources;
 pub mod scripts;
@@ -1855,12 +1856,36 @@ impl Session {
     fn procedure_command(&self, proc: &'static str, args: Vec<(&'static str, f64)>) -> Option<Command> {
         let layer = self.model().layers.iter().find(|l| l.active)?.id;
         let mut filter = ProcedureCall::new(proc);
+        // Split view(只用於預覽):`split-side` 是濾鏡結果所在的一側(1 左、2 右、3 上、4 下),`split-at` 是分界(0..1)。
+        let number = |key: &str| args.iter().find(|(k, _)| *k == key).map(|&(_, v)| v);
+        let (side, at) = (number("split-side").unwrap_or(0.0) as u32, number("split-at").unwrap_or(0.5));
+        let region = if side == 0 { None } else { self.split_region(layer, side, at) };
+        let mut args: Vec<(&'static str, f64)> = args.into_iter().filter(|(k, _)| !matches!(*k, "split-side" | "split-at")).collect();
+        // 範圍限定走混合路徑(效果遮罩),逐像素濾鏡才會遵守它。
+        if region.is_some() && !args.iter().any(|(k, _)| *k == "filter-opacity") {
+            args.push(("filter-opacity", 100.0));
+        }
         filter.args = args.into_iter().map(|(k, v)| (k.into(), if matches!(k, "color" | "color1" | "color2" | "fg-color" | "bg-color" | "joints-color" | "light-color" | "line-color") { Value::Color(self.menu_color(v)) } else if matches!(k, "aux" | "aux2") { Value::Layer(LayerId(v as u64)) } else { Value::Float(v) })).collect();
         // Gradient Map / Palette Map take the colours of the active gradient / palette.
         if matches!(proc, "gimp:gradient-map" | "gimp:palette-map") {
             filter.args.push(("colors".into(), Value::List(self.map_colors(proc == "gimp:gradient-map").into_iter().map(Value::Color).collect())));
         }
-        Some(Command::ApplyFilter { doc: self.0.doc, layer, filter, region: None })
+        Some(Command::ApplyFilter { doc: self.0.doc, layer, filter, region })
+    }
+
+    /// Split view 的濾鏡側(文件座標)。
+    fn split_region(&self, layer: LayerId, side: u32, at: f64) -> Option<Rect> {
+        let info = self.0.engine.document(self.0.doc).ok()?;
+        let l = find_layer(&info.layers, layer)?;
+        let (x, y, w, h) = (l.offset.x, l.offset.y, l.size.w, l.size.h);
+        let at = at.clamp(0.0, 1.0);
+        let (cw, ch) = ((w as f64 * at).round() as u32, (h as f64 * at).round() as u32);
+        Some(match side {
+            1 => Rect::new(x, y, cw, h),
+            2 => Rect::new(x + cw as i32, y, w - cw, h),
+            3 => Rect::new(x, y, w, ch),
+            _ => Rect::new(x, y + ch as i32, w, h - ch),
+        })
     }
 
     fn map_colors(&self, gradient: bool) -> Vec<Rgba> {
@@ -1965,6 +1990,12 @@ impl Session {
             1 => Rgba { r: 1.0, g: 1.0, b: 1.0, a: 1.0 },
             2 => self.host().foreground(),
             3 => self.host().background(),
+            4 => Rgba { r: 0.0, g: 0.0, b: 0.0, a: 0.0 },
+            // 從影像點選的顏色:`PICKED_COLOR` + 0xRRGGBB。
+            v if v >= PICKED_COLOR as i64 => {
+                let c = |shift: u32| ((v >> shift) & 0xff) as f32 / 255.0;
+                Rgba { r: c(16), g: c(8), b: c(0), a: 1.0 }
+            }
             _ => Rgba { r: 0.0, g: 0.0, b: 0.0, a: 1.0 },
         }
     }
@@ -1981,7 +2012,7 @@ impl Session {
                     Value::Float(v) => *v,
                     Value::Int(v) => *v as f64,
                     Value::Bool(v) => *v as i64 as f64,
-                    Value::Color(c) => (0..4).find(|&i| self.menu_color(i as f64) == *c).map_or(-1.0, |i| i as f64),
+                    Value::Color(c) => (0..5).find(|&i| self.menu_color(i as f64) == *c).map_or_else(|| picked_color(*c), |i| i as f64),
                     _ => return None,
                 };
                 Some((k.clone(), v))
@@ -2015,6 +2046,11 @@ impl Session {
         self.host().preview_filter(label, command);
     }
 
+    /// 這個濾鏡能不能留在效果堆疊裡(混合選項只有這種濾鏡有)。
+    pub fn effect_capable(&self, proc: &str) -> bool {
+        self.0.engine.procedures().iter().any(|p| p.name == proc && p.effect_capable)
+    }
+
     /// Like [`Self::preview_procedure`] but as a non-destructive filter on top of the layer's stack (GIMP's dialogs
     /// without "Merge filter"). For a filter that cannot stay editable, it is the merged one; a selection becomes the
     /// filter's mask.
@@ -2022,7 +2058,8 @@ impl Session {
         let capable = self.0.engine.procedures().iter().any(|p| p.name == proc && p.effect_capable);
         let merged = !capable;
         let command = self.procedure_command(proc, args).map(|c| match c {
-            Command::ApplyFilter { doc, layer, filter, .. } if !merged => Command::AddEffect { doc, layer, filter, at: None },
+            // 分割預覽要限定範圍,只能走 `ApplyFilter`;提交前前端會不帶分割再送一次。
+            Command::ApplyFilter { doc, layer, filter, region: None } if !merged => Command::AddEffect { doc, layer, filter, at: None },
             c => c,
         });
         self.host().preview_filter(label, command);
@@ -4638,6 +4675,14 @@ fn space_patch(composite: bool, space: Option<gimp_engine::BlendSpace>) -> Layer
     } else {
         LayerPatch { blend_space: Some(space), ..Default::default() }
     }
+}
+
+/// 顏色參數在對話框裡是一個數字:小值是固定選項,其餘是 `PICKED_COLOR` + 0xRRGGBB。
+pub const PICKED_COLOR: u32 = 0x0100_0000;
+
+pub fn picked_color(c: Rgba) -> f64 {
+    let byte = |v: f32| (v.clamp(0.0, 1.0) * 255.0).round() as u32;
+    (PICKED_COLOR + (byte(c.r) << 16 | byte(c.g) << 8 | byte(c.b))) as f64
 }
 
 /// The layer `id` anywhere in the layer tree.

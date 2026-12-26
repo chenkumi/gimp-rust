@@ -137,9 +137,9 @@
 - [ ] Gfig(P3・L)
 - [ ] Gradient Flare(P3・L)
 - [x] Tile(Filters > Map)(P2・S)
-- [ ] 濾鏡預設組(儲存、載入、匯入、匯出設定)(P2・M)
-- [ ] 濾鏡對話框的分割預覽(Split view)(P2・M)
-- [ ] 濾鏡對話框的混合選項(P2・M)
+- [x] 濾鏡預設組(儲存、載入、匯入、匯出設定)(P2・M)
+- [x] 濾鏡對話框的分割預覽(Split view)(P2・M)
+- [x] 濾鏡對話框的混合選項(P2・M)
 - [ ] 最近使用的濾鏡清單(目前只記最後一個)(P3・S)
 - [ ] 色階與曲線互轉(Edit these settings as…)(P3・S)
 - [ ] 曲線類型切換(P3・S)
@@ -165,10 +165,10 @@
 
 以引擎回報的參數比對同名 GEGL 運算;以顏色分量或圖層尺寸取代的不列。
 
-- [ ] Unsharp Mask:threshold(P2・S)
-- [ ] Pixelize:形狀、長寬比例、背景色(P2・S)
-- [ ] Lens Distortion:背景色(P2・S)
-- [ ] Maze:演算法(Prim)(P2・S)
+- [x] Unsharp Mask:threshold(P2・S)
+- [x] Pixelize:形狀、長寬比例、背景色(P2・S)
+- [x] Lens Distortion:背景色(P2・S)
+- [x] Maze:演算法(Prim)(P2・S)
 - [ ] Apply Lens、Cubism:背景色(P3・S)
 - [ ] Recursive Transform:多個矩陣、fade color(P3・S)
 - [ ] Variable Blur:levels、gamma(P3・S)
@@ -177,7 +177,7 @@
 - [ ] Color to Grayscale、Stress:rgamma(P3・S)
 - [ ] Plasma、Solid Noise、Sinus、Spiral、Diffraction、Panorama:自訂寬高(目前固定圖層大小)(P3・S)
 - [ ] Checkerboard:輸出格式(P3・S)
-- [ ] Gaussian Blur:X / Y 個別大小、filter、abyss policy、clip extent(P2・S)
+- [x] Gaussian Blur:X / Y 個別大小、filter、abyss policy、clip extent(P2・S)
 - [ ] Median Blur:high precision(P3・S)
 
 ## 5. 匯出與匯入
@@ -399,8 +399,8 @@
 - [ ] 路徑:鎖定筆劃、位置與可見性(P3・S)
 - [ ] 直方圖:唯一顏色數(P3・S)
 - [ ] 選取工具:Alt 拖曳移動選取框、Ctrl+Alt 移動像素、Shift+Alt 複製像素(P2・S)
-- [ ] Color to Alpha:從影像點選透明 / 不透明門檻(P2・S)
-- [ ] 濾鏡對話框:從影像點選顏色與座標、New seed 按鈕(P2・S)
+- [ ] Color to Alpha:從影像點選透明 / 不透明門檻(P2・S)(已實作,畫布點選待實機驗證)
+- [ ] 濾鏡對話框:從影像點選顏色與座標、New seed 按鈕(P2・S)(已實作,畫布點選待實機驗證)
 - [ ] Curves:輸入 / 輸出數值欄、同時在所有通道加控制點、在影像上定位曲線位置(P3・S)
 - [ ] Brightness-Contrast:Edit these settings as Levels(P3・S)
 - [ ] Color Balance、Hue-Saturation:重設目前範圍(P3・S)
