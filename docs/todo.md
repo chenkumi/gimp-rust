@@ -89,7 +89,7 @@
 
 **動畫**
 
-- [ ] Playback(動畫播放)(P2・M)
+- [x] Playback(動畫播放)(P2・M)
 - [x] Unoptimize(P2・M)
 - [x] Optimize (Difference)(P2・M)
 - [x] Optimize (for GIF)(P2・M)

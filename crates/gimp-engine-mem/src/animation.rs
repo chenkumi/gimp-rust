@@ -43,7 +43,8 @@ fn disposal_tag(at: &str) -> Option<(bool, usize)> {
     [("(combine)", false), ("(replace)", true)].into_iter().find(|(t, _)| at.get(..t.len()).is_some_and(|s| s.eq_ignore_ascii_case(t))).map(|(t, r)| (r, t.len()))
 }
 
-fn duration(name: &str) -> u32 {
+/// 圖層名稱上的影格時間(`(100ms)`;沒寫就是 100)。
+pub fn duration(name: &str) -> u32 {
     name.char_indices().find_map(|(i, _)| ms_tag(&name.as_bytes()[i..])).map(|t| t.0).filter(|&ms| ms > 0).unwrap_or(100)
 }
 

@@ -8160,11 +8160,109 @@ fn set_colormap() {
     session().run_command("Set Colormap", |doc| gimp_engine::Command::EditColormap { doc, change: gimp_engine::command::ColormapChange::Replace(colors) });
 }
 
+/// Filters > Animation > Playback: the composed frames and where playback is.
+#[derive(Clone, Default, PartialEq)]
+struct Playback(Option<std::rc::Rc<Film>>);
+
+#[derive(PartialEq)]
+struct Film {
+    size: (u32, u32),
+    frames: Vec<(u32, ImageSrc)>,
+}
+
+#[derive(Clone, Copy, Default, PartialEq)]
+struct PlayState {
+    frame: usize,
+    playing: bool,
+    /// Index into [`PLAY_SPEEDS`].
+    speed: usize,
+}
+
+const PLAY_SPEEDS: [(&str, f64); 5] = [("0.25×", 0.25), ("0.5×", 0.5), ("1×", 1.0), ("2×", 2.0), ("4×", 4.0)];
+
+fn play_animation() {
+    match session().animation_frames((480, 360)) {
+        Ok((size, frames)) => {
+            let frames = frames
+                .into_iter()
+                .map(|(ms, mut pixels)| {
+                    over_checks(&mut pixels, size.0, &renderer::checks_of(global::<Checks>().get().0, 0, check_rgb(global::<CheckColors>().get().0)));
+                    (ms, ImageSrc::rgba(size.0, size.1, pixels))
+                })
+                .collect();
+            global::<PlayState>().set(PlayState { frame: 0, playing: true, speed: 2 });
+            global::<Playback>().set(Playback(Some(std::rc::Rc::new(Film { size, frames }))));
+        }
+        Err(e) => global::<FileStatus>().set(FileStatus(format!("Playback failed: {e}"))),
+    }
+}
+
+fn step_frame(by: usize) {
+    let Some(film) = global::<Playback>().get_untracked().0 else { return };
+    let mut state = global::<PlayState>().get_untracked();
+    state.frame = (state.frame + by) % film.frames.len().max(1);
+    global::<PlayState>().set(state);
+}
+
+fn playback_dialog() -> impl IntoElement {
+    let close = || global::<Playback>().set(Playback(None));
+    let edit = |f: &dyn Fn(&mut PlayState)| {
+        let mut state = global::<PlayState>().get_untracked();
+        f(&mut state);
+        global::<PlayState>().set(state);
+    };
+    let content = panel()
+        .child(when(|| true, move || {
+            let waited = Cell::new(0.0);
+            set_interval(Duration::from_millis(10), move || {
+                let state = global::<PlayState>().get_untracked();
+                let Some(film) = global::<Playback>().get_untracked().0 else { return };
+                if !state.playing {
+                    return;
+                }
+                waited.set(waited.get() + 10.0 * PLAY_SPEEDS[state.speed].1);
+                if waited.get() >= f64::from(film.frames[state.frame].0) {
+                    waited.set(0.0);
+                    step_frame(1);
+                }
+            });
+            let size = || global::<Playback>().get().0.map_or((1, 1), |f| f.size);
+            image(move || {
+                let at = global::<PlayState>().get().frame;
+                global::<Playback>().get().0.and_then(|f| f.frames.get(at).map(|f| f.1.clone())).unwrap_or_else(|| ImageSrc::rgba(1, 1, vec![0; 4]))
+            })
+            .w(move || Length::from(px(size().0 as f32)))
+            .h(move || Length::from(px(size().1 as f32)))
+        }))
+        .child(text(|| {
+            let at = global::<PlayState>().get().frame;
+            global::<Playback>().get().0.map_or_else(String::new, |f| format!("Frame {} of {} ({} ms)", at + 1, f.frames.len(), f.frames.get(at).map_or(0, |f| f.0)))
+        })
+        .text_color(rgb(MUTED())))
+        .child({
+            let mut row = radio_row();
+            for (i, (name, _)) in PLAY_SPEEDS.iter().enumerate() {
+                row = row.child(radio_chip(move || (*name).into(), move || global::<PlayState>().get().speed == i, move || edit(&|s| s.speed = i)));
+            }
+            row
+        })
+        .child(button_row()
+            .child(chip(|| "Rewind".into(), || false, move || edit(&|s| s.frame = 0)))
+            .child(chip(|| "Step".into(), || false, move || {
+                edit(&|s| s.playing = false);
+                step_frame(1);
+            }))
+            .child(chip(move || if global::<PlayState>().get().playing { "Pause".into() } else { "Play".into() }, || false, move || edit(&|s| s.playing = !s.playing)))
+            .child(chip(|| "Close".into(), || false, close)));
+    overlay(|| global::<Playback>().get().0.is_some(), "Animation Playback", close, content)
+}
+
 fn animation_entries() -> Vec<Entry> {
     use gimp_engine::command::AnimationOp as Op;
     [("Optimize (for GIF)", Op::Optimize), ("Optimize (Difference)", Op::OptimizeDifference), ("Unoptimize", Op::Unoptimize), ("Remove Backdrop", Op::RemoveBackdrop), ("Find Backdrop", Op::FindBackdrop)]
         .into_iter()
         .map(|(label, op)| entry(label, move || animation_filter(op)))
+        .chain([entry("Playback…", play_animation)])
         .collect()
 }
 
@@ -13869,6 +13967,7 @@ pub fn App() -> impl IntoElement {
             .child(import_dialog())
             .child(mismatch_dialog())
             .child(form_dialog())
+            .child(playback_dialog())
         .child(palette_import_dialog())
             .child(profile_dialog())
             .child(buffers_dialog())

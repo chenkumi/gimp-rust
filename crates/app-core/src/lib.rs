@@ -1461,6 +1461,18 @@ impl Session {
         Ok(())
     }
 
+    /// Filters > Animation > Playback: every frame composed (as Unoptimize does) and scaled to fit `max`, with its
+    /// duration in milliseconds. Returns the frame size too.
+    pub fn animation_frames(&self, max: (u32, u32)) -> gimp_engine::Result<((u32, u32), Vec<(u32, Vec<u8>)>)> {
+        let film = self.animation(gimp_engine::command::AnimationOp::Unoptimize)?;
+        let Size { w, h } = film.0.engine.document(film.0.doc)?.size;
+        let scale = (max.0 as f64 / w.max(1) as f64).min(max.1 as f64 / h.max(1) as f64).min(1.0);
+        let size = (((w as f64 * scale).round() as u32).max(1), ((h as f64 * scale).round() as u32).max(1));
+        film.sync_done("playback", std::time::Instant::now());
+        let frames = film.model().layers.iter().rev().map(|l| Ok((gimp_engine_mem::frame_duration(&l.name), film.layer_preview(l.id, size.0, size.1)?))).collect::<gimp_engine::Result<_>>()?;
+        Ok((size, frames))
+    }
+
     /// Decompose to layers; the result remembers where it came from so it can be recomposed.
     pub fn decompose(&self, layer: LayerId, kind: u32, as_layers: bool) -> gimp_engine::Result<Vec<Self>> {
         let images = self.new_images(|doc| Command::Decompose { doc, layer, kind, as_layers })?;

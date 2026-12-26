@@ -179,6 +179,7 @@ mod raster_formats;
 mod xcf;
 mod avif_format;
 mod animation;
+pub use animation::duration as frame_duration;
 mod dds_format;
 mod decompose;
 mod smooth;
