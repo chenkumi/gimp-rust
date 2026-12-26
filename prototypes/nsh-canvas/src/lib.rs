@@ -12664,6 +12664,7 @@ fn filters_entries() -> Vec<Entry> {
         ),
         Entry::Sub("Render".to_owned(), vec![
             generic_filter("gimp:checkerboard", &[]),
+            generic_filter("gimp:jigsaw", &[("style", &["Square", "Curved"])]),
             generic_filter("gimp:bayer-matrix", &[("rotation", &["0°", "90°", "180°", "270°"])]),
             generic_filter("gimp:sinus", &[("blend-mode", &["Linear", "Bilinear", "Sinusoidal"])]),
             generic_filter("gimp:maze", &[("algorithm-type", &["Depth first", "Prim's algorithm"])]),

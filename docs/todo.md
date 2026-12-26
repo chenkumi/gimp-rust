@@ -84,7 +84,7 @@
 - [x] Old Photo(P2・M)
 - [ ] Lighting Effects(P2・M)
 - [x] Small Tiles(P2・M)
-- [ ] Jigsaw(P2・M)
+- [x] Jigsaw(P2・M)
 - [x] Blinds(P2・M)
 
 **動畫**

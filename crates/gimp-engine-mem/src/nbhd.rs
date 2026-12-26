@@ -39,6 +39,7 @@ mod noisegen;
 mod optics;
 mod gblur;
 mod classic;
+mod jigsaw;
 mod plugins;
 
 /// 灰階平面就地做高斯模糊(邊界夾住):PSD 遮罩的羽化。
@@ -315,6 +316,7 @@ fn info(name: &str, menu: &[&str], params: Vec<ParamSpec>) -> ProcedureInfo {
 pub fn register(r: &mut gimp_engine::ProcedureRegistry) {
     plugins::register(r);
     classic::register(r);
+    jigsaw::register(r);
     let abyss = || int_param("border-behavior", "Border behavior", 1, (0.0, 4.0));
     let procs: Vec<NbhdProc> = vec![
         NbhdProc {
