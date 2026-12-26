@@ -5,8 +5,8 @@
 use gimp_engine::command::Value;
 use gimp_engine::extension::Args;
 
-/// 調整圖層的區塊名稱。亮度 / 對比(`brit`、`CgEd`)不在內:GIMP 的公式和 Photoshop 差很多,套了比不套更遠。
-pub const KEYS: [&[u8; 4]; 8] = [b"nvrt", b"post", b"thrs", b"levl", b"curv", b"expA", b"hue2", b"blnc"];
+/// 調整圖層的區塊名稱。亮度 / 對比只做舊版(`brit`);新版(`CgEd` 的 `useLegacy` 為否)的曲線沒有公開,不套。
+pub const KEYS: [&[u8; 4]; 9] = [b"nvrt", b"post", b"thrs", b"levl", b"curv", b"expA", b"hue2", b"blnc", b"brit"];
 
 fn word(data: &[u8], at: usize) -> Option<i64> {
     Some(u16::from_be_bytes(data.get(at..at + 2)?.try_into().ok()?) as i64)
@@ -27,6 +27,26 @@ const SAMPLES: usize = 64;
 fn level(&[low, high, out_low, out_high, gamma]: &[f64; 5], x: f64) -> f64 {
     let t = ((x * 255.0 - low) / (high - low).max(1.0)).clamp(0.0, 1.0).powf(100.0 / gamma.max(1.0));
     (out_low + t * (out_high - out_low)) / 255.0
+}
+
+/// sRGB 的編碼值與線性值互換。
+fn decode(v: f64) -> f64 {
+    if v <= 0.04045 { v / 12.92 } else { ((v + 0.055) / 1.055).powf(2.4) }
+}
+
+fn encode(v: f64) -> f64 {
+    if v <= 0.003_130_8 { v * 12.92 } else { 1.055 * v.powf(1.0 / 2.4) - 0.055 }
+}
+
+/// 三個色版共用的單一函數,取樣成 Value 曲線。
+fn curve(set: &mut impl FnMut(&str, Value), f: impl Fn(f64) -> f64) {
+    set("value-n", Value::Int(SAMPLES as i64));
+    for i in 0..SAMPLES {
+        let x = i as f64 / (SAMPLES - 1) as f64;
+        set(&format!("value-x{i}"), Value::Float(x));
+        set(&format!("value-y{i}"), Value::Float(f(x).clamp(0.0, 1.0)));
+        set(&format!("value-c{i}"), Value::Bool(true));
+    }
 }
 
 /// 區塊轉成 `(程序, 參數)`。
@@ -109,23 +129,32 @@ pub fn filter(key: &[u8], data: &[u8]) -> Option<(&'static str, Args)> {
             }
             "gimp:curves"
         }
+        // 曝光:在線性光上乘 2^曝光、加位移,再套 gamma;GIMP 的黑色階算法不同,所以取樣成曲線。
         b"expA" => {
-            // gamma 與位移沒有對應(GIMP 的黑色階和 Photoshop 的位移算法不同)。
-            if (float(data, 10)? - 1.0).abs() > 1e-6 || float(data, 6)?.abs() > 1e-6 {
-                return None;
-            }
-            set("exposure", Value::Float(float(data, 2)?));
-            "gimp:exposure"
+            let (gain, offset, gamma) = (float(data, 2)?.exp2(), float(data, 6)?, float(data, 10)?.max(0.01));
+            curve(&mut set, |x| encode((decode(x) * gain + offset).max(0.0).powf(1.0 / gamma)));
+            "gimp:curves"
+        }
+        // 舊版亮度 / 對比(沒有 `CgEd`):先加亮度,再以中灰為中心拉對比。
+        b"brit" => {
+            let (brightness, contrast) = (signed(data, 0)?, signed(data, 2)?.clamp(-100.0, 100.0));
+            let k = if contrast >= 0.0 { 100.0 / (100.0 - contrast).max(1.0) } else { (100.0 + contrast) / 100.0 };
+            curve(&mut set, |x| ((x * 255.0 + brightness - 127.5) * k + 127.5) / 255.0);
+            "gimp:curves"
         }
         b"hue2" => {
-            // 版本、上色開關、填充、上色的三個值、主色的色相 / 飽和度 / 明度;只支援主色。
+            // 版本、上色開關、填充、上色的色相 / 飽和度 / 明度、主色的三個值;各色相範圍的調整不支援。
             if *data.get(2)? != 0 {
-                return None;
+                set("hue", Value::Float((signed(data, 4)? + 360.0) % 360.0));
+                set("saturation", Value::Float(signed(data, 6)?));
+                set("lightness", Value::Float(signed(data, 8)?));
+                "gimp:colorize"
+            } else {
+                for (name, at) in [("hue", 10), ("saturation", 12), ("lightness", 14)] {
+                    set(name, Value::Float(signed(data, at)?));
+                }
+                "gimp:hue-saturation"
             }
-            for (name, at) in [("hue", 10), ("saturation", 12), ("lightness", 14)] {
-                set(name, Value::Float(signed(data, at)?));
-            }
-            "gimp:hue-saturation"
         }
         b"blnc" => {
             for (r, range) in ["shadows", "midtones", "highlights"].into_iter().enumerate() {
@@ -161,6 +190,12 @@ mod tests {
         let (_, args) = filter(b"curv", &curve).unwrap();
         assert_eq!((&args["red-x0"], &args["red-y0"]), (&Value::Float(0.0), &Value::Float(1.0)));
         assert!(!args.contains_key("value-n"));
-        assert!(filter(b"hue2", &[0, 2, 1, 0]).is_none(), "colorize is not supported");
+        // 上色:色相轉成 0..360。
+        let colorize = [&[0, 2, 1, 0][..], &words(&[0xff8a, 45, 14, 0, 0, 0])].concat();
+        let (name, args) = filter(b"hue2", &colorize).unwrap();
+        assert_eq!((name, &args["hue"], &args["saturation"]), ("gimp:colorize", &Value::Float(242.0), &Value::Float(45.0)));
+        // 舊版亮度:整條曲線往上移。
+        let (_, args) = filter(b"brit", &words(&[51, 0, 127, 0])).unwrap();
+        assert_eq!((&args["value-y0"], &args["value-y63"]), (&Value::Float(0.2), &Value::Float(1.0)));
     }
 }

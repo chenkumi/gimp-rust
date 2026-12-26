@@ -447,6 +447,8 @@ fn record(r: &mut Reader, total: &mut u64, psb: bool) -> Result<Record> {
             b"lmfx" => styles = Some(body.data.to_vec()),
             b"lfx2" | b"lfxs" if styles.is_none() => styles = Some(body.data.to_vec()),
             b"artb" | b"artd" | b"abdd" => artboard = Some(body.data.to_vec()),
+            // 新版亮度 / 對比:`brit` 只是相容用的舊值,不套。
+            b"CgEd" if !body.data.windows(14).any(|w| w == b"useLegacybool\x01") => adjust = None,
             b"SoCo" => solid = true,
             k if psd_adjustments::KEYS.iter().any(|a| a[..] == *k) => adjust = Some((k.try_into().map_err(|_| bad())?, body.data.to_vec())),
             b"vmsk" | b"vsms" => vector = true,
