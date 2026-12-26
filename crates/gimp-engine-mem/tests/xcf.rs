@@ -422,3 +422,24 @@ fn a_knockout_layer_punches_through_and_survives_a_file() {
     let d = e2.execute(Command::OpenDocument { path }).unwrap().created_docs[0];
     assert_eq!(e2.document(d).unwrap().layers[0].flags.knockout, Some(0));
 }
+
+/// 剪裁底層的填色不透明度:底層自己淡掉,剪裁上來的圖層照原覆蓋率;隨 XCF 存回。
+#[test]
+fn a_faded_clipping_base_keeps_its_coverage_for_the_layers_above() {
+    let e = MemEngine::new();
+    let doc = doc_with_layers(&e, 8, 8);
+    let ids: Vec<_> = e.document(doc).unwrap().layers.iter().map(|l| l.id).collect();
+    let (top, bottom) = (ids[0], ids[1]);
+    let show = LayerPatch { visible: Some(true), opacity: Some(1.0), blend: Some(BlendMode::Normal), offset: Some(Point { x: 4, y: 0 }), clip_to_backdrop: Some(true), ..Default::default() };
+    e.execute(Command::SetLayer { doc, layer: top, patch: show }).unwrap();
+    e.execute(Command::Fill { doc, layer: top, color: Rgba { r: 0.0, g: 1.0, b: 0.0, a: 1.0 } }).unwrap();
+    e.execute(Command::SetLayer { doc, layer: bottom, patch: LayerPatch { clip_fill: Some(Some(0)), ..Default::default() } }).unwrap();
+    let data = e.flatten(doc).unwrap().data;
+    assert_eq!(data[3], 0, "the base alone is faded out");
+    assert_eq!(data[4 * 4..4 * 4 + 4], [0, 255, 0, 255], "the clipped layer still shows");
+    let path = tmp("clip-fill.xcf");
+    e.execute(Command::SaveDocument { doc, path: path.clone() }).unwrap();
+    let e2 = MemEngine::new();
+    let d = e2.execute(Command::OpenDocument { path }).unwrap().created_docs[0];
+    assert_eq!(e2.document(d).unwrap().layers[1].flags.clip_fill, Some(0));
+}

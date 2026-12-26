@@ -1856,6 +1856,9 @@ fn apply_inner(work: &mut Work, cmd: Command, env: &Env<'_>) -> Result<CommandOu
             if let Some(v) = patch.blend_if {
                 l.flags.blend_if = v;
             }
+            if let Some(v) = patch.clip_fill {
+                l.flags.clip_fill = v;
+            }
             if let Some(v) = patch.knockout {
                 l.flags.knockout = v;
             }

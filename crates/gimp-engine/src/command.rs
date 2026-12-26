@@ -260,6 +260,8 @@ pub struct LayerPatch {
     pub blend_if: Option<Option<crate::BlendIf>>,
     /// 淺挖空(值是填色不透明度);`Some(None)` 是取消。
     pub knockout: Option<Option<u8>>,
+    /// 剪裁底層的填色不透明度;`Some(None)` 是取消。
+    pub clip_fill: Option<Option<u8>>,
     pub blend_space: Option<Option<BlendSpace>>,
     pub composite_space: Option<Option<BlendSpace>>,
     pub opacity: Option<f32>,

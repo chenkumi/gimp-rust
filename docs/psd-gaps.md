@@ -138,7 +138,9 @@ B4–B8 `gimp-master` 也沒有轉換。
 
 **混合範圍(2026-12-26)**:圖層屬性 `LayerFlags::blend_if`,讀 PSD、隨 XCF 存讀(自家 parasite);ag-psd `blend-if` 由 24.8 → 3.0。匯出 PSD 不寫、介面沒有編輯。
 
-**淺挖空(2026-12-26)**:`LayerFlags::knockout`。群組裡的圖層挖到群組進入時的累加結果,根層挖到 Background;6 個樣本 5 個更接近(隔離群組 4.2 → 0.2、巢狀 84.7 → 0),0 變差。`knockout-shallow-nested-pt` 沒有改善;匯出 PSD 不寫。剪裁底層的填色不透明度仍未做。
+**淺挖空(2026-12-26)**:`LayerFlags::knockout`。群組裡的圖層挖到群組進入時的累加結果,根層挖到 Background;6 個樣本 5 個更接近(隔離群組 4.2 → 0.2、巢狀 84.7 → 0),0 變差。`knockout-shallow-nested-pt` 沒有改善;匯出 PSD 不寫。
+
+**剪裁底層的填色不透明度(2026-12-26)**:`LayerFlags::clip_fill`(Color Burn 等模式且整組混合時改成烘進像素)。剪裁樣本 102 個:25 個更接近、0 個變差。有樣式的剪裁底層仍未做。
 
 ## 兩個原本未解的差異(2026-12-26 查明)
 

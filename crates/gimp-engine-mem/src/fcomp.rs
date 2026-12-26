@@ -239,6 +239,29 @@ fn blend_layer(acc: &mut [f32], region: Rect, layer: &Layer) -> u32 {
     1
 }
 
+/// 對應 `composite::fade_clip_base`。
+fn fade_clip_base(acc: &mut [f32], region: Rect, base: &Layer, above: &[Layer], fill: u8) {
+    let alone = |layer: &Layer| {
+        let mut plain = layer.clone();
+        (plain.blend, plain.flags.clip_to_backdrop, plain.flags.clip_to_layer) = (BlendMode::Normal, false, false);
+        let mut out = vec![0f32; acc.len()];
+        blend_layer(&mut out, region, &plain);
+        out
+    };
+    let under = alone(base);
+    let mut uncovered = vec![1.0f32; acc.len() / 4];
+    for layer in above {
+        let shown = alone(layer);
+        for (k, p) in uncovered.iter_mut().zip(shown.chunks_exact(4)) {
+            *k *= 1.0 - p[3];
+        }
+    }
+    let lost = 1.0 - f32::from(fill) / 255.0;
+    for (i, a) in acc.iter_mut().enumerate() {
+        *a = (*a - lost * uncovered[i / 4] * under[i]).max(0.0);
+    }
+}
+
 /// 對應 `composite::draw`。
 fn draw(acc: &mut [f32], initial: Option<&[f32]>, region: Rect, layer: &Layer) -> u32 {
     let Some(fill) = layer.flags.knockout else { return blend_layer(acc, region, layer) };
@@ -362,6 +385,9 @@ pub(crate) fn compose_tile(st: &State, tx: u32, ty: u32, start: Option<(usize, &
     }
     if snapshot_at == Some(st.layers.len()) {
         snapshot = Some(to_bytes(&acc));
+    }
+    if let Some((base, fill)) = st.layers.last().and_then(|b| Some((b, b.flags.clip_fill?))) {
+        fade_clip_base(&mut acc, region, base, &st.layers[..st.layers.len() - 1], fill);
     }
     // 線性預乘 → sRGB 編碼的 BGRA8 預乘(顯示分塊)。
     let enc = linear::encode_table(linear::Light::Srgb);

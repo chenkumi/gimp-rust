@@ -261,6 +261,8 @@ const TEXT_PADDING_PARASITE: &str = "gimp-rust-text-padding";
 const BLEND_IF_PARASITE: &str = "gimp-rust-blend-if";
 /// PSD 帶來的挖空(值是填色不透明度)。
 const KNOCKOUT_PARASITE: &str = "gimp-rust-knockout";
+/// PSD 剪裁底層的填色不透明度。
+const CLIP_FILL_PARASITE: &str = "gimp-rust-clip-fill";
 /// 舊版本自己用的 parasite;GIMP 不認得。只讀,不再寫。
 const TEXT_PARASITE: &str = "gimp-rust-text-layer";
 
@@ -716,10 +718,11 @@ fn write_layer(o: &mut Out, l: &gimp_engine::LayerInfo, rgba: &PixelBuffer, mask
         para.b.push(0);
         o.prop(PROP_PARASITES, &para.b);
     }
-    if let Some(fill) = l.flags.knockout {
+    for (name, value) in [(KNOCKOUT_PARASITE, l.flags.knockout), (CLIP_FILL_PARASITE, l.flags.clip_fill)] {
+        let Some(fill) = value else { continue };
         let text = fill.to_string();
         let mut para = Out { b: Vec::new() };
-        para.string(KNOCKOUT_PARASITE);
+        para.string(name);
         para.u32(1);
         para.u32(text.len() as u32 + 1);
         para.b.extend_from_slice(text.as_bytes());
@@ -1944,7 +1947,7 @@ fn read_effects(r: &mut In, head: &Header, offsets: Vec<u64>, w: u32, h: u32, co
 /// `xcf_load_layer`:回傳圖層與它是否用感知混合空間。
 /// 回傳圖層、是否用感知混合空間,以及 `PROP_ITEM_PATH`(最上層的圖層沒有)。群組只讀屬性,像素是子層的合成結果,不看。
 fn read_layer(r: &mut In, head: &Header, compression: u8, dpi_y: f32) -> Result<(LoadedLayer, Vec<u32>)> {
-    let (mut blend_if, mut knockout) = (None, None);
+    let (mut blend_if, mut knockout, mut clip_fill) = (None, None, None);
     let mut kept = Vec::new();
     let (w, h, kind) = (r.u32()?, r.u32()?, r.u32()?);
     let name = r.string()?;
@@ -2043,6 +2046,8 @@ fn read_layer(r: &mut In, head: &Header, compression: u8, dpi_y: f32) -> Result<
                         if values.len() == 32 {
                             blend_if = Some(std::array::from_fn(|i| std::array::from_fn(|j| values[i * 8 + j])));
                         }
+                    } else if name == CLIP_FILL_PARASITE {
+                        clip_fill = String::from_utf8_lossy(body).trim().parse().ok();
                     } else if name == KNOCKOUT_PARASITE {
                         knockout = String::from_utf8_lossy(body).trim().parse().ok();
                     } else if name == TEXT_PADDING_PARASITE {
@@ -2058,7 +2063,7 @@ fn read_layer(r: &mut In, head: &Header, compression: u8, dpi_y: f32) -> Result<
         }
         r.seek(end as u64)?;
     }
-    (flags.blend_if, flags.knockout) = (blend_if, knockout);
+    (flags.blend_if, flags.knockout, flags.clip_fill) = (blend_if, knockout, clip_fill);
     if let (Some(t), Some(p)) = (text.as_mut(), padding) {
         t.padding = p;
     }

@@ -999,6 +999,10 @@ fn layer_tree(header: &Header, r: &mut Reader, total: &mut u64, dpi: f32, global
                 l.opacity *= rec.fill as f32 / 255.0;
             }
         }
+        // 剪裁底層:Color Burn 等模式的填色烘進像素(覆蓋率不變);其他模式記下來,合成時只淡化底層自己。
+        if clipping_base && rec.fill < 255 && l.effects.is_empty() && !rec.knockout && !(rec.clip_as_group && fill_towards_neutral(&mut l, rec.fill)) {
+            l.flags.clip_fill = Some(rec.fill);
+        }
         l.effects.retain(|e| e.procedure != layerdata::PATTERN_OVERLAY);
         if clipping_base && !rec.clip_as_group {
             l.extra.push(gimp_engine::extension::ExtraBlock { key: CLIP_INDEPENDENT.into(), data: Vec::new() });

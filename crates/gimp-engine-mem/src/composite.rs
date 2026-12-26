@@ -622,6 +622,9 @@ pub(crate) fn compose_tile(
     if snapshot_at == Some(st.layers.len()) {
         snapshot = Some(acc.clone());
     }
+    if let Some((base, fill)) = st.layers.last().and_then(|b| Some((b, b.flags.clip_fill?))) {
+        fade_clip_base(&mut acc, region, base, &st.layers[..st.layers.len() - 1], fill, force_general, light);
+    }
 
     profile::CPU_SNAPSHOT.fetch_add(snap_ns, std::sync::atomic::Ordering::Relaxed);
     profile::CPU_BLEND.fetch_add((t_blend.elapsed().as_nanos() as u64).saturating_sub(snap_ns), std::sync::atomic::Ordering::Relaxed);
@@ -640,6 +643,41 @@ pub(crate) fn compose_tile(
     SCRATCH.with(|s| *s.borrow_mut() = acc);
     Composed { w, h, bgra, snapshot, blends }
 }
+/// 剪裁底層的填色不透明度:`acc` 是底層以全部覆蓋率合成的結果,扣掉「底層沒被上面蓋住、又被填色淡掉」的部分:
+/// `acc − (1 − fill) · base · Π(1 − a_i)`(預乘;`a_i` 是各剪裁圖層的覆蓋率)。
+fn fade_clip_base(acc: &mut [u8], region: Rect, base: &Layer, above: &[Layer], fill: u8, force_general: bool, light: Light) {
+    let wide = light.on();
+    let (step, max) = if wide { (2, 65535.0) } else { (1, 255.0) };
+    let value = |b: &[u8], i: usize| if wide { f32::from(u16::from_le_bytes([b[i * 2], b[i * 2 + 1]])) } else { f32::from(b[i]) };
+    let alone = |layer: &Layer| {
+        let mut plain = layer.clone();
+        (plain.blend, plain.flags.clip_to_backdrop, plain.flags.clip_to_layer) = (BlendMode::Normal, false, false);
+        let mut out = vec![0u8; acc.len()];
+        blend_layer(&mut out, region, &plain, force_general, light);
+        out
+    };
+    let under = alone(base);
+    let mut uncovered = vec![1.0f32; acc.len() / step / 4];
+    for layer in above {
+        let shown = alone(layer);
+        for (p, k) in uncovered.iter_mut().enumerate() {
+            *k *= 1.0 - value(&shown, p * 4 + 3) / max;
+        }
+    }
+    let lost = 1.0 - f32::from(fill) / 255.0;
+    for (p, &k) in uncovered.iter().enumerate() {
+        for i in p * 4..p * 4 + 4 {
+            let v = (value(acc, i) - lost * k * value(&under, i)).max(0.0);
+            let v = (v + 0.5) as u16;
+            if wide {
+                acc[i * 2..i * 2 + 2].copy_from_slice(&v.to_le_bytes());
+            } else {
+                acc[i] = v as u8;
+            }
+        }
+    }
+}
+
 /// 把一個圖層疊到累加器上;回傳實際混合了幾個圖層(統計用)。穿透群組(`Layer::pass`)先存下下方的累加結果,
 /// 疊完內容後依「不透明度 × 遮罩」在兩者之間內插。
 fn blend_layer(acc: &mut Vec<u8>, region: Rect, layer: &Layer, force_general: bool, light: Light) -> u32 {
