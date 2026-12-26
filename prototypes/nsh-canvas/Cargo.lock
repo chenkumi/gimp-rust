@@ -162,11 +162,13 @@ dependencies = [
 name = "app-core"
 version = "0.0.0"
 dependencies = [
+ "flate2",
  "fontdb",
  "gimp-engine",
  "gimp-engine-mem",
  "proto-common",
  "regex",
+ "roxmltree",
  "serde_json",
 ]
 

@@ -369,13 +369,13 @@ pub fn import(path: &std::path::Path) -> Result<Imported, String> {
             add_gradient(Gradient { name: name.clone(), ..g })?;
             Ok(Imported::Gradient(name))
         }
-        "gpl" => {
-            let p = Palette::parse_gpl(&text()?, &stem)?;
+        "gpl" | "pal" | "act" | "aco" | "acb" | "ase" | "css" | "sbz" => {
+            let p = crate::palette_formats::parse(&data, &extension, &stem)?;
             let name = unused(&stem, " ", &palettes().iter().map(|p| p.name.clone()).collect::<Vec<_>>());
             add_palette(Palette { name: name.clone(), ..p })?;
             Ok(Imported::Palette(name))
         }
-        _ => Err("Only .pat, .ggr and .gpl files can be imported".into()),
+        _ => Err("Only patterns (.pat), gradients (.ggr) and palettes (.gpl, .pal, .act, .aco, .acb, .ase, .css, .sbz) can be imported".into()),
     }
 }
 
@@ -457,6 +457,13 @@ pub fn set_palette_columns(name: &str, columns: u32) -> Result<(), String> {
         p.columns = columns.min(64);
         Ok(())
     })
+}
+
+/// 加一個使用者調色盤,名稱重複時補上序號;回傳實際名稱。
+pub fn add_new_palette(p: Palette) -> Result<String, String> {
+    let name = unused(&p.name, " ", &palettes().iter().map(|p| p.name.clone()).collect::<Vec<_>>());
+    add_palette(Palette { name: name.clone(), ..p })?;
+    Ok(name)
 }
 
 fn add_palette(p: Palette) -> Result<(), String> {

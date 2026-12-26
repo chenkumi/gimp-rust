@@ -802,6 +802,22 @@ impl MemEngine {
         let st = slot.core.lock().unwrap().state().clone();
         Ok(flatten(&st))
     }
+
+    /// 合成結果的 sRGB 8 位元 RGBA(取色用)。
+    pub fn flatten_srgb8(&self, doc: DocId) -> Result<Vec<u8>> {
+        let slot = self.inner.slot(doc)?;
+        let st = slot.core.lock().unwrap().state().clone();
+        let (_, _, mut rgba) = raster_formats::to_rgba8(flatten(&st))?;
+        if st.color_space.transfer == gimp_engine::TransferFunction::Linear {
+            let table: [u8; 256] = std::array::from_fn(|i| (fcomp::encode(i as f32 / 255.0).clamp(0.0, 1.0) * 255.0 + 0.5) as u8);
+            for p in rgba.chunks_exact_mut(4) {
+                for c in &mut p[..3] {
+                    *c = table[usize::from(*c)];
+                }
+            }
+        }
+        Ok(rgba)
+    }
 }
 
 // ───────────────────────── Inner:核心邏輯 ─────────────────────────

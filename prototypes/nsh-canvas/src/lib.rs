@@ -6134,13 +6134,50 @@ struct GradientName(String);
 
 fn import_resource() {
     spawn_detached(async move {
-        let picked = FileDialog::new().title("Import").button_label("Import").filter(FileFilter::new("Brushes, patterns, gradients and palettes", ["gbr", "gpb", "gih", "vbr", "pat", "ggr", "gpl"])).open_file().await;
+        let picked = FileDialog::new().title("Import").button_label("Import").filter(FileFilter::new("Brushes, patterns, gradients and palettes", ["gbr", "gpb", "gih", "vbr", "pat", "ggr", "gpl", "pal", "act", "aco", "acb", "ase", "css", "sbz"])).open_file().await;
         match picked {
             Ok(Some(path)) => dispatch(Intent::ImportResource(path)),
             Ok(None) => {}
             Err(e) => global::<FileStatus>().set(FileStatus(format!("Import failed: {e}"))),
         }
     });
+}
+
+/// GIMP's Import Palette options (its defaults: 256 colours, interval 1).
+#[derive(Clone, PartialEq)]
+struct PaletteImport {
+    open: bool,
+    colors: f64,
+    interval: f64,
+    selection_only: bool,
+}
+
+impl Default for PaletteImport {
+    fn default() -> Self {
+        Self { open: false, colors: 256.0, interval: 1.0, selection_only: false }
+    }
+}
+
+fn palette_import_dialog() -> impl IntoElement {
+    let now = || global::<PaletteImport>().get();
+    let edit = |f: &dyn Fn(&mut PaletteImport)| {
+        let mut p = global::<PaletteImport>().get_untracked();
+        f(&mut p);
+        global::<PaletteImport>().set(p);
+    };
+    let close = move || edit(&|p| p.open = false);
+    let content = panel()
+        .min_w(px(DIALOG_W))
+        .child(text(|| "Palette from image".to_owned()).text_color(rgb(TEXT())))
+        .child(value_field("Number of colors", "", move || now().colors, (2.0, 10000.0), 1024.0, move |v| edit(&|p| p.colors = v.round())))
+        .child(value_field("Interval", "", move || now().interval, (1.0, 128.0), 128.0, move |v| edit(&|p| p.interval = v.round())))
+        .child(check_box(|| "Selected pixels only".into(), move || now().selection_only, move || edit(&|p| p.selection_only = !p.selection_only)))
+        .child(dialog_buttons(close, || "Import".into(), move || {
+            let p = global::<PaletteImport>().get_untracked();
+            close();
+            dispatch(Intent::PaletteFromImage { colors: p.colors as usize, interval: p.interval as u8, selection_only: p.selection_only });
+        }));
+    overlay(move || now().open, "Import palette", close, content)
 }
 
 fn gradient_tools() -> impl IntoElement {
@@ -6353,6 +6390,8 @@ fn palettes_section() -> impl IntoElement {
                     .child(chip(|| "New".into(), || false, || dispatch(Intent::NewPalette)))
                     .child(chip(|| "Duplicate".into(), || false, || dispatch(Intent::DuplicatePalette)))
                     .child(chip(|| "Import…".into(), || false, import_resource))
+                    .child(chip(|| "From image…".into(), || false, || global::<PaletteImport>().set(PaletteImport { open: true, ..global::<PaletteImport>().get_untracked() })))
+                    .child(chip(|| "From gradient".into(), || false, || dispatch(Intent::PaletteFromGradient { colors: global::<PaletteImport>().get_untracked().colors as usize })))
                     .child(native_dropdown(
                         button().accessibility_label("Sort palette").h(px(FIELD_H)).px_2().flex_row().items_center().bg(rgb(BTN())).child(text(|| "Sort").text_color(rgb(TEXT()))),
                         palette_sort_entries(),
@@ -13558,6 +13597,7 @@ pub fn App() -> impl IntoElement {
             .child(offset_dialog())
             .child(import_dialog())
             .child(mismatch_dialog())
+        .child(palette_import_dialog())
             .child(profile_dialog())
             .child(buffers_dialog())
             .child(shortcuts_dialog())

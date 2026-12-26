@@ -45,6 +45,7 @@ pub mod filter_presets;
 pub mod recent;
 pub mod resources;
 pub mod color_selectors;
+pub mod palette_formats;
 pub mod scripts;
 mod sample;
 pub mod stabilizer;
@@ -795,6 +796,10 @@ pub enum Intent {
     SelectPalette(String),
     /// A new, empty user palette, selected.
     NewPalette,
+    /// GIMP's Import Palette from the image (its colormap when indexed, else the visible result).
+    PaletteFromImage { colors: usize, interval: u8, selection_only: bool },
+    /// GIMP's Import Palette from the current gradient.
+    PaletteFromGradient { colors: usize },
     /// The colour of the palette the next Remove / Replace acts on (the pressed swatch).
     SelectPaletteColor(usize),
     RemovePaletteColor,
@@ -987,6 +992,8 @@ impl Intent {
             Intent::SelectGradient(_) => "select-gradient",
             Intent::SelectPalette(_) => "select-palette",
             Intent::NewPalette => "new-palette",
+            Intent::PaletteFromImage { .. } => "palette-from-image",
+            Intent::PaletteFromGradient { .. } => "palette-from-gradient",
             Intent::AddForegroundToPalette => "add-to-palette",
             Intent::SelectPaletteColor(_) => "select-palette-color",
             Intent::RemovePaletteColor => "remove-palette-color",
@@ -1958,6 +1965,31 @@ impl Session {
             3 => Rect::new(x, y, w, ch),
             _ => Rect::new(x, y + ch as i32, w, h - ch),
         })
+    }
+
+    fn palette_from_image(&self, colors: usize, interval: u8, selection_only: bool) -> Result<resources::Palette, String> {
+        let info = self.0.engine.document(self.0.doc).map_err(|e| e.to_string())?;
+        // 索引色影像直接複製色表(`gimp_palette_import_from_indexed_image`)。
+        if let Some(map) = &info.colormap {
+            let colors = map.iter().map(|&rgb| resources::PaletteColor { rgb, name: "Untitled".into() }).collect();
+            return Ok(resources::Palette { name: info.name.clone(), columns: 0, colors });
+        }
+        let rgba = self.0.engine.flatten_srgb8(self.0.doc).map_err(|e| e.to_string())?;
+        // 沒有選取時「只取選取的像素」等於全部。
+        let mask = if selection_only && info.selection_bounds.is_some() {
+            let gray = self.0.engine.selection_preview(self.0.doc, info.size.w, info.size.h).map_err(|e| e.to_string())?;
+            Some(gray.iter().step_by(4).copied().collect::<Vec<u8>>())
+        } else {
+            None
+        };
+        Ok(palette_formats::from_pixels(&info.name, &rgba, mask.as_deref(), colors.clamp(2, 10000), interval))
+    }
+
+    fn finish_palette_import(&self, made: Result<resources::Palette, String>) {
+        match made.and_then(resources::add_new_palette) {
+            Ok(name) => self.dispatch(Intent::SelectPalette(name)),
+            Err(e) => self.edit_model(|m| m.message = Some(e)),
+        }
     }
 
     fn map_colors(&self, gradient: bool) -> Vec<Rgba> {
@@ -4049,6 +4081,19 @@ impl Session {
                     Ok(()) => (m.palette, m.palette_color, m.palette_serial) = (resources::DEFAULT_PALETTE.into(), None, m.palette_serial + 1),
                     Err(e) => m.message = Some(e),
                 });
+            }
+            Intent::PaletteFromImage { colors, interval, selection_only } => {
+                let made = self.palette_from_image(colors, interval, selection_only);
+                self.finish_palette_import(made);
+            }
+            Intent::PaletteFromGradient { colors } => {
+                let made = resources::gradient(&m.gradient).ok_or_else(|| "There is no such gradient".to_owned()).map(|g| {
+                    // One lock at a time: two `host()` guards in one statement deadlock.
+                    let fg = self.host().foreground();
+                    let bg = self.host().background();
+                    palette_formats::from_gradient(&m.gradient, &g, fg, bg, colors)
+                });
+                self.finish_palette_import(made);
             }
             Intent::NewPalette => match resources::new_palette() {
                 Ok(name) => self.edit_model(|m| (m.palette, m.palette_color) = (name, None)),
