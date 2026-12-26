@@ -1853,6 +1853,9 @@ fn apply_inner(work: &mut Work, cmd: Command, env: &Env<'_>) -> Result<CommandOu
             if let Some(v) = patch.clip_to_layer {
                 l.flags.clip_to_layer = v;
             }
+            if let Some(v) = patch.blend_if {
+                l.flags.blend_if = v;
+            }
             if let Some(v) = patch.composite_union {
                 l.flags.union = v;
             }

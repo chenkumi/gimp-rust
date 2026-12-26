@@ -366,3 +366,39 @@ fn a_floating_selection_survives_a_file() {
     assert_eq!(e2.document(d).unwrap().layers.len(), 2);
     assert_eq!(e2.flatten(d).unwrap().data, before);
 }
+
+/// 混合範圍隨 XCF 存回(自家的 parasite)。
+#[test]
+fn blend_ranges_survive_a_file() {
+    let e = MemEngine::new();
+    let doc = doc_with_layers(&e, 8, 8);
+    let top = e.document(doc).unwrap().layers[0].id;
+    let ranges = [[10, 20, 200, 210, 0, 0, 255, 255]; 4];
+    let patch = LayerPatch { blend_if: Some(Some(ranges)), ..Default::default() };
+    e.execute(Command::SetLayer { doc, layer: top, patch }).unwrap();
+    let path = tmp("blend-if.xcf");
+    e.execute(Command::SaveDocument { doc, path: path.clone() }).unwrap();
+    let e2 = MemEngine::new();
+    let d = e2.execute(Command::OpenDocument { path }).unwrap().created_docs[0];
+    assert_eq!(e2.document(d).unwrap().layers[0].flags.blend_if, Some(ranges));
+}
+
+/// 本圖層與下方影像的範圍各自讓像素消失;下限與上限之間漸變。
+#[test]
+fn blend_ranges_hide_pixels_by_value() {
+    let e = MemEngine::new();
+    let doc = doc_with_layers(&e, 8, 8);
+    let top = e.document(doc).unwrap().layers[0].id;
+    e.execute(Command::SetLayer { doc, layer: top, patch: LayerPatch { visible: Some(true), opacity: Some(1.0), blend: Some(BlendMode::Normal), offset: Some(Point { x: 0, y: 0 }), ..Default::default() } }).unwrap();
+    e.execute(Command::Fill { doc, layer: top, color: Rgba { r: 0.0, g: 1.0, b: 0.0, a: 1.0 } }).unwrap();
+    let shown = |ranges| {
+        e.execute(Command::SetLayer { doc, layer: top, patch: LayerPatch { blend_if: Some(Some(ranges)), ..Default::default() } }).unwrap();
+        e.flatten(doc).unwrap().data[..4].to_vec()
+    };
+    let open = [0, 0, 255, 255, 0, 0, 255, 255];
+    // 本圖層的綠色版是 255:白色上限 200 時整層不見。
+    assert_eq!(shown([open, open, [0, 0, 200, 200, 0, 0, 255, 255], open]), [255, 0, 0, 255]);
+    // 下方是紅色(R = 255):下方範圍排除時露出下方。
+    assert_eq!(shown([open, [0, 0, 255, 255, 0, 0, 100, 100], open, open]), [255, 0, 0, 255]);
+    assert_eq!(shown([open; 4]), [0, 255, 0, 255]);
+}

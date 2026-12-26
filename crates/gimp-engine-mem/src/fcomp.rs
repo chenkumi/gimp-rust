@@ -183,6 +183,9 @@ fn blend_layer(acc: &mut [f32], region: Rect, layer: &Layer) -> u32 {
     if !layer.visible || layer.opacity <= 0.0 {
         return 0;
     }
+    if let Some(ranges) = &layer.flags.blend_if {
+        return blend_if(acc, region, layer, ranges);
+    }
     let part = intersect(region, layer.doc_rect());
     if part.is_empty() {
         return 0;
@@ -234,6 +237,29 @@ fn blend_layer(acc: &mut [f32], region: Rect, layer: &Layer) -> u32 {
         }
     }
     1
+}
+
+/// 對應 `composite::blend_if`。
+fn blend_if(acc: &mut [f32], region: Rect, layer: &Layer, ranges: &gimp_engine::BlendIf) -> u32 {
+    let mut plain = layer.clone();
+    plain.flags.blend_if = None;
+    let backdrop = acc.to_vec();
+    let n = blend_layer(acc, region, &plain);
+    if n == 0 {
+        return 0;
+    }
+    let mut alone = vec![0f32; acc.len()];
+    (plain.blend, plain.opacity) = (BlendMode::Normal, 1.0);
+    (plain.flags.clip_to_backdrop, plain.flags.clip_to_layer) = (false, false);
+    blend_layer(&mut alone, region, &plain);
+    let straight = |p: &[f32]| [0, 1, 2].map(|c| if p[3] > 0.0 { encode((p[c] / p[3]).clamp(0.0, 1.0)) * 255.0 } else { 0.0 });
+    for ((d, bk), own) in acc.chunks_exact_mut(4).zip(backdrop.chunks_exact(4)).zip(alone.chunks_exact(4)) {
+        let w = crate::blend::blend_if_weight(ranges, straight(own), straight(bk), bk[3]);
+        for (a, b) in d.iter_mut().zip(bk) {
+            *a = b + (*a - b) * w;
+        }
+    }
+    n
 }
 
 fn lerp_pass_through(acc: &mut [f32], backdrop: &[f32], region: Rect, part: Rect, group: &Layer) {

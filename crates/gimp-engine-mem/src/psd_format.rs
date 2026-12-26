@@ -398,6 +398,7 @@ struct Record {
     knockout: bool,
     /// `clbl`:剪裁上來的圖層是否和這個底層整組混合(預設是)。
     clip_as_group: bool,
+    blend_if: Option<gimp_engine::BlendIf>,
 }
 
 fn record(r: &mut Reader, total: &mut u64, psb: bool) -> Result<Record> {
@@ -428,7 +429,16 @@ fn record(r: &mut Reader, total: &mut u64, psb: bool) -> Result<Record> {
         Some((_, _, flags)) if flags & 16 != 0 => mask_parameters(&mut m, flags, channels.iter().any(|c| c.0 == -3))?,
         _ => (255, 0.0),
     };
-    extra.block()?;
+    // 混合範圍:灰階的本圖層、下方各 4 位元組,接著每個色版同樣一對;全部不限制時不記。
+    let mut ranges = extra.block()?;
+    let mut blend_if: gimp_engine::BlendIf = [[0, 0, 255, 255, 0, 0, 255, 255]; 4];
+    for group in &mut blend_if {
+        if ranges.left() < 8 {
+            break;
+        }
+        group.copy_from_slice(ranges.take(8)?);
+    }
+    let blend_if = (blend_if != [[0, 0, 255, 255, 0, 0, 255, 255]; 4]).then_some(blend_if);
     let len = extra.u8()? as usize;
     let mut name = String::from_utf8_lossy(extra.take(len)?).into_owned();
     extra.take((4 - (len + 1) % 4) % 4)?;
@@ -476,7 +486,7 @@ fn record(r: &mut Reader, total: &mut u64, psb: bool) -> Result<Record> {
             extra.take(1)?;
         }
     }
-    Ok(Record { area: rect, channels, mode, opacity, visible: flags & 2 == 0, clipping, mask, soft, adjust, solid: solid && !vector, artboard, name, section, section_mode, type_tool, styles, fill, knockout, clip_as_group })
+    Ok(Record { area: rect, channels, mode, opacity, visible: flags & 2 == 0, clipping, mask, soft, adjust, solid: solid && !vector, artboard, name, section, section_mode, type_tool, styles, fill, knockout, clip_as_group, blend_if })
 }
 
 /// 一層的像素與遮罩組成 `LoadedLayer`(群組的內容之後換掉)。
@@ -550,6 +560,7 @@ fn layer(header: &Header, r: &mut Reader, rec: &Record) -> Result<LoadedLayer> {
     out.visible = rec.visible;
     out.opacity = rec.opacity as f32 / 255.0;
     out.blend = rec.section_mode.unwrap_or(rec.mode);
+    out.flags.blend_if = rec.blend_if;
     out.flags.clip_to_backdrop = rec.clipping;
     out.flags.union = !rec.clipping;
     perceptual(&mut out);

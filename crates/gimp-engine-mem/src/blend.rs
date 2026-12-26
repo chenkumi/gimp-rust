@@ -485,6 +485,25 @@ pub(crate) fn is_extended(mode: M) -> bool {
     !matches!(mode, M::Normal | M::Multiply | M::Screen | M::Overlay | M::Darken | M::Lighten | M::Difference | M::PassThrough)
 }
 
+/// 混合範圍(`LayerFlags::blend_if`)在一個像素上的權重。`src`、`dst` 是 sRGB 編碼 0..255 的直接(未預乘)RGB;
+/// 下方透明的部分不受下方範圍限制。
+pub(crate) fn blend_if_weight(ranges: &gimp_engine::BlendIf, src: [f32; 3], dst: [f32; 3], dst_alpha: f32) -> f32 {
+    let ramp = |v: f32, r: &[u8]| {
+        let [bl, bh, wl, wh] = [0, 1, 2, 3].map(|i| f32::from(r[i]));
+        let low = if v >= bh { 1.0 } else if v < bl { 0.0 } else { (v - bl) / (bh - bl) };
+        let high = if v <= wl { 1.0 } else if v > wh { 0.0 } else { (wh - v) / (wh - wl) };
+        low * high
+    };
+    let values = |c: [f32; 3]| [0.3 * c[0] + 0.59 * c[1] + 0.11 * c[2], c[0], c[1], c[2]].map(f32::round);
+    let (s, d) = (values(src), values(dst));
+    let (mut own, mut below) = (1.0, 1.0);
+    for i in 0..4 {
+        own *= ramp(s[i], &ranges[i][..4]);
+        below *= ramp(d[i], &ranges[i][4..]);
+    }
+    own * (1.0 - dst_alpha + dst_alpha * below)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

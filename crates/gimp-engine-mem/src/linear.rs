@@ -116,6 +116,11 @@ pub(crate) fn view8_from16(light: Light, v: u16) -> u8 {
     if light.raw() { tables().enc8[v as usize] } else { ((v as u32 * 255 + 32767) / 65535) as u8 }
 }
 
+/// 線性 16 位元累加器的值 → sRGB 編碼的 8 位元值。
+pub(crate) fn srgb8(v: u16) -> u8 {
+    tables().enc8[v as usize]
+}
+
 /// 儲存的 8 位元值 → 線性 0..=1。
 pub(crate) fn decode(light: Light, v: u8) -> f32 {
     tabs(light).dec[v as usize] as f32 / MAX as f32

@@ -563,7 +563,13 @@ pub struct LayerFlags {
     /// 混合空間固定的模式(Normal、LCh、HSV、Luminance、Darken/Lighten only)忽略前者;改 alpha 的模式兩者都忽略。
     pub blend_space: Option<crate::BlendSpace>,
     pub composite_space: Option<crate::BlendSpace>,
+    /// Photoshop 的混合範圍(blend if;GIMP 沒有)。
+    pub blend_if: Option<BlendIf>,
 }
+
+/// 依序是灰、紅、綠、藍四組;每組 8 個值:本圖層的黑色下限、上限、白色下限、上限,接著下方影像的同樣四個(sRGB 0..255)。
+/// 範圍外的像素不顯示,下限與上限之間漸變;`[0, 0, 255, 255, 0, 0, 255, 255]` 是不限制。
+pub type BlendIf = [[u8; 8]; 4];
 
 #[derive(Clone, Debug, PartialEq)]
 pub struct LayerInfo {

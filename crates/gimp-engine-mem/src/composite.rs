@@ -638,6 +638,9 @@ fn blend_layer(acc: &mut Vec<u8>, region: Rect, layer: &Layer, force_general: bo
     if !layer.visible {
         return 0;
     }
+    if let Some(ranges) = &layer.flags.blend_if {
+        return blend_if(acc, region, layer, force_general, light, ranges);
+    }
     if layer.flags.clip_to_layer && layer.pass.is_none() {
         return blend_clipped(acc, region, layer, force_general, light);
     }
@@ -716,6 +719,51 @@ fn blend_clipped(acc: &mut Vec<u8>, region: Rect, layer: &Layer, force_general: 
                 acc[(i + c) * 2..(i + c) * 2 + 2].copy_from_slice(&v.to_le_bytes());
             } else {
                 acc[i + c] = v as u8;
+            }
+        }
+    }
+    n
+}
+
+/// 混合範圍:照常疊上去,再依圖層自己與下方的像素值決定每個像素保留多少。
+fn blend_if(acc: &mut Vec<u8>, region: Rect, layer: &Layer, force_general: bool, light: Light, ranges: &gimp_engine::BlendIf) -> u32 {
+    let mut plain = layer.clone();
+    plain.flags.blend_if = None;
+    let backdrop = acc.clone();
+    let n = blend_layer(acc, region, &plain, force_general, light);
+    if n == 0 {
+        return 0;
+    }
+    let mut alone = vec![0u8; acc.len()];
+    (plain.blend, plain.opacity) = (BlendMode::Normal, 1.0);
+    (plain.flags.clip_to_backdrop, plain.flags.clip_to_layer) = (false, false);
+    blend_layer(&mut alone, region, &plain, force_general, light);
+    let wide = light.on();
+    let bpp = if wide { linear::BPP } else { 4 };
+    let value = |b: &[u8], c: usize| if wide { u16::from_le_bytes([b[c * 2], b[c * 2 + 1]]) } else { u16::from(b[c]) };
+    // 預乘的累加像素 → sRGB 編碼的直接 RGB 與 alpha。
+    let straight = |p: &[u8]| {
+        let a = value(p, 3);
+        let max = if wide { 65535u32 } else { 255 };
+        let rgb = [0, 1, 2].map(|c| {
+            let v = (u32::from(value(p, c)) * max + u32::from(a) / 2).checked_div(u32::from(a)).unwrap_or(0).min(max) as u16;
+            f32::from(if wide { linear::srgb8(v) } else { v as u8 })
+        });
+        (rgb, f32::from(a) / max as f32)
+    };
+    for ((d, bk), own) in acc.chunks_exact_mut(bpp).zip(backdrop.chunks_exact(bpp)).zip(alone.chunks_exact(bpp)) {
+        if d == bk {
+            continue;
+        }
+        let ((src, _), (dst, da)) = (straight(own), straight(bk));
+        let w = crate::blend::blend_if_weight(ranges, src, dst, da);
+        for c in 0..4 {
+            let (b, a) = (f32::from(value(bk, c)), f32::from(value(d, c)));
+            let v = (b + (a - b) * w + 0.5) as u16;
+            if wide {
+                d[c * 2..c * 2 + 2].copy_from_slice(&v.to_le_bytes());
+            } else {
+                d[c] = v as u8;
             }
         }
     }
