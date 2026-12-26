@@ -210,7 +210,7 @@ fn geometry_and_merges_carry_the_mask() {
 
 fn paint(e: &MemEngine, d: DocId, l: LayerId, color: Rgba, erase: bool, x: f32) {
     use gimp_engine::command::{BrushSettings, StrokeSample};
-    let brush = BrushSettings {
+    let brush = BrushSettings { fade: Default::default(), expand: None,
         mode: Default::default(),
         dynamics: Default::default(),
         mirror: Default::default(), reflect: false, jitter: 0.0, force: 0.5, ramp: None,

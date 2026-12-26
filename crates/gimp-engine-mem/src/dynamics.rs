@@ -11,8 +11,6 @@ use gimp_engine::command::{CustomDynamics, Dynamics};
 /// `VELOCITY_UNIT` 與 `SMOOTH_FACTOR`。
 const VELOCITY_UNIT: f32 = 3.0;
 const SMOOTH: f32 = 0.3;
-/// `DEFAULT_FADE_LENGTH`。
-const FADE_LENGTH: f32 = 100.0;
 
 /// 指標目前的狀態;每個指標事件更新一次,印章之間線性內插。
 #[derive(Clone, Copy, Debug)]
@@ -25,6 +23,8 @@ pub(crate) struct Motion {
     pub tilt: (f32, f32),
     /// 從下筆起走過的距離(px)。
     pub distance: f32,
+    /// Fade options;下筆時從筆刷設定帶入。
+    pub fade: gimp_engine::command::Fade,
     pos: (f32, f32),
     time_ms: u32,
     delta_ms: f32,
@@ -32,7 +32,7 @@ pub(crate) struct Motion {
 
 impl Motion {
     pub fn begin(pos: (f32, f32), time_ms: u32, pressure: f32, tilt: (f32, f32)) -> Self {
-        Self { pressure, velocity: 1.0, direction: 0.0, tilt, distance: 0.0, pos, time_ms, delta_ms: 0.0 }
+        Self { pressure, velocity: 1.0, direction: 0.0, tilt, distance: 0.0, fade: Default::default(), pos, time_ms, delta_ms: 0.0 }
     }
 
     pub fn next(mut self, pos: (f32, f32), time_ms: u32, pressure: f32, tilt: (f32, f32)) -> Self {
@@ -53,6 +53,21 @@ impl Motion {
         self
     }
 
+    /// `gimp_paint_options_get_fade`:走過的距離除以淡出長度,超過 1 之後依重複方式。
+    pub fn fade_position(&self) -> f32 {
+        use gimp_engine::command::FadeRepeat as R;
+        let mut pos = if self.fade.length > 0.0 { self.distance / self.fade.length } else { 1.0 };
+        if pos > 1.0 {
+            pos = match self.fade.repeat {
+                R::None => 1.0,
+                R::Truncate => 0.0,
+                R::Triangular if (pos as i64) & 1 == 1 => 1.0 - pos.fract(),
+                R::Triangular | R::Sawtooth => pos.fract(),
+            };
+        }
+        if self.fade.reverse { 1.0 - pos } else { pos }
+    }
+
     /// `t` = 0 回傳 `self`,1 回傳 `to`。
     pub fn lerp(&self, to: &Motion, t: f32) -> Motion {
         let mix = |a: f32, b: f32| a + (b - a) * t;
@@ -60,6 +75,7 @@ impl Motion {
             pressure: mix(self.pressure, to.pressure),
             velocity: mix(self.velocity, to.velocity),
             distance: mix(self.distance, to.distance),
+            fade: self.fade,
             ..*to
         }
     }
@@ -186,7 +202,7 @@ fn average(c: &CustomDynamics, output: usize, m: &Motion, kind: Kind) -> Option<
                 Kind::Linear => 1.0 - tx.hypot(ty),
                 Kind::Aspect => tx.abs().max(ty.abs()),
             },
-            CustomDynamics::FADE => m.distance / FADE_LENGTH,
+            CustomDynamics::FADE => m.fade_position(),
             _ => random(m, output as u32),
         };
         let mut v = sampled(&c.curves[output][i], x);
@@ -207,7 +223,7 @@ pub(crate) fn factors(dynamics: Dynamics, m: &Motion) -> Factors {
     let none = Factors::default();
     let pressure = m.pressure.clamp(0.0, 1.0);
     let fast = 1.0 - m.velocity.clamp(0.0, 1.0);
-    let fade = (m.distance / FADE_LENGTH).clamp(0.0, 1.0);
+    let fade = m.fade_position();
     match dynamics {
         Dynamics::Off => none,
         Dynamics::PressureSize => Factors { size: pressure, ..none },

@@ -16,7 +16,7 @@ use gimp_engine::command::{SelectCriterion, WandOptions};
 use gimp_engine::Value;
 
 use super::retouch_tool::Kind;
-use gimp_engine::command::{CustomDynamics, Dynamics, InkSettings, InkShape, PaintMode};
+use gimp_engine::command::{CustomDynamics, Dynamics, Expand, Fade, FadeRepeat, InkSettings, InkShape, PaintMode};
 use crate::tool::{OptionChoice, OptionScope, OptionWidget, ToolOptionSpec, ToolOptions};
 use crate::StabilizerKind;
 
@@ -354,6 +354,10 @@ fn parse_curve(text: &str) -> [u8; CustomDynamics::SAMPLES] {
 }
 
 pub fn dynamics(options: &ToolOptions) -> Dynamics {
+    // `dynamics-enabled`(預設開):關掉時不套任何動態,選的那組保留。
+    if options.bool("dynamics-enabled") == Some(false) {
+        return Dynamics::Off;
+    }
     let name = match options.get("dynamics") {
         Some(Value::String(s)) => s.as_str(),
         _ => "pressure-size",
@@ -382,6 +386,7 @@ pub fn paint_options() -> Vec<ToolOptionSpec> {
         .collect();
     let mut v = vec![
         mode_option(),
+        spec("dynamics-enabled", "Enable dynamics", ParamType::Bool, Value::Bool(true), None, OptionWidget::Checkbox, "Dynamics"),
         dynamics_option(),
         // GIMP `gimpcontext.c`: opacity 0..1, default 1.
         spec("opacity", "Opacity", ParamType::Float, Value::Float(1.0), Some((0.0, 1.0)), OptionWidget::Slider, "Brush"),
@@ -415,8 +420,64 @@ pub fn paint_options() -> Vec<ToolOptionSpec> {
         },
     ];
     // Right after the "Dynamics" choice.
-    v.splice(2..2, custom_dynamics_options());
+    v.splice(3..3, custom_dynamics_options());
+    v.extend(fade_options());
+    // `brush-link-*`(預設開):連結的值在換筆刷時取筆刷的原生值。
+    for (name, label) in LINKED {
+        v.push(spec(&format!("link-{name}"), &format!("Link {label} to brush"), ParamType::Bool, Value::Bool(true), None, OptionWidget::Checkbox, "Brush links"));
+    }
     v
+}
+
+/// 可以連結到筆刷原生值的選項(選項名稱、顯示名稱)。
+pub const LINKED: [(&str, &str); 5] = [("size", "size"), ("aspect-ratio", "aspect ratio"), ("angle", "angle"), ("spacing", "spacing"), ("hardness", "hardness")];
+
+/// `gimppaintoptions.c`:fade-length 0..32767(預設 100,像素)、fade-reverse、fade-repeat。
+fn fade_options() -> Vec<ToolOptionSpec> {
+    let repeats = [("none", "None (extend)"), ("sawtooth", "Sawtooth wave"), ("triangular", "Triangular wave"), ("truncate", "Truncate")]
+        .into_iter()
+        .map(|(v, l)| OptionChoice { value: Value::String(v.into()), label: l.into() })
+        .collect();
+    vec![
+        spec("fade-length", "Fade length", ParamType::Float, Value::Float(100.0), Some((0.0, 32767.0)), OptionWidget::Slider, "Dynamics"),
+        spec("fade-repeat", "Repeat", ParamType::String, Value::String("none".into()), None, OptionWidget::Choice(repeats), "Dynamics"),
+        spec("fade-reverse", "Reverse fade", ParamType::Bool, Value::Bool(false), None, OptionWidget::Checkbox, "Dynamics"),
+    ]
+}
+
+pub fn fade(options: &ToolOptions) -> Fade {
+    let repeat = match options.get("fade-repeat") {
+        Some(Value::String(s)) if s == "sawtooth" => FadeRepeat::Sawtooth,
+        Some(Value::String(s)) if s == "triangular" => FadeRepeat::Triangular,
+        Some(Value::String(s)) if s == "truncate" => FadeRepeat::Truncate,
+        _ => FadeRepeat::None,
+    };
+    Fade { length: options.float("fade-length").unwrap_or(100.0) as f32, reverse: options.bool("fade-reverse").unwrap_or(false), repeat }
+}
+
+/// `hard`(Hard edge):橡皮擦、仿製、修復、模糊 / 銳利化、加深 / 加亮、塗抹才有(`gimppaintoptions-gui.c`)。
+fn hard_option() -> ToolOptionSpec {
+    // 「Brush」組的選項由前端另外排版,一般清單不列;硬邊放在「Edge」。
+    spec("hard", "Hard edge", ParamType::Bool, Value::Bool(false), None, OptionWidget::Checkbox, "Edge")
+}
+
+/// Expand layers(`expand-use`、`expand-amount` 1..1000 預設 100、`expand-mask-fill-type` 預設白)。
+/// GIMP 仿製、修復、塗抹、模糊也有;這裡只做筆刷、鉛筆與噴槍。
+pub fn expand_options() -> Vec<ToolOptionSpec> {
+    let used = || ("expand-use", vec![Value::Bool(true)]);
+    let fills = [("white", "White"), ("black", "Black")].into_iter().map(|(v, l)| OptionChoice { value: Value::String(v.into()), label: l.into() }).collect();
+    vec![
+        spec("expand-use", "Expand layers", ParamType::Bool, Value::Bool(false), None, OptionWidget::Checkbox, "Expand"),
+        shown_when(spec("expand-amount", "Expand amount", ParamType::Float, Value::Float(100.0), Some((1.0, 1000.0)), OptionWidget::Slider, "Expand"), [used()]),
+        shown_when(spec("expand-mask-fill", "Fill layer mask with", ParamType::String, Value::String("white".into()), None, OptionWidget::Choice(fills), "Expand"), [used()]),
+    ]
+}
+
+pub fn expand(options: &ToolOptions) -> Option<Expand> {
+    (options.bool("expand-use") == Some(true)).then(|| Expand {
+        amount: options.float("expand-amount").unwrap_or(100.0).round() as u32,
+        mask_white: !matches!(options.get("expand-mask-fill"), Some(Value::String(s)) if s == "black"),
+    })
 }
 
 /// GIMP's jitter and force (`gimppaintoptions.c`: `use-jitter` off, `jitter-amount` 0.2 in 0..50,
@@ -450,6 +511,7 @@ pub fn clone_options(pattern: bool) -> Vec<ToolOptionSpec> {
     let mut specs = paint_options();
     specs.retain(|s| !matches!(s.param.name.as_str(), "incremental" | "stabilizer"));
     specs.extend(jitter_force_options());
+    specs.push(hard_option());
     let choices = [("none", "None"), ("aligned", "Aligned"), ("registered", "Registered"), ("fixed", "Fixed")]
         .into_iter()
         .map(|(v, l)| OptionChoice { value: Value::String(v.into()), label: l.into() })
@@ -512,6 +574,7 @@ pub fn align_options() -> Vec<ToolOptionSpec> {
 pub fn eraser_options() -> Vec<ToolOptionSpec> {
     let mut specs = paint_options();
     specs.retain(|s| s.param.name != "mode");
+    specs.push(hard_option());
     specs.push(spec("anti-erase", "Anti erase", ParamType::Bool, Value::Bool(false), None, OptionWidget::Checkbox, "Eraser"));
     specs
 }
@@ -524,6 +587,7 @@ pub fn airbrush_options() -> Vec<ToolOptionSpec> {
     specs.push(percent("rate", "Rate", 50.0));
     specs.push(percent("flow", "Flow", 10.0));
     specs.push(spec("motion-only", "Motion only", ParamType::Bool, Value::Bool(false), None, OptionWidget::Checkbox, "Airbrush"));
+    specs.extend(expand_options());
     specs
 }
 

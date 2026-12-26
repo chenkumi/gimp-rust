@@ -128,7 +128,7 @@ impl MyPaintTool {
         let mypaint = Self::brush(env);
         // GIMP paints with the background colour when the brush erases.
         let color = if mypaint.settings.iter().any(|s| s.name == "eraser" && s.base > 0.5) { env.bg } else { env.fg };
-        let brush = BrushSettings {
+        let brush = BrushSettings { fade: Default::default(), expand: None,
             mode: Default::default(),
             dynamics: Default::default(),
             mirror: Default::default(), reflect: false, jitter: 0.0, force: 0.5, ramp: None,

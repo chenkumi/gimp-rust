@@ -40,7 +40,7 @@ fn paint_sized(e: &MemEngine, doc: DocId, layer: LayerId, map: SourceMap, heal: 
 }
 
 fn brush(size: f32) -> BrushSettings {
-    BrushSettings {
+    BrushSettings { fade: Default::default(), expand: None,
         mode: Default::default(),
         dynamics: Default::default(),
         mirror: Default::default(), reflect: false, jitter: 0.0, force: 0.5, ramp: None,

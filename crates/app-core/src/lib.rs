@@ -1279,7 +1279,7 @@ pub struct Session(Arc<Shared>);
 const INK: Rgba = Rgba { r: 0.85, g: 0.25, b: 0.1, a: 1.0 };
 
 fn brush(size: f32, erase: bool) -> BrushSettings {
-    BrushSettings { mode: Default::default(), dynamics: Default::default(), mirror: Default::default(), reflect: false, jitter: 0.0, force: 0.5, ramp: None, aspect_ratio: 0.0, angle: 0.0, brush: "round".into(), size, hardness: 0.8, spacing: 0.1, opacity: 1.0, incremental: false, hard: false, color: INK, erase }
+    BrushSettings { fade: Default::default(), expand: None, mode: Default::default(), dynamics: Default::default(), mirror: Default::default(), reflect: false, jitter: 0.0, force: 0.5, ramp: None, aspect_ratio: 0.0, angle: 0.0, brush: "round".into(), size, hardness: 0.8, spacing: 0.1, opacity: 1.0, incremental: false, hard: false, color: INK, erase }
 }
 
 fn samples(points: &[(f32, f32)]) -> Vec<StrokeSample> {
@@ -2495,16 +2495,37 @@ impl Session {
         let Some(info) = self.0.engine.brushes().into_iter().find(|b| b.name == name) else {
             return self.fail(format!("unknown brush '{name}'"));
         };
-        for (option, value) in [
-            ("brush", Value::String(name.into())),
+        self.set_tool_option("brush", Value::String(name.into()));
+        // 只有連結著的值跟著筆刷走(`brush-link-*`)。
+        for (option, value) in Self::native_values(&info) {
+            if self.active_option(&format!("link-{option}")) != Some(Value::Bool(false)) {
+                self.set_tool_option(option, value);
+            }
+        }
+    }
+
+    fn active_option(&self, name: &str) -> Option<Value> {
+        let host = self.host();
+        host.active_tool().and_then(|id| host.options(id)).and_then(|o| o.get(name)).cloned()
+    }
+
+    /// 把一個選項重設為目前筆刷的原生值(GIMP 選項旁的重設鈕)。
+    pub fn reset_to_brush(&self, option: &str) {
+        let Some(Value::String(name)) = self.active_option("brush") else { return };
+        let Some(info) = self.0.engine.brushes().into_iter().find(|b| b.name == name) else { return };
+        if let Some((option, value)) = Self::native_values(&info).into_iter().find(|(o, _)| *o == option) {
+            self.set_tool_option(option, value);
+        }
+    }
+
+    fn native_values(info: &gimp_engine::model::BrushInfo) -> [(&'static str, Value); 5] {
+        [
             ("size", Value::Float(info.size as f64)),
             ("spacing", Value::Float(info.spacing as f64 / 100.0)),
             ("hardness", Value::Float(info.hardness as f64)),
             ("aspect-ratio", Value::Float(info.aspect_ratio as f64)),
             ("angle", Value::Float(info.angle as f64)),
-        ] {
-            self.set_tool_option(option, value);
-        }
+        ]
     }
 
     /// View changes the active tool asked for; the front end applies them with [`tool::ViewAction::apply`].

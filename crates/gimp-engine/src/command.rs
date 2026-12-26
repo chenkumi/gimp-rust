@@ -596,6 +596,44 @@ pub struct BrushSettings {
     pub force: f32,
     /// 顏色輸出用的漸層取樣(依序等距);`None` = 一律用 `color`。
     pub ramp: Option<std::sync::Arc<[Rgba]>>,
+    /// 動態的 Fade 輸入隨筆劃距離怎麼走(`gimp_paint_options_get_fade`)。
+    pub fade: Fade,
+    /// 畫到圖層外時擴展圖層(GIMP `expand-use`);`None` = 不擴展。
+    pub expand: Option<Expand>,
+}
+
+/// GIMP 的 Fade options(長度單位只做像素)。
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Fade {
+    /// `fade-length`:0..32767,預設 100。
+    pub length: f32,
+    pub reverse: bool,
+    pub repeat: FadeRepeat,
+}
+
+impl Default for Fade {
+    fn default() -> Self {
+        Self { length: 100.0, reverse: false, repeat: FadeRepeat::None }
+    }
+}
+
+/// `fade-repeat`。
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum FadeRepeat {
+    #[default]
+    None,
+    Sawtooth,
+    Triangular,
+    Truncate,
+}
+
+/// GIMP 的 Expand layers。新增的區域是透明的(沒有 Alpha 的圖層用背景色)。
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Expand {
+    /// `expand-amount`:超出時多擴展的像素(1..1000,預設 100)。
+    pub amount: u32,
+    /// 圖層遮罩新增區域填白(GIMP 預設)或黑。
+    pub mask_white: bool,
 }
 
 /// 哪些輸入控制筆刷的哪個參數(GIMP `data/dynamics`)。

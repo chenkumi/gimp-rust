@@ -135,7 +135,7 @@ impl RetouchTool {
         let dynamics = super::options::dynamics(env.options);
         // 只有塗抹會混入顏色(`gimp_smudge_motion`)。
         let ramp = matches!(self.kind, Kind::Smudge).then(|| super::options::color_ramp(dynamics, env)).flatten();
-        let brush = BrushSettings {
+        let brush = BrushSettings { fade: super::options::fade(env.options), expand: None,
             mode: Default::default(),
             dynamics,
             mirror: Default::default(), reflect: false, jitter, force, ramp,
@@ -150,7 +150,7 @@ impl RetouchTool {
             spacing: float("spacing", 0.1),
             opacity: float("opacity", 1.0),
             incremental: matches!(env.options.get("incremental"), Some(Value::Bool(true))),
-            hard: false,
+            hard: env.options.bool("hard") == Some(true),
             color: env.fg,
             erase: false,
         };

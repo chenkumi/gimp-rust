@@ -4153,6 +4153,13 @@ fn brush_more() -> impl IntoElement {
         .child(value_field("Angle", "°", || model().brush_angle as f64, (-180.0, 180.0), 100.0, |v| {
             set_option("angle", gimp_engine::Value::Float(v))
         }))
+        // GIMP 各欄旁的重設鈕:大小、長寬比、角度、間距、硬度回到目前筆刷的原生值。
+        .child(view().flex_row().child(chip(|| "Reset to brush values".into(), || false, || {
+            for name in app_core::tool::builtin::options::LINKED.map(|l| l.0) {
+                session().reset_to_brush(name);
+            }
+            refresh_model();
+        })))
         .child(when(
             || model().brush_names.len() > 1,
             || {

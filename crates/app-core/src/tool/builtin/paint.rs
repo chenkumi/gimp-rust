@@ -34,7 +34,7 @@ pub(crate) fn stroke_brush(o: &crate::tool::ToolOptions, color: Rgba) -> BrushSe
         Some(Value::String(n)) => n.clone(),
         _ => "round".into(),
     };
-    BrushSettings {
+    BrushSettings { fade: Default::default(), expand: None,
         mode: Default::default(),
         dynamics: Default::default(),
         mirror: Default::default(), reflect: false, jitter: 0.0, force: 0.5, ramp: None,
@@ -89,7 +89,11 @@ fn info(id: &str, label: &str, icon: &str, shortcut: Shortcut) -> ToolInfo {
         icon: icon.into(),
         shortcut: Some(shortcut),
         // 鉛筆的遮罩是硬邊,沒有力道。
-        options: brush_tool_options().into_iter().filter(|o| id != PENCIL || o.param.name != "force").collect(),
+        options: brush_tool_options()
+            .into_iter()
+            .filter(|o| id != PENCIL || o.param.name != "force")
+            .chain(if id == ERASER { vec![] } else { super::options::expand_options() })
+            .collect(),
         traits: ToolTraits::default(),
     }
 }
@@ -279,7 +283,7 @@ impl Tool for PaintTool {
                 let dynamics = super::options::dynamics(env.options);
                 let (jitter, force) = super::options::jitter_force(env.options);
                 let ramp = super::options::color_ramp(dynamics, env);
-                let brush = BrushSettings { mode: super::options::paint_mode(env.options), dynamics, mirror: Default::default(), reflect, jitter, force, ramp, aspect_ratio, angle, brush: name, size, hardness, spacing, opacity, incremental, hard: self.hard, color: env.fg, erase: self.erase };
+                let brush = BrushSettings { fade: super::options::fade(env.options), expand: super::options::expand(env.options), mode: super::options::paint_mode(env.options), dynamics, mirror: Default::default(), reflect, jitter, force, ramp, aspect_ratio, angle, brush: name, size, hardness, spacing, opacity, incremental, hard: self.hard || env.options.bool("hard") == Some(true), color: env.fg, erase: self.erase };
                 let mut a = vec![
                     Action::BeginTransaction { label: self.label().into() },
                     Action::TxExecute(if self.ink {

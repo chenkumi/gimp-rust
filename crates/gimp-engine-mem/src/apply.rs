@@ -58,6 +58,74 @@ struct Stroke {
     /// 筆刷管線:管線本身、選取狀態與上一個指標座標(算方向用)。`source` 是管線的代表筆刷(縮放比與軸取自它),
     /// 實際蓋印章的是 `state.current` 那一支。
     pipe: Option<(Arc<BrushPipe>, PipeState, Option<PipeCoords>)>,
+    /// Expand layers:下筆時圖層先放大到涵蓋畫布,收筆時裁到這裡記的範圍。
+    expand: Option<Expanding>,
+}
+
+/// 擴展中的圖層:原本的範圍、照 `gimp_paint_core_expand_drawable` 隨印章長大的範圍(文件座標)。
+struct Expanding {
+    original: Rect,
+    wanted: Rect,
+    canvas: Rect,
+    rule: gimp_engine::command::Expand,
+}
+
+impl Expanding {
+    /// 印章的外框(文件座標)超出 `wanted` 的那一側多長「超出量 + amount」,但不超過畫布。
+    fn dab(&mut self, x1: i32, y1: i32, x2: i32, y2: i32) {
+        let amount = self.rule.amount as i32;
+        let w = self.wanted;
+        let (mut left, mut top, mut right, mut bottom) = (w.x, w.y, w.x + w.w as i32, w.y + w.h as i32);
+        // 整個印章在畫布外就不擴展。
+        let c = self.canvas;
+        if x2 < c.x || y2 < c.y || x1 > c.x + c.w as i32 || y1 > c.y + c.h as i32 {
+            return;
+        }
+        if x1 < left && left > c.x {
+            left = (x1 - amount).max(c.x);
+        }
+        if y1 < top && top > c.y {
+            top = (y1 - amount).max(c.y);
+        }
+        if x2 > right && right < c.x + c.w as i32 {
+            right = (x2 + amount).min(c.x + c.w as i32);
+        }
+        if y2 > bottom && bottom < c.y + c.h as i32 {
+            bottom = (y2 + amount).min(c.y + c.h as i32);
+        }
+        self.wanted = Rect::new(left, top, (right - left) as u32, (bottom - top) as u32);
+    }
+}
+
+/// 把圖層(與遮罩)換到文件座標的 `rect`;新增區域透明(沒有 Alpha 的圖層填背景色),
+/// 遮罩新增區域依 `mask_white`。
+fn resize_to(work: &mut Work, doc: DocId, layer: LayerId, rect: Rect, mask_white: bool) -> Result<()> {
+    let l = work.state.layer(layer).ok_or(EngineError::LayerNotFound(doc, layer))?;
+    let before = l.doc_rect();
+    if before == rect {
+        return Ok(());
+    }
+    let fill = (!l.has_alpha).then(|| color_px(work.state.format, work.state.light(), Rgba { a: 1.0, ..work.background }));
+    // 保留區(舊圖層座標)與舊範圍在新圖層裡的位置。
+    let keep = Rect::new(rect.x - before.x, rect.y - before.y, rect.w, rect.h);
+    let old = Rect::new(-keep.x, -keep.y, before.w, before.h);
+    let l = work.state.layer_mut(layer).expect("checked above");
+    layermask::both(l, |lay, is_mask| {
+        crate::crop::resize_layer(lay, keep);
+        if is_mask && mask_white {
+            let white = vec![255u8; lay.bpp];
+            crate::crop::fill_outside(lay, old, &white);
+        }
+        Ok(())
+    })?;
+    l.offset = gimp_engine::Point { x: rect.x, y: rect.y };
+    if let Some(px) = fill {
+        crate::crop::make_opaque(l, &px);
+    }
+    work.mark_dirty(before);
+    work.mark_dirty(rect);
+    work.mark_structure();
+    Ok(())
 }
 
 /// 整筆累積的覆蓋率往 `cap` 靠近;已超過的不退回。
@@ -2562,7 +2630,20 @@ fn apply_inner(work: &mut Work, cmd: Command, env: &Env<'_>) -> Result<CommandOu
                 BrushSource::Pipe(p) => Some((p.clone(), p.new_state(), None)),
                 _ => None,
             };
-            work.stroke = Some(Stroke { layer, channel, stand_in, brush, source, interp: None, motion: None, tiles: HashMap::new(), stamps: Default::default(), pipe, clone: None, retouch: None, mypaint: None, ink: None, flow: 1.0, anti: false, last_sample: None });
+            // Expand layers:只有直接畫在圖層上時(遮罩與通道的替身不擴展)。
+            let expand = match brush.expand.filter(|_| stand_in.is_none() && channel.is_none()) {
+                Some(rule) => {
+                    let original = work.state.layer(layer).expect("checked").doc_rect();
+                    let canvas = Rect::new(0, 0, work.state.size.w, work.state.size.h);
+                    let (x0, y0) = (original.x.min(0), original.y.min(0));
+                    let x1 = (original.x + original.w as i32).max(canvas.w as i32);
+                    let y1 = (original.y + original.h as i32).max(canvas.h as i32);
+                    resize_to(work, env.doc, layer, Rect::new(x0, y0, (x1 - x0) as u32, (y1 - y0) as u32), rule.mask_white)?;
+                    Some(Expanding { original, wanted: original, canvas, rule })
+                }
+                None => None,
+            };
+            work.stroke = Some(Stroke { layer, channel, stand_in, brush, source, interp: None, motion: None, tiles: HashMap::new(), stamps: Default::default(), pipe, clone: None, retouch: None, mypaint: None, ink: None, flow: 1.0, anti: false, last_sample: None, expand });
         }
         Command::AirbrushBegin { layer, mut brush, flow, .. } => {
             brush.incremental = false;
@@ -2787,7 +2868,12 @@ fn apply_inner(work: &mut Work, cmd: Command, env: &Env<'_>) -> Result<CommandOu
             retouch.effect = effect;
         }
         Command::StrokeEnd { .. } => {
-            work.stroke = None;
+            if let Some(stroke) = work.stroke.take()
+                && let Some(e) = stroke.expand
+                && work.state.layer(stroke.layer).is_some_and(|l| l.doc_rect() != e.original || e.wanted != e.original)
+            {
+                resize_to(work, env.doc, stroke.layer, e.wanted, e.rule.mask_white)?;
+            }
         }
         other => {
             return Err(EngineError::NotAllowed(format!("not implemented by the in-memory engine: {other:?}").chars().take(120).collect()));
@@ -3421,6 +3507,8 @@ fn stroke_segment(work: &mut Work, samples: &[StrokeSample], doc: DocId, again: 
                 None => crate::dynamics::Motion::begin((x, y), s.time_ms, pressure, s.tilt),
                 Some(m) => m.next((x, y), s.time_ms, pressure, s.tilt),
             };
+            let mut motion = motion;
+            motion.fade = stroke.brush.fade;
             let last = stroke.motion.replace(motion).unwrap_or(motion);
             let dynamics = stroke.brush.dynamics;
             // 動態縮放大小,至少 1 px。
@@ -3480,6 +3568,11 @@ fn stroke_segment(work: &mut Work, samples: &[StrokeSample], doc: DocId, again: 
                 // 力道是遮罩值的倍數(0.5 = 原遮罩);硬邊遮罩不受影響。
                 let push = if stroke.brush.hard { 1.0 } else { 2.0 * force };
                 for &(slot, (cx, cy), sym) in &copies {
+                    if let Some(e) = stroke.expand.as_mut() {
+                        let half = size as f64 / 2.0;
+                        let (x1, y1) = ((cx + off.x as f64 - half).floor() as i32, (cy + off.y as f64 - half).floor() as i32);
+                        e.dab(x1, y1, x1 + size.ceil() as i32 + 1, y1 + size.ceil() as i32 + 1);
+                    }
                     // 視圖反射的筆刷:對稱的角度要反向(`gimp_brush_core_get_angle`)。
                     let sym = if stroke.brush.reflect { (-sym.0, !sym.1) } else { sym };
                     let mut cache = match stroke.stamps[slot].take() {

@@ -335,7 +335,7 @@ impl CloneTool {
             size = (size * e.image_per_screen).min(10_000.0);
         }
         let (jitter, force) = super::options::jitter_force(env.options);
-        let brush = BrushSettings {
+        let brush = BrushSettings { fade: super::options::fade(env.options), expand: None,
             mode: super::options::paint_mode(env.options),
             dynamics: super::options::dynamics(env.options),
             mirror: Default::default(), reflect: false, jitter, force, ramp: None,
@@ -350,7 +350,7 @@ impl CloneTool {
             spacing: float("spacing", 0.1),
             opacity: float("opacity", 1.0),
             incremental: false,
-            hard: false,
+            hard: env.options.bool("hard") == Some(true),
             color: env.fg,
             erase: false,
         };

@@ -22,7 +22,7 @@ fn painted(background: Option<f32>, mode: PaintMode, ink: f32) -> [u8; 4] {
         })
         .unwrap();
     let (doc, layer) = (created.created_docs[0], e.document(created.created_docs[0]).unwrap().layers[0].id);
-    let brush = BrushSettings {
+    let brush = BrushSettings { fade: Default::default(), expand: None,
         mode,
         dynamics: Default::default(),
         mirror: Default::default(), reflect: false, jitter: 0.0, force: 0.5, ramp: None,
@@ -103,7 +103,7 @@ fn opacity_dynamics_cap_the_whole_stroke() {
         .unwrap();
     let doc = created.created_docs[0];
     let layer = e.document(doc).unwrap().layers[0].id;
-    let brush = BrushSettings {
+    let brush = BrushSettings { fade: Default::default(), expand: None,
         mode: PaintMode::Normal,
         dynamics: Dynamics::PressureOpacity,
         mirror: Default::default(), reflect: false, jitter: 0.0, force: 0.5, ramp: None,
@@ -181,7 +181,7 @@ fn line(change: impl FnOnce(&mut BrushSettings)) -> Vec<u8> {
         .unwrap();
     let doc = created.created_docs[0];
     let layer = e.document(doc).unwrap().layers[0].id;
-    let mut brush = BrushSettings {
+    let mut brush = BrushSettings { fade: Default::default(), expand: None,
         mode: PaintMode::Normal,
         dynamics: Dynamics::Off,
         mirror: Default::default(), reflect: false, jitter: 0.0, force: 0.5, ramp: None,

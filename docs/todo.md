@@ -297,10 +297,10 @@
 
 ## 8. 工具選項
 
-- [ ] 繪畫:筆刷大小、長寬比、角度、間距、硬度的個別連結開關(P2・S)
-- [ ] 繪畫:Expand layers 與遮罩填色(P2・S)
-- [ ] 繪畫:Fade length(P2・S)
-- [ ] 繪畫:Enable dynamics 開關(P2・S)
+- [x] 繪畫:筆刷大小、長寬比、角度、間距、硬度的個別連結開關(P2・S)
+- [x] 繪畫:Expand layers 與遮罩填色(P2・S)
+- [x] 繪畫:Fade length(P2・S)
+- [x] 繪畫:Enable dynamics 開關(P2・S)
 - [ ] 文字:Hinting、Language、Indentation(P2・S)
 - [ ] 文字:Box(動態 / 固定)切換(P2・S)
 - [ ] 漸層:Instant mode、Modify active gradient(P2・S)
@@ -315,7 +315,7 @@
 - [x] 繪畫工具:按住 Ctrl 吸色(P1・S)
 - [x] 移動:點哪個圖層移哪個的選項(核對與 GIMP 預設一致)(P2・S)
 - [ ] 變形:方向(Backward / Corrective)與重新調整(Readjust)(P2・S)
-- [ ] 繪畫:重設為筆刷原生值的按鈕、淡出的重複與反向(P2・S)
+- [x] 繪畫:重設為筆刷原生值的按鈕、淡出的重複與反向(P2・S)
 - [ ] N 點變形:Deformation mode、權重選項(P3・S)
 - [ ] 無縫仿製:Refinement scale(P3・S)
 - [ ] 模糊選取 / 依顏色選取:Draw mask(P3・S)
@@ -323,7 +323,7 @@
 - [ ] Fill / Stroke Path 對話框:圖樣、Emulate brush dynamics(P3・S)
 - [ ] 前景選取:matting 的層數與迭代次數(P3・S)
 - [ ] 對齊:路徑作為目標(P3・S)
-- [ ] 繪畫:Hard edge(P2・S)
+- [x] 繪畫:Hard edge(P2・S)
 - [ ] 鉛筆、噴槍、橡皮擦:Force;橡皮擦、噴槍:Apply jitter(P3・S)
 - [ ] 繪畫:動態的漸層取色(重複方式、混色空間)(P3・S)
 - [ ] 裁切:Highlight 開關(P3・S)
