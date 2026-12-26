@@ -11,6 +11,7 @@ fn tool_state_moves_to_another_session() {
 
     let b = Session::new(32, 32);
     b.restore_tool_state(&state);
+    assert_eq!(b.model().tool_id, a.model().tool_id, "the toolbar follows the restored tool");
     assert_eq!(b.tool_state(), state);
     assert_eq!(b.model().foreground, [255, 0, 0]);
 }

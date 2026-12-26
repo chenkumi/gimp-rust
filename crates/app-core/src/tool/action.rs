@@ -36,7 +36,8 @@ pub enum Action {
     PreviewTransform(Option<(LayerId, Projective, Interpolation)>),
 
     /// Shows a displacement map that is not committed yet (`None` removes it); the Warp tool's preview.
-    PreviewWarp(Option<(LayerId, std::sync::Arc<gimp_engine::warp::WarpMap>, Interpolation)>),
+    /// The flag is "Real-time preview": every state is rendered instead of only the newest one waiting.
+    PreviewWarp(Option<(LayerId, std::sync::Arc<gimp_engine::warp::WarpMap>, Interpolation)>, bool),
 
     /// The Warp tool's Create Animation: a new document with this many frames of the layer warped by the map.
     Animate(LayerId, std::sync::Arc<gimp_engine::warp::WarpMap>, Interpolation, u32),

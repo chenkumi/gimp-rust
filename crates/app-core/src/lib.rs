@@ -3476,6 +3476,9 @@ impl Session {
             return;
         }
         self.host().restore_state(state);
+        // 還原可能換了工具:工具列與選項面板看的是模型。
+        let active = self.host().active_tool().cloned();
+        self.edit_model(|m| m.tool_id = active);
         self.sync_tool_state();
     }
 

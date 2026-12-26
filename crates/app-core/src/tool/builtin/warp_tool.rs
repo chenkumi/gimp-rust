@@ -16,7 +16,9 @@
 //! document through `Action::Animate`. Warping the layer mask while it is being edited works on commit only (no live preview);
 //! a channel as the edit target is not warped.
 //!
-//! Not aligned: no real-time preview option (the preview is always updated while dragging);
+//! "Real-time preview" (`gimp_warp_tool_stroke_append` updates the area synchronously): every state of the map is
+//! rendered instead of only the newest one waiting. It still runs off the UI thread, so input is not held back as GIMP's is.
+//!
 //! "high quality preview" off draws the preview with nearest sampling, on with the chosen interpolation, as
 //! `gimp_warp_tool_update_stroke` does; the map of a layer that is not inside the selection is not extended (GIMP too).
 
@@ -66,6 +68,7 @@ pub fn warp_info() -> ToolInfo {
             spec("interpolation", "Interpolation", ParamType::String, Value::String("cubic".into()), None, OptionWidget::Choice(interpolations.iter().map(|(v, l)| choice(v, l)).collect())),
             spec("abyss-policy", "Abyss policy", ParamType::String, Value::String("none".into()), None, OptionWidget::Choice(vec![choice("none", "None"), choice("clamp", "Clamp"), choice("loop", "Loop")])),
             spec("high-quality-preview", "High quality preview", ParamType::Bool, Value::Bool(false), None, OptionWidget::Checkbox),
+            spec("real-time-preview", "Real-time preview", ParamType::Bool, Value::Bool(false), None, OptionWidget::Checkbox),
             ToolOptionSpec { group: "Stroke".into(), ..spec("stroke-during-motion", "During motion", ParamType::Bool, Value::Bool(true), None, OptionWidget::Checkbox) },
             ToolOptionSpec { group: "Stroke".into(), ..spec("stroke-periodically", "Periodically", ParamType::Bool, Value::Bool(false), None, OptionWidget::Checkbox) },
             ToolOptionSpec { group: "Animate".into(), ..spec("n-animation-frames", "Frames", ParamType::Int, Value::Int(10), Some((3.0, 100.0)), OptionWidget::Slider) },
@@ -169,7 +172,8 @@ impl WarpTool {
     }
 
     fn preview(&self, env: &ToolEnv) -> Action {
-        Action::PreviewWarp(self.session.as_ref().filter(|s| !s.map.is_blank()).map(|s| (s.layer, with_abyss(&s.map, env), preview_interpolation(env))))
+        let every = env.options.bool("real-time-preview") == Some(true);
+        Action::PreviewWarp(self.session.as_ref().filter(|s| !s.map.is_blank()).map(|s| (s.layer, with_abyss(&s.map, env), preview_interpolation(env))), every)
     }
 
     fn discard(&mut self) -> ToolOutput {
@@ -177,7 +181,7 @@ impl WarpTool {
         self.drag = None;
         let mut out = ToolOutput { overlay: Some(Overlay::empty()), ..Default::default() };
         if had {
-            out.actions.push(Action::PreviewWarp(None));
+            out.actions.push(Action::PreviewWarp(None, false));
         }
         out
     }
@@ -186,7 +190,7 @@ impl WarpTool {
         let Some(s) = self.session.take().filter(|s| !s.map.is_blank()) else { return self.discard() };
         self.drag = None;
         ToolOutput {
-            actions: vec![Action::PreviewWarp(None), Action::Execute(Command::Warp { doc: env.doc, layer: s.layer, map: with_abyss(&s.map, env), interpolation: interpolation(env) })],
+            actions: vec![Action::PreviewWarp(None, false), Action::Execute(Command::Warp { doc: env.doc, layer: s.layer, map: with_abyss(&s.map, env), interpolation: interpolation(env) })],
             overlay: Some(Overlay::empty()),
             ..Default::default()
         }

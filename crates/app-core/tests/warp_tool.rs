@@ -199,3 +199,19 @@ fn cage_transform_moves_what_the_cage_holds() {
     assert!(red(100, 10) && !red(130, 10), "outside the cage nothing moved");
     assert!((110..150).any(|x| red(x, 100)), "the bar moved with the right side");
 }
+
+/// "Real-time preview" 只改預覽的算法,套用的結果相同;預覽一樣不動到文件。
+#[test]
+fn real_time_preview_commits_the_same_warp() {
+    let run = |real_time: bool| {
+        let s = bar_session();
+        s.set_tool_option("real-time-preview", Value::Bool(real_time));
+        let before = flat(&s);
+        drag(&s, (100.0, 100.0), (140.0, 100.0));
+        settle(&s);
+        assert_eq!(flat(&s), before, "a pending warp is only a preview");
+        enter(&s);
+        flat(&s)
+    };
+    assert_eq!(run(true), run(false));
+}

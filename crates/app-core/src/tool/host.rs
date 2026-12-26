@@ -545,9 +545,9 @@ impl ToolHost {
                     let i = self.ensure_interaction();
                     self.executor.preview_transform(i, t, (on_top, opacity));
                 }
-                Action::PreviewWarp(w) => {
+                Action::PreviewWarp(w, every) => {
                     let i = self.ensure_interaction();
-                    self.executor.preview_warp(i, w);
+                    self.executor.preview_warp(i, w, every);
                 }
                 Action::SetForeground(c) => self.fg = c,
                 Action::AddPaletteColor(c) => self.palette_request = Some(c),
