@@ -694,6 +694,10 @@ fn shaped_by_mask(mut layer: LoadedLayer) -> LoadedLayer {
     (group.visible, group.opacity, group.blend, group.flags) = (layer.visible, layer.opacity, layer.blend, layer.flags);
     (layer.visible, layer.opacity, layer.blend) = (true, 1.0, BlendMode::Normal);
     (layer.flags.clip_to_backdrop, layer.flags.union) = (false, true);
+    // 剪裁群組看的是最外層:「不整組混合」的標記跟著移出來。
+    if let Some(i) = layer.extra.iter().position(|b| b.key == CLIP_INDEPENDENT) {
+        group.extra.push(layer.extra.remove(i));
+    }
     group.content = LoadedContent::Group(vec![layer]);
     group
 }
@@ -762,7 +766,13 @@ fn clipping_groups(layers: Vec<LoadedLayer>, in_group: bool) -> Vec<LoadedLayer>
                     group.blend = BlendMode::Normal;
                 }
             }
+            // 底層的圖層樣式畫在剪裁圖層之上:移到整組上(調整濾鏡留在原處)。
+            let (styles, kept): (Vec<_>, Vec<_>) = std::mem::take(&mut l.effects).into_iter().partition(|e| !ADJUSTMENTS.contains(&e.procedure.as_str()));
+            l.effects = kept;
+            group.effects = styles;
             run.push(l);
+            let margin = layerdata::margin(&group.effects);
+            pad_group(&mut run, margin);
             group.content = LoadedContent::Group(std::mem::take(&mut run));
             out.push(group);
         }
@@ -1683,6 +1693,27 @@ mod tests {
             let out = clipping_groups(vec![clipped, base], false);
             let LoadedContent::Group(children) = &out[0].content else { panic!("a clipping group") };
             assert_eq!(children[1].blend, expected, "pixels: {pixels}");
+        }
+    }
+
+    /// 整組混合的剪裁底層,樣式畫在剪裁圖層之上;`clbl` 關閉的標記經過遮罩塑形仍有效。
+    #[test]
+    fn the_clipping_base_styles_move_to_the_group_unless_it_blends_alone() {
+        let layer = || single_layer(Size { w: 1, h: 1 }, vec![0; 4], true, None, None).layers.remove(0);
+        let shadow = || gimp_engine::extension::LoadedEffect { procedure: "gimp:drop-shadow".into(), args: Default::default(), enabled: true, opacity: 1.0, mode: None, mask: None };
+        for independent in [false, true] {
+            let mut clipped = layer();
+            clipped.flags.clip_to_backdrop = true;
+            let mut base = layer();
+            base.effects.push(shadow());
+            base.mask = Some(PixelBuffer { size: Size { w: 1, h: 1 }, format: PixelFormat::GRAY8, data: vec![255] });
+            base.mask_apply = true;
+            if independent {
+                base.extra.push(gimp_engine::extension::ExtraBlock { key: CLIP_INDEPENDENT.into(), data: Vec::new() });
+            }
+            let out = clipping_groups(vec![clipped, shaped_by_mask(base)], false);
+            let LoadedContent::Group(children) = &out[0].content else { panic!("a clipping group") };
+            assert_eq!((out[0].effects.len(), children[1].effects.len()), if independent { (0, 1) } else { (1, 0) }, "independent: {independent}");
         }
     }
 
