@@ -2068,6 +2068,10 @@ fn add_loaded(st: &mut State, layers: Vec<LoadedLayer>, parent: Option<LayerId>,
         if l.active && active.is_none() {
             *active = Some(id);
         }
+        // XCF 的浮動選取附著在它下面那一層(前序的下一個編號)。
+        let mut extra = l.extra;
+        let floating = extra.iter().any(|b| b.key == xcf::FLOATING_KEY);
+        extra.retain(|b| b.key != xcf::FLOATING_KEY);
         let mut vector = None;
         let buf = match l.content {
             LoadedContent::Raster(buf) => buf,
@@ -2092,13 +2096,13 @@ fn add_loaded(st: &mut State, layers: Vec<LoadedLayer>, parent: Option<LayerId>,
                     g.mask = Some(layermask::from_pixels(m, (l.mask_show, l.mask_edit, l.mask_apply), layermask::bytes(&g)));
                 }
                 st.layers.push(g);
-                keep_parasites(st, id, l.extra);
+                keep_parasites(st, id, extra);
                 add_loaded(st, children, Some(id), next, active)?;
                 continue;
             }
             _ => return Err(EngineError::NotAllowed("the in-memory engine only supports raster layers and layer groups".into())),
         };
-        keep_parasites(st, id, l.extra);
+        keep_parasites(st, id, extra);
         let mut layer = Layer::new(id, l.name, buf.size).with_format(st.format, st.light());
         layer.parent = parent;
         layer.has_alpha = l.has_alpha;
@@ -2125,6 +2129,9 @@ fn add_loaded(st: &mut State, layers: Vec<LoadedLayer>, parent: Option<LayerId>,
             layer.link = Some(Arc::new(Link { path: k.path, rendered, source: k.source, transform: k.transform }));
         }
         st.layers.push(layer);
+        if floating {
+            st.layers.last_mut().expect("just pushed").floating_of = Some(LayerId(id.0 + 1));
+        }
     }
     Ok(())
 }
@@ -2176,6 +2183,16 @@ impl MemTx {
         let work = self.work.as_mut().ok_or(EngineError::TransactionClosed)?;
         let mut out = CommandOutcome::default();
         work.edited = true;
+        // 來源的色彩描述檔和影像不同時,先轉到影像的(GIMP `file_open_layers` 的 `gimp_item_convert`:
+        // 相對色度、黑點補償)。索引色、灰階對彩色的組合不轉。
+        let mut src = src;
+        if src.icc_profile != work.state.icc_profile && src.colormap.is_none() && work.state.colormap.is_none() && src.format.is_gray() == work.state.format.is_gray() {
+            let dest = work.state.icc_profile.as_deref().cloned();
+            let mut from = Work::new(src, Arc::new(AtomicU64::new(1)));
+            let env = Env { doc: self.slot.id, registry: &self.eng.registry, brushes: &self.eng.brushes, is_cancelled: &|| false, progress: &|_, _| {}, active: [true; 4] };
+            colormgmt::convert(&mut from, dest, gimp_engine::RenderingIntent::RelativeColorimetric, true, &env)?;
+            src = from.state;
+        }
         merge::import_layers(work, self.slot.id, src, at, &mut out)?;
         self.publish_preview();
         Ok(out)

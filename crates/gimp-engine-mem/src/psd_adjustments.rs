@@ -6,7 +6,7 @@ use gimp_engine::command::Value;
 use gimp_engine::extension::Args;
 
 /// 調整圖層的區塊名稱。亮度 / 對比只做舊版(`brit`);新版(`CgEd` 的 `useLegacy` 為否)的曲線沒有公開,不套。
-pub const KEYS: [&[u8; 4]; 9] = [b"nvrt", b"post", b"thrs", b"levl", b"curv", b"expA", b"hue2", b"blnc", b"brit"];
+pub const KEYS: [&[u8; 4]; 11] = [b"nvrt", b"post", b"thrs", b"levl", b"curv", b"expA", b"hue2", b"blnc", b"brit", b"mixr", b"grdm"];
 
 fn word(data: &[u8], at: usize) -> Option<i64> {
     Some(u16::from_be_bytes(data.get(at..at + 2)?.try_into().ok()?) as i64)
@@ -165,9 +165,72 @@ pub fn filter(key: &[u8], data: &[u8]) -> Option<(&'static str, Args)> {
             set("preserve-luminosity", Value::Bool(*data.get(18)? != 0));
             "gimp:color-balance"
         }
+        // 版本、單色開關,接著每個輸出色版:紅、綠、藍、黑(CMYK 用)、常數,都是百分比。單色時第一組就是灰階。
+        b"mixr" => {
+            let mono = word(data, 2)? != 0;
+            for (o, out) in ["r", "g", "b"].into_iter().enumerate() {
+                let at = 4 + if mono { 0 } else { o * 10 };
+                for (i, input) in ["r", "g", "b"].into_iter().enumerate() {
+                    set(&format!("{out}{input}-gain"), Value::Float(signed(data, at + i * 2)? / 100.0));
+                }
+                set(&format!("{out}-offset"), Value::Float(signed(data, at + 8)? / 100.0));
+            }
+            "gimp:psd-channel-mixer"
+        }
+        b"grdm" => {
+            set("colors", Value::List(gradient_colors(data)?));
+            "gimp:gradient-map"
+        }
         _ => return None,
     };
     Some((procedure, args))
+}
+
+/// `grdm`:版本、反向、遞色、(版本 3 起多一個方法代碼)、名稱(UTF-16)、色標。色標是位置(0..4096)、到下一段的中點(百分比)、
+/// 色彩模式與四個 16 位元分量;只做 RGB。透明度色標不看。回傳沿漸層取樣的 256 個顏色。
+fn gradient_colors(data: &[u8]) -> Option<Vec<Value>> {
+    let long = |at: usize| Some(u32::from_be_bytes(data.get(at..at + 4)?.try_into().ok()?));
+    let reversed = *data.get(2)? != 0;
+    let name_at = if word(data, 0)? >= 3 { 8 } else { 4 };
+    let mut at = name_at + 4 + long(name_at)? as usize * 2;
+    let count = word(data, at)? as usize;
+    at += 2;
+    let mut stops = Vec::new();
+    for _ in 0..count {
+        let (location, midpoint) = (long(at)? as f64 / 4096.0, long(at + 4)? as f64 / 100.0);
+        if word(data, at + 8)? != 0 {
+            return None;
+        }
+        let color: [f64; 3] = [word(data, at + 10)?, word(data, at + 12)?, word(data, at + 14)?].map(|v| v as f64 / 65535.0);
+        stops.push((location, midpoint, color));
+        at += 20;
+    }
+    let (first, last) = (stops.first()?.2, stops.last()?.2);
+    let sample = |x: f64| -> [f64; 3] {
+        if x <= stops[0].0 {
+            return first;
+        }
+        for w in stops.windows(2) {
+            let ((a, _, from), (b, midpoint, to)) = (w[0], w[1]);
+            if x <= b {
+                let t = (x - a) / (b - a).max(1e-9);
+                // 中點移到 0.5。
+                let m = midpoint.clamp(0.05, 0.95);
+                let t = if t <= m { 0.5 * t / m } else { 0.5 + 0.5 * (t - m) / (1.0 - m) };
+                return std::array::from_fn(|c| from[c] + (to[c] - from[c]) * t);
+            }
+        }
+        last
+    };
+    Some(
+        (0..256)
+            .map(|i| {
+                let x = i as f64 / 255.0;
+                let [r, g, b] = sample(if reversed { 1.0 - x } else { x });
+                Value::Color(gimp_engine::Rgba { r: r as f32, g: g as f32, b: b as f32, a: 1.0 })
+            })
+            .collect(),
+    )
 }
 
 #[cfg(test)]
@@ -194,6 +257,20 @@ mod tests {
         let colorize = [&[0, 2, 1, 0][..], &words(&[0xff8a, 45, 14, 0, 0, 0])].concat();
         let (name, args) = filter(b"hue2", &colorize).unwrap();
         assert_eq!((name, &args["hue"], &args["saturation"]), ("gimp:colorize", &Value::Float(242.0), &Value::Float(45.0)));
+        // 色版混合器(單色):第一組套到三個輸出。
+        let mixer = words(&[1, 1, 100, 0, 0, 0, 10]);
+        let (name, args) = filter(b"mixr", &mixer).unwrap();
+        assert_eq!((name, &args["br-gain"], &args["g-offset"]), ("gimp:psd-channel-mixer", &Value::Float(1.0), &Value::Float(0.1)));
+        // 漸層對應:黑到白,反向。
+        let mut map = vec![0, 1, 1, 0, 0, 0, 0, 0, 0, 2];
+        for (location, v) in [(0u32, 0u16), (4096, 0xffff)] {
+            map.extend(location.to_be_bytes());
+            map.extend(50u32.to_be_bytes());
+            map.extend(words(&[0, v, v, v, 0, 0]));
+        }
+        let (_, args) = filter(b"grdm", &map).unwrap();
+        let Value::List(colors) = &args["colors"] else { panic!("colors") };
+        assert_eq!((colors.len(), &colors[0]), (256, &Value::Color(gimp_engine::Rgba { r: 1.0, g: 1.0, b: 1.0, a: 1.0 })));
         // 舊版亮度:整條曲線往上移。
         let (_, args) = filter(b"brit", &words(&[51, 0, 127, 0])).unwrap();
         assert_eq!((&args["value-y0"], &args["value-y63"]), (&Value::Float(0.2), &Value::Float(1.0)));

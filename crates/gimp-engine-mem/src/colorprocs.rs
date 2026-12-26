@@ -391,6 +391,12 @@ pub fn register(r: &mut gimp_engine::ProcedureRegistry) {
             space: |_| Space::Linear,
             build: |a, _, _| channel_mixer(a),
         },
+        // PSD 的色版混合器:Photoshop 在編碼值上混合,另有常數項;GIMP 沒有對應的運算。
+        PointProc {
+            info: info("gimp:psd-channel-mixer", "Channel Mixer (PSD)", Vec::new()),
+            space: |_| Space::NonLinear,
+            build: |a, _, _| psd_channel_mixer(a),
+        },
         PointProc {
             info: info(
                 "gimp:mono-mixer",
@@ -1598,6 +1604,15 @@ fn channel_mixer(args: &Args) -> PixelFn {
     Box::new(move |p| {
         let mix = |o: usize| ((gains[o][0] * p[0] as f64 + gains[o][1] * p[1] as f64 + gains[o][2] * p[2] as f64) * norm[o]) as f32;
         [mix(0), mix(1), mix(2), p[3]]
+    })
+}
+
+fn psd_channel_mixer(args: &Args) -> PixelFn {
+    let mix = channel_mixer(args);
+    let offset: [f32; 3] = ["r", "g", "b"].map(|c| arg(args, &format!("{c}-offset"), 0.0) as f32);
+    Box::new(move |p| {
+        let v = mix(p);
+        [(v[0] + offset[0]).clamp(0.0, 1.0), (v[1] + offset[1]).clamp(0.0, 1.0), (v[2] + offset[2]).clamp(0.0, 1.0), v[3]]
     })
 }
 

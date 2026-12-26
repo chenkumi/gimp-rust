@@ -83,7 +83,7 @@ fn vertex_normal(height: &dyn Fn(i32, i32) -> f64, w: i32, h: i32, x: i32, y: i3
     let (above, below) = (y > 0, y + 1 < h);
     if x > 0 {
         if above {
-            cell(x - 1, y - 1).map(&mut add);
+            cell(x - 1, y - 1).into_iter().for_each(&mut add);
         }
         if below {
             add(cell(x - 1, y)[1]);
@@ -91,10 +91,10 @@ fn vertex_normal(height: &dyn Fn(i32, i32) -> f64, w: i32, h: i32, x: i32, y: i3
     }
     if x + 1 < w {
         if above {
-            cell(x, y - 1).map(&mut add);
+            cell(x, y - 1).into_iter().for_each(&mut add);
         }
         if below {
-            cell(x, y).map(&mut add);
+            cell(x, y).into_iter().for_each(&mut add);
         }
     }
     normalize(sum)

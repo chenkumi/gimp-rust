@@ -342,7 +342,7 @@
 - [x] Scale Image:解析度、單位、百分比(P2・S)
 - [x] Canvas Size:單位(P2・S)
 - [x] Image Properties:色彩空間、精度、描述檔、檔案大小、復原步數(P2・S)
-- [ ] Layers:合成模式加「Union」(P2・S)
+- [x] Layers:合成模式加「Union」(P2・S)
 - [x] 顏色選擇器:色輪、Watercolor(P2・S)
 - [x] 使用者範本的編輯與複製(P2・S)
 - [ ] 格線顏色對話框與背景色(P3・S)
@@ -417,13 +417,13 @@
 目前只有主題與透明棋盤格。下列為 GIMP 的分頁;只需做用得到的設定。
 
 - [x] Default New Image 與 Default Image Grid(P2・M)
-- [ ] Folders(筆刷、圖樣、外掛等路徑)(P2・M)
+- [x] Folders(筆刷、圖樣、外掛等路徑)(P2・M)(只有筆刷、圖樣、漸層、色盤的額外資料夾,啟動時讀;外掛路徑不適用)
 - [x] System Resources(復原步數與記憶體上限)(P2・M)
-- [ ] Color Management(預設值、開檔時的描述檔政策)(P2・M)
-- [ ] Image Import & Export(P2・M)
-- [ ] Interface / Toolbox(P2・M)
-- [ ] Snapping(P2・M)
-- [ ] Canvas Interaction 與 Modifiers(P2・M)
+- [x] Color Management(預設值、開檔時的描述檔政策)(P2・M)(開檔的描述檔政策、預設渲染意圖與黑點補償;工作色彩空間與顯示描述檔仍在 View 選單)
+- [x] Image Import & Export(P2・M)(匯入選項與匯出中繼資料預設)
+- [x] Interface / Toolbox(P2・M)(工具分組與前景 / 背景色塊開關)
+- [x] Snapping(P2・M)(吸附距離)
+- [x] Canvas Interaction 與 Modifiers(P2・M)(空白鍵與中鍵的行為;修飾鍵自訂未做)
 - [ ] Display(P3・M)
 - [ ] Window Management(P3・M)
 - [ ] Image Windows / Appearance / Title & Status(P3・M)
@@ -478,18 +478,18 @@ GIMP 隨附大量素材;漸層(78)與調色盤(40)已內建。
 - [ ] 剪裁群組的合成順序、穿透群組上的剪裁與調整(P2・M)
 - [ ] 混合範圍(blend if)(P2・M)
 - [ ] 挖空、剪裁底層的填色不透明度(P2・M)
-- [ ] 黑白、漸層對應、色版混合器、新版亮度對比等調整圖層(P2・M)
+- [x] 黑白、漸層對應、色版混合器、新版亮度對比等調整圖層(P2・M)(色版混合器、漸層對應已做,並修正 CgEd 讓色階 / 曲線等失效;黑白引擎沒有六色域公式、新版亮度對比公式未公開,未做)
 - [ ] 圖樣外框、向量遮罩羽化、無像素的填色圖層(P2・M)
 - [ ] 斜角與浮雕、緞面(P2・M)
 
 **介面與檔案**
 
 - [ ] 輸入法組字插進文字內顯示(P2・S)
-- [ ] 文字:kerning(P2・S)
-- [ ] XCF 不存 / 不讀的項目(見 `xcf.rs` 檔頭)(P2・S)
+- [x] 文字:kerning(P2・S)(選取文字的 Kerning 欄位在 9-54 已做)
+- [x] XCF 不存 / 不讀的項目(見 `xcf.rs` 檔頭)(P2・S)(剩下的缺口是浮動選取,已補;檔頭其他舊記載已更新)
 - [ ] 非破壞性濾鏡:在濾鏡對話框裡設定混合模式與不透明度(目前在清單設定)(P2・S)
-- [ ] 開啟快速遮罩時若有浮動選取會被拒絕(GIMP 先轉成圖層)(P2・S)
-- [ ] 合併與 Open as Layers 不做色彩描述檔轉換(P2・S)
+- [x] 開啟快速遮罩時若有浮動選取會被拒絕(GIMP 先轉成圖層)(P2・S)
+- [x] 合併與 Open as Layers 不做色彩描述檔轉換(P2・S)(Open as Layers 轉到影像描述檔;合併是同一影像內,不需轉換)
 - [ ] 列印:大於紙張時照原尺寸、預覽、版面存檔(P2・S)
 
 **引擎**

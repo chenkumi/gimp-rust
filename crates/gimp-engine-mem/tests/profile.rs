@@ -520,3 +520,19 @@ fn non_linear_float_gray_documents_re_encode_their_values() {
     assert!(after[0] < before[0], "{} vs {}", after[0], before[0]);
     assert_eq!(after[3], before[3]);
 }
+
+/// File > Open as Layers:來源沒有描述檔(sRGB)、影像是廣色域時,像素值要轉到影像的描述檔。
+#[test]
+fn opening_as_layers_converts_to_the_image_profile() {
+    let e = MemEngine::new();
+    let red = Rgba { r: 1.0, g: 0.0, b: 0.0, a: 1.0 };
+    let source = new_doc(&e, PixelFormat::RGBA8, ColorSpace::SRGB, red);
+    let path = std::env::temp_dir().join("gimp-rust-import-profile.png");
+    e.execute(Command::ExportImage { doc: source, path: path.clone(), format: None, options: vec![] }).unwrap();
+    let doc = new_doc(&e, PixelFormat::RGBA8, ColorSpace::SRGB, red);
+    e.execute(convert(doc, Some(wide_profile()))).unwrap();
+    let converted = e.flatten(doc).unwrap().data;
+    e.execute(Command::ImportLayers { doc, path: path.clone(), at: gimp_engine::command::LayerPosition::Top }).unwrap();
+    assert_eq!(e.flatten(doc).unwrap().data, converted, "the imported red matches the image's converted red");
+    let _ = std::fs::remove_file(path);
+}

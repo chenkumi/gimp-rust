@@ -447,8 +447,8 @@ fn record(r: &mut Reader, total: &mut u64, psb: bool) -> Result<Record> {
             b"lmfx" => styles = Some(body.data.to_vec()),
             b"lfx2" | b"lfxs" if styles.is_none() => styles = Some(body.data.to_vec()),
             b"artb" | b"artd" | b"abdd" => artboard = Some(body.data.to_vec()),
-            // 新版亮度 / 對比:`brit` 只是相容用的舊值,不套。
-            b"CgEd" if !body.data.windows(14).any(|w| w == b"useLegacybool\x01") => adjust = None,
+            // 新版亮度 / 對比:`brit` 只是相容用的舊值,不套。其他調整圖層也帶 `CgEd`(預設集名稱),和它們無關。
+            b"CgEd" if adjust.as_ref().is_some_and(|a| &a.0 == b"brit") && !body.data.windows(14).any(|w| w == b"useLegacybool\x01") => adjust = None,
             b"SoCo" => solid = true,
             k if psd_adjustments::KEYS.iter().any(|a| a[..] == *k) => adjust = Some((k.try_into().map_err(|_| bad())?, body.data.to_vec())),
             b"vmsk" | b"vsms" => vector = true,
@@ -789,7 +789,7 @@ fn crop_mask(adjustment: &LoadedLayer, area: Rect, outside: u8) -> Option<PixelB
 }
 
 /// `psd_adjustments::filter` 會給出的程序。
-const ADJUSTMENTS: [&str; 7] = ["gimp:levels", "gimp:posterize", "gimp:threshold", "gimp:curves", "gimp:exposure", "gimp:hue-saturation", "gimp:color-balance"];
+const ADJUSTMENTS: [&str; 9] = ["gimp:levels", "gimp:posterize", "gimp:threshold", "gimp:curves", "gimp:exposure", "gimp:hue-saturation", "gimp:color-balance", "gimp:psd-channel-mixer", "gimp:gradient-map"];
 
 /// 只有覆蓋類樣式的一般圖層,在填色不透明度或混合模式讓「先混圖層、再疊覆蓋」和濾鏡的結果不同時拆開。圖樣覆蓋沒有對應的
 /// 濾鏡,只要可以拆就拆(另有陰影也行,陰影留在原圖層)。其他樣式要看原形狀,和剪裁中的圖層一樣維持濾鏡。

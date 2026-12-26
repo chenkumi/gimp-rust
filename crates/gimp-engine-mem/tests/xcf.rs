@@ -345,3 +345,24 @@ fn the_image_comment_is_saved_and_undoable() {
     e.undo(doc).unwrap();
     assert_eq!(e.document(doc).unwrap().comment, "");
 }
+
+/// `PROP_FLOATING_SELECTION`:浮動選取存成浮動選取,讀回來仍可定到原本的圖層。
+#[test]
+fn a_floating_selection_survives_a_file() {
+    let e = MemEngine::new();
+    let doc = doc_with_layers(&e, 20, 20);
+    let bottom = e.document(doc).unwrap().layers.last().unwrap().id;
+    e.execute(Command::Select { doc, op: gimp_engine::command::SelectionOp::Replace, shape: gimp_engine::command::SelectionShape::Rect(gimp_engine::Rect::new(2, 2, 6, 6)) }).unwrap();
+    e.execute(Command::FloatSelection { doc, layer: bottom }).unwrap();
+    let before = e.flatten(doc).unwrap().data;
+    let path = tmp("floating.xcf");
+    e.execute(Command::SaveDocument { doc, path: path.clone() }).unwrap();
+    let e2 = MemEngine::new();
+    let d = e2.execute(Command::OpenDocument { path }).unwrap().created_docs[0];
+    let info = e2.document(d).unwrap();
+    assert_eq!(info.layers.iter().map(|l| l.floating).collect::<Vec<_>>(), [false, true, false]);
+    assert_eq!(e2.flatten(d).unwrap().data, before);
+    e2.execute(Command::AnchorFloating { doc: d }).unwrap();
+    assert_eq!(e2.document(d).unwrap().layers.len(), 2);
+    assert_eq!(e2.flatten(d).unwrap().data, before);
+}

@@ -14,13 +14,13 @@
 //!
 //! **未對齊(不存 / 不讀,讀到時略過):**
 //! - tattoo、item set、不認得的 parasite(含 GIMP 的 metadata)只原樣保留,引擎不解讀;路徑的 tattoo 依清單順序重編。
-//! - 索引色影像讀入時回錯誤。
-//! - 圖層模式:引擎沒有的模式(Dissolve、Color erase、Erase、Merge、Split 與舊版)讀成 Normal。
+//! - 索引色只讀得回 8 位元非線性的影像。
+//! - 不認得的圖層模式讀成 Normal。
 //! - 每個圖層自己指定的混合 / 合成空間讀寫 `PROP_BLEND_SPACE` / `PROP_COMPOSITE_SPACE`(非線性併入感知式,LAB 不支援);
 //!   所有圖層兩者都是感知式時整份文件當成感知混合。
-//! - 浮動選取當一般圖層存。
+//! - 浮動選取只支援附著在圖層上(附著在遮罩或通道上的不寫)。
 //! - 濾鏡換成 GIMP 的運算名稱、屬性與單位(`xcf_filters.rs`);`gimp:equalize`、`gimp:white-balance` 與
-//!   `gimp:polar-coordinates` GIMP 不收(它不讓這幾個當非破壞性濾鏡)。濾鏡遮罩寫成全白、讀入時忽略(見 `write_effect`)。
+//!   `gimp:polar-coordinates` GIMP 不收(它不讓這幾個當非破壞性濾鏡)。濾鏡遮罩隨濾鏡存讀。
 //! - `icc-profile` parasite 原樣保留(不轉換)。
 
 use std::collections::BTreeMap;
@@ -154,6 +154,10 @@ fn intent_byte(i: gimp_engine::RenderingIntent) -> u8 {
 }
 const PROP_UNIT: u32 = 22;
 const PROP_USER_UNIT: u32 = 24;
+/// 浮動選取:值是它附著的圖層在檔案裡的偏移。
+const PROP_FLOATING_SELECTION: u32 = 5;
+/// 讀檔時用來告訴引擎「這層是浮動選取」的標記(不寫回檔案)。
+pub(crate) const FLOATING_KEY: &str = "floating-selection";
 const PROP_GROUP_ITEM: u32 = 29;
 const PROP_ITEM_PATH: u32 = 30;
 const PROP_GROUP_ITEM_FLAGS: u32 = 31;
@@ -580,7 +584,7 @@ fn resolve_links(layers: &mut [LoadedLayer], folder: &Path) {
     }
 }
 
-fn write_layer(o: &mut Out, l: &gimp_engine::LayerInfo, rgba: &PixelBuffer, mask: Option<(Vec<u8>, u32)>, active: bool, place: &Place, perceptual: bool, gray: bool, colormap: Option<&[[u8; 3]]>, precision: gimp_engine::Precision, path_tattoo: Option<u32>, kept: &[gimp_engine::extension::ExtraBlock]) -> Result<()> {
+fn write_layer(o: &mut Out, l: &gimp_engine::LayerInfo, rgba: &PixelBuffer, mask: Option<(Vec<u8>, u32)>, active: bool, place: &Place, perceptual: bool, gray: bool, colormap: Option<&[[u8; 3]]>, precision: gimp_engine::Precision, path_tattoo: Option<u32>, kept: &[gimp_engine::extension::ExtraBlock]) -> Result<Option<u64>> {
     let (w, h) = (l.size.w, l.size.h);
     let sample = sample_bytes(precision);
     let stored = 4 * sample;
@@ -611,6 +615,12 @@ fn write_layer(o: &mut Out, l: &gimp_engine::LayerInfo, rgba: &PixelBuffer, mask
     }
     if active {
         o.prop(PROP_ACTIVE_LAYER, &[]);
+    }
+    // `xcf_save_layer_props`:偏移等附著的圖層(下一個寫出的)位置確定後由呼叫端回填。
+    let mut floating_slot = None;
+    if l.floating {
+        o.prop(PROP_FLOATING_SELECTION, &[0; 8]);
+        floating_slot = Some(o.pos() - 8);
     }
     o.prop_u32(PROP_OPACITY, (l.opacity.clamp(0.0, 1.0) * 255.0 + 0.5) as u32);
     o.prop(PROP_FLOAT_OPACITY, &l.opacity.clamp(0.0, 1.0).to_be_bytes());
@@ -752,7 +762,7 @@ fn write_layer(o: &mut Out, l: &gimp_engine::LayerInfo, rgba: &PixelBuffer, mask
         }
         write_effect(o, e, w, h, &mask_bytes(&full, precision))?;
     }
-    Ok(())
+    Ok(floating_slot)
 }
 
 /// `gimp_drawable_filter` 的混合模式預設是 Replace。
@@ -1333,9 +1343,13 @@ impl FileFormat for XcfFormat {
             o.offset(0);
         }
         let perceptual = info.blend_space == BlendSpace::Perceptual;
+        let mut floating_slot = None;
         for (i, (l, place)) in flat.iter().enumerate() {
             let at = o.pos();
             o.patch_offset(table + i as u64 * 8, at);
+            if let Some(slot) = floating_slot.take() {
+                o.patch_offset(slot, at);
+            }
             let mut pixels = (input.read_layer)(Some(l.id))?;
             // 空的群組沒有像素:寫一個 1×1 的透明緩衝(讀回來時群組的像素不看)。
             let sized;
@@ -1364,7 +1378,7 @@ impl FileFormat for XcfFormat {
                 pixels.data = pixels.data.chunks_exact(4).flat_map(|b| value(b).to_le_bytes()).collect();
             }
             let mask = if l.has_mask { (input.read_mask)(l.id)?.map(|m| deep_mask_bytes(&m, info.format.precision)) } else { None };
-            write_layer(&mut o, l, &pixels, mask, info.active_layer == Some(l.id), place, perceptual, info.format.is_gray(), info.colormap.as_deref(), info.format.precision, l.vector.as_ref().and_then(|v| info.paths.iter().position(|p| p.id == v.path)).map(|i| i as u32 + 1), input.extra)?;
+            floating_slot = write_layer(&mut o, l, &pixels, mask, info.active_layer == Some(l.id), place, perceptual, info.format.is_gray(), info.colormap.as_deref(), info.format.precision, l.vector.as_ref().and_then(|v| info.paths.iter().position(|p| p.id == v.path)).map(|i| i as u32 + 1), input.extra)?;
         }
         // 自訂通道接在圖層後面(偏移表裡圖層的 0 之後)。
         for (i, c) in info.channels.iter().enumerate() {
@@ -1985,6 +1999,10 @@ fn read_layer(r: &mut In, head: &Header, compression: u8, dpi_y: f32) -> Result<
                 flags.union = mode == COMPOSITE_UNION;
             }
             PROP_GROUP_ITEM => group = true,
+            PROP_FLOATING_SELECTION => {
+                r.take(size)?;
+                kept.push(gimp_engine::extension::ExtraBlock { key: FLOATING_KEY.into(), data: Vec::new() });
+            }
             PROP_TATTOO | PROP_ITEM_SET_ITEM => kept.push(raw_block(prop, r.take(size)?)),
             PROP_PARASITES => {
                 while r.p < end {

@@ -12,7 +12,7 @@
 //! - 合成沿用顯示用的合成器(`flatten_stored`:結果是文件的儲存格式與編碼)。GIMP 是在 GEGL 的浮點管線合成,
 //!   8 / 16 位元結果可能與我們差一個色階。
 //! - Flatten 的結果沒有「不帶 Alpha 色版」的型態:圖層仍是 RGBA,但因為墊了不透明的背景色,每個像素的 Alpha 都是 255。
-//! - *Open as Layers* 不做色彩描述檔轉換(GIMP 會把來源轉到影像的描述檔),所以來源的像素格式與儲存的編碼(線性或 sRGB)必須與影像相同;混合空間不同無妨(圖層會跟著影像的混合空間)。
+//! - *Open as Layers* 的色彩描述檔轉換在呼叫端(`Transaction::import`)做;索引色來源與灰階 / 彩色混合不轉換。
 //! - *Merge Visible* 與 *Flatten* 的穿透群組照 `gimp_image_merge_layers` 的 mode node:內容與下方圖層混合(合成用顯示的投影);
 //!   *Merge Down* 則與 GIMP 一樣拒絕穿透群組。合併結果的範圍用群組的邊界,GIMP 用 mode node 的 bounding box。
 
