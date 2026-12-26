@@ -29,7 +29,7 @@ use std::hash::{Hash, Hasher};
 use std::sync::{Arc, Mutex, OnceLock};
 
 use gimp_engine::command::LayerPosition;
-use gimp_engine::{BlendMode, Command, CommandOutcome, DocId, EngineError, LayerId, LayerInfo, LayerKind, Point, Result, Size, TileCoord};
+use gimp_engine::{BlendMode, Command, CommandOutcome, DocId, EngineError, LayerId, LayerInfo, LayerKind, Point, Rect, Result, Size, TileCoord};
 
 use crate::apply::{union, Work};
 use crate::state::{next_gen, Layer, State, TileData};
@@ -107,7 +107,11 @@ impl State {
                 continue;
             }
             let n = self.subtree_len(i);
-            let rect = self.layers[i + 1..i + n].iter().fold(None, |r, l| union(r, l.doc_rect()));
+            let mut rect = self.layers[i + 1..i + n].iter().fold(None, |r, l| union(r, l.doc_rect()));
+            // 穿透群組的調整作用到下方所有像素,範圍(遮罩跟著它)含整個畫布;只含調整的群組否則是空的。
+            if self.layers[i].blend == BlendMode::PassThrough && adjusts_backdrop(&self.layers[i]) {
+                rect = union(rect, Rect::new(0, 0, self.size.w, self.size.h));
+            }
             let (offset, size) = rect.map_or((Point { x: 0, y: 0 }, Size { w: 0, h: 0 }), |r| (Point { x: r.x, y: r.y }, Size { w: r.w, h: r.h }));
             let g = &mut self.layers[i];
             if g.offset != offset || g.size != size {

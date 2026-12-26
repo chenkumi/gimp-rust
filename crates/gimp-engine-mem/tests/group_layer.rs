@@ -519,3 +519,16 @@ fn a_filter_on_a_pass_through_group_reaches_the_layers_below() {
     e.execute(Command::AddEffect { doc: d, layer: g, filter: gimp_engine::ProcedureCall::new("gimp:invert"), at: None }).unwrap();
     assert_eq!(flat_px(&e, d), [0, 0, 0], "the white background below the group is inverted");
 }
+
+/// 只含調整的穿透群組沒有子層像素,範圍是整個畫布,調整作用到下方。
+#[test]
+fn an_empty_pass_through_group_with_an_adjustment_reaches_the_backdrop() {
+    let e = MemEngine::new();
+    let d = doc(&e);
+    let g = add(&e, d, "Adjust", LayerKind::Group, LayerPosition::Top);
+    set(&e, d, g, LayerPatch { blend: Some(gimp_engine::BlendMode::PassThrough), ..Default::default() });
+    let filter = gimp_engine::command::ProcedureCall { name: "gimp:invert".into(), args: vec![] };
+    e.execute(Command::AddEffect { doc: d, layer: g, filter, at: None }).unwrap();
+    assert_eq!(e.document(d).unwrap().layers[0].size, Size { w: 100, h: 80 });
+    assert_eq!(flat_px(&e, d), [0, 0, 0]);
+}

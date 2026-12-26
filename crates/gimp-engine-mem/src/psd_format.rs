@@ -706,6 +706,20 @@ fn perceptual(layer: &mut LoadedLayer) {
 /// 只在讀檔期間用的標記:這個剪裁底層不和剪裁圖層整組混合。
 const CLIP_INDEPENDENT: &str = "psd-clip-independent";
 
+/// 沒有任何像素也沒有濾鏡的點陣圖層。
+fn is_empty(l: &LoadedLayer) -> bool {
+    l.effects.is_empty() && matches!(&l.content, LoadedContent::Raster(p) if p.size.w == 0 || p.size.h == 0)
+}
+
+/// 圖層(群組的話含子孫)有沒有像素。
+fn has_pixels(l: &LoadedLayer) -> bool {
+    match &l.content {
+        LoadedContent::Raster(p) => p.size.w > 0 && p.size.h > 0,
+        LoadedContent::Group(children) => children.iter().any(has_pixels),
+        _ => true,
+    }
+}
+
 /// Photoshop 的剪裁圖層只畫在底層上:把它們(由上到下排在底層之前)和底層包進一個群組,裡面的剪裁圖層是
 /// clip-to-backdrop(`psd-load.c` 的 `add_clipping_group`)。整個群組剛好就是一串剪裁時不再包一層
 /// (`check_duplicate_clipping_group`)。
@@ -736,11 +750,17 @@ fn clipping_groups(layers: Vec<LoadedLayer>, in_group: bool) -> Vec<LoadedLayer>
                 out.push(group);
                 continue;
             }
-            group.blend = std::mem::replace(&mut l.blend, BlendMode::Normal);
-            group.opacity = std::mem::replace(&mut l.opacity, 1.0);
-            group.visible = std::mem::replace(&mut l.visible, true);
-            if group.blend == BlendMode::PassThrough {
-                group.blend = BlendMode::Normal;
+            // 剪裁上去的圖層全是空的:沒有東西要剪裁,穿透的底層照舊穿透,不因包一層而隔離。只含調整圖層的
+            // 底層例外:Photoshop 的合成圖裡這些調整沒有作用,照下面隔離。
+            if l.blend == BlendMode::PassThrough && run.iter().all(is_empty) && has_pixels(&l) {
+                group.blend = BlendMode::PassThrough;
+            } else {
+                group.blend = std::mem::replace(&mut l.blend, BlendMode::Normal);
+                group.opacity = std::mem::replace(&mut l.opacity, 1.0);
+                group.visible = std::mem::replace(&mut l.visible, true);
+                if group.blend == BlendMode::PassThrough {
+                    group.blend = BlendMode::Normal;
+                }
             }
             run.push(l);
             group.content = LoadedContent::Group(std::mem::take(&mut run));
@@ -1648,6 +1668,21 @@ mod tests {
             let expected = if independent { (BlendMode::Normal, 1.0, BlendMode::Multiply, 0.5) } else { (BlendMode::Multiply, 0.5, BlendMode::Normal, 1.0) };
             assert_eq!((out[0].blend, out[0].opacity, children[1].blend, children[1].opacity), expected, "independent: {independent}");
             assert!(children[1].extra.is_empty());
+        }
+    }
+
+    /// 只有空圖層剪裁在穿透群組上:有像素的底層照舊穿透,沒有像素的(只有調整)隔離。
+    #[test]
+    fn an_empty_clipping_leaves_a_pass_through_base_passing_through() {
+        let layer = |side: u32| single_layer(Size { w: side, h: side }, vec![0; (side * side * 4) as usize], true, None, None).layers.remove(0);
+        for (pixels, expected) in [(1, BlendMode::PassThrough), (0, BlendMode::Normal)] {
+            let mut clipped = layer(0);
+            clipped.flags.clip_to_backdrop = true;
+            let mut base = layer(0);
+            (base.content, base.blend) = (LoadedContent::Group(vec![layer(pixels)]), BlendMode::PassThrough);
+            let out = clipping_groups(vec![clipped, base], false);
+            let LoadedContent::Group(children) = &out[0].content else { panic!("a clipping group") };
+            assert_eq!(children[1].blend, expected, "pixels: {pixels}");
         }
     }
 
