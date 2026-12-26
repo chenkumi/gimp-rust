@@ -1408,6 +1408,18 @@ impl Session {
         Ok(Self::from_document(engine, doc, events, (w, h)))
     }
 
+    /// Filters > Animation: the result as a new session.
+    pub fn animation(&self, op: gimp_engine::command::AnimationOp) -> gimp_engine::Result<Self> {
+        let made = self.0.engine.execute(Command::Animation { doc: self.0.doc, op })?.created_docs[0];
+        let engine = MemEngine::new();
+        let events = engine.subscribe(SubscribeOptions { capacity: 4096 });
+        let doc = engine.duplicate_from(&self.0.engine, made);
+        self.0.engine.execute(Command::CloseDocument { doc: made })?;
+        let doc = doc?;
+        let Size { w, h } = engine.document(doc)?.size;
+        Ok(Self::from_document(engine, doc, events, (w, h)))
+    }
+
     /// Whether both handles are the same open document.
     pub fn is_same(&self, other: &Self) -> bool {
         Arc::ptr_eq(&self.0, &other.0)

@@ -90,11 +90,11 @@
 **動畫**
 
 - [ ] Playback(動畫播放)(P2・M)
-- [ ] Unoptimize(P2・M)
-- [ ] Optimize (Difference)(P2・M)
-- [ ] Optimize (for GIF)(P2・M)
-- [ ] Find Backdrop(P2・M)
-- [ ] Remove Backdrop(P2・M)
+- [x] Unoptimize(P2・M)
+- [x] Optimize (Difference)(P2・M)
+- [x] Optimize (for GIF)(P2・M)
+- [x] Find Backdrop(P2・M)
+- [x] Remove Backdrop(P2・M)
 - [ ] Blend(P2・M)
 - [ ] Burn-In(P2・M)
 - [ ] Rippling(P2・M)

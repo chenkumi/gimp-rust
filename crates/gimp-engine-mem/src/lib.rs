@@ -178,6 +178,7 @@ mod png_format;
 mod raster_formats;
 mod xcf;
 mod avif_format;
+mod animation;
 mod dds_format;
 mod heif_format;
 mod jp2_format;
@@ -1494,6 +1495,27 @@ impl Inner {
             Command::PasteAsNewImage => {
                 let clip = clipboard::CLIPBOARD.lock().unwrap().clone().ok_or_else(|| EngineError::NotAllowed("the clipboard is empty".into()))?;
                 let slot = self.make_slot(clipboard::as_new_image(&clip)?, false);
+                Ok(CommandOutcome { created_docs: vec![slot.id], ..Default::default() })
+            }
+            Command::Animation { doc, op } => {
+                let slot = self.slot(doc)?;
+                let st = slot.core.lock().unwrap().state().clone();
+                let frames: Vec<animation::Frame> = st.layers.iter().filter(|l| l.floating_of.is_none() && l.parent.is_none()).rev().map(|l| {
+                    let size = l.size;
+                    let mut rgba = vec![0u8; size.w as usize * size.h as usize * 4];
+                    for (i, p) in rgba.chunks_exact_mut(4).enumerate() {
+                        let (x, y) = (i as u32 % size.w, i as u32 / size.w);
+                        let s = STORE_TILE;
+                        if let Some(tile) = l.tiles.get(&TileCoord { tx: (x / s) as _, ty: (y / s) as _ }) {
+                            let at = ((y % s) * s + x % s) as usize * l.bpp;
+                            p.copy_from_slice(&px8(&tile[at..at + l.bpp], l.raw));
+                        }
+                    }
+                    animation::Frame { name: l.name.clone(), offset: l.offset, size, rgba }
+                }).collect();
+                let mut image = animation::run(&frames, st.size, op)?;
+                image.format = if st.format.is_gray() { gimp_engine::PixelFormat::GRAY_A8 } else { gimp_engine::PixelFormat::RGBA8 };
+                let slot = self.make_slot(state_from_loaded(image)?, false);
                 Ok(CommandOutcome { created_docs: vec![slot.id], ..Default::default() })
             }
             Command::CloseDocument { doc } => {

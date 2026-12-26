@@ -997,6 +997,8 @@ pub enum TransformResize {
 #[derive(Clone, Debug, PartialEq)]
 #[non_exhaustive]
 pub enum Command {
+    /// 把 `doc` 的圖層當動畫格處理,結果開成新影像。
+    Animation { doc: DocId, op: AnimationOp },
     // ── 文件 ──
     NewDocument {
         size: Size,
@@ -1369,4 +1371,14 @@ pub struct CommandOutcome {
     pub returns: Vec<Value>,
     /// 本命令提交後的文件版本。
     pub revision: Revision,
+}
+
+/// Filters > Animation 的操作(`animation-optimize.c`)。
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum AnimationOp {
+    Unoptimize,
+    Optimize,
+    OptimizeDifference,
+    RemoveBackdrop,
+    FindBackdrop,
 }

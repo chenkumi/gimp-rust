@@ -8046,6 +8046,25 @@ fn duplicate_image() {
     }
 }
 
+/// Filters > Animation: the result opens in a new tab.
+fn animation_filter(op: gimp_engine::command::AnimationOp) {
+    match session().animation(op) {
+        Ok(s) => {
+            prepare_session(&s);
+            workspace().add(s);
+        }
+        Err(e) => global::<FileStatus>().set(FileStatus(format!("Animation filter failed: {e}"))),
+    }
+}
+
+fn animation_entries() -> Vec<Entry> {
+    use gimp_engine::command::AnimationOp as Op;
+    [("Optimize (for GIF)", Op::Optimize), ("Optimize (Difference)", Op::OptimizeDifference), ("Unoptimize", Op::Unoptimize), ("Remove Backdrop", Op::RemoveBackdrop), ("Find Backdrop", Op::FindBackdrop)]
+        .into_iter()
+        .map(|(label, op)| entry(label, move || animation_filter(op)))
+        .collect()
+}
+
 /// Picks files and opens each in a new tab (a document that fails to open leaves the others as they are).
 fn open_files() {
     spawn_detached(async move {
@@ -12329,6 +12348,7 @@ fn filters_entries() -> Vec<Entry> {
             vec![
                 generic_filter("gegl:red-eye-removal", &[]),
                 generic_filter("gimp:despeckle", &[("type", &["Median", "Adaptive", "Recursive median", "Recursive adaptive"])]),
+                generic_filter("gimp:retinex", &[("scales-mode", &["Uniform", "Low", "High"])]),
                 generic_filter("gimp:destripe", &[]),
                 generic_filter("gimp:nl-filter", &[("filter", &["Alpha trimmed mean", "Optimal estimation", "Edge enhancement"])]),
                 color_action("Antialias", "gimp:antialias"),
@@ -12349,6 +12369,7 @@ fn filters_entries() -> Vec<Entry> {
                 generic_filter("gimp:newsprint", &[("color-model", &["White on Black", "Black on White", "RGB", "CMYK"]), ("pattern", &["Line", "Circle", "Diamond", "PSSquare", "Cross"]), ("pattern2", &["Line", "Circle", "Diamond", "PSSquare", "Cross"]), ("pattern3", &["Line", "Circle", "Diamond", "PSSquare", "Cross"]), ("pattern4", &["Line", "Circle", "Diamond", "PSSquare", "Cross"])]),
                 generic_filter("gimp:value-propagate", &[("mode", &["More white", "More black", "Middle to peaks", "Color to peaks", "Only color", "More opaque", "More transparent"])]),
                 generic_filter("gimp:mosaic", &[("tile-type", &["Squares", "Hexagons", "Octagons", "Triangles"])]),
+                generic_filter("gimp:blinds", &[("orientation", &["Horizontal", "Vertical"])]),
                 generic_filter("gimp:wind", &[("style", &["Wind", "Blast"]), ("direction", &["Left", "Right", "Top", "Bottom"]), ("edge", &["Both", "Leading", "Trailing"])]),
                 generic_filter("gimp:shift", &[("direction", &["Horizontal", "Vertical"])]),
                 generic_filter("gegl:video-degradation", &[("pattern", &["Staggered", "Large staggered", "Striped", "Wide striped", "Long staggered", "3x3", "Large 3x3", "Hex", "Dots"])]),
@@ -12500,7 +12521,9 @@ fn filters_entries() -> Vec<Entry> {
             generic_filter("gimp:recursive-transform", &[("sampler-type", &["Nearest", "Linear", "Cubic", "NoHalo", "LoHalo"])]),
             generic_filter("gimp:tile-paper", &[("fractional-type", &["Background", "Ignore", "Force"]), ("background-type", &["Transparent", "Inverted image", "Image", "Color"])]),
             tile_entry(),
+            generic_filter("gimp:small-tiles", &[("tiles", &["All tiles", "Alternate tiles"])]),
         ]),
+        Entry::Sub("Animation".to_owned(), animation_entries()),
         Entry::Sub("Web".to_owned(), vec![generic_filter("gimp:semi-flatten", &[])]),
         Entry::Sub("Decor".to_owned(), decor_entries()),
         Entry::Sub(
