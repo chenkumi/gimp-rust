@@ -16,7 +16,7 @@ fn luminance(r: f64, g: f64, b: f64) -> f64 {
 }
 
 /// 整個目標範圍一次算完的 8 位元演算法;分塊只是把結果切出來。
-fn planar(f: impl Fn(&mut Vec<[u8; 4]>, usize, usize) + Send + Sync + 'static) -> TileFn {
+pub(super) fn planar(f: impl Fn(&mut Vec<[u8; 4]>, usize, usize) + Send + Sync + 'static) -> TileFn {
     let result: OnceLock<Vec<[u8; 4]>> = OnceLock::new();
     Box::new(move |win, out| {
         let all = result.get_or_init(|| {
@@ -34,9 +34,9 @@ fn planar(f: impl Fn(&mut Vec<[u8; 4]>, usize, usize) + Send + Sync + 'static) -
 }
 
 /// 外掛:輸入窗口就是整個目標範圍(`gimp_drawable_mask_intersect` 的外接矩形),不能留成效果。
-struct PluginProc {
-    info: ProcedureInfo,
-    build: fn(&Args) -> TileFn,
+pub(super) struct PluginProc {
+    pub(super) info: ProcedureInfo,
+    pub(super) build: fn(&Args) -> TileFn,
 }
 
 impl Procedure for PluginProc {

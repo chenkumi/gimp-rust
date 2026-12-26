@@ -77,15 +77,15 @@
 - [ ] Decompose(P2・M)
 - [ ] Compose / Recompose(P2・M)
 - [ ] Sample Colorize(P2・M)
-- [ ] Retinex(P2・M)
+- [x] Retinex(P2・M)
 - [ ] Smooth Palette(P2・M)
 - [ ] Rearrange Colormap(P2・M)
 - [ ] Set Colormap(P2・M)
 - [ ] Old Photo(P2・M)
 - [ ] Lighting Effects(P2・M)
-- [ ] Small Tiles(P2・M)
+- [x] Small Tiles(P2・M)
 - [ ] Jigsaw(P2・M)
-- [ ] Blinds(P2・M)
+- [x] Blinds(P2・M)
 
 **動畫**
 
