@@ -431,7 +431,7 @@ pub fn label_of(cmd: &Command) -> String {
         Command::SetQuickMask { enabled: true, .. } => "Enable Quick Mask",
         Command::SetQuickMask { enabled: false, .. } => "Disable Quick Mask",
         Command::SetQuickMaskInverted { .. } => "Configure Quick Mask",
-        Command::SetQuickMaskStyle { .. } => "Configure Quick Mask",
+        Command::SetQuickMaskStyle { .. } | Command::SetQuickMaskColor { .. } => "Configure Quick Mask",
         Command::AddGuide { orientation: Orientation::Horizontal, .. } => "Add Horizontal Guide",
         Command::AddGuide { .. } => "Add Vertical Guide",
         Command::SetGrid { .. } => "Grid",
@@ -578,6 +578,7 @@ fn supports_16_bit(cmd: &Command) -> bool {
         | Command::SetQuickMask { .. }
         | Command::SetQuickMaskInverted { .. }
         | Command::SetQuickMaskStyle { .. }
+        | Command::SetQuickMaskColor { .. }
         | Command::Fill { .. }
         | Command::SeamlessClone { .. }
         | Command::MeshWarp { .. }
@@ -707,6 +708,7 @@ fn supports_float(cmd: &Command) -> bool {
             | Command::SetQuickMask { .. }
             | Command::SetQuickMaskInverted { .. }
             | Command::SetQuickMaskStyle { .. }
+            | Command::SetQuickMaskColor { .. }
             | Command::Fill { .. }
             | Command::StrokeSelection { .. }
             | Command::FillSelectionOutline { .. }
@@ -1823,6 +1825,15 @@ fn apply_inner(work: &mut Work, cmd: Command, env: &Env<'_>) -> Result<CommandOu
             work.mark_structure();
         }
         Command::SetQuickMask { enabled, .. } => set_quick_mask(work, enabled)?,
+        Command::SetQuickMaskColor { color, .. } => {
+            work.state.quick_mask_color = color;
+            if let Some(c) = work.state.channels.iter_mut().find(|c| c.name == crate::channel::QUICK_MASK_NAME) {
+                c.color = color;
+            }
+            let size = work.state.size;
+            work.mark_dirty(Rect::new(0, 0, size.w, size.h));
+            work.mark_structure();
+        }
         Command::SetQuickMaskStyle { color, grayscale, .. } => {
             if let Some(c) = work.state.channels.iter_mut().find(|c| c.name == crate::channel::QUICK_MASK_NAME) {
                 (c.color, c.grayscale) = (color, grayscale);
@@ -3374,7 +3385,7 @@ fn find_channel(state: &State, id: gimp_engine::ChannelId) -> Result<&crate::cha
 /// 讓它成為編輯目標;關閉時把通道變成選取範圍並刪掉通道。
 /// 未對齊:開啟時有浮動選取會被拒絕(GIMP 先把它轉成圖層);沒有記住開啟前選的是哪些圖層。
 fn set_quick_mask(work: &mut Work, enabled: bool) -> Result<()> {
-    use crate::channel::{Channel, QUICK_MASK_COLOR, QUICK_MASK_NAME};
+    use crate::channel::{Channel, QUICK_MASK_NAME};
     if work.state.quick_mask == enabled {
         return Ok(());
     }
@@ -3396,7 +3407,7 @@ fn set_quick_mask(work: &mut Work, enabled: bool) -> Result<()> {
                     mask = invert(mask);
                 }
                 let mut c = Channel::saved(id, QUICK_MASK_NAME.into(), mask);
-                c.color = QUICK_MASK_COLOR;
+                c.color = work.state.quick_mask_color;
                 c.visible = true;
                 work.state.channels.push(c);
                 id

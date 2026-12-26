@@ -42,11 +42,13 @@ pub struct DisplayColor {
     /// 軟校樣(View › Color Management › Soft-Proofing):`Some` = 開。模擬的描述檔、顯色對應目標與黑點補償是**每張影像自己的**
     /// (`DocumentInfo::simulation`);影像沒有模擬描述檔時沒有東西可校樣,等於關。
     pub soft_proof: Option<SoftProof>,
+    /// View › Color Management › Color-manage this view 關掉:像素原樣送到螢幕,不做任何轉換。
+    pub unmanaged: bool,
 }
 
 impl Default for DisplayColor {
     fn default() -> Self {
-        Self { monitor_profile: None, intent: RenderingIntent::default(), black_point_compensation: true, soft_proof: None }
+        Self { monitor_profile: None, intent: RenderingIntent::default(), black_point_compensation: true, soft_proof: None, unmanaged: false }
     }
 }
 
@@ -1139,6 +1141,8 @@ pub enum Command {
     SetQuickMask { doc: DocId, enabled: bool },
     /// Quick Mask 怎麼畫:疊色(`color`),或把遮罩本身當灰階影像蓋上去(前景選取的 Grayscale 預覽)。
     SetQuickMaskStyle { doc: DocId, color: Rgba, grayscale: bool },
+    /// Quick Mask 的顏色與不透明度(Alpha);影像記住,之後開 Quick Mask 也用它。
+    SetQuickMaskColor { doc: DocId, color: Rgba },
     /// Quick Mask 標記被選取的區域(`true`)或被遮住的區域(`false`);Quick Mask 開著時通道當場反相。
     SetQuickMaskInverted { doc: DocId, inverted: bool },
     /// 新增或移除圖層遮罩。

@@ -127,6 +127,7 @@ struct DisplayPrefs {
     /// profile, intent and compensation belong to each image (`Model::simulation`).
     intent: gimp_engine::RenderingIntent,
     bpc: bool,
+    unmanaged: bool,
 }
 
 /// Bumped whenever `DISPLAY` changes, so check marks that read it redraw.
@@ -146,6 +147,7 @@ static DISPLAY: Mutex<DisplayPrefs> = Mutex::new(DisplayPrefs {
     alarm: gimp_engine::SoftProof { gamut_check: false, alarm: [255, 0, 255] }.alarm,
     intent: gimp_engine::RenderingIntent::RelativeColorimetric,
     bpc: true,
+    unmanaged: false,
 });
 
 /// The ICC profile Windows assigns to the primary screen (`GetICMProfileW`).
@@ -183,7 +185,7 @@ fn system_monitor_profile() -> Option<Vec<u8>> {
 fn apply_display(s: &Session) {
     let p = DISPLAY.lock().unwrap();
     let soft_proof = p.soft_proof.then_some(gimp_engine::SoftProof { gamut_check: p.gamut_check, alarm: p.alarm });
-    s.dispatch(Intent::SetDisplayColor(gimp_engine::DisplayColor { monitor_profile: if p.system_monitor { system_monitor_profile() } else { p.monitor.clone() }, intent: p.intent, black_point_compensation: p.bpc, soft_proof }));
+    s.dispatch(Intent::SetDisplayColor(gimp_engine::DisplayColor { monitor_profile: if p.system_monitor { system_monitor_profile() } else { p.monitor.clone() }, intent: p.intent, black_point_compensation: p.bpc, soft_proof, unmanaged: p.unmanaged }));
 }
 
 /// 目前的色域警告色(測試用)。
@@ -994,6 +996,8 @@ fn layer_scale_entries() -> Vec<Entry> {
 struct Chrome {
     rulers: bool,
     statusbar: bool,
+    menubar: bool,
+    scrollbars: bool,
     /// Window menu: the toolbox column, the tool options and layers panels, and "Hide Docks" (all three at once).
     toolbox: bool,
     tool_options: bool,
@@ -1031,7 +1035,7 @@ struct Chrome {
 
 impl Default for Chrome {
     fn default() -> Self {
-        Self { rulers: true, statusbar: true, toolbox: true, tool_options: true, layers: true, channels: false, paths: false, undo_history: false, histogram: false, navigation: false, pointer: false, sample_points: false, selection_editor: false, colormap: false, brushes: false, gradients: false, palettes: false, patterns: false, dynamics: false, mypaint_brushes: false, fonts: false, presets: false, document_history: false, buffers: false, templates: false, error_console: false, dashboard: false, device_status: false, images: false, hide_docks: false }
+        Self { rulers: true, statusbar: true, menubar: true, scrollbars: true, toolbox: true, tool_options: true, layers: true, channels: false, paths: false, undo_history: false, histogram: false, navigation: false, pointer: false, sample_points: false, selection_editor: false, colormap: false, brushes: false, gradients: false, palettes: false, patterns: false, dynamics: false, mypaint_brushes: false, fonts: false, presets: false, document_history: false, buffers: false, templates: false, error_console: false, dashboard: false, device_status: false, images: false, hide_docks: false }
     }
 }
 
@@ -1643,6 +1647,11 @@ fn confirm_close() {
     }
 }
 
+
+/// GIMP `gimp_image_init`:紅色 50%。
+fn quick_mask_color() -> gimp_engine::Rgba {
+    model().quick_mask_color.unwrap_or(gimp_engine::Rgba { r: 1.0, g: 0.0, b: 0.0, a: 0.5 })
+}
 
 /// View > Flip and Rotate of the active display; kept per image with the viewport (`swap_view`).
 #[derive(Clone, Default, PartialEq)]
@@ -5516,6 +5525,42 @@ fn view_fractions() -> [f32; 4] {
     [f(x0, iw), f(y0, ih), f(x1, iw), f(y1, ih)]
 }
 
+/// 畫布的捲軸:滑塊是視野在影像上的範圍(`view_fractions`),按住拖曳把視野中心移到那個位置。
+fn scrollbar(horizontal: bool) -> impl IntoElement {
+    let length = move || {
+        let size = global::<ViewSize>().get();
+        if horizontal { size.0 } else { size.1 }
+    };
+    let part = move || {
+        let f = view_fractions();
+        if horizontal { (f[0], f[2]) } else { (f[1], f[3]) }
+    };
+    let start = move || px(part().0 * length());
+    let extent = move || px(((part().1 - part().0) * length()).max(SCROLLBAR));
+    let thumb = view().absolute().bg(rgb(BORDER())).rounded(px(RADIUS));
+    let thumb = if horizontal { thumb.left(start).w(extent).top(px(2.0)).h(px(SCROLLBAR - 4.0)) } else { thumb.top(start).h(extent).left(px(2.0)).w(px(SCROLLBAR - 4.0)) };
+    let bar = view().relative().flex_none().bg(rgb(PANEL())).child(thumb);
+    let bar = if horizontal { bar.w_full().h(px(SCROLLBAR)) } else { bar.h_full().w(px(SCROLLBAR)) };
+    bar.on_touch(move |e: &nsh_core::TouchEvent| {
+        use nsh_core::TouchPhase;
+        if !matches!(e.phase, TouchPhase::Start | TouchPhase::Move) {
+            return;
+        }
+        let Some(p) = e.points.iter().find(|p| p.changed).or(e.points.first()) else { return };
+        let at = if horizontal { p.location.x.0 } else { p.location.y.0 };
+        let fraction = (at / length().max(1.0)).clamp(0.0, 1.0);
+        let (iw, ih) = session().image_size();
+        let size = global::<ViewSize>().get();
+        let mut v = effective_vp();
+        if horizontal {
+            v.pan_x = size.0 / 2.0 - fraction * iw as f32 * v.zoom;
+        } else {
+            v.pan_y = size.1 / 2.0 - fraction * ih as f32 * v.zoom;
+        }
+        store_user_vp(v);
+    })
+}
+
 /// Navigation: the whole image with a frame around what the view shows; touching it centres the view there.
 fn navigation_section() -> impl IntoElement {
     let step = |label: &'static str, action: ViewAction| chip(move || label.to_owned(), || false, move || apply_view_action(action));
@@ -8088,6 +8133,8 @@ const KEY_ACTIONS: &[(&str, &str, &[&str])] = &[
     ("image-next", "Next image", &["Alt+Tab", "Ctrl+PageDown"]),
     ("image-previous", "Previous image", &["Alt+Shift+Tab", "Ctrl+PageUp"]),
     ("hide-docks", "Hide docks", &["Tab"]),
+    // 選單列藏起來之後靠這個叫回來。
+    ("show-menubar", "Show Menubar", &["Ctrl+Shift+KeyM"]),
     ("show-toolbox", "Show Toolbox", &["Ctrl+KeyB"]),
     ("show-layers", "Show Layers", &["Ctrl+KeyL"]),
     ("show-gradients", "Show Gradients", &["Ctrl+KeyG"]),
@@ -8169,6 +8216,7 @@ fn run_action(id: &str) {
         "image-next" => step_image(1),
         "image-previous" => step_image(-1),
         "hide-docks" => set_chrome(|c| c.hide_docks = !c.hide_docks),
+        "show-menubar" => set_chrome(|c| c.menubar = !c.menubar),
         "show-toolbox" => set_chrome(|c| c.toolbox = true),
         "show-layers" => show_section(2, |c| c.layers = true),
         "show-gradients" => show_section(1024, |c| c.gradients = true),
@@ -12189,6 +12237,12 @@ fn menus() -> Vec<(&'static str, Vec<Entry>)> {
                     vec![
                         check_entry("Masked areas", || !model().quick_mask_inverted, || dispatch(Intent::SetQuickMaskInverted(false))),
                         check_entry("Selected areas", || model().quick_mask_inverted, || dispatch(Intent::SetQuickMaskInverted(true))),
+                        Entry::Sep,
+                        entry("Color from foreground", || {
+                            let [r, g, b] = model().foreground.map(|v| v as f32 / 255.0);
+                            dispatch(Intent::SetQuickMaskColor(gimp_engine::Rgba { r, g, b, a: quick_mask_color().a }));
+                        }),
+                        Entry::Field("Opacity %", Rc::new(|| (quick_mask_color().a * 100.0).round() as f64), Rc::new(|v| dispatch(Intent::SetQuickMaskColor(gimp_engine::Rgba { a: v as f32 / 100.0, ..quick_mask_color() }))), (0.0, 100.0)),
                     ],
                 ),
             ])),
@@ -12218,6 +12272,8 @@ fn menus() -> Vec<(&'static str, Vec<Entry>)> {
                 Entry::Sep,
                 check_entry("Show selection", || model().show_selection, || dispatch(Intent::ShowSelection(!model().show_selection))),
                 check_entry("Show rulers", || global::<Chrome>().get().rulers, || global::<Chrome>().set(Chrome { rulers: !global::<Chrome>().get().rulers, ..global::<Chrome>().get() })),
+                check_entry("Show menubar", || global::<Chrome>().get().menubar, || set_chrome(|c| c.menubar = !c.menubar)),
+                check_entry("Show scrollbars", || global::<Chrome>().get().scrollbars, || set_chrome(|c| c.scrollbars = !c.scrollbars)),
                 check_entry("Show statusbar", || global::<Chrome>().get().statusbar, || global::<Chrome>().set(Chrome { statusbar: !global::<Chrome>().get().statusbar, ..global::<Chrome>().get() })),
                 Entry::Sep,
                 check_entry("Show guides", || !model().hide_guides, || dispatch(Intent::ShowGuides(model().hide_guides))),
@@ -12268,6 +12324,7 @@ fn menus() -> Vec<(&'static str, Vec<Entry>)> {
                         Err(e) => global::<FileStatus>().set(FileStatus(format!("Soft-proof profile: {e}"))),
                     })
                 }),
+                check_entry("Color-manage this view", || !display_pref(|d| d.unmanaged), || set_display(|d| d.unmanaged = !d.unmanaged)),
                 check_entry("Soft-proofing", || display_pref(|d| d.soft_proof), || set_display(|d| d.soft_proof = !d.soft_proof)),
                 check_entry("Mark out of gamut colors", || display_pref(|d| d.gamut_check), || set_display(|d| d.gamut_check = !d.gamut_check)),
                 entry("Display intents…", || global::<DisplayOpen>().set(DisplayOpen(true))),
@@ -12759,8 +12816,10 @@ pub fn App() -> impl IntoElement {
                     .flex_1()
                     .flex_row()
                     .child(when(|| global::<Chrome>().get().rulers, || ruler(gimp_engine::Orientation::Vertical)))
-                    .child(canvas),
-            );
+                    .child(canvas)
+                    .child(when(|| global::<Chrome>().get().scrollbars, || scrollbar(false))),
+            )
+            .child(when(|| global::<Chrome>().get().scrollbars, || scrollbar(true)));
 
         view()
             .flex_1()
@@ -12770,8 +12829,7 @@ pub fn App() -> impl IntoElement {
             .on_file_drop(|e: &nsh_core::element::FileDropEvent| drop_files(&e.uris, false))
             .on_key_up(|e: &nsh_core::KeyEvent| handle_key_up(e))
             .bg(rgb(BG()))
-            .child(menu_bar())
-            .child(hairline())
+            .child(when(|| global::<Chrome>().get().menubar, || view().flex_col().child(menu_bar()).child(hairline())))
             .child(
                 view()
                     .flex_1()

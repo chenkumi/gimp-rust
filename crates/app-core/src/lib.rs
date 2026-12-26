@@ -403,6 +403,8 @@ pub struct Model {
     pub tool_options: Vec<OptionRow>,
     /// The active tool's info window: (label, value) rows, empty when it has none.
     pub tool_info: Vec<(String, String)>,
+    /// 使用者設定的 Quick Mask 顏色(`None` = 預設紅色 50%)。
+    pub quick_mask_color: Option<Rgba>,
     /// Foreground and background colour (8-bit RGB).
     pub foreground: [u8; 3],
     /// Image size in pixels, resolution (ppi) and unit: the layout settings (XCF stores all three).
@@ -749,6 +751,8 @@ pub enum Intent {
     /// Select > Toggle Quick Mask, and Quick Mask Marks (selected / masked areas).
     ToggleQuickMask,
     SetQuickMaskInverted(bool),
+    /// Quick Mask 的顏色與不透明度。
+    SetQuickMaskColor(Rgba),
     /// Select > Distort: threshold, spread, granularity, smooth, smooth horizontally, smooth vertically.
     DistortSelection { threshold: f32, spread: u32, granularity: u32, smooth: f32, smooth_h: bool, smooth_v: bool },
     /// Undo History panel: jump to a state.
@@ -948,6 +952,7 @@ impl Intent {
             Intent::SetChannelProps { .. } => "set-channel-props",
             Intent::ToggleQuickMask => "toggle-quick-mask",
             Intent::SetQuickMaskInverted(_) => "set-quick-mask-inverted",
+            Intent::SetQuickMaskColor(_) => "set-quick-mask-color",
             Intent::DistortSelection { .. } => "distort-selection",
             Intent::GotoHistory(_) => "goto-history",
             Intent::ChannelToSelection(..) => "channel-to-selection",
@@ -1653,6 +1658,7 @@ impl Session {
         self.mirror_from_guides(&info);
         let mut m = s.model.lock().unwrap();
         let next = Model {
+            quick_mask_color: m.quick_mask_color,
             serial: m.serial,
             doc_name: info.name.clone(),
             layers: LayerRow::rows_of(&info, &s.selected.lock().unwrap()),
@@ -4083,6 +4089,10 @@ impl Session {
             Intent::SetChannelProps { channel, visible, color, show_masked } => self.host().edit("Edit Channel Attributes", Command::SetChannelProps { doc, channel, visible, color, show_masked }),
             Intent::ToggleQuickMask => self.host().edit("Toggle Quick Mask", Command::SetQuickMask { doc, enabled: !m.quick_mask }),
             Intent::SetQuickMaskInverted(inverted) => self.host().edit("Configure Quick Mask", Command::SetQuickMaskInverted { doc, inverted }),
+            Intent::SetQuickMaskColor(color) => {
+                self.edit_model(|m| m.quick_mask_color = Some(color));
+                self.host().edit("Configure Quick Mask", Command::SetQuickMaskColor { doc, color });
+            }
             // With a channel as the edit target, filling and clearing paint the channel like they paint a mask.
             Intent::FillWithColor { foreground } if m.channels.iter().any(|c| c.active) => {
                 let Some(channel) = m.channels.iter().find(|c| c.active).map(|c| c.id) else { return };

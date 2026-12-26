@@ -394,7 +394,7 @@ impl DisplayXform {
     pub(crate) fn new(doc_profile: Option<&[u8]>, gray: bool, d: &DisplayColor, sim: &gimp_engine::Simulation) -> Result<Option<Self>> {
         // 沒有模擬描述檔就沒有東西可校樣。
         let proof = d.soft_proof.zip(sim.profile.as_deref());
-        if doc_profile.is_none() && d.monitor_profile.is_none() && proof.is_none() {
+        if d.unmanaged || (doc_profile.is_none() && d.monitor_profile.is_none() && proof.is_none()) {
             return Ok(None);
         }
         let mut ctx = ThreadContext::new();

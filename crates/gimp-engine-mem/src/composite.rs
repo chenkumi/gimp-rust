@@ -1150,6 +1150,7 @@ mod tests {
             active_channel: None,
             quick_mask: false,
             quick_mask_inverted: false,
+            quick_mask_color: crate::channel::QUICK_MASK_COLOR,
             paths: vec![],
             active_path: None,
             sample_points: vec![],

@@ -159,6 +159,7 @@ pub struct State {
     pub active_channel: Option<gimp_engine::ChannelId>,
     /// Quick Mask 開著,與它標記被選取的區域(`GimpImage` 的 `quick_mask_state` / `quick_mask_inverted`)。
     pub quick_mask: bool,
+    pub quick_mask_color: gimp_engine::Rgba,
     pub quick_mask_inverted: bool,
     /// 路徑(`path.rs`),依建立順序;`active_path` 是路徑工具編輯的那一條。
     pub paths: Vec<gimp_engine::PathInfo>,

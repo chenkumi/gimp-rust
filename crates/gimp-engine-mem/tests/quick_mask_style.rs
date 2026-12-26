@@ -25,3 +25,16 @@ fn the_quick_mask_is_tinted_or_shown_as_grayscale() {
     assert_eq!(pixels(false), ([0, 0, 255], [128, 0, 127]));
     assert_eq!(pixels(true), ([255, 255, 255], [0, 0, 0]));
 }
+
+#[test]
+fn the_configured_quick_mask_color_is_used_the_next_time() {
+    let e = MemEngine::new();
+    let d = e
+        .execute(Command::NewDocument { size: Size { w: 8, h: 8 }, format: PixelFormat::RGBA8, color_space: ColorSpace::SRGB, blend_space: BlendSpace::Perceptual, background: None, resolution: Default::default(), unit: Unit::Pixel, icc_profile: None })
+        .unwrap()
+        .created_docs[0];
+    let green = Rgba { r: 0.0, g: 1.0, b: 0.0, a: 0.25 };
+    e.execute(Command::SetQuickMaskColor { doc: d, color: green }).unwrap();
+    e.execute(Command::SetQuickMask { doc: d, enabled: true }).unwrap();
+    assert_eq!(e.document(d).unwrap().channels[0].color, green);
+}

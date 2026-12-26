@@ -150,6 +150,8 @@ pub const DIALOG_WIDE: f32 = 560.0;
 /// 核取方塊的邊長。
 pub const CHECK: f32 = 18.0;
 /// 輸入欄位標準:高度、短欄(短數字)與寬欄(座標、尺寸)的寬度;底色 `BTN`、1 px `BORDER` 邊框、橫向 `px_2`。
+/// 畫布捲軸的寬度。
+pub const SCROLLBAR: f32 = 12.0;
 pub const FIELD_H: f32 = 32.0;
 pub const FIELD_S: f32 = 56.0;
 pub const FIELD_L: f32 = 72.0;
