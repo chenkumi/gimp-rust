@@ -42,7 +42,7 @@ fn builtin_formats() -> Vec<Arc<dyn FileFormat>> {
     vec![
         Arc::new(png_format::PngFormat), Arc::new(raster_formats::JpegFormat), Arc::new(raster_formats::WebpFormat),
         Arc::new(bmp_format::BmpFormat), Arc::new(tiff_format::TiffFormat), Arc::new(gif_format::GifFormat),
-        Arc::new(psd_format::PsdFormat), Arc::new(psd_format::PsbFormat), Arc::new(xcf::XcfFormat), Arc::new(ora_format::OraFormat), Arc::new(pcx_format::PcxFormat), Arc::new(pcx_format::DcxFormat), Arc::new(dds_format::DdsFormat),
+        Arc::new(psd_format::PsdFormat), Arc::new(psd_format::PsbFormat), Arc::new(xcf::XcfFormat), Arc::new(ora_format::OraFormat), Arc::new(pcx_format::PcxFormat), Arc::new(pcx_format::DcxFormat), Arc::new(dds_format::DdsFormat), Arc::new(svg_format::SvgFormat), Arc::new(exr_format::ExrFormat), Arc::new(pdf_format::PdfFormat), Arc::new(jp2_format::Jp2Format), Arc::new(jxl_format::JxlFormat), Arc::new(avif_format::AvifFormat), Arc::new(heif_format::HeicFormat),
         Arc::new(xcf_compressed::CompressedXcf(xcf_compressed::Compression::Gzip)), Arc::new(xcf_compressed::CompressedXcf(xcf_compressed::Compression::Bzip2)), Arc::new(xcf_compressed::CompressedXcf(xcf_compressed::Compression::Xz)),
         Arc::new(TgaFormat), Arc::new(QoiFormat), Arc::new(PbmFormat), Arc::new(PgmFormat), Arc::new(PpmFormat), Arc::new(PamFormat), Arc::new(IcoFormat),
     ]
@@ -77,6 +77,13 @@ pub fn file_formats() -> Vec<FormatEntry> {
                 "pcx" => "ZSoft PCX image",
                 "dcx" => "ZSoft DCX image",
                 "dds" => "DDS image",
+                "svg" => "SVG image",
+                "exr" => "OpenEXR image",
+                "pdf" => "Portable Document Format",
+                "jp2" => "JPEG 2000 image",
+                "jxl" => "JPEG XL image",
+                "avif" => "AVIF image",
+                "heic" => "HEIF image",
                 "xcf-gz" | "xcf-bz2" | "xcf-xz" => "Compressed GIMP image",
                 "tga" => "TarGA image",
                 "qoi" => "QOI image",
@@ -170,7 +177,14 @@ mod mode;
 mod png_format;
 mod raster_formats;
 mod xcf;
+mod avif_format;
 mod dds_format;
+mod heif_format;
+mod jp2_format;
+mod jxl_format;
+mod pdf_format;
+mod exr_format;
+mod svg_format;
 mod ora_format;
 mod pcx_format;
 mod zipfile;

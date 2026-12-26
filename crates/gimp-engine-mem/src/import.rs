@@ -14,6 +14,8 @@ pub struct ImportInfo {
     pub offset: Option<(i32, i32)>,
     /// TIFF 的頁面名稱(兩頁以上才列)。
     pub pages: Vec<String>,
+    /// SVG 的原始像素大小(可改點陣化的大小)。
+    pub vector: Option<(u32, u32)>,
 }
 
 /// 讀不到或不是這三種格式就回預設值(開檔時自然會回報錯誤)。
@@ -24,6 +26,13 @@ pub fn inspect_import(path: &Path) -> ImportInfo {
         info.rotated = crate::raster_formats::jpeg_orientation(&bytes) != 1;
     } else if bytes.starts_with(b"\x89PNG") {
         info.offset = png_offset(&bytes);
+    } else if bytes.starts_with(b"%PDF-") {
+        let count = crate::pdf_format::page_count(&bytes);
+        if count > 1 {
+            info.pages = (1..=count).map(|n| format!("Page {n}")).collect();
+        }
+    } else if path.extension().is_some_and(|e| e.eq_ignore_ascii_case("svg") || e.eq_ignore_ascii_case("svgz")) {
+        info.vector = crate::svg_format::native_size(&bytes);
     } else if bytes.starts_with(b"II") || bytes.starts_with(b"MM") {
         let pages = crate::tiff_format::page_names(&bytes).unwrap_or_default();
         if pages.len() > 1 {
