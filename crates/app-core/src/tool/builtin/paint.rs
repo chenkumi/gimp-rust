@@ -344,6 +344,7 @@ impl Tool for PaintTool {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use super::super::options::paint_options;
 
     fn pen(p: f32, tx: f32, t: f32) -> Pen {
         Pen { pressure: p, tilt: (tx, 0.0), time_ms: t }

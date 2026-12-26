@@ -4,6 +4,7 @@ use gimp_engine::*;
 
 fn doc(history: u64, saved: Option<u64>, revision: u64) -> DocumentInfo {
     DocumentInfo {
+        has_hidden_profile: false,
         colormap: None,
         comment: String::new(),
         id: DocId(1),
