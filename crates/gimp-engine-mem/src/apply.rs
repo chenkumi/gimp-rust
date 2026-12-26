@@ -1589,6 +1589,11 @@ fn unique_name<'a>(others: impl Iterator<Item = &'a str> + Clone, name: &str, de
     }
 }
 
+/// GEGL 運算的 `needs-alpha` 屬性(`gimp_drawable_filter_set_add_alpha`):套到沒有 alpha 色版的圖層時加上 alpha。
+fn needs_alpha(procedure: &str) -> bool {
+    matches!(procedure, "gimp:color-to-alpha" | "gegl:color-to-alpha" | "gimp:long-shadow" | "gegl:long-shadow")
+}
+
 fn apply_inner(work: &mut Work, cmd: Command, env: &Env<'_>) -> Result<CommandOutcome> {
     if work.state.format.precision != gimp_engine::Precision::U8 && !supports_16_bit(&cmd) {
         return Err(EngineError::NotAllowed("this operation does not support high bit depth images yet".into()));
@@ -2731,6 +2736,9 @@ fn apply_inner(work: &mut Work, cmd: Command, env: &Env<'_>) -> Result<CommandOu
                 Some(e) => vec![l.effects.remove(effect_index(l, e)?)],
                 None => std::mem::take(&mut l.effects).into_iter().filter(|e| e.enabled).collect(),
             };
+            if chosen.iter().any(|e| needs_alpha(&e.procedure)) {
+                work.state.layer_mut(layer).expect("checked").has_alpha = true;
+            }
             let source = work.state.layer(layer).expect("checked").clone();
             let tiles = run_effects(work, env, source, &chosen, &[])?;
             let l = work.state.layer_mut(layer).expect("checked");
@@ -2758,6 +2766,11 @@ fn apply_inner(work: &mut Work, cmd: Command, env: &Env<'_>) -> Result<CommandOu
             out = apply_inner(work, Command::MergeEffects { doc: env.doc, layer, effect: Some(effect) }, env)?;
         }
         Command::ApplyFilter { layer, filter, region, .. } => {
+            if needs_alpha(&filter.name) {
+                if let Some(l) = work.state.layer_mut(layer) {
+                    l.has_alpha = true;
+                }
+            }
             run_procedure(work, env, &filter, Some(layer), region)?;
         }
         Command::Call(call) => {

@@ -204,3 +204,22 @@ fn a_filter_that_scans_the_layer_ignores_the_tile_padding() {
     e.execute(Command::ApplyFilter { doc, layer, filter: ProcedureCall::new("gegl:stretch-contrast-hsv"), region: None }).unwrap();
     assert_eq!(e.flatten(doc).unwrap().data[..8], [0, 0, 0, 255, 255, 255, 255, 255]);
 }
+
+/// `color-to-alpha` 的 `needs-alpha`(`gimp_drawable_filter_set_add_alpha`):沒有 alpha 色版的圖層套用後有 alpha。
+#[test]
+fn color_to_alpha_adds_an_alpha_channel_to_an_opaque_layer() {
+    let filter = || ProcedureCall { name: "gimp:color-to-alpha".into(), args: vec![("red".into(), Value::Float(255.0)), ("green".into(), Value::Float(0.0)), ("blue".into(), Value::Float(0.0))] };
+    let has_alpha = |e: &MemEngine, doc: DocId| e.document(doc).unwrap().layers[0].has_alpha;
+    for merged in [true, false] {
+        let e = MemEngine::new();
+        let (doc, layer) = doc(&e);
+        assert!(!has_alpha(&e, doc));
+        if merged {
+            e.execute(Command::ApplyFilter { doc, layer, filter: filter(), region: None }).unwrap();
+            assert!(has_alpha(&e, doc));
+        } else {
+            e.execute(Command::AddEffect { doc, layer, filter: filter(), at: None }).unwrap();
+        }
+        assert_eq!(pixel(&e, doc)[3], 0, "merged={merged}");
+    }
+}

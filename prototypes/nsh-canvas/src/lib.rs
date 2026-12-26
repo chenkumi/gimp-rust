@@ -14175,6 +14175,7 @@ pub fn App() -> impl IntoElement {
                             _ => Cursor::Auto,
                         }
                     })
+                    .test_id("image-canvas")
                     .on_touch(|e: &nsh_core::TouchEvent| tool_touch(e)),
             )
             .child(when(trace_on, || {
