@@ -1,14 +1,6 @@
-# 選單功能盤點
+# 已有功能與 GIMP 的差異
 
-依 `gimp-master` 的 `menus/image-menu.ui.in.in` 對照 NSH 前端的選單(2026-12-23;2026-12-25 對照現況更新)。用標籤比對後人工複核;只列**缺的**,名稱不同但功能已有的不列(例如 Raise / Lower layer、遮罩操作、Sharpen (Unsharp Mask)、Color to Grayscale、Clip RGB)。停靠面板另見下方〈面板盤點〉;Tools 選單等同工具列,缺的工具見 `tool-roadmap.md`;Debug、Help 不列。
-
-「小」= 引擎已有對應能力,只差選單或少量程式。
-
-| 選單 | 缺 | 備註 |
-|---|---|---|
-| File | — | Page Setup、Print… 已有(沒有列印預覽) |
-| Filters | Script-Fu、Python-Fu 子選單與第三方外掛的項目 | 只有濾鏡外掛(見 `plugin-host-design.md`);腳本主控台與 GIMP 外掛相容未做 |
-| Filters / Generic | — | GEGL Graph 只支援線性串接(見 `gegl_graph.rs` 檔頭) |
+尚未移植的項目見 `todo.md`。
 
 View 選單與 GIMP 的差異:視圖旋轉 / 翻轉時尺規不跟著轉,文字輸入框只移動位置、本身不旋轉;Padding Color 沒有顏色對話框,「Custom Color」改為取前景色;Fullscreen 只切換視窗模式,停靠面板維持原樣(GIMP 另有一組全螢幕顯示設定)。
 
@@ -28,28 +20,4 @@ View 選單與 GIMP 的差異:視圖旋轉 / 翻轉時尺規不跟著轉,文字�
 
 Display Filters 是 View 下的子選單,一次只能套一個(GIMP 可疊多個),沒有 ACES 曲線與 Clip Warning。Dot for Dot 以 96 ppi 當螢幕解析度,只看影像的水平解析度。Open Location 下載用系統的 curl,存到暫存資料夾再開啟。
 
-# 面板盤點
-
-2026-12-25。GIMP 端依 `app/dialogs/dialogs.c` 的可停靠面板註冊與 `menus/*-menu.ui` 的動作;本專案端讀 `prototypes/nsh-canvas/src/lib.rs` 的各 `*_section` / `*_panel` 與 `app-core`。用程式碼比對,沒有逐一在畫面上操作;只列缺的,功能在別處有(例如選單列)的不算缺。
-
-已有的面板:Toolbox、工具選項(含 Color 分頁與對稱設定)、Layers(含濾鏡清單)、Channels、Paths(後兩者在有項目時出現)、Selection Editor、Brushes、Colormap、Gradients、Palettes、Patterns、Fonts、Dynamics、MyPaint Brushes、Images、Navigation、Pointer、Sample Points、Histogram、Undo History。
-
-## 圖層、通道、路徑
-
-| 面板 | 缺 | 備註 |
-|---|---|---|
-| Layers | Normal 以外的模式明確指定 Union | 改名、四種鎖定、色彩標籤、拖曳排序已做(第十一輪);右鍵選單、依名稱選取(第二十輪);合成模式 Auto / Clip to backdrop / Clip to layer / Intersection;Blend space 與 Composite space(Auto / RGB (linear) / RGB (perceptual),沒有 GIMP 的 from color profile 與 LAB,改 alpha 的模式忽略) |
-| Channels | - | 新增、排序、分量開關已做(第十二輪);色彩標籤(第二十輪) |
-| Paths | - | 色彩標籤(第二十輪)、新增、排序、合併、複製貼上、SVG 匯入匯出、轉向量圖層(路徑工具的按鈕)已做 |
-
-## 資源與其他
-
-| 面板 | 缺 | 備註 |
-|---|---|---|
-| Brushes | - | 面板(第十三輪):縮圖、新增、複製、刪除、匯入 |
-| Patterns | - | 面板:匯入、複製、改名、刪除使用者的 `.pat` |
-| Palettes | - | 匯入、複製、欄數、顏色名稱、排序(`palette-sort.py` 的 All;沒有 Lab / LCh、切片與分區)已做 |
-| Dynamics / MyPaint Brushes | - | 動態:New(存目前的 Custom 設定)、Duplicate、Delete、Refresh,讀寫 `.gdyn`(沒有滾輪與旋轉輸入、沒有改名)。MyPaint 筆刷:Refresh,以及刪除使用者資料夾裡的那支(GIMP 的 MyPaint 筆刷資料沒有新增與存檔)。選取時目前工具沒有該選項就先切到畫筆 / MyPaint 筆刷(GIMP 記在共用的 context) |
-| Undo History | - | 步驟縮圖在該步驟是目前狀態時產生;面板關著時做的步驟沒有縮圖(GIMP 一律產生)。清除歷史在 Edit 選單 |
-| Color | - | RGB / LCh / HSV / CMYK 滑桿與顏色歷史已做;CMYK 不用描述檔,沒有超出色域的標示 |
-| Dashboard / Device Status | Dashboard 的快取、置換檔群組;Device Status 的各裝置獨立設定 | 本專案沒有分塊快取上限與置換檔;工具與顏色由所有裝置共用,只列最後使用的裝置 |
+Layers 面板的 Blend space 與 Composite space 沒有 GIMP 的 from color profile 與 LAB。Color 面板的 CMYK 不用描述檔。Dashboard 沒有快取與置換檔群組,Device Status 沒有各裝置獨立設定。
