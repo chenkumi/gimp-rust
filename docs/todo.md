@@ -14,19 +14,19 @@
 
 目前可綁定的固定動作只有 Undo、Redo、反轉選取、快速遮罩、交換色、預設色,加上各工具。下列 GIMP 預設鍵在文字工具以外沒有作用,快速鍵對話框也指定不了。第一步是讓所有選單動作都能綁定。
 
-- [ ] 把選單動作納入可綁定清單(其餘各項的前提)(P1・M)
-- [ ] 檔案:Ctrl+N / O / S / Shift+S / E / Shift+E / Q / W / Shift+W、Ctrl+Alt+O(P1・S)
-- [ ] 剪貼簿:Ctrl+X / C / V、Ctrl+Alt+V(原地貼上)、Delete(清除)(P1・S)
-- [ ] 選取:Ctrl+A、Ctrl+Shift+A、Ctrl+Shift+L(Float)、Shift+V(路徑轉選取)(P1・S)
-- [ ] 填色:Ctrl+, / . / ;(前景、背景、圖樣)(P1・S)
-- [ ] 檢視:+ / -、1–5 與 Shift+2–5(縮放)、Shift+J、Ctrl+Shift+J(P1・S)
-- [ ] 筆刷大小 [ ] { }、\\(預設大小);不透明度 < > 與 Ctrl+< >(P1・S)
-- [ ] 圖層:Ctrl+Shift+N、Ctrl+Shift+D、Home / End、PageUp / PageDown(P2・S)
-- [ ] 影像與濾鏡:Ctrl+D、Ctrl+M、Alt+Enter、Ctrl+F、Ctrl+Shift+F、Ctrl+Shift+O(P2・S)
-- [ ] 檢視開關:Ctrl+T、Ctrl+Shift+T、Ctrl+Shift+R、Ctrl+J、`、!(P2・S)
-- [ ] 其他:Shift+X(上一個工具)、9 / 0(色票前後色)、Ctrl+L / B / G、Ctrl+Shift+B / P(P2・S)
+- [x] 把選單動作納入可綁定清單(其餘各項的前提)(P1・M)
+- [x] 檔案:Ctrl+N / O / S / Shift+S / E / Shift+E / Q / W / Shift+W、Ctrl+Alt+O(P1・S)
+- [x] 剪貼簿:Ctrl+X / C / V、Ctrl+Alt+V(原地貼上)、Delete(清除)(P1・S)
+- [x] 選取:Ctrl+A、Ctrl+Shift+A、Ctrl+Shift+L(Float)、Shift+V(路徑轉選取)(P1・S)
+- [x] 填色:Ctrl+, / . / ;(前景、背景、圖樣)(P1・S)
+- [x] 檢視:+ / -、1–5 與 Shift+2–5(縮放)、Shift+J、Ctrl+Shift+J(P1・S)
+- [x] 筆刷大小 [ ] { }、\\(預設大小);不透明度 < > 與 Ctrl+< >(P1・S)
+- [x] 圖層:Ctrl+Shift+N、Ctrl+Shift+D、Home / End、PageUp / PageDown(P2・S)
+- [x] 影像與濾鏡:Ctrl+D、Ctrl+M、Alt+Enter、Ctrl+F、Ctrl+Shift+F、Ctrl+Shift+O(P2・S)
+- [x] 檢視開關:Ctrl+T、Ctrl+Shift+T、Ctrl+Shift+R、Ctrl+J、`、!(P2・S) — Ctrl+J 未綁:尚無 Shrink Wrap
+- [x] 其他:Shift+X(上一個工具)、9 / 0(色票前後色)、Ctrl+L / B / G、Ctrl+Shift+B / P(P2・S)
 - [x] 逐一核對各工具快速鍵與 GIMP 一致(P2・S)
-- [ ] Tab(隱藏面板)、Ctrl+Tab 切換圖層的浮層、下一張 / 上一張影像(P2・S)
+- [x] Tab(隱藏面板)、Ctrl+Tab 切換圖層的浮層、下一張 / 上一張影像(P2・S)
 - [x] 文字:Ctrl+方向鍵逐詞移動、逐詞刪除(P2・S)
 - [ ] 只供快速鍵使用的動作:工具大小 / 不透明度 / 角度等的增減、筆刷 / 圖樣 / 漸層的前後切換、圖層不透明度與模式、色票前後色、捲動畫布(P3・M)
 

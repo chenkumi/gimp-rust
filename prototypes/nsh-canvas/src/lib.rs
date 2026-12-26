@@ -2085,6 +2085,9 @@ fn handle_key_up(e: &nsh_core::KeyEvent) {
     if matches!(&*e.code, "ControlLeft" | "ControlRight") && LAST_UP.replace(e.timestamp) != e.timestamp {
         send_modifier(false, e);
     }
+    if matches!(&*e.code, "ControlLeft" | "ControlRight") && global::<LayerSwitch>().get_untracked().0 {
+        global::<LayerSwitch>().set(LayerSwitch(false));
+    }
     if &*e.code == "Space" {
         global::<Panning>().set(Panning(false));
         global::<Drag>().set(Drag(None));
@@ -2125,7 +2128,7 @@ fn gesture_rotate(clockwise: f32) {
 
 /// Keyboard: the active tool gets the key first (Escape cancels a stroke); otherwise GIMP's default shortcuts: each
 /// tool's own (from the registry), X swap colours, D default colours (`context-actions.c`).
-fn handle_key(e: &nsh_core::KeyEvent) {
+fn handle_key(e: &nsh_core::KeyEvent, on_canvas: bool) {
     use app_core::tool::{Key, KeyEvent, Mods};
     thread_local! {
         /// The handler sits on two views (canvas and root) so it works wherever the focus is; a key that bubbles
@@ -2157,8 +2160,12 @@ fn handle_key(e: &nsh_core::KeyEvent) {
         toggle_fullscreen();
         return;
     }
-    // Without a document there is nothing for a shortcut to act on (the menus are dimmed the same way).
+    // Without a document only the menu items that need none have something to act on (the menus are dimmed the same way).
     if no_document() {
+        let combo = prefs::combo(e.modifiers.ctrl || e.modifiers.cmd, e.modifiers.shift, e.modifiers.alt, &key_code(e));
+        if let Some(action) = bound_action(&combo).filter(|a| a.starts_with("menu:")) {
+            run_action(&action);
+        }
         return;
     }
     // Wacom's two-finger rotation arrives as Alt+F13 (clockwise) and Alt+F14, several presses per gesture.
@@ -2206,7 +2213,15 @@ fn handle_key(e: &nsh_core::KeyEvent) {
     // `Session::dispatch`).
     let combo = prefs::combo(m.ctrl || m.cmd, m.shift, m.alt, &key_code(e));
     if (m.ctrl || m.cmd || m.alt) && !global::<ChooserOpen>().get().0 {
-        if let Some(action) = bound_action(&combo) {
+        // While text is being edited the clipboard keys are the text's, never the layer's.
+        let editing = model().tool_id.as_ref().is_some_and(|t| t.0 == app_core::tool::builtin::text_tool::TEXT) && active_layer().is_some_and(|l| l.text.is_some());
+        if editing && matches!(combo.as_str(), "Ctrl+KeyA" | "Ctrl+KeyC" | "Ctrl+KeyX" | "Ctrl+KeyV") {
+            if let Some(layer) = active_layer().filter(|_| combo == "Ctrl+KeyA") {
+                let end = layer.text.as_ref().map_or(0, |t| t.text.chars().count());
+                TEXT_CARET.set(Some((layer.id, app_core::text_edit::Caret { anchor: 0, caret: end })));
+                refresh_model();
+            }
+        } else if let Some(action) = bound_action(&combo) {
             run_action(&action);
             return;
         }
@@ -2305,12 +2320,19 @@ fn handle_key(e: &nsh_core::KeyEvent) {
         return;
     }
     // By physical key, so the shortcuts do not depend on the keyboard layout.
+    // Tab moves the focus everywhere but on the canvas, where it is GIMP's "Hide Docks".
+    if &*e.key == "Tab" && !on_canvas {
+        return;
+    }
     if let Some(action) = bound_action(&combo) {
         run_action(&action);
     }
 }
 
 fn set_tool(id: &ToolId) {
+    if let Some(now) = model().tool_id.filter(|now| now != id) {
+        PREVIOUS_TOOL.set(Some(now));
+    }
     global::<Hand>().set(Hand(false));
     global::<Drag>().set(Drag(None));
     session().set_tool(id);
@@ -4631,6 +4653,7 @@ fn layer_menu_entries() -> Vec<Entry> {
             ],
         ),
         Entry::Sep,
+        entry("Offset…", || global::<OffsetOpen>().set(OffsetOpen(Some(0)))),
         offset_field("Offset X", false),
         offset_field("Offset Y", true),
         offset_half("By width/2, height/2", true, true),
@@ -7449,6 +7472,13 @@ fn turn_dialog() -> impl IntoElement {
     overlay(|| global::<TurnAsk>().get().0.is_some(), "Arbitrary Rotation", close, p)
 }
 
+/// What the shortcuts dialog's search field holds.
+#[derive(Clone, Default, PartialEq)]
+struct ShortcutFilter(String);
+
+/// Rows the shortcuts dialog lists at once; the search field narrows the rest.
+const SHORTCUT_ROWS: usize = 100;
+
 /// Edit > Keyboard Shortcuts is showing.
 #[derive(Clone, Default, PartialEq)]
 struct ShortcutsOpen(bool);
@@ -7461,7 +7491,125 @@ struct ShortcutCapture(Option<String>);
 #[derive(Clone, Default, PartialEq)]
 struct ShortcutGen(u32);
 
-/// Every rebindable action with its default keys: the ones `run_action` knows, then the tools'.
+/// A menu item as a bindable action: its path in the menus (`File/Save As…`), whether it needs a document, what it does.
+struct MenuAction {
+    path: String,
+    needs_doc: bool,
+    run: Rc<dyn Fn()>,
+}
+
+/// Every item of the menu bar. The Window menu lists documents and dialogs by name, so it is not bindable.
+fn menu_actions() -> Vec<MenuAction> {
+    fn walk(path: &str, needs_doc: bool, entry: Entry, out: &mut Vec<MenuAction>) {
+        match entry {
+            Entry::Item(label, run) | Entry::Check(label, _, run) => {
+                let path = format!("{path}/{label}");
+                if !out.iter().any(|a| a.path == path) {
+                    out.push(MenuAction { path, needs_doc, run });
+                }
+            }
+            Entry::NeedsDoc(inner) => walk(path, true, *inner, out),
+            Entry::Sub(label, entries) => {
+                let path = format!("{path}/{label}");
+                entries.into_iter().for_each(|e| walk(&path, needs_doc, e, out));
+            }
+            Entry::Sep | Entry::Field(..) => {}
+        }
+    }
+    let mut out = Vec::new();
+    for (menu, entries) in menus().into_iter().filter(|m| m.0 != "Window") {
+        entries.into_iter().for_each(|e| walk(menu, false, e, &mut out));
+    }
+    out
+}
+
+/// GIMP's default keys (`app/actions/*-actions.c`) for the menu items here. Undo, Redo, Invert and Quick Mask are in
+/// `default_bindings`' own list. Not aligned: GIMP's Shrink Wrap (Ctrl+J) has no counterpart.
+const MENU_KEYS: &[(&str, &[&str])] = &[
+    ("File/New…", &["Ctrl+KeyN"]),
+    ("File/Open…", &["Ctrl+KeyO"]),
+    ("File/Open as layers…", &["Ctrl+Alt+KeyO"]),
+    ("File/Save", &["Ctrl+KeyS"]),
+    ("File/Save As…", &["Ctrl+Shift+KeyS"]),
+    // There is no remembered export target, so both export keys open Export As.
+    ("File/Export As…", &["Ctrl+KeyE", "Ctrl+Shift+KeyE"]),
+    ("File/Close view", &["Ctrl+KeyW"]),
+    ("File/Close all", &["Ctrl+Shift+KeyW"]),
+    ("File/Quit", &["Ctrl+KeyQ"]),
+    ("Edit/Cut", &["Ctrl+KeyX"]),
+    ("Edit/Copy", &["Ctrl+KeyC"]),
+    ("Edit/Copy Visible", &["Ctrl+Shift+KeyC"]),
+    ("Edit/Paste", &["Ctrl+KeyV"]),
+    ("Edit/Paste In Place", &["Ctrl+Alt+KeyV"]),
+    ("Edit/Paste as New Image", &["Ctrl+Shift+KeyV"]),
+    ("Edit/Clear", &["Delete"]),
+    ("Edit/Fill with foreground color", &["Ctrl+Comma"]),
+    ("Edit/Fill with background color", &["Ctrl+Period"]),
+    ("Edit/Fill with pattern", &["Ctrl+Semicolon"]),
+    ("Select/All", &["Ctrl+KeyA"]),
+    ("Select/None", &["Ctrl+Shift+KeyA"]),
+    ("Select/Float", &["Ctrl+Shift+KeyL"]),
+    ("Select/From Path", &["Shift+KeyV"]),
+    ("View/Zoom in", &["Equal", "Shift+Equal", "NumpadAdd"]),
+    ("View/Zoom out", &["Minus", "NumpadSubtract"]),
+    ("View/Zoom 100%", &["Digit1", "Numpad1"]),
+    ("View/Zoom/2:1 (200%)", &["Digit2", "Numpad2"]),
+    ("View/Zoom/4:1 (400%)", &["Digit3", "Numpad3"]),
+    ("View/Zoom/8:1 (800%)", &["Digit4", "Numpad4"]),
+    ("View/Zoom/16:1 (1600%)", &["Digit5", "Numpad5"]),
+    ("View/Zoom/1:2 (50%)", &["Shift+Digit2"]),
+    ("View/Zoom/1:4 (25%)", &["Shift+Digit3"]),
+    ("View/Zoom/1:8 (12.5%)", &["Shift+Digit4"]),
+    ("View/Zoom/1:16 (6.25%)", &["Shift+Digit5"]),
+    ("View/Center image", &["Shift+KeyJ"]),
+    ("View/Fit image", &["Ctrl+Shift+KeyJ"]),
+    ("View/Revert zoom", &["Backquote"]),
+    ("View/Flip and Rotate/Reset flip and rotate", &["Shift+Digit1"]),
+    ("View/Show selection", &["Ctrl+KeyT"]),
+    ("View/Show guides", &["Ctrl+Shift+KeyT"]),
+    ("View/Show rulers", &["Ctrl+Shift+KeyR"]),
+    ("Layer/New layer", &["Ctrl+Shift+KeyN"]),
+    ("Layer/Duplicate layer", &["Ctrl+Shift+KeyD"]),
+    ("Image/Duplicate", &["Ctrl+KeyD"]),
+    ("Image/Merge visible layers", &["Ctrl+KeyM"]),
+    ("Image/Image Properties…", &["Alt+Enter"]),
+    ("Filters/Repeat Last", &["Ctrl+KeyF"]),
+    ("Filters/Re-Show Last", &["Ctrl+Shift+KeyF"]),
+    ("Layer/Offset…", &["Ctrl+Shift+KeyO"]),
+    ("Layer/Stack/Select top layer", &["Home"]),
+    ("Layer/Stack/Select bottom layer", &["End"]),
+    ("Layer/Stack/Select previous layer", &["PageUp"]),
+    ("Layer/Stack/Select next layer", &["PageDown"]),
+];
+
+/// Actions with no menu item: id, label, default keys (`tools-actions.c`, `context-actions.c`, `layers-actions.c`,
+/// `dialogs-actions.c`; Ctrl+PageUp/Down switch image tabs as GTK's notebook does, Windows keeps Alt+Tab for itself).
+const KEY_ACTIONS: &[(&str, &str, &[&str])] = &[
+    ("size-decrease", "Tool size: decrease", &["BracketLeft"]),
+    ("size-increase", "Tool size: increase", &["BracketRight"]),
+    ("size-decrease-skip", "Tool size: decrease by 10", &["Shift+BracketLeft"]),
+    ("size-increase-skip", "Tool size: increase by 10", &["Shift+BracketRight"]),
+    ("size-default", "Tool size: default", &["Backslash"]),
+    ("opacity-decrease", "Tool opacity: decrease", &["Shift+Comma"]),
+    ("opacity-increase", "Tool opacity: increase", &["Shift+Period"]),
+    ("opacity-decrease-skip", "Tool opacity: decrease by 10", &["Ctrl+Shift+Comma"]),
+    ("opacity-increase-skip", "Tool opacity: increase by 10", &["Ctrl+Shift+Period"]),
+    ("swatch-previous", "Foreground: previous palette color", &["Digit9"]),
+    ("swatch-next", "Foreground: next palette color", &["Digit0"]),
+    ("previous-tool", "Swap to previous tool", &["Shift+KeyX"]),
+    ("layer-switch-down", "Switch layers: down", &["Ctrl+Tab"]),
+    ("layer-switch-up", "Switch layers: up", &["Ctrl+Shift+Tab"]),
+    ("image-next", "Next image", &["Alt+Tab", "Ctrl+PageDown"]),
+    ("image-previous", "Previous image", &["Alt+Shift+Tab", "Ctrl+PageUp"]),
+    ("hide-docks", "Hide docks", &["Tab"]),
+    ("show-toolbox", "Show Toolbox", &["Ctrl+KeyB"]),
+    ("show-layers", "Show Layers", &["Ctrl+KeyL"]),
+    ("show-gradients", "Show Gradients", &["Ctrl+KeyG"]),
+    ("show-brushes", "Show Brushes", &["Ctrl+Shift+KeyB"]),
+    ("show-patterns", "Show Patterns", &["Ctrl+Shift+KeyP"]),
+];
+
+/// Every rebindable action with its default keys: the ones `run_action` knows, the menu items, then the tools'.
 fn default_bindings() -> Vec<Binding> {
     let fixed: [(&str, &str, &[&str]); 6] = [
         ("undo", "Undo", &["Ctrl+KeyZ"]),
@@ -7471,7 +7619,12 @@ fn default_bindings() -> Vec<Binding> {
         ("swap-colors", "Swap colors", &["KeyX"]),
         ("default-colors", "Default colors", &["KeyD"]),
     ];
-    let mut all: Vec<Binding> = fixed.iter().map(|&(id, label, keys)| Binding { id: id.to_owned(), label: label.to_owned(), keys: keys.iter().map(|k| (*k).to_owned()).collect() }).collect();
+    let binding = |id: String, label: String, keys: &[&str]| Binding { id, label, keys: keys.iter().map(|k| (*k).to_owned()).collect() };
+    let mut all: Vec<Binding> = fixed.iter().chain(KEY_ACTIONS).map(|&(id, label, keys)| binding(id.to_owned(), label.to_owned(), keys)).collect();
+    for a in menu_actions() {
+        let keys = MENU_KEYS.iter().find(|k| k.0 == a.path).map_or(&[][..], |k| k.1);
+        all.push(binding(format!("menu:{}", a.path), a.path.replace('/', " › "), keys));
+    }
     for t in session().tools() {
         let keys = match t.shortcut {
             Some(app_core::tool::Shortcut { key: app_core::tool::Key::Char(c), mods }) if c.is_ascii_alphabetic() => {
@@ -7503,20 +7656,168 @@ fn run_action(id: &str) {
             session().reset_colors();
             refresh_model();
         }
+        "size-decrease" => step_size(Some(-1.0)),
+        "size-increase" => step_size(Some(1.0)),
+        "size-decrease-skip" => step_size(Some(-10.0)),
+        "size-increase-skip" => step_size(Some(10.0)),
+        "size-default" => step_size(None),
+        "opacity-decrease" => step_opacity(-0.01),
+        "opacity-increase" => step_opacity(0.01),
+        "opacity-decrease-skip" => step_opacity(-0.1),
+        "opacity-increase-skip" => step_opacity(0.1),
+        "swatch-previous" => step_swatch(-1),
+        "swatch-next" => step_swatch(1),
+        "previous-tool" => {
+            if let Some(t) = PREVIOUS_TOOL.with_borrow(Clone::clone) {
+                set_tool(&t);
+            }
+        }
+        "layer-switch-down" => {
+            global::<LayerSwitch>().set(LayerSwitch(true));
+            select_layer_at(|i, n| (i + 1) % n);
+        }
+        "layer-switch-up" => {
+            global::<LayerSwitch>().set(LayerSwitch(true));
+            select_layer_at(|i, n| (i + n - 1) % n);
+        }
+        "image-next" => step_image(1),
+        "image-previous" => step_image(-1),
+        "hide-docks" => set_chrome(|c| c.hide_docks = !c.hide_docks),
+        "show-toolbox" => set_chrome(|c| c.toolbox = true),
+        "show-layers" => show_section(2, |c| c.layers = true),
+        "show-gradients" => show_section(1024, |c| c.gradients = true),
+        "show-brushes" => show_section(32768, |c| c.brushes = true),
+        "show-patterns" => show_section(4096, |c| c.patterns = true),
         _ => {
-            if let Some(t) = session().tools().into_iter().find(|t| id.strip_prefix("tool:") == Some(t.id.0.as_str())) {
+            if let Some(path) = id.strip_prefix("menu:") {
+                let found = menu_actions().into_iter().find(|a| a.path == path);
+                if let Some(a) = found.filter(|a| !(a.needs_doc && no_document())) {
+                    (a.run)();
+                }
+            } else if let Some(t) = session().tools().into_iter().find(|t| id.strip_prefix("tool:") == Some(t.id.0.as_str())) {
                 set_tool(&t.id);
             }
         }
     }
 }
 
+thread_local! {
+    /// The tool that was active before this one (GIMP's `tool_manager_swap_tools`).
+    static PREVIOUS_TOOL: RefCell<Option<ToolId>> = const { RefCell::new(None) };
+}
+
+/// Ctrl+Tab's list of layers is showing (until Ctrl is released).
+#[derive(Clone, Default, PartialEq)]
+struct LayerSwitch(bool);
+
+fn layer_switch_popup() -> impl IntoElement {
+    when(
+        || global::<LayerSwitch>().get().0,
+        || {
+            let rows = each(
+                || model().layers,
+                |l: &LayerRow| (l.id, l.name.clone(), l.active),
+                |item: ReadSignal<LayerRow>, _: ReadSignal<usize>| {
+                    view().px(px(PAD)).h(px(FIELD_H)).flex_row().items_center().bg(move || rgb(if item.get().active { HOVER() } else { PANEL() })).child(text(move || item.get().name).text_color(rgb(TEXT())))
+                },
+            );
+            view().absolute().top(px(80.0)).left(px(80.0)).child(panel().min_w(px(240.0)).child(rows))
+        },
+    )
+}
+
+/// The float value of the active tool's option `name`, with its range.
+fn float_option(name: &str) -> Option<(f64, f64, f64)> {
+    model().tool_options.iter().find(|o| o.name == name).and_then(|o| match o.value {
+        app_core::OptionValue::Float { value, min, max, .. } => Some((value, min, max)),
+        _ => None,
+    })
+}
+
+/// `tools-size-*`: a step in pixels, or (`None`) back to the option's default. The brush options are kept apart from
+/// the other tool options (`Model.brush_size`).
+fn step_size(by: Option<f64>) {
+    let m = model();
+    let size = match m.has_brush {
+        true => Some((m.brush_size as f64, 1.0, 1000.0)),
+        false => float_option("size"),
+    };
+    let Some((value, min, max)) = size else { return };
+    let to = match by {
+        Some(by) => (value + by).clamp(min, max),
+        None => {
+            let found = session().tools().into_iter().find(|t| Some(&t.id) == m.tool_id.as_ref()).and_then(|t| t.options.into_iter().find(|o| o.param.name == "size"));
+            match found.and_then(|o| o.param.default) {
+                Some(gimp_engine::Value::Float(v)) => v,
+                _ => return,
+            }
+        }
+    };
+    set_option("size", gimp_engine::Value::Float(to));
+}
+
+/// `tools-opacity-*`. A tool that paints with a colour has its opacity in the colour's alpha.
+fn step_opacity(by: f64) {
+    let m = model();
+    if uses_color() {
+        let a = (m.foreground_alpha as f64 + by).clamp(0.0, 1.0) as f32;
+        let [r, g, b] = m.foreground.map(|v| v as f32 / 255.0);
+        session().set_color(false, gimp_engine::Rgba { r, g, b, a });
+        refresh_model();
+    } else if m.has_brush {
+        set_option("opacity", gimp_engine::Value::Float((m.brush_opacity as f64 + by).clamp(0.0, 1.0)));
+    } else if let Some((value, min, max)) = float_option("opacity") {
+        set_option("opacity", gimp_engine::Value::Float((value + by).clamp(min, max)));
+    }
+}
+
+/// `context-swatch-foreground-previous / next`: the neighbour of the foreground in the active palette.
+fn step_swatch(by: isize) {
+    let Some(palette) = app_core::resources::palette(&model().palette) else { return };
+    let Some(last) = palette.colors.len().checked_sub(1) else { return };
+    let fg = model().foreground;
+    let at = palette.colors.iter().position(|c| c.rgb == fg);
+    let to = at.map_or(0, |i| i.saturating_add_signed(by).min(last));
+    let [r, g, b] = palette.colors[to].rgb.map(|v| v as f32 / 255.0);
+    session().set_color(false, gimp_engine::Rgba { r, g, b, a: model().foreground_alpha });
+    refresh_model();
+}
+
+/// Selects the layer row `pick(active row, rows)` of the layers as listed (top first).
+fn select_layer_at(pick: impl Fn(usize, usize) -> usize) {
+    let layers = model().layers;
+    let Some(i) = layers.iter().position(|l| l.active) else { return };
+    dispatch(Intent::SelectLayer(layers[pick(i, layers.len())].id));
+}
+
+fn step_image(by: isize) {
+    let n = workspace().len() as isize;
+    if n > 1 {
+        workspace().activate((workspace().active_index() as isize + by).rem_euclid(n) as usize);
+        refresh_model();
+    }
+}
+
+fn show_section(bit: u32, show: fn(&mut Chrome)) {
+    set_chrome(show);
+    global::<Folded>().update(|f| f.0 &= !bit);
+}
+
+
+
 /// The physical key; a source that does not say (the headless test engine) gets it from the letter typed.
 fn key_code(e: &nsh_core::KeyEvent) -> String {
     let mut chars = e.key.chars();
     match (chars.next(), chars.next()) {
         (Some(c), None) if e.code.is_empty() && c.is_ascii_alphabetic() => format!("Key{}", c.to_ascii_uppercase()),
-        _ if e.code.is_empty() => e.key.to_string(),
+        _ if e.code.is_empty() => match &*e.key {
+            "[" | "{" => "BracketLeft".into(),
+            "]" | "}" => "BracketRight".into(),
+            "\\" => "Backslash".into(),
+            "," | "<" => "Comma".into(),
+            "." | ">" => "Period".into(),
+            key => key.to_string(),
+        },
         _ => e.code.to_string(),
     }
 }
@@ -7547,14 +7848,22 @@ fn shortcuts_dialog() -> impl IntoElement {
     };
     // The panel holds the keyboard while a new key is awaited (the chips do not take the focus).
     let me = nsh_core::element::element_ref();
-    let row = move |id: String, label: String| {
-        let (shown, set) = (id.clone(), id);
+    // The bindings are read once per change, not per row: listing them builds the menus.
+    let shown = || {
+        if !global::<ShortcutsOpen>().get().0 {
+            return Vec::new();
+        }
+        let _ = global::<ShortcutGen>().get();
+        let filter = global::<ShortcutFilter>().get().0.to_lowercase();
+        let all = prefs::bindings(default_bindings()).into_iter();
+        all.filter(|b| b.label.to_lowercase().contains(&filter)).take(SHORTCUT_ROWS).map(|b| (b.id, b.label, b.keys)).collect::<Vec<_>>()
+    };
+    let row = move |item: ReadSignal<(String, String, Vec<String>)>, _: ReadSignal<usize>| {
         let keys = move || {
-            let _ = global::<ShortcutGen>().get();
-            if global::<ShortcutCapture>().get().0.as_deref() == Some(&shown) {
+            let (id, _, keys) = item.get();
+            if global::<ShortcutCapture>().get().0.as_deref() == Some(&id) {
                 return "Press a key…".to_owned();
             }
-            let keys = prefs::bindings(default_bindings()).into_iter().find(|b| b.id == shown).map(|b| b.keys).unwrap_or_default();
             if keys.is_empty() { "—".to_owned() } else { keys.iter().map(|k| prefs::display(k)).collect::<Vec<_>>().join(", ") }
         };
         view()
@@ -7562,22 +7871,22 @@ fn shortcuts_dialog() -> impl IntoElement {
             .justify_between()
             .items_center()
             .gap(px(PAD))
-            .child(text({ let l = label.clone(); move || l.clone() }).text_color(rgb(MUTED())))
+            .child(text(move || item.get().1).text_color(rgb(MUTED())))
             .child(chip(keys, || false, move || {
-                global::<ShortcutCapture>().set(ShortcutCapture(Some(set.clone())));
+                global::<ShortcutCapture>().set(ShortcutCapture(Some(item.get_untracked().0)));
                 me.focus();
             }))
     };
-    // Two columns so the list fits the window; the rest scrolls.
-    let column = move |half: usize| {
-        let mut col = view().flex_col().gap(px(GAP)).min_w(px(330.0));
-        let rows = default_bindings();
-        let split = rows.len().div_ceil(2);
-        for b in rows.into_iter().skip(half * split).take(split) {
-            col = col.child(row(b.id, b.label));
-        }
-        col
-    };
+    let list = view().flex_col().gap(px(GAP)).min_w(px(520.0)).child(each(shown, |r: &(String, String, Vec<String>)| r.clone(), row));
+    let search = nsh_core::element::input()
+        .label("Search shortcuts")
+        .value(|| global::<ShortcutFilter>().get().0)
+        .on_change(|t: &str| global::<ShortcutFilter>().set(ShortcutFilter(t.to_owned())))
+        .h(px(FIELD_H))
+        .px_2()
+        .bg(rgb(BTN()))
+        .border_1()
+        .border_color(rgb(BORDER()));
     let p = panel()
         .element_ref(&me)
         .focusable(true)
@@ -7585,7 +7894,8 @@ fn shortcuts_dialog() -> impl IntoElement {
             capture_shortcut(e);
         })
         .child(text(|| "Keyboard Shortcuts").text_color(rgb(TEXT())))
-        .child(scroll().max_h(px(DIALOG_BODY_MAX)).child(view().flex_row().items_start().gap(px(PAD)).child(column(0)).child(column(1))))
+        .child(search)
+        .child(scroll().h(px(DIALOG_BODY_MAX)).child(list))
         .child(
             view()
                 .flex_row()
@@ -8738,6 +9048,33 @@ fn convert_dialog() -> impl IntoElement {
             }),
         );
     overlay(|| global::<ConvertOpen>().get().0, "Convert", || global::<ConvertOpen>().set(ConvertOpen(false)), content)
+}
+
+/// Layer > Offset…: the dialog is showing, with the edge behaviour picked (wrap, background, transparent).
+#[derive(Clone, Default, PartialEq)]
+struct OffsetOpen(Option<u8>);
+
+fn offset_dialog() -> impl IntoElement {
+    let field = |label: &'static str, y: bool| {
+        named_number_field(Some(label.into()), FIELD_L, move || { let d = global::<OffsetDraft>().get(); Some(if y { d.y } else { d.x }) }, Some(-262_144.0), Some(262_144.0), move |v| {
+            let mut d = global::<OffsetDraft>().get();
+            if y { d.y = v.round() } else { d.x = v.round() }
+            global::<OffsetDraft>().set(d);
+        })
+    };
+    let edge = |label: &'static str, i: u8| radio_chip(move || label.into(), move || global::<OffsetOpen>().get().0 == Some(i), move || global::<OffsetOpen>().set(OffsetOpen(Some(i))));
+    let content = panel()
+        .min_w(px(DIALOG_W))
+        .child(field("Offset X", false))
+        .child(field("Offset Y", true))
+        .child(radio_row().child(edge("Wrap around", 0)).child(edge("Fill with background", 1)).child(edge("Make transparent", 2)))
+        .child(dialog_buttons(|| global::<OffsetOpen>().set(OffsetOpen(None)), || "Offset".into(), || {
+            let (d, i) = (global::<OffsetDraft>().get(), global::<OffsetOpen>().get().0.unwrap_or(0));
+            let edge = [app_core::OffsetEdge::Wrap, app_core::OffsetEdge::Background, app_core::OffsetEdge::Transparent][i as usize];
+            global::<OffsetOpen>().set(OffsetOpen(None));
+            dispatch(Intent::OffsetLayer { x: d.x as i32, y: d.y as i32, edge });
+        }));
+    overlay(|| global::<OffsetOpen>().get().0.is_some(), "Offset", || global::<OffsetOpen>().set(OffsetOpen(None)), content)
 }
 
 /// File > New.
@@ -10211,10 +10548,8 @@ fn print_dialog() -> impl IntoElement {
 }
 
 /// The menu bar. Entries call the same intents the rest of the UI does.
-fn menu_bar() -> impl IntoElement {
-    let title = |label: &'static str| {
-        view().focusable(true).flex_row().items_center().px(px(MENU_ITEM_PX)).h(px(MENU_H)).hover(|s| s.bg(rgb(HOVER()))).child(text(move || label).text_color(rgb(TEXT())))
-    };
+/// The menu bar's menus. The bindable actions are read from the same list (`default_bindings`).
+fn menus() -> Vec<(&'static str, Vec<Entry>)> {
     let radius = Entry::Field(
         "Radius",
         Rc::new(|| model().select_radius as f64),
@@ -10408,15 +10743,8 @@ fn menu_bar() -> impl IntoElement {
         }),
         entry("Discard color profile", || dispatch(Intent::AssignProfile(None))),
     ];
-    view()
-        .flex_row()
-        .items_center()
-        .px(px(PAD))
-        .h(px(MENU_H))
-        .bg(rgb(PANEL()))
-        .child(native_dropdown(
-            title("File"),
-            vec![
+    vec![
+        ("File", vec![
                 entry("New…", || {
                     global::<NewDraft>().set(NewDraft::default());
                     global::<NewOpen>().set(NewOpen(true));
@@ -10428,11 +10756,8 @@ fn menu_bar() -> impl IntoElement {
             .into_iter()
             .chain(needs_doc(vec![entry("Open as layers…", open_as_layers), entry("Open as link layer…", open_as_link_layer), Entry::Sep, entry("Save", save_xcf), entry("Save As…", save_xcf_as), entry("Save a Copy…", save_copy), entry("Export As…", export_image), entry("Overwrite", overwrite_source), entry("Revert", ask_revert), Entry::Sep, entry("Page Setup…", page_setup), entry("Print…", print_image), Entry::Sep, ask_name(Naming::Template), entry("Copy Image Location", copy_image_location), entry("Show in File Manager", show_in_file_manager), Entry::Sep, entry("Close view", || close_tab(global::<Tabs>().get().1)), entry("Close all", close_all_tabs)]))
             .chain([Entry::Sep, entry("Quit", request_close)])
-            .collect(),
-        ))
-        .child(native_dropdown(
-            title("Edit"),
-            needs_doc(vec![
+            .collect()),
+        ("Edit", needs_doc(vec![
                 intent_entry("Undo", Intent::Undo),
                 intent_entry("Redo", Intent::Redo),
                 entry("Clear Undo History…", || {
@@ -10494,11 +10819,8 @@ fn menu_bar() -> impl IntoElement {
                     global::<LayoutDraft>().set(LayoutDraft::default());
                     global::<SettingsOpen>().set(SettingsOpen(true));
                 }),
-            ]),
-        ))
-        .child(native_dropdown(
-            title("Select"),
-            needs_doc(vec![
+            ])),
+        ("Select", needs_doc(vec![
                 intent_entry("All", Intent::SelectAll),
                 intent_entry("None", Intent::SelectNone),
                 intent_entry("Invert", Intent::SelectInvert),
@@ -10551,11 +10873,8 @@ fn menu_bar() -> impl IntoElement {
                         check_entry("Selected areas", || model().quick_mask_inverted, || dispatch(Intent::SetQuickMaskInverted(true))),
                     ],
                 ),
-            ]),
-        ))
-        .child(native_dropdown(
-            title("View"),
-            view_menu_entries().into_iter().chain(needs_doc(vec![
+            ])),
+        ("View", view_menu_entries().into_iter().chain(needs_doc(vec![
                 view_action("Zoom in", ViewAction::Step { out: false }),
                 view_action("Zoom out", ViewAction::Step { out: true }),
                 view_action("Fit image", ViewAction::FitImage),
@@ -10632,13 +10951,29 @@ fn menu_bar() -> impl IntoElement {
                 check_entry("Mark out of gamut colors", || display_pref(|d| d.gamut_check), || set_display(|d| d.gamut_check = !d.gamut_check)),
                 entry("Display intents…", || global::<DisplayOpen>().set(DisplayOpen(true))),
             ]))
-            .collect(),
-        ))
-        .child(native_dropdown(title("Image"), needs_doc(image_menu)))
-        .child(native_dropdown(title("Layer"), layer_menu_entries()))
-        .child(native_dropdown(title("Colors"), needs_doc(colors_entries())))
-        .child(native_dropdown(title("Filters"), needs_doc([entry("Repeat Last", repeat_last_filter), entry("Re-Show Last", reshow_last_filter), entry("Reset all Filters", reset_all_filters), Entry::Sep].into_iter().chain(filters_entries()).collect())))
-        .child(native_dropdown(title("Window"), window_entries()))
+            .collect()),
+        ("Image", needs_doc(image_menu)),
+        ("Layer", layer_menu_entries()),
+        ("Colors", needs_doc(colors_entries())),
+        ("Filters", needs_doc([entry("Repeat Last", repeat_last_filter), entry("Re-Show Last", reshow_last_filter), entry("Reset all Filters", reset_all_filters), Entry::Sep].into_iter().chain(filters_entries()).collect())),
+        ("Window", window_entries()),
+    ]
+}
+
+fn menu_bar() -> impl IntoElement {
+    let title = |label: &'static str| {
+        view().focusable(true).flex_row().items_center().px(px(MENU_ITEM_PX)).h(px(MENU_H)).hover(|s| s.bg(rgb(HOVER()))).child(text(move || label).text_color(rgb(TEXT())))
+    };
+    let mut bar = view()
+        .flex_row()
+        .items_center()
+        .px(px(PAD))
+        .h(px(MENU_H))
+        .bg(rgb(PANEL()));
+    for (name, entries) in menus() {
+        bar = bar.child(native_dropdown(title(name), entries));
+    }
+    bar
         .child(view().flex_1())
         .child(
             button()
@@ -10870,7 +11205,7 @@ pub fn App() -> impl IntoElement {
             .flex_1()
             .bg(rgb(BG()))
             .focusable(true)
-            .on_key_down(|e: &nsh_core::KeyEvent| handle_key(e))
+            .on_key_down(|e: &nsh_core::KeyEvent| handle_key(e, true))
             .on_key_up(|e: &nsh_core::KeyEvent| handle_key_up(e))
             .child(
                 gpu_view()
@@ -11092,7 +11427,7 @@ pub fn App() -> impl IntoElement {
             .flex_1()
             .flex_col()
             .focusable(true)
-            .on_key_down(|e: &nsh_core::KeyEvent| handle_key(e))
+            .on_key_down(|e: &nsh_core::KeyEvent| handle_key(e, false))
             .on_key_up(|e: &nsh_core::KeyEvent| handle_key_up(e))
             .bg(rgb(BG()))
             .child(menu_bar())
@@ -11142,6 +11477,8 @@ pub fn App() -> impl IntoElement {
             .child(name_dialog())
             .child(clear_history_dialog())
             .child(turn_dialog())
+            .child(layer_switch_popup())
+            .child(offset_dialog())
             .child(buffers_dialog())
             .child(shortcuts_dialog())
             .child(convert_dialog())
