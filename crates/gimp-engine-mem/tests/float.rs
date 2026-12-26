@@ -439,3 +439,20 @@ fn integer_32_and_double_documents_survive_xcf() {
         }
     }
 }
+
+/// `gimp_image_set_quick_mask_state`:開啟快速遮罩時,浮動選取先變成一般圖層,畫面不變。
+#[test]
+fn quick_mask_turns_a_floating_selection_into_a_layer() {
+    let e = MemEngine::new();
+    let (doc, layer) = halves(&e);
+    e.execute(Command::Select { doc, op: SelectionOp::Replace, shape: SelectionShape::Rect(Rect::new(40, 4, 120, 10)) }).unwrap();
+    e.execute(Command::FloatSelection { doc, layer }).unwrap();
+    let before = e.flatten(doc).unwrap().data;
+    e.execute(Command::SetQuickMask { doc, enabled: true }).unwrap();
+    let state = e.document(doc).unwrap();
+    assert_eq!(state.layers.len(), 2);
+    assert!(state.quick_mask);
+    assert!(e.execute(Command::AnchorFloating { doc }).is_err(), "no floating selection is left");
+    e.execute(Command::SetQuickMask { doc, enabled: false }).unwrap();
+    assert_eq!(e.flatten(doc).unwrap().data, before);
+}

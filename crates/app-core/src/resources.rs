@@ -118,7 +118,7 @@ pub fn set_user_palette_dir(dir: PathBuf) {
 
 /// 使用者的(在前)與內建的調色盤。
 pub fn palettes() -> Vec<Arc<Palette>> {
-    USER.read().unwrap().list.iter().chain(&all().palettes).cloned().collect()
+    USER.read().unwrap().list.iter().chain(EXTRA_PALETTES.read().unwrap().iter()).chain(&all().palettes).cloned().collect()
 }
 
 pub fn palette(name: &str) -> Option<Arc<Palette>> {
@@ -255,7 +255,7 @@ pub fn set_user_gradient_dir(dir: PathBuf) {
 
 /// 使用者的(在前)與內建的漸層。
 pub fn gradients() -> Vec<Arc<Gradient>> {
-    USER_GRADIENTS.read().unwrap().1.iter().chain(&all().gradients).cloned().collect()
+    USER_GRADIENTS.read().unwrap().1.iter().chain(EXTRA_GRADIENTS.read().unwrap().iter()).chain(&all().gradients).cloned().collect()
 }
 
 pub fn gradient(name: &str) -> Option<Arc<Gradient>> {
@@ -314,7 +314,7 @@ pub fn set_user_pattern_dir(dir: PathBuf) {
 
 /// 使用者的(在前)與內建的圖樣。
 pub fn patterns() -> Vec<Arc<Pattern>> {
-    USER_PATTERNS.read().unwrap().1.iter().map(|(_, p)| p).chain(&all().patterns).cloned().collect()
+    USER_PATTERNS.read().unwrap().1.iter().map(|(_, p)| p).chain(EXTRA_PATTERNS.read().unwrap().iter()).chain(&all().patterns).cloned().collect()
 }
 
 pub fn pattern(name: &str) -> Option<Arc<Pattern>> {
@@ -763,4 +763,28 @@ mod sort_tests {
         sort_palette("zz sort", SortChannel::Index, false).unwrap();
         assert_eq!(names(), "rgb");
     }
+}
+
+/// Preferences > Folders 指定的額外資料夾裡讀到的資源(唯讀,排在使用者的之後、內建的之前)。
+static EXTRA_PALETTES: RwLock<Vec<Arc<Palette>>> = RwLock::new(Vec::new());
+static EXTRA_GRADIENTS: RwLock<Vec<Arc<Gradient>>> = RwLock::new(Vec::new());
+static EXTRA_PATTERNS: RwLock<Vec<Arc<Pattern>>> = RwLock::new(Vec::new());
+
+/// 資料夾裡副檔名為 `extension` 的檔案:(檔名主幹, 內容),依路徑排序。
+fn files(dir: Option<&std::path::Path>, extension: &str) -> Vec<(String, Vec<u8>)> {
+    let mut paths: Vec<PathBuf> = dir
+        .and_then(|d| std::fs::read_dir(d).ok())
+        .into_iter()
+        .flatten()
+        .filter_map(|e| Some(e.ok()?.path()))
+        .filter(|p| p.extension().is_some_and(|x| x.eq_ignore_ascii_case(extension)))
+        .collect();
+    paths.sort();
+    paths.into_iter().filter_map(|p| Some((p.file_stem()?.to_str()?.to_owned(), std::fs::read(&p).ok()?))).collect()
+}
+
+pub fn set_extra_dirs(palettes: Option<&std::path::Path>, gradients: Option<&std::path::Path>, patterns: Option<&std::path::Path>) {
+    *EXTRA_PALETTES.write().unwrap() = files(palettes, "gpl").into_iter().filter_map(|(name, b)| Palette::parse_gpl(&String::from_utf8_lossy(&b), &name).ok()).map(Arc::new).collect();
+    *EXTRA_GRADIENTS.write().unwrap() = files(gradients, "ggr").into_iter().filter_map(|(name, b)| Gradient::parse_ggr(&String::from_utf8_lossy(&b), &name).ok()).map(Arc::new).collect();
+    *EXTRA_PATTERNS.write().unwrap() = files(patterns, "pat").into_iter().filter_map(|(_, b)| Pattern::parse_pat(&b).ok()).map(Arc::new).collect();
 }

@@ -1426,6 +1426,11 @@ mod composite_mode_tests {
             assert_eq!(seen(true, false), "rb..", "clip to backdrop");
             assert_eq!(seen(false, true), ".bb.", "clip to layer");
             assert_eq!(seen(true, true), ".b..", "intersection");
+            // Union 對非 Normal 模式不是預設值,要明確指定才會露出圖層超出背景的部分。
+            e.execute(Command::SetLayer { doc: d, layer: top, patch: LayerPatch { blend: Some(gimp_engine::BlendMode::Multiply), clip_to_backdrop: Some(false), clip_to_layer: Some(false), ..Default::default() } }).unwrap();
+            assert_eq!(e.flatten(d).unwrap().data.chunks(if format == PixelFormat::RGBA_F32 { 16 } else { 4 }).map(|p| p.iter().any(|v| *v != 0)).collect::<Vec<_>>(), [true, true, false, false], "auto multiply clips to the backdrop");
+            e.execute(Command::SetLayer { doc: d, layer: top, patch: LayerPatch { composite_union: Some(true), ..Default::default() } }).unwrap();
+            assert_eq!(e.flatten(d).unwrap().data.chunks(if format == PixelFormat::RGBA_F32 { 16 } else { 4 }).map(|p| p.iter().any(|v| *v != 0)).collect::<Vec<_>>(), [true, true, true, false], "union multiply keeps the layer");
         }
     }
 }

@@ -1853,6 +1853,9 @@ fn apply_inner(work: &mut Work, cmd: Command, env: &Env<'_>) -> Result<CommandOu
             if let Some(v) = patch.clip_to_layer {
                 l.flags.clip_to_layer = v;
             }
+            if let Some(v) = patch.composite_union {
+                l.flags.union = v;
+            }
             if let Some(v) = name {
                 l.name = v;
             }
@@ -3516,8 +3519,10 @@ fn set_quick_mask(work: &mut Work, enabled: bool) -> Result<()> {
     let inverted = work.state.quick_mask_inverted;
     let invert = |m: Option<std::sync::Arc<Selection>>| m.as_deref().map_or_else(|| Some(Selection::all(size)), Selection::invert).map(std::sync::Arc::new);
     if enabled {
-        if work.state.layers.iter().any(|l| l.floating_of.is_some()) {
-            return Err(EngineError::NotAllowed("anchor the floating selection before turning on Quick Mask".into()));
+        // GIMP(`gimp_image_set_quick_mask_state`):浮動選取先轉成一般圖層。
+        if crate::float::has_floating(&work.state) {
+            let rect = crate::float::to_layer(&mut work.state)?;
+            work.mark_dirty(rect);
         }
         let id = match at {
             Some(i) => work.state.channels[i].id,

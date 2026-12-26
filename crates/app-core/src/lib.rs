@@ -573,8 +573,9 @@ pub enum Intent {
     DropLayer { layer: LayerId, target: LayerId, place: DropPlace },
     /// `GimpColorTag` (0 = none), for the selected layers.
     SetColorTag(LayerId, u8),
-    /// Composite mode of the selected layers: `(clip to backdrop, clip to layer)`; both is Intersection, neither Union.
-    SetCompositeMode(LayerId, bool, bool),
+    /// Composite mode of the selected layers: `(clip to backdrop, clip to layer, union)`; both clips is Intersection,
+    /// all off is Auto.
+    SetCompositeMode(LayerId, bool, bool, bool),
     /// The selected layers' blend space (`composite` false) or composite space; `None` is Auto.
     SetLayerSpace(LayerId, bool, Option<gimp_engine::BlendSpace>),
     SetOpacity(LayerId, f32),
@@ -3678,8 +3679,8 @@ impl Session {
             Intent::SetColorTag(layer, tag) if primary(layer) => {
                 self.layer_batch(name, "Set Layers Color Tag", patch(LayerPatch { color_tag: Some(tag), ..Default::default() }));
             }
-            Intent::SetCompositeMode(layer, backdrop, own) if primary(layer) => {
-                self.layer_batch(name, "Set Layers Composite Mode", patch(LayerPatch { clip_to_backdrop: Some(backdrop), clip_to_layer: Some(own), ..Default::default() }));
+            Intent::SetCompositeMode(layer, backdrop, own, union) if primary(layer) => {
+                self.layer_batch(name, "Set Layers Composite Mode", patch(LayerPatch { clip_to_backdrop: Some(backdrop), clip_to_layer: Some(own), composite_union: Some(union), ..Default::default() }));
             }
             Intent::SetLayerSpace(layer, composite, space) if primary(layer) => {
                 self.layer_batch(name, "Set Layers Color Space", patch(space_patch(composite, space)));
@@ -3836,8 +3837,8 @@ impl Session {
             Intent::SetColorTag(layer, tag) => {
                 sync(Command::SetLayer { doc, layer, patch: LayerPatch { color_tag: Some(tag), ..Default::default() } })
             }
-            Intent::SetCompositeMode(layer, backdrop, own) => {
-                sync(Command::SetLayer { doc, layer, patch: LayerPatch { clip_to_backdrop: Some(backdrop), clip_to_layer: Some(own), ..Default::default() } })
+            Intent::SetCompositeMode(layer, backdrop, own, union) => {
+                sync(Command::SetLayer { doc, layer, patch: LayerPatch { clip_to_backdrop: Some(backdrop), clip_to_layer: Some(own), composite_union: Some(union), ..Default::default() } })
             }
             Intent::SetLayerSpace(layer, composite, space) => sync(Command::SetLayer { doc, layer, patch: space_patch(composite, space) }),
             Intent::RenameLayer(layer, ref name) => {

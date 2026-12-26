@@ -117,6 +117,9 @@ fn prepare_session(s: &Session) {
     restore_view(s);
     let dir = std::env::var_os("GIMP_RUST_BRUSHES").map(std::path::PathBuf::from).unwrap_or_else(|| "brushes".into());
     s.load_builtin_brushes();
+    if let Some(extra) = folder_pref("folder-brushes") {
+        s.load_brush_dir(&extra);
+    }
     // 使用者資料夾最後讀:同名的以它為準,之後存檔也寫到它(`brush_dir` 是最後讀的那個)。
     for dir in [Some(&dir), USER_BRUSH_DIR.get()].into_iter().flatten() {
         let n = s.load_brush_dir(dir);
@@ -338,7 +341,8 @@ struct ConvertDraft {
 
 impl Default for ConvertDraft {
     fn default() -> Self {
-        Self { profile: None, intent: Default::default(), bpc: true }
+        let (intent, bpc) = conversion_defaults();
+        Self { profile: None, intent, bpc }
     }
 }
 
@@ -1473,6 +1477,9 @@ fn set_toolbox(toolbox: Option<Toolbox>) {
 }
 
 fn tool_groups() -> Vec<Vec<&'static str>> {
+    if prefs::get("toolbox-groups").is_some_and(|v| v == "false") {
+        return toolbox().into_iter().map(|(id, _)| vec![id]).collect();
+    }
     let mut groups: Vec<Vec<&'static str>> = Vec::new();
     for (id, joined) in toolbox() {
         match groups.last_mut() {
@@ -2525,6 +2532,9 @@ fn handle_key_up(e: &nsh_core::KeyEvent) {
     if &*e.code == "Space" {
         global::<Panning>().set(Panning(false));
         global::<Drag>().set(Drag(None));
+        if let Some(previous) = SPACE_TOOL.take() {
+            set_tool(&previous);
+        }
     }
     if let Some(dir) = arrow_dir(&e.code)
         && LAST_UP.replace(e.timestamp) != e.timestamp
@@ -2534,6 +2544,8 @@ fn handle_key_up(e: &nsh_core::KeyEvent) {
 }
 
 thread_local! {
+    /// The tool to return to when the space bar that switched to Move is released.
+    static SPACE_TOOL: std::cell::RefCell<Option<ToolId>> = const { std::cell::RefCell::new(None) };
     /// The Text tool's insertion point and selection, with the layer they belong to.
     /// The Text tool's transparent input has the keyboard.
     static TEXT_FOCUS: Cell<bool> = const { Cell::new(false) };
@@ -2738,7 +2750,17 @@ fn handle_key(e: &nsh_core::KeyEvent, on_canvas: bool) {
     }
     // GIMP's `space-bar-action` (pan): while Space is held the pointer pans, with or without the button.
     if &*e.code == "Space" && !m.ctrl && !m.alt && !m.cmd {
-        global::<Panning>().set(Panning(true));
+        match pref_index("space-action", 0) {
+            0 => global::<Panning>().set(Panning(true)),
+            1 => {
+                // Held: the Move tool; released: the tool that was in use.
+                if SPACE_TOOL.with_borrow(Option::is_none) {
+                    SPACE_TOOL.set(model().tool_id);
+                    set_tool(&ToolId(app_core::tool::builtin::move_tool::MOVE.into()));
+                }
+            }
+            _ => {}
+        }
         return;
     }
     // Applies what the active tool holds (rotate, scale).
@@ -5516,12 +5538,12 @@ fn tag_entries(item: gimp_engine::command::TaggedItem, current: impl Fn() -> u8 
 /// The layer's composite mode (`GimpLayerCompositeMode`).
 fn composite_entries() -> Vec<Entry> {
     // "Auto" is the mode's default: Union for Normal, Clip to backdrop for the others.
-    [("Auto", false, false), ("Clip to backdrop", true, false), ("Clip to layer", false, true), ("Intersection", true, true)]
+    [("Auto", false, false, false), ("Union", false, false, true), ("Clip to backdrop", true, false, false), ("Clip to layer", false, true, false), ("Intersection", true, true, false)]
         .into_iter()
-        .map(|(name, backdrop, own)| {
-            check_entry(name, move || active_layer().is_some_and(|l| (l.flags.clip_to_backdrop, l.flags.clip_to_layer) == (backdrop, own) && (backdrop || own || !l.flags.union || l.blend == gimp_engine::BlendMode::Normal)), move || {
+        .map(|(name, backdrop, own, union)| {
+            check_entry(name, move || active_layer().is_some_and(|l| (l.flags.clip_to_backdrop, l.flags.clip_to_layer) == (backdrop, own) && (backdrop || own || l.flags.union == union)), move || {
                 if let Some(l) = active_layer() {
-                    dispatch(Intent::SetCompositeMode(l.id, backdrop, own));
+                    dispatch(Intent::SetCompositeMode(l.id, backdrop, own, union));
                 }
             })
         })
@@ -7623,6 +7645,12 @@ macro_rules! export_fields {
                 let Some((name, value)) = pair.split_once('=') else { continue };
                 $(if name == stringify!($field) { export_fields!(@read $kind, c.$field, value); })*
             }
+            // Preferences > Import & Export decides the metadata choices of each new export.
+            for (key, choice) in [("export-default-exif", &mut c.exif), ("export-default-xmp", &mut c.xmp), ("export-default-iptc", &mut c.iptc), ("export-default-profile", &mut c.profile)] {
+                if let Some(v) = prefs::get(key) {
+                    *choice = v == "true";
+                }
+            }
             c
         }
 
@@ -8343,7 +8371,7 @@ async fn open_paths(paths: Vec<std::path::PathBuf>) {
             return;
         }
         if open_one(path, Vec::new()).await {
-            global::<ProfileAsk>().set(ProfileAsk(Some(paths.collect())));
+            ask_profile(paths.collect());
             return;
         }
     }
@@ -8386,7 +8414,7 @@ fn answer_import() {
     }
     spawn_detached(async move {
         if open_one(ask.path, options).await {
-            global::<ProfileAsk>().set(ProfileAsk(Some(ask.rest)));
+            ask_profile(ask.rest);
         } else {
             open_paths(ask.rest).await;
         }
@@ -8521,12 +8549,36 @@ fn import_dialog() -> impl IntoElement {
     overlay(|| global::<ImportAsk>().get().0.is_some(), "Import", || global::<ImportAsk>().set(ImportAsk(None)), content)
 }
 
+/// An opened image has an embedded profile: do what Preferences > Color Management says, or ask.
+fn ask_profile(rest: Vec<std::path::PathBuf>) {
+    match pref_index("color-profile-policy", 0) {
+        0 => global::<ProfileAsk>().set(ProfileAsk(Some(rest))),
+        policy => {
+            if policy == 2 {
+                convert_to_srgb();
+            }
+            spawn_detached(open_paths(rest));
+        }
+    }
+}
+
+fn convert_to_srgb() {
+    let (intent, black_point_compensation) = conversion_defaults();
+    dispatch(Intent::ConvertProfile { profile: None, intent, black_point_compensation });
+}
+
+fn conversion_defaults() -> (gimp_engine::RenderingIntent, bool) {
+    use gimp_engine::RenderingIntent as Ri;
+    let intent = [Ri::Perceptual, Ri::RelativeColorimetric, Ri::Saturation, Ri::AbsoluteColorimetric][pref_index("convert-intent", 1).min(3)];
+    (intent, prefs::get("convert-bpc").is_none_or(|v| v == "true"))
+}
+
 fn profile_dialog() -> impl IntoElement {
     let done = |convert: bool| {
         let Some(rest) = global::<ProfileAsk>().get().0 else { return };
         global::<ProfileAsk>().set(ProfileAsk(None));
         if convert {
-            dispatch(Intent::ConvertProfile { profile: None, intent: gimp_engine::RenderingIntent::default(), black_point_compensation: true });
+            convert_to_srgb();
         }
         spawn_detached(open_paths(rest));
     };
@@ -9595,6 +9647,10 @@ const CHECK_KINDS: [&str; 7] = ["Light checks", "Mid-tone checks", "Dark checks"
 const CHECK_SIZES: [&str; 3] = ["Small", "Medium", "Large"];
 
 /// The settings a session starts with (GIMP Preferences > Theme, Display > Transparency).
+fn folder_pref(key: &str) -> Option<std::path::PathBuf> {
+    prefs::get(key).filter(|v| !v.trim().is_empty()).map(|v| v.trim().into())
+}
+
 fn apply_preferences() {
     let number = |key: &str| prefs::get(key).and_then(|v| v.parse::<usize>().ok());
     if let Some((_, mode)) = number("theme").and_then(|i| THEMES.get(i)) {
@@ -9605,6 +9661,80 @@ fn apply_preferences() {
     let custom = CheckColors::default().0;
     let color = |key: &str, fallback: u32| prefs::get(key).and_then(|v| u32::from_str_radix(&v, 16).ok()).unwrap_or(fallback);
     global::<CheckColors>().set(CheckColors([color("check-color1", custom[0]), color("check-color2", custom[1])]));
+}
+
+/// Preferences > Folders: the extra resource folders are read once, at start.
+fn load_extra_folders() {
+    let (palettes, gradients, patterns) = (folder_pref("folder-palettes"), folder_pref("folder-gradients"), folder_pref("folder-patterns"));
+    app_core::resources::set_extra_dirs(palettes.as_deref(), gradients.as_deref(), patterns.as_deref());
+}
+
+fn folder_preferences() -> impl IntoElement {
+    let row = |label: &'static str, key: &'static str| {
+        form_row(label, comment_input(label, move || {
+            let _ = global::<ShortcutGen>().get();
+            prefs::get(key).unwrap_or_default()
+        }, move |t| prefs::set(key, (!t.is_empty()).then_some(t))))
+    };
+    view()
+        .flex_col()
+        .gap(px(GAP))
+        .child(row("Brushes", "folder-brushes"))
+        .child(row("Patterns", "folder-patterns"))
+        .child(row("Gradients", "folder-gradients"))
+        .child(row("Palettes", "folder-palettes"))
+        .child(text(|| "Read when the program starts.").text_color(rgb(MUTED())))
+}
+
+/// Preferences > Color Management: what happens to an embedded profile, and the conversion defaults.
+fn color_preferences() -> impl IntoElement {
+    view()
+        .flex_col()
+        .gap(px(GAP))
+        .child(text(|| "Opening an image with a color profile").text_color(rgb(MUTED())))
+        .child(pref_choice("color-profile-policy", &["Ask what to do", "Keep the embedded profile", "Convert to sRGB"], 0))
+        .child(text(|| "Default rendering intent").text_color(rgb(MUTED())))
+        .child(pref_choice("convert-intent", &["Perceptual", "Relative colorimetric", "Saturation", "Absolute colorimetric"], 1))
+        .child(pref_switch("Black point compensation", "convert-bpc", true))
+}
+
+fn toolbox_preferences() -> impl IntoElement {
+    view()
+        .flex_col()
+        .gap(px(GAP))
+        .child(pref_switch("Use tool groups", "toolbox-groups", true))
+        .child(pref_switch("Show foreground and background color", "toolbox-colors", true))
+}
+
+fn snapping_preferences() -> impl IntoElement {
+    view().flex_col().gap(px(GAP)).child(pref_number("Snapping distance (px)", "snap-distance", 8.0, 1.0, 255.0))
+}
+
+fn input_preferences() -> impl IntoElement {
+    view()
+        .flex_col()
+        .gap(px(GAP))
+        .child(text(|| "Space bar").text_color(rgb(MUTED())))
+        .child(pref_choice("space-action", &["Pan view", "Switch to Move tool", "No action"], 0))
+        .child(text(|| "Middle button drag").text_color(rgb(MUTED())))
+        .child(pref_choice("middle-action", &["Pan view", "Zoom view", "Rotate view"], 0))
+}
+
+fn pref_index(key: &str, default: usize) -> usize {
+    prefs::get(key).and_then(|v| v.parse().ok()).unwrap_or(default)
+}
+
+/// One of several choices kept in the preferences under `key`.
+fn pref_choice(key: &'static str, labels: &'static [&'static str], default: usize) -> impl IntoElement {
+    let mut row = radio_row();
+    for (i, label) in labels.iter().copied().enumerate() {
+        let current = move || {
+            let _ = global::<ShortcutGen>().get();
+            pref_index(key, default) == i
+        };
+        row = row.child(radio_chip(move || label.into(), current, move || set_preference(key, &i.to_string())));
+    }
+    row
 }
 
 /// Stores one preference and uses it right away.
@@ -9649,12 +9779,17 @@ fn preferences_dialog() -> impl IntoElement {
     let p = panel()
         .min_w(px(DIALOG_W))
         .child(text(|| "Preferences").text_color(rgb(TEXT())))
-        .child(radio_row().child(tab(0, "Interface")).child(tab(1, "New Image")).child(tab(2, "Image Grid")).child(tab(3, "Resources")).child(tab(4, "Import")))
+        .child(radio_row().child(tab(0, "Interface")).child(tab(1, "New Image")).child(tab(2, "Image Grid")).child(tab(3, "Resources")).child(tab(4, "Import & Export")).child(tab(5, "Folders")).child(tab(6, "Color Management")).child(tab(7, "Toolbox")).child(tab(8, "Snapping")).child(tab(9, "Input")))
         .child(when(page(0), general))
         .child(when(page(1), new_image_preferences))
         .child(when(page(2), grid_preferences))
         .child(when(page(3), resource_preferences))
         .child(when(page(4), import_preferences))
+        .child(when(page(5), folder_preferences))
+        .child(when(page(6), color_preferences))
+        .child(when(page(7), toolbox_preferences))
+        .child(when(page(8), snapping_preferences))
+        .child(when(page(9), input_preferences))
         .child(view().flex_row().justify_end().child(chip(|| "Close".into(), || false, close)));
     overlay(|| global::<PrefsOpen>().get().0, "Preferences", close, p)
 }
@@ -9691,6 +9826,10 @@ fn import_preferences() -> impl IntoElement {
         .child(pref_switch("Add an alpha channel to imported images", "import-add-alpha", false))
         .child(pref_switch("Merge imported paths", "path-import-merge", false))
         .child(pref_switch("Scale imported paths to fit the image", "path-import-scale", false))
+        .child(pref_switch("Export Exif data by default", "export-default-exif", true))
+        .child(pref_switch("Export XMP data by default", "export-default-xmp", true))
+        .child(pref_switch("Export IPTC data by default", "export-default-iptc", true))
+        .child(pref_switch("Export the color profile by default", "export-default-profile", true))
 }
 
 /// GIMP's Default New Image: what File > New starts from.
@@ -13602,6 +13741,7 @@ pub fn App() -> impl IntoElement {
     collect_messages();
     // NSH's own parts (menus, pop-ups) follow the app's theme (light by default, `CANVAS_THEME=dark`, see `theme::is_light`).
     apply_color_scheme();
+    load_extra_folders();
     apply_preferences();
     // Scroll bars that stay visible (the platform's indicator fades out, so the tool panel's options below the fold went unnoticed).
     {
@@ -13689,7 +13829,9 @@ pub fn App() -> impl IntoElement {
                 }
                 global::<Hand>().set(Hand(hand));
             }));
-        rail = rail.child(toolbox_colors());
+        if prefs::get("toolbox-colors").is_none_or(|v| v == "true") {
+            rail = rail.child(toolbox_colors());
+        }
         rail
         } };
 
@@ -13883,7 +14025,10 @@ pub fn App() -> impl IntoElement {
                                 RIGHT_MOVED.set(true);
                                 view_drag(e, false, false);
                             }
-                            Some(MouseButton::Middle) if !e.modifiers.alt => view_drag(e, e.modifiers.ctrl, e.modifiers.shift),
+                            Some(MouseButton::Middle) if !e.modifiers.alt => {
+                                let action = pref_index("middle-action", 0);
+                                view_drag(e, e.modifiers.ctrl || action == 1, e.modifiers.shift || action == 2);
+                            }
                             // Every tool takes its input from the touch events (`tool_touch`); the mouse only pans and hovers.
                             button => {
                                 drag.set(Drag(None));

@@ -675,7 +675,7 @@ impl ToolHost {
             return e;
         }
         let data = self.env.snapshot();
-        let eps = 8.0 * e.image_per_screen as f64;
+        let eps = snap_pixels() * e.image_per_screen as f64;
         // The grid that is drawn (see `grid_multiplier`) is the one that snaps.
         let zoom = 1.0 / (e.image_per_screen as f64).max(1e-6);
         let mut grid = data.grid;
@@ -794,7 +794,7 @@ impl ToolHost {
             return false;
         }
         let data = self.env.snapshot();
-        let eps = 8.0 * e.image_per_screen as f64;
+        let eps = snap_pixels() * e.image_per_screen as f64;
         let picked = super::guides::pick_both(&data.guides, e.pos.0 as f64, e.pos.1 as f64, eps);
         if picked.is_empty() {
             return false;
@@ -1893,4 +1893,9 @@ mod tests {
         h.reset_colors();
         assert_eq!((h.foreground(), h.background()), (black, white));
     }
+}
+
+/// Preferences > Snapping 的 `snap-distance`(螢幕像素,GIMP 預設 8)。
+fn snap_pixels() -> f64 {
+    crate::prefs::get("snap-distance").and_then(|v| v.parse::<f64>().ok()).unwrap_or(8.0).clamp(1.0, 255.0)
 }

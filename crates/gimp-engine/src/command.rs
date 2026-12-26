@@ -254,6 +254,8 @@ pub struct LayerPatch {
     pub color_tag: Option<u8>,
     pub clip_to_backdrop: Option<bool>,
     pub clip_to_layer: Option<bool>,
+    /// 明確指定 Union(`GIMP_LAYER_COMPOSITE_UNION`);和上面兩個旗標都不開時才有意義。
+    pub composite_union: Option<bool>,
     pub blend_space: Option<Option<BlendSpace>>,
     pub composite_space: Option<Option<BlendSpace>>,
     pub opacity: Option<f32>,
