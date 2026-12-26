@@ -57,3 +57,13 @@ fn bitmap_float_and_lab_files_open() {
     let red = f32::from_le_bytes(flat[..4].try_into().unwrap());
     assert!((red - 1.0).abs() < 0.02, "{red}");
 }
+
+#[test]
+fn multichannel_opens_as_gray_with_every_plane_as_a_channel() {
+    let e = MemEngine::new();
+    let doc = open(&e, include_bytes!("data/psd-tools-multichannel.psd").to_vec(), "multichannel");
+    let info = e.document(doc).unwrap();
+    assert_eq!(info.format.precision, Precision::U16);
+    assert_eq!(info.channels.iter().map(|c| c.name.as_str()).collect::<Vec<_>>(), ["Alpha 1", "Alpha 2", "Alpha 3"]);
+    assert!(info.channels.iter().all(|c| !c.visible));
+}

@@ -19,8 +19,8 @@ use std::io::{Read, Write};
 use std::path::Path;
 use std::collections::HashMap;
 
-use gimp_engine::extension::{Args, LoadedContent, LoadedImage, LoadedLayer, PixelBuffer, SaveInput};
-use gimp_engine::{AlphaMode, BlendSpace, ColorModel, BlendMode, EngineError, FileFormat, FormatCapabilities, LayerInfo, LayerKind, PixelFormat, Point, Precision, Rect, Resolution, Result, Size, Value};
+use gimp_engine::extension::{Args, LoadedChannel, LoadedContent, LoadedImage, LoadedLayer, PixelBuffer, SaveInput};
+use gimp_engine::{AlphaMode, BlendSpace, ColorModel, BlendMode, EngineError, FileFormat, FormatCapabilities, LayerInfo, LayerKind, PixelFormat, Point, Precision, Rect, Resolution, Result, Rgba, Size, Value};
 
 use crate::colormgmt::cmyk_to_srgb;
 use crate::psd_adjustments;
@@ -221,7 +221,7 @@ struct Header {
     deep: bool,
     /// 32 位元浮點(檔案裡是非線性的)。
     float: bool,
-    /// 0 黑白(當索引色)、1 灰階、2 索引色、3 RGB、4 CMYK、8 雙色調(當灰階)、9 Lab。
+    /// 0 黑白(當索引色)、1 灰階、2 索引色、3 RGB、4 CMYK、7 多色版、8 雙色調(當灰階)、9 Lab。
     mode: u16,
     colormap: Option<Vec<[u8; 3]>>,
     psb: bool,
@@ -231,7 +231,7 @@ struct Header {
 
 impl Header {
     fn gray(&self) -> bool {
-        matches!(self.mode, 1 | 8)
+        matches!(self.mode, 1 | 7 | 8)
     }
 
     fn colors(&self) -> usize {
@@ -942,7 +942,7 @@ fn decode(bytes: &[u8]) -> Result<LoadedImage> {
     let supported = match mode {
         0 => depth == 1,
         2 => depth == 8,
-        4 | 9 => matches!(depth, 8 | 16),
+        4 | 7 | 9 => matches!(depth, 8 | 16),
         1 | 3 | 8 => matches!(depth, 8 | 16 | 32),
         _ => false,
     };
@@ -1030,6 +1030,7 @@ fn decode(bytes: &[u8]) -> Result<LoadedImage> {
     }
 
     // 沒有圖層時用合併影像。
+    let mut extra_channels = vec![];
     if layers.is_empty() {
         let compression = r.u16()?;
         let pixels = w as usize * h as usize;
@@ -1048,6 +1049,23 @@ fn decode(bytes: &[u8]) -> Result<LoadedImage> {
         }
         let colors: Vec<Vec<u8>> = (0..n).map(|i| data[i * len..(i + 1) * len].to_vec()).collect();
         let alpha = (merged_alpha && header.channels > n).then(|| &data[n * len..(n + 1) * len]);
+        // 多色版(`psd-load.c`):第一個色版是灰階背景,每個色版(含第一個)另存成通道,
+        // 顏色與不透明度用 GIMP 的預設(紅、50%),不可見。
+        if header.mode == 7 {
+            let precision = if header.deep { Precision::U16 } else { Precision::U8 };
+            for (i, plane) in data.chunks_exact(len).enumerate() {
+                let data = if header.deep { plane.chunks_exact(2).flat_map(|v| [v[1], v[0]]).collect() } else { plane.to_vec() };
+                extra_channels.push(LoadedChannel {
+                    name: format!("Alpha {}", i + 1),
+                    mask: PixelBuffer { size: header.size, format: PixelFormat::new(ColorModel::Gray, precision, AlphaMode::None), data },
+                    color: Rgba { r: 1.0, g: 0.0, b: 0.0, a: 0.5 },
+                    visible: false,
+                    show_masked: false,
+                    color_tag: 0,
+                    active: false,
+                });
+            }
+        }
         let rgba = header.rgba(pixels, &colors, alpha);
         let mut l = single_layer(header.size, rgba, alpha.is_some(), None, None).layers.remove(0);
         if let LoadedContent::Raster(b) = &mut l.content {
@@ -1063,6 +1081,7 @@ fn decode(bytes: &[u8]) -> Result<LoadedImage> {
         m
     });
     image.layers = layers;
+    image.channels = extra_channels;
     Ok(image)
 }
 
