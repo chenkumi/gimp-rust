@@ -81,7 +81,7 @@
 - [x] Smooth Palette(P2・M)
 - [x] Rearrange Colormap(P2・M)(依色相/飽和度/明度排序與反轉;拖曳任意排序未做)
 - [x] Set Colormap(P2・M)
-- [ ] Old Photo(P2・M)
+- [x] Old Photo(P2・M)
 - [ ] Lighting Effects(P2・M)
 - [x] Small Tiles(P2・M)
 - [ ] Jigsaw(P2・M)

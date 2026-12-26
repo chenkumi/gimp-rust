@@ -8084,6 +8084,13 @@ fn compose_form() {
     });
 }
 
+fn old_photo_form() {
+    use FieldKind::{Number, Switch};
+    open_form("Old Photo", vec![field("Defocus", Switch, 1.0), field("Border size", Number(0.0, 300.0), 20.0), field("Sepia", Switch, 1.0), field("Mottle", Switch, 0.0), field("Work on copy", Switch, 1.0)], |v| {
+        run_script(Script::OldPhoto { defocus: v[0] != 0.0, border: v[1] as u32, sepia: v[2] != 0.0, mottle: v[3] != 0.0, copy: v[4] != 0.0 });
+    });
+}
+
 fn smooth_palette_form() {
     use FieldKind::Number;
     open_form("Smooth Palette", vec![field("Width", Number(2.0, 16384.0), 256.0), field("Height", Number(2.0, 16384.0), 64.0), field("Search depth", Number(1.0, 1024.0), 50.0)], |v| {
@@ -12029,6 +12036,7 @@ fn decor_entries() -> Vec<Entry> {
                 run_script(Script::RoundCorners { radius: v("radius", 15.0) as u32, shadow: v("shadow", 1.0) > 0.0, shadow_x: v("x", 8.0) as i32, shadow_y: v("y", 8.0) as i32, blur: v("blur", 15.0) as u32, background: v("background", 1.0) > 0.0, copy: v("copy", 1.0) > 0.0 })
             }),
         ]),
+        entry("Old Photo…", old_photo_form),
         Entry::Sub("Fuzzy Border".into(), vec![
             color("fuzzy", "White"),
             menu_number("fuzzy", "size", "Border size", 16.0, (1.0, 300.0)),

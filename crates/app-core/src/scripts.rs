@@ -66,6 +66,8 @@ pub enum Script {
     /// Filters > Light and Shadow > Perspective (`script-fu-perspective-shadow`). `angle` 以度計;`distance` 與
     /// `length` 是選取高度的倍數。
     PerspectiveShadow { angle: f64, distance: f64, length: f64, blur: u32, color: Rgba, opacity: f32, interpolation: Interpolation, allow_resize: bool },
+    /// Filters > Decor > Old Photo (`script-fu-old-photo`)。
+    OldPhoto { defocus: bool, border: u32, sepia: bool, mottle: bool, copy: bool },
     /// Filters > Map > Tile.
     Tile { width: u32, height: u32, new_image: bool },
 }
@@ -171,6 +173,9 @@ impl Session {
             Script::SliceUsingGuides => return self.slice_using_guides(),
             Script::FuzzyBorder { color, size, blur, granularity, shadow, weight, copy, flatten } => {
                 return self.maybe_on_copy(copy, |s| s.fuzzy_border(color, size, blur, granularity, shadow.then_some(weight), flatten));
+            }
+            Script::OldPhoto { defocus, border, sepia, mottle, copy } => {
+                return self.maybe_on_copy(copy, |s| s.old_photo(defocus, border, sepia, mottle));
             }
             Script::Tile { width, height, new_image } => return self.tile(width, height, new_image),
         }
@@ -567,62 +572,105 @@ impl Session {
     }
 
     fn fuzzy_border(&self, color: Rgba, size: u32, blur: bool, granularity: f64, shadow: Option<f64>, flatten: bool) -> Result<()> {
+        self.atomically("Fuzzy Border", |tx| self.fuzzy_border_in(tx, color, size, blur, granularity, shadow, flatten))
+    }
+
+    /// `old-photo.scm`:整平、柔焦、白色模糊邊框、泛黃、斑駁,一個復原步驟。
+    fn old_photo(&self, defocus: bool, border: u32, sepia: bool, mottle: bool) -> Result<()> {
+        let doc = self.0.doc;
+        let size = self.0.engine.document(doc)?.size;
+        let background = self.host().background();
+        self.atomically("Old Photo", |tx| {
+            let flatten = |tx: &mut Tx| -> Result<LayerId> {
+                tx.execute(Command::FlattenImage { doc, background })?.created_layers.first().copied().ok_or_else(|| EngineError::NotAllowed("the image was not flattened".into()))
+            };
+            let filter = |tx: &mut Tx, layer: LayerId, call: ProcedureCall| tx.execute(Command::ApplyFilter { doc, layer, filter: call, region: None });
+            let blur = |std: f64| ProcedureCall::new("gimp:gaussian-blur-fir").arg("std-dev-x", Value::Float(std)).arg("std-dev-y", Value::Float(std));
+            select(tx, doc, SelectionOp::Replace, SelectionShape::None)?;
+            let layer = flatten(tx)?;
+            if defocus {
+                filter(tx, layer, blur(0.48))?;
+            }
+            if border > 0 {
+                tx.execute(Command::SetActiveLayer { doc, layer })?;
+                self.fuzzy_border_in(tx, opaque(1.0, 1.0, 1.0), border, true, 8.0, None, true)?;
+            }
+            let layer = flatten(tx)?;
+            if sepia {
+                filter(tx, layer, ProcedureCall::new("gimp:desaturate").arg("mode", Value::Int(0)))?;
+                // 腳本的 -0.078125 / -0.15625,換成這裡的 ±127 範圍。
+                filter(tx, layer, ProcedureCall::new("gimp:brightness-contrast").arg("brightness", Value::Float(-0.078125 * 127.0)).arg("contrast", Value::Float(-0.15625 * 127.0)))?;
+                filter(tx, layer, ProcedureCall::new("gimp:color-balance").arg("cyan-red-shadows", Value::Float(30.0)).arg("yellow-blue-shadows", Value::Float(-30.0)).arg("preserve-luminosity", Value::Bool(true)))?;
+            }
+            if mottle {
+                let spot = new_layer(tx, doc, "Mottle", LayerPosition::Top, size, Point { x: 0, y: 0 }, 1.0, None)?;
+                tx.execute(Command::SetLayer { doc, layer: spot, patch: LayerPatch { blend: Some(BlendMode::Darken), ..Default::default() } })?;
+                let seed = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.subsec_nanos() as i64);
+                let noise = [("red", 0.0), ("green", 0.0), ("blue", 0.0), ("alpha", 0.5)].into_iter().fold(ProcedureCall::new("gimp:noise-rgb"), |c, (k, v)| c.arg(k, Value::Float(v)));
+                filter(tx, spot, noise.arg("independent", Value::Bool(true)).arg("correlated", Value::Bool(false)).arg("linear", Value::Bool(true)).arg("seed", Value::Int(seed)))?;
+                filter(tx, spot, blur(1.6))?;
+                flatten(tx)?;
+            }
+            Ok(())
+        })
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn fuzzy_border_in(&self, tx: &mut Tx, color: Rgba, size: u32, blur: bool, granularity: f64, shadow: Option<f64>, flatten: bool) -> Result<()> {
         let doc = self.0.doc;
         let (info, _) = self.active_info()?;
         let (w, h) = (info.size.w, info.size.h);
         let granularity = granularity.max(1.0);
         let small = Size { w: ((w as f64 / granularity) as u32).max(1), h: ((h as f64 / granularity) as u32).max(1) };
         let background = self.host().background();
-        self.atomically("Fuzzy Border", |tx| {
-            select(tx, doc, SelectionOp::Replace, SelectionShape::None)?;
-            let layer = new_layer(tx, doc, "layer 1", LayerPosition::Top, info.size, Point { x: 0, y: 0 }, 1.0, None)?;
-            // `chris-color-edge`: paints a frame `width` pixels wide.
-            let edge = |tx: &mut Tx, width: u32| -> Result<()> {
-                select(tx, doc, SelectionOp::Replace, SelectionShape::All)?;
-                select(tx, doc, SelectionOp::Replace, SelectionShape::Shrink { radius: width })?;
-                select(tx, doc, SelectionOp::Replace, SelectionShape::Invert)?;
-                tx.execute(Command::Fill { doc, layer, color })?;
-                select(tx, doc, SelectionOp::Replace, SelectionShape::None)
-            };
-            let filter = |tx: &mut Tx, layer: LayerId, call: ProcedureCall| tx.execute(Command::ApplyFilter { doc, layer, filter: call, region: None });
-            let scale = |tx: &mut Tx, layer: LayerId, size: Size| tx.execute(Command::ScaleLayer { doc, layer, size, interpolation: Interpolation::Cubic });
-            edge(tx, size)?;
-            scale(tx, layer, small)?;
-            tx.execute(Command::SetLayer { doc, layer, patch: LayerPatch { offset: Some(Point { x: 0, y: 0 }), ..Default::default() } })?;
-            let amount = (size as f64 / granularity).round();
-            filter(tx, layer, ProcedureCall::new("gimp:noise-spread").arg("amount-x", Value::Float(amount)).arg("amount-y", Value::Float(amount)).arg("seed", Value::Int(1)))?;
-            edge(tx, 1)?;
-            scale(tx, layer, info.size)?;
-            tx.execute(Command::SetLayer { doc, layer, patch: LayerPatch { offset: Some(Point { x: 0, y: 0 }), ..Default::default() } })?;
-            select(tx, doc, SelectionOp::Replace, SelectionShape::FromLayerAlpha(layer))?;
+        select(tx, doc, SelectionOp::Replace, SelectionShape::None)?;
+        let layer = new_layer(tx, doc, "layer 1", LayerPosition::Top, info.size, Point { x: 0, y: 0 }, 1.0, None)?;
+        // `chris-color-edge`: paints a frame `width` pixels wide.
+        let edge = |tx: &mut Tx, width: u32| -> Result<()> {
+            select(tx, doc, SelectionOp::Replace, SelectionShape::All)?;
+            select(tx, doc, SelectionOp::Replace, SelectionShape::Shrink { radius: width })?;
             select(tx, doc, SelectionOp::Replace, SelectionShape::Invert)?;
-            tx.execute(Command::Fill { doc, layer, color: CLEAR })?;
-            select(tx, doc, SelectionOp::Replace, SelectionShape::Invert)?;
-            tx.execute(Command::Fill { doc, layer, color: CLEAR })?;
             tx.execute(Command::Fill { doc, layer, color })?;
-            select(tx, doc, SelectionOp::Replace, SelectionShape::None)?;
-            edge(tx, 1)?;
-            if blur {
-                filter(tx, layer, ProcedureCall::new("gimp:gaussian-blur").arg("radius", Value::Float(size as f64)))?;
-            }
-            if let Some(weight) = shadow {
-                // The sharp copy stays on top; the layer under it becomes the shadow.
-                tx.execute(Command::DuplicateLayer { doc, layer })?;
-                scale(tx, layer, Size { w: w.saturating_sub(size).max(1), h: h.saturating_sub(size).max(1) })?;
-                filter(tx, layer, ProcedureCall::new("gimp:desaturate").arg("mode", Value::Int(0)))?;
-                filter(tx, layer, ProcedureCall::new("gimp:brightness-contrast").arg("brightness", Value::Float(63.5)).arg("contrast", Value::Float(63.5)))?;
-                filter(tx, layer, ProcedureCall::new("gimp:invert"))?;
-                let half = (size / 2) as i32;
-                tx.execute(Command::ResizeLayer { doc, layer, size: info.size, offset: Point { x: half, y: half }, fill: None })?;
-                tx.execute(Command::SetLayer { doc, layer, patch: LayerPatch { offset: Some(Point { x: 0, y: 0 }), ..Default::default() } })?;
-                filter(tx, layer, ProcedureCall::new("gimp:gaussian-blur").arg("radius", Value::Float(size as f64 / 2.0)))?;
-                tx.execute(Command::SetLayer { doc, layer, patch: LayerPatch { opacity: Some((weight / 100.0) as f32), ..Default::default() } })?;
-            }
-            if flatten {
-                tx.execute(Command::FlattenImage { doc, background })?;
-            }
-            Ok(())
-        })
+            select(tx, doc, SelectionOp::Replace, SelectionShape::None)
+        };
+        let filter = |tx: &mut Tx, layer: LayerId, call: ProcedureCall| tx.execute(Command::ApplyFilter { doc, layer, filter: call, region: None });
+        let scale = |tx: &mut Tx, layer: LayerId, size: Size| tx.execute(Command::ScaleLayer { doc, layer, size, interpolation: Interpolation::Cubic });
+        edge(tx, size)?;
+        scale(tx, layer, small)?;
+        tx.execute(Command::SetLayer { doc, layer, patch: LayerPatch { offset: Some(Point { x: 0, y: 0 }), ..Default::default() } })?;
+        let amount = (size as f64 / granularity).round();
+        filter(tx, layer, ProcedureCall::new("gimp:noise-spread").arg("amount-x", Value::Float(amount)).arg("amount-y", Value::Float(amount)).arg("seed", Value::Int(1)))?;
+        edge(tx, 1)?;
+        scale(tx, layer, info.size)?;
+        tx.execute(Command::SetLayer { doc, layer, patch: LayerPatch { offset: Some(Point { x: 0, y: 0 }), ..Default::default() } })?;
+        select(tx, doc, SelectionOp::Replace, SelectionShape::FromLayerAlpha(layer))?;
+        select(tx, doc, SelectionOp::Replace, SelectionShape::Invert)?;
+        tx.execute(Command::Fill { doc, layer, color: CLEAR })?;
+        select(tx, doc, SelectionOp::Replace, SelectionShape::Invert)?;
+        tx.execute(Command::Fill { doc, layer, color: CLEAR })?;
+        tx.execute(Command::Fill { doc, layer, color })?;
+        select(tx, doc, SelectionOp::Replace, SelectionShape::None)?;
+        edge(tx, 1)?;
+        if blur {
+            filter(tx, layer, ProcedureCall::new("gimp:gaussian-blur").arg("radius", Value::Float(size as f64)))?;
+        }
+        if let Some(weight) = shadow {
+            // The sharp copy stays on top; the layer under it becomes the shadow.
+            tx.execute(Command::DuplicateLayer { doc, layer })?;
+            scale(tx, layer, Size { w: w.saturating_sub(size).max(1), h: h.saturating_sub(size).max(1) })?;
+            filter(tx, layer, ProcedureCall::new("gimp:desaturate").arg("mode", Value::Int(0)))?;
+            filter(tx, layer, ProcedureCall::new("gimp:brightness-contrast").arg("brightness", Value::Float(63.5)).arg("contrast", Value::Float(63.5)))?;
+            filter(tx, layer, ProcedureCall::new("gimp:invert"))?;
+            let half = (size / 2) as i32;
+            tx.execute(Command::ResizeLayer { doc, layer, size: info.size, offset: Point { x: half, y: half }, fill: None })?;
+            tx.execute(Command::SetLayer { doc, layer, patch: LayerPatch { offset: Some(Point { x: 0, y: 0 }), ..Default::default() } })?;
+            filter(tx, layer, ProcedureCall::new("gimp:gaussian-blur").arg("radius", Value::Float(size as f64 / 2.0)))?;
+            tx.execute(Command::SetLayer { doc, layer, patch: LayerPatch { opacity: Some((weight / 100.0) as f32), ..Default::default() } })?;
+        }
+        if flatten {
+            tx.execute(Command::FlattenImage { doc, background })?;
+        }
+        Ok(())
     }
 
     /// `tile.c`: the image (or a new one) grows to `width × height`, filled with copies of the active layer.
