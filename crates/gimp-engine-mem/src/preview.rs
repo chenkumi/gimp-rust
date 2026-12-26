@@ -38,6 +38,8 @@ pub struct MovePreview {
     transform: Option<(LayerId, Matrix, Interpolation)>,
     /// 尚未提交的 Warp(位移圖);與 `transform` 一樣讓第 0 層也走這條路徑。
     warp: Option<(LayerId, Arc<gimp_engine::warp::WarpMap>, Interpolation)>,
+    /// 不合成的變形預覽:`Some(不透明度)` = 畫在整張影像上面。
+    on_top: Option<f32>,
     /// 目前 `tiles` 涵蓋的請求範圍:變形只算看得到的部分,範圍變了要重算。
     viewed: Option<(Rect, Rect, u8)>,
 }
@@ -68,6 +70,14 @@ impl MovePreview {
     pub fn set_transform(&mut self, transform: (LayerId, Matrix, Interpolation)) {
         if self.transform != Some(transform) {
             self.transform = Some(transform);
+            self.tiles.clear();
+        }
+    }
+
+    /// 預覽的畫法(`Engine::set_preview_style`)。
+    pub fn set_style(&mut self, on_top: Option<f32>) {
+        if self.on_top != on_top {
+            self.on_top = on_top;
             self.tiles.clear();
         }
     }
@@ -129,7 +139,7 @@ impl MovePreview {
             let region = Rect::new(r.x + canvas.x, r.y + canvas.y, r.w, r.h);
             if let Some((layer, m, interpolation)) = self.transform {
                 let keep = Rect::new(origin.x, origin.y, shadow_w, shadow_h);
-                apply_transform(st, &mut shadow, layer, m, interpolation, level, region, keep);
+                apply_transform(st, &mut shadow, layer, m, interpolation, level, region, keep, self.on_top);
             }
             if let Some((layer, map, interpolation)) = &self.warp {
                 apply_warp(st, &mut shadow, *layer, map, *interpolation, level, region);
@@ -222,6 +232,7 @@ fn apply_transform(
     level: u8,
     region: Rect,
     keep: Rect,
+    on_top: Option<f32>,
 ) {
     let f = (1u32 << level) as f64;
     let factor = 1i32 << level;
@@ -247,8 +258,15 @@ fn apply_transform(
     });
     // 失敗(鎖定、退化…)就照原樣顯示;套用時引擎會回報原因。
     // 有選取時,變形後的像素在另一個浮動圖層裡,疊在原圖層正上方(與提交時先浮動再變形相同)。
-    if let Ok((_, Some(floated))) = transform_layer(l, mask, &m, interpolation, light, Some(clip), Default::default()) {
+    let Ok((_, floated)) = transform_layer(l, mask, &m, interpolation, light, Some(clip), Default::default()) else { return };
+    if let Some(floated) = floated {
         shadow.layers.insert(at, floated);
+    }
+    // 不合成的預覽:變形後的像素畫在整張影像上面。
+    if let Some(opacity) = on_top {
+        let mut top = shadow.layers.remove(at);
+        (top.blend, top.opacity, top.parent) = (gimp_engine::BlendMode::Normal, opacity, None);
+        shadow.layers.insert(0, top);
     }
 }
 

@@ -106,6 +106,11 @@ pub trait Engine: Send + Sync {
     /// 都會清掉它。`None` 取消。畫面是顯示解析度的近似值。
     fn preview_transform(&self, doc: DocId, transform: Option<(LayerId, Projective, Interpolation)>) -> Result<()>;
 
+    /// 之後的變形預覽怎麼畫:`on_top` = 疊在整張影像上面(Normal、以 `opacity`),否則合成在圖層原本的位置。
+    fn set_preview_style(&self, _doc: DocId, _on_top: bool, _opacity: f32) -> Result<()> {
+        Ok(())
+    }
+
     /// Warp 工具尚未提交的位移圖預覽(語意同 [`preview_transform`](Self::preview_transform)):畫面是顯示解析度的近似值,
     /// 取樣依傳入的內插方式(GIMP 的預覽固定用 Nearest,除非開了高品質預覽)。預設實作什麼都不做。
     fn preview_warp(&self, _doc: DocId, _warp: Option<(LayerId, std::sync::Arc<crate::warp::WarpMap>, Interpolation)>) -> Result<()> {

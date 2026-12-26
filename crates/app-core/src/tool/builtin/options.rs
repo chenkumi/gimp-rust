@@ -99,6 +99,26 @@ pub fn transform_options(rotate: bool) -> Vec<ToolOptionSpec> {
     v
 }
 
+/// 改了這些選項要重送一次即時預覽。
+pub(super) const PREVIEW_OPTIONS: [&str; 4] = ["direction", "show-preview", "preview-opacity", "composited-preview"];
+
+/// `gimptransformoptions.c` `direction` 與 `gimptransformgridoptions.c` 的影像預覽選項(預設:正向、顯示、不透明、
+/// 不合成 = 預覽畫在整張影像上面)。
+pub(super) fn preview_options() -> Vec<ToolOptionSpec> {
+    let directions = [("forward", "Normal (Forward)"), ("backward", "Corrective (Backward)")]
+        .into_iter()
+        .map(|(value, label)| OptionChoice { value: Value::String(value.into()), label: label.into() })
+        .collect();
+    let shown = [("show-preview", vec![Value::Bool(true)])];
+    let own = [("show-preview", vec![Value::Bool(true)]), ("composited-preview", vec![Value::Bool(false)])];
+    vec![
+        spec("direction", "Direction", ParamType::String, Value::String("forward".into()), None, OptionWidget::Choice(directions), "Transform"),
+        spec("show-preview", "Show image preview", ParamType::Bool, Value::Bool(true), None, OptionWidget::Checkbox, "Transform"),
+        shown_when(spec("preview-opacity", "Image opacity", ParamType::Float, Value::Float(100.0), Some((0.0, 100.0)), OptionWidget::Slider, "Transform"), own),
+        shown_when(spec("composited-preview", "Composited preview", ParamType::Bool, Value::Bool(false), None, OptionWidget::Checkbox, "Transform"), shown),
+    ]
+}
+
 /// GIMP `gimptransformoptions.c` `type`(*Transform:*):圖層、選取、路徑或整張影像。
 pub(super) fn target_option() -> ToolOptionSpec {
     let choices = [("layer", "Layer"), ("selection", "Selection"), ("path", "Path"), ("image", "Image")]

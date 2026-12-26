@@ -346,6 +346,7 @@ struct DocSlot {
     draft: Mutex<Option<RenderBatch>>,
     /// 尚未套用的變形預覽(不屬於任何交易);鎖的順序在 `core` 之前。
     transforming: Mutex<Option<preview::MovePreview>>,
+    preview_style: Mutex<Option<f32>>,
     /// 每份文件單一寫入者。
     busy: AtomicBool,
     next_layer_id: Arc<AtomicU64>,
@@ -875,6 +876,7 @@ impl Inner {
             draft_once: AtomicBool::new(true),
             draft: Mutex::new(None),
             transforming: Mutex::new(None),
+            preview_style: Mutex::new(None),
             busy: AtomicBool::new(false),
             next_layer_id: Arc::new(AtomicU64::new(max_layer + 1)),
             next_history: AtomicU64::new(1),
@@ -2336,7 +2338,9 @@ impl Engine for MemEngine {
             let mut guard = slot.transforming.lock().unwrap();
             match transform {
                 Some((layer, matrix, interpolation)) => {
-                    guard.get_or_insert_default().set_transform((layer, transform::widen(matrix), interpolation));
+                    let preview = guard.get_or_insert_default();
+                    preview.set_style(*slot.preview_style.lock().unwrap());
+                    preview.set_transform((layer, transform::widen(matrix), interpolation));
                 }
                 None if guard.take().is_none() => return Ok(()),
                 None => {}
@@ -2344,6 +2348,11 @@ impl Engine for MemEngine {
             slot.core.lock().unwrap().state().size
         };
         self.inner.emit(EngineEvent::PreviewChanged { doc, region: Rect::new(0, 0, size.w, size.h) });
+        Ok(())
+    }
+
+    fn set_preview_style(&self, doc: DocId, on_top: bool, opacity: f32) -> Result<()> {
+        *self.inner.slot(doc)?.preview_style.lock().unwrap() = on_top.then_some(opacity.clamp(0.0, 1.0));
         Ok(())
     }
 

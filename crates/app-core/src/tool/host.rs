@@ -520,8 +520,20 @@ impl ToolHost {
                 Action::PreviewCommand { label, command } => self.preview_filter(&label, command),
                 Action::CommitPreview => self.commit_filter_preview(),
                 Action::PreviewTransform(t) => {
+                    let options = self.option_values().map(|(_, o)| o);
+                    let option = |name: &str| options.as_ref().and_then(|o| o.get(name)).cloned();
+                    let t = t.filter(|_| option("show-preview") != Some(Value::Bool(false))).map(|(layer, m, interpolation)| {
+                        let back = options.as_ref().is_some_and(crate::tool::builtin::transform_frame::backward);
+                        (layer, if back { crate::tool::builtin::transform_frame::inverse(m) } else { m }, interpolation)
+                    });
+                    // 沒有這個選項的工具(移動)照原本的做法合成在圖層堆疊裡。
+                    let on_top = option("composited-preview") == Some(Value::Bool(false));
+                    let opacity = match option("preview-opacity") {
+                        Some(Value::Float(v)) if on_top => (v / 100.0) as f32,
+                        _ => 1.0,
+                    };
                     let i = self.ensure_interaction();
-                    self.executor.preview_transform(i, t);
+                    self.executor.preview_transform(i, t, (on_top, opacity));
                 }
                 Action::PreviewWarp(w) => {
                     let i = self.ensure_interaction();
@@ -1040,6 +1052,10 @@ impl ToolHost {
                 let others = a.tool.option_defaults(name, &value);
                 let store = self.options.entry(id).or_default();
                 store.set(name, value.clone());
+                // `gimptransformgridoptions.c`:換方向時,Corrective 預設不顯示預覽(看原圖)。
+                if name == "direction" {
+                    store.set("show-preview", Value::Bool(value != Value::String("backward".into())));
+                }
                 for (name, value) in others {
                     store.set(&name, value);
                 }

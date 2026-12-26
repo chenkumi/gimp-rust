@@ -52,7 +52,7 @@ enum Kind {
     Undo,
     Redo,
     Goto(gimp_engine::HistoryId),
-    Preview(Option<(LayerId, Projective, Interpolation)>),
+    Preview(Option<(LayerId, Projective, Interpolation)>, (bool, f32)),
     PreviewWarp(Option<(LayerId, std::sync::Arc<gimp_engine::warp::WarpMap>, Interpolation)>),
     /// The interaction is over: roll back a transaction it left open, forget its failure mark, run what it blocked.
     End,
@@ -159,7 +159,7 @@ impl Worker {
                 }
                 // A preview replaces the one before it: only the newest of those waiting is worth running (running each
                 // one makes it wait for a display frame, so the queue would grow as long as the drag lasts).
-                if matches!(kind, Kind::Preview(_) | Kind::PreviewWarp(_)) {
+                if matches!(kind, Kind::Preview(..) | Kind::PreviewWarp(_)) {
                     while carry.is_none() {
                         let Some(m) = next() else { break };
                         match m {
@@ -278,7 +278,9 @@ impl Worker {
                     Err("no transaction open".to_string())
                 }
             },
-            Kind::Preview(t) => self.engine.preview_transform(doc, t).map_err(|e| e.to_string()),
+            Kind::Preview(t, (on_top, opacity)) => {
+                self.engine.set_preview_style(doc, on_top, opacity).and_then(|()| self.engine.preview_transform(doc, t)).map_err(|e| e.to_string())
+            }
             Kind::PreviewWarp(w) => self.engine.preview_warp(doc, w).map_err(|e| e.to_string()),
             Kind::End => unreachable!(),
         };
@@ -419,8 +421,8 @@ impl Executor {
         self.submit(interaction, "Abort", Kind::Abort)
     }
 
-    pub fn preview_transform(&self, interaction: InteractionId, transform: Option<(LayerId, Projective, Interpolation)>) -> CommandId {
-        self.submit(interaction, "Preview", Kind::Preview(transform))
+    pub fn preview_transform(&self, interaction: InteractionId, transform: Option<(LayerId, Projective, Interpolation)>, style: (bool, f32)) -> CommandId {
+        self.submit(interaction, "Preview", Kind::Preview(transform, style))
     }
 
     pub fn preview_warp(&self, interaction: InteractionId, warp: Option<(LayerId, std::sync::Arc<gimp_engine::warp::WarpMap>, Interpolation)>) -> CommandId {

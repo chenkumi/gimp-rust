@@ -83,6 +83,27 @@ fn compose(outer: Projective, inner: Projective) -> Projective {
     [m[0][0] / w, m[1][0] / w, m[0][1] / w, m[1][1] / w, m[0][2] / w, m[1][2] / w, m[2][0] / w, m[2][1] / w]
 }
 
+pub(crate) fn backward(options: &crate::tool::ToolOptions) -> bool {
+    matches!(options.get("direction"), Some(gimp_engine::Value::String(d)) if d == "backward")
+}
+
+/// 反矩陣(最後一項正規化為 1);不可逆時原樣傳回,由引擎回報。
+pub(crate) fn inverse(p: Projective) -> Projective {
+    let [a, b, c, d, tx, ty, g, h] = p.map(f64::from);
+    let m = [[a, c, tx], [b, d, ty], [g, h, 1.0]];
+    // 伴隨矩陣:餘因子的轉置。
+    let cofactor = |r: usize, k: usize| {
+        let (r0, r1, k0, k1) = ((r + 1) % 3, (r + 2) % 3, (k + 1) % 3, (k + 2) % 3);
+        m[r0][k0] * m[r1][k1] - m[r0][k1] * m[r1][k0]
+    };
+    let w = cofactor(2, 2);
+    if (0..3).map(|k| m[0][k] * cofactor(0, k)).sum::<f64>().abs() < 1e-12 || w.abs() < 1e-12 {
+        return p;
+    }
+    let v = |r: usize, k: usize| (cofactor(k, r) / w) as f32;
+    [v(0, 0), v(1, 0), v(0, 1), v(1, 1), v(0, 2), v(1, 2), v(2, 0), v(2, 1)]
+}
+
 /// Which handles an overlay shows.
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub enum Handles {
@@ -359,6 +380,8 @@ pub fn apply(shared: &Shared, env: &ToolEnv, label: &str) -> ToolOutput {
 
 /// The commands that apply `matrix` to what `frame` was begun on.
 pub fn commit(frame: &Frame, matrix: Projective, env: &ToolEnv, label: &str) -> ToolOutput {
+    // Corrective (Backward):套用畫面上那個變形的反矩陣(`gimptransformtool.c`)。
+    let matrix = if backward(env.options) { inverse(matrix) } else { matrix };
     if frame.target != Target::Layer {
         let command = match frame.target {
             Target::Path => Command::TransformPath { doc: env.doc, matrix },
@@ -434,6 +457,15 @@ mod tests {
 
     fn close(a: (f32, f32), b: (f32, f32)) -> bool {
         (a.0 - b.0).abs() < 1e-3 && (a.1 - b.1).abs() < 1e-3
+    }
+
+    #[test]
+    fn the_corrective_matrix_undoes_the_one_on_screen() {
+        let m: Projective = [1.2, 0.3, -0.4, 0.9, 15.0, -7.0, 0.001, -0.002];
+        let back = compose(inverse(m), m);
+        for (v, i) in back.iter().zip([1.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 0.0]) {
+            assert!((v - i).abs() < 1e-3, "{back:?}");
+        }
     }
 
     #[test]

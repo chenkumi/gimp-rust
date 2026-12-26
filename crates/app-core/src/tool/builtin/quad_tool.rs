@@ -87,6 +87,7 @@ pub fn info(kind: Kind) -> ToolInfo {
             _ => s,
         }).collect();
         options.insert(0, target_option());
+        options.extend(super::options::preview_options());
     }
     if kind == Kind::Handle {
         let choices = [("add", "Add / Transform"), ("move", "Move"), ("remove", "Remove")];
@@ -895,6 +896,10 @@ impl Tool for QuadTool {
         if name == "transform-type" {
             // Another target: drop what was pending and frame it.
             return self.reset(env);
+        }
+        if super::options::PREVIEW_OPTIONS.contains(&name) {
+            let shown = self.state.clone();
+            return shown.map_or_else(ToolOutput::none, |s| self.shown(&s));
         }
         let Some(s) = self.state.as_mut().filter(|_| matches!(name, "rotation-order" | "pivot")) else { return ToolOutput::none() };
         s.set_three(s.three_for(env));

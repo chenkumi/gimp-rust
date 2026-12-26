@@ -24,7 +24,7 @@
 
 use gimp_engine::{Interpolation, Value};
 
-use super::options::{shown_when, target_option, transform_options};
+use super::options::{preview_options, shown_when, target_option, transform_options, PREVIEW_OPTIONS};
 use super::transform_frame::{self as frame, handle_at, handle_grid, Frame, Handles, Shared};
 use crate::tool::{
     Action, ControlAction, ControlReason, Key, KeyEvent, Mods, Overlay, PointerEvent, PointerPhase,
@@ -68,6 +68,7 @@ fn options(rotate: bool) -> Vec<ToolOptionSpec> {
         "clip" => shown_when(s, [("transform-type", vec![layer.clone(), Value::String("image".into())])]),
         _ => s,
     }));
+    all.extend(preview_options());
     all
 }
 
@@ -299,7 +300,24 @@ impl Tool for TransformTool {
         }
     }
 
+    /// `readjust x y`(Rotate):GIMP 的 Readjust 把控制點移回視野中央、整體變形不變(`gimp_rotate_tool_readjust`),
+    /// 這裡就是把軸心移到 (x, y)。其他變形工具的控制點就是圖層的角,沒有做 Readjust。
+    fn command(&mut self, name: &str, env: &ToolEnv) -> ToolOutput {
+        let mut words = name.split(' ');
+        let (Some("readjust"), Some(x), Some(y)) = (words.next(), words.next().and_then(|v| v.parse().ok()), words.next().and_then(|v| v.parse().ok())) else {
+            return ToolOutput::none();
+        };
+        let handles = self.handles();
+        let mut shared = self.shared.lock().unwrap();
+        let Some(f) = shared.as_mut().filter(|f| frame::valid(f, env)) else { return ToolOutput::none() };
+        f.pivot = Some((x, y));
+        f.shown(handles)
+    }
+
     fn option_changed(&mut self, name: &str, _: &Value, env: &ToolEnv) -> ToolOutput {
+        if PREVIEW_OPTIONS.contains(&name) {
+            return self.current().map_or_else(ToolOutput::none, |f| f.shown(self.handles()));
+        }
         if name != "transform-type" {
             return ToolOutput::none();
         }

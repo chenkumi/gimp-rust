@@ -3593,6 +3593,7 @@ fn settings_panel(labels: Rc<HashMap<String, String>>) -> impl IntoElement {
         .child(when(|| !global::<Hand>().get().0 && model().tool_id.as_ref().is_some_and(|t| t.0 == app_core::tool::builtin::gradient::GRADIENT), stop_color_button))
         .child(when(|| !global::<Hand>().get().0 && model().tool_id.as_ref().is_some_and(|t| t.0 == warp_tool::WARP), animate_button))
         .child(when(|| !global::<Hand>().get().0 && model().tool_id.as_ref().is_some_and(|t| t.0 == app_core::tool::builtin::crop_tool::CROP), shrink_button))
+        .child(when(|| !global::<Hand>().get().0 && model().tool_id.as_ref().is_some_and(|t| t.0 == app_core::tool::builtin::transform_tool::ROTATE), readjust_button))
         .child(when(|| !global::<Hand>().get().0 && model().tool_id.as_ref().is_some_and(|t| t.0 == path_tool::PATH), vector_layer_button))
         .child(when(|| !global::<Hand>().get().0 && !model().tool_info.is_empty(), info_window))
         .child(when(|| !global::<Hand>().get().0 && model().tool_id.as_ref().is_some_and(|t| t.0 == align_tool::ALIGN), align_buttons))
@@ -4495,6 +4496,19 @@ fn animate_button() -> impl IntoElement {
         || {
             session().tool_command("animate");
             open_animation();
+        },
+    ))
+}
+
+/// Rotate > Readjust:把軸心移到畫面中央,變形本身不變。
+fn readjust_button() -> impl IntoElement {
+    view().flex_row().child(chip(
+        || "Readjust".into(),
+        || false,
+        || {
+            let size = global::<ViewSize>().get();
+            let (x, y) = effective_vp().screen_to_image(size.0 / 2.0, size.1 / 2.0);
+            session().tool_command(&format!("readjust {x} {y}"));
         },
     ))
 }
