@@ -577,6 +577,10 @@ pub fn effects(descriptor: &Data, global_angle: f64) -> Vec<LoadedEffect> {
             let gradient = if matches!(item.get("PntT").and_then(Data::text), Some("GrFl" | "gradientFill")) { gradient_args(item).unwrap_or_default() } else { Vec::new() };
             // 同一圖層的多個外側外框:濾鏡一個接一個往外長,只長超出前面(疊在上面)那幾個的部分。
             let outside = outside - under;
+            // 圖樣填色和雜訊漸層沒有對應:外側用檔案裡附帶的純色頂替;內側的不畫(附帶的黑色會蓋掉整片內容)。
+            let paint = item.get("PntT").and_then(Data::text);
+            let unusable = matches!(paint, Some("Ptrn" | "pattern")) || (matches!(paint, Some("GrFl" | "gradientFill")) && gradient.is_empty());
+            let inside = if unusable { 0.0 } else { inside };
             if outside > 0.0 {
                 let args = vec![("x", Value::Float(0.0)), ("y", Value::Float(0.0)), ("color", color(item)), ("grow-shape", Value::Int(1)), ("grow-radius", Value::Float(outside.min(100.0))), ("radius", Value::Float(0.0)), ("opacity", Value::Float(opacity.clamp(0.0, 1.0)))];
                 let mut args = args;
@@ -683,7 +687,7 @@ mod tests {
     #[test]
     fn stroke_position_picks_outer_and_inner_parts() {
         let stroke = |style: &str| {
-            let items = vec![("enab".to_owned(), Data::Bool(true)), ("Styl".to_owned(), Data::Text(style.into())), ("Sz  ".to_owned(), Data::Num(6.0))];
+            let items = vec![("enab".to_owned(), Data::Bool(true)), ("Styl".to_owned(), Data::Text(style.into())), ("Sz  ".to_owned(), Data::Num(6.0)), ("Clr ".to_owned(), Data::Obj("RGBC".into(), Vec::new()))];
             let root = Data::Obj("null".into(), vec![("FrFX".to_owned(), Data::Obj("FrFX".into(), items))]);
             effects(&root, 0.0).iter().map(|e| (e.procedure.clone(), e.args["grow-radius"].clone())).collect::<Vec<_>>()
         };
@@ -712,7 +716,7 @@ mod tests {
     /// `lmfx` 的多個外側外框:清單前面(上面)的先往外長,下一個只長超出的部分;被上面蓋住的不畫。
     #[test]
     fn stacked_outer_strokes_grow_only_beyond_the_ones_above() {
-        let stroke = |size: f64| Data::Obj("FrFX".into(), vec![("enab".into(), Data::Bool(true)), ("Sz  ".into(), Data::Num(size))]);
+        let stroke = |size: f64| Data::Obj("FrFX".into(), vec![("enab".into(), Data::Bool(true)), ("Sz  ".into(), Data::Num(size)), ("Clr ".into(), Data::Obj("RGBC".into(), Vec::new()))]);
         let root = Data::Obj("null".into(), vec![("frameFXMulti".into(), Data::List(vec![stroke(8.0), stroke(3.0), stroke(20.0)]))]);
         let grown: Vec<_> = effects(&root, 0.0).iter().map(|e| e.args["grow-radius"].clone()).collect();
         assert_eq!(grown, [Value::Float(8.0), Value::Float(12.0)]);
