@@ -1,11 +1,12 @@
 //! 文字圖層標記(Pango markup)的編輯:選取範圍套用粗體、斜體、底線、刪除線與前景色,打字時樣式跟著字元走。
 //!
 //! 對應 GIMP 的 `GimpTextBuffer`(標籤)與 `gimp_text_buffer_get_markup`:標記是 `<markup>…</markup>`,
-//! 樣式用 `<b> <i> <u> <s>` 與 `<span foreground="#rrggbb">`。新打的字沿用插入點前一個字元的樣式
+//! 樣式用 `<b> <i> <u> <s>` 與 `<span>` 的 `foreground="#rrggbb"`、`size`、`rise`(基線)、`letter_spacing`(字距),
+//! 後三者是 Pango 單位(1/1024 點)。新打的字沿用插入點前一個字元的樣式
 //! (GtkTextBuffer 的行為,在開頭時用後一個)。
 //!
-//! 未對齊:只認得上面這幾種加 `<big> <small> <sub> <sup>`;檔案裡有別的標籤或屬性(`span` 的字級、`rise`、粗細數值等)的標記讀不進來,
-//! `parse` 回傳 `None`,此時不能改樣式,打字時標記原樣留著(引擎會視為過期而不畫);沒有任意字級(只有大一級 / 小一級)與字距的樣式、
+//! 未對齊:只認得上面這幾種加 `<big> <small> <sub> <sup>`;檔案裡有別的標籤或屬性(`span` 的字型、粗細數值、具名字級等)的
+//! 標記讀不進來,`parse` 回傳 `None`,此時不能改樣式,打字時標記原樣留著(引擎會視為過期而不畫);
 //! 沒有 `GimpTextStyleEditor` 的「清除樣式」以外的重設。
 
 /// 一個字元的樣式。
@@ -20,6 +21,10 @@ pub struct Span {
     pub size: i8,
     /// -1 = `<sub>`,1 = `<sup>`。
     pub script: i8,
+    /// `span` 的 `size`、`rise`、`letter_spacing`(1/1024 點)。
+    pub points: Option<u32>,
+    pub rise: i32,
+    pub spacing: i32,
 }
 
 /// 對選取範圍做的樣式變更。
@@ -34,6 +39,12 @@ pub enum StyleChange {
     Subscript,
     Superscript,
     Color([u8; 3]),
+    /// 任意字級(1/1024 點;0 = 拿掉,回到圖層的字級)。
+    Size(u32),
+    /// 基線位移(往上為正)。
+    Rise(i32),
+    /// 字距。
+    Spacing(i32),
     /// 清除範圍內所有樣式。
     Clear,
 }
@@ -76,10 +87,20 @@ pub fn parse(markup: &str, text: &str) -> Option<Vec<Span>> {
                     "sub" => s.script = -1,
                     "sup" => s.script = 1,
                     "span" => {
-                        // 只認得一個 `foreground="#rrggbb"`。
-                        let attrs = tag["span".len()..].trim();
-                        let v = attrs.strip_prefix("foreground=")?.trim_matches(|c| c == '"' || c == '\'');
-                        s.color = Some(hex(v)?);
+                        let mut rest = tag["span".len()..].trim();
+                        while !rest.is_empty() {
+                            let (key, after) = rest.split_once('=')?;
+                            let quote = after.chars().next().filter(|c| *c == '"' || *c == '\'')?;
+                            let (v, tail) = after[1..].split_once(quote)?;
+                            match key.trim() {
+                                "foreground" => s.color = Some(hex(v)?),
+                                "size" => s.points = Some(v.parse().ok()?),
+                                "rise" => s.rise = v.parse().ok()?,
+                                "letter_spacing" => s.spacing = v.parse().ok()?,
+                                _ => return None,
+                            }
+                            rest = tail.trim_start();
+                        }
                     }
                     _ => return None,
                 }
@@ -127,7 +148,18 @@ pub fn to_markup(text: &str, spans: &[Span]) -> Option<String> {
             .map(|(_, t)| (t, t.to_owned()))
             .chain((0..s.size.unsigned_abs()).map(|_| (level, level.to_owned())))
             .chain((s.script != 0).then(|| if s.script < 0 { ("sub", "sub".to_owned()) } else { ("sup", "sup".to_owned()) }))
-            .chain(s.color.map(|[r, g, b]| ("span", format!("span foreground=\"#{r:02x}{g:02x}{b:02x}\""))))
+            .chain({
+                let attrs: String = [
+                    s.color.map(|[r, g, b]| format!(" foreground=\"#{r:02x}{g:02x}{b:02x}\"")),
+                    s.points.map(|v| format!(" size=\"{v}\"")),
+                    (s.rise != 0).then(|| format!(" rise=\"{}\"", s.rise)),
+                    (s.spacing != 0).then(|| format!(" letter_spacing=\"{}\"", s.spacing)),
+                ]
+                .into_iter()
+                .flatten()
+                .collect();
+                (!attrs.is_empty()).then(|| ("span", format!("span{attrs}")))
+            })
             .collect();
         for (_, open) in &tags {
             out.push_str(&format!("<{open}>"));
@@ -190,6 +222,9 @@ pub fn apply(text: &str, markup: Option<&str>, lo: usize, hi: usize, change: Sty
         StyleChange::Subscript => toggle(range, |s| s.script < 0, |s, v| s.script = if v { -1 } else { 0 }),
         StyleChange::Superscript => toggle(range, |s| s.script > 0, |s, v| s.script = if v { 1 } else { 0 }),
         StyleChange::Color(c) => range.iter_mut().for_each(|s| s.color = Some(c)),
+        StyleChange::Size(v) => range.iter_mut().for_each(|s| s.points = (v > 0).then_some(v)),
+        StyleChange::Rise(v) => range.iter_mut().for_each(|s| s.rise = v),
+        StyleChange::Spacing(v) => range.iter_mut().for_each(|s| s.spacing = v),
         StyleChange::Clear => range.iter_mut().for_each(|s| *s = Span::default()),
     }
     Some(to_markup(text, &spans))
@@ -227,6 +262,9 @@ pub fn has_style(text: &str, markup: Option<&str>, lo: usize, hi: usize, change:
         StyleChange::Bigger => s.size > 0,
         StyleChange::Smaller => s.size < 0,
         StyleChange::Color(c) => s.color == Some(c),
+        StyleChange::Size(v) => s.points == Some(v),
+        StyleChange::Rise(v) => s.rise == v,
+        StyleChange::Spacing(v) => s.spacing == v,
         StyleChange::Clear => *s == Span::default(),
     })
 }

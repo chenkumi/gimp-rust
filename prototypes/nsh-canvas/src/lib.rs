@@ -3624,6 +3624,15 @@ fn style_button(label: &'static str, change: impl Fn() -> app_core::text_markup:
     chip(move || label.into(), on, move || apply_text_style(change()))
 }
 
+/// 選取字元的數值樣式(任意字級、基線、字距):按 Enter 套用到選取範圍。
+fn style_value(label: &'static str, min: f64, max: f64, change: impl Fn(f64) -> app_core::text_markup::StyleChange + 'static) -> impl IntoElement {
+    let shown = signal(0.0f64);
+    view().flex_row().items_center().gap(px(GAP)).child(text(move || label).text_color(rgb(MUTED()))).child(named_number_field(Some(label.into()), FIELD_S, move || Some(shown.get()), Some(min), Some(max), move |v| {
+        shown.set(v);
+        apply_text_style(change(v));
+    }))
+}
+
 /// The quick style bar over the text box while the Text tool edits a text layer (the same buttons as the tool panel's).
 fn text_quick_bar() -> impl IntoElement {
     use app_core::text_markup::StyleChange;
@@ -3668,6 +3677,9 @@ fn text_style_row() -> impl IntoElement {
         .child(button("Subscript", || StyleChange::Subscript))
         .child(button("Superscript", || StyleChange::Superscript))
         .child(button("Foreground", || StyleChange::Color(model().foreground)))
+        .child(style_value("Size (pt)", 0.0, 1000.0, |v| StyleChange::Size((v * 1024.0).round() as u32)))
+        .child(style_value("Baseline (pt)", -1000.0, 1000.0, |v| StyleChange::Rise((v * 1024.0).round() as i32)))
+        .child(style_value("Kerning (pt)", -100.0, 100.0, |v| StyleChange::Spacing((v * 1024.0).round() as i32)))
         .child(chip(
             || "Clear".into(),
             || false,

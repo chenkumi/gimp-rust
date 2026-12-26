@@ -225,6 +225,8 @@ struct Style {
     size: f32,
     color: Option<Rgba>,
     rise: f32,
+    /// `span` 的 `letter_spacing`(像素),加在圖層的字距上。
+    spacing: f32,
 }
 
 /// Pango 命名顏色(`pango_color_parse`)裡常用的幾個,和 `#rgb`、`#rrggbb`、`#rrrrggggbbbb`。
@@ -284,6 +286,7 @@ fn apply_span(mut s: Style, attrs: &[(String, String)], dpi: f32) -> Style {
             "underline" => s.underline = v != "none",
             "strikethrough" => s.strike = v == "true",
             "rise" => s.rise = v.parse::<f32>().map(|u| u / 1024.0 * dpi / 72.0).unwrap_or(s.rise),
+            "letter_spacing" => s.spacing = v.parse::<f32>().map(|u| u / 1024.0 * dpi / 72.0).unwrap_or(s.spacing),
             _ => {}
         }
     }
@@ -388,7 +391,7 @@ fn hinting(style: gimp_engine::TextHinting) -> Option<HintingOptions> {
 }
 
 fn styled_chars(params: &TextParams) -> Vec<(char, Style)> {
-    let base = Style { bold: false, italic: false, underline: false, strike: false, size: params.size, color: None, rise: 0.0 };
+    let base = Style { bold: false, italic: false, underline: false, strike: false, size: params.size, color: None, rise: 0.0, spacing: 0.0 };
     params
         .markup
         .as_deref()
@@ -592,7 +595,7 @@ fn shape_paragraph(fonts: &[Option<FontRef<'_>>], params: &TextParams, para: &[(
         let face = face_of(&para[k]);
         let f = font(face);
         let gid = f.charmap().map(*ch).unwrap_or_default();
-        let adv = if *ch == '\r' { 0.0 } else { f.glyph_metrics(FontSize::new(style.size), LocationRef::default()).advance_width(gid).unwrap_or(0.0) + params.letter_spacing };
+        let adv = if *ch == '\r' { 0.0 } else { f.glyph_metrics(FontSize::new(style.size), LocationRef::default()).advance_width(gid).unwrap_or(0.0) + params.letter_spacing + style.spacing };
         Glyph { index: para_first + k, gid, style: *style, face, x: 0.0, adv, space: *ch == ' ' || *ch == '\t', hidden: false, off: (0.0, 0.0), level: levels[k], upright: false }
     };
     let mut out: Vec<Glyph> = Vec::with_capacity(para.len());
@@ -619,7 +622,7 @@ fn shape_paragraph(fonts: &[Option<FontRef<'_>>], params: &TextParams, para: &[(
         }
         buf.guess_segment_properties();
         buf.set_direction(if rtl { harfrust::Direction::RightToLeft } else { harfrust::Direction::LeftToRight });
-        let features: Vec<harfrust::Feature> = if params.letter_spacing != 0.0 {
+        let features: Vec<harfrust::Feature> = if params.letter_spacing != 0.0 || para[start].1.spacing != 0.0 {
             [b"liga", b"clig"].iter().map(|t| harfrust::Feature::new(harfrust::Tag::new(t), 0, ..)).collect()
         } else {
             Vec::new()
@@ -656,12 +659,12 @@ fn shape_paragraph(fonts: &[Option<FontRef<'_>>], params: &TextParams, para: &[(
                     let k = start + first + n;
                     let at = if rtl { i + chars - 1 - n } else { i + n };
                     let (ch, style) = &para[k];
-                    let adv = if *ch == '\r' { 0.0 } else { pos[at].x_advance as f32 * scale + params.letter_spacing };
+                    let adv = if *ch == '\r' { 0.0 } else { pos[at].x_advance as f32 * scale + params.letter_spacing + style.spacing };
                     g.push(Glyph { index: para_first + k, gid: skrifa::GlyphId::new(infos[at].glyph_id), style: *style, face, x: 0.0, adv, space: *ch == ' ' || *ch == '\t', hidden: false, off: (pos[at].x_offset as f32 * scale, pos[at].y_offset as f32 * scale), level: levels[k], upright: false });
                 }
             } else if glyphs == 1 {
                 // 連字:第一個字元畫整個字形,其餘不畫。
-                let adv: f32 = pos[i].x_advance as f32 * scale + params.letter_spacing;
+                let adv: f32 = pos[i].x_advance as f32 * scale + params.letter_spacing + para[start + first].1.spacing;
                 for n in 0..chars {
                     let k = start + first + n;
                     let (ch, style) = &para[k];
@@ -756,7 +759,7 @@ fn layout(fonts: &[Option<FontRef<'_>>], params: &TextParams, chars: &[(char, St
             if stands(params.direction, *c) && *c != '\r' {
                 g.upright = true;
                 let m = metrics_of(g.face, g.style.size);
-                g.adv = m.ascent - m.descent + params.letter_spacing;
+                g.adv = m.ascent - m.descent + params.letter_spacing + g.style.spacing;
                 g.off = (0.0, 0.0);
             }
         }
