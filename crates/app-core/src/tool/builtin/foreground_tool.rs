@@ -7,15 +7,15 @@
 //! the second Enter makes the selection (`gimp_foreground_select_tool_commit`). The preview is an open transaction:
 //! the selection plus Quick Mask, which tints what is not selected; applying turns Quick Mask off again.
 //!
-//! Not aligned: the outline is one free-hand drag (GIMP also takes polygon vertices); the preview is Quick Mask's red
-//! (GIMP: `mask-color`, blue, and a grayscale `preview-mode`) and shows the result combined with the selection in
+//! Not aligned: the outline is one free-hand drag (GIMP also takes polygon vertices); the preview is Quick Mask
+//! drawn in the preview colour (or the mask as grayscale) and shows the result combined with the selection in
 //! Add / Subtract / Intersect mode; no preview while Quick Mask is already on; the strokes are shown as thin lines;
 //! a new or undone stroke cancels the
 //! computation still running (when the stroke is released, not while it is drawn).
 
 use gimp_engine::command::{MattingEngine, SelectionOp, SelectionShape, TrimapMark, TrimapStroke};
 use gimp_engine::extension::ParamType;
-use gimp_engine::{Command, LayerId, Value};
+use gimp_engine::{Command, LayerId, Rgba, Value};
 
 use super::options::spec;
 use super::select::op_from_mods;
@@ -27,7 +27,23 @@ use crate::tool::{
 
 pub const FOREGROUND_SELECT: &str = "gimp:foreground-select";
 
+const PREVIEW_COLOR: Rgba = Rgba { r: 0.0, g: 0.0, b: 1.0, a: 0.5 };
+
+/// 預覽的畫法(引擎的 Quick Mask 樣式)。
+fn preview_style(env: &ToolEnv) -> Command {
+    let color = match env.options.get("preview-color") {
+        Some(Value::Color(c)) => *c,
+        _ => PREVIEW_COLOR,
+    };
+    let grayscale = matches!(env.options.get("preview-mode"), Some(Value::String(m)) if m == "grayscale");
+    Command::SetQuickMaskStyle { doc: env.doc, color, grayscale }
+}
+
 pub fn foreground_info() -> ToolInfo {
+    let previews = [("color", "On color"), ("grayscale", "Grayscale")]
+        .into_iter()
+        .map(|(value, label)| OptionChoice { value: Value::String(value.into()), label: label.into() })
+        .collect();
     let modes = [("foreground", "Foreground"), ("background", "Background"), ("unknown", "Unknown")]
         .into_iter()
         .map(|(v, l)| OptionChoice { value: Value::String(v.into()), label: l.into() })
@@ -47,6 +63,9 @@ pub fn foreground_info() -> ToolInfo {
             spec("stroke-width", "Stroke width", ParamType::Float, Value::Float(10.0), Some((1.0, 6000.0)), OptionWidget::Slider, "Foreground Select"),
             spec("engine", "Engine", ParamType::String, Value::String("levin".into()), None, OptionWidget::Choice(engines), "Foreground Select"),
             spec("iterations", "Iterations", ParamType::Float, Value::Float(2.0), Some((1.0, 10.0)), OptionWidget::Slider, "Foreground Select"),
+            // `gimpforegroundselectoptions.c`:`preview-mode` 預設 On color,`mask-color` 藍色 50%。
+            spec("preview-mode", "Preview mode", ParamType::String, Value::String("color".into()), None, OptionWidget::Choice(previews), "Foreground Select"),
+            spec("preview-color", "Preview color", ParamType::Color, Value::Color(PREVIEW_COLOR), None, OptionWidget::ColorPicker, "Foreground Select"),
         ],
         traits: ToolTraits::default(),
     }
@@ -121,6 +140,7 @@ impl ForegroundTool {
             out.push(Action::BeginTransaction { label: "Foreground Select".into() });
             out.push(Action::TxTask { label: "Foreground Select".into(), command });
             out.push(Action::TxExecute(Command::SetQuickMask { doc: env.doc, enabled: true }));
+            out.push(Action::TxExecute(preview_style(env)));
         }
         out
     }
@@ -200,6 +220,14 @@ impl Tool for ForegroundTool {
             _ => vec![],
         };
         ToolOutput { actions, overlay: Some(self.overlay()), cursor: Some(CursorHint::Crosshair), ..Default::default() }
+    }
+
+    fn option_changed(&mut self, name: &str, _: &Value, env: &ToolEnv) -> ToolOutput {
+        // 只改畫法:預覽開著就直接套,不必重算遮罩。
+        if self.previewing && matches!(name, "preview-mode" | "preview-color") {
+            return ToolOutput::action(Action::TxExecute(preview_style(env)));
+        }
+        ToolOutput::none()
     }
 
     fn key(&mut self, e: &KeyEvent, env: &ToolEnv) -> ToolOutput {

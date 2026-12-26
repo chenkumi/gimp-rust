@@ -27,6 +27,8 @@ pub struct Channel {
     pub lock_position: bool,
     /// 開檔讀到的高位元資料(見 [`Fine`])。
     pub fine: Option<Arc<Fine>>,
+    /// 顯示成遮罩本身的灰階(不透明),不疊色。只用於前景選取的預覽,不存檔。
+    pub grayscale: bool,
 }
 
 /// 通道在遮罩裡只有 8 位元;高位元 XCF 讀入的原資料另外留著,通道沒被改過(`mask` 還是同一個物件)就原樣存回去。
@@ -44,7 +46,7 @@ pub const QUICK_MASK_NAME: &str = "Quick Mask";
 
 impl Channel {
     pub fn saved(id: ChannelId, name: String, mask: Option<Arc<Selection>>) -> Self {
-        Channel { id, name, mask, color: BLACK, visible: false, show_masked: true, color_tag: 0, lock_pixels: false, lock_position: false, fine: None }
+        Channel { id, name, mask, color: BLACK, visible: false, show_masked: true, color_tag: 0, lock_pixels: false, lock_position: false, fine: None, grayscale: false }
     }
 }
 
@@ -164,6 +166,10 @@ pub fn overlay_tile(st: &crate::state::State, tx: u32, ty: u32, composed: &mut c
         }
         let rgb = [c.color.r, c.color.g, c.color.b].map(|v| (v.clamp(0.0, 1.0) * 255.0 + 0.5) as u32);
         let alpha = (c.color.a.clamp(0.0, 1.0) * 255.0 + 0.5) as u32;
+        if c.grayscale {
+            out.chunks_exact_mut(4).zip(values.iter()).for_each(|(px, &v)| px.copy_from_slice(&[v, v, v, 255]));
+            continue;
+        }
         for (px, &v) in out.chunks_exact_mut(4).zip(values.iter()) {
             let k = if c.show_masked { 255 - v as u32 } else { v as u32 };
             let a = (alpha * k + 127) / 255;

@@ -1137,6 +1137,8 @@ pub enum Command {
     FillChannel { doc: DocId, channel: ChannelId, value: u8 },
     /// Select > Toggle Quick Mask。
     SetQuickMask { doc: DocId, enabled: bool },
+    /// Quick Mask 怎麼畫:疊色(`color`),或把遮罩本身當灰階影像蓋上去(前景選取的 Grayscale 預覽)。
+    SetQuickMaskStyle { doc: DocId, color: Rgba, grayscale: bool },
     /// Quick Mask 標記被選取的區域(`true`)或被遮住的區域(`false`);Quick Mask 開著時通道當場反相。
     SetQuickMaskInverted { doc: DocId, inverted: bool },
     /// 新增或移除圖層遮罩。

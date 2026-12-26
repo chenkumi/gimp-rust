@@ -431,6 +431,7 @@ pub fn label_of(cmd: &Command) -> String {
         Command::SetQuickMask { enabled: true, .. } => "Enable Quick Mask",
         Command::SetQuickMask { enabled: false, .. } => "Disable Quick Mask",
         Command::SetQuickMaskInverted { .. } => "Configure Quick Mask",
+        Command::SetQuickMaskStyle { .. } => "Configure Quick Mask",
         Command::AddGuide { orientation: Orientation::Horizontal, .. } => "Add Horizontal Guide",
         Command::AddGuide { .. } => "Add Vertical Guide",
         Command::SetGrid { .. } => "Grid",
@@ -575,6 +576,7 @@ fn supports_16_bit(cmd: &Command) -> bool {
         | Command::FillChannel { .. }
         | Command::SetQuickMask { .. }
         | Command::SetQuickMaskInverted { .. }
+        | Command::SetQuickMaskStyle { .. }
         | Command::Fill { .. }
         | Command::SeamlessClone { .. }
         | Command::MeshWarp { .. }
@@ -702,6 +704,7 @@ fn supports_float(cmd: &Command) -> bool {
             | Command::FillChannel { .. }
             | Command::SetQuickMask { .. }
             | Command::SetQuickMaskInverted { .. }
+            | Command::SetQuickMaskStyle { .. }
             | Command::Fill { .. }
             | Command::StrokeSelection { .. }
             | Command::FillSelectionOutline { .. }
@@ -1816,6 +1819,14 @@ fn apply_inner(work: &mut Work, cmd: Command, env: &Env<'_>) -> Result<CommandOu
             work.mark_structure();
         }
         Command::SetQuickMask { enabled, .. } => set_quick_mask(work, enabled)?,
+        Command::SetQuickMaskStyle { color, grayscale, .. } => {
+            if let Some(c) = work.state.channels.iter_mut().find(|c| c.name == crate::channel::QUICK_MASK_NAME) {
+                (c.color, c.grayscale) = (color, grayscale);
+            }
+            let size = work.state.size;
+            work.mark_dirty(Rect::new(0, 0, size.w, size.h));
+            work.mark_structure();
+        }
         Command::SetQuickMaskInverted { inverted, .. } => {
             if work.state.quick_mask && inverted != work.state.quick_mask_inverted {
                 // 通道當場反相,畫面上標記的區域才會對調(`gimp_image_quick_mask_invert`)。
@@ -2340,7 +2351,7 @@ fn apply_inner(work: &mut Work, cmd: Command, env: &Env<'_>) -> Result<CommandOu
             let id = crate::channel::next_id(&work.state.channels);
             let name = unique_name(work.state.channels.iter().map(|c| c.name.as_str()), "Channel", "Channel");
             let color = Rgba { r: 0.0, g: 0.0, b: 0.0, a: 0.5 };
-            work.state.channels.insert(0, crate::channel::Channel { id, name, mask: None, color, visible: true, show_masked: false, color_tag: 0, lock_pixels: false, lock_position: false, fine: None });
+            work.state.channels.insert(0, crate::channel::Channel { id, name, mask: None, color, visible: true, show_masked: false, color_tag: 0, lock_pixels: false, lock_position: false, fine: None, grayscale: false });
             work.state.active_channel = Some(id);
             let size = work.state.size;
             work.mark_dirty(Rect::new(0, 0, size.w, size.h));
