@@ -44,6 +44,7 @@ pub mod dynamics_files;
 pub mod filter_presets;
 pub mod recent;
 pub mod resources;
+pub mod color_selectors;
 pub mod scripts;
 mod sample;
 pub mod stabilizer;

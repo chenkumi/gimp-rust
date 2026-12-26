@@ -3411,6 +3411,126 @@ fn color_history() -> Vec<(usize, Option<[u8; 3]>)> {
     (0..10).map(|i| (i, used.get(i).copied())).collect()
 }
 
+/// 顏色面板的選色器(GIMP 的 color selector 分頁)。
+#[derive(Clone, Copy, Default, PartialEq)]
+enum Picker {
+    #[default]
+    Area,
+    Wheel,
+    Watercolor,
+}
+
+/// 色輪與水彩圖的邊長(面板寬扣掉內距)。
+const SELECTOR_SIZE: u32 = 200;
+
+/// 色輪最後設定的 HSV 與它得到的顏色:灰色沒有色相,顏色沒被別處改掉時沿用。
+#[derive(Clone, Copy, Default, PartialEq)]
+struct WheelHsv(Option<([u8; 3], [f64; 3])>);
+
+/// 水彩的壓力(GIMP 的 `pressure_adjust`,滑桿 0..200,100 是 1 倍)。
+#[derive(Clone, Copy, PartialEq)]
+struct WaterPressure(f64);
+
+impl Default for WaterPressure {
+    fn default() -> Self {
+        Self(100.0)
+    }
+}
+
+/// 正在色輪的環(`true`)或三角形上拖曳;水彩:上一個點。
+#[derive(Clone, Copy, Default, PartialEq)]
+struct SelectorDrag {
+    ring: bool,
+    last: (f64, f64),
+}
+
+fn edited_rgb() -> [u8; 3] {
+    let m = model();
+    if global::<EditBg>().get().0 { m.background } else { m.foreground }
+}
+
+fn wheel_hsv() -> [f64; 3] {
+    let now = edited_rgb();
+    match global::<WheelHsv>().get().0 {
+        Some((rgb, hsv)) if rgb == now => hsv,
+        _ => app_core::color_selectors::rgb_to_hsv(now.map(|v| f64::from(v) / 255.0)),
+    }
+}
+
+/// 換掉正在編輯的顏色,保留 Alpha。
+fn set_edited(rgb: [f64; 3]) {
+    let (s, bg) = (session(), global::<EditBg>().get().0);
+    let a = if bg { s.host().background() } else { s.host().foreground() }.a;
+    let [r, g, b] = rgb.map(|v| v as f32);
+    s.set_color(bg, gimp_engine::Rgba { r, g, b, a });
+    refresh_model();
+}
+
+fn picker_chip(name: &'static str, picker: Picker) -> impl IntoElement {
+    chip(move || name.into(), move || global::<Picker>().get() == picker, move || global::<Picker>().set(picker))
+}
+
+fn color_wheel() -> impl IntoElement {
+    use app_core::color_selectors as cs;
+    let size = f64::from(SELECTOR_SIZE);
+    view()
+        .w(px(SELECTOR_SIZE as f32))
+        .h(px(SELECTOR_SIZE as f32))
+        .test_id("color-wheel")
+        .child(image(|| ImageSrc::rgba(SELECTOR_SIZE, SELECTOR_SIZE, app_core::color_selectors::wheel_image(SELECTOR_SIZE, wheel_hsv()))).w_full().h_full())
+        .on_touch(move |e: &nsh_core::TouchEvent| {
+            use nsh_core::TouchPhase;
+            if !matches!(e.phase, TouchPhase::Start | TouchPhase::Move) {
+                return;
+            }
+            let Some(p) = e.points.iter().find(|p| p.changed).or(e.points.first()) else { return };
+            let (x, y) = (f64::from(p.location.x.0), f64::from(p.location.y.0));
+            let mut drag = global::<SelectorDrag>().get_untracked();
+            if e.phase == TouchPhase::Start {
+                drag.ring = cs::in_ring(size, x, y);
+                global::<SelectorDrag>().set(drag);
+            }
+            let mut hsv = wheel_hsv();
+            if drag.ring {
+                hsv[0] = cs::hue_at(size, x, y);
+            } else {
+                (hsv[1], hsv[2]) = cs::sv_at(size, hsv[0], x, y);
+            }
+            let rgb = cs::hsv_to_rgb(hsv[0], hsv[1], hsv[2]);
+            set_edited(rgb);
+            global::<WheelHsv>().set(WheelHsv(Some((edited_rgb(), hsv))));
+        })
+}
+
+fn watercolor() -> impl IntoElement {
+    let size = f64::from(SELECTOR_SIZE);
+    let palette = view()
+        .w(px(SELECTOR_SIZE as f32))
+        .h(px(SELECTOR_SIZE as f32))
+        .test_id("watercolor")
+        .child(image(|| ImageSrc::rgba(SELECTOR_SIZE, SELECTOR_SIZE, app_core::color_selectors::water_image(SELECTOR_SIZE, SELECTOR_SIZE))).w_full().h_full())
+        .on_touch(move |e: &nsh_core::TouchEvent| {
+            use nsh_core::TouchPhase;
+            if !matches!(e.phase, TouchPhase::Start | TouchPhase::Move) {
+                return;
+            }
+            let Some(p) = e.points.iter().find(|p| p.changed).or(e.points.first()) else { return };
+            let at = (f64::from(p.location.x.0) / size, f64::from(p.location.y.0) / size);
+            let mut drag = global::<SelectorDrag>().get_untracked();
+            // 點一下放固定的量,拖曳依移動的距離(GIMP 再乘筆壓)。Shift 是擦掉。
+            let much = if e.phase == TouchPhase::Start { 0.05 } else { (at.0 - drag.last.0).hypot(at.1 - drag.last.1) };
+            drag.last = at;
+            global::<SelectorDrag>().set(drag);
+            let much = much * global::<WaterPressure>().get_untracked().0 / 100.0;
+            set_edited(app_core::color_selectors::add_pigment(edited_rgb().map(|v| f64::from(v) / 255.0), e.modifiers.shift, at.0, at.1, much));
+        });
+    view()
+        .flex_col()
+        .gap(px(GAP))
+        .child(palette)
+        .child(value_field("Pressure", "", || global::<WaterPressure>().get().0, (0.0, 200.0), 200.0, |v| global::<WaterPressure>().set(WaterPressure(v.clamp(0.0, 200.0)))))
+}
+
 /// Which sliders the Color tab shows, and the values last set with them: a colour without saturation has no hue (and CMYK has
 /// many spellings), so the sliders keep what was set for as long as the colour is still the one they made.
 #[derive(Clone, Copy, Default, PartialEq)]
@@ -3524,7 +3644,10 @@ fn color_panel() -> impl IntoElement {
                 .gap(px(GAP))
                 .p(px(PAD))
                 // The area's thumb sticks out by its radius (6): from the thumb's edge to the swatches is `PAD`.
-                .child(
+                .child(view().flex_row().gap(px(GAP)).child(picker_chip("Area", Picker::Area)).child(picker_chip("Wheel", Picker::Wheel)).child(picker_chip("Watercolor", Picker::Watercolor)))
+                .child(when(
+                    || global::<Picker>().get() == Picker::Area,
+                    || 
                     view()
                         .flex_row()
                         .gap(px(GAP))
@@ -3542,7 +3665,9 @@ fn color_panel() -> impl IntoElement {
                                 .track_style(|s| s.w(px(10.0)).h(px(150.0)).rounded(px(5.0)))
                                 .thumb_style(|s| s.size(px(14.0)).rounded(px(7.0)).border_2().border_color(rgb(ON_ACCENT()))),
                         ),
-                )
+                ))
+                .child(when(|| global::<Picker>().get() == Picker::Wheel, color_wheel))
+                .child(when(|| global::<Picker>().get() == Picker::Watercolor, watercolor))
                 .child(swatches)
                 // GIMP's Color History: the colours painted with, newest first.
                 .child(when(
@@ -5689,7 +5814,8 @@ fn scrollbar(horizontal: bool) -> impl IntoElement {
     };
     let start = move || px(part().0 * length());
     let extent = move || px(((part().1 - part().0) * length()).max(SCROLLBAR));
-    let thumb = view().absolute().bg(rgb(BORDER())).rounded(px(RADIUS));
+    // 觸控位置相對於手指下的元件,滑塊不能當目標。
+    let thumb = view().absolute().bg(rgb(BORDER())).rounded(px(RADIUS)).pointer_events(nsh_core::PointerEvents::None);
     let thumb = if horizontal { thumb.left(start).w(extent).top(px(2.0)).h(px(SCROLLBAR - 4.0)) } else { thumb.top(start).h(extent).left(px(2.0)).w(px(SCROLLBAR - 4.0)) };
     let bar = view().relative().flex_none().bg(rgb(PANEL())).child(thumb);
     let bar = if horizontal { bar.w_full().h(px(SCROLLBAR)) } else { bar.h_full().w(px(SCROLLBAR)) };
