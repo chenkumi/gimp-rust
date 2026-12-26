@@ -375,7 +375,39 @@ fn layer_param(name: &str, label: &str) -> ParamSpec {
 }
 
 pub(super) fn procs() -> Vec<Arc<dyn Procedure>> {
+    let none = || ParamSpec { default: Some(Value::Layer(gimp_engine::LayerId(0))), ..layer_param("aux", "Bump map") };
+    let color = ParamSpec { name: "light-color".into(), label: "Light color".into(), ty: ParamType::Color, default: Some(Value::Color(gimp_engine::Rgba { r: 1.0, g: 1.0, b: 1.0, a: 1.0 })), range: None };
+    let axis = |prefix: &str, label: &str, z: f64| float_param(&format!("{prefix}-{label}"), &format!("Light {prefix} {label}"), z, (-10.0, 10.0));
     vec![
+        Arc::new(AuxProc {
+            info: info(
+                "gimp:lighting-effects",
+                &["Light and Shadow", "Lighting Effects"],
+                vec![
+                    int_param("light-type", "Light type", 2, (0.0, 2.0)),
+                    color,
+                    float_param("light-intensity", "Intensity", 1.0, (0.0, 100.0)),
+                    axis("position", "x", -1.0),
+                    axis("position", "y", -1.0),
+                    axis("position", "z", 1.0),
+                    axis("direction", "x", -1.0),
+                    axis("direction", "y", -1.0),
+                    axis("direction", "z", 1.0),
+                    float_param("ambient-intensity", "Glowing", 0.2, (0.0, 1.0)),
+                    float_param("diffuse-intensity", "Bright", 0.5, (0.0, 1.0)),
+                    float_param("specular-reflectivity", "Shiny", 0.5, (0.0, 1.0)),
+                    float_param("highlight", "Polished", 27.0, (0.0, 100.0)),
+                    bool_param("metallic", "Metallic", false),
+                    float_param("distance", "Distance", 0.25, (0.0, 2.0)),
+                    none(),
+                    int_param("bumpmap-type", "Bump curve", 0, (0.0, 3.0)),
+                    float_param("bumpmap-max-height", "Maximum height", 0.1, (0.0, 1.0)),
+                    bool_param("transparent-background", "Transparent background", false),
+                ],
+            ),
+            space: Space::NonLinear,
+            build: super::lighting::lighting,
+        }),
         Arc::new(AuxProc {
             info: info(
                 "gimp:bump-map",

@@ -41,6 +41,7 @@ mod gblur;
 mod classic;
 mod colorize;
 mod jigsaw;
+mod lighting;
 mod plugins;
 
 /// 灰階平面就地做高斯模糊(邊界夾住):PSD 遮罩的羽化。

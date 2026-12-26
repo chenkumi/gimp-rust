@@ -82,7 +82,7 @@
 - [x] Rearrange Colormap(P2・M)(依色相/飽和度/明度排序與反轉;拖曳任意排序未做)
 - [x] Set Colormap(P2・M)
 - [x] Old Photo(P2・M)
-- [ ] Lighting Effects(P2・M)
+- [x] Lighting Effects(P2・M)(一盞燈;環境貼圖、超取樣、互動預覽未做)
 - [x] Small Tiles(P2・M)
 - [x] Jigsaw(P2・M)
 - [x] Blinds(P2・M)
