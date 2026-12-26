@@ -280,6 +280,22 @@ pub fn save_gradient(g: &Gradient) -> Result<Arc<Gradient>, String> {
     Ok(g)
 }
 
+/// 只有使用者自己的漸層可以就地改(GIMP:`gimp_data_is_writable`)。
+pub fn writable_gradient(name: &str) -> bool {
+    USER_GRADIENTS.read().unwrap().1.iter().any(|g| g.name == name)
+}
+
+/// 「Modify active gradient」:用編輯後的內容蓋掉同名的使用者漸層與它的檔案。
+pub fn overwrite_gradient(g: &Gradient) -> Result<(), String> {
+    let mut user = USER_GRADIENTS.write().unwrap();
+    let Some(i) = user.1.iter().position(|old| old.name == g.name) else { return Err(format!("The gradient {} cannot be changed", g.name)) };
+    if let Some(dir) = &user.0 {
+        std::fs::write(dir.join(format!("{}.ggr", g.name)), g.to_ggr()).map_err(|e| format!("Cannot save the gradient: {e}"))?;
+    }
+    user.1[i] = Arc::new(g.clone());
+    Ok(())
+}
+
 /// 使用者的圖樣(`.pat`):檔案路徑與內容。
 static USER_PATTERNS: RwLock<(Option<PathBuf>, Vec<(PathBuf, Arc<Pattern>)>)> = RwLock::new((None, Vec::new()));
 

@@ -44,6 +44,8 @@ pub enum Action {
     SetForeground(Rgba),
     /// Keeps the gradient as a new user gradient and makes it the active one.
     SaveGradient(Box<gimp_engine::Gradient>),
+    /// Writes the edited gradient back over the active user gradient (Modify active gradient).
+    ModifyGradient(Box<gimp_engine::Gradient>),
     /// Append a picked colour to the selected palette (the picker's palette target).
     AddPaletteColor(Rgba),
     SetBackground(Rgba),

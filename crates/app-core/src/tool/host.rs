@@ -530,6 +530,12 @@ impl ToolHost {
                 Action::SetForeground(c) => self.fg = c,
                 Action::AddPaletteColor(c) => self.palette_request = Some(c),
                 Action::SaveGradient(g) => self.gradient_request = Some(*g),
+                Action::ModifyGradient(g) => {
+                    match crate::resources::overwrite_gradient(&g) {
+                        Ok(()) => self.gradient = crate::resources::gradient(&g.name),
+                        Err(e) => self.messages.push(e),
+                    }
+                }
                 Action::SetBackground(c) => self.bg = c,
                 Action::View(v) => self.view_actions.push(v),
                 Action::Message(m) => self.messages.push(m),

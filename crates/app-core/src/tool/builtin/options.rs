@@ -183,6 +183,9 @@ pub fn gradient_options() -> Vec<ToolOptionSpec> {
         spec("reverse", "Reverse", ParamType::Bool, Value::Bool(false), None, OptionWidget::Checkbox, "Gradient"),
         spec("offset", "Offset", ParamType::Float, Value::Float(0.0), Some((0.0, 100.0)), OptionWidget::Slider, "Gradient"),
         spec("dither", "Dithering", ParamType::Bool, Value::Bool(true), None, OptionWidget::Checkbox, "Gradient"),
+        // `gimpgradientoptions.c` `instant`、`modify-active`,預設都關。
+        spec("instant", "Instant mode", ParamType::Bool, Value::Bool(false), None, OptionWidget::Checkbox, "Gradient"),
+        spec("modify-active", "Modify active gradient", ParamType::Bool, Value::Bool(false), None, OptionWidget::Checkbox, "Gradient"),
         spec("supersample", "Adaptive supersampling", ParamType::Bool, Value::Bool(false), None, OptionWidget::Checkbox, "Gradient"),
         shown_when(spec("supersample-depth", "Max depth", ParamType::Float, Value::Float(3.0), Some((1.0, 9.0)), OptionWidget::Slider, "Gradient"), [("supersample", vec![Value::Bool(true)])]),
         shown_when(spec("supersample-threshold", "Threshold", ParamType::Float, Value::Float(0.2), Some((0.0, 4.0)), OptionWidget::Slider, "Gradient"), [("supersample", vec![Value::Bool(true)])]),

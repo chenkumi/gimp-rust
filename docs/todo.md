@@ -303,7 +303,7 @@
 - [x] 繪畫:Enable dynamics 開關(P2・S)
 - [x] 文字:Hinting、Language、Indentation(P2・S)
 - [x] 文字:Box(動態 / 固定)切換(P2・S)
-- [ ] 漸層:Instant mode、Modify active gradient(P2・S)
+- [x] 漸層:Instant mode、Modify active gradient(P2・S)
 - [ ] 變形:Show image preview、Image opacity、Composited preview(P2・S)
 - [ ] Warp:Real-time preview(P2・S)
 - [ ] 前景選取:Preview mode、Preview color(P2・S)

@@ -223,6 +223,10 @@ impl GradientTool {
 
     /// The copy to edit, made from the active gradient when there is none yet.
     fn edit<'a>(p: &'a mut Pending, env: &ToolEnv) -> Option<&'a mut Edit> {
+        // 「Modify active gradient」開著時,內建(唯讀)的漸層不能編輯(`gimp_gradient_tool_editor_is_gradient_editable`)。
+        if env.options.bool("modify-active") == Some(true) && !env.gradient.is_some_and(|g| crate::resources::writable_gradient(&g.name)) {
+            return None;
+        }
         let active = env.gradient?;
         if p.edit.as_ref().is_none_or(|e| e.source != *active) {
             p.edit = Some(Edit { source: active.clone(), gradient: (**active).clone(), selected: None });
@@ -275,8 +279,18 @@ impl GradientTool {
 
     /// The live preview of the gradient as it stands (nothing to show before the end is away from the start).
     fn preview(&self, env: &ToolEnv) -> ToolOutput {
+        let mut actions = Vec::new();
+        // 「Modify active gradient」:一次編輯做完(拖曳放開、指令、復原)就寫回作用中的漸層。
+        if let Some(edit) = self.pending.as_ref().and_then(|p| p.edit.as_ref())
+            && self.grab.is_none()
+            && env.options.bool("modify-active") == Some(true)
+            && env.gradient.is_some_and(|active| **active != edit.gradient)
+        {
+            actions.push(Action::ModifyGradient(Box::new(edit.gradient.clone())));
+        }
+        actions.push(Action::PreviewCommand { label: "Gradient".into(), command: self.draw_command(env) });
         ToolOutput {
-            actions: vec![Action::PreviewCommand { label: "Gradient".into(), command: self.draw_command(env) }],
+            actions,
             overlay: Some(self.overlay(env)),
             cursor: Some(CursorHint::Crosshair),
             ..Default::default()
@@ -482,7 +496,13 @@ impl Tool for GradientTool {
                 if self.pending.as_ref().is_some_and(|p| p.start == p.end) {
                     return self.discard();
                 }
-                self.preview(env)
+                let mut out = self.preview(env);
+                // Instant mode:放開就畫上去。
+                if env.options.bool("instant") == Some(true) {
+                    out.actions.extend(self.commit(env).actions);
+                    out.overlay = Some(Overlay::empty());
+                }
+                out
             }
             PointerPhase::Cancel => self.discard(),
             PointerPhase::Hover => ToolOutput { cursor: Some(CursorHint::Crosshair), ..Default::default() },
