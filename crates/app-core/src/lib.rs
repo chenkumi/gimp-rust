@@ -1276,6 +1276,13 @@ struct Shared {
 #[derive(Clone)]
 pub struct Session(Arc<Shared>);
 
+impl Session {
+    /// 認出同一份文件的鍵(分頁會搬動,索引不能當身分)。
+    pub fn key(&self) -> usize {
+        Arc::as_ptr(&self.0) as usize
+    }
+}
+
 const INK: Rgba = Rgba { r: 0.85, g: 0.25, b: 0.1, a: 1.0 };
 
 fn brush(size: f32, erase: bool) -> BrushSettings {

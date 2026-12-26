@@ -1475,6 +1475,32 @@ struct BackgroundDocs(Vec<(u64, u64)>);
 #[derive(Clone, Default, PartialEq)]
 struct Tabs(Vec<Tab>, usize);
 
+/// 「Save and close」:存完(不再有未存的修改)才關掉那個分頁。
+#[derive(Clone, Copy, Default, PartialEq)]
+struct CloseAfterSave(Option<usize>);
+
+fn save_and_close() {
+    global::<CloseOpen>().set(CloseOpen(false));
+    let CloseTarget::Tab(i) = global::<CloseTarget>().get() else { return };
+    let Some(session) = workspace().sessions().get(i).cloned() else { return };
+    workspace().activate(i);
+    global::<CloseAfterSave>().set(CloseAfterSave(Some(session.key())));
+    refresh_model();
+    save_xcf();
+}
+
+fn close_saved_tab() {
+    let Some(key) = global::<CloseAfterSave>().get_untracked().0 else { return };
+    let ws = workspace();
+    let at = ws.sessions().iter().position(|s| s.key() == key);
+    if at.is_none_or(|i| ws.tabs().get(i).is_some_and(|t| !t.dirty)) {
+        global::<CloseAfterSave>().set(CloseAfterSave(None));
+        if let Some(i) = at {
+            ws.close(i);
+        }
+    }
+}
+
 fn ask_close(target: CloseTarget) {
     global::<CloseTarget>().set(target);
     global::<CloseOpen>().set(CloseOpen(true));
@@ -1841,6 +1867,7 @@ fn refresh_model() {
     }
     let s = session();
     s.pump();
+    close_saved_tab();
     thread_local! {
         static CLOCK: Instant = Instant::now();
     }
@@ -7324,7 +7351,8 @@ fn save_xcf_as() {
                 }
                 start_save(path);
             }
-            Ok(None) => {}
+            // 取消選檔:「Save and close」也一起取消。
+            Ok(None) => global::<CloseAfterSave>().set(CloseAfterSave(None)),
             Err(e) => global::<FileStatus>().set(FileStatus(format!("Save failed: {e}"))),
         }
     });
@@ -8772,6 +8800,22 @@ fn gallery_dialog() -> impl IntoElement {
     overlay(|| global::<GalleryOpen>().get().0, "UI Gallery", close, panel)
 }
 
+#[derive(Clone, Copy, Default, PartialEq)]
+struct AboutOpen(bool);
+
+/// Help > About:名稱、版本與授權。
+fn about_dialog() -> impl IntoElement {
+    let close = || global::<AboutOpen>().set(AboutOpen(false));
+    let p = panel()
+        .min_w(px(DIALOG_W))
+        .child(text(|| "About gimp-rust").text_color(rgb(TEXT())))
+        .child(text(|| concat!("Version ", env!("CARGO_PKG_VERSION"))).text_color(rgb(MUTED())))
+        .child(text(|| "An image editor written in Rust, following GIMP.").text_color(rgb(MUTED())))
+        .child(text(|| "License: GPL-3.0-or-later").text_color(rgb(MUTED())))
+        .child(view().flex_row().justify_end().child(chip(|| "Close".into(), || false, close)));
+    overlay(|| global::<AboutOpen>().get().0, "About", close, p)
+}
+
 fn close_dialog() -> impl IntoElement {
     let open = || global::<CloseOpen>().get().0;
     let panel = view()
@@ -8788,6 +8832,7 @@ fn close_dialog() -> impl IntoElement {
                 .justify_end()
                 .gap(px(GAP))
                 .child(chip(|| "Keep editing".into(), || false, || global::<CloseOpen>().set(CloseOpen(false))))
+                .child(when(|| matches!(global::<CloseTarget>().get(), CloseTarget::Tab(_)), || chip(|| "Save and close".into(), || false, save_and_close)))
                 .child(chip(|| if matches!(global::<CloseTarget>().get(), CloseTarget::Revert(_)) { "Revert".into() } else { "Discard and close".into() }, || false, confirm_close)),
         );
     overlay(open, "Close", || global::<CloseOpen>().set(CloseOpen(false)), panel)
@@ -12159,7 +12204,10 @@ fn menus() -> Vec<(&'static str, Vec<Entry>)> {
                     "Zoom".into(),
                     [(16.0, "16:1 (1600%)"), (8.0, "8:1 (800%)"), (4.0, "4:1 (400%)"), (2.0, "2:1 (200%)"), (0.5, "1:2 (50%)"), (0.25, "1:4 (25%)"), (0.125, "1:8 (12.5%)"), (0.0625, "1:16 (6.25%)")]
                         .map(|(zoom, label)| view_action(label, ViewAction::ZoomTo(zoom)))
-                        .to_vec(),
+                        .into_iter()
+                        // GIMP 的「Othe_r...」:直接輸入百分比(1:256 到 256:1)。
+                        .chain([Entry::Sep, Entry::Field("Zoom %", Rc::new(|| (effective_vp().zoom / view_unit() * 100.0) as f64), Rc::new(|v| apply_view_action(ViewAction::ZoomTo(v as f32 / 100.0))), (0.390625, 25600.0))])
+                        .collect(),
                 ),
                 entry("Zoom to selection", || {
                     // `view_zoom_selection`: the selection's bounds (the whole image without one) fill the view.
@@ -12230,6 +12278,7 @@ fn menus() -> Vec<(&'static str, Vec<Entry>)> {
         ("Colors", needs_doc(colors_entries())),
         ("Filters", needs_doc([entry("Repeat Last", repeat_last_filter), entry("Re-Show Last", reshow_last_filter), entry("Reset all Filters", reset_all_filters), Entry::Sep].into_iter().chain(filters_entries()).collect())),
         ("Window", window_entries()),
+        ("Help", vec![entry("About", || global::<AboutOpen>().set(AboutOpen(true)))]),
     ]
 }
 
@@ -12759,6 +12808,7 @@ pub fn App() -> impl IntoElement {
             )
             .child(when(|| global::<Chrome>().get().statusbar, || view().flex_col().child(hairline()).child(status_bar())))
             .child(close_dialog())
+            .child(about_dialog())
             .child(gallery_dialog())
             .child(settings_dialog())
             .child(properties_dialog())
