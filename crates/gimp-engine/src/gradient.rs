@@ -252,6 +252,111 @@ impl Gradient {
         i
     }
 
+    /// 以下是漸層編輯器對一段連續片段(`first..=last`)的操作,移植自 `gimpgradient.c` 的 `gimp_gradient_segment_range_*`。
+    /// `flip`:左右翻面,球面遞增 / 遞減與兩種 HSV 方向互換。
+    pub fn flip(&mut self, first: usize, last: usize) {
+        let (left, right) = (self.segments[first].left, self.segments[last].right);
+        let mirror = |x: f64| left + right - x;
+        self.segments[first..=last].reverse();
+        for s in &mut self.segments[first..=last] {
+            (s.left, s.middle, s.right) = (mirror(s.right), mirror(s.middle), mirror(s.left));
+            std::mem::swap(&mut s.left_color, &mut s.right_color);
+            std::mem::swap(&mut s.left_type, &mut s.right_type);
+            s.kind = match s.kind {
+                SegmentType::SphereIncreasing => SegmentType::SphereDecreasing,
+                SegmentType::SphereDecreasing => SegmentType::SphereIncreasing,
+                k => k,
+            };
+            s.color = match s.color {
+                SegmentColor::HsvCcw => SegmentColor::HsvCw,
+                SegmentColor::HsvCw => SegmentColor::HsvCcw,
+                c => c,
+            };
+        }
+        (self.segments[first].left, self.segments[last].right) = (left, right);
+    }
+
+    /// `replicate`:把整段壓成 `times` 份重複排列。
+    pub fn replicate(&mut self, first: usize, last: usize, times: usize) {
+        if times < 2 {
+            return;
+        }
+        let (left, right) = (self.segments[first].left, self.segments[last].right);
+        let factor = 1.0 / times as f64;
+        let mut out = Vec::new();
+        for i in 0..times {
+            let start = left + i as f64 * factor * (right - left);
+            let at = |x: f64| start + factor * (x - left);
+            out.extend(self.segments[first..=last].iter().map(|s| Segment { left: at(s.left), middle: at(s.middle), right: at(s.right), ..s.clone() }));
+        }
+        out[0].left = left;
+        out.last_mut().expect("at least two copies").right = right;
+        self.segments.splice(first..=last, out);
+    }
+
+    /// `split_midpoint`:每個片段在它的中點切成兩段。
+    pub fn split_midpoints(&mut self, first: usize, last: usize, fg: Rgba, bg: Rgba) {
+        for i in (first..=last).rev() {
+            let middle = self.segments[i].middle;
+            self.split_at(middle, fg, bg);
+        }
+    }
+
+    /// `split_uniform`:每個片段切成 `parts` 等份,切點的顏色取原片段在該處的值(固定色)。
+    pub fn split_uniform(&mut self, first: usize, last: usize, parts: usize, fg: Rgba, bg: Rgba) {
+        if parts < 2 {
+            return;
+        }
+        for i in (first..=last).rev() {
+            let seg = self.segments[i].clone();
+            let step = (seg.right - seg.left) / parts as f64;
+            let at = |k: usize| seg.left + k as f64 * step;
+            let out: Vec<Segment> = (0..parts)
+                .map(|k| {
+                    let mut s = seg.clone();
+                    (s.left, s.right) = (at(k), if k + 1 == parts { seg.right } else { at(k + 1) });
+                    s.middle = (s.left + s.right) / 2.0;
+                    if k > 0 {
+                        (s.left_color, s.left_type) = (self.color_at(s.left, false, fg, bg), EndColor::Fixed);
+                    }
+                    if k + 1 < parts {
+                        (s.right_color, s.right_type) = (self.color_at(s.right, false, fg, bg), EndColor::Fixed);
+                    }
+                    s
+                })
+                .collect();
+            self.segments.splice(i..=i, out);
+        }
+    }
+
+    /// `redistribute_handles`:片段等寬,中點置中。
+    pub fn redistribute(&mut self, first: usize, last: usize) {
+        let (left, right) = (self.segments[first].left, self.segments[last].right);
+        let len = (right - left) / (last - first + 1) as f64;
+        for (i, s) in self.segments[first..=last].iter_mut().enumerate() {
+            (s.left, s.right) = (left + i as f64 * len, left + (i + 1) as f64 * len);
+            s.middle = (s.left + s.right) / 2.0;
+        }
+        (self.segments[first].left, self.segments[last].right) = (left, right);
+    }
+
+    /// `blend`:讓整段的顏色(`colors`)或不透明度(否則)從最左端漸變到最右端(sRGB 值線性內插)。
+    pub fn blend(&mut self, first: usize, last: usize, colors: bool) {
+        let (left, len) = (self.segments[first].left, self.segments[last].right - self.segments[first].left);
+        let (from, to) = (self.segments[first].left_color, self.segments[last].right_color);
+        for s in &mut self.segments[first..=last] {
+            for (c, x) in [(&mut s.left_color, s.left), (&mut s.right_color, s.right)] {
+                let t = ((x - left) / len) as f32;
+                let mix = |a: f32, b: f32| a + t * (b - a);
+                if colors {
+                    (c.r, c.g, c.b) = (mix(from.r, to.r), mix(from.g, to.g), mix(from.b, to.b));
+                } else {
+                    c.a = mix(from.a, to.a);
+                }
+            }
+        }
+    }
+
     /// 拿掉色標 `i`(`gimp_gradient_segment_range_merge` 兩段):中點置中,曲線或混色方式不同時回到線性 / RGB。
     pub fn remove_stop(&mut self, i: usize) {
         if i + 1 >= self.segments.len() {

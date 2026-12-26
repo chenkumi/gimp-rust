@@ -115,6 +115,24 @@ enum Selected {
     End(bool),
 }
 
+/// 漸層編輯器對一段片段的指令;不是這類指令時回 `false`。
+fn range_command(g: &mut Gradient, name: &str, (first, last): (usize, usize), env: &ToolEnv) -> bool {
+    let number = |prefix: &str| name.strip_prefix(prefix).and_then(|n| n.parse::<usize>().ok()).filter(|n| (2..=20).contains(n));
+    match name {
+        "flip" => g.flip(first, last),
+        "split-midpoint" => g.split_midpoints(first, last, env.fg, env.bg),
+        "redistribute" => g.redistribute(first, last),
+        "blend-colors" => g.blend(first, last, true),
+        "blend-opacity" => g.blend(first, last, false),
+        _ => match (number("replicate-"), number("split-uniform-")) {
+            (Some(times), _) => g.replicate(first, last, times),
+            (_, Some(parts)) => g.split_uniform(first, last, parts, env.fg, env.bg),
+            _ => return false,
+        },
+    }
+    true
+}
+
 /// Which side of the selected stop a command changes.
 #[derive(Clone, Copy, PartialEq)]
 enum Side {
@@ -558,6 +576,17 @@ impl Tool for GradientTool {
         }
         let before = p.snapshot(p.edit.as_ref().map(|e| e.gradient.clone()));
         let Some(edit) = p.edit.as_mut() else { return ToolOutput::none() };
+        // 整段的操作:選了中點就只做那個片段,否則整條(GIMP 的「選取全部」)。
+        let (first, last) = match edit.selected {
+            Some(Selected::Middle(i)) => (i, i),
+            _ => (0, edit.gradient.segments.len() - 1),
+        };
+        if range_command(&mut edit.gradient, name, (first, last), env) {
+            // 片段的編號可能變了。
+            edit.selected = None;
+            p.record(before);
+            return self.preview(env);
+        }
         match edit.selected {
             Some(Selected::Stop(i)) if name == "stop-color" => edit.gradient.set_stop_color(i, picked),
             // An end has one side only.

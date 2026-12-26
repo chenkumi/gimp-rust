@@ -4681,6 +4681,13 @@ fn stop_color_button() -> impl IntoElement {
         .child(hex_command_input("Stop color", "stop-color"))
         .child(color_type_dropdown("Color type", "both"))
         .child(command("Save gradient", "save-gradient"))
+        .child(command("Flip", "flip"))
+        .child(command("Split at midpoints", "split-midpoint"))
+        .child(command("Redistribute handles", "redistribute"))
+        .child(command("Blend end colors", "blend-colors"))
+        .child(command("Blend end opacity", "blend-opacity"))
+        .child(count_dropdown("Replicate", "replicate"))
+        .child(count_dropdown("Split uniformly", "split-uniform"))
         .child(when(
             || global::<Fields>().get().0.iter().any(|f| f.name == "position"),
             move || {
@@ -4716,6 +4723,12 @@ fn stop_color_button() -> impl IntoElement {
                     .child(command("HSV (clockwise hue)", "color-hsv-cw"))
             },
         ))
+}
+
+/// 漸層編輯的份數指令(`replicate-3`、`split-uniform-3`)。
+fn count_dropdown(label: &'static str, command: &'static str) -> impl IntoElement {
+    let entries = [2usize, 3, 4, 5, 10].into_iter().map(|n| entry(&format!("{n} parts"), move || session().tool_command(&format!("{command}-{n}")))).collect::<Vec<_>>();
+    native_dropdown(control!(button(), || BTN()).child(text(move || label.to_string()).text_color(rgb(TEXT()))), entries)
 }
 
 /// A gradient stop's colour type, for both sides or one of them.
