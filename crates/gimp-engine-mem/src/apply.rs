@@ -501,6 +501,7 @@ pub fn label_of(cmd: &Command) -> String {
         Command::SetMaskState { .. } => "Layer Mask Options",
         Command::FillMask { .. } => "Fill Layer Mask",
         Command::FloatSelection { .. } | Command::CopyFloatSelection { .. } => "Float Selection",
+        Command::MoveSelectedPixels { .. } => "Move Selection",
         Command::NewLayerFromVisible { .. } => "New from Visible",
         Command::CropLayerToContent { .. } => "Crop Layer to Content",
         Command::CropImageToContent { .. } => "Resize Image",
@@ -636,6 +637,7 @@ fn supports_16_bit(cmd: &Command) -> bool {
         | Command::ResizeCanvas { .. }
         | Command::FloatSelection { .. }
         | Command::CopyFloatSelection { .. }
+        | Command::MoveSelectedPixels { .. }
         | Command::MergeDown { .. }
         | Command::MergeVisibleLayers { .. }
         | Command::FlattenImage { .. }
@@ -772,6 +774,7 @@ fn supports_float(cmd: &Command) -> bool {
             | Command::ResizeCanvas { .. }
             | Command::FloatSelection { .. }
         | Command::CopyFloatSelection { .. }
+        | Command::MoveSelectedPixels { .. }
         | Command::MergeDown { .. }
         | Command::MergeVisibleLayers { .. }
         | Command::FlattenImage { .. }
@@ -834,6 +837,7 @@ fn may_leave_transparency(cmd: &Command) -> bool {
             | Command::LayerFromChannel { .. }
             | Command::FloatSelection { .. }
         | Command::CopyFloatSelection { .. }
+        | Command::MoveSelectedPixels { .. }
         | Command::NewLayerFromVisible { .. }
         | Command::CropLayerToContent { .. }
         | Command::CropImageToContent { .. }
@@ -2124,6 +2128,19 @@ fn apply_inner(work: &mut Work, cmd: Command, env: &Env<'_>) -> Result<CommandOu
             let visible = crate::merge::visible_layer(&work.state, LayerId(u64::MAX));
             let rect = crate::merge::content_rect(&visible).ok_or_else(|| EngineError::NotAllowed("cannot crop: the image has no content or is already cropped to it".into()))?;
             return apply_inner(work, Command::Crop { doc: env.doc, rect, delete_pixels: true }, env);
+        }
+        Command::MoveSelectedPixels { layer, offset, copy, .. } => {
+            if work.state.selection.is_none() {
+                return Err(EngineError::NotAllowed("there is no selection".into()));
+            }
+            let id = float_selection(work, env, layer, !copy)?;
+            let floated = work.state.layer_mut(id).expect("just floated");
+            let from = floated.doc_rect();
+            floated.offset = Point { x: floated.offset.x + offset.x, y: floated.offset.y + offset.y };
+            let to = floated.doc_rect();
+            work.mark_dirty(from);
+            work.mark_dirty(to);
+            out.created_layers.push(id);
         }
         Command::CopyFloatSelection { layer, .. } => {
             let id = float_selection(work, env, layer, false)?;

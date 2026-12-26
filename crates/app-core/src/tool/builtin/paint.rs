@@ -15,7 +15,7 @@
 use gimp_engine::command::{BrushSettings, StrokeSample};
 use gimp_engine::{Command, DocId, Rgba, Value};
 
-use super::options::{airbrush_options, ink_options, eraser_options, brush_tool_options, paint_options, stabilizer_kind};
+use super::options::{airbrush_options, ink_options, eraser_options, brush_tool_options, stabilizer_kind};
 use crate::stabilizer::{Pt, RawSample, StrokeContext, StrokeStabilizer};
 use crate::tool::{
     Action, ControlAction, ControlReason, Key, KeyEvent, Mods, PointerEvent, PointerPhase, Shortcut, Tool, ToolEnv, ToolId,

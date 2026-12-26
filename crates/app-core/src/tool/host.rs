@@ -13,6 +13,7 @@ use super::RegionRequest;
 use std::collections::HashMap;
 use std::sync::Arc;
 
+use gimp_engine::command::{SelectionOp, SelectionShape};
 use gimp_engine::{Command, DocId, Engine, LayerId, Rect, Rgba, Size, Value};
 
 use super::executor::{Completion, Executor, InteractionId};
@@ -42,6 +43,12 @@ pub struct EnvData {
     pub grid: gimp_engine::Grid,
     pub unit: gimp_engine::Unit,
     pub resolution: gimp_engine::Resolution,
+}
+
+#[derive(Clone, Copy)]
+enum SelectionDrag {
+    Outline,
+    Pixels { copy: bool },
 }
 
 pub trait EnvSource: Send + Sync {
@@ -134,6 +141,8 @@ pub struct ToolHost {
     snap: super::guides::SnapTo,
     /// A guide drag is going (from the Move tool or from a ruler).
     guide_drag: Option<super::guides::GuideDrag>,
+    /// 選取工具的 Alt 拖曳(起點、要做什麼)。
+    selection_drag: Option<((f32, f32), SelectionDrag)>,
     overlay: Overlay,
     status: Option<&'static str>,
     overlay_gen: u64,
@@ -176,6 +185,7 @@ impl ToolHost {
             hide_guides: false,
             snap: Default::default(),
             guide_drag: None,
+            selection_drag: None,
             overlay: Overlay::empty(),
             status: None,
             overlay_gen: 0,
@@ -563,6 +573,9 @@ impl ToolHost {
             if self.guide_event(&e) {
                 continue;
             }
+            if self.selection_move_event(&e) {
+                continue;
+            }
             if self.pick_event(&e) {
                 continue;
             }
@@ -708,6 +721,62 @@ impl ToolHost {
 
     /// The Move tool in layer mode grabs the guides near the pointer before it picks a layer
     /// (`gimp_move_tool_button_press`); a drag in progress takes every pointer event. Returns whether the event was used.
+    /// `gimpselectiontool.c`:選取工具在已有選取時,Alt 拖曳移動選取框;Ctrl+Alt 移動選取的像素、
+    /// Shift+Alt 搬一份副本(兩者都在選取裡按下才算,GIMP 看的是像素,這裡看外框)。
+    fn selection_move_event(&mut self, e: &PointerEvent) -> bool {
+        use super::builtin::{foreground_tool::FOREGROUND_SELECT, free_select::FREE_SELECT, iscissors::ISCISSORS, select::{BY_COLOR_SELECT, ELLIPSE_SELECT, FUZZY_SELECT, RECT_SELECT}};
+        if self.selection_drag.is_none() {
+            let selecting = self.active.as_ref().is_some_and(|a| [RECT_SELECT, ELLIPSE_SELECT, FREE_SELECT, FUZZY_SELECT, BY_COLOR_SELECT, ISCISSORS, FOREGROUND_SELECT].contains(&a.id.0.as_str()));
+            if e.phase != PointerPhase::Down || e.button != Some(Button::Primary) || !e.mods.alt || !selecting {
+                return false;
+            }
+            let Some(b) = self.env.snapshot().selection_bounds else { return false };
+            let inside = e.pos.0 >= b.x as f32 && e.pos.1 >= b.y as f32 && e.pos.0 < (b.x + b.w as i32) as f32 && e.pos.1 < (b.y + b.h as i32) as f32;
+            let what = match (e.mods.ctrl, e.mods.shift) {
+                (true, false) if inside => SelectionDrag::Pixels { copy: false },
+                (false, true) if inside => SelectionDrag::Pixels { copy: true },
+                _ => SelectionDrag::Outline,
+            };
+            self.selection_drag = Some((e.pos, what));
+            return true;
+        }
+        let (start, what) = self.selection_drag.expect("checked");
+        let offset = gimp_engine::Point { x: (e.pos.0 - start.0).round() as i32, y: (e.pos.1 - start.1).round() as i32 };
+        let data = self.env.snapshot();
+        match e.phase {
+            // 拖曳中畫出選取外框會移到哪裡。
+            PointerPhase::Move => {
+                if let Some(b) = data.selection_bounds {
+                    let from = ((b.x + offset.x) as f32, (b.y + offset.y) as f32);
+                    let to = (from.0 + b.w as f32, from.1 + b.h as f32);
+                    let frame = Overlay { shapes: vec![(OverlayStyle::Rubber, OverlayShape::Rect { from, to })], ..Overlay::empty() };
+                    self.apply(ToolOutput { overlay: Some(frame), ..Default::default() });
+                }
+            }
+            PointerPhase::Up => {
+                self.selection_drag = None;
+                self.apply(ToolOutput { overlay: Some(Overlay::empty()), ..Default::default() });
+                if (offset.x, offset.y) != (0, 0) {
+                    let doc = data.doc;
+                    let command = match (what, data.active_layer) {
+                        (SelectionDrag::Pixels { copy }, Some(layer)) => Command::MoveSelectedPixels { doc, layer, offset, copy },
+                        _ => {
+                            let matrix = [1.0, 0.0, 0.0, 1.0, offset.x as f32, offset.y as f32, 0.0, 0.0];
+                            Command::Select { doc, op: SelectionOp::Replace, shape: SelectionShape::Transform { matrix, interpolation: gimp_engine::Interpolation::None } }
+                        }
+                    };
+                    self.edit("Move Selection", command);
+                }
+            }
+            PointerPhase::Cancel => {
+                self.selection_drag = None;
+                self.apply(ToolOutput { overlay: Some(Overlay::empty()), ..Default::default() });
+            }
+            _ => {}
+        }
+        true
+    }
+
     fn guide_event(&mut self, e: &PointerEvent) -> bool {
         if self.guide_drag.is_some() {
             match e.phase {

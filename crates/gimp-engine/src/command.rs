@@ -1194,6 +1194,8 @@ pub enum Command {
     CageTransform { doc: DocId, layer: LayerId, source: Vec<(f32, f32)>, dest: Vec<(f32, f32)>, fill: bool },
     /// Edit > Paste as New Image:剪貼簿變成新文件(`created_docs`)。
     PasteAsNewImage,
+    /// 選取工具的 Ctrl+Alt / Shift+Alt 拖曳:把選取的像素浮動起來(`copy` 時原圖層不剪掉)再移 `offset`。
+    MoveSelectedPixels { doc: DocId, layer: LayerId, offset: Point, copy: bool },
     /// Select > Copy and Float:同 `FloatSelection`,但原圖層不剪掉(`gimp_selection_float` 的 `cut_image` = FALSE)。
     CopyFloatSelection { doc: DocId, layer: LayerId },
     /// Layer > New from Visible:目前看得到的結果做成一個新圖層(與影像同大),放在作用中圖層所在那一層的最上面。
