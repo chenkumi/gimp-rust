@@ -8,11 +8,11 @@
 //! `font-size`(像素)、`font-size-unit pixels`、`antialias`、`color`(用 `gimp_scanner_parse_color` 仍接受的 `color-rgba` 舊格式)、
 //! `justify`、`line-spacing`、`letter-spacing`。
 //!
-//! 讀入(GIMP 寫的檔):上列欄位與 `indent`(負值當 0);`markup`(Pango 標記)畫的是純文字,但標記原樣存在 `markup`,
+//! 讀入(GIMP 寫的檔):上列欄位與 `indent`、`hint-style`、`language`;`markup`(Pango 標記)畫的是純文字,但標記原樣存在 `markup`,
 //! 存檔時文字沒變就寫回(粗體、斜體、字級等**不會畫出來**);`font` 是物件格式時取
 //! `family`(沒有就取 `fullname`);`font-size-unit` 不是像素時依影像解析度換成像素;`color` 認得新格式
 //! (`(color "R'G'B'A float" 16 "…" 0)` 與 u8、u16、double 變體、線性的 `RGBA`)與舊的 `color-rgb(a)`。
-//! 未對齊:字距調整(`kerning`)、提示、語言、文字方向、文字框(`box-*`)、外框(`outline*`)、變形矩陣與偏移不影響排版;
+//! 未對齊:字距調整(`kerning`)、文字方向、文字框(`box-*`)、外框(`outline*`)、變形矩陣與偏移不影響排版;
 //! 它們原樣存在 `extra`,存檔時寫回,所以經過這裡不會遺失。GIMP 開檔後文字圖層的像素沿用檔案裡的,改文字時才用這裡的字型重排。
 
 use gimp_engine::{Rgba, TextCap, TextDash, TextJoin, TextJustify, TextOutlineDirection, TextOutlineMode, TextParams};
@@ -140,6 +140,12 @@ pub(crate) fn to_config(t: &TextParams) -> String {
     }
     if t.indent != 0.0 {
         s.push_str(&format!("(indent {})\n", t.indent as f64));
+    }
+    if let Some(h) = gimp_engine::TextHinting::ALL.iter().find(|h| h.0 == t.hinting && h.0 != Default::default()) {
+        s.push_str(&format!("(hint-style {})\n", h.1));
+    }
+    if !t.language.is_empty() {
+        s.push_str(&format!("(language {})\n", escape(&t.language)));
     }
     if let Some((w, h)) = t.box_size {
         s.push_str(&format!("(box-mode fixed)\n(box-width {})\n(box-height {})\n", w as f64, h as f64));
@@ -428,7 +434,12 @@ pub(crate) fn from_config(data: &[u8], dpi_y: f32) -> Option<TextParams> {
             },
             "line-spacing" => t.line_spacing = value.and_then(number).unwrap_or(0.0) as f32,
             "letter-spacing" => t.letter_spacing = value.and_then(number).unwrap_or(0.0) as f32,
-            "indent" => t.indent = value.and_then(number).unwrap_or(0.0).max(0.0) as f32,
+            "indent" => t.indent = value.and_then(number).unwrap_or(0.0) as f32,
+            "hint-style" => match gimp_engine::TextHinting::ALL.iter().find(|h| value.and_then(atom) == Some(h.1)) {
+                Some(h) => t.hinting = h.0,
+                None => keep(&mut t.extra, items),
+            },
+            "language" => t.language = value.and_then(string).unwrap_or_default(),
             "color" => {
                 if let Some(c) = color(&items) {
                     t.color = c;
@@ -476,6 +487,8 @@ mod tests {
             dpi: 96.0,
             markup: None,
             extra: "(outline-style hard)\n".into(),
+            hinting: gimp_engine::TextHinting::Slight,
+            language: "zh-tw".into(),
         }
     }
 

@@ -32,7 +32,7 @@ use std::sync::OnceLock;
 
 use gimp_engine::{TextDirection, EngineError, Result, Rgba, Size, TextCap, TextJoin, TextJustify, TextOutline, TextOutlineDirection, TextOutlineMode, TextParams};
 use skrifa::instance::{LocationRef, Size as FontSize};
-use skrifa::outline::{DrawSettings, OutlinePen};
+use skrifa::outline::{DrawSettings, HintingInstance, HintingOptions, OutlinePen, SmoothMode, Target};
 use skrifa::{FontRef, GlyphId, MetadataProvider};
 
 /// 一組覆蓋率:每像素 0–255(`w` × `h`),`color` 是 `None` 時用文字圖層的顏色。
@@ -375,6 +375,18 @@ fn parse_markup(m: &str, base: Style, dpi: f32, text: &str) -> Option<Vec<(char,
 }
 
 /// 文字的每個字元與樣式:有有效的標記就依標記,否則全用基本樣式。
+/// GIMP 的微調樣式對到 FreeType 的目標:slight = light,medium 與 full 在 cairo 裡都是 normal。
+/// 路徑化(`outline_strokes`)不微調,留字型原曲線。
+fn hinting(style: gimp_engine::TextHinting) -> Option<HintingOptions> {
+    use gimp_engine::TextHinting as H;
+    let mode = match style {
+        H::None => return None,
+        H::Slight => SmoothMode::Light,
+        H::Medium | H::Full => SmoothMode::Normal,
+    };
+    Some(Target::Smooth { mode, symmetric_rendering: true, preserve_linear_metrics: true }.into())
+}
+
 fn styled_chars(params: &TextParams) -> Vec<(char, Style)> {
     let base = Style { bold: false, italic: false, underline: false, strike: false, size: params.size, color: None, rise: 0.0 };
     params
@@ -602,6 +614,9 @@ fn shape_paragraph(fonts: &[Option<FontRef<'_>>], params: &TextParams, para: &[(
         let shaper = data.shaper(f).build();
         let mut buf = harfrust::UnicodeBuffer::new();
         buf.push_str(&text);
+        if let Ok(language) = params.language.parse() {
+            buf.set_language(language);
+        }
         buf.guess_segment_properties();
         buf.set_direction(if rtl { harfrust::Direction::RightToLeft } else { harfrust::Direction::LeftToRight });
         let features: Vec<harfrust::Feature> = if params.letter_spacing != 0.0 {
@@ -748,7 +763,8 @@ fn layout(fonts: &[Option<FontRef<'_>>], params: &TextParams, chars: &[(char, St
         let mut start = 0usize;
         let mut first_line = true;
         loop {
-            let x0 = if first_line { params.indent } else { 0.0 };
+            // `pango_layout_set_indent`:負值是凸排(第一行以外的行往右)。
+            let x0 = if first_line == (params.indent > 0.0) { params.indent.abs() } else { 0.0 };
             let avail = wrap.map(|w| w - x0);
             // 往右累積,找出這一行到哪裡為止。
             let (mut x, mut i, mut last_break) = (0.0f32, start, None::<usize>);
@@ -1267,8 +1283,13 @@ fn render_inner(params: &TextParams) -> Result<Rendered> {
                 if let Some(outline) = font.outline_glyphs().get(g.gid).filter(|_| !g.hidden) {
                     let (from, stood) = (groups[at].2.len(), upright_cell(font, g, origin, Turn::of(params, lay.size)));
                     let mut pen = Pen { out: &mut groups[at].2, origin: stood.map_or(origin, |s| s.0), start: (0.0, 0.0), at: (0.0, 0.0) };
-                    // 輪廓以像素大小取得(skrifa 已縮放)。
-                    let _ = outline.draw(DrawSettings::unhinted(FontSize::new(g.style.size), LocationRef::default()), &mut pen);
+                    // 輪廓以像素大小取得(skrifa 已縮放)。微調失敗(字型的指令有問題)時退回不微調。
+                    let hinted = hinting(params.hinting).and_then(|options| HintingInstance::new(&font.outline_glyphs(), FontSize::new(g.style.size), LocationRef::default(), options).ok());
+                    let settings = match &hinted {
+                        Some(h) => DrawSettings::hinted(h, false),
+                        None => DrawSettings::unhinted(FontSize::new(g.style.size), LocationRef::default()),
+                    };
+                    let _ = outline.draw(settings, &mut pen);
                     if let Some((_, center, turn)) = stood {
                         for p in groups[at].2[from..].iter_mut().flatten() {
                             *p = turn.stand(*p, center);
@@ -1499,6 +1520,26 @@ mod tests {
         let a = caret_position(&params("I\nI"), 1).unwrap().0;
         let b = caret_position(&TextParams { indent: 10.0, ..params("I\nI") }, 1).unwrap().0;
         assert!((b - a - 10.0).abs() < 1e-3);
+    }
+
+    #[test]
+    fn a_negative_indent_hangs_the_following_lines() {
+        // `pango_layout_set_indent` 的負值:每段第一行不動,折下來的行往右。
+        let Some(a) = caret_position(&params("I\nI"), 0) else { return };
+        let hung = TextParams { indent: -10.0, ..params("I\nI") };
+        assert_eq!(caret_position(&hung, 0).unwrap().0, a.0);
+        let wrapped = TextParams { box_size: Some((30.0, 200.0)), ..params("IIII IIII") };
+        let x = caret_position(&wrapped, 5).unwrap();
+        let shifted = caret_position(&TextParams { indent: -10.0, ..wrapped }, 5).unwrap();
+        assert!(x.1 > a.1 && (shifted.0 - x.0 - 10.0).abs() < 1e-3, "{x:?} {shifted:?}");
+    }
+
+    #[test]
+    fn hinting_is_applied_to_the_glyphs_unless_turned_off() {
+        let small = TextParams { size: 11.0, ..params("Hamburgefons") };
+        let Ok(medium) = render(&small) else { return };
+        let none = render(&TextParams { hinting: gimp_engine::TextHinting::None, ..small }).unwrap();
+        assert_ne!(medium.planes[0].coverage, none.planes[0].coverage);
     }
 
     #[test]

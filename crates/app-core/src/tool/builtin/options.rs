@@ -233,6 +233,18 @@ pub fn text_options() -> Vec<ToolOptionSpec> {
         spec("antialias", "Antialiasing", ParamType::Bool, Value::Bool(true), None, OptionWidget::Checkbox, "Text"),
         spec("line-spacing", "Line spacing", ParamType::Float, Value::Float(0.0), Some((-100.0, 100.0)), OptionWidget::Slider, "Text"),
         spec("letter-spacing", "Letter spacing", ParamType::Float, Value::Float(0.0), Some((-100.0, 100.0)), OptionWidget::Slider, "Text"),
+        spec("indent", "Indentation", ParamType::Float, Value::Float(0.0), Some((-200.0, 200.0)), OptionWidget::Slider, "Text"),
+        spec(
+            "hinting",
+            "Hinting",
+            ParamType::String,
+            Value::String("medium".into()),
+            None,
+            choice(&gimp_engine::TextHinting::ALL.map(|h| (h.1, h.2))),
+            "Text",
+        ),
+        spec("language", "Language", ParamType::String, Value::String(String::new()), None, OptionWidget::Text, "Text"),
+        spec("box-mode", "Box", ParamType::String, Value::String("dynamic".into()), None, choice(&[("dynamic", "Dynamic"), ("fixed", "Fixed")]), "Text"),
         // Not a GIMP option: the space between the box and the text (not kept in XCF).
         spec("padding", "Padding", ParamType::Float, Value::Float(0.0), Some((0.0, 200.0)), OptionWidget::Slider, "Text"),
         // `gimptextoptions.c`: outline (GimpTextOutline), outline-width (default 4), outline-direction, outline-join-style.

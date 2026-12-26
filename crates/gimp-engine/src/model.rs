@@ -376,6 +376,26 @@ pub struct TextParams {
     pub markup: Option<String>,
     /// GIMP 檔裡引擎還不認得的 `GimpText` 屬性(文字框、外框、變形等),原樣的 GimpConfig 文字,存檔時寫回,不讓開關一次檔案就丟資料。
     pub extra: String,
+    /// `hint-style`(GIMP 預設 medium)。
+    pub hinting: TextHinting,
+    /// `language`(例如 `zh-tw`);空字串 = 依文字的書寫系統猜(GIMP 預設是介面語言)。
+    pub language: String,
+}
+
+/// `GimpTextHintStyle`。
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum TextHinting {
+    None,
+    Slight,
+    #[default]
+    Medium,
+    Full,
+}
+
+impl TextHinting {
+    /// XCF 與工具選項用的名稱。
+    pub const ALL: [(TextHinting, &str, &str); 4] =
+        [(TextHinting::None, "none", "None"), (TextHinting::Slight, "slight", "Slight"), (TextHinting::Medium, "medium", "Medium"), (TextHinting::Full, "full", "Full")];
 }
 
 impl Default for TextParams {
@@ -397,6 +417,8 @@ impl Default for TextParams {
             dpi: 72.0,
             markup: None,
             extra: String::new(),
+            hinting: TextHinting::default(),
+            language: String::new(),
         }
     }
 }

@@ -128,6 +128,9 @@ pub fn params_from(options: &ToolOptions, text: String, font: &str, color: Rgba)
         line_spacing: options.float("line-spacing").unwrap_or(0.0) as f32,
         letter_spacing: options.float("letter-spacing").unwrap_or(0.0) as f32,
         padding: options.float("padding").unwrap_or(0.0) as f32,
+        indent: options.float("indent").unwrap_or(0.0) as f32,
+        hinting: gimp_engine::TextHinting::ALL.iter().find(|h| h.1 == name("hinting")).map_or_else(Default::default, |h| h.0),
+        language: name("language").trim().to_owned(),
         ..Default::default()
     }
 }

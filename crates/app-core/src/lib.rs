@@ -2765,6 +2765,10 @@ impl Session {
                 ("line-spacing", Value::Float(t.line_spacing as f64)),
                 ("letter-spacing", Value::Float(t.letter_spacing as f64)),
                 ("padding", Value::Float(t.padding as f64)),
+                ("indent", Value::Float(t.indent as f64)),
+                ("hinting", Value::String(gimp_engine::TextHinting::ALL.iter().find(|h| h.0 == t.hinting).map_or("medium", |h| h.1).into())),
+                ("language", Value::String(t.language.clone())),
+                ("box-mode", Value::String(if t.box_size.is_some() { "fixed" } else { "dynamic" }.into())),
             ] {
                 let _ = h.set_option(name, v);
             }
@@ -2849,10 +2853,12 @@ impl Session {
             let Some((_, options)) = h.option_values() else { return };
             // The colour stays the layer's own unless the foreground colour just changed.
             let color = if follow_foreground { h.foreground() } else { base.color };
-            // The options do not cover indent, the box, markup or the GIMP properties the engine only carries.
+            // The options do not cover markup or the GIMP properties the engine only carries. The box keeps its size;
+            // switching to Fixed takes the layer's current one (`gimp_text_tool_apply`: `box-mode`).
+            let fixed = options.get("box-mode") == Some(&Value::String("fixed".into()));
+            let size = self.model().layers.iter().find(|l| l.active).map(|l| (l.size.w as f32, l.size.h as f32));
             let params = TextParams {
-                indent: base.indent,
-                box_size: base.box_size,
+                box_size: if fixed { base.box_size.or(size) } else { None },
                 dpi: base.dpi,
                 markup: base.markup.clone(),
                 extra: base.extra.clone(),

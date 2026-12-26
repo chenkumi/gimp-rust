@@ -48,4 +48,19 @@ fn a_text_layer_is_made_by_a_click_and_edited_in_the_panel() {
     app.clear("text:Text").unwrap();
     app.type_text("text:Layer text", "Hello").unwrap();
     wait(&mut app, "text applied", || text().as_deref() == Some("Hello"));
+
+    // Box:切到 Fixed 時取圖層目前的大小,切回 Dynamic 放掉;Indentation、Hinting、Language 寫進文字圖層。
+    let params = || model().layers.iter().find(|l| l.active).and_then(|l| l.text.clone()).unwrap();
+    let choose = |s: &str| gimp_engine::Value::String(s.into());
+    s.set_tool_option("box-mode", choose("fixed"));
+    wait(&mut app, "fixed box", || params().box_size.is_some());
+    s.set_tool_option("box-mode", choose("dynamic"));
+    wait(&mut app, "dynamic box", || params().box_size.is_none());
+    s.set_tool_option("indent", gimp_engine::Value::Float(7.0));
+    s.set_tool_option("hinting", choose("none"));
+    s.set_tool_option("language", choose("zh-tw"));
+    wait(&mut app, "text options", || {
+        let p = params();
+        (p.indent, p.hinting, p.language.as_str()) == (7.0, gimp_engine::TextHinting::None, "zh-tw")
+    });
 }
