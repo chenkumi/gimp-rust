@@ -86,6 +86,18 @@ struct Active {
     specs: Vec<ToolOptionSpec>,
 }
 
+/// `gimp_constrain_line` with square pixels: `end` moved onto the nearest of the lines through `start` that are
+/// `180 / snap_lines` degrees apart, starting at `offset` degrees.
+fn constrain_line(start: (f32, f32), end: (f32, f32), snap_lines: u32, offset: f32) -> (f32, f32) {
+    let offset = (offset as f64).to_radians();
+    let (dx, dy) = ((end.0 - start.0) as f64, (end.1 - start.1) as f64);
+    let step = std::f64::consts::PI / snap_lines as f64;
+    let angle = ((dy.atan2(dx) - offset) / step).round_ties_even() * step + offset;
+    let (x, y) = (angle.cos(), angle.sin());
+    let along = x * dx + y * dy;
+    ((start.0 as f64 + x * along) as f32, (start.1 as f64 + y * along) as f32)
+}
+
 pub struct ToolHost {
     registry: ToolRegistry,
     executor: Executor,
@@ -100,6 +112,11 @@ pub struct ToolHost {
     frozen: HashMap<String, Value>,
     synth: PointerSynth,
     last_raw: RawPointer,
+    /// Where the last stroke of a paint tool ended (`GimpPaintCore::last_coords`): Shift+click paints a straight line
+    /// from there. Forgotten when the tool changes, as GIMP's tool instance is.
+    line_end: Option<(DocId, (f32, f32))>,
+    /// A Ctrl+press of a paint tool is picking a colour instead of painting.
+    picking: bool,
     interaction: Option<InteractionId>,
     /// 對話框的濾鏡預覽:開著的交易所屬的互動,與一個尚未送出的更新(外層 `Some` = 有待送出,內層 `None` = 取消預覽)。
     filter_preview: (Option<InteractionId>, Option<Option<(String, Command)>>),
@@ -143,6 +160,8 @@ impl ToolHost {
             shared: HashMap::new(),
             frozen: HashMap::new(),
             synth: PointerSynth::default(),
+            line_end: None,
+            picking: false,
             last_raw: RawPointer::mouse(0.0, 0.0, 0),
             interaction: None,
             filter_preview: (None, None),
@@ -475,11 +494,89 @@ impl ToolHost {
             if self.guide_event(&e) {
                 continue;
             }
+            if self.pick_event(&e) {
+                continue;
+            }
             let e = self.snapped(e);
             if e.phase == PointerPhase::Down {
                 self.freeze_snapshot_options();
             }
-            self.call(|t, env| t.pointer(&e, env));
+            for e in self.straight_line(e) {
+                self.call(|t, env| t.pointer(&e, env));
+            }
+        }
+    }
+
+    // ───────────── paint tool gestures ─────────────
+
+    /// `gimp_paint_tool_oper_update` / `gimp_color_tool_button_press`: Ctrl alone turns a paint tool into the colour
+    /// picker for the press, with the Color Picker's own sampling options; the eraser picks the background colour.
+    fn pick_event(&mut self, e: &PointerEvent) -> bool {
+        use super::builtin::{color_picker::COLOR_PICKER, mypaint_tool::MYPAINT, paint::{AIRBRUSH, ERASER, INK, PAINTBRUSH, PENCIL}, retouch_tool::SMUDGE};
+        let Some(id) = self.active.as_ref().map(|a| a.id.0.clone()) else { return false };
+        if e.phase == PointerPhase::Down {
+            let ctrl = e.mods.ctrl && !e.mods.shift && !e.mods.alt;
+            self.picking = ctrl && [PAINTBRUSH, PENCIL, AIRBRUSH, INK, ERASER, MYPAINT, SMUDGE].contains(&id.as_str());
+        }
+        if !self.picking {
+            return false;
+        }
+        match e.phase {
+            PointerPhase::Down | PointerPhase::Move => {
+                let options = self.effective_options(&ToolId::new(COLOR_PICKER));
+                let radius = if options.bool("sample_average").unwrap_or(false) { options.float("average_radius").unwrap_or(3.0).floor() as u32 } else { 0 };
+                let at = (e.pos.0.floor() as i32, e.pos.1.floor() as i32);
+                if let Some(color) = self.query.sample_pixel(at, options.bool("sample_merged").unwrap_or(true), radius) {
+                    let color = Rgba { a: 1.0, ..color };
+                    let set = if id == ERASER { Action::SetBackground(color) } else { Action::SetForeground(color) };
+                    self.apply(ToolOutput::action(set));
+                }
+            }
+            PointerPhase::Up | PointerPhase::Cancel => self.picking = false,
+            PointerPhase::Hover => {}
+        }
+        true
+    }
+
+    /// `gimp_paint_tool_paint_start` with `draw_line`: a Shift+press paints from where the last stroke ended to the
+    /// pointer (the tool gets a press there and a motion here); Ctrl constrains the line to 15° steps of the view
+    /// (`gimp_paint_core_round_line`, `gimp_constrain_line`). The pencil's ends sit on pixel centres. Also remembers
+    /// where each stroke ends.
+    /// Not aligned: no preview line while Shift is held before the press; pixels are taken as square (GIMP's
+    /// dot-for-dot).
+    fn straight_line(&mut self, e: PointerEvent) -> Vec<PointerEvent> {
+        use super::builtin::{clone_tool::{CLONE, HEAL, PERSPECTIVE_CLONE}, mypaint_tool::MYPAINT, paint::{AIRBRUSH, ERASER, INK, PAINTBRUSH, PENCIL}, retouch_tool::{CONVOLVE, DODGE_BURN, SMUDGE}};
+        let Some(id) = self.active.as_ref().map(|a| a.id.0.as_str()) else { return vec![e] };
+        if ![PAINTBRUSH, PENCIL, AIRBRUSH, INK, ERASER, MYPAINT, CLONE, HEAL, PERSPECTIVE_CLONE, SMUDGE, CONVOLVE, DODGE_BURN].contains(&id) {
+            return vec![e];
+        }
+        let hard = id == PENCIL;
+        match e.phase {
+            PointerPhase::Down if e.mods.shift => {
+                let doc = self.env.snapshot().doc;
+                let Some((_, mut from)) = self.line_end.filter(|l| l.0 == doc) else {
+                    self.line_end = Some((doc, e.pos));
+                    return vec![e];
+                };
+                let mut to = e.pos;
+                if hard {
+                    let centre = |p: (f32, f32)| (p.0.floor() + 0.5, p.1.floor() + 0.5);
+                    (from, to) = (centre(from), centre(to));
+                }
+                if e.mods.ctrl {
+                    let offset = if self.view.flip_h ^ self.view.flip_v { self.view.angle } else { -self.view.angle };
+                    to = constrain_line(from, to, 12, offset);
+                }
+                let down = PointerEvent { pos: from, coalesced: Vec::new(), ..e.clone() };
+                let motion = PointerEvent { phase: PointerPhase::Move, pos: to, coalesced: Vec::new(), click_count: 0, ..e };
+                self.line_end = Some((doc, to));
+                vec![down, motion]
+            }
+            PointerPhase::Down | PointerPhase::Move => {
+                self.line_end = Some((self.env.snapshot().doc, e.pos));
+                vec![e]
+            }
+            _ => vec![e],
         }
     }
 
@@ -747,6 +844,7 @@ impl ToolHost {
             return Ok(());
         }
         let new = self.registry.create(id)?;
+        self.line_end = None;
         if self.active.is_some() {
             let cancel = self.synth.tool_changed(&self.last_raw);
             self.deliver(cancel);

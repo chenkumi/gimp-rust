@@ -1130,6 +1130,10 @@ fn active_group() -> Option<usize> {
 #[derive(Clone, Default, PartialEq)]
 struct Hand(bool);
 
+/// Space is held: the pointer pans.
+#[derive(Clone, Default, PartialEq)]
+struct Panning(bool);
+
 #[derive(Clone, Default, PartialEq)]
 struct Hover(Option<[f32; 2]>);
 
@@ -1790,7 +1794,7 @@ fn tool_touch(e: &nsh_core::TouchEvent) {
         // A brush locked to the view follows its rotation and flip.
         session().set_view_turn(global::<Turn>().get_untracked().0);
     }
-    if global::<Hand>().get().0 {
+    if global::<Hand>().get().0 || global::<Panning>().get_untracked().0 {
         let drag = global::<Drag>();
         match e.phase {
             TouchPhase::Start => drag.set(Drag(Some(pos))),
@@ -2081,6 +2085,10 @@ fn handle_key_up(e: &nsh_core::KeyEvent) {
     if matches!(&*e.code, "ControlLeft" | "ControlRight") && LAST_UP.replace(e.timestamp) != e.timestamp {
         send_modifier(false, e);
     }
+    if &*e.code == "Space" {
+        global::<Panning>().set(Panning(false));
+        global::<Drag>().set(Drag(None));
+    }
     if let Some(dir) = arrow_dir(&e.code)
         && LAST_UP.replace(e.timestamp) != e.timestamp
     {
@@ -2175,6 +2183,25 @@ fn handle_key(e: &nsh_core::KeyEvent) {
         refresh_model();
         return;
     }
+    // Ctrl with the arrows and the delete keys moves and deletes by words in the text being edited.
+    if m.ctrl && !m.alt && matches!(&*e.key, "ArrowLeft" | "ArrowRight" | "ArrowUp" | "ArrowDown" | "Backspace" | "Delete")
+        && model().tool_id.as_ref().is_some_and(|t| t.0 == app_core::tool::builtin::text_tool::TEXT)
+        && !global::<ChooserOpen>().get().0
+        && let Some(layer) = active_layer().filter(|l| l.text.is_some())
+    {
+        let text = layer.text.as_ref().map(|t| t.text.clone()).unwrap_or_default();
+        let along = layer.text.as_ref().is_some_and(|t| t.direction.is_vertical());
+        let key = match &*e.key {
+            "ArrowUp" if along => "ArrowLeft",
+            "ArrowDown" if along => "ArrowRight",
+            key => key,
+        };
+        if let Some((t, c)) = app_core::text_edit::apply_key(&text, text_caret(layer.id, &text), &format!("Ctrl+{key}"), m.shift) {
+            TEXT_CARET.set(Some((layer.id, c)));
+            if t != text { dispatch(Intent::SetLayerText(t)) } else { refresh_model() }
+            return;
+        }
+    }
     // Shortcuts with Ctrl or Alt work even while text is being typed (the tool gets the first chance at Undo, see
     // `Session::dispatch`).
     let combo = prefs::combo(m.ctrl || m.cmd, m.shift, m.alt, &key_code(e));
@@ -2259,6 +2286,11 @@ fn handle_key(e: &nsh_core::KeyEvent) {
                 return;
             }
         }
+    }
+    // GIMP's `space-bar-action` (pan): while Space is held the pointer pans, with or without the button.
+    if &*e.code == "Space" && !m.ctrl && !m.alt && !m.cmd {
+        global::<Panning>().set(Panning(true));
+        return;
     }
     // Applies what the active tool holds (rotate, scale).
     if &*e.key == "Enter" {
@@ -10950,7 +10982,20 @@ pub fn App() -> impl IntoElement {
                         // In pan mode the touch events own the drag; the mouse only pans with the right button.
                         if global::<Hand>().get().0 && e.pressed_button != Some(MouseButton::Right) { return; }
                         let drag = global::<Drag>();
+                        let space = global::<Panning>().get_untracked().0;
+                        // With the button down the touch events pan.
+                        if space && e.pressed_button == Some(MouseButton::Left) { return; }
                         match e.pressed_button {
+                            None if space => {
+                                let (cx, cy) = (e.page_position.x.0, e.page_position.y.0);
+                                if let Some((lx, ly)) = drag.get().0 {
+                                    let mut v = effective_vp();
+                                    let (from, to) = (unturned(lx, ly), unturned(cx, cy));
+                                    v.pan_by(to.0 - from.0, to.1 - from.1);
+                                    store_user_vp(v);
+                                }
+                                drag.set(Drag(Some((cx, cy))));
+                            }
                             Some(MouseButton::Right) => {
                                 RIGHT_MOVED.set(true);
                                 let (cx, cy) = (e.page_position.x.0, e.page_position.y.0);

@@ -99,6 +99,7 @@ fn move_takes_all_selected_layers_and_painting_refuses() {
     assert_eq!(s.model().message.as_deref(), Some("Select only one layer"));
 
     s.set_tool(&ToolId::new(move_tool::MOVE));
+    s.set_tool_option("move-current", gimp_engine::Value::Bool(true));
     s.pointer_down(&RawPointer::mouse(10.0, 10.0, 100_000), Button::Primary);
     s.pointer_moved(&RawPointer::mouse(25.0, 30.0, 130_000));
     s.pointer_up(&RawPointer::mouse(25.0, 30.0, 160_000), Button::Primary);
@@ -131,6 +132,7 @@ fn the_flip_and_rotate_tools_take_every_selected_layer() {
     let (s, ids) = three();
     // Move the top layer aside, then flip both: it changes places about the middle of the two.
     s.set_tool(&ToolId::new(move_tool::MOVE));
+    s.set_tool_option("move-current", gimp_engine::Value::Bool(true));
     s.pointer_down(&RawPointer::mouse(10.0, 10.0, 0), Button::Primary);
     s.pointer_moved(&RawPointer::mouse(30.0, 10.0, 30_000));
     s.pointer_up(&RawPointer::mouse(30.0, 10.0, 60_000), Button::Primary);

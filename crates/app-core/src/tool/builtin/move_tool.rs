@@ -20,7 +20,7 @@
 //! moves it with the arrow keys).
 //!
 //! Not aligned: layers, the selection and the active path (no guides, no floating selection), the selected layers move together;
-//! "move the active layer" is on by default (GIMP picks the layer under the pointer); a plain arrow moves one *screen*
+//! a plain arrow moves one *screen*
 //! pixel when zoomed out (GIMP: always one image pixel, invisible on a large canvas); one undo step per key press and
 //! release (GIMP also groups separate consecutive presses).
 
@@ -363,7 +363,7 @@ impl MoveTool {
         if self.drag.is_some() {
             return vec![];
         }
-        let move_active = !matches!(env.options.get("move-current"), Some(Value::Bool(false)));
+        let move_active = matches!(env.options.get("move-current"), Some(Value::Bool(true)));
         let layer = if move_active {
             env.active_layer
         } else {

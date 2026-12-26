@@ -35,6 +35,18 @@ pub fn apply_key(text: &str, state: Caret, key: &str, shift: bool) -> Option<(St
     };
     let go = |to: usize| Some((text.to_owned(), if shift { Caret { anchor: state.anchor, caret: to } } else { Caret::at(to) }));
     match key {
+        // `GTK_MOVEMENT_WORDS` / `GTK_DELETE_WORD_ENDS`(`gimptexttool-editor.c`):往左到字首,往右到字尾。
+        "Ctrl+ArrowLeft" => go(word_start_before(&chars, state.caret)),
+        "Ctrl+ArrowRight" => go(word_end_after(&chars, state.caret)),
+        "Ctrl+Backspace" | "Ctrl+Delete" if lo != hi => Some(replace("")),
+        "Ctrl+Backspace" if lo > 0 => {
+            let from = word_start_before(&chars, lo);
+            Some((chars[..from].iter().chain(&chars[lo..]).collect(), Caret::at(from)))
+        }
+        "Ctrl+Delete" if hi < n => {
+            let to = word_end_after(&chars, lo);
+            Some((chars[..lo].iter().chain(&chars[to..]).collect(), Caret::at(lo)))
+        }
         "ArrowLeft" if !shift && lo != hi => go(lo),
         "ArrowRight" if !shift && lo != hi => go(hi),
         "ArrowLeft" => go(state.caret.saturating_sub(1)),
@@ -78,6 +90,42 @@ pub fn apply_key(text: &str, state: Caret, key: &str, shift: bool) -> Option<(St
     }
 }
 
+/// 字的成員;中日韓的表意文字一個字就是一個詞(Pango 的斷詞)。
+fn in_word(c: char) -> bool {
+    c.is_alphanumeric()
+}
+
+fn ideograph(c: char) -> bool {
+    matches!(c as u32, 0x2E80..=0x9FFF | 0xF900..=0xFAFF | 0x20000..=0x3FFFF)
+}
+
+fn word_start_before(chars: &[char], mut i: usize) -> usize {
+    while i > 0 && !in_word(chars[i - 1]) {
+        i -= 1;
+    }
+    if i > 0 && ideograph(chars[i - 1]) {
+        return i - 1;
+    }
+    while i > 0 && in_word(chars[i - 1]) && !ideograph(chars[i - 1]) {
+        i -= 1;
+    }
+    i
+}
+
+fn word_end_after(chars: &[char], mut i: usize) -> usize {
+    let n = chars.len();
+    while i < n && !in_word(chars[i]) {
+        i += 1;
+    }
+    if i < n && ideograph(chars[i]) {
+        return i + 1;
+    }
+    while i < n && in_word(chars[i]) && !ideograph(chars[i]) {
+        i += 1;
+    }
+    i
+}
+
 /// 雙擊選字(`gimptexttool-editor.c` 的 `gimp_text_tool_editor_button_press`:`gtk_text_iter_backward_word_start` /
 /// `forward_word_end`):`index` 所在的字,`[起, 止)`。字 = 同一類字元的連續一段(文字數字底線;空白;其他符號各算一類連續段)。
 /// GTK 用 Pango 的斷字規則,這裡是簡化版(中日韓文字整段算一個字,不查字典)。
@@ -114,6 +162,18 @@ pub fn line_at(text: &str, index: usize) -> (usize, usize) {
 #[cfg(test)]
 mod select_tests {
     use super::*;
+
+    #[test]
+    fn control_moves_and_deletes_by_words() {
+        let t = "one, two 中文 end";
+        let run = |at: usize, key: &str| apply_key(t, Caret::at(at), key, false).unwrap();
+        assert_eq!(run(0, "Ctrl+ArrowRight").1, Caret::at(3));
+        assert_eq!(run(3, "Ctrl+ArrowRight").1, Caret::at(8), "the comma and space are skipped");
+        assert_eq!(run(8, "Ctrl+ArrowRight").1, Caret::at(10), "an ideograph is a word");
+        assert_eq!(run(15, "Ctrl+ArrowLeft").1, Caret::at(12));
+        assert_eq!(run(8, "Ctrl+Backspace").0, "one,  中文 end");
+        assert_eq!(run(3, "Ctrl+Delete").0, "one 中文 end");
+    }
 
     #[test]
     fn a_double_click_takes_the_word_and_a_triple_click_the_line() {

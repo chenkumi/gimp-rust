@@ -147,6 +147,7 @@ fn the_move_tool_moves_the_active_or_the_picked_layer_in_one_undo_step_each() {
     };
     let active = |m: &app_core::Model| m.layers.iter().find(|l| l.active).unwrap().name.clone();
     s.set_tool(&ToolId::new(move_tool::MOVE));
+    s.set_tool_option("move-current", gimp_engine::Value::Bool(true));
     let drag = |from: (f32, f32), to: (f32, f32)| {
         s.pointer_down(&RawPointer::mouse(from.0, from.1, 0), Button::Primary);
         s.pointer_moved(&RawPointer::mouse(to.0, to.1, 10_000));

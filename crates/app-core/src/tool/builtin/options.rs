@@ -43,7 +43,7 @@ pub fn move_options() -> Vec<ToolOptionSpec> {
         spec("move-type", "Move", ParamType::String, Value::String("layer".into()), None, OptionWidget::Choice(choices), "Move"),
         // Only layers can be picked under the pointer; the selection and the path always are the active ones.
         shown_when(
-            spec("move-current", "Move the active layer", ParamType::Bool, Value::Bool(true), None, OptionWidget::Checkbox, "Move"),
+            spec("move-current", "Move the active layer", ParamType::Bool, Value::Bool(false), None, OptionWidget::Checkbox, "Move"),
             [("move-type", vec![Value::String("layer".into())])],
         ),
     ]

@@ -30,7 +30,7 @@ pub fn cage_info() -> ToolInfo {
         label: LABEL.into(),
         group: "Transform".into(),
         icon: "cage".into(),
-        shortcut: None,
+        shortcut: Some(crate::tool::Shortcut { key: crate::tool::Key::Char('g'), mods: crate::tool::Mods { shift: true, ..Default::default() } }),
         options: vec![
             spec("cage-mode", "Mode", ParamType::String, Value::String("deform".into()), None, OptionWidget::Choice(modes), LABEL),
             spec("fill-plain-color", "Fill the original position with a color", ParamType::Bool, Value::Bool(false), None, OptionWidget::Checkbox, LABEL),
