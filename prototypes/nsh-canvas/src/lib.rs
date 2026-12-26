@@ -11065,6 +11065,24 @@ fn decor_color(owner: &'static str, own: gimp_engine::Rgba) -> gimp_engine::Rgba
     }
 }
 
+/// Filters > Light and Shadow > Perspective(`script-fu-perspective-shadow`,預設值照腳本的註冊)。
+fn perspective_shadow_entry() -> Entry {
+    Entry::Sub("Perspective".into(), vec![
+        menu_number("perspective-shadow", "angle", "Angle", 45.0, (0.0, 180.0)),
+        menu_number("perspective-shadow", "distance", "Relative distance of horizon", 5.0, (0.1, 24.1)),
+        menu_number("perspective-shadow", "length", "Relative length of shadow", 1.0, (0.1, 24.0)),
+        menu_number("perspective-shadow", "blur", "Blur radius", 3.0, (0.0, 1024.0)),
+        menu_number("perspective-shadow", "opacity", "Opacity", 80.0, (0.0, 100.0)),
+        Entry::Sub("Color".into(), stroke_choices_for("perspective-shadow", "color", &["Black", "Foreground", "Background"])),
+        menu_switch("perspective-shadow", "resize", "Allow resizing", false),
+        entry("Add", || {
+            let v = |key, default| color_value("perspective-shadow", key, default);
+            let black = gimp_engine::Rgba { r: 0.0, g: 0.0, b: 0.0, a: 1.0 };
+            run_script(Script::PerspectiveShadow { angle: v("angle", 45.0), distance: v("distance", 5.0), length: v("length", 1.0), blur: v("blur", 3.0) as u32, color: decor_color("perspective-shadow", black), opacity: v("opacity", 80.0) as f32 / 100.0, interpolation: gimp_engine::Interpolation::Linear, allow_resize: v("resize", 0.0) > 0.0 })
+        }),
+    ])
+}
+
 /// Filters > Decor.
 fn decor_entries() -> Vec<Entry> {
     let color = |owner: &'static str, own: &str| Entry::Sub("Color".into(), stroke_choices_for(owner, "color", &[own, "Foreground", "Background"]));
@@ -11670,6 +11688,7 @@ fn filters_entries() -> Vec<Entry> {
                     ("grow-radius", "Grow radius", 0.0, (-100.0, 100.0)),
                     ("opacity", "Opacity", 0.5, (0.0, 1.0)),
                 ], vec![color_choice("dropshadow", "grow-shape", "Grow shape", 1.0, &neighborhood), color_choice("dropshadow", "color", "Color", 0.0, &colors)]),
+                perspective_shadow_entry(),
                 color_filter("Long Shadow", "longshadow", "gimp:long-shadow", &[
                     ("angle", "Angle", 45.0, (-180.0, 180.0)),
                     ("length", "Length", 100.0, (0.0, 4000.0)),

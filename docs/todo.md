@@ -291,7 +291,7 @@
 - [ ] Edit:Manage Extensions(P3・M)
 - [x] File:關閉分頁的詢問加上「儲存」(Save and Close)(P2・S)
 - [ ] Image:建立後更換 Soft-proof Profile(目前只能在新增影像時選)(P2・S)
-- [ ] Filters:Perspective(透視陰影腳本)(P2・S)
+- [x] Filters:Perspective(透視陰影腳本)(P2・S)
 - [ ] Windows:Tabs Position(P3・S)
 - [ ] Colormap:重排時交換顏色(P3・S)
 

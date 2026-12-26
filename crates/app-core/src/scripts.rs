@@ -2,7 +2,7 @@
 //!
 //! 移植自 GIMP(GPL-3.0-or-later)`plug-ins/common/{crop-zealous,align-layers,guillotine,tile}.c` 與
 //! `plug-ins/script-fu/scripts/{addborder,add-bevel,round-corners,selection-round,guides-from-rule,
-//! reverse-layers,fuzzyborder,drop-shadow,paste-as-brush,paste-as-pattern}.scm`。
+//! reverse-layers,fuzzyborder,drop-shadow,perspective-shadow,paste-as-brush,paste-as-pattern}.scm`。
 //! 與 GIMP 的差異:陰影與羽化後的模糊用本引擎的高斯模糊;一個腳本是一個 Undo 步驟。
 
 use gimp_engine::command::{LayerPatch, LayerPosition, SelectionOp, SelectionShape};
@@ -63,6 +63,9 @@ pub enum Script {
     GuidesFromRule(u32),
     SliceUsingGuides,
     FuzzyBorder { color: Rgba, size: u32, blur: bool, granularity: f64, shadow: bool, weight: f64, copy: bool, flatten: bool },
+    /// Filters > Light and Shadow > Perspective (`script-fu-perspective-shadow`). `angle` 以度計;`distance` 與
+    /// `length` 是選取高度的倍數。
+    PerspectiveShadow { angle: f64, distance: f64, length: f64, blur: u32, color: Rgba, opacity: f32, interpolation: Interpolation, allow_resize: bool },
     /// Filters > Map > Tile.
     Tile { width: u32, height: u32, new_image: bool },
 }
@@ -121,6 +124,7 @@ impl Session {
         let doc = self.0.doc;
         match script {
             Script::ZealousCrop => self.zealous_crop()?,
+            Script::PerspectiveShadow { angle, distance, length, blur, color, opacity, interpolation, allow_resize } => self.perspective_shadow(angle, distance, length, blur, color, opacity, interpolation, allow_resize)?,
             Script::AlignVisibleLayers(options) => self.align_visible(options)?,
             Script::ReverseLayerOrder => {
                 let info = self.0.engine.document(doc)?;
@@ -395,7 +399,8 @@ impl Session {
                 tx.execute(Command::Fill { doc, layer: s, color: opaque(0.0, 0.0, 0.0) })?;
                 select(tx, doc, SelectionOp::Replace, SelectionShape::None)?;
                 if blur >= 1 {
-                    let filter = ProcedureCall::new("gimp:gaussian-blur").arg("radius", Value::Float(blur as f64));
+                    let std_dev = Value::Float(0.32 * blur as f64);
+                    let filter = ProcedureCall::new("gimp:gaussian-blur").arg("std-dev-x", std_dev.clone()).arg("std-dev-y", std_dev);
                     tx.execute(Command::ApplyFilter { doc, layer: s, filter, region: None })?;
                 }
                 tx.execute(Command::SetLayer { doc, layer: s, patch: LayerPatch { offset: Some(Point { x: ox + tx_, y: oy + ty }), ..Default::default() } })?;
@@ -404,6 +409,100 @@ impl Session {
             if let Some(color) = background {
                 let below = shadow_layer.unwrap_or(layer.id);
                 new_layer(tx, doc, "Background", LayerPosition::Below(below), size, Point { x: 0, y: 0 }, 1.0, Some(color))?;
+            }
+            tx.execute(Command::SetActiveLayer { doc, layer: layer.id })?;
+            Ok(())
+        })
+    }
+
+    /// 圖層上 alpha 不為 0 的像素的外框(文件座標)。
+    fn alpha_bounds(&self, layer: &LayerInfo) -> Result<Option<Rect>> {
+        let (w, h) = (layer.size.w as usize, layer.size.h as usize);
+        let pixels = self.0.engine.read_layer(self.0.doc, layer.id, Rect::new(layer.offset.x, layer.offset.y, layer.size.w, layer.size.h))?.0;
+        let (mut x0, mut y0, mut x1, mut y1) = (w, h, 0, 0);
+        for (i, p) in pixels.data.chunks_exact(4).enumerate() {
+            if p[3] > 0 {
+                (x0, y0, x1, y1) = (x0.min(i % w), y0.min(i / w), x1.max(i % w + 1), y1.max(i / w + 1));
+            }
+        }
+        Ok((x1 > x0).then(|| Rect::new(layer.offset.x + x0 as i32, layer.offset.y + y0 as i32, (x1 - x0) as u32, (y1 - y0) as u32)))
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn perspective_shadow(&self, angle: f64, distance: f64, length: f64, blur: u32, color: Rgba, opacity: f32, interpolation: Interpolation, allow_resize: bool) -> Result<()> {
+        let doc = self.0.doc;
+        let (info, layer) = self.active_info()?;
+        let alpha = angle.to_radians();
+        let length = length.abs();
+        let mut distance = if distance > 24.0 { 999999.0 } else { distance };
+        if distance == length {
+            distance += 0.01;
+        }
+        let selected = info.selection_bounds.is_some();
+        // 沒有選取時,圖層不透明部分的外框(腳本以 alpha 建選取後取它的範圍)。
+        let b = match info.selection_bounds {
+            Some(b) => b,
+            None => self.alpha_bounds(&layer)?.ok_or_else(|| EngineError::NotAllowed("the layer is empty".into()))?,
+        };
+        self.atomically("Perspective Shadow", |tx| {
+            if !layer.has_alpha {
+                tx.execute(Command::AddAlphaChannel { doc, layer: layer.id })?;
+            }
+            let saved = if selected { Some(save_selection(tx, doc)?) } else { None };
+            if !selected {
+                select(tx, doc, SelectionOp::Replace, SelectionShape::FromLayerAlpha(layer.id))?;
+            }
+            let (sx, sy, sw, sh) = (b.x as f64, b.y as f64, b.w as f64, b.h as f64);
+            let (abs_length, half_bottom) = (length * sh, sw / 2.0);
+            let half_top = half_bottom * ((distance - length) / distance);
+            let x0 = sx + (half_bottom - half_top) + alpha.cos() * abs_length;
+            let y0 = sy + (sh - alpha.sin() * abs_length);
+            // 左上、右上、左下、右下。
+            let mut to = [(x0, y0), (x0 + 2.0 * half_top, y0), (sx, sy + sh), (sx + sw, sy + sh)];
+            let (min_x, max_x) = (to[0].0.min(to[2].0), to[1].0.max(to[3].0));
+            let (min_y, max_y) = (to[0].1.min(to[2].1), to[1].1.max(to[3].1));
+            let r = blur as f64;
+            let (width, height) = (max_x - min_x + 2.0 * r, max_y - min_y + 2.0 * r);
+            let (off_x, off_y) = (min_x - r, min_y - r);
+
+            let shadow = new_layer(tx, doc, "Perspective Shadow", LayerPosition::Below(layer.id), Size { w: b.w, h: b.h }, Point { x: b.x, y: b.y }, opacity.clamp(0.0, 1.0), None)?;
+            tx.execute(Command::Fill { doc, layer: shadow, color })?;
+            select(tx, doc, SelectionOp::Replace, SelectionShape::None)?;
+
+            let mut shift = (0.0, 0.0);
+            if allow_resize {
+                shift = ((-off_x).max(0.0).ceil(), (-off_y).max(0.0).ceil());
+                let mut size = (info.size.w as f64 + shift.0, info.size.h as f64 + shift.1);
+                for p in &mut to {
+                    *p = (p.0 + shift.0, p.1 + shift.1);
+                }
+                // `gimp-image-resize` 拿到的 `shadow-offset` 是平移前的值,照腳本原樣。
+                size.0 = size.0.max(width + off_x);
+                size.1 = size.1.max(height + off_y);
+                let offset = Point { x: shift.0 as i32, y: shift.1 as i32 };
+                tx.execute(Command::ResizeCanvas { doc, size: Size { w: size.0.round() as u32, h: size.1.round() as u32 }, offset })?;
+            }
+            let (ox, oy) = (sx + shift.0, sy + shift.1);
+            let p = |x: f64, y: f64| (x as f32, y as f32);
+            let from = [p(ox, oy), p(ox + sw, oy), p(ox, oy + sh), p(ox + sw, oy + sh)];
+            let matrix = crate::tool::builtin::quad_tool::homography(from, to.map(|(x, y)| p(x, y))).ok_or_else(|| EngineError::NotAllowed("the shadow cannot be projected".into()))?;
+            tx.execute(Command::Transform { doc, layer: shadow, matrix, interpolation, resize: Default::default() })?;
+
+            if blur >= 1 {
+                let grown = Size { w: width.round() as u32, h: height.round() as u32 };
+                let offset = Point { x: (off_x + shift.0).round() as i32, y: (off_y + shift.1).round() as i32 };
+                tx.execute(Command::ResizeLayer { doc, layer: shadow, size: grown, offset, fill: None })?;
+                let filter = ProcedureCall::new("gimp:gaussian-blur").arg("std-dev-x", Value::Float(0.32 * r)).arg("std-dev-y", Value::Float(0.32 * r));
+                tx.execute(Command::ApplyFilter { doc, layer: shadow, filter, region: None })?;
+            }
+            match saved {
+                Some(channel) => {
+                    restore_selection(tx, doc, channel)?;
+                    tx.execute(Command::Fill { doc, layer: shadow, color: CLEAR })?;
+                }
+                None => {
+                    tx.execute(Command::MoveLayer { doc, layer: layer.id, to: LayerPosition::Top })?;
+                }
             }
             tx.execute(Command::SetActiveLayer { doc, layer: layer.id })?;
             Ok(())
