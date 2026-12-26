@@ -8084,6 +8084,42 @@ fn compose_form() {
     });
 }
 
+fn smooth_palette_form() {
+    use FieldKind::Number;
+    open_form("Smooth Palette", vec![field("Width", Number(2.0, 16384.0), 256.0), field("Height", Number(2.0, 16384.0), 64.0), field("Search depth", Number(1.0, 1024.0), 50.0)], |v| {
+        let Some(layer) = active_layer() else { return };
+        open_images("Smooth Palette", session().new_images(|doc| gimp_engine::Command::SmoothPalette { doc, layer: layer.id, width: v[0] as u32, height: v[1] as u32, tries: v[2] as u32 }));
+    });
+}
+
+/// Colors > Map > Rearrange Colormap: sort the entries (GIMP's dialog sorts on hue, saturation or value, or reverses).
+fn rearrange_colormap_form() {
+    open_form("Rearrange Colormap", vec![field("Order", FieldKind::Choice(&["Sort on Hue", "Sort on Saturation", "Sort on Value", "Reverse Order"]), 0.0)], |v| {
+        let colors = model().colormap;
+        let mut order: Vec<usize> = (0..colors.len()).collect();
+        if v[0] == 3.0 {
+            order.reverse();
+        } else {
+            let key = |i: usize| {
+                let c = colors[i].map(|c| f32::from(c) / 255.0);
+                let (max, min) = (c[0].max(c[1]).max(c[2]), c[0].min(c[1]).min(c[2]));
+                let d = max - min;
+                let hue = if d <= 0.0 { 0.0 } else if max == c[0] { ((c[1] - c[2]) / d).rem_euclid(6.0) } else if max == c[1] { (c[2] - c[0]) / d + 2.0 } else { (c[0] - c[1]) / d + 4.0 };
+                [hue, if max > 0.0 { d / max } else { 0.0 }, max][v[0] as usize]
+            };
+            order.sort_by(|&a, &b| key(a).total_cmp(&key(b)));
+        }
+        session().run_command("Rearrange Colormap", |doc| gimp_engine::Command::EditColormap { doc, change: gimp_engine::command::ColormapChange::Reorder(order) });
+    });
+}
+
+/// Colors > Map > Set Colormap: take the colours of the selected palette.
+fn set_colormap() {
+    let Some(palette) = app_core::resources::palette(&model().palette) else { return };
+    let colors = palette.colors.iter().map(|c| c.rgb).collect();
+    session().run_command("Set Colormap", |doc| gimp_engine::Command::EditColormap { doc, change: gimp_engine::command::ColormapChange::Replace(colors) });
+}
+
 fn animation_entries() -> Vec<Entry> {
     use gimp_engine::command::AnimationOp as Op;
     [("Optimize (for GIF)", Op::Optimize), ("Optimize (Difference)", Op::OptimizeDifference), ("Unoptimize", Op::Unoptimize), ("Remove Backdrop", Op::RemoveBackdrop), ("Find Backdrop", Op::FindBackdrop)]
@@ -12290,7 +12326,7 @@ fn colors_entries() -> Vec<Entry> {
         generic_filter("gimp:hot", &[("mode", &["NTSC", "PAL"]), ("action", &["Reduce luminance", "Reduce saturation", "Blacken"])]),
         Entry::Sub(
             "Map".to_owned(),
-            vec![color_action("Gradient Map", "gimp:gradient-map"), color_action("Palette Map", "gimp:palette-map"), color_filter("Color Exchange", "exchange", "gegl:color-exchange", &exchange.iter().copied().chain([
+            vec![entry("Rearrange Colormap…", rearrange_colormap_form), entry("Set Colormap", set_colormap), color_action("Gradient Map", "gimp:gradient-map"), color_action("Palette Map", "gimp:palette-map"), color_filter("Color Exchange", "exchange", "gegl:color-exchange", &exchange.iter().copied().chain([
                 ("red-threshold", "Red threshold", 0.0, (0.0, 1.0)),
                 ("green-threshold", "Green threshold", 0.0, (0.0, 1.0)),
                 ("blue-threshold", "Blue threshold", 0.0, (0.0, 1.0)),
@@ -12322,7 +12358,7 @@ fn colors_entries() -> Vec<Entry> {
                 color_toggle("alien", "cpn-3-keep", "Keep component 3", false),
             ])],
         ),
-        Entry::Sub("Info".to_owned(), vec![entry("Histogram", show_histogram), border_average_entry()]),
+        Entry::Sub("Info".to_owned(), vec![entry("Histogram", show_histogram), border_average_entry(), entry("Smooth Palette…", smooth_palette_form)]),
         Entry::Sub(
             "Components".to_owned(),
             vec![

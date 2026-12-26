@@ -226,6 +226,35 @@ fn edit_colormap(work: &mut Work, change: gimp_engine::command::ColormapChange) 
                 return Err(EngineError::NotAllowed("this color is used by the image".into()));
             }
         }
+        ColormapChange::Reorder(order) => {
+            let mut sorted = order.clone();
+            sorted.sort_unstable();
+            if !sorted.into_iter().eq(0..colors.len()) {
+                return Err(EngineError::NotAllowed("the new order must list every colormap entry once".into()));
+            }
+            colors = order.iter().map(|&i| map.colors[i]).collect();
+        }
+        ColormapChange::Replace(new) => {
+            if new.is_empty() || new.len() > 256 {
+                return Err(EngineError::NotAllowed("a colormap needs 1 to 256 colors".into()));
+            }
+            // 像素存的是顏色:依它在舊色表的位置換成新色;新色表沒有那個位置就拒絕。
+            let moves: std::collections::HashMap<[u8; 3], Option<[u8; 3]>> = colors.iter().enumerate().rev().map(|(i, &c)| (c, new.get(i).copied())).collect();
+            for layer in work.state.layers.iter_mut().filter(|l| l.kind != LayerKind::Group) {
+                for tile in layer.tiles.values_mut() {
+                    for p in tile_mut(tile).chunks_exact_mut(4).filter(|p| p[3] != 0) {
+                        match moves.get(&[p[0], p[1], p[2]]) {
+                            Some(Some(c)) => p[..3].copy_from_slice(c),
+                            Some(None) => return Err(EngineError::NotAllowed("the palette has fewer colors than the image uses".into())),
+                            None => {}
+                        }
+                    }
+                }
+            }
+            colors = new;
+            let size = work.state.size;
+            work.mark_dirty(Rect::new(0, 0, size.w, size.h));
+        }
         ColormapChange::Set { index, color } => {
             let old = std::mem::replace(colors.get_mut(index).ok_or_else(missing)?, color);
             if old != color {
@@ -544,6 +573,8 @@ pub fn label_of(cmd: &Command) -> String {
             gimp_engine::command::ColormapChange::Set { .. } => "Change Colormap entry",
             gimp_engine::command::ColormapChange::Add(_) => "Add Color to Colormap",
             gimp_engine::command::ColormapChange::Delete(_) => "Delete Colormap entry",
+            gimp_engine::command::ColormapChange::Reorder(_) => "Rearrange Colormap",
+            gimp_engine::command::ColormapChange::Replace(_) => "Set Colormap",
         },
         Command::Call(c) => return c.name.clone(),
         Command::Select { shape, .. } => shape_label(shape),

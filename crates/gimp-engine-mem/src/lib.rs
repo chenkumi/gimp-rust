@@ -181,6 +181,7 @@ mod avif_format;
 mod animation;
 mod dds_format;
 mod decompose;
+mod smooth;
 mod wavelet;
 mod heif_format;
 mod jp2_format;
@@ -1538,6 +1539,38 @@ impl Inner {
                 }).collect();
                 Ok(CommandOutcome { created_docs, ..Default::default() })
             }
+            Command::SmoothPalette { doc, layer, width, height, tries } => {
+                let slot = self.slot(doc)?;
+                let st = slot.core.lock().unwrap().state().clone();
+                let source = st.layers.iter().find(|l| l.id == layer).ok_or(EngineError::LayerNotFound(doc, layer))?;
+                if !(2..=16_384).contains(&width) || !(2..=16_384).contains(&height) {
+                    return Err(EngineError::NotAllowed("the palette size is out of range".into()));
+                }
+                let mut pixels = layer_rgba8(source);
+                // 只在選取範圍的外框內取樣(`gimp_drawable_mask_intersect`)。
+                if let Some(sel) = &st.selection {
+                    let b = sel.bounds();
+                    let (ox, oy, w) = (source.offset.x, source.offset.y, source.size.w as i32);
+                    pixels = pixels
+                        .chunks_exact(4)
+                        .enumerate()
+                        .filter(|(i, _)| {
+                            let (x, y) = (ox + *i as i32 % w, oy + *i as i32 / w);
+                            x >= b.x && y >= b.y && x < b.x + b.w as i32 && y < b.y + b.h as i32
+                        })
+                        .flat_map(|(_, p)| p.to_vec())
+                        .collect();
+                }
+                if pixels.is_empty() {
+                    return Err(EngineError::NotAllowed("the selection does not touch the layer".into()));
+                }
+                let seed = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(1, |d| d.as_nanos() as u64);
+                let row = smooth::palette(&pixels, width as usize, tries.clamp(1, 1024), seed);
+                let data = row.repeat(height as usize);
+                let image = raster_formats::single_layer(gimp_engine::Size { w: width, h: height }, data, source.has_alpha, None, Some(st.resolution));
+                let slot = self.make_slot(state_from_loaded(image)?, false);
+                Ok(CommandOutcome { created_docs: vec![slot.id], ..Default::default() })
+            }
             Command::Compose { doc, kind } => {
                 let slot = self.slot(doc)?;
                 let st = slot.core.lock().unwrap().state().clone();
@@ -1635,7 +1668,7 @@ fn doc_of(cmd: &Command) -> Option<DocId> {
         | AddEffect { doc, .. } | SetEffect { doc, .. } | SetEffectBlend { doc, .. } | RemoveEffect { doc, .. } | MoveEffect { doc, .. }
         | MergeEffects { doc, .. } | Select { doc, .. } | ApplyFilter { doc, .. } | Transform { doc, .. } | Warp { doc, .. } | Flip { doc, .. } | FloatSelection { doc, .. } | MoveSelectedPixels { doc, .. } | Paste { doc, .. } | PasteNamed { doc, .. } | CopyNamed { doc, .. } | FillSelectionOutline { doc, .. } | PasteInto { doc, .. } | Copy { doc, .. } | AnchorFloating { doc } | FloatingToLayer { doc } | CancelFloating { doc } | BucketFill { doc, .. } | Gradient { doc, .. } | AddTextLayer { doc, .. } | SetText { doc, .. } | AddVectorLayer { doc, .. } | SetVectorLayer { doc, .. } | PatternFill { doc, .. } | StrokeSelection { doc, .. } | AddSamplePoint { doc, .. } | MoveSamplePoint { doc, .. } | RemoveSamplePoint { doc, .. } | SetSamplePointMode { doc, .. } | EditPath { doc, .. } | TransformPath { doc, .. } | SetActivePath { doc, .. } | SetPathVisible { doc, .. } | SetItemColorTag { doc, .. } | DeletePath { doc, .. } | RenamePath { doc, .. } | DuplicatePath { doc, .. } | SelectionToPath { doc, .. } | TextToPath { doc, .. } | DistortSelection { doc, .. } | FillPath { doc, .. } | DrawShape { doc, .. } | StrokePath { doc, .. } | StrokeWithBrush { doc, .. } | SaveSelectionToChannel { doc } | SetActiveChannel { doc, .. } | SetChannelProps { doc, .. } | SetChannelLock { doc, .. } | NewLayer { doc, .. } | FillChannel { doc, .. } | SetQuickMask { doc, .. } | SetQuickMaskStyle { doc, .. } | SetQuickMaskColor { doc, .. } | SetQuickMaskInverted { doc, .. } | DeleteChannel { doc, .. } | RenameChannel { doc, .. } | DuplicateChannel { doc, .. } | LayerFromChannel { doc, .. } | NewChannel { doc } | MoveChannel { doc, .. } | AddPath { doc, .. } | MovePath { doc, .. } | MergeVisiblePaths { doc } | ImportPaths { doc, .. }
         | Fill { doc, .. } | StrokeBegin { doc, .. } | CloneBegin { doc, .. } | RetouchBegin { doc, .. } | AirbrushBegin { doc, .. } | AntiEraseBegin { doc, .. } | InkBegin { doc, .. } | MyPaintBegin { doc, .. } | ConvertToIndexed { doc, .. } | ConvertToRgb { doc } | EditColormap { doc, .. } | StrokeStamp { doc, .. } | AlignLayers { doc, .. } | StrokeSegment { doc, .. } | RetouchSetEffect { doc, .. } | StrokeEnd { doc, .. }
-        | ResizeLayer { doc, .. } | ScaleImage { doc, .. } | ScaleLayer { doc, .. } | FlipImage { doc, .. } | RotateImage { doc, .. } | RotateImageBy { doc, .. } | TransformImage { doc, .. } | Rasterize { doc, .. } | RevertRasterize { doc, .. } | FlipLayer { doc, .. } | RotateLayer { doc, .. } | FlattenImage { doc, .. } | AddAlphaChannel { doc, .. } | RemoveAlphaChannel { doc, .. } | MergeVisibleLayers { doc, .. } | CopyFloatSelection { doc, .. } | NewLayerFromVisible { doc } | CropLayerToContent { doc, .. } | WaveletDecompose { doc, .. } | Decompose { doc, .. } | ReplacePixels { doc, .. } | Compose { doc, .. } | SaveCopy { doc, .. } | CopyVisible { doc } | CropImageToContent { doc }
+        | ResizeLayer { doc, .. } | ScaleImage { doc, .. } | ScaleLayer { doc, .. } | FlipImage { doc, .. } | RotateImage { doc, .. } | RotateImageBy { doc, .. } | TransformImage { doc, .. } | Rasterize { doc, .. } | RevertRasterize { doc, .. } | FlipLayer { doc, .. } | RotateLayer { doc, .. } | FlattenImage { doc, .. } | AddAlphaChannel { doc, .. } | RemoveAlphaChannel { doc, .. } | MergeVisibleLayers { doc, .. } | CopyFloatSelection { doc, .. } | NewLayerFromVisible { doc } | CropLayerToContent { doc, .. } | WaveletDecompose { doc, .. } | Decompose { doc, .. } | SmoothPalette { doc, .. } | ReplacePixels { doc, .. } | Compose { doc, .. } | SaveCopy { doc, .. } | CopyVisible { doc } | CropImageToContent { doc }
         | ResizeCanvas { doc, .. } | Crop { doc, .. } | ImportLayers { doc, .. } | AddGuide { doc, .. } | SetGrid { doc, .. } | SetResolution { doc, .. } | SetImageComment { doc, .. } | AssignProfile { doc, .. } | ConvertProfile { doc, .. } | ConvertToGrayscale { doc } | ConvertPrecision { doc, .. } | SetUseSrgbProfile { doc, .. } | MoveGuide { doc, .. } | RemoveGuide { doc, .. } => Some(*doc),
         Call(ProcedureCall { args, .. }) => args.iter().find_map(|(k, v)| match (k.as_str(), v) {
             ("doc", Value::Doc(d)) => Some(*d),

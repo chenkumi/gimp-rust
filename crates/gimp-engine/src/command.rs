@@ -537,13 +537,17 @@ pub struct MyPaintBrush {
     pub no_erasing: bool,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub enum ColormapChange {
     /// 換掉一個色;用那個色的像素跟著換。
     Set { index: usize, color: [u8; 3] },
     Add([u8; 3]),
     /// 只能刪沒有像素在用的色。
     Delete(usize),
+    /// Rearrange Colormap:新的第 i 色是舊的第 `order[i]` 色;影像外觀不變。
+    Reorder(Vec<usize>),
+    /// Set Colormap:整個換掉;用舊色表第 i 色的像素改用新的第 i 色。
+    Replace(Vec<[u8; 3]>),
 }
 
 /// 轉成索引色時的色表(`GimpConvertPaletteType`)。
@@ -1157,6 +1161,8 @@ pub enum Command {
     Decompose { doc: DocId, layer: LayerId, kind: u32, as_layers: bool },
     /// Colors > Components > Compose:目前影像的圖層依序當各分量,合成新的 RGB 影像。
     Compose { doc: DocId, kind: u32 },
+    /// Colors > Info > Smooth Palette:從圖層取樣出漸進排列的顏色,開成 `width`×`height` 的新影像。
+    SmoothPalette { doc: DocId, layer: LayerId, width: u32, height: u32, tries: u32 },
     /// Colors > Components > Recompose:把 `rgba` 寫回原圖層(`keep_alpha`:沿用圖層原本的 alpha)。
     ReplacePixels { doc: DocId, layer: LayerId, size: Size, rgba: std::sync::Arc<Vec<u8>>, keep_alpha: bool },
     /// Filters > Enhance > Wavelet Decompose:把圖層拆成 `scales` 個細節層(Grain merge)與一個剩餘層。
