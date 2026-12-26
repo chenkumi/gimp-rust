@@ -506,3 +506,16 @@ fn a_16_bit_group_composites_like_an_8_bit_one() {
         assert!(near(eight.1, sixteen.1), "{blend:?} displayed: {eight:?} vs {sixteen:?}");
     }
 }
+
+/// 穿透群組上的濾鏡看得到群組外的下方圖層(GIMP 3:有可見濾鏡的穿透群組不化簡成 Normal)。
+#[test]
+fn a_filter_on_a_pass_through_group_reaches_the_layers_below() {
+    let e = MemEngine::new();
+    let d = doc(&e);
+    let g = add(&e, d, "Group", LayerKind::Group, LayerPosition::Top);
+    let patch = LayerPatch { blend: Some(gimp_engine::BlendMode::PassThrough), ..Default::default() };
+    e.execute(Command::SetLayer { doc: d, layer: g, patch }).unwrap();
+    assert_eq!(flat_px(&e, d), [255, 255, 255]);
+    e.execute(Command::AddEffect { doc: d, layer: g, filter: gimp_engine::ProcedureCall::new("gimp:invert"), at: None }).unwrap();
+    assert_eq!(flat_px(&e, d), [0, 0, 0], "the white background below the group is inverted");
+}

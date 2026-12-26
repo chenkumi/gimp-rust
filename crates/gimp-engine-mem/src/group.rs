@@ -45,6 +45,11 @@ fn cache() -> &'static Mutex<HashMap<u64, Pixels>> {
 
 const CACHE_LIMIT: usize = 48;
 
+/// 群組的濾鏡都是可以直接套在累加結果上的點運算(沒有自己的混合模式)。
+fn adjusts_backdrop(l: &Layer) -> bool {
+    l.has_effects() && l.effects.iter().filter(|e| e.enabled).all(|e| e.mode.is_none() && crate::colorprocs::point_function(&e.procedure, &e.args.iter().cloned().collect()).is_some())
+}
+
 impl State {
     pub fn has_groups(&self) -> bool {
         self.layers.iter().any(|l| l.kind == LayerKind::Group)
@@ -183,6 +188,24 @@ impl State {
             } else if l.blend == BlendMode::PassThrough && l.mask.is_none() && l.opacity >= 1.0 && !l.has_effects() {
                 if l.visible {
                     self.project_range(i + 1, i + n, out, true_pass);
+                }
+            } else if true_pass && !self.format.is_float() && l.blend == BlendMode::PassThrough && l.mask.is_none() && adjusts_backdrop(l) {
+                // 穿透群組上的調整(PSD 的調整圖層):畫完子層後直接套在累加結果上,所以下方群組外的圖層也受影響。
+                if l.visible && l.opacity > 0.0 {
+                    let mut children = Vec::new();
+                    self.project_range(i + 1, i + n, &mut children, true_pass);
+                    let mut h = DefaultHasher::new();
+                    l.generation.hash(&mut h);
+                    for c in &children {
+                        (c.id.0, c.generation).hash(&mut h);
+                    }
+                    let mut layer = Layer::new(l.id, l.name.clone(), l.size).with_format(self.format, self.light());
+                    layer.opacity = l.opacity;
+                    layer.offset = l.offset;
+                    layer.effects = l.effects.clone();
+                    layer.generation = h.finish();
+                    layer.pass = Some(Arc::new(children));
+                    out.push(layer);
                 }
             } else if true_pass && l.blend == BlendMode::PassThrough && !l.has_effects() && !l.mask.as_ref().is_some_and(|m| m.show) && self.needs_backdrop(i, n) {
                 if l.visible && l.opacity > 0.0 && l.size.w > 0 && l.size.h > 0 {

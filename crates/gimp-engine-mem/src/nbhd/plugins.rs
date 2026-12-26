@@ -474,7 +474,7 @@ fn colors(args: &Args, name: &str) -> Vec<[f32; 4]> {
 
 /// `gradient-map.c` 的 `map`:以非線性亮度(`Y'`)查 `samples`,結果的 alpha 乘上原本的 alpha。
 /// 沒給顏色時用黑到白的漸層(只有直接呼叫程序時會遇到;介面一定會帶目前的漸層或色盤)。
-fn map(samples: Vec<[f32; 4]>, interpolate: bool) -> TileFn {
+fn mapped(samples: Vec<[f32; 4]>, interpolate: bool) -> impl Fn([f32; 4]) -> [f32; 4] + Send + Sync + 'static {
     let samples = if samples.is_empty() { vec![[0.0, 0.0, 0.0, 1.0], [1.0; 4]] } else { samples };
     let n = samples.len();
     let table: Vec<[f32; 4]> = if interpolate {
@@ -489,8 +489,7 @@ fn map(samples: Vec<[f32; 4]>, interpolate: bool) -> TileFn {
     } else {
         (0..SAMPLES).map(|i| samples[(i * n / SAMPLES).min(n - 1)]).collect()
     };
-    pixelwise(move |win, x, y| {
-        let px = win.raw(x, y);
+    move |px: [f32; 4]| {
         let linear = convert([px[0], px[1], px[2]], Space::NonLinear, Space::Linear);
         let lum = luminance(linear[0] as f64, linear[1] as f64, linear[2] as f64) as f32;
         let val = convert([lum; 3], Space::Linear, Space::NonLinear)[0].clamp(0.0, 1.0) * (SAMPLES - 1) as f32;
@@ -502,7 +501,12 @@ fn map(samples: Vec<[f32; 4]>, interpolate: bool) -> TileFn {
             table[val as usize]
         };
         [s[0], s[1], s[2], s[3] * px[3]]
-    })
+    }
+}
+
+fn map(samples: Vec<[f32; 4]>, interpolate: bool) -> TileFn {
+    let f = mapped(samples, interpolate);
+    pixelwise(move |win, x, y| f(win.raw(x, y)))
 }
 
 /// `samples`:`gimp_gradient_get_uniform_samples` 的結果(介面依目前漸層取樣)。
@@ -513,6 +517,11 @@ fn gradient_map(args: &Args) -> TileFn {
 /// `colors`:色盤的顏色,依序。
 fn palette_map(args: &Args) -> TileFn {
     map(colors(args, "colors"), false)
+}
+
+/// `gimp:gradient-map` 的單一像素版(穿透群組的調整直接套用時)。
+pub(crate) fn gradient_map_pixel(args: &Args) -> impl Fn([f32; 4]) -> [f32; 4] + Send + Sync + 'static {
+    mapped(colors(args, "colors"), true)
 }
 
 // ───────────────────────── Grid ─────────────────────────

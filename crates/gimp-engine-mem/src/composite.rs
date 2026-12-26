@@ -693,7 +693,8 @@ fn blend_layer(acc: &mut Vec<u8>, region: Rect, layer: &Layer, force_general: bo
     if layer.opacity <= 0.0 {
         return 0;
     }
-    let part = intersect(region, layer.doc_rect());
+    // 套調整的穿透群組影響整個畫面,不只自己的範圍。
+    let part = if reaches_backdrop(layer) { region } else { intersect(region, layer.doc_rect()) };
     if part.is_empty() {
         return 0;
     }
@@ -702,6 +703,9 @@ fn blend_layer(acc: &mut Vec<u8>, region: Rect, layer: &Layer, force_general: bo
         let mut n = 1;
         for child in children.iter().rev() {
             n += draw(acc, Some(&backdrop), region, child, force_general, light);
+        }
+        for effect in layer.effects.iter().filter(|e| e.enabled) {
+            adjust(acc, region, effect, light);
         }
         lerp_pass_through(acc, &backdrop, region, part, layer, light);
         return n;
@@ -769,6 +773,48 @@ fn blend_clipped(acc: &mut Vec<u8>, region: Rect, layer: &Layer, force_general: 
         }
     }
     n
+}
+
+fn reaches_backdrop(layer: &Layer) -> bool {
+    layer.pass.as_ref().is_some_and(|children| !layer.effects.is_empty() || children.iter().any(reaches_backdrop))
+}
+
+/// 調整濾鏡直接套在累加結果上;遮罩是畫布座標。
+fn adjust(acc: &mut [u8], region: Rect, effect: &gimp_engine::EffectInfo, light: Light) {
+    use crate::colorprocs::Space;
+    let Some((space, f)) = crate::colorprocs::point_function(&effect.procedure, &effect.args.iter().cloned().collect()) else { return };
+    let wide = light.on();
+    let (step, max) = if wide { (2, 65535.0) } else { (1, 255.0) };
+    let stored = if wide { Space::Linear } else { Space::NonLinear };
+    let opacity = effect.opacity.clamp(0.0, 1.0);
+    for p in 0..acc.len() / step / 4 {
+        let weight = match &effect.mask {
+            None => opacity,
+            Some(m) => {
+                let (x, y) = (region.x + (p % region.w as usize) as i32, region.y + (p / region.w as usize) as i32);
+                let inside = x >= 0 && y >= 0 && (x as u32) < m.size.w && (y as u32) < m.size.h;
+                if inside { opacity * f32::from(m.data[y as usize * m.size.w as usize + x as usize]) / 255.0 } else { 0.0 }
+            }
+        };
+        let at = |c: usize| (p * 4 + c) * step;
+        let read = |acc: &[u8], c: usize| if wide { f32::from(u16::from_le_bytes([acc[at(c)], acc[at(c) + 1]])) / max } else { f32::from(acc[at(c)]) / max };
+        let old: [f32; 4] = std::array::from_fn(|c| read(acc, c));
+        if weight <= 0.0 || old[3] <= 0.0 {
+            continue;
+        }
+        let rgb = crate::colorprocs::convert([old[0] / old[3], old[1] / old[3], old[2] / old[3]], stored, space);
+        let o = f([rgb[0], rgb[1], rgb[2], old[3]]);
+        let back = crate::colorprocs::convert([o[0], o[1], o[2]], space, stored);
+        let new = [back[0] * o[3], back[1] * o[3], back[2] * o[3], o[3]];
+        for c in 0..4 {
+            let v = ((old[c] + (new[c].clamp(0.0, 1.0) - old[c]) * weight) * max + 0.5) as u16;
+            if wide {
+                acc[at(c)..at(c) + 2].copy_from_slice(&v.to_le_bytes());
+            } else {
+                acc[at(c)] = v as u8;
+            }
+        }
+    }
 }
 
 /// 有沒有挖空的圖層(含穿透群組裡的)。

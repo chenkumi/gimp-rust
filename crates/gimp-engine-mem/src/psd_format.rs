@@ -757,8 +757,10 @@ fn clipping_groups(layers: Vec<LoadedLayer>, in_group: bool) -> Vec<LoadedLayer>
 
 /// 調整作用在同一層裡它下面的所有圖層:把它們收進一個群組,調整是群組的非破壞性濾鏡(連續的調整疊在同一個群組)。
 /// 剪裁的調整只掛在下面那一個圖層上。調整的不透明度、混合模式與遮罩就是濾鏡的。
-fn adjust_below(level: &mut Vec<LoadedLayer>, adjustment: &LoadedLayer, procedure: &str, args: Args, rec: &Record) {
-    if level.is_empty() {
+fn adjust_below(level: &mut Vec<LoadedLayer>, adjustment: &LoadedLayer, procedure: &str, args: Args, rec: &Record, pass_canvas: Option<Size>) {
+    // 穿透群組裡的調整也作用在群組外的下方圖層:包裝群組用穿透模式,遮罩保持畫布大小。
+    let pass_canvas = pass_canvas.filter(|_| !rec.clipping && rec.mode == BlendMode::Normal);
+    if level.is_empty() && pass_canvas.is_none() {
         return;
     }
     let mut effect = gimp_engine::extension::LoadedEffect {
@@ -782,14 +784,22 @@ fn adjust_below(level: &mut Vec<LoadedLayer>, adjustment: &LoadedLayer, procedur
         let mut group = single_layer(Size { w: 0, h: 0 }, vec![], true, None, None).layers.remove(0);
         group.name = adjustment.name.clone();
         group.flags.union = true;
+        if pass_canvas.is_some() {
+            group.blend = BlendMode::PassThrough;
+        }
         perceptual(&mut group);
         let mut below = std::mem::take(level);
         below.reverse();
         group.content = LoadedContent::Group(clipping_groups(below, true));
         level.push(group);
     }
-    effect.mask = bounds(&level[0]).and_then(|area| crop_mask(adjustment, area, outside));
-    level[0].effects.push(effect);
+    let target = level.len() - 1;
+    let area = match pass_canvas {
+        Some(size) => Some(Rect::new(0, 0, size.w, size.h)),
+        None => bounds(&level[target]),
+    };
+    effect.mask = area.and_then(|area| crop_mask(adjustment, area, outside));
+    level[target].effects.push(effect);
 }
 
 /// 圖層在畫布上的範圍;群組是後代範圍的聯集(和引擎的 `refresh_groups` 相同)。
@@ -948,6 +958,20 @@ fn layer_tree(header: &Header, r: &mut Reader, total: &mut u64, dpi: f32, global
     let count = r.u16()? as i16;
     let merged_alpha = count < 0;
     let records: Vec<Record> = (0..count.unsigned_abs()).map(|_| record(r, total, header.psb)).collect::<Result<_>>()?;
+    // 每筆記錄是否直接在穿透群組裡(記錄由下到上:分隔、子圖層、群組本身,所以倒著走)。
+    let mut in_pass = vec![false; records.len()];
+    let mut groups = Vec::new();
+    for (i, rec) in records.iter().enumerate().rev() {
+        in_pass[i] = groups.last() == Some(&true);
+        match rec.section {
+            // Photoshop:穿透群組的填色不到 100% 時,裡面的調整只作用在群組內(`passthrough_fill_adjustment`)。
+            1 | 2 => groups.push(rec.section_mode.unwrap_or(rec.mode) == BlendMode::PassThrough && rec.fill == 255),
+            3 => {
+                groups.pop();
+            }
+            _ => {}
+        }
+    }
     let mut stack: Vec<Vec<LoadedLayer>> = vec![vec![]];
     for (i, rec) in records.iter().enumerate() {
         let at = r.at;
@@ -1010,7 +1034,7 @@ fn layer_tree(header: &Header, r: &mut Reader, total: &mut u64, dpi: f32, global
         if let Some((key, data)) = &rec.adjust {
             // 調整圖層沒有像素:換成濾鏡掛在它影響的圖層上,本身不加進圖層樹。
             if let Some((procedure, args)) = psd_adjustments::filter(key, data) {
-                adjust_below(stack.last_mut().ok_or_else(bad)?, &l, procedure, args, rec);
+                adjust_below(stack.last_mut().ok_or_else(bad)?, &l, procedure, args, rec, in_pass[i].then_some(header.size));
                 continue;
             }
         }

@@ -211,7 +211,31 @@ impl Procedure for PointProc {
     }
 }
 
+/// 不需要整層統計的點運算:由名稱與參數得到(運算空間, 像素函數)。合成時直接套用的調整(穿透群組)用。
+pub(crate) fn point_function(name: &str, args: &Args) -> Option<(Space, PixelFn)> {
+    static POINTS: std::sync::OnceLock<Vec<PointProc>> = std::sync::OnceLock::new();
+    // 這兩個程序不是 `PointProc`。
+    match name {
+        "gimp:invert" => return Some((Space::NonLinear, Box::new(|p| [1.0 - p[0], 1.0 - p[1], 1.0 - p[2], p[3]]))),
+        "gimp:gradient-map" => return Some((Space::NonLinear, Box::new(crate::nbhd::gradient_map_pixel(args)))),
+        _ => {}
+    }
+    let p = POINTS.get_or_init(points).iter().find(|p| p.info.name == name)?;
+    Some(((p.space)(args), (p.build)(args, &mut |_| {}, 256)))
+}
+
 pub fn register(r: &mut gimp_engine::ProcedureRegistry) {
+    for p in points() {
+        r.register(Arc::new(p)).expect("unique");
+    }
+    r.register(Arc::new(Dither { info: dither_info() })).expect("unique");
+    r.register(Arc::new(crate::c2g::color_to_gray())).expect("unique");
+    r.register(Arc::new(crate::stress::stress())).expect("unique");
+    r.register(Arc::new(crate::fattal02::fattal02())).expect("unique");
+    r.register(Arc::new(crate::mantiuk06::mantiuk06())).expect("unique");
+}
+
+fn points() -> Vec<PointProc> {
     let procs: Vec<PointProc> = vec![
         PointProc {
             info: info(
@@ -528,14 +552,7 @@ pub fn register(r: &mut gimp_engine::ProcedureRegistry) {
             build: |a, _, _| threshold_alpha(a),
         },
     ];
-    for p in procs {
-        r.register(Arc::new(p)).expect("unique");
-    }
-    r.register(Arc::new(Dither { info: dither_info() })).expect("unique");
-    r.register(Arc::new(crate::c2g::color_to_gray())).expect("unique");
-    r.register(Arc::new(crate::stress::stress())).expect("unique");
-    r.register(Arc::new(crate::fattal02::fattal02())).expect("unique");
-    r.register(Arc::new(crate::mantiuk06::mantiuk06())).expect("unique");
+    procs
 }
 
 /// HSV(babl 的 `HSVA`,色相 0–1):`gegl:color-rotate` 內的轉換,與 babl 相同。

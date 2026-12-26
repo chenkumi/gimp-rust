@@ -43,6 +43,7 @@ mod colorize;
 mod jigsaw;
 mod lighting;
 mod plugins;
+pub(crate) use plugins::gradient_map_pixel;
 
 /// 灰階平面就地做高斯模糊(邊界夾住):PSD 遮罩的羽化。
 pub(crate) fn blur_gray(data: &mut [u8], w: usize, h: usize, sigma: f32) {
