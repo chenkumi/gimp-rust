@@ -166,6 +166,7 @@ dependencies = [
  "gimp-engine",
  "gimp-engine-mem",
  "proto-common",
+ "regex",
  "serde_json",
 ]
 

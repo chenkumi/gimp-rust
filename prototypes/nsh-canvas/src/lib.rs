@@ -4927,6 +4927,8 @@ fn layer_menu_entries() -> Vec<Entry> {
         }),
         ask_name(Naming::Layer),
         ask_name(Naming::SelectLayers),
+        ask_name(Naming::LayerSet),
+        entry("Layer sets…", || global::<LayerSets>().set(LayerSets(Some(session().layer_set_names())))),
         Entry::Sub("Lock and color tag".into(), lock_entries()),
         Entry::Sub("Composite mode".into(), composite_entries()),
         Entry::Sub("Blend space".into(), space_entries(false)),
@@ -7753,6 +7755,39 @@ fn copy_image_location() {
     });
 }
 
+/// Layer > Layer Sets… is showing: the sets' names.
+#[derive(Clone, Default, PartialEq)]
+struct LayerSets(Option<Vec<String>>);
+
+fn layer_sets_dialog() -> impl IntoElement {
+    let close = || global::<LayerSets>().set(LayerSets(None));
+    let names = || global::<LayerSets>().get().0.unwrap_or_default();
+    let list = view().flex_col().gap(px(GAP)).child(each(
+        names,
+        |n: &String| n.clone(),
+        move |name: ReadSignal<String>, _: ReadSignal<usize>| {
+            view()
+                .flex_row()
+                .gap(px(GAP))
+                .child(chip(move || name.get(), || false, move || {
+                    close();
+                    session().select_layer_set(&name.get_untracked());
+                    refresh_model();
+                }))
+                .child(chip(|| "Delete set".into(), || false, move || {
+                    session().delete_layer_set(&name.get_untracked());
+                    global::<LayerSets>().set(LayerSets(Some(session().layer_set_names())));
+                }))
+        },
+    ));
+    let p = panel()
+        .min_w(px(DIALOG_W))
+        .child(text(|| "Layer Sets").text_color(rgb(TEXT())))
+        .child(list)
+        .child(view().flex_row().justify_end().child(chip(|| "Close".into(), || false, close)));
+    overlay(|| global::<LayerSets>().get().0.is_some(), "Layer Sets", close, p)
+}
+
 /// File > Open Recent is showing: the list as it was when opened.
 #[derive(Clone, Default, PartialEq)]
 struct RecentOpen(Option<Vec<std::path::PathBuf>>);
@@ -7812,6 +7847,8 @@ enum Naming {
     Pattern,
     /// A filter dialog's Presets > Save.
     FilterPreset,
+    /// Layer > Layer Sets: the name under which the selected layers are remembered.
+    LayerSet,
 }
 
 impl Naming {
@@ -7825,7 +7862,7 @@ impl Naming {
             Naming::Location => "Open",
             Naming::GeglGraph => "Apply",
             Naming::SelectLayers => "Select",
-            Naming::FilterPreset => "Save",
+            Naming::FilterPreset | Naming::LayerSet => "Save",
         }
     }
 
@@ -7838,7 +7875,8 @@ impl Naming {
             Naming::Layer => "Rename Layer",
             Naming::Location => "Open Location",
             Naming::GeglGraph => "GEGL Graph",
-            Naming::SelectLayers => "Select Layers by Name",
+            Naming::SelectLayers => "Select Layers by Name (text, glob:, regex:)",
+            Naming::LayerSet => "Save Layer Set",
             Naming::Brush => "Paste as New Brush",
             Naming::Pattern => "Paste as New Pattern",
             Naming::FilterPreset => "Save Settings",
@@ -7863,6 +7901,7 @@ fn ask_name(what: Naming) -> Entry {
         Naming::Brush => "Paste as New Brush…",
         Naming::Pattern => "Paste as New Pattern…",
         Naming::FilterPreset => "Save Settings…",
+        Naming::LayerSet => "Save selection as set…",
     };
     entry(label, move || open_name(what))
 }
@@ -7894,6 +7933,7 @@ fn name_given() {
             refresh_model();
         }),
         Naming::SelectLayers => dispatch(Intent::SelectLayersByName(name)),
+        Naming::LayerSet => session().save_layer_set(&name),
         Naming::FilterPreset => {
             let Some(a) = global::<AdjustOpen>().get_untracked().0 else { return };
             if name.trim().is_empty() {
@@ -13016,6 +13056,7 @@ pub fn App() -> impl IntoElement {
             .child(print_size_dialog())
             .child(preferences_dialog())
             .child(recent_dialog())
+            .child(layer_sets_dialog())
             .child(clear_history_dialog())
             .child(turn_dialog())
             .child(layer_switch_popup())

@@ -101,6 +101,22 @@ pub struct LayerRow {
 /// anything that activates a layer outside it (a new layer, undo) falls back to that layer alone.
 pub type LayerSelection = Arc<Mutex<Vec<LayerId>>>;
 
+/// The layer search of GIMP's dock with its three methods (`GimpSelectMethod`): plain text, or with a `glob:` prefix a
+/// `GPatternSpec` pattern (`*`, `?`, whole name), or with `regex:` a regular expression found anywhere in the name.
+/// The pattern is case sensitive, as in GIMP; an invalid expression is an error.
+pub fn name_matcher(term: &str) -> Result<Box<dyn Fn(&str) -> bool>, String> {
+    let compile = |pattern: &str| regex::Regex::new(pattern).map_err(|_| "Invalid regular expression".to_owned());
+    let re = if let Some(glob) = term.strip_prefix("glob:") {
+        compile(&format!("(?s)^{}$", regex::escape(glob).replace("\\*", ".*").replace("\\?", ".")))?
+    } else if let Some(pattern) = term.strip_prefix("regex:") {
+        compile(pattern)?
+    } else {
+        let term = term.to_owned();
+        return Ok(Box::new(move |name| name_matches(&term, name)));
+    };
+    Ok(Box::new(move |name| re.is_match(name)))
+}
+
 /// `g_str_match_string` (GIMP's plain-text item search): every word of the term starts some word of the name, ignoring case.
 /// GLib also matches ASCII spellings of accented letters; that is not done.
 pub fn name_matches(term: &str, name: &str) -> bool {
@@ -1232,6 +1248,8 @@ struct Shared {
     events: Mutex<Receiver<EngineEvent>>,
     model: Mutex<Model>,
     selected: LayerSelection,
+    /// Named sets of layers (GIMP's item sets), for this session only: XCF does not keep them.
+    layer_sets: Mutex<Vec<(String, Vec<LayerId>)>>,
     /// See `sample::EnginePixels::key`.
     key: u64,
     /// The Clone and Heal sources; the workspace carries them along when another document becomes current.
@@ -1566,6 +1584,7 @@ impl Session {
             events: Mutex::new(events),
             model: Mutex::new(Model { brush_size: 24.0, brush_opacity: 1.0, brush_hardness: 0.5, brush_spacing: 0.1, brush_name: "round".into(), brush_names: vec!["round".into()], blur_radius: 12.0, select_radius: 5, snap_to_guides: true, show_selection: true, foreground_alpha: 1.0, background_alpha: 1.0, gradient: resources::DEFAULT_GRADIENT.into(), palette: resources::DEFAULT_PALETTE.into(), pattern: resources::DEFAULT_PATTERN.into(), font: "Sans-serif".into(), ..Default::default() }), // stabilizer: StabilizerKind::default() = Smooth
             selected,
+            layer_sets: Default::default(),
             key,
             clone_sources,
             task: Mutex::new(None),
@@ -1636,6 +1655,37 @@ impl Session {
 
     pub fn image_size(&self) -> (u32, u32) {
         *self.0.size.lock().unwrap()
+    }
+
+    /// Remembers the selected layers under `name` (replacing a set of the same name).
+    pub fn save_layer_set(&self, name: &str) {
+        let name = name.trim();
+        if name.is_empty() {
+            return;
+        }
+        let ids = self.selected_ids();
+        let mut sets = self.0.layer_sets.lock().unwrap();
+        sets.retain(|(n, _)| n != name);
+        sets.push((name.to_owned(), ids));
+    }
+
+    pub fn layer_set_names(&self) -> Vec<String> {
+        self.0.layer_sets.lock().unwrap().iter().map(|(n, _)| n.clone()).collect()
+    }
+
+    /// Selects the layers of the set that still exist.
+    pub fn select_layer_set(&self, name: &str) {
+        let Some(ids) = self.0.layer_sets.lock().unwrap().iter().find(|(n, _)| n == name).map(|(_, ids)| ids.clone()) else { return };
+        let rows = self.model().layers;
+        let ids: Vec<LayerId> = ids.into_iter().filter(|id| rows.iter().any(|l| l.id == *id)).collect();
+        match ids.first() {
+            Some(&first) => self.select_layers(first, ids),
+            None => self.fail("The layers of this set are gone"),
+        }
+    }
+
+    pub fn delete_layer_set(&self, name: &str) {
+        self.0.layer_sets.lock().unwrap().retain(|(n, _)| n != name);
     }
 
     pub fn engine(&self) -> &MemEngine {
@@ -3555,7 +3605,11 @@ impl Session {
         match intent {
             Intent::SelectLayer(layer) => self.select_layers(layer, vec![layer]),
             Intent::SelectLayersByName(ref term) => {
-                let ids: Vec<LayerId> = m.layers.iter().filter(|l| name_matches(term, &l.name)).map(|l| l.id).collect();
+                let matches = match name_matcher(term) {
+                    Ok(matches) => matches,
+                    Err(e) => return self.fail(e),
+                };
+                let ids: Vec<LayerId> = m.layers.iter().filter(|l| matches(&l.name)).map(|l| l.id).collect();
                 // Nothing matching leaves the selection as it is (this program always has a selected layer).
                 match ids.first() {
                     Some(&first) => self.select_layers(first, ids),
