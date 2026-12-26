@@ -74,6 +74,7 @@ dependencies = [
  "regex",
  "roxmltree",
  "serde_json",
+ "windows",
 ]
 
 [[package]]

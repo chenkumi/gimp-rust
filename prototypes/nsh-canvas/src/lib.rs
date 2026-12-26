@@ -8266,6 +8266,24 @@ fn animation_entries() -> Vec<Entry> {
         .collect()
 }
 
+fn screenshot_form() {
+    use FieldKind::{Choice, Number};
+    open_form("Screenshot", vec![field("Area", Choice(&["Entire screen", "Active window"]), 0.0), field("Delay (seconds)", Number(0.0, 20.0), 4.0)], |v| {
+        let shot = if v[0] == 0.0 { app_core::screenshot::Shot::Screen } else { app_core::screenshot::Shot::Window };
+        let delay = Duration::from_secs_f64(v[1]);
+        spawn_detached(async move {
+            nsh_core::element::timer(delay).await;
+            match app_core::screenshot::capture(shot).and_then(|c| Session::from_capture(c).map_err(|e| e.to_string())) {
+                Ok(s) => {
+                    prepare_session(&s);
+                    workspace().add(s);
+                }
+                Err(e) => global::<FileStatus>().set(FileStatus(format!("Screenshot failed: {e}"))),
+            }
+        });
+    });
+}
+
 /// Picks files and opens each in a new tab (a document that fails to open leaves the others as they are).
 fn open_files() {
     spawn_detached(async move {
@@ -13191,6 +13209,7 @@ fn menus() -> Vec<(&'static str, Vec<Entry>)> {
                 }),
                 entry("Open…", open_files),
                 ask_name(Naming::Location),
+                entry("Screenshot…", screenshot_form),
                 entry("Open Recent…", || global::<RecentOpen>().set(RecentOpen(Some(app_core::recent::files())))),
             ]
             .into_iter()

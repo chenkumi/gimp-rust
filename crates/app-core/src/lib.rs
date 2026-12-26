@@ -46,6 +46,7 @@ pub mod recent;
 pub mod resources;
 pub mod color_selectors;
 pub mod palette_formats;
+pub mod screenshot;
 pub mod scripts;
 mod sample;
 pub mod stabilizer;
@@ -1496,6 +1497,17 @@ impl Session {
         let command = Command::ReplacePixels { doc: source.0.doc, layer, size, rgba: Arc::new(flat.data.to_vec()), keep_alpha: !matches!(kind, 1 | 2) };
         source.host().edit("Recompose", command);
         Ok(())
+    }
+
+    /// File > Create > Screenshot: the captured pixels as a new image.
+    pub fn from_capture(shot: screenshot::Capture) -> gimp_engine::Result<Self> {
+        let session = Self::new_blank((shot.width, shot.height), gimp_engine::Resolution::default(), gimp_engine::Unit::Pixel, Some(Rgba { r: 0.0, g: 0.0, b: 0.0, a: 1.0 }), PixelFormat::RGBA8, ColorSpace::SRGB, None);
+        let engine = &session.0.engine;
+        let layer = engine.document(session.0.doc)?.layers[0].id;
+        let size = Size { w: shot.width, h: shot.height };
+        engine.execute(Command::ReplacePixels { doc: session.0.doc, layer, size, rgba: Arc::new(shot.rgba), keep_alpha: false })?;
+        session.sync_done("screenshot", std::time::Instant::now());
+        Ok(session)
     }
 
     /// Runs a command that produces images (animation, decompose, compose) and hands each one over as its own session.
