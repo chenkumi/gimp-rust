@@ -4138,7 +4138,11 @@ impl Session {
             Intent::MovePath(path, by) => self.host().edit("Move Path", Command::MovePath { doc, path, by }),
             Intent::MergeVisiblePaths => self.host().edit("Merge Visible Paths", Command::MergeVisiblePaths { doc }),
             // GIMP's import dialog starts with both "merge" and "scale to fit" off.
-            Intent::ImportPaths(ref svg) => self.host().edit("Import Paths", Command::ImportPaths { doc, svg: svg.clone(), merge: false, scale: false }),
+            Intent::ImportPaths(ref svg) => {
+                // GIMP 的匯入路徑對話框選項 `path-import-merge` / `path-import-scale`(預設都關),放在偏好設定。
+                let on = |key: &str| prefs::get(key).is_some_and(|v| v == "true");
+                self.host().edit("Import Paths", Command::ImportPaths { doc, svg: svg.clone(), merge: on("path-import-merge"), scale: on("path-import-scale") })
+            }
             Intent::FillPath(path) => {
                 let Some(layer) = active else { return };
                 let color = self.host().foreground();

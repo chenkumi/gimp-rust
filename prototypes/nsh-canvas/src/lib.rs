@@ -9278,6 +9278,8 @@ fn import_preferences() -> impl IntoElement {
         .child(pref_switch("Promote imported images to floating point precision", "import-promote-float", false))
         .child(pref_switch("Dither images when promoting to floating point", "import-promote-dither", true))
         .child(pref_switch("Add an alpha channel to imported images", "import-add-alpha", false))
+        .child(pref_switch("Merge imported paths", "path-import-merge", false))
+        .child(pref_switch("Scale imported paths to fit the image", "path-import-scale", false))
 }
 
 /// GIMP's Default New Image: what File > New starts from.
