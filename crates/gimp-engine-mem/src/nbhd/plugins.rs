@@ -571,6 +571,24 @@ fn tile(args: &Args) -> TileFn {
     })
 }
 
+/// Zealous Crop 的搬移:保留的列與欄依序靠左上。
+fn compact(args: &Args) -> TileFn {
+    let list = |name: &str| -> Vec<i32> {
+        match args.get(name) {
+            Some(Value::List(v)) => v.iter().filter_map(|x| match x { Value::Int(i) => Some(*i as i32), _ => None }).collect(),
+            _ => Vec::new(),
+        }
+    };
+    let (rows, cols) = (list("rows"), list("cols"));
+    pixelwise(move |win, x, y| {
+        let l = win.layer;
+        match (cols.get((x - l.x) as usize), rows.get((y - l.y) as usize)) {
+            (Some(&cx), Some(&ry)) => win.raw(l.x + cx, l.y + ry),
+            _ => win.raw(x, y),
+        }
+    })
+}
+
 pub(super) fn register(r: &mut gimp_engine::ProcedureRegistry) {
     let plugin = |name: &str, menu: &[&str], params: Vec<ParamSpec>, build: fn(&Args) -> TileFn| {
         let mut info = info(name, menu, params);
@@ -630,6 +648,7 @@ pub(super) fn register(r: &mut gimp_engine::ProcedureRegistry) {
             build: tile_blur,
         },
         NbhdProc { info: info("gimp:tile", &["Map", "Tile"], vec![int_param("width", "Source width", 1, (1.0, 524288.0)), int_param("height", "Source height", 1, (1.0, 524288.0))]), margin: |_| WHOLE_LAYER, space: |_| Space::Stored, build: tile },
+        NbhdProc { info: info("gimp:compact", &["Map", "Compact"], vec![list("rows", "Rows"), list("cols", "Columns")]), margin: |_| WHOLE_LAYER, space: |_| Space::Stored, build: compact },
     ];
     for p in procs {
         r.register(Arc::new(p)).expect("unique");

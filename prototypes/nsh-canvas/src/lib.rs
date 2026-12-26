@@ -21,6 +21,7 @@ use std::rc::Rc;
 use std::sync::{Mutex, OnceLock};
 use std::time::{Duration, Instant};
 
+use app_core::scripts::Script;
 use app_core::color_scales;
 use app_core::prefs::{self, Binding};
 use app_core::tool::ViewTurn;
@@ -4855,6 +4856,7 @@ fn layer_menu_entries() -> Vec<Entry> {
                 intent_entry("Lower layer", Intent::LowerLayer),
                 intent_entry("Layer to top", Intent::LayerToTop),
                 intent_entry("Layer to bottom", Intent::LayerToBottom),
+                entry("Reverse layer order", || run_script(Script::ReverseLayerOrder)),
                 Entry::Sep,
                 intent_entry("Select previous layer", Intent::SelectAdjacentLayer(app_core::LayerStep::Previous)),
                 intent_entry("Select next layer", Intent::SelectAdjacentLayer(app_core::LayerStep::Next)),
@@ -7609,6 +7611,9 @@ enum Naming {
     GeglGraph,
     /// Layer > Select by name (the search of GIMP's Layers dock): selects the layers whose names match.
     SelectLayers,
+    /// Edit > Paste as > New Brush / New Pattern: the resource's name.
+    Brush,
+    Pattern,
 }
 
 impl Naming {
@@ -7617,7 +7622,7 @@ impl Naming {
         match self {
             Naming::Cut => "Cut",
             Naming::Copy | Naming::CopyVisible => "Copy",
-            Naming::Template => "Create",
+            Naming::Template | Naming::Brush | Naming::Pattern => "Create",
             Naming::Layer => "Rename",
             Naming::Location => "Open",
             Naming::GeglGraph => "Apply",
@@ -7635,6 +7640,8 @@ impl Naming {
             Naming::Location => "Open Location",
             Naming::GeglGraph => "GEGL Graph",
             Naming::SelectLayers => "Select Layers by Name",
+            Naming::Brush => "Paste as New Brush",
+            Naming::Pattern => "Paste as New Pattern",
         }
     }
 }
@@ -7653,6 +7660,8 @@ fn ask_name(what: Naming) -> Entry {
         Naming::Location => "Open Location…",
         Naming::GeglGraph => "GEGL Graph…",
         Naming::SelectLayers => "Select by name…",
+        Naming::Brush => "Paste as New Brush…",
+        Naming::Pattern => "Paste as New Pattern…",
     };
     entry(label, move || open_name(what))
 }
@@ -7663,6 +7672,8 @@ fn open_name(what: Naming) {
             Some(l) => l.name,
             None => return,
         },
+        Naming::Brush => "My Brush".into(),
+        Naming::Pattern => "My Pattern".into(),
         _ => String::new(),
     };
     global::<NameAsk>().set(NameAsk(Some(what), text));
@@ -7674,6 +7685,12 @@ fn name_given() {
     match what {
         Naming::Location => spawn_detached(open_location(name)),
         Naming::GeglGraph => dispatch(Intent::GeglGraph(name)),
+        // GIMP's default brush spacing.
+        Naming::Brush | Naming::Pattern => spawn_detached(async move {
+            take_system_image().await;
+            if what == Naming::Brush { session().paste_as_brush(&name, 25) } else { session().paste_as_pattern(&name) }
+            refresh_model();
+        }),
         Naming::SelectLayers => dispatch(Intent::SelectLayersByName(name)),
         Naming::Layer => {
             if let Some(l) = active_layer() {
@@ -10623,6 +10640,130 @@ fn save_color_profile() {
     });
 }
 
+/// Runs a script and opens the images it made in new tabs.
+fn run_script(script: Script) {
+    for s in session().run_script(script) {
+        prepare_session(&s);
+        workspace().add(s);
+    }
+}
+
+/// An on/off option of a small menu dialog whose default is on.
+fn menu_switch(owner: &'static str, key: &'static str, label: &str, default: bool) -> Entry {
+    let on = move || color_value(owner, key, default as i64 as f64) > 0.0;
+    check_entry(label, on, move || set_color_value(owner, key, if on() { 0.0 } else { 1.0 }))
+}
+
+/// Image > Align Visible Layers.
+fn align_visible_entry() -> Entry {
+    use app_core::scripts::{AlignBase, AlignOptions, AlignStyle};
+    let choice = |title: &str, key: &'static str, labels: &[&str]| Entry::Sub(title.into(), stroke_choices_for("align", key, labels));
+    Entry::Sub("Align visible layers".into(), vec![
+        choice("Horizontal style", "h", &["None", "Collect", "Fill (left to right)", "Fill (right to left)", "Snap to grid"]),
+        choice("Horizontal base", "h-base", &["Left edge", "Center", "Right edge"]),
+        choice("Vertical style", "v", &["None", "Collect", "Fill (top to bottom)", "Fill (bottom to top)", "Snap to grid"]),
+        choice("Vertical base", "v-base", &["Top edge", "Center", "Bottom edge"]),
+        menu_number("align", "grid", "Grid size", 10.0, (1.0, 200.0)),
+        menu_switch("align", "ignore-bottom", "Ignore the bottom layer", true),
+        menu_switch("align", "use-bottom", "Use the bottom layer as the base", false),
+        entry("Align", || {
+            let v = |key, default| color_value("align", key, default);
+            let style = |i: f64| [AlignStyle::None, AlignStyle::Collect, AlignStyle::Forward, AlignStyle::Backward, AlignStyle::Grid][(i as usize).min(4)];
+            let base = |i: f64| [AlignBase::Start, AlignBase::Center, AlignBase::End][(i as usize).min(2)];
+            run_script(Script::AlignVisibleLayers(AlignOptions {
+                horizontal: style(v("h", 0.0)),
+                horizontal_base: base(v("h-base", 0.0)),
+                vertical: style(v("v", 0.0)),
+                vertical_base: base(v("v-base", 0.0)),
+                grid: v("grid", 10.0) as i32,
+                ignore_bottom: v("ignore-bottom", 1.0) > 0.0,
+                use_bottom: v("use-bottom", 0.0) > 0.0,
+            }))
+        }),
+    ])
+}
+
+/// The colour a decor script uses: its own default, or the foreground / background colour.
+fn decor_color(owner: &'static str, own: gimp_engine::Rgba) -> gimp_engine::Rgba {
+    let rgb = |c: [u8; 3]| gimp_engine::Rgba { r: c[0] as f32 / 255.0, g: c[1] as f32 / 255.0, b: c[2] as f32 / 255.0, a: 1.0 };
+    match color_value(owner, "color", 0.0) as i64 {
+        1 => rgb(model().foreground),
+        2 => rgb(model().background),
+        _ => own,
+    }
+}
+
+/// Filters > Decor.
+fn decor_entries() -> Vec<Entry> {
+    let color = |owner: &'static str, own: &str| Entry::Sub("Color".into(), stroke_choices_for(owner, "color", &[own, "Foreground", "Background"]));
+    vec![
+        Entry::Sub("Add Border".into(), vec![
+            menu_number("add-border", "x", "Border X size", 12.0, (1.0, 250.0)),
+            menu_number("add-border", "y", "Border Y size", 12.0, (1.0, 250.0)),
+            color("add-border", "Blue"),
+            menu_number("add-border", "delta", "Delta value on color", 25.0, (1.0, 255.0)),
+            menu_switch("add-border", "resize", "Allow resizing", true),
+            entry("Add", || {
+                let v = |key, default| color_value("add-border", key, default);
+                let own = gimp_engine::Rgba { r: 38.0 / 255.0, g: 31.0 / 255.0, b: 207.0 / 255.0, a: 1.0 };
+                run_script(Script::AddBorder { x: v("x", 12.0) as u32, y: v("y", 12.0) as u32, color: decor_color("add-border", own), delta: v("delta", 25.0) as i32, allow_resize: v("resize", 1.0) > 0.0 })
+            }),
+        ]),
+        Entry::Sub("Add Bevel".into(), vec![
+            menu_number("bevel", "thickness", "Thickness", 5.0, (0.0, 30.0)),
+            menu_switch("bevel", "copy", "Work on copy", true),
+            menu_switch("bevel", "keep", "Keep bump layer", false),
+            entry("Add", || {
+                let v = |key, default| color_value("bevel", key, default);
+                run_script(Script::AddBevel { thickness: v("thickness", 5.0) as u32, copy: v("copy", 1.0) > 0.0, keep_bump: v("keep", 0.0) > 0.0 })
+            }),
+        ]),
+        Entry::Sub("Round Corners".into(), vec![
+            menu_number("corners", "radius", "Edge radius", 15.0, (0.0, 4096.0)),
+            menu_switch("corners", "shadow", "Add drop-shadow", true),
+            menu_number("corners", "x", "Shadow X offset", 8.0, (-4096.0, 4096.0)),
+            menu_number("corners", "y", "Shadow Y offset", 8.0, (-4096.0, 4096.0)),
+            menu_number("corners", "blur", "Blur radius", 15.0, (0.0, 1024.0)),
+            menu_switch("corners", "background", "Add background", true),
+            menu_switch("corners", "copy", "Work on copy", true),
+            entry("Round", || {
+                let v = |key, default| color_value("corners", key, default);
+                run_script(Script::RoundCorners { radius: v("radius", 15.0) as u32, shadow: v("shadow", 1.0) > 0.0, shadow_x: v("x", 8.0) as i32, shadow_y: v("y", 8.0) as i32, blur: v("blur", 15.0) as u32, background: v("background", 1.0) > 0.0, copy: v("copy", 1.0) > 0.0 })
+            }),
+        ]),
+        Entry::Sub("Fuzzy Border".into(), vec![
+            color("fuzzy", "White"),
+            menu_number("fuzzy", "size", "Border size", 16.0, (1.0, 300.0)),
+            menu_switch("fuzzy", "blur", "Blur border", true),
+            menu_number("fuzzy", "granularity", "Granularity (1 is Low)", 4.0, (1.0, 16.0)),
+            menu_switch("fuzzy", "shadow", "Add shadow", false),
+            menu_number("fuzzy", "weight", "Shadow weight (%)", 100.0, (0.0, 100.0)),
+            menu_switch("fuzzy", "copy", "Work on copy", true),
+            menu_switch("fuzzy", "flatten", "Flatten image", true),
+            entry("Add", || {
+                let v = |key, default| color_value("fuzzy", key, default);
+                let white = gimp_engine::Rgba { r: 1.0, g: 1.0, b: 1.0, a: 1.0 };
+                run_script(Script::FuzzyBorder { color: decor_color("fuzzy", white), size: v("size", 16.0) as u32, blur: v("blur", 1.0) > 0.0, granularity: v("granularity", 4.0), shadow: v("shadow", 0.0) > 0.0, weight: v("weight", 100.0), copy: v("copy", 1.0) > 0.0, flatten: v("flatten", 1.0) > 0.0 })
+            }),
+        ]),
+    ]
+}
+
+/// Filters > Map > Tile; a size of 0 means the current image size.
+fn tile_entry() -> Entry {
+    Entry::Sub("Tile".into(), vec![
+        menu_number("tile", "width", "New width", 0.0, (0.0, 262_144.0)),
+        menu_number("tile", "height", "New height", 0.0, (0.0, 262_144.0)),
+        menu_switch("tile", "new-image", "Create new image", true),
+        entry("Tile image", || {
+            let (w, h) = session().image_size();
+            let v = |key, default: f64| color_value("tile", key, default);
+            let size = |typed: f64, current: u32| if typed >= 1.0 { typed as u32 } else { current };
+            run_script(Script::Tile { width: size(v("width", 0.0), w), height: size(v("height", 0.0), h), new_image: v("new-image", 1.0) > 0.0 })
+        }),
+    ])
+}
+
 /// A number of a small menu dialog, kept like the filter drafts.
 fn menu_number(owner: &'static str, key: &'static str, label: &'static str, default: f64, range: (f64, f64)) -> Entry {
     Entry::Field(label, Rc::new(move || color_value(owner, key, default)), Rc::new(move |v| set_color_value(owner, key, v)), range)
@@ -11236,8 +11377,10 @@ fn filters_entries() -> Vec<Entry> {
             generic_filter("gimp:panorama-projection", &[("sampler-type", &["Nearest", "Linear", "Cubic", "NoHalo", "LoHalo"])]),
             generic_filter("gimp:recursive-transform", &[("sampler-type", &["Nearest", "Linear", "Cubic", "NoHalo", "LoHalo"])]),
             generic_filter("gimp:tile-paper", &[("fractional-type", &["Background", "Ignore", "Force"]), ("background-type", &["Transparent", "Inverted image", "Image", "Color"])]),
+            tile_entry(),
         ]),
         Entry::Sub("Web".to_owned(), vec![generic_filter("gimp:semi-flatten", &[])]),
+        Entry::Sub("Decor".to_owned(), decor_entries()),
         Entry::Sub(
             "Edge-Detect".to_owned(),
             vec![
@@ -11486,6 +11629,8 @@ fn menus() -> Vec<(&'static str, Vec<Entry>)> {
         entry("Merge visible layers…", || global::<MergeDraft>().set(MergeDraft { open: true, ..MergeDraft::default() })),
         intent_entry("Flatten image", Intent::FlattenImage),
         intent_entry("Crop to content", Intent::CropImageToContent),
+        entry("Zealous crop", || run_script(Script::ZealousCrop)),
+        align_visible_entry(),
         Entry::Sub("Mode".into(), mode_entries()),
         Entry::Sub("Precision".into(), precision_entries()),
         Entry::Sub("Encoding".into(), encoding_entries()),
@@ -11552,6 +11697,8 @@ fn menus() -> Vec<(&'static str, Vec<Entry>)> {
         guide_entry("New vertical guide (%)", gimp_engine::Orientation::Vertical, true),
         intent_entry("Guides from selection", Intent::GuidesFromSelection),
         intent_entry("Remove all guides", Intent::RemoveAllGuides),
+        Entry::Sub("New guides from rule".into(), ["Center lines", "Rule of thirds", "Rule of fifths", "Golden sections"].into_iter().enumerate().map(|(i, name)| entry(name, move || run_script(Script::GuidesFromRule(i as u32)))).collect()),
+        entry("Slice using guides", || run_script(Script::SliceUsingGuides)),
         Entry::Sep,
         grid_field("Grid spacing X", |g, v| g.xspacing = v, |g| g.xspacing, (0.0, gimp_engine::model::MAX_GRID)),
         grid_field("Grid spacing Y", |g, v| g.yspacing = v, |g| g.yspacing, (0.0, gimp_engine::model::MAX_GRID)),
@@ -11629,6 +11776,8 @@ fn menus() -> Vec<(&'static str, Vec<Entry>)> {
                 ),
                 intent_entry("Paste as New Layer", Intent::Paste { floating: false, in_place: false }),
                 entry("Paste as New Image", paste_as_new_image),
+                ask_name(Naming::Brush),
+                ask_name(Naming::Pattern),
                 Entry::Sep,
                 intent_entry("Clear", Intent::Clear),
                 intent_entry("Fill with foreground color", Intent::FillWithColor { foreground: true }),
@@ -11694,6 +11843,11 @@ fn menus() -> Vec<(&'static str, Vec<Entry>)> {
                 intent_entry("Sharpen", Intent::SharpenSelection),
                 intent_entry("Remove holes", Intent::RemoveHoles),
                 intent_entry("Fill selection outline", Intent::FillSelectionOutline),
+                Entry::Sub("Rounded Rectangle".into(), vec![
+                    menu_number("round", "radius", "Radius (%)", 50.0, (0.0, 100.0)),
+                    menu_toggle("round", "concave", "Concave"),
+                    entry("Round selection", || run_script(Script::RoundedSelection { radius: color_value("round", "radius", 50.0) as f32, concave: color_value("round", "concave", 0.0) > 0.0 })),
+                ]),
                 Entry::Sub("Distort".into(), distort_entries()),
                 Entry::Sep,
                 intent_entry("Float", Intent::FloatSelection),

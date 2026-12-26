@@ -2151,6 +2151,7 @@ fn apply_inner(work: &mut Work, cmd: Command, env: &Env<'_>) -> Result<CommandOu
             // GIMP 的名稱是 "Selection Mask copy"(`gimp_selection_save`)。
             let mask = work.state.selection.clone();
             work.state.channels.push(crate::channel::Channel::saved(id, "Selection Mask copy".into(), mask));
+            out.created_channels.push(id);
             work.mark_structure();
         }
         Command::RenameChannel { channel, name, .. } => {

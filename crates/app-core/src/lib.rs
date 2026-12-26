@@ -43,6 +43,7 @@ pub mod color_scales;
 pub mod dynamics_files;
 pub mod recent;
 pub mod resources;
+pub mod scripts;
 mod sample;
 pub mod stabilizer;
 pub mod text_edit;

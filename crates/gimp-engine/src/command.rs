@@ -1314,6 +1314,7 @@ pub struct CommandOutcome {
     pub created_docs: Vec<DocId>,
     pub created_layers: Vec<LayerId>,
     pub created_guides: Vec<GuideId>,
+    pub created_channels: Vec<ChannelId>,
     pub created_effects: Vec<EffectId>,
     /// 外掛程序的回傳值。
     pub returns: Vec<Value>,
