@@ -1450,6 +1450,11 @@ impl Session {
     pub fn open_with(path: std::path::PathBuf, options: Vec<(String, Value)>) -> gimp_engine::Result<Self> {
         let engine = MemEngine::new();
         let events = engine.subscribe(SubscribeOptions { capacity: 4096 });
+        // Preferences > Image Import & Export(預設值同 `gimpcoreconfig.c`)。
+        let mut options = options;
+        for (name, default) in [("import-promote-float", false), ("import-promote-dither", true), ("import-add-alpha", false)] {
+            options.push((name.to_owned(), Value::Bool(prefs::get(name).map_or(default, |v| v == "true"))));
+        }
         let doc = engine.execute(Command::OpenDocumentWith { path: path.clone(), options })?.created_docs[0];
         let Size { w, h } = engine.document(doc)?.size;
         // Save does not write back to the opened file: the loader drops what the engine has no model for (layer masks,

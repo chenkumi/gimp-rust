@@ -1691,6 +1691,35 @@ fn overwrite_source() {
     global::<FileStatus>().set(FileStatus(note));
 }
 
+/// A file name the dialog cannot use; true when it was chosen for saving (GIMP "Extension Mismatch").
+#[derive(Clone, Default, PartialEq)]
+struct Mismatch(Option<bool>);
+
+fn is_xcf(path: &std::path::Path) -> bool {
+    path.extension().is_some_and(|e| e.eq_ignore_ascii_case("xcf"))
+}
+
+fn mismatch_dialog() -> impl IntoElement {
+    let saving = || global::<Mismatch>().get().0 == Some(true);
+    let close = || global::<Mismatch>().set(Mismatch(None));
+    let content = panel()
+        .min_w(px(DIALOG_W))
+        .child(text(move || if saving() { "The given filename cannot be used for saving" } else { "The given filename cannot be used for exporting" }.to_owned()).text_color(rgb(TEXT())))
+        .child(text(move || if saving() {
+            "You can use this dialog to save to the GIMP XCF format. Use File > Export to export to other file formats."
+        } else {
+            "You can use this dialog to export to various file formats. If you want to save the image to the GIMP XCF format, use File > Save instead."
+        }.to_owned()).text_color(rgb(MUTED())))
+        .child(button_row()
+            .child(chip(|| "Other dialog".into(), || false, move || {
+                let was_saving = saving();
+                close();
+                if was_saving { export_image() } else { save_xcf_as() }
+            }))
+            .child(chip(|| "OK".into(), || false, close)));
+    overlay(|| global::<Mismatch>().get().0.is_some(), "Extension mismatch", close, content)
+}
+
 /// File > Save a Copy.
 fn save_copy() {
     if workspace().is_empty() {
@@ -1708,6 +1737,9 @@ fn save_copy() {
             Ok(Some(mut path)) => {
                 if path.extension().is_none() {
                     path.set_extension("xcf");
+                }
+                if !is_xcf(&path) {
+                    return global::<Mismatch>().set(Mismatch(Some(true)));
                 }
                 global::<FileStatus>().set(FileStatus(String::new()));
                 session().save_copy(path);
@@ -7409,6 +7441,7 @@ fn export_image() {
             .save_file()
             .await;
         let note = match picked {
+            Ok(Some(path)) if is_xcf(&path) => return global::<Mismatch>().set(Mismatch(Some(false))),
             Ok(Some(path)) => {
                 prefs::set("export-extension", path.extension().and_then(|e| e.to_str()));
                 if export_kind(&path).is_some() {
@@ -7843,6 +7876,10 @@ fn save_xcf_as() {
             Ok(Some(mut path)) => {
                 if path.extension().is_none() {
                     path.set_extension("xcf");
+                }
+                if !is_xcf(&path) {
+                    global::<CloseAfterSave>().set(CloseAfterSave(None));
+                    return global::<Mismatch>().set(Mismatch(Some(true)));
                 }
                 start_save(path);
             }
@@ -9201,11 +9238,12 @@ fn preferences_dialog() -> impl IntoElement {
     let p = panel()
         .min_w(px(DIALOG_W))
         .child(text(|| "Preferences").text_color(rgb(TEXT())))
-        .child(radio_row().child(tab(0, "Interface")).child(tab(1, "New Image")).child(tab(2, "Image Grid")).child(tab(3, "Resources")))
+        .child(radio_row().child(tab(0, "Interface")).child(tab(1, "New Image")).child(tab(2, "Image Grid")).child(tab(3, "Resources")).child(tab(4, "Import")))
         .child(when(page(0), general))
         .child(when(page(1), new_image_preferences))
         .child(when(page(2), grid_preferences))
         .child(when(page(3), resource_preferences))
+        .child(when(page(4), import_preferences))
         .child(view().flex_row().justify_end().child(chip(|| "Close".into(), || false, close)));
     overlay(|| global::<PrefsOpen>().get().0, "Preferences", close, p)
 }
@@ -9221,6 +9259,25 @@ fn pref_number(label: &'static str, key: &'static str, fallback: f64, min: f64, 
         Some(prefs::get(key).and_then(|v| v.parse().ok()).unwrap_or(fallback))
     };
     named_number_field(Some(label.into()), FIELD_L, read, Some(min), Some(max), move |v: f64| set_preference(key, &v.to_string()))
+}
+
+/// A preference that is on or off.
+fn pref_switch(label: &'static str, key: &'static str, default: bool) -> impl IntoElement {
+    let get = move || {
+        let _ = global::<ShortcutGen>().get();
+        prefs::get(key).map_or(default, |v| v == "true")
+    };
+    check_box(move || label.into(), get, move || set_preference(key, if get() { "false" } else { "true" }))
+}
+
+/// What happens to an image opened from another format than XCF.
+fn import_preferences() -> impl IntoElement {
+    view()
+        .flex_col()
+        .gap(px(GAP))
+        .child(pref_switch("Promote imported images to floating point precision", "import-promote-float", false))
+        .child(pref_switch("Dither images when promoting to floating point", "import-promote-dither", true))
+        .child(pref_switch("Add an alpha channel to imported images", "import-add-alpha", false))
 }
 
 /// GIMP's Default New Image: what File > New starts from.
@@ -13498,6 +13555,7 @@ pub fn App() -> impl IntoElement {
             .child(layer_switch_popup())
             .child(offset_dialog())
             .child(import_dialog())
+            .child(mismatch_dialog())
             .child(profile_dialog())
             .child(buffers_dialog())
             .child(shortcuts_dialog())

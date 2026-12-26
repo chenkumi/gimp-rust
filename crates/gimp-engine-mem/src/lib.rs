@@ -890,6 +890,49 @@ impl Inner {
         slot
     }
 
+    /// `file_import_image`:開 XCF 以外的檔案後依匯入設定提升精度(加抖色)、補 Alpha;索引色影像不做。
+    /// 這些不是復原步驟,影像也不算改過。
+    fn import_conversions(self: &Arc<Self>, slot: &Arc<DocSlot>, path: &std::path::Path, options: &[(String, gimp_engine::Value)], ctl: Ctl) -> Result<()> {
+        let on = |name: &str| options.iter().any(|(k, v)| k == name && matches!(v, gimp_engine::Value::Bool(true)));
+        let (promote, add_alpha) = (on("import-promote-float"), on("import-add-alpha"));
+        let doc = slot.id;
+        let info = slot.snapshot.read().unwrap().clone();
+        if !(promote || add_alpha) || info.colormap.is_some() || path.extension().is_some_and(|e| e.eq_ignore_ascii_case("xcf")) {
+            return Ok(());
+        }
+        let rasters = info.layers.iter().filter(|l| matches!(l.kind, gimp_engine::LayerKind::Raster));
+        let float_linear = info.format.precision == gimp_engine::Precision::F32 && info.color_space.transfer == gimp_engine::TransferFunction::Linear;
+        let mut tx = self.begin(doc, "Import", ctl)?;
+        if promote && !float_linear {
+            let from_u8 = info.format.precision == gimp_engine::Precision::U8 && info.color_space.transfer != gimp_engine::TransferFunction::Linear;
+            // 高精度在本引擎需要線性光混色(開高精度檔案時相同)。
+            if let Some(work) = tx.work.as_mut() {
+                work.state.blend_space = gimp_engine::BlendSpace::Linear;
+            }
+            tx.execute_inner(Command::ConvertPrecision { doc, precision: gimp_engine::Precision::F32, linear: true })?;
+            if on("import-promote-dither") && from_u8 {
+                for l in rasters.clone() {
+                    let args = [("linear", gimp_engine::Value::Bool(false)), ("gaussian", gimp_engine::Value::Bool(false))];
+                    let color = ["red", "green", "blue"].map(|c| (c, gimp_engine::Value::Float(1.0 / 256.0)));
+                    let filter = gimp_engine::ProcedureCall { name: "gimp:noise-rgb".into(), args: args.into_iter().chain(color).map(|(k, v)| (k.to_owned(), v)).collect() };
+                    tx.execute_inner(Command::ApplyFilter { doc, layer: l.id, filter, region: None })?;
+                }
+            }
+        }
+        if add_alpha {
+            for l in rasters.filter(|l| !l.has_alpha) {
+                tx.execute_inner(Command::AddAlphaChannel { doc, layer: l.id })?;
+            }
+        }
+        tx.commit_inner(CommandOutcome::default())?;
+        let mut core = slot.core.lock().unwrap();
+        core.initial = core.state().clone();
+        core.steps.clear();
+        core.current = 0;
+        self.refresh_snapshot(slot, &core);
+        Ok(())
+    }
+
     fn refresh_snapshot(&self, slot: &DocSlot, core: &Core) {
         let mut info = core.state().info(slot.id, core.revision, core.history_id(), core.saved);
         info.guides.extend(core.mirror_guides.iter().copied());
@@ -1263,6 +1306,7 @@ impl Inner {
                     core.simulation = simulation;
                     self.refresh_snapshot(&slot, &core);
                 }
+                self.import_conversions(&slot, &path, &options, ctl)?;
                 Ok(CommandOutcome { created_docs: vec![slot.id], ..Default::default() })
             }
             Command::ExportImage { doc, path, format, options } => {
