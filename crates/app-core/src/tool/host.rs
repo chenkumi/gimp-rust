@@ -262,6 +262,57 @@ impl ToolHost {
         self.options.get(id)
     }
 
+    /// The active tool, the colours and every option value as `key=value` entries (see `work_state`).
+    pub fn state(&self) -> crate::work_state::State {
+        use crate::work_state::encode;
+        let mut out = crate::work_state::State::new();
+        let mut put = |key: String, value: &Value| {
+            if let Some(text) = encode(value) {
+                out.insert(key, text);
+            }
+        };
+        put("fg".into(), &Value::Color(self.fg));
+        put("bg".into(), &Value::Color(self.bg));
+        if let Some(a) = &self.active {
+            put("tool".into(), &Value::String(a.id.0.clone()));
+        }
+        for (tool, options) in &self.options {
+            options.iter().for_each(|(name, v)| put(format!("opt.{}.{name}", tool.0), v));
+        }
+        for ((key, name), v) in &self.shared {
+            put(format!("shared.{key}.{name}"), v);
+        }
+        out
+    }
+
+    /// The other way; entries that do not read back are skipped.
+    pub fn restore_state(&mut self, state: &crate::work_state::State) {
+        let values = state.iter().filter_map(|(k, v)| Some((k.as_str(), crate::work_state::decode(v)?)));
+        let mut tool = None;
+        for (key, value) in values {
+            match (key.split_once('.'), value) {
+                (None, Value::Color(c)) if key == "fg" => self.fg = c,
+                (None, Value::Color(c)) if key == "bg" => self.bg = c,
+                (None, Value::String(id)) if key == "tool" => tool = Some(ToolId(id)),
+                (Some((kind, rest)), value) => {
+                    let Some((owner, name)) = rest.rsplit_once('.') else { continue };
+                    match kind {
+                        "opt" => self.options.entry(ToolId(owner.to_owned())).or_default().set(name, value),
+                        "shared" => {
+                            self.shared.insert((owner.to_owned(), name.to_owned()), value);
+                        }
+                        _ => {}
+                    }
+                }
+                _ => {}
+            }
+        }
+        if let Some(id) = tool {
+            // An unknown tool (removed since it was saved) keeps the current one.
+            let _ = self.set_tool(&id);
+        }
+    }
+
     /// View actions the front end has to perform on its viewport.
     pub fn take_view_actions(&mut self) -> Vec<ViewAction> {
         std::mem::take(&mut self.view_actions)

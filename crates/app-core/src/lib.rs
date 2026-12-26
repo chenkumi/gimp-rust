@@ -36,6 +36,7 @@ pub mod mypaint_brushes;
 mod builtin_data;
 pub mod templates;
 pub mod tool_presets;
+pub mod work_state;
 pub mod prefs;
 pub mod color_history;
 pub mod color_scales;
@@ -1401,6 +1402,7 @@ impl Session {
 
     pub fn new_blank(size: (u32, u32), resolution: gimp_engine::Resolution, unit: gimp_engine::Unit, bg: Option<Rgba>, format: PixelFormat, color_space: ColorSpace, icc_profile: Option<Vec<u8>>) -> Self {
         let engine = MemEngine::new();
+        engine.set_default_grid(work_state::default_grid());
         let events = engine.subscribe(SubscribeOptions { capacity: 4096 });
         let doc = engine
             .execute(Command::NewDocument {
@@ -1487,6 +1489,7 @@ impl Session {
     }
 
     fn from_document(engine: MemEngine, doc: DocId, events: Receiver<EngineEvent>, size: (u32, u32)) -> Self {
+        work_state::apply_resources(&engine);
         static NEXT_IMAGE: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
         let key = NEXT_IMAGE.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
         let clone_sources = tool::builtin::clone_tool::CloneSources::default();
@@ -2987,6 +2990,19 @@ impl Session {
     /// The image carries an embedded RGB profile that is not sRGB: opening it asks whether to keep or convert it.
     pub fn has_foreign_profile(&self) -> bool {
         self.0.engine.document(self.0.doc).is_ok_and(|d| !d.format.is_gray() && d.icc_profile.as_deref().is_some_and(|p| !gimp_engine_mem::is_srgb_profile(p)))
+    }
+
+    /// The tool, colours and tool options of this session, to save or hand to another one.
+    pub fn tool_state(&self) -> work_state::State {
+        self.host().state()
+    }
+
+    pub fn restore_tool_state(&self, state: &work_state::State) {
+        if state.is_empty() {
+            return;
+        }
+        self.host().restore_state(state);
+        self.sync_tool_state();
     }
 
     pub fn layer_color_at(&self, at: (i32, i32)) -> Option<gimp_engine::Rgba> {

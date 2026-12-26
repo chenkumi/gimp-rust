@@ -27,6 +27,20 @@ pub fn get(key: &str) -> Option<String> {
     PREFS.lock().unwrap().values.get(key).cloned()
 }
 
+/// 鍵以 `prefix` 開頭的項目(鍵去掉前綴)。
+pub fn with_prefix(prefix: &str) -> BTreeMap<String, String> {
+    PREFS.lock().unwrap().values.iter().filter_map(|(k, v)| Some((k.strip_prefix(prefix)?.to_owned(), v.clone()))).collect()
+}
+
+/// 把 `prefix` 開頭的項目整組換掉,寫一次檔。
+pub fn replace_prefix(prefix: &str, entries: &BTreeMap<String, String>) {
+    let stale: Vec<String> = PREFS.lock().unwrap().values.keys().filter(|k| k.starts_with(prefix)).cloned().collect();
+    PREFS.lock().unwrap().values.retain(|k, _| !stale.contains(k));
+    PREFS.lock().unwrap().values.extend(entries.iter().map(|(k, v)| (format!("{prefix}{k}"), v.clone())));
+    // 借 `set` 寫檔。
+    set("state-version", Some("1"));
+}
+
 /// `None` 刪掉該項(回到預設)。寫不進去只是下次不記得。
 pub fn set(key: &str, value: Option<&str>) {
     let mut p = PREFS.lock().unwrap();

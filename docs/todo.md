@@ -416,9 +416,9 @@
 
 目前只有主題與透明棋盤格。下列為 GIMP 的分頁;只需做用得到的設定。
 
-- [ ] Default New Image 與 Default Image Grid(P2・M)
+- [x] Default New Image 與 Default Image Grid(P2・M)
 - [ ] Folders(筆刷、圖樣、外掛等路徑)(P2・M)
-- [ ] System Resources(復原步數與記憶體上限)(P2・M)
+- [x] System Resources(復原步數與記憶體上限)(P2・M)
 - [ ] Color Management(預設值、開檔時的描述檔政策)(P2・M)
 - [ ] Image Import & Export(P2・M)
 - [ ] Interface / Toolbox(P2・M)
@@ -431,9 +431,9 @@
 - [ ] Dialog Defaults(P3・M)
 - [ ] Input Devices / Input Controllers(MIDI、DirectInput)(P3・M)
 - [ ] Help System、Debugging(P3・M)
-- [ ] 命令列直接帶檔案路徑開啟(目前只認 `--open`,檔案總管的「開啟方式」不能用)(P1・S)
-- [ ] 保存工作狀態:工具選項、目前工具與顏色、視窗大小、面板配置、檢視開關(目前只存快速鍵、主題與透明棋盤)(P2・M)
-- [ ] 各裝置(滑鼠、筆尖、橡皮擦端)各自記住工具與選項(P2・M)
+- [x] 命令列直接帶檔案路徑開啟(目前只認 `--open`,檔案總管的「開啟方式」不能用)(P1・S)
+- [x] 保存工作狀態:工具選項、目前工具與顏色、視窗大小、面板配置、檢視開關(目前只存快速鍵、主題與透明棋盤)(P2・M)
+- [ ] 各裝置(滑鼠、筆尖、橡皮擦端)各自記住工具與選項(P2・M) — 已實作,待實機驗證(需要手寫板)
 - [ ] 預設資源(筆刷、動態、MyPaint、圖樣、調色盤、漸層、工具預設、字型)與各工具是否共用(P3・S)
 - [ ] 預設門檻與預設內插方式(P3・S)
 - [ ] 預覽與縮圖:圖層與群組預覽、預覽大小、縮圖大小與檔案上限(P3・S)

@@ -39,10 +39,11 @@ use nsh_core::file_dialog::FileFilter;
 use nsh_core::{JsonValue, element::desktop::window as app_window, prelude::*};
 use nsh_gpu::GpuViewExt;
 use renderer::CanvasRenderer;
+use app_core::work_state;
 
 static WORKSPACE: OnceLock<Workspace> = OnceLock::new();
 static STARTUP: OnceLock<Instant> = OnceLock::new();
-static INITIAL_OPEN: Mutex<Option<std::path::PathBuf>> = Mutex::new(None);
+static INITIAL_OPEN: Mutex<Vec<std::path::PathBuf>> = Mutex::new(Vec::new());
 
 pub fn start_timing() {
     if std::env::var_os("CANVAS_STARTUP").is_some() {
@@ -66,7 +67,7 @@ mod startup_tests {
     fn deferred_open_loads_the_first_tab() {
         let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/data/1x1.png");
         assert!(workspace().is_empty());
-        *INITIAL_OPEN.lock().unwrap() = Some(path);
+        INITIAL_OPEN.lock().unwrap().push(path);
         let config = nsh_engine::EngineConfig {
             viewport: nsh_core::Size::new(px(1280.0), px(800.0)),
             ..nsh_engine::EngineConfig::new(nsh_testing::windowed_root::<App>())
@@ -101,6 +102,10 @@ pub fn session() -> Session {
 /// Brush files (`.gbr`): `GIMP_RUST_BRUSHES`, else a `brushes` folder next to where the program runs.
 fn prepare_session(s: &Session) {
     apply_display(s);
+    // A new tab goes on with the tool in use; the first one with what was saved at the last quit.
+    let current = WORKSPACE.get().filter(|w| !w.is_empty()).map(|w| w.active().tool_state());
+    s.restore_tool_state(&current.unwrap_or_else(|| work_state::load("state")));
+    restore_view(s);
     let dir = std::env::var_os("GIMP_RUST_BRUSHES").map(std::path::PathBuf::from).unwrap_or_else(|| "brushes".into());
     let n = s.load_brush_dir(&dir);
     if n > 0 {
@@ -218,16 +223,31 @@ fn pick_profile(title: &'static str, then: impl FnOnce(String, Vec<u8>) + 'stati
     });
 }
 
+/// The arguments that name files: everything that is not an option or an option's value.
+fn file_arguments<'a>(mut args: impl Iterator<Item = &'a String>) -> Vec<std::path::PathBuf> {
+    let mut files = Vec::new();
+    while let Some(a) = args.next() {
+        if a == "--open" || a == "--new" {
+            args.next();
+        } else if !a.starts_with("--") {
+            files.push(a.into());
+        }
+    }
+    files
+}
+
 /// The document to start on: `--open`, `--new`, or the demo image when a benchmark runs; `None` = no document.
 fn start_session() -> Option<Session> {
     {
         let (w, h) = image_size_from_env();
         let t = Instant::now();
         let args: Vec<String> = std::env::args().collect();
+        // Plain arguments are files to open (the file manager's "Open with").
+        INITIAL_OPEN.lock().unwrap().extend(file_arguments(args.iter().skip(1)));
         if let Some(path) = args.iter().position(|a| a == "--open").and_then(|i| args.get(i + 1)) {
             // Keep benchmark timing and the --new fallback deterministic.
             if std::env::var_os("CANVAS_SCENARIO").is_none() && std::env::var_os("CANVAS_BENCH").is_none() && !args.iter().any(|a| a == "--new") {
-                *INITIAL_OPEN.lock().unwrap() = Some(path.into());
+                INITIAL_OPEN.lock().unwrap().push(path.into());
                 return None;
             }
             match Session::open(path.into()) {
@@ -659,9 +679,21 @@ impl NewDraft {
 impl Default for NewDraft {
     fn default() -> Self {
         // GIMP's default template: 1920 × 1080 pixels at 300 ppi, filled with the background colour.
-        Self { comment: String::new(), template: None, w: 1920.0, h: 1080.0, xres: 300.0, yres: 300.0, linked: true, unit: gimp_engine::Unit::Pixel, res_unit: gimp_engine::Unit::Inch, fill: Default::default(), gray: false, depth: Depth::U8, linear: false, profile: None, simulation: None, sim_intent: Default::default(), sim_bpc: false, advanced: false, confirm: false }
+        // Preferences > New Image overrides the size, resolution, fill and colour space.
+        let number = |key: &str, fallback: f64| prefs::get(key).and_then(|v| v.parse::<f64>().ok()).unwrap_or(fallback);
+        let res = number("new-resolution", 300.0);
+        let fill = NEW_FILLS[(number("new-fill", 0.0) as usize).min(NEW_FILLS.len() - 1)].1;
+        Self { comment: String::new(), template: None, w: number("new-width", 1920.0), h: number("new-height", 1080.0), xres: res, yres: res, linked: true, unit: gimp_engine::Unit::Pixel, res_unit: gimp_engine::Unit::Inch, fill, gray: number("new-gray", 0.0) == 1.0, depth: Depth::U8, linear: false, profile: None, simulation: None, sim_intent: Default::default(), sim_bpc: false, advanced: false, confirm: false }
     }
 }
+
+/// The fills Preferences > New Image offers (the first is GIMP's default).
+const NEW_FILLS: [(&str, app_core::new_image::Fill); 4] = [
+    ("Background color", app_core::new_image::Fill::Background),
+    ("Foreground color", app_core::new_image::Fill::Foreground),
+    ("White", app_core::new_image::Fill::White),
+    ("Transparency", app_core::new_image::Fill::Transparent),
+];
 
 /// GIMP asks before making an image whose layer needs more than this (`max-new-image-size`, 128 MiB).
 const NEW_IMAGE_CONFIRM_BYTES: u64 = 1 << 27;
@@ -893,6 +925,115 @@ impl Default for Chrome {
 
 fn docks_shown() -> bool {
     !global::<Chrome>().get().hide_docks
+}
+
+/// The panel switches in the order they are saved.
+fn chrome_flags(c: &mut Chrome) -> [&mut bool; 30] {
+    [&mut c.rulers, &mut c.statusbar, &mut c.toolbox, &mut c.tool_options, &mut c.layers, &mut c.channels, &mut c.paths, &mut c.undo_history, &mut c.histogram, &mut c.navigation, &mut c.pointer, &mut c.sample_points, &mut c.selection_editor, &mut c.colormap, &mut c.brushes, &mut c.gradients, &mut c.palettes, &mut c.patterns, &mut c.dynamics, &mut c.mypaint_brushes, &mut c.fonts, &mut c.presets, &mut c.document_history, &mut c.buffers, &mut c.templates, &mut c.error_console, &mut c.dashboard, &mut c.device_status, &mut c.images, &mut c.hide_docks]
+}
+
+thread_local! {
+    /// Each input device's own tool, colours and options (GIMP's `devicerc`).
+    static DEVICES: RefCell<std::collections::BTreeMap<&'static str, work_state::State>> = const { RefCell::new(std::collections::BTreeMap::new()) };
+}
+
+/// The pointer changed from `from` to `to`: each keeps its own tool.
+fn switch_device(from: &'static str, to: &'static str) {
+    if no_document() {
+        return;
+    }
+    DEVICES.with_borrow_mut(|d| d.insert(from, session().tool_state()));
+    let state = DEVICES.with_borrow(|d| d.get(to).cloned()).unwrap_or_else(|| work_state::load(&format!("device.{to}")));
+    if !state.is_empty() {
+        session().restore_tool_state(&state);
+        refresh_model();
+    }
+}
+
+/// The view toggles of a new image start as they were left.
+const VIEW_TOGGLES: [(fn(&app_core::Model) -> bool, fn(bool) -> Intent); 10] = [
+    (|m| m.show_selection, Intent::ShowSelection),
+    (|m| m.show_grid, Intent::ShowGrid),
+    (|m| m.snap_to_grid, Intent::SnapToGrid),
+    (|m| m.snap_to_canvas, Intent::SnapToCanvas),
+    (|m| m.snap_to_path, Intent::SnapToPath),
+    (|m| m.snap_to_bbox, Intent::SnapToBbox),
+    (|m| m.snap_to_equidistance, Intent::SnapToEquidistance),
+    (|m| m.snap_to_guides, Intent::SnapToGuides),
+    (|m| m.show_all, Intent::ShowAll),
+    (|m| !m.hide_guides, Intent::ShowGuides),
+];
+
+fn restore_view(s: &Session) {
+    let Some(saved) = prefs::get("layout.view") else { return };
+    for ((get, set), bit) in VIEW_TOGGLES.iter().zip(saved.chars()) {
+        let on = bit == '1';
+        if get(&s.model()) != on {
+            s.dispatch(set(on));
+        }
+    }
+}
+
+/// What the program remembers between runs: tools, colours, panels, window and view toggles.
+fn save_work_state() {
+    let flag = |b: bool| if b { '1' } else { '0' };
+    if !no_document() {
+        work_state::save("state", &session().tool_state());
+        let m = model();
+        prefs::set("layout.view", Some(&VIEW_TOGGLES.iter().map(|t| flag((t.0)(&m))).collect::<String>()));
+        DEVICES.with_borrow_mut(|d| {
+            d.insert(global::<LastDevice>().get_untracked().0, session().tool_state());
+            d.iter().for_each(|(name, state)| work_state::save(&format!("device.{name}"), state));
+        });
+    }
+    let mut chrome = global::<Chrome>().get_untracked();
+    prefs::set("layout.chrome", Some(&chrome_flags(&mut chrome).iter().map(|b| flag(**b)).collect::<String>()));
+    prefs::set("layout.folded", Some(&global::<Folded>().get_untracked().0.to_string()));
+    prefs::set("layout.side-width", Some(&global::<SideWidth>().get_untracked().0.to_string()));
+    if let Some(w) = MAIN_WINDOW.with_borrow(|w| w.as_ref().and_then(|w| w.state())) {
+        let b = w.placement.bounds;
+        let maximized = u8::from(w.placement.mode == nsh_core::desktop::WindowMode::Maximized);
+        prefs::set("layout.window", Some(&format!("{},{},{},{},{maximized}", b.origin.x.0, b.origin.y.0, b.size.width.0, b.size.height.0)));
+    }
+}
+
+fn restore_layout() {
+    if let Some(saved) = prefs::get("layout.chrome") {
+        set_chrome(|c| chrome_flags(c).into_iter().zip(saved.chars()).for_each(|(b, v)| *b = v == '1'));
+    }
+    if let Some(folded) = prefs::get("layout.folded").and_then(|v| v.parse().ok()) {
+        global::<Folded>().set(Folded(folded));
+    }
+    if let Some(width) = prefs::get("layout.side-width").and_then(|v| v.parse().ok()) {
+        global::<SideWidth>().set(SideWidth(width));
+    }
+}
+
+thread_local! {
+    /// The program's window, to read and restore where it was.
+    static MAIN_WINDOW: RefCell<Option<nsh_core::element::desktop::WindowRef>> = const { RefCell::new(None) };
+}
+
+/// Called while the window renders; the first time it goes back to its saved place.
+fn keep_window() {
+    let window = nsh_core::element::desktop::current_window();
+    if MAIN_WINDOW.replace(Some(window.clone())).is_some() {
+        return;
+    }
+    let saved = prefs::get("layout.window").map(|v| v.split(',').filter_map(|n| n.parse::<f32>().ok()).collect::<Vec<_>>());
+    if let Some(&[x, y, w, h, maximized]) = saved.as_deref() {
+        let mut placement = nsh_core::desktop::WindowPlacement::default();
+        placement.bounds = nsh_core::Bounds::new(nsh_core::geometry::point(px(x), px(y)), nsh_core::Size::new(px(w), px(h)));
+        if maximized == 1.0 {
+            placement.mode = nsh_core::desktop::WindowMode::Maximized;
+        }
+        window.set_placement(placement);
+    }
+}
+
+fn quit_program() {
+    save_work_state();
+    nsh_core::element::desktop::quit();
 }
 
 fn set_chrome(f: impl FnOnce(&mut Chrome)) {
@@ -1232,7 +1373,7 @@ fn request_close() {
     if workspace().tabs().iter().any(|t| t.dirty) {
         ask_close(CloseTarget::Window);
     } else {
-        nsh_core::element::desktop::quit();
+        quit_program();
     }
 }
 
@@ -1360,7 +1501,7 @@ fn confirm_close() {
         }
         CloseTarget::AllTabs => close_every_tab(),
         CloseTarget::Revert(i) => revert(i),
-        CloseTarget::Window => nsh_core::element::desktop::quit(),
+        CloseTarget::Window => quit_program(),
     }
 }
 
@@ -1831,6 +1972,7 @@ fn tool_touch(e: &nsh_core::TouchEvent) {
         _ => "Touch",
     };
     if global::<LastDevice>().get_untracked().0 != device {
+        switch_device(global::<LastDevice>().get_untracked().0, device);
         global::<LastDevice>().set(LastDevice(device));
     }
     global::<Hover>().set(Hover(match e.phase {
@@ -8240,23 +8382,107 @@ fn preferences_dialog() -> impl IntoElement {
         hex_field(label, move || global::<CheckColors>().get().0[at], move |c| set_preference(key, &format!("{c:06x}")))
     };
     let title = |t: &'static str| text(move || t).text_color(rgb(MUTED()));
+    let general = move || {
+        view()
+            .flex_col()
+            .gap(px(GAP))
+            .child(title("Theme"))
+            .child(choice("theme", &THEMES.map(|t| t.0), || {
+                let _ = global::<ThemeGen>().get();
+                THEMES.iter().position(|t| t.1 == theme::mode()).unwrap_or(0)
+            }))
+            .child(title("Transparency"))
+            .child(choice("check-type", &CHECK_KINDS, || global::<Checks>().get().0))
+            .child(title("Check size"))
+            .child(choice("check-size", &CHECK_SIZES, || global::<Checks>().get().1))
+            .child(when(|| global::<Checks>().get().0 == 6, move || {
+                view().flex_col().gap(px(GAP)).child(custom("check-color1", "Checks color 1", 0)).child(custom("check-color2", "Checks color 2", 1))
+            }))
+    };
+    let tab = |i: u8, label: &'static str| radio_chip(move || label.into(), move || global::<PrefsTab>().get().0 == i, move || global::<PrefsTab>().set(PrefsTab(i)));
+    let page = |i: u8| move || global::<PrefsTab>().get().0 == i;
     let p = panel()
         .min_w(px(DIALOG_W))
         .child(text(|| "Preferences").text_color(rgb(TEXT())))
-        .child(title("Theme"))
-        .child(choice("theme", &THEMES.map(|t| t.0), || {
-            let _ = global::<ThemeGen>().get();
-            THEMES.iter().position(|t| t.1 == theme::mode()).unwrap_or(0)
-        }))
-        .child(title("Transparency"))
-        .child(choice("check-type", &CHECK_KINDS, || global::<Checks>().get().0))
-        .child(title("Check size"))
-        .child(choice("check-size", &CHECK_SIZES, || global::<Checks>().get().1))
-        .child(when(|| global::<Checks>().get().0 == 6, move || {
-            view().flex_col().gap(px(GAP)).child(custom("check-color1", "Checks color 1", 0)).child(custom("check-color2", "Checks color 2", 1))
-        }))
+        .child(radio_row().child(tab(0, "Interface")).child(tab(1, "New Image")).child(tab(2, "Image Grid")).child(tab(3, "Resources")))
+        .child(when(page(0), general))
+        .child(when(page(1), new_image_preferences))
+        .child(when(page(2), grid_preferences))
+        .child(when(page(3), resource_preferences))
         .child(view().flex_row().justify_end().child(chip(|| "Close".into(), || false, close)));
     overlay(|| global::<PrefsOpen>().get().0, "Preferences", close, p)
+}
+
+/// The tab of the Preferences dialog being shown.
+#[derive(Clone, Default, PartialEq)]
+struct PrefsTab(u8);
+
+/// A number kept in the preferences under `key`; `fallback` is shown while it is not set.
+fn pref_number(label: &'static str, key: &'static str, fallback: f64, min: f64, max: f64) -> impl IntoElement {
+    let read = move || {
+        let _ = global::<ShortcutGen>().get();
+        Some(prefs::get(key).and_then(|v| v.parse().ok()).unwrap_or(fallback))
+    };
+    named_number_field(Some(label.into()), FIELD_L, read, Some(min), Some(max), move |v: f64| set_preference(key, &v.to_string()))
+}
+
+/// GIMP's Default New Image: what File > New starts from.
+fn new_image_preferences() -> impl IntoElement {
+    let choice = |key: &'static str, labels: &[&'static str]| {
+        let mut row = radio_row();
+        for (i, &label) in labels.iter().enumerate() {
+            let current = move || {
+                let _ = global::<ShortcutGen>().get();
+                prefs::get(key).and_then(|v| v.parse::<usize>().ok()).unwrap_or(0) == i
+            };
+            row = row.child(radio_chip(move || label.into(), current, move || set_preference(key, &i.to_string())));
+        }
+        row
+    };
+    view()
+        .flex_col()
+        .gap(px(GAP))
+        .child(pref_number("Width (px)", "new-width", 1920.0, 1.0, 524_288.0))
+        .child(pref_number("Height (px)", "new-height", 1080.0, 1.0, 524_288.0))
+        .child(pref_number("Resolution (ppi)", "new-resolution", 300.0, 1.0, 1_048_576.0))
+        .child(choice("new-fill", &NEW_FILLS.map(|f| f.0)))
+        .child(choice("new-gray", &["RGB color", "Grayscale"]))
+}
+
+fn grid_preferences() -> impl IntoElement {
+    let mut styles = radio_row();
+    for (i, label) in ["Intersections", "Dots", "Dashes", "Double dashes", "Solid"].into_iter().enumerate() {
+        let current = move || {
+            let _ = global::<ShortcutGen>().get();
+            prefs::get("grid-style").and_then(|v| v.parse::<usize>().ok()).unwrap_or(4) == i
+        };
+        styles = styles.child(radio_chip(move || label.into(), current, move || set_preference("grid-style", &i.to_string())));
+    }
+    view()
+        .flex_col()
+        .gap(px(GAP))
+        .child(styles)
+        .child(pref_number("Spacing X", "grid-xspacing", 10.0, 1.0, 524_288.0))
+        .child(pref_number("Spacing Y", "grid-yspacing", 10.0, 1.0, 524_288.0))
+        .child(pref_number("Offset X", "grid-xoffset", 0.0, -524_288.0, 524_288.0))
+        .child(pref_number("Offset Y", "grid-yoffset", 0.0, -524_288.0, 524_288.0))
+        .child(hex_field(
+            "Grid color",
+            || {
+                let _ = global::<ShortcutGen>().get();
+                prefs::get("grid-color").and_then(|v| u32::from_str_radix(&v, 16).ok()).unwrap_or(0)
+            },
+            |c| set_preference("grid-color", &format!("{c:06x}")),
+        ))
+}
+
+/// GIMP's System Resources: the undo history's limits. Applies to images opened afterwards.
+fn resource_preferences() -> impl IntoElement {
+    view()
+        .flex_col()
+        .gap(px(GAP))
+        .child(pref_number("Minimum undo levels", "undo-levels", 5.0, 0.0, 1024.0))
+        .child(pref_number("Maximum undo memory (MB)", "undo-size", work_state::default_undo_mb() as f64, 0.0, 1_048_576.0))
 }
 
 /// File > Open as Layers: the picked files' layers go onto the current image.
@@ -11370,9 +11596,11 @@ pub fn App() -> impl IntoElement {
             global::<ThemeGen>().set(ThemeGen(global::<ThemeGen>().get_untracked().0 + 1));
         }
     });
-    if let Some(path) = INITIAL_OPEN.lock().unwrap().take() {
-        spawn_detached(open_paths(vec![path]));
+    let initial = std::mem::take(&mut *INITIAL_OPEN.lock().unwrap());
+    if !initial.is_empty() {
+        spawn_detached(open_paths(initial));
     }
+    restore_layout();
     let scenario_mode = std::env::var_os("CANVAS_SCENARIO").is_some();
     let scenario: Rc<RefCell<Option<Scenario>>> = Rc::new(RefCell::new(scenario_mode.then(|| Scenario::new(&session()))));
     let start: Rc<Cell<Option<Instant>>> = Rc::default();
@@ -11409,6 +11637,7 @@ pub fn App() -> impl IntoElement {
         })
         .on_close_press(|_| request_close())
         .content(move || {
+        keep_window();
         let on_ready = on_ready.clone();
         each(|| vec![global::<ThemeGen>().get().0], |g: &u32| *g, move |_g, _i| {
         let on_ready = on_ready.clone();

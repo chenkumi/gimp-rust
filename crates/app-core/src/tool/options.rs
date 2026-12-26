@@ -92,6 +92,11 @@ pub struct ToolOptions {
 }
 
 impl ToolOptions {
+    /// Every set option, for saving.
+    pub fn iter(&self) -> impl Iterator<Item = (&String, &Value)> {
+        self.values.iter()
+    }
+
     /// Every option at its default (options without a default are left unset).
     pub fn defaults(specs: &[ToolOptionSpec]) -> Self {
         let mut o = Self::default();

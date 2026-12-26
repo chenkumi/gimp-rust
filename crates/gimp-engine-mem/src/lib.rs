@@ -388,6 +388,10 @@ struct TaskInner {
 
 struct Inner {
     undo_size: AtomicU64,
+    /// 超過記憶體上限時仍至少保留的復原步數(`undo-levels`)。
+    undo_levels: AtomicU64,
+    /// 新影像的格線(GIMP 的 Default Image Grid)。
+    default_grid: Mutex<gimp_engine::Grid>,
     docs: Mutex<HashMap<DocId, Arc<DocSlot>>>,
     tasks: Mutex<HashMap<TaskId, Arc<TaskInner>>>,
     subs: Mutex<Vec<Subscriber>>,
@@ -466,6 +470,8 @@ impl MemEngine {
                 brushes: brush::BrushLibrary::default(),
                 formats: builtin_formats(),
                 undo_size: AtomicU64::new(history::default_size()),
+                undo_levels: AtomicU64::new(history::MIN_STEPS as u64),
+                default_grid: Mutex::default(),
                 next_doc: AtomicU64::new(1),
                 next_tx: AtomicU64::new(1),
                 next_task: AtomicU64::new(1),
@@ -772,6 +778,21 @@ impl MemEngine {
         self.inner.undo_size.store(bytes, Ordering::Relaxed);
     }
 
+    /// 沒有偏好設定時的復原記憶體上限(位元組)。
+    pub fn default_undo_size() -> u64 {
+        history::default_size()
+    }
+
+    /// 復原歷史至少保留的步數;下一次提交起生效。
+    pub fn set_undo_levels(&self, steps: u64) {
+        self.inner.undo_levels.store(steps, Ordering::Relaxed);
+    }
+
+    /// 之後用 `NewDocument` 建立的影像採用的格線(開啟的檔案仍用 GIMP 的內建預設,GIMP 則也套用這個設定)。
+    pub fn set_default_grid(&self, grid: gimp_engine::Grid) {
+        *self.inner.default_grid.lock().unwrap() = grid;
+    }
+
     /// 合成後的整張圖(RGBA8 非預乘),給匯出與測試用。
     pub fn flatten(&self, doc: DocId) -> Result<PixelBuffer> {
         let slot = self.inner.slot(doc)?;
@@ -948,7 +969,8 @@ impl Inner {
         // 超過上限:最舊的一步併進起點。
         let limit = self.undo_size.load(Ordering::Relaxed);
         let mut total: u64 = core.steps.iter().map(|s| s.bytes).sum();
-        while core.steps.len() > history::MAX_STEPS || (core.steps.len() > history::MIN_STEPS && total > limit) {
+        let levels = self.undo_levels.load(Ordering::Relaxed) as usize;
+        while core.steps.len() > history::MAX_STEPS || (core.steps.len() > levels && total > limit) {
             let oldest = core.steps.remove(0);
             total -= oldest.bytes;
             (core.initial, core.initial_id) = (oldest.after, oldest.id);
@@ -1175,7 +1197,7 @@ impl Inner {
                     active: None,
                     selection: None,
                     guides: vec![],
-                    grid: Default::default(),
+                    grid: self.default_grid.lock().unwrap().clone(),
                     resolution,
                     unit,
                     comment: String::new(),
