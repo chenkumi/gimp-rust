@@ -276,10 +276,10 @@
 
 - [x] View:自訂縮放倍率(P1・S)
 - [x] View:輸入任意角度旋轉視圖(P1・S)
-- [ ] Edit:Paste as Single Layer(含原地)(P2・S)
+- [x] Edit:Paste as Single Layer(含原地)(P2・S) (剪貼簿本來就只有一層,Edit > Paste 即是)
 - [x] Image:Save Color Profile to File(P2・S)
 - [x] Image:Use sRGB Profile(P2・S)
-- [ ] Layer:Revert Rasterize(P2・S)
+- [x] Layer:Revert Rasterize(P2・S) (只在本次開啟期間有效,XCF 不記)
 - [x] View:Show Menubar、Show Scrollbars(P2・S)
 - [x] View:色彩管理開關(P2・S)
 - [x] Help:About(P2・S)

@@ -682,6 +682,8 @@ pub enum Intent {
     RotateImageBy(f32),
     /// Layer > Rasterize, on the selected text layers.
     Rasterize,
+    /// Layer > Revert Rasterize, on the active layer.
+    RevertRasterize,
     /// Layer > Transform > Flip on the active layer (the whole layer, whatever the selection).
     FlipLayer { horizontal: bool },
     /// Layer > Transform > Rotate on the active layer, around the layer's centre.
@@ -1035,6 +1037,7 @@ impl Intent {
             Intent::RotateImage(_) => "rotate-image",
             Intent::RotateImageBy(_) => "rotate-image-by",
             Intent::Rasterize => "rasterize",
+            Intent::RevertRasterize => "revert-rasterize",
             Intent::FlipLayer { .. } => "flip-layer",
             Intent::RotateLayer(_) => "rotate-layer",
             Intent::CropToSelection => "crop-to-selection",
@@ -3711,6 +3714,11 @@ impl Session {
             Intent::RotateImage(rotation) => self.host().edit("Rotate Image", Command::RotateImage { doc, rotation }),
             Intent::RotateImageBy(degrees) => self.host().edit("Rotate Image", Command::RotateImageBy { doc, degrees, interpolation: Default::default() }),
             // `layers_rasterize_cmd_callback`: the selected layers that can be rasterized.
+            Intent::RevertRasterize => {
+                if let Some(l) = m.layers.iter().find(|l| l.active) {
+                    self.host().edit("Revert Rasterize", Command::RevertRasterize { doc, layer: l.id });
+                }
+            }
             Intent::Rasterize => {
                 let commands: Vec<Command> = m.layers.iter().filter(|l| (l.selected || l.active) && (l.text.is_some() || l.link)).map(|l| Command::Rasterize { doc, layer: l.id }).collect();
                 if commands.is_empty() {

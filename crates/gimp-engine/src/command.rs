@@ -1059,6 +1059,9 @@ pub enum Command {
     TransformImage { doc: DocId, matrix: Projective, interpolation: Interpolation, resize: TransformResize },
     /// *Layer > Rasterize*:文字圖層變成一般點陣圖層。
     Rasterize { doc: DocId, layer: LayerId },
+    /// *Layer > Revert Rasterize*:點陣化過的文字 / 連結圖層變回原來的種類,像素依文字或來源重畫(之後畫上去的不留)。
+    /// 只在這次開啟期間有效:XCF 不記點陣化前的資料。
+    RevertRasterize { doc: DocId, layer: LayerId },
     /// 翻轉一個圖層(*Layer > Transform > Flip*,`gimp_item_flip`):整個圖層(**不看選取**,與翻轉工具不同)以圖層中心為軸。
     FlipLayer { doc: DocId, layer: LayerId, horizontal: bool },
     /// 旋轉一個圖層(*Layer > Transform > Rotate 90° …*,`gimp_item_rotate`):整個圖層(不看選取)繞圖層中心轉,圖層可超出畫布。

@@ -4959,6 +4959,7 @@ fn layer_menu_entries() -> Vec<Entry> {
         ),
         intent_entry("Layer to image size", Intent::LayersToImageSize),
         intent_entry("Rasterize", Intent::Rasterize),
+        intent_entry("Revert Rasterize", Intent::RevertRasterize),
         intent_entry("Reload linked layer", Intent::ReloadLinkLayer),
         intent_entry("Resize layers to selection", Intent::LayersToSelection),
         intent_entry("Crop to content", Intent::CropLayerToContent),

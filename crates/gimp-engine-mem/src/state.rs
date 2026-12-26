@@ -49,6 +49,15 @@ pub struct FloatOrigin {
     pub area: Rect,
 }
 
+/// 文字或連結圖層點陣化前的樣子。
+pub struct Rasterized {
+    pub kind: gimp_engine::LayerKind,
+    pub text: Option<Arc<gimp_engine::TextParams>>,
+    pub link: Option<Arc<Link>>,
+    /// 點陣化當時的大小(連結圖層的 `rendered` 是照它排的)。
+    pub size: Size,
+}
+
 #[derive(Clone)]
 pub struct Layer {
     pub id: LayerId,
@@ -84,6 +93,8 @@ pub struct Layer {
     pub vector: Option<Arc<crate::vector::Vector>>,
     /// 連結圖層的來源。
     pub link: Option<Arc<Link>>,
+    /// 點陣化前的內容(Revert Rasterize 用)。
+    pub rasterized: Option<Arc<Rasterized>>,
     /// 所在的群組(`kind == Group` 的圖層)。`State.layers` 是依樹狀前序攤平的清單:群組後面緊接著它的所有後代,見 `group.rs`。
     pub parent: Option<LayerId>,
     /// 只出現在 `projected()` 的結果裡:要和下方圖層一起合成的穿透群組內容(由上到下)。合成時先存下群組下方的累加結果,
@@ -242,6 +253,7 @@ impl Layer {
             text: None,
             vector: None,
             link: None,
+            rasterized: None,
             parent: None,
             pass: None,
         }

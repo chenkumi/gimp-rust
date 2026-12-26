@@ -415,6 +415,7 @@ pub fn label_of(cmd: &Command) -> String {
         Command::RotateImageBy { .. } => "Rotate Image",
         Command::TransformImage { .. } => "Transform Image",
         Command::Rasterize { .. } => "Rasterize Layers",
+        Command::RevertRasterize { .. } => "Revert Rasterize",
         Command::FlipLayer { horizontal: true, .. } => "Flip Layer Horizontally",
         Command::FlipLayer { .. } => "Flip Layer Vertically",
         Command::RotateLayer { rotation: gimp_engine::Rotation::Cw90, .. } => "Rotate Layer 90° clockwise",
@@ -632,6 +633,7 @@ fn supports_16_bit(cmd: &Command) -> bool {
         | Command::RotateImageBy { .. }
         | Command::TransformImage { .. }
         | Command::Rasterize { .. }
+        | Command::RevertRasterize { .. }
         | Command::FlipLayer { .. }
         | Command::RotateLayer { .. }
         | Command::Crop { .. }
@@ -770,6 +772,7 @@ fn supports_float(cmd: &Command) -> bool {
             | Command::RotateImageBy { .. }
             | Command::TransformImage { .. }
             | Command::Rasterize { .. }
+            | Command::RevertRasterize { .. }
             | Command::FlipLayer { .. }
             | Command::RotateLayer { .. }
             | Command::Crop { .. }
@@ -1974,6 +1977,23 @@ fn apply_inner(work: &mut Work, cmd: Command, env: &Env<'_>) -> Result<CommandOu
             }
             crate::imgxform::rasterize(l);
             work.mark_structure();
+        }
+        Command::RevertRasterize { layer, .. } => {
+            let l = work.state.layer_mut(layer).ok_or(EngineError::LayerNotFound(env.doc, layer))?;
+            let Some(was) = l.rasterized.take() else { return Err(EngineError::NotAllowed("the layer was not rasterized".into())) };
+            (l.kind, l.generation) = (was.kind.clone(), crate::state::next_gen());
+            if let Some(link) = &was.link {
+                (l.tiles, l.size) = (link.rendered.clone(), was.size);
+                l.link = Some(link.clone());
+                let rect = l.doc_rect();
+                work.mark_dirty(rect);
+            }
+            work.mark_structure();
+            if let Some(text) = was.text.clone() {
+                let l = work.state.layer_mut(layer).expect("checked");
+                l.text = Some(text.clone());
+                return apply_inner(work, Command::SetText { doc: env.doc, layer, text: (*text).clone() }, env);
+            }
         }
         Command::FlipLayer { layer, horizontal, .. } => {
             let l = work.state.layer_mut(layer).ok_or(EngineError::LayerNotFound(env.doc, layer))?;
