@@ -26,7 +26,7 @@ mod link_watch;
 pub mod new_image;
 pub mod workspace;
 pub use workspace::{Tab, Workspace};
-pub use gimp_engine_mem::{buffer_names, delete_buffer, load_plugins, PrintImage};
+pub use gimp_engine_mem::{is_xcf_path, buffer_names, delete_buffer, load_plugins, PrintImage};
 pub mod system_clipboard;
 pub mod ants;
 pub mod brush_spec;
@@ -1468,7 +1468,7 @@ impl Session {
         // channels, paths, parasites), so overwriting it silently would lose that data. Save asks for a file instead.
         let session = Self::from_document(engine, doc, events, (w, h));
         recent::add(&path);
-        if !path.extension().is_some_and(|e| e.eq_ignore_ascii_case("xcf")) {
+        if !gimp_engine_mem::is_xcf_path(&path) {
             *session.0.source.lock().unwrap() = Some(path);
         }
         Ok(session)

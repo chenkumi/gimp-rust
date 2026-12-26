@@ -43,6 +43,7 @@ fn builtin_formats() -> Vec<Arc<dyn FileFormat>> {
         Arc::new(png_format::PngFormat), Arc::new(raster_formats::JpegFormat), Arc::new(raster_formats::WebpFormat),
         Arc::new(bmp_format::BmpFormat), Arc::new(tiff_format::TiffFormat), Arc::new(gif_format::GifFormat),
         Arc::new(psd_format::PsdFormat), Arc::new(psd_format::PsbFormat), Arc::new(xcf::XcfFormat),
+        Arc::new(xcf_compressed::CompressedXcf(xcf_compressed::Compression::Gzip)), Arc::new(xcf_compressed::CompressedXcf(xcf_compressed::Compression::Bzip2)), Arc::new(xcf_compressed::CompressedXcf(xcf_compressed::Compression::Xz)),
         Arc::new(TgaFormat), Arc::new(QoiFormat), Arc::new(PbmFormat), Arc::new(PgmFormat), Arc::new(PpmFormat), Arc::new(PamFormat), Arc::new(IcoFormat),
     ]
 }
@@ -72,6 +73,7 @@ pub fn file_formats() -> Vec<FormatEntry> {
                 "psd" => "Photoshop image",
                 "psb" => "Photoshop large document",
                 "xcf" => "GIMP image",
+                "xcf-gz" | "xcf-bz2" | "xcf-xz" => "Compressed GIMP image",
                 "tga" => "TarGA image",
                 "qoi" => "QOI image",
                 "pbm" => "PBM image",
@@ -164,7 +166,9 @@ mod mode;
 mod png_format;
 mod raster_formats;
 mod xcf;
+mod xcf_compressed;
 mod xcf_filters;
+pub use xcf_compressed::is_xcf_path;
 mod polygon;
 mod preview;
 mod transform;
@@ -913,7 +917,7 @@ impl Inner {
         let (promote, add_alpha) = (on("import-promote-float"), on("import-add-alpha"));
         let doc = slot.id;
         let info = slot.snapshot.read().unwrap().clone();
-        if !(promote || add_alpha) || info.colormap.is_some() || path.extension().is_some_and(|e| e.eq_ignore_ascii_case("xcf")) {
+        if !(promote || add_alpha) || info.colormap.is_some() || is_xcf_path(path) {
             return Ok(());
         }
         let rasters = info.layers.iter().filter(|l| matches!(l.kind, gimp_engine::LayerKind::Raster));
@@ -1316,6 +1320,10 @@ impl Inner {
                 let simulation = loaded.simulation.clone();
                 let mut st = self.with_effects(state_from_loaded(loaded)?, DocId(0))?;
                 st.name = path.file_stem().and_then(|s| s.to_str()).unwrap_or("Untitled").to_owned();
+                // `name.xcf.gz` 的名稱是 `name`。
+                if is_xcf_path(&path) && st.name.to_ascii_lowercase().ends_with(".xcf") {
+                    st.name.truncate(st.name.len() - 4);
+                }
                 let slot = self.make_slot(st, true);
                 {
                     let mut core = slot.core.lock().unwrap();

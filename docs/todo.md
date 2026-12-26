@@ -222,7 +222,7 @@
 - [ ] JPEG 2000(P2・M)
 - [ ] DDS(P2・M)
 - [ ] PCX 與多頁 DCX(P2・M)
-- [ ] XCF 壓縮檔(.xcf.gz 等)(P2・M)
+- [x] XCF 壓縮檔(.xcf.gz 等)(P2・M)
 
 **少用或舊格式**
 

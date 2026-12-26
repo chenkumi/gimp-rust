@@ -1696,7 +1696,7 @@ fn overwrite_source() {
 struct Mismatch(Option<bool>);
 
 fn is_xcf(path: &std::path::Path) -> bool {
-    path.extension().is_some_and(|e| e.eq_ignore_ascii_case("xcf"))
+    app_core::is_xcf_path(path)
 }
 
 fn mismatch_dialog() -> impl IntoElement {
@@ -1730,7 +1730,7 @@ fn save_copy() {
             .title("Save a Copy")
             .button_label("Save")
             .file_name(format!("{} copy.xcf", model().doc_name))
-            .filter(FileFilter::new("GIMP image", ["xcf"]))
+            .filter(FileFilter::new("GIMP image", ["xcf", "gz", "bz2", "xz", "xcfgz", "xcfbz2", "xcfxz"]))
             .save_file()
             .await;
         match picked {
@@ -7908,7 +7908,7 @@ fn save_xcf_as() {
             .title("Save as XCF")
             .button_label("Save")
             .file_name(format!("{}.xcf", model().doc_name))
-            .filter(FileFilter::new("GIMP image", ["xcf"]))
+            .filter(FileFilter::new("GIMP image", ["xcf", "gz", "bz2", "xz", "xcfgz", "xcfbz2", "xcfxz"]))
             .save_file()
             .await;
         match picked {
