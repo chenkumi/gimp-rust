@@ -8057,6 +8057,33 @@ fn animation_filter(op: gimp_engine::command::AnimationOp) {
     }
 }
 
+/// Colors > Components > Decompose / Compose: the images go into new tabs.
+fn open_images(label: &str, images: gimp_engine::Result<Vec<Session>>) {
+    match images {
+        Ok(images) => images.into_iter().for_each(|s| {
+            prepare_session(&s);
+            workspace().add(s);
+        }),
+        Err(e) => global::<FileStatus>().set(FileStatus(format!("{label} failed: {e}"))),
+    }
+}
+
+const COLOR_MODELS: &[&str] = &["RGB", "RGBA", "Alpha", "HSV", "HSL", "CMYK", "LAB", "LCH", "YCbCr ITU R470", "YCbCr ITU R709"];
+
+fn decompose_form() {
+    use FieldKind::{Choice, Switch};
+    open_form("Decompose", vec![field("Color model", Choice(COLOR_MODELS), 0.0), field("Decompose to layers", Switch, 1.0)], |v| {
+        let Some(layer) = active_layer() else { return };
+        open_images("Decompose", session().decompose(layer.id, v[0] as u32, v[1] != 0.0));
+    });
+}
+
+fn compose_form() {
+    open_form("Compose", vec![field("Color model", FieldKind::Choice(COLOR_MODELS), 0.0)], |v| {
+        open_images("Compose", session().new_images(|doc| gimp_engine::Command::Compose { doc, kind: v[0] as u32 }));
+    });
+}
+
 fn animation_entries() -> Vec<Entry> {
     use gimp_engine::command::AnimationOp as Op;
     [("Optimize (for GIF)", Op::Optimize), ("Optimize (Difference)", Op::OptimizeDifference), ("Unoptimize", Op::Unoptimize), ("Remove Backdrop", Op::RemoveBackdrop), ("Find Backdrop", Op::FindBackdrop)]
@@ -12299,6 +12326,13 @@ fn colors_entries() -> Vec<Entry> {
         Entry::Sub(
             "Components".to_owned(),
             vec![
+                entry("Decompose…", decompose_form),
+                entry("Compose…", compose_form),
+                entry("Recompose", || {
+                    if let Err(e) = session().recompose() {
+                        global::<FileStatus>().set(FileStatus(format!("Recompose failed: {e}")));
+                    }
+                }),
                 color_filter("Channel Mixer", "cm", "gimp:channel-mixer", &mixer, vec![color_toggle("cm", "preserve-luminosity", "Preserve luminosity", false)]),
                 color_filter("Extract Component", "extract", "gimp:extract-component", &[], vec![
                     color_choice("extract", "component", "Component", 0.0, &component),

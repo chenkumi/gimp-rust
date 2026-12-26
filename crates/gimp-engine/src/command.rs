@@ -1153,6 +1153,12 @@ pub enum Command {
     /// 新增或移除圖層遮罩。
     /// `invert`:建立後反相(`layer-add-mask-invert`);移除遮罩時忽略。
     SetLayerMask { doc: DocId, layer: LayerId, mask: Option<MaskInit>, invert: bool },
+    /// Colors > Components > Decompose:把圖層拆成灰階分量,開成新影像(`as_layers`:一張多層;否則每分量一張)。
+    Decompose { doc: DocId, layer: LayerId, kind: u32, as_layers: bool },
+    /// Colors > Components > Compose:目前影像的圖層依序當各分量,合成新的 RGB 影像。
+    Compose { doc: DocId, kind: u32 },
+    /// Colors > Components > Recompose:把 `rgba` 寫回原圖層(`keep_alpha`:沿用圖層原本的 alpha)。
+    ReplacePixels { doc: DocId, layer: LayerId, size: Size, rgba: std::sync::Arc<Vec<u8>>, keep_alpha: bool },
     /// Filters > Enhance > Wavelet Decompose:把圖層拆成 `scales` 個細節層(Grain merge)與一個剩餘層。
     WaveletDecompose { doc: DocId, layer: LayerId, scales: u32, create_group: bool, create_masks: bool },
     /// Layer > Mask > Apply Layer Mask:遮罩乘進 Alpha 色版後移除(沒有 Alpha 色版時先加上)。

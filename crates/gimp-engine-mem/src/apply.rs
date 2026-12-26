@@ -505,6 +505,7 @@ pub fn label_of(cmd: &Command) -> String {
         Command::MoveSelectedPixels { .. } => "Move Selection",
         Command::NewLayerFromVisible { .. } => "New from Visible",
         Command::WaveletDecompose { .. } => "Wavelet Decompose",
+        Command::ReplacePixels { .. } => "Recompose",
         Command::CropLayerToContent { .. } => "Crop Layer to Content",
         Command::CropImageToContent { .. } => "Resize Image",
         Command::Paste { floating: true, .. } | Command::PasteInto { .. } | Command::PasteNamed { floating: true, .. } => "Paste",
@@ -1610,6 +1611,22 @@ fn apply_inner(work: &mut Work, cmd: Command, env: &Env<'_>) -> Result<CommandOu
             }
             work.mark_dirty(Rect::new(offset.x, offset.y, size.w, size.h));
             work.mark_structure();
+        }
+        Command::ReplacePixels { doc, layer, size, rgba, keep_alpha } => {
+            let source = work.layer(layer, doc)?;
+            if source.size != size || source.bpp != 4 || source.raw || rgba.len() != size.w as usize * size.h as usize * 4 {
+                return Err(EngineError::NotAllowed("the source layer has changed since it was decomposed".into()));
+            }
+            let mut data = rgba.as_ref().clone();
+            if keep_alpha {
+                for (new, old) in data.chunks_exact_mut(4).zip(crate::layer_pixels(source).data.chunks_exact(4)) {
+                    new[3] = old[3];
+                }
+            }
+            let offset = source.offset;
+            let target = work.state.layer_mut(layer).ok_or(EngineError::LayerNotFound(doc, layer))?;
+            crate::imgxform::set_pixels(target, size, &data);
+            work.mark_dirty(Rect::new(offset.x, offset.y, size.w, size.h));
         }
         Command::AddLayer { name, kind, at, .. } => {
             if !matches!(kind, LayerKind::Raster | LayerKind::Group) {

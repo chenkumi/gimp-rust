@@ -180,6 +180,7 @@ mod xcf;
 mod avif_format;
 mod animation;
 mod dds_format;
+mod decompose;
 mod wavelet;
 mod heif_format;
 mod jp2_format;
@@ -1501,21 +1502,54 @@ impl Inner {
             Command::Animation { doc, op } => {
                 let slot = self.slot(doc)?;
                 let st = slot.core.lock().unwrap().state().clone();
-                let frames: Vec<animation::Frame> = st.layers.iter().filter(|l| l.floating_of.is_none() && l.parent.is_none()).rev().map(|l| {
-                    let size = l.size;
-                    let mut rgba = vec![0u8; size.w as usize * size.h as usize * 4];
-                    for (i, p) in rgba.chunks_exact_mut(4).enumerate() {
-                        let (x, y) = (i as u32 % size.w, i as u32 / size.w);
-                        let s = STORE_TILE;
-                        if let Some(tile) = l.tiles.get(&TileCoord { tx: (x / s) as _, ty: (y / s) as _ }) {
-                            let at = ((y % s) * s + x % s) as usize * l.bpp;
-                            p.copy_from_slice(&px8(&tile[at..at + l.bpp], l.raw));
-                        }
-                    }
-                    animation::Frame { name: l.name.clone(), offset: l.offset, size, rgba }
-                }).collect();
+                let frames: Vec<animation::Frame> = st.layers.iter().filter(|l| l.floating_of.is_none() && l.parent.is_none()).rev()
+                    .map(|l| animation::Frame { name: l.name.clone(), offset: l.offset, size: l.size, rgba: layer_rgba8(l) })
+                    .collect();
                 let mut image = animation::run(&frames, st.size, op)?;
                 image.format = if st.format.is_gray() { gimp_engine::PixelFormat::GRAY_A8 } else { gimp_engine::PixelFormat::RGBA8 };
+                let slot = self.make_slot(state_from_loaded(image)?, false);
+                Ok(CommandOutcome { created_docs: vec![slot.id], ..Default::default() })
+            }
+            Command::Decompose { doc, layer, kind, as_layers } => {
+                let slot = self.slot(doc)?;
+                let st = slot.core.lock().unwrap().state().clone();
+                let source = st.layers.iter().find(|l| l.id == layer).ok_or(EngineError::LayerNotFound(doc, layer))?;
+                let kind = (kind as usize).min(decompose::KINDS.len() - 1);
+                let (label, names) = decompose::KINDS[kind];
+                if names.contains(&"alpha") && !source.has_alpha {
+                    return Err(EngineError::NotAllowed("this decomposition needs an alpha channel".into()));
+                }
+                let size = source.size;
+                let layers = decompose::split(&layer_rgba8(source), kind).into_iter().zip(names).map(|(data, name)| {
+                    let mut l = raster_formats::single_layer(size, data, false, None, None).layers.remove(0);
+                    l.name = (*name).to_owned();
+                    l
+                });
+                let image = |layers: Vec<_>| {
+                    let mut image = raster_formats::single_layer(size, vec![], false, None, Some(st.resolution));
+                    image.format = gimp_engine::PixelFormat::GRAY_A8;
+                    image.layers = layers;
+                    state_from_loaded(image)
+                };
+                let states = if as_layers { vec![(label, image(layers.collect())?)] } else { layers.zip(names).map(|(l, name)| Ok((*name, image(vec![l])?))).collect::<Result<Vec<_>>>()? };
+                let created_docs = states.into_iter().map(|(name, mut st)| {
+                    st.name = name.into();
+                    self.make_slot(st, false).id
+                }).collect();
+                Ok(CommandOutcome { created_docs, ..Default::default() })
+            }
+            Command::Compose { doc, kind } => {
+                let slot = self.slot(doc)?;
+                let st = slot.core.lock().unwrap().state().clone();
+                let kind = (kind as usize).min(decompose::KINDS.len() - 1);
+                let count = decompose::KINDS[kind].1.len();
+                let sources: Vec<_> = st.layers.iter().filter(|l| l.floating_of.is_none() && l.parent.is_none()).collect();
+                if sources.len() < count || sources[..count].iter().any(|l| l.size != st.size) {
+                    return Err(EngineError::NotAllowed(format!("compose needs {count} layers of the image size, one per channel from the top")));
+                }
+                let planes: Vec<Vec<u8>> = sources[..count].iter().map(|l| layer_rgba8(l)).collect();
+                let alpha = matches!(kind, 1 | 2);
+                let image = raster_formats::single_layer(st.size, decompose::join(&planes, kind), alpha, None, Some(st.resolution));
                 let slot = self.make_slot(state_from_loaded(image)?, false);
                 Ok(CommandOutcome { created_docs: vec![slot.id], ..Default::default() })
             }
@@ -1601,7 +1635,7 @@ fn doc_of(cmd: &Command) -> Option<DocId> {
         | AddEffect { doc, .. } | SetEffect { doc, .. } | SetEffectBlend { doc, .. } | RemoveEffect { doc, .. } | MoveEffect { doc, .. }
         | MergeEffects { doc, .. } | Select { doc, .. } | ApplyFilter { doc, .. } | Transform { doc, .. } | Warp { doc, .. } | Flip { doc, .. } | FloatSelection { doc, .. } | MoveSelectedPixels { doc, .. } | Paste { doc, .. } | PasteNamed { doc, .. } | CopyNamed { doc, .. } | FillSelectionOutline { doc, .. } | PasteInto { doc, .. } | Copy { doc, .. } | AnchorFloating { doc } | FloatingToLayer { doc } | CancelFloating { doc } | BucketFill { doc, .. } | Gradient { doc, .. } | AddTextLayer { doc, .. } | SetText { doc, .. } | AddVectorLayer { doc, .. } | SetVectorLayer { doc, .. } | PatternFill { doc, .. } | StrokeSelection { doc, .. } | AddSamplePoint { doc, .. } | MoveSamplePoint { doc, .. } | RemoveSamplePoint { doc, .. } | SetSamplePointMode { doc, .. } | EditPath { doc, .. } | TransformPath { doc, .. } | SetActivePath { doc, .. } | SetPathVisible { doc, .. } | SetItemColorTag { doc, .. } | DeletePath { doc, .. } | RenamePath { doc, .. } | DuplicatePath { doc, .. } | SelectionToPath { doc, .. } | TextToPath { doc, .. } | DistortSelection { doc, .. } | FillPath { doc, .. } | DrawShape { doc, .. } | StrokePath { doc, .. } | StrokeWithBrush { doc, .. } | SaveSelectionToChannel { doc } | SetActiveChannel { doc, .. } | SetChannelProps { doc, .. } | SetChannelLock { doc, .. } | NewLayer { doc, .. } | FillChannel { doc, .. } | SetQuickMask { doc, .. } | SetQuickMaskStyle { doc, .. } | SetQuickMaskColor { doc, .. } | SetQuickMaskInverted { doc, .. } | DeleteChannel { doc, .. } | RenameChannel { doc, .. } | DuplicateChannel { doc, .. } | LayerFromChannel { doc, .. } | NewChannel { doc } | MoveChannel { doc, .. } | AddPath { doc, .. } | MovePath { doc, .. } | MergeVisiblePaths { doc } | ImportPaths { doc, .. }
         | Fill { doc, .. } | StrokeBegin { doc, .. } | CloneBegin { doc, .. } | RetouchBegin { doc, .. } | AirbrushBegin { doc, .. } | AntiEraseBegin { doc, .. } | InkBegin { doc, .. } | MyPaintBegin { doc, .. } | ConvertToIndexed { doc, .. } | ConvertToRgb { doc } | EditColormap { doc, .. } | StrokeStamp { doc, .. } | AlignLayers { doc, .. } | StrokeSegment { doc, .. } | RetouchSetEffect { doc, .. } | StrokeEnd { doc, .. }
-        | ResizeLayer { doc, .. } | ScaleImage { doc, .. } | ScaleLayer { doc, .. } | FlipImage { doc, .. } | RotateImage { doc, .. } | RotateImageBy { doc, .. } | TransformImage { doc, .. } | Rasterize { doc, .. } | RevertRasterize { doc, .. } | FlipLayer { doc, .. } | RotateLayer { doc, .. } | FlattenImage { doc, .. } | AddAlphaChannel { doc, .. } | RemoveAlphaChannel { doc, .. } | MergeVisibleLayers { doc, .. } | CopyFloatSelection { doc, .. } | NewLayerFromVisible { doc } | CropLayerToContent { doc, .. } | WaveletDecompose { doc, .. } | SaveCopy { doc, .. } | CopyVisible { doc } | CropImageToContent { doc }
+        | ResizeLayer { doc, .. } | ScaleImage { doc, .. } | ScaleLayer { doc, .. } | FlipImage { doc, .. } | RotateImage { doc, .. } | RotateImageBy { doc, .. } | TransformImage { doc, .. } | Rasterize { doc, .. } | RevertRasterize { doc, .. } | FlipLayer { doc, .. } | RotateLayer { doc, .. } | FlattenImage { doc, .. } | AddAlphaChannel { doc, .. } | RemoveAlphaChannel { doc, .. } | MergeVisibleLayers { doc, .. } | CopyFloatSelection { doc, .. } | NewLayerFromVisible { doc } | CropLayerToContent { doc, .. } | WaveletDecompose { doc, .. } | Decompose { doc, .. } | ReplacePixels { doc, .. } | Compose { doc, .. } | SaveCopy { doc, .. } | CopyVisible { doc } | CropImageToContent { doc }
         | ResizeCanvas { doc, .. } | Crop { doc, .. } | ImportLayers { doc, .. } | AddGuide { doc, .. } | SetGrid { doc, .. } | SetResolution { doc, .. } | SetImageComment { doc, .. } | AssignProfile { doc, .. } | ConvertProfile { doc, .. } | ConvertToGrayscale { doc } | ConvertPrecision { doc, .. } | SetUseSrgbProfile { doc, .. } | MoveGuide { doc, .. } | RemoveGuide { doc, .. } => Some(*doc),
         Call(ProcedureCall { args, .. }) => args.iter().find_map(|(k, v)| match (k.as_str(), v) {
             ("doc", Value::Doc(d)) => Some(*d),
@@ -1703,6 +1737,20 @@ fn group_or_layer(st: &State, l: &Layer) -> Layer {
 }
 
 /// 圖層的完整像素,格式是圖層儲存的格式(RGBA8 或 RGBA16)。
+/// 整個圖層(自己的範圍)的 RGBA8。
+fn layer_rgba8(l: &Layer) -> Vec<u8> {
+    let mut rgba = vec![0u8; l.size.w as usize * l.size.h as usize * 4];
+    for (i, p) in rgba.chunks_exact_mut(4).enumerate() {
+        let (x, y) = (i as u32 % l.size.w, i as u32 / l.size.w);
+        let s = STORE_TILE;
+        if let Some(tile) = l.tiles.get(&TileCoord { tx: (x / s) as _, ty: (y / s) as _ }) {
+            let at = ((y % s) * s + x % s) as usize * l.bpp;
+            p.copy_from_slice(&px8(&tile[at..at + l.bpp], l.raw));
+        }
+    }
+    rgba
+}
+
 fn layer_pixels(l: &Layer) -> PixelBuffer {
     let (w, h) = (l.size.w, l.size.h);
     let bpp = l.bpp as u32;

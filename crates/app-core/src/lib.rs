@@ -1271,6 +1271,8 @@ struct Shared {
     file: Mutex<Option<std::path::PathBuf>>,
     /// The file the document was opened from when it is not a native one (GIMP's imported file): Revert and Overwrite use it.
     source: Mutex<Option<std::path::PathBuf>>,
+    /// Colors > Components > Recompose: the image, layer and colour model this document was decomposed from.
+    decomposed: Mutex<Option<(std::sync::Weak<Shared>, LayerId, u32)>>,
     /// Called after intents that make new engine content available, so a waiting `TileWorker` pulls right away
     /// instead of at its next poll tick.
     wakers: Mutex<Vec<Box<dyn Fn() + Send + Sync>>>,
@@ -1416,14 +1418,52 @@ impl Session {
 
     /// Filters > Animation: the result as a new session.
     pub fn animation(&self, op: gimp_engine::command::AnimationOp) -> gimp_engine::Result<Self> {
-        let made = self.0.engine.execute(Command::Animation { doc: self.0.doc, op })?.created_docs[0];
-        let engine = MemEngine::new();
-        let events = engine.subscribe(SubscribeOptions { capacity: 4096 });
-        let doc = engine.duplicate_from(&self.0.engine, made);
-        self.0.engine.execute(Command::CloseDocument { doc: made })?;
-        let doc = doc?;
-        let Size { w, h } = engine.document(doc)?.size;
-        Ok(Self::from_document(engine, doc, events, (w, h)))
+        let mut made = self.new_images(|doc| Command::Animation { doc, op })?;
+        made.pop().ok_or_else(|| gimp_engine::EngineError::NotAllowed("no image was produced".into()))
+    }
+
+    /// Decompose to layers; the result remembers where it came from so it can be recomposed.
+    pub fn decompose(&self, layer: LayerId, kind: u32, as_layers: bool) -> gimp_engine::Result<Vec<Self>> {
+        let images = self.new_images(|doc| Command::Decompose { doc, layer, kind, as_layers })?;
+        if as_layers {
+            if let Some(image) = images.first() {
+                *image.0.decomposed.lock().unwrap() = Some((Arc::downgrade(&self.0), layer, kind));
+            }
+        }
+        Ok(images)
+    }
+
+    /// Colors > Components > Recompose: puts the (edited) components back into the layer they came from.
+    pub fn recompose(&self) -> gimp_engine::Result<()> {
+        let refuse = |why: &str| gimp_engine::EngineError::NotAllowed(why.into());
+        let (from, layer, kind) = self.0.decomposed.lock().unwrap().clone().ok_or_else(|| refuse("this image was not produced by Decompose to layers"))?;
+        let source = Self(from.upgrade().ok_or_else(|| refuse("the source image is closed"))?);
+        let made = self.new_images(|doc| Command::Compose { doc, kind })?.pop().ok_or_else(|| refuse("no image was produced"))?;
+        let flat = made.0.engine.flatten(made.0.doc)?;
+        let size = made.0.engine.document(made.0.doc)?.size;
+        // RGBA and Alpha models produce their own alpha; the others keep the layer's.
+        let command = Command::ReplacePixels { doc: source.0.doc, layer, size, rgba: Arc::new(flat.data.to_vec()), keep_alpha: !matches!(kind, 1 | 2) };
+        source.host().edit("Recompose", command);
+        Ok(())
+    }
+
+    /// Runs a command that produces images (animation, decompose, compose) and hands each one over as its own session.
+    pub fn new_images(&self, command: impl FnOnce(DocId) -> Command) -> gimp_engine::Result<Vec<Self>> {
+        let made = self.0.engine.execute(command(self.0.doc))?.created_docs;
+        let sessions = made
+            .iter()
+            .map(|&image| {
+                let engine = MemEngine::new();
+                let events = engine.subscribe(SubscribeOptions { capacity: 4096 });
+                let doc = engine.duplicate_from(&self.0.engine, image)?;
+                let Size { w, h } = engine.document(doc)?.size;
+                Ok(Self::from_document(engine, doc, events, (w, h)))
+            })
+            .collect();
+        for doc in made {
+            self.0.engine.execute(Command::CloseDocument { doc })?;
+        }
+        sessions
     }
 
     /// Whether both handles are the same open document.
@@ -1623,6 +1663,7 @@ impl Session {
             pending_save: Mutex::new(None),
             file: Mutex::new(None),
             source: Mutex::new(None),
+            decomposed: Mutex::new(None),
             wakers: Mutex::new(Vec::new()),
             link_watch: Default::default(),
             metrics: Mutex::new(Metrics::default()),
@@ -1717,6 +1758,11 @@ impl Session {
 
     pub fn delete_layer_set(&self, name: &str) {
         self.0.layer_sets.lock().unwrap().retain(|(n, _)| n != name);
+    }
+
+    /// The engine's id of this session's image.
+    pub fn doc_id(&self) -> DocId {
+        self.0.doc
     }
 
     pub fn engine(&self) -> &MemEngine {

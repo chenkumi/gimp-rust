@@ -74,8 +74,8 @@
 **中型**
 
 - [x] Wavelet Decompose(P2・M)
-- [ ] Decompose(P2・M)
-- [ ] Compose / Recompose(P2・M)
+- [x] Decompose(P2・M)
+- [x] Compose / Recompose(P2・M)
 - [ ] Sample Colorize(P2・M)
 - [x] Retinex(P2・M)
 - [ ] Smooth Palette(P2・M)
