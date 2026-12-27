@@ -846,12 +846,20 @@ pub fn fuzzy_select_options() -> Vec<ToolOptionSpec> {
     let g = "Region";
     v.push(spec("diagonal", "Diagonal neighbors", ParamType::Bool, Value::Bool(false), None, OptionWidget::Checkbox, g));
     v.push(spec("contiguous", "Contiguous", ParamType::Bool, Value::Bool(true), None, OptionWidget::Checkbox, g));
+    v.push(draw_mask_option());
     v
+}
+
+/// `gimpregionselectoptions.c` `draw-mask`(預設關):拖曳時把會選到的區域塗色。
+fn draw_mask_option() -> ToolOptionSpec {
+    spec("draw-mask", "Draw mask", ParamType::Bool, Value::Bool(false), None, OptionWidget::Checkbox, "Region")
 }
 
 /// Select by color: GIMP's tool has no connectivity options (it selects every similar pixel).
 pub fn by_color_select_options() -> Vec<ToolOptionSpec> {
-    region_options()
+    let mut v = region_options();
+    v.push(draw_mask_option());
+    v
 }
 
 /// The "Select by" choices: option value, label (GIMP's enum descriptions) and criterion.

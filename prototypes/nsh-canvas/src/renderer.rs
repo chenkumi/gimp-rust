@@ -170,6 +170,32 @@ struct Tile {
     last_used: u64,
 }
 
+/// The inside of a pixel outline (even-odd) as rectangles `[x0, y0, x1, y1]`: between two heights where an edge starts
+/// or ends, the upright edges crossing that band pair up.
+fn outline_spans(loops: &[Vec<gimp_engine::Point>]) -> Vec<[i32; 4]> {
+    let mut edges: Vec<(i32, i32, i32)> = loops
+        .iter()
+        .flat_map(|l| l.iter().zip(l.iter().cycle().skip(1)))
+        .filter(|(a, b)| a.x == b.x && a.y != b.y)
+        .map(|(a, b)| (a.y.min(b.y), a.y.max(b.y), a.x))
+        .collect();
+    edges.sort_unstable();
+    let mut heights: Vec<i32> = edges.iter().flat_map(|e| [e.0, e.1]).collect();
+    heights.sort_unstable();
+    heights.dedup();
+    let (mut spans, mut active, mut next) = (Vec::new(), Vec::<(i32, i32)>::new(), 0);
+    for band in heights.windows(2) {
+        active.retain(|&(_, end)| end > band[0]);
+        while next < edges.len() && edges[next].0 <= band[0] {
+            active.push((edges[next].2, edges[next].1));
+            next += 1;
+        }
+        active.sort_unstable();
+        spans.extend(active.chunks_exact(2).map(|p| [p[0].0, band[0], p[1].0, band[1]]));
+    }
+    spans
+}
+
 #[derive(Default)]
 pub struct CanvasRenderer {
     worker: Option<TileWorker>,
@@ -760,6 +786,19 @@ impl GpuRenderer for CanvasRenderer {
         }
         // The region a wand drag would select.
         if let Some(outline) = session.region_preview() {
+            if session.host().option_values().is_some_and(|(_, o)| o.bool("draw-mask") == Some(true)) {
+                let ndc = |p: (f32, f32)| [p.0 / vw * 2.0 - 1.0, 1.0 - p.1 / vh * 2.0];
+                for [x0, y0, x1, y1] in outline_spans(&outline.loops) {
+                    if lines.len() + 6 > MAX_LINE_VERTICES {
+                        break;
+                    }
+                    let (a, b) = (to_px(x0 as f32, y0 as f32), to_px(x1 as f32, y1 as f32));
+                    let q = [a, (b.0, a.1), (a.0, b.1), b];
+                    for i in [0, 1, 2, 2, 1, 3] {
+                        lines.push(AntVertex { pos: ndc(q[i]), shade: 4.0 });
+                    }
+                }
+            }
             for l in &outline.loops {
                 let pts: Vec<(f32, f32)> = l.iter().map(|p| to_px(p.x as f32, p.y as f32)).collect();
                 push_dashes(&mut lines, &pts, phase, half, (vw, vh), MAX_LINE_VERTICES);

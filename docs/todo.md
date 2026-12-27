@@ -318,7 +318,7 @@
 - [x] 繪畫:重設為筆刷原生值的按鈕、淡出的重複與反向(P2・S)
 - [ ] N 點變形:Deformation mode、權重選項(P3・S)
 - [ ] 無縫仿製:Refinement scale(P3・S)
-- [ ] 模糊選取 / 依顏色選取:Draw mask(P3・S)
+- [x] 模糊選取 / 依顏色選取:Draw mask(P3・S)
 - [ ] 路徑:Auto-connect on click、即時填色與描邊(P3・S)
 - [ ] Fill / Stroke Path 對話框:圖樣、Emulate brush dynamics(P3・S)
 - [x] 前景選取:matting 的層數與迭代次數(P3・S)

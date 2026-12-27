@@ -110,7 +110,7 @@
 ## D07 工具選項
 
 - [ ] 8-21 無縫仿製:Refinement scale(P3・S)
-- [ ] 8-22 模糊選取 / 依顏色選取:Draw mask(P3・S)
+- [x] 8-22 模糊選取 / 依顏色選取:Draw mask(P3・S)
 - [ ] 8-23 路徑:Auto-connect on click、即時填色與描邊(P3・S)
 - [x] 8-25 前景選取:matting 的層數與迭代次數(P3・S)
 - [ ] 8-26 對齊:路徑作為目標(P3・S)
