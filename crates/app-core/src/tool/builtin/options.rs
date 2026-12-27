@@ -257,6 +257,8 @@ pub fn text_options() -> Vec<ToolOptionSpec> {
     };
     vec![
         spec("font-size", "Size", ParamType::Float, Value::Float(24.0), Some((1.0, 1000.0)), OptionWidget::Slider, "Text"),
+        // `gimptextoptions.c` `font-size-unit` / `outline-width-unit`:只改欄位用的單位,存的值一律是像素。
+        spec("font-size-unit", "Size unit", ParamType::String, Value::String("px".into()), None, choice(&[("px", "px"), ("pt", "pt"), ("mm", "mm"), ("in", "in")]), "Text"),
         spec(
             "base-direction",
             "Direction",
@@ -287,6 +289,7 @@ pub fn text_options() -> Vec<ToolOptionSpec> {
         // `gimptextoptions.c`: outline (GimpTextOutline), outline-width (default 4), outline-direction, outline-join-style.
         spec("outline", "Outline", ParamType::String, Value::String("none".into()), None, choice(&[("none", "Filled"), ("stroke-only", "Outlined"), ("stroke-fill", "Outlined and filled")]), "Outline"),
         spec("outline-width", "Width", ParamType::Float, Value::Float(4.0), Some((0.0, 100.0)), OptionWidget::Slider, "Outline"),
+        spec("outline-width-unit", "Width unit", ParamType::String, Value::String("px".into()), None, choice(&[("px", "px"), ("pt", "pt"), ("mm", "mm"), ("in", "in")]), "Outline"),
         spec("outline-direction", "Direction", ParamType::String, Value::String("outer".into()), None, choice(&[("outer", "Outer"), ("inner", "Inner"), ("centered", "Centered")]), "Outline"),
         spec("outline-join-style", "Join style", ParamType::String, Value::String("miter".into()), None, choice(&[("miter", "Miter"), ("round", "Round"), ("bevel", "Bevel")]), "Outline"),
         spec("outline-color", "Color", ParamType::Color, Value::Color(gimp_engine::TextOutline::default().color), None, OptionWidget::ColorPicker, "Outline"),

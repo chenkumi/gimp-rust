@@ -3411,10 +3411,46 @@ fn option_widget(item: ReadSignal<app_core::OptionRow>, _index: ReadSignal<usize
             )
             .child(grid)
     };
+    // Text size and outline width are typed in the unit chosen next to them; the option itself stays in pixels.
+    let sized = move || matches!(item.get().name.as_str(), "font-size" | "outline-width");
+    let in_unit = {
+        let row = item.get_untracked();
+        let name = row.name.clone();
+        let factor = {
+            let name = name.clone();
+            move || {
+                let unit_name = format!("{name}-unit");
+                let unit = model().tool_options.iter().find(|o| o.name == unit_name).and_then(|o| match &o.value {
+                    OptionValue::Choice { current, .. } => Some(current.clone()),
+                    _ => None,
+                });
+                let unit = match unit.as_deref() {
+                    Some("pt") => gimp_engine::Unit::Point,
+                    Some("mm") => gimp_engine::Unit::Millimeter,
+                    Some("in") => gimp_engine::Unit::Inch,
+                    _ => gimp_engine::Unit::Pixel,
+                };
+                unit.to_pixels(1.0, model().resolution.y)
+            }
+        };
+        let shown = factor.clone();
+        view().flex_row().items_center().gap(px(GAP)).child(text(move || item.get().label).text_color(rgb(TEXT()))).child(named_number_field(
+            Some(row.label.to_string().into()),
+            FIELD_L,
+            move || match item.get().value {
+                OptionValue::Float { value, .. } => Some(round3(value / shown())),
+                _ => None,
+            },
+            Some(0.0),
+            Some(262_144.0),
+            move |v| set_option(&name, gimp_engine::Value::Float(v * factor())),
+        ))
+    };
     view()
         .flex_row()
         .flex_wrap()
         .gap(px(GAP))
+        .child(when(sized, move || in_unit.clone()))
         .child(when(move || matches!(item.get().value, OptionValue::Color(_)), move || color.clone()))
         .child(when(move || dropped(&item.get().name), move || dropdown.clone()))
         // 空的 radio group 仍會佔一個 gap,所以只有選項按鈕時才放。
@@ -3422,8 +3458,8 @@ fn option_widget(item: ReadSignal<app_core::OptionRow>, _index: ReadSignal<usize
         .child(when(move || matches!(item.get().value, OptionValue::Bool(_)), move || toggle.clone()))
         .child(when(move || matches!(item.get().value, OptionValue::Text(_)) && !is_curve(), move || line.clone()))
         .child(when(is_curve, move || curve.clone()))
-        .child(when(move || matches!(item.get().value, OptionValue::Float { slider: false, .. }), move || number.clone()))
-        .child(when(move || matches!(item.get().value, OptionValue::Float { slider: true, .. }), slid))
+        .child(when(move || !sized() && matches!(item.get().value, OptionValue::Float { slider: false, .. }), move || number.clone()))
+        .child(when(move || !sized() && matches!(item.get().value, OptionValue::Float { slider: true, .. }), slid))
 }
 
 /// One value of a choice option: `(option, value, label, selected)`.
