@@ -7,6 +7,7 @@
 //! Env: `CANVAS_SCENARIO=1` runs the scripted workload, writes `bench-nsh-app.txt`, then exits; `CANVAS_SIZE=WxH`.
 
 mod editors;
+mod help;
 mod sysstat;
 mod icons;
 mod renderer;
@@ -10075,6 +10076,7 @@ fn menu_actions() -> Vec<MenuAction> {
 /// GIMP's default keys (`app/actions/*-actions.c`) for the menu items here. Undo, Redo, Invert and Quick Mask are in
 /// `default_bindings`' own list. Not aligned: GIMP's Shrink Wrap (Ctrl+J) has no counterpart.
 const MENU_KEYS: &[(&str, &[&str])] = &[
+    ("Help/User Manual", &["F1"]),
     ("File/New…", &["Ctrl+KeyN"]),
     ("File/Open…", &["Ctrl+KeyO"]),
     ("File/Open as layers…", &["Ctrl+Alt+KeyO"]),
@@ -11020,7 +11022,7 @@ fn preferences_dialog() -> impl IntoElement {
     let p = panel()
         .min_w(px(DIALOG_W))
         .child(text(|| "Preferences").text_color(rgb(TEXT())))
-        .child(radio_row().child(tab(0, "Interface")).child(tab(1, "New Image")).child(tab(2, "Image Grid")).child(tab(3, "Resources")).child(tab(4, "Import & Export")).child(tab(5, "Folders")).child(tab(6, "Color Management")).child(tab(7, "Toolbox")).child(tab(8, "Snapping")).child(tab(9, "Input")).child(tab(10, "Tool Options")).child(tab(11, "Display")).child(tab(12, "Dialog Defaults")))
+        .child(radio_row().flex_wrap().max_w(px(DIALOG_W * 1.6)).child(tab(0, "Interface")).child(tab(1, "New Image")).child(tab(2, "Image Grid")).child(tab(3, "Resources")).child(tab(4, "Import & Export")).child(tab(5, "Folders")).child(tab(6, "Color Management")).child(tab(7, "Toolbox")).child(tab(8, "Snapping")).child(tab(9, "Input")).child(tab(10, "Tool Options")).child(tab(11, "Display")).child(tab(12, "Dialog Defaults")).child(tab(13, "Help")))
         .child(when(page(0), general))
         .child(when(page(1), new_image_preferences))
         .child(when(page(2), grid_preferences))
@@ -11034,6 +11036,7 @@ fn preferences_dialog() -> impl IntoElement {
         .child(when(page(10), tool_preferences))
         .child(when(page(11), display_preferences))
         .child(when(page(12), dialog_preferences))
+        .child(when(page(13), help::preferences))
         .child(view().flex_row().justify_end().child(chip(|| "Close".into(), || false, close)));
     overlay(|| global::<PrefsOpen>().get().0, "Preferences", close, p)
 }
@@ -11324,7 +11327,7 @@ fn placed_overlay(aside: bool, open: impl Fn() -> bool + 'static, label: &'stati
             .label(label)
             .animation(nsh_core::ModalAnimation::None)
             .on_cancel(move || close())
-            .child(frame.child(panel.clone()))
+            .child(frame.child(help::with_help_button(panel.clone())))
     })
 }
 
@@ -15446,7 +15449,7 @@ fn menus() -> Vec<(&'static str, Vec<Entry>)> {
         ("Help", vec![
             entry("Search and run a command…", open_command_search),
             entry("About", || global::<AboutOpen>().set(AboutOpen(true))),
-        ]),
+        ].into_iter().chain(help::entries()).collect()),
     ]
 }
 
@@ -15577,6 +15580,7 @@ pub fn App() -> impl IntoElement {
     load_extra_folders();
     apply_preferences();
     seed_dialog_drafts();
+    help::show_welcome_at_startup();
     // Scroll bars that stay visible (the platform's indicator fades out, so the tool panel's options below the fold went unnoticed).
     {
         let mut look = nsh_base::ScrollbarLook::default();
@@ -15992,6 +15996,7 @@ pub fn App() -> impl IntoElement {
             .child(when(|| global::<Chrome>().get().statusbar, || view().flex_col().child(hairline()).child(status_bar())))
             .child(close_dialog())
             .child(about_dialog())
+            .child(help::dialogs())
             .child(gallery_dialog())
             .child(settings_dialog())
             .child(properties_dialog())
