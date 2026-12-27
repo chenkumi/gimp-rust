@@ -4504,6 +4504,54 @@ fn named_number_field(name: Option<SharedString>, width: f32, value: impl Fn() -
         .on_blur(|| global::<ChooserOpen>().set(ChooserOpen(false)))
 }
 
+/// 尺寸欄位:可輸入算式與單位(`1920/2`、`2in+5mm`)。單純的數字邊打邊套用,算式在按 Enter 或離開欄位時計算。
+/// `per_inch` 是欄位單位每英吋幾個。
+fn size_field(label: &'static str, per_inch: impl Fn() -> f64 + Clone + 'static, value: impl Fn() -> Option<f64> + 'static, min: f64, max: f64, set: impl Fn(f64) + Clone + 'static) -> impl IntoElement {
+    let draft = nsh_core::element::reactive::signal(None::<String>);
+    let commit = {
+        let (per_inch, set) = (per_inch.clone(), set.clone());
+        move || {
+            if let Some(text) = draft.get_untracked() {
+                if let Some(v) = app_core::size_entry::evaluate(&text, per_inch(), session().model().resolution.x) {
+                    set(v.clamp(min, max));
+                }
+                draft.set(None);
+            }
+        }
+    };
+    let submit = commit.clone();
+    nsh_core::element::input()
+        .label(label)
+        .value(move || draft.get().unwrap_or_else(|| value().map_or_else(String::new, |v| v.to_string())))
+        .on_change(move |t: &str| {
+            draft.set(Some(t.to_owned()));
+            if let Ok(v) = t.trim().parse::<f64>() {
+                if (min..=max).contains(&v) {
+                    set(v);
+                }
+            }
+        })
+        .on_submit(move |_: &str| submit())
+        .on_focus(|| global::<ChooserOpen>().set(ChooserOpen(true)))
+        .on_blur(move || {
+            commit();
+            global::<ChooserOpen>().set(ChooserOpen(false));
+        })
+        .w(px(FIELD_L))
+        .h(px(FIELD_H))
+        .px_2()
+        .rounded(px(RADIUS))
+        .bg(rgb(BTN()))
+        .border_1()
+        .border_color(rgb(BORDER()))
+        .text_color(rgb(TEXT()))
+}
+
+/// 像素欄位的 `per_inch`:影像的解析度(沒有影像時 300)。
+fn image_ppi() -> f64 {
+    if no_document() { 300.0 } else { model().resolution.x }
+}
+
 /// A label, a slider and a number field with the same value: `value` and `set` are in the field's unit.
 fn value_field(
     label: &'static str,
@@ -9370,7 +9418,7 @@ fn set_form_value(index: usize, value: f64) {
 fn form_field(index: usize, field: Field) -> View {
     let label = field.label;
     match field.kind {
-        FieldKind::Number(min, max) => view().child(named_number_field(Some(label.into()), FIELD_L, move || Some(form_value(index)), Some(min), Some(max), move |v| set_form_value(index, v.clamp(min, max)))),
+        FieldKind::Number(min, max) => view().child(size_field(label, image_ppi, move || Some(form_value(index)), min, max, move |v| set_form_value(index, v.clamp(min, max)))),
         FieldKind::Switch => view().child(check_box(move || label.to_owned(), move || form_value(index) != 0.0, move || set_form_value(index, f64::from(form_value(index) == 0.0)))),
         FieldKind::Choice(names) => {
             let mut row = radio_row();
@@ -11296,7 +11344,7 @@ fn print_size_dialog() -> impl IntoElement {
         });
     };
     let row = |label: &'static str, field: View| view().flex_row().items_center().justify_between().gap(px(GAP)).child(text(move || label).text_color(rgb(MUTED()))).child(field);
-    let side = move |axis: usize| view().child(number_field(FIELD_L, move || Some((print_side(axis) * 1000.0).round() / 1000.0), Some(0.001), None, move |v| set_size(axis, v)));
+    let side = move |axis: usize| view().child(size_field(if axis == 0 { "Width" } else { "Height" }, || print_unit().from_pixels(image_ppi(), image_ppi()), move || Some((print_side(axis) * 1000.0).round() / 1000.0), 0.001, f64::MAX, move |v| set_size(axis, v)));
     let resolution = move |axis: usize| {
         view().child(number_field(FIELD_L, move || Some(if axis == 0 { layout_draft().2 } else { layout_draft().3 }), Some(low), Some(high), move |v| set_resolution(axis, v)))
     };
@@ -11449,10 +11497,10 @@ fn new_layer_dialog() -> impl IntoElement {
             let d = draft();
             Some(if height { d.size.1.unwrap_or(h as f64) } else { d.size.0.unwrap_or(w as f64) })
         };
-        named_number_field(Some(label.into()), FIELD_L, current, Some(1.0), Some(262_144.0), move |v| edit(&|d| if height { d.size.1 = Some(v) } else { d.size.0 = Some(v) }))
+        size_field(label, image_ppi, current, 1.0, 262_144.0, move |v| edit(&|d| if height { d.size.1 = Some(v) } else { d.size.0 = Some(v) }))
     };
     let offset = |label: &'static str, y: bool| {
-        named_number_field(Some(label.into()), FIELD_L, move || Some(if y { draft().offset.1 } else { draft().offset.0 }), Some(-262_144.0), Some(262_144.0), move |v| edit(&|d| if y { d.offset.1 = v } else { d.offset.0 = v }))
+        size_field(label, image_ppi, move || Some(if y { draft().offset.1 } else { draft().offset.0 }), -262_144.0, 262_144.0, move |v| edit(&|d| if y { d.offset.1 = v } else { d.offset.0 = v }))
     };
     let mut fills = radio_row();
     for (i, label) in LAYER_FILLS.into_iter().enumerate() {
@@ -12599,7 +12647,7 @@ struct OffsetOpen(Option<u8>);
 
 fn offset_dialog() -> impl IntoElement {
     let field = |label: &'static str, y: bool| {
-        named_number_field(Some(label.into()), FIELD_L, move || { let d = global::<OffsetDraft>().get(); Some(if y { d.y } else { d.x }) }, Some(-262_144.0), Some(262_144.0), move |v| {
+        size_field(label, image_ppi, move || { let d = global::<OffsetDraft>().get(); Some(if y { d.y } else { d.x }) }, -262_144.0, 262_144.0, move |v| {
             let mut d = global::<OffsetDraft>().get();
             if y { d.y = v.round() } else { d.x = v.round() }
             global::<OffsetDraft>().set(d);
@@ -12634,10 +12682,11 @@ fn new_dialog() -> impl IntoElement {
         let k = 10f64.powi(unit.digits() as i32);
         (unit.from_pixels(px_, res) * k).round() / k
     };
-    let width = named_number_field(Some("Width".into()), FIELD_L, move || { let d = draft(); Some(shown(d.w, d.xres, d.unit)) }, Some(0.0), Some(524_288.0), move |v| {
+    let per_inch = move |y: bool| move || { let d = draft(); let res = if y { d.yres } else { d.xres }; d.unit.from_pixels(res, res) };
+    let width = size_field("Width", per_inch(false), move || { let d = draft(); Some(shown(d.w, d.xres, d.unit)) }, 0.0, 524_288.0, move |v| {
         edit_new(|d| d.w = d.unit.to_pixels(v, d.xres).round().clamp(1.0, 524_288.0));
     });
-    let height = named_number_field(Some("Height".into()), FIELD_L, move || { let d = draft(); Some(shown(d.h, d.yres, d.unit)) }, Some(0.0), Some(524_288.0), move |v| {
+    let height = size_field("Height", per_inch(true), move || { let d = draft(); Some(shown(d.h, d.yres, d.unit)) }, 0.0, 524_288.0, move |v| {
         edit_new(|d| d.h = d.unit.to_pixels(v, d.yres).round().clamp(1.0, 524_288.0));
     });
     let units = gimp_engine::Unit::ALL
