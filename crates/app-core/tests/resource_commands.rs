@@ -44,7 +44,8 @@ fn palettes_gradients_presets_and_buffers() {
     assert_eq!(copy, "Mine copy");
     s.overwrite_tool_preset(&copy);
     tool_presets::reload();
-    assert_eq!(tool_presets::list().iter().map(|p| p.name.clone()).collect::<Vec<_>>(), ["Mine", "Mine copy"]);
+    // 使用者的在前,之後是內建的。
+    assert_eq!(tool_presets::list().iter().take(3).map(|p| p.name.clone()).collect::<Vec<_>>(), ["Mine", "Mine copy", "16×10"]);
 
     // 最近開啟:移除不存在的。
     recent::add(&dir.join("missing.xcf"));

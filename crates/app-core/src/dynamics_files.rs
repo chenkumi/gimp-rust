@@ -216,8 +216,34 @@ pub fn refresh() {
     }
 }
 
+/// GIMP 的 `data/dynamics`(GPL-3.0-or-later):唯讀的內建動態。
+const BUILTIN: &[(&str, &str)] = &[
+    ("Basic-Dynamics", include_str!("../data/dynamics/Basic-Dynamics.gdyn")),
+    ("Basic-Simple", include_str!("../data/dynamics/Basic-Simple.gdyn")),
+    ("Color-From-Gradient", include_str!("../data/dynamics/Color-From-Gradient.gdyn")),
+    ("Confetti", include_str!("../data/dynamics/Confetti.gdyn")),
+    ("Dynamics-Random", include_str!("../data/dynamics/Dynamics-Random.gdyn")),
+    ("Fade-Tapering", include_str!("../data/dynamics/Fade-Tapering.gdyn")),
+    ("Negative-Size-Pressure", include_str!("../data/dynamics/Negative-Size-Pressure.gdyn")),
+    ("Pen-Generic", include_str!("../data/dynamics/Pen-Generic.gdyn")),
+    ("Pencil-Generic", include_str!("../data/dynamics/Pencil-Generic.gdyn")),
+    ("Pencil-Shader", include_str!("../data/dynamics/Pencil-Shader.gdyn")),
+    ("Perspective", include_str!("../data/dynamics/Perspective.gdyn")),
+    ("Pressure-Opacity", include_str!("../data/dynamics/Pressure-Opacity.gdyn")),
+    ("Pressure-Size", include_str!("../data/dynamics/Pressure-Size.gdyn")),
+    ("Random-Color", include_str!("../data/dynamics/Random-Color.gdyn")),
+    ("Speed_Size_Opacity", include_str!("../data/dynamics/Speed_Size_Opacity.gdyn")),
+    ("Tilt-Angle", include_str!("../data/dynamics/Tilt-Angle.gdyn")),
+    ("Track-Direction", include_str!("../data/dynamics/Track-Direction.gdyn")),
+    ("Velocity-Tapering", include_str!("../data/dynamics/Velocity-Tapering.gdyn")),
+];
+
+/// 使用者的動態,接著是內建的(同名時使用者的蓋過內建)。
 pub fn list() -> Vec<Dynamics> {
-    STORE.lock().unwrap().list.iter().map(|d| d.1.clone()).collect()
+    let mut list: Vec<Dynamics> = STORE.lock().unwrap().list.iter().map(|d| d.1.clone()).collect();
+    let builtin: Vec<Dynamics> = BUILTIN.iter().filter_map(|(stem, text)| Dynamics::parse(text, stem).ok()).filter(|b| !list.iter().any(|d| d.name == b.name)).collect();
+    list.extend(builtin);
+    list
 }
 
 /// 加一組;重名加上 ` #1`、` #2`…。回傳實際的名稱。

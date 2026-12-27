@@ -3066,15 +3066,30 @@ impl Session {
         let Some(preset) = tool_presets::list().into_iter().find(|p| p.name == name) else { return };
         self.set_tool(&tool::ToolId::new(&preset.tool));
         // 筆刷先選:選筆刷會把大小等換成筆刷的原值,之後再套記下的值。
-        self.dispatch(Intent::PickBrush(preset.brush));
-        self.dispatch(Intent::SelectPattern(preset.pattern));
-        self.dispatch(Intent::SelectGradient(preset.gradient));
+        // 內建預設只帶用得到的資源;沒有的筆刷保留目前的。
+        if self.model().brush_names.contains(&preset.brush) {
+            self.dispatch(Intent::PickBrush(preset.brush));
+        }
+        if !preset.pattern.is_empty() {
+            self.dispatch(Intent::SelectPattern(preset.pattern));
+        }
+        if !preset.gradient.is_empty() {
+            self.dispatch(Intent::SelectGradient(preset.gradient));
+        }
+        let mut dynamics = None;
         {
             let mut host = self.host();
             for (name, value) in preset.options {
+                if let ("dynamics-file", Value::String(file)) = (name.as_str(), &value) {
+                    dynamics = Some(file.clone());
+                    continue;
+                }
                 // 目前工具沒有的選項(例如筆刷欄位)略過。
                 let _ = host.set_option(&name, value);
             }
+        }
+        if let Some(name) = dynamics {
+            self.apply_dynamics(&name);
         }
         self.sync_tool_state();
         self.notify();

@@ -1,0 +1,39 @@
+16×10	gimp:crop				fixed-rule-active=btrue	aspect-numerator=f16.0	aspect-denominator=f10.0
+16×9	gimp:crop				fixed-rule-active=btrue	aspect-numerator=f16.0	aspect-denominator=f9.0
+3×2 Landscape	gimp:crop				fixed-rule-active=btrue	aspect-numerator=f3.0	aspect-denominator=f2.0
+3×2 Portrait	gimp:crop				fixed-rule-active=btrue	aspect-numerator=f2.0	aspect-denominator=f3.0
+4×3 Landscape	gimp:crop				fixed-rule-active=btrue	aspect-numerator=f4.0	aspect-denominator=f3.0
+4×3 Portrait	gimp:crop				fixed-rule-active=btrue	aspect-numerator=f3.0	aspect-denominator=f4.0
+Square	gimp:crop				fixed-rule-active=btrue
+Crop 16:9	gimp:crop				fixed-rule-active=btrue	guide=sthirds	aspect-numerator=f16.0	aspect-denominator=f9.0
+Crop Composition	gimp:crop				guide=sthirds
+FX Confetti	gimp:paintbrush	1. Pixel		Tropical Colors	size=f100.0	aspect-ratio=f0.1	opacity=f0.8	use-jitter=btrue	jitter-amount=f5.0	dynamics-file=sConfetti
+FX Radial Softlight	gimp:gradient			FG to Transparent	size=f400.0	shape=sradial	mode=ssoft-light
+Fill Paper (Multiply ! Sel.Pattern)	gimp:bucket-fill		Paper		size=f80.0	opacity=f50.0	mode=smultiply	fill-area=sselection	fill-mode=spattern
+Glow Lights (Addition !)	gimp:paintbrush	2. Hardness 050			size=f400.0	opacity=f0.4	incremental=btrue	jitter-amount=f3.506494	dynamics-file=sPressure Opacity	mode=saddition
+Smooth Clone (Press.Ctrl)	gimp:clone	2. Hardness 050	Paper		size=f150.0
+Vignette	gimp:gradient			FG to Transparent	size=f250.0	opacity=f75.0	gradient-reverse=btrue	shape=sradial	mode=smultiply
+Airbrush (Color From Gradient)	gimp:airbrush	2. Hardness 050			size=f500.0	rate=f30.0	fade-repeat=striangular	dynamics-file=sColor From Gradient
+Airbrush	gimp:airbrush	2. Hardness 050			size=f500.0	rate=f30.0	dynamics-file=sPressure Opacity
+Basic Knife	gimp:paintbrush	2. Block 03			size=f180.0	jitter-amount=f0.35	dynamics-file=sPressure Opacity
+Basic Round Detail	gimp:paintbrush	2. Hardness 075			fade-length=f0.0	dynamics-file=sPressure Opacity
+Basic Round	gimp:paintbrush	2. Hardness 100			size=f80.0	jitter-amount=f0.35	dynamics-file=sPressure Opacity
+Bristles	gimp:paintbrush	Bristles 01			size=f60.0	jitter-amount=f0.35	dynamics-file=sPressure Opacity
+Eraser Hard	gimp:eraser	2. Block 01			size=f80.0	dynamics-file=sPressure Opacity	gradient-reverse=btrue
+Noise	gimp:paintbrush	Sponge 01			size=f450.0	angle=f90.0	jitter-amount=f2.758621	dynamics-file=sPressure Opacity
+Paintbrush (Color From Gradient)	gimp:paintbrush	2. Hardness 050			size=f500.0	jitter-amount=f9.17	fade-repeat=striangular	dynamics-file=sColor From Gradient
+Pencil (Color From Gradient)	gimp:pencil	2. Hardness 050			size=f500.0	fade-repeat=striangular	dynamics-file=sColor From Gradient
+Smudge Rough	gimp:smudge	Acrylic 01			size=f200.0	opacity=f0.5	jitter-amount=f0.339806	rate=f60.0	dynamics-file=sPressure Opacity	gradient-reverse=btrue
+Smudge Soft	gimp:smudge	2. Hardness 050			size=f100.0	opacity=f0.5	jitter-amount=f0.339806	rate=f60.0	dynamics-file=sPressure Opacity
+Soft Oil Brush	gimp:paintbrush	Oils 02			size=f80.0	jitter-amount=f0.35	dynamics-file=sPressure Opacity
+Splatters	gimp:paintbrush	Splats 01			size=f200.0	dynamics-file=sPressure Opacity
+Structure	gimp:paintbrush	Structure		FG to BG (RGB)	size=f283.55	dynamics-file=sPerspective
+Vegetation	gimp:paintbrush	Vegetation 02		FG to BG (RGB)	size=f250.0	incremental=btrue	jitter-amount=f0.35	dynamics-file=sPressure Opacity
+Circle 200px	gimp:ellipse-select				fixed-rule-active=btrue	fixed-rule=ssize	aspect-numerator=f200.0	aspect-denominator=f200.0	fixed-width=f200.0	fixed-height=f200.0
+Feathered Selection	gimp:rect-select				feather=btrue	feather-radius=f25.0	round-corners=btrue	corner-radius=f50.0	guide=scenter-lines
+Blue Pen (Multiply)	gimp:paintbrush	2. Hardness 050			size=f15.0	opacity=f0.75	incremental=btrue	use-jitter=btrue	jitter-amount=f0.15	dynamics-file=sPen Generic	mode=smultiply
+Eraser Soft	gimp:eraser	2. Hardness 050			size=f80.0	dynamics-file=sPressure Opacity
+Ink Smooth	gimp:ink				size=f250.0
+Ink Thin	gimp:ink				size=f400.0
+Pencil Soft	gimp:paintbrush	Charcoal 02			size=f200.0	opacity=f0.5	incremental=btrue	use-jitter=btrue	dynamics-file=sPencil Shader
+Pencil	gimp:paintbrush	Pencil 01			size=f50.0	opacity=f0.25	incremental=btrue	use-jitter=btrue	dynamics-file=sPencil Generic

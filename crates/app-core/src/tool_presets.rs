@@ -29,8 +29,16 @@ pub fn set_presets_file(store: PathBuf) {
     p.store = Some(store);
 }
 
+/// GIMP 的 `data/tool-presets`(GPL-3.0-or-later)轉成本專案的行格式:唯讀的內建預設。未對齊:本專案沒有的
+/// 筆刷套用時保留目前筆刷,前景色與百分比的淡出長度不記。
+const BUILTIN: &str = include_str!("../data/tool-presets.txt");
+
+/// 使用者的預設,接著是內建的。
 pub fn list() -> Vec<ToolPreset> {
-    PRESETS.lock().unwrap().list.clone()
+    let mut list = PRESETS.lock().unwrap().list.clone();
+    let builtin: Vec<ToolPreset> = BUILTIN.lines().filter_map(parse).filter(|b| !list.iter().any(|p| p.name == b.name)).collect();
+    list.extend(builtin);
+    list
 }
 
 /// 重名時加上 ` #1`、` #2`…;回傳實際用的名稱。
