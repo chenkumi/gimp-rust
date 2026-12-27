@@ -1596,6 +1596,24 @@ struct SampleDrag(Option<(gimp_engine::SamplePointId, f32, f32)>);
 #[derive(Clone, Default, PartialEq)]
 struct FileStatus(String);
 
+/// Files being opened or reverted: how many, and how often the user cancelled. A load that was cancelled runs to its end
+/// (the loaders take no interruption) and its result is dropped.
+#[derive(Clone, Copy, Default, PartialEq)]
+struct Loading {
+    count: u32,
+    cancelled: u32,
+}
+
+/// `load_session_with`, or `None` when the user cancelled while it ran.
+async fn load_cancellable(path: std::path::PathBuf, options: Vec<(String, gimp_engine::Value)>) -> Option<Result<Session, String>> {
+    let before = global::<Loading>().get_untracked();
+    global::<Loading>().set(Loading { count: before.count + 1, ..before });
+    let loaded = load_session_with(path, options).await;
+    let after = global::<Loading>().get_untracked();
+    global::<Loading>().set(Loading { count: after.count - 1, ..after });
+    (after.cancelled == before.cancelled).then_some(loaded)
+}
+
 /// Which side panel sections are folded: the layers (mask 2).
 #[derive(Clone, Default, PartialEq)]
 struct Folded(u32);
@@ -1719,7 +1737,11 @@ fn revert(index: usize) {
     };
     global::<FileStatus>().set(FileStatus(format!("Reverting to {}", path.display())));
     spawn_detached(async move {
-        let note = match load_session(path.clone()).await {
+        let Some(loaded) = load_cancellable(path.clone(), Vec::new()).await else {
+            global::<FileStatus>().set(FileStatus("Revert cancelled".into()));
+            return;
+        };
+        let note = match loaded {
             Ok(s) => match workspace().sessions().iter().position(|d| d.is_same(&old)) {
                 Some(index) => {
                     workspace().replace(index, s);
@@ -1735,10 +1757,6 @@ fn revert(index: usize) {
 }
 
 /// Opens a file as a ready-to-show document without blocking the UI thread.
-async fn load_session(path: std::path::PathBuf) -> Result<Session, String> {
-    load_session_with(path, Vec::new()).await
-}
-
 async fn load_session_with(path: std::path::PathBuf, options: Vec<(String, gimp_engine::Value)>) -> Result<Session, String> {
     let loaded = blocking(move || {
         let s = Session::open_with(path, options).map_err(|e| e.to_string())?;
@@ -4064,8 +4082,55 @@ fn text_quick_bar() -> impl IntoElement {
                 .child(style_button("Strike", || StyleChange::Strike))
                 .child(style_button("Bigger", || StyleChange::Bigger))
                 .child(style_button("Smaller", || StyleChange::Smaller))
+                // Font, size and alignment of the whole layer, the Text tool's own options.
+                .child(quick_font())
+                .child(named_number_field(Some("Font size".into()), FIELD_S, || text_option_float("font-size"), Some(1.0), Some(8192.0), |v| set_text_option("font-size", gimp_engine::Value::Float(v))))
+                .child(quick_align("Left", "left"))
+                .child(quick_align("Center", "center"))
+                .child(quick_align("Right", "right"))
         },
     )
+}
+
+fn text_option(name: &str) -> Option<app_core::OptionValue> {
+    model().tool_options.into_iter().find(|o| o.name == name).map(|o| o.value)
+}
+
+fn text_option_float(name: &str) -> Option<f64> {
+    match text_option(name)? {
+        app_core::OptionValue::Float { value, .. } => Some(round3(value)),
+        _ => None,
+    }
+}
+
+fn set_text_option(name: &str, value: gimp_engine::Value) {
+    set_option(name, value);
+    // The control took the keyboard focus: typing goes on in the text.
+    focus_text_field(None);
+}
+
+fn quick_align(label: &'static str, value: &'static str) -> impl IntoElement {
+    chip(
+        move || label.into(),
+        move || matches!(text_option("justify"), Some(app_core::OptionValue::Choice { current, .. }) if current == value),
+        move || set_text_option("justify", gimp_engine::Value::String(value.into())),
+    )
+}
+
+fn quick_font() -> impl IntoElement {
+    let entries = session()
+        .fonts()
+        .map(<[String]>::to_vec)
+        .unwrap_or_default()
+        .into_iter()
+        .map(|name| {
+            entry(name.clone().as_str(), move || {
+                dispatch(Intent::SelectFont(name.clone()));
+                focus_text_field(None);
+            })
+        })
+        .collect();
+    native_select("Text font", select_trigger(160.0, || model().font), entries)
 }
 
 fn text_style_row() -> impl IntoElement {
@@ -8880,7 +8945,11 @@ async fn open_paths(paths: Vec<std::path::PathBuf>) {
 /// Opens one file; true when its colour profile has to be asked about.
 async fn open_one(path: std::path::PathBuf, options: Vec<(String, gimp_engine::Value)>) -> bool {
     global::<FileStatus>().set(FileStatus(format!("Opening {}", path.display())));
-    let (ask, note) = match load_session_with(path.clone(), options).await {
+    let Some(loaded) = load_cancellable(path.clone(), options).await else {
+        global::<FileStatus>().set(FileStatus("Open cancelled".into()));
+        return false;
+    };
+    let (ask, note) = match loaded {
         Ok(s) => {
             let ask = s.has_foreign_profile();
             workspace().add(s);
@@ -14481,6 +14550,27 @@ fn status_bar() -> impl IntoElement {
             .text_color(rgb(MUTED()))
             .flex_1(),
         )
+        .child(when(
+            || global::<Loading>().get().count > 0 && model().task.is_none(),
+            || {
+                view()
+                    .flex_row()
+                    .items_center()
+                    .gap(px(GAP))
+                    .child(
+                        nsh_base::progress()
+                            .accessibility_label("Opening")
+                            .indeterminate(|| true)
+                            .w(px(120.0))
+                            .track_style(|s| s.h(px(4.0)).bg(rgb(BTN())))
+                            .indicator_style(|s| s.h(px(4.0)).bg(rgb(BTN_ON()))),
+                    )
+                    .child(chip(|| "Cancel".into(), || false, || {
+                        let l = global::<Loading>().get_untracked();
+                        global::<Loading>().set(Loading { cancelled: l.cancelled + 1, ..l });
+                    }))
+            },
+        ))
         .child(when(
             move || model().task.is_some(),
             || {

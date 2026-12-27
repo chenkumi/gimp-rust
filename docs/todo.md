@@ -540,9 +540,9 @@ GIMP 隨附大量素材;漸層(78)與調色盤(40)已內建。
 - [x] 位移:有選取時依選取範圍取模、畫布拖曳預覽(P3・S) — 拖曳中的背景填色預覽用預設色
 - [ ] 吸附參考線:翻轉、取色、放大鏡工具(P3・S) — 不做:GIMP 對翻轉、取色、放大鏡、移動工具明確關掉吸附(set_snap_to FALSE)
 - [x] 格線:虛線等線型的實際畫法(目前都畫實線)、背景色、單位、預設格線(P3・S) — 格線單位用文件單位
-- [ ] 分頁:各文件記住視口、開啟與還原的進度與取消(P3・S)
+- [x] 分頁:各文件記住視口、開啟與還原的進度與取消(P3・S) — 分頁視口原本就各自保存;開檔與還原可按 Cancel(丟棄結果),沒有百分比(載入器整檔讀入、沒有回報點)
 - [ ] 濾鏡行為差異:Kaleidoscope、Lens Distortion、Selective Gaussian、Cubism、Oilify、Variable Blur、Displace、Lens Blur、Focus Blur、Recursive Transform 等(細節見 `menu-inventory.md`)(P3・S)
 - [x] 濾鏡:隨機種子預設值(GIMP 隨機,這裡多為 0)、寬高固定用圖層大小(P3・S)
-- [ ] 文字:備援字型的選擇規則、畫布浮動列的字型 / 大小 / 對齊(P3・S)
+- [x] 文字:備援字型的選擇規則、畫布浮動列的字型 / 大小 / 對齊(P3・S) — 浮動列已補;備援字型規則不改,GIMP 交給 fontconfig 的系統設定,原始碼裡沒有可移植的規則
 - [ ] View:旋轉 / 翻轉時尺規與文字輸入框跟著轉、Fullscreen 的獨立顯示設定、Display Filters 可疊加(P3・S)
 - [x] 填色 / 描邊對話框、以圖樣描邊(P3・S)
