@@ -285,14 +285,14 @@
 - [x] Help:About(P2・S)
 - [x] 快速遮罩:顏色與不透明度(P2・S)
 - [ ] View:Shrink Wrap(P3・S) — 不做:Shrink Wrap 是讓影像視窗貼合影像大小;本程式是單一視窗加分頁
-- [ ] Help:指令搜尋(P3・S)
+- [x] Help:指令搜尋(P3・S) — Help › Search and run a command(按鍵 /)
 - [ ] Help:Tip、Welcome、線上連結(P3・S) — 不做:Tip、Welcome、線上連結的內容是 GIMP 自己的,本專案沒有說明內容與網站
 - [ ] Edit:Input Devices Editor(P3・M)
 - [ ] Edit:Manage Extensions(P3・M)
 - [x] File:關閉分頁的詢問加上「儲存」(Save and Close)(P2・S)
 - [ ] Image:建立後更換 Soft-proof Profile(目前只能在新增影像時選)(P2・S)
 - [x] Filters:Perspective(透視陰影腳本)(P2・S)
-- [ ] Windows:Tabs Position(P3・S)
+- [x] Windows:Tabs Position(P3・S) — 文件分頁可放上或下;左右沒做(分頁列只有橫向)
 - [x] Colormap:重排時交換顏色(P3・S) — 路徑鎖定只在本次工作階段,不寫入 XCF
 
 ## 8. 工具選項
@@ -345,10 +345,10 @@
 - [x] Layers:合成模式加「Union」(P2・S)
 - [x] 顏色選擇器:色輪、Watercolor(P2・S)
 - [x] 使用者範本的編輯與複製(P2・S)
-- [ ] 格線顏色對話框與背景色(P3・S)
-- [ ] Padding Color 顏色對話框(P3・S)
-- [ ] Display Filters:ACES RRT、Clip Warning、可疊多個(P3・S)
-- [ ] Dashboard:快取與置換檔群組;Device Status:各裝置獨立設定(P3・S)
+- [x] 格線顏色對話框與背景色(P3・S) — Configure Grid 的顏色多了 Custom…
+- [x] Padding Color 顏色對話框(P3・S) — Padding Color 多了 Custom…
+- [ ] Display Filters:ACES RRT、Clip Warning、可疊多個(P3・S) — 不做:顯示濾鏡本來就可疊多個;Clip Warning 與 ACES RRT 作用在浮點值上,本程式顯示前已轉 8 位元
+- [ ] Dashboard:快取與置換檔群組;Device Status:各裝置獨立設定(P3・S) — 不做:沒有置換檔可報告;裝置各自的工具狀態需要裝置識別與每裝置工作狀態(引擎外的基礎工作)
 - [x] 新增圖層對話框(名稱、模式、不透明度、填色、大小)(P1・S)
 - [x] 合併可見圖層的選項(合併範圍、丟棄隱藏圖層、只在群組內)(P2・S)
 - [x] Canvas Size:調整文字圖層、填色(P2・S)
@@ -364,15 +364,15 @@
 - [x] 工具列的前景 / 背景色塊(P2・M)
 - [x] 調色盤合併(P3・S)
 - [ ] 依色表顏色建立選取(P3・S)
-- [ ] 重設工具選項(單一與全部)(P3・S)
+- [x] 重設工具選項(單一與全部)(P3・S) — 設定分頁底部的 Reset / Reset all
 - [x] 路徑:反轉筆劃、移動起點(P3・S)
 - [ ] 漸層另存 POV-Ray、調色盤 / 筆刷 / 圖樣以影像開啟(P3・S)
 - [ ] 錯誤主控台存檔(P3・S)
 - [ ] Documents 面板的重建縮圖與移除失效項目(P3・S)
-- [ ] 面板拖曳重新排列(P3・S)
-- [ ] 數值欄位接受算式與單位(P3・S)
+- [x] 面板拖曳重新排列(P3・S) — 下方面板拖曳標頭重排,跨次保存
+- [ ] 數值欄位接受算式與單位(P3・S) — 不做:NSH 的 number_input 在輸入時就濾掉非數字,沒有自訂解析的介面(需要先改 NSH)
 - [ ] 儀表板的記錄功能(P3・S)
-- [ ] 狀態列的軟打樣按鈕、視窗標題格式(P3・S)
+- [ ] 狀態列的軟打樣按鈕、視窗標題格式(P3・S) — 不做:狀態列只放進度、座標與縮放(版面原則);視窗標題固定
 - [ ] 資源面板:Copy Location、Show in File Manager、Refresh(圖樣、漸層、調色盤)、Open as Image(P3・S)
 - [ ] 工具預設的複製、編輯、重新整理;範本面板的操作按鈕;暫存區的原地貼上與貼入選取(P3・S)
 - [x] 通道與路徑清單的首尾 / 前後選取、移到最上 / 最下(P3・S)
@@ -408,9 +408,9 @@
 - [x] Convolution Matrix:旋轉 / 翻轉矩陣按鈕(P3・S)
 - [x] Newsprint:鎖定圖樣、週期、角度(P3・S)
 - [ ] 路徑:Paste Path(P3・S)
-- [ ] 資源面板:清單 / 格狀檢視切換、分頁鎖定與拆離(P3・S)
+- [x] 資源面板:清單 / 格狀檢視切換、分頁鎖定與拆離(P3・S) — 資源面板清單 / 格狀(偏好設定 Display);分頁鎖定與拆離沒做(沒有停駐分頁)
 - [ ] 圖層混合 / 合成空間:RGB (from color profile)(P3・S)
-- [ ] 工具提示(tooltip)說明文字、各工具的狀態列操作提示、操作被拒絕時的訊息(目前只有部分工具有)(P3・M)
+- [x] 工具提示(tooltip)說明文字、各工具的狀態列操作提示、操作被拒絕時的訊息(目前只有部分工具有)(P3・M) — 圖示按鈕的 tooltip 與操作被拒絕的訊息原本就有;狀態列依版面原則不放工具提示
 
 ## 10. 偏好設定
 

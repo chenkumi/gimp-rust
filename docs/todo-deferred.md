@@ -135,11 +135,11 @@
 ## 7. 主選單指令(7)
 
 - [ ] 7-14 〔不做〕View:Shrink Wrap(P3・S) — Shrink Wrap 是讓影像視窗貼合影像大小;本程式是單一視窗加分頁
-- [ ] 7-15 Help:指令搜尋(P3・S)
+- [x] 7-15 Help:指令搜尋(P3・S) — Help › Search and run a command(按鍵 /)
 - [ ] 7-16 〔不做〕Help:Tip、Welcome、線上連結(P3・S) — Tip、Welcome、線上連結的內容是 GIMP 自己的,本專案沒有說明內容與網站
 - [ ] 7-17 〔阻礙〕Edit:Input Devices Editor(P3・M)
 - [ ] 7-18 〔決定〕Edit:Manage Extensions(P3・M)
-- [ ] 7-22 Windows:Tabs Position(P3・S)
+- [x] 7-22 Windows:Tabs Position(P3・S) — 文件分頁可放上或下;左右沒做(分頁列只有橫向)
 - [x] 7-23 Colormap:重排時交換顏色(P3・S) — 路徑鎖定只在本次工作階段,不寫入 XCF
 
 ## 8. 工具選項(18)
@@ -165,16 +165,16 @@
 
 ## 9. 對話框與面板(36)
 
-- [ ] 9-07 格線顏色對話框與背景色(P3・S)
-- [ ] 9-08 Padding Color 顏色對話框(P3・S)
-- [ ] 9-09 Display Filters:ACES RRT、Clip Warning、可疊多個(P3・S)
-- [ ] 9-10 Dashboard:快取與置換檔群組;Device Status:各裝置獨立設定(P3・S)
+- [x] 9-07 格線顏色對話框與背景色(P3・S) — Configure Grid 的顏色多了 Custom…
+- [x] 9-08 Padding Color 顏色對話框(P3・S) — Padding Color 多了 Custom…
+- [ ] 9-09 〔不做〕Display Filters:ACES RRT、Clip Warning、可疊多個(P3・S) — 顯示濾鏡本來就可疊多個;Clip Warning 與 ACES RRT 作用在浮點值上,本程式顯示前已轉 8 位元
+- [ ] 9-10 〔不做〕Dashboard:快取與置換檔群組;Device Status:各裝置獨立設定(P3・S) — 沒有置換檔可報告;裝置各自的工具狀態需要裝置識別與每裝置工作狀態(引擎外的基礎工作)
 - [x] 9-24 調色盤合併(P3・S)
-- [ ] 9-26 重設工具選項(單一與全部)(P3・S)
+- [x] 9-26 重設工具選項(單一與全部)(P3・S) — 設定分頁底部的 Reset / Reset all
 - [x] 9-27 路徑:反轉筆劃、移動起點(P3・S)
-- [ ] 9-31 面板拖曳重新排列(P3・S)
-- [ ] 9-32 數值欄位接受算式與單位(P3・S)
-- [ ] 9-34 狀態列的軟打樣按鈕、視窗標題格式(P3・S)
+- [x] 9-31 面板拖曳重新排列(P3・S) — 下方面板拖曳標頭重排,跨次保存
+- [ ] 9-32 〔不做〕數值欄位接受算式與單位(P3・S) — NSH 的 number_input 在輸入時就濾掉非數字,沒有自訂解析的介面(需要先改 NSH)
+- [ ] 9-34 〔不做〕狀態列的軟打樣按鈕、視窗標題格式(P3・S) — 狀態列只放進度、座標與縮放(版面原則);視窗標題固定
 - [x] 9-37 通道與路徑清單的首尾 / 前後選取、移到最上 / 最下(P3・S)
 - [x] 9-38 資源面板(筆刷、圖樣、漸層、調色盤、動態、工具預設):Copy Location、Open as Image、重新整理圖樣 / 漸層 / 調色盤(P3・S) — 圖樣有 Open as Image;筆刷沒有「Copy location」
 - [x] 9-39 漸層面板:新增漸層、另存 POV-Ray(P3・S)
@@ -198,9 +198,9 @@
 - [x] 9-63 Color Rotate:反轉範圍按鈕(P3・S)
 - [x] 9-64 Convolution Matrix:旋轉 / 翻轉矩陣按鈕(P3・S)
 - [x] 9-65 Newsprint:鎖定圖樣、週期、角度(P3・S)
-- [ ] 9-67 資源面板:清單 / 格狀檢視切換、分頁鎖定與拆離(P3・S)
+- [x] 9-67 資源面板:清單 / 格狀檢視切換、分頁鎖定與拆離(P3・S) — 資源面板清單 / 格狀(偏好設定 Display);分頁鎖定與拆離沒做(沒有停駐分頁)
 - [ ] 9-68 〔決定〕圖層混合 / 合成空間:RGB (from color profile)(P3・S)
-- [ ] 9-69 工具提示(tooltip)說明文字、各工具的狀態列操作提示、操作被拒絕時的訊息(目前只有部分工具有)(P3・M)
+- [x] 9-69 工具提示(tooltip)說明文字、各工具的狀態列操作提示、操作被拒絕時的訊息(目前只有部分工具有)(P3・M) — 圖示按鈕的 tooltip 與操作被拒絕的訊息原本就有;狀態列依版面原則不放工具提示
 
 ## 10. 偏好設定(19)
 

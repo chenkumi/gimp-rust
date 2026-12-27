@@ -1160,6 +1160,21 @@ impl ToolHost {
         overlay
     }
 
+    /// Tool Options 的重設(`gimp_tool_options_reset`):目前工具,`all` 時是全部工具,回到預設值。
+    pub fn reset_options(&mut self, all: bool) {
+        if all {
+            self.options.clear();
+            self.shared.clear();
+        }
+        let Some(a) = &self.active else { return };
+        self.options.insert(a.id.clone(), ToolOptions::defaults(&a.specs));
+        for s in &a.specs {
+            if let (OptionScope::Shared(key), Some(v)) = (&s.scope, &s.param.default) {
+                self.shared.insert((key.clone(), s.param.name.clone()), v.clone());
+            }
+        }
+    }
+
     pub fn set_option(&mut self, name: &str, value: Value) -> Result<(), String> {
         let a = self.active.as_ref().ok_or_else(|| "no active tool".to_string())?;
         let spec = a.specs.iter().find(|s| s.param.name == name).ok_or_else(|| format!("unknown option: {name}"))?;

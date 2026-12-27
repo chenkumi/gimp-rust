@@ -3118,6 +3118,13 @@ impl Session {
         Some(self.warp_animation(layer, &map, interpolation, frames))
     }
 
+    /// Resets the current tool's options, or every tool's with `all`, to their defaults.
+    pub fn reset_tool_options(&self, all: bool) {
+        self.0.host.lock().unwrap().reset_options(all);
+        self.sync_tool_state();
+        self.restyle_text();
+    }
+
     pub fn set_tool_option(&self, name: &str, value: Value) {
         let r = self.0.host.lock().unwrap().set_option(name, value);
         if let Err(e) = r {

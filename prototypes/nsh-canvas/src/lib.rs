@@ -1929,6 +1929,10 @@ fn set_padding(mode: u8) {
         3 => {
             Some(model().foreground.map(|v| v as f32 / 255.0))
         }
+        4 => {
+            let c = prefs::get("padding-color").and_then(|v| u32::from_str_radix(&v, 16).ok()).unwrap_or(0x808080);
+            Some([16, 8, 0].map(|at| ((c >> at) & 0xff) as f32 / 255.0))
+        }
         _ => None,
     };
     global::<ViewShow>().update(|v| (v.padding, v.padding_mode) = (padding, mode));
@@ -1993,7 +1997,7 @@ fn view_menu_entries() -> Vec<Entry> {
         check_entry("Show layer boundary", || global::<ViewShow>().get().layer_boundary, || global::<ViewShow>().update(|v| v.layer_boundary = !v.layer_boundary)),
         check_entry("Show canvas boundary", || global::<ViewShow>().get().canvas_boundary, || global::<ViewShow>().update(|v| v.canvas_boundary = !v.canvas_boundary)),
         check_entry("Show sample points", || global::<ViewShow>().get().sample_points, || global::<ViewShow>().update(|v| v.sample_points = !v.sample_points)),
-        Entry::Sub("Padding Color".into(), vec![padding("From theme", 0), padding("Light check color", 1), padding("Dark check color", 2), padding("Foreground color", 3)]),
+        Entry::Sub("Padding Color".into(), vec![padding("From theme", 0), padding("Light check color", 1), padding("Dark check color", 2), padding("Foreground color", 3), entry("Custom…", || global::<ColorAsk>().set(ColorAsk(3)))]),
         check_entry("Fullscreen", || global::<ViewShow>().get().fullscreen, toggle_fullscreen),
         Entry::Sub("Display Filters".into(), display_filter_entries()),
         check_entry("Dot for dot", || !global::<ViewShow>().get().physical_size, toggle_dot_for_dot),
@@ -4294,6 +4298,13 @@ fn settings_panel(labels: Rc<HashMap<String, String>>) -> impl IntoElement {
         .child(when(|| !global::<Hand>().get().0 && !model().tool_info.is_empty(), info_window))
         .child(when(|| !global::<Hand>().get().0 && model().tool_id.as_ref().is_some_and(|t| t.0 == align_tool::ALIGN), align_buttons))
         .child(when(|| !global::<Fields>().get().0.is_empty(), pending_fields))
+        .child(when(|| !global::<Hand>().get().0 && !model().tool_options.is_empty(), || {
+            let reset = |all: bool| {
+                session().reset_tool_options(all);
+                refresh_model();
+            };
+            view().flex_row().gap(px(GAP)).child(chip(|| "Reset".into(), || false, move || reset(false))).child(chip(|| "Reset all".into(), || false, move || reset(true)))
+        }))
         .child(when(|| model().layers.iter().any(|l| l.floating), move || float_controls.clone()))
 }
 
@@ -7197,7 +7208,14 @@ fn choice_section(title: &'static str, bit: u32, home: &'static str, option: &'s
                     },
                 )
             };
-            view().flex_row().flex_wrap().gap(px(GAP)).p(px(PAD)).child(each(choices, |c: &(String, String)| c.0.clone(), row))
+            // Preferences > Display 的資源檢視:清單是一列一個,格狀是換行排列。
+            let list = {
+                let _ = global::<ShortcutGen>().get();
+                pref_index("resource-view", 0) == 1
+            };
+            let v = view().gap(px(GAP)).p(px(PAD));
+            let v = if list { v.flex_col() } else { v.flex_row().flex_wrap() };
+            v.child(each(choices, |c: &(String, String)| c.0.clone(), row))
         },
     ))
 }
@@ -8162,8 +8180,73 @@ fn export_paths(path: Option<gimp_engine::PathId>) {
     });
 }
 
+/// The panels under Layers in their default order, by the bit that folds them.
+const SIDE_SECTIONS: [u32; 24] = [4, 32, 512, 65536, 32768, 1024, 2048, 4096, 262144, 524288, 8192, 131072, 64, 16384, 1048576, 2097152, 4194304, 8388608, 33554432, 16777216, 128, 256, 16, 8];
+
+/// The order the user dragged them into (`panel-order`); panels it does not name keep their default place at the end.
+fn panel_order() -> Vec<u32> {
+    let _ = global::<ShortcutGen>().get();
+    let mut order: Vec<u32> = prefs::get("panel-order").unwrap_or_default().split(',').filter_map(|b| b.parse().ok()).filter(|b| SIDE_SECTIONS.contains(b)).collect();
+    order.dedup();
+    let rest: Vec<u32> = SIDE_SECTIONS.into_iter().filter(|b| !order.contains(b)).collect();
+    order.extend(rest);
+    order
+}
+
+/// Moves the panel `from` to where `to` is (dragging a header onto another).
+fn move_panel(from: u32, to: u32) {
+    let mut order = panel_order();
+    let (Some(a), Some(b)) = (order.iter().position(|&x| x == from), order.iter().position(|&x| x == to)) else { return };
+    let moved = order.remove(a);
+    order.insert(b, moved);
+    set_preference("panel-order", &order.iter().map(u32::to_string).collect::<Vec<_>>().join(","));
+}
+
+#[derive(Clone, Copy)]
+struct DragSection(u32);
+
+fn side_section(bit: u32) -> impl IntoElement {
+    match bit {
+        4 => view().flex_col().child(channels_section()),
+        32 => view().flex_col().child(paths_section()),
+        512 => view().flex_col().child(when(|| global::<Chrome>().get().selection_editor, selection_editor_section)),
+        65536 => view().flex_col().child(when(|| global::<Chrome>().get().colormap, colormap_section)),
+        32768 => view().flex_col().child(when(|| global::<Chrome>().get().brushes, brushes_section)),
+        1024 => view().flex_col().child(when(|| global::<Chrome>().get().gradients, gradients_section)),
+        2048 => view().flex_col().child(when(|| global::<Chrome>().get().palettes, palettes_section)),
+        4096 => view().flex_col().child(when(|| global::<Chrome>().get().patterns, patterns_section)),
+        262144 => view().flex_col().child(when(|| global::<Chrome>().get().dynamics, || view().flex_col().child(choice_section("Dynamics", 262144, paint::PAINTBRUSH, "dynamics")).child(saved_dynamics()))),
+        524288 => view().flex_col().child(when(|| global::<Chrome>().get().mypaint_brushes, || view().flex_col().child(choice_section("MyPaint Brushes", 524288, mypaint_tool::MYPAINT, "brush")).child(mypaint_buttons()))),
+        8192 => view().flex_col().child(when(|| global::<Chrome>().get().fonts, fonts_section)),
+        131072 => view().flex_col().child(when(|| global::<Chrome>().get().presets, presets_section)),
+        64 => view().flex_col().child(when(|| global::<Chrome>().get().navigation, navigation_section)),
+        16384 => view().flex_col().child(when(|| global::<Chrome>().get().images, images_section)),
+        1048576 => view().flex_col().child(when(|| global::<Chrome>().get().document_history, document_history_section)),
+        2097152 => view().flex_col().child(when(|| global::<Chrome>().get().buffers, buffers_section)),
+        4194304 => view().flex_col().child(when(|| global::<Chrome>().get().templates, templates_section)),
+        8388608 => view().flex_col().child(when(|| global::<Chrome>().get().error_console, error_console_section)),
+        33554432 => view().flex_col().child(when(|| global::<Chrome>().get().dashboard, dashboard_section)),
+        16777216 => view().flex_col().child(when(|| global::<Chrome>().get().device_status, device_status_section)),
+        128 => view().flex_col().child(when(|| global::<Chrome>().get().pointer, pointer_section)),
+        256 => view().flex_col().child(when(|| global::<Chrome>().get().sample_points, sample_points_section)),
+        16 => view().flex_col().child(when(|| global::<Chrome>().get().histogram, histogram_section)),
+        8 => view().flex_col().child(when(|| global::<Chrome>().get().undo_history, history_section)),
+        _ => view(),
+    }
+}
+
 fn section_header(label: &'static str, bit: u32) -> impl IntoElement {
-    button()
+    // 按鈕本身不能拖,拖放掛在外層。
+    view()
+        .w_full()
+        .drag_value(nsh_core::DragValue::new(DragSection(bit)))
+        .can_drop(|v: &nsh_core::DragValue| v.downcast_ref::<DragSection>().is_some())
+        .on_drop(move |e: &nsh_core::DragEvent| {
+            if let Some(&DragSection(from)) = e.value.downcast_ref::<DragSection>() {
+                move_panel(from, bit);
+            }
+        })
+        .child(button()
         .flex_row()
         .items_center()
         .justify_between()
@@ -8179,7 +8262,7 @@ fn section_header(label: &'static str, bit: u32) -> impl IntoElement {
                 .text_color(rgb(MUTED()))
                 .child(when(move || !folded(bit), || icon("chevron", 16.0)))
                 .child(when(move || folded(bit), || icon("chevron-right", 16.0))),
-        )
+        ))
 }
 
 fn hairline() -> impl IntoElement {
@@ -9923,6 +10006,7 @@ const KEY_ACTIONS: &[(&str, &str, &[&str])] = &[
     ("show-gradients", "Show Gradients", &["Ctrl+KeyG"]),
     ("show-brushes", "Show Brushes", &["Ctrl+Shift+KeyB"]),
     ("show-patterns", "Show Patterns", &["Ctrl+Shift+KeyP"]),
+    ("search-commands", "Search and run a command", &["Slash"]),
     // 以下與 GIMP 相同,預設沒有按鍵;`名稱:參數` 由 `run_parametrized` 解讀。
     ("step:angle:-1", "Tool angle: decrease", &[]),
     ("step:angle:1", "Tool angle: increase", &[]),
@@ -10034,6 +10118,7 @@ fn run_action(id: &str) {
         "show-gradients" => show_section(1024, |c| c.gradients = true),
         "show-brushes" => show_section(32768, |c| c.brushes = true),
         "show-patterns" => show_section(4096, |c| c.patterns = true),
+        "search-commands" => open_command_search(),
         _ if run_parametrized(id) => {}
         _ => {
             if let Some(path) = id.strip_prefix("menu:") {
@@ -10479,6 +10564,41 @@ const THEMES: [(&str, theme::ThemeMode); 3] = [("Light", theme::ThemeMode::Light
 const CHECK_KINDS: [&str; 7] = ["Light checks", "Mid-tone checks", "Dark checks", "White only", "Gray only", "Black only", "Custom checks"];
 const CHECK_SIZES: [&str; 3] = ["Small", "Medium", "Large"];
 
+/// The custom colour being asked for: 1 grid colour, 2 grid background, 3 padding colour; 0 = none.
+#[derive(Clone, Default, PartialEq)]
+struct ColorAsk(u8);
+
+fn custom_color_dialog() -> impl IntoElement {
+    let close = || global::<ColorAsk>().set(ColorAsk(0));
+    let value = || match global::<ColorAsk>().get().0 {
+        3 => {
+            let _ = global::<ShortcutGen>().get();
+            prefs::get("padding-color").and_then(|v| u32::from_str_radix(&v, 16).ok()).unwrap_or(0x808080)
+        }
+        which => {
+            let g = grid_draft();
+            let [r, g, b] = if which == 2 { g.bgcolor } else { g.color };
+            u32::from_be_bytes([0, r, g, b])
+        }
+    };
+    let set = |c: u32| {
+        if global::<ColorAsk>().get_untracked().0 == 3 {
+            set_preference("padding-color", &format!("{c:06x}"));
+            set_padding(4);
+        } else {
+            let mut g = grid_draft();
+            let [_, r, gr, b] = c.to_be_bytes();
+            *(if global::<ColorAsk>().get_untracked().0 == 2 { &mut g.bgcolor } else { &mut g.color }) = [r, gr, b];
+            global::<GridDraft>().set(GridDraft(Some(g)));
+        }
+    };
+    let p = panel()
+        .child(text(|| "Custom color").text_color(rgb(TEXT())))
+        .child(hex_field("Color", value, set))
+        .child(view().flex_row().justify_end().child(chip(|| "Close".into(), || false, close)));
+    overlay(|| global::<ColorAsk>().get().0 != 0, "Custom color", close, p)
+}
+
 /// The settings a session starts with (GIMP Preferences > Theme, Display > Transparency).
 fn folder_pref(key: &str) -> Option<std::path::PathBuf> {
     prefs::get(key).filter(|v| !v.trim().is_empty()).map(|v| v.trim().into())
@@ -10575,6 +10695,8 @@ fn display_preferences() -> impl IntoElement {
         .child(pref_number("Marching ants step (ms)", "ants-step", renderer::ANTS_STEP_MS, 10.0, 10_000.0))
         .child(text(|| "Layer preview size").text_color(rgb(MUTED())))
         .child(pref_choice("layer-preview-size", &["Small", "Medium", "Large"], 1))
+        .child(text(|| "Resource view").text_color(rgb(MUTED())))
+        .child(pref_choice("resource-view", &["Grid", "List"], 0))
 }
 
 fn input_preferences() -> impl IntoElement {
@@ -10800,6 +10922,12 @@ fn open_as_link_layer() {
             Err(e) => global::<FileStatus>().set(FileStatus(format!("Open failed: {e}"))),
         }
     });
+}
+
+/// Window > Tabs Position (GIMP also offers left and right; the tab strip here is horizontal only).
+fn tabs_at_bottom() -> bool {
+    let _ = global::<ShortcutGen>().get();
+    pref_index("tabs-position", 0) == 1
 }
 
 /// The tab strip: one tab per document (name, unsaved mark, close button); the active one is on the accent colour.
@@ -12614,6 +12742,53 @@ fn res_unit_name(u: gimp_engine::Unit) -> String {
 
 /// A form line: the label in a fixed column, then the field.
 /// The image comment, one line (GIMP's is a multi-line box).
+/// Help > Search and Run a Command: what has been typed, `None` while the dialog is closed.
+#[derive(Clone, Default, PartialEq)]
+struct CommandSearch(Option<String>);
+
+fn open_command_search() {
+    global::<CommandSearch>().set(CommandSearch(Some(String::new())));
+}
+
+/// The menu items whose path has every typed word (GIMP lists matches as you type).
+fn matching_commands() -> Vec<String> {
+    let typed = global::<CommandSearch>().get().0.unwrap_or_default().to_lowercase();
+    if typed.trim().is_empty() {
+        return Vec::new();
+    }
+    menu_actions()
+        .into_iter()
+        .map(|a| a.path)
+        .filter(|p| {
+            let p = p.to_lowercase();
+            typed.split_whitespace().all(|w| p.contains(w))
+        })
+        .take(12)
+        .collect()
+}
+
+fn command_search_dialog() -> impl IntoElement {
+    let close = || global::<CommandSearch>().set(CommandSearch(None));
+    let row = |item: ReadSignal<String>, _index: ReadSignal<usize>| {
+        chip(
+            move || item.get().replace('/', " › "),
+            || false,
+            move || {
+                let path = item.get_untracked();
+                global::<CommandSearch>().set(CommandSearch(None));
+                run_action(&format!("menu:{path}"));
+            },
+        )
+    };
+    let p = panel()
+        .min_w(px(DIALOG_W))
+        .child(text(|| "Search and Run a Command").text_color(rgb(TEXT())))
+        .child(view().flex_row().child(comment_input("Command", || global::<CommandSearch>().get().0.unwrap_or_default(), |t| global::<CommandSearch>().set(CommandSearch(Some(t.to_owned()))))))
+        .child(view().flex_col().gap(px(GAP)).child(each(matching_commands, |p: &String| p.clone(), row)))
+        .child(view().flex_row().justify_end().child(chip(|| "Close".into(), || false, close)));
+    overlay(|| global::<CommandSearch>().get().0.is_some(), "Search and Run a Command", close, p)
+}
+
 fn comment_input(label: &'static str, value: impl Fn() -> String + 'static, set: impl Fn(&str) + 'static) -> impl IntoElement {
     nsh_core::element::input()
         .label(label)
@@ -14414,7 +14589,7 @@ fn menus() -> Vec<(&'static str, Vec<Entry>)> {
                 *(if background { &mut g.bgcolor } else { &mut g.color }) = chosen;
                 global::<GridDraft>().set(GridDraft(Some(g)));
             })
-        }).to_vec()
+        }).into_iter().chain([entry("Custom…", move || global::<ColorAsk>().set(ColorAsk(if background { 2 } else { 1 })))]).collect()
     };
     let grid_style = |label: &str, style: gimp_engine::GridStyle| {
         entry(label, move || {
@@ -14783,8 +14958,11 @@ fn menus() -> Vec<(&'static str, Vec<Entry>)> {
         ("Layer", layer_menu_entries()),
         ("Colors", needs_doc(colors_entries())),
         ("Filters", needs_doc([entry("Repeat Last", repeat_last_filter), entry("Re-Show Last", reshow_last_filter), entry("Recently Used…", || global::<RecentFilters>().set(RecentFilters(FILTER_HISTORY.with_borrow(|h| h.iter().map(|f| f.label).collect())))), entry("Reset all Filters", reset_all_filters), Entry::Sep].into_iter().chain(filters_entries()).collect())),
-        ("Window", window_entries()),
-        ("Help", vec![entry("About", || global::<AboutOpen>().set(AboutOpen(true)))]),
+        ("Window", window_entries().into_iter().chain([Entry::Sub("Tabs position".into(), ["Top", "Bottom"].into_iter().enumerate().map(|(i, name)| check_entry(name, move || tabs_at_bottom() == (i == 1), move || set_preference("tabs-position", &i.to_string()))).collect())]).collect()),
+        ("Help", vec![
+            entry("Search and run a command…", open_command_search),
+            entry("About", || global::<AboutOpen>().set(AboutOpen(true))),
+        ]),
     ]
 }
 
@@ -15029,32 +15207,9 @@ pub fn App() -> impl IntoElement {
             }))
             // 下方的面板合在一個捲動區:只佔需要的高度,放不下時在裡面捲動。
             .child(scroll().flex_shrink_1().min_h(px(0.0)).child(
-                view()
-                    .flex_col()
-                .child(channels_section())
-                    .child(paths_section())
-                    .child(when(|| global::<Chrome>().get().selection_editor, selection_editor_section))
-                    .child(when(|| global::<Chrome>().get().colormap, colormap_section))
-                    .child(when(|| global::<Chrome>().get().brushes, brushes_section))
-                    .child(when(|| global::<Chrome>().get().gradients, gradients_section))
-                    .child(when(|| global::<Chrome>().get().palettes, palettes_section))
-                    .child(when(|| global::<Chrome>().get().patterns, patterns_section))
-                    .child(when(|| global::<Chrome>().get().dynamics, || view().flex_col().child(choice_section("Dynamics", 262144, paint::PAINTBRUSH, "dynamics")).child(saved_dynamics())))
-                    .child(when(|| global::<Chrome>().get().mypaint_brushes, || view().flex_col().child(choice_section("MyPaint Brushes", 524288, mypaint_tool::MYPAINT, "brush")).child(mypaint_buttons())))
-                    .child(when(|| global::<Chrome>().get().fonts, fonts_section))
-                    .child(when(|| global::<Chrome>().get().presets, presets_section))
-                    .child(when(|| global::<Chrome>().get().navigation, navigation_section))
-                    .child(when(|| global::<Chrome>().get().images, images_section))
-                    .child(when(|| global::<Chrome>().get().document_history, document_history_section))
-                    .child(when(|| global::<Chrome>().get().buffers, buffers_section))
-                    .child(when(|| global::<Chrome>().get().templates, templates_section))
-                    .child(when(|| global::<Chrome>().get().error_console, error_console_section))
-                    .child(when(|| global::<Chrome>().get().dashboard, dashboard_section))
-                    .child(when(|| global::<Chrome>().get().device_status, device_status_section))
-                    .child(when(|| global::<Chrome>().get().pointer, pointer_section))
-                    .child(when(|| global::<Chrome>().get().sample_points, sample_points_section))
-                    .child(when(|| global::<Chrome>().get().histogram, histogram_section))
-                    .child(when(|| global::<Chrome>().get().undo_history, history_section)),
+                each(|| vec![panel_order()], |o: &Vec<u32>| o.clone(), |order, _| {
+                    order.get_untracked().into_iter().fold(view().flex_col(), |column, bit| column.child(side_section(bit)))
+                }),
             ));
 
         let canvas = view()
@@ -15327,9 +15482,10 @@ pub fn App() -> impl IntoElement {
                                 view()
                                     .size_full()
                                     .flex_col()
-                                    .child(doc_tab())
+                                    .child(when(|| !tabs_at_bottom(), doc_tab))
                                     // The rulers and the canvas belong to a document's tab: without one there is no such block.
-                                    .child(when(|| !no_document(), move || document.clone())),
+                                    .child(when(|| !no_document(), move || document.clone()))
+                                    .child(when(tabs_at_bottom, doc_tab)),
                             ))
                             .child(when(
                                 || docks_shown() && { let c = global::<Chrome>().get(); c.tool_options || c.layers || c.histogram || c.undo_history || c.navigation || c.images || c.pointer || c.sample_points || c.selection_editor || c.colormap || c.brushes || c.channels || c.paths || c.gradients || c.palettes || c.patterns || c.fonts || c.presets || c.dynamics || c.mypaint_brushes || c.document_history || c.buffers || c.templates || c.error_console || c.dashboard || c.device_status },
@@ -15356,6 +15512,8 @@ pub fn App() -> impl IntoElement {
             .child(merge_dialog())
             .child(print_size_dialog())
             .child(preferences_dialog())
+            .child(custom_color_dialog())
+            .child(command_search_dialog())
             .child(recent_dialog())
             .child(recent_filters_dialog())
             .child(layer_sets_dialog())
