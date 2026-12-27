@@ -95,7 +95,7 @@ pub(super) fn dialogs() -> impl IntoElement {
     let step = |by: usize| global::<Tip>().update(|t| t.0 = t.0.map(|i| (i + by) % TIPS.len()));
     let tip = panel()
         .w(px(DIALOG_W))
-        .child(text(|| "Tip of the Day").text_color(rgb(TEXT())))
+        .child(heading(|| "Tip of the Day".into()))
         .child(text(|| global::<Tip>().get().0.map_or("", |i| TIPS[i])).text_color(rgb(MUTED())))
         .child(view().flex_row().justify_end().gap(px(GAP))
             .child(chip(|| "Previous tip".into(), || false, move || step(TIPS.len() - 1)))
@@ -104,7 +104,7 @@ pub(super) fn dialogs() -> impl IntoElement {
     let close_welcome = || global::<Welcome>().set(Welcome(false));
     let welcome = panel()
         .min_w(px(DIALOG_W))
-        .child(text(|| "Welcome to gimp-rust").text_color(rgb(TEXT())))
+        .child(heading(|| "Welcome to gimp-rust".into()))
         .child(view().flex_row().gap(px(GAP))
             .child(chip(|| "New image".into(), || false, move || {
                 close_welcome();

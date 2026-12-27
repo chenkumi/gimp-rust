@@ -1809,6 +1809,7 @@ fn mismatch_dialog() -> impl IntoElement {
     let close = || global::<Mismatch>().set(Mismatch(None));
     let content = panel()
         .min_w(px(DIALOG_W))
+        .child(heading(|| "File Extension Mismatch".into()))
         .child(text(move || if saving() { "The given filename cannot be used for saving" } else { "The given filename cannot be used for exporting" }.to_owned()).text_color(rgb(TEXT())))
         .child(text(move || if saving() {
             "You can use this dialog to save to the GIMP XCF format. Use File > Export to export to other file formats."
@@ -6862,7 +6863,7 @@ fn palette_import_dialog() -> impl IntoElement {
     let close = move || edit(&|p| p.open = false);
     let content = panel()
         .min_w(px(DIALOG_W))
-        .child(text(|| "Palette from image".to_owned()).text_color(rgb(TEXT())))
+        .child(heading(|| "Import Palette".into()))
         .child(value_field("Number of colors", "", move || now().colors, (2.0, 10000.0), 1024.0, move |v| edit(&|p| p.colors = v.round())))
         .child(value_field("Interval", "", move || now().interval, (1.0, 128.0), 128.0, move |v| edit(&|p| p.interval = v.round())))
         .child(check_box(|| "Selected pixels only".into(), move || now().selection_only, move || edit(&|p| p.selection_only = !p.selection_only)))
@@ -6871,7 +6872,7 @@ fn palette_import_dialog() -> impl IntoElement {
             close();
             dispatch(Intent::PaletteFromImage { colors: p.colors as usize, interval: p.interval as u8, selection_only: p.selection_only });
         }));
-    overlay(move || now().open, "Import palette", close, content)
+    overlay(move || now().open, "Import Palette", close, content)
 }
 
 fn gradient_tools() -> impl IntoElement {
@@ -8731,7 +8732,7 @@ fn export_panel(kind: ExportKind) -> View {
             global::<ExportChoices>().set(ExportChoices { quality, ..global::<ExportChoices>().get_untracked() })
         })
     };
-    let mut p = panel().min_w(px(DIALOG_W)).child(text(|| "Export options".to_owned()).text_color(rgb(TEXT())));
+    let mut p = panel().min_w(px(DIALOG_W)).child(heading(|| "Export Options".into()));
     p = match kind {
         ExportKind::Png => {
             let mut row = radio_row().flex_wrap();
@@ -8881,7 +8882,7 @@ fn export_dialog() -> impl IntoElement {
         Some(kind) => export_panel(kind),
         None => view(),
     }));
-    placed_overlay(false, shown, "Export options", || global::<ExportAsk>().set(ExportAsk(None)), content)
+    placed_overlay(false, shown, "Export Options", || global::<ExportAsk>().set(ExportAsk(None)), content)
 }
 
 /// File > Save: writes the XCF the document lives in, or asks where when it has none yet.
@@ -9180,6 +9181,7 @@ fn playback_dialog() -> impl IntoElement {
         global::<PlayState>().set(state);
     };
     let content = panel()
+        .child(heading(|| "Animation Playback".into()))
         .child(when(|| true, move || {
             let waited = Cell::new(0.0);
             set_interval(Duration::from_millis(10), move || {
@@ -9446,7 +9448,7 @@ fn form_dialog() -> impl IntoElement {
     };
     let content = panel()
         .min_w(px(DIALOG_W))
-        .child(text(|| global::<FormAsk>().get().0.map_or_else(String::new, |f| f.title.to_owned())).text_color(rgb(TEXT())))
+        .child(heading(|| global::<FormAsk>().get().0.map_or_else(String::new, |f| f.title.to_owned())))
         .child(view().flex_col().gap(px(GAP)).child(each(shape, |p: &(usize, &'static str, Field)| (p.0, p.1), row)))
         .child(dialog_buttons(close, || "OK".into(), move || {
             if let Some(form) = global::<FormAsk>().get_untracked().0 {
@@ -9484,6 +9486,7 @@ fn import_dialog() -> impl IntoElement {
     };
     let content = panel()
         .min_w(px(DIALOG_W))
+        .child(heading(|| "Import Options".into()))
         .child(text(|| global::<ImportAsk>().get().0.map_or_else(String::new, |a| a.path.file_name().map_or_else(String::new, |n| n.to_string_lossy().into_owned()))).text_color(rgb(TEXT())))
         .child(when(has(|a| a.info.rotated), move || check_box(|| "Rotate to upright (EXIF orientation)".into(), has(|a| a.rotate), move || edit(&|a| a.rotate = !a.rotate))))
         .child(when(has(|a| a.info.offset.is_some()), move || {
@@ -9551,9 +9554,10 @@ fn profile_dialog() -> impl IntoElement {
     };
     let content = panel()
         .min_w(px(DIALOG_W))
+        .child(heading(|| "Embedded Color Profile".into()))
         .child(text(|| "The image has an embedded color profile.").text_color(rgb(TEXT())))
         .child(button_row().child(chip(|| "Keep".into(), || false, move || done(false))).child(chip(|| "Convert to sRGB".into(), || false, move || done(true))));
-    overlay(|| global::<ProfileAsk>().get().0.is_some(), "Color profile", move || done(false), content)
+    overlay(|| global::<ProfileAsk>().get().0.is_some(), "Embedded Color Profile", move || done(false), content)
 }
 
 /// File > Open Location (`file_open_location`): http, https and ftp are downloaded with the system's curl into the
@@ -9650,7 +9654,7 @@ fn toolbox_dialog() -> impl IntoElement {
         },
     ));
     let p = panel()
-        .child(text(|| "Customize Toolbox").text_color(rgb(TEXT())))
+        .child(heading(|| "Customize Toolbox".into()))
         .child(scroll().h(px(420.0)).child(list))
         .child(view().flex_row().justify_end().gap(px(GAP)).child(chip(|| "Reset to defaults".into(), || false, || set_toolbox(None))).child(chip(|| "Close".into(), || false, close)));
     overlay(|| global::<ToolboxOpen>().get().0, "Customize Toolbox", close, p)
@@ -9683,7 +9687,7 @@ fn layer_sets_dialog() -> impl IntoElement {
     ));
     let p = panel()
         .min_w(px(DIALOG_W))
-        .child(text(|| "Layer Sets").text_color(rgb(TEXT())))
+        .child(heading(|| "Layer Sets".into()))
         .child(list)
         .child(view().flex_row().justify_end().child(chip(|| "Close".into(), || false, close)));
     overlay(|| global::<LayerSets>().get().0.is_some(), "Layer Sets", close, p)
@@ -9696,7 +9700,7 @@ struct RecentOpen(Option<Vec<std::path::PathBuf>>);
 fn recent_dialog() -> impl IntoElement {
     let files = || global::<RecentOpen>().get().0.unwrap_or_default();
     let close = || global::<RecentOpen>().set(RecentOpen(None));
-    let mut p = panel().min_w(px(DIALOG_W)).child(text(|| "Open Recent").text_color(rgb(TEXT())));
+    let mut p = panel().min_w(px(DIALOG_W)).child(heading(|| "Open Recent".into()));
     // As many rows as the list can hold; the empty ones are not built.
     for i in 0..10 {
         p = p.child(when(
@@ -9899,7 +9903,7 @@ fn name_dialog() -> impl IntoElement {
     let title = || global::<NameAsk>().get().0.map_or("", Naming::title);
     let p = panel()
         .min_w(px(DIALOG_W))
-        .child(text(move || title()).text_color(rgb(TEXT())))
+        .child(heading(move || title().to_owned()))
         .child(
             nsh_core::element::input()
                 .label("Name")
@@ -9930,7 +9934,7 @@ fn clear_history_dialog() -> impl IntoElement {
     let close = || global::<ClearAsk>().set(ClearAsk(false));
     let p = panel()
         .min_w(px(DIALOG_W))
-        .child(text(|| "Clear Undo History").text_color(rgb(TEXT())))
+        .child(heading(|| "Clear Undo History".into()))
         .child(text(|| "Really clear the image's undo history?").text_color(rgb(MUTED())))
         .child(dialog_buttons(close, || "Clear".into(), move || {
             close();
@@ -9951,7 +9955,7 @@ fn buffers_dialog() -> impl IntoElement {
         close();
         dispatch(Intent::PasteNamed { name: name(i), floating });
     };
-    let mut p = panel().min_w(px(DIALOG_W)).child(text(|| "Paste Named").text_color(rgb(TEXT())));
+    let mut p = panel().min_w(px(DIALOG_W)).child(heading(|| "Paste Named".into()));
     // As many rows as a screen holds; the empty ones are not built.
     for i in 0..20 {
         p = p.child(when(
@@ -10010,7 +10014,7 @@ fn turn_dialog() -> impl IntoElement {
     let angle = || global::<TurnAsk>().get().0.unwrap_or(0.0);
     let p = panel()
         .min_w(px(DIALOG_W))
-        .child(text(|| "Arbitrary Rotation").text_color(rgb(TEXT())))
+        .child(heading(|| "Arbitrary Rotation".into()))
         .child(value_field("Angle", "°", angle, (-180.0, 180.0), 180.0, |v| global::<TurnAsk>().set(TurnAsk(Some(v)))))
         .child(
             dialog_buttons(close, || "Rotate".into(), move || {
@@ -10693,7 +10697,7 @@ fn shortcuts_dialog() -> impl IntoElement {
         .on_key_down(|e: &nsh_core::KeyEvent| {
             capture_shortcut(e);
         })
-        .child(text(|| "Keyboard Shortcuts").text_color(rgb(TEXT())))
+        .child(heading(|| "Keyboard Shortcuts".into()))
         .child(search)
         .child(scroll().h(px(DIALOG_BODY_MAX)).child(list))
         .child(
@@ -10753,7 +10757,11 @@ fn custom_color_dialog() -> impl IntoElement {
         }
     };
     let p = panel()
-        .child(text(|| "Custom color").text_color(rgb(TEXT())))
+        .child(heading(|| match global::<ColorAsk>().get().0 {
+            1 => "Grid Color",
+            2 => "Grid Background",
+            _ => "Padding Color",
+        }.into()))
         .child(hex_field("Color", value, set))
         .child(view().flex_row().justify_end().child(chip(|| "Close".into(), || false, close)));
     overlay(|| global::<ColorAsk>().get().0 != 0, "Custom color", close, p)
@@ -11062,7 +11070,7 @@ fn preferences_dialog() -> impl IntoElement {
     let page = |i: u8| move || global::<PrefsTab>().get().0 == i;
     let p = panel()
         .min_w(px(DIALOG_W))
-        .child(text(|| "Preferences").text_color(rgb(TEXT())))
+        .child(heading(|| "Preferences".into()))
         .child(radio_row().flex_wrap().max_w(px(DIALOG_W * 1.6)).child(tab(0, "Interface")).child(tab(1, "New Image")).child(tab(2, "Image Grid")).child(tab(3, "Resources")).child(tab(4, "Import & Export")).child(tab(5, "Folders")).child(tab(6, "Color Management")).child(tab(7, "Toolbox")).child(tab(8, "Snapping")).child(tab(9, "Input")).child(tab(10, "Tool Options")).child(tab(11, "Display")).child(tab(12, "Dialog Defaults")).child(tab(13, "Help")))
         .child(when(page(0), general))
         .child(when(page(1), new_image_preferences))
@@ -11297,7 +11305,7 @@ fn doc_tab() -> impl IntoElement {
 /// The close question, centred over the whole window; it covers the window so nothing underneath takes clicks.
 fn gallery_dialog() -> impl IntoElement {
     let close = || global::<GalleryOpen>().set(GalleryOpen(false));
-    let panel = panel().child(text(|| "UI Gallery").text_color(rgb(TEXT()))).child(gallery()).child(view().flex_row().justify_end().child(chip(|| "Close".into(), || false, close)));
+    let panel = panel().child(heading(|| "UI Gallery".into())).child(gallery()).child(view().flex_row().justify_end().child(chip(|| "Close".into(), || false, close)));
     overlay(|| global::<GalleryOpen>().get().0, "UI Gallery", close, panel)
 }
 
@@ -11309,7 +11317,7 @@ fn about_dialog() -> impl IntoElement {
     let close = || global::<AboutOpen>().set(AboutOpen(false));
     let p = panel()
         .min_w(px(DIALOG_W))
-        .child(text(|| "About gimp-rust").text_color(rgb(TEXT())))
+        .child(heading(|| "About gimp-rust".into()))
         .child(text(|| concat!("Version ", env!("CARGO_PKG_VERSION"))).text_color(rgb(MUTED())))
         .child(text(|| "An image editor written in Rust, following GIMP.").text_color(rgb(MUTED())))
         .child(text(|| "License: GPL-3.0-or-later").text_color(rgb(MUTED())))
@@ -11326,6 +11334,7 @@ fn close_dialog() -> impl IntoElement {
         .bg(rgb(PANEL()))
         .border_1()
         .border_color(rgb(BORDER()))
+        .child(heading(|| if matches!(global::<CloseTarget>().get(), CloseTarget::Revert(_)) { "Revert Image" } else { "Close Image" }.into()))
         .child(text(|| if matches!(global::<CloseTarget>().get(), CloseTarget::Revert(_)) { "Revert and discard unsaved changes?".to_owned() } else { "Close and discard unsaved changes?".to_owned() }).text_color(rgb(TEXT())))
         .child(
             view()
@@ -11336,7 +11345,7 @@ fn close_dialog() -> impl IntoElement {
                 .child(when(|| matches!(global::<CloseTarget>().get(), CloseTarget::Tab(_)), || chip(|| "Save and close".into(), || false, save_and_close)))
                 .child(chip(|| if matches!(global::<CloseTarget>().get(), CloseTarget::Revert(_)) { "Revert".into() } else { "Discard and close".into() }, || false, confirm_close)),
         );
-    overlay(open, "Close", || global::<CloseOpen>().set(CloseOpen(false)), panel)
+    overlay(open, "Close Image", || global::<CloseOpen>().set(CloseOpen(false)), panel)
 }
 
 /// A modal dialog (NSH's `dialog`: keyboard focus stays inside, screen readers hear `label`, Escape reports `close`)
@@ -11374,6 +11383,15 @@ fn placed_overlay(aside: bool, open: impl Fn() -> bool + 'static, label: &'stati
 
 fn panel() -> View {
     view().flex_col().gap(px(GAP)).p(px(PAD)).bg(rgb(PANEL())).border_1().border_color(rgb(BORDER()))
+}
+
+/// 對話框的標題列(NSH 的 `dialog` 沒有看得見的標題,`label` 只給螢幕閱讀器):每個面板的第一個子元件。
+fn heading(title: impl Fn() -> String + 'static) -> View {
+    view()
+        .flex_col()
+        .gap(px(GAP))
+        .child(text(title).text_size(px(TITLE_SIZE)).font_weight(FontWeight::SEMIBOLD).text_color(rgb(TEXT())))
+        .child(hairline())
 }
 
 fn unit_chips(get: impl Fn() -> gimp_engine::Unit + Clone + 'static, set: impl Fn(gimp_engine::Unit) + Clone + 'static) -> impl IntoElement {
@@ -11492,7 +11510,7 @@ fn print_size_dialog() -> impl IntoElement {
     };
     let content = panel()
         .min_w(px(DIALOG_W))
-        .child(text(|| "Print Size").text_color(rgb(TEXT())))
+        .child(heading(|| "Print Size".into()))
         .child(row("Width", side(0)))
         .child(row("Height", side(1)))
         .child(text(|| format!("Unit: {}", print_unit().abbreviation())).text_color(rgb(MUTED())))
@@ -11547,7 +11565,7 @@ fn metadata_dialog() -> impl IntoElement {
     };
     let content = panel()
         .min_w(px(DIALOG_WIDE))
-        .child(text(move || if editing() { "Edit Metadata" } else { "View Metadata" }.to_owned()).text_color(rgb(TEXT())))
+        .child(heading(move || if editing() { "Edit Metadata" } else { "View Metadata" }.to_owned()))
         .child(when(editing, fields))
         .child(when(move || !editing(), move || scroll().max_h(px(DIALOG_BODY_MAX)).child(view().flex_col().gap(px(GAP)).child(each(lines, |p: &(usize, String)| p.clone(), line)))))
         .child(button_row()
@@ -11676,7 +11694,7 @@ fn new_layer_dialog() -> impl IntoElement {
     };
     let p = panel()
         .min_w(px(DIALOG_W))
-        .child(text(|| "New Layer").text_color(rgb(TEXT())))
+        .child(heading(|| "New Layer".into()))
         .child(form_row("Layer name", comment_input("Layer name", move || draft().name, move |t| edit(&|d| d.name = t.to_owned()))))
         .child(form_row("Mode", native_select("Layer mode", select_trigger(FILL_W, mode_name), mode_entries)))
         .child(value_field("Opacity", "%", move || draft().opacity, (0.0, 100.0), 100.0, move |v| edit(&|d| d.opacity = v)))
@@ -11726,7 +11744,7 @@ fn merge_dialog() -> impl IntoElement {
     };
     let p = panel()
         .min_w(px(DIALOG_W))
-        .child(text(|| "Merge Layers").text_color(rgb(TEXT())))
+        .child(heading(|| "Merge Layers".into()))
         .child(kinds)
         .child(toggle_chip(|| "Merge within active group only".into(), move || !draft().any_level, move || edit(&|d| d.any_level = !d.any_level)))
         .child(toggle_chip(|| "Discard invisible layers".into(), move || draft().discard_invisible, move || edit(&|d| d.discard_invisible = !d.discard_invisible)))
@@ -11745,7 +11763,7 @@ fn properties_dialog() -> impl IntoElement {
         }
         global::<PropertiesOpen>().set(PropertiesOpen(false))
     };
-    let mut p = panel().min_w(px(DIALOG_W)).child(text(|| "Image Properties").text_color(rgb(TEXT())));
+    let mut p = panel().min_w(px(DIALOG_W)).child(heading(|| "Image Properties".into()));
     for i in 0..image_properties().len() {
         p = p.child(
             view()
@@ -11782,6 +11800,7 @@ fn settings_dialog() -> impl IntoElement {
     let ppi = (gimp_engine::model::MIN_RESOLUTION, gimp_engine::model::MAX_RESOLUTION);
     let content = panel()
         .min_w(px(DIALOG_W))
+        .child(heading(|| "Settings".into()))
         .child(
             view()
                 .flex_row()
@@ -11949,7 +11968,7 @@ fn response_curve_dialog() -> impl IntoElement {
                 c.key(key, e.modifiers.shift);
             });
         })
-        .child(text(|| global::<ResponseCurve>().get().0.map_or_else(String::new, |c| c.1)).text_color(rgb(TEXT())))
+        .child(heading(|| global::<ResponseCurve>().get().0.map_or_else(String::new, |c| format!("Response Curve: {}", c.1))))
         .child(graph)
         .child(
             view()
@@ -12062,7 +12081,7 @@ fn adjust_panel(a: Rc<DialogSpec>) -> View {
         session().preview_procedure(a.label, a.proc, None);
         global::<AdjustOpen>().set(AdjustOpen(None));
     };
-    let mut p = panel().min_w(px(DIALOG_W)).child(text({ let l = a.label; move || l }).text_color(rgb(TEXT())));
+    let mut p = panel().min_w(px(DIALOG_W)).child(heading({ let l = a.label; move || l.to_owned() }));
     // Everything between the title and the buttons; a filter with many options scrolls.
     let mut body = view().flex_col().gap(px(GAP));
     body = body.child(preset_row(a.clone()));
@@ -12627,7 +12646,7 @@ fn curves_dialog() -> impl IntoElement {
                 d.key(key, e.modifiers.shift);
             });
         })
-        .child(text(|| "Curves").text_color(rgb(TEXT())))
+        .child(heading(|| "Curves".into()))
         .child(channels)
         .child(graph)
         .child(text(move || readout().unwrap_or_default()).text_color(rgb(MUTED())))
@@ -12710,7 +12729,7 @@ fn display_dialog() -> impl IntoElement {
     };
     let content = panel()
         .min_w(px(DIALOG_W))
-        .child(text(|| "Display").text_color(rgb(TEXT())))
+        .child(heading(|| "Display Intents".into()))
         .child(intents(|| display_pref(|d| d.intent), |v| set_display(|d| d.intent = v)))
         .child(check_box(|| "Black point compensation".into(), || display_pref(|d| d.bpc), || set_display(|d| d.bpc = !d.bpc)))
         .child(text(|| "Out of gamut color (R, G, B)").text_color(rgb(MUTED())))
@@ -12729,7 +12748,7 @@ fn display_dialog() -> impl IntoElement {
         }))
         .child(check_box(|| "Black point compensation".into(), || model().simulation.black_point_compensation, move || simulate(|s| s.black_point_compensation = !s.black_point_compensation)))
         .child(view().flex_row().justify_end().child(chip(|| "Close".into(), || false, || global::<DisplayOpen>().set(DisplayOpen(false)))));
-    overlay(|| global::<DisplayOpen>().get().0, "Display intents", || global::<DisplayOpen>().set(DisplayOpen(false)), content)
+    overlay(|| global::<DisplayOpen>().get().0, "Display Intents", || global::<DisplayOpen>().set(DisplayOpen(false)), content)
 }
 
 fn intent_name(i: gimp_engine::RenderingIntent) -> &'static str {
@@ -12778,6 +12797,7 @@ fn convert_dialog() -> impl IntoElement {
     use gimp_engine::RenderingIntent as I;
     let content = panel()
         .min_w(px(DIALOG_W))
+        .child(heading(|| "Convert Color Profile".into()))
         .child(target)
         .child(
             view()
@@ -12797,7 +12817,7 @@ fn convert_dialog() -> impl IntoElement {
                 dispatch(Intent::ConvertProfile { profile: d.profile.map(|(_, b)| b), intent: d.intent, black_point_compensation: d.bpc });
             }),
         );
-    overlay(|| global::<ConvertOpen>().get().0, "Convert", || global::<ConvertOpen>().set(ConvertOpen(false)), content)
+    overlay(|| global::<ConvertOpen>().get().0, "Convert Color Profile", || global::<ConvertOpen>().set(ConvertOpen(false)), content)
 }
 
 /// Layer > Offset…: the dialog is showing, with the edge behaviour picked (wrap, background, transparent).
@@ -12815,6 +12835,7 @@ fn offset_dialog() -> impl IntoElement {
     let edge = |label: &'static str, i: u8| radio_chip(move || label.into(), move || global::<OffsetOpen>().get().0 == Some(i), move || global::<OffsetOpen>().set(OffsetOpen(Some(i))));
     let content = panel()
         .min_w(px(DIALOG_W))
+        .child(heading(|| "Offset Layer".into()))
         .child(field("Offset X", false))
         .child(field("Offset Y", true))
         .child(radio_row().child(edge("Wrap around", 0)).child(edge("Fill with background", 1)).child(edge("Make transparent", 2)))
@@ -12828,7 +12849,7 @@ fn offset_dialog() -> impl IntoElement {
             close_offset();
             dispatch(Intent::OffsetLayer { x: d.x as i32, y: d.y as i32, edge });
         }));
-    preview_overlay(|| global::<OffsetOpen>().get().0.is_some() && !global::<OffsetDrag>().get().0, "Offset", close_offset, content)
+    preview_overlay(|| global::<OffsetOpen>().get().0.is_some() && !global::<OffsetDrag>().get().0, "Offset Layer", close_offset, content)
 }
 
 /// File > New.
@@ -12995,7 +13016,7 @@ fn new_dialog() -> impl IntoElement {
         ));
     let content = panel()
         .min_w(px(DIALOG_WIDE))
-        .child(text(|| if global::<TemplateEdit>().get().0.is_some() { "Edit Template" } else { "New Image" }).text_color(rgb(TEXT())))
+        .child(heading(|| if global::<TemplateEdit>().get().0.is_some() { "Edit Template" } else { "Create a New Image" }.into()))
         .child(when(
             || global::<TemplateEdit>().get().0.is_some(),
             || form_row("Name", comment_input("Template name", || global::<TemplateEdit>().get().0.map_or_else(String::new, |e| e.1), |name| {
@@ -13014,7 +13035,7 @@ fn new_dialog() -> impl IntoElement {
                 if global::<TemplateEdit>().get().0.is_some() { save_template() } else { create_new() }
             }),
         );
-    overlay(|| global::<NewOpen>().get().0, "New image", close_new, content)
+    overlay(|| global::<NewOpen>().get().0, "Create a New Image", close_new, content)
 }
 
 fn close_new() {
@@ -13113,7 +13134,7 @@ fn command_search_dialog() -> impl IntoElement {
     };
     let p = panel()
         .min_w(px(DIALOG_W))
-        .child(text(|| "Search and Run a Command").text_color(rgb(TEXT())))
+        .child(heading(|| "Search and Run a Command".into()))
         .child(view().flex_row().child(comment_input("Command", || global::<CommandSearch>().get().0.unwrap_or_default(), |t| global::<CommandSearch>().set(CommandSearch(Some(t.to_owned()))))))
         .child(view().flex_col().gap(px(GAP)).child(each(matching_commands, |p: &String| p.clone(), row)))
         .child(view().flex_row().justify_end().child(chip(|| "Close".into(), || false, close)));
@@ -14278,7 +14299,7 @@ struct RecentFilters(Vec<&'static str>);
 fn recent_filters_dialog() -> impl IntoElement {
     let labels = || global::<RecentFilters>().get().0;
     let close = || global::<RecentFilters>().set(RecentFilters::default());
-    let mut p = panel().min_w(px(DIALOG_W)).child(text(|| "Recently Used").text_color(rgb(TEXT())));
+    let mut p = panel().min_w(px(DIALOG_W)).child(heading(|| "Recently Used".into()));
     for i in 0..10 {
         p = p.child(when(
             move || i < labels().len(),
@@ -14952,7 +14973,7 @@ fn print_panel() -> View {
     let flag = |label: &'static str, get: fn(&print::PrintLayout) -> bool, flip: fn(&mut print::PrintLayout)| check_box(move || label.into(), move || get(&global::<PrintChoices>().get().0), move || edit(flip));
     panel()
         .min_w(px(DIALOG_W))
-        .child(text(|| "Print".to_owned()).text_color(rgb(TEXT())))
+        .child(heading(|| "Print".into()))
         // 0 keeps the image's own resolution, which is what the field then shows.
         .child(row("X resolution (ppi)", number(|l| if l.xres > 0.0 { l.xres } else { model().resolution.x }, |l, v| l.xres = v)))
         .child(row("Y resolution (ppi)", number(|l| if l.yres > 0.0 { l.yres } else { model().resolution.y }, |l, v| l.yres = v)))

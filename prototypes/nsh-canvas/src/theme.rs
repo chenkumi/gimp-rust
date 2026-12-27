@@ -173,6 +173,8 @@ pub const DIALOG_BODY_MAX: f32 = 520.0;
 /// 版面間距:區塊內部 padding 16、元件之間 gap 8(輸入欄位、按鈕自己的 padding 不在此列)。
 pub const PAD: f32 = 16.0;
 pub const GAP: f32 = 8.0;
+/// 對話框標題的字級。
+pub const TITLE_SIZE: f32 = 16.0;
 /// 色票格內,色票與色票的距離(整個色票格算一個元件,與鄰近元件仍是 `GAP`)。
 pub const SWATCH_GAP: f32 = 4.0;
 /// 選單彈出視窗的內距(不用區塊的 `PAD`)。

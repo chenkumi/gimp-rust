@@ -20,7 +20,7 @@ fn exporting_layers_as_an_animated_gif() {
     app.press("New layer").unwrap();
     app.press("File").unwrap();
     app.press("Export As…").unwrap();
-    app.wait_for("Export options").unwrap();
+    app.wait_for("Export Options").unwrap();
     app.press("As animation").unwrap();
     app.press("Export >> nth=0").unwrap(); // 對話框的按鈕(另一個是選單列的)
 
