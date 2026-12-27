@@ -14898,7 +14898,10 @@ fn contact_sheet(size: usize) {
         })
         .await;
         let note = match made {
-            Ok(Ok((written, count))) => format!("Created {} contact sheets from {count} images", written.len()),
+            Ok(Ok((written, count))) => {
+                let plural = |n: usize| if n == 1 { "" } else { "s" };
+                format!("Created {} contact sheet{} from {count} image{}", written.len(), plural(written.len()), plural(count))
+            }
             Ok(Err(e)) => format!("Contact sheet failed: {e}"),
             Err(_) => "Contact sheet failed".into(),
         };

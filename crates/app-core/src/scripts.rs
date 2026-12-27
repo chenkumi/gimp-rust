@@ -855,14 +855,7 @@ impl Session {
         let pixels = self.0.engine.flatten_srgb8(self.0.doc)?;
         let scale = (max as f32 / size.w.max(size.h).max(1) as f32).min(4.0);
         let (w, h) = (((size.w as f32 * scale) as u32).max(1), ((size.h as f32 * scale) as u32).max(1));
-        let mut out = Vec::with_capacity((w * h * 4) as usize);
-        for y in 0..h {
-            let sy = ((y as f32 / scale) as u32).min(size.h - 1);
-            for x in 0..w {
-                let at = ((sy * size.w + ((x as f32 / scale) as u32).min(size.w - 1)) * 4) as usize;
-                out.extend_from_slice(&pixels[at..at + 4]);
-            }
-        }
+        let out = resample(&pixels, (size.w, size.h), (w, h), scale);
         Ok((w, h, out, scale))
     }
 
@@ -1162,4 +1155,46 @@ pub fn spyro_points(p: &Spyro, area: Rect) -> Vec<(f32, f32)> {
             (x as f32, y as f32)
         })
         .collect()
+}
+
+/// 把 RGBA8 影像依 `scale` 取樣成 `w`×`h`。縮小時每個輸出像素平均它涵蓋的來源範圍(顏色依 alpha 加權),
+/// 細線才不會斷掉;放大時就是最近鄰。
+fn resample(pixels: &[u8], (sw, sh): (u32, u32), (w, h): (u32, u32), scale: f32) -> Vec<u8> {
+    let span = |i: u32, limit: u32| {
+        let from = ((i as f32 / scale) as u32).min(limit - 1);
+        let to = (((i + 1) as f32 / scale) as u32).clamp(from + 1, limit);
+        from..to
+    };
+    let mut out = Vec::with_capacity((w * h * 4) as usize);
+    for y in 0..h {
+        for x in 0..w {
+            let (mut sum, mut alpha, mut n) = ([0u64; 3], 0u64, 0u64);
+            for sy in span(y, sh) {
+                for sx in span(x, sw) {
+                    let at = ((sy * sw + sx) * 4) as usize;
+                    let a = u64::from(pixels[at + 3]);
+                    for c in 0..3 {
+                        sum[c] += u64::from(pixels[at + c]) * a;
+                    }
+                    alpha += a;
+                    n += 1;
+                }
+            }
+            out.extend(sum.map(|s| ((s + alpha / 2) / alpha.max(1)) as u8));
+            out.push(((alpha + n / 2) / n) as u8);
+        }
+    }
+    out
+}
+
+#[cfg(test)]
+mod resample_tests {
+    #[test]
+    fn a_thin_line_survives_shrinking() {
+        // 4×4 白底,第 1 欄是黑線;最近鄰縮成 2×2 會整條消失。
+        let pixels: Vec<u8> = (0..16).flat_map(|i| if i % 4 == 1 { [0, 0, 0, 255] } else { [255, 255, 255, 255] }).collect();
+        let small = super::resample(&pixels, (4, 4), (2, 2), 0.5);
+        assert_eq!(&small[..8], &[128, 128, 128, 255, 255, 255, 255, 255]);
+        assert_eq!(small[8..], small[..8]);
+    }
 }
