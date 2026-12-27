@@ -14409,6 +14409,7 @@ fn filters_entries() -> Vec<Entry> {
         Entry::Sub("Combine".to_owned(), vec![generic_filter("gimp:depth-merge", &[])]),
         Entry::Sub("Artistic".to_owned(), vec![generic_filter("gimp:van-gogh-lic", &[("effect-channel", &["Hue", "Saturation", "Brightness"]), ("effect-operator", &["Derivative", "Gradient"]), ("effect-convolve", &["With white noise", "With source image"])]), generic_filter("gimp:oilify", &[]), generic_filter("gimp:cartoon", &[]), generic_filter("gimp:cubism", &[]), generic_filter("gimp:softglow", &[]), generic_filter("gimp:photocopy", &[]), generic_filter("gimp:apply-canvas", &[("direction", &["Top-right", "Top-left", "Bottom-left", "Bottom-right"])]), generic_filter("gimp:tile-glass", &[]), generic_filter("gimp:slic", &[]), generic_filter("gimp:waterpixels", &[("fill", &["Average", "Random"])])]),
         Entry::Sub("Map".to_owned(), vec![
+            generic_filter("gimp:map-object", &[("map-type", &["Plane", "Sphere", "Box", "Cylinder"]), ("light-type", &["Point light", "Directional light", "No light"])]),
             generic_filter("gimp:bump-map", &[("type", &["Linear", "Spherical", "Sinusoidal"])]),
             generic_filter("gimp:lighting-effects", &[("light-type", &["None", "Directional", "Point"]), ("bumpmap-type", &["Linear", "Logarithmic", "Sinusoidal", "Spherical"])]),
             generic_filter("gimp:displace", &[("displace-mode", &["Cartesian", "Polar"]), ("sampler-type", &["Nearest", "Linear", "Cubic", "NoHalo", "LoHalo"]), ("abyss-policy", &["None", "Clamp", "Loop", "Black", "White"])]),

@@ -188,7 +188,7 @@
 - [x] 3-58 Pagecurl(P3・M) — Filters › Distorts › Page curl
 - [x] 3-59 Sparkle(P3・M) — 沒有預覽圖示;亂數用 seed
 - [x] 3-60 Depth Merge(P3・M) — Filters › Combine
-- [ ] 3-61 Map Object(P3・M)
+- [x] 3-61 Map Object(P3・M) — Filters › Map;沒有超取樣抗鋸齒、互動預覽,結果寫回圖層
 - [x] 3-62 Van Gogh (LIC)(P3・M) — 沒指定效果圖時用目標圖層
 - [ ] 3-63 〔不做〕Contact Sheet(P3・M) — GIMP 的 Contact Sheet 在 script-fu 的 test 目錄,不是給使用者的功能
 - [x] 3-64 Render Font Map(P3・M) — 字型面板的 Render font map;篩選是子字串(GIMP 是 regexp)

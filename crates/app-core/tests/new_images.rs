@@ -76,3 +76,24 @@ fn spyrograph_draws_a_closed_pattern_on_a_new_layer() {
     assert!(s.run_script(Script::Spyrograph(Spyro::default())).is_empty());
     assert_eq!(s.engine().document(s.doc_id()).unwrap().layers.len(), 2);
 }
+
+/// Map Object:球體外是背景色;預設平面不旋轉時正對視點,圖內像素仍不透明。
+#[test]
+fn map_object_to_a_sphere_keeps_the_corners_as_background() {
+    let red = gimp_engine::Rgba { r: 1.0, g: 0.0, b: 0.0, a: 1.0 };
+    let s = Session::new_blank((64, 64), Resolution::default(), Unit::Pixel, Some(red), PixelFormat::RGBA8, ColorSpace::SRGB, None);
+    let doc = s.doc_id();
+    let layer = s.engine().document(doc).unwrap().layers[0].id;
+    for (map, centre_is_white) in [(1.0, false), (2.0, false), (3.0, false), (0.0, false)] {
+        let call = gimp_engine::ProcedureCall::new("gimp:map-object").arg("map-type", gimp_engine::Value::Int(map as i64));
+        s.engine().execute(gimp_engine::Command::ApplyFilter { doc, layer, filter: call, region: None }).unwrap();
+        let px = s.engine().flatten(doc).unwrap().data;
+        let at = |x: usize, y: usize| &px[(y * 64 + x) * 4..][..4];
+        assert_eq!(at(32, 32)[3], 255);
+        assert_eq!(at(32, 32) == [255, 255, 255, 255], centre_is_white, "map {map}");
+        if map == 1.0 {
+            assert_eq!(at(0, 0), [255, 255, 255, 255]);
+        }
+        s.engine().undo(doc).unwrap();
+    }
+}

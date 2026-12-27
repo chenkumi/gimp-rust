@@ -1,4 +1,4 @@
-//! GIMP 外掛移植(GPL-3.0-or-later):Curve Bend(`curve-bend.c`)、Van Gogh LIC(`van-gogh-lic.c`)、Depth Merge(`depth-merge.c`)、Page Curl(`pagecurl.c`)、Sparkle(`plug-ins/common/sparkle.c` 的 `sparkle` / `fspike` / `rpnt`)、
+//! GIMP 外掛移植(GPL-3.0-or-later):Curve Bend(`curve-bend.c`)、Map Object(`map-object/`)、Van Gogh LIC(`van-gogh-lic.c`)、Depth Merge(`depth-merge.c`)、Page Curl(`pagecurl.c`)、Sparkle(`plug-ins/common/sparkle.c` 的 `sparkle` / `fspike` / `rpnt`)、
 //! Qbist(`plug-ins/common/qbist.c` 的 `create_info` / `optimize` / `qbist`)。
 //!
 //! 未對齊:GIMP 用沒播種的 `GRand`,本程式用 `seed` 參數的亂數,同一組參數結果固定;Qbist 的圖樣瀏覽
@@ -313,6 +313,7 @@ pub(super) fn register(r: &mut gimp_engine::ProcedureRegistry) {
     register_layered(r);
     register_curl(r);
     register_bend(r);
+    register_map_object(r);
     let color = |name: &str, label: &str| ParamSpec { name: name.into(), label: label.into(), ty: ParamType::Color, default: Some(Value::Color(gimp_engine::Rgba { r: 0.0, g: 0.0, b: 0.0, a: 1.0 })), range: None };
     let mut add = |mut info: ProcedureInfo, build: fn(&Args) -> TileFn| {
         info.effect_capable = false;
@@ -1012,6 +1013,541 @@ fn register_bend(r: &mut gimp_engine::ProcedureRegistry) {
     let mut info = info("gimp:curve-bend", &["Distorts", "Curve Bend Layer"], params);
     info.effect_capable = false;
     r.register(Arc::new(PluginProc { info, build: curve_bend })).expect("unique");
+}
+
+// ───────────────────────── Map Object ─────────────────────────
+// `plug-ins/map-object/map-object-shade.c`(`get_ray_color_plane` / `_sphere` / `_box` / `_cylinder`、`phong_shade`、
+// `composite`)、`map-object-apply.c`(`init_compute`)、`map-object-image.c`(`get_image_color`)。
+// 未對齊:沒有自適應超取樣(antialiasing)、結果直接寫回圖層(不另開圖層 / 影像)、沒有互動預覽。
+
+type V3 = [f64; 3];
+type M3 = [[f64; 3]; 3];
+type C4 = [f64; 4];
+
+fn add3(a: V3, b: V3) -> V3 {
+    [a[0] + b[0], a[1] + b[1], a[2] + b[2]]
+}
+fn sub3(a: V3, b: V3) -> V3 {
+    [a[0] - b[0], a[1] - b[1], a[2] - b[2]]
+}
+fn mul3(a: V3, k: f64) -> V3 {
+    a.map(|v| v * k)
+}
+fn dot3(a: V3, b: V3) -> f64 {
+    a[0] * b[0] + a[1] * b[1] + a[2] * b[2]
+}
+fn cross3(a: V3, b: V3) -> V3 {
+    [a[1] * b[2] - a[2] * b[1], a[2] * b[0] - a[0] * b[2], a[0] * b[1] - a[1] * b[0]]
+}
+fn unit3(a: V3) -> V3 {
+    let l = dot3(a, a).sqrt();
+    if l == 0.0 { a } else { mul3(a, 1.0 / l) }
+}
+
+/// `gimp_vector3_rotate`。
+fn rotate3(v: V3, [alpha, beta, gamma]: V3) -> V3 {
+    let (sx, sy) = (alpha.cos() * v[0] + alpha.sin() * v[1], alpha.cos() * v[1] - alpha.sin() * v[0]);
+    let x = beta.cos() * sx + beta.sin() * v[2];
+    let z = beta.cos() * v[2] - beta.sin() * sx;
+    [x, gamma.cos() * sy + gamma.sin() * z, gamma.cos() * z - gamma.sin() * sy]
+}
+
+/// `rotatemat`:以列向量右乘的旋轉矩陣(`M[列][行]`),角度以度計。
+fn axis_matrix(degrees: f64, [x, y, z]: V3) -> M3 {
+    let (s, c) = degrees.to_radians().sin_cos();
+    let k = 1.0 - c;
+    [
+        [k * x * x + c, k * x * y - z * s, k * z * x + y * s],
+        [k * x * y + z * s, k * y * y + c, k * y * z - x * s],
+        [k * z * x - y * s, k * y * z + x * s, k * z * z + c],
+    ]
+}
+/// `vecmulmat`。
+fn row_mul(v: V3, m: &M3) -> V3 {
+    std::array::from_fn(|c| v[0] * m[0][c] + v[1] * m[1][c] + v[2] * m[2][c])
+}
+fn mat_mul(a: &M3, b: &M3) -> M3 {
+    std::array::from_fn(|i| std::array::from_fn(|j| (0..3).map(|k| a[i][k] * b[k][j]).sum()))
+}
+fn transposed(m: &M3) -> M3 {
+    std::array::from_fn(|i| std::array::from_fn(|j| m[j][i]))
+}
+
+/// 一張來源圖(8 bit)。
+struct Map {
+    w: usize,
+    h: usize,
+    px: Vec<[u8; 4]>,
+}
+
+impl Map {
+    fn at(&self, x: i64, y: i64) -> C4 {
+        let (x, y) = (x.clamp(0, self.w as i64 - 1), y.clamp(0, self.h as i64 - 1));
+        self.px[y as usize * self.w + x as usize].map(|v| f64::from(v) / 255.0)
+    }
+
+    /// `gimp_bilinear_rgb`(顏色以 alpha 加權)。
+    fn bilinear(&self, x: f64, y: f64, corner: (i64, i64), wrap: bool) -> C4 {
+        let (fx, fy) = (x.rem_euclid(1.0), y.rem_euclid(1.0));
+        let next = |v: i64, n: usize| if wrap { (v + 1) % n as i64 } else { v + 1 };
+        let (x2, y2) = (next(corner.0, self.w), next(corner.1, self.h));
+        let samples = [(self.at(corner.0, corner.1), (1.0 - fx) * (1.0 - fy)), (self.at(x2, corner.1), fx * (1.0 - fy)), (self.at(corner.0, y2), (1.0 - fx) * fy), (self.at(x2, y2), fx * fy)];
+        let alpha: f64 = samples.iter().map(|(c, k)| c[3] * k).sum();
+        let mut out = [0.0, 0.0, 0.0, alpha];
+        if alpha > 0.0 {
+            (0..3).for_each(|i| out[i] = samples.iter().map(|(c, k)| c[i] * c[3] * k).sum::<f64>() / alpha);
+        }
+        out
+    }
+
+    /// 盒面與柱蓋:`u, v` 落在 0–1。
+    fn face(&self, u: f64, v: f64) -> C4 {
+        let (x, y) = (u * self.w as f64, v * self.h as f64);
+        self.bilinear(x, y, (x.floor() as i64, y.floor() as i64), false)
+    }
+}
+
+struct MapObject {
+    kind: i64,
+    light_type: i64,
+    viewpoint: V3,
+    position: V3,
+    light: V3,
+    light_color: C4,
+    ambient: f64,
+    diffuse: f64,
+    diffuse_ref: f64,
+    specular_ref: f64,
+    highlight: f64,
+    tiled: bool,
+    transparent: bool,
+    background: C4,
+    radius: f64,
+    scale: V3,
+    cyl_radius: f64,
+    cyl_length: f64,
+    first: V3,
+    second: V3,
+    normal: V3,
+    rotation: M3,
+    bounds: [f64; 4],
+}
+
+/// `composite`:`Normal` 把 `b` 疊在 `a` 上;`Behind` 把 `b` 墊在 `a` 下。
+fn over(a: C4, b: C4) -> C4 {
+    if b[3] == 1.0 {
+        return b;
+    }
+    let k = a[3] * (1.0 - b[3]);
+    [a[0] * k + b[0] * b[3], a[1] * k + b[1] * b[3], a[2] * k + b[2] * b[3], k + b[3]]
+}
+fn behind(a: C4, b: C4) -> C4 {
+    if a[3] >= 1.0 {
+        return a;
+    }
+    let k = b[3] * (1.0 - a[3]);
+    [b[0] * k + a[0] * a[3], b[1] * k + a[1] * a[3], b[2] * k + a[2] * a[3], k + a[3]]
+}
+
+#[derive(Clone, Copy, Default)]
+struct Hit {
+    t: f64,
+    s: V3,
+    n: V3,
+    u: f64,
+    v: f64,
+    face: usize,
+}
+
+impl MapObject {
+    fn new(args: &Args) -> Self {
+        let num = |name: &str, default: f64| arg(args, name, default);
+        let vec3 = |name: &str, d: V3| [num(&format!("{name}-x"), d[0]), num(&format!("{name}-y"), d[1]), num(&format!("{name}-z"), d[2])];
+        let color = |name: &str, d: C4| match args.get(name) {
+            Some(Value::Color(c)) => [c.r, c.g, c.b, c.a].map(f64::from),
+            _ => d,
+        };
+        let kind = num("map-type", 0.0) as i64;
+        let light_type = num("light-type", 0.0) as i64;
+        let angles = vec3("rotation-angle", [0.0; 3]);
+        let radians = angles.map(f64::to_radians);
+        let (first, second, normal) = match kind {
+            1 => (rotate3([0.0, 0.0, -1.0], radians), rotate3([0.0, 1.0, 0.0], radians), [0.0, 0.0, 1.0]),
+            0 => {
+                let (a, b) = (rotate3([1.0, 0.0, 0.0], radians), rotate3([0.0, 1.0, 0.0], radians));
+                let n = cross3(a, b);
+                (a, b, if n[2] < 0.0 { mul3(n, -1.0) } else { n })
+            }
+            _ => ([1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, 1.0]),
+        };
+        let mut rotation = axis_matrix(angles[0], [1.0, 0.0, 0.0]);
+        rotation = mat_mul(&axis_matrix(angles[1], [0.0, 1.0, 0.0]), &rotation);
+        rotation = mat_mul(&axis_matrix(angles[2], [0.0, 0.0, 1.0]), &rotation);
+        let transparent = num("transparent-background", 0.0) != 0.0;
+        let mut background = color("bg-color", [1.0; 4]);
+        background[3] = 1.0;
+        let mut o = Self {
+            kind,
+            light_type,
+            viewpoint: vec3("viewpoint", [0.5, 0.5, 2.0]),
+            position: vec3("position", [0.5, 0.5, 0.0]),
+            light: if light_type == 1 { vec3("light-direction", [-1.0, -1.0, 1.0]) } else { vec3("light-position", [-0.5, -0.5, 2.0]) },
+            light_color: color("light-color", [1.0; 4]),
+            ambient: num("ambient-intensity", 0.3),
+            diffuse: num("diffuse-intensity", 1.0),
+            diffuse_ref: num("diffuse-reflectivity", 0.5),
+            specular_ref: num("specular-reflectivity", 0.5),
+            highlight: num("highlight", 27.0),
+            tiled: num("tiled", 0.0) != 0.0,
+            transparent,
+            background: if transparent { [0.0; 4] } else { background },
+            radius: num("sphere-radius", 0.25),
+            scale: [num("x-scale", 0.5), num("y-scale", 0.5), num("z-scale", 0.5)],
+            cyl_radius: num("cylinder-radius", 0.25),
+            cyl_length: num("cylinder-length", 1.0),
+            first,
+            second,
+            normal,
+            rotation,
+            bounds: [0.0; 4],
+        };
+        o.bounds = o.bounding_box();
+        o
+    }
+
+    /// `compute_bounding_box`(只有球用)。
+    fn bounding_box(&self) -> [f64; 4] {
+        let project = |sign: f64| {
+            let p = [self.position[0] + sign * (self.radius + 0.01), self.position[1] + sign * (self.radius + 0.01), self.position[2]];
+            let d = unit3(sub3(p, self.viewpoint));
+            if d[2] == 0.0 {
+                return (p[0], p[1]);
+            }
+            let t = -self.viewpoint[2] / d[2];
+            (self.viewpoint[0] + t * d[0], self.viewpoint[1] + t * d[1])
+        };
+        let (a, b) = (project(-1.0), project(1.0));
+        [a.0, a.1, b.0, b.1]
+    }
+
+    /// `phong_shade`,之後夾在 0–1。
+    fn shade(&self, pos: V3, normal: V3, color: C4) -> C4 {
+        let mut out = color;
+        (0..3).for_each(|i| out[i] *= self.ambient);
+        let l = unit3(if self.light_type == 0 { sub3(self.light, pos) } else { self.light });
+        let nl = 2.0 * dot3(normal, l);
+        if nl >= 0.0 {
+            let v = unit3(sub3(self.viewpoint, pos));
+            let rv = dot3(sub3(mul3(normal, nl), l), v);
+            let rv = if rv > 0.0 { rv.powf(self.highlight) } else { 0.0 };
+            for i in 0..3 {
+                let d = color[i] * self.diffuse_ref * nl + self.light_color[i] * self.specular_ref * rv;
+                out[i] += (d * self.diffuse).clamp(0.0, 1.0);
+            }
+        }
+        out.map(|v| v.clamp(0.0, 1.0))
+    }
+
+    /// `get_image_color`:回傳顏色與是否落在圖內。
+    fn image_color(&self, map: &Map, u: f64, v: f64) -> (C4, bool) {
+        let (w, h) = (map.w as i64, map.h as i64);
+        let (x, y) = ((u * w as f64 + 0.5).floor() as i64, (v * h as f64 + 0.5).floor() as i64);
+        let inside = |x: i64, y: i64| x >= 0 && y >= 0 && x < w && y < h;
+        if self.tiled {
+            let corner = (x.rem_euclid(w), y.rem_euclid(h));
+            return (map.bilinear(u * w as f64, v * h as f64, corner, true), true);
+        }
+        if !inside(x, y) {
+            return (self.background, false);
+        }
+        if !inside(x + 1, y + 1) {
+            return (map.at(x, y), true);
+        }
+        (map.bilinear(u * w as f64, v * h as f64, (x, y), false), true)
+    }
+
+    fn lit(&self) -> bool {
+        self.light_type != 2
+    }
+
+    fn ray(&self, pos: V3, maps: &[&Map; 9]) -> C4 {
+        match self.kind {
+            0 => self.plane(pos, maps[0]),
+            1 => self.sphere(pos, maps[0]),
+            _ => self.solid(pos, maps),
+        }
+    }
+
+    fn finish(&self, color: C4) -> C4 {
+        if !self.transparent && color[3] < 1.0 { behind(color, self.background) } else { color }
+    }
+
+    fn plane(&self, pos: V3, map: &Map) -> C4 {
+        let mut color = self.background;
+        let ray = unit3(sub3(pos, self.viewpoint));
+        // t·ray − a·first − b·second = position − viewpoint(Cramer)。
+        let (c0, c1, c2) = (ray, mul3(self.first, -1.0), mul3(self.second, -1.0));
+        let rhs = sub3(self.position, self.viewpoint);
+        let det = dot3(c0, cross3(c1, c2));
+        if det != 0.0 {
+            let t = dot3(rhs, cross3(c1, c2)) / det;
+            if t > 0.0 {
+                let u = dot3(c0, cross3(rhs, c2)) / det + 0.5;
+                let v = dot3(c0, cross3(c1, rhs)) / det + 0.5;
+                let inside;
+                (color, inside) = self.image_color(map, u, v);
+                if color[3] != 0.0 && inside && self.lit() {
+                    color = self.shade(add3(self.viewpoint, mul3(ray, t)), self.normal, color);
+                }
+            }
+        }
+        self.finish(color)
+    }
+
+    /// `sphere_to_image`。
+    fn sphere_uv(&self, n: V3) -> (f64, f64) {
+        let alpha = (-dot3(self.second, n)).clamp(-1.0, 1.0).acos();
+        let v = alpha / std::f64::consts::PI;
+        if v == 0.0 || v == 1.0 {
+            return (0.0, v);
+        }
+        let u = (dot3(self.first, n) / alpha.sin()).clamp(-1.0, 1.0).acos() / std::f64::consts::TAU;
+        (if dot3(cross3(self.second, self.first), n) < 0.0 { 1.0 - u } else { u }, v)
+    }
+
+    fn sphere(&self, pos: V3, map: &Map) -> C4 {
+        let mut color = self.background;
+        let [x1, y1, x2, y2] = self.bounds;
+        if pos[0] < x1 || pos[0] > x2 || pos[1] < y1 || pos[1] > y2 {
+            return color;
+        }
+        let ray = unit3(sub3(pos, self.viewpoint));
+        let t = sub3(self.position, self.viewpoint);
+        let (alpha, beta) = (dot3(ray, t), dot3(t, t));
+        let tau = alpha * alpha - beta + self.radius * self.radius;
+        if tau >= 0.0 {
+            let (near, far) = (add3(self.viewpoint, mul3(ray, alpha - tau.sqrt())), add3(self.viewpoint, mul3(ray, alpha + tau.sqrt())));
+            let normal = unit3(sub3(near, self.position));
+            let (u, v) = self.sphere_uv(normal);
+            let inside;
+            (color, inside) = self.image_color(map, u, v);
+            if color[3] < 1.0 {
+                let front = self.shade(near, normal, color);
+                let normal = unit3(sub3(far, self.position));
+                let (u, v) = self.sphere_uv(normal);
+                let (back, _) = self.image_color(map, u, v);
+                let back = self.shade(far, mul3(normal, -1.0), back);
+                color = over(front, back).map(|v| v.clamp(0.0, 1.0));
+            } else if color[3] != 0.0 && inside && self.lit() {
+                color = self.shade(near, normal, color);
+            }
+        }
+        self.finish(color)
+    }
+
+    /// `intersect_box`。
+    fn box_hits(&self, viewp: V3, dir: V3) -> Option<[Hit; 2]> {
+        let [sx, sy, sz] = self.scale;
+        let mut hits = [Hit { t: 1_000_000.0, ..Hit::default() }; 2];
+        let mut count = 0;
+        // (繞哪一軸轉 90 度, 寬, 高, 平面位置, 翻 u, 翻 v, 法線)
+        type Face = (Option<V3>, f64, f64, f64, bool, bool, V3);
+        let x = Some([1.0, 0.0, 0.0]);
+        let y = Some([0.0, 1.0, 0.0]);
+        let faces: [Face; 6] = [
+            (None, sx, sy, sz / 2.0, false, false, [0.0, 0.0, 1.0]),
+            (None, sx, sy, -sz / 2.0, true, false, [0.0, 0.0, -1.0]),
+            (x, sx, sz, sy / 2.0, false, false, [0.0, -1.0, 0.0]),
+            (x, sx, sz, -sy / 2.0, false, true, [0.0, 1.0, 0.0]),
+            (y, sz, sy, sx / 2.0, false, false, [1.0, 0.0, 0.0]),
+            (y, sz, sy, -sx / 2.0, true, false, [-1.0, 0.0, 0.0]),
+        ];
+        for (face, (axis, w, h, depth, flip_u, flip_v, n)) in faces.into_iter().enumerate() {
+            if count >= 2 {
+                break;
+            }
+            let m = axis.map(|a| axis_matrix(90.0, a));
+            let (v, d) = m.as_ref().map_or((viewp, dir), |m| (row_mul(viewp, m), row_mul(dir, m)));
+            if d[2] == 0.0 {
+                continue;
+            }
+            let t = (depth - v[2]) / d[2];
+            let s = [v[0] + t * d[0], v[1] + t * d[1], depth];
+            if s[0].abs() > w / 2.0 || s[1].abs() > h / 2.0 {
+                continue;
+            }
+            let (mut u, mut vv) = ((s[0] + w / 2.0) / w, (s[1] + h / 2.0) / h);
+            if flip_u {
+                u = 1.0 - u;
+            }
+            if flip_v {
+                vv = 1.0 - vv;
+            }
+            // GIMP 在右面沒有把交點轉回來;照做。
+            let s = match m.as_ref() {
+                Some(m) if face != 5 => row_mul(s, &transposed(m)),
+                _ => s,
+            };
+            hits[count] = Hit { t, s, n, u, v: vv, face };
+            count += 1;
+        }
+        if count == 0 {
+            return None;
+        }
+        if hits[0].t > hits[1].t {
+            hits.swap(0, 1);
+        }
+        Some(hits)
+    }
+
+    /// `intersect_circle`:柱蓋。
+    fn cap_hit(&self, vp: V3, dir: V3, at: f64, hit: &mut Hit) -> bool {
+        if dir[1] == 0.0 {
+            return false;
+        }
+        hit.t = (at - vp[1]) / dir[1];
+        hit.s = [vp[0] + hit.t * dir[0], at, vp[2] + hit.t * dir[2]];
+        let r = self.cyl_radius;
+        if hit.s[0].hypot(hit.s[2]) > r {
+            return false;
+        }
+        (hit.u, hit.v) = ((hit.s[0] + r) / (2.0 * r), (hit.s[2] + r) / (2.0 * r));
+        true
+    }
+
+    /// `intersect_cylinder`。`face`:0 側面、1 底蓋、2 頂蓋(+y)。
+    fn cylinder_hits(&self, vp: V3, dir: V3) -> Option<[Hit; 2]> {
+        let a = dir[0] * dir[0] + dir[2] * dir[2];
+        let b = 2.0 * (vp[0] * dir[0] + vp[2] * dir[2]);
+        let c = vp[0] * vp[0] + vp[2] * vp[2] - self.cyl_radius * self.cyl_radius;
+        let d = b * b - 4.0 * a * c;
+        if d < 0.0 || a == 0.0 {
+            return None;
+        }
+        let e = d.sqrt();
+        let (t0, t1) = ((-b + e) / (2.0 * a), (-b - e) / (2.0 * a));
+        let l = self.cyl_length / 2.0;
+        let mut hits = [Hit { t: t0.min(t1), ..Hit::default() }, Hit { t: t0.max(t1), ..Hit::default() }];
+        for hit in &mut hits {
+            hit.s = add3(vp, mul3(dir, hit.t));
+            hit.n = unit3([hit.s[0], 0.0, hit.s[2]]);
+            hit.u = (hit.s[0].atan2(hit.s[2]) + std::f64::consts::PI) / std::f64::consts::TAU;
+            hit.v = (hit.s[1] + l) / self.cyl_length;
+            if hit.s[1] > l {
+                if !self.cap_hit(vp, dir, l, hit) {
+                    return None;
+                }
+                hit.face = 2;
+                hit.v = 1.0 - hit.v;
+                hit.n = [0.0, 1.0, 0.0];
+            } else if hit.s[1] < -l {
+                if !self.cap_hit(vp, dir, -l, hit) {
+                    return None;
+                }
+                hit.face = 1;
+                hit.n = [0.0, -1.0, 0.0];
+            }
+        }
+        Some(hits)
+    }
+
+    /// `get_ray_color_box` / `get_ray_color_cylinder`。`maps`:0 目標、1–6 盒面、7–8 柱蓋(cyl-top、cyl-bottom)。
+    fn solid(&self, pos: V3, maps: &[&Map; 9]) -> C4 {
+        let vp = sub3(self.viewpoint, self.position);
+        let dir = unit3(sub3(sub3(pos, self.position), vp));
+        let inverse = transposed(&self.rotation);
+        let (lvp, ldir) = (row_mul(vp, &inverse), row_mul(dir, &inverse));
+        let boxed = self.kind == 2;
+        let hits = if boxed { self.box_hits(lvp, ldir) } else { self.cylinder_hits(lvp, ldir) };
+        let Some(mut hits) = hits else {
+            let mut color = self.background;
+            if self.transparent {
+                color[3] = 0.0;
+            }
+            return color;
+        };
+        for hit in &mut hits {
+            hit.s = add3(row_mul(hit.s, &self.rotation), self.position);
+            hit.n = row_mul(hit.n, &self.rotation);
+        }
+        let sample = |h: &Hit| {
+            if boxed {
+                maps[1 + h.face].face(h.u, h.v)
+            } else if h.face == 0 {
+                self.image_color(maps[0], h.u, h.v).0
+            } else {
+                // `get_cylinder_image_color(face - 1)`:face 1 取 cyl-top、face 2 取 cyl-bottom。
+                maps[6 + h.face].face(h.u, h.v)
+            }
+        };
+        let mut color = sample(&hits[0]);
+        if color[3] < 1.0 {
+            let front = self.shade(hits[0].s, hits[0].n, color);
+            let mut back = self.shade(hits[1].s, mul3(hits[1].n, -1.0), sample(&hits[1]));
+            if !self.transparent && back[3] < 1.0 {
+                back = behind(back, self.background);
+            }
+            color = over(front, back).map(|v| v.clamp(0.0, 1.0));
+        } else if color[3] != 0.0 && self.lit() {
+            color = self.shade(hits[0].s, hits[0].n, color);
+        }
+        color
+    }
+}
+
+const MAP_FACES: [&str; 8] = ["box-front", "box-back", "box-top", "box-bottom", "box-left", "box-right", "cyl-top", "cyl-bottom"];
+
+fn map_object(args: &Args, others: Vec<Option<Other>>, _: Rect) -> TileFn {
+    let o = MapObject::new(args);
+    let faces: Vec<Option<Map>> = others.into_iter().map(|f| f.map(|f| Map { w: f.rect.w as usize, h: f.rect.h as usize, px: f.px })).collect();
+    planar(move |img, w, h| {
+        let source = Map { w, h, px: img.clone() };
+        let face = |i: usize| faces[i].as_ref().unwrap_or(&source);
+        let maps: [&Map; 9] = std::array::from_fn(|i| if i == 0 { &source } else { face(i - 1) });
+        for (i, p) in img.iter_mut().enumerate() {
+            let pos = [(i % w) as f64 / w as f64, (i / w) as f64 / h as f64, 0.0];
+            *p = o.ray(pos, &maps).map(|v| (v.clamp(0.0, 1.0) * 255.0 + 0.5) as u8);
+        }
+    })
+}
+
+fn register_map_object(r: &mut gimp_engine::ProcedureRegistry) {
+    let color = |name: &str, label: &str| ParamSpec { name: name.into(), label: label.into(), ty: ParamType::Color, default: Some(Value::Color(gimp_engine::Rgba { r: 1.0, g: 1.0, b: 1.0, a: 1.0 })), range: None };
+    let mut params = vec![int_param("map-type", "Map to", 0, (0.0, 3.0)), int_param("light-type", "Light source", 0, (0.0, 2.0))];
+    for (name, label, d, range) in [
+        ("viewpoint", "Viewpoint", [0.5, 0.5, 2.0], (-10.0, 10.0)),
+        ("position", "Position", [0.5, 0.5, 0.0], (-1.0, 2.0)),
+        ("rotation-angle", "Rotation", [0.0, 0.0, 0.0], (-360.0, 360.0)),
+        ("light-position", "Light position", [-0.5, -0.5, 2.0], (-10.0, 10.0)),
+        ("light-direction", "Light direction", [-1.0, -1.0, 1.0], (-10.0, 10.0)),
+    ] {
+        for (axis, v) in ["x", "y", "z"].into_iter().zip(d) {
+            params.push(float_param(&format!("{name}-{axis}"), &format!("{label} {}", axis.to_uppercase()), v, range));
+        }
+    }
+    params.extend([
+        color("light-color", "Light color"),
+        float_param("ambient-intensity", "Ambient intensity", 0.3, (0.0, 1.0)),
+        float_param("diffuse-intensity", "Diffuse intensity", 1.0, (0.0, 1.0)),
+        float_param("diffuse-reflectivity", "Diffuse reflectivity", 0.5, (0.0, 1.0)),
+        float_param("specular-reflectivity", "Specular reflectivity", 0.5, (0.0, 1.0)),
+        float_param("highlight", "Highlight", 27.0, (0.0, 1000.0)),
+        bool_param("tiled", "Tile source image", false),
+        bool_param("transparent-background", "Transparent background", false),
+        color("bg-color", "Background color"),
+        float_param("sphere-radius", "Sphere radius", 0.25, (0.0, 2.0)),
+        float_param("x-scale", "Box X scale", 0.5, (0.0, 5.0)),
+        float_param("y-scale", "Box Y scale", 0.5, (0.0, 5.0)),
+        float_param("z-scale", "Box Z scale", 0.5, (0.0, 5.0)),
+        float_param("cylinder-radius", "Cylinder radius", 0.25, (0.0, 2.0)),
+        float_param("cylinder-length", "Cylinder length", 1.0, (0.0, 5.0)),
+    ]);
+    for (name, label) in MAP_FACES.into_iter().zip(["Front face", "Back face", "Top face", "Bottom face", "Left face", "Right face", "Cylinder top cap", "Cylinder bottom cap"]) {
+        params.push(ParamSpec { name: name.into(), label: label.into(), ty: ParamType::Layer, default: Some(Value::Layer(LayerId(0))), range: None });
+    }
+    let mut info = info("gimp:map-object", &["Map", "Map Object"], params);
+    info.effect_capable = false;
+    r.register(Arc::new(LayeredProc { info, layers: &MAP_FACES, build: map_object })).expect("unique");
 }
 
 #[cfg(test)]
