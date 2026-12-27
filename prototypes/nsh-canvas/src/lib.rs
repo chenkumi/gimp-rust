@@ -13292,7 +13292,7 @@ struct Usage {
     cpu: f32,
 }
 
-/// GIMP's Dashboard, the groups this program has: memory, CPU and the undo history. No tile cache or swap.
+/// GIMP's Dashboard, the groups this program has: memory, CPU, the tile caches and the undo history. No swap.
 fn dashboard_section() -> impl IntoElement {
     let size = |b: u64| format!("{:.0} MB", b as f64 / 1_048_576.0);
     view().flex_col().child(hairline()).child(section_header("Dashboard", 33554432)).child(when(
@@ -13319,9 +13319,23 @@ fn dashboard_section() -> impl IntoElement {
                 .child(stat_row("Memory available", move || size(global::<Usage>().get().stats.available)))
                 .child(stat_row("Memory size", move || size(global::<Usage>().get().stats.total)))
                 .child(stat_row("CPU usage", || format!("{:.0} %", global::<Usage>().get().cpu)))
+                .child(stat_row("Display cache", move || cache_row(0, size)))
+                .child(stat_row("Compositing cache", move || cache_row(1, size)))
+                .child(stat_row("Storage tiles", move || cache_row(2, size)))
                 .child(stat_row("Undo steps", || model().history.len().to_string()))
         },
     ))
+}
+
+/// Dashboard 的一列快取數字;跟著每秒的取樣更新。
+fn cache_row(which: usize, size: impl Fn(u64) -> String) -> String {
+    let _ = global::<Usage>().get();
+    let Some((display, prefix, tiles)) = (!no_document()).then(|| session().cache_usage()).flatten() else { return "0".into() };
+    match which {
+        0 => size(display as u64),
+        1 => size(prefix as u64),
+        _ => tiles.to_string(),
+    }
 }
 
 fn templates_changed() {

@@ -348,7 +348,7 @@
 - [x] 格線顏色對話框與背景色(P3・S) — Configure Grid 的顏色多了 Custom…
 - [x] Padding Color 顏色對話框(P3・S) — Padding Color 多了 Custom…
 - [ ] Display Filters:ACES RRT、Clip Warning、可疊多個(P3・S) — 不做:ACES RRT 與可疊多個已完成;只剩 Clip Warning,它要看超出 0–1 的浮點值,而本程式顯示前已轉 8 位元(需要浮點顯示管線)
-- [ ] Dashboard:快取與置換檔群組;Device Status:各裝置獨立設定(P3・S) — 不做:沒有置換檔可報告;裝置各自的工具狀態需要裝置識別與每裝置工作狀態(引擎外的基礎工作)
+- [x] Dashboard:快取與置換檔群組;Device Status:各裝置獨立設定(P3・S) — Dashboard 加顯示快取、合成快取、儲存分塊;裝置各自的工具狀態原本就有(沒有置換檔,所以沒有 swap 群組)
 - [x] 新增圖層對話框(名稱、模式、不透明度、填色、大小)(P1・S)
 - [x] 合併可見圖層的選項(合併範圍、丟棄隱藏圖層、只在群組內)(P2・S)
 - [x] Canvas Size:調整文字圖層、填色(P2・S)
@@ -424,7 +424,7 @@
 - [x] Interface / Toolbox(P2・M)(工具分組與前景 / 背景色塊開關)
 - [x] Snapping(P2・M)(吸附距離)
 - [x] Canvas Interaction 與 Modifiers(P2・M)(空白鍵與中鍵的行為;修飾鍵自訂未做)
-- [ ] Display(P3・M) — 不做:Display 頁的內容是透明棋盤(已有)與螢幕解析度(10-28)
+- [x] Display(P3・M) — 原本就有:透明棋盤(Preferences › Interface)與螢幕解析度(Display)
 - [ ] Window Management(P3・M)
 - [x] Image Windows / Appearance / Title & Status(P3・M) — Preferences › Display 的視窗標題格式三種(沒有狀態列格式:狀態列內容固定)
 - [ ] Theme / Icon Theme 的其他項目(P3・M) — 不做:沒有可換的主題與圖示主題
@@ -434,7 +434,7 @@
 - [x] 命令列直接帶檔案路徑開啟(目前只認 `--open`,檔案總管的「開啟方式」不能用)(P1・S)
 - [x] 保存工作狀態:工具選項、目前工具與顏色、視窗大小、面板配置、檢視開關(目前只存快速鍵、主題與透明棋盤)(P2・M)
 - [x] 各裝置(滑鼠、筆尖、橡皮擦端)各自記住工具與選項(P2・M)(2026-12-27 無視窗測試以觸控裝置驗證切換與還原;手寫板的筆尖、橡皮擦端未實測)
-- [ ] 預設資源(筆刷、動態、MyPaint、圖樣、調色盤、漸層、工具預設、字型)與各工具是否共用(P3・S) — 不做:各工具本來就共用資源(GIMP 預設),啟動後由工作狀態還原上次選擇
+- [x] 預設資源(筆刷、動態、MyPaint、圖樣、調色盤、漸層、工具預設、字型)與各工具是否共用(P3・S) — 原本就是 GIMP 預設行為:各工具共用資源,啟動時由工作狀態還原上次選擇
 - [x] 預設門檻與預設內插方式(P3・S) — Preferences > Tool Options:預設門檻與內插
 - [x] 預覽與縮圖:圖層與群組預覽、預覽大小、縮圖大小與檔案上限(P3・S) — 圖層預覽大小;沒有群組預覽開關與 XCF 縮圖上限
 - [x] 是否保存開檔紀錄(P3・S) — Resources 的 Keep record of used files
@@ -507,7 +507,7 @@ GIMP 隨附大量素材;漸層(78)與調色盤(40)已內建。
 - [x] 直方圖拖曳選取統計範圍(P3・S) — 先前已支援
 - [x] Histogram 灰階影像只顯示 Value / Alpha(P3・S)
 - [x] Palette 排序的 Lab / LCh / Random(P3・S)
-- [ ] 連結圖層:有選取時的變形記矩陣(P3・S) — 不做:GIMP 有選取時是把像素切成浮動圖層,連結圖層因此點陣化,不記矩陣
+- [x] 連結圖層:有選取時的變形記矩陣(P3・S) — 行為已與 GIMP 相同:有選取時像素切成浮動圖層,連結圖層點陣化,不記矩陣
 - [x] Heal / Clone:遮罩與通道當目標(P3・S) — 塗抹等潤飾工具仍不能畫在遮罩上
 - [x] Variable Blur、Focus Blur 半徑上限放寬(P3・S)
 - [x] 色彩管理:灰階影像的顯示轉換、線性文件的 LUT 型描述檔(P3・M) — 灰階顯示轉換先前已做;LUT 型描述檔的線性版本 GIMP 也做不出來(只支援矩陣型)
@@ -515,7 +515,7 @@ GIMP 隨附大量素材;漸層(78)與調色盤(40)已內建。
 - [x] 吸附:矩形吸附路徑的邊與交點、吸附提示線(P3・S) — 切點吸附與指示線;GIMP 的貝茲筆劃沒有實作交點查詢;等距線不標距離
 - [x] Equalize 依選取範圍統計(P3・S)
 - [x] 中繼資料:PNG / WebP 寫 IPTC、與 GIMP 的 metadata parasite 互通、WebP 解析度(P3・S) — PNG 讀寫 IPTC、WebP 解析度;WebP 容器沒有 IPTC;GIMP 的 gimp-image-metadata parasite(完整 XML 序列化)不互轉
-- [ ] GIF:灰階影像以灰階開啟(P3・S) — 不做:GIMP 的 file-gif-load.c 一律以索引色開啟(灰階色表也一樣),本專案行為相同
+- [x] GIF:灰階影像以灰階開啟(P3・S) — 行為已與 GIMP 相同:file-gif-load.c 一律以索引色開啟灰階 GIF
 - [x] 向量圖層的圖樣填色(P3・S) — 編輯向量圖層的對話框沒有圖樣選項;XCF 讀回用純色
 
 ## 14. 工具與濾鏡的行為差異
@@ -538,7 +538,7 @@ GIMP 隨附大量素材;漸層(78)與調色盤(40)已內建。
 - [x] 透視仿製:透視框的其他操作(P3・S) — 拉角、拉邊、框內移動、框外旋轉;沒有軸心與獨立的菱形控制點
 - [ ] 操作工具:任選 GEGL 運算、參數規格的列舉型態(P3・S)
 - [x] 位移:有選取時依選取範圍取模、畫布拖曳預覽(P3・S) — 拖曳中的背景填色預覽用預設色
-- [ ] 吸附參考線:翻轉、取色、放大鏡工具(P3・S) — 不做:GIMP 對翻轉、取色、放大鏡、移動工具明確關掉吸附(set_snap_to FALSE)
+- [x] 吸附參考線:翻轉、取色、放大鏡工具(P3・S) — 行為已與 GIMP 相同:翻轉、取色、放大鏡、移動工具不吸附(set_snap_to FALSE)
 - [x] 格線:虛線等線型的實際畫法(目前都畫實線)、背景色、單位、預設格線(P3・S) — 格線單位用文件單位
 - [x] 分頁:各文件記住視口、開啟與還原的進度與取消(P3・S) — 分頁視口原本就各自保存;開檔與還原可按 Cancel(丟棄結果),沒有百分比(載入器整檔讀入、沒有回報點)
 - [ ] 濾鏡行為差異:Kaleidoscope、Lens Distortion、Selective Gaussian、Cubism、Oilify、Variable Blur、Displace、Lens Blur、Focus Blur、Recursive Transform 等(細節見 `menu-inventory.md`)(P3・S)

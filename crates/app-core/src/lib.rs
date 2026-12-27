@@ -1801,6 +1801,12 @@ impl Session {
         self.0.engine.export_paths(self.0.doc, path)
     }
 
+    /// Dashboard 的快取群組:顯示分塊與合成前綴快取佔用的位元組、儲存分塊數。
+    pub fn cache_usage(&self) -> Option<(usize, usize, usize)> {
+        let s = self.0.engine.stats(self.0.doc).ok()?;
+        Some((s.display_bytes, s.prefix_bytes, s.allocated_storage_tiles))
+    }
+
     pub fn selection_preview(&self, w: u32, h: u32) -> gimp_engine::Result<Vec<u8>> {
         self.0.engine.selection_preview(self.0.doc, w, h)
     }

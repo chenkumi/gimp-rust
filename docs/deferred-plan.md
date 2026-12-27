@@ -87,9 +87,9 @@
 - [x] 14-08 統一變形 / 透視:其他限制開關、矩陣顯示、控制點位置、越過地平線裁切後照畫(P3・S) — 控制點位置以角落座標列出
 - [x] 14-09 3D 變形:影像類型(P3・S) — 先前已支援
 - [x] 14-10 翻轉:整張影像類型、以參考線為軸(P3・S)
-- [ ] 13-24 〔不做〕連結圖層:有選取時的變形記矩陣(P3・S) — GIMP 有選取時是把像素切成浮動圖層,連結圖層因此點陣化,不記矩陣
+- [x] 13-24 連結圖層:有選取時的變形記矩陣(P3・S) — 行為已與 GIMP 相同:有選取時像素切成浮動圖層,連結圖層點陣化,不記矩陣
 - [x] 13-29 吸附:矩形吸附路徑的邊與交點、吸附提示線(P3・S) — 切點吸附與指示線;GIMP 的貝茲筆劃沒有實作交點查詢;等距線不標距離
-- [ ] 14-19 〔不做〕吸附參考線:翻轉、取色、放大鏡工具(P3・S) — GIMP 對翻轉、取色、放大鏡、移動工具明確關掉吸附(set_snap_to FALSE)
+- [x] 14-19 吸附參考線:翻轉、取色、放大鏡工具(P3・S) — 行為已與 GIMP 相同:翻轉、取色、放大鏡、移動工具不吸附(set_snap_to FALSE)
 
 ## D06 工具行為差異(繪畫、填色、其他)
 
@@ -138,18 +138,18 @@
 - [x] 11-04 內建工具預設(GIMP 約 39 個)與筆刷動態(約 18 個)(P3・S) — 18 組動態與 39 個工具預設(唯讀);缺少的筆刷沿用目前的
 - [x] 13-17 `.gbr` 版本 3 與 `.gpb` 附帶圖樣(P3・S) — 原本已支援(LoadedBrush::from_gbr),只是模組註解過時
 - [x] 13-31 中繼資料:PNG / WebP 寫 IPTC、與 GIMP 的 metadata parasite 互通、WebP 解析度(P3・S) — PNG 讀寫 IPTC、WebP 解析度;WebP 容器沒有 IPTC;GIMP 的 gimp-image-metadata parasite(完整 XML 序列化)不互轉
-- [ ] 13-32 〔不做〕GIF:灰階影像以灰階開啟(P3・S) — GIMP 的 file-gif-load.c 一律以索引色開啟(灰階色表也一樣),本專案行為相同
+- [x] 13-32 GIF:灰階影像以灰階開啟(P3・S) — 行為已與 GIMP 相同:file-gif-load.c 一律以索引色開啟灰階 GIF
 - [x] 3-87 Palette to Gradient、Palette to Repeating Gradient、Offset Palette(P3・S) — 色盤面板的按鈕
 - [x] 3-88 匯出:Save Gradient as CSS、Export Histogram、Krita palette、Colored HTML text(P3・S) — 直方圖用預設值(bucket 0.01、百分比、作用中圖層);彩色 HTML 是匯出格式 .xhtml,不分出獨立 CSS 檔;KPL 沒有註解與唯讀選項
 - [x] 13-27 色彩管理:灰階影像的顯示轉換、線性文件的 LUT 型描述檔(P3・M) — 灰階顯示轉換先前已做;LUT 型描述檔的線性版本 GIMP 也做不出來(只支援矩陣型)
 
 ## D09 偏好設定
 
-- [ ] 10-09 〔不做〕Display(P3・M) — Display 頁的內容是透明棋盤(已有)與螢幕解析度(10-28)
+- [x] 10-09 Display(P3・M) — 原本就有:透明棋盤(Preferences › Interface)與螢幕解析度(Display)
 - [x] 10-11 Image Windows / Appearance / Title & Status(P3・M) — Preferences › Display 的視窗標題格式三種(沒有狀態列格式:狀態列內容固定)
 - [ ] 10-12 〔不做〕Theme / Icon Theme 的其他項目(P3・M) — 沒有可換的主題與圖示主題
 - [ ] 10-13 〔不做〕Dialog Defaults(P3・M) — 各對話框的預設值沿用 GIMP 預設,匯出與新影像另有設定;沒有其他要記的
-- [ ] 10-19 〔不做〕預設資源(筆刷、動態、MyPaint、圖樣、調色盤、漸層、工具預設、字型)與各工具是否共用(P3・S) — 各工具本來就共用資源(GIMP 預設),啟動後由工作狀態還原上次選擇
+- [x] 10-19 預設資源(筆刷、動態、MyPaint、圖樣、調色盤、漸層、工具預設、字型)與各工具是否共用(P3・S) — 原本就是 GIMP 預設行為:各工具共用資源,啟動時由工作狀態還原上次選擇
 - [x] 10-20 預設門檻與預設內插方式(P3・S) — Preferences > Tool Options:預設門檻與內插
 - [x] 10-21 預覽與縮圖:圖層與群組預覽、預覽大小、縮圖大小與檔案上限(P3・S) — 圖層預覽大小;沒有群組預覽開關與 XCF 縮圖上限
 - [x] 10-22 是否保存開檔紀錄(P3・S) — Resources 的 Keep record of used files
@@ -174,7 +174,7 @@
 - [x] 9-07 格線顏色對話框與背景色(P3・S) — Configure Grid 的顏色多了 Custom…
 - [x] 9-08 Padding Color 顏色對話框(P3・S) — Padding Color 多了 Custom…
 - [ ] 9-09 〔不做〕Display Filters:ACES RRT、Clip Warning、可疊多個(P3・S) — ACES RRT 與可疊多個已完成;只剩 Clip Warning,它要看超出 0–1 的浮點值,而本程式顯示前已轉 8 位元(需要浮點顯示管線)
-- [ ] 9-10 〔不做〕Dashboard:快取與置換檔群組;Device Status:各裝置獨立設定(P3・S) — 沒有置換檔可報告;裝置各自的工具狀態需要裝置識別與每裝置工作狀態(引擎外的基礎工作)
+- [x] 9-10 Dashboard:快取與置換檔群組;Device Status:各裝置獨立設定(P3・S) — Dashboard 加顯示快取、合成快取、儲存分塊;裝置各自的工具狀態原本就有(沒有置換檔,所以沒有 swap 群組)
 - [x] 9-26 重設工具選項(單一與全部)(P3・S) — 設定分頁底部的 Reset / Reset all
 - [x] 9-31 面板拖曳重新排列(P3・S) — 下方面板拖曳標頭重排,跨次保存
 - [x] 9-32 數值欄位接受算式與單位(P3・S) — 新影像、新圖層、偏移、列印尺寸與表單對話框的欄位接受 + - * / 括號與 px/in/mm/cm/pt/pc;其他數值欄位仍只收數字;這些欄位沒有上下鍵微調
