@@ -1835,7 +1835,7 @@ impl Session {
             doc,
             size: Mutex::new(size),
             events: Mutex::new(events),
-            model: Mutex::new(Model { brush_size: 24.0, brush_opacity: 1.0, brush_hardness: 0.5, brush_spacing: 0.1, brush_name: "round".into(), brush_names: vec!["round".into()], blur_radius: 12.0, select_radius: 5, snap_to_guides: true, show_selection: true, foreground_alpha: 1.0, background_alpha: 1.0, gradient: resources::DEFAULT_GRADIENT.into(), palette: resources::DEFAULT_PALETTE.into(), pattern: resources::DEFAULT_PATTERN.into(), font: "Sans-serif".into(), ..Default::default() }), // stabilizer: StabilizerKind::default() = Smooth
+            model: Mutex::new(Model { brush_size: 24.0, brush_opacity: 1.0, brush_hardness: 0.5, brush_spacing: 0.1, brush_name: "round".into(), brush_names: vec!["round".into()], blur_radius: 12.0, select_radius: prefs::get("default-select-radius").and_then(|v| v.parse().ok()).unwrap_or(5), snap_to_guides: true, show_selection: true, foreground_alpha: 1.0, background_alpha: 1.0, gradient: resources::DEFAULT_GRADIENT.into(), palette: resources::DEFAULT_PALETTE.into(), pattern: resources::DEFAULT_PATTERN.into(), font: "Sans-serif".into(), ..Default::default() }), // stabilizer: StabilizerKind::default() = Smooth
             selected,
             layer_sets: Default::default(),
             key,

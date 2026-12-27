@@ -10764,7 +10764,12 @@ fn apply_preferences() {
     let custom = CheckColors::default().0;
     let color = |key: &str, fallback: u32| prefs::get(key).and_then(|v| u32::from_str_radix(&v, 16).ok()).unwrap_or(fallback);
     global::<CheckColors>().set(CheckColors([color("check-color1", custom[0]), color("check-color2", custom[1])]));
+    // Preferences > Display > Text size;100% 時跟著系統的文字大小。
+    let scale = TEXT_SIZES[number("text-size").unwrap_or(1).min(TEXT_SIZES.len() - 1)].1;
+    set_font_scale((scale != 1.0).then_some(scale));
 }
+
+const TEXT_SIZES: [(&str, f32); 4] = [("90%", 0.9), ("100%", 1.0), ("115%", 1.15), ("125%", 1.25)];
 
 /// Preferences > Folders: the extra resource folders are read once, at start.
 fn load_extra_folders() {
@@ -10801,12 +10806,96 @@ fn color_preferences() -> impl IntoElement {
         .child(pref_switch("Black point compensation", "convert-bpc", true))
 }
 
+/// 改預設值後,New Layer 與 Merge Layers 的草稿重新取預設(否則沿用上次的選擇)。
+fn set_dialog_default(key: &'static str, value: &str) {
+    set_preference(key, value);
+    global::<NewLayerDraft>().set(NewLayerDraft::default());
+    global::<MergeDraft>().set(MergeDraft::default());
+    seed_dialog_drafts();
+    if key == "default-select-radius" && !no_document() {
+        dispatch(Intent::SetSelectRadius(pref_value(key, 5.0) as u32));
+    }
+}
+
+/// 選單表單型的對話框(索引色、圖層遮罩)把 Dialog Defaults 的值放進它們的草稿。
+fn seed_dialog_drafts() {
+    set_color_value("indexed", "colors", pref_value("default-indexed-colors", 256.0));
+    set_color_value("indexed", "dither", pref_index("default-indexed-dither", 0) as f64);
+    global::<InvertMask>().set(InvertMask(prefs::get("default-mask-invert").is_some_and(|v| v == "true")));
+}
+
+fn dialog_preferences() -> impl IntoElement {
+    let current = |key: &'static str| {
+        let _ = global::<ShortcutGen>().get();
+        prefs::get(key)
+    };
+    let choice = move |key: &'static str, labels: &'static [&'static str]| {
+        let mut row = radio_row();
+        for (i, &label) in labels.iter().enumerate() {
+            row = row.child(radio_chip(move || label.into(), move || current(key).and_then(|v| v.parse::<usize>().ok()).unwrap_or(0) == i, move || set_dialog_default(key, &i.to_string())));
+        }
+        row
+    };
+    let switch = move |label: &'static str, key: &'static str| {
+        let on = move || current(key).is_some_and(|v| v == "true");
+        check_box(move || label.into(), on, move || set_dialog_default(key, if on() { "false" } else { "true" }))
+    };
+    let title = |t: &'static str| text(move || t).text_color(rgb(MUTED()));
+    let number = move |label: &'static str, key: &'static str, fallback: f64, min: f64, max: f64| {
+        let read = move || Some(current(key).and_then(|v| v.parse().ok()).unwrap_or(fallback));
+        form_row(label, named_number_field(Some(label.into()), FIELD_L, read, Some(min), Some(max), move |v: f64| set_dialog_default(key, &v.to_string())))
+    };
+    view()
+        .flex_col()
+        .gap(px(GAP))
+        .child(title("New layer"))
+        .child(form_row("Layer name", comment_input("Default layer name", move || current("default-layer-name").unwrap_or_else(|| "Layer".into()), |t| set_dialog_default("default-layer-name", t))))
+        .child(value_field("Opacity", "%", move || current("default-layer-opacity").and_then(|v| v.parse().ok()).unwrap_or(100.0), (0.0, 100.0), 100.0, |v| set_dialog_default("default-layer-opacity", &v.to_string())))
+        .child(choice("default-layer-fill", &LAYER_FILLS))
+        .child(form_row("Mode", native_select(
+            "Default layer mode",
+            select_trigger(FILL_W, move || default_layer_mode().1.to_owned()),
+            blends().filter(|m| m.0 != gimp_engine::BlendMode::PassThrough).map(|(_, name)| entry(name, move || set_dialog_default("default-layer-mode", name))).collect(),
+        )))
+        .child(title("Add layer mask"))
+        .child(switch("Invert mask", "default-mask-invert"))
+        .child(title("Selection"))
+        .child(number("Feather / grow / border radius", "default-select-radius", 5.0, 1.0, 500.0))
+        .child(title("Convert to indexed"))
+        .child(number("Maximum colors", "default-indexed-colors", 256.0, 2.0, 256.0))
+        .child(choice("default-indexed-dither", &["None", "Floyd-Steinberg", "Low bleed", "Positioned"]))
+        .child(title("Merge visible layers"))
+        .child(choice("default-merge-type", &MERGE_TYPES))
+        .child(switch("Merge within all groups", "default-merge-any-level"))
+        .child(switch("Discard invisible layers", "default-merge-discard"))
+}
+
 fn toolbox_preferences() -> impl IntoElement {
     view()
         .flex_col()
         .gap(px(GAP))
         .child(pref_switch("Use tool groups", "toolbox-groups", true))
         .child(pref_switch("Show foreground and background color", "toolbox-colors", true))
+        .child(pref_switch("Show active image", "toolbox-image", false))
+}
+
+/// 工具列下方的目前影像縮圖(GIMP 工具箱的 active image 區)。
+fn toolbox_image() -> impl IntoElement {
+    let side = move || {
+        let _ = model().overview_serial;
+        let (w, h) = session().image_size();
+        let scale = (RAIL_W - GAP) / w.max(h).max(1) as f32;
+        ((w as f32 * scale).max(1.0), (h as f32 * scale).max(1.0))
+    };
+    when(|| {
+        let _ = global::<ShortcutGen>().get();
+        prefs::get("toolbox-image").is_some_and(|v| v == "true")
+    }, move || {
+        view().w(move || px(side().0)).h(move || px(side().1)).child(image(move || {
+            let _ = model().overview_serial;
+            overview_src().unwrap_or_else(|| ImageSrc::rgba(1, 1, vec![0; 4]))
+        }).w_full().h_full())
+    })
 }
 
 fn snapping_preferences() -> impl IntoElement {
@@ -10843,6 +10932,8 @@ fn display_preferences() -> impl IntoElement {
         .gap(px(GAP))
         .child(pref_number("Monitor resolution (ppi)", "monitor-resolution", 96.0, 50.0, 1200.0))
         .child(pref_number("Marching ants step (ms)", "ants-step", renderer::ANTS_STEP_MS, 10.0, 10_000.0))
+        .child(text(|| "Text size").text_color(rgb(MUTED())))
+        .child(pref_choice("text-size", &["90%", "100%", "115%", "125%"], 1))
         .child(text(|| "Layer preview size").text_color(rgb(MUTED())))
         .child(pref_choice("layer-preview-size", &["Small", "Medium", "Large"], 1))
         .child(text(|| "Resource view").text_color(rgb(MUTED())))
@@ -10926,7 +11017,7 @@ fn preferences_dialog() -> impl IntoElement {
     let p = panel()
         .min_w(px(DIALOG_W))
         .child(text(|| "Preferences").text_color(rgb(TEXT())))
-        .child(radio_row().child(tab(0, "Interface")).child(tab(1, "New Image")).child(tab(2, "Image Grid")).child(tab(3, "Resources")).child(tab(4, "Import & Export")).child(tab(5, "Folders")).child(tab(6, "Color Management")).child(tab(7, "Toolbox")).child(tab(8, "Snapping")).child(tab(9, "Input")).child(tab(10, "Tool Options")).child(tab(11, "Display")))
+        .child(radio_row().child(tab(0, "Interface")).child(tab(1, "New Image")).child(tab(2, "Image Grid")).child(tab(3, "Resources")).child(tab(4, "Import & Export")).child(tab(5, "Folders")).child(tab(6, "Color Management")).child(tab(7, "Toolbox")).child(tab(8, "Snapping")).child(tab(9, "Input")).child(tab(10, "Tool Options")).child(tab(11, "Display")).child(tab(12, "Dialog Defaults")))
         .child(when(page(0), general))
         .child(when(page(1), new_image_preferences))
         .child(when(page(2), grid_preferences))
@@ -10939,6 +11030,7 @@ fn preferences_dialog() -> impl IntoElement {
         .child(when(page(9), input_preferences))
         .child(when(page(10), tool_preferences))
         .child(when(page(11), display_preferences))
+        .child(when(page(12), dialog_preferences))
         .child(view().flex_row().justify_end().child(chip(|| "Close".into(), || false, close)));
     overlay(|| global::<PrefsOpen>().get().0, "Preferences", close, p)
 }
@@ -11475,8 +11567,16 @@ struct NewLayerDraft {
 impl Default for NewLayerDraft {
     fn default() -> Self {
         // GIMP's defaults: Normal, 100 %, transparency, the image's size.
-        Self { name: "Layer".into(), mode: gimp_engine::BlendMode::Normal, opacity: 100.0, fill: 0, size: (None, None), offset: (0.0, 0.0) }
+        // Preferences > Dialog Defaults 可改。
+        let name = prefs::get("default-layer-name").unwrap_or_else(|| "Layer".into());
+        Self { name, mode: default_layer_mode().0, opacity: pref_value("default-layer-opacity", 100.0), fill: pref_index("default-layer-fill", 0).min(3), size: (None, None), offset: (0.0, 0.0) }
     }
+}
+
+/// Preferences > Dialog Defaults 的圖層模式(用模式名稱記)。
+fn default_layer_mode() -> (gimp_engine::BlendMode, &'static str) {
+    let saved = prefs::get("default-layer-mode");
+    blends().find(|m| saved.as_deref() == Some(m.1)).unwrap_or((gimp_engine::BlendMode::Normal, "Normal"))
 }
 
 const LAYER_FILLS: [&str; 4] = ["Transparency", "Foreground color", "Background color", "White"];
@@ -11541,13 +11641,22 @@ fn new_layer_dialog() -> impl IntoElement {
 }
 
 /// Image > Merge Visible Layers… (GIMP's defaults: expanded as necessary, within the active group, hidden layers kept).
-#[derive(Clone, Default, PartialEq)]
+#[derive(Clone, PartialEq)]
 struct MergeDraft {
     open: bool,
     merge: usize,
     discard_invisible: bool,
     any_level: bool,
 }
+
+impl Default for MergeDraft {
+    fn default() -> Self {
+        let on = |key: &str| prefs::get(key).is_some_and(|v| v == "true");
+        Self { open: false, merge: pref_index("default-merge-type", 0).min(2), discard_invisible: on("default-merge-discard"), any_level: on("default-merge-any-level") }
+    }
+}
+
+const MERGE_TYPES: [&str; 3] = ["Expanded as necessary", "Clipped to image", "Clipped to bottom layer"];
 
 fn merge_dialog() -> impl IntoElement {
     use gimp_engine::command::MergeType;
@@ -11559,7 +11668,7 @@ fn merge_dialog() -> impl IntoElement {
     };
     let close = move || edit(&|d| d.open = false);
     let mut kinds = radio_row().flex_col();
-    for (i, label) in ["Expanded as necessary", "Clipped to image", "Clipped to bottom layer"].into_iter().enumerate() {
+    for (i, label) in MERGE_TYPES.into_iter().enumerate() {
         kinds = kinds.child(radio_chip(move || label.into(), move || draft().merge == i, move || edit(&|d| d.merge = i)));
     }
     let ok = move || {
@@ -15423,6 +15532,7 @@ pub fn App() -> impl IntoElement {
     apply_color_scheme();
     load_extra_folders();
     apply_preferences();
+    seed_dialog_drafts();
     // Scroll bars that stay visible (the platform's indicator fades out, so the tool panel's options below the fold went unnoticed).
     {
         let mut look = nsh_base::ScrollbarLook::default();
@@ -15512,6 +15622,7 @@ pub fn App() -> impl IntoElement {
         if prefs::get("toolbox-colors").is_none_or(|v| v == "true") {
             rail = rail.child(toolbox_colors());
         }
+        rail = rail.child(toolbox_image());
         rail
         } };
 
