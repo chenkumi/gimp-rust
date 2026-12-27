@@ -297,6 +297,34 @@ fn int_param(name: &str, label: &str, default: i64, range: (f64, f64)) -> ParamS
     ParamSpec { name: name.into(), label: label.into(), ty: ParamType::Int, default: Some(Value::Int(default)), range: Some(range) }
 }
 
+/// 預設透明的顏色參數。
+fn clear_color_param(name: &str, label: &str) -> ParamSpec {
+    let clear = gimp_engine::Rgba { r: 0.0, g: 0.0, b: 0.0, a: 0.0 };
+    ParamSpec { name: name.into(), label: label.into(), ty: ParamType::Color, default: Some(Value::Color(clear)), range: None }
+}
+
+/// 產生器的自訂寬高;0 = 圖層大小(GEGL 由呼叫端給 `width` / `height`)。
+fn size_params() -> [ParamSpec; 2] {
+    [int_param("width", "Width", 0, (0.0, 65535.0)), int_param("height", "Height", 0, (0.0, 65535.0))]
+}
+
+/// (寬, 高):參數大於 0 用參數,否則用 `layer`。
+fn custom_size(args: &Args, layer: (u32, u32)) -> (u32, u32) {
+    let pick = |name: &str, default: u32| match arg(args, name, 0.0) as u32 {
+        0 => default,
+        v => v,
+    };
+    (pick("width", layer.0), pick("height", layer.1))
+}
+
+/// 顏色參數轉線性(沒給 = 透明)。
+fn linear_color(args: &Args, name: &str) -> [f32; 4] {
+    match args.get(name) {
+        Some(Value::Color(c)) => [crate::colorprocs::eotf(c.r), crate::colorprocs::eotf(c.g), crate::colorprocs::eotf(c.b), c.a],
+        _ => [0.0; 4],
+    }
+}
+
 fn bool_param(name: &str, label: &str, default: bool) -> ParamSpec {
     ParamSpec { name: name.into(), label: label.into(), ty: ParamType::Bool, default: Some(Value::Bool(default)), range: None }
 }
@@ -352,6 +380,7 @@ pub fn register(r: &mut gimp_engine::ProcedureRegistry) {
                     float_param("percentile", "Percentile", 50.0, (0.0, 100.0)),
                     float_param("alpha-percentile", "Alpha percentile", 50.0, (0.0, 100.0)),
                     int_param("abyss-policy", "Abyss policy", 1, (0.0, 1.0)),
+                    bool_param("high-precision", "High precision", false),
                 ],
             ),
             margin: |a| arg(a, "radius", 3.0).abs() as u32,
@@ -553,6 +582,7 @@ fn median_blur(args: &Args) -> TileFn {
     let r = radius.abs();
     let shape = arg(args, "neighborhood", 1.0) as i64;
     let abyss = if arg(args, "abyss-policy", 1.0) as i64 == 0 { Abyss::None } else { Abyss::Clamp };
+    let precise = arg(args, "high-precision", 0.0) != 0.0;
     let outline: Vec<i32> = (0..=r)
         .map(|i| match shape {
             0 => r,
@@ -569,8 +599,11 @@ fn median_blur(args: &Args) -> TileFn {
             static SCRATCH: std::cell::RefCell<(Vec<[u32; 4]>, Vec<(u32, u32)>)> = const { std::cell::RefCell::new((Vec::new(), Vec::new())) };
         }
         // `high-precision` 關閉(預設):每個分量量化成 1024 階,顏色以 alpha 的階數加權(`convert_values_to_bins`)。
+        // `high-precision`:不量化,直接以浮點值的位元排序(值非負,位元大小順序與數值相同),alpha 權重用細階。
         const TOP: f32 = 1023.0;
-        let bin = |v: f32| (v.clamp(0.0, 1.0) * TOP + 0.5) as u32;
+        const FINE: f32 = 65535.0;
+        let bin = |v: f32| if precise { v.max(0.0).to_bits() } else { (v.clamp(0.0, 1.0) * TOP + 0.5) as u32 };
+        let weight = |a: u32| if precise { (f32::from_bits(a).min(1.0) * FINE + 0.5) as u32 } else { a };
         SCRATCH.with_borrow_mut(|(items, v)| {
         items.clear();
         for dy in -r..=r {
@@ -581,7 +614,7 @@ fn median_blur(args: &Args) -> TileFn {
         }
         let mut pick = |c: usize, weighted: bool| -> f32 {
             v.clear();
-            v.extend(items.iter().map(|px| (px[c], if weighted { px[3] } else { 1 })));
+            v.extend(items.iter().map(|px| (px[c], if weighted { weight(px[3]) } else { 1 })));
             let total: u64 = v.iter().map(|e| e.1 as u64).sum();
             if total == 0 {
                 return 0.0;
@@ -593,7 +626,7 @@ fn median_blur(args: &Args) -> TileFn {
             for &(value, w) in v.iter() {
                 acc += w as u64;
                 if acc >= need {
-                    return value as f32 / TOP;
+                    return if precise { f32::from_bits(value) } else { value as f32 / TOP };
                 }
             }
             v.last().map_or(0.0, |e| e.0 as f32 / TOP)

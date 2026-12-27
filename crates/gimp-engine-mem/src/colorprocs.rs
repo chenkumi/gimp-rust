@@ -86,7 +86,7 @@ pub(crate) fn encode_tile(format: PixelFormat, px: &[[f32; 4]]) -> Vec<u8> {
 
 /// 整層逐分塊套用 `build` 做出的像素函數。`build` 可先用 `Scan` 掃描整層做統計;第三個參數是直方圖的 bin 數
 /// (`gimp_histogram_calculate_internal`:8 位元 256,其餘 1024)。
-fn run_point(cx: &mut ProcedureContext<'_>, space: Space, build: &dyn Fn(Scan<'_>, usize) -> PixelFn) -> Result<()> {
+fn run_point(cx: &mut ProcedureContext<'_>, space: Space, by_selection: bool, build: &dyn Fn(Scan<'_>, usize) -> PixelFn) -> Result<()> {
     let layer = cx.layer.ok_or_else(|| EngineError::NotAllowed("a layer is required".into()))?;
     let stored = if cx.image.layer_color_space(layer)?.transfer == TransferFunction::Linear { Space::Linear } else { Space::NonLinear };
     let bounds = cx.image.layer_rect(layer)?;
@@ -104,13 +104,21 @@ fn run_point(cx: &mut ProcedureContext<'_>, space: Space, build: &dyn Fn(Scan<'_
             let mut missing = false;
             for ty in 0..tiles_y {
                 for tx in 0..tiles_x {
+                    // GIMP 的直方圖以選取遮罩加權(乘進 alpha)。
+                    let mask = if by_selection { image.selection_tile(layer, TileCoord { tx, ty }).unwrap_or(None) } else { None };
                     match image.read_tile(layer, TileCoord { tx, ty }) {
                         // 分塊是滿格的:圖層以外的部分(透明黑)不能算進統計。
                         Ok(Some(t)) => decode_tile(&t)
                             .into_iter()
                             .enumerate()
                             .filter(|(i, _)| ((t.rect.x + (*i as u32 % tile) as i32) as i64) < bounds.w as i64 && ((t.rect.y + (*i as u32 / tile) as i32) as i64) < bounds.h as i64)
-                            .for_each(|(_, p)| visit(to_space(p))),
+                            .for_each(|(i, p)| {
+                                let mut p = to_space(p);
+                                if let Some(m) = &mask {
+                                    p[3] *= m[i] as f32 / 255.0;
+                                }
+                                visit(p)
+                            }),
                         _ => missing = true,
                     }
                 }
@@ -206,7 +214,8 @@ impl Procedure for PointProc {
     }
 
     fn run(&self, cx: &mut ProcedureContext<'_>, args: &Args) -> Result<Vec<Value>> {
-        run_point(cx, (self.space)(args), &|scan, bins| (self.build)(args, scan, bins))?;
+        let by_selection = matches!(self.info.name.as_str(), "gimp:equalize" | "gimp:white-balance");
+        run_point(cx, (self.space)(args), by_selection, &|scan, bins| (self.build)(args, scan, bins))?;
         Ok(vec![])
     }
 }

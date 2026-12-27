@@ -66,7 +66,7 @@ const SAME: &[(&str, &str, &[(&str, Kind)])] = &[
     ("gimp:value-invert", "gegl:value-invert", &[]),
     ("gimp:long-shadow", "gegl:long-shadow", &[("style", E), ("angle", F), ("length", F), ("midpoint", F), ("midpoint-rel", F), ("composition", E)]),
     ("gimp:mean-curvature-blur", "gegl:mean-curvature-blur", &[("iterations", I)]),
-    ("gimp:median-blur", "gegl:median-blur", &[("neighborhood", E), ("radius", I), ("percentile", F), ("alpha-percentile", F), ("abyss-policy", E)]),
+    ("gimp:median-blur", "gegl:median-blur", &[("neighborhood", E), ("radius", I), ("percentile", F), ("alpha-percentile", F), ("abyss-policy", E), ("high-precision", B)]),
     ("gimp:mono-mixer", "gegl:mono-mixer", &[("preserve-luminosity", B), ("red", F), ("green", F), ("blue", F)]),
     ("gimp:motion-blur-circular", "gegl:motion-blur-circular", &[("center-x", F), ("center-y", F), ("angle", F)]),
     ("gimp:motion-blur-linear", "gegl:motion-blur-linear", &[("length", F), ("angle", F)]),
@@ -100,7 +100,7 @@ const SAME: &[(&str, &str, &[(&str, Kind)])] = &[
     ("gimp:image-gradient", "gegl:image-gradient", &[("output-mode", E)]),
     ("gimp:tile-seamless", "gegl:tile-seamless", &[]),
     ("gimp:bayer-matrix", "gegl:bayer-matrix", &[("subdivisions", I), ("x-scale", I), ("y-scale", I), ("rotation", E), ("reflect", B), ("amplitude", F), ("offset", F), ("exponent", F), ("x-offset", I), ("y-offset", I)]),
-    ("gimp:sinus", "gegl:sinus", &[("x-scale", F), ("y-scale", F), ("complexity", F), ("seed", U), ("tiling", B), ("perturbation", B), ("blend-mode", E), ("blend-power", F)]),
+    ("gimp:sinus", "gegl:sinus", &[("x-scale", F), ("y-scale", F), ("complexity", F), ("seed", U), ("tiling", B), ("perturbation", B), ("blend-mode", E), ("blend-power", F), ("width", I), ("height", I)]),
     ("gimp:maze", "gegl:maze", &[("x", I), ("y", I), ("algorithm-type", E), ("tileable", B), ("seed", U)]),
     ("gimp:softglow", "gegl:softglow", &[("glow-radius", F), ("brightness", F), ("sharpness", F)]),
     ("gimp:photocopy", "gegl:photocopy", &[("mask-radius", F), ("sharpness", F), ("black", F), ("white", F)]),
@@ -111,7 +111,7 @@ const SAME: &[(&str, &str, &[(&str, Kind)])] = &[
     ("gimp:fractal-trace", "gegl:fractal-trace", &[("fractal", E), ("x1", F), ("x2", F), ("y1", F), ("y2", F), ("jx", F), ("jy", F), ("depth", I), ("bailout", F), ("abyss-policy", E)]),
     ("gimp:illusion", "gegl:illusion", &[("division", I), ("illusion-type", E)]),
     ("gimp:little-planet", "gegl:stereographic-projection", &[("pan", F), ("tilt", F), ("spin", F), ("zoom", F), ("inverse", B), ("sampler-type", E)]),
-    ("gimp:panorama-projection", "gegl:panorama-projection", &[("pan", F), ("tilt", F), ("spin", F), ("zoom", F), ("inverse", B), ("sampler-type", E)]),
+    ("gimp:panorama-projection", "gegl:panorama-projection", &[("pan", F), ("tilt", F), ("spin", F), ("zoom", F), ("inverse", B), ("sampler-type", E), ("width", I), ("height", I)]),
     ("gimp:tile-paper", "gegl:tile-paper", &[("tile-width", I), ("tile-height", I), ("move-rate", F), ("wrap-around", B), ("fractional-type", E), ("centering", B), ("background-type", E), ("seed", U)]),
     ("gimp:convolution-matrix", "gegl:convolution-matrix", &[("a1", F), ("a2", F), ("a3", F), ("a4", F), ("a5", F), ("b1", F), ("b2", F), ("b3", F), ("b4", F), ("b5", F), ("c1", F), ("c2", F), ("c3", F), ("c4", F), ("c5", F), ("d1", F), ("d2", F), ("d3", F), ("d4", F), ("d5", F), ("e1", F), ("e2", F), ("e3", F), ("e4", F), ("e5", F), ("divisor", F), ("offset", F), ("red", B), ("green", B), ("blue", B), ("alpha", B), ("normalize", B), ("alpha-weight", B), ("border", E)]),
     ("gimp:distance-map", "gegl:distance-transform", &[("metric", E), ("edge-handling", E), ("threshold-lo", F), ("threshold-hi", F), ("averaging", I), ("normalize", B)]),
@@ -125,9 +125,9 @@ const SAME: &[(&str, &str, &[(&str, Kind)])] = &[
     ("gimp:edge-neon", "gegl:edge-neon", &[("radius", F), ("amount", F)]),
     ("gimp:cell-noise", "gegl:cell-noise", &[("scale", F), ("shape", F), ("rank", I), ("iterations", I), ("palettize", B), ("seed", U)]),
     ("gimp:simplex-noise", "gegl:simplex-noise", &[("scale", F), ("iterations", I), ("seed", U)]),
-    ("gimp:diffraction-patterns", "gegl:diffraction-patterns", &[("red-frequency", F), ("green-frequency", F), ("blue-frequency", F), ("red-contours", F), ("green-contours", F), ("blue-contours", F), ("red-sedges", F), ("green-sedges", F), ("blue-sedges", F), ("brightness", F), ("scattering", F), ("polarization", F)]),
+    ("gimp:diffraction-patterns", "gegl:diffraction-patterns", &[("red-frequency", F), ("green-frequency", F), ("blue-frequency", F), ("red-contours", F), ("green-contours", F), ("blue-contours", F), ("red-sedges", F), ("green-sedges", F), ("blue-sedges", F), ("brightness", F), ("scattering", F), ("polarization", F), ("width", I), ("height", I)]),
     ("gimp:linear-sinusoid", "gegl:linear-sinusoid", &[("x-period", F), ("y-period", F), ("x-amplitude", F), ("y-amplitude", F), ("x-phase", F), ("y-phase", F), ("angle", F), ("offset", F), ("exponent", F), ("x-offset", F), ("y-offset", F), ("rotation", F), ("supersampling", I)]),
-    ("gimp:spiral", "gegl:spiral", &[("type", E), ("x", F), ("y", F), ("radius", F), ("base", F), ("balance", F), ("rotation", F), ("direction", E)]),
+    ("gimp:spiral", "gegl:spiral", &[("type", E), ("x", F), ("y", F), ("radius", F), ("base", F), ("balance", F), ("rotation", F), ("direction", E), ("width", I), ("height", I)]),
     ("gimp:bloom", "gegl:bloom", &[("threshold", F), ("softness", F), ("radius", F), ("strength", F), ("limit-exposure", B)]),
     ("gimp:bump-map", "gegl:bump-map", &[("type", E), ("compensate", B), ("invert", B), ("tiled", B), ("azimuth", F), ("elevation", F), ("depth", I), ("offset-x", I), ("offset-y", I), ("waterlevel", F), ("ambient", F)]),
     ("gimp:cartoon", "gegl:cartoon", &[("mask-radius", F), ("pct-black", F)]),
@@ -139,9 +139,9 @@ const SAME: &[(&str, &str, &[(&str, Kind)])] = &[
     ("gimp:lens-distortion", "gegl:lens-distortion", &[("main", F), ("edge", F), ("zoom", F), ("x-shift", F), ("y-shift", F), ("brighten", F)]),
     ("gimp:lens-flare", "gegl:lens-flare", &[("pos-x", F), ("pos-y", F)]),
     ("gimp:mosaic", "gegl:mosaic", &[("tile-type", E), ("tile-size", F), ("tile-height", F), ("tile-neatness", F), ("color-variation", F), ("color-averaging", B), ("tile-surface", B), ("tile-allow-split", B), ("tile-spacing", F), ("light-dir", F), ("antialiasing", B), ("seed", U)]),
-    ("gimp:noise-solid", "gegl:noise-solid", &[("x-size", F), ("y-size", F), ("detail", I), ("tileable", B), ("turbulent", B), ("seed", U)]),
+    ("gimp:noise-solid", "gegl:noise-solid", &[("x-size", F), ("y-size", F), ("detail", I), ("tileable", B), ("turbulent", B), ("seed", U), ("width", I), ("height", I)]),
     ("gimp:oilify", "gegl:oilify", &[("mask-radius", I), ("exponent", I), ("intensities", I), ("use-inten", B)]),
-    ("gimp:perlin-noise", "gegl:perlin-noise", &[("alpha", F), ("scale", F), ("n", I)]),
+    ("gimp:perlin-noise", "gegl:perlin-noise", &[("alpha", F), ("scale", F), ("zoff", F), ("n", I)]),
     ("gimp:plasma", "gegl:plasma", &[("turbulence", F), ("seed", U)]),
     ("gimp:supernova", "gegl:supernova", &[("center-x", F), ("center-y", F), ("radius", I), ("spokes-count", I), ("random-hue", I), ("seed", U)]),
     ("gimp:variable-blur", "gegl:variable-blur", &[("radius", F), ("linear-mask", B), ("high-quality", B)]),
@@ -215,7 +215,7 @@ pub fn to_gimp(name: &str, args: &[(String, Value)]) -> (String, &'static str, V
                 Some((k.to_owned(), prop))
             })
             .collect();
-        for key in ["color", "color1", "color2", "fg-color", "bg-color", "joints-color", "light-color", "value"] {
+        for key in ["color", "color1", "color2", "fg-color", "bg-color", "joints-color", "light-color", "value", "background-color"] {
             if let Some(c) = color_of(args, key) {
                 // 這兩個運算的背景色屬性叫 `background`。
                 let gimp_key = if key == "bg-color" && matches!(name, "gimp:pixelize" | "gimp:lens-distortion") { "background" } else { key };
@@ -224,7 +224,7 @@ pub fn to_gimp(name: &str, args: &[(String, Value)]) -> (String, &'static str, V
         }
         // 我們固定透明的背景色(GEGL 有自己的預設色)。
         match name {
-            "gimp:cubism" => props.push(("bg-color".into(), Prop::Color([0.0; 4]))),
+            "gimp:cubism" if color_of(args, "bg-color").is_none() => props.push(("bg-color".into(), Prop::Color([0.0; 4]))),
             "gimp:lens-distortion" if color_of(args, "bg-color").is_none() => props.push(("background".into(), Prop::Color([0.0; 4]))),
             _ => {}
         }

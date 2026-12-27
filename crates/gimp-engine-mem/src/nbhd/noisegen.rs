@@ -53,9 +53,11 @@ fn solid_noise(args: &Args) -> TileFn {
             break (x * m, y * m);
         }
     });
+    let custom = args.clone();
     pixelwise(move |win, x, y| {
-        let px = (x - win.layer.x) as f64 / win.layer.w as f64 * size[0];
-        let py = (y - win.layer.y) as f64 / win.layer.h as f64 * size[1];
+        let (width, height) = super::custom_size(&custom, (win.layer.w, win.layer.h));
+        let px = (x - win.layer.x) as f64 / width as f64 * size[0];
+        let py = (y - win.layer.y) as f64 / height as f64 * size[1];
         let mut sum = 0.0;
         for level in 0..=detail {
             let s = 1u32 << level;
@@ -188,22 +190,25 @@ fn plasma(args: &Args) -> TileFn {
 const B: usize = 0x100;
 
 /// `perlin_init` 的排列表與二維梯度(一維、三維的值也要抽,亂數順序才對得上)。
-fn perlin_tables() -> &'static (Vec<usize>, Vec<[f64; 2]>) {
-    static TABLES: OnceLock<(Vec<usize>, Vec<[f64; 2]>)> = OnceLock::new();
+type Gradients = (Vec<usize>, Vec<[f64; 2]>, Vec<[f64; 3]>);
+
+fn perlin_tables() -> &'static Gradients {
+    static TABLES: OnceLock<Gradients> = OnceLock::new();
     TABLES.get_or_init(|| {
         let mut rand = GRand::new_with_seed(1_234_567_890);
         let mut next = move || rand.int() % (2 * B as u32);
         // `(double) ((random () % (B + B)) - B) / B`:`g_rand_int` 是無號數,減法在小於 B 時回繞成很大的正數。
         let value = |next: &mut dyn FnMut() -> u32| next().wrapping_sub(B as u32) as f64 / B as f64;
         let mut g2 = vec![[0.0; 2]; B];
-        for g in &mut g2 {
+        let mut g3 = vec![[0.0; 3]; B];
+        for (g, h) in g2.iter_mut().zip(&mut g3) {
             value(&mut next);
             *g = [value(&mut next), value(&mut next)];
             let s = (g[0] * g[0] + g[1] * g[1]).sqrt();
             *g = g.map(|v| v / s);
-            for _ in 0..3 {
-                value(&mut next);
-            }
+            *h = [value(&mut next), value(&mut next), value(&mut next)];
+            let s = h.iter().map(|v| v * v).sum::<f64>().sqrt();
+            *h = h.map(|v| v / s);
         }
         let mut p: Vec<usize> = (0..B).collect();
         // `random () % B`:先 `% (2B)` 再 `% B` 與直接 `% B` 相同。
@@ -213,13 +218,14 @@ fn perlin_tables() -> &'static (Vec<usize>, Vec<[f64; 2]>) {
         for i in 0..B + 2 {
             p.push(p[i]);
             g2.push(g2[i]);
+            g3.push(g3[i]);
         }
-        (p, g2)
+        (p, g2, g3)
     })
 }
 
 fn noise2(x: f64, y: f64) -> f64 {
-    let (p, g) = perlin_tables();
+    let (p, g, _) = perlin_tables();
     let setup = |v: f64| {
         let t = v + 4096.0;
         let b0 = (t as i64 & 0xff) as usize;
@@ -238,20 +244,47 @@ fn noise2(x: f64, y: f64) -> f64 {
     lerp(sy, a, b)
 }
 
+/// `perlin.c` 的 `noise3`。
+fn noise3(v: [f64; 3]) -> f64 {
+    let (p, _, g) = perlin_tables();
+    let setup = |v: f64| {
+        let t = v + 4096.0;
+        let b0 = (t as i64 & 0xff) as usize;
+        let r0 = t - (t as i64) as f64;
+        (b0, (b0 + 1) & 0xff, r0, r0 - 1.0)
+    };
+    let [(bx0, bx1, rx0, rx1), (by0, by1, ry0, ry1), (bz0, bz1, rz0, rz1)] = v.map(setup);
+    let (i, j) = (p[bx0], p[bx1]);
+    let (b00, b10, b01, b11) = (p[i + by0], p[j + by0], p[i + by1], p[j + by1]);
+    let curve = |t: f64| t * t * (3.0 - 2.0 * t);
+    let lerp = |t: f64, a: f64, b: f64| a + t * (b - a);
+    let at = |index: usize, x: f64, y: f64, z: f64| x * g[index][0] + y * g[index][1] + z * g[index][2];
+    let (t, sy, sz) = (curve(rx0), curve(ry0), curve(rz0));
+    let face = |bz: usize, rz: f64| {
+        let a = lerp(t, at(b00 + bz, rx0, ry0, rz), at(b10 + bz, rx1, ry0, rz));
+        let b = lerp(t, at(b01 + bz, rx0, ry1, rz), at(b11 + bz, rx1, ry1, rz));
+        lerp(sy, a, b)
+    };
+    lerp(sz, face(bz0, rz0), face(bz1, rz1))
+}
+
 fn perlin_noise(args: &Args) -> TileFn {
+    let zoff = arg(args, "zoff", -1.0);
     let alpha = arg(args, "alpha", 1.2);
     let beta = arg(args, "scale", 1.8);
     let n = arg(args, "n", 3.0).clamp(0.0, 20.0) as u32;
     pixelwise(move |win, x, y| {
         let (mut px, mut py) = ((x - win.layer.x) as f64 / 50.0, (y - win.layer.y) as f64 / 50.0);
-        let (mut sum, mut scale) = (0.0, 1.0);
+        let (mut sum, mut scale, mut pz) = (0.0, 1.0, zoff);
         for _ in 0..n {
-            sum += noise2(px, py) / scale;
+            // `zoff` 小於 0 是二維。
+            sum += if zoff < 0.0 { noise2(px, py) } else { noise3([px, py, pz]) } / scale;
             scale *= alpha;
             px *= beta;
             py *= beta;
+            pz *= beta;
         }
-        // `gegl:perlin-noise`(`zoff` 預設 -1,所以是二維):`值 · 0.5 + 0.5`,線性灰階(`Y float`)。
+        // `gegl:perlin-noise`:`值 · 0.5 + 0.5`,線性灰階(`Y float`)。
         let v = sum as f32 * 0.5 + 0.5;
         [v, v, v, 1.0]
     })
@@ -268,14 +301,14 @@ pub(super) fn procs() -> Vec<NbhdProc> {
             info: info(
                 "gimp:noise-solid",
                 &["Render", "Solid Noise"],
-                vec![
+                [vec![
                     float_param("x-size", "X size", 4.0, (0.1, 16.0)),
                     float_param("y-size", "Y size", 4.0, (0.1, 16.0)),
                     int_param("detail", "Detail", 1, (0.0, 15.0)),
                     bool_param("tileable", "Tileable", false),
                     bool_param("turbulent", "Turbulent", false),
                     seed(),
-                ],
+                ], super::size_params().to_vec()].concat(),
             ),
             margin: |_| 0,
             space: |_| Space::NonLinear,
@@ -288,7 +321,7 @@ pub(super) fn procs() -> Vec<NbhdProc> {
             build: plasma,
         },
         NbhdProc {
-            info: info("gimp:perlin-noise", &["Render", "Perlin Noise"], vec![float_param("alpha", "Alpha", 1.2, (0.0, 4.0)), float_param("scale", "Scale", 1.8, (0.0, 4.0)), int_param("n", "Iterations", 3, (0.0, 20.0))]),
+            info: info("gimp:perlin-noise", &["Render", "Perlin Noise"], vec![float_param("alpha", "Alpha", 1.2, (0.0, 4.0)), float_param("scale", "Scale", 1.8, (0.0, 4.0)), float_param("zoff", "Z offset", -1.0, (-1.0, 8.0)), int_param("n", "Iterations", 3, (0.0, 20.0))]),
             margin: |_| 0,
             space: |_| Space::Linear,
             build: perlin_noise,

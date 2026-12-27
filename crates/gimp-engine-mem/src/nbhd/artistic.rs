@@ -11,7 +11,7 @@ use gimp_engine::extension::Args;
 use gimp_engine::Rect;
 use rayon::prelude::*;
 
-use super::{arg, bool_param, float_param, info, int_param, pixelwise, unpremultiply, Abyss, NbhdProc, TileFn, Win};
+use super::{arg, linear_color, bool_param, float_param, info, int_param, pixelwise, unpremultiply, Abyss, NbhdProc, TileFn, Win};
 use crate::colorprocs::{eotf, oetf, Space};
 use crate::gegl_random::GRand;
 
@@ -265,11 +265,12 @@ fn cubism(args: &Args) -> TileFn {
     let tile = arg(args, "tile-size", 10.0).clamp(1.0, 256.0);
     let saturation = arg(args, "tile-saturation", 2.5).clamp(0.0, 10.0);
     let seed = arg(args, "seed", 0.0) as u32;
+    let background = linear_color(args, "bg-color");
     let done: OnceLock<Vec<[f32; 4]>> = OnceLock::new();
     Box::new(move |win: &Win, out: Rect| {
         let (w, h) = (win.layer.w as i32, win.layer.h as i32);
         let all = done.get_or_init(|| {
-            let mut dst = vec![[0.0f32; 4]; (w * h) as usize];
+            let mut dst = vec![background; (w * h) as usize];
             let mut rand = GRand::new_with_seed(seed);
             let cols = ((w as f64 + tile - 1.0) / tile) as u32;
             let rows = ((h as f64 + tile - 1.0) / tile) as u32;
@@ -340,6 +341,7 @@ pub(super) fn procs() -> Vec<NbhdProc> {
                     float_param("tile-size", "Tile size", 10.0, (0.0, 256.0)),
                     float_param("tile-saturation", "Tile saturation", 2.5, (0.0, 10.0)),
                     int_param("seed", "Random seed", 0, (0.0, 4_294_967_295.0)),
+                    super::clear_color_param("bg-color", "Background color"),
                 ],
             ),
             margin: whole,

@@ -142,6 +142,10 @@ pub trait ImageAccess {
     fn layer_offset(&self, layer: LayerId) -> Result<Point>;
 
     fn read_tile(&self, layer: LayerId, coord: TileCoord) -> Result<Option<PixelTile>>;
+    /// 分塊內每個像素的選取程度(0–255,列優先);`None` = 沒有選取。給要依選取範圍做統計的程序。
+    fn selection_tile(&self, _layer: LayerId, _coord: TileCoord) -> Result<Option<Vec<u8>>> {
+        Ok(None)
+    }
     fn write_tile(&mut self, layer: LayerId, tile: &PixelTile) -> Result<()>;
 
     /// 便利方法:讀取任意矩形(可跨多個分塊)。大面積請改用分塊存取。

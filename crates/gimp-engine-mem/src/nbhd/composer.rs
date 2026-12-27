@@ -202,7 +202,7 @@ fn blurred(source: &[[f32; 4]], w: usize, h: usize, sigma: f64) -> Vec<[f32; 4]>
 
 pub(super) fn variable_blur(args: &Args, [mask, _]: [Plane; 2]) -> TileFn {
     const GAMMA: f64 = 1.5;
-    let radius = arg(args, "radius", 10.0).clamp(0.0, 200.0);
+    let radius = arg(args, "radius", 10.0).clamp(0.0, 1500.0);
     let linear_mask = arg(args, "linear-mask", 0.0) != 0.0;
     let levels = if arg(args, "high-quality", 0.0) != 0.0 { 16 } else { (radius.max(1e-9).log2() + 3.0).clamp(2.0, 16.0).ceil() as usize };
     let done: OnceLock<Vec<Vec<[f32; 4]>>> = OnceLock::new();
@@ -248,7 +248,7 @@ pub(super) fn variable_blur(args: &Args, [mask, _]: [Plane; 2]) -> TileFn {
 
 /// `lens-blur.cc`:圓盤平均(alpha 與亮部加權);有遮罩時半徑逐像素,改成把每個來源像素灑到它的圓盤上。
 pub(super) fn lens_blur(args: &Args, [mask, _]: [Plane; 2]) -> TileFn {
-    let radius = arg(args, "radius", 10.0).clamp(0.0, 200.0) as f32;
+    let radius = arg(args, "radius", 10.0).clamp(0.0, 1500.0) as f32;
     let low = arg(args, "highlight-threshold-low", 0.0) as f32;
     let high = arg(args, "highlight-threshold-high", 1.0) as f32;
     let factor = (10.0 * arg(args, "highlight-factor", 0.0) * std::f64::consts::LN_2) as f32;
@@ -454,7 +454,7 @@ pub(super) fn procs() -> Vec<Arc<dyn Procedure>> {
             info: info(
                 "gimp:variable-blur",
                 &["Blur", "Variable Blur"],
-                vec![layer_param("aux", "Mask"), float_param("radius", "Radius", 10.0, (0.0, 200.0)), bool_param("linear-mask", "Linear mask", false), bool_param("high-quality", "High quality", false)],
+                vec![layer_param("aux", "Mask"), float_param("radius", "Radius", 10.0, (0.0, 1500.0)), bool_param("linear-mask", "Linear mask", false), bool_param("high-quality", "High quality", false)],
             ),
             space: Space::Linear,
             build: variable_blur,

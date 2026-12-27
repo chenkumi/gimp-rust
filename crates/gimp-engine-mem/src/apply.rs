@@ -3364,6 +3364,15 @@ impl ImageAccess for WorkImage<'_, '_> {
         }))
     }
 
+    fn selection_tile(&self, layer: LayerId, coord: TileCoord) -> Result<Option<Vec<u8>>> {
+        let offset = self.layer(layer)?.offset;
+        let Some(selection) = &self.work.state.selection else { return Ok(None) };
+        let r = Layer::tile_rect(coord);
+        let mut mask = vec![0u8; (STORE_TILE * STORE_TILE) as usize];
+        selection.fill_mask(Rect::new(r.x + offset.x, r.y + offset.y, STORE_TILE, STORE_TILE), &mut mask);
+        Ok(Some(mask))
+    }
+
     fn write_tile(&mut self, layer: LayerId, tile: &PixelTile) -> Result<()> {
         let light = self.work.state.light();
         let sel = self.work.state.selection.clone();

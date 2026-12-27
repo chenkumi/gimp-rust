@@ -169,16 +169,16 @@
 - [x] Pixelize:形狀、長寬比例、背景色(P2・S)
 - [x] Lens Distortion:背景色(P2・S)
 - [x] Maze:演算法(Prim)(P2・S)
-- [ ] Apply Lens、Cubism:背景色(P3・S)
-- [ ] Recursive Transform:多個矩陣、fade color(P3・S)
-- [ ] Variable Blur:levels、gamma(P3・S)
-- [ ] Focus Blur:blur levels、gamma(P3・S)
-- [ ] Perlin Noise:z offset(P3・S)
-- [ ] Color to Grayscale、Stress:rgamma(P3・S)
-- [ ] Plasma、Solid Noise、Sinus、Spiral、Diffraction、Panorama:自訂寬高(目前固定圖層大小)(P3・S)
-- [ ] Checkerboard:輸出格式(P3・S)
+- [x] Apply Lens、Cubism:背景色(P3・S)
+- [x] Recursive Transform:多個矩陣、fade color(P3・S) — 最多 3 個矩陣(GEGL 10 個),以縮放 / 旋轉 / 位移表示
+- [ ] Variable Blur:levels、gamma(P3・S) — 不做:GEGL 正式版沒有啟用這兩個屬性(`MANUAL_CONTROL`),一律自行計算,我方已照做
+- [ ] Focus Blur:blur levels、gamma(P3・S) — 不做:GEGL 正式版沒有啟用這兩個屬性(`MANUAL_CONTROLS`)
+- [x] Perlin Noise:z offset(P3・S)
+- [ ] Color to Grayscale、Stress:rgamma(P3・S) — 不做:GEGL 的 `process` 忽略 `rgamma`,固定用 2.0,加了參數也不會改變結果
+- [x] Plasma、Solid Noise、Sinus、Spiral、Diffraction、Panorama:自訂寬高(目前固定圖層大小)(P3・S) — Plasma 在 GEGL 沒有寬高屬性
+- [ ] Checkerboard:輸出格式(P3・S) — 不做:濾鏡結果會轉回圖層格式,看不出差別
 - [x] Gaussian Blur:X / Y 個別大小、filter、abyss policy、clip extent(P2・S)
-- [ ] Median Blur:high precision(P3・S)
+- [x] Median Blur:high precision(P3・S)
 
 ## 5. 匯出與匯入
 
@@ -509,11 +509,11 @@ GIMP 隨附大量素材;漸層(78)與調色盤(40)已內建。
 - [ ] Palette 排序的 Lab / LCh / Random(P3・S)
 - [ ] 連結圖層:有選取時的變形記矩陣(P3・S)
 - [ ] Heal / Clone:遮罩與通道當目標(P3・S)
-- [ ] Variable Blur、Focus Blur 半徑上限放寬(P3・S)
+- [x] Variable Blur、Focus Blur 半徑上限放寬(P3・S)
 - [ ] 色彩管理:灰階影像的顯示轉換、線性文件的 LUT 型描述檔(P3・M)
 - [ ] 剪貼簿:貼上置中於檢視範圍、貼上後以內容建立選取、系統剪貼簿保留圖層位置(P3・S)
 - [ ] 吸附:矩形吸附路徑的邊與交點、吸附提示線(P3・S)
-- [ ] Equalize 依選取範圍統計(P3・S)
+- [x] Equalize 依選取範圍統計(P3・S)
 - [ ] 中繼資料:PNG / WebP 寫 IPTC、與 GIMP 的 metadata parasite 互通、WebP 解析度(P3・S)
 - [ ] GIF:灰階影像以灰階開啟(P3・S)
 - [ ] 向量圖層的圖樣填色(P3・S)
@@ -542,7 +542,7 @@ GIMP 隨附大量素材;漸層(78)與調色盤(40)已內建。
 - [ ] 格線:虛線等線型的實際畫法(目前都畫實線)、背景色、單位、預設格線(P3・S)
 - [ ] 分頁:各文件記住視口、開啟與還原的進度與取消(P3・S)
 - [ ] 濾鏡行為差異:Kaleidoscope、Lens Distortion、Selective Gaussian、Cubism、Oilify、Variable Blur、Displace、Lens Blur、Focus Blur、Recursive Transform 等(細節見 `menu-inventory.md`)(P3・S)
-- [ ] 濾鏡:隨機種子預設值(GIMP 隨機,這裡多為 0)、寬高固定用圖層大小(P3・S)
+- [x] 濾鏡:隨機種子預設值(GIMP 隨機,這裡多為 0)、寬高固定用圖層大小(P3・S)
 - [ ] 文字:備援字型的選擇規則、畫布浮動列的字型 / 大小 / 對齊(P3・S)
 - [ ] View:旋轉 / 翻轉時尺規與文字輸入框跟著轉、Fullscreen 的獨立顯示設定、Display Filters 可疊加(P3・S)
 - [ ] 填色 / 描邊對話框、以圖樣描邊(P3・S)

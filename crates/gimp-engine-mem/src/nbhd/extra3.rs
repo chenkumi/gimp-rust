@@ -35,6 +35,15 @@ fn render(f: impl Fn(i32, i32, u32, u32) -> [f32; 4] + Send + Sync + 'static) ->
     pixelwise(move |win, x, y| f(x - win.layer.x, y - win.layer.y, win.layer.w, win.layer.h))
 }
 
+/// `render`,但寬高可由參數指定。
+fn render_sized(args: &Args, f: impl Fn(i32, i32, u32, u32) -> [f32; 4] + Send + Sync + 'static) -> TileFn {
+    let args = args.clone();
+    render(move |x, y, w, h| {
+        let (w, h) = super::custom_size(&args, (w, h));
+        f(x, y, w, h)
+    })
+}
+
 fn gray(v: f64) -> [f32; 4] {
     let v = v.max(0.0) as f32;
     [v, v, v, 1.0]
@@ -432,7 +441,7 @@ fn diffraction(args: &Args) -> TileFn {
     // 相位 `f·4·(c·px + l1·py − l2)` 拆成只跟 x 與只跟 y 的兩項,各行各列只算一次 sin / cos,像素用和角公式。
     type Table = Vec<[(f64, f64); ITERATIONS + 1]>;
     let tables: OnceLock<[(Table, Table); 3]> = OnceLock::new();
-    render(move |x, y, w, h| {
+    render_sized(args, move |x, y, w, h| {
         let tables = tables.get_or_init(|| {
             std::array::from_fn(|c| {
                 let frequency = channels[c].0;
@@ -564,7 +573,7 @@ fn spiral(args: &Args) -> TileFn {
         std::mem::swap(&mut first, &mut second);
     }
     let flat = flat || (!logarithmic && (thickness == 0.0 || radius == 1.0));
-    render(move |i, j, w, h| {
+    render_sized(args, move |i, j, w, h| {
         if flat {
             return mix(second, first, thickness);
         }
@@ -618,7 +627,7 @@ pub(super) fn procs() -> Vec<NbhdProc> {
             &["Blur", "Focus Blur"],
             vec![
                 int_param("blur-type", "Blur type", 0, (0.0, 1.0)),
-                float_param("blur-radius", "Blur radius", 25.0, (0.0, 200.0)),
+                float_param("blur-radius", "Blur radius", 25.0, (0.0, 1500.0)),
                 float_param("highlight-factor", "Highlight factor", 0.0, (0.0, 1.0)),
                 float_param("highlight-threshold-low", "Highlight threshold (low)", 0.0, (0.0, 1.0)),
                 float_param("highlight-threshold-high", "Highlight threshold (high)", 1.0, (0.0, 1.0)),
@@ -657,7 +666,7 @@ pub(super) fn procs() -> Vec<NbhdProc> {
         op(
             "gimp:diffraction-patterns",
             &["Render", "Diffraction Patterns"],
-            vec![
+            [vec![
                 float_param("red-frequency", "Red frequency", 0.815, (0.0, 20.0)),
                 float_param("green-frequency", "Green frequency", 1.221, (0.0, 20.0)),
                 float_param("blue-frequency", "Blue frequency", 1.123, (0.0, 20.0)),
@@ -670,7 +679,7 @@ pub(super) fn procs() -> Vec<NbhdProc> {
                 float_param("brightness", "Brightness", 0.066, (0.0, 1.0)),
                 float_param("scattering", "Scattering", 37.126, (0.0, 100.0)),
                 float_param("polarization", "Polarization", -0.473, (-1.0, 1.0)),
-            ],
+            ], super::size_params().to_vec()].concat(),
             point,
             encoded,
             diffraction,
@@ -700,7 +709,7 @@ pub(super) fn procs() -> Vec<NbhdProc> {
         op(
             "gimp:spiral",
             &["Render", "Spiral"],
-            vec![
+            [vec![
                 int_param("type", "Type", 0, (0.0, 1.0)),
                 float_param("x", "X", 0.5, (0.0, 1.0)),
                 float_param("y", "Y", 0.5, (0.0, 1.0)),
@@ -711,7 +720,7 @@ pub(super) fn procs() -> Vec<NbhdProc> {
                 int_param("direction", "Direction", 0, (0.0, 1.0)),
                 color_param("color1", "Color 1", 0.0),
                 color_param("color2", "Color 2", 1.0),
-            ],
+            ], super::size_params().to_vec()].concat(),
             point,
             encoded,
             spiral,

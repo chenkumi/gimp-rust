@@ -5,9 +5,10 @@
 //! `engrave.c`、`value-propagate.c`、`fractal-trace.c`、`illusion.c`、`tile-paper.c`、`common/newsprint.c`、
 //! `little-planet.c`、`panorama-projection.c`、`recursive-transform.c`。
 //! 照抄原始碼的特性:Illusion 把不透明度減半(只影響有 Alpha 的圖層);Newsprint 的 CMYK 在第一列的黑版是 0。
-//! 未對齊:Apply Lens 的背景固定透明;Fractal Trace 與投影不做縮小時的區域取樣;Loop 邊界是把取樣點折回圖內;
-//! Recursive Transform 只有一個矩陣,以縮放 / 旋轉 / 位移表示(GIMP 在畫布上拖四角,可多個矩陣),沒有 Fade color;
-//! 投影的寬高固定用圖層大小;種子預設 0(GEGL 隨機)。
+//! 未對齊:Fractal Trace 與投影不做縮小時的區域取樣;Loop 邊界是把取樣點折回圖內;
+//! Recursive Transform 最多三個矩陣,各以縮放 / 旋轉 / 位移表示(GIMP 在畫布上拖四角,最多 10 個);
+//! 多個矩陣時中間層直接對原圖取樣(GEGL 是逐層重取樣),層數上限 12 / 8;
+//! 種子預設 0(GEGL 隨機)。
 
 use gimp_engine::extension::{Args, ParamSpec, ParamType};
 use gimp_engine::Value;
@@ -48,6 +49,7 @@ fn sample_policy(win: &Win, x: f64, y: f64, sampler: f64, policy: i64) -> [f32; 
 fn apply_lens(args: &Args) -> TileFn {
     let refraction = arg(args, "refraction-index", 1.7).max(1.0);
     let keep = arg(args, "keep-surroundings", 0.0) != 0.0;
+    let background = super::linear_color(args, "background-color");
     pixelwise(move |win, x, y| {
         let l = win.layer;
         let (a, b) = (0.5 * l.w as f64, 0.5 * l.h as f64);
@@ -55,7 +57,7 @@ fn apply_lens(args: &Args) -> TileFn {
         let dx = (x - l.x) as f64 - a + 0.5;
         let dy = -((y - l.y) as f64 - b + 0.5);
         if dy * dy >= b * b - (b * b * dx * dx) / (a * a) {
-            return if keep { win.raw(x, y) } else { [0.0; 4] };
+            return if keep { win.raw(x, y) } else { background };
         }
         let z = ((1.0 - dx * dx / (a * a) - dy * dy / (b * b)) * c * c).sqrt();
         let bend = |v: f64| {
@@ -474,13 +476,17 @@ fn projection(args: &Args, stereographic: bool) -> TileFn {
     let p = Projection::new(args, stereographic);
     let sampler = arg(args, "sampler-type", 0.0);
     let tilt = arg(args, "tilt", if stereographic { 90.0 } else { 0.0 });
+    // 兩者都大於 0 才用自訂輸出尺寸(`prepare_transform2`)。
+    let custom = (arg(args, "width", 0.0) as f32, arg(args, "height", 0.0) as f32);
+    let custom = (!stereographic && custom.0 > 0.0 && custom.1 > 0.0).then_some(custom);
     pixelwise(move |win, x, y| {
         let l = win.layer;
         let (w, h) = (l.w as f32, l.h as f32);
-        let xoffset = ((w - h) / h) / 2.0 + 0.5;
+        let (ow, oh) = custom.unwrap_or((w, h));
+        let xoffset = ((ow - oh) / oh) / 2.0 + 0.5;
         let (lx, ly) = ((x - l.x) as f32, (y - l.y) as f32);
         // 正向:輸出是邊長 h 的正方形座標;反向:寬高與輸入交換。
-        let ((u, v), (in_w, in_h)) = if p.inverse { ((lx / w, ly / h), (h, h)) } else { ((lx / h, ly / h), (w, h)) };
+        let ((u, v), (in_w, in_h)) = if p.inverse { ((lx / w, ly / h), (oh, oh)) } else { ((lx / oh, ly / oh), (w, h)) };
         let map = |u: f32, v: f32| if p.inverse { p.plane(u, v, xoffset) } else { p.lon_lat(u, v, xoffset) };
         let (cx, cy) = map(u, v);
         let (sx, sy) = (l.x as f64 + (cx * in_w + 0.5) as f64, l.y as f64 + (cy * in_h + 0.5) as f64);
@@ -495,7 +501,7 @@ fn projection(args: &Args, stereographic: bool) -> TileFn {
             return sample(win, sx, sy, s, abyss);
         }
         // 取樣點四周的差分:以正規化座標的半個像素為步長,經度方向跨過接縫時補回一圈。
-        let half = 0.5 / if p.inverse { w } else { h };
+        let half = 0.5 / if p.inverse { w } else { oh };
         let diff = |a: (f32, f32), b: (f32, f32)| (a.0 - b.0, a.1 - b.1);
         let du = diff(map(u + half, v), map(u - half, v));
         let dv = diff(map(u, v + half), map(u, v - half));
@@ -515,43 +521,130 @@ fn panorama(args: &Args) -> TileFn {
 
 // ───────────── Recursive Transform ─────────────
 
+/// 一個變形:以圖層中心縮放、旋轉再位移(反矩陣:輸出點 → 變形前的點)。
+#[derive(Clone, Copy)]
+struct Step {
+    zoom: f64,
+    sin: f64,
+    cos: f64,
+    tx: f64,
+    ty: f64,
+}
+
+impl Step {
+    fn back(&self, (cx, cy): (f64, f64), (u, v): (f64, f64)) -> (f64, f64) {
+        let (du, dv) = (u - cx - self.tx, v - cy - self.ty);
+        (cx + (self.cos * du + self.sin * dv) / self.zoom, cy + (-self.sin * du + self.cos * dv) / self.zoom)
+    }
+}
+
+/// 名稱後面接 "2"、"3" 的是第二、三個變形。
+const MAX_TRANSFORMS: usize = 3;
+
 fn recursive_transform(args: &Args) -> TileFn {
-    let zoom = (arg(args, "zoom", 100.0) / 100.0).max(0.01);
-    let rotation = arg(args, "rotation", 0.0).to_radians();
-    let (tx, ty) = (arg(args, "x", 0.0), arg(args, "y", 0.0));
+    let count_transforms = arg(args, "transforms", 1.0).clamp(1.0, MAX_TRANSFORMS as f64) as usize;
+    let steps: Vec<Step> = ["", "2", "3"][..count_transforms]
+        .iter()
+        .map(|n| {
+            let (sin, cos) = arg(args, &format!("rotation{n}"), 0.0).to_radians().sin_cos();
+            Step {
+                zoom: (arg(args, &format!("zoom{n}"), 100.0) / 100.0).max(0.01),
+                sin,
+                cos,
+                tx: arg(args, &format!("x{n}"), 0.0),
+                ty: arg(args, &format!("y{n}"), 0.0),
+            }
+        })
+        .collect();
     let first = arg(args, "first-iteration", 0.0).clamp(0.0, 20.0) as u32;
     let count = arg(args, "iterations", 3.0).clamp(0.0, 20.0) as u32;
-    let fade = arg(args, "fade-opacity", 1.0).clamp(0.0, 1.0);
+    let fade = arg(args, "fade-opacity", 1.0).clamp(0.0, 1.0) as f32;
+    // `gegl:color-overlay`(`srgb`):在 sRGB 值上把顏色蓋上去,alpha 不變。
+    let fade_color = match args.get("fade-color") {
+        Some(Value::Color(c)) => [c.r, c.g, c.b, c.a],
+        _ => [0.0; 4],
+    };
     let below = arg(args, "paste-below", 0.0) != 0.0;
     let sampler = arg(args, "sampler-type", 1.0);
+    // 兩個以上的變形每多一層分支數就乘一次,限制層數讓每個像素的取樣有上限。
+    let depth = if steps.len() == 1 { first + count } else { (first + count).min(if steps.len() == 2 { 12 } else { 8 }) };
     pixelwise(move |win, x, y| {
         if first == 0 && count == 0 {
             return win.raw(x, y);
         }
         let l = win.layer;
-        let (cx, cy) = (l.w as f64 / 2.0, l.h as f64 / 2.0);
-        let (sin, cos) = rotation.sin_cos();
-        // 反矩陣:輸出點 → 上一次變形前的點。
-        let back = |(u, v): (f64, f64)| {
-            let (du, dv) = (u - cx - tx, v - cy - ty);
-            (cx + (cos * du + sin * dv) / zoom, cy + (-sin * du + cos * dv) / zoom)
-        };
-        let mut at = ((x - l.x) as f64 + 0.5, (y - l.y) as f64 + 0.5);
-        for _ in 0..first {
-            at = back(at);
+        let tree = Tree { steps: &steps, center: (l.w as f64 / 2.0, l.h as f64 / 2.0), first, depth, fade, fade_color, below, sampler };
+        let at = ((x - l.x) as f64 + 0.5, (y - l.y) as f64 + 0.5);
+        unpremultiply(if tree.steps.len() == 1 { tree.chain(win, at) } else { tree.level(win, at, 0) })
+    })
+}
+
+struct Tree<'a> {
+    steps: &'a [Step],
+    center: (f64, f64),
+    first: u32,
+    depth: u32,
+    fade: f32,
+    fade_color: [f32; 4],
+    below: bool,
+    sampler: f64,
+}
+
+impl Tree<'_> {
+    fn over(top: [f32; 4], bottom: [f32; 4]) -> [f32; 4] {
+        std::array::from_fn(|c| top[c] + bottom[c] * (1.0 - top[3]))
+    }
+
+    /// 蓋上 fade color(alpha `a`),再乘不透明度;輸入輸出都是預乘的線性值。
+    fn faded(&self, p: [f32; 4], a: f32, opacity: f32) -> [f32; 4] {
+        let mut p = p;
+        if a > 0.0 && p[3] > 0.0 {
+            let mut c = unpremultiply(p);
+            for i in 0..3 {
+                c[i] = eotf(oetf(c[i]) * (1.0 - a) + self.fade_color[i] * a);
+            }
+            p = premultiply(c);
+        }
+        p.map(|v| v * opacity)
+    }
+
+    /// 只有一個矩陣:每一份直接從原圖變形 n 次,fade 依次數累積。
+    fn chain(&self, win: &Win, mut at: (f64, f64)) -> [f32; 4] {
+        for _ in 0..self.first {
+            at = self.steps[0].back(self.center, at);
         }
         let mut result = [0.0f32; 4];
-        for n in first..=first + count {
-            let mut layer = premultiply(sample_policy(win, at.0, at.1, sampler, 0));
-            let opacity = fade.powi(n as i32) as f32;
-            layer = layer.map(|c| c * opacity);
+        for n in self.first..=self.depth {
+            let a = 1.0 - (1.0 - self.fade_color[3]).powi(n as i32);
+            let layer = self.faded(premultiply(sample_policy(win, at.0, at.1, self.sampler, 0)), a, self.fade.powi(n as i32));
             // 變形次數多的在上面;paste below 反過來。
-            let (top, bottom) = if below { (result, layer) } else { (layer, result) };
-            result = std::array::from_fn(|c| top[c] + bottom[c] * (1.0 - top[3]));
-            at = back(at);
+            let (top, bottom) = if self.below { (result, layer) } else { (layer, result) };
+            result = Self::over(top, bottom);
+            at = self.steps[0].back(self.center, at);
         }
-        unpremultiply(result)
-    })
+        result
+    }
+
+    /// 多個矩陣:第 i 層 = 原圖(i ≥ first)上面蓋「第 i+1 層的每一個變形」。中間層不落成影像,直接對原圖取樣。
+    fn level(&self, win: &Win, at: (f64, f64), i: u32) -> [f32; 4] {
+        let original = if i >= self.first { premultiply(sample_policy(win, at.0, at.1, self.sampler, 0)) } else { [0.0; 4] };
+        if i >= self.depth {
+            return original;
+        }
+        let mut source = [0.0f32; 4];
+        for (j, step) in self.steps.iter().enumerate() {
+            let p = step.back(self.center, at);
+            // 整個落在圖外的分支沒有內容。
+            let layer = self.level(win, p, i + 1);
+            source = match j {
+                0 => layer,
+                _ if self.below => Self::over(source, layer),
+                _ => Self::over(layer, source),
+            };
+        }
+        let source = self.faded(source, self.fade_color[3], self.fade);
+        if self.below { Self::over(original, source) } else { Self::over(source, original) }
+    }
 }
 
 // ───────────── Paper Tile ─────────────
@@ -719,7 +812,7 @@ pub(super) fn procs() -> Vec<NbhdProc> {
         float_param("angleboost", "Angle boost", 0.0, (0.0, 4.0)),
     ]);
     vec![
-        op("gimp:apply-lens", &["Distorts", "Apply Lens"], vec![float_param("refraction-index", "Lens refraction index", 1.7, (1.0, 100.0)), bool_param("keep-surroundings", "Keep original surroundings", false)], Space::Linear, apply_lens),
+        op("gimp:apply-lens", &["Distorts", "Apply Lens"], vec![float_param("refraction-index", "Lens refraction index", 1.7, (1.0, 100.0)), bool_param("keep-surroundings", "Keep original surroundings", false), super::clear_color_param("background-color", "Background color")], Space::Linear, apply_lens),
         op("gimp:engrave", &["Distorts", "Engrave"], vec![int_param("row-height", "Height", 10, (2.0, 16.0)), bool_param("limit", "Limit line width", false)], Space::NonLinear, engrave),
         op("gimp:newsprint", &["Distorts", "Newsprint"], print, Space::NonLinear, newsprint),
         op(
@@ -761,7 +854,7 @@ pub(super) fn procs() -> Vec<NbhdProc> {
         ),
         op("gimp:illusion", &["Map", "Illusion"], vec![int_param("division", "Division", 8, (0.0, 64.0)), int_param("illusion-type", "Illusion type", 0, (0.0, 1.0))], Space::NonLinear, illusion),
         op("gimp:little-planet", &["Map", "Little Planet"], projection_params(90.0), Space::Linear, little_planet),
-        op("gimp:panorama-projection", &["Map", "Panorama Projection"], projection_params(0.0), Space::Linear, panorama),
+        op("gimp:panorama-projection", &["Map", "Panorama Projection"], [projection_params(0.0), super::size_params().to_vec()].concat(), Space::Linear, panorama),
         op(
             "gimp:recursive-transform",
             &["Map", "Recursive Transform"],
@@ -770,6 +863,16 @@ pub(super) fn procs() -> Vec<NbhdProc> {
                 float_param("rotation", "Rotation", 0.0, (-180.0, 180.0)),
                 float_param("x", "Offset X", 0.0, (-4000.0, 4000.0)),
                 float_param("y", "Offset Y", 0.0, (-4000.0, 4000.0)),
+                int_param("transforms", "Transforms", 1, (1.0, 3.0)),
+                float_param("zoom2", "Zoom 2", 50.0, (1.0, 400.0)),
+                float_param("rotation2", "Rotation 2", 0.0, (-180.0, 180.0)),
+                float_param("x2", "Offset X 2", 0.0, (-4000.0, 4000.0)),
+                float_param("y2", "Offset Y 2", 0.0, (-4000.0, 4000.0)),
+                float_param("zoom3", "Zoom 3", 50.0, (1.0, 400.0)),
+                float_param("rotation3", "Rotation 3", 0.0, (-180.0, 180.0)),
+                float_param("x3", "Offset X 3", 0.0, (-4000.0, 4000.0)),
+                float_param("y3", "Offset Y 3", 0.0, (-4000.0, 4000.0)),
+                super::clear_color_param("fade-color", "Fade color"),
                 int_param("first-iteration", "First iteration", 0, (0.0, 20.0)),
                 int_param("iterations", "Iterations", 3, (0.0, 20.0)),
                 float_param("fade-opacity", "Fade opacity", 1.0, (0.0, 1.0)),

@@ -19,17 +19,17 @@
 
 ## D01 濾鏡缺的參數
 
-- [ ] 4-05 Apply Lens、Cubism:背景色(P3・S)
-- [ ] 4-06 Recursive Transform:多個矩陣、fade color(P3・S)
-- [ ] 4-07 Variable Blur:levels、gamma(P3・S)
-- [ ] 4-08 Focus Blur:blur levels、gamma(P3・S)
-- [ ] 4-09 Perlin Noise:z offset(P3・S)
-- [ ] 4-10 Color to Grayscale、Stress:rgamma(P3・S)
-- [ ] 4-11 Plasma、Solid Noise、Sinus、Spiral、Diffraction、Panorama:自訂寬高(目前固定圖層大小)(P3・S)
-- [ ] 4-14 Median Blur:high precision(P3・S)
-- [ ] 13-26 Variable Blur、Focus Blur 半徑上限放寬(P3・S)
-- [ ] 14-23 濾鏡:隨機種子預設值(GIMP 隨機,這裡多為 0)、寬高固定用圖層大小(P3・S)
-- [ ] 13-30 Equalize 依選取範圍統計(P3・S)
+- [x] 4-05 Apply Lens、Cubism:背景色(P3・S)
+- [x] 4-06 Recursive Transform:多個矩陣、fade color(P3・S) — 最多 3 個矩陣(GEGL 10 個),以縮放 / 旋轉 / 位移表示
+- [ ] 4-07 〔不做〕Variable Blur:levels、gamma(P3・S) — GEGL 正式版沒有啟用這兩個屬性(`MANUAL_CONTROL`),一律自行計算,我方已照做
+- [ ] 4-08 〔不做〕Focus Blur:blur levels、gamma(P3・S) — GEGL 正式版沒有啟用這兩個屬性(`MANUAL_CONTROLS`)
+- [x] 4-09 Perlin Noise:z offset(P3・S)
+- [ ] 4-10 〔不做〕Color to Grayscale、Stress:rgamma(P3・S) — GEGL 的 `process` 忽略 `rgamma`,固定用 2.0,加了參數也不會改變結果
+- [x] 4-11 Plasma、Solid Noise、Sinus、Spiral、Diffraction、Panorama:自訂寬高(目前固定圖層大小)(P3・S) — Plasma 在 GEGL 沒有寬高屬性
+- [x] 4-14 Median Blur:high precision(P3・S)
+- [x] 13-26 Variable Blur、Focus Blur 半徑上限放寬(P3・S)
+- [x] 14-23 濾鏡:隨機種子預設值(GIMP 隨機,這裡多為 0)、寬高固定用圖層大小(P3・S)
+- [x] 13-30 Equalize 依選取範圍統計(P3・S)
 
 ## D02 資源面板與清單指令
 

@@ -98,15 +98,15 @@
 
 ## 4. 濾鏡缺的參數(9)
 
-- [ ] 4-05 Apply Lens、Cubism:背景色(P3・S)
-- [ ] 4-06 Recursive Transform:多個矩陣、fade color(P3・S)
-- [ ] 4-07 Variable Blur:levels、gamma(P3・S)
-- [ ] 4-08 Focus Blur:blur levels、gamma(P3・S)
-- [ ] 4-09 Perlin Noise:z offset(P3・S)
-- [ ] 4-10 Color to Grayscale、Stress:rgamma(P3・S)
-- [ ] 4-11 Plasma、Solid Noise、Sinus、Spiral、Diffraction、Panorama:自訂寬高(目前固定圖層大小)(P3・S)
-- [ ] 4-12 〔決定〕Checkerboard:輸出格式(P3・S)
-- [ ] 4-14 Median Blur:high precision(P3・S)
+- [x] 4-05 Apply Lens、Cubism:背景色(P3・S)
+- [x] 4-06 Recursive Transform:多個矩陣、fade color(P3・S) — 最多 3 個矩陣(GEGL 10 個),以縮放 / 旋轉 / 位移表示
+- [ ] 4-07 〔不做〕Variable Blur:levels、gamma(P3・S) — GEGL 正式版沒有啟用這兩個屬性(`MANUAL_CONTROL`),一律自行計算,我方已照做
+- [ ] 4-08 〔不做〕Focus Blur:blur levels、gamma(P3・S) — GEGL 正式版沒有啟用這兩個屬性(`MANUAL_CONTROLS`)
+- [x] 4-09 Perlin Noise:z offset(P3・S)
+- [ ] 4-10 〔不做〕Color to Grayscale、Stress:rgamma(P3・S) — GEGL 的 `process` 忽略 `rgamma`,固定用 2.0,加了參數也不會改變結果
+- [x] 4-11 Plasma、Solid Noise、Sinus、Spiral、Diffraction、Panorama:自訂寬高(目前固定圖層大小)(P3・S) — Plasma 在 GEGL 沒有寬高屬性
+- [ ] 4-12 〔不做〕〔決定〕Checkerboard:輸出格式(P3・S) — 濾鏡結果會轉回圖層格式,看不出差別
+- [x] 4-14 Median Blur:high precision(P3・S)
 
 ## 5. 匯出與匯入(5)
 
@@ -251,11 +251,11 @@
 - [ ] 13-23 Palette 排序的 Lab / LCh / Random(P3・S)
 - [ ] 13-24 連結圖層:有選取時的變形記矩陣(P3・S)
 - [ ] 13-25 Heal / Clone:遮罩與通道當目標(P3・S)
-- [ ] 13-26 Variable Blur、Focus Blur 半徑上限放寬(P3・S)
+- [x] 13-26 Variable Blur、Focus Blur 半徑上限放寬(P3・S)
 - [ ] 13-27 色彩管理:灰階影像的顯示轉換、線性文件的 LUT 型描述檔(P3・M)
 - [ ] 13-28 剪貼簿:貼上置中於檢視範圍、貼上後以內容建立選取、系統剪貼簿保留圖層位置(P3・S)
 - [ ] 13-29 吸附:矩形吸附路徑的邊與交點、吸附提示線(P3・S)
-- [ ] 13-30 Equalize 依選取範圍統計(P3・S)
+- [x] 13-30 Equalize 依選取範圍統計(P3・S)
 - [ ] 13-31 中繼資料:PNG / WebP 寫 IPTC、與 GIMP 的 metadata parasite 互通、WebP 解析度(P3・S)
 - [ ] 13-32 GIF:灰階影像以灰階開啟(P3・S)
 - [ ] 13-33 向量圖層的圖樣填色(P3・S)
@@ -283,7 +283,7 @@
 - [ ] 14-19 吸附參考線:翻轉、取色、放大鏡工具(P3・S)
 - [ ] 14-20 格線:虛線等線型的實際畫法(目前都畫實線)、背景色、單位、預設格線(P3・S)
 - [ ] 14-21 分頁:各文件記住視口、開啟與還原的進度與取消(P3・S)
-- [ ] 14-23 濾鏡:隨機種子預設值(GIMP 隨機,這裡多為 0)、寬高固定用圖層大小(P3・S)
+- [x] 14-23 濾鏡:隨機種子預設值(GIMP 隨機,這裡多為 0)、寬高固定用圖層大小(P3・S)
 - [ ] 14-24 文字:備援字型的選擇規則、畫布浮動列的字型 / 大小 / 對齊(P3・S)
 - [ ] 14-25 View:旋轉 / 翻轉時尺規與文字輸入框跟著轉、Fullscreen 的獨立顯示設定、Display Filters 可疊加(P3・S)
 - [ ] 14-26 填色 / 描邊對話框、以圖樣描邊(P3・S)

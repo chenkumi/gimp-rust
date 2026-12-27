@@ -810,10 +810,18 @@ const FILTER_PROP_COLOR: u32 = 8;
 fn write_effect(o: &mut Out, e: &gimp_engine::EffectInfo, w: u32, h: u32, mask: &(Vec<u8>, u32)) -> Result<()> {
     use crate::xcf_filters::Prop;
     let (operation, version, mut props) = crate::xcf_filters::to_gimp(&e.procedure, &e.args);
-    // 這些產生器自己決定輸出大小(GEGL 預設 1024×768);我們固定用圖層大小。
+    // 這些產生器自己決定輸出大小(GEGL 預設 1024×768);沒指定寬高(0)時用圖層大小。
     if matches!(operation.as_str(), "gegl:noise-solid" | "gegl:plasma" | "gegl:sinus" | "gegl:spiral" | "gegl:diffraction-patterns") {
-        props.extend([("width".into(), Prop::Int(w as i32)), ("height".into(), Prop::Int(h as i32))]);
+        for (name, size) in [("width", w), ("height", h)] {
+            match props.iter_mut().find(|(k, _)| k == name) {
+                Some((_, v @ Prop::Int(0))) => *v = Prop::Int(size as i32),
+                Some(_) => {}
+                None => props.push((name.into(), Prop::Int(size as i32))),
+            }
+        }
     }
+    // Panorama 的 0 是「跟輸入一樣」,GEGL 用預設值 -1 表示。
+    props.retain(|(k, v)| !(operation == "gegl:panorama-projection" && (k == "width" || k == "height") && matches!(v, Prop::Int(0))));
     for text in ["", "", operation.as_str(), version] {
         o.string(text);
     }

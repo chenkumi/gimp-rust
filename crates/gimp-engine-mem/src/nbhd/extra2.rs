@@ -163,10 +163,12 @@ fn sinus(a: &Args) -> TileFn {
             row[1] = (row[1] / turn + 0.5).trunc() * turn;
         }
     }
+    let a = a.clone();
     Box::new(move |win, out| {
+        let (width, height) = super::custom_size(&a, (win.layer.w, win.layer.h));
         each(out, |px, py| {
-            let x = (px - win.layer.x) as f64 / win.layer.w as f64;
-            let y = (py - win.layer.y) as f64 / win.layer.h as f64;
+            let x = (px - win.layer.x) as f64 / width as f64;
+            let y = (py - win.layer.y) as f64 / height as f64;
             let wave = |i: usize| (c[i][0] * x + c[i][1] * y + c[i][2]).sin();
             let mix = 0.5 * wave(2);
             let grey = wave(0) * (0.5 + 0.5 * mix) + wave(1) * (0.5 - 0.5 * mix);
@@ -558,7 +560,7 @@ pub(super) fn procs() -> Vec<NbhdProc> {
         op(
             "gimp:sinus",
             &["Render", "Sinus"],
-            vec![
+            [vec![
                 float_param("x-scale", "Scale X", 15.0, (0.0001, 100.0)),
                 float_param("y-scale", "Scale Y", 15.0, (0.0001, 100.0)),
                 float_param("complexity", "Complexity", 1.0, (0.0, 15.0)),
@@ -569,7 +571,7 @@ pub(super) fn procs() -> Vec<NbhdProc> {
                 color_param("color2", "Color 2", [0.0, 0.0, 1.0]),
                 int_param("blend-mode", "Blend mode", 2, (0.0, 2.0)),
                 float_param("blend-power", "Exponent", 0.0, (-7.5, 7.5)),
-            ],
+            ], super::size_params().to_vec()].concat(),
             |_| 0,
             |_| Space::NonLinear,
             sinus,

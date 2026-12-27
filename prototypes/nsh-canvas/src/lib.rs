@@ -10976,7 +10976,7 @@ fn adjust_panel(a: Rc<DialogSpec>) -> View {
 }
 
 fn is_color_key(key: &str) -> bool {
-    matches!(key, "color" | "color1" | "color2" | "fg-color" | "bg-color" | "joints-color" | "light-color" | "line-color")
+    matches!(key, "color" | "color1" | "color2" | "fg-color" | "bg-color" | "joints-color" | "light-color" | "line-color" | "background-color" | "fade-color")
 }
 
 /// The filter dialog's default mode, "Replace": not one of `BlendMode::LIST`, and not sent to the engine.
@@ -11158,6 +11158,12 @@ fn adjust_entry(spec: DialogSpec) -> Entry {
     });
     entry(&format!("{}…", spec.label), move || {
         global::<EffectEdit>().set(EffectEdit(None));
+        // GIMP 的 `seed` 屬性預設是亂數;還沒有值時抽一個,之後沿用。
+        for &(key, _, _, range) in spec.params.iter().filter(|p| p.0 == "seed") {
+            if color_value(spec.filter, key, -1.0) < 0.0 {
+                set_color_value(spec.filter, key, new_seed(range));
+            }
+        }
         spec.preview();
         global::<AdjustOpen>().set(AdjustOpen(Some(spec.clone())));
     })
@@ -12207,9 +12213,9 @@ fn generic_filter(name: &str, choices: &[(&str, &[&str])]) -> Entry {
             // The same four choices as the other colour options (`Session::menu_color`); the default is black or white.
             // GEGL's "color-primary" / "color-secondary" roles start as the foreground and background colours.
             let default = match (p.name.as_str(), &p.default) {
+                (_, Some(Value::Color(c))) if c.a == 0.0 => 4.0,
                 ("color1" | "fg-color", _) => 2.0,
                 ("color2" | "bg-color", _) => 3.0,
-                (_, Some(Value::Color(c))) if c.a == 0.0 => 4.0,
                 (_, Some(Value::Color(c))) if c.r > 0.5 => 1.0,
                 _ => 0.0,
             };
