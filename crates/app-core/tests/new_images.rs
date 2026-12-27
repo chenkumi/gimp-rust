@@ -97,3 +97,22 @@ fn map_object_to_a_sphere_keeps_the_corners_as_background() {
         s.engine().undo(doc).unwrap();
     }
 }
+
+/// 對話框以數字傳圖層參數:要轉成圖層,Depth Merge 才讀得到來源。
+#[test]
+fn layer_parameters_from_a_dialog_reach_the_plugin() {
+    let grey = gimp_engine::Rgba { r: 0.5, g: 0.5, b: 0.5, a: 1.0 };
+    let s = Session::new_blank((16, 16), Resolution::default(), Unit::Pixel, Some(grey), PixelFormat::RGBA8, ColorSpace::SRGB, None);
+    let doc = s.doc_id();
+    let layer = s.engine().document(doc).unwrap().layers[0].id;
+    s.pump();
+    s.dispatch(app_core::Intent::ApplyProcedure { label: "Depth Merge", name: "gimp:depth-merge", args: vec![("source-1", layer.0 as f64)] });
+    for _ in 0..500 {
+        s.pump();
+        std::thread::sleep(std::time::Duration::from_millis(10));
+        if s.engine().flatten(doc).unwrap().data[..3] != [0, 0, 0] && s.model().task.is_none() {
+            break;
+        }
+    }
+    assert_ne!(s.engine().flatten(doc).unwrap().data[..3], [0, 0, 0]);
+}
