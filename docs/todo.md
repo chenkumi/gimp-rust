@@ -120,7 +120,7 @@
 - [x] Depth Merge(P3・M) — Filters › Combine
 - [x] Map Object(P3・M) — Filters › Map;沒有超取樣抗鋸齒、互動預覽,結果寫回圖層
 - [x] Van Gogh (LIC)(P3・M) — 沒指定效果圖時用目標圖層
-- [ ] Contact Sheet(P3・M) — 不做:GIMP 的 Contact Sheet 在 script-fu 的 test 目錄,不是給使用者的功能
+- [x] Contact Sheet(P3・M) — File > Contact Sheet(五種紙張,版面照 contactsheet.scm);字型只能選家族、沒有粗斜體,檔案依名稱排序
 - [x] Render Font Map(P3・M) — 字型面板的 Render font map;篩選是子字串(GIMP 是 regexp)
 - [x] Custom Gradient(P3・M) — 漸層面板的 Custom gradient image
 - [x] CML Explorer(P3・M) — Filters › Render;參數用子選單,沒有參數檔存讀、函數圖與預覽;亂數不同
@@ -171,10 +171,10 @@
 - [x] Maze:演算法(Prim)(P2・S)
 - [x] Apply Lens、Cubism:背景色(P3・S)
 - [x] Recursive Transform:多個矩陣、fade color(P3・S) — 最多 3 個矩陣(GEGL 10 個),以縮放 / 旋轉 / 位移表示
-- [ ] Variable Blur:levels、gamma(P3・S) — 不做:GEGL 正式版沒有啟用這兩個屬性(`MANUAL_CONTROL`),一律自行計算,我方已照做
-- [ ] Focus Blur:blur levels、gamma(P3・S) — 不做:GEGL 正式版沒有啟用這兩個屬性(`MANUAL_CONTROLS`)
+- [x] Variable Blur:levels、gamma(P3・S) — 加了 levels、gamma(0 = 自動,預設行為不變);GEGL 正式版不顯示這兩項,屬額外選項
+- [x] Focus Blur:blur levels、gamma(P3・S) — 加了 blur-levels、blur-gamma(0 = 自動,預設行為不變);GEGL 正式版不顯示這兩項,屬額外選項
 - [x] Perlin Noise:z offset(P3・S)
-- [ ] Color to Grayscale、Stress:rgamma(P3・S) — 不做:GEGL 的 `process` 忽略 `rgamma`,固定用 2.0,加了參數也不會改變結果
+- [x] Color to Grayscale、Stress:rgamma(P3・S) — 加了 rgamma 參數與欄位;與 GEGL 相同,`process` 不使用它,改了結果不變
 - [x] Plasma、Solid Noise、Sinus、Spiral、Diffraction、Panorama:自訂寬高(目前固定圖層大小)(P3・S) — Plasma 在 GEGL 沒有寬高屬性
 - [ ] Checkerboard:輸出格式(P3・S) — 不做:濾鏡結果會轉回圖層格式,看不出差別
 - [x] Gaussian Blur:X / Y 個別大小、filter、abyss policy、clip extent(P2・S)
@@ -201,7 +201,7 @@
 - [x] 調色盤匯入:從影像、選取像素、漸層取色;ACT / ACO / ACB / ASE / CSS / PAL / SBZ 格式(P2・M)
 - [ ] 相機 RAW 匯入(GIMP 交給外部程式)(P3・M)
 - [x] XCF 儲存的壓縮與相容性選項(P3・M) — File > Better XCF Compression(預設開);版本相容性選項 GIMP 3 存檔對話框沒有
-- [ ] XCF:浮動選取存成浮動選取(目前存成一般圖層)、濾鏡的 clip / region(P3・M) — 不做:附著在圖層的浮動選取原本就照浮動選取存;濾鏡的 clip / region 需要效果能超出圖層範圍(引擎基礎工作)
+- [x] XCF:浮動選取存成浮動選取(目前存成一般圖層)、濾鏡的 clip / region(P3・M) — 浮動選取原本就照浮動選取存;濾鏡可超出圖層範圍(clip),XCF 讀寫 PROP_FILTER_CLIP / REGION
 - [ ] TIFF 匯出:GeoTIFF 資訊、Photoshop 資源(P3・S)
 
 ## 6. 新檔案格式
@@ -286,7 +286,7 @@
 - [x] 快速遮罩:顏色與不透明度(P2・S)
 - [x] View:Shrink Wrap(P3・S) — View › Shrink Wrap:視窗改成貼合目前縮放的影像(最大化 / 全螢幕時不動)
 - [x] Help:指令搜尋(P3・S) — Help › Search and run a command(按鍵 /)
-- [ ] Help:Tip、Welcome、線上連結(P3・S) — 不做:Tip、Welcome、線上連結的內容是 GIMP 自己的,本專案沒有說明內容與網站
+- [x] Help:Tip、Welcome、線上連結(P3・S) — Help 選單:Tip of the Day、Welcome、User Manual(GIMP 線上手冊)、GIMP Website;提示是本程式自己寫的
 - [ ] Edit:Input Devices Editor(P3・M)
 - [ ] Edit:Manage Extensions(P3・M)
 - [x] File:關閉分頁的詢問加上「儲存」(Save and Close)(P2・S)
@@ -317,7 +317,7 @@
 - [x] 變形:方向(Backward / Corrective)與重新調整(Readjust)(P2・S) (Readjust 只做 Rotate)
 - [x] 繪畫:重設為筆刷原生值的按鈕、淡出的重複與反向(P2・S)
 - [ ] N 點變形:Deformation mode、權重選項(P3・S)
-- [ ] 無縫仿製:Refinement scale(P3・S) — 不做:這個選項控制 GEGL 在輪廓內的 Delaunay 細分;本引擎改用固定方格內插,沒有可對應的量,要先移植細分網格
+- [x] 無縫仿製:Refinement scale(P3・S) — Seamless Clone 改用受限 Delaunay 細分(spade),工具選項 max-refine-scale 0–50,預設 5
 - [x] 模糊選取 / 依顏色選取:Draw mask(P3・S)
 - [x] 路徑:Auto-connect on click、即時填色與描邊(P3・S) — 即時填色與描邊原本就有(路徑改動後向量圖層重畫),本次補 Auto-connect on click 開關
 - [ ] Fill / Stroke Path 對話框:圖樣、Emulate brush dynamics(P3・S)
@@ -347,7 +347,7 @@
 - [x] 使用者範本的編輯與複製(P2・S)
 - [x] 格線顏色對話框與背景色(P3・S) — Configure Grid 的顏色多了 Custom…
 - [x] Padding Color 顏色對話框(P3・S) — Padding Color 多了 Custom…
-- [ ] Display Filters:ACES RRT、Clip Warning、可疊多個(P3・S) — 不做:ACES RRT 與可疊多個已完成;只剩 Clip Warning,它要看超出 0–1 的浮點值,而本程式顯示前已轉 8 位元(需要浮點顯示管線)
+- [x] Display Filters:ACES RRT、Clip Warning、可疊多個(P3・S) — Clip Warning 完成(View > Clip warning,浮點影像重新合成後檢查超出 0–1 的值);ACES RRT 與可疊多個原已完成
 - [x] Dashboard:快取與置換檔群組;Device Status:各裝置獨立設定(P3・S) — Dashboard 加顯示快取、合成快取、儲存分塊;裝置各自的工具狀態原本就有(沒有置換檔,所以沒有 swap 群組)
 - [x] 新增圖層對話框(名稱、模式、不透明度、填色、大小)(P1・S)
 - [x] 合併可見圖層的選項(合併範圍、丟棄隱藏圖層、只在群組內)(P2・S)
@@ -427,7 +427,7 @@
 - [x] Display(P3・M) — 原本就有:透明棋盤(Preferences › Interface)與螢幕解析度(Display)
 - [ ] Window Management(P3・M)
 - [x] Image Windows / Appearance / Title & Status(P3・M) — Preferences › Display 的視窗標題格式三種(沒有狀態列格式:狀態列內容固定)
-- [ ] Theme / Icon Theme 的其他項目(P3・M) — 不做:沒有可換的主題與圖示主題
+- [x] Theme / Icon Theme 的其他項目(P3・M) — 加了 Gray 配色與圖示主題資料夾(<名稱>.svg 覆蓋內建圖示,Preferences > Folders);不讀 GIMP 的 GTK 主題與圖示主題格式
 - [x] Dialog Defaults(P3・M) — Preferences › Dialog Defaults:新圖層(名稱、模式、不透明度、填色)、合併可見圖層、圖層遮罩反相、選取半徑、索引色;GIMP 該頁其他欄位在本專案沒有對應選項,或已在色彩管理設定
 - [ ] Input Devices / Input Controllers(MIDI、DirectInput)(P3・M)
 - [ ] Help System、Debugging(P3・M)
@@ -448,8 +448,8 @@
 - [x] 工具行為:可否編輯隱藏圖層、移動工具是否改作用中圖層、濾鏡沿用上次設定與最近數量(P3・S) — 濾鏡紀錄數;隱藏圖層可編輯與移動工具改作用中圖層未做
 - [x] 工作階段:還原工作階段與螢幕位置、上次開啟尺寸、新影像大小上限、信任未修改旗標(P3・S) — 新影像大小確認上限;視窗位置與版面原本就會還原
 - [ ] 快速鍵:可否在選單上改、自動儲存與還原(P3・S)
-- [ ] 外觀:色彩配置、圖示主題與大小、相對字級、游標慣用手、工具列上的影像與吉祥物區(P3・S) — 不做:已有色彩配置(主題)、相對字級(Display › Text size)、工具列的目前影像;仍缺圖示主題與大小(只有一套固定圖示)、游標慣用手(用系統游標)、吉祥物(GIMP 商標角色,不移植)
-- [ ] 說明系統:啟用、說明按鈕、語系、線上手冊位置、歡迎畫面、指令搜尋紀錄量(P3・S) — 不做:沒有說明系統
+- [x] 外觀:色彩配置、圖示主題與大小、相對字級、游標慣用手、工具列上的影像與吉祥物區(P3・S) — 圖示大小四級、游標旁工具圖示與慣用手、工具列吉祥物(本程式自己畫的水滴,不用 Wilber);游標本身仍是系統游標,慣用手只影響旁邊的工具圖示
+- [x] 說明系統:啟用、說明按鈕、語系、線上手冊位置、歡迎畫面、指令搜尋紀錄量(P3・S) — Preferences > Help:啟用、說明鈕(預設關)、啟動時歡迎畫面、手冊位置與語系、F1;指令搜尋紀錄原已完成;沒有各對話框專屬的說明頁
 - [ ] 單一執行個體、檢查更新(P3・S)
 
 ## 11. 內建資源
