@@ -145,7 +145,13 @@ fn fs_dim(i: VOut) -> @location(0) vec4<f32> {
 "#;
 
 /// Marching speed, physical pixels per second.
-const ANTS_SPEED: f32 = 14.0;
+fn ants_speed() -> f32 {
+    let step = app_core::prefs::get("ants-step").and_then(|v| v.parse::<f64>().ok()).unwrap_or(ANTS_STEP_MS);
+    (1000.0 / step.clamp(10.0, 10_000.0)) as f32
+}
+
+/// 螞蟻線每走一像素的毫秒數(GIMP 的 `marching-ants-speed`;GIMP 預設 200,本程式沿用原本較快的 70)。
+pub const ANTS_STEP_MS: f64 = 70.0;
 /// Upper bound on dash vertices per frame, so a pathological outline cannot stall the frame.
 const MAX_LINE_VERTICES: usize = 600_000;
 /// Tool outlines (a deformation lattice can be very long) stop earlier, so the handles drawn after them always fit.
@@ -651,7 +657,7 @@ impl GpuRenderer for CanvasRenderer {
 
         // Marching ants for the selection, plus the rubber band of a drag in progress.
         let started_at = *self.started.get_or_insert(started);
-        let phase = started.duration_since(started_at).as_secs_f32() * ANTS_SPEED * scale;
+        let phase = started.duration_since(started_at).as_secs_f32() * ants_speed() * scale;
         let mut lines: Vec<AntVertex> = Vec::new();
         let to_px = |x: f32, y: f32| (x * vp.zoom + vp.pan_x, y * vp.zoom + vp.pan_y);
         let half = 0.5 * scale.max(1.0);

@@ -25,6 +25,10 @@ pub fn files() -> Vec<PathBuf> {
 }
 
 pub fn add(path: &Path) {
+    // Preferences > Resources 的「Keep record of used files」(GIMP 的 `save-document-history`)。
+    if crate::prefs::get("keep-record").as_deref() == Some("false") {
+        return;
+    }
     let path = std::path::absolute(path).unwrap_or_else(|_| path.to_owned());
     let mut r = RECENT.lock().unwrap();
     r.files.retain(|p| *p != path);

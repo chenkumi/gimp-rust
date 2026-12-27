@@ -712,7 +712,7 @@ struct NewDraft {
     sim_intent: gimp_engine::RenderingIntent,
     sim_bpc: bool,
     advanced: bool,
-    /// The size asked for is above `NEW_IMAGE_CONFIRM_BYTES` and the question is showing.
+    /// The size asked for is above `(pref_value("max-new-image-size", NEW_IMAGE_CONFIRM_MB) as u64 * (1 << 20))` and the question is showing.
     confirm: bool,
 }
 
@@ -796,7 +796,7 @@ const NEW_FILLS: [(&str, app_core::new_image::Fill); 4] = [
 ];
 
 /// GIMP asks before making an image whose layer needs more than this (`max-new-image-size`, 128 MiB).
-const NEW_IMAGE_CONFIRM_BYTES: u64 = 1 << 27;
+const NEW_IMAGE_CONFIRM_MB: f64 = 128.0;
 /// Beyond this the image is refused (the engine keeps every filled tile in memory).
 const NEW_IMAGE_MAX_BYTES: u64 = 1 << 32;
 
@@ -2039,10 +2039,10 @@ fn display_filter_entries() -> Vec<Entry> {
 }
 
 /// The zoom that counts as 100%. With Dot for Dot off (`gimp_display_shell_scale_set_dot_for_dot`) an image inch covers
-/// a screen inch: 96 pixels per inch over the image's resolution (GIMP's default monitor resolution; non-square pixels
-/// use the horizontal value).
+/// a screen inch: the monitor resolution (Preferences > Display, GIMP's default 96) over the image's resolution (non-square
+/// pixels use the horizontal value).
 fn view_unit() -> f32 {
-    if global::<ViewShow>().get().physical_size { (96.0 / session().model().resolution.x) as f32 } else { 1.0 }
+    if global::<ViewShow>().get().physical_size { (pref_value("monitor-resolution", 96.0) / session().model().resolution.x) as f32 } else { 1.0 }
 }
 
 /// The zoom percentage stays, the pixels on screen change.
@@ -5494,7 +5494,10 @@ thread_local! {
     static THUMBS: RefCell<(u64, HashMap<u64, ImageSrc>)> = RefCell::new((0, HashMap::new()));
 }
 
-const THUMB: f32 = 36.0;
+/// Preferences > Display 的圖層預覽大小。
+fn thumb_size() -> f32 {
+    [24.0, 36.0, 52.0][pref_index("layer-preview-size", 1).min(2)]
+}
 
 /// Composites straight-alpha RGBA8 `pixels` (`w` wide) over the transparency checkerboard (`checks`: two greys), in 4-pixel cells.
 fn over_checks(pixels: &mut [u8], w: u32, checks: &[f32; 7]) {
@@ -5511,12 +5514,12 @@ fn over_checks(pixels: &mut [u8], w: u32, checks: &[f32; 7]) {
 
 /// The layer's thumbnail (the whole layer scaled to fit a square), cached until the document changes.
 fn thumbnail(layer: &LayerRow) -> (ImageSrc, f32, f32) {
-    let scale = THUMB / layer.size.w.max(layer.size.h).max(1) as f32;
+    let scale = thumb_size() / layer.size.w.max(layer.size.h).max(1) as f32;
     let (w, h) = (((layer.size.w as f32 * scale).round() as u32).max(1), ((layer.size.h as f32 * scale).round() as u32).max(1));
     // The thumbnail shows transparency as the canvas does, so a change of the checkerboard redraws it too.
     let checks = global::<Checks>().get();
     let custom = global::<CheckColors>().get().0;
-    let revision = model().revision.wrapping_mul(64).wrapping_add((checks.0 * 4 + checks.1) as u64).wrapping_add(((custom[0] ^ custom[1].rotate_left(8)) as u64) << 32);
+    let revision = model().revision.wrapping_mul(64).wrapping_add((checks.0 * 4 + checks.1 + pref_index("layer-preview-size", 1) * 64) as u64).wrapping_add(((custom[0] ^ custom[1].rotate_left(8)) as u64) << 32);
     let src = THUMBS.with(|t| {
         let mut t = t.borrow_mut();
         if t.0 != revision {
@@ -5535,7 +5538,7 @@ fn thumbnail(layer: &LayerRow) -> (ImageSrc, f32, f32) {
 
 /// The mask chip of a layer row: the mask itself, in grey.
 fn mask_thumbnail(layer: &LayerRow) -> (ImageSrc, f32, f32) {
-    let scale = THUMB / layer.size.w.max(layer.size.h).max(1) as f32;
+    let scale = thumb_size() / layer.size.w.max(layer.size.h).max(1) as f32;
     let (w, h) = (((layer.size.w as f32 * scale).round() as u32).max(1), ((layer.size.h as f32 * scale).round() as u32).max(1));
     let revision = model().revision;
     let src = MASK_THUMBS.with(|t| {
@@ -5897,8 +5900,8 @@ fn layer_row(item: ReadSignal<LayerRow>, _index: ReadSignal<usize>) -> impl Into
                 .flex_row()
                 .items_center()
                 .justify_center()
-                .w(px(THUMB + 4.0))
-                .h(px(THUMB + 4.0))
+                .w(px(thumb_size() + 4.0))
+                .h(px(thumb_size() + 4.0))
                 .bg(rgb(BG()))
                 .border_2()
                 .border_color(move || rgb(if item.get().has_mask && !item.get().mask_edit && item.get().active { BTN_ON() } else { BG() }))
@@ -5911,8 +5914,8 @@ fn layer_row(item: ReadSignal<LayerRow>, _index: ReadSignal<usize>) -> impl Into
                 .flex_row()
                 .items_center()
                 .justify_center()
-                .w(px(THUMB + 4.0))
-                .h(px(THUMB + 4.0))
+                .w(px(thumb_size() + 4.0))
+                .h(px(thumb_size() + 4.0))
                 .bg(rgb(BG()))
                 .border_2()
                 .border_color(move || rgb(if item.get().mask_edit && item.get().active { BTN_ON() } else { BG() }))
@@ -8704,7 +8707,7 @@ fn create_new() {
         global::<NewOpen>().set(NewOpen(false));
         return;
     }
-    if bytes > NEW_IMAGE_CONFIRM_BYTES && !d.confirm {
+    if bytes > (pref_value("max-new-image-size", NEW_IMAGE_CONFIRM_MB) as u64 * (1 << 20)) && !d.confirm {
         edit_new(|_| {});
         global::<NewDraft>().set(NewDraft { confirm: true, ..global::<NewDraft>().get() });
         return;
@@ -10450,6 +10453,40 @@ fn snapping_preferences() -> impl IntoElement {
     view().flex_col().gap(px(GAP)).child(pref_number("Snapping distance (px)", "snap-distance", 8.0, 1.0, 255.0))
 }
 
+fn pref_value(key: &str, default: f64) -> f64 {
+    prefs::get(key).and_then(|v| v.parse().ok()).unwrap_or(default)
+}
+
+fn tool_preferences() -> impl IntoElement {
+    const METHODS: [&str; 5] = ["none", "linear", "cubic", "nohalo", "lohalo"];
+    let mut methods = radio_row();
+    for (value, label) in METHODS.into_iter().zip(["None", "Linear", "Cubic", "NoHalo", "LoHalo"]) {
+        let current = move || {
+            let _ = global::<ShortcutGen>().get();
+            prefs::get("default-interpolation").as_deref().unwrap_or("linear") == value
+        };
+        methods = methods.child(radio_chip(move || label.into(), current, move || set_preference("default-interpolation", value)));
+    }
+    view()
+        .flex_col()
+        .gap(px(GAP))
+        .child(pref_number("Default threshold", "default-threshold", 15.0, 0.0, 255.0))
+        .child(text(|| "Default interpolation").text_color(rgb(MUTED())))
+        .child(methods)
+        .child(pref_number("Filter history size", "filter-history-size", 10.0, 0.0, 100.0))
+        .child(text(|| "Tool defaults are read when a tool is first used.").text_color(rgb(MUTED())))
+}
+
+fn display_preferences() -> impl IntoElement {
+    view()
+        .flex_col()
+        .gap(px(GAP))
+        .child(pref_number("Monitor resolution (ppi)", "monitor-resolution", 96.0, 50.0, 1200.0))
+        .child(pref_number("Marching ants step (ms)", "ants-step", renderer::ANTS_STEP_MS, 10.0, 10_000.0))
+        .child(text(|| "Layer preview size").text_color(rgb(MUTED())))
+        .child(pref_choice("layer-preview-size", &["Small", "Medium", "Large"], 1))
+}
+
 fn input_preferences() -> impl IntoElement {
     view()
         .flex_col()
@@ -10519,7 +10556,7 @@ fn preferences_dialog() -> impl IntoElement {
     let p = panel()
         .min_w(px(DIALOG_W))
         .child(text(|| "Preferences").text_color(rgb(TEXT())))
-        .child(radio_row().child(tab(0, "Interface")).child(tab(1, "New Image")).child(tab(2, "Image Grid")).child(tab(3, "Resources")).child(tab(4, "Import & Export")).child(tab(5, "Folders")).child(tab(6, "Color Management")).child(tab(7, "Toolbox")).child(tab(8, "Snapping")).child(tab(9, "Input")))
+        .child(radio_row().child(tab(0, "Interface")).child(tab(1, "New Image")).child(tab(2, "Image Grid")).child(tab(3, "Resources")).child(tab(4, "Import & Export")).child(tab(5, "Folders")).child(tab(6, "Color Management")).child(tab(7, "Toolbox")).child(tab(8, "Snapping")).child(tab(9, "Input")).child(tab(10, "Tool Options")).child(tab(11, "Display")))
         .child(when(page(0), general))
         .child(when(page(1), new_image_preferences))
         .child(when(page(2), grid_preferences))
@@ -10530,6 +10567,8 @@ fn preferences_dialog() -> impl IntoElement {
         .child(when(page(7), toolbox_preferences))
         .child(when(page(8), snapping_preferences))
         .child(when(page(9), input_preferences))
+        .child(when(page(10), tool_preferences))
+        .child(when(page(11), display_preferences))
         .child(view().flex_row().justify_end().child(chip(|| "Close".into(), || false, close)));
     overlay(|| global::<PrefsOpen>().get().0, "Preferences", close, p)
 }
@@ -10637,6 +10676,8 @@ fn resource_preferences() -> impl IntoElement {
         .gap(px(GAP))
         .child(pref_number("Minimum undo levels", "undo-levels", 5.0, 0.0, 1024.0))
         .child(pref_number("Maximum undo memory (MB)", "undo-size", work_state::default_undo_mb() as f64, 0.0, 1_048_576.0))
+        .child(pref_number("Confirm new images larger than (MB)", "max-new-image-size", NEW_IMAGE_CONFIRM_MB, 1.0, 1_048_576.0))
+        .child(pref_switch("Keep record of used files", "keep-record", true))
 }
 
 /// File > Open as Layers: the picked files' layers go onto the current image.
@@ -13420,7 +13461,7 @@ fn remember_filter(f: LastFilter) {
     FILTER_HISTORY.with_borrow_mut(|h| {
         h.retain(|o| (o.proc, o.label) != (f.proc, f.label));
         h.insert(0, f);
-        h.truncate(10);
+        h.truncate(pref_value("filter-history-size", 10.0) as usize);
     });
 }
 

@@ -102,7 +102,7 @@ impl ToolOptions {
         let mut o = Self::default();
         for s in specs {
             if let Some(v) = &s.param.default {
-                o.values.insert(s.param.name.clone(), v.clone());
+                o.values.insert(s.param.name.clone(), preferred(&s.param.name).unwrap_or_else(|| v.clone()));
             }
         }
         o
@@ -138,3 +138,12 @@ impl ToolOptions {
         }
     }
 }
+/// Preferences > Tool Options(GIMP 的 `default-threshold`、`default-interpolation-type`):蓋掉選項原本的預設值。
+fn preferred(name: &str) -> Option<Value> {
+    match name {
+        "threshold" => crate::prefs::get("default-threshold")?.parse().ok().map(Value::Float),
+        "interpolation" => crate::prefs::get("default-interpolation").map(Value::String),
+        _ => None,
+    }
+}
+
