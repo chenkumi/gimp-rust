@@ -223,3 +223,34 @@ fn color_to_alpha_adds_an_alpha_channel_to_an_opaque_layer() {
         assert_eq!(pixel(&e, doc)[3], 0, "merged={merged}");
     }
 }
+
+/// `clip = FALSE` 的濾鏡(GIMP 存的檔)往圖層外長;寫出的 XCF 帶 `PROP_FILTER_CLIP`。
+#[test]
+fn an_unclipped_filter_from_xcf_spills_outside_the_layer() {
+    let e = MemEngine::new();
+    let (doc, _) = doc(&e);
+    let white = Rgba { r: 1.0, g: 1.0, b: 1.0, a: 1.0 };
+    let layer = e
+        .execute(Command::NewLayer { doc, name: "dot".into(), at: gimp_engine::command::LayerPosition::Top, size: Size { w: 2, h: 2 }, offset: gimp_engine::Point { x: 3, y: 3 }, opacity: 1.0, blend: gimp_engine::BlendMode::Normal, fill: Some(white) })
+        .unwrap()
+        .created_layers[0];
+    let filter = ProcedureCall { name: "gimp:gaussian-blur".into(), args: vec![("radius".into(), Value::Float(2.0))] };
+    e.execute(Command::AddEffect { doc, layer, filter, at: None }).unwrap();
+    let path = std::env::temp_dir().join(format!("gimp-rust-unclipped-{}.xcf", std::process::id()));
+    e.execute(Command::SaveDocument { doc, path: path.clone() }).unwrap();
+    let mut bytes = std::fs::read(&path).unwrap();
+    // PROP_FILTER_CLIP(46)、長度 4、值 1 → 0。
+    let clip = [0, 0, 0, 46, 0, 0, 0, 4, 0, 0, 0, 1];
+    let at = bytes.windows(12).position(|w| w == clip).expect("the clip property is written");
+    bytes[at + 11] = 0;
+    let outside = |path: &std::path::Path| {
+        let opened = e.execute(Command::OpenDocument { path: path.to_owned() }).unwrap().created_docs[0];
+        e.flatten(opened).unwrap().data[(3 * 8 + 2) * 4 + 1]
+    };
+    let clipped = outside(&path);
+    std::fs::write(&path, bytes).unwrap();
+    let spilled = outside(&path);
+    std::fs::remove_file(path).ok();
+    assert_eq!(clipped, 0, "a clipped filter leaves the pixel next to the layer red");
+    assert!(spilled > 0, "an unclipped one blurs white into it");
+}

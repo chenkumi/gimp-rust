@@ -840,7 +840,9 @@ const FILTER_PROP_INT: u32 = 1;
 const FILTER_PROP_BOOL: u32 = 2;
 const FILTER_PROP_FLOAT: u32 = 3;
 const FILTER_PROP_STRING: u32 = 4;
+const PROP_FILTER_REGION: u32 = 44;
 const PROP_FILTER_ARGUMENT: u32 = 45;
+const PROP_FILTER_CLIP: u32 = 46;
 const FILTER_PROP_ENUM: u32 = 5;
 const FILTER_PROP_CONFIG: u32 = 6;
 const FILTER_PROP_UINT: u32 = 7;
@@ -869,6 +871,9 @@ fn write_effect(o: &mut Out, e: &gimp_engine::EffectInfo, w: u32, h: u32, mask: 
     o.prop_u32(PROP_VISIBLE, e.enabled as u32);
     o.prop(PROP_FLOAT_OPACITY, &e.opacity.to_be_bytes());
     o.prop_u32(PROP_MODE, e.mode.map_or(MODE_REPLACE, mode_id));
+    o.prop_u32(PROP_FILTER_CLIP, e.clip as u32);
+    // `GimpFilterRegion`:0 = 選取範圍(有濾鏡遮罩),1 = 整個可繪物件。
+    o.prop_u32(PROP_FILTER_REGION, e.mask.is_none() as u32);
     for (name, value) in &props {
         let mut data = Out { b: Vec::new(), rle: false };
         data.string(name);
@@ -929,13 +934,14 @@ fn read_effect(r: &mut In) -> Result<(gimp_engine::extension::LoadedEffect, u64)
     let _icon = r.string()?;
     let operation = r.string()?;
     let _version = r.string()?;
-    let (mut props, mut enabled, mut opacity, mut mode) = (Vec::new(), true, 1.0f32, None);
+    let (mut props, mut enabled, mut opacity, mut mode, mut clip) = (Vec::new(), true, 1.0f32, None, true);
     loop {
         let (kind, size) = (r.u32()?, r.u32()? as usize);
         match kind {
             PROP_END => break,
             PROP_VISIBLE => enabled = r.u32()? != 0,
             PROP_FLOAT_OPACITY => opacity = r.f32()?.clamp(0.0, 1.0),
+            PROP_FILTER_CLIP => clip = r.u32()? != 0,
             // Replace 與這裡沒有的模式都當 Replace。
             PROP_MODE => {
                 let id = r.u32()?;
@@ -975,7 +981,7 @@ fn read_effect(r: &mut In) -> Result<(gimp_engine::extension::LoadedEffect, u64)
     }
     let mask_at = r.offset()?;
     let (procedure, args) = crate::xcf_filters::from_gimp(&operation, &props);
-    Ok((gimp_engine::extension::LoadedEffect { procedure, args, enabled, opacity, mode, mask: None }, mask_at))
+    Ok((gimp_engine::extension::LoadedEffect { procedure, args, enabled, opacity, mode, mask: None, clip }, mask_at))
 }
 
 /// GIMP 存的顏色:常見的幾種 RGB(A) 編碼。

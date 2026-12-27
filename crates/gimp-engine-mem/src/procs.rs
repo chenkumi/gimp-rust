@@ -86,6 +86,10 @@ impl Procedure for GaussianBlur {
         output.inflate(3 * box_radius(float_arg(args, "radius", 5.0)) as u32)
     }
 
+    fn tile_margin(&self, args: &Args) -> Option<u32> {
+        Some(3 * box_radius(float_arg(args, "radius", 5.0)) as u32)
+    }
+
     fn run(&self, cx: &mut ProcedureContext<'_>, args: &Args) -> Result<Vec<Value>> {
         let layer = cx.layer.ok_or_else(|| EngineError::NotAllowed("a layer is required".into()))?;
         let radius = float_arg(args, "radius", 5.0);

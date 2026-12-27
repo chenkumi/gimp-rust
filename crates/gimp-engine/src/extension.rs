@@ -239,6 +239,7 @@ pub struct LoadedEffect {
     pub opacity: f32,
     pub mode: Option<crate::BlendMode>,
     pub mask: Option<PixelBuffer>,
+    pub clip: bool,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]

@@ -954,12 +954,26 @@ pub(crate) fn refresh_effects(work: &mut Work, env: &Env<'_>) -> Result<()> {
                 (source.visible, source.opacity, source.blend, source.mask) = (true, 1.0, gimp_engine::BlendMode::Normal, None);
                 (source.flags.clip_to_backdrop, source.flags.clip_to_layer, source.flags.union) = (false, false, false);
             }
-            if refresh_tiles(work, env, i, old, &source, from, &effects)? {
+            // 不裁切的濾鏡往外長:各濾鏡的取樣半徑累加。群組、有圖層遮罩或濾鏡遮罩時維持裁切(遮罩是圖層大小)。
+            let grow = if group || source.mask.is_some() || !effects.iter().all(|e| !e.clip && e.mask.is_none()) {
+                0
+            } else {
+                let margin = |e: &gimp_engine::EffectInfo| env.registry.get(&e.procedure).and_then(|p| p.tile_margin(&e.args.iter().cloned().collect())).unwrap_or(0);
+                effects.iter().map(margin).fold(0u32, u32::saturating_add).min(4096)
+            };
+            let old_grow = old.as_ref().map_or(0, |e| e.grow);
+            if grow == 0 && old_grow == 0 && refresh_tiles(work, env, i, old, &source, from, &effects)? {
                 continue;
             }
             let (kept, area) = (source.tiles.clone(), source.doc_rect());
-            let tiles = run_effects(work, env, source, &effects, &[])?;
-            Some(std::sync::Arc::new(crate::state::Effected { from, tiles, source: kept, effects, area }))
+            let mut input = source;
+            if grow > 0 {
+                let keep = Rect::new(-(grow as i32), -(grow as i32), input.size.w + 2 * grow, input.size.h + 2 * grow);
+                crate::crop::resize_layer(&mut input, keep);
+            }
+            let tiles = run_effects(work, env, input, &effects, &[])?;
+            work.mark_dirty(rect.inflate(grow.max(old_grow)));
+            Some(std::sync::Arc::new(crate::state::Effected { from, tiles, source: kept, effects, area, grow }))
         };
         work.state.layers[i].effected = effected;
         work.mark_dirty(rect);
@@ -1045,7 +1059,7 @@ fn refresh_tiles(work: &mut Work, env: &Env<'_>, i: usize, old: Option<std::sync
         let at = Rect::new(layer.offset.x + r.x, layer.offset.y + r.y, r.w, r.h);
         work.mark_dirty(at);
     }
-    work.state.layers[i].effected = Some(std::sync::Arc::new(crate::state::Effected { from, tiles, source: layer.tiles.clone(), effects: effects.to_vec(), area: old.area }));
+    work.state.layers[i].effected = Some(std::sync::Arc::new(crate::state::Effected { from, tiles, source: layer.tiles.clone(), effects: effects.to_vec(), area: old.area, grow: 0 }));
     Ok(true)
 }
 
@@ -2748,7 +2762,7 @@ fn apply_inner(work: &mut Work, cmd: Command, env: &Env<'_>) -> Result<CommandOu
                 // 濾鏡遮罩是 8 位元。
                 crate::layermask::pixels(&masked).map(|p| std::sync::Arc::new(gimp_engine::extension::PixelBuffer { size: p.size, format: gimp_engine::PixelFormat::GRAY8, data: crate::layermask::gray8(&p) }))
             });
-            l.effects.insert(at, gimp_engine::EffectInfo { id, procedure: filter.name, args, enabled: true, opacity, mode, mask });
+            l.effects.insert(at, gimp_engine::EffectInfo { id, procedure: filter.name, args, enabled: true, opacity, mode, mask, clip: true });
             out.created_effects.push(id);
         }
         Command::SetEffect { layer, effect, args, enabled, .. } => {

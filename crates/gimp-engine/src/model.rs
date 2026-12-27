@@ -441,6 +441,8 @@ pub struct EffectInfo {
     pub mode: Option<crate::BlendMode>,
     /// 濾鏡遮罩(`GRAY8`,圖層座標):加入濾鏡時的選取範圍;`None` = 整層。
     pub mask: Option<std::sync::Arc<crate::extension::PixelBuffer>>,
+    /// 輸出裁在圖層範圍內(`gimp_drawable_filter_set_clip`);false 時鄰域濾鏡的結果可超出圖層。
+    pub clip: bool,
 }
 
 /// 一個自訂通道:與影像同大的 8 位元灰階遮罩(值 = 選取程度)。

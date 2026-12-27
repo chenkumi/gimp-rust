@@ -417,7 +417,7 @@ fn color(effect: &Data) -> Value {
 
 fn effect(procedure: &str, args: Vec<(&str, Value)>, opacity: f64, mode: Option<BlendMode>) -> LoadedEffect {
     let args: Args = args.into_iter().map(|(k, v)| (k.to_owned(), v)).collect();
-    LoadedEffect { procedure: procedure.to_owned(), args, enabled: true, opacity: opacity.clamp(0.0, 1.0) as f32, mode, mask: None }
+    LoadedEffect { procedure: procedure.to_owned(), args, enabled: true, opacity: opacity.clamp(0.0, 1.0) as f32, mode, mask: None, clip: true }
 }
 
 /// 漸層覆蓋的參數。色標位置是 0..4096,中點是百分比、記在右邊的色標上;雜訊漸層(沒有色標)不支援。

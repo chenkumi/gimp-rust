@@ -800,6 +800,7 @@ fn adjust_below(level: &mut Vec<LoadedLayer>, adjustment: &LoadedLayer, procedur
         opacity: adjustment.opacity,
         mode: (rec.mode != BlendMode::Normal).then_some(rec.mode),
         mask: None,
+        clip: true,
     };
     let outside = rec.mask.map_or(255, |(_, default, _)| default);
     if rec.clipping {
@@ -1815,7 +1816,7 @@ mod tests {
     #[test]
     fn the_clipping_base_styles_move_to_the_group_unless_it_blends_alone() {
         let layer = || single_layer(Size { w: 1, h: 1 }, vec![0; 4], true, None, None).layers.remove(0);
-        let shadow = || gimp_engine::extension::LoadedEffect { procedure: "gimp:drop-shadow".into(), args: Default::default(), enabled: true, opacity: 1.0, mode: None, mask: None };
+        let shadow = || gimp_engine::extension::LoadedEffect { procedure: "gimp:drop-shadow".into(), args: Default::default(), enabled: true, opacity: 1.0, mode: None, mask: None, clip: true };
         for independent in [false, true] {
             let mut clipped = layer();
             clipped.flags.clip_to_backdrop = true;
