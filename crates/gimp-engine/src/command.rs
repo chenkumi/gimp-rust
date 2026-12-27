@@ -414,6 +414,17 @@ pub struct GradientOptions {
     pub dither: bool,
     /// 自適應超取樣:`(最大深度 1..=9, 門檻 0..4)`;GIMP 的預設值是 (3, 0.2),預設不啟用。
     pub supersample: Option<(u8, f64)>,
+    /// Shapeburst 形狀量距離的方式(`GeglDistanceMetric`,預設歐氏)。
+    pub metric: DistanceMetric,
+}
+
+/// `GeglDistanceMetric`。
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum DistanceMetric {
+    #[default]
+    Euclidean,
+    Manhattan,
+    Chebyshev,
 }
 
 /// 合併圖層的範圍(GIMP `GimpMergeType`;整平另有 `FlattenImage`)。

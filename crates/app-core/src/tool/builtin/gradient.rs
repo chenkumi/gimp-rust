@@ -24,7 +24,7 @@
 //! Not aligned: fixed colours come from the foreground colour (no colour dialog); no Shapeburst distance metric choice
 //! (Euclidean).
 
-use gimp_engine::command::{GradientBlendSpace, GradientOptions, GradientRepeat, GradientShape};
+use gimp_engine::command::{DistanceMetric, GradientBlendSpace, GradientOptions, GradientRepeat, GradientShape};
 use gimp_engine::gradient::{EndColor, SegmentColor, SegmentType};
 use gimp_engine::{Command, Gradient, Rgba, Value};
 
@@ -410,6 +410,13 @@ pub fn options_of(env: &ToolEnv) -> GradientOptions {
         offset: env.options.float("offset").unwrap_or(0.0),
         dither: env.options.bool("dither").unwrap_or(true),
         supersample,
+        metric: if is("distance-metric", "manhattan") {
+            DistanceMetric::Manhattan
+        } else if is("distance-metric", "chebyshev") {
+            DistanceMetric::Chebyshev
+        } else {
+            DistanceMetric::Euclidean
+        },
     }
 }
 

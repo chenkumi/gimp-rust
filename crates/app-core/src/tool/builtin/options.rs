@@ -135,7 +135,7 @@ pub fn flip_options() -> Vec<ToolOptionSpec> {
         .map(|(value, label)| OptionChoice { value: Value::String(value.into()), label: label.into() })
         .collect();
     let default = Value::String("horizontal".into());
-    vec![target_option(), spec("flip-type", "Direction", ParamType::String, default, None, OptionWidget::Choice(choices), "Flip")]
+    vec![target_option(), spec("flip-type", "Direction", ParamType::String, default, None, OptionWidget::Choice(choices), "Flip"), resize_option()]
 }
 
 /// Bucket fill: GIMP `gimpbucketfilloptions.c` (fill foreground, similar colours, threshold 15, antialiasing and
@@ -200,6 +200,7 @@ pub fn gradient_options() -> Vec<ToolOptionSpec> {
     vec![
         mode_option(),
         spec("shape", "Shape", ParamType::String, text("linear"), None, choice(&shapes), "Gradient"),
+        shown_when(spec("distance-metric", "Distance metric", ParamType::String, text("euclidean"), None, choice(&[("euclidean", "Euclidean"), ("manhattan", "Manhattan"), ("chebyshev", "Chebyshev")]), "Gradient"), [("shape", vec![text("shapeburst-angular"), text("shapeburst-spherical"), text("shapeburst-dimpled")])]),
         spec("repeat", "Repeat", ParamType::String, text("none"), None, choice(&repeats), "Gradient"),
         spec("blend-color-space", "Blend color space", ParamType::String, text("perceptual"), None, choice(&[("perceptual", "Perceptual RGB"), ("linear", "Linear RGB"), ("cie-lab", "CIE Lab")]), "Gradient"),
         spec("reverse", "Reverse", ParamType::Bool, Value::Bool(false), None, OptionWidget::Checkbox, "Gradient"),
@@ -611,6 +612,7 @@ pub fn align_options() -> Vec<ToolOptionSpec> {
 pub fn eraser_options() -> Vec<ToolOptionSpec> {
     let mut specs = paint_options();
     specs.retain(|s| s.param.name != "mode");
+    specs.extend(jitter_force_options());
     specs.push(hard_option());
     specs.push(spec("anti-erase", "Anti erase", ParamType::Bool, Value::Bool(false), None, OptionWidget::Checkbox, "Eraser"));
     specs
@@ -620,6 +622,7 @@ pub fn eraser_options() -> Vec<ToolOptionSpec> {
 pub fn airbrush_options() -> Vec<ToolOptionSpec> {
     let mut specs = paint_options();
     specs.retain(|s| s.param.name != "incremental");
+    specs.extend(jitter_force_options());
     let percent = |name: &str, label: &str, default: f64| spec(name, label, ParamType::Float, Value::Float(default), Some((0.0, 100.0)), OptionWidget::Slider, "Airbrush");
     specs.push(percent("rate", "Rate", 50.0));
     specs.push(percent("flow", "Flow", 10.0));

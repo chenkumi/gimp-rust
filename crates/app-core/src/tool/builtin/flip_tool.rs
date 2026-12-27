@@ -7,9 +7,9 @@
 //!
 //! Several selected layers flip together.
 //!
-//! A click on a guide flips about it. Not aligned: (no clipping option: the layer keeps its bounds anyway because the axis is its centre). A selection floats first, as in GIMP.
+//! A click on a guide flips about it. Not aligned: (Clipping matters for a flip about a guide; about the middle the layer keeps its bounds anyway). A selection floats first, as in GIMP.
 
-use gimp_engine::command::LayerPatch;
+use gimp_engine::command::{LayerPatch, TransformResize};
 use gimp_engine::{projective, Command, Interpolation, Orientation, Point, Value};
 
 use super::options::flip_options;
@@ -96,7 +96,8 @@ fn flip(horizontal: bool, axis: Option<i32>, env: &ToolEnv) -> Vec<Action> {
     }
     let rows = targets(env);
     if let Some(g) = axis {
-        if env.selection_bounds.is_some() || rows.len() != 1 {
+        // Any clipping but the default cuts the mirrored pixels back, which the transform does.
+        if env.selection_bounds.is_some() || rows.len() != 1 || super::options::resize_of(env.options) != TransformResize::Adjust {
             return flip_outline(horizontal, axis, env);
         }
         let l = rows[0];

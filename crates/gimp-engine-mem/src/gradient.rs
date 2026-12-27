@@ -8,13 +8,13 @@
 //! (`gimp_drawable_gradient_shapeburst_distmap`,距離圖照 GEGL `distance-transform.cc` 的預設:歐氏距離、區域外算外部、
 //! 正規化)也在這裡。
 //!
-//! 未對齊:抖色的雜訊由像素座標決定(GIMP 用亂數,每次不同),所以預覽與提交一致;Shapeburst 只有歐氏距離
+//! 未對齊:抖色的雜訊由像素座標決定(GIMP 用亂數,每次不同),所以預覽與提交一致;Shapeburst 的距離圖區域外一律算外部
 //! (GIMP 另可選曼哈頓與棋盤距離)。
 
 use std::f64::consts::PI;
 use std::sync::Arc;
 
-use gimp_engine::command::{GradientOptions, GradientRepeat, GradientShape};
+use gimp_engine::command::{DistanceMetric, GradientOptions, GradientRepeat, GradientShape};
 use gimp_engine::{EngineError, Gradient, LayerId, Rect, Result, Rgba, TileCoord};
 use rayon::prelude::*;
 
@@ -149,10 +149,36 @@ fn row_distance(g: &[f64], out: &mut [f64]) {
 }
 
 /// `inside`(`w × h`)每個像素到外部的距離,除以最大值。區域外一律算外部。
-fn distance_map(inside: &[bool], w: usize, h: usize) -> Vec<f64> {
-    let mut map = distances(inside, w, h);
+fn distance_map(inside: &[bool], w: usize, h: usize, metric: DistanceMetric) -> Vec<f64> {
+    let mut map = match metric {
+        DistanceMetric::Euclidean => distances(inside, w, h),
+        DistanceMetric::Manhattan => chamfer(inside, w, h, false),
+        DistanceMetric::Chebyshev => chamfer(inside, w, h, true),
+    };
     let max = map.iter().copied().fold(1e-12, f64::max);
     map.iter_mut().for_each(|v| *v /= max);
+    map
+}
+
+/// 曼哈頓與棋盤距離:兩趟掃描就是精確值(鄰點距離 1,棋盤距離另含斜向)。區域外算外部。
+fn chamfer(inside: &[bool], w: usize, h: usize, diagonal: bool) -> Vec<f64> {
+    let mut map: Vec<f64> = inside.iter().map(|&i| if i { f64::INFINITY } else { 0.0 }).collect();
+    let mut sweep = |order: &mut dyn Iterator<Item = usize>, step: isize| {
+        for i in order {
+            let (x, y) = ((i % w) as isize, (i / w) as isize);
+            let at = |dx: isize, dy: isize, map: &[f64]| {
+                let (x, y) = (x + dx, y + dy);
+                if x < 0 || y < 0 || x >= w as isize || y >= h as isize { 0.0 } else { map[(y * w as isize + x) as usize] }
+            };
+            let mut near = at(step, 0, &map).min(at(0, step, &map));
+            if diagonal {
+                near = near.min(at(step, step, &map)).min(at(-step, step, &map));
+            }
+            map[i] = map[i].min(near + 1.0);
+        }
+    };
+    sweep(&mut (0..w * h), -1);
+    sweep(&mut (0..w * h).rev(), 1);
     map
 }
 
@@ -285,7 +311,7 @@ pub fn gradient_fill(
                 *v = layer.tiles.get(&TileCoord { tx: x.div_euclid(t) as _, ty: y.div_euclid(t) as _ }).is_some_and(|d| d[at + bpp - bpp / 4..at + bpp].iter().any(|&b| b != 0));
             }
         }
-        distance_map(&inside, w, h)
+        distance_map(&inside, w, h, options.metric)
     });
     let vec = if dist > 0.0 && !matches!(options.shape, GradientShape::Radial | GradientShape::Square) { [dx / dist, dy / dist] } else { [0.0, 0.0] };
 
