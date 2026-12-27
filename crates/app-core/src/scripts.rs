@@ -6,7 +6,7 @@
 //! 與 GIMP 的差異:陰影與羽化後的模糊用本引擎的高斯模糊;一個腳本是一個 Undo 步驟。
 
 use gimp_engine::command::{LayerPatch, LayerPosition, SelectionOp, SelectionShape, StrokeSample};
-use gimp_engine::{BlendMode, ChannelId, Command, Engine, EngineError, Interpolation, LayerId, LayerInfo, LayerKind, Orientation, Point, ProcedureCall, Rect, Rgba, Size, Transaction, Value};
+use gimp_engine::{BlendMode, ChannelId, Command, Engine, EngineError, Interpolation, LayerId, LayerInfo, LayerKind, Orientation, PathInfo, PathNode, PathStroke, Point, ProcedureCall, Rect, Rgba, Size, Transaction, Value};
 
 use super::Session;
 
@@ -78,6 +78,9 @@ pub enum Script {
     CurveBend { upper: [f64; 3], lower: [f64; 3], rotation: f64, smoothing: bool, antialias: bool, copy: bool },
     /// `spyro-plus.py`(齒輪記法)。
     Spyrograph(Spyro),
+    /// Gfig 的精簡版(`plug-ins/gfig`):在選取範圍(沒有時為整張影像)內產生一個形狀路徑;`paint` 時同時用前景色描到新圖層。
+    /// 未對齊:沒有互動繪圖編輯器、形狀樣式與 .fig 檔;要修改形狀用路徑工具,填色用「路徑轉選取」。
+    Shape { shape: Shape, sides: u32, turns: f32, paint: bool, width: f32 },
     /// `script-fu-font-map`(Render Font Map)。未對齊:`filter` 是不分大小寫的子字串(GIMP 是 regexp);每個標籤是一個文字圖層
     /// (GIMP 併成一個 Labels 圖層)。
     FontMap { text: String, use_name: bool, labels: bool, filter: String, size: u32, border: u32, active_colors: bool },
@@ -194,6 +197,7 @@ impl Session {
                 return self.maybe_on_copy(copy, |s| s.curve_bend(upper, lower, rotation, smoothing, antialias));
             }
             Script::Spyrograph(spyro) => self.spyrograph(spyro)?,
+            Script::Shape { shape, sides, turns, paint, width } => self.shape(shape, sides, turns, paint, width)?,
             Script::GradientExample { width, height, reverse } => return self.gradient_example(width, height, reverse),
             Script::FontMap { text, use_name, labels, filter, size, border, active_colors } => return self.font_map(&text, use_name, labels, &filter, size, border, active_colors),
         }
@@ -799,6 +803,35 @@ impl Session {
         })
     }
 
+    fn shape(&self, shape: Shape, sides: u32, turns: f32, paint: bool, width: f32) -> Result<()> {
+        let doc = self.0.doc;
+        let (info, layer) = self.active_info()?;
+        let area = info.selection_bounds.unwrap_or(Rect { x: 0, y: 0, w: info.size.w, h: info.size.h });
+        let stroke = shape_stroke(shape, sides, turns, area);
+        let points = stroke.flatten();
+        let color = self.host().foreground();
+        let mut brush = crate::brush(width.max(1.0), false);
+        (brush.color, brush.hard, brush.hardness, brush.spacing) = (color, true, 1.0, 0.05);
+        let samples = points.iter().enumerate().map(|(i, &pos)| StrokeSample { pos, pressure: 1.0, tilt: (0.0, 0.0), time_ms: i as u32 }).collect::<Vec<_>>();
+        self.atomically("Gfig", |tx| {
+            tx.execute(Command::AddPath { doc, name: shape.name().into(), strokes: vec![stroke.clone()] })?;
+            if paint {
+                let new = new_layer(tx, doc, "GFig", LayerPosition::Above(layer.id), info.size, Point { x: 0, y: 0 }, 1.0, None)?;
+                tx.execute(Command::StrokeBegin { doc, layer: new, brush: brush.clone() })?;
+                tx.execute(Command::StrokeSegment { doc, samples: samples.clone() })?;
+                tx.execute(Command::StrokeEnd { doc })?;
+            }
+            Ok(())
+        })
+    }
+
+    /// 影像地圖(`plug-ins/imagemap/imap_main.c` 的 `save_as_csim` / `save_as_cern` / `save_as_ncsa`):
+    /// 每個路徑筆劃是一個區域,路徑名稱是網址。
+    pub fn export_image_map(&self, format: MapFormat, image_name: &str) -> Result<String> {
+        let info = self.0.engine.document(self.0.doc)?;
+        Ok(image_map(&info.paths, format, image_name, info.size))
+    }
+
     fn gradient_example(&self, width: u32, height: u32, reverse: bool) -> Result<Vec<Session>> {
         let gradient = self.host().gradient().unwrap_or_else(|| std::sync::Arc::new(gimp_engine::Gradient::fg_to_bg()));
         // 分兩行:兩個 `host()` 鎖在同一個陳述式裡會互鎖。
@@ -1095,4 +1128,130 @@ pub fn spyro_points(p: &Spyro, area: Rect) -> Vec<(f32, f32)> {
             (x as f32, y as f32)
         })
         .collect()
+}
+
+/// Gfig 的形狀。
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Shape {
+    Line,
+    Rectangle,
+    Circle,
+    Ellipse,
+    Arc,
+    Polygon,
+    Star,
+    Spiral,
+}
+
+impl Shape {
+    pub const ALL: [Shape; 8] = [Shape::Line, Shape::Rectangle, Shape::Circle, Shape::Ellipse, Shape::Arc, Shape::Polygon, Shape::Star, Shape::Spiral];
+
+    pub fn name(self) -> &'static str {
+        match self {
+            Shape::Line => "Line",
+            Shape::Rectangle => "Rectangle",
+            Shape::Circle => "Circle",
+            Shape::Ellipse => "Ellipse",
+            Shape::Arc => "Arc",
+            Shape::Polygon => "Polygon",
+            Shape::Star => "Star",
+            Shape::Spiral => "Spiral",
+        }
+    }
+}
+
+/// 內接於 `area` 的形狀;`sides` 是多邊形邊數 / 星形尖數,`turns` 是螺線圈數。
+pub fn shape_stroke(shape: Shape, sides: u32, turns: f32, area: Rect) -> PathStroke {
+    use std::f32::consts::{FRAC_PI_2, PI, TAU};
+    let (l, t, w, h) = (area.x as f32, area.y as f32, area.w as f32, area.h as f32);
+    let (cx, cy) = (l + w / 2.0, t + h / 2.0);
+    let corners = |p: Vec<(f32, f32)>, closed| PathStroke { nodes: p.into_iter().map(PathNode::corner).collect(), closed };
+    let round = w.min(h) / 2.0;
+    let around = |angle: f32, r: f32| (cx + r * angle.cos(), cy + r * angle.sin());
+    // 四分之一圓弧的貝茲近似;`count` 個四分之一。
+    let ellipse = |rx: f32, ry: f32, count: usize, closed: bool| {
+        const K: f32 = 0.552_284_8;
+        let nodes = (0..count + usize::from(!closed))
+            .map(|i| {
+                let (s, c) = (i as f32 * FRAC_PI_2).sin_cos();
+                let pos = (cx + rx * c, cy + ry * s);
+                let tangent = (-rx * s * K, ry * c * K);
+                PathNode { pos, handle_in: (pos.0 - tangent.0, pos.1 - tangent.1), handle_out: (pos.0 + tangent.0, pos.1 + tangent.1) }
+            })
+            .collect();
+        PathStroke { nodes, closed }
+    };
+    let sides = sides.clamp(3, 200);
+    match shape {
+        Shape::Line => corners(vec![(l, t), (l + w, t + h)], false),
+        Shape::Rectangle => corners(vec![(l, t), (l + w, t), (l + w, t + h), (l, t + h)], true),
+        Shape::Circle => ellipse(round, round, 4, true),
+        Shape::Ellipse => ellipse(w / 2.0, h / 2.0, 4, true),
+        Shape::Arc => ellipse(w / 2.0, h / 2.0, 2, false),
+        Shape::Polygon => corners((0..sides).map(|i| around(i as f32 * TAU / sides as f32 - FRAC_PI_2, round)).collect(), true),
+        Shape::Star => corners((0..sides * 2).map(|i| around(i as f32 * PI / sides as f32 - FRAC_PI_2, if i % 2 == 0 { round } else { round / 2.0 })).collect(), true),
+        Shape::Spiral => {
+            let turns = turns.clamp(0.25, 50.0);
+            let steps = (turns * 36.0).ceil() as u32;
+            corners((0..=steps).map(|i| around(i as f32 / steps as f32 * turns * TAU, round * i as f32 / steps as f32)).collect(), false)
+        }
+    }
+}
+
+/// 影像地圖的格式。
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum MapFormat {
+    Csim,
+    Cern,
+    Ncsa,
+}
+
+/// 直角、沒有控制柄、四邊與座標軸平行的封閉筆劃是 `rect`,其餘攤平成 `poly`。
+/// 未對齊:沒有區域編輯器與 `circle`(圓形路徑以多邊形輸出)、讀回地圖檔、預設網址與作者 / 說明欄。
+pub fn image_map(paths: &[PathInfo], format: MapFormat, image_name: &str, size: Size) -> String {
+    let title = image_name.rsplit_once('.').map_or(image_name, |p| p.0);
+    let escape = |s: &str| s.replace('&', "&amp;").replace('"', "&quot;").replace('<', "&lt;").replace('>', "&gt;");
+    let mut out = match format {
+        MapFormat::Csim => format!("<img src=\"{}\" width=\"{}\" height=\"{}\" border=\"0\" usemap=\"#{}\" />\n\n<map name=\"{}\">\n", escape(image_name), size.w, size.h, escape(title), escape(title)),
+        MapFormat::Cern => format!("-:Image map file\nTITLE:{title}\nFORMAT:cern\n"),
+        MapFormat::Ncsa => format!("#$-:Image map file\n#$TITLE:{title}\n#$FORMAT:ncsa\n"),
+    };
+    if format == MapFormat::Cern {
+        // CERN 的註解行以 `#$` 開頭。
+        out = out.lines().map(|l| format!("#${l}\n")).collect();
+    }
+    for path in paths {
+        for stroke in &path.strokes {
+            let mut p: Vec<(i32, i32)> = stroke.flatten().iter().map(|p| (p.0.round() as i32, p.1.round() as i32)).collect();
+            p.dedup();
+            if p.len() > 1 && p.first() == p.last() {
+                p.pop();
+            }
+            if p.len() < 3 {
+                continue;
+            }
+            let straight = stroke.nodes.iter().all(|n| n.handle_in == n.pos && n.handle_out == n.pos);
+            let rect = (straight && p.len() == 4 && (0..4).all(|i| p[i].0 == p[(i + 1) % 4].0 || p[i].1 == p[(i + 1) % 4].1)).then(|| {
+                let xs = p.iter().map(|q| q.0);
+                let ys = p.iter().map(|q| q.1);
+                (xs.clone().min().unwrap_or(0), ys.clone().min().unwrap_or(0), xs.max().unwrap_or(0), ys.max().unwrap_or(0))
+            });
+            let url = path.name.as_str();
+            let join = |f: &dyn Fn(&(i32, i32)) -> String, sep: &str| p.iter().map(f).collect::<Vec<_>>().join(sep);
+            let line = match (format, rect) {
+                (MapFormat::Csim, Some((a, b, c, d))) => format!("<area shape=\"rect\" coords=\"{a},{b},{c},{d}\" alt=\"\" href=\"{}\" />", escape(url)),
+                (MapFormat::Csim, None) => format!("<area shape=\"poly\" coords=\"{}\" alt=\"\" href=\"{}\" />", join(&|q| format!("{},{}", q.0, q.1), ","), escape(url)),
+                (MapFormat::Cern, Some((a, b, c, d))) => format!("rect ({a},{b}) ({c},{d}) {url}"),
+                (MapFormat::Cern, None) => format!("poly {} ({},{}) {url}", join(&|q| format!("({},{})", q.0, q.1), " "), p[0].0, p[0].1),
+                (MapFormat::Ncsa, Some((a, b, c, d))) => format!("rect {url} {a},{b} {c},{d}"),
+                (MapFormat::Ncsa, None) => format!("poly {url} {} {},{}", join(&|q| format!("{},{}", q.0, q.1), " "), p[0].0, p[0].1),
+            };
+            out.push_str(&line);
+            out.push('\n');
+        }
+    }
+    if format == MapFormat::Csim {
+        out.push_str("</map>\n");
+    }
+    out
 }

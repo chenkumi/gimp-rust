@@ -236,3 +236,19 @@ fn gimpressionist_paints_strokes_in_the_source_colour() {
     let px = s.engine().flatten(doc).unwrap().data;
     assert!(px.chunks(4).any(|p| p != &px[..4]));
 }
+
+/// Gfig 產生形狀路徑;影像地圖把矩形路徑寫成 `rect`,其餘寫成 `poly`,路徑名稱是網址。
+#[test]
+fn shapes_become_paths_and_image_map_areas() {
+    use app_core::scripts::{MapFormat, Shape};
+    let s = Session::new_blank((40, 30), Resolution::default(), Unit::Pixel, None, PixelFormat::RGBA8, ColorSpace::SRGB, None);
+    let shape = |shape| Script::Shape { shape, sides: 5, turns: 3.0, paint: false, width: 1.0 };
+    s.run_script(shape(Shape::Rectangle));
+    s.run_script(shape(Shape::Star));
+    let map = s.export_image_map(MapFormat::Ncsa, "page.png").unwrap();
+    assert!(map.contains("#$TITLE:page\n"), "{map}");
+    assert!(map.contains("rect Rectangle 0,0 40,30\n"), "{map}");
+    assert!(map.lines().any(|l| l.starts_with("poly Star 20,0 ")), "{map}");
+    let html = s.export_image_map(MapFormat::Csim, "page.png").unwrap();
+    assert!(html.contains("<area shape=\"rect\" coords=\"0,0,40,30\" alt=\"\" href=\"Rectangle\" />"), "{html}");
+}

@@ -85,14 +85,14 @@
 - [x] 3-71 Flame(P3・L) — Filters › Render;只有 0–6 號變形,色表用目前漸層,沒有編輯/突變介面與參數檔
 - [x] 3-72 Fractal Explorer(P3・L) — Filters › Render;沒有參數檔與預覽介面
 - [x] 3-73 IFS Fractal(P3・L) — Filters › Render;沒有拖曳編輯器,最多 4 個元素用數字調整,只有簡單上色
-- [ ] 3-74 Gfig(P3・L)
+- [x] 3-74 Gfig(P3・L) — Filters › Render;產生形狀路徑(可同時描邊),沒有互動編輯器與 .fig 檔,修改用路徑工具
 - [x] 3-75 Gradient Flare(P3・L) — Filters › Light and Shadow;只能選 GIMP 隨附的 7 個光暈,沒有編輯器與超取樣
 - [x] 3-80 最近使用的濾鏡清單(目前只記最後一個)(P3・S)
 - [x] 3-81 色階與曲線互轉(Edit these settings as…)(P3・S)
 - [x] 3-87 Palette to Gradient、Palette to Repeating Gradient、Offset Palette(P3・S) — 色盤面板的按鈕
 - [x] 3-88 匯出:Save Gradient as CSS、Export Histogram、Krita palette、Colored HTML text(P3・S) — 直方圖用預設值(bucket 0.01、百分比、作用中圖層);彩色 HTML 是匯出格式 .xhtml,不分出獨立 CSS 檔;KPL 沒有註解與唯讀選項
 - [ ] 3-90 〔決定〕Units 編輯器(P3・S)
-- [ ] 3-91 Image Map(P3・L)
+- [x] 3-91 Image Map(P3・L) — Filters › Web;把路徑匯出成 CSIM/CERN/NCSA(路徑名稱是網址),沒有區域編輯器與讀回地圖檔
 - [ ] 3-92 〔阻礙〕Scanner/Camera(TWAIN、WIA、Linux 掃描器)(P3・L)
 - [ ] 3-93 〔阻礙〕Send by Email(P3・S)
 

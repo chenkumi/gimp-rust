@@ -21,7 +21,7 @@ use std::rc::Rc;
 use std::sync::{Mutex, OnceLock};
 use std::time::{Duration, Instant};
 
-use app_core::scripts::{Script, Spyro};
+use app_core::scripts::{MapFormat, Script, Shape, Spyro};
 use app_core::color_scales;
 use app_core::prefs::{self, Binding};
 use app_core::tool::ViewTurn;
@@ -13753,6 +13753,54 @@ fn spyrogimp_entry() -> Entry {
     ])
 }
 
+/// Filters > Render > Gfig:產生形狀路徑。
+fn gfig_entry() -> Entry {
+    let names = Shape::ALL.map(Shape::name);
+    Entry::Sub("Gfig".into(), vec![
+        Entry::Sub("Shape".into(), stroke_choices_for("gfig", "shape", &names)),
+        menu_number("gfig", "sides", "Sides", 5.0, (3.0, 200.0)),
+        menu_number("gfig", "turns", "Spiral turns", 4.0, (0.25, 50.0)),
+        menu_toggle("gfig", "paint", "Paint with foreground color"),
+        menu_number("gfig", "width", "Line width", 4.0, (1.0, 500.0)),
+        entry("Draw", || {
+            let v = |key, default: f64| color_value("gfig", key, default);
+            run_script(Script::Shape {
+                shape: Shape::ALL[(v("shape", 0.0) as usize).min(Shape::ALL.len() - 1)],
+                sides: v("sides", 5.0) as u32,
+                turns: v("turns", 4.0) as f32,
+                paint: v("paint", 0.0) > 0.0,
+                width: v("width", 4.0) as f32,
+            });
+        }),
+    ])
+}
+
+/// Filters > Web > Image Map:把路徑匯出成網頁影像地圖(路徑名稱是網址)。
+fn image_map_entry() -> Entry {
+    let export = |label: &'static str, format: MapFormat| entry(label, move || export_image_map(format));
+    Entry::Sub("Image map from paths".into(), vec![export("Export CSIM…", MapFormat::Csim), export("Export CERN…", MapFormat::Cern), export("Export NCSA…", MapFormat::Ncsa)])
+}
+
+fn export_image_map(format: MapFormat) {
+    spawn_detached(async move {
+        let stem = model().doc_name;
+        let (extension, filter) = match format {
+            MapFormat::Csim => ("html", "HTML"),
+            _ => ("map", "Image map"),
+        };
+        let picked = FileDialog::new().title("Export Image Map").button_label("Export").file_name(format!("{stem}.{extension}")).filter(FileFilter::new(filter, [extension])).save_file().await;
+        let note = match picked {
+            Ok(Some(file)) => match session().export_image_map(format, &stem).map_err(|e| e.to_string()).and_then(|text| std::fs::write(&file, text).map_err(|e| e.to_string())) {
+                Ok(()) => format!("Exported {}", file.display()),
+                Err(e) => format!("Export failed: {e}"),
+            },
+            Ok(None) => return,
+            Err(e) => format!("Export failed: {e}"),
+        };
+        global::<FileStatus>().set(FileStatus(note));
+    });
+}
+
 /// Filters > Distorts > Curve Bend (`curve-bend.c`).
 fn curve_bend_entry() -> Entry {
     let height = |key: &'static str, label: &'static str| menu_number("curvebend", key, label, 0.5, (0.0, 1.0));
@@ -14459,6 +14507,7 @@ fn filters_entries() -> Vec<Entry> {
             generic_filter("gimp:maze", &[("algorithm-type", &["Depth first", "Prim's algorithm"])]),
             generic_filter("gimp:qbist", &[]),
             spyrogimp_entry(),
+            gfig_entry(),
             cml_entry(),
             generic_filter("gimp:fractal-explorer", &[("fractal-type", &["Mandelbrot", "Julia", "Barnsley 1", "Barnsley 2", "Barnsley 3", "Spider", "Man'o'war", "Lambda", "Sierpinski"]), ("color-mode", &["As specified below", "Active gradient"]), ("red-mode", &["Sine", "Cosine", "None"]), ("green-mode", &["Sine", "Cosine", "None"]), ("blue-mode", &["Sine", "Cosine", "None"])]),
             sphere_designer_entry(),
@@ -14493,7 +14542,7 @@ fn filters_entries() -> Vec<Entry> {
             generic_filter("gimp:small-tiles", &[("tiles", &["All tiles", "Alternate tiles"])]),
         ]),
         Entry::Sub("Animation".to_owned(), animation_entries()),
-        Entry::Sub("Web".to_owned(), vec![generic_filter("gimp:semi-flatten", &[])]),
+        Entry::Sub("Web".to_owned(), vec![generic_filter("gimp:semi-flatten", &[]), image_map_entry()]),
         Entry::Sub("Decor".to_owned(), decor_entries()),
         Entry::Sub(
             "Edge-Detect".to_owned(),
