@@ -444,15 +444,18 @@ fn diffraction(args: &Args) -> TileFn {
     // 相位 `f·4·(c·px + l1·py − l2)` 拆成只跟 x 與只跟 y 的兩項,各行各列只算一次 sin / cos,像素用和角公式。
     type Table = Vec<[(f64, f64); ITERATIONS + 1]>;
     let tables: OnceLock<[(Table, Table); 3]> = OnceLock::new();
-    render_sized(args, move |x, y, w, h| {
+    // 指定的寬高只決定比例,超出的像素照同一條公式往外算,所以查表要涵蓋整個圖層。
+    let size = args.clone();
+    render(move |x, y, layer_w, layer_h| {
         let tables = tables.get_or_init(|| {
+            let (w, h) = super::custom_size(&size, (layer_w, layer_h));
             std::array::from_fn(|c| {
                 let frequency = channels[c].0;
-                let across = (0..w).map(|x| {
+                let across = (0..w.max(layer_w)).map(|x| {
                     let px = 10.0 / (w as f64 - 1.0).max(1.0) * x as f64 - 5.0;
                     std::array::from_fn(|i| (frequency * 4.0 * (lut[i].0 * px)).sin_cos())
                 });
-                let down = (0..h).map(|y| {
+                let down = (0..h.max(layer_h)).map(|y| {
                     let py = -10.0 / (h as f64 - 1.0).max(1.0) * y as f64 + 5.0;
                     std::array::from_fn(|i| (frequency * 4.0 * (lut[i].1 * py - lut[i].2)).sin_cos())
                 });

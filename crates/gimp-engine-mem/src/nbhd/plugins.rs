@@ -526,18 +526,23 @@ pub(crate) fn gradient_map_pixel(args: &Args) -> impl Fn([f32; 4]) -> [f32; 4] +
 
 // ───────────────────────── Grid ─────────────────────────
 
-/// `gegl:grid`:格線用線色,其餘透明(整層被取代)。
+/// `gegl:grid`:格線用線色,其餘透明。它沒有輸入,GIMP(`gimpdrawablefilter.c`)把這類運算的輸出以 Normal 疊在原圖上。
 fn grid(args: &Args) -> TileFn {
     let int = |name, default: f64| arg(args, name, default) as i32;
     let (cw, ch) = (int("x", 32.0).max(1), int("y", 32.0).max(1));
     let (ox, oy) = (int("x-offset", 0.0), int("y-offset", 0.0));
     let (lw, lh) = (int("line-width", 4.0), int("line-height", 4.0));
-    let color = match args.get("line-color") {
-        Some(Value::Color(c)) => [c.r, c.g, c.b, c.a],
-        _ => [0.0, 0.0, 0.0, 1.0],
-    };
-    pixelwise(move |_, x, y| {
-        if (x - ox).rem_euclid(cw) < lw || (y - oy).rem_euclid(ch) < lh { color } else { [0.0; 4] }
+    let color = if args.get("line-color").is_some() { super::linear_color(args, "line-color") } else { [0.0, 0.0, 0.0, 1.0] };
+    pixelwise(move |win, x, y| {
+        let under = win.raw(x, y);
+        let (lx, ly) = (x - win.layer.x, y - win.layer.y);
+        if (lx - ox).rem_euclid(cw) >= lw && (ly - oy).rem_euclid(ch) >= lh {
+            return under;
+        }
+        let rest = under[3] * (1.0 - color[3]);
+        let alpha = color[3] + rest;
+        let mix = |c: usize| if alpha > 0.0 { (color[c] * color[3] + under[c] * rest) / alpha } else { 0.0 };
+        [mix(0), mix(1), mix(2), alpha]
     })
 }
 
@@ -647,7 +652,7 @@ pub(super) fn register(r: &mut gimp_engine::ProcedureRegistry) {
                 ],
             ),
             margin: |_| 0,
-            space: |_| Space::NonLinear,
+            space: |_| Space::Linear,
             build: grid,
         },
         NbhdProc {

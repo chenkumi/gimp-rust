@@ -1,8 +1,16 @@
 # 濾鏡與 GIMP 的比對
 
-做法見 `crates/gimp-engine-mem/examples/filter_compare.rs`:256×192 的測試圖(右下角半透明),每個可當效果的濾鏡跑預設值與一組非預設值,本專案匯出 PNG,同一個效果存成 XCF 由 GIMP 3.2.8 套用後匯出,逐像素比較。顏色比的是預乘 alpha 後的值(半透明處攤平時顏色由預乘 8 位元還原,低 alpha 的幾階差異只是量化)。不套濾鏡時兩邊最大差 1,所以最大差 ≤ 2 視為一致。2026-12-25 重跑的結果:可比的 228 組中 199 組一致。另有 7 組沒有 GIMP 輸出。
+做法見 `crates/gimp-engine-mem/examples/filter_compare.rs`:256×192 的測試圖(右下角半透明),每個可當效果的濾鏡跑預設值與一組非預設值,本專案匯出 PNG,同一個效果存成 XCF 由 GIMP 3.2.8 套用後匯出,逐像素比較。顏色比的是預乘 alpha 後的值(半透明處攤平時顏色由預乘 8 位元還原,低 alpha 的幾階差異只是量化)。不套濾鏡時兩邊最大差 1,所以最大差 ≤ 2 視為一致。2026-12-28 重跑的結果:可比的 233 組中 203 組一致。另有 21 組沒有 GIMP 輸出(多數是 GIMP 沒有對應的非破壞性濾鏡,開檔時丟掉)。
 
 ## 這次修掉的
+
+- Unsharp Mask 的門檻:`gegl:threshold` 的輸入是 `Y'A float`,要比編碼後的亮度;原本比線性亮度(非預設值最大差 199 → 1)。
+- Grid:GEGL 的產生器沒有輸入,GIMP 把它的輸出以 Normal 疊在原圖上;原本整層取代(最大差 255 → 0)。
+- Inner Glow:模糊的輸入在圖層外是透明,邊緣要有光暈;模糊改用移植的 `gaussian-blur`(最大差 255 → 1)。
+- Panorama Projection:指定寬高時 GEGL 的輸出範圍就是那個矩形,外面透明(非預設值相異像素 99.8% → 不到 0.05%)。
+- Diffraction Patterns:指定的寬高比圖層小時查表越界,整個行程中止。
+
+先前修掉的:
 
 - Red Eye:GEGL 的係數是 `double`,剛好在邊界的像素用 f32 算會判錯(最大差 35 → 一致)。
 - XCF:第五、六輪的濾鏡沒有對照表,GIMP 開檔時整個丟掉;產生器濾鏡沒寫圖層寬高,GIMP 用 1024×768。
@@ -54,6 +62,8 @@ Displace、Variable Blur、Bump Map 的差異來自 GIMP 端沒有遮罩圖,不�
 | Little Planet、Panorama Projection | 241 / ≤ 3% | 少量像素 |
 | Wind(非預設,Blast) | 171 / 0.3% | 只差第 48 列:GEGL 依執行緒把影像切成水平條,「跳列」跨過切塊邊界時結果取決於切法。不處理 |
 | Waterpixels | 159 / 4%(預設) | 少量區域邊界。非預設值是隨機填色,GEGL 每次用 `g_random_int ()` 當種子,無法比 |
+| Panorama Projection(非預設) | 255 / < 0.1% | 少量像素 |
+| Gaussian Blur FIR(非預設) | 3 / 1% | |
 | Circular Motion Blur(非預設) | 61 / < 0.1% | 22 個像素,在上緣一帶;取樣點剛好落在影像邊界上 |
 | Mosaic | 27–28 / ≤ 1.4% | 個別磚塊的明暗不同(同一塊內整片差一個固定量),部分在半透明處;要逐磚對照 GEGL 的光影計算 |
 | Noise Reduction | 25–44 / ≤ 0.7% | GEGL 分塊就地處理,結果取決於分塊 |

@@ -90,7 +90,8 @@ fn grid_and_tile_repeat() {
     let (e, doc, layer) = image(rgb(255, 255, 255), &[]);
     e.execute(Command::AddAlphaChannel { doc, layer }).unwrap();
     let out = run(&e, doc, layer, ProcedureCall::new("gegl:grid").arg("x", 4).arg("y", 4).arg("line-width", 1).arg("line-height", 1));
-    assert_eq!((at(&out, 4, 1)[3], at(&out, 1, 4)[3], at(&out, 1, 1)[3]), (255, 255, 0));
+    // 格線畫在原圖上(GIMP 對沒有輸入的產生器以 Normal 合成),格子裡是原圖。
+    assert_eq!((at(&out, 4, 1), at(&out, 1, 4), at(&out, 1, 1)), ([0, 0, 0, 255], [0, 0, 0, 255], [255, 255, 255, 255]));
 
     let (e, doc, layer) = image(rgb(255, 255, 255), &[(Rect::new(0, 0, 1, 1), rgb(9, 9, 9))]);
     let out = run(&e, doc, layer, ProcedureCall::new("gimp:tile").arg("width", 3).arg("height", 3));
@@ -102,4 +103,24 @@ fn tileable_blur_wraps_around() {
     let (e, doc, layer) = image(rgb(0, 0, 0), &[(Rect::new(0, 0, 1, 8), rgb(255, 255, 255))]);
     let out = run(&e, doc, layer, ProcedureCall::new("gimp:tile-blur").arg("radius", 4.0));
     assert!(at(&out, 7, 0)[0] > 0 && at(&out, 7, 0)[0] == at(&out, 1, 0)[0], "{:?}", &out[..8]);
+}
+
+#[test]
+fn filters_match_gimp_on_extents_and_thresholds() {
+    // 指定的寬高比圖層小:繞射圖案照公式往外算(原本查表越界)。
+    let (e, doc, layer) = image(rgb(0, 0, 0), &[]);
+    let out = run(&e, doc, layer, ProcedureCall::new("gimp:diffraction-patterns").arg("width", 3).arg("height", 3));
+    assert_eq!(at(&out, 7, 7)[3], 255);
+
+    // 內光暈:圖層以外是透明,不透明的圖層邊緣也有光暈。
+    let (e, doc, layer) = image(rgb(255, 255, 255), &[]);
+    e.execute(Command::AddAlphaChannel { doc, layer }).unwrap();
+    let out = run(&e, doc, layer, ProcedureCall::new("gimp:inner-glow"));
+    assert!(at(&out, 0, 0)[3] > 0, "{:?}", at(&out, 0, 0));
+
+    // 全景投影指定輸出尺寸:矩形以外是透明。
+    let (e, doc, layer) = image(rgb(255, 255, 255), &[]);
+    e.execute(Command::AddAlphaChannel { doc, layer }).unwrap();
+    let out = run(&e, doc, layer, ProcedureCall::new("gimp:panorama-projection").arg("width", 3).arg("height", 3));
+    assert_eq!((at(&out, 1, 1)[3], at(&out, 5, 1)[3], at(&out, 1, 5)[3]), (255, 0, 0));
 }

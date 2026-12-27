@@ -714,7 +714,7 @@ fn unsharp_mask(args: &Args) -> TileFn {
         if threshold <= 0.0001 {
             return unsharp_combine(win, out, scale, |x, y| Some(unpremultiply(blurred[win.index(x, y)])));
         }
-        // `unsharp-mask.c` 的 threshold 分支:差值的絕對值 × 2 過門檻(`gegl:threshold` 看亮度),再做 σ = 1 的模糊當遮罩。
+        // `unsharp-mask.c` 的 threshold 分支:差值的絕對值 × 2 過門檻(`gegl:threshold` 看的是 `Y'`:亮度經 sRGB 曲線編碼),再做 σ = 1 的模糊當遮罩。
         let mask: &Vec<[f32; 4]> = masked.get_or_init(|| {
             let mut plane: Vec<[f32; 4]> = win
                 .px
@@ -724,7 +724,7 @@ fn unsharp_mask(args: &Args) -> TileFn {
                     let b = unpremultiply(b);
                     let d: [f32; 3] = std::array::from_fn(|c| (p[c] - b[c]).abs() * 2.0);
                     let luma = 0.222_488_4 * d[0] + 0.716_903_7 * d[1] + 0.060_607_91 * d[2];
-                    let v = if luma >= threshold { 1.0 } else { 0.0 };
+                    let v = if crate::fcomp::encode(luma) >= threshold { 1.0 } else { 0.0 };
                     [v, v, v, 1.0]
                 })
                 .collect();

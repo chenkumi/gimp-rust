@@ -485,6 +485,10 @@ fn projection(args: &Args, stereographic: bool) -> TileFn {
         let (ow, oh) = custom.unwrap_or((w, h));
         let xoffset = ((ow - oh) / oh) / 2.0 + 0.5;
         let (lx, ly) = ((x - l.x) as f32, (y - l.y) as f32);
+        // 指定尺寸時 GEGL 的輸出範圍就是那個矩形(`get_bounding_box`),外面是透明。
+        if custom.is_some() && (lx >= ow || ly >= oh) {
+            return [0.0; 4];
+        }
         // 正向:輸出是邊長 h 的正方形座標;反向:寬高與輸入交換。
         let ((u, v), (in_w, in_h)) = if p.inverse { ((lx / w, ly / h), (oh, oh)) } else { ((lx / oh, ly / oh), (w, h)) };
         let map = |u: f32, v: f32| if p.inverse { p.plane(u, v, xoffset) } else { p.lon_lat(u, v, xoffset) };

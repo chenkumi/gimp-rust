@@ -229,15 +229,15 @@
 - [x] APNG(P3・S) — 讀取(每格一個圖層);GIMP 沒有 APNG 匯出
 - [ ] MNG(P3・S)
 - [ ] MPO(P3・S)
-- [ ] ICNS(P3・S)
+- [x] ICNS(P3・S) — 讀寫 ICNS(`icns_format.rs`),以 GIMP 3.2 匯出檔與 GIMP 讀回驗證像素一致;PNG 內的描述檔不讀寫
 - [x] Windows 游標(CUR / ANI)(P3・S) — 熱點記在圖層名稱的 hot:x,y
 - [ ] XPM(P3・S)
 - [ ] XBM(P3・S)
 - [ ] XWD(P3・S)
 - [ ] X11 游標(XMC)(P3・S)
 - [ ] SGI(P3・S)
-- [ ] FITS(P3・S)
-- [ ] DICOM(P3・S)
+- [x] FITS(P3・S) — 讀寫 FITS(`fits_format.rs`);依 GIMP 以最小 / 最大值正規化,彩色匯出寫出全部列(GIMP 少最後一列);未定義像素固定換黑、不讀壓縮 FITS
+- [x] DICOM(P3・S) — 讀寫 DICOM(`dicom_format.rs`),GIMP 讀回像素一致;一律開成 8 位元、只靠副檔名辨識、原檔其他元素不保留
 - [ ] PSP(P3・S)
 - [ ] SunRaster(P3・S)
 - [ ] PostScript / EPS(P3・S)

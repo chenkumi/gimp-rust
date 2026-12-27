@@ -1241,30 +1241,37 @@ fn inner_glow(args: &Args) -> TileFn {
             _ => (((grow as f64 + 0.5).powi(2) - (i * i) as f64).sqrt()) as i32,
         })
         .collect();
-    let k = gauss_kernel(sigma);
+    // `gegl:gaussian-blur` 的延伸範圍(約 4σ)。
+    let reach = (sigma * 4.0).ceil() as i32 + 1;
     Box::new(move |win, out| {
-        let r = (k.len() / 2) as i32;
+        let r = reach;
         let wide = Rect::new(out.x - 1, out.y - 1, out.w + 2, out.h + 2);
         let shifted = Rect::new(wide.x - dx, wide.y - dy, wide.w, wide.h);
         let plane = Rect::new(shifted.x - r, shifted.y - r, shifted.w + 2 * r as u32, shifted.h + 2 * r as u32);
         let mut shrunk = Vec::with_capacity((plane.w * plane.h) as usize);
         for y in plane.y..plane.y + plane.h as i32 {
             for x in plane.x..plane.x + plane.w as i32 {
-                let mut least = 1.0f32;
+                // 模糊的輸入是中值的結果,範圍就是圖層;外面是透明(`abyss-policy` NONE),所以圖層邊緣也有光暈。
+                let l = win.layer;
+                let inside = x >= l.x && y >= l.y && x < l.x + l.w as i32 && y < l.y + l.h as i32;
+                let mut least = if inside { 1.0f32 } else { 0.0 };
                 for oy in -grow..=grow {
                     let w = outline[oy.unsigned_abs() as usize];
                     for ox in -w..=w {
-                        least = least.min(win.get(x + ox, y + oy, Abyss::Clamp)[3]);
+                        least = least.min(if inside { win.get(x + ox, y + oy, Abyss::Clamp)[3] } else { 0.0 });
                     }
                 }
                 shrunk.push(least);
             }
         }
-        let get = |x: i32, y: i32| -> [f32; 4] {
-            let inside = x >= plane.x && y >= plane.y && x < plane.x + plane.w as i32 && y < plane.y + plane.h as i32;
-            [0.0, 0.0, 0.0, if inside { shrunk[(y - plane.y) as usize * plane.w as usize + (x - plane.x) as usize] } else { 0.0 }]
-        };
-        let blurred = blur_plane(&get, shifted, &k, &k);
+        let mut soft: Vec<[f32; 4]> = shrunk.iter().map(|&a| [0.0, 0.0, 0.0, a]).collect();
+        super::gblur::blur_abyss_none(&mut soft, plane.w as usize, plane.h as usize, sigma as f32, sigma as f32);
+        let blurred: Vec<[f32; 4]> = soft
+            .chunks_exact(plane.w as usize)
+            .skip(r as usize)
+            .take(shifted.h as usize)
+            .flat_map(|row| row[r as usize..][..shifted.w as usize].iter().copied())
+            .collect();
         let glow: Vec<[f32; 4]> = blurred
             .iter()
             .enumerate()

@@ -43,7 +43,7 @@ fn builtin_formats() -> Vec<Arc<dyn FileFormat>> {
     vec![
         Arc::new(png_format::PngFormat), Arc::new(raster_formats::JpegFormat), Arc::new(raster_formats::WebpFormat),
         Arc::new(bmp_format::BmpFormat), Arc::new(tiff_format::TiffFormat), Arc::new(gif_format::GifFormat),
-        Arc::new(psd_format::PsdFormat), Arc::new(psd_format::PsbFormat), Arc::new(xcf::XcfFormat), Arc::new(ora_format::OraFormat), Arc::new(pcx_format::PcxFormat), Arc::new(pcx_format::DcxFormat), Arc::new(dds_format::DdsFormat), Arc::new(svg_format::SvgFormat), Arc::new(exr_format::ExrFormat), Arc::new(pdf_format::PdfFormat), Arc::new(jp2_format::Jp2Format), Arc::new(jxl_format::JxlFormat), Arc::new(avif_format::AvifFormat), Arc::new(heif_format::HeicFormat),
+        Arc::new(psd_format::PsdFormat), Arc::new(psd_format::PsbFormat), Arc::new(xcf::XcfFormat), Arc::new(ora_format::OraFormat), Arc::new(pcx_format::PcxFormat), Arc::new(pcx_format::DcxFormat), Arc::new(dds_format::DdsFormat), Arc::new(svg_format::SvgFormat), Arc::new(exr_format::ExrFormat), Arc::new(pdf_format::PdfFormat), Arc::new(jp2_format::Jp2Format), Arc::new(jxl_format::JxlFormat), Arc::new(avif_format::AvifFormat), Arc::new(heif_format::HeicFormat), Arc::new(icns_format::IcnsFormat), Arc::new(fits_format::FitsFormat), Arc::new(dicom_format::DicomFormat),
         Arc::new(xcf_compressed::CompressedXcf(xcf_compressed::Compression::Gzip)), Arc::new(xcf_compressed::CompressedXcf(xcf_compressed::Compression::Bzip2)), Arc::new(xcf_compressed::CompressedXcf(xcf_compressed::Compression::Xz)),
         Arc::new(TgaFormat), Arc::new(QoiFormat), Arc::new(PbmFormat), Arc::new(PgmFormat), Arc::new(PpmFormat), Arc::new(PamFormat), Arc::new(PfmFormat), Arc::new(IcoFormat), Arc::new(CurFormat), Arc::new(AniFormat), Arc::new(DataExport(DataKind::Brush)), Arc::new(DataExport(DataKind::Pipe)), Arc::new(DataExport(DataKind::Pattern)), Arc::new(DataExport(DataKind::Html)), Arc::new(RawFormat),
     ]
@@ -85,6 +85,9 @@ pub fn file_formats() -> Vec<FormatEntry> {
                 "jxl" => "JPEG XL image",
                 "avif" => "AVIF image",
                 "heic" => "HEIF image",
+                "icns" => "Apple Icon Image",
+                "fits" => "Flexible Image Transport System",
+                "dicom" => "DICOM image",
                 "xcf-gz" | "xcf-bz2" | "xcf-xz" => "Compressed GIMP image",
                 "tga" => "TarGA image",
                 "qoi" => "QOI image",
@@ -202,10 +205,13 @@ mod decompose;
 mod smooth;
 mod wavelet;
 mod heif_format;
+mod icns_format;
 mod jp2_format;
 mod jxl_format;
 mod pdf_format;
+mod dicom_format;
 mod exr_format;
+mod fits_format;
 mod svg_format;
 mod ora_format;
 mod pcx_format;
