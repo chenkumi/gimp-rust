@@ -325,7 +325,7 @@
 - [ ] 對齊:路徑作為目標(P3・S)
 - [x] 繪畫:Hard edge(P2・S)
 - [x] 鉛筆、噴槍、橡皮擦:Force;橡皮擦、噴槍:Apply jitter(P3・S) — 鉛筆沒有 Force(GIMP 也沒有),抖動原本就有
-- [ ] 繪畫:動態的漸層取色(重複方式、混色空間)(P3・S)
+- [x] 繪畫:動態的漸層取色(重複方式、混色空間)(P3・S) — 反向與混色空間;gradient-repeat GIMP 取色時沒有使用
 - [x] 裁切:Highlight 開關(P3・S)
 - [x] 翻轉:Clipping(P3・S)
 - [x] 變形:預覽的構圖參考線(P3・S) — 沿用矩形工具的構圖線種類,沒有 Line spacing

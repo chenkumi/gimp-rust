@@ -53,7 +53,15 @@ pub fn move_options() -> Vec<ToolOptionSpec> {
 pub(super) fn color_ramp(dynamics: gimp_engine::command::Dynamics, env: &crate::tool::ToolEnv) -> Option<std::sync::Arc<[gimp_engine::Rgba]>> {
     match dynamics {
         gimp_engine::command::Dynamics::Custom(c) if c.inputs[gimp_engine::command::CustomDynamics::COLOR] != 0 => {
-            env.gradient.map(|g| (0..256).map(|i| g.color_at(i as f64 / 255.0, false, env.fg, env.bg)).collect::<Vec<_>>().into())
+            // `gimp_paint_options_get_gradient_color`: the colour follows the dynamics value, reversed and blended as set
+            // (GIMP stores `gradient-repeat` but does not use it here).
+            let reverse = env.options.bool("gradient-reverse").unwrap_or(false);
+            let space = match env.options.get("gradient-blend-color-space") {
+                Some(Value::String(s)) if s == "linear" => gimp_engine::GradientBlendSpace::Linear,
+                Some(Value::String(s)) if s == "cie-lab" => gimp_engine::GradientBlendSpace::CieLab,
+                _ => gimp_engine::GradientBlendSpace::Perceptual,
+            };
+            env.gradient.map(|g| (0..256).map(|i| g.color_at_in(i as f64 / 255.0, reverse, env.fg, env.bg, space)).collect::<Vec<_>>().into())
         }
         _ => None,
     }
@@ -364,6 +372,10 @@ fn custom_dynamics_options() -> Vec<ToolOptionSpec> {
         spec("dynamics-output", "Dynamics output", ParamType::String, Value::String("size".into()), None, OptionWidget::Choice(choices), "Dynamics"),
         [custom.clone()],
     )];
+    // Colour taken from the gradient by the Color output.
+    let space = [("perceptual", "Perceptual RGB"), ("linear", "Linear RGB"), ("cie-lab", "CIE Lab")].into_iter().map(|(v, l)| OptionChoice { value: Value::String(v.into()), label: l.into() }).collect();
+    out.push(shown_when(spec("gradient-reverse", "Reverse gradient", ParamType::Bool, Value::Bool(false), None, OptionWidget::Checkbox, "Dynamics"), [custom.clone()]));
+    out.push(shown_when(spec("gradient-blend-color-space", "Blend color space", ParamType::String, Value::String("perceptual".into()), None, OptionWidget::Choice(space), "Dynamics"), [custom.clone()]));
     for (o, _) in CUSTOM_OUTPUTS {
         let edited = ("dynamics-output", vec![Value::String(o.into())]);
         for (i, input, _) in CUSTOM_INPUTS {
