@@ -83,7 +83,7 @@
 - [x] 3-69 Spyrogimp(P3・M) — Filters › Render;只有齒輪記法,固定齒輪沒有齒條/外框/選取,只用鉛筆描
 - [ ] 3-70 GIMPressionist(P3・L)
 - [ ] 3-71 Flame(P3・L)
-- [ ] 3-72 Fractal Explorer(P3・L)
+- [x] 3-72 Fractal Explorer(P3・L) — Filters › Render;沒有參數檔與預覽介面
 - [ ] 3-73 IFS Fractal(P3・L)
 - [ ] 3-74 Gfig(P3・L)
 - [ ] 3-75 Gradient Flare(P3・L)

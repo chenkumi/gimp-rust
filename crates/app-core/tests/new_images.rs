@@ -153,3 +153,18 @@ fn sphere_designer_draws_a_lit_sphere() {
     let lit = at(16, 16);
     assert!(lit[0] > 100 && lit[3] == 255, "{lit:?}");
 }
+
+/// Mandelbrot:原點跑滿疊代次數、左上角立刻逃逸,兩者顏色不同。
+#[test]
+fn fractal_explorer_colors_by_the_escape_count() {
+    let white = gimp_engine::Rgba { r: 1.0, g: 1.0, b: 1.0, a: 1.0 };
+    let s = Session::new_blank((40, 30), Resolution::default(), Unit::Pixel, Some(white), PixelFormat::RGBA8, ColorSpace::SRGB, None);
+    let doc = s.doc_id();
+    let layer = s.engine().document(doc).unwrap().layers[0].id;
+    s.engine().execute(gimp_engine::Command::ApplyFilter { doc, layer, filter: gimp_engine::ProcedureCall::new("gimp:fractal-explorer"), region: None }).unwrap();
+    let px = s.engine().flatten(doc).unwrap().data;
+    let at = |x: usize, y: usize| &px[(y * 40 + x) * 4..][..4];
+    assert_ne!(at(20, 15), at(0, 0));
+    // 逃逸次數 0 → 色表第 0 色:cos(-π) 的紅綠是 0;藍是 127·(1 + sin(-π)) 取整,浮點誤差使它是 126(GIMP 同)。
+    assert_eq!(at(0, 0), [0, 0, 126, 255]);
+}

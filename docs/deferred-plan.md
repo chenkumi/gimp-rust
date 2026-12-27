@@ -202,7 +202,7 @@
 
 - [ ] 3-70 GIMPressionist(P3・L)
 - [ ] 3-71 Flame(P3・L)
-- [ ] 3-72 Fractal Explorer(P3・L)
+- [x] 3-72 Fractal Explorer(P3・L) — Filters › Render;沒有參數檔與預覽介面
 - [ ] 3-73 IFS Fractal(P3・L)
 - [ ] 3-74 Gfig(P3・L)
 - [ ] 3-75 Gradient Flare(P3・L)

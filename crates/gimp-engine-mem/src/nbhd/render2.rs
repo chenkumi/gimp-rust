@@ -1,4 +1,4 @@
-//! GIMP 外掛移植(GPL-3.0-or-later):CML Explorer(`cml-explorer.c`)、Sphere Designer(`sphere-designer.c`)、Curve Bend(`curve-bend.c`)、Map Object(`map-object/`)、Van Gogh LIC(`van-gogh-lic.c`)、Depth Merge(`depth-merge.c`)、Page Curl(`pagecurl.c`)、Sparkle(`plug-ins/common/sparkle.c` 的 `sparkle` / `fspike` / `rpnt`)、
+//! GIMP 外掛移植(GPL-3.0-or-later):CML Explorer(`cml-explorer.c`)、Sphere Designer(`sphere-designer.c`)、Fractal Explorer(`fractal-explorer/`)、Curve Bend(`curve-bend.c`)、Map Object(`map-object/`)、Van Gogh LIC(`van-gogh-lic.c`)、Depth Merge(`depth-merge.c`)、Page Curl(`pagecurl.c`)、Sparkle(`plug-ins/common/sparkle.c` 的 `sparkle` / `fspike` / `rpnt`)、
 //! Qbist(`plug-ins/common/qbist.c` 的 `create_info` / `optimize` / `qbist`)。
 //!
 //! 未對齊:GIMP 用沒播種的 `GRand`,本程式用 `seed` 參數的亂數,同一組參數結果固定;Qbist 的圖樣瀏覽
@@ -315,6 +315,7 @@ pub(super) fn register(r: &mut gimp_engine::ProcedureRegistry) {
     register_bend(r);
     register_cml(r);
     register_sphere(r);
+    register_fractal(r);
     register_map_object(r);
     let color = |name: &str, label: &str| ParamSpec { name: name.into(), label: label.into(), ty: ParamType::Color, default: Some(Value::Color(gimp_engine::Rgba { r: 0.0, g: 0.0, b: 0.0, a: 1.0 })), range: None };
     let mut add = |mut info: ProcedureInfo, build: fn(&Args) -> TileFn| {
@@ -2135,6 +2136,145 @@ fn register_sphere(r: &mut gimp_engine::ProcedureRegistry) {
     let mut info = info("gimp:sphere-designer", &["Render", "Sphere Designer"], params);
     info.effect_capable = false;
     r.register(Arc::new(PluginProc { info, build: sphere_designer })).expect("unique");
+}
+
+// ───────────────────────── Fractal Explorer ─────────────────────────
+// `plug-ins/fractal-explorer/fractal-explorer.c`(`explorer_render_row`)、`fractal-explorer-dialogs.c`
+// (`make_color_map`)。未對齊:沒有參數檔與預覽介面;漸層模式用傳入的漸層色。
+
+fn fractal_colormap(args: &Args, n: usize) -> Vec<[u8; 3]> {
+    if arg(args, "color-mode", 0.0) == 1.0
+        && let Some(Value::List(colors)) = args.get("colors")
+    {
+        let colors: Vec<[u8; 3]> = colors.iter().filter_map(|c| if let Value::Color(c) = c { Some([c.r, c.g, c.b].map(|v| (v.clamp(0.0, 1.0) * 255.0 + 0.5) as u8)) } else { None }).collect();
+        if !colors.is_empty() {
+            return (0..n).map(|i| colors[i * colors.len() / n]).collect();
+        }
+    }
+    let channel = |name: &str, mode: f64| {
+        (arg(args, &format!("{name}-stretch"), 1.0) * 127.5, arg(args, &format!("{name}-mode"), mode) as i64, arg(args, &format!("{name}-invert"), 0.0) != 0.0)
+    };
+    let channels = [channel("red", 1.0), channel("green", 1.0), channel("blue", 0.0)];
+    (0..n)
+        .map(|i| {
+            let x = i as f64 * 2.0 / n as f64;
+            channels.map(|(stretch, mode, invert)| {
+                // `(int) stretch * (…)`:先把 stretch 取整,乘完存成整數。
+                let v = match mode {
+                    0 => (stretch.trunc() * (1.0 + ((x - 1.0) * std::f64::consts::PI).sin())) as i32,
+                    1 => (stretch.trunc() * (1.0 + ((x - 1.0) * std::f64::consts::PI).cos())) as i32,
+                    2 => (stretch * x) as i32,
+                    _ => 0,
+                };
+                let v = v.min(255);
+                (if invert { 255 - v } else { v }) as u8
+            })
+        })
+        .collect()
+}
+
+/// 一個點的 `(疊代次數, 最後的 x, y)`。
+fn fractal_orbit(kind: u32, a: f64, b: f64, cx: f64, cy: f64, iterations: u32) -> (u32, f64, f64) {
+    let (mut x, mut y) = if kind != 0 { (a, b) } else { (0.0, 0.0) };
+    let (mut tx, mut ty) = (x, y);
+    let mut xx;
+    for counter in 0..iterations {
+        let (ox, oy) = (x, y);
+        match kind {
+            0 => (xx, y) = (x * x - y * y + a, 2.0 * x * y + b),
+            1 => (xx, y) = (x * x - y * y + cx, 2.0 * x * y + cy),
+            2 | 3 => {
+                let positive = if kind == 2 { ox >= 0.0 } else { ox * cy + oy * cx >= 0.0 };
+                let s = if positive { -1.0 } else { 1.0 };
+                (xx, y) = (ox * cx + s * cx - oy * cy, oy * cx + s * cy + ox * cy);
+            }
+            4 => {
+                xx = ox * ox - oy * oy - 1.0;
+                y = ox * oy * 2.0;
+                if ox <= 0.0 {
+                    xx += cx * ox;
+                    y += cy * ox;
+                }
+            }
+            5 => {
+                xx = x * x - y * y + tx + cx;
+                y = 2.0 * ox * oy + ty + cy;
+                (tx, ty) = (tx / 2.0 + xx, ty / 2.0 + y);
+            }
+            6 => {
+                (xx, y) = (x * x - y * y + tx + cx, 2.0 * x * y + ty + cy);
+                (tx, ty) = (ox, oy);
+            }
+            7 => {
+                let p = ox - x * x + y * y;
+                let q = -(oy * ox);
+                let q = q + q + oy;
+                (xx, y) = (cx * p - cy * q, cx * q + cy * p);
+            }
+            _ => {
+                (xx, y) = (ox + ox, oy + oy);
+                if oy > 0.5 {
+                    y -= 1.0;
+                } else if ox > 0.5 {
+                    xx -= 1.0;
+                }
+            }
+        }
+        x = xx;
+        if x * x + y * y >= 4.0 {
+            return (counter, x, y);
+        }
+    }
+    (iterations, x, y)
+}
+
+fn fractal_explorer(args: &Args) -> TileFn {
+    let kind = arg(args, "fractal-type", 0.0) as u32;
+    let (x0, x1) = (arg(args, "xmin", -2.0), arg(args, "xmax", 2.0));
+    let (y0, y1) = (arg(args, "ymin", -1.5), arg(args, "ymax", 1.5));
+    let (cx, cy) = (arg(args, "cx", -0.75), arg(args, "cy", -0.2));
+    let iterations = (arg(args, "iter", 50.0) as u32).clamp(1, 1000);
+    let smooth = arg(args, "use-loglog-smoothing", 0.0) != 0.0;
+    let n = (arg(args, "n-colors", 512.0) as usize).clamp(2, 8192);
+    let map = fractal_colormap(args, n);
+    planar(move |img, w, h| {
+        let (dx, dy) = ((x1 - x0) / w as f64, (y1 - y0) / h as f64);
+        for (i, p) in img.iter_mut().enumerate() {
+            let (a, b) = (x0 + (i % w) as f64 * dx, y0 + (i / w) as f64 * dy);
+            let (count, x, y) = fractal_orbit(kind, a, b, cx, cy, iterations);
+            let modulus = x * x + y * y;
+            let adjust = if smooth && modulus > std::f64::consts::E.powi(2) { (modulus.ln() / 2.0).ln() / std::f64::consts::LN_2 } else { 0.0 };
+            let index = ((f64::from(count) - adjust) * (n - 1) as f64 / f64::from(iterations)) as i64;
+            let c = map[index.clamp(0, n as i64 - 1) as usize];
+            *p = [c[0], c[1], c[2], 255];
+        }
+    })
+}
+
+fn register_fractal(r: &mut gimp_engine::ProcedureRegistry) {
+    let mut params = vec![
+        int_param("fractal-type", "Fractal type", 0, (0.0, 8.0)),
+        float_param("xmin", "Left", -2.0, (-3.0, 3.0)),
+        float_param("xmax", "Right", 2.0, (-3.0, 3.0)),
+        float_param("ymin", "Top", -1.5, (-2.0, 2.0)),
+        float_param("ymax", "Bottom", 1.5, (-2.0, 2.0)),
+        int_param("iter", "Iterations", 50, (1.0, 1000.0)),
+        float_param("cx", "CX", -0.75, (-2.5, 2.5)),
+        float_param("cy", "CY", -0.2, (-2.5, 2.5)),
+        int_param("color-mode", "Colors from", 0, (0.0, 1.0)),
+        int_param("n-colors", "Number of colors", 512, (2.0, 8192.0)),
+        bool_param("use-loglog-smoothing", "Use log log smoothing", false),
+    ];
+    for (name, label, mode) in [("red", "Red", 1), ("green", "Green", 1), ("blue", "Blue", 0)] {
+        params.extend([
+            float_param(&format!("{name}-stretch"), &format!("{label} density"), 1.0, (0.0, 1.0)),
+            int_param(&format!("{name}-mode"), &format!("{label} function"), mode, (0.0, 2.0)),
+            bool_param(&format!("{name}-invert"), &format!("{label} inversion"), false),
+        ]);
+    }
+    let mut info = info("gimp:fractal-explorer", &["Render", "Fractals", "Fractal Explorer"], params);
+    info.effect_capable = false;
+    r.register(Arc::new(PluginProc { info, build: fractal_explorer })).expect("unique");
 }
 
 #[cfg(test)]
