@@ -79,8 +79,9 @@ fn pick(dark: u32, light: u32) -> u32 {
     if is_light() {
         return light;
     }
-    // Gray:深色配色的底色與邊框提亮,亮色的文字不動。
-    if mode() == ThemeMode::Gray && (dark >> 8 & 255) < 0x80 {
+    // Gray:深色配色的底色與邊框(近似灰的暗色)提亮;亮色的文字與彩色(選取藍)不動。
+    let [_, r, g, b] = dark.to_be_bytes();
+    if mode() == ThemeMode::Gray && g < 0x80 && r.max(g).max(b) - r.min(g).min(b) < 0x30 {
         let lift = |shift: u32| ((dark >> shift & 255) + 0x2a).min(255) << shift;
         return lift(16) | lift(8) | lift(0);
     }
@@ -124,7 +125,8 @@ pub fn TEXT() -> u32 {
 }
 /// 次要文字與停用的圖示。
 pub fn MUTED() -> u32 {
-    pick(0x9ba3ae, 0x5d6672)
+    // Gray 的底色較亮,次要文字跟著提亮才看得清楚。
+    if mode() == ThemeMode::Gray { 0xc3c9d2 } else { pick(0x9ba3ae, 0x5d6672) }
 }
 pub fn BORDER() -> u32 {
     pick(0x3d444f, 0xc8cdd5)

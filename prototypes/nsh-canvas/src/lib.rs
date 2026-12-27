@@ -15693,6 +15693,8 @@ pub fn App() -> impl IntoElement {
         // NSH's `toolbar`: one stop of Tab, the arrow keys move between the tools.
         let rail = { let labels = labels.clone(); move || {
         let mut rail = nsh_base::toolbar().axis(Axis::Vertical).accessibility_label("Tools").flex_col().items_center().gap(px(GAP)).py(px(PAD)).w(px(RAIL_W)).bg(rgb(PANEL()));
+        // GIMP 的 Wilber 區在工具箱最上方。
+        rail = rail.child(mascot());
         for g in 0..tool_groups().len() {
             rail = rail.child(rail_button(g, &labels));
         }
@@ -15714,7 +15716,7 @@ pub fn App() -> impl IntoElement {
         if prefs::get("toolbox-colors").is_none_or(|v| v == "true") {
             rail = rail.child(toolbox_colors());
         }
-        rail = rail.child(toolbox_image()).child(mascot());
+        rail = rail.child(toolbox_image());
         rail
         } };
 

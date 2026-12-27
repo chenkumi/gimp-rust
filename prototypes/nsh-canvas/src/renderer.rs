@@ -955,7 +955,7 @@ impl GpuRenderer for CanvasRenderer {
                     resolve_target: None,
                     ops: wgpu::Operations {
                         load: wgpu::LoadOp::Clear({
-                            let v = if crate::theme::is_light() { 0.8 } else { 0.17 };
+                            let v = if crate::theme::is_light() { 0.8 } else if crate::theme::mode() == crate::theme::ThemeMode::Gray { 0.33 } else { 0.17 };
                             let [r, g, b] = self.padding.unwrap_or([v; 3]).map(f64::from);
                             wgpu::Color { r, g, b, a: 1.0 }
                         }),
