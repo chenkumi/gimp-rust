@@ -317,12 +317,12 @@
 - [x] 變形:方向(Backward / Corrective)與重新調整(Readjust)(P2・S) (Readjust 只做 Rotate)
 - [x] 繪畫:重設為筆刷原生值的按鈕、淡出的重複與反向(P2・S)
 - [ ] N 點變形:Deformation mode、權重選項(P3・S)
-- [ ] 無縫仿製:Refinement scale(P3・S)
+- [ ] 無縫仿製:Refinement scale(P3・S) — 不做:這個選項控制 GEGL 在輪廓內的 Delaunay 細分;本引擎改用固定方格內插,沒有可對應的量,要先移植細分網格
 - [x] 模糊選取 / 依顏色選取:Draw mask(P3・S)
 - [x] 路徑:Auto-connect on click、即時填色與描邊(P3・S) — 即時填色與描邊原本就有(路徑改動後向量圖層重畫),本次補 Auto-connect on click 開關
 - [ ] Fill / Stroke Path 對話框:圖樣、Emulate brush dynamics(P3・S)
 - [x] 前景選取:matting 的層數與迭代次數(P3・S)
-- [ ] 對齊:路徑作為目標(P3・S)
+- [x] 對齊:路徑作為目標(P3・S) — 14-05 已讓對齊工具點選路徑並一起對齊、分散(GIMP 的 Selected paths),沒有另外的啟用開關
 - [x] 繪畫:Hard edge(P2・S)
 - [x] 鉛筆、噴槍、橡皮擦:Force;橡皮擦、噴槍:Apply jitter(P3・S) — 鉛筆沒有 Force(GIMP 也沒有),抖動原本就有
 - [x] 繪畫:動態的漸層取色(重複方式、混色空間)(P3・S) — 反向與混色空間;gradient-repeat GIMP 取色時沒有使用

@@ -146,11 +146,11 @@
 
 - [ ] 8-12 〔決定〕文字:Use editor window、Show on-canvas editor(P3・S)
 - [x] 8-13 濾鏡:On-canvas controls(P3・S) — 暈影與直線動態模糊可在影像上拖曳(簡化版)
-- [ ] 8-21 無縫仿製:Refinement scale(P3・S)
+- [ ] 8-21 〔不做〕無縫仿製:Refinement scale(P3・S) — 這個選項控制 GEGL 在輪廓內的 Delaunay 細分;本引擎改用固定方格內插,沒有可對應的量,要先移植細分網格
 - [x] 8-22 模糊選取 / 依顏色選取:Draw mask(P3・S)
 - [x] 8-23 路徑:Auto-connect on click、即時填色與描邊(P3・S) — 即時填色與描邊原本就有(路徑改動後向量圖層重畫),本次補 Auto-connect on click 開關
 - [x] 8-25 前景選取:matting 的層數與迭代次數(P3・S)
-- [ ] 8-26 對齊:路徑作為目標(P3・S)
+- [x] 8-26 對齊:路徑作為目標(P3・S) — 14-05 已讓對齊工具點選路徑並一起對齊、分散(GIMP 的 Selected paths),沒有另外的啟用開關
 - [x] 8-28 鉛筆、噴槍、橡皮擦:Force;橡皮擦、噴槍:Apply jitter(P3・S) — 鉛筆沒有 Force(GIMP 也沒有),抖動原本就有
 - [x] 8-29 繪畫:動態的漸層取色(重複方式、混色空間)(P3・S) — 反向與混色空間;gradient-repeat GIMP 取色時沒有使用
 - [x] 8-30 裁切:Highlight 開關(P3・S)
