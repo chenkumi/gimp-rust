@@ -134,7 +134,7 @@
 - [x] Flame(P3・L) — Filters › Render;只有 0–6 號變形,色表用目前漸層,沒有編輯/突變介面與參數檔
 - [x] Fractal Explorer(P3・L) — Filters › Render;沒有參數檔與預覽介面
 - [x] IFS Fractal(P3・L) — Filters › Render;沒有拖曳編輯器,最多 4 個元素用數字調整,只有簡單上色
-- [x] Gfig(P3・L) — Filters › Render;產生形狀路徑(可同時描邊),沒有互動編輯器與 .fig 檔,修改用路徑工具
+- [x] Gfig(P3・L) — Filters › Render › Gfig…:九種物件的互動編輯器(建立、選取、拖控制點與整個物件、刪除、排序、吸附格線、開檔 / 存檔、畫到新圖層);沒有筆刷 / 圖樣 / 漸層樣式與極座標格線
 - [x] Gradient Flare(P3・L) — Filters › Light and Shadow;只能選 GIMP 隨附的 7 個光暈,沒有編輯器與超取樣
 - [x] Tile(Filters > Map)(P2・S)
 - [x] 濾鏡預設組(儲存、載入、匯入、匯出設定)(P2・M)
@@ -154,7 +154,7 @@
 - [x] 匯出:Save Gradient as CSS、Export Histogram、Krita palette、Colored HTML text(P3・S) — 直方圖用預設值(bucket 0.01、百分比、作用中圖層);彩色 HTML 是匯出格式 .xhtml,不分出獨立 CSS 檔;KPL 沒有註解與唯讀選項
 - [ ] 產生筆刷腳本:Elliptical、Elliptical, Feathered、Rectangular、Rectangular, Feathered(P3・S)
 - [ ] Units 編輯器(P3・S)
-- [x] Image Map(P3・L) — Filters › Web;把路徑匯出成 CSIM/CERN/NCSA(路徑名稱是網址),沒有區域編輯器與讀回地圖檔
+- [x] Image Map(P3・L) — Filters › Web › Image Map…:矩形 / 圓 / 多邊形的區域編輯器(拖曳、移動、控制點、排序、網址與地圖資訊、從路徑匯入、CSIM / CERN / NCSA 讀寫);沒有參考線產生器與 JavaScript 欄位
 - [ ] Scanner/Camera(TWAIN、WIA、Linux 掃描器)(P3・L)
 - [ ] Send by Email(P3・S)
 - [ ] Drop Shadow (legacy)(腳本版,另建陰影圖層;現有的是 Drop Shadow 濾鏡)(P3・S)

@@ -204,6 +204,6 @@
 - [x] 3-71 Flame(P3・L) — Filters › Render;只有 0–6 號變形,色表用目前漸層,沒有編輯/突變介面與參數檔
 - [x] 3-72 Fractal Explorer(P3・L) — Filters › Render;沒有參數檔與預覽介面
 - [x] 3-73 IFS Fractal(P3・L) — Filters › Render;沒有拖曳編輯器,最多 4 個元素用數字調整,只有簡單上色
-- [x] 3-74 Gfig(P3・L) — Filters › Render;產生形狀路徑(可同時描邊),沒有互動編輯器與 .fig 檔,修改用路徑工具
+- [x] 3-74 Gfig(P3・L) — Filters › Render › Gfig…:九種物件的互動編輯器(建立、選取、拖控制點與整個物件、刪除、排序、吸附格線、開檔 / 存檔、畫到新圖層);沒有筆刷 / 圖樣 / 漸層樣式與極座標格線
 - [x] 3-75 Gradient Flare(P3・L) — Filters › Light and Shadow;只能選 GIMP 隨附的 7 個光暈,沒有編輯器與超取樣
-- [x] 3-91 Image Map(P3・L) — Filters › Web;把路徑匯出成 CSIM/CERN/NCSA(路徑名稱是網址),沒有區域編輯器與讀回地圖檔
+- [x] 3-91 Image Map(P3・L) — Filters › Web › Image Map…:矩形 / 圓 / 多邊形的區域編輯器(拖曳、移動、控制點、排序、網址與地圖資訊、從路徑匯入、CSIM / CERN / NCSA 讀寫);沒有參考線產生器與 JavaScript 欄位

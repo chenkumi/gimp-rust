@@ -237,18 +237,21 @@ fn gimpressionist_paints_strokes_in_the_source_colour() {
     assert!(px.chunks(4).any(|p| p != &px[..4]));
 }
 
-/// Gfig 產生形狀路徑;影像地圖把矩形路徑寫成 `rect`,其餘寫成 `poly`,路徑名稱是網址。
+/// Gfig 的圖形畫到新圖層:填色的矩形蓋住中心,原本的選取範圍畫完還在。
 #[test]
-fn shapes_become_paths_and_image_map_areas() {
-    use app_core::scripts::{MapFormat, Shape};
+fn gfig_objects_paint_onto_a_new_layer_and_keep_the_selection() {
+    use app_core::gfig::{Kind, Object, Style};
     let s = Session::new_blank((40, 30), Resolution::default(), Unit::Pixel, None, PixelFormat::RGBA8, ColorSpace::SRGB, None);
-    let shape = |shape| Script::Shape { shape, sides: 5, turns: 3.0, paint: false, width: 1.0 };
-    s.run_script(shape(Shape::Rectangle));
-    s.run_script(shape(Shape::Star));
-    let map = s.export_image_map(MapFormat::Ncsa, "page.png").unwrap();
-    assert!(map.contains("#$TITLE:page\n"), "{map}");
-    assert!(map.contains("rect Rectangle 0,0 40,30\n"), "{map}");
-    assert!(map.lines().any(|l| l.starts_with("poly Star 20,0 ")), "{map}");
-    let html = s.export_image_map(MapFormat::Csim, "page.png").unwrap();
-    assert!(html.contains("<area shape=\"rect\" coords=\"0,0,40,30\" alt=\"\" href=\"Rectangle\" />"), "{html}");
+    let doc = s.doc_id();
+    let selection = gimp_engine::command::SelectionShape::Rect(gimp_engine::Rect::new(0, 0, 10, 10));
+    s.engine().execute(gimp_engine::Command::Select { doc, op: gimp_engine::command::SelectionOp::Replace, shape: selection }).unwrap();
+    let red = gimp_engine::Rgba { r: 1.0, g: 0.0, b: 0.0, a: 1.0 };
+    let style = Style { stroke: None, width: 1.0, fill: Some(red) };
+    s.run_script(Script::Gfig(vec![Object { kind: Kind::Rectangle, points: vec![(5, 5), (35, 25)], extra: 0, style }]));
+    let px = s.engine().flatten(doc).unwrap().data;
+    assert_eq!(&px[(15 * 40 + 20) * 4..][..4], [255, 0, 0, 255]);
+    assert_eq!(px[(2 * 40 + 2) * 4 + 3], 0);
+    let info = s.engine().document(doc).unwrap();
+    assert_eq!(info.layers.len(), 2);
+    assert_eq!(info.selection_bounds, Some(gimp_engine::Rect::new(0, 0, 10, 10)));
 }
