@@ -15589,6 +15589,8 @@ fn status_bar() -> impl IntoElement {
             _ => String::new(),
         })
         .text_color(rgb(TEXT()))))
+        // GIMP 狀態列的軟打樣按鈕;打樣描述檔與色域警告仍在 View 選單。
+        .child(when(|| !no_document(), || chip(|| "Soft-proof".into(), || display_pref(|d| d.soft_proof), || set_display(|d| d.soft_proof = !d.soft_proof))))
         .child(view().w(px(56.0)).child(text(|| if no_document() { String::new() } else { format!("{:.0}%", global::<ZoomPct>().get().0 / view_unit()) }).text_color(rgb(TEXT()))))
 }
 
