@@ -216,3 +216,23 @@ fn every_builtin_flare_brightens_its_centre() {
         s.engine().undo(doc).unwrap();
     }
 }
+
+/// GIMPressionist:單色圖的筆觸顏色等於原色(只被邊緣加深與筆刷浮雕影響),而且畫面確實有筆觸紋理。
+#[test]
+fn gimpressionist_paints_strokes_in_the_source_colour() {
+    let red = gimp_engine::Rgba { r: 1.0, g: 0.0, b: 0.0, a: 1.0 };
+    let s = Session::new_blank((80, 80), Resolution::default(), Unit::Pixel, Some(red), PixelFormat::RGBA8, ColorSpace::SRGB, None);
+    let doc = s.doc_id();
+    let layer = s.engine().document(doc).unwrap().layers[0].id;
+    let call = gimp_engine::ProcedureCall::new("gimp:gimpressionist").arg("brush-relief", gimp_engine::Value::Float(0.0)).arg("dark-edge", gimp_engine::Value::Float(0.0));
+    s.engine().execute(gimp_engine::Command::ApplyFilter { doc, layer, filter: call, region: None }).unwrap();
+    let px = s.engine().flatten(doc).unwrap().data;
+    for p in px.chunks(4) {
+        assert!(p[0] >= 253 && p[1] == 0 && p[2] == 0 && p[3] == 255, "{p:?}");
+    }
+    s.engine().undo(doc).unwrap();
+    let call = gimp_engine::ProcedureCall::new("gimp:gimpressionist");
+    s.engine().execute(gimp_engine::Command::ApplyFilter { doc, layer, filter: call, region: None }).unwrap();
+    let px = s.engine().flatten(doc).unwrap().data;
+    assert!(px.chunks(4).any(|p| p != &px[..4]));
+}

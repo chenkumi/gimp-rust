@@ -1,4 +1,4 @@
-//! GIMP 外掛移植(GPL-3.0-or-later):CML Explorer(`cml-explorer.c`)、Sphere Designer(`sphere-designer.c`)、Fractal Explorer(`fractal-explorer/`)、IFS Fractal(`ifs-compose/`)、Flame(`flame/`)、Gradient Flare(`gradient-flare/`)、Curve Bend(`curve-bend.c`)、Map Object(`map-object/`)、Van Gogh LIC(`van-gogh-lic.c`)、Depth Merge(`depth-merge.c`)、Page Curl(`pagecurl.c`)、Sparkle(`plug-ins/common/sparkle.c` 的 `sparkle` / `fspike` / `rpnt`)、
+//! GIMP 外掛移植(GPL-3.0-or-later):CML Explorer(`cml-explorer.c`)、Sphere Designer(`sphere-designer.c`)、Fractal Explorer(`fractal-explorer/`)、IFS Fractal(`ifs-compose/`)、Flame(`flame/`)、Gradient Flare(`gradient-flare/`)、GIMPressionist(`gimpressionist/`)、Curve Bend(`curve-bend.c`)、Map Object(`map-object/`)、Van Gogh LIC(`van-gogh-lic.c`)、Depth Merge(`depth-merge.c`)、Page Curl(`pagecurl.c`)、Sparkle(`plug-ins/common/sparkle.c` 的 `sparkle` / `fspike` / `rpnt`)、
 //! Qbist(`plug-ins/common/qbist.c` 的 `create_info` / `optimize` / `qbist`)。
 //!
 //! 未對齊:GIMP 用沒播種的 `GRand`,本程式用 `seed` 參數的亂數,同一組參數結果固定;Qbist 的圖樣瀏覽
@@ -319,6 +319,7 @@ pub(super) fn register(r: &mut gimp_engine::ProcedureRegistry) {
     register_ifs(r);
     register_flame(r);
     register_gradient_flare(r);
+    register_gimpressionist(r);
     register_map_object(r);
     let color = |name: &str, label: &str| ParamSpec { name: name.into(), label: label.into(), ty: ParamType::Color, default: Some(Value::Color(gimp_engine::Rgba { r: 0.0, g: 0.0, b: 0.0, a: 1.0 })), range: None };
     let mut add = |mut info: ProcedureInfo, build: fn(&Args) -> TileFn| {
@@ -2875,6 +2876,330 @@ fn register_gradient_flare(r: &mut gimp_engine::ProcedureRegistry) {
     let mut info = info("gimp:gradient-flare", &["Light and Shadow", "Gradient Flare"], params);
     info.effect_capable = false;
     r.register(Arc::new(PluginProc { info, build: gradient_flare })).expect("unique");
+}
+
+// ───────────────────────── GIMPressionist ─────────────────────────
+// `plug-ins/gimpressionist/repaint.c`(`repaint`、`choose_best_brush`、`apply_brush`)、`ppmtool.c`(`get_rgb`、`resize`、
+// `free_rotate`、`autocrop`)、`globals.c` 的預設值。筆刷與紙張是 GIMP 隨附的 PGM(`gimpressionist/`,GPL-3.0-or-later)。
+// 未對齊:只帶 6 支灰階筆刷與 5 種紙張;方向 / 大小沒有「流動」與「手動」;沒有陰影、彩色筆刷、可拼貼、預設組與預覽;
+// 亂數用本檔的。
+
+const GP_BRUSHES: [&[u8]; 6] = [
+    include_bytes!("gimpressionist/defaultbrush.pgm"),
+    include_bytes!("gimpressionist/paintbrush01.pgm"),
+    include_bytes!("gimpressionist/chalk01.pgm"),
+    include_bytes!("gimpressionist/crayon01.pgm"),
+    include_bytes!("gimpressionist/splat1.pgm"),
+    include_bytes!("gimpressionist/spunge01.pgm"),
+];
+const GP_PAPERS: [&[u8]; 5] = [
+    include_bytes!("gimpressionist/defaultpaper.pgm"),
+    include_bytes!("gimpressionist/canvas2.pgm"),
+    include_bytes!("gimpressionist/burlap.pgm"),
+    include_bytes!("gimpressionist/marble.pgm"),
+    include_bytes!("gimpressionist/bricks.pgm"),
+];
+
+#[derive(Clone)]
+struct Gray {
+    w: usize,
+    h: usize,
+    v: Vec<u8>,
+}
+
+impl Gray {
+    /// P5 PGM。
+    fn parse(data: &[u8]) -> Self {
+        let mut at = 0;
+        let mut words = Vec::new();
+        while words.len() < 4 && at < data.len() {
+            if data[at] == b'#' {
+                while at < data.len() && data[at] != b'\n' {
+                    at += 1;
+                }
+            } else if data[at].is_ascii_whitespace() {
+                at += 1;
+            } else {
+                let start = at;
+                while at < data.len() && !data[at].is_ascii_whitespace() {
+                    at += 1;
+                }
+                words.push(std::str::from_utf8(&data[start..at]).unwrap_or(""));
+            }
+        }
+        let size = |i: usize| words.get(i).and_then(|s| s.parse::<usize>().ok()).unwrap_or(1).max(1);
+        let (w, h) = (size(1), size(2));
+        let mut v = data.get(at + 1..).unwrap_or(&[]).to_vec();
+        v.resize(w * h, 0);
+        Self { w, h, v }
+    }
+
+    /// `get_rgb`:雙線性,負座標為 0。
+    fn at(&self, x: f64, y: f64) -> u8 {
+        if x < 0.0 || y < 0.0 {
+            return 0;
+        }
+        let (x, y) = (x.min((self.w - 1) as f64), y.min((self.h - 1) as f64));
+        let (ix, iy) = (x as usize, y as usize);
+        let (fx, fy) = (x.fract(), y.fract());
+        let p = |x: usize, y: usize| f64::from(self.v[y.min(self.h - 1) * self.w + x.min(self.w - 1)]);
+        (p(ix, iy) * (1.0 - fx) * (1.0 - fy) + p(ix + 1, iy) * fx * (1.0 - fy) + p(ix, iy + 1) * (1.0 - fx) * fy + p(ix + 1, iy + 1) * fx * fy) as u8
+    }
+
+    fn resize(&self, w: usize, h: usize) -> Self {
+        let (w, h) = (w.max(1), h.max(1));
+        let (xs, ys) = (self.w as f64 / w as f64, self.h as f64 / h as f64);
+        let v = (0..w * h).map(|i| self.at((i % w) as f64 * xs, (i / w) as f64 * ys)).collect();
+        Self { w, h, v }
+    }
+
+    /// `free_rotate`:繞中心轉 `degrees`,尺寸不變。
+    fn rotate(&self, degrees: f64) -> Self {
+        let turn = degrees.to_radians();
+        let (cx, cy) = (self.w as f64 / 2.0, self.h as f64 / 2.0);
+        let v = (0..self.w * self.h)
+            .map(|i| {
+                let (dx, dy) = ((i % self.w) as f64 - cx, (i / self.w) as f64 - cy);
+                let (r, d) = (dx.hypot(dy), dy.atan2(dx) - turn);
+                self.at(cx + d.cos() * r, cy + d.sin() * r)
+            })
+            .collect();
+        Self { w: self.w, h: self.h, v }
+    }
+
+    /// 裁到非零範圍,四周留 1px。
+    fn autocrop(&self) -> Self {
+        let used: Vec<(usize, usize)> = (0..self.v.len()).filter(|&i| self.v[i] != 0).map(|i| (i % self.w, i / self.w)).collect();
+        if used.is_empty() {
+            return Self { w: 1, h: 1, v: vec![0] };
+        }
+        let lx = used.iter().map(|p| p.0).min().unwrap_or(0).saturating_sub(1);
+        let ly = used.iter().map(|p| p.1).min().unwrap_or(0).saturating_sub(1);
+        let hx = (used.iter().map(|p| p.0).max().unwrap_or(0) + 2).min(self.w);
+        let hy = (used.iter().map(|p| p.1).max().unwrap_or(0) + 2).min(self.h);
+        let v = (ly..hy).flat_map(|y| self.v[y * self.w + lx..y * self.w + hx].iter().copied()).collect();
+        Self { w: hx - lx, h: hy - ly, v }
+    }
+}
+
+fn gimpressionist(args: &Args) -> TileFn {
+    let args = args.clone();
+    planar(move |img, w, h| {
+        let n = |name: &str, d: f64| arg(&args, name, d);
+        let mut rng = Rand(n("seed", 0.0) as u64);
+        let orient_num = (n("orient-num", 4.0) as usize).clamp(1, 30);
+        let size_num = (n("size-num", 1.0) as usize).clamp(1, 30);
+        let (first, last) = (n("size-first", 10.0).max(1.0), n("size-last", 20.0).max(1.0));
+
+        // 筆刷組。
+        let mut base = Gray::parse(GP_BRUSHES[(n("brush", 0.0) as usize).min(GP_BRUSHES.len() - 1)]);
+        base = base.resize(base.w, (base.h as f64 * 10f64.powf(n("brush-aspect", 0.0))) as usize);
+        let scale = last / base.w.max(base.h) as f64;
+        let gamma = n("brush-gamma", 1.0).max(0.01);
+        base.v.iter_mut().for_each(|v| *v = ((f64::from(*v) / 255.0).powf(gamma) * 255.0 + 0.5) as u8);
+        base = base.resize((base.w as f64 * scale) as usize, (base.h as f64 * scale) as usize);
+        let side = 1 + ((base.w * base.w + base.h * base.h) as f64).sqrt() as usize;
+        let mut square = Gray { w: side, h: side, v: vec![0; side * side] };
+        let (ox, oy) = ((side - base.w) / 2, (side - base.h) / 2);
+        for y in 0..base.h {
+            square.v[(y + oy) * side + ox..][..base.w].copy_from_slice(&base.v[y * base.w..][..base.w]);
+        }
+        let brushes: Vec<Gray> = (0..size_num * orient_num)
+            .map(|b| {
+                let (i, j) = (b / orient_num, b % orient_num);
+                let sv = if size_num > 1 { i as f64 / (size_num - 1) as f64 } else { 1.0 };
+                let turned = square.rotate(n("orient-first", 0.0) + j as f64 * n("orient-last", 60.0) / orient_num as f64);
+                let factor = (sv * first + (1.0 - sv) * last) / last;
+                turned.resize((side as f64 * factor) as usize, (side as f64 * factor) as usize).autocrop()
+            })
+            .collect();
+        let sums: Vec<f64> = brushes.iter().map(|b| b.v.iter().map(|&v| f64::from(v)).sum::<f64>().max(1.0)).collect();
+        let (bw, bh) = brushes.iter().fold((1, 1), |m, b| (m.0.max(b.w), m.1.max(b.h)));
+
+        // 四周加一圈(`general_paint_edges`)。
+        let (pw, ph) = (w + 2 * bw, h + 2 * bh);
+        let source: Vec<[u8; 4]> = (0..pw * ph).map(|i| img[(i / pw).saturating_sub(bh).min(h - 1) * w + (i % pw).saturating_sub(bw).min(w - 1)]).collect();
+        let paper = Gray::parse(GP_PAPERS[(n("paper", 0.0) as usize).min(GP_PAPERS.len() - 1)]);
+        let paper_scale = n("paper-scale", 30.0).max(1.0) / 100.0;
+        let paper = paper.resize((paper.w as f64 * paper_scale) as usize, (paper.h as f64 * paper_scale) as usize);
+        let background = n("background", 1.0) as i64;
+        let solid = srgb_bytes(&args, "color");
+        let mut out: Vec<[f64; 3]> = (0..pw * ph)
+            .map(|i| match background {
+                0 => solid,
+                2 => [f64::from(paper.v[(i / pw) % paper.h * paper.w + (i % pw) % paper.w]); 3],
+                3 => [255.0; 3],
+                _ => [0, 1, 2].map(|c| f64::from(source[i][c])),
+            })
+            .collect();
+        // 透明度(255 − alpha);透明背景一開始全透明。
+        let mut clear: Vec<f64> = source.iter().map(|p| if background == 3 { 255.0 } else { 255.0 - f64::from(p[3]) }).collect();
+
+        let gray = |x: usize, y: usize| {
+            let p = source[y * pw + x];
+            (usize::from(p[0]) + usize::from(p[1]) + usize::from(p[2])) / 3
+        };
+        let (cx, cy) = ((pw / 2) as f64, (ph / 2) as f64);
+        let longest = cx.hypot(cy).max(1.0);
+        // 依位置決定的方向 / 大小(0–255)。`None` = 隨機或自適應。
+        let field = |kind: i64, x: usize, y: usize| -> Option<usize> {
+            let (dx, dy) = (cx - x as f64, cy - y as f64);
+            match kind {
+                0 => Some(gray(x, y)),
+                1 => Some((dx.hypot(dy) * 255.0 / longest) as usize),
+                3 => Some(((std::f64::consts::PI + dy.atan2(dx)) * 255.0 / std::f64::consts::TAU) as usize),
+                5 => {
+                    let p = source[y * pw + x];
+                    Some((rgb_to_hsv([p[0], p[1], p[2]].map(|v| f32::from(v) / 255.0))[0] * 255.0) as usize)
+                }
+                _ => None,
+            }
+        };
+        let (orient_type, size_type) = (n("orient-type", 0.0) as i64, n("size-type", 0.0) as i64);
+        let even = n("placement", 0.0) as i64 == 1;
+        let density = n("density", 20.0).max(1.0) / if even { 3.0 } else { 1.0 };
+        let columns = ((pw as f64 * density / bw as f64) as usize).max(1);
+        let rows = ((ph as f64 * density / bh as f64) as usize).max(1);
+        let count = if even { columns * rows } else { ((pw * ph / (bw * bh)) as f64 * density) as usize }.clamp(1, 400_000);
+        let mut order: Vec<usize> = (0..count).collect();
+        if even {
+            for j in 0..count {
+                let a = ((rng.unit() * count as f64) as usize).min(count - 1);
+                order.swap(j, a);
+            }
+        }
+        let centred = n("placement-center", 0.0) != 0.0;
+        let edge = 1.0 - n("dark-edge", 0.1);
+        let relief = n("brush-relief", 12.0) / 100.0;
+        let noise = n("color-noise", 0.0);
+        for &k in &order {
+            let (mut tx, mut ty) = if even {
+                ((bw / 2) as f64 + (k % columns) as f64 * bw as f64 / density, (bh / 2) as f64 + (k / columns) as f64 * bh as f64 / density)
+            } else {
+                ((bw / 2) as f64 + rng.unit() * (pw - bw) as f64, (bh / 2) as f64 + rng.unit() * (ph - bh) as f64)
+            };
+            if centred {
+                let z = rng.unit() * 0.75;
+                tx = tx * (1.0 - z) + cx * z;
+                ty = ty * (1.0 - z) + cy * z;
+            }
+            let (tx, ty) = (tx as usize, ty as usize);
+            if tx < bw / 2 || ty < bh / 2 || tx + bw / 2 >= pw || ty + bh / 2 >= ph || source[ty * pw + tx][3] < 127 {
+                continue;
+            }
+            let (left, top) = (tx - bw / 2, ty - bh / 2);
+            let pick = |num: usize, value: Option<usize>| value.map(|v| (num * v / 256).min(num - 1));
+            let on = if orient_type == 2 { Some(((rng.unit() * orient_num as f64) as usize).min(orient_num - 1)) } else { pick(orient_num, field(orient_type, tx, ty)) };
+            let sn = if size_type == 2 { Some(((rng.unit() * size_num as f64) as usize).min(size_num - 1)) } else { pick(size_num, field(size_type, tx, ty)) };
+            // 筆刷覆蓋範圍內的加權平均色。
+            let average = |b: usize| {
+                let brush = &brushes[b];
+                let mut sum = [0.0; 3];
+                for (i, &v) in brush.v.iter().enumerate().filter(|(_, v)| **v != 0) {
+                    let p = source[(top + i / brush.w).min(ph - 1) * pw + (left + i % brush.w).min(pw - 1)];
+                    (0..3).for_each(|c| sum[c] += f64::from(p[c]) * f64::from(v) / 255.0);
+                }
+                sum.map(|s| s * 255.0 / sums[b])
+            };
+            let chosen = match (sn, on) {
+                (Some(s), Some(o)) => s * orient_num + o,
+                // `choose_best_brush`:與自身平均色差異最小的筆刷。
+                _ => (0..brushes.len())
+                    .filter(|b| sn.is_none_or(|s| b / orient_num == s) && on.is_none_or(|o| b % orient_num == o))
+                    .map(|b| {
+                        let (brush, mean) = (&brushes[b], average(b));
+                        let mut dev = 0.0;
+                        for (i, &v) in brush.v.iter().enumerate().filter(|(_, v)| **v != 0) {
+                            let p = source[(top + i / brush.w).min(ph - 1) * pw + (left + i % brush.w).min(pw - 1)];
+                            dev += (0..3).map(|c| (f64::from(p[c]) - mean[c]).abs()).sum::<f64>() * f64::from(v) / 255.0;
+                        }
+                        (dev / sums[b], b)
+                    })
+                    .min_by(|a, b| a.0.total_cmp(&b.0))
+                    .map_or(0, |b| b.1),
+            };
+            let brush = &brushes[chosen];
+            let mut color = if n("color-type", 0.0) as i64 == 1 {
+                let p = source[(top + brush.h / 2).min(ph - 1) * pw + (left + brush.w / 2).min(pw - 1)];
+                [0, 1, 2].map(|c| f64::from(p[c]))
+            } else {
+                average(chosen)
+            };
+            if noise > 0.0 {
+                color.iter_mut().for_each(|c| *c = (*c + rng.unit() * noise - noise / 2.0).clamp(0.0, 255.0));
+            }
+            for (i, &v) in brush.v.iter().enumerate().filter(|(_, v)| **v != 0) {
+                let (x, y) = (i % brush.w, i / brush.w);
+                if left + x >= pw || top + y >= ph {
+                    continue;
+                }
+                let at = (top + y) * pw + left + x;
+                let a = f64::from(v) / 255.0;
+                let keep = (1.0 - a) * edge;
+                (0..3).for_each(|c| out[at][c] = out[at][c] * keep + color[c] * a);
+                clear[at] *= keep;
+                let lift = f64::from(v) * relief;
+                if x > 0 && y > 0 && lift >= 0.001 {
+                    let lift = lift.min(255.0);
+                    out[at].iter_mut().for_each(|c| *c = (*c * (255.0 - lift) + 255.0 * lift) / 255.0);
+                }
+            }
+        }
+        let paper_relief = n("paper-relief", 0.0) / 100.0;
+        for (i, p) in img.iter_mut().enumerate() {
+            let (x, y) = (i % w, i / w);
+            let at = (y + bh) * pw + x + bw;
+            let mut color = out[at];
+            if paper_relief > 0.001 {
+                let tone = |x: usize, y: usize| f64::from(paper.v[(y % paper.h) * paper.w + x % paper.w]);
+                let lift = (tone(x, y) - tone(x + 1, y + 1)) / -2.0 * paper_relief;
+                let v = (lift.abs() / 128.0).clamp(0.0, 1.0);
+                color = color.map(|c| if lift <= 0.0 { c * (1.0 - v) } else { c * (1.0 - v) + 255.0 * v });
+            }
+            let [r, g, b] = color.map(|c| c.clamp(0.0, 255.0) as u8);
+            *p = [r, g, b, (255.0 - clear[at]).clamp(0.0, 255.0) as u8];
+        }
+    })
+}
+
+fn register_gimpressionist(r: &mut gimp_engine::ProcedureRegistry) {
+    let color = ParamSpec { name: "color".into(), label: "Background color".into(), ty: ParamType::Color, default: Some(Value::Color(gimp_engine::Rgba { r: 1.0, g: 1.0, b: 1.0, a: 1.0 })), range: None };
+    let params = vec![
+        int_param("brush", "Brush", 0, (0.0, (GP_BRUSHES.len() - 1) as f64)),
+        float_param("brush-aspect", "Brush aspect ratio", 0.0, (-1.0, 1.0)),
+        float_param("brush-gamma", "Brush gamma", 1.0, (0.5, 3.0)),
+        float_param("brush-relief", "Brush relief", 12.0, (0.0, 100.0)),
+        float_param("density", "Stroke density", 20.0, (1.0, 50.0)),
+        int_param("orient-num", "Directions", 4, (1.0, 30.0)),
+        float_param("orient-first", "Start angle", 0.0, (0.0, 360.0)),
+        float_param("orient-last", "Angle span", 60.0, (0.0, 360.0)),
+        int_param("orient-type", "Orientation", 0, (0.0, 6.0)),
+        int_param("size-num", "Sizes", 1, (1.0, 30.0)),
+        float_param("size-first", "Minimum size", 10.0, (1.0, 360.0)),
+        float_param("size-last", "Maximum size", 20.0, (1.0, 360.0)),
+        int_param("size-type", "Size mode", 0, (0.0, 6.0)),
+        int_param("placement", "Placement", 0, (0.0, 1.0)),
+        bool_param("placement-center", "Centre strokes", false),
+        float_param("dark-edge", "Edge darken", 0.1, (0.0, 1.0)),
+        int_param("color-type", "Color from", 0, (0.0, 1.0)),
+        float_param("color-noise", "Color noise", 0.0, (0.0, 100.0)),
+        int_param("background", "Background", 1, (0.0, 3.0)),
+        color,
+        int_param("paper", "Paper", 0, (0.0, (GP_PAPERS.len() - 1) as f64)),
+        float_param("paper-scale", "Paper scale", 30.0, (3.0, 150.0)),
+        float_param("paper-relief", "Paper relief", 0.0, (0.0, 100.0)),
+        int_param("seed", "Random seed", 0, (0.0, 2_147_483_647.0)),
+    ];
+    let mut info = info("gimp:gimpressionist", &["Artistic", "GIMPressionist"], params);
+    info.effect_capable = false;
+    r.register(Arc::new(PluginProc { info, build: gimpressionist })).expect("unique");
+}
+
+fn srgb_bytes(args: &Args, name: &str) -> [f64; 3] {
+    match args.get(name) {
+        Some(Value::Color(c)) => [c.r, c.g, c.b].map(|v| (f64::from(v).clamp(0.0, 1.0) * 255.0).round()),
+        _ => [255.0; 3],
+    }
 }
 
 #[cfg(test)]

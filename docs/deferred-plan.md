@@ -200,7 +200,7 @@
 
 ## D12 大型外掛與工具
 
-- [ ] 3-70 GIMPressionist(P3・L)
+- [x] 3-70 GIMPressionist(P3・L) — Filters › Artistic;6 支灰階筆刷與 5 種紙張,沒有流動/手動方向、陰影、彩色筆刷、預設組與預覽
 - [x] 3-71 Flame(P3・L) — Filters › Render;只有 0–6 號變形,色表用目前漸層,沒有編輯/突變介面與參數檔
 - [x] 3-72 Fractal Explorer(P3・L) — Filters › Render;沒有參數檔與預覽介面
 - [x] 3-73 IFS Fractal(P3・L) — Filters › Render;沒有拖曳編輯器,最多 4 個元素用數字調整,只有簡單上色
