@@ -544,5 +544,5 @@ GIMP 隨附大量素材;漸層(78)與調色盤(40)已內建。
 - [ ] 濾鏡行為差異:Kaleidoscope、Lens Distortion、Selective Gaussian、Cubism、Oilify、Variable Blur、Displace、Lens Blur、Focus Blur、Recursive Transform 等(細節見 `menu-inventory.md`)(P3・S)
 - [x] 濾鏡:隨機種子預設值(GIMP 隨機,這裡多為 0)、寬高固定用圖層大小(P3・S)
 - [x] 文字:備援字型的選擇規則、畫布浮動列的字型 / 大小 / 對齊(P3・S) — 浮動列已補;備援字型規則不改,GIMP 交給 fontconfig 的系統設定,原始碼裡沒有可移植的規則
-- [ ] View:旋轉 / 翻轉時尺規與文字輸入框跟著轉、Fullscreen 的獨立顯示設定、Display Filters 可疊加(P3・S)
+- [x] View:旋轉 / 翻轉時尺規與文字輸入框跟著轉、Fullscreen 的獨立顯示設定、Display Filters 可疊加(P3・S) — 尺規沿用螢幕軸並以轉過後的外框為原點;文字輸入框本身不旋轉,只有游標跟著;Display Filters 每種一個;全螢幕不含選取 / 參考線 / 格線的顯示開關(那些是文件狀態);畫面未目視確認
 - [x] 填色 / 描邊對話框、以圖樣描邊(P3・S)

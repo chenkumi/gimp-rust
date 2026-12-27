@@ -1190,6 +1190,11 @@ fn save_work_state() {
         });
     }
     let mut chrome = global::<Chrome>().get_untracked();
+    // Quitting in fullscreen saves the window's own settings, not the fullscreen ones.
+    if global::<ViewShow>().get_untracked().fullscreen {
+        let w = OTHER_SHOW.get();
+        (chrome.menubar, chrome.statusbar, chrome.rulers, chrome.scrollbars) = (w.menubar, w.statusbar, w.rulers, w.scrollbars);
+    }
     prefs::set("layout.chrome", Some(&chrome_flags(&mut chrome).iter().map(|b| flag(**b)).collect::<String>()));
     prefs::set("layout.folded", Some(&global::<Folded>().get_untracked().0.to_string()));
     prefs::set("layout.side-width", Some(&global::<SideWidth>().get_untracked().0.to_string()));
@@ -1890,15 +1895,16 @@ struct ViewShow {
     sample_points: bool,
     /// View > Dot for Dot is off: "100%" shows the image at its physical size (by its resolution).
     physical_size: bool,
-    /// View > Display Filters: 0 none, 1..3 colour deficiency (protan, deutan, tritan), 4 gamma, 5 contrast.
-    filter: u8,
+    /// View > Display Filters, in the order they were switched on: three bits each from the low end, 1..3 colour
+    /// deficiency (protan, deutan, tritan), 4 gamma, 5 contrast.
+    filters: u32,
     gamma: f32,
     contrast: f32,
 }
 
 impl Default for ViewShow {
     fn default() -> Self {
-        Self { layer_boundary: true, canvas_boundary: true, padding: None, padding_mode: 0, fullscreen: false, sample_points: true, physical_size: false, filter: 0, gamma: 1.0, contrast: 1.0 }
+        Self { layer_boundary: true, canvas_boundary: true, padding: None, padding_mode: 0, fullscreen: false, sample_points: true, physical_size: false, filters: 0, gamma: 1.0, contrast: 1.0 }
     }
 }
 
@@ -1928,7 +1934,37 @@ fn set_padding(mode: u8) {
     global::<ViewShow>().update(|v| (v.padding, v.padding_mode) = (padding, mode));
 }
 
+/// The view settings that fullscreen and the normal window each keep for themselves (`GimpDisplayOptionsFullscreen`).
+#[derive(Clone, Copy)]
+struct ShowSet {
+    menubar: bool,
+    statusbar: bool,
+    rulers: bool,
+    scrollbars: bool,
+    layer_boundary: bool,
+    canvas_boundary: bool,
+    sample_points: bool,
+    padding: Option<[f32; 3]>,
+    padding_mode: u8,
+}
+
+/// GIMP's fullscreen defaults: nothing but the image, on black.
+const FULLSCREEN_SHOW: ShowSet = ShowSet { menubar: false, statusbar: false, rulers: false, scrollbars: false, layer_boundary: false, canvas_boundary: false, sample_points: false, padding: Some([0.0; 3]), padding_mode: u8::MAX };
+
+thread_local! {
+    /// The set of the mode that is not showing.
+    static OTHER_SHOW: Cell<ShowSet> = const { Cell::new(FULLSCREEN_SHOW) };
+}
+
+fn swap_show() {
+    let (chrome, view) = (global::<Chrome>().get_untracked(), global::<ViewShow>().get_untracked());
+    let next = OTHER_SHOW.replace(ShowSet { menubar: chrome.menubar, statusbar: chrome.statusbar, rulers: chrome.rulers, scrollbars: chrome.scrollbars, layer_boundary: view.layer_boundary, canvas_boundary: view.canvas_boundary, sample_points: view.sample_points, padding: view.padding, padding_mode: view.padding_mode });
+    set_chrome(|c| (c.menubar, c.statusbar, c.rulers, c.scrollbars) = (next.menubar, next.statusbar, next.rulers, next.scrollbars));
+    global::<ViewShow>().update(|v| (v.layer_boundary, v.canvas_boundary, v.sample_points, v.padding, v.padding_mode) = (next.layer_boundary, next.canvas_boundary, next.sample_points, next.padding, next.padding_mode));
+}
+
 fn toggle_fullscreen() {
+    swap_show();
     let on = !global::<ViewShow>().get_untracked().fullscreen;
     global::<ViewShow>().update(|v| v.fullscreen = on);
     nsh_core::element::desktop::current_window().set_mode(if on { nsh_core::desktop::WindowMode::FullScreen } else { nsh_core::desktop::WindowMode::Normal });
@@ -1965,12 +2001,32 @@ fn view_menu_entries() -> Vec<Entry> {
     ])
 }
 
-/// GIMP's Display Filters dialog stacks any number of filters; here one at a time, without the ACES tone curve and
-/// Clip Warning (8-bit display values never clip).
+/// The stack of filters as a list, first applied first.
+fn filter_stack(mut code: u32) -> Vec<u8> {
+    std::iter::from_fn(|| {
+        let k = (code & 7) as u8;
+        code >>= 3;
+        (k != 0).then_some(k)
+    })
+    .collect()
+}
+
+/// Switches a filter on (on top of the stack) or off.
+fn toggle_filter(code: u32, kind: u8) -> u32 {
+    let mut stack = filter_stack(code);
+    match stack.iter().position(|k| *k == kind) {
+        Some(at) => drop(stack.remove(at)),
+        None => stack.push(kind),
+    }
+    stack.iter().rev().fold(0, |code, k| (code << 3) | u32::from(*k))
+}
+
+/// GIMP's Display Filters stack; each kind once here, without the ACES tone curve and Clip Warning (8-bit display
+/// values never clip).
 fn display_filter_entries() -> Vec<Entry> {
-    let kind = |label: &str, k: u8| check_entry(label, move || global::<ViewShow>().get().filter == k, move || global::<ViewShow>().update(|v| v.filter = k));
+    let kind = |label: &str, k: u8| check_entry(label, move || filter_stack(global::<ViewShow>().get().filters).contains(&k), move || global::<ViewShow>().update(|v| v.filters = toggle_filter(v.filters, k)));
     vec![
-        kind("No filter", 0),
+        check_entry("No filter", || global::<ViewShow>().get().filters == 0, || global::<ViewShow>().update(|v| v.filters = 0)),
         kind("Protanopia", 1),
         kind("Deuteranopia", 2),
         kind("Tritanopia", 3),
@@ -3614,7 +3670,9 @@ fn text_field() -> impl IntoElement {
             // The input's caret (in its own coordinates) is where it is drawn: move the input so that it lands on the engine's.
             let (Some(g), Some(target)) = (text_box_on_screen(), caret_on_screen()) else { return };
             let shift = global::<CaretShift>().get();
-            let at = (g.0 + shift.0 + c.bounds.origin.x.0, g.1 + shift.1 + c.bounds.origin.y.0);
+            // The field itself stays upright; only its caret (where the input method shows up) is put on the turned caret.
+            let (corner, target) = (turned(g.0, g.1), turned(target.0, target.1));
+            let at = (corner.0 + shift.0 + c.bounds.origin.x.0, corner.1 + shift.1 + c.bounds.origin.y.0);
             let d = (target.0 - at.0, target.1 - at.1);
             if d.0.abs() > 0.5 || d.1.abs() > 0.5 {
                 global::<CaretShift>().set(CaretShift(shift.0 + d.0, shift.1 + d.1));
@@ -4963,9 +5021,14 @@ struct Tick {
 /// labelled step of 1, 2 or 5 times a power of ten at least 60 points apart, split into minor steps.
 fn ruler_ticks(orientation: gimp_engine::Orientation) -> Vec<Tick> {
     let (vp, size, m) = (effective_vp(), global::<ViewSize>().get(), model());
+    // With the view turned or mirrored the rulers keep measuring along the screen, from the left / top of the turned
+    // image's bounding box (`gimp_display_shell_rulers_update`).
+    let (iw, ih) = session().image_size();
+    let turn = global::<Turn>().get().0;
+    let corners = [(0.0, 0.0), (iw as f32, 0.0), (0.0, ih as f32), (iw as f32, ih as f32)].map(|(x, y)| turn.turn((x * vp.zoom + vp.pan_x, y * vp.zoom + vp.pan_y), (size.0, size.1)));
     let (len, origin, ppi) = match orientation {
-        gimp_engine::Orientation::Horizontal => (size.0, vp.pan_x, m.resolution.x),
-        gimp_engine::Orientation::Vertical => (size.1, vp.pan_y, m.resolution.y),
+        gimp_engine::Orientation::Horizontal => (size.0, corners.iter().fold(f32::MAX, |a, c| a.min(c.0)), m.resolution.x),
+        gimp_engine::Orientation::Vertical => (size.1, corners.iter().fold(f32::MAX, |a, c| a.min(c.1)), m.resolution.y),
     };
     let zoom = vp.zoom as f64;
     if len <= 0.0 || zoom <= 0.0 {
@@ -14802,7 +14865,7 @@ pub fn App() -> impl IntoElement {
                     })
                     .prop("filter", || {
                         let v = global::<ViewShow>().get();
-                        serde_json::json!([v.filter, if v.filter == 4 { v.gamma } else { v.contrast }])
+                        serde_json::json!([v.filters, v.gamma, v.contrast])
                     })
                     .prop("checks", || {
                         let (c, k) = (global::<Checks>().get(), check_rgb(global::<CheckColors>().get().0));

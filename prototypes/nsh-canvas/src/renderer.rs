@@ -45,7 +45,8 @@ fn vs(@builtin(vertex_index) i: u32) -> VOut {
 
 // View > Display Filters, ported from GIMP (GPL-3.0-or-later) `modules/display-filter-color-blind.c`
 // (`cdisplay_colorblind_convert_buffer` / `_changed`, Brettel-Vienot-Mollon), `-gamma.c` and `-high-contrast.c`.
-// `u.pad.y`: 0 none, 1 protanopia, 2 deuteranopia, 3 tritanopia, 4 gamma, 5 contrast; `u.cb.w`: gamma or cycles.
+// `u.pad.y`: the stack, three bits per filter from the low end (1 protanopia, 2 deuteranopia, 3 tritanopia, 4 gamma,
+// 5 contrast); `u.cb.w`: gamma; `u.preview.y`: contrast cycles.
 fn to_linear(v: vec3<f32>) -> vec3<f32> {
     return select(pow((v + 0.055) / 1.055, vec3<f32>(2.4)), v / 12.92, v <= vec3<f32>(0.04045));
 }
@@ -86,11 +87,16 @@ fn colorblind(rgb: vec3<f32>, kind: i32) -> vec3<f32> {
         dot(lms, vec3<f32>(-0.375690, -1.199062, 14.273846))));
 }
 fn display_filter(rgb: vec3<f32>) -> vec3<f32> {
-    let kind = i32(u.pad.y);
-    if (kind >= 1 && kind <= 3) { return colorblind(rgb, kind); }
-    if (kind == 4) { return pow(rgb, vec3<f32>(1.0 / u.cb.w)); }
-    if (kind == 5) { return 0.5 * (1.0 + sin(u.cb.w * 6.2831853 * rgb)); }
-    return rgb;
+    var code = i32(u.pad.y);
+    var out = rgb;
+    for (var n = 0; n < 5; n++) {
+        let kind = code & 7;
+        code = code >> 3u;
+        if (kind >= 1 && kind <= 3) { out = colorblind(out, kind); }
+        if (kind == 4) { out = pow(max(out, vec3<f32>(0.0)), vec3<f32>(1.0 / u.cb.w)); }
+        if (kind == 5) { out = 0.5 * (1.0 + sin(u.preview.y * 6.2831853 * out)); }
+    }
+    return out;
 }
 
 @fragment
@@ -193,8 +199,9 @@ pub struct CanvasRenderer {
     grid_bgcolor: u32,
     /// The transparency checkerboard: the two greys and the size in screen pixels (GIMP's default: mid-tone, medium).
     checks: Option<[f32; 7]>,
-    /// View > Display Filters: kind and its parameter (see `display_filter` in the tile shader).
-    filter: [f32; 2],
+    /// View > Display Filters: the packed stack, the gamma and the contrast cycles (see `display_filter` in the tile
+    /// shader).
+    filter: [f32; 3],
     /// The part of the image the crop frame keeps; the rest is darkened.
     shade: Option<[f32; 5]>,
     /// 螞蟻線的平移(影像座標)。
@@ -424,7 +431,7 @@ impl GpuRenderer for CanvasRenderer {
             "serial" | "redraw" => self.touch(),
             "filter" => {
                 let at = |i| value.and_then(|v| v.get(i)).and_then(JsonValue::as_f64).unwrap_or(0.0) as f32;
-                self.filter = [at(0), at(1)];
+                self.filter = [at(0), at(1), at(2)];
                 self.touch();
             }
             "brush_cursor" => {
@@ -611,7 +618,7 @@ impl GpuRenderer for CanvasRenderer {
             let (ex, ey) = to_screen(ox + tile.w as f32, oy + tile.h as f32);
             let checks = self.checks.unwrap_or_else(|| checks_of(1, 1, [[0.6; 3], [0.4; 3]]));
             let m = turn.matrix();
-            let data: [f32; 28] = [sx, sy, ex - sx, ey - sy, screen.0, screen.1, scale, self.filter[0], checks[0], checks[1], checks[2], checks[6], checks[3], checks[4], checks[5], self.filter[1], m[0], m[1], m[2], m[3], vw / 2.0, vh / 2.0, screen.0 / 2.0, screen.1 / 2.0, alpha, 0.0, 0.0, 0.0];
+            let data: [f32; 28] = [sx, sy, ex - sx, ey - sy, screen.0, screen.1, scale, self.filter[0], checks[0], checks[1], checks[2], checks[6], checks[3], checks[4], checks[5], self.filter[1], m[0], m[1], m[2], m[3], vw / 2.0, vh / 2.0, screen.0 / 2.0, screen.1 / 2.0, alpha, self.filter[2], 0.0, 0.0];
             queue.write_buffer(&tile.uniform, 0, f32s_as_bytes(&data));
             drawn.push(*key);
         }
