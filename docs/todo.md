@@ -126,7 +126,7 @@
 - [ ] CML Explorer(P3・M)
 - [x] Qbist(P3・M) — 圖樣用 seed 換;九宮格變化與 .qbe 存讀沒做
 - [ ] Sphere Designer(P3・M)
-- [ ] Spyrogimp(P3・M)
+- [x] Spyrogimp(P3・M) — Filters › Render;只有齒輪記法,固定齒輪沒有齒條/外框/選取,只用鉛筆描
 
 **大型**
 

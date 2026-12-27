@@ -21,7 +21,7 @@ use std::rc::Rc;
 use std::sync::{Mutex, OnceLock};
 use std::time::{Duration, Instant};
 
-use app_core::scripts::Script;
+use app_core::scripts::{Script, Spyro};
 use app_core::color_scales;
 use app_core::prefs::{self, Binding};
 use app_core::tool::ViewTurn;
@@ -13653,6 +13653,43 @@ fn decor_entries() -> Vec<Entry> {
     ]
 }
 
+/// Filters > Render > Spyrogimp (`spyro-plus.py`).
+fn spyrogimp_entry() -> Entry {
+    let choice = |title: &str, key: &'static str, labels: &[&str]| Entry::Sub(title.into(), stroke_choices_for("spyro", key, labels));
+    let number = |key: &'static str, label: &'static str, default: f64, range: (f64, f64)| menu_number("spyro", key, label, default, range);
+    Entry::Sub("Spyrogimp".into(), vec![
+        choice("Curve type", "curve", &["Spyrograph", "Epitrochoid", "Sine", "Lissajous"]),
+        choice("Fixed gear", "shape", &["Circle", "Polygon-Star", "Sine", "Bumps"]),
+        number("outer", "Fixed gear teeth", 96.0, (1.0, 1000.0)),
+        number("inner", "Moving gear teeth", 36.0, (1.0, 1000.0)),
+        number("hole", "Hole radius (%)", 100.0, (0.0, 100.0)),
+        number("sides", "Sides", 5.0, (3.0, 60.0)),
+        number("morph", "Morph", 0.5, (0.0, 1.0)),
+        number("rotation", "Pattern rotation", 0.0, (-360.0, 360.0)),
+        number("shape-rotation", "Shape rotation", 0.0, (-360.0, 360.0)),
+        number("margin", "Margin (px)", 0.0, (0.0, 10000.0)),
+        number("width", "Line width", 1.0, (1.0, 100.0)),
+        menu_toggle("spyro", "equal", "Equal width and height"),
+        entry("Draw", || {
+            let v = |key, default: f64| color_value("spyro", key, default);
+            run_script(Script::Spyrograph(Spyro {
+                curve: v("curve", 0.0) as u32,
+                shape: v("shape", 0.0) as u32,
+                outer_teeth: v("outer", 96.0) as u32,
+                inner_teeth: v("inner", 36.0) as u32,
+                hole_percent: v("hole", 100.0) as f32,
+                sides: v("sides", 5.0) as u32,
+                morph: v("morph", 0.5) as f32,
+                pattern_rotation: v("rotation", 0.0) as f32,
+                shape_rotation: v("shape-rotation", 0.0) as f32,
+                equal_w_h: v("equal", 0.0) > 0.0,
+                margin: v("margin", 0.0) as f32,
+                width: v("width", 1.0) as f32,
+            }));
+        }),
+    ])
+}
+
 /// Filters > Distorts > Curve Bend (`curve-bend.c`).
 fn curve_bend_entry() -> Entry {
     let height = |key: &'static str, label: &'static str| menu_number("curvebend", key, label, 0.5, (0.0, 1.0));
@@ -14357,6 +14394,7 @@ fn filters_entries() -> Vec<Entry> {
             generic_filter("gimp:sinus", &[("blend-mode", &["Linear", "Bilinear", "Sinusoidal"])]),
             generic_filter("gimp:maze", &[("algorithm-type", &["Depth first", "Prim's algorithm"])]),
             generic_filter("gimp:qbist", &[]),
+            spyrogimp_entry(),
             generic_filter("gimp:noise-solid", &[]),
             generic_filter("gimp:plasma", &[]),
             generic_filter("gimp:perlin-noise", &[]),

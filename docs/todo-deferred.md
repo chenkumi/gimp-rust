@@ -80,7 +80,7 @@
 - [ ] 3-66 CML Explorer(P3・M)
 - [x] 3-67 Qbist(P3・M) — 圖樣用 seed 換;九宮格變化與 .qbe 存讀沒做
 - [ ] 3-68 Sphere Designer(P3・M)
-- [ ] 3-69 Spyrogimp(P3・M)
+- [x] 3-69 Spyrogimp(P3・M) — Filters › Render;只有齒輪記法,固定齒輪沒有齒條/外框/選取,只用鉛筆描
 - [ ] 3-70 GIMPressionist(P3・L)
 - [ ] 3-71 Flame(P3・L)
 - [ ] 3-72 Fractal Explorer(P3・L)

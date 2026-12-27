@@ -5,7 +5,7 @@
 //! reverse-layers,fuzzyborder,drop-shadow,perspective-shadow,paste-as-brush,paste-as-pattern}.scm`。
 //! 與 GIMP 的差異:陰影與羽化後的模糊用本引擎的高斯模糊;一個腳本是一個 Undo 步驟。
 
-use gimp_engine::command::{LayerPatch, LayerPosition, SelectionOp, SelectionShape};
+use gimp_engine::command::{LayerPatch, LayerPosition, SelectionOp, SelectionShape, StrokeSample};
 use gimp_engine::{BlendMode, ChannelId, Command, Engine, EngineError, Interpolation, LayerId, LayerInfo, LayerKind, Orientation, Point, ProcedureCall, Rect, Rgba, Size, Transaction, Value};
 
 use super::Session;
@@ -76,6 +76,8 @@ pub enum Script {
     PageCurl { edge: u32, horizontal: bool, shade: bool, opacity: f64, colors: u32 },
     /// `curve-bend.c`。`upper` / `lower`:外形線左、中、右的高度(0–1,0.5 = 不彎);`rotation` 以度計。
     CurveBend { upper: [f64; 3], lower: [f64; 3], rotation: f64, smoothing: bool, antialias: bool, copy: bool },
+    /// `spyro-plus.py`(齒輪記法)。
+    Spyrograph(Spyro),
     /// `script-fu-font-map`(Render Font Map)。未對齊:`filter` 是不分大小寫的子字串(GIMP 是 regexp);每個標籤是一個文字圖層
     /// (GIMP 併成一個 Labels 圖層)。
     FontMap { text: String, use_name: bool, labels: bool, filter: String, size: u32, border: u32, active_colors: bool },
@@ -191,6 +193,7 @@ impl Session {
             Script::CurveBend { upper, lower, rotation, smoothing, antialias, copy } => {
                 return self.maybe_on_copy(copy, |s| s.curve_bend(upper, lower, rotation, smoothing, antialias));
             }
+            Script::Spyrograph(spyro) => self.spyrograph(spyro)?,
             Script::GradientExample { width, height, reverse } => return self.gradient_example(width, height, reverse),
             Script::FontMap { text, use_name, labels, filter, size, border, active_colors } => return self.font_map(&text, use_name, labels, &filter, size, border, active_colors),
         }
@@ -778,6 +781,24 @@ impl Session {
         })
     }
 
+    fn spyrograph(&self, p: Spyro) -> Result<()> {
+        let doc = self.0.doc;
+        let (info, layer) = self.active_info()?;
+        let area = info.selection_bounds.unwrap_or(Rect { x: 0, y: 0, w: info.size.w, h: info.size.h });
+        let points = spyro_points(&p, area);
+        let color = self.host().foreground();
+        let mut brush = crate::brush(p.width, false);
+        (brush.color, brush.hard, brush.hardness, brush.spacing) = (color, true, 1.0, 0.05);
+        let samples = points.iter().enumerate().map(|(i, &pos)| StrokeSample { pos, pressure: 1.0, tilt: (0.0, 0.0), time_ms: i as u32 }).collect::<Vec<_>>();
+        self.atomically("Spyrogimp", |tx| {
+            let new = new_layer(tx, doc, "Spyro Layer", LayerPosition::Above(layer.id), info.size, Point { x: 0, y: 0 }, 1.0, None)?;
+            tx.execute(Command::StrokeBegin { doc, layer: new, brush: brush.clone() })?;
+            tx.execute(Command::StrokeSegment { doc, samples: samples.clone() })?;
+            tx.execute(Command::StrokeEnd { doc })?;
+            Ok(())
+        })
+    }
+
     fn gradient_example(&self, width: u32, height: u32, reverse: bool) -> Result<Vec<Session>> {
         let gradient = self.host().gradient().unwrap_or_else(|| std::sync::Arc::new(gimp_engine::Gradient::fg_to_bg()));
         // 分兩行:兩個 `host()` 鎖在同一個陳述式裡會互鎖。
@@ -971,3 +992,107 @@ fn new_layer(tx: &mut Tx, doc: gimp_engine::DocId, name: &str, at: LayerPosition
         .ok_or_else(|| EngineError::NotAllowed("the layer was not created".into()))
 }
 
+/// Spyrogimp 的參數,預設值同 `PatternParameters`。
+/// 未對齊:只有齒輪記法(沒有玩具組與視覺記法)、固定齒輪只有圓 / 多邊星 / 正弦 / 凸塊(沒有齒條、外框與選取)、
+/// 只用前景色的鉛筆描(沒有其他描邊工具、長漸層與路徑存檔)。
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Spyro {
+    /// 0 Spyrograph、1 Epitrochoid、2 Sine、3 Lissajous。
+    pub curve: u32,
+    /// 0 圓、1 多邊星、2 正弦、3 凸塊。
+    pub shape: u32,
+    pub outer_teeth: u32,
+    pub inner_teeth: u32,
+    /// 筆孔在內齒輪半徑上的位置(%)。
+    pub hole_percent: f32,
+    pub sides: u32,
+    pub morph: f32,
+    pub pattern_rotation: f32,
+    pub shape_rotation: f32,
+    pub equal_w_h: bool,
+    pub margin: f32,
+    pub width: f32,
+}
+
+impl Default for Spyro {
+    fn default() -> Self {
+        Self { curve: 0, shape: 0, outer_teeth: 96, inner_teeth: 36, hole_percent: 100.0, sides: 5, morph: 0.5, pattern_rotation: 0.0, shape_rotation: 0.0, equal_w_h: false, margin: 0.0, width: 1.0 }
+    }
+}
+
+/// `ComputedParameters` 與各 `CurveType.get_strokes`:折線的點(影像座標)。
+pub fn spyro_points(p: &Spyro, area: Rect) -> Vec<(f32, f32)> {
+    use std::f64::consts::{PI, TAU};
+    let (fixed, moving) = (u64::from(p.outer_teeth.max(1)), u64::from(p.inner_teeth.max(1)));
+    let gcd = |mut a: u64, mut b: u64| {
+        while b != 0 {
+            (a, b) = (b, a % b);
+        }
+        a
+    };
+    let lines = fixed / gcd(fixed, moving) * moving;
+    let petals = (lines / moving) as f64;
+    let margin = f64::from(p.margin);
+    let (x1, y1) = (f64::from(area.x) + margin, f64::from(area.y) + margin);
+    let (x2, y2) = (f64::from(area.x) + f64::from(area.w) - margin, f64::from(area.y) + f64::from(area.h) - margin);
+    let (mut hx, mut hy) = ((x2 - x1) / 2.0, (y2 - y1) / 2.0);
+    let (cx, cy) = ((x1 + x2) / 2.0, (y1 + y2) / 2.0);
+    if p.equal_w_h {
+        hx = hx.min(hy);
+        hy = hx;
+    }
+    let radians = |d: f32| f64::from(if d >= 0.0 { d } else { d + 360.0 }).to_radians();
+    let (turn, shape_turn) = (radians(p.pattern_rotation), radians(p.shape_rotation));
+    let (f, m) = (fixed as f64, moving as f64);
+    // 內齒輪半徑:外圈周長 = 齒數 × 齒寬。
+    let gear = TAU * hx.min(hy) / f * m / TAU;
+    let hole = f64::from(p.hole_percent) / 100.0 * gear;
+    let oangle_factor = TAU / f;
+    let iangle_factor = oangle_factor * match p.curve {
+        0 => -(f - m) / m,
+        1 => (f + m) / m,
+        _ => f / m,
+    };
+    let (sides, morph) = (f64::from(p.sides.max(3)), f64::from(p.morph));
+    let each = TAU / sides;
+    let half = each / 2.0;
+    let factor = |oangle: f64| {
+        let m0 = (oangle + shape_turn) % each;
+        let poly = |a: f64| half.cos() / (if a > half { each - a } else { a }).cos();
+        match p.shape {
+            1 => {
+                let f = poly(m0);
+                f - morph * (1.0 - f) * (1.0 + (sides - 3.0) * 2.0)
+            }
+            2 => 1.0 - morph * ((m0 * sides).cos() + 1.0),
+            3 => poly(m0) - morph * (1.0 - (m0 / 2.0 * sides).cos().abs()),
+            _ => 1.0,
+        }
+    };
+    let centre = |oangle: f64, dist: f64| {
+        let f = factor(oangle);
+        (cx + (hx - dist) * f * oangle.cos(), cy + (hy - dist) * f * oangle.sin())
+    };
+    // 點數上限,避免互質的大齒數拖住介面。
+    (0..=lines.min(200_000))
+        .map(|tooth| {
+            let t = tooth as f64;
+            let (x, y) = match p.curve {
+                2 => {
+                    let oangle = (t * oangle_factor + turn) % TAU;
+                    centre(oangle, gear + (t * iangle_factor).sin() * hole)
+                }
+                3 => {
+                    let oangle = (t * oangle_factor + turn + TAU / petals / 4.0) % TAU;
+                    (cx + hx * oangle.cos(), cy + hy * (t * iangle_factor).cos())
+                }
+                _ => {
+                    let iangle = (t * iangle_factor + turn) % TAU;
+                    let (x, y) = centre((t * oangle_factor + turn) % (2.0 * PI), gear);
+                    (x + hole * iangle.cos(), y + hole * iangle.sin())
+                }
+            };
+            (x as f32, y as f32)
+        })
+        .collect()
+}

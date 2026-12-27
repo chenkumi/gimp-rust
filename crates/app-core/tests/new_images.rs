@@ -63,3 +63,16 @@ fn curve_bend_grows_the_layer_by_the_bend() {
     assert_eq!((layer.size.w, layer.size.h), (65, 49));
     assert_eq!(layer.offset.y, -8);
 }
+
+/// 預設齒數 96 / 36:花樣在 lcm = 288 段後閉合,畫在新圖層上。
+#[test]
+fn spyrograph_draws_a_closed_pattern_on_a_new_layer() {
+    use app_core::scripts::{spyro_points, Spyro};
+    let points = spyro_points(&Spyro::default(), gimp_engine::Rect { x: 0, y: 0, w: 200, h: 200 });
+    assert_eq!(points.len(), 289);
+    assert!((points[0].0 - points[288].0).abs() < 1e-3 && (points[0].1 - points[288].1).abs() < 1e-3);
+    let white = gimp_engine::Rgba { r: 1.0, g: 1.0, b: 1.0, a: 1.0 };
+    let s = Session::new_blank((200, 200), Resolution::default(), Unit::Pixel, Some(white), PixelFormat::RGBA8, ColorSpace::SRGB, None);
+    assert!(s.run_script(Script::Spyrograph(Spyro::default())).is_empty());
+    assert_eq!(s.engine().document(s.doc_id()).unwrap().layers.len(), 2);
+}
