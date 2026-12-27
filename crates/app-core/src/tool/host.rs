@@ -146,6 +146,8 @@ pub struct ToolHost {
     overlay: Overlay,
     status: Option<&'static str>,
     overlay_gen: u64,
+    /// The overlay as the tool drew it, without the composition guides.
+    plain_overlay: Overlay,
     /// 覆蓋層尾端有幾條吸附指示線。
     indicators: usize,
     region: Option<RegionRequest>,
@@ -191,6 +193,7 @@ impl ToolHost {
             overlay: Overlay::empty(),
             status: None,
             overlay_gen: 0,
+            plain_overlay: Overlay::empty(),
             indicators: 0,
             region: None,
             cursor: CursorHint::Default,
@@ -484,7 +487,8 @@ impl ToolHost {
             self.status = s;
         }
         if let Some(o) = out.overlay {
-            self.overlay = o;
+            self.plain_overlay = o.clone();
+            self.overlay = self.composed(o);
             self.indicators = 0;
             self.overlay_gen += 1;
         }
@@ -1131,6 +1135,28 @@ impl ToolHost {
         self.registry.update_info(info);
     }
 
+    /// `overlay` plus the composition guides of a transform frame (the closed four-cornered outline), laid out in the
+    /// frame's perspective (`gimp_canvas_transform_guides`).
+    fn composed(&self, mut overlay: Overlay) -> Overlay {
+        let Some((_, options)) = self.option_values() else { return overlay };
+        let Some(Value::String(kind)) = options.get("guide") else { return overlay };
+        let frame = overlay.shapes.iter().find_map(|s| match s {
+            (OverlayStyle::Guide, OverlayShape::Polyline { points, closed: true }) if points.len() == 4 => Some([points[0], points[1], points[3], points[2]]),
+            _ => None,
+        });
+        // The frame's corners run around it; the lines are laid out on a square and mapped onto it.
+        const SIDE: f32 = 1000.0;
+        let square = [(0.0, 0.0), (SIDE, 0.0), (0.0, SIDE), (SIDE, SIDE)];
+        let Some(m) = frame.and_then(|f| crate::tool::builtin::quad_tool::homography(square, f)) else { return overlay };
+        let map = |(x, y): (f32, f32)| {
+            let w = m[6] * x + m[7] * y + 1.0;
+            ((m[0] * x + m[2] * y + m[4]) / w, (m[1] * x + m[3] * y + m[5]) / w)
+        };
+        let lines = crate::tool::builtin::crop_tool::guide_lines(kind, 0.0, 0.0, SIDE, SIDE);
+        overlay.shapes.extend(lines.into_iter().map(|(a, b)| (OverlayStyle::Guide, OverlayShape::Polyline { points: vec![map(a), map(b)], closed: false })));
+        overlay
+    }
+
     pub fn set_option(&mut self, name: &str, value: Value) -> Result<(), String> {
         let a = self.active.as_ref().ok_or_else(|| "no active tool".to_string())?;
         let spec = a.specs.iter().find(|s| s.param.name == name).ok_or_else(|| format!("unknown option: {name}"))?;
@@ -1157,6 +1183,10 @@ impl ToolHost {
         // A frozen value stays frozen until the interaction is over; the tool is told only about live changes.
         if !self.frozen.contains_key(name) {
             self.call(|t, env| t.option_changed(name, &value, env));
+        }
+        if name == "guide" {
+            self.overlay = self.composed(self.plain_overlay.clone());
+            self.overlay_gen += 1;
         }
         Ok(())
     }

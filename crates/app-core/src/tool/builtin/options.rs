@@ -113,6 +113,8 @@ pub(super) fn preview_options() -> Vec<ToolOptionSpec> {
     let own = [("show-preview", vec![Value::Bool(true)]), ("composited-preview", vec![Value::Bool(false)])];
     vec![
         spec("direction", "Direction", ParamType::String, Value::String("forward".into()), None, OptionWidget::Choice(directions), "Transform"),
+        // `gimptransformgridoptions.c` `grid-type`(這裡沿用矩形工具的那一組)。
+        spec("guide", "Guides", ParamType::String, Value::String("none".into()), None, OptionWidget::Choice(guide_choices()), "Transform"),
         spec("show-preview", "Show image preview", ParamType::Bool, Value::Bool(true), None, OptionWidget::Checkbox, "Transform"),
         shown_when(spec("preview-opacity", "Image opacity", ParamType::Float, Value::Float(100.0), Some((0.0, 100.0)), OptionWidget::Slider, "Transform"), own),
         shown_when(spec("composited-preview", "Composited preview", ParamType::Bool, Value::Bool(false), None, OptionWidget::Checkbox, "Transform"), shown),
@@ -986,8 +988,8 @@ mod tests {
 }
 
 /// Crop: GIMP `gimpcropoptions.c` `delete-pixels` (FALSE). Not here: `allow-growing` (the crop frame is the selection,
-/// which cannot leave the image), "Selected layers only" and "Fill with" (they need to resize one layer), the highlight
-/// and the rectangle options.
+/// which cannot leave the image), "Selected layers only" and "Fill with" (they need to resize one layer) and the
+/// rectangle options.
 pub fn crop_options() -> Vec<ToolOptionSpec> {
     // `gimpcropoptions.c` (`allow-growing` FALSE) and `gimprectangleoptions.c` (`guide` none).
     let guides = guide_choices();
@@ -1001,7 +1003,8 @@ pub fn crop_options() -> Vec<ToolOptionSpec> {
         spec("allow-growing", "Allow growing", ParamType::Bool, Value::Bool(false), None, OptionWidget::Checkbox, "Crop"),
         spec("guide", "Guides", ParamType::String, Value::String("none".into()), None, OptionWidget::Choice(guides), "Crop"),
         spec("shrink-merged", "Shrink merged", ParamType::Bool, Value::Bool(false), None, OptionWidget::Checkbox, "Crop"),
-        spec("highlight-opacity", "Highlight opacity", ParamType::Float, Value::Float(0.5), Some((0.0, 1.0)), OptionWidget::Slider, "Crop"),
+        spec("highlight", "Highlight", ParamType::Bool, Value::Bool(true), None, OptionWidget::Checkbox, "Crop"),
+        shown_when(spec("highlight-opacity", "Highlight opacity", ParamType::Float, Value::Float(0.5), Some((0.0, 1.0)), OptionWidget::Slider, "Crop"), [("highlight", vec![Value::Bool(true)])]),
         spec("layer-only", "Selected layers only", ParamType::Bool, Value::Bool(false), None, OptionWidget::Checkbox, "Crop"),
         spec("fill-type", "Fill with", ParamType::String, Value::String("transparent".into()), None, OptionWidget::Choice(fills), "Crop"),
     ];

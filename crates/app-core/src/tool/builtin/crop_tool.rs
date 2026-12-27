@@ -304,10 +304,10 @@ impl CropTool {
     fn overlay(&self, env: &ToolEnv) -> Overlay {
         let Some(s) = self.frame.map(normalized) else { return Overlay::empty() };
         let (x0, y0, x1, y1) = (s[0] as f32, s[1] as f32, s[2] as f32, s[3] as f32);
-        let mut shapes = vec![
-            (OverlayStyle::Guide, OverlayShape::Shade { keep: ((x0, y0), (x1, y1)), opacity: env.options.float("highlight-opacity").unwrap_or(0.5) as f32 }),
-            (OverlayStyle::Rubber, OverlayShape::Rect { from: (x0, y0), to: (x1, y1) }),
-        ];
+        let mut shapes = vec![(OverlayStyle::Rubber, OverlayShape::Rect { from: (x0, y0), to: (x1, y1) })];
+        if env.options.bool("highlight").unwrap_or(true) {
+            shapes.insert(0, (OverlayStyle::Guide, OverlayShape::Shade { keep: ((x0, y0), (x1, y1)), opacity: env.options.float("highlight-opacity").unwrap_or(0.5) as f32 }));
+        }
         if let Some(Value::String(kind)) = env.options.get("guide") {
             shapes.extend(guide_lines(kind, x0, y0, x1, y1).into_iter().map(|(a, b)| {
                 (OverlayStyle::Guide, OverlayShape::Polyline { points: vec![a, b], closed: false })
