@@ -262,7 +262,7 @@
 - [ ] ASCII art(P3・S)
 - [ ] G3 傳真(P3・S)
 - [ ] Windows 捷徑 / .desktop(P3・S)
-- [ ] GIMP 筆刷與圖樣的匯出(.gbr / .gih / .pat)(P3・S)
+- [x] GIMP 筆刷與圖樣的匯出(.gbr / .gih / .pat)(P3・S) — 檔案 > 匯出 支援三種;GIH 固定一層一格、一維、random;名稱與間距用預設值
 - [x] OpenRaster(.ora)匯入與匯出(P2・M)
 - [x] PFM(P3・S)
 - [ ] Krita(.kra)匯入(P3・S)

@@ -39,13 +39,13 @@ pub use import::{inspect_import, ImportInfo};
 pub use print::PrintImage;
 
 fn builtin_formats() -> Vec<Arc<dyn FileFormat>> {
-    use simple_formats::{AniFormat, CurFormat, RawFormat, IcoFormat, PamFormat, PbmFormat, PfmFormat, PgmFormat, PpmFormat, QoiFormat, TgaFormat};
+    use simple_formats::{AniFormat, CurFormat, DataExport, DataKind, RawFormat, IcoFormat, PamFormat, PbmFormat, PfmFormat, PgmFormat, PpmFormat, QoiFormat, TgaFormat};
     vec![
         Arc::new(png_format::PngFormat), Arc::new(raster_formats::JpegFormat), Arc::new(raster_formats::WebpFormat),
         Arc::new(bmp_format::BmpFormat), Arc::new(tiff_format::TiffFormat), Arc::new(gif_format::GifFormat),
         Arc::new(psd_format::PsdFormat), Arc::new(psd_format::PsbFormat), Arc::new(xcf::XcfFormat), Arc::new(ora_format::OraFormat), Arc::new(pcx_format::PcxFormat), Arc::new(pcx_format::DcxFormat), Arc::new(dds_format::DdsFormat), Arc::new(svg_format::SvgFormat), Arc::new(exr_format::ExrFormat), Arc::new(pdf_format::PdfFormat), Arc::new(jp2_format::Jp2Format), Arc::new(jxl_format::JxlFormat), Arc::new(avif_format::AvifFormat), Arc::new(heif_format::HeicFormat),
         Arc::new(xcf_compressed::CompressedXcf(xcf_compressed::Compression::Gzip)), Arc::new(xcf_compressed::CompressedXcf(xcf_compressed::Compression::Bzip2)), Arc::new(xcf_compressed::CompressedXcf(xcf_compressed::Compression::Xz)),
-        Arc::new(TgaFormat), Arc::new(QoiFormat), Arc::new(PbmFormat), Arc::new(PgmFormat), Arc::new(PpmFormat), Arc::new(PamFormat), Arc::new(PfmFormat), Arc::new(IcoFormat), Arc::new(CurFormat), Arc::new(AniFormat), Arc::new(RawFormat),
+        Arc::new(TgaFormat), Arc::new(QoiFormat), Arc::new(PbmFormat), Arc::new(PgmFormat), Arc::new(PpmFormat), Arc::new(PamFormat), Arc::new(PfmFormat), Arc::new(IcoFormat), Arc::new(CurFormat), Arc::new(AniFormat), Arc::new(DataExport(DataKind::Brush)), Arc::new(DataExport(DataKind::Pipe)), Arc::new(DataExport(DataKind::Pattern)), Arc::new(RawFormat),
     ]
 }
 
@@ -96,6 +96,9 @@ pub fn file_formats() -> Vec<FormatEntry> {
                 "cur" => "Microsoft Windows cursor",
                 "ani" => "Microsoft Windows animated cursor",
                 "raw" => "Raw image data",
+                "gbr" => "GIMP brush",
+                "gih" => "GIMP brush (animated)",
+                "pat" => "GIMP pattern",
                 _ => "Image",
             },
             extensions: f.extensions().iter().map(|e| (*e).to_owned()).collect(),

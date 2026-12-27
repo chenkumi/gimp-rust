@@ -154,6 +154,132 @@ fn save_pfm(input: &SaveInput<'_>) -> Result<Vec<u8>> {
     Ok(out)
 }
 
+// ───────────────────────── GIMP 筆刷與圖樣 ─────────────────────────
+
+/// 只匯出的 `.gbr` / `.gih` / `.pat`(匯入走資源清單)。寫法對照 `gimpbrush-save.c`、`gimpbrushpipe-save.c`、
+/// `gimppattern-save.c` 與 `file-data-gbr.c`(灰階影像是遮罩:疊在白上再反相)。
+///
+/// 未對齊:GIMP 的 `.gih` 匯出對話框可設多維排列與選取方式,這裡固定一層一格、一維、`random`。
+pub struct DataExport(pub DataKind);
+
+#[derive(Clone, Copy, PartialEq)]
+pub enum DataKind {
+    Brush,
+    Pipe,
+    Pattern,
+}
+
+fn data_header(out: &mut Vec<u8>, name: &str, version: u32, size: (u32, u32), bytes: u32, magic: &[u8; 4], spacing: Option<u32>) {
+    let header = if spacing.is_some() { 28 } else { 24 } + name.len() as u32 + 1;
+    for v in [header, version, size.0, size.1, bytes] {
+        out.extend(v.to_be_bytes());
+    }
+    out.extend(magic);
+    if let Some(spacing) = spacing {
+        out.extend(spacing.to_be_bytes());
+    }
+    out.extend(name.as_bytes());
+    out.push(0);
+}
+
+fn brush(out: &mut Vec<u8>, name: &str, spacing: u32, (w, h): (u32, u32), rgba: &[u8], gray: bool) {
+    data_header(out, name, 2, (w, h), if gray { 1 } else { 4 }, b"GIMP", Some(spacing));
+    if gray {
+        out.extend(rgba.chunks_exact(4).map(|p| 255 - ((u32::from(p[0]) * u32::from(p[3]) + 255 * (255 - u32::from(p[3])) + 127) / 255) as u8));
+    } else {
+        out.extend_from_slice(rgba);
+    }
+}
+
+impl FileFormat for DataExport {
+    fn name(&self) -> &str {
+        match self.0 {
+            DataKind::Brush => "gbr",
+            DataKind::Pipe => "gih",
+            DataKind::Pattern => "pat",
+        }
+    }
+    fn extensions(&self) -> &[&str] {
+        match self.0 {
+            DataKind::Brush => &["gbr"],
+            DataKind::Pipe => &["gih"],
+            DataKind::Pattern => &["pat"],
+        }
+    }
+    fn probe(&self, _header: &[u8]) -> bool {
+        false
+    }
+    fn capabilities(&self) -> FormatCapabilities {
+        FormatCapabilities::default()
+    }
+    fn can_read(&self) -> bool {
+        false
+    }
+    fn can_write(&self) -> bool {
+        true
+    }
+    fn load(&self, _source: &mut dyn Read, _path_hint: Option<&Path>) -> Result<LoadedImage> {
+        Err(err("brushes and patterns are imported from their dialogs"))
+    }
+    /// 選項 `description`(名稱)與 `spacing`(筆刷間距百分比);預設值同 GIMP。
+    fn save(&self, input: &SaveInput<'_>, sink: &mut dyn Write, options: &Args) -> Result<()> {
+        let name = match options.get("description") {
+            Some(Value::String(s)) if !s.is_empty() => s.as_str(),
+            _ => match self.0 {
+                DataKind::Brush => "GIMP Brush",
+                DataKind::Pipe => "GIMP Brush Pipe",
+                DataKind::Pattern => "GIMP Pattern",
+            },
+        };
+        let spacing = match options.get("spacing") {
+            Some(Value::Int(v)) => (*v).clamp(1, 1000) as u32,
+            _ if self.0 == DataKind::Pipe => 20,
+            _ => 10,
+        };
+        let gray = input.info.format.is_gray();
+        let mut out = Vec::new();
+        match self.0 {
+            DataKind::Brush => {
+                let (w, h, rgba) = flattened_rgba8(input)?;
+                brush(&mut out, name, spacing, (w, h), &rgba, gray);
+            }
+            DataKind::Pattern => {
+                let (w, h, rgba) = flattened_rgba8(input)?;
+                let alpha = !crate::raster_formats::exports_without_alpha(input.info);
+                let bytes = if gray { 1 } else { 3 } + u32::from(alpha);
+                data_header(&mut out, name, 1, (w, h), bytes, b"GPAT", None);
+                for p in rgba.chunks_exact(4) {
+                    out.extend_from_slice(&p[..if gray { 1 } else { 3 }]);
+                    if alpha {
+                        out.push(p[3]);
+                    }
+                }
+            }
+            DataKind::Pipe => {
+                let size = input.info.size;
+                let mut cells = Vec::new();
+                let mut count = 0;
+                for l in input.info.layers.iter().filter(|l| !l.floating) {
+                    // 只取落在影像內的部分。
+                    let (w, _, rgba) = to_rgba8((input.read_layer)(Some(l.id))?)?;
+                    let (x0, y0) = ((-l.offset.x).max(0), (-l.offset.y).max(0));
+                    let (x1, y1) = ((l.size.w as i32).min(size.w as i32 - l.offset.x), (l.size.h as i32).min(size.h as i32 - l.offset.y));
+                    if x1 <= x0 || y1 <= y0 {
+                        continue;
+                    }
+                    let cut: Vec<u8> = (y0..y1).flat_map(|y| rgba[(y as usize * w as usize + x0 as usize) * 4..][..(x1 - x0) as usize * 4].iter().copied()).collect();
+                    brush(&mut cells, &l.name, spacing, ((x1 - x0) as u32, (y1 - y0) as u32), &cut, gray);
+                    count += 1;
+                }
+                out = std::format!("{name}\n{count} ncells:{count} cellwidth:{} cellheight:{} step:1 dim:1 cols:1 rows:1 placement:constant rank0:{count} sel0:random\n", size.w, size.h).into_bytes();
+                out.extend(cells);
+            }
+        }
+        sink.write_all(&out)?;
+        Ok(())
+    }
+}
+
 // ───────────────────────── Raw data ─────────────────────────
 
 /// 沒有表頭的像素資料:大小與排列由匯入選項 `width`、`height`(預設 350,GIMP 的 `PREVIEW_SIZE`)、`offset`、

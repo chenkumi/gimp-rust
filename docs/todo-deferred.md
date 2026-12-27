@@ -128,7 +128,7 @@
 - [ ] 6-29 〔阻礙〕PostScript / EPS(P3・S)
 - [ ] 6-31 〔缺樣本〕Cineon / DPX(P3・S)
 - [x] 6-45 Raw data(P3・S) — 8 / 16 位元灰階與 RGB(A);32 位元、565、低位元灰階、索引色、分面排列不支援
-- [ ] 6-51 GIMP 筆刷與圖樣的匯出(.gbr / .gih / .pat)(P3・S)
+- [x] 6-51 GIMP 筆刷與圖樣的匯出(.gbr / .gih / .pat)(P3・S) — 檔案 > 匯出 支援三種;GIH 固定一層一格、一維、random;名稱與間距用預設值
 - [x] 6-53 PFM(P3・S)
 - [ ] 6-54 〔缺樣本〕Krita(.kra)匯入(P3・S)
 

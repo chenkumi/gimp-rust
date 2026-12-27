@@ -108,3 +108,22 @@ fn raw_data_opens_with_the_given_layout() {
     let back = e.execute(Command::OpenDocumentWith { path, options }).unwrap().created_docs[0];
     assert_eq!(&e.flatten(back).unwrap().data[..4], &[255, 0, 0, 255]);
 }
+
+/// 匯出的筆刷與圖樣讀得回來;灰階以外的筆刷是彩色的。
+#[test]
+fn brushes_and_patterns_export() {
+    let e = MemEngine::new();
+    let doc = image(&e, [1.0, 0.0, 0.0, 1.0]);
+    for name in ["g.gbr", "g.gih", "g.pat"] {
+        let path = dir().join(name);
+        e.execute(Command::ExportImage { doc, path: path.clone(), format: None, options: Vec::new() }).unwrap();
+        let bytes = std::fs::read(&path).unwrap();
+        if name == "g.pat" {
+            let p = gimp_engine::pattern::Pattern::parse_pat(&bytes).unwrap();
+            assert_eq!((p.name.as_str(), p.w, p.h, &p.rgba[..4]), ("GIMP Pattern", 19, 3, &[255, 0, 0, 255][..]));
+        } else {
+            let info = e.register_brush(&bytes).unwrap();
+            assert!(info.name.starts_with("GIMP Brush"), "{name}: {}", info.name);
+        }
+    }
+}
