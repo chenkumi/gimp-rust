@@ -333,7 +333,7 @@
 - [ ] 文字:字級單位、外框寬度單位(P3・S)
 - [x] 油漆桶:線稿的來源選擇(P3・S)
 - [x] 漸層:Shapeburst 距離度量(曼哈頓、棋盤;目前只有歐氏)(P3・S)
-- [ ] 油漆桶:Stroke borders 可選描邊工具(目前固定鉛筆)(P3・S)
+- [x] 油漆桶:Stroke borders 可選描邊工具(目前固定鉛筆)(P3・S) — 鉛筆或畫筆;GIMP 還能選其他繪畫工具
 - [ ] 3D 變形:Unified interaction 開關(P3・S)
 - [ ] 放大鏡:Auto-resize window(P3・S) — 不做:GIMP 的選項是讓影像視窗跟著縮放改大小;本程式是單一視窗加分頁,沒有各影像的視窗
 

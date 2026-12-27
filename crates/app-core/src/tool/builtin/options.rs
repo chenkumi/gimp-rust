@@ -171,7 +171,8 @@ pub fn bucket_fill_options() -> Vec<ToolOptionSpec> {
     v.push(line(spec("line-art-feather", "Feather edges", ParamType::Bool, Value::Bool(false), None, OptionWidget::Checkbox, "Line art")));
     v.push(shown_when(spec("line-art-feather-radius", "Radius", ParamType::Float, Value::Float(10.0), Some((0.0, 100.0)), OptionWidget::Slider, "Line art"), [("fill-area", vec![text("line-art")]), ("line-art-feather", vec![Value::Bool(true)])]));
     // GIMP's default stroke tool is the pencil; choosing another tool is not offered.
-    v.push(line(spec("line-art-stroke-border", "Stroke borders with the pencil", ParamType::Bool, Value::Bool(false), None, OptionWidget::Checkbox, "Line art")));
+    v.push(line(spec("line-art-stroke-border", "Stroke borders", ParamType::Bool, Value::Bool(false), None, OptionWidget::Checkbox, "Line art")));
+    v.push(shown_when(spec("line-art-stroke-tool", "Stroke tool", ParamType::String, text("pencil"), None, choice(&[("pencil", "Pencil"), ("paintbrush", "Paintbrush")]), "Line art"), [("fill-area", vec![text("line-art")]), ("line-art-stroke-border", vec![Value::Bool(true)])]));
     v.push(line(spec("fill-color-as-line-art", "Manual closure in fill layer", ParamType::Bool, Value::Bool(false), None, OptionWidget::Checkbox, "Line art")));
     v.push(shown_when(spec("fill-color-as-line-art-threshold", "Threshold", ParamType::Float, Value::Float(15.0), Some((0.0, 255.0)), OptionWidget::Slider, "Line art"), [("fill-area", vec![text("line-art")]), ("fill-color-as-line-art", vec![Value::Bool(true)])]));
     v

@@ -376,7 +376,10 @@ impl ToolHost {
         let effective = self.effective_options(&id);
         let options = &effective;
         let query: &dyn ToolQuery = &*self.query;
-        let pencil = self.options(&ToolId::new(super::builtin::paint::PENCIL)).cloned();
+        // Bucket Fill's *Stroke borders* paints with the pencil or the paintbrush (`line-art-stroke-tool`).
+        let brush = matches!(options.get("line-art-stroke-tool"), Some(Value::String(s)) if s == "paintbrush");
+        let stroke_tool = if brush { super::builtin::paint::PAINTBRUSH } else { super::builtin::paint::PENCIL };
+        let pencil = self.options(&ToolId::new(stroke_tool)).cloned();
         let env = ToolEnv {
             view: self.view,
             doc: data.doc,
