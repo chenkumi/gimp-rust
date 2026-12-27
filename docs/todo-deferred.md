@@ -121,7 +121,7 @@
 - [x] 6-15 APNG(P3・S) — 讀取(每格一個圖層);GIMP 沒有 APNG 匯出
 - [ ] 6-17 〔缺樣本〕MPO(P3・S)
 - [ ] 6-18 〔缺樣本〕ICNS(P3・S)
-- [ ] 6-19 Windows 游標(CUR / ANI)(P3・S)
+- [x] 6-19 Windows 游標(CUR / ANI)(P3・S) — 熱點記在圖層名稱的 hot:x,y
 - [ ] 6-25 〔缺樣本〕FITS(P3・S)
 - [ ] 6-26 〔缺樣本〕DICOM(P3・S)
 - [ ] 6-27 〔缺樣本〕PSP(P3・S)

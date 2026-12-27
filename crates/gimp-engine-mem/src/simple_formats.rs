@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
-//! TGA、QOI、PNM、PFM、ICO:實作 `FileFormat`。
+//! TGA、QOI、PNM、PFM、ICO、CUR、ANI:實作 `FileFormat`。
 //!
 //! 行為對照 GIMP `plug-ins/common/file-tga.c`(`ReadImage`、`export_image`:alpha 位元數的判定、預設 RLE 與
 //! 左下原點、TRUEVISION 檔尾)、`file-qoi.c`、`file-pnm.c`(匯出預設 raw)、`plug-ins/file-ico/ico-load.c`
@@ -9,7 +9,9 @@
 //! - 灰階檔(TGA、PGM、PAM)開成 RGB 文件,與 PNG / JPEG 載入器一致;
 //! - TGA 匯出索引色影像時寫成全彩;
 //! - PBM 匯出以亮度 128 為界,不做 GIMP 轉成 1 位元索引色時的抖色;
-//! - ICO 匯出固定 32 位元(GIMP 依色數選 1 / 4 / 8 / 32 並可在對話框改);不讀寫游標(CUR / ANI)。
+//! - ICO / CUR 匯出固定 32 位元(GIMP 依色數選 1 / 4 / 8 / 32 並可在對話框改);
+//! - 游標熱點記在圖層名稱結尾的 `hot:x,y`(GIMP 記在圖層 parasite,匯出對話框可改);
+//! - ANI 不讀寫名稱與作者(`INAM` / `IART`),不讀 `rate` / `seq `(GIMP 同樣略過)。
 
 use std::io::{Read, Write};
 use std::path::Path;
@@ -93,6 +95,8 @@ file_format!(PpmFormat, "ppm", &["ppm", "pnm"], |h| pnm_magic(h, b'3', b'6'), lo
 file_format!(PamFormat, "pam", &["pam"], |h| pnm_magic(h, b'7', b'7'), load_pnm, |i, o| save_pnm(i, o, Pnm::Any));
 file_format!(PfmFormat, "pfm", &["pfm"], |h| pnm_magic(h, b'F', b'f'), load_pfm, |i, _| save_pfm(i));
 file_format!(IcoFormat, "ico", &["ico"], |h| h.starts_with(&[0, 0, 1, 0]), load_ico, save_ico);
+file_format!(CurFormat, "cur", &["cur"], |h| h.starts_with(&[0, 0, 2, 0]), load_ico, save_cur);
+file_format!(AniFormat, "ani", &["ani"], |h| h.starts_with(b"RIFF") && h.get(8..12) == Some(b"ACON".as_slice()), load_ani, save_ani);
 
 // ───────────────────────── PFM ─────────────────────────
 
@@ -503,6 +507,7 @@ struct Icon {
     h: u32,
     bits: u32,
     rgba: Vec<u8>,
+    hot: Option<(u32, u32)>,
 }
 
 fn load_ico(bytes: &[u8]) -> Result<LoadedImage> {
@@ -518,7 +523,12 @@ fn load_ico(bytes: &[u8]) -> Result<LoadedImage> {
         let entry = 6 + n * 16;
         let (size, offset) = (u32_at(bytes, entry + 8).ok_or_else(short)? as usize, u32_at(bytes, entry + 12).ok_or_else(short)? as usize);
         let data = bytes.get(offset..offset.saturating_add(size)).ok_or_else(short)?;
-        icons.push(if data.starts_with(b"\x89PNG") { png_icon(data)? } else { dib_icon(data)? });
+        let mut icon = if data.starts_with(b"\x89PNG") { png_icon(data)? } else { dib_icon(data)? };
+        // 游標的目錄項目在「色版數、位元數」的位置放熱點。
+        if bytes[2] == 2 {
+            icon.hot = Some((u16_at(bytes, entry + 4).ok_or_else(short)?, u16_at(bytes, entry + 6).ok_or_else(short)?));
+        }
+        icons.push(icon);
     }
     // 大的、色深高的在上面。
     icons.sort_by(|a, b| (b.w, b.h, b.bits).cmp(&(a.w, a.h, a.bits)));
@@ -529,7 +539,10 @@ fn load_ico(bytes: &[u8]) -> Result<LoadedImage> {
         .enumerate()
         .map(|(n, i)| {
             let mut layer = single_layer(Size { w: i.w, h: i.h }, i.rgba, true, None, None).layers.remove(0);
-            layer.name = std::format!("Icon #{} ({}x{}, {}-bit)", n + 1, i.w, i.h, i.bits);
+            layer.name = match i.hot {
+                Some((x, y)) => std::format!("Cursor #{} ({}x{}, {}-bit) hot:{x},{y}", n + 1, i.w, i.h, i.bits),
+                None => std::format!("Icon #{} ({}x{}, {}-bit)", n + 1, i.w, i.h, i.bits),
+            };
             layer.offset = Point { x: 0, y: 0 };
             layer
         })
@@ -553,7 +566,7 @@ fn png_icon(data: &[u8]) -> Result<Icon> {
         png::ColorType::GrayscaleAlpha => buf.chunks_exact(2).flat_map(|p| [p[0], p[0], p[0], p[1]]).collect(),
         png::ColorType::Indexed => return Err(err("indexed PNG was not expanded")),
     };
-    Ok(Icon { w: frame.width, h: frame.height, bits: 32, rgba })
+    Ok(Icon { w: frame.width, h: frame.height, bits: 32, rgba, hot: None })
 }
 
 /// `BITMAPINFOHEADER` + 色表 + XOR 圖(由下往上)+ 1 位元 AND 遮罩。
@@ -596,13 +609,26 @@ fn dib_icon(data: &[u8]) -> Result<Icon> {
             rgba[(y * w as usize + x) * 4..][..4].copy_from_slice(&[bgr[2], bgr[1], bgr[0], a]);
         }
     }
-    Ok(Icon { w, h, bits, rgba })
+    Ok(Icon { w, h, bits, rgba, hot: None })
 }
 
 /// 每個頂層圖層一個圖示(最上層第一個);每邊最多 256 像素。
+/// 圖層名稱結尾的 `hot:x,y`,沒有就是左上角。
+fn hot_spot(name: &str) -> (u16, u16) {
+    name.rsplit_once("hot:").and_then(|(_, v)| v.trim().split_once(',')).and_then(|(x, y)| Some((x.parse().ok()?, y.parse().ok()?))).unwrap_or((0, 0))
+}
+
 fn save_ico(input: &SaveInput<'_>, _options: &Args) -> Result<Vec<u8>> {
+    icon_file(input, &input.info.layers.iter().filter(|l| !l.floating).collect::<Vec<_>>(), false)
+}
+
+fn save_cur(input: &SaveInput<'_>, _options: &Args) -> Result<Vec<u8>> {
+    icon_file(input, &input.info.layers.iter().filter(|l| !l.floating).collect::<Vec<_>>(), true)
+}
+
+fn icon_file(input: &SaveInput<'_>, layers: &[&gimp_engine::LayerInfo], cursor: bool) -> Result<Vec<u8>> {
     let mut icons = Vec::new();
-    for l in input.info.layers.iter().filter(|l| !l.floating) {
+    for l in layers {
         let (w, h, rgba) = to_rgba8((input.read_layer)(Some(l.id))?)?;
         if w > 256 || h > 256 {
             return Err(err("icons are limited to 256 pixels per side"));
@@ -636,21 +662,90 @@ fn save_ico(input: &SaveInput<'_>, _options: &Args) -> Result<Vec<u8>> {
             }
             dib
         };
-        icons.push((w, h, data));
+        icons.push((w, h, data, if cursor { hot_spot(&l.name) } else { (1, 32) }));
     }
     if icons.is_empty() || icons.len() > 256 {
         return Err(err("an icon file needs between 1 and 256 layers"));
     }
-    let mut out = vec![0, 0, 1, 0];
+    let mut out = vec![0, 0, if cursor { 2 } else { 1 }, 0];
     out.extend_from_slice(&(icons.len() as u16).to_le_bytes());
     let mut offset = 6 + icons.len() * 16;
-    for (w, h, data) in &icons {
-        // 256 寫成 0。
-        out.extend_from_slice(&[*w as u8, *h as u8, 0, 0, 1, 0, 32, 0]);
+    for (w, h, data, (a, b)) in &icons {
+        // 256 寫成 0。圖示放色版數與位元數,游標放熱點。
+        out.extend_from_slice(&[*w as u8, *h as u8, 0, 0]);
+        out.extend_from_slice(&a.to_le_bytes());
+        out.extend_from_slice(&b.to_le_bytes());
         out.extend_from_slice(&(data.len() as u32).to_le_bytes());
         out.extend_from_slice(&(offset as u32).to_le_bytes());
         offset += data.len();
     }
     icons.iter().for_each(|i| out.extend_from_slice(&i.2));
+    Ok(out)
+}
+
+// ───────────────────────── ANI ─────────────────────────
+
+/// `ani_load_image`:`LIST fram` 裡每個 `icon` 是一個完整的游標檔,第一格在最上面;預設速度(jiffy = 1/60 秒)寫進名稱。
+fn load_ani(bytes: &[u8]) -> Result<LoadedImage> {
+    let short = || err("the ANI file is truncated");
+    let u32_at = |i: usize| bytes.get(i..i + 4).map(|v| u32::from_le_bytes([v[0], v[1], v[2], v[3]]));
+    let (mut at, mut rate, mut layers, mut size) = (12, 0, Vec::new(), Size { w: 1, h: 1 });
+    while let (Some(id), Some(len)) = (bytes.get(at..at + 4), u32_at(at + 4)) {
+        // `LIST` 只多一個型別欄,裡面的區塊照常往下讀。
+        if id == b"LIST" {
+            at += 12;
+            continue;
+        }
+        let data = bytes.get(at + 8..(at + 8).saturating_add(len as usize)).ok_or_else(short)?;
+        if id == b"anih" {
+            rate = u32_at(at + 8 + 28).ok_or_else(short)?;
+        } else if id == b"icon" {
+            let image = load_ico(data)?;
+            size = Size { w: size.w.max(image.size.w), h: size.h.max(image.size.h) };
+            layers.extend(image.layers);
+            if layers.len() > 1024 {
+                return Err(err("the ANI file has too many frames"));
+            }
+        }
+        at += 8 + len as usize + len as usize % 2;
+    }
+    if layers.is_empty() {
+        return Err(err("the ANI file has no frames"));
+    }
+    // 速度 0 在 Windows 播不出來:用預設值(`ANI_DEFAULT_JIF_RATE`)。
+    let ms = u64::from(if rate == 0 { 8 } else { rate.min(i32::MAX as u32 / 100) }) * 1000 / 60;
+    for (n, layer) in layers.iter_mut().enumerate() {
+        let hot = hot_spot(&layer.name);
+        layer.name = std::format!("Cursor Frame #{} ({ms}ms) hot:{},{}", n + 1, hot.0, hot.1);
+    }
+    let mut out = single_layer(size, Vec::new(), true, None, None);
+    out.layers = layers;
+    Ok(out)
+}
+
+/// 每個圖層一格;速度取最上面圖層名稱的 `(Nms)`。
+fn save_ani(input: &SaveInput<'_>, _options: &Args) -> Result<Vec<u8>> {
+    let layers: Vec<_> = input.info.layers.iter().filter(|l| !l.floating).collect();
+    let rate = layers.first().and_then(|l| crate::gif_format::delay_tag(&l.name)).map_or(8, |ms| ((u64::from(ms) * 60 + 500) / 1000).clamp(1, i32::MAX as u64 / 100) as u32);
+    let chunk = |out: &mut Vec<u8>, id: &[u8; 4], data: &[u8]| {
+        out.extend_from_slice(id);
+        out.extend_from_slice(&(data.len() as u32).to_le_bytes());
+        out.extend_from_slice(data);
+        if data.len() % 2 == 1 {
+            out.push(0);
+        }
+    };
+    let mut frames = b"fram".to_vec();
+    for l in &layers {
+        chunk(&mut frames, b"icon", &icon_file(input, &[l], true)?);
+    }
+    let count = layers.len() as u32;
+    // `AniFileHeader`:大小、格數、步數、四個保留欄、速度、旗標(1 = 圖示格式)。
+    let header: Vec<u8> = [36, count, count, 0, 0, 0, 0, rate, 1].iter().flat_map(|v: &u32| v.to_le_bytes()).collect();
+    let mut body = b"ACON".to_vec();
+    chunk(&mut body, b"anih", &header);
+    chunk(&mut body, b"LIST", &frames);
+    let mut out = Vec::new();
+    chunk(&mut out, b"RIFF", &body);
     Ok(out)
 }

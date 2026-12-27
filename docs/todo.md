@@ -230,7 +230,7 @@
 - [ ] MNG(P3・S)
 - [ ] MPO(P3・S)
 - [ ] ICNS(P3・S)
-- [ ] Windows 游標(CUR / ANI)(P3・S)
+- [x] Windows 游標(CUR / ANI)(P3・S) — 熱點記在圖層名稱的 hot:x,y
 - [ ] XPM(P3・S)
 - [ ] XBM(P3・S)
 - [ ] XWD(P3・S)

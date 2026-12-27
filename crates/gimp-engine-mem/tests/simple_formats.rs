@@ -78,3 +78,20 @@ fn pfm_keeps_linear_float_values() {
     // sRGB 0.5(存成 128)的線性光。
     assert!((f[0] - 1.0).abs() < 1e-6 && (f[1] - 0.2158605).abs() < 1e-4 && f[2] == 0.0, "{f:?}");
 }
+
+/// 游標的熱點記在圖層名稱;ANI 每層一格,速度寫進名稱。
+#[test]
+fn cursors_keep_their_hot_spot() {
+    let e = MemEngine::new();
+    let doc = image(&e, [1.0, 0.0, 0.0, 1.0]);
+    let layer = e.document(doc).unwrap().layers[0].id;
+    let patch = gimp_engine::command::LayerPatch { name: Some("Arrow (100ms) hot:2,1".into()), ..Default::default() };
+    e.execute(Command::SetLayer { doc, layer, patch }).unwrap();
+    for (name, expected) in [("e.cur", "Cursor #1 (19x3, 32-bit) hot:2,1"), ("e.ani", "Cursor Frame #1 (100ms) hot:2,1")] {
+        let path = dir().join(name);
+        e.execute(Command::ExportImage { doc, path: path.clone(), format: None, options: Vec::new() }).unwrap();
+        let back = e.execute(Command::OpenDocument { path }).unwrap().created_docs[0];
+        assert_eq!(e.document(back).unwrap().layers[0].name, expected, "{name}");
+        assert_eq!(&e.flatten(back).unwrap().data[..4], &[255, 0, 0, 255], "{name}");
+    }
+}
