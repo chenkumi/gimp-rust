@@ -188,8 +188,9 @@ pub struct CanvasRenderer {
     guides: (Vec<Vec<(f32, f32)>>, Vec<(f32, f32, f32)>),
     /// The image grid when shown: style (0 intersections, 1 dots, 2.. lines), x / y spacing, x / y offset.
     grid: Option<[f32; 5]>,
-    /// The grid's colour as `0xRRGGBB`.
+    /// The grid's colour as `0xRRGGBB`, and the colour between the dashes of a double dash.
     grid_color: u32,
+    grid_bgcolor: u32,
     /// The transparency checkerboard: the two greys and the size in screen pixels (GIMP's default: mid-tone, medium).
     checks: Option<[f32; 7]>,
     /// View > Display Filters: kind and its parameter (see `display_filter` in the tile shader).
@@ -469,7 +470,8 @@ impl GpuRenderer for CanvasRenderer {
                 self.touch();
             }
             "grid" => {
-                self.grid_color = value.as_ref().and_then(|v| v.get(5)).and_then(JsonValue::as_u64).unwrap_or(0) as u32;
+                let part = |i: usize, default: u64| value.as_ref().and_then(|v| v.get(i)).and_then(JsonValue::as_u64).unwrap_or(default) as u32;
+                (self.grid_color, self.grid_bgcolor) = (part(5, 0), part(6, 0xff_ffff));
                 self.grid = value.and_then(|v| {
                     let a = v.as_array()?;
                     let f = |i: usize| a.get(i).and_then(JsonValue::as_f64).map(|x| x as f32);
@@ -710,8 +712,25 @@ impl GpuRenderer for CanvasRenderer {
                 }
             }
             // The grid is half transparent (shade 2 = black, 3 = white in the line shader).
+            // The dash code alternates shade 0 and 1: on/off dashes drop the second, double dashes paint it in the
+            // background colour.
+            if (2.5..3.5).contains(&style) {
+                let mut at = grid_start;
+                for i in grid_start..lines.len() {
+                    if lines[i].shade < 0.5 {
+                        lines[at] = lines[i];
+                        at += 1;
+                    }
+                }
+                lines.truncate(at);
+            }
+            let tint = |color: u32| match color {
+                0 => 2.0,
+                0xff_ffff => 3.0,
+                _ => -(1.0 + color as f32),
+            };
             for v in &mut lines[grid_start..] {
-                v.shade = if v.shade < 0.5 && self.grid_color != 0 { -(1.0 + self.grid_color as f32) } else { v.shade + 2.0 };
+                v.shade = if v.shade < 0.5 { tint(self.grid_color) } else { tint(self.grid_bgcolor) };
             }
         }
         // The crop frame stands for the selection (it starts as the selection's bounds), so the ants are not drawn

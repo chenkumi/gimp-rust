@@ -1362,6 +1362,23 @@ impl Default for GuideDraft {
     }
 }
 
+/// Offset dialog: the next drag on the image sets the offset (`gimpoffsettool.c`), with the dialog out of the way.
+#[derive(Clone, Default, PartialEq)]
+struct OffsetDrag(bool);
+
+/// The offset shown on the canvas while it is being chosen.
+fn preview_offset() {
+    let (d, i) = (global::<OffsetDraft>().get_untracked(), global::<OffsetOpen>().get_untracked().0.unwrap_or(0));
+    // Radio order (wrap, background, transparent) to `GimpOffsetType` (0 colour, 1 transparent, 2 wrap).
+    let kind = [2.0, 0.0, 1.0][usize::from(i)];
+    session().preview_procedure("Offset", "gimp:offset", Some(vec![("x", d.x), ("y", d.y), ("type", kind)]));
+}
+
+fn close_offset() {
+    session().preview_procedure("Offset", "gimp:offset", None);
+    global::<OffsetOpen>().set(OffsetOpen(None));
+}
+
 /// What the Layer > Offset fields hold.
 #[derive(Clone, Default, PartialEq)]
 struct OffsetDraft {
@@ -2359,6 +2376,28 @@ fn tool_touch(e: &nsh_core::TouchEvent) {
         }
         if matches!(e.phase, TouchPhase::End | TouchPhase::Cancel) {
             global::<CurvesPick>().set(CurvesPick(false));
+        }
+        return;
+    }
+    if global::<OffsetDrag>().get_untracked().0 {
+        thread_local! {
+            static FROM: Cell<Option<(f32, f32, f64, f64)>> = const { Cell::new(None) };
+        }
+        let (x, y) = img(p.location.x.0, p.location.y.0);
+        match e.phase {
+            TouchPhase::Start => {
+                let d = global::<OffsetDraft>().get_untracked();
+                FROM.set(Some((x, y, d.x, d.y)));
+            }
+            TouchPhase::Move => {
+                let Some((x0, y0, dx, dy)) = FROM.get() else { return };
+                global::<OffsetDraft>().set(OffsetDraft { x: (dx + f64::from(x - x0)).round(), y: (dy + f64::from(y - y0)).round() });
+                preview_offset();
+            }
+            _ => {
+                FROM.set(None);
+                global::<OffsetDrag>().set(OffsetDrag(false));
+            }
         }
         return;
     }
@@ -10346,6 +10385,14 @@ fn grid_preferences() -> impl IntoElement {
         .child(pref_number("Offset X", "grid-xoffset", 0.0, -524_288.0, 524_288.0))
         .child(pref_number("Offset Y", "grid-yoffset", 0.0, -524_288.0, 524_288.0))
         .child(hex_field(
+            "Grid background color",
+            || {
+                let _ = global::<ShortcutGen>().get();
+                prefs::get("grid-bgcolor").and_then(|v| u32::from_str_radix(&v, 16).ok()).unwrap_or(0xffffff)
+            },
+            |c| set_preference("grid-bgcolor", &format!("{c:06x}")),
+        ))
+        .child(hex_field(
             "Grid color",
             || {
                 let _ = global::<ShortcutGen>().get();
@@ -11970,13 +12017,17 @@ fn offset_dialog() -> impl IntoElement {
         .child(field("Offset X", false))
         .child(field("Offset Y", true))
         .child(radio_row().child(edge("Wrap around", 0)).child(edge("Fill with background", 1)).child(edge("Make transparent", 2)))
-        .child(dialog_buttons(|| global::<OffsetOpen>().set(OffsetOpen(None)), || "Offset".into(), || {
+        .child(view().flex_row().child(chip(|| "Drag on image".into(), || false, || {
+            global::<OffsetDrag>().set(OffsetDrag(true));
+            preview_offset();
+        })))
+        .child(dialog_buttons(close_offset, || "Offset".into(), || {
             let (d, i) = (global::<OffsetDraft>().get(), global::<OffsetOpen>().get().0.unwrap_or(0));
             let edge = [app_core::OffsetEdge::Wrap, app_core::OffsetEdge::Background, app_core::OffsetEdge::Transparent][i as usize];
-            global::<OffsetOpen>().set(OffsetOpen(None));
+            close_offset();
             dispatch(Intent::OffsetLayer { x: d.x as i32, y: d.y as i32, edge });
         }));
-    overlay(|| global::<OffsetOpen>().get().0.is_some(), "Offset", || global::<OffsetOpen>().set(OffsetOpen(None)), content)
+    preview_overlay(|| global::<OffsetOpen>().get().0.is_some() && !global::<OffsetDrag>().get().0, "Offset", close_offset, content)
 }
 
 /// File > New.
@@ -13974,16 +14025,37 @@ fn menus() -> Vec<(&'static str, Vec<Entry>)> {
         })
     };
     let grid_field = |label: &'static str, set: fn(&mut gimp_engine::Grid, f64), get: fn(&gimp_engine::Grid) -> f64, range: (f64, f64)| {
+        // The fields are in the image's unit; the grid itself is in pixels. X follows the horizontal resolution.
+        let ppi = move || {
+            let m = model();
+            if label.ends_with('X') { m.resolution.x } else { m.resolution.y }
+        };
         Entry::Field(
             label,
-            Rc::new(move || get(&grid_draft())),
+            Rc::new(move || model().unit.from_pixels(get(&grid_draft()), ppi())),
             Rc::new(move |v| {
                 let mut g = grid_draft();
-                set(&mut g, v);
+                set(&mut g, model().unit.to_pixels(v, ppi()));
                 global::<GridDraft>().set(GridDraft(Some(g)));
             }),
             range,
         )
+    };
+    let grid_colors = |background: bool| {
+        [("Black", 0), ("White", 1), ("Foreground color", 2), ("Background color", 3)].map(|(label, which)| {
+            entry(label, move || {
+                let m = model();
+                let mut g = grid_draft();
+                let chosen = match which {
+                    1 => [255; 3],
+                    2 => m.foreground,
+                    3 => m.background,
+                    _ => [0; 3],
+                };
+                *(if background { &mut g.bgcolor } else { &mut g.color }) = chosen;
+                global::<GridDraft>().set(GridDraft(Some(g)));
+            })
+        }).to_vec()
     };
     let grid_style = |label: &str, style: gimp_engine::GridStyle| {
         entry(label, move || {
@@ -14096,19 +14168,8 @@ fn menus() -> Vec<(&'static str, Vec<Entry>)> {
         grid_style("Grid style: dashes", gimp_engine::GridStyle::OnOffDash),
         grid_style("Grid style: double dashes", gimp_engine::GridStyle::DoubleDash),
         grid_style("Grid style: solid", gimp_engine::GridStyle::Solid),
-        Entry::Sub("Grid color".into(), [("Black", 0), ("White", 1), ("Foreground color", 2), ("Background color", 3)].map(|(label, which)| {
-            entry(label, move || {
-                let m = model();
-                let mut g = grid_draft();
-                g.color = match which {
-                    1 => [255; 3],
-                    2 => m.foreground,
-                    3 => m.background,
-                    _ => [0; 3],
-                };
-                global::<GridDraft>().set(GridDraft(Some(g)));
-            })
-        }).to_vec()),
+        Entry::Sub("Grid color".into(), grid_colors(false)),
+        Entry::Sub("Grid background color".into(), grid_colors(true)),
         entry("Apply grid", || {
             dispatch(Intent::SetGrid(grid_draft()));
             global::<GridDraft>().set(GridDraft(None));
@@ -14683,10 +14744,11 @@ pub fn App() -> impl IntoElement {
                             gimp_engine::GridStyle::Intersections => 0.0,
                             gimp_engine::GridStyle::Dots => 1.0,
                             gimp_engine::GridStyle::Solid => 2.0,
-                            _ => 3.0,
+                            gimp_engine::GridStyle::OnOffDash => 3.0,
+                            gimp_engine::GridStyle::DoubleDash => 4.0,
                         };
-                        let [r, gr, b] = g.color;
-                        serde_json::json!([k, g.xspacing, g.yspacing, g.xoffset, g.yoffset, u32::from_be_bytes([0, r, gr, b])])
+                        let rgb = |[r, g, b]: [u8; 3]| u32::from_be_bytes([0, r, g, b]);
+                        serde_json::json!([k, g.xspacing, g.yspacing, g.xoffset, g.yoffset, rgb(g.color), rgb(g.bgcolor)])
                     })
                     .prop("guides", move || {
                         let g = global::<Guides>().get();

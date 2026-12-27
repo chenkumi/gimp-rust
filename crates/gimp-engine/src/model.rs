@@ -849,11 +849,13 @@ pub struct Grid {
     pub yoffset: f64,
     /// 前景色(sRGB,`fgcolor`);預設黑。
     pub color: [u8; 3],
+    /// 背景色(`bgcolor`,雙虛線的間隔);預設白。
+    pub bgcolor: [u8; 3],
 }
 
 impl Default for Grid {
     fn default() -> Self {
-        Self { style: GridStyle::Solid, xspacing: 10.0, yspacing: 10.0, xoffset: 0.0, yoffset: 0.0, color: [0; 3] }
+        Self { style: GridStyle::Solid, xspacing: 10.0, yspacing: 10.0, xoffset: 0.0, yoffset: 0.0, color: [0; 3], bgcolor: [255; 3] }
     }
 }
 

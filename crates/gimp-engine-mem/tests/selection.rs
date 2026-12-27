@@ -622,6 +622,13 @@ fn the_offset_filter_wraps_the_layer_and_respects_the_selection() {
     e.execute(Command::ApplyFilter { doc, layer, filter: call(-10, 1), region: None }).unwrap();
     assert_eq!((px(&e, doc, 0, 0), px(&e, doc, 10, 0)[3], px(&e, doc, 19, 0)[3]), (R_RED, 0, 0));
     assert!(e.undo_state(doc).unwrap().steps.last().is_some());
+    // With a selection the wrap is at the selection's borders: inside 0..5 the colours turn around, nothing leaks out.
+    e.execute(Command::Fill { doc, layer, color: RED }).unwrap();
+    select(&e, doc, SelectionOp::Replace, SelectionShape::Rect(Rect::new(0, 0, 2, 4)));
+    e.execute(Command::Fill { doc, layer, color: BLUE }).unwrap();
+    select(&e, doc, SelectionOp::Replace, SelectionShape::Rect(Rect::new(0, 0, 5, 4)));
+    e.execute(Command::ApplyFilter { doc, layer, filter: call(4, 2), region: None }).unwrap();
+    assert_eq!([0, 1, 4, 5].map(|x| px(&e, doc, x, 0)), [R_BLUE, R_RED, R_BLUE, R_RED]);
 }
 
 /// One dab of a 60 px hard brush with the given shape, on a transparent layer.

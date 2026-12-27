@@ -69,13 +69,14 @@ pub fn default_grid() -> Grid {
     let number = |key: &str, fallback: f64| prefs::get(key).and_then(|v| v.parse::<f64>().ok()).unwrap_or(fallback);
     let d = Grid::default();
     let styles = [GridStyle::Intersections, GridStyle::Dots, GridStyle::OnOffDash, GridStyle::DoubleDash, GridStyle::Solid];
-    let color = prefs::get("grid-color").and_then(|v| u32::from_str_radix(&v, 16).ok()).map(|c| [(c >> 16) as u8, (c >> 8) as u8, c as u8]);
+    let hex = |key: &str| prefs::get(key).and_then(|v| u32::from_str_radix(&v, 16).ok()).map(|c| [(c >> 16) as u8, (c >> 8) as u8, c as u8]);
     Grid {
         style: prefs::get("grid-style").and_then(|v| v.parse::<usize>().ok()).and_then(|i| styles.get(i).cloned()).unwrap_or(d.style),
         xspacing: number("grid-xspacing", d.xspacing).max(1.0),
         yspacing: number("grid-yspacing", d.yspacing).max(1.0),
         xoffset: number("grid-xoffset", d.xoffset),
         yoffset: number("grid-yoffset", d.yoffset),
-        color: color.unwrap_or(d.color),
+        color: hex("grid-color").unwrap_or(d.color),
+        bgcolor: hex("grid-bgcolor").unwrap_or(d.bgcolor),
     }
 }

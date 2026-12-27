@@ -454,11 +454,17 @@ impl Procedure for Offset {
                 crate::apply::color_px(cx.image.layer_format(layer)?, light, Rgba { r: 1.0, g: 1.0, b: 1.0, a: 1.0 })
             }
         };
-        let bounds = cx.image.layer_rect(layer)?;
+        // The wrap is at the borders of what is processed: the selection's bounds on this layer, or the whole layer
+        // (the operation's bounding box, as in GIMP).
+        let whole = cx.image.layer_rect(layer)?;
+        let bounds = cx.region.map_or(whole, |r| {
+            let (x0, y0) = (r.x.max(whole.x), r.y.max(whole.y));
+            let (x1, y1) = ((r.x + r.w as i32).min(whole.x + whole.w as i32), (r.y + r.h as i32).min(whole.y + whole.h as i32));
+            Rect::new(x0, y0, (x1 - x0).max(0) as u32, (y1 - y0).max(0) as u32)
+        });
         if bounds.is_empty() {
             return Ok(vec![]);
         }
-        // The whole layer: the wrap is at the layer's borders (the operation's bounding box).
         let src = cx.image.read_region(layer, bounds)?;
         if (cx.is_cancelled)() {
             return Err(EngineError::Cancelled);

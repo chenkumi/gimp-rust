@@ -17,7 +17,7 @@
 //! pixel from `T(T⁻¹(p) + T⁻¹(source) − T⁻¹(start))`, where `T` takes the image rectangle to the frame.
 //!
 //! Not aligned: no symmetry painting, no stabilizer and no paint mode. Perspective Clone: Fixed alignment behaves as
-//! None, and only the four corners can be dragged (GIMP also moves, rotates and scales the frame).
+//! None; the frame has no pivot and no diamond handles of its own (a corner drag changes the perspective).
 
 use std::sync::{Arc, Mutex};
 
@@ -91,10 +91,68 @@ fn frame_matrix(size: Size, corners: [(f32, f32); 4]) -> Option<Matrix> {
     Some([a, c, tx, b, d, ty, g, h, 1.0])
 }
 
+/// What a drag in *Modify Perspective* holds (the parts of GIMP's transform grid).
+#[derive(Clone, Copy)]
+enum Held {
+    Corner(usize),
+    /// A side, by its two corners: moved along its normal (with Ctrl sheared along itself).
+    Side(usize, usize),
+    Move,
+    Turn,
+}
+
+/// The corners after dragging `held` of `from` from `start` to `now`.
+fn dragged(from: [(f32, f32); 4], held: Held, start: (f32, f32), now: (f32, f32), shear: bool, step: bool) -> [(f32, f32); 4] {
+    let d = (now.0 - start.0, now.1 - start.1);
+    let mut to = from;
+    match held {
+        Held::Corner(i) => to[i] = now,
+        Held::Move => to = from.map(|p| (p.0 + d.0, p.1 + d.1)),
+        Held::Side(a, b) => {
+            let side = (from[b].0 - from[a].0, from[b].1 - from[a].1);
+            let length = side.0.hypot(side.1).max(1e-6);
+            let along = (side.0 / length, side.1 / length);
+            let dot = d.0 * along.0 + d.1 * along.1;
+            let by = if shear { (along.0 * dot, along.1 * dot) } else { (d.0 - along.0 * dot, d.1 - along.1 * dot) };
+            for i in [a, b] {
+                to[i] = (from[i].0 + by.0, from[i].1 + by.1);
+            }
+        }
+        Held::Turn => {
+            let centre = from.iter().fold((0.0, 0.0), |c, p| (c.0 + p.0 / 4.0, c.1 + p.1 / 4.0));
+            let angle = |p: (f32, f32)| (p.1 - centre.1).atan2(p.0 - centre.0);
+            let mut by = angle(now) - angle(start);
+            if step {
+                let fifteen = 15f32.to_radians();
+                by = (by / fifteen).round() * fifteen;
+            }
+            let (sin, cos) = by.sin_cos();
+            to = from.map(|p| {
+                let (x, y) = (p.0 - centre.0, p.1 - centre.1);
+                (centre.0 + cos * x - sin * y, centre.1 + sin * x + cos * y)
+            });
+        }
+    }
+    to
+}
+
+/// Inside the quadrilateral whose corners are top left, top right, bottom left, bottom right.
+fn inside_frame([a, b, c, d]: [(f32, f32); 4], at: (f32, f32)) -> bool {
+    let ring = [a, b, d, c];
+    let mut inside = false;
+    for i in 0..4 {
+        let (p, q) = (ring[i], ring[(i + 1) % 4]);
+        if (p.1 > at.1) != (q.1 > at.1) && at.0 < p.0 + (at.1 - p.1) / (q.1 - p.1) * (q.0 - p.0) {
+            inside = !inside;
+        }
+    }
+    inside
+}
+
 struct Perspective {
     frame: Frame,
-    /// The corner being dragged.
-    grabbed: Option<usize>,
+    /// What is being dragged, with the press and the corners at that moment.
+    grabbed: Option<(Held, (f32, f32), [(f32, f32); 4])>,
     /// Aligned: the offset (in the frame's front view) of the first stroke after the source was set.
     offset: Option<(f64, f64)>,
     offset_source: Option<(i32, i32)>,
@@ -215,7 +273,7 @@ impl CloneTool {
         self.perspective.is_some() && !matches!(env.options.get("clone-mode"), Some(gimp_engine::Value::String(s)) if s == "clone")
     }
 
-    /// Dragging the corners of the perspective frame.
+    /// Dragging the perspective frame: a corner, a side, the inside (move) or outside (rotate).
     fn adjust(&mut self, e: &PointerEvent, env: &ToolEnv) {
         let Some(p) = &mut self.perspective else { return };
         let mut corners = p.corners(env.doc_size);
@@ -223,11 +281,20 @@ impl CloneTool {
             PointerPhase::Down => {
                 let reach = 12.0 * env.image_per_screen;
                 let distance = |c: (f32, f32)| (c.0 - e.pos.0).hypot(c.1 - e.pos.1);
-                p.grabbed = (0..4).min_by(|&a, &b| distance(corners[a]).total_cmp(&distance(corners[b]))).filter(|&i| distance(corners[i]) <= reach);
+                let corner = (0..4).min_by(|&a, &b| distance(corners[a]).total_cmp(&distance(corners[b]))).filter(|&i| distance(corners[i]) <= reach);
+                let middle = |(a, b): (usize, usize)| ((corners[a].0 + corners[b].0) / 2.0, (corners[a].1 + corners[b].1) / 2.0);
+                let side = [(0, 1), (2, 3), (0, 2), (1, 3)].into_iter().find(|&s| distance(middle(s)) <= reach);
+                let held = match (corner, side) {
+                    (Some(i), _) => Held::Corner(i),
+                    (None, Some((a, b))) => Held::Side(a, b),
+                    _ if inside_frame(corners, e.pos) => Held::Move,
+                    _ => Held::Turn,
+                };
+                p.grabbed = Some((held, e.pos, corners));
             }
             PointerPhase::Move | PointerPhase::Up => {
-                if let Some(i) = p.grabbed {
-                    corners[i] = e.pos;
+                if let Some((held, start, from)) = p.grabbed {
+                    corners = dragged(from, held, start, e.pos, e.mods.ctrl, e.mods.shift);
                     // A frame that cannot be a perspective is not taken.
                     if frame_matrix(env.doc_size, corners).is_some() {
                         *p.frame.lock().unwrap() = Some((env.doc_size, corners));
@@ -247,7 +314,8 @@ impl CloneTool {
         let [a, b, c, d] = p.corners(env.doc_size);
         let mut shapes = vec![(OverlayStyle::Rubber, OverlayShape::Polyline { points: vec![a, b, d, c], closed: true })];
         if self.adjusting(env) {
-            shapes.extend([a, b, c, d].map(|at| (OverlayStyle::Rubber, OverlayShape::Handle { at, kind: HandleKind::Square })));
+            let middle = |p: (f32, f32), q: (f32, f32)| ((p.0 + q.0) / 2.0, (p.1 + q.1) / 2.0);
+            shapes.extend([a, b, c, d, middle(a, b), middle(c, d), middle(a, c), middle(b, d)].map(|at| (OverlayStyle::Rubber, OverlayShape::Handle { at, kind: HandleKind::Square })));
         }
         Overlay { shapes }
     }
