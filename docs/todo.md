@@ -284,7 +284,7 @@
 - [x] View:色彩管理開關(P2・S)
 - [x] Help:About(P2・S)
 - [x] 快速遮罩:顏色與不透明度(P2・S)
-- [ ] View:Shrink Wrap(P3・S) — 不做:Shrink Wrap 是讓影像視窗貼合影像大小;本程式是單一視窗加分頁
+- [x] View:Shrink Wrap(P3・S) — View › Shrink Wrap:視窗改成貼合目前縮放的影像(最大化 / 全螢幕時不動)
 - [x] Help:指令搜尋(P3・S) — Help › Search and run a command(按鍵 /)
 - [ ] Help:Tip、Welcome、線上連結(P3・S) — 不做:Tip、Welcome、線上連結的內容是 GIMP 自己的,本專案沒有說明內容與網站
 - [ ] Edit:Input Devices Editor(P3・M)
@@ -335,7 +335,7 @@
 - [x] 漸層:Shapeburst 距離度量(曼哈頓、棋盤;目前只有歐氏)(P3・S)
 - [x] 油漆桶:Stroke borders 可選描邊工具(目前固定鉛筆)(P3・S) — 鉛筆或畫筆;GIMP 還能選其他繪畫工具
 - [x] 3D 變形:Unified interaction 開關(P3・S) — 預設開(GIMP 預設關),維持原本的操作
-- [ ] 放大鏡:Auto-resize window(P3・S) — 不做:GIMP 的選項是讓影像視窗跟著縮放改大小;本程式是單一視窗加分頁,沒有各影像的視窗
+- [x] 放大鏡:Auto-resize window(P3・S) — Preferences › Display「Resize window on zoom」
 
 ## 9. 對話框與面板
 
@@ -426,7 +426,7 @@
 - [x] Canvas Interaction 與 Modifiers(P2・M)(空白鍵與中鍵的行為;修飾鍵自訂未做)
 - [ ] Display(P3・M) — 不做:Display 頁的內容是透明棋盤(已有)與螢幕解析度(10-28)
 - [ ] Window Management(P3・M)
-- [ ] Image Windows / Appearance / Title & Status(P3・M) — 不做:影像視窗沒有可設定的標題與狀態列格式(單一視窗加分頁)
+- [x] Image Windows / Appearance / Title & Status(P3・M) — Preferences › Display 的視窗標題格式三種(沒有狀態列格式:狀態列內容固定)
 - [ ] Theme / Icon Theme 的其他項目(P3・M) — 不做:沒有可換的主題與圖示主題
 - [ ] Dialog Defaults(P3・M) — 不做:各對話框的預設值沿用 GIMP 預設,匯出與新影像另有設定;沒有其他要記的
 - [ ] Input Devices / Input Controllers(MIDI、DirectInput)(P3・M)
@@ -440,9 +440,9 @@
 - [x] 是否保存開檔紀錄(P3・S) — Resources 的 Keep record of used files
 - [x] 匯出預設值:格式、描述檔、註解、縮圖、中繼資料、更新中繼資料(P3・S) — 中繼資料與描述檔預設、記住匯出副檔名原本就有;註解與縮圖預設沒有對應功能
 - [ ] 匯入的 RAW 外掛與浮點提升、抖色(P3・S)
-- [ ] 游標與外框:游標模式、筆刷外框、外框吸附、繪畫游標、完美滑鼠、XOR 顏色(P3・S) — 不做:沒有游標模式可切換:游標由系統提供,工具外框固定顯示
+- [x] 游標與外框:游標模式、筆刷外框、外框吸附、繪畫游標、完美滑鼠、XOR 顏色(P3・S) — Preferences › Display「Show brush outline」;游標外形仍由系統提供
 - [x] 顯示:螞蟻線速度、拖曳縮放方式與速度、縮放品質、事件歷史(P3・S) — 螞蟻線速度;拖曳縮放、縮放品質、事件歷史沒有對應設定
-- [ ] 影像視窗預設:Show All、Dot for Dot、初始縮放、全螢幕外觀、標題與狀態列格式、導覽預覽大小(P3・S) — 不做:Show All、Dot for Dot 等檢視開關本來就跨次保存
+- [x] 影像視窗預設:Show All、Dot for Dot、初始縮放、全螢幕外觀、標題與狀態列格式、導覽預覽大小(P3・S) — Preferences › Display 的初始縮放、導覽預覽大小、視窗標題格式
 - [x] 螢幕解析度設定與校正(P3・S) — 螢幕解析度(手動輸入;沒有向系統查詢與校正尺)
 - [ ] 視窗:縮放或調整大小時跟著改視窗、點選即啟用、停靠視窗類型、自訂標題列(P3・S)
 - [x] 工具行為:可否編輯隱藏圖層、移動工具是否改作用中圖層、濾鏡沿用上次設定與最近數量(P3・S) — 濾鏡紀錄數;隱藏圖層可編輯與移動工具改作用中圖層未做

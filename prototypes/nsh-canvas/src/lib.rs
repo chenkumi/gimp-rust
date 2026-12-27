@@ -1228,6 +1228,13 @@ fn keep_window() {
     if MAIN_WINDOW.replace(Some(window.clone())).is_some() {
         return;
     }
+    let titled = window.clone();
+    nsh_core::element::reactive::effect(move || {
+        let _ = global::<ShortcutGen>().get();
+        let mut attributes = nsh_core::desktop::WindowAttributes::default();
+        attributes.title = Some(window_title());
+        titled.set(attributes);
+    });
     let saved = prefs::get("layout.window").map(|v| v.split(',').filter_map(|n| n.parse::<f32>().ok()).collect::<Vec<_>>());
     if let Some(&[x, y, w, h, maximized]) = saved.as_deref() {
         let mut placement = nsh_core::desktop::WindowPlacement::default();
@@ -1994,6 +2001,7 @@ fn view_menu_entries() -> Vec<Entry> {
                 entry("Reset flip and rotate", || global::<Turn>().set(Turn::default())),
             ],
         ),
+        entry("Shrink wrap", shrink_wrap),
         check_entry("Show layer boundary", || global::<ViewShow>().get().layer_boundary, || global::<ViewShow>().update(|v| v.layer_boundary = !v.layer_boundary)),
         check_entry("Show canvas boundary", || global::<ViewShow>().get().canvas_boundary, || global::<ViewShow>().update(|v| v.canvas_boundary = !v.canvas_boundary)),
         check_entry("Show sample points", || global::<ViewShow>().get().sample_points, || global::<ViewShow>().update(|v| v.sample_points = !v.sample_points)),
@@ -2067,6 +2075,11 @@ fn effective_vp() -> Viewport {
         Some([zoom, pan_x, pan_y]) => Viewport { zoom, pan_x, pan_y },
         None => {
             let (iw, ih) = session().image_size();
+            // Preferences > Display 的初始縮放:貼合視窗或 1:1(置中)。
+            if pref_index("initial-zoom", 0) == 1 {
+                let zoom = view_unit();
+                return Viewport { zoom, pan_x: (size.0 - iw as f32 * zoom) / 2.0, pan_y: (size.1 - ih as f32 * zoom) / 2.0 };
+            }
             Viewport::fit(iw as f32, ih as f32, size.0, size.1)
         }
     }
@@ -5496,6 +5509,49 @@ fn apply_view_action(action: ViewAction) {
     action.apply(&mut v, (size.0, size.1), (iw as f32 * unit, ih as f32 * unit));
     v.zoom *= unit;
     store_vp(v);
+    // GIMP「Resize window on zoom」。
+    if matches!(action, ViewAction::Step { .. } | ViewAction::ActualSize | ViewAction::ZoomTo(_)) && prefs::get("resize-on-zoom").is_some_and(|v| v == "true") {
+        shrink_wrap();
+    }
+}
+
+/// View > Shrink Wrap(`gimp_display_shell_scale_shrink_wrap`):視窗改成讓畫布剛好放下目前縮放的影像。
+/// 最大化或全螢幕時不動;視窗不小於 640×480。
+fn shrink_wrap() {
+    let Some(window) = MAIN_WINDOW.with_borrow(|w| w.clone()) else { return };
+    let Some(state) = window.state() else { return };
+    if state.placement.mode != nsh_core::desktop::WindowMode::Normal {
+        return;
+    }
+    let (vp, size) = (effective_vp(), global::<ViewSize>().get_untracked());
+    let (iw, ih) = session().image_size();
+    let mut placement = state.placement;
+    let b = placement.bounds;
+    let width = (b.size.width.0 + iw as f32 * vp.zoom - size.0).max(640.0).round();
+    let height = (b.size.height.0 + ih as f32 * vp.zoom - size.1).max(480.0).round();
+    placement.bounds = nsh_core::Bounds::new(b.origin, nsh_core::Size::new(px(width), px(height)));
+    // 影像置中在新的畫布。
+    let canvas = (size.0 + width - b.size.width.0, size.1 + height - b.size.height.0);
+    store_vp(Viewport { zoom: vp.zoom, pan_x: (canvas.0 - iw as f32 * vp.zoom) / 2.0, pan_y: (canvas.1 - ih as f32 * vp.zoom) / 2.0 });
+    window.set_placement(placement);
+}
+
+/// Preferences > Display 的視窗標題格式(GIMP 的 Image Window Title 預設組)。
+fn window_title() -> String {
+    const APP: &str = "GIMP Rust";
+    if no_document() {
+        return APP.into();
+    }
+    let m = model();
+    let name = format!("{}{}", if m.dirty { "*" } else { "" }, m.doc_name);
+    match pref_index("title-format", 0) {
+        1 => format!("{name} \u{2013} {:.0}% \u{2013} {APP}", effective_vp().zoom / view_unit() * 100.0),
+        2 => {
+            let (w, h) = session().image_size();
+            format!("{name} \u{2013} {w}\u{d7}{h} px, {} layers \u{2013} {APP}", m.layers.len())
+        }
+        _ => format!("{name} \u{2013} {APP}"),
+    }
 }
 
 thread_local! {
@@ -6284,7 +6340,11 @@ impl Default for HistoView {
 const HISTO_COLUMNS: usize = 64;
 const HISTO_H: f32 = 96.0;
 /// The Navigation picture fits a square of this side.
-const NAV_SIDE: f32 = 200.0;
+/// Preferences > Display 的導覽預覽大小。
+fn nav_side() -> f32 {
+    let _ = global::<ShortcutGen>().get();
+    [140.0, 200.0, 260.0][pref_index("nav-size", 1).min(2)]
+}
 
 thread_local! {
     /// The Navigation picture as an image source, kept while the overview it was made from stays the same.
@@ -6332,7 +6392,7 @@ fn overview_src() -> Option<ImageSrc> {
 /// The picture's size on screen: the image's aspect inside `NAV_SIDE`.
 fn nav_box() -> (f32, f32) {
     let (w, h) = session().image_size();
-    let scale = NAV_SIDE / w.max(h).max(1) as f32;
+    let scale = nav_side() / w.max(h).max(1) as f32;
     ((w as f32 * scale).max(1.0), (h as f32 * scale).max(1.0))
 }
 
@@ -10736,6 +10796,14 @@ fn display_preferences() -> impl IntoElement {
         .child(pref_choice("layer-preview-size", &["Small", "Medium", "Large"], 1))
         .child(text(|| "Resource view").text_color(rgb(MUTED())))
         .child(pref_choice("resource-view", &["Grid", "List"], 0))
+        .child(text(|| "Window title").text_color(rgb(MUTED())))
+        .child(pref_choice("title-format", &["File name", "Zoom", "Image size"], 0))
+        .child(text(|| "Initial zoom").text_color(rgb(MUTED())))
+        .child(pref_choice("initial-zoom", &["Fit window", "100%"], 0))
+        .child(text(|| "Navigation preview size").text_color(rgb(MUTED())))
+        .child(pref_choice("nav-size", &["Small", "Medium", "Large"], 1))
+        .child(pref_switch("Resize window on zoom", "resize-on-zoom", false))
+        .child(pref_switch("Show brush outline", "brush-outline", true))
 }
 
 fn input_preferences() -> impl IntoElement {
@@ -15502,7 +15570,8 @@ pub fn App() -> impl IntoElement {
                     .prop("scenario", move || JsonValue::Bool(scenario_mode))
                     .prop("brush_cursor", || {
                         let m = model();
-                        if m.has_brush && !global::<Hand>().get().0 {
+                        let _ = global::<ShortcutGen>().get();
+                        if m.has_brush && !global::<Hand>().get().0 && prefs::get("brush-outline").is_none_or(|v| v != "false") {
                             if let Some([x, y]) = global::<Hover>().get().0 {
                                 let zoom = if m.brush_lock_to_view { 1.0 } else { effective_vp().zoom };
                                 return serde_json::json!([x, y, m.brush_size * zoom * 0.5]);
