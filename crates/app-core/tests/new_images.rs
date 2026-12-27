@@ -255,3 +255,21 @@ fn gfig_objects_paint_onto_a_new_layer_and_keep_the_selection() {
     assert_eq!(info.layers.len(), 2);
     assert_eq!(info.selection_bounds, Some(gimp_engine::Rect::new(0, 0, 10, 10)));
 }
+
+/// Contact Sheet:資料夾裡的影像排進 `index1.jpg`,非影像檔與舊的 index 跳過。
+#[test]
+fn a_folder_of_images_becomes_a_contact_sheet() {
+    let dir = std::env::temp_dir().join(format!("gimp-rust-sheet-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let s = Session::new_blank((40, 20), Resolution::default(), Unit::Pixel, None, PixelFormat::RGBA8, ColorSpace::SRGB, None);
+    s.engine().execute(gimp_engine::Command::ExportImage { doc: s.doc_id(), path: dir.join("a.png"), format: None, options: vec![] }).unwrap();
+    std::fs::write(dir.join("notes.txt"), "not an image").unwrap();
+    std::fs::write(dir.join("index9.png"), "old sheet").unwrap();
+    let white = gimp_engine::Rgba { r: 1.0, g: 1.0, b: 1.0, a: 1.0 };
+    let black = gimp_engine::Rgba { r: 0.0, g: 0.0, b: 0.0, a: 1.0 };
+    let (written, count) = app_core::contact_sheet::contact_sheet(&dir, 0, white, black).unwrap();
+    assert_eq!((written.clone(), count), (vec![dir.join("index1.jpg")], 1));
+    let opened = s.engine().execute(gimp_engine::Command::OpenDocument { path: written[0].clone() }).unwrap().created_docs[0];
+    assert_eq!(s.engine().document(opened).unwrap().size, gimp_engine::Size { w: 640, h: 480 });
+    std::fs::remove_dir_all(dir).ok();
+}

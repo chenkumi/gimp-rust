@@ -14839,6 +14839,29 @@ fn saved_print_layout() -> print::PrintLayout {
     }
 }
 
+/// File > Contact Sheet:選一個資料夾,把裡面的影像排成 `index<N>.jpg` 寫回去(白字黑底,同 GIMP 的預設)。
+fn contact_sheet(size: usize) {
+    spawn_detached(async move {
+        let dir = match FileDialog::new().title("Images Directory").button_label("Create").open_folder().await {
+            Ok(Some(dir)) => dir,
+            Ok(None) => return,
+            Err(e) => return global::<FileStatus>().set(FileStatus(e)),
+        };
+        global::<FileStatus>().set(FileStatus("Creating contact sheets…".into()));
+        let made = blocking(move || {
+            let grey = |v: f32| gimp_engine::Rgba { r: v, g: v, b: v, a: 1.0 };
+            app_core::contact_sheet::contact_sheet(&dir, size, grey(1.0), grey(0.0))
+        })
+        .await;
+        let note = match made {
+            Ok(Ok((written, count))) => format!("Created {} contact sheets from {count} images", written.len()),
+            Ok(Err(e)) => format!("Contact sheet failed: {e}"),
+            Err(_) => "Contact sheet failed".into(),
+        };
+        global::<FileStatus>().set(FileStatus(note));
+    });
+}
+
 /// File > Page Setup…. System dialogs are modal, so they run on their own threads.
 fn page_setup() {
     #[cfg(all(windows, target_pointer_width = "64"))]
@@ -15186,6 +15209,7 @@ fn menus() -> Vec<(&'static str, Vec<Entry>)> {
                 entry("Open…", open_files),
                 ask_name(Naming::Location),
                 entry("Screenshot…", screenshot_form),
+                Entry::Sub("Contact Sheet".into(), app_core::contact_sheet::SHEETS.iter().enumerate().map(|(i, &label)| entry(label, move || contact_sheet(i))).collect()),
                 entry("Open Recent…", || global::<RecentOpen>().set(RecentOpen(Some(app_core::recent::files())))),
             ]
             .into_iter()
