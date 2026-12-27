@@ -1047,6 +1047,8 @@ pub enum Command {
     OpenDocumentWith { path: PathBuf, options: Vec<(String, Value)> },
     /// 儲存成原生格式,保留所有可編輯內容;成功後 `saved_history` 更新。
     SaveDocument { doc: DocId, path: PathBuf },
+    /// 帶格式選項的存檔(XCF 的 `compression`)。
+    SaveDocumentWith { doc: DocId, path: PathBuf, options: Vec<(String, Value)> },
     /// 輸出成指定格式的**影像結果**(合成後的圖,或格式支援時的多圖層)。
     /// 目標格式放不下的內容會遺失;先用 `Engine::check_export` 取得警告。不改變 `saved_history`。
     ExportImage { doc: DocId, path: PathBuf, format: Option<String>, options: Vec<(String, Value)> },

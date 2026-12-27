@@ -1465,9 +1465,13 @@ impl Inner {
                 fmt.save(&SaveInput { info: &info, read_layer: &read_layer, read_mask: &read_mask, read_channel: &read_channel, extra: &extra }, &mut out, &args)?;
                 Ok(CommandOutcome { revision: info.revision, ..Default::default() })
             }
-            command @ (Command::SaveDocument { .. } | Command::SaveCopy { .. }) => {
+            command @ (Command::SaveDocument { .. } | Command::SaveDocumentWith { .. } | Command::SaveCopy { .. }) => {
                 let copy = matches!(command, Command::SaveCopy { .. });
-                let (Command::SaveDocument { doc, path } | Command::SaveCopy { doc, path }) = command else { unreachable!() };
+                let (doc, path, options) = match command {
+                    Command::SaveDocument { doc, path } | Command::SaveCopy { doc, path } => (doc, path, Vec::new()),
+                    Command::SaveDocumentWith { doc, path, options } => (doc, path, options),
+                    _ => unreachable!(),
+                };
                 let slot = self.slot(doc)?;
                 let fmt = self
                     .find_format(None, &path, None)
@@ -1500,7 +1504,7 @@ impl Inner {
                 let tmp = path.with_extension("xcf.tmp");
                 {
                     let mut out = std::io::BufWriter::new(std::fs::File::create(&tmp)?);
-                    let result = fmt.save(&SaveInput { info: &info, read_layer: &read_layer, read_mask: &read_mask, read_channel: &read_channel, extra: &st.extra }, &mut out, &Default::default());
+                    let result = fmt.save(&SaveInput { info: &info, read_layer: &read_layer, read_mask: &read_mask, read_channel: &read_channel, extra: &st.extra }, &mut out, &options.into_iter().collect());
                     if let Err(e) = result.and_then(|_| out.flush().map_err(Into::into)) {
                         drop(out);
                         let _ = std::fs::remove_file(&tmp);

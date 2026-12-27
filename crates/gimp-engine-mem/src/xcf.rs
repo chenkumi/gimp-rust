@@ -68,7 +68,7 @@ fn read_kept_parasites(r: &mut In, end: usize, out: &mut Vec<gimp_engine::extens
 
 /// 鍵以 `prefix` 開頭的保留資料編成屬性(讀取端接受多個 `PROP_PARASITES`)。
 fn kept_props(prefix: &str, kept: &[gimp_engine::extension::ExtraBlock]) -> Vec<u8> {
-    let (mut o, mut para) = (Out { b: Vec::new() }, Out { b: Vec::new() });
+    let (mut o, mut para) = (Out { b: Vec::new(), rle: false }, Out { b: Vec::new(), rle: false });
     for block in kept {
         let Some(name) = block.key.strip_prefix(prefix) else { continue };
         if let Some(kind) = name.strip_prefix(RAW_PROP).and_then(|k| k.parse().ok()) {
@@ -321,6 +321,8 @@ fn text_from_parasite(data: &str) -> Option<gimp_engine::TextParams> {
 
 struct Out {
     b: Vec<u8>,
+    /// 分塊用 RLE 壓縮(否則 zlib)。
+    rle: bool,
 }
 
 impl Out {
@@ -492,6 +494,42 @@ fn zlib(data: &[u8]) -> Result<Vec<u8>> {
     enc.finish().map_err(err)
 }
 
+/// `xcf_save_tile_rle`:每個位元組平面分開;相同值的連續段寫 `長度-1, 值`(127 以上用 `127, 高, 低`),
+/// 相異段寫 `256-長度, 資料`(128 以上用 `128, 高, 低`)。
+fn rle(tile: &[u8], bpp: usize) -> Vec<u8> {
+    let mut out = Vec::new();
+    for plane in 0..bpp {
+        let data: Vec<u8> = tile.iter().skip(plane).step_by(bpp).copied().collect();
+        let run_at = |i: usize| data[i..].iter().take(0x7FFF).take_while(|&&v| v == data[i]).count();
+        let mut i = 0;
+        while i < data.len() {
+            let run = run_at(i);
+            if run >= 3 {
+                if run <= 127 {
+                    out.push((run - 1) as u8);
+                } else {
+                    out.extend([127, (run >> 8) as u8, run as u8]);
+                }
+                out.push(data[i]);
+                i += run;
+                continue;
+            }
+            let start = i;
+            while i < data.len() && i - start < 0x7FFF && run_at(i) < 3 {
+                i += 1;
+            }
+            let len = i - start;
+            if len < 128 {
+                out.push((256 - len) as u8);
+            } else {
+                out.extend([128, (len >> 8) as u8, len as u8]);
+            }
+            out.extend_from_slice(&data[start..i]);
+        }
+    }
+    out
+}
+
 /// `xcf_save_buffer` + `xcf_save_level`:階層(只有第一層真的有像素,其餘是 GIMP 一樣的空殼)。
 fn write_hierarchy(o: &mut Out, w: u32, h: u32, pixels: &[u8], bpp: u32) -> Result<()> {
     o.u32(w);
@@ -528,7 +566,7 @@ fn write_hierarchy(o: &mut Out, w: u32, h: u32, pixels: &[u8], bpp: u32) -> Resu
                 let s = ((y * w + tx) * bpp) as usize;
                 tile.extend_from_slice(&pixels[s..s + (tw * bpp) as usize]);
             }
-            let packed = zlib(&tile)?;
+            let packed = if o.rle { rle(&tile, bpp as usize) } else { zlib(&tile)? };
             let at = o.pos();
             o.patch_offset(tile_table + t as u64 * 8, at);
             o.b.extend_from_slice(&packed);
@@ -672,14 +710,14 @@ fn write_layer(o: &mut Out, l: &gimp_engine::LayerInfo, rgba: &PixelBuffer, mask
     }
     if let Some(k) = &l.link {
         // 寫絕對路徑(GIMP 兩種都讀)。
-        let mut data = Out { b: Vec::new() };
+        let mut data = Out { b: Vec::new(), rle: false };
         data.u32(if k.modified { LINK_LAYER_MODIFIED } else { 0 });
         data.string(&k.path.to_string_lossy());
         data.u32(k.source.w);
         data.u32(k.source.h);
         o.prop(PROP_LINK_LAYER, &data.b);
         if let Some((m, interpolation)) = k.transform {
-            let mut data = Out { b: Vec::new() };
+            let mut data = Out { b: Vec::new(), rle: false };
             data.u32(0); // offset x / y:矩陣已經包含位置
             data.u32(0);
             data.u32(interpolation as u32);
@@ -695,7 +733,7 @@ fn write_layer(o: &mut Out, l: &gimp_engine::LayerInfo, rgba: &PixelBuffer, mask
     if let Some(t) = &l.text {
         o.prop_u32(PROP_TEXT_LAYER_FLAGS, 0);
         let data = crate::gimptext::to_config(t);
-        let mut para = Out { b: Vec::new() };
+        let mut para = Out { b: Vec::new(), rle: false };
         para.string(GIMP_TEXT_PARASITE);
         para.u32(1);
         para.u32(data.len() as u32 + 1);
@@ -713,7 +751,7 @@ fn write_layer(o: &mut Out, l: &gimp_engine::LayerInfo, rgba: &PixelBuffer, mask
     }
     if let Some(ranges) = &l.flags.blend_if {
         let text = ranges.as_flattened().iter().map(u8::to_string).collect::<Vec<_>>().join(" ");
-        let mut para = Out { b: Vec::new() };
+        let mut para = Out { b: Vec::new(), rle: false };
         para.string(BLEND_IF_PARASITE);
         para.u32(1);
         para.u32(text.len() as u32 + 1);
@@ -724,7 +762,7 @@ fn write_layer(o: &mut Out, l: &gimp_engine::LayerInfo, rgba: &PixelBuffer, mask
     for (name, value) in [(KNOCKOUT_PARASITE, l.flags.knockout), (CLIP_FILL_PARASITE, l.flags.clip_fill)] {
         let Some(fill) = value else { continue };
         let text = fill.to_string();
-        let mut para = Out { b: Vec::new() };
+        let mut para = Out { b: Vec::new(), rle: false };
         para.string(name);
         para.u32(1);
         para.u32(text.len() as u32 + 1);
@@ -832,7 +870,7 @@ fn write_effect(o: &mut Out, e: &gimp_engine::EffectInfo, w: u32, h: u32, mask: 
     o.prop(PROP_FLOAT_OPACITY, &e.opacity.to_be_bytes());
     o.prop_u32(PROP_MODE, e.mode.map_or(MODE_REPLACE, mode_id));
     for (name, value) in &props {
-        let mut data = Out { b: Vec::new() };
+        let mut data = Out { b: Vec::new(), rle: false };
         data.string(name);
         match value {
             Prop::Bool(v) => {
@@ -1038,7 +1076,7 @@ fn write_color(o: &mut Out, c: gimp_engine::Rgba) {
 
 fn write_vector(o: &mut Out, v: &gimp_engine::VectorParams, tattoo: u32) {
     use gimp_engine::{StrokeCap, StrokeJoin};
-    let mut d = Out { b: Vec::new() };
+    let mut d = Out { b: Vec::new(), rle: false };
     d.u32(0); // 沒有點陣化
     d.u32(tattoo);
     d.u32(v.fill.is_some() as u32);
@@ -1236,12 +1274,14 @@ impl FileFormat for XcfFormat {
         Ok(image)
     }
 
-    fn save(&self, input: &SaveInput<'_>, sink: &mut dyn Write, _options: &Args) -> Result<()> {
+    /// 選項 `compression`:`zlib`(預設)或 `rle`。
+    fn save(&self, input: &SaveInput<'_>, sink: &mut dyn Write, options: &Args) -> Result<()> {
         let info = input.info;
         if !(info.format.is_float() || matches!(info.format.precision, gimp_engine::Precision::U8 | gimp_engine::Precision::U16)) {
             return Err(err("this precision cannot be saved as XCF"));
         }
-        let mut o = Out { b: Vec::new() };
+        let rle = matches!(options.get("compression"), Some(gimp_engine::Value::String(v)) if v == "rle");
+        let mut o = Out { b: Vec::new(), rle };
         // 連結圖層要版本 25(`gimp_image_get_xcf_version`)。
         fn linked(layers: &[gimp_engine::LayerInfo]) -> bool {
             layers.iter().any(|l| l.link.is_some() || linked(&l.children))
@@ -1270,7 +1310,7 @@ impl FileFormat for XcfFormat {
         });
 
         // `xcf_save_image_props`
-        o.prop(PROP_COMPRESSION, &[COMPRESS_ZLIB]);
+        o.prop(PROP_COMPRESSION, &[if o.rle { COMPRESS_RLE } else { COMPRESS_ZLIB }]);
         if let Some(colormap) = &info.colormap {
             let mut d = (colormap.len() as u32).to_be_bytes().to_vec();
             d.extend(colormap.iter().flatten());
@@ -1312,7 +1352,7 @@ impl FileFormat for XcfFormat {
             user => {
                 // 其餘是使用者單位:寫完整的單位定義(版本 21 以上:因數、位數、識別名稱 / 符號 / 縮寫)。
                 let (factor, digits, identifier, symbol, abbreviation) = user.user_definition().expect("a unit that is not built in");
-                let mut d = Out { b: Vec::new() };
+                let mut d = Out { b: Vec::new(), rle: false };
                 d.f32(factor);
                 d.u32(digits);
                 for s in [identifier, symbol, abbreviation] {
@@ -1323,7 +1363,7 @@ impl FileFormat for XcfFormat {
         }
         // 格線在 parasite 清單裡:名稱、旗標(持久 = 1)、大小、資料。
         let text = grid_text(&info.grid);
-        let mut para = Out { b: Vec::new() };
+        let mut para = Out { b: Vec::new(), rle: false };
         para.string(GRID_PARASITE);
         para.u32(1);
         para.u32(text.len() as u32 + 1);

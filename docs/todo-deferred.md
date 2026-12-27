@@ -112,7 +112,7 @@
 
 - [ ] 5-11 PSD 匯出:剪裁路徑、duotone(P3・S)
 - [ ] 5-18 〔阻礙〕相機 RAW 匯入(GIMP 交給外部程式)(P3・M)
-- [ ] 5-19 XCF 儲存的壓縮與相容性選項(P3・M)
+- [x] 5-19 XCF 儲存的壓縮與相容性選項(P3・M) — File > Better XCF Compression(預設開);版本相容性選項 GIMP 3 存檔對話框沒有
 - [ ] 5-20 XCF:浮動選取存成浮動選取(目前存成一般圖層)、濾鏡的 clip / region(P3・M)
 - [ ] 5-21 〔缺樣本〕TIFF 匯出:GeoTIFF 資訊、Photoshop 資源(P3・S)
 

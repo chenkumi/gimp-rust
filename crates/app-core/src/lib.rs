@@ -1748,7 +1748,12 @@ impl Session {
         if self.0.task.lock().unwrap().is_some() {
             return self.fail("a task is already running");
         }
-        self.start_task("Saving", Command::SaveDocument { doc: self.0.doc, path: path.clone() }, "Save", Instant::now());
+        // File > Better XCF Compression(GIMP 存檔對話框的同名選項):預設 zlib,關掉改用 RLE。
+        let command = match prefs::get("xcf-compression").as_deref() {
+            Some("rle") => Command::SaveDocumentWith { doc: self.0.doc, path: path.clone(), options: vec![("compression".into(), Value::String("rle".into()))] },
+            _ => Command::SaveDocument { doc: self.0.doc, path: path.clone() },
+        };
+        self.start_task("Saving", command, "Save", Instant::now());
         if let Some(id) = *self.0.task.lock().unwrap() {
             *self.0.pending_save.lock().unwrap() = Some((id, path));
         }

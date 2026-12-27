@@ -200,7 +200,7 @@
 - [x] SVG 路徑匯入選項(合併、縮放)與只匯出作用中路徑(P2・S)
 - [x] 調色盤匯入:從影像、選取像素、漸層取色;ACT / ACO / ACB / ASE / CSS / PAL / SBZ 格式(P2・M)
 - [ ] 相機 RAW 匯入(GIMP 交給外部程式)(P3・M)
-- [ ] XCF 儲存的壓縮與相容性選項(P3・M)
+- [x] XCF 儲存的壓縮與相容性選項(P3・M) — File > Better XCF Compression(預設開);版本相容性選項 GIMP 3 存檔對話框沒有
 - [ ] XCF:浮動選取存成浮動選取(目前存成一般圖層)、濾鏡的 clip / region(P3・M)
 - [ ] TIFF 匯出:GeoTIFF 資訊、Photoshop 資源(P3・S)
 

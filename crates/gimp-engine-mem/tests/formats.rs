@@ -148,3 +148,28 @@ fn apng_frames_open_as_layers() {
     assert_eq!(names, ["Frame 2 (100ms)", "Background"]);
     assert_eq!((layers[0].offset, layers[0].size), (Point { x: 1, y: 1 }, Size { w: 2, h: 1 }));
 }
+
+/// XCF 的 RLE 壓縮讀回來像素相同。
+#[test]
+fn xcf_saves_with_rle_compression() {
+    let e = MemEngine::new();
+    let doc = e.execute(Command::NewDocument {
+        size: Size { w: 300, h: 70 },
+        format: PixelFormat::RGBA8,
+        color_space: ColorSpace::SRGB,
+        blend_space: BlendSpace::Perceptual,
+        background: Some(Rgba { r: 1.0, g: 0.5, b: 0.0, a: 1.0 }),
+        resolution: Default::default(),
+        unit: Default::default(),
+        icc_profile: None,
+    })
+    .unwrap()
+    .created_docs[0];
+    let path = std::env::temp_dir().join("gimp-rust-rle.xcf");
+    let before = e.flatten(doc).unwrap().data;
+    e.execute(Command::SaveDocumentWith { doc, path: path.clone(), options: vec![("compression".into(), Value::String("rle".into()))] }).unwrap();
+    // 純色每個平面只要幾個位元組。
+    assert!(std::fs::metadata(&path).unwrap().len() < 2000);
+    let back = e.execute(Command::OpenDocument { path }).unwrap().created_docs[0];
+    assert_eq!(e.flatten(back).unwrap().data, before);
+}

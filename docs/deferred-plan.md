@@ -128,7 +128,7 @@
 ## D08 檔案格式、匯出匯入、內建資源
 
 - [ ] 5-11 PSD 匯出:剪裁路徑、duotone(P3・S)
-- [ ] 5-19 XCF 儲存的壓縮與相容性選項(P3・M)
+- [x] 5-19 XCF 儲存的壓縮與相容性選項(P3・M) — File > Better XCF Compression(預設開);版本相容性選項 GIMP 3 存檔對話框沒有
 - [ ] 5-20 XCF:浮動選取存成浮動選取(目前存成一般圖層)、濾鏡的 clip / region(P3・M)
 - [x] 6-15 APNG(P3・S) — 讀取(每格一個圖層);GIMP 沒有 APNG 匯出
 - [x] 6-19 Windows 游標(CUR / ANI)(P3・S) — 熱點記在圖層名稱的 hot:x,y
