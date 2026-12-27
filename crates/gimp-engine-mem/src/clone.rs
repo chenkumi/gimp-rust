@@ -7,7 +7,9 @@
 //! - `app/paint/gimpheal.c`:`gimp_heal_motion`、`gimp_heal`、`gimp_heal_laplace_loop`(Georgiev 的修復筆刷:
 //!   解「目的地 − 來源」的 Laplace 方程,硬邊筆刷遮罩內是未知數,遮罩外是邊界條件,再加回來源)。
 //!
-//! 未對齊:不支援鏡射對稱;遮罩與通道不能當目標;
+//! 遮罩與通道當目標時取樣值轉成灰階(亮度);來源圖層就是目前圖層時,取的是正在編輯的遮罩 / 通道本身。
+//!
+//! 未對齊:不支援鏡射對稱;
 //! 合併取樣的修復,目的地是「下筆前的合成影像,上面疊目前圖層」,不是即時重新合成。
 
 use std::sync::Arc;
@@ -47,6 +49,8 @@ impl Map {
 pub(crate) struct Sampler {
     pub pixels: Pixels,
     pub spec: CloneSource,
+    /// 目的地是遮罩或通道的替身:取到的像素轉灰階。
+    pub gray: bool,
 }
 
 impl Sampler {
@@ -119,6 +123,17 @@ impl Sampler {
 
     /// 文件座標 `(x, y)` 的來源像素,排成目標圖層的儲存格式(`bpp` 位元組,其餘為 0);超出來源回傳 `None`。
     pub fn get(&self, x: i32, y: i32, bpp: usize, light: Light) -> Option<[u8; 16]> {
+        let mut out = self.fetch(x, y, bpp, light)?;
+        // 替身一律是 8 位元(見 `layermask::stand_in`)。
+        if self.gray && bpp == 4 {
+            let c = |i: usize| out[i] as f32 / 255.0;
+            let v = crate::layermask::gray_u8(gimp_engine::Rgba { r: c(0), g: c(1), b: c(2), a: 1.0 })[0];
+            out[..3].fill(v);
+        }
+        Some(out)
+    }
+
+    fn fetch(&self, x: i32, y: i32, bpp: usize, light: Light) -> Option<[u8; 16]> {
         let mut out = [0; 16];
         match &self.pixels {
             Pixels::Layer(l) => {
@@ -126,7 +141,14 @@ impl Sampler {
                 if lx < 0 || ly < 0 || lx >= l.size.w as i32 || ly >= l.size.h as i32 {
                     return None;
                 }
-                read(l, lx, ly, &mut out[..bpp]);
+                if l.bpp == bpp {
+                    read(l, lx, ly, &mut out[..bpp]);
+                } else {
+                    // 來源與目的地的精度不同(例如 16 位元圖層仿製到遮罩的 8 位元替身)。
+                    let mut native = [0; 16];
+                    read(l, lx, ly, &mut native[..l.bpp]);
+                    store(perceptual(&native[..l.bpp], l.raw), false, &mut out[..bpp]);
+                }
             }
             Pixels::Merged(p) => from_buffer(p, x, y, bpp, light, &mut out)?,
             Pixels::Image(p, origin) => from_buffer(p, x - origin.x, y - origin.y, bpp, light, &mut out)?,

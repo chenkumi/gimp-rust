@@ -1,6 +1,6 @@
 //! 仿製與修復(`gimpsourcecore.c`、`gimpclone.c`、`gimpheal.c`)。
 
-use gimp_engine::command::{BrushSettings, CloneSource, LayerPosition, SelectionOp, SelectionShape, SourceMap, StrokeSample};
+use gimp_engine::command::{BrushSettings, CloneSource, LayerPosition, MaskInit, SelectionOp, SelectionShape, SourceMap, StrokeSample};
 use gimp_engine::{BlendSpace, ColorSpace, Command, DocId, Engine, LayerId, LayerKind, PixelFormat, Rect, Resolution, Rgba, Size, Unit};
 use gimp_engine_mem::MemEngine;
 
@@ -214,4 +214,20 @@ fn a_mirrored_copy_paints_the_same_source_mirrored() {
     // 複本中心在 x = 59.5:它的右側對應原筆的左側。
     assert_eq!((row(62), row(57)), (row(17), row(22)), "the copy is mirrored");
     assert_ne!(row(17), row(22));
+}
+
+#[test]
+fn clone_onto_a_layer_mask_paints_gray_values() {
+    let e = MemEngine::new();
+    let (d, l) = doc(&e, 1.0, 0.0);
+    // 白遮罩(全部可見),新增後即為編輯目標;把左半邊 `x < 20` 塗黑。
+    e.execute(Command::SetLayerMask { doc: d, layer: l, mask: Some(MaskInit::White), invert: false }).unwrap();
+    e.execute(Command::Select { doc: d, op: SelectionOp::Replace, shape: SelectionShape::Rect(Rect::new(0, 0, 20, 40)) }).unwrap();
+    e.execute(Command::Fill { doc: d, layer: l, color: Rgba { r: 0.0, g: 0.0, b: 0.0, a: 1.0 } }).unwrap();
+    e.execute(Command::Select { doc: d, op: SelectionOp::Replace, shape: SelectionShape::None }).unwrap();
+    let alpha = |x: usize| e.flatten(d).unwrap().data[(20 * 100 + x) * 4 + 3];
+    assert_eq!((alpha(10), alpha(60)), (0, 255));
+    // 來源是目前圖層 = 正在編輯的遮罩:黑的部分被仿製過去。
+    paint(&e, d, l, SourceMap::Offset(-50, 0), false, &[60.0]);
+    assert_eq!(alpha(60), 0);
 }

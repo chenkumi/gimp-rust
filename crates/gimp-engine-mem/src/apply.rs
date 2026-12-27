@@ -2977,22 +2977,28 @@ fn apply_inner(work: &mut Work, cmd: Command, env: &Env<'_>) -> Result<CommandOu
         }
         Command::CloneBegin { layer, mut brush, source, external, .. } => {
             let l = work.layer(layer, env.doc)?;
-            if work.state.active_channel.is_some() || l.mask.as_ref().is_some_and(|m| m.edit) {
-                return Err(EngineError::NotAllowed("cannot clone onto a mask or a channel".into()));
-            }
+            // 編輯目標是遮罩或通道時,「取自目前圖層」指的是那個遮罩 / 通道。
+            let edited = match work.state.active_channel.and_then(|id| work.state.channels.iter().find(|c| c.id == id)) {
+                Some(c) => Some(crate::channel::stand_in(work.state.size, c)),
+                None => l.mask.as_ref().filter(|m| m.edit).and_then(|_| layermask::stand_in(l)),
+            };
+            let gray = edited.is_some();
             // 在下筆前取得來源,畫在自己身上時不會取到剛畫的像素。
             let pixels = match external {
                 Some(gimp_engine::command::ExternalSource::Pattern(p)) if p.w > 0 && p.h > 0 => crate::clone::Pixels::Pattern(p, l.offset),
                 Some(gimp_engine::command::ExternalSource::Pattern(_)) => return Err(EngineError::NotAllowed("the pattern is empty".into())),
                 Some(gimp_engine::command::ExternalSource::Image { pixels, origin }) => crate::clone::Pixels::Image(pixels, origin),
                 None if source.sample_merged => crate::clone::Pixels::Merged(crate::flatten(&work.state)),
-                None => crate::clone::Pixels::Layer(Box::new(work.layer(source.layer, env.doc)?.clone())),
+                None => match edited.filter(|_| source.layer == layer) {
+                    Some(stand) => crate::clone::Pixels::Layer(Box::new(stand)),
+                    None => crate::clone::Pixels::Layer(Box::new(work.layer(source.layer, env.doc)?.clone())),
+                },
             };
             brush.erase = false;
             brush.incremental = matches!(source.map, gimp_engine::command::SourceMap::Fixed(..));
             apply_inner(work, Command::StrokeBegin { doc: env.doc, layer, brush }, env)?;
             if let Some(s) = work.stroke.as_mut() {
-                s.clone = Some(Arc::new(crate::clone::Sampler { pixels, spec: source }));
+                s.clone = Some(Arc::new(crate::clone::Sampler { pixels, spec: source, gray }));
             }
         }
         Command::RetouchBegin { layer, mut brush, effect, .. } => {
