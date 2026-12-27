@@ -30,6 +30,8 @@ pub enum OverlayShape {
     /// tool's `highlight`).
     Shade { keep: ((f32, f32), (f32, f32)), opacity: f32 },
     Handle { at: (f32, f32), kind: HandleKind },
+    /// 拖曳選取時,螞蟻線整個平移(影像座標)。
+    ShiftSelection { by: (f32, f32) },
     Crosshair { at: (f32, f32) },
 }
 

@@ -12,12 +12,10 @@
 //!
 //! Move: Selection (`gimp_edit_selection_tool_translate`, `gimp_channel_translate`): only the selection moves, the
 //! pixels stay; whole pixel steps (`SIGNED_ROUND`), what leaves the canvas is cut off for good, undo label
-//! "Move Selection". Not aligned: GIMP moves the outline live on every motion, here a dashed rectangle of the
-//! selection's bounds follows the pointer and the mask moves once on release; an arrow key is one step of the
+//! "Move Selection". The outline follows the pointer and the mask moves once on release; an arrow key is one step of the
 //! transaction that lasts until the key is released (as for a layer).
 //!
-//! Move: Path drags the active path (GIMP also picks the path under the pointer when "move the active path" is off, and
-//! moves it with the arrow keys).
+//! Move: Path drags the path under the pointer (or the active one) and the arrow keys move the active path.
 //!
 //! Not aligned: layers, the selection and the active path (no guides, no floating selection), the selected layers move together;
 //! a plain arrow moves one *screen*
@@ -112,6 +110,25 @@ fn set_offset(doc: DocId, layer: LayerId, offset: Point) -> Action {
 }
 
 /// `gimp_constrain_line` with 45° steps: the movement projected on the nearest of the eight directions.
+/// 指標是否在某段貝茲曲線 `reach` 之內(每段取 32 點)。
+pub(super) fn path_near(strokes: &[gimp_engine::PathStroke], at: (f32, f32), reach: f32) -> bool {
+    strokes.iter().any(|s| {
+        let n = s.nodes.len();
+        let segments = if s.closed { n } else { n.saturating_sub(1) };
+        (0..segments).any(|i| {
+            let (a, b) = (&s.nodes[i], &s.nodes[(i + 1) % n]);
+            (0..=32).any(|k| {
+                let t = k as f32 / 32.0;
+                let u = 1.0 - t;
+                let f = |p0: f32, p1: f32, p2: f32, p3: f32| u * u * u * p0 + 3.0 * u * u * t * p1 + 3.0 * u * t * t * p2 + t * t * t * p3;
+                let x = f(a.pos.0, a.handle_out.0, b.handle_in.0, b.pos.0);
+                let y = f(a.pos.1, a.handle_out.1, b.handle_in.1, b.pos.1);
+                (x - at.0).hypot(y - at.1) <= reach
+            })
+        })
+    })
+}
+
 fn constrain_45(d: (f32, f32)) -> (f32, f32) {
     let step = std::f32::consts::FRAC_PI_4;
     let angle = (d.1.atan2(d.0) / step).round_ties_even() * step;
@@ -148,11 +165,15 @@ impl MoveTool {
         };
         match e.phase {
             PointerPhase::Down => {
-                let Some(path) = env.path else {
+                let reach = 5.0 * e.image_per_screen;
+                // 指標下的可見路徑優先(`gimp_image_pick_path`),沒有才拖作用中的路徑。
+                let under = env.paths.iter().find(|p| p.visible && path_near(&p.strokes, e.pos, reach));
+                let Some(path) = under.or(env.path) else {
                     return ToolOutput::action(Action::Message("There is no path to move.".into()));
                 };
+                let pick = (env.path.map(|p| p.id) != Some(path.id)).then(|| Action::Execute(Command::SetActivePath { doc: env.doc, path: Some(path.id) }));
                 self.path_drag = Some(PathDrag { start: e.pos, strokes: path.strokes.clone() });
-                ToolOutput::none()
+                ToolOutput { actions: pick.into_iter().collect(), ..Default::default() }
             }
             PointerPhase::Move => match &self.path_drag {
                 Some(d) => ToolOutput { overlay: Some(Self::path_overlay(&d.strokes, shift(d.start))), ..Default::default() },
@@ -176,10 +197,8 @@ impl MoveTool {
         }
     }
 
-    fn sel_overlay(bounds: Rect, by: (i32, i32)) -> Overlay {
-        let from = ((bounds.x + by.0) as f32, (bounds.y + by.1) as f32);
-        let to = (from.0 + bounds.w as f32, from.1 + bounds.h as f32);
-        Overlay::single(OverlayStyle::Rubber, OverlayShape::Rect { from, to })
+    fn sel_overlay(by: (i32, i32)) -> Overlay {
+        Overlay::single(OverlayStyle::Rubber, OverlayShape::ShiftSelection { by: (by.0 as f32, by.1 as f32) })
     }
 
     fn sel_pointer(&mut self, e: &PointerEvent, env: &ToolEnv) -> ToolOutput {
@@ -207,7 +226,7 @@ impl MoveTool {
                         ..Default::default()
                     };
                 }
-                ToolOutput { overlay: Some(Self::sel_overlay(d.bounds, d.delta)), ..Default::default() }
+                ToolOutput { overlay: Some(Self::sel_overlay(d.delta)), ..Default::default() }
             }
             PointerPhase::Cancel => {
                 self.sel_drag = None;
@@ -551,6 +570,21 @@ impl Tool for MoveTool {
     }
 
     fn key(&mut self, e: &KeyEvent, env: &ToolEnv) -> ToolOutput {
+        // Move: Path 的方向鍵移動作用中路徑(`gimp_edit_selection_tool_key_press`)。
+        let path_mode = matches!(env.options.get("move-type"), Some(Value::String(s)) if s == "path") && !e.mods.alt;
+        if e.pressed && path_mode && self.path_drag.is_none() && env.path.is_some() {
+            if let Key::Arrow(dir) = e.key {
+                let step = ((if e.mods.shift { 25.0 } else { 1.0 }) * env.image_per_screen).max(1.0).round();
+                let (dx, dy) = match dir {
+                    Dir::Left => (-step, 0.0),
+                    Dir::Right => (step, 0.0),
+                    Dir::Up => (0.0, -step),
+                    Dir::Down => (0.0, step),
+                };
+                let matrix = gimp_engine::projective([1.0, 0.0, 0.0, 1.0, dx, dy]);
+                return ToolOutput { actions: vec![Action::Execute(Command::TransformPath { doc: env.doc, matrix })], consumed: true, ..Default::default() };
+            }
+        }
         if e.pressed && self.drag.is_none() && self.nudge.is_none() && self.sel_drag.is_none() && Self::selection_mode(env, e.mods.alt) {
             if let Key::Arrow(dir) = e.key {
                 return self.sel_arrow(dir, e.mods.shift, env);

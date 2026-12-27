@@ -604,6 +604,14 @@ impl DialogSpec {
     /// Sets one draft value and shows the result.
     fn set(&self, key: &'static str, v: f64) {
         set_color_value(self.filter, key, v);
+        if self.proc == "gimp:newsprint" {
+            let group = key.trim_end_matches(|c: char| c.is_ascii_digit());
+            if ["pattern", "period", "angle"].contains(&group) && color_value(self.filter, newsprint_lock(group), 0.0) != 0.0 {
+                for (other, _) in self.keys().into_iter().filter(|k| k.0.trim_end_matches(|c: char| c.is_ascii_digit()) == group) {
+                    set_color_value(self.filter, other, v);
+                }
+            }
+        }
         self.preview();
     }
     fn reset(&self) {
@@ -618,6 +626,43 @@ impl DialogSpec {
     fn range(&self) -> usize {
         (color_value(self.filter, "range", 0.0) as usize).min(self.ranges.len().saturating_sub(1))
     }
+}
+
+/// The draft key of one Newsprint lock (not a parameter of the filter).
+fn newsprint_lock(group: &str) -> &'static str {
+    match group {
+        "pattern" => "lock-pattern",
+        "period" => "lock-period",
+        _ => "lock-angle",
+    }
+}
+
+/// Levels' *Edit these settings as Curves*.
+fn levels_as_curves(a: &DialogSpec) {
+    let value = |range: usize, name: &'static str, default: f64| color_value(a.filter, range_key(range, name), default);
+    let levels = std::array::from_fn(|r| {
+        [value(r, "low-input", 0.0) / 255.0, value(r, "high-input", 255.0) / 255.0, value(r, "gamma", 1.0), value(r, "low-output", 0.0) / 255.0, value(r, "high-output", 255.0) / 255.0]
+    });
+    session().preview_procedure(a.label, a.proc, None);
+    global::<AdjustOpen>().set(AdjustOpen(None));
+    let editor = app_core::curve_editor::CurveEditor::from_levels(levels);
+    preview_values("Curves", "gimp:curves", editor.args());
+    global::<CurvesDraft>().set(CurvesDraft(editor));
+    global::<CurvesOpen>().set(CurvesOpen(true));
+}
+
+/// Brightness-Contrast's *Edit these settings as Levels*.
+fn brightness_contrast_as_levels(a: &DialogSpec) {
+    let [low_in, high_in, low_out, high_out] = app_core::levels_pick::from_brightness_contrast(color_value(a.filter, "brightness", 0.0) / 127.0, color_value(a.filter, "contrast", 0.0) / 127.0);
+    let Some(levels) = DIALOGS.with_borrow(|d| d.get("gimp:levels").cloned()) else { return };
+    session().preview_procedure(a.label, a.proc, None);
+    levels.reset();
+    for (key, v) in [("low-input", low_in), ("high-input", high_in), ("low-output", low_out), ("high-output", high_out)] {
+        set_color_value(levels.filter, key, v * 255.0);
+    }
+    global::<EffectEdit>().set(EffectEdit(None));
+    levels.preview();
+    global::<AdjustOpen>().set(AdjustOpen(Some(levels)));
 }
 
 /// A slider step that suits a range: whole numbers for wide ones, a hundredth of the width rounded down to a power of ten otherwise.
@@ -793,6 +838,8 @@ struct Guides {
     fills: Vec<[f32; 4]>,
     /// The Text tool's insertion point (a segment `[x0, y0, x1, y1]`, image coordinates): a solid bar, not marching ants.
     caret: Option<[f32; 4]>,
+    /// 選取的螞蟻線要平移多少(移動選取的拖曳中)。
+    ant_shift: [f32; 2],
 }
 
 /// The typed values of the active tool's pending operation.
@@ -1930,6 +1977,23 @@ fn effective_vp() -> Viewport {
     }
 }
 
+/// The part of the image the canvas shows, in image pixels; `None` before the canvas has a size.
+fn visible_rect() -> Option<gimp_engine::Rect> {
+    let size = global::<ViewSize>().get_untracked();
+    let (w, h) = (size.0, size.1);
+    let (iw, ih) = session().image_size();
+    if w <= 0.0 || h <= 0.0 {
+        return None;
+    }
+    let vp = effective_vp();
+    let (x0, y0) = vp.screen_to_image(0.0, 0.0);
+    let (x1, y1) = vp.screen_to_image(w, h);
+    let clamp = |v: f32, max: u32| v.clamp(0.0, max as f32) as u32;
+    let (left, top) = (clamp(x0.min(x1), iw), clamp(y0.min(y1), ih));
+    let (right, bottom) = (clamp(x0.max(x1), iw), clamp(y0.max(y1), ih));
+    Some(gimp_engine::Rect::new(left as i32, top as i32, right - left, bottom - top))
+}
+
 fn store_vp(v: Viewport) {
     remember_zoom(v.zoom);
     global::<Vp>().set(Vp(Some([v.zoom, v.pan_x, v.pan_y])));
@@ -2075,9 +2139,16 @@ fn dispatch(intent: Intent) {
     }
     match intent {
         // The system clipboard is where Paste takes its picture from, so it is read first (`gimp_clipboard`).
-        Intent::Paste { .. } | Intent::PasteInto => spawn_detached(async move {
+        Intent::Paste { .. } | Intent::PasteInto | Intent::PasteIntoInPlace => spawn_detached(async move {
             take_system_image().await;
-            session().dispatch(intent);
+            session().dispatch(match intent {
+                // GIMP 把貼上的圖置中於目前看得到的範圍。
+                Intent::Paste { floating, in_place: false } => match visible_rect() {
+                    Some(view) => Intent::PasteInView { floating, view },
+                    None => intent,
+                },
+                _ => intent,
+            });
             refresh_model();
         }),
         _ => {
@@ -2300,6 +2371,37 @@ fn tool_touch(e: &nsh_core::TouchEvent) {
         let (x, y) = img(p.location.x.0, p.location.y.0);
         let Some(a) = global::<AdjustOpen>().get_untracked().0 else { return };
         let value = |key: &'static str| color_value(a.filter, key, 0.0);
+        if a.proc != "gimp:brightness-contrast" {
+            // 簡化版的畫面控制:暈影按下處是中心、拖出去的距離是半徑;線性動態模糊拖出的線是長度與角度。
+            let Some(layer) = active_layer() else { return };
+            let (w, h) = (layer.size.w.max(1) as f32, layer.size.h.max(1) as f32);
+            let (lx, ly) = (x - layer.offset.x as f32, y - layer.offset.y as f32);
+            match e.phase {
+                TouchPhase::Start => {
+                    FROM.set(Some((lx, ly, 0.0, 0.0)));
+                    if a.proc == "gimp:vignette" {
+                        set_color_value(a.filter, "x", f64::from(lx / w));
+                        a.set("y", f64::from(ly / h));
+                    }
+                }
+                TouchPhase::Move => {
+                    let Some((x0, y0, ..)) = FROM.get() else { return };
+                    let (dx, dy) = (lx - x0, ly - y0);
+                    if a.proc == "gimp:vignette" {
+                        // `gegl:vignette` 的半徑 1 = 到角落的距離(影像對角線的一半)。
+                        a.set("radius", f64::from((dx * dx + dy * dy).sqrt() / ((w * w + h * h).sqrt() / 2.0)).clamp(0.0, 3.0));
+                    } else {
+                        set_color_value(a.filter, "length", f64::from((dx * dx + dy * dy).sqrt()).min(1000.0));
+                        a.set("angle", f64::from((-dy).atan2(dx).to_degrees()));
+                    }
+                }
+                _ => {
+                    FROM.set(None);
+                    global::<AdjustDrag>().set(AdjustDrag(false));
+                }
+            }
+            return;
+        }
         match e.phase {
             TouchPhase::Start => FROM.set(Some((x, y, value("brightness"), value("contrast")))),
             TouchPhase::Move => {
@@ -2820,6 +2922,7 @@ fn publish_rubber() {
                 app_core::tool::HandleKind::Selected => 2.0,
             }]),
             OverlayShape::Crosshair { at } => guides.handles.push([at.0, at.1, 0.0]),
+            OverlayShape::ShiftSelection { by } => guides.ant_shift = [by.0, by.1],
             OverlayShape::Shade { keep, opacity } => guides.shade = Some([keep.0 .0, keep.0 .1, keep.1 .0, keep.1 .1, *opacity]),
             _ => {}
         }
@@ -2928,6 +3031,24 @@ fn field_widget(item: ReadSignal<app_core::tool::ToolField>, _index: ReadSignal<
         )
 }
 
+/// The rotation centre as one of nine places on the frame (GIMP's pivot selector).
+fn pivot_selector() -> impl IntoElement {
+    let row = |first: u8| {
+        let cell = move |n: u8, label: &'static str| {
+            control!(button(), || BTN())
+                .on_press(move || {
+                    session().set_tool_field("pivot", f64::from(first + n));
+                    refresh_model();
+                })
+                .child(text(label).text_color(rgb(TEXT())))
+        };
+        const MARKS: [[&str; 3]; 3] = [["↖", "↑", "↗"], ["←", "•", "→"], ["↙", "↓", "↘"]];
+        let marks = MARKS[usize::from(first / 3)];
+        view().flex_row().gap(px(SWATCH_GAP)).child(cell(0, marks[0])).child(cell(1, marks[1])).child(cell(2, marks[2]))
+    };
+    view().flex_col().gap(px(SWATCH_GAP)).child(row(0)).child(row(3)).child(row(6))
+}
+
 /// The pending operation's values with its Apply / Cancel buttons.
 fn pending_fields() -> impl IntoElement {
     let send = |key| {
@@ -2947,6 +3068,7 @@ fn pending_fields() -> impl IntoElement {
         .items_center()
         .gap(px(GAP))
         .child(each(|| global::<Fields>().get().0, |f: &app_core::tool::ToolField| f.name, field_widget))
+        .child(when(|| global::<Fields>().get().0.iter().any(|f| f.name == "center-x"), pivot_selector))
         .child(when(
             || model().tool_id.as_ref().is_some_and(|t| t.0 == "gimp:rect-select" || t.0 == "gimp:ellipse-select"),
             || {
@@ -3485,6 +3607,20 @@ fn preedit_view() -> impl IntoElement {
     )
 }
 
+/// Text tool > Open text file: the file's UTF-8 content replaces the layer's text.
+fn open_text_file() {
+    spawn_detached(async move {
+        match FileDialog::new().title("Open Text File").button_label("Open").open_file().await {
+            Ok(Some(path)) => match std::fs::read_to_string(&path) {
+                Ok(text) => dispatch(Intent::SetLayerText(text)),
+                Err(e) => global::<FileStatus>().set(FileStatus(format!("Open failed: {e}"))),
+            },
+            Ok(None) => {}
+            Err(e) => global::<FileStatus>().set(FileStatus(format!("Open failed: {e}"))),
+        }
+    });
+}
+
 /// The Text tool's text: typed into this input and applied to the layer as it changes (the engine merges the steps of one
 /// editing run into one undo step).
 fn text_input() -> impl IntoElement {
@@ -3942,6 +4078,7 @@ fn settings_panel(labels: Rc<HashMap<String, String>>) -> impl IntoElement {
         // Ink and MyPaint have no brush fields, but they paint with symmetry too.
         .child(when(|| !global::<Hand>().get().0 && model().tool_id.as_ref().is_some_and(|t| matches!(t.0.as_str(), paint::INK | mypaint_tool::MYPAINT)), mirror_options))
         .child(when(|| !global::<Hand>().get().0 && active_text().is_some() && !session().text_pending() && model().tool_id.as_ref().is_some_and(|t| t.0 == text_tool::TEXT), text_input))
+        .child(when(|| active_text().is_some() && model().tool_id.as_ref().is_some_and(|t| t.0 == text_tool::TEXT), || view().flex_row().child(chip(|| "Open text file…".into(), || false, open_text_file))))
         .child(when(|| !global::<Hand>().get().0 && active_text().is_some() && !session().text_pending() && model().tool_id.as_ref().is_some_and(|t| t.0 == text_tool::TEXT), text_style_row))
         .child(view().flex_col().gap(px(GAP)).child(each(
             || if global::<Hand>().get().0 { vec![] } else { model().tool_options },
@@ -4962,7 +5099,13 @@ fn vector_layer_button() -> impl IntoElement {
         true => "Update vector layer".into(),
         false => "New vector layer".into(),
     };
-    view().flex_row().child(chip(label, || false, || session().tool_command("vector-layer")))
+    view()
+        .flex_row()
+        .flex_wrap()
+        .gap(px(GAP))
+        .child(chip(label, || false, || session().tool_command("vector-layer")))
+        .child(chip(|| "Reverse stroke".into(), || false, || session().tool_command("reverse-stroke")))
+        .child(chip(|| "Move start here".into(), || false, || session().tool_command("shift-start")))
 }
 
 fn straighten_button() -> impl IntoElement {
@@ -5244,7 +5387,27 @@ fn layer_menu_entries() -> Vec<Entry> {
             global::<NewLayerOpen>().set(NewLayerOpen(true));
         }),
         ask_name(Naming::Layer),
+        Entry::Sub("Layer position".into(), {
+            let axis = |label: &'static str, y: bool| {
+                Entry::Field(
+                    label,
+                    Rc::new(move || active_layer().map_or(0.0, |l| f64::from(if y { l.offset.y } else { l.offset.x }))),
+                    Rc::new(move |v| {
+                        if let Some(l) = active_layer() {
+                            let mut at = l.offset;
+                            if y { at.y = v.round() as i32 } else { at.x = v.round() as i32 }
+                            dispatch(Intent::SetLayerPosition(l.id, at));
+                        }
+                    }),
+                    (-262_144.0, 262_144.0),
+                )
+            };
+            vec![axis("X", false), axis("Y", true)]
+        }),
         ask_name(Naming::SelectLayers),
+        // 面板的列本來就是攤平的(群組內的圖層也各佔一列);到頂 / 到底就停住。
+        entry("Select previous layer", || select_layer_at(|i, _| i.saturating_sub(1))),
+        entry("Select next layer", || select_layer_at(|i, n| (i + 1).min(n - 1))),
         ask_name(Naming::LayerSet),
         entry("Layer sets…", || global::<LayerSets>().set(LayerSets(Some(session().layer_set_names())))),
         Entry::Sub("Lock and color tag".into(), lock_entries()),
@@ -5836,11 +5999,15 @@ struct HistoView {
     /// The bins the statistics cover (`gimphistogramview.c` start / end, both inclusive); `None` = all of them.
     /// Dragging over the graph sets it; choosing a channel resets it.
     range: Option<(usize, usize)>,
+    /// Show the perceptual (stored) values; off = linear light, the editor's default.
+    perceptual: bool,
+    /// *Compute unique colors*.
+    unique: bool,
 }
 
 impl Default for HistoView {
     fn default() -> Self {
-        Self { channel: app_core::HistogramChannel::Value, log: false, range: None }
+        Self { channel: app_core::HistogramChannel::Value, log: false, range: None, perceptual: false, unique: false }
     }
 }
 
@@ -6185,6 +6352,60 @@ fn brushes_section() -> impl IntoElement {
     ))
 }
 
+/// GIMP's Copy Location / Refresh of a resource dock; patterns also get Open as Image.
+fn resource_tools(kind: app_core::resources::ResourceKind, name: fn() -> String) -> impl IntoElement {
+    use app_core::resources::{resource_file, ResourceKind};
+    let file = move || {
+        let found = resource_file(kind, &name());
+        if found.is_none() {
+            global::<FileStatus>().set(FileStatus("This resource has no file of its own".into()));
+        }
+        found
+    };
+    let mut row = view()
+        .flex_row()
+        .flex_wrap()
+        .gap(px(GAP))
+        .child(chip(|| "Copy location".into(), || false, move || {
+            let Some(path) = file() else { return };
+            let mut item = nsh_core::element::ClipboardItem::default();
+            item.text = path.display().to_string();
+            let _ = nsh_core::element::set_clipboard_item(item);
+        }))
+        .child(chip(|| "Refresh".into(), || false, move || {
+            app_core::resources::refresh(kind);
+            lists_changed();
+        }));
+    if kind == ResourceKind::Pattern {
+        row = row.child(chip(|| "Open as image".into(), || false, move || {
+            // 圖樣檔不是影像格式:先寫成同名的 PNG 再開。
+            let shown = name();
+            let Some(p) = app_core::resources::pattern(&shown) else { return };
+            let path = std::env::temp_dir().join(format!("{}.png", shown.replace(['\\', '/', ':', '*', '?', '"', '<', '>', '|'], "-")));
+            match app_core::system_clipboard::write_png(&path, p.w, p.h, &p.rgba) {
+                Ok(()) => spawn_detached(open_paths(vec![path])),
+                Err(e) => global::<FileStatus>().set(FileStatus(format!("Open failed: {e}"))),
+            }
+        }));
+    }
+    row
+}
+
+fn save_gradient_as_pov() {
+    let Some(gradient) = app_core::resources::gradient(&model().gradient) else { return };
+    spawn_detached(async move {
+        let picked = FileDialog::new().title("Save Gradient as POV-Ray").button_label("Save").file_name(format!("{}.pov", gradient.name)).filter(FileFilter::new("POV-Ray", ["pov", "inc"])).save_file().await;
+        let result = match picked {
+            Ok(Some(path)) => std::fs::write(path, app_core::resources::gradient_to_pov(&gradient)).map_err(|e| e.to_string()),
+            Ok(None) => Ok(()),
+            Err(e) => Err(e.to_string()),
+        };
+        if let Err(e) = result {
+            global::<FileStatus>().set(FileStatus(format!("Save failed: {e}")));
+        }
+    });
+}
+
 /// What the gradient name field holds until Rename is pressed.
 #[derive(Clone, Default, PartialEq)]
 struct GradientName(String);
@@ -6247,10 +6468,13 @@ fn gradient_tools() -> impl IntoElement {
                 .flex_row()
                 .flex_wrap()
                 .gap(px(GAP))
+                .child(chip(|| "New".into(), || false, || dispatch(Intent::NewGradient)))
                 .child(chip(|| "Duplicate".into(), || false, || dispatch(Intent::DuplicateGradient)))
                 .child(delete_chip(|| format!("gradient {}", model().gradient), || Intent::DeleteGradient))
-                .child(chip(|| "Import…".into(), || false, import_resource)),
+                .child(chip(|| "Import…".into(), || false, import_resource))
+                .child(chip(|| "Save as POV-Ray…".into(), || false, save_gradient_as_pov)),
         )
+        .child(resource_tools(app_core::resources::ResourceKind::Gradient, || model().gradient))
         .child(
             view()
                 .flex_row()
@@ -6289,7 +6513,7 @@ fn gradients_section() -> impl IntoElement {
             view().flex_col().child(gradient_tools()).child(scroll().h(px(200.0)).child(each(
                 || {
                     // A saved gradient becomes the active one: reading it brings the new name into the list.
-                    let _ = model().gradient;
+                    let _ = (model().gradient, global::<ListSerial>().get());
                     app_core::resources::gradients().iter().map(|g| g.name.clone()).collect::<Vec<_>>()
                 },
                 |n: &String| n.clone(),
@@ -6325,6 +6549,10 @@ fn delete_chip(key: impl Fn() -> String + Clone + 'static, intent: impl Fn() -> 
     )
 }
 
+/// The entry "Swap with…" was pressed on; the next swatch pressed trades places with it.
+#[derive(Clone, Copy, Default, PartialEq)]
+struct SwapFrom(Option<usize>);
+
 /// The colormap of an indexed image: picking a swatch selects the entry and makes it the foreground colour.
 fn colormap_section() -> impl IntoElement {
     let swatch = |item: ReadSignal<(usize, [u8; 3])>, _index: ReadSignal<usize>| {
@@ -6339,6 +6567,10 @@ fn colormap_section() -> impl IntoElement {
             .border_color(move || rgb(if model().colormap_entry == Some(item.get().0) { TEXT() } else { BORDER() }))
             .on_press(move || {
                 let (index, [r, g, b]) = item.get_untracked();
+                if let Some(from) = global::<SwapFrom>().get_untracked().0 {
+                    global::<SwapFrom>().set(SwapFrom(None));
+                    return dispatch(Intent::SwapColormapEntries(from, index));
+                }
                 dispatch(Intent::SelectColormapEntry(index));
                 let a = |v: u8| v as f32 / 255.0;
                 session().set_color(false, gimp_engine::Rgba { r: a(r), g: a(g), b: a(b), a: model().foreground_alpha });
@@ -6359,6 +6591,9 @@ fn colormap_section() -> impl IntoElement {
                         .gap(px(GAP))
                         .child(chip(|| "Change color".into(), || false, || dispatch(Intent::SetColormapEntry)))
                         .child(chip(|| "Add color".into(), || false, || dispatch(Intent::AddColormapEntry)))
+                        .child(chip(|| "Add background".into(), || false, || dispatch(Intent::AddColormapBackground)))
+                        .child(chip(|| "Select".into(), || false, || dispatch(Intent::SelectColormapColor)))
+                        .child(chip(|| "Swap with…".into(), || global::<SwapFrom>().get().0.is_some(), || global::<SwapFrom>().set(SwapFrom(model().colormap_entry))))
                         .child(chip(|| "Delete".into(), || false, || dispatch(Intent::DeleteColormapEntry))),
                 )
                 .child(view().flex_row().flex_wrap().gap(px(SWATCH_GAP)).child(each(
@@ -6386,6 +6621,12 @@ fn palette_sort_entries() -> Vec<Entry> {
         ("Blue", C::Blue, true),
         ("Saturation (HSL)", C::SaturationHsl, true),
         ("Lightness (HSL)", C::LightnessHsl, true),
+        ("Lightness (LAB)", C::LightnessLab, true),
+        ("A-color", C::ALab, true),
+        ("B-color", C::BLab, true),
+        ("Chroma (LCHab)", C::ChromaLch, true),
+        ("Hue (LCHab)", C::HueLch, true),
+        ("Random", C::Random, true),
         ("Reverse order", C::Index, false),
     ]
     .into_iter()
@@ -6454,7 +6695,19 @@ fn palettes_section() -> impl IntoElement {
                         palette_sort_entries(),
                     ))
                     .child(chip(|| "Add color".into(), || false, || dispatch(Intent::AddForegroundToPalette)))
+                    .child(chip(|| "Add background".into(), || false, || dispatch(Intent::AddBackgroundToPalette)))
                     .child(chip(|| "Replace color".into(), || false, || dispatch(Intent::ReplacePaletteColor)))
+                    .child(native_dropdown(
+                        button().accessibility_label("Merge palette").h(px(FIELD_H)).px_2().flex_row().items_center().bg(rgb(BTN())).child(text(|| "Merge with").text_color(rgb(TEXT()))),
+                        app_core::resources::palettes()
+                            .iter()
+                            .map(|p| {
+                                let name = p.name.clone();
+                                check_entry(&p.name, || false, move || dispatch(Intent::MergePalette(name.clone())))
+                            })
+                            .collect(),
+                    ))
+                    .child(resource_tools(app_core::resources::ResourceKind::Palette, || model().palette))
                     .child(chip(|| "Remove color".into(), || false, || dispatch(Intent::RemovePaletteColor)))
                     // Deleting removes the file, so it takes a second press.
                     .child(chip(
@@ -6582,7 +6835,7 @@ fn patterns_section() -> impl IntoElement {
         move || {
             // Importing and deleting change the model's pattern, which refreshes the list.
             let names = || {
-                let _ = model().pattern;
+                let _ = (model().pattern, global::<ListSerial>().get());
                 app_core::resources::patterns().iter().map(|p| p.name.clone()).collect::<Vec<_>>()
             };
             view()
@@ -6590,6 +6843,7 @@ fn patterns_section() -> impl IntoElement {
                 .gap(px(GAP))
                 .p(px(PAD))
                 .child(view().flex_row().flex_wrap().gap(px(GAP)).child(chip(|| "Import…".into(), || false, import_resource)).child(chip(|| "Duplicate".into(), || false, || dispatch(Intent::DuplicatePattern))).child(delete_chip(|| format!("pattern {}", model().pattern), || Intent::DeletePattern)))
+                .child(resource_tools(app_core::resources::ResourceKind::Pattern, || model().pattern))
                 .child(
                     nsh_core::element::input()
                         .label("Pattern name")
@@ -6767,12 +7021,25 @@ fn presets_section() -> impl IntoElement {
         let shown = picked.clone();
         view()
             .flex_row()
+            .flex_wrap()
             .items_center()
             .gap(px(GAP))
             .px(px(PAD))
-            .h(px(48.0))
+            .min_h(px(48.0))
             .child(chip(move || shown.clone(), || false, move || session().apply_tool_preset(&picked)))
             .child(view().flex_1())
+            .child(chip(|| "Rename".into(), || false, move || {
+                global::<PresetRenaming>().set(PresetRenaming(item.get_untracked()));
+                open_name(Naming::RenamePreset);
+            }))
+            .child(chip(|| "Copy".into(), || false, move || {
+                app_core::tool_presets::duplicate(&item.get_untracked());
+                presets_changed();
+            }))
+            .child(chip(|| "Overwrite".into(), || false, move || {
+                session().overwrite_tool_preset(&item.get_untracked());
+                presets_changed();
+            }))
             .child(chip(
                 move || if global::<PendingDelete>().get().0 == format!("preset {}", item.get()) { "Confirm delete".into() } else { "Delete".into() },
                 || false,
@@ -6795,8 +7062,11 @@ fn presets_section() -> impl IntoElement {
                 let _ = global::<PresetsSerial>().get();
                 app_core::tool_presets::list().into_iter().map(|p| p.name).collect::<Vec<_>>()
             };
-            view().flex_col().child(each(names, |n: &String| n.clone(), row)).child(view().flex_row().p(px(PAD)).child(chip(|| "New".into(), || false, || {
+            view().flex_col().child(each(names, |n: &String| n.clone(), row)).child(view().flex_row().p(px(PAD)).gap(px(GAP)).child(chip(|| "New".into(), || false, || {
                 session().save_tool_preset();
+                presets_changed();
+            })).child(chip(|| "Refresh".into(), || false, || {
+                app_core::tool_presets::reload();
                 presets_changed();
             })))
         },
@@ -6819,14 +7089,17 @@ fn fonts_section() -> impl IntoElement {
     view().flex_col().child(hairline()).child(section_header("Fonts", 8192)).child(when(
         || !folded(8192),
         move || {
-            scroll().h(px(200.0)).child(each(
-                || {
-                    let _ = model().fonts_serial;
-                    session().fonts().map(<[String]>::to_vec).unwrap_or_default()
-                },
-                |n: &String| n.clone(),
-                row,
-            ))
+            view()
+                .flex_col()
+                .child(view().flex_row().p(px(PAD)).child(chip(|| "Rescan".into(), || false, || session().rescan_fonts())))
+                .child(scroll().h(px(200.0)).child(each(
+                    || {
+                        let _ = model().fonts_serial;
+                        session().fonts().map(<[String]>::to_vec).unwrap_or_default()
+                    },
+                    |n: &String| n.clone(),
+                    row,
+                )))
         },
     ))
 }
@@ -6994,11 +7267,19 @@ fn document_history_section() -> impl IntoElement {
         app_core::recent::files()
     };
     let row = |item: ReadSignal<std::path::PathBuf>, _i: ReadSignal<usize>| {
-        chip(
-            move || item.get().file_name().map_or_else(String::new, |n| n.to_string_lossy().into_owned()),
-            || false,
-            move || spawn_detached(open_paths(vec![item.get_untracked()])),
-        )
+        view()
+            .flex_row()
+            .gap(px(GAP))
+            .child(chip(
+                move || item.get().file_name().map_or_else(String::new, |n| n.to_string_lossy().into_owned()),
+                || false,
+                move || spawn_detached(open_paths(vec![item.get_untracked()])),
+            ))
+            .child(view().flex_1())
+            .child(chip(|| "Remove".into(), || false, move || {
+                app_core::recent::remove(&item.get_untracked());
+                lists_changed();
+            }))
     };
     view().flex_col().child(hairline()).child(section_header("Document History", 1048576)).child(when(
         || !folded(1048576),
@@ -7008,7 +7289,10 @@ fn document_history_section() -> impl IntoElement {
                 .gap(px(GAP))
                 .p(px(PAD))
                 .child(each(files, |f: &std::path::PathBuf| f.clone(), row))
-                .child(view().flex_row().justify_end().child(chip(|| "Clear history".into(), || false, || {
+                .child(view().flex_row().justify_end().gap(px(GAP)).child(chip(|| "Clear invalid".into(), || false, || {
+                    app_core::recent::remove_missing();
+                    lists_changed();
+                })).child(chip(|| "Clear history".into(), || false, || {
                     app_core::recent::clear();
                     lists_changed();
                 })))
@@ -7032,9 +7316,19 @@ fn buffers_section() -> impl IntoElement {
             .child(
                 view()
                     .flex_row()
+                    .flex_wrap()
                     .gap(px(GAP))
                     .child(chip(|| "Paste".into(), || false, move || paste(true)))
                     .child(chip(|| "As new layer".into(), || false, move || paste(false)))
+                    .child(chip(|| "In place".into(), || false, move || dispatch(Intent::PasteNamedInPlace(item.get_untracked()))))
+                    .child(chip(|| "Into selection".into(), || false, move || dispatch(Intent::PasteNamedInto(item.get_untracked()))))
+                    .child(chip(|| "As new image".into(), || false, move || match Session::from_buffer(&item.get_untracked()) {
+                        Ok(s) => {
+                            prepare_session(&s);
+                            workspace().add(s);
+                        }
+                        Err(e) => global::<FileStatus>().set(FileStatus(format!("Paste failed: {e}"))),
+                    }))
                     .child(chip(|| "Delete".into(), || false, move || {
                         app_core::delete_buffer(&item.get_untracked());
                         lists_changed();
@@ -7056,10 +7350,15 @@ fn sample_points_section() -> impl IntoElement {
 }
 
 /// The graph's columns: each takes four bins (their maximum), as a height in 0..1 of the channel's maximum.
+/// The histogram the dock shows (linear or perceptual).
+fn dock_histogram() -> Option<std::sync::Arc<app_core::Histogram>> {
+    session().dock_histogram(!global::<HistoView>().get().perceptual)
+}
+
 fn histogram_columns() -> Vec<(usize, f32)> {
     let _ = model().histogram_serial;
     let ch = global::<HistoView>().get();
-    let Some(h) = session().histogram() else { return Vec::new() };
+    let Some(h) = dock_histogram() else { return Vec::new() };
     let max = h.maximum(ch.channel);
     if max <= 0.0 {
         return (0..HISTO_COLUMNS).map(|i| (i, 0.0)).collect();
@@ -7078,7 +7377,7 @@ fn histogram_columns() -> Vec<(usize, f32)> {
 fn histogram_stats() -> String {
     let _ = model().histogram_serial;
     let ch = global::<HistoView>().get().channel;
-    let Some(h) = session().histogram() else { return String::new() };
+    let Some(h) = dock_histogram() else { return String::new() };
     let last = h.len() - 1;
     let rgb = ch == app_core::HistogramChannel::Rgb;
     // As the editor: RGB combines three histograms, so pixel counts are divided by three.
@@ -7101,7 +7400,12 @@ fn histogram_section() -> impl IntoElement {
     let channels: [(&'static str, Ch); 7] = [("Value", Ch::Value), ("R", Ch::Red), ("G", Ch::Green), ("B", Ch::Blue), ("A", Ch::Alpha), ("Lum", Ch::Luminance), ("RGB", Ch::Rgb)];
     let mut chips = view().flex_row().flex_wrap().gap(px(GAP));
     for (label, ch) in channels {
-        let shown = move || ch != Ch::Alpha || active_layer().is_some_and(|l| l.has_alpha);
+        let shown = move || match ch {
+            Ch::Value => true,
+            Ch::Alpha => active_layer().is_some_and(|l| l.has_alpha),
+            // 灰階影像只有 Value 與 Alpha。
+            _ => !model().gray,
+        };
         chips = chips.child(when(shown, move || {
             chip(move || label.to_owned(), move || global::<HistoView>().get().channel == ch, move || global::<HistoView>().set(HistoView { channel: ch, range: None, ..global::<HistoView>().get() }))
         }));
@@ -7132,7 +7436,7 @@ fn histogram_section() -> impl IntoElement {
                         .on_touch(|e: &nsh_core::TouchEvent| {
                             use nsh_core::TouchPhase;
                             let Some(p) = e.points.iter().find(|p| p.changed).or(e.points.first()) else { return };
-                            let bins = session().histogram().map_or(app_core::HISTOGRAM_BINS, |h| h.len());
+                            let bins = dock_histogram().map_or(app_core::HISTOGRAM_BINS, |h| h.len());
                             let bin = ((p.location.x.0 / (global::<SideWidth>().get().0 - 2.0 * PAD) * bins as f32) as i64).clamp(0, bins as i64 - 1) as usize;
                             let v = global::<HistoView>().get();
                             let range = match (e.phase, v.range) {
@@ -7147,7 +7451,7 @@ fn histogram_section() -> impl IntoElement {
                         .child(each(histogram_columns, |c: &(usize, f32)| c.0, move |item: ReadSignal<(usize, f32)>, _| {
                             let col = move || item.get().0;
                             let inside = move || {
-                                let per = session().histogram().map_or(app_core::HISTOGRAM_BINS, |h| h.len()) / HISTO_COLUMNS;
+                                let per = dock_histogram().map_or(app_core::HISTOGRAM_BINS, |h| h.len()) / HISTO_COLUMNS;
                                 global::<HistoView>().get().range.is_none_or(|(a, b)| {
                                     let (a, b) = (a.min(b), a.max(b));
                                     col() * per <= b && (col() + 1) * per > a
@@ -7157,7 +7461,28 @@ fn histogram_section() -> impl IntoElement {
                         })),
                 )
                 .child(toggle_chip(|| "Logarithmic".to_owned(), || global::<HistoView>().get().log, || global::<HistoView>().set(HistoView { log: !global::<HistoView>().get().log, ..global::<HistoView>().get() })))
+                .child({
+                    let flip = |f: fn(&mut HistoView)| {
+                        let mut v = global::<HistoView>().get();
+                        f(&mut v);
+                        v.range = None;
+                        global::<HistoView>().set(v);
+                    };
+                    view()
+                        .flex_row()
+                        .flex_wrap()
+                        .gap(px(GAP))
+                        .child(toggle_chip(|| "Perceptual".to_owned(), || global::<HistoView>().get().perceptual, move || flip(|v| v.perceptual = !v.perceptual)))
+                        .child(toggle_chip(|| "Unique colors".to_owned(), || global::<HistoView>().get().unique, move || flip(|v| v.unique = !v.unique)))
+                })
                 .child(text(histogram_stats).text_color(rgb(MUTED())))
+                .child(when(|| global::<HistoView>().get().unique, || {
+                    text(|| {
+                        let _ = model().histogram_serial;
+                        session().unique_colors().map_or_else(|| "Unique colors …".to_owned(), |n| format!("Unique colors {n}"))
+                    })
+                    .text_color(rgb(MUTED()))
+                }))
         }))
 }
 
@@ -7211,6 +7536,24 @@ fn history_section() -> impl IntoElement {
 
 /// One custom channel: the eye, its name (focusing it makes the channel the edit target; edit the name and press Enter
 /// to rename) and a menu with the selection operations, the overlay attributes, Duplicate and Delete.
+/// The "Select first / previous / next / last" entries of a channel or path list; `run` gets the chooser.
+fn list_steps<Id: Copy + 'static>(run: fn(&dyn Fn(&[(Id, bool)]) -> Option<Id>)) -> Vec<Entry> {
+    ["First", "Previous", "Next", "Last"]
+        .into_iter()
+        .enumerate()
+        .map(|(which, label)| {
+            entry(label, move || {
+                run(&|list: &[(Id, bool)]| {
+                    let last = list.len().checked_sub(1)?;
+                    let at = list.iter().position(|e| e.1).unwrap_or(0);
+                    let to = [0, at.saturating_sub(1), (at + 1).min(last), last][which];
+                    Some(list[to].0)
+                })
+            })
+        })
+        .collect()
+}
+
 fn channel_row(item: ReadSignal<app_core::ChannelRow>, _index: ReadSignal<usize>) -> impl IntoElement {
     let id = item.get_untracked().id;
     let row = move || model().channels.into_iter().find(|c| c.id == id);
@@ -7262,6 +7605,14 @@ fn channel_row(item: ReadSignal<app_core::ChannelRow>, _index: ReadSignal<usize>
         tag_entries(gimp_engine::command::TaggedItem::Channel(id), move || row().map_or(0, |c| c.color_tag)),
         intent_entry("Raise Channel", Intent::MoveChannel(id, -1)),
         intent_entry("Lower Channel", Intent::MoveChannel(id, 1)),
+        intent_entry("Raise Channel to Top", Intent::MoveChannel(id, -100_000)),
+        intent_entry("Lower Channel to Bottom", Intent::MoveChannel(id, 100_000)),
+        Entry::Sub("Select".into(), list_steps(|to| {
+            let ids: Vec<_> = model().channels.iter().map(|c| (c.id, c.active)).collect();
+            if let Some(id) = to(&ids) {
+                dispatch(Intent::SelectChannel(Some(id)));
+            }
+        })),
         intent_entry("Duplicate Channel", Intent::DuplicateChannel(id)),
         intent_entry("Delete Channel", Intent::DeleteChannel(id)),
     ];
@@ -7327,6 +7678,28 @@ fn path_row(item: ReadSignal<app_core::PathRow>, _index: ReadSignal<usize>) -> i
         Entry::Sep,
         intent_entry("Raise Path", Intent::MovePath(id, -1)),
         intent_entry("Lower Path", Intent::MovePath(id, 1)),
+        intent_entry("Raise Path to Top", Intent::MovePath(id, -100_000)),
+        intent_entry("Lower Path to Bottom", Intent::MovePath(id, 100_000)),
+        Entry::Sub("Select".into(), list_steps(|to| {
+            let ids: Vec<_> = model().paths.iter().map(|p| (p.id, p.active)).collect();
+            if let Some(id) = to(&ids) {
+                dispatch(Intent::SelectPath(Some(id)));
+            }
+        })),
+        Entry::Sub(
+            "Lock".into(),
+            {
+                let lock = move |label: &str, which: u8| {
+                    let state = move || model().paths.into_iter().find(|p| p.id == id).map_or(false, |p| [p.locks.strokes, p.locks.position, p.locks.visibility][which as usize]);
+                    check_entry(label, state, move || {
+                        let v = Some(!state());
+                        let pick = |w: u8| if w == which { v } else { None };
+                        dispatch(Intent::SetPathLock { path: id, strokes: pick(0), position: pick(1), visibility: pick(2) });
+                    })
+                };
+                vec![lock("Lock strokes", 0), lock("Lock position", 1), lock("Lock visibility", 2)]
+            },
+        ),
         entry("Copy Path", move || copy_path(Some(id))),
         entry("Export Path…", move || export_paths(Some(id))),
         intent_entry("Duplicate Path", Intent::DuplicatePath(id)),
@@ -8818,6 +9191,7 @@ enum Naming {
     FilterPreset,
     /// Layer > Layer Sets: the name under which the selected layers are remembered.
     LayerSet,
+    RenamePreset,
 }
 
 impl Naming {
@@ -8827,7 +9201,7 @@ impl Naming {
             Naming::Cut => "Cut",
             Naming::Copy | Naming::CopyVisible => "Copy",
             Naming::Template | Naming::Brush | Naming::Pattern => "Create",
-            Naming::Layer => "Rename",
+            Naming::Layer | Naming::RenamePreset => "Rename",
             Naming::Location => "Open",
             Naming::GeglGraph => "Apply",
             Naming::SelectLayers => "Select",
@@ -8849,9 +9223,14 @@ impl Naming {
             Naming::Brush => "Paste as New Brush",
             Naming::Pattern => "Paste as New Pattern",
             Naming::FilterPreset => "Save Settings",
+            Naming::RenamePreset => "Rename Tool Preset",
         }
     }
 }
+
+/// The preset the name dialog renames.
+#[derive(Clone, Default, PartialEq)]
+struct PresetRenaming(String);
 
 /// The name dialog: what for, and the text typed so far.
 #[derive(Clone, Default, PartialEq)]
@@ -8870,6 +9249,7 @@ fn ask_name(what: Naming) -> Entry {
         Naming::Brush => "Paste as New Brush…",
         Naming::Pattern => "Paste as New Pattern…",
         Naming::FilterPreset => "Save Settings…",
+        Naming::RenamePreset => "Rename…",
         Naming::LayerSet => "Save selection as set…",
     };
     entry(label, move || open_name(what))
@@ -8882,6 +9262,7 @@ fn open_name(what: Naming) {
             None => return,
         },
         Naming::Brush => "My Brush".into(),
+        Naming::RenamePreset => global::<PresetRenaming>().get_untracked().0,
         Naming::Pattern => "My Pattern".into(),
         Naming::FilterPreset => global::<PresetState>().get_untracked().selected.unwrap_or_else(|| "My Settings".into()),
         _ => String::new(),
@@ -8895,6 +9276,10 @@ fn name_given() {
     match what {
         Naming::Location => spawn_detached(open_location(name)),
         Naming::GeglGraph => dispatch(Intent::GeglGraph(name)),
+        Naming::RenamePreset => {
+            app_core::tool_presets::rename(&global::<PresetRenaming>().get_untracked().0, &name);
+            presets_changed();
+        }
         // GIMP's default brush spacing.
         Naming::Brush | Naming::Pattern => spawn_detached(async move {
             take_system_image().await;
@@ -10791,10 +11176,83 @@ fn adjust_panel(a: Rc<DialogSpec>) -> View {
             }
             body = body.child(row);
         }
+        let mut row = view().flex_row().flex_wrap().gap(px(GAP));
+        // `convolution_matrix_rotate_flip`:(逆時針轉幾次 90°、是否再左右翻)。
+        for (label, rotate, flip) in [("Rotate left", 1, false), ("Rotate right", 3, false), ("Flip horizontally", 0, true), ("Flip vertically", 2, true)] {
+            let (s, cells) = (a.clone(), cells.clone());
+            row = row.child(chip(move || label.into(), || false, move || {
+                // m[x][y];鍵是一欄一欄排的。
+                let mut m: [[f64; 5]; 5] = std::array::from_fn(|x| std::array::from_fn(|y| color_value(s.filter, cells[x * 5 + y].0, cells[x * 5 + y].1)));
+                for _ in 0..rotate {
+                    m = std::array::from_fn(|x| std::array::from_fn(|y| m[4 - y][x]));
+                }
+                if flip {
+                    m.reverse();
+                }
+                for x in 0..5 {
+                    for y in 0..5 {
+                        set_color_value(s.filter, cells[x * 5 + y].0, m[x][y]);
+                    }
+                }
+                s.preview();
+            }));
+        }
+        body = body.child(row);
+    }
+    // 9-65:Newsprint 的鎖定(開啟時各色版取第一個色版的值,之後一起改)。
+    if a.proc == "gimp:newsprint" {
+        let mut row = view().flex_row().flex_wrap().gap(px(GAP));
+        for (label, group) in [("Lock patterns", "pattern"), ("Lock periods", "period"), ("Lock angles", "angle")] {
+            let s = a.clone();
+            let lock = color_key(a.filter, newsprint_lock(group));
+            row = row.child(chip(move || label.into(), move || global::<ColorDraft>().get().0.get(lock).is_some_and(|v| *v != 0.0), move || {
+                let on = color_value(s.filter, newsprint_lock(group), 0.0) == 0.0;
+                set_color_value(s.filter, newsprint_lock(group), f64::from(u8::from(on)));
+                if on {
+                    if let Some((key, default)) = s.keys().into_iter().find(|k| k.0 == group) {
+                        s.set(key, color_value(s.filter, key, default));
+                    }
+                }
+            }));
+        }
+        body = body.child(row);
     }
     // GIMP's Brightness-Contrast tool takes a drag on the image; the dialog gets out of the way meanwhile.
-    if a.proc == "gimp:brightness-contrast" {
+    if ["gimp:brightness-contrast", "gimp:vignette", "gimp:motion-blur-linear"].contains(&a.proc) {
         body = body.child(view().flex_row().child(chip(|| "Drag on image".into(), || false, || global::<AdjustDrag>().set(AdjustDrag(true)))));
+    }
+    if a.proc == "gimp:brightness-contrast" {
+        let from = a.clone();
+        body = body.child(view().flex_row().child(chip(|| "Edit as Levels".into(), || false, move || brightness_contrast_as_levels(&from))));
+    }
+    if a.levels_tools {
+        let from = a.clone();
+        body = body.child(view().flex_row().child(chip(|| "Edit as Curves".into(), || false, move || levels_as_curves(&from))));
+    }
+    if a.proc == "gegl:color-rotate" {
+        let mut row = view().flex_row().flex_wrap().gap(px(GAP));
+        for (label, from, to, clockwise) in [("Invert source range", "src-from", "src-to", "src-clockwise"), ("Invert destination range", "dest-from", "dest-to", "dest-clockwise")] {
+            let s = a.clone();
+            row = row.child(chip(move || label.into(), || false, move || {
+                // `invert_segment_clicked`:兩端對調、方向反過來。
+                let get = |k: &'static str| s.value(k, s.keys().into_iter().find(|p| p.0 == k).map_or(0.0, |p| p.1));
+                let (alpha, beta, cw) = (get(from), get(to), get(clockwise));
+                set_color_value(s.filter, from, beta);
+                set_color_value(s.filter, to, alpha);
+                s.set(clockwise, if cw != 0.0 { 0.0 } else { 1.0 });
+            }));
+        }
+        body = body.child(row);
+    }
+    if !a.ranged.is_empty() {
+        let s = a.clone();
+        body = body.child(view().flex_row().child(chip(|| "Reset range".into(), || false, move || {
+            let r = s.range();
+            for &(name, _, default, _) in &s.ranged {
+                set_color_value(s.filter, range_key(r, name), default);
+            }
+            s.preview();
+        })));
     }
     if a.levels_tools {
         use app_core::levels_pick::Pick;
@@ -11204,7 +11662,11 @@ fn curves_dialog() -> impl IntoElement {
         channels = channels.child(radio_chip(move || (*label).into(), move || global::<CurvesDraft>().get().0.channel() == i, move || edit(&|e| e.set_channel(i))));
     }
     let handles = each(
-        || global::<CurvesDraft>().get().0.points().iter().enumerate().map(|(i, p)| (i, *p)).collect::<Vec<_>>(),
+        || {
+            let e = global::<CurvesDraft>().get().0;
+            // 自由繪製的取樣不畫控制點。
+            if e.is_freehand() { Vec::new() } else { e.points().iter().enumerate().map(|(i, p)| (i, *p)).collect::<Vec<_>>() }
+        },
         |h: &(usize, (f64, f64))| h.0,
         |item: ReadSignal<(usize, (f64, f64))>, _| {
             let selected = move || global::<CurvesDraft>().get().0.selected() == Some(item.get().0);
@@ -11268,6 +11730,24 @@ fn curves_dialog() -> impl IntoElement {
         .child(channels)
         .child(graph)
         .child(text(move || readout().unwrap_or_default()).text_color(rgb(MUTED())))
+        .child({
+            let mut row = view().flex_row().items_center().gap(px(GAP));
+            for (label, output) in [("Input", false), ("Output", true)] {
+                let point = || {
+                    let e = global::<CurvesDraft>().get().0;
+                    e.selected().filter(|_| !e.is_freehand()).and_then(|i| e.points().get(i).copied())
+                };
+                row = row.child(named_number_field(Some(label.into()), FIELD_S, move || point().map(|p| ((if output { p.1 } else { p.0 }) * 255.0).round()), Some(0.0), Some(255.0), move |v| {
+                    let Some(p) = point() else { return };
+                    let mut d = global::<CurvesDraft>().get();
+                    let v = v / 255.0;
+                    d.0.set_selected(if output { p.0 } else { v }, if output { v } else { p.1 });
+                    preview_values("Curves", "gimp:curves", d.0.args());
+                    global::<CurvesDraft>().set(d);
+                }));
+            }
+            row.child(chip(|| "Freehand".into(), || global::<CurvesDraft>().get().0.is_freehand(), move || edit(&|d| d.set_freehand(!d.is_freehand()))))
+        })
         .child(
             view()
                 .flex_row()
@@ -11896,22 +12376,50 @@ fn templates_section() -> impl IntoElement {
 
 /// What the status bar has said this run, oldest first (GIMP's Error Console).
 #[derive(Clone, Default, PartialEq)]
-struct MessageLog(Vec<String>);
+struct MessageLog(Vec<(bool, String)>);
+
+/// Error Console > Errors only.
+#[derive(Clone, Copy, Default, PartialEq)]
+struct ErrorsOnly(bool);
+
+fn message_text() -> String {
+    let errors_only = global::<ErrorsOnly>().get().0;
+    global::<MessageLog>().get().0.iter().filter(|m| m.0 || !errors_only).map(|m| m.1.as_str()).collect::<Vec<_>>().join("\n")
+}
+
+fn save_messages() {
+    let text = message_text();
+    spawn_detached(async move {
+        let picked = FileDialog::new().title("Save Error Log").button_label("Save").file_name("gimp-rust-messages.txt").filter(FileFilter::new("Text", ["txt", "log"])).save_file().await;
+        let result = match picked {
+            Ok(Some(path)) => std::fs::write(path, text).map_err(|e| e.to_string()),
+            Ok(None) => Ok(()),
+            Err(e) => Err(e.to_string()),
+        };
+        if let Err(e) = result {
+            global::<FileStatus>().set(FileStatus(format!("Save failed: {e}")));
+        }
+    });
+}
 
 const MESSAGE_LOG_MAX: usize = 200;
 
 /// Records every new status message. The progress notes ("Opening …") are messages too, as in GIMP's console.
 fn collect_messages() {
-    let record = |message: String| {
+    let record = |error: bool, message: String| {
         let mut log = global::<MessageLog>().get_untracked().0;
-        if !message.is_empty() && log.last() != Some(&message) {
-            log.push(message);
+        if !message.is_empty() && log.last().map(|m| &m.1) != Some(&message) {
+            log.push((error, message));
             log.drain(..log.len().saturating_sub(MESSAGE_LOG_MAX));
             global::<MessageLog>().set(MessageLog(log));
         }
     };
-    effect(move || record(global::<FileStatus>().get().0));
-    effect(move || record(model().message.unwrap_or_default()));
+    // 應用層的訊息都是失敗原因;狀態列文字只有寫著失敗的算錯誤。
+    effect(move || {
+        let status = global::<FileStatus>().get().0;
+        record(status.contains("failed") || status.contains("Cannot"), status)
+    });
+    effect(move || record(true, model().message.unwrap_or_default()));
 }
 
 fn error_console_section() -> impl IntoElement {
@@ -11922,10 +12430,16 @@ fn error_console_section() -> impl IntoElement {
                 .flex_col()
                 .gap(px(GAP))
                 .p(px(PAD))
-                .child(text(|| global::<MessageLog>().get().0.join("\n")).text_color(rgb(TEXT())))
-                .child(view().flex_row().justify_end().child(chip(|| "Clear".into(), || false, || {
-                    global::<MessageLog>().set(MessageLog::default());
-                })))
+                .child(text(message_text).text_color(rgb(TEXT())))
+                .child(
+                    view()
+                        .flex_row()
+                        .justify_end()
+                        .gap(px(GAP))
+                        .child(chip(|| "Errors only".into(), || global::<ErrorsOnly>().get().0, || global::<ErrorsOnly>().set(ErrorsOnly(!global::<ErrorsOnly>().get_untracked().0))))
+                        .child(chip(|| "Save…".into(), || false, save_messages))
+                        .child(chip(|| "Clear".into(), || false, || global::<MessageLog>().set(MessageLog::default()))),
+                )
         },
     ))
 }
@@ -12036,7 +12550,9 @@ fn stroke_style() -> gimp_engine::StrokeStyle {
         _ => StrokeJoin::Miter,
     };
     let dash = color_value("stroke", "dash", 0.0) as usize;
+    let pattern = (color_value("stroke", "paint", 0.0) == 2.0).then(|| app_core::resources::pattern(&model().pattern)).flatten();
     gimp_engine::StrokeStyle {
+        pattern,
         cap,
         join,
         miter_limit: color_value("stroke", "miter", 10.0) as f32,
@@ -12133,12 +12649,31 @@ fn stroke_choices(key: &'static str, labels: &[&str]) -> Vec<Entry> {
         .collect()
 }
 
+/// Stroke Selection with the current stroke settings.
+fn stroke_selection() {
+    if color_value("stroke", "paint", 0.0) == 1.0 {
+        dispatch(Intent::StrokeWithPaint(gimp_engine::StrokeSource::Selection));
+    } else {
+        dispatch(Intent::StrokeSelection { width: color_value("stroke", "width", 6.0) as u32, style: stroke_style() });
+    }
+}
+
+/// Select > Fill Selection Outline; the choice is kept for "with last values".
+fn fill_outline(source: f64) {
+    set_color_value("fill-outline", "source", source);
+    dispatch(match source as u32 {
+        1 => Intent::FillSelectionOutlineBackground,
+        2 => Intent::FillWithPattern,
+        _ => Intent::FillSelectionOutline,
+    });
+}
+
 /// The Edit > Stroke Selection / Stroke Path submenus: line width, cap, join, miter limit, dash pattern and offset, then `run`.
 fn stroke_entries(run: fn()) -> Vec<Entry> {
     let field = |label: &'static str, key: &'static str, default: f64, range: (f64, f64)| {
         Entry::Field(label, Rc::new(move || color_value("stroke", key, default)), Rc::new(move |v| set_color_value("stroke", key, v)), range)
     };
-    let mut v = vec![Entry::Sub("Stroke with".into(), stroke_choices("paint", &["Line", "Paint tool"])), Entry::Sep];
+    let mut v = vec![Entry::Sub("Stroke with".into(), stroke_choices("paint", &["Line", "Paint tool", "Pattern"])), Entry::Sep];
     v.push(field("Line width", "width", 6.0, (1.0, 1000.0)));
     v.push(Entry::Sub("Cap style".into(), stroke_choices("cap", &["Butt", "Round", "Square"])));
     v.push(Entry::Sub("Join style".into(), stroke_choices("join", &["Miter", "Round", "Bevel"])));
@@ -12545,15 +13080,24 @@ struct LastFilter {
 }
 
 thread_local! {
-    static LAST_FILTER: RefCell<Option<LastFilter>> = const { RefCell::new(None) };
+    /// Newest first, at most 10 (GIMP's `filter-history-size`).
+    static FILTER_HISTORY: RefCell<Vec<LastFilter>> = const { RefCell::new(Vec::new()) };
 }
 
 fn remember_filter(f: LastFilter) {
-    LAST_FILTER.with(|l| *l.borrow_mut() = Some(f));
+    FILTER_HISTORY.with_borrow_mut(|h| {
+        h.retain(|o| (o.proc, o.label) != (f.proc, f.label));
+        h.insert(0, f);
+        h.truncate(10);
+    });
+}
+
+fn last_filter() -> Option<LastFilter> {
+    FILTER_HISTORY.with_borrow(|h| h.first().cloned())
 }
 
 fn repeat_last_filter() {
-    let Some(f) = LAST_FILTER.with(|l| l.borrow().clone()) else {
+    let Some(f) = last_filter() else {
         return global::<FileStatus>().set(FileStatus("No filter has been applied yet".into()));
     };
     if f.dialog.is_none() {
@@ -12566,9 +13110,18 @@ fn repeat_last_filter() {
 
 /// Opens the last filter's dialog with the values it was applied with; a filter without options is simply applied again.
 fn reshow_last_filter() {
-    let last = LAST_FILTER.with(|l| l.borrow().clone());
-    let Some((spec, args)) = last.and_then(|f| f.dialog.map(|d| (d, f.args))) else {
-        return repeat_last_filter();
+    match last_filter() {
+        Some(f) if f.dialog.is_some() => reshow_filter(f),
+        _ => repeat_last_filter(),
+    }
+}
+
+/// Opens `f`'s dialog with its values; a filter without options is simply applied.
+fn reshow_filter(f: LastFilter) {
+    let args = f.args;
+    let Some(spec) = f.dialog else {
+        remember_filter(LastFilter { label: f.label, proc: f.proc, dialog: None, args: args.clone() });
+        return dispatch(Intent::ApplyProcedure { label: f.label, name: f.proc, args });
     };
     for (key, v) in args {
         set_color_value(spec.filter, key, v);
@@ -12588,7 +13141,32 @@ fn reset_all_filters() {
         }
     }
     global::<ColorDraft>().set(d);
-    LAST_FILTER.with(|l| *l.borrow_mut() = None);
+    FILTER_HISTORY.with_borrow_mut(Vec::clear);
+}
+
+/// Filters > Recently Used: the list as it was when opened.
+#[derive(Clone, Default, PartialEq)]
+struct RecentFilters(Vec<&'static str>);
+
+fn recent_filters_dialog() -> impl IntoElement {
+    let labels = || global::<RecentFilters>().get().0;
+    let close = || global::<RecentFilters>().set(RecentFilters::default());
+    let mut p = panel().min_w(px(DIALOG_W)).child(text(|| "Recently Used").text_color(rgb(TEXT())));
+    for i in 0..10 {
+        p = p.child(when(
+            move || i < labels().len(),
+            move || {
+                chip(move || labels().get(i).map_or_else(String::new, |l| (*l).to_owned()), || false, move || {
+                    close();
+                    if let Some(f) = FILTER_HISTORY.with_borrow(|h| h.get(i).cloned()) {
+                        reshow_filter(f);
+                    }
+                })
+            },
+        ));
+    }
+    let p = p.child(view().flex_row().justify_end().child(chip(|| "Close".into(), || false, close)));
+    overlay(move || !labels().is_empty(), "Recently Used", close, p)
 }
 
 /// The Colors menu: GIMP's Colors filters that need no curve editor or histogram dialog (see `colorprocs.rs` for what is not ported).
@@ -13510,6 +14088,8 @@ fn menus() -> Vec<(&'static str, Vec<Entry>)> {
         ("Edit", needs_doc(vec![
                 intent_entry("Undo", Intent::Undo),
                 intent_entry("Redo", Intent::Redo),
+                intent_entry("Strong Undo", Intent::StrongUndo),
+                intent_entry("Strong Redo", Intent::StrongRedo),
                 entry("Clear Undo History…", || {
                     if !no_document() {
                         global::<ClearAsk>().set(ClearAsk(true));
@@ -13522,6 +14102,7 @@ fn menus() -> Vec<(&'static str, Vec<Entry>)> {
                 intent_entry("Paste", Intent::Paste { floating: true, in_place: false }),
                 intent_entry("Paste In Place", Intent::Paste { floating: true, in_place: true }),
                 intent_entry("Paste Into Selection", Intent::PasteInto),
+                intent_entry("Paste Into Selection In Place", Intent::PasteIntoInPlace),
                 Entry::Sub(
                     "Buffer".into(),
                     vec![
@@ -13540,13 +14121,7 @@ fn menus() -> Vec<(&'static str, Vec<Entry>)> {
                 intent_entry("Fill with foreground color", Intent::FillWithColor { foreground: true }),
                 intent_entry("Fill with background color", Intent::FillWithColor { foreground: false }),
                 intent_entry("Fill with pattern", Intent::FillWithPattern),
-                Entry::Sub("Stroke Selection".into(), stroke_entries(|| {
-                    if color_value("stroke", "paint", 0.0) == 1.0 {
-                        dispatch(Intent::StrokeWithPaint(gimp_engine::StrokeSource::Selection));
-                    } else {
-                        dispatch(Intent::StrokeSelection { width: color_value("stroke", "width", 6.0) as u32, style: stroke_style() });
-                    }
-                })),
+                Entry::Sub("Stroke Selection".into(), stroke_entries(stroke_selection)),
                 entry("Fill Path", || {
                     if let Some(p) = model().paths.iter().find(|p| p.active) {
                         dispatch(Intent::FillPath(p.id));
@@ -13600,7 +14175,16 @@ fn menus() -> Vec<(&'static str, Vec<Entry>)> {
                 ),
                 intent_entry("Sharpen", Intent::SharpenSelection),
                 intent_entry("Remove holes", Intent::RemoveHoles),
-                intent_entry("Fill selection outline", Intent::FillSelectionOutline),
+                Entry::Sub(
+                    "Fill selection outline".into(),
+                    vec![
+                        entry("Foreground color", || fill_outline(0.0)),
+                        entry("Background color", || fill_outline(1.0)),
+                        entry("Pattern", || fill_outline(2.0)),
+                    ],
+                ),
+                entry("Fill selection outline with last values", || fill_outline(color_value("fill-outline", "source", 0.0))),
+                entry("Stroke selection with last values", stroke_selection),
                 Entry::Sub("Rounded Rectangle".into(), vec![
                     menu_number("round", "radius", "Radius (%)", 50.0, (0.0, 100.0)),
                     menu_toggle("round", "concave", "Concave"),
@@ -13725,7 +14309,7 @@ fn menus() -> Vec<(&'static str, Vec<Entry>)> {
         ("Image", needs_doc(image_menu)),
         ("Layer", layer_menu_entries()),
         ("Colors", needs_doc(colors_entries())),
-        ("Filters", needs_doc([entry("Repeat Last", repeat_last_filter), entry("Re-Show Last", reshow_last_filter), entry("Reset all Filters", reset_all_filters), Entry::Sep].into_iter().chain(filters_entries()).collect())),
+        ("Filters", needs_doc([entry("Repeat Last", repeat_last_filter), entry("Re-Show Last", reshow_last_filter), entry("Recently Used…", || global::<RecentFilters>().set(RecentFilters(FILTER_HISTORY.with_borrow(|h| h.iter().map(|f| f.label).collect())))), entry("Reset all Filters", reset_all_filters), Entry::Sep].into_iter().chain(filters_entries()).collect())),
         ("Window", window_entries()),
         ("Help", vec![entry("About", || global::<AboutOpen>().set(AboutOpen(true)))]),
     ]
@@ -14053,7 +14637,7 @@ pub fn App() -> impl IntoElement {
                     })
                     .prop("guides", move || {
                         let g = global::<Guides>().get();
-                        serde_json::json!([g.lines, g.handles, g.shade, g.fills, g.caret])
+                        serde_json::json!([g.lines, g.handles, g.shade, g.fills, g.caret, g.ant_shift])
                     })
                     .on_layout(|bounds: &Bounds<Points>| global::<ViewSize>().set(ViewSize(bounds.size.width.0, bounds.size.height.0)))
                     .on_native_event(move |e: &NativeEvent| match &*e.name {
@@ -14159,6 +14743,9 @@ pub fn App() -> impl IntoElement {
                         use nsh_core::Cursor;
                         if global::<AdjustPick>().get().0.is_some() {
                             return Cursor::Crosshair;
+                        }
+                        if global::<Hover>().get().0.is_some() && model().tool_id.as_ref().is_some_and(|t| t.0 == iscissors::ISCISSORS) && session().tool_cursor() == app_core::tool::CursorHint::Move {
+                            return Cursor::Move;
                         }
                         // On a handle of the box: the arrows of that side, a hand on the centre (moves the box).
                         if let (Some([x, y]), Some(l)) = (global::<Hover>().get().0, active_layer().filter(|l| l.text.is_some() && !session().text_pending())) {
@@ -14275,6 +14862,7 @@ pub fn App() -> impl IntoElement {
             .child(print_size_dialog())
             .child(preferences_dialog())
             .child(recent_dialog())
+            .child(recent_filters_dialog())
             .child(layer_sets_dialog())
             .child(toolbox_dialog())
             .child(clear_history_dialog())

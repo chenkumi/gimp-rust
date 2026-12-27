@@ -1,6 +1,6 @@
 //! 系統剪貼簿的圖片交換:前端拿到 / 交給平台的是 `data:` 網址。
 
-pub use gimp_engine_mem::{clipboard_png, set_clipboard_image_file};
+pub use gimp_engine_mem::{clipboard_png, set_clipboard_image_file, write_png};
 
 const DIGITS: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
 

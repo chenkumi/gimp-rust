@@ -192,8 +192,18 @@ impl CropTool {
         Self { info: crop_info(), frame: None, seeded: None, drag: None, cropping: None }
     }
 
+    /// What the frame is constrained to (`gimp_crop_tool_update_option_defaults`): the image, or with "Crop selected
+    /// layers only" the active layer.
+    fn bounds(env: &ToolEnv) -> Sides {
+        let layer = env.options.bool("layer-only").unwrap_or(false).then(|| env.layers.iter().find(|l| Some(l.id) == env.active_layer)).flatten();
+        layer.map_or([0, 0, env.doc_size.w as i32, env.doc_size.h as i32], |l| {
+            [l.offset.x, l.offset.y, l.offset.x + l.size.w as i32, l.offset.y + l.size.h as i32]
+        })
+    }
+
     fn clamp(env: &ToolEnv, x: i32, y: i32) -> (i32, i32) {
-        (x.clamp(0, env.doc_size.w as i32), y.clamp(0, env.doc_size.h as i32))
+        let [x0, y0, x1, y1] = Self::bounds(env);
+        (x.clamp(x0, x1), y.clamp(y0, y1))
     }
 
     fn grab_at(&self, pos: (f32, f32), per_screen: f32) -> Grab {
@@ -234,7 +244,8 @@ impl CropTool {
             "size" => (w, h, hx, hy) = (option("fixed-width", 100.0), option("fixed-height", 100.0), 0, 0),
             _ => {}
         }
-        let (dw, dh) = (env.doc_size.w as f32, env.doc_size.h as f32);
+        let [left, top, right, bottom] = Self::bounds(env);
+        let (dw, dh) = ((right - left) as f32, (bottom - top) as f32);
         if !Self::growing(env) {
             if rule == "aspect" && (w > dw || h > dh) {
                 let k = (dw / w).min(dh / h);
@@ -242,7 +253,7 @@ impl CropTool {
             }
             (w, h) = (w.min(dw), h.min(dh));
         }
-        let place = |lo: i32, hi: i32, len: f32, grabbed: i8, limit: i32| {
+        let place = |lo: i32, hi: i32, len: f32, grabbed: i8, (min, limit): (i32, i32)| {
             let len = border(len);
             let mut at = match grabbed {
                 -1 => hi - len,
@@ -250,12 +261,12 @@ impl CropTool {
                 _ => border((lo + hi) as f32 / 2.0 - len as f32 / 2.0),
             };
             if !Self::growing(env) {
-                at = at.clamp(0, (limit - len).max(0));
+                at = at.clamp(min, (limit - len).max(min));
             }
             (at, at + len)
         };
-        let (x0, x1) = place(s[0], s[2], w, hx, env.doc_size.w as i32);
-        let (y0, y1) = place(s[1], s[3], h, hy, env.doc_size.h as i32);
+        let (x0, x1) = place(s[0], s[2], w, hx, (left, right));
+        let (y0, y1) = place(s[1], s[3], h, hy, (top, bottom));
         [x0, y0, x1, y1]
     }
 
@@ -267,8 +278,9 @@ impl CropTool {
                 let (w, h) = (x1 - x0, y1 - y0);
                 let (mut nx, mut ny) = (x0 + dx, y0 + dy);
                 if !Self::growing(env) {
-                    nx = nx.clamp(0, (env.doc_size.w as i32 - w).max(0));
-                    ny = ny.clamp(0, (env.doc_size.h as i32 - h).max(0));
+                    let [left, top, right, bottom] = Self::bounds(env);
+                    nx = nx.clamp(left, (right - w).max(left));
+                    ny = ny.clamp(top, (bottom - h).max(top));
                 }
                 [nx, ny, nx + w, ny + h]
             }

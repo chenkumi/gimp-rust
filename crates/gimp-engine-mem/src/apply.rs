@@ -493,6 +493,7 @@ pub fn label_of(cmd: &Command) -> String {
         Command::TransformPath { .. } => "Transform Path",
         Command::SetActivePath { .. } => "Select Path",
         Command::SetPathVisible { .. } => "Path Visibility",
+        Command::SetPathLock { .. } => "Lock/Unlock Path",
         Command::SetItemColorTag { .. } => "Set Item Color Tag",
         Command::DeletePath { .. } => "Delete Path",
         Command::RenamePath { .. } => "Rename Path",
@@ -538,7 +539,8 @@ pub fn label_of(cmd: &Command) -> String {
         Command::ReplacePixels { .. } => "Recompose",
         Command::CropLayerToContent { .. } => "Crop Layer to Content",
         Command::CropImageToContent { .. } => "Resize Image",
-        Command::Paste { floating: true, .. } | Command::PasteInto { .. } | Command::PasteNamed { floating: true, .. } => "Paste",
+        Command::Paste { floating: true, .. } | Command::PasteInto { .. } | Command::PasteNamedInto { .. } | Command::PasteNamed { floating: true, .. } | Command::PasteInView { floating: true, .. } => "Paste",
+        Command::PasteInView { .. } => "Paste as New Layer",
         Command::PasteNamed { .. } => "Paste as New Layer",
         Command::FillSelectionOutline { .. } => "Fill Selection Outline",
         Command::Paste { .. } => "Paste as New Layer",
@@ -623,6 +625,7 @@ fn supports_16_bit(cmd: &Command) -> bool {
         | Command::EditPath { .. }
         | Command::SetActivePath { .. }
         | Command::SetPathVisible { .. }
+        | Command::SetPathLock { .. }
         | Command::SetItemColorTag { .. }
         | Command::AddEffect { .. }
         | Command::SetEffect { .. }
@@ -752,6 +755,7 @@ fn supports_float(cmd: &Command) -> bool {
             | Command::EditPath { .. }
             | Command::SetActivePath { .. }
             | Command::SetPathVisible { .. }
+            | Command::SetPathLock { .. }
             | Command::SetItemColorTag { .. }
             | Command::AddEffect { .. }
             | Command::SetEffect { .. }
@@ -1251,7 +1255,7 @@ fn restore_masked(state: &mut crate::state::State, kept: Vec<Masked>) {
 fn add_path(work: &mut Work, name: &str, strokes: Vec<gimp_engine::PathStroke>) {
     let id = crate::path::next_id(&work.state.paths);
     let name = unique_name(work.state.paths.iter().map(|p| p.name.as_str()), name, "Path");
-    work.state.paths.insert(0, gimp_engine::PathInfo { id, name, visible: true, strokes, color_tag: 0 });
+    work.state.paths.insert(0, gimp_engine::PathInfo { id, name, visible: true, strokes, color_tag: 0, locks: Default::default() });
     work.state.active_path = Some(id);
     work.mark_structure();
 }
@@ -1794,11 +1798,34 @@ fn apply_inner(work: &mut Work, cmd: Command, env: &Env<'_>) -> Result<CommandOu
             crate::group::merge_group(work, layer, env.doc, &mut out)?;
             work.mark_structure();
         }
-        Command::AlignLayers { layers, kind, reference, anchor, contents, .. } => {
-            for (layer, dx, dy) in crate::align::translations(&work.state, env.doc, &layers, kind, reference, anchor, contents)? {
-                let o = work.state.layer(layer).expect("measured above").offset;
-                let patch = gimp_engine::command::LayerPatch { offset: Some(Point { x: o.x + dx, y: o.y + dy }), ..Default::default() };
-                apply_inner(work, Command::SetLayer { doc: env.doc, layer, patch }, env)?;
+        Command::AlignLayers { layers, guides, paths, kind, reference, anchor, contents, .. } => {
+            use crate::align::Item;
+            let items: Vec<Item> = layers.into_iter().map(Item::Layer).chain(guides.into_iter().map(Item::Guide)).chain(paths.into_iter().map(Item::Path)).collect();
+            for (item, dx, dy) in crate::align::translations(&work.state, env.doc, &items, kind, reference, anchor, contents)? {
+                match item {
+                    Item::Layer(layer) => {
+                        let o = work.state.layer(layer).expect("measured above").offset;
+                        let patch = gimp_engine::command::LayerPatch { offset: Some(Point { x: o.x + dx, y: o.y + dy }), ..Default::default() };
+                        apply_inner(work, Command::SetLayer { doc: env.doc, layer, patch }, env)?;
+                    }
+                    Item::Guide(guide) => {
+                        let g = work.state.guides.iter().find(|g| g.id == guide).expect("measured above");
+                        let position = g.position + if g.orientation == Orientation::Vertical { dx } else { dy };
+                        apply_inner(work, Command::MoveGuide { doc: env.doc, guide, position }, env)?;
+                    }
+                    Item::Path(id) => {
+                        let path = find_path_mut(&mut work.state, id)?;
+                        if path.locks.position {
+                            return Err(EngineError::NotAllowed("the path is locked".into()));
+                        }
+                        for n in path.strokes.iter_mut().flat_map(|s| &mut s.nodes) {
+                            for p in [&mut n.pos, &mut n.handle_in, &mut n.handle_out] {
+                                *p = (p.0 + dx as f32, p.1 + dy as f32);
+                            }
+                        }
+                        work.mark_structure();
+                    }
+                }
             }
         }
         Command::SetLayer { layer, mut patch, .. } => {
@@ -2400,8 +2427,14 @@ fn apply_inner(work: &mut Work, cmd: Command, env: &Env<'_>) -> Result<CommandOu
                 .collect();
             if let Some(band) = crate::path::stroke_mask(work.state.size, &strokes, width as f32, &style) {
                 let light = work.state.light();
-                let px = color_px(work.state.format, light, color);
-                fill_layer(work.state.layer_mut(layer).expect("checked"), &px, Some(&band), light);
+                let format = work.state.format;
+                match &style.pattern {
+                    Some(p) => {
+                        let table = pattern_table(p, format, light);
+                        fill_layer_tiled(work.state.layer_mut(layer).expect("checked"), &table, (p.w, p.h), Some(&band), light);
+                    }
+                    None => fill_layer(work.state.layer_mut(layer).expect("checked"), &color_px(format, light, color), Some(&band), light),
+                }
                 work.mark_dirty(rect);
             }
         }
@@ -2468,12 +2501,16 @@ fn apply_inner(work: &mut Work, cmd: Command, env: &Env<'_>) -> Result<CommandOu
                 Some(id) => id,
                 None => {
                     let id = crate::path::next_id(&work.state.paths);
-                    work.state.paths.push(gimp_engine::PathInfo { id, name: "Unnamed".into(), visible: true, strokes: vec![], color_tag: 0 });
+                    work.state.paths.push(gimp_engine::PathInfo { id, name: "Unnamed".into(), visible: true, strokes: vec![], color_tag: 0, locks: Default::default() });
                     work.state.active_path = Some(id);
                     id
                 }
             };
-            find_path_mut(&mut work.state, id)?.strokes = strokes;
+            let path = find_path_mut(&mut work.state, id)?;
+            if path.locks.strokes {
+                return Err(EngineError::NotAllowed("the path's strokes are locked".into()));
+            }
+            path.strokes = strokes;
             work.mark_structure();
         }
         Command::SetActivePath { path, .. } => {
@@ -2493,7 +2530,17 @@ fn apply_inner(work: &mut Work, cmd: Command, env: &Env<'_>) -> Result<CommandOu
             }
             work.mark_structure();
         }
+        Command::SetPathLock { path, strokes, position, visibility, .. } => {
+            let locks = &mut find_path_mut(&mut work.state, path)?.locks;
+            locks.strokes = strokes.unwrap_or(locks.strokes);
+            locks.position = position.unwrap_or(locks.position);
+            locks.visibility = visibility.unwrap_or(locks.visibility);
+            work.mark_structure();
+        }
         Command::SetPathVisible { path, visible, .. } => {
+            if find_path_mut(&mut work.state, path)?.locks.visibility {
+                return Err(EngineError::NotAllowed("the path's visibility is locked".into()));
+            }
             find_path_mut(&mut work.state, path)?.visible = visible;
             work.mark_structure();
         }
@@ -2581,7 +2628,7 @@ fn apply_inner(work: &mut Work, cmd: Command, env: &Env<'_>) -> Result<CommandOu
                 return Err(EngineError::NotAllowed("the selection has no outline".into()));
             }
             let id = crate::path::next_id(&work.state.paths);
-            work.state.paths.push(gimp_engine::PathInfo { id, name: "Selection".into(), visible: true, strokes, color_tag: 0 });
+            work.state.paths.push(gimp_engine::PathInfo { id, name: "Selection".into(), visible: true, strokes, color_tag: 0, locks: Default::default() });
             work.state.active_path = Some(id);
             work.mark_structure();
         }
@@ -2605,7 +2652,7 @@ fn apply_inner(work: &mut Work, cmd: Command, env: &Env<'_>) -> Result<CommandOu
                 }
             }
             let id = crate::path::next_id(&work.state.paths);
-            work.state.paths.push(gimp_engine::PathInfo { id, name, visible: true, strokes, color_tag: 0 });
+            work.state.paths.push(gimp_engine::PathInfo { id, name, visible: true, strokes, color_tag: 0, locks: Default::default() });
             work.state.active_path = Some(id);
             work.mark_structure();
         }
@@ -2613,7 +2660,11 @@ fn apply_inner(work: &mut Work, cmd: Command, env: &Env<'_>) -> Result<CommandOu
             let id = work.state.active_path.ok_or_else(|| EngineError::NotAllowed("there is no active path".into()))?;
             let m = crate::transform::widen(matrix);
             // 錨點與控制柄逐點變形;越過地平線的點沒有位置,整個指令拒絕。
-            let strokes = &mut find_path_mut(&mut work.state, id)?.strokes;
+            let path = find_path_mut(&mut work.state, id)?;
+            if path.locks.position || path.locks.strokes {
+                return Err(EngineError::NotAllowed("the path is locked".into()));
+            }
+            let strokes = &mut path.strokes;
             if strokes.iter().flat_map(|s| &s.nodes).any(|n| [n.pos, n.handle_in, n.handle_out].iter().any(|p| crate::transform::map(&m, p.0 as f64, p.1 as f64).is_none())) {
                 return Err(EngineError::NotAllowed("the transformation goes past the horizon".into()));
             }
@@ -2640,11 +2691,11 @@ fn apply_inner(work: &mut Work, cmd: Command, env: &Env<'_>) -> Result<CommandOu
             }
             if let Some(color) = fill {
                 let mask = crate::path::to_selection(work.state.size, &strokes);
-                paint_path_mask(work, env, layer, color, mask)?;
+                paint_path_mask(work, env, layer, color, None, mask)?;
             }
             if let Some((color, width, style)) = stroke.filter(|s| s.1 > 0.0) {
                 let mask = crate::path::stroke_mask(work.state.size, &strokes, width, &style);
-                paint_path_mask(work, env, layer, color, mask)?;
+                paint_path_mask(work, env, layer, color, None, mask)?;
             }
         }
         Command::FillPath { layer, path, color, .. } => {
@@ -2653,7 +2704,7 @@ fn apply_inner(work: &mut Work, cmd: Command, env: &Env<'_>) -> Result<CommandOu
                 return Err(EngineError::NotAllowed("not enough points to fill".into()));
             }
             let mask = crate::path::to_selection(work.state.size, &strokes);
-            paint_path_mask(work, env, layer, color, mask)?;
+            paint_path_mask(work, env, layer, color, None, mask)?;
         }
         Command::StrokePath { layer, path, width, color, style, .. } => {
             let strokes = find_path_mut(&mut work.state, path)?.strokes.clone();
@@ -2661,7 +2712,7 @@ fn apply_inner(work: &mut Work, cmd: Command, env: &Env<'_>) -> Result<CommandOu
                 return Err(EngineError::NotAllowed("not enough points to stroke".into()));
             }
             let mask = crate::path::stroke_mask(work.state.size, &strokes, width as f32, &style);
-            paint_path_mask(work, env, layer, color, mask)?;
+            paint_path_mask(work, env, layer, color, style.pattern.as_deref(), mask)?;
         }
         // ── 非破壞性濾鏡堆疊(`gimpdrawablefilter.c`)──
         // 加入時的選取範圍存成濾鏡的遮罩;不透明度與混合模式用 `SetEffectBlend` 改。
@@ -3237,6 +3288,49 @@ pub(crate) fn fill_layer(layer: &mut Layer, px: &[u8], sel: Option<&Selection>, 
         layer.tiles.insert(coord, Arc::from(data));
     }
 }
+
+/// 圖樣轉成文件的像素格式。
+fn pattern_table(p: &gimp_engine::pattern::Pattern, format: gimp_engine::PixelFormat, light: Light) -> Vec<u8> {
+    p.rgba.chunks_exact(4).flat_map(|c| color_px(format, light, Rgba { r: c[0] as f32 / 255.0, g: c[1] as f32 / 255.0, b: c[2] as f32 / 255.0, a: c[3] as f32 / 255.0 })).collect()
+}
+
+/// `fill_layer`,但像素取自對齊影像原點、平鋪的 `table`(`size` 是圖樣寬高)。
+fn fill_layer_tiled(layer: &mut Layer, table: &[u8], size: (u32, u32), sel: Option<&Selection>, light: Light) {
+    let bpp = layer.bpp;
+    let Some(selection) = sel else { return };
+    let (w, h) = (layer.size.w as i32, layer.size.h as i32);
+    let off = layer.offset;
+    for coord in Layer::coords_in(layer.local_rect()) {
+        let (ox, oy) = (coord.tx * STORE_TILE as i32, coord.ty * STORE_TILE as i32);
+        let mut fresh = vec![0u8; (STORE_TILE * STORE_TILE) as usize * bpp];
+        for ly in 0..STORE_TILE as i32 {
+            let y = oy + ly;
+            for lx in 0..STORE_TILE as i32 {
+                let x = ox + lx;
+                if x < w && y < h {
+                    let i = ((ly * STORE_TILE as i32 + lx) as usize) * bpp;
+                    let tx = (x + off.x).rem_euclid(size.0 as i32) as usize;
+                    let ty = (y + off.y).rem_euclid(size.1 as i32) as usize;
+                    let at = (ty * size.0 as usize + tx) * bpp;
+                    fresh[i..i + bpp].copy_from_slice(&table[at..at + bpp]);
+                }
+            }
+        }
+        let tr = Layer::tile_rect(coord);
+        let doc = Rect::new(tr.x + off.x, tr.y + off.y, STORE_TILE, STORE_TILE);
+        let mut mask = vec![0u8; (STORE_TILE * STORE_TILE) as usize];
+        selection.fill_mask(doc, &mut mask);
+        let old = layer.tiles.get(&coord).map(|t| &t[..]);
+        let data = if bpp == 16 {
+            crate::selection::blend_tile_f32(old, &fresh, &mask)
+        } else if bpp == 8 {
+            crate::selection::blend_tile16(old, &fresh, &mask, light)
+        } else {
+            blend_tile(old, &fresh, &mask, light)
+        };
+        layer.tiles.insert(coord, Arc::from(data));
+    }
+}
 // ───────────────────────── 程序執行 ─────────────────────────
 
 fn run_procedure(
@@ -3511,7 +3605,7 @@ fn find_path_mut(state: &mut State, id: gimp_engine::PathId) -> Result<&mut gimp
 }
 
 /// 用 `color` 畫 `mask`(路徑的填色或描線範圍),再受目前的選取範圍限制(`gimp_drawable_fill_path` / `stroke_path`)。
-fn paint_path_mask(work: &mut Work, env: &Env, layer: LayerId, color: Rgba, mask: Option<Selection>) -> Result<()> {
+fn paint_path_mask(work: &mut Work, env: &Env, layer: LayerId, color: Rgba, pattern: Option<&gimp_engine::pattern::Pattern>, mask: Option<Selection>) -> Result<()> {
     let rect = {
         let l = work.layer(layer, env.doc)?;
         if l.locked {
@@ -3525,8 +3619,12 @@ fn paint_path_mask(work: &mut Work, env: &Env, layer: LayerId, color: Rgba, mask
     };
     if let Some(mask) = mask {
         let light = work.state.light();
-        let px = color_px(work.state.format, light, color);
-        fill_layer(work.state.layer_mut(layer).expect("checked"), &px, Some(&mask), light);
+        let format = work.state.format;
+        let target = work.state.layer_mut(layer).expect("checked");
+        match pattern {
+            Some(p) => fill_layer_tiled(target, &pattern_table(p, format, light), (p.w, p.h), Some(&mask), light),
+            None => fill_layer(target, &color_px(format, light, color), Some(&mask), light),
+        }
         work.mark_dirty(rect);
     }
     Ok(())

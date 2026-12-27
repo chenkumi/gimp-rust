@@ -146,6 +146,8 @@ pub struct ToolHost {
     overlay: Overlay,
     status: Option<&'static str>,
     overlay_gen: u64,
+    /// 覆蓋層尾端有幾條吸附指示線。
+    indicators: usize,
     region: Option<RegionRequest>,
     cursor: CursorHint,
     view_actions: Vec<ViewAction>,
@@ -189,6 +191,7 @@ impl ToolHost {
             overlay: Overlay::empty(),
             status: None,
             overlay_gen: 0,
+            indicators: 0,
             region: None,
             cursor: CursorHint::Default,
             view_actions: Vec::new(),
@@ -482,6 +485,7 @@ impl ToolHost {
         }
         if let Some(o) = out.overlay {
             self.overlay = o;
+            self.indicators = 0;
             self.overlay_gen += 1;
         }
         if let Some(c) = out.cursor {
@@ -579,12 +583,25 @@ impl ToolHost {
             if self.pick_event(&e) {
                 continue;
             }
-            let e = self.snapped(e);
+            let (e, lines) = self.snapped(e);
+            // 上一次的指示線先拿掉,工具處理完這個事件再加上新的。
+            if self.indicators > 0 {
+                let keep = self.overlay.shapes.len().saturating_sub(self.indicators);
+                self.overlay.shapes.truncate(keep);
+                (self.indicators, self.overlay_gen) = (0, self.overlay_gen + 1);
+            }
             if e.phase == PointerPhase::Down {
                 self.freeze_snapshot_options();
             }
             for e in self.straight_line(e) {
                 self.call(|t, env| t.pointer(&e, env));
+            }
+            if !lines.is_empty() {
+                self.indicators = lines.len();
+                self.overlay.shapes.extend(lines.into_iter().map(|l| {
+                    (crate::tool::OverlayStyle::Rubber, crate::tool::OverlayShape::Polyline { points: l.to_vec(), closed: false })
+                }));
+                self.overlay_gen += 1;
             }
         }
     }
@@ -666,13 +683,14 @@ impl ToolHost {
 
     /// `gimp_display_shell_snap_coords`: the pointer (and its merged samples) jumps to a guide within the snap distance,
     /// unless the active tool turns snapping off.
-    fn snapped(&self, mut e: PointerEvent) -> PointerEvent {
+    /// 回傳吸附後的事件,以及移動圖層時要畫的吸附指示線。
+    fn snapped(&self, mut e: PointerEvent) -> (PointerEvent, Vec<[(f32, f32); 2]>) {
         use super::builtin::{color_picker::COLOR_PICKER, flip_tool::FLIP, magnify::MAGNIFY, move_tool::MOVE};
         let dragged = self.active.as_ref().and_then(|a| a.tool.snap_box());
         let off = self.active.as_ref().is_none_or(|a| [MOVE, FLIP, COLOR_PICKER, MAGNIFY].contains(&a.id.0.as_str()));
         let none = super::guides::SnapTo { guides: false, grid: false, canvas: false, path: false, bbox: false, equidistance: false };
         if (off && dragged.is_none()) || self.snap == none {
-            return e;
+            return (e, Vec::new());
         }
         let data = self.env.snapshot();
         let eps = snap_pixels() * e.image_per_screen as f64;
@@ -702,7 +720,13 @@ impl ToolHost {
             for c in &mut e.coalesced {
                 c.pos = shift(c.pos);
             }
-            return e;
+            let lines = match e.phase {
+                PointerPhase::Down | PointerPhase::Move if carries_layers => {
+                    super::guides::snap_lines(&boxes, self.snap, (e.pos.0 as f64 + b.dx, e.pos.1 as f64 + b.dy), (b.w, b.h))
+                }
+                _ => Vec::new(),
+            };
+            return (e, lines);
         }
         let snap = |p: (f32, f32)| {
             let (x, y, _) = super::guides::snap_point(&candidates, self.snap, p.0 as f64, p.1 as f64, eps, eps);
@@ -712,7 +736,7 @@ impl ToolHost {
         for c in &mut e.coalesced {
             c.pos = snap(c.pos);
         }
-        e
+        (e, Vec::new())
     }
 
     pub fn set_snap(&mut self, on: super::guides::SnapTo) {

@@ -11,7 +11,7 @@
 //!
 //! 未對齊(GIMP 有、這裡沒有):
 //! - 系統剪貼簿只交換 8 位元以上的 PNG,不保留圖層位置;
-//! - 貼上置中於整張影像(GIMP 優先置中於檢視視窗);貼上後不把選取範圍設成貼上的形狀。
+//! - 貼進選取範圍時不考慮檢視視窗(置中於選取)。
 
 use std::sync::Arc;
 
@@ -108,13 +108,21 @@ pub(crate) fn convert(mut l: Layer, from: &State, dest: &State) -> Result<Layer>
 /// 貼上:`floating` = 浮動選取(附著在作用中圖層),否則新圖層;`in_place` = 保留來源位置,否則置中。
 /// `into` = 「Paste Into Selection」(`GIMP_PASTE_TYPE_FLOATING_INTO`):保留選取、置中於選取外框、只在選取內顯示;
 /// 一般的浮動貼上則清除選取(`gimp_edit_paste`)。未對齊:貼入後改變選取,裁切範圍不跟著變。
-pub fn paste(work: &mut Work, doc: DocId, clip: &State, floating: bool, in_place: bool, into: bool) -> Result<LayerId> {
+pub fn paste(work: &mut Work, doc: DocId, clip: &State, floating: bool, in_place: bool, into: bool, view: Option<gimp_engine::Rect>) -> Result<LayerId> {
     let l = clip.layers.first().cloned().ok_or_else(|| EngineError::NotAllowed("the clipboard is empty".into()))?;
     let mut l = convert(l, clip, &work.state)?;
     l.id = work.new_layer_id();
     l.generation = crate::state::next_gen();
     if !in_place {
-        l.offset = Point { x: (work.state.size.w as i32 - l.size.w as i32) / 2, y: (work.state.size.h as i32 - l.size.h as i32) / 2 };
+        let (iw, ih, w, h) = (work.state.size.w as i32, work.state.size.h as i32, l.size.w as i32, l.size.h as i32);
+        l.offset = match view {
+            // 貼上的比影像小才置中於檢視範圍,並盡量留在影像內;否則置中於影像。
+            Some(v) if v.w > 0 && v.h > 0 && (w < iw || h < ih) && !(v.x == 0 && v.y == 0 && v.w as i32 == iw && v.h as i32 == ih) => Point {
+                x: (v.x + (v.w as i32 - w) / 2).min(iw - w).max(0),
+                y: (v.y + (v.h as i32 - h) / 2).min(ih - h).max(0),
+            },
+            _ => Point { x: (iw - w) / 2, y: (ih - h) / 2 },
+        };
     }
     let selection = work.state.selection.clone().filter(|_| into);
     if let (false, Some(s)) = (in_place, &selection) {

@@ -40,7 +40,7 @@ fn offsets(e: &MemEngine, doc: DocId, ids: &[LayerId]) -> Vec<(i32, i32)> {
 }
 
 fn align(e: &MemEngine, doc: DocId, layers: &[LayerId], kind: AlignKind, reference: AlignReference, anchor: (f32, f32), contents: bool) {
-    e.execute(Command::AlignLayers { doc, layers: layers.to_vec(), kind, reference, anchor, contents }).unwrap();
+    e.execute(Command::AlignLayers { doc, layers: layers.to_vec(), guides: vec![], paths: vec![], kind, reference, anchor, contents }).unwrap();
 }
 
 #[test]

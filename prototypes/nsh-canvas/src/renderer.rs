@@ -196,6 +196,8 @@ pub struct CanvasRenderer {
     filter: [f32; 2],
     /// The part of the image the crop frame keeps; the rest is darkened.
     shade: Option<[f32; 5]>,
+    /// 螞蟻線的平移(影像座標)。
+    ant_shift: [f32; 2],
     /// Translucent filled rectangles in image coordinates (selected text).
     fills: Vec<[f32; 4]>,
     caret: Option<[f32; 4]>,
@@ -453,6 +455,7 @@ impl GpuRenderer for CanvasRenderer {
                     let f = |i: usize| a.get(i).and_then(JsonValue::as_f64).map(|x| x as f32);
                     Some([f(0)?, f(1)?, f(2)?, f(3)?, f(4)?])
                 });
+                self.ant_shift = value.as_ref().and_then(|v| v.get(5)).map_or([0.0; 2], |v| std::array::from_fn(|i| v.get(i).and_then(JsonValue::as_f64).unwrap_or(0.0) as f32));
                 self.fills = value
                     .as_ref()
                     .and_then(|v| v.get(3))
@@ -716,7 +719,7 @@ impl GpuRenderer for CanvasRenderer {
         if model.selection_bounds.is_some() && model.show_selection && self.shade.is_none() {
             let outline = session.selection_outline_ready();
             for l in &outline.loops {
-                let pts: Vec<(f32, f32)> = l.iter().map(|p| to_px(p.x as f32, p.y as f32)).collect();
+                let pts: Vec<(f32, f32)> = l.iter().map(|p| to_px(p.x as f32 + self.ant_shift[0], p.y as f32 + self.ant_shift[1])).collect();
                 push_dashes(&mut lines, &pts, phase, half, (vw, vh), CONTENT_LINE_VERTICES);
             }
         }

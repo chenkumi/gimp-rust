@@ -33,6 +33,20 @@ pub fn add(path: &Path) {
     write(&r);
 }
 
+/// 移除一筆。
+pub fn remove(path: &Path) {
+    let mut r = RECENT.lock().unwrap();
+    r.files.retain(|p| p != path);
+    write(&r);
+}
+
+/// 移除已經不存在的檔案(Clear invalid)。
+pub fn remove_missing() {
+    let mut r = RECENT.lock().unwrap();
+    r.files.retain(|p| p.exists());
+    write(&r);
+}
+
 pub fn clear() {
     let mut r = RECENT.lock().unwrap();
     r.files.clear();

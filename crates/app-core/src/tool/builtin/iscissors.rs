@@ -12,7 +12,7 @@
 //!   outweighs real edges when snapping. Not checked against a running GIMP.
 //! - GIMP computes the map per buffer tile, clamping at the tile edges and zeroing each tile's border; here only the
 //!   image border is zero.
-//! - No hover cursor shapes (GIMP's `cursor_update` modifiers); the status hints are those of `oper_update`.
+//! - The pointer over an anchor shows the move cursor; the status hints are those of `oper_update`.
 //! - The selection operation comes from the modifiers at the first press (there is no operation option yet).
 
 use std::collections::HashMap;
@@ -692,7 +692,12 @@ impl Tool for IscissorsTool {
             PointerPhase::Move => self.moved(e, env, interactive),
             PointerPhase::Up => self.up(e, interactive),
             PointerPhase::Cancel => self.cleared(),
-            PointerPhase::Hover => ToolOutput { status: Some(Some(self.hint(e))), ..Default::default() },
+            PointerPhase::Hover => {
+                // 停在控制點上換成移動游標(`gimp_iscissors_tool_cursor_update`)。
+                let over = self.started && matches!(self.vertex(e.pos, e.image_per_screen), (Some(_), Some(_))) && !e.mods.ctrl;
+                let cursor = if over { CursorHint::Move } else { CursorHint::Crosshair };
+                ToolOutput { status: Some(Some(self.hint(e))), cursor: Some(cursor), ..Default::default() }
+            }
         }
     }
 

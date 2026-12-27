@@ -540,6 +540,15 @@ pub struct PathInfo {
     pub strokes: Vec<PathStroke>,
     /// `GimpColorTag`(同 `LayerFlags::color_tag`)。
     pub color_tag: u8,
+    pub locks: PathLocks,
+}
+
+/// 路徑的鎖定(`GimpItem` 的 lock content / position / visibility)。
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct PathLocks {
+    pub strokes: bool,
+    pub position: bool,
+    pub visibility: bool,
 }
 
 /// 內容鎖(`locked`)以外的鎖定與色彩標籤(`GimpItem` / `GimpLayer`)。

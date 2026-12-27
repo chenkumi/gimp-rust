@@ -1127,7 +1127,7 @@ fn read_vector(r: &mut In) -> Result<Option<gimp_engine::VectorParams>> {
     for _ in 0..r.u32()? {
         dashes.push(r.f32()?);
     }
-    let style = gimp_engine::StrokeStyle { cap, join, miter_limit, dashes, dash_offset: 0.0 };
+    let style = gimp_engine::StrokeStyle { cap, join, miter_limit, dashes, dash_offset: 0.0, pattern: None };
     Ok((!rasterized).then(|| gimp_engine::VectorParams {
         path: gimp_engine::PathId(tattoo as u64),
         fill: fill.then_some(fill_color),
@@ -2295,7 +2295,7 @@ fn clear_spaces(layers: &mut [LoadedLayer]) {
 
 /// `xcf_load_path`:名稱、內容大小、屬性、版本、各筆劃。認不得的版本或筆劃類型略過(`None` / 略過該筆劃)。
 fn path_info(name: String, visible: bool, strokes: Vec<gimp_engine::PathStroke>) -> gimp_engine::PathInfo {
-    gimp_engine::PathInfo { id: gimp_engine::PathId(0), name, visible, strokes, color_tag: 0 }
+    gimp_engine::PathInfo { id: gimp_engine::PathId(0), name, visible, strokes, color_tag: 0, locks: Default::default() }
 }
 
 /// 貝茲控制點是 handle / anchor / handle 三元組。
@@ -2448,7 +2448,7 @@ fn read_path(r: &mut In, at: u64, kept: &mut Vec<gimp_engine::extension::ExtraBl
         }
     }
     r.seek((base + len) as u64)?;
-    Ok(Some((gimp_engine::PathInfo { id: gimp_engine::PathId(0), name, visible, strokes, color_tag }, active, tattoo)))
+    Ok(Some((gimp_engine::PathInfo { id: gimp_engine::PathId(0), name, visible, strokes, color_tag, locks: Default::default() }, active, tattoo)))
 }
 
 /// `xcf_load_channel`(圖層遮罩):8 位元灰階的第一層級分塊 → `GRAY8`。

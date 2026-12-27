@@ -101,6 +101,17 @@ fn reverse(nodes: &mut [PathNode]) {
     }
 }
 
+/// `gimp_bezier_stroke_reverse`:節點倒序、每個節點的進出控制柄互換;封閉筆劃保留原來的起點。
+fn reverse_stroke(stroke: &mut PathStroke) {
+    stroke.nodes.reverse();
+    for n in &mut stroke.nodes {
+        std::mem::swap(&mut n.handle_in, &mut n.handle_out);
+    }
+    if stroke.closed && !stroke.nodes.is_empty() {
+        stroke.nodes.rotate_right(1);
+    }
+}
+
 #[derive(Clone, Copy, Debug, PartialEq)]
 enum Mode {
     Design,
@@ -627,6 +638,24 @@ impl Tool for PathTool {
     /// "vector-layer" (`gimp_path_tool_create_vector_layer`): a new vector layer of the active path, or, when the active
     /// layer already is one, its colours and line width again.
     fn command(&mut self, name: &str, env: &ToolEnv) -> ToolOutput {
+        if matches!(name, "reverse-stroke" | "shift-start") {
+            self.sync(env);
+            let Some((s, n)) = self.sel else {
+                return ToolOutput::action(Action::Message("Select an anchor of the stroke first.".into()));
+            };
+            let Some(stroke) = self.strokes.get_mut(s) else { return ToolOutput::none() };
+            if name == "reverse-stroke" {
+                reverse_stroke(stroke);
+            } else {
+                // `gimp_stroke_shift_start`:只有封閉筆劃有起點可換。
+                if !stroke.closed {
+                    return ToolOutput::action(Action::Message("Only a closed stroke has a start to move.".into()));
+                }
+                stroke.nodes.rotate_left(n);
+            }
+            self.deselect();
+            return self.commit(env);
+        }
         if name != "vector-layer" {
             return ToolOutput::none();
         }

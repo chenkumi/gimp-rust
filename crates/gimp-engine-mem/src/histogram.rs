@@ -207,6 +207,11 @@ impl Histogram {
 impl MemEngine {
     /// 圖層的色階分佈圖;有選取範圍時只算選取內,選取值當權重。讀的是已提交的內容。
     pub fn histogram(&self, doc: DocId, layer: LayerId) -> Result<Histogram> {
+        self.histogram_trc(doc, layer, None)
+    }
+
+    /// `histogram`,但紅綠藍先換成線性光(`Some(true)`)或非線性值(`Some(false)`;直方圖面板的 Linear / Perceptual)。
+    pub fn histogram_trc(&self, doc: DocId, layer: LayerId, trc: Option<bool>) -> Result<Histogram> {
         let st = self.inner.slot(doc)?.core.lock().unwrap().state().clone();
         let l = st.layer(layer).ok_or(EngineError::LayerNotFound(doc, layer))?;
         let mut h = Histogram::new(if l.bpp == 4 { BINS } else { 1024 });
@@ -247,10 +252,43 @@ impl MemEngine {
                         p = [e(p[0]), e(p[1]), e(p[2]), p[3]];
                     }
                 }
-                h.add(p, linear, mask);
+                let stored = match trc {
+                    Some(want) if want != linear => {
+                        let f = |v: f64| if want { srgb_to_linear(v as f32) as f64 } else { crate::fcomp::encode(v as f32) as f64 };
+                        p = [f(p[0]), f(p[1]), f(p[2]), p[3]];
+                        want
+                    }
+                    _ => linear,
+                };
+                h.add(p, stored, mask);
             }
         }
         Ok(h)
+    }
+
+    /// `gimp_histogram_unique_colors`:圖層(有選取時取選取外框內)裡不同像素值的個數。
+    pub fn unique_colors(&self, doc: DocId, layer: LayerId) -> Result<u64> {
+        let st = self.inner.slot(doc)?.core.lock().unwrap().state().clone();
+        let l = st.layer(layer).ok_or(EngineError::LayerNotFound(doc, layer))?;
+        let (mut x0, mut y0, mut x1, mut y1) = (0i32, 0i32, l.size.w as i32, l.size.h as i32);
+        if let Some(s) = &st.selection {
+            let b = s.bounds();
+            (x0, y0) = (x0.max(b.x - l.offset.x), y0.max(b.y - l.offset.y));
+            (x1, y1) = (x1.min(b.x + b.w as i32 - l.offset.x), y1.min(b.y + b.h as i32 - l.offset.y));
+        }
+        let s = STORE_TILE as i32;
+        let empty = vec![0u8; l.bpp];
+        let mut seen = std::collections::HashSet::<&[u8]>::new();
+        for ly in y0..y1 {
+            for lx in x0..x1 {
+                let px = match l.tiles.get(&TileCoord { tx: (lx / s) as _, ty: (ly / s) as _ }) {
+                    Some(tile) => &tile[((ly % s) * s + lx % s) as usize * l.bpp..][..l.bpp],
+                    None => &empty[..],
+                };
+                seen.insert(px);
+            }
+        }
+        Ok(seen.len() as u64)
     }
 }
 

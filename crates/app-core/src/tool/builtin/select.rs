@@ -18,9 +18,8 @@
 //! - A click *inside* the selection makes an editable rectangle from the selection bounds; the selection is unchanged.
 //!
 //! Not aligned yet:
-//! - The selection changes when the button is released, not while adjusting. "Inside" is approximated by the
-//!   selection's bounding box (GIMP samples the mask's opacity at the point). The fixed rule is not applied when a
-//!   handle is dragged.
+//! - A new rectangle selects when the button is released; an adjustment also while it is dragged. "Inside" is approximated by the
+//!   selection's bounding box (GIMP samples the mask's opacity at the point).
 //! - Options: antialias, feather edges (`gimp_channel_select_rectangle` etc. feather the new shape alone, then combine),
 //!   rounded corners (`gimp_channel_select_round_rect`, radius capped at half the width / height) and "Expand from
 //!   center" (the press is the centre). While dragging, Ctrl flips it and Shift flips the fixed rule.
@@ -160,6 +159,46 @@ impl Drag {
     }
 }
 
+/// `gimp_tool_rectangle_apply_fixed_rule` for a dragged handle: a fixed width or height keeps its extent, a fixed
+/// aspect ratio sets the other side (around the middle for a side handle, away from the fixed corner otherwise).
+fn fixed_sides(env: &ToolEnv, from: Sides, now: Sides, grab: Grab) -> Sides {
+    let Grab::Resize(hx, hy) = grab else { return now };
+    if !env.options.bool("fixed-rule-active").unwrap_or(false) {
+        return now;
+    }
+    let Some(Value::String(rule)) = env.options.get("fixed-rule") else { return now };
+    let mut s = now;
+    match rule.as_str() {
+        "size" => return from,
+        "width" => (s[0], s[2]) = (from[0], from[2]),
+        "height" => (s[1], s[3]) = (from[1], from[3]),
+        "aspect" => {
+            let option = |name: &str| env.options.float(name).unwrap_or(1.0) as f32;
+            let aspect = (option("aspect-numerator") / option("aspect-denominator")).clamp(1.0 / env.doc_size.h.max(1) as f32, env.doc_size.w.max(1) as f32);
+            let (w, h) = ((s[2] - s[0]) as f32, (s[3] - s[1]) as f32);
+            // 哪一邊決定大小:拖水平邊的控制點時是寬,垂直邊是高,角落取比較大的那邊。
+            let by_width = hy == 0 || (hx != 0 && w.abs() >= h.abs() * aspect);
+            if by_width {
+                let height = (w.abs() / aspect).round() as i32;
+                match hy {
+                    -1 => s[1] = s[3] - height,
+                    1 => s[3] = s[1] + height,
+                    _ => (s[1], s[3]) = ((from[1] + from[3] - height) / 2, (from[1] + from[3] - height) / 2 + height),
+                }
+            } else {
+                let width = (h.abs() * aspect).round() as i32;
+                match hx {
+                    -1 => s[0] = s[2] - width,
+                    1 => s[2] = s[0] + width,
+                    _ => (s[0], s[2]) = ((from[0] + from[2] - width) / 2, (from[0] + from[2] - width) / 2 + width),
+                }
+            }
+        }
+        _ => {}
+    }
+    s
+}
+
 /// The rectangle that stays after a selection and can be adjusted.
 struct Editable {
     sides: Sides,
@@ -295,19 +334,33 @@ impl ShapeSelectTool {
 
     /// The release of an adjustment: the new rectangle replaces the previous step.
     fn apply_adjustment(&mut self, env: &ToolEnv, per_screen: f32, a: Adjust) -> ToolOutput {
-        let Some(e) = &mut self.editable else { return ToolOutput::none() };
-        let sides = normalized(a.now);
-        let (w, h) = ((sides[2] - sides[0]) as u32, (sides[3] - sides[1]) as u32);
-        if sides == a.from || w == 0 || h == 0 {
+        let actions = self.replace_step(env, per_screen, a.now);
+        if actions.is_empty() {
             return ToolOutput { overlay: Some(self.frame_overlay(env)), ..Default::default() };
+        }
+        let [x0, y0, x1, y1] = normalized(a.now);
+        let band = self.band(env, per_screen, (x0 as f32, y0 as f32), (x1 as f32, y1 as f32));
+        self.pending = true;
+        ToolOutput { actions, overlay: Some(band), ..Default::default() }
+    }
+
+    /// The commands that make `sides` the editable rectangle in place of the previous step; empty when there is
+    /// nothing to change.
+    fn replace_step(&mut self, env: &ToolEnv, per_screen: f32, sides: Sides) -> Vec<Action> {
+        let Some(e) = &mut self.editable else { return Vec::new() };
+        let sides = normalized(sides);
+        let (w, h) = ((sides[2] - sides[0]) as u32, (sides[3] - sides[1]) as u32);
+        if sides == e.sides || w == 0 || h == 0 {
+            return Vec::new();
+        }
+        // 上一個命令沒有留下復原步驟(選取沒有變)時不可以 Undo,否則會退掉使用者之前的操作。
+        if e.revision.is_none() {
+            e.own_step &= env.revision != e.sent_at;
         }
         let undo = e.own_step.then_some(Action::Undo);
         (e.sides, e.revision, e.sent_at, e.own_step) = (sides, None, env.revision, true);
         let op = e.op;
-        let rect = Rect::new(sides[0], sides[1], w, h);
-        let band = self.band(env, per_screen, (rect.x as f32, rect.y as f32), ((rect.x + w as i32) as f32, (rect.y + h as i32) as f32));
-        self.pending = true;
-        ToolOutput { actions: undo.into_iter().chain([self.select(env, per_screen, op, rect)]).collect(), overlay: Some(band), ..Default::default() }
+        undo.into_iter().chain([self.select(env, per_screen, op, Rect::new(sides[0], sides[1], w, h))]).collect()
     }
 
     /// The two corners of a drag, after "Expand from center" and the fixed rule of `gimptoolrectangle.c`:
@@ -467,8 +520,12 @@ impl Tool for ShapeSelectTool {
             PointerPhase::Move if self.adjust.is_some() => {
                 let a = self.adjust.as_mut().expect("checked");
                 a.now = adjusted(a.from, a.grab, border(e.pos.0) - border(a.start.0), border(e.pos.1) - border(a.start.1));
-                let [x0, y0, x1, y1] = normalized(a.now);
-                ToolOutput { overlay: Some(self.band(env, e.image_per_screen, (x0 as f32, y0 as f32), (x1 as f32, y1 as f32))), ..Default::default() }
+                a.now = fixed_sides(env, a.from, a.now, a.grab);
+                let (now, [x0, y0, x1, y1]) = (a.now, normalized(a.now));
+                let band = self.band(env, e.image_per_screen, (x0 as f32, y0 as f32), (x1 as f32, y1 as f32));
+                // 放開前就套用:上一次的命令做完才送下一個。
+                let actions = if env.in_flight == 0 { self.replace_step(env, e.image_per_screen, now) } else { Vec::new() };
+                ToolOutput { actions, overlay: Some(band), ..Default::default() }
             }
             PointerPhase::Move => match &self.drag {
                 Some(d) => {
@@ -480,13 +537,16 @@ impl Tool for ShapeSelectTool {
             PointerPhase::Up if self.adjust.is_some() => {
                 let mut a = self.adjust.take().expect("checked");
                 if e.release == Some(ReleaseKind::Cancel) {
-                    return ToolOutput { overlay: Some(self.frame_overlay(env)), ..Default::default() };
+                    // 拖曳中已經套用過的要換回原來的矩形。
+                    let actions = self.replace_step(env, e.image_per_screen, a.from);
+                    return ToolOutput { actions, overlay: Some(self.frame_overlay(env)), ..Default::default() };
                 }
                 if e.release == Some(ReleaseKind::Click) {
                     // A click inside confirms; on a handle it does nothing.
                     return if a.grab == Grab::Move { self.close_frame() } else { ToolOutput { overlay: Some(self.frame_overlay(env)), ..Default::default() } };
                 }
                 a.now = adjusted(a.from, a.grab, border(e.pos.0) - border(a.start.0), border(e.pos.1) - border(a.start.1));
+                a.now = fixed_sides(env, a.from, a.now, a.grab);
                 self.apply_adjustment(env, e.image_per_screen, a)
             }
             PointerPhase::Up => {

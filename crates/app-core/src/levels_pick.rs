@@ -66,6 +66,39 @@ pub fn gamma_at(low: f64, high: f64, x: f64) -> Option<f64> {
     (delta >= 0.5).then(|| (1.0 / 10f64.powf((x - low - delta) / delta)).clamp(0.1, 10.0))
 }
 
+/// `gimp_brightness_contrast_config_to_levels_config`(`gimpbrightnesscontrastconfig.c`):亮度、對比(−1..1)換成
+/// 色階的 `[low in, high in, low out, high out]`(0..1)。
+pub fn from_brightness_contrast(brightness: f64, contrast: f64) -> [f64; 4] {
+    let brightness = brightness / 2.0;
+    let slant = ((contrast + 1.0) * std::f64::consts::FRAC_PI_4).tan();
+    let [mut low_in, mut high_in] = [0.0, 1.0];
+    let (mut low_out, mut high_out);
+    if brightness >= 0.0 {
+        low_out = -0.5 * slant + brightness * slant + 0.5;
+        if low_out < 0.0 {
+            low_out = 0.0;
+            low_in = (-brightness * slant + 0.5 * slant - 0.5) / (slant - brightness * slant);
+        }
+        high_out = 0.5 * slant + 0.5;
+        if high_out > 1.0 {
+            high_out = 1.0;
+            high_in = (-brightness * slant + 0.5 * slant + 0.5) / (slant - brightness * slant);
+        }
+    } else {
+        low_out = 0.5 - 0.5 * slant;
+        if low_out < 0.0 {
+            low_out = 0.0;
+            low_in = (0.5 * slant - 0.5) / (slant + brightness * slant);
+        }
+        high_out = slant * brightness + slant * 0.5 + 0.5;
+        if high_out > 1.0 {
+            high_out = 1.0;
+            high_in = (0.5 * slant + 0.5) / (slant + brightness * slant);
+        }
+    }
+    [low_in, high_in, low_out, high_out].map(|v: f64| if v.is_finite() { v.clamp(0.0, 1.0) } else { 0.0 })
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

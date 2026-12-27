@@ -4,10 +4,10 @@
 //! 以及 `app/core/gimppickable-auto-shrink.c` 的 `gimp_pickable_auto_shrink` / `gimp_pickable_guess_bgcolor`
 //! (「以內容範圍對齊」)。
 //!
-//! 未對齊:被移動的只有圖層(沒有路徑與參考線);參考物件可以是參考線;圖層群組用群組的外框,不再往內縮。
+//! 參考線與路徑也可以是被移動的物件(路徑用錨點的外框)。未對齊:圖層群組用群組的外框,不再往內縮。
 
 use gimp_engine::command::{AlignKind, AlignReference};
-use gimp_engine::{DocId, EngineError, LayerId, LayerKind, Rect, Result};
+use gimp_engine::{DocId, EngineError, GuideId, LayerId, LayerKind, Orientation, PathId, Rect, Result};
 
 use crate::clone::{perceptual, read};
 use crate::state::{Layer, State};
@@ -63,42 +63,71 @@ fn bounds(st: &State, doc: DocId, id: LayerId, contents: bool) -> Result<Rect> {
     Ok(Rect::new(outer.x + inner.x, outer.y + inner.y, inner.w, inner.h))
 }
 
-/// 每個要移動的圖層與它的位移。
+/// 要對齊或分散的物件。
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Item {
+    Layer(LayerId),
+    Guide(GuideId),
+    Path(PathId),
+}
+
+fn item_bounds(st: &State, doc: DocId, item: Item, contents: bool) -> Result<Rect> {
+    match item {
+        Item::Layer(id) => bounds(st, doc, id, contents),
+        Item::Guide(id) => {
+            let g = st.guides.iter().find(|g| g.id == id).ok_or_else(|| EngineError::NotAllowed("there is no such guide".into()))?;
+            Ok(match g.orientation {
+                Orientation::Vertical => Rect::new(g.position, 0, 0, 0),
+                Orientation::Horizontal => Rect::new(0, g.position, 0, 0),
+            })
+        }
+        Item::Path(id) => {
+            let path = st.paths.iter().find(|p| p.id == id).ok_or_else(|| EngineError::NotAllowed("the path does not exist".into()))?;
+            let points = || path.strokes.iter().flat_map(|s| &s.nodes).map(|n| n.pos);
+            let min = |f: fn((f32, f32)) -> f32| points().map(f).fold(f32::MAX, f32::min).floor() as i32;
+            let max = |f: fn((f32, f32)) -> f32| points().map(f).fold(f32::MIN, f32::max).ceil() as i32;
+            if points().next().is_none() {
+                return Err(EngineError::NotAllowed("the path is empty".into()));
+            }
+            let (x, y) = (min(|p| p.0), min(|p| p.1));
+            Ok(Rect::new(x, y, (max(|p| p.0) - x).max(0) as u32, (max(|p| p.1) - y).max(0) as u32))
+        }
+    }
+}
+
+/// 每個要移動的物件與它的位移。
 pub(crate) fn translations(
     st: &State,
     doc: DocId,
-    layers: &[LayerId],
+    wanted: &[Item],
     kind: AlignKind,
     reference: AlignReference,
     anchor: (f32, f32),
     contents: bool,
-) -> Result<Vec<(LayerId, i32, i32)>> {
+) -> Result<Vec<(Item, i32, i32)>> {
     use AlignKind as K;
     // 祖先也在清單裡的圖層不另外移動(跟著群組走)。
     let inside_listed = |id: LayerId| {
         let mut up = st.layer(id).and_then(|l| l.parent);
         while let Some(p) = up {
-            if layers.contains(&p) {
+            if wanted.contains(&Item::Layer(p)) {
                 return true;
             }
             up = st.layer(p).and_then(|l| l.parent);
         }
         false
     };
-    let mut ids: Vec<LayerId> = Vec::new();
-    for &id in layers {
-        if !ids.contains(&id) && !inside_listed(id) {
-            ids.push(id);
+    let mut ids: Vec<Item> = Vec::new();
+    for &item in wanted {
+        if !ids.contains(&item) && !matches!(item, Item::Layer(id) if inside_listed(id)) {
+            ids.push(item);
         }
     }
     ids.reverse();
     let horizontal = matches!(kind, K::Left | K::HCenter | K::Right | K::DistributeHorizontally | K::HorizontalGap);
     let distribute = matches!(kind, K::DistributeHorizontally | K::DistributeVertically | K::HorizontalGap | K::VerticalGap);
     let gap = matches!(kind, K::HorizontalGap | K::VerticalGap);
-    if distribute && ids.len() <= 2 {
-        return Ok(Vec::new());
-    }
-    // 等間距分散不看錨點。
+        // 等間距分散不看錨點。
     let anchor = if gap { (0.0, 0.0) } else { anchor };
     let along = |r: Rect, (ax, ay): (f32, f32)| {
         if horizontal { (r.x as f64 + r.w as f64 * ax as f64) as i32 } else { (r.y as f64 + r.h as f64 * ay as f64) as i32 }
@@ -106,12 +135,21 @@ pub(crate) fn translations(
     let length = |r: Rect| if horizontal { r.w as i32 } else { r.h as i32 };
     let mut items = Vec::with_capacity(ids.len());
     for id in ids {
-        let r = bounds(st, doc, id, contents)?;
+        // 參考線只沿自己的方向移動。
+        if let Item::Guide(g) = id
+            && st.guides.iter().any(|o| o.id == g && (o.orientation == Orientation::Vertical) != horizontal)
+        {
+            continue;
+        }
+        let r = item_bounds(st, doc, id, contents)?;
         items.push((id, along(r, anchor), length(r)));
     }
     items.sort_by_key(|i| i.1);
+    if (distribute && items.len() <= 2) || items.is_empty() {
+        return Ok(Vec::new());
+    }
     let round = |v: f64| (v + 0.5).floor() as i32;
-    let by = |id: LayerId, d: i32| if horizontal { (id, d, 0) } else { (id, 0, d) };
+    let by = |id: Item, d: i32| if horizontal { (id, d, 0) } else { (id, 0, d) };
 
     let mut out = Vec::new();
     if distribute {
@@ -140,7 +178,7 @@ pub(crate) fn translations(
         };
         let target = match reference {
             AlignReference::Guide(id) => {
-                let vertical = st.guides.iter().find(|g| g.id == id).map(|g| (g.orientation == gimp_engine::Orientation::Vertical, g.position));
+                let vertical = st.guides.iter().find(|g| g.id == id).map(|g| (g.orientation == Orientation::Vertical, g.position));
                 let Some((vertical, position)) = vertical else { return Err(EngineError::NotAllowed("there is no such guide".into())) };
                 if vertical != horizontal {
                     return Ok(Vec::new());

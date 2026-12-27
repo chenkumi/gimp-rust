@@ -7,11 +7,10 @@
 //!
 //! Several selected layers flip together.
 //!
-//! Not aligned: (no "image" flip type, no flipping at a guide, no clipping
-//! option: the layer keeps its bounds anyway because the axis is its centre). A selection floats first, as in GIMP.
+//! A click on a guide flips about it. Not aligned: (no clipping option: the layer keeps its bounds anyway because the axis is its centre). A selection floats first, as in GIMP.
 
 use gimp_engine::command::LayerPatch;
-use gimp_engine::{projective, Command, Interpolation, Point, Value};
+use gimp_engine::{projective, Command, Interpolation, Orientation, Point, Value};
 
 use super::options::flip_options;
 use super::transform_frame::{self as frame, bounds, targets, Frame, Target};
@@ -74,7 +73,7 @@ fn flip_all(rows: &[&LayerRow], horizontal: bool, env: &ToolEnv) -> Vec<Action> 
 }
 
 /// The selection or the path mirrored about the middle of its frame.
-fn flip_outline(horizontal: bool, env: &ToolEnv) -> Vec<Action> {
+fn flip_outline(horizontal: bool, axis: Option<i32>, env: &ToolEnv) -> Vec<Action> {
     let mut outline = match Frame::begin(env) {
         Ok(f) => f,
         Err(message) => return vec![Action::Message(message.into())],
@@ -83,18 +82,36 @@ fn flip_outline(horizontal: bool, env: &ToolEnv) -> Vec<Action> {
     outline.interpolation = Interpolation::None;
     let a = outline.area;
     let matrix = if horizontal {
-        [-1.0, 0.0, 0.0, 1.0, (2 * a.x + a.w as i32) as f32, 0.0]
+        [-1.0, 0.0, 0.0, 1.0, axis.map_or(2 * a.x + a.w as i32, |g| 2 * g) as f32, 0.0]
     } else {
-        [1.0, 0.0, 0.0, -1.0, 0.0, (2 * a.y + a.h as i32) as f32]
+        [1.0, 0.0, 0.0, -1.0, 0.0, axis.map_or(2 * a.y + a.h as i32, |g| 2 * g) as f32]
     };
     frame::commit(&outline, projective(matrix), env, "Flip").actions
 }
 
-fn flip(horizontal: bool, env: &ToolEnv) -> Vec<Action> {
+/// Flips about the guide at `axis` (`gimp_flip_tool` with a guide under the pointer), otherwise about the middle.
+fn flip(horizontal: bool, axis: Option<i32>, env: &ToolEnv) -> Vec<Action> {
     if Target::of(env) != Target::Layer {
-        return flip_outline(horizontal, env);
+        return flip_outline(horizontal, axis, env);
     }
     let rows = targets(env);
+    if let Some(g) = axis {
+        if env.selection_bounds.is_some() || rows.len() != 1 {
+            return flip_outline(horizontal, axis, env);
+        }
+        let l = rows[0];
+        let offset = if horizontal {
+            Point { x: 2 * g - l.offset.x - l.size.w as i32, y: l.offset.y }
+        } else {
+            Point { x: l.offset.x, y: 2 * g - l.offset.y - l.size.h as i32 }
+        };
+        return vec![
+            Action::BeginTransaction { label: "Flip".into() },
+            Action::TxExecute(Command::FlipLayer { doc: env.doc, layer: l.id, horizontal }),
+            Action::TxExecute(Command::SetLayer { doc: env.doc, layer: l.id, patch: LayerPatch { offset: Some(offset), ..Default::default() } }),
+            Action::CommitTransaction,
+        ];
+    }
     if rows.len() > 1 {
         return flip_all(&rows, horizontal, env);
     }
@@ -122,14 +139,24 @@ impl Tool for FlipTool {
             return ToolOutput::none();
         }
         let vertical = matches!(env.options.get("flip-type"), Some(Value::String(s)) if s == "vertical");
-        ToolOutput { actions: flip(vertical == e.mods.ctrl, env), ..Default::default() }
+        // 按在參考線上:以它為軸,方向由參考線決定(`gimp_flip_tool_cursor_update` 停用方向選項)。
+        let reach = 5.0 * e.image_per_screen;
+        let guide = env.guides.iter().find(|g| {
+            let at = if g.orientation == Orientation::Vertical { e.pos.0 } else { e.pos.1 };
+            (at - g.position as f32).abs() <= reach
+        });
+        let actions = match guide {
+            Some(g) => flip(g.orientation == Orientation::Vertical, Some(g.position), env),
+            None => flip(vertical == e.mods.ctrl, None, env),
+        };
+        ToolOutput { actions, ..Default::default() }
     }
 
     fn key(&mut self, e: &KeyEvent, env: &ToolEnv) -> ToolOutput {
         match e.key {
             Key::Arrow(dir) if e.pressed => {
                 let horizontal = matches!(dir, Dir::Left | Dir::Right);
-                ToolOutput { actions: flip(horizontal, env), consumed: true, ..Default::default() }
+                ToolOutput { actions: flip(horizontal, None, env), consumed: true, ..Default::default() }
             }
             _ => ToolOutput::none(),
         }

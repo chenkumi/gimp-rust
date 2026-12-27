@@ -6,14 +6,14 @@
 //! `app/core/gimpcurve.c`(`get_closest_point`:距離相同取索引小的、`add_point`、`set_point` 夾在鄰點 x 之間)。
 //!
 //! 控制點可標為角點(`gimp_curve_set_point_type`:新點沿用選取點的型別,按下既有的點不變);角點引擎端不跟鄰點平滑。
-//! 未對齊:沒有自由繪製曲線;控制點上限 64 個(引擎的 `curve_points`),GIMP 沒有上限;游標座標讀數按住時顯示游標位置,
+//! 自由繪製是 256 個角點取樣。未對齊:控制點上限 256 個(引擎的 `curve_points`),GIMP 沒有上限;游標座標讀數按住時顯示游標位置,
 //! 放開後顯示選取點的座標(沒有懸停讀數)。
 
 use gimp_engine_mem::curve_samples_typed;
 
 pub const CHANNELS: [(&str, &str); 5] = [("value", "Value"), ("red", "Red"), ("green", "Green"), ("blue", "Blue"), ("alpha", "Alpha")];
-/// 引擎 `gimp:curves` 每條曲線的控制點上限。
-pub const MAX_POINTS: usize = 64;
+/// 引擎 `gimp:curves` 每條曲線的控制點上限(等於自由繪製的取樣數)。
+pub const MAX_POINTS: usize = 256;
 /// `POINT_MAX_DISTANCE`:抓取控制點的螢幕像素距離。
 pub const GRAB_DISTANCE: f64 = 16.0;
 
@@ -46,11 +46,14 @@ pub struct CurveEditor {
     /// The colour last picked from the image, per channel (`gimp_curves_tool_color_picked`); the graph marks the
     /// current channel's.
     picked: [Option<f64>; 5],
+    /// 自由繪製中的通道,以及拖曳時的上一個位置。
+    free: [bool; 5],
+    last: Option<(f64, f64)>,
 }
 
 impl Default for CurveEditor {
     fn default() -> Self {
-        Self { curves: std::array::from_fn(|_| identity()), corners: std::array::from_fn(|_| vec![false; 2]), channel: 0, selected: None, grab: None, serial: 0, log_scale: false, picked: [None; 5] }
+        Self { curves: std::array::from_fn(|_| identity()), corners: std::array::from_fn(|_| vec![false; 2]), channel: 0, selected: None, grab: None, serial: 0, log_scale: false, picked: [None; 5], free: [false; 5], last: None }
     }
 }
 
@@ -108,6 +111,7 @@ impl CurveEditor {
 
     pub fn reset_channel(&mut self) {
         self.curves[self.channel] = identity();
+        self.free[self.channel] = false;
         self.corners[self.channel] = vec![false; 2];
         self.selected = None;
         self.grab = None;
@@ -200,6 +204,10 @@ impl CurveEditor {
     /// 按下(`x`、`y` 為 0..1,y 向上,`size` 是圖的像素邊長,`constrain` = Ctrl)。
     pub fn press(&mut self, x: f64, y: f64, size: f64, constrain: bool) {
         let (x, y) = (x.clamp(0.0, 1.0), y.clamp(0.0, 1.0));
+        if self.is_freehand() {
+            self.last = None;
+            return self.draw(x, y);
+        }
         let near = self.closest(x, y, GRAB_DISTANCE / size.max(1.0));
         let inherit = self.selected_is_corner();
         let i = match near {
@@ -225,6 +233,9 @@ impl CurveEditor {
 
     /// 拖曳:點的 x 要嚴格落在左右鄰點之間,否則刪掉它。
     pub fn drag(&mut self, x: f64, y: f64, constrain: bool) {
+        if self.is_freehand() {
+            return if self.last.is_some() { self.draw(x, y) } else {};
+        }
         let (Some(g), Some(i)) = (self.grab, self.selected) else { return };
         let x = (x + g.offset.0).clamp(0.0, 1.0);
         let mut y = (y + g.offset.1).clamp(0.0, 1.0);
@@ -248,6 +259,104 @@ impl CurveEditor {
 
     pub fn release(&mut self) {
         self.grab = None;
+        self.last = None;
+    }
+
+    /// Input / Output 欄位:把選取的點移到 `(x, y)`(x 夾在鄰點之間)。
+    pub fn set_selected(&mut self, x: f64, y: f64) {
+        let Some(i) = self.selected else { return };
+        let pts = &mut self.curves[self.channel];
+        let lo = if i > 0 { pts[i - 1].0 + 1.0 / 255.0 } else { 0.0 };
+        let hi = pts.get(i + 1).map_or(1.0, |p| p.0 - 1.0 / 255.0);
+        pts[i] = (x.clamp(lo, hi.max(lo)), y.clamp(0.0, 1.0));
+        self.serial += 1;
+    }
+
+    pub fn is_freehand(&self) -> bool {
+        self.free[self.channel]
+    }
+
+    /// `gimp_curve_set_curve_type`:改成自由繪製時把目前曲線取成 256 個取樣;改回平滑時從取樣挑 9 個控制點。
+    pub fn set_freehand(&mut self, on: bool) {
+        let c = self.channel;
+        if self.free[c] == on {
+            return;
+        }
+        let samples = self.samples();
+        let last = samples.len() - 1;
+        let n = if on { samples.len() } else { 9 };
+        self.curves[c] = (0..n).map(|i| i * last / (n - 1)).map(|s| (s as f64 / last as f64, samples[s])).collect();
+        // 自由繪製的每個取樣都是角點:曲線就是取樣本身。
+        self.corners[c] = vec![on; n];
+        self.free[c] = on;
+        (self.selected, self.grab) = (None, None);
+        self.serial += 1;
+    }
+
+    /// 自由繪製:把上一點到 `(x, y)` 之間的取樣設成連線上的值(`gimp_curve_view_motion_notify` 的 `GIMP_CURVE_FREE`)。
+    fn draw(&mut self, x: f64, y: f64) {
+        let (x, y) = (x.clamp(0.0, 1.0), y.clamp(0.0, 1.0));
+        let (lx, ly) = self.last.unwrap_or((x, y));
+        let pts = &mut self.curves[self.channel];
+        let at = |v: f64| (v * (pts.len() - 1) as f64).round() as usize;
+        let (from, to) = (at(lx.min(x)), at(lx.max(x)));
+        for i in from..=to {
+            let t = if from == to { 1.0 } else { (i - from) as f64 / (to - from) as f64 };
+            let (a, b) = if lx <= x { (ly, y) } else { (y, ly) };
+            pts[i].1 = if from == to { y } else { a + (b - a) * t };
+        }
+        self.last = Some((x, y));
+        self.serial += 1;
+    }
+
+    /// `gimp_levels_config_to_curves_config`:色階的五個通道(low in、high in、gamma、low out、high out,0..1)變成曲線。
+    /// gamma 不是 1 時用 7 個中間控制點逼近。
+    pub fn from_levels(levels: [[f64; 5]; 5]) -> Self {
+        const N: usize = 8;
+        let map = |[low, high, gamma, _, _]: [f64; 5], v: f64| {
+            let v = if high != low { (v - low) / (high - low) } else { v - low };
+            if gamma != 0.0 && v > 0.0 { v.powf(1.0 / gamma) } else { v }
+        };
+        let mut editor = Self::default();
+        for (c, l) in levels.into_iter().enumerate() {
+            let [low_in, high_in, gamma, low_out, high_out] = l;
+            let (delta_in, delta_out) = (high_in - low_in, high_out - low_out);
+            let mut points = vec![(low_in, low_out)];
+            if delta_out != 0.0 && gamma != 1.0 {
+                let g = if gamma > 1.0 { gamma } else { 1.0 / gamma };
+                let span = (0..N).fold(0.0, |d, _| d * g + 1.0);
+                let step = if gamma > 1.0 { delta_in } else { delta_out } / span;
+                let mut d = 0.0;
+                for _ in 1..N {
+                    d = d * g + step;
+                    points.push(if gamma > 1.0 {
+                        (low_in + d, low_out + delta_out * map(l, low_in + d))
+                    } else {
+                        // 反過來:把色階對 y = x 鏡射後取樣。
+                        let inv = [low_out, high_out, g, low_in, high_in];
+                        (low_in + delta_in * map(inv, low_out + d), low_out + d)
+                    });
+                }
+            }
+            points.push((high_in, high_out));
+            for p in &mut points {
+                *p = (p.0.clamp(0.0, 1.0), p.1.clamp(0.0, 1.0));
+            }
+            points.sort_by(|a, b| a.0.total_cmp(&b.0));
+            points.dedup_by(|later, earlier| {
+                let same = later.0 == earlier.0;
+                if same {
+                    *earlier = *later;
+                }
+                same
+            });
+            if points.len() >= 2 {
+                editor.corners[c] = vec![false; points.len()];
+                editor.curves[c] = points;
+            }
+        }
+        editor.serial = 1;
+        editor
     }
 
     /// A colour picked from the image: its value on every channel (`alpha` = `None` without an alpha channel).
@@ -423,10 +532,10 @@ mod tests {
     }
 
     #[test]
-    fn at_most_64_points() {
+    fn at_most_256_points() {
         let mut e = editor();
-        for i in 1..80 {
-            e.press(i as f64 / 81.0, 0.5, 10000.0, false);
+        for i in 1..300 {
+            e.press(i as f64 / 301.0, 0.5, 100_000.0, false);
             e.release();
         }
         assert_eq!(e.points().len(), MAX_POINTS);

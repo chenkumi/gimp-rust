@@ -323,7 +323,24 @@ pub fn snap_rect(data: &SnapData, on: SnapTo, (x1, y1): (f64, f64), (x2, y2): (f
     if on.path {
         let center = ((x1 + x2) / 2.0, (y1 + y2) / 2.0);
         for stroke in path {
-            if let Some((nx, ny)) = nearest_on_polyline(&stroke.flatten(), stroke.closed, center) {
+            let points = stroke.flatten();
+            // 四條邊吸到筆劃上與該邊平行的切點(`gimp_stroke_nearest_tangent_get`)。GIMP 也呼叫交點查詢,但貝茲筆劃
+            // 沒有實作它(`nearest_intersection_get` 是 NULL),所以沒有交點吸附。
+            for (edge, moved) in [(y1, 0.0), (y2, y1 - y2)] {
+                if let Some(y) = tangent(&points, (x1, x2), edge, true)
+                    && (y - edge).abs() < epsilon.min(my)
+                {
+                    (ty, my) = ((y + moved).round_ties_even(), (y - edge).abs());
+                }
+            }
+            for (edge, moved) in [(x1, 0.0), (x2, x1 - x2)] {
+                if let Some(x) = tangent(&points, (y1, y2), edge, false)
+                    && (x - edge).abs() < epsilon.min(mx)
+                {
+                    (tx, mx) = ((x + moved).round_ties_even(), (x - edge).abs());
+                }
+            }
+            if let Some((nx, ny)) = nearest_on_polyline(&points, stroke.closed, center) {
                 let (mut to, mut d) = (center.0, mx);
                 if snap_distance(center.0, nx, epsilon, &mut d, &mut to) {
                     (tx, mx) = ((x1 + (to - center.0)).round_ties_even(), d);
@@ -336,6 +353,73 @@ pub fn snap_rect(data: &SnapData, on: SnapTo, (x1, y1): (f64, f64), (x2, y2): (f
         }
     }
     (tx, ty)
+}
+
+/// 折線上方向與水平(`horizontal`)或垂直邊平行、且落在邊的範圍內的點之中,離那條邊最近的座標。
+fn tangent(points: &[(f32, f32)], (lo, hi): (f64, f64), edge: f64, horizontal: bool) -> Option<f64> {
+    let split = |p: (f32, f32)| if horizontal { (p.0 as f64, p.1 as f64) } else { (p.1 as f64, p.0 as f64) };
+    let slope = |w: &[(f32, f32)]| split(w[1]).1 - split(w[0]).1;
+    points
+        .windows(3)
+        .filter(|w| slope(&w[..2]) * slope(&w[1..]) <= 0.0)
+        .map(|w| split(w[1]))
+        .filter(|p| p.0 >= lo && p.0 <= hi)
+        .map(|p| p.1)
+        .min_by(|a, b| (a - edge).abs().total_cmp(&(b - edge).abs()))
+}
+
+/// 移動圖層時的吸附指示線(`gimpeditselectiontool.c` 的 `snapped_side_*` 與 `equidistance_side_*`):矩形的邊或中心
+/// 對到別的圖層時,兩者之間畫一條線;兩段間距相等時畫出那兩段。GIMP 在等距線上另外標距離,這裡沒有文字。
+pub fn snap_lines(boxes: &[Rect], on: SnapTo, lo: (f64, f64), size: (f64, f64)) -> Vec<[(f32, f32); 2]> {
+    let mut lines = Vec::new();
+    for vertical in [false, true] {
+        let pick = |p: (f64, f64)| if vertical { (p.1, p.0) } else { p };
+        let (a, b) = pick(lo);
+        let (w, h) = pick(size);
+        let point = |a: f64, b: f64| {
+            let p = pick((a, b));
+            (p.0 as f32, p.1 as f32)
+        };
+        let spans: Vec<Span> = boxes
+            .iter()
+            .map(|r| {
+                let (start, other) = pick((r.x as f64, r.y as f64));
+                let (len, across) = pick((r.w as f64, r.h as f64));
+                Span { a: (start, start + len), b: (other, other + across) }
+            })
+            .collect();
+        let middle = b + h / 2.0;
+        if on.bbox {
+            for at in [a, a + w / 2.0, a + w] {
+                if let Some(s) = spans.iter().find(|s| [s.a.0, s.a.1, (s.a.0 + s.a.1) / 2.0].contains(&at)) {
+                    lines.push([point(at, middle), point(at, (s.b.0 + s.b.1) / 2.0)]);
+                    break;
+                }
+            }
+        }
+        if on.equidistance {
+            let row: Vec<&Span> = spans.iter().filter(|s| overlaps(s.b, (b, b + h))).collect();
+            let before = row.iter().filter(|s| s.a.1 < a).max_by(|x, y| x.a.1.total_cmp(&y.a.1));
+            let after = row.iter().filter(|s| s.a.0 > a + w).min_by(|x, y| x.a.0.total_cmp(&y.a.0));
+            for (near, gap, leading) in [(before, before.map(|s| a - s.a.1), true), (after, after.map(|s| s.a.0 - a - w), false)] {
+                let (Some(&near), Some(gap)) = (near, gap) else { continue };
+                let next = spans.iter().filter(|s| overlaps(s.b, near.b)).find(|s| {
+                    if leading { near.a.0 - s.a.1 == gap } else { s.a.0 - near.a.1 == gap }
+                });
+                let Some(next) = next else { continue };
+                let cross = (near.b.0 + near.b.1) / 2.0;
+                if leading {
+                    lines.push([point(near.a.1, middle), point(a, middle)]);
+                    lines.push([point(next.a.1, cross), point(near.a.0, cross)]);
+                } else {
+                    lines.push([point(a + w, middle), point(near.a.0, middle)]);
+                    lines.push([point(near.a.1, cross), point(next.a.0, cross)]);
+                }
+                break;
+            }
+        }
+    }
+    lines
 }
 
 /// 拖曳中的一條參考線。

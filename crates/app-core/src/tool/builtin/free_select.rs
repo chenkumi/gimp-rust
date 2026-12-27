@@ -11,6 +11,9 @@
 //!   half the 13 px circle handle), or on the second click of a double click.
 //! - A press near a vertex (and no Shift, `suppress_handles`) grabs it; dragging moves it and the free points of the two
 //!   segments next to it follow (a similarity transform that keeps the other end, `fit_segment`). Also when closed.
+//! - The selection is applied when the shape closes and again after every vertex move (one undo step, replaced each
+//!   time); an unclosed shape is selected on Enter or when the tool changes, as `gimp_free_select_tool_commit`. A
+//!   change of the document by something else drops the shape.
 //! - Ctrl (the constrain modifier) holds new vertices to 15 degree steps from the previous vertex.
 //! - Backspace removes the last segment, or re-opens a closed shape; Esc cancels; Enter commits; a double click inside
 //!   a closed shape commits. The modifiers at the first press choose the operation (Shift add, Ctrl subtract, both
@@ -19,9 +22,6 @@
 //!   shape), see the engine's `Selection::polygon`.
 //!
 //! Not aligned:
-//! - GIMP applies the selection live when the shape closes and again after every vertex move; here the selection is
-//!   made once, on Enter, on a double click inside, or when the tool changes (an unclosed shape is committed too, as
-//!   `gimp_free_select_tool_commit`). A change of the selection by something else drops the pending shape.
 //! - Hovering draws the pending segment from the last vertex to the pointer (`gimp_tool_polygon_hover`): it jumps to
 //!   the first point where a click would close the shape, is not drawn over a grabbable vertex, and Ctrl holds its
 //!   15 degree steps. The status hints are those of
@@ -123,8 +123,19 @@ struct Press {
     double: bool,
 }
 
+/// The selection the closed shape has made while it stays adjustable.
+struct Live {
+    /// The document revision it belongs to; `None` until the command has finished.
+    revision: Option<u64>,
+    sent_at: u64,
+    /// The last undo step is this selection, so the next one takes it back first.
+    own_step: bool,
+    points: Vec<P>,
+}
+
 #[derive(Default)]
 pub struct FreeSelectTool {
+    live: Option<Live>,
     points: Vec<P>,
     /// Indices into `points` where a segment ends (the first is the first point).
     segs: Vec<usize>,
@@ -228,11 +239,13 @@ impl FreeSelectTool {
         }
     }
 
-    /// `gimp_free_select_tool_select`: nothing is selected from fewer than three points.
-    fn commit(&mut self, env: &ToolEnv) -> ToolOutput {
-        if self.points.len() < 3 {
-            return self.cleared();
+    /// The commands that select the shape as it is now, in place of the step before; empty when nothing changed.
+    fn apply(&mut self, env: &ToolEnv) -> Vec<Action> {
+        if self.points.len() < 3 || self.live.as_ref().is_some_and(|l| l.points == self.points) {
+            return Vec::new();
         }
+        let own = self.live.as_ref().is_some_and(|l| l.own_step && (l.revision.is_some() || env.in_flight > 0 || env.revision != l.sent_at));
+        self.live = Some(Live { revision: None, sent_at: env.revision, own_step: true, points: self.points.clone() });
         let antialias = env.options.bool("antialias").unwrap_or(true);
         let shape = SelectionShape::Polygon { points: self.points.clone(), antialias };
         let shape = match env.options.bool("feather") {
@@ -243,10 +256,20 @@ impl FreeSelectTool {
             _ => shape,
         };
         let op = self.op.unwrap_or(SelectionOp::Replace);
+        let undo = own.then_some(Action::Undo);
+        undo.into_iter().chain([Action::Task { label: "Free select".into(), command: Command::Select { doc: env.doc, op, shape } }]).collect()
+    }
+
+    /// `gimp_free_select_tool_select`: nothing is selected from fewer than three points.
+    fn commit(&mut self, env: &ToolEnv) -> ToolOutput {
+        let actions = self.apply(env);
+        if actions.is_empty() {
+            return self.cleared();
+        }
         self.pending = true;
         self.press = None;
         let mut out = self.shown();
-        out.actions = vec![Action::Task { label: "Free select".into(), command: Command::Select { doc: env.doc, op, shape } }];
+        out.actions = actions;
         out
     }
 
@@ -277,6 +300,10 @@ impl Tool for FreeSelectTool {
             // The selection arrived (or failed): the shape is no longer needed.
             return self.cleared();
         }
+        // 閉合後套用的選取是自己改的;是不是別人改的由 `refresh` 比版本。
+        if self.live.is_some() && matches!(reason, ControlReason::Dirty(_)) {
+            return ToolOutput::none();
+        }
         let leaving = matches!(reason, ControlReason::ToolChanged | ControlReason::ToolHandoff | ControlReason::DocumentSaving);
         if action == ControlAction::Commit && leaving && !self.points.is_empty() {
             return self.commit(env);
@@ -285,6 +312,22 @@ impl Tool for FreeSelectTool {
             return ToolOutput::none();
         }
         self.cleared()
+    }
+
+    fn refresh(&mut self, env: &ToolEnv) -> ToolOutput {
+        if env.in_flight > 0 || self.pending {
+            return ToolOutput::none();
+        }
+        let Some(l) = &mut self.live else { return ToolOutput::none() };
+        match l.revision {
+            None => {
+                l.own_step &= env.revision != l.sent_at;
+                l.revision = Some(env.revision);
+                ToolOutput::none()
+            }
+            Some(at) if at != env.revision => self.cleared(),
+            Some(_) => ToolOutput::none(),
+        }
     }
 
     fn pointer(&mut self, e: &PointerEvent, env: &ToolEnv) -> ToolOutput {
@@ -382,7 +425,11 @@ impl Tool for FreeSelectTool {
                 if self.should_close(&p, e.pos, e.image_per_screen) {
                     self.closed = true;
                 }
-                self.shown()
+                // 閉合時、以及閉合後每次移動頂點都立刻套用。
+                let actions = if self.closed { self.apply(env) } else { Vec::new() };
+                let mut out = self.shown();
+                out.actions = actions;
+                out
             }
             PointerPhase::Cancel => {
                 self.press = None;

@@ -495,6 +495,12 @@ pub enum SortChannel {
     LightnessHsl,
     /// 原本的順序(遞減即反轉)。
     Index,
+    Random,
+    LightnessLab,
+    ALab,
+    BLab,
+    ChromaLch,
+    HueLch,
 }
 
 impl SortChannel {
@@ -519,6 +525,21 @@ impl SortChannel {
             }
             SortChannel::LightnessHsl => (max + min) / 2.0,
             SortChannel::Index => index as f64,
+            // `randint(0, count)`:每次排序順序不同。
+            SortChannel::Random => {
+                use std::hash::{BuildHasher, Hasher};
+                (std::collections::hash_map::RandomState::new().build_hasher().finish() >> 11) as f64
+            }
+            SortChannel::LightnessLab | SortChannel::ALab | SortChannel::BLab | SortChannel::ChromaLch | SortChannel::HueLch => {
+                let [l, a, b] = gimp_engine::color::rgb_to_lab(srgb.map(|v| linear(v) as f32)).map(f64::from);
+                match self {
+                    SortChannel::LightnessLab => l,
+                    SortChannel::ALab => a,
+                    SortChannel::BLab => b,
+                    SortChannel::ChromaLch => a.hypot(b),
+                    _ => b.atan2(a).to_degrees().rem_euclid(360.0),
+                }
+            }
         }
     }
 }
@@ -542,6 +563,74 @@ pub fn sort_palette(name: &str, channel: SortChannel, ascending: bool) -> Result
         Ok(())
     })?;
     Ok(name)
+}
+
+/// `gimp_gradient_new`:一個黑到白的線性分段,名稱是沒用過的 "Untitled"。
+pub fn new_gradient() -> Result<String, String> {
+    let name = unused("Untitled", " ", &gradients().iter().map(|g| g.name.clone()).collect::<Vec<_>>());
+    add_gradient(Gradient { name: name.clone(), ..Gradient::fg_to_bg() })?;
+    Ok(name)
+}
+
+/// `gimp_gradient_save_pov`:每個分段寫左、中(兩端平均)、右三點;POV-Ray 的第四個值是透明度。
+/// 前景 / 背景色端點用分段裡存的固定色。
+pub fn gradient_to_pov(g: &Gradient) -> String {
+    let mut out = "/* color_map file created by GIMP */\n/* https://www.gimp.org/          */\ncolor_map {\n".to_owned();
+    for seg in &g.segments {
+        let (l, r) = (seg.left_color, seg.right_color);
+        let mid = gimp_engine::Rgba { r: (l.r + r.r) / 2.0, g: (l.g + r.g) / 2.0, b: (l.b + r.b) / 2.0, a: (l.a + r.a) / 2.0 };
+        for (at, c) in [(seg.left, l), (seg.middle, mid), (seg.right, r)] {
+            out += &format!("\t[{at} color rgbt <{}, {}, {}, {}>]\n", c.r, c.g, c.b, 1.0 - c.a);
+        }
+    }
+    out + "} /* color_map */\n"
+}
+
+/// 兩個色盤接成一個新的使用者色盤(GIMP 的 Merge Palettes)。
+pub fn merge_palettes(first: &str, second: &str) -> Result<String, String> {
+    let (Some(a), Some(b)) = (palette(first), palette(second)) else { return Err("There is no such palette".into()) };
+    let name = unused("Merged", " ", &palettes().iter().map(|p| p.name.clone()).collect::<Vec<_>>());
+    let colors = a.colors.iter().chain(&b.colors).cloned().collect();
+    add_palette(Palette { name: name.clone(), columns: a.columns, colors })?;
+    Ok(name)
+}
+
+/// 資源種類(面板上的 Copy Location / Open as Image)。
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ResourceKind {
+    Pattern,
+    Gradient,
+    Palette,
+}
+
+/// 使用者資源的檔案;內建與額外資料夾的回 `None`。
+pub fn resource_file(kind: ResourceKind, name: &str) -> Option<PathBuf> {
+    match kind {
+        ResourceKind::Pattern => USER_PATTERNS.read().unwrap().1.iter().find(|(_, p)| p.name == name).map(|(path, _)| path.clone()),
+        ResourceKind::Gradient => {
+            let user = USER_GRADIENTS.read().unwrap();
+            user.1.iter().any(|g| g.name == name).then(|| user.0.as_ref().map(|d| d.join(format!("{name}.ggr")))).flatten()
+        }
+        ResourceKind::Palette => {
+            let user = USER.read().unwrap();
+            user.list.iter().any(|p| p.name == name).then(|| user.dir.as_ref().map(|d| d.join(format!("{name}.gpl")))).flatten()
+        }
+    }
+}
+
+/// 重新讀使用者資料夾(面板的 Refresh)。
+pub fn refresh(kind: ResourceKind) {
+    let dir = match kind {
+        ResourceKind::Pattern => USER_PATTERNS.read().unwrap().0.clone(),
+        ResourceKind::Gradient => USER_GRADIENTS.read().unwrap().0.clone(),
+        ResourceKind::Palette => USER.read().unwrap().dir.clone(),
+    };
+    let Some(dir) = dir else { return };
+    match kind {
+        ResourceKind::Pattern => set_user_pattern_dir(dir),
+        ResourceKind::Gradient => set_user_gradient_dir(dir),
+        ResourceKind::Palette => set_user_palette_dir(dir),
+    }
 }
 
 fn add_gradient(g: Gradient) -> Result<(), String> {

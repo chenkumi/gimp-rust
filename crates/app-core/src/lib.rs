@@ -101,6 +101,35 @@ pub struct LayerRow {
     pub parent: Option<LayerId>,
 }
 
+/// 已安裝的字型家族(第一次要用時在背景列舉)。
+static FONTS: std::sync::RwLock<Option<&'static [String]>> = std::sync::RwLock::new(None);
+static FONTS_STARTED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+/// `gimp_image_strong_undo` / `_redo` 的目標狀態:先走一步;弱步驟(`gimp_undo_is_weak`:只改可見性或屬性)
+/// 連著的話一起走。
+fn strong_target(steps: &[(gimp_engine::HistoryId, String)], initial: gimp_engine::HistoryId, current: usize, redo: bool) -> Option<gimp_engine::HistoryId> {
+    let weak = |i: usize| matches!(steps[i].1.as_str(), "Layer Attributes" | "Path Visibility" | "Apply Layer Mask" | "Layer Mask Options" | "Edit Channel Attributes");
+    let target = if redo {
+        if current >= steps.len() {
+            return None;
+        }
+        let mut t = current + 1;
+        while t < steps.len() && weak(t) {
+            t += 1;
+        }
+        t
+    } else {
+        let mut t = current.checked_sub(1)?;
+        if weak(t) {
+            while t > 0 && weak(t - 1) {
+                t -= 1;
+            }
+        }
+        t
+    };
+    Some(if target == 0 { initial } else { steps[target - 1].0 })
+}
+
 /// The layers selected in the panel, as last chosen. It only counts while it contains the engine's active layer:
 /// anything that activates a layer outside it (a new layer, undo) falls back to that layer alone.
 pub type LayerSelection = Arc<Mutex<Vec<LayerId>>>;
@@ -293,6 +322,7 @@ pub struct PathRow {
     pub active: bool,
     pub color_tag: u8,
     pub strokes: Vec<gimp_engine::PathStroke>,
+    pub locks: gimp_engine::PathLocks,
 }
 
 /// One sample point in the Sample Points panel.
@@ -565,6 +595,8 @@ pub enum Intent {
     ToggleVisible(LayerId),
     /// Layer > Edit Layer Attributes, the name only.
     RenameLayer(LayerId, String),
+    /// Layer Attributes 的位置欄。
+    SetLayerPosition(LayerId, gimp_engine::Point),
     /// Turns a lock of the layer on or off; with several layers selected they all get the same.
     ToggleLock(LayerId, LayerLock),
     /// Edit > Clear Undo History.
@@ -682,6 +714,16 @@ pub enum Intent {
     CopyNamed { name: String, cut: bool, visible: bool },
     /// Paste a named buffer.
     PasteNamed { name: String, floating: bool },
+    PasteNamedInPlace(String),
+    PasteNamedInto(String),
+    /// 色盤面板的 Merge:目前的色盤接上另一個。
+    MergePalette(String),
+    AddBackgroundToPalette,
+    /// Colormap:用背景色新增一格。
+    AddColormapBackground,
+    /// Colormap:依目前選的那一格在作用圖層選取。
+    SelectColormapColor,
+    NewGradient,
     /// Select > Fill Selection Outline, with the foreground colour.
     FillSelectionOutline,
     CopyFloatSelection,
@@ -889,6 +931,17 @@ pub enum Intent {
     LayersToSelection,
     /// Edit > Paste Into Selection.
     PasteInto,
+    PasteIntoInPlace,
+    /// Edit > Paste:置中於檢視範圍(影像座標)。
+    PasteInView { floating: bool, view: gimp_engine::Rect },
+    /// Edit > Strong Undo / Redo:連同只改屬性(可見性、模式、不透明度…)的步驟一起。
+    StrongUndo,
+    StrongRedo,
+    /// Select > Fill Selection Outline,用背景色。
+    FillSelectionOutlineBackground,
+    /// Colormap:交換兩格顏色(`plug-in-colormap-swap`)。
+    SwapColormapEntries(usize, usize),
+    SetPathLock { path: gimp_engine::PathId, strokes: Option<bool>, position: Option<bool>, visibility: Option<bool> },
     /// Image > Fit Canvas to Layers / to Selection (`gimp_image_resize_to_layers` / `_to_selection`).
     FitCanvasToLayers,
     FitCanvasToSelection,
@@ -902,6 +955,7 @@ impl Intent {
             Intent::SelectLayer(_) | Intent::ToggleLayerSelected(_) | Intent::ExtendLayerSelection(_) | Intent::SelectLayersByName(_) => "select-layer",
             Intent::ToggleVisible(_) => "toggle-visibility",
             Intent::RenameLayer(..) => "rename-layer",
+            Intent::SetLayerPosition(..) => "set-layer-position",
             Intent::ToggleLock(..) => "lock-layer",
             Intent::DropLayer { .. } => "drop-layer",
             Intent::ClearUndoHistory => "clear-undo-history",
@@ -1051,6 +1105,13 @@ impl Intent {
             Intent::CopyVisible => "copy-visible",
             Intent::CopyNamed { .. } => "copy-named",
             Intent::PasteNamed { .. } => "paste-named",
+            Intent::PasteNamedInPlace(_) => "paste-named-in-place",
+            Intent::PasteNamedInto(_) => "paste-named-into",
+            Intent::MergePalette(_) => "merge-palette",
+            Intent::AddBackgroundToPalette => "add-background-to-palette",
+            Intent::AddColormapBackground => "add-colormap-background",
+            Intent::SelectColormapColor => "select-colormap-color",
+            Intent::NewGradient => "new-gradient",
             Intent::FillSelectionOutline => "fill-selection-outline",
             Intent::CopyFloatSelection => "copy-float-selection",
             Intent::NewFromVisible => "new-from-visible",
@@ -1101,6 +1162,13 @@ impl Intent {
             Intent::LayersToImageSize => "layers-to-image-size",
             Intent::LayersToSelection => "layers-to-selection",
             Intent::PasteInto => "paste-into",
+            Intent::PasteIntoInPlace => "paste-into-in-place",
+            Intent::PasteInView { .. } => "paste-in-view",
+            Intent::StrongUndo => "strong-undo",
+            Intent::StrongRedo => "strong-redo",
+            Intent::FillSelectionOutlineBackground => "fill-selection-outline-background",
+            Intent::SwapColormapEntries(..) => "swap-colormap-entries",
+            Intent::SetPathLock { .. } => "set-path-lock",
             Intent::ScaleImage { .. } => "scale-image",
             Intent::ScaleLayer { .. } => "scale-layer",
             Intent::FitCanvasToLayers => "fit-canvas-to-layers",
@@ -1243,6 +1311,19 @@ impl Metrics {
 
 // ───────────────────────────── session ─────────────────────────────
 
+/// 直方圖面板的背景結果:算的是哪個狀態、是否還在算、上一次的結果。
+#[derive(Clone, Default)]
+struct DockHistogram {
+    wanted: Option<HistogramKey>,
+    done: Option<(HistogramKey, DockValue)>,
+}
+
+#[derive(Clone)]
+enum DockValue {
+    Histogram(Arc<gimp_engine_mem::Histogram>),
+    Colors(u64),
+}
+
 /// What a histogram was computed for.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 struct HistogramKey {
@@ -1294,6 +1375,8 @@ struct Shared {
     /// The Histogram panel's last result with the state it was computed for, and the state a background job runs for.
     histogram: Mutex<Option<(HistogramKey, Arc<gimp_engine_mem::Histogram>)>>,
     histogram_job: Mutex<Option<HistogramKey>>,
+    /// 直方圖面板另外要的:指定 TRC 的分佈圖與唯一顏色數,鍵是 `None` = 唯一顏色、`Some(linear)` = 分佈圖。
+    dock_histogram: Mutex<std::collections::BTreeMap<Option<bool>, DockHistogram>>,
     /// The Navigation panel's picture with the revision it shows, and the revision a background job runs for.
     overview: Mutex<Option<(u64, Arc<Overview>)>>,
     overview_job: Mutex<Option<u64>>,
@@ -1563,6 +1646,15 @@ impl Session {
         Ok(Self::from_document(engine, doc, events, (w, h)))
     }
 
+    /// Buffers > Paste as New Image: a named buffer as a new session.
+    pub fn from_buffer(name: &str) -> gimp_engine::Result<Self> {
+        let engine = MemEngine::new();
+        let events = engine.subscribe(SubscribeOptions { capacity: 4096 });
+        let doc = engine.execute(Command::PasteNamedAsNewImage { name: name.to_owned() })?.created_docs[0];
+        let Size { w, h } = engine.document(doc)?.size;
+        Ok(Self::from_document(engine, doc, events, (w, h)))
+    }
+
     /// Edit > Paste as New Image: the clipboard as a new session.
     pub fn from_clipboard() -> gimp_engine::Result<Self> {
         let engine = MemEngine::new();
@@ -1742,6 +1834,7 @@ impl Session {
             outline_job: Mutex::new(None),
             histogram: Mutex::new(None),
             histogram_job: Mutex::new(None),
+            dock_histogram: Default::default(),
             overview: Mutex::new(None),
             overview_job: Mutex::new(None),
             history_thumbs: Mutex::new(Vec::new()),
@@ -1873,7 +1966,7 @@ impl Session {
             quick_mask: info.quick_mask,
             quick_mask_inverted: info.quick_mask_inverted,
             sample_points: info.sample_points.iter().map(|p| SamplePointRow { id: p.id, x: p.x, y: p.y, mode: p.pick_mode }).collect(),
-            paths: info.paths.iter().map(|p| PathRow { id: p.id, name: p.name.clone(), visible: p.visible, active: info.active_path == Some(p.id), color_tag: p.color_tag, strokes: p.strokes.clone() }).collect(),
+            paths: info.paths.iter().map(|p| PathRow { id: p.id, name: p.name.clone(), visible: p.visible, active: info.active_path == Some(p.id), color_tag: p.color_tag, strokes: p.strokes.clone(), locks: p.locks }).collect(),
             revision: info.revision.0,
             can_undo: us.current > 0,
             dirty: info.is_dirty(),
@@ -2337,6 +2430,19 @@ impl Session {
     fn edit_palette_target(&self) -> (String, Option<usize>) {
         let m = self.0.model.lock().unwrap();
         (m.palette.clone(), m.palette_color)
+    }
+
+    /// `layer` 上第一個不透明且 RGB 等於 `color` 的像素,影像座標。
+    fn find_pixel(&self, doc: DocId, layer: LayerId, color: [u8; 3]) -> Option<gimp_engine::Point> {
+        let (offset, size) = {
+            let m = self.model();
+            let row = m.layers.iter().find(|l| l.id == layer)?;
+            (row.offset, row.size)
+        };
+        let buffer = self.0.engine.read_layer(doc, layer, gimp_engine::Rect::new(0, 0, size.w, size.h)).ok()?.0;
+        let bpp = buffer.data.len() / (size.w as usize * size.h as usize).max(1);
+        let i = buffer.data.chunks_exact(bpp.max(4)).position(|p| p[..3] == color && p[3] != 0)?;
+        Some(gimp_engine::Point { x: offset.x + (i as u32 % size.w) as i32, y: offset.y + (i as u32 / size.w) as i32 })
     }
 
     fn add_to_palette(&self, c: gimp_engine::Rgba) {
@@ -2845,6 +2951,21 @@ impl Session {
 
     /// Tool Presets > New: the active tool with its options, brush, pattern and gradient, under the tool's id.
     pub fn save_tool_preset(&self) -> Option<String> {
+        let preset = self.current_tool_preset()?;
+        let name = tool_presets::add(preset);
+        self.notify();
+        Some(name)
+    }
+
+    /// Tool Presets > Overwrite:用目前的工具狀態蓋掉 `name`。
+    pub fn overwrite_tool_preset(&self, name: &str) {
+        if let Some(preset) = self.current_tool_preset() {
+            tool_presets::overwrite(name, preset);
+            self.notify();
+        }
+    }
+
+    fn current_tool_preset(&self) -> Option<tool_presets::ToolPreset> {
         let m = self.model();
         let tool = m.tool_id.as_ref()?.0.clone();
         let mut options: Vec<(String, Value)> = Vec::new();
@@ -2868,10 +2989,7 @@ impl Session {
         }));
         let label = self.tools().into_iter().find(|t| t.id.0 == tool).map_or_else(|| tool.clone(), |t| t.label);
         let preset = tool_presets::ToolPreset { name: label, tool, brush: m.brush_name.clone(), pattern: m.pattern.clone(), gradient: m.gradient.clone(), options };
-        drop(m);
-        let name = tool_presets::add(preset);
-        self.notify();
-        Some(name)
+        Some(preset)
     }
 
     /// MyPaint Brushes > Refresh and Delete (`delete` names the brush to remove first).
@@ -2958,6 +3076,11 @@ impl Session {
 
     /// Sets an option of the active tool (checkbox / number in the option bar).
     /// A button of the active tool's option bar (Measure's "Straighten").
+    /// 目前工具建議的游標形狀。
+    pub fn tool_cursor(&self) -> tool::CursorHint {
+        self.host().cursor()
+    }
+
     pub fn tool_command(&self, name: &str) {
         self.0.host.lock().unwrap().command(name);
         self.sync_tool_state();
@@ -3324,6 +3447,54 @@ impl Session {
         Some(self.histogram()?.threshold(channel))
     }
 
+    /// 直方圖面板:目前圖層在線性或非線性下的分佈圖(背景計算,同 [`Self::histogram`])。
+    pub fn dock_histogram(&self, linear: bool) -> Option<Arc<gimp_engine_mem::Histogram>> {
+        match self.dock_value(Some(linear))? {
+            DockValue::Histogram(h) => Some(h),
+            DockValue::Colors(_) => None,
+        }
+    }
+
+    /// 直方圖面板的 Compute unique colors。
+    pub fn unique_colors(&self) -> Option<u64> {
+        match self.dock_value(None)? {
+            DockValue::Colors(n) => Some(n),
+            DockValue::Histogram(_) => None,
+        }
+    }
+
+    fn dock_value(&self, what: Option<bool>) -> Option<DockValue> {
+        let s = &self.0;
+        let (layer, key) = {
+            let m = s.model.lock().unwrap();
+            let layer = m.layers.iter().find(|l| l.active)?.id;
+            (layer, HistogramKey { revision: m.revision, selection_gen: m.selection_gen, layer })
+        };
+        let mut cache = s.dock_histogram.lock().unwrap();
+        let entry = cache.entry(what).or_default();
+        let done = entry.done.clone();
+        if done.as_ref().is_some_and(|(k, _)| *k == key) || entry.wanted == Some(key) {
+            return done.map(|d| d.1);
+        }
+        entry.wanted = Some(key);
+        let sh = self.0.clone();
+        std::thread::spawn(move || {
+            let value = match what {
+                Some(linear) => DockValue::Histogram(Arc::new(sh.engine.histogram_trc(sh.doc, layer, Some(linear)).unwrap_or_default())),
+                None => DockValue::Colors(sh.engine.unique_colors(sh.doc, layer).unwrap_or(0)),
+            };
+            sh.dock_histogram.lock().unwrap().entry(what).or_default().done = Some((key, value));
+            let mut m = sh.model.lock().unwrap();
+            m.histogram_serial += 1;
+            m.serial += 1;
+            drop(m);
+            for f in sh.wakers.lock().unwrap().iter() {
+                f();
+            }
+        });
+        done.map(|d| d.1)
+    }
+
     /// The histogram of the active layer (inside the selection, if any). Never computes on the calling thread: when
     /// the cached one is for an older state, a background job starts and the older one (if any) is returned until it
     /// is done; then `Model::histogram_serial` changes and the wakers run.
@@ -3426,18 +3597,24 @@ impl Session {
         self.0.history_thumbs.lock().unwrap().iter().find(|(i, _)| *i == id).map(|(_, o)| o.clone())
     }
 
+    /// Fonts > Rescan:下次讀 `fonts` 時重新列舉。
+    pub fn rescan_fonts(&self) {
+        *FONTS.write().unwrap() = None;
+        FONTS_STARTED.store(false, std::sync::atomic::Ordering::SeqCst);
+        self.fonts();
+    }
+
     /// The installed font families. The first call starts reading them on a thread and returns `None`;
     /// `Model::fonts_serial` changes (and the wakers run) when the list is there.
     pub fn fonts(&self) -> Option<&'static [String]> {
-        static FONTS: std::sync::OnceLock<Vec<String>> = std::sync::OnceLock::new();
-        static STARTED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
-        if let Some(f) = FONTS.get() {
+        if let Some(f) = *FONTS.read().unwrap() {
             return Some(f);
         }
-        if !STARTED.swap(true, std::sync::atomic::Ordering::SeqCst) {
+        if !FONTS_STARTED.swap(true, std::sync::atomic::Ordering::SeqCst) {
             let sh = self.0.clone();
             std::thread::spawn(move || {
-                let _ = FONTS.set(resources::system_fonts());
+                // 清單只在重新掃描時換掉,舊的留著(呼叫端拿的是 `'static` 參考)。
+                *FONTS.write().unwrap() = Some(resources::system_fonts().leak());
                 let mut m = sh.model.lock().unwrap();
                 m.fonts_serial += 1;
                 m.serial += 1;
@@ -3863,6 +4040,10 @@ impl Session {
                 sync(Command::SetLayer { doc, layer, patch: LayerPatch { clip_to_backdrop: Some(backdrop), clip_to_layer: Some(own), composite_union: Some(union), ..Default::default() } })
             }
             Intent::SetLayerSpace(layer, composite, space) => sync(Command::SetLayer { doc, layer, patch: space_patch(composite, space) }),
+            Intent::SetLayerPosition(layer, offset) => {
+                let Some(row) = m.layers.iter().find(|l| l.id == layer) else { return };
+                self.host().edit("Layer Attributes", Command::ResizeLayer { doc, layer, size: row.size, offset, fill: None });
+            }
             Intent::RenameLayer(layer, ref name) => {
                 sync(Command::SetLayer { doc, layer, patch: LayerPatch { name: Some(name.clone()), ..Default::default() } })
             }
@@ -4427,6 +4608,35 @@ impl Session {
                 }
             }
             Intent::PasteNamed { name, floating } => sync(Command::PasteNamed { doc, name, floating, in_place: false }),
+            Intent::PasteNamedInPlace(name) => sync(Command::PasteNamed { doc, name, floating: false, in_place: true }),
+            Intent::PasteNamedInto(name) => sync(Command::PasteNamedInto { doc, name, in_place: false }),
+            Intent::MergePalette(other) => match resources::merge_palettes(&m.palette, &other) {
+                Ok(name) => {
+                    self.dispatch(Intent::SelectPalette(name));
+                    self.edit_model(|m| m.palette_serial += 1);
+                }
+                Err(e) => self.edit_model(|m| m.message = Some(e)),
+            },
+            Intent::AddBackgroundToPalette => {
+                let color = self.host().background();
+                self.add_to_palette(color);
+            }
+            Intent::AddColormapBackground => {
+                use gimp_engine::command::ColormapChange;
+                let c = self.host().background();
+                self.host().edit("Add Color to Colormap", Command::EditColormap { doc, change: ColormapChange::Add([byte(c.r), byte(c.g), byte(c.b)]) });
+            }
+            Intent::SelectColormapColor => {
+                let Some(layer) = active else { return };
+                let Some(&color) = m.colormap_entry.and_then(|i| m.colormap.get(i)) else { return self.fail("No colormap entry is selected".to_owned()) };
+                let Some(at) = self.find_pixel(doc, layer, color) else { return self.fail("The layer does not use this colour".to_owned()) };
+                let options = gimp_engine::command::WandOptions { contiguous: false, threshold: 0.0, ..Default::default() };
+                self.host().edit("Select by Colormap entry", Command::Select { doc, op: gimp_engine::command::SelectionOp::Replace, shape: SelectionShape::Wand { layer, at, options } });
+            }
+            Intent::NewGradient => match resources::new_gradient() {
+                Ok(name) => self.dispatch(Intent::SelectGradient(name)),
+                Err(e) => self.edit_model(|m| m.message = Some(e)),
+            },
             Intent::Cut => {
                 let Some(layer) = active else { return };
                 match s.engine.execute(Command::Copy { doc, layer }) {
@@ -4436,6 +4646,29 @@ impl Session {
             }
             Intent::Paste { floating, in_place } => sync(Command::Paste { doc, floating, in_place }),
             Intent::PasteInto => sync(Command::PasteInto { doc, in_place: false }),
+            Intent::PasteIntoInPlace => sync(Command::PasteInto { doc, in_place: true }),
+            Intent::PasteInView { floating, view } => sync(Command::PasteInView { doc, floating, view }),
+            Intent::StrongUndo | Intent::StrongRedo => {
+                let redo = matches!(intent, Intent::StrongRedo);
+                if let Some(state) = strong_target(&m.history, m.history_initial, m.history_current, redo) {
+                    self.host().goto_history(state);
+                }
+            }
+            Intent::FillSelectionOutlineBackground => {
+                let Some(layer) = active else { return };
+                let color = self.host().background();
+                self.host().edit("Fill Selection Outline", Command::FillSelectionOutline { doc, layer, color });
+            }
+            Intent::SwapColormapEntries(a, b) => {
+                use gimp_engine::command::ColormapChange;
+                let mut order: Vec<usize> = (0..m.colormap.len()).collect();
+                if a.max(b) >= order.len() {
+                    return self.fail("No colormap entry is selected".to_owned());
+                }
+                order.swap(a, b);
+                self.host().edit("Swap Colormap entries", Command::EditColormap { doc, change: ColormapChange::Reorder(order) });
+            }
+            Intent::SetPathLock { path, strokes, position, visibility } => self.host().edit("Lock/Unlock Path", Command::SetPathLock { doc, path, strokes, position, visibility }),
             Intent::Clear => {
                 let Some(layer) = active else { return };
                 // `gimp_drawable_edit_clear`: transparent with an alpha channel, the background colour without one.

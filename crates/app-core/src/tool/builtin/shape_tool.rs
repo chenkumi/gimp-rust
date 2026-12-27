@@ -273,6 +273,7 @@ fn style(env: &ToolEnv) -> StrokeStyle {
     let o = env.options;
     let is = |name: &str, value: &str| matches!(o.get(name), Some(Value::String(s)) if s == value);
     StrokeStyle {
+        pattern: None,
         cap: if is("cap-style", "round") {
             StrokeCap::Round
         } else if is("cap-style", "square") {

@@ -1135,7 +1135,7 @@ fn hue_chroma(args: &Args) -> PixelFn {
 /// 曲線的預設控制點 x(0、¼、½、¾、1)。每條曲線最多 `CURVE_MAX_POINTS` 個點:`{key}-n` 是點數,`{key}-x{i}` / `{key}-y{i}` 是第 i 點
 /// (x 不必排序,算之前會依 x 排序)。預設五個點在對角線上;點數不是 5 時要自己給 x。
 const CURVE_X: [f64; 5] = [0.0, 0.25, 0.5, 0.75, 1.0];
-const CURVE_MAX_POINTS: usize = 64;
+const CURVE_MAX_POINTS: usize = 256;
 pub(crate) const CURVE_CHANNELS: [(&str, &str); 5] = [("value", "Value"), ("red", "Red"), ("green", "Green"), ("blue", "Blue"), ("alpha", "Alpha")];
 
 fn curve_params() -> Vec<ParamSpec> {

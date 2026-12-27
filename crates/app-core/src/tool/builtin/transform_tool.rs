@@ -355,7 +355,13 @@ impl Tool for TransformTool {
                 field("center-y", "Center Y", p.1, -1e6, 1e6),
             ]
         } else {
-            vec![field("width", "Width", f.size.0.abs(), 1.0, 1e5), field("height", "Height", f.size.1.abs(), 1.0, 1e5)]
+            let percent = |now: f32, was: u32| now.abs() / was.max(1) as f32 * 100.0;
+            vec![
+                field("width", "Width", f.size.0.abs(), 1.0, 1e5),
+                field("height", "Height", f.size.1.abs(), 1.0, 1e5),
+                field("width-percent", "Width %", percent(f.size.0, f.area.w), 0.1, 1e5),
+                field("height-percent", "Height %", percent(f.size.1, f.area.h), 0.1, 1e5),
+            ]
         }
     }
 
@@ -366,10 +372,21 @@ impl Tool for TransformTool {
         if f.revision != env.revision || !v.is_finite() {
             return ToolOutput::none();
         }
+        let (name, v) = match name {
+            "width-percent" => ("width", f.area.w as f32 * v / 100.0),
+            "height-percent" => ("height", f.area.h as f32 * v / 100.0),
+            _ => (name, v),
+        };
         let mut next = match name {
             "angle" if self.rotate => f.rotated(v - f.angle, f.pivot_or_center()),
             "center-x" if self.rotate => Frame { pivot: Some((v, f.pivot_or_center().1)), ..f },
             "center-y" if self.rotate => Frame { pivot: Some((f.pivot_or_center().0, v)), ..f },
+            // 軸心選擇器(`GimpPivotSelector`):九宮格由左到右、由上到下編號 0..9。
+            "pivot" if self.rotate && (0.0..9.0).contains(&v) => {
+                let n = v as i8;
+                let at = f.to_doc(handle_at(f.local_rect(), (n % 3 - 1, n / 3 - 1)));
+                Frame { pivot: Some(at), ..f }
+            }
             "width" | "height" if !self.rotate && v > 0.0 => {
                 let (w, h) = (f.size.0.abs(), f.size.1.abs());
                 let (w, h) = match name {

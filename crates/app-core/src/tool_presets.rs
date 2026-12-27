@@ -49,6 +49,49 @@ pub fn add(mut preset: ToolPreset) -> String {
     name
 }
 
+/// 改名;重名時同 `add` 加號碼。回傳實際用的名稱。
+pub fn rename(name: &str, new: &str) -> Option<String> {
+    let mut p = PRESETS.lock().unwrap();
+    let at = p.list.iter().position(|o| o.name == name)?;
+    let base = clean(new.trim());
+    if base.is_empty() {
+        return None;
+    }
+    let mut unique = base.clone();
+    let mut n = 0;
+    while p.list.iter().enumerate().any(|(i, o)| i != at && o.name == unique) {
+        n += 1;
+        unique = format!("{base} #{n}");
+    }
+    p.list[at].name = unique.clone();
+    write(&p);
+    Some(unique)
+}
+
+/// 複製(名稱加 " copy")。
+pub fn duplicate(name: &str) -> Option<String> {
+    let mut copy = list().into_iter().find(|o| o.name == name)?;
+    copy.name = format!("{name} copy");
+    Some(add(copy))
+}
+
+/// 用 `preset` 的內容蓋掉同名的預設(Overwrite)。
+pub fn overwrite(name: &str, preset: ToolPreset) {
+    let mut p = PRESETS.lock().unwrap();
+    if let Some(at) = p.list.iter().position(|o| o.name == name) {
+        p.list[at] = ToolPreset { name: name.to_owned(), ..preset };
+        write(&p);
+    }
+}
+
+/// 重新讀檔。
+pub fn reload() {
+    let store = PRESETS.lock().unwrap().store.clone();
+    if let Some(store) = store {
+        set_presets_file(store);
+    }
+}
+
 pub fn remove(name: &str) {
     let mut p = PRESETS.lock().unwrap();
     p.list.retain(|o| o.name != name);

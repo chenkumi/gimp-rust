@@ -117,6 +117,15 @@ pub fn clipboard_png() -> Option<Vec<u8>> {
     bytes
 }
 
+/// 把 8 位元 RGBA 寫成 PNG(資源面板的 Open as Image 用)。
+pub fn write_png(path: &std::path::Path, w: u32, h: u32, rgba: &[u8]) -> std::result::Result<(), String> {
+    let file = std::fs::File::create(path).map_err(|e| e.to_string())?;
+    let mut encoder = png::Encoder::new(std::io::BufWriter::new(file), w, h);
+    encoder.set_color(png::ColorType::Rgba);
+    encoder.set_depth(png::BitDepth::Eight);
+    encoder.write_header().and_then(|mut writer| writer.write_image_data(rgba)).map_err(|e| e.to_string())
+}
+
 /// 系統剪貼簿上的圖片(PNG、JPEG…,依內容辨認)變成剪貼簿內容。
 pub fn set_clipboard_image_file(bytes: &[u8], extension: &str) -> gimp_engine::Result<()> {
     let path = exchange_file().with_extension(extension);
@@ -1502,6 +1511,11 @@ impl Inner {
                 let slot = self.make_slot(clipboard::as_new_image(&clip)?, false);
                 Ok(CommandOutcome { created_docs: vec![slot.id], ..Default::default() })
             }
+            Command::PasteNamedAsNewImage { name } => {
+                let clip = clipboard::buffer(&name).ok_or_else(|| EngineError::NotAllowed("there is no such buffer".into()))?;
+                let slot = self.make_slot(clipboard::as_new_image(&clip)?, false);
+                Ok(CommandOutcome { created_docs: vec![slot.id], ..Default::default() })
+            }
             Command::Animation { doc, op } => {
                 let slot = self.slot(doc)?;
                 let st = slot.core.lock().unwrap().state().clone();
@@ -1668,7 +1682,7 @@ fn doc_of(cmd: &Command) -> Option<DocId> {
         MeshWarp { doc, .. } | CageTransform { doc, .. } | SeamlessClone { doc, .. } | AddLayer { doc, .. } | RemoveLayer { doc, .. } | DuplicateLayer { doc, .. } | MoveLayer { doc, .. } | MergeGroup { doc, .. }
         | MergeDown { doc, .. } | SetLayer { doc, .. } | SetActiveLayer { doc, .. } | SetLayerMask { doc, .. } | ApplyLayerMask { doc, .. } | SetMaskState { doc, .. } | FillMask { doc, .. }
         | AddEffect { doc, .. } | SetEffect { doc, .. } | SetEffectBlend { doc, .. } | RemoveEffect { doc, .. } | MoveEffect { doc, .. }
-        | MergeEffects { doc, .. } | Select { doc, .. } | ApplyFilter { doc, .. } | Transform { doc, .. } | Warp { doc, .. } | Flip { doc, .. } | FloatSelection { doc, .. } | MoveSelectedPixels { doc, .. } | Paste { doc, .. } | PasteNamed { doc, .. } | CopyNamed { doc, .. } | FillSelectionOutline { doc, .. } | PasteInto { doc, .. } | Copy { doc, .. } | AnchorFloating { doc } | FloatingToLayer { doc } | CancelFloating { doc } | BucketFill { doc, .. } | Gradient { doc, .. } | AddTextLayer { doc, .. } | SetText { doc, .. } | AddVectorLayer { doc, .. } | SetVectorLayer { doc, .. } | PatternFill { doc, .. } | StrokeSelection { doc, .. } | AddSamplePoint { doc, .. } | MoveSamplePoint { doc, .. } | RemoveSamplePoint { doc, .. } | SetSamplePointMode { doc, .. } | EditPath { doc, .. } | TransformPath { doc, .. } | SetActivePath { doc, .. } | SetPathVisible { doc, .. } | SetItemColorTag { doc, .. } | DeletePath { doc, .. } | RenamePath { doc, .. } | DuplicatePath { doc, .. } | SelectionToPath { doc, .. } | TextToPath { doc, .. } | DistortSelection { doc, .. } | FillPath { doc, .. } | DrawShape { doc, .. } | StrokePath { doc, .. } | StrokeWithBrush { doc, .. } | SaveSelectionToChannel { doc } | SetActiveChannel { doc, .. } | SetChannelProps { doc, .. } | SetChannelLock { doc, .. } | NewLayer { doc, .. } | FillChannel { doc, .. } | SetQuickMask { doc, .. } | SetQuickMaskStyle { doc, .. } | SetQuickMaskColor { doc, .. } | SetQuickMaskInverted { doc, .. } | DeleteChannel { doc, .. } | RenameChannel { doc, .. } | DuplicateChannel { doc, .. } | LayerFromChannel { doc, .. } | NewChannel { doc } | MoveChannel { doc, .. } | AddPath { doc, .. } | MovePath { doc, .. } | MergeVisiblePaths { doc } | ImportPaths { doc, .. }
+        | MergeEffects { doc, .. } | Select { doc, .. } | ApplyFilter { doc, .. } | Transform { doc, .. } | Warp { doc, .. } | Flip { doc, .. } | FloatSelection { doc, .. } | MoveSelectedPixels { doc, .. } | Paste { doc, .. } | PasteNamed { doc, .. } | PasteNamedInto { doc, .. } | PasteInView { doc, .. } | CopyNamed { doc, .. } | FillSelectionOutline { doc, .. } | PasteInto { doc, .. } | Copy { doc, .. } | AnchorFloating { doc } | FloatingToLayer { doc } | CancelFloating { doc } | BucketFill { doc, .. } | Gradient { doc, .. } | AddTextLayer { doc, .. } | SetText { doc, .. } | AddVectorLayer { doc, .. } | SetVectorLayer { doc, .. } | PatternFill { doc, .. } | StrokeSelection { doc, .. } | AddSamplePoint { doc, .. } | MoveSamplePoint { doc, .. } | RemoveSamplePoint { doc, .. } | SetSamplePointMode { doc, .. } | EditPath { doc, .. } | TransformPath { doc, .. } | SetActivePath { doc, .. } | SetPathVisible { doc, .. } | SetPathLock { doc, .. } | SetItemColorTag { doc, .. } | DeletePath { doc, .. } | RenamePath { doc, .. } | DuplicatePath { doc, .. } | SelectionToPath { doc, .. } | TextToPath { doc, .. } | DistortSelection { doc, .. } | FillPath { doc, .. } | DrawShape { doc, .. } | StrokePath { doc, .. } | StrokeWithBrush { doc, .. } | SaveSelectionToChannel { doc } | SetActiveChannel { doc, .. } | SetChannelProps { doc, .. } | SetChannelLock { doc, .. } | NewLayer { doc, .. } | FillChannel { doc, .. } | SetQuickMask { doc, .. } | SetQuickMaskStyle { doc, .. } | SetQuickMaskColor { doc, .. } | SetQuickMaskInverted { doc, .. } | DeleteChannel { doc, .. } | RenameChannel { doc, .. } | DuplicateChannel { doc, .. } | LayerFromChannel { doc, .. } | NewChannel { doc } | MoveChannel { doc, .. } | AddPath { doc, .. } | MovePath { doc, .. } | MergeVisiblePaths { doc } | ImportPaths { doc, .. }
         | Fill { doc, .. } | StrokeBegin { doc, .. } | CloneBegin { doc, .. } | RetouchBegin { doc, .. } | AirbrushBegin { doc, .. } | AntiEraseBegin { doc, .. } | InkBegin { doc, .. } | MyPaintBegin { doc, .. } | ConvertToIndexed { doc, .. } | ConvertToRgb { doc } | EditColormap { doc, .. } | StrokeStamp { doc, .. } | AlignLayers { doc, .. } | StrokeSegment { doc, .. } | RetouchSetEffect { doc, .. } | StrokeEnd { doc, .. }
         | ResizeLayer { doc, .. } | ScaleImage { doc, .. } | ScaleLayer { doc, .. } | FlipImage { doc, .. } | RotateImage { doc, .. } | RotateImageBy { doc, .. } | TransformImage { doc, .. } | Rasterize { doc, .. } | RevertRasterize { doc, .. } | FlipLayer { doc, .. } | RotateLayer { doc, .. } | FlattenImage { doc, .. } | AddAlphaChannel { doc, .. } | RemoveAlphaChannel { doc, .. } | MergeVisibleLayers { doc, .. } | CopyFloatSelection { doc, .. } | NewLayerFromVisible { doc } | CropLayerToContent { doc, .. } | WaveletDecompose { doc, .. } | Decompose { doc, .. } | SmoothPalette { doc, .. } | ReplacePixels { doc, .. } | SetMetadata { doc, .. } | Compose { doc, .. } | SaveCopy { doc, .. } | CopyVisible { doc } | CropImageToContent { doc }
         | ResizeCanvas { doc, .. } | Crop { doc, .. } | ImportLayers { doc, .. } | AddGuide { doc, .. } | SetGrid { doc, .. } | SetResolution { doc, .. } | SetImageComment { doc, .. } | AssignProfile { doc, .. } | ConvertProfile { doc, .. } | ConvertToGrayscale { doc } | ConvertPrecision { doc, .. } | SetUseSrgbProfile { doc, .. } | MoveGuide { doc, .. } | RemoveGuide { doc, .. } => Some(*doc),
@@ -2210,6 +2224,8 @@ impl MemTx {
             Command::Paste { floating, in_place, .. } => Some((*floating, *in_place, false, None)),
             Command::PasteInto { in_place, .. } => Some((true, *in_place, true, None)),
             Command::PasteNamed { name, floating, in_place, .. } => Some((*floating, *in_place, false, Some(name))),
+            Command::PasteNamedInto { name, in_place, .. } => Some((true, *in_place, true, Some(name))),
+            Command::PasteInView { floating, .. } => Some((*floating, false, false, None)),
             _ => None,
         };
         if let Some((floating, in_place, into, name)) = paste {
@@ -2218,7 +2234,11 @@ impl MemTx {
                 None => clipboard::CLIPBOARD.lock().unwrap().clone().ok_or_else(|| EngineError::NotAllowed("the clipboard is empty".into()))?,
             };
             work.edited = true;
-            let result = clipboard::paste(work, self.slot.id, &clip, floating, in_place, into);
+            let view = match &cmd {
+                Command::PasteInView { view, .. } => Some(*view),
+                _ => None,
+            };
+            let result = clipboard::paste(work, self.slot.id, &clip, floating, in_place, into, view);
             self.publish_preview();
             return result.map(|id| CommandOutcome { created_layers: vec![id], ..Default::default() });
         }

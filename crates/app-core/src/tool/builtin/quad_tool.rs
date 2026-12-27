@@ -115,6 +115,15 @@ pub fn info(kind: Kind) -> ToolInfo {
         options.push(option("pivot", "Pivot", ParamType::String, Value::String("center".into()), OptionWidget::Choice(choices)));
     }
     if kind == Kind::Unified {
+        for (name, label) in [("constrain-move", "Constrain move"), ("constrain-scale", "Constrain scale"), ("constrain-rotate", "Constrain rotate"), ("constrain-shear", "Constrain shear")] {
+            options.push(ToolOptionSpec {
+                param: ParamSpec { name: name.into(), label: label.into(), ty: ParamType::Bool, default: Some(Value::Bool(false)), range: None },
+                scope: OptionScope::Snapshot,
+                widget: OptionWidget::Checkbox,
+                group: "Transform".into(),
+                when: vec![],
+            });
+        }
         options.push(ToolOptionSpec {
             param: ParamSpec { name: "frompivot-scale".into(), label: "Scale around pivot".into(), ty: ParamType::Bool, default: Some(Value::Bool(false)), range: None },
             scope: OptionScope::Snapshot,
@@ -146,7 +155,7 @@ pub fn info(kind: Kind) -> ToolInfo {
 }
 
 /// `gimp_transform_matrix_generic`: the homography that takes `from[i]` to `to[i]`, `None` when there is none or when
-/// it would put some of the points behind the horizon.
+/// it would put all of the points behind the horizon (the engine clips the part behind it, as GIMP does).
 pub fn homography(from: [P; 4], to: [P; 4]) -> Option<Projective> {
     let mut m = [[0.0f64; 9]; 8];
     for i in 0..4 {
@@ -170,7 +179,7 @@ pub fn homography(from: [P; 4], to: [P; 4]) -> Option<Projective> {
     }
     let s: [f64; 8] = std::array::from_fn(|i| m[i][8] / m[i][i]);
     let [a, c, tx, b, d, ty, g, h] = s;
-    if from.iter().any(|p| g * p.0 as f64 + h * p.1 as f64 + 1.0 <= 1e-6) {
+    if from.iter().all(|p| g * p.0 as f64 + h * p.1 as f64 + 1.0 <= 1e-6) {
         return None;
     }
     // 解聯立方程的尾數誤差要收掉,否則仿射變形會被當成透視。
@@ -412,6 +421,7 @@ fn unified(from: &State, part: Part, start: P, now: P, constrain: bool) -> State
     match part {
         Part::Pivot => s.pivot = Some(add(pivot, d)),
         Part::Move => {
+            let d = if constrain { snap_45(d) } else { d };
             s.to = from.to.map(|p| add(p, d));
             s.pivot = from.pivot.map(|p| add(p, d));
         }
@@ -454,12 +464,33 @@ fn unified(from: &State, part: Part, start: P, now: P, constrain: bool) -> State
         Part::Shear((a, b)) => {
             let side = sub(from.to[b], from.to[a]);
             let dir = mul(side, 1.0 / length(side).max(1e-6));
-            let along = mul(dir, d.0 * dir.0 + d.1 * dir.1);
+            let along = if constrain { mul(dir, d.0 * dir.0 + d.1 * dir.1) } else { d };
             s.to[a] = add(from.to[a], along);
             s.to[b] = add(from.to[b], along);
         }
     }
     s
+}
+
+/// The matrix of the pending transform, one row per line, and where the four corners are now.
+fn matrix_info(s: &State) -> Vec<(String, String)> {
+    let Some([a, b, c, d, tx, ty, g, h]) = s.matrix() else { return Vec::new() };
+    let row = |x: f32, y: f32, z: f32| format!("{x:.4}  {y:.4}  {z:.4}");
+    let mut info = vec![("Matrix".to_string(), row(a, c, tx)), (String::new(), row(b, d, ty)), (" ".to_string(), row(g, h, 1.0))];
+    let corners = ["Top left", "Top right", "Bottom left", "Bottom right"];
+    info.extend(corners.into_iter().zip(s.to).map(|(name, p)| (name.to_string(), format!("{:.1}, {:.1}", p.0, p.1))));
+    info
+}
+
+/// `constrain-move`: the drag snaps to the nearest 45° direction (`gimptooltransformgrid.c`).
+fn snap_45(d: P) -> P {
+    let k = ((d.1.atan2(d.0) / std::f32::consts::FRAC_PI_4).round() as i32).rem_euclid(8);
+    let each = d.0.hypot(d.1) / 2f32.sqrt();
+    match k {
+        0 | 4 => (d.0, 0.0),
+        2 | 6 => (0.0, d.1),
+        _ => (each.copysign(d.0), each.copysign(d.1)),
+    }
 }
 
 /// `gimp_tool_shear_grid_motion`: one step of a shear drag from `last` to `now`; false while the direction is open.
@@ -632,8 +663,12 @@ impl QuadTool {
     }
 
     fn shown(&self, s: &State) -> ToolOutput {
+        let mut actions = vec![s.preview()];
+        if matches!(self.kind, Kind::Perspective | Kind::Unified) {
+            actions.push(Action::Info(matrix_info(s)));
+        }
         ToolOutput {
-            actions: vec![s.preview()],
+            actions,
             overlay: Some(s.overlay(self.kind, self.image_per_screen)),
             cursor: Some(CursorHint::Crosshair),
             ..Default::default()
@@ -763,13 +798,24 @@ impl QuadTool {
             }
             // Scaling: Shift keeps the aspect, Ctrl flips "Scale around pivot" (`gimptooltransformgrid.c`).
             Grab::Unified(part @ (Part::Scale(_) | Part::Side(_))) => {
-                let mut next = unified(&drag.from, part, drag.start, e.pos, e.mods.shift);
+                let constrain = env.options.bool("constrain-scale").unwrap_or(false) != e.mods.shift;
+                let mut next = unified(&drag.from, part, drag.start, e.pos, constrain);
                 if env.options.bool("frompivot-scale").unwrap_or(false) != e.mods.ctrl {
                     keep_pivot(&drag.from, &mut next);
                 }
                 next
             }
-            Grab::Unified(part) => unified(&drag.from, part, drag.start, e.pos, e.mods.ctrl || e.mods.shift),
+            // Shift flips each "constrain" switch; Ctrl also constrains a rotation.
+            Grab::Unified(part) => {
+                let on = |name: &str, key: bool| env.options.bool(name).unwrap_or(false) != key;
+                let constrain = match part {
+                    Part::Move => on("constrain-move", e.mods.shift),
+                    Part::Rotate => on("constrain-rotate", e.mods.shift || e.mods.ctrl),
+                    Part::Shear(_) => on("constrain-shear", e.mods.shift),
+                    _ => false,
+                };
+                unified(&drag.from, part, drag.start, e.pos, constrain)
+            }
             Grab::Camera | Grab::Slide | Grab::Turn => {
                 let mut next = drag.from.clone();
                 let three = next.three_for(env);
@@ -862,7 +908,7 @@ impl QuadTool {
             self.state = Some(shown.clone());
             return ToolOutput { overlay: Some(shown.overlay(self.kind, self.image_per_screen)), ..Default::default() };
         }
-        // 退化或越過地平線的形狀不接受,停在上一個。
+        // 退化或整塊越過地平線的形狀不接受,停在上一個。
         if next.matrix().is_none() {
             return ToolOutput::none();
         }
@@ -983,7 +1029,7 @@ impl Tool for QuadTool {
             *self.shared.lock().unwrap() = self.state.take().and_then(|s| s.to_frame());
             return ToolOutput::none();
         }
-        match action {
+        let mut out = match action {
             ControlAction::Commit => self.apply(env),
             ControlAction::Halt if self.state.as_ref().is_some_and(State::changed) || reason == ControlReason::ExecutionFailed => self.discard(),
             ControlAction::Halt => {
@@ -991,7 +1037,11 @@ impl Tool for QuadTool {
                 self.state = None;
                 ToolOutput::none()
             }
+        };
+        if matches!(self.kind, Kind::Perspective | Kind::Unified) {
+            out.actions.push(Action::Info(Vec::new()));
         }
+        out
     }
 
     fn refresh(&mut self, env: &ToolEnv) -> ToolOutput {
@@ -1089,8 +1139,8 @@ mod tests {
         let m = homography(SQUARE, to).unwrap();
         assert!(SQUARE.iter().zip(to).all(|(&p, q)| close(at(m, p), q)), "{m:?}");
         assert!(m[7] != 0.0, "a trapezoid needs perspective");
-        // 折成蝴蝶結時有點在地平線後面。
-        assert_eq!(homography(SQUARE, [(0.0, 0.0), (10.0, 0.0), (10.0, 10.0), (0.0, 10.0)]), None);
+        // 折成蝴蝶結時有點在地平線後面:照樣有矩陣,後面的部分由引擎裁掉(同 GIMP)。
+        assert!(homography(SQUARE, [(0.0, 0.0), (10.0, 0.0), (10.0, 10.0), (0.0, 10.0)]).is_some());
     }
 
     #[test]
@@ -1109,7 +1159,7 @@ mod tests {
         assert!(close(corner.to[0], (0.0, 0.0)) && close(corner.to[3], (20.0, 15.0)) && close(corner.to[1], (20.0, 0.0)));
         let side = unified(&state(), Part::Side((1, 3)), (10.0, 5.0), (15.0, 9.0), false);
         assert!(close(side.to[0], (0.0, 0.0)) && close(side.to[3], (15.0, 10.0)), "{:?}", side.to);
-        let sheared = unified(&state(), Part::Shear((0, 1)), (2.0, 0.0), (6.0, 7.0), false);
+        let sheared = unified(&state(), Part::Shear((0, 1)), (2.0, 0.0), (6.0, 7.0), true);
         assert!(close(sheared.to[0], (4.0, 0.0)) && close(sheared.to[2], (0.0, 10.0)));
     }
 

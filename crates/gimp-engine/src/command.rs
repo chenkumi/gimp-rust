@@ -223,11 +223,13 @@ pub struct StrokeStyle {
     pub dashes: Vec<f32>,
     /// 虛線起點的位移,同樣以線寬為單位(`dash-offset`)。
     pub dash_offset: f32,
+    /// 用圖樣描(`GimpStrokeOptions` 的 pattern 樣式);`None` = 單色。只有 *Stroke Selection* 使用。
+    pub pattern: Option<std::sync::Arc<crate::pattern::Pattern>>,
 }
 
 impl Default for StrokeStyle {
     fn default() -> Self {
-        Self { cap: StrokeCap::Butt, join: StrokeJoin::Miter, miter_limit: 10.0, dashes: Vec::new(), dash_offset: 0.0 }
+        Self { cap: StrokeCap::Butt, join: StrokeJoin::Miter, miter_limit: 10.0, dashes: Vec::new(), dash_offset: 0.0, pattern: None }
     }
 }
 
@@ -1241,6 +1243,12 @@ pub enum Command {
     CopyNamed { doc: DocId, layer: Option<LayerId>, name: String },
     /// 貼上具名緩衝區(其餘同 [`Command::Paste`])。
     PasteNamed { doc: DocId, name: String, floating: bool, in_place: bool },
+    /// 具名緩衝區貼進選取範圍(同 [`Command::PasteInto`])。
+    PasteNamedInto { doc: DocId, name: String, in_place: bool },
+    /// Edit > Paste,置中於檢視範圍 `view`(影像座標;`gimp_edit_paste_get_viewport_offset`)。
+    PasteInView { doc: DocId, floating: bool, view: Rect },
+    /// 具名緩衝區變成新文件。
+    PasteNamedAsNewImage { name: String },
     /// *Select > Fill Selection Outline*:用 `color` 填滿選取邊界(50% 門檻)圍住的像素。
     FillSelectionOutline { doc: DocId, layer: LayerId, color: Rgba },
     /// Image > Crop to Content:依看得到的結果(`gimp_pickable_auto_shrink`)裁切整張影像。
@@ -1287,6 +1295,8 @@ pub enum Command {
     TransformPath { doc: DocId, matrix: Projective },
     SetActivePath { doc: DocId, path: Option<crate::PathId> },
     SetPathVisible { doc: DocId, path: crate::PathId, visible: bool },
+    /// 鎖定路徑的筆劃、位置或可見性;`None` = 不變。鎖定只在本次工作階段,不寫進 XCF。
+    SetPathLock { doc: DocId, path: crate::PathId, strokes: Option<bool>, position: Option<bool>, visibility: Option<bool> },
     DeletePath { doc: DocId, path: crate::PathId },
     RenamePath { doc: DocId, path: crate::PathId, name: String },
     /// 複製路徑;副本叫「原名 copy」,排在原路徑之後並成為目前路徑。
@@ -1364,7 +1374,7 @@ pub enum Command {
     EditColormap { doc: DocId, change: ColormapChange },
     /// 對齊或分散圖層(`gimpimage-arrange.c`),一個 Undo 步驟。`anchor` 是各圖層上拿來對齊的點(0..1,GIMP 預設中央;
     /// 等間距分散不使用);`contents` = 用內容範圍而不是圖層邊界。分散至少要三個圖層,否則不動。
-    AlignLayers { doc: DocId, layers: Vec<LayerId>, kind: AlignKind, reference: AlignReference, anchor: (f32, f32), contents: bool },
+    AlignLayers { doc: DocId, layers: Vec<LayerId>, guides: Vec<GuideId>, paths: Vec<crate::PathId>, kind: AlignKind, reference: AlignReference, anchor: (f32, f32), contents: bool },
     /// 噴槍的一筆(`gimpairbrush.c`):每個印章的覆蓋率乘上 `flow`(0..1),同一筆內持續累積到 1
     /// (`gimp_gegl_combine_mask_weird` 的 stipple 分支);之後同樣接 `StrokeSegment`、`StrokeStamp` 與 `StrokeEnd`。
     AirbrushBegin { doc: DocId, layer: LayerId, brush: BrushSettings, flow: f32 },
