@@ -1,4 +1,4 @@
-//! GIMP 外掛移植(GPL-3.0-or-later):Curve Bend(`curve-bend.c`)、Map Object(`map-object/`)、Van Gogh LIC(`van-gogh-lic.c`)、Depth Merge(`depth-merge.c`)、Page Curl(`pagecurl.c`)、Sparkle(`plug-ins/common/sparkle.c` 的 `sparkle` / `fspike` / `rpnt`)、
+//! GIMP 外掛移植(GPL-3.0-or-later):CML Explorer(`cml-explorer.c`)、Curve Bend(`curve-bend.c`)、Map Object(`map-object/`)、Van Gogh LIC(`van-gogh-lic.c`)、Depth Merge(`depth-merge.c`)、Page Curl(`pagecurl.c`)、Sparkle(`plug-ins/common/sparkle.c` 的 `sparkle` / `fspike` / `rpnt`)、
 //! Qbist(`plug-ins/common/qbist.c` 的 `create_info` / `optimize` / `qbist`)。
 //!
 //! 未對齊:GIMP 用沒播種的 `GRand`,本程式用 `seed` 參數的亂數,同一組參數結果固定;Qbist 的圖樣瀏覽
@@ -313,6 +313,7 @@ pub(super) fn register(r: &mut gimp_engine::ProcedureRegistry) {
     register_layered(r);
     register_curl(r);
     register_bend(r);
+    register_cml(r);
     register_map_object(r);
     let color = |name: &str, label: &str| ParamSpec { name: name.into(), label: label.into(), ty: ParamType::Color, default: Some(Value::Color(gimp_engine::Rgba { r: 0.0, g: 0.0, b: 0.0, a: 1.0 })), range: None };
     let mut add = |mut info: ProcedureInfo, build: fn(&Args) -> TileFn| {
@@ -1548,6 +1549,271 @@ fn register_map_object(r: &mut gimp_engine::ProcedureRegistry) {
     let mut info = info("gimp:map-object", &["Map", "Map Object"], params);
     info.effect_capable = false;
     r.register(Arc::new(LayeredProc { info, layers: &MAP_FACES, build: map_object })).expect("unique");
+}
+
+// ───────────────────────── CML Explorer ─────────────────────────
+// `plug-ins/common/cml-explorer.c`(`CML_main_function`、`CML_compute_next_step`、`CML_next_value`、
+// `logistic_function`):一維耦合映射格子,每一列演化一步。
+// 未對齊:亂數用本檔的 [`Rand`](GIMP 用 GRand,同一種子圖樣不同)、沒有參數檔存讀與函數圖。
+
+#[derive(Clone, Copy)]
+struct Channel {
+    function: u32,
+    composition: u32,
+    arrange: u32,
+    cyclic: bool,
+    mod_rate: f64,
+    env: f64,
+    distance: i64,
+    channel: f64,
+    ranges: i64,
+    power: f64,
+    k: f64,
+    low: f64,
+    high: f64,
+    mutation_rate: f64,
+    mutation: f64,
+}
+
+impl Channel {
+    /// `VALS` 的預設值(色相、飽和度、明度)。
+    const DEFAULTS: [Channel; 3] = [
+        Channel { function: 11, composition: 0, arrange: 0, cyclic: true, mod_rate: 0.5, env: 0.7, distance: 2, channel: 0.0, ranges: 1, power: 1.0, k: 1.0, low: 0.0, high: 1.0, mutation_rate: 0.0, mutation: 0.1 },
+        Channel { function: 2, composition: 0, arrange: 0, cyclic: false, mod_rate: 0.6, env: 0.1, distance: 2, channel: 0.0, ranges: 1, power: 1.4, k: 0.9, low: 0.0, high: 0.9, mutation_rate: 0.0, mutation: 0.1 },
+        Channel { function: 2, composition: 0, arrange: 0, cyclic: false, mod_rate: 0.5, env: 0.2, distance: 2, channel: 0.0, ranges: 1, power: 2.0, k: 1.0, low: 0.0, high: 0.9, mutation_rate: 0.0, mutation: 0.1 },
+    ];
+
+    fn new(args: &Args, prefix: &str, d: Channel) -> Self {
+        let n = |name: &str, default: f64| arg(args, &format!("{prefix}-{name}"), default);
+        Self {
+            function: n("function", f64::from(d.function)).clamp(0.0, 12.0) as u32,
+            composition: n("composition", f64::from(d.composition)).clamp(0.0, 14.0) as u32,
+            arrange: n("arrange", f64::from(d.arrange)).clamp(0.0, 9.0) as u32,
+            cyclic: n("cyclic-range", f64::from(u8::from(d.cyclic))) != 0.0,
+            mod_rate: n("mod-rate", d.mod_rate),
+            env: n("env-sensitivity", d.env),
+            distance: (n("diffusion-dist", d.distance as f64) as i64).clamp(2, 10),
+            channel: n("ch-sensitivity", d.channel),
+            ranges: (n("range-num", d.ranges as f64) as i64).clamp(1, 10),
+            power: n("power", d.power),
+            k: n("parameter-k", d.k),
+            low: n("range-low", d.low),
+            high: n("range-high", d.high),
+            mutation_rate: n("mutation-rate", d.mutation_rate),
+            mutation: n("mutation-dist", d.mutation),
+        }
+    }
+
+    fn logistic(&self, x: f64, power: f64) -> f64 {
+        let n = self.ranges as f64;
+        let step = (x * n).trunc();
+        let x1 = (x - step / n) * n;
+        let k = self.k;
+        let base = match self.function {
+            0 | 1 => return x,
+            2 => return k.clamp(0.0, 1.0),
+            3 | 4 => k * (4.0 * x1 * (1.0 - x1)).powf(power),
+            5 | 6 => k * x1.powf(power),
+            7 | 8 => k * (1.0 - x1.powf(power)),
+            9 | 10 => k * 2.0 * if x1 < 0.5 { x1 } else { 1.0 - x1 },
+            _ => {
+                let pi = std::f64::consts::PI;
+                let r = if power > 1.0 { 0.5 * ((pi * (x1 - 0.5).abs() / power).sin() / (pi * 0.5 / power).sin() + 1.0) } else { 0.5 * ((pi * (x1 - 0.5).abs()).sin().powf(power) + 1.0) };
+                if x1 < 0.5 { 1.0 - r } else { r }
+            }
+        };
+        // 偶數編號(4、6、8、10、12)是階梯版。
+        let result = if self.function % 2 == 0 { (base + step) / n } else { base };
+        const D: f64 = 1.0 / 256.0;
+        let (max, offset, apply) = match self.composition {
+            0 => return result,
+            1 => (true, 0.0, true),
+            2 => (true, D, true),
+            3 => (true, -D, true),
+            4 => (false, 0.0, true),
+            5 => (false, D, true),
+            6 => (false, -D, true),
+            7 => (true, D, x < 0.5),
+            8 => (true, D, x > 0.5),
+            9 => (true, -D, x < 0.5),
+            10 => (true, -D, x > 0.5),
+            11 => (false, D, x < 0.5),
+            12 => (false, D, x > 0.5),
+            13 => (false, -D, x < 0.5),
+            _ => (false, -D, x > 0.5),
+        };
+        match (apply, max) {
+            (false, _) => result,
+            (true, true) => result.max(x + offset),
+            (true, false) => result.min(x + offset),
+        }
+    }
+
+    /// `CML_next_value`。
+    fn next(&self, vec: &[f64], pos: usize, c1: f64, c2: f64, aux: f64, rng: &mut Rand) -> f64 {
+        let size = vec.len() as i64;
+        let at = |i: i64| vec[i.rem_euclid(size) as usize];
+        let own = 1.0 - self.env - self.channel;
+        let pos = pos as i64;
+        // ANTILOG 用 1−x;MULTIPLY 系列用參數的 power,`aux` 是結果的指數。
+        let flip = |v: f64| if self.arrange == 2 { 1.0 - v } else { v };
+        let multiply = matches!(self.arrange, 6..=8);
+        let power = if multiply { self.power } else { aux };
+        let logistic = |v: f64| self.logistic(v, power);
+        let average = self.arrange == 1;
+        let term = |v: f64| if average { v } else { self.env * logistic(flip(v)) };
+        let half = self.distance / 2;
+        let mut env: f64 = (1..=half).map(|i| term(at(pos + i)) + term(at(pos - i))).sum();
+        if self.distance % 2 == 1 {
+            env += (term(at(pos + half + 1)) + term(at(pos - half - 1))) / 2.0;
+        }
+        env /= self.distance as f64;
+        let this = vec[pos as usize];
+        let channels = self.channel * logistic(flip(c1)) + self.channel * logistic(flip(c2));
+        let own_diff = own * logistic(flip(this));
+        let by_env = if average { self.env * logistic(env) + channels / 2.0 } else if multiply { (env + channels) / 2.0 } else { env + channels / 2.0 };
+        let mut diff = self.mod_rate * (own_diff + by_env);
+        if multiply {
+            diff = diff.powf(aux);
+        }
+        let mut value = (1.0 - self.mod_rate) * this + diff;
+        if rng.unit() < self.mutation_rate {
+            let sign = if rng.unit() < 0.5 { -1.0 } else { 1.0 };
+            value += sign * self.mutation * rng.unit();
+        }
+        if !self.cyclic {
+            value.clamp(0.0, 1.0)
+        } else if value > 1.0 {
+            value - value.trunc()
+        } else if value < 0.0 {
+            value - value.floor()
+        } else {
+            value
+        }
+    }
+
+    fn aux(&self, index: usize, rng: &mut Rand) -> f64 {
+        match self.arrange {
+            3 => rng.unit() * 10.0,
+            5 | 8 => (index as i64 % 511 - 255).abs() as f64 / 256.0,
+            4 | 6 => rng.unit(),
+            7 => rng.unit() * 2.0,
+            9 => {
+                if index as i64 % (2 * self.distance) == 0 {
+                    rng.unit()
+                } else {
+                    self.power
+                }
+            }
+            _ => self.power,
+        }
+    }
+}
+
+const CML_PREFIXES: [&str; 3] = ["hue", "sat", "val"];
+
+fn cml(args: &Args) -> TileFn {
+    let channels: [Channel; 3] = std::array::from_fn(|i| Channel::new(args, CML_PREFIXES[i], Channel::DEFAULTS[i]));
+    let initial = arg(args, "initial-value", 6.0).clamp(0.0, 9.0) as u32;
+    let scale = (arg(args, "scale", 1.0) as usize).clamp(1, 10);
+    let start = (arg(args, "start-offset", 0.0) as usize).min(100);
+    let seed = arg(args, "seed", 0.0) as u64;
+    planar(move |img, w, h| {
+        let cells = (w - 1) / scale + 1;
+        let mut rng = Rand(seed);
+        let mut aux: [Vec<f64>; 3] = std::array::from_fn(|_| Vec::with_capacity(cells));
+        let mut values: [Vec<f64>; 3] = std::array::from_fn(|_| vec![0.0; cells]);
+        for index in 0..cells {
+            for c in 0..3 {
+                aux[c].push(channels[c].aux(index, &mut rng));
+            }
+            let shared = match initial {
+                0..=2 => Some(0.5 * f64::from(initial)),
+                4 => Some((index % 256) as f64 / 256.0),
+                5 => Some((index as i64 % 511 - 255).abs() as f64 / 256.0),
+                7 | 9 => Some(rng.unit()),
+                _ => None,
+            };
+            for v in &mut values {
+                v[index] = match (shared, initial) {
+                    (Some(s), _) => s,
+                    (None, 3) => 0.0,
+                    _ => rng.unit(),
+                };
+            }
+        }
+        if initial == 3 {
+            for index in 0..cells.min(w / scale) {
+                let p = img[index * scale];
+                let hsv = rgb_to_hsv([p[0], p[1], p[2]].map(|v| f32::from(v) / 255.0));
+                (0..3).for_each(|c| values[c][index] = f64::from(hsv[c]));
+            }
+        }
+        let mut step = |values: &mut [Vec<f64>; 3]| {
+            let next: [Vec<f64>; 3] = std::array::from_fn(|c| {
+                let (a, b) = (&values[(c + 1) % 3], &values[(c + 2) % 3]);
+                (0..cells).map(|i| channels[c].next(&values[c], i, a[i], b[i], aux[c][i], &mut rng)).collect()
+            });
+            *values = next;
+        };
+        (0..start).for_each(|_| step(&mut values));
+        let keeps = channels.iter().any(|c| c.function == 0);
+        for row in (0..h).step_by(scale) {
+            step(&mut values);
+            for cell in 0..cells {
+                // HCANNONIZE 用 254、其餘 255,之後取整。
+                let level: [i32; 3] = std::array::from_fn(|c| {
+                    let p = &channels[c];
+                    ((if c == 0 { 254.0 } else { 255.0 }) * ((p.high - p.low) * values[c][cell] + p.low)) as i32
+                });
+                let new = level.map(|v| v as f32 / 255.0);
+                let rgb = hsv_to_rgb(new);
+                for y in row..(row + scale).min(h) {
+                    for x in cell * scale..((cell + 1) * scale).min(w) {
+                        let p = &mut img[y * w + x];
+                        let out = if keeps {
+                            let mut hsv = rgb_to_hsv([p[0], p[1], p[2]].map(|v| f32::from(v) / 255.0));
+                            (0..3).filter(|&c| channels[c].function != 0).for_each(|c| hsv[c] = new[c]);
+                            hsv_to_rgb(hsv)
+                        } else {
+                            rgb
+                        };
+                        let o = out.map(|v| (v.clamp(0.0, 1.0) * 255.0 + 0.5) as u8);
+                        *p = [o[0], o[1], o[2], 255];
+                    }
+                }
+            }
+        }
+    })
+}
+
+fn register_cml(r: &mut gimp_engine::ProcedureRegistry) {
+    let mut params = vec![int_param("initial-value", "Initial value", 6, (0.0, 9.0)), int_param("scale", "Scale", 1, (1.0, 10.0)), int_param("start-offset", "Start offset", 0, (0.0, 100.0)), int_param("seed", "Random seed", 0, (0.0, 2_147_483_647.0))];
+    for (prefix, d) in CML_PREFIXES.into_iter().zip(Channel::DEFAULTS) {
+        let n = |name: &str| format!("{prefix}-{name}");
+        let whole = |name: &str, v: f64, max: f64| int_param(&n(name), name, v as i64, (0.0, max));
+        let real = |name: &str, v: f64, max: f64| float_param(&n(name), name, v, (0.0, max));
+        params.extend([
+            whole("function", f64::from(d.function), 12.0),
+            whole("composition", f64::from(d.composition), 14.0),
+            whole("arrange", f64::from(d.arrange), 9.0),
+            bool_param(&n("cyclic-range"), "cyclic-range", d.cyclic),
+            real("mod-rate", d.mod_rate, 1.0),
+            real("env-sensitivity", d.env, 1.0),
+            whole("diffusion-dist", d.distance as f64, 10.0),
+            real("ch-sensitivity", d.channel, 1.0),
+            whole("range-num", d.ranges as f64, 10.0),
+            real("power", d.power, 10.0),
+            real("parameter-k", d.k, 10.0),
+            real("range-low", d.low, 1.0),
+            real("range-high", d.high, 1.0),
+            real("mutation-rate", d.mutation_rate, 1.0),
+            real("mutation-dist", d.mutation, 1.0),
+        ]);
+    }
+    let mut info = info("gimp:cml-explorer", &["Render", "Pattern", "CML Explorer"], params);
+    info.effect_capable = false;
+    r.register(Arc::new(PluginProc { info, build: cml })).expect("unique");
 }
 
 #[cfg(test)]

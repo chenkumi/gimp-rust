@@ -193,7 +193,7 @@
 - [ ] 3-63 〔不做〕Contact Sheet(P3・M) — GIMP 的 Contact Sheet 在 script-fu 的 test 目錄,不是給使用者的功能
 - [x] 3-64 Render Font Map(P3・M) — 字型面板的 Render font map;篩選是子字串(GIMP 是 regexp)
 - [x] 3-65 Custom Gradient(P3・M) — 漸層面板的 Custom gradient image
-- [ ] 3-66 CML Explorer(P3・M)
+- [x] 3-66 CML Explorer(P3・M) — Filters › Render;參數用子選單,沒有參數檔存讀、函數圖與預覽;亂數不同
 - [x] 3-67 Qbist(P3・M) — 圖樣用 seed 換;九宮格變化與 .qbe 存讀沒做
 - [ ] 3-68 Sphere Designer(P3・M)
 - [x] 3-69 Spyrogimp(P3・M) — Filters › Render;只有齒輪記法,固定齒輪沒有齒條/外框/選取,只用鉛筆描

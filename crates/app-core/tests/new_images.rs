@@ -116,3 +116,25 @@ fn layer_parameters_from_a_dialog_reach_the_plugin() {
     }
     assert_ne!(s.engine().flatten(doc).unwrap().data[..3], [0, 0, 0]);
 }
+
+/// CML:預設值可重現,且每個色版功能都算得出來。
+#[test]
+fn cml_explorer_is_repeatable_with_a_seed() {
+    let white = gimp_engine::Rgba { r: 1.0, g: 1.0, b: 1.0, a: 1.0 };
+    let s = Session::new_blank((40, 30), Resolution::default(), Unit::Pixel, Some(white), PixelFormat::RGBA8, ColorSpace::SRGB, None);
+    let doc = s.doc_id();
+    let layer = s.engine().document(doc).unwrap().layers[0].id;
+    let draw = |function: i64| {
+        let mut call = gimp_engine::ProcedureCall::new("gimp:cml-explorer").arg("seed", gimp_engine::Value::Int(7));
+        for c in ["hue", "sat", "val"] {
+            call = call.arg(&format!("{c}-function"), gimp_engine::Value::Int(function));
+        }
+        s.engine().execute(gimp_engine::Command::ApplyFilter { doc, layer, filter: call, region: None }).unwrap();
+        let px = s.engine().flatten(doc).unwrap().data;
+        s.engine().undo(doc).unwrap();
+        px
+    };
+    for function in 0..13 {
+        assert_eq!(draw(function), draw(function), "function {function}");
+    }
+}
