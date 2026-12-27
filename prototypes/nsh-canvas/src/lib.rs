@@ -9923,6 +9923,35 @@ const KEY_ACTIONS: &[(&str, &str, &[&str])] = &[
     ("show-gradients", "Show Gradients", &["Ctrl+KeyG"]),
     ("show-brushes", "Show Brushes", &["Ctrl+Shift+KeyB"]),
     ("show-patterns", "Show Patterns", &["Ctrl+Shift+KeyP"]),
+    // 以下與 GIMP 相同,預設沒有按鍵;`名稱:參數` 由 `run_parametrized` 解讀。
+    ("step:angle:-1", "Tool angle: decrease", &[]),
+    ("step:angle:1", "Tool angle: increase", &[]),
+    ("step:aspect-ratio:-0.1", "Tool aspect ratio: decrease", &[]),
+    ("step:aspect-ratio:0.1", "Tool aspect ratio: increase", &[]),
+    ("step:spacing:-0.01", "Tool spacing: decrease", &[]),
+    ("step:spacing:0.01", "Tool spacing: increase", &[]),
+    ("step:hardness:-0.01", "Tool hardness: decrease", &[]),
+    ("step:hardness:0.01", "Tool hardness: increase", &[]),
+    ("step:force:-0.01", "Tool force: decrease", &[]),
+    ("step:force:0.01", "Tool force: increase", &[]),
+    ("pick:brush:-1", "Previous brush", &[]),
+    ("pick:brush:1", "Next brush", &[]),
+    ("pick:pattern:-1", "Previous pattern", &[]),
+    ("pick:pattern:1", "Next pattern", &[]),
+    ("pick:gradient:-1", "Previous gradient", &[]),
+    ("pick:gradient:1", "Next gradient", &[]),
+    ("layer-opacity:-0.01", "Layer opacity: decrease", &[]),
+    ("layer-opacity:0.01", "Layer opacity: increase", &[]),
+    ("layer-opacity:-0.1", "Layer opacity: decrease by 10", &[]),
+    ("layer-opacity:0.1", "Layer opacity: increase by 10", &[]),
+    ("layer-mode:-1", "Layer mode: previous", &[]),
+    ("layer-mode:1", "Layer mode: next", &[]),
+    ("background-swatch:-1", "Background: previous palette color", &[]),
+    ("background-swatch:1", "Background: next palette color", &[]),
+    ("scroll:1,0", "Scroll canvas left", &[]),
+    ("scroll:-1,0", "Scroll canvas right", &[]),
+    ("scroll:0,1", "Scroll canvas up", &[]),
+    ("scroll:0,-1", "Scroll canvas down", &[]),
 ];
 
 /// Every rebindable action with its default keys: the ones `run_action` knows, the menu items, then the tools'.
@@ -9981,8 +10010,8 @@ fn run_action(id: &str) {
         "opacity-increase" => step_opacity(0.01),
         "opacity-decrease-skip" => step_opacity(-0.1),
         "opacity-increase-skip" => step_opacity(0.1),
-        "swatch-previous" => step_swatch(-1),
-        "swatch-next" => step_swatch(1),
+        "swatch-previous" => step_swatch(false, -1),
+        "swatch-next" => step_swatch(false, 1),
         "previous-tool" => {
             if let Some(t) = PREVIOUS_TOOL.with_borrow(Clone::clone) {
                 set_tool(&t);
@@ -10005,6 +10034,7 @@ fn run_action(id: &str) {
         "show-gradients" => show_section(1024, |c| c.gradients = true),
         "show-brushes" => show_section(32768, |c| c.brushes = true),
         "show-patterns" => show_section(4096, |c| c.patterns = true),
+        _ if run_parametrized(id) => {}
         _ => {
             if let Some(path) = id.strip_prefix("menu:") {
                 let found = menu_actions().into_iter().find(|a| a.path == path);
@@ -10242,15 +10272,75 @@ fn step_opacity(by: f64) {
     }
 }
 
-/// `context-swatch-foreground-previous / next`: the neighbour of the foreground in the active palette.
-fn step_swatch(by: isize) {
+/// The key actions that carry their argument in the id (`step:angle:-1`, `scroll:1,0`); `false` = not one of them.
+fn run_parametrized(id: &str) -> bool {
+    let Some((kind, rest)) = id.split_once(':') else { return false };
+    let number = |s: &str| s.parse::<f64>().unwrap_or(0.0);
+    match kind {
+        "step" => {
+            let Some((name, by)) = rest.split_once(':') else { return false };
+            if let Some((value, min, max)) = float_option(name) {
+                set_option(name, gimp_engine::Value::Float((value + number(by)).clamp(min, max)));
+            }
+        }
+        "pick" => {
+            let Some((name, by)) = rest.split_once(':') else { return false };
+            pick_choice(name, number(by) as isize);
+        }
+        "layer-opacity" => {
+            if let Some(l) = active_layer() {
+                dispatch(Intent::SetOpacity(l.id, (l.opacity + number(rest) as f32).clamp(0.0, 1.0)));
+            }
+        }
+        "layer-mode" => {
+            if let Some(l) = active_layer() {
+                let modes: Vec<_> = blends().map(|(m, _)| m).collect();
+                let at = modes.iter().position(|m| *m == l.blend).unwrap_or(0);
+                let to = at.saturating_add_signed(number(rest) as isize).min(modes.len() - 1);
+                dispatch(Intent::SetBlend(l.id, modes[to]));
+            }
+        }
+        "background-swatch" => step_swatch(true, number(rest) as isize),
+        "scroll" => {
+            let Some((x, y)) = rest.split_once(',') else { return false };
+            let mut v = effective_vp();
+            let size = global::<ViewSize>().get();
+            // 一次捲動可見範圍的十分之一(GIMP 捲軸的 step increment)。
+            v.pan_x += number(x) as f32 * size.0 / 10.0;
+            v.pan_y += number(y) as f32 * size.1 / 10.0;
+            store_vp(v);
+        }
+        _ => return false,
+    }
+    true
+}
+
+/// `context-brush-previous / next` and the same for patterns and gradients: the neighbour in the current tool's list.
+fn pick_choice(name: &str, by: isize) {
+    let m = model();
+    let Some(current) = m.tool_options.iter().find(|o| o.name == name).and_then(|o| match &o.value {
+        app_core::OptionValue::Choice { current, .. } => Some(current.clone()),
+        _ => None,
+    }) else {
+        return;
+    };
+    let tool = session().tools().into_iter().find(|t| Some(&t.id) == m.tool_id.as_ref());
+    let Some(app_core::tool::OptionWidget::Choice(choices)) = tool.and_then(|t| t.options.into_iter().find(|o| o.param.name == name)).map(|o| o.widget) else { return };
+    let Some(last) = choices.len().checked_sub(1) else { return };
+    let at = choices.iter().position(|c| matches!(&c.value, gimp_engine::Value::String(v) if *v == current)).unwrap_or(0);
+    set_option(name, choices[at.saturating_add_signed(by).min(last)].value.clone());
+}
+
+/// `context-swatch-foreground-previous / next` (and background): the neighbour in the active palette.
+fn step_swatch(background: bool, by: isize) {
     let Some(palette) = app_core::resources::palette(&model().palette) else { return };
     let Some(last) = palette.colors.len().checked_sub(1) else { return };
-    let fg = model().foreground;
+    let m = model();
+    let (fg, alpha) = if background { (m.background, m.background_alpha) } else { (m.foreground, m.foreground_alpha) };
     let at = palette.colors.iter().position(|c| c.rgb == fg);
     let to = at.map_or(0, |i| i.saturating_add_signed(by).min(last));
     let [r, g, b] = palette.colors[to].rgb.map(|v| v as f32 / 255.0);
-    session().set_color(false, gimp_engine::Rgba { r, g, b, a: model().foreground_alpha });
+    session().set_color(background, gimp_engine::Rgba { r, g, b, a: alpha });
     refresh_model();
 }
 
