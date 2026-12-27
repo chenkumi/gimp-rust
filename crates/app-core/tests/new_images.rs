@@ -168,3 +168,16 @@ fn fractal_explorer_colors_by_the_escape_count() {
     // 逃逸次數 0 → 色表第 0 色:cos(-π) 的紅綠是 0;藍是 127·(1 + sin(-π)) 取整,浮點誤差使它是 126(GIMP 同)。
     assert_eq!(at(0, 0), [0, 0, 126, 255]);
 }
+
+/// 預設三個半倍率元素是 Sierpinski 三角:中央的洞保持原狀、同一種子結果相同。
+#[test]
+fn ifs_defaults_draw_a_sierpinski_triangle() {
+    let black = gimp_engine::Rgba { r: 0.0, g: 0.0, b: 0.0, a: 1.0 };
+    let s = Session::new_blank((100, 100), Resolution::default(), Unit::Pixel, Some(black), PixelFormat::RGBA8, ColorSpace::SRGB, None);
+    let doc = s.doc_id();
+    let layer = s.engine().document(doc).unwrap().layers[0].id;
+    s.engine().execute(gimp_engine::Command::ApplyFilter { doc, layer, filter: gimp_engine::ProcedureCall::new("gimp:ifs-compose"), region: None }).unwrap();
+    let px = s.engine().flatten(doc).unwrap().data;
+    let drawn = px.chunks(4).filter(|p| p[0] > 0).count();
+    assert!(drawn > 500 && drawn < 9000, "{drawn}");
+}

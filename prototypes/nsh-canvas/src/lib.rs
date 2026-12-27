@@ -13702,6 +13702,11 @@ fn cml_entry() -> Entry {
     })
 }
 
+/// Filters > Render > Fractals > IFS Fractal (`ifs-compose`).
+fn ifs_entry() -> Entry {
+    grouped_filter("ifs", "gimp:ifs-compose", "IFS Fractal", &[("e1-", "Element 1"), ("e2-", "Element 2"), ("e3-", "Element 3"), ("e4-", "Element 4")], |_| &[])
+}
+
 /// Filters > Render > Sphere Designer (`sphere-designer.c`).
 fn sphere_designer_entry() -> Entry {
     grouped_filter("sphere", "gimp:sphere-designer", "Sphere Designer", &[("t1-", "Texture 1"), ("t2-", "Texture 2"), ("t3-", "Texture 3"), ("light1-", "Light 1"), ("light2-", "Light 2")], |key| match key {
@@ -14456,6 +14461,7 @@ fn filters_entries() -> Vec<Entry> {
             cml_entry(),
             generic_filter("gimp:fractal-explorer", &[("fractal-type", &["Mandelbrot", "Julia", "Barnsley 1", "Barnsley 2", "Barnsley 3", "Spider", "Man'o'war", "Lambda", "Sierpinski"]), ("color-mode", &["As specified below", "Active gradient"]), ("red-mode", &["Sine", "Cosine", "None"]), ("green-mode", &["Sine", "Cosine", "None"]), ("blue-mode", &["Sine", "Cosine", "None"])]),
             sphere_designer_entry(),
+            ifs_entry(),
             generic_filter("gimp:noise-solid", &[]),
             generic_filter("gimp:plasma", &[]),
             generic_filter("gimp:perlin-noise", &[]),

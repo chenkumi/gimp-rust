@@ -133,7 +133,7 @@
 - [ ] GIMPressionist(P3・L)
 - [ ] Flame(P3・L)
 - [x] Fractal Explorer(P3・L) — Filters › Render;沒有參數檔與預覽介面
-- [ ] IFS Fractal(P3・L)
+- [x] IFS Fractal(P3・L) — Filters › Render;沒有拖曳編輯器,最多 4 個元素用數字調整,只有簡單上色
 - [ ] Gfig(P3・L)
 - [ ] Gradient Flare(P3・L)
 - [x] Tile(Filters > Map)(P2・S)

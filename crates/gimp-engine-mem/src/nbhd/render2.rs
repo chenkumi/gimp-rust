@@ -1,4 +1,4 @@
-//! GIMP 外掛移植(GPL-3.0-or-later):CML Explorer(`cml-explorer.c`)、Sphere Designer(`sphere-designer.c`)、Fractal Explorer(`fractal-explorer/`)、Curve Bend(`curve-bend.c`)、Map Object(`map-object/`)、Van Gogh LIC(`van-gogh-lic.c`)、Depth Merge(`depth-merge.c`)、Page Curl(`pagecurl.c`)、Sparkle(`plug-ins/common/sparkle.c` 的 `sparkle` / `fspike` / `rpnt`)、
+//! GIMP 外掛移植(GPL-3.0-or-later):CML Explorer(`cml-explorer.c`)、Sphere Designer(`sphere-designer.c`)、Fractal Explorer(`fractal-explorer/`)、IFS Fractal(`ifs-compose/`)、Curve Bend(`curve-bend.c`)、Map Object(`map-object/`)、Van Gogh LIC(`van-gogh-lic.c`)、Depth Merge(`depth-merge.c`)、Page Curl(`pagecurl.c`)、Sparkle(`plug-ins/common/sparkle.c` 的 `sparkle` / `fspike` / `rpnt`)、
 //! Qbist(`plug-ins/common/qbist.c` 的 `create_info` / `optimize` / `qbist`)。
 //!
 //! 未對齊:GIMP 用沒播種的 `GRand`,本程式用 `seed` 參數的亂數,同一組參數結果固定;Qbist 的圖樣瀏覽
@@ -316,6 +316,7 @@ pub(super) fn register(r: &mut gimp_engine::ProcedureRegistry) {
     register_cml(r);
     register_sphere(r);
     register_fractal(r);
+    register_ifs(r);
     register_map_object(r);
     let color = |name: &str, label: &str| ParamSpec { name: name.into(), label: label.into(), ty: ParamType::Color, default: Some(Value::Color(gimp_engine::Rgba { r: 0.0, g: 0.0, b: 0.0, a: 1.0 })), range: None };
     let mut add = |mut info: ProcedureInfo, build: fn(&Args) -> TileFn| {
@@ -2275,6 +2276,171 @@ fn register_fractal(r: &mut gimp_engine::ProcedureRegistry) {
     let mut info = info("gimp:fractal-explorer", &["Render", "Fractals", "Fractal Explorer"], params);
     info.effect_capable = false;
     r.register(Arc::new(PluginProc { info, build: fractal_explorer })).expect("unique");
+}
+
+// ───────────────────────── IFS Fractal ─────────────────────────
+// `plug-ins/ifs-compose/ifs-compose-utils.c`(`aff_element_compute_trans`、`aff_element_compute_color_trans`、
+// `create_brush`、`ifs_render`)與 `ifs-compose.c` 的 `ifs_compose_set_defaults`。
+// 未對齊:沒有拖曳三角形的編輯器(每個元素用數字調整)、元素最多 4 個、只有「簡單」上色(一個目標色);
+// 疊代次數預設是像素數但上限一千萬,亂數用本檔的。
+
+/// `[a11, a12, b1, a21, a22, b2]`。
+type Aff = [f64; 6];
+
+fn aff_compose(a: Aff, b: Aff) -> Aff {
+    [a[0] * b[0] + a[1] * b[3], a[0] * b[1] + a[1] * b[4], a[0] * b[2] + a[1] * b[5] + a[2], a[3] * b[0] + a[4] * b[3], a[3] * b[1] + a[4] * b[4], a[3] * b[2] + a[4] * b[5] + a[5]]
+}
+
+struct Element {
+    trans: Aff,
+    /// 顏色的仿射轉換(3×4)。
+    color: [[f64; 4]; 3],
+    weight: f64,
+}
+
+fn ifs_fractal(args: &Args) -> TileFn {
+    let args = args.clone();
+    planar(move |img, w, h| {
+        let n = |name: &str, d: f64| arg(&args, name, d);
+        let aspect = h as f64 / w as f64;
+        const SUB: usize = 3;
+        let (sw, sh) = (w * SUB, h * SUB);
+        let (cx, cy) = (0.5, 0.5 * aspect);
+        let places = [(0.3, 0.37, 1.0), (0.7, 0.37, 1.0), (0.5, 0.7, 1.0), (0.5, 0.5, 0.0)];
+        let elements: Vec<Element> = places
+            .iter()
+            .enumerate()
+            .filter_map(|(i, &(x, y, prob))| {
+                let e = |name: &str, d: f64| n(&format!("e{}-{name}", i + 1), d);
+                let prob = e("prob", prob);
+                if prob <= 0.0 {
+                    return None;
+                }
+                let (scale, asym) = (e("scale", 0.5), e("asym", 1.0).max(0.001));
+                let theta = e("theta", 0.0).to_radians();
+                let distort = [asym, e("shear", 0.0), 0.0, 0.0, 1.0 / asym, 0.0];
+                let flip = if e("flip", 0.0) != 0.0 { -scale } else { scale };
+                let shaped = aff_compose([flip, 0.0, 0.0, 0.0, scale, 0.0], distort);
+                let turned = aff_compose([theta.cos(), theta.sin(), 0.0, -theta.sin(), theta.cos(), 0.0], shaped);
+                let (fw, size) = (sw as f64, sw as f64);
+                let local = aff_compose(turned, [1.0, 0.0, -cx * fw, 0.0, 1.0, -cy * size]);
+                let trans = aff_compose([1.0, 0.0, e("x", x) * fw, 0.0, 1.0, e("y", y * aspect) * size], local);
+                let target = match args.get(&format!("e{}-color", i + 1)) {
+                    Some(Value::Color(c)) => [c.r, c.g, c.b].map(f64::from),
+                    _ => [1.0; 3],
+                };
+                let (hue, value) = (e("hue-scale", 0.5), e("value-scale", 0.5));
+                let mag: f64 = target.iter().map(|v| v * v).sum();
+                let mut color = [[0.0; 4]; 3];
+                for (r, row) in color.iter_mut().enumerate() {
+                    if mag != 0.0 {
+                        row[..3].fill(target[r] / mag * (value - hue));
+                        row[3] = (1.0 - value) * target[r];
+                    }
+                    row[r] += hue;
+                }
+                let det = (trans[0] * trans[4] - trans[1] * trans[3]).abs().max(0.01);
+                Some(Element { trans, color, weight: det * prob })
+            })
+            .collect();
+        let total: f64 = elements.iter().map(|e| e.weight).sum();
+        if elements.is_empty() || total <= 0.0 {
+            return;
+        }
+        // 筆刷:半徑 0.75 × 超取樣的圓點,邊緣抗鋸齒。
+        let radius = n("radius", 0.75) * SUB as f64;
+        let brush_size = (2.0 * radius).ceil().max(1.0) as usize;
+        let offset = 0.5 * (brush_size as f64 - 1.0);
+        let brush: Vec<u32> = (0..brush_size * brush_size)
+            .map(|i| {
+                let d = ((i / brush_size) as f64 - offset).hypot((i % brush_size) as f64 - offset);
+                (((radius + 0.5 - d).clamp(0.0, 1.0)) * 255.0) as u32
+            })
+            .collect();
+        let steps = match n("iterations", 0.0) as usize {
+            0 => (w * h).min(10_000_000),
+            v => v.min(10_000_000),
+        };
+        let mut rng = Rand(n("seed", 0.0) as u64);
+        let (mut mask, mut hits, mut data) = (vec![0u32; sw * sh], vec![0u32; sw * sh], vec![[0u32; 3]; sw * sh]);
+        let (mut x, mut y, mut rgb) = (0.0, 0.0, [0.0f64; 3]);
+        for step in 0..steps + 50 {
+            let mut pick = rng.unit() * total;
+            let e = elements.iter().find(|e| { pick -= e.weight; pick <= 0.0 }).unwrap_or(&elements[elements.len() - 1]);
+            let t = e.trans;
+            (x, y) = (t[0] * x + t[1] * y + t[2], t[3] * x + t[4] * y + t[5]);
+            rgb = std::array::from_fn(|r| e.color[r][0] * rgb[0] + e.color[r][1] * rgb[1] + e.color[r][2] * rgb[2] + e.color[r][3]);
+            if step < 50 || x < 0.0 || y < 0.0 || x >= sw as f64 || y >= sh as f64 {
+                continue;
+            }
+            let c = rgb.map(|v| (255.0 * v + 0.5).floor());
+            if c.iter().any(|&v| !(0.0..=255.0).contains(&v)) {
+                continue;
+            }
+            let (ix, iy) = ((x - offset).floor() as i64, (y - offset).floor() as i64);
+            for (i, &pix) in brush.iter().enumerate() {
+                let (u, v) = (ix + (i % brush_size) as i64, iy + (i / brush_size) as i64);
+                if pix == 0 || u < 0 || v < 0 || u >= sw as i64 || v >= sh as i64 {
+                    continue;
+                }
+                let at = v as usize * sw + u as usize;
+                if hits[at] == 255 {
+                    continue;
+                }
+                hits[at] += 1;
+                let (old, count) = (mask[at], hits[at]);
+                mask[at] = old + pix - old * pix / 255;
+                // 新舊顏色在上面的相對機率。
+                let keep = u64::from(old) * u64::from(255 * count - pix);
+                let add = u64::from(pix) * u64::from((255 - old) * count + old);
+                if keep + add > 0 {
+                    data[at] = std::array::from_fn(|k| ((keep * u64::from(data[at][k]) + add * c[k] as u64) / (keep + add)) as u32);
+                }
+            }
+        }
+        for (i, p) in img.iter_mut().enumerate() {
+            let (mut a, mut sum) = (0u32, [0u32; 3]);
+            for s in 0..SUB * SUB {
+                let at = ((i / w) * SUB + s / SUB) * sw + (i % w) * SUB + s % SUB;
+                a += mask[at];
+                (0..3).for_each(|k| sum[k] += data[at][k] * mask[at]);
+            }
+            if a == 0 {
+                continue;
+            }
+            let cover = a as f32 / (SUB * SUB) as f32 / 255.0;
+            let under = f32::from(p[3]) / 255.0 * (1.0 - cover);
+            let out_a = cover + under;
+            for k in 0..3 {
+                p[k] = (((sum[k] / a) as f32 * cover + f32::from(p[k]) * under) / out_a + 0.5) as u8;
+            }
+            p[3] = (out_a * 255.0 + 0.5) as u8;
+        }
+    })
+}
+
+fn register_ifs(r: &mut gimp_engine::ProcedureRegistry) {
+    let mut params = Vec::new();
+    for (i, (x, y, prob)) in [(1, (0.3, 0.37, 1.0)), (2, (0.7, 0.37, 1.0)), (3, (0.5, 0.7, 1.0)), (4, (0.5, 0.5, 0.0))] {
+        let n = |name: &str| format!("e{i}-{name}");
+        params.extend([
+            float_param(&n("prob"), "Probability", prob, (0.0, 5.0)),
+            float_param(&n("x"), "X", x, (-1.0, 2.0)),
+            float_param(&n("y"), "Y", y, (-1.0, 2.0)),
+            float_param(&n("theta"), "Rotation", 0.0, (-180.0, 180.0)),
+            float_param(&n("scale"), "Scaling", 0.5, (0.0, 1.0)),
+            float_param(&n("asym"), "Asymmetry", 1.0, (0.1, 5.0)),
+            float_param(&n("shear"), "Shear", 0.0, (-5.0, 5.0)),
+            bool_param(&n("flip"), "Flip", false),
+            ParamSpec { name: n("color"), label: "Color".into(), ty: ParamType::Color, default: Some(Value::Color(gimp_engine::Rgba { r: 1.0, g: 1.0, b: 1.0, a: 1.0 })), range: None },
+            float_param(&n("hue-scale"), "Scale hue by", 0.5, (0.0, 1.0)),
+            float_param(&n("value-scale"), "Scale value by", 0.5, (0.0, 1.0)),
+        ]);
+    }
+    params.extend([float_param("radius", "Spot radius", 0.75, (0.0, 5.0)), int_param("iterations", "Iterations", 0, (0.0, 10_000_000.0)), int_param("seed", "Random seed", 0, (0.0, 2_147_483_647.0))]);
+    let mut info = info("gimp:ifs-compose", &["Render", "Fractals", "IFS Fractal"], params);
+    info.effect_capable = false;
+    r.register(Arc::new(PluginProc { info, build: ifs_fractal })).expect("unique");
 }
 
 #[cfg(test)]
