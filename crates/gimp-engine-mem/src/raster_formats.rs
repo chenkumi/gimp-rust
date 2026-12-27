@@ -422,7 +422,8 @@ impl FileFormat for WebpFormat {
         let rgba = if alpha { buf } else { buf.chunks_exact(3).flat_map(|p| [p[0], p[1], p[2], 255]).collect() };
         let exif = decoder.exif_metadata().map_err(err)?;
         let xmp = decoder.xmp_metadata().map_err(err)?;
-        let mut image = single_layer(Size { w, h }, rgba, alpha, icc, None);
+        let resolution = exif.as_deref().and_then(crate::metadata::exif_resolution);
+        let mut image = single_layer(Size { w, h }, rgba, alpha, icc, resolution);
         image.extra = crate::metadata::from_webp(exif.as_deref(), xmp.as_deref());
         Ok(image)
     }
@@ -448,7 +449,12 @@ impl FileFormat for WebpFormat {
         };
         let icc = input.info.icc_profile.as_deref().map(Vec::as_slice);
         let find = |key: &str| input.extra.iter().find(|b| b.key == key).map(|b| b.data.as_slice());
-        let (exif, xmp) = (find(crate::metadata::EXIF), find(crate::metadata::XMP));
+        let (mut exif, xmp) = (find(crate::metadata::EXIF), find(crate::metadata::XMP));
+        // 沒有原本的 EXIF 時,寫一個只帶解析度的(GIMP 匯出也寫 EXIF 解析度)。
+        let resolution = crate::metadata::resolution_exif(input.info.resolution);
+        if exif.is_none() && !matches!(options.get("include-exif"), Some(Value::Bool(false))) {
+            exif = Some(&resolution);
+        }
         if icc.is_some() || exif.is_some() || xmp.is_some() {
             sink.write_all(&extended_webp(&encoded, icc, exif, xmp, w, h, alpha))?;
         } else {

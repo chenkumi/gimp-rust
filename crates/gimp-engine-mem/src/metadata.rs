@@ -1,7 +1,7 @@
 //! EXIF / XMP / IPTC 的原樣保留:讀檔時放進 `ExtraBlock`,存成 JPEG、PNG、WebP、TIFF、XCF 時寫回(TIFF 的搬移見 `exif.rs`)。
 //! GIMP 匯出這三種的預設都是開(`app/config/gimpcoreconfig.c` 的 `export-metadata-*`)。
 //!
-//! 未對齊:不解析內容(只把 EXIF 方向改回 1),所以尺寸、縮圖等欄位不更新;PNG 與 WebP 不寫 IPTC;
+//! 未對齊:不解析內容(只把 EXIF 方向改回 1),所以尺寸、縮圖等欄位不更新;WebP 容器沒有 IPTC 區塊(exiv2 / GIMP 同樣不寫);
 //! XCF 用本專案自己的 parasite,不與 GIMP 的 `gimp-image-metadata` 互轉。
 
 use gimp_engine::extension::{Args, ExtraBlock};
@@ -103,6 +103,9 @@ pub(crate) fn from_png(bytes: &[u8]) -> Vec<ExtraBlock> {
             b"eXIf" => found.push(block(EXIF, data)),
             // 只認未壓縮的 XMP(XMP 規格建議的寫法)。
             b"iTXt" => found.extend(data.strip_prefix(PNG_XMP).map(|d| block(XMP, d))),
+            // IPTC 放在 ImageMagick 式的 raw profile 文字區塊(exiv2 / GIMP 的做法)。
+            b"tEXt" => found.extend(data.strip_prefix(PNG_IPTC).and_then(raw_profile).map(|d| block(IPTC, &d))),
+            b"zTXt" => found.extend(data.strip_prefix(PNG_IPTC).and_then(|d| inflate(d.get(1..)?)).and_then(|d| raw_profile(&d)).map(|d| block(IPTC, &d))),
             _ => {}
         }
         at += len + 12;
@@ -115,8 +118,69 @@ pub(crate) fn png_chunks(extra: &[ExtraBlock]) -> impl Iterator<Item = ([u8; 4],
     extra.iter().filter_map(|b| match b.key.as_str() {
         EXIF => Some((*b"eXIf", b.data.clone())),
         XMP => Some((*b"iTXt", [PNG_XMP, &b.data].concat())),
+        IPTC => Some((*b"tEXt", [PNG_IPTC, &profile_text(&b.data)].concat())),
         _ => None,
     })
+}
+
+const PNG_IPTC: &[u8] = b"Raw profile type iptc\0";
+
+fn inflate(data: &[u8]) -> Option<Vec<u8>> {
+    let mut out = Vec::new();
+    std::io::Read::read_to_end(&mut std::io::Read::take(flate2::read::ZlibDecoder::new(data), 1 << 24), &mut out).ok()?;
+    Some(out)
+}
+
+/// `\n名稱\n長度\n十六進位…`;內容是 Photoshop 資源區塊,或裸的 IPTC-IIM(補上資源檔頭)。
+fn raw_profile(text: &[u8]) -> Option<Vec<u8>> {
+    let mut lines = std::str::from_utf8(text).ok()?.split_whitespace().skip_while(|w| w.parse::<usize>().is_err());
+    let len: usize = lines.next()?.parse().ok()?;
+    let hex: String = lines.collect();
+    let data = (0..len).map(|i| u8::from_str_radix(hex.get(i * 2..i * 2 + 2)?, 16).ok()).collect::<Option<Vec<u8>>>()?;
+    Some(if data.starts_with(b"8BIM") { data } else { crate::exif::resources(&data) })
+}
+
+fn profile_text(data: &[u8]) -> Vec<u8> {
+    let mut out = format!("\nIPTC profile\n{:>8}\n", data.len());
+    for line in data.chunks(36) {
+        line.iter().for_each(|b| out += &format!("{b:02x}"));
+        out.push('\n');
+    }
+    out.into_bytes()
+}
+
+/// EXIF 裡的解析度(換成每英吋像素)。
+pub(crate) fn exif_resolution(exif: &[u8]) -> Option<gimp_engine::Resolution> {
+    let mut entries = Vec::new();
+    exif_entries(exif, &mut entries);
+    let find = |name: &str| entries.iter().find(|e| e.1 == name).map(|e| e.2.clone());
+    let number = |name: &str| {
+        let text = find(name)?;
+        let (a, b) = text.split_once('/')?;
+        let v = a.parse::<f64>().ok()? / b.parse::<f64>().ok()?;
+        (v.is_finite() && v > 0.0).then_some(v)
+    };
+    // 單位 3 = 每公分。
+    let scale = if find("ResolutionUnit").as_deref() == Some("3") { 2.54 } else { 1.0 };
+    Some(gimp_engine::Resolution { x: number("XResolution")? * scale, y: number("YResolution")? * scale })
+}
+
+/// 只記解析度(每英吋)的最小 EXIF。
+pub(crate) fn resolution_exif(r: gimp_engine::Resolution) -> Vec<u8> {
+    let mut out = b"II*\0\x08\0\0\0\x03\0".to_vec();
+    // 三個項目各 12 位元組,之後是下一個目錄的偏移(0),再來是兩個分數。
+    for (tag, kind, value) in [(0x011Au16, 5u16, 50u32), (0x011B, 5, 58), (0x0128, 3, 2)] {
+        out.extend(tag.to_le_bytes());
+        out.extend(kind.to_le_bytes());
+        out.extend(1u32.to_le_bytes());
+        out.extend(value.to_le_bytes());
+    }
+    out.extend(0u32.to_le_bytes());
+    for v in [r.x, r.y] {
+        out.extend(((v * 1000.0).round() as u32).to_le_bytes());
+        out.extend(1000u32.to_le_bytes());
+    }
+    out
 }
 
 // ───────────── View / Edit Metadata ─────────────
@@ -385,6 +449,21 @@ mod editor_tests {
         let mut fresh = Vec::new();
         xmp_entries(&set_fields("", &values), &mut fresh);
         assert_eq!(fresh[0], ("XMP", "dc:title".to_owned(), "A & B".to_owned()));
+    }
+
+    #[test]
+    fn iptc_and_resolution_survive_their_containers() {
+        let block: Vec<u8> = crate::exif::resources(&[0x1C, 2, 80, 0, 1, b'A']);
+        let extra = [ExtraBlock { key: IPTC.into(), data: block.clone() }];
+        let (name, data) = png_chunks(&extra).next().unwrap();
+        let mut png = vec![0; 8];
+        png.extend((data.len() as u32).to_be_bytes());
+        png.extend(name);
+        png.extend(&data);
+        png.extend([0; 4]);
+        assert_eq!(from_png(&png)[0].data, block);
+        let r = gimp_engine::Resolution { x: 300.0, y: 72.5 };
+        assert_eq!(exif_resolution(&resolution_exif(r)), Some(r));
     }
 
     #[test]

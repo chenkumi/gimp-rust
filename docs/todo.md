@@ -514,7 +514,7 @@ GIMP 隨附大量素材;漸層(78)與調色盤(40)已內建。
 - [x] 剪貼簿:貼上置中於檢視範圍、貼上後以內容建立選取、系統剪貼簿保留圖層位置(P3・S) — 貼上置中於視圖;GIMP 貼上不建立選取
 - [x] 吸附:矩形吸附路徑的邊與交點、吸附提示線(P3・S) — 切點吸附與指示線;GIMP 的貝茲筆劃沒有實作交點查詢;等距線不標距離
 - [x] Equalize 依選取範圍統計(P3・S)
-- [ ] 中繼資料:PNG / WebP 寫 IPTC、與 GIMP 的 metadata parasite 互通、WebP 解析度(P3・S)
+- [x] 中繼資料:PNG / WebP 寫 IPTC、與 GIMP 的 metadata parasite 互通、WebP 解析度(P3・S) — PNG 讀寫 IPTC、WebP 解析度;WebP 容器沒有 IPTC;GIMP 的 gimp-image-metadata parasite(完整 XML 序列化)不互轉
 - [ ] GIF:灰階影像以灰階開啟(P3・S) — 不做:GIMP 的 file-gif-load.c 一律以索引色開啟(灰階色表也一樣),本專案行為相同
 - [x] 向量圖層的圖樣填色(P3・S) — 編輯向量圖層的對話框沒有圖樣選項;XCF 讀回用純色
 
