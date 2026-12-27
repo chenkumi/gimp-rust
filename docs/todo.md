@@ -135,7 +135,7 @@
 - [x] Fractal Explorer(P3・L) — Filters › Render;沒有參數檔與預覽介面
 - [x] IFS Fractal(P3・L) — Filters › Render;沒有拖曳編輯器,最多 4 個元素用數字調整,只有簡單上色
 - [ ] Gfig(P3・L)
-- [ ] Gradient Flare(P3・L)
+- [x] Gradient Flare(P3・L) — Filters › Light and Shadow;只能選 GIMP 隨附的 7 個光暈,沒有編輯器與超取樣
 - [x] Tile(Filters > Map)(P2・S)
 - [x] 濾鏡預設組(儲存、載入、匯入、匯出設定)(P2・M)
 - [x] 濾鏡對話框的分割預覽(Split view)(P2・M)

@@ -1,4 +1,4 @@
-//! GIMP 外掛移植(GPL-3.0-or-later):CML Explorer(`cml-explorer.c`)、Sphere Designer(`sphere-designer.c`)、Fractal Explorer(`fractal-explorer/`)、IFS Fractal(`ifs-compose/`)、Flame(`flame/`)、Curve Bend(`curve-bend.c`)、Map Object(`map-object/`)、Van Gogh LIC(`van-gogh-lic.c`)、Depth Merge(`depth-merge.c`)、Page Curl(`pagecurl.c`)、Sparkle(`plug-ins/common/sparkle.c` 的 `sparkle` / `fspike` / `rpnt`)、
+//! GIMP 外掛移植(GPL-3.0-or-later):CML Explorer(`cml-explorer.c`)、Sphere Designer(`sphere-designer.c`)、Fractal Explorer(`fractal-explorer/`)、IFS Fractal(`ifs-compose/`)、Flame(`flame/`)、Gradient Flare(`gradient-flare/`)、Curve Bend(`curve-bend.c`)、Map Object(`map-object/`)、Van Gogh LIC(`van-gogh-lic.c`)、Depth Merge(`depth-merge.c`)、Page Curl(`pagecurl.c`)、Sparkle(`plug-ins/common/sparkle.c` 的 `sparkle` / `fspike` / `rpnt`)、
 //! Qbist(`plug-ins/common/qbist.c` 的 `create_info` / `optimize` / `qbist`)。
 //!
 //! 未對齊:GIMP 用沒播種的 `GRand`,本程式用 `seed` 參數的亂數,同一組參數結果固定;Qbist 的圖樣瀏覽
@@ -318,6 +318,7 @@ pub(super) fn register(r: &mut gimp_engine::ProcedureRegistry) {
     register_fractal(r);
     register_ifs(r);
     register_flame(r);
+    register_gradient_flare(r);
     register_map_object(r);
     let color = |name: &str, label: &str| ParamSpec { name: name.into(), label: label.into(), ty: ParamType::Color, default: Some(Value::Color(gimp_engine::Rgba { r: 0.0, g: 0.0, b: 0.0, a: 1.0 })), range: None };
     let mut add = |mut info: ProcedureInfo, build: fn(&Args) -> TileFn| {
@@ -2606,6 +2607,274 @@ fn register_flame(r: &mut gimp_engine::ProcedureRegistry) {
     let mut info = info("gimp:flame", &["Render", "Fractals", "Flame"], params);
     info.effect_capable = false;
     r.register(Arc::new(PluginProc { info, build: flame })).expect("unique");
+}
+
+// ───────────────────────── Gradient Flare ─────────────────────────
+// `plug-ins/gradient-flare/gradient-flare.c`(`calc_init_params`、`calc_sample_one_gradient`、`calc_place_sflare`、
+// `calc_glow_pix`、`calc_rays_pix`、`calc_sflare_pix`、`calc_paint_func`)。光暈定義與漸層是 GIMP 隨附的資料檔
+// (`gflare/`,取自 `plug-ins/gradient-flare/flares` 與 `data/gradients`,GPL-3.0-or-later)。
+// 未對齊:沒有光暈編輯器(只能選內建的光暈)、沒有自適應超取樣與預覽;`%random` 漸層與第二光斑的位置用本檔亂數。
+
+const GFLARES: [(&str, &str); 7] = [
+    ("Default", include_str!("gflare/Default")),
+    ("Bright Star", include_str!("gflare/Bright_Star")),
+    ("Classic", include_str!("gflare/Classic")),
+    ("Distant Sun", include_str!("gflare/Distant_Sun")),
+    ("GFlare 101", include_str!("gflare/GFlare_101")),
+    ("GFlare 102", include_str!("gflare/GFlare_102")),
+    ("Hidden Planet", include_str!("gflare/Hidden_Planet")),
+];
+
+const GFLARE_GRADIENTS: [&str; 13] = [
+    include_str!("gflare/Flare_Glow_Angular_1.ggr"),
+    include_str!("gflare/Flare_Glow_Radial_1.ggr"),
+    include_str!("gflare/Flare_Glow_Radial_2.ggr"),
+    include_str!("gflare/Flare_Glow_Radial_3.ggr"),
+    include_str!("gflare/Flare_Glow_Radial_4.ggr"),
+    include_str!("gflare/Flare_Radial_101.ggr"),
+    include_str!("gflare/Flare_Radial_102.ggr"),
+    include_str!("gflare/Flare_Radial_103.ggr"),
+    include_str!("gflare/Flare_Rays_Radial_1.ggr"),
+    include_str!("gflare/Flare_Rays_Radial_2.ggr"),
+    include_str!("gflare/Flare_Rays_Size_1.ggr"),
+    include_str!("gflare/Flare_Sizefac_101.ggr"),
+    include_str!("gflare/Radial_Glow_1.ggr"),
+];
+
+const GFLARE_SAMPLES: usize = 360;
+type Ramp = Vec<[u8; 4]>;
+
+/// `gradient_get_values` + 色相旋轉 + 轉灰階。
+fn gflare_ramp(name: &str, hue: f64, gray: bool, rng: &mut Rand) -> Ramp {
+    let blend = |to: [u8; 4]| -> Ramp { (0..GFLARE_SAMPLES).map(|i| std::array::from_fn(|c| { let x = i as f64 / GFLARE_SAMPLES as f64; (255.0 * (1.0 - x) + f64::from(to[c]) * x) as u8 })).collect() };
+    let mut ramp = match name {
+        "%white" => blend([255; 4]),
+        "%white_grad" => blend([255, 255, 255, 0]),
+        "%red_grad" => blend([255, 0, 0, 0]),
+        "%blue_grad" => blend([0, 0, 255, 0]),
+        "%yellow_grad" => blend([255, 255, 0, 0]),
+        "%random" => (0..GFLARE_SAMPLES).map(|_| { let v = (rng.unit() * 256.0) as u8; [v, v, v, 255] }).collect(),
+        _ => {
+            let found = GFLARE_GRADIENTS.iter().filter_map(|t| gimp_engine::Gradient::parse_ggr(t, "flare").ok()).find(|g| g.name == name);
+            let black = gimp_engine::Rgba { r: 0.0, g: 0.0, b: 0.0, a: 1.0 };
+            let white = gimp_engine::Rgba { r: 1.0, g: 1.0, b: 1.0, a: 1.0 };
+            (0..GFLARE_SAMPLES)
+                .map(|i| found.as_ref().map_or([255; 4], |g| {
+                    let c = g.color_at(i as f64 / (GFLARE_SAMPLES - 1) as f64, false, black, white);
+                    [c.r, c.g, c.b, c.a].map(|v| (v.clamp(0.0, 1.0) * 255.0 + 0.5) as u8)
+                }))
+                .collect()
+        }
+    };
+    let turn = ((hue / 360.0 * 256.0) as i64).rem_euclid(256);
+    if turn > 0 {
+        for p in &mut ramp {
+            let mut hsv = rgb_to_hsv([p[0], p[1], p[2]].map(|v| f32::from(v) / 255.0));
+            hsv[0] = (hsv[0] + turn as f32 / 255.0) % 1.0;
+            let rgb = hsv_to_rgb(hsv).map(|v| (v.clamp(0.0, 1.0) * 255.0 + 0.5) as u8);
+            p[..3].copy_from_slice(&rgb);
+        }
+    }
+    if gray {
+        for p in &mut ramp {
+            p[0] = (0.2126 * f64::from(p[0]) + 0.7152 * f64::from(p[1]) + 0.0722 * f64::from(p[2]) + 0.5) as u8;
+        }
+    }
+    ramp
+}
+
+/// `calc_get_gradient`。
+fn gflare_sample(ramp: &[[u8; 4]], pos: f64) -> [u8; 4] {
+    if !(0.0001..=1.0).contains(&pos) {
+        return [0; 4];
+    }
+    let p = pos * (GFLARE_SAMPLES as f64 - 1.0001);
+    let (i, f) = (p as usize, p.fract());
+    std::array::from_fn(|c| (f64::from(ramp[i][c]) * (1.0 - f) + f64::from(ramp[i + 1][c]) * f) as u8)
+}
+
+/// `calc_paint_func` + `calc_combine`。`mode`:0 Normal、1 Addition、2 Overlay、3 Screen。
+fn gflare_paint(under: [u8; 4], top: [u8; 4], opacity: u32, mode: u8) -> [u8; 4] {
+    if top[3] == 0 || opacity == 0 {
+        return under;
+    }
+    let screen = |a: u8, b: u8| 255 - (u32::from(255 - a) * u32::from(255 - b)) / 255;
+    let s: [u8; 4] = match mode {
+        0 => top,
+        _ => std::array::from_fn(|i| {
+            if i == 3 {
+                return under[3].min(top[3]);
+            }
+            let (a, b) = (under[i], top[i]);
+            match mode {
+                1 => a.saturating_add(b),
+                2 => ((screen(a, b) * u32::from(a) + u32::from(a) * u32::from(b) / 255 * u32::from(255 - a)) / 255) as u8,
+                _ => screen(a, b) as u8,
+            }
+        }),
+    };
+    let (a1, a2) = (f64::from(under[3]) / 255.0, f64::from(s[3]) * f64::from(opacity) / 65025.0);
+    let out = a1 + (1.0 - a1) * a2;
+    let ratio = if out != 0.0 { a2 / out } else { 0.0 };
+    std::array::from_fn(|i| if i == 3 { (out * 255.0) as u8 } else { (f64::from(under[i]) * (1.0 - ratio) + f64::from(s[i]) * ratio) as u8 })
+}
+
+struct Flare {
+    opacity: [u32; 3],
+    mode: [u8; 3],
+    glow: [Ramp; 3],
+    rays: [Ramp; 3],
+    sflare: Ramp,
+    glow_radius: f64,
+    glow_rotation: f64,
+    rays_radius: f64,
+    rays_rotation: f64,
+    spikes: f64,
+    thinness: f64,
+    /// (x, y, 半徑)。
+    spots: Vec<(f64, f64, f64)>,
+    sflare_rotation: f64,
+    polygon: Option<f64>,
+    center: (f64, f64),
+    vangle: f64,
+}
+
+impl Flare {
+    #[allow(clippy::too_many_arguments)]
+    fn new(text: &str, center: (f64, f64), radius: f64, rotation: f64, hue: f64, vangle: f64, vlength: f64) -> Option<Self> {
+        let mut words = text.lines().skip(1).flat_map(str::split_whitespace);
+        let mut word = || words.next();
+        let mut opacity = [0; 3];
+        let mut mode = [0; 3];
+        for i in 0..3 {
+            opacity[i] = (word()?.parse::<f64>().ok()? * 255.0 / 100.0) as u32;
+            mode[i] = match word()? {
+                "ADDITION" => 1,
+                "OVERLAY" => 2,
+                "SCREEN" => 3,
+                _ => 0,
+            };
+        }
+        let mut words_of = |n: usize| (0..n).map(|_| word().map(|w| w.replace("\\040", " "))).collect::<Option<Vec<_>>>();
+        // 依序:發光(3 漸層、大小、旋轉、色相)、放射(同上 + 尖數、粗細)、第二光斑(3 漸層、大小、色相、旋轉、形狀、邊數、種子)。
+        let glow = words_of(6)?;
+        let rays = words_of(8)?;
+        let spot = words_of(9)?;
+        let number = |s: &str| s.parse::<f64>().unwrap_or(0.0);
+        let seed = number(&spot[8]) as u64;
+        let mut rng = Rand(seed);
+        let ramps = |names: &[String], rng: &mut Rand| -> [Ramp; 3] { [gflare_ramp(&names[0], hue + number(&names[5]), false, rng), gflare_ramp(&names[1], 0.0, false, rng), gflare_ramp(&names[2], 0.0, true, rng)] };
+        let glow_ramps = ramps(&glow, &mut rng);
+        let rays_ramps = ramps(&rays, &mut rng);
+        let sflare = gflare_ramp(&spot[0], hue + number(&spot[4]), false, &mut rng);
+        let size = gflare_ramp(&spot[1], 0.0, true, &mut rng);
+        let probability = gflare_ramp(&spot[2], 0.0, true, &mut rng);
+        let mut cumulative = 0.0;
+        let total: f64 = probability.iter().map(|p| f64::from(p[0])).sum::<f64>().max(1.0);
+        let chance: Vec<f64> = probability.iter().map(|p| { cumulative += f64::from(p[0]); cumulative / total }).collect();
+        let vangle = vangle.to_radians();
+        let spot_radius = radius * number(&spot[3]) / 100.0;
+        let length = radius * vlength / 100.0;
+        let spots = (0..30)
+            .map(|_| {
+                let at = chance.iter().position(|&c| c >= rng.unit()).unwrap_or(GFLARE_SAMPLES - 1);
+                let pos = (at as f64 - GFLARE_SAMPLES as f64 / 2.0) / GFLARE_SAMPLES as f64;
+                (center.0 + vangle.cos() * length * pos, center.1 - vangle.sin() * length * pos, (f64::from(size[at][0]) / 255.0).powi(5) * spot_radius)
+            })
+            .collect();
+        let sides = number(&spot[7]);
+        Some(Self {
+            opacity,
+            mode,
+            glow: glow_ramps,
+            rays: rays_ramps,
+            sflare,
+            glow_radius: radius * number(&glow[3]) / 100.0,
+            glow_rotation: (rotation + number(&glow[4])).to_radians(),
+            rays_radius: radius * number(&rays[3]) / 100.0,
+            rays_rotation: (rotation + number(&rays[4])).to_radians(),
+            spikes: number(&rays[6]).max(1.0),
+            thinness: (number(&rays[7]) / 100.0).ln() / 0.8f64.ln(),
+            spots,
+            sflare_rotation: (rotation + number(&spot[5])).to_radians(),
+            polygon: (spot[6] == "POLYGON").then(|| std::f64::consts::TAU / (2.0 * sides.max(1.0))),
+            center,
+            vangle,
+        })
+    }
+
+    fn pixel(&self, x: f64, y: f64, mut out: [u8; 4]) -> [u8; 4] {
+        let (dx, dy) = (x - self.center.0, y - self.center.1);
+        let distance = dx.hypot(dy);
+        let angle_at = |turn: f64| (((-dy).atan2(dx) + turn) / std::f64::consts::TAU).rem_euclid(1.0);
+        let product = |a: u8, b: u8| (u32::from(a) * u32::from(b) / 255) as u8;
+        if distance <= self.glow_radius + 0.1 {
+            let angle = angle_at(self.glow_rotation);
+            let radius = distance / self.glow_radius / (f64::from(gflare_sample(&self.glow[2], angle)[0]) / 255.0 + 0.0001);
+            if (0.0..=1.0).contains(&radius) {
+                let (r, a) = (gflare_sample(&self.glow[0], radius), gflare_sample(&self.glow[1], angle));
+                out = gflare_paint(out, std::array::from_fn(|i| product(r[i], a[i])), self.opacity[0], self.mode[0]);
+            }
+        }
+        if distance <= self.rays_radius + 0.1 {
+            let angle = angle_at(self.rays_rotation);
+            let half = 1.0 / (2.0 * self.spikes);
+            let spike = angle - angle % (half * 2.0) + half;
+            let fraction = (angle - spike) / half;
+            let intensity = (1.0 - fraction.abs()).max(0.0).powf(self.thinness);
+            let radius = distance / self.rays_radius / (f64::from(gflare_sample(&self.rays[2], spike)[0]) / 255.0 + 0.0001);
+            if (0.0..=1.0).contains(&radius) {
+                let (r, a) = (gflare_sample(&self.rays[0], radius), gflare_sample(&self.rays[1], spike));
+                let mut ray: [u8; 4] = std::array::from_fn(|i| product(r[i], a[i]));
+                ray[3] = (intensity * f64::from(r[3]) * f64::from(a[3]) / 255.0) as u8;
+                out = gflare_paint(out, ray, self.opacity[1], self.mode[1]);
+            }
+        }
+        for &(sx, sy, size) in &self.spots {
+            let (dx, dy) = (x - sx, y - sy);
+            if dx.abs() > size + 1.0 || dy.abs() > size + 1.0 {
+                continue;
+            }
+            let mut radius = dx.hypot(dy) / size;
+            if let Some(half) = self.polygon {
+                let angle = (-dy).atan2(dx) - self.vangle + self.sflare_rotation;
+                radius *= (angle.rem_euclid(half * 2.0) - half).cos() / half.cos();
+            }
+            if (0.0..=1.0).contains(&radius) {
+                out = gflare_paint(out, gflare_sample(&self.sflare, radius), self.opacity[2], self.mode[2]);
+            }
+        }
+        out
+    }
+}
+
+fn gradient_flare(args: &Args) -> TileFn {
+    let args = args.clone();
+    planar(move |img, w, h| {
+        let n = |name: &str, d: f64| arg(&args, name, d);
+        let text = GFLARES[(n("gflare", 0.0) as usize).min(GFLARES.len() - 1)].1;
+        let center = (n("center-x", 50.0) / 100.0 * w as f64, n("center-y", 50.0) / 100.0 * h as f64);
+        let Some(flare) = Flare::new(text, center, n("radius", 100.0), n("rotation", 0.0), n("hue", 0.0), n("vector-angle", 60.0), n("vector-length", 400.0)) else { return };
+        for (i, p) in img.iter_mut().enumerate() {
+            *p = flare.pixel((i % w) as f64, (i / w) as f64, *p);
+        }
+    })
+}
+
+fn register_gradient_flare(r: &mut gimp_engine::ProcedureRegistry) {
+    let params = vec![
+        int_param("gflare", "Flare", 0, (0.0, (GFLARES.len() - 1) as f64)),
+        float_param("center-x", "Center X (%)", 50.0, (-100.0, 200.0)),
+        float_param("center-y", "Center Y (%)", 50.0, (-100.0, 200.0)),
+        float_param("radius", "Radius", 100.0, (1.0, 2000.0)),
+        float_param("rotation", "Rotation", 0.0, (0.0, 360.0)),
+        float_param("hue", "Hue rotation", 0.0, (0.0, 360.0)),
+        float_param("vector-angle", "Vector angle", 60.0, (0.0, 360.0)),
+        float_param("vector-length", "Vector length", 400.0, (0.0, 1000.0)),
+    ];
+    let mut info = info("gimp:gradient-flare", &["Light and Shadow", "Gradient Flare"], params);
+    info.effect_capable = false;
+    r.register(Arc::new(PluginProc { info, build: gradient_flare })).expect("unique");
 }
 
 #[cfg(test)]

@@ -14384,6 +14384,7 @@ fn filters_entries() -> Vec<Entry> {
                 generic_filter("gimp:bloom", &[]),
                 generic_filter("gimp:supernova", &[]),
                 generic_filter("gimp:lens-flare", &[]),
+                generic_filter("gimp:gradient-flare", &[("gflare", &["Default", "Bright Star", "Classic", "Distant Sun", "GFlare 101", "GFlare 102", "Hidden Planet"])]),
                 generic_filter("gimp:sparkle", &[("color-type", &["Natural color", "Foreground color", "Background color"])]),
                 color_filter("Vignette", "vignette", "gimp:vignette", &[
                     ("radius", "Radius", 1.2, (0.0, 3.0)),

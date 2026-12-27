@@ -199,3 +199,20 @@ fn flame_is_repeatable_per_seed() {
     assert_eq!(draw(1), draw(1));
     assert_ne!(draw(1), draw(2));
 }
+
+/// 每個內建光暈都解析得出來,中心比原本的黑底亮。
+#[test]
+fn every_builtin_flare_brightens_its_centre() {
+    let black = gimp_engine::Rgba { r: 0.0, g: 0.0, b: 0.0, a: 1.0 };
+    let s = Session::new_blank((64, 64), Resolution::default(), Unit::Pixel, Some(black), PixelFormat::RGBA8, ColorSpace::SRGB, None);
+    let doc = s.doc_id();
+    let layer = s.engine().document(doc).unwrap().layers[0].id;
+    for flare in 0..7 {
+        let call = gimp_engine::ProcedureCall::new("gimp:gradient-flare").arg("gflare", gimp_engine::Value::Int(flare)).arg("radius", gimp_engine::Value::Float(30.0));
+        s.engine().execute(gimp_engine::Command::ApplyFilter { doc, layer, filter: call, region: None }).unwrap();
+        let px = s.engine().flatten(doc).unwrap().data;
+        let p = &px[(33 * 64 + 34) * 4..][..3];
+        assert!(p.iter().any(|&v| v > 20), "flare {flare}: {p:?}");
+        s.engine().undo(doc).unwrap();
+    }
+}

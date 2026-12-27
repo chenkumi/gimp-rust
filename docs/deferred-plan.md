@@ -205,5 +205,5 @@
 - [x] 3-72 Fractal Explorer(P3・L) — Filters › Render;沒有參數檔與預覽介面
 - [x] 3-73 IFS Fractal(P3・L) — Filters › Render;沒有拖曳編輯器,最多 4 個元素用數字調整,只有簡單上色
 - [ ] 3-74 Gfig(P3・L)
-- [ ] 3-75 Gradient Flare(P3・L)
+- [x] 3-75 Gradient Flare(P3・L) — Filters › Light and Shadow;只能選 GIMP 隨附的 7 個光暈,沒有編輯器與超取樣
 - [ ] 3-91 Image Map(P3・L)
