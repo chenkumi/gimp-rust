@@ -5,20 +5,21 @@
 //! (輪廓點直接取色差;輪廓要全部在底圖上);在 `R'G'B'A float` 計算,輪廓內一律不透明。
 //! GIMP 端是 `app/tools/gimpseamlessclonetool.c`。
 //!
-//! 未對齊:GEGL 在輪廓內做 Delaunay 細分後線性內插;這裡用 8 px 方格(整格在內部才內插,其餘逐點計算)。
-//! `max-refine-scale` 因此沒有作用,不提供。
+//! 內部的網格同 `gegl_sc_make_fine_mesh`:輪廓的受限 Delaunay 三角化加 Ruppert 細分(最小角 30°,最多加
+//! `max-refine-scale × 輪廓點數` 個頂點),頂點算均值座標、三角形內線性內插。三角化用 `spade`(GEGL 用 poly2tri-c,
+//! 插入頂點的順序不同,網格不逐點相同)。
 
 use std::collections::HashMap;
 use std::sync::{Arc, Mutex};
 
 use gimp_engine::{EngineError, Point, Rect, Result};
+use spade::{AngleLimit, ConstrainedDelaunayTriangulation, Point2, RefinementParameters, Triangulation};
 
 use crate::clone::{perceptual, read, store};
 use crate::selection::Selection;
 use crate::state::{Layer, STORE_TILE};
 
 const BASE_POINTS: usize = 16;
-const CELL: i32 = 8;
 /// 北起順時針的八個方向。
 const STEPS: [(i32, i32); 8] = [(0, -1), (1, -1), (1, 0), (1, 1), (0, 1), (-1, 1), (-1, 0), (-1, -1)];
 
@@ -30,10 +31,10 @@ pub(crate) struct Context {
     h: i32,
     inside: Vec<bool>,
     outline: Vec<(i32, i32)>,
-    /// 像素索引 → 權重。
-    samples: HashMap<usize, Weights>,
-    /// 整格在內部的方格(左上角),內部用四角雙線性內插。
-    cells: Vec<(i32, i32)>,
+    /// 網格頂點的權重。
+    vertices: Vec<Weights>,
+    /// 輪廓內(不含輪廓)的像素:所在三角形的三個頂點與重心座標。
+    pixels: Vec<(usize, [u32; 3], [f32; 3])>,
 }
 
 fn find_outline(w: i32, h: i32, opaque: impl Fn(i32, i32) -> bool) -> Result<Vec<(i32, i32)>> {
@@ -64,9 +65,8 @@ fn find_outline(w: i32, h: i32, opaque: impl Fn(i32, i32) -> bool) -> Result<Vec
 }
 
 /// `gegl_sc_sample_list_compute` 與 `gegl_sc_compute_sample_list_weights`。
-fn weights(outline: &[(i32, i32)], x: i32, y: i32) -> Weights {
+fn weights(outline: &[(i32, i32)], px: f64, py: f64) -> Weights {
     let n = outline.len();
-    let (px, py) = (x as f64, y as f64);
     let point = |i: usize| (outline[i % n].0 as f64, outline[i % n].1 as f64);
     let arm = |i: usize| {
         let (qx, qy) = point(i);
@@ -112,7 +112,7 @@ fn weights(outline: &[(i32, i32)], x: i32, y: i32) -> Weights {
 }
 
 impl Context {
-    fn new(w: i32, h: i32, pixels: &[[f32; 4]]) -> Result<Self> {
+    fn new(w: i32, h: i32, pixels: &[[f32; 4]], refine: u32) -> Result<Self> {
         let outline = find_outline(w, h, |x, y| pixels[(y * w + x) as usize][3] >= 0.5)?;
         // 從外圍(多墊一圈)淹水,淹不到的就是輪廓圍住的部分。
         let (bw, bh) = (w + 2, h + 2);
@@ -138,43 +138,52 @@ impl Context {
         for &(x, y) in &outline {
             edge[(y * w + x) as usize] = true;
         }
-        let interior = |x: i32, y: i32| x < w && y < h && inside[(y * w + x) as usize] && !edge[(y * w + x) as usize];
-        let mut wanted = vec![false; inside.len()];
-        let mut cells = Vec::new();
-        for cy in (0..h).step_by(CELL as usize) {
-            for cx in (0..w).step_by(CELL as usize) {
-                if (0..=CELL).all(|dy| (0..=CELL).all(|dx| interior(cx + dx, cy + dy))) {
-                    cells.push((cx, cy));
-                    for (dx, dy) in [(0, 0), (CELL, 0), (0, CELL), (CELL, CELL)] {
-                        wanted[((cy + dy) * w + cx + dx) as usize] = true;
-                    }
-                }
-            }
-        }
-        let mut covered = vec![false; inside.len()];
-        for &(cx, cy) in &cells {
-            for y in cy..cy + CELL {
-                for x in cx..cx + CELL {
-                    covered[(y * w + x) as usize] = true;
-                }
-            }
-        }
-        for i in 0..inside.len() {
-            wanted[i] |= inside[i] && !edge[i] && !covered[i];
-        }
-        let todo: Vec<usize> = (0..wanted.len()).filter(|&i| wanted[i]).collect();
+        let (positions, faces) = mesh(&outline, refine)?;
         let threads = std::thread::available_parallelism().map_or(1, |n| n.get());
-        let samples = std::thread::scope(|s| {
-            let jobs: Vec<_> = todo
-                .chunks(todo.len().div_ceil(threads).max(1))
+        let vertices = std::thread::scope(|s| {
+            let jobs: Vec<_> = positions
+                .chunks(positions.len().div_ceil(threads).max(1))
                 .map(|chunk| {
                     let outline = &outline;
-                    s.spawn(move || chunk.iter().map(|&i| (i, weights(outline, i as i32 % w, i as i32 / w))).collect::<Vec<_>>())
+                    s.spawn(move || chunk.iter().map(|p| weights(outline, p.0, p.1)).collect::<Vec<_>>())
                 })
                 .collect();
             jobs.into_iter().flat_map(|j| j.join().expect("weights")).collect()
         });
-        Ok(Self { w, h, inside, outline, samples, cells })
+        let mut wanted: Vec<bool> = inside.iter().zip(&edge).map(|(&i, &e)| i && !e).collect();
+        let mut located = Vec::new();
+        for face in faces {
+            let [a, b, c] = face.map(|i| positions[i as usize]);
+            let area = (b.0 - a.0) * (c.1 - a.1) - (b.1 - a.1) * (c.0 - a.0);
+            if area == 0.0 {
+                continue;
+            }
+            let (x0, x1) = (a.0.min(b.0).min(c.0).ceil().max(0.0) as i32, a.0.max(b.0).max(c.0).floor().min((w - 1) as f64) as i32);
+            let (y0, y1) = (a.1.min(b.1).min(c.1).ceil().max(0.0) as i32, a.1.max(b.1).max(c.1).floor().min((h - 1) as f64) as i32);
+            for y in y0..=y1 {
+                for x in x0..=x1 {
+                    let i = (y * w + x) as usize;
+                    if !wanted[i] {
+                        continue;
+                    }
+                    let (px, py) = (x as f64, y as f64);
+                    let u = ((b.0 - px) * (c.1 - py) - (b.1 - py) * (c.0 - px)) / area;
+                    let v = ((c.0 - px) * (a.1 - py) - (c.1 - py) * (a.0 - px)) / area;
+                    if u >= -1e-9 && v >= -1e-9 && u + v <= 1.0 + 1e-9 {
+                        wanted[i] = false;
+                        located.push((i, face, [u as f32, v as f32, (1.0 - u - v) as f32]));
+                    }
+                }
+            }
+        }
+        // 網格沒蓋到的像素(輪廓自我接觸時約束邊會缺)直接用自己的權重。
+        let mut vertices: Vec<Weights> = vertices;
+        for i in (0..wanted.len()).filter(|&i| wanted[i]) {
+            let k = vertices.len() as u32;
+            vertices.push(weights(&outline, (i as i32 % w) as f64, (i as i32 / w) as f64));
+            located.push((i, [k; 3], [1.0, 0.0, 0.0]));
+        }
+        Ok(Self { w, h, inside, outline, vertices, pixels: located })
     }
 
     /// 每個內部像素的色差;`below(x, y)` 是輪廓點下面的底圖顏色(貼上圖座標),超出底圖回傳 `None`。
@@ -191,36 +200,55 @@ impl Context {
         for (&(x, y), d) in self.outline.iter().zip(&boundary) {
             diff[(y * w + x) as usize] = *d;
         }
-        for (&i, list) in &self.samples {
-            let mut sum = [0.0; 3];
-            for &(k, weight) in list {
-                for c in 0..3 {
-                    sum[c] += boundary[k as usize][c] * weight;
+        let values: Vec<[f32; 3]> = self
+            .vertices
+            .iter()
+            .map(|list| {
+                let mut sum = [0.0; 3];
+                for &(k, weight) in list {
+                    for c in 0..3 {
+                        sum[c] += boundary[k as usize][c] * weight;
+                    }
                 }
-            }
-            diff[i] = sum;
-        }
-        for &(cx, cy) in &self.cells {
-            let corner = |dx: i32, dy: i32| diff[((cy + dy) * w + cx + dx) as usize];
-            let [a, b, c, d] = [corner(0, 0), corner(CELL, 0), corner(0, CELL), corner(CELL, CELL)];
-            for dy in 0..CELL {
-                for dx in 0..CELL {
-                    let (u, v) = (dx as f32 / CELL as f32, dy as f32 / CELL as f32);
-                    diff[((cy + dy) * w + cx + dx) as usize] = std::array::from_fn(|k| (a[k] * (1.0 - u) + b[k] * u) * (1.0 - v) + (c[k] * (1.0 - u) + d[k] * u) * v);
-                }
-            }
+                sum
+            })
+            .collect();
+        for &(i, face, bary) in &self.pixels {
+            diff[i] = std::array::from_fn(|c| (0..3).map(|k| values[face[k] as usize][c] * bary[k]).sum());
         }
         Some(diff)
     }
 }
 
-/// 上一次貼上圖的輪廓與權重(依貼上圖層的世代);拖曳時只有色差要重算。
-static CACHE: Mutex<Option<(u64, Arc<(Context, Vec<[f32; 4]>)>)>> = Mutex::new(None);
+/// 輪廓的受限 Delaunay 三角化與細分:回傳頂點位置與三角形。
+fn mesh(outline: &[(i32, i32)], refine: u32) -> Result<(Vec<(f64, f64)>, Vec<[u32; 3]>)> {
+    let failed = |_| EngineError::NotAllowed("the outline cannot be triangulated".into());
+    let mut cdt = ConstrainedDelaunayTriangulation::<Point2<f64>>::new();
+    let handles = outline.iter().map(|&(x, y)| cdt.insert(Point2::new(x as f64, y as f64))).collect::<std::result::Result<Vec<_>, _>>().map_err(failed)?;
+    for (i, &from) in handles.iter().enumerate() {
+        let to = handles[(i + 1) % handles.len()];
+        // 斜向的像素鏈可能交叉:交叉的那條不加約束。
+        if from != to && cdt.can_add_constraint(from, to) {
+            cdt.add_constraint(from, to);
+        }
+    }
+    cdt.refine(
+        RefinementParameters::<f64>::new()
+            .exclude_outer_faces(true)
+            .with_angle_limit(AngleLimit::from_deg(30.0))
+            .with_max_additional_vertices(refine as usize * outline.len()),
+    );
+    let positions = cdt.vertices().map(|v| (v.position().x, v.position().y)).collect();
+    let faces = cdt.inner_faces().map(|f| f.vertices().map(|v| v.fix().index() as u32)).collect();
+    Ok((positions, faces))
+}
 
-fn prepared(paste: &Layer) -> Result<Arc<(Context, Vec<[f32; 4]>)>> {
+/// 上一次貼上圖的輪廓、網格與權重(依貼上圖層的世代與細分程度);拖曳時只有色差要重算。
+static CACHE: Mutex<Option<((u64, u32), Arc<(Context, Vec<[f32; 4]>)>)>> = Mutex::new(None);
+
+fn prepared(paste: &Layer, refine: u32) -> Result<Arc<(Context, Vec<[f32; 4]>)>> {
     let mut cache = CACHE.lock().unwrap();
-    if let Some((key, data)) = cache.as_ref().filter(|(k, _)| *k == paste.generation) {
-        debug_assert_eq!(*key, paste.generation);
+    if let Some((_, data)) = cache.as_ref().filter(|(k, _)| *k == (paste.generation, refine)) {
         return Ok(data.clone());
     }
     let (w, h, bpp) = (paste.size.w as i32, paste.size.h as i32, paste.bpp);
@@ -232,14 +260,14 @@ fn prepared(paste: &Layer) -> Result<Arc<(Context, Vec<[f32; 4]>)>> {
             perceptual(&px[..bpp], paste.raw)
         })
         .collect();
-    let data = Arc::new((Context::new(w, h, &pixels)?, pixels));
-    *cache = Some((paste.generation, data.clone()));
+    let data = Arc::new((Context::new(w, h, &pixels, refine)?, pixels));
+    *cache = Some(((paste.generation, refine), data.clone()));
     Ok(data)
 }
 
 /// 把 `paste` 置中在文件座標 `center`,無縫貼到 `layer` 上(限圖層範圍與選取)。回傳改動的文件矩形。
-pub(crate) fn apply(layer: &mut Layer, paste: &Layer, center: Point, selection: Option<&Selection>) -> Result<Rect> {
-    let data = prepared(paste)?;
+pub(crate) fn apply(layer: &mut Layer, paste: &Layer, center: Point, refine: u32, selection: Option<&Selection>) -> Result<Rect> {
+    let data = prepared(paste, refine)?;
     let (context, pixels) = &*data;
     let (w, h, bpp, raw, off) = (context.w, context.h, layer.bpp, layer.raw, layer.offset);
     // 貼上圖左上角(圖層座標)。
@@ -304,9 +332,12 @@ mod tests {
     fn a_flat_paste_takes_the_colour_around_it() {
         // 貼上圖全是 0.2,底圖全是 0.7:輪廓色差到處都是 0.5,內部(含內插格)也是。
         let pixels = vec![[0.2, 0.2, 0.2, 1.0]; 40 * 30];
-        let context = Context::new(40, 30, &pixels).unwrap();
+        let context = Context::new(40, 30, &pixels, 5).unwrap();
         assert_eq!(context.outline.len(), 2 * (40 + 30) - 4);
-        assert!(!context.cells.is_empty());
+        // 每個內部像素都有三角形;細分讓頂點比輪廓多,關掉細分就沒有多的頂點。
+        assert_eq!(context.pixels.len(), 38 * 28);
+        assert!(context.vertices.len() > context.outline.len());
+        assert_eq!(Context::new(40, 30, &pixels, 0).unwrap().vertices.len(), context.outline.len());
         let diff = context.differences(&pixels, |_, _| Some([0.7, 0.7, 0.7, 1.0])).unwrap();
         assert!(diff.iter().all(|d| (d[0] - 0.5).abs() < 1e-4));
         assert!(context.differences(&pixels, |x, _| (x > 0).then_some([0.7; 4])).is_none());
@@ -314,6 +345,6 @@ mod tests {
 
     #[test]
     fn transparent_paste_is_refused() {
-        assert!(Context::new(8, 8, &[[0.0; 4]; 64]).is_err());
+        assert!(Context::new(8, 8, &[[0.0; 4]; 64], 5).is_err());
     }
 }

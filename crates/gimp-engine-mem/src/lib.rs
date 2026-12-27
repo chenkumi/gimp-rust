@@ -2385,12 +2385,12 @@ impl MemTx {
             self.publish_preview();
             return Ok(CommandOutcome::default());
         }
-        if let Command::SeamlessClone { layer, center, .. } = &cmd {
+        if let Command::SeamlessClone { layer, center, refine, .. } = &cmd {
             let clip = clipboard::CLIPBOARD.lock().unwrap().clone().ok_or_else(|| EngineError::NotAllowed("the clipboard is empty".into()))?;
             let paste = clip.layers.first().ok_or_else(|| EngineError::NotAllowed("the clipboard is empty".into()))?;
             let selection = work.state.selection.clone();
             let target = work.state.layer_mut(*layer).ok_or(EngineError::LayerNotFound(self.slot.id, *layer))?;
-            let rect = seamless::apply(target, paste, *center, selection.as_deref())?;
+            let rect = seamless::apply(target, paste, *center, *refine, selection.as_deref())?;
             work.edited = true;
             work.mark_dirty(rect);
             self.publish_preview();

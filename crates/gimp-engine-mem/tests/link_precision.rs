@@ -52,7 +52,7 @@ fn deformations_work_on_float_layers() {
     let dest = cage.iter().map(|&(x, y)| (x + 4.0, y)).collect();
     e.execute(Command::CageTransform { doc, layer, source: cage, dest, fill: true }).unwrap();
     e.execute(Command::Copy { doc, layer }).unwrap();
-    e.execute(Command::SeamlessClone { doc, layer, center: gimp_engine::Point { x: 32, y: 32 } }).unwrap();
+    e.execute(Command::SeamlessClone { doc, layer, center: gimp_engine::Point { x: 32, y: 32 }, refine: 5 }).unwrap();
     let flat = e.flatten(doc).unwrap().data;
     let at = (32 * 64 + 40) * 16;
     let red = f32::from_le_bytes(flat[at..at + 4].try_into().unwrap());

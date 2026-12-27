@@ -4,10 +4,11 @@
 //! pointer, a drag inside its rectangle moves it, Enter or leaving the tool commits, Escape drops it. The pixels are
 //! made by the engine (`Command::SeamlessClone`), live while dragging.
 
-use gimp_engine::{Command, Point};
+use gimp_engine::extension::{ParamSpec, ParamType};
+use gimp_engine::{Command, Point, Value};
 
 use crate::tool::{
-    Action, ControlAction, ControlReason, CursorHint, Key, KeyEvent, Overlay, OverlayShape, OverlayStyle,
+    OptionScope, OptionWidget, ToolOptionSpec, Action, ControlAction, ControlReason, CursorHint, Key, KeyEvent, Overlay, OverlayShape, OverlayStyle,
     PointerEvent, PointerPhase, Tool, ToolEnv, ToolEvent, ToolId, ToolInfo, ToolOutput, ToolTraits,
 };
 
@@ -22,7 +23,14 @@ pub fn seamless_info() -> ToolInfo {
         group: "Paint".into(),
         icon: "seamless-clone".into(),
         shortcut: None,
-        options: vec![],
+        // `gimpseamlesscloneoptions.c`:max-refine-scale 0–50,預設 5。
+        options: vec![ToolOptionSpec {
+            param: ParamSpec { name: "max-refine-scale".into(), label: "Refinement scale".into(), ty: ParamType::Int, default: Some(Value::Int(5)), range: Some((0.0, 50.0)) },
+            group: LABEL.into(),
+            widget: OptionWidget::Slider,
+            scope: OptionScope::PerTool,
+            when: vec![],
+        }],
         traits: ToolTraits::default(),
     }
 }
@@ -50,7 +58,8 @@ impl SeamlessTool {
 
     fn preview(&self, env: &ToolEnv) -> Vec<Action> {
         let Some((layer, (x, y))) = self.placed else { return vec![] };
-        let command = Command::SeamlessClone { doc: env.doc, layer, center: Point { x, y } };
+        let refine = env.options.int("max-refine-scale").map_or(5, |v| v.clamp(0, 50) as u32);
+        let command = Command::SeamlessClone { doc: env.doc, layer, center: Point { x, y }, refine };
         vec![Action::PreviewCommand { label: LABEL.into(), command: Some(command) }]
     }
 

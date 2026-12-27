@@ -1240,7 +1240,7 @@ pub enum Command {
     PasteInto { doc: DocId, in_place: bool },
     /// Seamless Clone(`gimpseamlessclonetool.c` + GEGL `seamless-clone`):剪貼簿置中在 `center`(文件座標),
     /// 色調沿輪廓對齊底圖後貼進 `layer`;限圖層範圍與選取。
-    SeamlessClone { doc: DocId, layer: LayerId, center: Point },
+    SeamlessClone { doc: DocId, layer: LayerId, center: Point, refine: u32 },
     /// N 點變形(`gimpnpointdeformationtool.c`):清空圖層後依 `quads` 貼回,限選取。
     MeshWarp { doc: DocId, layer: LayerId, quads: std::sync::Arc<Vec<MeshQuad>> },
     /// 籠形變形(`gimpcagetool.c`):`source` 圍起的部分依 `dest` 變形(圖層座標,頂點一一對應);
