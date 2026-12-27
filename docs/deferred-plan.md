@@ -185,16 +185,16 @@
 ## D11 外掛濾鏡(演算法類)
 
 - [ ] 3-57 Curve Bend(P3・M)
-- [ ] 3-58 Pagecurl(P3・M)
-- [ ] 3-59 Sparkle(P3・M)
-- [ ] 3-60 Depth Merge(P3・M)
+- [x] 3-58 Pagecurl(P3・M) — Filters › Distorts › Page curl
+- [x] 3-59 Sparkle(P3・M) — 沒有預覽圖示;亂數用 seed
+- [x] 3-60 Depth Merge(P3・M) — Filters › Combine
 - [ ] 3-61 Map Object(P3・M)
-- [ ] 3-62 Van Gogh (LIC)(P3・M)
-- [ ] 3-63 Contact Sheet(P3・M)
-- [ ] 3-64 Render Font Map(P3・M)
-- [ ] 3-65 Custom Gradient(P3・M)
+- [x] 3-62 Van Gogh (LIC)(P3・M) — 沒指定效果圖時用目標圖層
+- [ ] 3-63 〔不做〕Contact Sheet(P3・M) — GIMP 的 Contact Sheet 在 script-fu 的 test 目錄,不是給使用者的功能
+- [x] 3-64 Render Font Map(P3・M) — 字型面板的 Render font map;篩選是子字串(GIMP 是 regexp)
+- [x] 3-65 Custom Gradient(P3・M) — 漸層面板的 Custom gradient image
 - [ ] 3-66 CML Explorer(P3・M)
-- [ ] 3-67 Qbist(P3・M)
+- [x] 3-67 Qbist(P3・M) — 圖樣用 seed 換;九宮格變化與 .qbe 存讀沒做
 - [ ] 3-68 Sphere Designer(P3・M)
 - [ ] 3-69 Spyrogimp(P3・M)
 

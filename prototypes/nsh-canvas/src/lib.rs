@@ -13653,6 +13653,22 @@ fn decor_entries() -> Vec<Entry> {
     ]
 }
 
+/// Filters > Distorts > Page Curl (`pagecurl.c`).
+fn page_curl_entry() -> Entry {
+    let choice = |title: &str, key: &'static str, labels: &[&str]| Entry::Sub(title.into(), stroke_choices_for("pagecurl", key, labels));
+    Entry::Sub("Page curl".into(), vec![
+        choice("Location", "edge", &["Lower right", "Lower left", "Upper left", "Upper right"]),
+        choice("Orientation", "orientation", &["Vertical", "Horizontal"]),
+        choice("Colors", "colors", &["Foreground / background", "Current gradient", "Current gradient (reversed)"]),
+        menu_switch("pagecurl", "shade", "Shade under curl", true),
+        menu_number("pagecurl", "opacity", "Opacity", 0.0, (0.0, 1.0)),
+        entry("Curl", || {
+            let v = |key, default: f64| color_value("pagecurl", key, default);
+            run_script(Script::PageCurl { edge: v("edge", 0.0) as u32, horizontal: v("orientation", 0.0) > 0.0, shade: v("shade", 1.0) > 0.0, opacity: v("opacity", 0.0), colors: v("colors", 0.0) as u32 });
+        }),
+    ])
+}
+
 /// Filters > Map > Tile; a size of 0 means the current image size.
 fn tile_entry() -> Entry {
     Entry::Sub("Tile".into(), vec![
@@ -14174,6 +14190,7 @@ fn filters_entries() -> Vec<Entry> {
             vec![
                 generic_filter("gimp:kaleidoscope", &[]),
                 generic_filter("gimp:lens-distortion", &[]),
+                page_curl_entry(),
                 generic_filter("gimp:apply-lens", &[]),
                 generic_filter("gimp:engrave", &[]),
                 generic_filter("gimp:newsprint", &[("color-model", &["White on Black", "Black on White", "RGB", "CMYK"]), ("pattern", &["Line", "Circle", "Diamond", "PSSquare", "Cross"]), ("pattern2", &["Line", "Circle", "Diamond", "PSSquare", "Cross"]), ("pattern3", &["Line", "Circle", "Diamond", "PSSquare", "Cross"]), ("pattern4", &["Line", "Circle", "Diamond", "PSSquare", "Cross"])]),
@@ -14322,7 +14339,8 @@ fn filters_entries() -> Vec<Entry> {
             generic_filter("gegl:grid", &[]),
             difference_clouds_entry(),
         ]),
-        Entry::Sub("Artistic".to_owned(), vec![generic_filter("gimp:oilify", &[]), generic_filter("gimp:cartoon", &[]), generic_filter("gimp:cubism", &[]), generic_filter("gimp:softglow", &[]), generic_filter("gimp:photocopy", &[]), generic_filter("gimp:apply-canvas", &[("direction", &["Top-right", "Top-left", "Bottom-left", "Bottom-right"])]), generic_filter("gimp:tile-glass", &[]), generic_filter("gimp:slic", &[]), generic_filter("gimp:waterpixels", &[("fill", &["Average", "Random"])])]),
+        Entry::Sub("Combine".to_owned(), vec![generic_filter("gimp:depth-merge", &[])]),
+        Entry::Sub("Artistic".to_owned(), vec![generic_filter("gimp:van-gogh-lic", &[("effect-channel", &["Hue", "Saturation", "Brightness"]), ("effect-operator", &["Derivative", "Gradient"]), ("effect-convolve", &["With white noise", "With source image"])]), generic_filter("gimp:oilify", &[]), generic_filter("gimp:cartoon", &[]), generic_filter("gimp:cubism", &[]), generic_filter("gimp:softglow", &[]), generic_filter("gimp:photocopy", &[]), generic_filter("gimp:apply-canvas", &[("direction", &["Top-right", "Top-left", "Bottom-left", "Bottom-right"])]), generic_filter("gimp:tile-glass", &[]), generic_filter("gimp:slic", &[]), generic_filter("gimp:waterpixels", &[("fill", &["Average", "Random"])])]),
         Entry::Sub("Map".to_owned(), vec![
             generic_filter("gimp:bump-map", &[("type", &["Linear", "Spherical", "Sinusoidal"])]),
             generic_filter("gimp:lighting-effects", &[("light-type", &["None", "Directional", "Point"]), ("bumpmap-type", &["Linear", "Logarithmic", "Sinusoidal", "Spherical"])]),

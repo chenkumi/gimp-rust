@@ -24,3 +24,31 @@ fn font_map_stacks_one_line_per_font() {
     assert!(info.layers.len() >= 3);
     assert!(info.size.w > 20 && info.size.h > 48);
 }
+
+/// 捲頁畫在新圖層,原圖層捲起的角落變透明。
+#[test]
+fn page_curl_adds_a_layer_and_clears_the_corner() {
+    let white = gimp_engine::Rgba { r: 1.0, g: 1.0, b: 1.0, a: 1.0 };
+    let s = Session::new_blank((100, 80), Resolution::default(), Unit::Pixel, Some(white), PixelFormat::RGBA8, ColorSpace::SRGB, None);
+    assert!(s.run_script(Script::PageCurl { edge: 0, horizontal: false, shade: true, opacity: 0.0, colors: 0 }).is_empty());
+    let layers = &s.engine().document(s.doc_id()).unwrap().layers;
+    assert_eq!(layers.len(), 2);
+    s.engine().execute(gimp_engine::Command::SetLayer { doc: s.doc_id(), layer: layers[0].id, patch: gimp_engine::command::LayerPatch { visible: Some(false), ..Default::default() } }).unwrap();
+    let px = s.engine().flatten(s.doc_id()).unwrap().data;
+    let alpha = |x: usize, y: usize| px[(y * 100 + x) * 4 + 3];
+    assert_eq!((alpha(99, 79), alpha(0, 0)), (0, 255));
+}
+
+/// Van Gogh (LIC) 與 Depth Merge 以預設值可執行。
+#[test]
+fn layered_plugins_run_with_their_defaults() {
+    let grey = gimp_engine::Rgba { r: 0.5, g: 0.5, b: 0.5, a: 1.0 };
+    let s = Session::new_blank((32, 24), Resolution::default(), Unit::Pixel, Some(grey), PixelFormat::RGBA8, ColorSpace::SRGB, None);
+    let doc = s.doc_id();
+    let layer = s.engine().document(doc).unwrap().layers[0].id;
+    for name in ["gimp:van-gogh-lic", "gimp:depth-merge"] {
+        s.engine().execute(gimp_engine::Command::ApplyFilter { doc, layer, filter: gimp_engine::ProcedureCall::new(name), region: None }).unwrap();
+    }
+    // 沒指定任何來源:不透明黑。
+    assert_eq!(&s.engine().flatten(doc).unwrap().data[..4], [0, 0, 0, 255]);
+}

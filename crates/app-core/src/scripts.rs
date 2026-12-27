@@ -72,6 +72,8 @@ pub enum Script {
     Tile { width: u32, height: u32, new_image: bool },
     /// `script-fu-gradient-example`(Custom Gradient):新影像,棋盤底上鋪目前的漸層。
     GradientExample { width: u32, height: u32, reverse: bool },
+    /// `pagecurl.c`。`edge`:0 右下、1 左下、2 左上、3 右上;`colors`:0 前景 / 背景、1 目前漸層、2 反向漸層。
+    PageCurl { edge: u32, horizontal: bool, shade: bool, opacity: f64, colors: u32 },
     /// `script-fu-font-map`(Render Font Map)。未對齊:`filter` 是不分大小寫的子字串(GIMP 是 regexp);每個標籤是一個文字圖層
     /// (GIMP 併成一個 Labels 圖層)。
     FontMap { text: String, use_name: bool, labels: bool, filter: String, size: u32, border: u32, active_colors: bool },
@@ -183,6 +185,7 @@ impl Session {
                 return self.maybe_on_copy(copy, |s| s.old_photo(defocus, border, sepia, mottle));
             }
             Script::Tile { width, height, new_image } => return self.tile(width, height, new_image),
+            Script::PageCurl { edge, horizontal, shade, opacity, colors } => self.page_curl(edge, horizontal, shade, opacity, colors)?,
             Script::GradientExample { width, height, reverse } => return self.gradient_example(width, height, reverse),
             Script::FontMap { text, use_name, labels, filter, size, border, active_colors } => return self.font_map(&text, use_name, labels, &filter, size, border, active_colors),
         }
@@ -681,6 +684,45 @@ impl Session {
     }
 
     /// `tile.c`: the image (or a new one) grows to `width × height`, filled with copies of the active layer.
+    fn page_curl(&self, edge: u32, horizontal: bool, shade: bool, opacity: f64, colors: u32) -> Result<()> {
+        let doc = self.0.doc;
+        let (info, layer) = self.active_info()?;
+        let bounds = Rect { x: layer.offset.x, y: layer.offset.y, w: layer.size.w, h: layer.size.h };
+        let s = info.selection_bounds.unwrap_or(bounds);
+        let (x0, y0) = (s.x.max(bounds.x), s.y.max(bounds.y));
+        let (x1, y1) = ((s.x + s.w as i32).min(bounds.x + bounds.w as i32), (s.y + s.h as i32).min(bounds.y + bounds.h as i32));
+        if x1 <= x0 || y1 <= y0 {
+            return Err(EngineError::NotAllowed("the selection does not overlap the layer".into()));
+        }
+        let fg = self.host().foreground();
+        let bg = self.host().background();
+        let gradient = self.host().gradient().unwrap_or_else(|| std::sync::Arc::new(gimp_engine::Gradient::fg_to_bg()));
+        let shape = |name: &str| ProcedureCall::new(name).arg("edge", Value::Int(i64::from(edge))).arg("orientation", Value::Int(i64::from(horizontal)));
+        let mut curl = shape("gimp:page-curl-layer").arg("shade", Value::Bool(shade)).arg("opacity", Value::Float(opacity)).arg("fg-color", Value::Color(fg)).arg("bg-color", Value::Color(bg));
+        if colors > 0 {
+            // `gimp_gradient_get_uniform_samples`:256 個等距取樣。
+            let samples = (0..256)
+                .flat_map(|i| {
+                    let t = f64::from(i) / 255.0;
+                    let c = gradient.color_at(t, colors == 2, fg, bg);
+                    [c.r, c.g, c.b, c.a].map(|v| Value::Float(f64::from(v)))
+                })
+                .collect();
+            curl = curl.arg("samples", Value::List(samples));
+        }
+        let clear = shape("gimp:page-curl-clear");
+        self.atomically("Page Curl", |tx| {
+            if !layer.has_alpha {
+                tx.execute(Command::AddAlphaChannel { doc, layer: layer.id })?;
+            }
+            let size = Size { w: (x1 - x0) as u32, h: (y1 - y0) as u32 };
+            let new = new_layer(tx, doc, "Curl Layer", LayerPosition::Above(layer.id), size, Point { x: x0, y: y0 }, 1.0, None)?;
+            tx.execute(Command::ApplyFilter { doc, layer: new, filter: curl, region: None })?;
+            tx.execute(Command::ApplyFilter { doc, layer: layer.id, filter: clear, region: None })?;
+            Ok(())
+        })
+    }
+
     fn gradient_example(&self, width: u32, height: u32, reverse: bool) -> Result<Vec<Session>> {
         let gradient = self.host().gradient().unwrap_or_else(|| std::sync::Arc::new(gimp_engine::Gradient::fg_to_bg()));
         // 分兩行:兩個 `host()` 鎖在同一個陳述式裡會互鎖。

@@ -115,16 +115,16 @@
 - [ ] Clothify(GIMP 另有 Clothify v2、Clothify v3 兩支腳本)(P3・M)
 - [ ] Weave(P3・M)
 - [ ] Curve Bend(P3・M)
-- [ ] Pagecurl(P3・M)
-- [ ] Sparkle(P3・M)
-- [ ] Depth Merge(P3・M)
+- [x] Pagecurl(P3・M) — Filters › Distorts › Page curl
+- [x] Sparkle(P3・M) — 沒有預覽圖示;亂數用 seed
+- [x] Depth Merge(P3・M) — Filters › Combine
 - [ ] Map Object(P3・M)
-- [ ] Van Gogh (LIC)(P3・M)
-- [ ] Contact Sheet(P3・M)
-- [ ] Render Font Map(P3・M)
-- [ ] Custom Gradient(P3・M)
+- [x] Van Gogh (LIC)(P3・M) — 沒指定效果圖時用目標圖層
+- [ ] Contact Sheet(P3・M) — 不做:GIMP 的 Contact Sheet 在 script-fu 的 test 目錄,不是給使用者的功能
+- [x] Render Font Map(P3・M) — 字型面板的 Render font map;篩選是子字串(GIMP 是 regexp)
+- [x] Custom Gradient(P3・M) — 漸層面板的 Custom gradient image
 - [ ] CML Explorer(P3・M)
-- [ ] Qbist(P3・M)
+- [x] Qbist(P3・M) — 圖樣用 seed 換;九宮格變化與 .qbe 存讀沒做
 - [ ] Sphere Designer(P3・M)
 - [ ] Spyrogimp(P3・M)
 
