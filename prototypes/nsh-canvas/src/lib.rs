@@ -13653,43 +13653,62 @@ fn decor_entries() -> Vec<Entry> {
     ]
 }
 
-/// Filters > Render > Pattern > CML Explorer (`cml-explorer.c`): one submenu per channel.
-fn cml_entry() -> Entry {
+/// A plug-in with too many parameters for one dialog: a submenu per parameter prefix in `groups`, the rest below, and a
+/// "Draw" entry that runs it. `choices` names the values of a numbered parameter (by the part after the prefix).
+fn grouped_filter(owner: &'static str, proc: &'static str, title: &'static str, groups: &[(&str, &str)], choices: fn(&str) -> &'static [&'static str]) -> Entry {
     use gimp_engine::{extension::ParamType, Engine, Value};
-    let params = session().engine().procedures().into_iter().find(|p| p.name == "gimp:cml-explorer").map(|p| p.params).unwrap_or_default();
+    let params = move || session().engine().procedures().into_iter().find(|p| p.name == proc).map(|p| p.params).unwrap_or_default();
     let item = |p: &gimp_engine::extension::ParamSpec| {
         let (key, label) = (intern(&p.name), intern(p.label.as_str()));
         let default = match p.default {
             Some(Value::Float(v)) => v,
             Some(Value::Int(v)) => v as f64,
             Some(Value::Bool(v)) => v as i64 as f64,
-            _ => 0.0,
+            _ => -1.0,
         };
-        let choices: &[&str] = match p.name.rsplit_once('-').map_or(p.name.as_str(), |(_, k)| k) {
-            "function" => &["Keep image's values", "Keep the first value", "Fill with parameter k", "k{x(1-x)}^p", "k{x(1-x)}^p stepped", "kx^p", "kx^p stepped", "k(1-x^p)", "k(1-x^p) stepped", "Delta function", "Delta function stepped", "sin^p-based function", "sin^p, stepped"],
-            "composition" => &["None", "Max (x, -)", "Max (x+d, -)", "Max (x-d, -)", "Min (x, -)", "Min (x+d, -)", "Min (x-d, -)", "Max (x+d, -), (x < 0.5)", "Max (x+d, -), (0.5 < x)", "Max (x-d, -), (x < 0.5)", "Max (x-d, -), (0.5 < x)", "Min (x+d, -), (x < 0.5)", "Min (x+d, -), (0.5 < x)", "Min (x-d, -), (x < 0.5)", "Min (x-d, -), (0.5 < x)"],
-            "arrange" => &["Standard", "Use average value", "Use reverse value", "With random power (0,10)", "With random power (0,1)", "With gradient power (0,1)", "Multiply random value (0,1)", "Multiply random value (0,2)", "Multiply gradient (0,1)", "With p and random (0,1)"],
-            "value" => &["All black", "All gray", "All white", "The first row of the image", "Continuous gradient", "Continuous gradient, without gap", "Random, channel independent", "Random shared", "Random from seed", "Random from seed (shared)"],
-            _ => &[],
-        };
-        if !choices.is_empty() {
-            let list = choices.iter().enumerate().map(|(i, l)| check_entry(l, move || color_value("cml", key, default) as usize == i, move || set_color_value("cml", key, i as f64))).collect();
+        let names = choices(p.name.rsplit_once('-').map_or(p.name.as_str(), |(_, k)| k));
+        let names: &[&str] = if p.ty == ParamType::Color { &["Black", "White", "Foreground", "Background"] } else { names };
+        if !names.is_empty() {
+            let list = names.iter().enumerate().map(|(i, l)| check_entry(l, move || color_value(owner, key, default) == i as f64, move || set_color_value(owner, key, i as f64))).collect();
             Entry::Sub(label.into(), list)
         } else if p.ty == ParamType::Bool {
-            menu_switch("cml", key, label, default > 0.0)
+            menu_switch(owner, key, label, default > 0.0)
         } else {
-            menu_number("cml", key, label, default, p.range.unwrap_or((0.0, 1.0)))
+            menu_number(owner, key, label, default, p.range.unwrap_or((0.0, 1.0)))
         }
     };
-    let group = |prefix: &str| params.iter().filter(|p| p.name.starts_with(prefix)).map(item).collect::<Vec<_>>();
-    let mut list = vec![Entry::Sub("Hue".into(), group("hue-")), Entry::Sub("Saturation".into(), group("sat-")), Entry::Sub("Value".into(), group("val-"))];
-    list.extend(params.iter().filter(|p| !["hue-", "sat-", "val-"].iter().any(|g| p.name.starts_with(g))).map(item));
-    list.push(entry("Draw", || {
+    let all = params();
+    let grouped = |name: &str| groups.iter().any(|(prefix, _)| name.starts_with(prefix));
+    let mut list: Vec<Entry> = groups.iter().map(|&(prefix, label)| Entry::Sub(label.into(), all.iter().filter(|p| p.name.starts_with(prefix)).map(item).collect())).collect();
+    list.extend(all.iter().filter(|p| !grouped(&p.name)).map(item));
+    list.push(entry("Draw", move || {
+        // Only what was changed here is sent; everything else keeps the plug-in's default.
         let drafts = global::<ColorDraft>().get().0;
-        let args = session().engine().procedures().into_iter().find(|p| p.name == "gimp:cml-explorer").map(|p| p.params).unwrap_or_default().iter().filter_map(|p| Some((intern(&p.name), *drafts.get(&*format!("cml.{}", p.name))?))).collect();
-        dispatch(Intent::ApplyProcedure { label: "CML Explorer", name: "gimp:cml-explorer", args });
+        let args = params().iter().filter_map(|p| Some((intern(&p.name), *drafts.get(&*format!("{owner}.{}", p.name))?))).collect();
+        dispatch(Intent::ApplyProcedure { label: title, name: proc, args });
     }));
-    Entry::Sub("CML Explorer".into(), list)
+    Entry::Sub(title.into(), list)
+}
+
+/// Filters > Render > Pattern > CML Explorer (`cml-explorer.c`).
+fn cml_entry() -> Entry {
+    grouped_filter("cml", "gimp:cml-explorer", "CML Explorer", &[("hue-", "Hue"), ("sat-", "Saturation"), ("val-", "Value")], |key| match key {
+        "function" => &["Keep image's values", "Keep the first value", "Fill with parameter k", "k{x(1-x)}^p", "k{x(1-x)}^p stepped", "kx^p", "kx^p stepped", "k(1-x^p)", "k(1-x^p) stepped", "Delta function", "Delta function stepped", "sin^p-based function", "sin^p, stepped"],
+        "composition" => &["None", "Max (x, -)", "Max (x+d, -)", "Max (x-d, -)", "Min (x, -)", "Min (x+d, -)", "Min (x-d, -)", "Max (x+d, -), (x < 0.5)", "Max (x+d, -), (0.5 < x)", "Max (x-d, -), (x < 0.5)", "Max (x-d, -), (0.5 < x)", "Min (x+d, -), (x < 0.5)", "Min (x+d, -), (0.5 < x)", "Min (x-d, -), (x < 0.5)", "Min (x-d, -), (0.5 < x)"],
+        "arrange" => &["Standard", "Use average value", "Use reverse value", "With random power (0,10)", "With random power (0,1)", "With gradient power (0,1)", "Multiply random value (0,1)", "Multiply random value (0,2)", "Multiply gradient (0,1)", "With p and random (0,1)"],
+        // "initial-value"
+        "value" => &["All black", "All gray", "All white", "The first row of the image", "Continuous gradient", "Continuous gradient, without gap", "Random, channel independent", "Random shared", "Random from seed", "Random from seed (shared)"],
+        _ => &[],
+    })
+}
+
+/// Filters > Render > Sphere Designer (`sphere-designer.c`).
+fn sphere_designer_entry() -> Entry {
+    grouped_filter("sphere", "gimp:sphere-designer", "Sphere Designer", &[("t1-", "Texture 1"), ("t2-", "Texture 2"), ("t3-", "Texture 3"), ("light1-", "Light 1"), ("light2-", "Light 2")], |key| match key {
+        "type" => &["None", "Solid", "Checker", "Marble", "Lizard", "Noise", "Wood", "Spiral", "Spots", "Phong"],
+        "role" => &["Texture", "Bumpmap"],
+        _ => &[],
+    })
 }
 
 /// Filters > Render > Spyrogimp (`spyro-plus.py`).
@@ -14435,6 +14454,7 @@ fn filters_entries() -> Vec<Entry> {
             generic_filter("gimp:qbist", &[]),
             spyrogimp_entry(),
             cml_entry(),
+            sphere_designer_entry(),
             generic_filter("gimp:noise-solid", &[]),
             generic_filter("gimp:plasma", &[]),
             generic_filter("gimp:perlin-noise", &[]),

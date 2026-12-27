@@ -2182,9 +2182,10 @@ impl Session {
         if region.is_some() && !args.iter().any(|(k, _)| *k == "filter-opacity") {
             args.push(("filter-opacity", 100.0));
         }
-        // 宣告成圖層型態的參數(`source-1`、`box-front` 等)要送圖層編號。
-        let layers: Vec<String> = self.0.engine.procedures().into_iter().find(|p| p.name == proc).map(|p| p.params.into_iter().filter(|p| p.ty == gimp_engine::extension::ParamType::Layer).map(|p| p.name).collect()).unwrap_or_default();
-        filter.args = args.into_iter().map(|(k, v)| (k.into(), if matches!(k, "color" | "color1" | "color2" | "fg-color" | "bg-color" | "joints-color" | "light-color" | "line-color") { Value::Color(self.menu_color(v)) } else if matches!(k, "aux" | "aux2") || layers.iter().any(|n| n == k) { Value::Layer(LayerId(v as u64)) } else { Value::Float(v) })).collect();
+        // 宣告成圖層 / 顏色型態的參數(`source-1`、`t1-color1` 等)要送圖層編號 / 選單顏色。
+        let typed: Vec<(String, gimp_engine::extension::ParamType)> = self.0.engine.procedures().into_iter().find(|p| p.name == proc).map(|p| p.params.into_iter().map(|p| (p.name, p.ty)).collect()).unwrap_or_default();
+        let is = |k: &str, ty| typed.iter().any(|(n, t)| n == k && *t == ty);
+        filter.args = args.into_iter().map(|(k, v)| (k.into(), if matches!(k, "color" | "color1" | "color2" | "fg-color" | "bg-color" | "joints-color" | "light-color" | "line-color") || is(k, gimp_engine::extension::ParamType::Color) { Value::Color(self.menu_color(v)) } else if matches!(k, "aux" | "aux2") || is(k, gimp_engine::extension::ParamType::Layer) { Value::Layer(LayerId(v as u64)) } else { Value::Float(v) })).collect();
         // Gradient Map / Palette Map take the colours of the active gradient / palette.
         if matches!(proc, "gimp:gradient-map" | "gimp:palette-map") {
             filter.args.push(("colors".into(), Value::List(self.map_colors(proc == "gimp:gradient-map").into_iter().map(Value::Color).collect())));

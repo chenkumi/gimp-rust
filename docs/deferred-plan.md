@@ -195,7 +195,7 @@
 - [x] 3-65 Custom Gradient(P3・M) — 漸層面板的 Custom gradient image
 - [x] 3-66 CML Explorer(P3・M) — Filters › Render;參數用子選單,沒有參數檔存讀、函數圖與預覽;亂數不同
 - [x] 3-67 Qbist(P3・M) — 圖樣用 seed 換;九宮格變化與 .qbe 存讀沒做
-- [ ] 3-68 Sphere Designer(P3・M)
+- [x] 3-68 Sphere Designer(P3・M) — Filters › Render;3 層材質、固定場景,沒有影像/反射/折射/透明/煙霧材質、霧、漸層、設定檔與預覽
 - [x] 3-69 Spyrogimp(P3・M) — Filters › Render;只有齒輪記法,固定齒輪沒有齒條/外框/選取,只用鉛筆描
 
 ## D12 大型外掛與工具

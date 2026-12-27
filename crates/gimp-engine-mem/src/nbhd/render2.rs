@@ -1,4 +1,4 @@
-//! GIMP 外掛移植(GPL-3.0-or-later):CML Explorer(`cml-explorer.c`)、Curve Bend(`curve-bend.c`)、Map Object(`map-object/`)、Van Gogh LIC(`van-gogh-lic.c`)、Depth Merge(`depth-merge.c`)、Page Curl(`pagecurl.c`)、Sparkle(`plug-ins/common/sparkle.c` 的 `sparkle` / `fspike` / `rpnt`)、
+//! GIMP 外掛移植(GPL-3.0-or-later):CML Explorer(`cml-explorer.c`)、Sphere Designer(`sphere-designer.c`)、Curve Bend(`curve-bend.c`)、Map Object(`map-object/`)、Van Gogh LIC(`van-gogh-lic.c`)、Depth Merge(`depth-merge.c`)、Page Curl(`pagecurl.c`)、Sparkle(`plug-ins/common/sparkle.c` 的 `sparkle` / `fspike` / `rpnt`)、
 //! Qbist(`plug-ins/common/qbist.c` 的 `create_info` / `optimize` / `qbist`)。
 //!
 //! 未對齊:GIMP 用沒播種的 `GRand`,本程式用 `seed` 參數的亂數,同一組參數結果固定;Qbist 的圖樣瀏覽
@@ -314,6 +314,7 @@ pub(super) fn register(r: &mut gimp_engine::ProcedureRegistry) {
     register_curl(r);
     register_bend(r);
     register_cml(r);
+    register_sphere(r);
     register_map_object(r);
     let color = |name: &str, label: &str| ParamSpec { name: name.into(), label: label.into(), ty: ParamType::Color, default: Some(Value::Color(gimp_engine::Rgba { r: 0.0, g: 0.0, b: 0.0, a: 1.0 })), range: None };
     let mut add = |mut info: ProcedureInfo, build: fn(&Args) -> TileFn| {
@@ -1814,6 +1815,326 @@ fn register_cml(r: &mut gimp_engine::ProcedureRegistry) {
     let mut info = info("gimp:cml-explorer", &["Render", "Pattern", "CML Explorer"], params);
     info.effect_capable = false;
     r.register(Arc::new(PluginProc { info, build: cml })).expect("unique");
+}
+
+// ───────────────────────── Sphere Designer ─────────────────────────
+// `plug-ins/common/sphere-designer.c`(`traceray`、`calclight`、`calcphong`、`objcolor`、`objnormal`、各材質與
+// `noise3` / `turbulence`、`initworld`、`realrender`)。場景固定是一顆半徑 4 的球加兩盞燈。
+// 未對齊:材質最多 3 層(GIMP 20 層);沒有影像 / 反射 / 折射 / 透明 / 煙霧材質、霧、漸層上色、材質的旋轉與平移、
+// 設定檔存讀與預覽;雜訊表用本檔的亂數。
+
+/// 單位球面上的隨機梯度與排列(`init`,種子固定)。
+struct Noise {
+    p: [usize; 514],
+    g: [[f64; 3]; 514],
+}
+
+impl Noise {
+    const B: usize = 256;
+
+    fn new() -> Self {
+        let mut rng = Rand(1);
+        let mut n = Noise { p: [0; 514], g: [[0.0; 3]; 514] };
+        for i in 0..Self::B {
+            let (v, s) = loop {
+                let v: [f64; 3] = std::array::from_fn(|_| rng.unit() * 2.0 - 1.0);
+                let s: f64 = v.iter().map(|c| c * c).sum();
+                if s <= 1.0 && s > 0.0 {
+                    break (v, s.sqrt());
+                }
+            };
+            n.g[i] = v.map(|c| c / s);
+            n.p[i] = i;
+        }
+        let mut i = Self::B;
+        while i > 0 {
+            let j = (rng.unit() * Self::B as f64) as usize % Self::B;
+            n.p.swap(i % Self::B, j);
+            i -= 2;
+        }
+        for i in 0..Self::B + 2 {
+            n.p[Self::B + i] = n.p[i];
+            n.g[Self::B + i] = n.g[i];
+        }
+        n
+    }
+
+    fn noise(&self, v: [f64; 3]) -> f64 {
+        let split = |x: f64| {
+            let t = x + 10000.0;
+            let i = t as i64;
+            let (b0, r0) = ((i as usize) & (Self::B - 1), t - i as f64);
+            (b0, (b0 + 1) & (Self::B - 1), r0, r0 - 1.0)
+        };
+        let ((bx0, bx1, rx0, rx1), (by0, by1, ry0, ry1), (bz0, bz1, rz0, rz1)) = (split(v[0]), split(v[1]), split(v[2]));
+        let (i, j) = (self.p[bx0], self.p[bx1]);
+        let (b00, b10, b01, b11) = (self.p[i + by0], self.p[j + by0], self.p[i + by1], self.p[j + by1]);
+        let at = |k: usize, x: f64, y: f64, z: f64| x * self.g[k][0] + y * self.g[k][1] + z * self.g[k][2];
+        let curve = |t: f64| t * t * (3.0 - 2.0 * t);
+        let lerp = |t: f64, a: f64, b: f64| a + t * (b - a);
+        let (sx, sy, sz) = (curve(rx0), curve(ry0), curve(rz0));
+        let slab = |bz: usize, rz: f64| lerp(sy, lerp(sx, at(b00 + bz, rx0, ry0, rz), at(b10 + bz, rx1, ry0, rz)), lerp(sx, at(b01 + bz, rx0, ry1, rz), at(b11 + bz, rx1, ry1, rz)));
+        1.5 * lerp(sz, slab(bz0, rz0), slab(bz1, rz1))
+    }
+
+    fn turbulence(&self, point: [f64; 3]) -> f64 {
+        let mut p = [point[0] + 123.456, point[1] + 234.567, point[2] + 345.678];
+        let (mut t, mut freq) = (0.0, 1.0);
+        while freq < 256.0 {
+            t += self.noise(p) / freq;
+            p = p.map(|c| c * 2.0);
+            freq *= 2.0;
+        }
+        t - 0.3
+    }
+}
+
+#[derive(Clone, Copy)]
+struct Texture {
+    /// 1 實色、2 棋盤、3 大理石、4 蜥蜴、5 雜訊、6 木紋、7 螺旋、8 斑點、9 Phong 亮點(0 = 不用)。
+    kind: u32,
+    bump: bool,
+    color1: C4,
+    color2: C4,
+    scale: f64,
+    amount: f64,
+    exp: f64,
+    turbulence: f64,
+}
+
+impl Texture {
+    fn color(&self, noise: &Noise, point: V3) -> C4 {
+        let mut p = mul3(point, 1.0 / self.scale);
+        if self.turbulence != 0.0 {
+            p = add3(p, [self.turbulence * noise.turbulence(p); 3]);
+        }
+        let f = match self.kind {
+            2 => {
+                let q = p.map(|v| {
+                    let v = v * 0.25 + 0.00001;
+                    if v < 0.0 { 0.5 - v } else { v }
+                });
+                let odd = q.iter().filter(|v| v.fract() < 0.5).count() % 2 == 1;
+                return if odd { self.color1 } else { self.color2 };
+            }
+            3 => (p[0] * 4.0).sin() / 2.0 + 0.5,
+            4 => p.iter().map(|v| (v * 4.0).sin().abs()).sum::<f64>() / 3.0,
+            5 => noise.turbulence(p) * 0.3 + 0.5,
+            6 => p[0].abs().fract(),
+            7 => (p[0].atan2(p[2]) / std::f64::consts::PI / 2.0 + p[1] + 99999.0).abs().fract(),
+            8 => {
+                let q = add3(p, [10000.0; 3]);
+                let d = sub3(q, q.map(|v| (v + 0.5).trunc()));
+                (dot3(d, d).sqrt() * std::f64::consts::PI).cos().clamp(0.0, 1.0)
+            }
+            _ => return self.color1,
+        };
+        let f = f.powf(self.exp);
+        std::array::from_fn(|i| self.color1[i] * f + self.color2[i] * (1.0 - f))
+    }
+}
+
+struct SphereScene {
+    noise: Noise,
+    textures: Vec<Texture>,
+    /// (位置, 顏色)。
+    lights: [(V3, C4); 2],
+}
+
+const SPHERE_RADIUS: f64 = 4.0;
+
+impl SphereScene {
+    fn hit(&self, from: V3, to: V3) -> Option<f64> {
+        let dir = sub3(to, from);
+        let rel = from;
+        let (proj, len) = (dot3(dir, rel), dot3(rel, rel));
+        let rsq = SPHERE_RADIUS * SPHERE_RADIUS;
+        if len >= rsq && proj > 0.0 {
+            return None;
+        }
+        let (linear, constant, quad) = (2.0 * proj, len - rsq, dot3(dir, dir));
+        const TOL: f64 = 0.001;
+        if (constant / linear).abs() < TOL {
+            let t = -linear / quad;
+            return (t > TOL).then_some(t);
+        }
+        let disc = linear * linear - 4.0 * quad * constant;
+        if disc < 0.0 {
+            return None;
+        }
+        let (max, min) = ((-linear + disc.sqrt()) / (2.0 * quad), (-linear - disc.sqrt()) / (2.0 * quad));
+        if max < TOL { None } else if min < TOL { Some(max) } else { Some(min) }
+    }
+
+    fn object_color(&self, p: V3) -> C4 {
+        let mut color = [0.0; 4];
+        for t in self.textures.iter().filter(|t| !t.bump && t.kind != 9) {
+            let c = t.color(&self.noise, p);
+            (0..4).for_each(|i| color[i] += c[i] * t.amount);
+        }
+        color
+    }
+
+    fn normal(&self, p: V3) -> V3 {
+        // GIMP 的球法線朝內(中心 − 交點)。
+        let mut n = unit3(mul3(p, -1.0));
+        for t in self.textures.iter().filter(|t| t.bump && !matches!(t.kind, 1 | 2 | 9)) {
+            let at = |axis: usize, d: f64| {
+                let mut q = p;
+                q[axis] += d;
+                t.color(&self.noise, q)[0]
+            };
+            let slope: V3 = std::array::from_fn(|i| at(i, 0.1) - at(i, -0.1));
+            let bumped = mul3(unit3(add3(slope, n)), t.amount);
+            n = unit3(add3(n, bumped));
+        }
+        n
+    }
+
+    fn light_at(&self, p: V3) -> C4 {
+        let surface = self.object_color(p);
+        let mut color = [0.0; 4];
+        let solid = || self.textures.iter().filter(|t| !t.bump && t.kind != 9);
+        // 環境色:每層材質的 ambient 是黑(alpha 1)。
+        solid().for_each(|_| color[3] += surface[3]);
+        let n = self.normal(p);
+        for (at, light) in self.lights {
+            let near = add3(mul3(p, 0.9999), mul3(at, 0.0001));
+            let b = dot3(unit3(sub3(near, at)), n);
+            if b < 0.0 {
+                continue;
+            }
+            for _ in solid() {
+                (0..4).for_each(|i| color[i] += surface[i] * light[i] * b);
+            }
+        }
+        color[3] = surface[3];
+        color
+    }
+
+    fn phong(&self, from: V3, to: V3) -> C4 {
+        let mut color = [0.0; 4];
+        let dir = unit3(sub3(to, from));
+        for (at, light) in self.lights {
+            let near = add3(mul3(from, 0.9999), mul3(at, 0.0001));
+            if self.hit(near, at).is_some() {
+                continue;
+            }
+            let b = -dot3(unit3(sub3(near, at)), dir);
+            for t in self.textures.iter().filter(|t| !t.bump && t.kind == 9) {
+                let size = t.scale / 25.0;
+                if b < 1.0 - size {
+                    continue;
+                }
+                let k = (b - (1.0 - size)) / size;
+                (0..4).for_each(|i| color[i] += t.color1[i] * light[i] * k);
+            }
+        }
+        color
+    }
+
+    fn trace(&self, from: V3, to: V3, level: u32, importance: f64) -> C4 {
+        if level == 0 || importance < 0.005 {
+            return [0.0, 1.0, 0.0, 1.0];
+        }
+        let Some(t) = self.hit(from, to) else { return [0.0; 4] };
+        let p = add3(from, mul3(sub3(to, from), t));
+        let mut color = self.light_at(p);
+        let ambient = 0.3 * (-t / 40.0).exp();
+        let own = self.object_color(p);
+        (0..4).for_each(|i| color[i] += own[i] * ambient);
+        for texture in self.textures.iter().filter(|t| !t.bump) {
+            if texture.kind == 9 {
+                let near = add3(mul3(p, 0.9999), mul3(from, 0.0001));
+                let v = sub3(from, p);
+                let n = self.normal(p);
+                // 對法線轉 180 度。
+                let mirrored = sub3(mul3(n, 2.0 * dot3(n, v)), v);
+                let start = add3(near, mul3(n, -0.0001));
+                let mut shine = self.phong(start, add3(unit3(mirrored), p));
+                shine[3] = own[3];
+                (0..4).for_each(|i| color[i] += shine[i]);
+            }
+            if color[3] < 1.0 {
+                let onward = add3(unit3(sub3(p, from)), p);
+                let start = add3(mul3(p, 0.999), mul3(onward, 0.001));
+                let k = 1.0 - color[3];
+                let behind = self.trace(start, onward, level - 1, importance * k);
+                (0..4).for_each(|i| color[i] += behind[i] * k);
+            }
+        }
+        color
+    }
+}
+
+fn sphere_designer(args: &Args) -> TileFn {
+    let color = |name: &str, d: C4| match args.get(name) {
+        Some(Value::Color(c)) => [c.r, c.g, c.b, c.a].map(f64::from),
+        _ => d,
+    };
+    let textures = (1..=3)
+        .filter_map(|i| {
+            let n = |name: &str, d: f64| arg(args, &format!("t{i}-{name}"), d);
+            let t = Texture {
+                kind: n("type", f64::from(u8::from(i == 1))) as u32,
+                bump: n("role", 0.0) != 0.0,
+                color1: color(&format!("t{i}-color1"), [1.0; 4]),
+                color2: color(&format!("t{i}-color2"), [0.0, 0.0, 0.0, 1.0]),
+                scale: n("scale", 1.0).max(0.001),
+                amount: n("amount", 1.0),
+                exp: n("exp", 1.0),
+                turbulence: n("turbulence", 0.0),
+            };
+            (t.kind != 0 && t.amount > 0.0).then_some(t)
+        })
+        .collect::<Vec<_>>();
+    let light = |i: u32, place: f64, d: C4| {
+        let n = |axis: &str, d: f64| arg(args, &format!("light{i}-{axis}"), d);
+        ([n("x", place), n("y", place), n("z", -15.0)], color(&format!("light{i}-color"), d))
+    };
+    let scene = SphereScene { noise: Noise::new(), textures, lights: [light(1, -15.0, [1.0; 4]), light(2, 15.0, [0.0, 0.4, 0.4, 1.0])] };
+    planar(move |img, w, h| {
+        if scene.textures.is_empty() {
+            return;
+        }
+        let (dw, dh) = ((w - 1).max(1) as f64, (h - 1).max(1) as f64);
+        for (i, p) in img.iter_mut().enumerate() {
+            let (x, y) = (8.1 * ((i % w) as f64 / dw - 0.5), 8.1 * ((i / w) as f64 / dh - 0.5));
+            let c = scene.trace([x, y, -10.0], [x, y, 0.0], 10, 1.0).map(|v| (v * 255.0 + 0.5).clamp(0.0, 255.0) as u8);
+            let a = f32::from(c[3]) / 255.0;
+            *p = std::array::from_fn(|k| (f32::from(c[k]) * a + f32::from(p[k]) * (1.0 - a)) as u8);
+        }
+    })
+}
+
+fn register_sphere(r: &mut gimp_engine::ProcedureRegistry) {
+    let color = |name: &str, label: &str, d: [f32; 3]| ParamSpec { name: name.into(), label: label.into(), ty: ParamType::Color, default: Some(Value::Color(gimp_engine::Rgba { r: d[0], g: d[1], b: d[2], a: 1.0 })), range: None };
+    let mut params = Vec::new();
+    for i in 1..=3 {
+        let n = |name: &str| format!("t{i}-{name}");
+        params.extend([
+            int_param(&n("type"), "Type", i64::from(i == 1), (0.0, 9.0)),
+            int_param(&n("role"), "Used as", 0, (0.0, 1.0)),
+            color(&n("color1"), "Color 1", [1.0; 3]),
+            color(&n("color2"), "Color 2", [0.0; 3]),
+            float_param(&n("scale"), "Scale", 1.0, (0.01, 30.0)),
+            float_param(&n("amount"), "Amount", 1.0, (0.0, 1.0)),
+            float_param(&n("exp"), "Exponent", 1.0, (0.0, 5.0)),
+            float_param(&n("turbulence"), "Turbulence", 0.0, (0.0, 10.0)),
+        ]);
+    }
+    for (i, place, d) in [(1, -15.0, [1.0, 1.0, 1.0]), (2, 15.0, [0.0, 0.4, 0.4])] {
+        let n = |name: &str| format!("light{i}-{name}");
+        params.extend([
+            color(&n("color"), "Color", d),
+            float_param(&n("x"), "X", place, (-50.0, 50.0)),
+            float_param(&n("y"), "Y", place, (-50.0, 50.0)),
+            float_param(&n("z"), "Z", -15.0, (-50.0, 50.0)),
+        ]);
+    }
+    let mut info = info("gimp:sphere-designer", &["Render", "Sphere Designer"], params);
+    info.effect_capable = false;
+    r.register(Arc::new(PluginProc { info, build: sphere_designer })).expect("unique");
 }
 
 #[cfg(test)]

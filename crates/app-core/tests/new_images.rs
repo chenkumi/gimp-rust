@@ -138,3 +138,18 @@ fn cml_explorer_is_repeatable_with_a_seed() {
         assert_eq!(draw(function), draw(function), "function {function}");
     }
 }
+
+/// 預設場景:一顆受光的白球,角落保持原狀;材質顏色用對話框的選單值傳得到。
+#[test]
+fn sphere_designer_draws_a_lit_sphere() {
+    let blue = gimp_engine::Rgba { r: 0.0, g: 0.0, b: 1.0, a: 1.0 };
+    let s = Session::new_blank((48, 48), Resolution::default(), Unit::Pixel, Some(blue), PixelFormat::RGBA8, ColorSpace::SRGB, None);
+    let doc = s.doc_id();
+    let layer = s.engine().document(doc).unwrap().layers[0].id;
+    s.engine().execute(gimp_engine::Command::ApplyFilter { doc, layer, filter: gimp_engine::ProcedureCall::new("gimp:sphere-designer"), region: None }).unwrap();
+    let px = s.engine().flatten(doc).unwrap().data;
+    let at = |x: usize, y: usize| &px[(y * 48 + x) * 4..][..4];
+    assert_eq!(at(0, 0), [0, 0, 255, 255]);
+    let lit = at(16, 16);
+    assert!(lit[0] > 100 && lit[3] == 255, "{lit:?}");
+}
