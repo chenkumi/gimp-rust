@@ -167,7 +167,7 @@
 
 - [x] 9-07 格線顏色對話框與背景色(P3・S) — Configure Grid 的顏色多了 Custom…
 - [x] 9-08 Padding Color 顏色對話框(P3・S) — Padding Color 多了 Custom…
-- [ ] 9-09 〔不做〕Display Filters:ACES RRT、Clip Warning、可疊多個(P3・S) — 顯示濾鏡本來就可疊多個;Clip Warning 與 ACES RRT 作用在浮點值上,本程式顯示前已轉 8 位元
+- [ ] 9-09 〔不做〕Display Filters:ACES RRT、Clip Warning、可疊多個(P3・S) — ACES RRT 與可疊多個已完成;只剩 Clip Warning,它要看超出 0–1 的浮點值,而本程式顯示前已轉 8 位元(需要浮點顯示管線)
 - [ ] 9-10 〔不做〕Dashboard:快取與置換檔群組;Device Status:各裝置獨立設定(P3・S) — 沒有置換檔可報告;裝置各自的工具狀態需要裝置識別與每裝置工作狀態(引擎外的基礎工作)
 - [x] 9-24 調色盤合併(P3・S)
 - [x] 9-26 重設工具選項(單一與全部)(P3・S) — 設定分頁底部的 Reset / Reset all

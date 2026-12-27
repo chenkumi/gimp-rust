@@ -347,7 +347,7 @@
 - [x] 使用者範本的編輯與複製(P2・S)
 - [x] 格線顏色對話框與背景色(P3・S) — Configure Grid 的顏色多了 Custom…
 - [x] Padding Color 顏色對話框(P3・S) — Padding Color 多了 Custom…
-- [ ] Display Filters:ACES RRT、Clip Warning、可疊多個(P3・S) — 不做:顯示濾鏡本來就可疊多個;Clip Warning 與 ACES RRT 作用在浮點值上,本程式顯示前已轉 8 位元
+- [ ] Display Filters:ACES RRT、Clip Warning、可疊多個(P3・S) — 不做:ACES RRT 與可疊多個已完成;只剩 Clip Warning,它要看超出 0–1 的浮點值,而本程式顯示前已轉 8 位元(需要浮點顯示管線)
 - [ ] Dashboard:快取與置換檔群組;Device Status:各裝置獨立設定(P3・S) — 不做:沒有置換檔可報告;裝置各自的工具狀態需要裝置識別與每裝置工作狀態(引擎外的基礎工作)
 - [x] 新增圖層對話框(名稱、模式、不透明度、填色、大小)(P1・S)
 - [x] 合併可見圖層的選項(合併範圍、丟棄隱藏圖層、只在群組內)(P2・S)

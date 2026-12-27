@@ -1907,11 +1907,12 @@ struct ViewShow {
     filters: u32,
     gamma: f32,
     contrast: f32,
+    exposure: f32,
 }
 
 impl Default for ViewShow {
     fn default() -> Self {
-        Self { layer_boundary: true, canvas_boundary: true, padding: None, padding_mode: 0, fullscreen: false, sample_points: true, physical_size: false, filters: 0, gamma: 1.0, contrast: 1.0 }
+        Self { layer_boundary: true, canvas_boundary: true, padding: None, padding_mode: 0, fullscreen: false, sample_points: true, physical_size: false, filters: 0, gamma: 1.0, contrast: 1.0, exposure: 0.0 }
     }
 }
 
@@ -2033,8 +2034,7 @@ fn toggle_filter(code: u32, kind: u8) -> u32 {
     stack.iter().rev().fold(0, |code, k| (code << 3) | u32::from(*k))
 }
 
-/// GIMP's Display Filters stack; each kind once here, without the ACES tone curve and Clip Warning (8-bit display
-/// values never clip).
+/// GIMP's Display Filters stack; each kind once here, without Clip Warning (8-bit display values never clip).
 fn display_filter_entries() -> Vec<Entry> {
     let kind = |label: &str, k: u8| check_entry(label, move || filter_stack(global::<ViewShow>().get().filters).contains(&k), move || global::<ViewShow>().update(|v| v.filters = toggle_filter(v.filters, k)));
     vec![
@@ -2044,9 +2044,11 @@ fn display_filter_entries() -> Vec<Entry> {
         kind("Tritanopia", 3),
         kind("Gamma", 4),
         kind("High contrast", 5),
+        kind("ACES RRT", 6),
         Entry::Sep,
         Entry::Field("Gamma value", Rc::new(|| global::<ViewShow>().get().gamma as f64), Rc::new(|x| global::<ViewShow>().update(|v| v.gamma = x as f32)), (0.01, 10.0)),
         Entry::Field("Contrast cycles", Rc::new(|| global::<ViewShow>().get().contrast as f64), Rc::new(|x| global::<ViewShow>().update(|v| v.contrast = x as f32)), (0.01, 10.0)),
+        Entry::Field("ACES exposure", Rc::new(|| global::<ViewShow>().get().exposure as f64), Rc::new(|x| global::<ViewShow>().update(|v| v.exposure = x as f32)), (-10.0, 10.0)),
     ]
 }
 
@@ -15609,7 +15611,7 @@ pub fn App() -> impl IntoElement {
                     })
                     .prop("filter", || {
                         let v = global::<ViewShow>().get();
-                        serde_json::json!([v.filters, v.gamma, v.contrast])
+                        serde_json::json!([v.filters, v.gamma, v.contrast, v.exposure])
                     })
                     .prop("checks", || {
                         let (c, k) = (global::<Checks>().get(), check_rgb(global::<CheckColors>().get().0));
