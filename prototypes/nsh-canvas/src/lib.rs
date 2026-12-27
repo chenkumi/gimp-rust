@@ -258,6 +258,22 @@ fn file_arguments<'a>(mut args: impl Iterator<Item = &'a String>) -> Vec<std::pa
     files
 }
 
+/// 單一執行個體(GIMP 預設也是):之後啟動的程式把命令列交給這一個就結束,這裡把檔案打開。
+/// `--new-instance` 另開一個(見 `main.rs`)。
+fn open_later_launches() {
+    spawn_detached(async {
+        loop {
+            let launch = nsh_core::element::next_second_instance().await;
+            // 相對路徑以後啟動那一方的工作目錄為準。
+            let cwd = std::path::PathBuf::from(&launch.cwd);
+            let paths: Vec<_> = file_arguments(launch.args.iter()).into_iter().map(|p| cwd.join(p)).collect();
+            if !paths.is_empty() {
+                open_paths(paths).await;
+            }
+        }
+    });
+}
+
 /// The document to start on: `--open`, `--new`, or the demo image when a benchmark runs; `None` = no document.
 fn start_session() -> Option<Session> {
     {
@@ -15649,6 +15665,7 @@ pub fn App() -> impl IntoElement {
     apply_preferences();
     seed_dialog_drafts();
     help::show_welcome_at_startup();
+    open_later_launches();
     // Scroll bars that stay visible (the platform's indicator fades out, so the tool panel's options below the fold went unnoticed).
     {
         let mut look = nsh_base::ScrollbarLook::default();

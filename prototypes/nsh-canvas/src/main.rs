@@ -38,6 +38,9 @@ fn main() -> impl std::process::Termination {
             #[cfg(any(target_os = "linux", target_os = "windows"))]
             app_id: "dev.gimp-rust.nsh-canvas".to_owned(),
             size: (1280, 800),
+            // 第二次啟動把檔案交給執行中的程式。基準與腳本情境要各自獨立執行。
+            #[cfg(any(target_os = "linux", target_os = "windows"))]
+            single_instance: !std::env::args().any(|a| a == "--new-instance") && std::env::var_os("CANVAS_BENCH").is_none() && std::env::var_os("CANVAS_SCENARIO").is_none(),
             ..Default::default()
         },
     )
