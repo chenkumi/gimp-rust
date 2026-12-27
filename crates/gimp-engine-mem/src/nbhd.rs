@@ -41,6 +41,7 @@ mod gblur;
 mod classic;
 mod colorize;
 mod jigsaw;
+mod render2;
 mod lighting;
 mod plugins;
 pub(crate) use plugins::gradient_map_pixel;
@@ -349,6 +350,7 @@ pub fn register(r: &mut gimp_engine::ProcedureRegistry) {
     classic::register(r);
     colorize::register(r);
     jigsaw::register(r);
+    render2::register(r);
     let abyss = || int_param("border-behavior", "Border behavior", 1, (0.0, 4.0));
     let procs: Vec<NbhdProc> = vec![
         NbhdProc {

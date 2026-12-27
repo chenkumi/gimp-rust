@@ -70,6 +70,11 @@ pub enum Script {
     OldPhoto { defocus: bool, border: u32, sepia: bool, mottle: bool, copy: bool },
     /// Filters > Map > Tile.
     Tile { width: u32, height: u32, new_image: bool },
+    /// `script-fu-gradient-example`(Custom Gradient):新影像,棋盤底上鋪目前的漸層。
+    GradientExample { width: u32, height: u32, reverse: bool },
+    /// `script-fu-font-map`(Render Font Map)。未對齊:`filter` 是不分大小寫的子字串(GIMP 是 regexp);每個標籤是一個文字圖層
+    /// (GIMP 併成一個 Labels 圖層)。
+    FontMap { text: String, use_name: bool, labels: bool, filter: String, size: u32, border: u32, active_colors: bool },
 }
 
 type Tx = Box<dyn Transaction>;
@@ -178,6 +183,8 @@ impl Session {
                 return self.maybe_on_copy(copy, |s| s.old_photo(defocus, border, sepia, mottle));
             }
             Script::Tile { width, height, new_image } => return self.tile(width, height, new_image),
+            Script::GradientExample { width, height, reverse } => return self.gradient_example(width, height, reverse),
+            Script::FontMap { text, use_name, labels, filter, size, border, active_colors } => return self.font_map(&text, use_name, labels, &filter, size, border, active_colors),
         }
         Ok(Vec::new())
     }
@@ -674,6 +681,85 @@ impl Session {
     }
 
     /// `tile.c`: the image (or a new one) grows to `width × height`, filled with copies of the active layer.
+    fn gradient_example(&self, width: u32, height: u32, reverse: bool) -> Result<Vec<Session>> {
+        let gradient = self.host().gradient().unwrap_or_else(|| std::sync::Arc::new(gimp_engine::Gradient::fg_to_bg()));
+        // 分兩行:兩個 `host()` 鎖在同一個陳述式裡會互鎖。
+        let fg = self.host().foreground();
+        let bg = self.host().background();
+        let size = (width.clamp(1, 2000), height.clamp(1, 2000));
+        let target = Session::new_blank(size, Default::default(), gimp_engine::Unit::Pixel, Some(opaque(1.0, 1.0, 1.0)), gimp_engine::PixelFormat::RGBA8, gimp_engine::ColorSpace::SRGB, None);
+        let doc = target.0.doc;
+        let layer = target.0.engine.document(doc)?.layers[0].id;
+        let grey = |v: f32| Value::Color(opaque(v, v, v));
+        let checks = ProcedureCall::new("gimp:checkerboard").arg("x", Value::Int(8)).arg("y", Value::Int(8)).arg("color1", grey(2.0 / 3.0)).arg("color2", grey(1.0 / 3.0));
+        target.atomically("Gradient Example", |tx| {
+            tx.execute(Command::SetLayer { doc, layer, patch: LayerPatch { name: Some("Gradient example".into()), ..Default::default() } })?;
+            tx.execute(Command::ApplyFilter { doc, layer, filter: checks, region: None })?;
+            let options = gimp_engine::command::GradientOptions { reverse, ..Default::default() };
+            tx.execute(Command::Gradient { doc, layer, gradient, start: (0.0, 0.0), end: (f64::from(size.0 - 1), 0.0), options, fg, bg, opacity: 1.0, mode: Default::default() })?;
+            Ok(())
+        })?;
+        target.0.engine.clear_history(doc)?;
+        target.sync_done("script", std::time::Instant::now());
+        Ok(vec![target])
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn font_map(&self, text: &str, use_name: bool, labels: bool, filter: &str, size: u32, border: u32, active_colors: bool) -> Result<Vec<Session>> {
+        let filter = filter.to_lowercase();
+        let fonts: Vec<String> = crate::resources::system_fonts().into_iter().filter(|f| f.to_lowercase().contains(&filter)).collect();
+        if fonts.is_empty() {
+            return Err(EngineError::NotAllowed("no font matches the filter".into()));
+        }
+        let size = size.clamp(2, 1000) as f32;
+        let label_size = (size / 2.0).floor();
+        let (mut ink, mut paper) = (opaque(0.0, 0.0, 0.0), opaque(1.0, 1.0, 1.0));
+        if active_colors {
+            ink = self.host().foreground();
+            paper = self.host().background();
+        }
+        let format = if active_colors { gimp_engine::PixelFormat::RGBA8 } else { gimp_engine::PixelFormat::GRAY_A8 };
+        let target = Session::new_blank((1, 1), Default::default(), gimp_engine::Unit::Pixel, Some(paper), format, gimp_engine::ColorSpace::SRGB, None);
+        let doc = target.0.doc;
+        let background = target.0.engine.document(doc)?.layers[0].id;
+        let params = |text: &str, font: &str, size: f32| gimp_engine::TextParams { text: text.into(), font: font.into(), size, color: ink, ..Default::default() };
+        // 先把每段文字放上去量大小(`gimp-text-get-extents-font`),再決定畫布與位置。
+        target.atomically("Font Map", |tx| {
+            for font in &fonts {
+                tx.execute(Command::AddTextLayer { doc, text: params(if use_name { font } else { text }, font, size), at: Point { x: 0, y: 0 } })?;
+                if labels {
+                    tx.execute(Command::AddTextLayer { doc, text: params(font, font, label_size), at: Point { x: 0, y: 0 } })?;
+                }
+            }
+            Ok(())
+        })?;
+        let info = target.0.engine.document(doc)?;
+        // 圖層清單由上到下;依加入順序(由下往上)取。
+        let added: Vec<LayerInfo> = info.layers.iter().rev().filter(|l| l.id != background).cloned().collect();
+        let per_font = 1 + usize::from(labels);
+        let width = added.iter().step_by(per_font).map(|l| l.size.w).max().unwrap_or(1);
+        let line = added.iter().step_by(per_font).map(|l| l.size.h).max().unwrap_or(1) as i32;
+        let border = border.min(200) as i32 + if labels { label_size as i32 / 2 } else { 0 };
+        let step = line + if labels { label_size as i32 } else { 0 };
+        let canvas = Size { w: width + 2 * border as u32, h: (step * fonts.len() as i32 + 2 * border) as u32 };
+        target.atomically("Font Map", |tx| {
+            tx.execute(Command::ResizeCanvas { doc, size: canvas, offset: Point { x: 0, y: 0 } })?;
+            tx.execute(Command::ResizeLayer { doc, layer: background, size: canvas, offset: Point { x: 0, y: 0 }, fill: Some(paper) })?;
+            for (i, pair) in added.chunks(per_font).enumerate() {
+                let y = border + i as i32 * step;
+                tx.execute(Command::SetLayer { doc, layer: pair[0].id, patch: LayerPatch { offset: Some(Point { x: border, y }), ..Default::default() } })?;
+                if let Some(label) = pair.get(1) {
+                    let at = Point { x: border - label_size as i32 / 2, y: y + line - label_size as i32 / 2 };
+                    tx.execute(Command::SetLayer { doc, layer: label.id, patch: LayerPatch { offset: Some(at), ..Default::default() } })?;
+                }
+            }
+            Ok(())
+        })?;
+        target.0.engine.clear_history(doc)?;
+        target.sync_done("script", std::time::Instant::now());
+        Ok(vec![target])
+    }
+
     fn tile(&self, width: u32, height: u32, new_image: bool) -> Result<Vec<Session>> {
         let (_, layer) = self.active_info()?;
         let size = Size { w: width.max(1), h: height.max(1) };

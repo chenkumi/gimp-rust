@@ -266,6 +266,11 @@ impl ToolHost {
         self.cursor
     }
 
+    /// 目前的漸層;`None` = 前景到背景。
+    pub fn gradient(&self) -> Option<Arc<gimp_engine::Gradient>> {
+        self.gradient.clone()
+    }
+
     pub fn foreground(&self) -> Rgba {
         self.fg
     }

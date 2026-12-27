@@ -6813,7 +6813,9 @@ fn gradients_section() -> impl IntoElement {
     view().flex_col().child(hairline()).child(section_header("Gradients", 1024)).child(when(
         || !folded(1024),
         || {
-            view().flex_col().child(gradient_tools()).child(scroll().h(px(200.0)).child(each(
+            // `script-fu-gradient-example` 的預設大小。
+            let example = chip(|| "Custom gradient image".into(), || false, || run_script(Script::GradientExample { width: 400, height: 30, reverse: false }));
+            view().flex_col().child(gradient_tools()).child(view().flex_row().px(px(PAD)).child(example)).child(scroll().h(px(200.0)).child(each(
                 || {
                     // A saved gradient becomes the active one: reading it brings the new name into the list.
                     let _ = (model().gradient, global::<ListSerial>().get());
@@ -7388,6 +7390,42 @@ fn presets_section() -> impl IntoElement {
 }
 
 /// Fonts: the installed font families (read in the background); the chosen one is for the Text tool.
+/// The options of Render Font Map (`script-fu-font-map`).
+#[derive(Clone, PartialEq)]
+struct FontMapDraft {
+    filter: String,
+    use_name: bool,
+    labels: bool,
+    active_colors: bool,
+}
+
+impl Default for FontMapDraft {
+    fn default() -> Self {
+        Self { filter: "Sans".into(), use_name: false, labels: true, active_colors: false }
+    }
+}
+
+fn font_map_controls() -> impl IntoElement {
+    let edit = |f: fn(&mut FontMapDraft)| {
+        let mut d = global::<FontMapDraft>().get();
+        f(&mut d);
+        global::<FontMapDraft>().set(d);
+    };
+    view()
+        .flex_col()
+        .gap(px(GAP))
+        .px(px(PAD))
+        .pb(px(PAD))
+        .child(view().flex_row().child(comment_input("Font filter", || global::<FontMapDraft>().get().filter, |t| global::<FontMapDraft>().update(|d| d.filter = t.to_owned()))))
+        .child(check_box(|| "Use font name as text".into(), || global::<FontMapDraft>().get().use_name, move || edit(|d| d.use_name = !d.use_name)))
+        .child(check_box(|| "Labels".into(), || global::<FontMapDraft>().get().labels, move || edit(|d| d.labels = !d.labels)))
+        .child(check_box(|| "Active colors".into(), || global::<FontMapDraft>().get().active_colors, move || edit(|d| d.active_colors = !d.active_colors)))
+        .child(view().flex_row().child(chip(|| "Render font map".into(), || false, || {
+            let d = global::<FontMapDraft>().get_untracked();
+            run_script(Script::FontMap { text: "How quickly daft jumping zebras vex.".into(), use_name: d.use_name, labels: d.labels, filter: d.filter, size: 32, border: 10, active_colors: d.active_colors });
+        })))
+}
+
 fn fonts_section() -> impl IntoElement {
     let row = |item: ReadSignal<String>, _index: ReadSignal<usize>| {
         let picked = item.get_untracked();
@@ -7406,6 +7444,7 @@ fn fonts_section() -> impl IntoElement {
             view()
                 .flex_col()
                 .child(view().flex_row().p(px(PAD)).child(chip(|| "Rescan".into(), || false, || session().rescan_fonts())))
+                .child(font_map_controls())
                 .child(scroll().h(px(200.0)).child(each(
                     || {
                         let _ = model().fonts_serial;
@@ -14199,6 +14238,7 @@ fn filters_entries() -> Vec<Entry> {
                 generic_filter("gimp:bloom", &[]),
                 generic_filter("gimp:supernova", &[]),
                 generic_filter("gimp:lens-flare", &[]),
+                generic_filter("gimp:sparkle", &[("color-type", &["Natural color", "Foreground color", "Background color"])]),
                 color_filter("Vignette", "vignette", "gimp:vignette", &[
                     ("radius", "Radius", 1.2, (0.0, 3.0)),
                     ("softness", "Softness", 0.8, (0.0, 1.0)),
@@ -14270,6 +14310,7 @@ fn filters_entries() -> Vec<Entry> {
             generic_filter("gimp:bayer-matrix", &[("rotation", &["0°", "90°", "180°", "270°"])]),
             generic_filter("gimp:sinus", &[("blend-mode", &["Linear", "Bilinear", "Sinusoidal"])]),
             generic_filter("gimp:maze", &[("algorithm-type", &["Depth first", "Prim's algorithm"])]),
+            generic_filter("gimp:qbist", &[]),
             generic_filter("gimp:noise-solid", &[]),
             generic_filter("gimp:plasma", &[]),
             generic_filter("gimp:perlin-noise", &[]),
