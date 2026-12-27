@@ -81,11 +81,25 @@ pub fn icon_rgb(name: &str, size: f32, rgb: u32) -> impl IntoElement {
     icon_with(name, size, Some(rgb))
 }
 
+/// 圖示主題:偏好的資料夾裡有 `<名稱>.svg` 就用它(畫法要用 `currentColor` 才會跟著文字顏色)。
+fn themed(name: &str) -> Option<String> {
+    thread_local! {
+        static CACHE: std::cell::RefCell<(String, std::collections::HashMap<String, Option<String>>)> = Default::default();
+    }
+    let folder = app_core::prefs::get("icon-theme-folder").filter(|f| !f.is_empty())?;
+    CACHE.with_borrow_mut(|cache| {
+        if cache.0 != folder {
+            *cache = (folder.clone(), Default::default());
+        }
+        cache.1.entry(name.to_owned()).or_insert_with(|| std::fs::read_to_string(std::path::Path::new(&folder).join(format!("{name}.svg"))).ok()).clone()
+    })
+}
+
 fn icon_with(name: &str, size: f32, rgb: Option<u32>) -> impl IntoElement {
-    let markup = format!(
+    let markup = themed(name).unwrap_or_else(|| format!(
         r#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round">{}</svg>"#,
         body(name)
-    );
+    ));
     let markup = match rgb {
         Some(c) => markup.replace("currentColor", &format!("#{c:06x}")),
         None => markup,

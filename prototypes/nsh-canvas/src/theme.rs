@@ -9,6 +9,8 @@ pub enum ThemeMode {
     Light,
     Dark,
     System,
+    /// GIMP 的 Gray 配色:底色介於深淺之間,文字同深色。
+    Gray,
 }
 
 static MODE: AtomicU8 = AtomicU8::new(u8::MAX);
@@ -19,6 +21,7 @@ pub fn mode() -> ThemeMode {
         0 => ThemeMode::Light,
         1 => ThemeMode::Dark,
         2 => ThemeMode::System,
+        3 => ThemeMode::Gray,
         _ => {
             let m = match std::env::var("CANVAS_THEME").unwrap_or_default().to_ascii_lowercase().as_str() {
                 "dark" => ThemeMode::Dark,
@@ -47,7 +50,7 @@ pub fn refresh_system() -> bool {
 pub fn is_light() -> bool {
     match mode() {
         ThemeMode::Light => true,
-        ThemeMode::Dark => false,
+        ThemeMode::Dark | ThemeMode::Gray => false,
         ThemeMode::System => SYSTEM_LIGHT.load(Ordering::Relaxed),
     }
 }
@@ -73,7 +76,15 @@ fn system_is_light() -> bool {
 }
 
 fn pick(dark: u32, light: u32) -> u32 {
-    if is_light() { light } else { dark }
+    if is_light() {
+        return light;
+    }
+    // Gray:深色配色的底色與邊框提亮,亮色的文字不動。
+    if mode() == ThemeMode::Gray && (dark >> 8 & 255) < 0x80 {
+        let lift = |shift: u32| ((dark >> shift & 255) + 0x2a).min(255) << shift;
+        return lift(16) | lift(8) | lift(0);
+    }
+    dark
 }
 
 /// 視窗與畫布周圍的底色。

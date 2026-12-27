@@ -5275,7 +5275,7 @@ fn rail_button(g: usize, labels: &HashMap<String, String>) -> impl IntoElement {
     });
     for &id in tools.iter() {
         let current = current.clone();
-        icons = icons.child(when(move || current() == id, move || icon_fg(tool_icon(id), ICON, move || active_group() == Some(g))));
+        icons = icons.child(when(move || current() == id, move || icon_fg(tool_icon(id), icon_size(), move || active_group() == Some(g))));
     }
     let shown = current;
     let open = signal(false);
@@ -10714,7 +10714,13 @@ fn shortcuts_dialog() -> impl IntoElement {
 #[derive(Clone, Default, PartialEq)]
 struct PrefsOpen(bool);
 
-const THEMES: [(&str, theme::ThemeMode); 3] = [("Light", theme::ThemeMode::Light), ("Dark", theme::ThemeMode::Dark), ("Follow system", theme::ThemeMode::System)];
+const THEMES: [(&str, theme::ThemeMode); 4] = [("Light", theme::ThemeMode::Light), ("Dark", theme::ThemeMode::Dark), ("Follow system", theme::ThemeMode::System), ("Gray", theme::ThemeMode::Gray)];
+
+/// Preferences > Display > Icon size 的工具圖示邊長。
+fn icon_size() -> f32 {
+    let _ = global::<ShortcutGen>().get();
+    [18.0, ICON, 26.0, 30.0][pref_index("icon-size", 1).min(3)]
+}
 const CHECK_KINDS: [&str; 7] = ["Light checks", "Mid-tone checks", "Dark checks", "White only", "Gray only", "Black only", "Custom checks"];
 const CHECK_SIZES: [&str; 3] = ["Small", "Medium", "Large"];
 
@@ -10795,6 +10801,7 @@ fn folder_preferences() -> impl IntoElement {
         .child(row("Patterns", "folder-patterns"))
         .child(row("Gradients", "folder-gradients"))
         .child(row("Palettes", "folder-palettes"))
+        .child(row("Icon theme", "icon-theme-folder"))
         .child(text(|| "Read when the program starts.").text_color(rgb(MUTED())))
 }
 
@@ -10881,6 +10888,35 @@ fn toolbox_preferences() -> impl IntoElement {
         .child(pref_switch("Use tool groups", "toolbox-groups", true))
         .child(pref_switch("Show foreground and background color", "toolbox-colors", true))
         .child(pref_switch("Show active image", "toolbox-image", false))
+        .child(pref_switch("Show mascot", "toolbox-mascot", false))
+}
+
+/// 工具列的吉祥物:本專案自己畫的小水滴(GIMP 放的是 Wilber,不沿用)。
+fn mascot() -> impl IntoElement {
+    const DROP: &str = r##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 48 48"><path d="M24 4C24 4 9 22 9 31a15 13 0 0 0 30 0C39 22 24 4 24 4Z" fill="#4f9be8"/><circle cx="18" cy="29" r="4" fill="#fff"/><circle cx="30" cy="29" r="4" fill="#fff"/><circle cx="19" cy="30" r="2" fill="#1d2127"/><circle cx="29" cy="30" r="2" fill="#1d2127"/><path d="M19 37q5 4 10 0" fill="none" stroke="#1d2127" stroke-width="2" stroke-linecap="round"/></svg>"##;
+    when(|| {
+        let _ = global::<ShortcutGen>().get();
+        prefs::get("toolbox-mascot").is_some_and(|v| v == "true")
+    }, || svg(ImageSrc::svg_markup(DROP)).w(px(RAIL_W - GAP)).h(px(RAIL_W - GAP)))
+}
+
+/// 指標旁的工具圖示(GIMP 的 tool cursor);慣用手決定放右邊還是左邊。
+fn tool_cursor_badge() -> impl IntoElement {
+    when(|| {
+        let _ = global::<ShortcutGen>().get();
+        prefs::get("tool-cursor").is_some_and(|v| v == "true") && global::<Hover>().get().0.is_some()
+    }, || {
+        let at = || global::<Hover>().get().0.map_or((0.0, 0.0), |[x, y]| turned(x, y));
+        let side = move || if pref_index("cursor-hand", 0) == 1 { -GAP - 16.0 } else { 12.0 };
+        let name = || model().tool_id.as_ref().map_or("brush", |t| tool_icon(&t.0));
+        view()
+            .absolute()
+            .left(move || px(at().0 + side()))
+            .top(move || px(at().1 + 12.0))
+            .pointer_events(nsh_core::PointerEvents::None)
+            .child(when(move || name() == "brush", || icon("brush", 16.0)))
+            .child(when(move || name() != "brush", move || icon(name(), 16.0)))
+    })
 }
 
 /// 工具列下方的目前影像縮圖(GIMP 工具箱的 active image 區)。
@@ -10937,6 +10973,11 @@ fn display_preferences() -> impl IntoElement {
         .child(pref_number("Monitor resolution (ppi)", "monitor-resolution", 96.0, 50.0, 1200.0))
         .child(pref_number("Command search history", "command-history-size", 100.0, 0.0, 1000.0))
         .child(pref_number("Marching ants step (ms)", "ants-step", renderer::ANTS_STEP_MS, 10.0, 10_000.0))
+        .child(text(|| "Icon size").text_color(rgb(MUTED())))
+        .child(pref_choice("icon-size", &["Small", "Medium", "Large", "Huge"], 1))
+        .child(pref_switch("Show the tool icon next to the pointer", "tool-cursor", false))
+        .child(text(|| "Cursor handedness").text_color(rgb(MUTED())))
+        .child(pref_choice("cursor-hand", &["Right", "Left"], 0))
         .child(text(|| "Text size").text_color(rgb(MUTED())))
         .child(pref_choice("text-size", &["90%", "100%", "115%", "125%"], 1))
         .child(text(|| "Layer preview size").text_color(rgb(MUTED())))
@@ -15399,6 +15440,7 @@ fn menus() -> Vec<(&'static str, Vec<Entry>)> {
                     check_entry("Light", || theme::mode() == theme::ThemeMode::Light, || set_theme(theme::ThemeMode::Light)),
                     check_entry("Dark", || theme::mode() == theme::ThemeMode::Dark, || set_theme(theme::ThemeMode::Dark)),
                     check_entry("Follow system", || theme::mode() == theme::ThemeMode::System, || set_theme(theme::ThemeMode::System)),
+                    check_entry("Gray", || theme::mode() == theme::ThemeMode::Gray, || set_theme(theme::ThemeMode::Gray)),
                 ]),
                 Entry::Sub("Transparency".into(), {
                     let kinds = ["Light checks", "Mid-tone checks", "Dark checks", "White only", "Gray only", "Black only", "Custom checks…"];
@@ -15655,7 +15697,7 @@ pub fn App() -> impl IntoElement {
 
         rail = rail.child(button().size(px(HIT)).items_center().justify_center()
             .bg(|| rgb(if global::<Hand>().get().0 { BTN_ON() } else { PANEL() }))
-            .child(icon_fg("hand", ICON, || global::<Hand>().get().0))
+            .child(icon_fg("hand", icon_size(), || global::<Hand>().get().0))
             .tooltip(hint(|| "Pan".into()))
             .on_press(|| {
                 global::<Drag>().set(Drag(None));
@@ -15670,7 +15712,7 @@ pub fn App() -> impl IntoElement {
         if prefs::get("toolbox-colors").is_none_or(|v| v == "true") {
             rail = rail.child(toolbox_colors());
         }
-        rail = rail.child(toolbox_image());
+        rail = rail.child(toolbox_image()).child(mascot());
         rail
         } };
 
@@ -15916,6 +15958,7 @@ pub fn App() -> impl IntoElement {
                 text(move || global::<Hud>().get().0).text_color(rgb(ON_ACCENT())).absolute().top_2().left_2()
             }))
             .child(text_field())
+            .child(tool_cursor_badge())
             .child(text_quick_bar())
             .child(preedit_view());
 
