@@ -10,7 +10,7 @@
 //!   灰階轉換以 R 通道當灰階值(像素存成 R = G = B);線性文件的灰階描述檔之間只差曲線,線性亮度不變,所以只換描述檔。
 //!   灰階文件的顯示:非線性文件經灰階描述檔轉成 RGB;線性文件的顯示分塊是 sRGB 編碼、與灰階描述檔的曲線對不上,當作內建灰階。
 //! - RGB 文件:線性傳輸函數的文件(含 F16 / F32)像素是線性值,來源與目標都換成
-//!   「原色相同、曲線為直線」的版本再轉;這只做得到矩陣 / 曲線型的 RGB 描述檔(從三個原色標籤取原色,白點取 D50),LUT 型的 RGB 描述檔回 `NotAllowed`。
+//!   「原色相同、曲線為直線」的版本再轉;這只做得到矩陣 / 曲線型的 RGB 描述檔(從三個原色標籤取原色,白點取 D50),LUT 型的 RGB 描述檔回 `NotAllowed`(GIMP 的 `gimp_color_profile_new_linear_from_color_profile` 同樣只做得到矩陣型,回 NULL)。
 //!   沒有描述檔的線性文件當作 sRGB 原色(不看 `ColorSpace.primaries`)。
 //! - 不看選取(GIMP 也是整張圖),有浮動選取時要先錨定。
 //! - 描述檔只驗證「是 RGB 的 ICC」;GIMP 另外檢查描述檔是否適合當作工作空間(`gimp_color_profile_is_rgb` 等),這裡未檢查。
@@ -372,7 +372,7 @@ fn linear_variant(ctx: &ThreadContext, bytes: Option<&[u8]>) -> Result<Profile<T
 /// 顯示轉換用 `display-rendering-intent`、軟校樣用 `simulation-rendering-intent`;軟校樣加 `SOFT_PROOFING`,
 /// 色域警告加 `GAMUT_CHECK`(警告色 `SoftProof::alarm`,預設洋紅,同 GIMP 的 `out-of-gamut-color`)。
 /// 未對齊:GIMP 的 `display-profile-from-gdk`(向作業系統要螢幕描述檔)沒做,螢幕描述檔由呼叫端指定;
-/// 灰階文件目前不經轉換(沒有灰階描述檔支援);顯示轉換以 8 位元進行,F16/F32 文件的 16 位元以上資訊在轉換前已量化成 8 位元。
+/// 灰階文件經灰階描述檔轉成 RGB(`Kind::Gray`);顯示轉換以 8 位元進行,F16/F32 文件的 16 位元以上資訊在轉換前已量化成 8 位元。
 pub(crate) struct DisplayXform {
     // 欄位順序即釋放順序:轉換先於 context。
     t: Kind,

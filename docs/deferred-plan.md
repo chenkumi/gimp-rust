@@ -141,7 +141,7 @@
 - [ ] 13-32 〔不做〕GIF:灰階影像以灰階開啟(P3・S) — GIMP 的 file-gif-load.c 一律以索引色開啟(灰階色表也一樣),本專案行為相同
 - [x] 3-87 Palette to Gradient、Palette to Repeating Gradient、Offset Palette(P3・S) — 色盤面板的按鈕
 - [x] 3-88 匯出:Save Gradient as CSS、Export Histogram、Krita palette、Colored HTML text(P3・S) — 直方圖用預設值(bucket 0.01、百分比、作用中圖層);彩色 HTML 是匯出格式 .xhtml,不分出獨立 CSS 檔;KPL 沒有註解與唯讀選項
-- [ ] 13-27 色彩管理:灰階影像的顯示轉換、線性文件的 LUT 型描述檔(P3・M)
+- [x] 13-27 色彩管理:灰階影像的顯示轉換、線性文件的 LUT 型描述檔(P3・M) — 灰階顯示轉換先前已做;LUT 型描述檔的線性版本 GIMP 也做不出來(只支援矩陣型)
 
 ## D09 偏好設定
 
