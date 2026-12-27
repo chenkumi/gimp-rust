@@ -130,7 +130,7 @@
 - [ ] 5-11 PSD 匯出:剪裁路徑、duotone(P3・S)
 - [ ] 5-19 XCF 儲存的壓縮與相容性選項(P3・M)
 - [ ] 5-20 XCF:浮動選取存成浮動選取(目前存成一般圖層)、濾鏡的 clip / region(P3・M)
-- [ ] 6-15 APNG(P3・S)
+- [x] 6-15 APNG(P3・S) — 讀取(每格一個圖層);GIMP 沒有 APNG 匯出
 - [ ] 6-19 Windows 游標(CUR / ANI)(P3・S)
 - [ ] 6-45 Raw data(P3・S)
 - [ ] 6-51 GIMP 筆刷與圖樣的匯出(.gbr / .gih / .pat)(P3・S)
@@ -138,7 +138,7 @@
 - [ ] 11-04 內建工具預設(GIMP 約 39 個)與筆刷動態(約 18 個)(P3・S)
 - [ ] 13-17 `.gbr` 版本 3 與 `.gpb` 附帶圖樣(P3・S)
 - [ ] 13-31 中繼資料:PNG / WebP 寫 IPTC、與 GIMP 的 metadata parasite 互通、WebP 解析度(P3・S)
-- [ ] 13-32 GIF:灰階影像以灰階開啟(P3・S)
+- [ ] 13-32 〔不做〕GIF:灰階影像以灰階開啟(P3・S) — GIMP 的 file-gif-load.c 一律以索引色開啟(灰階色表也一樣),本專案行為相同
 - [ ] 3-87 Palette to Gradient、Palette to Repeating Gradient、Offset Palette(P3・S)
 - [ ] 3-88 匯出:Save Gradient as CSS、Export Histogram、Krita palette、Colored HTML text(P3・S)
 - [ ] 13-27 色彩管理:灰階影像的顯示轉換、線性文件的 LUT 型描述檔(P3・M)

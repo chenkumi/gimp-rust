@@ -46,13 +46,66 @@ fn err(e: impl std::fmt::Display) -> EngineError {
     EngineError::UnsupportedFormat(e.to_string())
 }
 
+/// 解碼出的樣本補成 RGBA(16 位元:大端讀成小端 RGBA16);灰階補成 R = G = B,沒有 alpha 的補滿。
+fn expand_rgba(buf: Vec<u8>, color_type: png::ColorType, deep: bool) -> Result<Vec<u8>> {
+    let indexed = || err("indexed PNG was not expanded");
+    Ok(if deep {
+        let s: Vec<u16> = buf.chunks_exact(2).map(|b| u16::from_be_bytes([b[0], b[1]])).collect();
+        let px: Vec<u16> = match color_type {
+            png::ColorType::Rgba => s,
+            png::ColorType::Rgb => s.chunks_exact(3).flat_map(|p| [p[0], p[1], p[2], 65535]).collect(),
+            png::ColorType::Grayscale => s.iter().flat_map(|&g| [g, g, g, 65535]).collect(),
+            png::ColorType::GrayscaleAlpha => s.chunks_exact(2).flat_map(|p| [p[0], p[0], p[0], p[1]]).collect(),
+            png::ColorType::Indexed => return Err(indexed()),
+        };
+        px.into_iter().flat_map(u16::to_le_bytes).collect()
+    } else {
+        match color_type {
+            png::ColorType::Rgba => buf,
+            png::ColorType::Rgb => buf.chunks_exact(3).flat_map(|p| [p[0], p[1], p[2], 255]).collect(),
+            png::ColorType::Grayscale => buf.iter().flat_map(|&g| [g, g, g, 255]).collect(),
+            png::ColorType::GrayscaleAlpha => buf.chunks_exact(2).flat_map(|p| [p[0], p[0], p[0], p[1]]).collect(),
+            png::ColorType::Indexed => return Err(indexed()),
+        }
+    })
+}
+
+struct ApngFrame {
+    size: Size,
+    offset: Point,
+    delay_ms: u32,
+    rgba: Vec<u8>,
+}
+
+/// 預設影像之後的動畫格(`load_apng_image`)。某一格壞掉時保留前面讀到的。
+fn read_frames(reader: &mut png::Reader<&[u8]>, color_type: png::ColorType, deep: bool, animated_default: bool) -> Vec<ApngFrame> {
+    let Some(total) = reader.info().animation_control.map(|a| a.num_frames) else { return Vec::new() };
+    let mut frames = Vec::new();
+    let mut buf = vec![0u8; reader.output_buffer_size()];
+    for _ in u32::from(animated_default)..total {
+        let Ok(out) = reader.next_frame(&mut buf) else { break };
+        let Some(control) = reader.info().frame_control else { break };
+        let Ok(rgba) = expand_rgba(buf[..out.buffer_size()].to_vec(), color_type, deep) else { break };
+        // 分母 0 當作 100(APNG 規格)。
+        let den = if control.delay_den == 0 { 100 } else { control.delay_den };
+        frames.push(ApngFrame {
+            size: Size { w: out.width, h: out.height },
+            offset: Point { x: control.x_offset as i32, y: control.y_offset as i32 },
+            delay_ms: (f32::from(control.delay_num) / f32::from(den) * 1000.0) as u32,
+            rgba,
+        });
+    }
+    frames
+}
+
 impl FileFormat for PngFormat {
     fn name(&self) -> &str {
         "png"
     }
 
     fn extensions(&self) -> &[&str] {
-        &["png"]
+        // `.apng` 讀得到所有格;匯出是一般的 PNG(GIMP 沒有 APNG 匯出)。
+        &["png", "apng"]
     }
 
     fn probe(&self, header: &[u8]) -> bool {
@@ -80,8 +133,11 @@ impl FileFormat for PngFormat {
         decoder.set_transformations(png::Transformations::EXPAND);
         let mut reader = decoder.read_info().map_err(err)?;
         let mut buf = vec![0u8; reader.output_buffer_size()];
+        // APNG:`IDAT` 之前有 `fcTL` 表示預設影像也是動畫的第一格。
+        let animated_default = reader.info().frame_control.is_some();
         let info = reader.next_frame(&mut buf).map_err(err)?;
         buf.truncate(info.buffer_size());
+        let frames = read_frames(&mut reader, info.color_type, info.bit_depth == png::BitDepth::Sixteen, animated_default);
         // 影像資料之後也可能有文字區塊;讀不到(檔尾損壞)不影響影像。
         let _ = reader.finish();
         let head = reader.info();
@@ -97,29 +153,11 @@ impl FileFormat for PngFormat {
         let has_alpha = matches!(info.color_type, png::ColorType::Rgba | png::ColorType::GrayscaleAlpha);
         let icc_profile = reader.info().icc_profile.as_ref().map(|p| p.to_vec());
         let deep = info.bit_depth == png::BitDepth::Sixteen;
-        // 16 位元:取樣是大端的 `u16`,讀成小端 RGBA16;灰階補成 R = G = B,沒有 alpha 的補滿。
-        let rgba: Vec<u8> = if deep {
-            let s: Vec<u16> = buf.chunks_exact(2).map(|b| u16::from_be_bytes([b[0], b[1]])).collect();
-            let px: Vec<u16> = match info.color_type {
-                png::ColorType::Rgba => s,
-                png::ColorType::Rgb => s.chunks_exact(3).flat_map(|p| [p[0], p[1], p[2], 65535]).collect(),
-                png::ColorType::Grayscale => s.iter().flat_map(|&g| [g, g, g, 65535]).collect(),
-                png::ColorType::GrayscaleAlpha => s.chunks_exact(2).flat_map(|p| [p[0], p[0], p[0], p[1]]).collect(),
-                png::ColorType::Indexed => return Err(err("indexed PNG was not expanded")),
-            };
-            px.into_iter().flat_map(u16::to_le_bytes).collect()
-        } else {
-            match info.color_type {
-            png::ColorType::Rgba => buf,
-            png::ColorType::Rgb => buf.chunks_exact(3).flat_map(|p| [p[0], p[1], p[2], 255]).collect(),
-            png::ColorType::Grayscale => buf.iter().flat_map(|&g| [g, g, g, 255]).collect(),
-            png::ColorType::GrayscaleAlpha => buf.chunks_exact(2).flat_map(|p| [p[0], p[0], p[0], p[1]]).collect(),
-            png::ColorType::Indexed => return Err(err("indexed PNG was not expanded")),
-            }
-        };
+        let color_type = info.color_type;
+        let rgba = expand_rgba(buf, color_type, deep)?;
         let format = if deep { PixelFormat::RGBA16 } else { PixelFormat::RGBA8 };
         let size = Size { w: info.width, h: info.height };
-        Ok(LoadedImage {
+        let mut image = LoadedImage {
             colormap: None,
             size,
             format,
@@ -162,7 +200,16 @@ impl FileFormat for PngFormat {
             guides: vec![],
             comment,
             grid: None,
-        })
+        };
+        // `create_apng_layer`:每一格是疊在上面的一個圖層(不做 dispose / blend 合成),從「Frame 2」起編號。
+        for (n, frame) in frames.into_iter().enumerate() {
+            let mut layer = crate::raster_formats::single_layer(frame.size, Vec::new(), has_alpha, None, None).layers.remove(0);
+            layer.name = format!("Frame {} ({}ms)", n + 2, frame.delay_ms);
+            layer.offset = frame.offset;
+            layer.content = LoadedContent::Raster(PixelBuffer { size: frame.size, format, data: frame.rgba });
+            image.layers.insert(0, layer);
+        }
+        Ok(image)
     }
 
     fn save(&self, input: &SaveInput<'_>, sink: &mut dyn Write, options: &Args) -> Result<()> {

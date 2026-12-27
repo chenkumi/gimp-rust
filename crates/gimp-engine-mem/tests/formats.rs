@@ -121,3 +121,30 @@ fn an_opaque_layer_smaller_than_the_canvas_exports_transparency() {
     }
 }
 
+
+/// APNG:每一格是一個圖層,不合成;名稱帶延遲,偏移照 `fcTL`。
+#[test]
+fn apng_frames_open_as_layers() {
+    let mut bytes = Vec::new();
+    {
+        let mut encoder = png::Encoder::new(&mut bytes, 4, 2);
+        encoder.set_color(png::ColorType::Rgba);
+        encoder.set_depth(png::BitDepth::Eight);
+        encoder.set_animated(2, 0).unwrap();
+        encoder.set_frame_delay(1, 10).unwrap();
+        let mut writer = encoder.write_header().unwrap();
+        writer.write_image_data(&[255u8; 32]).unwrap();
+        writer.set_frame_dimension(2, 1).unwrap();
+        writer.set_frame_position(1, 1).unwrap();
+        writer.write_image_data(&[9u8; 8]).unwrap();
+        writer.finish().unwrap();
+    }
+    let path = std::env::temp_dir().join("gimp-rust-apng.apng");
+    std::fs::write(&path, bytes).unwrap();
+    let e = MemEngine::new();
+    let doc = e.execute(Command::OpenDocument { path }).unwrap().created_docs[0];
+    let layers = e.document(doc).unwrap().layers.clone();
+    let names: Vec<_> = layers.iter().map(|l| l.name.as_str()).collect();
+    assert_eq!(names, ["Frame 2 (100ms)", "Background"]);
+    assert_eq!((layers[0].offset, layers[0].size), (Point { x: 1, y: 1 }, Size { w: 2, h: 1 }));
+}
