@@ -62,7 +62,11 @@ fn line_art_region(state: &State, layer: &Layer, seeds: impl Iterator<Item = Poi
     let art = options.line_art?;
     let flat;
     let (mut merged, mut single);
-    let (src, origin): (&mut dyn PixelSource, Point) = if options.sample_merged {
+    let chosen = art.source.and_then(|id| state.layer(id));
+    let (src, origin): (&mut dyn PixelSource, Point) = if let Some(other) = chosen {
+        single = LayerPixels::new(other);
+        (&mut single, other.offset)
+    } else if options.sample_merged {
         flat = crate::flatten8(state);
         merged = FlatPixels { w: flat.size.w as i32, h: flat.size.h as i32, data: &flat.data };
         (&mut merged, Point { x: 0, y: 0 })

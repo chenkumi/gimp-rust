@@ -334,11 +334,13 @@ pub struct LineArt {
     /// GIMP `fill-color-as-line-art`:`Some(門檻)` 時,作用中圖層上不透明且與填色相近(RGB 各分量差 ≤ 門檻,0..1)的
     /// 像素也當成線稿,用來手動封口。填圖樣時不用。
     pub fill_as_line_art: Option<f32>,
+    /// `line-art-source` 的上 / 下圖層:從這個圖層偵測線稿。`None` 照 `WandOptions::sample_merged`(合併或目前圖層)。
+    pub source: Option<crate::LayerId>,
 }
 
 impl Default for LineArt {
     fn default() -> Self {
-        Self { threshold: 0.92, closure: true, max_gap: 100, max_grow: 3, fill_as_line_art: None }
+        Self { threshold: 0.92, closure: true, max_gap: 100, max_grow: 3, fill_as_line_art: None, source: None }
     }
 }
 

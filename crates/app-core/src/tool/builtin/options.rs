@@ -163,7 +163,7 @@ pub fn bucket_fill_options() -> Vec<ToolOptionSpec> {
     }
     // `gimpbucketfilloptions.c`.
     let line = |s| shown_when(s, [("fill-area", vec![text("line-art")])]);
-    v.push(line(spec("line-art-sample-merged", "Sample merged", ParamType::Bool, Value::Bool(true), None, OptionWidget::Checkbox, "Line art")));
+    v.push(line(spec("line-art-source", "Source", ParamType::String, text("sample-merged"), None, choice(&[("sample-merged", "All visible layers"), ("active-layer", "Selected layer"), ("lower-layer", "Layer below"), ("upper-layer", "Layer above")]), "Line art")));
     v.push(line(spec("line-art-threshold", "Line art detection threshold", ParamType::Float, Value::Float(0.92), Some((0.0, 1.0)), OptionWidget::Slider, "Line art")));
     v.push(line(spec("line-art-max-grow", "Maximum growing size", ParamType::Float, Value::Float(3.0), Some((1.0, 100.0)), OptionWidget::Slider, "Line art")));
     v.push(line(spec("line-art-closure", "Automatic closure", ParamType::Bool, Value::Bool(true), None, OptionWidget::Checkbox, "Line art")));

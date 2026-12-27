@@ -73,7 +73,19 @@ impl BucketFillTool {
             };
             let d = LineArt::default();
             let pixels = |name: &str, fallback: u32| env.options.float(name).map_or(fallback, |v| v as u32);
-            options.sample_merged = env.options.bool("line-art-sample-merged").unwrap_or(true);
+            // `line-art-source`: the sibling above or below the active layer, the active layer, or the composite.
+            options.sample_merged = !is("line-art-source", "active-layer") && !is("line-art-source", "lower-layer") && !is("line-art-source", "upper-layer");
+            let lower = is("line-art-source", "lower-layer");
+            let source = if lower || is("line-art-source", "upper-layer") {
+                // Rows run top to bottom; without a neighbour there is nothing to detect lines in.
+                let at = env.layers.iter().position(|l| l.id == layer)?;
+                let parent = env.layers[at].parent;
+                let sibling = |l: &&crate::LayerRow| l.parent == parent;
+                let found = if lower { env.layers[at + 1..].iter().find(sibling) } else { env.layers[..at].iter().rev().find(sibling) };
+                Some(found?.id)
+            } else {
+                None
+            };
             options.line_art = Some(LineArt {
                 threshold: env.options.float("line-art-threshold").map_or(d.threshold, |v| v as f32),
                 closure: env.options.bool("line-art-closure").unwrap_or(d.closure),
@@ -81,6 +93,7 @@ impl BucketFillTool {
                 max_grow: pixels("line-art-max-grow", d.max_grow),
                 fill_as_line_art: env.options.bool("fill-color-as-line-art").unwrap_or(false)
                     .then(|| (env.options.float("fill-color-as-line-art-threshold").unwrap_or(15.0) / 255.0) as f32),
+                source,
             });
         }
         let mode = super::options::paint_mode(env.options);
