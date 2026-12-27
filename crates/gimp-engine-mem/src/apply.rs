@@ -3182,8 +3182,8 @@ fn new_selection(work: &Work, env: &Env<'_>, shape: SelectionShape) -> Result<Op
             let new = new_selection(work, env, *shape)?;
             if radius > 0.0 { new.and_then(|s| s.feather(radius)) } else { new }
         }
-        SelectionShape::Matting { layer, outline, strokes, engine, iterations } => {
-            crate::matting::select(size, work.layer(layer, env.doc)?, &outline, &strokes, engine, iterations.clamp(1, 10), env.is_cancelled)?
+        SelectionShape::Matting { layer, outline, strokes, engine, iterations, levels, active_levels } => {
+            crate::matting::select(size, work.layer(layer, env.doc)?, &outline, &strokes, engine, iterations.clamp(1, 10), (levels.clamp(1, 10), active_levels.clamp(1, 10)), env.is_cancelled)?
         }
         SelectionShape::FromLayerAlpha(id) => {
             let l = work.layer(id, env.doc)?;
@@ -3230,7 +3230,7 @@ fn retarget_sources(state: &State, shape: SelectionShape) -> SelectionShape {
         SelectionShape::FromLayerAlpha(id) => SelectionShape::FromLayerAlpha(anchor_target(state, id)),
         SelectionShape::FromLayerMask(id) => SelectionShape::FromLayerMask(anchor_target(state, id)),
         SelectionShape::Wand { layer, at, options } => SelectionShape::Wand { layer: anchor_target(state, layer), at, options },
-        SelectionShape::Matting { layer, outline, strokes, engine, iterations } => SelectionShape::Matting { layer: anchor_target(state, layer), outline, strokes, engine, iterations },
+        SelectionShape::Matting { layer, outline, strokes, engine, iterations, levels, active_levels } => SelectionShape::Matting { layer: anchor_target(state, layer), outline, strokes, engine, iterations, levels, active_levels },
         SelectionShape::Feathered { shape, radius } => {
             SelectionShape::Feathered { shape: Box::new(retarget_sources(state, *shape)), radius }
         }

@@ -165,6 +165,7 @@ pub(crate) fn select(
     strokes: &[TrimapStroke],
     engine: MattingEngine,
     iterations: u32,
+    levin: (u32, u32),
     is_cancelled: &dyn Fn() -> bool,
 ) -> Result<Option<Selection>> {
     let Some(inside) = Selection::polygon(size, outline, false) else { return Ok(None) };
@@ -205,7 +206,7 @@ pub(crate) fn select(
         })
         .collect();
     let result = match engine {
-        MattingEngine::Levin => crate::matting_levin::matte(w as usize, h as usize, &colors, &trimap, is_cancelled)?,
+        MattingEngine::Levin => crate::matting_levin::matte(w as usize, h as usize, &colors, &trimap, levin, is_cancelled)?,
         MattingEngine::Global => matte(w, h, &colors, &trimap, iterations, is_cancelled)?,
     };
     Ok(Selection::from_fn(size, Rect { x: off.x, y: off.y, w: layer.size.w, h: layer.size.h }, |x, y| {

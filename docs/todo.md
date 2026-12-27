@@ -321,7 +321,7 @@
 - [ ] 模糊選取 / 依顏色選取:Draw mask(P3・S)
 - [ ] 路徑:Auto-connect on click、即時填色與描邊(P3・S)
 - [ ] Fill / Stroke Path 對話框:圖樣、Emulate brush dynamics(P3・S)
-- [ ] 前景選取:matting 的層數與迭代次數(P3・S)
+- [x] 前景選取:matting 的層數與迭代次數(P3・S)
 - [ ] 對齊:路徑作為目標(P3・S)
 - [x] 繪畫:Hard edge(P2・S)
 - [x] 鉛筆、噴槍、橡皮擦:Force;橡皮擦、噴槍:Apply jitter(P3・S) — 鉛筆沒有 Force(GIMP 也沒有),抖動原本就有

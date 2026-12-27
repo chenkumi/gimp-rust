@@ -428,7 +428,8 @@ fn encoded(v: u8) -> f64 {
 }
 
 /// `colors` 是感知空間的 RGB,`trimap` 是 0 / 128 / 255(背景 / 未知 / 前景)。回傳每個像素的 alpha。
-pub(crate) fn matte(w: usize, h: usize, colors: &[[f32; 3]], trimap: &[u8], is_cancelled: &dyn Fn() -> bool) -> Result<Vec<f32>> {
+/// `(levels, active)` 是 GIMP 的 `levels` / `active-levels`(預設都是 2)。
+pub(crate) fn matte(w: usize, h: usize, colors: &[[f32; 3]], trimap: &[u8], (levels, active): (u32, u32), is_cancelled: &dyn Fn() -> bool) -> Result<Vec<f32>> {
     let mut out: Vec<f32> = trimap.iter().map(|&t| if t == 255 { 1.0 } else { 0.0 }).collect();
     let unknown = trimap.iter().enumerate().filter(|&(_, &t)| t != 0 && t != 255);
     let Some((mut x0, mut y0, mut x1, mut y1)) = unknown.fold(None, |b: Option<(usize, usize, usize, usize)>, (i, _)| {
@@ -437,8 +438,9 @@ pub(crate) fn matte(w: usize, h: usize, colors: &[[f32; 3]], trimap: &[u8], is_c
     }) else {
         return Ok(out);
     };
-    // 起點對齊 4,兩層降採樣取到的像素才和整張一樣。
-    (x0, y0) = (x0.saturating_sub(MARGIN) & !3, y0.saturating_sub(MARGIN) & !3);
+    // 起點對齊 2^層數,降採樣取到的像素才和整張一樣。
+    let align = !((1usize << levels.min(10)) - 1);
+    (x0, y0) = (x0.saturating_sub(MARGIN) & align, y0.saturating_sub(MARGIN) & align);
     (x1, y1) = ((x1 + 1 + MARGIN).min(w), (y1 + 1 + MARGIN).min(h));
     let (cw, ch) = (x1 - x0, y1 - y0);
     if cw < 3 || ch < 3 {
@@ -457,7 +459,7 @@ pub(crate) fn matte(w: usize, h: usize, colors: &[[f32; 3]], trimap: &[u8], is_c
             map.data[to * 2 + 1] = 1.0;
         }
     }
-    let alpha = solve_level(&image, &mut map, 2, 2, is_cancelled)?;
+    let alpha = solve_level(&image, &mut map, active, levels, is_cancelled)?;
     for y in 0..ch {
         for x in 0..cw {
             out[(y + y0) * w + x + x0] = alpha[y * cw + x] as f32;
@@ -485,7 +487,7 @@ mod tests {
         let tone = |x: usize| if x < 11 { 0.2 } else if x > 12 { 0.8 } else { 0.5 };
         let colors: Vec<[f32; 3]> = (0..w * h).map(|i| [tone(i % w); 3]).collect();
         let trimap: Vec<u8> = (0..w * h).map(|i| match i % w { 0..=5 => 0, 18.. => 255, _ => 128 }).collect();
-        let out = matte(w, h, &colors, &trimap, &|| false).unwrap();
+        let out = matte(w, h, &colors, &trimap, (2, 2), &|| false).unwrap();
         for (x, want) in [(2, 0.0), (8, 0.0), (11, 0.5), (12, 0.5), (15, 1.0), (21, 1.0)] {
             let got = out[5 * w + x];
             assert!((got - want).abs() < 0.02, "x={x}: {got}");

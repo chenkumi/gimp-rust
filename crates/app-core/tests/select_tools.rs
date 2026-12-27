@@ -350,7 +350,8 @@ mod free_select_tests {
         assert!(s.host().overlay().is_empty());
         assert!(!key(&s, Key::Escape), "nothing to cancel any more");
         settle(&s);
-        assert_eq!(s.model().selection_bounds, None);
+        // The shape selected as it closed; Esc drops the outline and leaves that selection (`gimp_free_select_tool_halt`).
+        assert_eq!(s.model().selection_bounds, Some(gimp_engine::Rect::new(50, 50, 100, 80)));
     }
 
     #[test]
@@ -595,7 +596,7 @@ fn an_abort_skips_the_task_waiting_in_front_of_it() {
     let i = executor.new_interaction();
     executor.begin_transaction(i, "Test");
     // 這個命令真的執行的話會失敗(沒有這個圖層)。
-    let shape = SelectionShape::Matting { layer: gimp_engine::LayerId(u64::MAX), outline: vec![], strokes: vec![], engine: Default::default(), iterations: 2 };
+    let shape = SelectionShape::Matting { layer: gimp_engine::LayerId(u64::MAX), outline: vec![], strokes: vec![], engine: Default::default(), iterations: 2, levels: 2, active_levels: 2 };
     executor.tx_task(i, "Task", Command::Select { doc, op: SelectionOp::Replace, shape });
     executor.abort_transaction(i);
     release.send(()).unwrap();

@@ -17,7 +17,7 @@ use gimp_engine::command::{MattingEngine, SelectionOp, SelectionShape, TrimapMar
 use gimp_engine::extension::ParamType;
 use gimp_engine::{Command, LayerId, Rgba, Value};
 
-use super::options::spec;
+use super::options::{shown_when, spec};
 use super::select::op_from_mods;
 use crate::tool::{
     Action, ControlAction, ControlReason, CursorHint, Key, KeyEvent, OptionChoice, OptionWidget, Overlay,
@@ -62,7 +62,10 @@ pub fn foreground_info() -> ToolInfo {
             spec("draw-mode", "Draw mode", ParamType::String, Value::String("foreground".into()), None, OptionWidget::Choice(modes), "Foreground Select"),
             spec("stroke-width", "Stroke width", ParamType::Float, Value::Float(10.0), Some((1.0, 6000.0)), OptionWidget::Slider, "Foreground Select"),
             spec("engine", "Engine", ParamType::String, Value::String("levin".into()), None, OptionWidget::Choice(engines), "Foreground Select"),
-            spec("iterations", "Iterations", ParamType::Float, Value::Float(2.0), Some((1.0, 10.0)), OptionWidget::Slider, "Foreground Select"),
+            // `gimpforegroundselectoptions.c`:Levin 用 `levels` / `active-levels`,Global 用 `iterations`。
+            shown_when(spec("levels", "Levels", ParamType::Float, Value::Float(2.0), Some((1.0, 10.0)), OptionWidget::Slider, "Foreground Select"), [("engine", vec![Value::String("levin".into())])]),
+            shown_when(spec("active-levels", "Active levels", ParamType::Float, Value::Float(2.0), Some((1.0, 10.0)), OptionWidget::Slider, "Foreground Select"), [("engine", vec![Value::String("levin".into())])]),
+            shown_when(spec("iterations", "Iterations", ParamType::Float, Value::Float(2.0), Some((1.0, 10.0)), OptionWidget::Slider, "Foreground Select"), [("engine", vec![Value::String("global".into())])]),
             // `gimpforegroundselectoptions.c`:`preview-mode` 預設 On color,`mask-color` 藍色 50%。
             spec("preview-mode", "Preview mode", ParamType::String, Value::String("color".into()), None, OptionWidget::Choice(previews), "Foreground Select"),
             spec("preview-color", "Preview color", ParamType::Color, Value::Color(PREVIEW_COLOR), None, OptionWidget::ColorPicker, "Foreground Select"),
@@ -120,12 +123,13 @@ impl ForegroundTool {
 
     fn select(&self, env: &ToolEnv) -> Option<Command> {
         let p = self.pending.as_ref().filter(|p| !p.strokes.is_empty())?;
-        let iterations = env.options.float("iterations").unwrap_or(2.0) as u32;
+        let count = |name: &str| env.options.float(name).unwrap_or(2.0).round() as u32;
+        let (iterations, levels, active_levels) = (count("iterations"), count("levels"), count("active-levels"));
         let engine = match env.options.get("engine") {
             Some(Value::String(s)) if s == "global" => MattingEngine::Global,
             _ => MattingEngine::Levin,
         };
-        let shape = SelectionShape::Matting { layer: p.layer, outline: p.outline.clone(), strokes: p.strokes.clone(), engine, iterations };
+        let shape = SelectionShape::Matting { layer: p.layer, outline: p.outline.clone(), strokes: p.strokes.clone(), engine, iterations, levels, active_levels };
         Some(Command::Select { doc: env.doc, op: p.op, shape })
     }
 

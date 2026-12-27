@@ -518,7 +518,7 @@ pub enum SelectionShape {
     RemoveHoles,
     /// 前景選取(`gimpforegroundselecttool.c`):`outline` 內是未知區、外面是背景,`strokes` 標出前景與背景,
     /// 再從 `layer` 的像素估計遮罩(`iterations` 只有 global 引擎用)。
-    Matting { layer: LayerId, outline: Vec<(f32, f32)>, strokes: Vec<TrimapStroke>, engine: MattingEngine, iterations: u32 },
+    Matting { layer: LayerId, outline: Vec<(f32, f32)>, strokes: Vec<TrimapStroke>, engine: MattingEngine, iterations: u32, levels: u32, active_levels: u32 },
     /// 由圖層 alpha 產生。
     FromLayerAlpha(LayerId),
     /// Layer > Mask > Mask to Selection:圖層遮罩的值。
