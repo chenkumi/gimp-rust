@@ -131,7 +131,7 @@
 **大型**
 
 - [ ] GIMPressionist(P3・L)
-- [ ] Flame(P3・L)
+- [x] Flame(P3・L) — Filters › Render;只有 0–6 號變形,色表用目前漸層,沒有編輯/突變介面與參數檔
 - [x] Fractal Explorer(P3・L) — Filters › Render;沒有參數檔與預覽介面
 - [x] IFS Fractal(P3・L) — Filters › Render;沒有拖曳編輯器,最多 4 個元素用數字調整,只有簡單上色
 - [ ] Gfig(P3・L)

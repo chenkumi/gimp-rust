@@ -2187,7 +2187,7 @@ impl Session {
         let is = |k: &str, ty| typed.iter().any(|(n, t)| n == k && *t == ty);
         filter.args = args.into_iter().map(|(k, v)| (k.into(), if matches!(k, "color" | "color1" | "color2" | "fg-color" | "bg-color" | "joints-color" | "light-color" | "line-color") || is(k, gimp_engine::extension::ParamType::Color) { Value::Color(self.menu_color(v)) } else if matches!(k, "aux" | "aux2") || is(k, gimp_engine::extension::ParamType::Layer) { Value::Layer(LayerId(v as u64)) } else { Value::Float(v) })).collect();
         // Gradient Map / Palette Map take the colours of the active gradient / palette.
-        if matches!(proc, "gimp:gradient-map" | "gimp:palette-map" | "gimp:fractal-explorer") {
+        if matches!(proc, "gimp:gradient-map" | "gimp:palette-map" | "gimp:fractal-explorer" | "gimp:flame") {
             filter.args.push(("colors".into(), Value::List(self.map_colors(proc != "gimp:palette-map").into_iter().map(Value::Color).collect())));
         }
         Some(Command::ApplyFilter { doc: self.0.doc, layer, filter, region })

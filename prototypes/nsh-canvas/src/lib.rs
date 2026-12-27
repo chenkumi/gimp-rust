@@ -14462,6 +14462,7 @@ fn filters_entries() -> Vec<Entry> {
             generic_filter("gimp:fractal-explorer", &[("fractal-type", &["Mandelbrot", "Julia", "Barnsley 1", "Barnsley 2", "Barnsley 3", "Spider", "Man'o'war", "Lambda", "Sierpinski"]), ("color-mode", &["As specified below", "Active gradient"]), ("red-mode", &["Sine", "Cosine", "None"]), ("green-mode", &["Sine", "Cosine", "None"]), ("blue-mode", &["Sine", "Cosine", "None"])]),
             sphere_designer_entry(),
             ifs_entry(),
+            generic_filter("gimp:flame", &[]),
             generic_filter("gimp:noise-solid", &[]),
             generic_filter("gimp:plasma", &[]),
             generic_filter("gimp:perlin-noise", &[]),

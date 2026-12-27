@@ -82,7 +82,7 @@
 - [x] 3-68 Sphere Designer(P3・M) — Filters › Render;3 層材質、固定場景,沒有影像/反射/折射/透明/煙霧材質、霧、漸層、設定檔與預覽
 - [x] 3-69 Spyrogimp(P3・M) — Filters › Render;只有齒輪記法,固定齒輪沒有齒條/外框/選取,只用鉛筆描
 - [ ] 3-70 GIMPressionist(P3・L)
-- [ ] 3-71 Flame(P3・L)
+- [x] 3-71 Flame(P3・L) — Filters › Render;只有 0–6 號變形,色表用目前漸層,沒有編輯/突變介面與參數檔
 - [x] 3-72 Fractal Explorer(P3・L) — Filters › Render;沒有參數檔與預覽介面
 - [x] 3-73 IFS Fractal(P3・L) — Filters › Render;沒有拖曳編輯器,最多 4 個元素用數字調整,只有簡單上色
 - [ ] 3-74 Gfig(P3・L)

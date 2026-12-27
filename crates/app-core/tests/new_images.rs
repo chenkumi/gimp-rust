@@ -181,3 +181,21 @@ fn ifs_defaults_draw_a_sierpinski_triangle() {
     let drawn = px.chunks(4).filter(|p| p[0] > 0).count();
     assert!(drawn > 500 && drawn < 9000, "{drawn}");
 }
+
+/// Flame:同一種子相同、不同種子不同,且畫得出東西。
+#[test]
+fn flame_is_repeatable_per_seed() {
+    let black = gimp_engine::Rgba { r: 0.0, g: 0.0, b: 0.0, a: 1.0 };
+    let s = Session::new_blank((60, 60), Resolution::default(), Unit::Pixel, Some(black), PixelFormat::RGBA8, ColorSpace::SRGB, None);
+    let doc = s.doc_id();
+    let layer = s.engine().document(doc).unwrap().layers[0].id;
+    let draw = |seed: i64| {
+        let call = gimp_engine::ProcedureCall::new("gimp:flame").arg("seed", gimp_engine::Value::Int(seed)).arg("pixels-per-unit", gimp_engine::Value::Float(20.0));
+        s.engine().execute(gimp_engine::Command::ApplyFilter { doc, layer, filter: call, region: None }).unwrap();
+        let px = s.engine().flatten(doc).unwrap().data;
+        s.engine().undo(doc).unwrap();
+        px
+    };
+    assert_eq!(draw(1), draw(1));
+    assert_ne!(draw(1), draw(2));
+}

@@ -1,4 +1,4 @@
-//! GIMP 外掛移植(GPL-3.0-or-later):CML Explorer(`cml-explorer.c`)、Sphere Designer(`sphere-designer.c`)、Fractal Explorer(`fractal-explorer/`)、IFS Fractal(`ifs-compose/`)、Curve Bend(`curve-bend.c`)、Map Object(`map-object/`)、Van Gogh LIC(`van-gogh-lic.c`)、Depth Merge(`depth-merge.c`)、Page Curl(`pagecurl.c`)、Sparkle(`plug-ins/common/sparkle.c` 的 `sparkle` / `fspike` / `rpnt`)、
+//! GIMP 外掛移植(GPL-3.0-or-later):CML Explorer(`cml-explorer.c`)、Sphere Designer(`sphere-designer.c`)、Fractal Explorer(`fractal-explorer/`)、IFS Fractal(`ifs-compose/`)、Flame(`flame/`)、Curve Bend(`curve-bend.c`)、Map Object(`map-object/`)、Van Gogh LIC(`van-gogh-lic.c`)、Depth Merge(`depth-merge.c`)、Page Curl(`pagecurl.c`)、Sparkle(`plug-ins/common/sparkle.c` 的 `sparkle` / `fspike` / `rpnt`)、
 //! Qbist(`plug-ins/common/qbist.c` 的 `create_info` / `optimize` / `qbist`)。
 //!
 //! 未對齊:GIMP 用沒播種的 `GRand`,本程式用 `seed` 參數的亂數,同一組參數結果固定;Qbist 的圖樣瀏覽
@@ -317,6 +317,7 @@ pub(super) fn register(r: &mut gimp_engine::ProcedureRegistry) {
     register_sphere(r);
     register_fractal(r);
     register_ifs(r);
+    register_flame(r);
     register_map_object(r);
     let color = |name: &str, label: &str| ParamSpec { name: name.into(), label: label.into(), ty: ParamType::Color, default: Some(Value::Color(gimp_engine::Rgba { r: 0.0, g: 0.0, b: 0.0, a: 1.0 })), range: None };
     let mut add = |mut info: ProcedureInfo, build: fn(&Args) -> TileFn| {
@@ -2441,6 +2442,170 @@ fn register_ifs(r: &mut gimp_engine::ProcedureRegistry) {
     let mut info = info("gimp:ifs-compose", &["Render", "Fractals", "IFS Fractal"], params);
     info.effect_capable = false;
     r.register(Arc::new(PluginProc { info, build: ifs_fractal })).expect("unique");
+}
+
+// ───────────────────────── Flame ─────────────────────────
+// `plug-ins/flame/libifs.c`(`iterate`、`random_control_point`)、`rect.c`(`render_rectangle`)、`flame.c` 的預設值。
+// 未對齊:只做隨機控制點會用到的 0–6 號變形(GIMP 有 29 種)、色表只用目前的漸層(沒有內建色表與取自圖層)、
+// 沒有編輯 / 突變介面與參數檔;亂數用本檔的,同一種子圖樣與 GIMP 不同。
+
+#[derive(Clone, Copy, Default)]
+struct FlameXform {
+    /// 仿射係數 `c[j][k]`(GIMP 的排法)。
+    c: [[f64; 2]; 3],
+    variation: usize,
+    color: f64,
+}
+
+/// `random_control_point`:2–5 個轉換,變形固定一種或各自隨機。
+fn flame_control_point(rng: &mut Rand, variation: i64) -> Vec<FlameXform> {
+    fn pick<T: Copy>(rng: &mut Rand, v: &[T]) -> T {
+        v[((rng.unit() * v.len() as f64) as usize).min(v.len() - 1)]
+    }
+    let count = pick(rng, &[2, 2, 2, 3, 3, 3, 4, 4, 5]);
+    // −2 = 隨機(可能混合);≥0 = 指定。
+    let chosen = if variation < 0 { pick(rng, &[-1, -1, -1, 0, 0, 0, 0, 1, 1, 1, 2, 2, 2, 3, 3, 4, 4, 5]) } else { variation };
+    (0..count)
+        .map(|i| {
+            let mut c = [[0.0; 2]; 3];
+            c.iter_mut().flatten().for_each(|v| *v = rng.unit() * 2.0 - 1.0);
+            let variation = if chosen >= 0 { chosen as usize } else { pick(rng, &[0, 0, 0, 1, 1, 1, 2, 2, 2, 3, 3, 4, 4, 5, 5]) };
+            FlameXform { c, variation, color: f64::from(u8::from(i == 0)) }
+        })
+        .collect()
+}
+
+fn flame_vary(variation: usize, tx: f64, ty: f64) -> (f64, f64) {
+    const EPS: f64 = 1e-10;
+    let angle = || if tx.abs() > EPS || ty.abs() > EPS { tx.atan2(ty) } else { 0.0 };
+    let turned = |a: f64| {
+        let (s, c) = a.sin_cos();
+        (s * tx - c * ty, c * tx + s * ty)
+    };
+    match variation {
+        1 => (tx.sin(), ty.sin()),
+        2 => {
+            let r2 = tx * tx + ty * ty + 1e-6;
+            (tx / r2, ty / r2)
+        }
+        3 => turned(tx * tx + ty * ty),
+        4 => turned(angle()),
+        5 => (angle() / std::f64::consts::PI, tx.hypot(ty) - 1.0),
+        6 => (if tx < 0.0 { tx * 2.0 } else { tx }, if ty < 0.0 { ty / 2.0 } else { ty }),
+        _ => (tx, ty),
+    }
+}
+
+fn flame(args: &Args) -> TileFn {
+    let args = args.clone();
+    planar(move |img, w, h| {
+        let n = |name: &str, d: f64| arg(&args, name, d);
+        let mut rng = Rand(n("seed", 0.0) as u64);
+        let xforms = flame_control_point(&mut rng, n("variation", -1.0) as i64);
+        let palette: Vec<[f64; 3]> = match args.get("colors") {
+            Some(Value::List(v)) => v.iter().filter_map(|c| if let Value::Color(c) = c { Some([c.r, c.g, c.b].map(f64::from)) } else { None }).collect(),
+            _ => Vec::new(),
+        };
+        let white = 200.0;
+        let cmap: Vec<[f64; 4]> = (0..256)
+            .map(|j| {
+                let c = if palette.is_empty() { [j as f64 / 255.0; 3] } else { palette[j * palette.len() / 256] };
+                [(c[0] * white).trunc(), (c[1] * white).trunc(), (c[2] * white).trunc(), white]
+            })
+            .collect();
+        let over = (n("spatial-oversample", 2.0) as usize).clamp(1, 4);
+        let mut filter_width = (2.0 * 2.5 * over as f64 * n("spatial-filter-radius", 0.75)) as usize;
+        if (filter_width ^ over) & 1 == 1 {
+            filter_width += 1;
+        }
+        let filter_width = filter_width.max(1);
+        let mut filter: Vec<f64> = (0..filter_width * filter_width)
+            .map(|i| {
+                let at = |v: usize| ((2.0 * v as f64 + 1.0) / filter_width as f64 - 1.0) * 2.5;
+                let (a, b) = (at(i % filter_width), at(i / filter_width));
+                (-2.0 * (a * a + b * b)).exp()
+            })
+            .collect();
+        let sum: f64 = filter.iter().sum();
+        filter.iter_mut().for_each(|v| *v /= sum);
+        let gutter = filter_width.saturating_sub(over) / 2;
+        let (gw, gh) = (over * w + 2 * gutter, over * h + 2 * gutter);
+        let zoom = 2f64.powf(n("zoom", 0.0));
+        let density = n("sample-density", 5.0) * zoom * zoom;
+        let ppu = n("pixels-per-unit", 100.0) * zoom;
+        let border = gutter as f64 / (over as f64 * ppu);
+        let (left, top) = (n("x", 0.0) - w as f64 / ppu / 2.0 - border, n("y", 0.0) - h as f64 / ppu / 2.0 - border);
+        let (span_x, span_y) = (w as f64 / ppu + 2.0 * border, h as f64 / ppu + 2.0 * border);
+        let mut buckets = vec![[0.0f64; 4]; gw * gh];
+        // 樣本數上限避免超大影像卡住。
+        let samples = ((density * (gw * gh) as f64 / (over * over) as f64) as usize).min(60_000_000);
+        let mut done = 0;
+        while done < samples {
+            let mut p = [rng.unit() * 2.0 - 1.0, rng.unit() * 2.0 - 1.0, rng.unit()];
+            for i in -15i32..10_000 {
+                let f = &xforms[((rng.unit() * xforms.len() as f64) as usize).min(xforms.len() - 1)];
+                p[2] = (p[2] + f.color) / 2.0;
+                let tx = f.c[0][0] * p[0] + f.c[1][0] * p[1] + f.c[2][0];
+                let ty = f.c[0][1] * p[0] + f.c[1][1] * p[1] + f.c[2][1];
+                (p[0], p[1]) = flame_vary(f.variation, tx, ty);
+                // 發散就重新起點。
+                if !(p[0].abs() < 1e10 && p[1].abs() < 1e10) {
+                    p = [rng.unit() * 2.0 - 1.0, rng.unit() * 2.0 - 1.0, p[2]];
+                }
+                if i < 0 {
+                    continue;
+                }
+                let (u, v) = (((p[0] - left) / span_x * gw as f64), ((p[1] - top) / span_y * gh as f64));
+                if u >= 0.0 && v >= 0.0 && u < gw as f64 && v < gh as f64 {
+                    let c = cmap[((p[2] * 256.0) as usize).min(255)];
+                    let b = &mut buckets[v as usize * gw + u as usize];
+                    (0..4).for_each(|k| b[k] += c[k]);
+                }
+            }
+            done += 10_000;
+        }
+        let prefilter = f64::from(1u32 << 26);
+        let (contrast, brightness) = (n("contrast", 1.0), n("brightness", 1.0));
+        let k1 = contrast * brightness * prefilter * 268.0 / 256.0;
+        let area = (w * h) as f64 / (ppu * ppu);
+        let k2 = (over * over) as f64 / (contrast * area * white * density);
+        for b in &mut buckets {
+            if b[3] != 0.0 {
+                let ls = k1 * (1.0 + b[3] * k2).ln() / b[3];
+                b.iter_mut().for_each(|v| *v = (*v * ls + 0.5).floor());
+            }
+        }
+        let gamma = 1.0 / n("gamma", 2.0);
+        for (i, px) in img.iter_mut().enumerate() {
+            let (x, y) = ((i % w) * over, (i / w) * over);
+            let mut t = [0.0f64; 4];
+            for (k, weight) in filter.iter().enumerate() {
+                let at = (x + k % filter_width).min(gw - 1) + (y + k / filter_width).min(gh - 1) * gw;
+                (0..4).for_each(|c| t[c] += weight * buckets[at][c]);
+            }
+            *px = t.map(|v| (256.0 * (v / prefilter).powf(gamma) + 0.5).clamp(0.0, 255.0) as u8);
+        }
+    })
+}
+
+fn register_flame(r: &mut gimp_engine::ProcedureRegistry) {
+    let params = vec![
+        int_param("variation", "Variation", -1, (-1.0, 6.0)),
+        int_param("seed", "Random seed", 0, (0.0, 2_147_483_647.0)),
+        float_param("brightness", "Brightness", 1.0, (0.0, 5.0)),
+        float_param("contrast", "Contrast", 1.0, (0.0, 5.0)),
+        float_param("gamma", "Gamma", 2.0, (1.0, 5.0)),
+        float_param("sample-density", "Sample density", 5.0, (0.1, 20.0)),
+        int_param("spatial-oversample", "Spatial oversample", 2, (1.0, 4.0)),
+        float_param("spatial-filter-radius", "Spatial filter radius", 0.75, (0.0, 4.0)),
+        float_param("zoom", "Zoom", 0.0, (-4.0, 4.0)),
+        float_param("x", "X", 0.0, (-2.0, 2.0)),
+        float_param("y", "Y", 0.0, (-2.0, 2.0)),
+        float_param("pixels-per-unit", "Pixels per unit", 100.0, (10.0, 2000.0)),
+    ];
+    let mut info = info("gimp:flame", &["Render", "Fractals", "Flame"], params);
+    info.effect_capable = false;
+    r.register(Arc::new(PluginProc { info, build: flame })).expect("unique");
 }
 
 #[cfg(test)]
