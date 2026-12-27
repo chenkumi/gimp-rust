@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
-//! TGA、QOI、PNM、ICO:實作 `FileFormat`。
+//! TGA、QOI、PNM、PFM、ICO:實作 `FileFormat`。
 //!
 //! 行為對照 GIMP `plug-ins/common/file-tga.c`(`ReadImage`、`export_image`:alpha 位元數的判定、預設 RLE 與
 //! 左下原點、TRUEVISION 檔尾)、`file-qoi.c`、`file-pnm.c`(匯出預設 raw)、`plug-ins/file-ico/ico-load.c`
@@ -9,14 +9,13 @@
 //! - 灰階檔(TGA、PGM、PAM)開成 RGB 文件,與 PNG / JPEG 載入器一致;
 //! - TGA 匯出索引色影像時寫成全彩;
 //! - PBM 匯出以亮度 128 為界,不做 GIMP 轉成 1 位元索引色時的抖色;
-//! - PFM(浮點 PNM)不讀;
 //! - ICO 匯出固定 32 位元(GIMP 依色數選 1 / 4 / 8 / 32 並可在對話框改);不讀寫游標(CUR / ANI)。
 
 use std::io::{Read, Write};
 use std::path::Path;
 
-use gimp_engine::extension::{Args, LoadedImage, SaveInput};
-use gimp_engine::{FileFormat, FormatCapabilities, Point, Result, Size, Value};
+use gimp_engine::extension::{Args, LoadedContent, LoadedImage, SaveInput};
+use gimp_engine::{AlphaMode, ColorModel, ColorSpace, FileFormat, FormatCapabilities, PixelFormat, Point, Precision, Result, Size, Value};
 
 use crate::raster_formats::{err, flattened_rgba8, read_all, single_layer, to_rgba8};
 
@@ -92,7 +91,61 @@ file_format!(PbmFormat, "pbm", &["pbm"], |h| pnm_magic(h, b'1', b'4'), load_pnm,
 file_format!(PgmFormat, "pgm", &["pgm"], |h| pnm_magic(h, b'2', b'5'), load_pnm, |i, o| save_pnm(i, o, Pnm::Gray));
 file_format!(PpmFormat, "ppm", &["ppm", "pnm"], |h| pnm_magic(h, b'3', b'6'), load_pnm, |i, o| save_pnm(i, o, Pnm::Color));
 file_format!(PamFormat, "pam", &["pam"], |h| pnm_magic(h, b'7', b'7'), load_pnm, |i, o| save_pnm(i, o, Pnm::Any));
+file_format!(PfmFormat, "pfm", &["pfm"], |h| pnm_magic(h, b'F', b'f'), load_pfm, |i, _| save_pfm(i));
 file_format!(IcoFormat, "ico", &["ico"], |h| h.starts_with(&[0, 0, 1, 0]), load_ico, save_ico);
+
+// ───────────────────────── PFM ─────────────────────────
+
+/// `pnm_load_rawpfm`:列由下到上、比例的正負號決定位元組順序、數值乘上比例的絕對值;值是線性光。
+fn load_pfm(bytes: &[u8]) -> Result<LoadedImage> {
+    let planes = if bytes.get(1) == Some(&b'F') { 3 } else { 1 };
+    let mut at = 2;
+    let w: u32 = number(bytes, &mut at)?;
+    let h: u32 = number(bytes, &mut at)?;
+    let (scale, mut at) = token(bytes, at)?;
+    let scale: f32 = std::str::from_utf8(scale).ok().and_then(|s| s.parse().ok()).filter(|s: &f32| s.is_normal()).ok_or_else(|| err("the PFM scale factor is not valid"))?;
+    // 表頭之後剛好一個空白字元。
+    at += 1;
+    let count = check_size(w, h)?;
+    let data = bytes.get(at..).and_then(|d| d.get(..count * planes * 4)).ok_or_else(|| err("the PFM file is truncated"))?;
+    let mut out = Vec::with_capacity(count * 16);
+    for row in data.chunks_exact(w as usize * planes * 4).rev() {
+        for px in row.chunks_exact(planes * 4) {
+            for c in 0..3 {
+                let b: [u8; 4] = px[(c % planes) * 4..][..4].try_into().unwrap();
+                let v = if scale < 0.0 { f32::from_le_bytes(b) } else { f32::from_be_bytes(b) };
+                out.extend((v * scale.abs()).to_le_bytes());
+            }
+            out.extend(1.0f32.to_le_bytes());
+        }
+    }
+    let mut image = single_layer(Size { w, h }, out, false, None, None);
+    image.format = PixelFormat::new(if planes == 3 { ColorModel::Rgb } else { ColorModel::Gray }, Precision::F32, AlphaMode::Straight);
+    image.color_space = ColorSpace::LINEAR_SRGB;
+    if let Some(LoadedContent::Raster(buffer)) = image.layers.first_mut().map(|l| &mut l.content) {
+        buffer.format = PixelFormat::RGBA_F32;
+    }
+    Ok(image)
+}
+
+/// 匯出線性浮點值、小端序(比例 -1);透明度直接捨棄。
+fn save_pfm(input: &SaveInput<'_>) -> Result<Vec<u8>> {
+    let p = (input.read_layer)(None)?;
+    let (w, h) = (p.size.w as usize, p.size.h as usize);
+    let gray = input.info.format.is_gray();
+    let linear: Vec<f32> = match p.format.precision {
+        Precision::U8 => p.data.iter().map(|&v| crate::fcomp::decode(f32::from(v) / 255.0)).collect(),
+        Precision::U16 => p.data.chunks_exact(2).map(|b| crate::fcomp::decode(f32::from(u16::from_le_bytes([b[0], b[1]])) / 65535.0)).collect(),
+        _ => p.data.chunks_exact(4).map(|b| f32::from_le_bytes([b[0], b[1], b[2], b[3]])).collect(),
+    };
+    let mut out = format!("{}\n{w} {h}\n-1.0\n", if gray { "Pf" } else { "PF" }).into_bytes();
+    for row in linear.chunks_exact(w * 4).take(h).rev() {
+        for px in row.chunks_exact(4) {
+            px[..if gray { 1 } else { 3 }].iter().for_each(|v| out.extend(v.to_le_bytes()));
+        }
+    }
+    Ok(out)
+}
 
 // ───────────────────────── TGA ─────────────────────────
 

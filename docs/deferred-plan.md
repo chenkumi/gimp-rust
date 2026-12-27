@@ -134,7 +134,7 @@
 - [ ] 6-19 Windows 游標(CUR / ANI)(P3・S)
 - [ ] 6-45 Raw data(P3・S)
 - [ ] 6-51 GIMP 筆刷與圖樣的匯出(.gbr / .gih / .pat)(P3・S)
-- [ ] 6-53 PFM(P3・S)
+- [x] 6-53 PFM(P3・S)
 - [ ] 11-04 內建工具預設(GIMP 約 39 個)與筆刷動態(約 18 個)(P3・S)
 - [ ] 13-17 `.gbr` 版本 3 與 `.gpb` 附帶圖樣(P3・S)
 - [ ] 13-31 中繼資料:PNG / WebP 寫 IPTC、與 GIMP 的 metadata parasite 互通、WebP 解析度(P3・S)

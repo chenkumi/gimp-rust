@@ -64,3 +64,17 @@ fn alpha_survives_where_the_format_has_it() {
     // 沒有 alpha 的格式壓在白底上。
     assert_eq!(round_trip(&e, doc, "c.ppm", Vec::new()), [255, 255, 255, 255]);
 }
+
+/// PFM 存線性浮點值,重開是 32 位元浮點文件。
+#[test]
+fn pfm_keeps_linear_float_values() {
+    let e = MemEngine::new();
+    let doc = image(&e, [1.0, 0.5, 0.0, 1.0]);
+    let path = dir().join("d.pfm");
+    e.execute(Command::ExportImage { doc, path: path.clone(), format: None, options: Vec::new() }).unwrap();
+    let back = e.execute(Command::OpenDocument { path }).unwrap().created_docs[0];
+    let p = e.flatten(back).unwrap();
+    let f: Vec<f32> = p.data[..12].chunks_exact(4).map(|b| f32::from_le_bytes(b.try_into().unwrap())).collect();
+    // sRGB 0.5(存成 128)的線性光。
+    assert!((f[0] - 1.0).abs() < 1e-6 && (f[1] - 0.2158605).abs() < 1e-4 && f[2] == 0.0, "{f:?}");
+}

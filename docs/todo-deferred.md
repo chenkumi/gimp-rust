@@ -129,7 +129,7 @@
 - [ ] 6-31 〔缺樣本〕Cineon / DPX(P3・S)
 - [ ] 6-45 Raw data(P3・S)
 - [ ] 6-51 GIMP 筆刷與圖樣的匯出(.gbr / .gih / .pat)(P3・S)
-- [ ] 6-53 PFM(P3・S)
+- [x] 6-53 PFM(P3・S)
 - [ ] 6-54 〔缺樣本〕Krita(.kra)匯入(P3・S)
 
 ## 7. 主選單指令(7)

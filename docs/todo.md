@@ -264,7 +264,7 @@
 - [ ] Windows 捷徑 / .desktop(P3・S)
 - [ ] GIMP 筆刷與圖樣的匯出(.gbr / .gih / .pat)(P3・S)
 - [x] OpenRaster(.ora)匯入與匯出(P2・M)
-- [ ] PFM(P3・S)
+- [x] PFM(P3・S)
 - [ ] Krita(.kra)匯入(P3・S)
 - [ ] HRZ、OTB(P3・S)
 
