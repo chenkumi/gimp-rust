@@ -123,7 +123,7 @@
 - [x] 8-35 油漆桶:線稿的來源選擇(P3・S)
 - [x] 8-36 漸層:Shapeburst 距離度量(曼哈頓、棋盤;目前只有歐氏)(P3・S)
 - [x] 8-37 油漆桶:Stroke borders 可選描邊工具(目前固定鉛筆)(P3・S) — 鉛筆或畫筆;GIMP 還能選其他繪畫工具
-- [ ] 8-38 3D 變形:Unified interaction 開關(P3・S)
+- [x] 8-38 3D 變形:Unified interaction 開關(P3・S) — 預設開(GIMP 預設關),維持原本的操作
 
 ## D08 檔案格式、匯出匯入、內建資源
 

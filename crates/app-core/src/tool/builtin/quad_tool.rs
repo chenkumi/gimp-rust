@@ -108,6 +108,10 @@ pub fn info(kind: Kind) -> ToolInfo {
             group: "Transform".into(),
             when: vec![],
         };
+        // `gimptransform3doptions.c` `unified` and the mode it replaces. On by default here (GIMP: off).
+        options.push(option("unified", "Unified interaction", ParamType::Bool, Value::Bool(true), OptionWidget::Checkbox));
+        let modes = [("camera", "Camera"), ("move", "Move"), ("rotate", "Rotate")].into_iter().map(|(v, l)| OptionChoice { value: Value::String(v.into()), label: l.into() }).collect();
+        options.push(shown_when(option("mode-3d", "Mode", ParamType::String, Value::String("rotate".into()), OptionWidget::Choice(modes)), [("unified", vec![Value::Bool(false)])]));
         options.push(option("constrain-axis", "Constrain axis", ParamType::Bool, Value::Bool(false), OptionWidget::Checkbox));
         options.push(option("rotation-order", "Rotation order", ParamType::String, Value::String("xyz".into()), OptionWidget::Choice(choices)));
         options.push(option("local-frame", "Local frame", ParamType::Bool, Value::Bool(false), OptionWidget::Checkbox));
@@ -720,7 +724,15 @@ impl QuadTool {
             Kind::Shear => Some(Grab::Shear),
             Kind::Depth => {
                 let c = s.three().camera;
-                Some(if far((c.0 as f32, c.1 as f32)) <= reach {
+                // Without unified interaction every drag does what the mode says.
+                let fixed = (env.options.bool("unified") == Some(false)).then(|| match env.options.get("mode-3d") {
+                    Some(Value::String(m)) if m == "camera" => Grab::Camera,
+                    Some(Value::String(m)) if m == "move" => Grab::Slide,
+                    _ => Grab::Turn,
+                });
+                Some(if let Some(grab) = fixed {
+                    grab
+                } else if far((c.0 as f32, c.1 as f32)) <= reach {
                     Grab::Camera
                 } else if inside(s.to, e.pos) {
                     Grab::Slide
