@@ -198,3 +198,40 @@ fn fill_opacity_of_special_modes_scales_the_colour_not_the_alpha() {
     let layers = &info.layers;
     assert!(layers.iter().any(|l| l.blend == gimp_engine::BlendMode::Dodge && l.opacity == 1.0), "{:?}", layers.iter().map(|l| (&l.name, l.blend, l.opacity)).collect::<Vec<_>>());
 }
+
+/// 路徑寫進影像資源再讀回來;剪裁路徑重存後仍在。
+#[test]
+fn psd_keeps_paths_and_the_clipping_path() {
+    use gimp_engine::{Engine, PathNode, PathStroke};
+    let e = gimp_engine_mem::MemEngine::new();
+    let dir = std::env::temp_dir().join("gimp-rust-psd-paths");
+    std::fs::create_dir_all(&dir).unwrap();
+    let doc = e.execute(gimp_engine::command::Command::NewDocument {
+        size: gimp_engine::Size { w: 64, h: 32 },
+        format: gimp_engine::PixelFormat::RGBA8,
+        color_space: gimp_engine::ColorSpace::SRGB,
+        blend_space: gimp_engine::BlendSpace::Perceptual,
+        background: Some(gimp_engine::Rgba { r: 1.0, g: 1.0, b: 1.0, a: 1.0 }),
+        resolution: Default::default(),
+        unit: Default::default(),
+        icc_profile: None,
+    })
+    .unwrap()
+    .created_docs[0];
+    let strokes = vec![PathStroke { nodes: vec![PathNode::corner((16.0, 8.0)), PathNode::corner((48.0, 8.0)), PathNode::corner((32.0, 24.0))], closed: true }];
+    e.execute(gimp_engine::command::Command::AddPath { doc, name: "Outline".into(), strokes: strokes.clone() }).unwrap();
+    let export = |doc, name: &str, options| {
+        let path = dir.join(name);
+        e.execute(gimp_engine::command::Command::ExportImage { doc, path: path.clone(), format: None, options }).unwrap();
+        (std::fs::read(&path).unwrap(), e.execute(gimp_engine::command::Command::OpenDocument { path }).unwrap().created_docs[0])
+    };
+    let options = vec![("clipping-path".into(), gimp_engine::Value::String("Outline".into()))];
+    let (first, back) = export(doc, "a.psd", options);
+    let paths = &e.document(back).unwrap().paths;
+    assert_eq!((paths[0].name.as_str(), &paths[0].strokes), ("Outline", &strokes));
+    // 2999 資源:名稱、平坦度 0、填色規則。
+    let resource: &[u8] = b"8BIM\x0b\xb7\x00\x00\x00\x00\x00\x0e\x07Outline\x00\x00\x00\x00\x00\x01";
+    let has = |bytes: &[u8]| bytes.windows(resource.len()).any(|w| w == resource);
+    assert!(has(&first));
+    assert!(has(&export(back, "b.psd", Vec::new()).0));
+}

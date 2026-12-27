@@ -192,7 +192,7 @@
 - [x] PNG 匯入:套用偏移的詢問(P2・S)
 - [x] TIFF 匯入:選頁(P2・S)
 - [x] WebP:動畫匯出與讀取、alpha 品質、preset、sharp YUV、keyframe、檔案大小最小化(P2・M)
-- [ ] PSD 匯出:剪裁路徑、duotone(P3・S)
+- [x] PSD 匯出:剪裁路徑、duotone(P3・S) — 路徑讀寫、剪裁路徑保留(匯出選項 clipping-path)、雙色調原樣寫回;沒有匯出對話框,雙色調沒有樣本可測
 - [x] 開啟帶描述檔的影像時詢問保留或轉換(P2・S)
 - [x] 記住上次的匯出格式與選項(P2・S)
 - [x] 匯入時自動加 Alpha、提升精度、抖色的設定(P2・S)
@@ -201,7 +201,7 @@
 - [x] 調色盤匯入:從影像、選取像素、漸層取色;ACT / ACO / ACB / ASE / CSS / PAL / SBZ 格式(P2・M)
 - [ ] 相機 RAW 匯入(GIMP 交給外部程式)(P3・M)
 - [x] XCF 儲存的壓縮與相容性選項(P3・M) — File > Better XCF Compression(預設開);版本相容性選項 GIMP 3 存檔對話框沒有
-- [ ] XCF:浮動選取存成浮動選取(目前存成一般圖層)、濾鏡的 clip / region(P3・M)
+- [ ] XCF:浮動選取存成浮動選取(目前存成一般圖層)、濾鏡的 clip / region(P3・M) — 不做:附著在圖層的浮動選取原本就照浮動選取存;濾鏡的 clip / region 需要效果能超出圖層範圍(引擎基礎工作)
 - [ ] TIFF 匯出:GeoTIFF 資訊、Photoshop 資源(P3・S)
 
 ## 6. 新檔案格式

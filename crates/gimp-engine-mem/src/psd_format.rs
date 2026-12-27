@@ -1152,13 +1152,19 @@ fn decode(bytes: &[u8]) -> Result<LoadedImage> {
     // 全域光源角度(影像資源 1037),沒有時是 Photoshop 的預設 30 度。
     let mut global_angle = 30.0;
     let mut resources = r.block()?;
+    let mut paths = Vec::new();
+    let mut kept = Vec::new();
+    // 雙色調以灰階開啟,油墨資料原樣帶著(GIMP 存成 parasite)。
+    if mode == 8 {
+        kept.push(gimp_engine::extension::ExtraBlock { key: DUOTONE_KEY.into(), data: color_data.to_vec() });
+    }
     while resources.left() >= 12 {
         if resources.take(4)? != b"8BIM" {
             break;
         }
         let id = resources.u16()?;
         let name = resources.u8()? as usize;
-        resources.take(name + (name + 1) % 2)?;
+        let title = resources.take(name + (name + 1) % 2)?[..name].to_vec();
         let mut body = resources.block()?;
         if body.data.len() % 2 == 1 && resources.left() > 0 {
             resources.take(1)?;
@@ -1173,6 +1179,16 @@ fn decode(bytes: &[u8]) -> Result<LoadedImage> {
             }
             1037 if body.left() >= 4 => global_angle = body.u32()? as i32 as f64,
             1039 => icc = Some(body.data.to_vec()),
+            // 儲存的路徑(2000 起)與工作路徑(1025)。
+            1025 | 2000..=2997 => {
+                let name = if id == 1025 { "Working Path".to_owned() } else { title.iter().map(|&c| char::from(c)).collect() };
+                let strokes = read_path(body.data, header.size);
+                if !strokes.is_empty() {
+                    paths.push(gimp_engine::PathInfo { id: gimp_engine::PathId(paths.len() as u64 + 1), name, visible: false, strokes, color_tag: 0, locks: Default::default() });
+                }
+            }
+            // 剪裁路徑的名稱與平坦度:原樣帶著,匯出時寫回。
+            2999 => kept.push(gimp_engine::extension::ExtraBlock { key: CLIPPING_KEY.into(), data: body.data.to_vec() }),
             // 索引色實際用到的色數。
             1046 if body.left() >= 2 => used_colors = Some(body.u16()? as usize),
             _ => {}
@@ -1267,7 +1283,70 @@ fn decode(bytes: &[u8]) -> Result<LoadedImage> {
     });
     image.layers = layers;
     image.channels = extra_channels;
+    image.paths = paths;
+    image.extra.extend(kept);
     Ok(image)
+}
+
+const CLIPPING_KEY: &str = "psd-clipping-path";
+const DUOTONE_KEY: &str = "psd-duotone";
+
+/// 路徑資源:26 位元組一筆;座標是影像寬高的比例(8.24 定點數,先垂直後水平),每個節點依序是進控制點、錨點、出控制點。
+fn read_path(data: &[u8], size: Size) -> Vec<gimp_engine::PathStroke> {
+    let mut strokes: Vec<gimp_engine::PathStroke> = Vec::new();
+    for r in data.chunks_exact(26) {
+        let point = |at: usize| {
+            let f = |i: usize| i32::from_be_bytes([r[i], r[i + 1], r[i + 2], r[i + 3]]) as f64 / f64::from(1 << 24);
+            ((f(at + 4) * f64::from(size.w)) as f32, (f(at) * f64::from(size.h)) as f32)
+        };
+        match u16::from_be_bytes([r[0], r[1]]) {
+            kind @ (0 | 3) => strokes.push(gimp_engine::PathStroke { nodes: Vec::new(), closed: kind == 0 }),
+            1 | 2 | 4 | 5 => {
+                if let Some(s) = strokes.last_mut() {
+                    s.nodes.push(gimp_engine::PathNode { handle_in: point(2), pos: point(10), handle_out: point(18) });
+                }
+            }
+            _ => {}
+        }
+    }
+    strokes.retain(|s| !s.nodes.is_empty());
+    strokes
+}
+
+/// `save_paths`:先寫填色規則紀錄,再逐筆劃寫長度與節點(控制點不連動)。
+fn write_path(strokes: &[gimp_engine::PathStroke], size: Size) -> Vec<u8> {
+    let mut out = Vec::new();
+    let record = |out: &mut Vec<u8>, kind: u16, body: &[u8]| {
+        out.extend(kind.to_be_bytes());
+        out.extend(body);
+        out.resize(out.len() + 24 - body.len(), 0);
+    };
+    record(&mut out, 6, &[]);
+    for s in strokes {
+        record(&mut out, if s.closed { 0 } else { 3 }, &(s.nodes.len() as u16).to_be_bytes());
+        for n in &s.nodes {
+            let body: Vec<u8> = [n.handle_in, n.pos, n.handle_out]
+                .iter()
+                .flat_map(|&(x, y)| [f64::from(y) / f64::from(size.h), f64::from(x) / f64::from(size.w)])
+                .flat_map(|v| ((v * f64::from(1 << 24)).round() as i32).to_be_bytes())
+                .collect();
+            record(&mut out, if s.closed { 2 } else { 5 }, &body);
+        }
+    }
+    out
+}
+
+/// 剪裁路徑資源(2999)的內容:Pascal 字串名稱(含它自己湊成偶數)、16.16 的平坦度、填色規則。
+fn clipping_path(name: &str, flatness: f64) -> Vec<u8> {
+    let name: Vec<u8> = name.chars().take(255).map(|c| u8::try_from(u32::from(c)).unwrap_or(b'?')).collect();
+    let mut out = vec![name.len() as u8];
+    out.extend(name);
+    if out.len() % 2 == 1 {
+        out.push(0);
+    }
+    out.extend(((flatness * 65536.0).round() as u32).to_be_bytes());
+    out.extend([0, 1]);
+    out
 }
 
 // ───────────── 寫出 ─────────────
@@ -1516,7 +1595,9 @@ fn save(input: &SaveInput<'_>, psb: bool, options: &Args) -> Result<Vec<u8>> {
         w.layers(&info.layers)?;
     }
 
-    let mode: u16 = if info.colormap.is_some() { 2 } else if info.format.is_gray() { 1 } else if cmyk { 4 } else { 3 };
+    // 開啟時是雙色調、現在仍是灰階的影像照原樣寫成雙色調(GIMP 匯出對話框的 `duotone` 選項)。
+    let duotone = input.extra.iter().find(|e| e.key == DUOTONE_KEY).filter(|_| info.format.is_gray() && info.colormap.is_none());
+    let mode: u16 = if info.colormap.is_some() { 2 } else if duotone.is_some() { 8 } else if info.format.is_gray() { 1 } else if cmyk { 4 } else { 3 };
     // 合併影像:色版順序是顏色在前、alpha 在後。
     let mut planes: Vec<Vec<u8>> = w.planes(&merged, merged_alpha).into_iter().map(|p| p.1).collect();
     if merged_alpha {
@@ -1538,13 +1619,23 @@ fn save(input: &SaveInput<'_>, psb: bool, options: &Args) -> Result<Vec<u8>> {
                 out.extend((0..256).map(|i| map.get(i).map_or(0, |c| c[k])));
             }
         }
-        None => be32(&mut out, 0),
+        None => {
+            let data: &[u8] = duotone.map_or(&[], |e| &e.data);
+            be32(&mut out, data.len());
+            out.extend_from_slice(data);
+        }
     }
     let mut resources = Vec::new();
-    let mut resource = |id: u16, body: &[u8]| {
+    let mut resource = |id: u16, name: &str, body: &[u8]| {
         resources.extend_from_slice(b"8BIM");
         resources.extend_from_slice(&id.to_be_bytes());
-        resources.extend_from_slice(&[0, 0]);
+        // 名稱是湊成偶數長度的 Pascal 字串(Latin-1)。
+        let name: Vec<u8> = name.chars().take(255).map(|c| u8::try_from(u32::from(c)).unwrap_or(b'?')).collect();
+        resources.push(name.len() as u8);
+        resources.extend_from_slice(&name);
+        if name.len() % 2 == 0 {
+            resources.push(0);
+        }
         resources.extend_from_slice(&(body.len() as u32).to_be_bytes());
         resources.extend_from_slice(body);
         if body.len() % 2 == 1 {
@@ -1558,13 +1649,37 @@ fn save(input: &SaveInput<'_>, psb: bool, options: &Args) -> Result<Vec<u8>> {
         res.extend_from_slice(&fixed(v));
         res.extend_from_slice(&[0, 1, 0, 1]);
     }
-    resource(1005, &res);
+    resource(1005, "", &res);
     // RGB 的描述檔不能放進 CMYK 檔。
     if let Some(icc) = info.icc_profile.as_ref().filter(|_| !cmyk) {
-        resource(1039, icc);
+        resource(1039, "", icc);
     }
     if let Some(map) = &info.colormap {
-        resource(1046, &(map.len() as u16).to_be_bytes());
+        resource(1046, "", &(map.len() as u16).to_be_bytes());
+    }
+    let mut id = 2000;
+    for path in &info.paths {
+        let body = write_path(&path.strokes, size);
+        if path.name == "Working Path" {
+            resource(1025, "", &body);
+        } else if id <= 2997 {
+            resource(id, &path.name, &body);
+            id += 1;
+        }
+    }
+    // 選項 `clipping-path`(路徑名稱)與 `clipping-path-flatness` 指定剪裁路徑;沒指定就寫回讀進來的。
+    let chosen = match options.get("clipping-path") {
+        Some(Value::String(name)) if info.paths.iter().any(|p| &p.name == name) => {
+            let flatness = match options.get("clipping-path-flatness") {
+                Some(Value::Float(v)) => *v,
+                _ => 0.0,
+            };
+            Some(clipping_path(name, flatness))
+        }
+        _ => input.extra.iter().find(|e| e.key == CLIPPING_KEY).map(|e| e.data.clone()),
+    };
+    if let Some(body) = chosen {
+        resource(2999, "", &body);
     }
     be32(&mut out, resources.len());
     out.extend(resources);
