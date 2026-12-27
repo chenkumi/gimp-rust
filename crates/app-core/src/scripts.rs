@@ -74,6 +74,8 @@ pub enum Script {
     GradientExample { width: u32, height: u32, reverse: bool },
     /// `pagecurl.c`。`edge`:0 右下、1 左下、2 左上、3 右上;`colors`:0 前景 / 背景、1 目前漸層、2 反向漸層。
     PageCurl { edge: u32, horizontal: bool, shade: bool, opacity: f64, colors: u32 },
+    /// `curve-bend.c`。`upper` / `lower`:外形線左、中、右的高度(0–1,0.5 = 不彎);`rotation` 以度計。
+    CurveBend { upper: [f64; 3], lower: [f64; 3], rotation: f64, smoothing: bool, antialias: bool, copy: bool },
     /// `script-fu-font-map`(Render Font Map)。未對齊:`filter` 是不分大小寫的子字串(GIMP 是 regexp);每個標籤是一個文字圖層
     /// (GIMP 併成一個 Labels 圖層)。
     FontMap { text: String, use_name: bool, labels: bool, filter: String, size: u32, border: u32, active_colors: bool },
@@ -186,6 +188,9 @@ impl Session {
             }
             Script::Tile { width, height, new_image } => return self.tile(width, height, new_image),
             Script::PageCurl { edge, horizontal, shade, opacity, colors } => self.page_curl(edge, horizontal, shade, opacity, colors)?,
+            Script::CurveBend { upper, lower, rotation, smoothing, antialias, copy } => {
+                return self.maybe_on_copy(copy, |s| s.curve_bend(upper, lower, rotation, smoothing, antialias));
+            }
             Script::GradientExample { width, height, reverse } => return self.gradient_example(width, height, reverse),
             Script::FontMap { text, use_name, labels, filter, size, border, active_colors } => return self.font_map(&text, use_name, labels, &filter, size, border, active_colors),
         }
@@ -719,6 +724,56 @@ impl Session {
             let new = new_layer(tx, doc, "Curl Layer", LayerPosition::Above(layer.id), size, Point { x: x0, y: y0 }, 1.0, None)?;
             tx.execute(Command::ApplyFilter { doc, layer: new, filter: curl, region: None })?;
             tx.execute(Command::ApplyFilter { doc, layer: layer.id, filter: clear, region: None })?;
+            Ok(())
+        })
+    }
+
+    fn curve_bend(&self, upper: [f64; 3], lower: [f64; 3], rotation: f64, smoothing: bool, antialias: bool) -> Result<()> {
+        let doc = self.0.doc;
+        let (_, layer) = self.active_info()?;
+        let mut filter = ProcedureCall::new("gimp:curve-bend").arg("smoothing", Value::Bool(smoothing)).arg("antialias", Value::Bool(antialias));
+        for (side, ys) in [("upper", upper), ("lower", lower)] {
+            for (name, y) in ["left", "middle", "right"].into_iter().zip(ys) {
+                filter = filter.arg(&format!("{side}-{name}"), Value::Float(y));
+            }
+        }
+        let centre = |l: &LayerInfo| (l.offset.x + l.size.w as i32 / 2, l.offset.y + l.size.h as i32 / 2);
+        let (cx, cy) = centre(&layer);
+        let turn = |degrees: f64, (x, y): (i32, i32)| {
+            let (sin, cos) = (degrees.to_radians().sin() as f32, degrees.to_radians().cos() as f32);
+            let (x, y) = (x as f32, y as f32);
+            gimp_engine::geometry::projective([cos, sin, -sin, cos, x - cos * x + sin * y, y - sin * x - cos * y])
+        };
+        self.atomically("Curve Bend", |tx| {
+            if !layer.has_alpha {
+                tx.execute(Command::AddAlphaChannel { doc, layer: layer.id })?;
+            }
+            let rotate = |tx: &mut Tx, matrix| tx.execute(Command::Transform { doc, layer: layer.id, matrix, interpolation: Interpolation::Linear, resize: Default::default() }).map(|_| ());
+            if rotation != 0.0 {
+                rotate(tx, turn(rotation, (cx, cy)))?;
+            }
+            // 交易中的圖層大小:旋轉後由結果重新量。
+            let current = if rotation != 0.0 {
+                let (w, h) = (layer.size.w as f64, layer.size.h as f64);
+                let (s, c) = (rotation.to_radians().sin().abs(), rotation.to_radians().cos().abs());
+                let size = Size { w: (w * c + h * s).ceil() as u32, h: (w * s + h * c).ceil() as u32 };
+                let offset = Point { x: cx - size.w as i32 / 2, y: cy - size.h as i32 / 2 };
+                tx.execute(Command::ResizeLayer { doc, layer: layer.id, size, offset: Point { x: 0, y: 0 }, fill: None })?;
+                tx.execute(Command::SetLayer { doc, layer: layer.id, patch: LayerPatch { offset: Some(offset), ..Default::default() } })?;
+                (size, offset)
+            } else {
+                (layer.size, layer.offset)
+            };
+            let (size, offset) = current;
+            let (up, down) = gimp_engine_mem::curve_bend_extents(&filter.args.iter().cloned().collect(), size.w, size.h);
+            let grown = Size { w: size.w, h: size.h + up + down };
+            tx.execute(Command::ResizeLayer { doc, layer: layer.id, size: grown, offset: Point { x: 0, y: up as i32 }, fill: None })?;
+            // 中心留在原處。
+            tx.execute(Command::SetLayer { doc, layer: layer.id, patch: LayerPatch { offset: Some(Point { x: offset.x, y: offset.y + size.h as i32 / 2 - grown.h as i32 / 2 }), ..Default::default() } })?;
+            tx.execute(Command::ApplyFilter { doc, layer: layer.id, filter: filter.clone().arg("source-height", Value::Int(i64::from(size.h))), region: None })?;
+            if rotation != 0.0 {
+                rotate(tx, turn(-rotation, (cx, cy)))?;
+            }
             Ok(())
         })
     }

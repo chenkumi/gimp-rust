@@ -114,7 +114,7 @@
 - [ ] Lava(P3・M)
 - [ ] Clothify(GIMP 另有 Clothify v2、Clothify v3 兩支腳本)(P3・M)
 - [ ] Weave(P3・M)
-- [ ] Curve Bend(P3・M)
+- [x] Curve Bend(P3・M) — Filters › Distorts;每條曲線只有左中右三點,沒有手繪曲線與圖形編輯器
 - [x] Pagecurl(P3・M) — Filters › Distorts › Page curl
 - [x] Sparkle(P3・M) — 沒有預覽圖示;亂數用 seed
 - [x] Depth Merge(P3・M) — Filters › Combine

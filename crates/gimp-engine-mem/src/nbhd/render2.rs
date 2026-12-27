@@ -1,4 +1,4 @@
-//! GIMP 外掛移植(GPL-3.0-or-later):Van Gogh LIC(`van-gogh-lic.c`)、Depth Merge(`depth-merge.c`)、Page Curl(`pagecurl.c`)、Sparkle(`plug-ins/common/sparkle.c` 的 `sparkle` / `fspike` / `rpnt`)、
+//! GIMP 外掛移植(GPL-3.0-or-later):Curve Bend(`curve-bend.c`)、Van Gogh LIC(`van-gogh-lic.c`)、Depth Merge(`depth-merge.c`)、Page Curl(`pagecurl.c`)、Sparkle(`plug-ins/common/sparkle.c` 的 `sparkle` / `fspike` / `rpnt`)、
 //! Qbist(`plug-ins/common/qbist.c` 的 `create_info` / `optimize` / `qbist`)。
 //!
 //! 未對齊:GIMP 用沒播種的 `GRand`,本程式用 `seed` 參數的亂數,同一組參數結果固定;Qbist 的圖樣瀏覽
@@ -312,6 +312,7 @@ fn qbist(args: &Args) -> TileFn {
 pub(super) fn register(r: &mut gimp_engine::ProcedureRegistry) {
     register_layered(r);
     register_curl(r);
+    register_bend(r);
     let color = |name: &str, label: &str| ParamSpec { name: name.into(), label: label.into(), ty: ParamType::Color, default: Some(Value::Color(gimp_engine::Rgba { r: 0.0, g: 0.0, b: 0.0, a: 1.0 })), range: None };
     let mut add = |mut info: ProcedureInfo, build: fn(&Args) -> TileFn| {
         info.effect_capable = false;
@@ -815,6 +816,202 @@ fn register_curl(r: &mut gimp_engine::ProcedureRegistry) {
     params.extend([bool_param("shade", "Shade under curl", true), float_param("opacity", "Opacity", 0.0, (0.0, 1.0)), color("fg-color", "Foreground color"), color("bg-color", "Background color")]);
     add(info("gimp:page-curl-layer", &["Distorts", "Page Curl Layer"], params), page_curl_layer);
     add(info("gimp:page-curl-clear", &["Distorts", "Page Curl Clear"], shape()), page_curl_clear);
+}
+
+// ───────────────────────── Curve Bend ─────────────────────────
+// `plug-ins/common/curve-bend.c`:`bender_calculate_curve` / `bender_plot_curve`、`p_vertical_bend`。圖層要先依
+// [`curve_bend_extents`] 上下加大(`app-core` 的 `Script::CurveBend`),原內容放在上緣延伸量的位置。
+// 未對齊:只有平滑曲線,每條 3 個控制點(左、中、右;GIMP 最多 17 個,另有手繪曲線)。
+
+/// 一條外形線:控制點 `(x, y)`(0–1)的 Catmull-Rom 曲線在寬 `xmax + 1` 上的取樣。
+fn bend_curve(ys: [f64; 3], xmax: i32) -> Vec<i32> {
+    let points = [(0.0, ys[0]), (0.5, ys[1]), (1.0, ys[2])];
+    let (first, last) = ((ys[0] * f64::from(xmax)) as i32, (ys[2] * f64::from(xmax)) as i32);
+    let mut curve: Vec<i32> = (0..=xmax).map(|i| if i < xmax / 2 { first } else { last }).collect();
+    let at = |i: usize| (points[i].0 * f64::from(xmax), points[i].1 * f64::from(xmax));
+    let clamp = |v: f64| (v.round() as i32).clamp(0, xmax);
+    for i in 0..points.len() - 1 {
+        let p = [at(i.saturating_sub(1)), at(i), at(i + 1), at((i + 2).min(2))];
+        let steps = (4 * xmax).max(1);
+        for k in 0..=steps {
+            let t = f64::from(k) / f64::from(steps);
+            let cr = |v: [f64; 4]| 0.5 * ((-v[0] + 3.0 * v[1] - 3.0 * v[2] + v[3]) * t * t * t + (2.0 * v[0] - 5.0 * v[1] + 4.0 * v[2] - v[3]) * t * t + (-v[0] + v[2]) * t + 2.0 * v[1]);
+            let (x, y) = (cr(p.map(|q| q.0)), cr(p.map(|q| q.1)));
+            curve[clamp(x) as usize] = clamp(y);
+        }
+    }
+    curve
+}
+
+struct Bend {
+    upper: Vec<i32>,
+    lower: Vec<i32>,
+    zero: (i32, i32),
+    /// 上、下各要加大幾列。
+    extend: (i32, i32),
+}
+
+impl Bend {
+    fn new(args: &Args, width: i32, height: i32) -> Self {
+        // GIMP 的 xmax、ymax 都是寬減一。
+        let xmax = (width - 1).max(1);
+        let curve = |side: &str| bend_curve(["left", "middle", "right"].map(|p| arg(args, &format!("{side}-{p}"), 0.5).clamp(0.0, 1.0)), xmax);
+        let (upper, lower) = (curve("upper"), curve("lower"));
+        let range = |c: &[i32]| (c.iter().copied().min().unwrap_or(65000), c.iter().copied().max().unwrap_or(0).max(0));
+        let ((min_u, max_u), (min_l, max_l)) = (range(&upper), range(&lower));
+        let zero = (upper[0].min(upper[xmax as usize]), lower[0].max(lower[xmax as usize]));
+        let up = (max_u - zero.0).max(max_l - zero.1 - height);
+        let down = (zero.1 - min_l).max(zero.0 - min_u - height);
+        Self { upper, lower, zero, extend: (up.max(0), down.max(0)) }
+    }
+
+    fn dy(&self, x: i32, height: i32, step: i32) -> i32 {
+        let x = x.clamp(0, self.upper.len() as i32 - 1) as usize;
+        let (y1, y2) = (f64::from(self.zero.0 - self.upper[x]), f64::from(self.zero.1 - self.lower[x]));
+        (y1 + (y2 - y1) / f64::from((height - 1).max(1)) * f64::from(step)).round() as i32
+    }
+}
+
+/// 彎曲後上、下各多出幾列(`p_upper_curve_extend` / `p_lower_curve_extend`)。
+pub(crate) fn bend_extents(args: &Args, width: u32, height: u32) -> (u32, u32) {
+    let b = Bend::new(args, width as i32, height as i32);
+    (b.extend.0 as u32, b.extend.1 as u32)
+}
+
+fn mix_channel(a: u8, b: u8, m: u8) -> u8 {
+    ((u32::from(a) * u32::from(m) + u32::from(b) * (255 - u32::from(m))) / 255) as u8
+}
+
+/// `p_vertical_bend`:`src` 是 `w × h`,`dst` 是 `w × dh`(起始全透明)。
+fn vertical_bend(b: &Bend, src: &[[u8; 4]], w: i32, h: i32, dst: &mut [[u8; 4]], dh: i32, antialias: bool, smoothing: bool) {
+    let top = b.extend.0;
+    let at = |x: i32, y: i32| (x >= 0 && y >= 0 && x < w && y < dh).then(|| (y * w + x) as usize);
+    let put = |dst: &mut [[u8; 4]], x: i32, y: i32, c: [u8; 4]| {
+        if let Some(i) = at(x, y) {
+            dst[i] = c;
+        }
+    };
+    // `p_put_mix_pixel`:和左鄰的斜率不同時混一點左邊的顏色。
+    let put_mix = |dst: &mut [[u8; 4]], x: i32, y: i32, color: [u8; 4], nb: i32, nb2: i32, cur: i32| {
+        let mask = if nb != cur {
+            255 - 96
+        } else if nb2 != cur {
+            255 - 48
+        } else {
+            return put(dst, x, y, color);
+        };
+        let left = at(x - 1, y).map_or([0; 4], |i| dst[i]);
+        if left[3] < 10 {
+            return put(dst, x, y, color);
+        }
+        put(dst, x, y, [mix_channel(color[0], left[0], mask), mix_channel(color[1], left[1], mask), mix_channel(color[2], left[2], mask), color[3]]);
+    };
+    let mut last = vec![(0, [0u8; 4]); w as usize];
+    let mut first = vec![(0, [0u8; 4]); w as usize];
+    let (mut diff, mut miny, mut maxy) = (0, 0, 0);
+    let (mut nb, mut nb2) = (0, 0);
+    let mut mixed = [0u8; 4];
+    for x in 0..w {
+        for y in 0..h {
+            let color = src[(y * w + x) as usize];
+            let cur = b.dy(x, h, y);
+            let desty = y + top + cur;
+            if smoothing && x > 0 {
+                nb = b.dy(x - 1, h, y);
+                nb2 = if nb == cur && x > 1 { b.dy(x - 2, h, y) } else { nb };
+                put_mix(dst, x, desty, color, nb, nb2, cur);
+            } else {
+                put(dst, x, desty, color);
+            }
+            if antialias {
+                let mut other = desty;
+                if y == 0 {
+                    first[x as usize] = (cur, color);
+                    if x > 0 {
+                        let (py, pc) = first[x as usize - 1];
+                        mixed = pc;
+                        diff = (py - cur).abs() + 1;
+                        miny = py.min(cur) - 1;
+                        maxy = py.max(cur) + 1;
+                        other = h - 1 + top + b.dy(x, h, h - 1);
+                    }
+                }
+                if y == h - 1 {
+                    if x > 0 {
+                        let (py, pc) = last[x as usize - 1];
+                        mixed = pc;
+                        diff = (py - cur).abs() + 1;
+                        maxy = py.max(cur) + 1;
+                        miny = py.min(cur) - 1;
+                    }
+                    other = top + b.dy(x, h, 0);
+                }
+                if desty != other {
+                    let low = mixed[3].min(20);
+                    for dy in 0..diff {
+                        let mask = (255.0 * f64::from(dy + 1) / f64::from(diff + 1)) as u8;
+                        mixed[3] = mix_channel(color[3], low, mask);
+                        let ty = if desty < other { y + top + miny + dy } else { y + top + (maxy - dy) };
+                        put(dst, x - 1, ty, mixed);
+                    }
+                }
+            }
+            // 和上一列落點差超過一格時補洞。
+            let (gap, sign) = if y == 0 {
+                diff = 0;
+                (0, 1)
+            } else {
+                mixed = color;
+                let d = last[x as usize].0 - cur;
+                diff = d.abs();
+                (diff, if d < 0 { -1 } else { 1 })
+            };
+            for dy in 1..=gap {
+                let previous = last[x as usize].1;
+                if smoothing {
+                    let mask = (255.0 * f64::from(dy) / f64::from(gap + 1)) as u64;
+                    let (a1, a2) = (u64::from(previous[3]), u64::from(color[3]));
+                    let alpha = a1 * mask + a2 * (255 - mask);
+                    mixed[3] = (alpha / 255) as u8;
+                    if mixed[3] != 0 {
+                        for i in 0..3 {
+                            mixed[i] = ((a1 * mask * u64::from(previous[i]) + a2 * (255 - mask) * u64::from(color[i])) / alpha) as u8;
+                        }
+                    }
+                    put_mix(dst, x, desty + dy * sign, mixed, nb, nb2, cur);
+                } else {
+                    mixed = if dy < gap / 2 { color } else { previous };
+                    put(dst, x, desty + dy * sign, mixed);
+                }
+            }
+            last[x as usize] = (cur, color);
+        }
+    }
+}
+
+fn curve_bend(args: &Args) -> TileFn {
+    let args = args.clone();
+    planar(move |img, w, h| {
+        let source = (arg(&args, "source-height", h as f64) as usize).clamp(1, h);
+        let b = Bend::new(&args, w as i32, source as i32);
+        let top = (b.extend.0 as usize).min(h - source);
+        let src = img[top * w..(top + source) * w].to_vec();
+        img.fill([0; 4]);
+        vertical_bend(&b, &src, w as i32, source as i32, img, h as i32, arg(&args, "antialias", 1.0) != 0.0, arg(&args, "smoothing", 1.0) != 0.0);
+    })
+}
+
+fn register_bend(r: &mut gimp_engine::ProcedureRegistry) {
+    let mut params = Vec::new();
+    for (side, label) in [("upper", "Upper curve"), ("lower", "Lower curve")] {
+        for (p, at) in [("left", "left"), ("middle", "middle"), ("right", "right")] {
+            params.push(float_param(&format!("{side}-{p}"), &format!("{label}, {at}"), 0.5, (0.0, 1.0)));
+        }
+    }
+    params.extend([bool_param("smoothing", "Smoothing", true), bool_param("antialias", "Antialiasing", true), int_param("source-height", "Source height", 0, (0.0, 524_288.0))]);
+    let mut info = info("gimp:curve-bend", &["Distorts", "Curve Bend Layer"], params);
+    info.effect_capable = false;
+    r.register(Arc::new(PluginProc { info, build: curve_bend })).expect("unique");
 }
 
 #[cfg(test)]

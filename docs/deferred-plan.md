@@ -184,7 +184,7 @@
 
 ## D11 外掛濾鏡(演算法類)
 
-- [ ] 3-57 Curve Bend(P3・M)
+- [x] 3-57 Curve Bend(P3・M) — Filters › Distorts;每條曲線只有左中右三點,沒有手繪曲線與圖形編輯器
 - [x] 3-58 Pagecurl(P3・M) — Filters › Distorts › Page curl
 - [x] 3-59 Sparkle(P3・M) — 沒有預覽圖示;亂數用 seed
 - [x] 3-60 Depth Merge(P3・M) — Filters › Combine

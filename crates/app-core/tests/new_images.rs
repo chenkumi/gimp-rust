@@ -52,3 +52,14 @@ fn layered_plugins_run_with_their_defaults() {
     // 沒指定任何來源:不透明黑。
     assert_eq!(&s.engine().flatten(doc).unwrap().data[..4], [0, 0, 0, 255]);
 }
+
+/// 上緣彎成弧形:圖層往上長出,中心不動。
+#[test]
+fn curve_bend_grows_the_layer_by_the_bend() {
+    let white = gimp_engine::Rgba { r: 1.0, g: 1.0, b: 1.0, a: 1.0 };
+    let s = Session::new_blank((65, 33), Resolution::default(), Unit::Pixel, Some(white), PixelFormat::RGBA8, ColorSpace::SRGB, None);
+    s.run_script(Script::CurveBend { upper: [0.5, 0.75, 0.5], lower: [0.5; 3], rotation: 0.0, smoothing: true, antialias: true, copy: false });
+    let layer = s.engine().document(s.doc_id()).unwrap().layers[0].clone();
+    assert_eq!((layer.size.w, layer.size.h), (65, 49));
+    assert_eq!(layer.offset.y, -8);
+}

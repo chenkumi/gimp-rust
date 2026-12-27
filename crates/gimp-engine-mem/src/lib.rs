@@ -212,6 +212,10 @@ mod pcx_format;
 mod zipfile;
 /// 不壓縮的 zip(色盤的 `.kpl` 匯出用)。
 pub use zipfile::write as write_zip;
+/// Curve Bend 的圖層要上下各加大幾列;`args` 與 `gimp:curve-bend` 相同。
+pub fn curve_bend_extents(args: &gimp_engine::extension::Args, width: u32, height: u32) -> (u32, u32) {
+    nbhd::bend_extents(args, width, height)
+}
 mod xcf_compressed;
 mod xcf_filters;
 pub use xcf_compressed::is_xcf_path;

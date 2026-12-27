@@ -13653,6 +13653,34 @@ fn decor_entries() -> Vec<Entry> {
     ]
 }
 
+/// Filters > Distorts > Curve Bend (`curve-bend.c`).
+fn curve_bend_entry() -> Entry {
+    let height = |key: &'static str, label: &'static str| menu_number("curvebend", key, label, 0.5, (0.0, 1.0));
+    Entry::Sub("Curve bend".into(), vec![
+        height("upper-left", "Upper curve, left"),
+        height("upper-middle", "Upper curve, middle"),
+        height("upper-right", "Upper curve, right"),
+        height("lower-left", "Lower curve, left"),
+        height("lower-middle", "Lower curve, middle"),
+        height("lower-right", "Lower curve, right"),
+        menu_number("curvebend", "rotation", "Rotate", 0.0, (0.0, 360.0)),
+        menu_switch("curvebend", "smoothing", "Smoothing", true),
+        menu_switch("curvebend", "antialias", "Antialiasing", true),
+        menu_toggle("curvebend", "copy", "Work on copy"),
+        entry("Bend", || {
+            let v = |key, default: f64| color_value("curvebend", key, default);
+            run_script(Script::CurveBend {
+                upper: [v("upper-left", 0.5), v("upper-middle", 0.5), v("upper-right", 0.5)],
+                lower: [v("lower-left", 0.5), v("lower-middle", 0.5), v("lower-right", 0.5)],
+                rotation: v("rotation", 0.0),
+                smoothing: v("smoothing", 1.0) > 0.0,
+                antialias: v("antialias", 1.0) > 0.0,
+                copy: v("copy", 0.0) > 0.0,
+            });
+        }),
+    ])
+}
+
 /// Filters > Distorts > Page Curl (`pagecurl.c`).
 fn page_curl_entry() -> Entry {
     let choice = |title: &str, key: &'static str, labels: &[&str]| Entry::Sub(title.into(), stroke_choices_for("pagecurl", key, labels));
@@ -14190,6 +14218,7 @@ fn filters_entries() -> Vec<Entry> {
             vec![
                 generic_filter("gimp:kaleidoscope", &[]),
                 generic_filter("gimp:lens-distortion", &[]),
+                curve_bend_entry(),
                 page_curl_entry(),
                 generic_filter("gimp:apply-lens", &[]),
                 generic_filter("gimp:engrave", &[]),

@@ -42,6 +42,7 @@ mod classic;
 mod colorize;
 mod jigsaw;
 mod render2;
+pub(crate) use render2::bend_extents;
 mod lighting;
 mod plugins;
 pub(crate) use plugins::gradient_map_pixel;
