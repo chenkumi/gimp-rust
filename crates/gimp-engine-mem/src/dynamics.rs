@@ -28,11 +28,13 @@ pub(crate) struct Motion {
     pos: (f32, f32),
     time_ms: u32,
     delta_ms: f32,
+    /// 顯示倍率(螢幕像素 / 影像像素)。
+    pub zoom: f32,
 }
 
 impl Motion {
     pub fn begin(pos: (f32, f32), time_ms: u32, pressure: f32, tilt: (f32, f32)) -> Self {
-        Self { pressure, velocity: 1.0, direction: 0.0, tilt, distance: 0.0, fade: Default::default(), pos, time_ms, delta_ms: 0.0 }
+        Self { pressure, velocity: 1.0, direction: 0.0, tilt, distance: 0.0, fade: Default::default(), pos, time_ms, delta_ms: 0.0, zoom: 1.0 }
     }
 
     pub fn next(mut self, pos: (f32, f32), time_ms: u32, pressure: f32, tilt: (f32, f32)) -> Self {
@@ -44,7 +46,7 @@ impl Motion {
         }
         self.delta_ms = self.delta_ms * (1.0 - SMOOTH) + time_ms.saturating_sub(self.time_ms) as f32 * SMOOTH;
         if self.delta_ms > 0.0 {
-            let raw = distance / self.delta_ms / VELOCITY_UNIT;
+            let raw = distance * self.zoom / self.delta_ms / VELOCITY_UNIT;
             let w = raw.min(SMOOTH);
             self.velocity = (self.velocity * (1.0 - w) + raw * w).min(1.0);
         }

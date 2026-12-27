@@ -34,7 +34,7 @@ pub(crate) fn stroke_brush(o: &crate::tool::ToolOptions, color: Rgba) -> BrushSe
         Some(Value::String(n)) => n.clone(),
         _ => "round".into(),
     };
-    BrushSettings { fade: Default::default(), expand: None,
+    BrushSettings { view_zoom: 1.0, fade: Default::default(), expand: None,
         mode: Default::default(),
         dynamics: Default::default(),
         mirror: Default::default(), reflect: false, jitter: 0.0, force: 0.5, ramp: None,
@@ -283,7 +283,7 @@ impl Tool for PaintTool {
                 let dynamics = super::options::dynamics(env.options);
                 let (jitter, force) = super::options::jitter_force(env.options);
                 let ramp = super::options::color_ramp(dynamics, env);
-                let brush = BrushSettings { fade: super::options::fade(env.options), expand: super::options::expand(env.options), mode: super::options::paint_mode(env.options), dynamics, mirror: Default::default(), reflect, jitter, force, ramp, aspect_ratio, angle, brush: name, size, hardness, spacing, opacity, incremental, hard: self.hard || env.options.bool("hard") == Some(true), color: env.fg, erase: self.erase };
+                let brush = BrushSettings { view_zoom: 1.0 / e.image_per_screen.max(1e-3), fade: super::options::fade(env.options), expand: super::options::expand(env.options), mode: super::options::paint_mode(env.options), dynamics, mirror: Default::default(), reflect, jitter, force, ramp, aspect_ratio, angle, brush: name, size, hardness, spacing, opacity, incremental, hard: self.hard || env.options.bool("hard") == Some(true), color: env.fg, erase: self.erase };
                 let mut a = vec![
                     Action::BeginTransaction { label: self.label().into() },
                     Action::TxExecute(if self.ink {

@@ -26,7 +26,7 @@ fn doc(e: &MemEngine) -> (DocId, LayerId) {
 fn dark(flow: f32, opacity: f32, stamps: usize) -> u8 {
     let e = MemEngine::new();
     let (d, layer) = doc(&e);
-    let brush = BrushSettings { fade: Default::default(), expand: None,
+    let brush = BrushSettings { view_zoom: 1.0, fade: Default::default(), expand: None,
         mode: Default::default(),
         dynamics: Default::default(),
         mirror: Default::default(), reflect: false, jitter: 0.0, force: 0.5, ramp: None,
@@ -69,7 +69,7 @@ fn flow_builds_up_with_every_stamp_and_opacity_caps_the_result() {
 fn anti_erase_brings_back_what_the_eraser_took() {
     let e = MemEngine::new();
     let (d, layer) = doc(&e);
-    let brush = |erase, opacity| BrushSettings { fade: Default::default(), expand: None,
+    let brush = |erase, opacity| BrushSettings { view_zoom: 1.0, fade: Default::default(), expand: None,
         mode: Default::default(),
         dynamics: Default::default(),
         mirror: Default::default(), reflect: false, jitter: 0.0, force: 0.5, ramp: None,

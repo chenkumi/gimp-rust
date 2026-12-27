@@ -817,6 +817,37 @@ impl MemEngine {
         Ok((PixelBuffer { size: Size { w: region.w, h: region.h }, format: gimp_engine::PixelFormat::RGBA8, data }, bounds))
     }
 
+    /// 跨影像仿製的來源像素:`layer`(`None` = 整張影像的合成)以 R'G'B'A f32 讀出,保留來源的位元深度;回傳它在那張
+    /// 影像裡的左上角。
+    pub fn source_pixels(&self, doc: DocId, layer: Option<LayerId>) -> Result<(PixelBuffer, gimp_engine::Point)> {
+        let slot = self.inner.slot(doc)?;
+        let st = slot.core.lock().unwrap().state().clone();
+        let l = match layer {
+            Some(id) => Some(st.layers.iter().find(|l| l.id == id).ok_or(EngineError::LayerNotFound(doc, id))?),
+            None => None,
+        };
+        let area = l.map_or(Rect::new(0, 0, st.size.w, st.size.h), |l| Rect::new(l.offset.x, l.offset.y, l.size.w, l.size.h));
+        let len = (area.w as usize).checked_mul(area.h as usize).and_then(|n| n.checked_mul(16)).filter(|&n| n <= MAX_READ_BYTES);
+        let mut data = Vec::with_capacity(len.ok_or_else(|| EngineError::NotAllowed("the source image is too large".into()))?);
+        let mut put = |p: [f32; 4]| data.extend(p.iter().flat_map(|v| v.to_le_bytes()));
+        match l {
+            Some(l) => {
+                let mut raw = [0; 16];
+                for y in 0..area.h as i32 {
+                    for x in 0..area.w as i32 {
+                        raw = [0; 16];
+                        clone::read(l, x, y, &mut raw[..l.bpp]);
+                        put(clone::perceptual(&raw[..l.bpp], l.raw));
+                    }
+                }
+                let _ = raw;
+            }
+            None => merged_linear(&st, area).into_iter().for_each(|p| put([fcomp::encode(p[0]), fcomp::encode(p[1]), fcomp::encode(p[2]), p[3]])),
+        }
+        let buffer = PixelBuffer { size: Size { w: area.w, h: area.h }, format: gimp_engine::PixelFormat::RGBA_F32, data };
+        Ok((buffer, gimp_engine::Point { x: area.x, y: area.y }))
+    }
+
     /// 復原歷史的記憶體上限(位元組);下一次提交起生效。
     pub fn set_undo_size(&self, bytes: u64) {
         self.inner.undo_size.store(bytes, Ordering::Relaxed);

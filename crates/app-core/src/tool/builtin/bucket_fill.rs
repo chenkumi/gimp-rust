@@ -8,8 +8,10 @@
 //!
 //! Line art fill is a third affected area, as in GIMP (`gimp-engine-mem/src/lineart.rs`).
 //!
-//! Not aligned: the modifiers are read at the press. GIMP offers feathering
-//! only for line art fill; here it is also available for similar colours, as in the selection tools.
+//! Modifiers are followed while dragging (from the next pointer motion). Line art has its own feather switch and radius.
+//!
+//! Not aligned: GIMP offers feathering only for line art fill; here it is also available for similar colours, as in
+//! the selection tools.
 
 use gimp_engine::command::LineArt;
 use gimp_engine::{Command, Point, Value};
@@ -57,12 +59,18 @@ impl BucketFillTool {
     fn fill_command(&self, seeds: &[Point], mods: Mods, env: &ToolEnv) -> Option<Command> {
         let layer = env.active_layer?;
         let is = |name: &str, value: &str| matches!(env.options.get(name), Some(Value::String(s)) if s == value);
+        // Shift 在「相似顏色」與「選取範圍」之間切換;填整個選取範圍時沒有種子點。
+        let seeds: &[Point] = if is("fill-area", "selection") == mods.shift { seeds } else { &[] };
         let color = if is("fill-mode", "bg") != mods.alt { env.bg } else { env.fg };
         let pattern = if is("fill-mode", "pattern") { env.pattern.cloned() } else { None };
         let (at, also) = (seeds.first().copied(), seeds.get(1..).unwrap_or_default().to_vec());
         let opacity = (env.options.float("opacity").unwrap_or(100.0) / 100.0) as f32;
         let mut options = wand_options(env.options, true);
         if is("fill-area", "line-art") {
+            options.feather_radius = match env.options.bool("line-art-feather") {
+                Some(true) => env.options.float("line-art-feather-radius").map_or(10.0, |r| r as f32),
+                _ => Default::default(),
+            };
             let d = LineArt::default();
             let pixels = |name: &str, fallback: u32| env.options.float(name).map_or(fallback, |v| v as u32);
             options.sample_merged = env.options.bool("line-art-sample-merged").unwrap_or(true);
@@ -128,8 +136,7 @@ impl Tool for BucketFillTool {
                     self.press = Some(Press::Pick);
                     return Self::pick(pixel, env);
                 }
-                let selection = matches!(env.options.get("fill-area"), Some(Value::String(s)) if s == "selection");
-                let seeds = if selection == e.mods.shift { vec![pixel] } else { Vec::new() };
+                let seeds = vec![pixel];
                 let Some(command) = self.fill_command(&seeds, e.mods, env) else {
                     return ToolOutput::action(Action::Message("No active layer".into()));
                 };
@@ -138,8 +145,12 @@ impl Tool for BucketFillTool {
             }
             PointerPhase::Move => match &mut self.press {
                 Some(Press::Pick) => return Self::pick(pixel, env),
-                Some(Press::Fill { seeds, mods }) if seeds.last().is_some_and(|&p| p != pixel) => {
-                    seeds.push(pixel);
+                // 拖曳中按下或放開修飾鍵立即反映在預覽上(`gimp_bucket_fill_tool_modifier_key`)。
+                Some(Press::Fill { seeds, mods }) if seeds.last() != Some(&pixel) || (mods.alt, mods.shift) != (e.mods.alt, e.mods.shift) => {
+                    if seeds.last() != Some(&pixel) {
+                        seeds.push(pixel);
+                    }
+                    *mods = e.mods;
                     let (seeds, mods) = (seeds.clone(), *mods);
                     return ToolOutput::action(Self::preview(self.fill_command(&seeds, mods, env)));
                 }

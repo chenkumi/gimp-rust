@@ -133,7 +133,9 @@ impl Ink {
             None => Motion::begin(pos, sample.time_ms, pressure, sample.tilt),
             Some(m) => m.next(pos, sample.time_ms, pressure, sample.tilt),
         };
-        self.motion = Some(m);
+        let mut kept = m;
+        kept.zoom = brush.view_zoom;
+        self.motion = Some(kept);
         // 第一個筆尖的速度固定是 100(`gimp_ink_motion`)。
         let velocity = if first { 100.0 } else { m.velocity as f64 * 100.0 };
         let off = layer.offset;

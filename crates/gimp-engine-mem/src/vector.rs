@@ -65,7 +65,14 @@ pub(crate) fn render(layer: &mut Layer, params: Arc<VectorParams>, strokes: Vec<
         for x in 0..size.w as i32 {
             // 描邊疊在填色上(非預乘 source-over)。
             let mut acc = Rgba { r: 0.0, g: 0.0, b: 0.0, a: 0.0 };
-            for (c, mask) in fill.iter().chain(&stroke) {
+            let patterns = [params.fill_pattern.as_deref(), params.stroke.as_ref().and_then(|s| s.style.pattern.as_deref())];
+            let parts = fill.iter().zip([patterns[0]]).chain(stroke.iter().zip([patterns[1]]));
+            for ((c, mask), pattern) in parts {
+                // 圖樣對齊影像原點平鋪。
+                let c = pattern.map_or(*c, |p| {
+                    let [r, g, b, a] = p.at((x + offset.x).rem_euclid(p.w as i32), (y + offset.y).rem_euclid(p.h as i32)).map(|v| v as f32 / 255.0);
+                    Rgba { r, g, b, a }
+                });
                 let a = c.a * mask.get(x, y) as f32 / 255.0;
                 if a <= 0.0 {
                     continue;

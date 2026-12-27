@@ -17,6 +17,7 @@ fn doc() -> (MemEngine, DocId, LayerId) {
 
 fn brush() -> BrushSettings {
     BrushSettings {
+        view_zoom: 1.0,
         fade: Default::default(),
         expand: None,
         mode: Default::default(),

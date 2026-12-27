@@ -114,7 +114,7 @@ fn what_is_not_ready_is_refused_not_misread() {
 fn stroke(e: &MemEngine, doc: DocId, color: Rgba, opacity: f32, erase: bool) {
     use gimp_engine::command::{BrushSettings, StrokeSample};
     let layer = e.document(doc).unwrap().layers[0].id;
-    let brush = BrushSettings { fade: Default::default(), expand: None,
+    let brush = BrushSettings { view_zoom: 1.0, fade: Default::default(), expand: None,
         mode: Default::default(),
         dynamics: Default::default(),
         mirror: Default::default(), reflect: false, jitter: 0.0, force: 0.5, ramp: None,

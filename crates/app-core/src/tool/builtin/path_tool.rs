@@ -672,6 +672,7 @@ impl Tool for PathTool {
         };
         let style = current.as_ref().and_then(|(_, v)| v.stroke.as_ref()).map(|s| s.style.clone()).unwrap_or_default();
         let params = VectorParams {
+            fill_pattern: None,
             path,
             fill: on("vector-fill").then_some(env.bg),
             stroke: on("vector-stroke").then_some(VectorStroke { width, color: env.fg, style }),

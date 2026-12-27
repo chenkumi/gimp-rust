@@ -5,10 +5,9 @@
 //! `gimpshapeoptions.c` (defaults: line, fixed aspect ratio and expand from center off, 3 sides, clockwise, fill and
 //! stroke on, stroke width 6, miter limit 10, butt cap, miter join, solid line).
 //!
-//! Without "Draw on active layer" the engine makes a vector layer and keeps the path, like GIMP.
-//!
-//! Not aligned: the fill takes the background colour and the stroke the foreground colour (GIMP has its own two colours, white and
-//! black by default); no patterns, custom dashes or dash offset.
+//! Without "Draw on active layer", or when that layer cannot be painted, the engine makes a vector layer and keeps
+//! the path, like GIMP. Fill and stroke have their own colours (white and black) or the current pattern; the dash
+//! offset is in pixels, custom dash lengths in line widths.
 
 use gimp_engine::command::{StrokeCap, StrokeJoin, StrokeStyle};
 use gimp_engine::extension::{ParamSpec, ParamType};
@@ -20,6 +19,14 @@ use crate::tool::{
 };
 
 pub const SHAPE: &str = "gimp:shape";
+
+const WHITE: gimp_engine::Rgba = gimp_engine::Rgba { r: 1.0, g: 1.0, b: 1.0, a: 1.0 };
+const BLACK: gimp_engine::Rgba = gimp_engine::Rgba { r: 0.0, g: 0.0, b: 0.0, a: 1.0 };
+const CUSTOM_DASH: &str = "Custom";
+
+fn dash_choices() -> Vec<(&'static str, &'static str)> {
+    crate::DASH_PRESETS.iter().map(|d| (d.0, d.0)).chain([(CUSTOM_DASH, CUSTOM_DASH)]).collect()
+}
 
 fn spec(name: &str, label: &str, ty: ParamType, default: Value, range: Option<(f64, f64)>, widget: OptionWidget) -> ToolOptionSpec {
     ToolOptionSpec {
@@ -63,11 +70,21 @@ pub fn shape_info() -> ToolInfo {
             only(spec("spiral-direction", "Direction", ParamType::String, text("cw"), None, choice(&[("cw", "Clockwise"), ("ccw", "Counter-clockwise")])), &["spiral"]),
             check("enable-fill", "Fill", true),
             check("enable-stroke", "Stroke", true),
+            spec("fill-style", "Fill with", ParamType::String, text("color"), None, choice(&[("color", "Solid color"), ("pattern", "Pattern")])),
+            spec("fill-color", "Fill color", ParamType::Color, Value::Color(WHITE), None, OptionWidget::ColorPicker),
+            stroked(spec("stroke-style", "Stroke with", ParamType::String, text("color"), None, choice(&[("color", "Solid color"), ("pattern", "Pattern")]))),
+            stroked(spec("stroke-color", "Stroke color", ParamType::Color, Value::Color(BLACK), None, OptionWidget::ColorPicker)),
             number("stroke-width", "Stroke width", 6.0, (0.0, 2000.0)),
             stroked(spec("cap-style", "Cap style", ParamType::String, text("butt"), None, choice(&[("butt", "Butt"), ("round", "Round"), ("square", "Square")]))),
             stroked(spec("join-style", "Join style", ParamType::String, text("miter"), None, choice(&[("miter", "Miter"), ("round", "Round"), ("bevel", "Bevel")]))),
             stroked(number("miter-limit", "Miter limit", 10.0, (0.0, 100.0))),
-            stroked(spec("dash-pattern", "Dash pattern", ParamType::String, text(crate::DASH_PRESETS[0].0), None, choice(&crate::DASH_PRESETS.map(|d| (d.0, d.0))))),
+            stroked(spec("dash-pattern", "Dash pattern", ParamType::String, text(crate::DASH_PRESETS[0].0), None, choice(&dash_choices()))),
+            {
+                let mut custom = spec("dash-custom", "Dashes", ParamType::String, text("7 2 1 2"), None, OptionWidget::Text);
+                custom.when = vec![("enable-stroke".into(), vec![Value::Bool(true)]), ("dash-pattern".into(), vec![text(CUSTOM_DASH)])];
+                custom
+            },
+            stroked(number("dash-offset", "Dash offset", 0.0, (0.0, 2000.0))),
         ],
         traits: ToolTraits::default(),
     }
@@ -273,7 +290,7 @@ fn style(env: &ToolEnv) -> StrokeStyle {
     let o = env.options;
     let is = |name: &str, value: &str| matches!(o.get(name), Some(Value::String(s)) if s == value);
     StrokeStyle {
-        pattern: None,
+        pattern: env.pattern.filter(|_| is("stroke-style", "pattern")).cloned(),
         cap: if is("cap-style", "round") {
             StrokeCap::Round
         } else if is("cap-style", "square") {
@@ -289,8 +306,19 @@ fn style(env: &ToolEnv) -> StrokeStyle {
             StrokeJoin::Miter
         },
         miter_limit: o.float("miter-limit").unwrap_or(10.0) as f32,
-        dashes: crate::DASH_PRESETS.iter().find(|d| is("dash-pattern", d.0)).map(|d| d.1.to_vec()).unwrap_or_default(),
-        dash_offset: 0.0,
+        dashes: match o.get("dash-custom") {
+            // 長度以線寬為單位,實、虛交替。
+            Some(Value::String(s)) if is("dash-pattern", CUSTOM_DASH) => s.split_whitespace().filter_map(|v| v.parse::<f32>().ok()).filter(|v| v.is_finite() && *v > 0.0).collect(),
+            _ => crate::DASH_PRESETS.iter().find(|d| is("dash-pattern", d.0)).map(|d| d.1.to_vec()).unwrap_or_default(),
+        },
+        dash_offset: o.float("dash-offset").unwrap_or(0.0) as f32 / o.float("stroke-width").unwrap_or(6.0).max(0.01) as f32,
+    }
+}
+
+fn color(env: &ToolEnv, name: &str, default: gimp_engine::Rgba) -> gimp_engine::Rgba {
+    match env.options.get(name) {
+        Some(Value::Color(c)) => *c,
+        _ => default,
     }
 }
 
@@ -300,7 +328,7 @@ fn command(start: Point, current: Point, env: &ToolEnv) -> Option<Command> {
     let layer = env.active_layer?;
     let on_layer = o.bool("draw-on-layers").unwrap_or(false);
     let open = matches!(p.shape, Shape::Line | Shape::Spiral);
-    let fill = (o.bool("enable-fill").unwrap_or(true) && !open).then_some(env.bg);
+    let fill = (o.bool("enable-fill").unwrap_or(true) && !open).then(|| color(env, "fill-color", WHITE));
     // With neither there would be nothing to see, so the outline is drawn on a raster layer, as GIMP does; a vector
     // layer follows the switches.
     let stroked = o.bool("enable-stroke").unwrap_or(true) || (on_layer && fill.is_none());
@@ -310,8 +338,10 @@ fn command(start: Point, current: Point, env: &ToolEnv) -> Option<Command> {
         layer,
         new_layer: (!on_layer).then(|| p.shape.label().into()),
         strokes: vec![outline(start, current, p)],
+        fallback: p.shape.label().into(),
         fill,
-        stroke: stroked.then(|| (env.fg, width, style(env))),
+        fill_pattern: env.pattern.filter(|_| matches!(o.get("fill-style"), Some(Value::String(s)) if s == "pattern")).cloned(),
+        stroke: stroked.then(|| (color(env, "stroke-color", BLACK), width, style(env))),
     })
 }
 

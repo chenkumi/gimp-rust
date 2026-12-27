@@ -223,7 +223,7 @@ pub struct StrokeStyle {
     pub dashes: Vec<f32>,
     /// 虛線起點的位移,同樣以線寬為單位(`dash-offset`)。
     pub dash_offset: f32,
-    /// 用圖樣描(`GimpStrokeOptions` 的 pattern 樣式);`None` = 單色。只有 *Stroke Selection* 使用。
+    /// 用圖樣描(`GimpStrokeOptions` 的 pattern 樣式);`None` = 單色。*Stroke Selection*、路徑描邊與形狀使用。
     pub pattern: Option<std::sync::Arc<crate::pattern::Pattern>>,
 }
 
@@ -582,6 +582,8 @@ pub enum IndexedDither {
 
 #[derive(Clone, Debug, PartialEq)]
 pub struct BrushSettings {
+    /// 下筆時的顯示倍率(螢幕像素 / 影像像素):速度動態以螢幕上的速度計算(`gimpmotionbuffer.c`)。
+    pub view_zoom: f32,
     pub brush: String,
     pub size: f32,
     pub hardness: f32,
@@ -774,7 +776,7 @@ impl PaintMode {
 pub enum ExternalSource {
     /// 圖樣,往四面八方重複;它的中心對在來源點上(`gimp_clone_motion` 的圖樣分支)。
     Pattern(std::sync::Arc<crate::pattern::Pattern>),
-    /// 另一張影像的像素(RGBA8 非預乘,sRGB 編碼值),左上角在那張影像的 `origin`;超出範圍的部分不畫。
+    /// 另一張影像的像素(非預乘、sRGB 編碼值;`RGBA8` 或 `RGBA_F32`),左上角在那張影像的 `origin`;超出範圍的部分不畫。
     Image { pixels: std::sync::Arc<crate::extension::PixelBuffer>, origin: Point },
 }
 
@@ -1317,8 +1319,13 @@ pub enum Command {
         doc: DocId,
         layer: LayerId,
         new_layer: Option<String>,
+        /// `new_layer` 是 `None` 但 `layer` 不能直接畫(鎖住內容、群組、文字或向量圖層)時,改建向量圖層用的名稱
+        /// (`gimp_shape_tool_check_drawables`)。
+        fallback: String,
         strokes: Vec<crate::PathStroke>,
         fill: Option<Rgba>,
+        /// 用圖樣填色;`None` = 用 `fill` 的顏色。描邊的圖樣在 `StrokeStyle::pattern`。
+        fill_pattern: Option<std::sync::Arc<crate::pattern::Pattern>>,
         stroke: Option<(Rgba, f32, StrokeStyle)>,
     },
     /// *Edit > Fill Path*:用 `color` 填路徑圍成的區域(even-odd),受選取範圍限制。

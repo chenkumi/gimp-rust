@@ -9,8 +9,8 @@
 //! the source was set; Registered takes the same coordinates in the source layer; Fixed takes the source point for every
 //! dab.
 //!
-//! Clone can paint a pattern instead (`clone-type`), and the source may be in another open image (read in 8 bits when
-//! the stroke starts).
+//! Clone can paint a pattern instead (`clone-type`), and the source may be in another open image (read when the
+//! stroke starts, keeping its precision).
 //!
 //! Perspective Clone (`app/tools/gimpperspectiveclonetool.c`, `app/paint/gimpperspectiveclone.c`): *Modify
 //! Perspective* drags the four corners of a frame that starts on the image; *Perspective Clone* paints, reading each
@@ -335,7 +335,7 @@ impl CloneTool {
             size = (size * e.image_per_screen).min(10_000.0);
         }
         let (jitter, force) = super::options::jitter_force(env.options);
-        let brush = BrushSettings { fade: super::options::fade(env.options), expand: None,
+        let brush = BrushSettings { view_zoom: 1.0, fade: super::options::fade(env.options), expand: None,
             mode: super::options::paint_mode(env.options),
             dynamics: super::options::dynamics(env.options),
             mirror: Default::default(), reflect: false, jitter, force, ramp: None,

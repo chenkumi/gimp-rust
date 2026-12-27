@@ -230,7 +230,7 @@ pub fn run(args: &[String]) -> gimp_engine::Result<()> {
         let (mut edit, mut ready) = (vec![], vec![]);
         let (sx, sy) = ((region.x + region.w as i32 / 2) as f32, (region.y + region.h as i32 / 2) as f32);
         for i in 0..repeat {
-            let brush = BrushSettings { fade: Default::default(), expand: None, mode: Default::default(), dynamics: Default::default(), mirror: Default::default(), reflect: false, jitter: 0.0, force: 0.5, ramp: None,
+            let brush = BrushSettings { view_zoom: 1.0, fade: Default::default(), expand: None, mode: Default::default(), dynamics: Default::default(), mirror: Default::default(), reflect: false, jitter: 0.0, force: 0.5, ramp: None,
                 aspect_ratio: 0.0,
                 angle: 0.0,
                 brush: "round".into(),
@@ -258,7 +258,7 @@ pub fn run(args: &[String]) -> gimp_engine::Result<()> {
 
         // live stroke: one open transaction, a few samples per segment, the preview pulled after every segment.
         {
-            let brush = BrushSettings { fade: Default::default(), expand: None, mode: Default::default(), dynamics: Default::default(), mirror: Default::default(), reflect: false, jitter: 0.0, force: 0.5, ramp: None,
+            let brush = BrushSettings { view_zoom: 1.0, fade: Default::default(), expand: None, mode: Default::default(), dynamics: Default::default(), mirror: Default::default(), reflect: false, jitter: 0.0, force: 0.5, ramp: None,
                 aspect_ratio: 0.0,
                 angle: 0.0,
                 brush: "round".into(),

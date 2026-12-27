@@ -48,7 +48,7 @@ fn stroke(e: &MemEngine, doc: DocId, layer: LayerId, effect: RetouchEffect, incr
 }
 
 fn brush(size: f32) -> BrushSettings {
-    BrushSettings { fade: Default::default(), expand: None,
+    BrushSettings { view_zoom: 1.0, fade: Default::default(), expand: None,
         mode: Default::default(),
         dynamics: Default::default(),
         mirror: Default::default(), reflect: false, jitter: 0.0, force: 0.5, ramp: None,
@@ -210,7 +210,7 @@ fn a_mirrored_dodge_stroke_changes_both_sides() {
         .created_docs[0];
     let layer = e.document(doc).unwrap().layers[0].id;
     let before = e.flatten(doc).unwrap().data;
-    let brush = gimp_engine::command::BrushSettings { fade: Default::default(), expand: None,
+    let brush = gimp_engine::command::BrushSettings { view_zoom: 1.0, fade: Default::default(), expand: None,
         mode: Default::default(),
         dynamics: gimp_engine::command::Dynamics::Off,
         mirror: Mirror { vertical: true, x: 32.0, ..Default::default() }, reflect: false, jitter: 0.0, force: 0.5, ramp: None,

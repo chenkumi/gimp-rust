@@ -28,6 +28,8 @@ fn a_shape_goes_on_a_new_layer_filled_then_stroked_in_one_undo_step() {
             doc,
             layer,
             new_layer: Some("Rectangle".into()),
+            fallback: "Rectangle".into(),
+            fill_pattern: None,
             strokes: vec![square],
             fill: Some(gray(0.0)),
             stroke: Some((Rgba { r: 1.0, g: 0.0, b: 0.0, a: 1.0 }, 4.0, StrokeStyle::default())),

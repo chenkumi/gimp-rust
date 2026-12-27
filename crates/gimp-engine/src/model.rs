@@ -160,6 +160,8 @@ pub enum LayerKind {
 pub struct VectorParams {
     pub path: PathId,
     pub fill: Option<crate::Rgba>,
+    /// 用圖樣填色(`fill` 是找不到圖樣時的顏色)。
+    pub fill_pattern: Option<std::sync::Arc<crate::pattern::Pattern>>,
     pub stroke: Option<VectorStroke>,
 }
 

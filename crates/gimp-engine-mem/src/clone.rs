@@ -7,7 +7,7 @@
 //! - `app/paint/gimpheal.c`:`gimp_heal_motion`、`gimp_heal`、`gimp_heal_laplace_loop`(Georgiev 的修復筆刷:
 //!   解「目的地 − 來源」的 Laplace 方程,硬邊筆刷遮罩內是未知數,遮罩外是邊界條件,再加回來源)。
 //!
-//! 未對齊:另一個影像的來源以 8 位元讀取;不支援鏡射對稱;遮罩與通道不能當目標;
+//! 未對齊:不支援鏡射對稱;遮罩與通道不能當目標;
 //! 合併取樣的修復,目的地是「下筆前的合成影像,上面疊目前圖層」,不是即時重新合成。
 
 use std::sync::Arc;
@@ -146,7 +146,13 @@ fn from_buffer(p: &PixelBuffer, x: i32, y: i32, bpp: usize, light: Light, out: &
     if x < 0 || y < 0 || x >= p.size.w as i32 || y >= p.size.h as i32 {
         return None;
     }
-    let i = (y as usize * p.size.w as usize + x as usize) * 4;
+    let i = y as usize * p.size.w as usize + x as usize;
+    if p.format == gimp_engine::PixelFormat::RGBA_F32 {
+        let v = std::array::from_fn(|c| f32::from_le_bytes(p.data[i * 16 + c * 4..i * 16 + c * 4 + 4].try_into().expect("four bytes")));
+        store(v, false, &mut out[..bpp]);
+        return Some(());
+    }
+    let i = i * 4;
     from_rgba8(&p.data[i..i + 4], bpp, light, out);
     Some(())
 }
@@ -248,6 +254,8 @@ pub(crate) fn heal_dab(
     hard: impl Fn(i32, i32) -> bool,
     soft: impl Fn(i32, i32) -> f32,
     light: Light,
+    // 合併取樣時 `area` 目前的合成(線性光,列優先):修復以它為目的地。
+    merged: Option<&[[f32; 4]]>,
 ) -> bool {
     let (w, h, bpp, raw, off) = (area.w as usize, area.h as usize, layer.bpp, layer.raw, layer.offset);
     let mut src = Vec::with_capacity(w * h);
@@ -259,15 +267,9 @@ pub(crate) fn heal_dab(
             let mut here = [0; 16];
             read(layer, x, y, &mut here[..bpp]);
             let mut d = perceptual(&here[..bpp], raw);
-            if matches!(sampler.pixels, Pixels::Merged(_)) && d[3] < 1.0 {
-                if let Some(under) = sampler.get(x + off.x, y + off.y, bpp, light) {
-                    let u = perceptual(&under[..bpp], raw);
-                    let a = d[3] + u[3] * (1.0 - d[3]);
-                    for c in 0..3 {
-                        d[c] = (d[c] * d[3] + u[c] * u[3] * (1.0 - d[3])) / a.max(1e-6);
-                    }
-                    d[3] = a;
-                }
+            if let Some(m) = merged {
+                let p = m[((y - area.y) * w as i32 + (x - area.x)) as usize];
+                d = [crate::fcomp::encode(p[0]), crate::fcomp::encode(p[1]), crate::fcomp::encode(p[2]), p[3]];
             }
             dest.push(d);
         }

@@ -17,7 +17,7 @@ fn a_vector_layer_follows_its_path() {
     let path = e.document(doc).unwrap().paths[0].id;
     let red = Rgba { r: 1.0, g: 0.0, b: 0.0, a: 1.0 };
     let blue = Rgba { r: 0.0, g: 0.0, b: 1.0, a: 1.0 };
-    let params = VectorParams { path, fill: Some(red), stroke: Some(VectorStroke { width: 4.0, color: blue, style: Default::default() }) };
+    let params = VectorParams { path, fill: Some(red), fill_pattern: None, stroke: Some(VectorStroke { width: 4.0, color: blue, style: Default::default() }) };
     let layer = e.execute(Command::AddVectorLayer { doc, params: params.clone() }).unwrap().created_layers[0];
     let info = |e: &MemEngine| e.document(doc).unwrap().layers[0].clone();
     let pixel = |e: &MemEngine, x: usize, y: usize| e.flatten(doc).unwrap().data[(y * 100 + x) * 4..][..3].to_vec();

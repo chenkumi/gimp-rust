@@ -56,7 +56,7 @@ fn a_gap_in_the_outline_is_closed_and_the_fill_reaches_under_the_line() {
     assert_eq!((under, edge), ([255, 0], [0, 0]), "3 px of the line are painted over, its outer part is not");
 
     // *Stroke borders*:沿填色邊界描一圈,線被蓋得更多;累積的區域外仍不動,暫存圖層不留下。
-    let brush = gimp_engine::command::BrushSettings { fade: Default::default(), expand: None,
+    let brush = gimp_engine::command::BrushSettings { view_zoom: 1.0, fade: Default::default(), expand: None,
         mode: Default::default(), dynamics: Default::default(), mirror: Default::default(), reflect: false, jitter: 0.0, force: 0.5, ramp: None,
         aspect_ratio: 0.0, angle: 0.0, brush: "round".into(), size: 8.0, hardness: 1.0, spacing: 0.1, opacity: 1.0, incremental: false, hard: true, color: black, erase: false,
     };

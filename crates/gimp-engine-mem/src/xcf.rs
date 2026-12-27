@@ -1041,16 +1041,24 @@ fn write_vector(o: &mut Out, v: &gimp_engine::VectorParams, tattoo: u32) {
     d.u32(v.fill.is_some() as u32);
     d.u32(v.stroke.is_some() as u32);
     let black = gimp_engine::Rgba { r: 0.0, g: 0.0, b: 0.0, a: 1.0 };
-    // 填色:純色、抗鋸齒、顏色、沒有圖樣。
-    d.u32(0);
+    // 樣式(0 = 純色、1 = 圖樣)、抗鋸齒、顏色、圖樣的名稱(與集合、是否內建)。
+    let pattern_ref = |d: &mut Out, p: Option<&gimp_engine::pattern::Pattern>| match p {
+        Some(p) => {
+            d.string(&p.name);
+            d.string("");
+            d.u32(0);
+        }
+        None => d.u32(0),
+    };
+    d.u32(v.fill_pattern.is_some() as u32);
     d.u32(1);
     write_color(&mut d, v.fill.unwrap_or(black));
-    d.u32(0);
+    pattern_ref(&mut d, v.fill_pattern.as_deref());
     let s = v.stroke.clone().unwrap_or(gimp_engine::VectorStroke { width: 6.0, color: black, style: Default::default() });
-    d.u32(0);
+    d.u32(s.style.pattern.is_some() as u32);
     d.u32(1);
     write_color(&mut d, s.color);
-    d.u32(0);
+    pattern_ref(&mut d, s.style.pattern.as_deref());
     d.f32(s.width);
     d.u32(match s.style.cap {
         StrokeCap::Butt => 0,
@@ -1110,7 +1118,7 @@ fn read_vector(r: &mut In) -> Result<Option<gimp_engine::VectorParams>> {
     let options = |r: &mut In| -> Result<gimp_engine::Rgba> {
         let (_style, _antialias) = (r.u32()?, r.u32()?);
         let color = read_color(r)?.unwrap_or(black);
-        // 圖樣(名稱、集合、是否內建);只支援純色,略過。
+        // 圖樣(名稱、集合、是否內建):讀檔時拿不到圖樣資料,改用純色(未對齊)。
         if !r.string()?.is_empty() {
             r.string()?;
             r.u32()?;
@@ -1131,6 +1139,7 @@ fn read_vector(r: &mut In) -> Result<Option<gimp_engine::VectorParams>> {
     Ok((!rasterized).then(|| gimp_engine::VectorParams {
         path: gimp_engine::PathId(tattoo as u64),
         fill: fill.then_some(fill_color),
+        fill_pattern: None,
         stroke: stroke.then_some(gimp_engine::VectorStroke { width, color, style }),
     }))
 }

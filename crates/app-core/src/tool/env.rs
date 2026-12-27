@@ -28,7 +28,7 @@ pub trait ToolQuery {
     }
 }
 
-/// Reads the source layer (or, with `true`, its whole image merged) as RGBA8 with where it starts.
+/// Reads the source layer (or, with `true`, its whole image merged) in full precision, with where it starts.
 pub type ReadSource = dyn Fn(bool) -> Option<(gimp_engine::extension::PixelBuffer, gimp_engine::Point)> + Send + Sync;
 
 #[derive(Clone)]

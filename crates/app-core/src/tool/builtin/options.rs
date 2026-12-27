@@ -155,7 +155,7 @@ pub fn bucket_fill_options() -> Vec<ToolOptionSpec> {
     v.extend(region_options());
     v.push(spec("diagonal", "Diagonal neighbors", ParamType::Bool, Value::Bool(false), None, OptionWidget::Checkbox, "Region"));
     // Colour similarity has no part in line art fill.
-    let similar = ["threshold", "select-criterion", "sample_merged", "diagonal"];
+    let similar = ["threshold", "select-criterion", "sample_merged", "diagonal", "feather", "feather-radius"];
     for spec in v.iter_mut().filter(|s| similar.contains(&s.param.name.as_str())) {
         spec.when.push(("fill-area".into(), vec![text("similar"), text("selection")]));
     }
@@ -166,6 +166,8 @@ pub fn bucket_fill_options() -> Vec<ToolOptionSpec> {
     v.push(line(spec("line-art-max-grow", "Maximum growing size", ParamType::Float, Value::Float(3.0), Some((1.0, 100.0)), OptionWidget::Slider, "Line art")));
     v.push(line(spec("line-art-closure", "Automatic closure", ParamType::Bool, Value::Bool(true), None, OptionWidget::Checkbox, "Line art")));
     v.push(line(spec("line-art-max-gap", "Maximum gap length", ParamType::Float, Value::Float(100.0), Some((0.0, 1000.0)), OptionWidget::Slider, "Line art")));
+    v.push(line(spec("line-art-feather", "Feather edges", ParamType::Bool, Value::Bool(false), None, OptionWidget::Checkbox, "Line art")));
+    v.push(shown_when(spec("line-art-feather-radius", "Radius", ParamType::Float, Value::Float(10.0), Some((0.0, 100.0)), OptionWidget::Slider, "Line art"), [("fill-area", vec![text("line-art")]), ("line-art-feather", vec![Value::Bool(true)])]));
     // GIMP's default stroke tool is the pencil; choosing another tool is not offered.
     v.push(line(spec("line-art-stroke-border", "Stroke borders with the pencil", ParamType::Bool, Value::Bool(false), None, OptionWidget::Checkbox, "Line art")));
     v.push(line(spec("fill-color-as-line-art", "Manual closure in fill layer", ParamType::Bool, Value::Bool(false), None, OptionWidget::Checkbox, "Line art")));

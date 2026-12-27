@@ -5130,6 +5130,56 @@ fn hex_command_input(label: &'static str, name: &'static str) -> impl IntoElemen
         .text_color(rgb(TEXT()))
 }
 
+/// A colour chosen in a popup and applied once, with OK (a drag in the picker would otherwise be many undo steps).
+fn color_command_picker(label: &'static str, name: &'static str) -> impl IntoElement {
+    let open = signal(false);
+    let chosen = signal(gimp_engine::Rgba { r: 0.0, g: 0.0, b: 0.0, a: 1.0 });
+    let bytes = move || {
+        let c = chosen.get();
+        ((c.r * 255.0).round() as u32) << 16 | ((c.g * 255.0).round() as u32) << 8 | (c.b * 255.0).round() as u32
+    };
+    let trigger = control!(button(), || BTN()).on_press(move || chosen.set(session().host().foreground()));
+    let content = view()
+        .flex_col()
+        .w(px(240.0))
+        .p(px(PAD))
+        .gap(px(GAP))
+        .child(
+            color_picker_widget()
+                .value(move || Some(Hsla::from(rgb(bytes()))))
+                .on_change(move |e: &ColorPickerEvent| {
+                    if let ColorPickerEvent::Change(value, _) = e {
+                        let c = nsh_core::Rgba::from(*value);
+                        chosen.set(gimp_engine::Rgba { r: c.r, g: c.g, b: c.b, a: 1.0 });
+                    }
+                })
+                .child(
+                    view()
+                        .flex_row()
+                        .gap(px(GAP))
+                        .child(color_area().accessibility_label("Saturation and brightness").flex_1().h(px(120.0)).thumb_style(|s| s.size(px(12.0)).rounded(px(6.0)).border_2().border_color(rgb(ON_ACCENT()))))
+                        .child(
+                            color_slider()
+                                .color_space(ColorSpace::Hsb)
+                                .channel(ColorChannel::Hue)
+                                .axis(Axis::Vertical)
+                                .accessibility_label("Hue")
+                                .w(px(18.0))
+                                .h(px(120.0))
+                                .items_center()
+                                .track_style(|s| s.w(px(10.0)).h(px(120.0)).rounded(px(5.0)))
+                                .thumb_style(|s| s.size(px(14.0)).rounded(px(7.0)).border_2().border_color(rgb(ON_ACCENT()))),
+                        ),
+                ),
+        )
+        .child(chip(|| "OK".into(), || false, move || {
+            session().tool_command(&format!("{name} #{:06x}", bytes()));
+            open.set(false);
+            refresh_model();
+        }));
+    popup(label, open, trigger.child(text(label).text_color(rgb(TEXT()))), content)
+}
+
 /// The gradient editor's commands (`gimpgradienttool-editor.c`): the stop colour and saving; with a midpoint selected, its
 /// segment's blending function and coloring type.
 fn stop_color_button() -> impl IntoElement {
@@ -5140,6 +5190,7 @@ fn stop_color_button() -> impl IntoElement {
         .gap(px(GAP))
         .child(command("Stop color from FG", "stop-color"))
         .child(hex_command_input("Stop color", "stop-color"))
+        .child(color_command_picker("Pick stop color", "stop-color"))
         .child(color_type_dropdown("Color type", "both"))
         .child(command("Save gradient", "save-gradient"))
         .child(command("Flip", "flip"))
@@ -5161,6 +5212,8 @@ fn stop_color_button() -> impl IntoElement {
                     .child(command("Right from FG", "color-right"))
                     .child(hex_command_input("Left color", "color-left"))
                     .child(hex_command_input("Right color", "color-right"))
+                    .child(color_command_picker("Pick left color", "color-left"))
+                    .child(color_command_picker("Pick right color", "color-right"))
                     .child(color_type_dropdown("Left type", "left"))
                     .child(color_type_dropdown("Right type", "right"))
             },

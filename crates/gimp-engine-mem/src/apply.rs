@@ -2676,26 +2676,29 @@ fn apply_inner(work: &mut Work, cmd: Command, env: &Env<'_>) -> Result<CommandOu
             }
             work.mark_structure();
         }
-        Command::DrawShape { layer, new_layer, strokes, fill, stroke, .. } => {
+        Command::DrawShape { layer, new_layer, fallback, strokes, fill, fill_pattern, stroke, .. } => {
             if strokes.iter().all(|s| s.nodes.len() < 2) {
                 return Err(EngineError::NotAllowed("not enough points to draw".into()));
             }
+            let target = work.layer(layer, env.doc)?;
+            let drawable = !target.locked && target.kind == LayerKind::Raster && target.link.is_none();
+            let new_layer = new_layer.or_else(|| (!drawable).then_some(fallback));
             // 新圖層是向量圖層(`gimp_shape_tool_button_release`):路徑留在清單裡、名稱同形狀,一起算一個復原步驟。
             if let Some(name) = new_layer {
                 add_path(work, &name, strokes);
                 let path = work.state.paths[0].id;
                 work.state.active = Some(layer);
                 let stroke = stroke.map(|(color, width, style)| gimp_engine::VectorStroke { width, color, style });
-                let params = gimp_engine::VectorParams { path, fill, stroke };
+                let params = gimp_engine::VectorParams { path, fill, fill_pattern, stroke };
                 return apply_inner(work, Command::AddVectorLayer { doc: env.doc, params }, env);
             }
             if let Some(color) = fill {
                 let mask = crate::path::to_selection(work.state.size, &strokes);
-                paint_path_mask(work, env, layer, color, None, mask)?;
+                paint_path_mask(work, env, layer, color, fill_pattern.as_deref(), mask)?;
             }
             if let Some((color, width, style)) = stroke.filter(|s| s.1 > 0.0) {
                 let mask = crate::path::stroke_mask(work.state.size, &strokes, width, &style);
-                paint_path_mask(work, env, layer, color, None, mask)?;
+                paint_path_mask(work, env, layer, color, style.pattern.as_deref(), mask)?;
             }
         }
         Command::FillPath { layer, path, color, .. } => {
@@ -3753,7 +3756,10 @@ fn stroke_segment(work: &mut Work, samples: &[StrokeSample], doc: DocId, again: 
     let mut stand_in = stroke.stand_in.take();
     let on_mask = stand_in.is_some();
     // 塗抹的合併取樣要看得到這一筆已經畫上去的部分:留一份狀態,每個印章後把目前圖層同步過去。
-    let mut merged_state = stroke.retouch.as_ref().is_some_and(|r| matches!(r.effect, gimp_engine::command::RetouchEffect::Smudge { sample_merged: true, .. })).then(|| work.state.clone());
+    // 合併取樣的修復也一樣:目的地是「目前」的合成(`gimpheal.c` 的 `dest_pickable` = 影像投影)。
+    let live = stroke.retouch.as_ref().is_some_and(|r| matches!(r.effect, gimp_engine::command::RetouchEffect::Smudge { sample_merged: true, .. }))
+        || stroke.clone.as_ref().is_some_and(|c| c.spec.heal && matches!(c.pixels, crate::clone::Pixels::Merged(_)));
+    let mut merged_state = live.then(|| work.state.clone());
     let result = (|| -> Result<()> {
         let layer = match stand_in.as_mut() {
             Some(l) => l,
@@ -3802,6 +3808,7 @@ fn stroke_segment(work: &mut Work, samples: &[StrokeSample], doc: DocId, again: 
                 Some(m) => m.next((x, y), s.time_ms, pressure, s.tilt),
             };
             let mut motion = motion;
+            motion.zoom = stroke.brush.view_zoom;
             motion.fade = stroke.brush.fade;
             let last = stroke.motion.replace(motion).unwrap_or(motion);
             let dynamics = stroke.brush.dynamics;
@@ -3894,16 +3901,16 @@ fn stroke_segment(work: &mut Work, samples: &[StrokeSample], doc: DocId, again: 
                     }
                     let from_gradient = f.color.is_some() && stroke.brush.ramp.as_ref().is_some_and(|r| !r.is_empty());
                     let done = stroke.retouch.as_mut().map(|r| retouch_stamp(layer, tiles, cx as f32, cy as f32, &mut cache.1, &stroke.brush, sel.as_deref(), rgbaf_perceptual, from_gradient, merged_state.as_ref(), r, slot, f.opacity, push));
+                    dirty = union(dirty, match clone {
+                        _ if done.is_some() => done.flatten(),
+                        Some((s, map)) if s.spec.heal => heal_stamp(layer, cx as f32, cy as f32, &mut cache.1, &stroke.brush, sel.as_deref(), light, s, map, push, merged_state.as_ref()),
+                        _ => stamp(layer, tiles, cx as f32, cy as f32, &mut cache.1, &stroke.brush, rgba, rgba16, rgbaf, sel.as_deref(), light, clone, stroke.flow * f.flow, f.opacity, stroke.anti, push),
+                    });
                     if let Some(m) = merged_state.as_mut() {
                         if let Some(l) = m.layer_mut(stroke.layer) {
                             *l = layer.clone();
                         }
                     }
-                    dirty = union(dirty, match clone {
-                        _ if done.is_some() => done.flatten(),
-                        Some((s, map)) if s.spec.heal => heal_stamp(layer, cx as f32, cy as f32, &mut cache.1, &stroke.brush, sel.as_deref(), light, s, map, push),
-                        _ => stamp(layer, tiles, cx as f32, cy as f32, &mut cache.1, &stroke.brush, rgba, rgba16, rgbaf, sel.as_deref(), light, clone, stroke.flow * f.flow, f.opacity, stroke.anti, push),
-                    });
                     stroke.stamps[slot] = Some(cache);
                 }
             }
@@ -3942,6 +3949,7 @@ fn heal_stamp(
     sampler: &crate::clone::Sampler,
     map: crate::clone::Map,
     force: f32,
+    merged: Option<&crate::state::State>,
 ) -> Option<Rect> {
     let off = layer.offset;
     let origin = |m: &BrushMask| (cx.floor() as i32 - (m.w >> 1) as i32, cy.floor() as i32 - (m.h >> 1) as i32);
@@ -3959,7 +3967,8 @@ fn heal_stamp(
     };
     let opacity = brush.opacity.clamp(0.0, 1.0);
     let cover = |x: i32, y: i32| (soft[(y - sy) as usize * sw + (x - sx) as usize] * force).min(1.0) * opacity * sel.map_or(255, |s| s.get(x + off.x, y + off.y)) as f32 / 255.0;
-    crate::clone::heal_dab(layer, sampler, area, map, inside, cover, light).then_some(area)
+    let merged = merged.map(|st| crate::merged_linear(st, Rect::new(area.x + off.x, area.y + off.y, area.w, area.h)));
+    crate::clone::heal_dab(layer, sampler, area, map, inside, cover, light, merged.as_deref()).then_some(area)
 }
 
 /// 塗抹 / 模糊 / 加深之類的一個印章(圖層座標),見 `retouch.rs`。
