@@ -136,7 +136,7 @@
 - [x] 6-51 GIMP 筆刷與圖樣的匯出(.gbr / .gih / .pat)(P3・S) — 檔案 > 匯出 支援三種;GIH 固定一層一格、一維、random;名稱與間距用預設值
 - [x] 6-53 PFM(P3・S)
 - [ ] 11-04 內建工具預設(GIMP 約 39 個)與筆刷動態(約 18 個)(P3・S)
-- [ ] 13-17 `.gbr` 版本 3 與 `.gpb` 附帶圖樣(P3・S)
+- [x] 13-17 `.gbr` 版本 3 與 `.gpb` 附帶圖樣(P3・S) — 原本已支援(LoadedBrush::from_gbr),只是模組註解過時
 - [ ] 13-31 中繼資料:PNG / WebP 寫 IPTC、與 GIMP 的 metadata parasite 互通、WebP 解析度(P3・S)
 - [ ] 13-32 〔不做〕GIF:灰階影像以灰階開啟(P3・S) — GIMP 的 file-gif-load.c 一律以索引色開啟(灰階色表也一樣),本專案行為相同
 - [ ] 3-87 Palette to Gradient、Palette to Repeating Gradient、Offset Palette(P3・S)
