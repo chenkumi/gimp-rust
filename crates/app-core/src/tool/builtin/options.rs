@@ -236,6 +236,8 @@ pub fn path_options() -> Vec<ToolOptionSpec> {
     vec![
         spec("path-mode", "Edit mode", ParamType::String, Value::String("design".into()), None, OptionWidget::Choice(modes), "Paths"),
         spec("polygonal", "Polygonal", ParamType::Bool, Value::Bool(false), None, OptionWidget::Checkbox, "Paths"),
+        // `gimppathoptions.c` `path-auto-connect`(預設開)。
+        spec("path-auto-connect", "Auto-connect on click", ParamType::Bool, Value::Bool(true), None, OptionWidget::Checkbox, "Paths"),
         // What "Vector layer" draws (`gimpvectorlayeroptions.c`: fill with the background, 6 px stroke with the foreground).
         spec("vector-fill", "Fill", ParamType::Bool, Value::Bool(true), None, OptionWidget::Checkbox, "Vector layer"),
         spec("vector-stroke", "Stroke", ParamType::Bool, Value::Bool(true), None, OptionWidget::Checkbox, "Vector layer"),

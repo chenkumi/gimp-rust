@@ -13,7 +13,7 @@
 //!   selection and a drag moves all selected anchors. A press on a handle of a selected anchor moves that handle alone,
 //!   with Shift both move symmetrically. A press on a curve drags the curve (`VECTORS_MOVE_CURVE`: the two handles of the
 //!   segment follow with the "feel good" weights, Shift = symmetric). Pressing an end anchor of an open component while
-//!   another end anchor is selected connects them: closes the component, or joins two components (auto-connect on).
+//!   another end anchor is selected connects them: closes the component, or joins two components (unless "Auto-connect on click" is off).
 //! - Edit: a press on a curve inserts an anchor there (and drags it), Shift deletes the segment (opens the component);
 //!   a press on an anchor drags a handle out of it, Shift deletes the anchor; Shift on a handle collapses it onto its
 //!   anchor (`VECTORS_CONVERT_EDGE`).
@@ -466,7 +466,7 @@ impl PathTool {
                 self.drag = Some(Drag::Handle { out, symmetric: shift });
             }
             Hit::Anchor(s, n) => {
-                if let Some(from) = self.connectable((s, n), false) {
+                if let Some(from) = self.connectable((s, n), false).filter(|_| env.options.bool("path-auto-connect") != Some(false)) {
                     self.connect(from, (s, n));
                     return self.commit(env);
                 }
@@ -528,7 +528,7 @@ impl PathTool {
                 self.drag = Some(Drag::Handle { out, symmetric: false });
             }
             Hit::Anchor(s, n) => {
-                if let Some(from) = self.connectable((s, n), false) {
+                if let Some(from) = self.connectable((s, n), false).filter(|_| env.options.bool("path-auto-connect") != Some(false)) {
                     self.connect(from, (s, n));
                     return self.commit(env);
                 }
