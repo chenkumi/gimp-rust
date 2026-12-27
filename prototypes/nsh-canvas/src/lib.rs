@@ -10931,6 +10931,7 @@ fn display_preferences() -> impl IntoElement {
         .flex_col()
         .gap(px(GAP))
         .child(pref_number("Monitor resolution (ppi)", "monitor-resolution", 96.0, 50.0, 1200.0))
+        .child(pref_number("Command search history", "command-history-size", 100.0, 0.0, 1000.0))
         .child(pref_number("Marching ants step (ms)", "ants-step", renderer::ANTS_STEP_MS, 10.0, 10_000.0))
         .child(text(|| "Text size").text_color(rgb(MUTED())))
         .child(pref_choice("text-size", &["90%", "100%", "115%", "125%"], 1))
@@ -13018,11 +13019,26 @@ fn open_command_search() {
     global::<CommandSearch>().set(CommandSearch(Some(String::new())));
 }
 
+/// 搜尋框執行過的指令,最新在前;筆數上限是偏好 `command-history-size`(GIMP `action-history-size`,預設 100)。
+fn command_history() -> Vec<String> {
+    let max = pref_value("command-history-size", 100.0) as usize;
+    prefs::get("command-history").map_or_else(Vec::new, |v| v.split('\t').filter(|p| !p.is_empty()).take(max).map(str::to_owned).collect())
+}
+
+fn remember_command(path: &str) {
+    let mut history = command_history();
+    history.retain(|p| p != path);
+    history.insert(0, path.to_owned());
+    history.truncate(pref_value("command-history-size", 100.0) as usize);
+    prefs::set("command-history", Some(&history.join("\t")));
+}
+
 /// The menu items whose path has every typed word (GIMP lists matches as you type).
 fn matching_commands() -> Vec<String> {
     let typed = global::<CommandSearch>().get().0.unwrap_or_default().to_lowercase();
     if typed.trim().is_empty() {
-        return Vec::new();
+        // 還沒打字時列出最近用過的指令(最新在前)。
+        return command_history().into_iter().take(12).collect();
     }
     menu_actions()
         .into_iter()
@@ -13044,6 +13060,7 @@ fn command_search_dialog() -> impl IntoElement {
             move || {
                 let path = item.get_untracked();
                 global::<CommandSearch>().set(CommandSearch(None));
+                remember_command(&path);
                 run_action(&format!("menu:{path}"));
             },
         )
