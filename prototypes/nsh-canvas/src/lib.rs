@@ -6662,6 +6662,38 @@ fn save_gradient_as_pov() {
     });
 }
 
+/// Writes `data` to the file picked in a save dialog; a failure shows in the status bar.
+fn save_as(title: &'static str, file_name: String, filter: FileFilter, data: Vec<u8>) {
+    spawn_detached(async move {
+        let picked = FileDialog::new().title(title).button_label("Save").file_name(file_name).filter(filter).save_file().await;
+        let result = match picked {
+            Ok(Some(path)) => std::fs::write(path, data).map_err(|e| e.to_string()),
+            Ok(None) => Ok(()),
+            Err(e) => Err(e.to_string()),
+        };
+        if let Err(e) = result {
+            global::<FileStatus>().set(FileStatus(format!("Save failed: {e}")));
+        }
+    });
+}
+
+fn save_gradient_as_css() {
+    let Some(gradient) = app_core::resources::gradient(&model().gradient) else { return };
+    save_as("Save Gradient as CSS", format!("{}.css", gradient.name), FileFilter::new("CSS", ["css"]), app_core::resources::gradient_to_css(&gradient).into_bytes());
+}
+
+fn export_palette_as_kpl() {
+    let Some(palette) = app_core::resources::palette(&model().palette) else { return };
+    save_as("Export as KPL", format!("{}.kpl", palette.name), FileFilter::new("Krita palette", ["kpl"]), app_core::resources::palette_to_kpl(&palette));
+}
+
+fn export_histogram() {
+    match session().histogram_csv() {
+        Ok(csv) => save_as("Export Histogram", "histogram.csv".into(), FileFilter::new("CSV", ["csv"]), csv.into_bytes()),
+        Err(e) => global::<FileStatus>().set(FileStatus(format!("Export failed: {e}"))),
+    }
+}
+
 /// What the gradient name field holds until Rename is pressed.
 #[derive(Clone, Default, PartialEq)]
 struct GradientName(String);
@@ -6728,7 +6760,8 @@ fn gradient_tools() -> impl IntoElement {
                 .child(chip(|| "Duplicate".into(), || false, || dispatch(Intent::DuplicateGradient)))
                 .child(delete_chip(|| format!("gradient {}", model().gradient), || Intent::DeleteGradient))
                 .child(chip(|| "Import…".into(), || false, import_resource))
-                .child(chip(|| "Save as POV-Ray…".into(), || false, save_gradient_as_pov)),
+                .child(chip(|| "Save as POV-Ray…".into(), || false, save_gradient_as_pov))
+                .child(chip(|| "Save as CSS…".into(), || false, save_gradient_as_css)),
         )
         .child(resource_tools(app_core::resources::ResourceKind::Gradient, || model().gradient))
         .child(
@@ -6943,6 +6976,10 @@ fn palettes_section() -> impl IntoElement {
                     .gap(px(GAP))
                     .child(chip(|| "New".into(), || false, || dispatch(Intent::NewPalette)))
                     .child(chip(|| "Duplicate".into(), || false, || dispatch(Intent::DuplicatePalette)))
+                    .child(chip(|| "To gradient".into(), || false, || dispatch(Intent::PaletteToGradient { repeating: false })))
+                    .child(chip(|| "To repeating gradient".into(), || false, || dispatch(Intent::PaletteToGradient { repeating: true })))
+                    .child(chip(|| "Offset…".into(), || false, || open_form("Offset Palette", vec![field("Offset", FieldKind::Number(-10000.0, 10000.0), 1.0)], |v| dispatch(Intent::OffsetPalette(v[0] as i64)))))
+                    .child(chip(|| "Export as KPL…".into(), || false, export_palette_as_kpl))
                     .child(chip(|| "Import…".into(), || false, import_resource))
                     .child(chip(|| "From image…".into(), || false, || global::<PaletteImport>().set(PaletteImport { open: true, ..global::<PaletteImport>().get_untracked() })))
                     .child(chip(|| "From gradient".into(), || false, || dispatch(Intent::PaletteFromGradient { colors: global::<PaletteImport>().get_untracked().colors as usize })))
@@ -13625,7 +13662,7 @@ fn colors_entries() -> Vec<Entry> {
                 color_toggle("alien", "cpn-3-keep", "Keep component 3", false),
             ])],
         ),
-        Entry::Sub("Info".to_owned(), vec![entry("Histogram", show_histogram), border_average_entry(), entry("Smooth Palette…", smooth_palette_form)]),
+        Entry::Sub("Info".to_owned(), vec![entry("Histogram", show_histogram), entry("Export Histogram…", export_histogram), border_average_entry(), entry("Smooth Palette…", smooth_palette_form)]),
         Entry::Sub(
             "Components".to_owned(),
             vec![

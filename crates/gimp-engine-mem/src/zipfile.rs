@@ -3,7 +3,7 @@
 use std::io::Read;
 
 /// 依序寫出 `(名稱, 內容)`。
-pub(crate) fn write(entries: &[(String, Vec<u8>)]) -> Vec<u8> {
+pub fn write(entries: &[(String, Vec<u8>)]) -> Vec<u8> {
     let (mut out, mut central) = (Vec::new(), Vec::new());
     for (name, data) in entries {
         let mut crc = flate2::Crc::new();

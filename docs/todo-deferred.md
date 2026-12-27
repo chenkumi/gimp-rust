@@ -89,8 +89,8 @@
 - [ ] 3-75 Gradient Flare(P3・L)
 - [x] 3-80 最近使用的濾鏡清單(目前只記最後一個)(P3・S)
 - [x] 3-81 色階與曲線互轉(Edit these settings as…)(P3・S)
-- [ ] 3-87 Palette to Gradient、Palette to Repeating Gradient、Offset Palette(P3・S)
-- [ ] 3-88 匯出:Save Gradient as CSS、Export Histogram、Krita palette、Colored HTML text(P3・S)
+- [x] 3-87 Palette to Gradient、Palette to Repeating Gradient、Offset Palette(P3・S) — 色盤面板的按鈕
+- [x] 3-88 匯出:Save Gradient as CSS、Export Histogram、Krita palette、Colored HTML text(P3・S) — 直方圖用預設值(bucket 0.01、百分比、作用中圖層);彩色 HTML 是匯出格式 .xhtml,不分出獨立 CSS 檔;KPL 沒有註解與唯讀選項
 - [ ] 3-90 〔決定〕Units 編輯器(P3・S)
 - [ ] 3-91 Image Map(P3・L)
 - [ ] 3-92 〔阻礙〕Scanner/Camera(TWAIN、WIA、Linux 掃描器)(P3・L)

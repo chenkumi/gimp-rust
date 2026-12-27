@@ -859,6 +859,10 @@ pub enum Intent {
     ImportResource(std::path::PathBuf),
     /// These act on the current gradient / pattern.
     DuplicateGradient,
+    /// The selected palette as a new gradient (`palette-to-gradient.py`).
+    PaletteToGradient { repeating: bool },
+    /// Rotate the selected palette's colors (`palette-offset.py`).
+    OffsetPalette(i64),
     DeleteGradient,
     RenameGradient(String),
     DeletePattern,
@@ -1061,6 +1065,8 @@ impl Intent {
             Intent::SortPalette(..) => "sort-palette",
             Intent::ImportResource(_) => "import-resource",
             Intent::DuplicateGradient => "duplicate-gradient",
+            Intent::PaletteToGradient { .. } => "palette-to-gradient",
+            Intent::OffsetPalette(_) => "offset-palette",
             Intent::DeleteGradient => "delete-gradient",
             Intent::RenameGradient(_) => "rename-gradient",
             Intent::DeletePattern => "delete-pattern",
@@ -3495,6 +3501,41 @@ impl Session {
         done.map(|d| d.1)
     }
 
+    /// Colors > Info > Export Histogram (`histogram-export.py` with its defaults: bucket size 0.01, percent, the active
+    /// layer): one row per bucket. Computes on the calling thread.
+    pub fn histogram_csv(&self) -> Result<String, String> {
+        use gimp_engine_mem::HistogramChannel as C;
+        let (layer, gray, alpha) = {
+            let m = self.0.model.lock().unwrap();
+            let l = m.layers.iter().find(|l| l.active).ok_or("There is no active layer")?;
+            (l.id, self.0.engine.document(self.0.doc).is_ok_and(|d| d.format.is_gray()), l.has_alpha)
+        };
+        let h = self.0.engine.histogram(self.0.doc, layer).map_err(|e| e.to_string())?;
+        let mut channels = vec![("Value", C::Value)];
+        if !gray {
+            channels.extend([("Red", C::Red), ("Green", C::Green), ("Blue", C::Blue), ("Luminance", C::Luminance)]);
+        }
+        if alpha {
+            channels.push(("Alpha", C::Alpha));
+        }
+        let mut out = format!("Range start,{}\r\n", channels.iter().map(|c| c.0).collect::<Vec<_>>().join(","));
+        let last = h.len().saturating_sub(1);
+        let bin = |v: f64| (v * last as f64).round() as usize;
+        for i in 0..100 {
+            let start = f64::from(i) * 0.01;
+            let row: Vec<String> = channels
+                .iter()
+                .map(|&(_, c)| {
+                    let pixels = h.count(c, 0, last);
+                    let share = if pixels > 0.0 { h.count(c, bin(start), bin((start + 0.01).min(1.0))) / pixels } else { 0.0 };
+                    format!("{:.2}%", share * 100.0)
+                })
+                .collect();
+            out += &format!("{start},{}\r\n", row.join(","));
+        }
+        Ok(out)
+    }
+
     /// The histogram of the active layer (inside the selection, if any). Never computes on the calling thread: when
     /// the cached one is for an older state, a background job starts and the older one (if any) is returned until it
     /// is done; then `Model::histogram_serial` changes and the wakers run.
@@ -4332,6 +4373,17 @@ impl Session {
                 Err(e) => self.edit_model(|m| m.message = Some(e)),
             },
             Intent::SortPalette(channel, ascending) => match resources::sort_palette(&m.palette, channel, ascending) {
+                Ok(name) => {
+                    self.dispatch(Intent::SelectPalette(name));
+                    self.edit_model(|m| m.palette_serial += 1);
+                }
+                Err(e) => self.edit_model(|m| m.message = Some(e)),
+            },
+            Intent::PaletteToGradient { repeating } => match resources::palette_to_gradient(&m.palette, repeating) {
+                Ok(name) => self.dispatch(Intent::SelectGradient(name)),
+                Err(e) => self.edit_model(|m| m.message = Some(e)),
+            },
+            Intent::OffsetPalette(amount) => match resources::offset_palette(&m.palette, amount) {
                 Ok(name) => {
                     self.dispatch(Intent::SelectPalette(name));
                     self.edit_model(|m| m.palette_serial += 1);

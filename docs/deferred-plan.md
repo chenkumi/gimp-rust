@@ -139,8 +139,8 @@
 - [x] 13-17 `.gbr` 版本 3 與 `.gpb` 附帶圖樣(P3・S) — 原本已支援(LoadedBrush::from_gbr),只是模組註解過時
 - [ ] 13-31 中繼資料:PNG / WebP 寫 IPTC、與 GIMP 的 metadata parasite 互通、WebP 解析度(P3・S)
 - [ ] 13-32 〔不做〕GIF:灰階影像以灰階開啟(P3・S) — GIMP 的 file-gif-load.c 一律以索引色開啟(灰階色表也一樣),本專案行為相同
-- [ ] 3-87 Palette to Gradient、Palette to Repeating Gradient、Offset Palette(P3・S)
-- [ ] 3-88 匯出:Save Gradient as CSS、Export Histogram、Krita palette、Colored HTML text(P3・S)
+- [x] 3-87 Palette to Gradient、Palette to Repeating Gradient、Offset Palette(P3・S) — 色盤面板的按鈕
+- [x] 3-88 匯出:Save Gradient as CSS、Export Histogram、Krita palette、Colored HTML text(P3・S) — 直方圖用預設值(bucket 0.01、百分比、作用中圖層);彩色 HTML 是匯出格式 .xhtml,不分出獨立 CSS 檔;KPL 沒有註解與唯讀選項
 - [ ] 13-27 色彩管理:灰階影像的顯示轉換、線性文件的 LUT 型描述檔(P3・M)
 
 ## D09 偏好設定

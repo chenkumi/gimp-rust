@@ -586,6 +586,105 @@ pub fn gradient_to_pov(g: &Gradient) -> String {
     out + "} /* color_map */\n"
 }
 
+/// `gradients-save-as-css.py`:每段兩個色標(與前一個相同的左端略過),行寬約 77 折行;不含透明度(同 GIMP)。
+pub fn gradient_to_css(g: &Gradient) -> String {
+    let rgb = |c: gimp_engine::Rgba| format!("rgb({},{},{})", (255.0 * c.r) as i32, (255.0 * c.g) as i32, (255.0 * c.b) as i32);
+    let mut stops: Vec<String> = Vec::new();
+    let mut last = String::new();
+    for seg in &g.segments {
+        let left = format!("{} {}%", rgb(seg.left_color), (100.0 * seg.left) as i32);
+        if left != last {
+            stops.push(left);
+        }
+        last = format!("{} {}%", rgb(seg.right_color), (100.0 * seg.right) as i32);
+        stops.push(last.clone());
+    }
+    let text = format!("background-image: linear-gradient(top, {});\n", stops.join(", "));
+    let (mut counter, mut out) = (0, Vec::new());
+    for token in text.split(',') {
+        let mut token = token.to_owned();
+        if counter + token.len() > 77 {
+            token = format!("\n    {token}");
+            counter = 4;
+        }
+        counter = match token.rsplit_once('\n') {
+            Some((_, tail)) => tail.len() + 1,
+            None => counter + token.len() + 1,
+        };
+        out.push(token);
+    }
+    out.join(",")
+}
+
+/// `palette-to-gradient.py`:色盤變成等分的線性漸層;重複版多一段接回第一色。漸層沿用色盤名稱。
+pub fn palette_to_gradient(name: &str, repeating: bool) -> Result<String, String> {
+    let p = palette(name).ok_or("There is no such palette")?;
+    let count = p.colors.len();
+    let segments = if repeating { count } else { count.saturating_sub(1) };
+    if segments == 0 {
+        return Err("The palette needs at least two colors".into());
+    }
+    let color = |i: usize| {
+        let [r, g, b] = p.colors[i % count].rgb.map(|v| f32::from(v) / 255.0);
+        gimp_engine::Rgba { r, g, b, a: 1.0 }
+    };
+    let mut gradient = (*gradient(DEFAULT_GRADIENT).ok_or("There is no such gradient")?).clone();
+    let template = gradient.segments[0].clone();
+    gradient.name = unused(name, " ", &gradients().iter().map(|g| g.name.clone()).collect::<Vec<_>>());
+    gradient.segments = (0..segments)
+        .map(|i| {
+            let (left, right) = (i as f64 / segments as f64, (i + 1) as f64 / segments as f64);
+            gimp_engine::gradient::Segment {
+                left,
+                middle: (left + right) / 2.0,
+                right,
+                left_color: color(i),
+                right_color: color(i + 1),
+                left_type: gimp_engine::gradient::EndColor::Fixed,
+                right_type: gimp_engine::gradient::EndColor::Fixed,
+                kind: gimp_engine::gradient::SegmentType::Linear,
+                color: gimp_engine::gradient::SegmentColor::Rgb,
+                ..template.clone()
+            }
+        })
+        .collect();
+    let new = gradient.name.clone();
+    add_gradient(gradient)?;
+    Ok(new)
+}
+
+/// `palette-offset.py`:顏色往後輪轉 `amount` 格;唯讀的色盤先複製一份。回傳改到的色盤名稱。
+pub fn offset_palette(name: &str, amount: i64) -> Result<String, String> {
+    let target = if USER.read().unwrap().list.iter().any(|p| p.name == name) { name.to_owned() } else { duplicate_palette(name)? };
+    edit_palette(&target, |p| {
+        if !p.colors.is_empty() {
+            let shift = amount.rem_euclid(p.colors.len() as i64) as usize;
+            p.colors.rotate_right(shift);
+        }
+        Ok(())
+    })?;
+    Ok(target)
+}
+
+/// `palette-export-as-kpl.py`:Krita 的色盤(不壓縮的 zip),顏色以 F32 記。
+pub fn palette_to_kpl(p: &Palette) -> Vec<u8> {
+    let escape = |s: &str| s.replace('&', "&amp;").replace('<', "&lt;").replace('>', "&gt;").replace('"', "&quot;");
+    let columns = if p.columns == 0 { 16 } else { p.columns as usize };
+    let mut xml = format!("<ColorSet name=\"{}\" version=\"1.0\" readonly=\"false\" columns=\"{columns}\">", escape(&p.name));
+    for (i, c) in p.colors.iter().enumerate() {
+        let [r, g, b] = c.rgb.map(|v| f32::from(v) / 255.0);
+        xml += &format!(
+            "<ColorSetEntry name=\"{}\" id=\"{}\" bitdepth=\"F32\" spot=\"false\"><RGB r=\"{r}\" g=\"{g}\" b=\"{b}\" /><Position row=\"{}\" column=\"{}\" /></ColorSetEntry>",
+            escape(&c.name),
+            i + 1,
+            i / columns,
+            i % columns
+        );
+    }
+    xml += "</ColorSet>";
+    gimp_engine_mem::write_zip(&[("mimetype".into(), b"application/x-krita-palette".to_vec()), ("colorset.xml".into(), xml.into_bytes())])
+}
+
 /// 兩個色盤接成一個新的使用者色盤(GIMP 的 Merge Palettes)。
 pub fn merge_palettes(first: &str, second: &str) -> Result<String, String> {
     let (Some(a), Some(b)) = (palette(first), palette(second)) else { return Err("There is no such palette".into()) };
@@ -787,6 +886,16 @@ pub fn system_fonts() -> Vec<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_palette_becomes_a_gradient_that_saves_as_css() {
+        add_palette(Palette { name: "zz css".into(), columns: 0, colors: [[255, 0, 0], [0, 0, 255]].map(|rgb| PaletteColor { rgb, name: "c".into() }).to_vec() }).unwrap();
+        let name = palette_to_gradient("zz css", true).unwrap();
+        let css = gradient_to_css(&gradient(&name).unwrap());
+        assert_eq!(css, "background-image: linear-gradient(top, rgb(255,0,0) 0%, rgb(0,0,255) 50%,\n     rgb(255,0,0) 100%);\n");
+        offset_palette("zz css", 1).unwrap();
+        assert_eq!(palette("zz css").unwrap().colors[0].rgb, [0, 0, 255]);
+    }
 
     #[test]
     fn the_bundled_data_all_loads() {

@@ -45,7 +45,7 @@ fn builtin_formats() -> Vec<Arc<dyn FileFormat>> {
         Arc::new(bmp_format::BmpFormat), Arc::new(tiff_format::TiffFormat), Arc::new(gif_format::GifFormat),
         Arc::new(psd_format::PsdFormat), Arc::new(psd_format::PsbFormat), Arc::new(xcf::XcfFormat), Arc::new(ora_format::OraFormat), Arc::new(pcx_format::PcxFormat), Arc::new(pcx_format::DcxFormat), Arc::new(dds_format::DdsFormat), Arc::new(svg_format::SvgFormat), Arc::new(exr_format::ExrFormat), Arc::new(pdf_format::PdfFormat), Arc::new(jp2_format::Jp2Format), Arc::new(jxl_format::JxlFormat), Arc::new(avif_format::AvifFormat), Arc::new(heif_format::HeicFormat),
         Arc::new(xcf_compressed::CompressedXcf(xcf_compressed::Compression::Gzip)), Arc::new(xcf_compressed::CompressedXcf(xcf_compressed::Compression::Bzip2)), Arc::new(xcf_compressed::CompressedXcf(xcf_compressed::Compression::Xz)),
-        Arc::new(TgaFormat), Arc::new(QoiFormat), Arc::new(PbmFormat), Arc::new(PgmFormat), Arc::new(PpmFormat), Arc::new(PamFormat), Arc::new(PfmFormat), Arc::new(IcoFormat), Arc::new(CurFormat), Arc::new(AniFormat), Arc::new(DataExport(DataKind::Brush)), Arc::new(DataExport(DataKind::Pipe)), Arc::new(DataExport(DataKind::Pattern)), Arc::new(RawFormat),
+        Arc::new(TgaFormat), Arc::new(QoiFormat), Arc::new(PbmFormat), Arc::new(PgmFormat), Arc::new(PpmFormat), Arc::new(PamFormat), Arc::new(PfmFormat), Arc::new(IcoFormat), Arc::new(CurFormat), Arc::new(AniFormat), Arc::new(DataExport(DataKind::Brush)), Arc::new(DataExport(DataKind::Pipe)), Arc::new(DataExport(DataKind::Pattern)), Arc::new(DataExport(DataKind::Html)), Arc::new(RawFormat),
     ]
 }
 
@@ -99,6 +99,7 @@ pub fn file_formats() -> Vec<FormatEntry> {
                 "gbr" => "GIMP brush",
                 "gih" => "GIMP brush (animated)",
                 "pat" => "GIMP pattern",
+                "xhtml" => "Colored HTML text",
                 _ => "Image",
             },
             extensions: f.extensions().iter().map(|e| (*e).to_owned()).collect(),
@@ -209,6 +210,8 @@ mod svg_format;
 mod ora_format;
 mod pcx_format;
 mod zipfile;
+/// 不壓縮的 zip(色盤的 `.kpl` 匯出用)。
+pub use zipfile::write as write_zip;
 mod xcf_compressed;
 mod xcf_filters;
 pub use xcf_compressed::is_xcf_path;

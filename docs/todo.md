@@ -150,8 +150,8 @@
 - [x] Paste as New Pattern(P2・S)
 - [x] Screenshot(P2・M)(整個螢幕與前景視窗、延遲;區域選取與游標未做;僅 Windows)
 - [x] Edit Metadata / View Metadata(P2・M)(檢視 Exif/XMP/IPTC;編輯只含標題、作者、描述、關鍵字、版權(寫入 XMP))
-- [ ] Palette to Gradient、Palette to Repeating Gradient、Offset Palette(P3・S)
-- [ ] 匯出:Save Gradient as CSS、Export Histogram、Krita palette、Colored HTML text(P3・S)
+- [x] Palette to Gradient、Palette to Repeating Gradient、Offset Palette(P3・S) — 色盤面板的按鈕
+- [x] 匯出:Save Gradient as CSS、Export Histogram、Krita palette、Colored HTML text(P3・S) — 直方圖用預設值(bucket 0.01、百分比、作用中圖層);彩色 HTML 是匯出格式 .xhtml,不分出獨立 CSS 檔;KPL 沒有註解與唯讀選項
 - [ ] 產生筆刷腳本:Elliptical、Elliptical, Feathered、Rectangular、Rectangular, Feathered(P3・S)
 - [ ] Units 編輯器(P3・S)
 - [ ] Image Map(P3・L)

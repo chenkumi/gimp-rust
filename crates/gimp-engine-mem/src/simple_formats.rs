@@ -167,6 +167,8 @@ pub enum DataKind {
     Brush,
     Pipe,
     Pattern,
+    /// `colorxhtml.py`:每個像素一個上色的字元。
+    Html,
 }
 
 fn data_header(out: &mut Vec<u8>, name: &str, version: u32, size: (u32, u32), bytes: u32, magic: &[u8; 4], spacing: Option<u32>) {
@@ -197,6 +199,7 @@ impl FileFormat for DataExport {
             DataKind::Brush => "gbr",
             DataKind::Pipe => "gih",
             DataKind::Pattern => "pat",
+            DataKind::Html => "xhtml",
         }
     }
     fn extensions(&self) -> &[&str] {
@@ -204,6 +207,7 @@ impl FileFormat for DataExport {
             DataKind::Brush => &["gbr"],
             DataKind::Pipe => &["gih"],
             DataKind::Pattern => &["pat"],
+            DataKind::Html => &["xhtml", "html"],
         }
     }
     fn probe(&self, _header: &[u8]) -> bool {
@@ -229,6 +233,7 @@ impl FileFormat for DataExport {
                 DataKind::Brush => "GIMP Brush",
                 DataKind::Pipe => "GIMP Brush Pipe",
                 DataKind::Pattern => "GIMP Pattern",
+                DataKind::Html => "",
             },
         };
         let spacing = match options.get("spacing") {
@@ -239,6 +244,7 @@ impl FileFormat for DataExport {
         let gray = input.info.format.is_gray();
         let mut out = Vec::new();
         match self.0 {
+            DataKind::Html => out = html(input, options)?,
             DataKind::Brush => {
                 let (w, h, rgba) = flattened_rgba8(input)?;
                 brush(&mut out, name, spacing, (w, h), &rgba, gray);
@@ -278,6 +284,42 @@ impl FileFormat for DataExport {
         sink.write_all(&out)?;
         Ok(())
     }
+}
+
+/// 選項 `characters`(預設 `foo`)與 `font-size`(預設 10);字元用完從頭重複。GIMP 另可把樣式寫成獨立的 CSS 檔。
+fn html(input: &SaveInput<'_>, options: &Args) -> Result<Vec<u8>> {
+    let (w, _, rgba) = flattened_rgba8(input)?;
+    let text = match options.get("characters") {
+        Some(Value::String(s)) => s.as_str(),
+        _ => "foo",
+    };
+    let mut chars: Vec<char> = text.chars().filter(char::is_ascii_graphic).collect();
+    if chars.is_empty() {
+        chars = vec!['X'; 80];
+    }
+    let size = match options.get("font-size") {
+        Some(Value::Int(v)) => (*v).clamp(5, 100),
+        _ => 10,
+    };
+    let mut out = std::format!(
+        "<!DOCTYPE html>\n<html>\n<head>\n<title>CSS Color XHTML written by GIMP</title>\n<style type=\"text/css\">\nbody {{\n   width: 100%;\n   font-size: {size}px;\n   background-color: #000000;\n   color: #ffffff;\n}}\n</style>\n<meta http-equiv=\"Content-Type\" content=\"text/html; charset=utf-8\" />\n</head>\n<body>\n<pre>\n"
+    );
+    for (i, p) in rgba.chunks_exact(4).enumerate() {
+        let c = chars[i % chars.len()];
+        let escaped = match c {
+            '&' => "&amp;".into(),
+            '<' => "&lt;".into(),
+            '>' => "&gt;".into(),
+            '"' => "&quot;".into(),
+            c => c.to_string(),
+        };
+        out += &std::format!("<span style=\"background-color:black; color:#{:02x}{:02x}{:02x};\">{escaped}</span>", p[0], p[1], p[2]);
+        if (i + 1) % w as usize == 0 {
+            out.push('\n');
+        }
+    }
+    out += "\n</pre>\n</body>\n</html>\n";
+    Ok(out.into_bytes())
 }
 
 // ───────────────────────── Raw data ─────────────────────────
