@@ -95,3 +95,16 @@ fn cursors_keep_their_hot_spot() {
         assert_eq!(&e.flatten(back).unwrap().data[..4], &[255, 0, 0, 255], "{name}");
     }
 }
+
+/// Raw data 沒有表頭:開啟時給大小與排列。
+#[test]
+fn raw_data_opens_with_the_given_layout() {
+    let e = MemEngine::new();
+    let doc = image(&e, [1.0, 0.0, 0.0, 1.0]);
+    let path = dir().join("f.data");
+    e.execute(Command::ExportImage { doc, path: path.clone(), format: None, options: Vec::new() }).unwrap();
+    assert_eq!(std::fs::read(&path).unwrap().len(), 19 * 3 * 3);
+    let options = vec![("width".into(), Value::Int(19)), ("height".into(), Value::Int(3))];
+    let back = e.execute(Command::OpenDocumentWith { path, options }).unwrap().created_docs[0];
+    assert_eq!(&e.flatten(back).unwrap().data[..4], &[255, 0, 0, 255]);
+}

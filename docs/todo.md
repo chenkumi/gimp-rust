@@ -256,7 +256,7 @@
 - [ ] PAA(P3・S)
 - [ ] Dr. Halo(P3・S)
 - [ ] Seattle Filmworks(P3・S)
-- [ ] Raw data(P3・S)
+- [x] Raw data(P3・S) — 8 / 16 位元灰階與 RGB(A);32 位元、565、低位元灰階、索引色、分面排列不支援
 - [ ] HTML table(P3・S)
 - [ ] C source / header(P3・S)
 - [ ] ASCII art(P3・S)

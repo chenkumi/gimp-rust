@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
-//! TGA、QOI、PNM、PFM、ICO、CUR、ANI:實作 `FileFormat`。
+//! TGA、QOI、PNM、PFM、ICO、CUR、ANI、Raw data:實作 `FileFormat`。
 //!
 //! 行為對照 GIMP `plug-ins/common/file-tga.c`(`ReadImage`、`export_image`:alpha 位元數的判定、預設 RLE 與
 //! 左下原點、TRUEVISION 檔尾)、`file-qoi.c`、`file-pnm.c`(匯出預設 raw)、`plug-ins/file-ico/ico-load.c`
@@ -12,6 +12,9 @@
 //! - ICO / CUR 匯出固定 32 位元(GIMP 依色數選 1 / 4 / 8 / 32 並可在對話框改);
 //! - 游標熱點記在圖層名稱結尾的 `hot:x,y`(GIMP 記在圖層 parasite,匯出對話框可改);
 //! - ANI 不讀寫名稱與作者(`INAM` / `IART`),不讀 `rate` / `seq `(GIMP 同樣略過)。
+
+//! - Raw data 只讀寫交錯排列、小端序的灰階 / 灰階+Alpha / RGB / RGBA 8 與 16 位元(GIMP `file-raw-data.c` 另有
+//!   32 位元、565、1/2/4 位元、索引色、有號與浮點、大端序、分面排列)。
 
 use std::io::{Read, Write};
 use std::path::Path;
@@ -149,6 +152,98 @@ fn save_pfm(input: &SaveInput<'_>) -> Result<Vec<u8>> {
         }
     }
     Ok(out)
+}
+
+// ───────────────────────── Raw data ─────────────────────────
+
+/// 沒有表頭的像素資料:大小與排列由匯入選項 `width`、`height`(預設 350,GIMP 的 `PREVIEW_SIZE`)、`offset`、
+/// `pixel-format`(預設 `rgb-8bpc`)決定。
+pub struct RawFormat;
+
+impl FileFormat for RawFormat {
+    fn name(&self) -> &str {
+        "raw"
+    }
+    fn extensions(&self) -> &[&str] {
+        &["data", "raw"]
+    }
+    fn probe(&self, _header: &[u8]) -> bool {
+        false
+    }
+    fn capabilities(&self) -> FormatCapabilities {
+        FormatCapabilities { high_precision: true, ..Default::default() }
+    }
+    fn can_write(&self) -> bool {
+        true
+    }
+    fn load(&self, source: &mut dyn Read, path_hint: Option<&Path>) -> Result<LoadedImage> {
+        self.load_with(source, path_hint, &Args::default())
+    }
+    fn load_with(&self, source: &mut dyn Read, _path_hint: Option<&Path>, options: &Args) -> Result<LoadedImage> {
+        let number = |name: &str, default: i64| match options.get(name) {
+            Some(Value::Int(v)) => *v,
+            _ => default,
+        };
+        let layout = match options.get("pixel-format") {
+            Some(Value::String(s)) => s.clone(),
+            _ => "rgb-8bpc".into(),
+        };
+        let (model, depth) = layout.split_once('-').unwrap_or_default();
+        let planes = match model {
+            "gray" => 1,
+            "graya" => 2,
+            "rgb" => 3,
+            "rgba" => 4,
+            _ => return Err(err("this raw pixel format is not supported")),
+        };
+        let deep = match depth {
+            "8bpc" => false,
+            "16bpc" => true,
+            _ => return Err(err("this raw pixel format is not supported")),
+        };
+        let clamp = |v: i64| u32::try_from(v).unwrap_or(0);
+        let (w, h) = (clamp(number("width", 350)), clamp(number("height", 350)));
+        let count = check_size(w, h)?;
+        let bytes = read_all(source)?;
+        let data = bytes.get(clamp(number("offset", 0)) as usize..).filter(|d| !d.is_empty()).ok_or_else(|| err("the offset is past the end of the file"))?;
+        // 猜錯大小時不足的部分留零,讓使用者看得出來再重開。
+        let sample = if deep { 2 } else { 1 };
+        let mut data = data[..data.len().min(count * planes * sample)].to_vec();
+        data.resize(count * planes * sample, 0);
+        let full: &[u8] = if deep { &[255, 255] } else { &[255] };
+        let mut rgba = Vec::with_capacity(count * 4 * sample);
+        for px in data.chunks_exact(planes * sample) {
+            let s: Vec<&[u8]> = px.chunks_exact(sample).collect();
+            let color = if planes < 3 { [s[0]; 3] } else { [s[0], s[1], s[2]] };
+            color.iter().for_each(|c| rgba.extend_from_slice(c));
+            rgba.extend_from_slice(if planes % 2 == 0 { s[planes - 1] } else { full });
+        }
+        let mut image = single_layer(Size { w, h }, rgba, planes % 2 == 0, None, None);
+        let precision = if deep { Precision::U16 } else { Precision::U8 };
+        image.format = PixelFormat::new(if planes < 3 { ColorModel::Gray } else { ColorModel::Rgb }, precision, AlphaMode::Straight);
+        if let Some(LoadedContent::Raster(buffer)) = image.layers.first_mut().map(|l| &mut l.content) {
+            buffer.format = if deep { PixelFormat::RGBA16 } else { PixelFormat::RGBA8 };
+        }
+        Ok(image)
+    }
+    fn save(&self, input: &SaveInput<'_>, sink: &mut dyn Write, _options: &Args) -> Result<()> {
+        let pixels = (input.read_layer)(None)?;
+        let gray = input.info.format.is_gray();
+        let alpha = !crate::raster_formats::exports_without_alpha(input.info);
+        let (sample, data) = match pixels.format.precision {
+            Precision::U16 => (2, pixels.data),
+            _ => (1, to_rgba8(pixels)?.2),
+        };
+        let mut out = Vec::with_capacity(data.len());
+        for px in data.chunks_exact(4 * sample) {
+            out.extend_from_slice(&px[..if gray { sample } else { 3 * sample }]);
+            if alpha {
+                out.extend_from_slice(&px[3 * sample..]);
+            }
+        }
+        sink.write_all(&out)?;
+        Ok(())
+    }
 }
 
 // ───────────────────────── TGA ─────────────────────────

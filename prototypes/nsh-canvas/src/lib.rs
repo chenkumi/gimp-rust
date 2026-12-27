@@ -9009,8 +9009,12 @@ struct Ask {
     pages: Vec<bool>,
     /// TIFF: keep the empty space above and left of the layers.
     empty_space: bool,
-    /// SVG: the width to rasterize at (the height follows).
+    /// SVG: the width to rasterize at (the height follows). Raw data: the image width.
     width: f64,
+    /// Raw data: height, header bytes to skip and pixel layout.
+    height: f64,
+    skip: f64,
+    layout: &'static str,
     rest: Vec<std::path::PathBuf>,
 }
 
@@ -9030,8 +9034,9 @@ async fn open_paths(paths: Vec<std::path::PathBuf>) {
         let info = blocking(move || app_core::inspect_import(&from)).await.unwrap_or_default();
         if info != app_core::ImportInfo::default() {
             let pages = vec![true; info.pages.len()];
-            let width = info.vector.map_or(0.0, |v| v.0.into());
-            global::<ImportAsk>().set(ImportAsk(Some(Ask { path, info, rotate: true, offset: true, pages, empty_space: true, width, rest: paths.collect() })));
+            // GIMP's raw data dialog starts at 350 x 350.
+            let width = info.vector.map_or(if info.raw { 350.0 } else { 0.0 }, |v| v.0.into());
+            global::<ImportAsk>().set(ImportAsk(Some(Ask { path, info, rotate: true, offset: true, pages, empty_space: true, width, height: 350.0, skip: 0.0, layout: "rgb-8bpc", rest: paths.collect() })));
             return;
         }
         if open_one(path, Vec::new()).await {
@@ -9076,6 +9081,12 @@ fn answer_import() {
         let pages = ask.pages.iter().enumerate().filter(|p| *p.1).map(|p| p.0.to_string()).collect::<Vec<_>>().join(",");
         options.push(("pages".to_owned(), gimp_engine::Value::String(pages)));
         options.push(("keep-empty-space".to_owned(), gimp_engine::Value::Bool(ask.empty_space)));
+    }
+    if ask.info.raw {
+        for (name, v) in [("width", ask.width), ("height", ask.height), ("offset", ask.skip)] {
+            options.push((name.to_owned(), gimp_engine::Value::Int(v as i64)));
+        }
+        options.push(("pixel-format".to_owned(), gimp_engine::Value::String(ask.layout.into())));
     }
     if ask.info.vector.is_some() {
         options.push(("width".to_owned(), gimp_engine::Value::Float(ask.width)));
@@ -9212,6 +9223,18 @@ fn import_dialog() -> impl IntoElement {
         .child(when(has(|a| !a.pages.is_empty() && !a.path.extension().is_some_and(|e| e.eq_ignore_ascii_case("pdf"))), move || check_box(|| "Keep empty space around imported layers".into(), has(|a| a.empty_space), move || edit(&|a| a.empty_space = !a.empty_space))))
         .child(when(has(|a| a.info.vector.is_some()), move || {
             named_number_field(Some("Width (pixels)".into()), FIELD_L, || global::<ImportAsk>().get().0.map(|a| a.width), Some(1.0), Some(524_288.0), move |v| edit(&move |a| a.width = v.round()))
+        }))
+        .child(when(has(|a| a.info.raw), move || {
+            let layouts = [("gray-8bpc", "Gray 8"), ("gray-16bpc", "Gray 16"), ("graya-8bpc", "Gray A 8"), ("graya-16bpc", "Gray A 16"), ("rgb-8bpc", "RGB 8"), ("rgb-16bpc", "RGB 16"), ("rgba-8bpc", "RGBA 8"), ("rgba-16bpc", "RGBA 16")];
+            view()
+                .flex_col()
+                .gap(px(GAP))
+                .child(named_number_field(Some("Width".into()), FIELD_L, || global::<ImportAsk>().get().0.map(|a| a.width), Some(1.0), Some(524_288.0), move |v| edit(&move |a| a.width = v.round())))
+                .child(named_number_field(Some("Height".into()), FIELD_L, || global::<ImportAsk>().get().0.map(|a| a.height), Some(1.0), Some(524_288.0), move |v| edit(&move |a| a.height = v.round())))
+                .child(named_number_field(Some("Offset".into()), FIELD_L, || global::<ImportAsk>().get().0.map(|a| a.skip), Some(0.0), Some(f64::from(u32::MAX)), move |v| edit(&move |a| a.skip = v.round())))
+                .child(view().flex_row().flex_wrap().max_w(px(DIALOG_W)).gap(px(GAP)).children(layouts.map(|(value, label)| {
+                    chip(move || label.into(), move || global::<ImportAsk>().get().0.is_some_and(|a| a.layout == value), move || edit(&move |a| a.layout = value))
+                })))
         }))
         .child(dialog_buttons(|| global::<ImportAsk>().set(ImportAsk(None)), || "Open".into(), answer_import));
     overlay(|| global::<ImportAsk>().get().0.is_some(), "Import", || global::<ImportAsk>().set(ImportAsk(None)), content)

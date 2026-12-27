@@ -16,13 +16,17 @@ pub struct ImportInfo {
     pub pages: Vec<String>,
     /// SVG 的原始像素大小(可改點陣化的大小)。
     pub vector: Option<(u32, u32)>,
+    /// 沒有表頭的像素資料(`.data` / `.raw`):大小與排列要問。
+    pub raw: bool,
 }
 
 /// 讀不到或不是這三種格式就回預設值(開檔時自然會回報錯誤)。
 pub fn inspect_import(path: &Path) -> ImportInfo {
     let mut info = ImportInfo::default();
     let Ok(bytes) = std::fs::read(path) else { return info };
-    if bytes.starts_with(&[0xFF, 0xD8]) {
+    if path.extension().is_some_and(|e| e.eq_ignore_ascii_case("data") || e.eq_ignore_ascii_case("raw")) {
+        info.raw = true;
+    } else if bytes.starts_with(&[0xFF, 0xD8]) {
         info.rotated = crate::raster_formats::jpeg_orientation(&bytes) != 1;
     } else if bytes.starts_with(b"\x89PNG") {
         info.offset = png_offset(&bytes);
