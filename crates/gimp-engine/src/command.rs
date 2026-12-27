@@ -44,11 +44,13 @@ pub struct DisplayColor {
     pub soft_proof: Option<SoftProof>,
     /// View › Color Management › Color-manage this view 關掉:像素原樣送到螢幕,不做任何轉換。
     pub unmanaged: bool,
+    /// View > Display Filters > Clip Warning:合成值超出 0–1(或非有限值)的像素改成警告色。只有浮點文件有這種值。
+    pub clip_warning: bool,
 }
 
 impl Default for DisplayColor {
     fn default() -> Self {
-        Self { monitor_profile: None, intent: RenderingIntent::default(), black_point_compensation: true, soft_proof: None, unmanaged: false }
+        Self { monitor_profile: None, intent: RenderingIntent::default(), black_point_compensation: true, soft_proof: None, unmanaged: false, clip_warning: false }
     }
 }
 

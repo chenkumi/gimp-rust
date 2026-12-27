@@ -380,6 +380,7 @@ fn display_color(slot: &DocSlot, batch: &mut RenderBatch) {
             }
         }
     }
+    let clip = slot.display.lock().unwrap().settings.clip_warning;
     if let Some(x) = xform {
         use rayon::prelude::*;
         use gimp_engine::TilePixels;
@@ -389,6 +390,79 @@ fn display_color(slot: &DocSlot, batch: &mut RenderBatch) {
             }
         });
     }
+    if clip {
+        clip_warning(slot, batch);
+    }
+}
+
+/// 剪裁警告(`display-filter-clip-warning.c` 的 `convert_buffer`,各選項取預設值:陰影、高光、非有限值、含 alpha、
+/// 含全透明)。合成快取只有 8 位元,所以要警告的分塊重新取浮點合成值;縮小層級取每格左上角那一點。
+fn clip_warning(slot: &DocSlot, batch: &mut RenderBatch) {
+    // 鎖的順序:preview → core。
+    let pending = batch.pending.then(|| slot.preview.lock().unwrap().as_ref().map(|p| p.state.clone())).flatten();
+    let state = pending.unwrap_or_else(|| slot.core.lock().unwrap().state().clone());
+    if !state.format.is_float() {
+        return;
+    }
+    let tile = composite::DISPLAY_TILE;
+    for t in &mut batch.tiles {
+        let gimp_engine::TilePixels::Cpu(data) = &t.pixels else { continue };
+        let mut px = data.to_vec();
+        let span = 1u32 << t.key.level;
+        // 這個顯示分塊涵蓋 span × span 個第 0 層分塊。
+        for (i, j) in (0..span).flat_map(|j| (0..span).map(move |i| (i, j))) {
+            let (tx, ty) = (t.key.tx * span + i, t.key.ty * span + j);
+            if tx * tile >= state.size.w || ty * tile >= state.size.h {
+                continue;
+            }
+            let c = fcomp::compose_tile(&state, tx, ty, None, Some(state.layers.len()));
+            let values = fcomp::unpremultiply(&c.snapshot.expect("a snapshot was asked for"));
+            for y in (0..c.h).step_by(span as usize) {
+                for x in (0..c.w).step_by(span as usize) {
+                    let (ox, oy) = ((i * tile + x) / span, (j * tile + y) / span);
+                    if ox >= t.width || oy >= t.height {
+                        continue;
+                    }
+                    let at = ((y * c.w + x) * 16) as usize;
+                    let v: [f32; 4] = std::array::from_fn(|k| f32::from_le_bytes(values[at + k * 4..at + k * 4 + 4].try_into().expect("4 bytes")));
+                    // 交錯色依畫面像素,8 px 一格。
+                    let alternate = ((t.key.tx * t.tile_size + ox + t.key.ty * t.tile_size + oy) >> 3) & 1 != 0;
+                    if let Some(bgr) = warning_color(v, alternate) {
+                        let o = ((oy * t.width + ox) * 4) as usize;
+                        px[o..o + 4].copy_from_slice(&[bgr[0], bgr[1], bgr[2], 255]);
+                    }
+                }
+            }
+        }
+        t.pixels = gimp_engine::TilePixels::Cpu(px.into());
+    }
+}
+
+/// 一個像素的警告色(BGR);沒超出範圍時 `None`。
+fn warning_color(v: [f32; 4], alternate: bool) -> Option<[u8; 3]> {
+    const SHADOWS: [f32; 3] = [0.25, 0.25, 1.0];
+    const HIGHLIGHTS: [f32; 3] = [1.0, 0.25, 0.25];
+    const BOGUS: [f32; 3] = [1.0, 1.0, 0.25];
+    let mut hit: Vec<[f32; 3]> = Vec::new();
+    if v.iter().any(|c| !c.is_finite()) {
+        hit.push(BOGUS);
+    } else {
+        if v.iter().any(|&c| c < 0.0) {
+            hit.push(SHADOWS);
+        }
+        if v.iter().any(|&c| c > 1.0) {
+            hit.push(HIGHLIGHTS);
+        }
+    }
+    if hit.is_empty() {
+        return None;
+    }
+    let mut color: [f32; 3] = std::array::from_fn(|k| hit.iter().map(|c| c[k]).sum::<f32>() / hit.len() as f32);
+    if alternate {
+        let other = if color.iter().all(|&c| c <= 0.5) { 1.0 } else { 0.0 };
+        color = color.map(|c| 0.75 * c + 0.25 * other);
+    }
+    Some([2, 1, 0].map(|k| (color[k] * 255.0 + 0.5) as u8))
 }
 
 struct DocSlot {

@@ -153,6 +153,8 @@ pub(crate) fn color_to_gray() -> ColorToGray {
                 int("radius", "Radius", 300, (2.0, 6000.0)),
                 int("samples", "Samples", 4, (1.0, 1000.0)),
                 int("iterations", "Iterations", 10, (1.0, 1000.0)),
+                // GEGL 公開但 `process` 忽略(固定用 2.0),GIMP 的對話框照樣顯示。
+                ParamSpec { name: "rgamma".into(), label: "Radial gamma".into(), ty: ParamType::Float, default: Some(Value::Float(2.0)), range: Some((0.0, 8.0)) },
                 ParamSpec { name: "enhance-shadows".into(), label: "Enhance Shadows".into(), ty: ParamType::Bool, default: Some(Value::Bool(false)), range: None },
             ],
             needs_layer: true,

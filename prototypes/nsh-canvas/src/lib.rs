@@ -137,6 +137,7 @@ struct DisplayPrefs {
     system_monitor: bool,
     soft_proof: bool,
     gamut_check: bool,
+    clip_warning: bool,
     /// Out of gamut warning colour, sRGB (GIMP's `out-of-gamut-color`).
     alarm: [u8; 3],
     /// Document to monitor (GIMP's `display-rendering-intent`, `display-use-black-point-compensation`). The soft-proofing
@@ -160,6 +161,7 @@ static DISPLAY: Mutex<DisplayPrefs> = Mutex::new(DisplayPrefs {
     system_monitor: false,
     soft_proof: false,
     gamut_check: false,
+    clip_warning: false,
     alarm: gimp_engine::SoftProof { gamut_check: false, alarm: [255, 0, 255] }.alarm,
     intent: gimp_engine::RenderingIntent::RelativeColorimetric,
     bpc: true,
@@ -201,7 +203,7 @@ fn system_monitor_profile() -> Option<Vec<u8>> {
 fn apply_display(s: &Session) {
     let p = DISPLAY.lock().unwrap();
     let soft_proof = p.soft_proof.then_some(gimp_engine::SoftProof { gamut_check: p.gamut_check, alarm: p.alarm });
-    s.dispatch(Intent::SetDisplayColor(gimp_engine::DisplayColor { monitor_profile: if p.system_monitor { system_monitor_profile() } else { p.monitor.clone() }, intent: p.intent, black_point_compensation: p.bpc, soft_proof, unmanaged: p.unmanaged }));
+    s.dispatch(Intent::SetDisplayColor(gimp_engine::DisplayColor { monitor_profile: if p.system_monitor { system_monitor_profile() } else { p.monitor.clone() }, intent: p.intent, black_point_compensation: p.bpc, soft_proof, unmanaged: p.unmanaged, clip_warning: p.clip_warning }));
 }
 
 /// 目前的色域警告色(測試用)。
@@ -15408,6 +15410,7 @@ fn menus() -> Vec<(&'static str, Vec<Entry>)> {
                 check_entry("Color-manage this view", || !display_pref(|d| d.unmanaged), || set_display(|d| d.unmanaged = !d.unmanaged)),
                 check_entry("Soft-proofing", || display_pref(|d| d.soft_proof), || set_display(|d| d.soft_proof = !d.soft_proof)),
                 check_entry("Mark out of gamut colors", || display_pref(|d| d.gamut_check), || set_display(|d| d.gamut_check = !d.gamut_check)),
+                check_entry("Clip warning", || display_pref(|d| d.clip_warning), || set_display(|d| d.clip_warning = !d.clip_warning)),
                 entry("Display intents…", || global::<DisplayOpen>().set(DisplayOpen(true))),
             ]))
             .collect()),

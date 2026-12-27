@@ -40,6 +40,8 @@ pub(crate) fn stress() -> Stress {
                 int("radius", "Radius", 300, (2.0, 6000.0)),
                 int("samples", "Samples", 5, (2.0, 500.0)),
                 int("iterations", "Iterations", 5, (1.0, 1000.0)),
+                // GEGL 公開但忽略(同 c2g)。
+                ParamSpec { name: "rgamma".into(), label: "Radial gamma".into(), ty: ParamType::Float, default: Some(Value::Float(2.0)), range: Some((0.0, 8.0)) },
                 ParamSpec { name: "enhance-shadows".into(), label: "Enhance Shadows".into(), ty: ParamType::Bool, default: Some(Value::Bool(false)), range: None },
             ],
             needs_layer: true,

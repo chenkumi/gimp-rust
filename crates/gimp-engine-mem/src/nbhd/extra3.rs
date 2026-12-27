@@ -111,6 +111,9 @@ fn focus_blur(args: &Args) -> TileFn {
             let mut blur = args.clone();
             blur.insert("radius".into(), Value::Float(arg(&args, "blur-radius", 25.0)));
             blur.insert("linear-mask".into(), Value::Bool(true));
+            // `focus-blur.c` 的 `blur-levels` / `blur-gamma`(同樣只在 `MANUAL_CONTROL`)。
+            blur.insert("levels".into(), Value::Float(arg(&args, "blur-levels", 0.0)));
+            blur.insert("gamma".into(), Value::Float(arg(&args, "blur-gamma", 1.5)));
             if lens { lens_blur(&blur, [mask.clone(), mask]) } else { variable_blur(&blur, [mask.clone(), mask]) }
         });
         f(win, out)
@@ -640,6 +643,8 @@ pub(super) fn procs() -> Vec<NbhdProc> {
                 float_param("aspect-ratio", "Aspect ratio", 0.0, (-1.0, 1.0)),
                 float_param("rotation", "Rotation", 0.0, (-180.0, 180.0)),
                 bool_param("high-quality", "High quality", false),
+                int_param("blur-levels", "Blur levels (0 = automatic)", 0, (0.0, 16.0)),
+                float_param("blur-gamma", "Blur gamma", 1.5, (0.1, 10.0)),
             ],
             whole,
             linear,

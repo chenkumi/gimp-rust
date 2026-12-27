@@ -536,3 +536,19 @@ fn opening_as_layers_converts_to_the_image_profile() {
     assert_eq!(e.flatten(doc).unwrap().data, converted, "the imported red matches the image's converted red");
     let _ = std::fs::remove_file(path);
 }
+
+/// 剪裁警告:浮點圖層上超過 1.0 的像素在顯示分塊改成紅色系,範圍內(這裡是透明)的不動;關掉就還原。
+#[test]
+fn clip_warning_marks_out_of_range_float_pixels() {
+    let e = MemEngine::new();
+    let doc = new_doc(&e, PixelFormat::RGBA_F32, ColorSpace::SRGB, Rgba { r: 1.0, g: 0.0, b: 0.0, a: 1.0 });
+    // Fill 會夾在 0–1,用曝光把線性值推過 1.0。
+    let layer = e.document(doc).unwrap().active_layer.unwrap();
+    let args = vec![("exposure".to_owned(), gimp_engine::Value::Float(2.0))];
+    e.execute(Command::ApplyFilter { doc, layer, filter: gimp_engine::command::ProcedureCall { name: "gimp:exposure".into(), args }, region: None }).unwrap();
+    let plain = shown(&e, doc);
+    e.execute(Command::SetDisplayColor { doc, display: DisplayColor { clip_warning: true, ..Default::default() } }).unwrap();
+    assert_eq!(shown(&e, doc)[..4], [64, 64, 255, 255]);
+    e.execute(Command::SetDisplayColor { doc, display: DisplayColor::default() }).unwrap();
+    assert_eq!(shown(&e, doc), plain);
+}

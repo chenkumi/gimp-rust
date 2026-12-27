@@ -201,10 +201,15 @@ fn blurred(source: &[[f32; 4]], w: usize, h: usize, sigma: f64) -> Vec<[f32; 4]>
 }
 
 pub(super) fn variable_blur(args: &Args, [mask, _]: [Plane; 2]) -> TileFn {
-    const GAMMA: f64 = 1.5;
     let radius = arg(args, "radius", 10.0).clamp(0.0, 1500.0);
     let linear_mask = arg(args, "linear-mask", 0.0) != 0.0;
-    let levels = if arg(args, "high-quality", 0.0) != 0.0 { 16 } else { (radius.max(1e-9).log2() + 3.0).clamp(2.0, 16.0).ceil() as usize };
+    // `levels` / `gamma` 是 `variable-blur.c` 的 `MANUAL_CONTROL` 屬性(GIMP 的建置沒有啟用);0 層 = 照正式版自動決定。
+    let gamma_of = arg(args, "gamma", 1.5).clamp(0.1, 10.0);
+    let levels = match arg(args, "levels", 0.0) as usize {
+        0 if arg(args, "high-quality", 0.0) != 0.0 => 16,
+        0 => (radius.max(1e-9).log2() + 3.0).clamp(2.0, 16.0).ceil() as usize,
+        n => n.clamp(2, 16),
+    };
     let done: OnceLock<Vec<Vec<[f32; 4]>>> = OnceLock::new();
     Box::new(move |win: &Win, out: Rect| {
         let (w, h) = (win.layer.w as usize, win.layer.h as usize);
@@ -216,7 +221,7 @@ pub(super) fn variable_blur(args: &Args, [mask, _]: [Plane; 2]) -> TileFn {
                 let jobs: Vec<_> = (1..levels)
                     .map(|i| {
                         let source = &source;
-                        scope.spawn(move || blurred(source, w, h, radius * (i as f64 / (levels - 1) as f64).powf(GAMMA)))
+                        scope.spawn(move || blurred(source, w, h, radius * (i as f64 / (levels - 1) as f64).powf(gamma_of)))
                     })
                     .collect();
                 let rest: Vec<_> = jobs.into_iter().map(|j| j.join().expect("a blur level panicked")).collect();
@@ -234,9 +239,9 @@ pub(super) fn variable_blur(args: &Args, [mask, _]: [Plane; 2]) -> TileFn {
                     let luma = mask.luma_alpha(u, t)[0];
                     (if linear_mask { eotf(luma) } else { luma }) as f64
                 };
-                let position = value.clamp(0.0, 1.0).powf(1.0 / GAMMA) * scale;
+                let position = value.clamp(0.0, 1.0).powf(1.0 / gamma_of) * scale;
                 let j = (position as usize).min(levels - 2);
-                let (low, high) = ((j as f64 / scale).powf(GAMMA), ((j + 1) as f64 / scale).powf(GAMMA));
+                let (low, high) = ((j as f64 / scale).powf(gamma_of), ((j + 1) as f64 / scale).powf(gamma_of));
                 let mix = ((value.clamp(0.0, 1.0) - low) / (high - low)) as f32;
                 let at = (y - win.layer.y) as usize * w + (x - win.layer.x) as usize;
                 v.push(unpremultiply(std::array::from_fn(|c| images[j][at][c] + mix * (images[j + 1][at][c] - images[j][at][c]))));
@@ -454,7 +459,7 @@ pub(super) fn procs() -> Vec<Arc<dyn Procedure>> {
             info: info(
                 "gimp:variable-blur",
                 &["Blur", "Variable Blur"],
-                vec![layer_param("aux", "Mask"), float_param("radius", "Radius", 10.0, (0.0, 1500.0)), bool_param("linear-mask", "Linear mask", false), bool_param("high-quality", "High quality", false)],
+                vec![layer_param("aux", "Mask"), float_param("radius", "Radius", 10.0, (0.0, 1500.0)), bool_param("linear-mask", "Linear mask", false), bool_param("high-quality", "High quality", false), int_param("levels", "Blur levels (0 = automatic)", 0, (0.0, 16.0)), float_param("gamma", "Blur gamma", 1.5, (0.1, 10.0))],
             ),
             space: Space::Linear,
             build: variable_blur,
