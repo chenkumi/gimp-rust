@@ -727,6 +727,10 @@ impl Tool for IscissorsTool {
         }
     }
 
+    fn pending(&self, _env: &ToolEnv) -> bool {
+        self.started && !self.pending && (self.curve.closed || self.curve.segments.len() >= 2)
+    }
+
     fn key(&mut self, e: &KeyEvent, env: &ToolEnv) -> ToolOutput {
         if !e.pressed || !self.started || self.pending || self.press.is_some() {
             return ToolOutput::none();

@@ -1093,6 +1093,10 @@ impl Tool for QuadTool {
         }
     }
 
+    fn pending(&self, _env: &ToolEnv) -> bool {
+        self.state.as_ref().is_some_and(State::changed)
+    }
+
     fn key(&mut self, e: &KeyEvent, env: &ToolEnv) -> ToolOutput {
         if !e.pressed || !self.state.as_ref().is_some_and(State::changed) {
             return ToolOutput::none();

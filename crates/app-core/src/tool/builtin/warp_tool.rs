@@ -360,6 +360,10 @@ impl Tool for WarpTool {
         ToolOutput::action(self.preview(env))
     }
 
+    fn pending(&self, _env: &ToolEnv) -> bool {
+        self.session.as_ref().is_some_and(|s| !s.map.is_blank() || !s.undo.is_empty())
+    }
+
     fn key(&mut self, e: &KeyEvent, env: &ToolEnv) -> ToolOutput {
         if !e.pressed || self.session.is_none() {
             return ToolOutput::none();

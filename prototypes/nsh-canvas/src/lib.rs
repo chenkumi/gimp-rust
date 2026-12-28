@@ -3049,6 +3049,11 @@ fn set_tool(id: &ToolId) {
 
 /// Changes an option of the active tool.
 fn set_option(name: &str, value: gimp_engine::Value) {
+    if name == "shape-type" {
+        if let gimp_engine::Value::String(shape) = &value {
+            global::<LastShape>().set(LastShape(Some(shape.clone())));
+        }
+    }
     session().set_tool_option(name, value);
     refresh_model();
 }
@@ -3162,6 +3167,10 @@ fn publish_rubber() {
     if global::<Rubber>().get().0 != band {
         global::<Rubber>().set(Rubber(band));
     }
+    let pending = Pending(s.pending());
+    if global::<Pending>().get() != pending {
+        global::<Pending>().set(pending);
+    }
     let fields = s.tool_fields();
     if global::<Fields>().get().0 != fields {
         // A field that disappears never reports its blur.
@@ -3209,19 +3218,42 @@ fn pivot_selector() -> impl IntoElement {
     view().flex_col().gap(px(SWATCH_GAP)).child(row(0)).child(row(3)).child(row(6))
 }
 
-/// The pending operation's values with its Apply / Cancel buttons.
-fn pending_fields() -> impl IntoElement {
-    let send = |key| {
-        use app_core::tool::{KeyEvent, Mods};
-        global::<ChooserOpen>().set(ChooserOpen(false));
-        session().tool_key(&KeyEvent { key, mods: Mods::default(), pressed: true });
-        refresh_model();
-    };
-    let action = move |label: &'static str, key: app_core::tool::Key| {
+/// Something waits for Enter or Escape (see `Session::pending`).
+#[derive(Clone, Default, PartialEq)]
+struct Pending(bool);
+
+/// Cancel / Apply, floating at the bottom of the canvas while an operation waits; the same as Escape / Enter.
+fn pending_bar() -> impl IntoElement {
+    let action = |label: &'static str, key: app_core::tool::Key| {
         control!(button(), || BTN())
-            .on_press(move || send(key))
+            .on_press(move || {
+                use app_core::tool::{KeyEvent, Mods};
+                global::<ChooserOpen>().set(ChooserOpen(false));
+                session().tool_key(&KeyEvent { key, mods: Mods::default(), pressed: true });
+                refresh_model();
+            })
             .child(text(move || label.to_string()).text_color(rgb(TEXT())))
     };
+    when(
+        || !no_document() && !global::<Hand>().get().0 && global::<Pending>().get().0,
+        move || {
+            view().absolute().left_0().right_0().bottom_4().flex_row().justify_center().child(
+                view()
+                    .flex_row()
+                    .gap(px(GAP))
+                    .p(px(GAP))
+                    .bg(rgb(PANEL()))
+                    .border_1()
+                    .border_color(rgb(BORDER()))
+                    .child(action("Cancel", app_core::tool::Key::Escape))
+                    .child(action("Apply", app_core::tool::Key::Enter)),
+            )
+        },
+    )
+}
+
+/// The pending operation's values.
+fn pending_fields() -> impl IntoElement {
     view()
         .flex_row()
         .flex_wrap()
@@ -3240,8 +3272,6 @@ fn pending_fields() -> impl IntoElement {
                     .child(text("Auto shrink").text_color(rgb(TEXT())))
             },
         ))
-        .child(action("Apply", app_core::tool::Key::Enter))
-        .child(action("Cancel", app_core::tool::Key::Escape))
 }
 
 /// One option of the active tool in the property bar: a toggle, a choice, or a number typed into an input.
@@ -5281,6 +5311,29 @@ fn toolbox_colors() -> impl IntoElement {
         .child(view().flex_row().gap(px(SWATCH_GAP)).child(action("Swap colors", "⇄", "swap-colors")).child(action("Default colors", "◩", "default-colors")))
 }
 
+/// The shape picked last in the Shape tool, for the toolbox button while another tool is active.
+#[derive(Clone, Default, PartialEq)]
+struct LastShape(Option<String>);
+
+/// Shape 工具的六種圖形(選項 `shape-type` 的值與顯示名稱)。
+const SHAPES: [(&str, &str, &str); 6] = [
+    ("line", "Line", "shape-line"),
+    ("rectangle", "Rectangle", "shape-rectangle"),
+    ("ellipse", "Ellipse", "shape-ellipse"),
+    ("polygon", "Polygon", "shape-polygon"),
+    ("star", "Star", "shape-star"),
+    ("spiral", "Spiral", "shape-spiral"),
+];
+
+fn current_shape() -> String {
+    let active = model().tool_id.is_some_and(|t| t.0 == shape_tool::SHAPE);
+    let option = active.then(|| model().tool_options.into_iter().find(|o| o.name == "shape-type").map(|o| o.value)).flatten();
+    match option {
+        Some(app_core::OptionValue::Choice { current, .. }) => current,
+        _ => global::<LastShape>().get().0.unwrap_or_else(|| "line".into()),
+    }
+}
+
 fn rail_button(g: usize, labels: &HashMap<String, String>) -> impl IntoElement {
     let tools: Rc<Vec<&'static str>> = Rc::new(tool_groups()[g].clone());
     // 剛重建時 `Recent` 可能還是舊的分組,超出範圍取第一個。
@@ -5294,6 +5347,14 @@ fn rail_button(g: usize, labels: &HashMap<String, String>) -> impl IntoElement {
     });
     for &id in tools.iter() {
         let current = current.clone();
+        if id == shape_tool::SHAPE {
+            // 按鈕顯示目前的圖形。
+            for (value, _, glyph) in SHAPES {
+                let current = current.clone();
+                icons = icons.child(when(move || current() == id && current_shape() == value, move || icon_fg(glyph, icon_size(), move || active_group() == Some(g))));
+            }
+            continue;
+        }
         icons = icons.child(when(move || current() == id, move || icon_fg(tool_icon(id), icon_size(), move || active_group() == Some(g))));
     }
     let shown = current;
@@ -5310,13 +5371,31 @@ fn rail_button(g: usize, labels: &HashMap<String, String>) -> impl IntoElement {
         }))
         .child(icons);
     let wrapper = view().relative().w(px(HIT)).h(px(HIT));
-    if tools.len() == 1 {
+    let has_shape = tools.contains(&shape_tool::SHAPE);
+    if tools.len() == 1 && !has_shape {
         return wrapper.child(main);
     }
-    let entries = tools.iter().map(|&id| entry(&labels[id], move || set_tool(&ToolId::new(id)))).collect();
+    // Shape 工具在小選單裡直接列出各種圖形。
+    let entries = tools
+        .iter()
+        .flat_map(|&id| {
+            if id != shape_tool::SHAPE {
+                return vec![entry(&labels[id], move || set_tool(&ToolId::new(id)))];
+            }
+            SHAPES
+                .iter()
+                .map(|&(value, label, _)| {
+                    entry(label, move || {
+                        set_tool(&ToolId::new(id));
+                        set_option("shape-type", gimp_engine::Value::String(value.into()));
+                    })
+                })
+                .collect()
+        })
+        .collect();
     let corner = view()
         .focusable(true)
-        .label("Tools in group")
+        .label(if has_shape { "Shapes" } else { "Tools in group" })
         .absolute()
         .bottom_0()
         .right_0()
@@ -16186,6 +16265,7 @@ pub fn App() -> impl IntoElement {
             .child(text_field())
             .child(tool_cursor_badge())
             .child(text_quick_bar())
+            .child(pending_bar())
             .child(preedit_view());
 
         let document = view()

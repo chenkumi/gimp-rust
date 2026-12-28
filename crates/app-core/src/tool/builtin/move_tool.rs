@@ -569,6 +569,10 @@ impl Tool for MoveTool {
         })
     }
 
+    fn pending(&self, env: &ToolEnv) -> bool {
+        self.framed(env) && self.changed()
+    }
+
     fn key(&mut self, e: &KeyEvent, env: &ToolEnv) -> ToolOutput {
         // Move: Path 的方向鍵移動作用中路徑(`gimp_edit_selection_tool_key_press`)。
         let path_mode = matches!(env.options.get("move-type"), Some(Value::String(s)) if s == "path") && !e.mods.alt;

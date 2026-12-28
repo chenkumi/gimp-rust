@@ -523,6 +523,10 @@ impl Tool for CropTool {
         }
     }
 
+    fn pending(&self, _env: &ToolEnv) -> bool {
+        self.frame.is_some()
+    }
+
     fn key(&mut self, e: &KeyEvent, env: &ToolEnv) -> ToolOutput {
         if !e.pressed || self.frame.is_none() {
             return ToolOutput::none();

@@ -1261,6 +1261,11 @@ impl ToolHost {
         }
     }
 
+    /// The active tool holds something for Enter to apply ([`super::Tool::pending`]).
+    pub fn pending(&mut self) -> bool {
+        self.with_tool(|t, env| t.pending(env)).unwrap_or(false)
+    }
+
     /// The active tool's typed values.
     pub fn fields(&self) -> Vec<super::ToolField> {
         self.active.as_ref().map(|a| a.tool.fields()).unwrap_or_default()

@@ -241,6 +241,12 @@ pub trait Tool: Send {
         ToolOutput::none()
     }
 
+    /// An operation is waiting to be confirmed (Enter) or cancelled (Escape): the front end shows the two buttons.
+    /// Tools whose result already applied (the selection frames) stay `false`, as Escape would not undo it.
+    fn pending(&self, _env: &ToolEnv) -> bool {
+        false
+    }
+
     /// Numbers of a pending operation that can also be typed (GIMP's on-canvas tool dialog). Empty = none.
     fn fields(&self) -> Vec<ToolField> {
         Vec::new()

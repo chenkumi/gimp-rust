@@ -445,6 +445,10 @@ impl Tool for TransformTool {
         }
     }
 
+    fn pending(&self, _env: &ToolEnv) -> bool {
+        self.changed()
+    }
+
     fn key(&mut self, e: &KeyEvent, env: &ToolEnv) -> ToolOutput {
         if !e.pressed || !self.changed() {
             return ToolOutput::none();

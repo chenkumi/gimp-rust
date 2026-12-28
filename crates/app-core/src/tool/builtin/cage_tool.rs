@@ -162,6 +162,10 @@ impl Tool for CageTool {
         ToolOutput { actions, overlay: Some(self.overlay()), cursor: Some(CursorHint::Crosshair), ..Default::default() }
     }
 
+    fn pending(&self, _env: &ToolEnv) -> bool {
+        self.pending.is_some()
+    }
+
     fn key(&mut self, e: &KeyEvent, _: &ToolEnv) -> ToolOutput {
         if !e.pressed || self.pending.is_none() {
             return ToolOutput::none();

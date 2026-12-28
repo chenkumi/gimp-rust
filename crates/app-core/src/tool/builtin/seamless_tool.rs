@@ -132,6 +132,10 @@ impl Tool for SeamlessTool {
         ToolOutput { actions, overlay: Some(self.overlay()), cursor: Some(CursorHint::Crosshair), ..Default::default() }
     }
 
+    fn pending(&self, _env: &ToolEnv) -> bool {
+        self.placed.is_some()
+    }
+
     fn key(&mut self, e: &KeyEvent, _: &ToolEnv) -> ToolOutput {
         match e.key {
             Key::Enter if e.pressed && self.placed.is_some() => self.commit().consumed(),

@@ -3390,6 +3390,12 @@ impl Session {
         self.sync_tool_state();
     }
 
+    /// Something waits for Apply / Cancel: the active tool's pending operation, or a floating selection.
+    pub fn pending(&self) -> bool {
+        let floating = self.0.model.lock().unwrap().layers.iter().any(|l| l.floating);
+        floating || self.host().pending()
+    }
+
     /// The active tool's typed values (empty unless something is pending).
     pub fn tool_fields(&self) -> Vec<tool::ToolField> {
         self.host().fields()

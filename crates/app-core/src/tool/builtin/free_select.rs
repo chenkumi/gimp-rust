@@ -446,6 +446,10 @@ impl Tool for FreeSelectTool {
         }
     }
 
+    fn pending(&self, _env: &ToolEnv) -> bool {
+        !self.points.is_empty() && !self.pending && self.live.is_none()
+    }
+
     fn key(&mut self, e: &KeyEvent, env: &ToolEnv) -> ToolOutput {
         if !e.pressed || self.points.is_empty() || self.pending {
             return ToolOutput::none();

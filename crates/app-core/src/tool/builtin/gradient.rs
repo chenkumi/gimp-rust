@@ -636,6 +636,10 @@ impl Tool for GradientTool {
         self.preview(env)
     }
 
+    fn pending(&self, _env: &ToolEnv) -> bool {
+        self.pending.is_some()
+    }
+
     fn key(&mut self, e: &KeyEvent, env: &ToolEnv) -> ToolOutput {
         if !e.pressed || self.pending.is_none() {
             return ToolOutput::none();

@@ -190,6 +190,10 @@ impl Tool for NpdTool {
         ToolOutput { actions, overlay: Some(self.overlay(env)), cursor: Some(CursorHint::Crosshair), ..Default::default() }
     }
 
+    fn pending(&self, _env: &ToolEnv) -> bool {
+        self.pending.is_some()
+    }
+
     fn key(&mut self, e: &KeyEvent, env: &ToolEnv) -> ToolOutput {
         if !e.pressed || self.pending.is_none() {
             return ToolOutput::none();
