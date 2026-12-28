@@ -443,3 +443,24 @@ fn a_faded_clipping_base_keeps_its_coverage_for_the_layers_above() {
     let d = e2.execute(Command::OpenDocument { path }).unwrap().created_docs[0];
     assert_eq!(e2.document(d).unwrap().layers[1].flags.clip_fill, Some(0));
 }
+
+/// GIMP 3 存的檔:160×100 的圖層(位移 80,60)加不裁切的下方陰影。上面再疊一個裁切的色彩濾鏡,陰影仍在圖層外
+/// (GIMP 同樣操作,(260,180) 的 alpha 是 0.498)。
+#[test]
+fn point_filter_on_top_keeps_an_unclipped_drop_shadow() {
+    let e = MemEngine::new();
+    let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/data/gimp_dropshadow.xcf");
+    let doc = e.execute(Command::OpenDocument { path }).unwrap().created_docs[0];
+    let layer = e.document(doc).unwrap().active_layer.unwrap();
+    let alpha = || {
+        let request = gimp_engine::RenderRequest { doc, level: 0, region: gimp_engine::Rect::new(0, 0, 400, 300), format: gimp_engine::DisplayFormat::Bgra8, output: gimp_engine::ColorSpace::SRGB, include_pending: false, prefer_gpu: false };
+        let batch = e.render_tiles(&request, &[]).unwrap();
+        let gimp_engine::TilePixels::Cpu(data) = &batch.tiles[0].pixels else { panic!("cpu tiles") };
+        data[(180 * 400 + 260) * 4 + 3]
+    };
+    let before = alpha();
+    assert!(before > 100, "shadow outside the layer: {before}");
+    let args = vec![("exposure".to_owned(), gimp_engine::Value::Float(2.0))];
+    e.execute(Command::AddEffect { doc, layer, filter: gimp_engine::command::ProcedureCall { name: "gimp:exposure".into(), args }, at: None }).unwrap();
+    assert_eq!(alpha(), before);
+}

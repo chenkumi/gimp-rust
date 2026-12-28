@@ -64,13 +64,15 @@ pub(super) fn show_welcome_at_startup() {
     }
 }
 
+/// 使用者有沒有開「對話框裡的說明鈕」。
+pub(super) fn buttons_shown() -> bool {
+    let _ = global::<ShortcutGen>().get();
+    enabled() && prefs::get("help-buttons").is_some_and(|v| v == "true")
+}
+
 /// 對話框右上角的說明鈕(Preferences > Help 開啟時)。
 pub(super) fn with_help_button(panel: impl IntoElement + 'static) -> View {
-    let wanted = move || {
-        let _ = global::<ShortcutGen>().get();
-        enabled() && prefs::get("help-buttons").is_some_and(|v| v == "true")
-    };
-    view().relative().child(panel).child(when(wanted, || view().absolute().top(px(GAP)).right(px(GAP)).child(chip(|| "?".into(), || false, open_manual))))
+    view().relative().child(panel).child(when(buttons_shown, || view().absolute().top(px(GAP)).right(px(GAP)).child(chip(|| "?".into(), || false, open_manual))))
 }
 
 pub(super) fn preferences() -> impl IntoElement {
@@ -95,16 +97,15 @@ pub(super) fn dialogs() -> impl IntoElement {
     let step = |by: usize| global::<Tip>().update(|t| t.0 = t.0.map(|i| (i + by) % TIPS.len()));
     let tip = panel()
         .w(px(DIALOG_W))
-        .child(heading(|| "Tip of the Day".into()))
+        .child(closable_heading(|| "Tip of the Day".into(), close_tip))
         .child(text(|| global::<Tip>().get().0.map_or("", |i| TIPS[i])).text_color(rgb(MUTED())))
         .child(view().flex_row().justify_end().gap(px(GAP))
             .child(chip(|| "Previous tip".into(), || false, move || step(TIPS.len() - 1)))
-            .child(chip(|| "Next tip".into(), || false, move || step(1)))
-            .child(chip(|| "Close".into(), || false, close_tip)));
+            .child(chip(|| "Next tip".into(), || false, move || step(1))));
     let close_welcome = || global::<Welcome>().set(Welcome(false));
     let welcome = panel()
         .min_w(px(DIALOG_W))
-        .child(heading(|| "Welcome to gimp-rust".into()))
+        .child(closable_heading(|| "Welcome to gimp-rust".into(), close_welcome))
         .child(view().flex_row().gap(px(GAP))
             .child(chip(|| "New image".into(), || false, move || {
                 close_welcome();
@@ -116,8 +117,7 @@ pub(super) fn dialogs() -> impl IntoElement {
                 open_files();
             }))
             .child(chip(|| "Read the manual".into(), || false, open_manual)))
-        .child(pref_switch("Show this at startup", "welcome-at-startup", false))
-        .child(view().flex_row().justify_end().child(chip(|| "Close".into(), || false, close_welcome)));
+        .child(pref_switch("Show this at startup", "welcome-at-startup", false));
     view()
         .child(overlay(|| global::<Tip>().get().0.is_some(), "Tip of the Day", close_tip, tip))
         .child(overlay(|| global::<Welcome>().get().0, "Welcome", close_welcome, welcome))

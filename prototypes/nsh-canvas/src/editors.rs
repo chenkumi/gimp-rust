@@ -295,15 +295,15 @@ fn gfig_edit(run: impl Fn(&mut Figure)) {
 
 fn gfig_file(save: bool) {
     spawn_detached(async move {
-        let filter = FileFilter::new("Gfig", ["gfig", "fig"]);
+        let filter = FileFilter::new(tr("Gfig"), ["gfig", "fig"]);
         let note = if save {
-            match FileDialog::new().title("Save Gfig").button_label("Save").file_name("figure.gfig").filter(filter).save_file().await {
+            match FileDialog::new().title(tr("Save Gfig")).button_label(tr("Save")).file_name("figure.gfig").filter(filter).save_file().await {
                 Ok(Some(file)) => std::fs::write(&file, FIGURE.with_borrow(Figure::save)).map(|()| format!("Saved {}", file.display())).map_err(|e| format!("Save failed: {e}")),
                 Ok(None) => return,
                 Err(e) => Err(format!("Save failed: {e}")),
             }
         } else {
-            match FileDialog::new().title("Open Gfig").button_label("Open").filter(filter).open_file().await {
+            match FileDialog::new().title(tr("Open Gfig")).button_label(tr("Open")).filter(filter).open_file().await {
                 Ok(Some(file)) => std::fs::read_to_string(&file)
                     .map_err(|e| e.to_string())
                     .and_then(|t| Figure::load(&t))
@@ -420,7 +420,7 @@ fn map_save(format: MapFormat) {
             MapFormat::Csim => ("html", "HTML"),
             _ => ("map", "Image map"),
         };
-        let picked = FileDialog::new().title("Save Image Map").button_label("Save").file_name(format!("{stem}.{extension}")).filter(FileFilter::new(filter, [extension])).save_file().await;
+        let picked = FileDialog::new().title(tr("Save Image Map")).button_label(tr("Save")).file_name(format!("{stem}.{extension}")).filter(FileFilter::new(filter, [extension])).save_file().await;
         let note = match picked {
             Ok(Some(file)) => {
                 let (w, h) = session().image_size();
@@ -436,7 +436,7 @@ fn map_save(format: MapFormat) {
 
 fn map_open() {
     spawn_detached(async move {
-        let note = match FileDialog::new().title("Open Image Map").button_label("Open").filter(FileFilter::new("Image map", ["html", "htm", "map"])).open_file().await {
+        let note = match FileDialog::new().title(tr("Open Image Map")).button_label(tr("Open")).filter(FileFilter::new(tr("Image map"), ["html", "htm", "map"])).open_file().await {
             Ok(Some(file)) => std::fs::read_to_string(&file)
                 .map_err(|e| e.to_string())
                 .and_then(|t| ImageMap::parse(&t))
@@ -485,7 +485,7 @@ fn map_panel() -> View {
     })
     .text_color(rgb(MUTED()));
     panel()
-        .child(heading(|| "Image Map".into()))
+        .child(closable_heading(|| "Image Map".into(), close))
         .child(tools.child(count))
         .child(board(2, |phase, at, reach| {
             let tool = global::<MapTool>().get_untracked().0;
@@ -513,7 +513,6 @@ fn map_panel() -> View {
             .child(button_("Save CSIM…", || map_save(MapFormat::Csim)))
             .child(button_("Save CERN…", || map_save(MapFormat::Cern)))
             .child(button_("Save NCSA…", || map_save(MapFormat::Ncsa))))
-        .child(row().justify_end().child(chip(|| "Close".into(), || false, close)))
 }
 
 pub(super) fn dialogs() -> impl IntoElement {

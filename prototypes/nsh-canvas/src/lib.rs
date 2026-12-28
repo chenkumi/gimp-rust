@@ -36,6 +36,8 @@ use icons::icon;
 use nsh_base::{ColorChannel, ColorPickerEvent, ColorSpace, SliderValue, button, color_area, color_field, color_picker as color_picker_widget, color_slider, number_input, popover, slider};
 use theme::*;
 use ui::*;
+// 兩個 glob(NSH 的 prelude 與 `ui`)都有 `text`,指定用會翻譯的那個。
+use ui::text;
 use nsh_core::element::ImageSrc;
 use nsh_core::geometry::{Axis, Bounds, Points};
 use nsh_core::file_dialog::FileFilter;
@@ -233,7 +235,7 @@ fn spawn_detached(future: impl std::future::Future<Output = ()> + 'static) {
 /// Picks one ICC profile file and hands its file name and bytes to `then`.
 fn pick_profile(title: &'static str, then: impl FnOnce(String, Vec<u8>) + 'static) {
     spawn_detached(async move {
-        let picked = FileDialog::new().title(title).button_label("Select").filter(FileFilter::new("ICC color profile", ["icc", "icm"])).open_file().await;
+        let picked = FileDialog::new().title(tr(title)).button_label(tr("Select")).filter(FileFilter::new(tr("ICC color profile"), ["icc", "icm"])).open_file().await;
         match picked {
             Ok(Some(path)) => match std::fs::read(&path) {
                 Ok(bytes) => then(path.file_name().map_or_else(String::new, |n| n.to_string_lossy().into_owned()), bytes),
@@ -1849,10 +1851,10 @@ fn save_copy() {
     }
     spawn_detached(async move {
         let picked = FileDialog::new()
-            .title("Save a Copy")
-            .button_label("Save")
+            .title(tr("Save a Copy"))
+            .button_label(tr("Save"))
             .file_name(format!("{} copy.xcf", model().doc_name))
-            .filter(FileFilter::new("GIMP image", ["xcf", "gz", "bz2", "xz", "xcfgz", "xcfbz2", "xcfxz"]))
+            .filter(FileFilter::new(tr("GIMP image"), ["xcf", "gz", "bz2", "xz", "xcfgz", "xcfbz2", "xcfxz"]))
             .save_file()
             .await;
         match picked {
@@ -3801,7 +3803,7 @@ fn preedit_view() -> impl IntoElement {
 /// Text tool > Open text file: the file's UTF-8 content replaces the layer's text.
 fn open_text_file() {
     spawn_detached(async move {
-        match FileDialog::new().title("Open Text File").button_label("Open").open_file().await {
+        match FileDialog::new().title(tr("Open Text File")).button_label(tr("Open")).open_file().await {
             Ok(Some(path)) => match std::fs::read_to_string(&path) {
                 Ok(text) => dispatch(Intent::SetLayerText(text)),
                 Err(e) => global::<FileStatus>().set(FileStatus(format!("Open failed: {e}"))),
@@ -3816,7 +3818,7 @@ fn open_text_file() {
 /// editing run into one undo step).
 fn text_input() -> impl IntoElement {
     nsh_core::element::input()
-        .placeholder("Layer text")
+        .placeholder(tr("Layer text"))
         .multiline(true)
         .value(|| active_text().unwrap_or_default())
         .on_change(|t: &str| dispatch(Intent::SetLayerText(t.to_owned())))
@@ -4826,7 +4828,7 @@ fn native_select(name: &'static str, trigger: impl IntoElement + 'static, entrie
     let mut runs: Vec<Rc<dyn Fn()>> = Vec::new();
     for e in entries {
         if let Entry::Item(label, run) = e {
-            items.push(nsh_base::SelectItem::new(runs.len().to_string(), label));
+            items.push(nsh_base::SelectItem::new(runs.len().to_string(), tr(&label)));
             runs.push(run);
         }
     }
@@ -5414,7 +5416,7 @@ fn straighten_button() -> impl IntoElement {
 fn hex_command_input(label: &'static str, name: &'static str) -> impl IntoElement {
     nsh_core::element::input()
         .label(label)
-        .placeholder(label)
+        .placeholder(tr(label))
         .on_submit(move |t: &str| session().tool_command(&format!("{name} {}", t.trim())))
         .on_focus(|| global::<ChooserOpen>().set(ChooserOpen(true)))
         .on_blur(|| global::<ChooserOpen>().set(ChooserOpen(false)))
@@ -5614,7 +5616,8 @@ fn window_title() -> String {
         return APP.into();
     }
     let m = model();
-    let name = format!("{}{}", if m.dirty { "*" } else { "" }, m.doc_name);
+    let doc = if m.doc_name == "Untitled" { app_core::i18n::tr("Untitled").to_string() } else { m.doc_name.clone() };
+    let name = format!("{}{doc}", if m.dirty { "*" } else { "" });
     match pref_index("title-format", 0) {
         1 => format!("{name} \u{2013} {:.0}% \u{2013} {APP}", effective_vp().zoom / view_unit() * 100.0),
         2 => {
@@ -5627,9 +5630,9 @@ fn window_title() -> String {
 
 thread_local! {
     /// Mask chips of one document revision.
-    static MASK_THUMBS: RefCell<(u64, HashMap<u64, ImageSrc>)> = RefCell::new((0, HashMap::new()));
+    static MASK_THUMBS: RefCell<((usize, u64), HashMap<u64, ImageSrc>)> = RefCell::new(((0, 0), HashMap::new()));
     /// Layer thumbnails of one document revision.
-    static THUMBS: RefCell<(u64, HashMap<u64, ImageSrc>)> = RefCell::new((0, HashMap::new()));
+    static THUMBS: RefCell<((usize, u64), HashMap<u64, ImageSrc>)> = RefCell::new(((0, 0), HashMap::new()));
 }
 
 /// Preferences > Display 的圖層預覽大小。
@@ -5658,6 +5661,7 @@ fn thumbnail(layer: &LayerRow) -> (ImageSrc, f32, f32) {
     let checks = global::<Checks>().get();
     let custom = global::<CheckColors>().get().0;
     let revision = model().revision.wrapping_mul(64).wrapping_add((checks.0 * 4 + checks.1 + pref_index("layer-preview-size", 1) * 64) as u64).wrapping_add(((custom[0] ^ custom[1].rotate_left(8)) as u64) << 32);
+    let revision = (session().id(), revision);
     let src = THUMBS.with(|t| {
         let mut t = t.borrow_mut();
         if t.0 != revision {
@@ -5678,7 +5682,7 @@ fn thumbnail(layer: &LayerRow) -> (ImageSrc, f32, f32) {
 fn mask_thumbnail(layer: &LayerRow) -> (ImageSrc, f32, f32) {
     let scale = thumb_size() / layer.size.w.max(layer.size.h).max(1) as f32;
     let (w, h) = (((layer.size.w as f32 * scale).round() as u32).max(1), ((layer.size.h as f32 * scale).round() as u32).max(1));
-    let revision = model().revision;
+    let revision = (session().id(), model().revision);
     let src = MASK_THUMBS.with(|t| {
         let mut t = t.borrow_mut();
         if t.0 != revision {
@@ -6081,7 +6085,7 @@ fn layer_row(item: ReadSignal<LayerRow>, _index: ReadSignal<usize>) -> impl Into
                         _ => Intent::SelectLayer(id),
                     })
                 })
-                .child(text(move || item.get().name).text_color(move || rgb(fg_on(item.get().selected))))
+                .child(raw_text(move || item.get().name).text_color(move || rgb(fg_on(item.get().selected))))
                 .child(when(move || item.get().floating, || text(|| "Floating").text_color(rgb(MUTED())))),)
         )
         .child(when(move || is_locked(&item.get()), move || icon_fg("lock", 16.0, move || item.get().selected)));
@@ -6795,7 +6799,7 @@ fn resource_tools(kind: app_core::resources::ResourceKind, name: fn() -> String)
 fn save_gradient_as_pov() {
     let Some(gradient) = app_core::resources::gradient(&model().gradient) else { return };
     spawn_detached(async move {
-        let picked = FileDialog::new().title("Save Gradient as POV-Ray").button_label("Save").file_name(format!("{}.pov", gradient.name)).filter(FileFilter::new("POV-Ray", ["pov", "inc"])).save_file().await;
+        let picked = FileDialog::new().title(tr("Save Gradient as POV-Ray")).button_label(tr("Save")).file_name(format!("{}.pov", gradient.name)).filter(FileFilter::new(tr("POV-Ray"), ["pov", "inc"])).save_file().await;
         let result = match picked {
             Ok(Some(path)) => std::fs::write(path, app_core::resources::gradient_to_pov(&gradient)).map_err(|e| e.to_string()),
             Ok(None) => Ok(()),
@@ -6810,7 +6814,7 @@ fn save_gradient_as_pov() {
 /// Writes `data` to the file picked in a save dialog; a failure shows in the status bar.
 fn save_as(title: &'static str, file_name: String, filter: FileFilter, data: Vec<u8>) {
     spawn_detached(async move {
-        let picked = FileDialog::new().title(title).button_label("Save").file_name(file_name).filter(filter).save_file().await;
+        let picked = FileDialog::new().title(tr(title)).button_label(tr("Save")).file_name(file_name).filter(filter).save_file().await;
         let result = match picked {
             Ok(Some(path)) => std::fs::write(path, data).map_err(|e| e.to_string()),
             Ok(None) => Ok(()),
@@ -6824,17 +6828,17 @@ fn save_as(title: &'static str, file_name: String, filter: FileFilter, data: Vec
 
 fn save_gradient_as_css() {
     let Some(gradient) = app_core::resources::gradient(&model().gradient) else { return };
-    save_as("Save Gradient as CSS", format!("{}.css", gradient.name), FileFilter::new("CSS", ["css"]), app_core::resources::gradient_to_css(&gradient).into_bytes());
+    save_as("Save Gradient as CSS", format!("{}.css", gradient.name), FileFilter::new(tr("CSS"), ["css"]), app_core::resources::gradient_to_css(&gradient).into_bytes());
 }
 
 fn export_palette_as_kpl() {
     let Some(palette) = app_core::resources::palette(&model().palette) else { return };
-    save_as("Export as KPL", format!("{}.kpl", palette.name), FileFilter::new("Krita palette", ["kpl"]), app_core::resources::palette_to_kpl(&palette));
+    save_as("Export as KPL", format!("{}.kpl", palette.name), FileFilter::new(tr("Krita palette"), ["kpl"]), app_core::resources::palette_to_kpl(&palette));
 }
 
 fn export_histogram() {
     match session().histogram_csv() {
-        Ok(csv) => save_as("Export Histogram", "histogram.csv".into(), FileFilter::new("CSV", ["csv"]), csv.into_bytes()),
+        Ok(csv) => save_as("Export Histogram", "histogram.csv".into(), FileFilter::new(tr("CSV"), ["csv"]), csv.into_bytes()),
         Err(e) => global::<FileStatus>().set(FileStatus(format!("Export failed: {e}"))),
     }
 }
@@ -6845,7 +6849,7 @@ struct GradientName(String);
 
 fn import_resource() {
     spawn_detached(async move {
-        let picked = FileDialog::new().title("Import").button_label("Import").filter(FileFilter::new("Brushes, patterns, gradients and palettes", ["gbr", "gpb", "gih", "vbr", "pat", "ggr", "gpl", "pal", "act", "aco", "acb", "ase", "css", "sbz"])).open_file().await;
+        let picked = FileDialog::new().title(tr("Import")).button_label(tr("Import")).filter(FileFilter::new(tr("Brushes, patterns, gradients and palettes"), ["gbr", "gpb", "gih", "vbr", "pat", "ggr", "gpl", "pal", "act", "aco", "acb", "ase", "css", "sbz"])).open_file().await;
         match picked {
             Ok(Some(path)) => dispatch(Intent::ImportResource(path)),
             Ok(None) => {}
@@ -7198,7 +7202,7 @@ fn palettes_section() -> impl IntoElement {
                     .child(
                         nsh_core::element::input()
                             .label("Color name")
-                            .placeholder("Color name")
+                            .placeholder(tr("Color name"))
                             .value(|| {
                                 let _ = model().palette_serial;
                                 app_core::resources::palette(&model().palette).and_then(|p| Some(p.colors.get(model().palette_color?)?.name.clone())).unwrap_or_default()
@@ -7710,9 +7714,10 @@ fn images_section() -> impl IntoElement {
                 }).w(move || px(doc_thumbnail(item.get().0).map_or(1.0, |t| t.1))).h(move || px(doc_thumbnail(item.get().0).map_or(1.0, |t| t.2)))),
             )
             .child(
-                text(move || {
+                raw_text(move || {
                     let t = item.get().1;
-                    if t.dirty { format!("• {}", t.name) } else { t.name }
+                    let name = if t.name == "Untitled" { tr(&t.name) } else { t.name };
+                    if t.dirty { format!("• {name}") } else { name }
                 })
                 .text_color(move || rgb(fg_on(active())))
                 .flex_1(),
@@ -8125,7 +8130,7 @@ fn channel_row(item: ReadSignal<app_core::ChannelRow>, _index: ReadSignal<usize>
         .child(
             nsh_core::element::input()
                 .value(move || item.get().name)
-                .placeholder("Channel name")
+                .placeholder(tr("Channel name"))
                 .on_submit(move |name: &str| dispatch(Intent::RenameChannel(id, name.to_owned())))
                 .on_focus(move || {
                     global::<ChooserOpen>().set(ChooserOpen(true));
@@ -8215,7 +8220,7 @@ fn path_row(item: ReadSignal<app_core::PathRow>, _index: ReadSignal<usize>) -> i
         .child(
             nsh_core::element::input()
                 .value(move || item.get().name)
-                .placeholder("Path name")
+                .placeholder(tr("Path name"))
                 .on_submit(move |name: &str| dispatch(Intent::RenamePath(id, name.to_owned())))
                 .on_focus(move || {
                     global::<ChooserOpen>().set(ChooserOpen(true));
@@ -8322,7 +8327,7 @@ fn paste_path() {
 
 fn import_paths() {
     spawn_detached(async move {
-        let picked = FileDialog::new().title("Import Paths").button_label("Import").filter(FileFilter::new("SVG image", ["svg"])).open_file().await;
+        let picked = FileDialog::new().title(tr("Import Paths")).button_label(tr("Import")).filter(FileFilter::new(tr("SVG image"), ["svg"])).open_file().await;
         match picked {
             Ok(Some(path)) => match std::fs::read_to_string(&path) {
                 Ok(svg) => dispatch(Intent::ImportPaths(svg)),
@@ -8337,7 +8342,7 @@ fn import_paths() {
 fn export_paths(path: Option<gimp_engine::PathId>) {
     spawn_detached(async move {
         let name = format!("{}.svg", model().doc_name);
-        let picked = FileDialog::new().title("Export Path").button_label("Export").file_name(name).filter(FileFilter::new("SVG image", ["svg"])).save_file().await;
+        let picked = FileDialog::new().title(tr("Export Path")).button_label(tr("Export")).file_name(name).filter(FileFilter::new(tr("SVG image"), ["svg"])).save_file().await;
         let note = match picked {
             Ok(Some(file)) => match session().export_paths(path).map_err(|e| e.to_string()).and_then(|svg| std::fs::write(&file, svg).map_err(|e| e.to_string())) {
                 Ok(()) => format!("Exported {}", file.display()),
@@ -8449,11 +8454,11 @@ fn export_image() {
         let extension = prefs::get("export-extension").unwrap_or_else(|| "png".into());
         let name = format!("{}.{extension}", model().doc_name);
         let mut dialog = FileDialog::new()
-            .title("Export Image")
-            .button_label("Export")
+            .title(tr("Export Image"))
+            .button_label(tr("Export"))
             .file_name(name);
         for f in app_core::file_formats().into_iter().filter(|f| f.can_write && !f.native) {
-            dialog = dialog.filter(FileFilter::new(f.label, f.extensions.iter().map(String::as_str)));
+            dialog = dialog.filter(FileFilter::new(tr(&f.label), f.extensions.iter().map(String::as_str)));
         }
         let picked = dialog
             .save_file()
@@ -8925,10 +8930,10 @@ fn save_xcf_as() {
     }
     spawn_detached(async move {
         let picked = FileDialog::new()
-            .title("Save as XCF")
-            .button_label("Save")
+            .title(tr("Save as XCF"))
+            .button_label(tr("Save"))
             .file_name(format!("{}.xcf", model().doc_name))
-            .filter(FileFilter::new("GIMP image", ["xcf", "gz", "bz2", "xz", "xcfgz", "xcfbz2", "xcfxz"]))
+            .filter(FileFilter::new(tr("GIMP image"), ["xcf", "gz", "bz2", "xz", "xcfgz", "xcfbz2", "xcfxz"]))
             .save_file()
             .await;
         match picked {
@@ -9197,7 +9202,7 @@ fn playback_dialog() -> impl IntoElement {
         global::<PlayState>().set(state);
     };
     let content = panel()
-        .child(heading(|| "Animation Playback".into()))
+        .child(closable_heading(|| "Animation Playback".into(), close))
         .child(when(|| true, move || {
             let waited = Cell::new(0.0);
             set_interval(Duration::from_millis(10), move || {
@@ -9238,8 +9243,7 @@ fn playback_dialog() -> impl IntoElement {
                 edit(&|s| s.playing = false);
                 step_frame(1);
             }))
-            .child(chip(move || if global::<PlayState>().get().playing { "Pause".into() } else { "Play".into() }, || false, move || edit(&|s| s.playing = !s.playing)))
-            .child(chip(|| "Close".into(), || false, close)));
+            .child(chip(move || if global::<PlayState>().get().playing { "Pause".into() } else { "Play".into() }, || false, move || edit(&|s| s.playing = !s.playing))));
     overlay(|| global::<Playback>().get().0.is_some(), "Animation Playback", close, content)
 }
 
@@ -9274,8 +9278,8 @@ fn screenshot_form() {
 fn open_files() {
     spawn_detached(async move {
         let picked = FileDialog::new()
-            .title("Open")
-            .button_label("Open")
+            .title(tr("Open"))
+            .button_label(tr("Open"))
             .filter(images_filter())
             .open_files()
             .await;
@@ -9289,7 +9293,7 @@ fn open_files() {
 /// Every readable format in one filter.
 fn images_filter() -> FileFilter {
     let all = app_core::file_formats().into_iter().flat_map(|f| f.extensions).collect::<Vec<_>>();
-    FileFilter::new("Images", all.iter().map(String::as_str))
+    FileFilter::new(tr("Images"), all.iter().map(String::as_str))
 }
 
 /// A file waiting for the answers to its import questions, and the files after it.
@@ -9503,7 +9507,7 @@ fn import_dialog() -> impl IntoElement {
     let content = panel()
         .min_w(px(DIALOG_W))
         .child(heading(|| "Import Options".into()))
-        .child(text(|| global::<ImportAsk>().get().0.map_or_else(String::new, |a| a.path.file_name().map_or_else(String::new, |n| n.to_string_lossy().into_owned()))).text_color(rgb(TEXT())))
+        .child(raw_text(|| global::<ImportAsk>().get().0.map_or_else(String::new, |a| a.path.file_name().map_or_else(String::new, |n| n.to_string_lossy().into_owned()))).text_color(rgb(TEXT())))
         .child(when(has(|a| a.info.rotated), move || check_box(|| "Rotate to upright (EXIF orientation)".into(), has(|a| a.rotate), move || edit(&|a| a.rotate = !a.rotate))))
         .child(when(has(|a| a.info.offset.is_some()), move || {
             check_box(
@@ -9670,9 +9674,9 @@ fn toolbox_dialog() -> impl IntoElement {
         },
     ));
     let p = panel()
-        .child(heading(|| "Customize Toolbox".into()))
+        .child(closable_heading(|| "Customize Toolbox".into(), close))
         .child(scroll().h(px(420.0)).child(list))
-        .child(view().flex_row().justify_end().gap(px(GAP)).child(chip(|| "Reset to defaults".into(), || false, || set_toolbox(None))).child(chip(|| "Close".into(), || false, close)));
+        .child(view().flex_row().justify_end().gap(px(GAP)).child(chip(|| "Reset to defaults".into(), || false, || set_toolbox(None))));
     overlay(|| global::<ToolboxOpen>().get().0, "Customize Toolbox", close, p)
 }
 
@@ -9703,9 +9707,8 @@ fn layer_sets_dialog() -> impl IntoElement {
     ));
     let p = panel()
         .min_w(px(DIALOG_W))
-        .child(heading(|| "Layer Sets".into()))
-        .child(list)
-        .child(view().flex_row().justify_end().child(chip(|| "Close".into(), || false, close)));
+        .child(closable_heading(|| "Layer Sets".into(), close))
+        .child(list);
     overlay(|| global::<LayerSets>().get().0.is_some(), "Layer Sets", close, p)
 }
 
@@ -9716,7 +9719,7 @@ struct RecentOpen(Option<Vec<std::path::PathBuf>>);
 fn recent_dialog() -> impl IntoElement {
     let files = || global::<RecentOpen>().get().0.unwrap_or_default();
     let close = || global::<RecentOpen>().set(RecentOpen(None));
-    let mut p = panel().min_w(px(DIALOG_W)).child(heading(|| "Open Recent".into()));
+    let mut p = panel().min_w(px(DIALOG_W)).child(closable_heading(|| "Open Recent".into(), close));
     // As many rows as the list can hold; the empty ones are not built.
     for i in 0..10 {
         p = p.child(when(
@@ -9742,8 +9745,7 @@ fn recent_dialog() -> impl IntoElement {
             .child(chip(|| "Clear history".into(), || false, move || {
                 app_core::recent::clear();
                 close();
-            }))
-            .child(chip(|| "Close".into(), || false, close)),
+            })),
     );
     overlay(|| global::<RecentOpen>().get().0.is_some(), "Open Recent", close, p)
 }
@@ -9971,7 +9973,7 @@ fn buffers_dialog() -> impl IntoElement {
         close();
         dispatch(Intent::PasteNamed { name: name(i), floating });
     };
-    let mut p = panel().min_w(px(DIALOG_W)).child(heading(|| "Paste Named".into()));
+    let mut p = panel().min_w(px(DIALOG_W)).child(closable_heading(|| "Paste Named".into(), close));
     // As many rows as a screen holds; the empty ones are not built.
     for i in 0..20 {
         p = p.child(when(
@@ -9991,7 +9993,6 @@ fn buffers_dialog() -> impl IntoElement {
             },
         ));
     }
-    let p = p.child(view().flex_row().justify_end().child(chip(|| "Close".into(), || false, close)));
     overlay(|| global::<BuffersOpen>().get().0.is_some(), "Paste Named", close, p)
 }
 
@@ -10324,7 +10325,7 @@ fn layer_switch_popup() -> impl IntoElement {
                 || model().layers,
                 |l: &LayerRow| (l.id, l.name.clone(), l.active),
                 |item: ReadSignal<LayerRow>, _: ReadSignal<usize>| {
-                    view().px(px(PAD)).h(px(FIELD_H)).flex_row().items_center().bg(move || rgb(if item.get().active { HOVER() } else { PANEL() })).child(text(move || item.get().name).text_color(rgb(TEXT())))
+                    view().px(px(PAD)).h(px(FIELD_H)).flex_row().items_center().bg(move || rgb(if item.get().active { HOVER() } else { PANEL() })).child(raw_text(move || item.get().name).text_color(rgb(TEXT())))
                 },
             );
             view().absolute().top(px(80.0)).left(px(80.0)).child(panel().min_w(px(240.0)).child(rows))
@@ -10713,7 +10714,7 @@ fn shortcuts_dialog() -> impl IntoElement {
         .on_key_down(|e: &nsh_core::KeyEvent| {
             capture_shortcut(e);
         })
-        .child(heading(|| "Keyboard Shortcuts".into()))
+        .child(closable_heading(|| "Keyboard Shortcuts".into(), close))
         .child(search)
         .child(scroll().h(px(DIALOG_BODY_MAX)).child(list))
         .child(
@@ -10724,8 +10725,7 @@ fn shortcuts_dialog() -> impl IntoElement {
                 .child(chip(|| "Reset all".into(), || false, || {
                     prefs::reset_keys();
                     global::<ShortcutGen>().update(|g| g.0 += 1);
-                }))
-                .child(chip(|| "Close".into(), || false, close)),
+                })),
         );
     overlay(|| global::<ShortcutsOpen>().get().0, "Keyboard Shortcuts", close, p)
 }
@@ -10773,13 +10773,12 @@ fn custom_color_dialog() -> impl IntoElement {
         }
     };
     let p = panel()
-        .child(heading(|| match global::<ColorAsk>().get().0 {
+        .child(closable_heading(|| match global::<ColorAsk>().get().0 {
             1 => "Grid Color",
             2 => "Grid Background",
             _ => "Padding Color",
-        }.into()))
-        .child(hex_field("Color", value, set))
-        .child(view().flex_row().justify_end().child(chip(|| "Close".into(), || false, close)));
+        }.into(), close))
+        .child(hex_field("Color", value, set));
     overlay(|| global::<ColorAsk>().get().0 != 0, "Custom color", close, p)
 }
 
@@ -11062,13 +11061,28 @@ fn preferences_dialog() -> impl IntoElement {
         row
     };
     let custom = |key: &'static str, label: &'static str, at: usize| {
-        hex_field(label, move || global::<CheckColors>().get().0[at], move |c| set_preference(key, &format!("{c:06x}")))
+        labelled_hex_field(PREF_LABEL_W, label, move || global::<CheckColors>().get().0[at], move |c| set_preference(key, &format!("{c:06x}")))
     };
     let title = |t: &'static str| text(move || t).text_color(rgb(MUTED()));
+    // 語言只在啟動時讀一次,改了下次啟動才生效。
+    let languages = move || {
+        let mut row = radio_row();
+        for (value, label) in app_core::i18n::LANGUAGES {
+            let current = move || {
+                let _ = global::<ShortcutGen>().get();
+                prefs::get("language").unwrap_or_default() == value
+            };
+            row = row.child(radio_chip(move || label.into(), current, move || set_preference("language", value)));
+        }
+        row
+    };
     let general = move || {
         view()
             .flex_col()
             .gap(px(GAP))
+            .child(title("Language"))
+            .child(languages())
+            .child(title("Restart to apply"))
             .child(title("Theme"))
             .child(choice("theme", &THEMES.map(|t| t.0), || {
                 let _ = global::<ThemeGen>().get();
@@ -11082,27 +11096,71 @@ fn preferences_dialog() -> impl IntoElement {
                 view().flex_col().gap(px(GAP)).child(custom("check-color1", "Checks color 1", 0)).child(custom("check-color2", "Checks color 2", 1))
             }))
     };
-    let tab = |i: u8, label: &'static str| radio_chip(move || label.into(), move || global::<PrefsTab>().get().0 == i, move || global::<PrefsTab>().set(PrefsTab(i)));
+    // NSH 的 `tabs` 直向排列:上下鍵切換,螢幕閱讀器聽到的是一份分頁清單。
+    let tab = |i: u8, label: &'static str| {
+        let on = move || global::<PrefsTab>().get().0 == i;
+        nsh_base::tab()
+            .selected(on)
+            .flex_row()
+            .items_center()
+            .h(px(FIELD_H))
+            .px_2()
+            .rounded(px(RADIUS))
+            .bg(move || rgb(if on() { BTN_ON() } else { PANEL() }))
+            .focus_visible(|s| s.border_1().border_color(rgb(BORDER())))
+            .on_press(move |_: &()| global::<PrefsTab>().set(PrefsTab(i)))
+            .child(text(move || label).text_color(move || rgb(fg_on(on()))))
+    };
     let page = |i: u8| move || global::<PrefsTab>().get().0 == i;
     let p = panel()
-        .min_w(px(DIALOG_W))
-        .child(heading(|| "Preferences".into()))
-        .child(radio_row().flex_wrap().max_w(px(DIALOG_W * 1.6)).child(tab(0, "Interface")).child(tab(1, "New Image")).child(tab(2, "Image Grid")).child(tab(3, "Resources")).child(tab(4, "Import & Export")).child(tab(5, "Folders")).child(tab(6, "Color Management")).child(tab(7, "Toolbox")).child(tab(8, "Snapping")).child(tab(9, "Input")).child(tab(10, "Tool Options")).child(tab(11, "Display")).child(tab(12, "Dialog Defaults")).child(tab(13, "Help")))
-        .child(when(page(0), general))
-        .child(when(page(1), new_image_preferences))
-        .child(when(page(2), grid_preferences))
-        .child(when(page(3), resource_preferences))
-        .child(when(page(4), import_preferences))
-        .child(when(page(5), folder_preferences))
-        .child(when(page(6), color_preferences))
-        .child(when(page(7), toolbox_preferences))
-        .child(when(page(8), snapping_preferences))
-        .child(when(page(9), input_preferences))
-        .child(when(page(10), tool_preferences))
-        .child(when(page(11), display_preferences))
-        .child(when(page(12), dialog_preferences))
-        .child(when(page(13), help::preferences))
-        .child(view().flex_row().justify_end().child(chip(|| "Close".into(), || false, close)));
+        .child(closable_heading(|| "Preferences".into(), close))
+        .child(
+            view()
+                .flex_row()
+                .gap(px(GAP))
+                .h(px(PREFS_H))
+                .child(
+                    nsh_base::tabs()
+                        .orientation(Axis::Vertical)
+                        .accessibility_label("Preferences")
+                        .flex_col()
+                        .w(px(PREFS_NAV_W))
+                        .child(tab(0, "Interface"))
+                        .child(tab(1, "New Image"))
+                        .child(tab(2, "Image Grid"))
+                        .child(tab(3, "Resources"))
+                        .child(tab(4, "Import & Export"))
+                        .child(tab(5, "Folders"))
+                        .child(tab(6, "Color Management"))
+                        .child(tab(7, "Toolbox"))
+                        .child(tab(8, "Snapping"))
+                        .child(tab(9, "Input"))
+                        .child(tab(10, "Tool Options"))
+                        .child(tab(11, "Display"))
+                        .child(tab(12, "Dialog Defaults"))
+                        .child(tab(13, "Help"))
+                )
+                .child(view().w(px(1.0)).bg(rgb(BORDER())))
+                .child(scroll().w(px(DIALOG_WIDE)).h_full().child(
+                    view()
+                        .flex_col()
+                        .px(px(GAP))
+                        .child(when(page(0), general))
+                        .child(when(page(1), new_image_preferences))
+                        .child(when(page(2), grid_preferences))
+                        .child(when(page(3), resource_preferences))
+                        .child(when(page(4), import_preferences))
+                        .child(when(page(5), folder_preferences))
+                        .child(when(page(6), color_preferences))
+                        .child(when(page(7), toolbox_preferences))
+                        .child(when(page(8), snapping_preferences))
+                        .child(when(page(9), input_preferences))
+                        .child(when(page(10), tool_preferences))
+                        .child(when(page(11), display_preferences))
+                        .child(when(page(12), dialog_preferences))
+                        .child(when(page(13), help::preferences))
+                )),
+        );
     overlay(|| global::<PrefsOpen>().get().0, "Preferences", close, p)
 }
 
@@ -11116,7 +11174,12 @@ fn pref_number(label: &'static str, key: &'static str, fallback: f64, min: f64, 
         let _ = global::<ShortcutGen>().get();
         Some(prefs::get(key).and_then(|v| v.parse().ok()).unwrap_or(fallback))
     };
-    named_number_field(Some(label.into()), FIELD_L, read, Some(min), Some(max), move |v: f64| set_preference(key, &v.to_string()))
+    view()
+        .flex_row()
+        .items_center()
+        .gap(px(GAP))
+        .child(view().w(px(PREF_LABEL_W)).child(text(move || label).text_color(rgb(MUTED()))))
+        .child(named_number_field(Some(label.into()), FIELD_L, read, Some(min), Some(max), move |v: f64| set_preference(key, &v.to_string())))
 }
 
 /// A preference that is on or off.
@@ -11184,7 +11247,8 @@ fn grid_preferences() -> impl IntoElement {
         .child(pref_number("Spacing Y", "grid-yspacing", 10.0, 1.0, 524_288.0))
         .child(pref_number("Offset X", "grid-xoffset", 0.0, -524_288.0, 524_288.0))
         .child(pref_number("Offset Y", "grid-yoffset", 0.0, -524_288.0, 524_288.0))
-        .child(hex_field(
+        .child(labelled_hex_field(
+            PREF_LABEL_W,
             "Grid background color",
             || {
                 let _ = global::<ShortcutGen>().get();
@@ -11192,7 +11256,8 @@ fn grid_preferences() -> impl IntoElement {
             },
             |c| set_preference("grid-bgcolor", &format!("{c:06x}")),
         ))
-        .child(hex_field(
+        .child(labelled_hex_field(
+            PREF_LABEL_W,
             "Grid color",
             || {
                 let _ = global::<ShortcutGen>().get();
@@ -11217,8 +11282,8 @@ fn resource_preferences() -> impl IntoElement {
 fn open_as_layers() {
     spawn_detached(async move {
         let picked = FileDialog::new()
-            .title("Open as Layers")
-            .button_label("Open")
+            .title(tr("Open as Layers"))
+            .button_label(tr("Open"))
             .filter(images_filter())
             .open_files()
             .await;
@@ -11233,8 +11298,8 @@ fn open_as_layers() {
 fn open_as_link_layer() {
     spawn_detached(async move {
         let picked = FileDialog::new()
-            .title("Open as Link Layer")
-            .button_label("Open")
+            .title(tr("Open as Link Layer"))
+            .button_label(tr("Open"))
             .filter(images_filter())
             .open_files()
             .await;
@@ -11283,9 +11348,10 @@ fn doc_tab() -> impl IntoElement {
             .px(px(10.0))
             .h(px(TAB_H))
             .on_press(move |_: &()| workspace().activate(item.get_untracked().0))
-            .child(text(move || {
+            .child(raw_text(move || {
                 let t = item.get().1;
-                if t.dirty { format!("• {}", t.name) } else { t.name }
+                let name = if t.name == "Untitled" { tr(&t.name) } else { t.name };
+                    if t.dirty { format!("• {name}") } else { name }
             })
             .text_color(move || rgb(if active() { TEXT() } else { MUTED() })))
             .child(close);
@@ -11321,7 +11387,7 @@ fn doc_tab() -> impl IntoElement {
 /// The close question, centred over the whole window; it covers the window so nothing underneath takes clicks.
 fn gallery_dialog() -> impl IntoElement {
     let close = || global::<GalleryOpen>().set(GalleryOpen(false));
-    let panel = panel().child(heading(|| "UI Gallery".into())).child(gallery()).child(view().flex_row().justify_end().child(chip(|| "Close".into(), || false, close)));
+    let panel = panel().child(closable_heading(|| "UI Gallery".into(), close)).child(gallery());
     overlay(|| global::<GalleryOpen>().get().0, "UI Gallery", close, panel)
 }
 
@@ -11333,11 +11399,10 @@ fn about_dialog() -> impl IntoElement {
     let close = || global::<AboutOpen>().set(AboutOpen(false));
     let p = panel()
         .min_w(px(DIALOG_W))
-        .child(heading(|| "About gimp-rust".into()))
+        .child(closable_heading(|| "About gimp-rust".into(), close))
         .child(text(|| concat!("Version ", env!("CARGO_PKG_VERSION"))).text_color(rgb(MUTED())))
         .child(text(|| "An image editor written in Rust, following GIMP.").text_color(rgb(MUTED())))
-        .child(text(|| "License: GPL-3.0-or-later").text_color(rgb(MUTED())))
-        .child(view().flex_row().justify_end().child(chip(|| "Close".into(), || false, close)));
+        .child(text(|| "License: GPL-3.0-or-later").text_color(rgb(MUTED())));
     overlay(|| global::<AboutOpen>().get().0, "About", close, p)
 }
 
@@ -11410,6 +11475,38 @@ fn heading(title: impl Fn() -> String + 'static) -> View {
         .child(hairline())
 }
 
+/// [`heading`] 右端帶關閉鈕的版本。
+fn closable_heading(title: impl Fn() -> String + 'static, close: impl Fn() + 'static) -> View {
+    view()
+        .flex_col()
+        .gap(px(GAP))
+        .child(
+            view()
+                .flex_row()
+                .items_center()
+                .gap(px(GAP))
+                .child(view().flex_1().child(text(title).text_size(px(TITLE_SIZE)).font_weight(FontWeight::SEMIBOLD).text_color(rgb(TEXT()))))
+                .child(
+                    button()
+                        .accessibility_label("Close")
+                        .w(px(FIELD_H))
+                        .h(px(FIELD_H))
+                        .flex_row()
+                        .items_center()
+                        .justify_center()
+                        .rounded(px(RADIUS))
+                        .text_color(rgb(TEXT()))
+                        .hover(|s| s.bg(rgb(HOVER())))
+                        .focus_visible(|s| s.bg(rgb(HOVER())))
+                        .on_press(close)
+                        .child(icon("close", 16.0)),
+                )
+                // 開了說明鈕時,右上角留給它(`help::with_help_button` 疊在面板上)。
+                .child(when(help::buttons_shown, || view().w(px(FIELD_H)))),
+        )
+        .child(hairline())
+}
+
 fn unit_chips(get: impl Fn() -> gimp_engine::Unit + Clone + 'static, set: impl Fn(gimp_engine::Unit) + Clone + 'static) -> impl IntoElement {
     let mut row = radio_row();
     for u in gimp_engine::Unit::ALL {
@@ -11439,11 +11536,15 @@ fn edit_layout(f: impl FnOnce(&mut LayoutDraft)) {
 /// Edit > Settings. The Layout tab holds what an XCF file stores about the page: size, resolution and unit.
 /// A labelled `#rrggbb` input: applied as soon as the text is a whole colour.
 fn hex_field(label: &'static str, value: impl Fn() -> u32 + 'static, set: impl Fn(u32) + 'static) -> impl IntoElement {
+    labelled_hex_field(110.0, label, value, set)
+}
+
+fn labelled_hex_field(label_w: f32, label: &'static str, value: impl Fn() -> u32 + 'static, set: impl Fn(u32) + 'static) -> impl IntoElement {
     view()
         .flex_row()
         .items_center()
         .gap(px(GAP))
-        .child(view().w(px(110.0)).child(text(move || label).text_color(rgb(MUTED()))))
+        .child(view().w(px(label_w)).child(text(move || label).text_color(rgb(MUTED()))))
         .child(
             nsh_core::element::input()
                 .label(label)
@@ -11581,11 +11682,11 @@ fn metadata_dialog() -> impl IntoElement {
     };
     let content = panel()
         .min_w(px(DIALOG_WIDE))
-        .child(heading(move || if editing() { "Edit Metadata" } else { "View Metadata" }.to_owned()))
+        .child(closable_heading(move || if editing() { "Edit Metadata" } else { "View Metadata" }.to_owned(), close))
         .child(when(editing, fields))
         .child(when(move || !editing(), move || scroll().max_h(px(DIALOG_BODY_MAX)).child(view().flex_col().gap(px(GAP)).child(each(lines, |p: &(usize, String)| p.clone(), line)))))
         .child(button_row()
-            .child(chip(move || if editing() { "Cancel".into() } else { "Close".into() }, || false, close))
+            .child(when(editing, move || chip(|| "Cancel".into(), || false, close)))
             .child(when(editing, move || chip(|| "OK".into(), || false, move || {
                 if let MetadataDialog::Edit(values) = global::<MetadataDialog>().get_untracked() {
                     close();
@@ -11779,7 +11880,7 @@ fn properties_dialog() -> impl IntoElement {
         }
         global::<PropertiesOpen>().set(PropertiesOpen(false))
     };
-    let mut p = panel().min_w(px(DIALOG_W)).child(heading(|| "Image Properties".into()));
+    let mut p = panel().min_w(px(DIALOG_W)).child(closable_heading(|| "Image Properties".into(), close));
     for i in 0..image_properties().len() {
         p = p.child(
             view()
@@ -11791,7 +11892,6 @@ fn properties_dialog() -> impl IntoElement {
         );
     }
     let p = p.child(form_row("Comment", comment_input("Image comment", || global::<CommentDraft>().get().0.unwrap_or_else(|| model().comment), |t| global::<CommentDraft>().set(CommentDraft(Some(t.to_owned()))))));
-    let p = p.child(view().flex_row().justify_end().child(chip(|| "Close".into(), || false, close)));
     overlay(|| global::<PropertiesOpen>().get().0, "Image Properties", close, p)
 }
 
@@ -11816,7 +11916,7 @@ fn settings_dialog() -> impl IntoElement {
     let ppi = (gimp_engine::model::MIN_RESOLUTION, gimp_engine::model::MAX_RESOLUTION);
     let content = panel()
         .min_w(px(DIALOG_W))
-        .child(heading(|| "Settings".into()))
+        .child(closable_heading(|| "Settings".into(), || global::<SettingsOpen>().set(SettingsOpen(false))))
         .child(
             view()
                 .flex_row()
@@ -11842,8 +11942,7 @@ fn settings_dialog() -> impl IntoElement {
                 .flex_row()
                 .justify_end()
                 .gap(px(GAP))
-                .child(chip(|| "Apply".into(), || false, apply))
-                .child(chip(|| "Close".into(), || false, || global::<SettingsOpen>().set(SettingsOpen(false)))),
+                .child(chip(|| "Apply".into(), || false, apply)),
         );
     overlay(|| global::<SettingsOpen>().get().0, "Settings", || global::<SettingsOpen>().set(SettingsOpen(false)), content)
 }
@@ -11984,7 +12083,7 @@ fn response_curve_dialog() -> impl IntoElement {
                 c.key(key, e.modifiers.shift);
             });
         })
-        .child(heading(|| global::<ResponseCurve>().get().0.map_or_else(String::new, |c| format!("Response Curve: {}", c.1))))
+        .child(closable_heading(|| global::<ResponseCurve>().get().0.map_or_else(String::new, |c| format!("Response Curve: {}", c.1)), close))
         .child(graph)
         .child(
             view()
@@ -11992,8 +12091,7 @@ fn response_curve_dialog() -> impl IntoElement {
                 .justify_end()
                 .gap(px(GAP))
                 .child(chip(|| "Corner".into(), move || editor().selected_is_corner(), move || edit(&|c| c.toggle_corner())))
-                .child(chip(|| "Reset".into(), || false, move || edit(&|c| c.reset_channel())))
-                .child(chip(|| "Close".into(), || false, close)),
+                .child(chip(|| "Reset".into(), || false, move || edit(&|c| c.reset_channel()))),
         );
     preview_overlay(|| global::<ResponseCurve>().get().0.is_some(), "Response curve", close, content)
 }
@@ -12473,11 +12571,11 @@ fn filter_presets_changed() {
 
 fn preset_file(proc: &'static str, export: bool) {
     spawn_detached(async move {
-        let dialog = FileDialog::new().filter(FileFilter::new("Filter settings", ["settings"]));
+        let dialog = FileDialog::new().filter(FileFilter::new(tr("Filter settings"), ["settings"]));
         let picked = if export {
-            dialog.title("Export Settings").button_label("Export").file_name("filter.settings").save_file().await
+            dialog.title(tr("Export Settings")).button_label(tr("Export")).file_name("filter.settings").save_file().await
         } else {
-            dialog.title("Import Settings").button_label("Import").open_file().await
+            dialog.title(tr("Import Settings")).button_label(tr("Import")).open_file().await
         };
         let note = match picked {
             Ok(Some(path)) if export => app_core::filter_presets::export(proc, &path).map(|()| format!("Exported {}", path.display())),
@@ -12745,7 +12843,7 @@ fn display_dialog() -> impl IntoElement {
     };
     let content = panel()
         .min_w(px(DIALOG_W))
-        .child(heading(|| "Display Intents".into()))
+        .child(closable_heading(|| "Display Intents".into(), || global::<DisplayOpen>().set(DisplayOpen(false))))
         .child(intents(|| display_pref(|d| d.intent), |v| set_display(|d| d.intent = v)))
         .child(check_box(|| "Black point compensation".into(), || display_pref(|d| d.bpc), || set_display(|d| d.bpc = !d.bpc)))
         .child(text(|| "Out of gamut color (R, G, B)").text_color(rgb(MUTED())))
@@ -12762,8 +12860,7 @@ fn display_dialog() -> impl IntoElement {
             sim.intent = v;
             dispatch(Intent::SetSimulation { profile: sim.profile.map(|p| (*p).clone()), intent: sim.intent, black_point_compensation: sim.black_point_compensation });
         }))
-        .child(check_box(|| "Black point compensation".into(), || model().simulation.black_point_compensation, move || simulate(|s| s.black_point_compensation = !s.black_point_compensation)))
-        .child(view().flex_row().justify_end().child(chip(|| "Close".into(), || false, || global::<DisplayOpen>().set(DisplayOpen(false)))));
+        .child(check_box(|| "Black point compensation".into(), || model().simulation.black_point_compensation, move || simulate(|s| s.black_point_compensation = !s.black_point_compensation)));
     overlay(|| global::<DisplayOpen>().get().0, "Display Intents", || global::<DisplayOpen>().set(DisplayOpen(false)), content)
 }
 
@@ -13127,18 +13224,24 @@ fn matching_commands() -> Vec<String> {
         .into_iter()
         .map(|a| a.path)
         .filter(|p| {
-            let p = p.to_lowercase();
-            typed.split_whitespace().all(|w| p.contains(w))
+            // 英文路徑與畫面上的譯名都能找。
+            let names = format!("{p} {}", translated_path(p)).to_lowercase();
+            typed.split_whitespace().all(|w| names.contains(w))
         })
         .take(12)
         .collect()
+}
+
+/// 選單路徑(`File/New…`)逐段翻成介面語言。
+fn translated_path(path: &str) -> String {
+    path.split('/').map(tr).collect::<Vec<_>>().join(" \u{203a} ")
 }
 
 fn command_search_dialog() -> impl IntoElement {
     let close = || global::<CommandSearch>().set(CommandSearch(None));
     let row = |item: ReadSignal<String>, _index: ReadSignal<usize>| {
         chip(
-            move || item.get().replace('/', " › "),
+            move || translated_path(&item.get()),
             || false,
             move || {
                 let path = item.get_untracked();
@@ -13150,15 +13253,15 @@ fn command_search_dialog() -> impl IntoElement {
     };
     let p = panel()
         .min_w(px(DIALOG_W))
-        .child(heading(|| "Search and Run a Command".into()))
+        .child(closable_heading(|| "Search and Run a Command".into(), close))
         .child(view().flex_row().child(comment_input("Command", || global::<CommandSearch>().get().0.unwrap_or_default(), |t| global::<CommandSearch>().set(CommandSearch(Some(t.to_owned()))))))
-        .child(view().flex_col().gap(px(GAP)).child(each(matching_commands, |p: &String| p.clone(), row)))
-        .child(view().flex_row().justify_end().child(chip(|| "Close".into(), || false, close)));
+        .child(view().flex_col().gap(px(GAP)).child(each(matching_commands, |p: &String| p.clone(), row)));
     overlay(|| global::<CommandSearch>().get().0.is_some(), "Search and Run a Command", close, p)
 }
 
 fn comment_input(label: &'static str, value: impl Fn() -> String + 'static, set: impl Fn(&str) + 'static) -> impl IntoElement {
     nsh_core::element::input()
+        .test_id(label)
         .label(label)
         .value(value)
         .on_change(set)
@@ -13396,7 +13499,7 @@ fn message_text() -> String {
 fn save_messages() {
     let text = message_text();
     spawn_detached(async move {
-        let picked = FileDialog::new().title("Save Error Log").button_label("Save").file_name("gimp-rust-messages.txt").filter(FileFilter::new("Text", ["txt", "log"])).save_file().await;
+        let picked = FileDialog::new().title(tr("Save Error Log")).button_label(tr("Save")).file_name("gimp-rust-messages.txt").filter(FileFilter::new(tr("Text"), ["txt", "log"])).save_file().await;
         let result = match picked {
             Ok(Some(path)) => std::fs::write(path, text).map_err(|e| e.to_string()),
             Ok(None) => Ok(()),
@@ -13859,7 +13962,7 @@ fn encoding_entries() -> Vec<Entry> {
 fn save_color_profile() {
     let name = format!("{}.icc", model().doc_name);
     spawn_detached(async move {
-        let picked = FileDialog::new().title("Save Color Profile").button_label("Save").file_name(name).filter(FileFilter::new("ICC color profile", ["icc", "icm"])).save_file().await;
+        let picked = FileDialog::new().title(tr("Save Color Profile")).button_label(tr("Save")).file_name(name).filter(FileFilter::new(tr("ICC color profile"), ["icc", "icm"])).save_file().await;
         match picked {
             Ok(Some(path)) => dispatch(Intent::SaveColorProfile(path)),
             Ok(None) => {}
@@ -14315,7 +14418,7 @@ struct RecentFilters(Vec<&'static str>);
 fn recent_filters_dialog() -> impl IntoElement {
     let labels = || global::<RecentFilters>().get().0;
     let close = || global::<RecentFilters>().set(RecentFilters::default());
-    let mut p = panel().min_w(px(DIALOG_W)).child(heading(|| "Recently Used".into()));
+    let mut p = panel().min_w(px(DIALOG_W)).child(closable_heading(|| "Recently Used".into(), close));
     for i in 0..10 {
         p = p.child(when(
             move || i < labels().len(),
@@ -14329,7 +14432,6 @@ fn recent_filters_dialog() -> impl IntoElement {
             },
         ));
     }
-    let p = p.child(view().flex_row().justify_end().child(chip(|| "Close".into(), || false, close)));
     overlay(move || !labels().is_empty(), "Recently Used", close, p)
 }
 
@@ -14923,7 +15025,7 @@ fn saved_print_layout() -> print::PrintLayout {
 /// File > Contact Sheet:選一個資料夾,把裡面的影像排成 `index<N>.jpg` 寫回去(白字黑底,同 GIMP 的預設)。
 fn contact_sheet(size: usize) {
     spawn_detached(async move {
-        let dir = match FileDialog::new().title("Images Directory").button_label("Create").open_folder().await {
+        let dir = match FileDialog::new().title(tr("Images Directory")).button_label(tr("Create")).open_folder().await {
             Ok(Some(dir)) => dir,
             Ok(None) => return,
             Err(e) => return global::<FileStatus>().set(FileStatus(e)),
@@ -15355,14 +15457,21 @@ fn menus() -> Vec<(&'static str, Vec<Entry>)> {
                     }),
                 ),
                 Entry::Sep,
+            ])
+            .into_iter()
+            // 這三項和影像無關,沒開影像也能用。
+            .chain([
                 entry("Keyboard Shortcuts…", || global::<ShortcutsOpen>().set(ShortcutsOpen(true))),
                 entry("Preferences…", || global::<PrefsOpen>().set(PrefsOpen(true))),
                 entry("Customize Toolbox…", || global::<ToolboxOpen>().set(ToolboxOpen(true))),
+            ])
+            .chain(needs_doc(vec![
                 entry("Settings…", || {
                     global::<LayoutDraft>().set(LayoutDraft::default());
                     global::<SettingsOpen>().set(SettingsOpen(true));
                 }),
-            ])),
+            ]))
+            .collect()),
         ("Select", needs_doc(vec![
                 intent_entry("All", Intent::SelectAll),
                 intent_entry("None", Intent::SelectNone),
@@ -15658,6 +15767,8 @@ fn set_theme(m: theme::ThemeMode) {
 #[component]
 pub fn App() -> impl IntoElement {
     startup_mark("App entered");
+    let system = nsh_core::element::locale_settings().languages.iter().next().map(|l| l.as_str().to_owned());
+    app_core::i18n::init(prefs::get("language").as_deref(), system.as_deref().unwrap_or("en"));
     collect_messages();
     // NSH's own parts (menus, pop-ups) follow the app's theme (light by default, `CANVAS_THEME=dark`, see `theme::is_light`).
     apply_color_scheme();

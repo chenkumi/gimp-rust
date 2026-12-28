@@ -4,7 +4,29 @@
 use crate::icons::{icon, icon_rgb};
 use crate::theme::*;
 use nsh_base::button;
+use nsh_core::element::{IntoReactive, Reactive};
 use nsh_core::prelude::*;
+
+/// 翻成介面語言(見 `app_core::i18n`)。
+pub(crate) fn tr(s: impl AsRef<str>) -> String {
+    app_core::i18n::tr(s.as_ref()).into_owned()
+}
+
+/// NSH 的 `text`,顯示前查翻譯表。使用者的資料(圖層名稱、檔名)用 [`raw_text`]。
+pub(crate) fn text(content: impl IntoReactive<SharedString>) -> nsh_core::element::Text {
+    match content.into_reactive() {
+        Reactive::Static(s) => nsh_core::element::text(tr(&*s)),
+        Reactive::Bound(f) => nsh_core::element::text(move || tr(&*f())),
+    }
+}
+
+/// 原樣顯示。
+pub(crate) fn raw_text(content: impl IntoReactive<SharedString>) -> nsh_core::element::Text {
+    match content.into_reactive() {
+        Reactive::Static(s) => nsh_core::element::text(s),
+        Reactive::Bound(f) => nsh_core::element::text(move || f()),
+    }
+}
 
 /// The look every button-like control shares (text, choice, icon and toolbar buttons): `$bg` is the resting fill (a
 /// `Fn() -> u32`, so the selected state shows in it), the 1 px edge follows the fill, and the states are the same

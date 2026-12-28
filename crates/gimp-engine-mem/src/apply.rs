@@ -955,11 +955,12 @@ pub(crate) fn refresh_effects(work: &mut Work, env: &Env<'_>) -> Result<()> {
                 (source.flags.clip_to_backdrop, source.flags.clip_to_layer, source.flags.union) = (false, false, false);
             }
             // 不裁切的濾鏡往外長:各濾鏡的取樣半徑累加。群組、有圖層遮罩或濾鏡遮罩時維持裁切(遮罩是圖層大小)。
-            let grow = if group || source.mask.is_some() || !effects.iter().all(|e| !e.clip && e.mask.is_none()) {
+            // 裁切的濾鏡不取樣鄰近像素(色彩類)時不影響外擴;會取樣的話整串維持裁切(還不能逐個濾鏡裁切)。
+            let margin = |e: &gimp_engine::EffectInfo| env.registry.get(&e.procedure).and_then(|p| p.tile_margin(&e.args.iter().cloned().collect())).unwrap_or(0);
+            let grow = if group || source.mask.is_some() || effects.iter().any(|e| e.mask.is_some() || (e.clip && margin(e) > 0)) {
                 0
             } else {
-                let margin = |e: &gimp_engine::EffectInfo| env.registry.get(&e.procedure).and_then(|p| p.tile_margin(&e.args.iter().cloned().collect())).unwrap_or(0);
-                effects.iter().map(margin).fold(0u32, u32::saturating_add).min(4096)
+                effects.iter().filter(|e| !e.clip).map(margin).fold(0u32, u32::saturating_add).min(4096)
             };
             let old_grow = old.as_ref().map_or(0, |e| e.grow);
             if grow == 0 && old_grow == 0 && refresh_tiles(work, env, i, old, &source, from, &effects)? {

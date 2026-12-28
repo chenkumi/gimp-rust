@@ -552,3 +552,15 @@ fn clip_warning_marks_out_of_range_float_pixels() {
     e.execute(Command::SetDisplayColor { doc, display: DisplayColor::default() }).unwrap();
     assert_eq!(shown(&e, doc), plain);
 }
+
+/// 濾鏡堆疊(非破壞)推出範圍的像素一樣要標。
+#[test]
+fn clip_warning_sees_the_effect_stack() {
+    let e = MemEngine::new();
+    let doc = new_doc(&e, PixelFormat::RGBA_F32, ColorSpace::SRGB, Rgba { r: 1.0, g: 0.0, b: 0.0, a: 1.0 });
+    let layer = e.document(doc).unwrap().active_layer.unwrap();
+    let args = vec![("exposure".to_owned(), gimp_engine::Value::Float(2.0))];
+    e.execute(Command::AddEffect { doc, layer, filter: gimp_engine::command::ProcedureCall { name: "gimp:exposure".into(), args }, at: None }).unwrap();
+    e.execute(Command::SetDisplayColor { doc, display: DisplayColor { clip_warning: true, ..Default::default() } }).unwrap();
+    assert_eq!(shown(&e, doc)[..4], [64, 64, 255, 255]);
+}

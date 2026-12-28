@@ -51,6 +51,7 @@ pub mod screenshot;
 pub mod size_entry;
 pub mod contact_sheet;
 pub mod gfig;
+pub mod i18n;
 pub mod image_map;
 pub mod scripts;
 mod sample;
@@ -1713,6 +1714,7 @@ impl Session {
     pub fn new_blank(size: (u32, u32), resolution: gimp_engine::Resolution, unit: gimp_engine::Unit, bg: Option<Rgba>, format: PixelFormat, color_space: ColorSpace, icc_profile: Option<Vec<u8>>) -> Self {
         let engine = MemEngine::new();
         engine.set_default_grid(work_state::default_grid());
+        engine.set_background_name(&i18n::tr("Background"));
         let events = engine.subscribe(SubscribeOptions { capacity: 4096 });
         let doc = engine
             .execute(Command::NewDocument {
@@ -1787,6 +1789,11 @@ impl Session {
     pub fn export_with(&self, path: std::path::PathBuf, options: Vec<(String, gimp_engine::Value)>) -> gimp_engine::Result<()> {
         self.0.engine.execute(Command::ExportImage { doc: self.0.doc, path, format: None, options })?;
         Ok(())
+    }
+
+    /// 辨識工作階段(分頁)用:每份文件的版本號各自從頭算,快取鍵只用版本號會互相命中。
+    pub fn id(&self) -> usize {
+        std::sync::Arc::as_ptr(&self.0) as usize
     }
 
     pub fn layer_preview(&self, layer: LayerId, w: u32, h: u32) -> gimp_engine::Result<Vec<u8>> {

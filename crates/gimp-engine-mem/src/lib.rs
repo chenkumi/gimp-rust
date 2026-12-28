@@ -410,6 +410,8 @@ fn clip_warning(slot: &DocSlot, batch: &mut RenderBatch) {
     if !state.format.is_float() {
         return;
     }
+    // 和一般合成一樣先投影:濾鏡堆疊與群組的結果才會算進去。
+    let state = state.projected();
     let tile = composite::DISPLAY_TILE;
     for t in &mut batch.tiles {
         let gimp_engine::TilePixels::Cpu(data) = &t.pixels else { continue };
@@ -529,6 +531,7 @@ struct Inner {
     undo_levels: AtomicU64,
     /// 新影像的格線(GIMP 的 Default Image Grid)。
     default_grid: Mutex<gimp_engine::Grid>,
+    background_name: Mutex<Option<String>>,
     docs: Mutex<HashMap<DocId, Arc<DocSlot>>>,
     tasks: Mutex<HashMap<TaskId, Arc<TaskInner>>>,
     subs: Mutex<Vec<Subscriber>>,
@@ -609,6 +612,7 @@ impl MemEngine {
                 undo_size: AtomicU64::new(history::default_size()),
                 undo_levels: AtomicU64::new(history::MIN_STEPS as u64),
                 default_grid: Mutex::default(),
+                background_name: Mutex::default(),
                 next_doc: AtomicU64::new(1),
                 next_tx: AtomicU64::new(1),
                 next_task: AtomicU64::new(1),
@@ -961,6 +965,11 @@ impl MemEngine {
     /// 之後用 `NewDocument` 建立的影像採用的格線(開啟的檔案仍用 GIMP 的內建預設,GIMP 則也套用這個設定)。
     pub fn set_default_grid(&self, grid: gimp_engine::Grid) {
         *self.inner.default_grid.lock().unwrap() = grid;
+    }
+
+    /// 之後用 `NewDocument` 建立的影像,底層圖層的名稱(介面語言的譯名,GIMP 也是建立時就翻);沒設定是 "Background"。
+    pub fn set_background_name(&self, name: &str) {
+        *self.inner.background_name.lock().unwrap() = Some(name.to_owned());
     }
 
     /// 合成後的整張圖(RGBA8 非預乘),給匯出與測試用。
@@ -1435,7 +1444,7 @@ impl Inner {
                     comment: String::new(),
                     extra: Default::default(),
                 };
-                let mut bg = Layer::new(LayerId(1), "Background".into(), size).with_format(format, st.light());
+                let mut bg = Layer::new(LayerId(1), self.background_name.lock().unwrap().clone().unwrap_or_else(|| "Background".into()), size).with_format(format, st.light());
                 if let Some(c) = background {
                     let px = apply::color_px(format, st.light(), c);
                     bg.fill_solid(&px, true);

@@ -1,0 +1,3057 @@
+# 英文<TAB>正體中文
+(Unnamed Buffer)	（未命名緩衝區）
+(Unnamed)	(未命名)
+(array element {})	(陣列元素 {})
+(combine)	(合併)
+(negative x)	(負 X)
+(negative y)	(負 Y)
+(negative z)	(負 Z)
+(not saved)	(未儲存)
+(positive x)	(正 X)
+(positive y)	(正 Y)
+(positive z)	(正 Z)
+(replace)	(取代)
+(unnamed profile)	（未命名描述檔）
+15 degree steps	以 15 度為單位
+16:1 (1600%)	16:1(1600%)
+1:16 (6.25%)	1:16(6.25%)
+1:2 (50%)	1:2(50%)
+1:4 (25%)	1:4(25%)
+1:8 (12.5%)	1:8(12.5%)
+2:1 (200%)	2:1(200%)
+4:1 (400%)	4:1(400%)
+8:1 (800%)	8:1(800%)
+A gradient with this name already exists	已有同名的漸層
+A guide has to lie inside the image (0 to {})	參考線必須在影像內(0 到 {})
+A palette with this name already exists	已有同名的色盤
+A pattern with this name already exists	已有同名的圖樣
+A series	A 系列
+A-color	A-色彩
+ACES exposure	ACES 曝光
+AVIF image	AVIF 影像
+Abort	中止
+About	關於
+About gimp-rust	關於 gimp-rust
+Above threshold	高於閾值
+Absolute colorimetric	絕對色度轉換
+Abyss policy	深淵方針
+Across	水平
+Action	動作
+Active colors	使用中的顏色
+Active gradient	目前漸層
+Active levels	作用的層級數
+Active window	目前視窗
+Adaptive	適應性
+Adaptive supersampling	自適應超級採樣
+Add	加入
+Add / Transform	加入 / 變換
+Add Alpha Channel	加入 Alpha 色版
+Add Bevel	加上斜邊
+Add Border	加上邊框
+Add Color to Colormap	加入顏色至顏色映射表
+Add Filter {}	加入濾鏡 {}
+Add Guide	新增參考線
+Add Guides	新增參考線
+Add Horizontal Guide	加入水平參考線
+Add Layer	加入圖層
+Add Layer Mask	新增圖層遮罩
+Add Layer Masks	加入圖層遮罩
+Add Sample Point	加入取樣點
+Add Shape	加入形狀
+Add Text Layer	加入文字圖層
+Add Vector Layer	新增向量圖層
+Add Vertical Guide	加入垂直參考線
+Add a layer mask to each scales layer	為每個尺度圖層加遮罩
+Add alpha channel	加入 Alpha 色版
+Add alpha to selection	將 Alpha 加入取範圍
+Add an alpha channel to imported images	為匯入的影像加上 Alpha 色版
+Add background	加上背景
+Add border	加上邊框
+Add color	加入顏色
+Add drop-shadow	加入下方陰影
+Add layer mask	新增圖層遮罩
+Add mask to selection	遮罩加入選取區
+Add shadow	加上陰影
+Add to Selection	加入選取範圍
+Add to palette	加入調色盤
+Additive	相加
+Adjust	調整尺寸
+Adjust colors	調整顏色
+Advanced Options	進階選項
+Airbrush	噴槍
+Algorithm	演算法
+Algorithm type	演算法類型
+Alien Map	異國風映射
+Align	對齊
+Align Visible Layers	對齊可見圖層
+Align threshold	對齊門檻
+Align visible layers	對齊可見圖層
+Aligned	對齊
+Alignment	對齊
+All	全部
+All black	全黑
+All gray	全灰
+All layers	所有圖層
+All selected layers' pixels are locked.	所有選取的圖層像素已鎖定。
+All tiles	所有磚塊
+All visible layers	所有可見的圖層
+All white	全白
+Allow growing	允許增大
+Allow resizing	可重調尺寸
+Allow splitting tiles	允許分割區塊
+Alpha channel	Alpha 色板
+Alpha levels	Alpha 色階
+Alpha percentile	Alpha 百分位數
+Alpha quality	Alpha 品質
+Alpha to Selection	Alpha 轉為選取範圍
+Alpha to selection	Alpha 轉為選取範圍
+Alpha trimmed mean	Alpha 截尾平均
+Alpha-weighting	Alpha 權重
+Also	同時
+Alt text	替代文字
+Alternate tiles	間隔磚塊
+Ambient intensity	環境光強度
+Ambient lighting factor	環境打光係數
+Amount	量值
+Amplitude	幅度
+Amplitude X	X 振幅
+Amplitude Y	Y 振幅
+An image editor written in Rust, following GIMP.	以 Rust 撰寫、參照 GIMP 的影像編輯器。
+Anchor	固定
+Anchor Floating Selection	錨定浮動選取範圍
+Anchor across	水平錨點
+Anchor down	垂直錨點
+Anchor floating selection	錨定浮動選取範圍
+Anchor the floating selection first	請先固定浮動選取區
+Angle	角度
+Angle X	X 角度
+Angle Y	Y 角度
+Angle Z	Z 角度
+Angle boost	角度增強
+Angle of view	檢視角度
+Angle span	角度範圍
+Animate	作成動畫
+Animation	動畫
+Animation Playback	動畫播放
+Animation failed: {}	動畫處理失敗:{}
+Animation filter failed: {}	動畫濾鏡失敗:{}
+Anti Erase	防擦除
+Anti erase	防擦除
+Anti-alias oversampling factor	防鋸齒過度取樣係數
+Anti-aliasing	防鋸齒
+Antialias	防鋸齒
+Antialiasing	防鋸齒
+Apple Icon Image	Apple 圖示影像
+Apply	套用
+Apply Canvas	套用畫布
+Apply Layer Mask	套用圖層遮罩
+Apply Layer Masks	套用圖層遮罩
+Apply Lens	套用鏡片
+Apply grid	套用格線
+Apply jitter	套用抖動
+Apply layer mask	套用圖層遮罩
+Apply layer masks	套用圖層遮罩
+Apply the PNG offset ({}, {})	套用 PNG 位移({}, {})
+Arbitrary Rotation	任意旋轉
+Arbitrary rotation	任意旋轉
+Arc	弧
+Area	區域
+Area {} of {}	區域 {} / {}
+Arithmetic Add	算術相加
+Arithmetic Add (covariant)	算術相加(協變)
+Arithmetic XOR	算術 xor
+Arithmetic XOR (covariant)	算術 XOR(協變)
+Around center	從中心
+Arrange Objects	排列物件順序
+Arrow	箭頭
+Artistic	藝術效果
+As animation	作為動畫
+As new image	貼為新影像
+As new layer	存為新圖層
+As similar as possible	盡量保持相似
+As specified below	依下列指定
+Ask what to do	詢問要怎麼做
+Aspect height	比例高
+Aspect ratio	寬高比
+Aspect width	比例寬
+Assign color profile	指派色彩描述檔
+Asymmetry	不對稱
+Author	作者
+Auto	自動
+Auto shrink	自動收縮
+Auto-connect on click	點選時自動連接
+Automatic	自動
+Automatic closure	自動閉合
+Average	平均
+Average (HSI Intensity)	平均 (HSI 強度)
+Axis X	X 軸
+Axis Y	Y 軸
+Azimuth	方位角
+B series	B 系列
+B-color	B-色彩
+BG color	背景色
+BMP image	BMP 影像
+Back face	背面
+Backdrop	背景
+Background	背景
+Background (transparent)	背景色(透明)
+Background color	背景色
+Background task	背景工作
+Background type	背景類型
+Background: next palette color	背景色:色盤下一色
+Background: previous palette color	背景色:色盤上一色
+Bailout length	中止長度
+Balance	平衡
+Base	底數
+Base opacity	基本不透明度
+Baseline (pt)	基線(pt)
+Basic	基本
+Basic Dynamics	基本動態
+Bayer	拜爾
+Bayer Matrix	拜爾矩陣
+Behavior	行為
+Behind	下置
+Below threshold	低於閾值
+Bend	彎曲
+Better XCF Compression	較佳的 XCF 壓縮
+Bevel	切角
+Bevel width	斜角寬度
+Bezier	貝茲曲線
+Bi-linear	雙線形
+Bigger	放大
+Bilinear	雙線性
+Black	黑色
+Black (full transparency)	黑色（完全透明）
+Black and white (1-bit)	黑白(1 位元)
+Black level	黑階
+Black on White	白底黑色
+Black only	只有黑色
+Black point compensation	黑點補償
+Black pullout	黑色抽出率
+Blacken	變黑
+Blast	疾風
+Blend color space	混合色彩空間
+Blend end colors	混合端點顏色
+Blend end opacity	混合端點不透明度
+Blend mode	混合模式
+Blend space	混合空間
+Blending gamma	混合 Gamma
+Blending options	混色選項
+Blinds	百葉窗
+Block height	區塊高度
+Block size	區塊大小
+Block width	區塊寬度
+Blocksize	區塊大小
+Bloom	泛光
+Blue	藍色
+Blue Noise	藍色雜訊
+Blue Noise (covariant)	藍雜訊(協變)
+Blue channel	藍色色版
+Blue channel multiplier	藍色色版倍率
+Blue contours	藍色等高線
+Blue frequency	藍色頻率
+Blue levels	藍色色階
+Blue sharp edges	藍色銳利邊緣
+Blue threshold	藍色閾值
+Blur	模糊
+Blur / Sharpen	模糊 / 銳利化
+Blur border	模糊邊框
+Blur gamma	模糊 gamma
+Blur horizontally	水平方向模糊化
+Blur levels (0 = automatic)	模糊層數(0 = 自動)
+Blur radius	模糊半徑
+Blur type	模糊類型
+Blur vertically	垂直方向模糊化
+Blurring factor	模糊係數
+Bold	粗體
+Border	邊框
+Border Average	邊框平均色
+Border Layer	邊框圖層
+Border Selection	邊框選取範圍
+Border X size	水平邊框大小
+Border Y size	垂直邊框大小
+Border behavior	邊緣行為
+Border selection	邊框選取範圍
+Border size	邊框大小
+Both	兩者
+Bottom	底部
+Bottom edge	下緣
+Bottom face	底面
+Bottom left	左下角
+Bottom right	右下
+Bottom-left	左下
+Bottom-right	右下
+Box	方框
+Box X	方框 X
+Box X scale	方塊 X 比例
+Box Y	方框 Y
+Box Y scale	方塊 Y 比例
+Box Z scale	方塊 Z 比例
+Box height	方框高度
+Box width	方框寬度
+Bricks	磚塊
+Bright	明亮
+Bright Star	亮星
+Brighten	變亮
+Brightness	亮度
+Brightness-Contrast	亮度及對比
+Brown	棕色
+Brush	筆刷
+Brush angle	筆刷角度
+Brush aspect	筆刷長寬比
+Brush aspect ratio	筆刷寬高比
+Brush gamma	筆刷 Gamma
+Brush hardness	筆刷硬度
+Brush links	筆刷連動
+Brush relief	筆刷浮雕
+Brush spacing	筆刷間隔
+Brushes	筆刷
+Brushes, patterns, gradients and palettes	筆刷、圖樣、漸層與色盤
+Bucket Fill	填色
+Bucket size (bits)	分格大小(位元)
+Buffer	緩衝區
+Buffers	緩衝區
+Built-in	內建
+Built-in grayscale	內建灰階
+Built-in sRGB	內建 sRGB
+Bump Map	凹凸貼圖
+Bump curve	凹凸曲線
+Bump map	凹凸貼圖
+Bumpmap	凹凸貼圖
+Bumpmap (preserve original colors)	凹凸貼圖（保留原本顏色）
+Bumps	花邊圓
+Burlap	麻布
+Burn	曝深顏色
+Business card	名片
+Butt	截平
+By height/2	依高/2
+By width/2	依寬/2
+By width/2, height/2	依寬/2，高/2
+CCITT fax compression needs a black and white indexed image without an alpha channel	CCITT 傳真壓縮需要沒有 Alpha 色版的黑白索引色影像
+CD cover	CD 封面
+CIE lch Noise	CIE lch 雜訊
+CML Explorer	CML 瀏覽器
+CMYK JPEG XL images are not supported	不支援 CMYK 的 JPEG XL 影像
+CMYK needs an 8 or 16-bit RGB image and is not available with JPEG compression	CMYK 需要 8 或 16 位元的 RGB 影像,且不能搭配 JPEG 壓縮
+CPU usage	CPU 使用量
+Cage Transform	籠套變換
+Camera	相機
+Cancel	取消
+Cancel Floating Selection	取消浮動選取區
+Cancel float	取消浮動
+Cancel floating selection	取消浮動選取區
+Cannot	無法
+Cannot crop because the current selection is empty	目前選取區是空的,無法裁切
+Cannot crop because the current selection is empty.	無法裁切，因為目前的選取範圍空白。
+Cannot delete the brush: {}	無法刪除筆刷:{}
+Cannot delete the dynamics: {}	無法刪除動態:{}
+Cannot delete the gradient: {}	無法刪除漸層:{}
+Cannot delete the palette: {}	無法刪除色盤:{}
+Cannot delete the pattern: {}	無法刪除圖樣:{}
+Cannot flatten an image without any visible layer.	無法整平沒有任何可見圖層的影像。
+Cannot merge down a floating selection.	無法將浮動選取範圍向下合併。
+Cannot merge down a pass through layer group.	無法向下合併穿透圖層群組。
+Cannot merge down an invisible layer.	無法將不可見圖層向下合併。
+Cannot open {}	無法開啟 {}
+Cannot open {}: {}	無法開啟 {}:{}
+Cannot read the file: {}	無法讀取檔案:{}
+Cannot read the gradient: {}	無法讀取漸層:{}
+Cannot rename the gradient: {}	無法重新命名漸層:{}
+Cannot rename the palette: {}	無法重新命名色盤:{}
+Cannot save the brush: {}	無法儲存筆刷:{}
+Cannot save the color profile: {}	無法儲存色彩描述檔:{}
+Cannot save the dynamics: {}	無法儲存動態:{}
+Cannot save the file: {}	無法儲存檔案:{}
+Cannot save the gradient: {}	無法儲存漸層:{}
+Cannot save the palette: {}	無法儲存色盤:{}
+Cannot save the pattern: {}	無法儲存圖樣:{}
+Cannot warp layer groups.	無法彎曲圖層群組。
+Canvas	畫布
+Canvas height	畫布高度
+Canvas unit	畫布單位
+Canvas width	畫布寬度
+Cap style	端點樣式
+Caption	標示說明
+Cartesian	笛卡兒座標
+Cartoon	卡通
+Cell Noise	細胞雜訊
+Center	置中
+Center X	中心 X 座標
+Center X (%)	中心 X(%)
+Center Y	中心 Y 座標
+Center Y (%)	中心 Y(%)
+Center displacement	中心錯置
+Center image	影像置中
+Center lines	中線
+Center offset	置中位移
+Centered	位於中心
+Centering	置中
+Centimeters	公分
+Central	中心
+Centre strokes	筆畫置中
+Chalk	粉筆
+Change Colormap entry	變更顏色映射表項目
+Change Image Resolution	變更影像解析度
+Change Sample Point Mode	變更取樣點模式
+Change color	變更顏色
+Change to this	變成這個
+Channel	色版
+Channel Attributes	色版特性
+Channel Mixer	色版混合器
+Channel Mixer (PSD)	色版混合器(PSD)
+Channel menu	色版選單
+Channel name	色版名稱
+Channel to Selection	色版轉為選取範圍
+Channel visibility	色版可見度
+Channels	色版
+Charcoal	炭筆
+Chebyshev	切比雪夫
+Check size	棋盤格大小
+Checker	棋盤
+Checkerboard	棋盤
+Checks	棋盤格
+Checks color 1	棋盤格顏色 1
+Checks color 2	棋盤格顏色 2
+Choose a file	選擇檔案
+Choose a painting tool first	請先選擇繪畫工具
+Choose middle	選擇中點
+Choosing the file failed: {}	選擇檔案失敗:{}
+Choosing the profile failed: {}	選擇描述檔失敗:{}
+Chroma	彩度
+Chroma (LCHab)	色度 (LCHab)
+Chromatic adaptation	色度適應
+Circle	圓形
+Circle depth in percent	圓形深度百分比
+Circular Motion Blur	圓形動態模糊
+City	城市
+Clamp	限定
+Clamp deformation	限定變形
+Clamp input	限定輸入
+Clamp output	限定輸出
+Classic	經典
+Clear	清除
+Clear Undo History	清除復原步驟紀錄
+Clear history	清除記錄
+Clear invalid	清除無效項目
+Click a layer or a guide	點選圖層或參考線
+Click or Click-Drag to add a point (try Shift: disable auto-snap)	點選或拖曳以新增節點(Shift:停用自動貼齊)
+Click or press Enter to convert to a selection	點選或按 Enter 來轉換為選取區域
+Click the reference layer or guide first.	請先點選作為基準的圖層或參考線。
+Click to add a point on this segment	點按以在此區段中加入點
+Click to close shape	點按以閉合形狀
+Click to close the curve	點按以閉合曲線
+Click to remove this point	點按以移除這個點
+Click-Drag adds a free segment, Click adds a polygonal segment	點按並拖曳來加入自由區段，點按來加入多邊形區段
+Click-Drag to move segment vertex	點按並拖曳來移動區段頂點
+Click-Drag to move this point (try Shift: disable auto-snap, Ctrl: remove this point)	拖曳以移動節點(Shift:停用自動貼齊,Ctrl:移除節點)
+Clip	裁剪界外
+Clip RGB	裁剪 RGB
+Clip high pixel values	裁剪高像素明度
+Clip low pixel values	裁剪低像素明度
+Clip to backdrop	裁剪到剩背景
+Clip to layer	裁剪到剩圖層
+Clip warning	顯色裁剪警告
+Clipboard	剪貼簿
+Clipped to bottom layer	裁剪成最底圖層
+Clipped to image	裁剪成影像尺寸
+Clipping	裁剪
+Clockwise	順時針
+Clone	仿製
+Close	關閉
+Close Image	關閉影像
+Close all	全部關閉
+Close and discard unsaved changes?	關閉並捨棄未儲存的變更?
+Close curve	封閉曲線
+Close image	關閉影像
+Close view	關閉檢視
+Clouds	雲層
+Collect	收集
+Color	顏色
+Color 1	顏色 1
+Color 2	顏色 2
+Color Balance	色彩平衡
+Color Enhance	色彩增強
+Color Exchange	顏色交換
+Color Management	色彩管理
+Color Model	色彩模型
+Color Overlay	顏色覆疊
+Color Picker	取色器
+Color Tag	顏色標記
+Color Temperature	色溫
+Color averaging	顏色平均化
+Color covers unselected areas	顏色覆蓋未選取區域
+Color dithering	遞色抖動方式
+Color from	取色方式
+Color from foreground	顏色取前景色
+Color model	色彩模型
+Color name	顏色名稱
+Color noise	色彩雜訊
+Color profile	色彩描述檔
+Color profile conversion	色彩描述檔轉換
+Color profile saved to {}	色彩描述檔已儲存至 {}
+Color profile: {}	色彩描述檔:{}
+Color space	色彩空間
+Color stops	顏色停駐點
+Color tag	顏色標記
+Color to Alpha	顏色轉 Alpha
+Color to Grayscale	彩色轉灰階
+Color to peaks	顏色至峰值
+Color type	顏色類型
+Color-manage this view	色彩管理這個檢視畫面
+Colored HTML text	有色 HTML 文字
+Colorize	著色
+Colormap	顏色映射表
+Colors	顏色
+Colors > Info shows the histogram of the active layer.	「顏色 > 資訊」顯示作用中圖層的色階分佈圖。
+Colors from	顏色來源
+Columns	欄數
+Combine	合併
+Command	指令
+Command search history	指令搜尋紀錄
+Comment	註言
+Commit	套用
+Compact	緊縮
+Compactness	精簡度
+Compensate	補償
+Complexity	複雜度
+Component	色彩要素
+Component 1 frequency	色彩要素 1 頻率
+Component 1 phase shift	色彩要素 1 相位差
+Component 2 frequency	色彩要素 2 頻率
+Component 2 phase shift	色彩要素 2 相位差
+Component 3 frequency	色彩要素 3 頻率
+Component 3 phase shift	色彩要素 3 相位差
+Components	色彩要素
+Compose	組合
+Composite	合成
+Composite mode	合成模式
+Composite space	合成空間
+Composited preview	合成影像預覽
+Compositing cache	合成快取
+Composition	合成
+Compress	壓縮
+Compressed GIMP image	壓縮的 GIMP 影像
+Compression	壓縮
+Compression level	壓縮等級
+Concave	凹面
+Configure Quick Mask	設定快速遮罩
+Confirm delete	確認刪除
+Confirm new images larger than (MB)	新影像超過此大小時先確認(MB)
+Conical (asym)	圓錐形（不稱）
+Conical (sym)	圓錐形（稱）
+Constrain axis	限制軸向
+Constrain handles	限制控制點
+Constrain move	限制移動
+Constrain rotate	限制旋轉
+Constrain scale	限制縮放
+Constrain shear	限制傾斜
+Contact Sheet	縮圖目錄
+Contact Sheet {} for directory {}	縮圖目錄 {}:{}
+Contact sheet failed	縮圖目錄失敗
+Contact sheet failed: {}	縮圖目錄失敗:{}
+Contiguous	僅相連區域
+Continuous gradient	連續漸層
+Continuous gradient, without gap	連續漸層,無間斷
+Contrast	對比
+Contrast cycles	對比循環數
+Convert	轉換
+Convert Color Profile	轉換色彩描述檔
+Convert Image Precision	轉換影像精度
+Convert Image to Grayscale	將影像轉換到灰階
+Convert Image to Indexed	將影像轉換到索引色
+Convert Image to RGB	將影像轉換到 RGB
+Convert color profile	轉換色彩描述檔
+Convert to Indexed	轉為索引色
+Convert to color profile	轉換到色彩描述檔
+Convert to indexed	轉為索引色
+Convert to sRGB	轉換為 sRGB
+Converting color profile	正在轉換色彩描述檔
+Converting precision	正在轉換精度
+Converting to grayscale	正在轉為灰階
+Convolution Matrix	卷積矩陣
+Convolve	卷積
+Convolve type	卷積類型
+Copy	複製
+Copy Image Location	複製影像位置
+Copy Named	複製到命名
+Copy Path	複製路徑
+Copy Visible	複製可見內容
+Copy Visible Named	複製可見部分到命名
+Copy and Float	複製並浮動
+Copy failed: {}	複製失敗:{}
+Copy location	複製位置
+Copyright	著作權資訊
+Copyright Notice	著作權聲明
+Corner	折角
+Corner always threshold	必定轉角門檻
+Corner radius	圓角半徑
+Corner surround	轉角鄰域
+Corner threshold	轉角門檻
+Corrective (Backward)	修正（後方）
+Correlated noise	相關聯的雜訊
+Cosine	餘弦
+Counter-clockwise	逆時針
+Country	國家
+Cover	覆蓋
+Crayon	蠟筆
+Create	建立
+Create Animation	製作成動畫
+Create New Template	建立新範本
+Create Template	建立範本
+Create a New Image	建立新影像
+Create a layer group	建立圖層群組
+Create a new layer	建立新圖層
+Create anyway	仍要建立
+Create histogram	建立色階分佈圖
+Create layer	建立圖層
+Create new image	建立新影像
+Create or adjust the cage	建立或調整籠套
+Created {} contact sheet{} from {} image{}	已建立縮圖目錄 {} 張{}(影像 {} 張){}
+Creating contact sheets	正在建立縮圖目錄
+Creating image	正在建立影像
+Creating the image failed	建立影像失敗
+Crop	裁切
+Crop Image	裁切影像
+Crop Layer to Content	依內容裁切圖層
+Crop Layer to Selection	依選取區裁切圖層
+Crop layers	裁切圖層
+Crop to Content	裁切到只剩內容
+Crop to content	裁切到只剩內容
+Crop to result	裁切成結果尺寸
+Crop to selection	裁切到選取範圍
+Crop with aspect	裁切維持寬高比
+Cross	十字
+Crosshatch	交叉線
+Cubic	立方
+Cubism	方塊主義
+Curl	捲曲
+Curl Layer	捲曲圖層
+Current gradient	目前的漸層
+Current gradient (reversed)	目前的漸層（相反）
+Current palette	目前色盤
+Cursor handedness	游標慣用手
+Curvature	曲率
+Curve	曲線
+Curve Bend	依曲線彎曲
+Curve Bend Layer	曲線彎曲圖層
+Curve bend	依曲線彎曲
+Curve type	曲線類型
+Curved	曲線
+Curves	曲線
+Custom	自訂
+Custom brush {}	自訂筆刷 {}
+Custom checks	自訂棋盤格
+Custom color	自訂顏色
+Custom gradient image	自訂漸層影像
+Custom {}	自訂 {}
+Customize Toolbox	自訂工具箱
+Cut	剪下
+Cut Named	剪下到命名
+Cyan	青
+Cyan-Red	青色-紅色
+Cylinder	圓柱體
+Cylinder bottom cap	圓柱底蓋
+Cylinder length	圖柱體長度
+Cylinder radius	圖柱體半徑
+Cylinder top cap	圓柱頂蓋
+DCX files cannot be written	無法寫入 DCX 檔
+DCX image offset exceeds the file size	DCX 影像位移超過檔案大小
+DDS compression {} is not supported	不支援 DDS 壓縮 {}
+DDS image	DDS 影像
+DICOM image	DICOM 影像
+DICOM images are limited to 65535 pixels per side	DICOM 影像每邊最多 65535 像素
+Dark	深色
+Dark check color	棋盤格中的深色
+Dark checks	深色棋盤格
+Dash offset	線點偏移
+Dash pattern	虛線樣式
+Dash preset	預設虛線樣式
+Dash, dot	線 點
+Dash, dot, dot	線 點 點
+Dashboard	儀表板
+Dashes	虛線
+Date Created	建立日期
+Decompose	分解
+Decompose to layers	分解到圖層
+Decomposition	分解
+Decor	裝飾
+Default	預設
+Default URL	預設 URL
+Default colors	預設顏色
+Default interpolation	預設的影像內插法
+Default layer mode	預設圖層模式
+Default layer name	預設圖層名稱
+Default rendering intent	預設算繪意圖
+Default threshold	預設門檻值
+Defocus	散焦
+Deform the cage	變形籠框
+Deinterlace	去隔行
+Delay (ms)	延遲(毫秒)
+Delay (seconds)	延遲(秒)
+Delay between frames (ms)	影格間隔(毫秒)
+Delete	刪除
+Delete Channel	刪除色版
+Delete Colormap entry	刪除顏色映射表項目
+Delete Layer Mask	刪除圖層遮罩
+Delete Layer Masks	刪除圖層遮罩
+Delete Path	刪除路徑
+Delete cropped pixels	刪除裁切的像素
+Delete layer	刪除圖層
+Delete layer mask	刪除圖層遮罩
+Delete set	刪除集合
+Delete template	刪除範本
+Delta function	Δ 函數
+Delta function stepped	Δ 函數，步階
+Delta value on color	顏色的 Delta 數值
+Dense dots	密集點線
+Density	密度
+Depth	深度
+Depth Merge	色深合併
+Depth first	深度優先
+Depth map 1	深度圖 1
+Depth map 2	深度圖 2
+Derivative	導數
+Desaturate	去飽和
+Description	描述
+Design	設計
+Despeckle	去除斑點
+Destination clockwise	目標順時針
+Destination from	目標起點
+Destination to	目標終點
+Destripe	消去條紋
+Detail	細節
+Deuteranopia	綠色盲
+Device	裝置
+Device Status	裝置狀態
+Diagonal	對角線
+Diagonal lines	對角線
+Diagonal neighbors	對角相鄰區
+Dialog Defaults	對話方塊預設值
+Diamond	菱形
+Difference Clouds	差值雲
+Difference of Gaussians	高斯差
+Differential	差別
+Diffraction Patterns	繞射圖樣
+Diffuse intensity	漫射光強度
+Diffuse reflectivity	漫反射率
+Dilate	膨脹
+Direction	方向
+Directional	方向光
+Directional light	平行光
+Directions	方向
+Disable 'Use sRGB Profile'	停用「使用 sRGB 描述檔」
+Disable Quick Mask	停用快速遮罩
+Disable layer mask	停用圖層遮罩
+Discard and close	捨棄並關閉
+Discard color profile	捨棄色彩描述檔
+Discard invisible layers	捨棄不可見圖層
+Displace	錯置
+Displacement	錯置
+Displacement mode	錯置模式
+Display	顯示
+Display Filters	顯示器濾色片
+Display Intents	顯示算繪意圖
+Display cache	顯示快取
+Display intents	顯示算繪意圖
+Distance	距離
+Distance Map	距離映射
+Distance metric	距離度量
+Distant Sun	遠方太陽
+Distort	扭曲
+Distort Selection	扭曲選取區
+Distorted	扭曲
+Distorts	扭曲
+Distribute	分佈
+Dither	遞色抖動
+Dither images when promoting to floating point	升級到浮點數精準度時為影像遞色抖動
+Dither text layers	為文字圖層作遞色抖動
+Dither transparency	透明度遞色
+Dithering	遞色抖動
+Dithering method	遞色抖動方式
+Division	分割
+Divisor	除數
+Document History	文件紀錄
+Documents	文件
+Dodge	遮亮顏色
+Dodge / Burn	遮亮 / 曝深
+Dot for dot	點對點
+Dots	點
+Double dashes	雙色虛線
+Down	垂直
+Downloading {}	正在下載 {}
+Drag on image	在影像上拖曳
+Draw	繪製
+Draw crop marks	繪製裁切標記
+Draw mask	繪製遮罩
+Draw mode	繪製模式
+Draw on active layer	畫在作用中圖層
+Drawing	繪圖
+Drop New Layer	拖放新圖層
+Drop Shadow	下方陰影
+Dulling	鈍化
+Duplicate	複製
+Duplicate Channel	複製色版
+Duplicate Layer	複製圖層
+Duplicate Layers	再製圖層
+Duplicate Path	複製路徑
+Duplicate failed: {}	複製失敗:{}
+Duplicate layer	複製圖層
+During motion	動作時套用
+Dynamic	動態
+Dynamics	繪圖動態
+Dynamics output	動態輸出項
+Edge	邊緣
+Edge affected	邊緣影響
+Edge behavior	邊緣行為
+Edge darken	邊緣的陰暗度
+Edge enhancement	邊緣加強
+Edge handling	邊緣處理
+Edge lock	邊緣鎖定
+Edge radius	邊緣半徑
+Edge-Detect	邊緣偵測
+Edit	編輯
+Edit Channel Attributes	編輯色版特性
+Edit Filter	編輯濾鏡
+Edit Metadata	編輯中介資料
+Edit Path	編輯路徑
+Edit Template	編輯範本
+Edit Text	編輯文字
+Edit Vector Layer	編輯向量圖層
+Edit as Curves	以曲線編輯
+Edit as Levels	以色階編輯
+Edit layer mask	編輯圖層遮罩
+Edit mode	編輯模式
+Effect channel	效果通道
+Effect image	效果影像
+Effect operator	效果操作
+Effect strength	效果強度
+Element 1	元素 1
+Element 2	元素 2
+Element 3	元素 3
+Element 4	元素 4
+Elevation	仰角
+Ellipse	橢圓
+Ellipse Select	橢圓形選取
+Ellipse select	橢圓形選取
+Embedded Color Profile	內嵌色彩描述檔
+Emboss	浮雕
+Emboss type	浮雕類型
+Enable 'Use sRGB Profile'	啟用「使用 sRGB 描述檔」
+Enable Quick Mask	啟用快速遮罩
+Enable dynamics	啟用繪圖動態
+Encoding	編碼
+Engine	引擎
+Engrave	雕刻
+Enhance	增強
+Enhance Shadows	增強陰影
+Enhance shadows	增強陰影
+Entire screen	整個螢幕
+Epitrochoid	外旋輪線
+Equal width and height	寬高相等
+Equalize	亮度等化
+Erase Stroke	擦除筆畫
+Erase warping	擦除彎曲
+Erase with this brush	用這個筆刷擦除
+Eraser	橡皮擦
+Erode	侵蝕
+Error Console	錯誤訊息主控台
+Error threshold	誤差門檻
+Errors only	只顯示錯誤
+Euclidean	歐幾里得
+Even fields	偶數圖場
+Even gaps across	水平間距均等
+Even gaps down	垂直間距均等
+Evenly distributed	平均分佈
+Expand	擴展
+Expand amount	擴張量
+Expand from center	從中心擴展
+Expand layers	擴展圖層
+Expand or collapse the layer group	展開或收合圖層群組
+Expanded as necessary	依圖層所需擴展
+Exponent	指數
+Export	匯出
+Export As	匯出為
+Export Exif data by default	預設匯出 Exif 資料
+Export Histogram	匯出色階分佈圖
+Export IPTC data by default	預設匯出 IPTC 資料
+Export Image	匯出影像
+Export Options	匯出選項
+Export Path	匯出路徑
+Export Settings	匯出設定
+Export XMP data by default	預設匯出 XMP 資料
+Export all	全部匯出
+Export as KPL	匯出為 KPL
+Export failed: {}	匯出失敗:{}
+Export the color profile by default	預設匯出色彩描述檔
+Exported {}	已匯出 {}
+Exposure	曝光
+Extension mismatch	副檔名不相符
+Extract Component	取出色彩要素
+FG color	前景色
+FG to BG (RGB)	前景色至背景色(RGB)
+Fade	淡化
+Fade Tapering	淡出收尖
+Fade color	淡出顏色
+Fade length	淡出長度
+Fade opacity	淡出不透明度
+Fading	淡出
+Fading (fixed length)	淡出（固定長度）
+Fatal parse error in brush file: File is corrupt.	筆刷檔解析失敗:檔案已損毀。
+Fatal parse error in brush file: Inconsistent parameters.	筆刷檔解析失敗:參數不一致。
+Feather	羽化
+Feather / grow / border radius	羽化 / 擴張 / 邊框半徑
+Feather Selection	羽化選取範圍
+Feather edges	羽化邊緣
+Feathered	羽化
+File	檔案
+File Extension Mismatch	副檔名不符
+File name	檔案名稱
+File size	檔案大小
+Fill	填充
+Fill (bottom to top)	填滿 (由下至上)
+Fill (left to right)	填滿（由左至右）
+Fill (right to left)	填滿（由右至左）
+Fill (top to bottom)	填滿 (由上至下)
+Fill Channel	填充色版
+Fill Layer Mask	填滿圖層遮罩
+Fill Path	填充路徑
+Fill Selection Outline	填充選取範圍輪廓
+Fill color	填入色彩
+Fill layer mask with	填充圖層遮罩方式
+Fill resized layers with	調整大小的圖層填滿方式
+Fill selection outline	填充選取範圍輪廓
+Fill selection outline with last values	用上次的數值來填充選取範圍輪廓
+Fill the original position with a color	以顏色填滿原位置
+Fill transparent areas with white	透明區域填白
+Fill window	填滿視窗
+Fill with	填入
+Fill with Background Color	用背景色填滿
+Fill with Foreground Color	用前景色填滿
+Fill with Pattern	填滿圖樣
+Fill with background	以背景色填滿
+Fill with background color	以背景色填滿
+Fill with foreground color	以前景色填滿
+Fill with parameter k	以參數 k 填入
+Fill with pattern	以圖樣填滿
+Filled	左右對齊
+Filter	濾鏡
+Filter alternative surround	替代濾波鄰域
+Filter epsilon	濾波 epsilon
+Filter history size	濾鏡歷史筆數
+Filter iteration count	濾波次數
+Filter length	濾波長度
+Filter mode	濾鏡模式
+Filter opacity	濾鏡不透明度
+Filter percent	濾波百分比
+Filter settings	濾鏡設定
+Filter surround	濾波鄰域
+Filter type	濾鏡類型
+Filter {}	濾鏡 {}
+Filters	濾鏡
+Filters > Render > Gfig draws geometric figures on a new layer.	「濾鏡 > 算繪 > Gfig」在新圖層上繪製幾何圖形。
+Find Backdrop	尋找背景
+Finish polygon	完成多邊形
+Finish shape	完成形狀
+Finite	有限
+First	第一個
+First iteration	第一次迭代
+Fit	貼合
+Fit canvas to layers	縮放畫布符合圖層尺寸
+Fit canvas to selection	縮放畫布符合選取範圍尺寸
+Fit image	影像貼合視窗
+Fit window	貼合視窗
+Fixed	固定
+Fixed aspect ratio	固定寬高比
+Fixed gear	定齒輪
+Fixed gear teeth	定齒輪齒數
+Fixed rule	固定條件
+Flame	火焰
+Flare	光暈
+Flare intensity	光暈強度
+Flatten Image	整平影像
+Flatten image	整平影像
+Flexible Image Transport System	靈活影像傳輸系統 (FITS)
+Flip	翻轉
+Flip Drawables	翻轉可繪物件
+Flip Image Horizontally	水平翻轉影像
+Flip Image Vertically	垂直翻轉影像
+Flip Layer	翻轉圖層
+Flip Layer Horizontally	水平翻轉圖層
+Flip Layer Vertically	垂直翻轉圖層
+Flip X	翻轉 X
+Flip Y	翻轉 Y
+Flip and Rotate	翻轉與旋轉
+Flip horizontally	水平翻轉
+Flip vertically	垂直翻轉
+Float	浮動
+Float Selection	浮動選取範圍
+Floated Layer	浮動的圖層
+Floating	浮動
+Floating Selection to Layer	將浮動選取範圍轉為圖層
+Floating selection to layer	將浮動選取範圍轉換為圖層
+Flow	流量
+Flowing	流動
+Floyd-Steinberg (normal)	Floyd-Steinberg 算法（一般）
+Floyd-Steinberg (reduced color bleeding)	Floyd-Steinberg 算法（減少滲色）
+Focus Blur	焦點模糊
+Folders	資料夾
+Follow system	跟隨系統
+Font	字型
+Font Map	字型對照圖
+Font filter	字型篩選
+Font size	字型大小
+Fonts	字型
+Force	力量
+Force tiling	強制鋪排
+Foreground	前景
+Foreground (transparent)	前景色(透明)
+Foreground / background	前景 / 背景
+Foreground Select	前景選取
+Foreground color	前景色
+Foreground: next palette color	前景色:色盤下一色
+Foreground: previous palette color	前景色:色盤上一色
+Fractal Explorer	碎形瀏覽器
+Fractal Trace	碎形描繪
+Fractal type	碎形類型
+Fractals	碎形
+Fractional type	碎片類型
+Frame 1	影格 1
+Frame disposal	影格處置方式
+Frame {}	影格 {}
+Frame {} ({}ms)	影格 {}({} 毫秒)
+Frame {} of {} ({} ms)	影格 {} / {}({} 毫秒)
+Frames	畫格數
+Free Select	自由選取
+Free select	自由選取
+Freehand	手繪
+From	寄件者
+From Path	從路徑
+From blue	藍色起
+From gradient	取自漸層
+From green	綠色起
+From image	從影像
+From paper	使用紙張
+From paths	從路徑
+From red	紅色起
+From theme	從佈景主題
+Front face	正面
+Full Z range	完整 Z 範圍
+Fullscreen	全螢幕
+Fuzzy Border	模糊邊框
+Fuzzy Select	模糊選取
+GEGL Graph	GEGL 圖形
+GEGL graph: {}	GEGL 圖:{}
+GFig	Gfig 幾何圖
+GIF image	GIF 影像
+GIF images are limited to 65535 pixels per side	GIF 影像每邊最多 65535 像素
+GIMP Brush	GIMP 筆刷
+GIMP Palette	GIMP 色盤
+GIMP Pattern	GIMP 圖樣
+GIMP Website	GIMP 網站
+GIMP brush	GIMP 筆刷
+GIMP brush (animated)	GIMP 筆刷（動態）
+GIMP image	GIMP 影像
+GIMP pattern	GIMP 圖樣
+GIMPressionist	印象派風格
+Gain	增益
+Gamma value	Gamma 值
+Gaussian	高斯
+Gaussian Blur	高斯模糊
+Gaussian distribution	高斯分佈
+Generate mipmaps	產生 mipmap
+Generate optimum palette	生成最佳調色盤
+Generic	通用
+Gfig	Gfig 幾何圖
+Glass Tile	玻璃瓷磚
+Glow radius	發光半徑
+Glowing	發光
+Golden sections	黃金分割
+Gradient	漸層
+Gradient Example	漸層範例
+Gradient Flare	漸層耀光
+Gradient Map	漸層映射
+Gradient colors	漸層顏色
+Gradient example	漸層範例
+Gradient name	漸層名稱
+Gradient smoothness	漸層平滑度
+Gradients	漸層
+Granularity (1 is Low)	粒度（1 為低）
+Granularity (1 is low)	粒度（1 為低）
+Gray	灰色
+Gray 16	灰階 16
+Gray 8	灰階 8
+Gray A 16	灰階 Alpha 16
+Gray A 8	灰階 Alpha 8
+Gray mode	灰色模式
+Gray only	只有灰色
+Gray threshold	灰色閾值
+Gray {}%  A {}%	灰 {}%  A {}%
+GrayA 16	灰階 Alpha 16
+GrayA 8	灰階 Alpha 8
+Grayscale	灰階
+Grayscale (%)	灰階(%)
+Grayscale averaging	灰階平均化
+Grayscale copy of layer	圖層的灰階副本
+Green	綠色
+Green channel	綠色色版
+Green channel multiplier	綠色色版倍率
+Green contours	綠色等高線
+Green frequency	綠色頻率
+Green levels	綠色色階
+Green sharp edges	綠色銳利邊緣
+Green threshold	綠色閾值
+Grid	格線
+Grid Background	格線背景
+Grid Color	格線顏色
+Grid background color	格線背景色
+Grid color	格線顏色
+Grid offset X	格線 X 位移
+Grid offset Y	格線 Y 位移
+Grid size	網格大小
+Grid spacing X	格線 X 間距
+Grid spacing Y	格線 Y 間距
+Grid style: dashes	格線樣式:虛線
+Grid style: dots	格線樣式:點
+Grid style: double dashes	格線樣式:雙色虛線
+Grid style: intersections	格線樣式:交點
+Grid style: solid	格線樣式:實線
+Grow	擴大
+Grow Selection	擴大選取範圍
+Grow area	擴大區域
+Grow radius	擴大半徑
+Grow shape	擴大形狀
+Guide position	參考線位置
+Guide position (%)	參考線位置(%)
+Guides	參考線
+Guides from selection	依選取區新增參考線
+HEIC is only supported on Windows	HEIC 只支援 Windows
+HEIC needs the Windows HEIF and HEVC extensions: {}	HEIC 需要 Windows 的 HEIF 與 HEVC 擴充功能:{}
+HEIF image	HEIF 影像
+HSL Hue	HSL 色相
+HSL Lightness	HSL 亮度
+HSL Saturation	HSL 飽和度
+HSV (clockwise hue)	HSV（順時針色相）
+HSV (counter-clockwise hue)	HSV（逆時針色相）
+HSV Hue	HSV 色相
+HSV Noise	HSV 雜訊
+HSV Saturation	HSV 飽和度
+HSV Value	HSV 明度
+Handle Transform	控制柄變換
+Handle mode	控制柄模式
+Hard	堅硬
+Hard edge	硬邊
+Hardness	硬度
+Headline	經歷
+Heal	修補
+Height	高度
+Height %	高度 %
+Height (px)	高度(px)
+Help	說明
+Help > Search and run a command finds any menu item by name.	「說明 > 搜尋並執行指令」可依名稱找到任何選單項目。
+Hex	16 進位
+Hex colour	十六進位色碼
+Hexagons	六邊形
+Hidden Planet	隱藏的行星
+Hide Docks	隱藏各面板
+Hide docks	隱藏各面板
+High	高
+High Pass	高通濾波
+High contrast	高對比
+High input	高輸入
+High limit	上限
+High output	高輸出
+High precision	高精確度
+High quality	高品質
+High quality preview	高品質預覽
+High threshold	高閾值
+Highlight	突顯
+Highlight factor	亮部係數
+Highlight opacity	亮部不透明度
+Highlight threshold (high)	亮部閾值（高）
+Highlight threshold (low)	亮部閾值（低）
+Highlights	亮部
+Highlights color adjustment	亮部顏色調整
+Hinting	字繪提示
+Histogram	色階分佈圖
+History	歷史
+History #{}{}{}	歷史顏色 #{}{}{}
+Hold intensity	保持強度
+Hole radius (%)	孔半徑(%)
+Home	住家
+Horizontal	水平
+Horizontal base	水平基底
+Horizontal map	水平圖
+Horizontal style	水平樣式
+Horizontal tiles	水平塊數
+Horizontally	水平方向
+Hot	熱點
+Hue	色相
+Hue (LCHab)	色相 (LCHab)
+Hue rotation	色相旋轉
+Hue-Chroma	色相及彩度
+Hue-Saturation	色相及飽和度
+Huge	巨大
+Hurl	投格
+I don't care	我無所謂
+ICC color profile	ICC 色彩描述檔
+IFS Fractal	IFS 碎形
+Icon	圖示
+Icon size	圖示大小
+Icon theme	圖示主題
+Ignore	忽略
+Ignore page margins	忽略頁面邊距
+Ignore the bottom layer	忽略最下層圖層
+Illusion	幻覺
+Illusion type	幻覺類型
+Image	影像
+Image Gradient	影像漸層
+Image Grid	影像格線
+Image Map	影像地圖編輯器
+Image Properties	影像屬性
+Image comment	影像註言
+Image map	影像地圖編輯器
+Image map file	影像地圖檔
+Image opacity	影像不透明度
+Image size	影像大小
+Image-sized layers	影像尺寸的圖層
+Images	影像
+Images Directory	影像目錄
+Import	匯入
+Import & Export	匯入與匯出
+Import Options	匯入選項
+Import Palette	匯入調色盤
+Import Paths	匯入路徑
+Import Settings	匯入設定
+Import failed: {}	匯入失敗:{}
+Imported	已匯入
+Imported Path	匯入的路徑
+Imported {} settings	已匯入 {} 組設定
+In line {} of brush file: {}	筆刷檔第 {} 行:{}
+In place	原位置
+Inches	英吋
+Include Exif	包含 Exif
+Include IPTC	包含 IPTC
+Include XMP	包含 XMP
+Include color profile	包含色彩描述檔
+Include comment	包含註解
+Incremental	漸進
+Indentation	縮排
+Independent RGB	獨立的RGB
+Indexed color	索引色
+Infinite	無限
+Info	資訊
+Initial strokes	初始筆畫
+Initial value	初始值
+Initial zoom	初始縮放
+Ink	墨水筆
+Ink Pen	墨水筆
+Inner	向內
+Inner Glow	內發光
+Input	輸入
+Input high	輸入高值
+Input low	輸入低值
+Instant mode	即時模式
+Integration steps	積分步數
+Intended temperature	想要的色溫
+Intensity	強度
+Intensity mode	強度模式
+Interactive boundary	互動式邊界
+Interface	介面
+Interlace	交錯
+Interlacing (Adam7)	交錯 (Adam7)
+Interpolation	內插法
+Interpolation Color Space	內插法色彩空間
+Interpolation color space	內插法色彩空間
+Interpolation: {}	內插:{}
+Intersect alpha with selection	Alpha 和選取範圍交集
+Intersect mask with selection	遮罩與選取區交集
+Intersect with Selection	與選取範圍交集
+Intersection	交集
+Intersections	交點
+Interval	間隔
+Interval X	X 軸間隔
+Interval Y	Y 軸間隔
+Into selection	貼入選取區
+Invalid ACB palette	ACB 色盤無效
+Invalid ASE palette	ASE 色盤無效
+Invalid brush spike count.	無效的筆刷尖端數量。
+Invalid brush {}.	無效的筆刷 {}。
+Invalid column count.	無效欄位數量。
+Invalid regular expression	正規表示式無效
+Inverse	相反效果
+Inverse transform	逆向變換
+Invert	反轉
+Invert Selection	反轉選取範圍
+Invert component	反轉色彩要素
+Invert destination range	反轉目標範圍
+Invert mask	反轉遮罩
+Invert selection	反轉選取範圍
+Invert source range	反轉來源範圍
+Inverted image	反轉影像
+Italic	義式斜體
+Iterations	迭代
+JPEG 2000 files cannot be written	無法寫入 JPEG 2000 檔
+JPEG 2000 image	JPEG 2000 影像
+JPEG XL image	JPEG XL 影像
+JPEG compression needs an 8-bit image without an alpha channel	JPEG 壓縮需要沒有 Alpha 色版的 8 位元影像
+JPEG image	JPEG 影像
+JPEG images are limited to 65535 pixels per side	JPEG 影像每邊最多 65535 像素
+Jigsaw	拼圖
+Jitter	抖動
+Jitter amount	抖動量
+Join above	併入上一組
+Join style	連接樣式
+Joints color	接縫顏色
+Justify	對齊方式
+Kaleidoscope	萬花筒
+Keep	維持
+Keep aspect	保持比例
+Keep aspect ratio	維持寬高比
+Keep brush	沿用筆刷
+Keep bump layer	保留凹凸貼圖圖層
+Keep canvas aspect ratio	保持畫布長寬比
+Keep colors	維持顏色
+Keep component 1	保留色彩要素 1
+Keep component 2	保留色彩要素 2
+Keep component 3	保留色彩要素 3
+Keep editing	繼續編輯
+Keep empty space around imported layers	保留匯入圖層周圍的空白
+Keep image's values	保留影像的數值
+Keep knees	保留折點
+Keep original	保留原來的影像
+Keep original surroundings	維持原始四周
+Keep record of used files	記錄使用過的檔案
+Keep sign	保留正負號
+Keep the embedded profile	保留內嵌描述檔
+Keep the first value	保留第一個數值
+Kerning (pt)	字距(pt)
+Keyboard Shortcuts	鍵盤快捷鍵
+Keyframe distance	關鍵影格間距
+Keywords	關鍵字
+Krita palette	Krita 調色盤
+LCh Chroma	LCh 彩度
+LCh Hue	LCh 色相
+LCh Lightness	LCh 亮度
+Labels	標籤
+Landscape	橫向
+Language	語言
+Laplace	拉普拉斯
+Large	大
+Large 3x3	大型 3x3
+Large staggered	大型交錯
+Last	最後一個
+Layer	圖層
+Layer Attributes	圖層特性
+Layer Group {}	圖層群組 {}
+Layer Mask Options	圖層遮罩選項
+Layer Sets	圖層集合
+Layer above	上方圖層
+Layer below	下方圖層
+Layer boundary size	圖層邊界尺寸
+Layer height	圖層高度
+Layer mode	圖層模式
+Layer mode: next	圖層模式:下一個
+Layer mode: previous	圖層模式:上一個
+Layer name	圖層名稱
+Layer opacity: decrease	圖層不透明度:減少
+Layer opacity: decrease by 10	圖層不透明度:減少 10
+Layer opacity: increase	圖層不透明度:增加
+Layer opacity: increase by 10	圖層不透明度:增加 10
+Layer position	圖層位置
+Layer preview size	圖層預覽大小
+Layer sets	圖層集合
+Layer text	圖層文字
+Layer to Image Size	讓圖層符合影像尺寸
+Layer to bottom	圖層移到最下層
+Layer to image size	讓圖層符合影像尺寸
+Layer to top	圖層移到最上層
+Layer width	圖層寬度
+Layer {}	圖層 {}
+Layers	圖層
+Layers as pages	圖層作為分頁
+Layout	版面配置
+Leading	前導
+Left	左邊
+Left (pt)	左(pt)
+Left color	左邊顏色
+Left edge	左緣
+Left face	左面
+Left from FG	左端取前景色
+Left type	左端類型
+Legacy	舊式
+Length	長度
+Lens	鏡頭
+Lens Blur	鏡頭模糊
+Lens Distortion	鏡頭畸變
+Lens Flare	鏡頭耀斑
+Lens refraction index	鏡片折射率
+Letter spacing	字母間距
+Level (0 uniform, 1 low, 2 high)	等級(0 均勻,1 低,2 高)
+Levels	色階
+License: GPL-3.0-or-later	授權:GPL-3.0-or-later
+Light	淺色
+Light 1	光源 1
+Light 2	光源 2
+Light adaptation	光線適應
+Light and Shadow	光影
+Light check color	棋盤格中的淺色
+Light checks	淺色棋盤格
+Light color	光線顏色
+Light direction	光線方向
+Light position	光源位置
+Light source	光源
+Light type	光源類型
+Light {} {}	光源 {} {}
+Lighting Effects	打光效果
+Lightness	亮度
+Lightness (HSL)	亮度 (HSL)
+Lightness (LAB)	亮度 (LAB)
+Limit exposure	限制曝光
+Limit line width	限制線條寬度
+Line	線條
+Line art	線稿
+Line art detection threshold	線稿偵測閾值
+Line height	線條高度
+Line reversion threshold	直線回復門檻
+Line spacing	格線間距
+Line threshold	直線門檻
+Line width	線條寬度
+Linear	線性
+Linear Invert	線性反轉
+Linear Motion Blur	線性動態模糊
+Linear RGB	線性 RGB
+Linear Sinusoid	線性正弦波
+Linear light	線性光
+Linear mask	線性遮罩
+Linear output	線性輸出
+Lines	直線
+Link	連結
+Link {} to brush	{}跟隨筆刷
+Lissajous	利薩如曲線
+List	清單
+Little Planet	小小星球
+Lizard	蜥蜴
+LoHalo	低光暈
+Local frame	區域座標
+Location	位置
+Lock	鎖定
+Lock alpha channel	鎖定 Alpha 色版
+Lock and color tag	鎖定與顏色標籤
+Lock angles	鎖定角度
+Lock brush to view	鎖定筆刷到檢視畫面
+Lock patterns	鎖定圖樣
+Lock periods	鎖定週期
+Lock pixels	鎖定像素
+Lock position	鎖定位置
+Lock position and size	鎖定位置和大小
+Lock radius to view	半徑固定於畫面
+Lock strokes	鎖定筆畫
+Lock to view	固定於畫面
+Lock visibility	鎖定可見性
+Lock/Unlock Channel	鎖定/解除鎖定色版
+Lock/Unlock Path	鎖定/解除鎖定路徑
+Log	對數
+Logarithmic	對數
+Long Shadow	長陰影
+Long dashes	長虛線
+Long staggered	長交錯
+Loop	循環
+Loop forever	不斷循環
+Lossless	無損
+Low	低
+Low bleed	低滲色
+Low input	低輸入
+Low limit	下限
+Low output	低輸出
+Low threshold	低閾值
+Lower	下移
+Lower Channel	降低色版
+Lower Channel to Bottom	將色版降低到最下層
+Lower Path	降低路徑
+Lower Path to Bottom	降低路徑到最下層
+Lower curve	下曲線
+Lower curve, left	下曲線,左
+Lower curve, middle	下曲線,中
+Lower curve, right	下曲線,右
+Lower layer	降低圖層
+Lower left	左下角
+Lower right	右下角
+Lower threshold	低閾值
+Lum	亮度
+Luma	視亮度
+Luminance	輝度
+Luminosity threshold	光度閾值
+MLS weights	MLS 權重
+MLS weights alpha	MLS 權重 Alpha
+Magenta	洋紅
+Magenta-Green	洋紅色-綠色
+Magic wand	魔術棒
+Magnitude	程度
+Main	主要
+Make transparent	轉成透明
+Mandala	曼陀羅
+Manhattan	曼哈頓
+Manual address	手冊網址
+Manual closure in fill layer	手動在填充圖層中閉合
+Map	映射
+Map Object	映射物件
+Map backwards	反向映射
+Map from top	從上方映射
+Map to	映射到
+Marble	大理石紋
+Marching ants step (ms)	行進虛線間隔(毫秒)
+Margin (px)	邊距 (px)
+Mark out of gamut colors	標記超出色域的色彩
+Mask	遮罩
+Mask radius	遮罩半徑
+Mask to Selection	遮罩轉為選取區
+Mask to selection	遮罩轉為選取區
+Masked areas	遮住的區域
+Master	主要
+Matrix	矩陣
+Matting Global	全域前景去背
+Matting Levin	Levin 前景去背
+Max (x+d, -), (0.5 < x)	Max (x+d, -)，(0.5 < x)
+Max (x+d, -), (x < 0.5)	Max (x+d, -)，(x < 0.5)
+Max (x-d, -), (0.5 < x)	Max (x-d, -)，(0.5 < x)
+Max (x-d, -), (x < 0.5)	Max (x-d, -)，(x < 0.5)
+Max depth	最大深度
+Max strokes X	X 軸最大筆畫數
+Max strokes Y	Y 軸最大筆畫數
+Max. delta	最大差異 (delta)
+Maximum colors	最多顏色數
+Maximum gap length	最大間隙長度
+Maximum growing size	最大成長大小
+Maximum height	最大高度
+Maximum size	大小上限
+Maximum undo memory (MB)	復原記憶體上限(MB)
+Maximum value	最大值
+Maze	迷宮
+Mean Curvature Blur	平均值曲線模糊
+Measure	測量
+Median	中間值
+Median Blur	中位數模糊
+Medium	中
+Medium dashes	中虛線
+Memory available	可用記憶體
+Memory size	記憶體大小
+Memory used	已用記憶體
+Merge	合併
+Merge Down	向下合併
+Merge Filters	合併濾鏡
+Merge Layer Group	合併圖層群組
+Merge Layers	合併圖層
+Merge Visible Layers	合併可見圖層
+Merge Visible Paths	合併可見路徑
+Merge down	向下合併
+Merge filter	合併濾鏡
+Merge filters	合併濾鏡
+Merge imported paths	合併匯入的路徑
+Merge layer group	合併圖層群組
+Merge palette	合併色盤
+Merge visible	合併可見項目
+Merge visible layers	合併可見圖層
+Merge with	合併到
+Merge within active group only	只在作用中群組內合併
+Merge within all groups	在所有群組內合併
+Merged	已合併
+Metadata	中介資料
+Metallic	金屬質感
+Metric	度量
+Microsoft Windows animated cursor	Microsoft Windows 動畫游標
+Microsoft Windows cursor	Microsoft Windows 游標
+Microsoft Windows icon	Microsoft Windows 圖示
+Mid-tone checks	中間色棋盤格
+Middle	中央
+Middle button drag	中鍵拖曳
+Middle gray (CIELAB)	中灰色 (CIELAB)
+Middle to peaks	中間往兩端
+Midpoint	中點
+Midpoint (relative)	中點（相對）
+Midtones	中間色區
+Millimeters	公釐
+Min (x+d, -), (0.5 < x)	Min (x+d, -)，(0.5 < x)
+Min (x+d, -), (x < 0.5)	Min (x+d, -)， (x < 0.5)
+Min (x-d, -), (0.5 < x)	Min (x-d, -)，(0.5 < x)
+Min (x-d, -), (x < 0.5)	Min (x-d, -)，(x < 0.5)
+Minimize output size	最小化輸出大小
+Minimum size	大小下限
+Minimum undo levels	最少復原次數
+Minimum value	最小值
+Mirror rotation	鏡像旋轉
+Mirrors	鏡像
+Missing magic header.	缺乏檔案識別用魔法標頭。
+Miter	直角
+Miter limit	接角限制
+Mode	模式
+Model	模型
+Modify Perspective	修改透視法
+Modify active gradient	修改作用中的漸層
+Monitor profile	螢幕描述檔
+Monitor profile: built-in sRGB	螢幕描述檔:內建 sRGB
+Monitor resolution (ppi)	螢幕解析度(ppi)
+Mono Mixer	單色版混合器
+More black	偏黑
+More opaque	更不透明
+More transparent	更透明
+More white	偏白
+Morph	型態變化
+Mosaic	馬賽克效果
+Motion only	僅移動
+Mottle	斑點
+Mouse	滑鼠
+Move	移動
+Move Channel	移動色版
+Move Guide	移動參考線
+Move Guides	移動參考線
+Move Layer	移動圖層
+Move Layers	移動圖層
+Move Path	移動路徑
+Move Sample Point	移動取樣點
+Move Selection	移動選取範圍
+Move Text Layer	移動文字圖層
+Move down	向下移
+Move pixels	移動像素
+Move rate	移動比率
+Move start here	起點移到這裡
+Move the active layer	移動作用中圖層
+Move up	向上移
+Moving gear teeth	動齒輪齒數
+Multiply gradient (0,1)	乘以漸層 (0,1)
+Multiply random value (0,1)	乘以隨機值(0,1)
+Multiply random value (0,2)	乘以隨機值(0,2)
+My Brush	我的筆刷
+My Pattern	我的圖樣
+My Settings	我的設定
+MyPaint Brush	MyPaint 筆刷
+MyPaint Brushes	MyPaint 筆刷
+N-Point Deformation	N 點變形
+NL Filter	非線性濾鏡
+Name	名稱
+Native	原生
+Natural color	自然色
+Navigation	導覽
+Navigation preview size	導覽視窗的預覽圖尺寸
+Nearest	最接近
+Neighborhood	鄰近區域
+Neon	霓虹
+New	新增
+New Channel	新增色版
+New Guides from Rule	依構圖法則新增參考線
+New Image	新增影像
+New Layer	新增圖層
+New Path	新增路徑
+New brush	新增筆刷
+New from Visible	從可見部分新增
+New from template	從範本新增
+New from visible	從可見部分新增
+New guides from rule	依構圖法則新增參考線
+New height	新高度
+New horizontal guide	新增水平參考線
+New horizontal guide (%)	新增水平參考線(%)
+New image	新增影像
+New layer	新增圖層
+New layer group	新增圖層群組
+New seed	新增種子
+New vector layer	新增向量圖層
+New vertical guide	新增垂直參考線
+New vertical guide (%)	新增垂直參考線(%)
+New width	新寬度
+Newsprint	報紙印刷
+Next	下一個
+Next brush	下一個筆刷
+Next gradient	下一個漸層
+Next image	下一張影像
+Next pattern	下一個圖樣
+Next tip	下一個祕訣
+Nib	筆尖
+No action	沒有動作
+No active drawables.	沒有作用中的可繪物件。
+No active layer	沒有作用中圖層
+No colormap entry is selected	沒有選取色表項目
+No colour is selected	沒有選取顏色
+No erasing effect	無擦除效果
+No filter	不使用濾鏡
+No filter has been applied yet	尚未套用任何濾鏡
+No guides	沒有參考線
+No layer matches	沒有符合的圖層
+No light	無光源
+No link layer is selected	沒有選取連結圖層
+No patterns available for use with this tool.	沒有圖樣可配合此工具使用。
+No selection to base guides on. Make a selection first!	沒有可依據的選取區。請先建立選取區!
+No stroke events selected.	未選取描畫事件。
+No text or link layer is selected	沒有選取文字或連結圖層
+No warp to erase.	沒有能擦除的彎曲。
+No warp to smooth.	沒有能平滑化的彎曲。
+NoHalo	無光暈
+Noise	雜訊
+Noise Reduction	降低雜訊
+Noise magnitude	雜訊幅度
+Non-linear	非線性
+Non-linear components	非線性色彩要素
+Non-raster layers must be rasterized (Layer > Rasterize).	非點陣圖層必須先點陣化(圖層 > 點陣化)。
+None	無
+None (extend)	無（延伸）
+Normal	一般
+Normal (Forward)	一般（前方）
+Normal Map	法線貼圖
+Normal dots	一般點線
+Normalize	歸一化
+Not a GIMP brush file.	不是 GIMP 筆刷檔。
+Not enough layers to align.	可對齊的圖層不足。
+Nothing to crop.	沒有可裁切的地方。
+Number of colors	顏色數目
+Number of intensities	強度數量
+Number of lines	格線數
+Number of repeats	重複次數
+Number of segments	區段數目
+Number of spokes	輻射數量
+OK	確定
+OS/2 Huffman compressed BMP files are not supported	不支援 OS/2 Huffman 壓縮的 BMP 檔
+Octagons	八邊形
+Odd fields	奇數圖場
+Offset	位移
+Offset Layer	圖層偏移
+Offset Palette	偏移調色盤
+Offset X	偏移 X
+Offset X 2	X 位移 2
+Offset X 3	X 位移 3
+Offset Y	偏移 Y
+Offset Y 2	Y 位移 2
+Offset Y 3	Y 位移 3
+Offset Z	Z 位移
+Offset angle	偏移角度
+Offset, fill with background	位移,以背景色填滿
+Offset, make transparent	位移,留透明
+Offset, wrap around	位移,環繞
+Oilify	油畫化
+Old Photo	舊照片
+Omit hidden layers	略過隱藏圖層
+On color	依顏色
+Only a closed stroke has a start to move.	只有封閉筆畫可以移動起點。
+Only color	只有顏色
+Only generated brushes can be duplicated	只有產生式筆刷可以複製
+Only patterns (.pat), gradients (.ggr) and palettes (.gpl, .pal, .act, .aco, .acb, .ase, .css, .sbz) can be imported	只能匯入圖樣(.pat)、漸層(.ggr)與色盤(.gpl、.pal、.act、.aco、.acb、.ase、.css、.sbz)
+Opacity	不透明度
+Opacity %	不透明度 %
+Opacity (%)	不透明度(%)
+Opacity stops	不透明度停駐點
+Opacity threshold	不透明閾值
+Open	開啟
+Open Gfig	開啟 Gfig
+Open Image Map	開啟影像地圖
+Open Location	開啟位置
+Open Recent	開啟最近
+Open Text File	開啟文字檔案
+Open as Layers	開啟作為圖層
+Open as Link Layer	開啟作為連結圖層
+Open as image	開啟為影像
+Open as layers	開啟為圖層
+Open as link layer	開啟作為連結圖層
+Open cancelled	已取消開啟
+Open failed: {}	開啟失敗:{}
+Open failed: {}: {}	開啟失敗:{}:{}
+Open image	開啟影像
+Open text file	開啟文字檔案
+OpenEXR files cannot be written	無法寫入 OpenEXR 檔
+OpenEXR image	OpenEXR 影像
+OpenRaster image	OpenRaster 影像
+Opened {}	已開啟 {}
+Opening	開啟中
+Opening an image with a color profile	開啟含色彩描述檔的影像時
+Opening {}	正在開啟 {}
+Optimal estimation	最佳估計
+Optimize	最佳化
+Optimize (Difference)	最佳化（取畫面差異）
+Optimize (for GIF)	最佳化（適用 GIF）
+Optimize palette	最佳化色盤
+Options	選項
+Orange	橙色
+Order	順序
+Orientation	方向
+Orientation (0 horizontal, 1 vertical)	方向(0 水平,1 垂直)
+Original	原來
+Original intensity	原始強度
+Original temperature	原始色溫
+Other dialog	改用另一個對話框
+Out of gamut color (R, G, B)	超出色域顏色(R, G, B)
+Outer	向外
+Outline	外框
+Outlined	外框
+Outlined and filled	外框並填充
+Output	輸出
+Output high	輸出高值
+Output low	輸出低值
+Output mode	輸出模式
+Overlap	重疊
+Overlay	覆疊
+Overwrite	覆寫
+PAM image	PAM 影像
+PBM image	PBM 影像
+PCX images are limited to 65535 pixels per side	PCX 影像每邊最多 65535 像素
+PGM image	PGM 影像
+PNG image	PNG 影像
+PPM image	PPM 影像
+Padding	內距
+Padding Color	補白顏色
+Page	頁面
+Page Curl	頁角捲曲
+Page Curl Clear	頁面捲曲清除
+Page Curl Layer	頁面捲曲圖層
+Page Setup	頁面設定
+Page curl	頁角捲曲
+Page {}	第 {} 頁
+Paint	繪圖
+Paint Stroke	繪製筆畫
+Paint tool	繪圖工具
+Paintbrush	畫筆
+Pairs	配對
+Palette	調色盤
+Palette Map	調色盤映射
+Palette name	調色盤名稱
+Palettes	色盤
+Palettize	調色盤化
+Pan	平移
+Pan view	平移檢視畫面
+Panorama Projection	全景投影
+Paper	紙張
+Paper Tile	切塊紙張
+Paper relief	紙張浮雕
+Paper scale	紙張比例
+Pass through	穿透
+Paste	貼上
+Paste In Place	原位置貼上
+Paste Into Selection	貼入選取區
+Paste Into Selection In Place	原位置貼入選取區
+Paste Named	貼上命名內容
+Paste as New Brush	貼上作為新筆刷
+Paste as New Image	貼為新影像
+Paste as New Layer	貼上為新圖層
+Paste as New Pattern	貼上作為新圖樣
+Paste below	貼在下方
+Paste failed: {}	貼上失敗:{}
+Pasted Layer	貼上的圖層
+Path	路徑
+Path Visibility	路徑可見度
+Path menu	路徑選單
+Path name	路徑名稱
+Path to Selection	路徑轉為選取範圍
+Path visibility	路徑可見度
+Paths	路徑
+Pattern	圖樣
+Pattern name	圖樣名稱
+Pattern rotation	圖樣旋轉
+Patterns	圖樣
+Pause	暫停
+Pen	筆
+Pen eraser	筆尾橡皮擦
+Pencil	鉛筆
+Percent	百分比
+Percent black	黑色百分比
+Percent white	白色百分比
+Percentile	百分位數
+Perceptual	感知轉換
+Perceptual (sRGB)	感知式 (sRGB)
+Perceptual RGB	感知 RGB
+Period	週期
+Period X	X 週期
+Period Y	Y 週期
+Periodically	週期性套用
+Perlin Noise	培林噪訊
+Perspective	透視法
+Perspective Clone	透視法仿製
+Perspective Shadow	透視陰影
+Phase X	X 相位
+Phase Y	Y 相位
+Phase shift	相位差
+Phone	手機
+Phong	裴祥風著色法
+Photo	照片
+Photocopy	影印
+Photoshop image	Photoshop 影像
+Photoshop large document	Photoshop 大型文件
+Picas	派卡
+Pick	挑選
+Pick at least three layers to distribute.	至少選三個圖層才能分佈。
+Pick center	挑選中心
+Pick color	挑選顏色
+Pick left color	挑選左端顏色
+Pick only	只挑選顏色
+Pick opaque	挑選不透明
+Pick right color	挑選右端顏色
+Pick stop color	挑選停駐點顏色
+Pick target	挑選目標
+Pick transparent	挑選透明
+Picked object	點選的物件
+Picture	圖片
+Pigment	顏料
+Pigment mixing	顏料混色
+Pinch	擠捏
+Pipeline	管線
+Pivot	支點
+Pixel	像素
+Pixel format	像素格式
+Pixelize	像素化
+Pixels	像素
+Pixels per unit	每單位像素
+Placement	筆畫位置
+Plane	平面
+Plasma	電漿
+Play	播放
+Playback	播放
+Playback failed: {}	播放失敗:{}
+Please add some warp strokes first.	請先加入一些彎曲筆畫。
+Plug-ins	外掛插件
+Point	點
+Point light	點光源
+Pointer	指標
+Pointer color mode	游標顏色模式
+Points	磅點
+Polar	極線
+Polar Coordinates	極座標
+Polarization	偏振
+Polished	拋光
+Polygon	多邊形
+Polygon-Star	多邊形-星形
+Polygonal	多邊形
+Portable Document Format	可攜式文件格式
+Portrait	直向
+Position	位置
+Position %	位置 %
+Positioned	定位法
+Posterization levels	色調分離階數
+Posterize	色調分離
+Posterize levels	色調分離程度
+Precision	精準度
+Preferences	偏好設定
+Preferences > Dialog Defaults sets what New Layer and Merge start with.	「偏好設定 > 對話框預設值」決定新增圖層與合併的起始值。
+Preserve luminosity	保留光度
+Presets	預設集
+Press ENTER to commit the transform	按下 Enter 鍵來送出變換
+Press Enter to convert to a selection	按 Enter 來轉換為選取區域
+Press a key	請按下按鍵
+Pressure	壓力
+Pressure Opacity	壓力控制不透明度
+Pressure Size	壓力控制大小
+Preview	預覽
+Preview color	預覽顏色
+Preview mode	預覽模式
+Previous	上一個
+Previous brush	上一個筆刷
+Previous gradient	上一個漸層
+Previous image	上一張影像
+Previous pattern	上一個圖樣
+Previous tip	上一個祕訣
+Prewitt compass	Prewitt 羅盤
+Prim's algorithm	普林演算法
+Print	列印
+Print Size	列印尺寸
+Print size	列印尺寸
+Probability	機率
+Profile	描述檔
+Progressive	漸進式
+Promote imported images to floating point precision	將匯入的影像升級到浮點數精準度
+Propagating alpha channel	傳播 alpha 色版
+Propagating rate	傳播率
+Propagating value channel	傳播明度色版
+Proportion	比例
+Protanopia	紅色盲
+QOI image	QOI 影像
+Quality	品質
+Quick Mask	快速遮罩
+Quick Mask Marks	快速遮罩標示
+Quit	結束
+RGB (linear)	RGB（線性）
+RGB (perceptual)	RGB（感知）
+RGB Noise	RGB 雜訊
+RGB color	RGB 顏色
+Radial	放射旋轉
+Radial gamma	徑向 Gamma
+Radius	半徑
+Radius (%)	半徑(%)
+Radius 1	半徑 1
+Radius 2	半徑 2
+Raise	上移
+Raise Channel	提升色版
+Raise Channel to Top	將色版提升到最上層
+Raise Path	提升路徑
+Raise Path to Top	提升路徑到最上層
+Raise layer	提升圖層
+Random	隨機
+Random (covariant)	隨機(協變)
+Random from seed	依種子隨機
+Random from seed (shared)	依種子隨機(共用)
+Random hue	隨機色相
+Random saturation	隨機飽和度
+Random seed	隨機數種子
+Random shared	隨機，共享
+Random, channel independent	隨機,各色版獨立
+Randomization (%)	隨機程度(%)
+Range	範圍
+Rank	排名
+Rasterize	柵格化
+Rasterize Layers	柵格化圖層
+Rate	速率
+Raw	原生 Raw
+Raw image data	原生 Raw 影像資料
+Re-Show Last	重新顯示上一個濾鏡
+Read the manual	閱讀手冊
+Read when the program starts.	啟動時讀取。
+Reading the profile failed: {}: {}	讀取描述檔失敗:{}:{}
+Readjust	重新調整
+Real-time preview	即時預覽
+Really clear the image's undo history?	確定要清除影像的復原紀錄?
+Rearrange Colormap	重新排列顏色映射表
+Recently Used	最近使用
+Recompose	重組
+Recompose failed: {}	重新組合失敗:{}
+Rectangle	矩形
+Rectangle Select	矩形選取
+Rectangle select	矩形選取
+Recursive Transform	遞迴變換
+Recursive adaptive	遞迴自適應
+Recursive median	遞迴中值
+Red	紅色
+Red Eye Removal	消除紅眼
+Red channel	紅色色版
+Red channel multiplier	紅色色版倍率
+Red contours	紅色等高線
+Red frequency	紅色頻率
+Red levels	紅色色階
+Red sharp edges	紅色銳利邊緣
+Red threshold	紅色閾值
+Redistribute handles	重新分配控制點
+Redo	重做
+Redo steps	重做步驟
+Reduce luminance	減低輝度
+Reduce saturation	減低飽和度
+Reference	參照
+Refinement scale	細分層級
+Reflect	鏡像反射
+Refresh	重新整理
+Region	範圍
+Regions size	區域大小
+Registered	行距皆相等
+Relative colorimetric	相對色度轉換
+Relative distance of horizon	水平相對距離
+Relative length of shadow	陰影相對長度
+Relative to	相對於
+Reload Linked Layer	重新載入連結圖層
+Reload linked layer	重新載入連結圖層
+Remove	移除
+Remove Alpha Channel	移除 Alpha 色版
+Remove Backdrop	移除背景
+Remove Filter	移除濾鏡
+Remove Guide	移除參考線
+Remove Guides	移除參考線
+Remove Holes	移除孔洞
+Remove Layer	移除圖層
+Remove Layers	移除圖層
+Remove Sample Point	移除取樣點
+Remove all guides	移除所有參考線
+Remove alpha channel	移除 Alpha 色版
+Remove color	移除顏色
+Remove holes	移除孔洞
+Remove sample point	移除取樣點
+Remove unused and duplicate colors	移除未使用與重複的顏色
+Rename	重新命名
+Rename Channel	更改色版名稱
+Rename Layer	更改圖層名稱
+Rename Path	更改路徑名稱
+Rename Tool Preset	重新命名工具預設
+Render	算繪
+Render font map	算繪字型對應圖
+Rendering intent	顯色對應目標
+Reorder Filter	重新編排濾鏡次序
+Repeat	重複
+Repeat Last	重複上一個濾鏡
+Replace	取代
+Replace color	取代顏色
+Replicate	自我複製
+Resampling method	重新取樣方法
+Rescan	重新掃描
+Reset	重設
+Reset Channel	重設色版
+Reset all	全部重設
+Reset all Filters	重設所有濾鏡
+Reset flip and rotate	重設翻轉與旋轉
+Reset range	重設範圍
+Reset to brush values	重設為筆刷值
+Reset to defaults	回復預設值
+Reshape Text Layer	調整文字圖層形狀
+Residual	殘餘
+Resize Image	調整影像大小
+Resize Layer	調整圖層大小
+Resize canvas	調整畫布大小
+Resize layer	調整圖層大小
+Resize layers	調整圖層大小
+Resize layers to selection	調整圖層為選取範圍尺寸
+Resize text layers	調整文字圖層大小
+Resize window on zoom	遠近縮放影像時調整視窗尺寸
+Resize {} layers	重設 {} 個圖層大小
+Resolution	解析度
+Resolution (ppi)	解析度(ppi)
+Resolution X	解析度 X
+Resolution Y	Y 解析度
+Resolution unit	解析度單位
+Resource view	資源檢視方式
+Resources	資源
+Response Curve: {}	回應曲線:{}
+Response curve	回應曲線
+Restart interval (MCU rows)	重啟間隔(MCU 列)
+Restart to apply	重新啟動後生效
+Result rotation	結果旋轉
+Retouch	修飾
+Return commits, Escape cancels, Backspace re-opens shape	Enter 送出、Escape 為取消、Backspace 重新開啟形狀
+Return commits, Escape cancels, Backspace removes last segment	Enter 送出、Escape 取消、Backspace 移除上一個區段
+Reverse	反向
+Reverse Layer Order	反轉圖層順序
+Reverse Order	反轉順序
+Reverse fade	反轉淡出
+Reverse gradient	反轉漸層
+Reverse layer order	反轉圖層順序
+Reverse order	反轉順序
+Reverse stroke	反轉筆畫
+Reversed gradient	反轉的漸層
+Revert	回復
+Revert Image	回復影像
+Revert Rasterize	反轉柵格化
+Revert and discard unsaved changes?	還原並捨棄未儲存的變更?
+Revert cancelled	已取消還原
+Revert cancelled: the image was closed	影像已關閉,取消還原
+Revert failed: {}	還原失敗:{}
+Revert zoom	還原縮放
+Reverted to {}	已還原至 {}
+Reverting to {}	正在還原至 {}
+Rewind	倒回
+Right	右邊
+Right color	右邊顏色
+Right edge	右緣
+Right face	右面
+Right from FG	右端取前景色
+Right type	右端類型
+Right-drag pans the image; the wheel zooms at the pointer.	按住右鍵拖曳可平移影像;滾輪以游標為中心縮放。
+Rigidity	剛性
+Ripple	漣漪
+Rotate	旋轉
+Rotate 15° clockwise	順時針旋轉 15°
+Rotate 15° counter-clockwise	逆時針旋轉 15°
+Rotate 180°	旋轉 180°
+Rotate 90° clockwise	順時針旋轉 90°
+Rotate 90° counter-clockwise	逆時針旋轉 90°
+Rotate Colors	旋轉顏色
+Rotate Drawables	旋轉可繪物件
+Rotate Image	旋轉影像
+Rotate Image 180°	影像旋轉 180°
+Rotate Image 90° clockwise	影像順時針旋轉 90°
+Rotate Image 90° counter-clockwise	影像逆時針旋轉 90°
+Rotate Layer	旋轉圖層
+Rotate Layer 180°	圖層旋轉 180°
+Rotate Layer 90° clockwise	圖層順時針旋轉 90°
+Rotate Layer 90° counter-clockwise	圖層逆時針旋轉 90°
+Rotate left	向左旋轉
+Rotate right	向右旋轉
+Rotate to upright (EXIF orientation)	轉正(EXIF 方向)
+Rotate view	旋轉檢視
+Rotated	旋轉後
+Rotation	旋轉
+Rotation 2	旋轉 2
+Rotation 3	旋轉 3
+Rotation angle	旋轉角度
+Rotation order	旋轉順序
+Rough tile surface	粗糙區塊表面
+Round	圓端
+Round Corners	圓角化
+Round selection	圓角選取區
+Rounded Rectangle	圓角矩形
+Rounded Rectangle Select	圓角矩形選取
+Rounded corners	圓角
+Rounded rectangle select	圓角矩形選取
+Rows	列
+Rule of fifths	五分法
+Rule of thirds	三分法
+Run-length encoding	RLE 編碼
+SVG files cannot be written	無法寫入 SVG 檔
+SVG image	SVG 影像
+Sample	樣本
+Sample Colorize	樣本著色
+Sample Colorize failed: {}	取樣上色失敗:{}
+Sample Points	取樣點
+Sample average	取樣均值
+Sample colors	取樣顏色
+Sample density	取樣密度
+Sample merged	取樣合併
+Sample point mode	取樣點模式
+Samples	樣本
+Sans	無襯線
+Saturation	飽和度
+Saturation (HSL)	飽和度 (HSL)
+Saturation and brightness	飽和度與亮度
+Save	儲存
+Save As	另存新檔
+Save CERN	儲存 CERN
+Save CSIM	儲存 CSIM
+Save Color Profile	儲存色彩描述檔
+Save Error Log	儲存錯誤紀錄
+Save Gfig	儲存 Gfig
+Save Gradient as CSS	將漸層儲存為 CSS
+Save Gradient as POV-Ray	另儲存漸層為 POV-Ray
+Save Image Map	儲存影像地圖
+Save Layer Set	儲存圖層集合
+Save NCSA	儲存 NCSA
+Save Settings	儲存設定
+Save Template	儲存範本
+Save a Copy	儲存到副本
+Save and close	儲存後關閉
+Save as CSS	另存為 CSS
+Save as POV-Ray	另儲存為 POV-Ray
+Save as XCF	另存為 XCF
+Save background color	儲存背景顏色
+Save color profile to file	儲存色彩描述檔到檔案
+Save color values from transparent pixels	儲存來自透明像素的顏色值
+Save creation time	儲存建立時間
+Save failed: {}	儲存失敗:{}
+Save gradient	儲存漸層
+Save layers	儲存圖層
+Save resolution	儲存解析度
+Save selection as set	將選取存為集合
+Save to Channel	儲存到色版
+Saved	已儲存
+Saved {}	已儲存 {}
+Saving	儲存中
+Saving a copy	儲存副本中
+Saving the profile failed: {}	儲存描述檔失敗:{}
+Sawtooth	鋸齒
+Sawtooth wave	鋸齒波
+Scale	縮放
+Scale 1	比例 1
+Scale 2	比例 2
+Scale Image	縮放影像
+Scale Layer	縮放圖層
+Scale X	比例 X
+Scale Y	比例 Y
+Scale around pivot	以軸心縮放
+Scale division	刻度分割
+Scale hue by	色相縮放係數
+Scale image	縮放影像
+Scale imported paths to fit the image	匯入的路徑縮放至影像大小
+Scale layer	縮放圖層
+Scale value by	明度縮放係數
+Scale {}	縮放 {}
+Scales	推桿
+Scaling	縮放
+Scaling image	正在縮放影像
+Scaling layer	正在縮放圖層
+Scattering	散射
+Scissors	剪刀
+Scissors Select	剪刀選取
+Screenshot	螢幕擷圖
+Screenshot failed: {}	螢幕擷取失敗:{}
+Scroll canvas down	畫布向下捲動
+Scroll canvas left	畫布向左捲動
+Scroll canvas right	畫布向右捲動
+Scroll canvas up	畫布向上捲動
+Seamless Clone	無縫仿製
+Search and Run a Command	搜尋並執行命令
+Search and run a command	搜尋並執行命令
+Search depth	搜尋深度
+Search shortcuts	搜尋快速鍵
+Select	選取
+Select All	全選
+Select Channel	選取色版
+Select Layer	選取圖層
+Select Layers by Name (text, glob:, regex:)	依名稱選取圖層(文字、glob:、regex:)
+Select None	不選取
+Select Path	選取路徑
+Select an anchor of the stroke first.	請先選取筆畫上的一個節點。
+Select bottom layer	選取最下層圖層
+Select by	選取依
+Select by Color	依顏色選取
+Select by Colormap entry	依色表項目選取
+Select by name	依名稱選取
+Select next layer	選取下一個圖層
+Select none	不選取
+Select only one layer	只能選一個圖層
+Select previous layer	選取上一個圖層
+Select top layer	選取最上層圖層
+Select transparent areas	選取透明區域
+Selected	已選取
+Selected areas	選取的區域
+Selected channel	選取的色版
+Selected layer	所選圖層
+Selected layers only	只有所選的圖層
+Selected pixels only	只有所選的像素
+Selection	選取範圍
+Selection Editor	選取範圍編輯器
+Selection Mask copy	選取遮罩副本
+Selection to Channel	選取區轉為色版
+Selection to Path	選取範圍轉為路徑
+Selective Gaussian Blur	選擇性高斯模糊
+Semi-Flatten	半整平
+Sensitivity	靈敏度
+Separate	分離
+Sepia	深褐色
+Set Colormap	設定顏色映射表
+Set Image Comment	設定影像註解
+Set Item Color Tag	設定項目顏色標籤
+Set Item Exclusive Visibility	設定項目唯獨可見性
+Set Layers Color Space	設定圖層色彩空間
+Set Layers Color Tag	設定圖層顏色標籤
+Set Layers Composite Mode	設定圖層合成模式
+Set Layers Lock	設定圖層鎖定
+Set Layers Mode	設定圖層模式
+Set Layers Opacity	設定圖層不透明度
+Set a source image first (Ctrl+click).	請先設定來源影像(Ctrl+點選)。
+Set foreground color	設定前景色
+Settings	設定
+Shade under curl	捲角下方陰影
+Shadow X offset	陰影水平偏移
+Shadow Y offset	陰影垂直偏移
+Shadow minus image	陰影減影像
+Shadow only	只有陰影
+Shadow plus image	陰影加影像
+Shadow weight (%)	陰影權重(%)
+Shadows	陰影
+Shadows color adjustment	陰影顏色調整
+Shadows-Highlights	陰影及亮部
+Shape	形狀
+Shape rotation	形狀旋轉
+Shaped (angular)	塑型（角度）
+Shaped (dimpled)	塑型（凹陷）
+Shaped (spherical)	塑型（球體）
+Sharpen	銳利化
+Sharpen Selection	銳利化選取範圍
+Sharpness	銳利度
+Shear	偏斜
+Shear X	X 傾斜
+Shear Y	Y 傾斜
+Shift	位移
+Shift X	位移 X
+Shift Y	位移 Y
+Shift direction	位移方向
+Shiny	光澤
+Short dashes	短虛線
+Show Brushes	顯示筆刷
+Show Gradients	顯示漸層
+Show Layers	顯示圖層
+Show Menubar	顯示選單列
+Show Patterns	顯示圖樣
+Show Toolbox	顯示工具箱
+Show active image	顯示作用中的影像
+Show all	顯示全部
+Show brush outline	顯示筆刷輪廓
+Show canvas boundary	顯示畫布邊界
+Show foreground and background color	顯示前景與背景色
+Show grid	顯示格線
+Show guides	顯示參考線
+Show help buttons in dialogs	在對話框顯示說明按鈕
+Show image preview	顯示影像預覽
+Show in File Manager	在檔案管理員中顯示
+Show in File Manager failed: {}	在檔案管理員顯示失敗:{}
+Show lattice	顯示網格
+Show layer boundary	顯示圖層邊界
+Show layer mask	顯示圖層遮罩
+Show mascot	顯示吉祥物
+Show menubar	顯示選單列
+Show rulers	顯示尺規
+Show sample points	顯示取樣點
+Show scrollbars	顯示捲軸條
+Show selection	顯示選取區
+Show statusbar	顯示狀態列
+Show the tool icon next to the pointer	在游標旁顯示工具圖示
+Show the welcome dialog at startup	啟動時顯示歡迎畫面
+Show this at startup	啟動時顯示
+Shrink	縮小
+Shrink Selection	縮小選取範圍
+Shrink area	縮小區域
+Shrink merged	縮小合併
+Shrink wrap	收縮視窗包覆
+Sides	邊數
+Similar colors	相似顏色
+Simple Linear Iterative Clustering	簡單線性迭代集群演算法
+Simplex Noise	單體雜訊
+Simulation profile	模擬用描述檔
+Sine	正弦
+Sinus	正弦
+Sinusoidal	正弦曲線
+Size	大小
+Size (pt)	大小(pt)
+Size X	大小 X
+Size Y	大小 Y
+Size fields accept arithmetic and units, such as 2in + 30px.	尺寸欄位可輸入算式與單位,例如 2in + 30px。
+Size in pixels	尺寸（像素）
+Size mode	尺寸模式
+Size ratio X	尺寸比率 X
+Size ratio Y	尺寸比率 Y
+Size sensitivity	大小靈敏度
+Size unit	大小單位
+Sizes	尺寸數
+Sketch	素描
+Slice Using Guides	使用參考線切割
+Slice using guides	使用參考線切割
+Slur	糊點
+Small	小
+Small Tiles	鋪小磚
+Smaller	縮小
+Smooth	平滑
+Smooth Palette	平滑色調色盤
+Smooth horizontally	水平平滑化
+Smooth samples	平滑取樣
+Smooth vertically	垂直平滑化
+Smooth warping	平滑彎曲
+Smoothing	平滑化
+Smudge	塗抹
+Snap to active path	貼齊作用中路徑
+Snap to bounding boxes	貼齊邊界方框
+Snap to canvas edges	貼齊畫布邊緣
+Snap to equidistance	貼齊等距點
+Snap to grid	貼齊格線
+Snap to guides	貼齊參考線
+Snapping	貼齊
+Snapping distance (px)	貼齊距離(px)
+Sobel	索貝爾
+Soft-proof	軟打樣
+Soft-proof profile	軟校樣描述檔
+Soft-proof profile: {}	軟打樣描述檔:{}
+Soft-proofing	軟校樣
+Soft-proofing (this image)	軟打樣(此影像)
+Softglow	柔和發光
+Softness	柔度
+Solid	純色
+Solid Noise	單一雜訊
+Solid color	單色
+Sort	排序
+Sort on Hue	依色相排序
+Sort on Saturation	依飽和度排序
+Sort on Value	依明度排序
+Sort palette	調色盤排序
+Source	來源
+Source 1	來源 1
+Source 2	來源 2
+Source clockwise	來源順時針
+Source from	來源起點
+Source height	來源高度
+Source to	來源終點
+Source width	來源寬度
+Space bar	空白鍵
+Spacing	間隔
+Spacing X	間隔 X
+Spacing Y	間隔 Y
+Sparkle	火花
+Sparse dots	稀疏點線
+Spatial filter radius	空間濾波半徑
+Spatial oversample	空間超取樣
+Spatial regularization	空間規則化
+Specular reflectivity	鏡面反射率
+Speed sensitivity	速度靈敏度
+Sphere	球體
+Sphere Designer	球體設計工具
+Sphere radius	球體半徑
+Spherical	球形
+Spherical (decreasing)	球弧（遞減）
+Spherical (increasing)	球弧（遞增）
+Spherize	球弧
+Spider	蜘蛛
+Spike angle (-1: random)	光芒角度(-1:隨機)
+Spike density	光芒密度
+Spike length	光芒長度
+Spike points	光芒數
+Spikes	尖端數
+Spin	旋轉
+Spiral	螺旋
+Spiral (ccw)	螺旋（逆）
+Spiral (cw)	螺旋（順）
+Splat	潑濺
+Split at midpoints	在中點分割
+Split uniformly	均勻分割
+Split view	分割檢視
+Sponge	海綿
+Spot radius	斑點半徑
+Spots	斑點
+Spread	擴散
+Spyro Layer	旋輪圖層
+Spyrogimp	Gimp 旋輪
+Spyrograph	旋輪線圖
+Square	方形
+Squares	方形
+Squeeze	擠壓
+Stabilizer	防手震
+Stack	堆疊
+Staggered	交錯
+Standard	標準
+Standard deviation	標準差
+Star	星形
+Start angle	起始角度
+Start offset	開始偏移
+Step	步進
+Stipples	點畫
+Stop color	停駐點顏色
+Stop color from FG	停駐點取前景色
+Storage tiles	儲存分塊
+Straighten	拉直
+Strength	強度
+Stress	STRESS 演算法
+Stretch Contrast	拉大對比度
+Stretch Contrast HSV	拉大對比 HSV
+Strike	刪除線
+Strikethrough	刪除線
+Striped	條紋
+Stripes	條紋
+Stroke	描邊
+Stroke Path	沿路徑畫線
+Stroke Selection	沿選取範圍描邊
+Stroke borders	描畫邊框
+Stroke color	描畫顏色
+Stroke density	筆畫密度
+Stroke selection with last values	用上次的數值沿著選取範圍描邊
+Stroke tool	描畫工具
+Stroke width	筆畫寬度
+Stroke with	筆畫方式
+Strong Redo	加強重做
+Strong Undo	加強復原
+Style	樣式
+Style (0 square, 1 curved)	樣式(0 方形,1 曲線)
+Subdivisions	細分
+Subsampling	色度抽樣
+Subscript	下標
+Subtract alpha from selection	從選取範圍去除 Alpha
+Subtract from Selection	從選取範圍刪去
+Subtract mask from selection	自選取區減去遮罩
+Supernova	超新星
+Superpixels color	超像素顏色
+Superpixels size	超像素大小
+Supersampling	超級取樣
+Superscript	上標
+Swap Colormap entries	交換色表項目
+Swap colors	交換顏色
+Swap to previous tool	切換到前一個工具
+Swap with	交換
+Swirl clockwise	順時針旋曲
+Swirl counter-clockwise	逆時針旋曲
+Switch layers: down	切換圖層:向下
+Switch layers: up	切換圖層:向上
+Switch to Move tool	切換到移動工具
+Symmetric Nearest Neighbor	對稱近鄰演算法
+Symmetry	對稱
+System	跟隨系統
+TGA images are limited to 65535 pixels per side	TGA 影像每邊最多 65535 像素
+TIFF image	TIFF 影像
+Tabs position	分頁位置
+Tangent surround	切線鄰域
+TarGA image	TarGA 影像
+Template	範本
+Template name	範本名稱
+Templates	範本
+Text	文字
+Text along Path	沿路徑彎繞文字
+Text font	文字字型
+Text size	文字大小
+Text to Path	文字轉換為路徑
+Texture	紋理
+Texture 1	紋理 1
+Texture 2	紋理 2
+Texture 3	紋理 3
+The active layer is locked or not visible	作用中圖層已鎖定或不可見
+The crop frame is empty.	裁切框是空的。
+The file is not text	檔案不是文字檔
+The first row of the image	影像的第一列
+The given filename cannot be used for exporting	給予的檔名無法用於匯出
+The given filename cannot be used for saving	給予的檔名無法用於儲存
+The gradient {} cannot be changed	漸層「{}」無法修改
+The image has an embedded color profile.	影像含有內嵌色彩描述檔。
+The image has no file yet	影像尚未存檔
+The image is too large	影像太大
+The image needs about {}.	影像大約需要 {}。
+The layer cannot be read.	無法讀取圖層。
+The layer does not use this colour	圖層沒有用到這個顏色
+The layer to merge down to is locked.	圖層向下合併的功能被鎖住。
+The layer's position is locked	圖層位置已鎖定
+The layers of this set are gone	這個集合的圖層已不存在
+The palette file has no colors	色盤檔沒有顏色
+The palette needs at least two colors	色盤至少要有兩個顏色
+The perspective cannot be inverted.	這個透視無法反算。
+The selected item is not visible.	所選的項目不可見。
+The selected item's pixels are locked.	所選的項目像素已鎖定。
+The selection does not intersect the layer	選取區與圖層沒有重疊
+The selection does not intersect the layer.	選取區與圖層沒有重疊。
+The source image cannot be read.	無法讀取來源影像。
+Theme	佈景主題
+There are no selected layers to crop.	沒有所選的圖層可以裁切。
+There are no visible layers to merge.	沒有可合併的可見圖層。
+There is no active layer	沒有作用中圖層
+There is no file to revert to	沒有可還原的檔案
+There is no image data in the clipboard to paste.	剪貼簿中沒有可貼上的影像資料。
+There is no imported file to overwrite	沒有可覆寫的匯入檔
+There is no path	沒有路徑
+There is no path to make a vector layer from.	沒有可建立向量圖層的路徑。
+There is no path to move.	沒有可移動的路徑。
+There is no selection	沒有選取區
+There is no selection to crop.	沒有可裁切的選取區。
+There is no selection to move.	沒有可移動的選取區。
+There is no such gradient	沒有這個漸層
+There is no such palette	沒有這個色盤
+There is no such pattern	沒有這個圖樣
+There is no visible layer to merge down to.	沒有可以向下合併的可見圖層。
+Thickness	厚度
+This brush is read-only	這支筆刷是唯讀的
+This gradient is read-only	這個漸層是唯讀的
+This is not a dynamics file	這不是動態檔
+This is not a valid gradient name	漸層名稱無效
+This is not a valid palette name	色盤名稱無效
+This is not a valid pattern name	圖樣名稱無效
+This palette is read-only	這個色盤是唯讀的
+This palette is read-only; create a new palette first	這個色盤是唯讀的,請先新增色盤
+This pattern is read-only	這個圖樣是唯讀的
+This resource has no file of its own	這個資源沒有自己的檔案
+Threshold	閾值
+Threshold Alpha	閾值 Alpha
+Threshold alpha	閾值 Alpha
+Threshold high	高閾值
+Threshold low	低閾值
+Tile	分塊
+Tile Seamless	無縫平鋪
+Tile color variation	區塊顏色變化
+Tile geometry	區塊幾何
+Tile height	區塊高度
+Tile image	拼貼影像
+Tile neatness	區塊整齊程度
+Tile saturation	區塊飽和度
+Tile size	區塊大小
+Tile source image	鋪排來源影像
+Tile spacing	區塊間隔
+Tile width	區塊寬度
+Tileable	可鋪排
+Tileable Blur	可鋪排式模糊
+Tiled	鋪排
+Tiles per side	每邊塊數
+Tiles to flip (0 all, 1 alternate)	要翻轉的磚塊(0 全部,1 交錯)
+Tiling	平鋪
+Tilt	傾斜
+Tilt Angle	傾斜角度
+Tilt angle	傾斜角度
+Tilt sensitivity	傾斜靈敏度
+Tip of the Day	每日提示
+Title	標題
+To	收件者
+To Path	轉為路徑
+To Path Options	轉為路徑選項
+To blue	藍色迄
+To bottom	往下
+To gradient	轉為漸層
+To green	綠色迄
+To left	往左
+To polar	轉為極座標
+To red	紅色迄
+To repeating gradient	轉為重複漸層
+To right	往右
+To top	往上
+Toggle Quick Mask	切換快速遮罩
+Toilet paper	衛生紙
+Tone Mapping	色調映射
+Tool	工具
+Tool Options	工具選項
+Tool Presets	工具預設集
+Tool angle: decrease	工具角度:減少
+Tool angle: increase	工具角度:增加
+Tool aspect ratio: decrease	工具長寬比:減少
+Tool aspect ratio: increase	工具長寬比:增加
+Tool defaults are read when a tool is first used.	工具預設值在工具第一次使用時讀取。
+Tool force: decrease	工具力量:減少
+Tool force: increase	工具力量:增加
+Tool hardness: decrease	工具硬度:減少
+Tool hardness: increase	工具硬度:增加
+Tool in group	組內工具
+Tool opacity: decrease	工具不透明度:減少
+Tool opacity: decrease by 10	工具不透明度:減少 10
+Tool opacity: increase	工具不透明度:增加
+Tool opacity: increase by 10	工具不透明度:增加 10
+Tool panel	工具面板
+Tool size: decrease	工具大小:減少
+Tool size: decrease by 10	工具大小:減少 10
+Tool size: default	工具大小:預設
+Tool size: increase	工具大小:增加
+Tool size: increase by 10	工具大小:增加 10
+Tool spacing: decrease	工具間距:減少
+Tool spacing: increase	工具間距:增加
+Toolbox	工具箱
+Tools	工具
+Tools in group	同組工具
+Top	頂端
+Top (pt)	上(pt)
+Top edge	上緣
+Top face	頂面
+Top left	左上方
+Top right	右上
+Top-left	左上
+Top-right	右上
+Touch	觸控
+Track Direction	跟隨方向
+Trailing	後隨
+Transfer alpha channel	轉移 Alpha 色版
+Transform	變換
+Transform Image	變換影像
+Transform Path	變換路徑
+Transform Selection	變形選取區
+Transforms	變形數
+Transparency	透明度
+Transparency threshold	透明閾值
+Transparent	透明
+Transparent background	透明背景
+Treat as this	視為這個
+Triangle	三角形
+Triangles	三角形
+Triangular wave	三角波
+Trim X	修剪 X 軸
+Trim Y	修剪 Y 軸
+Tritanopia	藍色盲
+Truncate	截斷
+Turbulence	亂流
+Turbulent	湍流
+Turns	圈數
+Type	類型
+Type 1	類型 1
+Type 2	類型 2
+UI Gallery	介面元件展示
+US paper	美規紙張
+Unable to read the SBZ file	無法讀取 SBZ 檔
+Unbalanced parentheses	括號不成對
+Underline	底線
+Undo	復原
+Undo History	復原步驟紀錄
+Undo steps	復原步驟
+Unified Transform	統合變換
+Unified interaction	統合互動
+Uniform	統一
+Union	聯集
+Unique colors	相異顏色數
+Unique colors {}	相異顏色數 {}
+Unit	單位
+Unit: {}	單位:{}
+Unknown	未知
+Unknown GIMP brush shape.	未知的 GIMP 筆刷形狀。
+Unknown GIMP brush version.	未知 GIMP 筆刷版本。
+Unknown type of palette file	未知的色盤檔類型
+Unnamed	未命名
+Unoptimize	取消最佳化
+Unsharp Mask	非銳利遮罩
+Untitled	未命名
+Untitled (occurs {})	未命名(出現 {} 次)
+Untitled {}	未命名 {}
+Up	上一層
+Update vector layer	更新向量圖層
+Upper curve	上曲線
+Upper curve, left	上曲線,左
+Upper curve, middle	上曲線,中
+Upper curve, right	上曲線,右
+Upper left	左上角
+Upper right	右上角
+Upper threshold	高閾值
+Use average value	使用平均值
+Use delay for all frames	所有影格使用此間隔
+Use extents of layer contents	使用圖層內容的尺寸
+Use font name as text	使用字型名稱作為文字
+Use info window	使用資訊視窗
+Use log log smoothing	使用雙對數平滑
+Use restart markers	使用重啟標記
+Use reverse value	使用反向值
+Use sRGB Profile	使用 sRGB 描述檔
+Use sharp YUV conversion	使用銳利 YUV 轉換
+Use subcolors	使用子色彩
+Use the bottom layer as the base	以最下層圖層為基準
+Use the help system	使用說明系統
+Use the system monitor profile	使用系統螢幕描述檔
+Use this delay for all frames	所有影格使用此延遲
+Use this disposal for all frames	所有影格使用此處置方式
+Use tool groups	使用工具群組
+Used as	用途
+User	使用者
+User Manual	使用手冊
+Value	明度
+Value (HSV)	明度 (HSV)
+Value Invert	明度反轉
+Value Propagate	明度傳播
+Values	數值
+Van Gogh (LIC)	梵谷 (LIC)
+Variable Blur	變動模糊
+Variation	變化
+Vector angle	向量角度
+Vector layer	向量圖層
+Vector length	向量長度
+Velocity	速度
+Velocity Tapering	速度收尖
+Version	版本
+Vertical	垂直
+Vertical base	垂直基底
+Vertical map	垂直圖
+Vertical style	垂直樣式
+Vertical tiles	垂直塊數
+Vertical, left to right	直排,由左至右
+Vertical, left to right, upright	直排,由左至右,字元直立
+Vertical, right to left	直排,由右至左
+Vertical, right to left, upright	直排,由右至左,字元直立
+Vertically	垂直方向
+Video Degradation	影片雜訊
+View	檢視
+View Metadata	檢視中介資料
+Viewpoint	視點
+Vignette	暗角
+Violet	紫色
+Visible	可見
+Warp	彎曲
+Warp Transform	彎曲變換
+Warp transform	彎曲變換
+Watercolor	水彩
+Waterlevel	水位
+Waterpixels	分水像素
+Wave type	波浪類型
+Wavelet Decompose	小波分解
+Waves	波浪
+Weave	編織
+Web	網頁
+Web avatar and icon	網頁頭像與圖示
+Web banner	網頁橫幅
+Web-optimized	網頁最佳化
+WebP animation encoding failed: {}	WebP 動畫編碼失敗:{}
+WebP encoding failed: {}	WebP 編碼失敗:{}
+WebP image	WebP 影像
+WebP images are limited to 16383 pixels per side	WebP 影像每邊最多 16383 像素
+Welcome	歡迎
+Welcome to gimp-rust	歡迎使用 gimp-rust
+Wet Paint	濕顏料
+Wheel	色輪
+Whirl	漩渦
+Whirl and Pinch	漩渦與擠捏
+White	白色
+White (full opacity)	白色（完全不透明）
+White Balance	白平衡
+White level	白階
+White on Black	黑底白色
+White only	只有白色
+White point adjustment	白點調整
+Wide striped	寬條紋
+Width	寬度
+Width %	寬度 %
+Width (pixels)	寬度（像素）
+Width (px)	寬度(px)
+Width unit	寬度單位
+Wind	疾風
+Window	視窗
+Window title	視窗標題
+Windows	視窗
+With gradient power (0,1)	使用漸層指數 (0,1)
+With p and random (0,1)	使用 p 值和隨機 (0,1)
+With random power (0,1)	使用隨機指數 (0,1)
+With random power (0,10)	使用隨機指數 (0,10)
+With source image	使用來源影像
+With white noise	使用白雜訊
+Wood	木紋
+Work on copy	在副本上處理
+Wrap around	循環包繞
+Wrap input	循環包繞輸入
+Write color space information	寫入色彩空間資訊
+X component	X 色彩要素
+X displacement	X 錯置
+X resolution	水平解析度
+X resolution (ppi)	X 解析度(ppi)
+X size	X 大小
+Y component	Y 色彩要素
+Y displacement	Y 錯置
+Y resolution	垂直解析度
+Y resolution (ppi)	Y 解析度(ppi)
+Y size	Y 大小
+Yellow	黃色
+Yellow-Blue	黃色-藍色
+You can use this dialog to export to various file formats. If you want to save the image to the GIMP XCF format, use File > Save instead.	這個對話框用來匯出各種格式。要儲存成 GIMP XCF 格式請用「檔案 > 儲存」。
+You can use this dialog to save to the GIMP XCF format. Use File > Export to export to other file formats.	這個對話框用來儲存成 GIMP XCF 格式。其他格式請用「檔案 > 匯出」。
+Z offset	Z 偏移
+ZSoft DCX image	ZSoft DCX 影像
+ZSoft PCX image	ZSoft PCX 影像
+Zealous Crop	積極裁切
+Zealous crop	積極裁切
+Zoom	縮放
+Zoom %	縮放 %
+Zoom 100%	縮放 100%
+Zoom 2	縮放 2
+Zoom 3	縮放 3
+Zoom Motion Blur	調焦動態模糊
+Zoom in	放大
+Zoom out	縮小
+Zoom to selection	縮放至選取範圍
+Zoom view	縮放檢視
+a GEGL graph is run by the engine	GEGL 運算圖由引擎執行
+a channel needs a name	色版需要名稱
+a colormap needs 1 to 256 colors	色表需要 1 到 256 個顏色
+a floating selection already exists	已經有浮動選取區
+a layer cannot be moved relative to itself or into its own group	圖層不能相對自己移動,或移入自己的群組
+a layer group has no pixels of its own	圖層群組本身沒有像素
+a layer is required	需要圖層
+a loaded layer's pixels do not match the document's precision	載入圖層的像素與文件精度不符
+a path needs a name	路徑需要名稱
+a plug-in cannot call a plug-in	外掛不能呼叫外掛
+a sample point must be inside the image	取樣點必須在影像內
+a task is already running	已有工作正在執行
+a transaction is already open	已有開啟中的交易
+anchor the floating selection first	請先固定浮動選取區
+brush files	筆刷檔
+brush name is too long: {}	筆刷名稱太長:{}
+brush too large: {} x {}	筆刷太大:{} x {}
+calling procedures is not available here	這裡無法呼叫程序
+cannot add a frame	無法加入影格
+cannot assemble the file	無法組合檔案
+cannot create the encoder	無法建立編碼器
+cannot crop: the image has no content or is already cropped to it	無法裁切:影像沒有內容,或已裁切到內容範圍
+cannot crop: the layer has no content or is already cropped to it	無法裁切:圖層沒有內容,或已裁切到內容範圍
+cannot float selection because the selected region is empty	選取範圍是空的,無法浮動
+cannot paint a MyPaint brush onto a mask or a channel	MyPaint 筆刷不能畫在遮罩或色版上
+cannot read the SVG file: {}	無法讀取 SVG 檔:{}
+cannot retouch a mask or a channel	不能修飾遮罩或色版
+compose needs {} layers of the image size, one per channel from the top	合成需要 {} 個與影像同大的圖層,由上而下每個色版一個
+converting to indexed colors is not implemented	尚未實作轉為索引色
+invalid brush depth 0	無效的筆刷深度 0
+invalid brush height 0	無效的筆刷高度 0
+invalid brush width 0	無效的筆刷寬度 0
+layer is locked	圖層已鎖定
+layer is not visible	圖層不可見
+layer position is locked	圖層位置已鎖定
+layer visibility is locked	圖層可見度已鎖定
+linear-light storage only supports linear-light blending	線性光儲存只支援線性光混合
+listing layers is not available here	這裡無法列出圖層
+no font matches the filter	沒有符合篩選的字型
+no image was produced	沒有產生影像
+no layers	沒有圖層
+no paths found in the SVG file	SVG 檔中找不到路徑
+no retouch stroke in progress	沒有進行中的修飾筆畫
+no stroke in progress	沒有進行中的筆畫
+no such channel	沒有這個色版
+no such layer	沒有這個圖層
+no transaction open	沒有開啟中的交易
+not a Gfig file	不是 Gfig 檔
+not a link layer	不是連結圖層
+not a new shape	不是新形狀
+not an image map file	不是影像地圖檔
+not enough points to draw	點數不足,無法繪製
+not enough points to fill	點數不足,無法填滿
+not enough points to select	點數不足,無法選取
+not enough points to stroke	點數不足,無法描邊
+not implemented by the in-memory engine: {}	記憶體引擎尚未實作:{}
+nothing to stroke	沒有可描邊的內容
+only 8-bit non-linear images can be converted to indexed	只有 8 位元非線性影像可以轉為索引色
+only a layer group can use the pass through mode	只有圖層群組可以使用穿透模式
+only a new shape can be feathered	只有新形狀可以羽化
+only raster layers and layer groups can be added this way	只有點陣圖層與圖層群組可以這樣加入
+only raster layers can be changed	只能變更點陣圖層
+only sRGB and linear transfer functions are implemented	只實作了 sRGB 與線性轉換函數
+only text and link layers can be rasterized	只有文字與連結圖層可以柵格化
+option {}: not one of the choices	選項 {}:不在可選項目中
+option {}: session values are set through the colour API	選項 {}:工作階段值須經由顏色 API 設定
+option {}: wrong type	選項 {}:型別錯誤
+paint some foreground inside the outline first	請先在外框內塗上一些前景
+screenshots are only supported on Windows	只支援在 Windows 上擷取螢幕
+the animation is too large	動畫太大
+the channel does not exist	色版不存在
+the channel is locked	色版已鎖定
+the channel's pixels are locked	色版像素已鎖定
+the clipboard is empty	剪貼簿是空的
+the colormap is full	色表已滿
+the crop rectangle is empty	裁切範圍是空的
+the file has no layers	檔案沒有圖層
+the foreground does not contain opaque parts	前景沒有不透明部分
+the foreground is too small to use	前景太小,無法使用
+the image cannot be read	無法讀取影像
+the image has no layers	影像沒有圖層
+the image is already RGB	影像已經是 RGB
+the image is already indexed	影像已經是索引色
+the image is empty	影像是空的
+the image is not indexed	影像不是索引色
+the image was not flattened	影像沒有平面化
+the image would be too large	影像會過大
+the in-memory engine has no crash recovery	記憶體引擎沒有當機復原
+the in-memory engine only renders Bgra8	記憶體引擎只支援 Bgra8 算繪
+the in-memory engine only supports raster layers and layer groups	記憶體引擎只支援點陣圖層與圖層群組
+the last colormap entry cannot be deleted	不能刪除最後一個色表項目
+the layer already has a mask	圖層已經有遮罩
+the layer changed after the selection floated; anchor it or use undo	選取區浮動後圖層已變更;請固定它或使用復原
+the layer does not exist	圖層不存在
+the layer group is empty	圖層群組是空的
+the layer has no mask	圖層沒有遮罩
+the layer is empty	圖層是空的
+the layer is not a layer group	圖層不是圖層群組
+the layer is not a text layer	圖層不是文字圖層
+the layer is not a vector layer	圖層不是向量圖層
+the layer size is out of range	圖層大小超出範圍
+the layer was not created	沒有建立圖層
+the layer was not rasterized	圖層沒有柵格化過
+the new order must list every colormap entry once	新順序必須包含每個色表項目各一次
+the outline cannot be triangulated	外框無法三角剖分
+the palette has fewer colors than the image uses	色盤顏色數少於影像使用的顏色數
+the palette is empty	色盤是空的
+the palette size is out of range	色盤大小超出範圍
+the path does not exist	路徑不存在
+the path has no strokes	路徑沒有筆畫
+the path is empty	路徑是空的
+the path is locked	路徑已鎖定
+the path's strokes are locked	路徑筆畫已鎖定
+the path's visibility is locked	路徑可見度已鎖定
+the pattern is empty	圖樣是空的
+the plug-in returned the wrong number of bytes	外掛傳回的位元組數錯誤
+the plug-in sent too much data	外掛傳回的資料過多
+the preview is too large	預覽太大
+the preview size must not be zero	預覽大小不可為零
+the profiles cannot be used for display	這些描述檔無法用於顯示
+the profiles cannot be used for this conversion	這些描述檔無法用於此轉換
+the region is too large	區域太大
+the sample point does not exist	取樣點不存在
+the screen could not be read	無法讀取螢幕
+the selection does not intersect the layer	選取區與圖層沒有交集
+the selection does not overlap the layer	選取區與圖層沒有重疊
+the selection does not touch the layer	選取區沒有碰到圖層
+the selection has no outline	選取區沒有外框
+the selection was not saved	選取區沒有儲存
+the shadow cannot be projected	無法投射陰影
+the size is out of range	大小超出範圍
+the source image is too large	來源影像太大
+the source layer has changed since it was decomposed	來源圖層在分解之後已經變更
+the transformation goes past the horizon	變換超出地平線
+the transformation is degenerate	變換退化,無法套用
+the transformed image is too large	變換後的影像太大
+the transformed layer is too large	變換後的圖層太大
+there are no guides	沒有參考線
+there is no active path	沒有作用中路徑
+there is no floating selection	沒有浮動選取區
+there is no layer to paste into	沒有可貼入的圖層
+there is no selection	沒有選取區
+there is no selection to convert	沒有可轉換的選取區
+there is no selection to distort	沒有可扭曲的選取區
+there is no selection to fill	沒有可填滿的選取區
+there is no selection to stroke	沒有可描邊的選取區
+there is no such buffer	沒有這個暫存區
+there is no such colormap entry	沒有這個色表項目
+there is no such filter	沒有這個濾鏡
+there is no such guide	沒有這條參考線
+there is nothing to capture	沒有可擷取的內容
+there is nothing to merge	沒有可合併的項目
+there must be at least two visible paths to merge	至少要有兩條可見路徑才能合併
+this color is used by the image	影像正在使用這個顏色
+this color profile has no primaries (it is LUT based), so linear and floating-point images cannot be converted with it	這個色彩描述檔沒有原色資料(以查找表定義),無法用來轉換線性與浮點影像
+this decomposition needs an alpha channel	這種分解需要 Alpha 色版
+this filter cannot be used non-destructively	這個濾鏡不能以非破壞方式使用
+this operation does not support floating point images yet	這個操作尚未支援浮點影像
+this operation does not support high bit depth images yet	這個操作尚未支援高位元深度影像
+this precision is not implemented	尚未實作這個精度
+this procedure needs a layer	這個程序需要圖層
+tool already registered: {}	工具已註冊:{}
+unknown brush '{}'	未知的筆刷「{}」
+unknown brush version {}	未知的筆刷版本 {}
+unknown depth {}	未知的深度 {}
+unsupported brush depth {}: GIMP brushes must be GRAY or RGBA	不支援的筆刷深度 {}:GIMP 筆刷必須是灰階或 RGBA
+unsupported brush format	不支援的筆刷格式
+version mismatch	版本不符
+wavelet decompose needs an 8-bit non-group layer	小波分解需要 8 位元的非群組圖層
+{} × {} pixels · {} ppi · {}	{} × {} 像素 · {} ppi · {}
+{} × {} pixels	{} × {} 像素
+{}-bit integer	{} 位元整數
+{}-bit floating point	{} 位元浮點
+{}-bit linear integer	{} 位元線性整數
+{}-bit non-linear integer	{} 位元非線性整數
+{}-bit linear floating point	{} 位元線性浮點
+{}-bit non-linear floating point	{} 位元非線性浮點
