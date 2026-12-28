@@ -178,6 +178,25 @@ pub const PREF_LABEL_W: f32 = 240.0;
 /// 版面間距:區塊內部 padding 16、元件之間 gap 8(輸入欄位、按鈕自己的 padding 不在此列)。
 pub const PAD: f32 = 16.0;
 pub const GAP: f32 = 8.0;
+
+// 右側面板(`docs/panel-ui-guideline.md`);對話框仍用上面的尺寸。
+pub const PANEL_PAD: f32 = 12.0;
+pub const PANEL_GAP: f32 = 8.0;
+pub const PANEL_GROUP_GAP: f32 = 12.0;
+pub const PANEL_TIGHT: f32 = 4.0;
+/// 自成一行的標題與下方控制項之間。
+pub const PANEL_TITLE_GAP: f32 = 4.0;
+pub const PANEL_H: f32 = 28.0;
+/// 標題欄寬:中文 / 英文介面。
+pub const PANEL_LABEL_W: f32 = 44.0;
+pub const PANEL_LABEL_W_LATIN: f32 = 64.0;
+pub const STEP_W: f32 = 22.0;
+pub const PANEL_NUM_W: f32 = 44.0;
+pub const PANEL_UNIT_W: f32 = 16.0;
+/// 核取方塊兩欄時每格的最小寬度。
+pub const PANEL_CHECK_W: f32 = 120.0;
+/// 預覽格(筆刷)的邊長。
+pub const PANEL_TILE: f32 = 44.0;
 /// 對話框標題的字級。
 pub const TITLE_SIZE: f32 = 16.0;
 /// 色票格內,色票與色票的距離(整個色票格算一個元件,與鄰近元件仍是 `GAP`)。

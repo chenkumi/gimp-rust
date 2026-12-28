@@ -1,0 +1,169 @@
+//! 右側面板的元件:尺寸、排列與元件選用照 `docs/panel-ui-guideline.md`。
+
+use crate::icons::icon;
+use crate::theme::*;
+use crate::ui::{check_box, fg_on, text, tr};
+use crate::{ChooserOpen, Entry, global, native_select};
+use nsh_base::{SliderValue, number_input, slider};
+use nsh_core::prelude::*;
+
+/// 介面字級下的大約寬度:中日韓字 14,其他 7。用來決定標題要不要自成一行。
+fn text_width(s: &str) -> f32 {
+    s.chars().map(|c| if c.is_ascii() { 7.0 } else { 14.0 }).sum()
+}
+
+/// 標題欄寬,依介面語言。
+pub(crate) fn label_w() -> f32 {
+    if tr("Size").is_ascii() { PANEL_LABEL_W_LATIN } else { PANEL_LABEL_W }
+}
+
+/// `−` `+` 每按一次的量:0～1 的小數 0.01、其他小範圍 0.1、其餘 1。
+pub(crate) fn button_step(range: (f64, f64)) -> f64 {
+    match range.1 - range.0 {
+        span if span <= 1.0 => 0.01,
+        span if span <= 50.0 => 0.1,
+        _ => 1.0,
+    }
+}
+
+/// `−` 數值 `+`,連成一組(NSH `number_input` 內建的按鈕,按住會連續)。
+fn stepper(name: &'static str, value: impl Fn() -> Option<f64> + 'static, range: (f64, f64), step: f64, set: impl Fn(f64) + 'static) -> impl IntoElement {
+    number_input()
+        .accessibility_label(Some(tr(name).into()))
+        .value(value)
+        .min(Some(range.0))
+        .max(Some(range.1))
+        .step(step)
+        .flex_none()
+        .flex_row()
+        .decrement_button(nsh_core::element::text("−"))
+        .decrement_button_style(|s| s.w(px(STEP_W)).h(px(PANEL_H)).flex_none().flex_row().items_center().justify_center().bg(rgb(BTN())).border_1().border_color(rgb(BORDER())).text_color(rgb(TEXT())))
+        .increment_button(nsh_core::element::text("+"))
+        .increment_button_style(|s| s.w(px(STEP_W)).h(px(PANEL_H)).flex_none().flex_row().items_center().justify_center().bg(rgb(BTN())).border_1().border_color(rgb(BORDER())).text_color(rgb(TEXT())))
+        .input_style(|s| s.w(px(PANEL_NUM_W)).h(px(PANEL_H)).px_1().text_center().text_color(rgb(TEXT())).bg(rgb(BG())).border_1().border_color(rgb(BORDER())))
+        .on_change(move |v: &Option<f64>| {
+            if let Some(v) = *v {
+                set(v);
+            }
+        })
+        .on_focus(|| global::<ChooserOpen>().set(ChooserOpen(true)))
+        .on_blur(|| global::<ChooserOpen>().set(ChooserOpen(false)))
+}
+
+/// 滑桿列:標題、滑桿、`−` 數值 `+`、單位。`slider_max` 可小於 `range.1`(常用範圍)。
+pub(crate) fn slider_row(
+    label: &'static str,
+    unit: &'static str,
+    value: impl Fn() -> f64 + Clone + 'static,
+    range: (f64, f64),
+    slider_max: f64,
+    slider_step: f64,
+    set: impl Fn(f64) + Clone + 'static,
+) -> impl IntoElement {
+    let long = text_width(&tr(label)) > label_w();
+    let (shown, on_slider) = (value.clone(), value);
+    let (set_field, set_slider) = (set.clone(), set);
+    let title = move || text(move || label).text_color(rgb(MUTED()));
+    let mut row = view().flex_row().items_center().gap(px(PANEL_GAP)).min_h(px(PANEL_H));
+    if !long {
+        row = row.child(view().w(px(label_w())).flex_none().child(title()));
+    }
+    let row = row
+        .child(
+            slider()
+                .accessibility_label(tr(label))
+                .min(range.0)
+                .max(slider_max)
+                .step(slider_step)
+                .value(move || Some(SliderValue::Single(on_slider().min(slider_max))))
+                .on_change(move |v: &SliderValue| set_slider(v.start()))
+                .flex_1()
+                .min_w(px(0.0))
+                .mx(px(6.0))
+                .h(px(16.0))
+                .justify_center()
+                .track_style(|s| s.h(px(4.0)).rounded(px(2.0)).bg(rgb(BORDER())))
+                .range_style(|s| s.bg(rgb(BTN_ON())))
+                .thumb_style(|s| s.size(px(12.0)).rounded(px(6.0)).bg(rgb(ON_ACCENT())).border_1().border_color(rgb(HOVER_EDGE()))),
+        )
+        .child(stepper(label, move || Some(shown()), range, button_step(range), set_field))
+        .child(view().w(px(PANEL_UNIT_W)).flex_none().child(text(move || unit).text_color(rgb(MUTED()))));
+    let mut out = view().flex_col().gap(px(PANEL_TITLE_GAP));
+    if long {
+        out = out.child(title());
+    }
+    out.child(row)
+}
+
+/// 開關:兩欄排列中的一格(父層用 `flex_row().flex_wrap()`);文字長的獨佔一列。
+pub(crate) fn check_cell(label: impl Fn() -> String + Clone + 'static, checked: impl Fn() -> bool + Clone + 'static, press: impl Fn() + 'static) -> impl IntoElement {
+    let long = text_width(&tr(label())) > PANEL_CHECK_W - CHECK - GAP;
+    let cell = view().h(px(PANEL_H)).flex_col().justify_center().child(check_box(label, checked, press));
+    if long { cell.w_full() } else { cell.basis(px(PANEL_CHECK_W)).flex_grow(1.0) }
+}
+
+/// 分段按鈕(單選),佔滿寬度。
+pub(crate) fn segmented(name: &'static str, options: Vec<(&'static str, Box<dyn Fn() -> bool>, Box<dyn Fn()>)>) -> impl IntoElement {
+    let mut group = nsh_base::radio_group().accessibility_label(tr(name)).flex_row().w_full();
+    for (label, on, press) in options {
+        let on: std::rc::Rc<dyn Fn() -> bool> = on.into();
+        let fg = on.clone();
+        let bg = on.clone();
+        group = group.child(
+            nsh_base::radio()
+                .checked(move || on())
+                .on_change(move |_: &bool| press())
+                .flex_1()
+                .h(px(PANEL_H))
+                .flex_row()
+                .items_center()
+                .justify_center()
+                .border_1()
+                .border_color(rgb(BORDER()))
+                .bg(move || rgb(if bg() { BTN_ON() } else { BTN() }))
+                .focus_visible(|s| s.border_color(rgb(TEXT())))
+                .child(text(move || label).text_color(move || rgb(fg_on(fg())))),
+        );
+    }
+    group
+}
+
+/// 下拉:標題照滑桿列的標題欄對齊,下拉佔滿剩下的寬度。
+pub(crate) fn dropdown_row(label: &'static str, current: impl Fn() -> String + 'static, entries: Vec<Entry>) -> impl IntoElement {
+    let long = text_width(&tr(label)) > label_w();
+    let trigger = view()
+        .flex_row()
+        .items_center()
+        .justify_between()
+        .gap(px(PANEL_GAP))
+        .h(px(PANEL_H))
+        .px_2()
+        .bg(rgb(BTN()))
+        .border_1()
+        .border_color(rgb(BORDER()))
+        .child(view().flex_1().min_w(px(0.0)).overflow_hidden().whitespace_nowrap().child(text(current).text_color(rgb(TEXT()))))
+        .child(icon("chevron", 16.0));
+    let title = move || text(move || label).text_color(rgb(MUTED()));
+    let mut row = view().flex_row().items_center().gap(px(PANEL_GAP));
+    if !long {
+        row = row.child(view().w(px(label_w())).flex_none().child(title()));
+    }
+    let row = row.child(view().flex_1().min_w(px(0.0)).flex_col().child(native_select(label, trigger, entries)));
+    let mut out = view().flex_col().gap(px(PANEL_TITLE_GAP));
+    if long {
+        out = out.child(title());
+    }
+    out.child(row)
+}
+
+/// 沒有意義範圍或不放滑桿的數值:標題與 `−` 數值 `+`。
+pub(crate) fn number_row(label: &'static str, value: impl Fn() -> f64 + 'static, range: (f64, f64), set: impl Fn(f64) + 'static) -> impl IntoElement {
+    view()
+        .flex_row()
+        .items_center()
+        .justify_between()
+        .gap(px(PANEL_GAP))
+        .min_h(px(PANEL_H))
+        .child(text(move || label).text_color(rgb(MUTED())))
+        .child(stepper(label, move || Some(value()), range, button_step(range), set))
+}
