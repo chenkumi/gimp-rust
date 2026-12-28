@@ -1186,6 +1186,9 @@ pub enum Command {
     /// 新增或移除圖層遮罩。
     /// `invert`:建立後反相(`layer-add-mask-invert`);移除遮罩時忽略。
     SetLayerMask { doc: DocId, layer: LayerId, mask: Option<MaskInit>, invert: bool },
+    /// 由路徑圍成的區域(羽化 `feather` 像素)建立圖層遮罩;圖層已經是這種遮罩時改路徑或羽化值(本專案自己的功能)。
+    /// 路徑改變、圖層移動或縮放時遮罩自動重算;直接改遮罩像素則解除連結,成為一般遮罩。
+    SetVectorMask { doc: DocId, layer: LayerId, path: crate::PathId, feather: f32 },
     /// Colors > Components > Decompose:把圖層拆成灰階分量,開成新影像(`as_layers`:一張多層;否則每分量一張)。
     Decompose { doc: DocId, layer: LayerId, kind: u32, as_layers: bool },
     /// Colors > Components > Compose:目前影像的圖層依序當各分量,合成新的 RGB 影像。

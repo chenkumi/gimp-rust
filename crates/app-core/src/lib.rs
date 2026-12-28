@@ -89,6 +89,8 @@ pub struct LayerRow {
     pub mask_show: bool,
     pub mask_edit: bool,
     pub mask_apply: bool,
+    /// The path the mask follows and its feather radius.
+    pub vector_mask: Option<(gimp_engine::PathId, f32)>,
     /// Floating selection, not anchored yet.
     pub floating: bool,
     /// Non-destructive filters on the layer, bottom first.
@@ -203,6 +205,7 @@ impl LayerRow {
                     mask_show: l.mask_show,
                     mask_edit: l.mask_edit,
                     mask_apply: l.mask_apply,
+                    vector_mask: l.vector_mask,
                     floating: l.floating,
                     effects: l.effects.clone(),
                     text: l.text.clone(),
@@ -806,6 +809,8 @@ pub enum Intent {
     AddLayerMask(gimp_engine::command::MaskInit, bool),
     ApplyLayerMask,
     DeleteLayerMask,
+    /// A layer mask that follows a path, feathered by `feather` pixels.
+    MaskFromPath { path: gimp_engine::PathId, feather: f32 },
     /// Layer > Mask > Show / Edit / Disable Layer Mask: flips the one that is given.
     ToggleMask(MaskFlag),
     /// A click on a layer's thumbnail (`mask: false`) or mask chip: selects the layer and makes it (or its mask) the edit target.
@@ -1035,6 +1040,7 @@ impl Intent {
             Intent::AddLayerMask(..) => "add-layer-mask",
             Intent::ApplyLayerMask => "apply-layer-mask",
             Intent::DeleteLayerMask => "delete-layer-mask",
+            Intent::MaskFromPath { .. } => "mask-from-path",
             Intent::ToggleMask(_) => "toggle-mask",
             Intent::MaskToSelection(_) => "mask-to-selection",
             Intent::SaveToChannel => "save-to-channel",
@@ -4362,6 +4368,10 @@ impl Session {
             Intent::DeleteLayerMask => {
                 let Some(layer) = active else { return };
                 sync(Command::SetLayerMask { doc, layer, mask: None, invert: false })
+            }
+            Intent::MaskFromPath { path, feather } => {
+                let Some(layer) = active else { return };
+                sync(Command::SetVectorMask { doc, layer, path, feather })
             }
             Intent::ToggleMask(flag) => {
                 let Some(l) = m.layers.iter().find(|l| l.active) else { return };

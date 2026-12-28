@@ -1547,7 +1547,7 @@ impl Inner {
                     }
                 }
                 // `include-exif` / `include-xmp` / `include-iptc`(名稱照 `GimpExportProcedure`,預設都帶出)。
-                let extra = metadata::included(&st.extra, &args);
+                let extra = layermask::with_vector_links(&st, metadata::included(&st.extra, &args));
                 // `include-comment` / `include-color-profile`:關掉時寫檔的那一份文件資訊沒有它們。
                 let mut info = info;
                 let off = |name: &str| matches!(args.get(name), Some(gimp_engine::Value::Bool(false)));
@@ -1602,7 +1602,7 @@ impl Inner {
                 let tmp = path.with_extension("xcf.tmp");
                 {
                     let mut out = std::io::BufWriter::new(std::fs::File::create(&tmp)?);
-                    let result = fmt.save(&SaveInput { info: &info, read_layer: &read_layer, read_mask: &read_mask, read_channel: &read_channel, extra: &st.extra }, &mut out, &options.into_iter().collect());
+                    let result = fmt.save(&SaveInput { info: &info, read_layer: &read_layer, read_mask: &read_mask, read_channel: &read_channel, extra: &layermask::with_vector_links(&st, st.extra.to_vec()) }, &mut out, &options.into_iter().collect());
                     if let Err(e) = result.and_then(|_| out.flush().map_err(Into::into)) {
                         drop(out);
                         let _ = std::fs::remove_file(&tmp);
@@ -1822,7 +1822,7 @@ fn doc_of(cmd: &Command) -> Option<DocId> {
     use Command::*;
     match cmd {
         MeshWarp { doc, .. } | CageTransform { doc, .. } | SeamlessClone { doc, .. } | AddLayer { doc, .. } | RemoveLayer { doc, .. } | DuplicateLayer { doc, .. } | MoveLayer { doc, .. } | MergeGroup { doc, .. }
-        | MergeDown { doc, .. } | SetLayer { doc, .. } | SetActiveLayer { doc, .. } | SetLayerMask { doc, .. } | ApplyLayerMask { doc, .. } | SetMaskState { doc, .. } | FillMask { doc, .. }
+        | MergeDown { doc, .. } | SetLayer { doc, .. } | SetActiveLayer { doc, .. } | SetLayerMask { doc, .. } | SetVectorMask { doc, .. } | ApplyLayerMask { doc, .. } | SetMaskState { doc, .. } | FillMask { doc, .. }
         | AddEffect { doc, .. } | SetEffect { doc, .. } | SetEffectBlend { doc, .. } | RemoveEffect { doc, .. } | MoveEffect { doc, .. }
         | MergeEffects { doc, .. } | Select { doc, .. } | ApplyFilter { doc, .. } | Transform { doc, .. } | Warp { doc, .. } | Flip { doc, .. } | FloatSelection { doc, .. } | MoveSelectedPixels { doc, .. } | Paste { doc, .. } | PasteNamed { doc, .. } | PasteNamedInto { doc, .. } | PasteInView { doc, .. } | CopyNamed { doc, .. } | FillSelectionOutline { doc, .. } | PasteInto { doc, .. } | Copy { doc, .. } | AnchorFloating { doc } | FloatingToLayer { doc } | CancelFloating { doc } | BucketFill { doc, .. } | Gradient { doc, .. } | AddTextLayer { doc, .. } | SetText { doc, .. } | AddVectorLayer { doc, .. } | SetVectorLayer { doc, .. } | PatternFill { doc, .. } | StrokeSelection { doc, .. } | AddSamplePoint { doc, .. } | MoveSamplePoint { doc, .. } | RemoveSamplePoint { doc, .. } | SetSamplePointMode { doc, .. } | EditPath { doc, .. } | TransformPath { doc, .. } | SetActivePath { doc, .. } | SetPathVisible { doc, .. } | SetPathLock { doc, .. } | SetItemColorTag { doc, .. } | DeletePath { doc, .. } | RenamePath { doc, .. } | DuplicatePath { doc, .. } | SelectionToPath { doc, .. } | TextToPath { doc, .. } | DistortSelection { doc, .. } | FillPath { doc, .. } | DrawShape { doc, .. } | StrokePath { doc, .. } | StrokeWithBrush { doc, .. } | SaveSelectionToChannel { doc } | SetActiveChannel { doc, .. } | SetChannelProps { doc, .. } | SetChannelLock { doc, .. } | NewLayer { doc, .. } | FillChannel { doc, .. } | SetQuickMask { doc, .. } | SetQuickMaskStyle { doc, .. } | SetQuickMaskColor { doc, .. } | SetQuickMaskInverted { doc, .. } | DeleteChannel { doc, .. } | RenameChannel { doc, .. } | DuplicateChannel { doc, .. } | LayerFromChannel { doc, .. } | NewChannel { doc } | MoveChannel { doc, .. } | AddPath { doc, .. } | MovePath { doc, .. } | MergeVisiblePaths { doc } | ImportPaths { doc, .. }
         | Fill { doc, .. } | StrokeBegin { doc, .. } | CloneBegin { doc, .. } | RetouchBegin { doc, .. } | AirbrushBegin { doc, .. } | AntiEraseBegin { doc, .. } | InkBegin { doc, .. } | MyPaintBegin { doc, .. } | ConvertToIndexed { doc, .. } | ConvertToRgb { doc } | EditColormap { doc, .. } | StrokeStamp { doc, .. } | AlignLayers { doc, .. } | StrokeSegment { doc, .. } | RetouchSetEffect { doc, .. } | StrokeEnd { doc, .. }
@@ -2252,6 +2252,7 @@ fn add_loaded(st: &mut State, layers: Vec<LoadedLayer>, parent: Option<LayerId>,
                     g.size = m.size;
                     g.mask = Some(layermask::from_pixels(m, (l.mask_show, l.mask_edit, l.mask_apply), layermask::bytes(&g)));
                 }
+                layermask::take_vector_link(&mut g, &st.paths, &mut extra);
                 st.layers.push(g);
                 keep_parasites(st, id, extra);
                 add_loaded(st, children, Some(id), next, active)?;
@@ -2259,7 +2260,6 @@ fn add_loaded(st: &mut State, layers: Vec<LoadedLayer>, parent: Option<LayerId>,
             }
             _ => return Err(EngineError::NotAllowed("the in-memory engine only supports raster layers and layer groups".into())),
         };
-        keep_parasites(st, id, extra);
         let mut layer = Layer::new(id, l.name, buf.size).with_format(st.format, st.light());
         layer.parent = parent;
         layer.has_alpha = l.has_alpha;
@@ -2271,6 +2271,8 @@ fn add_loaded(st: &mut State, layers: Vec<LoadedLayer>, parent: Option<LayerId>,
         layer.offset = l.offset;
         layer.effects = loaded_effects(l.effects);
         layer.mask = l.mask.as_ref().map(|m| layermask::from_pixels(m, (l.mask_show, l.mask_edit, l.mask_apply), layermask::bytes(&layer)));
+        layermask::take_vector_link(&mut layer, &st.paths, &mut extra);
+        keep_parasites(st, id, extra);
         if let Some(t) = l.text {
             layer.kind = gimp_engine::LayerKind::Text;
             layer.text = Some(Arc::new(t));

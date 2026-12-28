@@ -5851,6 +5851,12 @@ fn layer_menu_entries() -> Vec<Entry> {
                     Entry::Sub("Add layer mask".into(), add_mask_entries()),
                     intent_entry("Apply layer mask", Intent::ApplyLayerMask),
                     intent_entry("Delete layer mask", Intent::DeleteLayerMask),
+                    entry("Mask from path…", || {
+                        // 已經跟著路徑的遮罩帶出目前的羽化值;一般遮罩要先刪除。
+                        if let Some(l) = active_layer().filter(|l| !l.has_mask || l.vector_mask.is_some()) {
+                            global::<PathMaskDraft>().set(PathMaskDraft(Some(l.vector_mask.map_or(5.0, |v| v.1 as f64))));
+                        }
+                    }),
                     Entry::Sep,
                     flag("Show layer mask", |l| l.mask_show, MaskFlag::Show),
                     flag("Edit layer mask", |l| l.mask_edit, MaskFlag::Edit),
@@ -12973,6 +12979,29 @@ fn offset_dialog() -> impl IntoElement {
     preview_overlay(|| global::<OffsetOpen>().get().0.is_some() && !global::<OffsetDrag>().get().0, "Offset Layer", close_offset, content)
 }
 
+/// Layer > Mask > Mask from path…: the dialog is showing, with the feather radius in its field.
+#[derive(Clone, Default, PartialEq)]
+struct PathMaskDraft(Option<f64>);
+
+fn path_mask_dialog() -> impl IntoElement {
+    let close = || global::<PathMaskDraft>().set(PathMaskDraft(None));
+    // 已經連著路徑的沿用那一條,否則用路徑工具目前編輯的路徑。
+    let path = || active_layer().and_then(|l| l.vector_mask.map(|v| v.0)).or_else(|| model().paths.iter().find(|p| p.active).map(|p| p.id));
+    let content = panel()
+        .min_w(px(DIALOG_W))
+        .child(heading(|| "Mask from Path".into()))
+        .child(value_field("Feather", "px", || global::<PathMaskDraft>().get().0.unwrap_or(0.0), (0.0, 500.0), 100.0, |v| global::<PathMaskDraft>().set(PathMaskDraft(Some(v)))))
+        .child(when(move || path().is_none(), || text(|| "The image has no active path".to_owned()).text_color(rgb(MUTED()))))
+        .child(dialog_buttons(close, || "Apply".into(), move || {
+            let feather = global::<PathMaskDraft>().get().0.unwrap_or(0.0) as f32;
+            if let Some(path) = path() {
+                close();
+                dispatch(Intent::MaskFromPath { path, feather });
+            }
+        }));
+    overlay(|| global::<PathMaskDraft>().get().0.is_some(), "Mask from Path", close, content)
+}
+
 /// File > New.
 fn draft() -> NewDraft {
     global::<NewDraft>().get()
@@ -16255,6 +16284,7 @@ pub fn App() -> impl IntoElement {
             .child(turn_dialog())
             .child(layer_switch_popup())
             .child(offset_dialog())
+            .child(path_mask_dialog())
             .child(import_dialog())
             .child(mismatch_dialog())
             .child(form_dialog())

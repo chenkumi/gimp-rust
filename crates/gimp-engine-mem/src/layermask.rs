@@ -15,7 +15,7 @@ use gimp_engine::Precision;
 use std::collections::HashMap;
 
 use gimp_engine::command::MaskInit;
-use gimp_engine::{EngineError, Rect, Result, TileCoord};
+use gimp_engine::{EngineError, PathId, PathStroke, Rect, Result, TileCoord};
 
 use crate::selection::Selection;
 use crate::state::{Layer, LayerMask, TileData, STORE_TILE};
@@ -215,7 +215,7 @@ pub fn create(layer: &Layer, init: MaskInit, selection: Option<&Selection>) -> L
             }
         }
     }
-    LayerMask { tiles, show: false, apply: true, edit: true, clip: None }
+    LayerMask { tiles, show: false, apply: true, edit: true, clip: None, vector: None }
 }
 
 /// 遮罩乘進圖層的 Alpha 色版(沒有 Alpha 色版時先加上;完全被遮掉的像素清成 0)。呼叫端之後丟掉遮罩。
@@ -285,6 +285,97 @@ pub fn reclip(state: &mut crate::state::State) {
                 l.generation = crate::state::next_gen();
             }
         }
+    }
+}
+
+/// 向量遮罩(本專案自己的功能,GIMP 的遮罩不會跟著路徑):遮罩是路徑圍成的區域羽化後在圖層目前位置的取樣。
+#[derive(Clone)]
+pub struct VectorLink {
+    pub path: PathId,
+    pub feather: f32,
+    /// 算出目前遮罩時的條件;路徑或圖層範圍改變就重算。
+    strokes: Vec<PathStroke>,
+    at: (gimp_engine::Point, gimp_engine::Size),
+    /// 算出的分塊;遮罩被別處改過(作畫、反相)時指標會不同,解除連結。
+    tiles: HashMap<TileCoord, TileData>,
+}
+
+impl VectorLink {
+    /// 記下遮罩 `mask` 是在 `layer` 目前位置由 `strokes` 算出的。
+    pub fn new(layer: &Layer, mask: &LayerMask, path: PathId, feather: f32, strokes: Vec<PathStroke>) -> Self {
+        Self { path, feather, strokes, at: (layer.offset, layer.size), tiles: mask.tiles.clone() }
+    }
+}
+
+/// 由路徑算出向量遮罩。路徑沒有圍出任何區域時回 `None`。
+pub fn from_path(canvas: gimp_engine::Size, layer: &Layer, path: PathId, feather: f32, strokes: &[PathStroke]) -> Option<LayerMask> {
+    let region = crate::path::to_selection(canvas, strokes)?;
+    let region = if feather > 0.0 { region.feather(feather)? } else { region };
+    let mut mask = create(layer, MaskInit::FromSelection, Some(&region));
+    mask.edit = false;
+    mask.vector = Some(VectorLink::new(layer, &mask, path, feather, strokes.to_vec()));
+    Some(mask)
+}
+
+/// 路徑或圖層範圍變了的向量遮罩重算;路徑被刪除或遮罩像素被改過就解除連結。回傳需要重畫的範圍。
+pub fn sync_vector(state: &mut crate::state::State) -> Vec<Rect> {
+    let (canvas, paths) = (state.size, &state.paths);
+    let mut dirty = Vec::new();
+    for l in state.layers.iter_mut() {
+        let Some((mask, link)) = l.mask.as_ref().and_then(|m| m.vector.as_ref().map(|v| (m, v))) else { continue };
+        let Some(path) = paths.iter().find(|p| p.id == link.path) else {
+            l.mask.as_mut().expect("checked above").vector = None;
+            continue;
+        };
+        if link.strokes == path.strokes && link.at == (l.offset, l.size) {
+            let same = mask.tiles.len() == link.tiles.len() && mask.tiles.iter().all(|(c, t)| link.tiles.get(c).is_some_and(|o| std::sync::Arc::ptr_eq(o, t)));
+            if !same {
+                l.mask.as_mut().expect("checked above").vector = None;
+            }
+            continue;
+        }
+        let flags = (mask.show, mask.edit, mask.apply);
+        // 路徑暫時圍不出區域時(編輯到一半)整個遮住,保留連結。
+        let next = from_path(canvas, l, link.path, link.feather, &path.strokes).unwrap_or_else(|| {
+            let mut empty = create(l, MaskInit::Black, None);
+            empty.vector = Some(VectorLink::new(l, &empty, link.path, link.feather, path.strokes.clone()));
+            empty
+        });
+        l.mask = Some(LayerMask { show: flags.0, edit: flags.1, apply: flags.2, ..next });
+        l.generation = crate::state::next_gen();
+        dirty.push(l.doc_rect());
+    }
+    dirty
+}
+
+/// 向量遮罩的連結存成圖層 parasite(本專案自己的,GIMP 保留但不解讀):`路徑序號 羽化值`。遮罩像素本身照一般遮罩存,
+/// 所以 GIMP 開啟時看到同樣的結果。
+pub const VECTOR_MASK_PARASITE: &str = "gimp-rust-vector-mask";
+
+/// 存檔用:`extra` 加上每個向量遮罩的連結。
+pub fn with_vector_links(state: &crate::state::State, mut extra: Vec<gimp_engine::extension::ExtraBlock>) -> Vec<gimp_engine::extension::ExtraBlock> {
+    for l in &state.layers {
+        let Some(link) = l.mask.as_ref().and_then(|m| m.vector.as_ref()) else { continue };
+        let Some(index) = state.paths.iter().position(|p| p.id == link.path) else { continue };
+        // parasite 旗標:PERSISTENT。
+        let data = [&1u32.to_be_bytes()[..], format!("{index} {}", link.feather).as_bytes()].concat();
+        extra.push(gimp_engine::extension::ExtraBlock { key: format!("{}{}:{VECTOR_MASK_PARASITE}", crate::xcf::LAYER_PARASITE_KEY, l.id.0), data });
+    }
+    extra
+}
+
+/// 讀檔用:從圖層的保留資料取出連結(取出後不再原樣保留),接到剛載入的遮罩上。
+pub fn take_vector_link(layer: &mut Layer, paths: &[gimp_engine::PathInfo], extra: &mut Vec<gimp_engine::extension::ExtraBlock>) {
+    let Some(at) = extra.iter().position(|b| b.key == VECTOR_MASK_PARASITE) else { return };
+    let block = extra.remove(at);
+    let text = String::from_utf8_lossy(block.data.get(4..).unwrap_or_default()).into_owned();
+    let mut parts = text.split_whitespace();
+    let path = parts.next().and_then(|v| v.parse::<usize>().ok()).and_then(|i| paths.get(i));
+    let feather = parts.next().and_then(|v| v.parse::<f32>().ok());
+    let (Some(path), Some(feather)) = (path, feather) else { return };
+    if let Some(mask) = &layer.mask {
+        let link = VectorLink::new(layer, mask, path.id, feather, path.strokes.clone());
+        layer.mask.as_mut().expect("checked above").vector = Some(link);
     }
 }
 
@@ -430,7 +521,7 @@ pub fn from_pixels(buf: &gimp_engine::extension::PixelBuffer, state: (bool, bool
             }
         }
     }
-    LayerMask { tiles, show: state.0, edit: state.1, apply: state.2, clip: None }
+    LayerMask { tiles, show: state.0, edit: state.1, apply: state.2, clip: None, vector: None }
 }
 
 /// 幾何運算(翻轉、旋轉、縮放、變形、裁切)要讓遮罩跟著圖層:把遮罩當成一個 RGBA8 圖層(R = G = B = 遮罩值,
@@ -472,7 +563,7 @@ pub fn both<R>(layer: &mut Layer, f: impl Fn(&mut Layer, bool) -> Result<R>) -> 
 /// 遮罩替身圖層換回遮罩(取紅色分量,精度跟著替身)。
 fn mask_of(ml: &Layer, (show, edit, apply): (bool, bool, bool)) -> LayerMask {
     let tiles = ml.tiles.iter().map(|(c, t)| (*c, red(t))).filter(|(_, v)| any_set(v)).map(|(c, v)| (c, TileData::from(v))).collect();
-    LayerMask { tiles, show, edit, apply, clip: None }
+    LayerMask { tiles, show, edit, apply, clip: None, vector: None }
 }
 
 fn red(tile: &[u8]) -> Vec<u8> {

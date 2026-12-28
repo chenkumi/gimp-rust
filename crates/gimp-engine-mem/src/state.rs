@@ -149,6 +149,8 @@ pub struct LayerMask {
     /// 「Paste Into Selection」的裁切:遮罩由這個選取(文件座標)在圖層目前位置取樣而得,附帶取樣時的圖層位移;
     /// 圖層移動後重算(`layermask::reclip`),裁切範圍因此留在原處。這種遮罩不是使用者的圖層遮罩,介面不顯示。
     pub clip: Option<(Arc<crate::selection::Selection>, Point)>,
+    /// 遮罩跟著路徑(`layermask::sync_vector`)。
+    pub vector: Option<crate::layermask::VectorLink>,
 }
 
 #[derive(Clone)]
@@ -318,6 +320,7 @@ impl Layer {
             mask_show: self.mask.as_ref().is_some_and(|m| m.show),
             mask_edit: self.mask.as_ref().is_some_and(|m| m.edit),
             mask_apply: self.mask.as_ref().is_none_or(|m| m.apply),
+            vector_mask: self.mask.as_ref().and_then(|m| m.vector.as_ref()).map(|v| (v.path, v.feather)),
             effects: self.effects.clone(),
             floating: self.floating_of.is_some(),
             children: Vec::new(),

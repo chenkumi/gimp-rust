@@ -610,6 +610,8 @@ pub struct LayerInfo {
     pub mask_show: bool,
     pub mask_edit: bool,
     pub mask_apply: bool,
+    /// 遮罩跟著哪條路徑、羽化值(`Command::SetVectorMask`)。
+    pub vector_mask: Option<(PathId, f32)>,
     pub effects: Vec<EffectInfo>,
     /// 浮動選取(附著在別的圖層上、尚未錨定)。
     pub floating: bool,

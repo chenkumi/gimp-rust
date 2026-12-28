@@ -527,6 +527,7 @@ pub fn label_of(cmd: &Command) -> String {
         Command::Flip { horizontal: true, .. } => "Flip horizontally",
         Command::Flip { horizontal: false, .. } => "Flip vertically",
         Command::SetLayerMask { mask: Some(_), .. } => "Add Layer Mask",
+        Command::SetVectorMask { .. } => "Mask from Path",
         Command::SetLayerMask { mask: None, .. } => "Delete Layer Mask",
         Command::ApplyLayerMask { .. } => "Apply Layer Mask",
         Command::SetMaskState { .. } => "Layer Mask Options",
@@ -598,6 +599,7 @@ fn supports_16_bit(cmd: &Command) -> bool {
         | Command::AddVectorLayer { .. }
         | Command::SetVectorLayer { .. }
         | Command::SetLayerMask { .. }
+        | Command::SetVectorMask { .. }
         | Command::ApplyLayerMask { .. }
         | Command::SetMaskState { .. }
         | Command::FillMask { .. }
@@ -732,6 +734,7 @@ fn supports_float(cmd: &Command) -> bool {
         cmd,
         Command::AddLayer { .. }
             | Command::SetLayerMask { .. }
+            | Command::SetVectorMask { .. }
             | Command::ApplyLayerMask { .. }
             | Command::SetMaskState { .. }
             | Command::FillMask { .. }
@@ -912,7 +915,8 @@ fn apply_linked(work: &mut Work, cmd: Command, env: &Env<'_>) -> Result<CommandO
     if let Some(linked) = linked {
         crate::linked::after(&mut work.state, linked);
     }
-    let changed = crate::vector::sync(&mut work.state);
+    let mut changed = crate::vector::sync(&mut work.state);
+    changed.extend(crate::layermask::sync_vector(&mut work.state));
     if !changed.is_empty() {
         if work.state.has_groups() {
             work.state.refresh_groups();
@@ -1333,6 +1337,7 @@ fn apply_command(work: &mut Work, cmd: Command, env: &Env<'_>) -> Result<Command
                 | Command::AddAlphaChannel { .. }
                 | Command::RemoveAlphaChannel { .. }
                 | Command::SetLayerMask { .. }
+                | Command::SetVectorMask { .. }
                 | Command::ApplyLayerMask { .. }
                 | Command::SetMaskState { .. }
                 | Command::ConvertToIndexed { .. }
@@ -3113,6 +3118,23 @@ fn apply_inner(work: &mut Work, cmd: Command, env: &Env<'_>) -> Result<CommandOu
                     }
                 }
             }
+            let rect = l.doc_rect();
+            work.mark_dirty(rect);
+            work.mark_structure();
+        }
+        Command::SetVectorMask { layer, path, feather, .. } => {
+            let strokes = work.state.paths.iter().find(|p| p.id == path).ok_or_else(|| EngineError::NotAllowed("no such path".into()))?.strokes.clone();
+            let canvas = work.state.size;
+            let l = work.state.layer_mut(layer).ok_or(EngineError::LayerNotFound(env.doc, layer))?;
+            if l.mask.as_ref().is_some_and(|m| m.vector.is_none()) {
+                return Err(EngineError::NotAllowed("the layer already has a mask".into()));
+            }
+            let mut mask = layermask::from_path(canvas, l, path, feather.clamp(0.0, 500.0), &strokes).ok_or_else(|| EngineError::NotAllowed("the path encloses no area".into()))?;
+            if let Some(old) = &l.mask {
+                (mask.show, mask.apply) = (old.show, old.apply);
+            }
+            l.mask = Some(mask);
+            l.generation = crate::state::next_gen();
             let rect = l.doc_rect();
             work.mark_dirty(rect);
             work.mark_structure();
