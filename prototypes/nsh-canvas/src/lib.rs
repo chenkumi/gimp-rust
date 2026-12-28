@@ -3555,11 +3555,6 @@ struct Preedit(String);
 
 /// Where the Text tool's box is on screen, relative to the canvas, with the text's size in screen pixels: the active text layer's
 /// box, or the pending frame's insertion point. `None` when the tool is not in use.
-thread_local! {
-    /// The right button moved while down (a pan, not a click).
-    static RIGHT_MOVED: Cell<bool> = const { Cell::new(false) };
-}
-
 fn text_box_on_screen() -> Option<(f32, f32, f32, f32, f32)> {
     if no_document() || !model().tool_id.as_ref().is_some_and(|t| t.0 == text_tool::TEXT) {
         return None;
@@ -16033,14 +16028,8 @@ pub fn App() -> impl IntoElement {
                         match e.pressed_button {
                             None if space => view_drag(e, e.modifiers.ctrl, e.modifiers.shift),
                             // Alt + right drag sizes the brush (`GIMP_MODIFIER_ACTION_BRUSH_PIXEL_SIZE`).
-                            Some(MouseButton::Right) if e.modifiers.alt => {
-                                RIGHT_MOVED.set(true);
-                                size_drag(e);
-                            }
-                            Some(MouseButton::Right) => {
-                                RIGHT_MOVED.set(true);
-                                view_drag(e, false, false);
-                            }
+                            Some(MouseButton::Right) if e.modifiers.alt => size_drag(e),
+                            Some(MouseButton::Right) => view_drag(e, false, false),
                             Some(MouseButton::Middle) if !e.modifiers.alt => {
                                 let action = pref_index("middle-action", 0);
                                 view_drag(e, e.modifiers.ctrl || action == 1, e.modifiers.shift || action == 2);
@@ -16067,14 +16056,18 @@ pub fn App() -> impl IntoElement {
                             session().pick_layer_at((x.floor() as i32, y.floor() as i32));
                             refresh_model();
                         }
-                        // A right click without a drag: cancels the pending text frame, else opens the image menu.
-                        if e.button == Some(MouseButton::Right) && !RIGHT_MOVED.replace(false) {
-                            if session().text_pending() {
-                                session().tool_key(&app_core::tool::KeyEvent { key: app_core::tool::Key::Escape, mods: Default::default(), pressed: true });
-                                refresh_model();
-                            } else {
-                                nsh_core::element::desktop::popup_menu(image_popup());
-                            }
+                    })
+                    // A right click (pressed and released within the press slop, so a shaky click still counts):
+                    // cancels the pending text frame, else opens the image menu.
+                    .on_aux_click(|e: &nsh_core::AuxClickEvent| {
+                        if e.button != nsh_core::AuxClickButton::Right {
+                            return;
+                        }
+                        if session().text_pending() {
+                            session().tool_key(&app_core::tool::KeyEvent { key: app_core::tool::Key::Escape, mods: Default::default(), pressed: true });
+                            refresh_model();
+                        } else {
+                            nsh_core::element::desktop::popup_menu(image_popup());
                         }
                     })
                     // The I-beam over the text box (the active text layer's, or the pending frame).
