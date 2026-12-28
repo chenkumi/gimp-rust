@@ -56,6 +56,7 @@ fn body(name: &str) -> &'static str {
         "measure" => r#"<path d="M3 17L17 3l4 4L7 21z"/><path d="M7 13l2 2M10 10l2 2M13 7l2 2"/>"#,
         "zoom" => r#"<circle cx="10.5" cy="10.5" r="6"/><path d="M15 15l5 5"/>"#,
         "check" => r#"<path d="M5 12l5 5L20 7"/>"#,
+        "link" => r#"<path d="M10 14a4 4 0 0 0 6 0l3-3a4 4 0 0 0-6-6l-1 1M14 10a4 4 0 0 0-6 0l-3 3a4 4 0 0 0 6 6l1-1"/>"#,
         "eye" => r#"<path d="M2 12s4-7 10-7 10 7 10 7-4 7-10 7S2 12 2 12z"/><circle cx="12" cy="12" r="3"/>"#,
         "eye-off" => r#"<path d="M2 12s4-7 10-7 10 7 10 7-4 7-10 7S2 12 2 12z"/><circle cx="12" cy="12" r="3"/><path d="M4 4l16 16"/>"#,
         "undo" => r#"<path d="M9 14L4 9l5-5M4 9h10a6 6 0 0 1 0 12h-4"/>"#,

@@ -4456,11 +4456,13 @@ fn tool_panel(labels: Rc<HashMap<String, String>>) -> impl IntoElement {
     };
     let settings_shown = || !uses_color() || global::<ShowSettings>().get().0;
     view()
-        .flex_1()
-        // 工具選項比圖層列表長:拿到的高度是圖層區的兩倍;圖層有濾鏡清單時兩區平分,清單才放得下。
-        .flex_grow(|| if active_layer().is_some_and(|l| !l.effects.is_empty()) { 1.0 } else { 2.0 })
+        // 沒拖過分隔條:工具選項與圖層區平分。拖過就用那個高度,放不下時讓給圖層區的最小高度。
+        .flex_grow(|| if tool_height().is_some() { 0.0 } else { 1.0 })
+        .flex_shrink(1.0)
+        .basis(|| px(tool_height().unwrap_or(0.0)))
         .flex_col()
         .min_h(px(TOOL_PANEL_MIN))
+        .on_layout(|b: &nsh_core::Bounds<nsh_core::Points>| TOOL_LAID.set(b.size.height.0))
         .child(when(uses_color, move || tabs()))
         .child(
             scroll()
@@ -4469,6 +4471,57 @@ fn tool_panel(labels: Rc<HashMap<String, String>>) -> impl IntoElement {
                 .child(when(move || !settings_shown(), color_panel))
                 .child(when(settings_shown, move || settings_panel(labels.clone()))),
         )
+}
+
+/// The height the splitter was dragged to; `None` until it is (then the saved one, then the default share).
+#[derive(Clone, Default, PartialEq)]
+struct ToolHeight(Option<f32>);
+
+thread_local! {
+    /// The tool panel's height as laid out, where a drag of the splitter starts from.
+    static TOOL_LAID: Cell<f32> = const { Cell::new(0.0) };
+    /// The pointer's height and the panel's when the drag started.
+    static SPLIT_FROM: Cell<(f32, f32)> = const { Cell::new((0.0, 0.0)) };
+}
+
+fn tool_height() -> Option<f32> {
+    global::<ToolHeight>().get().0.or_else(|| prefs::get("tool-panel-height").and_then(|v| v.parse().ok()))
+}
+
+/// Between the tool panel and the layers panel: drag to share the height.
+fn split_handle() -> impl IntoElement {
+    view()
+        .flex_row()
+        .flex_none()
+        .items_center()
+        .justify_center()
+        .h(px(SPLIT_H))
+        .bg(rgb(BG()))
+        .border_t_1()
+        .border_b_1()
+        .border_color(rgb(BORDER()))
+        .cursor(nsh_core::Cursor::NsResize)
+        .test_id("panel-splitter")
+        .child(view().w(px(32.0)).h(px(3.0)).rounded(px(2.0)).bg(rgb(HOVER_EDGE())))
+        .on_touch(|e: &nsh_core::TouchEvent| {
+            use nsh_core::TouchPhase;
+            let Some(point) = e.points.iter().find(|p| p.changed).or(e.points.first()) else { return };
+            match e.phase {
+                TouchPhase::Start => SPLIT_FROM.set((point.page.y.0, TOOL_LAID.get())),
+                TouchPhase::Move => {
+                    let (y, height) = SPLIT_FROM.get();
+                    global::<ToolHeight>().set(ToolHeight(Some((height + point.page.y.0 - y).max(TOOL_PANEL_MIN).round())));
+                }
+                _ => {
+                    // What the layout allowed, not how far the pointer went.
+                    if let Some(h) = global::<ToolHeight>().get_untracked().0 {
+                        let h = h.min(TOOL_LAID.get().max(TOOL_PANEL_MIN)).round();
+                        global::<ToolHeight>().set(ToolHeight(Some(h)));
+                        prefs::set("tool-panel-height", Some(&h.to_string()));
+                    }
+                }
+            }
+        })
 }
 
 fn model() -> Model {
@@ -4483,12 +4536,16 @@ fn number_field(width: f32, value: impl Fn() -> Option<f64> + 'static, min: Opti
 
 /// [`number_field`] with the name screen readers say; a visible label beside a field does not name it.
 fn named_number_field(name: Option<SharedString>, width: f32, value: impl Fn() -> Option<f64> + 'static, min: Option<f64>, max: Option<f64>, set: impl Fn(f64) + 'static) -> impl IntoElement {
+    named_number_field_h(name, width, FIELD_H, value, min, max, set)
+}
+
+fn named_number_field_h(name: Option<SharedString>, width: f32, height: f32, value: impl Fn() -> Option<f64> + 'static, min: Option<f64>, max: Option<f64>, set: impl Fn(f64) + 'static) -> impl IntoElement {
     number_input()
         .accessibility_label(name)
         .value(value)
         .min(min)
         .max(max)
-        .input_style(move |s| s.w(px(width)).h(px(FIELD_H)).px_2().rounded(px(RADIUS)).text_color(rgb(TEXT())).bg(rgb(BTN())).border_1().border_color(rgb(BORDER())))
+        .input_style(move |s| s.w(px(width)).h(px(height)).px_2().rounded(px(RADIUS)).text_color(rgb(TEXT())).bg(rgb(BTN())).border_1().border_color(rgb(BORDER())))
         .on_change(move |v: &Option<f64>| {
             if let Some(v) = *v {
                 set(v);
@@ -5799,7 +5856,7 @@ thread_local! {
 
 /// Preferences > Display 的圖層預覽大小。
 fn thumb_size() -> f32 {
-    [24.0, 36.0, 52.0][pref_index("layer-preview-size", 1).min(2)]
+    [24.0, THUMB, 52.0][pref_index("layer-preview-size", 1).min(2)]
 }
 
 /// Composites straight-alpha RGBA8 `pixels` (`w` wide) over the transparency checkerboard (`checks`: two greys), in 4-pixel cells.
@@ -6121,14 +6178,17 @@ thread_local! {
     static ROW_MODS: std::cell::Cell<(bool, bool)> = const { std::cell::Cell::new((false, false)) };
 }
 
-fn layer_row(item: ReadSignal<LayerRow>, _index: ReadSignal<usize>) -> impl IntoElement {
-    let eye = |name: &'static str, shown: fn(&LayerRow) -> bool| {
-        when(move || shown(&item.get()), move || icon_fg(name, 20.0, move || item.get().selected))
-    };
+fn layer_row(node: ReadSignal<TreeNode>) -> impl IntoElement {
+    let item = nsh_core::element::reactive::computed(move || node.get().layer);
+    let TreeNode { guides, expandable, .. } = node.get_untracked();
     let now = item.get_untracked();
     let (_, tw, th) = if now.group { (ImageSrc::rgba(1, 1, vec![0; 4]), 0.0, 0.0) } else { thumbnail(&now) };
+    // Inside the frame there is a 1 px edge: the picture is that much smaller.
+    let (tw, th) = (tw.min(thumb_size() - 2.0), th.min(thumb_size() - 2.0));
     let (_, mw, mh) = if now.has_mask { mask_thumbnail(&now) } else { (ImageSrc::rgba(1, 1, vec![0; 4]), 0.0, 0.0) };
+    let (mw, mh) = (mw.min(thumb_size() - 2.0), mh.min(thumb_size() - 2.0));
     let is_group = move || item.get().group;
+    let height = layer_row_h();
     let id = now.id;
     // The insertion line above or below the row, or the frame around a group, while a layer is dragged over it.
     let hinted = move |place: DropPlace| global::<DropHint>().get().0 == Some((id.0, place));
@@ -6153,86 +6213,52 @@ fn layer_row(item: ReadSignal<LayerRow>, _index: ReadSignal<usize>) -> impl Into
             }
         })
         .relative()
-        .border_2()
-        .border_color(move || rgb(if hinted(DropPlace::Into) { TEXT() } else if item.get().selected { BTN_ON() } else { PANEL() }))
-        .child(when(move || hinted(DropPlace::Above), || view().absolute().left(px(0.0)).right(px(0.0)).top(px(0.0)).h(px(2.0)).bg(rgb(TEXT()))))
-        .child(when(move || hinted(DropPlace::Below), || view().absolute().left(px(0.0)).right(px(0.0)).bottom(px(0.0)).h(px(2.0)).bg(rgb(TEXT()))))
         .flex_row()
         .items_center()
-        .gap(px(GAP))
-        .px(px(PAD))
-        .h(px(48.0))
-        .bg(move || rgb(if item.get().selected { BTN_ON() } else { PANEL() }))
-        .text_color(move || rgb(fg_on(item.get().selected)))
-        .child(when(move || item.get().flags.color_tag != 0, move || view().w(px(4.0)).h(px(36.0)).bg(move || rgb(color_tag(item.get().flags.color_tag)))))
-        .child(view().w(px(16.0 * now.depth as f32)).h(px(1.0)))
-        .child(when(is_group, move || {
-            let id = item.get_untracked().id.0;
-            button()
-                .accessibility_label("Expand or collapse the layer group").tooltip(hint(|| "Expand or collapse the layer group".into()))
-                .flex_row()
-                .items_center()
-                .justify_center()
-                .w(px(20.0))
-                .h(px(28.0))
-                .on_press(move || {
-                    let mut c = global::<Collapsed>().get().0;
-                    match c.iter().position(|&x| x == id) {
-                        Some(i) => {
-                            c.remove(i);
-                        }
-                        None => c.push(id),
-                    }
-                    global::<Collapsed>().set(Collapsed(c));
-                })
-                .child(when(move || global::<Collapsed>().get().0.contains(&id), move || icon_fg("chevron-right", 16.0, move || item.get().selected)))
-                .child(when(move || !global::<Collapsed>().get().0.contains(&id), move || icon_fg("chevron", 16.0, move || item.get().selected)))
+        .h(px(height))
+        .border_t_1()
+        .border_color(rgb(BORDER()))
+        .bg(move || rgb(if item.get().selected { SELECTED() } else { PANEL() }))
+        .text_color(rgb(TEXT()))
+        .child(eye_cell(move || item.get().visible, height, move |shift| {
+            let id = item.get_untracked().id;
+            dispatch(if shift { Intent::ShowOnlyLayer(id) } else { Intent::ToggleVisible(id) })
         }))
-        .child(
-            // A plain view: the base button does not pass the press's modifier keys on.
-            view()
-                .role(nsh_core::AccessibilityRole::Button)
-                .flex_row()
-                .items_center()
-                .justify_center()
-                .w(px(28.0))
-                .h(px(28.0))
-                .on_press(move |e: &nsh_core::PressEvent| {
-                    let id = item.get().id;
-                    dispatch(if e.modifiers.shift { Intent::ShowOnlyLayer(id) } else { Intent::ToggleVisible(id) })
-                })
-                .child(eye("eye", |l| l.visible))
-                .child(eye("eye-off", |l| !l.visible)),
-        )
-        .child(
-            // The frame marks the edit target: the layer's thumbnail, or (with a mask) the mask's chip beside it.
-            button()
-                .flex_row()
-                .items_center()
-                .justify_center()
-                .w(px(thumb_size() + 4.0))
-                .h(px(thumb_size() + 4.0))
-                .bg(rgb(BG()))
-                .border_2()
-                .border_color(move || rgb(if item.get().has_mask && !item.get().mask_edit && item.get().active { BTN_ON() } else { BG() }))
-                .on_press(move || dispatch(Intent::SelectEditTarget { layer: item.get().id, mask: false }))
-                .child(when(move || !item.get().group, move || image(move || thumbnail(&item.get()).0).w(px(tw)).h(px(th))))
-                .child(when(is_group, || view().text_color(rgb(TEXT())).child(icon("folder", 24.0)))),
-        )
+        // The colour tag sits between the eye column and the tree.
+        .child(view().w(px(4.0)).h(px(height - 8.0)).flex_none().bg(move || rgb(if item.get().flags.color_tag != 0 { color_tag(item.get().flags.color_tag) } else if item.get().selected { SELECTED() } else { PANEL() })))
+        .child(tree_guides(&guides, height))
+        .child(if expandable {
+            fold_button(id.0, now.group).into_element()
+        } else {
+            view().w(px(TREE_INDENT)).flex_none().into_element()
+        })
+        .child(if now.group {
+            view().flex_none().text_color(rgb(MUTED())).child(icon("folder", 20.0)).into_element()
+        } else {
+            // The frame marks the edit target: the layer's thumbnail, or (with a mask) the mask's beside it.
+            thumb_box(
+                "Edit the layer",
+                move || item.get().has_mask && !item.get().mask_edit && item.get().active,
+                move || dispatch(Intent::SelectEditTarget { layer: item.get().id, mask: false }),
+                image(move || thumbnail(&item.get()).0).w(px(tw)).h(px(th)),
+            )
+            .into_element()
+        })
         .child(when(move || item.get().has_mask, move || {
-            button()
+            view()
                 .flex_row()
+                .flex_none()
                 .items_center()
-                .justify_center()
-                .w(px(thumb_size() + 4.0))
-                .h(px(thumb_size() + 4.0))
-                .bg(rgb(BG()))
-                .border_2()
-                .border_color(move || rgb(if item.get().mask_edit && item.get().active { BTN_ON() } else { BG() }))
-                .on_press(move || dispatch(Intent::SelectEditTarget { layer: item.get().id, mask: true }))
-                .child(image(move || mask_thumbnail(&item.get()).0).w(px(mw)).h(px(mh)).opacity(if item.get_untracked().mask_apply { 1.0 } else { 0.4 }))
+                // The mask always moves with its layer.
+                .child(view().px(px(1.0)).text_color(rgb(MUTED())).child(icon("link", 14.0)))
+                .child(thumb_box(
+                    "Edit the layer mask",
+                    move || item.get().mask_edit && item.get().active,
+                    move || dispatch(Intent::SelectEditTarget { layer: item.get().id, mask: true }),
+                    image(move || mask_thumbnail(&item.get()).0).w(px(mw)).h(px(mh)).opacity(if item.get_untracked().mask_apply { 1.0 } else { 0.4 }),
+                ))
         }))
-        .child(view().flex_1().flex_row()
+        .child(view().flex_1().min_w(px(0.0)).flex_row().pl(px(PANEL_GAP))
                 .on_touch(|e: &nsh_core::TouchEvent| {
                     if e.phase == nsh_core::TouchPhase::Start {
                         ROW_MODS.set((e.modifiers.ctrl, e.modifiers.shift));
@@ -6244,7 +6270,8 @@ fn layer_row(item: ReadSignal<LayerRow>, _index: ReadSignal<usize>) -> impl Into
                 .flex_row()
                 .items_center()
                 .gap(px(GAP))
-                .h(px(44.0))
+                .min_w(px(0.0))
+                .h(px(height - 2.0))
                 .on_press(move || {
                     let id = item.get().id;
                     dispatch(match ROW_MODS.take() {
@@ -6253,10 +6280,14 @@ fn layer_row(item: ReadSignal<LayerRow>, _index: ReadSignal<usize>) -> impl Into
                         _ => Intent::SelectLayer(id),
                     })
                 })
-                .child(raw_text(move || item.get().name).text_color(move || rgb(fg_on(item.get().selected))))
+                .child(view().flex_1().min_w(px(0.0)).overflow_hidden().whitespace_nowrap().child(raw_text(move || item.get().name).text_color(rgb(TEXT()))))
                 .child(when(move || item.get().floating, || text(|| "Floating").text_color(rgb(MUTED())))),)
         )
-        .child(when(move || is_locked(&item.get()), move || icon_fg("lock", 16.0, move || item.get().selected)));
+        .child(when(move || is_locked(&item.get()), || view().px(px(PANEL_TIGHT)).text_color(rgb(MUTED())).child(icon("lock", 16.0))))
+        // Folded filters still show how many there are.
+        .child(when(move || !item.get().effects.is_empty() && global::<Collapsed>().get().0.contains(&id.0), move || view().px(px(PANEL_TIGHT)).child(raw_text(move || format!("fx {}", item.get().effects.len())).italic().text_color(rgb(MUTED())))))
+        .child(view().w(px(PANEL_TIGHT)).flex_none())
+        .child(when(move || hinted(DropPlace::Into), || view().absolute().top_0().left_0().right_0().bottom_0().border_2().border_color(rgb(TEXT())).pointer_events(nsh_core::PointerEvents::None)));
     // A secondary click: the row's layer becomes the active one and the Layer menu opens there (GIMP's layers popup).
     nsh_base::context_menu()
         .popup_style(|s| s.bg(rgb(PANEL())).p(px(MENU_PAD)).border_1().border_color(rgb(BORDER())).min_w(px(200.0)))
@@ -6269,6 +6300,23 @@ fn layer_row(item: ReadSignal<LayerRow>, _index: ReadSignal<usize>) -> impl Into
         })
         .trigger(row)
         .children(menu_rows(layer_menu_entries()))
+}
+
+/// A square thumbnail; the accent frame around it says it is what gets edited.
+fn thumb_box(name: &'static str, editing: impl Fn() -> bool + 'static, press: impl Fn() + 'static, picture: impl IntoElement + 'static) -> impl IntoElement {
+    let side = thumb_size();
+    button()
+        .accessibility_label(name)
+        .flex_row()
+        .flex_none()
+        .items_center()
+        .justify_center()
+        .w(px(side + 4.0))
+        .h(px(side + 4.0))
+        .border_2()
+        .border_color(move || if editing() { rgb(BTN_ON()) } else { rgba(0) })
+        .on_press(press)
+        .child(view().flex_row().items_center().justify_center().w(px(side)).h(px(side)).bg(rgb(BG())).border_1().border_color(rgb(BORDER())).child(picture))
 }
 
 /// The row the dragged layer is over and where it would land.
@@ -6359,7 +6407,7 @@ fn lock_entries() -> Vec<Entry> {
 
 /// One step up (`1`, applied later) or down the stack.
 fn move_effect(layer: gimp_engine::LayerId, effect: gimp_engine::EffectId, by: isize) {
-    let Some(l) = active_layer() else { return };
+    let Some(l) = model().layers.into_iter().find(|l| l.id == layer) else { return };
     let Some(at) = l.effects.iter().position(|e| e.id == effect) else { return };
     let to = at.saturating_add_signed(by).min(l.effects.len() - 1);
     if to != at {
@@ -6367,43 +6415,267 @@ fn move_effect(layer: gimp_engine::LayerId, effect: gimp_engine::EffectId, by: i
     }
 }
 
-/// The active layer's non-destructive filters, the one applied last on top.
-fn effect_list() -> impl IntoElement {
-    let rows = || {
-        active_layer().map_or_else(Vec::new, |l| l.effects.iter().rev().map(|e| (l.id, e.id, e.procedure.clone(), e.enabled)).collect())
-    };
-    view()
-        .flex_col()
-        .gap(px(GAP))
-        .child(view().flex_row().items_center().justify_between().child(text(|| "Filters").text_color(rgb(MUTED()))).child(when(|| active_layer().is_some_and(|l| !l.group), || chip(|| "Merge filters".into(), || false, || {
-            if let Some(l) = active_layer() {
-                dispatch(Intent::MergeEffects(l.id));
+/// One row of the layers tree: a layer, one of its filters, or the controls of the picked filter.
+#[derive(Clone, PartialEq)]
+struct TreeNode {
+    layer: LayerRow,
+    /// The tree lines in front of the row, outermost first.
+    guides: Vec<Guide>,
+    /// The layer has child layers or filters to fold.
+    expandable: bool,
+    kind: NodeKind,
+}
+
+#[derive(Clone, PartialEq)]
+enum NodeKind {
+    Layer,
+    Effect(gimp_engine::EffectInfo),
+    Controls(gimp_engine::EffectId),
+}
+
+#[derive(Clone, Copy, PartialEq, Eq, Hash)]
+enum Guide {
+    Blank,
+    /// An ancestor has more siblings below: the line passes through.
+    Pipe,
+    /// This row, with more siblings below.
+    Tee,
+    /// This row, the last of its siblings.
+    Last,
+}
+
+impl Guide {
+    /// What the rows below it (its own children) show in this column.
+    fn below(self) -> Guide {
+        match self {
+            Guide::Pipe | Guide::Tee => Guide::Pipe,
+            Guide::Blank | Guide::Last => Guide::Blank,
+        }
+    }
+}
+
+/// The filter whose mode, opacity and order are shown under it (layer id, filter id).
+#[derive(Clone, Default, PartialEq)]
+struct PickedEffect(Option<(u64, gimp_engine::EffectId)>);
+
+/// The rows the layers panel shows: a layer, then its filters (the one applied last on top), then its child layers.
+fn tree_nodes() -> Vec<TreeNode> {
+    let collapsed = global::<Collapsed>().get().0;
+    let picked = global::<PickedEffect>().get().0;
+    let rows = visible_layer_rows();
+    // Whether a later row is a sibling: same depth, before the tree goes back up.
+    let has_next = |i: usize| rows[i + 1..].iter().find(|r| r.depth <= rows[i].depth).is_some_and(|r| r.depth == rows[i].depth);
+    let mut open: Vec<bool> = Vec::new();
+    let mut out = Vec::new();
+    for (i, row) in rows.iter().enumerate() {
+        let depth = row.depth as usize;
+        open.truncate(depth);
+        open.resize(depth, false);
+        open.push(has_next(i));
+        let guides: Vec<Guide> = (1..=depth)
+            .map(|k| match (k == depth, open[k]) {
+                (true, true) => Guide::Tee,
+                (true, false) => Guide::Last,
+                (false, true) => Guide::Pipe,
+                (false, false) => Guide::Blank,
+            })
+            .collect();
+        let folded = collapsed.contains(&row.id.0);
+        let children = row.group && (rows.get(i + 1).is_some_and(|r| r.depth > row.depth) || folded);
+        out.push(TreeNode { layer: row.clone(), guides: guides.clone(), expandable: children || !row.effects.is_empty(), kind: NodeKind::Layer });
+        if folded {
+            continue;
+        }
+        for (n, effect) in row.effects.iter().rev().enumerate() {
+            let last = n + 1 == row.effects.len();
+            let mut lines: Vec<Guide> = guides.iter().map(|g| g.below()).collect();
+            // The column under the fold button carries the line to the child layers past the filters.
+            lines.push(if children { Guide::Pipe } else { Guide::Blank });
+            lines.push(if last { Guide::Last } else { Guide::Tee });
+            out.push(TreeNode { layer: row.clone(), guides: lines.clone(), expandable: false, kind: NodeKind::Effect(effect.clone()) });
+            if picked == Some((row.id.0, effect.id)) {
+                let lines = lines.iter().map(|g| g.below()).collect();
+                out.push(TreeNode { layer: row.clone(), guides: lines, expandable: false, kind: NodeKind::Controls(effect.id) });
             }
-        }))))
-        .child(each(rows, |r: &(gimp_engine::LayerId, gimp_engine::EffectId, String, bool)| (r.1 .0, r.3), |item, _| {
-            let (layer, effect, procedure, enabled) = item.get_untracked();
-            use gimp_engine::Engine;
-            let (editable, proc): (bool, Rc<str>) = (editable_effect(&procedure), Rc::from(&*procedure));
-            let label = session().engine().procedures().into_iter().find(|p| p.name == procedure).map_or(procedure, |p| p.label);
-            let row = view()
+        }
+    }
+    out
+}
+
+/// A row is rebuilt when what it was built from changes; names, states and pictures update in place.
+fn tree_key(n: &TreeNode) -> (u64, u64, Vec<Guide>, bool, bool, bool) {
+    let part = match &n.kind {
+        NodeKind::Layer => 0,
+        NodeKind::Effect(e) => e.id.0 as u64 * 2 + 1,
+        NodeKind::Controls(e) => e.0 as u64 * 2 + 2,
+    };
+    (n.layer.id.0, part, n.guides.clone(), n.expandable, n.layer.has_mask, n.layer.group)
+}
+
+fn tree_row(node: ReadSignal<TreeNode>, _index: ReadSignal<usize>) -> AnyElement {
+    match node.get_untracked().kind {
+        NodeKind::Layer => layer_row(node).into_element(),
+        NodeKind::Effect(_) => effect_row(node).into_element(),
+        NodeKind::Controls(effect) => effect_controls(node, effect).into_element(),
+    }
+}
+
+fn layer_row_h() -> f32 {
+    (thumb_size() + 12.0).max(LAYER_ROW_H)
+}
+
+fn tree_guides(guides: &[Guide], height: f32) -> impl IntoElement {
+    let mut out = view().flex_row().flex_none();
+    for &g in guides {
+        let mut column = view().relative().w(px(TREE_INDENT)).h(px(height)).flex_none();
+        let line = |h: f32| view().absolute().left(px(TREE_INDENT / 2.0)).top(px(0.0)).w(px(1.0)).h(px(h)).bg(rgb(HOVER_EDGE()));
+        if g != Guide::Blank {
+            column = column.child(line(if g == Guide::Last { height / 2.0 } else { height }));
+        }
+        if matches!(g, Guide::Tee | Guide::Last) {
+            column = column.child(view().absolute().left(px(TREE_INDENT / 2.0)).top(px(height / 2.0)).w(px(TREE_INDENT / 2.0)).h(px(1.0)).bg(rgb(HOVER_EDGE())));
+        }
+        out = out.child(column);
+    }
+    out
+}
+
+/// The eye column, fixed at the left edge whatever the depth.
+fn eye_cell(shown: impl Fn() -> bool + Clone + 'static, height: f32, press: impl Fn(bool) + 'static) -> impl IntoElement {
+    let off = shown.clone();
+    view()
+        .flex_row()
+        .flex_none()
+        .h(px(height))
+        .child(
+            // A plain view: the base button does not pass the press's modifier keys on.
+            view()
+                .role(nsh_core::AccessibilityRole::Button)
+                .label("Show or hide")
                 .flex_row()
                 .items_center()
-                .gap(px(GAP))
-                .child(icon_button(if enabled { "eye" } else { "eye-off" }, || true, move || dispatch(Intent::ShowEffect(layer, effect, !enabled))))
-                .child(view().flex_1().child(text(move || label.clone()).text_color(rgb(TEXT()))))
-                .child(when(move || editable, move || {
-                    let proc = proc.clone();
-                    icon_button("pencil", || true, move || edit_effect(layer, effect, &proc))
-                }))
-                .child(icon_button("trash", || true, move || dispatch(Intent::RemoveEffect(layer, effect))));
-            view().flex_col().gap(px(GAP)).child(row).child(effect_blend(layer, effect))
+                .justify_center()
+                .w(px(PANEL_H))
+                .h(px(height))
+                .text_color(rgb(MUTED()))
+                .hover(|s| s.bg(rgb(HOVER())))
+                .on_press(move |e: &nsh_core::PressEvent| press(e.modifiers.shift))
+                .child(when(move || shown(), || icon("eye", 18.0)))
+                .child(when(move || !off(), || icon("eye-off", 18.0))),
+        )
+        .child(view().w(px(1.0)).h(px(height)).bg(rgb(BORDER())))
+}
+
+fn fold_button(id: u64, group: bool) -> impl IntoElement {
+    let label = if group { "Expand or collapse the layer group" } else { "Expand or collapse the filters" };
+    let folded = move || global::<Collapsed>().get().0.contains(&id);
+    button()
+        .accessibility_label(label)
+        .tooltip(hint(move || label.into()))
+        .flex_row()
+        .flex_none()
+        .items_center()
+        .justify_center()
+        .w(px(TREE_INDENT))
+        .h(px(PANEL_H))
+        .text_color(rgb(TEXT()))
+        .on_press(move || {
+            let mut c = global::<Collapsed>().get().0;
+            match c.iter().position(|&x| x == id) {
+                Some(i) => {
+                    c.remove(i);
+                }
+                None => c.push(id),
+            }
+            global::<Collapsed>().set(Collapsed(c));
+        })
+        .child(when(folded, || icon("chevron-right", 14.0)))
+        .child(when(move || !folded(), || icon("chevron", 14.0)))
+}
+
+/// A non-destructive filter under its layer: eye, name (press for mode, opacity and order), edit, delete.
+fn effect_row(node: ReadSignal<TreeNode>) -> impl IntoElement {
+    use gimp_engine::Engine;
+    let TreeNode { layer, guides, kind, .. } = node.get_untracked();
+    let NodeKind::Effect(effect) = kind else { unreachable!("an effect row") };
+    let (layer, id) = (layer.id, effect.id);
+    let enabled = move || matches!(node.get().kind, NodeKind::Effect(e) if e.enabled);
+    let procedure = effect.procedure.to_string();
+    let (editable, proc): (bool, Rc<str>) = (editable_effect(&procedure), Rc::from(&*procedure));
+    let label = session().engine().procedures().into_iter().find(|p| p.name == procedure).map_or(procedure, |p| p.label);
+    let small = |name: &'static str, glyph: &'static str, press: Box<dyn Fn()>| {
+        button()
+            .accessibility_label(name)
+            .tooltip(hint(move || name.into()))
+            .flex_row()
+            .flex_none()
+            .items_center()
+            .justify_center()
+            .w(px(PANEL_H))
+            .h(px(PANEL_H))
+            .text_color(rgb(MUTED()))
+            .hover(|s| s.bg(rgb(HOVER())))
+            .on_press(move || press())
+            .child(icon(glyph, 16.0))
+    };
+    let mut row = view()
+        .flex_row()
+        .items_center()
+        .h(px(PANEL_H))
+        .child(eye_cell(enabled, PANEL_H, move |_| {
+            dispatch(Intent::ShowEffect(layer, id, !enabled()));
+        }))
+        .child(view().w(px(4.0)).flex_none())
+        .child(tree_guides(&guides, PANEL_H))
+        .child(view().flex_none().px(px(PANEL_TIGHT)).child(raw_text(|| "fx".to_owned()).italic().text_color(rgb(MUTED()))))
+        .child(
+            button()
+                .flex_1()
+                .min_w(px(0.0))
+                .h(px(PANEL_H))
+                .flex_row()
+                .items_center()
+                .overflow_hidden()
+                .whitespace_nowrap()
+                .on_press(move || {
+                    if !active_layer().is_some_and(|l| l.id == layer) {
+                        dispatch(Intent::SelectLayer(layer));
+                    }
+                    let now = Some((layer.0, id));
+                    let picked = global::<PickedEffect>().get_untracked().0;
+                    global::<PickedEffect>().set(PickedEffect(if picked == now { None } else { now }));
+                })
+                .child(text(move || label.clone()).text_color(move || rgb(if enabled() { TEXT() } else { MUTED() }))),
+        );
+    if editable {
+        row = row.child(small("Edit filter", "pencil", Box::new(move || edit_effect(layer, id, &proc))));
+    }
+    row.child(small("Delete filter", "trash", Box::new(move || dispatch(Intent::RemoveEffect(layer, id)))))
+        .child(view().w(px(PANEL_TIGHT)).flex_none())
+}
+
+/// Order, mode, opacity and merging, under the picked filter.
+fn effect_controls(node: ReadSignal<TreeNode>, effect: gimp_engine::EffectId) -> impl IntoElement {
+    let TreeNode { layer, .. } = node.get_untracked();
+    let (layer, group) = (layer.id, layer.group);
+    view()
+        .flex_col()
+        .gap(px(PANEL_TIGHT))
+        .py(px(PANEL_TIGHT))
+        .pl(px(PANEL_H + 4.0 + TREE_INDENT))
+        .pr(px(PANEL_PAD))
+        .child(effect_blend(layer, effect))
+        .child(view().flex_row().justify_end().child(if group {
+            view().into_element()
+        } else {
+            chip(|| "Merge filters".into(), || false, move || dispatch(Intent::MergeEffects(layer))).into_element()
         }))
 }
 
 /// A filter's blend mode ("Replace" is GIMP's default for filters) and opacity in percent.
 fn effect_blend(layer: gimp_engine::LayerId, effect: gimp_engine::EffectId) -> impl IntoElement {
     let current = move || {
-        active_layer().and_then(|l| l.effects.iter().find(|e| e.id == effect).map(|e| (e.opacity, e.mode))).unwrap_or((1.0, None))
+        model().layers.into_iter().find(|l| l.id == layer).and_then(|l| l.effects.iter().find(|e| e.id == effect).map(|e| (e.opacity, e.mode))).unwrap_or((1.0, None))
     };
     let modes = move || std::iter::once((None, "Replace")).chain(gimp_engine::BlendMode::LIST.into_iter().map(|(m, n)| (Some(m), n)));
     let entries = modes().map(|(mode, name)| entry(name, move || dispatch(Intent::SetEffectBlend(layer, effect, current().0, mode)))).collect();
@@ -6430,8 +6702,8 @@ fn effect_blend(layer: gimp_engine::LayerId, effect: gimp_engine::EffectId) -> i
         .items_center()
         .gap(px(GAP))
         // 堆疊由下往上套用,清單由上往下顯示:「上移」= 往後套用。
-        .child(icon_button("chevron-up", || true, move || move_effect(layer, effect, 1)))
-        .child(icon_button("chevron", || true, move || move_effect(layer, effect, -1)))
+        .child(flat_button("chevron-up", "Move filter up", || true, move || move_effect(layer, effect, 1)))
+        .child(flat_button("chevron", "Move filter down", || true, move || move_effect(layer, effect, -1)))
         .child(view().flex_1().min_w(px(0.0)).flex_col().child(select))
         .child(number_field(
         FIELD_S,
@@ -6449,13 +6721,9 @@ fn blends() -> impl Iterator<Item = (gimp_engine::BlendMode, &'static str)> {
 }
 
 const LAYER_ROW_MIN: f32 = 44.0;
-/// One filter of the list stays visible (its button row and its mode row).
-const FILTERS_MIN: f32 = 2.0 * FIELD_H + GAP;
 /// The Layers section: header, padding, blend row, three layer rows, buttons and the gaps between. The panels below
 /// it scroll in what is left, so they cannot squeeze the list away.
 const LAYERS_MIN: f32 = 2.0 * PAD + 4.0 * FIELD_H + 3.0 * LAYER_ROW_MIN + 2.0 * GAP;
-/// The same with one filter under the list.
-const LAYERS_WITH_FILTERS_MIN: f32 = LAYERS_MIN + FILTERS_MIN + GAP;
 /// The floor of the tool panel above (tabs and a few options; it scrolls).
 const TOOL_PANEL_MIN: f32 = 6.0 * FIELD_H;
 
@@ -6495,8 +6763,8 @@ fn layers_panel() -> impl IntoElement {
             .items_center()
             .justify_between()
             .gap(px(GAP))
-            .w(px(130.0))
-            .h(px(FIELD_H))
+            .w_full()
+            .h(px(PANEL_H))
             .px_2()
             .bg(rgb(BTN()))
             .border_1()
@@ -6513,7 +6781,7 @@ fn layers_panel() -> impl IntoElement {
         .gap(px(GAP))
         .child(text(|| "Opacity").text_color(rgb(MUTED())))
         .child(
-            named_number_field(Some("Opacity".into()), FIELD_S, || Some(active_layer().map_or(100.0, |l| (l.opacity * 100.0).round() as f64)), Some(0.0), Some(100.0), |v| {
+            named_number_field_h(Some("Opacity".into()), PANEL_NUM_W - PANEL_GROUP_GAP, PANEL_H, || Some(active_layer().map_or(100.0, |l| (l.opacity * 100.0).round() as f64)), Some(0.0), Some(100.0), |v| {
                 if let Some(l) = active_layer() {
                     dispatch(Intent::SetOpacity(l.id, (v / 100.0) as f32));
                 }
@@ -6524,35 +6792,58 @@ fn layers_panel() -> impl IntoElement {
         .flex_1()
         .flex_col()
         .min_h(px(0.0))
-        .gap(px(GAP))
-        .p(px(PAD))
-        .child(view().flex_row().items_center().justify_between().child(blend).child(opacity))
+        .child(view().flex_row().items_center().gap(px(PANEL_GAP)).px(px(PANEL_PAD)).py(px(PANEL_GAP)).border_b_1().border_color(rgb(BORDER())).child(view().flex_1().min_w(px(0.0)).flex_col().child(blend)).child(opacity))
         // One layer row stays visible however little room the panel has.
-        .child(scroll().flex_1().min_h(px(LAYER_ROW_MIN)).child(each(move || if no_document() { Vec::new() } else { visible_layer_rows() }, |l: &LayerRow| l.id.0, layer_row)))
-        .child(when(|| active_layer().is_some_and(|l| !l.effects.is_empty()), || scroll().flex_shrink_1().min_h(px(FILTERS_MIN)).max_h(px(160.0)).child(effect_list())))
+        .child(scroll().flex_1().min_h(px(LAYER_ROW_MIN)).child(each(move || if no_document() { Vec::new() } else { tree_nodes() }, tree_key, tree_row)))
         .child(
             view()
                 .flex_row()
+                .flex_none()
                 .justify_end()
-                .gap(px(GAP))
-                .child(icon_button("plus", || true, || dispatch(Intent::AddLayer)))
-                .child(icon_button("folder", || true, || dispatch(Intent::AddLayerGroup)))
+                .gap(px(PANEL_TIGHT))
+                .px(px(PANEL_PAD))
+                .py(px(PANEL_TIGHT))
+                .border_t_1()
+                .border_color(rgb(BORDER()))
+                .child(flat_button("plus", "Add a layer", || true, || dispatch(Intent::AddLayer)))
+                .child(flat_button("folder", "Add a layer group", || true, || dispatch(Intent::AddLayerGroup)))
                 .child(native_dropdown(
-                    button().accessibility_label("Lock and color tag").tooltip(hint(|| "Lock and color tag".into())).w(px(HIT)).h(px(HIT)).flex_row().items_center().justify_center().bg(rgb(BTN())).text_color(rgb(TEXT())).child(icon("lock", ICON)),
+                    button().accessibility_label("Lock and color tag").tooltip(hint(|| "Lock and color tag".into())).w(px(PANEL_H)).h(px(PANEL_H)).flex_row().items_center().justify_center().text_color(rgb(TEXT())).hover(|s| s.bg(rgb(HOVER()))).child(icon("lock", 16.0)),
                     needs_doc(lock_entries()),
                 ))
-                .child(icon_button("pencil", has_layer, || open_name(Naming::Layer)))
-                .child(icon_button("duplicate", has_layer, || {
+                .child(flat_button("pencil", "Rename the layer", has_layer, || open_name(Naming::Layer)))
+                .child(flat_button("duplicate", "Duplicate the layer", has_layer, || {
                     if let Some(l) = active_layer() {
                         dispatch(Intent::DuplicateLayer(l.id));
                     }
                 }))
-                .child(icon_button("trash", has_layer, || {
+                .child(flat_button("trash", "Delete the layer", has_layer, || {
                     if let Some(l) = active_layer() {
                         dispatch(Intent::RemoveLayer(l.id));
                     }
                 })),
         )
+}
+
+/// A 28 px icon button without a frame, for the layers panel.
+fn flat_button(glyph: &'static str, name: &'static str, enabled: impl Fn() -> bool + Clone + 'static, press: impl Fn() + 'static) -> impl IntoElement {
+    let on = enabled.clone();
+    button()
+        .accessibility_label(name)
+        .tooltip(hint(move || name.into()))
+        .flex_row()
+        .flex_none()
+        .items_center()
+        .justify_center()
+        .w(px(PANEL_H))
+        .h(px(PANEL_H))
+        .hover(|s| s.bg(rgb(HOVER())))
+        .on_press(move || {
+            if enabled() {
+                press()
+            }
+        })
+        .child(view().text_color(move || rgb(if on() { TEXT() } else { MUTED() })).child(icon(glyph, 16.0)))
 }
 
 fn folded(bit: u32) -> bool {
@@ -8593,13 +8884,15 @@ fn section_header(label: &'static str, bit: u32) -> impl IntoElement {
         .flex_row()
         .items_center()
         .justify_between()
-        .px(px(PAD))
-        .h(px(36.0))
+        .px(px(PANEL_PAD))
+        .h(px(PANEL_H))
         .w_full()
-        .bg(rgb(PANEL()))
+        .bg(rgb(BTN()))
+        .border_b_1()
+        .border_color(rgb(BORDER()))
         .text_color(rgb(TEXT()))
         .on_press(move || global::<Folded>().set(Folded(global::<Folded>().get().0 ^ bit)))
-        .child(text(move || label).text_color(rgb(TEXT())))
+        .child(text(move || label).font_weight(FontWeight::SEMIBOLD).text_color(rgb(TEXT())))
         .child(
             view()
                 .text_color(rgb(MUTED()))
@@ -16103,14 +16396,13 @@ pub fn App() -> impl IntoElement {
                 let labels = labels.clone();
                 move || tool_panel(labels.clone())
             }))
-            .child(when(|| global::<Chrome>().get().tool_options && global::<Chrome>().get().layers, hairline))
+            .child(when(|| global::<Chrome>().get().tool_options && global::<Chrome>().get().layers && !folded(2), split_handle))
             .child(when(|| global::<Chrome>().get().layers, || {
                 view()
                     .flex_1()
                     .flex_col()
                     .min_h(|| px(match () {
                         _ if folded(2) => 0.0,
-                        _ if active_layer().is_some_and(|l| !l.effects.is_empty()) => LAYERS_WITH_FILTERS_MIN,
                         _ => LAYERS_MIN,
                     }))
                     .child(section_header("Layers", 2))

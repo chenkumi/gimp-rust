@@ -108,6 +108,10 @@ pub fn HOVER() -> u32 {
 pub fn BTN_ON() -> u32 {
     pick(0x1f6fe5, 0x1f6fe5)
 }
+/// 清單中選取列的底色(淡,縮圖的 `BTN_ON` 外框才看得出來)。
+pub fn SELECTED() -> u32 {
+    pick(0x2b3f5c, 0xd6e6fb)
+}
 /// 按下去的瞬間(比 `HOVER` 更深,選取與未選取的控制項共用)。
 pub fn PRESSED() -> u32 {
     pick(0x161a20, 0xc4c9d1)
@@ -217,3 +221,9 @@ pub const UNDERLINE: f32 = 2.0;
 
 /// 動態的時長(毫秒):控制項狀態顏色的漸變。畫面其餘部分刻意不加動態(影像編輯器的畫布與面板要立即回應)。
 pub const MOTION_FAST: f32 = 120.0;
+/// 圖層列高、樹狀每層縮排。
+pub const LAYER_ROW_H: f32 = 44.0;
+pub const TREE_INDENT: f32 = 16.0;
+/// 圖層與遮罩縮圖、工具與圖層面板之間的分隔條高。
+pub const THUMB: f32 = 32.0;
+pub const SPLIT_H: f32 = 9.0;

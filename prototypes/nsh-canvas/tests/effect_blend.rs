@@ -19,6 +19,9 @@ fn filter_row_has_mode_and_opacity() {
     app.press("Convolution Matrix…").unwrap();
     app.wait_for("Divisor").unwrap();
     app.press("Apply").unwrap();
+    // 模式與不透明度在點了濾鏡列之後才展開。
+    app.wait_for("Convolution Matrix").unwrap();
+    app.press("Convolution Matrix").unwrap();
     app.wait_for("Merge filters").unwrap();
     app.wait_for("Replace").unwrap();
 }
