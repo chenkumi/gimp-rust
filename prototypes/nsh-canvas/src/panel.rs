@@ -17,6 +17,11 @@ pub(crate) fn label_w() -> f32 {
     if tr("Size").is_ascii() { PANEL_LABEL_W_LATIN } else { PANEL_LABEL_W }
 }
 
+/// 標題放不進標題欄,要自成一行。
+pub(crate) fn is_long(label: &str) -> bool {
+    text_width(&tr(label)) > label_w()
+}
+
 /// `−` `+` 每按一次的量:0～1 的小數 0.01、其他小範圍 0.1、其餘 1。
 pub(crate) fn button_step(range: (f64, f64)) -> f64 {
     match range.1 - range.0 {
@@ -26,9 +31,24 @@ pub(crate) fn button_step(range: (f64, f64)) -> f64 {
     }
 }
 
-/// `−` 數值 `+`,連成一組(NSH `number_input` 內建的按鈕,按住會連續)。
-fn stepper(name: &'static str, value: impl Fn() -> Option<f64> + 'static, range: (f64, f64), step: f64, set: impl Fn(f64) + 'static) -> impl IntoElement {
-    number_input()
+/// 工具選項的單位(選項規格不帶單位,依名稱對照);沒有單位的回空字串。
+pub(crate) fn unit_of(option: &str) -> &'static str {
+    match option {
+        "average_radius" | "feather-radius" | "stroke-width" | "dash-offset" | "fade-length" | "line-spacing" | "letter-spacing" | "indent" | "padding" | "size" | "effect-size" | "square-size" => "px",
+        "rate" | "flow" | "opacity" | "offset" | "preview-opacity" | "effect-hardness" | "effect-strength" | "stroke-spacing" | "exposure" => "%",
+        "tilt-angle" | "blob-angle" => "°",
+        _ => "",
+    }
+}
+
+/// 單位在數值框內佔的寬度(含與數字的間距)。
+fn unit_w(unit: &str) -> f32 {
+    if unit == "px" { 24.0 } else { 18.0 }
+}
+
+/// `−` 數值 `+`,連成一組(NSH `number_input` 內建的按鈕,按住會連續)。單位畫在數值框裡,不另佔欄位。
+fn stepper(name: &'static str, unit: &'static str, value: impl Fn() -> Option<f64> + 'static, range: (f64, f64), step: f64, set: impl Fn(f64) + 'static) -> impl IntoElement {
+    let field = number_input()
         .accessibility_label(Some(tr(name).into()))
         .value(value)
         .min(Some(range.0))
@@ -40,14 +60,33 @@ fn stepper(name: &'static str, value: impl Fn() -> Option<f64> + 'static, range:
         .decrement_button_style(|s| s.w(px(STEP_W)).h(px(PANEL_H)).flex_none().flex_row().items_center().justify_center().bg(rgb(BTN())).border_1().border_color(rgb(BORDER())).text_color(rgb(TEXT())))
         .increment_button(nsh_core::element::text("+"))
         .increment_button_style(|s| s.w(px(STEP_W)).h(px(PANEL_H)).flex_none().flex_row().items_center().justify_center().bg(rgb(BTN())).border_1().border_color(rgb(BORDER())).text_color(rgb(TEXT())))
-        .input_style(|s| s.w(px(PANEL_NUM_W)).h(px(PANEL_H)).px_1().text_center().text_color(rgb(TEXT())).bg(rgb(BG())).border_1().border_color(rgb(BORDER())))
+        .input_style(move |s| {
+            let s = s.w(px(PANEL_NUM_W)).h(px(PANEL_H)).px_1().text_color(rgb(TEXT())).bg(rgb(BG())).border_1().border_color(rgb(BORDER()));
+            // 有單位時數字靠右,讓出單位的位置。
+            if unit.is_empty() { s.text_center() } else { s.text_right().pr(px(unit_w(unit))) }
+        })
         .on_change(move |v: &Option<f64>| {
             if let Some(v) = *v {
                 set(v);
             }
         })
         .on_focus(|| global::<ChooserOpen>().set(ChooserOpen(true)))
-        .on_blur(|| global::<ChooserOpen>().set(ChooserOpen(false)))
+        .on_blur(|| global::<ChooserOpen>().set(ChooserOpen(false)));
+    let mut out = view().relative().flex_none().child(field);
+    if !unit.is_empty() {
+        out = out.child(
+            view()
+                .absolute()
+                .top_0()
+                .right(px(STEP_W + 4.0))
+                .h(px(PANEL_H))
+                .flex_col()
+                .justify_center()
+                .pointer_events(nsh_core::PointerEvents::None)
+                .child(text(move || unit).text_color(rgb(MUTED()))),
+        );
+    }
+    out
 }
 
 /// 滑桿列:標題、滑桿、`−` 數值 `+`、單位。`slider_max` 可小於 `range.1`(常用範圍)。
@@ -86,8 +125,7 @@ pub(crate) fn slider_row(
                 .range_style(|s| s.bg(rgb(BTN_ON())))
                 .thumb_style(|s| s.size(px(12.0)).rounded(px(6.0)).bg(rgb(ON_ACCENT())).border_1().border_color(rgb(HOVER_EDGE()))),
         )
-        .child(stepper(label, move || Some(shown()), range, button_step(range), set_field))
-        .child(view().w(px(PANEL_UNIT_W)).flex_none().child(text(move || unit).text_color(rgb(MUTED()))));
+        .child(stepper(label, unit, move || Some(shown()), range, button_step(range), set_field));
     let mut out = view().flex_col().gap(px(PANEL_TITLE_GAP));
     if long {
         out = out.child(title());
@@ -157,7 +195,7 @@ pub(crate) fn dropdown_row(label: &'static str, current: impl Fn() -> String + '
 }
 
 /// 沒有意義範圍或不放滑桿的數值:標題與 `−` 數值 `+`。
-pub(crate) fn number_row(label: &'static str, value: impl Fn() -> f64 + 'static, range: (f64, f64), set: impl Fn(f64) + 'static) -> impl IntoElement {
+pub(crate) fn number_row(label: &'static str, unit: &'static str, value: impl Fn() -> f64 + 'static, range: (f64, f64), set: impl Fn(f64) + 'static) -> impl IntoElement {
     view()
         .flex_row()
         .items_center()
@@ -165,5 +203,5 @@ pub(crate) fn number_row(label: &'static str, value: impl Fn() -> f64 + 'static,
         .gap(px(PANEL_GAP))
         .min_h(px(PANEL_H))
         .child(text(move || label).text_color(rgb(MUTED())))
-        .child(stepper(label, move || Some(value()), range, button_step(range), set))
+        .child(stepper(label, unit, move || Some(value()), range, button_step(range), set))
 }

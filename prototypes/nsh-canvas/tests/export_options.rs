@@ -22,7 +22,7 @@ fn exporting_layers_as_an_animated_gif() {
     app.press("Export As…").unwrap();
     app.wait_for("Export Options").unwrap();
     app.press("As animation").unwrap();
-    app.press("Export >> nth=0").unwrap(); // 對話框的按鈕(另一個是選單列的)
+    app.press("Export").unwrap();
 
     let file = std::fs::read(&path).expect("the GIF was written");
     // 每一格前面有一個圖形控制區塊(21 F9 04)。

@@ -69,7 +69,6 @@ fn body(name: &str) -> &'static str {
         "chevron-up" => r#"<path d="M6 15l6-6 6 6"/>"#,
         "chevron-right" => r#"<path d="M9 6l6 6-6 6"/>"#,
         "triangle" => r#"<path d="M4 4h16L12 20z" fill="currentColor"/>"#,
-        "export" => r#"<path d="M12 15V4M8 8l4-4 4 4M5 14v6h14v-6"/>"#,
         "close" => r#"<path d="M6 6l12 12M18 6L6 18"/>"#,
         "chevron" => r#"<path d="M6 9l6 6 6-6"/>"#,
         "image" => r#"<rect x="3" y="4" width="18" height="16"/><circle cx="9" cy="10" r="1.5"/><path d="M3 18l5-5 4 4 3-3 6 6"/>"#,

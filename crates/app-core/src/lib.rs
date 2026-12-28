@@ -1535,7 +1535,9 @@ impl Session {
         let mut call = gimp_engine::command::ProcedureCall::new("gimp:sample-colorize");
         if source >= 2 {
             let gradient = resources::gradient(&self.model().gradient).ok_or_else(|| refuse("no gradient is selected"))?;
-            let (fg, bg) = (self.host().foreground(), self.host().background());
+            // 一個敘述裡只能拿一次鎖,兩次會自己卡住。
+            let fg = self.host().foreground();
+            let bg = self.host().background();
             let colors = (0..256).flat_map(|i| {
                 let at = f64::from(i) / 255.0;
                 let c = gradient.color_at(if source == 3 { 1.0 - at } else { at }, false, fg, bg);
@@ -4715,7 +4717,8 @@ impl Session {
             }
             Intent::FillSelectionOutline => {
                 let Some(layer) = active else { return };
-                self.host().edit("Fill Selection Outline", Command::FillSelectionOutline { doc, layer, color: self.host().foreground() });
+                let color = self.host().foreground();
+                self.host().edit("Fill Selection Outline", Command::FillSelectionOutline { doc, layer, color });
             }
             Intent::Copy => {
                 let Some(layer) = active else { return };

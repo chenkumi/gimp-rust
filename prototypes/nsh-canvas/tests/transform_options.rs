@@ -32,7 +32,7 @@ fn corrective_direction_hides_the_preview_and_applies_the_inverse() {
     assert_eq!(option("preview-opacity"), None);
 
     app.press("Select").unwrap();
-    app.press("None >> nth=1").unwrap();
+    app.press("None").unwrap();
     app.wait_for_gone("Invert", Duration::from_secs(5)).unwrap();
     app.wait_for("Readjust").unwrap();
     app.press("Readjust").unwrap();

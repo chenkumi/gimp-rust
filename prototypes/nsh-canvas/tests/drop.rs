@@ -21,7 +21,7 @@ fn dropped_files_open_or_become_layers_and_a_dragged_swatch_fills() {
     let uri = format!("file:///{}", file.to_string_lossy().replace('\\', "/").trim_start_matches('/').replace(' ', "%20"));
     let model = || nsh_canvas::session().model();
     // 沒有文件(畫布還不在):拖到視窗任何地方都開成新影像。
-    app.drop_files("Export", vec![uri.clone()]).unwrap();
+    app.drop_files("File", vec![uri.clone()]).unwrap();
     app.wait_until("opened", Duration::from_secs(10), |_| !nsh_canvas::workspace().is_empty() && model().layers.len() == 1).unwrap();
     // 有文件,拖到畫布:加成圖層。
     app.drop_files("Canvas", vec![uri]).unwrap();

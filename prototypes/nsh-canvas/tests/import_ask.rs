@@ -24,7 +24,7 @@ fn a_png_with_an_offset_is_asked_about_before_opening() {
     let file = std::env::temp_dir().join("gimp-rust-offset.png");
     std::fs::write(&file, bytes).unwrap();
     let uri = format!("file:///{}", file.to_string_lossy().replace('\\', "/").trim_start_matches('/'));
-    app.drop_files("Export", vec![uri]).unwrap();
+    app.drop_files("File", vec![uri]).unwrap();
     app.wait_for("Apply the PNG offset (5, 0)").unwrap();
     assert!(nsh_canvas::workspace().is_empty());
     app.press("role:button[Open]").unwrap();

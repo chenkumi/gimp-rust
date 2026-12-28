@@ -18,6 +18,7 @@ fn the_measure_settings_have_orientation_and_a_straighten_button() {
     app.wait_for("Background").unwrap();
     nsh_canvas::session().set_tool(&ToolId::new(MEASURE));
     app.wait_for("Straighten").unwrap();
+    app.press("Orientation").unwrap();
     app.press("Vertical").unwrap();
     app.press("Straighten").unwrap();
     let orientation = || nsh_canvas::session().model().tool_options.iter().find(|o| o.name == "orientation").map(|o| o.value.clone());

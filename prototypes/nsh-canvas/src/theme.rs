@@ -191,8 +191,8 @@ pub const PANEL_H: f32 = 28.0;
 pub const PANEL_LABEL_W: f32 = 44.0;
 pub const PANEL_LABEL_W_LATIN: f32 = 64.0;
 pub const STEP_W: f32 = 22.0;
-pub const PANEL_NUM_W: f32 = 44.0;
-pub const PANEL_UNIT_W: f32 = 16.0;
+/// 數值框寬,單位畫在框內。
+pub const PANEL_NUM_W: f32 = 60.0;
 /// 核取方塊兩欄時每格的最小寬度。
 pub const PANEL_CHECK_W: f32 = 120.0;
 /// 預覽格(筆刷)的邊長。

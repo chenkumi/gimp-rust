@@ -3281,19 +3281,9 @@ fn round3(v: f64) -> f64 {
     (v * 1000.0).round() / 1000.0
 }
 
+/// The options the panel has no component of its own for: a line of text, and a response curve.
 fn option_widget(item: ReadSignal<app_core::OptionRow>, _index: ReadSignal<usize>) -> impl IntoElement {
     use app_core::OptionValue;
-    // NSH's `toggle` (through `toggle_chip`): the pressed state is exposed to screen readers, Space / Return flip it.
-    let toggle = view().child(toggle_chip(
-        move || item.get().label.to_string(),
-        move || matches!(item.get().value, OptionValue::Bool(true)),
-        move || {
-            if let OptionValue::Bool(b) = item.get().value {
-                session().set_tool_option(&item.get().name, gimp_engine::Value::Bool(!b));
-                refresh_model();
-            }
-        },
-    ));
     // A line of text typed in, applied as it changes.
     let line = view()
         .flex_row()
@@ -3322,41 +3312,6 @@ fn option_widget(item: ReadSignal<app_core::OptionRow>, _index: ReadSignal<usize
                 .border_color(rgb(BORDER()))
                 .text_color(rgb(TEXT())),
         );
-    // A number is typed into an input (the value is clamped to the option's range, decimals are allowed).
-    let number = view()
-        .flex_row()
-        .items_center()
-        .gap(px(GAP))
-        .child(text(move || item.get().label).text_color(rgb(TEXT())))
-        .child(
-            named_number_field(
-                Some(item.get_untracked().label.to_string().into()),
-                FIELD_L,
-                move || match item.get().value {
-                    OptionValue::Float { value, .. } => Some(round3(value)),
-                    _ => None,
-                },
-                match item.get_untracked().value {
-                    OptionValue::Float { min, .. } => Some(min),
-                    _ => None,
-                },
-                match item.get_untracked().value {
-                    OptionValue::Float { max, .. } => Some(max),
-                    _ => None,
-                },
-                move |v| set_option(&item.get_untracked().name, gimp_engine::Value::Float(v)),
-            ),
-        );
-    // A ranged number the tool asks to show with a slider.
-    let slid = move || {
-        let row = item.get_untracked();
-        let OptionValue::Float { min, max, .. } = row.value else { unreachable!("only numbers have sliders") };
-        let value = move || match item.get().value {
-            OptionValue::Float { value, .. } => round3(value),
-            _ => min,
-        };
-        view().w_full().child(value_field_step(intern(&row.label), "", value, (min, max), max, slider_step((min, max)), move |v| set_option(&item.get_untracked().name, gimp_engine::Value::Float(v))))
-    };
     // A response curve is edited on a graph, not typed.
     let is_curve = move || item.get().name.ends_with("-curve");
     let curve = view().child(chip(
@@ -3370,174 +3325,9 @@ fn option_widget(item: ReadSignal<app_core::OptionRow>, _index: ReadSignal<usize
             }
         },
     ));
-    // Long lists drop down instead of a row of buttons.
-    let dropped = |name: &str| matches!(name, "mode" | "dynamics" | "dynamics-output" | "rotation-order" | "pivot" | "base-direction" | "shape-type" | "handle-mode" | "cap-style" | "join-style" | "dash-pattern");
-    let dropdown = {
-        let row = item.get_untracked();
-        let entries = match row.value {
-            OptionValue::Choice { choices, .. } if dropped(&row.name) => choices
-                .into_iter()
-                .map(|(value, label)| {
-                    let name = row.name.clone();
-                    entry(label.as_str(), move || set_option(&name, gimp_engine::Value::String(value.clone())))
-                })
-                .collect(),
-            _ => Vec::new(),
-        };
-        let current = move || match item.get().value {
-            OptionValue::Choice { current, choices } => choices.into_iter().find(|c| c.0 == current).map(|c| c.1).unwrap_or_default(),
-            _ => String::new(),
-        };
-        let trigger = view()
-            .flex_row()
-            .items_center()
-            .gap(px(GAP))
-            .h(px(FIELD_H))
-            .px_2()
-            .bg(rgb(BTN()))
-            .border_1()
-            .border_color(rgb(BORDER()))
-            .child(text(current).text_color(rgb(TEXT())))
-            .child(icon("chevron", 16.0));
-        view()
-            .flex_row()
-            .items_center()
-            .gap(px(GAP))
-            .child(text(move || item.get().label).text_color(rgb(TEXT())))
-            .child(native_select(intern(&row.label), trigger, entries))
-    };
-    let choices = move || {
-        let row = item.get();
-        if dropped(&row.name) {
-            return Vec::new();
-        }
-        match row.value {
-            OptionValue::Choice { current, choices } => choices
-                .into_iter()
-                .map(|(value, label)| {
-                    let on = value == current;
-                    (row.name.clone(), value, label, on)
-                })
-                .collect::<Vec<_>>(),
-            _ => Vec::new(),
-        }
-    };
-    // A colour: the current one, then the palette's swatches and the foreground colour.
-    let color = {
-        let current = move || match item.get().value {
-            OptionValue::Color(c) => c,
-            _ => gimp_engine::Rgba { r: 0.0, g: 0.0, b: 0.0, a: 1.0 },
-        };
-        let pick = move |c: gimp_engine::Rgba| {
-            session().set_tool_option(&item.get_untracked().name, gimp_engine::Value::Color(c));
-            refresh_model();
-        };
-        let mut grid = view().flex_col().gap(px(SWATCH_GAP));
-        for line in PALETTE.chunks(10) {
-            let mut row = view().flex_row().gap(px(SWATCH_GAP));
-            for &c in line {
-                row = row.child(view().focusable(true).label(format!("#{c:06x}")).drag_value(nsh_core::DragValue::new(DragColor(rgb_bytes(c)))).flex_1().h(px(20.0)).bg(rgb(c)).on_press(move || {
-                    let [_, r, g, b] = c.to_be_bytes();
-                    pick(gimp_engine::Rgba { r: r as f32 / 255.0, g: g as f32 / 255.0, b: b as f32 / 255.0, a: 1.0 });
-                }));
-            }
-            grid = grid.child(row);
-        }
-        view()
-            .flex_col()
-            .gap(px(GAP))
-            .child(
-                view()
-                    .flex_row()
-                    .items_center()
-                    .gap(px(GAP))
-                    .child(view().w(px(FIELD_H)).h(px(FIELD_H)).border_1().border_color(rgb(BORDER())).bg(move || {
-                        let c = current();
-                        rgb(((c.r * 255.0).round() as u32) << 16 | ((c.g * 255.0).round() as u32) << 8 | (c.b * 255.0).round() as u32)
-                    }))
-                    .child(text(move || item.get().label).text_color(rgb(TEXT())))
-                    .child(chip(|| "Foreground".into(), || false, move || pick(session().host().foreground()))),
-            )
-            // Any colour: the same area and hue slider as the Color tab.
-            .child(
-                color_picker_widget()
-                    .value(move || Some(Hsla::from(rgb(((current().r * 255.0).round() as u32) << 16 | ((current().g * 255.0).round() as u32) << 8 | (current().b * 255.0).round() as u32))))
-                    .on_change(move |e: &ColorPickerEvent| {
-                        if let ColorPickerEvent::Change(value, _) = e {
-                            let c = nsh_core::Rgba::from(*value);
-                            pick(gimp_engine::Rgba { r: c.r, g: c.g, b: c.b, a: 1.0 });
-                        }
-                    })
-                    .child(
-                        view()
-                            .flex_row()
-                            .gap(px(GAP))
-                            .child(color_area().accessibility_label("Saturation and brightness").flex_1().h(px(120.0)).thumb_style(|s| s.size(px(12.0)).rounded(px(6.0)).border_2().border_color(rgb(ON_ACCENT()))))
-                            .child(
-                                color_slider()
-                                    .color_space(ColorSpace::Hsb)
-                                    .channel(ColorChannel::Hue)
-                                    .axis(Axis::Vertical)
-                                    .accessibility_label("Hue")
-                                    .w(px(18.0))
-                                    .h(px(120.0))
-                                    .items_center()
-                                    .track_style(|s| s.w(px(10.0)).h(px(120.0)).rounded(px(5.0)))
-                                    .thumb_style(|s| s.size(px(14.0)).rounded(px(7.0)).border_2().border_color(rgb(ON_ACCENT()))),
-                            ),
-                    ),
-            )
-            .child(grid)
-    };
-    // Text size and outline width are typed in the unit chosen next to them; the option itself stays in pixels.
-    let sized = move || matches!(item.get().name.as_str(), "font-size" | "outline-width");
-    let in_unit = {
-        let row = item.get_untracked();
-        let name = row.name.clone();
-        let factor = {
-            let name = name.clone();
-            move || {
-                let unit_name = format!("{name}-unit");
-                let unit = model().tool_options.iter().find(|o| o.name == unit_name).and_then(|o| match &o.value {
-                    OptionValue::Choice { current, .. } => Some(current.clone()),
-                    _ => None,
-                });
-                let unit = match unit.as_deref() {
-                    Some("pt") => gimp_engine::Unit::Point,
-                    Some("mm") => gimp_engine::Unit::Millimeter,
-                    Some("in") => gimp_engine::Unit::Inch,
-                    _ => gimp_engine::Unit::Pixel,
-                };
-                unit.to_pixels(1.0, model().resolution.y)
-            }
-        };
-        let shown = factor.clone();
-        view().flex_row().items_center().gap(px(GAP)).child(text(move || item.get().label).text_color(rgb(TEXT()))).child(named_number_field(
-            Some(row.label.to_string().into()),
-            FIELD_L,
-            move || match item.get().value {
-                OptionValue::Float { value, .. } => Some(round3(value / shown())),
-                _ => None,
-            },
-            Some(0.0),
-            Some(262_144.0),
-            move |v| set_option(&name, gimp_engine::Value::Float(v * factor())),
-        ))
-    };
     view()
-        .flex_row()
-        .flex_wrap()
-        .gap(px(GAP))
-        .child(when(sized, move || in_unit.clone()))
-        .child(when(move || matches!(item.get().value, OptionValue::Color(_)), move || color.clone()))
-        .child(when(move || dropped(&item.get().name), move || dropdown.clone()))
-        // 空的 radio group 仍會佔一個 gap,所以只有選項按鈕時才放。
-        .child(when(move || !choices().is_empty(), move || radio_row().max_w_full().child(each(choices, |c: &(String, String, String, bool)| c.1.clone(), choice_button))))
-        .child(when(move || matches!(item.get().value, OptionValue::Bool(_)), move || toggle.clone()))
-        .child(when(move || matches!(item.get().value, OptionValue::Text(_)) && !is_curve(), move || line.clone()))
-        .child(when(is_curve, move || curve.clone()))
-        .child(when(move || !sized() && matches!(item.get().value, OptionValue::Float { slider: false, .. }), move || number.clone()))
-        .child(when(move || !sized() && matches!(item.get().value, OptionValue::Float { slider: true, .. }), slid))
+        .child(when(move || !is_curve() && matches!(item.get().value, OptionValue::Text(_)), move || line.clone()))
+        .child(when(move || is_curve(), move || curve.clone()))
 }
 
 /// One value of a choice option: `(option, value, label, selected)`.
@@ -4340,38 +4130,26 @@ fn settings_panel(labels: Rc<HashMap<String, String>>) -> impl IntoElement {
     let brush_side = (labels.clone(), float_controls.clone());
     let other = move || view()
         .flex_col()
-        .gap(px(GAP))
-        .p(px(PAD))
-        .child(when(|| global::<Hand>().get().0, || text(|| "Pan").text_color(rgb(TEXT()))))
-        .child(tool_switcher(labels.clone()))
+        .gap(px(PANEL_GROUP_GAP))
+        .p(px(PANEL_PAD))
+        .child(panel_title(labels.clone()))
         // Ink and MyPaint have no brush fields, but they paint with symmetry too.
         .child(when(|| !global::<Hand>().get().0 && model().tool_id.as_ref().is_some_and(|t| matches!(t.0.as_str(), paint::INK | mypaint_tool::MYPAINT)), mirror_options))
         .child(when(|| !global::<Hand>().get().0 && active_text().is_some() && !session().text_pending() && model().tool_id.as_ref().is_some_and(|t| t.0 == text_tool::TEXT), text_input))
         .child(when(|| active_text().is_some() && model().tool_id.as_ref().is_some_and(|t| t.0 == text_tool::TEXT), || view().flex_row().child(chip(|| "Open text file…".into(), || false, open_text_file))))
         .child(when(|| !global::<Hand>().get().0 && active_text().is_some() && !session().text_pending() && model().tool_id.as_ref().is_some_and(|t| t.0 == text_tool::TEXT), text_style_row))
-        .child(view().flex_col().gap(px(GAP)).child(each(
+        .child(view().flex_row().flex_wrap().gap(px(PANEL_GAP)).child(each(
             || if global::<Hand>().get().0 { vec![] } else { model().tool_options },
-            |o: &app_core::OptionRow| o.name.clone(),
-            option_widget,
+            option_key,
+            panel_option,
         )))
         .child(when(|| !global::<Hand>().get().0 && model().tool_id.as_ref().is_some_and(|t| t.0 == paint::INK), nib_editor))
         .child(when(|| !global::<Hand>().get().0 && model().tool_id.as_ref().is_some_and(|t| t.0 == MAGNIFY), zoom_controls))
-        .child(when(|| !global::<Hand>().get().0 && model().tool_id.as_ref().is_some_and(|t| t.0 == measure_tool::MEASURE), straighten_button))
-        .child(when(|| !global::<Hand>().get().0 && model().tool_id.as_ref().is_some_and(|t| t.0 == app_core::tool::builtin::gradient::GRADIENT), stop_color_button))
-        .child(when(|| !global::<Hand>().get().0 && model().tool_id.as_ref().is_some_and(|t| t.0 == warp_tool::WARP), animate_button))
-        .child(when(|| !global::<Hand>().get().0 && model().tool_id.as_ref().is_some_and(|t| t.0 == app_core::tool::builtin::crop_tool::CROP), shrink_button))
-        .child(when(|| !global::<Hand>().get().0 && model().tool_id.as_ref().is_some_and(|t| t.0 == app_core::tool::builtin::transform_tool::ROTATE), readjust_button))
         .child(when(|| !global::<Hand>().get().0 && model().tool_id.as_ref().is_some_and(|t| t.0 == path_tool::PATH), vector_layer_button))
         .child(when(|| !global::<Hand>().get().0 && !model().tool_info.is_empty(), info_window))
         .child(when(|| !global::<Hand>().get().0 && model().tool_id.as_ref().is_some_and(|t| t.0 == align_tool::ALIGN), align_buttons))
         .child(when(|| !global::<Fields>().get().0.is_empty(), pending_fields))
-        .child(when(|| !global::<Hand>().get().0 && !model().tool_options.is_empty(), || {
-            let reset = |all: bool| {
-                session().reset_tool_options(all);
-                refresh_model();
-            };
-            view().flex_row().gap(px(GAP)).child(chip(|| "Reset".into(), || false, move || reset(false))).child(chip(|| "Reset all".into(), || false, move || reset(true)))
-        }))
+        .child(when(|| !global::<Hand>().get().0, tool_actions))
         .child(when(|| model().layers.iter().any(|l| l.floating), {
             let float_controls = float_controls.clone();
             move || float_controls.clone()
@@ -4380,6 +4158,161 @@ fn settings_panel(labels: Rc<HashMap<String, String>>) -> impl IntoElement {
         .flex_col()
         .child(when(brush, move || brush_panel(brush_side.0.clone(), brush_side.1.clone())))
         .child(when(move || !brush(), other))
+}
+
+/// 標題列:工具名稱(同組有多個時是下拉),右邊是重設。
+fn panel_title(labels: Rc<HashMap<String, String>>) -> impl IntoElement {
+    view()
+        .flex_row()
+        .items_center()
+        .justify_between()
+        .child(view().flex_row().child(when(|| global::<Hand>().get().0, || view().h(px(PANEL_H)).flex_col().justify_center().child(text(|| "Pan").text_color(rgb(TEXT()))))).child(tool_switcher(labels)))
+        .child(when(|| !global::<Hand>().get().0 && !model().tool_options.is_empty(), reset_button))
+}
+
+fn reset_button() -> impl IntoElement {
+    button()
+        .accessibility_label(tr("Reset"))
+        .tooltip(hint(|| "Reset".into()))
+        .w(px(PANEL_H))
+        .h(px(PANEL_H))
+        .flex_row()
+        .items_center()
+        .justify_center()
+        .text_color(rgb(MUTED()))
+        .hover(|s| s.bg(rgb(HOVER())))
+        .on_press(move || {
+            session().reset_tool_options(false);
+            refresh_model();
+        })
+        .child(icon("undo", 16.0))
+}
+
+/// 動作列:工具自己的按鈕,最後是全部重設。漸層的停駐點指令很多,按了才展開。
+fn tool_actions() -> impl IntoElement {
+    let stops = signal(false);
+    let is = |id: &'static str| move || model().tool_id.as_ref().is_some_and(|t| t.0 == id);
+    let gradient = is(app_core::tool::builtin::gradient::GRADIENT);
+    view()
+        .flex_col()
+        .gap(px(PANEL_GROUP_GAP))
+        .child(when(move || gradient() && stops.get(), stop_color_button))
+        .child(
+            view()
+                .flex_row()
+                .flex_wrap()
+                .justify_end()
+                .gap(px(PANEL_GAP))
+                .child(when(gradient, move || chip(|| "Stop colors…".into(), move || stops.get(), move || stops.set(!stops.get_untracked()))))
+                .child(when(is(warp_tool::WARP), animate_button))
+                .child(when(is(app_core::tool::builtin::crop_tool::CROP), shrink_button))
+                .child(when(is(app_core::tool::builtin::transform_tool::ROTATE), readjust_button))
+                .child(when(is(measure_tool::MEASURE), straighten_button))
+                .child(when(|| !model().tool_options.is_empty(), || chip(|| "Reset all".into(), || false, || {
+                    session().reset_tool_options(true);
+                    refresh_model();
+                }))),
+        )
+}
+
+/// 顏色選項:一列色塊,點了彈出選色器。
+fn color_option(item: ReadSignal<app_core::OptionRow>) -> impl IntoElement {
+    use app_core::OptionValue;
+    let current = move || match item.get().value {
+        OptionValue::Color(c) => c,
+        _ => gimp_engine::Rgba { r: 0.0, g: 0.0, b: 0.0, a: 1.0 },
+    };
+    let bytes = move || {
+        let c = current();
+        ((c.r * 255.0).round() as u32) << 16 | ((c.g * 255.0).round() as u32) << 8 | (c.b * 255.0).round() as u32
+    };
+    let pick = move |c: gimp_engine::Rgba| {
+        session().set_tool_option(&item.get_untracked().name, gimp_engine::Value::Color(c));
+        refresh_model();
+    };
+    let label = intern(&item.get_untracked().label);
+    let mut grid = view().flex_col().gap(px(SWATCH_GAP));
+    for line in PALETTE.chunks(10) {
+        let mut row = view().flex_row().gap(px(SWATCH_GAP));
+        for &c in line {
+            row = row.child(view().focusable(true).label(format!("#{c:06x}")).drag_value(nsh_core::DragValue::new(DragColor(rgb_bytes(c)))).flex_1().h(px(20.0)).bg(rgb(c)).on_press(move || {
+                let [_, r, g, b] = c.to_be_bytes();
+                pick(gimp_engine::Rgba { r: r as f32 / 255.0, g: g as f32 / 255.0, b: b as f32 / 255.0, a: 1.0 });
+            }));
+        }
+        grid = grid.child(row);
+    }
+    let content = view()
+        .flex_col()
+        .w(px(240.0))
+        .p(px(PAD))
+        .gap(px(GAP))
+        .child(
+            color_picker_widget()
+                .value(move || Some(Hsla::from(rgb(bytes()))))
+                .on_change(move |e: &ColorPickerEvent| {
+                    if let ColorPickerEvent::Change(value, _) = e {
+                        let c = nsh_core::Rgba::from(*value);
+                        pick(gimp_engine::Rgba { r: c.r, g: c.g, b: c.b, a: 1.0 });
+                    }
+                })
+                .child(
+                    view()
+                        .flex_row()
+                        .gap(px(GAP))
+                        .child(color_area().accessibility_label("Saturation and brightness").flex_1().h(px(120.0)).overflow_hidden().thumb_style(|s| s.size(px(12.0)).rounded(px(6.0)).border_2().border_color(rgb(ON_ACCENT()))))
+                        .child(
+                            color_slider()
+                                .color_space(ColorSpace::Hsb)
+                                .channel(ColorChannel::Hue)
+                                .axis(Axis::Vertical)
+                                .accessibility_label("Hue")
+                                .w(px(18.0))
+                                .h(px(120.0))
+                                .items_center()
+                                .track_style(|s| s.w(px(10.0)).h(px(120.0)).rounded(px(5.0)))
+                                .thumb_style(|s| s.size(px(14.0)).rounded(px(7.0)).border_2().border_color(rgb(ON_ACCENT()))),
+                        ),
+                ),
+        )
+        .child(labelled_hex_field(PANEL_LABEL_W, "Color code", bytes, move |c| {
+            let [_, r, g, b] = c.to_be_bytes();
+            pick(gimp_engine::Rgba { r: r as f32 / 255.0, g: g as f32 / 255.0, b: b as f32 / 255.0, a: 1.0 });
+        }))
+        .child(grid);
+    let trigger = button().accessibility_label(tr(label)).w_full().h(px(PANEL_H)).border_1().border_color(rgb(BORDER())).bg(move || rgb(bytes()));
+    let long = panel::is_long(label);
+    let mut row = view().flex_row().items_center().gap(px(PANEL_GAP));
+    if !long {
+        row = row.child(view().w(px(panel::label_w())).flex_none().child(text(move || label).text_color(rgb(MUTED()))));
+    }
+    let row = row
+        .child(view().flex_1().min_w(px(0.0)).flex_col().child(popup(label, signal(false), trigger, content)))
+        .child(
+            // 文字與圖示在按鈕上,用途寫在提示裡。
+            control!(button(), || BTN())
+                .flex_row()
+                .items_center()
+                .gap(px(PANEL_TIGHT))
+                .tooltip(hint(|| "Use the current foreground color".into()))
+                .on_press(move || {
+                    // `host()` 是鎖,要先放掉,`pick` 會再上鎖。
+                    let fg = session().host().foreground();
+                    pick(fg);
+                })
+                .child(icon("picker", 16.0))
+                .child(text(|| "Foreground").text_color(rgb(TEXT()))),
+        );
+    let mut out = view().flex_col().gap(px(PANEL_TITLE_GAP));
+    if long {
+        out = out.child(text(move || label).text_color(rgb(MUTED())));
+    }
+    out.child(row)
+}
+
+/// 換工具時同名選項的範圍與清單可能不同,所以鍵值連工具一起算。
+fn option_key(o: &app_core::OptionRow) -> String {
+    format!("{}/{}", model().tool_id.map(|t| t.0).unwrap_or_default(), o.name)
 }
 
 /// Side of the nib editor, in pixels.
@@ -4902,7 +4835,7 @@ fn switcher_for(g: usize, labels: Rc<HashMap<String, String>>) -> impl IntoEleme
         move || model().tool_id.as_ref().and_then(|t| labels.get(&t.0).cloned()).unwrap_or_default()
     };
     let slot = |label: Box<dyn Fn() -> String>| {
-        view().flex_row().items_center().gap(px(GAP)).h(move || px(if model().has_brush { PANEL_H } else { HIT })).text_color(rgb(TEXT())).child(text(move || label()).text_color(rgb(TEXT())))
+        view().flex_row().items_center().gap(px(GAP)).h(px(PANEL_H)).text_color(rgb(TEXT())).child(text(move || label()).text_color(rgb(TEXT())))
     };
     let holder = view().flex_row().items_center();
     if tools.len() > 1 {
@@ -4953,7 +4886,7 @@ fn brush_panel(labels: Rc<HashMap<String, String>>, float_controls: impl IntoEle
         )
         .child(brush_picker())
         .child(brush_numbers())
-        .child(view().flex_row().flex_wrap().gap(px(PANEL_GAP)).child(each(|| model().tool_options.into_iter().filter(|o| !beside_numbers(&o.name)).collect::<Vec<_>>(), |o: &app_core::OptionRow| o.name.clone(), brush_option)))
+        .child(view().flex_row().flex_wrap().gap(px(PANEL_GAP)).child(each(|| model().tool_options.into_iter().filter(|o| !beside_numbers(&o.name)).collect::<Vec<_>>(), option_key, panel_option)))
         .child(
             view()
                 .flex_row()
@@ -5060,7 +4993,7 @@ fn brush_numbers() -> impl IntoElement {
         .child(panel::slider_row("Spacing", "%", || (model().brush_spacing * 100.0).round() as f64, (1.0, 5000.0), 200.0, 1.0, |v| set_option("spacing", gimp_engine::Value::Float(v / 100.0))))
         .child(panel::slider_row("Aspect ratio", "", || round3(model().brush_aspect as f64), (-20.0, 20.0), 20.0, 0.1, |v| set_option("aspect-ratio", gimp_engine::Value::Float(v))))
         .child(panel::slider_row("Angle", "°", || round3(model().brush_angle as f64), (-180.0, 180.0), 180.0, 1.0, |v| set_option("angle", gimp_engine::Value::Float(v))))
-        .child(view().flex_col().gap(px(PANEL_GAP)).child(each(|| model().tool_options.into_iter().filter(|o| beside_numbers(&o.name)).collect::<Vec<_>>(), |o: &app_core::OptionRow| o.name.clone(), brush_option)))
+        .child(view().flex_col().gap(px(PANEL_GAP)).child(each(|| model().tool_options.into_iter().filter(|o| beside_numbers(&o.name)).collect::<Vec<_>>(), option_key, panel_option)))
 }
 
 /// 噴槍最常調的速率與流量排在角度下面,不跟其他工具選項放在後面。
@@ -5068,9 +5001,9 @@ fn beside_numbers(name: &str) -> bool {
     matches!(name, "rate" | "flow") && model().tool_id.as_ref().is_some_and(|t| t.0 == paint::AIRBRUSH)
 }
 
-/// One option of a brush tool, in the order of its specs; neighbouring switches share a row. The kinds the guideline has no
-/// layout for (colour, text, response curve) use [`option_widget`].
-fn brush_option(item: ReadSignal<app_core::OptionRow>, index: ReadSignal<usize>) -> AnyElement {
+/// One option of a tool, in the order of its specs; neighbouring switches share a row. The kinds the guideline has no
+/// layout for (text, response curve) use [`option_widget`].
+fn panel_option(item: ReadSignal<app_core::OptionRow>, index: ReadSignal<usize>) -> AnyElement {
     use app_core::OptionValue;
     let row = item.get_untracked();
     let label = intern(&row.label);
@@ -5092,9 +5025,9 @@ fn brush_option(item: ReadSignal<app_core::OptionRow>, index: ReadSignal<usize>)
             };
             let set = move |v| set_option(&item.get_untracked().name, gimp_engine::Value::Float(v));
             let field: AnyElement = if slider {
-                panel::slider_row(label, "", value, (min, max), max, slider_step((min, max)), set).into_element()
+                panel::slider_row(label, panel::unit_of(&row.name), value, (min, max), max, slider_step((min, max)), set).into_element()
             } else {
-                panel::number_row(label, value, (min, max), set).into_element()
+                panel::number_row(label, panel::unit_of(&row.name), value, (min, max), set).into_element()
             };
             view().w_full().child(field).into_element()
         }
@@ -5128,6 +5061,7 @@ fn brush_option(item: ReadSignal<app_core::OptionRow>, index: ReadSignal<usize>)
             };
             view().w_full().child(field).into_element()
         }
+        OptionValue::Color(_) => view().w_full().child(color_option(item)).into_element(),
         _ => view().w_full().child(option_widget(item, index)).into_element(),
     }
 }
@@ -5663,7 +5597,10 @@ fn color_command_picker(label: &'static str, name: &'static str) -> impl IntoEle
         let c = chosen.get();
         ((c.r * 255.0).round() as u32) << 16 | ((c.g * 255.0).round() as u32) << 8 | (c.b * 255.0).round() as u32
     };
-    let trigger = control!(button(), || BTN()).on_press(move || chosen.set(session().host().foreground()));
+    let trigger = control!(button(), || BTN()).on_press(move || {
+        let fg = session().host().foreground();
+        chosen.set(fg);
+    });
     let content = view()
         .flex_col()
         .w(px(240.0))
@@ -15955,20 +15892,6 @@ fn menu_bar() -> impl IntoElement {
         bar = bar.child(native_dropdown(title(name), entries));
     }
     bar
-        .child(view().flex_1())
-        .child(
-            button()
-                .flex_row()
-                .items_center()
-                .gap(px(GAP))
-                .px(px(14.0))
-                .h(px(FIELD_H))
-                .bg(rgb(BTN_ON()))
-                .text_color(rgb(ON_ACCENT()))
-                .on_press(export_image)
-                .child(icon("export", 18.0))
-                .child(text(|| "Export").text_color(rgb(ON_ACCENT()))),
-        )
 }
 
 /// The bar under the window: the running task or last message, the cursor position in the image, and the zoom.
