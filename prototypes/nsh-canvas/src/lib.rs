@@ -1449,7 +1449,7 @@ fn no_document() -> bool {
 /// The tools that paint with the colours: their panel has a Color tab next to Settings.
 fn uses_color() -> bool {
     !global::<Hand>().get().0
-        && model().tool_id.as_ref().is_some_and(|t| matches!(t.0.as_str(), paint::PAINTBRUSH | paint::PENCIL | paint::AIRBRUSH | paint::INK | mypaint_tool::MYPAINT | shape_tool::SHAPE | bucket_fill::BUCKET_FILL | gradient::GRADIENT | text_tool::TEXT | color_picker::COLOR_PICKER))
+        && model().tool_id.as_ref().is_some_and(|t| matches!(t.0.as_str(), paint::PAINTBRUSH | paint::PENCIL | paint::AIRBRUSH | paint::INK | mypaint_tool::MYPAINT | bucket_fill::BUCKET_FILL | gradient::GRADIENT | text_tool::TEXT | color_picker::COLOR_PICKER))
 }
 
 /// The tool each toolbox group last showed (index into its tools).
@@ -4972,10 +4972,10 @@ fn brush_more() -> impl IntoElement {
         .child(value_field("Spacing", "%", || (model().brush_spacing * 100.0).round() as f64, (1.0, 5000.0), 200.0, |v| {
             set_option("spacing", gimp_engine::Value::Float(v / 100.0))
         }))
-        .child(value_field("Aspect ratio", "", || model().brush_aspect as f64, (-20.0, 20.0), 100.0, |v| {
+        .child(value_field("Aspect ratio", "", || model().brush_aspect as f64, (-20.0, 20.0), 20.0, |v| {
             set_option("aspect-ratio", gimp_engine::Value::Float(v))
         }))
-        .child(value_field("Angle", "°", || model().brush_angle as f64, (-180.0, 180.0), 100.0, |v| {
+        .child(value_field("Angle", "°", || model().brush_angle as f64, (-180.0, 180.0), 180.0, |v| {
             set_option("angle", gimp_engine::Value::Float(v))
         }))
         // GIMP 各欄旁的重設鈕:大小、長寬比、角度、間距、硬度回到目前筆刷的原生值。
@@ -5277,10 +5277,29 @@ fn ruler(orientation: gimp_engine::Orientation) -> impl IntoElement {
 /// triangle in its corner (or a long press) that lists them.
 /// 工具列下方的前景 / 背景色塊(GIMP 工具箱的 `gimpfgbgeditor`):按色塊切換顏色面板編輯的那一個,並有對調與
 /// 還原預設(快捷鍵 X、D)。
+/// The height the toolbox has, from its last layout.
+#[derive(Clone, Default, PartialEq)]
+struct RailHeight(f32);
+
+/// 一欄放不下所有按鈕(工具組、平移鈕、顏色格、吉祥物)。
+fn two_columns() -> bool {
+    let _ = global::<ToolboxRev>().get();
+    let height = global::<RailHeight>().get().0;
+    let shown = |key: &str, default: bool| prefs::get(key).map_or(default, |v| v == "true");
+    let cells = tool_groups().len() + 1 + usize::from(shown("toolbox-colors", true)) + usize::from(shown("toolbox-mascot", false));
+    height > 0.0 && cells as f32 * (HIT + GAP) + 2.0 * PAD > height
+}
+
+fn rail_width() -> f32 {
+    if two_columns() { RAIL_W + HIT + GAP } else { RAIL_W }
+}
+
 fn toolbox_colors() -> impl IntoElement {
-    let well = |background: bool, label: &'static str| {
+    // 兩欄時色塊與工具按鈕同大、各佔一欄;一欄時受列寬限制。
+    let side = if two_columns() { HIT } else { 24.0 };
+    let well = move |background: bool, label: &'static str| {
         button()
-            .size(px(HIT / 2.0))
+            .size(px(side))
             .border_1()
             .border_color(move || rgb(if global::<EditBg>().get().0 == background { ON_ACCENT() } else { BORDER() }))
             .bg(move || {
@@ -5292,9 +5311,11 @@ fn toolbox_colors() -> impl IntoElement {
             .tooltip(hint(move || label.into()))
             .on_press(move || global::<EditBg>().set(EditBg(background)))
     };
-    let action = |name: &'static str, glyph: &'static str, key: &'static str| {
+    let action = move |name: &'static str, glyph: &'static str, key: &'static str| {
         button()
-            .size(px(16.0))
+            .w(px(side))
+            .h(px(24.0))
+            .text_size(px(18.0))
             .items_center()
             .justify_center()
             .text_color(rgb(MUTED()))
@@ -5303,12 +5324,16 @@ fn toolbox_colors() -> impl IntoElement {
             .tooltip(hint(move || name.into()))
             .on_press(move || run_action(key))
     };
+    // 兩欄時中間的間距與工具按鈕的欄距相同,色塊才會對齊上面兩欄。
+    let gap = if two_columns() { GAP } else { 0.0 };
+    // 佔滿整列,排在工具按鈕下方。
     view()
+        .w_full()
         .flex_col()
         .items_center()
         .gap(px(SWATCH_GAP))
-        .child(view().flex_row().child(well(false, "Foreground color")).child(well(true, "Background color")))
-        .child(view().flex_row().gap(px(SWATCH_GAP)).child(action("Swap colors", "⇄", "swap-colors")).child(action("Default colors", "◩", "default-colors")))
+        .child(view().flex_row().gap(px(gap)).child(well(false, "Foreground color")).child(well(true, "Background color")))
+        .child(view().flex_row().gap(px(gap)).child(action("Swap colors", "⇄", "swap-colors")).child(action("Default colors", "◩", "default-colors")))
 }
 
 /// The shape picked last in the Shape tool, for the toolbox button while another tool is active.
@@ -14986,7 +15011,7 @@ fn filters_entries() -> Vec<Entry> {
                     ("soften", "Soften", 1.0, (0.0, 20.0)),
                     ("angle", "Angle", 135.0, (-360.0, 360.0)),
                     ("altitude", "Altitude", 30.0, (1.0, 89.0)),
-                    ("highlight-opacity", "Highlight opacity", 0.75, (0.0, 1.0)),
+                    ("highlight-opacity", "Light opacity", 0.75, (0.0, 1.0)),
                     ("shadow-opacity", "Shadow opacity", 0.75, (0.0, 1.0)),
                 ], vec![
                     color_choice("bevel", "style", "Style", 0.0, &[("Inner bevel", 0.0), ("Outer bevel", 1.0), ("Emboss", 2.0), ("Pillow emboss", 3.0)]),
@@ -15995,7 +16020,10 @@ pub fn App() -> impl IntoElement {
 
         // NSH's `toolbar`: one stop of Tab, the arrow keys move between the tools.
         let rail = { let labels = labels.clone(); move || {
-        let mut rail = nsh_base::toolbar().axis(Axis::Vertical).accessibility_label("Tools").flex_col().items_center().gap(px(GAP)).py(px(PAD)).w(px(RAIL_W)).bg(rgb(PANEL()));
+        let rail = nsh_base::toolbar().axis(Axis::Vertical).accessibility_label("Tools");
+        // 高度不夠放一欄時排成兩欄,由左到右再換列。
+        let rail = if two_columns() { rail.flex_row().flex_wrap().content_start().px(px(GAP)) } else { rail.flex_col().items_center() };
+        let mut rail = rail.gap(px(GAP)).py(px(PAD)).w(px(rail_width())).bg(rgb(PANEL()));
         // GIMP 的 Wilber 區在工具箱最上方。
         rail = rail.child(mascot());
         for g in 0..tool_groups().len() {
@@ -16311,7 +16339,14 @@ pub fn App() -> impl IntoElement {
                 view()
                     .flex_1()
                     .flex_row()
-                    .child(when(|| docks_shown() && global::<Chrome>().get().toolbox, { move || { let rail = rail.clone(); view().flex_row().child(scroll().w(px(RAIL_W)).h_full().bg(rgb(PANEL())).child(view().child(each(|| vec![global::<ToolboxRev>().get().0], |r| *r, move |_: ReadSignal<u64>, _: ReadSignal<usize>| rail())))).child(view().w(px(1.0)).bg(rgb(BORDER()))) } }))
+                    .child(when(|| docks_shown() && global::<Chrome>().get().toolbox, { move || { let rail = rail.clone(); view().flex_row()
+                        .on_layout(|bounds: &Bounds<Points>| {
+                            let h = RailHeight(bounds.size.height.0);
+                            if global::<RailHeight>().get_untracked() != h {
+                                global::<RailHeight>().set(h);
+                            }
+                        })
+                        .child(scroll().w(|| px(rail_width())).h_full().bg(rgb(PANEL())).child(view().child(each(|| vec![(global::<ToolboxRev>().get().0, two_columns())], |r| *r, move |_: ReadSignal<(u64, bool)>, _: ReadSignal<usize>| rail())))).child(view().w(px(1.0)).bg(rgb(BORDER()))) } }))
                     // The right-hand column is NSH's `resizable`: its handle is the hairline and is dragged to widen it.
                     .child(
                         nsh_base::h_resizable()

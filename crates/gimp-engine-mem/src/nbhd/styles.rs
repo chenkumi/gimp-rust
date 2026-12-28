@@ -321,7 +321,7 @@ pub(super) fn procedures() -> Vec<NbhdProc> {
                     float_param("angle", "Angle", 135.0, (-360.0, 360.0)),
                     float_param("altitude", "Altitude", 30.0, (1.0, 89.0)),
                     colored("highlight-color", "Highlight color", 1.0),
-                    float_param("highlight-opacity", "Highlight opacity", 0.75, (0.0, 1.0)),
+                    float_param("highlight-opacity", "Light opacity", 0.75, (0.0, 1.0)),
                     colored("shadow-color", "Shadow color", 0.0),
                     float_param("shadow-opacity", "Shadow opacity", 0.75, (0.0, 1.0)),
                 ],
