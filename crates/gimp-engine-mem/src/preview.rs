@@ -340,7 +340,7 @@ pub(crate) fn filter_draft(st: &State, cmd: &gimp_engine::Command, env: &crate::
         _ => return None,
     };
     // 混合選項不走縮小的草稿(草稿只算濾鏡本身)。
-    if filter.args.iter().any(|(k, _)| matches!(k.as_str(), "filter-opacity" | "filter-mode")) {
+    if filter.args.iter().any(|(k, _)| matches!(k.as_str(), "filter-opacity" | "filter-mode" | "filter-clip")) {
         return None;
     }
     if !st.layer(layer)?.visible || (env.is_cancelled)() {

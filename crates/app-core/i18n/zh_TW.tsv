@@ -3055,3 +3055,17 @@ wavelet decompose needs an 8-bit non-group layer	小波分解需要 8 位元的�
 {}-bit non-linear integer	{} 位元非線性整數
 {}-bit linear floating point	{} 位元線性浮點
 {}-bit non-linear floating point	{} 位元非線性浮點
+Bevel and Emboss	斜角與浮雕
+Satin	緞面
+Pattern Stroke	圖樣描邊
+Soften	柔化
+Altitude	高度角
+Shadow opacity	陰影不透明度
+Highlight color	亮部顏色
+Shadow color	陰影顏色
+Inner bevel	內斜角
+Outer bevel	外斜角
+Pillow emboss	枕狀浮雕
+Outside	外側
+Inside	內側
+Clip filter to layer	濾鏡結果裁切到圖層內

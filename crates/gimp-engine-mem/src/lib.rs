@@ -551,6 +551,9 @@ struct Ctl {
     task: Option<TaskId>,
 }
 
+/// Pattern Stroke 濾鏡可用的圖樣由應用層提供。
+pub use nbhd::styles::set_pattern_source;
+
 #[derive(Clone)]
 pub struct MemEngine {
     inner: Arc<Inner>,

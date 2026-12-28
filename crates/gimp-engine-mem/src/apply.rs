@@ -956,22 +956,14 @@ pub(crate) fn refresh_effects(work: &mut Work, env: &Env<'_>) -> Result<()> {
             }
             // 不裁切的濾鏡往外長:各濾鏡的取樣半徑累加。群組、有圖層遮罩或濾鏡遮罩時維持裁切(遮罩是圖層大小)。
             // 裁切的濾鏡不取樣鄰近像素(色彩類)時不影響外擴;會取樣的話整串維持裁切(還不能逐個濾鏡裁切)。
-            let margin = |e: &gimp_engine::EffectInfo| env.registry.get(&e.procedure).and_then(|p| p.tile_margin(&e.args.iter().cloned().collect())).unwrap_or(0);
-            let grow = if group || source.mask.is_some() || effects.iter().any(|e| e.mask.is_some() || (e.clip && margin(e) > 0)) {
-                0
-            } else {
-                effects.iter().filter(|e| !e.clip).map(margin).fold(0u32, u32::saturating_add).min(4096)
-            };
+            let grow = if group { 0 } else { effects_grow(env, &source, &effects) };
             let old_grow = old.as_ref().map_or(0, |e| e.grow);
-            if grow == 0 && old_grow == 0 && refresh_tiles(work, env, i, old, &source, from, &effects)? {
+            if grow == old_grow && refresh_tiles(work, env, i, old, &source, from, &effects, grow)? {
                 continue;
             }
             let (kept, area) = (source.tiles.clone(), source.doc_rect());
             let mut input = source;
-            if grow > 0 {
-                let keep = Rect::new(-(grow as i32), -(grow as i32), input.size.w + 2 * grow, input.size.h + 2 * grow);
-                crate::crop::resize_layer(&mut input, keep);
-            }
+            grow_layer(&mut input, grow);
             let tiles = run_effects(work, env, input, &effects, &[])?;
             work.mark_dirty(rect.inflate(grow.max(old_grow)));
             Some(std::sync::Arc::new(crate::state::Effected { from, tiles, source: kept, effects, area, grow }))
@@ -982,6 +974,24 @@ pub(crate) fn refresh_effects(work: &mut Work, env: &Env<'_>) -> Result<()> {
     Ok(())
 }
 
+/// 不裁切的濾鏡往外長多少像素:各濾鏡的取樣半徑累加。有圖層遮罩或濾鏡遮罩時維持裁切(遮罩是圖層大小)。
+/// 裁切的濾鏡不取樣鄰近像素(色彩類)時不影響外擴;會取樣的話整串維持裁切(還不能逐個濾鏡裁切)。
+fn effects_grow(env: &Env<'_>, layer: &Layer, effects: &[gimp_engine::EffectInfo]) -> u32 {
+    let margin = |e: &gimp_engine::EffectInfo| env.registry.get(&e.procedure).and_then(|p| p.tile_margin(&e.args.iter().cloned().collect())).unwrap_or(0);
+    if layer.mask.is_some() || effects.iter().any(|e| e.mask.is_some() || (e.clip && margin(e) > 0)) {
+        return 0;
+    }
+    effects.iter().filter(|e| !e.clip).map(margin).fold(0u32, u32::saturating_add).min(4096)
+}
+
+/// 往四邊各加 `grow` 像素。
+fn grow_layer(layer: &mut Layer, grow: u32) {
+    if grow > 0 {
+        let keep = Rect::new(-(grow as i32), -(grow as i32), layer.size.w + 2 * grow, layer.size.h + 2 * grow);
+        crate::crop::resize_layer(layer, keep);
+    }
+}
+
 /// 只依像素本身、與位置和其他像素無關的濾鏡。
 const POINTWISE: [&str; 10] = [
     "gimp:invert", "gimp:brightness-contrast", "gimp:curves", "gimp:levels", "gimp:hue-saturation",
@@ -989,8 +999,10 @@ const POINTWISE: [&str; 10] = [
 ];
 
 /// 只重算原始像素(`layer`:圖層本身,或群組的合成結果)變了的分塊。全是逐像素濾鏡時,每個分塊當成一個分塊大小的
-/// 小圖層跑效果堆疊;有鄰域濾鏡時在整層上逐分塊算。不適用時回傳 `false`。
-fn refresh_tiles(work: &mut Work, env: &Env<'_>, i: usize, old: Option<std::sync::Arc<crate::state::Effected>>, layer: &Layer, from: u64, effects: &[gimp_engine::EffectInfo]) -> Result<bool> {
+/// 小圖層跑效果堆疊;有鄰域濾鏡時只算受影響的分塊。`grow` 是不裁切的濾鏡讓圖層四邊各長多少
+/// (舊結果必須是用同樣的值算的)。不適用時回傳 `false`。
+#[allow(clippy::too_many_arguments)]
+fn refresh_tiles(work: &mut Work, env: &Env<'_>, i: usize, old: Option<std::sync::Arc<crate::state::Effected>>, layer: &Layer, from: u64, effects: &[gimp_engine::EffectInfo], grow: u32) -> Result<bool> {
     let Some(old) = old else { return Ok(false) };
     let plain = |e: &gimp_engine::EffectInfo| e.mask.is_none() && e.mode.is_none();
     let pointwise = effects.iter().all(|e| POINTWISE.contains(&e.procedure.as_str()) && plain(e));
@@ -1012,35 +1024,59 @@ fn refresh_tiles(work: &mut Work, env: &Env<'_>, i: usize, old: Option<std::sync
     // 有些運算(填色)整層換新分塊,指標不同再比內容。
     let same = |c: &TileCoord| matches!((old.source.get(c), layer.tiles.get(c)), (Some(a), Some(b)) if std::sync::Arc::ptr_eq(a, b) || a == b);
     let changed: std::collections::HashSet<TileCoord> = old.source.keys().chain(layer.tiles.keys()).copied().filter(|c| !same(c)).collect();
-    // 大半都變了(整層操作、格式轉換)就整層重算。
-    if changed.len() * 2 > layer.tiles.len() {
+    // 大半都變了(整層操作、格式轉換)就整層重算。分母是圖層範圍的分塊數:透明圖層只有幾塊有內容時,畫一筆不該整層重算。
+    if changed.len() * 2 > Layer::coords_in(Rect::new(0, 0, layer.size.w, layer.size.h)).count() {
         return Ok(false);
     }
     let (mut tiles, origin) = (old.tiles.clone(), TileCoord { tx: 0, ty: 0 });
     let bounds = Rect::new(0, 0, layer.size.w, layer.size.h);
     if !pointwise {
-        let inflated = |c: &TileCoord| Layer::tile_rect(*c).inflate(margin);
-        let all: Vec<TileCoord> = Layer::coords_in(bounds).collect();
-        let affected: Vec<TileCoord> = all.iter().copied().filter(|c| changed.iter().any(|t| intersect(inflated(c), Layer::tile_rect(*t)).w > 0 && intersect(inflated(c), Layer::tile_rect(*t)).h > 0)).collect();
+        // 以下是長大後的圖層座標;原始分塊的位置平移了 `grow`。
+        let g = grow as i32;
+        let full = Rect::new(0, 0, layer.size.w + 2 * grow, layer.size.h + 2 * grow);
+        let moved: Vec<Rect> = changed
+            .iter()
+            .map(|&t| {
+                let r = Layer::tile_rect(t);
+                Rect::new(r.x + g, r.y + g, r.w, r.h)
+            })
+            .collect();
+        let touches = |c: &TileCoord| {
+            moved.iter().any(|&t| {
+                let r = intersect(Layer::tile_rect(*c).inflate(margin), t);
+                r.w > 0 && r.h > 0
+            })
+        };
+        let all: Vec<TileCoord> = Layer::coords_in(full).collect();
+        let affected: Vec<TileCoord> = all.iter().copied().filter(touches).collect();
         if affected.len() * 2 > all.len() {
             return Ok(false);
         }
-        for coord in affected {
-            // 在整層上只算這一個分塊:它讀到的窗口和整層重算時相同,結果逐位元一樣。
-            let region = intersect(Layer::tile_rect(coord), bounds);
+        // 受影響分塊的外框一次算完(分塊間平行);每個分塊讀到的窗口和整層重算時相同,結果逐位元一樣。
+        let rects: Vec<Rect> = affected.iter().map(|&c| intersect(Layer::tile_rect(c), full)).collect();
+        let union = rects.iter().copied().reduce(|a, b| {
+            let (x, y) = (a.x.min(b.x), a.y.min(b.y));
+            Rect::new(x, y, ((a.x + a.w as i32).max(b.x + b.w as i32) - x) as u32, ((a.y + a.h as i32).max(b.y + b.h as i32) - y) as u32)
+        });
+        if let Some(union) = union {
             let mut after = margin;
             let regions: Vec<Rect> = margins
                 .iter()
                 .map(|&m| {
                     after = after.saturating_sub(m);
-                    intersect(region.inflate(after), bounds)
+                    intersect(union.inflate(after), full)
                 })
                 .collect();
-            match run_effects(work, env, layer.clone(), effects, &regions)?.remove(&coord) {
-                Some(t) => tiles.insert(coord, t),
-                None => tiles.remove(&coord),
-            };
-            work.mark_dirty(Rect::new(layer.offset.x + region.x, layer.offset.y + region.y, region.w, region.h));
+            let mut input = layer.clone();
+            grow_layer(&mut input, grow);
+            let mut computed = run_effects(work, env, input, effects, &regions)?;
+            for (&coord, region) in affected.iter().zip(rects) {
+                match computed.remove(&coord) {
+                    Some(t) => tiles.insert(coord, t),
+                    None => tiles.remove(&coord),
+                };
+                work.mark_dirty(Rect::new(layer.offset.x - g + region.x, layer.offset.y - g + region.y, region.w, region.h));
+            }
         }
     }
     for &coord in changed.iter().filter(|_| pointwise) {
@@ -1060,7 +1096,7 @@ fn refresh_tiles(work: &mut Work, env: &Env<'_>, i: usize, old: Option<std::sync
         let at = Rect::new(layer.offset.x + r.x, layer.offset.y + r.y, r.w, r.h);
         work.mark_dirty(at);
     }
-    work.state.layers[i].effected = Some(std::sync::Arc::new(crate::state::Effected { from, tiles, source: layer.tiles.clone(), effects: effects.to_vec(), area: old.area, grow: 0 }));
+    work.state.layers[i].effected = Some(std::sync::Arc::new(crate::state::Effected { from, tiles, source: layer.tiles.clone(), effects: effects.to_vec(), area: old.area, grow }));
     Ok(true)
 }
 
@@ -1161,6 +1197,10 @@ fn filter_blend(filter: &gimp_engine::ProcedureCall) -> (f32, Option<gimp_engine
     let opacity = (number("filter-opacity").unwrap_or(100.0) / 100.0).clamp(0.0, 1.0) as f32;
     let mode = number("filter-mode").filter(|i| *i >= 0.0).and_then(|i| gimp_engine::BlendMode::LIST.get(i as usize)).map(|&(m, _)| m);
     (opacity, mode)
+}
+
+fn filter_clip(args: &[(String, Value)]) -> Option<bool> {
+    args.iter().find(|(k, _)| k == "filter-clip").map(|(_, v)| !matches!(v, Value::Float(v) if *v == 0.0) && !matches!(v, Value::Bool(false) | Value::Int(0)))
 }
 
 /// 效果命令的共同檢查:圖層存在、有自己的像素、沒有鎖定。
@@ -2755,7 +2795,9 @@ fn apply_inner(work: &mut Work, cmd: Command, env: &Env<'_>) -> Result<CommandOu
             // 對話框的 Blending Options:`filter-opacity`(0..100)與 `filter-mode`(`BlendMode::LIST` 的序號)是
             // 效果本身的屬性,不是濾鏡參數。
             let (opacity, mode) = filter_blend(&filter);
-            let args = filter.args.into_iter().filter(|(k, _)| !matches!(k.as_str(), "layer" | "filter-opacity" | "filter-mode")).collect();
+            // `filter-clip` = 0:輸出可超出圖層(對話框的 Clip to layer);沒給就裁切。
+            let clip = filter_clip(&filter.args).unwrap_or(true);
+            let args = filter.args.into_iter().filter(|(k, _)| !matches!(k.as_str(), "layer" | "filter-opacity" | "filter-mode" | "filter-clip")).collect();
             // 有選取範圍時,它就是這個濾鏡的遮罩(`gimp_drawable_filter` 的 mask)。
             let mask = selection.and_then(|s| {
                 let mut masked = Layer::new(l.id, "mask".into(), l.size);
@@ -2763,13 +2805,17 @@ fn apply_inner(work: &mut Work, cmd: Command, env: &Env<'_>) -> Result<CommandOu
                 // 濾鏡遮罩是 8 位元。
                 crate::layermask::pixels(&masked).map(|p| std::sync::Arc::new(gimp_engine::extension::PixelBuffer { size: p.size, format: gimp_engine::PixelFormat::GRAY8, data: crate::layermask::gray8(&p) }))
             });
-            l.effects.insert(at, gimp_engine::EffectInfo { id, procedure: filter.name, args, enabled: true, opacity, mode, mask, clip: true });
+            l.effects.insert(at, gimp_engine::EffectInfo { id, procedure: filter.name, args, enabled: true, opacity, mode, mask, clip });
             out.created_effects.push(id);
         }
         Command::SetEffect { layer, effect, args, enabled, .. } => {
             let l = effect_layer(work, layer, env.doc)?;
             let i = effect_index(l, effect)?;
-            if let Some(args) = args {
+            if let Some(mut args) = args {
+                if let Some(clip) = filter_clip(&args) {
+                    l.effects[i].clip = clip;
+                    args.retain(|(k, _)| k != "filter-clip");
+                }
                 l.effects[i].args = args;
             }
             if let Some(enabled) = enabled {
@@ -2808,15 +2854,25 @@ fn apply_inner(work: &mut Work, cmd: Command, env: &Env<'_>) -> Result<CommandOu
             if chosen.iter().any(|e| needs_alpha(&e.procedure)) {
                 work.state.layer_mut(layer).expect("checked").has_alpha = true;
             }
-            let source = work.state.layer(layer).expect("checked").clone();
+            let mut source = work.state.layer(layer).expect("checked").clone();
+            // 不裁切的濾鏡併入時,圖層跟著長大。
+            let grow = effects_grow(env, &source, &chosen);
+            grow_layer(&mut source, grow);
+            let (offset, size) = (source.offset, source.size);
+            if grow > 0 {
+                work.mark_dirty(Rect::new(offset.x, offset.y, size.w, size.h));
+            }
             let tiles = run_effects(work, env, source, &chosen, &[])?;
             let l = work.state.layer_mut(layer).expect("checked");
-            l.tiles = tiles;
+            (l.tiles, l.offset, l.size) = (tiles, offset, size);
+            if grow > 0 {
+                l.has_alpha = true;
+            }
             if l.text.take().is_some() {
                 l.kind = LayerKind::Raster;
             }
         }
-        Command::ApplyFilter { layer, filter, region, .. } if filter.args.iter().any(|(k, _)| matches!(k.as_str(), "filter-opacity" | "filter-mode")) => {
+        Command::ApplyFilter { layer, filter, region, .. } if filter.args.iter().any(|(k, _)| matches!(k.as_str(), "filter-opacity" | "filter-mode" | "filter-clip")) => {
             // 帶混合選項的套用 = 加上效果再併入(`ApplyFilter` 的定義)。`region`(分割預覽)限在效果的遮罩裡。
             let effect = apply_inner(work, Command::AddEffect { doc: env.doc, layer, filter, at: None }, env)?.created_effects[0];
             if let Some(r) = region {

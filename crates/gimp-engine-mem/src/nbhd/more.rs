@@ -44,7 +44,7 @@ fn color_param(name: &str, label: &str) -> ParamSpec {
     }
 }
 
-fn string_param(name: &str, label: &str, default: &str) -> ParamSpec {
+pub(super) fn string_param(name: &str, label: &str, default: &str) -> ParamSpec {
     ParamSpec { name: name.into(), label: label.into(), ty: ParamType::String, default: Some(Value::String(default.into())), range: None }
 }
 
@@ -301,6 +301,26 @@ pub(super) fn gauss_kernel(sigma: f64) -> Vec<f32> {
     let w: Vec<f64> = (-radius..=radius).map(|i| (-((i * i) as f64) / (2.0 * sigma * sigma)).exp()).collect();
     let sum: f64 = w.iter().sum();
     w.iter().map(|v| (v / sum) as f32).collect()
+}
+
+/// 單一色版的可分離卷積,只算核心完全落在來源內的部分:輸出是 `(src_w - 2r) × (src_h - 2r)`(`r` 是核心半徑)。
+/// 加總順序和 [`blur_plane`] 相同,結果一致;只算一個色版,所以快很多。
+pub(super) fn convolve_valid(src: &[f32], src_w: usize, k: &[f32]) -> Vec<f32> {
+    let src_h = src.len() / src_w;
+    let (w, h) = (src_w + 1 - k.len(), src_h + 1 - k.len());
+    let mut tmp = Vec::with_capacity(w * src_h);
+    for row in src.chunks_exact(src_w) {
+        tmp.extend(row.windows(k.len()).map(|win| win.iter().zip(k).fold(0.0f32, |s, (v, wt)| s + v * wt)));
+    }
+    let mut out = vec![0.0f32; w * h];
+    for (j, row) in out.chunks_exact_mut(w).enumerate() {
+        for (n, wt) in k.iter().enumerate() {
+            for (o, v) in row.iter_mut().zip(&tmp[(j + n) * w..][..w]) {
+                *o += v * wt;
+            }
+        }
+    }
+    out
 }
 
 /// 對 `out` 矩形做可分離高斯,來源由 `get` 給(已預乘);回傳預乘結果,列優先。
@@ -1114,17 +1134,13 @@ fn drop_shadow(args: &Args) -> TileFn {
         // 模糊要看到的範圍:位移後的輸出矩形再向外 r。
         let plane = Rect::new(shifted.x - r, shifted.y - r, shifted.w + 2 * r as u32, shifted.h + 2 * r as u32);
         let alpha = grown_alpha(win, plane, grow, shape);
-        let get = |x: i32, y: i32| -> [f32; 4] {
-            let inside = x >= plane.x && y >= plane.y && x < plane.x + plane.w as i32 && y < plane.y + plane.h as i32;
-            // GEGL 的 abyss-policy 是 none:範圍外是 0。
-            [0.0, 0.0, 0.0, if inside { alpha[(y - plane.y) as usize * plane.w as usize + (x - plane.x) as usize] } else { 0.0 }]
-        };
-        let blurred = blur_plane(&get, shifted, &k, &k);
+        // `plane` 剛好是輸出矩形向外 r,所以卷積的有效範圍就是輸出矩形。
+        let blurred = convolve_valid(&alpha, plane.w as usize, &k);
         let mut v = Vec::with_capacity(blurred.len());
         for (i, b) in blurred.iter().enumerate() {
             let (x, y) = (out.x + (i % out.w as usize) as i32, out.y + (i / out.w as usize) as i32);
             let color = paint_or(&paint, color, win, x, y);
-            let a = b[3] * color[3] * opacity;
+            let a = b * color[3] * opacity;
             let shadow = premultiply([color[0], color[1], color[2], a]);
             let top = premultiply(win.raw(x, y));
             v.push(unpremultiply(std::array::from_fn(|c| top[c] + shadow[c] * (1.0 - top[3]))));

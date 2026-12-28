@@ -612,6 +612,11 @@ impl DialogSpec {
                 args.push((key, v));
             }
         }
+        let clip = color_value(self.filter, "filter-clip", clip_default(self.proc));
+        // 沒給就是裁切;編輯堆疊裡的濾鏡時一律送出,才能改回裁切。
+        if clip != 1.0 || global::<EffectEdit>().get_untracked().0.is_some() {
+            args.push(("filter-clip", clip));
+        }
         args
     }
     /// Shows the result on the canvas; with Split view only on one side of the layer.
@@ -638,7 +643,7 @@ impl DialogSpec {
     }
     fn reset(&self) {
         let mut d = global::<ColorDraft>().get();
-        for (k, v) in self.keys().into_iter().chain([("filter-opacity", 100.0), ("filter-mode", replace_mode())]) {
+        for (k, v) in self.keys().into_iter().chain([("filter-opacity", 100.0), ("filter-mode", replace_mode()), ("filter-clip", clip_default(self.proc))]) {
             d.0.insert(color_key(self.filter, k), v);
         }
         global::<ColorDraft>().set(d);
@@ -12437,7 +12442,7 @@ fn adjust_panel(a: Rc<DialogSpec>) -> View {
             body = body.child(blending_options(a.clone()));
         }
     }
-    let long = a.params.len() + a.extras.len() > 12;
+    let long = a.params.len() + a.extras.len() >= 10;
     p = if long { p.child(scroll().max_h(px(DIALOG_BODY_MAX)).child(body)) } else { p.child(body) };
     let merge = a.clone();
     p = p.child(merge_toggle(move || merge.preview()));
@@ -12602,10 +12607,15 @@ fn split_view(a: Rc<DialogSpec>) -> impl IntoElement {
         }))
 }
 
+/// 「Clip to layer」的預設:會畫到圖層外的樣式預設不裁切(GIMP 的下方陰影也是),其他濾鏡裁切。
+fn clip_default(proc: &str) -> f64 {
+    if matches!(proc, "gimp:drop-shadow" | "gimp:bevel-emboss" | "gimp:satin" | "gimp:pattern-stroke") { 0.0 } else { 1.0 }
+}
+
 /// GIMP's Blending Options: opacity and mode of the filter's result.
 fn blending_options(a: Rc<DialogSpec>) -> impl IntoElement {
-    let filter = a.filter;
-    let (opacity, modes) = (a.clone(), a.clone());
+    let (filter, proc) = (a.filter, a.proc);
+    let (opacity, modes, clip) = (a.clone(), a.clone(), a.clone());
     let mut entries = vec![entry("Replace", { let s = modes.clone(); move || s.set("filter-mode", replace_mode()) })];
     entries.extend(gimp_engine::BlendMode::LIST.into_iter().enumerate().map(|(i, (_, name))| {
         let s = modes.clone();
@@ -12621,6 +12631,9 @@ fn blending_options(a: Rc<DialogSpec>) -> impl IntoElement {
         .child(text(|| "Blending options").text_color(rgb(MUTED())))
         .child(native_select("Filter mode", select_trigger(FILL_W, mode_name), entries))
         .child(value_field_step("Filter opacity", "%", move || color_value(filter, "filter-opacity", 100.0), (0.0, 100.0), 100.0, 1.0, move |v| opacity.set("filter-opacity", v)))
+        .child(check_box(|| "Clip filter to layer".into(), move || color_value(filter, "filter-clip", clip_default(proc)) != 0.0, move || {
+            clip.set("filter-clip", if color_value(filter, "filter-clip", clip_default(proc)) != 0.0 { 0.0 } else { 1.0 });
+        }))
 }
 
 /// The dialog of the filters with options: sliders, choices and switches, and every change shows on the canvas at once (inside a
@@ -13899,6 +13912,21 @@ fn color_toggle(_filter: &'static str, key: &'static str, label: &str, default: 
     Extra { key, default: default as i64 as f64, widget: ExtraWidget::Toggle(label.to_owned()) }
 }
 
+/// 圖樣描邊:圖樣清單在開選單時讀取,濾鏡參數存名稱(`Session` 由序號換算)。
+fn pattern_stroke_entry(colors: &[(&str, f64)]) -> Entry {
+    let names: Vec<String> = app_core::resources::patterns().iter().map(|p| p.name.clone()).collect();
+    let patterns: Vec<(&str, f64)> = names.iter().enumerate().map(|(i, n)| (n.as_str(), i as f64)).collect();
+    color_filter("Pattern Stroke", "patternstroke", "gimp:pattern-stroke", &[
+        ("width", "Width", 6.0, (1.0, 200.0)),
+        ("scale", "Scale", 100.0, (10.0, 1000.0)),
+        ("opacity", "Opacity", 1.0, (0.0, 1.0)),
+    ], vec![
+        color_choice("patternstroke", "position", "Position", 0.0, &[("Outside", 0.0), ("Inside", 1.0), ("Center", 2.0)]),
+        color_choice("patternstroke", "pattern", "Pattern", 0.0, &patterns),
+        color_choice("patternstroke", "color", "Color", 0.0, colors),
+    ])
+}
+
 /// Colors > Hue-Saturation like GIMP's dialog: pick the range (Master or one of the six colours), then the three sliders
 /// act on that range (the engine's `hue` / `hue-N`, `saturation` / `saturation-N`, `lightness` / `lightness-N`; N = 1–6),
 /// plus the overlap. Switching the range shows that range's values; the other ranges keep theirs until Apply.
@@ -14844,6 +14872,26 @@ fn filters_entries() -> Vec<Entry> {
                     ("opacity", "Opacity", 0.5, (0.0, 1.0)),
                 ], vec![color_choice("dropshadow", "grow-shape", "Grow shape", 1.0, &neighborhood), color_choice("dropshadow", "color", "Color", 0.0, &colors)]),
                 perspective_shadow_entry(),
+                color_filter("Bevel and Emboss", "bevel", "gimp:bevel-emboss", &[
+                    ("size", "Size", 10.0, (1.0, 200.0)),
+                    ("depth", "Depth", 100.0, (1.0, 1000.0)),
+                    ("soften", "Soften", 1.0, (0.0, 20.0)),
+                    ("angle", "Angle", 135.0, (-360.0, 360.0)),
+                    ("altitude", "Altitude", 30.0, (1.0, 89.0)),
+                    ("highlight-opacity", "Highlight opacity", 0.75, (0.0, 1.0)),
+                    ("shadow-opacity", "Shadow opacity", 0.75, (0.0, 1.0)),
+                ], vec![
+                    color_choice("bevel", "style", "Style", 0.0, &[("Inner bevel", 0.0), ("Outer bevel", 1.0), ("Emboss", 2.0), ("Pillow emboss", 3.0)]),
+                    color_choice("bevel", "highlight-color", "Highlight color", 1.0, &colors),
+                    color_choice("bevel", "shadow-color", "Shadow color", 0.0, &colors),
+                ]),
+                color_filter("Satin", "satin", "gimp:satin", &[
+                    ("opacity", "Opacity", 0.8, (0.0, 1.0)),
+                    ("angle", "Angle", 19.0, (-360.0, 360.0)),
+                    ("distance", "Distance", 11.0, (0.0, 250.0)),
+                    ("size", "Size", 14.0, (0.0, 250.0)),
+                ], vec![color_toggle("satin", "invert", "Invert", false), color_choice("satin", "color", "Color", 1.0, &colors)]),
+                pattern_stroke_entry(&colors),
                 color_filter("Long Shadow", "longshadow", "gimp:long-shadow", &[
                     ("angle", "Angle", 45.0, (-180.0, 180.0)),
                     ("length", "Length", 100.0, (0.0, 4000.0)),

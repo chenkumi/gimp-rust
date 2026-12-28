@@ -1838,6 +1838,7 @@ impl Session {
             host.set_pattern(resources::all().pattern(resources::DEFAULT_PATTERN).cloned());
             host
         };
+        gimp_engine_mem::set_pattern_source(resources::patterns);
         let s = Session(Arc::new(Shared {
             engine,
             doc,
@@ -2186,6 +2187,11 @@ impl Session {
         self.0.host.lock().unwrap()
     }
 
+    /// Pattern Stroke 的 `pattern`:對話框裡是圖樣清單的序號,濾鏡參數存名稱。
+    fn pattern_value(index: f64) -> Option<Value> {
+        (index >= 0.0).then(|| resources::patterns().get(index as usize).map(|p| Value::String(p.name.clone()))).flatten()
+    }
+
     /// 對作用中圖層套用程序的命令。
     fn procedure_command(&self, proc: &'static str, args: Vec<(&'static str, f64)>) -> Option<Command> {
         let layer = self.model().layers.iter().find(|l| l.active)?.id;
@@ -2202,7 +2208,7 @@ impl Session {
         // 宣告成圖層 / 顏色型態的參數(`source-1`、`t1-color1` 等)要送圖層編號 / 選單顏色。
         let typed: Vec<(String, gimp_engine::extension::ParamType)> = self.0.engine.procedures().into_iter().find(|p| p.name == proc).map(|p| p.params.into_iter().map(|p| (p.name, p.ty)).collect()).unwrap_or_default();
         let is = |k: &str, ty| typed.iter().any(|(n, t)| n == k && *t == ty);
-        filter.args = args.into_iter().map(|(k, v)| (k.into(), if matches!(k, "color" | "color1" | "color2" | "fg-color" | "bg-color" | "joints-color" | "light-color" | "line-color") || is(k, gimp_engine::extension::ParamType::Color) { Value::Color(self.menu_color(v)) } else if matches!(k, "aux" | "aux2") || is(k, gimp_engine::extension::ParamType::Layer) { Value::Layer(LayerId(v as u64)) } else { Value::Float(v) })).collect();
+        filter.args = args.into_iter().map(|(k, v)| (k.into(), if k == "pattern" { Self::pattern_value(v).unwrap_or_else(|| Value::String(String::new())) } else if matches!(k, "color" | "color1" | "color2" | "fg-color" | "bg-color" | "joints-color" | "light-color" | "line-color") || is(k, gimp_engine::extension::ParamType::Color) { Value::Color(self.menu_color(v)) } else if matches!(k, "aux" | "aux2") || is(k, gimp_engine::extension::ParamType::Layer) { Value::Layer(LayerId(v as u64)) } else { Value::Float(v) })).collect();
         // Gradient Map / Palette Map take the colours of the active gradient / palette.
         if matches!(proc, "gimp:gradient-map" | "gimp:palette-map" | "gimp:fractal-explorer" | "gimp:flame") {
             filter.args.push(("colors".into(), Value::List(self.map_colors(proc != "gimp:palette-map").into_iter().map(Value::Color).collect())));
@@ -2375,10 +2381,12 @@ impl Session {
                     Value::Int(v) => *v as f64,
                     Value::Bool(v) => *v as i64 as f64,
                     Value::Color(c) => (0..5).find(|&i| self.menu_color(i as f64) == *c).map_or_else(|| picked_color(*c), |i| i as f64),
+                    Value::String(name) if k == "pattern" => resources::patterns().iter().position(|p| p.name == *name).map_or(-1.0, |i| i as f64),
                     _ => return None,
                 };
                 Some((k.clone(), v))
             })
+            .chain([("filter-clip".to_owned(), e.clip as i64 as f64)])
             .collect()
     }
 
@@ -2389,9 +2397,12 @@ impl Session {
             let args = args
                 .into_iter()
                 .filter_map(|(k, v)| {
+                    let kept = old.iter().find(|(n, _)| n == k).map(|(_, v)| v);
+                    let color = k == "color" || matches!(kept, Some(Value::Color(_)));
                     let value = match k {
-                        "color" if v < 0.0 => old.iter().find(|(n, _)| n == k)?.1.clone(),
-                        "color" => Value::Color(self.menu_color(v)),
+                        "pattern" => Self::pattern_value(v).or_else(|| kept.cloned())?,
+                        _ if color && v < 0.0 => kept?.clone(),
+                        _ if color => Value::Color(self.menu_color(v)),
                         _ => Value::Float(v),
                     };
                     Some((k.to_owned(), value))

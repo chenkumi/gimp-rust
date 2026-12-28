@@ -56,6 +56,7 @@ pub(crate) fn blur_gray(data: &mut [u8], w: usize, h: usize, sigma: f32) {
     }
 }
 mod more;
+pub(crate) mod styles;
 
 /// 讀窗口以外(圖層以外)時怎麼取值,數值同 `GeglAbyssPolicy`(沒有 Loop)。
 #[derive(Clone, Copy, PartialEq)]
@@ -503,7 +504,7 @@ pub fn register(r: &mut gimp_engine::ProcedureRegistry) {
             build: noise_rgb,
         },
     ];
-    for p in procs.into_iter().chain(more::procs()).chain(extra::procs()).chain(extra2::procs()).chain(extra3::procs()).chain(extra4::procs()).chain(extra5::procs()).chain(extra6::procs()).chain(light::procs()).chain(optics::procs()).chain(artistic::procs()).chain(noisegen::procs()).chain(mosaic::procs()) {
+    for p in procs.into_iter().chain(more::procs()).chain(extra::procs()).chain(extra2::procs()).chain(extra3::procs()).chain(extra4::procs()).chain(extra5::procs()).chain(extra6::procs()).chain(light::procs()).chain(optics::procs()).chain(artistic::procs()).chain(noisegen::procs()).chain(mosaic::procs()).chain(styles::procedures()) {
         r.register(Arc::new(p)).expect("unique");
     }
     for p in composer::procs() {
