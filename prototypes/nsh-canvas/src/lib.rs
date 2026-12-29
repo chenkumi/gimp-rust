@@ -3215,7 +3215,7 @@ fn field_widget(item: ReadSignal<app_core::tool::ToolField>, _index: ReadSignal<
         .gap(px(GAP))
         .child(text(move || item.get().label.to_owned()).text_color(rgb(TEXT())))
         .child(
-            named_number_field(Some(now.label.to_string().into()), FIELD_L, move || Some(round3(item.get().value)), Some(now.min), Some(now.max), move |v| {
+            named_number_field_h(Some(now.label.to_string().into()), FIELD_L, PANEL_H, move || Some(round3(item.get().value)), Some(now.min), Some(now.max), move |v| {
                 session().set_tool_field(item.get_untracked().name, v);
                 refresh_model();
             }),
@@ -3328,7 +3328,7 @@ fn option_widget(item: ReadSignal<app_core::OptionRow>, _index: ReadSignal<usize
                 .on_focus(|| global::<ChooserOpen>().set(ChooserOpen(true)))
                 .on_blur(|| global::<ChooserOpen>().set(ChooserOpen(false)))
                 .flex_1()
-                .h(px(FIELD_H))
+                .h(px(PANEL_H))
                 .px_2()
                 .rounded(px(RADIUS))
                 .bg(rgb(BTN()))
@@ -4161,6 +4161,7 @@ fn settings_panel(labels: Rc<HashMap<String, String>>) -> impl IntoElement {
     let float_controls = view()
         .flex_row()
         .flex_wrap()
+        .justify_end()
         .gap(px(GAP))
         .child(chip(|| "Anchor".into(), || false, || dispatch(Intent::AnchorFloating)))
         .child(chip(|| "Cancel float".into(), || false, || dispatch(Intent::CancelFloating)));
@@ -4174,7 +4175,7 @@ fn settings_panel(labels: Rc<HashMap<String, String>>) -> impl IntoElement {
         // Ink and MyPaint have no brush fields, but they paint with symmetry too.
         .child(when(|| !global::<Hand>().get().0 && model().tool_id.as_ref().is_some_and(|t| matches!(t.0.as_str(), paint::INK | mypaint_tool::MYPAINT)), mirror_options))
         .child(when(|| !global::<Hand>().get().0 && active_text().is_some() && !session().text_pending() && model().tool_id.as_ref().is_some_and(|t| t.0 == text_tool::TEXT), text_input))
-        .child(when(|| active_text().is_some() && model().tool_id.as_ref().is_some_and(|t| t.0 == text_tool::TEXT), || view().flex_row().child(chip(|| "Open text file…".into(), || false, open_text_file))))
+        .child(when(|| active_text().is_some() && model().tool_id.as_ref().is_some_and(|t| t.0 == text_tool::TEXT), || view().flex_row().justify_end().child(chip(|| "Open text file…".into(), || false, open_text_file))))
         .child(when(|| !global::<Hand>().get().0 && active_text().is_some() && !session().text_pending() && model().tool_id.as_ref().is_some_and(|t| t.0 == text_tool::TEXT), text_style_row))
         .child(view().flex_row().flex_wrap().gap(px(PANEL_GAP)).child(each(
             || if global::<Hand>().get().0 { vec![] } else { model().tool_options },
@@ -5660,6 +5661,7 @@ fn vector_layer_button() -> impl IntoElement {
     view()
         .flex_row()
         .flex_wrap()
+        .justify_end()
         .gap(px(GAP))
         .child(chip(label, || false, || session().tool_command("vector-layer")))
         .child(chip(|| "Reverse stroke".into(), || false, || session().tool_command("reverse-stroke")))
@@ -5679,7 +5681,7 @@ fn hex_command_input(label: &'static str, name: &'static str) -> impl IntoElemen
         .on_focus(|| global::<ChooserOpen>().set(ChooserOpen(true)))
         .on_blur(|| global::<ChooserOpen>().set(ChooserOpen(false)))
         .w(px(120.0))
-        .h(px(FIELD_H))
+        .h(px(PANEL_H))
         .px_2()
         .rounded(px(RADIUS))
         .bg(rgb(BTN()))
@@ -6731,7 +6733,7 @@ fn effect_blend(layer: gimp_engine::LayerId, effect: gimp_engine::EffectId) -> i
             .items_center()
             .justify_between()
             .gap(px(GAP))
-            .h(px(FIELD_H))
+            .h(px(PANEL_H))
             .px_2()
             .bg(rgb(BTN()))
             .border_1()
@@ -6750,8 +6752,10 @@ fn effect_blend(layer: gimp_engine::LayerId, effect: gimp_engine::EffectId) -> i
         .child(flat_button("chevron-up", "Move filter up", || true, move || move_effect(layer, effect, 1)))
         .child(flat_button("chevron", "Move filter down", || true, move || move_effect(layer, effect, -1)))
         .child(view().flex_1().min_w(px(0.0)).flex_col().child(select))
-        .child(number_field(
+        .child(named_number_field_h(
+        None,
         FIELD_S,
+        PANEL_H,
         move || Some((current().0 as f64 * 100.0).round()),
         Some(0.0),
         Some(100.0),
@@ -7680,9 +7684,10 @@ fn palettes_section() -> impl IntoElement {
                             .flex_1()),
                     )
                     .child(text(|| "Columns").text_color(rgb(MUTED())))
-                    .child(named_number_field(
+                    .child(named_number_field_h(
                         Some("Columns".into()),
                         FIELD_S,
+                        PANEL_H,
                         || {
                             let _ = model().palette_serial;
                             Some(app_core::resources::palette(&model().palette).map_or(0.0, |p| p.columns as f64))
