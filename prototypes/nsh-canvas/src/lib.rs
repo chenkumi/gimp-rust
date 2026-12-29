@@ -1626,6 +1626,24 @@ struct Panning(bool);
 
 #[derive(Clone, Default, PartialEq)]
 struct Hover(Option<[f32; 2]>);
+/// 指標移動時 Ctrl 是否按著:仿製與修復此時是在取來源,不受可畫範圍限制。
+#[derive(Clone, Copy, Default, PartialEq)]
+struct SourcePick(bool);
+
+/// 繪圖或填色工具的指標是否停在畫不到的地方(游標換成「禁止」)。
+fn unpaintable_under_pointer() -> bool {
+    use app_core::paintable;
+    let Some([x, y]) = global::<Hover>().get().0 else { return false };
+    let m = model();
+    let Some(guard) = paintable::guard(&m).filter(|g| g.cursor) else { return false };
+    let source = m.tool_id.as_ref().is_some_and(|t| matches!(t.0.as_str(), app_core::tool::builtin::clone_tool::CLONE | app_core::tool::builtin::clone_tool::HEAL));
+    if global::<Hand>().get().0 || (source && global::<SourcePick>().get().0) {
+        return false;
+    }
+    let outline = m.selection_bounds.is_some().then(|| session().selection_outline_ready());
+    let loops = outline.as_ref().map_or(&[][..], |o| &o.loops);
+    !paintable::reaches(paintable::target(&m, session().image_size()), loops, effective_vp().screen_to_image(x, y), guard.radius)
+}
 
 /// The pointer moved over the canvas with no button down: tools that show something under it (a pending segment) redraw.
 fn tool_hover(e: &MouseEvent) {
@@ -1935,6 +1953,8 @@ struct Turn(ViewTurn);
 /// The other View menu settings of the canvas (GIMP `GimpDisplayOptions`: both boundaries are on by default).
 #[derive(Clone, PartialEq)]
 struct ViewShow {
+    /// View > Shade unpaintable area。
+    mute: bool,
     layer_boundary: bool,
     canvas_boundary: bool,
     /// Padding colour: `None` from the theme, else the colour (0..1).
@@ -1955,7 +1975,7 @@ struct ViewShow {
 
 impl Default for ViewShow {
     fn default() -> Self {
-        Self { layer_boundary: true, canvas_boundary: true, padding: None, padding_mode: 0, fullscreen: false, sample_points: true, physical_size: false, filters: 0, gamma: 1.0, contrast: 1.0, exposure: 0.0 }
+        Self { mute: true, layer_boundary: true, canvas_boundary: true, padding: None, padding_mode: 0, fullscreen: false, sample_points: true, physical_size: false, filters: 0, gamma: 1.0, contrast: 1.0, exposure: 0.0 }
     }
 }
 
@@ -2046,6 +2066,7 @@ fn view_menu_entries() -> Vec<Entry> {
             ],
         ),
         entry("Shrink wrap", shrink_wrap),
+        check_entry("Shade unpaintable area", || global::<ViewShow>().get().mute, || global::<ViewShow>().update(|v| v.mute = !v.mute)),
         check_entry("Show layer boundary", || global::<ViewShow>().get().layer_boundary, || global::<ViewShow>().update(|v| v.layer_boundary = !v.layer_boundary)),
         check_entry("Show canvas boundary", || global::<ViewShow>().get().canvas_boundary, || global::<ViewShow>().update(|v| v.canvas_boundary = !v.canvas_boundary)),
         check_entry("Show sample points", || global::<ViewShow>().get().sample_points, || global::<ViewShow>().update(|v| v.sample_points = !v.sample_points)),
@@ -16605,6 +16626,10 @@ pub fn App() -> impl IntoElement {
                             None => [None; 4],
                         });
                         v.extend(show.padding.map_or([None; 3], |c| c.map(Some)));
+                        v.push(Some(flag(show.mute && app_core::paintable::guard(&model()).is_some())));
+                        // 換圖層、鎖定或遮罩編輯改變加暗的範圍:值要跟著變,畫布才重畫。
+                        let target = app_core::paintable::target(&model(), session().image_size());
+                        v.extend(target.map_or([None; 4], |t| t.map(|c| Some(c as f32))));
                         serde_json::json!(v)
                     })
                     .prop("filter", || {
@@ -16695,6 +16720,7 @@ pub fn App() -> impl IntoElement {
                     })
                     .on_mouse_move(|e: &MouseEvent| {
                         global::<Hover>().set(Hover(Some(unturned(e.position.x.0, e.position.y.0).into())));
+                        global::<SourcePick>().set(SourcePick(e.modifiers.ctrl));
                         // In pan mode the touch events own the drag; the mouse only pans with the right button.
                         if global::<Hand>().get().0 && e.pressed_button != Some(MouseButton::Right) { return; }
                         let drag = global::<Drag>();
@@ -16754,6 +16780,9 @@ pub fn App() -> impl IntoElement {
                         use nsh_core::Cursor;
                         if global::<AdjustPick>().get().0.is_some() {
                             return Cursor::Crosshair;
+                        }
+                        if unpaintable_under_pointer() {
+                            return Cursor::NotAllowed;
                         }
                         if global::<Hover>().get().0.is_some() && model().tool_id.as_ref().is_some_and(|t| t.0 == iscissors::ISCISSORS) && session().tool_cursor() == app_core::tool::CursorHint::Move {
                             return Cursor::Move;

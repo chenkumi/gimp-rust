@@ -207,8 +207,56 @@ fn outline_spans(loops: &[Vec<gimp_engine::Point>]) -> Vec<[i32; 4]> {
     spans
 }
 
+/// 畫不到的地方加暗的不透明度。
+const MUTE_OPACITY: f32 = 0.35;
+/// 加暗的矩形上限;再碎的選取(雜訊圖的魔術棒)不加暗,免得卡住畫面。
+const MAX_MUTED_RECTS: usize = 50_000;
+
+/// `canvas` 扣掉 `selected` 剩下的矩形。`selected` 照 `outline_spans` 的順序:一段高度一組,由上而下,組內由左而右。
+fn unpaintable(canvas: [i32; 4], selected: &[[i32; 4]]) -> Vec<[i32; 4]> {
+    let [cx0, cy0, cx1, cy1] = canvas;
+    let (mut out, mut top) = (Vec::new(), cy0);
+    for band in selected.chunk_by(|a, b| a[1] == b[1]) {
+        let (y0, y1) = (band[0][1].max(cy0), band[0][3].min(cy1));
+        if y1 <= y0 {
+            continue;
+        }
+        if y0 > top {
+            out.push([cx0, top, cx1, y0]);
+        }
+        let mut left = cx0;
+        for s in band {
+            let (x0, x1) = (s[0].max(cx0), s[2].min(cx1));
+            if x1 > x0 {
+                if x0 > left {
+                    out.push([left, y0, x0, y1]);
+                }
+                left = x1;
+            }
+        }
+        if cx1 > left {
+            out.push([left, y0, cx1, y1]);
+        }
+        top = y1;
+    }
+    if cy1 > top {
+        out.push([cx0, top, cx1, cy1]);
+    }
+    out
+}
+
+/// 加暗的矩形與算出它們時的輸入。外框在背景計算,新的算好前會先拿到舊的或空的,所以依據是外框本身而不是版本號。
+#[derive(Default)]
+struct Muted {
+    of: Option<(Option<[i32; 4]>, (u32, u32), Option<std::sync::Arc<gimp_engine::SelectionOutline>>)>,
+    rects: Vec<[i32; 4]>,
+}
+
 #[derive(Default)]
 pub struct CanvasRenderer {
+    /// View > Shade Unpaintable Area,且目前是繪圖或填色工具。
+    mute: bool,
+    muted: Muted,
     worker: Option<TileWorker>,
     /// The workspace epoch the worker and the tile textures belong to.
     epoch: u64,
@@ -530,6 +578,7 @@ impl GpuRenderer for CanvasRenderer {
                 self.canvas_boundary = n(3) == Some(1.0);
                 self.layer_boundary = n(4).and_then(|x| Some([x, n(5)?, n(6)?, n(7)?]));
                 self.padding = n(8).and_then(|r| Some([r, n(9)?, n(10)?]));
+                self.mute = n(11) == Some(1.0);
                 self.touch();
             }
             "checks" => {
@@ -917,6 +966,34 @@ impl GpuRenderer for CanvasRenderer {
             quad(ix0, hy0, hx0, hy1);
             quad(hx1, hy0, ix1, hy1);
         }
+        if self.mute && self.shade.is_none() {
+            let target = app_core::paintable::target(&model, (iw, ih));
+            let outline = model.selection_bounds.is_some().then(|| session.selection_outline_ready());
+            let current = self.muted.of.as_ref().is_some_and(|(t, size, o)| {
+                *t == target && *size == (iw, ih) && o.as_ref().map(std::sync::Arc::as_ptr) == outline.as_ref().map(std::sync::Arc::as_ptr)
+            });
+            if !current {
+                let spans: Vec<[i32; 4]> = match (target, &outline) {
+                    (None, _) => Vec::new(),
+                    // 外框還是空的(計算中):只照圖層的範圍。
+                    (Some(t), Some(o)) if !o.loops.is_empty() => outline_spans(&o.loops)
+                        .into_iter()
+                        .map(|s| [s[0].max(t[0]), s[1].max(t[1]), s[2].min(t[2]), s[3].min(t[3])])
+                        .filter(|s| s[0] < s[2] && s[1] < s[3])
+                        .collect(),
+                    (Some(t), _) => vec![t],
+                };
+                self.muted = Muted { rects: unpaintable([0, 0, iw as i32, ih as i32], &spans), of: Some((target, (iw, ih), outline)) };
+            }
+            if self.muted.rects.len() <= MAX_MUTED_RECTS {
+                let ndc = |p: (f32, f32)| [p.0 / vw * 2.0 - 1.0, 1.0 - p.1 / vh * 2.0];
+                for r in &self.muted.rects {
+                    let (a, b) = (to_px(r[0] as f32, r[1] as f32), to_px(r[2] as f32, r[3] as f32));
+                    let v = |p| AntVertex { pos: ndc(p), shade: MUTE_OPACITY };
+                    dim.extend([v(a), v((a.0, b.1)), v(b), v(a), v(b), v((b.0, a.1))]);
+                }
+            }
+        }
         let dim_count = dim.len();
         lines.splice(0..0, dim);
         if !turn.is_identity() {
@@ -1071,6 +1148,13 @@ fn f32s_as_bytes(v: &[f32]) -> &[u8] {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn unpaintable_is_the_canvas_minus_the_selected_bands() {
+        assert_eq!(unpaintable([0, 0, 10, 10], &[[0, 0, 10, 10]]), Vec::<[i32; 4]>::new());
+        assert_eq!(unpaintable([0, 0, 10, 10], &[]), vec![[0, 0, 10, 10]]);
+        assert_eq!(unpaintable([0, 0, 10, 10], &[[2, 3, 4, 6], [6, 3, 12, 6]]), vec![[0, 0, 10, 3], [0, 3, 2, 6], [4, 3, 6, 6], [0, 6, 10, 10]]);
+    }
 
     #[test]
     fn opacity_preview_stops_when_exact_tiles_arrive() {

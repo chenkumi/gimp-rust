@@ -46,6 +46,7 @@ pub mod recent;
 pub mod resources;
 pub mod color_selectors;
 pub mod palette_formats;
+pub mod paintable;
 pub use gimp_engine_mem::METADATA_FIELDS;
 pub mod screenshot;
 pub mod size_entry;
