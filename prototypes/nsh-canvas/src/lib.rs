@@ -3248,6 +3248,9 @@ struct Pending(bool);
 fn pending_bar() -> impl IntoElement {
     let action = |label: &'static str, key: app_core::tool::Key| {
         control!(button(), || BTN())
+            .h(px(PANEL_H))
+            .flex_row()
+            .items_center()
             .on_press(move || {
                 use app_core::tool::{KeyEvent, Mods};
                 global::<ChooserOpen>().set(ChooserOpen(false));
@@ -4069,7 +4072,7 @@ fn text_quick_bar() -> impl IntoElement {
                 .child(style_button("Smaller", || StyleChange::Smaller))
                 // Font, size and alignment of the whole layer, the Text tool's own options.
                 .child(quick_font())
-                .child(named_number_field(Some("Font size".into()), FIELD_S, || text_option_float("font-size"), Some(1.0), Some(8192.0), |v| set_text_option("font-size", gimp_engine::Value::Float(v))))
+                .child(named_number_field_h(Some("Font size".into()), FIELD_S, PANEL_H, || text_option_float("font-size"), Some(1.0), Some(8192.0), |v| set_text_option("font-size", gimp_engine::Value::Float(v))))
                 .child(quick_align("Left", "left"))
                 .child(quick_align("Center", "center"))
                 .child(quick_align("Right", "right"))
@@ -4095,7 +4098,7 @@ fn set_text_option(name: &str, value: gimp_engine::Value) {
 }
 
 fn quick_align(label: &'static str, value: &'static str) -> impl IntoElement {
-    chip(
+    panel::panel_chip(
         move || label.into(),
         move || matches!(text_option("justify"), Some(app_core::OptionValue::Choice { current, .. }) if current == value),
         move || set_text_option("justify", gimp_engine::Value::String(value.into())),
@@ -4115,7 +4118,7 @@ fn quick_font() -> impl IntoElement {
             })
         })
         .collect();
-    native_select("Text font", select_trigger(160.0, || model().font), entries)
+    native_select("Text font", select_trigger(160.0, || model().font).h(px(PANEL_H)), entries)
 }
 
 fn text_style_row() -> impl IntoElement {
@@ -4135,7 +4138,7 @@ fn text_style_row() -> impl IntoElement {
             .child(button("Subscript", || StyleChange::Subscript))
             .child(button("Superscript", || StyleChange::Superscript)))
         .child(row().child(button("Bigger", || StyleChange::Bigger)).child(button("Smaller", || StyleChange::Smaller)))
-        .child(style_value("Size (pt)", 0.0, 1000.0, |v| StyleChange::Size((v * 1024.0).round() as u32)))
+        .child(style_value("Selection size (pt)", 0.0, 1000.0, |v| StyleChange::Size((v * 1024.0).round() as u32)))
         .child(style_value("Baseline (pt)", -1000.0, 1000.0, |v| StyleChange::Rise((v * 1024.0).round() as i32)))
         .child(style_value("Kerning (pt)", -100.0, 100.0, |v| StyleChange::Spacing((v * 1024.0).round() as i32)))
         .child(row()
@@ -7385,7 +7388,7 @@ fn gradient_tools() -> impl IntoElement {
             .child(
                 panel::field_look(nsh_core::element::input()
                     .label("Gradient name")
-                    .value(|| model().gradient)
+                    .value(|| app_core::i18n::tr(&model().gradient).into_owned())
                     .on_change(|t: &str| global::<GradientName>().set(GradientName(t.to_owned())))
                     .on_focus(|| global::<ChooserOpen>().set(ChooserOpen(true)))
                     .on_blur(|| global::<ChooserOpen>().set(ChooserOpen(false))))
@@ -7641,7 +7644,7 @@ fn palettes_section() -> impl IntoElement {
                     .child(
                         panel::field_look(nsh_core::element::input()
                             .label("Palette name")
-                            .value(|| model().palette)
+                            .value(|| app_core::i18n::tr(&model().palette).into_owned())
                             .on_change(|t: &str| global::<PaletteName>().set(PaletteName(t.to_owned())))
                             .flex_1()),
                     )
@@ -8291,12 +8294,18 @@ fn histogram_stats() -> String {
     let (start, end) = global::<HistoView>().get().range.unwrap_or((0, last));
     let (pixels, count) = (h.count(ch, 0, last) / div, h.count(ch, start, end) / div);
     format!(
-        "Mean {:.3}   Std dev {:.3}   Median {:.3}\nPixels {}   Count {}   Percentile {:.1}",
+        "{} {:.3}   {} {:.3}   {} {:.3}\n{} {}   {} {}   {} {:.1}",
+        app_core::i18n::tr("Mean"),
         h.mean(ch, start, end),
+        app_core::i18n::tr("Std dev"),
         h.std_dev(ch, start, end),
+        app_core::i18n::tr("Median"),
         h.median(ch, start, end),
+        app_core::i18n::tr("Pixels"),
         pixels as u64,
+        app_core::i18n::tr("Count"),
         count as u64,
+        app_core::i18n::tr("Percentile"),
         if pixels > 0.0 { 100.0 * count / pixels } else { 0.0 },
     )
 }
@@ -13772,7 +13781,7 @@ fn memory_text(bytes: u64) -> String {
 }
 
 /// A field-looking button face for a menu (same height, border and colours as the input fields).
-fn select_trigger(width: f32, label: impl Fn() -> String + 'static) -> impl IntoElement {
+fn select_trigger(width: f32, label: impl Fn() -> String + 'static) -> View {
     view()
         .flex_row()
         .items_center()
@@ -13960,7 +13969,7 @@ struct ErrorsOnly(bool);
 
 fn message_text() -> String {
     let errors_only = global::<ErrorsOnly>().get().0;
-    global::<MessageLog>().get().0.iter().filter(|m| m.0 || !errors_only).map(|m| m.1.as_str()).collect::<Vec<_>>().join("\n")
+    global::<MessageLog>().get().0.iter().filter(|m| m.0 || !errors_only).map(|m| app_core::i18n::tr(&m.1)).collect::<Vec<_>>().join("\n")
 }
 
 fn save_messages() {

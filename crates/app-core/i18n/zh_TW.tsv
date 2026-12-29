@@ -590,6 +590,7 @@ Corner threshold	轉角門檻
 Corrective (Backward)	修正（後方）
 Correlated noise	相關聯的雜訊
 Cosine	餘弦
+Count	數量
 Counter-clockwise	逆時針
 Country	國家
 Cover	覆蓋
@@ -1528,6 +1529,7 @@ Maximum size	大小上限
 Maximum undo memory (MB)	復原記憶體上限(MB)
 Maximum value	最大值
 Maze	迷宮
+Mean	平均值
 Mean Curvature Blur	平均值曲線模糊
 Measure	測量
 Median	中間值
@@ -1711,6 +1713,7 @@ OK	確定
 OS/2 Huffman compressed BMP files are not supported	不支援 OS/2 Huffman 壓縮的 BMP 檔
 Octagons	八邊形
 Odd fields	奇數圖場
+Off	關閉
 Offset	位移
 Offset Layer	圖層偏移
 Offset Palette	偏移調色盤
@@ -2285,6 +2288,7 @@ Selected pixels only	只有所選的像素
 Selection	選取範圍
 Selection Editor	選取範圍編輯器
 Selection Mask copy	選取遮罩副本
+Selection size (pt)	選取文字大小(pt)
 Selection to Channel	選取區轉為色版
 Selection to Path	選取範圍轉為路徑
 Selective Gaussian Blur	選擇性高斯模糊
@@ -2484,6 +2488,7 @@ Standard deviation	標準差
 Star	星形
 Start angle	起始角度
 Start offset	開始偏移
+Std dev	標準差
 Step	步進
 Stipples	點畫
 Stop color	停駐點顏色

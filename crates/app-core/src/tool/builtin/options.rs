@@ -258,7 +258,7 @@ pub fn text_options() -> Vec<ToolOptionSpec> {
         OptionWidget::Choice(items.iter().map(|(v, l)| OptionChoice { value: Value::String((*v).into()), label: (*l).into() }).collect())
     };
     vec![
-        spec("font-size", "Size", ParamType::Float, Value::Float(24.0), Some((1.0, 1000.0)), OptionWidget::Slider, "Text"),
+        spec("font-size", "Font size", ParamType::Float, Value::Float(24.0), Some((1.0, 1000.0)), OptionWidget::Slider, "Text"),
         // `gimptextoptions.c` `font-size-unit` / `outline-width-unit`:只改欄位用的單位,存的值一律是像素。
         spec("font-size-unit", "Size unit", ParamType::String, Value::String("px".into()), None, choice(&[("px", "px"), ("pt", "pt"), ("mm", "mm"), ("in", "in")]), "Text"),
         spec(
