@@ -584,7 +584,7 @@ impl GpuRenderer for CanvasRenderer {
         let (iw, ih) = session.image_size();
         let mut vp = match self.ui_vp {
             Some([z, px, py]) => Viewport { zoom: z * scale, pan_x: px * scale, pan_y: py * scale },
-            None => Viewport::fit(iw as f32, ih as f32, screen.0, screen.1),
+            None => crate::fit_with_margin(iw as f32, ih as f32, screen.0, screen.1, crate::theme::FIT_MARGIN * scale),
         };
         vp.pan_by(shift.0, shift.1);
         // Another document became active: pull its tiles instead, and drop the textures of the previous one.

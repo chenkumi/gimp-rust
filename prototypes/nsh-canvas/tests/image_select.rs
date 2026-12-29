@@ -42,7 +42,8 @@ fn duplicate_merge_visible_and_the_selection_modifiers_work_from_the_menus() {
     app.press("New layer").unwrap();
     wait(&mut app, "two layers", || nsh_canvas::session().model().layers.len() == 2);
     app.press("Image").unwrap();
-    app.press("Merge visible layers").unwrap();
+    app.press("Merge visible layers…").unwrap();
+    app.press("Merge").unwrap();
     wait(&mut app, "one layer", || nsh_canvas::session().model().layers.len() == 1);
 
     // Image › Duplicate:多一個分頁,新的是目前分頁,有未存檔標記。

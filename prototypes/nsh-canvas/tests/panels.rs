@@ -36,7 +36,7 @@ fn the_navigation_pointer_and_sample_points_panels_open_from_the_window_menu() {
     wait(&mut app, "sample point listed", || model().sample_points.len() == 1);
     app.wait_for("1   10, 20 px").unwrap();
     app.press("label:Sample point mode").unwrap();
-    app.press("HSV").unwrap();
+    app.press("HSV >> nth=1").unwrap();
     wait(&mut app, "mode changed", || model().sample_points[0].mode == gimp_engine::ColorPickMode::Hsv);
     app.press("label:Remove sample point").unwrap();
     wait(&mut app, "sample point removed", || model().sample_points.is_empty());

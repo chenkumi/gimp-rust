@@ -12,7 +12,7 @@ fn a_number_field_in_a_menu_takes_typing() {
     app.first_render().unwrap();
     app.press("Select").unwrap();
     app.wait_for("Radius").unwrap();
-    app.clear("role:spinbutton >> nth=2").unwrap();
-    app.type_text("role:spinbutton >> nth=2", "12").unwrap();
+    app.clear("role:spinbutton >> nth=5").unwrap();
+    app.type_text("role:spinbutton >> nth=5", "12").unwrap();
     assert_eq!(nsh_canvas::session().model().select_radius, 12);
 }

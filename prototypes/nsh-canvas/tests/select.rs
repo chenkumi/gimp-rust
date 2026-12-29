@@ -13,7 +13,8 @@ fn choosing_in_a_form_select_sets_the_draft() {
     app.press("File").unwrap();
     app.press("New…").unwrap();
     app.wait_for("Advanced Options").unwrap();
-    app.press("Background color").unwrap();
+    // 工具列的背景色塊同名,排在前面;要按的是對話框裡那一個。
+    app.press("label:Fill with").unwrap();
     app.press("Middle gray (CIELAB)").unwrap();
     app.wait_for("Middle gray (CIELAB)").unwrap();
     app.press("Middle gray (CIELAB)").unwrap();

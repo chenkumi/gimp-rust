@@ -20,9 +20,11 @@ fn the_dock_buttons_work() {
         app.press("Window").unwrap();
         app.press(panel).unwrap();
     }
-    app.wait_for("Save as POV-Ray…").unwrap();
-    app.press("New").unwrap();
+    // 常用指令是底部的圖示按鈕,其餘在「更多」選單。
+    app.wait_for("label:More actions").unwrap();
+    app.press("label:New").unwrap();
     app.wait_until("a new gradient", Duration::from_secs(5), |_| model().gradient.starts_with("Untitled")).unwrap();
+    app.press("label:More actions").unwrap();
     app.press("Copy location").unwrap();
     app.wait_for("Errors only").unwrap();
     app.press("Errors only").unwrap();

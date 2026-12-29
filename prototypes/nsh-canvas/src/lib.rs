@@ -573,6 +573,8 @@ struct DialogSpec {
     histogram: Option<&'static [&'static str]>,
     /// Levels: the Auto button and the black, gray and white point pickers.
     levels_tools: bool,
+    /// 通用對話框:欄位照這個順序(程序宣告的參數順序,即 GEGL 的順序)。其他對話框留空。
+    declared: Vec<&'static str>,
 }
 
 fn range_key(range: usize, name: &'static str) -> &'static str {
@@ -1443,6 +1445,18 @@ struct EditBg(bool);
 struct ShowSettings(bool);
 
 /// No document is open (the tab strip is empty).
+/// 沒開影像時文件區中央的兩個入口(名稱和「檔案」選單的項目分開,避免重名)。
+fn empty_state() -> impl IntoElement {
+    view()
+        .flex_1()
+        .flex_row()
+        .items_center()
+        .justify_center()
+        .gap(px(GAP))
+        .child(primary_chip(|| "New image…".into(), open_new_image))
+        .child(chip(|| "Open image…".into(), || false, open_files))
+}
+
 fn no_document() -> bool {
     global::<Tabs>().get().0.is_empty()
 }
@@ -1846,7 +1860,7 @@ fn mismatch_dialog() -> impl IntoElement {
                 close();
                 if was_saving { export_image() } else { save_xcf_as() }
             }))
-            .child(chip(|| "OK".into(), || false, close)));
+            .child(primary_chip(|| "OK".into(), close)));
     overlay(|| global::<Mismatch>().get().0.is_some(), "Extension mismatch", close, content)
 }
 
@@ -2111,9 +2125,16 @@ fn effective_vp() -> Viewport {
                 let zoom = view_unit();
                 return Viewport { zoom, pan_x: (size.0 - iw as f32 * zoom) / 2.0, pan_y: (size.1 - ih as f32 * zoom) / 2.0 };
             }
-            Viewport::fit(iw as f32, ih as f32, size.0, size.1)
+            fit_with_margin(iw as f32, ih as f32, size.0, size.1, FIT_MARGIN)
         }
     }
+}
+
+/// 符合視窗時四周留 `margin`,貼邊的控制點才抓得到(GIMP 是貼滿,這裡刻意不同)。
+pub(crate) fn fit_with_margin(iw: f32, ih: f32, w: f32, h: f32, margin: f32) -> Viewport {
+    let mut v = Viewport::fit(iw, ih, (w - 2.0 * margin).max(1.0), (h - 2.0 * margin).max(1.0));
+    v.pan_by(margin, margin);
+    v
 }
 
 /// The part of the image the canvas shows, in image pixels; `None` before the canvas has a size.
@@ -4002,16 +4023,26 @@ fn style_button(label: &'static str, change: impl Fn() -> app_core::text_markup:
         let change = change.clone();
         move || model().layers.len() > 0 && text_selection().is_some_and(|(lo, hi)| session().text_style_active(lo, hi, change()))
     };
-    chip(move || label.into(), on, move || apply_text_style(change()))
+    let glyph = match label {
+        "Bold" => "bold",
+        "Italic" => "italic",
+        "Underline" => "underline",
+        "Strike" => "strikethrough",
+        "Subscript" => "subscript",
+        "Superscript" => "superscript",
+        "Bigger" => "text-bigger",
+        _ => "text-smaller",
+    };
+    view().flex_row().flex_1().min_w(px(PANEL_H)).child(panel::icon_toggle(glyph, label, on, move || apply_text_style(change())))
 }
 
 /// 選取字元的數值樣式(任意字級、基線、字距):按 Enter 套用到選取範圍。
 fn style_value(label: &'static str, min: f64, max: f64, change: impl Fn(f64) -> app_core::text_markup::StyleChange + 'static) -> impl IntoElement {
     let shown = signal(0.0f64);
-    view().flex_row().items_center().gap(px(GAP)).child(text(move || label).text_color(rgb(MUTED()))).child(named_number_field(Some(label.into()), FIELD_S, move || Some(shown.get()), Some(min), Some(max), move |v| {
+    panel::number_row(label, "", move || shown.get(), (min, max), move |v| {
         shown.set(v);
         apply_text_style(change(v));
-    }))
+    })
 }
 
 /// The quick style bar over the text box while the Text tool edits a text layer (the same buttons as the tool panel's).
@@ -4092,31 +4123,32 @@ fn text_style_row() -> impl IntoElement {
     // The selection `[from, to)` of the active text layer (`from == to`: none).
     use text_selection as selection;
     use style_button as button;
+    let row = || view().flex_row().gap(px(PANEL_GAP));
     view()
-        .flex_row()
-        .flex_wrap()
-        .gap(px(GAP))
-        .child(button("Bold", || StyleChange::Bold))
-        .child(button("Italic", || StyleChange::Italic))
-        .child(button("Underline", || StyleChange::Underline))
-        .child(button("Strike", || StyleChange::Strike))
-        .child(button("Bigger", || StyleChange::Bigger))
-        .child(button("Smaller", || StyleChange::Smaller))
-        .child(button("Subscript", || StyleChange::Subscript))
-        .child(button("Superscript", || StyleChange::Superscript))
-        .child(button("Foreground", || StyleChange::Color(model().foreground)))
+        .flex_col()
+        .gap(px(PANEL_GAP))
+        .child(row()
+            .child(button("Bold", || StyleChange::Bold))
+            .child(button("Italic", || StyleChange::Italic))
+            .child(button("Underline", || StyleChange::Underline))
+            .child(button("Strike", || StyleChange::Strike))
+            .child(button("Subscript", || StyleChange::Subscript))
+            .child(button("Superscript", || StyleChange::Superscript)))
+        .child(row().child(button("Bigger", || StyleChange::Bigger)).child(button("Smaller", || StyleChange::Smaller)))
         .child(style_value("Size (pt)", 0.0, 1000.0, |v| StyleChange::Size((v * 1024.0).round() as u32)))
         .child(style_value("Baseline (pt)", -1000.0, 1000.0, |v| StyleChange::Rise((v * 1024.0).round() as i32)))
         .child(style_value("Kerning (pt)", -100.0, 100.0, |v| StyleChange::Spacing((v * 1024.0).round() as i32)))
-        .child(chip(
-            || "Clear".into(),
-            || false,
-            || {
-                if let Some((lo, hi)) = selection().filter(|(lo, hi)| lo != hi) {
-                    dispatch(Intent::StyleLayerText(lo, hi, StyleChange::Clear));
-                }
-            },
-        ))
+        .child(row()
+            .child(chip(|| "Foreground".into(), || false, move || apply_text_style(StyleChange::Color(model().foreground))))
+            .child(chip(
+                || "Clear".into(),
+                || false,
+                || {
+                    if let Some((lo, hi)) = selection().filter(|(lo, hi)| lo != hi) {
+                        dispatch(Intent::StyleLayerText(lo, hi, StyleChange::Clear));
+                    }
+                },
+            )))
 }
 
 fn settings_panel(labels: Rc<HashMap<String, String>>) -> impl IntoElement {
@@ -5586,23 +5618,25 @@ fn open_animation() {
 
 /// The Align tool's buttons (`gimp_align_options_gui`): align, then distribute.
 fn align_buttons() -> impl IntoElement {
-    let row = |buttons: &[(&'static str, &'static str)]| {
-        let mut row = view().flex_row().flex_wrap().gap(px(GAP));
-        for &(label, command) in buttons {
-            row = row.child(chip(move || label.to_string(), || false, move || session().tool_command(command)));
+    let row = |buttons: &[(&'static str, &'static str, &'static str)]| {
+        let mut row = view().flex_row().flex_1();
+        for &(glyph, name, command) in buttons {
+            row = row.child(panel::icon_toggle(glyph, name, || false, move || session().tool_command(command)));
         }
         row
     };
     let title = |label: &'static str| text(move || label.to_string()).text_color(rgb(MUTED()));
     view()
         .flex_col()
-        .gap(px(GAP))
+        .gap(px(PANEL_TITLE_GAP))
         .child(title("Align"))
-        .child(row(&[("Left", "align-left"), ("Center", "align-center"), ("Right", "align-right")]))
-        .child(row(&[("Top", "align-top"), ("Middle", "align-middle"), ("Bottom", "align-bottom")]))
+        .child(view().flex_row().gap(px(PANEL_GAP))
+            .child(row(&[("align-left", "Left", "align-left"), ("align-center", "Center", "align-center"), ("align-right", "Right", "align-right")]))
+            .child(row(&[("align-top", "Top", "align-top"), ("align-middle", "Middle", "align-middle"), ("align-bottom", "Bottom", "align-bottom")])))
         .child(title("Distribute"))
-        .child(row(&[("Across", "distribute-horizontally"), ("Down", "distribute-vertically")]))
-        .child(row(&[("Even gaps across", "gap-horizontally"), ("Even gaps down", "gap-vertically")]))
+        .child(view().flex_row().gap(px(PANEL_GAP))
+            .child(row(&[("distribute-across", "Across", "distribute-horizontally"), ("distribute-down", "Down", "distribute-vertically")]))
+            .child(row(&[("gap-across", "Even gaps across", "gap-horizontally"), ("gap-down", "Even gaps down", "gap-vertically")])))
 }
 
 fn shrink_button() -> impl IntoElement {
@@ -5691,7 +5725,7 @@ fn color_command_picker(label: &'static str, name: &'static str) -> impl IntoEle
                         ),
                 ),
         )
-        .child(chip(|| "OK".into(), || false, move || {
+        .child(primary_chip(|| "OK".into(), move || {
             session().tool_command(&format!("{name} #{:06x}", bytes()));
             open.set(false);
             refresh_model();
@@ -6287,6 +6321,9 @@ fn layer_row(node: ReadSignal<TreeNode>) -> impl IntoElement {
         // Folded filters still show how many there are.
         .child(when(move || !item.get().effects.is_empty() && global::<Collapsed>().get().0.contains(&id.0), move || view().px(px(PANEL_TIGHT)).child(raw_text(move || format!("fx {}", item.get().effects.len())).italic().text_color(rgb(MUTED())))))
         .child(view().w(px(PANEL_TIGHT)).flex_none())
+        // 拖曳中的插入線:落在這一列的上方或下方。
+        .child(when(move || hinted(DropPlace::Above), || view().absolute().left(px(0.0)).right(px(0.0)).top(px(0.0)).h(px(2.0)).bg(rgb(BTN_ON()))))
+        .child(when(move || hinted(DropPlace::Below), || view().absolute().left(px(0.0)).right(px(0.0)).bottom(px(0.0)).h(px(2.0)).bg(rgb(BTN_ON()))))
         .child(when(move || hinted(DropPlace::Into), || view().absolute().top_0().left_0().right_0().bottom_0().border_2().border_color(rgb(TEXT())).pointer_events(nsh_core::PointerEvents::None)));
     // A secondary click: the row's layer becomes the active one and the Layer menu opens there (GIMP's layers popup).
     nsh_base::context_menu()
@@ -6306,7 +6343,7 @@ fn layer_row(node: ReadSignal<TreeNode>) -> impl IntoElement {
 fn thumb_box(name: &'static str, editing: impl Fn() -> bool + 'static, press: impl Fn() + 'static, picture: impl IntoElement + 'static) -> impl IntoElement {
     let side = thumb_size();
     button()
-        .accessibility_label(name)
+        .accessibility_label(tr(name))
         .flex_row()
         .flex_none()
         .items_center()
@@ -6551,7 +6588,7 @@ fn eye_cell(shown: impl Fn() -> bool + Clone + 'static, height: f32, press: impl
             // A plain view: the base button does not pass the press's modifier keys on.
             view()
                 .role(nsh_core::AccessibilityRole::Button)
-                .label("Show or hide")
+                .label(tr("Show or hide"))
                 .flex_row()
                 .items_center()
                 .justify_center()
@@ -6570,7 +6607,7 @@ fn fold_button(id: u64, group: bool) -> impl IntoElement {
     let label = if group { "Expand or collapse the layer group" } else { "Expand or collapse the filters" };
     let folded = move || global::<Collapsed>().get().0.contains(&id);
     button()
-        .accessibility_label(label)
+        .accessibility_label(tr(label))
         .tooltip(hint(move || label.into()))
         .flex_row()
         .flex_none()
@@ -6792,7 +6829,7 @@ fn layers_panel() -> impl IntoElement {
         .flex_1()
         .flex_col()
         .min_h(px(0.0))
-        .child(view().flex_row().items_center().gap(px(PANEL_GAP)).px(px(PANEL_PAD)).py(px(PANEL_GAP)).border_b_1().border_color(rgb(BORDER())).child(view().flex_1().min_w(px(0.0)).flex_col().child(blend)).child(opacity))
+        .child(view().flex_row().flex_wrap().items_center().gap(px(PANEL_GAP)).px(px(PANEL_PAD)).py(px(PANEL_GAP)).border_b_1().border_color(rgb(BORDER())).child(view().flex_1().min_w(px(BLEND_MIN_W)).flex_col().child(blend)).child(opacity))
         // One layer row stays visible however little room the panel has.
         .child(scroll().flex_1().min_h(px(LAYER_ROW_MIN)).child(each(move || if no_document() { Vec::new() } else { tree_nodes() }, tree_key, tree_row)))
         .child(
@@ -6829,7 +6866,7 @@ fn layers_panel() -> impl IntoElement {
 fn flat_button(glyph: &'static str, name: &'static str, enabled: impl Fn() -> bool + Clone + 'static, press: impl Fn() + 'static) -> impl IntoElement {
     let on = enabled.clone();
     button()
-        .accessibility_label(name)
+        .accessibility_label(tr(name))
         .tooltip(hint(move || name.into()))
         .flex_row()
         .flex_none()
@@ -6981,7 +7018,7 @@ fn scrollbar(horizontal: bool) -> impl IntoElement {
 
 /// Navigation: the whole image with a frame around what the view shows; touching it centres the view there.
 fn navigation_section() -> impl IntoElement {
-    let step = |label: &'static str, action: ViewAction| chip(move || label.to_owned(), || false, move || apply_view_action(action));
+    let step = |label: &'static str, action: ViewAction| panel::panel_chip(move || label.to_owned(), || false, move || apply_view_action(action));
     view()
         .flex_col()
         .child(hairline())
@@ -7023,14 +7060,14 @@ fn navigation_section() -> impl IntoElement {
                 });
             view()
                 .flex_col()
-                .gap(px(GAP))
-                .p(px(PAD))
+                .gap(px(PANEL_GAP))
+                .p(px(PANEL_PAD))
                 .child(view().flex_row().justify_center().child(picture))
                 .child(
                     view()
                         .flex_row()
                         .flex_wrap()
-                        .gap(px(GAP))
+                        .gap(px(PANEL_GAP))
                         .child(step("−", ViewAction::Step { out: true }))
                         .child(step("+", ViewAction::Step { out: false }))
                         .child(step("Fit", ViewAction::FitImage))
@@ -7061,7 +7098,7 @@ fn selection_src() -> ImageSrc {
 /// Selection Editor: the selection mask as a picture (click to select by colour: Shift adds, Ctrl subtracts, both
 /// intersect) and the buttons that act on the selection.
 fn selection_editor_section() -> impl IntoElement {
-    let action = |label: &'static str, press: fn()| chip(move || label.to_owned(), || false, press);
+    let action = |label: &'static str, press: fn()| panel::panel_chip(move || label.to_owned(), || false, press);
     view()
         .flex_col()
         .child(hairline())
@@ -7091,14 +7128,14 @@ fn selection_editor_section() -> impl IntoElement {
                 });
             view()
                 .flex_col()
-                .gap(px(GAP))
-                .p(px(PAD))
+                .gap(px(PANEL_GAP))
+                .p(px(PANEL_PAD))
                 .child(view().flex_row().justify_center().child(picture))
                 .child(
                     view()
                         .flex_row()
                         .flex_wrap()
-                        .gap(px(GAP))
+                        .gap(px(PANEL_GAP))
                         .child(action("All", || dispatch(Intent::SelectAll)))
                         .child(action("None", || dispatch(Intent::SelectNone)))
                         .child(action("Invert", || dispatch(Intent::SelectInvert)))
@@ -7138,13 +7175,13 @@ fn gradient_row(item: ReadSignal<String>, _index: ReadSignal<usize>) -> impl Int
     view()
         .flex_row()
         .items_center()
-        .gap(px(GAP))
-        .px(px(PAD))
-        .h(px(28.0))
-        .bg(move || rgb(if model().gradient == item.get() { BTN_ON() } else { PANEL() }))
+        .gap(px(PANEL_GAP))
+        .px(px(PANEL_PAD))
+        .h(px(PANEL_H))
+        .bg(move || rgb(if model().gradient == item.get() { SELECTED() } else { PANEL() }))
         .on_press(move || dispatch(Intent::SelectGradient(picked.clone())))
-        .child(image(src).w(px(96.0)).h(px(16.0)))
-        .child(text(move || item.get()).text_color(move || rgb(fg_on(model().gradient == item.get()))))
+        .child(image(src).w(px(96.0)).h(px(16.0)).flex_shrink_0())
+        .child(text(move || item.get()).flex_1().min_w(px(0.0)).truncate().text_color(rgb(TEXT())))
 }
 
 /// Gradients: the list with a preview in the current colours; the chosen one is what the Gradient tool draws.
@@ -7198,26 +7235,19 @@ fn brushes_section() -> impl IntoElement {
         move || {
             view()
                 .flex_col()
-                .gap(px(GAP))
-                .p(px(PAD))
-                .child(
-                    view()
-                        .flex_row()
-                        .flex_wrap()
-                        .gap(px(GAP))
-                        .child(chip(|| "New".into(), || false, || session().new_brush()))
-                        .child(chip(|| "Duplicate".into(), || false, || dispatch(Intent::DuplicateBrush)))
-                        .child(delete_chip(|| format!("brush {}", model().brush_name), || Intent::DeleteBrush))
-                        .child(chip(|| "Import…".into(), || false, import_resource))
-                        .child(chip(|| "Refresh".into(), || false, || dispatch(Intent::RefreshBrushes))),
-                )
-                .child(view().flex_row().flex_wrap().gap(px(GAP)).child(each(|| model().brush_names.clone(), |n: &String| n.clone(), tile)))
+                .child(panel::dock_body().child(view().flex_row().flex_wrap().gap(px(PANEL_TIGHT)).child(each(|| model().brush_names.clone(), |n: &String| n.clone(), tile))))
+                .child(panel::dock_bar()
+                    .child(flat_button("plus", "New", || true, || session().new_brush()))
+                    .child(flat_button("duplicate", "Duplicate", || true, || dispatch(Intent::DuplicateBrush)))
+                    .child(dock_delete(|| format!("brush {}", model().brush_name), || dispatch(Intent::DeleteBrush)))
+                    .child(flat_button("refresh", "Refresh", || true, || dispatch(Intent::RefreshBrushes)))
+                    .child(dock_more(vec![entry("Import…", import_resource)])))
         },
     ))
 }
 
 /// GIMP's Copy Location / Refresh of a resource dock; patterns also get Open as Image.
-fn resource_tools(kind: app_core::resources::ResourceKind, name: fn() -> String) -> impl IntoElement {
+fn resource_entries(kind: app_core::resources::ResourceKind, name: fn() -> String) -> Vec<Entry> {
     use app_core::resources::{resource_file, ResourceKind};
     let file = move || {
         let found = resource_file(kind, &name());
@@ -7226,22 +7256,14 @@ fn resource_tools(kind: app_core::resources::ResourceKind, name: fn() -> String)
         }
         found
     };
-    let mut row = view()
-        .flex_row()
-        .flex_wrap()
-        .gap(px(GAP))
-        .child(chip(|| "Copy location".into(), || false, move || {
+    let mut list = vec![entry("Copy location", move || {
             let Some(path) = file() else { return };
             let mut item = nsh_core::element::ClipboardItem::default();
             item.text = path.display().to_string();
             let _ = nsh_core::element::set_clipboard_item(item);
-        }))
-        .child(chip(|| "Refresh".into(), || false, move || {
-            app_core::resources::refresh(kind);
-            lists_changed();
-        }));
+        })];
     if kind == ResourceKind::Pattern {
-        row = row.child(chip(|| "Open as image".into(), || false, move || {
+        list.push(entry("Open as image", move || {
             // 圖樣檔不是影像格式:先寫成同名的 PNG 再開。
             let shown = name();
             let Some(p) = app_core::resources::pattern(&shown) else { return };
@@ -7252,7 +7274,7 @@ fn resource_tools(kind: app_core::resources::ResourceKind, name: fn() -> String)
             }
         }));
     }
-    row
+    list
 }
 
 fn save_gradient_as_pov() {
@@ -7355,61 +7377,43 @@ fn palette_import_dialog() -> impl IntoElement {
 }
 
 fn gradient_tools() -> impl IntoElement {
-    view()
-        .flex_col()
-        .gap(px(GAP))
-        .p(px(PAD))
-        .child(
-            view()
-                .flex_row()
-                .flex_wrap()
-                .gap(px(GAP))
-                .child(chip(|| "New".into(), || false, || dispatch(Intent::NewGradient)))
-                .child(chip(|| "Duplicate".into(), || false, || dispatch(Intent::DuplicateGradient)))
-                .child(delete_chip(|| format!("gradient {}", model().gradient), || Intent::DeleteGradient))
-                .child(chip(|| "Import…".into(), || false, import_resource))
-                .child(chip(|| "Save as POV-Ray…".into(), || false, save_gradient_as_pov))
-                .child(chip(|| "Save as CSS…".into(), || false, save_gradient_as_css)),
-        )
-        .child(resource_tools(app_core::resources::ResourceKind::Gradient, || model().gradient))
-        .child(
-            view()
-                .flex_row()
-                .items_center()
-                .gap(px(GAP))
-                .child(
-                    nsh_core::element::input()
-                        .label("Gradient name")
-                        .value(|| model().gradient)
-                        .on_change(|t: &str| global::<GradientName>().set(GradientName(t.to_owned())))
-                        .on_focus(|| global::<ChooserOpen>().set(ChooserOpen(true)))
-                        .on_blur(|| global::<ChooserOpen>().set(ChooserOpen(false)))
-                        .flex_1()
-                        .h(px(FIELD_H))
-                        .px_2()
-                        .rounded(px(RADIUS))
-                        .bg(rgb(BTN()))
-                        .border_1()
-                        .border_color(rgb(BORDER()))
-                        .text_color(rgb(TEXT())),
-                )
-                .child(chip(|| "Rename".into(), || false, || {
-                    let GradientName(name) = global::<GradientName>().get();
-                    if !name.is_empty() {
-                        dispatch(Intent::RenameGradient(name));
-                        global::<GradientName>().set(GradientName::default());
-                    }
-                })),
-        )
+    panel::dock_body().child(
+        view()
+            .flex_row()
+            .items_center()
+            .gap(px(PANEL_GAP))
+            .child(
+                panel::field_look(nsh_core::element::input()
+                    .label("Gradient name")
+                    .value(|| model().gradient)
+                    .on_change(|t: &str| global::<GradientName>().set(GradientName(t.to_owned())))
+                    .on_focus(|| global::<ChooserOpen>().set(ChooserOpen(true)))
+                    .on_blur(|| global::<ChooserOpen>().set(ChooserOpen(false))))
+                    .flex_1(),
+            )
+            .child(flat_button("pencil", "Rename", || true, || {
+                let GradientName(name) = global::<GradientName>().get();
+                if !name.is_empty() {
+                    dispatch(Intent::RenameGradient(name));
+                    global::<GradientName>().set(GradientName::default());
+                }
+            })),
+    )
 }
 
 fn gradients_section() -> impl IntoElement {
     view().flex_col().child(hairline()).child(section_header("Gradients", 1024)).child(when(
         || !folded(1024),
         || {
-            // `script-fu-gradient-example` 的預設大小。
-            let example = chip(|| "Custom gradient image".into(), || false, || run_script(Script::GradientExample { width: 400, height: 30, reverse: false }));
-            view().flex_col().child(gradient_tools()).child(view().flex_row().px(px(PAD)).child(example)).child(scroll().h(px(200.0)).child(each(
+            let mut more = vec![
+                entry("Import…", import_resource),
+                entry("Save as POV-Ray…", save_gradient_as_pov),
+                entry("Save as CSS…", save_gradient_as_css),
+                // `script-fu-gradient-example` 的預設大小。
+                entry("Custom gradient image", || run_script(Script::GradientExample { width: 400, height: 30, reverse: false })),
+            ];
+            more.extend(resource_entries(app_core::resources::ResourceKind::Gradient, || model().gradient));
+            view().flex_col().child(gradient_tools()).child(scroll().h(px(200.0)).child(each(
                 || {
                     // A saved gradient becomes the active one: reading it brings the new name into the list.
                     let _ = (model().gradient, global::<ListSerial>().get());
@@ -7418,6 +7422,15 @@ fn gradients_section() -> impl IntoElement {
                 |n: &String| n.clone(),
                 gradient_row,
             )))
+            .child(panel::dock_bar()
+                .child(flat_button("plus", "New", || true, || dispatch(Intent::NewGradient)))
+                .child(flat_button("duplicate", "Duplicate", || true, || dispatch(Intent::DuplicateGradient)))
+                .child(dock_delete(|| format!("gradient {}", model().gradient), || dispatch(Intent::DeleteGradient)))
+                .child(flat_button("refresh", "Refresh", || true, || {
+                    app_core::resources::refresh(app_core::resources::ResourceKind::Gradient);
+                    lists_changed();
+                }))
+                .child(dock_more(more)))
         },
     ))
 }
@@ -7431,22 +7444,33 @@ struct PaletteDelete(String);
 struct PendingDelete(String);
 
 /// Deleting removes a file, so it takes a second press; `key` names the thing that would go.
-fn delete_chip(key: impl Fn() -> String + Clone + 'static, intent: impl Fn() -> Intent + 'static) -> impl IntoElement {
-    let shown = key.clone();
-    chip(
-        move || if global::<PendingDelete>().get().0 == shown() { "Confirm delete".into() } else { "Delete".into() },
-        || false,
-        move || {
-            let key = key();
-            if global::<PendingDelete>().get().0 == key {
-                global::<PendingDelete>().set(PendingDelete::default());
-                dispatch(intent());
-            } else {
-                global::<PendingDelete>().set(PendingDelete(key));
-            }
-        },
+/// 刪除資源檔要按兩次:第一次把圖示換成「確認刪除」。
+fn dock_delete(key: impl Fn() -> String + Clone + 'static, run: impl Fn() + Clone + 'static) -> impl IntoElement {
+    let (armed, idle) = (key.clone(), key.clone());
+    let pressed = move || {
+        let key = key();
+        if global::<PendingDelete>().get_untracked().0 == key {
+            global::<PendingDelete>().set(PendingDelete::default());
+            run();
+        } else {
+            global::<PendingDelete>().set(PendingDelete(key));
+        }
+    };
+    let confirm = pressed.clone();
+    view()
+        .flex_row()
+        .child(when(move || global::<PendingDelete>().get().0 == armed(), move || panel::panel_chip(|| "Confirm delete".into(), || false, confirm.clone())))
+        .child(when(move || global::<PendingDelete>().get().0 != idle(), move || flat_button("trash", "Delete", || true, pressed.clone())))
+}
+
+/// 不常用的指令收在「更多」選單。
+fn dock_more(entries: Vec<Entry>) -> impl IntoElement {
+    native_dropdown(
+        button().accessibility_label(tr("More actions")).tooltip(hint(|| "More actions".into())).w(px(PANEL_H)).h(px(PANEL_H)).flex_row().items_center().justify_center().text_color(rgb(TEXT())).child(icon("more", 16.0)),
+        entries,
     )
 }
+
 
 /// The entry "Swap with…" was pressed on; the next swatch pressed trades places with it.
 #[derive(Clone, Copy, Default, PartialEq)]
@@ -7481,19 +7505,19 @@ fn colormap_section() -> impl IntoElement {
         move || {
             view()
                 .flex_col()
-                .gap(px(GAP))
-                .p(px(PAD))
+                .gap(px(PANEL_GAP))
+                .p(px(PANEL_PAD))
                 .child(
                     view()
                         .flex_row()
                         .flex_wrap()
-                        .gap(px(GAP))
-                        .child(chip(|| "Change color".into(), || false, || dispatch(Intent::SetColormapEntry)))
-                        .child(chip(|| "Add color".into(), || false, || dispatch(Intent::AddColormapEntry)))
-                        .child(chip(|| "Add background".into(), || false, || dispatch(Intent::AddColormapBackground)))
-                        .child(chip(|| "Select".into(), || false, || dispatch(Intent::SelectColormapColor)))
-                        .child(chip(|| "Swap with…".into(), || global::<SwapFrom>().get().0.is_some(), || global::<SwapFrom>().set(SwapFrom(model().colormap_entry))))
-                        .child(chip(|| "Delete".into(), || false, || dispatch(Intent::DeleteColormapEntry))),
+                        .gap(px(PANEL_GAP))
+                        .child(panel::panel_chip(|| "Change color".into(), || false, || dispatch(Intent::SetColormapEntry)))
+                        .child(panel::panel_chip(|| "Add color".into(), || false, || dispatch(Intent::AddColormapEntry)))
+                        .child(panel::panel_chip(|| "Add background".into(), || false, || dispatch(Intent::AddColormapBackground)))
+                        .child(panel::panel_chip(|| "Select".into(), || false, || dispatch(Intent::SelectColormapColor)))
+                        .child(panel::panel_chip(|| "Swap with…".into(), || global::<SwapFrom>().get().0.is_some(), || global::<SwapFrom>().set(SwapFrom(model().colormap_entry))))
+                        .child(panel::panel_chip(|| "Delete".into(), || false, || dispatch(Intent::DeleteColormapEntry))),
                 )
                 .child(view().flex_row().flex_wrap().gap(px(SWATCH_GAP)).child(each(
                     || model().colormap.into_iter().enumerate().collect::<Vec<_>>(),
@@ -7574,34 +7598,24 @@ fn palettes_section() -> impl IntoElement {
                 let _ = model().palette;
                 vec![app_core::resources::palettes().iter().map(|p| p.name.clone()).collect::<Vec<_>>().join("\n")]
             };
-            view().flex_col().gap(px(GAP)).p(px(PAD)).child(view().child(each(names, |n: &String| n.clone(), move |_: ReadSignal<String>, _: ReadSignal<usize>| {
-                native_dropdown(
-                    button().accessibility_label("Palette").h(px(FIELD_H)).px_2().flex_row().items_center().bg(rgb(BTN())).child(text(|| model().palette).text_color(rgb(TEXT()))),
-                    entries(),
-                )
-            }))).child(
-                view()
-                    .flex_row()
-                    .flex_wrap()
-                    .gap(px(GAP))
-                    .child(chip(|| "New".into(), || false, || dispatch(Intent::NewPalette)))
-                    .child(chip(|| "Duplicate".into(), || false, || dispatch(Intent::DuplicatePalette)))
-                    .child(chip(|| "To gradient".into(), || false, || dispatch(Intent::PaletteToGradient { repeating: false })))
-                    .child(chip(|| "To repeating gradient".into(), || false, || dispatch(Intent::PaletteToGradient { repeating: true })))
-                    .child(chip(|| "Offset…".into(), || false, || open_form("Offset Palette", vec![field("Offset", FieldKind::Number(-10000.0, 10000.0), 1.0)], |v| dispatch(Intent::OffsetPalette(v[0] as i64)))))
-                    .child(chip(|| "Export as KPL…".into(), || false, export_palette_as_kpl))
-                    .child(chip(|| "Import…".into(), || false, import_resource))
-                    .child(chip(|| "From image…".into(), || false, || global::<PaletteImport>().set(PaletteImport { open: true, ..global::<PaletteImport>().get_untracked() })))
-                    .child(chip(|| "From gradient".into(), || false, || dispatch(Intent::PaletteFromGradient { colors: global::<PaletteImport>().get_untracked().colors as usize })))
-                    .child(native_dropdown(
-                        button().accessibility_label("Sort palette").h(px(FIELD_H)).px_2().flex_row().items_center().bg(rgb(BTN())).child(text(|| "Sort").text_color(rgb(TEXT()))),
-                        palette_sort_entries(),
-                    ))
-                    .child(chip(|| "Add color".into(), || false, || dispatch(Intent::AddForegroundToPalette)))
-                    .child(chip(|| "Add background".into(), || false, || dispatch(Intent::AddBackgroundToPalette)))
-                    .child(chip(|| "Replace color".into(), || false, || dispatch(Intent::ReplacePaletteColor)))
-                    .child(native_dropdown(
-                        button().accessibility_label("Merge palette").h(px(FIELD_H)).px_2().flex_row().items_center().bg(rgb(BTN())).child(text(|| "Merge with").text_color(rgb(TEXT()))),
+            let more = {
+                let mut list = vec![
+                    entry("To gradient", || dispatch(Intent::PaletteToGradient { repeating: false })),
+                    entry("To repeating gradient", || dispatch(Intent::PaletteToGradient { repeating: true })),
+                    entry("Offset…", || open_form("Offset Palette", vec![field("Offset", FieldKind::Number(-10000.0, 10000.0), 1.0)], |v| dispatch(Intent::OffsetPalette(v[0] as i64)))),
+                    entry("Export as KPL…", export_palette_as_kpl),
+                    entry("Import…", import_resource),
+                    entry("From image…", || global::<PaletteImport>().set(PaletteImport { open: true, ..global::<PaletteImport>().get_untracked() })),
+                    entry("From gradient", || dispatch(Intent::PaletteFromGradient { colors: global::<PaletteImport>().get_untracked().colors as usize })),
+                    Entry::Sep,
+                    entry("Add color", || dispatch(Intent::AddForegroundToPalette)),
+                    entry("Add background", || dispatch(Intent::AddBackgroundToPalette)),
+                    entry("Replace color", || dispatch(Intent::ReplacePaletteColor)),
+                    entry("Remove color", || dispatch(Intent::RemovePaletteColor)),
+                    Entry::Sep,
+                    Entry::Sub("Sort".into(), palette_sort_entries()),
+                    Entry::Sub(
+                        "Merge with".into(),
                         app_core::resources::palettes()
                             .iter()
                             .map(|p| {
@@ -7609,43 +7623,29 @@ fn palettes_section() -> impl IntoElement {
                                 check_entry(&p.name, || false, move || dispatch(Intent::MergePalette(name.clone())))
                             })
                             .collect(),
-                    ))
-                    .child(resource_tools(app_core::resources::ResourceKind::Palette, || model().palette))
-                    .child(chip(|| "Remove color".into(), || false, || dispatch(Intent::RemovePaletteColor)))
-                    // Deleting removes the file, so it takes a second press.
-                    .child(chip(
-                        || if global::<PaletteDelete>().get().0 == model().palette { "Confirm delete".into() } else { "Delete".into() },
-                        || false,
-                        || {
-                            let name = model().palette;
-                            if global::<PaletteDelete>().get().0 == name {
-                                global::<PaletteDelete>().set(PaletteDelete::default());
-                                dispatch(Intent::DeletePalette);
-                            } else {
-                                global::<PaletteDelete>().set(PaletteDelete(name));
-                            }
-                        },
-                    )),
-            ).child(
+                    ),
+                ];
+                list.extend(resource_entries(app_core::resources::ResourceKind::Palette, || model().palette));
+                list
+            };
+            view().flex_col().child(panel::dock_body().child(view().child(each(names, |n: &String| n.clone(), move |_: ReadSignal<String>, _: ReadSignal<usize>| {
+                native_dropdown(
+                    button().accessibility_label("Palette").h(px(PANEL_H)).px_2().flex_row().items_center().bg(rgb(BTN())).child(text(|| model().palette).text_color(rgb(TEXT()))),
+                    entries(),
+                )
+            }))).child(
                 view()
                     .flex_row()
                     .items_center()
-                    .gap(px(GAP))
+                    .gap(px(PANEL_GAP))
                     .child(
-                        nsh_core::element::input()
+                        panel::field_look(nsh_core::element::input()
                             .label("Palette name")
                             .value(|| model().palette)
                             .on_change(|t: &str| global::<PaletteName>().set(PaletteName(t.to_owned())))
-                            .flex_1()
-                            .h(px(FIELD_H))
-                            .px_2()
-                            .rounded(px(RADIUS))
-                            .bg(rgb(BTN()))
-                            .border_1()
-                            .border_color(rgb(BORDER()))
-                            .text_color(rgb(TEXT())),
+                            .flex_1()),
                     )
-                    .child(chip(|| "Rename".into(), || false, || {
+                    .child(flat_button("pencil", "Rename", || true, || {
                         let PaletteName(name) = global::<PaletteName>().get();
                         if !name.is_empty() {
                             dispatch(Intent::RenamePalette(name));
@@ -7657,9 +7657,9 @@ fn palettes_section() -> impl IntoElement {
                 view()
                     .flex_row()
                     .items_center()
-                    .gap(px(GAP))
+                    .gap(px(PANEL_GAP))
                     .child(
-                        nsh_core::element::input()
+                        panel::field_look(nsh_core::element::input()
                             .label("Color name")
                             .placeholder(tr("Color name"))
                             .value(|| {
@@ -7669,14 +7669,7 @@ fn palettes_section() -> impl IntoElement {
                             .on_submit(|t: &str| dispatch(Intent::RenamePaletteColor(t.to_owned())))
                             .on_focus(|| global::<ChooserOpen>().set(ChooserOpen(true)))
                             .on_blur(|| global::<ChooserOpen>().set(ChooserOpen(false)))
-                            .flex_1()
-                            .h(px(FIELD_H))
-                            .px_2()
-                            .rounded(px(RADIUS))
-                            .bg(rgb(BTN()))
-                            .border_1()
-                            .border_color(rgb(BORDER()))
-                            .text_color(rgb(TEXT())),
+                            .flex_1()),
                     )
                     .child(text(|| "Columns").text_color(rgb(MUTED())))
                     .child(named_number_field(
@@ -7703,7 +7696,16 @@ fn palettes_section() -> impl IntoElement {
                         })
                     })
                     .child(each(colors, |c: &(usize, [u8; 3])| c.0, swatch)),
-            )
+            ))
+            .child(panel::dock_bar()
+                .child(flat_button("plus", "New", || true, || dispatch(Intent::NewPalette)))
+                .child(flat_button("duplicate", "Duplicate", || true, || dispatch(Intent::DuplicatePalette)))
+                .child(dock_delete(|| format!("palette {}", model().palette), || dispatch(Intent::DeletePalette)))
+                .child(flat_button("refresh", "Refresh", || true, || {
+                    app_core::resources::refresh(app_core::resources::ResourceKind::Palette);
+                    lists_changed();
+                }))
+                .child(dock_more(more)))
         },
     ))
 }
@@ -7728,7 +7730,7 @@ fn patterns_section() -> impl IntoElement {
             .w(px(48.0))
             .h(px(48.0))
             .border_2()
-            .border_color(move || rgb(if model().pattern == item.get() { ON_ACCENT() } else { BORDER() }))
+            .border_color(move || rgb(if model().pattern == item.get() { BTN_ON() } else { BORDER() }))
             .drag_value(nsh_core::DragValue::new(DragPattern(picked.clone())))
             .on_press(move || dispatch(Intent::SelectPattern(picked.clone())))
             .child(image(src).w_full().h_full())
@@ -7741,28 +7743,26 @@ fn patterns_section() -> impl IntoElement {
                 let _ = (model().pattern, global::<ListSerial>().get());
                 app_core::resources::patterns().iter().map(|p| p.name.clone()).collect::<Vec<_>>()
             };
+            let mut more = vec![entry("Import…", import_resource)];
+            more.extend(resource_entries(app_core::resources::ResourceKind::Pattern, || model().pattern));
             view()
                 .flex_col()
-                .gap(px(GAP))
-                .p(px(PAD))
-                .child(view().flex_row().flex_wrap().gap(px(GAP)).child(chip(|| "Import…".into(), || false, import_resource)).child(chip(|| "Duplicate".into(), || false, || dispatch(Intent::DuplicatePattern))).child(delete_chip(|| format!("pattern {}", model().pattern), || Intent::DeletePattern)))
-                .child(resource_tools(app_core::resources::ResourceKind::Pattern, || model().pattern))
-                .child(
-                    nsh_core::element::input()
+                .child(panel::dock_body()
+                    .child(panel::field_look(nsh_core::element::input()
                         .label("Pattern name")
                         .value(|| model().pattern)
                         .on_submit(|t: &str| dispatch(Intent::RenamePattern(t.to_owned())))
                         .on_focus(|| global::<ChooserOpen>().set(ChooserOpen(true)))
-                        .on_blur(|| global::<ChooserOpen>().set(ChooserOpen(false)))
-                        .h(px(FIELD_H))
-                        .px_2()
-                        .rounded(px(RADIUS))
-                        .bg(rgb(BTN()))
-                        .border_1()
-                        .border_color(rgb(BORDER()))
-                        .text_color(rgb(TEXT())),
-                )
-                .child(view().flex_row().flex_wrap().gap(px(GAP)).child(each(names, |n: &String| n.clone(), tile)))
+                        .on_blur(|| global::<ChooserOpen>().set(ChooserOpen(false)))))
+                    .child(view().flex_row().flex_wrap().gap(px(PANEL_TIGHT)).child(each(names, |n: &String| n.clone(), tile))))
+                .child(panel::dock_bar()
+                    .child(flat_button("duplicate", "Duplicate", || true, || dispatch(Intent::DuplicatePattern)))
+                    .child(dock_delete(|| format!("pattern {}", model().pattern), || dispatch(Intent::DeletePattern)))
+                    .child(flat_button("refresh", "Refresh", || true, || {
+                        app_core::resources::refresh(app_core::resources::ResourceKind::Pattern);
+                        lists_changed();
+                    }))
+                    .child(dock_more(more)))
         },
     ))
 }
@@ -7793,7 +7793,7 @@ fn choice_section(title: &'static str, bit: u32, home: &'static str, option: &'s
         move || !folded(bit),
         move || {
             let row = move |item: ReadSignal<(String, String)>, _index: ReadSignal<usize>| {
-                chip(
+                panel::panel_chip(
                     move || item.get().1,
                     move || active().is_some_and(|a| a == item.get().0),
                     move || {
@@ -7809,7 +7809,7 @@ fn choice_section(title: &'static str, bit: u32, home: &'static str, option: &'s
                 let _ = global::<ShortcutGen>().get();
                 pref_index("resource-view", 0) == 1
             };
-            let v = view().gap(px(GAP)).p(px(PAD));
+            let v = view().gap(px(PANEL_GAP)).p(px(PANEL_PAD));
             let v = if list { v.flex_col() } else { v.flex_row().flex_wrap() };
             v.child(each(choices, |c: &(String, String)| c.0.clone(), row))
         },
@@ -7827,31 +7827,19 @@ fn mypaint_buttons() -> impl IntoElement {
     view().flex_col().child(when(
         || !folded(524288),
         move || {
-            view().flex_row().gap(px(GAP)).p(px(PAD))
-                .child(chip(|| "Refresh".into(), || false, || {
+            panel::dock_bar()
+                .child(flat_button("refresh", "Refresh", || true, || {
                     session().refresh_mypaint_brushes(None);
                     presets_changed();
                 }))
                 .child(when(
                     move || chosen().is_some_and(|c| app_core::mypaint_brushes::deletable(&c)),
-                    move || {
-                        let key = move || format!("mypaint {}", chosen().unwrap_or_default());
-                        chip(
-                            move || if global::<PendingDelete>().get().0 == key() { "Confirm delete".into() } else { "Delete".into() },
-                            || false,
-                            move || {
-                                if global::<PendingDelete>().get().0 == key() {
-                                    global::<PendingDelete>().set(PendingDelete::default());
-                                    if let Some(name) = chosen() {
-                                        session().refresh_mypaint_brushes(Some(&name));
-                                        presets_changed();
-                                    }
-                                } else {
-                                    global::<PendingDelete>().set(PendingDelete(key()));
-                                }
-                            },
-                        )
-                    },
+                    move || dock_delete(move || format!("mypaint {}", chosen().unwrap_or_default()), move || {
+                        if let Some(name) = chosen() {
+                            session().refresh_mypaint_brushes(Some(&name));
+                            presets_changed();
+                        }
+                    }),
                 ))
         },
     ))
@@ -7865,31 +7853,19 @@ fn saved_dynamics() -> impl IntoElement {
         view()
             .flex_row()
             .items_center()
-            .gap(px(GAP))
-            .px(px(PAD))
-            .h(px(48.0))
-            .child(chip(move || shown.clone(), || false, move || session().apply_dynamics(&picked)))
-            .child(view().flex_1())
-            .child(chip(|| "Duplicate".into(), || false, move || {
+            .gap(px(PANEL_TIGHT))
+            .px(px(PANEL_PAD))
+            .child(panel::list_row(move || shown.clone(), || false, move || session().apply_dynamics(&picked)))
+            .child(flat_button("duplicate", "Duplicate", || true, move || {
                 if let Some(d) = app_core::dynamics_files::list().into_iter().find(|d| d.name == item.get_untracked()) {
                     let _ = app_core::dynamics_files::add(app_core::dynamics_files::Dynamics { name: format!("{} copy", d.name), ..d });
                     presets_changed();
                 }
             }))
-            .child(chip(
-                move || if global::<PendingDelete>().get().0 == format!("dynamics {}", item.get()) { "Confirm delete".into() } else { "Delete".into() },
-                || false,
-                move || {
-                    let key = format!("dynamics {}", item.get_untracked());
-                    if global::<PendingDelete>().get().0 == key {
-                        global::<PendingDelete>().set(PendingDelete::default());
-                        let _ = app_core::dynamics_files::remove(&item.get_untracked());
-                        presets_changed();
-                    } else {
-                        global::<PendingDelete>().set(PendingDelete(key));
-                    }
-                },
-            ))
+            .child(dock_delete(move || format!("dynamics {}", item.get()), move || {
+                let _ = app_core::dynamics_files::remove(&item.get_untracked());
+                presets_changed();
+            }))
     };
     view().flex_col().child(when(
         || !folded(262144),
@@ -7899,15 +7875,12 @@ fn saved_dynamics() -> impl IntoElement {
                 app_core::dynamics_files::list().into_iter().map(|d| d.name).collect::<Vec<_>>()
             };
             view().flex_col().child(each(names, |n: &String| n.clone(), row)).child(
-                view()
-                    .flex_row()
-                    .gap(px(GAP))
-                    .p(px(PAD))
-                    .child(chip(|| "New".into(), || false, || {
+                panel::dock_bar()
+                    .child(flat_button("plus", "New", || true, || {
                         session().save_dynamics();
                         presets_changed();
                     }))
-                    .child(chip(|| "Refresh".into(), || false, || {
+                    .child(flat_button("refresh", "Refresh", || true, || {
                         app_core::dynamics_files::refresh();
                         presets_changed();
                     })),
@@ -7931,39 +7904,29 @@ fn presets_section() -> impl IntoElement {
         let shown = picked.clone();
         view()
             .flex_row()
-            .flex_wrap()
             .items_center()
-            .gap(px(GAP))
-            .px(px(PAD))
-            .min_h(px(48.0))
-            .child(chip(move || shown.clone(), || false, move || session().apply_tool_preset(&picked)))
-            .child(view().flex_1())
-            .child(chip(|| "Rename".into(), || false, move || {
-                global::<PresetRenaming>().set(PresetRenaming(item.get_untracked()));
-                open_name(Naming::RenamePreset);
-            }))
-            .child(chip(|| "Copy".into(), || false, move || {
-                app_core::tool_presets::duplicate(&item.get_untracked());
+            .gap(px(PANEL_TIGHT))
+            .px(px(PANEL_PAD))
+            .child(panel::list_row(move || shown.clone(), || false, move || session().apply_tool_preset(&picked)))
+            .child(dock_delete(move || format!("preset {}", item.get()), move || {
+                app_core::tool_presets::remove(&item.get_untracked());
                 presets_changed();
             }))
-            .child(chip(|| "Overwrite".into(), || false, move || {
-                session().overwrite_tool_preset(&item.get_untracked());
-                presets_changed();
-            }))
-            .child(chip(
-                move || if global::<PendingDelete>().get().0 == format!("preset {}", item.get()) { "Confirm delete".into() } else { "Delete".into() },
-                || false,
-                move || {
-                    let key = format!("preset {}", item.get_untracked());
-                    if global::<PendingDelete>().get().0 == key {
-                        global::<PendingDelete>().set(PendingDelete::default());
-                        app_core::tool_presets::remove(&item.get_untracked());
-                        presets_changed();
-                    } else {
-                        global::<PendingDelete>().set(PendingDelete(key));
-                    }
-                },
-            ))
+            // 窄面板要留位置給名稱:其他指令收進「更多」。
+            .child(dock_more(vec![
+                entry("Rename", move || {
+                    global::<PresetRenaming>().set(PresetRenaming(item.get_untracked()));
+                    open_name(Naming::RenamePreset);
+                }),
+                entry("Copy", move || {
+                    app_core::tool_presets::duplicate(&item.get_untracked());
+                    presets_changed();
+                }),
+                entry("Overwrite", move || {
+                    session().overwrite_tool_preset(&item.get_untracked());
+                    presets_changed();
+                }),
+            ]))
     };
     view().flex_col().child(hairline()).child(section_header("Tool Presets", 131072)).child(when(
         || !folded(131072),
@@ -7972,10 +7935,10 @@ fn presets_section() -> impl IntoElement {
                 let _ = global::<PresetsSerial>().get();
                 app_core::tool_presets::list().into_iter().map(|p| p.name).collect::<Vec<_>>()
             };
-            view().flex_col().child(each(names, |n: &String| n.clone(), row)).child(view().flex_row().p(px(PAD)).gap(px(GAP)).child(chip(|| "New".into(), || false, || {
+            view().flex_col().child(each(names, |n: &String| n.clone(), row)).child(panel::dock_bar().child(flat_button("plus", "New", || true, || {
                 session().save_tool_preset();
                 presets_changed();
-            })).child(chip(|| "Refresh".into(), || false, || {
+            })).child(flat_button("refresh", "Refresh", || true, || {
                 app_core::tool_presets::reload();
                 presets_changed();
             })))
@@ -8024,20 +7987,19 @@ fn fonts_section() -> impl IntoElement {
     let row = |item: ReadSignal<String>, _index: ReadSignal<usize>| {
         let picked = item.get_untracked();
         view()
-            .px(px(PAD))
-            .h(px(28.0))
+            .px(px(PANEL_PAD))
+            .h(px(PANEL_H))
             .flex_row()
             .items_center()
-            .bg(move || rgb(if model().font == item.get() { BTN_ON() } else { PANEL() }))
+            .bg(move || rgb(if model().font == item.get() { SELECTED() } else { PANEL() }))
             .on_press(move || dispatch(Intent::SelectFont(picked.clone())))
-            .child(text(move || item.get()).text_color(move || rgb(fg_on(model().font == item.get()))))
+            .child(text(move || item.get()).text_color(rgb(TEXT())))
     };
     view().flex_col().child(hairline()).child(section_header("Fonts", 8192)).child(when(
         || !folded(8192),
         move || {
             view()
                 .flex_col()
-                .child(view().flex_row().p(px(PAD)).child(chip(|| "Rescan".into(), || false, || session().rescan_fonts())))
                 .child(font_map_controls())
                 .child(scroll().h(px(200.0)).child(each(
                     || {
@@ -8047,6 +8009,7 @@ fn fonts_section() -> impl IntoElement {
                     |n: &String| n.clone(),
                     row,
                 )))
+                .child(panel::dock_bar().child(flat_button("refresh", "Rescan", || true, || session().rescan_fonts())))
         },
     ))
 }
@@ -8072,8 +8035,8 @@ fn pointer_section() -> impl IntoElement {
         .child(when(|| !folded(128), || {
             view()
                 .flex_col()
-                .gap(px(GAP))
-                .p(px(PAD))
+                .gap(px(PANEL_GAP))
+                .p(px(PANEL_PAD))
                 .child(text(|| pointer_pixel().map_or(String::new(), |(x, y)| format!("{x}, {y} px"))).text_color(rgb(TEXT())))
                 .child(text(|| {
                     let Some(c) = pointer_pixel().and_then(|at| session().color_at(at)) else { return String::new() };
@@ -8081,7 +8044,7 @@ fn pointer_section() -> impl IntoElement {
                     format!("{}   #{:02X}{:02X}{:02X}", app_core::pick_text(pointer_mode(), c), byte(c.r), byte(c.g), byte(c.b))
                 }).text_color(rgb(MUTED())))
                 .child(view().child(native_dropdown(
-                    button().accessibility_label("Pointer color mode").h(px(FIELD_H)).px_2().flex_row().items_center().bg(rgb(BTN())).child(text(|| pick_mode_name(pointer_mode())).text_color(rgb(TEXT()))),
+                    button().accessibility_label("Pointer color mode").h(px(PANEL_H)).px_2().flex_row().items_center().bg(rgb(BTN())).child(text(|| pick_mode_name(pointer_mode())).text_color(rgb(TEXT()))),
                     PICK_MODES.iter().map(|&(label, mode)| check_entry(label, move || pointer_mode() == mode, move || set_color_value("pointer", "mode", mode.index() as f64))).collect(),
                 )))
         }))
@@ -8157,11 +8120,11 @@ fn images_section() -> impl IntoElement {
             .accessibility_label("Image")
             .flex_row()
             .items_center()
-            .gap(px(GAP))
-            .px(px(PAD))
+            .gap(px(PANEL_GAP))
+            .px(px(PANEL_PAD))
             .h(px(THUMB_SIDE + GAP * 2.0))
-            .bg(move || rgb(if active() { BTN_ON() } else { PANEL() }))
-            .text_color(move || rgb(fg_on(active())))
+            .bg(move || rgb(if active() { SELECTED() } else { PANEL() }))
+            .text_color(rgb(TEXT()))
             .on_press(move || {
                 workspace().activate(item.get_untracked().0);
                 refresh_model();
@@ -8178,7 +8141,7 @@ fn images_section() -> impl IntoElement {
                     let name = if t.name == "Untitled" { tr(&t.name) } else { t.name };
                     if t.dirty { format!("• {name}") } else { name }
                 })
-                .text_color(move || rgb(fg_on(active())))
+                .text_color(rgb(TEXT()))
                 .flex_1(),
             )
             .child(
@@ -8217,14 +8180,14 @@ fn document_history_section() -> impl IntoElement {
     let row = |item: ReadSignal<std::path::PathBuf>, _i: ReadSignal<usize>| {
         view()
             .flex_row()
-            .gap(px(GAP))
-            .child(chip(
+            .items_center()
+            .gap(px(PANEL_TIGHT))
+            .child(panel::list_row(
                 move || item.get().file_name().map_or_else(String::new, |n| n.to_string_lossy().into_owned()),
                 || false,
                 move || spawn_detached(open_paths(vec![item.get_untracked()])),
             ))
-            .child(view().flex_1())
-            .child(chip(|| "Remove".into(), || false, move || {
+            .child(flat_button("close", "Remove", || true, move || {
                 app_core::recent::remove(&item.get_untracked());
                 lists_changed();
             }))
@@ -8234,13 +8197,11 @@ fn document_history_section() -> impl IntoElement {
         move || {
             view()
                 .flex_col()
-                .gap(px(GAP))
-                .p(px(PAD))
-                .child(each(files, |f: &std::path::PathBuf| f.clone(), row))
-                .child(view().flex_row().justify_end().gap(px(GAP)).child(chip(|| "Clear invalid".into(), || false, || {
+                .child(panel::dock_body().gap(px(PANEL_TIGHT)).child(each(files, |f: &std::path::PathBuf| f.clone(), row)))
+                .child(panel::dock_bar().child(panel::panel_chip(|| "Clear invalid".into(), || false, || {
                     app_core::recent::remove_missing();
                     lists_changed();
-                })).child(chip(|| "Clear history".into(), || false, || {
+                })).child(panel::panel_chip(|| "Clear history".into(), || false, || {
                     app_core::recent::clear();
                     lists_changed();
                 })))
@@ -8258,34 +8219,31 @@ fn buffers_section() -> impl IntoElement {
         let paste = move |floating: bool| dispatch(Intent::PasteNamed { name: item.get_untracked(), floating });
         view()
             .drag_value(nsh_core::DragValue::new(DragBuffer(item.get_untracked())))
-            .flex_col()
-            .gap(px(GAP))
-            .child(text(move || item.get()).text_color(rgb(TEXT())))
-            .child(
-                view()
-                    .flex_row()
-                    .flex_wrap()
-                    .gap(px(GAP))
-                    .child(chip(|| "Paste".into(), || false, move || paste(true)))
-                    .child(chip(|| "As new layer".into(), || false, move || paste(false)))
-                    .child(chip(|| "In place".into(), || false, move || dispatch(Intent::PasteNamedInPlace(item.get_untracked()))))
-                    .child(chip(|| "Into selection".into(), || false, move || dispatch(Intent::PasteNamedInto(item.get_untracked()))))
-                    .child(chip(|| "As new image".into(), || false, move || match Session::from_buffer(&item.get_untracked()) {
-                        Ok(s) => {
-                            prepare_session(&s);
-                            workspace().add(s);
-                        }
-                        Err(e) => global::<FileStatus>().set(FileStatus(format!("Paste failed: {e}"))),
-                    }))
-                    .child(chip(|| "Delete".into(), || false, move || {
-                        app_core::delete_buffer(&item.get_untracked());
-                        lists_changed();
-                    })),
-            )
+            .flex_row()
+            .items_center()
+            .gap(px(PANEL_TIGHT))
+            .child(panel::list_row(move || item.get(), || false, move || paste(true)))
+            .child(flat_button("trash", "Delete", || true, move || {
+                app_core::delete_buffer(&item.get_untracked());
+                lists_changed();
+            }))
+            .child(dock_more(vec![
+                entry("Paste", move || paste(true)),
+                entry("As new layer", move || paste(false)),
+                entry("In place", move || dispatch(Intent::PasteNamedInPlace(item.get_untracked()))),
+                entry("Into selection", move || dispatch(Intent::PasteNamedInto(item.get_untracked()))),
+                entry("As new image", move || match Session::from_buffer(&item.get_untracked()) {
+                    Ok(s) => {
+                        prepare_session(&s);
+                        workspace().add(s);
+                    }
+                    Err(e) => global::<FileStatus>().set(FileStatus(format!("Paste failed: {e}"))),
+                }),
+            ]))
     };
     view().flex_col().child(hairline()).child(section_header("Buffers", 2097152)).child(when(
         || !folded(2097152),
-        move || view().flex_col().gap(px(GAP)).p(px(PAD)).child(each(names, |n: &String| n.clone(), row)),
+        move || panel::dock_body().gap(px(PANEL_TIGHT)).child(each(names, |n: &String| n.clone(), row)),
     ))
 }
 
@@ -8346,7 +8304,7 @@ fn histogram_stats() -> String {
 fn histogram_section() -> impl IntoElement {
     use app_core::HistogramChannel as Ch;
     let channels: [(&'static str, Ch); 7] = [("Value", Ch::Value), ("R", Ch::Red), ("G", Ch::Green), ("B", Ch::Blue), ("A", Ch::Alpha), ("Lum", Ch::Luminance), ("RGB", Ch::Rgb)];
-    let mut chips = view().flex_row().flex_wrap().gap(px(GAP));
+    let mut chips = view().flex_row().flex_wrap().gap(px(PANEL_GAP));
     for (label, ch) in channels {
         let shown = move || match ch {
             Ch::Value => true,
@@ -8355,7 +8313,7 @@ fn histogram_section() -> impl IntoElement {
             _ => !model().gray,
         };
         chips = chips.child(when(shown, move || {
-            chip(move || label.to_owned(), move || global::<HistoView>().get().channel == ch, move || global::<HistoView>().set(HistoView { channel: ch, range: None, ..global::<HistoView>().get() }))
+            panel::panel_chip(move || label.to_owned(), move || global::<HistoView>().get().channel == ch, move || global::<HistoView>().set(HistoView { channel: ch, range: None, ..global::<HistoView>().get() }))
         }));
     }
     let tint = || match global::<HistoView>().get().channel {
@@ -8371,8 +8329,8 @@ fn histogram_section() -> impl IntoElement {
         .child(when(|| !folded(16), move || {
             view()
                 .flex_col()
-                .gap(px(GAP))
-                .p(px(PAD))
+                .gap(px(PANEL_GAP))
+                .p(px(PANEL_PAD))
                 .child(chips.clone())
                 .child(
                     view()
@@ -8408,7 +8366,7 @@ fn histogram_section() -> impl IntoElement {
                             view().flex_1().h(move || px((item.get().1 * HISTO_H).max(0.0))).bg(move || rgb(if inside() { tint() } else { BORDER() }))
                         })),
                 )
-                .child(toggle_chip(|| "Logarithmic".to_owned(), || global::<HistoView>().get().log, || global::<HistoView>().set(HistoView { log: !global::<HistoView>().get().log, ..global::<HistoView>().get() })))
+                .child(view().flex_row().child(panel::check_cell(|| "Logarithmic".to_owned(), || global::<HistoView>().get().log, || global::<HistoView>().set(HistoView { log: !global::<HistoView>().get().log, ..global::<HistoView>().get() }))))
                 .child({
                     let flip = |f: fn(&mut HistoView)| {
                         let mut v = global::<HistoView>().get();
@@ -8419,9 +8377,9 @@ fn histogram_section() -> impl IntoElement {
                     view()
                         .flex_row()
                         .flex_wrap()
-                        .gap(px(GAP))
-                        .child(toggle_chip(|| "Perceptual".to_owned(), || global::<HistoView>().get().perceptual, move || flip(|v| v.perceptual = !v.perceptual)))
-                        .child(toggle_chip(|| "Unique colors".to_owned(), || global::<HistoView>().get().unique, move || flip(|v| v.unique = !v.unique)))
+                        .gap(px(PANEL_GAP))
+                        .child(panel::check_cell(|| "Perceptual".to_owned(), || global::<HistoView>().get().perceptual, move || flip(|v| v.perceptual = !v.perceptual)))
+                        .child(panel::check_cell(|| "Unique colors".to_owned(), || global::<HistoView>().get().unique, move || flip(|v| v.unique = !v.unique)))
                 })
                 .child(text(histogram_stats).text_color(rgb(MUTED())))
                 .child(when(|| global::<HistoView>().get().unique, || {
@@ -8446,8 +8404,8 @@ fn history_row(item: ReadSignal<(usize, gimp_engine::HistoryId, String)>, _index
     button()
         .flex_row()
         .items_center()
-        .gap(px(GAP))
-        .px(px(PAD))
+        .gap(px(PANEL_GAP))
+        .px(px(PANEL_PAD))
         .h(px(32.0))
         .child(view().w(px(28.0)).h(px(28.0)).flex_row().items_center().justify_center().child(when(
             move || picture().is_some(),
@@ -8459,9 +8417,9 @@ fn history_row(item: ReadSignal<(usize, gimp_engine::HistoryId, String)>, _index
                 image(move || source().unwrap_or_else(|| ImageSrc::rgba(1, 1, vec![0; 4]))).w(move || Length::from(px(size().0))).h(move || Length::from(px(size().1)))
             },
         )))
-        .bg(move || rgb(if model().history_current == at() { BTN_ON() } else { PANEL() }))
+        .bg(move || rgb(if model().history_current == at() { SELECTED() } else { PANEL() }))
         .on_press(move || dispatch(Intent::GotoHistory(item.get().1)))
-        .child(text(move || item.get().2).text_color(move || rgb(if at() == model().history_current { ON_ACCENT() } else if at() < model().history_current { TEXT() } else { MUTED() })))
+        .child(text(move || item.get().2).text_color(move || rgb(if at() <= model().history_current { TEXT() } else { MUTED() })))
 }
 
 /// Rows of the Undo History: the initial state (index 0), then every step with its 1-based position.
@@ -8568,23 +8526,23 @@ fn channel_row(item: ReadSignal<app_core::ChannelRow>, _index: ReadSignal<usize>
         .drag_value(nsh_core::DragValue::new(DragChannel(id)))
         .flex_row()
         .items_center()
-        .gap(px(GAP))
-        .px(px(PAD))
-        .h(px(48.0))
-        .bg(move || rgb(if item.get().active { BTN_ON() } else { PANEL() }))
+        .gap(px(PANEL_GAP))
+        .px(px(PANEL_PAD))
+        .h(px(LAYER_ROW_H))
+        .bg(move || rgb(if item.get().active { SELECTED() } else { PANEL() }))
         .child(when(move || item.get().color_tag != 0, move || view().w(px(4.0)).h(px(36.0)).bg(move || rgb(color_tag(item.get().color_tag)))))
         .child(
             button()
                 .accessibility_label("Channel visibility").tooltip(hint(|| "Channel visibility".into()))
-                .text_color(move || rgb(fg_on(item.get().active)))
+                .text_color(rgb(TEXT()))
                 .w(px(HIT))
-                .h(px(FIELD_H))
+                .h(px(PANEL_H))
                 .flex_row()
                 .items_center()
                 .justify_center()
                 .on_press(move || dispatch(Intent::SetChannelProps { channel: id, visible: Some(!item.get().visible), color: None, show_masked: None }))
-                .child(when(move || item.get().visible, move || icon_fg("eye", 20.0, move || item.get().active)))
-                .child(when(move || !item.get().visible, move || icon_fg("eye-off", 20.0, move || item.get().active))),
+                .child(when(move || item.get().visible, move || icon("eye", 16.0)))
+                .child(when(move || !item.get().visible, move || icon("eye-off", 16.0))),
         )
         .child(
             nsh_core::element::input()
@@ -8597,15 +8555,16 @@ fn channel_row(item: ReadSignal<app_core::ChannelRow>, _index: ReadSignal<usize>
                 })
                 .on_blur(|| global::<ChooserOpen>().set(ChooserOpen(false)))
                 .flex_1()
-                .h(px(FIELD_H))
+                .h(px(PANEL_H))
                 .px_2()
+                .rounded(px(RADIUS))
                 .bg(rgb(BTN()))
                 .border_1()
                 .border_color(rgb(BORDER()))
                 .text_color(rgb(TEXT())),
         )
         .child(native_dropdown(
-            button().accessibility_label("Channel menu").tooltip(hint(|| "Channel menu".into())).w(px(HIT)).h(px(FIELD_H)).flex_row().items_center().justify_center().bg(rgb(BTN())).child(icon("chevron", 16.0)),
+            button().accessibility_label("Channel menu").tooltip(hint(|| "Channel menu".into())).w(px(HIT)).h(px(PANEL_H)).flex_row().items_center().justify_center().bg(rgb(BTN())).child(icon("chevron", 16.0)),
             entries,
         ))
 }
@@ -8658,23 +8617,23 @@ fn path_row(item: ReadSignal<app_core::PathRow>, _index: ReadSignal<usize>) -> i
         .drag_value(nsh_core::DragValue::new(DragPath(id)))
         .flex_row()
         .items_center()
-        .gap(px(GAP))
-        .px(px(PAD))
-        .h(px(48.0))
-        .bg(move || rgb(if item.get().active { BTN_ON() } else { PANEL() }))
+        .gap(px(PANEL_GAP))
+        .px(px(PANEL_PAD))
+        .h(px(LAYER_ROW_H))
+        .bg(move || rgb(if item.get().active { SELECTED() } else { PANEL() }))
         .child(when(move || item.get().color_tag != 0, move || view().w(px(4.0)).h(px(36.0)).bg(move || rgb(color_tag(item.get().color_tag)))))
         .child(
             button()
                 .accessibility_label("Path visibility").tooltip(hint(|| "Path visibility".into()))
-                .text_color(move || rgb(fg_on(item.get().active)))
+                .text_color(rgb(TEXT()))
                 .w(px(HIT))
-                .h(px(FIELD_H))
+                .h(px(PANEL_H))
                 .flex_row()
                 .items_center()
                 .justify_center()
                 .on_press(move || dispatch(Intent::SetPathVisible(id, !item.get().visible)))
-                .child(when(move || item.get().visible, move || icon_fg("eye", 20.0, move || item.get().active)))
-                .child(when(move || !item.get().visible, move || icon_fg("eye-off", 20.0, move || item.get().active))),
+                .child(when(move || item.get().visible, move || icon("eye", 16.0)))
+                .child(when(move || !item.get().visible, move || icon("eye-off", 16.0))),
         )
         .child(
             nsh_core::element::input()
@@ -8687,15 +8646,16 @@ fn path_row(item: ReadSignal<app_core::PathRow>, _index: ReadSignal<usize>) -> i
                 })
                 .on_blur(|| global::<ChooserOpen>().set(ChooserOpen(false)))
                 .flex_1()
-                .h(px(FIELD_H))
+                .h(px(PANEL_H))
                 .px_2()
+                .rounded(px(RADIUS))
                 .bg(rgb(BTN()))
                 .border_1()
                 .border_color(rgb(BORDER()))
                 .text_color(rgb(TEXT())),
         )
         .child(native_dropdown(
-            button().accessibility_label("Path menu").tooltip(hint(|| "Path menu".into())).w(px(HIT)).h(px(FIELD_H)).flex_row().items_center().justify_center().bg(rgb(BTN())).child(icon("chevron", 16.0)),
+            button().accessibility_label("Path menu").tooltip(hint(|| "Path menu".into())).w(px(HIT)).h(px(PANEL_H)).flex_row().items_center().justify_center().bg(rgb(BTN())).child(icon("chevron", 16.0)),
             entries,
         ))
 }
@@ -8706,16 +8666,14 @@ fn paths_section() -> impl IntoElement {
         || !no_document() && (!model().paths.is_empty() || global::<Chrome>().get().paths),
         || {
             let buttons = || {
-                view()
-                    .flex_row()
-                    .flex_wrap()
-                    .gap(px(GAP))
-                    .p(px(PAD))
-                    .child(chip(|| "New".into(), || false, || dispatch(Intent::NewPath)))
-                    .child(chip(|| "Paste".into(), || false, paste_path))
-                    .child(chip(|| "Import…".into(), || false, import_paths))
-                    .child(chip(|| "Export all…".into(), || false, || export_paths(None)))
-                    .child(chip(|| "Merge visible".into(), || false, || dispatch(Intent::MergeVisiblePaths)))
+                panel::dock_bar()
+                    .child(flat_button("plus", "New", || true, || dispatch(Intent::NewPath)))
+                    .child(dock_more(vec![
+                        entry("Paste", paste_path),
+                        entry("Import…", import_paths),
+                        entry("Export all…", || export_paths(None)),
+                        entry("Merge visible", || dispatch(Intent::MergeVisiblePaths)),
+                    ]))
             };
             view()
                 .flex_col()
@@ -8740,7 +8698,7 @@ fn channels_section() -> impl IntoElement {
                         .flex_col()
                         .child(when(|| !session().pixel_type().0.is_gray(), component_rows))
                         .child(each(|| model().channels, |c: &app_core::ChannelRow| c.id.0, channel_row))
-                        .child(view().flex_row().p(px(PAD)).child(chip(|| "New".into(), || false, || dispatch(Intent::NewChannel))))
+                        .child(panel::dock_bar().child(flat_button("plus", "New", || true, || dispatch(Intent::NewChannel))))
                 }))
         },
     )
@@ -9347,7 +9305,7 @@ fn export_panel(kind: ExportKind) -> View {
             .justify_end()
             .gap(px(GAP))
             .child(chip(|| "Cancel".into(), || false, || global::<ExportAsk>().set(ExportAsk(None))))
-            .child(chip(|| "Export".into(), || false, move || {
+            .child(primary_chip(|| "Export".into(), move || {
                 if let Some(path) = global::<ExportAsk>().get_untracked().0 {
                     let choices = global::<ExportChoices>().get_untracked();
                     remember_export_choices(&choices);
@@ -10037,7 +9995,7 @@ fn profile_dialog() -> impl IntoElement {
         .min_w(px(DIALOG_W))
         .child(heading(|| "Embedded Color Profile".into()))
         .child(text(|| "The image has an embedded color profile.").text_color(rgb(TEXT())))
-        .child(button_row().child(chip(|| "Keep".into(), || false, move || done(false))).child(chip(|| "Convert to sRGB".into(), || false, move || done(true))));
+        .child(button_row().child(chip(|| "Keep".into(), || false, move || done(false))).child(primary_chip(|| "Convert to sRGB".into(), move || done(true))));
     overlay(|| global::<ProfileAsk>().get().0.is_some(), "Embedded Color Profile", move || done(false), content)
 }
 
@@ -11884,7 +11842,7 @@ fn close_dialog() -> impl IntoElement {
                 .justify_end()
                 .gap(px(GAP))
                 .child(chip(|| "Keep editing".into(), || false, || global::<CloseOpen>().set(CloseOpen(false))))
-                .child(when(|| matches!(global::<CloseTarget>().get(), CloseTarget::Tab(_)), || chip(|| "Save and close".into(), || false, save_and_close)))
+                .child(when(|| matches!(global::<CloseTarget>().get(), CloseTarget::Tab(_)), || primary_chip(|| "Save and close".into(), save_and_close)))
                 .child(chip(|| if matches!(global::<CloseTarget>().get(), CloseTarget::Revert(_)) { "Revert".into() } else { "Discard and close".into() }, || false, confirm_close)),
         );
     overlay(open, "Close Image", || global::<CloseOpen>().set(CloseOpen(false)), panel)
@@ -12148,7 +12106,7 @@ fn metadata_dialog() -> impl IntoElement {
         .child(when(move || !editing(), move || scroll().max_h(px(DIALOG_BODY_MAX)).child(view().flex_col().gap(px(GAP)).child(each(lines, |p: &(usize, String)| p.clone(), line)))))
         .child(button_row()
             .child(when(editing, move || chip(|| "Cancel".into(), || false, close)))
-            .child(when(editing, move || chip(|| "OK".into(), || false, move || {
+            .child(when(editing, move || primary_chip(|| "OK".into(), move || {
                 if let MetadataDialog::Edit(values) = global::<MetadataDialog>().get_untracked() {
                     close();
                     session().run_command("Edit Metadata", |doc| gimp_engine::Command::SetMetadata { doc, values: values.to_vec() });
@@ -12403,7 +12361,7 @@ fn settings_dialog() -> impl IntoElement {
                 .flex_row()
                 .justify_end()
                 .gap(px(GAP))
-                .child(chip(|| "Apply".into(), || false, apply)),
+                .child(primary_chip(|| "Apply".into(), apply)),
         );
     overlay(|| global::<SettingsOpen>().get().0, "Settings", || global::<SettingsOpen>().set(SettingsOpen(false)), content)
 }
@@ -12766,8 +12724,12 @@ fn adjust_panel(a: Rc<DialogSpec>) -> View {
         }
         body = body.child(row);
     }
+    // 每個欄位記下宣告位置;通用對話框收齊後依位置排。
+    let position = |key: &str| a.declared.iter().position(|d| *d == key).unwrap_or(usize::MAX);
+    let mut fields: Vec<(usize, View)> = Vec::new();
     for e in &a.extras {
         let (key, default, s) = (e.key, e.default, a.clone());
+        let mut field = view().flex_col().gap(px(GAP));
         match &e.widget {
             ExtraWidget::Choice(title, choices) => {
                 let (mut row, filter) = (radio_row(), s.filter);
@@ -12775,10 +12737,10 @@ fn adjust_panel(a: Rc<DialogSpec>) -> View {
                     let s = s.clone();
                     row = row.child(radio_chip(move || label.clone(), move || color_value(filter, key, default) == v, { let s = s.clone(); move || s.set(key, v) }));
                 }
-                body = body.child(text({ let t = title.clone(); move || t.clone() }).text_color(rgb(MUTED()))).child(row);
+                field = field.child(text({ let t = title.clone(); move || t.clone() }).text_color(rgb(MUTED()))).child(row);
                 if is_color_key(key) {
                     let s = s.clone();
-                    body = body.child(view().flex_row().child(chip(
+                    field = field.child(view().flex_row().child(chip(
                         || "Pick".into(),
                         move || color_value(s.filter, key, default) >= app_core::PICKED_COLOR as f64,
                         move || global::<AdjustPick>().set(AdjustPick(Some(PickTarget::Color(key)))),
@@ -12787,19 +12749,25 @@ fn adjust_panel(a: Rc<DialogSpec>) -> View {
             }
             ExtraWidget::Layer(title, optional) => {
                 let optional = *optional;
-                body = body.child(text({ let t = title.clone(); move || t.clone() }).text_color(rgb(MUTED())));
+                field = field.child(text({ let t = title.clone(); move || t.clone() }).text_color(rgb(MUTED())));
                 let mut row = radio_row();
                 for (label, v) in input_layers(optional) {
                     let (shown, set) = (s.clone(), s.clone());
                     row = row.child(radio_chip(move || label.clone(), move || shown.value(key, default) == v, move || set.set(key, v)));
                 }
-                body = body.child(row);
+                field = field.child(row);
             }
             ExtraWidget::Toggle(label) => {
                 let (l, s2) = (label.clone(), s.clone());
-                body = body.child(check_box(move || l.clone(), move || color_value(s.filter, key, default) != 0.0, move || s2.set(key, if color_value(s2.filter, key, default) != 0.0 { 0.0 } else { 1.0 })));
+                field = field.child(check_box(move || l.clone(), move || color_value(s.filter, key, default) != 0.0, move || s2.set(key, if color_value(s2.filter, key, default) != 0.0 { 0.0 } else { 1.0 })));
             }
             ExtraWidget::Cell => {}
+        }
+        fields.push((position(key), field));
+    }
+    if a.declared.is_empty() {
+        for (_, field) in fields.drain(..) {
+            body = body.child(field);
         }
     }
     if let Some(markers) = a.histogram {
@@ -12890,11 +12858,16 @@ fn adjust_panel(a: Rc<DialogSpec>) -> View {
         let k = move || if is_ranged { range_key(s.range(), key) } else { key };
         let (get, set) = (k.clone(), k.clone());
         let s2 = a.clone();
-        body = body.child(value_field_step(label, "", move || color_value(filter, get(), default), range, range.1, slider_step(range), move |v| s2.set(set(), v)));
+        let mut field = view().flex_col().gap(px(GAP)).child(value_field_step(label, "", move || color_value(filter, get(), default), range, range.1, slider_step(range), move |v| s2.set(set(), v)));
         if key == "seed" {
             let s = a.clone();
-            body = body.child(view().flex_row().child(chip(|| "New seed".into(), || false, move || s.set(key, new_seed(range)))));
+            field = field.child(view().flex_row().child(chip(|| "New seed".into(), || false, move || s.set(key, new_seed(range)))));
         }
+        fields.push((position(key), field));
+    }
+    fields.sort_by_key(|f| f.0);
+    for (_, field) in fields {
+        body = body.child(field);
     }
     // GIMP's Split view and Blending Options; a filter being edited in the stack has its own in the Layers panel.
     if global::<EffectEdit>().get_untracked().0.is_none() {
@@ -12915,7 +12888,7 @@ fn adjust_panel(a: Rc<DialogSpec>) -> View {
             .gap(px(GAP))
             .child(chip(|| "Reset".into(), || false, move || reset.reset()))
             .child(chip(|| "Cancel".into(), || false, move || close(&cancel)))
-            .child(chip(|| "Apply".into(), || false, move || {
+            .child(primary_chip(|| "Apply".into(), move || {
                 // Editing a filter already in the stack is not an application of its own.
                 if global::<EffectEdit>().get().0.is_none() {
                     remember_filter(LastFilter { label: apply.label, proc: apply.proc, dialog: Some(apply.clone()), args: apply.blended_args() });
@@ -13262,9 +13235,8 @@ fn curves_dialog() -> impl IntoElement {
                 .child(chip(|| "Reset Channel".into(), || false, move || edit(&|d| d.reset_channel())))
                 .child(merge_toggle(|| preview_values("Curves", "gimp:curves", global::<CurvesDraft>().get().0.args())))
                 .child(chip(|| "Cancel".into(), || false, close))
-                .child(chip(
+                .child(primary_chip(
                     || "Apply".into(),
-                    || false,
                     || {
                         preview_values("Curves", "gimp:curves", global::<CurvesDraft>().get().0.args());
                         session().commit_procedure_preview();
@@ -13648,6 +13620,11 @@ fn close_new() {
     global::<TemplateEdit>().set(TemplateEdit(None));
 }
 
+fn open_new_image() {
+    global::<NewDraft>().set(NewDraft::default());
+    global::<NewOpen>().set(NewOpen(true));
+}
+
 /// Templates 面板的 Edit:用 New Image 對話框的欄位編輯範本。
 fn edit_template(t: &app_core::templates::UserTemplate) {
     global::<NewDraft>().set(NewDraft::default());
@@ -13939,36 +13916,34 @@ fn templates_section() -> impl IntoElement {
     view().flex_col().child(hairline()).child(section_header("Templates", 4194304)).child(when(
         || !folded(4194304),
         move || {
-            let mut list = view().flex_col().gap(px(GAP)).p(px(PAD)).child(each(
+            let mut list = panel::dock_body().gap(px(PANEL_TIGHT)).child(each(
                 user,
                 |t: &app_core::templates::UserTemplate| t.name.clone(),
                 move |item: ReadSignal<app_core::templates::UserTemplate>, _: ReadSignal<usize>| {
-                    let pick = chip(move || item.get().name, || false, move || {
-                        open_new();
-                        apply_user_template(&item.get_untracked());
-                    });
-                    let action = |name: &'static str, run: Box<dyn Fn()>| chip(move || name.into(), || false, move || run());
                     view()
-                        .flex_col()
-                        .gap(px(SWATCH_GAP))
-                        .child(pick)
-                        .child(view().flex_row().gap(px(GAP))
-                            .child(action("Duplicate", Box::new(move || {
-                                app_core::templates::duplicate(&item.get_untracked().name);
-                                templates_changed();
-                            })))
-                            .child(action("Edit", Box::new(move || edit_template(&item.get_untracked()))))
-                            .child(action("Delete", Box::new(move || {
-                                app_core::templates::remove(&item.get_untracked().name);
-                                templates_changed();
-                            }))))
+                        .flex_row()
+                        .items_center()
+                        .gap(px(PANEL_TIGHT))
+                        .child(panel::list_row(move || item.get().name, || false, move || {
+                            open_new();
+                            apply_user_template(&item.get_untracked());
+                        }))
+                        .child(flat_button("duplicate", "Duplicate", || true, move || {
+                            app_core::templates::duplicate(&item.get_untracked().name);
+                            templates_changed();
+                        }))
+                        .child(flat_button("pencil", "Edit", || true, move || edit_template(&item.get_untracked())))
+                        .child(flat_button("trash", "Delete", || true, move || {
+                            app_core::templates::remove(&item.get_untracked().name);
+                            templates_changed();
+                        }))
                 },
             ));
             for (i, t) in app_core::new_image::TEMPLATES.iter().enumerate() {
-                list = list.child(chip(move || t.name.to_owned(), || false, move || {
+                list = list.child(view().flex_row().child(panel::list_row(move || t.name.to_owned(), || false, move || {
                     open_new();
                     apply_template(i);
-                }));
+                })));
             }
             list
         },
@@ -14029,17 +14004,12 @@ fn error_console_section() -> impl IntoElement {
         || {
             view()
                 .flex_col()
-                .gap(px(GAP))
-                .p(px(PAD))
-                .child(text(message_text).text_color(rgb(TEXT())))
+                .child(panel::dock_body().child(text(message_text).text_color(rgb(TEXT()))))
                 .child(
-                    view()
-                        .flex_row()
-                        .justify_end()
-                        .gap(px(GAP))
-                        .child(chip(|| "Errors only".into(), || global::<ErrorsOnly>().get().0, || global::<ErrorsOnly>().set(ErrorsOnly(!global::<ErrorsOnly>().get_untracked().0))))
-                        .child(chip(|| "Save…".into(), || false, save_messages))
-                        .child(chip(|| "Clear".into(), || false, || global::<MessageLog>().set(MessageLog::default()))),
+                    panel::dock_bar()
+                        .child(panel::panel_chip(|| "Errors only".into(), || global::<ErrorsOnly>().get().0, || global::<ErrorsOnly>().set(ErrorsOnly(!global::<ErrorsOnly>().get_untracked().0))))
+                        .child(panel::panel_chip(|| "Save…".into(), || false, save_messages))
+                        .child(panel::panel_chip(|| "Clear".into(), || false, || global::<MessageLog>().set(MessageLog::default()))),
                 )
         },
     ))
@@ -14074,8 +14044,8 @@ fn device_status_section() -> impl IntoElement {
         move || {
             view()
                 .flex_col()
-                .gap(px(GAP))
-                .p(px(PAD))
+                .gap(px(PANEL_GAP))
+                .p(px(PANEL_PAD))
                 .child(stat_row("Device", || global::<LastDevice>().get().0.to_owned()))
                 .child(stat_row("Tool", || {
                     let id = model().tool_id;
@@ -14118,8 +14088,8 @@ fn dashboard_section() -> impl IntoElement {
             set_interval(Duration::from_secs(1), sample);
             view()
                 .flex_col()
-                .gap(px(GAP))
-                .p(px(PAD))
+                .gap(px(PANEL_GAP))
+                .p(px(PANEL_PAD))
                 .child(stat_row("Memory used", move || size(global::<Usage>().get().stats.used)))
                 .child(stat_row("Memory available", move || size(global::<Usage>().get().stats.available)))
                 .child(stat_row("Memory size", move || size(global::<Usage>().get().stats.total)))
@@ -14318,7 +14288,7 @@ fn color_filter(label: &'static str, filter: &'static str, name: &'static str, p
         "threshold" => Some(&["low", "high"]),
         _ => None,
     };
-    adjust_entry(DialogSpec { label, filter, proc: name, params: params.to_vec(), ranged: vec![], ranges: &[], extras, histogram, levels_tools: false })
+    adjust_entry(DialogSpec { label, filter, proc: name, params: params.to_vec(), ranged: vec![], ranges: &[], extras, histogram, levels_tools: false, declared: vec![] })
 }
 
 /// `text` as a `&'static str`; each string is leaked once.
@@ -14383,7 +14353,8 @@ fn generic_filter(name: &str, choices: &[(&str, &[&str])]) -> Entry {
             params.push((key, intern(&p.label), default, range));
         }
     }
-    adjust_entry(DialogSpec { label, filter: name, proc: name, params, ranged: vec![], ranges: &[], extras, histogram: None, levels_tools: false })
+    let declared = info.params.iter().map(|p| intern(&p.name)).collect();
+    adjust_entry(DialogSpec { label, filter: name, proc: name, params, ranged: vec![], ranges: &[], extras, histogram: None, levels_tools: false, declared })
 }
 
 /// A radio-like group of choices stored in the draft as a number (e.g. Threshold's channel).
@@ -14425,6 +14396,7 @@ fn hue_saturation_entry() -> Entry {
         extras: vec![],
         histogram: None,
         levels_tools: false,
+        declared: vec![],
     })
 }
 
@@ -15049,6 +15021,7 @@ fn colors_entries() -> Vec<Entry> {
             extras: vec![],
             histogram: Some(&["low-input", "high-input"]),
             levels_tools: true,
+            declared: vec![],
         }),
         Entry::Sep,
         intent_entry("Invert", Intent::Invert),
@@ -15635,7 +15608,7 @@ fn print_panel() -> View {
                 .justify_end()
                 .gap(px(GAP))
                 .child(chip(|| "Cancel".into(), || false, || global::<PrintAsk>().set(PrintAsk(false))))
-                .child(chip(|| "Print".into(), || false, run_print)),
+                .child(primary_chip(|| "Print".into(), run_print)),
         )
 }
 
@@ -15915,10 +15888,7 @@ fn menus() -> Vec<(&'static str, Vec<Entry>)> {
     ];
     vec![
         ("File", vec![
-                entry("New…", || {
-                    global::<NewDraft>().set(NewDraft::default());
-                    global::<NewOpen>().set(NewOpen(true));
-                }),
+                entry("New…", open_new_image),
                 entry("Open…", open_files),
                 ask_name(Naming::Location),
                 entry("Screenshot…", screenshot_form),
@@ -16402,7 +16372,8 @@ pub fn App() -> impl IntoElement {
                     .flex_1()
                     .flex_col()
                     .min_h(|| px(match () {
-                        _ if folded(2) => 0.0,
+                        // 收合時至少留住標頭,下方面板再多也不會把它擠掉。
+                        _ if folded(2) => PANEL_H,
                         _ => LAYERS_MIN,
                     }))
                     .child(section_header("Layers", 2))
@@ -16696,6 +16667,7 @@ pub fn App() -> impl IntoElement {
                                     .child(when(|| !tabs_at_bottom(), doc_tab))
                                     // The rulers and the canvas belong to a document's tab: without one there is no such block.
                                     .child(when(|| !no_document(), move || document.clone()))
+                                    .child(when(no_document, empty_state))
                                     .child(when(tabs_at_bottom, doc_tab)),
                             ))
                             .child(when(

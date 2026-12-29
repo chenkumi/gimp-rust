@@ -129,12 +129,17 @@ pub(crate) fn check_box(label: impl Fn() -> String + 'static, checked: impl Fn()
 }
 
 /// The buttons at the foot of a dialog: at the right, extra ones first, then cancel, then the action.
+/// 對話框與空白畫面的主要動作:固定用選取色。
+pub(crate) fn primary_chip(label: impl Fn() -> String + 'static, press: impl Fn() + 'static) -> impl IntoElement {
+    chip(label, || true, press)
+}
+
 pub(crate) fn button_row() -> View {
     view().flex_row().justify_end().gap(px(GAP))
 }
 
 pub(crate) fn dialog_buttons(cancel: impl Fn() + 'static, confirm: impl Fn() -> String + 'static, action: impl Fn() + 'static) -> View {
-    button_row().child(chip(|| "Cancel".into(), || false, cancel)).child(chip(confirm, || false, action))
+    button_row().child(chip(|| "Cancel".into(), || false, cancel)).child(primary_chip(confirm, action))
 }
 
 /// One choice of a [`radio_row`] (NSH's `radio`: the arrow keys move between the choices and choose). Looks like [`chip`].

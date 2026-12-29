@@ -191,6 +191,14 @@ pub const PANEL_TIGHT: f32 = 4.0;
 /// 自成一行的標題與下方控制項之間。
 pub const PANEL_TITLE_GAP: f32 = 4.0;
 pub const PANEL_H: f32 = 28.0;
+/// 單一字母的標題欄(色彩數值的 R、G、B)。
+pub const PANEL_LETTER_W: f32 = 12.0;
+/// 滑桿加數值框的最小寬度,放不下就換行。
+pub const PANEL_CONTROLS_MIN: f32 = 160.0;
+/// 分段按鈕裡超過這個寬度的名稱算長名稱。
+pub const PANEL_SEGMENT_LONG: f32 = 60.0;
+/// 合成模式下拉的最小寬度,放不下時不透明度換到下一行。
+pub const BLEND_MIN_W: f32 = 96.0;
 /// 標題欄寬:中文 / 英文介面。
 pub const PANEL_LABEL_W: f32 = 44.0;
 pub const PANEL_LABEL_W_LATIN: f32 = 64.0;
@@ -222,6 +230,8 @@ pub const UNDERLINE: f32 = 2.0;
 /// 動態的時長(毫秒):控制項狀態顏色的漸變。畫面其餘部分刻意不加動態(影像編輯器的畫布與面板要立即回應)。
 pub const MOTION_FAST: f32 = 120.0;
 /// 圖層列高、樹狀每層縮排。
+/// 「符合視窗」時影像四周的留邊。
+pub const FIT_MARGIN: f32 = 16.0;
 pub const LAYER_ROW_H: f32 = 44.0;
 pub const TREE_INDENT: f32 = 16.0;
 /// 圖層與遮罩縮圖、工具與圖層面板之間的分隔條高。
