@@ -861,6 +861,8 @@ struct Rubber(Option<[f32; 6]>);
 #[derive(Clone, Default, PartialEq)]
 struct Guides {
     lines: Vec<Vec<[f32; 2]>>,
+    /// 變形網格的線段 `[x0, y0, x1, y1]`。
+    mesh: Vec<[f32; 4]>,
     handles: Vec<[f32; 3]>,
     /// The rectangle that is not darkened (`[x0, y0, x1, y1]`), image coordinates.
     shade: Option<[f32; 5]>,
@@ -2759,6 +2761,12 @@ fn tool_touch(e: &nsh_core::TouchEvent) {
             _ => {}
         }
     }
+    // 籠套與 N 點變形的移動只看最新位置,而每次處理要幾十毫秒:逐一處理會在系統佇列裡排隊,畫面照著拖過的
+    // 路線慢慢重播。只留最新的一個,由 8 ms 的定時器取出(見 `latest_move`)。筆畫類工具每個取樣都要,不能這樣做。
+    let latest_only = model().tool_id.as_ref().is_some_and(|t| t.0 == app_core::tool::builtin::npd_tool::NPOINT_DEFORM || t.0 == app_core::tool::builtin::cage_tool::CAGE);
+    if e.phase != TouchPhase::Move {
+        flush_move();
+    }
     match e.phase {
         TouchPhase::Start => {
             if trace_on() {
@@ -2770,7 +2778,12 @@ fn tool_touch(e: &nsh_core::TouchEvent) {
             if trace_on() {
                 *LAST_INPUT.lock().unwrap() = Some(arrived);
             }
-            s.pointer_moved(&raw);
+            if latest_only {
+                let raw = raw.clone();
+                latest_move(move || session().pointer_moved(&raw));
+            } else {
+                s.pointer_moved(&raw);
+            }
         }
         TouchPhase::End => {
             s.pointer_up(&raw, Button::Primary);
@@ -3117,8 +3130,11 @@ fn publish_rubber() {
         _ => None,
     });
     let mut guides = Guides::default();
-    for (_, shape) in &s.host().overlay().shapes {
+    for (style, shape) in &s.host().overlay().shapes {
         match shape {
+            OverlayShape::Polyline { points, .. } if *style == app_core::tool::OverlayStyle::Mesh => {
+                guides.mesh.extend(points.windows(2).map(|p| [p[0].0, p[0].1, p[1].0, p[1].1]));
+            }
             OverlayShape::Polyline { points, closed } => {
                 let mut line: Vec<[f32; 2]> = points.iter().map(|p| [p.0, p.1]).collect();
                 line.extend(closed.then(|| line.first().copied()).flatten());
@@ -3211,6 +3227,10 @@ fn publish_rubber() {
         global::<Rubber>().set(Rubber(band));
     }
     let pending = Pending(s.pending());
+    let unclosed = Unclosed(s.unclosed());
+    if global::<Unclosed>().get() != unclosed {
+        global::<Unclosed>().set(unclosed);
+    }
     if global::<Pending>().get() != pending {
         global::<Pending>().set(pending);
     }
@@ -3258,6 +3278,10 @@ fn pivot_selector() -> impl IntoElement {
 #[derive(Clone, Default, PartialEq)]
 struct Pending(bool);
 
+/// The tool is still placing the points of an area: `Some(whether it can be closed)`.
+#[derive(Clone, Copy, Default, PartialEq)]
+struct Unclosed(Option<bool>);
+
 /// Cancel / Apply, floating at the bottom of the canvas while an operation waits; the same as Escape / Enter.
 fn pending_bar() -> impl IntoElement {
     let action = |label: &'static str, key: app_core::tool::Key| {
@@ -3285,7 +3309,21 @@ fn pending_bar() -> impl IntoElement {
                     .border_1()
                     .border_color(rgb(BORDER()))
                     .child(action("Cancel", app_core::tool::Key::Escape))
-                    .child(action("Apply", app_core::tool::Key::Enter)),
+                    .child(when(|| global::<Unclosed>().get().0.is_none(), move || action("Apply", app_core::tool::Key::Enter)))
+                    .child(when(
+                        || global::<Unclosed>().get().0.is_some(),
+                        || {
+                            control!(button(), || BTN())
+                                .h(px(PANEL_H))
+                                .flex_row()
+                                .items_center()
+                                .on_press(|| {
+                                    session().close_shape();
+                                    refresh_model();
+                                })
+                                .child(text("Close cage").text_color(rgb(if global::<Unclosed>().get().0 == Some(true) { TEXT() } else { MUTED() })))
+                        },
+                    )),
             )
         },
     )
@@ -16675,7 +16713,7 @@ pub fn App() -> impl IntoElement {
                     })
                     .prop("guides", move || {
                         let g = global::<Guides>().get();
-                        serde_json::json!([g.lines, g.handles, g.shade, g.fills, g.caret, g.ant_shift])
+                        serde_json::json!([g.lines, g.handles, g.shade, g.fills, g.caret, g.ant_shift, g.mesh])
                     })
                     .on_layout(|bounds: &Bounds<Points>| global::<ViewSize>().set(ViewSize(bounds.size.width.0, bounds.size.height.0)))
                     .on_native_event(move |e: &NativeEvent| match &*e.name {

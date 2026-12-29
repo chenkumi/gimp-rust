@@ -2387,19 +2387,21 @@ impl MemTx {
             self.publish_preview();
             return result.map(|id| CommandOutcome { created_layers: vec![id], ..Default::default() });
         }
-        if let Command::CageTransform { layer, source, dest, fill, .. } = &cmd {
+        if let Command::CageTransform { layer, source, dest, fill, draft, .. } = &cmd {
             let selection = work.state.selection.clone();
             let target = work.state.layer_mut(*layer).ok_or(EngineError::LayerNotFound(self.slot.id, *layer))?;
-            let rect = cage::apply(target, source, dest, *fill, selection.as_deref());
+            let step = meshwarp::draft_step(target, *draft);
+            let rect = composite::pool().install(|| cage::apply(target, source, dest, *fill, selection.as_deref(), step));
             work.edited = true;
             work.mark_dirty(rect);
             self.publish_preview();
             return Ok(CommandOutcome::default());
         }
-        if let Command::MeshWarp { layer, quads, .. } = &cmd {
+        if let Command::MeshWarp { layer, quads, draft, .. } = &cmd {
             let selection = work.state.selection.clone();
             let target = work.state.layer_mut(*layer).ok_or(EngineError::LayerNotFound(self.slot.id, *layer))?;
-            let rect = meshwarp::apply(target, quads, selection.as_deref());
+            let step = meshwarp::draft_step(target, *draft);
+            let rect = composite::pool().install(|| meshwarp::apply(target, quads, selection.as_deref(), step));
             work.edited = true;
             work.mark_dirty(rect);
             self.publish_preview();
@@ -2507,6 +2509,17 @@ impl Transaction for MemTx {
 
     fn execute(&mut self, command: Command) -> Result<CommandOutcome> {
         self.execute_inner(command)
+    }
+
+    fn restart(&mut self) -> Result<()> {
+        let old = self.work.as_ref().ok_or(EngineError::TransactionClosed)?;
+        let base = self.slot.core.lock().unwrap().state().clone();
+        let mut work = Work::new((*base).clone(), old.next_layer_id.clone());
+        work.background = old.background;
+        // 上一次預覽畫過的範圍,下一次發布時一起失效。
+        work.delta = self.slot.preview.lock().unwrap().as_ref().and_then(|p| p.touched);
+        self.work = Some(work);
+        Ok(())
     }
 
     fn commit(self: Box<Self>) -> Result<CommandOutcome> {

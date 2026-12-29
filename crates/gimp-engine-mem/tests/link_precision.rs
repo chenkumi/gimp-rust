@@ -47,10 +47,10 @@ fn deformations_work_on_float_layers() {
     let layer = e.document(doc).unwrap().layers[0].id;
     let quad = [(0.0, 0.0), (64.0, 0.0), (64.0, 64.0), (0.0, 64.0)];
     let moved = quad.map(|(x, y)| (x + 8.0, y));
-    e.execute(Command::MeshWarp { doc, layer, quads: std::sync::Arc::new(vec![gimp_engine::command::MeshQuad { from: quad, to: moved }]) }).unwrap();
+    e.execute(Command::MeshWarp { doc, layer, quads: std::sync::Arc::new(vec![gimp_engine::command::MeshQuad { from: quad, to: moved }]), draft: false }).unwrap();
     let cage = vec![(16.0, 16.0), (16.0, 48.0), (48.0, 48.0), (48.0, 16.0)];
     let dest = cage.iter().map(|&(x, y)| (x + 4.0, y)).collect();
-    e.execute(Command::CageTransform { doc, layer, source: cage, dest, fill: true }).unwrap();
+    e.execute(Command::CageTransform { doc, layer, source: cage, dest, fill: true, draft: false }).unwrap();
     e.execute(Command::Copy { doc, layer }).unwrap();
     e.execute(Command::SeamlessClone { doc, layer, center: gimp_engine::Point { x: 32, y: 32 }, refine: 5 }).unwrap();
     let flat = e.flatten(doc).unwrap().data;

@@ -29,6 +29,10 @@ pub trait Transaction: Send {
     /// 命令失敗不會自動中止交易:呼叫端可以選擇繼續、`rollback` 或直接丟棄。
     fn execute(&mut self, command: Command) -> Result<CommandOutcome>;
 
+    /// 丟掉目前的修改、從交易開始時的狀態重來,但即時預覽的畫面保留到下一個命令發布為止。
+    /// 拖曳中一再以新參數重算同一個操作時用;回復再重開交易會先把原圖畫出來,畫面就閃爍。
+    fn restart(&mut self) -> Result<()>;
+
     /// 提交:全部命令成為一個 Undo 步驟,並發出事件。
     fn commit(self: Box<Self>) -> Result<CommandOutcome>;
 

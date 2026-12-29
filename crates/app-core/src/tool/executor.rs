@@ -45,6 +45,8 @@ enum Kind {
     Execute(Command),
     Begin(String),
     TxExecute(Command),
+    /// 交易退回起點,畫面保留上一次的預覽(見 `Transaction::restart`)。
+    Restart,
     /// A long `TxExecute` that a later `Abort` may cancel.
     TxTask(Command),
     Commit,
@@ -264,6 +266,10 @@ impl Worker {
                 _ => Err("no transaction open".to_string()),
             },
             Kind::TxTask(c) => self.task(interaction, id, c),
+            Kind::Restart => match &mut self.tx {
+                Some((owner, t)) if *owner == interaction => t.restart().map_err(|e| e.to_string()),
+                _ => Err("no transaction open".to_string()),
+            },
             Kind::Commit => match self.tx.take() {
                 Some((owner, t)) if owner == interaction => t.commit().map(|_| ()).map_err(|e| e.to_string()),
                 other => {
@@ -411,6 +417,10 @@ impl Executor {
     /// A `tx_execute_labelled` that a later `abort_transaction` of the same interaction cancels.
     pub fn tx_task(&self, interaction: InteractionId, label: &str, command: Command) -> CommandId {
         self.submit(interaction, label, Kind::TxTask(command))
+    }
+
+    pub fn tx_restart(&self, interaction: InteractionId) -> CommandId {
+        self.submit(interaction, "Preview", Kind::Restart)
     }
 
     pub fn commit_transaction(&self, interaction: InteractionId) -> CommandId {

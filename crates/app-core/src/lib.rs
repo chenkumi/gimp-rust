@@ -3406,6 +3406,15 @@ impl Session {
         floating || self.host().pending()
     }
 
+    /// 目前工具還在點範圍:`Some(能不能封閉)`,見 `Tool::unclosed`。
+    pub fn unclosed(&self) -> Option<bool> {
+        self.host().unclosed()
+    }
+
+    pub fn close_shape(&self) {
+        self.host().close_shape();
+    }
+
     /// The active tool's typed values (empty unless something is pending).
     pub fn tool_fields(&self) -> Vec<tool::ToolField> {
         self.host().fields()

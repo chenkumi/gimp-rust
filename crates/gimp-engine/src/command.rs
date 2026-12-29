@@ -1245,10 +1245,11 @@ pub enum Command {
     /// 色調沿輪廓對齊底圖後貼進 `layer`;限圖層範圍與選取。
     SeamlessClone { doc: DocId, layer: LayerId, center: Point, refine: u32 },
     /// N 點變形(`gimpnpointdeformationtool.c`):清空圖層後依 `quads` 貼回,限選取。
-    MeshWarp { doc: DocId, layer: LayerId, quads: std::sync::Arc<Vec<MeshQuad>> },
+    /// `draft`(籠形變形同):拖曳中的預覽,大圖層可以用一半解析度算;要提交的結果必須是 `false`。
+    MeshWarp { doc: DocId, layer: LayerId, quads: std::sync::Arc<Vec<MeshQuad>>, draft: bool },
     /// 籠形變形(`gimpcagetool.c`):`source` 圍起的部分依 `dest` 變形(圖層座標,頂點一一對應);
     /// `fill` 把原位置填成第一個頂點下的顏色。限選取。
-    CageTransform { doc: DocId, layer: LayerId, source: Vec<(f32, f32)>, dest: Vec<(f32, f32)>, fill: bool },
+    CageTransform { doc: DocId, layer: LayerId, source: Vec<(f32, f32)>, dest: Vec<(f32, f32)>, fill: bool, draft: bool },
     /// Edit > Paste as New Image:剪貼簿變成新文件(`created_docs`)。
     PasteAsNewImage,
     /// 選取工具的 Ctrl+Alt / Shift+Alt 拖曳:把選取的像素浮動起來(`copy` 時原圖層不剪掉)再移 `offset`。

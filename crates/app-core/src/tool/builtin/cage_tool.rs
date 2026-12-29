@@ -49,6 +49,8 @@ struct Pending {
     /// The dragged vertex, where the press was, and its two positions then.
     grab: Option<(usize, (f32, f32), (f32, f32), (f32, f32))>,
     deformed: bool,
+    /// 目前的預覽是拖曳中的草稿,提交前要補算全解析度。
+    draft: bool,
 }
 
 pub struct CageTool {
@@ -70,11 +72,12 @@ impl CageTool {
         Overlay { shapes }
     }
 
-    fn preview(&mut self, env: &ToolEnv) -> Vec<Action> {
+    fn preview(&mut self, env: &ToolEnv, draft: bool) -> Vec<Action> {
         let Some(p) = &mut self.pending else { return vec![] };
         p.deformed = true;
+        p.draft = draft;
         let fill = matches!(env.options.get("fill-plain-color"), Some(Value::Bool(true)));
-        let command = Command::CageTransform { doc: env.doc, layer: p.layer, source: p.source.clone(), dest: p.dest.clone(), fill };
+        let command = Command::CageTransform { doc: env.doc, layer: p.layer, source: p.source.clone(), dest: p.dest.clone(), fill, draft };
         vec![Action::PreviewCommand { label: LABEL.into(), command: Some(command) }]
     }
 
@@ -83,7 +86,7 @@ impl CageTool {
             let Some(layer) = env.active_layer else { return vec![Action::Message("No active layer".into())] };
             let Some(row) = env.layers.iter().find(|l| l.id == layer) else { return vec![] };
             let origin = (row.offset.x, row.offset.y);
-            self.pending = Some(Pending { layer, origin, source: vec![], dest: vec![], closed: false, grab: None, deformed: false });
+            self.pending = Some(Pending { layer, origin, source: vec![], dest: vec![], closed: false, grab: None, deformed: false, draft: false });
         }
         let Some(p) = &mut self.pending else { return vec![] };
         let at = (e.pos.0 - p.origin.0 as f32, e.pos.1 - p.origin.1 as f32);
@@ -121,12 +124,17 @@ impl CageTool {
         if e.phase != PointerPhase::Move {
             p.grab = None;
         }
-        // 只調整籠子而還沒變形過時,影像不會變。
-        if changed && (!adjust || p.deformed) { self.preview(env) } else { vec![] }
+        // 只調整籠子而還沒變形過時,影像不會變。放開時草稿要補成全解析度。
+        let draft = e.phase == PointerPhase::Move;
+        if (changed && (!adjust || p.deformed)) || (!draft && p.draft) { self.preview(env, draft) } else { vec![] }
     }
 
-    fn commit(&mut self) -> ToolOutput {
+    fn commit(&mut self, env: &ToolEnv) -> ToolOutput {
         let mut out = ToolOutput::none().with_overlay(Overlay::empty());
+        // 拖曳到一半就套用(按住時按 Enter):先補算全解析度。
+        if self.pending.as_ref().is_some_and(|p| p.draft) {
+            out.actions = self.preview(env, false);
+        }
         if self.pending.take().is_some_and(|p| p.deformed) {
             out.actions.push(Action::CommitPreview);
         }
@@ -164,7 +172,7 @@ impl Tool for CageTool {
 
     fn option_changed(&mut self, name: &str, _: &Value, env: &ToolEnv) -> ToolOutput {
         if name == "fill-plain-color" && self.pending.as_ref().is_some_and(|p| p.deformed) {
-            return ToolOutput { actions: self.preview(env), ..Default::default() };
+            return ToolOutput { actions: self.preview(env, false), ..Default::default() };
         }
         ToolOutput::none()
     }
@@ -173,12 +181,26 @@ impl Tool for CageTool {
         self.pending.is_some()
     }
 
-    fn key(&mut self, e: &KeyEvent, _: &ToolEnv) -> ToolOutput {
+    fn unclosed(&self, _env: &ToolEnv) -> Option<bool> {
+        self.pending.as_ref().filter(|p| !p.closed).map(|p| p.source.len() >= 3)
+    }
+
+    /// 和點第一個頂點一樣。
+    fn close_shape(&mut self, _env: &ToolEnv) -> ToolOutput {
+        if let Some(p) = self.pending.as_mut().filter(|p| p.source.len() >= 3) {
+            p.closed = true;
+        }
+        ToolOutput::none().with_overlay(self.overlay())
+    }
+
+    fn key(&mut self, e: &KeyEvent, env: &ToolEnv) -> ToolOutput {
         if !e.pressed || self.pending.is_none() {
             return ToolOutput::none();
         }
         match e.key {
-            Key::Enter => self.commit().consumed(),
+            // 還沒封閉時 Enter 是完成圈選,不是丟掉畫到一半的籠子。
+            Key::Enter if self.unclosed(env).is_some() => self.close_shape(env).consumed(),
+            Key::Enter => self.commit(env).consumed(),
             Key::Escape => self.discard().consumed(),
             Key::Backspace => {
                 if let Some(p) = self.pending.as_mut().filter(|p| !p.closed) {
@@ -191,9 +213,9 @@ impl Tool for CageTool {
         }
     }
 
-    fn control(&mut self, action: ControlAction, _: ControlReason, _: &ToolEnv) -> ToolOutput {
+    fn control(&mut self, action: ControlAction, _: ControlReason, env: &ToolEnv) -> ToolOutput {
         match action {
-            ControlAction::Commit => self.commit(),
+            ControlAction::Commit => self.commit(env),
             ControlAction::Halt => self.discard(),
         }
     }

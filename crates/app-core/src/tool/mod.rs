@@ -252,6 +252,15 @@ pub trait Tool: Send {
         false
     }
 
+    /// 還在點範圍、尚未封閉:`Some(現在能不能封閉)`。浮動列此時給「完成圈選」而不是「套用」。
+    fn unclosed(&self, _env: &ToolEnv) -> Option<bool> {
+        None
+    }
+
+    fn close_shape(&mut self, _env: &ToolEnv) -> ToolOutput {
+        ToolOutput::none()
+    }
+
     /// Numbers of a pending operation that can also be typed (GIMP's on-canvas tool dialog). Empty = none.
     fn fields(&self) -> Vec<ToolField> {
         Vec::new()

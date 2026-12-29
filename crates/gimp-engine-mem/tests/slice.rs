@@ -1184,3 +1184,57 @@ fn nohalo_and_lohalo_resample_a_flat_layer_without_changing_its_colour() {
         assert!(shifted[3] == 255 && shifted[0] >= 253 && shifted[1] <= 2, "{interpolation:?} shifted: {shifted:?}");
     }
 }
+
+/// 拖曳中的預覽:交易退回起點時畫面不回到原圖,下一個命令從原圖算起(不疊在上一次的結果上)。
+#[test]
+fn restarting_a_transaction_keeps_the_preview_until_the_next_command() {
+    use gimp_engine::command::MeshQuad;
+    let e = gimp_engine_mem::MemEngine::new();
+    let doc = e
+        .execute(Command::NewDocument { size: gimp_engine::Size { w: 16, h: 16 }, format: gimp_engine::PixelFormat::RGBA8, color_space: gimp_engine::ColorSpace::SRGB, blend_space: gimp_engine::BlendSpace::Perceptual, background: Some(gimp_engine::Rgba { r: 1.0, g: 0.0, b: 0.0, a: 1.0 }), resolution: gimp_engine::Resolution::default(), unit: gimp_engine::Unit::Pixel, icc_profile: None })
+        .unwrap()
+        .created_docs[0];
+    let layer = e.document(doc).unwrap().layers[0].id;
+    let shift = |dx: f32| {
+        let from = [(0.0, 0.0), (16.0, 0.0), (16.0, 16.0), (0.0, 16.0)];
+        Command::MeshWarp { doc, layer, quads: std::sync::Arc::new(vec![MeshQuad { from, to: from.map(|p| (p.0 + dx, p.1)) }]), draft: false }
+    };
+    let shown = || {
+        let region = Rect { x: 0, y: 0, w: 16, h: 16 };
+        let request = RenderRequest { doc, level: 0, region, output: ColorSpace::SRGB, format: DisplayFormat::Bgra8, prefer_gpu: false, include_pending: true };
+        let batch = e.render_tiles(&request, &[]).unwrap();
+        let TilePixels::Cpu(data) = &batch.tiles[0].pixels else { panic!("cpu tiles") };
+        data.to_vec()
+    };
+    let mut tx = e.transaction(doc, "Preview").unwrap();
+    tx.execute(shift(8.0)).unwrap();
+    let first = shown();
+    tx.restart().unwrap();
+    assert_eq!(shown(), first, "the preview stays until the next command");
+    tx.execute(shift(4.0)).unwrap();
+    // 左邊 4 欄透明、其餘不透明:若疊在上一次上面會是 12 欄。
+    let second = shown();
+    assert_eq!((second[3 * 4 + 3], second[4 * 4 + 3]), (0, 255));
+}
+
+/// 草稿預覽(拖曳中的變形):只有改到的區塊用一半解析度,沒動到的像素保持原樣;小圖層不降。
+#[test]
+fn a_draft_warp_keeps_untouched_pixels_at_full_resolution() {
+    use gimp_engine::command::MeshQuad;
+    let e = MemEngine::new();
+    let doc = new_doc(&e, 1000, 1000, Some(Rgba { r: 1.0, g: 0.0, b: 0.0, a: 1.0 }));
+    let layer = e.document(doc).unwrap().layers[0].id;
+    let whole = [(0.0, 0.0), (1000.0, 0.0), (1000.0, 1000.0), (0.0, 1000.0)];
+    // 整張右移 101 像素:全解析度時左邊 101 欄透明;一半解析度只能以 2 像素為單位。
+    let warp = |draft| Command::MeshWarp { doc, layer, quads: std::sync::Arc::new(vec![MeshQuad { from: whole, to: whole.map(|p| (p.0 + 101.0, p.1)) }]), draft };
+    let alpha_edge = |draft| {
+        let mut tx = e.transaction(doc, "Preview").unwrap();
+        tx.execute(warp(draft)).unwrap();
+        tx.commit().unwrap();
+        let data = e.flatten(doc).unwrap().data;
+        e.undo(doc).unwrap();
+        (0..1000).find(|x| data[x * 4 + 3] != 0).unwrap()
+    };
+    assert_eq!(alpha_edge(false), 101);
+    assert_eq!(alpha_edge(true) % 2, 0);
+}

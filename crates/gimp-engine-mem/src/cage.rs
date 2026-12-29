@@ -9,8 +9,9 @@
 use std::sync::{Arc, Mutex};
 
 use gimp_engine::Rect;
+use rayon::prelude::*;
 
-use crate::meshwarp::{linear_pixels, write_back};
+use crate::meshwarp::{sampled_size, source_pixels, write_back};
 use crate::selection::Selection;
 use crate::state::Layer;
 
@@ -112,7 +113,7 @@ impl Coefficients {
             })
             .collect();
         self.values
-            .chunks(2 * n)
+            .par_chunks(2 * n)
             .zip(&self.inside)
             .map(|(c, &inside)| {
                 inside.then(|| {
@@ -127,7 +128,7 @@ impl Coefficients {
 }
 
 /// `interpolate_source_coords_recurs`:三角形切到一格大小,中心落在裡面的像素記下來源座標。
-fn fill_triangle(map: &mut [Point], size: (i64, i64), s: [Point; 3], d: [Point; 3], depth: u32) {
+fn fill_triangle(writes: &mut Vec<(usize, Point)>, size: (i64, i64), s: [Point; 3], d: [Point; 3], depth: u32) {
     let (w, h) = size;
     if d.iter().all(|p| p.0 >= w as f64) || d.iter().all(|p| p.1 >= h as f64) || d.iter().all(|p| p.0 < 0.0) || d.iter().all(|p| p.1 < 0.0) {
         return;
@@ -147,23 +148,23 @@ fn fill_triangle(map: &mut [Point], size: (i64, i64), s: [Point; 3], d: [Point; 
         let b = -((p1.0 - x) * p3.1 + (x - p3.0) * p1.1 + (p3.0 - p1.0) * y) / denom;
         let c = 1.0 - a - b;
         if ((a > 0.0 && b > 0.0 && c > 0.0) || (a < 0.0 && b < 0.0 && c < 0.0)) && xmin >= 0 && ymin >= 0 && xmin < w && ymin < h {
-            map[(ymin * w + xmin) as usize] = (a * s[0].0 + b * s[1].0 + c * s[2].0, a * s[0].1 + b * s[1].1 + c * s[2].1);
+            writes.push(((ymin * w + xmin) as usize, (a * s[0].0 + b * s[1].0 + c * s[2].0, a * s[0].1 + b * s[1].1 + c * s[2].1)));
         }
         return;
     }
     let mid = |p: Point, q: Point| ((p.0 + q.0) / 2.0, (p.1 + q.1) / 2.0);
     let (m1d, m2d, m3d) = (mid(d[0], d[1]), mid(d[1], d[2]), mid(d[2], d[0]));
     let (m1s, m2s, m3s) = (mid(s[0], s[1]), mid(s[1], s[2]), mid(s[2], s[0]));
-    fill_triangle(map, size, [s[0], m1s, m3s], [d[0], m1d, m3d], depth + 1);
-    fill_triangle(map, size, [m1s, s[1], m2s], [m1d, d[1], m2d], depth + 1);
-    fill_triangle(map, size, [m1s, m2s, m3s], [m1d, m2d, m3d], depth + 1);
-    fill_triangle(map, size, [m3s, m2s, s[2]], [m3d, m2d, d[2]], depth + 1);
+    fill_triangle(writes, size, [s[0], m1s, m3s], [d[0], m1d, m3d], depth + 1);
+    fill_triangle(writes, size, [m1s, s[1], m2s], [m1d, d[1], m2d], depth + 1);
+    fill_triangle(writes, size, [m1s, m2s, m3s], [m1d, m2d, m3d], depth + 1);
+    fill_triangle(writes, size, [m3s, m2s, s[2]], [m3d, m2d, d[2]], depth + 1);
 }
 
 /// 每個像素要取樣的來源座標(像素中心是 +0.5)。
 fn coordinate_map(size: (i64, i64), cage: &Coefficients, dest: &[Point], fill: bool) -> Vec<Point> {
     let (w, h) = size;
-    let mut map: Vec<Point> = (0..w * h).map(|i| ((i % w) as f64 + 0.5, (i / w) as f64 + 0.5)).collect();
+    let mut map: Vec<Point> = (0..w * h).into_par_iter().map(|i| ((i % w) as f64 + 0.5, (i / w) as f64 + 0.5)).collect();
     if fill {
         let plain = (cage.cage[0].0.trunc(), cage.cage[0].1.trunc());
         for y in (cage.top + 1).max(0)..(cage.top + cage.h).min(h) {
@@ -176,31 +177,44 @@ fn coordinate_map(size: (i64, i64), cage: &Coefficients, dest: &[Point], fill: b
     }
     let destination = cage.destinations(dest);
     let at = |x: i64, y: i64| destination[(y * cage.w + x) as usize];
-    for y in 0..cage.h - 1 {
-        for x in 0..cage.w - 1 {
-            if !cage.inside[(y * cage.w + x) as usize] {
-                continue;
+    // 依列分段平行算出要寫的點,再照段落順序寫入:重疊處和逐一填一樣是後寫的勝出。
+    let rows = (cage.h - 1).max(0);
+    let chunk = (rows / (rayon::current_num_threads() as i64 * 4)).max(1);
+    let parts: Vec<Vec<(usize, Point)>> = (0..(rows + chunk - 1) / chunk)
+        .into_par_iter()
+        .map(|part| {
+            let mut writes = Vec::new();
+            for y in part * chunk..((part + 1) * chunk).min(rows) {
+                for x in 0..cage.w - 1 {
+                    if !cage.inside[(y * cage.w + x) as usize] {
+                        continue;
+                    }
+                    let source = |dx: i64, dy: i64| ((cage.left + x + dx) as f64, (cage.top + y + dy) as f64);
+                    let (p1, p2, p3, p4) = (at(x, y), at(x, y + 1), at(x + 1, y + 1), at(x + 1, y));
+                    if let (Some(p1), Some(p2), Some(p3)) = (p1, p2, p3) {
+                        fill_triangle(&mut writes, size, [source(0, 0), source(0, 1), source(1, 1)], [p1, p2, p3], 0);
+                    }
+                    if let (Some(p1), Some(p3), Some(p4)) = (p1, p3, p4) {
+                        fill_triangle(&mut writes, size, [source(0, 0), source(1, 1), source(1, 0)], [p1, p3, p4], 0);
+                    }
+                }
             }
-            let source = |dx: i64, dy: i64| ((cage.left + x + dx) as f64, (cage.top + y + dy) as f64);
-            let (p1, p2, p3, p4) = (at(x, y), at(x, y + 1), at(x + 1, y + 1), at(x + 1, y));
-            if let (Some(p1), Some(p2), Some(p3)) = (p1, p2, p3) {
-                fill_triangle(&mut map, size, [source(0, 0), source(0, 1), source(1, 1)], [p1, p2, p3], 0);
-            }
-            if let (Some(p1), Some(p3), Some(p4)) = (p1, p3, p4) {
-                fill_triangle(&mut map, size, [source(0, 0), source(1, 1), source(1, 0)], [p1, p3, p4], 0);
-            }
-        }
+            writes
+        })
+        .collect();
+    for (i, p) in parts.into_iter().flatten() {
+        map[i] = p;
     }
     map
 }
 
 /// 上一次的原籠子的係數:拖曳變形點時只有目的地在變。
-static CACHE: Mutex<Option<Arc<Coefficients>>> = Mutex::new(None);
+static CACHE: [Mutex<Option<Arc<Coefficients>>>; 2] = [Mutex::new(None), Mutex::new(None)];
 
 /// 回傳改動的文件矩形;少於三個頂點時什麼都不做。
-pub(crate) fn apply(layer: &mut Layer, source: &[(f32, f32)], dest: &[(f32, f32)], fill: bool, selection: Option<&Selection>) -> Rect {
-    let mut from: Vec<Point> = source.iter().map(|p| (p.0 as f64, p.1 as f64)).collect();
-    let mut to: Vec<Point> = dest.iter().map(|p| (p.0 as f64, p.1 as f64)).collect();
+pub(crate) fn apply(layer: &mut Layer, source: &[(f32, f32)], dest: &[(f32, f32)], fill: bool, selection: Option<&Selection>, step: i64) -> Rect {
+    let mut from: Vec<Point> = source.iter().map(|p| (p.0 as f64 / step as f64, p.1 as f64 / step as f64)).collect();
+    let mut to: Vec<Point> = dest.iter().map(|p| (p.0 as f64 / step as f64, p.1 as f64 / step as f64)).collect();
     if from.len() < 3 || from.len() != to.len() {
         return Rect { x: layer.offset.x, y: layer.offset.y, w: 0, h: 0 };
     }
@@ -217,7 +231,8 @@ pub(crate) fn apply(layer: &mut Layer, source: &[(f32, f32)], dest: &[(f32, f32)
         to.reverse();
     }
     let cached = {
-        let mut cache = CACHE.lock().unwrap();
+        // 草稿和全解析度的籠子大小不同,各留一份:放開再拖時不必重算。
+        let mut cache = CACHE[usize::from(step > 1)].lock().unwrap();
         match cache.as_ref().filter(|c| c.cage == from) {
             Some(c) => c.clone(),
             None => {
@@ -227,11 +242,11 @@ pub(crate) fn apply(layer: &mut Layer, source: &[(f32, f32)], dest: &[(f32, f32)
             }
         }
     };
-    let (w, h) = (layer.size.w as i64, layer.size.h as i64);
-    let pixels = linear_pixels(layer);
+    let (w, h) = sampled_size(layer, step);
+    let pixels = source_pixels(layer, step);
     let at = |x: i64, y: i64| if x >= 0 && y >= 0 && x < w && y < h { pixels[(y * w + x) as usize] } else { [0.0; 4] };
     let out: Vec<[f32; 4]> = coordinate_map((w, h), &cached, &to, fill)
-        .iter()
+        .par_iter()
         .map(|&(u, v)| {
             let (u, v) = (u - 0.5, v - 0.5);
             let (x, y) = (u.floor() as i64, v.floor() as i64);
@@ -255,7 +270,7 @@ pub(crate) fn apply(layer: &mut Layer, source: &[(f32, f32)], dest: &[(f32, f32)
             sum
         })
         .collect();
-    write_back(layer, &pixels, &out, selection)
+    write_back(layer, &pixels, &out, selection, step)
 }
 
 #[cfg(test)]

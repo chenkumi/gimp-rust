@@ -170,7 +170,7 @@ pub struct Work {
     stroke: Option<Stroke>,
     /// 索引色影像裡已經對回色表的分塊;分塊被改寫時(寫時複製)指標會不同。
     snapped: HashMap<(LayerId, TileCoord), TileData>,
-    next_layer_id: Arc<AtomicU64>,
+    pub next_layer_id: Arc<AtomicU64>,
 }
 
 pub struct Env<'a> {

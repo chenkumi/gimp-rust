@@ -84,17 +84,19 @@ impl Model {
     }
 
     /// `npd_add_control_point`:釘在最近的格點上;那裡已有控制點就不加。
-    pub fn add_control(&mut self, at: Point, mls: Option<f32>) {
+    pub fn add_control(&mut self, at: Point, mls: Option<f32>) -> Option<usize> {
         let distance = |g: usize| {
             let p = self.position(g);
             (p.0 - at.0).powi(2) + (p.1 - at.1).powi(2)
         };
-        let Some(closest) = (0..self.groups.len()).min_by(|&a, &b| distance(a).total_cmp(&distance(b))) else { return };
+        let Some(closest) = (0..self.groups.len()).min_by(|&a, &b| distance(a).total_cmp(&distance(b))) else { return None };
         let p = self.position(closest);
-        if self.control_at(p).is_none() {
-            self.controls.push((closest, p));
-            self.weigh(mls);
+        if let Some(there) = self.control_at(p) {
+            return Some(there);
         }
+        self.controls.push((closest, p));
+        self.weigh(mls);
+        Some(self.controls.len() - 1)
     }
 
     pub fn remove_last(&mut self, mls: Option<f32>) {

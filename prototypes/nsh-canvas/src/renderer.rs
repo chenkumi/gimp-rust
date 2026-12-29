@@ -135,6 +135,8 @@ fn fs(i: VOut) -> @location(0) vec4<f32> {
     }
     // 4: the selected text's highlight, translucent blue (the characters stay readable).
     // 5: the layer boundary's yellow, 6: the canvas boundary's orange (`gimpcanvas-style.c`).
+    // 7: 變形網格的半透明灰。
+    if (i.shade > 6.5) { return vec4<f32>(0.5, 0.5, 0.5, 0.6); }
     if (i.shade > 5.5) { return vec4<f32>(1.0, 0.5, 0.0, 1.0); }
     if (i.shade > 4.5) { return vec4<f32>(1.0, 1.0, 0.0, 1.0); }
     if (i.shade > 3.5) { return vec4<f32>(0.15, 0.45, 1.0, 0.35); }
@@ -277,6 +279,8 @@ pub struct CanvasRenderer {
     rubber: Option<[f32; 6]>,
     /// Outline and handle positions of the active tool, image coordinates.
     guides: (Vec<Vec<(f32, f32)>>, Vec<(f32, f32, f32)>),
+    /// 變形網格的線段(影像座標)。
+    mesh: Vec<[f32; 4]>,
     /// The image grid when shown: style (0 intersections, 1 dots, 2.. lines), x / y spacing, x / y offset.
     grid: Option<[f32; 5]>,
     /// The grid's colour as `0xRRGGBB`, and the colour between the dashes of a double dash.
@@ -548,6 +552,12 @@ impl GpuRenderer for CanvasRenderer {
                     let f = |i: usize| a.get(i).and_then(JsonValue::as_f64).map(|x| x as f32);
                     Some([f(0)?, f(1)?, f(2)?, f(3)?, f(4)?])
                 });
+                self.mesh = value
+                    .as_ref()
+                    .and_then(|v| v.get(6))
+                    .and_then(JsonValue::as_array)
+                    .map(|a| a.iter().filter_map(|s| { let f = |i: usize| s.get(i).and_then(JsonValue::as_f64).map(|x| x as f32); Some([f(0)?, f(1)?, f(2)?, f(3)?]) }).collect())
+                    .unwrap_or_default();
                 self.ant_shift = value.as_ref().and_then(|v| v.get(5)).map_or([0.0; 2], |v| std::array::from_fn(|i| v.get(i).and_then(JsonValue::as_f64).unwrap_or(0.0) as f32));
                 self.fills = value
                     .as_ref()
@@ -897,6 +907,22 @@ impl GpuRenderer for CanvasRenderer {
         }
         if let Some(r) = self.layer_boundary {
             boundary(r, 5.0);
+        }
+        for s in &self.mesh {
+            if lines.len() + 6 > CONTENT_LINE_VERTICES {
+                break;
+            }
+            let (a, b) = (to_px(s[0], s[1]), to_px(s[2], s[3]));
+            let len = (b.0 - a.0).hypot(b.1 - a.1);
+            if len <= 1e-3 {
+                continue;
+            }
+            let n = (-(b.1 - a.1) / len * half, (b.0 - a.0) / len * half);
+            let ndc = |p: (f32, f32)| [p.0 / vw * 2.0 - 1.0, 1.0 - p.1 / vh * 2.0];
+            let q = [(a.0 + n.0, a.1 + n.1), (a.0 - n.0, a.1 - n.1), (b.0 + n.0, b.1 + n.1), (b.0 - n.0, b.1 - n.1)];
+            for i in [0, 1, 2, 2, 1, 3] {
+                lines.push(AntVertex { pos: ndc(q[i]), shade: 7.0 });
+            }
         }
         for line in &self.guides.0 {
             let pts: Vec<(f32, f32)> = line.iter().map(|p| to_px(p.0, p.1)).collect();

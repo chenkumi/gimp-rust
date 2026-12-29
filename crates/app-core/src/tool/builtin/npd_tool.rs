@@ -54,8 +54,8 @@ struct Pending {
     /// The dragged control point, where the press was and where the point was.
     grab: Option<(usize, (f32, f32), (f32, f32))>,
     moved: bool,
-    /// A press away from every control point; released in place it adds one.
-    click: Option<(f32, f32)>,
+    /// 目前的預覽是拖曳中的草稿,提交前要補算全解析度。
+    draft: bool,
 }
 
 pub struct NpdTool {
@@ -86,7 +86,7 @@ impl NpdTool {
         let (w, h) = (pixels.size.w, pixels.size.h);
         let square = env.options.float("square-size").unwrap_or(20.0) as u32;
         let model = Model::new(w, h, square, |x, y| pixels.data[(y as usize * w as usize + x as usize) * 4 + 3] > 0);
-        self.pending = Some(Pending { layer, origin: (origin.x, origin.y), model, grab: None, moved: false, click: None });
+        self.pending = Some(Pending { layer, origin: (origin.x, origin.y), model, grab: None, moved: false, draft: false });
         Ok(())
     }
 
@@ -102,7 +102,7 @@ impl NpdTool {
                     let (a, b) = (quad[i], quad[(i + 1) % 4]);
                     let key = |q: (f32, f32)| (q.0.to_bits(), q.1.to_bits());
                     if drawn.insert((key(a).min(key(b)), key(a).max(key(b)))) {
-                        shapes.push((OverlayStyle::Rubber, OverlayShape::Polyline { points: vec![place(a), place(b)], closed: false }));
+                        shapes.push((OverlayStyle::Mesh, OverlayShape::Polyline { points: vec![place(a), place(b)], closed: false }));
                     }
                 }
             }
@@ -112,19 +112,24 @@ impl NpdTool {
     }
 
     /// Settles the lattice and shows the layer bent by it.
-    fn deform(&mut self, env: &ToolEnv) -> Vec<Action> {
+    fn deform(&mut self, env: &ToolEnv, draft: bool) -> Vec<Action> {
         let Some(p) = &mut self.pending else { return vec![] };
+        p.draft = draft;
         let rigidity = env.options.float("rigidity").unwrap_or(100.0) as u32;
         // 這段在 UI 執行緒:大網格每次少算幾輪,之後的事件接著收斂。
         let rigidity = rigidity.min(1_000_000 / p.model.current.len().max(1) as u32).max(1);
         p.model.deform(rigidity, flag(env, "asap-deformation", false));
         let quads = p.model.reference.iter().zip(&p.model.current).map(|(&from, &to)| MeshQuad { from, to }).collect();
-        let command = Command::MeshWarp { doc: env.doc, layer: p.layer, quads: Arc::new(quads) };
+        let command = Command::MeshWarp { doc: env.doc, layer: p.layer, quads: Arc::new(quads), draft };
         vec![Action::PreviewCommand { label: LABEL.into(), command: Some(command) }]
     }
 
-    fn commit(&mut self) -> ToolOutput {
+    fn commit(&mut self, env: &ToolEnv) -> ToolOutput {
         let mut out = ToolOutput::none().with_overlay(Overlay::empty());
+        // 拖曳到一半就套用(按住時按 Enter):先補算全解析度。
+        if self.pending.as_ref().is_some_and(|p| p.draft) {
+            out.actions = self.deform(env, false);
+        }
         if self.pending.take().is_some_and(|p| p.moved) {
             out.actions.push(Action::CommitPreview);
         }
@@ -151,8 +156,16 @@ impl Tool for NpdTool {
         &self.info
     }
 
+    /// 選了工具就顯示網格,不必先點一下。
+    fn activate(&mut self, env: &ToolEnv) -> ToolOutput {
+        let _ = self.start(env);
+        ToolOutput { overlay: Some(self.overlay(env)), ..Default::default() }
+    }
+
     fn pointer(&mut self, e: &PointerEvent, env: &ToolEnv) -> ToolOutput {
-        if e.phase == PointerPhase::Down && self.pending.is_none() {
+        // 網格是照某個圖層建的:還沒拖過就換了圖層時重建。
+        let stale = self.pending.as_ref().is_some_and(|p| !p.moved && env.active_layer != Some(p.layer));
+        if e.phase == PointerPhase::Down && (self.pending.is_none() || stale) {
             if let Err(why) = self.start(env) {
                 return ToolOutput::action(Action::Message(why.into()));
             }
@@ -161,26 +174,25 @@ impl Tool for NpdTool {
         if let Some(p) = &mut self.pending {
             let at = (e.pos.0 - p.origin.0 as f32, e.pos.1 - p.origin.1 as f32);
             match e.phase {
-                PointerPhase::Down => match p.model.control_at(at) {
-                    Some(i) => p.grab = Some((i, at, p.model.controls[i].1)),
-                    None => p.click = Some(at),
-                },
+                // 按在空白處:在最近的格點放控制點,同一次拖曳就能移動它。
+                PointerPhase::Down => {
+                    if let Some(i) = p.model.control_at(at).or_else(|| p.model.add_control(at, mls(env))) {
+                        p.grab = Some((i, at, p.model.controls[i].1));
+                    }
+                }
                 PointerPhase::Move | PointerPhase::Up | PointerPhase::Cancel => {
                     if let Some((i, press, start)) = p.grab {
                         let to = if e.phase == PointerPhase::Cancel { start } else { (start.0 + at.0 - press.0, start.1 + at.1 - press.1) };
-                        if p.model.controls[i].1 != to || (e.phase == PointerPhase::Up && p.moved) {
+                        let draft = e.phase == PointerPhase::Move;
+                        if p.model.controls[i].1 != to || (!draft && p.draft) {
                             p.model.controls[i].1 = to;
                             p.moved = true;
-                            actions = self.deform(env);
+                            actions = self.deform(env, draft);
                         }
                     }
                     if e.phase != PointerPhase::Move {
                         if let Some(p) = &mut self.pending {
                             p.grab = None;
-                            let near = |a: (f32, f32)| (a.0 - at.0).hypot(a.1 - at.1) <= 3.0 * env.image_per_screen;
-                            if p.click.take().filter(|&a| near(a)).is_some() && e.phase == PointerPhase::Up {
-                                p.model.add_control(at, mls(env));
-                            }
                         }
                     }
                 }
@@ -197,7 +209,8 @@ impl Tool for NpdTool {
     }
 
     fn pending(&self, _env: &ToolEnv) -> bool {
-        self.pending.is_some()
+        // 只有網格、還沒放控制點時沒有東西可套用。
+        self.pending.as_ref().is_some_and(|p| !p.model.controls.is_empty())
     }
 
     fn key(&mut self, e: &KeyEvent, env: &ToolEnv) -> ToolOutput {
@@ -205,14 +218,21 @@ impl Tool for NpdTool {
             return ToolOutput::none();
         }
         match e.key {
-            Key::Enter => self.commit().consumed(),
-            Key::Escape => self.discard().consumed(),
+            Key::Enter => self.commit(env).consumed(),
+            Key::Escape => {
+                let mut out = self.discard().consumed();
+                // 取消後回到剛選工具的樣子:空白網格。
+                if self.start(env).is_ok() {
+                    out.overlay = Some(self.overlay(env));
+                }
+                out
+            }
             Key::Backspace => {
                 let mut actions = vec![];
                 if let Some(p) = &mut self.pending {
                     p.model.remove_last(mls(env));
                     if p.moved {
-                        actions = self.deform(env);
+                        actions = self.deform(env, false);
                     }
                 }
                 let mut out = ToolOutput::none().with_overlay(self.overlay(env)).consumed();
@@ -223,9 +243,9 @@ impl Tool for NpdTool {
         }
     }
 
-    fn control(&mut self, action: ControlAction, _: ControlReason, _: &ToolEnv) -> ToolOutput {
+    fn control(&mut self, action: ControlAction, _: ControlReason, env: &ToolEnv) -> ToolOutput {
         match action {
-            ControlAction::Commit => self.commit(),
+            ControlAction::Commit => self.commit(env),
             ControlAction::Halt => self.discard(),
         }
     }

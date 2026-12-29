@@ -7,6 +7,8 @@ pub enum OverlayStyle {
     Rubber,
     Guide,
     Handle,
+    /// 密集的變形網格:半透明灰色實線。虛線會產生太多頂點,超過上限的部分會消失。
+    Mesh,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

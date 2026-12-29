@@ -126,7 +126,7 @@ pub struct ToolHost {
     picking: bool,
     interaction: Option<InteractionId>,
     /// 對話框的濾鏡預覽:開著的交易所屬的互動,與一個尚未送出的更新(外層 `Some` = 有待送出,內層 `None` = 取消預覽)。
-    filter_preview: (Option<InteractionId>, Option<Option<(String, Command)>>),
+    filter_preview: (Option<(InteractionId, String)>, Option<Option<(String, Command)>>),
     view_scale: f32,
     fg: Rgba,
     bg: Rgba,
@@ -1276,6 +1276,18 @@ impl ToolHost {
         self.with_tool(|t, env| t.pending(env)).unwrap_or(false)
     }
 
+    /// See [`super::Tool::unclosed`].
+    pub fn unclosed(&mut self) -> Option<bool> {
+        self.with_tool(|t, env| t.unclosed(env)).flatten()
+    }
+
+    pub fn close_shape(&mut self) {
+        if let Some(out) = self.with_tool(|t, env| t.close_shape(env)) {
+            self.apply(out);
+            self.settle();
+        }
+    }
+
     /// The active tool's typed values.
     pub fn fields(&self) -> Vec<super::ToolField> {
         self.active.as_ref().map(|a| a.tool.fields()).unwrap_or_default()
@@ -1336,7 +1348,8 @@ impl ToolHost {
 
     // ───────────── 對話框的濾鏡預覽 ─────────────
 
-    /// 預覽 `command`(`None` = 取消預覽):在一個交易裡執行,畫面走 `include_pending`;每次更新先回復上一次再重算。
+    /// 預覽 `command`(`None` = 取消預覽):在一個交易裡執行,畫面走 `include_pending`;每次更新讓交易退回起點再重算,
+    /// 算好之前畫面保留上一次的結果。
     /// 背景還在算上一次時只記下最新的一份,等閒下來再送(`pump`),拖曳時不會堆出一長串工作。
     pub fn preview_filter(&mut self, label: &str, command: Option<Command>) {
         self.filter_preview.1 = Some(command.map(|c| (label.to_owned(), c)));
@@ -1352,7 +1365,7 @@ impl ToolHost {
     /// 把目前的預覽提交成一個 Undo 步驟(沒有預覽就什麼都不做)。
     pub fn commit_filter_preview(&mut self) {
         self.flush_filter_preview(true);
-        if let Some(i) = self.filter_preview.0.take() {
+        if let Some((i, _)) = self.filter_preview.0.take() {
             self.executor.commit_transaction(i);
             self.executor.end_interaction(i);
         }
@@ -1363,15 +1376,24 @@ impl ToolHost {
             return;
         }
         let update = self.filter_preview.1.take().expect("checked");
-        if let Some(i) = self.filter_preview.0.take() {
-            self.executor.abort_transaction(i);
-            self.executor.end_interaction(i);
-        }
-        if let Some((label, command)) = update {
-            let i = self.executor.new_interaction();
-            self.executor.begin_transaction(i, &label);
-            self.executor.tx_execute_labelled(i, &label, command);
-            self.filter_preview.0 = Some(i);
+        match (self.filter_preview.0.take(), update) {
+            (Some((i, open)), Some((label, command))) if open == label => {
+                self.executor.tx_restart(i);
+                self.executor.tx_execute_labelled(i, &label, command);
+                self.filter_preview.0 = Some((i, open));
+            }
+            (old, update) => {
+                if let Some((i, _)) = old {
+                    self.executor.abort_transaction(i);
+                    self.executor.end_interaction(i);
+                }
+                if let Some((label, command)) = update {
+                    let i = self.executor.new_interaction();
+                    self.executor.begin_transaction(i, &label);
+                    self.executor.tx_execute_labelled(i, &label, command);
+                    self.filter_preview.0 = Some((i, label));
+                }
+            }
         }
     }
 
@@ -1399,6 +1421,11 @@ impl ToolHost {
             Err(message) => {
                 // The user always hears about a failure; the tool only if it is still in that interaction.
                 self.messages.push(message.clone());
+                // 預覽失敗:交易已回復,下一次更新要開新的。
+                if self.filter_preview.0.as_ref().is_some_and(|(i, _)| *i == c.interaction) {
+                    self.filter_preview.0 = None;
+                    self.executor.end_interaction(c.interaction);
+                }
                 if current {
                     // The executor already rolled the transaction back and dropped the interaction's queue.
                     self.synth.abandon();
