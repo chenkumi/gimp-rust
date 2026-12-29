@@ -217,16 +217,21 @@ pub(super) fn variable_blur(args: &Args, [mask, _]: [Plane; 2]) -> TileFn {
             // 整層窗口:`win.px` 就是整個圖層。
             let source: Vec<[f32; 4]> = win.px.iter().map(|&p| premultiply(p)).collect();
             // 不能用 rayon:其他分塊的工作都在執行緒池裡等這個 `OnceLock`,池裡沒有空位,層級會一個接一個算。
-            std::thread::scope(|scope| {
-                let jobs: Vec<_> = (1..levels)
-                    .map(|i| {
-                        let source = &source;
-                        scope.spawn(move || blurred(source, w, h, radius * (i as f64 / (levels - 1) as f64).powf(gamma_of)))
-                    })
-                    .collect();
-                let rest: Vec<_> = jobs.into_iter().map(|j| j.join().expect("a blur level panicked")).collect();
-                std::iter::once(source.clone()).chain(rest).collect()
-            })
+            // 同時最多 `threads()` 條,守住偏好設定的上限。
+            let mut images = vec![source.clone()];
+            for batch in (1..levels).collect::<Vec<_>>().chunks(crate::composite::threads()) {
+                std::thread::scope(|scope| {
+                    let jobs: Vec<_> = batch
+                        .iter()
+                        .map(|&i| {
+                            let source = &source;
+                            scope.spawn(move || blurred(source, w, h, radius * (i as f64 / (levels - 1) as f64).powf(gamma_of)))
+                        })
+                        .collect();
+                    images.extend(jobs.into_iter().map(|j| j.join().expect("a blur level panicked")));
+                });
+            }
+            images
         });
         let scale = (levels - 1) as f64;
         let mut v = Vec::with_capacity((out.w * out.h) as usize);

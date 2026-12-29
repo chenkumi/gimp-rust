@@ -132,7 +132,7 @@ impl Procedure for GaussianBlur {
         }
         let total = jobs.len().max(1);
         let done = std::sync::atomic::AtomicUsize::new(0);
-        let threads = std::thread::available_parallelism().map_or(4, |n| n.get()).min(jobs.len().max(1));
+        let threads = crate::composite::threads().min(jobs.len().max(1));
         let chunk = jobs.len().div_ceil(threads).max(1);
         let cancelled = cx.is_cancelled;
         let progress = cx.progress;

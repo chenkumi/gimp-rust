@@ -861,8 +861,8 @@ struct Rubber(Option<[f32; 6]>);
 #[derive(Clone, Default, PartialEq)]
 struct Guides {
     lines: Vec<Vec<[f32; 2]>>,
-    /// 變形網格的線段 `[x0, y0, x1, y1]`。
-    mesh: Vec<[f32; 4]>,
+    /// 變形網格的線段,每條 4 個數 `x0, y0, x1, y1`,單位是四分之一影像像素。
+    mesh: Vec<i32>,
     handles: Vec<[f32; 3]>,
     /// The rectangle that is not darkened (`[x0, y0, x1, y1]`), image coordinates.
     shade: Option<[f32; 5]>,
@@ -3130,11 +3130,10 @@ fn publish_rubber() {
         _ => None,
     });
     let mut guides = Guides::default();
-    for (style, shape) in &s.host().overlay().shapes {
+    for (_, shape) in &s.host().overlay().shapes {
         match shape {
-            OverlayShape::Polyline { points, .. } if *style == app_core::tool::OverlayStyle::Mesh => {
-                guides.mesh.extend(points.windows(2).map(|p| [p[0].0, p[0].1, p[1].0, p[1].1]));
-            }
+            // 以四分之一像素為單位的整數:整數的序列化遠比浮點數快,上萬條線時差很多。
+            OverlayShape::Mesh(lines) => guides.mesh.extend(lines.iter().flatten().map(|v| (v * 4.0).round() as i32)),
             OverlayShape::Polyline { points, closed } => {
                 let mut line: Vec<[f32; 2]> = points.iter().map(|p| [p.0, p.1]).collect();
                 line.extend(closed.then(|| line.first().copied()).flatten());
@@ -4806,7 +4805,11 @@ fn value_field_step(
                 .max(slider_max)
                 .step(step)
                 .value(move || Some(SliderValue::Single(on_slider().min(slider_max))))
-                .on_change(move |v: &SliderValue| set_slider(v.start()))
+                // 有些設定直接在介面執行緒上重算(圖層或濾鏡的不透明度):逐一套用會排隊,只套用最新的值。
+                .on_change(move |v: &SliderValue| {
+                    let (set, to) = (set_slider.clone(), v.start());
+                    latest_move(move || set(to));
+                })
                 .flex_1()
                 .mx(px(6.0))
                 .h(px(16.0))
@@ -11884,6 +11887,7 @@ fn resource_preferences() -> impl IntoElement {
         .child(pref_number("Maximum undo memory (MB)", "undo-size", work_state::default_undo_mb() as f64, 0.0, 1_048_576.0))
         .child(pref_number("Confirm new images larger than (MB)", "max-new-image-size", NEW_IMAGE_CONFIRM_MB, 1.0, 1_048_576.0))
         .child(pref_switch("Keep record of used files", "keep-record", true))
+        .child(pref_number("Threads (after restart)", "threads", app_core::default_threads() as f64, 1.0, std::thread::available_parallelism().map_or(1, |n| n.get()) as f64))
 }
 
 /// File > Open as Layers: the picked files' layers go onto the current image.

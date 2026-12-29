@@ -33,6 +33,7 @@ mod clipboard;
 mod history;
 mod exif;
 mod metadata;
+pub use composite::{default_threads, set_threads};
 pub use metadata::{Entry as MetadataEntry, EDITABLE as METADATA_FIELDS};
 mod print;
 pub use import::{inspect_import, ImportInfo};
@@ -2095,23 +2096,27 @@ pub(crate) fn flatten(st: &State) -> PixelBuffer {
     }
     let (w, h) = (st.size.w, st.size.h);
     let mut data = vec![0u8; (w * h * 4) as usize];
-    for ty in 0..h.div_ceil(DISPLAY_TILE) {
-        for tx in 0..w.div_ceil(DISPLAY_TILE) {
-            let (tw, th, bgra) = composite_l0(st, tx, ty);
-            for y in 0..th {
-                for x in 0..tw {
-                    let s = ((y * tw + x) * 4) as usize;
-                    let d = (((ty * DISPLAY_TILE + y) * w + tx * DISPLAY_TILE + x) * 4) as usize;
-                    let a = bgra[s + 3] as f32 / 255.0;
-                    let un = |v: u8| if a > 0.0 { ((v as f32 / a).min(255.0) + 0.5) as u8 } else { 0 };
-                    data[d] = un(bgra[s + 2]);
-                    data[d + 1] = un(bgra[s + 1]);
-                    data[d + 2] = un(bgra[s]);
-                    data[d + 3] = bgra[s + 3];
+    // 一列顯示分塊是一段,各段平行合成。匯出與存檔都走這裡。
+    use rayon::prelude::*;
+    composite::pool().install(|| {
+        data.par_chunks_mut((w * DISPLAY_TILE * 4).max(1) as usize).enumerate().for_each(|(ty, band)| {
+            for tx in 0..w.div_ceil(DISPLAY_TILE) {
+                let (tw, th, bgra) = composite_l0(st, tx, ty as u32);
+                for y in 0..th {
+                    for x in 0..tw {
+                        let s = ((y * tw + x) * 4) as usize;
+                        let d = ((y * w + tx * DISPLAY_TILE + x) * 4) as usize;
+                        let a = bgra[s + 3] as f32 / 255.0;
+                        let un = |v: u8| if a > 0.0 { ((v as f32 / a).min(255.0) + 0.5) as u8 } else { 0 };
+                        band[d] = un(bgra[s + 2]);
+                        band[d + 1] = un(bgra[s + 1]);
+                        band[d + 2] = un(bgra[s]);
+                        band[d + 3] = bgra[s + 3];
+                    }
                 }
             }
-        }
-    }
+        });
+    });
     PixelBuffer { size: Size { w, h }, format: gimp_engine::PixelFormat::RGBA8, data }
 }
 

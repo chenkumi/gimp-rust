@@ -23,6 +23,7 @@
 //!   `gimp:polar-coordinates` GIMP 不收(它不讓這幾個當非破壞性濾鏡)。濾鏡遮罩隨濾鏡存讀。
 //! - `icc-profile` parasite 原樣保留(不轉換)。
 
+use rayon::prelude::*;
 use std::collections::BTreeMap;
 use std::io::{Read, Write};
 use std::path::Path;
@@ -558,15 +559,25 @@ fn write_hierarchy(o: &mut Out, w: u32, h: u32, pixels: &[u8], bpp: u32) -> Resu
         for _ in 0..=n_tiles {
             o.offset(0);
         }
-        for t in 0..n_tiles as u32 {
-            let (tx, ty) = (t % cols * TILE, t / cols * TILE);
-            let (tw, th) = (TILE.min(w - tx), TILE.min(h - ty));
-            let mut tile = Vec::with_capacity((tw * th * bpp) as usize);
-            for y in ty..ty + th {
-                let s = ((y * w + tx) * bpp) as usize;
-                tile.extend_from_slice(&pixels[s..s + (tw * bpp) as usize]);
-            }
-            let packed = if o.rle { rle(&tile, bpp as usize) } else { zlib(&tile)? };
+        // 各分塊獨立壓縮,平行做完再依序寫出。
+        let rle_tiles = o.rle;
+        let packed: Vec<Result<Vec<u8>>> = crate::composite::pool().install(|| {
+            (0..n_tiles as u32)
+                .into_par_iter()
+                .map(|t| {
+                    let (tx, ty) = (t % cols * TILE, t / cols * TILE);
+                    let (tw, th) = (TILE.min(w - tx), TILE.min(h - ty));
+                    let mut tile = Vec::with_capacity((tw * th * bpp) as usize);
+                    for y in ty..ty + th {
+                        let s = ((y * w + tx) * bpp) as usize;
+                        tile.extend_from_slice(&pixels[s..s + (tw * bpp) as usize]);
+                    }
+                    if rle_tiles { Ok(rle(&tile, bpp as usize)) } else { zlib(&tile) }
+                })
+                .collect()
+        });
+        for (t, packed) in packed.into_iter().enumerate() {
+            let packed = packed?;
             let at = o.pos();
             o.patch_offset(tile_table + t as u64 * 8, at);
             o.b.extend_from_slice(&packed);

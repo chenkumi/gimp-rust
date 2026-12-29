@@ -212,6 +212,7 @@ dependencies = [
  "gimp-engine",
  "gimp-engine-mem",
  "proto-common",
+ "rayon",
  "regex",
  "roxmltree",
  "serde_json",

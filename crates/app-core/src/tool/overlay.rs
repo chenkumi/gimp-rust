@@ -35,6 +35,8 @@ pub enum OverlayShape {
     /// 拖曳選取時,螞蟻線整個平移(影像座標)。
     ShiftSelection { by: (f32, f32) },
     Crosshair { at: (f32, f32) },
+    /// 變形網格的線段 `[x0, y0, x1, y1]`。上萬條,各自一個形狀太貴。
+    Mesh(Vec<[f32; 4]>),
 }
 
 #[derive(Clone, Debug, Default, PartialEq)]

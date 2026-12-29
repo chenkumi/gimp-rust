@@ -123,7 +123,7 @@ fn run(plane: &mut [[f32; 4]], w: usize, h: usize, sigma_x: f32, sigma_y: f32, n
     }
     let (x, y) = (Line::new(sigma_x, filter), Line::new(sigma_y, filter));
     // 用 std 執行緒而不是 rayon:呼叫端在 rayon 工作裡用 `OnceLock` 包住這一步,在裡面偷工作會重入而卡死。
-    let threads = std::thread::available_parallelism().map_or(1, |n| n.get());
+    let threads = crate::composite::threads();
     std::thread::scope(|scope| {
         for rows in plane.chunks_mut(h.div_ceil(threads) * w) {
             let x = &x;

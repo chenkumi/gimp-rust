@@ -4,6 +4,8 @@
 //! `deformation.c`(ARAP / ASAP)、`npd_common.c`(控制點、MLS 權重)。座標是圖層座標。
 //! `npd_find_edges` + `npd_cut_edges` 的分組改用等價的寫法:格點周圍的格子只經由「不是全透明」的共用邊相連。
 
+use rayon::prelude::*;
+
 pub type Point = (f32, f32);
 
 const EPSILON: f32 = 0.00001;
@@ -17,6 +19,8 @@ pub struct Model {
     weights: Vec<[f32; 4]>,
     /// 重疊在同一位置的角:`(格子, 角)`。
     groups: Vec<Vec<(u32, u8)>>,
+    /// 網格線:不重複的邊(兩端的格子與角)。畫網格用,建立時算一次。
+    edges: Vec<[(u32, u8); 2]>,
     /// 控制點:所屬的組與位置。
     pub controls: Vec<(usize, Point)>,
 }
@@ -70,7 +74,35 @@ impl Model {
                 }
             }
         }
-        Self { current: reference.clone(), weights: vec![[1.0; 4]; reference.len()], reference, groups, controls: Vec::new() }
+        // 兩端屬於同一對角組的邊是同一條(被切開的地方分屬不同組,各畫各的)。
+        let mut group_of = vec![[0usize; 4]; reference.len()];
+        for (g, members) in groups.iter().enumerate() {
+            for &(q, c) in members {
+                group_of[q as usize][c as usize] = g;
+            }
+        }
+        let mut seen = std::collections::HashSet::new();
+        let mut edges = Vec::new();
+        for (q, corners) in group_of.iter().enumerate() {
+            for c in 0..4 {
+                let n = (c + 1) % 4;
+                if seen.insert((corners[c].min(corners[n]), corners[c].max(corners[n]))) {
+                    edges.push([(q as u32, c as u8), (q as u32, n as u8)]);
+                }
+            }
+        }
+        Self { current: reference.clone(), weights: vec![[1.0; 4]; reference.len()], reference, groups, edges, controls: Vec::new() }
+    }
+
+    /// 目前的網格線 `[x0, y0, x1, y1]`,平移 `by`。
+    pub fn lines(&self, by: Point) -> Vec<[f32; 4]> {
+        self.edges
+            .iter()
+            .map(|&[(q, c), (r, d)]| {
+                let (a, b) = (self.current[q as usize][c as usize], self.current[r as usize][d as usize]);
+                [a.0 + by.0, a.1 + by.1, b.0 + by.0, b.1 + by.1]
+            })
+            .collect()
     }
 
     fn position(&self, group: usize) -> Point {
@@ -138,19 +170,31 @@ impl Model {
                     self.current[q as usize][c as usize] = at;
                 }
             }
-            for ((reference, current), weights) in self.reference.iter().zip(&mut self.current).zip(&self.weights) {
-                fit(reference, current, weights, asap);
-            }
-            for group in &self.groups {
+            // 每個格子各自獨立,平行算;接著各組取平均(先平行算出,再寫回)。
+            self.current
+                .par_iter_mut()
+                .with_min_len(512)
+                .zip(&self.reference)
+                .zip(&self.weights)
+                .for_each(|((current, reference), weights)| fit(reference, current, weights, asap));
+            let current = &self.current;
+            let means: Vec<Point> = self
+                .groups
+                .par_iter()
+                .with_min_len(512)
+                .map(|group| {
+                    let (mut x, mut y) = (0.0, 0.0);
+                    for &(q, c) in group {
+                        x += current[q as usize][c as usize].0;
+                        y += current[q as usize][c as usize].1;
+                    }
+                    (x / group.len() as f32, y / group.len() as f32)
+                })
+                .collect();
+            for (group, mean) in self.groups.iter().zip(means) {
                 if group.len() < 2 {
                     continue;
                 }
-                let (mut x, mut y) = (0.0, 0.0);
-                for &(q, c) in group {
-                    x += self.current[q as usize][c as usize].0;
-                    y += self.current[q as usize][c as usize].1;
-                }
-                let mean = (x / group.len() as f32, y / group.len() as f32);
                 for &(q, c) in group {
                     self.current[q as usize][c as usize] = mean;
                 }

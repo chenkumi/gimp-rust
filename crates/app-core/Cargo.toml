@@ -11,6 +11,7 @@ gimp-engine-mem = { path = "../gimp-engine-mem" }
 proto-common = { path = "../proto-common" }
 fontdb = "0.24"
 serde_json = "1"
+rayon = "1"
 regex = "1"
 flate2 = "1"
 roxmltree = "0.21"

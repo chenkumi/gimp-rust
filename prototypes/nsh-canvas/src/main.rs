@@ -29,6 +29,7 @@ fn main() -> impl std::process::Termination {
             eprintln!("cannot load plug-ins: {e}");
         }
     }
+    app_core::apply_thread_preference();
     nsh_canvas::session();
     nsh_canvas::startup_mark("workspace ready");
     platform::run_app(

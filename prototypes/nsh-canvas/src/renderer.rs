@@ -556,7 +556,10 @@ impl GpuRenderer for CanvasRenderer {
                     .as_ref()
                     .and_then(|v| v.get(6))
                     .and_then(JsonValue::as_array)
-                    .map(|a| a.iter().filter_map(|s| { let f = |i: usize| s.get(i).and_then(JsonValue::as_f64).map(|x| x as f32); Some([f(0)?, f(1)?, f(2)?, f(3)?]) }).collect())
+                    .map(|a| {
+                        let at = |v: &JsonValue| v.as_i64().unwrap_or(0) as f32 / 4.0;
+                        a.chunks_exact(4).map(|s| [at(&s[0]), at(&s[1]), at(&s[2]), at(&s[3])]).collect()
+                    })
                     .unwrap_or_default();
                 self.ant_shift = value.as_ref().and_then(|v| v.get(5)).map_or([0.0; 2], |v| std::array::from_fn(|i| v.get(i).and_then(JsonValue::as_f64).unwrap_or(0.0) as f32));
                 self.fills = value

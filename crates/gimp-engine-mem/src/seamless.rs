@@ -139,7 +139,7 @@ impl Context {
             edge[(y * w + x) as usize] = true;
         }
         let (positions, faces) = mesh(&outline, refine)?;
-        let threads = std::thread::available_parallelism().map_or(1, |n| n.get());
+        let threads = crate::composite::threads();
         let vertices = std::thread::scope(|s| {
             let jobs: Vec<_> = positions
                 .chunks(positions.len().div_ceil(threads).max(1))

@@ -27,6 +27,28 @@ pub(crate) fn next_version() -> u64 {
     NEXT_VERSION.fetch_add(1, std::sync::atomic::Ordering::Relaxed) + 1
 }
 
+static THREADS: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+
+/// 預設的運算執行緒數:留兩個核心給介面與繪製(GIMP 的 `num-processors` 預設是全部核心)。
+pub fn default_threads() -> usize {
+    std::thread::available_parallelism().map_or(1, |n| n.get()).saturating_sub(2).max(1)
+}
+
+/// 引擎運算用的執行緒數。
+pub fn threads() -> usize {
+    match THREADS.load(std::sync::atomic::Ordering::Relaxed) {
+        0 => default_threads(),
+        n => n,
+    }
+}
+
+/// 啟動時設定一次,要在任何運算之前:rayon 的池建好後大小不能改,所以改設定要重新啟動才生效。
+pub fn set_threads(n: usize) {
+    THREADS.store(n, std::sync::atomic::Ordering::Relaxed);
+    // 合成池以外的 `par_iter` 走 rayon 的全域池;已經建好(測試裡)就沿用。
+    let _ = rayon::ThreadPoolBuilder::new().num_threads(threads()).build_global();
+}
+
 /// 合成專用的常駐執行緒池。不用 rayon 的全域池,避免和呼叫端(UI 框架)互搶;
 /// 執行緒常駐,所以每個執行緒的暫存緩衝(`SCRATCH`)能跨次渲染重用,省掉新配置記憶體的分頁錯誤。
 pub(crate) fn pool() -> &'static rayon::ThreadPool {
@@ -34,6 +56,7 @@ pub(crate) fn pool() -> &'static rayon::ThreadPool {
     POOL.get_or_init(|| {
         rayon::ThreadPoolBuilder::new()
             .thread_name(|i| format!("gimp-composite-{i}"))
+            .num_threads(threads())
             .build()
             .expect("composite thread pool")
     })

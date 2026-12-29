@@ -81,7 +81,7 @@ impl Coefficients {
         let stride = 2 * cage.len();
         let mut values = vec![0.0f32; (w * h) as usize * stride];
         let mut inside = vec![false; (w * h) as usize];
-        let threads = std::thread::available_parallelism().map_or(1, |n| n.get());
+        let threads = crate::composite::threads();
         let rows = (h as usize).div_ceil(threads).max(1);
         std::thread::scope(|scope| {
             for (part, (values, inside)) in values.chunks_mut((rows * w as usize * stride).max(1)).zip(inside.chunks_mut((rows * w as usize).max(1))).enumerate() {

@@ -47,6 +47,13 @@ pub mod resources;
 pub mod color_selectors;
 pub mod palette_formats;
 pub mod paintable;
+pub use gimp_engine_mem::default_threads;
+
+/// 依偏好設定 `threads` 決定引擎的執行緒數;啟動時、任何運算之前呼叫。
+pub fn apply_thread_preference() {
+    let n = prefs::get("threads").and_then(|v| v.parse::<f64>().ok()).map_or_else(default_threads, |v| (v as usize).max(1));
+    gimp_engine_mem::set_threads(n);
+}
 pub use gimp_engine_mem::METADATA_FIELDS;
 pub mod screenshot;
 pub mod size_entry;
@@ -4089,7 +4096,30 @@ impl Session {
         true
     }
 
+    /// 工具的即時預覽開著交易(N 點變形、籠套變換…),其他編輯會得到 `DocumentBusy`。
+    /// 先套用工具裡的改動(GIMP:影像要被別的操作改動時,變形類工具先提交)。
+    fn apply_tool_before(&self, intent: &Intent) {
+        use Intent::*;
+        // 復原類由工具自己處理;其餘這些不改文件。
+        if matches!(intent, Undo | Redo | GotoHistory(..) | StrongUndo | StrongRedo | CancelTask | ShowGrid(..) | ShowGuides(..) | ShowAll(..) | ShowSelection(..) | SnapToGrid(..) | SnapToGuides(..) | SnapToCanvas(..) | SnapToPath(..) | SnapToBbox(..) | SnapToEquidistance(..) | SetDisplayColor(..) | SetSimulation { .. } | SetMirror(..) | PickBrush(..) | SelectPattern(..) | SelectFont(..) | SelectPalette(..) | SelectGradient(..) | SelectPaletteColor(..) | RefreshBrushes | Copy | CopyVisible | CopyNamed { .. }) {
+            return;
+        }
+        if !self.host().pending() {
+            return;
+        }
+        // 開交易的請求可能還排著。
+        self.host().executor().flush();
+        // 試開一個交易(丟掉 = 什麼都沒做):開得成就沒有人佔著文件。
+        if !matches!(self.0.engine.transaction(self.0.doc, "Probe"), Err(gimp_engine::EngineError::DocumentBusy(_))) {
+            return;
+        }
+        self.host().document_saving();
+        self.host().executor().flush();
+        self.pump();
+    }
+
     pub fn dispatch(&self, intent: Intent) {
+        self.apply_tool_before(&intent);
         let s = &self.0;
         let doc = s.doc;
         let name = intent.name();

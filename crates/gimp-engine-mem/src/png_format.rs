@@ -3,6 +3,7 @@
 //! 解析度(pHYs)與影像註解(`Comment` 文字區塊)讀寫照 `plug-ins/common/file-png.c`(GPL-3.0-or-later);
 //! 不寫 bKGD、oFFs、tIME,沒有交錯與壓縮等級選項。
 
+use rayon::prelude::*;
 use std::collections::BTreeMap;
 use std::io::{Read, Write};
 use std::path::Path;
@@ -336,10 +337,17 @@ impl FileFormat for PngFormat {
             // 彩色存成灰階時取亮度(Rec. 709);灰階影像三個通道相同。
             let value = |p: &[u16; 4], c: usize| if gray && c == 0 { (0.2126 * f32::from(p[0]) + 0.7152 * f32::from(p[1]) + 0.0722 * f32::from(p[2])).round() as u16 } else { p[c] };
             let value = &value;
-            let raw: Vec<u8> = samples
-                .iter()
-                .flat_map(|p| channels.iter().flat_map(move |&c| if deep { value(p, c).to_be_bytes().to_vec() } else { vec![((u32::from(value(p, c)) + 128) / 257) as u8] }))
-                .collect();
+            // 一次配置好再填:逐樣本配置小 `Vec` 在大圖上是上千萬次配置。
+            let mut raw = Vec::with_capacity(samples.len() * channels.len() * if deep { 2 } else { 1 });
+            for p in &samples {
+                for &c in channels {
+                    if deep {
+                        raw.extend_from_slice(&value(p, c).to_be_bytes());
+                    } else {
+                        raw.push(((u32::from(value(p, c)) + 128) / 257) as u8);
+                    }
+                }
+            }
             (raw, channels.len() * if deep { 16 } else { 8 })
         };
         let mut writer = enc.write_header().map_err(err)?;
@@ -383,20 +391,67 @@ fn time_chunk(now: std::time::SystemTime) -> [u8; 7] {
 /// Adam7 各趟的起點與間距 `(x0, y0, dx, dy)`。
 const ADAM7: [(usize, usize, usize, usize); 7] = [(0, 0, 8, 8), (4, 0, 8, 8), (0, 4, 4, 8), (2, 0, 4, 4), (0, 2, 2, 4), (1, 0, 2, 2), (0, 1, 1, 2)];
 
+/// zlib 串流,分段平行壓縮(pigz 的做法):每段以 sync flush 收在位元組邊界,接起來仍是一個合法的 deflate 串流。
+/// 段與段之間不共用字典,壓縮率只差一點。
+fn parallel_zlib(data: &[u8], level: u32) -> Result<Vec<u8>> {
+    use flate2::{Compress, Compression, FlushCompress, Status};
+    const CHUNK: usize = 256 * 1024;
+    let count = data.len().div_ceil(CHUNK).max(1);
+    let parts: Vec<std::io::Result<Vec<u8>>> = crate::composite::pool().install(|| {
+        (0..count)
+            .into_par_iter()
+            .map(|i| {
+                let chunk = &data[i * CHUNK..((i + 1) * CHUNK).min(data.len())];
+                let last = i + 1 == count;
+                let flush = if last { FlushCompress::Finish } else { FlushCompress::Sync };
+                let mut z = Compress::new(Compression::new(level), false);
+                let mut out = Vec::with_capacity(chunk.len() / 2 + 1024);
+                loop {
+                    let before = z.total_in() as usize;
+                    let status = z.compress_vec(&chunk[before..], &mut out, flush).map_err(std::io::Error::other)?;
+                    // 緩衝區沒寫滿代表這次的 flush 已經完整寫出。
+                    if status == Status::StreamEnd || (!last && z.total_in() as usize == chunk.len() && out.len() < out.capacity()) {
+                        return Ok(out);
+                    }
+                    out.reserve(out.capacity().max(1024));
+                }
+            })
+            .collect()
+    });
+    // CMF / FLG:deflate、32K 視窗。
+    let mut out = vec![0x78, 0x9c];
+    for part in parts {
+        out.extend_from_slice(&part?);
+    }
+    let (mut a, mut b) = (1u32, 0u32);
+    // 5552 是 32 位元累加不會溢位的最長段落。
+    for block in data.chunks(5552) {
+        for &v in block {
+            a += u32::from(v);
+            b += a;
+        }
+        a %= 65521;
+        b %= 65521;
+    }
+    out.extend_from_slice(&((b << 16) | a).to_be_bytes());
+    Ok(out)
+}
+
 /// IDAT 的內容:各列加濾波位元組(取差值絕對值和最小的那種)後以 zlib 壓縮。`bits` 是每像素位元數。
 fn image_data(raw: &[u8], w: usize, h: usize, bits: usize, interlaced: bool, level: u32) -> Result<Vec<u8>> {
     let stride = (w * bits).div_ceil(8);
     let passes: &[(usize, usize, usize, usize)] = if interlaced { &ADAM7 } else { &[(0, 0, 1, 1)] };
     let unit = (bits / 8).max(1);
-    let mut z = flate2::write::ZlibEncoder::new(Vec::new(), flate2::Compression::new(level));
+    // 濾波後的整串資料,最後一起壓縮。
+    let mut all = Vec::with_capacity(raw.len() + h * passes.len());
     for &(x0, y0, dx, dy) in passes {
         let (pw, ph) = (w.saturating_sub(x0).div_ceil(dx), h.saturating_sub(y0).div_ceil(dy));
         if pw == 0 || ph == 0 {
             continue;
         }
         let line = (pw * bits).div_ceil(8);
-        let mut prev = vec![0u8; line];
-        for row in 0..ph {
+        // 每列的濾波只看原始的上一列,各列可以平行算。
+        let unfiltered = |row: usize| -> Vec<u8> {
             let source = &raw[(y0 + row * dy) * stride..][..stride];
             let mut cur = vec![0u8; line];
             if dx == 1 {
@@ -412,34 +467,46 @@ fn image_data(raw: &[u8], w: usize, h: usize, bits: usize, interlaced: bool, lev
                     cur[x * bits / 8] |= v << (8 - bits - (x * bits) % 8);
                 }
             }
-            let filtered = |kind: u8| -> Vec<u8> {
-                (0..line)
-                    .map(|i| {
-                        let (a, b, c) = (if i >= unit { cur[i - unit] } else { 0 }, prev[i], if i >= unit { prev[i - unit] } else { 0 });
-                        let predicted = match kind {
-                            1 => a,
-                            2 => b,
-                            3 => ((u16::from(a) + u16::from(b)) / 2) as u8,
-                            4 => {
-                                let p = i16::from(a) + i16::from(b) - i16::from(c);
-                                let (pa, pb, pc) = ((p - i16::from(a)).abs(), (p - i16::from(b)).abs(), (p - i16::from(c)).abs());
-                                if pa <= pb && pa <= pc { a } else if pb <= pc { b } else { c }
-                            }
-                            _ => 0,
-                        };
-                        cur[i].wrapping_sub(predicted)
-                    })
-                    .collect()
-            };
-            // 低於 8 位元的影像照 PNG 規格的建議不濾波。
-            let kinds: &[u8] = if bits < 8 { &[0] } else { &[0, 1, 2, 3, 4] };
-            let (kind, data) = kinds.iter().map(|&k| (k, filtered(k))).min_by_key(|(_, d)| d.iter().map(|&v| u64::from((v as i8).unsigned_abs())).sum::<u64>()).expect("at least one filter");
-            z.write_all(&[kind])?;
-            z.write_all(&data)?;
-            prev = cur;
+            cur
+        };
+        let rows: Vec<(u8, Vec<u8>)> = crate::composite::pool().install(|| {
+            (0..ph)
+                .into_par_iter()
+                .map(|row| {
+                    let cur = unfiltered(row);
+                    let prev = if row == 0 { vec![0u8; line] } else { unfiltered(row - 1) };
+                    let filtered = |kind: u8| -> Vec<u8> {
+                        (0..line)
+                            .map(|i| {
+                                let (a, b, c) = (if i >= unit { cur[i - unit] } else { 0 }, prev[i], if i >= unit { prev[i - unit] } else { 0 });
+                                let predicted = match kind {
+                                    1 => a,
+                                    2 => b,
+                                    3 => ((u16::from(a) + u16::from(b)) / 2) as u8,
+                                    4 => {
+                                        let p = i16::from(a) + i16::from(b) - i16::from(c);
+                                        let (pa, pb, pc) = ((p - i16::from(a)).abs(), (p - i16::from(b)).abs(), (p - i16::from(c)).abs());
+                                        if pa <= pb && pa <= pc { a } else if pb <= pc { b } else { c }
+                                    }
+                                    _ => 0,
+                                };
+                                cur[i].wrapping_sub(predicted)
+                            })
+                            .collect()
+                    };
+                    // 低於 8 位元的影像照 PNG 規格的建議不濾波。
+                    let kinds: &[u8] = if bits < 8 { &[0] } else { &[0, 1, 2, 3, 4] };
+                    let (kind, data) = kinds.iter().map(|&k| (k, filtered(k))).min_by_key(|(_, d)| d.iter().map(|&v| u64::from((v as i8).unsigned_abs())).sum::<u64>()).expect("at least one filter");
+                    (kind, data)
+                })
+                .collect()
+        });
+        for (kind, data) in rows {
+            all.push(kind);
+            all.extend_from_slice(&data);
         }
     }
-    Ok(z.finish()?)
+    parallel_zlib(&all, level)
 }
 
 fn write_metadata<W: std::io::Write>(w: &mut png::Writer<W>, extra: &[ExtraBlock]) -> Result<()> {
