@@ -1418,6 +1418,7 @@ struct Shared {
     host: Mutex<tool::ToolHost>,
     /// 因為筆尾(橡皮擦端)落下而換成橡皮擦時,原本的工具。
     before_eraser: Mutex<Option<tool::ToolId>>,
+    preview_cancelled: std::sync::atomic::AtomicBool,
 }
 
 #[derive(Clone)]
@@ -1890,6 +1891,7 @@ impl Session {
             pending_text_style: Mutex::new(Vec::new()),
             host: Mutex::new(host),
             before_eraser: Mutex::new(None),
+            preview_cancelled: Default::default(),
         }));
         // Results of executor commands wake the tile worker like the old intents did.
         {
@@ -4096,30 +4098,46 @@ impl Session {
         true
     }
 
-    /// 工具的即時預覽開著交易(N 點變形、籠套變換…),其他編輯會得到 `DocumentBusy`。
-    /// 先套用工具裡的改動(GIMP:影像要被別的操作改動時,變形類工具先提交)。
-    fn apply_tool_before(&self, intent: &Intent) {
+    /// 即時預覽開著交易,其他編輯會得到 `DocumentBusy`。照 GIMP 讓出文件:
+    /// 工具裡的改動(N 點變形、籠套變換…)先套用;濾鏡對話框的預覽則取消,不套用濾鏡
+    /// (`gimpfiltertool.c` 設了 dirty mask,動作是預設的 HALT)。
+    fn release_document_for(&self, intent: &Intent) {
         use Intent::*;
-        // 復原類由工具自己處理;其餘這些不改文件。
-        if matches!(intent, Undo | Redo | GotoHistory(..) | StrongUndo | StrongRedo | CancelTask | ShowGrid(..) | ShowGuides(..) | ShowAll(..) | ShowSelection(..) | SnapToGrid(..) | SnapToGuides(..) | SnapToCanvas(..) | SnapToPath(..) | SnapToBbox(..) | SnapToEquidistance(..) | SetDisplayColor(..) | SetSimulation { .. } | SetMirror(..) | PickBrush(..) | SelectPattern(..) | SelectFont(..) | SelectPalette(..) | SelectGradient(..) | SelectPaletteColor(..) | RefreshBrushes | Copy | CopyVisible | CopyNamed { .. }) {
+        // 這些不改文件。
+        if matches!(intent, CancelTask | ShowGrid(..) | ShowGuides(..) | ShowAll(..) | ShowSelection(..) | SnapToGrid(..) | SnapToGuides(..) | SnapToCanvas(..) | SnapToPath(..) | SnapToBbox(..) | SnapToEquidistance(..) | SetDisplayColor(..) | SetSimulation { .. } | SetMirror(..) | PickBrush(..) | SelectPattern(..) | SelectFont(..) | SelectPalette(..) | SelectGradient(..) | SelectPaletteColor(..) | RefreshBrushes | Copy | CopyVisible | CopyNamed { .. }) {
             return;
         }
-        if !self.host().pending() {
+        let pending = self.host().pending();
+        // 復原類由持有改動的工具自己處理。
+        if pending && matches!(intent, Undo | Redo | GotoHistory(..) | StrongUndo | StrongRedo) {
+            return;
+        }
+        if !pending && !self.host().filter_previewing() {
             return;
         }
         // 開交易的請求可能還排著。
         self.host().executor().flush();
-        // 試開一個交易(丟掉 = 什麼都沒做):開得成就沒有人佔著文件。
-        if !matches!(self.0.engine.transaction(self.0.doc, "Probe"), Err(gimp_engine::EngineError::DocumentBusy(_))) {
-            return;
+        if pending {
+            // 試開一個交易(丟掉 = 什麼都沒做):開得成就沒有人佔著文件。
+            if !matches!(self.0.engine.transaction(self.0.doc, "Probe"), Err(gimp_engine::EngineError::DocumentBusy(_))) {
+                return;
+            }
+            self.host().document_saving();
+        } else {
+            self.host().clear_filter_preview();
+            self.0.preview_cancelled.store(true, std::sync::atomic::Ordering::Relaxed);
         }
-        self.host().document_saving();
         self.host().executor().flush();
         self.pump();
     }
 
+    /// 上次問過之後,是否有濾鏡預覽因為別的編輯被取消(前端要跟著關掉對話框)。
+    pub fn take_preview_cancelled(&self) -> bool {
+        self.0.preview_cancelled.swap(false, std::sync::atomic::Ordering::Relaxed)
+    }
+
     pub fn dispatch(&self, intent: Intent) {
-        self.apply_tool_before(&intent);
+        self.release_document_for(&intent);
         let s = &self.0;
         let doc = s.doc;
         let name = intent.name();

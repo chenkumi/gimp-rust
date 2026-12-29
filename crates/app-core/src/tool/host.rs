@@ -1362,6 +1362,11 @@ impl ToolHost {
         self.flush_filter_preview(true);
     }
 
+    /// 有預覽開著(或等著送出)。
+    pub fn filter_previewing(&self) -> bool {
+        self.filter_preview.0.is_some() || matches!(self.filter_preview.1, Some(Some(_)))
+    }
+
     /// 把目前的預覽提交成一個 Undo 步驟(沒有預覽就什麼都不做)。
     pub fn commit_filter_preview(&mut self) {
         self.flush_filter_preview(true);

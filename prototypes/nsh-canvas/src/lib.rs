@@ -2332,17 +2332,34 @@ fn dispatch(intent: Intent) {
                 },
                 _ => intent,
             });
+            if session().take_preview_cancelled() {
+                close_preview_dialogs();
+            }
             refresh_model();
         }),
         _ => {
             let copies = matches!(intent, Intent::Copy | Intent::Cut | Intent::CopyVisible);
             session().dispatch(intent);
+            if session().take_preview_cancelled() {
+                close_preview_dialogs();
+            }
             refresh_model();
             if copies {
                 offer_system_image();
             }
         }
     }
+}
+
+/// 濾鏡預覽因為別的編輯被取消:關掉預覽它的對話框(GIMP 的濾鏡工具被 HALT 時一起消失)。
+fn close_preview_dialogs() {
+    global::<AdjustOpen>().set(AdjustOpen(None));
+    global::<AdjustPick>().set(AdjustPick(None));
+    global::<AdjustDrag>().set(AdjustDrag(false));
+    global::<CurvesOpen>().set(CurvesOpen(false));
+    global::<CurvesPick>().set(CurvesPick(false));
+    global::<OffsetOpen>().set(OffsetOpen(None));
+    global::<OffsetDrag>().set(OffsetDrag(false));
 }
 
 /// The system clipboard's image as it was after our last copy or paste: while it is unchanged, Paste uses the engine's
