@@ -50,6 +50,7 @@ pub fn shape_info() -> ToolInfo {
         s.when = vec![("shape-type".into(), shapes.iter().map(|v| Value::String((*v).into())).collect())];
         s
     };
+    const CLOSED: [&str; 4] = ["rectangle", "ellipse", "polygon", "star"];
     let stroked = |mut s: ToolOptionSpec| {
         s.when = vec![("enable-stroke".into(), vec![Value::Bool(true)])];
         s
@@ -68,10 +69,10 @@ pub fn shape_info() -> ToolInfo {
             check("expand-from-center", "Expand from center", false),
             only(number("number-of-sides", "Sides", 3.0, (3.0, 20.0)), &["polygon", "star", "spiral"]),
             only(spec("spiral-direction", "Direction", ParamType::String, text("cw"), None, choice(&[("cw", "Clockwise"), ("ccw", "Counter-clockwise")])), &["spiral"]),
-            check("enable-fill", "Fill", true),
+            only(check("enable-fill", "Fill", true), &CLOSED),
             check("enable-stroke", "Stroke", true),
-            spec("fill-style", "Fill with", ParamType::String, text("color"), None, choice(&[("color", "Solid color"), ("pattern", "Pattern")])),
-            spec("fill-color", "Fill color", ParamType::Color, Value::Color(WHITE), None, OptionWidget::ColorPicker),
+            only(spec("fill-style", "Fill with", ParamType::String, text("color"), None, choice(&[("color", "Solid color"), ("pattern", "Pattern")])), &CLOSED),
+            only(spec("fill-color", "Fill color", ParamType::Color, Value::Color(WHITE), None, OptionWidget::ColorPicker), &CLOSED),
             stroked(spec("stroke-style", "Stroke with", ParamType::String, text("color"), None, choice(&[("color", "Solid color"), ("pattern", "Pattern")]))),
             stroked(spec("stroke-color", "Stroke color", ParamType::Color, Value::Color(BLACK), None, OptionWidget::ColorPicker)),
             number("stroke-width", "Stroke width", 6.0, (0.0, 2000.0)),

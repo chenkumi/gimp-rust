@@ -3740,17 +3740,56 @@ fn set_edited(rgb: [f64; 3]) {
     refresh_model();
 }
 
+/// 色相環只產生一次:同一個 `ImageSrc` 不會重新載入。
+fn wheel_ring() -> ImageSrc {
+    thread_local! {
+        static RING: ImageSrc = ImageSrc::rgba(SELECTOR_SIZE, SELECTOR_SIZE, app_core::color_selectors::ring_image(SELECTOR_SIZE));
+    }
+    RING.with(Clone::clone)
+}
+
+/// 目前色相的 S/V 三角形(RGB 在三個頂點之間線性內插)與兩個標記。
+fn wheel_overlay() -> Painter {
+    use app_core::color_selectors as cs;
+    use nsh_core::canvas::{CanvasGradient, Composite};
+    let size = f64::from(SELECTOR_SIZE);
+    let hsv = wheel_hsv();
+    let [h, s, v] = cs::triangle(size, hsv[0]);
+    let at = |(x, y): (f64, f64)| nsh_core::geometry::point(px(x as f32), px(y as f32));
+    let path = move |p: Painter| p.begin_path().move_to(px(h.0 as f32), px(h.1 as f32)).line_to(px(s.0 as f32), px(s.1 as f32)).line_to(px(v.0 as f32), px(v.1 as f32)).close_path();
+    // 一個頂點的權重:對邊上是 0、頂點上是 1,垂直於對邊線性增加。
+    let weight = |top: (f64, f64), a: (f64, f64), b: (f64, f64), color: nsh_core::Hsla| {
+        let d = (b.0 - a.0, b.1 - a.1);
+        let t = ((top.0 - a.0) * d.0 + (top.1 - a.1) * d.1) / (d.0 * d.0 + d.1 * d.1);
+        CanvasGradient::linear(at((a.0 + d.0 * t, a.1 + d.1 * t)), at(top)).add_color_stop(nsh_core::geometry::Percentage(0.0), rgb(0x000000)).add_color_stop(nsh_core::geometry::Percentage(1.0), color)
+    };
+    let [r, g, b] = cs::hsv_to_rgb(hsv[0], 1.0, 1.0).map(|c| (c * 255.0).round() as u32);
+    // 黑底上把「純色的權重」與「白的權重」相加,就是三個頂點之間的內插。
+    let mut p = path(Painter::new()).fill_color(rgb(0x000000)).fill().composite(Composite::Lighter);
+    p = path(p).fill_style(weight(h, s, v, rgb(r << 16 | g << 8 | b).into())).fill();
+    p = path(p).fill_style(weight(v, h, s, rgb(0xffffff).into())).fill().composite(Composite::SourceOver);
+    for (i, (x, y)) in cs::marks(size, hsv).into_iter().enumerate() {
+        // 三角形裡的標記在亮色上用黑圈。
+        let color = if i == 1 && hsv[2] > 0.5 { 0x000000 } else { 0xffffff };
+        p = p.stroke_color(rgb(color)).line_width(px(1.6)).begin_path().arc(px(x as f32), px(y as f32), px(4.0), 0.0, std::f32::consts::TAU).stroke();
+    }
+    p
+}
+
 fn color_wheel() -> impl IntoElement {
     use app_core::color_selectors as cs;
     let size = f64::from(SELECTOR_SIZE);
     view()
         .w(px(SELECTOR_SIZE as f32))
         .h(px(SELECTOR_SIZE as f32))
+        .relative()
         .test_id("color-wheel")
-        .child(image(|| ImageSrc::rgba(SELECTOR_SIZE, SELECTOR_SIZE, app_core::color_selectors::wheel_image(SELECTOR_SIZE, wheel_hsv()))).w_full().h_full())
+        .child(image(wheel_ring).w_full().h_full())
+        .child(canvas(wheel_overlay).absolute().top_0().left_0().w_full().h_full())
         .on_touch(move |e: &nsh_core::TouchEvent| {
             use nsh_core::TouchPhase;
             if !matches!(e.phase, TouchPhase::Start | TouchPhase::Move) {
+                flush_move();
                 return;
             }
             let Some(p) = e.points.iter().find(|p| p.changed).or(e.points.first()) else { return };
@@ -3760,15 +3799,23 @@ fn color_wheel() -> impl IntoElement {
                 drag.ring = cs::in_ring(size, x, y);
                 global::<SelectorDrag>().set(drag);
             }
-            let mut hsv = wheel_hsv();
-            if drag.ring {
-                hsv[0] = cs::hue_at(size, x, y);
+            // 拖曳中只套用最新的位置(見 `latest_move`);按下時立即套用。
+            let apply = move || {
+                let mut hsv = wheel_hsv();
+                if drag.ring {
+                    hsv[0] = cs::hue_at(size, x, y);
+                } else {
+                    (hsv[1], hsv[2]) = cs::sv_at(size, hsv[0], x, y);
+                }
+                let rgb = cs::hsv_to_rgb(hsv[0], hsv[1], hsv[2]);
+                set_edited(rgb);
+                global::<WheelHsv>().set(WheelHsv(Some((edited_rgb(), hsv))));
+            };
+            if e.phase == TouchPhase::Move {
+                latest_move(apply);
             } else {
-                (hsv[1], hsv[2]) = cs::sv_at(size, hsv[0], x, y);
+                apply();
             }
-            let rgb = cs::hsv_to_rgb(hsv[0], hsv[1], hsv[2]);
-            set_edited(rgb);
-            global::<WheelHsv>().set(WheelHsv(Some((edited_rgb(), hsv))));
         })
 }
 
@@ -4063,7 +4110,15 @@ fn text_quick_bar() -> impl IntoElement {
                 .child(style_button("Smaller", || StyleChange::Smaller))
                 // Font, size and alignment of the whole layer, the Text tool's own options.
                 .child(quick_font())
-                .child(named_number_field_h(Some("Font size".into()), FIELD_S, PANEL_H, || text_option_float("font-size"), Some(1.0), Some(8192.0), |v| set_text_option("font-size", gimp_engine::Value::Float(v))))
+                .child(each(
+                    || vec![size_unit("font-size")],
+                    |u: &gimp_engine::Unit| u.abbreviation(),
+                    |u: ReadSignal<gimp_engine::Unit>, _: ReadSignal<usize>| {
+                        let unit = u.get_untracked();
+                        let ppi = || model().resolution.y;
+                        named_number_field_h(Some("Font size".into()), FIELD_S, PANEL_H, move || text_option_float("font-size").map(|v| round3(unit.from_pixels(v, ppi()))), Some(unit.from_pixels(1.0, ppi())), Some(unit.from_pixels(8192.0, ppi())), move |v| set_text_option("font-size", gimp_engine::Value::Float(unit.to_pixels(v, ppi()))))
+                    },
+                ))
                 .child(quick_align())
         },
     )
@@ -4370,42 +4425,46 @@ fn nib_handle(aspect: f32, degrees: f32) -> (f32, f32) {
     (r * cos, r * sin)
 }
 
-/// The blob as a picture, with its handle (`gimpblobeditor.c` `gimp_blob_editor_draw_blob`).
-fn nib_picture() -> ImageSrc {
+/// The blob with its handle (`gimpblobeditor.c` `gimp_blob_editor_draw_blob`).
+fn nib_picture() -> Painter {
     let (shape, aspect, degrees) = nib_options();
-    let n = NIB_SIZE as usize;
-    let middle = n as f32 / 2.0;
+    let n = NIB_SIZE as f32;
+    let middle = n / 2.0;
     let radius = 0.9 * middle;
     let (sin, cos) = degrees.to_radians().sin_cos();
     let (hx, hy) = nib_handle(aspect, degrees);
-    let parts = |c: u32| [(c >> 16) as u8 as f32, (c >> 8) as u8 as f32, c as u8 as f32];
-    let (back, ink) = (parts(BG()), parts(TEXT()));
-    let mut px = vec![0u8; n * n * 4];
-    for (i, p) in px.chunks_exact_mut(4).enumerate() {
-        let (x, y) = ((i % n) as f32, (i / n) as f32);
-        // 2 × 2 samples for a smooth outline.
-        let covered = [(0.25, 0.25), (0.75, 0.25), (0.25, 0.75), (0.75, 0.75)].iter().filter(|(dx, dy)| {
-            let (px, py) = (x + dx - middle, y + dy - middle);
-            let u = (px * cos + py * sin) / radius;
-            let v = (py * cos - px * sin) / (radius / aspect);
-            match shape.as_str() {
-                "square" => u.abs().max(v.abs()) <= 1.0,
-                "diamond" => u.abs() + v.abs() <= 1.0,
-                _ => u * u + v * v <= 1.0,
-            }
-        }).count() as f32 / 4.0;
-        let (ox, oy) = ((x + 0.5 - middle - hx).abs(), (y + 0.5 - middle - hy).abs());
-        let edge = ox.max(oy);
-        let color: [f32; 3] = if edge <= 4.0 {
-            back
-        } else if edge <= 5.0 {
-            ink
-        } else {
-            std::array::from_fn(|c| back[c] + (ink[c] - back[c]) * covered)
-        };
-        p.copy_from_slice(&[color[0] as u8, color[1] as u8, color[2] as u8, 255]);
+    // 圖形的座標(長軸為 u)轉到畫面上。
+    let at = |u: f32, v: f32| (px(middle + u * radius * cos - v * radius / aspect * sin), px(middle + u * radius * sin + v * radius / aspect * cos));
+    // 外框 1 px,畫布比 `NIB_SIZE` 小 2。
+    let inner = (n - 2.0) / n;
+    let mut p = Painter::new().scale(inner, inner).fill_color(rgb(BG())).fill_rect(px(0.0), px(0.0), px(n), px(n)).fill_color(rgb(TEXT())).begin_path();
+    let corners: &[(f32, f32)] = match shape.as_str() {
+        "square" => &[(1.0, 1.0), (-1.0, 1.0), (-1.0, -1.0), (1.0, -1.0)],
+        "diamond" => &[(1.0, 0.0), (0.0, 1.0), (-1.0, 0.0), (0.0, -1.0)],
+        _ => &[],
+    };
+    if corners.is_empty() {
+        p = p.ellipse(
+            nsh_core::geometry::point(px(middle), px(middle)),
+            nsh_core::geometry::size(px(radius), px(radius / aspect)),
+            nsh_core::geometry::Radians(degrees.to_radians()),
+            nsh_core::geometry::Radians(0.0),
+            nsh_core::geometry::Radians(std::f32::consts::TAU),
+            false,
+        );
+    } else {
+        for (i, &(u, v)) in corners.iter().enumerate() {
+            let (x, y) = at(u, v);
+            p = if i == 0 { p.move_to(x, y) } else { p.line_to(x, y) };
+        }
+        p = p.close_path();
     }
-    ImageSrc::rgba(NIB_SIZE, NIB_SIZE, px)
+    let (x, y) = (middle + hx, middle + hy);
+    p.fill()
+        .fill_color(rgb(TEXT()))
+        .fill_rect(px(x - 5.0), px(y - 5.0), px(10.0), px(10.0))
+        .fill_color(rgb(BG()))
+        .fill_rect(px(x - 4.0), px(y - 4.0), px(8.0), px(8.0))
 }
 
 /// GIMP's blob editor: dragging the handle sets the nib's aspect ratio and angle (`gimp_blob_editor_motion_notify`).
@@ -4417,7 +4476,7 @@ fn nib_editor() -> impl IntoElement {
         .border_1()
         .border_color(|| rgb(BORDER()))
         .test_id("nib-editor")
-        .child(image(nib_picture).w_full().h_full())
+        .child(canvas(nib_picture).w_full().h_full())
         .on_touch(|e: &nsh_core::TouchEvent| {
             use nsh_core::TouchPhase;
             let Some(point) = e.points.iter().find(|p| p.changed).or(e.points.first()) else { return };
@@ -4431,11 +4490,16 @@ fn nib_editor() -> impl IntoElement {
                 }
                 TouchPhase::Move if global::<NibDrag>().get().0 && x * x + y * y > 0.0 => {
                     let aspect = (10.0 * x.hypot(y) / middle / 0.85).clamp(1.0, 10.0);
-                    set_option("blob-aspect", gimp_engine::Value::Float((f64::from(aspect) * 100.0).round() / 100.0));
-                    set_option("blob-angle", gimp_engine::Value::Float(y.atan2(x).to_degrees().round() as f64));
+                    latest_move(move || {
+                        set_option("blob-aspect", gimp_engine::Value::Float((f64::from(aspect) * 100.0).round() / 100.0));
+                        set_option("blob-angle", gimp_engine::Value::Float(y.atan2(x).to_degrees().round() as f64));
+                    });
                 }
                 TouchPhase::Move => {}
-                _ => global::<NibDrag>().set(NibDrag(false)),
+                _ => {
+                    flush_move();
+                    global::<NibDrag>().set(NibDrag(false));
+                }
             }
         })
 }
@@ -5102,6 +5166,41 @@ fn beside_numbers(name: &str) -> bool {
     matches!(name, "rate" | "flow") && model().tool_id.as_ref().is_some_and(|t| t.0 == paint::AIRBRUSH)
 }
 
+/// The unit chosen next to a size option (`font-size-unit`); pixels without one.
+fn size_unit(name: &str) -> gimp_engine::Unit {
+    use gimp_engine::Unit;
+    match text_option(&format!("{name}-unit")) {
+        Some(app_core::OptionValue::Choice { current, .. }) => match current.as_str() {
+            "pt" => Unit::Point,
+            "mm" => Unit::Millimeter,
+            "in" => Unit::Inch,
+            _ => Unit::Pixel,
+        },
+        _ => Unit::Pixel,
+    }
+}
+
+/// A size stored in pixels, shown and typed in `unit` through the image resolution (GIMP uses the vertical one).
+fn sized_row(item: ReadSignal<app_core::OptionRow>, unit: gimp_engine::Unit) -> AnyElement {
+    let row = item.get_untracked();
+    let app_core::OptionValue::Float { min, max, .. } = row.value else { return view().into_element() };
+    let ppi = || model().resolution.y;
+    let shown = move |px: f64| round3(unit.from_pixels(px, ppi()));
+    let range = (shown(min), shown(max));
+    let value = move || match item.get().value {
+        app_core::OptionValue::Float { value, .. } => shown(value),
+        _ => range.0,
+    };
+    let set = move |v: f64| set_option(&item.get_untracked().name, gimp_engine::Value::Float(unit.to_pixels(v, ppi())));
+    let suffix = match unit {
+        gimp_engine::Unit::Point => "pt",
+        gimp_engine::Unit::Millimeter => "mm",
+        gimp_engine::Unit::Inch => "in",
+        _ => "px",
+    };
+    panel::slider_row(intern(&row.label), suffix, value, range, range.1, slider_step(range), set).into_element()
+}
+
 /// One option of a tool, in the order of its specs; neighbouring switches share a row. The kinds the guideline has no
 /// layout for (text, response curve) use [`option_widget`].
 fn panel_option(item: ReadSignal<app_core::OptionRow>, index: ReadSignal<usize>) -> AnyElement {
@@ -5119,6 +5218,18 @@ fn panel_option(item: ReadSignal<app_core::OptionRow>, index: ReadSignal<usize>)
             },
         )
         .into_element(),
+        // 文字大小與外框寬度照旁邊的單位顯示。
+        OptionValue::Float { .. } if matches!(&*row.name, "font-size" | "outline-width") => {
+            let name = row.name.to_string();
+            view()
+                .w_full()
+                .child(each(
+                    move || vec![size_unit(&name)],
+                    |u: &gimp_engine::Unit| u.abbreviation(),
+                    move |u: ReadSignal<gimp_engine::Unit>, _: ReadSignal<usize>| sized_row(item, u.get_untracked()),
+                ))
+                .into_element()
+        }
         OptionValue::Float { min, max, slider, .. } => {
             let value = move || match item.get().value {
                 OptionValue::Float { value, .. } => round3(value),
@@ -12393,27 +12504,26 @@ const CURVE_HANDLE: f32 = 4.0;
 
 /// The graph as a picture: the channel's histogram behind (`GimpCurveView` is a `GimpHistogramView`; linear or logarithmic),
 /// the quarter grid, then the selected channel's curve.
-fn curve_picture() -> ImageSrc {
-    let n = CURVE_SIZE as usize;
+fn curve_picture() -> Painter {
+    let side = CURVE_SIZE as f32;
     let editor = global::<CurvesDraft>().get().0;
-    let rgb8 = |c: u32| [(c >> 16) as u8, (c >> 8) as u8, c as u8, 255];
+    let _ = model().histogram_serial;
     let histogram = session().histogram();
     use app_core::HistogramChannel as H;
     let channel = [H::Value, H::Red, H::Green, H::Blue, H::Alpha][editor.channel().min(4)];
     let max = histogram.as_ref().map_or(0.0, |h| h.maximum(channel));
-    let mut px = vec![0u8; n * n * 4];
-    for (i, p) in px.chunks_exact_mut(4).enumerate() {
-        let (x, y) = (i % n, i / n);
-        let on_grid = x % (n / 4) == 0 || y % (n / 4) == 0 || x == n - 1 || y == n - 1;
-        let filled = max > 0.0
-            && histogram.as_ref().is_some_and(|h| {
-                let bin = x * h.len() / n;
-                let v = h.value(channel, bin);
-                // `gimphistogramview.c`:對數刻度畫 log(value) 對 log(max)。
-                let h = if editor.log_scale { if v > 1.0 { v.ln() / max.ln().max(f64::MIN_POSITIVE) } else { 0.0 } } else { v / max };
-                (n - 1 - y) as f64 <= h * (n - 1) as f64
-            });
-        p.copy_from_slice(&rgb8(if on_grid { BORDER() } else if filled { BTN() } else { BG() }));
+    let mut p = curve_grid(side, side);
+    if let Some(h) = histogram.as_ref().filter(|_| max > 0.0) {
+        p = p.fill_color(rgb(BTN()));
+        for x in 0..CURVE_SIZE as usize {
+            let v = h.value(channel, x * h.len() / CURVE_SIZE as usize);
+            // `gimphistogramview.c`:對數刻度畫 log(value) 對 log(max)。
+            let t = if editor.log_scale { if v > 1.0 { v.ln() / max.ln().max(f64::MIN_POSITIVE) } else { 0.0 } } else { v / max };
+            let tall = (t.min(1.0) as f32 * (side - 1.0)).floor() + 1.0;
+            if t > 0.0 {
+                p = p.fill_rect(px(x as f32), px(side - tall), px(1.0), px(tall));
+            }
+        }
     }
     let tint = match editor.channel() {
         1 => CH_RED(),
@@ -12421,21 +12531,54 @@ fn curve_picture() -> ImageSrc {
         3 => CH_BLUE(),
         _ => TEXT(),
     };
-    let samples = editor.samples();
-    let row = |v: f64| (n - 1) - (v.clamp(0.0, 1.0) * (n - 1) as f64).round() as usize;
-    let mut prev = row(samples[0]);
-    for x in 0..n {
-        let cur = row(samples[x * (samples.len() - 1) / (n - 1)]);
-        for y in prev.min(cur)..=prev.max(cur) {
-            px[(y * n + x) * 4..][..4].copy_from_slice(&rgb8(tint));
-        }
-        prev = cur;
-    }
-    ImageSrc::rgba(CURVE_SIZE, CURVE_SIZE, px)
+    curve_line(p, &editor.samples(), side, side, tint)
 }
+
+thread_local! {
+    /// 曲線圖上還沒套用的最後一次拖曳。
+    static LATEST_MOVE: RefCell<Option<Box<dyn FnOnce()>>> = const { RefCell::new(None) };
+}
+
+/// 拖曳事件來得比套用快時只留最新的一個,由畫面的 tick 套用;逐一套用的話,放開後曲線還在慢慢追。
+fn latest_move(f: impl FnOnce() + 'static) {
+    LATEST_MOVE.set(Some(Box::new(f)));
+}
+
+fn flush_move() {
+    let latest = LATEST_MOVE.take();
+    if let Some(f) = latest {
+        f();
+    }
+}
+
+/// 曲線圖的格線(4×4)。直接畫在 `canvas` 上:每次重畫都換 `image` 的話,圖要重新載入才看得到。
+fn curve_grid(w: f32, h: f32) -> Painter {
+    let mut p = Painter::new().fill_color(rgb(BG())).fill_rect(px(0.0), px(0.0), px(w), px(h)).fill_color(rgb(BORDER()));
+    for i in 0..=4 {
+        let at = |side: f32| (i as f32 * side / 4.0).floor().min(side - 1.0);
+        p = p.fill_rect(px(at(w)), px(0.0), px(1.0), px(h)).fill_rect(px(0.0), px(at(h)), px(w), px(1.0));
+    }
+    p
+}
+
+/// 取樣好的曲線,畫滿 `w` × `h`。
+fn curve_line(p: Painter, samples: &[f64], w: f32, h: f32, color: u32) -> Painter {
+    let mut p = p.stroke_color(rgb(color)).line_width(px(1.5)).begin_path();
+    let last = (samples.len() - 1).max(1) as f32;
+    for (i, v) in samples.iter().enumerate() {
+        let (x, y) = (px(i as f32 / last * (w - 1.0) + 0.5), px((1.0 - v.clamp(0.0, 1.0) as f32) * (h - 1.0) + 0.5));
+        p = if i == 0 { p.move_to(x, y) } else { p.line_to(x, y) };
+    }
+    p.stroke()
+}
+
+/// 回應曲線圖的寬度:填滿對話框(扣掉內距與邊框)。高度仍是 [`CURVE_SIZE`]。
+const RESPONSE_W: u32 = (DIALOG_WIDE - 2.0 * PAD - 2.0) as u32;
 
 /// The dialog for one response curve of the brush dynamics: the same points as Curves, applied as they move.
 fn response_curve_dialog() -> impl IntoElement {
+    // 面板要有焦點才收得到方向鍵與 Delete;在圖上按下時把焦點拿過來。
+    let keys = nsh_core::element::element_ref();
     use app_core::curve_editor::{CurveEditor, CurveKey};
     let editor = || global::<ResponseCurve>().get().0.map_or_else(CurveEditor::default, |c| c.2);
     let edit = move |f: &dyn Fn(&mut CurveEditor)| {
@@ -12451,28 +12594,11 @@ fn response_curve_dialog() -> impl IntoElement {
     let to_unit = |e: &nsh_core::TouchEvent| {
         let p = e.points.iter().find(|p| p.changed).or(e.points.first())?;
         let s = CURVE_SIZE as f64;
-        Some((p.location.x.0 as f64 / s, 1.0 - p.location.y.0 as f64 / s))
+        Some((p.location.x.0 as f64 / RESPONSE_W as f64, 1.0 - p.location.y.0 as f64 / s))
     };
     let picture = move || {
-        let n = CURVE_SIZE as usize;
-        let samples = editor().samples();
-        let rgb8 = |c: u32| [(c >> 16) as u8, (c >> 8) as u8, c as u8, 255];
-        let mut pixels = vec![0u8; n * n * 4];
-        for (i, p) in pixels.chunks_exact_mut(4).enumerate() {
-            let (x, y) = (i % n, i / n);
-            let on_grid = x % (n / 4) == 0 || y % (n / 4) == 0 || x == n - 1 || y == n - 1;
-            p.copy_from_slice(&rgb8(if on_grid { BORDER() } else { BG() }));
-        }
-        let row = |v: f64| (n - 1) - (v.clamp(0.0, 1.0) * (n - 1) as f64).round() as usize;
-        let mut previous = row(samples[0]);
-        for x in 0..n {
-            let current = row(samples[x * (samples.len() - 1) / (n - 1)]);
-            for y in previous.min(current)..=previous.max(current) {
-                pixels[(y * n + x) * 4..][..4].copy_from_slice(&rgb8(TEXT()));
-            }
-            previous = current;
-        }
-        ImageSrc::rgba(CURVE_SIZE, CURVE_SIZE, pixels)
+        let (w, h) = (RESPONSE_W as f32, CURVE_SIZE as f32);
+        curve_line(curve_grid(w, h), &editor().samples(), w, h, TEXT())
     };
     let handles = each(
         move || editor().points().iter().enumerate().map(|(i, p)| (i, *p)).collect::<Vec<_>>(),
@@ -12482,7 +12608,7 @@ fn response_curve_dialog() -> impl IntoElement {
                 .absolute()
                 .w(px(CURVE_HANDLE * 2.0))
                 .h(px(CURVE_HANDLE * 2.0))
-                .left(move || px(item.get().1.0 as f32 * CURVE_SIZE as f32 - CURVE_HANDLE))
+                .left(move || px(item.get().1.0 as f32 * RESPONSE_W as f32 - CURVE_HANDLE))
                 .top(move || px((1.0 - item.get().1.1) as f32 * CURVE_SIZE as f32 - CURVE_HANDLE))
                 .border_1()
                 .border_color(rgb(TEXT()))
@@ -12492,24 +12618,36 @@ fn response_curve_dialog() -> impl IntoElement {
     );
     let graph = view()
         .relative()
-        .w(px(CURVE_SIZE as f32))
+        .w(px(RESPONSE_W as f32))
         .h(px(CURVE_SIZE as f32))
         .test_id("response-curve-graph")
-        .child(image(picture).w_full().h_full())
+        .child(canvas(picture).w_full().h_full())
         .child(handles)
         .on_touch(move |e: &nsh_core::TouchEvent| {
             use nsh_core::TouchPhase;
             let Some((x, y)) = to_unit(e) else { return };
             match e.phase {
-                TouchPhase::Start => edit(&|c| c.press(x, y, CURVE_SIZE as f64, e.modifiers.ctrl)),
-                TouchPhase::Move => edit(&|c| c.drag(x, y, e.modifiers.ctrl)),
-                _ => edit(&|c| c.release()),
+                TouchPhase::Start => {
+                    keys.focus();
+                    edit(&|c| c.press(x, y, RESPONSE_W as f64, e.modifiers.ctrl));
+                }
+                TouchPhase::Move => {
+                    let ctrl = e.modifiers.ctrl;
+                    latest_move(move || edit(&|c| c.drag(x, y, ctrl)));
+                }
+                _ => {
+                    flush_move();
+                    edit(&|c| c.release());
+                }
             }
         });
     let content = panel()
         .min_w(px(DIALOG_WIDE))
+        // 沒有焦點的面板收不到按鍵:方向鍵與 Delete 要靠這裡。
+        .focusable(true)
+        .element_ref(&keys)
         .on_key_down(move |e: &nsh_core::KeyEvent| {
-            let key = match e.code.as_ref() {
+            let key = match key_code(e).as_str() {
                 "ArrowLeft" => CurveKey::Left,
                 "ArrowRight" => CurveKey::Right,
                 "ArrowUp" => CurveKey::Up,
@@ -12536,7 +12674,7 @@ fn response_curve_dialog() -> impl IntoElement {
 
 /// The histogram strip of [`DialogSpec::histogram`]: the layer's bins (the channel the dialog picks, Value without one) in
 /// linear scale as `gimphistogramview.c` draws them by default, and the marker parameters as vertical lines.
-fn adjust_histogram(a: &DialogSpec, markers: &'static [&'static str]) -> ImageSrc {
+fn adjust_histogram(a: &DialogSpec, markers: &'static [&'static str]) -> Painter {
     use app_core::HistogramChannel as H;
     const W: usize = 256;
     const HT: usize = 64;
@@ -12563,14 +12701,26 @@ fn adjust_histogram(a: &DialogSpec, markers: &'static [&'static str]) -> ImageSr
         let value = |name: &'static str, default: f64| color_value(a.filter, range_key(a.range(), name), default);
         lines.push(app_core::levels_pick::gamma_position(value("low-input", 0.0), value("high-input", 255.0), value("gamma", 1.0)).round().clamp(0.0, 255.0) as usize);
     }
-    let rgb8 = |c: u32| [(c >> 16) as u8, (c >> 8) as u8, c as u8, 255];
-    let mut px = vec![0u8; W * HT * 4];
-    for (i, p) in px.chunks_exact_mut(4).enumerate() {
-        let (x, y) = (i % W, i / W);
-        let filled = max > 0.0 && histogram.as_ref().is_some_and(|h| (HT - 1 - y) as f64 <= h.value(channel, x * h.len() / W) / max * (HT - 1) as f64);
-        p.copy_from_slice(&rgb8(if lines.contains(&x) { TEXT() } else if filled { BTN() } else { BG() }));
+    // 外框 1 px,畫布是 254 × 62。
+    let mut p = Painter::new()
+        .scale(254.0 / W as f32, 62.0 / HT as f32)
+        .fill_color(rgb(BG()))
+        .fill_rect(px(0.0), px(0.0), px(W as f32), px(HT as f32))
+        .fill_color(rgb(BTN()));
+    if let Some(h) = histogram.as_ref().filter(|_| max > 0.0) {
+        for x in 0..W {
+            let t = h.value(channel, x * h.len() / W) / max;
+            if t > 0.0 {
+                let tall = (t.min(1.0) as f32 * (HT - 1) as f32).floor() + 1.0;
+                p = p.fill_rect(px(x as f32), px(HT as f32 - tall), px(1.0), px(tall));
+            }
+        }
     }
-    ImageSrc::rgba(W as u32, HT as u32, px)
+    p = p.fill_color(rgb(TEXT()));
+    for x in lines.into_iter().filter(|&x| x < W) {
+        p = p.fill_rect(px(x as f32), px(0.0), px(1.0), px(HT as f32));
+    }
+    p
 }
 
 /// Levels' Auto (`levels_stretch_callback`, `gimp_levels_config_stretch`): the Value channel back to its defaults, and each of red,
@@ -12806,8 +12956,18 @@ fn adjust_panel(a: Rc<DialogSpec>) -> View {
                     _ => return,
                 }
                 let start = from.get_untracked();
-                drag.set("low", start.min(bin));
-                drag.set("high", start.max(bin));
+                let to = drag.clone();
+                let apply = move || {
+                    to.set("low", start.min(bin));
+                    to.set("high", start.max(bin));
+                };
+                match e.phase {
+                    TouchPhase::Move => latest_move(apply),
+                    _ => {
+                        flush_move();
+                        apply();
+                    }
+                }
             });
         }
         // Levels: the handles under the histogram (low input, gamma, high input) are dragged on it.
@@ -12820,7 +12980,10 @@ fn adjust_panel(a: Rc<DialogSpec>) -> View {
                 let start = match e.phase {
                     TouchPhase::Start => true,
                     TouchPhase::Move => false,
-                    _ => return,
+                    _ => {
+                        flush_move();
+                        return;
+                    }
                 };
                 let key = |name: &'static str| range_key(drag.range(), name);
                 let value = |name: &'static str, default: f64| color_value(drag.filter, key(name), default);
@@ -12830,18 +12993,27 @@ fn adjust_panel(a: Rc<DialogSpec>) -> View {
                     let nearest = (0..3).min_by(|&i, &j| (at[i] - x).abs().total_cmp(&(at[j] - x).abs()));
                     held.set(nearest.unwrap_or(1));
                 }
-                match held.get_untracked() {
-                    0 => drag.set(key("low-input"), x.round().min(high)),
-                    2 => drag.set(key("high-input"), x.round().max(low)),
-                    _ => {
-                        if let Some(g) = app_core::levels_pick::gamma_at(low, high, x) {
-                            drag.set(key("gamma"), (g * 100.0).round() / 100.0);
+                let (to, grabbed) = (drag.clone(), held.get_untracked());
+                let apply = move || {
+                    let key = |name: &'static str| range_key(to.range(), name);
+                    match grabbed {
+                        0 => to.set(key("low-input"), x.round().min(high)),
+                        2 => to.set(key("high-input"), x.round().max(low)),
+                        _ => {
+                            if let Some(g) = app_core::levels_pick::gamma_at(low, high, x) {
+                                to.set(key("gamma"), (g * 100.0).round() / 100.0);
+                            }
                         }
                     }
+                };
+                if start {
+                    apply();
+                } else {
+                    latest_move(apply);
                 }
             });
         }
-        body = body.child(graph.child(image(move || adjust_histogram(&s, markers)).w_full().h_full()));
+        body = body.child(graph.child(canvas(move || adjust_histogram(&s, markers)).w_full().h_full()));
         // `gimp_threshold_tool_auto_clicked`: Otsu's threshold up to the top.
         if a.filter == "threshold" {
             let auto = a.clone();
@@ -13125,6 +13297,8 @@ fn adjust_entry(spec: DialogSpec) -> Entry {
 /// Colors > Curves…: one graph per channel (press adds or grabs a point, drag moves it, dragging it past a neighbour
 /// removes it; Ctrl keeps it on the curve; arrow keys and Delete act on the selected point).
 fn curves_dialog() -> impl IntoElement {
+    // 面板要有焦點才收得到方向鍵與 Delete;在圖上按下時把焦點拿過來。
+    let keys = nsh_core::element::element_ref();
     use app_core::curve_editor::{CurveKey, CHANNELS};
     let edit = |f: &dyn Fn(&mut app_core::curve_editor::CurveEditor)| {
         let mut d = global::<CurvesDraft>().get();
@@ -13182,7 +13356,7 @@ fn curves_dialog() -> impl IntoElement {
         .w(px(CURVE_SIZE as f32))
         .h(px(CURVE_SIZE as f32))
         .test_id("curve-graph")
-        .child(image(curve_picture_cached).w_full().h_full())
+        .child(canvas(curve_picture).w_full().h_full())
         // Where the colour picked from the image falls (`gimp_curve_view_set_xpos`).
         .child(when(
             || global::<CurvesDraft>().get().0.picked().is_some(),
@@ -13201,15 +13375,26 @@ fn curves_dialog() -> impl IntoElement {
             let pressed = matches!(e.phase, TouchPhase::Start | TouchPhase::Move);
             global::<CurvesCursor>().set(CurvesCursor(pressed.then_some((x, y))));
             match e.phase {
-                TouchPhase::Start => edit(&|d| d.press(x, y, CURVE_SIZE as f64, e.modifiers.ctrl)),
-                TouchPhase::Move => edit(&|d| d.drag(x, y, e.modifiers.ctrl)),
-                _ => edit(&|d| d.release()),
+                TouchPhase::Start => {
+                    keys.focus();
+                    edit(&|d| d.press(x, y, CURVE_SIZE as f64, e.modifiers.ctrl));
+                }
+                TouchPhase::Move => {
+                    let ctrl = e.modifiers.ctrl;
+                    latest_move(move || edit(&|d| d.drag(x, y, ctrl)));
+                }
+                _ => {
+                    flush_move();
+                    edit(&|d| d.release());
+                }
             }
         });
     let content = panel()
         .min_w(px(DIALOG_WIDE))
+        .focusable(true)
+        .element_ref(&keys)
         .on_key_down(move |e: &nsh_core::KeyEvent| {
-            let key = match e.code.as_ref() {
+            let key = match key_code(e).as_str() {
                 "ArrowLeft" => CurveKey::Left,
                 "ArrowRight" => CurveKey::Right,
                 "ArrowUp" => CurveKey::Up,
@@ -13266,23 +13451,6 @@ fn curves_dialog() -> impl IntoElement {
     preview_overlay(|| global::<CurvesOpen>().get().0 && !global::<CurvesPick>().get().0, "Curves", close, content)
 }
 
-thread_local! {
-    /// The graph's picture with the editor state it was drawn for.
-    static CURVE_SRC: RefCell<Option<((usize, u64, u64), ImageSrc)>> = const { RefCell::new(None) };
-}
-
-fn curve_picture_cached() -> ImageSrc {
-    let e = global::<CurvesDraft>().get().0;
-    let _ = model().histogram_serial;
-    let key = (e.channel(), e.serial, model().histogram_serial);
-    CURVE_SRC.with(|c| {
-        let mut c = c.borrow_mut();
-        if c.as_ref().is_none_or(|(k, _)| *k != key) {
-            *c = Some((key, curve_picture()));
-        }
-        c.as_ref().map(|(_, s)| s.clone()).expect("just set")
-    })
-}
 
 fn display_dialog() -> impl IntoElement {
     use gimp_engine::RenderingIntent as I;
@@ -16309,6 +16477,7 @@ pub fn App() -> impl IntoElement {
     {
         let (scenario, start) = (scenario.clone(), start.clone());
         set_interval(Duration::from_millis(8), move || {
+            flush_move();
             refresh_model();
             let Some(t0) = start.get() else { return };
             let mut guard = scenario.borrow_mut();

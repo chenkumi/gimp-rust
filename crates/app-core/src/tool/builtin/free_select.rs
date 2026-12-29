@@ -29,7 +29,7 @@
 //! - Vertex moves use the similarity fit as read from the function name; the exact `fit_segment` was not compared.
 
 use gimp_engine::command::{SelectionOp, SelectionShape};
-use gimp_engine::Command;
+use gimp_engine::{Command, Value};
 
 use super::options::free_select_options;
 use super::select::op_from_mods;
@@ -312,6 +312,17 @@ impl Tool for FreeSelectTool {
             return ToolOutput::none();
         }
         self.cleared()
+    }
+
+    fn option_changed(&mut self, name: &str, _: &Value, env: &ToolEnv) -> ToolOutput {
+        // `gimp_free_select_tool_options_notify`:閉合後可調整中的選取照新選項重做。
+        if matches!(name, "antialias" | "feather" | "feather-radius") && !self.pending {
+            if let Some(l) = &mut self.live {
+                l.points.clear();
+                return ToolOutput { actions: self.apply(env), ..Default::default() };
+            }
+        }
+        ToolOutput::none()
     }
 
     fn refresh(&mut self, env: &ToolEnv) -> ToolOutput {

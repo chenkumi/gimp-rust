@@ -162,6 +162,13 @@ impl Tool for CageTool {
         ToolOutput { actions, overlay: Some(self.overlay()), cursor: Some(CursorHint::Crosshair), ..Default::default() }
     }
 
+    fn option_changed(&mut self, name: &str, _: &Value, env: &ToolEnv) -> ToolOutput {
+        if name == "fill-plain-color" && self.pending.as_ref().is_some_and(|p| p.deformed) {
+            return ToolOutput { actions: self.preview(env), ..Default::default() };
+        }
+        ToolOutput::none()
+    }
+
     fn pending(&self, _env: &ToolEnv) -> bool {
         self.pending.is_some()
     }

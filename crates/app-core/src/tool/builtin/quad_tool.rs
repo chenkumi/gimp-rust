@@ -959,6 +959,12 @@ impl Tool for QuadTool {
             let shown = self.state.clone();
             return shown.map_or_else(ToolOutput::none, |s| self.shown(&s));
         }
+        if name == "interpolation" {
+            let Some(s) = self.state.as_mut() else { return ToolOutput::none() };
+            s.base.interpolation = interpolation(env);
+            let shown = s.clone();
+            return self.shown(&shown);
+        }
         let Some(s) = self.state.as_mut().filter(|_| matches!(name, "rotation-order" | "pivot")) else { return ToolOutput::none() };
         s.set_three(s.three_for(env));
         let shown = s.clone();

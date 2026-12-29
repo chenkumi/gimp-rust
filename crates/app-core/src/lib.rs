@@ -2574,7 +2574,8 @@ impl Session {
                         .collect()
                 })
                 .unwrap_or_default();
-            let running = if h.busy() { None } else { h.executor().running().map(|r| r.label) };
+            // 只在指標按著(筆劃、拖曳)時隱藏;前景選取顯示遮罩期間一直是 busy,計算進度要看得到。
+            let running = if h.is_pressed() { None } else { h.executor().running().map(|r| r.label) };
             let size = opts.as_ref().and_then(|o| o.float("size")).map(|f| f as f32);
             let opacity = opts.as_ref().and_then(|o| o.float("opacity")).map(|f| f as f32);
             let tip = opts.as_ref().and_then(|o| Some((o.float("hardness")? as f32, o.float("spacing")? as f32, matches!(o.get("incremental"), Some(Value::Bool(true))), matches!(o.get("lock-to-view"), Some(Value::Bool(true))))));
@@ -4914,6 +4915,8 @@ impl Session {
             Intent::CancelTask => {
                 if let Some(id) = *s.task.lock().unwrap() {
                     s.engine.cancel(id);
+                } else {
+                    self.host().cancel_running();
                 }
             }
             Intent::SetSimulation { profile, intent, black_point_compensation } => sync(Command::SetSimulation { doc, profile, intent, black_point_compensation }),

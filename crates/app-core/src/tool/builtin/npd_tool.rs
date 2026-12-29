@@ -190,6 +190,12 @@ impl Tool for NpdTool {
         ToolOutput { actions, overlay: Some(self.overlay(env)), cursor: Some(CursorHint::Crosshair), ..Default::default() }
     }
 
+    fn option_changed(&mut self, name: &str, _: &Value, env: &ToolEnv) -> ToolOutput {
+        // 網格大小只在開始時讀取(GIMP 在變形進行中停用該欄位)。
+        let shown = name == "mesh-visible" && self.pending.is_some();
+        ToolOutput { overlay: shown.then(|| self.overlay(env)), ..Default::default() }
+    }
+
     fn pending(&self, _env: &ToolEnv) -> bool {
         self.pending.is_some()
     }

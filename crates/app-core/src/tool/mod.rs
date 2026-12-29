@@ -230,6 +230,11 @@ pub trait Tool: Send {
         ToolOutput::none()
     }
 
+    /// Gives up the command being computed, keeping what the user has drawn (the Cancel button).
+    fn cancel_running(&mut self, _env: &ToolEnv) -> ToolOutput {
+        ToolOutput::none()
+    }
+
     /// Notifications from the session (results, failures, document changes).
     fn event(&mut self, _e: &ToolEvent, _env: &ToolEnv) -> ToolOutput {
         ToolOutput::none()

@@ -263,6 +263,14 @@ impl Tool for ForegroundTool {
         self.previewing
     }
 
+    fn cancel_running(&mut self, env: &ToolEnv) -> ToolOutput {
+        // 只放棄算到一半的遮罩;外框與筆劃留著,按 Enter 可以重算。
+        if env.in_flight > 0 && std::mem::take(&mut self.previewing) {
+            return ToolOutput::action(Action::AbortTransaction);
+        }
+        ToolOutput::none()
+    }
+
     fn control(&mut self, action: ControlAction, reason: ControlReason, env: &ToolEnv) -> ToolOutput {
         // A failed command already rolled the transaction back.
         if reason == ControlReason::ExecutionFailed {

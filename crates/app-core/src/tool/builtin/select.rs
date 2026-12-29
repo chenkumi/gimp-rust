@@ -354,7 +354,8 @@ impl ShapeSelectTool {
             return Vec::new();
         }
         // 上一個命令沒有留下復原步驟(選取沒有變)時不可以 Undo,否則會退掉使用者之前的操作。
-        if e.revision.is_none() {
+        // 命令還在做的時候版本本來就沒變,它的復原步驟仍算自己的。
+        if e.revision.is_none() && env.in_flight == 0 {
             e.own_step &= env.revision != e.sent_at;
         }
         let undo = e.own_step.then_some(Action::Undo);
@@ -479,7 +480,17 @@ impl Tool for ShapeSelectTool {
     }
 
     /// Highlight and guides are drawn with the handles: show a changed option at once.
-    fn option_changed(&mut self, _: &str, _: &Value, env: &ToolEnv) -> ToolOutput {
+    fn option_changed(&mut self, name: &str, _: &Value, env: &ToolEnv) -> ToolOutput {
+        // `gimp_rectangle_select_tool_options_notify`:這些選項改了,可調整中的選取要重做。
+        if matches!(name, "antialias" | "feather" | "feather-radius" | "round-corners" | "corner-radius") && self.drag.is_none() && self.adjust.is_none() {
+            if let Some(e) = &mut self.editable {
+                let sides = e.sides;
+                // 清掉記錄的邊,`replace_step` 才不會當成沒有變化。
+                e.sides = [0; 4];
+                let actions = self.replace_step(env, env.image_per_screen, sides);
+                return ToolOutput { actions, ..Default::default() };
+            }
+        }
         let shown = !self.pending && self.drag.is_none() && self.editable.as_ref().is_some_and(|e| e.revision.is_some());
         ToolOutput { overlay: shown.then(|| self.frame_overlay(env)), ..Default::default() }
     }

@@ -76,40 +76,27 @@ pub fn rgb_to_hsv([r, g, b]: [f64; 3]) -> [f64; 3] {
     [(h / 6.0 + 1.0).fract(), d / max, max]
 }
 
-/// 色輪的圖(RGBA,邊長 `size`):色相環,裡面是目前色相的 S/V 三角形(RGB 在三個頂點之間線性內插),
-/// 並在兩個標記處畫小圈。
-pub fn wheel_image(size: u32, [hue, sat, val]: [f64; 3]) -> Vec<u8> {
+/// 色相環的圖(RGBA,邊長 `size`),裡面透明。不隨顏色改變;三角形與標記由前端另外畫。
+pub fn ring_image(size: u32) -> Vec<u8> {
     let n = f64::from(size);
-    let (c, inner, outer) = radii(n);
-    let [h, s, v] = triangle(n, hue);
-    let det = (s.1 - v.1) * (h.0 - v.0) + (v.0 - s.0) * (h.1 - v.1);
-    let pure = hsv_to_rgb(hue, 1.0, 1.0);
     let byte = |x: f64| (x.clamp(0.0, 1.0) * 255.0).round() as u8;
-    let ring_mark = {
-        let (a, r) = (hue * TAU, (inner + outer) / 2.0);
-        (c + a.cos() * r, c - a.sin() * r)
-    };
-    let sv_mark = (s.0 + (v.0 - s.0) * val + (h.0 - v.0) * val * sat, s.1 + (v.1 - s.1) * val + (h.1 - v.1) * val * sat);
     let mut out = vec![0u8; (size * size * 4) as usize];
     for (i, px) in out.chunks_exact_mut(4).enumerate() {
         let (x, y) = ((i as u32 % size) as f64 + 0.5, (i as u32 / size) as f64 + 0.5);
-        let mark = [ring_mark, sv_mark].iter().any(|m| ((x - m.0).hypot(y - m.1) - 4.0).abs() < 0.8);
-        let rgb = if mark {
-            Some(if val > 0.5 && !in_ring(n, x, y) { [0.0; 3] } else { [1.0; 3] })
-        } else if in_ring(n, x, y) {
-            Some(hsv_to_rgb(hue_at(n, x, y), 1.0, 1.0))
-        } else {
-            // 重心座標:純色、黑、白。
-            let a = ((s.1 - v.1) * (x - v.0) + (v.0 - s.0) * (y - v.1)) / det;
-            let b = ((v.1 - h.1) * (x - v.0) + (h.0 - v.0) * (y - v.1)) / det;
-            let w = 1.0 - a - b;
-            (a >= 0.0 && b >= 0.0 && w >= 0.0).then(|| pure.map(|p| p * a + w))
-        };
-        if let Some(rgb) = rgb {
+        if in_ring(n, x, y) {
+            let rgb = hsv_to_rgb(hue_at(n, x, y), 1.0, 1.0);
             px.copy_from_slice(&[byte(rgb[0]), byte(rgb[1]), byte(rgb[2]), 255]);
         }
     }
     out
+}
+
+/// 色相環上與三角形裡的兩個標記位置。
+pub fn marks(size: f64, [hue, sat, val]: [f64; 3]) -> [P; 2] {
+    let (c, inner, outer) = radii(size);
+    let [h, s, v] = triangle(size, hue);
+    let (a, r) = (hue * TAU, (inner + outer) / 2.0);
+    [(c + a.cos() * r, c - a.sin() * r), (s.0 + (v.0 - s.0) * val + (h.0 - v.0) * val * sat, s.1 + (v.1 - s.1) * val + (h.1 - v.1) * val * sat)]
 }
 
 /// `calc`:水彩盤在 `(x, y)`(各 0..1)的一個通道,`angle` 是 0 / 120 / 240(紅 / 綠 / 藍)。值域約 0..256。

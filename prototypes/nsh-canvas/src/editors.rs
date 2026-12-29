@@ -49,12 +49,13 @@ impl Default for MapTool {
 struct Backdrop {
     w: u32,
     h: u32,
-    rgba: Vec<u8>,
+    /// 底圖的圖;開啟時做一次。
+    picture: Option<ImageSrc>,
     scale: f32,
 }
 
 thread_local! {
-    static BACKDROP: RefCell<Backdrop> = const { RefCell::new(Backdrop { w: 1, h: 1, rgba: Vec::new(), scale: 1.0 }) };
+    static BACKDROP: RefCell<Backdrop> = const { RefCell::new(Backdrop { w: 1, h: 1, picture: None, scale: 1.0 }) };
     static FIGURE: RefCell<Figure> = RefCell::new(Figure::default());
     static MAP: RefCell<(usize, ImageMap)> = RefCell::new((0, ImageMap::default()));
 }
@@ -73,7 +74,7 @@ fn open(which: u8) {
     }
     match session().editor_backdrop(BOARD) {
         Ok((w, h, rgba, scale)) => {
-            BACKDROP.set(Backdrop { w, h, rgba, scale });
+            BACKDROP.set(Backdrop { w, h, picture: Some(backdrop_picture(w, h, rgba)), scale });
             global::<EditorOpen>().set(EditorOpen(which));
             changed();
         }
@@ -98,126 +99,123 @@ pub(super) fn open_image_map() {
 }
 
 // ───── 預覽的繪製 ─────
+//
+// 底圖開啟時做成一張圖,之後不換(換圖要重新載入,拖曳時會看不到);圖形畫在它上面的 `canvas`。
 
-fn dot(rgba: &mut [u8], w: u32, h: u32, x: i32, y: i32, c: [u8; 3]) {
-    if x >= 0 && y >= 0 && (x as u32) < w && (y as u32) < h {
-        let at = ((y as u32 * w + x as u32) * 4) as usize;
-        rgba[at..at + 4].copy_from_slice(&[c[0], c[1], c[2], 255]);
+/// 底圖墊上透明格子。
+fn backdrop_picture(w: u32, h: u32, mut rgba: Vec<u8>) -> ImageSrc {
+    rgba.resize((w * h * 4) as usize, 0);
+    over_checks(&mut rgba, w, &renderer::checks_of(global::<Checks>().get_untracked().0, 0, check_rgb(global::<CheckColors>().get_untracked().0)));
+    ImageSrc::rgba(w, h, rgba)
+}
+
+fn path(mut p: Painter, points: &[(f32, f32)], closed: bool) -> Painter {
+    p = p.begin_path();
+    for (i, &(x, y)) in points.iter().enumerate() {
+        let (x, y) = (px(x + 0.5), px(y + 0.5));
+        p = if i == 0 { p.move_to(x, y) } else { p.line_to(x, y) };
     }
+    if closed { p.close_path() } else { p }
 }
 
-fn line(rgba: &mut [u8], w: u32, h: u32, a: (f32, f32), b: (f32, f32), thick: f32, c: [u8; 3]) {
-    let steps = (b.0 - a.0).abs().max((b.1 - a.1).abs()).ceil().clamp(1.0, 4096.0) as i32;
-    let r = (thick / 2.0).clamp(0.0, 64.0) as i32;
-    for i in 0..=steps {
-        let t = i as f32 / steps as f32;
-        let (x, y) = ((a.0 + (b.0 - a.0) * t) as i32, (a.1 + (b.1 - a.1) * t) as i32);
-        for dy in -r..=r {
-            for dx in -r..=r {
-                dot(rgba, w, h, x + dx, y + dy, c);
-            }
-        }
+fn polyline(p: Painter, points: &[(f32, f32)], closed: bool, thick: f32, c: u32) -> Painter {
+    if points.len() < 2 {
+        return p;
     }
+    path(p.stroke_color(rgb(c)).line_width(px(thick.max(1.0))), points, closed).stroke()
 }
 
-fn polyline(rgba: &mut [u8], w: u32, h: u32, points: &[(f32, f32)], closed: bool, thick: f32, c: [u8; 3]) {
-    let n = points.len();
-    for i in 0..n.saturating_sub(usize::from(!closed)) {
-        line(rgba, w, h, points[i], points[(i + 1) % n], thick, c);
-    }
+fn handle(p: Painter, at: (f32, f32), c: u32) -> Painter {
+    p.fill_color(rgb(c)).fill_rect(px(at.0.floor() - 3.0), px(at.1.floor() - 3.0), px(7.0), px(7.0))
 }
 
-fn fill(rgba: &mut [u8], w: u32, h: u32, points: &[(f32, f32)], c: [u8; 3]) {
-    for y in 0..h {
-        let fy = y as f32 + 0.5;
-        let mut xs: Vec<f32> = (0..points.len())
-            .filter_map(|i| {
-                let (a, b) = (points[i], points[(i + 1) % points.len()]);
-                ((a.1 > fy) != (b.1 > fy)).then(|| a.0 + (fy - a.1) / (b.1 - a.1) * (b.0 - a.0))
-            })
-            .collect();
-        xs.sort_by(f32::total_cmp);
-        for span in xs.chunks_exact(2) {
-            for x in (span[0].round() as i32).max(0)..(span[1].round() as i32).min(w as i32) {
-                dot(rgba, w, h, x, y as i32, c);
-            }
-        }
-    }
+fn color_u32(c: gimp_engine::Rgba) -> u32 {
+    let [r, g, b] = [c.r, c.g, c.b].map(|v| (v.clamp(0.0, 1.0) * 255.0).round() as u32);
+    r << 16 | g << 8 | b
 }
 
-fn handle(rgba: &mut [u8], w: u32, h: u32, at: (f32, f32), c: [u8; 3]) {
-    for dy in -3..=3 {
-        for dx in -3..=3 {
-            dot(rgba, w, h, at.0 as i32 + dx, at.1 as i32 + dy, c);
-        }
-    }
-}
+const SELECTED: u32 = 0xff8000;
+const OUTLINE: u32 = 0x00a0ff;
 
-fn bytes(c: gimp_engine::Rgba) -> [u8; 3] {
-    [c.r, c.g, c.b].map(|v| (v.clamp(0.0, 1.0) * 255.0).round() as u8)
-}
-
-const SELECTED: [u8; 3] = [255, 128, 0];
-const OUTLINE: [u8; 3] = [0, 160, 255];
-
-fn preview(which: u8) -> ImageSrc {
-    BACKDROP.with_borrow(|b| {
-        let (w, h, k) = (b.w, b.h, b.scale);
-        let mut out = b.rgba.clone();
-        out.resize((w * h * 4) as usize, 0);
-        over_checks(&mut out, w, &renderer::checks_of(global::<Checks>().get_untracked().0, 0, check_rgb(global::<CheckColors>().get_untracked().0)));
-        let scaled = |p: &[(f32, f32)]| p.iter().map(|p| (p.0 * k, p.1 * k)).collect::<Vec<_>>();
-        if which == 1 {
-            FIGURE.with_borrow(|f| {
-                for (i, o) in f.objects.iter().enumerate() {
-                    let (points, closed) = o.outline();
-                    let points = scaled(&points);
-                    if let Some(c) = o.style.fill.filter(|_| points.len() > 2) {
-                        fill(&mut out, w, h, &points, bytes(c));
-                    }
-                    if let Some(c) = o.style.stroke {
-                        polyline(&mut out, w, h, &points, closed, o.style.width * k, bytes(c));
-                    }
-                    if f.selected == Some(i) {
-                        polyline(&mut out, w, h, &points, closed, 0.0, SELECTED);
-                        o.points.iter().for_each(|&p| handle(&mut out, w, h, (p.0 as f32 * k, p.1 as f32 * k), SELECTED));
+fn shapes(which: u8) -> Painter {
+    let k = BACKDROP.with_borrow(|b| b.scale);
+    let scaled = |p: &[(f32, f32)]| p.iter().map(|p| (p.0 * k, p.1 * k)).collect::<Vec<_>>();
+    let mut p = Painter::new();
+    if which == 1 {
+        FIGURE.with_borrow(|f| {
+            for (i, o) in f.objects.iter().enumerate() {
+                let (points, closed) = o.outline();
+                let points = scaled(&points);
+                if let Some(c) = o.style.fill.filter(|_| points.len() > 2) {
+                    p = path(std::mem::take(&mut p).fill_color(rgb(color_u32(c))), &points, true).fill_with(nsh_core::canvas::FillRule::EvenOdd);
+                }
+                if let Some(c) = o.style.stroke {
+                    p = polyline(std::mem::take(&mut p), &points, closed, o.style.width * k, color_u32(c));
+                }
+                if f.selected == Some(i) {
+                    p = polyline(std::mem::take(&mut p), &points, closed, 1.0, SELECTED);
+                    for &q in &o.points {
+                        p = handle(std::mem::take(&mut p), (q.0 as f32 * k, q.1 as f32 * k), SELECTED);
                     }
                 }
-            });
-        } else {
-            MAP.with_borrow(|(_, m)| {
-                for (i, a) in m.areas.iter().enumerate() {
-                    let color = if m.selected == Some(i) { SELECTED } else { OUTLINE };
-                    let closed = !(m.creating && i + 1 == m.areas.len());
-                    polyline(&mut out, w, h, &scaled(&a.shape.outline()), closed, 1.0, color);
-                    if m.selected == Some(i) {
-                        a.shape.handles().iter().for_each(|&p| handle(&mut out, w, h, (p.0 as f32 * k, p.1 as f32 * k), color));
+            }
+        });
+    } else {
+        MAP.with_borrow(|(_, m)| {
+            for (i, a) in m.areas.iter().enumerate() {
+                let color = if m.selected == Some(i) { SELECTED } else { OUTLINE };
+                let closed = !(m.creating && i + 1 == m.areas.len());
+                p = polyline(std::mem::take(&mut p), &scaled(&a.shape.outline()), closed, 1.0, color);
+                if m.selected == Some(i) {
+                    for q in a.shape.handles() {
+                        p = handle(std::mem::take(&mut p), (q.0 as f32 * k, q.1 as f32 * k), color);
                     }
                 }
-            });
-        }
-        ImageSrc::rgba(w, h, out)
-    })
+            }
+        });
+    }
+    p
 }
 
 /// 可拖曳的預覽;`on` 收 (階段, 影像座標, 抓取距離)。
 fn board(which: u8, on: impl Fn(nsh_core::TouchPhase, (i32, i32), f32) + 'static) -> impl IntoElement {
     let (w, h) = BACKDROP.with_borrow(|b| (b.w as f32, b.h as f32));
+    let on = Rc::new(on);
     view()
         .w(px(w))
         .h(px(h))
         .test_id("editor-board")
+        .relative()
         .child(image(move || {
-            let _ = global::<EditorRev>().get();
-            preview(which)
+            let _ = global::<EditorOpen>().get();
+            BACKDROP.with_borrow(|b| b.picture.clone()).unwrap_or_else(|| ImageSrc::rgba(1, 1, vec![0; 4]))
         })
+        .w_full()
+        .h_full())
+        .child(canvas(move || {
+            let _ = global::<EditorRev>().get();
+            shapes(which)
+        })
+        .absolute()
+        .top_0()
+        .left_0()
         .w_full()
         .h_full())
         .on_touch(move |e: &nsh_core::TouchEvent| {
             let Some(p) = e.points.iter().find(|p| p.changed).or(e.points.first()) else { return };
             let k = BACKDROP.with_borrow(|b| b.scale);
-            on(e.phase, ((p.location.x.0 / k).round() as i32, (p.location.y.0 / k).round() as i32), 6.0 / k);
-            changed();
+            let (on, phase, at) = (on.clone(), e.phase, ((p.location.x.0 / k).round() as i32, (p.location.y.0 / k).round() as i32));
+            let apply = move || {
+                on(phase, at, 6.0 / k);
+                changed();
+            };
+            // 拖曳中只套用最新的位置(見 `latest_move`)。
+            if phase == nsh_core::TouchPhase::Move {
+                latest_move(apply);
+            } else {
+                flush_move();
+                apply();
+            }
         })
 }
 

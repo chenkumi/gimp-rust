@@ -226,6 +226,16 @@ impl ToolHost {
         self.active.as_ref().is_some_and(|a| a.tool.busy())
     }
 
+    /// Whether a pointer is down.
+    pub fn is_pressed(&self) -> bool {
+        self.synth.is_pressed()
+    }
+
+    /// The Cancel button for a command of the active tool.
+    pub fn cancel_running(&mut self) {
+        self.call(|t, env| t.cancel_running(env));
+    }
+
     /// Leaves the host without a tool (the old tool gets `Commit` then `Halt`).
     pub fn clear_tool(&mut self) {
         if self.active.is_none() {
