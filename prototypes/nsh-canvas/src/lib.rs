@@ -3209,17 +3209,10 @@ fn publish_rubber() {
 /// One typed value of the pending operation: a label and a number field.
 fn field_widget(item: ReadSignal<app_core::tool::ToolField>, _index: ReadSignal<usize>) -> impl IntoElement {
     let now = item.get_untracked();
-    view()
-        .flex_row()
-        .items_center()
-        .gap(px(GAP))
-        .child(text(move || item.get().label.to_owned()).text_color(rgb(TEXT())))
-        .child(
-            named_number_field_h(Some(now.label.to_string().into()), FIELD_L, PANEL_H, move || Some(round3(item.get().value)), Some(now.min), Some(now.max), move |v| {
-                session().set_tool_field(item.get_untracked().name, v);
-                refresh_model();
-            }),
-        )
+    panel::number_row(now.label, "", move || round3(item.get().value), (now.min, now.max), move |v| {
+        session().set_tool_field(item.get_untracked().name, v);
+        refresh_model();
+    })
 }
 
 /// The rotation centre as one of nine places on the frame (GIMP's pivot selector).
@@ -3280,10 +3273,8 @@ fn pending_bar() -> impl IntoElement {
 /// The pending operation's values.
 fn pending_fields() -> impl IntoElement {
     view()
-        .flex_row()
-        .flex_wrap()
-        .items_center()
-        .gap(px(GAP))
+        .flex_col()
+        .gap(px(PANEL_GAP))
         .child(each(|| global::<Fields>().get().0, |f: &app_core::tool::ToolField| f.name, field_widget))
         .child(when(|| global::<Fields>().get().0.iter().any(|f| f.name == "center-x"), pivot_selector))
         .child(when(
@@ -4460,9 +4451,23 @@ fn info_window() -> impl IntoElement {
                 .justify_between()
                 .gap(px(GAP))
                 .child(text(move || item.get().0).text_color(rgb(MUTED())))
-                .child(text(move || item.get().1).text_color(rgb(TEXT())))
+                .child(if is_user_name(&item.get_untracked()) {
+                    raw_text(move || item.get().1).text_color(rgb(TEXT())).into_element()
+                } else {
+                    text(move || item.get().1).text_color(rgb(TEXT())).into_element()
+                })
         },
     ))
+}
+
+/// 資訊列的值是不是使用者取的名稱(對齊工具列出的圖層與路徑)。
+fn is_user_name((label, value): &(String, String)) -> bool {
+    match label.as_str() {
+        "Layers" => true,
+        "Also" => !value.contains("guide(s)"),
+        "Reference" => !value.starts_with("Click") && !value.contains(" guide at "),
+        _ => false,
+    }
 }
 
 /// The panel of the active tool: Color and Settings tabs for a tool that paints, else just its settings.
@@ -5819,16 +5824,11 @@ fn color_type_dropdown(label: &'static str, side: &'static str) -> impl IntoElem
 }
 
 fn zoom_controls() -> impl IntoElement {
-    let step = |label: &'static str, action: ViewAction| {
-        control!(button(), || BTN())
-            .on_press(move || apply_view_action(action))
-            .child(text(move || label.to_string()).text_color(rgb(TEXT())))
-    };
+    let step = |label: &'static str, action: ViewAction| panel::panel_chip(move || label.to_owned(), || false, move || apply_view_action(action));
     view()
         .flex_row()
-        .items_center()
-        .gap(px(GAP))
-        .child(view().w(px(1.0)).h(px(20.0)).mx(px(8.0)).bg(rgb(BTN())))
+        .justify_end()
+        .gap(px(PANEL_GAP))
         .child(step("+", ViewAction::Step { out: false }))
         .child(step("−", ViewAction::Step { out: true }))
         .child(step("100%", ViewAction::ActualSize))

@@ -70,6 +70,10 @@ impl ToolOptionSpec {
                 Some((lo, hi)) => Value::Float(f.clamp(lo, hi)),
                 None => value.clone(),
             },
+            (ParamType::Int, Value::Float(f)) => {
+                let i = f.round() as i64;
+                Value::Int(self.param.range.map_or(i, |(lo, hi)| i.clamp(lo as i64, hi as i64)))
+            }
             (ParamType::Float, Value::Int(i)) => {
                 let f = *i as f64;
                 Value::Float(self.param.range.map_or(f, |(lo, hi)| f.clamp(lo, hi)))

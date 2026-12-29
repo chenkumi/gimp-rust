@@ -2544,6 +2544,12 @@ impl Session {
                                     let d = match &p.default { Some(Value::Float(f)) => Some(*f), _ => None };
                                     OptionValue::Float { value: vals.float(&p.name).or(d)?, min, max, slider: matches!(sp.widget, tool::OptionWidget::Slider) }
                                 }
+                                // 整數型和小數型用同一種控制項;寫回時 `ToolOptionSpec::coerce` 會取整。
+                                gimp_engine::extension::ParamType::Int => {
+                                    let (min, max) = p.range?;
+                                    let d = match &p.default { Some(Value::Int(i)) => Some(*i), _ => None };
+                                    OptionValue::Float { value: vals.int(&p.name).or(d)? as f64, min, max, slider: matches!(sp.widget, tool::OptionWidget::Slider) }
+                                }
                                 gimp_engine::extension::ParamType::Color => match vals.get(&p.name).or(p.default.as_ref())? {
                                     Value::Color(c) => OptionValue::Color(*c),
                                     _ => return None,
