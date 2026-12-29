@@ -233,7 +233,34 @@ pub(crate) fn icon_toggle(glyph: &'static str, name: &'static str, active: impl 
         .bg(move || rgb(if bg() { BTN_ON() } else { BTN() }))
         .focus_visible(|s| s.border_color(rgb(TEXT())))
         .on_press(press)
-        .child(view().text_color(move || rgb(fg_on(fg()))).child(crate::ui::icon_fg(glyph, 16.0, || false)))
+        .child(crate::ui::icon_fg(glyph, 16.0, fg))
+}
+
+/// 一組連在一起的圖示按鈕,幾個裡選一個:(圖示, 名稱, 是否選中, 按下)。
+pub(crate) fn icon_segments(name: &'static str, options: Vec<(&'static str, &'static str, Box<dyn Fn() -> bool>, Box<dyn Fn()>)>) -> impl IntoElement {
+    let mut group = nsh_base::radio_group().accessibility_label(tr(name)).flex_row();
+    for (glyph, label, on, press) in options {
+        let on: std::rc::Rc<dyn Fn() -> bool> = on.into();
+        let (bg, fg) = (on.clone(), on.clone());
+        group = group.child(
+            nsh_base::radio()
+                .checked(move || on())
+                .on_change(move |_: &bool| press())
+                .accessibility_label(tr(label))
+                .tooltip(crate::ui::hint(move || label.into()))
+                .w(px(PANEL_H))
+                .h(px(PANEL_H))
+                .flex_row()
+                .items_center()
+                .justify_center()
+                .border_1()
+                .border_color(rgb(BORDER()))
+                .bg(move || rgb(if bg() { BTN_ON() } else { BTN() }))
+                .focus_visible(|s| s.border_color(rgb(TEXT())))
+                .child(crate::ui::icon_fg(glyph, 16.0, move || fg())),
+        );
+    }
+    group
 }
 
 /// 停駐面板的內容區。

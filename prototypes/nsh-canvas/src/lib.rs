@@ -4073,9 +4073,7 @@ fn text_quick_bar() -> impl IntoElement {
                 // Font, size and alignment of the whole layer, the Text tool's own options.
                 .child(quick_font())
                 .child(named_number_field_h(Some("Font size".into()), FIELD_S, PANEL_H, || text_option_float("font-size"), Some(1.0), Some(8192.0), |v| set_text_option("font-size", gimp_engine::Value::Float(v))))
-                .child(quick_align("Left", "left"))
-                .child(quick_align("Center", "center"))
-                .child(quick_align("Right", "right"))
+                .child(quick_align())
         },
     )
 }
@@ -4097,12 +4095,17 @@ fn set_text_option(name: &str, value: gimp_engine::Value) {
     focus_text_field(None);
 }
 
-fn quick_align(label: &'static str, value: &'static str) -> impl IntoElement {
-    panel::panel_chip(
-        move || label.into(),
-        move || matches!(text_option("justify"), Some(app_core::OptionValue::Choice { current, .. }) if current == value),
-        move || set_text_option("justify", gimp_engine::Value::String(value.into())),
-    )
+/// 文字對齊(浮動列與工具面板共用):一組三顆圖示按鈕。
+fn quick_align() -> impl IntoElement {
+    let options = [("justify-left", "Left", "left"), ("justify-center", "Center", "center"), ("justify-right", "Right", "right")]
+        .into_iter()
+        .map(|(glyph, label, value)| {
+            let on: Box<dyn Fn() -> bool> = Box::new(move || matches!(text_option("justify"), Some(app_core::OptionValue::Choice { current, .. }) if current == value));
+            let press: Box<dyn Fn()> = Box::new(move || set_text_option("justify", gimp_engine::Value::String(value.into())));
+            (glyph, label, on, press)
+        })
+        .collect();
+    panel::icon_segments("Justify", options)
 }
 
 fn quick_font() -> impl IntoElement {
@@ -5123,6 +5126,8 @@ fn panel_option(item: ReadSignal<app_core::OptionRow>, index: ReadSignal<usize>)
             };
             view().w_full().child(field).into_element()
         }
+        // 文字對齊:和浮動列用同一組圖示按鈕。
+        OptionValue::Choice { .. } if row.name == "justify" => view().w_full().flex_col().gap(px(PANEL_TITLE_GAP)).child(text(move || label).text_color(rgb(MUTED()))).child(quick_align()).into_element(),
         OptionValue::Choice { ref choices, .. } => {
             let current = move || match item.get().value {
                 OptionValue::Choice { current, choices } => choices.into_iter().find(|c| c.0 == current).map(|c| c.1).unwrap_or_default(),
