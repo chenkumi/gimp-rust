@@ -123,3 +123,22 @@ fn curves_arguments_load_back_into_the_editor() {
     b.load(&args);
     assert_eq!(b.args(), a.args());
 }
+
+#[test]
+fn an_adjustment_layer_changes_what_is_below_and_is_one_undo_step() {
+    use gimp_engine::{command::SelectionShape, Command, Engine};
+    let s = app_core::Session::new(8, 6);
+    settle(&s);
+    let at = |x: usize| s.engine().flatten(s.doc_id()).unwrap().data[x * 4];
+    let (layers, white) = (s.model().layers.len(), at(0));
+    let select = Command::Select { doc: s.doc_id(), shape: SelectionShape::Rect(gimp_engine::Rect::new(0, 0, 4, 6)), op: app_core::SelectionOp::Replace };
+    s.engine().execute(select).unwrap();
+    let (layer, _) = s.new_adjustment_layer("gimp:invert").expect("made");
+    settle(&s);
+    let row = s.model().layers.iter().find(|l| l.id == layer).cloned().expect("row");
+    assert!(row.adjustment && row.active);
+    assert_eq!((at(0), at(7)), (255 - white, white), "the selection is the filter's mask");
+    s.dispatch(Intent::Undo);
+    settle(&s);
+    assert_eq!(s.model().layers.len(), layers);
+}

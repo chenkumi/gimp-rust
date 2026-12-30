@@ -141,9 +141,23 @@ fn a_layer_with_an_unsupported_filter_is_baked() {
     let e = MemEngine::new();
     let (d, shape) = doc(&e);
     add(&e, d, shape, "gimp:posterize", &[]);
-    add(&e, d, shape, "gimp:invert", &[]);
+    add(&e, d, shape, "gimp:brightness-contrast", &[("brightness", Value::Float(0.2))]);
     let (info, bytes) = round_trip(&e, d, "baked", 0);
     assert!(!has(&bytes, b"post"));
     assert!(info.layers[0].effects.is_empty());
     assert_eq!(info.layers.len(), 2);
+}
+
+/// 調整圖層(空的穿透群組加濾鏡)寫出、開回,圖層結構不變。
+#[test]
+fn an_adjustment_layer_keeps_its_structure() {
+    let file = concat!(env!("CARGO_MANIFEST_DIR"), "/tests/data/psd-tools-invert-adjustment.psd");
+    let e = MemEngine::new();
+    let d = e.execute(Command::OpenDocument { path: file.into() }).unwrap().created_docs[0];
+    let shape = |info: &DocumentInfo| info.layers.iter().map(|l| (l.name.clone(), l.kind.clone(), l.blend, l.children.len(), l.effects.len())).collect::<Vec<_>>();
+    let before = shape(&e.document(d).unwrap());
+    assert_eq!(before.len(), 2, "no wrapper group: {before:?}");
+    assert!(before.iter().any(|l| l.1 == LayerKind::Group && l.2 == BlendMode::PassThrough && l.3 == 0 && l.4 == 1), "{before:?}");
+    let (again, _) = round_trip(&e, d, "adjustment-layer", 1);
+    assert_eq!(shape(&again), before);
 }

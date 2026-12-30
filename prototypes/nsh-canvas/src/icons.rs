@@ -90,6 +90,7 @@ fn body(name: &str) -> &'static str {
         "plus" => r#"<path d="M12 5v14M5 12h14"/>"#,
         "minus" => r#"<path d="M5 12h14"/>"#,
         "duplicate" => r#"<rect x="8" y="8" width="12" height="12"/><path d="M16 8V4H4v12h4"/>"#,
+        "adjustment" => r#"<circle cx="12" cy="12" r="8"/><path d="M12 4a8 8 0 0 1 0 16z" fill="currentColor"/>"#,
         "folder" => r#"<path d="M3 6h7l2 2h9v11H3z"/>"#,
         "quickmask" => r#"<path d="M4 4h16v16H4z"/><circle cx="12" cy="12" r="4"/>"#,
         "chevron-up" => r#"<path d="M6 15l6-6 6 6"/>"#,

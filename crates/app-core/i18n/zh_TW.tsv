@@ -3154,3 +3154,6 @@ Plug-in package	外掛套件
 Use instead of the built-in filter	取代內建濾鏡
 A filter from the plug-in {} is missing and was removed	缺少外掛 {} 的濾鏡,已移除
 {} was made with the plug-in {}; the result may differ	{}是用外掛 {} 製作的,結果可能不同
+New adjustment layer	新增調整圖層
+New Adjustment Layer	新增調整圖層
+adjustment layers need an integer precision image	調整圖層只能用在整數精度的影像

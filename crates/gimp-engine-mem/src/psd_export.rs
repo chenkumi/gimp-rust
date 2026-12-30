@@ -35,7 +35,7 @@ pub(crate) struct Plan {
 }
 
 /// `LAYER_KEY` 的內容:是否為調整圖層、調整圖層遮罩的範圍、要附在圖層紀錄上的區塊。
-#[derive(Default)]
+#[derive(Default, Clone)]
 pub(crate) struct LayerData {
     pub adjustment: bool,
     pub mask: Rect,
@@ -143,15 +143,25 @@ pub(crate) fn plan(st: &State, editable: bool, cmyk: bool, smart_source: &dyn Fn
                 if let Some(styles) = styles {
                     push_block(&mut data.blocks, if l.kind == LayerKind::Group { b"lfxs" } else { b"lfx2" }, &styles);
                 }
+                // 本身就是調整圖層(沒有子圖層的穿透群組、單一濾鏡):直接寫成那一筆,不再包群組。
+                let alone = st.index_of(l.id).is_some_and(|at| is_adjustment_layer(st, at)) && list.len() == 1 && {
+                    let e = &list[0].0;
+                    e.enabled && e.opacity >= 1.0 && e.mode.is_none()
+                };
                 let mut above = Vec::new();
                 for (effect, a) in list {
                     next_id -= 1;
-                    let id = LayerId(next_id);
+                    let id = if alone { l.id } else { LayerId(next_id) };
                     let mut own = LayerData { adjustment: true, ..Default::default() };
                     push_block(&mut own.blocks, a.key, &a.data);
                     if let Some(mask) = &effect.mask {
                         own.mask = Rect::new(l.offset.x, l.offset.y, mask.size.w, mask.size.h);
                         masks.insert(id, (**mask).clone());
+                    }
+                    if alone {
+                        data = own.clone();
+                        above.push((id, a.name, effect));
+                        continue;
                     }
                     extra.push(ExtraBlock { key: format!("{LAYER_KEY}{}", id.0), data: own.pack() });
                     above.push((id, a.name, effect));
@@ -182,6 +192,12 @@ pub(crate) fn plan(st: &State, editable: bool, cmyk: bool, smart_source: &dyn Fn
     Ok(Plan { state, layers, masks, extra })
 }
 
+/// 沒有子圖層的穿透群組,沒有自己的遮罩。
+fn is_adjustment_layer(st: &State, i: usize) -> bool {
+    let l = &st.layers[i];
+    l.kind == LayerKind::Group && st.subtree_len(i) == 1 && l.blend == BlendMode::PassThrough && l.mask.is_none()
+}
+
 /// 清單由上到下:群組的調整放在子圖層最上面,一般圖層的放在它上面並剪裁。
 fn insert_adjustments(list: &mut Vec<LayerInfo>, found: &HashMap<LayerId, Vec<(LayerId, &'static str, EffectInfo)>>) {
     let mut i = 0;
@@ -191,6 +207,17 @@ fn insert_adjustments(list: &mut Vec<LayerInfo>, found: &HashMap<LayerId, Vec<(L
             i += 1;
             continue;
         };
+        if let [(id, _, e)] = &above[..]
+            && *id == list[i].id
+        {
+            let info = &mut list[i];
+            (info.kind, info.blend) = (LayerKind::Raster, BlendMode::Normal);
+            (info.has_mask, info.mask_apply) = (e.mask.is_some(), true);
+            info.flags.clip_to_backdrop = false;
+            info.effects.clear();
+            i += 1;
+            continue;
+        }
         let group = list[i].kind == LayerKind::Group;
         let new: Vec<LayerInfo> = above
             .iter()

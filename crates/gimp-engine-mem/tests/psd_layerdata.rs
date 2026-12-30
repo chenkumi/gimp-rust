@@ -163,7 +163,7 @@ fn a_pattern_overlay_becomes_a_tiled_layer() {
     assert_eq!(at(0, 0)[3], 0, "nothing outside the shape");
 }
 
-/// 調整圖層:下方圖層收進群組,調整是群組的濾鏡,遮罩跟著濾鏡;存成 XCF 再開仍在。
+/// 調整圖層:沒有子圖層的穿透群組,調整是它的濾鏡,遮罩跟著濾鏡;存成 XCF 再開仍在。
 #[test]
 fn an_adjustment_layer_becomes_a_masked_filter_on_a_group() {
     let e = MemEngine::new();
@@ -172,7 +172,7 @@ fn an_adjustment_layer_becomes_a_masked_filter_on_a_group() {
     let group = &layers[0];
     assert_eq!((group.kind == LayerKind::Group, group.effects.len()), (true, 1), "{}", group.name);
     assert_eq!(group.effects[0].procedure, "gimp:levels");
-    assert!(group.effects[0].mask.is_some() && !group.children.is_empty());
+    assert!(group.effects[0].mask.is_some() && group.children.is_empty() && group.blend == gimp_engine::BlendMode::PassThrough);
     let path = std::env::temp_dir().join(format!("psd-adjust-{}.xcf", std::process::id()));
     e.execute(Command::SaveCopy { doc, path: path.clone() }).unwrap();
     let again = open(&e, path.clone());

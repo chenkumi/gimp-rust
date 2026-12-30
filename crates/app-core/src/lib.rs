@@ -123,6 +123,8 @@ pub struct LayerRow {
     pub vector: Option<Arc<gimp_engine::VectorParams>>,
     /// Layer group: the rows that follow it with a larger `depth` are its children (pre-order, top to bottom).
     pub group: bool,
+    /// An adjustment layer: an empty pass-through group whose filters change everything below it.
+    pub adjustment: bool,
     /// Nesting depth (0 = top level) and the group the layer is in.
     pub depth: u32,
     pub parent: Option<LayerId>,
@@ -232,6 +234,7 @@ impl LayerRow {
                     link: l.link.is_some(),
                     vector: l.vector.clone(),
                     group: l.kind == LayerKind::Group,
+                    adjustment: l.kind == LayerKind::Group && l.children.is_empty() && l.blend == gimp_engine::BlendMode::PassThrough && !l.effects.is_empty(),
                     depth,
                     parent,
                 });
@@ -3968,6 +3971,40 @@ impl Session {
     /// `gimp_item_tree_get_insert_pos` with the active parent: into the active group (at its top), above the active
     /// layer when that is inside a group. At the top level the new layer goes above everything (GIMP puts it above the
     /// active layer; this app has always put it on top).
+    /// Layer > New Adjustment Layer: an empty pass-through group carrying `proc`, as one undo step. Returns the layer and
+    /// its filter so the caller can open the filter's dialog. A selection becomes the filter's mask.
+    pub fn new_adjustment_layer(&self, proc: &str) -> Option<(LayerId, gimp_engine::EffectId)> {
+        let doc = self.0.doc;
+        let t0 = Instant::now();
+        let info = self.0.engine.document(doc).ok()?;
+        if info.format == gimp_engine::PixelFormat::RGBA_F32 {
+            // 穿透群組直接套調整的合成只有整數精度有。
+            self.fail("adjustment layers need an integer precision image");
+            return None;
+        }
+        let label = self.0.engine.procedures().into_iter().find(|p| p.name == proc)?.label;
+        let at = self.new_layer_position();
+        let mut tx = self.0.engine.transaction(doc, "New Adjustment Layer").map_err(|e| self.fail(e)).ok()?;
+        let run = (|| -> Result<_, gimp_engine::EngineError> {
+            let layer = tx.execute(Command::AddLayer { doc, name: label, kind: LayerKind::Group, at })?.created_layers[0];
+            tx.execute(Command::SetLayer { doc, layer, patch: LayerPatch { blend: Some(gimp_engine::BlendMode::PassThrough), ..Default::default() } })?;
+            let effect = tx.execute(Command::AddEffect { doc, layer, filter: ProcedureCall::new(proc), at: None })?.created_effects[0];
+            tx.execute(Command::SetActiveLayer { doc, layer })?;
+            Ok((layer, effect))
+        })();
+        match run.and_then(|made| tx.commit().map(|_| made)) {
+            Ok(made) => {
+                self.sync_done("adjustment-layer", t0);
+                self.refresh();
+                Some(made)
+            }
+            Err(e) => {
+                self.fail(e);
+                None
+            }
+        }
+    }
+
     fn new_layer_position(&self) -> LayerPosition {
         match self.model().layers.iter().find(|l| l.active) {
             Some(l) if l.group => LayerPosition::IntoGroup(l.id),

@@ -101,6 +101,33 @@ pub(super) fn add_mask_entries() -> Vec<Entry> {
 #[derive(Clone, Default, PartialEq)]
 pub(super) struct InvertMask(pub(super) bool);
 
+/// The filters an adjustment layer can carry: the point operations with a dialog of their own, and Invert.
+fn adjustment_entries() -> Vec<Entry> {
+    [
+        ("Brightness-Contrast", "gimp:brightness-contrast"),
+        ("Levels", "gimp:levels"),
+        ("Curves", "gimp:curves"),
+        ("Exposure", "gimp:exposure"),
+        ("Hue-Saturation", "gimp:hue-saturation"),
+        ("Color Balance", "gimp:color-balance"),
+        ("Colorize", "gimp:colorize"),
+        ("Posterize", "gimp:posterize"),
+        ("Threshold", "gimp:threshold"),
+        ("Invert", "gimp:invert"),
+    ]
+    .into_iter()
+    .map(|(label, proc)| {
+        entry(label, move || {
+            if let Some((layer, effect)) = session().new_adjustment_layer(proc)
+                && editable_effect(proc)
+            {
+                edit_effect(layer, effect, proc);
+            }
+        })
+    })
+    .collect()
+}
+
 pub(super) fn layer_menu_entries() -> Vec<Entry> {
     let offset_field = |label: &'static str, y: bool| {
         Entry::Field(
@@ -184,6 +211,7 @@ pub(super) fn layer_menu_entries() -> Vec<Entry> {
         Entry::Sub("Composite space".into(), space_entries(true)),
         intent_entry("New from visible", Intent::NewFromVisible),
         intent_entry("New layer group", Intent::AddLayerGroup),
+        Entry::Sub("New adjustment layer".into(), adjustment_entries()),
         entry("Duplicate layer", || {
             if let Some(l) = active_layer() {
                 dispatch(Intent::DuplicateLayer(l.id));
@@ -380,7 +408,7 @@ pub(super) fn layer_row(node: ReadSignal<TreeNode>) -> impl IntoElement {
             view().w(px(TREE_INDENT)).flex_none().into_element()
         })
         .child(if now.group {
-            view().flex_none().text_color(rgb(MUTED())).child(icon("folder", 20.0)).into_element()
+            view().flex_none().text_color(rgb(MUTED())).child(icon(if now.adjustment { "adjustment" } else { "folder" }, 20.0)).into_element()
         } else {
             // The frame marks the edit target: the layer's thumbnail, or (with a mask) the mask's beside it.
             thumb_box(

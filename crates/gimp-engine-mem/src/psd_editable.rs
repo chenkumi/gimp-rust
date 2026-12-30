@@ -49,6 +49,8 @@ fn words(out: &mut Vec<u8>, values: impl IntoIterator<Item = f64>) {
 pub(crate) fn adjustment(e: &EffectInfo) -> Option<Adjustment> {
     let mut data = Vec::new();
     let (name, key): (&'static str, &'static [u8; 4]) = match e.procedure.as_str() {
+        // 可編輯匯出只收非線性整數影像,這時反相就是 255 − v。
+        "gimp:invert" => ("Invert", b"nvrt"),
         "gimp:posterize" => {
             let levels = num(e, "levels", 3.0);
             if !(2.0..=255.0).contains(&levels) {

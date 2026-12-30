@@ -811,6 +811,29 @@ fn clipping_groups(layers: Vec<LoadedLayer>, in_group: bool) -> Vec<LoadedLayer>
     out
 }
 
+/// 調整圖層在引擎裡是沒有子圖層的穿透群組加一個濾鏡(`State::project_range` 直接套在累加結果上),結構和原檔一樣。
+fn adjustment_layer(adjustment: &LoadedLayer, procedure: &str, args: Args, rec: &Record, canvas: Size) -> LoadedLayer {
+    let mut group = single_layer(Size { w: 0, h: 0 }, vec![], true, None, None).layers.remove(0);
+    group.name = adjustment.name.clone();
+    group.flags.union = true;
+    group.blend = BlendMode::PassThrough;
+    group.visible = adjustment.visible;
+    group.opacity = adjustment.opacity;
+    perceptual(&mut group);
+    group.content = LoadedContent::Group(Vec::new());
+    let outside = rec.mask.map_or(255, |(_, default, _)| default);
+    group.effects = vec![gimp_engine::extension::LoadedEffect {
+        procedure: procedure.to_owned(),
+        args,
+        enabled: true,
+        opacity: 1.0,
+        mode: None,
+        mask: crop_mask(adjustment, Rect::new(0, 0, canvas.w, canvas.h), outside),
+        clip: true,
+    }];
+    group
+}
+
 /// 調整作用在同一層裡它下面的所有圖層:把它們收進一個群組,調整是群組的非破壞性濾鏡(連續的調整疊在同一個群組)。
 /// 剪裁的調整只掛在下面那一個圖層上。調整的不透明度、混合模式與遮罩就是濾鏡的。
 fn adjust_below(level: &mut Vec<LoadedLayer>, adjustment: &LoadedLayer, procedure: &str, args: Args, rec: &Record, pass_canvas: Option<Size>) {
@@ -838,7 +861,7 @@ fn adjust_below(level: &mut Vec<LoadedLayer>, adjustment: &LoadedLayer, procedur
         }
         return;
     }
-    let merged = level.len() == 1 && matches!(level[0].content, LoadedContent::Group(_)) && !level[0].effects.is_empty() && level[0].effects.iter().all(|e| ADJUSTMENTS.contains(&e.procedure.as_str()));
+    let merged = level.len() == 1 && matches!(&level[0].content, LoadedContent::Group(c) if !c.is_empty()) && !level[0].effects.is_empty() && level[0].effects.iter().all(|e| ADJUSTMENTS.contains(&e.procedure.as_str()));
     if !merged {
         let mut group = single_layer(Size { w: 0, h: 0 }, vec![], true, None, None).layers.remove(0);
         group.name = adjustment.name.clone();
@@ -1093,7 +1116,15 @@ fn layer_tree(header: &Header, r: &mut Reader, total: &mut u64, dpi: f32, global
         if let Some((key, data)) = &rec.adjust {
             // 調整圖層沒有像素:換成濾鏡掛在它影響的圖層上,本身不加進圖層樹。
             if let Some((procedure, args)) = psd_adjustments::filter(key, data) {
-                adjust_below(stack.last_mut().ok_or_else(bad)?, &l, procedure, args, rec, in_pass[i].then_some(header.size));
+                let level = stack.last_mut().ok_or_else(bad)?;
+                // 有圖層剪裁在調整圖層上時,它要有自己的範圍,只能走包裝群組。
+                let base_of_clipping = records.get(i + 1).is_some_and(|r| r.clipping && r.adjust.is_none());
+                let in_place = !rec.clipping && rec.mode == BlendMode::Normal && !base_of_clipping && !header.format().is_float() && crate::colorprocs::point_function(procedure, &args).is_some();
+                if in_place {
+                    level.push(adjustment_layer(&l, procedure, args, rec, header.size));
+                } else {
+                    adjust_below(level, &l, procedure, args, rec, in_pass[i].then_some(header.size));
+                }
                 continue;
             }
         }
