@@ -30,39 +30,39 @@ pub enum Data {
 }
 
 impl Data {
-    fn get(&self, key: &str) -> Option<&Data> {
+    pub(crate) fn get(&self, key: &str) -> Option<&Data> {
         match self {
             Data::Obj(_, items) => items.iter().find(|(k, _)| k == key).map(|(_, v)| v),
             _ => None,
         }
     }
 
-    fn path(&self, keys: &[&str]) -> Option<&Data> {
+    pub(crate) fn path(&self, keys: &[&str]) -> Option<&Data> {
         keys.iter().try_fold(self, |d, k| d.get(k))
     }
 
-    fn list(&self) -> &[Data] {
+    pub(crate) fn list(&self) -> &[Data] {
         match self {
             Data::List(v) => v,
             _ => &[],
         }
     }
 
-    fn num(&self) -> Option<f64> {
+    pub(crate) fn num(&self) -> Option<f64> {
         match self {
             Data::Num(v) => Some(*v),
             _ => None,
         }
     }
 
-    fn text(&self) -> Option<&str> {
+    pub(crate) fn text(&self) -> Option<&str> {
         match self {
             Data::Text(v) => Some(v),
             _ => None,
         }
     }
 
-    fn flag(&self) -> Option<bool> {
+    pub(crate) fn flag(&self) -> Option<bool> {
         match self {
             Data::Bool(v) => Some(*v),
             _ => None,
@@ -159,9 +159,35 @@ impl<'a> Bytes<'a> {
                 }
                 Data::List(list)
             }
+            // 物件陣列(自訂扭曲的網格):每個欄位是一串數字。
+            b"ObAr" => {
+                self.take(4)?;
+                self.unicode()?;
+                let class = self.id()?;
+                let mut items = Vec::new();
+                for _ in 0..self.u32()? {
+                    let key = self.id()?;
+                    items.push((key, self.value(depth + 1)?));
+                }
+                Data::Obj(class, items)
+            }
             _ => return None,
         })
     }
+}
+
+/// `SoLd`:`soLD`、版本、descriptor 版本、descriptor。
+pub(crate) fn parse_placed(block: &[u8]) -> Option<Data> {
+    let mut b = Bytes(block);
+    b.take(12)?;
+    b.descriptor(0)
+}
+
+/// 跳過一個 descriptor,回傳之後的資料。
+pub(crate) fn skip_descriptor(data: &[u8]) -> Option<&[u8]> {
+    let mut b = Bytes(data);
+    b.descriptor(0)?;
+    Some(b.0)
 }
 
 /// `lfx2`:物件效果版本、descriptor 版本、descriptor。
@@ -365,7 +391,7 @@ pub fn text_params(descriptor: &Data, dpi: f32) -> Option<TextParams> {
 /// 樣式的混合模式:4 字代碼(`descriptor_mode_map`,不分大小寫)或新版檔案寫的長名稱(`gimp-master` 不認得)。
 /// `None` = Replace,查不到也是(引擎沒有 Behind,同樣當 Replace)。長名稱 `normal` 刻意不列:
 /// 覆蓋類樣式要保留圖層的 alpha,Replace 才是對的(Normal 會讓半透明處變實)。
-fn effect_mode(psd: &str) -> Option<BlendMode> {
+pub(crate) fn effect_mode(psd: &str) -> Option<BlendMode> {
     use BlendMode as M;
     const MODES: [(&str, &str, BlendMode); 27] = [
         ("Nrml", "", M::Normal),

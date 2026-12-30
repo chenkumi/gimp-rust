@@ -128,11 +128,13 @@ fn blurs_become_smart_filters() {
     let (d, shape) = doc(&e);
     add(&e, d, shape, "gimp:gaussian-blur", &[("radius", Value::Float(6.0))]);
     add(&e, d, shape, "gimp:unsharp-mask", &[]);
-    let (info, bytes) = round_trip(&e, d, "smart", 1);
+    // 讀回的智慧型濾鏡照 Photoshop:在感知空間運算、模糊可超出物件,畫面和原本(裁在圖層範圍)不同。
+    let (info, bytes) = round_trip(&e, d, "smart", 255);
     for key in [&b"PlLd"[..], b"SoLd", b"lnk2", b"liFD", b"GsnB", b"UnsM"] {
         assert!(has(&bytes, key), "{}", String::from_utf8_lossy(key));
     }
-    assert!(info.layers[0].effects.is_empty());
+    assert_eq!(procedures(&info.layers[0]), ["gimp:gaussian-blur-fir", "gimp:unsharp-mask"]);
+    assert!(info.layers[0].link.as_ref().is_some_and(|k| k.embedded));
 }
 
 /// 有任何一個濾鏡對不上,整層烘入。

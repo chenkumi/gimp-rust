@@ -179,6 +179,8 @@ mod psd_format;
 mod psd_adjustments;
 mod psd_layerdata;
 mod psd_patterns;
+mod psd_smart;
+mod smart;
 mod gif_format;
 mod tiff_format;
 mod webp_anim;
@@ -1042,6 +1044,7 @@ impl Inner {
     /// 算好剛載入的圖層的效果堆疊(命令之外沒有別的地方會算)。
     fn with_effects(&self, st: State, doc: DocId) -> Result<State> {
         let mut st = st;
+        self.open_embedded(&mut st, doc);
         // 不認得或不能非破壞性使用的程序丟掉,檔案其餘部分照常打開。
         for l in &mut st.layers {
             l.effects.retain(|e| self.registry.get(&e.procedure).is_some_and(|p| p.info().effect_capable));
@@ -1342,6 +1345,48 @@ impl Inner {
         Ok((self.load_file(path)?, pixels))
     }
 
+    fn is_embedded(&self, doc: DocId, layer: LayerId) -> Result<bool> {
+        let slot = self.slot(doc)?;
+        let core = slot.core.lock().unwrap();
+        let l = core.state().layer(layer).ok_or(EngineError::LayerNotFound(doc, layer))?;
+        Ok(l.link.as_ref().is_some_and(|k| k.embedded.is_some()))
+    }
+
+    /// 智慧型物件:解碼內嵌的來源,PSD 讀入的另外依它擺放圖層。來源格式不支援時保留點陣,不當智慧型物件。
+    fn open_embedded(&self, st: &mut State, doc: DocId) {
+        for i in 0..st.layers.len() {
+            let Some(link) = st.layers[i].link.clone() else { continue };
+            let Some(embedded) = link.embedded.as_ref().filter(|e| e.image.is_none()) else { continue };
+            let image = self.embedded_source(st, &link.path, &embedded.data, doc);
+            match (image, embedded.pending) {
+                (Ok(image), Some(pending)) => {
+                    if smart::place_layer(st, i, image, pending).is_err() {
+                        smart::unlink(&mut st.layers[i], pending.filters);
+                    }
+                }
+                (Ok(image), None) => {
+                    let embedded = smart::Embedded { data: embedded.data.clone(), pad: embedded.pad, image: Some(smart::pad_layer(&image, embedded.pad)), pending: None };
+                    st.layers[i].link = Some(Arc::new(Link { embedded: Some(Arc::new(embedded)), ..(*link).clone() }));
+                }
+                (Err(_), Some(pending)) => smart::unlink(&mut st.layers[i], pending.filters),
+                (Err(_), None) => {}
+            }
+        }
+    }
+
+    /// 來源檔合成成一層,轉成 `st` 的像素格式。
+    fn embedded_source(&self, st: &State, name: &Path, data: &[u8], doc: DocId) -> Result<Layer> {
+        let load = || {
+            let format = self.find_format(None, name, Some(&data[..data.len().min(16)])).ok_or_else(|| EngineError::UnsupportedFormat(name.display().to_string()))?;
+            format.load_with(&mut &data[..], Some(name), &Default::default())
+        };
+        let pixels = flatten(&self.with_effects(state_from_loaded(load()?)?, doc)?);
+        let from = state_from_loaded(LoadedImage { layers: vec![], ..load()? })?;
+        let mut fresh = Layer::new(st.layers.first().map_or(LayerId(1), |l| l.id), String::new(), pixels.size).with_format(from.format, from.light());
+        write_pixels(&mut fresh, &pixels)?;
+        merge::convert_layer(&fresh, &from, st)
+    }
+
     fn load_file(&self, path: &Path) -> Result<gimp_engine::extension::LoadedImage> {
         self.load_file_with(path, &[])
     }
@@ -1483,11 +1528,16 @@ impl Inner {
                 let name = path.file_name().and_then(|n| n.to_str()).unwrap_or("Link").to_owned();
                 let mut layer = Layer::new(LayerId(1), name, pixels.size).with_format(src.format, src.light());
                 write_pixels(&mut layer, &pixels)?;
-                layer.link = Some(Arc::new(Link { path, rendered: layer.tiles.clone(), source: layer.size, transform: None }));
+                layer.link = Some(Arc::new(Link { path, rendered: layer.tiles.clone(), source: layer.size, transform: None, embedded: None }));
                 src.layers.push(layer);
                 let mut tx = self.begin(doc, "Open as Link Layer", ctl)?;
                 let out = tx.import(src, at)?;
                 tx.commit_inner(out)
+            }
+            Command::ReloadLink { doc, layer } if self.is_embedded(doc, layer)? => {
+                let mut tx = self.begin(doc, "Reload Linked Layer", ctl)?;
+                tx.reload_embedded(layer)?;
+                tx.commit_inner(CommandOutcome::default())
             }
             Command::ReloadLink { doc, layer } => {
                 let path = {
@@ -2323,6 +2373,7 @@ fn add_loaded(st: &mut State, layers: Vec<LoadedLayer>, parent: Option<LayerId>,
         layer.mask = l.mask.as_ref().map(|m| layermask::from_pixels(m, (l.mask_show, l.mask_edit, l.mask_apply), layermask::bytes(&layer)));
         layermask::take_vector_link(&mut layer, &st.paths, &mut extra);
         layermask::take_mask_first(&mut layer, &mut extra);
+        let embedded = extra.iter().position(|b| b.key == smart::PARASITE).map(|at| extra.remove(at));
         keep_parasites(st, id, extra);
         if let Some(t) = l.text {
             layer.kind = gimp_engine::LayerKind::Text;
@@ -2336,7 +2387,10 @@ fn add_loaded(st: &mut State, layers: Vec<LoadedLayer>, parent: Option<LayerId>,
         if let Some(k) = link {
             // 改過的連結圖層:快照留空,永遠算「改過」。
             let rendered = if k.modified { Default::default() } else { layer.tiles.clone() };
-            layer.link = Some(Arc::new(Link { path: k.path, rendered, source: k.source, transform: k.transform }));
+            layer.link = Some(Arc::new(Link { path: k.path, rendered, source: k.source, transform: k.transform, embedded: None }));
+        }
+        if let Some(link) = embedded.and_then(|b| smart::link(&b.data, &layer)) {
+            layer.link = Some(Arc::new(link));
         }
         st.layers.push(layer);
         if floating {
@@ -2358,6 +2412,27 @@ struct MemTx {
 }
 
 impl MemTx {
+    /// 智慧型物件的重新載入:從內嵌的來源重算。
+    fn reload_embedded(&mut self, layer: LayerId) -> Result<()> {
+        let work = self.work.as_mut().ok_or(EngineError::TransactionClosed)?;
+        let light = work.state.light();
+        let doc = self.slot.id;
+        let l = work.state.layer_mut(layer).ok_or(EngineError::LayerNotFound(doc, layer))?;
+        let old = l.doc_rect();
+        let link = l.link.clone().ok_or_else(|| EngineError::NotAllowed("not a link layer".into()))?;
+        let image = link.embedded.as_ref().and_then(|e| e.image.as_ref()).filter(|i| i.bpp == l.bpp && i.raw == l.raw).ok_or_else(|| EngineError::UnsupportedFormat(link.path.display().to_string()))?;
+        let fresh = smart::render(image, link.transform, light)?;
+        (l.tiles, l.size) = (fresh.tiles, fresh.size);
+        l.link = Some(Arc::new(Link { rendered: l.tiles.clone(), ..(*link).clone() }));
+        let new = l.doc_rect();
+        work.edited = true;
+        work.mark_dirty(old);
+        work.mark_dirty(new);
+        work.mark_structure();
+        self.publish_preview();
+        Ok(())
+    }
+
     /// File > Open as Layers:把載入的檔案(`src`)的圖層加進這個交易的文件。
     fn reload_link(&mut self, layer: LayerId, from: &State, pixels: &PixelBuffer) -> Result<()> {
         let work = self.work.as_mut().ok_or(EngineError::TransactionClosed)?;
@@ -2379,7 +2454,7 @@ impl MemTx {
             transform::transform_layer(l, None, &matrix, interpolation, light, None, Default::default())?;
             l.offset = offset;
         }
-        l.link = Some(Arc::new(Link { path: link.path.clone(), rendered: l.tiles.clone(), source: pixels.size, transform: link.transform }));
+        l.link = Some(Arc::new(Link { path: link.path.clone(), rendered: l.tiles.clone(), source: pixels.size, transform: link.transform, embedded: None }));
         let new = l.doc_rect();
         work.edited = true;
         work.mark_dirty(old);

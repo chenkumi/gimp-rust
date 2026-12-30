@@ -354,6 +354,10 @@ pub const VECTOR_MASK_PARASITE: &str = "gimp-rust-vector-mask";
 /// 存檔用:`extra` 加上每個向量遮罩的連結。
 pub fn with_vector_links(state: &crate::state::State, mut extra: Vec<gimp_engine::extension::ExtraBlock>) -> Vec<gimp_engine::extension::ExtraBlock> {
     for l in &state.layers {
+        // 智慧型物件的內嵌來源也在這裡寫成圖層的 parasite。
+        if let Some(block) = l.link.as_ref().and_then(|k| crate::smart::save_block(k, k.modified(&l.tiles), &crate::layer_pixels(l).data)) {
+            extra.push(gimp_engine::extension::ExtraBlock { key: format!("{}{}:{}", crate::xcf::LAYER_PARASITE_KEY, l.id.0, block.key), data: block.data });
+        }
         if l.flags.mask_before_effects {
             // parasite 旗標:PERSISTENT。
             extra.push(gimp_engine::extension::ExtraBlock { key: format!("{}{}:{MASK_FIRST_PARASITE}", crate::xcf::LAYER_PARASITE_KEY, l.id.0), data: 1u32.to_be_bytes().to_vec() });

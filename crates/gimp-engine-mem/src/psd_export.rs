@@ -74,6 +74,8 @@ enum Editable {
     Layers(Vec<(EffectInfo, Adjustment)>, Option<Vec<u8>>),
     /// 智慧型濾鏡。
     Smart(Vec<crate::psd_descriptor::Desc>),
+    /// 智慧型物件圖層:寫回內嵌的來源,附智慧型濾鏡或圖層樣式。
+    Object(Vec<crate::psd_descriptor::Desc>, Option<Vec<u8>>),
 }
 
 /// 整串濾鏡都對得上才回 `Some`。
@@ -111,19 +113,47 @@ fn classify(l: &Layer) -> Option<Editable> {
     Some(Editable::Layers(adjustments, styles))
 }
 
+/// 像素沒改過的智慧型物件才寫得回去。濾鏡和樣式同時有時不寫(圖層像素要是套完濾鏡、沒套樣式的結果,引擎沒有)。
+fn smart_object(l: &Layer, editable: bool) -> Option<Editable> {
+    let link = l.link.as_ref()?;
+    if link.embedded.is_none() || link.modified(&l.tiles) {
+        return None;
+    }
+    if l.effects.is_empty() {
+        return Some(Editable::Object(Vec::new(), None));
+    }
+    if !editable {
+        return None;
+    }
+    if crate::layermask::masking_effects(l).is_none() && let Some(filters) = l.effects.iter().map(editable::smart_filter).collect() {
+        return Some(Editable::Object(filters, None));
+    }
+    let mut rank = 0;
+    let styles = l.effects.iter().map(|e| editable::style(e).filter(|s| std::mem::replace(&mut rank, s.0) < s.0)).collect::<Option<Vec<_>>>()?;
+    Some(Editable::Object(Vec::new(), Some(editable::styles_block(styles))))
+}
+
 /// 可編輯資料表達得了這份文件:非線性的整數像素(調整與模糊的公式才接近)、不是 CMYK。
 fn can_edit(st: &State, cmyk: bool) -> bool {
     !cmyk && !st.format.is_float() && !st.light().raw()
 }
 
+fn push_styles(blocks: &mut Vec<u8>, l: &Layer, styles: &[u8]) {
+    push_block(blocks, if l.kind == LayerKind::Group { b"lfxs" } else { b"lfx2" }, styles);
+    // Photoshop 預設依遮罩後的形狀算樣式;沒開「遮罩先於效果」時要寫「圖層遮色片隱藏效果」。
+    if l.mask.is_some() && !l.flags.mask_before_effects {
+        push_block(blocks, b"lmgm", &[1, 0, 0, 0]);
+    }
+}
+
 /// 匯出用的資料。`editable` 是匯出選項;`smart_source` 把一個圖層的原始像素寫成內嵌的 PSD。
 pub(crate) fn plan(st: &State, editable: bool, cmyk: bool, smart_source: &dyn Fn(&State, &Layer) -> gimp_engine::Result<Vec<u8>>) -> gimp_engine::Result<Plan> {
     let mut chosen = HashMap::new();
-    if editable && can_edit(st, cmyk) {
-        for l in &st.layers {
-            if let Some(e) = classify(l) {
-                chosen.insert(l.id, e);
-            }
+    let editable = editable && can_edit(st, cmyk);
+    for l in &st.layers {
+        // 智慧型物件沒有濾鏡與樣式時,不論匯出選項都寫回來源。
+        if let Some(e) = smart_object(l, editable).or_else(|| classify(l).filter(|_| editable)) {
+            chosen.insert(l.id, e);
         }
     }
     let mut state = st.clone();
@@ -133,6 +163,8 @@ pub(crate) fn plan(st: &State, editable: bool, cmyk: bool, smart_source: &dyn Fn
 
     let (mut adjustments, mut masks, mut extra) = (HashMap::new(), HashMap::new(), Vec::new());
     let mut linked = Vec::new();
+    // 同一份內嵌來源只寫一次。
+    let mut sources: HashMap<*const Vec<u8>, String> = HashMap::new();
     let mut next_id = u64::MAX;
     for l in &st.layers {
         let Some(found) = chosen.remove(&l.id) else { continue };
@@ -142,11 +174,7 @@ pub(crate) fn plan(st: &State, editable: bool, cmyk: bool, smart_source: &dyn Fn
         match found {
             Editable::Layers(list, styles) => {
                 if let Some(styles) = styles {
-                    push_block(&mut data.blocks, if l.kind == LayerKind::Group { b"lfxs" } else { b"lfx2" }, &styles);
-                    // Photoshop 預設依遮罩後的形狀算樣式;沒開「遮罩先於效果」時要寫「圖層遮色片隱藏效果」。
-                    if l.mask.is_some() && !l.flags.mask_before_effects {
-                        push_block(&mut data.blocks, b"lmgm", &[1, 0, 0, 0]);
-                    }
+                    push_styles(&mut data.blocks, l, &styles);
                 }
                 // 本身就是調整圖層(沒有子圖層的穿透群組、單一濾鏡):直接寫成那一筆,不再包群組。
                 let alone = st.index_of(l.id).is_some_and(|at| is_adjustment_layer(st, at)) && list.len() == 1 && {
@@ -178,11 +206,40 @@ pub(crate) fn plan(st: &State, editable: bool, cmyk: bool, smart_source: &dyn Fn
                 let source = smart_source(st, l)?;
                 let guid = format!("{:08x}-7069-4d65-8000-{:012x}", l.generation as u32, l.id.0 & 0xffff_ffff_ffff);
                 editable::linked_file(&mut linked, &guid, &format!("{}.psd", l.name), &source);
-                for (key, body) in editable::placed_blocks(&guid, l.doc_rect(), filters) {
+                let (r, size) = (l.doc_rect(), l.size);
+                let (x0, y0, x1, y1) = (f64::from(r.x), f64::from(r.y), f64::from(r.x) + f64::from(r.w), f64::from(r.y) + f64::from(r.h));
+                for (key, body) in editable::placed_blocks(&guid, [x0, y0, x1, y0, x1, y1, x0, y1], size, filters) {
                     push_block(&mut data.blocks, key, &body);
                 }
                 state.layers[i] = layer(l);
                 state.layers[i].effected = None;
+            }
+            Editable::Object(filters, styles) => {
+                let link = l.link.as_ref().expect("a smart object is a link layer");
+                let embedded = link.embedded.as_ref().expect("embedded");
+                let guid = sources
+                    .entry(std::sync::Arc::as_ptr(&embedded.data))
+                    .or_insert_with(|| {
+                        let guid = format!("{:08x}-7069-4d65-8000-{:012x}", l.generation as u32, l.id.0 & 0xffff_ffff_ffff);
+                        editable::linked_file(&mut linked, &guid, &link.path.to_string_lossy(), &embedded.data);
+                        guid
+                    })
+                    .clone();
+                let m = crate::linked::placed(link, l.offset);
+                let pad = f64::from(embedded.pad);
+                let (right, bottom) = (f64::from(link.source.w) - pad, f64::from(link.source.h) - pad);
+                let corners = [(pad, pad), (right, pad), (right, bottom), (pad, bottom)].map(|(x, y)| crate::smart::map(&m, x, y));
+                let corners = std::array::from_fn(|i| if i % 2 == 0 { corners[i / 2].0 } else { corners[i / 2].1 });
+                let size = Size { w: link.source.w - 2 * embedded.pad, h: link.source.h - 2 * embedded.pad };
+                if !filters.is_empty() {
+                    state.layers[i] = layer(l);
+                }
+                if let Some(styles) = styles {
+                    push_styles(&mut data.blocks, l, &styles);
+                }
+                for (key, body) in editable::placed_blocks(&guid, corners, size, filters) {
+                    push_block(&mut data.blocks, key, &body);
+                }
             }
         }
         if !data.blocks.is_empty() {

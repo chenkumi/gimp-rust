@@ -29,6 +29,7 @@ use crate::psd_adjustments;
 use crate::psd_export::{LayerData, GLOBAL_KEY, LAYER_KEY};
 use crate::psd_layerdata as layerdata;
 use crate::psd_patterns::{self, Pattern};
+use crate::psd_smart;
 use crate::raster_formats::{err, read_all, single_layer};
 
 pub struct PsdFormat;
@@ -419,6 +420,8 @@ struct Record {
     styles: Option<Vec<u8>>,
     /// `lmgm`:圖層遮色片隱藏效果(樣式不依遮罩後的形狀算)。
     mask_hides_effects: bool,
+    /// 智慧型物件的 `SoLd`。
+    placed: Option<Vec<u8>>,
     /// 畫板群組的 `artb` 資料。
     artboard: Option<Vec<u8>>,
     /// `iOpa`(填色不透明度)與 `knko`(挖空)。
@@ -473,6 +476,7 @@ fn record(r: &mut Reader, total: &mut u64, psb: bool) -> Result<Record> {
     let (mut section, mut section_mode) = (0, None);
     let (mut type_tool, mut styles, mut solid, mut vector) = (None, None, false, false);
     let mut mask_hides_effects = false;
+    let mut placed = None;
     let mut artboard = None;
     let mut adjust: Option<([u8; 4], Vec<u8>)> = None;
     let (mut fill, mut knockout, mut clip_as_group) = (255, false, true);
@@ -501,6 +505,7 @@ fn record(r: &mut Reader, total: &mut u64, psb: bool) -> Result<Record> {
                 }
             }
             b"lmgm" => mask_hides_effects = body.u8()? != 0,
+            b"SoLd" => placed = Some(body.data.to_vec()),
             b"SoCo" => solid = true,
             k if psd_adjustments::KEYS.iter().any(|a| a[..] == *k) => adjust = Some((k.try_into().map_err(|_| bad())?, body.data.to_vec())),
             b"vmsk" | b"vsms" => vector = true,
@@ -526,7 +531,7 @@ fn record(r: &mut Reader, total: &mut u64, psb: bool) -> Result<Record> {
             extra.take(1)?;
         }
     }
-    Ok(Record { area: rect, channels, mode, opacity, visible: flags & 2 == 0, clipping, mask, soft, adjust, solid: solid && !vector, artboard, name, section, section_mode, type_tool, styles, mask_hides_effects, fill, knockout, clip_as_group, blend_if })
+    Ok(Record { area: rect, channels, mode, opacity, visible: flags & 2 == 0, clipping, mask, soft, adjust, solid: solid && !vector, artboard, name, section, section_mode, type_tool, styles, mask_hides_effects, placed, fill, knockout, clip_as_group, blend_if })
 }
 
 /// 一層的像素與遮罩組成 `LoadedLayer`(群組的內容之後換掉)。
@@ -718,6 +723,16 @@ fn frame_gradients(effects: &mut [gimp_engine::extension::LoadedEffect], frame: 
 /// PSD 圖層一律在感知(非線性)空間混合與合成(`psd_to_gimp_blend_mode`)。
 fn perceptual(layer: &mut LoadedLayer) {
     (layer.flags.blend_space, layer.flags.composite_space) = (Some(BlendSpace::Perceptual), Some(BlendSpace::Perceptual));
+}
+
+/// 智慧型物件:濾鏡放到效果堆疊最前面,內嵌檔案連同擺放方式交給引擎(`smart.rs`)。
+fn smart_object(out: &mut LoadedLayer, rec: &Record, smart: &SmartData) {
+    let Some(mut placed) = rec.placed.as_deref().and_then(|b| psd_smart::placed(b, &smart.white)) else { return };
+    let Some((name, file)) = smart.files.get(&placed.id) else { return };
+    // 樣式畫到濾鏡結果外面,距離相加。
+    placed.pending.margin += layerdata::margin(&out.effects);
+    out.effects.splice(0..0, placed.filters);
+    out.extra.push(crate::smart::place_block(name, &placed.pending, file));
 }
 
 /// 只在讀檔期間用的標記:這個剪裁底層不和剪裁圖層整組混合。
@@ -962,8 +977,42 @@ fn fill_with_pattern(out: &mut LoadedLayer, rec: &Record, args: &Args, patterns:
 }
 
 /// 圖層資訊區段後面的全域區塊裡的圖樣。`section` 停在圖層資訊區段之後。
-fn read_patterns(mut section: Reader, psb: bool) -> HashMap<String, Pattern> {
+fn read_patterns(section: Reader, psb: bool) -> HashMap<String, Pattern> {
     let mut found = HashMap::new();
+    for (key, data) in global_blocks(section, psb) {
+        if matches!(&key, b"Patt" | b"Pat2" | b"Pat3") {
+            psd_patterns::parse(data, &mut found);
+        }
+    }
+    found
+}
+
+/// 智慧型物件要的全域資料:內嵌檔案(依 GUID)與各濾鏡遮罩是否全白。
+#[derive(Default)]
+struct SmartData<'a> {
+    files: HashMap<String, (String, &'a [u8])>,
+    white: HashMap<String, bool>,
+}
+
+fn read_smart(section: Reader<'_>, psb: bool) -> SmartData<'_> {
+    let mut found = SmartData::default();
+    let decode = |compression: u16, data: &[u8], w: usize, h: usize| {
+        (w.saturating_mul(h) as u64 <= MAX_PIXELS).then(|| channel_data(&mut Reader { data, at: 0 }, compression, w, h, 1, 1, false).ok()).flatten()
+    };
+    for (key, data) in global_blocks(section, psb) {
+        match &key {
+            b"lnk2" | b"lnkD" | b"lnk3" => psd_smart::linked_files(data, &mut found.files),
+            b"FEid" | b"FXid" => psd_smart::filter_masks(data, &mut found.white, &decode),
+            _ => {}
+        }
+    }
+    found
+}
+
+/// 圖層資訊之後的全域區塊(`section` 停在圖層資訊之後)。
+fn global_blocks(mut section: Reader<'_>, psb: bool) -> Vec<([u8; 4], &[u8])> {
+    let mut found = Vec::new();
+    // 全域圖層遮罩。
     if section.left() < 4 || section.block().is_err() {
         return found;
     }
@@ -973,9 +1022,8 @@ fn read_patterns(mut section: Reader, psb: bool) -> HashMap<String, Pattern> {
         }
         let Ok(key) = section.take(4) else { break };
         let Ok(body) = section.sized_block(psb && wide_key(key)) else { break };
-        if matches!(key, b"Patt" | b"Pat2" | b"Pat3") {
-            psd_patterns::parse(body.data, &mut found);
-        }
+        let Ok(key) = <[u8; 4]>::try_from(key) else { break };
+        found.push((key, body.data));
         let pad = (4 - body.data.len() % 4) % 4;
         if section.take(pad.min(section.left())).is_err() {
             break;
@@ -1020,7 +1068,7 @@ fn fill_towards_neutral(l: &mut LoadedLayer, fill: u8) -> bool {
 }
 
 /// 圖層資訊區段(由下到上)組成圖層樹(由上到下)。
-fn layer_tree(header: &Header, r: &mut Reader, total: &mut u64, dpi: f32, global_angle: f64, patterns: &HashMap<String, Pattern>) -> Result<(Vec<LoadedLayer>, bool)> {
+fn layer_tree(header: &Header, r: &mut Reader, total: &mut u64, dpi: f32, global_angle: f64, patterns: &HashMap<String, Pattern>, smart: &SmartData) -> Result<(Vec<LoadedLayer>, bool)> {
     if r.left() < 2 {
         return Ok((vec![], false));
     }
@@ -1046,6 +1094,9 @@ fn layer_tree(header: &Header, r: &mut Reader, total: &mut u64, dpi: f32, global
         let at = r.at;
         let mut l = layer(header, r, rec)?;
         layer_data(&mut l, rec, dpi, global_angle);
+        if rec.section == 0 {
+            smart_object(&mut l, rec, smart);
+        }
         // 填色不透明度只淡化圖層自己的像素:沒有樣式時就等於不透明度(GIMP 不讀,這裡照 Photoshop)。
         // 不適用的情況維持原樣:有樣式、是剪裁底層(剪裁上來的圖層不跟著淡)、挖空(淡掉的部分是挖穿的量)。
         // Color Burn、Linear Light 等模式的填色不透明度另有算法(`fill_towards_neutral`)。
@@ -1259,7 +1310,8 @@ fn decode(bytes: &[u8]) -> Result<LoadedImage> {
     if section.left() >= 4 {
         let mut info = section.sized_block(psb)?;
         let patterns = read_patterns(Reader { data: section.data, at: section.at }, psb);
-        (layers, merged_alpha) = layer_tree(&header, &mut info, &mut total, dpi, global_angle, &patterns)?;
+        let smart = read_smart(Reader { data: section.data, at: section.at }, psb);
+        (layers, merged_alpha) = layer_tree(&header, &mut info, &mut total, dpi, global_angle, &patterns, &smart)?;
         // 16 位元檔的圖層放在後面的 `Lr16` 區塊。
         if layers.is_empty() && section.left() >= 4 {
             section.block()?;
@@ -1270,7 +1322,7 @@ fn decode(bytes: &[u8]) -> Result<LoadedImage> {
                 let key = section.take(4)?;
                 let mut body = section.sized_block(psb && wide_key(key))?;
                 if key == b"Lr16" || key == b"Lr32" {
-                    (layers, merged_alpha) = layer_tree(&header, &mut body, &mut total, dpi, global_angle, &patterns)?;
+                    (layers, merged_alpha) = layer_tree(&header, &mut body, &mut total, dpi, global_angle, &patterns, &smart)?;
                     break;
                 }
                 let pad = (4 - body.data.len() % 4) % 4;

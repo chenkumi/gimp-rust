@@ -448,10 +448,10 @@ fn box_sigma(radius: f64) -> f64 {
     (r * (r + 1.0)).sqrt()
 }
 
-/// 智慧型物件的 `PlLd` 與 `SoLd`。`id` 是內嵌檔案的 GUID,`rect` 是內嵌內容在畫布上的範圍。
-pub(crate) fn placed_blocks(id: &str, rect: gimp_engine::Rect, filters: Vec<Desc>) -> [(&'static [u8; 4], Vec<u8>); 2] {
-    let (left, top, w, h) = (f64::from(rect.x), f64::from(rect.y), f64::from(rect.w), f64::from(rect.h));
-    let corners = [left, top, left + w, top, left + w, top + h, left, top + h];
+/// 智慧型物件的 `PlLd` 與 `SoLd`。`id` 是內嵌檔案的 GUID,`corners` 是內容四角在畫布上的位置(左上起順時針),
+/// `size` 是內容的原始大小。
+pub(crate) fn placed_blocks(id: &str, corners: [f64; 8], size: gimp_engine::Size, filters: Vec<Desc>) -> [(&'static [u8; 4], Vec<u8>); 2] {
+    let (w, h) = (f64::from(size.w), f64::from(size.h));
     let transform = || Desc::List(corners.iter().map(|&v| Desc::Double(v)).collect());
     let warp = || {
         vec![
@@ -517,7 +517,15 @@ pub(crate) fn linked_file(out: &mut Vec<u8>, id: &str, name: &str, file: &[u8]) 
     body.push(id.len() as u8);
     body.extend_from_slice(id.as_bytes());
     descriptor::unicode(&mut body, name);
-    body.extend_from_slice(b"8BPS8BIM");
+    let kind: &[u8; 4] = match name.rsplit('.').next().map(str::to_ascii_lowercase).as_deref() {
+        Some("png") => b"png ",
+        Some("jpg" | "jpeg") => b"JPEG",
+        Some("tif" | "tiff") => b"TIFF",
+        Some("psb") => b"8BPB",
+        _ => b"8BPS",
+    };
+    body.extend_from_slice(kind);
+    body.extend_from_slice(b"8BIM");
     body.extend((file.len() as u64).to_be_bytes());
     // 沒有開檔參數。
     body.push(0);

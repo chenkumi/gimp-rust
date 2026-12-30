@@ -719,7 +719,8 @@ fn write_layer(o: &mut Out, l: &gimp_engine::LayerInfo, rgba: &PixelBuffer, mask
             o.prop(prop, &value.to_be_bytes());
         }
     }
-    if let Some(k) = &l.link {
+    // 內嵌的來源 GIMP 不認得,只存點陣(另以 parasite 帶來源,見 `smart.rs`)。
+    if let Some(k) = l.link.as_ref().filter(|k| !k.embedded) {
         // 寫絕對路徑(GIMP 兩種都讀)。
         let mut data = Out { b: Vec::new(), rle: false };
         data.u32(if k.modified { LINK_LAYER_MODIFIED } else { 0 });
@@ -2084,7 +2085,7 @@ fn read_layer(r: &mut In, head: &Header, compression: u8, dpi_y: f32) -> Result<
                 let path = r.string()?;
                 let source = gimp_engine::Size { w: r.u32()?, h: r.u32()? };
                 if !path.is_empty() {
-                    link = Some(gimp_engine::LinkInfo { path: path.into(), modified: flags & LINK_LAYER_MODIFIED != 0, source, transform: None });
+                    link = Some(gimp_engine::LinkInfo { path: path.into(), modified: flags & LINK_LAYER_MODIFIED != 0, embedded: false, source, transform: None });
                 }
             }
             PROP_TRANSFORM => {

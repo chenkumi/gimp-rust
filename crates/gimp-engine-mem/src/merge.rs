@@ -310,7 +310,12 @@ pub(crate) fn convert_layer(l: &Layer, from: &State, to: &State) -> Result<Layer
     let pristine = l.link.as_ref().is_some_and(|k| k.rendered.len() == l.tiles.len() && l.tiles.iter().all(|(c, t)| k.rendered.get(c).is_some_and(|r| std::sync::Arc::ptr_eq(r, t))));
     let mut out = crate::clipboard::convert(l.clone(), from, to)?;
     if let Some(k) = out.link.clone().filter(|_| pristine) {
-        out.link = Some(std::sync::Arc::new(crate::state::Link { path: k.path.clone(), rendered: out.tiles.clone(), source: k.source, transform: k.transform }));
+        // 內嵌來源跟著轉格式,之後才能繼續從它重算。
+        let embedded = k.embedded.as_ref().map(|e| {
+            let image = e.image.as_ref().map(|i| convert_layer(i, from, to)).transpose()?;
+            Ok::<_, gimp_engine::EngineError>(std::sync::Arc::new(crate::smart::Embedded { data: e.data.clone(), pad: e.pad, image, pending: e.pending }))
+        }).transpose()?;
+        out.link = Some(std::sync::Arc::new(crate::state::Link { rendered: out.tiles.clone(), embedded, ..(*k).clone() }));
     }
     Ok(out)
 }

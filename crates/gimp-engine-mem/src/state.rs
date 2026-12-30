@@ -103,6 +103,7 @@ pub struct Layer {
 }
 
 /// 連結圖層的來源檔,與從它算出的分塊(共享 `Arc`,沒改過就不佔額外記憶體)。
+#[derive(Clone)]
 pub struct Link {
     pub path: std::path::PathBuf,
     pub rendered: HashMap<TileCoord, TileData>,
@@ -110,6 +111,8 @@ pub struct Link {
     pub source: Size,
     /// 累積的變換(見 `linked.rs`)。
     pub transform: Option<(crate::transform::Matrix, gimp_engine::Interpolation)>,
+    /// 智慧型物件的內嵌來源;外部檔案的連結圖層沒有,`path` 對內嵌的只是檔名。
+    pub embedded: Option<Arc<crate::smart::Embedded>>,
 }
 
 impl Link {
@@ -348,6 +351,7 @@ impl Layer {
             link: self.link.as_ref().map(|k| gimp_engine::LinkInfo {
                 path: k.path.clone(),
                 modified: k.modified(&self.tiles),
+                embedded: k.embedded.is_some(),
                 source: k.source,
                 // XCF 要的是放到目前位置的矩陣。
                 transform: k.transform.map(|(_, i)| (crate::linked::placed(k, self.offset), i)),

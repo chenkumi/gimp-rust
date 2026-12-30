@@ -64,6 +64,7 @@ pub(crate) fn before(state: &State, cmd: &Command) -> Option<Before> {
 
 /// 命令改到的連結圖層:把這次的變換乘進矩陣,目前的像素當成「沒改過」的內容。
 pub(crate) fn after(state: &mut State, before: Before) {
+    let light = state.light();
     for (id, link, tiles, size, offset) in before.layers {
         let Some(l) = state.layers.iter_mut().find(|l| l.id == id) else { continue };
         let same = l.size == size && tiles.len() == l.tiles.len() && tiles.iter().all(|(k, t)| l.tiles.get(k).is_some_and(|u| Arc::ptr_eq(t, u)));
@@ -80,7 +81,13 @@ pub(crate) fn after(state: &mut State, before: Before) {
             (Interpolation::None, Some((_, last))) => last,
             (i, _) => i,
         };
-        l.link = Some(Arc::new(Link { path: link.path.clone(), rendered: l.tiles.clone(), source: link.source, transform: Some((multiply(&by, &placed), interpolation)) }));
+        let transform = Some((multiply(&by, &placed), interpolation));
+        // 內嵌來源:不用這次取樣的結果,從來源重算。
+        let image = link.embedded.as_ref().and_then(|e| e.image.as_ref()).filter(|i| i.bpp == l.bpp && i.raw == l.raw);
+        if let Some(fresh) = image.and_then(|i| crate::smart::render(i, transform, light).ok()) {
+            (l.tiles, l.size) = (fresh.tiles, fresh.size);
+        }
+        l.link = Some(Arc::new(Link { rendered: l.tiles.clone(), transform, ..(*link).clone() }));
     }
 }
 
@@ -92,7 +99,7 @@ pub(crate) fn placed(link: &Link, offset: Point) -> Matrix {
 }
 
 /// `a · b`(先套 `b`)。矩陣是 `[a, b, c, d, e, f, g, h, i]`:`x' = (a x + c y + e) / w`、`w = g x + h y + i`。
-fn multiply(a: &Matrix, b: &Matrix) -> Matrix {
+pub(crate) fn multiply(a: &Matrix, b: &Matrix) -> Matrix {
     let rows = |m: &Matrix| [[m[0], m[2], m[4]], [m[1], m[3], m[5]], [m[6], m[7], m[8]]];
     let (a, b) = (rows(a), rows(b));
     let p: [[f64; 3]; 3] = std::array::from_fn(|r| std::array::from_fn(|c| (0..3).map(|k| a[r][k] * b[k][c]).sum()));

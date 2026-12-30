@@ -34,7 +34,7 @@ impl LinkWatch {
             if let Some(found) = self.changed(&l.children, busy) {
                 return Some(found);
             }
-            let Some(link) = l.link.as_ref().filter(|k| !k.modified) else { continue };
+            let Some(link) = l.link.as_ref().filter(|k| !k.modified && !k.embedded) else { continue };
             let Some(now) = modified(&link.path) else { continue };
             let (applied, last) = self.seen.entry(l.id).or_insert((now, now));
             let settled = *last == now;
