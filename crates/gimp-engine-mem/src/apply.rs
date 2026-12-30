@@ -24,6 +24,8 @@ use crate::state::{tile_mut, Layer, State, TileData, STORE_TILE};
 
 /// 一筆進行中的筆劃。
 struct Stroke {
+    /// *Emulate brush dynamics*:速度依走過的距離除以這個長度(整條筆劃)。
+    velocity_over: Option<f32>,
     layer: LayerId,
     /// 編輯目標是通道:筆劃畫在它的替身圖層上(`channel::stand_in`),寫回通道而不是圖層遮罩。
     channel: Option<gimp_engine::ChannelId>,
@@ -2297,15 +2299,55 @@ fn set_quick_mask(work: &mut Work, enabled: bool) -> Result<()> {
 }
 
 /// 每條折線畫一筆。
-fn stroke_lines(work: &mut Work, env: &Env<'_>, layer: LayerId, lines: Vec<Vec<(f32, f32)>>, brush: &gimp_engine::command::BrushSettings) -> Result<()> {
+fn stroke_lines(work: &mut Work, env: &Env<'_>, layer: LayerId, lines: Vec<Vec<(f32, f32)>>, brush: &gimp_engine::command::BrushSettings, emulate: bool) -> Result<()> {
     for pts in lines {
         apply_inner(work, Command::StrokeBegin { doc: env.doc, layer, brush: brush.clone() }, env)?;
-        let samples: Vec<StrokeSample> = pts.iter().enumerate().map(|(i, &pos)| StrokeSample { pos, pressure: 1.0, tilt: (0.0, 0.0), time_ms: i as u32 * 10 }).collect();
+        let pts = if emulate { resample(&pts) } else { pts };
+        let mut samples: Vec<StrokeSample> = pts.iter().enumerate().map(|(i, &pos)| StrokeSample { pos, pressure: 1.0, tilt: (0.0, 0.0), time_ms: i as u32 * 10 }).collect();
+        if emulate {
+            emulate_pressure(&mut samples);
+            let length = pts.windows(2).map(|w| (w[1].0 - w[0].0).hypot(w[1].1 - w[0].1)).sum::<f32>();
+            if let Some(stroke) = work.stroke.as_mut() {
+                stroke.velocity_over = (length > 0.0).then_some(length);
+            }
+        }
         let r = stroke_segment(work, &samples, env.doc, false);
         work.stroke = None;
         r?;
     }
     Ok(())
+}
+
+/// 折線每隔約 1 像素取一點。GIMP 的斜坡依點的序號計算,而它的點來自曲線細分(直線上只有少數幾點);
+/// 這裡改成等距取點,讓斜坡依長度平均分布。
+fn resample(line: &[(f32, f32)]) -> Vec<(f32, f32)> {
+    let mut out: Vec<(f32, f32)> = line.first().copied().into_iter().collect();
+    for w in line.windows(2) {
+        let (a, b) = (w[0], w[1]);
+        let steps = (b.0 - a.0).hypot(b.1 - a.1).ceil().max(1.0) as usize;
+        out.extend((1..=steps).map(|k| {
+            let t = k as f32 / steps as f32;
+            (a.0 + (b.0 - a.0) * t, a.1 + (b.1 - a.1) * t)
+        }));
+    }
+    out
+}
+
+/// `gimp_paint_core_stroke_emulate_dynamics`(`app/paint/gimppaintcore-stroke.c`,GPL-3.0-or-later)的壓力:
+/// 前三分之一由 0 升起,後三分之一由 1 降下。速度(沿全程 0 到 1)由 `Stroke::velocity_over` 給。
+fn emulate_pressure(samples: &mut [StrokeSample]) {
+    let n = samples.len();
+    let ramp = n / 3;
+    if ramp == 0 {
+        return;
+    }
+    let slope = 1.0 / ramp as f32;
+    for i in 0..ramp {
+        samples[i].pressure = i as f32 * slope;
+    }
+    for i in n - ramp..n {
+        samples[i].pressure = 1.0 - (i - (n - ramp)) as f32 * slope;
+    }
 }
 
 /// 外框折線接回起點。
@@ -2335,7 +2377,7 @@ fn stroked_fill(work: &mut Work, env: &Env<'_>, layer: LayerId, at: Option<Point
         brush.opacity = 1.0;
         brush.erase = false;
         brush.mode = Default::default();
-        stroke_lines(work, env, id, lines, &brush)?;
+        stroke_lines(work, env, id, lines, &brush, false)?;
         work.state.selection = Some(std::sync::Arc::new(feathered));
         apply_inner(work, Command::Select { doc, op: SelectionOp::Add, shape: SelectionShape::FromLayerAlpha(id) }, env)?;
         Ok(work.state.selection.as_deref().cloned())

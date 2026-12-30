@@ -147,7 +147,7 @@ pub(super) fn apply(work: &mut Work, cmd: Command, env: &Env<'_>) -> Result<()> 
                 }
                 None => None,
             };
-            work.stroke = Some(Stroke { layer, channel, stand_in, brush, source, interp: None, motion: None, tiles: HashMap::new(), stamps: Default::default(), pipe, clone: None, retouch: None, mypaint: None, ink: None, flow: 1.0, anti: false, last_sample: None, expand });
+            work.stroke = Some(Stroke { layer, channel, stand_in, brush, source, interp: None, motion: None, tiles: HashMap::new(), stamps: Default::default(), pipe, clone: None, retouch: None, mypaint: None, ink: None, flow: 1.0, anti: false, last_sample: None, expand, velocity_over: None });
         }
         Command::AirbrushBegin { layer, mut brush, flow, .. } => {
             brush.incremental = false;
@@ -223,8 +223,8 @@ pub(super) fn apply(work: &mut Work, cmd: Command, env: &Env<'_>) -> Result<()> 
             }
         }
         // 用繪圖工具描(`gimp_drawable_stroke_boundary` / `gimp_drawable_stroke_vectors` 的 PAINT_METHOD):沿折線的頂點送出
-        // 筆劃樣本,間距、動態由筆刷決定;每條輪廓一筆。未對齊:壓力固定 1、沒有 Emulate brush dynamics。
-        Command::StrokeWithBrush { layer, source, brush, .. } => {
+        // 筆劃樣本,間距、動態由筆刷決定;每條輪廓一筆。壓力固定 1,開了 *Emulate brush dynamics* 才模擬(見 `emulate_pressure`)。
+        Command::StrokeWithBrush { layer, source, brush, emulate_dynamics, .. } => {
             let lines: Vec<Vec<(f32, f32)>> = match source {
                 gimp_engine::StrokeSource::Selection => {
                     let sel = work.state.selection.clone().ok_or_else(|| EngineError::NotAllowed("there is no selection to stroke".into()))?;
@@ -246,7 +246,7 @@ pub(super) fn apply(work: &mut Work, cmd: Command, env: &Env<'_>) -> Result<()> 
             if lines.is_empty() {
                 return Err(EngineError::NotAllowed("nothing to stroke".into()));
             }
-            stroke_lines(work, env, layer, lines, &brush)?;
+            stroke_lines(work, env, layer, lines, &brush, emulate_dynamics)?;
         }
         Command::StrokeSegment { samples, .. } => stroke_segment(work, &samples, env.doc, false)?,
         Command::StrokeStamp { .. } => {

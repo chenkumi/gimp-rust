@@ -67,6 +67,9 @@ pub(super) fn stroke_segment(work: &mut Work, samples: &[StrokeSample], doc: Doc
             let mut motion = motion;
             motion.zoom = stroke.brush.view_zoom;
             motion.fade = stroke.brush.fade;
+            if let Some(length) = stroke.velocity_over {
+                motion.velocity = (motion.distance / length).min(1.0);
+            }
             let last = stroke.motion.replace(motion).unwrap_or(motion);
             let dynamics = stroke.brush.dynamics;
             // 動態縮放大小,至少 1 px。

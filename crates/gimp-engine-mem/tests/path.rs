@@ -283,17 +283,36 @@ fn stroking_with_the_paint_tool_paints_dabs_along_a_path_and_a_selection_in_one_
     let d = doc(&e);
     let layer = e.document(d).unwrap().layers[0].id;
     let brush = BrushSettings { view_zoom: 1.0, fade: Default::default(), expand: None, mode: Default::default(), dynamics: Default::default(), mirror: Default::default(), reflect: false, jitter: 0.0, force: 0.5, ramp: None, aspect_ratio: 0.0, angle: 0.0, brush: "round".into(), size: 3.0, hardness: 1.0, spacing: 0.1, opacity: 1.0, incremental: false, hard: false, color: RED, erase: false };
-    assert!(e.execute(Command::StrokeWithBrush { doc: d, layer, source: StrokeSource::Selection, brush: brush.clone() }).is_err(), "no selection");
+    assert!(e.execute(Command::StrokeWithBrush { doc: d, layer, source: StrokeSource::Selection, brush: brush.clone(), emulate_dynamics: false }).is_err(), "no selection");
     edit(&e, d, vec![PathStroke { nodes: vec![PathNode::corner((2.0, 5.0)), PathNode::corner((18.0, 5.0))], closed: false }]);
     let path = e.document(d).unwrap().paths[0].id;
-    e.execute(Command::StrokeWithBrush { doc: d, layer, source: StrokeSource::Path(path), brush: brush.clone() }).unwrap();
+    e.execute(Command::StrokeWithBrush { doc: d, layer, source: StrokeSource::Path(path), brush: brush.clone(), emulate_dynamics: false }).unwrap();
     assert_eq!(px(&e, d, 10, 5), RED8);
     assert_eq!(px(&e, d, 10, 9), WHITE);
     e.undo(d).unwrap();
     assert_eq!(px(&e, d, 10, 5), WHITE);
     e.execute(Command::Select { doc: d, op: SelectionOp::Replace, shape: SelectionShape::Rect(Rect::new(4, 2, 10, 6)) }).unwrap();
-    e.execute(Command::StrokeWithBrush { doc: d, layer, source: StrokeSource::Selection, brush }).unwrap();
+    e.execute(Command::StrokeWithBrush { doc: d, layer, source: StrokeSource::Selection, brush, emulate_dynamics: false }).unwrap();
     assert_eq!((px(&e, d, 9, 2), px(&e, d, 9, 7), px(&e, d, 9, 5)), (RED8, RED8, WHITE), "the boundary is painted, the middle is not");
+}
+
+#[test]
+fn emulated_brush_dynamics_thin_both_ends_of_a_stroked_path() {
+    use gimp_engine::command::BrushSettings;
+    use gimp_engine::StrokeSource;
+    let e = MemEngine::new();
+    let d = doc(&e);
+    let layer = e.document(d).unwrap().layers[0].id;
+    let brush = BrushSettings { view_zoom: 1.0, fade: Default::default(), expand: None, mode: Default::default(), dynamics: Default::default(), mirror: Default::default(), reflect: false, jitter: 0.0, force: 0.5, ramp: None, aspect_ratio: 0.0, angle: 0.0, brush: "round".into(), size: 7.0, hardness: 1.0, spacing: 0.1, opacity: 1.0, incremental: false, hard: false, color: RED, erase: false };
+    edit(&e, d, vec![PathStroke { nodes: vec![PathNode::corner((1.0, 5.0)), PathNode::corner((19.0, 5.0))], closed: false }]);
+    let path = e.document(d).unwrap().paths[0].id;
+    let height = |x: u32| (0..10).filter(|&y| px(&e, d, x, y) != WHITE).count();
+    let stroke = |emulate_dynamics| e.execute(Command::StrokeWithBrush { doc: d, layer, source: StrokeSource::Path(path), brush: brush.clone(), emulate_dynamics }).unwrap();
+    stroke(false);
+    assert_eq!(height(3), height(10), "constant pressure draws an even line");
+    e.undo(d).unwrap();
+    stroke(true);
+    assert!(height(2) < height(10) && height(18) < height(10), "thin at both ends: {} {} {}", height(2), height(10), height(18));
 }
 
 #[test]

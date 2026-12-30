@@ -47,7 +47,7 @@ fn stroke_with_paint_tool_is_one_undo_step_labelled_stroke_selection() {
     let s = session();
     s.dispatch(Intent::SelectAll);
     settle(&s);
-    s.dispatch(Intent::StrokeWithPaint(gimp_engine::StrokeSource::Selection));
+    s.dispatch(Intent::StrokeWithPaint(gimp_engine::StrokeSource::Selection, false));
     settle(&s);
     assert_eq!(s.model().undo_label.as_deref(), Some("Stroke Selection"));
     s.dispatch(Intent::Undo);

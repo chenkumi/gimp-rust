@@ -290,7 +290,7 @@ pub(super) fn menus() -> Vec<(&'static str, Vec<Entry>)> {
                     stroke_entries(|| {
                         if let Some(p) = model().paths.iter().find(|p| p.active) {
                             if color_value("stroke", "paint", 0.0) == 1.0 {
-                                dispatch(Intent::StrokeWithPaint(gimp_engine::StrokeSource::Path(p.id)));
+                                dispatch(stroke_with_paint(gimp_engine::StrokeSource::Path(p.id)));
                             } else {
                                 dispatch(Intent::StrokePath(p.id, color_value("stroke", "width", 6.0) as u32, stroke_style()));
                             }

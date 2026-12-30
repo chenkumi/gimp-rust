@@ -73,14 +73,14 @@ impl Session {
                 self.dispatch(Intent::FillWithPattern);
                 self.0.model.lock().unwrap().pattern = before;
             }
-            Intent::StrokeWithPaint(source) => {
+            Intent::StrokeWithPaint(source, emulate_dynamics) => {
                 let Some(layer) = active else { return };
                 let (fg, o) = {
                     let h = self.host();
                     (h.foreground(), h.options(&tool::ToolId::new(tool::builtin::paint::PAINTBRUSH)).cloned().unwrap_or_default())
                 };
                 let brush = tool::builtin::paint::stroke_brush(&o, fg);
-                self.host().edit("Stroke", Command::StrokeWithBrush { doc, layer, source, brush });
+                self.host().edit("Stroke", Command::StrokeWithBrush { doc, layer, source, brush, emulate_dynamics });
             }
             // With a channel as the edit target, filling and clearing paint the channel like they paint a mask.
             Intent::FillWithColor { foreground } if m.channels.iter().any(|c| c.active) => {

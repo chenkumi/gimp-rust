@@ -1354,7 +1354,8 @@ pub enum Command {
     /// *Edit > Stroke Path*:沿路徑畫一條寬 `width` 像素、顏色 `color` 的線,受選取範圍限制。
     StrokePath { doc: DocId, layer: LayerId, path: crate::PathId, width: u32, color: Rgba, style: StrokeStyle },
     /// Stroke 的「用繪圖工具描」:沿選取邊界或路徑畫一筆(每條輪廓一筆,同一個復原步驟),筆刷參數同 `StrokeBegin`。
-    StrokeWithBrush { doc: DocId, layer: LayerId, source: StrokeSource, brush: BrushSettings },
+    /// `emulate_dynamics`:*Emulate brush dynamics*(預設關),每條筆劃模擬手繪的壓力與速度。
+    StrokeWithBrush { doc: DocId, layer: LayerId, source: StrokeSource, brush: BrushSettings, emulate_dynamics: bool },
     /// 油漆桶:填入與 `at`(文件座標)相連、顏色相近的區域(判定同 [`WandOptions`]),受選取範圍限制;
     /// `at = None` 填整個選取範圍。`opacity` 為 0–1,以 `mode` 疊上。
     /// `border`:線稿填色的 *Stroke borders*,用這支筆刷沿填色區域的邊界描一圈,併進填色範圍(不是線稿填色時忽略)。

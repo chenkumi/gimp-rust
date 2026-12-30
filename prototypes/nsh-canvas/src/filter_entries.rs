@@ -115,10 +115,15 @@ pub(super) fn stroke_choices(key: &'static str, labels: &[&str]) -> Vec<Entry> {
         .collect()
 }
 
+/// The paint tool stroke with the menu's *Emulate brush dynamics* setting.
+pub(super) fn stroke_with_paint(source: gimp_engine::StrokeSource) -> Intent {
+    Intent::StrokeWithPaint(source, color_value("stroke", "emulate", 0.0) == 1.0)
+}
+
 /// Stroke Selection with the current stroke settings.
 pub(super) fn stroke_selection() {
     if color_value("stroke", "paint", 0.0) == 1.0 {
-        dispatch(Intent::StrokeWithPaint(gimp_engine::StrokeSource::Selection));
+        dispatch(stroke_with_paint(gimp_engine::StrokeSource::Selection));
     } else {
         dispatch(Intent::StrokeSelection { width: color_value("stroke", "width", 6.0) as u32, style: stroke_style() });
     }
@@ -139,7 +144,8 @@ pub(super) fn stroke_entries(run: fn()) -> Vec<Entry> {
     let field = |label: &'static str, key: &'static str, default: f64, range: (f64, f64)| {
         Entry::Field(label, Rc::new(move || color_value("stroke", key, default)), Rc::new(move |v| set_color_value("stroke", key, v)), range)
     };
-    let mut v = vec![Entry::Sub("Stroke with".into(), stroke_choices("paint", &["Line", "Paint tool", "Pattern"])), Entry::Sep];
+    let emulate = check_entry("Emulate brush dynamics", || color_value("stroke", "emulate", 0.0) == 1.0, || set_color_value("stroke", "emulate", f64::from(color_value("stroke", "emulate", 0.0) == 0.0)));
+    let mut v = vec![Entry::Sub("Stroke with".into(), stroke_choices("paint", &["Line", "Paint tool", "Pattern"])), emulate, Entry::Sep];
     v.push(field("Line width", "width", 6.0, (1.0, 1000.0)));
     v.push(Entry::Sub("Cap style".into(), stroke_choices("cap", &["Butt", "Round", "Square"])));
     v.push(Entry::Sub("Join style".into(), stroke_choices("join", &["Miter", "Round", "Bevel"])));

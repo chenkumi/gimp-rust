@@ -935,7 +935,8 @@ pub enum Intent {
     FillPath(gimp_engine::PathId),
     StrokePath(gimp_engine::PathId, u32, gimp_engine::StrokeStyle),
     /// Stroke > Paint tool:用 Paintbrush 目前的選項沿選取邊界或路徑描。
-    StrokeWithPaint(gimp_engine::StrokeSource),
+    /// The flag is *Emulate brush dynamics*.
+    StrokeWithPaint(gimp_engine::StrokeSource, bool),
     /// Edit > Copy / Cut: the selection (the whole layer without one) of the active layer goes to the clipboard.
     Copy,
     Cut,
