@@ -318,7 +318,7 @@ const DITHER_METHODS: &[&str] = &["None", "Floyd-Steinberg", "Bayer", "Arithmeti
 fn choose_precision(precision: gimp_engine::Precision) {
     use gimp_engine::Precision::U8;
     if precision == U8 && model().precision.is_some_and(|p| p != U8) {
-        let choice = |label| field(label, FieldKind::Choice(DITHER_METHODS), 0.0);
+        let choice = |label| field(label, FieldKind::List(DITHER_METHODS), 0.0);
         open_form("Convert Precision", vec![choice("Layer dithering"), choice("Text layer dithering")], |v| {
             dispatch(Intent::ConvertPrecision { precision: gimp_engine::Precision::U8, linear: model().linear, dither: v[0] as u8, text_dither: v[1] as u8 });
         });

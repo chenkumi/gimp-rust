@@ -518,6 +518,8 @@ pub(super) enum FieldKind {
     Number(f64, f64),
     Switch,
     Choice(&'static [&'static str]),
+    /// Like `Choice`, as a drop-down: for lists too long to lay out as buttons.
+    List(&'static [&'static str]),
 }
 
 pub(super) fn field(label: &'static str, kind: FieldKind, value: f64) -> Field {
@@ -545,6 +547,10 @@ pub(super) fn form_field(index: usize, field: Field) -> View {
     match field.kind {
         FieldKind::Number(min, max) => view().child(size_field(label, image_ppi, move || Some(form_value(index)), min, max, move |v| set_form_value(index, v.clamp(min, max)))),
         FieldKind::Switch => view().child(check_box(move || label.to_owned(), move || form_value(index) != 0.0, move || set_form_value(index, f64::from(form_value(index) == 0.0)))),
+        FieldKind::List(names) => {
+            let entries = names.iter().copied().enumerate().map(|(n, name)| entry(name, move || set_form_value(index, n as f64))).collect::<Vec<_>>();
+            view().child(panel::dropdown_row(label, move || names.get(form_value(index) as usize).copied().unwrap_or_default().to_owned(), entries))
+        }
         FieldKind::Choice(names) => {
             let mut row = radio_row();
             for (n, name) in names.iter().copied().enumerate() {
