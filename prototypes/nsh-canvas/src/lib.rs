@@ -431,6 +431,8 @@ pub fn App() -> impl IntoElement {
         bars.vertical = Some(look);
         nsh_base::set_scrollbar_theme(Some(bars));
     }
+    // The Dashboard's log, one row a second while recording.
+    set_interval(Duration::from_secs(1), consoles::record_sample);
     // Following the system: look at it every few seconds (a registry read, a few ms).
     set_interval(Duration::from_secs(3), || {
         if theme::refresh_system() {

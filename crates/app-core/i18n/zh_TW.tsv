@@ -336,6 +336,7 @@ CML Explorer	CML 瀏覽器
 CMYK JPEG XL images are not supported	不支援 CMYK 的 JPEG XL 影像
 CMYK needs an 8 or 16-bit RGB image and is not available with JPEG compression	CMYK 需要 8 或 16 位元的 RGB 影像,且不能搭配 JPEG 壓縮
 CPU usage	CPU 使用量
+CSV	CSV
 Cage Transform	籠套變換
 Camera	相機
 Cancel	取消
@@ -2028,6 +2029,9 @@ Recenter midpoints	中點置中
 Recently Used	最近使用
 Recompose	重組
 Recompose failed: {}	重新組合失敗:{}
+Record Dashboard	記錄儀表板
+Recording failed: {}	記錄失敗:{}
+Record…	記錄…
 Rectangle	矩形
 Rectangle Select	矩形選取
 Rectangle select	矩形選取
@@ -2516,6 +2520,7 @@ Step	步進
 Stipples	點畫
 Stop color	停駐點顏色
 Stop color from FG	停駐點取前景色
+Stop recording	停止記錄
 Storage tiles	儲存分塊
 Straighten	拉直
 Strength	強度

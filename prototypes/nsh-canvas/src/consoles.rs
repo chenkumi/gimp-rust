@@ -119,22 +119,92 @@ pub(super) struct Usage {
     pub(super) cpu: f32,
 }
 
+/// Reads the process and system numbers; the CPU share is over the time since its previous reading.
+#[derive(Default)]
+pub(super) struct Sampler(std::cell::Cell<Option<(Instant, u64)>>);
+
+impl Sampler {
+    pub(super) fn read(&self) -> Option<Usage> {
+        let stats = sysstat::read()?;
+        let processors = std::thread::available_parallelism().map_or(1, |n| n.get()) as f32;
+        let now = Instant::now();
+        let cpu = self.0.replace(Some((now, stats.cpu_time))).map_or(0.0, |(t, busy)| {
+            let elapsed = now.duration_since(t).as_secs_f32().max(1e-3);
+            (stats.cpu_time.saturating_sub(busy) as f32 / 1e7 / elapsed / processors * 100.0).min(100.0)
+        });
+        Some(Usage { stats, cpu })
+    }
+}
+
+/// Whether the Dashboard is writing its numbers to a file.
+#[derive(Clone, Copy, Default, PartialEq)]
+pub(super) struct Recording(pub(super) bool);
+
+struct Log {
+    file: std::fs::File,
+    started: Instant,
+    sampler: Sampler,
+}
+
+thread_local!(static LOG: RefCell<Option<Log>> = const { RefCell::new(None) });
+
+/// GIMP 的儀表板記錄(`gimp_dashboard_log_*`)寫的是綁定它內部變數的 XML;這裡是簡化版:面板上的數值每秒一列 CSV。
+fn start_recording() {
+    let started = Instant::now();
+    spawn_detached(async move {
+        let picked = FileDialog::new().title(tr("Record Dashboard")).button_label(tr("Save")).file_name("dashboard.csv").filter(FileFilter::new(tr("CSV"), ["csv"])).save_file().await;
+        let opened = match picked {
+            Ok(Some(path)) => std::fs::File::create(path).and_then(|mut file| {
+                use std::io::Write;
+                writeln!(file, "seconds,memory_used,memory_available,memory_size,cpu_percent,display_cache,compositing_cache,storage_tiles,undo_steps").map(|_| Some(file))
+            }).map_err(|e| e.to_string()),
+            Ok(None) => Ok(None),
+            Err(e) => Err(e.to_string()),
+        };
+        match opened {
+            Ok(Some(file)) => {
+                LOG.with_borrow_mut(|log| *log = Some(Log { file, started, sampler: Sampler::default() }));
+                global::<Recording>().set(Recording(true));
+                record_sample();
+            }
+            Ok(None) => {}
+            Err(e) => global::<FileStatus>().set(FileStatus(format!("Recording failed: {e}"))),
+        }
+    });
+}
+
+fn stop_recording() {
+    LOG.with_borrow_mut(|log| *log = None);
+    global::<Recording>().set(Recording(false));
+}
+
+/// Appends one row while recording; called every second by the app, whether or not the Dashboard is shown.
+pub(super) fn record_sample() {
+    let failed = LOG.with_borrow_mut(|log| {
+        use std::io::Write;
+        let log = log.as_mut()?;
+        let Usage { stats, cpu } = log.sampler.read()?;
+        let (display, prefix, tiles) = (!no_document()).then(|| session().cache_usage()).flatten().unwrap_or_default();
+        let undo = model().history.len();
+        writeln!(log.file, "{:.1},{},{},{},{cpu:.1},{display},{prefix},{tiles},{undo}", log.started.elapsed().as_secs_f32(), stats.used, stats.available, stats.total).err()
+    });
+    if let Some(e) = failed {
+        stop_recording();
+        global::<FileStatus>().set(FileStatus(format!("Recording failed: {e}")));
+    }
+}
+
 /// GIMP's Dashboard, the groups this program has: memory, CPU, the tile caches and the undo history. No swap.
 pub(super) fn dashboard_section() -> impl IntoElement {
     let size = |b: u64| format!("{:.0} MB", b as f64 / 1_048_576.0);
     view().flex_col().child(hairline()).child(section_header("Dashboard", 33554432)).child(when(
         || !folded(33554432),
         move || {
-            let processors = std::thread::available_parallelism().map_or(1, |n| n.get()) as f32;
-            let previous = std::cell::Cell::new(None::<(Instant, u64)>);
+            let sampler = Sampler::default();
             let sample = move || {
-                let Some(stats) = sysstat::read() else { return };
-                let now = Instant::now();
-                let cpu = previous.replace(Some((now, stats.cpu_time))).map_or(0.0, |(t, busy)| {
-                    let elapsed = now.duration_since(t).as_secs_f32().max(1e-3);
-                    (stats.cpu_time.saturating_sub(busy) as f32 / 1e7 / elapsed / processors * 100.0).min(100.0)
-                });
-                global::<Usage>().set(Usage { stats, cpu });
+                if let Some(usage) = sampler.read() {
+                    global::<Usage>().set(usage);
+                }
             };
             sample();
             set_interval(Duration::from_secs(1), sample);
@@ -150,6 +220,11 @@ pub(super) fn dashboard_section() -> impl IntoElement {
                 .child(stat_row("Compositing cache", move || cache_row(1, size)))
                 .child(stat_row("Storage tiles", move || cache_row(2, size)))
                 .child(stat_row("Undo steps", || model().history.len().to_string()))
+                .child(panel::dock_bar().child(panel::panel_chip(
+                    || if global::<Recording>().get().0 { "Stop recording".into() } else { "Record…".into() },
+                    || global::<Recording>().get().0,
+                    || if global::<Recording>().get_untracked().0 { stop_recording() } else { start_recording() },
+                )))
         },
     ))
 }
