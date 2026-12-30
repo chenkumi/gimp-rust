@@ -100,6 +100,88 @@ pub(super) fn folder_preferences() -> impl IntoElement {
         .child(text(|| "Read when the program starts.").text_color(rgb(MUTED())))
 }
 
+/// 外掛清單畫面的狀態:重讀資料夾的次數,與上次操作的錯誤。
+#[derive(Clone, Default, PartialEq)]
+pub(super) struct PluginList {
+    pub(super) reads: u32,
+    pub(super) error: String,
+}
+
+fn plugins_changed(result: gimp_engine::Result<()>) {
+    let error = result.err().map(|e| e.to_string()).unwrap_or_default();
+    global::<PluginList>().update(|l| {
+        l.reads += 1;
+        l.error = error;
+    });
+}
+
+fn install_plugin() {
+    spawn_detached(async move {
+        let picked = FileDialog::new()
+            .title(tr("Install plug-in"))
+            .button_label(tr("Install"))
+            .filter(FileFilter::new(tr("Plug-in package"), ["zip"]))
+            .open_files()
+            .await;
+        match picked {
+            Ok(paths) => {
+                for path in paths {
+                    plugins_changed(app_core::plugins::install(&path).map(|_| ()));
+                }
+            }
+            Err(e) => global::<PluginList>().update(|l| l.error = e.to_string()),
+        }
+    });
+}
+
+/// 一個裝好的套件:名稱與版本、作者與授權、替換型的啟用勾選,以及移除。
+fn plugin_row(package: app_core::plugins::PluginPackage) -> impl IntoElement {
+    let app_core::plugins::PluginPackage { id, version, author, license, label, replaces, .. } = package;
+    let heading = format!("{label} {version}");
+    let by = format!("{author} · {license}");
+    let removed = id.clone();
+    view()
+        .flex_col()
+        .gap(px(GAP))
+        .child(
+            view()
+                .flex_row()
+                .items_center()
+                .gap(px(GAP))
+                .child(view().flex_1().flex_col().child(text(move || heading.clone())).child(text(move || by.clone()).text_color(rgb(MUTED()))))
+                .child(chip(|| "Remove".into(), || false, move || plugins_changed(app_core::plugins::remove(&removed)))),
+        )
+        .children(replaces.map(|name| {
+            let (key, own) = (name.clone(), id.clone());
+            let on = move || {
+                let _ = global::<ShortcutGen>().get();
+                app_core::plugins::chosen(&key).as_deref() == Some(&own)
+            };
+            let checked = on.clone();
+            check_box(|| "Use instead of the built-in filter".into(), checked, move || {
+                app_core::plugins::choose(&name, (!on()).then_some(id.as_str()));
+                global::<ShortcutGen>().update(|g| g.0 += 1);
+            })
+        }))
+}
+
+pub(super) fn plugin_preferences() -> impl IntoElement {
+    view()
+        .flex_col()
+        .gap(px(GAP))
+        .child(view().flex_row().child(chip(|| "Install…".into(), || false, install_plugin)))
+        .child(each(
+            || {
+                let _ = global::<PluginList>().get();
+                app_core::plugins::installed()
+            },
+            |p: &app_core::plugins::PluginPackage| (p.id.clone(), p.version.clone()),
+            |p: ReadSignal<app_core::plugins::PluginPackage>, _: ReadSignal<usize>| plugin_row(p.get()),
+        ))
+        .child(text(|| global::<PluginList>().get().error).text_color(rgb(MUTED())))
+        .child(text(|| "Restart to apply").text_color(rgb(MUTED())))
+}
+
 /// Preferences > Color Management: what happens to an embedded profile, and the conversion defaults.
 pub(super) fn color_preferences() -> impl IntoElement {
     view()
@@ -411,6 +493,7 @@ pub(super) fn preferences_dialog() -> impl IntoElement {
                         .child(tab(11, "Display"))
                         .child(tab(12, "Dialog Defaults"))
                         .child(tab(13, "Help"))
+                        .child(tab(14, "Plug-ins"))
                 )
                 .child(view().w(px(1.0)).bg(rgb(BORDER())))
                 .child(scroll().w(px(DIALOG_WIDE)).h_full().child(
@@ -431,6 +514,7 @@ pub(super) fn preferences_dialog() -> impl IntoElement {
                         .child(when(page(11), display_preferences))
                         .child(when(page(12), dialog_preferences))
                         .child(when(page(13), help::preferences))
+                        .child(when(page(14), plugin_preferences))
                 )),
         );
     overlay(|| global::<PrefsOpen>().get().0, "Preferences", close, p)

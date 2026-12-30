@@ -50,13 +50,16 @@ pub mod palette_formats;
 pub mod paintable;
 pub use gimp_engine_mem::default_threads;
 
-/// 載入資料夾裡的外掛,並套用偏好設定 `filter-implementation.<程序名稱>=<實作代號>`;
-/// 沒指定的名稱用內建實作。回傳載入的個數。
+/// 載入資料夾裡的外掛;回傳載入的個數。安裝好的套件與選用的實作見 [`plugins`]。
 pub fn load_plugins(dir: &std::path::Path) -> gimp_engine::Result<usize> {
     let found = gimp_engine_mem::load_plugins(dir);
-    gimp_engine_mem::choose_implementations(prefs::with_prefix("filter-implementation."));
+    #[cfg(feature = "wasm-plugins")]
+    plugins::loaded(dir);
     found
 }
+
+#[cfg(feature = "wasm-plugins")]
+pub mod plugins;
 
 /// 依偏好設定 `threads` 決定引擎的執行緒數;啟動時、任何運算之前呼叫。
 pub fn apply_thread_preference() {
@@ -1724,7 +1727,11 @@ impl Session {
         let Size { w, h } = engine.document(doc)?.size;
         // Save does not write back to the opened file: the loader drops what the engine has no model for (layer masks,
         // channels, paths, parasites), so overwriting it silently would lose that data. Save asks for a file instead.
+        let warnings = engine.plugin_warnings(doc);
         let session = Self::from_document(engine, doc, events, (w, h));
+        if !warnings.is_empty() {
+            session.edit_model(|m| m.message = Some(warnings.join("; ")));
+        }
         recent::add(&path);
         if !gimp_engine_mem::is_xcf_path(&path) {
             *session.0.source.lock().unwrap() = Some(path);

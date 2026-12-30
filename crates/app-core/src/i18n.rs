@@ -18,6 +18,13 @@ struct Table {
 }
 
 static TABLE: OnceLock<Option<Table>> = OnceLock::new();
+/// 外掛套件帶來的翻譯;內建表查不到才用。
+static EXTRA: std::sync::Mutex<Vec<(String, String)>> = std::sync::Mutex::new(Vec::new());
+
+/// 加入一份 `英文<TAB>譯文` 的翻譯表(不支援 `{}`)。
+pub fn add(tsv: &str) {
+    EXTRA.lock().unwrap().extend(tsv.lines().filter(|l| !l.starts_with('#')).filter_map(|l| l.split_once('\t')).map(|(en, to)| (en.to_owned(), to.to_owned())));
+}
 
 fn parse(tsv: &'static str) -> Table {
     let mut exact = HashMap::new();
@@ -48,7 +55,9 @@ pub fn init(setting: Option<&str>, system: &str) {
 /// `text` 在目前介面語言的說法。
 pub fn tr(text: &str) -> Cow<'_, str> {
     match TABLE.get() {
-        Some(Some(table)) => lookup(table, text).map_or(Cow::Borrowed(text), Cow::Owned),
+        Some(Some(table)) => lookup(table, text)
+            .or_else(|| EXTRA.lock().unwrap().iter().find(|(en, _)| en == text).map(|(_, to)| to.clone()))
+            .map_or(Cow::Borrowed(text), Cow::Owned),
         _ => Cow::Borrowed(text),
     }
 }

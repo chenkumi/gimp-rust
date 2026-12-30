@@ -1,0 +1,5 @@
+id = "example.fast-blur"
+version = "0.1"
+author = "gimp-rust"
+license = "GPL-3.0-or-later"
+interface = "0.1.0"

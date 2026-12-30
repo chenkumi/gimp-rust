@@ -46,7 +46,7 @@ fn cache() -> &'static Mutex<HashMap<u64, Pixels>> {
 const CACHE_LIMIT: usize = 48;
 
 /// 群組的濾鏡都是可以直接套在累加結果上的點運算(沒有自己的混合模式)。
-fn adjusts_backdrop(l: &Layer) -> bool {
+pub(crate) fn adjusts_backdrop(l: &Layer) -> bool {
     l.has_effects() && l.effects.iter().filter(|e| e.enabled).all(|e| e.mode.is_none() && crate::colorprocs::point_function(&e.procedure, &e.args.iter().cloned().collect()).is_some())
 }
 

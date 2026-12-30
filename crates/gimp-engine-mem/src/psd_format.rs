@@ -11,9 +11,11 @@
 //! - 寫 CMYK 只用簡式,不用軟打樣的 CMYK 描述檔(`gimp_image_get_simulation_profile`);1 / 32 位元與 Lab 只讀不寫(Lab 轉成浮點 sRGB);CMYK 轉換後維持原位元深度(GIMP 用浮點);
 //! - 剪裁圖層讀成 clip-to-backdrop 並與底層包成群組(`psd-load.c` 的剪裁群組);匯出時把旗標寫成剪裁位元,
 //!   群組以外的排列在 Photoshop 裡剪裁的對象可能不同;
-//! - 文字與圖層樣式見 `psd_layerdata.rs`;調整圖層、向量圖層、智慧型物件只取點陣內容;
-//!   填滿不透明度(fill opacity)與色版忽略;
-//! - 匯出不帶圖層濾鏡、路徑、參考線與色版;PSD 沒有的混合模式(Grain extract / merge、Erase 類)寫成 Normal。
+//! - 文字與圖層樣式見 `psd_layerdata.rs`,調整圖層見 `psd_adjustments.rs`(不支援的種類略過);
+//! - 向量圖層與智慧型物件只取點陣內容(`gimp-master` 的 `get_vector_layer`、`get_linked_layer` 未移植);
+//! - 填色不透明度只做一部分情況(見 `docs/psd-gaps.md`);儲存的色版只有多色版模式會讀;
+//! - 匯出寫路徑與剪裁路徑,圖層濾鏡烘進像素(`psd_export.rs`),不寫參考線與色版;混合模式表沒列的(Grain
+//!   extract / merge、Erase 類)寫成 Normal。匯出的其他缺口見 `docs/psd-support-report.md`。
 
 use std::io::{Read, Write};
 use std::path::Path;
@@ -79,6 +81,24 @@ const MODES: &[(BlendMode, &[u8; 4])] = &[
     (BlendMode::LumaDarken, b"dkCl"),
     (BlendMode::LumaLighten, b"lgCl"),
     (BlendMode::PassThrough, b"pass"),
+    // 舊版模式只在寫檔時用到(`layer_mode_map`;讀檔取上面第一個相符的)。
+    (BlendMode::LegacyMultiply, b"mul "),
+    (BlendMode::LegacyScreen, b"scrn"),
+    (BlendMode::LegacyDifference, b"diff"),
+    (BlendMode::LegacyAddition, b"lddg"),
+    (BlendMode::LegacySubtract, b"fsub"),
+    (BlendMode::LegacyDarken, b"dark"),
+    (BlendMode::LegacyLighten, b"lite"),
+    (BlendMode::LegacyHsvHue, b"hue "),
+    (BlendMode::LegacyHsvSaturation, b"sat "),
+    (BlendMode::LegacyHslColor, b"colr"),
+    (BlendMode::LegacyHsvValue, b"lum "),
+    (BlendMode::LegacyDivide, b"fdiv"),
+    (BlendMode::LegacyDodge, b"div "),
+    (BlendMode::LegacyBurn, b"idiv"),
+    (BlendMode::LegacyHardLight, b"hLit"),
+    (BlendMode::LegacySoftLight, b"sLit"),
+    (BlendMode::LegacyOverlay, b"sLit"),
 ];
 
 fn mode_from(key: &[u8]) -> BlendMode {
@@ -1862,6 +1882,8 @@ mod tests {
         assert_eq!(mode_from(b"smud"), BlendMode::Exclusion);
         assert_eq!(mode_key(BlendMode::HsvValue), b"lum ");
         assert_eq!(mode_key(BlendMode::GrainMerge), b"norm");
+        assert_eq!((mode_key(BlendMode::LegacyMultiply), mode_key(BlendMode::LegacyOverlay)), (b"mul ", b"sLit"));
+        assert_eq!(mode_from(b"mul "), BlendMode::Multiply);
     }
 
     /// 沒有圖層的 PSB / PSD 標頭到圖層區段。

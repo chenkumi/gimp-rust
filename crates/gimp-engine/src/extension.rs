@@ -91,6 +91,11 @@ pub const WHOLE_LAYER: u32 = 1 << 20;
 pub trait Procedure: Send + Sync {
     fn info(&self) -> &ProcedureInfo;
 
+    /// 第三方外掛的實作代號;內建實作是 `None`。
+    fn plugin_id(&self) -> Option<&str> {
+        None
+    }
+
     // 以下是濾鏡對自己的宣告:引擎只看這些,不依名稱判斷,所以替換同名濾鏡的實作可以有不同的行為。
 
     /// 結果只依像素本身、和位置與其他像素無關:效果堆疊可以把每個分塊當成一張小圖各自重算。

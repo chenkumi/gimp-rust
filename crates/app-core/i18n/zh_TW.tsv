@@ -3146,3 +3146,10 @@ hardness	硬度
 Shade unpaintable area	不可繪圖區加暗
 Close cage	完成圈選
 Threads (after restart)	執行緒數(重啟後生效)
+Install…	安裝…
+Install	安裝
+Install plug-in	安裝外掛
+Plug-in package	外掛套件
+Use instead of the built-in filter	取代內建濾鏡
+A filter from the plug-in {} is missing and was removed	缺少外掛 {} 的濾鏡,已移除
+{} was made with the plug-in {}; the result may differ	{}是用外掛 {} 製作的,結果可能不同

@@ -1,6 +1,8 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
-//! PSD 的調整圖層換成濾鏡。`gimp-master` 不讀調整圖層,區塊格式依 Adobe 的檔案格式規格,參數對到引擎現有的 GIMP 濾鏡;
-//! 兩邊公式不同的種類,結果只是接近。回 `None` 的情況(不支援的種類或選項)整個調整略過。
+//! PSD 的調整圖層換成濾鏡。區塊格式依 Adobe 的檔案格式規格,參數對到引擎現有的 GIMP 濾鏡;兩邊公式不同的種類,
+//! 結果只是接近。回 `None` 的情況(不支援的種類或選項)整個調整略過。
+//!
+//! `gimp-master` 也讀其中幾種(`psd-load.c` 的 `add_adjustment_layer`);這裡是獨立實作,沒有和它逐項對齊。
 
 use gimp_engine::command::Value;
 use gimp_engine::extension::Args;

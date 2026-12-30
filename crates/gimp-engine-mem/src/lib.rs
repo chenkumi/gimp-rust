@@ -115,6 +115,11 @@ pub fn file_formats() -> Vec<FormatEntry> {
         .collect()
 }
 mod plugin_host;
+#[cfg(feature = "wasm")]
+mod plugin_package;
+#[cfg(feature = "wasm")]
+pub use plugin_package::{install_plugin, installed_plugins, remove_plugin, PluginPackage};
+mod plugin_record;
 pub use plugin_host::{choose_implementations, load_plugins, register_implementation, ProcessHost};
 pub use clipboard::{buffer_names, clipboard_size, delete_buffer};
 
@@ -166,6 +171,7 @@ mod imgxform;
 mod scale;
 mod blend;
 mod bmp_format;
+mod psd_export;
 mod psd_format;
 mod psd_adjustments;
 mod psd_layerdata;
@@ -1528,15 +1534,23 @@ impl Inner {
                         (core.state().clone(), Arc::new(info))
                     }
                 };
+                // PSD / PSB 放不下非破壞性濾鏡:圖層換成烘好的那一份;合併影像仍由原狀態算。
+                let psd = matches!(fmt.name(), "psd" | "psb");
+                let layers = if psd { std::borrow::Cow::Owned(psd_export::baked(&st)) } else { std::borrow::Cow::Borrowed(&*st) };
+                let mut info = info;
+                if psd {
+                    Arc::make_mut(&mut info).layers = layers.layer_tree();
+                }
                 check_size_fits(&info)?;
-                let read_mask = |id: LayerId| -> Result<Option<PixelBuffer>> { Ok(st.layer(id).and_then(layermask::pixels)) };
+                let read_mask = |id: LayerId| -> Result<Option<PixelBuffer>> { Ok(layers.layer(id).and_then(layermask::pixels)) };
                 let read_channel = |id: gimp_engine::ChannelId| -> Result<PixelBuffer> { st.channels.iter().find(|c| c.id == id).map(|c| channel::pixels(st.size, c)).ok_or_else(|| EngineError::NotAllowed("the channel does not exist".into())) };
                 let read_layer = |layer: Option<LayerId>| -> Result<PixelBuffer> {
                     match layer {
                         None => Ok(flatten(&st)),
                         Some(id) => {
-                            let l = st.layer(id).ok_or(EngineError::LayerNotFound(doc, id))?;
-                            Ok(layer_pixels(&group_or_layer(&st, l)))
+                            let l = layers.layer(id).ok_or(EngineError::LayerNotFound(doc, id))?;
+                            let pixels = layer_pixels(&group_or_layer(&layers, l));
+                            Ok(if psd && st.light().raw() { psd_export::encode_linear(pixels) } else { pixels })
                         }
                     }
                 };
@@ -1552,7 +1566,6 @@ impl Inner {
                 // `include-exif` / `include-xmp` / `include-iptc`(名稱照 `GimpExportProcedure`,預設都帶出)。
                 let extra = layermask::with_vector_links(&st, metadata::included(&st.extra, &args));
                 // `include-comment` / `include-color-profile`:關掉時寫檔的那一份文件資訊沒有它們。
-                let mut info = info;
                 let off = |name: &str| matches!(args.get(name), Some(gimp_engine::Value::Bool(false)));
                 if off("include-comment") || off("include-color-profile") {
                     let info = Arc::make_mut(&mut info);
@@ -1605,7 +1618,8 @@ impl Inner {
                 let tmp = path.with_extension("xcf.tmp");
                 {
                     let mut out = std::io::BufWriter::new(std::fs::File::create(&tmp)?);
-                    let result = fmt.save(&SaveInput { info: &info, read_layer: &read_layer, read_mask: &read_mask, read_channel: &read_channel, extra: &layermask::with_vector_links(&st, st.extra.to_vec()) }, &mut out, &options.into_iter().collect());
+                    let extra = plugin_record::written(&st, &self.registry, layermask::with_vector_links(&st, st.extra.to_vec()));
+                    let result = fmt.save(&SaveInput { info: &info, read_layer: &read_layer, read_mask: &read_mask, read_channel: &read_channel, extra: &extra }, &mut out, &options.into_iter().collect());
                     if let Err(e) = result.and_then(|_| out.flush().map_err(Into::into)) {
                         drop(out);
                         let _ = std::fs::remove_file(&tmp);

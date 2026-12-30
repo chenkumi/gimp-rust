@@ -4,7 +4,8 @@
 //! 換算規則移植自 GIMP `plug-ins/file-psd/psd-load.c` 的 `get_text_layer`、`get_font_info_list`、`create_text_markup`、
 //! `add_layer_effects`、`json_read_shadow`、`json_read_solidfill`,與 `psd-util.c` 的 `descriptor_mode_map`。
 //!
-//! 和 GIMP 一樣:樣式只轉 SoFi、DrSh、IrSh、OrGl、FrFX(漸層、圖樣、斜角浮雕等忽略);文字的變形矩陣與對齊方式忽略。
+//! 樣式轉 SoFi、DrSh、IrSh、OrGl、FrFX(GIMP 只轉這五種),以及 GIMP 沒轉的 GrFl、patternFill、IrGl;
+//! 緞面、斜角浮雕忽略。和 GIMP 一樣:文字的變形矩陣與對齊方式忽略。
 //!
 //! 和 GIMP 不同:
 //! - 陰影方向照 Photoshop(光源的反方向);GIMP 在 90°–180° 把陰影畫到左下,和原稿相反。
@@ -13,7 +14,7 @@
 //! - 樣式會畫到圖層範圍外,引擎的濾鏡裁在圖層內,所以匯入時把圖層四周補透明邊界([`margin`])。
 //! - 缺字級或字型的段落取文件的預設樣式(GIMP 放棄後面的段落);引擎的標記不支援段落各用不同字型(只有粗、斜、字級、顏色)。
 //! - 段落字級寫成像素換算後的 Pango 值(GIMP 直接當點數)。
-//! - 只有舊式 `lrFX`(Photoshop 5)的樣式不讀。
+//! - 只有舊式 `lrFX`(Photoshop 5)的樣式不讀(GIMP 讀其中的顏色覆蓋,`add_legacy_layer_effects`)。
 
 use gimp_engine::extension::{Args, LoadedEffect};
 use gimp_engine::{BlendMode, Rect, Rgba, TextParams, Value};

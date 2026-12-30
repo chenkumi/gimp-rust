@@ -28,7 +28,7 @@ pub fn load_plugins(dir: &Path) -> Result<usize> {
     let mut replacing = 0;
     #[cfg(feature = "wasm")]
     for plugin in crate::nbhd::wasm::discover(dir) {
-        if plugin.replaces {
+        if plugin.replaces.is_some() {
             match register_implementation(&plugin.id, plugin.procedure) {
                 Ok(()) => replacing += 1,
                 Err(e) => eprintln!("cannot load the plug-in \"{}\": {e}", plugin.id),

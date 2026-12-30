@@ -55,6 +55,7 @@ impl Module {
 }
 
 struct WasmFilter {
+    id: String,
     info: ProcedureInfo,
     module: Arc<Module>,
     linear: bool,
@@ -89,12 +90,18 @@ impl Procedure for WasmFilter {
         &self.info
     }
 
+    fn plugin_id(&self) -> Option<&str> {
+        Some(&self.id)
+    }
+
     fn pointwise(&self) -> bool {
         self.pointwise
     }
 
     fn output_growth(&self, args: &Args) -> [u32; 4] {
-        self.module.call(QUERY_TICKS, |p, s| p.call_output_growth(s, &wire(args))).map_or([0; 4], |(l, t, r, b)| [l, t, r, b])
+        // 回「整個圖層」那麼大的值表示不往外長(SDK 的預設值就是 `margin`)。
+        let side = |v: u32| if v < WHOLE_LAYER { v } else { 0 };
+        self.module.call(QUERY_TICKS, |p, s| p.call_output_growth(s, &wire(args))).map_or([0; 4], |(l, t, r, b)| [l, t, r, b].map(side))
     }
 
     fn required_input_region(&self, output: Rect, args: &Args) -> Rect {
@@ -139,15 +146,21 @@ impl Procedure for WasmFilter {
 
 pub(crate) struct Plugin {
     pub id: String,
+    pub label: String,
     /// 替換內建程序;否則是新濾鏡。
-    pub replaces: bool,
+    pub replaces: Option<String>,
     pub procedure: Arc<dyn Procedure>,
 }
 
-/// 目錄裡的 `.wasm`,依檔名排序;載不起來的印出原因後略過。
+/// 目錄裡的 `.wasm` 與安裝好的套件(`<id>/filter.wasm`),依路徑排序;載不起來的印出原因後略過。
 pub(crate) fn discover(dir: &Path) -> Vec<Plugin> {
     let Ok(entries) = std::fs::read_dir(dir) else { return Vec::new() };
-    let mut paths: Vec<_> = entries.flatten().map(|e| e.path()).filter(|p| p.extension().is_some_and(|e| e.eq_ignore_ascii_case("wasm"))).collect();
+    let mut paths: Vec<_> = entries
+        .flatten()
+        .map(|e| e.path())
+        .map(|p| if p.is_dir() { p.join(crate::plugin_package::WASM) } else { p })
+        .filter(|p| p.is_file() && p.extension().is_some_and(|e| e.eq_ignore_ascii_case("wasm")))
+        .collect();
     paths.sort();
     paths
         .iter()
@@ -156,7 +169,10 @@ pub(crate) fn discover(dir: &Path) -> Vec<Plugin> {
 }
 
 fn load(path: &Path) -> Result<Plugin> {
-    let bytes = std::fs::read(path).map_err(failed)?;
+    from_bytes(std::fs::read(path).map_err(failed)?)
+}
+
+pub(crate) fn from_bytes(bytes: Vec<u8>) -> Result<Plugin> {
     // `cargo build --target wasm32-unknown-unknown` 產生的是核心模組(型別資訊在自訂區段),要先包成元件。
     let bytes = match wit_component::ComponentEncoder::default().validate(true).module(&bytes) {
         Ok(encoder) => encoder.encode().map_err(failed)?,
@@ -190,16 +206,17 @@ fn describe(module: Arc<Module>, info: Info) -> Result<Plugin> {
             ProcedureInfo { version, params: params.collect(), ..original }
         }
         None => ProcedureInfo {
-            name: info.id.clone(),
+            // `plugin:` 開頭的名稱會列在 Filters > Plug-ins。
+            name: format!("plugin:{}", info.id),
             version,
             menu_path: vec!["Filters".into(), info.label.clone()],
-            label: info.label,
+            label: info.label.clone(),
             params: params.collect(),
             needs_layer: true,
             effect_capable: true,
             limits: ResourceLimits::default(),
         },
     };
-    let filter = WasmFilter { info: procedure, module, linear: info.linear, pointwise: info.pointwise };
-    Ok(Plugin { id: info.id, replaces: info.replaces.is_some(), procedure: Arc::new(filter) })
+    let filter = WasmFilter { id: info.id.clone(), info: procedure, module, linear: info.linear, pointwise: info.pointwise };
+    Ok(Plugin { id: info.id, label: info.label, replaces: info.replaces, procedure: Arc::new(filter) })
 }
