@@ -301,6 +301,8 @@ pub enum MaskFlag {
     Show,
     Edit,
     Disable,
+    /// The mask shapes the layer effects (`LayerFlags::mask_before_effects`).
+    ShapesEffects,
 }
 
 /// One tool option the option bar shows (booleans and numbers; the brush's own controls are separate).

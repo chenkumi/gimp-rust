@@ -92,7 +92,12 @@ pub(super) fn apply(work: &mut Work, cmd: Command, env: &Env<'_>, out: &mut Comm
             if chosen.iter().any(|e| needs_alpha(env, &e.procedure)) {
                 work.state.layer_mut(layer).expect("checked").has_alpha = true;
             }
-            let source = work.state.layer(layer).expect("checked").clone();
+            let mut source = work.state.layer(layer).expect("checked").clone();
+            // 效果依遮罩後的形狀算時,併入後遮罩已經在像素裡。
+            let baked = crate::layermask::masking_effects(&source).is_some();
+            if baked {
+                crate::layermask::bake_mask(&mut source);
+            }
             // 不裁切的濾鏡併入時,圖層跟著長大。
             let (steps, grow) = effect_steps(env, &source, &chosen);
             let r = grow.around(source.doc_rect());
@@ -103,6 +108,9 @@ pub(super) fn apply(work: &mut Work, cmd: Command, env: &Env<'_>, out: &mut Comm
             let tiles = run_effects(work, env, source, &chosen, &[], &steps)?;
             let l = work.state.layer_mut(layer).expect("checked");
             (l.tiles, l.offset, l.size) = (tiles, offset, size);
+            if baked {
+                l.mask = None;
+            }
             if grow != Pad::default() {
                 l.has_alpha = true;
             }
@@ -126,7 +134,11 @@ pub(super) fn apply(work: &mut Work, cmd: Command, env: &Env<'_>, out: &mut Comm
                 }
                 l.effects[i].mask = Some(std::sync::Arc::new(gimp_engine::extension::PixelBuffer { size, format: gimp_engine::PixelFormat::GRAY8, data }));
             }
+            // 直接套用濾鏡不可以把遮罩併進像素:這一次當作沒開「遮罩先於效果」。
+            let flag = |work: &mut Work, on: bool| work.state.layer_mut(layer).map(|l| std::mem::replace(&mut l.flags.mask_before_effects, on));
+            let was = flag(work, false).unwrap_or_default();
             *out = apply_inner(work, Command::MergeEffects { doc: env.doc, layer, effect: Some(effect) }, env)?;
+            flag(work, was);
         }
         Command::ApplyFilter { layer, filter, region, .. } => {
             if needs_alpha(env, &filter.name)

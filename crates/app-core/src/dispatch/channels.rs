@@ -36,10 +36,16 @@ impl Session {
             Intent::ToggleMask(flag) => {
                 let Some(l) = m.layers.iter().find(|l| l.active) else { return };
                 let layer = l.id;
+                if flag == MaskFlag::ShapesEffects {
+                    let patch = gimp_engine::command::LayerPatch { mask_before_effects: Some(!l.flags.mask_before_effects), ..Default::default() };
+                    sync(Command::SetLayer { doc, layer, patch });
+                    return;
+                }
                 let (show, edit, apply) = match flag {
                     MaskFlag::Show => (Some(!l.mask_show), None, None),
                     MaskFlag::Edit => (None, Some(!l.mask_edit), None),
                     MaskFlag::Disable => (None, None, Some(!l.mask_apply)),
+                    MaskFlag::ShapesEffects => unreachable!("handled above"),
                 };
                 sync(Command::SetMaskState { doc, layer, show, edit, apply })
             }

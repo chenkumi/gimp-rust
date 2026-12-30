@@ -83,7 +83,9 @@ fn classify(l: &Layer) -> Option<Editable> {
     }
     let group = l.kind == LayerKind::Group;
     let pass = group && l.blend == BlendMode::PassThrough;
-    if !group && let Some(filters) = l.effects.iter().map(editable::smart_filter).collect::<Option<Vec<_>>>() {
+    // 智慧型濾鏡之後才套遮罩,和「遮罩先於效果」的順序不同。
+    let masked_first = crate::layermask::masking_effects(l).is_some();
+    if !group && !masked_first && let Some(filters) = l.effects.iter().map(editable::smart_filter).collect::<Option<Vec<_>>>() {
         return Some(Editable::Smart(filters));
     }
     let (mut adjustments, mut styles, mut rank) = (Vec::new(), Vec::new(), 0);
@@ -95,8 +97,7 @@ fn classify(l: &Layer) -> Option<Editable> {
             continue;
         }
         let style = editable::style(e)?;
-        // 樣式依形狀算:引擎的圖層遮罩不裁它,Photoshop 會。
-        if style.0 <= rank || l.mask.is_some() {
+        if style.0 <= rank {
             return None;
         }
         rank = style.0;
@@ -142,6 +143,10 @@ pub(crate) fn plan(st: &State, editable: bool, cmyk: bool, smart_source: &dyn Fn
             Editable::Layers(list, styles) => {
                 if let Some(styles) = styles {
                     push_block(&mut data.blocks, if l.kind == LayerKind::Group { b"lfxs" } else { b"lfx2" }, &styles);
+                    // Photoshop 預設依遮罩後的形狀算樣式;沒開「遮罩先於效果」時要寫「圖層遮色片隱藏效果」。
+                    if l.mask.is_some() && !l.flags.mask_before_effects {
+                        push_block(&mut data.blocks, b"lmgm", &[1, 0, 0, 0]);
+                    }
                 }
                 // 本身就是調整圖層(沒有子圖層的穿透群組、單一濾鏡):直接寫成那一筆,不再包群組。
                 let alone = st.index_of(l.id).is_some_and(|at| is_adjustment_layer(st, at)) && list.len() == 1 && {
@@ -326,6 +331,9 @@ fn layer(l: &Layer) -> Layer {
     let rect = e.grow.around(l.doc_rect());
     out.tiles = e.tiles.clone();
     out.has_alpha = true;
+    if e.mask.is_some() {
+        out.mask = None;
+    }
     (out.offset, out.size) = (Point { x: rect.x, y: rect.y }, Size { w: rect.w, h: rect.h });
     out.generation = crate::state::next_gen();
     out

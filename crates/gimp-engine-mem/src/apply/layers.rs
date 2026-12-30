@@ -206,6 +206,9 @@ pub(super) fn apply(work: &mut Work, cmd: Command, env: &Env<'_>, out: &mut Comm
             if let Some(v) = patch.clip_fill {
                 l.flags.clip_fill = v;
             }
+            if let Some(v) = patch.mask_before_effects {
+                l.flags.mask_before_effects = v;
+            }
             if let Some(v) = patch.knockout {
                 l.flags.knockout = v;
             }

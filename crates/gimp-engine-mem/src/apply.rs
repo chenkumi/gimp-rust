@@ -943,11 +943,17 @@ pub(crate) fn refresh_effects(work: &mut Work, env: &Env<'_>) -> Result<()> {
         let n = if group { work.state.subtree_len(i) } else { 1 };
         let from = if group { work.state.group_key(i, n) ^ layer.generation.rotate_left(32) } else { layer.generation };
         let empty = layer.size.w == 0 || layer.size.h == 0;
-        let stale = if layer.has_effects() && !empty { layer.effected.as_ref().is_none_or(|e| e.from != from) } else { layer.effected.is_some() };
+        let masking = crate::layermask::masking_effects(layer);
+        let same_mask = |old: &Option<std::collections::HashMap<TileCoord, TileData>>| match (old, masking) {
+            (None, None) => true,
+            (Some(a), Some(b)) => a.len() == b.len() && a.iter().all(|(c, t)| b.get(c).is_some_and(|u| std::sync::Arc::ptr_eq(t, u))),
+            _ => false,
+        };
+        let stale = if layer.has_effects() && !empty { layer.effected.as_ref().is_none_or(|e| e.from != from || !same_mask(&e.mask)) } else { layer.effected.is_some() };
         if !stale {
             continue;
         }
-        let (rect, id) = (layer.doc_rect(), layer.id);
+        let (rect, id, masking) = (layer.doc_rect(), layer.id, masking.cloned());
         let effects: Vec<_> = layer.effects.iter().filter(|e| e.enabled).cloned().collect();
         // 先取走舊的輸出:群組的合成不能把自己上次的濾鏡結果算進去。
         let old = work.state.layers[i].effected.take();
@@ -956,6 +962,12 @@ pub(crate) fn refresh_effects(work: &mut Work, env: &Env<'_>) -> Result<()> {
         } else {
             // 群組的濾鏡套在後代合成出來的像素上;群組自己的遮罩、不透明度與模式在濾鏡之後。
             let mut source = if group { work.state.project_group(i, n, true) } else { work.state.layer(id).ok_or(EngineError::LayerNotFound(env.doc, id))?.clone() };
+            if masking.is_some() {
+                crate::layermask::bake_mask(&mut source);
+            } else if source.flags.mask_before_effects && source.mask.as_ref().is_some_and(|m| !m.apply && !m.show) {
+                // 停用的遮罩不影響畫面,也就不該擋住往外長的樣式。
+                source.mask = None;
+            }
             if group {
                 (source.visible, source.opacity, source.blend, source.mask) = (true, 1.0, gimp_engine::BlendMode::Normal, None);
                 (source.flags.clip_to_backdrop, source.flags.clip_to_layer, source.flags.union) = (false, false, false);
@@ -966,13 +978,16 @@ pub(crate) fn refresh_effects(work: &mut Work, env: &Env<'_>) -> Result<()> {
             let mixed = steps.iter().any(|&g| g != Pad::default()) && effects.iter().any(|e| e.clip);
             let old_grow = old.as_ref().map_or_else(Pad::default, |e| e.grow);
             if !mixed && grow == old_grow && refresh_tiles(work, env, i, old, &source, from, &effects, grow)? {
+                if let Some(e) = &mut work.state.layers[i].effected {
+                    std::sync::Arc::get_mut(e).expect("just made").mask = masking;
+                }
                 continue;
             }
             let (kept, area) = (source.tiles.clone(), source.doc_rect());
             let tiles = run_effects(work, env, source, &effects, &[], &steps)?;
             work.mark_dirty(grow.around(rect));
             work.mark_dirty(old_grow.around(rect));
-            Some(std::sync::Arc::new(crate::state::Effected { from, tiles, source: kept, effects, area, grow }))
+            Some(std::sync::Arc::new(crate::state::Effected { from, tiles, source: kept, effects, area, grow, mask: masking }))
         };
         work.state.layers[i].effected = effected;
         work.mark_dirty(rect);
@@ -1139,7 +1154,7 @@ fn refresh_tiles(work: &mut Work, env: &Env<'_>, i: usize, old: Option<std::sync
         let at = Rect::new(layer.offset.x + r.x, layer.offset.y + r.y, r.w, r.h);
         work.mark_dirty(at);
     }
-    work.state.layers[i].effected = Some(std::sync::Arc::new(crate::state::Effected { from, tiles, source: layer.tiles.clone(), effects: effects.to_vec(), area: old.area, grow }));
+    work.state.layers[i].effected = Some(std::sync::Arc::new(crate::state::Effected { from, tiles, source: layer.tiles.clone(), effects: effects.to_vec(), area: old.area, grow, mask: None }));
     Ok(true)
 }
 

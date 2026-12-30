@@ -126,8 +126,10 @@ fn the_mask_preview_shows_the_mask() {
     let e = MemEngine::new();
     let doc = open(&e, data("psd-tools-mask-shadow.psd"));
     let layers = e.document(doc).unwrap().layers.clone();
-    // 有樣式的遮罩圖層包在同名群組裡。
-    let masked = layers.iter().flat_map(|l| &l.children).find(|l| l.has_mask).unwrap().id;
+    // 有樣式的遮罩圖層不包群組,改用「遮罩先於效果」。
+    let layer = layers.iter().find(|l| l.has_mask).unwrap();
+    assert!(layer.flags.mask_before_effects && !layer.effects.is_empty() && layer.children.is_empty());
+    let masked = layer.id;
     let pixels = e.mask_preview(doc, masked, 40, 30).unwrap();
     let at = |x: usize, y: usize| pixels[(y * 40 + x) * 4];
     assert_eq!((at(3, 3), at(20, 15)), (0, 255));

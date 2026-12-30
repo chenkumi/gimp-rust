@@ -417,6 +417,8 @@ struct Record {
     /// `TySh` 與 `lfx2` 區塊的原始資料。
     type_tool: Option<Vec<u8>>,
     styles: Option<Vec<u8>>,
+    /// `lmgm`:圖層遮色片隱藏效果(樣式不依遮罩後的形狀算)。
+    mask_hides_effects: bool,
     /// 畫板群組的 `artb` 資料。
     artboard: Option<Vec<u8>>,
     /// `iOpa`(填色不透明度)與 `knko`(挖空)。
@@ -470,6 +472,7 @@ fn record(r: &mut Reader, total: &mut u64, psb: bool) -> Result<Record> {
     extra.take((4 - (len + 1) % 4) % 4)?;
     let (mut section, mut section_mode) = (0, None);
     let (mut type_tool, mut styles, mut solid, mut vector) = (None, None, false, false);
+    let mut mask_hides_effects = false;
     let mut artboard = None;
     let mut adjust: Option<([u8; 4], Vec<u8>)> = None;
     let (mut fill, mut knockout, mut clip_as_group) = (255, false, true);
@@ -497,6 +500,7 @@ fn record(r: &mut Reader, total: &mut u64, psb: bool) -> Result<Record> {
                     adjust = None;
                 }
             }
+            b"lmgm" => mask_hides_effects = body.u8()? != 0,
             b"SoCo" => solid = true,
             k if psd_adjustments::KEYS.iter().any(|a| a[..] == *k) => adjust = Some((k.try_into().map_err(|_| bad())?, body.data.to_vec())),
             b"vmsk" | b"vsms" => vector = true,
@@ -522,7 +526,7 @@ fn record(r: &mut Reader, total: &mut u64, psb: bool) -> Result<Record> {
             extra.take(1)?;
         }
     }
-    Ok(Record { area: rect, channels, mode, opacity, visible: flags & 2 == 0, clipping, mask, soft, adjust, solid: solid && !vector, artboard, name, section, section_mode, type_tool, styles, fill, knockout, clip_as_group, blend_if })
+    Ok(Record { area: rect, channels, mode, opacity, visible: flags & 2 == 0, clipping, mask, soft, adjust, solid: solid && !vector, artboard, name, section, section_mode, type_tool, styles, mask_hides_effects, fill, knockout, clip_as_group, blend_if })
 }
 
 /// 一層的像素與遮罩組成 `LoadedLayer`(群組的內容之後換掉)。
@@ -639,6 +643,7 @@ fn soften_mask(data: &mut [u8], w: usize, h: usize, (density, feather): (u8, f64
 /// 文字與圖層樣式;有畫到圖層外的樣式時,點陣與遮罩四周補透明邊界。
 fn layer_data(out: &mut LoadedLayer, rec: &Record, dpi: f32, global_angle: f64) {
     out.effects = rec.styles.as_deref().and_then(layerdata::parse_effects).map_or_else(Vec::new, |d| layerdata::effects(&d, global_angle));
+    out.flags.mask_before_effects = rec.mask.is_some() && !out.effects.is_empty() && !rec.mask_hides_effects;
     let LoadedContent::Raster(buf) = &mut out.content else { return };
     if rec.area.w == 0 || rec.area.h == 0 {
         return;
@@ -708,34 +713,6 @@ fn frame_gradients(effects: &mut [gimp_engine::extension::LoadedEffect], frame: 
             e.args.insert(key.into(), Value::Float(v));
         }
     }
-}
-
-/// Photoshop 的遮罩決定圖層的形狀,樣式畫在形狀外;引擎和 GIMP 一樣先套濾鏡再套遮罩,陰影會被裁掉。
-/// 有遮罩又有畫到形狀外的樣式時包一個同名群組:遮罩留在裡面的圖層,樣式與圖層的合成設定移到群組上。
-fn shaped_by_mask(mut layer: LoadedLayer) -> LoadedLayer {
-    if layerdata::margin(&layer.effects) == 0 || layer.mask.is_none() || !layer.mask_apply {
-        return layer;
-    }
-    let mut group = single_layer(Size { w: 0, h: 0 }, vec![], true, None, None).layers.remove(0);
-    group.name = layer.name.clone();
-    group.effects = std::mem::take(&mut layer.effects);
-    // 群組用畫布座標。
-    for e in group.effects.iter_mut().filter(|e| e.args.contains_key("colors")) {
-        for (key, by) in [("frame-x", layer.offset.x), ("frame-y", layer.offset.y)] {
-            if let Some(Value::Float(v)) = e.args.get_mut(key) {
-                *v += by as f64;
-            }
-        }
-    }
-    (group.visible, group.opacity, group.blend, group.flags) = (layer.visible, layer.opacity, layer.blend, layer.flags);
-    (layer.visible, layer.opacity, layer.blend) = (true, 1.0, BlendMode::Normal);
-    (layer.flags.clip_to_backdrop, layer.flags.union) = (false, true);
-    // 剪裁群組看的是最外層:「不整組混合」的標記跟著移出來。
-    if let Some(i) = layer.extra.iter().position(|b| b.key == CLIP_INDEPENDENT) {
-        group.extra.push(layer.extra.remove(i));
-    }
-    group.content = LoadedContent::Group(vec![layer]);
-    group
 }
 
 /// PSD 圖層一律在感知(非線性)空間混合與合成(`psd_to_gimp_blend_mode`)。
@@ -1166,7 +1143,7 @@ fn layer_tree(header: &Header, r: &mut Reader, total: &mut u64, dpi: f32, global
             }
             _ => {
                 let level = stack.last_mut().ok_or_else(bad)?;
-                level.push(shaped_by_mask(l));
+                level.push(l);
                 level.extend(overlays);
             }
         }
@@ -1921,7 +1898,7 @@ mod tests {
             if independent {
                 base.extra.push(gimp_engine::extension::ExtraBlock { key: CLIP_INDEPENDENT.into(), data: Vec::new() });
             }
-            let out = clipping_groups(vec![clipped, shaped_by_mask(base)], false);
+            let out = clipping_groups(vec![clipped, base], false);
             let LoadedContent::Group(children) = &out[0].content else { panic!("a clipping group") };
             assert_eq!((out[0].effects.len(), children[1].effects.len()), if independent { (0, 1) } else { (1, 0) }, "independent: {independent}");
         }

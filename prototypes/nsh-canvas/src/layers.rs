@@ -258,6 +258,7 @@ pub(super) fn layer_menu_entries() -> Vec<Entry> {
                     flag("Show layer mask", |l| l.mask_show, MaskFlag::Show),
                     flag("Edit layer mask", |l| l.mask_edit, MaskFlag::Edit),
                     flag("Disable layer mask", |l| !l.mask_apply, MaskFlag::Disable),
+                    flag("Mask shapes layer effects", |l| l.flags.mask_before_effects, MaskFlag::ShapesEffects),
                     Entry::Sep,
                     intent_entry("Mask to selection", Intent::MaskToSelection(app_core::SelectionOp::Replace)),
                     intent_entry("Add mask to selection", Intent::MaskToSelection(app_core::SelectionOp::Add)),

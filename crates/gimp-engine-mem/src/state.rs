@@ -128,6 +128,9 @@ pub struct Effected {
     pub area: Rect,
     /// 不裁切的濾鏡往圖層外長出的範圍:`tiles` 以(圖層左上角 − (left, top))為原點。
     pub grow: Pad,
+    /// `tiles` 是先套過圖層遮罩算出來的(`LayerFlags::mask_before_effects`):合成時不可再套一次遮罩。
+    /// 存當時的遮罩分塊,用來判斷遮罩是否改過。
+    pub mask: Option<HashMap<TileCoord, TileData>>,
 }
 
 /// 緩衝區四邊各比圖層大多少像素。

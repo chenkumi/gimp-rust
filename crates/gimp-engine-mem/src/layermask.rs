@@ -354,6 +354,10 @@ pub const VECTOR_MASK_PARASITE: &str = "gimp-rust-vector-mask";
 /// 存檔用:`extra` 加上每個向量遮罩的連結。
 pub fn with_vector_links(state: &crate::state::State, mut extra: Vec<gimp_engine::extension::ExtraBlock>) -> Vec<gimp_engine::extension::ExtraBlock> {
     for l in &state.layers {
+        if l.flags.mask_before_effects {
+            // parasite 旗標:PERSISTENT。
+            extra.push(gimp_engine::extension::ExtraBlock { key: format!("{}{}:{MASK_FIRST_PARASITE}", crate::xcf::LAYER_PARASITE_KEY, l.id.0), data: 1u32.to_be_bytes().to_vec() });
+        }
         let Some(link) = l.mask.as_ref().and_then(|m| m.vector.as_ref()) else { continue };
         let Some(index) = state.paths.iter().position(|p| p.id == link.path) else { continue };
         // parasite 旗標:PERSISTENT。
@@ -375,6 +379,37 @@ pub fn take_vector_link(layer: &mut Layer, paths: &[gimp_engine::PathInfo], extr
     if let Some(mask) = &layer.mask {
         let link = VectorLink::new(layer, mask, path.id, feather, path.strokes.clone());
         layer.mask.as_mut().expect("checked above").vector = Some(link);
+    }
+}
+
+/// 效果堆疊要依遮罩後的形狀算時,回傳目前的遮罩分塊。檢視遮罩(`show`)時照舊。
+pub(crate) fn masking_effects(layer: &Layer) -> Option<&std::collections::HashMap<TileCoord, TileData>> {
+    layer.mask.as_ref().filter(|m| layer.flags.mask_before_effects && m.apply && !m.show).map(|m| &m.tiles)
+}
+
+/// 把圖層遮罩併進像素、拿掉遮罩(效果堆疊的輸入)。
+pub(crate) fn bake_mask(layer: &mut Layer) {
+    let Some(mask) = layer.mask.take() else { return };
+    let whole = full_tile(bytes(layer));
+    let coords: Vec<TileCoord> = layer.tiles.keys().copied().collect();
+    for c in coords {
+        if mask.tiles.get(&c).is_some_and(|m| m[..] == whole[..]) {
+            continue;
+        }
+        match composite_tile(layer, &mask, c, layer.tiles.get(&c).map(|t| &t[..])) {
+            Some(t) => layer.tiles.insert(c, t.into()),
+            None => layer.tiles.remove(&c),
+        };
+    }
+}
+
+const MASK_FIRST_PARASITE: &str = "gimp-rust-mask-before-effects";
+
+/// 讀檔用:取出「遮罩先於效果」的記號。
+pub(crate) fn take_mask_first(layer: &mut Layer, extra: &mut Vec<gimp_engine::extension::ExtraBlock>) {
+    if let Some(at) = extra.iter().position(|b| b.key == MASK_FIRST_PARASITE) {
+        extra.remove(at);
+        layer.flags.mask_before_effects = true;
     }
 }
 

@@ -186,6 +186,9 @@ impl State {
                 let mut shown = l.clone();
                 if let Some(e) = shown.effected.take() {
                     shown.tiles = e.tiles.clone();
+                    if e.mask.is_some() {
+                        shown.mask = None;
+                    }
                     let r = e.grow.around(shown.doc_rect());
                     shown.offset = gimp_engine::Point { x: r.x, y: r.y };
                     shown.size = gimp_engine::Size { w: r.w, h: r.h };
@@ -274,6 +277,9 @@ impl State {
         // 群組自己的非破壞性濾鏡:套用後的像素在命令之後就算好了(`apply::refresh_effects`)。
         if let Some(e) = &g.effected {
             out.tiles = e.tiles.clone();
+            if e.mask.is_some() {
+                out.mask = None;
+            }
             return out;
         }
         let descendants = &self.layers[i + 1..i + n];

@@ -2302,6 +2302,7 @@ fn add_loaded(st: &mut State, layers: Vec<LoadedLayer>, parent: Option<LayerId>,
                     g.mask = Some(layermask::from_pixels(m, (l.mask_show, l.mask_edit, l.mask_apply), layermask::bytes(&g)));
                 }
                 layermask::take_vector_link(&mut g, &st.paths, &mut extra);
+                layermask::take_mask_first(&mut g, &mut extra);
                 st.layers.push(g);
                 keep_parasites(st, id, extra);
                 add_loaded(st, children, Some(id), next, active)?;
@@ -2321,6 +2322,7 @@ fn add_loaded(st: &mut State, layers: Vec<LoadedLayer>, parent: Option<LayerId>,
         layer.effects = loaded_effects(l.effects);
         layer.mask = l.mask.as_ref().map(|m| layermask::from_pixels(m, (l.mask_show, l.mask_edit, l.mask_apply), layermask::bytes(&layer)));
         layermask::take_vector_link(&mut layer, &st.paths, &mut extra);
+        layermask::take_mask_first(&mut layer, &mut extra);
         keep_parasites(st, id, extra);
         if let Some(t) = l.text {
             layer.kind = gimp_engine::LayerKind::Text;

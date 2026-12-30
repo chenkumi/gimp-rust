@@ -583,6 +583,8 @@ pub struct LayerFlags {
     pub knockout: Option<u8>,
     /// 剪裁群組最底層的填色不透明度(Photoshop):只淡化底層自己的像素,剪裁上來的圖層照底層的原覆蓋率顯示。
     pub clip_fill: Option<u8>,
+    /// 圖層遮罩先套用,效果堆疊依遮罩後的形狀計算(Photoshop 圖層樣式的預設;GIMP 沒有,預設關)。
+    pub mask_before_effects: bool,
 }
 
 /// 依序是灰、紅、綠、藍四組;每組 8 個值:本圖層的黑色下限、上限、白色下限、上限,接著下方影像的同樣四個(sRGB 0..255)。
