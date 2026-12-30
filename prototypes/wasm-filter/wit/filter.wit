@@ -1,0 +1,6 @@
+package gimp-rust:filter@0.1.0;
+
+world filter {
+  /// RGBA f32 的輸入窗口,回傳輸出分塊。
+  export run: func(kind: u32, sigma: f32, window: list<f32>, width: u32, height: u32, left: u32, top: u32, out-width: u32, out-height: u32) -> list<f32>;
+}

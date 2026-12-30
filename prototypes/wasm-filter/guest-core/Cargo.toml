@@ -1,0 +1,11 @@
+[package]
+name = "guest-core"
+version = "0.0.0"
+edition = "2024"
+publish = false
+
+[dependencies]
+algo = { path = "../algo" }
+
+[lib]
+crate-type = ["cdylib"]

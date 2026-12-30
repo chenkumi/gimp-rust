@@ -1,0 +1,12 @@
+[package]
+name = "guest-wit"
+version = "0.0.0"
+edition = "2024"
+publish = false
+
+[dependencies]
+algo = { path = "../algo" }
+wit-bindgen = "0.64.1"
+
+[lib]
+crate-type = ["cdylib"]

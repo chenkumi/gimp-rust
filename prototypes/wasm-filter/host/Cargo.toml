@@ -1,0 +1,11 @@
+[package]
+name = "host"
+version = "0.0.0"
+edition = "2024"
+publish = false
+
+[dependencies]
+algo = { path = "../algo" }
+bytemuck = "1.25.2"
+wasmtime = "52.0.1"
+wit-component = "0.264.0"
