@@ -222,12 +222,6 @@ fn pixel_extent(min_x: f32, max_x: f32, min_y: f32, max_y: f32) -> Rect {
     Rect { x: x0, y: y0, w: (x1 - x0 + 1).max(0) as u32, h: (y1 - y0 + 1).max(0) as u32 }
 }
 
-fn intersect(a: Rect, b: Rect) -> Rect {
-    let (x0, y0) = (a.x.max(b.x), a.y.max(b.y));
-    let (x1, y1) = ((a.x + a.w as i32).min(b.x + b.w as i32), (a.y + a.h as i32).min(b.y + b.h as i32));
-    if x1 <= x0 || y1 <= y0 { Rect { x: x0, y: y0, w: 0, h: 0 } } else { Rect { x: x0, y: y0, w: (x1 - x0) as u32, h: (y1 - y0) as u32 } }
-}
-
 /// `get_stamp_force`:查表並線性內插。
 fn stamp_force(x: f32, y: f32, lookup: &[f32]) -> f32 {
     let radius = (x * x + y * y).sqrt();
@@ -255,7 +249,7 @@ fn stamp(p: &WarpParams, lookup: &[f32], last: &mut (f32, f32), buf: &mut [f32],
     }
     let half = p.size / 2.0;
     let mut area = pixel_extent((x as f64 - half) as f32, (x as f64 + half) as f32, (y as f64 - half) as f32, (y as f64 + half) as f32);
-    area = intersect(area, extent);
+    area = area.intersect(extent);
     if area.w == 0 || area.h == 0 {
         return;
     }
@@ -337,7 +331,7 @@ fn stamp(p: &WarpParams, lookup: &[f32], last: &mut (f32, f32), buf: &mut [f32],
                 let force = stamp_force(xi, yi, lookup);
                 let influence = strength * force;
                 let src = base + stride as isize * y_iter as isize + 2 * x_iter as isize;
-                let out = (2 * area.w as usize * y_iter as usize + 2 * x_iter as usize) as usize;
+                let out = 2 * area.w as usize * y_iter as usize + 2 * x_iter as usize;
                 match p.behavior {
                     WarpBehavior::Erase => {
                         stampbuf[out] = at(buf, src) * (1.0 - influence);
@@ -426,10 +420,7 @@ impl WarpMap {
         }
         let ex = (min_x - p.size / 2.0).floor() as i32 - 1;
         let ey = (min_y - p.size / 2.0).floor() as i32 - 1;
-        let extent = intersect(
-            Rect { x: ex, y: ey, w: ((max_x + p.size / 2.0).ceil() as i32 + 1 - ex).max(0) as u32, h: ((max_y + p.size / 2.0).ceil() as i32 + 1 - ey).max(0) as u32 },
-            self.bounds,
-        );
+        let extent = Rect { x: ex, y: ey, w: ((max_x + p.size / 2.0).ceil() as i32 + 1 - ex).max(0) as u32, h: ((max_y + p.size / 2.0).ceil() as i32 + 1 - ey).max(0) as u32 }.intersect(self.bounds);
         if extent.w == 0 || extent.h == 0 {
             // 整段筆劃都在範圍外:只記住最後的位置。
             stroke.last = Some(*pts.last().unwrap());
@@ -486,7 +477,7 @@ mod tests {
         let mut s = WarpStroke::new(params(WarpBehavior::Move));
         map.stroke(&mut s, &[(40.0, 50.0), (44.0, 50.0)]);
         let [dx, dy] = map.get(44, 50);
-        assert!(dx < -3.0 && dx >= -4.0 && dy.abs() < 1e-6, "{dx} {dy}");
+        assert!((-4.0..-3.0).contains(&dx) && dy.abs() < 1e-6, "{dx} {dy}");
         // Nothing happens far from the brush.
         assert_eq!(map.get(80, 50), [0.0, 0.0]);
     }

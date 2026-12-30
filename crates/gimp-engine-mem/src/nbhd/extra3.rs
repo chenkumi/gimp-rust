@@ -5,6 +5,7 @@
 //! `common/noise-cell.c`、`noise-simplex.c`、`common-gpl3+/diffraction-patterns.c`、`linear-sinusoid.c`、`spiral.c`。
 //! 未對齊:種子預設 0(GEGL 隨機);寬高固定用圖層大小;Focus Blur 半徑上限 200、沒有畫布上的焦點控制。
 
+use crate::args::color_arg as color;
 use std::sync::{Arc, OnceLock};
 
 use gimp_engine::extension::{Args, ParamSpec, ParamType};
@@ -16,13 +17,6 @@ use crate::colorprocs::Space;
 
 fn whole(_: &Args) -> u32 {
     1 << 20
-}
-
-fn color(args: &Args, name: &str, default: [f32; 4]) -> [f32; 4] {
-    match args.get(name) {
-        Some(Value::Color(c)) => [c.r, c.g, c.b, c.a],
-        _ => default,
-    }
 }
 
 fn color_param(name: &str, label: &str, v: f32) -> ParamSpec {

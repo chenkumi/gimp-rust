@@ -214,11 +214,10 @@ impl Tool for ForegroundTool {
             }
             PointerPhase::Cancel if self.drawing => {
                 self.drawing = false;
-                if let Some(p) = &mut self.pending {
-                    if p.strokes.pop().is_none() {
+                if let Some(p) = &mut self.pending
+                    && p.strokes.pop().is_none() {
                         self.pending = None;
                     }
-                }
                 vec![]
             }
             _ => vec![],

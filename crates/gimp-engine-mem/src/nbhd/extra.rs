@@ -5,15 +5,9 @@
 //!
 //! 未對齊:Checkerboard 沒有輸出格式選項;Shift 的種子固定預設 0(GIMP 隨機給);Snn 沒有 mip 層級。
 
+use crate::args::color_arg as color_of;
 use super::*;
 use crate::gegl_random::GeglRandom;
-
-fn color_of(args: &Args, name: &str, default: [f32; 4]) -> [f32; 4] {
-    match args.get(name) {
-        Some(Value::Color(c)) => [c.r, c.g, c.b, c.a],
-        _ => default,
-    }
-}
 
 fn per_pixel(out: Rect, f: impl Fn(i32, i32) -> [f32; 4]) -> Vec<[f32; 4]> {
     (out.y..out.y + out.h as i32).flat_map(|y| (out.x..out.x + out.w as i32).map(move |x| (x, y))).map(|(x, y)| f(x, y)).collect()

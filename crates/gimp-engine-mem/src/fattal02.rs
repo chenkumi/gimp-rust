@@ -11,6 +11,7 @@
 //! 未對齊:亮度係數依圖層的色域(sRGB、Display P3、Adobe RGB、Rec.2020;`tonemap.rs`),ICC 描述檔的色域程序看不到,照 sRGB 算;GEGL 的輸出格式是
 //! 沒有 Alpha 的 `RGB float`,所以輸出的 Alpha 一律是 1(原本的 Alpha 不保留);沒有 OpenCL 路徑。
 
+use crate::args::float_arg;
 use gimp_engine::extension::{Args, ParamSpec, ParamType, ProcedureContext, ProcedureVersion, ResourceLimits};
 use gimp_engine::{Procedure, ProcedureInfo, Result, Value};
 
@@ -474,14 +475,6 @@ pub(crate) fn fattal02() -> Fattal02 {
             effect_capable: false,
             limits: ResourceLimits::default(),
         },
-    }
-}
-
-fn float_arg(args: &Args, name: &str, default: f64) -> f64 {
-    match args.get(name) {
-        Some(Value::Float(v)) => *v,
-        Some(Value::Int(v)) => *v as f64,
-        _ => default,
     }
 }
 

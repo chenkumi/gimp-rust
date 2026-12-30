@@ -545,7 +545,7 @@ mod tests {
         let mut acc = [0; BPP];
         mode_row(Light::Srgb, &mut acc, &[200, 100, 50, 255], MAX, BlendMode::Multiply);
         assert_eq!(shown(&acc), [0; 4], "nothing below: nothing to multiply");
-        normal_row(Light::Srgb, &mut acc, &[255, 255, 255, 255], (MAX + 1) / 2);
+        normal_row(Light::Srgb, &mut acc, &[255, 255, 255, 255], MAX.div_ceil(2));
         let alpha = shown(&acc)[3];
         mode_row(Light::Srgb, &mut acc, &[0, 0, 0, 255], MAX, BlendMode::Multiply);
         assert_eq!(shown(&acc), [0, 0, 0, alpha]);
@@ -567,7 +567,7 @@ mod tests {
     #[test]
     fn a_translucent_result_keeps_its_colour() {
         let mut acc = [0; BPP];
-        normal_row(Light::Srgb, &mut acc, &[200, 100, 50, 255], (MAX + 1) / 2);
+        normal_row(Light::Srgb, &mut acc, &[200, 100, 50, 255], MAX.div_ceil(2));
         assert_eq!(shown(&acc), [100, 50, 25, 128]); // premultiplied sRGB
     }
 }

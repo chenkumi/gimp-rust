@@ -849,14 +849,13 @@ impl GpuRenderer for CanvasRenderer {
             }
         }
         // The floating selection's own boundary.
-        if model.show_selection {
-            if let Some(outline) = session.floating_outline_ready() {
+        if model.show_selection
+            && let Some(outline) = session.floating_outline_ready() {
                 for l in &outline.loops {
                     let pts: Vec<(f32, f32)> = l.iter().map(|p| to_px(p.x as f32, p.y as f32)).collect();
                     push_dashes(&mut lines, &pts, phase, half, (vw, vh), MAX_LINE_VERTICES);
                 }
             }
-        }
         // The region a wand drag would select.
         if let Some(outline) = session.region_preview() {
             if session.host().option_values().is_some_and(|(_, o)| o.bool("draw-mask") == Some(true)) {
@@ -1080,8 +1079,8 @@ impl GpuRenderer for CanvasRenderer {
                 pass.set_bind_group(0, if nearest { &tile.bind_nearest } else { &tile.bind_linear }, &[]);
                 pass.draw(0..6, 0..1);
             }
-            if line_count > 0 {
-                if let Some((buf, _)) = &self.line_buffer {
+            if line_count > 0
+                && let Some((buf, _)) = &self.line_buffer {
                     pass.set_vertex_buffer(0, buf.slice(..));
                     if dim_count > 0 {
                         pass.set_pipeline(&gpu.dim_pipeline);
@@ -1092,7 +1091,6 @@ impl GpuRenderer for CanvasRenderer {
                         pass.draw(dim_count as u32..line_count as u32, 0..1);
                     }
                 }
-            }
         }
 
         // Evict textures unused for ~4 s and tell the worker to resend them if they are needed again.

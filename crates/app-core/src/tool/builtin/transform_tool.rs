@@ -244,7 +244,7 @@ impl TransformTool {
 }
 
 /// GIMP `gimptransformoptions.c` `interpolation`, linear by default.
-fn interpolation(env: &ToolEnv) -> Interpolation {
+pub(super) fn interpolation(env: &ToolEnv) -> Interpolation {
     match env.options.get("interpolation") {
         Some(Value::String(s)) if s == "none" => Interpolation::None,
         Some(Value::String(s)) if s == "cubic" => Interpolation::Cubic,

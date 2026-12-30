@@ -30,6 +30,13 @@ impl Rect {
         self.w == 0 || self.h == 0
     }
 
+    /// 兩個矩形重疊的部分;不重疊時寬高為 0(位置是兩者左上角的較大值)。
+    pub fn intersect(self, other: Self) -> Self {
+        let (x0, y0) = (self.x.max(other.x), self.y.max(other.y));
+        let (x1, y1) = ((self.x + self.w as i32).min(other.x + other.w as i32), (self.y + self.h as i32).min(other.y + other.h as i32));
+        if x1 <= x0 || y1 <= y0 { Self::new(x0, y0, 0, 0) } else { Self::new(x0, y0, (x1 - x0) as u32, (y1 - y0) as u32) }
+    }
+
     /// 向四周擴張 `margin` 像素(濾鏡的 `required_input_region` 常用)。
     pub fn inflate(&self, margin: u32) -> Self {
         Self {

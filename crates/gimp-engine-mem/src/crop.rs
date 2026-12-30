@@ -46,7 +46,10 @@ pub fn crop_image(work: &mut Work, doc: DocId, rect: Rect, delete_pixels: bool) 
         let y1 = off.y.saturating_add(size.h as i32).clamp(0, h);
         if x1 > x0 && y1 > y0 {
             let keep = Rect::new(x0 - off.x, y0 - off.y, (x1 - x0) as u32, (y1 - y0) as u32);
-            crate::layermask::both(layer, |l, _| Ok(resize_layer(l, keep)))?;
+            crate::layermask::both(layer, |l, _| {
+                resize_layer(l, keep);
+                Ok(())
+            })?;
         } else {
             removed.push(layer.id);
         }

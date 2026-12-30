@@ -117,11 +117,10 @@ impl Builder {
                 MaskTile::Data(d) if d.iter().all(|&v| v == d[0]) => MaskTile::Solid(d[0]),
                 t => t,
             };
-            if let MaskTile::Solid(v) = t {
-                if v == outside {
+            if let MaskTile::Solid(v) = t
+                && v == outside {
                     continue;
                 }
-            }
             let tr = intersect(Layer::tile_rect(c), doc);
             if tr.is_empty() {
                 continue;

@@ -182,7 +182,7 @@ fn below(rand: &mut GRand, dist: u32) -> u32 {
     }
 }
 
-fn between(rand: &mut GRand, begin: f64, end: f64) -> f64 {
+pub(super) fn between(rand: &mut GRand, begin: f64, end: f64) -> f64 {
     let r = rand.double();
     r * end - (r - 1.0) * begin
 }

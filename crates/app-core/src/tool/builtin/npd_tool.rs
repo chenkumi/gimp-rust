@@ -155,11 +155,10 @@ impl Tool for NpdTool {
     fn pointer(&mut self, e: &PointerEvent, env: &ToolEnv) -> ToolOutput {
         // 網格是照某個圖層建的:還沒拖過就換了圖層時重建。
         let stale = self.pending.as_ref().is_some_and(|p| !p.moved && env.active_layer != Some(p.layer));
-        if e.phase == PointerPhase::Down && (self.pending.is_none() || stale) {
-            if let Err(why) = self.start(env) {
+        if e.phase == PointerPhase::Down && (self.pending.is_none() || stale)
+            && let Err(why) = self.start(env) {
                 return ToolOutput::action(Action::Message(why.into()));
             }
-        }
         let mut actions = vec![];
         if let Some(p) = &mut self.pending {
             let at = (e.pos.0 - p.origin.0 as f32, e.pos.1 - p.origin.1 as f32);
@@ -180,11 +179,10 @@ impl Tool for NpdTool {
                             actions = self.deform(env, draft);
                         }
                     }
-                    if e.phase != PointerPhase::Move {
-                        if let Some(p) = &mut self.pending {
+                    if e.phase != PointerPhase::Move
+                        && let Some(p) = &mut self.pending {
                             p.grab = None;
                         }
-                    }
                 }
                 PointerPhase::Hover => {}
             }

@@ -357,7 +357,7 @@ impl StampBrush {
 /// `gimp_brush_core_solidify_mask` 的偏移:偶數邊長的遮罩依小數部分 ≥ 0.5 往右 / 下移一格。
 fn solid_offsets(mask: &BrushMask, mut x: f64, mut y: f64) -> (usize, usize) {
     let (mut ox, mut oy) = (0, 0);
-    if mask.w % 2 == 0 {
+    if mask.w.is_multiple_of(2) {
         if x < 0.0 {
             x = x % mask.w as f64 + mask.w as f64;
         }
@@ -365,7 +365,7 @@ fn solid_offsets(mask: &BrushMask, mut x: f64, mut y: f64) -> (usize, usize) {
             ox = 1;
         }
     }
-    if mask.h % 2 == 0 {
+    if mask.h.is_multiple_of(2) {
         if y < 0.0 {
             y = y % mask.h as f64 + mask.h as f64;
         }
@@ -395,14 +395,14 @@ fn subsample_index(mask: &BrushMask, x: f64, y: f64) -> (usize, usize, usize, us
     let mut index1 = ((x - x.floor()) * n) as usize;
     let mut index2 = ((y - y.floor()) * n) as usize;
     let (mut ox, mut oy) = (0, 0);
-    if mask.w % 2 == 0 {
+    if mask.w.is_multiple_of(2) {
         index1 += KERNEL_SUBSAMPLE >> 1;
         if index1 > KERNEL_SUBSAMPLE {
             index1 -= KERNEL_SUBSAMPLE + 1;
             ox = 1;
         }
     }
-    if mask.h % 2 == 0 {
+    if mask.h.is_multiple_of(2) {
         index2 += KERNEL_SUBSAMPLE >> 1;
         if index2 > KERNEL_SUBSAMPLE {
             index2 -= KERNEL_SUBSAMPLE + 1;

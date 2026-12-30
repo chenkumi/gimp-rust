@@ -95,7 +95,7 @@ fn the_preview_shows_the_warp_without_touching_the_document_and_matches_the_comm
     e.preview_warp(doc, Some((layer, drag_right(), Interpolation::None))).unwrap();
     assert_eq!(shown(true, 0), (true, false), "pending render shows the warp");
     assert_eq!(shown(false, 0), (false, false), "the committed render does not");
-    assert_eq!(shown(true, 1).1, false);
+    assert!(!shown(true, 1).1);
     assert_eq!(e.flatten(doc).unwrap().data, before);
     e.preview_warp(doc, None).unwrap();
     assert_eq!(shown(true, 0), (false, false), "cleared");

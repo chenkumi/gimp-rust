@@ -113,7 +113,6 @@ pub fn params_from(options: &ToolOptions, text: String, font: &str, color: Rgba)
         custom_dash,
         custom_dash_len: pattern.len() as u8,
         dash_offset: options.float("outline-dash-offset").unwrap_or(0.0) as f32,
-        ..Default::default()
     };
     let direction = gimp_engine::TextDirection::VERTICAL.iter().find(|d| d.1 == name("base-direction")).map_or_else(Default::default, |d| d.0);
     TextParams {

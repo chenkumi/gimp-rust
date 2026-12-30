@@ -1011,7 +1011,7 @@ fn polar_coords(args: &Args, (w, h): (u32, u32), wx: f64, wy: f64, (cen_x, cen_y
         }
     }
     let (xi, yi) = ((x_calc + 0.5) as i64, (y_calc + 0.5) as i64);
-    (xi >= 0 && xi <= w as i64 - 1 && yi >= 0 && yi <= h as i64 - 1).then_some((x_calc, y_calc))
+    (xi >= 0 && xi < w as i64 && yi >= 0 && yi < h as i64).then_some((x_calc, y_calc))
 }
 
 /// `polar-coordinates.c`:直角 ↔ 極座標。圖層外的結果是透明。
@@ -1445,7 +1445,7 @@ pub(super) fn procs() -> Vec<NbhdProc> {
         },
         NbhdProc {
             info: info("gimp:noise-spread", &["Noise", "Spread"], vec![int_param("amount-x", "Horizontal", 5, (0.0, 512.0)), int_param("amount-y", "Vertical", 5, (0.0, 512.0)), seed()]),
-            margin: |a| ((arg(a, "amount-x", 5.0).max(arg(a, "amount-y", 5.0)).max(0.0) as u32) + 1) / 2,
+            margin: |a| (arg(a, "amount-x", 5.0).max(arg(a, "amount-y", 5.0)).max(0.0) as u32).div_ceil(2),
             space: |_| Space::Stored,
             build: noise_spread,
         },

@@ -239,7 +239,7 @@ fn below_255(rng: &mut GRand) -> u32 {
     // 2^31 mod 255 的兩倍超過 255,扣一次之後剩 1。
     loop {
         let v = rng.int();
-        if v <= u32::MAX - 1 {
+        if v < u32::MAX {
             return v % 255;
         }
     }

@@ -373,7 +373,7 @@ impl FileFormat for GifFormat {
     }
 
     fn save(&self, input: &SaveInput<'_>, sink: &mut dyn Write, options: &Args) -> Result<()> {
-        let colormap = input.info.colormap.as_deref().map(|c| &c[..]);
+        let colormap = input.info.colormap.as_deref();
         let Some(animation) = Animation::from(options) else {
             let (w, h, rgba) = flattened_rgba8(input)?;
             let interlace = matches!(options.get("interlace"), Some(Value::Bool(true)));

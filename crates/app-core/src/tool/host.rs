@@ -795,7 +795,7 @@ impl ToolHost {
                 if let Some(b) = data.selection_bounds {
                     let from = ((b.x + offset.x) as f32, (b.y + offset.y) as f32);
                     let to = (from.0 + b.w as f32, from.1 + b.h as f32);
-                    let frame = Overlay { shapes: vec![(OverlayStyle::Rubber, OverlayShape::Rect { from, to })], ..Overlay::empty() };
+                    let frame = Overlay { shapes: vec![(OverlayStyle::Rubber, OverlayShape::Rect { from, to })] };
                     self.apply(ToolOutput { overlay: Some(frame), ..Default::default() });
                 }
             }
@@ -1443,6 +1443,11 @@ impl ToolHost {
     }
 }
 
+/// Preferences > Snapping 的 `snap-distance`(螢幕像素,GIMP 預設 8)。
+fn snap_pixels() -> f64 {
+    crate::prefs::get("snap-distance").and_then(|v| v.parse::<f64>().ok()).unwrap_or(8.0).clamp(1.0, 255.0)
+}
+
 #[cfg(test)]
 mod tests {
     use std::sync::atomic::AtomicU64;
@@ -2023,9 +2028,4 @@ mod tests {
         h.reset_colors();
         assert_eq!((h.foreground(), h.background()), (black, white));
     }
-}
-
-/// Preferences > Snapping 的 `snap-distance`(螢幕像素,GIMP 預設 8)。
-fn snap_pixels() -> f64 {
-    crate::prefs::get("snap-distance").and_then(|v| v.parse::<f64>().ok()).unwrap_or(8.0).clamp(1.0, 255.0)
 }

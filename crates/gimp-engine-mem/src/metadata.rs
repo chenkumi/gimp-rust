@@ -319,11 +319,10 @@ fn xmp_entries(x: &str, out: &mut Vec<Entry>) {
     let mut rest = x;
     while let Some(open) = rest.find('<') {
         let text = rest[..open].trim();
-        if !text.is_empty() {
-            if let Some(name) = stack.iter().rev().find(|n| !n.starts_with("rdf:") && !n.starts_with("x:")) {
+        if !text.is_empty()
+            && let Some(name) = stack.iter().rev().find(|n| !n.starts_with("rdf:") && !n.starts_with("x:")) {
                 out.push(("XMP", (*name).to_owned(), unescape(text)));
             }
-        }
         let Some(close) = rest[open..].find('>') else { return };
         let tag = &rest[open + 1..open + close];
         rest = &rest[open + close + 1..];
@@ -375,11 +374,10 @@ fn set_fields(packet: &str, values: &[String]) -> String {
             };
             x.replace_range(start..end, "");
         }
-        if let Some(start) = x.find(&format!(" {tag}=\"")) {
-            if let Some(len) = x[start + tag.len() + 3..].find('"') {
+        if let Some(start) = x.find(&format!(" {tag}=\""))
+            && let Some(len) = x[start + tag.len() + 3..].find('"') {
                 x.replace_range(start..start + tag.len() + 3 + len + 1, "");
             }
-        }
         if value.trim().is_empty() {
             continue;
         }

@@ -10,6 +10,7 @@
 //! - Sinus 的 Width / Height 固定用圖層大小。
 //! - Photocopy 保留原圖的 alpha(GEGL 的輸出格式沒有 alpha)。
 
+use crate::args::color_arg as color_of;
 use std::sync::OnceLock;
 
 use super::*;
@@ -19,13 +20,6 @@ const LUMA: [f32; 3] = [0.222_488_4, 0.716_903_7, 0.060_607_91];
 
 fn luminance(p: [f32; 4]) -> f32 {
     LUMA[0] * p[0] + LUMA[1] * p[1] + LUMA[2] * p[2]
-}
-
-fn color_of(args: &Args, name: &str, default: [f32; 4]) -> [f32; 4] {
-    match args.get(name) {
-        Some(Value::Color(c)) => [c.r, c.g, c.b, c.a],
-        _ => default,
-    }
 }
 
 fn each(out: Rect, mut f: impl FnMut(i32, i32) -> [f32; 4]) -> Vec<[f32; 4]> {

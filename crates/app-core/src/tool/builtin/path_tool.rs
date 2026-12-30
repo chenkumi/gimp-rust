@@ -436,13 +436,12 @@ impl PathTool {
     fn press(&mut self, e: &PointerEvent, env: &ToolEnv) -> ToolOutput {
         self.sync(env);
         self.changed = false;
-        if env.path.is_none() {
-            if let Some(id) = self.pick_path(e.pos, env) {
+        if env.path.is_none()
+            && let Some(id) = self.pick_path(e.pos, env) {
                 let mut out = self.show();
                 out.actions = vec![Action::Execute(Command::SetActivePath { doc: env.doc, path: Some(id) })];
                 return out;
             }
-        }
         let hit = self.hit(e.pos, env);
         let polygonal = matches!(env.options.get("polygonal"), Some(Value::Bool(true)));
         match mode_of(env) {

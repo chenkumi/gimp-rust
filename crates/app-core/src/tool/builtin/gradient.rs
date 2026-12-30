@@ -501,8 +501,8 @@ impl Tool for GradientTool {
             PointerPhase::Up => {
                 let Some(grab) = self.grab.take() else { return ToolOutput::none() };
                 let before_add = self.before_add.take();
-                if let Grab::Stop { i, added, off: true } = grab {
-                    if let Some(edit) = self.pending.as_mut().and_then(|p| p.edit.as_mut()) {
+                if let Grab::Stop { i, added, off: true } = grab
+                    && let Some(edit) = self.pending.as_mut().and_then(|p| p.edit.as_mut()) {
                         // A stop added by this very press leaves the gradient as it was.
                         match before_add.filter(|_| added) {
                             Some(g) => edit.gradient = g,
@@ -510,7 +510,6 @@ impl Tool for GradientTool {
                         }
                         edit.selected = None;
                     }
-                }
                 if let (Some(before), Some(p)) = (self.before_drag.take(), self.pending.as_mut()) {
                     p.record(before);
                 }

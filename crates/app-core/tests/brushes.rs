@@ -13,7 +13,7 @@ fn gbr(name: &str, w: u32, h: u32, spacing: u32, v: u8) -> Vec<u8> {
     }
     b.extend_from_slice(name.as_bytes());
     b.push(0);
-    b.extend(std::iter::repeat(v).take((w * h) as usize));
+    b.extend(std::iter::repeat_n(v, (w * h) as usize));
     b
 }
 

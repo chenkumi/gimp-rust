@@ -205,8 +205,8 @@ impl Banded {
                 let mut mean = [0.0; 3];
                 for (k, c) in colors.iter_mut().enumerate() {
                     let p = image.at(x + k % 3 - 1, y + k / 3 - 1);
+                    c.copy_from_slice(&image.data[p..p + 3]);
                     for i in 0..3 {
-                        c[i] = image.data[p + i];
                         mean[i] += c[i] / N as f64;
                     }
                 }

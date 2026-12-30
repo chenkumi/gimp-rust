@@ -171,7 +171,7 @@ impl MoveTool {
                 let Some(path) = under.or(env.path) else {
                     return ToolOutput::action(Action::Message("There is no path to move.".into()));
                 };
-                let pick = (env.path.map(|p| p.id) != Some(path.id)).then(|| Action::Execute(Command::SetActivePath { doc: env.doc, path: Some(path.id) }));
+                let pick = (env.path.map(|p| p.id) != Some(path.id)).then_some(Action::Execute(Command::SetActivePath { doc: env.doc, path: Some(path.id) }));
                 self.path_drag = Some(PathDrag { start: e.pos, strokes: path.strokes.clone() });
                 ToolOutput { actions: pick.into_iter().collect(), ..Default::default() }
             }
@@ -576,8 +576,8 @@ impl Tool for MoveTool {
     fn key(&mut self, e: &KeyEvent, env: &ToolEnv) -> ToolOutput {
         // Move: Path 的方向鍵移動作用中路徑(`gimp_edit_selection_tool_key_press`)。
         let path_mode = matches!(env.options.get("move-type"), Some(Value::String(s)) if s == "path") && !e.mods.alt;
-        if e.pressed && path_mode && self.path_drag.is_none() && env.path.is_some() {
-            if let Key::Arrow(dir) = e.key {
+        if e.pressed && path_mode && self.path_drag.is_none() && env.path.is_some()
+            && let Key::Arrow(dir) = e.key {
                 let step = ((if e.mods.shift { 25.0 } else { 1.0 }) * env.image_per_screen).max(1.0).round();
                 let (dx, dy) = match dir {
                     Dir::Left => (-step, 0.0),
@@ -588,12 +588,10 @@ impl Tool for MoveTool {
                 let matrix = gimp_engine::projective([1.0, 0.0, 0.0, 1.0, dx, dy]);
                 return ToolOutput { actions: vec![Action::Execute(Command::TransformPath { doc: env.doc, matrix })], consumed: true, ..Default::default() };
             }
-        }
-        if e.pressed && self.drag.is_none() && self.nudge.is_none() && self.sel_drag.is_none() && Self::selection_mode(env, e.mods.alt) {
-            if let Key::Arrow(dir) = e.key {
+        if e.pressed && self.drag.is_none() && self.nudge.is_none() && self.sel_drag.is_none() && Self::selection_mode(env, e.mods.alt)
+            && let Key::Arrow(dir) = e.key {
                 return self.sel_arrow(dir, e.mods.shift, env);
             }
-        }
         if e.pressed && self.framed(env) {
             match e.key {
                 Key::Arrow(dir) if self.frame_drag.is_none() => return self.frame_arrow(dir, e.mods.shift, env),

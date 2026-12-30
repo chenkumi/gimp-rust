@@ -1,5 +1,5 @@
 //! PNG 匯出選項(`file-png.c`):交錯、像素格式、透明像素的顏色、bKGD / tIME / pHYs、註解開關。
-use gimp_engine::{BlendSpace, ColorSpace, Command, Engine, PixelFormat, Rect, Rgba, Size, Unit, Value};
+use gimp_engine::{BlendSpace, ColorSpace, Command, Engine, PixelFormat, Rgba, Size, Unit, Value};
 use gimp_engine_mem::MemEngine;
 
 fn chunk<'a>(png: &'a [u8], name: &[u8; 4]) -> Option<&'a [u8]> {

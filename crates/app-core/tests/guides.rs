@@ -250,17 +250,17 @@ fn snapping_to_the_grid_and_the_canvas_edges_follows_gimps_order_and_ties() {
     assert_eq!(at(14.0, 21.0), (13.0, 20.0, true));
     // Out of reach: not snapped (strictly less than the distance).
     assert_eq!(at(9.0, 10.0), (9.0, 10.0, false));
-    assert_eq!(at(17.0, 10.0).2, false, "exactly 4 away is not within reach");
+    assert!(!at(17.0, 10.0).2, "exactly 4 away is not within reach");
     // The canvas edge (x = 0, y = 0) wins over a grid line only when strictly nearer: 1 vs the line at 3.
     assert_eq!(at(1.0, 1.0), (0.0, 0.0, true));
     // Right and bottom edges are the size itself.
     assert_eq!((at(99.0, 59.0).0, at(99.0, 59.0).1), (100.0, 60.0));
     // A zero spacing means no lines in that direction; switched off means nothing snaps.
     let none = Grid { xspacing: 0.0, yspacing: 0.0, ..grid };
-    assert_eq!(snap_point(&data(&none, size), SnapTo { guides: false, grid: true, canvas: false, path: false, bbox: false, equidistance: false }, 14.0, 21.0, 4.0, 4.0).2, false);
-    assert_eq!(snap_point(&data(&grid, size), SnapTo { guides: true, grid: false, canvas: false, path: false, bbox: false, equidistance: false }, 14.0, 21.0, 4.0, 4.0).2, false);
+    assert!(!snap_point(&data(&none, size), SnapTo { guides: false, grid: true, canvas: false, path: false, bbox: false, equidistance: false }, 14.0, 21.0, 4.0, 4.0).2);
+    assert!(!snap_point(&data(&grid, size), SnapTo { guides: true, grid: false, canvas: false, path: false, bbox: false, equidistance: false }, 14.0, 21.0, 4.0, 4.0).2);
     // Off the canvas by more than the snap distance: grid and edges are skipped.
-    assert_eq!(snap_point(&data(&grid, size), on, -6.0, 5.0, 4.0, 4.0).2, false);
+    assert!(!snap_point(&data(&grid, size), on, -6.0, 5.0, 4.0, 4.0).2);
 }
 
 #[test]
@@ -328,7 +328,7 @@ fn snaps_to_the_active_path_and_layer_boxes() {
     assert_eq!(snap_point(&data, SnapTo { path: true, ..off }, 60.0, 53.0, 8.0, 8.0), (60.0, 50.0, true));
     let bbox = SnapTo { bbox: true, ..off };
     assert_eq!(snap_point(&data, bbox, 22.0, 13.0, 4.0, 4.0), (20.0, 10.0, true), "centre line and top edge");
-    assert_eq!(snap_point(&data, bbox, 31.0, 120.0, 4.0, 4.0).2, false, "beside the box on both axes");
+    assert!(!snap_point(&data, bbox, 31.0, 120.0, 4.0, 4.0).2, "beside the box on both axes");
 }
 
 

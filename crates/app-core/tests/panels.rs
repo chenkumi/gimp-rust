@@ -107,7 +107,7 @@ fn a_filter_in_the_stack_can_be_edited_and_reordered() {
     settle(&s);
     let mut args = s.effect_args(layer, first);
     args.sort_by(|a, b| a.0.cmp(&b.0));
-    assert_eq!(args, vec![("scale".to_owned(), 0.25), ("srgb".to_owned(), 0.0)]);
+    assert_eq!(args, vec![("filter-clip".to_owned(), 1.0), ("scale".to_owned(), 0.25), ("srgb".to_owned(), 0.0)]);
     s.dispatch(Intent::MoveEffect(layer, first, 1));
     settle(&s);
     assert_eq!(effects()[1].id, first);

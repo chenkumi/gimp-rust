@@ -316,12 +316,11 @@ impl Tool for FreeSelectTool {
 
     fn option_changed(&mut self, name: &str, _: &Value, env: &ToolEnv) -> ToolOutput {
         // `gimp_free_select_tool_options_notify`:閉合後可調整中的選取照新選項重做。
-        if matches!(name, "antialias" | "feather" | "feather-radius") && !self.pending {
-            if let Some(l) = &mut self.live {
+        if matches!(name, "antialias" | "feather" | "feather-radius") && !self.pending
+            && let Some(l) = &mut self.live {
                 l.points.clear();
                 return ToolOutput { actions: self.apply(env), ..Default::default() };
             }
-        }
         ToolOutput::none()
     }
 
@@ -351,8 +350,8 @@ impl Tool for FreeSelectTool {
                 let grab = if e.mods.shift { None } else { self.grab_at(e.pos, e.image_per_screen) };
                 if let Some(k) = grab {
                     let i = self.segs[k];
-                    let lower = (k > 0).then(|| self.points[self.segs[k - 1]..=i].to_vec()).unwrap_or_default();
-                    let higher = (k + 1 < self.segs.len()).then(|| self.points[i..=self.segs[k + 1]].to_vec()).unwrap_or_default();
+                    let lower = if k > 0 { self.points[self.segs[k - 1]..=i].to_vec() } else { Default::default() };
+                    let higher = if k + 1 < self.segs.len() { self.points[i..=self.segs[k + 1]].to_vec() } else { Default::default() };
                     self.press = Some(Press { grab, saved: Some((lower, higher)), modified: false, double });
                 } else if self.closed {
                     // A double click inside the closed shape commits.

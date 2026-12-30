@@ -105,7 +105,7 @@ fn a_16_bit_png_round_trips() {
 #[test]
 fn what_is_not_ready_is_refused_not_misread() {
     let e = MemEngine::new();
-    let doc = new_doc(&e, PixelFormat::RGBA16, BlendSpace::Linear, Some(gray(0.5))).unwrap();
+    let _doc = new_doc(&e, PixelFormat::RGBA16, BlendSpace::Linear, Some(gray(0.5))).unwrap();
     // 16 位元與浮點都只在線性光合成。
     assert!(new_doc(&e, PixelFormat::RGBA16, BlendSpace::Perceptual, None).is_err());
     assert!(new_doc(&e, PixelFormat::RGBA_F32, BlendSpace::Perceptual, None).is_err());
@@ -372,7 +372,7 @@ fn painting_on_a_layer_mask_works_in_a_16_bit_document() {
     let e = MemEngine::new();
     let doc = new_doc(&e, PixelFormat::RGBA16, BlendSpace::Linear, Some(Rgba { r: 1.0, g: 0.0, b: 0.0, a: 1.0 })).unwrap();
     let l = e.document(doc).unwrap().layers[0].id;
-    e.execute(Command::SetLayerMask { doc: doc, layer: l, mask: Some(MaskInit::Black), invert: false }).unwrap();
+    e.execute(Command::SetLayerMask { doc, layer: l, mask: Some(MaskInit::Black), invert: false }).unwrap();
     let alpha = |x: usize| u16_at(&e.flatten(doc).unwrap().data, x, 3);
     assert_eq!((alpha(0), alpha(299)), (0, 0), "a black mask hides the layer");
 

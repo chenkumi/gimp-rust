@@ -111,7 +111,7 @@ impl Gradient {
             name = n.trim().to_owned();
             line = lines.next().ok_or("File is corrupt.")?;
         }
-        let count: i32 = line.trim().split_whitespace().next().and_then(|s| s.parse().ok()).unwrap_or(0);
+        let count: i32 = line.split_whitespace().next().and_then(|s| s.parse().ok()).unwrap_or(0);
         if count < 1 {
             return Err("File is corrupt.".into());
         }

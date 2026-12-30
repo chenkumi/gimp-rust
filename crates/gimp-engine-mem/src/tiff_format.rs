@@ -595,7 +595,7 @@ fn page(bytes: &[u8], ifd: &Ifd<'_>) -> Result<Page> {
     }
 
     let deep = bps == 16 && photometric != 3;
-    let max = ((1u32 << bps) - 1) as u32;
+    let max = (1u32 << bps) - 1;
     let top = if deep { 65535u32 } else { 255 };
     let scale = |v: u32| (v * top + max / 2) / max;
     // 1 位元黑白與色表影像開成索引色(同 GIMP)。
@@ -770,7 +770,7 @@ fn decode(bytes: &[u8], wanted: Option<&[usize]>) -> Result<LoadedImage> {
         Some(precision) => PixelFormat::new(if gray { gimp_engine::ColorModel::Gray } else { gimp_engine::ColorModel::Rgb }, precision, gimp_engine::AlphaMode::Straight),
         None => format,
     };
-    if wide.is_some() && image.icc_profile.as_deref().is_some_and(|p| crate::colormgmt::is_linear_profile(p)) {
+    if wide.is_some() && image.icc_profile.as_deref().is_some_and(crate::colormgmt::is_linear_profile) {
         image.color_space = gimp_engine::ColorSpace::LINEAR_SRGB;
     }
     image.colormap = colormap;

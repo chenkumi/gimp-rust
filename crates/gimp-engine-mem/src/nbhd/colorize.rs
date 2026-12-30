@@ -58,11 +58,10 @@ fn analyze(histogram: &[(Rgb, u64)], guess_missing: bool) -> Table {
                 if !counted[j] && color_error(reference, c) <= tolerance {
                     sum += n;
                     counted[j] = true;
-                    if let Some(p) = previous {
-                        if color_error(c, p) < best {
+                    if let Some(p) = previous
+                        && color_error(c, p) < best {
                             (tone, best) = (c, color_error(c, p));
                         }
-                    }
                 }
             }
             if sum > max_sum {

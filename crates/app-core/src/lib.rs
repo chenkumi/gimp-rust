@@ -22,6 +22,7 @@ pub use gimp_engine_mem::{file_formats, inspect_import, FormatEntry, ImportInfo}
 pub use gimp_engine_mem::{Histogram, HistogramChannel, HISTOGRAM_BINS};
 pub use proto_common::Viewport;
 
+mod dispatch;
 mod link_watch;
 pub mod new_image;
 pub mod workspace;
@@ -1590,11 +1591,10 @@ impl Session {
     /// Decompose to layers; the result remembers where it came from so it can be recomposed.
     pub fn decompose(&self, layer: LayerId, kind: u32, as_layers: bool) -> gimp_engine::Result<Vec<Self>> {
         let images = self.new_images(|doc| Command::Decompose { doc, layer, kind, as_layers })?;
-        if as_layers {
-            if let Some(image) = images.first() {
+        if as_layers
+            && let Some(image) = images.first() {
                 *image.0.decomposed.lock().unwrap() = Some((Arc::downgrade(&self.0), layer, kind));
             }
-        }
         Ok(images)
     }
 
@@ -2115,13 +2115,12 @@ impl Session {
                         if *self.0.task.lock().unwrap() == Some(task) {
                             match state {
                                 TaskState::Completed | TaskState::Failed | TaskState::Cancelled => {
-                                    if let Some((id, path)) = self.0.pending_save.lock().unwrap().take() {
-                                        if id == task && state == TaskState::Completed {
+                                    if let Some((id, path)) = self.0.pending_save.lock().unwrap().take()
+                                        && id == task && state == TaskState::Completed {
                                             recent::add(&path);
                                             *self.0.file.lock().unwrap() = Some(path);
                                             self.edit_model(|m| m.message = Some("Saved".into()));
                                         }
-                                    }
                                     *self.0.task.lock().unwrap() = None;
                                     self.edit_model(|m| m.task = None);
                                     self.0.metrics.lock().unwrap().busy = false;
@@ -3316,14 +3315,14 @@ impl Session {
             // switching to Fixed takes the layer's current one (`gimp_text_tool_apply`: `box-mode`).
             let fixed = options.get("box-mode") == Some(&Value::String("fixed".into()));
             let size = self.model().layers.iter().find(|l| l.active).map(|l| (l.size.w as f32, l.size.h as f32));
-            let params = TextParams {
+
+            TextParams {
                 box_size: if fixed { base.box_size.or(size) } else { None },
                 dpi: base.dpi,
                 markup: base.markup.clone(),
                 extra: base.extra.clone(),
                 ..tool::builtin::text_tool::params_from(&options, base.text.clone(), &h.font_name(), color)
-            };
-            params
+            }
         };
         if params != *base {
             self.set_text(params);
@@ -3340,11 +3339,10 @@ impl Session {
         let text: String = chars[..lo].iter().copied().chain(preedit.chars()).chain(chars[hi..].iter().copied()).collect();
         let n = preedit.chars().count();
         let mut markup = text_markup::after_edit(&base.text, base.markup.as_deref(), &text);
-        if !text_markup::has_style(&text, markup.as_deref(), lo, lo + n, text_markup::StyleChange::Underline) {
-            if let Some(m) = text_markup::apply(&text, markup.as_deref(), lo, lo + n, text_markup::StyleChange::Underline) {
+        if !text_markup::has_style(&text, markup.as_deref(), lo, lo + n, text_markup::StyleChange::Underline)
+            && let Some(m) = text_markup::apply(&text, markup.as_deref(), lo, lo + n, text_markup::StyleChange::Underline) {
                 markup = m;
             }
-        }
         let doc = self.0.doc;
         self.host().preview_filter("Edit Text", Some(Command::SetText { doc, layer, text: TextParams { text, markup, ..(*base).clone() } }));
     }
@@ -3851,11 +3849,10 @@ impl Session {
         let s = &self.0;
         let want = s.model.lock().unwrap().selection_gen;
         let mut cache = s.outline.lock().unwrap();
-        if let Some((g, o)) = cache.as_ref() {
-            if *g == want {
+        if let Some((g, o)) = cache.as_ref()
+            && *g == want {
                 return o.clone();
             }
-        }
         let o = Arc::new(s.engine.selection_outline(s.doc).expect("doc"));
         *cache = Some((want, o.clone()));
         o
@@ -3923,11 +3920,10 @@ impl Session {
         *self.0.selected.lock().unwrap() = layers;
         // The model may be behind an edit that has just been committed.
         self.refresh();
-        if !self.model().layers.iter().any(|l| l.active && l.id == primary) {
-            if let Err(e) = self.0.engine.execute(Command::SetActiveLayer { doc: self.0.doc, layer: primary }) {
+        if !self.model().layers.iter().any(|l| l.active && l.id == primary)
+            && let Err(e) = self.0.engine.execute(Command::SetActiveLayer { doc: self.0.doc, layer: primary }) {
                 return self.fail(e);
             }
-        }
         self.refresh();
         self.host().refresh_tool();
         self.sync_tool_state();
@@ -4138,943 +4134,23 @@ impl Session {
 
     pub fn dispatch(&self, intent: Intent) {
         self.release_document_for(&intent);
-        let s = &self.0;
-        let doc = s.doc;
         let name = intent.name();
         let t0 = Instant::now();
         let m = self.model();
-        let active = m.layers.iter().find(|l| l.active).map(|l| l.id);
-        let sync = |cmd: Command| match s.engine.execute(cmd) {
-            Ok(_) => self.sync_done(name, t0),
-            Err(e) => self.fail(e),
-        };
         if m.layers.iter().filter(|l| l.selected).count() > 1 && self.dispatch_to_selected(&intent, &m) {
             return;
         }
         match intent {
-            Intent::SelectLayer(layer) => self.select_layers(layer, vec![layer]),
-            Intent::SelectLayersByName(ref term) => {
-                let matches = match name_matcher(term) {
-                    Ok(matches) => matches,
-                    Err(e) => return self.fail(e),
-                };
-                let ids: Vec<LayerId> = m.layers.iter().filter(|l| matches(&l.name)).map(|l| l.id).collect();
-                // Nothing matching leaves the selection as it is (this program always has a selected layer).
-                match ids.first() {
-                    Some(&first) => self.select_layers(first, ids),
-                    None => self.edit_model(|m| m.message = Some("No layer matches".into())),
-                }
-            }
-            Intent::ToggleLayerSelected(layer) => {
-                let mut ids = self.selected_ids();
-                match ids.iter().position(|&id| id == layer) {
-                    // The last one stays selected.
-                    Some(_) if ids.len() == 1 => {}
-                    Some(i) => {
-                        ids.remove(i);
-                        let primary = active.filter(|a| *a != layer).unwrap_or(ids[0]);
-                        self.select_layers(primary, ids);
-                    }
-                    None => {
-                        ids.push(layer);
-                        self.select_layers(layer, ids);
-                    }
-                }
-            }
-            Intent::ExtendLayerSelection(layer) => {
-                // From the active layer to this one, in the order of the list.
-                let at = |id: Option<LayerId>| m.layers.iter().position(|l| Some(l.id) == id);
-                if let (Some(a), Some(b), Some(primary)) = (at(active), at(Some(layer)), active) {
-                    self.select_layers(primary, m.layers[a.min(b)..=a.max(b)].iter().map(|l| l.id).collect());
-                }
-            }
-            Intent::ToggleVisible(layer) => {
-                let visible = m.layers.iter().find(|l| l.id == layer).is_some_and(|l| l.visible);
-                sync(Command::SetLayer { doc, layer, patch: LayerPatch { visible: Some(!visible), ..Default::default() } })
-            }
-            Intent::SetComponents(components) => match self.0.engine.execute(Command::SetComponents { doc, components }) {
-                Ok(_) => self.sync_done(intent.name(), t0),
-                Err(e) => self.fail(e),
-            },
-            Intent::ClearUndoHistory => match self.0.engine.clear_history(doc) {
-                Ok(()) => self.sync_done(intent.name(), t0),
-                Err(e) => self.fail(e),
-            },
-            Intent::DropLayer { layer, target, place } => {
-                let commands: Vec<Command> = drop_moves(&m.layers, layer, target, place).into_iter().map(|(layer, to)| Command::MoveLayer { doc, layer, to }).collect();
-                if !commands.is_empty() {
-                    self.layer_batch(intent.name(), "Move Layer", commands);
-                }
-            }
-            Intent::ToggleLock(layer, lock) => {
-                let Some(l) = m.layers.iter().find(|l| l.id == layer) else { return };
-                let patch = lock.patch(!lock.is_set(l));
-                sync(Command::SetLayer { doc, layer, patch })
-            }
-            Intent::SetColorTag(layer, tag) => {
-                sync(Command::SetLayer { doc, layer, patch: LayerPatch { color_tag: Some(tag), ..Default::default() } })
-            }
-            Intent::SetCompositeMode(layer, backdrop, own, union) => {
-                sync(Command::SetLayer { doc, layer, patch: LayerPatch { clip_to_backdrop: Some(backdrop), clip_to_layer: Some(own), composite_union: Some(union), ..Default::default() } })
-            }
-            Intent::SetLayerSpace(layer, composite, space) => sync(Command::SetLayer { doc, layer, patch: space_patch(composite, space) }),
-            Intent::SetLayerPosition(layer, offset) => {
-                let Some(row) = m.layers.iter().find(|l| l.id == layer) else { return };
-                self.host().edit("Layer Attributes", Command::ResizeLayer { doc, layer, size: row.size, offset, fill: None });
-            }
-            Intent::RenameLayer(layer, ref name) => {
-                sync(Command::SetLayer { doc, layer, patch: LayerPatch { name: Some(name.clone()), ..Default::default() } })
-            }
-            Intent::SetBlend(layer, mode) => {
-                sync(Command::SetLayer { doc, layer, patch: LayerPatch { blend: Some(mode), ..Default::default() } })
-            }
-            Intent::SetOpacity(layer, v) => {
-                sync(Command::SetLayer { doc, layer, patch: LayerPatch { opacity: Some(v), ..Default::default() } })
-            }
-            Intent::AddLayer | Intent::AddLayerGroup => {
-                let group = matches!(intent, Intent::AddLayerGroup);
-                // `gimp_item_tree_get_insert_pos` with the active parent: into the active group (at its top), above the
-                // active layer when that is inside a group. At the top level the new layer goes above everything
-                // (GIMP puts it above the active layer; this app has always put it on top).
-                let at = self.new_layer_position();
-                let name = if group { format!("Layer Group {}", m.layers.iter().filter(|l| l.group).count() + 1) } else { format!("Layer {}", m.layers.len() + 1) };
-                sync(Command::AddLayer { doc, name, kind: if group { LayerKind::Group } else { LayerKind::Raster }, at })
-            }
-            Intent::MergeGroup => {
-                let Some(layer) = active else { return };
-                self.host().edit("Merge Layer Group", Command::MergeGroup { doc, layer });
-            }
-            Intent::RemoveLayer(layer) => sync(Command::RemoveLayer { doc, layer }),
-            // The copy becomes the active layer (`layers_duplicate_cmd_callback`), as with several layers.
-            Intent::DuplicateLayer(layer) => {
-                self.layer_batch(name, "Duplicate Layer", vec![Command::DuplicateLayer { doc, layer }]);
-            }
-            Intent::SetEffectBlend(layer, effect, opacity, mode) => sync(Command::SetEffectBlend { doc, layer, effect, opacity, mode }),
-            Intent::ShowEffect(layer, effect, enabled) => sync(Command::SetEffect { doc, layer, effect, args: None, enabled: Some(enabled) }),
-            Intent::RemoveEffect(layer, effect) => sync(Command::RemoveEffect { doc, layer, effect }),
-            Intent::MergeEffects(layer) => sync(Command::MergeEffects { doc, layer, effect: None }),
-            Intent::MoveEffect(layer, effect, to) => sync(Command::MoveEffect { doc, layer, effect, to }),
-            Intent::TextToPath(layer) => self.host().edit("Text to Path", Command::TextToPath { doc, layer, along: None }),
-            Intent::TextAlongPath(layer, path) => self.host().edit("Text along Path", Command::TextToPath { doc, layer, along: Some(path) }),
-            // Queued behind whatever is still running, so they apply to what the user saw them follow.
-            Intent::Undo => self.measure_commit(name, || self.host().undo()),
-            Intent::Redo => self.measure_commit(name, || self.host().redo()),
-            Intent::GotoHistory(id) => self.measure_commit(name, || self.host().goto_history(id)),
-            Intent::Blur | Intent::Invert => {
-                let Some(layer) = active else { return };
-                if s.task.lock().unwrap().is_some() {
-                    self.fail("a task is already running");
-                    return;
-                }
-                let filter = if matches!(intent, Intent::Blur) {
-                    let mut c = ProcedureCall::new("gimp:gaussian-blur");
-                    c.args.push(("radius".into(), Value::Float(m.blur_radius)));
-                    c
-                } else {
-                    ProcedureCall::new("gimp:invert")
-                };
-                let label = if matches!(intent, Intent::Blur) { "Blur" } else { "Invert" };
-                self.start_task(label, Command::ApplyFilter { doc, layer, filter, region: None }, name, t0);
-            }
-            // Colors > Hot with "Create a new layer" adds a layer instead of changing the active one.
-            Intent::ApplyProcedure { name: "gimp:hot", ref args, .. } if args.iter().any(|&(k, v)| k == "mask-only" && v != 0.0) => {
-                let value = |key| args.iter().find(|a| a.0 == key).map_or(0.0, |a| a.1);
-                self.hot_on_new_layer(value("mode"), value("action"));
-            }
-            Intent::ApplyProcedure { label, name: proc, args } => {
-                let Some(command) = self.procedure_command(proc, args) else { return };
-                self.start_task(label, command, name, t0);
-            }
-            Intent::GeglGraph(pipeline) => {
-                let Some(layer) = self.model().layers.iter().find(|l| l.active).map(|l| l.id) else { return };
-                let filter = ProcedureCall { name: "gimp:gegl-graph".into(), args: vec![("string".into(), Value::String(pipeline))] };
-                self.start_task("GEGL Graph", Command::ApplyFilter { doc: self.0.doc, layer, filter, region: None }, name, t0);
-            }
-            Intent::BorderAverage { thickness, exponent } => {
-                self.border_average(thickness, exponent);
-            }
-            Intent::DifferenceClouds { seed, detail, tileable, turbulent, x_size, y_size } => {
-                self.difference_clouds(seed, detail, tileable, turbulent, x_size, y_size);
-            }
-            Intent::ResizeCanvas { width, height, offset_x, offset_y } => {
-                let (size, offset) = (Size { w: width, h: height }, Point { x: offset_x, y: offset_y });
-                self.host().edit("Resize Image", Command::ResizeCanvas { doc, size, offset });
-            }
-            Intent::ResizeCanvasAndLayers { width, height, offset_x, offset_y, layers, fill, resize_text } => {
-                // `gimp_image_resize_with_layers`: every layer moves with the canvas, then the chosen ones cover it.
-                let (size, offset) = (Size { w: width, h: height }, Point { x: offset_x, y: offset_y });
-                let (old_w, old_h) = self.image_size();
-                let mut commands = vec![Command::ResizeCanvas { doc, size, offset }];
-                for l in m.layers.iter().filter(|l| !l.group && (resize_text || l.text.is_none()) && !l.floating) {
-                    let chosen = match layers {
-                        CanvasLayers::All => true,
-                        CanvasLayers::ImageSized => (l.size.w, l.size.h) == (old_w, old_h),
-                        CanvasLayers::Visible => l.visible,
-                    };
-                    if chosen {
-                        let at = Point { x: l.offset.x + offset_x, y: l.offset.y + offset_y };
-                        // 未對齊:GIMP 的文字圖層放大後仍可編輯(標成改過),這裡先轉成點陣圖層。
-                        if l.text.is_some() {
-                            commands.push(Command::Rasterize { doc, layer: l.id });
-                        }
-                        commands.push(Command::ResizeLayer { doc, layer: l.id, size, offset: at, fill });
-                    }
-                }
-                self.host().edit_many("Resize Image", commands);
-            }
-            Intent::CropImageToContent => self.host().edit("Crop to Content", Command::CropImageToContent { doc }),
-            Intent::FlipImage { horizontal } => {
-                let label = if horizontal { "Flip Image Horizontally" } else { "Flip Image Vertically" };
-                self.host().edit(label, Command::FlipImage { doc, horizontal });
-            }
-            Intent::RotateImage(rotation) => self.host().edit("Rotate Image", Command::RotateImage { doc, rotation }),
-            Intent::RotateImageBy(degrees) => self.host().edit("Rotate Image", Command::RotateImageBy { doc, degrees, interpolation: Default::default() }),
-            // `layers_rasterize_cmd_callback`: the selected layers that can be rasterized.
-            Intent::RevertRasterize => {
-                if let Some(l) = m.layers.iter().find(|l| l.active) {
-                    self.host().edit("Revert Rasterize", Command::RevertRasterize { doc, layer: l.id });
-                }
-            }
-            Intent::Rasterize => {
-                let commands: Vec<Command> = m.layers.iter().filter(|l| (l.selected || l.active) && (l.text.is_some() || l.link)).map(|l| Command::Rasterize { doc, layer: l.id }).collect();
-                if commands.is_empty() {
-                    return self.fail("No text or link layer is selected");
-                }
-                self.host().edit_many("Rasterize Layers", commands);
-            }
-            Intent::FlipLayer { horizontal } => {
-                let Some(layer) = active else { return };
-                self.host().edit("Flip Layer", Command::FlipLayer { doc, layer, horizontal });
-            }
-            Intent::RotateLayer(rotation) => {
-                let Some(layer) = active else { return };
-                self.host().edit("Rotate Layer", Command::RotateLayer { doc, layer, rotation });
-            }
-            Intent::CropToSelection => match m.selection_bounds {
-                Some(rect) => self.host().edit("Crop Image", Command::Crop { doc, rect, delete_pixels: true }),
-                None => self.fail("Cannot crop because the current selection is empty."),
-            },
-            Intent::MergeDown => {
-                let Some(layer) = active else { return };
-                self.host().edit("Merge Down", Command::MergeDown { doc, layer });
-            }
-            Intent::ConvertToIndexed { palette, dither, dither_alpha, dither_text, remove_unused } => {
-                self.host().edit("Convert Image to Indexed", Command::ConvertToIndexed { doc, palette, dither, dither_alpha, dither_text, remove_unused });
-            }
-            Intent::ConvertToRgb => self.host().edit("Convert Image to RGB", Command::ConvertToRgb { doc }),
-            Intent::ConvertToGrayscale => self.start_task("Converting to grayscale", Command::ConvertToGrayscale { doc }, name, t0),
-            Intent::ConvertPrecision { precision, linear } => self.start_task("Converting precision", Command::ConvertPrecision { doc, precision, linear }, name, t0),
-            Intent::NewLayer { name, width, height, offset_x, offset_y, opacity, blend, fill } => {
-                let at = self.new_layer_position();
-                let name = if name.is_empty() { format!("Layer {}", m.layers.len() + 1) } else { name };
-                let (size, offset) = (Size { w: width, h: height }, Point { x: offset_x, y: offset_y });
-                sync(Command::NewLayer { doc, name, at, size, offset, opacity, blend, fill })
-            }
-            Intent::MergeVisibleWith { merge, discard_invisible, active_group_only } => {
-                self.host().edit("Merge Visible Layers", Command::MergeVisibleLayers { doc, merge, discard_invisible, active_group_only });
-            }
-            Intent::ShowOnlyLayer(layer) => {
-                let Some(target) = m.layers.iter().find(|l| l.id == layer) else { return };
-                // `gimp_item_toggle_exclusive_visible`: its groups and itself are shown; visible siblings are hidden, and
-                // if there are none, every sibling comes back.
-                let siblings: Vec<_> = m.layers.iter().filter(|l| l.id != layer && l.parent == target.parent && !l.floating && !l.flags.lock_visibility).collect();
-                let hide = siblings.iter().any(|l| l.visible);
-                let mut shown = vec![layer];
-                let mut parent = target.parent;
-                while let Some(id) = parent {
-                    shown.push(id);
-                    parent = m.layers.iter().find(|l| l.id == id).and_then(|l| l.parent);
-                }
-                let show = |id: LayerId, on: bool| Command::SetLayer { doc, layer: id, patch: LayerPatch { visible: Some(on), ..Default::default() } };
-                let mut commands: Vec<Command> = shown.iter().map(|&id| show(id, true)).collect();
-                commands.extend(siblings.iter().filter(|l| l.visible == hide).map(|l| show(l.id, !hide)));
-                self.host().edit_many("Set Item Exclusive Visibility", commands);
-            }
-            Intent::SetChannelLock { channel, pixels, position } => self.host().edit("Lock/Unlock Channel", Command::SetChannelLock { doc, channel, pixels, position }),
-            Intent::UseSrgbProfile(on) => sync(Command::SetUseSrgbProfile { doc, on }),
-            Intent::SaveColorProfile(path) => self.save_color_profile(path),
-            Intent::SelectColormapEntry(i) => self.edit_model(|m| m.colormap_entry = Some(i)),
-            Intent::SetColormapEntry | Intent::AddColormapEntry | Intent::DeleteColormapEntry => {
-                use gimp_engine::command::ColormapChange;
-                let c = self.host().foreground();
-                let color = [byte(c.r), byte(c.g), byte(c.b)];
-                let (label, change) = match (intent, m.colormap_entry) {
-                    (Intent::AddColormapEntry, _) => ("Add Color to Colormap", ColormapChange::Add(color)),
-                    (Intent::SetColormapEntry, Some(index)) => ("Change Colormap entry", ColormapChange::Set { index, color }),
-                    (Intent::DeleteColormapEntry, Some(index)) => ("Delete Colormap entry", ColormapChange::Delete(index)),
-                    _ => return self.fail("No colormap entry is selected".to_owned()),
-                };
-                self.host().edit(label, Command::EditColormap { doc, change });
-            }
-            Intent::FlattenImage => {
-                let background = self.host().background();
-                self.host().edit("Flatten Image", Command::FlattenImage { doc, background });
-            }
-            Intent::RaiseLayer | Intent::LowerLayer | Intent::LayerToTop | Intent::LayerToBottom => {
-                let Some(layer) = active else { return };
-                // Layers only move among their siblings (the layers in the same group).
-                let Some(me) = m.layers.iter().find(|l| l.id == layer) else { return };
-                let siblings: Vec<LayerId> = m.layers.iter().filter(|l| l.parent == me.parent).map(|l| l.id).collect();
-                let Some(i) = siblings.iter().position(|&id| id == layer) else { return };
-                let last = siblings.len() - 1;
-                let to = match intent {
-                    Intent::RaiseLayer if i > 0 => LayerPosition::Above(siblings[i - 1]),
-                    Intent::LowerLayer if i < last => LayerPosition::Below(siblings[i + 1]),
-                    Intent::LayerToTop if i > 0 => LayerPosition::Above(siblings[0]),
-                    Intent::LayerToBottom if i < last => LayerPosition::Below(siblings[last]),
-                    _ => return, // already as far as it goes
-                };
-                self.host().edit("Move Layer", Command::MoveLayer { doc, layer, to });
-            }
-            Intent::AlphaToSelection(op) => {
-                let Some(layer) = active else { return };
-                self.host().edit("Alpha to Selection", Command::Select { doc, op, shape: SelectionShape::FromLayerAlpha(layer) });
-            }
-            Intent::AddLayerMask(init, invert) => {
-                let Some(layer) = active else { return };
-                sync(Command::SetLayerMask { doc, layer, mask: Some(init), invert })
-            }
-            Intent::ApplyLayerMask => {
-                let Some(layer) = active else { return };
-                sync(Command::ApplyLayerMask { doc, layer })
-            }
-            Intent::DeleteLayerMask => {
-                let Some(layer) = active else { return };
-                sync(Command::SetLayerMask { doc, layer, mask: None, invert: false })
-            }
-            Intent::MaskFromPath { path, feather } => {
-                let Some(layer) = active else { return };
-                sync(Command::SetVectorMask { doc, layer, path, feather })
-            }
-            Intent::ToggleMask(flag) => {
-                let Some(l) = m.layers.iter().find(|l| l.active) else { return };
-                let layer = l.id;
-                let (show, edit, apply) = match flag {
-                    MaskFlag::Show => (Some(!l.mask_show), None, None),
-                    MaskFlag::Edit => (None, Some(!l.mask_edit), None),
-                    MaskFlag::Disable => (None, None, Some(!l.mask_apply)),
-                };
-                sync(Command::SetMaskState { doc, layer, show, edit, apply })
-            }
-            Intent::SelectEditTarget { layer, mask } => {
-                let has_mask = m.layers.iter().any(|l| l.id == layer && l.has_mask);
-                let result = s.engine.execute(Command::SetActiveLayer { doc, layer }).and_then(|_| {
-                    if has_mask {
-                        s.engine.execute(Command::SetMaskState { doc, layer, show: None, edit: Some(mask), apply: None })
-                    } else {
-                        Ok(Default::default())
-                    }
-                });
-                match result {
-                    Ok(_) => self.sync_done(name, t0),
-                    Err(e) => self.fail(e),
-                }
-            }
-            Intent::SaveToChannel => self.host().edit("Selection to Channel", Command::SaveSelectionToChannel { doc }),
-            Intent::ChannelToSelection(channel, op) => self.host().edit("Channel to Selection", Command::Select { doc, op, shape: SelectionShape::FromChannel(channel) }),
-            Intent::RenameChannel(channel, name) => self.host().edit("Rename Channel", Command::RenameChannel { doc, channel, name }),
-            Intent::DuplicateChannel(channel) => self.host().edit("Duplicate Channel", Command::DuplicateChannel { doc, channel }),
-            Intent::DeleteChannel(channel) => self.host().edit("Delete Channel", Command::DeleteChannel { doc, channel }),
-            Intent::AddSamplePoint { x, y } => self.host().edit("Add Sample Point", Command::AddSamplePoint { doc, x, y }),
-            Intent::RemoveSamplePoint(id) => self.host().edit("Remove Sample Point", Command::RemoveSamplePoint { doc, id }),
-            Intent::MoveSamplePoint(id, x, y) => self.host().edit("Move Sample Point", Command::MoveSamplePoint { doc, id, x, y }),
-            Intent::SetSamplePointMode(id, mode) => self.host().edit("Change Sample Point Mode", Command::SetSamplePointMode { doc, id, mode }),
-            Intent::SelectByColorAt { x, y, op } => {
-                let Some(layer) = active else { return };
-                let options = gimp_engine::command::WandOptions { contiguous: false, ..Default::default() };
-                self.host().edit("Select by Color", Command::Select { doc, op, shape: SelectionShape::Wand { layer, at: gimp_engine::Point { x, y }, options } });
-            }
-            Intent::DistortSelection { threshold, spread, granularity, smooth, smooth_h, smooth_v } => {
-                // The script draws its noise from `msrg-rand`; the seed comes from the clock.
-                let seed = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.subsec_nanos());
-                self.host().edit("Distort Selection", Command::DistortSelection { doc, threshold, spread, granularity, smooth, smooth_h, smooth_v, seed })
-            }
-            Intent::SelectionToPath(options) => self.host().edit("Selection to Path", Command::SelectionToPath { doc, options }),
-            Intent::SelectGradient(name) => {
-                let Some(g) = resources::gradient(&name) else { return };
-                self.host().set_gradient(Some(g));
-                self.edit_model(|m| m.gradient = name);
-            }
-            Intent::SelectPalette(name) => {
-                if resources::palette(&name).is_some() {
-                    self.edit_model(|m| (m.palette, m.palette_color) = (name, None));
-                }
-            }
-            Intent::DuplicateBrush => self.duplicate_brush(&m.brush_name),
-            Intent::DeleteBrush => self.delete_brush(&m.brush_name),
-            Intent::ImportResource(ref path) if is_brush_file(path) => self.import_brush(path),
-            Intent::ImportResource(ref path) => match resources::import(path) {
-                Ok(resources::Imported::Pattern(name)) => self.dispatch(Intent::SelectPattern(name)),
-                Ok(resources::Imported::Gradient(name)) => self.dispatch(Intent::SelectGradient(name)),
-                Ok(resources::Imported::Palette(name)) => self.dispatch(Intent::SelectPalette(name)),
-                Err(e) => self.edit_model(|m| m.message = Some(e)),
-            },
-            Intent::DuplicatePalette => match resources::duplicate_palette(&m.palette) {
-                Ok(name) => self.dispatch(Intent::SelectPalette(name)),
-                Err(e) => self.edit_model(|m| m.message = Some(e)),
-            },
-            Intent::SortPalette(channel, ascending) => match resources::sort_palette(&m.palette, channel, ascending) {
-                Ok(name) => {
-                    self.dispatch(Intent::SelectPalette(name));
-                    self.edit_model(|m| m.palette_serial += 1);
-                }
-                Err(e) => self.edit_model(|m| m.message = Some(e)),
-            },
-            Intent::PaletteToGradient { repeating } => match resources::palette_to_gradient(&m.palette, repeating) {
-                Ok(name) => self.dispatch(Intent::SelectGradient(name)),
-                Err(e) => self.edit_model(|m| m.message = Some(e)),
-            },
-            Intent::OffsetPalette(amount) => match resources::offset_palette(&m.palette, amount) {
-                Ok(name) => {
-                    self.dispatch(Intent::SelectPalette(name));
-                    self.edit_model(|m| m.palette_serial += 1);
-                }
-                Err(e) => self.edit_model(|m| m.message = Some(e)),
-            },
-            Intent::DuplicateGradient => match resources::duplicate_gradient(&m.gradient) {
-                Ok(name) => self.dispatch(Intent::SelectGradient(name)),
-                Err(e) => self.edit_model(|m| m.message = Some(e)),
-            },
-            Intent::DeleteGradient => match resources::delete_gradient(&m.gradient) {
-                Ok(()) => self.dispatch(Intent::SelectGradient(resources::DEFAULT_GRADIENT.into())),
-                Err(e) => self.edit_model(|m| m.message = Some(e)),
-            },
-            Intent::RenameGradient(ref new) => match resources::rename_gradient(&m.gradient, new) {
-                Ok(()) => self.dispatch(Intent::SelectGradient(new.trim().to_owned())),
-                Err(e) => self.edit_model(|m| m.message = Some(e)),
-            },
-            Intent::DeletePattern => match resources::delete_pattern(&m.pattern) {
-                Ok(()) => self.dispatch(Intent::SelectPattern(resources::DEFAULT_PATTERN.into())),
-                Err(e) => self.edit_model(|m| m.message = Some(e)),
-            },
-            Intent::SelectPaletteColor(i) => self.edit_model(|m| m.palette_color = Some(i)),
-            Intent::RemovePaletteColor | Intent::ReplacePaletteColor => {
-                let (name, selected) = self.edit_palette_target();
-                let result = match selected {
-                    None => Err("No colour is selected".to_owned()),
-                    Some(i) if matches!(intent, Intent::RemovePaletteColor) => resources::remove_palette_color(&name, i),
-                    Some(i) => {
-                        let c = self.host().foreground();
-                        resources::set_palette_color(&name, i, [byte(c.r), byte(c.g), byte(c.b)])
-                    }
-                };
-                let removed = matches!(intent, Intent::RemovePaletteColor);
-                self.edit_model(|m| match result {
-                    Ok(()) => {
-                        m.palette_serial += 1;
-                        if removed {
-                            m.palette_color = None;
-                        }
-                    }
-                    Err(e) => m.message = Some(e),
-                });
-            }
-            Intent::DuplicatePattern => {
-                let result = resources::duplicate_pattern(&m.pattern);
-                match result {
-                    Ok(name) => self.dispatch(Intent::SelectPattern(name)),
-                    Err(e) => self.edit_model(|m| m.message = Some(e)),
-                }
-            }
-            Intent::RenamePattern(new) => match resources::rename_pattern(&m.pattern, &new) {
-                Ok(()) => self.dispatch(Intent::SelectPattern(new.trim().to_owned())),
-                Err(e) => self.edit_model(|m| m.message = Some(e)),
-            },
-            Intent::RenamePaletteColor(new) => {
-                let (name, index) = self.edit_palette_target();
-                let result = index.ok_or_else(|| "No colour is selected".to_owned()).and_then(|i| resources::set_palette_color_name(&name, i, &new));
-                self.edit_model(|m| match result {
-                    Ok(()) => m.palette_serial += 1,
-                    Err(e) => m.message = Some(e),
-                });
-            }
-            Intent::SetPaletteColumns(columns) => {
-                let (name, _) = self.edit_palette_target();
-                let result = resources::set_palette_columns(&name, columns);
-                self.edit_model(|m| match result {
-                    Ok(()) => m.palette_serial += 1,
-                    Err(e) => m.message = Some(e),
-                });
-            }
-            Intent::RenamePalette(new) => {
-                let (name, _) = self.edit_palette_target();
-                let result = resources::rename_palette(&name, &new);
-                self.edit_model(|m| match result {
-                    Ok(()) => (m.palette, m.palette_serial) = (new.trim().to_owned(), m.palette_serial + 1),
-                    Err(e) => m.message = Some(e),
-                });
-            }
-            Intent::DeletePalette => {
-                let (name, _) = self.edit_palette_target();
-                let result = resources::delete_palette(&name);
-                self.edit_model(|m| match result {
-                    Ok(()) => (m.palette, m.palette_color, m.palette_serial) = (resources::DEFAULT_PALETTE.into(), None, m.palette_serial + 1),
-                    Err(e) => m.message = Some(e),
-                });
-            }
-            Intent::PaletteFromImage { colors, interval, selection_only } => {
-                let made = self.palette_from_image(colors, interval, selection_only);
-                self.finish_palette_import(made);
-            }
-            Intent::PaletteFromGradient { colors } => {
-                let made = resources::gradient(&m.gradient).ok_or_else(|| "There is no such gradient".to_owned()).map(|g| {
-                    // One lock at a time: two `host()` guards in one statement deadlock.
-                    let fg = self.host().foreground();
-                    let bg = self.host().background();
-                    palette_formats::from_gradient(&m.gradient, &g, fg, bg, colors)
-                });
-                self.finish_palette_import(made);
-            }
-            Intent::NewPalette => match resources::new_palette() {
-                Ok(name) => self.edit_model(|m| (m.palette, m.palette_color) = (name, None)),
-                Err(e) => self.edit_model(|m| m.message = Some(e)),
-            },
-            Intent::AddForegroundToPalette => {
-                let color = self.host().foreground();
-                self.add_to_palette(color);
-            }
-            Intent::SelectPattern(name) => {
-                let Some(p) = resources::pattern(&name) else { return };
-                self.host().set_pattern(Some(p));
-                self.edit_model(|m| m.pattern = name);
-            }
-            Intent::SelectFont(name) => {
-                self.host().set_font(&name);
-                self.edit_model(|m| m.font = name);
-                self.restyle_text();
-            }
-            Intent::SetLayerText(text) => {
-                let Some(base) = m.layers.iter().find(|l| l.active).and_then(|l| l.text.clone()) else { return };
-                if base.text != text {
-                    // The characters typed or kept take their styles along (see `text_markup`).
-                    let mut markup = text_markup::after_edit(&base.text, base.markup.as_deref(), &text);
-                    let pending = std::mem::take(&mut *self.0.pending_text_style.lock().unwrap());
-                    let (lo, inserted) = text_markup::inserted_range(&base.text, &text);
-                    if inserted > 0 {
-                        for change in pending {
-                            if let Some(m) = text_markup::apply(&text, markup.as_deref(), lo, lo + inserted, change) {
-                                markup = m;
-                            }
-                        }
-                    }
-                    self.set_text(TextParams { text, markup, ..(*base).clone() });
-                }
-            }
-            Intent::StyleLayerText(from, to, change) => {
-                let Some(base) = m.layers.iter().find(|l| l.active).and_then(|l| l.text.clone()) else { return };
-                if let Some(markup) = text_markup::apply(&base.text, base.markup.as_deref(), from, to, change) {
-                    self.set_text(TextParams { markup, ..(*base).clone() });
-                }
-            }
-            Intent::PendingTextStyle(change) => {
-                use text_markup::StyleChange as C;
-                let mut p = self.0.pending_text_style.lock().unwrap();
-                // A toggle pressed twice is off again; a colour replaces the colour.
-                let same = |a: &C, b: &C| a == b || matches!((a, b), (C::Color(_), C::Color(_)));
-                match p.iter().position(|c| same(c, &change)) {
-                    Some(i) if !matches!(change, C::Color(_) | C::Bigger | C::Smaller) => {
-                        p.remove(i);
-                    }
-                    Some(i) if matches!(change, C::Color(_)) => p[i] = change,
-                    _ => p.push(change),
-                }
-            }
-            Intent::FillWithPattern => {
-                let Some(layer) = active else { return };
-                let Some(pattern) = resources::pattern(&m.pattern) else { return };
-                let fill = Command::PatternFill { doc, layer, at: None, also: Vec::new(), pattern, opacity: 1.0, options: Default::default(), mode: Default::default(), border: None };
-                self.host().edit("Fill with Pattern", fill);
-            }
-            Intent::PathToSelection(path, op) => self.host().edit("Path to Selection", Command::Select { doc, op, shape: SelectionShape::FromPath(path) }),
-            Intent::SelectPath(path) => sync(Command::SetActivePath { doc, path }),
-            Intent::SetPathVisible(path, visible) => self.host().edit("Path Visibility", Command::SetPathVisible { doc, path, visible }),
-            Intent::SetItemColorTag(item, tag) => self.host().edit("Set Item Color Tag", Command::SetItemColorTag { doc, item, tag }),
-            Intent::RefreshBrushes => self.refresh_brushes(),
-            Intent::RenamePath(path, name) => self.host().edit("Rename Path", Command::RenamePath { doc, path, name }),
-            Intent::DuplicatePath(path) => self.host().edit("Duplicate Path", Command::DuplicatePath { doc, path }),
-            Intent::DeletePath(path) => self.host().edit("Delete Path", Command::DeletePath { doc, path }),
-            Intent::LayerFromChannel(channel) => self.host().edit("Drop New Layer", Command::LayerFromChannel { doc, channel }),
-            Intent::DropColor(color) => {
-                let before = self.host().foreground();
-                self.host().set_foreground(color);
-                drop(m);
-                self.dispatch(Intent::FillWithColor { foreground: true });
-                self.host().set_foreground(before);
-            }
-            Intent::DropPattern(name) => {
-                let before = std::mem::replace(&mut self.0.model.lock().unwrap().pattern, name);
-                drop(m);
-                self.dispatch(Intent::FillWithPattern);
-                self.0.model.lock().unwrap().pattern = before;
-            }
-            Intent::NewChannel => self.host().edit("New Channel", Command::NewChannel { doc }),
-            Intent::MoveChannel(channel, by) => self.host().edit("Move Channel", Command::MoveChannel { doc, channel, by }),
-            Intent::NewPath => self.host().edit("New Path", Command::AddPath { doc, name: "Path".into(), strokes: Vec::new() }),
-            Intent::MovePath(path, by) => self.host().edit("Move Path", Command::MovePath { doc, path, by }),
-            Intent::MergeVisiblePaths => self.host().edit("Merge Visible Paths", Command::MergeVisiblePaths { doc }),
-            // GIMP's import dialog starts with both "merge" and "scale to fit" off.
-            Intent::ImportPaths(ref svg) => {
-                // GIMP 的匯入路徑對話框選項 `path-import-merge` / `path-import-scale`(預設都關),放在偏好設定。
-                let on = |key: &str| prefs::get(key).is_some_and(|v| v == "true");
-                self.host().edit("Import Paths", Command::ImportPaths { doc, svg: svg.clone(), merge: on("path-import-merge"), scale: on("path-import-scale") })
-            }
-            Intent::FillPath(path) => {
-                let Some(layer) = active else { return };
-                let color = self.host().foreground();
-                self.host().edit("Fill Path", Command::FillPath { doc, layer, path, color });
-            }
-            Intent::StrokeWithPaint(source) => {
-                let Some(layer) = active else { return };
-                let (fg, o) = {
-                    let h = self.host();
-                    (h.foreground(), h.options(&tool::ToolId::new(tool::builtin::paint::PAINTBRUSH)).cloned().unwrap_or_default())
-                };
-                let brush = tool::builtin::paint::stroke_brush(&o, fg);
-                self.host().edit("Stroke", Command::StrokeWithBrush { doc, layer, source, brush });
-            }
-            Intent::StrokePath(path, width, style) => {
-                let Some(layer) = active else { return };
-                let color = self.host().foreground();
-                self.host().edit("Stroke Path", Command::StrokePath { doc, layer, path, width, color, style });
-            }
-            Intent::MaskToSelection(op) => {
-                let Some(layer) = active else { return };
-                self.host().edit("Mask to Selection", Command::Select { doc, op, shape: SelectionShape::FromLayerMask(layer) });
-            }
-            Intent::SelectChannel(channel) => sync(Command::SetActiveChannel { doc, channel }),
-            Intent::SetChannelProps { channel, visible, color, show_masked } => self.host().edit("Edit Channel Attributes", Command::SetChannelProps { doc, channel, visible, color, show_masked }),
-            Intent::ToggleQuickMask => self.host().edit("Toggle Quick Mask", Command::SetQuickMask { doc, enabled: !m.quick_mask }),
-            Intent::SetQuickMaskInverted(inverted) => self.host().edit("Configure Quick Mask", Command::SetQuickMaskInverted { doc, inverted }),
-            Intent::SetQuickMaskColor(color) => {
-                self.edit_model(|m| m.quick_mask_color = Some(color));
-                self.host().edit("Configure Quick Mask", Command::SetQuickMaskColor { doc, color });
-            }
-            // With a channel as the edit target, filling and clearing paint the channel like they paint a mask.
-            Intent::FillWithColor { foreground } if m.channels.iter().any(|c| c.active) => {
-                let Some(channel) = m.channels.iter().find(|c| c.active).map(|c| c.id) else { return };
-                let c = if foreground { self.host().foreground() } else { self.host().background() };
-                let value = ((0.2126 * c.r + 0.7152 * c.g + 0.0722 * c.b).clamp(0.0, 1.0) * c.a.clamp(0.0, 1.0) * 255.0 + 0.5) as u8;
-                sync(Command::FillChannel { doc, channel, value })
-            }
-            Intent::Clear if m.channels.iter().any(|c| c.active) => {
-                let Some(channel) = m.channels.iter().find(|c| c.active).map(|c| c.id) else { return };
-                sync(Command::FillChannel { doc, channel, value: 0 })
-            }
-            // With the mask as the edit target, filling and clearing paint the mask: the colour's luminance, 0 for Clear.
-            Intent::FillWithColor { foreground } if m.layers.iter().any(|l| l.active && l.has_mask && l.mask_edit) => {
-                let Some(layer) = active else { return };
-                let c = if foreground { self.host().foreground() } else { self.host().background() };
-                // `gimp_drawable_edit_fill` on a mask: the colour converted to grey (Rec. 709 luminance of the stored values).
-                let value = ((0.2126 * c.r + 0.7152 * c.g + 0.0722 * c.b).clamp(0.0, 1.0) * c.a.clamp(0.0, 1.0) * 255.0 + 0.5) as u8;
-                sync(Command::FillMask { doc, layer, value })
-            }
-            Intent::Clear if m.layers.iter().any(|l| l.active && l.has_mask && l.mask_edit) => {
-                let Some(layer) = active else { return };
-                sync(Command::FillMask { doc, layer, value: 0 })
-            }
-            Intent::FillWithColor { foreground } => {
-                let Some(layer) = active else { return };
-                let color = if foreground { self.host().foreground() } else { self.host().background() };
-                let label = if foreground { "Fill with Foreground Color" } else { "Fill with Background Color" };
-                // GIMP fills with Normal mode, so a colour with alpha composites like a brush stroke does.
-                let fill = Command::BucketFill { doc, layer, at: None, also: Vec::new(), color, opacity: 1.0, options: Default::default(), mode: Default::default(), border: None };
-                self.host().edit(label, fill);
-            }
-            Intent::FillSelectionOutline => {
-                let Some(layer) = active else { return };
-                let color = self.host().foreground();
-                self.host().edit("Fill Selection Outline", Command::FillSelectionOutline { doc, layer, color });
-            }
-            Intent::Copy => {
-                let Some(layer) = active else { return };
-                sync(Command::Copy { doc, layer })
-            }
-            Intent::CopyVisible => sync(Command::CopyVisible { doc }),
-            Intent::CopyNamed { name, cut, visible } => {
-                let layer = if visible { None } else { active };
-                if !visible && layer.is_none() {
-                    return;
-                }
-                match s.engine.execute(Command::CopyNamed { doc, layer, name }) {
-                    Ok(_) if cut => self.dispatch(Intent::Clear),
-                    Ok(_) => {}
-                    Err(e) => self.fail(&e.to_string()),
-                }
-            }
-            Intent::PasteNamed { name, floating } => sync(Command::PasteNamed { doc, name, floating, in_place: false }),
-            Intent::PasteNamedInPlace(name) => sync(Command::PasteNamed { doc, name, floating: false, in_place: true }),
-            Intent::PasteNamedInto(name) => sync(Command::PasteNamedInto { doc, name, in_place: false }),
-            Intent::MergePalette(other) => match resources::merge_palettes(&m.palette, &other) {
-                Ok(name) => {
-                    self.dispatch(Intent::SelectPalette(name));
-                    self.edit_model(|m| m.palette_serial += 1);
-                }
-                Err(e) => self.edit_model(|m| m.message = Some(e)),
-            },
-            Intent::AddBackgroundToPalette => {
-                let color = self.host().background();
-                self.add_to_palette(color);
-            }
-            Intent::AddColormapBackground => {
-                use gimp_engine::command::ColormapChange;
-                let c = self.host().background();
-                self.host().edit("Add Color to Colormap", Command::EditColormap { doc, change: ColormapChange::Add([byte(c.r), byte(c.g), byte(c.b)]) });
-            }
-            Intent::SelectColormapColor => {
-                let Some(layer) = active else { return };
-                let Some(&color) = m.colormap_entry.and_then(|i| m.colormap.get(i)) else { return self.fail("No colormap entry is selected".to_owned()) };
-                let Some(at) = self.find_pixel(doc, layer, color) else { return self.fail("The layer does not use this colour".to_owned()) };
-                let options = gimp_engine::command::WandOptions { contiguous: false, threshold: 0.0, ..Default::default() };
-                self.host().edit("Select by Colormap entry", Command::Select { doc, op: gimp_engine::command::SelectionOp::Replace, shape: SelectionShape::Wand { layer, at, options } });
-            }
-            Intent::NewGradient => match resources::new_gradient() {
-                Ok(name) => self.dispatch(Intent::SelectGradient(name)),
-                Err(e) => self.edit_model(|m| m.message = Some(e)),
-            },
-            Intent::Cut => {
-                let Some(layer) = active else { return };
-                match s.engine.execute(Command::Copy { doc, layer }) {
-                    Ok(_) => self.dispatch(Intent::Clear),
-                    Err(e) => self.fail(e),
-                }
-            }
-            Intent::Paste { floating, in_place } => sync(Command::Paste { doc, floating, in_place }),
-            Intent::PasteInto => sync(Command::PasteInto { doc, in_place: false }),
-            Intent::PasteIntoInPlace => sync(Command::PasteInto { doc, in_place: true }),
-            Intent::PasteInView { floating, view } => sync(Command::PasteInView { doc, floating, view }),
-            Intent::StrongUndo | Intent::StrongRedo => {
-                let redo = matches!(intent, Intent::StrongRedo);
-                if let Some(state) = strong_target(&m.history, m.history_initial, m.history_current, redo) {
-                    self.host().goto_history(state);
-                }
-            }
-            Intent::FillSelectionOutlineBackground => {
-                let Some(layer) = active else { return };
-                let color = self.host().background();
-                self.host().edit("Fill Selection Outline", Command::FillSelectionOutline { doc, layer, color });
-            }
-            Intent::SwapColormapEntries(a, b) => {
-                use gimp_engine::command::ColormapChange;
-                let mut order: Vec<usize> = (0..m.colormap.len()).collect();
-                if a.max(b) >= order.len() {
-                    return self.fail("No colormap entry is selected".to_owned());
-                }
-                order.swap(a, b);
-                self.host().edit("Swap Colormap entries", Command::EditColormap { doc, change: ColormapChange::Reorder(order) });
-            }
-            Intent::SetPathLock { path, strokes, position, visibility } => self.host().edit("Lock/Unlock Path", Command::SetPathLock { doc, path, strokes, position, visibility }),
-            Intent::Clear => {
-                let Some(layer) = active else { return };
-                // `gimp_drawable_edit_clear`: transparent with an alpha channel, the background colour without one.
-                if m.layers.iter().any(|l| l.id == layer && !l.has_alpha) {
-                    let color = self.host().background();
-                    let fill = Command::BucketFill { doc, layer, at: None, also: Vec::new(), color, opacity: 1.0, options: Default::default(), mode: Default::default(), border: None };
-                    return self.host().edit("Clear", fill);
-                }
-                let color = gimp_engine::Rgba { r: 0.0, g: 0.0, b: 0.0, a: 0.0 };
-                self.host().edit("Clear", Command::Fill { doc, layer, color });
-            }
-            Intent::StrokeSelection { width, style } => {
-                let Some(layer) = active else { return };
-                let color = self.host().foreground();
-                self.host().edit("Stroke Selection", Command::StrokeSelection { doc, layer, width, color, style });
-            }
-            Intent::AddAlphaChannel => {
-                let Some(layer) = active else { return };
-                self.host().edit("Add Alpha Channel", Command::AddAlphaChannel { doc, layer });
-            }
-            Intent::RemoveAlphaChannel => {
-                let Some(layer) = active else { return };
-                self.host().edit("Remove Alpha Channel", Command::RemoveAlphaChannel { doc, layer });
-            }
-            Intent::ResizeLayer { width, height, offset_x, offset_y } => {
-                let Some(layer) = active else { return };
-                let (size, offset) = (Size { w: width, h: height }, Point { x: offset_x, y: offset_y });
-                self.host().edit("Resize Layer", Command::ResizeLayer { doc, layer, size, offset, fill: None });
-            }
-            Intent::ScaleImage { width, height, interpolation } => {
-                let size = Size { w: width, h: height };
-                self.start_task("Scaling image", Command::ScaleImage { doc, size, interpolation }, name, t0);
-            }
-            Intent::ScaleLayer { width, height, interpolation } => {
-                let Some(layer) = active else { return };
-                let size = Size { w: width, h: height };
-                self.start_task("Scaling layer", Command::ScaleLayer { doc, layer, size, interpolation }, name, t0);
-            }
-            Intent::LayersToImageSize => {
-                let Some(row) = m.layers.iter().find(|l| l.active) else { return };
-                let (w, h) = self.image_size();
-                self.host().edit("Layer to Image Size", Command::ResizeLayer { doc, layer: row.id, size: Size { w, h }, offset: row.offset, fill: None });
-            }
-            // `layers_crop_to_selection`: every selected layer takes the selection's bounds.
-            Intent::LayersToSelection => {
-                let Some(r) = m.selection_bounds else { return self.fail("Cannot crop because the current selection is empty") };
-                let commands: Vec<Command> = m
-                    .layers
-                    .iter()
-                    .filter(|l| l.selected || l.active)
-                    .map(|l| Command::ResizeLayer { doc, layer: l.id, size: Size { w: r.w, h: r.h }, offset: Point { x: l.offset.x - r.x, y: l.offset.y - r.y }, fill: None })
-                    .collect();
-                self.host().edit_many("Crop Layer to Selection", commands);
-            }
-            Intent::FitCanvasToLayers => {
-                // `gimp_image_resize_to_layers`: the union of every layer's bounds (hidden ones too).
-                let bounds = m.layers.iter().filter(|l| !l.floating).map(|l| (l.offset.x, l.offset.y, l.offset.x + l.size.w as i32, l.offset.y + l.size.h as i32)).reduce(|a, b| (a.0.min(b.0), a.1.min(b.1), a.2.max(b.2), a.3.max(b.3)));
-                if let Some((x0, y0, x1, y1)) = bounds {
-                    let rect = gimp_engine::Rect::new(x0, y0, (x1 - x0) as u32, (y1 - y0) as u32);
-                    self.host().edit("Resize Image", Command::Crop { doc, rect, delete_pixels: false });
-                }
-            }
-            Intent::FitCanvasToSelection => {
-                // No selection: GIMP does nothing (`gimp_item_bounds` of an empty mask fails).
-                if let Some(rect) = m.selection_bounds {
-                    self.host().edit("Resize Image", Command::Crop { doc, rect, delete_pixels: false });
-                }
-            }
-            Intent::ShowSelection(on) => self.edit_model(|m| m.show_selection = on),
-            Intent::OpenAsLayers(path) => {
-                let at = active.map_or(LayerPosition::Top, LayerPosition::Above);
-                self.host().edit("Open as Layers", Command::ImportLayers { doc, path, at });
-            }
-            Intent::OpenAsLinkLayer(path) => {
-                let at = active.map_or(LayerPosition::Top, LayerPosition::Above);
-                self.host().edit("Open as Link Layer", Command::ImportLinkLayer { doc, path, at });
-            }
-            Intent::ReloadLinkLayer => {
-                let commands: Vec<Command> = m.layers.iter().filter(|l| (l.selected || l.active) && l.link).map(|l| Command::ReloadLink { doc, layer: l.id }).collect();
-                if commands.is_empty() {
-                    return self.fail("No link layer is selected");
-                }
-                for c in commands {
-                    self.host().edit("Reload Linked Layer", c);
-                }
-            }
-            Intent::OffsetLayer { x, y, edge } => {
-                let Some(layer) = active else { return };
-                if s.task.lock().unwrap().is_some() {
-                    self.fail("a task is already running");
-                    return;
-                }
-                // `GimpOffsetType`: 0 fill with the colour (the dialog passes the background), 1 transparent, 2 wrap.
-                let (kind, color) = match edge {
-                    OffsetEdge::Background => (0, Some(self.host().background())),
-                    OffsetEdge::Transparent => (1, None),
-                    OffsetEdge::Wrap => (2, None),
-                };
-                let mut call = ProcedureCall::new("gimp:offset");
-                call.args.push(("x".into(), Value::Int(x.into())));
-                call.args.push(("y".into(), Value::Int(y.into())));
-                call.args.push(("type".into(), Value::Int(kind)));
-                if let Some(c) = color {
-                    call.args.push(("color".into(), Value::Color(c)));
-                }
-                self.start_task("Offset", Command::ApplyFilter { doc, layer, filter: call, region: None }, name, t0);
-            }
-            Intent::CancelTask => {
-                if let Some(id) = *s.task.lock().unwrap() {
-                    s.engine.cancel(id);
-                } else {
-                    self.host().cancel_running();
-                }
-            }
-            Intent::SetSimulation { profile, intent, black_point_compensation } => sync(Command::SetSimulation { doc, profile, intent, black_point_compensation }),
-            Intent::SetDisplayColor(display) => sync(Command::SetDisplayColor { doc, display }),
-            Intent::AssignProfile(profile) => sync(Command::AssignProfile { doc, profile }),
-            Intent::ConvertProfile { profile, intent, black_point_compensation } => {
-                self.start_task("Converting color profile", Command::ConvertProfile { doc, profile, intent, black_point_compensation }, name, t0);
-            }
-            Intent::SelectAll => self.queue_select("Select All", SelectionShape::All),
-            Intent::SelectNone => self.queue_select("Select None", SelectionShape::None),
-            Intent::SelectInvert => self.queue_select("Invert Selection", SelectionShape::Invert),
-            Intent::FeatherSelection => {
-                let radius = self.model().select_radius as f32;
-                self.queue_select("Feather Selection", SelectionShape::Feather { radius });
-            }
-            Intent::GrowSelection => {
-                let radius = self.model().select_radius;
-                self.queue_select("Grow Selection", SelectionShape::Grow { radius });
-            }
-            Intent::ShrinkSelection => {
-                let radius = self.model().select_radius;
-                self.queue_select("Shrink Selection", SelectionShape::Shrink { radius });
-            }
-            Intent::BorderSelection => {
-                let m = self.model();
-                let shape = SelectionShape::Border { radius: m.select_radius, style: m.border_style, edge_lock: m.border_edge_lock };
-                self.queue_select("Border Selection", shape);
-            }
-            Intent::SharpenSelection => self.queue_select("Sharpen Selection", SelectionShape::Sharpen),
-            Intent::RemoveHoles => self.queue_select("Remove Holes", SelectionShape::RemoveHoles),
-            Intent::SetBorderStyle(v) => self.edit_model(|m| m.border_style = v),
-            Intent::SetBorderEdgeLock(v) => self.edit_model(|m| m.border_edge_lock = v),
-            Intent::MergeVisibleLayers => {
-                let merge = gimp_engine::command::MergeType::default();
-                self.host().edit("Merge Visible Layers", Command::MergeVisibleLayers { doc, merge, discard_invisible: false, active_group_only: true });
-            }
-            Intent::FloatSelection => {
-                let Some(layer) = active else { return };
-                self.host().edit("Float Selection", Command::FloatSelection { doc, layer });
-            }
-            Intent::CopyFloatSelection => {
-                let Some(layer) = active else { return };
-                self.host().edit("Float Selection", Command::CopyFloatSelection { doc, layer });
-            }
-            Intent::NewFromVisible => self.host().edit("New from Visible", Command::NewLayerFromVisible { doc }),
-            Intent::CropLayerToContent => {
-                let Some(layer) = active else { return };
-                self.host().edit("Crop Layer to Content", Command::CropLayerToContent { doc, layer });
-            }
-            Intent::SelectAdjacentLayer(step) => {
-                // `action_select_object`: among the layers beside the active one (the list runs top to bottom).
-                let Some(current) = m.layers.iter().find(|l| l.active) else { return };
-                let siblings: Vec<LayerId> = m.layers.iter().filter(|l| l.parent == current.parent).map(|l| l.id).collect();
-                let Some(at) = siblings.iter().position(|&id| id == current.id) else { return };
-                let to = match step {
-                    LayerStep::Previous => at.saturating_sub(1),
-                    LayerStep::Next => (at + 1).min(siblings.len() - 1),
-                    LayerStep::Top => 0,
-                    LayerStep::Bottom => siblings.len() - 1,
-                };
-                if to != at {
-                    self.select_layers(siblings[to], vec![siblings[to]]);
-                }
-            }
-            Intent::AnchorFloating => self.host().edit("Anchor Floating Selection", Command::AnchorFloating { doc }),
-            Intent::CancelFloating => self.host().edit("Cancel Floating Selection", Command::CancelFloating { doc }),
-            Intent::FloatingToLayer => self.host().edit("Floating Selection to Layer", Command::FloatingToLayer { doc }),
-            Intent::SetSelectRadius(v) => self.edit_model(|m| m.select_radius = v.clamp(1, 500)),
-            Intent::PickBrush(name) => self.pick_brush(&name),
-            Intent::SetMirror(m) => self.set_mirror(m),
-            Intent::AddGuide { orientation, position } => self.add_guide(orientation, position),
-            Intent::AddGuidePercent { orientation, percent } => {
-                let (w, h) = self.image_size();
-                let size = if orientation == gimp_engine::Orientation::Horizontal { h } else { w };
-                self.add_guide(orientation, (size as f64 * percent / 100.0) as i32)
-            }
-            Intent::GuidesFromSelection => self.guides_from_selection(),
-            Intent::RemoveAllGuides => {
-                let doc = self.0.doc;
-                let cmds: Vec<Command> = self.model().guides.iter().map(|g| Command::RemoveGuide { doc, guide: g.id }).collect();
-                self.run_guides("Remove Guides", cmds);
-            }
-            Intent::SnapToGuides(on) => self.set_snap(|m| m.snap_to_guides = on),
-            Intent::SnapToGrid(on) => self.set_snap(|m| m.snap_to_grid = on),
-            Intent::SnapToCanvas(on) => self.set_snap(|m| m.snap_to_canvas = on),
-            Intent::SnapToPath(on) => self.set_snap(|m| m.snap_to_path = on),
-            Intent::SnapToBbox(on) => self.set_snap(|m| m.snap_to_bbox = on),
-            Intent::SnapToEquidistance(on) => self.set_snap(|m| m.snap_to_equidistance = on),
-            Intent::ShowGrid(on) => self.edit_model(|m| m.show_grid = on),
-            Intent::ShowAll(on) => self.edit_model(|m| m.show_all = on),
-            Intent::SetGrid(grid) => sync(Command::SetGrid { doc, grid }),
-            Intent::SetResolution(resolution, unit) => sync(Command::SetResolution { doc, resolution, unit }),
-            Intent::SetImageComment(comment) => sync(Command::SetImageComment { doc, comment }),
-            Intent::ShowGuides(show) => {
-                self.host().set_hide_guides(!show);
-                self.edit_model(|m| m.hide_guides = !show);
-            }
-            Intent::SetBlurRadius(v) => self.edit_model(|m| m.blur_radius = v.clamp(1.0, 100.0)),
+            Intent::SelectLayer { .. } | Intent::SelectLayersByName { .. } | Intent::ToggleLayerSelected { .. } | Intent::ExtendLayerSelection { .. } | Intent::ToggleVisible { .. } | Intent::SetComponents { .. } | Intent::DropLayer { .. } | Intent::ToggleLock { .. } | Intent::SetColorTag { .. } | Intent::SetCompositeMode { .. } | Intent::SetLayerSpace { .. } | Intent::SetLayerPosition { .. } | Intent::RenameLayer { .. } | Intent::SetBlend { .. } | Intent::SetOpacity { .. } | Intent::AddLayer | Intent::AddLayerGroup | Intent::MergeGroup | Intent::RemoveLayer { .. } | Intent::DuplicateLayer { .. } | Intent::SetEffectBlend { .. } | Intent::ShowEffect { .. } | Intent::RemoveEffect { .. } | Intent::MergeEffects { .. } | Intent::MoveEffect { .. } | Intent::MergeDown | Intent::NewLayer { .. } | Intent::MergeVisibleWith { .. } | Intent::ShowOnlyLayer { .. } | Intent::FlattenImage | Intent::RaiseLayer | Intent::LowerLayer | Intent::LayerToTop | Intent::LayerToBottom | Intent::AddAlphaChannel | Intent::RemoveAlphaChannel | Intent::LayersToImageSize | Intent::LayersToSelection | Intent::OpenAsLayers { .. } | Intent::OpenAsLinkLayer { .. } | Intent::ReloadLinkLayer | Intent::OffsetLayer { .. } | Intent::MergeVisibleLayers | Intent::NewFromVisible | Intent::SelectAdjacentLayer { .. } | Intent::AnchorFloating | Intent::CancelFloating | Intent::FloatingToLayer => self.dispatch_layers(intent, name, t0, &m),
+            Intent::SetChannelLock { .. } | Intent::AlphaToSelection { .. } | Intent::AddLayerMask { .. } | Intent::ApplyLayerMask | Intent::DeleteLayerMask | Intent::MaskFromPath { .. } | Intent::ToggleMask { .. } | Intent::SelectEditTarget { .. } | Intent::SaveToChannel | Intent::ChannelToSelection { .. } | Intent::RenameChannel { .. } | Intent::DuplicateChannel { .. } | Intent::DeleteChannel { .. } | Intent::AddSamplePoint { .. } | Intent::RemoveSamplePoint { .. } | Intent::MoveSamplePoint { .. } | Intent::SetSamplePointMode { .. } | Intent::LayerFromChannel { .. } | Intent::NewChannel | Intent::MoveChannel { .. } | Intent::MaskToSelection { .. } | Intent::SelectChannel { .. } | Intent::SetChannelProps { .. } | Intent::ToggleQuickMask | Intent::SetQuickMaskInverted { .. } | Intent::SetQuickMaskColor { .. } => self.dispatch_channels(intent, name, t0, &m),
+            Intent::SelectByColorAt { .. } | Intent::DistortSelection { .. } | Intent::SelectionToPath { .. } | Intent::ShowSelection { .. } | Intent::SelectAll | Intent::SelectNone | Intent::SelectInvert | Intent::FeatherSelection | Intent::GrowSelection | Intent::ShrinkSelection | Intent::BorderSelection | Intent::SharpenSelection | Intent::RemoveHoles | Intent::SetBorderStyle { .. } | Intent::SetBorderEdgeLock { .. } | Intent::FloatSelection | Intent::CopyFloatSelection | Intent::SetSelectRadius { .. } => self.dispatch_selection(intent, &m),
+            Intent::ResizeCanvas { .. } | Intent::ResizeCanvasAndLayers { .. } | Intent::CropImageToContent | Intent::FlipImage { .. } | Intent::RotateImage { .. } | Intent::RotateImageBy { .. } | Intent::RevertRasterize | Intent::Rasterize | Intent::FlipLayer { .. } | Intent::RotateLayer { .. } | Intent::CropToSelection | Intent::ConvertToIndexed { .. } | Intent::ConvertToRgb | Intent::ConvertToGrayscale | Intent::ConvertPrecision { .. } | Intent::UseSrgbProfile { .. } | Intent::SaveColorProfile { .. } | Intent::SelectColormapEntry { .. } | Intent::SetColormapEntry | Intent::AddColormapEntry | Intent::DeleteColormapEntry | Intent::AddColormapBackground | Intent::SelectColormapColor | Intent::SwapColormapEntries { .. } | Intent::ResizeLayer { .. } | Intent::ScaleImage { .. } | Intent::ScaleLayer { .. } | Intent::FitCanvasToLayers | Intent::FitCanvasToSelection | Intent::SetSimulation { .. } | Intent::SetDisplayColor { .. } | Intent::AssignProfile { .. } | Intent::ConvertProfile { .. } | Intent::CropLayerToContent | Intent::SetResolution { .. } | Intent::SetImageComment { .. } => self.dispatch_image(intent, name, t0, &m),
+            Intent::ClearUndoHistory | Intent::Undo | Intent::Redo | Intent::GotoHistory { .. } | Intent::Blur | Intent::Invert | Intent::ApplyProcedure { .. } | Intent::GeglGraph { .. } | Intent::BorderAverage { .. } | Intent::DifferenceClouds { .. } | Intent::FillWithPattern | Intent::DropColor { .. } | Intent::DropPattern { .. } | Intent::StrokeWithPaint { .. } | Intent::FillWithColor { .. } | Intent::Clear | Intent::FillSelectionOutline | Intent::StrongUndo | Intent::StrongRedo | Intent::FillSelectionOutlineBackground | Intent::StrokeSelection { .. } | Intent::CancelTask | Intent::PickBrush { .. } | Intent::SetMirror { .. } | Intent::SetBlurRadius { .. } => self.dispatch_paint(intent, name, t0, &m),
+            Intent::Copy | Intent::CopyVisible | Intent::CopyNamed { .. } | Intent::PasteNamed { .. } | Intent::PasteNamedInPlace { .. } | Intent::PasteNamedInto { .. } | Intent::Cut | Intent::Paste { .. } | Intent::PasteInto | Intent::PasteIntoInPlace | Intent::PasteInView { .. } => self.dispatch_clipboard(intent, name, t0, &m),
+            Intent::TextToPath { .. } | Intent::TextAlongPath { .. } | Intent::SelectFont { .. } | Intent::SetLayerText { .. } | Intent::StyleLayerText { .. } | Intent::PendingTextStyle { .. } | Intent::PathToSelection { .. } | Intent::SelectPath { .. } | Intent::SetPathVisible { .. } | Intent::SetItemColorTag { .. } | Intent::RenamePath { .. } | Intent::DuplicatePath { .. } | Intent::DeletePath { .. } | Intent::NewPath | Intent::MovePath { .. } | Intent::MergeVisiblePaths | Intent::ImportPaths { .. } | Intent::FillPath { .. } | Intent::StrokePath { .. } | Intent::SetPathLock { .. } => self.dispatch_text_paths(intent, name, t0, &m),
+            Intent::SelectGradient { .. } | Intent::SelectPalette { .. } | Intent::DuplicateBrush | Intent::DeleteBrush | Intent::ImportResource { .. } | Intent::DuplicatePalette | Intent::SortPalette { .. } | Intent::PaletteToGradient { .. } | Intent::OffsetPalette { .. } | Intent::DuplicateGradient | Intent::DeleteGradient | Intent::RenameGradient { .. } | Intent::DeletePattern | Intent::SelectPaletteColor { .. } | Intent::RemovePaletteColor | Intent::ReplacePaletteColor | Intent::DuplicatePattern | Intent::RenamePattern { .. } | Intent::RenamePaletteColor { .. } | Intent::SetPaletteColumns { .. } | Intent::RenamePalette { .. } | Intent::DeletePalette | Intent::PaletteFromImage { .. } | Intent::PaletteFromGradient { .. } | Intent::NewPalette | Intent::AddForegroundToPalette | Intent::SelectPattern { .. } | Intent::RefreshBrushes | Intent::MergePalette { .. } | Intent::AddBackgroundToPalette | Intent::NewGradient => self.dispatch_resources(intent, &m),
+            Intent::AddGuide { .. } | Intent::AddGuidePercent { .. } | Intent::GuidesFromSelection | Intent::RemoveAllGuides | Intent::SnapToGuides { .. } | Intent::SnapToGrid { .. } | Intent::SnapToCanvas { .. } | Intent::SnapToPath { .. } | Intent::SnapToBbox { .. } | Intent::SnapToEquidistance { .. } | Intent::ShowGrid { .. } | Intent::ShowAll { .. } | Intent::SetGrid { .. } | Intent::ShowGuides { .. } => self.dispatch_view(intent, name, t0),
         }
-        self.refresh();
     }
 
     /// Call once per rendered frame with the revision whose tiles were just handed to the GPU path, and the
@@ -5421,7 +4497,7 @@ impl Scenario {
 
 /// 0..1 的色彩分量 → 8 位元。
 fn byte(v: f32) -> u8 {
-    (|v: f32| (v.clamp(0.0, 1.0) * 255.0).round() as u8)(v)
+    (v.clamp(0.0, 1.0) * 255.0).round() as u8
 }
 
 fn space_patch(composite: bool, space: Option<gimp_engine::BlendSpace>) -> LayerPatch {

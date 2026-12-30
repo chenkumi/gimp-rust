@@ -132,7 +132,7 @@ fn header(bytes: &[u8]) -> Result<Header> {
         return Err(bad());
     }
     let (xp, yp) = (field(24) as i32, field(28) as i32);
-    let resolution = (xp > 0 && yp > 0).then(|| Resolution { x: xp as f64 * 0.0254, y: yp as f64 * 0.0254 });
+    let resolution = (xp > 0 && yp > 0).then_some(Resolution { x: xp as f64 * 0.0254, y: yp as f64 * 0.0254 });
     Ok(Header { width: w as u32, height: rows, top_down: height < 0, bpp, compression, masks, colormap, resolution, data: base.max(data) })
 }
 

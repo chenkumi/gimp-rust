@@ -59,7 +59,7 @@ pub fn export(size: Size, resolution: Resolution, unit: Unit, paths: &[PathInfo]
         Unit::Pica => ("pc", 6.0),
         _ => ("cm", 2.54),
     };
-    let (w, h) = (size.w as f64 / resolution.x as f64 * per_inch, size.h as f64 / resolution.y as f64 * per_inch);
+    let (w, h) = (size.w as f64 / resolution.x * per_inch, size.h as f64 / resolution.y * per_inch);
     let mut out = format!(
         "<?xml version=\"1.0\" encoding=\"UTF-8\" standalone=\"no\"?>\n<svg xmlns=\"http://www.w3.org/2000/svg\"\n     xmlns:svg=\"http://www.w3.org/2000/svg\"\n     version=\"1.1\"\n     width=\"{}{abbrev}\" height=\"{}{abbrev}\"\n     viewBox=\"0 0 {} {}\">\n",
         g(w),
@@ -177,8 +177,8 @@ fn strokes(d: &str, m: Transform) -> Vec<PathStroke> {
 
 /// 圖形元素寫成 path 資料;不畫的(尺寸不是正的)回 `None`。
 fn shape(node: roxmltree::Node, f: &Frame, res: Resolution) -> Option<String> {
-    let x = |name: &str| node.attribute(name).and_then(|v| length(v, f.width, res.x as f64));
-    let y = |name: &str| node.attribute(name).and_then(|v| length(v, f.height, res.y as f64));
+    let x = |name: &str| node.attribute(name).and_then(|v| length(v, f.width, res.x));
+    let y = |name: &str| node.attribute(name).and_then(|v| length(v, f.height, res.y));
     let ellipse = |cx: f64, cy: f64, rx: f64, ry: f64| {
         (rx > 0.0 && ry > 0.0).then(|| format!("M {} {cy} A {rx} {ry} 0 0 1 {cx} {} A {rx} {ry} 0 0 1 {} {cy} A {rx} {ry} 0 0 1 {cx} {} A {rx} {ry} 0 0 1 {} {cy} Z", cx + rx, cy + ry, cx - rx, cy - ry, cx + rx))
     };
@@ -238,10 +238,10 @@ fn walk(node: roxmltree::Node, frame: &Frame, depth: u32, image: Size, res: Reso
         own.matrix = then(own.matrix, t);
     }
     if tag == "svg" {
-        let x = node.attribute("x").and_then(|v| length(v, frame.width, res.x as f64)).unwrap_or(0.0);
-        let y = node.attribute("y").and_then(|v| length(v, frame.height, res.y as f64)).unwrap_or(0.0);
-        let mut w = node.attribute("width").and_then(|v| length(v, frame.width, res.x as f64)).unwrap_or(frame.width);
-        let mut h = node.attribute("height").and_then(|v| length(v, frame.height, res.y as f64)).unwrap_or(frame.height);
+        let x = node.attribute("x").and_then(|v| length(v, frame.width, res.x)).unwrap_or(0.0);
+        let y = node.attribute("y").and_then(|v| length(v, frame.height, res.y)).unwrap_or(0.0);
+        let mut w = node.attribute("width").and_then(|v| length(v, frame.width, res.x)).unwrap_or(frame.width);
+        let mut h = node.attribute("height").and_then(|v| length(v, frame.height, res.y)).unwrap_or(frame.height);
         // 規格:最外層的 svg 位移沒有意義。
         let mut m = Transform::new(1.0, 0.0, 0.0, 1.0, if depth > 0 { x } else { 0.0 }, if depth > 0 { y } else { 0.0 });
         if let Some(b) = node.attribute("viewBox").and_then(|v| v.parse::<ViewBox>().ok()) {

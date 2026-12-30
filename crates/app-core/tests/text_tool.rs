@@ -141,7 +141,7 @@ fn a_point_on_the_text_gives_the_nearest_insertion_point_and_up_down_keep_the_co
     assert_eq!(s.text_index_at(x9 - 0.4, y2 + h / 2.0), Some(9));
     // Left of the text snaps to the line start, beyond the line's end to its end (index 5 is the newline's position).
     assert_eq!(s.text_index_at(50.0, y1 + 1.0), Some(0));
-    assert_eq!(s.text_index_at(50.0 + 1000.0 - 1.0, y2 + 1.0).is_some(), false, "outside the layer is not a hit");
+    assert!(s.text_index_at(50.0 + 1000.0 - 1.0, y2 + 1.0).is_none(), "outside the layer is not a hit");
     // Up and Down move one line at the same horizontal position; the first line's Up goes to the start, the last line's Down to the end.
     // (The font is proportional, so "same horizontal position" is the nearest boundary, not always the same column.)
     let down = s.text_index_vertical(3, true).unwrap();

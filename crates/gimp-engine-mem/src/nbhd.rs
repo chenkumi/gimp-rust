@@ -16,6 +16,7 @@
 //!   分佈照 `noise_gauss`(比值均勻法)與 `noise_linear`。
 //! - Dilate / Erode 只有 GIMP 用到的 white / black 兩種模式與其預設參數,沒有 value-propagate 的其他模式。
 
+use crate::args::number_arg as arg;
 use std::sync::Arc;
 
 use rayon::prelude::*;
@@ -160,12 +161,6 @@ struct NbhdProc {
     build: fn(&Args) -> TileFn,
 }
 
-fn intersect(a: Rect, b: Rect) -> Rect {
-    let (x0, y0) = (a.x.max(b.x), a.y.max(b.y));
-    let (x1, y1) = ((a.x + a.w as i32).min(b.x + b.w as i32), (a.y + a.h as i32).min(b.y + b.h as i32));
-    if x1 <= x0 || y1 <= y0 { Rect::new(x0, y0, 0, 0) } else { Rect::new(x0, y0, (x1 - x0) as u32, (y1 - y0) as u32) }
-}
-
 impl Procedure for NbhdProc {
     fn info(&self) -> &ProcedureInfo {
         &self.info
@@ -190,7 +185,7 @@ fn run_tiles(cx: &mut ProcedureContext<'_>, info: &ProcedureInfo, space: Space, 
     let layer = cx.layer.ok_or_else(|| EngineError::NotAllowed("a layer is required".into()))?;
     let stored = if cx.image.layer_color_space(layer)?.transfer == TransferFunction::Linear { Space::Linear } else { Space::NonLinear };
     let bounds = cx.image.layer_rect(layer)?;
-    let target = cx.region.map_or(bounds, |r| intersect(r, bounds));
+    let target = cx.region.map_or(bounds, |r| r.intersect(bounds));
     let tile = cx.image.tile_size() as i32;
 
     let mut coords = Vec::new();
@@ -209,11 +204,11 @@ fn run_tiles(cx: &mut ProcedureContext<'_>, info: &ProcedureInfo, space: Space, 
         if (cx.is_cancelled)() {
             return Err(EngineError::Cancelled);
         }
-        let out = intersect(Rect::new(c.tx * tile, c.ty * tile, tile as u32, tile as u32), target);
+        let out = Rect::new(c.tx * tile, c.ty * tile, tile as u32, tile as u32).intersect(target);
         if out.is_empty() {
             continue;
         }
-        let input_rect = intersect(region(out), bounds);
+        let input_rect = region(out).intersect(bounds);
         // 窗口是整個圖層的運算(扭曲、放射模糊)讓所有分塊共用同一份,不然記憶體是 分塊數 × 圖層大小。
         let (px, format) = match &whole {
             Some((rect, px, format)) if input_rect == *rect => (px.clone(), *format),
@@ -281,15 +276,6 @@ fn run_tiles(cx: &mut ProcedureContext<'_>, info: &ProcedureInfo, space: Space, 
         cx.image.write_region(layer, Point { x: out.x, y: out.y }, buf)?;
     }
     Ok(vec![])
-}
-
-fn arg(args: &Args, name: &str, default: f64) -> f64 {
-    match args.get(name) {
-        Some(Value::Float(v)) => *v,
-        Some(Value::Int(v)) => *v as f64,
-        Some(Value::Bool(b)) => *b as i64 as f64,
-        _ => default,
-    }
 }
 
 fn float_param(name: &str, label: &str, default: f64, range: (f64, f64)) -> ParamSpec {

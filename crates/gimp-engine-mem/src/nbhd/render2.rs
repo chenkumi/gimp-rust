@@ -574,7 +574,7 @@ impl Procedure for LayeredProc {
     fn run(&self, cx: &mut ProcedureContext<'_>, args: &Args) -> Result<Vec<Value>> {
         let layer = cx.layer.ok_or_else(|| EngineError::NotAllowed("a layer is required".into()))?;
         let bounds = cx.image.layer_rect(layer)?;
-        let target = cx.region.map_or(bounds, |r| intersect(r, bounds));
+        let target = cx.region.map_or(bounds, |r| r.intersect(bounds));
         let others = self.layers.iter().map(|name| Other::read(cx, args, name, layer)).collect::<Result<Vec<_>>>()?;
         let f = (self.build)(args, others, target);
         run_tiles(cx, &self.info, Space::NonLinear, |_| target, f)
@@ -1629,7 +1629,7 @@ impl Channel {
             }
         };
         // 偶數編號(4、6、8、10、12)是階梯版。
-        let result = if self.function % 2 == 0 { (base + step) / n } else { base };
+        let result = if self.function.is_multiple_of(2) { (base + step) / n } else { base };
         const D: f64 = 1.0 / 256.0;
         let (max, offset, apply) = match self.composition {
             0 => return result,

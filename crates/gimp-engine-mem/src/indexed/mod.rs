@@ -423,7 +423,7 @@ pub(crate) fn convert(planes: &mut [Plane], palette: &IndexedPalette, dither: In
             None => used.push((1, c)),
         }
     }
-    used.sort_by(|a, b| b.0.cmp(&a.0));
+    used.sort_by_key(|u| std::cmp::Reverse(u.0));
     Some(if used.is_empty() { map } else { Colormap::new(used.into_iter().map(|u| u.1).collect()) })
 }
 

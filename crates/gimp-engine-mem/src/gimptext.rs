@@ -398,7 +398,7 @@ pub(crate) fn from_config(data: &[u8], dpi_y: f32) -> Option<TextParams> {
                 let v: Vec<f32> = items[1..].iter().filter_map(number).map(|v| v as f32).collect();
                 let all = [TextDash::LongDash, TextDash::MediumDash, TextDash::ShortDash, TextDash::SparseDots, TextDash::NormalDots, TextDash::DenseDots, TextDash::Stipples, TextDash::DashDot, TextDash::DashDotDot];
                 match v.split_first() {
-                    Some((_, p)) if p.is_empty() => {}
+                    Some((_, [])) => {}
                     Some((_, p)) => match all.into_iter().find(|d| d.pattern() == p) {
                         Some(d) => t.outline.dash = d,
                         // 不是預設樣式:最多 8 個長度的當自訂樣式,多的原樣留著。

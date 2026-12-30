@@ -27,12 +27,6 @@ fn to_srgb(v: f32) -> f32 {
     if v <= 0.003_130_8 { v * 12.92 } else { 1.055 * v.powf(1.0 / 2.4) - 0.055 }
 }
 
-fn intersect(a: Rect, b: Rect) -> Rect {
-    let (x0, y0) = (a.x.max(b.x), a.y.max(b.y));
-    let (x1, y1) = ((a.x + a.w as i32).min(b.x + b.w as i32), (a.y + a.h as i32).min(b.y + b.h as i32));
-    Rect::new(x0, y0, (x1 - x0).max(0) as u32, (y1 - y0).max(0) as u32)
-}
-
 impl EnginePixels {
     /// Straight-alpha RGBA8 of the composite inside `region` (which lies inside the image), row by row.
     fn merged(&self, region: Rect) -> Option<Vec<[u8; 4]>> {
@@ -50,7 +44,7 @@ impl EnginePixels {
         for t in batch.tiles {
             let TilePixels::Cpu(data) = t.pixels else { return None };
             let (ox, oy) = ((t.key.tx * t.tile_size) as i32, (t.key.ty * t.tile_size) as i32);
-            let part = intersect(region, Rect::new(ox, oy, t.width, t.height));
+            let part = region.intersect(Rect::new(ox, oy, t.width, t.height));
             for y in part.y..part.y + part.h as i32 {
                 for x in part.x..part.x + part.w as i32 {
                     let s = (((y - oy) as u32 * t.width + (x - ox) as u32) * 4) as usize;
@@ -101,18 +95,18 @@ impl ToolQuery for EnginePixels {
         let at = Rect::new(at.0, at.1, 1, 1);
         let (region, pixels) = if merged {
             let image = Rect::new(0, 0, info.size.w, info.size.h);
-            if intersect(at, image).is_empty() {
+            if at.intersect(image).is_empty() {
                 return None;
             }
-            let region = intersect(square, image);
+            let region = square.intersect(image);
             (region, self.merged(region)?)
         } else {
             let layer = info.active_layer?;
             let (_, bounds) = self.engine.read_layer(self.doc, layer, at).ok()?;
-            if intersect(at, bounds).is_empty() {
+            if at.intersect(bounds).is_empty() {
                 return None;
             }
-            let region = intersect(square, bounds);
+            let region = square.intersect(bounds);
             let (buffer, _) = self.engine.read_layer(self.doc, layer, region).ok()?;
             (region, buffer.data.chunks_exact(4).map(|p| [p[0], p[1], p[2], p[3]]).collect())
         };

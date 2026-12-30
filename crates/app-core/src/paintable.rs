@@ -53,11 +53,10 @@ pub fn target(model: &Model, canvas: (u32, u32)) -> Option<Area> {
         next = l.parent.and_then(|p| model.layers.iter().find(|x| x.id == p));
     }
     let tool = model.tool_id.as_ref().map(|t| t.0.as_str());
-    if !layer.mask_edit {
-        if layer.group || (tool == Some(paint::ERASER) && layer.has_alpha && layer.flags.lock_alpha) {
+    if !layer.mask_edit
+        && (layer.group || (tool == Some(paint::ERASER) && layer.has_alpha && layer.flags.lock_alpha)) {
             return None;
         }
-    }
     let (x, y) = (layer.offset.x, layer.offset.y);
     Some([x, y, x + layer.size.w as i32, y + layer.size.h as i32])
 }

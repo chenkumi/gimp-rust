@@ -1,6 +1,7 @@
 //! 內建程序。它們實作與外掛**相同**的 `Procedure` trait,只透過 `ImageAccess` 碰像素,
 //! 所以同時驗證了擴充 API:分塊存取、`required_input_region`、取消、進度。
 
+use crate::args::float_arg;
 use crate::linear;
 use std::sync::Arc;
 
@@ -35,14 +36,6 @@ fn info(name: &str, label: &str, params: Vec<ParamSpec>, effect_capable: bool) -
         needs_layer: true,
         effect_capable,
         limits: ResourceLimits::default(),
-    }
-}
-
-fn float_arg(args: &Args, name: &str, default: f64) -> f64 {
-    match args.get(name) {
-        Some(Value::Float(v)) => *v,
-        Some(Value::Int(v)) => *v as f64,
-        _ => default,
     }
 }
 

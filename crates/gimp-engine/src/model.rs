@@ -628,17 +628,13 @@ pub struct LayerInfo {
 /// 影像的軟校樣設定(`simulation-icc-profile`、`image-simulation-intent`、`image-simulation-bpc`):
 /// 預設沒有描述檔、相對比色、黑點補償**關**(`gimpimage.c` 的初始值)。
 #[derive(Clone, Debug, PartialEq)]
+#[derive(Default)]
 pub struct Simulation {
     pub profile: Option<std::sync::Arc<Vec<u8>>>,
     pub intent: crate::command::RenderingIntent,
     pub black_point_compensation: bool,
 }
 
-impl Default for Simulation {
-    fn default() -> Self {
-        Self { profile: None, intent: Default::default(), black_point_compensation: false }
-    }
-}
 
 #[derive(Clone, Debug, PartialEq)]
 pub struct DocumentInfo {

@@ -59,11 +59,10 @@ fn lookup(table: &Table, text: &str) -> Option<String> {
     }
     // 結尾的刪節號與冒號不另立條目。
     for (tail, wide) in [("…", "…"), (":", ":")] {
-        if let Some(stem) = text.strip_suffix(tail) {
-            if let Some(to) = lookup(table, stem) {
+        if let Some(stem) = text.strip_suffix(tail)
+            && let Some(to) = lookup(table, stem) {
                 return Some(to + wide);
             }
-        }
     }
     // 動作名稱是 `File/New` 這種選單路徑:逐段翻。
     if text.contains('/') && text.split('/').all(|p| table.exact.contains_key(p)) {

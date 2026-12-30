@@ -127,7 +127,7 @@ fn cml_explorer_is_repeatable_with_a_seed() {
     let draw = |function: i64| {
         let mut call = gimp_engine::ProcedureCall::new("gimp:cml-explorer").arg("seed", gimp_engine::Value::Int(7));
         for c in ["hue", "sat", "val"] {
-            call = call.arg(&format!("{c}-function"), gimp_engine::Value::Int(function));
+            call = call.arg(format!("{c}-function"), gimp_engine::Value::Int(function));
         }
         s.engine().execute(gimp_engine::Command::ApplyFilter { doc, layer, filter: call, region: None }).unwrap();
         let px = s.engine().flatten(doc).unwrap().data;

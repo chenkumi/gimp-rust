@@ -389,11 +389,10 @@ impl IscissorsTool {
     /// Where the pointer means: on the nearest strong edge unless Shift is held, inside the image.
     fn target(&mut self, e: &PointerEvent, env: &ToolEnv) -> Pt {
         let mut p = (e.pos.0.round() as i32, e.pos.1.round() as i32);
-        if !e.mods.shift {
-            if let Some(map) = self.map.as_mut() {
+        if !e.mods.shift
+            && let Some(map) = self.map.as_mut() {
                 p = map.snap(p);
             }
-        }
         (p.0.clamp(0, env.doc_size.w as i32 - 1), p.1.clamp(0, env.doc_size.h as i32 - 1))
     }
 

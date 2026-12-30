@@ -23,7 +23,8 @@
 //! the handles of Unified Transform sit at different places (perspective handles just inside the corners, shear handles a
 //! quarter along each side).
 
-use gimp_engine::{Interpolation, Projective, Rect, Value};
+use super::transform_tool::interpolation;
+use gimp_engine::{Projective, Rect, Value};
 use gimp_engine::extension::{ParamSpec, ParamType};
 
 use super::options::{shown_when, target_option, transform_options};
@@ -641,16 +642,6 @@ pub struct QuadTool {
     shared: Shared,
 }
 
-fn interpolation(env: &ToolEnv) -> Interpolation {
-    match env.options.get("interpolation") {
-        Some(Value::String(s)) if s == "none" => Interpolation::None,
-        Some(Value::String(s)) if s == "cubic" => Interpolation::Cubic,
-        Some(Value::String(s)) if s == "nohalo" => Interpolation::NoHalo,
-        Some(Value::String(s)) if s == "lohalo" => Interpolation::LoHalo,
-        _ => Interpolation::Linear,
-    }
-}
-
 impl QuadTool {
     pub fn new(kind: Kind, shared: Shared) -> Self {
         Self { info: info(kind), kind, state: None, drag: None, image_per_screen: 1.0, shared }
@@ -1123,6 +1114,7 @@ impl Tool for QuadTool {
 
 #[cfg(test)]
 mod tests {
+    use gimp_engine::Interpolation;
     use super::*;
     use gimp_engine::LayerId;
 

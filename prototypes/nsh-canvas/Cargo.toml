@@ -46,3 +46,21 @@ inherits = "release"
 lto = "fat"
 codegen-units = 1
 incremental = false
+
+[lints.clippy]
+# 這個專案逐步移植 GIMP / GEGL:常數照抄原始碼,移植函式保留原本的參數列與索引迴圈,方便和來源逐行對照。
+excessive_precision = "allow"
+approx_constant = "allow"
+too_many_arguments = "allow"
+needless_range_loop = "allow"
+type_complexity = "allow"
+# `as_chunks` 的建議只是寫法差異,幾百處全改沒有可讀性收益。
+chunks_exact_to_as_chunks = "allow"
+# `!(a > b)` 是刻意的:NaN 要走和 C 原始碼相同的分支。
+neg_cmp_op_on_partial_ord = "allow"
+# 把大型 variant 裝箱會改動公開的型別與所有呼叫處。
+large_enum_variant = "allow"
+# 除以零的防護照原始碼的寫法。
+manual_checked_ops = "allow"
+# NSH 的動態屬性以閉包表達;改成直接傳函式會讓「這是動態值」看不出來,有些也編不過。
+redundant_closure = "allow"

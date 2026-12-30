@@ -51,7 +51,7 @@ impl Procedure for PluginProc {
     fn run(&self, cx: &mut ProcedureContext<'_>, args: &Args) -> Result<Vec<Value>> {
         let layer = cx.layer.ok_or_else(|| EngineError::NotAllowed("a layer is required".into()))?;
         let bounds = cx.image.layer_rect(layer)?;
-        let target = cx.region.map_or(bounds, |r| intersect(r, bounds));
+        let target = cx.region.map_or(bounds, |r| r.intersect(bounds));
         run_tiles(cx, &self.info, Space::NonLinear, |_| target, (self.build)(args))
     }
 }
@@ -102,7 +102,7 @@ impl Histogram {
         if self.rest == 0 {
             return default;
         }
-        let half = (self.rest as usize + 1) / 2;
+        let half = (self.rest as usize).div_ceil(2);
         let mut sum = 0;
         for level in &self.levels {
             sum += level.len();

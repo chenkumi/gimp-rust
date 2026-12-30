@@ -4,7 +4,7 @@ use std::collections::HashSet;
 use std::sync::Arc;
 
 use gimp_engine::command::{GradientOptions, MaskInit};
-use gimp_engine::{BlendSpace, ColorSpace, Command, DocId, Engine, Gradient, LayerId, PixelFormat, Precision, Rect, Resolution, Rgba, Size, TransferFunction, Unit};
+use gimp_engine::{BlendSpace, ColorSpace, Command, DocId, Engine, Gradient, LayerId, PixelFormat, Precision, Resolution, Rgba, Size, TransferFunction, Unit};
 use gimp_engine_mem::MemEngine;
 
 const W: u32 = 1024;

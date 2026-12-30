@@ -9,7 +9,6 @@
 //! `max-refine-scale × 輪廓點數` 個頂點),頂點算均值座標、三角形內線性內插。三角化用 `spade`(GEGL 用 poly2tri-c,
 //! 插入頂點的順序不同,網格不逐點相同)。
 
-use std::collections::HashMap;
 use std::sync::{Arc, Mutex};
 
 use gimp_engine::{EngineError, Point, Rect, Result};

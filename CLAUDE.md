@@ -20,6 +20,13 @@ This file provides guidance to Claude Code (claude.ai/code) when working with co
 - **GPUI 原型已凍結**:`prototypes/gpui-canvas` 停在最初提交,不再維護,**不要求它能編譯新的 `app-core`**(舊的 `Tool` 列舉與筆劃 `Intent` 已移除,所以它現在編不過)。它只作為框架比較的紀錄;新功能與遷移只做 NSH。
 - **兩個原型畫同一個東西、做法不同**(GPUI 部分為凍結前的狀態):`gpui-canvas` 在 UI 執行緒用 `paint_image` 經 GPUI 紋理圖集上傳(Windows 上沒有 `paint_surface`,那只在 macOS/iOS);`nsh-canvas` 把影像與 wgpu 渲染放在 NSH 的 render thread(`GpuRenderer`),UI 執行緒只把視口當 prop 傳過去。
 
+## 原始碼配置
+
+- **引擎命令的套用**:`gimp-engine-mem/src/apply.rs` 只做共通檢查與分派,各領域在 `apply/{layers,channels,vector,geometry,paint,stroke,image,effects}.rs`。新增 `Command` 時加在對應檔案,並在 `apply_inner` 的分派樣式列出。
+- **`Intent` 的處理**:`Session::dispatch` 依領域分到 `app-core/src/dispatch/`,每個子函式結尾自己 `refresh()`(提早 `return` 就不刷新)。
+- **NSH 前端**:`lib.rs` 只留 App、啟動與共用狀態,畫面依功能分檔(`input.rs` 指標與鍵盤、`docks.rs` 停駐面板、`adjust.rs` 調整對話框、`menus.rs` 選單列…,每檔第一行說明內容)。子模組用 `use super::*;`,跨檔項目標 `pub(super)`。
+- **Lint**:`cargo clippy --all-targets` 應為零警告(根工作區與 `nsh-canvas` 各跑一次)。刻意允許的規則與理由寫在 `Cargo.toml` 的 lints 區塊。
+
 ## 指令(PowerShell)
 
 `cargo` 不在預設 PATH,且 C 槽空間很小(約 6 GB),**工具鏈與快取刻意放 D 槽**。每個 session 先設:
@@ -65,7 +72,7 @@ $env:CANVAS_BENCH = 1; .\target\dist\nsh-canvas.exe    # 結果寫 bench-nsh.txt
 
 - **程式執行時訊息一律用英文**(錯誤、CLI 輸出、Undo 標籤、程序/選單/參數標籤、測試斷言),為了國際化;註解與 `docs/` 仍用繁體中文。
 
-- **工具的指標輸入一律走 NSH 的觸控事件**(`on_touch`,滑鼠也會以觸控事件回報):有真正的按下、移動、放開與取消,右鍵拖曳(平移)不會產生觸控事件。前端只把事件轉成 `RawPointer` 交給 `Session::pointer_down / moved / up / lost`,點擊判定與事件順序由 `app-core` 的 `PointerSynth` 處理,工具不必自己補。滑鼠事件只用於平移與日後的 Hover;**不要用滑鼠事件做工具輸入**(NSH 的滑鼠事件沒有可靠的「按下」,單純點擊只有一次 `on_mouse_up`)。見 `prototypes/nsh-canvas/src/lib.rs` 的 `tool_touch`。
+- **工具的指標輸入一律走 NSH 的觸控事件**(`on_touch`,滑鼠也會以觸控事件回報):有真正的按下、移動、放開與取消,右鍵拖曳(平移)不會產生觸控事件。前端只把事件轉成 `RawPointer` 交給 `Session::pointer_down / moved / up / lost`,點擊判定與事件順序由 `app-core` 的 `PointerSynth` 處理,工具不必自己補。滑鼠事件只用於平移與日後的 Hover;**不要用滑鼠事件做工具輸入**(NSH 的滑鼠事件沒有可靠的「按下」,單純點擊只有一次 `on_mouse_up`)。見 `prototypes/nsh-canvas/src/input.rs` 的 `tool_touch`。
 
 - **耗時的操作走背景工作並立刻顯示標籤**:UI 執行緒不做可能超過約 100 ms 的事。用 `Session::start_task`(內部是 `engine.submit`),它會馬上把 `Model.task` 設成帶標籤的進度,屬性列就會顯示「名稱 百分比」;引擎的狀態事件沒有標籤,標籤由 `Shared::task_label` 補上。同時只允許一個背景工作,第二個會得到 `a task is already running`。
 

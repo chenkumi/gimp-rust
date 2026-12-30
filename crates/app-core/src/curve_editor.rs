@@ -234,7 +234,7 @@ impl CurveEditor {
     /// 拖曳:點的 x 要嚴格落在左右鄰點之間,否則刪掉它。
     pub fn drag(&mut self, x: f64, y: f64, constrain: bool) {
         if self.is_freehand() {
-            return if self.last.is_some() { self.draw(x, y) } else {};
+            return if self.last.is_some() { self.draw(x, y) };
         }
         let (Some(g), Some(i)) = (self.grab, self.selected) else { return };
         let x = (x + g.offset.0).clamp(0.0, 1.0);

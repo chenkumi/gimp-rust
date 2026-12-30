@@ -232,7 +232,7 @@ pub(crate) fn convert(work: &mut Work, profile: Option<Vec<u8>>, intent: Renderi
                     Arc::from(px.iter().flat_map(|p| p.iter().flat_map(|&v| q(v).to_le_bytes())).collect::<Vec<u8>>())
                 };
                 let n = done.fetch_add(1, Ordering::Relaxed) + 1;
-                if n % 16 == 0 || n == total {
+                if n.is_multiple_of(16) || n == total {
                     (env.progress)(n as f32 / total as f32, "");
                 }
                 Ok((*coord, data))
@@ -307,7 +307,7 @@ fn convert_gray(work: &mut Work, dest: Option<Arc<Vec<u8>>>, intent: RenderingIn
                         tile.chunks_exact(8).zip(&v).flat_map(|(p, &g)| { let g = g.to_le_bytes(); [g[0], g[1], g[0], g[1], g[0], g[1], p[6], p[7]] }).collect::<Vec<u8>>().into()
                     };
                     let n = done.fetch_add(1, Ordering::Relaxed) + 1;
-                    if n % 16 == 0 || n == total {
+                    if n.is_multiple_of(16) || n == total {
                         (env.progress)(n as f32 / total as f32, "");
                     }
                     Ok((*coord, data))

@@ -152,7 +152,7 @@ fn open_err(e: &MemEngine, bytes: &[u8], name: &str) -> bool {
     e.execute(Command::OpenDocument { path }).is_err()
 }
 
-fn replace_all(bytes: &mut Vec<u8>, from: &[u8], to: &[u8]) -> usize {
+fn replace_all(bytes: &mut [u8], from: &[u8], to: &[u8]) -> usize {
     let mut n = 0;
     let mut i = 0;
     while i + from.len() <= bytes.len() {

@@ -4,6 +4,7 @@
 //! `common/noise-perlin.c` 與 `common/perlin/perlin.c`。
 //! 寬高固定用圖層大小(GIMP 也是這樣帶入),種子預設 0(GEGL 是隨機)。
 
+use super::artistic::between;
 use std::sync::OnceLock;
 
 use gimp_engine::extension::Args;
@@ -16,11 +17,6 @@ use crate::gegl_random::GRand;
 /// `g_rand_int_range (0, n)`;`n` 是 2 的冪,不需要重抽。
 fn below(rand: &mut GRand, n: u32) -> usize {
     (rand.int() % n) as usize
-}
-
-fn between(rand: &mut GRand, begin: f64, end: f64) -> f64 {
-    let r = rand.double();
-    r * end - (r - 1.0) * begin
 }
 
 const TABLE: usize = 64;

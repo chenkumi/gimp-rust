@@ -23,6 +23,7 @@
 //! - Colorize 保留 GIMP 的老行為:在線性值上算亮度,卻把非線性的 HSL 轉換結果直接當線性值寫回(原始碼註解自己承認)。
 //! - 單位換算與取整:8 位元存回時四捨五入(GIMP 經 float 再轉 u8,同樣是最近值)。
 
+use crate::args::number_arg as arg;
 use std::sync::Arc;
 
 use rayon::prelude::*;
@@ -165,15 +166,6 @@ fn run_point(cx: &mut ProcedureContext<'_>, space: Space, by_selection: bool, bu
         }
     }
     Ok(())
-}
-
-fn arg(args: &Args, name: &str, default: f64) -> f64 {
-    match args.get(name) {
-        Some(Value::Float(v)) => *v,
-        Some(Value::Int(v)) => *v as f64,
-        Some(Value::Bool(b)) => *b as i64 as f64,
-        _ => default,
-    }
 }
 
 fn float_param(name: &str, label: &str, default: f64, range: (f64, f64)) -> ParamSpec {

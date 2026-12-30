@@ -251,7 +251,7 @@ impl Tool for WarpTool {
                 if self.session.is_none() {
                     // The map covers the layer inside the selection (`gimp_item_mask_intersect`).
                     let layer_rect = Rect::new(layer.offset.x, layer.offset.y, layer.size.w, layer.size.h);
-                    let area = env.selection_bounds.map_or(layer_rect, |b| intersect(layer_rect, b));
+                    let area = env.selection_bounds.map_or(layer_rect, |b| layer_rect.intersect(b));
                     if area.is_empty() {
                         return ToolOutput::action(Action::Message("The selection does not intersect the layer.".into()));
                     }
@@ -305,11 +305,10 @@ impl Tool for WarpTool {
             PointerPhase::Cancel => {
                 // `gimp_warp_tool_button_release (CANCEL)`: the stroke is undone and does not reach the redo stack.
                 self.drag = None;
-                if let Some(s) = self.session.as_mut() {
-                    if let Some(before) = s.undo.pop() {
+                if let Some(s) = self.session.as_mut()
+                    && let Some(before) = s.undo.pop() {
                         s.map = before;
                     }
-                }
                 ToolOutput::none()
             }
             PointerPhase::Hover => ToolOutput::none(),
@@ -390,10 +389,4 @@ impl Tool for WarpTool {
         s.undo.push(std::mem::replace(&mut s.map, after));
         Some(ToolOutput::action(self.preview(env)))
     }
-}
-
-fn intersect(a: Rect, b: Rect) -> Rect {
-    let (x0, y0) = (a.x.max(b.x), a.y.max(b.y));
-    let (x1, y1) = ((a.x + a.w as i32).min(b.x + b.w as i32), (a.y + a.h as i32).min(b.y + b.h as i32));
-    Rect::new(x0, y0, (x1 - x0).max(0) as u32, (y1 - y0).max(0) as u32)
 }

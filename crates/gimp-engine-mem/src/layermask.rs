@@ -279,12 +279,11 @@ pub fn clip_to(selection: &std::sync::Arc<Selection>, offset: gimp_engine::Point
 /// 浮動圖層移動過就重算裁切遮罩。
 pub fn reclip(state: &mut crate::state::State) {
     for l in state.layers.iter_mut().filter(|l| l.floating_of.is_some()) {
-        if let Some((sel, at)) = l.mask.as_ref().and_then(|m| m.clip.clone()) {
-            if at != l.offset {
+        if let Some((sel, at)) = l.mask.as_ref().and_then(|m| m.clip.clone())
+            && at != l.offset {
                 l.mask = Some(clip_to(&sel, l.offset, l.size, bytes(l)));
                 l.generation = crate::state::next_gen();
             }
-        }
     }
 }
 

@@ -107,7 +107,7 @@ pub(crate) fn single_layer(size: Size, data: Vec<u8>, has_alpha: bool, icc_profi
         size,
         format,
         color_space: ColorSpace::SRGB,
-        icc_profile: icc_profile.map(Into::into),
+        icc_profile,
         simulation: Default::default(),
         blend_space: BlendSpace::Linear,
         layers: vec![LoadedLayer {

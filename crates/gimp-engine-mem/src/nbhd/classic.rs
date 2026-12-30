@@ -4,16 +4,9 @@
 //! 與原版的差異:Blinds 的背景色是參數 `bg-color`(原版用目前背景色);Small Tiles 的翻轉只有
 //! 「全部 / 交錯」,沒有指定單一磚的 Explicit 模式。
 
+use crate::args::float_arg as number;
 use super::plugins::{planar, PluginProc};
 use super::*;
-
-fn number(args: &Args, name: &str, default: f64) -> f64 {
-    match args.get(name) {
-        Some(Value::Float(v)) => *v,
-        Some(Value::Int(v)) => *v as f64,
-        _ => default,
-    }
-}
 
 fn flag(args: &Args, name: &str, default: bool) -> bool {
     match args.get(name) {

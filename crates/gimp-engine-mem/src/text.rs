@@ -484,11 +484,11 @@ fn with_params_fonts<R>(params: &TextParams, chars: &[(char, Style)], f: &mut dy
         SEARCHED => searched.filter(|id| *id != base && Some(*id) != fallback),
         _ => used[i].then(|| variant(base, i & 1 == 1, i & 2 == 2)),
     });
-    let fonts = with_fonts(ids, 0, Vec::new(), &mut |fonts| {
+
+    with_fonts(ids, 0, Vec::new(), &mut |fonts| {
         // 一般字型一定要讀得到。
         fonts[0].is_some().then(|| f(fonts))
-    })?;
-    fonts
+    })?
 }
 
 // ───────────────────────────── 排版 ─────────────────────────────
@@ -1574,7 +1574,7 @@ mod tests {
         let two = render(&TextParams { size: 40.0, ..params("Hi\nHi") }).unwrap();
         assert_eq!(two.size.w, one.size.w);
         assert!(two.size.h >= 2 * one.size.h - 1 && two.size.h <= 2 * one.size.h + 1, "{:?} {:?}", one.size, two.size);
-        assert!(one.planes[0].coverage.iter().any(|&c| c > 200) && one.planes[0].coverage.iter().any(|&c| c == 0));
+        assert!(one.planes[0].coverage.iter().any(|&c| c > 200) && one.planes[0].coverage.contains(&0));
         let wide = render(&TextParams { size: 40.0, letter_spacing: 10.0, ..params("Hi") }).unwrap();
         assert!(wide.size.w >= one.size.w + 19);
     }
@@ -1604,7 +1604,7 @@ mod tests {
         assert_eq!(caret_position(&TextParams { box_size: None, ..boxed.clone() }, 4).unwrap().1, 0.0);
         // Down from the start goes to the next line; the end of the text is the last stop.
         let down = caret_vertical(&boxed, 0, true).unwrap();
-        assert!(down >= 4 && down <= 8, "{down}");
+        assert!((4..=8).contains(&down), "{down}");
         assert_eq!(caret_vertical(&boxed, 9, true), Some(11));
         assert_eq!(caret_vertical(&boxed, 1, false), Some(0));
         // A word longer than the box is broken between characters.
@@ -1685,7 +1685,7 @@ mod outline_antialias_tests {
     fn a_hard_outline_has_only_full_or_no_coverage() {
         let base = TextParams { text: "O".into(), size: 40.0, ..Default::default() };
         let soft = TextParams { outline: TextOutline { mode: TextOutlineMode::StrokeOnly, width: 3.0, ..Default::default() }, ..base.clone() };
-        let hard = TextParams { outline: TextOutline { antialias: false, ..soft.outline.clone() }, ..base };
+        let hard = TextParams { outline: TextOutline { antialias: false, ..soft.outline }, ..base };
         let partial = |p: &TextParams| render(p).unwrap().planes[0].coverage.iter().filter(|&&c| c != 0 && c != 255).count();
         assert!(partial(&soft) > 0 && partial(&hard) == 0);
     }
@@ -1732,9 +1732,9 @@ mod outline_dash_tests {
         let contours: Contours = vec![SQUARE.to_vec()];
         let area = |o: TextOutline| stroke_accum(140, 140, &contours.iter().map(|c| c.iter().map(|p| (p.0 + 20.0, p.1 + 20.0)).collect()).collect(), &o).coverage(true).iter().map(|&c| c as u64).sum::<u64>();
         let base = TextOutline { width: 4.0, ..Default::default() };
-        let solid = area(base.clone());
-        let dashed = area(TextOutline { dash: TextDash::MediumDash, ..base.clone() });
-        let square = area(TextOutline { dash: TextDash::MediumDash, cap: TextCap::Square, ..base.clone() });
+        let solid = area(base);
+        let dashed = area(TextOutline { dash: TextDash::MediumDash, ..base });
+        let square = area(TextOutline { dash: TextDash::MediumDash, cap: TextCap::Square, ..base });
         assert!(dashed < solid * 6 / 10 && dashed > solid * 4 / 10, "{dashed} vs {solid}");
         // 方頭讓每段兩端各多半個線寬(`half` = 4):比平頭多。
         assert!(square > dashed);

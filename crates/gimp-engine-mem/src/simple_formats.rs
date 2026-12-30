@@ -794,7 +794,7 @@ fn load_ico(bytes: &[u8]) -> Result<LoadedImage> {
         icons.push(icon);
     }
     // 大的、色深高的在上面。
-    icons.sort_by(|a, b| (b.w, b.h, b.bits).cmp(&(a.w, a.h, a.bits)));
+    icons.sort_by_key(|i| std::cmp::Reverse((i.w, i.h, i.bits)));
     let size = Size { w: icons.iter().map(|i| i.w).max().unwrap_or(1), h: icons.iter().map(|i| i.h).max().unwrap_or(1) };
     let mut out = single_layer(size, Vec::new(), true, None, None);
     out.layers = icons

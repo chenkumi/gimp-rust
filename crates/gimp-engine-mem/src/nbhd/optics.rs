@@ -197,7 +197,7 @@ fn wind_row(row: &mut [[f32; 4]], rand: &GeglRandom, x: i32, y: i32, edge: u8, t
         let x = x + j as i32;
         let start = j + 3;
         let (mut blend, target) = (row[j], row[start]);
-        let longest = if rand.int(x, y, 0) % 3 != 0 { strength } else { 4 * strength };
+        let longest = if !rand.int(x, y, 0).is_multiple_of(3) { strength } else { 4 * strength };
         let length = 1 + (longest as f32 * rand.float(x, y, 1)) as usize;
         let mut amount: [f32; 4] = std::array::from_fn(|c| target[c] - blend[c]);
         let mut denominator = 2.0 / (length * length + length) as f64;

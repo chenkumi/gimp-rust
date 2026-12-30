@@ -1,9 +1,11 @@
-//! # gimp-engine-mem:`gimp-engine` 介面的記憶體內參考實作(垂直切片)
+//! # gimp-engine-mem:`gimp-engine` 介面的記憶體內實作(目前唯一的引擎)
 //!
-//! 目的是**驗證介面**,不是成品:稀疏分塊 + Copy-on-Write、以 `Arc<State>` 為單位的 Undo、
-//! 每文件單一寫入者的交易、背景任務與取消、有界事件佇列、顯示分塊合成快取。
-//! 尚未實作:群組 / 文字圖層、效果堆疊、圖層遮罩、色彩轉換、GPU。XCF 只讀寫 8 位元 RGB / 灰階的點陣圖層(遮罩、通道、路徑等讀入時會丟掉)。
+//! 稀疏分塊 + Copy-on-Write、以 `Arc<State>` 為單位的 Undo、每文件單一寫入者的交易、背景任務與取消、
+//! 有界事件佇列、顯示分塊合成快取。沒有 GPU 加速。功能缺口見 `docs/menu-inventory.md` 與 `docs/tool-roadmap.md`。
+//!
+//! 命令的套用在 `apply`(依領域分在 `apply/`);濾鏡與程序在 `procs`、`nbhd`、`colorprocs`;檔案格式在各個 `*_format`。
 
+mod args;
 mod apply;
 mod align;
 mod clone;
@@ -140,7 +142,7 @@ pub fn write_png(path: &std::path::Path, w: u32, h: u32, rgba: &[u8]) -> std::re
 /// 系統剪貼簿上的圖片(PNG、JPEG…,依內容辨認)變成剪貼簿內容。
 pub fn set_clipboard_image_file(bytes: &[u8], extension: &str) -> gimp_engine::Result<()> {
     let path = exchange_file().with_extension(extension);
-    std::fs::write(&path, bytes).map_err(|e| EngineError::Io(e))?;
+    std::fs::write(&path, bytes).map_err(EngineError::Io)?;
     let e = MemEngine::new();
     let opened = e.execute(Command::OpenDocument { path: path.clone() });
     let _ = std::fs::remove_file(path);
@@ -638,9 +640,9 @@ impl MemEngine {
     /// `include_pending` 時用開啟中交易的狀態或尚未套用的變形預覽。未包含:通道與 Quick Mask 的覆蓋色。
     pub fn render_bounds(&self, bounds: Rect, request: &RenderRequest, known: &[TileVersion]) -> Result<RenderBatch> {
         let slot = self.inner.slot(request.doc)?;
-        if request.include_pending && request.format == DisplayFormat::Bgra8 {
-            if let Some(t) = slot.transforming.lock().unwrap().as_mut() {
-                if request.level == 0 || preview::MovePreview::supports(request.level) {
+        if request.include_pending && request.format == DisplayFormat::Bgra8
+            && let Some(t) = slot.transforming.lock().unwrap().as_mut()
+                && (request.level == 0 || preview::MovePreview::supports(request.level)) {
                     let (committed, revision) = {
                         let core = slot.core.lock().unwrap();
                         (core.state().clone(), core.revision)
@@ -651,8 +653,6 @@ impl MemEngine {
                         return Ok(batch);
                     }
                 }
-            }
-        }
         let pending = request.include_pending.then(|| slot.preview.lock().unwrap().as_ref().map(|p| p.state.clone())).flatten();
         let (source, revision) = {
             let core = slot.core.lock().unwrap();
@@ -678,9 +678,9 @@ impl MemEngine {
     }
 
     fn render_untransformed(&self, slot: &Arc<DocSlot>, request: &RenderRequest, known: &[TileVersion]) -> Result<RenderBatch> {
-        if request.include_pending && request.format == DisplayFormat::Bgra8 {
-            if let Some(t) = slot.transforming.lock().unwrap().as_mut() {
-                if request.level == 0 || preview::MovePreview::supports(request.level) {
+        if request.include_pending && request.format == DisplayFormat::Bgra8
+            && let Some(t) = slot.transforming.lock().unwrap().as_mut()
+                && (request.level == 0 || preview::MovePreview::supports(request.level)) {
                     let (committed, revision) = {
                         let core = slot.core.lock().unwrap();
                         (core.state().clone(), core.revision)
@@ -689,13 +689,10 @@ impl MemEngine {
                         return Ok(t.render(&committed, revision, request, known, None));
                     }
                 }
-            }
-        }
-        if request.include_pending {
-            if let Some(batch) = self.render_preview(&slot, request, known)? {
+        if request.include_pending
+            && let Some(batch) = self.render_preview(slot, request, known)? {
                 return Ok(batch);
             }
-        }
         // 先鎖快取再讀狀態:與 commit 的順序一致,所以看到的狀態與快取內容永遠相符。
         let mut cache = slot.cache.lock().unwrap();
         let (st, revision) = {
@@ -1279,7 +1276,7 @@ impl Inner {
         })();
         slot.busy.store(false, Ordering::Release);
         if let Some((rev, hist, dirty, selection_changed)) = result {
-            self.emit(EngineEvent::StructureChanged { doc: doc, revision: rev });
+            self.emit(EngineEvent::StructureChanged { doc, revision: rev });
             let region = dirty.unwrap_or_else(|| {
                 let s = slot.snapshot.read().unwrap().size;
                 Rect::new(0, 0, s.w, s.h)
@@ -1442,7 +1439,7 @@ impl Inner {
                     active: None,
                     selection: None,
                     guides: vec![],
-                    grid: self.default_grid.lock().unwrap().clone(),
+                    grid: *self.default_grid.lock().unwrap(),
                     resolution,
                     unit,
                     comment: String::new(),
@@ -2818,7 +2815,7 @@ impl Engine for MemEngine {
             let core = slot.core.lock().unwrap();
             (core.state().clone(), core.revision)
         };
-        let options = WandOptions { feather_radius: 0.0, ..options.clone() };
+        let options = WandOptions { feather_radius: 0.0, ..*options };
         let step = 1i32 << level.min(6);
         let size = Size { w: state.size.w.div_ceil(step as u32), h: state.size.h.div_ceil(step as u32) };
         let flat;

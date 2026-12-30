@@ -41,6 +41,8 @@ fn alpha(f: [f32; 3], b: [f32; 3], i: [f32; 3]) -> f32 {
         top += (i[c] - b[c]) * (f[c] - b[c]);
         bottom += (f[c] - b[c]) * (f[c] - b[c]);
     }
+    // 不用 `clamp`:前景等於背景時是 0/0,`max` 把 NaN 收成 0,`clamp` 會保留 NaN。
+    #[allow(clippy::manual_clamp)]
     (top / bottom).max(0.0).min(1.0)
 }
 

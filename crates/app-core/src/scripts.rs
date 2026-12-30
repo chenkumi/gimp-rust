@@ -742,7 +742,7 @@ impl Session {
         let mut filter = ProcedureCall::new("gimp:curve-bend").arg("smoothing", Value::Bool(smoothing)).arg("antialias", Value::Bool(antialias));
         for (side, ys) in [("upper", upper), ("lower", lower)] {
             for (name, y) in ["left", "middle", "right"].into_iter().zip(ys) {
-                filter = filter.arg(&format!("{side}-{name}"), Value::Float(y));
+                filter = filter.arg(format!("{side}-{name}"), Value::Float(y));
             }
         }
         let centre = |l: &LayerInfo| (l.offset.x + l.size.w as i32 / 2, l.offset.y + l.size.h as i32 / 2);

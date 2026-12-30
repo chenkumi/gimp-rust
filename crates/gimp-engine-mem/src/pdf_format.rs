@@ -110,13 +110,12 @@ fn pictures(input: &SaveInput<'_>, flag: &dyn Fn(&str, bool) -> bool) -> Result<
             continue;
         }
         let (w, h, mut rgba) = to_rgba8((input.read_layer)(Some(l.id))?)?;
-        if l.has_mask && flag("apply-masks", true) {
-            if let Some(mask) = (input.read_mask)(l.id)? {
+        if l.has_mask && flag("apply-masks", true)
+            && let Some(mask) = (input.read_mask)(l.id)? {
                 for (p, &m) in rgba.chunks_exact_mut(4).zip(&mask.data) {
                     p[3] = ((u32::from(p[3]) * u32::from(m) + 127) / 255) as u8;
                 }
             }
-        }
         for p in rgba.chunks_exact_mut(4) {
             p[3] = (f32::from(p[3]) * l.opacity.clamp(0.0, 1.0) + 0.5) as u8;
         }

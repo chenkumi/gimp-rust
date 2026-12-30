@@ -629,7 +629,6 @@ pub fn palette_to_gradient(name: &str, repeating: bool) -> Result<String, String
         gimp_engine::Rgba { r, g, b, a: 1.0 }
     };
     let mut gradient = (*gradient(DEFAULT_GRADIENT).ok_or("There is no such gradient")?).clone();
-    let template = gradient.segments[0].clone();
     gradient.name = unused(name, " ", &gradients().iter().map(|g| g.name.clone()).collect::<Vec<_>>());
     gradient.segments = (0..segments)
         .map(|i| {
@@ -644,7 +643,6 @@ pub fn palette_to_gradient(name: &str, repeating: bool) -> Result<String, String
                 right_type: gimp_engine::gradient::EndColor::Fixed,
                 kind: gimp_engine::gradient::SegmentType::Linear,
                 color: gimp_engine::gradient::SegmentColor::Rgb,
-                ..template.clone()
             }
         })
         .collect();

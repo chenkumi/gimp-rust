@@ -1,7 +1,7 @@
 # 文字工具:畫布上的文字框
 
 對照 GIMP 的 `gimptexttool.c`、`gimptexttool-editor.c`、`gimptoolrectangle.c`。實作在 `crates/app-core/src/tool/builtin/text_tool.rs`
-(工具狀態機)、`crates/app-core/src/text_edit.rs`(插入點與選取)、`prototypes/nsh-canvas/src/lib.rs`(畫面與輸入)。
+(工具狀態機)、`crates/app-core/src/text_edit.rs`(插入點與選取)、`prototypes/nsh-canvas/src/input.rs`(畫面與輸入)。
 
 ## 已對齊 GIMP 的行為
 

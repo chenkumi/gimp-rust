@@ -221,7 +221,7 @@ pub(crate) fn linear_pixels(layer: &Layer, step: i64) -> Vec<[f32; 4]> {
 pub(crate) fn write_back(layer: &mut Layer, source: &[[f32; 4]], out: &[[f32; 4]], selection: Option<&Selection>, step: i64) -> Rect {
     let (w, h, bpp, raw, off) = (layer.size.w as i64, layer.size.h as i64, layer.bpp, layer.raw, layer.offset);
     let sampled = sampled_size(layer, step).0;
-    let coords: Vec<_> = Layer::coords_in(Rect { x: 0, y: 0, w: w as u32, h: h as u32 }).into_iter().collect();
+    let coords: Vec<_> = Layer::coords_in(Rect { x: 0, y: 0, w: w as u32, h: h as u32 }).collect();
     // 每個分塊在自己的副本上平行改好,再依序放回去;沒改到的分塊不複製。
     let encoded: Vec<_> = coords
         .par_iter()

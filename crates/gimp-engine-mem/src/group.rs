@@ -379,11 +379,10 @@ pub fn move_layer(work: &mut Work, layer: LayerId, to: LayerPosition, doc: DocId
         LayerPosition::Top => None,
         LayerPosition::Above(id) | LayerPosition::Below(id) | LayerPosition::IntoGroup(id) => Some(id),
     };
-    if let Some(t) = target.and_then(|t| work.state.index_of(t)) {
-        if (idx..idx + n).contains(&t) {
+    if let Some(t) = target.and_then(|t| work.state.index_of(t))
+        && (idx..idx + n).contains(&t) {
             return Err(EngineError::NotAllowed("a layer cannot be moved relative to itself or into its own group".into()));
         }
-    }
     let sub: Vec<Layer> = work.state.layers.drain(idx..idx + n).collect();
     let (at, parent) = work.state.slot_for(to, doc)?;
     for l in &sub {

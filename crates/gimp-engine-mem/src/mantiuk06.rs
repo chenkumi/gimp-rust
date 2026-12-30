@@ -13,6 +13,7 @@
 //! C 的 `qsort` 不穩定,梯度大小相同的像素在兩者之間可能分到不同的累積分佈值;梯度、縮放與散度的逐列迴圈用 rayon 平行(內積維持循序,
 //! 與沒有 OpenMP 的 GEGL 一致);沒有進度回報(只在迭代間檢查取消);不收斂時 GEGL 只印警告,這裡也不處理。
 
+use crate::args::float_arg;
 use gimp_engine::extension::{Args, ParamSpec, ParamType, ProcedureContext, ProcedureVersion, ResourceLimits};
 use gimp_engine::{Procedure, ProcedureInfo, Result, Value};
 
@@ -458,14 +459,6 @@ pub(crate) fn mantiuk06() -> Mantiuk06 {
             effect_capable: false,
             limits: ResourceLimits::default(),
         },
-    }
-}
-
-fn float_arg(args: &Args, name: &str, default: f64) -> f64 {
-    match args.get(name) {
-        Some(Value::Float(v)) => *v,
-        Some(Value::Int(v)) => *v as f64,
-        _ => default,
     }
 }
 

@@ -859,7 +859,7 @@ fn crop_mask(adjustment: &LoadedLayer, area: Rect, outside: u8) -> Option<PixelB
             if x >= 0 && y >= 0 && x < w && y < h { mask.data[(y * w + x) as usize] } else { outside }
         })
         .collect();
-    data.iter().any(|&v| v != 255).then(|| PixelBuffer { size: Size { w: area.w, h: area.h }, format: PixelFormat::GRAY8, data })
+    data.iter().any(|&v| v != 255).then_some(PixelBuffer { size: Size { w: area.w, h: area.h }, format: PixelFormat::GRAY8, data })
 }
 
 /// `psd_adjustments::filter` 會給出的程序。
@@ -1549,7 +1549,7 @@ fn cmyk_planes(rgba: &[u8], deep: bool, alpha: bool) -> Vec<(i16, Vec<u8>)> {
     let s = if deep { 2 } else { 1 };
     let full = if deep { 65535.0f32 } else { 255.0 };
     let at = |p: &[u8], k: usize| if deep { u16::from_le_bytes([p[k * 2], p[k * 2 + 1]]) as f32 } else { p[k] as f32 };
-    let mut planes = vec![Vec::with_capacity(rgba.len() / 4); 4];
+    let mut planes: Vec<Vec<u8>> = (0..4).map(|_| Vec::with_capacity(rgba.len() / 4)).collect();
     let mut a = Vec::new();
     for p in rgba.chunks_exact(4 * s) {
         let ink = crate::colormgmt::srgb_to_ink([0, 1, 2].map(|k| at(p, k) / full));
@@ -1634,7 +1634,7 @@ fn save(input: &SaveInput<'_>, psb: bool, options: &Args) -> Result<Vec<u8>> {
         let name: Vec<u8> = name.chars().take(255).map(|c| u8::try_from(u32::from(c)).unwrap_or(b'?')).collect();
         resources.push(name.len() as u8);
         resources.extend_from_slice(&name);
-        if name.len() % 2 == 0 {
+        if name.len().is_multiple_of(2) {
             resources.push(0);
         }
         resources.extend_from_slice(&(body.len() as u32).to_be_bytes());

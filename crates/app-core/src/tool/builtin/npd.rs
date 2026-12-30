@@ -121,7 +121,7 @@ impl Model {
             let p = self.position(g);
             (p.0 - at.0).powi(2) + (p.1 - at.1).powi(2)
         };
-        let Some(closest) = (0..self.groups.len()).min_by(|&a, &b| distance(a).total_cmp(&distance(b))) else { return None };
+        let closest = (0..self.groups.len()).min_by(|&a, &b| distance(a).total_cmp(&distance(b)))?;
         let p = self.position(closest);
         if let Some(there) = self.control_at(p) {
             return Some(there);

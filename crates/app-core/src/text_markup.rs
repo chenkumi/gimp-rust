@@ -184,7 +184,7 @@ pub fn to_markup(text: &str, spans: &[Span]) -> Option<String> {
 /// 文字從 `old` 改成 `new` 之後該存的標記:改動的範圍(去掉共同的前後綴)換成新字元,新字元沿用範圍前一個字元的樣式。
 /// 舊標記讀不進來(不認得的標籤或已過期)時原樣回傳。
 pub fn after_edit(old: &str, markup: Option<&str>, new: &str) -> Option<String> {
-    let Some(m) = markup else { return None };
+    let m = markup?;
     let Some(mut spans) = parse(m, old) else { return Some(m.to_owned()) };
     let (a, b): (Vec<char>, Vec<char>) = (old.chars().collect(), new.chars().collect());
     let prefix = a.iter().zip(&b).take_while(|(x, y)| x == y).count();

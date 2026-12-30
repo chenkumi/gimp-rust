@@ -1,6 +1,6 @@
 //! Colors > Map > Sample Colorize:灰色圖層以下面的紅色圖層上色。
 use app_core::{Intent, Session};
-use gimp_engine::{ColorSpace, Engine, PixelFormat, Resolution, Rgba, Unit};
+use gimp_engine::{ColorSpace, PixelFormat, Resolution, Rgba, Unit};
 
 #[test]
 fn the_layer_takes_the_colors_of_the_layer_below() {

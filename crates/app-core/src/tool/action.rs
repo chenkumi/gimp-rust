@@ -143,27 +143,6 @@ impl ViewTurn {
     }
 }
 
-#[cfg(test)]
-mod turn_tests {
-    use super::ViewTurn;
-
-    #[test]
-    fn turning_keeps_the_centre_and_unturns() {
-        let view = (200.0, 100.0);
-        let mut t = ViewTurn::default();
-        t.rotate(90.0);
-        // Clockwise: what was right of the centre is now below it.
-        assert_eq!(t.turn((110.0, 50.0), view), (100.0, 60.0));
-        assert_eq!(t.bounds(view), (100.0, 200.0));
-        t.flip(true);
-        assert_eq!(t.turn((110.0, 50.0), view), (100.0, 60.0), "mirrored left to right on screen");
-        assert_eq!(t.angle, 270.0);
-        t.rotate(15.0);
-        let p = t.unturn(t.turn((13.0, 77.0), view), view);
-        assert!((p.0 - 13.0).abs() < 1e-3 && (p.1 - 77.0).abs() < 1e-3, "{p:?}");
-    }
-}
-
 /// Keeps the image from being scrolled out of sight, after GIMP's `gimp_display_shell_scroll_clamp_and_update`
 /// (`gimpdisplayshell-scroll.c`, `OVERPAN_FACTOR` 0.5), applied to every scroll and scale: while the image is larger
 /// than the view, the view centre stays on the image; otherwise the image centre stays in the view.
@@ -229,5 +208,26 @@ impl ViewAction {
             ViewAction::Center => (vp.pan_x, vp.pan_y) = ((view.0 - image.0 * vp.zoom) / 2.0, (view.1 - image.1 * vp.zoom) / 2.0),
         }
         clamp_pan(vp, view, image);
+    }
+}
+
+#[cfg(test)]
+mod turn_tests {
+    use super::ViewTurn;
+
+    #[test]
+    fn turning_keeps_the_centre_and_unturns() {
+        let view = (200.0, 100.0);
+        let mut t = ViewTurn::default();
+        t.rotate(90.0);
+        // Clockwise: what was right of the centre is now below it.
+        assert_eq!(t.turn((110.0, 50.0), view), (100.0, 60.0));
+        assert_eq!(t.bounds(view), (100.0, 200.0));
+        t.flip(true);
+        assert_eq!(t.turn((110.0, 50.0), view), (100.0, 60.0), "mirrored left to right on screen");
+        assert_eq!(t.angle, 270.0);
+        t.rotate(15.0);
+        let p = t.unturn(t.turn((13.0, 77.0), view), view);
+        assert!((p.0 - 13.0).abs() < 1e-3 && (p.1 - 77.0).abs() < 1e-3, "{p:?}");
     }
 }

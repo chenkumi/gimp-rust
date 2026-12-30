@@ -546,8 +546,8 @@ fn write_hierarchy(o: &mut Out, w: u32, h: u32, pixels: &[u8], bpp: u32) -> Resu
         o.patch_offset(table + level as u64 * 8, here);
         if level > 0 {
             // 假的空層級:寬、高(每層減半)與一個 32 位元的 0(GIMP 為相容性保留 32 位元)。
-            o.u32((w >> level).max(0));
-            o.u32((h >> level).max(0));
+            o.u32(w >> level);
+            o.u32(h >> level);
             o.u32(0);
             continue;
         }

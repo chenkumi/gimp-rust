@@ -135,7 +135,7 @@
 
 ## 7. 停駐面板
 
-共用元件在 `panel.rs`(`dock_body`、`dock_bar`、`list_row`、`panel_chip`、`field_look`、`icon_toggle`),刪除與更多選單在 `lib.rs`(`dock_delete`、`dock_more`)。
+共用元件在 `panel.rs`(`dock_body`、`dock_bar`、`list_row`、`panel_chip`、`field_look`、`icon_toggle`),刪除與更多選單在 `docks.rs`(`dock_delete`、`dock_more`)。
 
 - 內容區內距 `PANEL_PAD`、間距 `PANEL_GAP`;按鈕與欄位高 `PANEL_H`。
 - 清單列的作用中項目用淡底色 `SELECTED`,不用整列藍底。
