@@ -737,9 +737,9 @@ pub(super) fn split_view(a: Rc<DialogSpec>) -> impl IntoElement {
         }))
 }
 
-/// 「Clip to layer」的預設:會畫到圖層外的樣式預設不裁切(GIMP 的下方陰影也是),其他濾鏡裁切。
+/// 「Clip to layer」的預設(引擎決定:取樣鄰近像素的濾鏡才裁切)。
 pub(super) fn clip_default(proc: &str) -> f64 {
-    if matches!(proc, "gimp:drop-shadow" | "gimp:bevel-emboss" | "gimp:satin" | "gimp:pattern-stroke") { 0.0 } else { 1.0 }
+    session().engine().clips_by_default(proc) as i32 as f64
 }
 
 /// GIMP's Blending Options: opacity and mode of the filter's result.

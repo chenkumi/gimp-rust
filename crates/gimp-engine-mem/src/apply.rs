@@ -962,8 +962,8 @@ pub(crate) fn refresh_effects(work: &mut Work, env: &Env<'_>) -> Result<()> {
             }
             // 群組的濾鏡維持裁切。
             let (steps, grow) = if group { (Vec::new(), 0) } else { effect_steps(env, &source, &effects) };
-            // 緩衝區長大過、又有取樣鄰近像素的裁切濾鏡時,各濾鏡看到的範圍不同,分塊重算做不到。
-            let mixed = steps.iter().any(|&g| g > 0) && effects.iter().any(|e| e.clip && margin(env, e) > 0);
+            // 緩衝區長大過、又有裁切濾鏡時,各濾鏡看到的範圍不同,分塊重算做不到。
+            let mixed = steps.iter().any(|&g| g > 0) && effects.iter().any(|e| e.clip);
             let old_grow = old.as_ref().map_or(0, |e| e.grow);
             if !mixed && grow == old_grow && refresh_tiles(work, env, i, old, &source, from, &effects, grow)? {
                 continue;
@@ -984,6 +984,14 @@ fn margin(env: &Env<'_>, e: &gimp_engine::EffectInfo) -> u32 {
     env.registry.get(&e.procedure).and_then(|p| p.tile_margin(&e.args.iter().cloned().collect())).unwrap_or(0)
 }
 
+/// 加上濾鏡時沒指定 `filter-clip` 要不要裁切:會取樣鄰近像素的裁切。色彩類不裁切(同 GIMP 介面的預設;
+/// 裁切會清掉前面濾鏡畫到圖層外的像素),本來就要畫到圖層外的樣式類也不裁切。只看濾鏡、不看參數值,介面的
+/// 勾選框預設才穩定。
+pub(crate) fn clips_by_default(registry: &ProcedureRegistry, procedure: &str) -> bool {
+    !matches!(procedure, "gimp:drop-shadow" | "gimp:bevel-emboss" | "gimp:satin" | "gimp:pattern-stroke")
+        && registry.get(procedure).and_then(|p| p.tile_margin(&Default::default())).is_some_and(|m| m > 0)
+}
+
 /// 濾鏡結果整個取代輸入(沒有遮罩、不透明度 100%、取代模式)。
 fn replaces(e: &gimp_engine::EffectInfo) -> bool {
     e.mask.is_none() && e.opacity >= 1.0 && e.mode.is_none()
@@ -991,12 +999,9 @@ fn replaces(e: &gimp_engine::EffectInfo) -> bool {
 
 /// 每個濾鏡執行時緩衝區往圖層外長多少像素,以及整串做完剩多少。逐個濾鏡裁切(`gimpdrawablefilter.c`,
 /// GPL-3.0-or-later):不裁切的濾鏡往外長它的取樣半徑,之後的濾鏡看得到那些像素;裁切的濾鏡把自己的輸出裁回圖層,
-/// 不透明度 100%、取代模式時圖層外就此清空(`gimpoperationreplace.c`),否則圖層外留著先前的結果。
+/// 不透明度 100%、取代模式時圖層外就此清空(`gimpoperationreplace.c`),否則圖層外留著先前的結果。逐像素的濾鏡也一樣。
 /// 有圖層遮罩時一律不長(遮罩是圖層大小)。濾鏡遮罩以外的像素不受那個濾鏡影響(圖層外是 0),所以帶遮罩的濾鏡
 /// 不往外長、也不清掉圖層外。
-///
-/// 未對齊:GIMP 裡裁切的逐像素濾鏡(色彩類)同樣清掉圖層外;這裡它保留圖層外的像素,因為這類濾鏡在本程式的
-/// 預設是裁切(GIMP 介面的預設是不裁切),照做會讓下方陰影在加上色彩濾鏡時消失。
 fn effect_steps(env: &Env<'_>, layer: &Layer, effects: &[gimp_engine::EffectInfo]) -> (Vec<u32>, u32) {
     if layer.mask.is_some() {
         return (Vec::new(), 0);
@@ -1010,7 +1015,7 @@ fn effect_steps(env: &Env<'_>, layer: &Layer, effects: &[gimp_engine::EffectInfo
                 grow = grow.saturating_add(margin).min(4096);
             }
             let during = grow;
-            if e.clip && margin > 0 && replaces(e) {
+            if e.clip && replaces(e) {
                 grow = 0;
             }
             during
@@ -1164,7 +1169,7 @@ fn run_effects(work: &Work, env: &Env<'_>, mut layer: Layer, effects: &[gimp_eng
         let before = alone.state.layers[0].clone();
         let call = ProcedureCall { name: e.procedure.clone(), args: e.args.clone() };
         run_procedure(&mut alone, env, &call, Some(id), regions.get(n).copied())?;
-        if e.clip && grown > 0 && margin(env, e) > 0 {
+        if e.clip && grown > 0 {
             let layer = &mut alone.state.layers[0];
             let empty = vec![0; layer.bpp];
             crate::crop::fill_outside(layer, Rect::new(grown as i32, grown as i32, size.w, size.h), &empty);
@@ -1175,7 +1180,7 @@ fn run_effects(work: &Work, env: &Env<'_>, mut layer: Layer, effects: &[gimp_eng
     }
     // 最後一個是整層清掉外面的裁切濾鏡時,緩衝區縮回圖層大小。
     if let Some((&last, e)) = steps.last().zip(effects.last())
-        && e.clip && margin(env, e) > 0 && replaces(e)
+        && e.clip && replaces(e)
     {
         regrow(&mut alone.state.layers[0], size, last, 0);
     }

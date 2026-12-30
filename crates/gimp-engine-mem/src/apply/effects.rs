@@ -26,8 +26,8 @@ pub(super) fn apply(work: &mut Work, cmd: Command, env: &Env<'_>, out: &mut Comm
             // 對話框的 Blending Options:`filter-opacity`(0..100)與 `filter-mode`(`BlendMode::LIST` 的序號)是
             // 效果本身的屬性,不是濾鏡參數。
             let (opacity, mode) = filter_blend(&filter);
-            // `filter-clip` = 0:輸出可超出圖層(對話框的 Clip to layer);沒給就裁切。
-            let clip = filter_clip(&filter.args).unwrap_or(true);
+            // `filter-clip` = 0:輸出可超出圖層(對話框的 Clip to layer);沒給就看濾鏡種類。
+            let clip = filter_clip(&filter.args).unwrap_or_else(|| clips_by_default(env.registry, &filter.name));
             let args = filter.args.into_iter().filter(|(k, _)| !matches!(k.as_str(), "layer" | "filter-opacity" | "filter-mode" | "filter-clip")).collect();
             // 有選取範圍時,它就是這個濾鏡的遮罩(`gimp_drawable_filter` 的 mask)。
             let mask = selection.and_then(|s| {

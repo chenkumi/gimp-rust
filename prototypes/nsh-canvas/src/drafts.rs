@@ -282,8 +282,8 @@ impl DialogSpec {
             }
         }
         let clip = color_value(self.filter, "filter-clip", clip_default(self.proc));
-        // 沒給就是裁切;編輯堆疊裡的濾鏡時一律送出,才能改回裁切。
-        if clip != 1.0 || global::<EffectEdit>().get_untracked().0.is_some() {
+        // 沒給就用引擎的預設;編輯堆疊裡的濾鏡時一律送出,才能改回預設。
+        if clip != clip_default(self.proc) || global::<EffectEdit>().get_untracked().0.is_some() {
             args.push(("filter-clip", clip));
         }
         args

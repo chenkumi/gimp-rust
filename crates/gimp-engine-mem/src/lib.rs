@@ -584,6 +584,11 @@ impl Default for MemEngine {
 }
 
 impl MemEngine {
+    /// 濾鏡沒指定 `filter-clip` 時裁不裁切。
+    pub fn clips_by_default(&self, procedure: &str) -> bool {
+        crate::apply::clips_by_default(&self.inner.registry, procedure)
+    }
+
     /// 設定背景色(GIMP 的 context 背景):沒有 Alpha 色版的圖層清除、橡皮擦與放大圖層時用它,
     /// 以及 *Remove Alpha Channel* 墊底。不屬於任何文件,不進 Undo。
     pub fn set_background(&self, color: Rgba) {

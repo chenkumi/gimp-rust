@@ -444,8 +444,8 @@ fn a_faded_clipping_base_keeps_its_coverage_for_the_layers_above() {
     assert_eq!(e2.document(d).unwrap().layers[1].flags.clip_fill, Some(0));
 }
 
-/// GIMP 3 存的檔:160×100 的圖層(位移 80,60)加不裁切的下方陰影。上面再疊一個裁切的色彩濾鏡,陰影仍在圖層外
-/// (未對齊:GIMP 裡裁切的濾鏡連色彩類也會清掉圖層外,見 `apply.rs` 的 `effect_steps`)。
+/// GIMP 3 存的檔:160×100 的圖層(位移 80,60)加不裁切的下方陰影。上面再疊一個色彩濾鏡:預設不裁切,陰影仍在圖層外;
+/// 明確指定裁切就和 GIMP 一樣清掉。
 #[test]
 fn point_filter_on_top_keeps_an_unclipped_drop_shadow() {
     let e = MemEngine::new();
@@ -461,6 +461,11 @@ fn point_filter_on_top_keeps_an_unclipped_drop_shadow() {
     let before = alpha();
     assert!(before > 100, "shadow outside the layer: {before}");
     let args = vec![("exposure".to_owned(), gimp_engine::Value::Float(2.0))];
-    e.execute(Command::AddEffect { doc, layer, filter: gimp_engine::command::ProcedureCall { name: "gimp:exposure".into(), args }, at: None }).unwrap();
+    let exposure = gimp_engine::command::ProcedureCall { name: "gimp:exposure".into(), args };
+    e.execute(Command::AddEffect { doc, layer, filter: exposure.clone(), at: None }).unwrap();
     assert_eq!(alpha(), before);
+    let mut clipped = exposure;
+    clipped.args.push(("filter-clip".to_owned(), gimp_engine::Value::Float(1.0)));
+    e.execute(Command::AddEffect { doc, layer, filter: clipped, at: None }).unwrap();
+    assert_eq!(alpha(), 0);
 }
