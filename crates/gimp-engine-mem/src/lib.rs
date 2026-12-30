@@ -171,6 +171,8 @@ mod imgxform;
 mod scale;
 mod blend;
 mod bmp_format;
+mod psd_descriptor;
+mod psd_editable;
 mod psd_export;
 mod psd_format;
 mod psd_adjustments;
@@ -1534,22 +1536,24 @@ impl Inner {
                         (core.state().clone(), Arc::new(info))
                     }
                 };
-                // PSD / PSB 放不下非破壞性濾鏡:圖層換成烘好的那一份;合併影像仍由原狀態算。
+                // PSD / PSB 放不下任意的非破壞性濾鏡:圖層換成烘好(或可編輯表示)的那一份;合併影像仍由原狀態算。
                 let psd = matches!(fmt.name(), "psd" | "psb");
-                let layers = if psd { std::borrow::Cow::Owned(psd_export::baked(&st)) } else { std::borrow::Cow::Borrowed(&*st) };
+                let option = |name: &str| options.iter().any(|(k, v)| k == name && *v == gimp_engine::Value::Bool(true));
+                let plan = if psd { Some(psd_export::plan(&st, option("editable-filters"), option("cmyk"), &|st, l| smart_source(&*fmt, st, &info, l))?) } else { None };
                 let mut info = info;
-                if psd {
-                    Arc::make_mut(&mut info).layers = layers.layer_tree();
+                if let Some(plan) = &plan {
+                    Arc::make_mut(&mut info).layers = plan.layers.clone();
                 }
+                let layers = plan.as_ref().map_or(&*st, |p| &p.state);
                 check_size_fits(&info)?;
-                let read_mask = |id: LayerId| -> Result<Option<PixelBuffer>> { Ok(layers.layer(id).and_then(layermask::pixels)) };
+                let read_mask = |id: LayerId| -> Result<Option<PixelBuffer>> { Ok(plan.as_ref().and_then(|p| p.masks.get(&id).cloned()).or_else(|| layers.layer(id).and_then(layermask::pixels))) };
                 let read_channel = |id: gimp_engine::ChannelId| -> Result<PixelBuffer> { st.channels.iter().find(|c| c.id == id).map(|c| channel::pixels(st.size, c)).ok_or_else(|| EngineError::NotAllowed("the channel does not exist".into())) };
                 let read_layer = |layer: Option<LayerId>| -> Result<PixelBuffer> {
                     match layer {
                         None => Ok(flatten(&st)),
                         Some(id) => {
                             let l = layers.layer(id).ok_or(EngineError::LayerNotFound(doc, id))?;
-                            let pixels = layer_pixels(&group_or_layer(&layers, l));
+                            let pixels = layer_pixels(&group_or_layer(layers, l));
                             Ok(if psd && st.light().raw() { psd_export::encode_linear(pixels) } else { pixels })
                         }
                     }
@@ -1564,7 +1568,8 @@ impl Inner {
                     }
                 }
                 // `include-exif` / `include-xmp` / `include-iptc`(名稱照 `GimpExportProcedure`,預設都帶出)。
-                let extra = layermask::with_vector_links(&st, metadata::included(&st.extra, &args));
+                let mut extra = layermask::with_vector_links(&st, metadata::included(&st.extra, &args));
+                extra.extend(plan.as_ref().map(|p| p.extra.clone()).unwrap_or_default());
                 // `include-comment` / `include-color-profile`:關掉時寫檔的那一份文件資訊沒有它們。
                 let off = |name: &str| matches!(args.get(name), Some(gimp_engine::Value::Bool(false)));
                 if off("include-comment") || off("include-color-profile") {
@@ -1933,6 +1938,26 @@ fn check_size_fits(info: &gimp_engine::model::DocumentInfo) -> Result<()> {
         return Err(EngineError::InvalidArgument { name: "size".into(), reason: "the image or a layer is too large to save or export".into() });
     }
     Ok(())
+}
+
+/// 智慧型物件內嵌的來源:只有一個圖層(套濾鏡前的像素)的 PSD,帶原文件的描述檔與解析度。
+fn smart_source(fmt: &dyn FileFormat, st: &State, info: &gimp_engine::DocumentInfo, l: &Layer) -> Result<Vec<u8>> {
+    let pixels = layer_pixels(l);
+    let pixels = if st.light().raw() { psd_export::encode_linear(pixels) } else { pixels };
+    let mut one = st.layer_tree().into_iter().next().ok_or_else(|| EngineError::NotAllowed("the image has no layer".into()))?;
+    (one.id, one.name, one.kind, one.offset, one.size) = (l.id, l.name.clone(), gimp_engine::LayerKind::Raster, gimp_engine::Point { x: 0, y: 0 }, l.size);
+    (one.visible, one.opacity, one.blend, one.has_alpha, one.has_mask) = (true, 1.0, gimp_engine::BlendMode::Normal, l.has_alpha, false);
+    one.flags = Default::default();
+    one.children.clear();
+    one.effects.clear();
+    let mut info = info.clone();
+    (info.size, info.layers, info.paths) = (l.size, vec![one], Vec::new());
+    let read_layer = |_: Option<LayerId>| -> Result<PixelBuffer> { Ok(pixels.clone()) };
+    let read_mask = |_: LayerId| -> Result<Option<PixelBuffer>> { Ok(None) };
+    let read_channel = |_: gimp_engine::ChannelId| -> Result<PixelBuffer> { Err(EngineError::NotAllowed("the channel does not exist".into())) };
+    let mut out = Vec::new();
+    fmt.save(&SaveInput { info: &info, read_layer: &read_layer, read_mask: &read_mask, read_channel: &read_channel, extra: &[] }, &mut out, &Default::default())?;
+    Ok(out)
 }
 
 /// 存檔時圖層的像素:群組存它子層合成的結果(其他軟體當作圖層讀時看得到),其餘原樣。

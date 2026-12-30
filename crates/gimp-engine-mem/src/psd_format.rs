@@ -14,7 +14,7 @@
 //! - 文字與圖層樣式見 `psd_layerdata.rs`,調整圖層見 `psd_adjustments.rs`(不支援的種類略過);
 //! - 向量圖層與智慧型物件只取點陣內容(`gimp-master` 的 `get_vector_layer`、`get_linked_layer` 未移植);
 //! - 填色不透明度只做一部分情況(見 `docs/psd-gaps.md`);儲存的色版只有多色版模式會讀;
-//! - 匯出寫路徑與剪裁路徑,圖層濾鏡烘進像素(`psd_export.rs`),不寫參考線與色版;混合模式表沒列的(Grain
+//! - 匯出寫路徑與剪裁路徑,圖層濾鏡烘進像素,選項 `editable-filters` 可改寫成可編輯資料(`psd_export.rs`),不寫參考線與色版;混合模式表沒列的(Grain
 //!   extract / merge、Erase 類)寫成 Normal。匯出的其他缺口見 `docs/psd-support-report.md`。
 
 use std::io::{Read, Write};
@@ -26,6 +26,7 @@ use gimp_engine::{AlphaMode, BlendSpace, ColorModel, BlendMode, EngineError, Fil
 
 use crate::colormgmt::cmyk_to_srgb;
 use crate::psd_adjustments;
+use crate::psd_export::{LayerData, GLOBAL_KEY, LAYER_KEY};
 use crate::psd_layerdata as layerdata;
 use crate::psd_patterns::{self, Pattern};
 use crate::raster_formats::{err, read_all, single_layer};
@@ -103,6 +104,11 @@ const MODES: &[(BlendMode, &[u8; 4])] = &[
 
 fn mode_from(key: &[u8]) -> BlendMode {
     MODES.iter().find(|m| m.1.eq_ignore_ascii_case(key)).map_or(BlendMode::Normal, |m| m.0)
+}
+
+/// 寫得出對應模式(不會退回 Normal)。
+pub(crate) fn writes_mode(mode: BlendMode) -> bool {
+    MODES.iter().any(|m| m.0 == mode)
 }
 
 fn mode_key(mode: BlendMode) -> &'static [u8; 4] {
@@ -826,7 +832,9 @@ fn adjust_below(level: &mut Vec<LoadedLayer>, adjustment: &LoadedLayer, procedur
     if rec.clipping {
         if let Some(base) = level.last_mut() {
             effect.mask = bounds(base).and_then(|area| crop_mask(adjustment, area, outside));
-            base.effects.push(effect);
+            // Photoshop 的圖層樣式畫在剪裁的調整圖層之上:排在樣式轉成的濾鏡之前。
+            let at = base.effects.iter().position(|e| !ADJUSTMENTS.contains(&e.procedure.as_str())).unwrap_or(base.effects.len());
+            base.effects.insert(at, effect);
         }
         return;
     }
@@ -883,7 +891,7 @@ fn crop_mask(adjustment: &LoadedLayer, area: Rect, outside: u8) -> Option<PixelB
 }
 
 /// `psd_adjustments::filter` 會給出的程序。
-const ADJUSTMENTS: [&str; 9] = ["gimp:levels", "gimp:posterize", "gimp:threshold", "gimp:curves", "gimp:exposure", "gimp:hue-saturation", "gimp:color-balance", "gimp:psd-channel-mixer", "gimp:gradient-map"];
+const ADJUSTMENTS: [&str; 10] = ["gimp:colorize", "gimp:levels", "gimp:posterize", "gimp:threshold", "gimp:curves", "gimp:exposure", "gimp:hue-saturation", "gimp:color-balance", "gimp:psd-channel-mixer", "gimp:gradient-map"];
 
 /// 只有覆蓋類樣式的一般圖層,在填色不透明度或混合模式讓「先混圖層、再疊覆蓋」和濾鏡的結果不同時拆開。圖樣覆蓋沒有對應的
 /// 濾鏡,只要可以拆就拆(另有陰影也行,陰影留在原圖層)。其他樣式要看原形狀,和剪裁中的圖層一樣維持濾鏡。
@@ -1458,14 +1466,18 @@ impl Writer<'_> {
     }
 
     #[allow(clippy::too_many_arguments)]
-    fn record(&mut self, name: &str, rect: (Point, Size), planes: Vec<(i16, Vec<u8>)>, mask: Option<(Vec<u8>, bool)>, mode: BlendMode, opacity: f32, visible: bool, section: Option<u32>, clip: bool) {
+    fn record(&mut self, name: &str, rect: (Point, Size), planes: Vec<(i16, Vec<u8>)>, mask: Option<(Vec<u8>, bool)>, mode: BlendMode, opacity: f32, visible: bool, section: Option<u32>, clip: bool, own: &LayerData) {
         let (at, size) = rect;
         let r = &mut self.records;
         let edges = [at.y, at.x, at.y + size.h as i32, at.x + size.w as i32];
         for v in edges {
             r.extend_from_slice(&v.to_be_bytes());
         }
-        let row = size.w as usize * if self.deep { 2 } else { 1 };
+        let sample = if self.deep { 2 } else { 1 };
+        let row = size.w as usize * sample;
+        // 調整圖層本身沒有像素,遮罩另有範圍(沒有遮罩時是空的)。
+        let mask_edges = if own.adjustment { [own.mask.y, own.mask.x, own.mask.y + own.mask.h as i32, own.mask.x + own.mask.w as i32] } else { edges };
+        let mask_row = (mask_edges[3] - mask_edges[1]) as usize * sample;
         let mut channels = planes;
         if let Some((data, _)) = &mask {
             // 遮罩的深度跟著影像。
@@ -1474,7 +1486,7 @@ impl Writer<'_> {
         }
         r.extend_from_slice(&(channels.len() as u16).to_be_bytes());
         for (id, plane) in channels {
-            let (counts, data) = rle(&plane, row, self.psb);
+            let (counts, data) = rle(&plane, if id == -2 { mask_row } else { row }, self.psb);
             r.extend_from_slice(&id.to_be_bytes());
             push_length(r, 2 + counts.len() + data.len(), self.psb);
             self.pixels.extend_from_slice(&1u16.to_be_bytes());
@@ -1484,13 +1496,14 @@ impl Writer<'_> {
         r.extend_from_slice(b"8BIM");
         // 群組的模式寫在 `lsct`;紀錄本身的穿透寫成 Normal。
         r.extend_from_slice(if mode == BlendMode::PassThrough { b"norm" } else { mode_key(mode) });
-        r.extend_from_slice(&[(opacity.clamp(0.0, 1.0) * 255.0 + 0.5) as u8, clip as u8, 8 | if visible { 0 } else { 2 }, 0]);
+        // 16:像素資料與外觀無關(調整圖層)。
+        r.extend_from_slice(&[(opacity.clamp(0.0, 1.0) * 255.0 + 0.5) as u8, clip as u8, 8 | if visible { 0 } else { 2 } | if own.adjustment { 16 } else { 0 }, 0]);
 
         let mut extra = Vec::new();
         match &mask {
             Some((_, apply)) => {
                 extra.extend_from_slice(&20u32.to_be_bytes());
-                for v in edges {
+                for v in mask_edges {
                     extra.extend_from_slice(&v.to_be_bytes());
                 }
                 extra.extend_from_slice(&[0, if *apply { 0 } else { 2 }, 0, 0]);
@@ -1519,6 +1532,7 @@ impl Writer<'_> {
             body.extend_from_slice(mode_key(mode));
             block(b"lsct", &body);
         }
+        extra.extend_from_slice(&own.blocks);
         self.records.extend_from_slice(&(extra.len() as u32).to_be_bytes());
         self.records.extend(extra);
         self.count += 1;
@@ -1528,11 +1542,18 @@ impl Writer<'_> {
     fn layers(&mut self, layers: &[LayerInfo]) -> Result<()> {
         for l in layers.iter().rev().filter(|l| !l.floating) {
             let mask = if l.has_mask { (self.input.read_mask)(l.id)?.map(|m| (crate::layermask::gray8(&m), l.mask_apply)) } else { None };
+            let key = format!("{LAYER_KEY}{}", l.id.0);
+            let own = self.input.extra.iter().find(|e| e.key == key).and_then(|e| LayerData::unpack(&e.data)).unwrap_or_default();
+            if own.adjustment {
+                let planes = self.planes(&[], true);
+                self.record(&l.name, (Point { x: 0, y: 0 }, Size { w: 0, h: 0 }), planes, mask, l.blend, l.opacity, l.visible, None, l.flags.clip_to_backdrop, &own);
+                continue;
+            }
             if l.kind == LayerKind::Group {
                 let empty = (Point { x: 0, y: 0 }, Size { w: 0, h: 0 });
                 let none = |w: &Self| w.planes(&[], true);
                 let planes = none(self);
-                self.record("</Layer group>", empty, planes, None, BlendMode::Normal, 1.0, true, Some(3), false);
+                self.record("</Layer group>", empty, planes, None, BlendMode::Normal, 1.0, true, Some(3), false, &LayerData::default());
                 self.layers(&l.children)?;
                 let planes = none(self);
                 let rect = if mask.is_some() { (l.offset, l.size) } else { empty };
@@ -1543,12 +1564,12 @@ impl Writer<'_> {
                 } else {
                     planes
                 };
-                self.record(&l.name, rect, planes, mask, l.blend, l.opacity, l.visible, Some(1), l.flags.clip_to_backdrop);
+                self.record(&l.name, rect, planes, mask, l.blend, l.opacity, l.visible, Some(1), l.flags.clip_to_backdrop, &own);
             } else {
                 let pixels = (self.input.read_layer)(Some(l.id))?;
                 let size = pixels.size;
                 let planes = self.planes(&integer_rgba(pixels)?, l.has_alpha);
-                self.record(&l.name, (l.offset, size), planes, mask, l.blend, l.opacity, l.visible, None, l.flags.clip_to_backdrop);
+                self.record(&l.name, (l.offset, size), planes, mask, l.blend, l.opacity, l.visible, None, l.flags.clip_to_backdrop, &own);
             }
         }
         Ok(())
@@ -1712,10 +1733,18 @@ fn save(input: &SaveInput<'_>, psb: bool, options: &Args) -> Result<Vec<u8>> {
     layer_info.extend(w.pixels);
     layer_info.resize(layer_info.len().next_multiple_of(2), 0);
     // 區段 = 圖層資訊的長度欄、內容,加上 4 位元組的全域遮罩長度。
-    push_length(&mut out, layer_info.len() + if psb { 8 } else { 4 } + 4, psb);
+    // 全域區塊:智慧型物件內嵌的檔案。
+    let mut global = Vec::new();
+    if let Some(linked) = input.extra.iter().find(|e| e.key == GLOBAL_KEY) {
+        global.extend_from_slice(b"8BIMlnk2");
+        push_length(&mut global, linked.data.len(), psb);
+        global.extend_from_slice(&linked.data);
+    }
+    push_length(&mut out, layer_info.len() + if psb { 8 } else { 4 } + 4 + global.len(), psb);
     push_length(&mut out, layer_info.len(), psb);
     out.extend(layer_info);
     be32(&mut out, 0);
+    out.extend(global);
 
     out.extend_from_slice(&1u16.to_be_bytes());
     let row = size.w as usize * s;

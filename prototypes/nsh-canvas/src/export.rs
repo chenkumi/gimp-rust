@@ -109,6 +109,7 @@ pub(super) struct ExportChoices {
     pub(super) optimize: bool,
     pub(super) subsampling: &'static str,
     pub(super) cmyk: bool,
+    pub(super) editable_filters: bool,
     pub(super) interlace: bool,
     /// Empty = the format GIMP picks for the image (24 or 32 bits).
     pub(super) rgb_format: &'static str,
@@ -152,7 +153,7 @@ pub(super) struct ExportChoices {
 
 impl Default for ExportChoices {
     fn default() -> Self {
-        ExportChoices { quality: 90.0, lossless: false, animation: false, forever: true, delay: 100.0, dispose: "unspecified", force_delay: false, force_dispose: false, compression: "none", bigtiff: false, progressive: true, optimize: true, subsampling: "sub-sampling-1x1", cmyk: false, interlace: false, rgb_format: "", rle: false, color_space: true, exif: true, xmp: true, iptc: true, comment: true, profile: true, png_level: 9.0, bkgd: true, phys: true, time: true, keep_transparent: false, optimize_palette: false, png_format: "auto", smoothing: 0.0, use_restart: false, restart: 16.0, save_layers: true, crop_layers: true, tiff_transparent: true, repeats: 0.0, preset: "default", alpha_quality: 100.0, sharp_yuv: false, minimize: true, keyframe: 50.0, webp_delay: 200.0, dds_compression: "none", mipmaps: false, layers_as_pages: false, reverse_order: false, ignore_hidden: true, apply_masks: true, fill_background: true, heif_quality: 50.0 }
+        ExportChoices { quality: 90.0, lossless: false, animation: false, forever: true, delay: 100.0, dispose: "unspecified", force_delay: false, force_dispose: false, compression: "none", bigtiff: false, progressive: true, optimize: true, subsampling: "sub-sampling-1x1", cmyk: false, editable_filters: false, interlace: false, rgb_format: "", rle: false, color_space: true, exif: true, xmp: true, iptc: true, comment: true, profile: true, png_level: 9.0, bkgd: true, phys: true, time: true, keep_transparent: false, optimize_palette: false, png_format: "auto", smoothing: 0.0, use_restart: false, restart: 16.0, save_layers: true, crop_layers: true, tiff_transparent: true, repeats: 0.0, preset: "default", alpha_quality: 100.0, sharp_yuv: false, minimize: true, keyframe: 50.0, webp_delay: 200.0, dds_compression: "none", mipmaps: false, layers_as_pages: false, reverse_order: false, ignore_hidden: true, apply_masks: true, fill_background: true, heif_quality: 50.0 }
     }
 }
 
@@ -186,7 +187,7 @@ macro_rules! export_fields {
 /// 文字選項可能的值。
 pub(super) const EXPORT_WORDS: [&str; 41] = ["", "unspecified", "combine", "replace", "none", "lzw", "packbits", "adobe_deflate", "jpeg", "ccittfax3", "ccittfax4", "sub-sampling-1x1", "sub-sampling-2x1", "sub-sampling-1x2", "sub-sampling-2x2", "rgb-565", "rgba-5551", "rgb-555", "rgb-888", "rgba-8888", "rgbx-8888", "auto", "rgb8", "gray8", "rgba8", "graya8", "rgb16", "gray16", "rgba16", "graya16", "default", "picture", "photo", "drawing", "icon", "text", "bc1", "bc2", "bc3", "bc4", "bc5"];
 
-export_fields!(quality: value, lossless: value, animation: value, forever: value, delay: value, dispose: choice, force_delay: value, force_dispose: value, compression: choice, bigtiff: value, progressive: value, optimize: value, subsampling: choice, cmyk: value, interlace: value, rgb_format: choice, rle: value, color_space: value, exif: value, xmp: value, iptc: value, comment: value, profile: value, png_level: value, bkgd: value, phys: value, time: value, keep_transparent: value, optimize_palette: value, png_format: choice, smoothing: value, use_restart: value, restart: value, save_layers: value, crop_layers: value, tiff_transparent: value, repeats: value, preset: choice, alpha_quality: value, sharp_yuv: value, minimize: value, keyframe: value, webp_delay: value, dds_compression: choice, mipmaps: value, layers_as_pages: value, reverse_order: value, ignore_hidden: value, apply_masks: value, fill_background: value, heif_quality: value);
+export_fields!(quality: value, lossless: value, animation: value, forever: value, delay: value, dispose: choice, force_delay: value, force_dispose: value, compression: choice, bigtiff: value, progressive: value, optimize: value, subsampling: choice, cmyk: value, editable_filters: value, interlace: value, rgb_format: choice, rle: value, color_space: value, exif: value, xmp: value, iptc: value, comment: value, profile: value, png_level: value, bkgd: value, phys: value, time: value, keep_transparent: value, optimize_palette: value, png_format: choice, smoothing: value, use_restart: value, restart: value, save_layers: value, crop_layers: value, tiff_transparent: value, repeats: value, preset: choice, alpha_quality: value, sharp_yuv: value, minimize: value, keyframe: value, webp_delay: value, dds_compression: choice, mipmaps: value, layers_as_pages: value, reverse_order: value, ignore_hidden: value, apply_masks: value, fill_background: value, heif_quality: value);
 
 impl ExportChoices {
     pub(super) fn metadata(&self) -> Vec<(String, gimp_engine::Value)> {
@@ -231,7 +232,7 @@ impl ExportChoices {
                 ("force-delay", V::Bool(self.force_delay)),
             ],
             ExportKind::Tiff => vec![("compression", V::String(self.compression.into())), ("bigtiff", V::Bool(self.bigtiff)), ("cmyk", V::Bool(self.cmyk)), ("save-layers", V::Bool(self.save_layers)), ("crop-layers", V::Bool(self.crop_layers)), ("save-transparent-pixels", V::Bool(self.tiff_transparent))],
-            ExportKind::Psd => vec![("cmyk", V::Bool(self.cmyk))],
+            ExportKind::Psd => vec![("cmyk", V::Bool(self.cmyk)), ("editable-filters", V::Bool(self.editable_filters))],
             ExportKind::Heif => vec![("quality", V::Float(self.heif_quality))],
             ExportKind::Pdf => vec![("layers-as-pages", V::Bool(self.layers_as_pages)), ("reverse-order", V::Bool(self.reverse_order)), ("ignore-hidden", V::Bool(self.ignore_hidden)), ("apply-masks", V::Bool(self.apply_masks)), ("fill-background-color", V::Bool(self.fill_background))],
             ExportKind::Dds => vec![("compression-format", V::String(self.dds_compression.into())), ("mipmaps", V::String(if self.mipmaps { "generate" } else { "none" }.into()))],
@@ -366,7 +367,9 @@ pub(super) fn export_panel(kind: ExportKind) -> View {
                 .child(when(|| model().layers.len() > 1 && global::<ExportChoices>().get().save_layers, || export_switch("Crop layers", |c| c.crop_layers, |c| c.crop_layers = !c.crop_layers)))
                 .child(export_switch("Save color values from transparent pixels", |c| c.tiff_transparent, |c| c.tiff_transparent = !c.tiff_transparent))
         }
-        ExportKind::Psd => p.child(export_switch("CMYK", |c| c.cmyk, |c| c.cmyk = !c.cmyk)),
+        ExportKind::Psd => p
+            .child(export_switch("CMYK", |c| c.cmyk, |c| c.cmyk = !c.cmyk))
+            .child(export_switch("Keep filters editable", |c| c.editable_filters, |c| c.editable_filters = !c.editable_filters)),
         ExportKind::Heif => p.child(value_field("Quality", "", || global::<ExportChoices>().get().heif_quality, (0.0, 100.0), 100.0, |heif_quality| {
             global::<ExportChoices>().set(ExportChoices { heif_quality, ..global::<ExportChoices>().get_untracked() })
         })),
