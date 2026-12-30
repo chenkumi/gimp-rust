@@ -366,9 +366,11 @@ fn pow_signed(v: f32, e: f32) -> f32 {
 fn high_pass(args: &Args) -> TileFn {
     let sigma = arg(args, "std-dev", 4.0).max(0.0);
     let contrast = arg(args, "contrast", 1.0) as f32;
+    let encoded = crate::args::perceptual(args);
     let whole = std::sync::OnceLock::new();
     Box::new(move |win, out| {
-        let blurred: &Vec<[f32; 4]> = whole.get_or_init(|| super::layer_blur(win, sigma as f32));
+        // `perceptual` 只改模糊用的空間;疊合與之後的 gamma 照舊。
+        let blurred: &Vec<[f32; 4]> = whole.get_or_init(|| if encoded { super::encoded_blur(win, sigma as f32) } else { super::layer_blur(win, sigma as f32) });
         let mut v = Vec::with_capacity((out.w * out.h) as usize);
         for i in 0..(out.w * out.h) as usize {
             let (x, y) = (out.x + (i % out.w as usize) as i32, out.y + (i / out.w as usize) as i32);
@@ -1482,7 +1484,7 @@ pub(super) fn procs() -> Vec<NbhdProc> {
             build: noise_cie_lch,
         },
         NbhdProc {
-            info: info("gimp:high-pass", &["Enhance", "High Pass"], vec![float_param("std-dev", "Standard deviation", 4.0, (0.0, 200.0)), float_param("contrast", "Contrast", 1.0, (0.0, 5.0))]),
+            info: info("gimp:high-pass", &["Enhance", "High Pass"], vec![float_param("std-dev", "Standard deviation", 4.0, (0.0, 200.0)), float_param("contrast", "Contrast", 1.0, (0.0, 5.0)), bool_param("perceptual", "Blur in perceptual space", false)]),
             margin: |_| super::WHOLE_LAYER,
             space: |_| Space::Linear,
             build: high_pass,

@@ -137,6 +137,14 @@ fn layer_blur(win: &Win, sigma: f32) -> Vec<[f32; 4]> {
     plane
 }
 
+/// 在編碼值上做的 [`layer_blur`],結果換回線性(同樣是預乘)。
+fn encoded_blur(win: &Win, sigma: f32) -> Vec<[f32; 4]> {
+    use crate::colorprocs::{eotf, oetf};
+    let mut plane: Vec<[f32; 4]> = win.px.iter().map(|&p| premultiply([oetf(p[0]), oetf(p[1]), oetf(p[2]), p[3]])).collect();
+    gblur::blur(&mut plane, win.rect.w as usize, win.rect.h as usize, sigma, sigma);
+    plane.into_iter().map(unpremultiply).map(|p| premultiply([eotf(p[0]), eotf(p[1]), eotf(p[2]), p[3]])).collect()
+}
+
 /// 對輸出矩形(圖層座標)算出每個像素,列優先。
 type TileFn = Box<dyn Fn(&Win, Rect) -> Vec<[f32; 4]> + Send + Sync>;
 
@@ -153,6 +161,11 @@ fn pixelwise(f: impl Fn(&Win, i32, i32) -> [f32; 4] + Send + Sync + 'static) -> 
     })
 }
 
+
+/// 模糊類的運算空間。
+fn blur_space(args: &Args) -> Space {
+    if crate::args::perceptual(args) { Space::NonLinear } else { Space::Linear }
+}
 
 struct NbhdProc {
     info: ProcedureInfo,
@@ -418,14 +431,14 @@ pub fn register(r: &mut gimp_engine::ProcedureRegistry) {
             info: info(
                 "gimp:motion-blur-linear",
                 &["Blur", "Linear Motion Blur"],
-                vec![float_param("length", "Length", 10.0, (0.0, 1000.0)), float_param("angle", "Angle", 0.0, (-180.0, 180.0))],
+                vec![float_param("length", "Length", 10.0, (0.0, 1000.0)), float_param("angle", "Angle", 0.0, (-180.0, 180.0)), bool_param("perceptual", "Blur in perceptual space", false)],
             ),
             margin: |a| {
                 let theta = arg(a, "angle", 0.0).to_radians();
                 let length = arg(a, "length", 10.0);
                 ((0.5 * (length * theta.cos()).abs()).ceil().max((0.5 * (length * theta.sin()).abs()).ceil())) as u32 + 1
             },
-            space: |_| Space::Linear,
+            space: blur_space,
             build: motion_blur_linear,
         },
         NbhdProc {
@@ -434,15 +447,16 @@ pub fn register(r: &mut gimp_engine::ProcedureRegistry) {
                 float_param("std-dev-y", "Size Y", 1.5, (0.0, 200.0)),
                 int_param("filter", "Filter", 0, (0.0, 2.0)),
                 int_param("abyss-policy", "Abyss policy", 1, (0.0, 3.0)),
+                bool_param("perceptual", "Blur in perceptual space", false),
             ]),
             margin: |_| WHOLE_LAYER,
-            space: |_| Space::Linear,
+            space: blur_space,
             build: gaussian_blur,
         },
         NbhdProc {
-            info: info("gimp:unsharp-mask", &["Enhance", "Unsharp Mask"], vec![float_param("std-dev", "Radius", 3.0, (0.0, 1500.0)), float_param("scale", "Amount", 0.5, (0.0, 300.0)), float_param("threshold", "Threshold", 0.0, (0.0, 1.0))]),
+            info: info("gimp:unsharp-mask", &["Enhance", "Unsharp Mask"], vec![float_param("std-dev", "Radius", 3.0, (0.0, 1500.0)), float_param("scale", "Amount", 0.5, (0.0, 300.0)), float_param("threshold", "Threshold", 0.0, (0.0, 1.0)), bool_param("perceptual", "Blur in perceptual space", false)]),
             margin: |_| WHOLE_LAYER,
-            space: |_| Space::Linear,
+            space: blur_space,
             build: unsharp_mask,
         },
         NbhdProc {
@@ -728,6 +742,7 @@ fn gaussian_blur(args: &Args) -> TileFn {
 
 /// `unsharp-mask.c`:`in + (in − blur) · scale`(線性 RGB,alpha 取原圖),blur 是預乘高斯(clamp 邊界)再還原。
 fn unsharp_mask(args: &Args) -> TileFn {
+    let encoded = crate::args::perceptual(args);
     let sigma = arg(args, "std-dev", 3.0).max(0.0) as f32;
     let scale = arg(args, "scale", 0.5) as f32;
     let threshold = arg(args, "threshold", 0.0) as f32;
@@ -748,7 +763,9 @@ fn unsharp_mask(args: &Args) -> TileFn {
                     let b = unpremultiply(b);
                     let d: [f32; 3] = std::array::from_fn(|c| (p[c] - b[c]).abs() * 2.0);
                     let luma = 0.222_488_4 * d[0] + 0.716_903_7 * d[1] + 0.060_607_91 * d[2];
-                    let v = if crate::fcomp::encode(luma) >= threshold { 1.0 } else { 0.0 };
+                    // 在編碼值上算時差值已經是編碼過的。
+                    let luma = if encoded { luma } else { crate::fcomp::encode(luma) };
+                    let v = if luma >= threshold { 1.0 } else { 0.0 };
                     [v, v, v, 1.0]
                 })
                 .collect();

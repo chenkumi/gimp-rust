@@ -33,6 +33,8 @@ impl Filter for FastBlur {
                 param("std-dev-y", "Size Y", Value::Number(1.5), (0.0, 200.0)),
                 param("filter", "Filter", Value::Integer(0), (0.0, 2.0)),
                 param("abyss-policy", "Abyss policy", Value::Integer(1), (0.0, 3.0)),
+                // 宿主依它決定給線性值或編碼值,這裡不用讀。
+                Param { name: "perceptual".into(), label: "Blur in perceptual space".into(), default: Value::Flag(false), range: None },
             ],
             linear: true,
             pointwise: false,

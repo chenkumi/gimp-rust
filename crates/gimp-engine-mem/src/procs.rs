@@ -57,7 +57,7 @@ impl GaussianBlur {
                     ty: ParamType::Float,
                     default: Some(Value::Float(5.0)),
                     range: Some((0.0, 200.0)),
-                }],
+                }, ParamSpec { name: "perceptual".into(), label: "Blur in perceptual space".into(), ty: ParamType::Bool, default: Some(Value::Bool(false)), range: None }],
                 true,
             ),
         }
@@ -106,8 +106,10 @@ impl Procedure for GaussianBlur {
         if br == 0 {
             return Ok(vec![]);
         }
-        // 模糊永遠在線性光下算(GEGL `RaGaBaA float`);儲存是線性值時解碼是恆等。
-        let light = crate::linear::Light::of(gimp_engine::BlendSpace::Linear, cx.image.layer_color_space(layer)?.transfer);
+        // 模糊預設在線性光下算(GEGL `RaGaBaA float`),`perceptual` 時在編碼值上算;儲存已經是目標空間時解碼是恆等。
+        let transfer = cx.image.layer_color_space(layer)?.transfer;
+        let perceptual = crate::args::perceptual(args);
+        let light = crate::linear::Light::of(gimp_engine::BlendSpace::Linear, transfer);
         let bounds = cx.image.layer_rect(layer)?;
         let target = cx.region.map_or(bounds, |r| intersect(r, bounds));
         let tile = cx.image.tile_size() as i32;
@@ -156,7 +158,10 @@ impl Procedure for GaussianBlur {
                                 if cancelled() {
                                     return None;
                                 }
-                                let blurred = blur_premultiplied(input, br, light);
+                                // 儲存是編碼值時用恆等的表就是在編碼值上算;儲存是線性值時另外換算。
+                                let encode = perceptual && (light.raw() || input.format == gimp_engine::PixelFormat::RGBA_F32);
+                                let light = if perceptual && !encode { crate::linear::Light::Raw } else { light };
+                                let blurred = blur_premultiplied(input, br, light, encode);
                                 let (ox, oy) = ((tile_rect.x - input_rect.x) as u32, (tile_rect.y - input_rect.y) as u32);
                                 let out = crop(&blurred, ox, oy, tile_rect.w, tile_rect.h);
                                 let n = done.fetch_add(1, std::sync::atomic::Ordering::Relaxed) + 1;
@@ -194,7 +199,8 @@ fn crop(src: &PixelBuffer, x: u32, y: u32, w: u32, h: u32) -> PixelBuffer {
 ///
 /// 色彩空間依 GEGL `operations/common/gblur-1d.c` 的 `prepare`(`RaGaBaA float`,不看文件的 `BlendSpace`)。
 /// 模糊核心本身未對齊:GEGL 是高斯(FIR / IIR,參數為 std-dev),這裡是三次方框近似。
-fn blur_premultiplied(src: &PixelBuffer, br: usize, light: crate::linear::Light) -> PixelBuffer {
+/// `encode`:儲存是線性值而要在編碼值上模糊。
+fn blur_premultiplied(src: &PixelBuffer, br: usize, light: crate::linear::Light, encode: bool) -> PixelBuffer {
     let (w, h) = (src.size.w as usize, src.size.h as usize);
     let mut f: Vec<f32> = Vec::with_capacity(w * h * 4);
     let (dec, enc) = (linear::decode_table(light), linear::encode_table(light));
@@ -221,10 +227,27 @@ fn blur_premultiplied(src: &PixelBuffer, br: usize, light: crate::linear::Light)
             f.extend_from_slice(&[dec[p[0] as usize] * a, dec[p[1] as usize] * a, dec[p[2] as usize] * a, p[3] as f32]);
         }
     }
+    // 預乘值換曲線:先除掉 alpha。
+    let convert = |f: &mut [f32], curve: fn(f32) -> f32| {
+        for p in f.chunks_exact_mut(4) {
+            let a = p[3] / amax;
+            if a > 1e-6 {
+                for v in &mut p[..3] {
+                    *v = curve(*v / a) * a;
+                }
+            }
+        }
+    };
+    if encode {
+        convert(&mut f, crate::colorprocs::oetf);
+    }
     let mut tmp = vec![0f32; f.len()];
     for _ in 0..3 {
         box_pass(&f, &mut tmp, w, h, br, true);
         box_pass(&tmp, &mut f, w, h, br, false);
+    }
+    if encode {
+        convert(&mut f, crate::colorprocs::eotf);
     }
     let mut data = Vec::with_capacity(w * h * if float { 16 } else if deep { 8 } else { 4 });
     for p in f.chunks_exact(4) {
@@ -502,11 +525,15 @@ mod tests {
     fn blur_averages_in_linear_light() {
         let data: Vec<u8> = (0..100).flat_map(|x| if x < 50 { [0, 0, 0, 255] } else { [255; 4] }).collect();
         let src = PixelBuffer { size: gimp_engine::Size { w: 100, h: 1 }, format: gimp_engine::PixelFormat::RGBA8, data };
-        let out = blur_premultiplied(&src, 2, crate::linear::Light::Srgb);
+        let out = blur_premultiplied(&src, 2, crate::linear::Light::Srgb, false);
         let (left, right) = (out.data[49 * 4], out.data[50 * 4]);
         let dec = linear::decode_table(crate::linear::Light::Srgb);
         assert!((dec[left as usize] + dec[right as usize] - 1.0).abs() < 0.02, "light is conserved: {left} {right}");
         assert!(left > 128, "averaging encoded values would stay below the middle: {left}");
+        // 線性儲存又要在編碼值上模糊:交界兩側的編碼值平均是一半。
+        let out = blur_premultiplied(&src, 2, crate::linear::Light::Raw, true);
+        let enc = |v: u8| crate::colorprocs::oetf(f32::from(v) / 255.0);
+        assert!((enc(out.data[49 * 4]) + enc(out.data[50 * 4]) - 1.0).abs() < 0.02, "{} {}", out.data[49 * 4], out.data[50 * 4]);
     }
 
     fn row(px: &[u8]) -> PixelBuffer {

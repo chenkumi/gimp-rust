@@ -119,6 +119,7 @@ mod plugin_host;
 mod plugin_package;
 #[cfg(feature = "wasm")]
 pub use plugin_package::{install_plugin, installed_plugins, remove_plugin, PluginPackage};
+mod param_record;
 mod plugin_record;
 pub use plugin_host::{choose_implementations, load_plugins, register_implementation, ProcessHost};
 pub use clipboard::{buffer_names, clipboard_size, delete_buffer};
@@ -1624,6 +1625,7 @@ impl Inner {
                 {
                     let mut out = std::io::BufWriter::new(std::fs::File::create(&tmp)?);
                     let extra = plugin_record::written(&st, &self.registry, layermask::with_vector_links(&st, st.extra.to_vec()));
+                    let extra = param_record::written(&st, extra);
                     let result = fmt.save(&SaveInput { info: &info, read_layer: &read_layer, read_mask: &read_mask, read_channel: &read_channel, extra: &extra }, &mut out, &options.into_iter().collect());
                     if let Err(e) = result.and_then(|_| out.flush().map_err(Into::into)) {
                         drop(out);
@@ -2234,6 +2236,7 @@ fn state_from_loaded(img: LoadedImage) -> Result<State> {
     };
     let (mut active, mut next) = (None, 1u64);
     add_loaded(&mut st, img.layers, None, &mut next, &mut active)?;
+    param_record::apply(&mut st);
     st.refresh_groups();
     st.active = active.or_else(|| st.layers.first().map(|l| l.id));
     Ok(st)

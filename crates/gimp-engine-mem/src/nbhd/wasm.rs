@@ -114,7 +114,8 @@ impl Procedure for WasmFilter {
 
     fn run(&self, cx: &mut ProcedureContext<'_>, args: &Args) -> Result<Vec<gimp_engine::Value>> {
         let margin = self.margin_of(args)?;
-        let space = if self.linear { Space::Linear } else { Space::NonLinear };
+        // 取代內建模糊的外掛:`perceptual` 由宿主換運算空間,外掛只要收下參數。
+        let space = if self.linear && !crate::args::perceptual(args) { Space::Linear } else { Space::NonLinear };
         // 分塊運算不能回傳錯誤:記下第一個,之後的分塊不再呼叫外掛,整個命令回錯誤(交易回復)。
         let error: Arc<Mutex<Option<EngineError>>> = Arc::default();
         let (module, args, first) = (self.module.clone(), wire(args), error.clone());

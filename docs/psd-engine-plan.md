@@ -43,13 +43,13 @@ PSD 第二階段(`editable-filters`:`psd_export.rs`、`psd_editable.rs`、`psd_d
 - 驗收:同一組參數和 psd-tools 的結果差 1 階以內(已比對 7 組參數的 0..255 灰階)。
 - 沒做:超過 16 點或含折角的曲線寫成 `curv` 對照表。
 
-## 3. 濾鏡的運算色彩空間
+## 3. 濾鏡的運算色彩空間(2026-12-31 完成)
 
 - `gimp:gaussian-blur-fir`、`gimp:motion-blur-linear`、`gimp:unsharp-mask`、`gimp:high-pass`(以實際在線性光算的為準)加布林參數 `perceptual`,預設關,既有結果不變。
 - `gimp:gaussian-blur`(三次方框近似)比照。
 - XCF:GEGL 沒有這個參數,不寫進 `filterfx`;另用本專案的 parasite 記錄,GIMP 開啟時仍照線性算。
 - 外掛:取代型外掛必須接受內建的全部參數,所以 `plugins/examples/fast-blur` 與兩份測試用的套件要一起更新,別人已經做好的同類外掛會裝不上。
-- PSD:寫智慧型濾鏡與讀回時帶 `perceptual`。
+- PSD:智慧型濾鏡的 descriptor 沒有對應的欄位,寫出不變(像素是套完濾鏡的結果)。讀回濾鏡屬於第 5 項,屆時決定 PSD 讀入要不要開 `perceptual`。
 - 驗收:`perceptual` 開啟時,黑白交界模糊後的中點是 128 左右;關閉時和現在逐位元組相同。
 
 ## 4. 遮罩不裁圖層樣式
