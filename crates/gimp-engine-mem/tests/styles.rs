@@ -195,3 +195,22 @@ fn a_masked_filter_leaves_the_shadow_outside_the_layer() {
     e.execute(Command::MergeEffects { doc, layer, effect: None }).unwrap();
     assert_eq!(shown(&e, doc), px);
 }
+
+/// GIMP 存的「下方陰影 → 高斯模糊(邊緣延伸)」:模糊不再往外長,陰影沒蓋到的左、上緣維持不透明
+/// (GIMP 3.2 量到 (84,70) 的 alpha 是 255,陰影右下範圍到 (295,215))。
+#[test]
+fn a_clamping_blur_stops_at_the_extent_of_the_shadow() {
+    let (e, doc, layer) = square();
+    add(&e, doc, layer, call("gimp:drop-shadow", &[("x", Value::Float(40.0)), ("y", Value::Float(40.0)), ("radius", Value::Float(5.0))]));
+    let args = [("std-dev-x", Value::Float(6.0)), ("std-dev-y", Value::Float(6.0)), ("filter-clip", Value::Float(0.0))];
+    add(&e, doc, layer, call("gimp:gaussian-blur-fir", &args));
+    let px = shown(&e, doc);
+    assert_eq!(at(&px, 84, 70)[3], 255);
+    assert_eq!(at(&px, 76, 110)[3], 0, "nothing left of the layer");
+    assert_eq!(at(&px, 160, 56)[3], 0, "nothing above the layer");
+    assert!(at(&px, 270, 190)[3] > 0, "the shadow");
+    e.execute(Command::MergeEffects { doc, layer, effect: None }).unwrap();
+    assert_eq!(shown(&e, doc), px);
+    let l = e.document(doc).unwrap().layers[0].clone();
+    assert_eq!((l.offset.x, l.offset.y, l.size.w, l.size.h), (80, 60, 220, 160));
+}

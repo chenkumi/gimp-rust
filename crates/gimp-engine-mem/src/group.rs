@@ -186,9 +186,9 @@ impl State {
                 let mut shown = l.clone();
                 if let Some(e) = shown.effected.take() {
                     shown.tiles = e.tiles.clone();
-                    let g = e.grow;
-                    (shown.offset.x, shown.offset.y) = (shown.offset.x - g as i32, shown.offset.y - g as i32);
-                    (shown.size.w, shown.size.h) = (shown.size.w + 2 * g, shown.size.h + 2 * g);
+                    let r = e.grow.around(shown.doc_rect());
+                    shown.offset = gimp_engine::Point { x: r.x, y: r.y };
+                    shown.size = gimp_engine::Size { w: r.w, h: r.h };
                     shown.effects.clear();
                 }
                 out.push(shown);

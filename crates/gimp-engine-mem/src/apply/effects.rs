@@ -88,16 +88,15 @@ pub(super) fn apply(work: &mut Work, cmd: Command, env: &Env<'_>, out: &mut Comm
             let source = work.state.layer(layer).expect("checked").clone();
             // 不裁切的濾鏡併入時,圖層跟著長大。
             let (steps, grow) = effect_steps(env, &source, &chosen);
-            let g = grow as i32;
-            let offset = Point { x: source.offset.x - g, y: source.offset.y - g };
-            let size = Size { w: source.size.w + 2 * grow, h: source.size.h + 2 * grow };
-            if grow > 0 {
+            let r = grow.around(source.doc_rect());
+            let (offset, size) = (Point { x: r.x, y: r.y }, Size { w: r.w, h: r.h });
+            if grow != Pad::default() {
                 work.mark_dirty(Rect::new(offset.x, offset.y, size.w, size.h));
             }
             let tiles = run_effects(work, env, source, &chosen, &[], &steps)?;
             let l = work.state.layer_mut(layer).expect("checked");
             (l.tiles, l.offset, l.size) = (tiles, offset, size);
-            if grow > 0 {
+            if grow != Pad::default() {
                 l.has_alpha = true;
             }
             if l.text.take().is_some() {

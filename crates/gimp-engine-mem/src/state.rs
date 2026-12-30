@@ -126,8 +126,24 @@ pub struct Effected {
     pub source: HashMap<TileCoord, TileData>,
     pub effects: Vec<EffectInfo>,
     pub area: Rect,
-    /// `clip = false` 的濾鏡往圖層外長出的像素數:`tiles` 是以(圖層左上角 − grow)為原點、四邊各大 grow。
-    pub grow: u32,
+    /// 不裁切的濾鏡往圖層外長出的範圍:`tiles` 以(圖層左上角 − (left, top))為原點。
+    pub grow: Pad,
+}
+
+/// 緩衝區四邊各比圖層大多少像素。
+#[derive(Clone, Copy, Default, PartialEq, Eq, Debug)]
+pub struct Pad {
+    pub left: u32,
+    pub top: u32,
+    pub right: u32,
+    pub bottom: u32,
+}
+
+impl Pad {
+    /// 圖層矩形往外長之後的矩形。
+    pub fn around(self, r: Rect) -> Rect {
+        Rect::new(r.x - self.left as i32, r.y - self.top as i32, r.w + self.left + self.right, r.h + self.top + self.bottom)
+    }
 }
 
 impl Layer {
