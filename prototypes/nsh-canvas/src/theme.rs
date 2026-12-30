@@ -176,7 +176,7 @@ pub const FIELD_L: f32 = 72.0;
 pub const DIALOG_BODY_MAX: f32 = 520.0;
 /// 偏好設定:左側分頁清單的寬度,以及清單與內容區的高度(14 個分頁各 `FIELD_H`)。
 pub const PREFS_NAV_W: f32 = 168.0;
-pub const PREFS_H: f32 = 14.0 * FIELD_H;
+pub const PREFS_H: f32 = 15.0 * FIELD_H;
 /// 偏好設定裡欄位左側標籤的寬度。
 pub const PREF_LABEL_W: f32 = 240.0;
 /// 版面間距:區塊內部 padding 16、元件之間 gap 8(輸入欄位、按鈕自己的 padding 不在此列)。
