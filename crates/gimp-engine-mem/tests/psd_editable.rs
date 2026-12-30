@@ -76,10 +76,10 @@ fn filters_become_adjustment_layers() {
 #[test]
 fn exposure_and_channel_mixer_become_adjustment_layers() {
     let e = MemEngine::new();
-    for (i, (name, args, reread)) in [("gimp:exposure", ("exposure", Value::Float(0.5)), "gimp:curves"), ("gimp:psd-channel-mixer", ("rg-gain", Value::Float(0.5)), "gimp:psd-channel-mixer")].into_iter().enumerate() {
+    for (i, (name, args, reread)) in [("gimp:exposure", ("exposure", Value::Float(0.5)), "gimp:psd-exposure"), ("gimp:psd-channel-mixer", ("rg-gain", Value::Float(0.5)), "gimp:psd-channel-mixer")].into_iter().enumerate() {
         let (d, shape) = doc(&e);
         add(&e, d, shape, name, &[args]);
-        // 曝光讀回時取樣成曲線。
+        // GIMP 的曝光寫成 Photoshop 的曝光,讀回是後者;兩邊的轉換曲線略有不同。
         let (info, _) = round_trip(&e, d, &format!("sampled-{i}"), 2);
         assert_eq!(procedures(&info.layers[0]), [reread], "{name}");
     }

@@ -208,7 +208,7 @@ impl Procedure for PointProc {
     fn pointwise(&self) -> bool {
         matches!(
             self.info.name.as_str(),
-            "gimp:brightness-contrast" | "gimp:curves" | "gimp:levels" | "gimp:hue-saturation" | "gimp:color-balance" | "gimp:colorize" | "gimp:posterize" | "gimp:threshold" | "gimp:desaturate"
+            "gimp:brightness-contrast" | "gimp:curves" | "gimp:levels" | "gimp:hue-saturation" | "gimp:color-balance" | "gimp:colorize" | "gimp:posterize" | "gimp:threshold" | "gimp:desaturate" | "gimp:psd-brightness-contrast" | "gimp:psd-exposure"
         )
     }
 
@@ -391,6 +391,22 @@ fn points() -> Vec<PointProc> {
             info: info("gimp:exposure", "Exposure", vec![float_param("black-level", "Black level", 0.0, (-0.1, 0.1)), float_param("exposure", "Exposure", 0.0, (-10.0, 10.0))]),
             space: |_| Space::Linear,
             build: |a, _, _| exposure(a),
+        },
+        // Photoshop 的舊版亮度 / 對比與曝光:算法和 GIMP 的不同,在編碼值上算。
+        PointProc {
+            info: info("gimp:psd-brightness-contrast", "Brightness-Contrast (Photoshop)", vec![float_param("brightness", "Brightness", 0.0, (-100.0, 100.0)), float_param("contrast", "Contrast", 0.0, (-100.0, 100.0))]),
+            space: |_| Space::NonLinear,
+            build: |a, _, _| psd_brightness_contrast(a),
+        },
+        PointProc {
+            info: info("gimp:psd-exposure", "Exposure (Photoshop)", vec![
+                float_param("exposure", "Exposure", 0.0, (-20.0, 20.0)),
+                float_param("offset", "Offset", 0.0, (-0.5, 0.5)),
+                float_param("gamma", "Gamma", 1.0, (0.01, 9.99)),
+                float_param("color-gamma", "Color space gamma", 2.2, (1.0, 3.0)),
+            ]),
+            space: |_| Space::NonLinear,
+            build: |a, _, _| psd_exposure(a),
         },
         PointProc {
             info: info(
@@ -1647,6 +1663,28 @@ fn psd_channel_mixer(args: &Args) -> PixelFn {
         let v = mix(p);
         [(v[0] + offset[0]).clamp(0.0, 1.0), (v[1] + offset[1]).clamp(0.0, 1.0), (v[2] + offset[2]).clamp(0.0, 1.0), v[3]]
     })
+}
+
+// 以下兩個公式依 psd-tools(MIT)`composite/adjustments.py`,是第三方從 Photoshop 反推的結果。
+
+/// `_legacy_brightnesscontrast_lut`:亮度是位移(255 分之幾);對比以 127/255 為中心調斜率,正值 `100 / (100 - c)`、
+/// 位移加在調斜率之前,負值 `(100 + c) / 100`、位移加在之後。
+fn psd_brightness_contrast(args: &Args) -> PixelFn {
+    let shift = arg(args, "brightness", 0.0) as f32 / 255.0;
+    let contrast = (arg(args, "contrast", 0.0) as f32).clamp(-100.0, 100.0);
+    let (slope, before, after) = if contrast > 0.0 { (100.0 / (100.0 - contrast).max(f32::EPSILON), shift, 0.0) } else { ((100.0 + contrast) / 100.0, 0.0, shift) };
+    let map = move |v: f32| ((v + before - 127.0 / 255.0) * slope + 127.0 / 255.0 + after).clamp(0.0, 1.0);
+    Box::new(move |p| [map(p[0]), map(p[1]), map(p[2]), p[3]])
+}
+
+/// `apply_exposure`:以純冪次換到線性光(sRGB 用 2.2,灰階文件 1.75),乘 2^曝光、加位移並限制在 0..1,套 gamma 再換回。
+fn psd_exposure(args: &Args) -> PixelFn {
+    let gain = (arg(args, "exposure", 0.0) as f32).exp2();
+    let offset = arg(args, "offset", 0.0) as f32;
+    let gamma = (arg(args, "gamma", 1.0) as f32).clamp(0.01, 9.99);
+    let trc = arg(args, "color-gamma", 2.2) as f32;
+    let map = move |v: f32| (v.clamp(0.0, 1.0).powf(trc) * gain + offset).clamp(0.0, 1.0).powf(1.0 / gamma).powf(1.0 / trc);
+    Box::new(move |p| [map(p[0]), map(p[1]), map(p[2]), p[3]])
 }
 
 /// `mono-mixer.c`(GEGL):輸出 `YA`(灰階),每個通道的乘數在線性值上相加;`preserve-luminosity` 時除以 |總和|。

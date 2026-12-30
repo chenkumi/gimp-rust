@@ -105,9 +105,11 @@ pub(super) struct InvertMask(pub(super) bool);
 fn adjustment_entries() -> Vec<Entry> {
     [
         ("Brightness-Contrast", "gimp:brightness-contrast"),
+        ("Brightness-Contrast (Photoshop)", "gimp:psd-brightness-contrast"),
         ("Levels", "gimp:levels"),
         ("Curves", "gimp:curves"),
         ("Exposure", "gimp:exposure"),
+        ("Exposure (Photoshop)", "gimp:psd-exposure"),
         ("Hue-Saturation", "gimp:hue-saturation"),
         ("Color Balance", "gimp:color-balance"),
         ("Colorize", "gimp:colorize"),

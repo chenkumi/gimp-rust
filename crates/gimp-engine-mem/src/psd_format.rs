@@ -486,7 +486,17 @@ fn record(r: &mut Reader, total: &mut u64, psb: bool) -> Result<Record> {
             b"lfx2" | b"lfxs" if styles.is_none() => styles = Some(body.data.to_vec()),
             b"artb" | b"artd" | b"abdd" => artboard = Some(body.data.to_vec()),
             // 新版亮度 / 對比:`brit` 只是相容用的舊值,不套。其他調整圖層也帶 `CgEd`(預設集名稱),和它們無關。
-            b"CgEd" if adjust.as_ref().is_some_and(|a| &a.0 == b"brit") && !body.data.windows(14).any(|w| w == b"useLegacybool\x01") => adjust = None,
+            b"CgEd" if adjust.as_ref().is_some_and(|a| &a.0 == b"brit") => {
+                if body.data.windows(14).any(|w| w == b"useLegacybool\x01") {
+                    // 舊版模式的數值在 `CgEd` 裡,這時 `brit` 是歸零的。
+                    let value = |key: &[u8; 8]| body.data.windows(12).find(|w| w[..8] == key[..]).map(|w| [w[10], w[11]]);
+                    if let (Some(b), Some(c), Some((_, data))) = (value(b"Brghlong"), value(b"Cntrlong"), adjust.as_mut()) {
+                        *data = [b, c, [0, 127], [0, 0]].concat();
+                    }
+                } else {
+                    adjust = None;
+                }
+            }
             b"SoCo" => solid = true,
             k if psd_adjustments::KEYS.iter().any(|a| a[..] == *k) => adjust = Some((k.try_into().map_err(|_| bad())?, body.data.to_vec())),
             b"vmsk" | b"vsms" => vector = true,
@@ -914,7 +924,7 @@ fn crop_mask(adjustment: &LoadedLayer, area: Rect, outside: u8) -> Option<PixelB
 }
 
 /// `psd_adjustments::filter` 會給出的程序。
-const ADJUSTMENTS: [&str; 10] = ["gimp:colorize", "gimp:levels", "gimp:posterize", "gimp:threshold", "gimp:curves", "gimp:exposure", "gimp:hue-saturation", "gimp:color-balance", "gimp:psd-channel-mixer", "gimp:gradient-map"];
+const ADJUSTMENTS: [&str; 12] = ["gimp:psd-brightness-contrast", "gimp:psd-exposure", "gimp:colorize", "gimp:levels", "gimp:posterize", "gimp:threshold", "gimp:curves", "gimp:exposure", "gimp:hue-saturation", "gimp:color-balance", "gimp:psd-channel-mixer", "gimp:gradient-map"];
 
 /// 只有覆蓋類樣式的一般圖層,在填色不透明度或混合模式讓「先混圖層、再疊覆蓋」和濾鏡的結果不同時拆開。圖樣覆蓋沒有對應的
 /// 濾鏡,只要可以拆就拆(另有陰影也行,陰影留在原圖層)。其他樣式要看原形狀,和剪裁中的圖層一樣維持濾鏡。
@@ -1115,7 +1125,11 @@ fn layer_tree(header: &Header, r: &mut Reader, total: &mut u64, dpi: f32, global
         }
         if let Some((key, data)) = &rec.adjust {
             // 調整圖層沒有像素:換成濾鏡掛在它影響的圖層上,本身不加進圖層樹。
-            if let Some((procedure, args)) = psd_adjustments::filter(key, data) {
+            if let Some((procedure, mut args)) = psd_adjustments::filter(key, data) {
+                // 灰階文件的曝光用 Dot Gain 20% 的近似冪次。
+                if procedure == "gimp:psd-exposure" && header.mode == 1 {
+                    args.insert("color-gamma".to_owned(), Value::Float(1.75));
+                }
                 let level = stack.last_mut().ok_or_else(bad)?;
                 // 有圖層剪裁在調整圖層上時,它要有自己的範圍,只能走包裝群組。
                 let base_of_clipping = records.get(i + 1).is_some_and(|r| r.clipping && r.adjust.is_none());

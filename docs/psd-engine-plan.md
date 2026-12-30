@@ -33,14 +33,15 @@ PSD 第二階段(`editable-filters`:`psd_export.rs`、`psd_editable.rs`、`psd_d
 - 限制:只限逐點濾鏡(`group.rs` 的 `adjusts_backdrop`);浮點精度不走這條路徑,要確認浮點影像的行為。
 - 驗收:讀一個含調整圖層的 PSD,圖層結構與原檔相同,改下方像素後調整跟著生效,寫回 PSD 結構不變。
 
-## 2. Photoshop 公式的調整
+## 2. Photoshop 公式的調整(2026-12-31 完成)
 
 - 新濾鏡 `gimp:psd-brightness-contrast`(舊版模式)與 `gimp:psd-exposure`(曝光、位移、gamma),命名比照 `gimp:psd-channel-mixer`。不改 `gimp:brightness-contrast`、`gimp:exposure`。
 - 公式依據 psd-tools(MIT)`composite/adjustments.py`,它是第三方反推的結果。
 - PSD:`brit`(舊版)、`expA` 讀寫改對到新濾鏡。非舊版的亮度/對比維持現狀。
 - GIMP 沒有這兩個濾鏡,存成 XCF 後 GIMP 開啟會丟掉。
 - 不用改引擎、交給 PSD 模組的兩項:`gimp:invert` 在 8/16 位元非線性圖層是 `255 − v`,可直接寫成 `nvrt`;超過 16 點或含折角的曲線,引擎本來就支援,缺的是 PSD 端的寫法(`curv` 的對照表形式,待查)。
-- 驗收:同一組參數和 psd-tools 的結果差 1 階以內。
+- 驗收:同一組參數和 psd-tools 的結果差 1 階以內(已比對 7 組參數的 0..255 灰階)。
+- 沒做:超過 16 點或含折角的曲線寫成 `curv` 對照表。
 
 ## 3. 濾鏡的運算色彩空間
 

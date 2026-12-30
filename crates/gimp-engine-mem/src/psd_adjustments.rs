@@ -31,26 +31,6 @@ fn level(&[low, high, out_low, out_high, gamma]: &[f64; 5], x: f64) -> f64 {
     (out_low + t * (out_high - out_low)) / 255.0
 }
 
-/// sRGB 的編碼值與線性值互換。
-fn decode(v: f64) -> f64 {
-    if v <= 0.04045 { v / 12.92 } else { ((v + 0.055) / 1.055).powf(2.4) }
-}
-
-fn encode(v: f64) -> f64 {
-    if v <= 0.003_130_8 { v * 12.92 } else { 1.055 * v.powf(1.0 / 2.4) - 0.055 }
-}
-
-/// 三個色版共用的單一函數,取樣成 Value 曲線。
-fn curve(set: &mut impl FnMut(&str, Value), f: impl Fn(f64) -> f64) {
-    set("value-n", Value::Int(SAMPLES as i64));
-    for i in 0..SAMPLES {
-        let x = i as f64 / (SAMPLES - 1) as f64;
-        set(&format!("value-x{i}"), Value::Float(x));
-        set(&format!("value-y{i}"), Value::Float(f(x).clamp(0.0, 1.0)));
-        set(&format!("value-c{i}"), Value::Bool(true));
-    }
-}
-
 /// 區塊轉成 `(程序, 參數)`。
 pub fn filter(key: &[u8], data: &[u8]) -> Option<(&'static str, Args)> {
     let mut args = Args::default();
@@ -131,18 +111,18 @@ pub fn filter(key: &[u8], data: &[u8]) -> Option<(&'static str, Args)> {
             }
             "gimp:curves"
         }
-        // 曝光:在線性光上乘 2^曝光、加位移,再套 gamma;GIMP 的黑色階算法不同,所以取樣成曲線。
+        // 版本之後三個浮點數:曝光、位移、gamma。
         b"expA" => {
-            let (gain, offset, gamma) = (float(data, 2)?.exp2(), float(data, 6)?, float(data, 10)?.max(0.01));
-            curve(&mut set, |x| encode((decode(x) * gain + offset).max(0.0).powf(1.0 / gamma)));
-            "gimp:curves"
+            for (name, at) in [("exposure", 2), ("offset", 6), ("gamma", 10)] {
+                set(name, Value::Float(float(data, at)?));
+            }
+            "gimp:psd-exposure"
         }
-        // 舊版亮度 / 對比(沒有 `CgEd`):先加亮度,再以中灰為中心拉對比。
+        // 舊版亮度 / 對比。
         b"brit" => {
-            let (brightness, contrast) = (signed(data, 0)?, signed(data, 2)?.clamp(-100.0, 100.0));
-            let k = if contrast >= 0.0 { 100.0 / (100.0 - contrast).max(1.0) } else { (100.0 + contrast) / 100.0 };
-            curve(&mut set, |x| ((x * 255.0 + brightness - 127.5) * k + 127.5) / 255.0);
-            "gimp:curves"
+            set("brightness", Value::Float(signed(data, 0)?));
+            set("contrast", Value::Float(signed(data, 2)?.clamp(-100.0, 100.0)));
+            "gimp:psd-brightness-contrast"
         }
         b"hue2" => {
             // 版本、上色開關、填充、上色的色相 / 飽和度 / 明度、主色的三個值;各色相範圍的調整不支援。
@@ -273,8 +253,7 @@ mod tests {
         let (_, args) = filter(b"grdm", &map).unwrap();
         let Value::List(colors) = &args["colors"] else { panic!("colors") };
         assert_eq!((colors.len(), &colors[0]), (256, &Value::Color(gimp_engine::Rgba { r: 1.0, g: 1.0, b: 1.0, a: 1.0 })));
-        // 舊版亮度:整條曲線往上移。
-        let (_, args) = filter(b"brit", &words(&[51, 0, 127, 0])).unwrap();
-        assert_eq!((&args["value-y0"], &args["value-y63"]), (&Value::Float(0.2), &Value::Float(1.0)));
+        let (name, args) = filter(b"brit", &words(&[51, 0, 127, 0])).unwrap();
+        assert_eq!((name, &args["brightness"]), ("gimp:psd-brightness-contrast", &Value::Float(51.0)));
     }
 }

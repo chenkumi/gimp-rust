@@ -92,6 +92,22 @@ pub(crate) fn adjustment(e: &EffectInfo) -> Option<Adjustment> {
             data = curves(e)?;
             ("Curves", b"curv")
         }
+        "gimp:psd-brightness-contrast" => {
+            let (brightness, contrast) = (num(e, "brightness", 0.0).round(), num(e, "contrast", 0.0).round());
+            if [brightness, contrast].iter().any(|v| !(-100.0..=100.0).contains(v)) {
+                return None;
+            }
+            words(&mut data, [brightness, contrast, 127.0, 0.0]);
+            ("Brightness/Contrast", b"brit")
+        }
+        "gimp:psd-exposure" => {
+            words(&mut data, [1.0]);
+            for (name, default) in [("exposure", 0.0), ("offset", 0.0), ("gamma", 1.0)] {
+                data.extend((num(e, name, default) as f32).to_be_bytes());
+            }
+            words(&mut data, [0.0]);
+            ("Exposure", b"expA")
+        }
         "gimp:exposure" => {
             // 黑色階的算法兩邊不同。
             let exposure = num(e, "exposure", 0.0);
