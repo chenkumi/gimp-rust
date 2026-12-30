@@ -105,3 +105,51 @@ fn clip_and_pattern_survive_xcf() {
     assert_eq!((effect.procedure.as_str(), effect.clip), ("gimp:pattern-stroke", false));
     assert!(effect.args.contains(&("pattern".into(), Value::String("Stripes".into()))), "{:?}", effect.args);
 }
+
+/// GIMP 逐個濾鏡裁切:裁切的鄰域濾鏡清掉圖層外、但看得到前面長出去的像素;它之後不裁切的濾鏡照樣往外長。
+#[test]
+fn each_filter_of_a_stack_clips_on_its_own() {
+    let outer = || call("gimp:bevel-emboss", &[("style", Value::Float(1.0)), ("filter-clip", Value::Float(0.0))]);
+    let blur = |clip: f64| call("gimp:gaussian-blur", &[("radius", Value::Float(6.0)), ("filter-clip", Value::Float(clip))]);
+    let stack = |filters: Vec<ProcedureCall>| {
+        let (e, doc, layer) = square();
+        for f in filters {
+            add(&e, doc, layer, f);
+        }
+        let px = shown(&e, doc);
+        (e, doc, layer, px)
+    };
+    let below = |px: &[u8]| at(px, 160, 163)[3];
+    assert!(below(&stack(vec![outer()]).3) > 0);
+    // 裁切的模糊在陰影之後:結果裁在圖層內,但下緣吃到了陰影。
+    let (e, doc, layer, mixed) = stack(vec![outer(), blur(1.0)]);
+    assert_eq!(below(&mixed), 0);
+    assert_ne!(at(&mixed, 160, 158), at(&stack(vec![blur(1.0)]).3, 160, 158), "the blur reads the shadow outside the layer");
+    e.execute(Command::MergeEffects { doc, layer, effect: None }).unwrap();
+    assert_eq!(shown(&e, doc), mixed);
+    assert_eq!(e.document(doc).unwrap().layers[0].size.h, 100);
+    // 裁切的模糊在陰影之前:不再讓整串裁在圖層內。
+    let (e, doc, layer, px) = stack(vec![blur(1.0), outer()]);
+    assert!(below(&px) > 0, "the later filter still grows past the layer");
+    e.execute(Command::MergeEffects { doc, layer, effect: None }).unwrap();
+    assert_eq!(shown(&e, doc), px);
+}
+
+/// 分塊重算和整層重算的結果相同:裁切與不裁切混用時改一筆像素。
+#[test]
+fn repainting_under_a_mixed_stack_matches_a_full_recompute() {
+    let (e, doc, layer) = square();
+    add(&e, doc, layer, call("gimp:bevel-emboss", &[("style", Value::Float(1.0)), ("filter-clip", Value::Float(0.0))]));
+    add(&e, doc, layer, call("gimp:gaussian-blur", &[("radius", Value::Float(6.0)), ("filter-clip", Value::Float(1.0))]));
+    e.execute(Command::Select { doc, op: gimp_engine::command::SelectionOp::Replace, shape: gimp_engine::command::SelectionShape::Rect(Rect::new(90, 70, 8, 8)) }).unwrap();
+    e.execute(Command::Fill { doc, layer, color: gimp_engine::Rgba { r: 0.0, g: 1.0, b: 0.0, a: 1.0 } }).unwrap();
+    let painted = shown(&e, doc);
+    assert_eq!(at(&painted, 160, 163)[3], 0);
+    assert_ne!(at(&painted, 93, 73), at(&painted, 160, 110), "the new pixels went through the stack");
+    // 和整層重算(關掉再打開最後一個濾鏡)相同。
+    let last = e.document(doc).unwrap().layers[0].effects[1].id;
+    for enabled in [false, true] {
+        e.execute(Command::SetEffect { doc, layer, effect: last, args: None, enabled: Some(enabled) }).unwrap();
+    }
+    assert_eq!(shown(&e, doc), painted);
+}

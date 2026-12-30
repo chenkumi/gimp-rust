@@ -960,17 +960,16 @@ pub(crate) fn refresh_effects(work: &mut Work, env: &Env<'_>) -> Result<()> {
                 (source.visible, source.opacity, source.blend, source.mask) = (true, 1.0, gimp_engine::BlendMode::Normal, None);
                 (source.flags.clip_to_backdrop, source.flags.clip_to_layer, source.flags.union) = (false, false, false);
             }
-            // 不裁切的濾鏡往外長:各濾鏡的取樣半徑累加。群組、有圖層遮罩或濾鏡遮罩時維持裁切(遮罩是圖層大小)。
-            // 裁切的濾鏡不取樣鄰近像素(色彩類)時不影響外擴;會取樣的話整串維持裁切(還不能逐個濾鏡裁切)。
-            let grow = if group { 0 } else { effects_grow(env, &source, &effects) };
+            // 群組的濾鏡維持裁切。
+            let (steps, grow) = if group { (Vec::new(), 0) } else { effect_steps(env, &source, &effects) };
+            // 緩衝區長大過、又有取樣鄰近像素的裁切濾鏡時,各濾鏡看到的範圍不同,分塊重算做不到。
+            let mixed = steps.iter().any(|&g| g > 0) && effects.iter().any(|e| e.clip && margin(env, e) > 0);
             let old_grow = old.as_ref().map_or(0, |e| e.grow);
-            if grow == old_grow && refresh_tiles(work, env, i, old, &source, from, &effects, grow)? {
+            if !mixed && grow == old_grow && refresh_tiles(work, env, i, old, &source, from, &effects, grow)? {
                 continue;
             }
             let (kept, area) = (source.tiles.clone(), source.doc_rect());
-            let mut input = source;
-            grow_layer(&mut input, grow);
-            let tiles = run_effects(work, env, input, &effects, &[])?;
+            let tiles = run_effects(work, env, source, &effects, &[], &steps)?;
             work.mark_dirty(rect.inflate(grow.max(old_grow)));
             Some(std::sync::Arc::new(crate::state::Effected { from, tiles, source: kept, effects, area, grow }))
         };
@@ -980,14 +979,46 @@ pub(crate) fn refresh_effects(work: &mut Work, env: &Env<'_>) -> Result<()> {
     Ok(())
 }
 
-/// 不裁切的濾鏡往外長多少像素:各濾鏡的取樣半徑累加。有圖層遮罩或濾鏡遮罩時維持裁切(遮罩是圖層大小)。
-/// 裁切的濾鏡不取樣鄰近像素(色彩類)時不影響外擴;會取樣的話整串維持裁切(還不能逐個濾鏡裁切)。
-fn effects_grow(env: &Env<'_>, layer: &Layer, effects: &[gimp_engine::EffectInfo]) -> u32 {
-    let margin = |e: &gimp_engine::EffectInfo| env.registry.get(&e.procedure).and_then(|p| p.tile_margin(&e.args.iter().cloned().collect())).unwrap_or(0);
-    if layer.mask.is_some() || effects.iter().any(|e| e.mask.is_some() || (e.clip && margin(e) > 0)) {
-        return 0;
+/// 濾鏡向外取樣幾個像素;逐像素的和沒宣告的是 0。
+fn margin(env: &Env<'_>, e: &gimp_engine::EffectInfo) -> u32 {
+    env.registry.get(&e.procedure).and_then(|p| p.tile_margin(&e.args.iter().cloned().collect())).unwrap_or(0)
+}
+
+/// 每個濾鏡執行時緩衝區往圖層外長多少像素,以及整串做完剩多少。逐個濾鏡裁切(`gimpdrawablefilter.c`,
+/// GPL-3.0-or-later):不裁切的濾鏡往外長它的取樣半徑,之後的濾鏡看得到那些像素;裁切的濾鏡把自己的輸出裁回圖層,
+/// 不透明度 100%、取代模式時圖層外就此清空(`gimpoperationreplace.c`),否則圖層外留著先前的結果。
+/// 有圖層遮罩或濾鏡遮罩時一律不長(遮罩是圖層大小)。
+///
+/// 未對齊:GIMP 裡裁切的逐像素濾鏡(色彩類)同樣清掉圖層外;這裡它保留圖層外的像素,因為這類濾鏡在本程式的
+/// 預設是裁切(GIMP 介面的預設是不裁切),照做會讓下方陰影在加上色彩濾鏡時消失。
+fn effect_steps(env: &Env<'_>, layer: &Layer, effects: &[gimp_engine::EffectInfo]) -> (Vec<u32>, u32) {
+    if layer.mask.is_some() || effects.iter().any(|e| e.mask.is_some()) {
+        return (Vec::new(), 0);
     }
-    effects.iter().filter(|e| !e.clip).map(margin).fold(0u32, u32::saturating_add).min(4096)
+    let mut grow = 0u32;
+    let steps = effects
+        .iter()
+        .map(|e| {
+            let margin = margin(env, e);
+            if !e.clip {
+                grow = grow.saturating_add(margin).min(4096);
+            }
+            let during = grow;
+            if e.clip && margin > 0 && e.opacity >= 1.0 && e.mode.is_none() {
+                grow = 0;
+            }
+            during
+        })
+        .collect();
+    (steps, grow)
+}
+
+/// 把四邊各長 `from` 的圖層改成各長 `to`;`size` 是原本的圖層大小。
+fn regrow(layer: &mut Layer, size: Size, from: u32, to: u32) {
+    if from != to {
+        let shift = from as i32 - to as i32;
+        crate::crop::resize_layer(layer, Rect::new(shift, shift, size.w + 2 * to, size.h + 2 * to));
+    }
 }
 
 /// 往四邊各加 `grow` 像素。
@@ -1075,7 +1106,7 @@ fn refresh_tiles(work: &mut Work, env: &Env<'_>, i: usize, old: Option<std::sync
                 .collect();
             let mut input = layer.clone();
             grow_layer(&mut input, grow);
-            let mut computed = run_effects(work, env, input, effects, &regions)?;
+            let mut computed = run_effects(work, env, input, effects, &regions, &[])?;
             for (&coord, region) in affected.iter().zip(rects) {
                 match computed.remove(&coord) {
                     Some(t) => tiles.insert(coord, t),
@@ -1095,7 +1126,7 @@ fn refresh_tiles(work: &mut Work, env: &Env<'_>, i: usize, old: Option<std::sync
         part.size = Size { w: r.w, h: r.h };
         part.tiles = layer.tiles.get(&coord).map(|t| (origin, t.clone())).into_iter().collect();
         part.mask = None;
-        match run_effects(work, env, part, effects, &[])?.remove(&origin) {
+        match run_effects(work, env, part, effects, &[], &[])?.remove(&origin) {
             Some(t) => tiles.insert(coord, t),
             None => tiles.remove(&coord),
         };
@@ -1107,9 +1138,10 @@ fn refresh_tiles(work: &mut Work, env: &Env<'_>, i: usize, old: Option<std::sync
 }
 
 /// 在只有這一層的暫時文件上依序執行濾鏡,回傳結果分塊(不受目前選取範圍影響)。`regions` 是每個濾鏡要算的範圍,
-/// 空的就是整層。
-fn run_effects(work: &Work, env: &Env<'_>, mut layer: Layer, effects: &[gimp_engine::EffectInfo], regions: &[Rect]) -> Result<std::collections::HashMap<TileCoord, TileData>> {
-    let id = layer.id;
+/// 空的就是整層。`steps` 是 [`effect_steps`] 的外擴量:`layer` 傳未長大的圖層,結果的分塊以最後剩下的外擴量為準;
+/// 空的表示照 `layer` 現在的大小執行。
+fn run_effects(work: &Work, env: &Env<'_>, mut layer: Layer, effects: &[gimp_engine::EffectInfo], regions: &[Rect], steps: &[u32]) -> Result<std::collections::HashMap<TileCoord, TileData>> {
+    let (id, size) = (layer.id, layer.size);
     (layer.locked, layer.parent, layer.floating_of, layer.effected) = (false, None, None, None);
     layer.effects.clear();
     let mut state = work.state.clone();
@@ -1117,13 +1149,29 @@ fn run_effects(work: &Work, env: &Env<'_>, mut layer: Layer, effects: &[gimp_eng
     (state.selection, state.active) = (None, Some(id));
     let mut alone = Work::new(state, work.next_layer_id.clone());
     alone.background = work.background;
+    let mut grown = 0;
     for (n, e) in effects.iter().enumerate() {
+        if let Some(&grow) = steps.get(n) {
+            regrow(&mut alone.state.layers[0], size, grown, grow);
+            grown = grow;
+        }
         let before = alone.state.layers[0].clone();
         let call = ProcedureCall { name: e.procedure.clone(), args: e.args.clone() };
         run_procedure(&mut alone, env, &call, Some(id), regions.get(n).copied())?;
+        if e.clip && grown > 0 && margin(env, e) > 0 {
+            let layer = &mut alone.state.layers[0];
+            let empty = vec![0; layer.bpp];
+            crate::crop::fill_outside(layer, Rect::new(grown as i32, grown as i32, size.w, size.h), &empty);
+        }
         if e.opacity < 1.0 || e.mode.is_some() || e.mask.is_some() {
             blend_effect(&mut alone, env, before, e)?;
         }
+    }
+    // 最後一個是整層清掉外面的裁切濾鏡時,緩衝區縮回圖層大小。
+    if let Some((&last, e)) = steps.last().zip(effects.last())
+        && e.clip && margin(env, e) > 0 && e.opacity >= 1.0 && e.mode.is_none()
+    {
+        regrow(&mut alone.state.layers[0], size, last, 0);
     }
     Ok(alone.state.layers.remove(0).tiles)
 }

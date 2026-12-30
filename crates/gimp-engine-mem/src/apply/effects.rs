@@ -85,15 +85,16 @@ pub(super) fn apply(work: &mut Work, cmd: Command, env: &Env<'_>, out: &mut Comm
             if chosen.iter().any(|e| needs_alpha(&e.procedure)) {
                 work.state.layer_mut(layer).expect("checked").has_alpha = true;
             }
-            let mut source = work.state.layer(layer).expect("checked").clone();
+            let source = work.state.layer(layer).expect("checked").clone();
             // 不裁切的濾鏡併入時,圖層跟著長大。
-            let grow = effects_grow(env, &source, &chosen);
-            grow_layer(&mut source, grow);
-            let (offset, size) = (source.offset, source.size);
+            let (steps, grow) = effect_steps(env, &source, &chosen);
+            let g = grow as i32;
+            let offset = Point { x: source.offset.x - g, y: source.offset.y - g };
+            let size = Size { w: source.size.w + 2 * grow, h: source.size.h + 2 * grow };
             if grow > 0 {
                 work.mark_dirty(Rect::new(offset.x, offset.y, size.w, size.h));
             }
-            let tiles = run_effects(work, env, source, &chosen, &[])?;
+            let tiles = run_effects(work, env, source, &chosen, &[], &steps)?;
             let l = work.state.layer_mut(layer).expect("checked");
             (l.tiles, l.offset, l.size) = (tiles, offset, size);
             if grow > 0 {

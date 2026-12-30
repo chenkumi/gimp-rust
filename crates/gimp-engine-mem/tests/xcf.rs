@@ -445,7 +445,7 @@ fn a_faded_clipping_base_keeps_its_coverage_for_the_layers_above() {
 }
 
 /// GIMP 3 存的檔:160×100 的圖層(位移 80,60)加不裁切的下方陰影。上面再疊一個裁切的色彩濾鏡,陰影仍在圖層外
-/// (GIMP 同樣操作,(260,180) 的 alpha 是 0.498)。
+/// (未對齊:GIMP 裡裁切的濾鏡連色彩類也會清掉圖層外,見 `apply.rs` 的 `effect_steps`)。
 #[test]
 fn point_filter_on_top_keeps_an_unclipped_drop_shadow() {
     let e = MemEngine::new();
