@@ -206,10 +206,25 @@ pub struct LayerEntry {
     pub writable: bool,
 }
 
-/// 已註冊的程序表。內建功能啟動時註冊;外掛宿主發現外掛後也註冊進來。
+/// 內建實作的代號。
+pub const BUILTIN: &str = "builtin";
+
+/// 已註冊的程序表。內建功能啟動時註冊;外掛宿主發現外掛後也註冊進來。一個名稱可以有多個實作(第一個是內建的,
+/// 其他是替換品),呼叫端只用名稱,拿到的是目前選用的那個。
 #[derive(Default)]
 pub struct ProcedureRegistry {
-    procs: BTreeMap<String, Arc<dyn Procedure>>,
+    procs: BTreeMap<String, Implementations>,
+}
+
+struct Implementations {
+    all: Vec<(String, Arc<dyn Procedure>)>,
+    active: usize,
+}
+
+impl Implementations {
+    fn active(&self) -> &Arc<dyn Procedure> {
+        &self.all[self.active].1
+    }
 }
 
 impl ProcedureRegistry {
@@ -218,16 +233,54 @@ impl ProcedureRegistry {
         if self.procs.contains_key(&name) {
             return Err(EngineError::InvalidArgument { name, reason: "procedure name is already registered".into() });
         }
-        self.procs.insert(name, p);
+        self.procs.insert(name, Implementations { all: vec![(BUILTIN.to_owned(), p)], active: 0 });
         Ok(())
     }
 
+    /// 替同名的程序加一個實作(不會自動選用)。文件與腳本照舊用原本的參數呼叫,所以替換品要接受原本的全部參數,
+    /// 多出來的要有預設值;原本能當非破壞性濾鏡的,替換品也要能。
+    pub fn add_implementation(&mut self, id: &str, p: Arc<dyn Procedure>) -> Result<()> {
+        let info = p.info();
+        let refuse = |reason: String| Err(EngineError::InvalidArgument { name: info.name.clone(), reason });
+        let Some(slot) = self.procs.get_mut(&info.name) else {
+            return refuse("there is no procedure with this name to replace".into());
+        };
+        if slot.all.iter().any(|(other, _)| other == id) {
+            return refuse(format!("the implementation \"{id}\" is already registered"));
+        }
+        let original = slot.all[0].1.info();
+        if let Some(missing) = original.params.iter().find(|o| !info.params.iter().any(|n| n.name == o.name && n.ty == o.ty)) {
+            return refuse(format!("the replacement does not take the parameter \"{}\"", missing.name));
+        }
+        if let Some(extra) = info.params.iter().find(|n| n.default.is_none() && !original.params.iter().any(|o| o.name == n.name)) {
+            return refuse(format!("the new parameter \"{}\" has no default", extra.name));
+        }
+        if (original.effect_capable && !info.effect_capable) || original.needs_layer != info.needs_layer {
+            return refuse("the replacement cannot be used everywhere the original can".into());
+        }
+        slot.all.push((id.to_owned(), p));
+        Ok(())
+    }
+
+    /// 選用 `name` 的某個實作。
+    pub fn select(&mut self, name: &str, id: &str) -> Result<()> {
+        let unknown = || EngineError::InvalidArgument { name: name.to_owned(), reason: format!("there is no implementation \"{id}\"") };
+        let slot = self.procs.get_mut(name).ok_or_else(unknown)?;
+        slot.active = slot.all.iter().position(|(other, _)| other == id).ok_or_else(unknown)?;
+        Ok(())
+    }
+
+    /// `name` 的所有實作:代號與資訊,內建的在最前面。
+    pub fn implementations(&self, name: &str) -> impl Iterator<Item = (&str, &ProcedureInfo)> {
+        self.procs.get(name).into_iter().flat_map(|slot| slot.all.iter().map(|(id, p)| (id.as_str(), p.info())))
+    }
+
     pub fn get(&self, name: &str) -> Option<&Arc<dyn Procedure>> {
-        self.procs.get(name)
+        self.procs.get(name).map(Implementations::active)
     }
 
     pub fn list(&self) -> impl Iterator<Item = &ProcedureInfo> {
-        self.procs.values().map(|p| p.info())
+        self.procs.values().map(|slot| slot.active().info())
     }
 }
 

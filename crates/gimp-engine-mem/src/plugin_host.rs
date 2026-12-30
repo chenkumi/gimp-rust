@@ -1,5 +1,6 @@
 //! 獨立行程的外掛宿主。協定與限制見 `docs/plugin-host-design.md`。
 
+use std::collections::BTreeMap;
 use std::io::{BufRead, BufReader, Read, Write};
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, ExitStatus, Stdio};
@@ -27,10 +28,38 @@ pub fn load_plugins(dir: &Path) -> Result<usize> {
     Ok(n)
 }
 
+/// 內建濾鏡的替換實作,與使用者對各名稱選用的代號。
+static REPLACEMENTS: Mutex<Vec<(String, Arc<dyn Procedure>)>> = Mutex::new(Vec::new());
+static CHOICES: Mutex<BTreeMap<String, String>> = Mutex::new(BTreeMap::new());
+
+/// 登記一個內建程序的替換實作(`id` 是它的代號);之後建立的引擎都認得它,選用了才會生效。
+/// 名稱或參數和內建的對不上時回錯誤。
+pub fn register_implementation(id: &str, procedure: Arc<dyn Procedure>) -> Result<()> {
+    crate::procs::builtin_registry().add_implementation(id, procedure.clone())?;
+    let mut list = REPLACEMENTS.lock().unwrap();
+    let name = &procedure.info().name;
+    list.retain(|(other, p)| other != id || p.info().name != *name);
+    list.push((id.to_owned(), procedure));
+    Ok(())
+}
+
+/// 選用哪些實作(程序名稱 → 代號);沒列的、和代號不存在的用內建。只影響之後建立的引擎。
+pub fn choose_implementations(choices: BTreeMap<String, String>) {
+    *CHOICES.lock().unwrap() = choices;
+}
+
 pub(crate) fn register(registry: &mut ProcedureRegistry) {
     for p in LOADED.lock().unwrap().iter() {
         // 重名的外掛只留第一個。
         let _ = registry.register(p.clone());
+    }
+    for (id, p) in REPLACEMENTS.lock().unwrap().iter() {
+        // 登記時檢查過了。
+        let _ = registry.add_implementation(id, p.clone());
+    }
+    for (name, id) in CHOICES.lock().unwrap().iter() {
+        // 外掛被移除了就退回內建。
+        let _ = registry.select(name, id);
     }
 }
 

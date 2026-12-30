@@ -115,7 +115,7 @@ pub fn file_formats() -> Vec<FormatEntry> {
         .collect()
 }
 mod plugin_host;
-pub use plugin_host::{load_plugins, ProcessHost};
+pub use plugin_host::{choose_implementations, load_plugins, register_implementation, ProcessHost};
 pub use clipboard::{buffer_names, clipboard_size, delete_buffer};
 
 /// 剪貼簿內容的 PNG,給前端放上系統剪貼簿;空的回傳 `None`。
