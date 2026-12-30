@@ -566,6 +566,11 @@ fn brush_files() -> std::sync::MutexGuard<'static, std::collections::HashMap<Str
     FILES.lock().expect("brush files")
 }
 
+/// The file a user brush came from; built-in brushes have none.
+pub fn brush_file(name: &str) -> Option<std::path::PathBuf> {
+    brush_files().get(name).cloned()
+}
+
 fn is_brush_file(path: &std::path::Path) -> bool {
     path.extension().is_some_and(|x| ["gbr", "gpb", "gih", "vbr"].iter().any(|e| x.eq_ignore_ascii_case(e)))
 }

@@ -373,6 +373,11 @@ pub(super) fn show_in_file_manager() {
         global::<FileStatus>().set(FileStatus("The image has no file yet".into()));
         return;
     };
+    reveal(&path);
+}
+
+/// Opens the folder of `path` with the file selected.
+pub(super) fn reveal(path: &std::path::Path) {
     let shown = if cfg!(windows) {
         use std::process::Command;
         let mut c = Command::new("explorer");
@@ -383,9 +388,9 @@ pub(super) fn show_in_file_manager() {
         }
         c.spawn()
     } else if cfg!(target_os = "macos") {
-        std::process::Command::new("open").arg("-R").arg(&path).spawn()
+        std::process::Command::new("open").arg("-R").arg(path).spawn()
     } else {
-        std::process::Command::new("xdg-open").arg(path.parent().unwrap_or(&path)).spawn()
+        std::process::Command::new("xdg-open").arg(path.parent().unwrap_or(path)).spawn()
     };
     if let Err(e) = shown {
         global::<FileStatus>().set(FileStatus(format!("Show in File Manager failed: {e}")));

@@ -167,3 +167,17 @@ fn a_user_brush_can_be_duplicated_and_deleted_with_its_file() {
     assert!(s.model().brush_names.contains(&"round".to_owned()), "built in");
     std::fs::remove_dir_all(dir).ok();
 }
+
+/// 資源面板的 Copy location / Show in File Manager 要知道筆刷的檔案;內建筆刷沒有。
+#[test]
+fn a_loaded_brush_knows_its_file() {
+    use app_core::resources::{resource_file, ResourceKind};
+    let dir = std::env::temp_dir().join(format!("gimp-rust-brush-location-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    std::fs::write(dir.join("here.gbr"), gbr("Located", 3, 3, 20, 255)).unwrap();
+    let s = Session::new(16, 16);
+    assert_eq!(s.load_brush_dir(&dir), 1);
+    assert_eq!(resource_file(ResourceKind::Brush, "Located"), Some(dir.join("here.gbr")));
+    assert_eq!(resource_file(ResourceKind::Brush, "round"), None);
+    std::fs::remove_dir_all(&dir).ok();
+}

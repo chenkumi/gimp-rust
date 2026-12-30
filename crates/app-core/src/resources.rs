@@ -698,11 +698,13 @@ pub enum ResourceKind {
     Pattern,
     Gradient,
     Palette,
+    Brush,
 }
 
 /// 使用者資源的檔案;內建與額外資料夾的回 `None`。
 pub fn resource_file(kind: ResourceKind, name: &str) -> Option<PathBuf> {
     match kind {
+        ResourceKind::Brush => crate::brush_file(name),
         ResourceKind::Pattern => USER_PATTERNS.read().unwrap().1.iter().find(|(_, p)| p.name == name).map(|(path, _)| path.clone()),
         ResourceKind::Gradient => {
             let user = USER_GRADIENTS.read().unwrap();
@@ -718,6 +720,8 @@ pub fn resource_file(kind: ResourceKind, name: &str) -> Option<PathBuf> {
 /// 重新讀使用者資料夾(面板的 Refresh)。
 pub fn refresh(kind: ResourceKind) {
     let dir = match kind {
+        // 筆刷屬於工作階段,由 `Intent::RefreshBrushes` 重讀。
+        ResourceKind::Brush => return,
         ResourceKind::Pattern => USER_PATTERNS.read().unwrap().0.clone(),
         ResourceKind::Gradient => USER_GRADIENTS.read().unwrap().0.clone(),
         ResourceKind::Palette => USER.read().unwrap().dir.clone(),
@@ -727,6 +731,7 @@ pub fn refresh(kind: ResourceKind) {
         ResourceKind::Pattern => set_user_pattern_dir(dir),
         ResourceKind::Gradient => set_user_gradient_dir(dir),
         ResourceKind::Palette => set_user_palette_dir(dir),
+        ResourceKind::Brush => {}
     }
 }
 

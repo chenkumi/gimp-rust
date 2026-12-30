@@ -359,12 +359,16 @@ pub(super) fn brushes_section() -> impl IntoElement {
                     .child(flat_button("duplicate", "Duplicate", || true, || dispatch(Intent::DuplicateBrush)))
                     .child(dock_delete(|| format!("brush {}", model().brush_name), || dispatch(Intent::DeleteBrush)))
                     .child(flat_button("refresh", "Refresh", || true, || dispatch(Intent::RefreshBrushes)))
-                    .child(dock_more(vec![entry("Import…", import_resource)])))
+                    .child(dock_more({
+                    let mut more = vec![entry("Import…", import_resource)];
+                    more.extend(resource_entries(app_core::resources::ResourceKind::Brush, || model().brush_name));
+                    more
+                })))
         },
     ))
 }
 
-/// GIMP's Copy Location / Refresh of a resource dock; patterns also get Open as Image.
+/// GIMP's Copy Location / Show in File Manager of a resource dock; brushes and patterns also get Open as Image.
 pub(super) fn resource_entries(kind: app_core::resources::ResourceKind, name: fn() -> String) -> Vec<Entry> {
     use app_core::resources::{resource_file, ResourceKind};
     let file = move || {
@@ -379,7 +383,22 @@ pub(super) fn resource_entries(kind: app_core::resources::ResourceKind, name: fn
             let mut item = nsh_core::element::ClipboardItem::default();
             item.text = path.display().to_string();
             drop(nsh_core::element::set_clipboard_item(item));
+        }), entry("Show in File Manager", move || {
+            if let Some(path) = file() {
+                reveal(&path);
+            }
         })];
+    if kind == ResourceKind::Brush {
+        list.push(entry("Open as image", move || {
+            // 參數產生的筆刷(`.vbr`)不是影像,GIMP 停用這一項。
+            let Some(path) = file() else { return };
+            if path.extension().is_some_and(|x| x.eq_ignore_ascii_case("vbr")) {
+                global::<FileStatus>().set(FileStatus("A generated brush is not an image".into()));
+            } else {
+                spawn_detached(open_paths(vec![path]));
+            }
+        }));
+    }
     if kind == ResourceKind::Pattern {
         list.push(entry("Open as image", move || {
             // 圖樣檔不是影像格式:先寫成同名的 PNG 再開。

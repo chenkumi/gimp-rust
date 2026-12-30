@@ -22,6 +22,7 @@
 3D Transform	3D 變換
 4:1 (400%)	4:1(400%)
 8:1 (800%)	8:1(800%)
+A generated brush is not an image	參數產生的筆刷不是影像
 A gradient with this name already exists	已有同名的漸層
 A guide has to lie inside the image (0 to {})	參考線必須在影像內(0 到 {})
 A palette with this name already exists	已有同名的色盤
