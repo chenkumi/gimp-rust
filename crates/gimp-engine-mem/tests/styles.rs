@@ -153,3 +153,23 @@ fn repainting_under_a_mixed_stack_matches_a_full_recompute() {
     }
     assert_eq!(shown(&e, doc), painted);
 }
+
+/// XCF 照 GIMP 的慣例:最上層的濾鏡先寫、濾鏡遮罩是影像大小。順序與遮罩位置讀回來不變。
+#[test]
+fn filter_order_and_masks_survive_xcf() {
+    let (e, doc, layer) = square();
+    let select = |shape| e.execute(Command::Select { doc, op: gimp_engine::command::SelectionOp::Replace, shape }).unwrap();
+    select(gimp_engine::command::SelectionShape::Rect(Rect::new(80, 60, 40, 100)));
+    add(&e, doc, layer, call("gimp:invert", &[]));
+    select(gimp_engine::command::SelectionShape::None);
+    add(&e, doc, layer, call("gimp:drop-shadow", &[("filter-clip", Value::Float(0.0))]));
+    let before = shown(&e, doc);
+    let path = std::env::temp_dir().join("gimp-rust-filter-order.xcf");
+    e.execute(Command::SaveDocument { doc, path: path.clone() }).unwrap();
+    let again = e.execute(Command::OpenDocument { path: path.clone() }).unwrap().created_docs[0];
+    std::fs::remove_file(path).ok();
+    let effects = e.document(again).unwrap().layers[0].effects.clone();
+    let names: Vec<_> = effects.iter().map(|f| (f.procedure.as_str(), f.mask.is_some())).collect();
+    assert_eq!(names, [("gimp:invert", true), ("gimp:drop-shadow", false)]);
+    assert_eq!(shown(&e, again), before);
+}

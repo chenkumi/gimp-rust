@@ -642,7 +642,7 @@ fn resolve_links(layers: &mut [LoadedLayer], folder: &Path) {
     }
 }
 
-fn write_layer(o: &mut Out, l: &gimp_engine::LayerInfo, rgba: &PixelBuffer, mask: Option<(Vec<u8>, u32)>, active: bool, place: &Place, perceptual: bool, gray: bool, colormap: Option<&[[u8; 3]]>, precision: gimp_engine::Precision, path_tattoo: Option<u32>, kept: &[gimp_engine::extension::ExtraBlock]) -> Result<Option<u64>> {
+fn write_layer(o: &mut Out, l: &gimp_engine::LayerInfo, rgba: &PixelBuffer, mask: Option<(Vec<u8>, u32)>, active: bool, place: &Place, perceptual: bool, gray: bool, colormap: Option<&[[u8; 3]]>, precision: gimp_engine::Precision, path_tattoo: Option<u32>, kept: &[gimp_engine::extension::ExtraBlock], canvas: Size) -> Result<Option<u64>> {
     let (w, h) = (l.size.w, l.size.h);
     let sample = sample_bytes(precision);
     let stored = 4 * sample;
@@ -827,19 +827,28 @@ fn write_layer(o: &mut Out, l: &gimp_engine::LayerInfo, rgba: &PixelBuffer, mask
         o.patch_offset(slot + 8, at);
         write_channel(o, w, h, &format!("{} mask", l.name), &ChannelLook::default(), &data, bpp)?;
     }
-    for (i, e) in effects.iter().enumerate() {
+    // XCF 由最上層(最後套用)的濾鏡寫起(`xcf_save_layer` 從濾鏡佇列的開頭走)。
+    for (i, e) in effects.iter().rev().enumerate() {
         let at = o.pos();
         o.patch_offset(slot + (2 + i as u64) * 8, at);
-        // 濾鏡遮罩依圖層大小寫出;沒有遮罩寫全白。
-        let mut full = vec![255u8; (w * h) as usize];
+        // 濾鏡遮罩是影像大小、影像座標(GIMP 以 -圖層位移 對位)。整張 0 = 沒有遮罩(`gimp_channel_is_empty`);
+        // 寫成全白的話,超出影像的部分會被 GIMP 裁掉。
+        let mut full = vec![0u8; (canvas.w * canvas.h) as usize];
         if let Some(m) = &e.mask {
-            full.fill(0);
-            for (y, row) in full.chunks_exact_mut(w as usize).enumerate().take(m.size.h as usize) {
-                let n = row.len().min(m.size.w as usize);
-                row[..n].copy_from_slice(&m.data[y * m.size.w as usize..][..n]);
+            for (y, row) in full.chunks_exact_mut(canvas.w as usize).enumerate() {
+                let my = y as i64 - l.offset.y as i64;
+                if my < 0 || my >= m.size.h as i64 {
+                    continue;
+                }
+                for (x, v) in row.iter_mut().enumerate() {
+                    let mx = x as i64 - l.offset.x as i64;
+                    if mx >= 0 && mx < m.size.w as i64 {
+                        *v = m.data[(my * m.size.w as i64 + mx) as usize];
+                    }
+                }
             }
         }
-        write_effect(o, e, w, h, &mask_bytes(&full, precision))?;
+        write_effect(o, e, (w, h), canvas, &mask_bytes(&full, precision))?;
     }
     Ok(floating_slot)
 }
@@ -861,7 +870,7 @@ const FILTER_PROP_COLOR: u32 = 8;
 
 /// `xcf_save_effect`:名稱、圖示、運算名稱、運算版本、屬性、遮罩偏移、遮罩通道。運算版本寫空字串(GIMP 讀成 NULL,不比對)。
 /// 名稱與參數是這個引擎的程序;`gegl:` 開頭且參數同名的 GIMP 讀得回來,其他的 GIMP 會丟掉。
-fn write_effect(o: &mut Out, e: &gimp_engine::EffectInfo, w: u32, h: u32, mask: &(Vec<u8>, u32)) -> Result<()> {
+fn write_effect(o: &mut Out, e: &gimp_engine::EffectInfo, (w, h): (u32, u32), canvas: Size, mask: &(Vec<u8>, u32)) -> Result<()> {
     use crate::xcf_filters::Prop;
     let (operation, version, mut props) = crate::xcf_filters::to_gimp(&e.procedure, &e.args);
     // 這些產生器自己決定輸出大小(GEGL 預設 1024×768);沒指定寬高(0)時用圖層大小。
@@ -883,8 +892,8 @@ fn write_effect(o: &mut Out, e: &gimp_engine::EffectInfo, w: u32, h: u32, mask: 
     o.prop(PROP_FLOAT_OPACITY, &e.opacity.to_be_bytes());
     o.prop_u32(PROP_MODE, e.mode.map_or(MODE_REPLACE, mode_id));
     o.prop_u32(PROP_FILTER_CLIP, e.clip as u32);
-    // `GimpFilterRegion`:0 = 選取範圍(有濾鏡遮罩),1 = 整個可繪物件。
-    o.prop_u32(PROP_FILTER_REGION, e.mask.is_none() as u32);
+    // `GimpFilterRegion`:0 = 選取範圍(GIMP 介面加的濾鏡沒有選取範圍時也是它)。
+    o.prop_u32(PROP_FILTER_REGION, 0);
     for (name, value) in &props {
         let mut data = Out { b: Vec::new(), rle: false };
         data.string(name);
@@ -933,7 +942,7 @@ fn write_effect(o: &mut Out, e: &gimp_engine::EffectInfo, w: u32, h: u32, mask: 
     o.prop(PROP_END, &[]);
     let at = o.pos() + 8;
     o.offset(at);
-    write_channel(o, w, h, "effect mask", &ChannelLook::default(), &mask.0, mask.1)?;
+    write_channel(o, canvas.w, canvas.h, "effect mask", &ChannelLook::default(), &mask.0, mask.1)?;
     // 通道結尾的「沒有效果」已由 `write_channel` 寫出。
     Ok(())
 }
@@ -1482,7 +1491,7 @@ impl FileFormat for XcfFormat {
                 pixels.data = pixels.data.chunks_exact(4).flat_map(|b| value(b).to_le_bytes()).collect();
             }
             let mask = if l.has_mask { (input.read_mask)(l.id)?.map(|m| deep_mask_bytes(&m, info.format.precision)) } else { None };
-            floating_slot = write_layer(&mut o, l, &pixels, mask, info.active_layer == Some(l.id), place, perceptual, info.format.is_gray(), info.colormap.as_deref(), info.format.precision, l.vector.as_ref().and_then(|v| info.paths.iter().position(|p| p.id == v.path)).map(|i| i as u32 + 1), input.extra)?;
+            floating_slot = write_layer(&mut o, l, &pixels, mask, info.active_layer == Some(l.id), place, perceptual, info.format.is_gray(), info.colormap.as_deref(), info.format.precision, l.vector.as_ref().and_then(|v| info.paths.iter().position(|p| p.id == v.path)).map(|i| i as u32 + 1), input.extra, info.size)?;
         }
         // 自訂通道接在圖層後面(偏移表裡圖層的 0 之後)。
         for (i, c) in info.channels.iter().enumerate() {
@@ -2009,16 +2018,40 @@ fn read_effect_offsets(r: &mut In, head: &Header) -> Result<Vec<u64>> {
     Ok(offsets)
 }
 
-fn read_effects(r: &mut In, head: &Header, offsets: Vec<u64>, w: u32, h: u32, compression: u8) -> Vec<gimp_engine::extension::LoadedEffect> {
+fn read_effects(r: &mut In, head: &Header, offsets: Vec<u64>, offset: Point, (w, h): (u32, u32), compression: u8) -> Vec<gimp_engine::extension::LoadedEffect> {
     // 讀不懂的濾鏡丟掉(GIMP 對不支援的運算也是丟掉)。
     let mut effects = Vec::new();
     for at in offsets {
         let Some((mut e, mask_at)) = r.seek(at).ok().and_then(|()| read_effect(r).ok()) else { continue };
-        // 遮罩讀不了或全白就當沒有遮罩。
-        e.mask = (mask_at != 0).then(|| read_mask(r, head, mask_at, w, h, compression).ok()).flatten().filter(|m| m.data.iter().any(|&v| v != 255));
+        // 遮罩讀不了就當沒有遮罩。
+        e.mask = (mask_at != 0).then(|| read_effect_mask(r, head, mask_at, offset, (w, h), compression).ok()).flatten().flatten();
         effects.push(e);
     }
+    // 檔案裡最上層的濾鏡在前;這裡由最先套用的排起。
+    effects.reverse();
     effects
+}
+
+/// 濾鏡遮罩換成圖層座標。檔案裡是影像大小(圖層超出影像的部分是 0)。整張 0(GIMP 對沒有選取範圍的濾鏡
+/// 就是這樣存)或全白都是沒有遮罩。本程式舊版存的是圖層大小,照原樣讀。
+fn read_effect_mask(r: &mut In, head: &Header, at: u64, offset: Point, (w, h): (u32, u32), compression: u8) -> Result<Option<PixelBuffer>> {
+    r.seek(at)?;
+    let (cw, ch) = (r.u32()?, r.u32()?);
+    let canvas = (cw, ch) == (head.width, head.height);
+    let (cw, ch) = if canvas { (cw, ch) } else { (w, h) };
+    let mut mask = read_mask(r, head, at, cw, ch, compression)?;
+    if mask.data.iter().all(|&v| v == 0) || mask.data.iter().all(|&v| v == 255) {
+        return Ok(None);
+    }
+    if canvas {
+        let data = (0..h as i64)
+            .flat_map(|y| (0..w as i64).map(move |x| (x + offset.x as i64, y + offset.y as i64)))
+            .map(|(x, y)| if x >= 0 && y >= 0 && x < cw as i64 && y < ch as i64 { mask.data[(y * cw as i64 + x) as usize] } else { 0 })
+            .collect();
+        (mask.size, mask.data) = (Size { w, h }, data);
+    }
+    // 圖層範圍內全白(選取蓋住整個圖層)也不需要遮罩。
+    Ok(Some(mask).filter(|m| m.data.iter().any(|&v| v != 255)))
 }
 
 /// `xcf_load_layer`:回傳圖層與它是否用感知混合空間。
@@ -2150,7 +2183,7 @@ fn read_layer(r: &mut In, head: &Header, compression: u8, dpi_y: f32) -> Result<
         let mask_offset = r.offset()?;
         let effect_offsets = read_effect_offsets(r, head)?;
         let mask = if mask_offset != 0 { Some(read_layer_mask(r, head, mask_offset, w, h, compression)?) } else { None };
-        let effects = read_effects(r, head, effect_offsets, w, h, compression);
+        let effects = read_effects(r, head, effect_offsets, offset, (w, h), compression);
         let layer = LoadedLayer {
             extra: kept,
             name,
@@ -2301,7 +2334,7 @@ fn read_layer(r: &mut In, head: &Header, compression: u8, dpi_y: f32) -> Result<
     }
     let size = Size { w, h };
     // 讀不懂的濾鏡丟掉(GIMP 對不支援的運算也是丟掉)。
-    let effects = read_effects(r, head, effect_offsets, w, h, compression);
+    let effects = read_effects(r, head, effect_offsets, offset, (w, h), compression);
     let mask = if mask_offset != 0 { Some(read_layer_mask(r, head, mask_offset, w, h, compression)?) } else { None };
     let layer = LoadedLayer {
         extra: kept,
