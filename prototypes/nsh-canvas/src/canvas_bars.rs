@@ -438,6 +438,11 @@ pub(super) fn stop_color_button() -> impl IntoElement {
         .child(command("Flip", "flip"))
         .child(command("Split at midpoints", "split-midpoint"))
         .child(command("Redistribute handles", "redistribute"))
+        .child(command("Recenter midpoints", "recenter"))
+        .child(load_color_dropdown("Load left color", "left"))
+        .child(load_color_dropdown("Load right color", "right"))
+        .child(save_color_dropdown("Save left color", "left"))
+        .child(save_color_dropdown("Save right color", "right"))
         .child(command("Blend end colors", "blend-colors"))
         .child(command("Blend end opacity", "blend-opacity"))
         .child(count_dropdown("Replicate", "replicate"))
@@ -484,6 +489,21 @@ pub(super) fn stop_color_button() -> impl IntoElement {
 /// 漸層編輯的份數指令(`replicate-3`、`split-uniform-3`)。
 pub(super) fn count_dropdown(label: &'static str, command: &'static str) -> impl IntoElement {
     let entries = [2usize, 3, 4, 5, 10].into_iter().map(|n| entry(&format!("{n} parts"), move || session().tool_command(&format!("{command}-{n}")))).collect::<Vec<_>>();
+    native_dropdown(control!(button(), || BTN()).child(text(move || label.to_string()).text_color(rgb(TEXT()))), entries)
+}
+
+/// Where an end of the range takes its colour from; the range then blends from end to end.
+pub(super) fn load_color_dropdown(label: &'static str, side: &'static str) -> impl IntoElement {
+    let neighbor = if side == "left" { "Left neighbor's right endpoint" } else { "Right neighbor's left endpoint" };
+    let other = if side == "left" { "Right endpoint" } else { "Left endpoint" };
+    let named = [(neighbor, "neighbor"), (other, "other"), ("Foreground", "fg"), ("Background", "bg")].into_iter().map(|(name, source)| entry(name, move || session().tool_command(&format!("load-{side}-{source}"))));
+    let saved = (0..10).map(|i| entry(&format!("Color {}", i + 1), move || session().tool_command(&format!("load-{side}-{i}"))));
+    native_dropdown(control!(button(), || BTN()).child(text(move || label.to_string()).text_color(rgb(TEXT()))), named.chain(saved).collect::<Vec<_>>())
+}
+
+/// Keeps an end's colour in one of the ten saved colours.
+pub(super) fn save_color_dropdown(label: &'static str, side: &'static str) -> impl IntoElement {
+    let entries = (0..10).map(|i| entry(&format!("Color {}", i + 1), move || session().tool_command(&format!("save-{side}-{i}")))).collect::<Vec<_>>();
     native_dropdown(control!(button(), || BTN()).child(text(move || label.to_string()).text_color(rgb(TEXT()))), entries)
 }
 

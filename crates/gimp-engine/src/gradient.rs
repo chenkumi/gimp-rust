@@ -340,6 +340,48 @@ impl Gradient {
         (self.segments[first].left, self.segments[last].right) = (left, right);
     }
 
+    /// `recenter_handles`:每個片段的中點移到正中間。
+    pub fn recenter(&mut self, first: usize, last: usize) {
+        for s in &mut self.segments[first..=last] {
+            s.middle = (s.left + s.right) / 2.0;
+        }
+    }
+
+    /// 鄰段緊貼著這一段的端點顏色(`right`:右端的下一段,否則左端的前一段);頭尾相接
+    /// (`gradient_editor_load_*_cmd_callback` 的 neighbor's endpoint)。
+    pub fn neighbor_end(&self, first: usize, last: usize, right: bool) -> (Rgba, EndColor) {
+        let n = self.segments.len();
+        if right {
+            let s = &self.segments[(last + 1) % n];
+            (s.left_color, s.left_type)
+        } else {
+            let s = &self.segments[(first + n - 1) % n];
+            (s.right_color, s.right_type)
+        }
+    }
+
+    /// 這一段另一端的顏色(`right` 是要載入的那一端)。
+    pub fn other_end(&self, first: usize, last: usize, right: bool) -> (Rgba, EndColor) {
+        if right {
+            (self.segments[first].left_color, self.segments[first].left_type)
+        } else {
+            (self.segments[last].right_color, self.segments[last].right_type)
+        }
+    }
+
+    /// 載入端點顏色:換掉一端的顏色與類型,整段的顏色與不透明度再從左端漸變到右端
+    /// (`gradient_editor_load_*_cmd_callback` 之後的 `gimp_gradient_segment_range_blend`)。
+    pub fn load_end(&mut self, first: usize, last: usize, right: bool, color: Rgba, kind: EndColor) {
+        let s = &mut self.segments[if right { last } else { first }];
+        if right {
+            (s.right_color, s.right_type) = (color, kind);
+        } else {
+            (s.left_color, s.left_type) = (color, kind);
+        }
+        self.blend(first, last, true);
+        self.blend(first, last, false);
+    }
+
     /// `blend`:讓整段的顏色(`colors`)或不透明度(否則)從最左端漸變到最右端(sRGB 值線性內插)。
     pub fn blend(&mut self, first: usize, last: usize, colors: bool) {
         let (left, len) = (self.segments[first].left, self.segments[last].right - self.segments[first].left);

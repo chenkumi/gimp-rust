@@ -21,6 +21,10 @@
 //! Each side of a stop can take the foreground colour or a colour type of its own, and Undo / Redo step through the
 //! edits of the gradient and through drags of the line's ends (`gimpgradienttool-editor.c` keeps its own undo stack).
 //!
+//! *Recenter*, loading an end colour (neighbouring segment, other end, FG, BG or one of ten saved colours, then
+//! blending across the range) and saving one are `gradient-editor-actions.c`; the saved colours start with GIMP's ten
+//! and last for the session, as there.
+//!
 //! Not aligned: fixed colours come from the foreground colour (no colour dialog); no Shapeburst distance metric choice
 //! (Euclidean).
 
@@ -122,6 +126,7 @@ fn range_command(g: &mut Gradient, name: &str, (first, last): (usize, usize), en
         "flip" => g.flip(first, last),
         "split-midpoint" => g.split_midpoints(first, last, env.fg, env.bg),
         "redistribute" => g.redistribute(first, last),
+        "recenter" => g.recenter(first, last),
         "blend-colors" => g.blend(first, last, true),
         "blend-opacity" => g.blend(first, last, false),
         _ => match (number("replicate-"), number("split-uniform-")) {
@@ -130,6 +135,35 @@ fn range_command(g: &mut Gradient, name: &str, (first, last): (usize, usize), en
             _ => return false,
         },
     }
+    true
+}
+
+/// `gimp_gradient_editor_init`'s saved colours: black, gray, white, clear, red, yellow, green, cyan, blue, magenta.
+fn default_saved_colors() -> [Rgba; 10] {
+    let gray = 128.0 / 255.0;
+    [[0.0, 0.0, 0.0, 1.0], [gray, gray, gray, 1.0], [1.0, 1.0, 1.0, 1.0], [0.0, 0.0, 0.0, 0.0], [1.0, 0.0, 0.0, 1.0], [1.0, 1.0, 0.0, 1.0], [0.0, 1.0, 0.0, 1.0], [0.0, 1.0, 1.0, 1.0], [0.0, 0.0, 1.0, 1.0], [1.0, 0.0, 1.0, 1.0]]
+        .map(|[r, g, b, a]| Rgba { r, g, b, a })
+}
+
+/// `load-<side>-<source>`: the side and the source (`neighbor`, `other`, `fg`, `bg` or a saved colour's number).
+fn load_command(g: &mut Gradient, name: &str, (first, last): (usize, usize), saved: &[Rgba; 10], env: &ToolEnv) -> bool {
+    let Some((side, source)) = name.strip_prefix("load-").and_then(|n| n.split_once('-')) else { return false };
+    let right = match side {
+        "left" => false,
+        "right" => true,
+        _ => return false,
+    };
+    let (color, kind) = match source {
+        "neighbor" => g.neighbor_end(first, last, right),
+        "other" => g.other_end(first, last, right),
+        "fg" => (env.fg, EndColor::Fixed),
+        "bg" => (env.bg, EndColor::Fixed),
+        slot => match slot.parse::<usize>().ok().and_then(|i| saved.get(i)) {
+            Some(&color) => (color, EndColor::Fixed),
+            None => return false,
+        },
+    };
+    g.load_end(first, last, right, color, kind);
     true
 }
 
@@ -202,11 +236,13 @@ pub struct GradientTool {
     before_add: Option<Gradient>,
     /// The line and gradient before this press, for the undo step the drag makes.
     before_drag: Option<Snapshot>,
+    /// The editor's ten saved colours.
+    saved: [Rgba; 10],
 }
 
 impl GradientTool {
     pub fn new() -> Self {
-        Self { info: gradient_info(), pending: None, grab: None, before_add: None, before_drag: None }
+        Self { info: gradient_info(), pending: None, grab: None, before_add: None, before_drag: None, saved: default_saved_colors() }
     }
 
     /// The line with a handle on each end, the stops and the midpoints.
@@ -587,7 +623,15 @@ impl Tool for GradientTool {
             Some(Selected::Middle(i)) => (i, i),
             _ => (0, edit.gradient.segments.len() - 1),
         };
-        if range_command(&mut edit.gradient, name, (first, last), env) {
+        if let Some((side, slot)) = name.strip_prefix("save-").and_then(|n| n.split_once('-')) {
+            let segment = &edit.gradient.segments[if side == "right" { last } else { first }];
+            let color = if side == "right" { segment.right_color } else { segment.left_color };
+            if let Some(to) = slot.parse::<usize>().ok().and_then(|i| self.saved.get_mut(i)) {
+                *to = color;
+            }
+            return ToolOutput::none();
+        }
+        if range_command(&mut edit.gradient, name, (first, last), env) || load_command(&mut edit.gradient, name, (first, last), &self.saved, env) {
             // 片段的編號可能變了。
             edit.selected = None;
             p.record(before);

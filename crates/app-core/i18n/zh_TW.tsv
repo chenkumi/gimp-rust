@@ -469,7 +469,15 @@ Clouds	雲層
 Collect	收集
 Color	顏色
 Color 1	顏色 1
+Color 10	顏色 10
 Color 2	顏色 2
+Color 3	顏色 3
+Color 4	顏色 4
+Color 5	顏色 5
+Color 6	顏色 6
+Color 7	顏色 7
+Color 8	顏色 8
+Color 9	顏色 9
 Color Balance	色彩平衡
 Color Enhance	色彩增強
 Color Exchange	顏色交換
@@ -1172,6 +1180,8 @@ Highlight	突顯
 Highlight factor	亮部係數
 Highlight opacity	突顯不透明度
 Layer dithering	圖層抖色
+Left endpoint	左端點
+Left neighbor's right endpoint	左鄰段的右端點
 Light opacity	亮部不透明度
 Highlight threshold (high)	亮部閾值（高）
 Highlight threshold (low)	亮部閾值（低）
@@ -1438,6 +1448,8 @@ List	清單
 Little Planet	小小星球
 Lizard	蜥蜴
 LoHalo	低光暈
+Load left color	載入左端顏色
+Load right color	載入右端顏色
 Local frame	區域座標
 Location	位置
 Lock	鎖定
@@ -2010,6 +2022,7 @@ Readjust	重新調整
 Real-time preview	即時預覽
 Really clear the image's undo history?	確定要清除影像的復原紀錄?
 Rearrange Colormap	重新排列顏色映射表
+Recenter midpoints	中點置中
 Recently Used	最近使用
 Recompose	重組
 Recompose failed: {}	重新組合失敗:{}
@@ -2135,8 +2148,10 @@ Rewind	倒回
 Right	右邊
 Right color	右邊顏色
 Right edge	右緣
+Right endpoint	右端點
 Right face	右面
 Right from FG	右端取前景色
+Right neighbor's left endpoint	右鄰段的左端點
 Right type	右端類型
 Right-drag pans the image; the wheel zooms at the pointer.	按住右鍵拖曳可平移影像;滾輪以游標為中心縮放。
 Rigidity	剛性
@@ -2221,7 +2236,9 @@ Save creation time	儲存建立時間
 Save failed: {}	儲存失敗:{}
 Save gradient	儲存漸層
 Save layers	儲存圖層
+Save left color	儲存左端顏色
 Save resolution	儲存解析度
+Save right color	儲存右端顏色
 Save selection as set	將選取存為集合
 Save to Channel	儲存到色版
 Saved	已儲存
