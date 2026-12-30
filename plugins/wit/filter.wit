@@ -1,0 +1,42 @@
+package gimp-rust:filter@0.1.0;
+
+/// 第三方濾鏡外掛的介面。外掛是純函式:只拿得到主程式給它的像素與參數,沒有檔案、網路或文件。
+world filter {
+  variant value { flag(bool), integer(s64), number(f64), text(string), color(tuple<f32, f32, f32, f32>) }
+
+  record param {
+    name: string,
+    label: string,
+    /// 參數型態由預設值決定。
+    default: value,
+    range: option<tuple<f64, f64>>,
+  }
+
+  record info {
+    /// 實作的代號,例如 `acme.fast-blur`。
+    id: string,
+    version-major: u32,
+    version-minor: u32,
+    label: string,
+    /// 要替換的內建程序名稱;沒有的話是新濾鏡。
+    replaces: option<string>,
+    params: list<param>,
+    /// 要線性光的像素(否則是 sRGB 編碼值)。
+    linear: bool,
+    /// 結果只依像素本身,與位置和其他像素無關。
+    pointwise: bool,
+  }
+
+  record arg { name: string, value: value }
+
+  /// 輸入窗口的大小,與要算的矩形在窗口裡的位置。
+  record job { width: u32, height: u32, left: u32, top: u32, out-width: u32, out-height: u32 }
+
+  export describe: func() -> info;
+  /// 向外取樣幾個像素。
+  export margin: func(args: list<arg>) -> u32;
+  /// 不裁切時輸出往外長多少:左、上、右、下。
+  export output-growth: func(args: list<arg>) -> tuple<u32, u32, u32, u32>;
+  /// `window` 是非預乘的 RGBA f32,列優先;回傳 `out-width × out-height` 個像素。
+  export run: func(args: list<arg>, window: list<f32>, job: job) -> list<f32>;
+}

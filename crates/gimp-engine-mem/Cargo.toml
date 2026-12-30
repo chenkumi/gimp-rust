@@ -5,7 +5,13 @@ description = "gimp-engine 的記憶體內參考實作(垂直切片):稀疏分�
 edition.workspace = true
 publish.workspace = true
 
+[features]
+# 第三方 WASM 濾鏡外掛(`plugins/`);關掉可省下 wasmtime 的編譯時間與執行檔大小。
+wasm = ["dep:wasmtime", "dep:wit-component"]
+
 [dependencies]
+wasmtime = { version = "52.0.1", optional = true }
+wit-component = { version = "0.264.0", optional = true }
 serde_json = "1"
 gimp-engine = { path = "../gimp-engine" }
 png = "0.17"

@@ -2,7 +2,7 @@
 resolver = "3"
 members = ["crates/*"]
 # 原型各自是獨立 workspace(GPUI / NSH 的依賴與 lockfile 不互相污染)。
-exclude = ["prototypes/gpui-canvas", "prototypes/nsh-canvas", "prototypes/wasm-filter"]
+exclude = ["prototypes/gpui-canvas", "prototypes/nsh-canvas", "prototypes/wasm-filter", "plugins"]
 
 [workspace.package]
 edition = "2024"

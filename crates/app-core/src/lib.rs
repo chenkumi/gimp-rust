@@ -27,7 +27,7 @@ mod link_watch;
 pub mod new_image;
 pub mod workspace;
 pub use workspace::{Tab, Workspace};
-pub use gimp_engine_mem::{is_xcf_path, buffer_names, delete_buffer, load_plugins, PrintImage};
+pub use gimp_engine_mem::{is_xcf_path, buffer_names, delete_buffer, PrintImage};
 pub mod system_clipboard;
 pub mod ants;
 pub mod brush_spec;
@@ -49,6 +49,14 @@ pub mod color_selectors;
 pub mod palette_formats;
 pub mod paintable;
 pub use gimp_engine_mem::default_threads;
+
+/// 載入資料夾裡的外掛,並套用偏好設定 `filter-implementation.<程序名稱>=<實作代號>`;
+/// 沒指定的名稱用內建實作。回傳載入的個數。
+pub fn load_plugins(dir: &std::path::Path) -> gimp_engine::Result<usize> {
+    let found = gimp_engine_mem::load_plugins(dir);
+    gimp_engine_mem::choose_implementations(prefs::with_prefix("filter-implementation."));
+    found
+}
 
 /// 依偏好設定 `threads` 決定引擎的執行緒數;啟動時、任何運算之前呼叫。
 pub fn apply_thread_preference() {

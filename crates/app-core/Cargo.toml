@@ -5,6 +5,10 @@ description = "UI-framework-independent application layer: session over the engi
 edition.workspace = true
 publish.workspace = true
 
+[features]
+default = ["wasm-plugins"]
+wasm-plugins = ["gimp-engine-mem/wasm"]
+
 [dependencies]
 gimp-engine = { path = "../gimp-engine" }
 gimp-engine-mem = { path = "../gimp-engine-mem" }

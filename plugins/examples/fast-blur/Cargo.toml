@@ -1,0 +1,11 @@
+[package]
+name = "fast-blur"
+version = "0.1.0"
+edition = "2024"
+publish = false
+
+[lib]
+crate-type = ["cdylib"]
+
+[dependencies]
+gimp-filter-sdk = { path = "../../sdk" }

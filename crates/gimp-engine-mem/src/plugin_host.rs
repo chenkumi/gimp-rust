@@ -22,8 +22,22 @@ static LOADED: Mutex<Vec<Arc<dyn Procedure>>> = Mutex::new(Vec::new());
 
 /// 掃描 `dir` 的外掛;之後建立的引擎都認得它們。回傳程序數。
 pub fn load_plugins(dir: &Path) -> Result<usize> {
-    let found = ProcessHost.discover(dir)?;
-    let n = found.len();
+    #[allow(unused_mut)]
+    let mut found = ProcessHost.discover(dir)?;
+    #[allow(unused_mut)]
+    let mut replacing = 0;
+    #[cfg(feature = "wasm")]
+    for plugin in crate::nbhd::wasm::discover(dir) {
+        if plugin.replaces {
+            match register_implementation(&plugin.id, plugin.procedure) {
+                Ok(()) => replacing += 1,
+                Err(e) => eprintln!("cannot load the plug-in \"{}\": {e}", plugin.id),
+            }
+        } else {
+            found.push(plugin.procedure);
+        }
+    }
+    let n = found.len() + replacing;
     *LOADED.lock().unwrap() = found;
     Ok(n)
 }

@@ -1,0 +1,9 @@
+# 第三方濾鏡外掛的 SDK 與範例;編成 wasm32,和主程式的工作區分開。
+[workspace]
+resolver = "3"
+members = ["sdk", "examples/fast-blur"]
+
+[profile.release]
+lto = "fat"
+codegen-units = 1
+strip = true
