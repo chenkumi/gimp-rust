@@ -984,15 +984,21 @@ fn margin(env: &Env<'_>, e: &gimp_engine::EffectInfo) -> u32 {
     env.registry.get(&e.procedure).and_then(|p| p.tile_margin(&e.args.iter().cloned().collect())).unwrap_or(0)
 }
 
+/// 濾鏡結果整個取代輸入(沒有遮罩、不透明度 100%、取代模式)。
+fn replaces(e: &gimp_engine::EffectInfo) -> bool {
+    e.mask.is_none() && e.opacity >= 1.0 && e.mode.is_none()
+}
+
 /// 每個濾鏡執行時緩衝區往圖層外長多少像素,以及整串做完剩多少。逐個濾鏡裁切(`gimpdrawablefilter.c`,
 /// GPL-3.0-or-later):不裁切的濾鏡往外長它的取樣半徑,之後的濾鏡看得到那些像素;裁切的濾鏡把自己的輸出裁回圖層,
 /// 不透明度 100%、取代模式時圖層外就此清空(`gimpoperationreplace.c`),否則圖層外留著先前的結果。
-/// 有圖層遮罩或濾鏡遮罩時一律不長(遮罩是圖層大小)。
+/// 有圖層遮罩時一律不長(遮罩是圖層大小)。濾鏡遮罩以外的像素不受那個濾鏡影響(圖層外是 0),所以帶遮罩的濾鏡
+/// 不往外長、也不清掉圖層外。
 ///
 /// 未對齊:GIMP 裡裁切的逐像素濾鏡(色彩類)同樣清掉圖層外;這裡它保留圖層外的像素,因為這類濾鏡在本程式的
 /// 預設是裁切(GIMP 介面的預設是不裁切),照做會讓下方陰影在加上色彩濾鏡時消失。
 fn effect_steps(env: &Env<'_>, layer: &Layer, effects: &[gimp_engine::EffectInfo]) -> (Vec<u32>, u32) {
-    if layer.mask.is_some() || effects.iter().any(|e| e.mask.is_some()) {
+    if layer.mask.is_some() {
         return (Vec::new(), 0);
     }
     let mut grow = 0u32;
@@ -1000,11 +1006,11 @@ fn effect_steps(env: &Env<'_>, layer: &Layer, effects: &[gimp_engine::EffectInfo
         .iter()
         .map(|e| {
             let margin = margin(env, e);
-            if !e.clip {
+            if !e.clip && e.mask.is_none() {
                 grow = grow.saturating_add(margin).min(4096);
             }
             let during = grow;
-            if e.clip && margin > 0 && e.opacity >= 1.0 && e.mode.is_none() {
+            if e.clip && margin > 0 && replaces(e) {
                 grow = 0;
             }
             during
@@ -1164,20 +1170,20 @@ fn run_effects(work: &Work, env: &Env<'_>, mut layer: Layer, effects: &[gimp_eng
             crate::crop::fill_outside(layer, Rect::new(grown as i32, grown as i32, size.w, size.h), &empty);
         }
         if e.opacity < 1.0 || e.mode.is_some() || e.mask.is_some() {
-            blend_effect(&mut alone, env, before, e)?;
+            blend_effect(&mut alone, env, before, e, grown)?;
         }
     }
     // 最後一個是整層清掉外面的裁切濾鏡時,緩衝區縮回圖層大小。
     if let Some((&last, e)) = steps.last().zip(effects.last())
-        && e.clip && margin(env, e) > 0 && e.opacity >= 1.0 && e.mode.is_none()
+        && e.clip && margin(env, e) > 0 && replaces(e)
     {
         regrow(&mut alone.state.layers[0], size, last, 0);
     }
     Ok(alone.state.layers.remove(0).tiles)
 }
 
-/// 濾鏡遮罩在一個分塊上的值(乘過不透明度);遮罩以外是 0。
-fn effect_weight(e: &gimp_engine::EffectInfo, coord: TileCoord) -> Vec<u8> {
+/// 濾鏡遮罩在一個分塊上的值(乘過不透明度);遮罩以外是 0。`grown` 是緩衝區比圖層四邊各大多少(遮罩是圖層座標)。
+fn effect_weight(e: &gimp_engine::EffectInfo, coord: TileCoord, grown: u32) -> Vec<u8> {
     let t = STORE_TILE as i32;
     let opacity = e.opacity.clamp(0.0, 1.0);
     let flat = (opacity * 255.0).round() as u8;
@@ -1186,7 +1192,7 @@ fn effect_weight(e: &gimp_engine::EffectInfo, coord: TileCoord) -> Vec<u8> {
     let r = Layer::tile_rect(coord);
     (0..t * t)
         .map(|i| {
-            let (x, y) = (r.x + i % t, r.y + i / t);
+            let (x, y) = (r.x + i % t - grown as i32, r.y + i / t - grown as i32);
             let v = if x >= 0 && y >= 0 && x < w && y < h { mask.data[(y * w + x) as usize] } else { 0 };
             (v as f32 * opacity).round() as u8
         })
@@ -1195,14 +1201,14 @@ fn effect_weight(e: &gimp_engine::EffectInfo, coord: TileCoord) -> Vec<u8> {
 
 /// 濾鏡結果(`alone` 唯一的圖層)依不透明度、混合模式與遮罩蓋回輸入(`before`)。
 /// Replace 用選取範圍的分塊混合;其他模式把結果當成上層圖層向下合併。
-fn blend_effect(alone: &mut Work, env: &Env<'_>, before: Layer, e: &gimp_engine::EffectInfo) -> Result<()> {
+fn blend_effect(alone: &mut Work, env: &Env<'_>, before: Layer, e: &gimp_engine::EffectInfo, grown: u32) -> Result<()> {
     let light = alone.state.light();
     let mut after = alone.state.layers.remove(0);
     let coords: std::collections::HashSet<TileCoord> = before.tiles.keys().chain(after.tiles.keys()).copied().collect();
     let Some(mode) = e.mode else {
         let empty = vec![0u8; (STORE_TILE * STORE_TILE) as usize * before.bpp];
         for coord in coords {
-            let mask = effect_weight(e, coord);
+            let mask = effect_weight(e, coord, grown);
             let old = before.tiles.get(&coord).map(|t| &t[..]);
             let new = after.tiles.get(&coord).map_or(&empty[..], |t| &t[..]);
             let blended = match before.bpp {
@@ -1222,9 +1228,10 @@ fn blend_effect(alone: &mut Work, env: &Env<'_>, before: Layer, e: &gimp_engine:
     let bytes = crate::layermask::bytes(&after);
     let mask = e.mask.as_deref().map(|m| {
         let mut data = vec![0u8; (after.size.w * after.size.h) as usize];
-        for (y, row) in data.chunks_exact_mut(after.size.w as usize).enumerate().take(m.size.h as usize) {
-            let n = row.len().min(m.size.w as usize);
-            row[..n].copy_from_slice(&m.data[y * m.size.w as usize..][..n]);
+        let g = grown as usize;
+        for (y, row) in data.chunks_exact_mut(after.size.w as usize).skip(g).enumerate().take(m.size.h as usize) {
+            let n = row.len().saturating_sub(g).min(m.size.w as usize);
+            row[g..g + n].copy_from_slice(&m.data[y * m.size.w as usize..][..n]);
         }
         crate::layermask::from_pixels(&gimp_engine::extension::PixelBuffer { size: after.size, format: gimp_engine::PixelFormat::GRAY8, data }, (false, false, true), bytes)
     });

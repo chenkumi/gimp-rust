@@ -173,3 +173,25 @@ fn filter_order_and_masks_survive_xcf() {
     assert_eq!(names, [("gimp:invert", true), ("gimp:drop-shadow", false)]);
     assert_eq!(shown(&e, again), before);
 }
+
+/// 有遮罩的濾鏡只限制自己的作用範圍:下方陰影仍超出圖層(GIMP 量到同一點 alpha 127)。
+#[test]
+fn a_masked_filter_leaves_the_shadow_outside_the_layer() {
+    let (e, doc, layer) = square();
+    add(&e, doc, layer, call("gimp:drop-shadow", &[("filter-clip", Value::Float(0.0))]));
+    let shadow = shown(&e, doc);
+    let select = |shape| e.execute(Command::Select { doc, op: gimp_engine::command::SelectionOp::Replace, shape }).unwrap();
+    select(gimp_engine::command::SelectionShape::Rect(Rect::new(80, 60, 40, 100)));
+    for (filter, mode) in [("gimp:invert", None), ("gimp:gaussian-blur", Some(1.0))] {
+        add(&e, doc, layer, call(filter, &mode.map(|m| ("filter-mode", Value::Float(m))).into_iter().collect::<Vec<_>>()));
+    }
+    select(gimp_engine::command::SelectionShape::None);
+    let px = shown(&e, doc);
+    let below = at(&shadow, 160, 163);
+    assert!(below[3] > 0);
+    assert_eq!(at(&px, 160, 163), below, "outside the mask and the layer");
+    assert_ne!(at(&px, 90, 110), at(&shadow, 90, 110), "inside the mask");
+    assert_eq!(at(&px, 200, 110), at(&shadow, 200, 110), "outside the mask");
+    e.execute(Command::MergeEffects { doc, layer, effect: None }).unwrap();
+    assert_eq!(shown(&e, doc), px);
+}
