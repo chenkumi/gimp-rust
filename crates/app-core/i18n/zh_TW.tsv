@@ -561,6 +561,7 @@ Convert Image Precision	轉換影像精度
 Convert Image to Grayscale	將影像轉換到灰階
 Convert Image to Indexed	將影像轉換到索引色
 Convert Image to RGB	將影像轉換到 RGB
+Convert Precision	轉換精度
 Convert color profile	轉換色彩描述檔
 Convert to Indexed	轉為索引色
 Convert to color profile	轉換到色彩描述檔
@@ -993,6 +994,7 @@ Floating Selection to Layer	將浮動選取範圍轉為圖層
 Floating selection to layer	將浮動選取範圍轉換為圖層
 Flow	流量
 Flowing	流動
+Floyd-Steinberg	Floyd-Steinberg
 Floyd-Steinberg (normal)	Floyd-Steinberg 算法（一般）
 Floyd-Steinberg (reduced color bleeding)	Floyd-Steinberg 算法（減少滲色）
 Focus Blur	焦點模糊
@@ -1169,6 +1171,7 @@ High threshold	高閾值
 Highlight	突顯
 Highlight factor	亮部係數
 Highlight opacity	突顯不透明度
+Layer dithering	圖層抖色
 Light opacity	亮部不透明度
 Highlight threshold (high)	亮部閾值（高）
 Highlight threshold (low)	亮部閾值（低）
@@ -2552,6 +2555,7 @@ Templates	範本
 Text	文字
 Text along Path	沿路徑彎繞文字
 Text font	文字字型
+Text layer dithering	文字圖層抖色
 Text size	文字大小
 Text to Path	文字轉換為路徑
 Texture	紋理

@@ -1395,7 +1395,9 @@ pub enum Command {
     /// Image > Mode > Grayscale(`gimp_image_convert_type`)。
     ConvertToGrayscale { doc: DocId },
     /// Image > Precision 與 Encoding(`gimp_image_convert_precision`):`linear` 是顏色通道是否存線性值。
-    ConvertPrecision { doc: DocId, precision: crate::Precision, linear: bool },
+    /// `dither` / `text_dither`:`gegl:dither` 的方法編號(0 不抖色,GIMP 的預設),分別用在一般圖層與文字圖層;
+    /// 只在從較高精度轉成 8 位元時生效。
+    ConvertPrecision { doc: DocId, precision: crate::Precision, linear: bool, dither: u8, text_dither: u8 },
     /// Image > Color Management > Use sRGB Profile:暫時收起嵌入的描述檔(`false` 還原)。
     SetUseSrgbProfile { doc: DocId, on: bool },
     /// 色表面板的改色、加色、刪色(`gimpimage-colormap.c`)。

@@ -786,7 +786,8 @@ pub enum Intent {
     /// Shift+click on a layer's eye: show only it among its siblings, or bring the others back.
     ShowOnlyLayer(LayerId),
     SetChannelLock { channel: gimp_engine::ChannelId, pixels: Option<bool>, position: Option<bool> },
-    ConvertPrecision { precision: gimp_engine::Precision, linear: bool },
+    /// `dither` / `text_dither`: `gegl:dither` method numbers, used when lowering to 8 bits.
+    ConvertPrecision { precision: gimp_engine::Precision, linear: bool, dither: u8, text_dither: u8 },
     UseSrgbProfile(bool),
     /// Image > Save Color Profile to File (the built-in profile when the image has none).
     SaveColorProfile(std::path::PathBuf),

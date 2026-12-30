@@ -137,7 +137,7 @@ pub(super) fn apply(work: &mut Work, cmd: Command, env: &Env<'_>, out: &mut Comm
             work.mark_structure();
         }
         Command::ConvertToGrayscale { .. } => crate::convert_image::to_grayscale(work)?,
-        Command::ConvertPrecision { precision, linear, .. } => crate::convert_image::convert_precision(work, precision, linear)?,
+        Command::ConvertPrecision { precision, linear, dither, text_dither, .. } => crate::convert_image::convert_precision(work, precision, linear, dither, text_dither)?,
         Command::SetUseSrgbProfile { on, .. } => crate::convert_image::use_srgb_profile(work, on)?,
         other => unreachable!("not an image command: {other:?}"),
     }

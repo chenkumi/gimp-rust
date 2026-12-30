@@ -300,9 +300,25 @@ pub(super) fn precision_entries() -> Vec<Entry> {
     PRECISIONS
         .iter()
         .map(|&(precision, label)| {
-            check_entry(label, move || model().precision == Some(precision), move || dispatch(Intent::ConvertPrecision { precision, linear: model().linear }))
+            check_entry(label, move || model().precision == Some(precision), move || choose_precision(precision))
         })
         .collect()
+}
+
+/// `gegl:dither`'s methods, by number.
+const DITHER_METHODS: &[&str] = &["None", "Floyd-Steinberg", "Bayer", "Arithmetic Add", "Arithmetic Add (covariant)", "Arithmetic XOR", "Arithmetic XOR (covariant)", "Random", "Random (covariant)", "Blue Noise", "Blue Noise (covariant)"];
+
+/// Lowering to 8 bits asks how to dither (GIMP's Convert Precision dialog); everything else converts at once.
+fn choose_precision(precision: gimp_engine::Precision) {
+    use gimp_engine::Precision::U8;
+    if precision == U8 && model().precision.is_some_and(|p| p != U8) {
+        let choice = |label| field(label, FieldKind::Choice(DITHER_METHODS), 0.0);
+        open_form("Convert Precision", vec![choice("Layer dithering"), choice("Text layer dithering")], |v| {
+            dispatch(Intent::ConvertPrecision { precision: gimp_engine::Precision::U8, linear: model().linear, dither: v[0] as u8, text_dither: v[1] as u8 });
+        });
+    } else {
+        dispatch(Intent::ConvertPrecision { precision, linear: model().linear, dither: 0, text_dither: 0 });
+    }
 }
 
 /// Image > Encoding. "Perceptual" is the same curve as non-linear for the built-in sRGB, so it is not listed.
@@ -312,7 +328,7 @@ pub(super) fn encoding_entries() -> Vec<Entry> {
         .map(|(label, linear)| {
             check_entry(label, move || model().linear == linear, move || {
                 if let Some(precision) = model().precision {
-                    dispatch(Intent::ConvertPrecision { precision, linear });
+                    dispatch(Intent::ConvertPrecision { precision, linear, dither: 0, text_dither: 0 });
                 }
             })
         })

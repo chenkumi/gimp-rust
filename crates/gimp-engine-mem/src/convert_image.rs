@@ -5,17 +5,17 @@
 //! 與 GIMP 不同:
 //! - 嵌入的描述檔轉換時只看它是不是線性;亮度與傳遞函數一律照 sRGB 算(GIMP 用描述檔本身的曲線與原色)。
 //! - 感知(perceptual)與非線性(non-linear)在內建 sRGB 是同一條曲線,這裡只有線性與非線性兩種。
-//! - 降低精度不做抖色(GIMP 的對話框可選,預設也是不抖色)。
-//! - 通道與圖層遮罩一律是 8 位元,不跟著轉。
+//! - 通道與圖層遮罩一律是 8 位元,不跟著轉,所以沒有 GIMP 的通道 / 遮罩抖色選項。
 //! - 16 位元與浮點影像只支援線性光合成,感知合成的影像不能轉過去。
 
+use std::collections::HashMap;
 use std::sync::Arc;
 
-use gimp_engine::{BlendSpace, ColorModel, EngineError, Precision, Rect, Result, TransferFunction};
+use gimp_engine::{BlendSpace, ColorModel, EngineError, LayerKind, Precision, Rect, Result, TileCoord, TransferFunction};
 use rayon::prelude::*;
 
 use crate::apply::Work;
-use crate::state::State;
+use crate::state::{Layer, State, TileData, STORE_TILE};
 
 fn refuse<T>(why: &str) -> Result<T> {
     Err(EngineError::NotAllowed(why.into()))
@@ -84,6 +84,44 @@ impl Storage {
 }
 
 /// 把所有圖層的像素從目前的儲存方式改成 `to`,顏色先經 `map`(線性光)。
+/// 抖色到 8 位元(`gimp_drawable_convert_type` → `gimp_gegl_apply_dither`,階數 `1 << 8`):整層在 R'G'B' 上
+/// 一起抖(誤差擴散跨分塊),回傳的分塊仍是原本的儲存方式,之後的轉換不再產生捨入差異。
+fn dithered(layer: &Layer, from: Storage, method: u8) -> HashMap<TileCoord, TileData> {
+    let (w, h) = (layer.size.w as usize, layer.size.h as usize);
+    let side = STORE_TILE as usize;
+    let at = |coord: TileCoord, i: usize| {
+        let (x, y) = (coord.tx as usize * side + i % side, coord.ty as usize * side + i / side);
+        (x < w && y < h).then(|| (y * w + x) * 4)
+    };
+    let mut px = vec![0u16; w * h * 4];
+    for (&coord, tile) in &layer.tiles {
+        for (i, src) in tile.chunks_exact(from.bytes()).enumerate() {
+            let Some(at) = at(coord, i) else { continue };
+            let v = from.read(src);
+            for c in 0..4 {
+                let v = if c < 3 { to_srgb(v[c]) } else { v[c] };
+                px[at + c] = (v.clamp(0.0, 1.0) * 65535.0 + 0.5) as u16;
+            }
+        }
+    }
+    crate::colorprocs::dither_pixels(&mut px, w, h, [255; 4], method as i64, 0);
+    layer
+        .tiles
+        .iter()
+        .map(|(&coord, tile)| {
+            let mut out = tile.to_vec();
+            for (i, dst) in out.chunks_exact_mut(from.bytes()).enumerate() {
+                let Some(at) = at(coord, i) else { continue };
+                from.write(dst, std::array::from_fn(|c| {
+                    let v = px[at + c] as f64 / 65535.0;
+                    if c < 3 { to_linear(v) } else { v }
+                }));
+            }
+            (coord, Arc::from(out))
+        })
+        .collect()
+}
+
 fn rewrite(work: &mut Work, to: Storage, map: impl Fn([f64; 4]) -> [f64; 4] + Sync) {
     let from = Storage::of(&work.state);
     let ids: Vec<_> = work.state.layers.iter().map(|l| l.id).collect();
@@ -147,7 +185,7 @@ pub(crate) fn gray_to_rgb(work: &mut Work) -> Result<()> {
 }
 
 /// Image > Precision 與 Encoding:精度與線性 / 非線性。
-pub(crate) fn convert_precision(work: &mut Work, precision: Precision, linear: bool) -> Result<()> {
+pub(crate) fn convert_precision(work: &mut Work, precision: Precision, linear: bool, dither: u8, text_dither: u8) -> Result<()> {
     settled(work)?;
     if work.state.colormap.is_some() {
         return refuse("indexed images are always 8-bit non-linear");
@@ -162,6 +200,18 @@ pub(crate) fn convert_precision(work: &mut Work, precision: Precision, linear: b
         return refuse("this precision needs linear-light blending");
     }
     let to = Storage { precision, encoded: !format.is_float() && !linear };
+    // 只有降到 8 位元才抖色(`CONVERT_PRECISION_DIALOG_MAX_DITHER_BITS`)。
+    if precision == Precision::U8 && work.state.format.precision != Precision::U8 {
+        let from = Storage::of(&work.state);
+        let ids: Vec<_> = work.state.layers.iter().map(|l| l.id).collect();
+        for id in ids {
+            let layer = work.state.layer_mut(id).expect("listed");
+            let method = if layer.kind == LayerKind::Text { text_dither } else { dither };
+            if method != 0 {
+                layer.tiles = dithered(layer, from, method);
+            }
+        }
+    }
     rewrite(work, to, |v| v);
     work.state.format = format;
     work.state.color_space.transfer = transfer;

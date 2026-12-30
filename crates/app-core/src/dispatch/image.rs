@@ -74,7 +74,7 @@ impl Session {
             }
             Intent::ConvertToRgb => self.host().edit("Convert Image to RGB", Command::ConvertToRgb { doc }),
             Intent::ConvertToGrayscale => self.start_task("Converting to grayscale", Command::ConvertToGrayscale { doc }, name, t0),
-            Intent::ConvertPrecision { precision, linear } => self.start_task("Converting precision", Command::ConvertPrecision { doc, precision, linear }, name, t0),
+            Intent::ConvertPrecision { precision, linear, dither, text_dither } => self.start_task("Converting precision", Command::ConvertPrecision { doc, precision, linear, dither, text_dither }, name, t0),
             Intent::UseSrgbProfile(on) => sync(Command::SetUseSrgbProfile { doc, on }),
             Intent::SaveColorProfile(path) => self.save_color_profile(path),
             Intent::SelectColormapEntry(i) => self.edit_model(|m| m.colormap_entry = Some(i)),

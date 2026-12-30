@@ -898,7 +898,7 @@ static BLUE_NOISE: &[u8; 4 * 65536] = include_bytes!("blue_noise.bin");
 
 /// 對 u16 的 RGBA(長度 w·h·4)就地抖動。座標用圖層內座標(GEGL 用緩衝區座標,圖層偏移在這裡不影響圖樣的相位,
 /// 與 GIMP 的差別只在圖層原點不是 8 的倍數時)。
-fn dither_pixels(px: &mut [u16], w: usize, h: usize, levels: [u32; 4], method: i64, seed: u32) {
+pub(crate) fn dither_pixels(px: &mut [u16], w: usize, h: usize, levels: [u32; 4], method: i64, seed: u32) {
     let rand = crate::gegl_random::GeglRandom::new(seed);
     match method {
         1 => {

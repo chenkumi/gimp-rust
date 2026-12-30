@@ -1102,7 +1102,7 @@ impl Inner {
             if let Some(work) = tx.work.as_mut() {
                 work.state.blend_space = gimp_engine::BlendSpace::Linear;
             }
-            tx.execute_inner(Command::ConvertPrecision { doc, precision: gimp_engine::Precision::F32, linear: true })?;
+            tx.execute_inner(Command::ConvertPrecision { doc, precision: gimp_engine::Precision::F32, linear: true, dither: 0, text_dither: 0 })?;
             if on("import-promote-dither") && from_u8 {
                 for l in rasters.clone() {
                     let args = [("linear", gimp_engine::Value::Bool(false)), ("gaussian", gimp_engine::Value::Bool(false))];
