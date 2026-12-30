@@ -85,8 +85,42 @@ pub struct ProcedureContext<'a> {
 
 pub type Args = BTreeMap<String, Value>;
 
+/// [`Procedure::tile_margin`] 回這個值以上表示要看整個圖層。
+pub const WHOLE_LAYER: u32 = 1 << 20;
+
 pub trait Procedure: Send + Sync {
     fn info(&self) -> &ProcedureInfo;
+
+    // 以下是濾鏡對自己的宣告:引擎只看這些,不依名稱判斷,所以替換同名濾鏡的實作可以有不同的行為。
+
+    /// 結果只依像素本身、和位置與其他像素無關:效果堆疊可以把每個分塊當成一張小圖各自重算。
+    fn pointwise(&self) -> bool {
+        false
+    }
+
+    /// 當非破壞性濾鏡、又不裁切時,輸出比輸入往外長多少像素:左、上、右、下。
+    fn output_growth(&self, args: &Args) -> [u32; 4] {
+        match self.tile_margin(args) {
+            Some(m) if m < WHOLE_LAYER => [m; 4],
+            _ => [0; 4],
+        }
+    }
+
+    /// 加上濾鏡時沒指定要不要裁切時的預設:會取樣鄰近像素的裁切(裁切會清掉前面濾鏡畫到圖層外的像素,
+    /// 所以色彩類不裁切)。只看濾鏡、不看參數值,介面的勾選框預設才穩定。
+    fn clips_by_default(&self) -> bool {
+        self.tile_margin(&Args::new()).is_some_and(|m| m > 0)
+    }
+
+    /// 縮小 `scale` 倍的草稿預覽要用的參數;`None` = 不支援草稿。
+    fn draft_args(&self, _args: &Args, _scale: f64) -> Option<Args> {
+        None
+    }
+
+    /// 套到沒有 alpha 色版的圖層時要不要加上 alpha(GEGL 運算的 `needs-alpha`)。
+    fn needs_alpha(&self) -> bool {
+        false
+    }
 
     /// 要算出 `output` 這塊結果,需要讀取輸入的哪個範圍。
     /// 高斯模糊要回傳 `output.inflate(radius * 3)`,否則分塊交界會出現接縫。

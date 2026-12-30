@@ -21,7 +21,7 @@ use std::sync::Arc;
 
 use rayon::prelude::*;
 
-use gimp_engine::extension::{Args, ParamSpec, ParamType, PixelBuffer, ProcedureContext, ProcedureVersion, ResourceLimits};
+use gimp_engine::extension::{Args, ParamSpec, ParamType, PixelBuffer, ProcedureContext, ProcedureVersion, ResourceLimits, WHOLE_LAYER};
 use gimp_engine::{EngineError, Point, Procedure, ProcedureInfo, Rect, Result, TileCoord, TransferFunction, Value};
 
 use crate::colorprocs::{convert, decode_bytes, encode_tile, Space};
@@ -151,8 +151,6 @@ fn pixelwise(f: impl Fn(&Win, i32, i32) -> [f32; 4] + Send + Sync + 'static) -> 
     })
 }
 
-/// 窗口取整個圖層的邊界寬度。
-const WHOLE_LAYER: u32 = 1 << 20;
 
 struct NbhdProc {
     info: ProcedureInfo,
@@ -164,6 +162,43 @@ struct NbhdProc {
 impl Procedure for NbhdProc {
     fn info(&self) -> &ProcedureInfo {
         &self.info
+    }
+
+    fn output_growth(&self, args: &Args) -> [u32; 4] {
+        // 高斯核的半徑(`gauss_kernel`)。
+        let reach = |sigma: f64| (sigma.max(0.0) * 4.0).ceil();
+        let sides = |v: [f64; 4]| v.map(|v| v.max(0.0) as u32);
+        match self.info.name.as_str() {
+            // 陰影往位移方向長。
+            "gimp:drop-shadow" => {
+                let (x, y) = (arg(args, "x", 20.0).round(), arg(args, "y", 20.0).round());
+                let r = reach(arg(args, "radius", 10.0)) + arg(args, "grow-radius", 0.0).trunc();
+                sides([r - x, r - y, r + x, r + y])
+            }
+            // 邊緣延伸(`abyss-policy` 不是 none)時輸出範圍不變。
+            "gimp:gaussian-blur-fir" if arg(args, "abyss-policy", 1.0) != 0.0 => [0; 4],
+            "gimp:gaussian-blur-fir" => {
+                let (x, y) = (reach(arg(args, "std-dev-x", 1.5)), reach(arg(args, "std-dev-y", 1.5)));
+                sides([x, y, x, y])
+            }
+            _ => match (self.margin)(args) {
+                m if m < WHOLE_LAYER => [m; 4],
+                _ => [0; 4],
+            },
+        }
+    }
+
+    fn clips_by_default(&self) -> bool {
+        // 樣式類本來就要畫到圖層外。
+        !matches!(self.info.name.as_str(), "gimp:drop-shadow" | "gimp:bevel-emboss" | "gimp:satin" | "gimp:pattern-stroke") && (self.margin)(&Args::new()) > 0
+    }
+
+    fn draft_args(&self, args: &Args, scale: f64) -> Option<Args> {
+        (self.info.name == "gimp:gaussian-blur-fir").then(|| crate::procs::scaled_args(args, scale)).flatten()
+    }
+
+    fn needs_alpha(&self) -> bool {
+        self.info.name == "gimp:long-shadow"
     }
 
     fn required_input_region(&self, output: Rect, args: &Args) -> Rect {

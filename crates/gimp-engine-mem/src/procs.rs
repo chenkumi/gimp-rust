@@ -69,7 +69,23 @@ fn box_radius(radius: f64) -> usize {
     ((radius / 3.0).round() as usize).max(if radius > 0.0 { 1 } else { 0 })
 }
 
+/// 模糊的半徑類參數除以 `scale`;不是數字時放棄草稿。
+pub(crate) fn scaled_args(args: &Args, scale: f64) -> Option<Args> {
+    let mut args = args.clone();
+    for (name, value) in &mut args {
+        if matches!(name.as_str(), "radius" | "std-dev-x" | "std-dev-y") {
+            let Value::Float(v) = value else { return None };
+            *v /= scale;
+        }
+    }
+    Some(args)
+}
+
 impl Procedure for GaussianBlur {
+    fn draft_args(&self, args: &Args, scale: f64) -> Option<Args> {
+        scaled_args(args, scale)
+    }
+
     fn info(&self) -> &ProcedureInfo {
         &self.info
     }
@@ -289,6 +305,10 @@ impl Invert {
 impl Procedure for Invert {
     fn info(&self) -> &ProcedureInfo {
         &self.info
+    }
+
+    fn pointwise(&self) -> bool {
+        true
     }
 
     fn run(&self, cx: &mut ProcedureContext<'_>, _args: &Args) -> Result<Vec<Value>> {
@@ -529,5 +549,26 @@ mod tests {
         let src = PixelBuffer { size: gimp_engine::Size { w: 1, h: 3 }, format: gimp_engine::PixelFormat::RGBA8, data };
         let down = offset_buffer(&src, 0, 1, OFFSET_WRAP_AROUND, &[0; 4]).unwrap();
         assert_eq!(values(&down), [(3, 255), (1, 255), (2, 255)]);
+    }
+}
+
+#[cfg(test)]
+mod declarations {
+    /// 引擎依濾鏡的宣告決定行為;這裡鎖住內建濾鏡宣告了什麼。
+    #[test]
+    fn built_in_filters_declare_what_the_engine_used_to_decide_by_name() {
+        let r = super::builtin_registry();
+        let names = |keep: fn(&dyn gimp_engine::extension::Procedure) -> bool| {
+            r.list().filter(|i| keep(r.get(&i.name).unwrap().as_ref())).map(|i| i.name.clone()).collect::<Vec<_>>()
+        };
+        assert_eq!(names(|p| p.pointwise()), [
+            "gimp:brightness-contrast", "gimp:color-balance", "gimp:colorize", "gimp:curves", "gimp:desaturate",
+            "gimp:hue-saturation", "gimp:invert", "gimp:levels", "gimp:posterize", "gimp:threshold",
+        ]);
+        assert_eq!(names(|p| p.needs_alpha()), ["gimp:color-to-alpha", "gimp:long-shadow"]);
+        for style in ["gimp:drop-shadow", "gimp:bevel-emboss", "gimp:satin", "gimp:pattern-stroke", "gimp:exposure", "gimp:invert"] {
+            assert!(!r.get(style).unwrap().clips_by_default(), "{style}");
+        }
+        assert!(r.get("gimp:gaussian-blur").unwrap().clips_by_default());
     }
 }

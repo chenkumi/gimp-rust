@@ -983,53 +983,16 @@ pub(crate) fn refresh_effects(work: &mut Work, env: &Env<'_>) -> Result<()> {
 /// 每一邊最多長多少。
 const MAX_PAD: u32 = 4096;
 
-/// 不裁切的濾鏡把範圍 `now` 變成多大(GEGL 各運算的 bounding box):下方陰影往位移方向長;邊緣延伸
-/// (`abyss-policy` 不是 none)的高斯模糊和看整層的濾鏡不變;其他往四邊長取樣半徑。
+/// 不裁切的濾鏡把範圍 `now` 變成多大(GEGL 各運算的 bounding box;往哪邊長多少由濾鏡宣告)。
 fn extent(env: &Env<'_>, e: &gimp_engine::EffectInfo, now: Pad) -> Pad {
-    let number = |key: &str, default: f64| {
-        e.args.iter().find(|(k, _)| k == key).and_then(|(_, v)| match v {
-            Value::Float(v) => Some(*v),
-            Value::Int(v) => Some(*v as f64),
-            _ => None,
-        }).unwrap_or(default)
-    };
-    // 高斯核的半徑(`gauss_kernel`)。
-    let reach = |sigma: f64| (sigma.max(0.0) * 4.0).ceil();
-    let [left, top, right, bottom] = match e.procedure.as_str() {
-        "gimp:drop-shadow" => {
-            let (x, y) = (number("x", 20.0).round(), number("y", 20.0).round());
-            let r = reach(number("radius", 10.0)) + number("grow-radius", 0.0).trunc();
-            [r - x, r - y, r + x, r + y]
-        }
-        "gimp:gaussian-blur-fir" if number("abyss-policy", 1.0) != 0.0 => return now,
-        "gimp:gaussian-blur-fir" => {
-            let (x, y) = (reach(number("std-dev-x", 1.5)), reach(number("std-dev-y", 1.5)));
-            [x, y, x, y]
-        }
-        _ => {
-            let m = margin(env, e);
-            // 看整層的濾鏡(`WHOLE_LAYER`)不知道輸出範圍,維持原樣。
-            if m >= 1 << 20 {
-                return now;
-            }
-            [m as f64; 4]
-        }
-    };
-    let add = |now: u32, by: f64| (now as f64 + by.max(0.0)).min(MAX_PAD as f64) as u32;
+    let [left, top, right, bottom] = env.registry.get(&e.procedure).map_or([0; 4], |p| p.output_growth(&e.args.iter().cloned().collect()));
+    let add = |now: u32, by: u32| now.saturating_add(by).min(MAX_PAD);
     Pad { left: add(now.left, left), top: add(now.top, top), right: add(now.right, right), bottom: add(now.bottom, bottom) }
 }
 
-/// 濾鏡向外取樣幾個像素;逐像素的和沒宣告的是 0。
-fn margin(env: &Env<'_>, e: &gimp_engine::EffectInfo) -> u32 {
-    env.registry.get(&e.procedure).and_then(|p| p.tile_margin(&e.args.iter().cloned().collect())).unwrap_or(0)
-}
-
-/// 加上濾鏡時沒指定 `filter-clip` 要不要裁切:會取樣鄰近像素的裁切。色彩類不裁切(同 GIMP 介面的預設;
-/// 裁切會清掉前面濾鏡畫到圖層外的像素),本來就要畫到圖層外的樣式類也不裁切。只看濾鏡、不看參數值,介面的
-/// 勾選框預設才穩定。
+/// 加上濾鏡時沒指定 `filter-clip` 要不要裁切(濾鏡自己宣告)。
 pub(crate) fn clips_by_default(registry: &ProcedureRegistry, procedure: &str) -> bool {
-    !matches!(procedure, "gimp:drop-shadow" | "gimp:bevel-emboss" | "gimp:satin" | "gimp:pattern-stroke")
-        && registry.get(procedure).and_then(|p| p.tile_margin(&Default::default())).is_some_and(|m| m > 0)
+    registry.get(procedure).is_some_and(|p| p.clips_by_default())
 }
 
 /// 濾鏡結果整個取代輸入(沒有遮罩、不透明度 100%、取代模式)。
@@ -1077,12 +1040,6 @@ fn grow_layer(layer: &mut Layer, grow: Pad) {
     regrow(layer, size, Pad::default(), grow);
 }
 
-/// 只依像素本身、與位置和其他像素無關的濾鏡。
-const POINTWISE: [&str; 10] = [
-    "gimp:invert", "gimp:brightness-contrast", "gimp:curves", "gimp:levels", "gimp:hue-saturation",
-    "gimp:color-balance", "gimp:colorize", "gimp:posterize", "gimp:threshold", "gimp:desaturate",
-];
-
 /// 只重算原始像素(`layer`:圖層本身,或群組的合成結果)變了的分塊。全是逐像素濾鏡時,每個分塊當成一個分塊大小的
 /// 小圖層跑效果堆疊;有鄰域濾鏡時只算受影響的分塊。`grow` 是不裁切的濾鏡讓圖層各邊長多少
 /// (舊結果必須是用同樣的值算的)。不適用時回傳 `false`。
@@ -1090,12 +1047,13 @@ const POINTWISE: [&str; 10] = [
 fn refresh_tiles(work: &mut Work, env: &Env<'_>, i: usize, old: Option<std::sync::Arc<crate::state::Effected>>, layer: &Layer, from: u64, effects: &[gimp_engine::EffectInfo], grow: Pad) -> Result<bool> {
     let Some(old) = old else { return Ok(false) };
     let plain = |e: &gimp_engine::EffectInfo| e.mask.is_none() && e.mode.is_none();
-    let pointwise = effects.iter().all(|e| POINTWISE.contains(&e.procedure.as_str()) && plain(e));
+    let is_pointwise = |e: &gimp_engine::EffectInfo| env.registry.get(&e.procedure).is_some_and(|p| p.pointwise());
+    let pointwise = effects.iter().all(|e| is_pointwise(e) && plain(e));
     // 鄰域濾鏡各自要讀周圍 `margin` 內的像素;串接時往後累加:變動分塊周圍「總和」內的輸出分塊要重算,
     // 而前面的濾鏡要多算後面濾鏡會讀到的那一圈。
     let margins: Option<Vec<u32>> = effects
         .iter()
-        .map(|e| match POINTWISE.contains(&e.procedure.as_str()) {
+        .map(|e| match is_pointwise(e) {
             true if plain(e) && (pointwise || e.opacity >= 1.0) => Some(0),
             false if plain(e) && e.opacity >= 1.0 => env.registry.get(&e.procedure).and_then(|p| p.tile_margin(&e.args.iter().cloned().collect())),
             _ => None,
@@ -1750,8 +1708,8 @@ fn unique_name<'a>(others: impl Iterator<Item = &'a str> + Clone, name: &str, de
 }
 
 /// GEGL 運算的 `needs-alpha` 屬性(`gimp_drawable_filter_set_add_alpha`):套到沒有 alpha 色版的圖層時加上 alpha。
-fn needs_alpha(procedure: &str) -> bool {
-    matches!(procedure, "gimp:color-to-alpha" | "gegl:color-to-alpha" | "gimp:long-shadow" | "gegl:long-shadow")
+fn needs_alpha(env: &Env<'_>, procedure: &str) -> bool {
+    env.registry.get(procedure).is_some_and(|p| p.needs_alpha())
 }
 
 mod layers;

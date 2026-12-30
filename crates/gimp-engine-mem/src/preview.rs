@@ -333,7 +333,7 @@ fn shrink(layer: &Layer, factor: u32, light: Light, sample: bool) -> HashMap<Til
 /// Best-effort reduced copy for a live filter. Never used by save, commit, or exact rendering.
 pub(crate) fn filter_draft(st: &State, cmd: &gimp_engine::Command, env: &crate::apply::Env<'_>, revision: Revision) -> Option<RenderBatch> {
     use crate::apply::{apply, Work};
-    use gimp_engine::{Command, Value};
+    use gimp_engine::Command;
 
     let (layer, filter) = match cmd {
         Command::ApplyFilter { layer, filter, region: None, .. } | Command::AddEffect { layer, filter, at: None, .. } => (*layer, filter),
@@ -349,18 +349,8 @@ pub(crate) fn filter_draft(st: &State, cmd: &gimp_engine::Command, env: &crate::
     let level = draft_level(st)?;
     let scale = (1u32 << level) as f64;
     let mut filter = filter.clone();
-    match filter.name.as_str() {
-        "gimp:brightness-contrast" => {}
-        "gimp:gaussian-blur" | "gimp:gaussian-blur-fir" => {
-            for (name, value) in &mut filter.args {
-                if matches!(name.as_str(), "radius" | "std-dev-x" | "std-dev-y") {
-                    let Value::Float(v) = value else { return None };
-                    *v /= scale;
-                }
-            }
-        }
-        _ => return None,
-    }
+    let args = env.registry.get(&filter.name)?.draft_args(&filter.args.iter().cloned().collect(), scale)?;
+    filter.args = args.into_iter().collect();
     let shadow = MovePreview { sample: true, ..Default::default() }.shadow(st, level);
     let doc = env.doc;
     let mut work = Work::new(shadow, Arc::new(std::sync::atomic::AtomicU64::new(1)));

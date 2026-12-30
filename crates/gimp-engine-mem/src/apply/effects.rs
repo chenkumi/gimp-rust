@@ -82,7 +82,7 @@ pub(super) fn apply(work: &mut Work, cmd: Command, env: &Env<'_>, out: &mut Comm
                 Some(e) => vec![l.effects.remove(effect_index(l, e)?)],
                 None => std::mem::take(&mut l.effects).into_iter().filter(|e| e.enabled).collect(),
             };
-            if chosen.iter().any(|e| needs_alpha(&e.procedure)) {
+            if chosen.iter().any(|e| needs_alpha(env, &e.procedure)) {
                 work.state.layer_mut(layer).expect("checked").has_alpha = true;
             }
             let source = work.state.layer(layer).expect("checked").clone();
@@ -122,7 +122,7 @@ pub(super) fn apply(work: &mut Work, cmd: Command, env: &Env<'_>, out: &mut Comm
             *out = apply_inner(work, Command::MergeEffects { doc: env.doc, layer, effect: Some(effect) }, env)?;
         }
         Command::ApplyFilter { layer, filter, region, .. } => {
-            if needs_alpha(&filter.name)
+            if needs_alpha(env, &filter.name)
                 && let Some(l) = work.state.layer_mut(layer) {
                     l.has_alpha = true;
                 }

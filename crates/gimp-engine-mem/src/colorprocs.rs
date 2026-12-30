@@ -205,6 +205,21 @@ impl Procedure for PointProc {
         &self.info
     }
 
+    fn pointwise(&self) -> bool {
+        matches!(
+            self.info.name.as_str(),
+            "gimp:brightness-contrast" | "gimp:curves" | "gimp:levels" | "gimp:hue-saturation" | "gimp:color-balance" | "gimp:colorize" | "gimp:posterize" | "gimp:threshold" | "gimp:desaturate"
+        )
+    }
+
+    fn draft_args(&self, args: &Args, _scale: f64) -> Option<Args> {
+        (self.info.name == "gimp:brightness-contrast").then(|| args.clone())
+    }
+
+    fn needs_alpha(&self) -> bool {
+        self.info.name == "gimp:color-to-alpha"
+    }
+
     fn run(&self, cx: &mut ProcedureContext<'_>, args: &Args) -> Result<Vec<Value>> {
         let by_selection = matches!(self.info.name.as_str(), "gimp:equalize" | "gimp:white-balance");
         run_point(cx, (self.space)(args), by_selection, &|scan, bins| (self.build)(args, scan, bins))?;
