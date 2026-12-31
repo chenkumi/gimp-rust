@@ -55,3 +55,22 @@ fn channels_guides_unit_layer_flags_and_metadata_survive_a_round_trip() {
         }
     }
 }
+
+/// 純色形狀圖層讀成向量圖層,向量遮罩存成同名路徑(`get_layer_path`、`get_vector_layer`)。
+#[test]
+fn a_solid_shape_layer_opens_as_a_vector_layer() {
+    let e = MemEngine::new();
+    let file = concat!(env!("CARGO_MANIFEST_DIR"), "/tests/data/ag-psd-vector-shape.psd");
+    let d = e.execute(Command::OpenDocument { path: file.into() }).unwrap().created_docs[0];
+    let info = e.document(d).unwrap();
+    let layer = info.layers.iter().find(|l| l.kind == LayerKind::Vector).expect("a vector layer");
+    let params = layer.vector.as_ref().unwrap();
+    let path = info.paths.iter().find(|p| p.id == params.path).unwrap();
+    assert_eq!(path.name, layer.name);
+    assert!(!layer.has_mask, "the mask rendered from the vector data is dropped");
+    let stroke = params.stroke.as_ref().unwrap();
+    assert!((stroke.width - 4.38).abs() < 0.01);
+    assert_eq!(stroke.style.dashes, [4.0, 2.0]);
+    let fill = params.fill.unwrap();
+    assert!((fill.r - 186.15 / 255.0).abs() < 0.01 && (fill.g - 65.15 / 255.0).abs() < 0.01);
+}

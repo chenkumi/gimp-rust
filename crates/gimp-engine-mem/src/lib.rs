@@ -181,6 +181,7 @@ mod psd_layerdata;
 mod psd_patterns;
 mod psd_resources;
 mod psd_smart;
+mod psd_vector;
 mod smart;
 mod gif_format;
 mod tiff_format;

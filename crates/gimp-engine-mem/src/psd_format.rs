@@ -31,6 +31,7 @@ use crate::psd_layerdata as layerdata;
 use crate::psd_patterns::{self, Pattern};
 use crate::psd_resources::{self, Resources};
 use crate::psd_smart;
+use crate::psd_vector;
 use crate::raster_formats::{err, read_all, single_layer};
 
 pub struct PsdFormat;
@@ -429,6 +430,10 @@ struct Record {
     styles: Option<Vec<u8>>,
     /// `lmgm`:圖層遮色片隱藏效果(樣式不依遮罩後的形狀算)。
     mask_hides_effects: bool,
+    /// 向量遮罩與形狀圖層的區塊。
+    vector: psd_vector::Blocks,
+    /// `lrFX`(舊式樣式),沒有 `lfx2` 時才用。
+    legacy_styles: Option<Vec<u8>>,
     /// 智慧型物件的 `SoLd`。
     placed: Option<Vec<u8>>,
     /// 畫板群組的 `artb` 資料。
@@ -483,7 +488,8 @@ fn record(r: &mut Reader, total: &mut u64, psb: bool) -> Result<Record> {
     let mut name = String::from_utf8_lossy(extra.take(len)?).into_owned();
     extra.take((4 - (len + 1) % 4) % 4)?;
     let (mut section, mut section_mode) = (0, None);
-    let (mut type_tool, mut styles, mut solid, mut vector) = (None, None, false, false);
+    let (mut type_tool, mut styles, mut solid) = (None, None, false);
+    let (mut vector, mut legacy_styles) = (psd_vector::Blocks::default(), None);
     let mut mask_hides_effects = false;
     let mut placed = None;
     let mut artboard = None;
@@ -517,9 +523,15 @@ fn record(r: &mut Reader, total: &mut u64, psb: bool) -> Result<Record> {
             b"lclr" if body.left() >= 2 => color_tag = color_tag_from(body.u16()?),
             b"lmgm" => mask_hides_effects = body.u8()? != 0,
             b"SoLd" => placed = Some(body.data.to_vec()),
-            b"SoCo" => solid = true,
+            b"SoCo" => {
+                solid = true;
+                vector.solid = Some(body.data.to_vec());
+            }
             k if psd_adjustments::KEYS.iter().any(|a| a[..] == *k) => adjust = Some((k.try_into().map_err(|_| bad())?, body.data.to_vec())),
-            b"vmsk" | b"vsms" => vector = true,
+            b"vmsk" | b"vsms" => vector.mask = Some(body.data.to_vec()),
+            b"vscg" => vector.content = Some(body.data.to_vec()),
+            b"vstk" => vector.stroke = Some(body.data.to_vec()),
+            b"lrFX" => legacy_styles = Some(body.data.to_vec()),
             b"iOpa" => fill = body.u8()?,
             b"knko" => knockout = body.u8()? != 0,
             b"clbl" => clip_as_group = body.u8()? != 0,
@@ -543,7 +555,7 @@ fn record(r: &mut Reader, total: &mut u64, psb: bool) -> Result<Record> {
             extra.take(1)?;
         }
     }
-    Ok(Record { area: rect, channels, mode, opacity, visible: flags & 2 == 0, lock_alpha: flags & 1 != 0, color_tag, collapsed, clipping, mask, soft, adjust, solid: solid && !vector, artboard, name, section, section_mode, type_tool, styles, mask_hides_effects, placed, fill, knockout, clip_as_group, blend_if })
+    Ok(Record { area: rect, channels, mode, opacity, visible: flags & 2 == 0, lock_alpha: flags & 1 != 0, color_tag, collapsed, clipping, mask, soft, adjust, solid: solid && vector.mask.is_none(), vector, legacy_styles, artboard, name, section, section_mode, type_tool, styles, mask_hides_effects, placed, fill, knockout, clip_as_group, blend_if })
 }
 
 /// 一層的像素與遮罩組成 `LoadedLayer`(群組的內容之後換掉)。
@@ -665,6 +677,9 @@ fn soften_mask(data: &mut [u8], w: usize, h: usize, (density, feather): (u8, f64
 /// 文字與圖層樣式;有畫到圖層外的樣式時,點陣與遮罩四周補透明邊界。
 fn layer_data(out: &mut LoadedLayer, rec: &Record, dpi: f32, global_angle: f64) {
     out.effects = rec.styles.as_deref().and_then(layerdata::parse_effects).map_or_else(Vec::new, |d| layerdata::effects(&d, global_angle));
+    if rec.styles.is_none() && let Some(block) = &rec.legacy_styles {
+        out.effects = layerdata::legacy_effects(block, global_angle, mode_from);
+    }
     out.flags.mask_before_effects = rec.mask.is_some() && !out.effects.is_empty() && !rec.mask_hides_effects;
     let LoadedContent::Raster(buf) = &mut out.content else { return };
     if rec.area.w == 0 || rec.area.h == 0 {
@@ -1085,7 +1100,7 @@ fn fill_towards_neutral(l: &mut LoadedLayer, fill: u8) -> bool {
 }
 
 /// 圖層資訊區段(由下到上)組成圖層樹(由上到下)。
-fn layer_tree(header: &Header, r: &mut Reader, total: &mut u64, dpi: f32, global_angle: f64, patterns: &HashMap<String, Pattern>, smart: &SmartData) -> Result<(Vec<LoadedLayer>, bool)> {
+fn layer_tree(header: &Header, r: &mut Reader, total: &mut u64, dpi: f32, global_angle: f64, patterns: &HashMap<String, Pattern>, smart: &SmartData, paths: &mut Vec<gimp_engine::PathInfo>) -> Result<(Vec<LoadedLayer>, bool)> {
     if r.left() < 2 {
         return Ok((vec![], false));
     }
@@ -1112,6 +1127,29 @@ fn layer_tree(header: &Header, r: &mut Reader, total: &mut u64, dpi: f32, global
         let mut l = layer(header, r, rec)?;
         layer_data(&mut l, rec, dpi, global_angle);
         l.active = header.active == Some(i);
+        // 向量遮罩存成和圖層同名的路徑;純色的形狀圖層讀成向量圖層(`get_layer_path`、`get_vector_layer`)。
+        if let Some(mask) = &rec.vector.mask {
+            let strokes = read_path(psd_vector::path_records(mask), header.size);
+            if !strokes.is_empty() {
+                let id = gimp_engine::PathId(paths.len() as u64 + 1);
+                paths.push(gimp_engine::PathInfo { id, name: l.name.clone(), visible: false, strokes, color_tag: 0, locks: Default::default() });
+                // 由向量資料產生的點陣遮罩(旗標第 3 位)和圖層的透明色版是同一個形狀,留著會裁掉改過的路徑,丟掉。
+                // 同時有使用者遮罩(-3 色版)時兩者併在一起,維持點陣。
+                let derived = rec.mask.is_some_and(|m| m.2 & 8 != 0);
+                let mixed = derived && rec.channels.iter().any(|c| c.0 == -3);
+                if rec.section == 0 && !mixed && l.text.is_none() && l.link.is_none() && rec.adjust.is_none() && let Some(params) = psd_vector::params(&rec.vector, id) {
+                    l.content = match l.content {
+                        LoadedContent::Raster(raster) => {
+                            if derived {
+                                l.mask = None;
+                            }
+                            LoadedContent::Vector { params, raster }
+                        }
+                        other => other,
+                    };
+                }
+            }
+        }
         if rec.section == 0 {
             smart_object(&mut l, rec, smart);
         }
@@ -1333,7 +1371,7 @@ fn decode(bytes: &[u8]) -> Result<LoadedImage> {
         let mut info = section.sized_block(psb)?;
         let patterns = read_patterns(Reader { data: section.data, at: section.at }, psb);
         let smart = read_smart(Reader { data: section.data, at: section.at }, psb);
-        (layers, merged_alpha) = layer_tree(&header, &mut info, &mut total, dpi, global_angle, &patterns, &smart)?;
+        (layers, merged_alpha) = layer_tree(&header, &mut info, &mut total, dpi, global_angle, &patterns, &smart, &mut paths)?;
         // 16 位元檔的圖層放在後面的 `Lr16` 區塊。
         if layers.is_empty() && section.left() >= 4 {
             section.block()?;
@@ -1344,7 +1382,7 @@ fn decode(bytes: &[u8]) -> Result<LoadedImage> {
                 let key = section.take(4)?;
                 let mut body = section.sized_block(psb && wide_key(key))?;
                 if key == b"Lr16" || key == b"Lr32" {
-                    (layers, merged_alpha) = layer_tree(&header, &mut body, &mut total, dpi, global_angle, &patterns, &smart)?;
+                    (layers, merged_alpha) = layer_tree(&header, &mut body, &mut total, dpi, global_angle, &patterns, &smart, &mut paths)?;
                     break;
                 }
                 let pad = (4 - body.data.len() % 4) % 4;

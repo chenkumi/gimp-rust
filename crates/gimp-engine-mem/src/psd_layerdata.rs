@@ -17,6 +17,8 @@
 //! - 只有舊式 `lrFX`(Photoshop 5)的樣式不讀(GIMP 讀其中的顏色覆蓋,`add_legacy_layer_effects`)。
 
 use gimp_engine::extension::{Args, LoadedEffect};
+use std::collections::HashMap;
+
 use gimp_engine::{BlendMode, Rect, Rgba, TextParams, Value};
 
 /// ActionDescriptor 與 EngineData 共用的值。
@@ -195,6 +197,76 @@ pub fn parse_effects(block: &[u8]) -> Option<Data> {
     let mut b = Bytes(block);
     b.take(8)?;
     b.descriptor(0)
+}
+
+/// descriptor 版本加 descriptor(`SoCo`、`vstk`)。
+pub(crate) fn versioned(block: &[u8]) -> Option<Data> {
+    let mut b = Bytes(block);
+    b.take(4)?;
+    b.descriptor(0)
+}
+
+/// `lrFX`(Photoshop 5 的樣式),依 `add_legacy_layer_effects`:顏色覆蓋、外光暈、內陰影、陰影,由下到上。
+/// 沒有對應的內光暈與斜角照 GIMP 不讀。和 GIMP 不同:角度照 `lfx2` 的算法(GIMP 在套用全域光源之前就算好了位移,
+/// 左右方向也和它自己的 `lfx2` 相反)。
+pub(crate) fn legacy_effects(block: &[u8], global_angle: f64, mode_of: fn(&[u8]) -> BlendMode) -> Vec<LoadedEffect> {
+    let be32 = |d: &[u8], at: usize| Some(i32::from_be_bytes(d.get(at..at + 4)?.try_into().ok()?));
+    // 16.16 定點數。
+    let fixed = |d: &[u8], at: usize| Some(f64::from(be32(d, at)?) / 65536.0);
+    // 色彩空間之後是 4 個 16 位元分量,當 RGB 讀。
+    let rgb = |d: &[u8], at: usize| {
+        let part = |i: usize| Some(f32::from(u16::from_be_bytes(d.get(at + 2 + i * 2..at + 4 + i * 2)?.try_into().ok()?)) / 65535.0);
+        Some(Value::Color(Rgba { r: part(0)?, g: part(1)?, b: part(2)?, a: 1.0 }))
+    };
+    let mut items = HashMap::new();
+    let mut b = Bytes(block);
+    let count = b.array::<4>().map_or(0, |h| u16::from_be_bytes([h[2], h[3]]));
+    for _ in 0..count {
+        let Some((_, name, size)) = b.array::<4>().and_then(|s| Some((s, b.array::<4>()?, b.u32()?))) else { break };
+        let Some(body) = b.take(size as usize) else { break };
+        items.insert(name, body);
+    }
+    // `cmnS`:版本之後是整組樣式的開關。
+    if items.get(b"cmnS").is_some_and(|d| d.get(4) == Some(&0)) {
+        return Vec::new();
+    }
+    let mut out = Vec::new();
+    if count == 7 && let Some(d) = items.get(b"sofi") {
+        // 版本、簽章、混合模式、顏色 10、不透明度、開關、原生顏色 10。
+        if let (Some(mode), Some(color), Some(&opacity), Some(1)) = (d.get(8..12), rgb(d, 24).or_else(|| rgb(d, 12)), d.get(22), d.get(23).copied()) {
+            out.push(effect("gimp:color-overlay", vec![("value", color)], f64::from(opacity) / 255.0, Some(mode_of(mode))));
+        }
+    }
+    if let Some(d) = items.get(b"oglw") {
+        // 版本、模糊、強度、顏色 10、簽章、混合模式、開關、不透明度、(版本 2)原生顏色 10。
+        let color = rgb(d, 32).or_else(|| rgb(d, 12));
+        if let (Some(blur), Some(color), Some(1), Some(&opacity)) = (fixed(d, 4), color, d.get(30).copied(), d.get(31)) {
+            let blur = (blur / 250.0 * 100.0).clamp(0.0, 100.0);
+            let args = vec![("x", Value::Float(0.0)), ("y", Value::Float(0.0)), ("color", color), ("radius", Value::Float(blur)), ("grow-radius", Value::Float(blur)), ("opacity", Value::Float(f64::from(opacity) / 255.0))];
+            out.push(effect("gimp:drop-shadow", args, 1.0, None));
+        }
+    }
+    // 版本、模糊、強度、角度、距離、顏色 10、簽章、混合模式、開關、沿用全域角度、不透明度、(版本 2)原生顏色 10。
+    for (name, inner) in [(b"isdw", true), (b"dsdw", false)] {
+        let Some(d) = items.get(name) else { continue };
+        let color = rgb(d, 41).or_else(|| rgb(d, 20));
+        let (Some(blur), Some(angle), Some(distance), Some(color)) = (fixed(d, 4), fixed(d, 12), fixed(d, 16), color) else { continue };
+        let (Some(mode), Some(1), Some(&global), Some(&opacity)) = (d.get(34..38), d.get(38).copied(), d.get(39), d.get(40)) else { continue };
+        let radians = if global != 0 { global_angle } else { angle }.to_radians();
+        let (x, y) = (-distance * radians.cos(), distance * radians.sin());
+        let opacity = f64::from(opacity) / 255.0;
+        let place = [("x", Value::Float(x)), ("y", Value::Float(y))];
+        out.push(if inner {
+            let mut args = place.to_vec();
+            args.extend([("value", color), ("grow-shape", Value::Int(1)), ("grow-radius", Value::Float(1.0)), ("radius", Value::Float((blur / 250.0 * 50.0).clamp(0.0, 40.0))), ("opacity", Value::Float(opacity))]);
+            effect("gimp:inner-glow", args, 1.0, Some(mode_of(mode)))
+        } else {
+            let mut args = place.to_vec();
+            args.extend([("color", color), ("radius", Value::Float((blur / 250.0 * 100.0).clamp(0.0, 200.0))), ("opacity", Value::Float(opacity))]);
+            effect("gimp:drop-shadow", args, 1.0, None)
+        });
+    }
+    out
 }
 
 /// `TySh`:版本、變形矩陣(6 個 double)、文字版本、descriptor 版本、descriptor;後面的扭曲資料不讀。
@@ -429,7 +501,7 @@ pub(crate) fn effect_mode(psd: &str) -> Option<BlendMode> {
 }
 
 /// `get_json_color`:RGB 0..=255;沒有顏色是透明(GEGL 的 `none`)。
-fn color(effect: &Data) -> Value {
+pub(crate) fn color(effect: &Data) -> Value {
     let part = |c: &Data, key: &str| (c.get(key).and_then(Data::num).unwrap_or(0.0) / 255.0) as f32;
     Value::Color(match effect.get("Clr ") {
         // 浮點顏色是 0..=1。
@@ -786,6 +858,32 @@ mod tests {
     }
 
     /// 各效果的參數換算;陰影在光源的反方向。
+    #[test]
+    fn legacy_effects_read_the_drop_shadow() {
+        let mut shadow = 2u32.to_be_bytes().to_vec();
+        // 模糊 5、強度 0、角度 90、距離 10(16.16)。
+        for v in [5u32, 0, 90, 10] {
+            shadow.extend((v << 16).to_be_bytes());
+        }
+        shadow.extend([0u16, 0, 0, 0, 0].iter().flat_map(|w| w.to_be_bytes()));
+        shadow.extend(b"8BIMmul ");
+        shadow.extend([1, 0, 128]);
+        shadow.extend([0u16, 0xffff, 0, 0, 0].iter().flat_map(|w| w.to_be_bytes()));
+        let mut block = vec![0, 0, 0, 1];
+        block.extend(b"8BIMdsdw");
+        block.extend((shadow.len() as u32).to_be_bytes());
+        block.extend(shadow);
+        let out = legacy_effects(&block, 30.0, |_| BlendMode::Normal);
+        assert_eq!(out.len(), 1);
+        assert_eq!(out[0].procedure, "gimp:drop-shadow");
+        let num = |key: &str| match out[0].args.get(key) {
+            Some(Value::Float(v)) => *v,
+            _ => panic!("missing {key}"),
+        };
+        assert!(num("x").abs() < 1e-9 && (num("y") - 10.0).abs() < 1e-9 && (num("radius") - 2.0).abs() < 1e-9);
+        assert_eq!(out[0].args.get("color"), Some(&Value::Color(Rgba { r: 1.0, g: 0.0, b: 0.0, a: 1.0 })));
+    }
+
     #[test]
     fn shadows_follow_gimps_parameter_mapping() {
         let item = |class: &str, extra: Vec<(&str, Data)>| {

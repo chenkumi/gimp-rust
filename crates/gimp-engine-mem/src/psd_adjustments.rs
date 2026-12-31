@@ -8,7 +8,7 @@ use gimp_engine::command::Value;
 use gimp_engine::extension::Args;
 
 /// 調整圖層的區塊名稱。亮度 / 對比只做舊版(`brit`);新版(`CgEd` 的 `useLegacy` 為否)的曲線沒有公開,不套。
-pub const KEYS: [&[u8; 4]; 11] = [b"nvrt", b"post", b"thrs", b"levl", b"curv", b"expA", b"hue2", b"blnc", b"brit", b"mixr", b"grdm"];
+pub const KEYS: [&[u8; 4]; 12] = [b"hue ", b"nvrt", b"post", b"thrs", b"levl", b"curv", b"expA", b"hue2", b"blnc", b"brit", b"mixr", b"grdm"];
 
 fn word(data: &[u8], at: usize) -> Option<i64> {
     Some(u16::from_be_bytes(data.get(at..at + 2)?.try_into().ok()?) as i64)
@@ -124,10 +124,12 @@ pub fn filter(key: &[u8], data: &[u8]) -> Option<(&'static str, Args)> {
             set("contrast", Value::Float(signed(data, 2)?.clamp(-100.0, 100.0)));
             "gimp:psd-brightness-contrast"
         }
-        b"hue2" => {
+        // `hue ` 是 Photoshop 4 的版本:版面同 `hue2`,上色的色相單位是百分之一圈(`load_resource_ladj`)。
+        b"hue2" | b"hue " => {
             // 版本、上色開關、填充、上色的色相 / 飽和度 / 明度、主色的三個值;各色相範圍的調整不支援。
             if *data.get(2)? != 0 {
-                set("hue", Value::Float((signed(data, 4)? + 360.0) % 360.0));
+                let turn = if key == b"hue " { 3.6 } else { 1.0 };
+                set("hue", Value::Float((signed(data, 4)? * turn + 360.0) % 360.0));
                 set("saturation", Value::Float(signed(data, 6)?));
                 set("lightness", Value::Float(signed(data, 8)?));
                 "gimp:colorize"
@@ -218,6 +220,17 @@ fn gradient_colors(data: &[u8]) -> Option<Vec<Value>> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// `hue `(Photoshop 4)的上色色相是百分之一圈,`hue2` 是度。
+    #[test]
+    fn the_old_hue_saturation_block_scales_the_colorize_hue() {
+        let data = [0u16, 0x0100, 25, 40, 0, 0, 0, 0].iter().flat_map(|w| w.to_be_bytes()).collect::<Vec<u8>>();
+        for (key, hue) in [(b"hue ", 90.0), (b"hue2", 25.0)] {
+            let (procedure, args) = filter(key, &data).unwrap();
+            assert_eq!(procedure, "gimp:colorize");
+            assert_eq!(args.get("hue"), Some(&Value::Float(hue)));
+        }
+    }
 
     #[test]
     fn blocks_map_to_filter_parameters() {
