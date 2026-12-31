@@ -113,7 +113,9 @@ B4–B8 `gimp-master` 也沒有轉換。
 | 曝光、舊版亮度 / 對比 | `gimp:psd-exposure`、`gimp:psd-brightness-contrast`(2026-12-31),公式依 psd-tools,和它差 1 以內;沒有和 Photoshop 比過。灰階文件的曝光改用 1.75 冪次 |
 | 色版混合器、漸層對應 | 已做;和 Photoshop 的差異沒有記錄 |
 | 黑白、新版亮度 / 對比 | `gimp:psd-black-white`、`gimp:psd-brightness-contrast` 的 `legacy` 關閉(2026-12-31),公式依 psd-tools,和它的合成結果最多差 1 階;亮度部分 psd-tools 註明是近似。可寫回調整圖層 |
-| 顏色查詢、可選顏色、自然飽和度、相片濾鏡、各色相範圍的色相 / 飽和度 | 未做,見下 |
+| 顏色查詢 | `gimp:psd-color-lookup`(2026-12-31),依 device link 描述檔(`psd_lut.rs`),和 psd-tools 最多差 1 階;區塊原樣寫回。只能由 PSD 匯入產生,不能從介面載入 LUT;沒有描述檔的仍不套 |
+| 各色相範圍的色相 / 飽和度 | 讀寫 `gimp:hue-saturation` 的六個色域(2026-12-31),對齊 GIMP:範圍界線不用,所以和 Photoshop 不完全相同 |
+| 可選顏色、自然飽和度、相片濾鏡 | 未做,見下 |
 
 多種調整疊在一起、其中有未支援的種類時,結果可能比完全不套更遠(ag-psd `adjustment-layers`:2.2 → 4.9)。
 
@@ -211,7 +213,5 @@ B4–B8 `gimp-master` 也沒有轉換。
 |---|---|
 | 可選顏色、相片濾鏡、自然飽和度 | GIMP 與 psd-tools 都沒有公式,做出來無法驗證 |
 | 斜角與浮雕、緞面 | 同上;引擎的同名濾鏡是自有設計,不對應 |
-| 各色相範圍的色相 / 飽和度 | 引擎的 `gimp:hue-saturation` 只有主色;要先替它加範圍參數(引擎改動) |
-| 顏色查詢 | 引擎沒有 3D LUT 濾鏡 |
 | 圖樣描邊、雜訊漸層、漸層平滑度、中心發出的內光暈、畫板裁切 | 樣本很少或沒有可比的合成圖 |
 | 有陰影 / 外框的圖層的填色不透明度 | 合成器要區分形狀 alpha 與填色 alpha(引擎改動) |

@@ -145,10 +145,14 @@ pub(crate) fn adjustment(e: &EffectInfo) -> Option<Adjustment> {
             data.extend([colorize as u8, 0]);
             words(&mut data, if colorize { [hue, saturation, lightness] } else { [0.0, 25.0, 0.0] });
             words(&mut data, if colorize { [0.0; 3] } else { [hue, saturation, lightness] });
-            // 六個色相範圍(Photoshop 的預設界線),都不調整。
-            for k in 0..6 {
+            // 六個色相範圍(界線用 Photoshop 的預設值)。Photoshop 沒有 GIMP 的重疊,有分色域調整又開重疊的寫不出來。
+            let ranges: [[f64; 3]; 6] = std::array::from_fn(|k| if colorize { [0.0; 3] } else { ["hue", "saturation", "lightness"].map(|n| num(e, &format!("{n}-{}", k + 1), 0.0).round()) });
+            if ranges.iter().any(|r| *r != [0.0; 3]) && num(e, "overlap", 0.0) != 0.0 {
+                return None;
+            }
+            for (k, values) in ranges.into_iter().enumerate() {
                 words(&mut data, [315.0, 345.0, 15.0, 45.0].map(|v| (v + 60.0 * k as f64) % 360.0));
-                words(&mut data, [0.0; 3]);
+                words(&mut data, values);
             }
             ("Hue/Saturation", b"hue2")
         }
@@ -181,6 +185,11 @@ pub(crate) fn adjustment(e: &EffectInfo) -> Option<Adjustment> {
             items.extend([("useTint", Desc::Bool(flag(e, "tint", false))), ("tintColor", Desc::Obj("RGBC", color.into())), ("bwPresetKind", Desc::Long(1))]);
             data = descriptor::block(&[], "null", &items);
             ("Black & White", b"blwh")
+        }
+        "gimp:psd-color-lookup" => {
+            let Some(Value::String(hex)) = arg(e, "block") else { return None };
+            data = crate::psd_lut::from_hex(hex).filter(|d| !d.is_empty())?;
+            ("Color Lookup", b"clrL")
         }
         _ => return None,
     };

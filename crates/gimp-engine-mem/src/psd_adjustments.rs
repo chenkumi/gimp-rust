@@ -8,7 +8,7 @@ use gimp_engine::command::Value;
 use gimp_engine::extension::Args;
 
 /// 調整圖層的區塊名稱。亮度 / 對比只做舊版(`brit`);新版(`CgEd` 的 `useLegacy` 為否)的曲線沒有公開,不套。
-pub const KEYS: [&[u8; 4]; 13] = [b"blwh", b"hue ", b"nvrt", b"post", b"thrs", b"levl", b"curv", b"expA", b"hue2", b"blnc", b"brit", b"mixr", b"grdm"];
+pub const KEYS: [&[u8; 4]; 14] = [b"clrL", b"blwh", b"hue ", b"nvrt", b"post", b"thrs", b"levl", b"curv", b"expA", b"hue2", b"blnc", b"brit", b"mixr", b"grdm"];
 
 fn word(data: &[u8], at: usize) -> Option<i64> {
     Some(u16::from_be_bytes(data.get(at..at + 2)?.try_into().ok()?) as i64)
@@ -128,7 +128,8 @@ pub fn filter(key: &[u8], data: &[u8]) -> Option<(&'static str, Args)> {
         }
         // `hue ` 是 Photoshop 4 的版本:版面同 `hue2`,上色的色相單位是百分之一圈(`load_resource_ladj`)。
         b"hue2" | b"hue " => {
-            // 版本、上色開關、填充、上色的色相 / 飽和度 / 明度、主色的三個值;各色相範圍的調整不支援。
+            // 版本、上色開關、填充、上色的色相 / 飽和度 / 明度、主色的三個值,接著紅、黃、綠、青、藍、洋紅六組(4 個界線值加三個調整值)。
+            // 和 GIMP 一樣只取調整值,界線不用。
             if *data.get(2)? != 0 {
                 let turn = if key == b"hue " { 3.6 } else { 1.0 };
                 set("hue", Value::Float((signed(data, 4)? * turn + 360.0) % 360.0));
@@ -138,6 +139,13 @@ pub fn filter(key: &[u8], data: &[u8]) -> Option<(&'static str, Args)> {
             } else {
                 for (name, at) in [("hue", 10), ("saturation", 12), ("lightness", 14)] {
                     set(name, Value::Float(signed(data, at)?));
+                }
+                for range in 1..=6 {
+                    for (i, name) in ["hue", "saturation", "lightness"].into_iter().enumerate() {
+                        if let Some(v) = signed(data, 10 + 14 * range + 2 * i).filter(|v| *v != 0.0) {
+                            set(&format!("{name}-{range}"), Value::Float(v));
+                        }
+                    }
                 }
                 "gimp:hue-saturation"
             }
@@ -162,6 +170,11 @@ pub fn filter(key: &[u8], data: &[u8]) -> Option<(&'static str, Args)> {
                 set(&format!("{out}-offset"), Value::Float(signed(data, at + 8)? / 100.0));
             }
             "gimp:psd-channel-mixer"
+        }
+        b"clrL" => {
+            crate::psd_lut::DeviceLink::from_block(data)?;
+            set("block", Value::String(crate::psd_lut::to_hex(data)));
+            "gimp:psd-color-lookup"
         }
         // descriptor 版本加 descriptor。
         b"blwh" => {

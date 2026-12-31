@@ -590,7 +590,7 @@ mod declarations {
         };
         assert_eq!(names(|p| p.pointwise()), [
             "gimp:brightness-contrast", "gimp:color-balance", "gimp:colorize", "gimp:curves", "gimp:desaturate",
-            "gimp:hue-saturation", "gimp:invert", "gimp:levels", "gimp:posterize", "gimp:psd-black-white", "gimp:psd-brightness-contrast", "gimp:psd-exposure", "gimp:threshold",
+            "gimp:hue-saturation", "gimp:invert", "gimp:levels", "gimp:posterize", "gimp:psd-black-white", "gimp:psd-brightness-contrast", "gimp:psd-color-lookup", "gimp:psd-exposure", "gimp:threshold",
         ]);
         assert_eq!(names(|p| p.needs_alpha()), ["gimp:color-to-alpha", "gimp:long-shadow"]);
         for style in ["gimp:drop-shadow", "gimp:bevel-emboss", "gimp:satin", "gimp:pattern-stroke", "gimp:exposure", "gimp:invert"] {

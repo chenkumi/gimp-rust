@@ -178,6 +178,7 @@ mod psd_export;
 mod psd_format;
 mod psd_adjustments;
 mod psd_layerdata;
+mod psd_lut;
 mod psd_patterns;
 mod psd_resources;
 mod psd_smart;

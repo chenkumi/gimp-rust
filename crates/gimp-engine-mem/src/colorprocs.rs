@@ -208,7 +208,7 @@ impl Procedure for PointProc {
     fn pointwise(&self) -> bool {
         matches!(
             self.info.name.as_str(),
-            "gimp:brightness-contrast" | "gimp:curves" | "gimp:levels" | "gimp:hue-saturation" | "gimp:color-balance" | "gimp:colorize" | "gimp:posterize" | "gimp:threshold" | "gimp:desaturate" | "gimp:psd-brightness-contrast" | "gimp:psd-exposure" | "gimp:psd-black-white"
+            "gimp:brightness-contrast" | "gimp:curves" | "gimp:levels" | "gimp:hue-saturation" | "gimp:color-balance" | "gimp:colorize" | "gimp:posterize" | "gimp:threshold" | "gimp:desaturate" | "gimp:psd-brightness-contrast" | "gimp:psd-exposure" | "gimp:psd-black-white" | "gimp:psd-color-lookup"
         )
     }
 
@@ -414,6 +414,12 @@ fn points() -> Vec<PointProc> {
             ]),
             space: |_| Space::NonLinear,
             build: |a, _, _| psd_black_white(a),
+        },
+        // 只由 PSD 匯入產生:`block` 是 `clrL` 區塊(見 `psd_lut.rs`)。
+        PointProc {
+            info: info("gimp:psd-color-lookup", "Color Lookup (Photoshop)", vec![ParamSpec { name: "block".into(), label: "Data".into(), ty: ParamType::String, default: Some(Value::String(String::new())), range: None }]),
+            space: |_| Space::NonLinear,
+            build: |a, _, _| psd_color_lookup(a),
         },
         PointProc {
             info: info("gimp:psd-exposure", "Exposure (Photoshop)", vec![
@@ -1759,6 +1765,21 @@ fn psd_black_white(args: &Args) -> PixelFn {
             c = c.map(|v| l + (v - l) * (1.0 - l) / (high - l + f32::EPSILON));
         }
         [c[0], c[1], c[2], p[3]]
+    })
+}
+
+/// 讀不出描述檔時不改變顏色。
+fn psd_color_lookup(args: &Args) -> PixelFn {
+    let link = match args.get("block") {
+        Some(Value::String(hex)) => crate::psd_lut::from_hex(hex).and_then(|block| crate::psd_lut::DeviceLink::from_block(&block)),
+        _ => None,
+    };
+    Box::new(move |p| match &link {
+        Some(link) => {
+            let c = link.apply([p[0], p[1], p[2]]);
+            [c[0], c[1], c[2], p[3]]
+        }
+        None => p,
     })
 }
 

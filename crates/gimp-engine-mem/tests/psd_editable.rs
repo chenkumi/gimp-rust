@@ -184,3 +184,16 @@ fn black_and_white_and_the_new_brightness_contrast_become_adjustment_layers() {
         }
     }
 }
+
+#[test]
+fn hue_saturation_ranges_survive_a_round_trip() {
+    let e = MemEngine::new();
+    let (d, layer) = doc(&e);
+    let args = [("hue-1", Value::Float(60.0)), ("saturation-2", Value::Float(-50.0))];
+    add(&e, d, layer, "gimp:hue-saturation", &args);
+    let (info, _) = round_trip(&e, d, "hue-ranges", 1);
+    let effect = info.layers.iter().flat_map(|l| &l.effects).next().unwrap();
+    for (key, value) in &args {
+        assert_eq!(effect.args.iter().find(|a| a.0 == *key).map(|a| &a.1), Some(value), "{key}");
+    }
+}
