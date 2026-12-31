@@ -176,3 +176,16 @@ B4–B8 `gimp-master` 也沒有轉換。
 - 讀回的濾鏡固定在感知空間運算、可超出物件邊界;本專案以預設(線性、裁在圖層範圍)匯出的 PSD 開回後畫面會不同。
 - 匯出時一個物件同時有智慧型濾鏡和圖層樣式的,整層烘入。
 - 改影像模式後匯出,內嵌的仍是原始來源。
+
+## 影像層級資料與圖層屬性(2026-12-31)
+
+讀寫兩端都做(`psd_resources.rs`):Alpha 通道(名稱、顏色、像素)、參考線、顯示單位、作用中圖層、圖層的透明鎖定與色彩標籤、群組收合狀態、XMP / EXIF / IPTC。匯出另寫圖層 ID(`lyid`)。依 `psd-image-res-load.c`、`psd-load.c` 的 `add_merged_image` 與 `psd-export.c` 的 `save_resources`;往返測試在 `tests/psd_resources.rs`,psd-tools 讀得出,沒有用 Photoshop 開過。
+
+和 GIMP 不同或還沒做:
+
+- `Transparency` 名稱只在清單第一項真的是它時才略過。
+- CMYK 匯出不寫通道(同 GIMP 不寫名稱,這裡連像素也不寫)。
+- 通道的「顏色蓋在哪一邊」照 GIMP 固定寫 1、讀入不看;通道的色彩標籤與鎖定 PSD 放不下。
+- Quick Mask(1022)讀入時是一般通道,不開啟快速遮罩模式。
+- 棕色的色彩標籤 Photoshop 沒有,寫成無。
+- GIMP 不讀 EXIF / XMP,匯出中繼資料走 exiv2;這裡沿用其他格式的原樣保留,不更新欄位內容。

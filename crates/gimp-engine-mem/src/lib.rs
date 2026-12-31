@@ -179,6 +179,7 @@ mod psd_format;
 mod psd_adjustments;
 mod psd_layerdata;
 mod psd_patterns;
+mod psd_resources;
 mod psd_smart;
 mod smart;
 mod gif_format;

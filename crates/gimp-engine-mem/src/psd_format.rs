@@ -21,14 +21,15 @@ use std::io::{Read, Write};
 use std::path::Path;
 use std::collections::HashMap;
 
-use gimp_engine::extension::{Args, LoadedChannel, LoadedContent, LoadedImage, LoadedLayer, PixelBuffer, SaveInput};
-use gimp_engine::{AlphaMode, BlendSpace, ColorModel, BlendMode, EngineError, FileFormat, FormatCapabilities, LayerInfo, LayerKind, PixelFormat, Point, Precision, Rect, Resolution, Result, Rgba, Size, Value};
+use gimp_engine::extension::{Args, LoadedContent, LoadedImage, LoadedLayer, PixelBuffer, SaveInput};
+use gimp_engine::{AlphaMode, BlendSpace, ColorModel, BlendMode, EngineError, FileFormat, FormatCapabilities, LayerInfo, LayerKind, PixelFormat, Point, Precision, Rect, Resolution, Result, Size, Value};
 
 use crate::colormgmt::cmyk_to_srgb;
 use crate::psd_adjustments;
 use crate::psd_export::{LayerData, GLOBAL_KEY, LAYER_KEY};
 use crate::psd_layerdata as layerdata;
 use crate::psd_patterns::{self, Pattern};
+use crate::psd_resources::{self, Resources};
 use crate::psd_smart;
 use crate::raster_formats::{err, read_all, single_layer};
 
@@ -254,6 +255,8 @@ struct Header {
     psb: bool,
     /// 內嵌的 CMYK 描述檔。
     cmyk: Option<Vec<u8>>,
+    /// 作用中圖層的紀錄索引(影像資源 1024)。
+    active: Option<usize>,
 }
 
 impl Header {
@@ -401,6 +404,12 @@ struct Record {
     mode: BlendMode,
     opacity: u8,
     visible: bool,
+    /// 旗標第 0 位:透明鎖定。
+    lock_alpha: bool,
+    /// `lclr`,換成 `GimpColorTag`。
+    color_tag: u8,
+    /// `lsct` 2:收合的群組。
+    collapsed: bool,
     /// 剪裁到下方第一個沒有剪裁的圖層。
     clipping: bool,
     /// (範圍, 預設值, 旗標)
@@ -478,6 +487,7 @@ fn record(r: &mut Reader, total: &mut u64, psb: bool) -> Result<Record> {
     let mut mask_hides_effects = false;
     let mut placed = None;
     let mut artboard = None;
+    let (mut color_tag, mut collapsed) = (0, false);
     let mut adjust: Option<([u8; 4], Vec<u8>)> = None;
     let (mut fill, mut knockout, mut clip_as_group) = (255, false, true);
     while extra.left() >= 12 {
@@ -504,6 +514,7 @@ fn record(r: &mut Reader, total: &mut u64, psb: bool) -> Result<Record> {
                     adjust = None;
                 }
             }
+            b"lclr" if body.left() >= 2 => color_tag = color_tag_from(body.u16()?),
             b"lmgm" => mask_hides_effects = body.u8()? != 0,
             b"SoLd" => placed = Some(body.data.to_vec()),
             b"SoCo" => solid = true,
@@ -519,6 +530,7 @@ fn record(r: &mut Reader, total: &mut u64, psb: bool) -> Result<Record> {
             }
             b"lsct" | b"lsdk" => {
                 section = body.u32()?;
+                collapsed = section == 2;
                 if body.left() >= 8 {
                     body.take(4)?;
                     section_mode = Some(mode_from(body.take(4)?));
@@ -531,7 +543,7 @@ fn record(r: &mut Reader, total: &mut u64, psb: bool) -> Result<Record> {
             extra.take(1)?;
         }
     }
-    Ok(Record { area: rect, channels, mode, opacity, visible: flags & 2 == 0, clipping, mask, soft, adjust, solid: solid && !vector, artboard, name, section, section_mode, type_tool, styles, mask_hides_effects, placed, fill, knockout, clip_as_group, blend_if })
+    Ok(Record { area: rect, channels, mode, opacity, visible: flags & 2 == 0, lock_alpha: flags & 1 != 0, color_tag, collapsed, clipping, mask, soft, adjust, solid: solid && !vector, artboard, name, section, section_mode, type_tool, styles, mask_hides_effects, placed, fill, knockout, clip_as_group, blend_if })
 }
 
 /// 一層的像素與遮罩組成 `LoadedLayer`(群組的內容之後換掉)。
@@ -606,6 +618,11 @@ fn layer(header: &Header, r: &mut Reader, rec: &Record) -> Result<LoadedLayer> {
     out.opacity = rec.opacity as f32 / 255.0;
     out.blend = rec.section_mode.unwrap_or(rec.mode);
     out.flags.blend_if = rec.blend_if;
+    out.flags.lock_alpha = rec.lock_alpha;
+    out.flags.color_tag = rec.color_tag;
+    if rec.collapsed {
+        out.extra.push(gimp_engine::extension::ExtraBlock { key: COLLAPSED.into(), data: Vec::new() });
+    }
     out.flags.knockout = rec.knockout.then_some(rec.fill);
     out.flags.clip_to_backdrop = rec.clipping;
     out.flags.union = !rec.clipping;
@@ -1094,6 +1111,7 @@ fn layer_tree(header: &Header, r: &mut Reader, total: &mut u64, dpi: f32, global
         let at = r.at;
         let mut l = layer(header, r, rec)?;
         layer_data(&mut l, rec, dpi, global_angle);
+        l.active = header.active == Some(i);
         if rec.section == 0 {
             smart_object(&mut l, rec, smart);
         }
@@ -1245,7 +1263,7 @@ fn decode(bytes: &[u8]) -> Result<LoadedImage> {
     if mode == 2 && colormap.is_none() {
         return Err(bad());
     }
-    let mut header = Header { channels, size: Size { w, h }, deep: depth == 16, float: depth == 32, mode, colormap, psb, cmyk: None };
+    let mut header = Header { channels, size: Size { w, h }, deep: depth == 16, float: depth == 32, mode, colormap, psb, cmyk: None, active: None };
     if mode == 4 && channels < 4 {
         return Err(bad());
     }
@@ -1256,6 +1274,7 @@ fn decode(bytes: &[u8]) -> Result<LoadedImage> {
     let mut resources = r.block()?;
     let mut paths = Vec::new();
     let mut kept = Vec::new();
+    let mut extras = Resources::default();
     // 雙色調以灰階開啟,油墨資料原樣帶著(GIMP 存成 parasite)。
     if mode == 8 {
         kept.push(gimp_engine::extension::ExtraBlock { key: DUOTONE_KEY.into(), data: color_data.to_vec() });
@@ -1271,6 +1290,7 @@ fn decode(bytes: &[u8]) -> Result<LoadedImage> {
         if body.data.len() % 2 == 1 && resources.left() > 0 {
             resources.take(1)?;
         }
+        extras.read(id, body.data);
         match id {
             1005 if body.left() >= 16 => {
                 // 16.16 定點數,一律是每英吋像素。
@@ -1296,6 +1316,8 @@ fn decode(bytes: &[u8]) -> Result<LoadedImage> {
             _ => {}
         }
     }
+
+    header.active = extras.active;
 
     // 轉成 RGB 之後,檔案的 CMYK 描述檔不能留在影像上。
     if mode == 4 {
@@ -1331,51 +1353,34 @@ fn decode(bytes: &[u8]) -> Result<LoadedImage> {
         }
     }
 
-    // 沒有圖層時用合併影像。
+    // 沒有圖層時用合併影像;顏色與透明之後的色版是通道。
     let mut extra_channels = vec![];
-    if layers.is_empty() {
-        let compression = r.u16()?;
-        let pixels = w as usize * h as usize;
-        let len = pixels * header.sample();
-        let data = if header.mode == 0 {
-            // 每列補齊到整個位元組;位元 1 是黑(`convert_1_bit`)。
-            let row = (w as usize).div_ceil(8);
-            let bits = channel_data(&mut r, compression, row, h as usize, 1, header.channels, psb)?;
-            bits[..row * h as usize].chunks_exact(row).flat_map(|line| (0..w as usize).map(|x| u8::from(line[x / 8] & 0x80 >> (x % 8) == 0))).collect()
-        } else {
-            channel_data(&mut r, compression, w as usize, h as usize, header.sample(), header.channels, psb)?
-        };
-        let n = header.colors();
-        if header.channels < n {
-            return Err(bad());
-        }
-        let colors: Vec<Vec<u8>> = (0..n).map(|i| data[i * len..(i + 1) * len].to_vec()).collect();
-        let alpha = (merged_alpha && header.channels > n).then(|| &data[n * len..(n + 1) * len]);
-        // 多色版(`psd-load.c`):第一個色版是灰階背景,每個色版(含第一個)另存成通道,
-        // 顏色與不透明度用 GIMP 的預設(紅、50%),不可見。
-        if header.mode == 7 {
-            let precision = if header.deep { Precision::U16 } else { Precision::U8 };
-            for (i, plane) in data.chunks_exact(len).enumerate() {
-                let data = if header.deep { plane.chunks_exact(2).flat_map(|v| [v[1], v[0]]).collect() } else { plane.to_vec() };
-                extra_channels.push(LoadedChannel {
-                    lock_pixels: false,
-                    lock_position: false,
-                    name: format!("Alpha {}", i + 1),
-                    mask: PixelBuffer { size: header.size, format: PixelFormat::new(ColorModel::Gray, precision, AlphaMode::None), data },
-                    color: Rgba { r: 1.0, g: 0.0, b: 0.0, a: 0.5 },
-                    visible: false,
-                    show_masked: false,
-                    color_tag: 0,
-                    active: false,
-                });
+    let n = header.colors();
+    let flat = layers.is_empty();
+    // 多色版的每個色版(含第一個)都另存成通道。
+    let first = if header.mode == 7 { 0 } else { n };
+    if flat || (header.mode != 0 && header.channels > n + usize::from(merged_alpha)) {
+        // 有圖層時合併影像只用來取通道,讀不出來就當沒有。
+        match merged_planes(&header, &mut r) {
+            Ok(data) => {
+                let len = w as usize * h as usize * header.sample();
+                let colors: Vec<Vec<u8>> = (0..n).map(|i| data[i * len..(i + 1) * len].to_vec()).collect();
+                let transparency = header.channels > n && (merged_alpha || (flat && extras.has_transparency()));
+                let skip = if header.mode == 7 { first } else { n + usize::from(transparency) };
+                extra_channels = extras.channels(header.size, data.chunks_exact(len).skip(skip).take(header.channels - skip), header.sample(), transparency);
+                if flat {
+                    let alpha = transparency.then(|| &data[n * len..(n + 1) * len]);
+                    let rgba = header.rgba(w as usize * h as usize, &colors, alpha);
+                    let mut l = single_layer(header.size, rgba, alpha.is_some(), None, None).layers.remove(0);
+                    if let LoadedContent::Raster(b) = &mut l.content {
+                        b.format = header.format();
+                    }
+                    layers.push(l);
+                }
             }
+            Err(e) if flat => return Err(e),
+            Err(_) => {}
         }
-        let rgba = header.rgba(pixels, &colors, alpha);
-        let mut l = single_layer(header.size, rgba, alpha.is_some(), None, None).layers.remove(0);
-        if let LoadedContent::Raster(b) = &mut l.content {
-            b.format = header.format();
-        }
-        layers.push(l);
     }
 
     let mut image = single_layer(header.size, vec![], false, icc, resolution);
@@ -1387,8 +1392,43 @@ fn decode(bytes: &[u8]) -> Result<LoadedImage> {
     image.layers = layers;
     image.channels = extra_channels;
     image.paths = paths;
+    image.unit = extras.unit;
+    image.guides = std::mem::take(&mut extras.guides);
     image.extra.extend(kept);
+    image.extra.append(&mut extras.extra);
     Ok(image)
+}
+
+/// 合併影像的所有色版,依序接在一起。
+fn merged_planes(header: &Header, r: &mut Reader) -> Result<Vec<u8>> {
+    let Size { w, h } = header.size;
+    // 通道多的大圖不解開。
+    if header.channels < header.colors() || (header.channels as u64) * u64::from(w) * u64::from(h) > MAX_PIXELS * 4 {
+        return Err(bad());
+    }
+    let compression = r.u16()?;
+    let data = if header.mode == 0 {
+        // 每列補齊到整個位元組;位元 1 是黑(`convert_1_bit`)。
+        let row = (w as usize).div_ceil(8);
+        let bits = channel_data(r, compression, row, h as usize, 1, header.channels, header.psb)?;
+        bits[..row * h as usize].chunks_exact(row).flat_map(|line| (0..w as usize).map(|x| u8::from(line[x / 8] & 0x80 >> (x % 8) == 0))).collect()
+    } else {
+        channel_data(r, compression, w as usize, h as usize, header.sample(), header.channels, header.psb)?
+    };
+    Ok(data)
+}
+
+/// 群組收合的圖層附加資料鍵。
+const COLLAPSED: &str = "psd-collapsed";
+
+/// `psd_to_gimp_layer_color_tag`,結果是 `GimpColorTag` 的編號。
+fn color_tag_from(v: u16) -> u8 {
+    [0, 6, 4, 3, 2, 1, 7, 8].get(usize::from(v)).copied().unwrap_or(0)
+}
+
+/// `gimp_to_psd_layer_color_tag`:PSD 沒有棕色。
+fn color_tag_to(tag: u8) -> u16 {
+    [0, 5, 4, 3, 2, 0, 1, 6, 7].get(usize::from(tag)).copied().unwrap_or(0)
 }
 
 const CLIPPING_KEY: &str = "psd-clipping-path";
@@ -1498,6 +1538,8 @@ struct Writer<'a> {
     records: Vec<u8>,
     pixels: Vec<u8>,
     count: u16,
+    /// 作用中圖層寫到第幾筆紀錄。
+    active_index: Option<u16>,
 }
 
 /// 匯出用的 8 或 16 位元非預乘 RGBA(浮點是線性值,先編成 sRGB)。
@@ -1540,7 +1582,7 @@ impl Writer<'_> {
     }
 
     #[allow(clippy::too_many_arguments)]
-    fn record(&mut self, name: &str, rect: (Point, Size), planes: Vec<(i16, Vec<u8>)>, mask: Option<(Vec<u8>, bool)>, mode: BlendMode, opacity: f32, visible: bool, section: Option<u32>, clip: bool, own: &LayerData) {
+    fn record(&mut self, name: &str, rect: (Point, Size), planes: Vec<(i16, Vec<u8>)>, mask: Option<(Vec<u8>, bool)>, mode: BlendMode, opacity: f32, visible: bool, section: Option<u32>, clip: bool, own: &LayerData, layer: Option<&LayerInfo>) {
         let (at, size) = rect;
         let r = &mut self.records;
         let edges = [at.y, at.x, at.y + size.h as i32, at.x + size.w as i32];
@@ -1571,7 +1613,7 @@ impl Writer<'_> {
         // 群組的模式寫在 `lsct`;紀錄本身的穿透寫成 Normal。
         r.extend_from_slice(if mode == BlendMode::PassThrough { b"norm" } else { mode_key(mode) });
         // 16:像素資料與外觀無關(調整圖層)。
-        r.extend_from_slice(&[(opacity.clamp(0.0, 1.0) * 255.0 + 0.5) as u8, clip as u8, 8 | if visible { 0 } else { 2 } | if own.adjustment { 16 } else { 0 }, 0]);
+        r.extend_from_slice(&[(opacity.clamp(0.0, 1.0) * 255.0 + 0.5) as u8, clip as u8, 8 | u8::from(layer.is_some_and(|l| l.flags.lock_alpha)) | if visible { 0 } else { 2 } | if own.adjustment { 16 } else { 0 }, 0]);
 
         let mut extra = Vec::new();
         match &mask {
@@ -1600,6 +1642,14 @@ impl Writer<'_> {
             extra.extend_from_slice(body);
         };
         block(b"luni", &uni);
+        if let Some(l) = layer {
+            // 調整圖層是匯出時才有的,沒有對應的圖層 ID。
+            if !own.adjustment {
+                block(b"lyid", &(l.id.0 as u32).to_be_bytes());
+            }
+            let tag = color_tag_to(l.flags.color_tag).to_be_bytes();
+            block(b"lclr", &[tag[0], tag[1], 0, 0, 0, 0, 0, 0]);
+        }
         if let Some(section) = section {
             let mut body = section.to_be_bytes().to_vec();
             body.extend_from_slice(b"8BIM");
@@ -1609,6 +1659,9 @@ impl Writer<'_> {
         extra.extend_from_slice(&own.blocks);
         self.records.extend_from_slice(&(extra.len() as u32).to_be_bytes());
         self.records.extend(extra);
+        if layer.is_some_and(|l| self.input.info.active_layer == Some(l.id)) {
+            self.active_index = Some(self.count);
+        }
         self.count += 1;
     }
 
@@ -1620,14 +1673,14 @@ impl Writer<'_> {
             let own = self.input.extra.iter().find(|e| e.key == key).and_then(|e| LayerData::unpack(&e.data)).unwrap_or_default();
             if own.adjustment {
                 let planes = self.planes(&[], true);
-                self.record(&l.name, (Point { x: 0, y: 0 }, Size { w: 0, h: 0 }), planes, mask, l.blend, l.opacity, l.visible, None, l.flags.clip_to_backdrop, &own);
+                self.record(&l.name, (Point { x: 0, y: 0 }, Size { w: 0, h: 0 }), planes, mask, l.blend, l.opacity, l.visible, None, l.flags.clip_to_backdrop, &own, Some(l));
                 continue;
             }
             if l.kind == LayerKind::Group {
                 let empty = (Point { x: 0, y: 0 }, Size { w: 0, h: 0 });
                 let none = |w: &Self| w.planes(&[], true);
                 let planes = none(self);
-                self.record("</Layer group>", empty, planes, None, BlendMode::Normal, 1.0, true, Some(3), false, &LayerData::default());
+                self.record("</Layer group>", empty, planes, None, BlendMode::Normal, 1.0, true, Some(3), false, &LayerData::default(), None);
                 self.layers(&l.children)?;
                 let planes = none(self);
                 let rect = if mask.is_some() { (l.offset, l.size) } else { empty };
@@ -1638,12 +1691,14 @@ impl Writer<'_> {
                 } else {
                     planes
                 };
-                self.record(&l.name, rect, planes, mask, l.blend, l.opacity, l.visible, Some(1), l.flags.clip_to_backdrop, &own);
+                let collapsed = format!("{}{}:{COLLAPSED}", crate::xcf::LAYER_PARASITE_KEY, l.id.0);
+                let section = if self.input.extra.iter().any(|e| e.key == collapsed) { 2 } else { 1 };
+                self.record(&l.name, rect, planes, mask, l.blend, l.opacity, l.visible, Some(section), l.flags.clip_to_backdrop, &own, Some(l));
             } else {
                 let pixels = (self.input.read_layer)(Some(l.id))?;
                 let size = pixels.size;
                 let planes = self.planes(&integer_rgba(pixels)?, l.has_alpha);
-                self.record(&l.name, (l.offset, size), planes, mask, l.blend, l.opacity, l.visible, None, l.flags.clip_to_backdrop, &own);
+                self.record(&l.name, (l.offset, size), planes, mask, l.blend, l.opacity, l.visible, None, l.flags.clip_to_backdrop, &own, Some(l));
             }
         }
         Ok(())
@@ -1705,7 +1760,7 @@ fn save(input: &SaveInput<'_>, psb: bool, options: &Args) -> Result<Vec<u8>> {
     if cmyk && (info.colormap.is_some() || info.format.is_gray()) {
         return Err(err("Only RGB images can be exported as CMYK"));
     }
-    let mut w = Writer { input, deep, psb, cmyk, records: vec![], pixels: vec![], count: 0 };
+    let mut w = Writer { input, deep, psb, cmyk, records: vec![], pixels: vec![], count: 0, active_index: None };
     // GIMP 匯出索引色影像時只寫合併影像,沒有圖層區段。
     if info.colormap.is_none() {
         w.layers(&info.layers)?;
@@ -1718,6 +1773,24 @@ fn save(input: &SaveInput<'_>, psb: bool, options: &Args) -> Result<Vec<u8>> {
     let mut planes: Vec<Vec<u8>> = w.planes(&merged, merged_alpha).into_iter().map(|p| p.1).collect();
     if merged_alpha {
         planes.rotate_left(1);
+    }
+    // 通道接在顏色與透明之後;CMYK 檔不寫(`save_resources`)。
+    if !cmyk {
+        for c in &info.channels {
+            let pixels = (input.read_channel)(c.id)?;
+            planes.push(match pixels.format.precision {
+                Precision::U8 if deep => pixels.data.iter().flat_map(|&v| [v, v]).collect(),
+                Precision::U8 => pixels.data,
+                Precision::U16 if deep => pixels.data.chunks_exact(2).flat_map(|v| [v[1], v[0]]).collect(),
+                _ => {
+                    let gray = crate::layermask::gray8(&pixels);
+                    if deep { gray.iter().flat_map(|&v| [v, v]).collect() } else { gray }
+                }
+            });
+        }
+    }
+    if planes.len() > 56 {
+        return Err(err("PSD images are limited to 56 channels"));
     }
 
     let mut out = b"8BPS\0\x01\0\0\0\0\0\0".to_vec();
@@ -1759,13 +1832,25 @@ fn save(input: &SaveInput<'_>, psb: bool, options: &Args) -> Result<Vec<u8>> {
         }
     };
     let fixed = |v: f64| ((v * 65536.0 + 0.5) as u32).to_be_bytes();
-    // hRes、單位(1 = 每英吋)、寬度單位、vRes、單位、高度單位。
+    // hRes、解析度單位、寬高單位、vRes、單位、高度單位(1 = 英吋、2 = 公分);解析度的數值一律是每英吋。
+    let unit = if matches!(info.unit, gimp_engine::Unit::Millimeter | gimp_engine::Unit::Centimeter) { 2 } else { 1 };
     let mut res = Vec::new();
     for v in [info.resolution.x, info.resolution.y] {
         res.extend_from_slice(&fixed(v));
-        res.extend_from_slice(&[0, 1, 0, 1]);
+        res.extend_from_slice(&[0, unit, 0, unit]);
     }
     resource(1005, "", &res);
+    if !cmyk {
+        psd_resources::channel_resources(info, merged_alpha, |id, body| resource(id, "", body));
+    }
+    psd_resources::other_resources(info, input.extra, |id, body| resource(id, "", body));
+    // 作用中圖層:索引由最下面的紀錄起算(1024),與圖層 ID(1069)。
+    if let Some(active) = info.active_layer
+        && let Some(index) = w.active_index
+    {
+        resource(1024, "", &index.to_be_bytes());
+        resource(1069, "", &[&1u16.to_be_bytes()[..], &(active.0 as u32).to_be_bytes()].concat());
+    }
     // RGB 的描述檔不能放進 CMYK 檔。
     if let Some(icc) = info.icc_profile.as_ref().filter(|_| !cmyk) {
         resource(1039, "", icc);
@@ -1846,7 +1931,7 @@ impl FileFormat for PsdFormat {
     }
 
     fn capabilities(&self) -> FormatCapabilities {
-        FormatCapabilities { color_profiles: true, high_precision: true, layers: true, groups: true, masks: true, blend_modes: true, ..Default::default() }
+        FormatCapabilities { color_profiles: true, high_precision: true, metadata: true, layers: true, groups: true, masks: true, blend_modes: true, ..Default::default() }
     }
 
     fn can_write(&self) -> bool {
