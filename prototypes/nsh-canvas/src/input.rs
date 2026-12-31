@@ -505,6 +505,78 @@ pub(super) fn gesture_rotate(clockwise: f32) {
     }
 }
 
+/// A shortcut with Ctrl (Command) or Alt. While text is being edited the clipboard keys are the text's, never the layer's.
+/// False when nothing takes `combo`.
+fn run_shortcut(combo: &str) -> bool {
+    if global::<ChooserOpen>().get().0 {
+        return false;
+    }
+    let editing = model().tool_id.as_ref().is_some_and(|t| t.0 == app_core::tool::builtin::text_tool::TEXT) && active_layer().is_some_and(|l| l.text.is_some());
+    if editing && matches!(combo, "Ctrl+KeyA" | "Ctrl+KeyC" | "Ctrl+KeyX" | "Ctrl+KeyV") {
+        if let Some(layer) = active_layer().filter(|_| combo == "Ctrl+KeyA") {
+            let end = layer.text.as_ref().map_or(0, |t| t.text.chars().count());
+            TEXT_CARET.set(Some((layer.id, app_core::text_edit::Caret { anchor: 0, caret: end })));
+            refresh_model();
+        } else if combo == "Ctrl+KeyV" {
+            paste_into_text();
+        }
+        return true;
+    }
+    let Some(action) = bound_action(combo) else { return false };
+    run_action(&action);
+    true
+}
+
+/// Ctrl+V in the Text tool: the clipboard's text replaces the selection (the side panel's input pastes by itself).
+fn paste_into_text() {
+    spawn_detached(async move {
+        let clip = nsh_core::element::clipboard_text().await.replace("\r\n", "\n").replace('\r', "\n");
+        let Some(layer) = active_layer().filter(|l| l.text.is_some()) else { return };
+        if clip.is_empty() {
+            return;
+        }
+        let text = layer.text.as_ref().map(|t| t.text.clone()).unwrap_or_default();
+        let (lo, hi) = text_caret(layer.id, &text).range();
+        let chars: Vec<char> = text.chars().collect();
+        let (lo, hi) = (lo.min(chars.len()), hi.min(chars.len()));
+        let new: String = chars[..lo].iter().chain(clip.chars().collect::<Vec<_>>().iter()).chain(chars[hi..].iter()).collect();
+        let at = lo + clip.chars().count();
+        TEXT_CARET.set(Some((layer.id, app_core::text_edit::Caret::at(at))));
+        dispatch(Intent::SetLayerText(new));
+    });
+}
+
+/// macOS 的原生「編輯」選單佔用這些 Cmd 鍵:選單只查 keymap 綁定,查不到就交給 AppKit,`on_key_down` 收不到。
+/// 在這裡綁定,讓它們和 `handle_key` 走同一套快捷鍵;有文字欄位取得焦點時,按鍵仍屬於欄位(`When::Auto`)。
+pub(super) fn bind_command_keys() {
+    if !cfg!(target_os = "macos") {
+        return;
+    }
+    // 和 `bind_text_keys` 同一優先層(否則它放行用的綁定會先擋住 Undo / Redo);較新者勝,所以要在它之後綁定。
+    let options = nsh_core::element::KeyOptions { over_focused: nsh_core::keymap::OverFocused::Always, ..Default::default() };
+    for (stroke, combo) in [
+        ("mod+z", "Ctrl+KeyZ"),
+        ("mod+shift+z", "Ctrl+Shift+KeyZ"),
+        ("mod+x", "Ctrl+KeyX"),
+        ("mod+c", "Ctrl+KeyC"),
+        ("mod+v", "Ctrl+KeyV"),
+        ("mod+a", "Ctrl+KeyA"),
+    ] {
+        nsh_core::element::on_key_with_handle(stroke, options, move |_| {
+            // 與 `handle_key` 相同的前置條件。
+            if global::<ShortcutsOpen>().get_untracked().0
+                || global::<CurvesOpen>().get_untracked().0
+                || global::<ResponseCurve>().get_untracked().0.is_some()
+                || global::<Hand>().get_untracked().0
+                || (no_document() && !bound_action(combo).is_some_and(|a| a.starts_with("menu:")))
+            {
+                return;
+            }
+            run_shortcut(combo);
+        });
+    }
+}
+
 /// Keyboard: the active tool gets the key first (Escape cancels a stroke); otherwise GIMP's default shortcuts: each
 /// tool's own (from the registry), X swap colours, D default colours (`context-actions.c`).
 pub(super) fn handle_key(e: &nsh_core::KeyEvent, on_canvas: bool) {
@@ -591,39 +663,7 @@ pub(super) fn handle_key(e: &nsh_core::KeyEvent, on_canvas: bool) {
     // Shortcuts with Ctrl or Alt work even while text is being typed (the tool gets the first chance at Undo, see
     // `Session::dispatch`).
     let combo = prefs::combo(m.ctrl || m.cmd, m.shift, m.alt, &key_code(e));
-    if (m.ctrl || m.cmd || m.alt) && !global::<ChooserOpen>().get().0 {
-        // While text is being edited the clipboard keys are the text's, never the layer's.
-        let editing = model().tool_id.as_ref().is_some_and(|t| t.0 == app_core::tool::builtin::text_tool::TEXT) && active_layer().is_some_and(|l| l.text.is_some());
-        if editing && matches!(combo.as_str(), "Ctrl+KeyA" | "Ctrl+KeyC" | "Ctrl+KeyX" | "Ctrl+KeyV") {
-            if let Some(layer) = active_layer().filter(|_| combo == "Ctrl+KeyA") {
-                let end = layer.text.as_ref().map_or(0, |t| t.text.chars().count());
-                TEXT_CARET.set(Some((layer.id, app_core::text_edit::Caret { anchor: 0, caret: end })));
-                refresh_model();
-            }
-        } else if let Some(action) = bound_action(&combo) {
-            run_action(&action);
-            return;
-        }
-    }
-    // Ctrl+V in the Text tool: the clipboard's text replaces the selection (the side panel's input pastes by itself).
-    if (m.ctrl || m.cmd) && !m.alt && !m.shift && &*e.code == "KeyV" && !global::<ChooserOpen>().get().0 {
-        if model().tool_id.as_ref().is_some_and(|t| t.0 == app_core::tool::builtin::text_tool::TEXT) && active_layer().is_some_and(|l| l.text.is_some()) {
-            spawn_detached(async move {
-                let clip = nsh_core::element::clipboard_text().await.replace("\r\n", "\n").replace('\r', "\n");
-                let Some(layer) = active_layer().filter(|l| l.text.is_some()) else { return };
-                if clip.is_empty() {
-                    return;
-                }
-                let text = layer.text.as_ref().map(|t| t.text.clone()).unwrap_or_default();
-                let (lo, hi) = text_caret(layer.id, &text).range();
-                let chars: Vec<char> = text.chars().collect();
-                let (lo, hi) = (lo.min(chars.len()), hi.min(chars.len()));
-                let new: String = chars[..lo].iter().chain(clip.chars().collect::<Vec<_>>().iter()).chain(chars[hi..].iter()).collect();
-                let at = lo + clip.chars().count();
-                TEXT_CARET.set(Some((layer.id, app_core::text_edit::Caret::at(at))));
-                dispatch(Intent::SetLayerText(new));
-            });
-        }
+    if (m.ctrl || m.cmd || m.alt) && run_shortcut(&combo) {
         return;
     }
     if m.ctrl || m.alt || m.cmd || global::<ChooserOpen>().get().0 {
@@ -1223,6 +1263,7 @@ pub(super) fn text_field() -> impl IntoElement {
     TEXT_FIELD.set(Some(field));
     bind_text_keys();
     bind_space_key();
+    bind_command_keys();
     let geometry = || text_box_on_screen();
     nsh_core::element::input()
         .element_ref(&field)

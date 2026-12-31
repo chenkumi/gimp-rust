@@ -1288,25 +1288,6 @@ fn pct(v: &[f32], p: f32) -> f32 {
     s[((s.len() - 1) as f32 * p).round() as usize]
 }
 
-#[cfg(test)]
-mod metrics_tests {
-    use super::*;
-
-    #[test]
-    fn interactive_metrics_keep_recent_samples() {
-        let mut samples = Vec::new();
-        for i in 0..20_000 {
-            record_sample(&mut samples, i);
-        }
-        assert_eq!(samples.last(), Some(&19_999));
-        if !verbose_metrics() && std::env::var_os("CANVAS_SCENARIO").is_none() && std::env::var_os("CANVAS_BENCH").is_none() {
-            assert!(samples.len() <= 8192);
-        } else {
-            assert_eq!(samples.len(), 20_000);
-        }
-    }
-}
-
 impl Metrics {
     fn frame_line(label: &str, v: &[f32]) -> String {
         if v.is_empty() {
@@ -4580,4 +4561,23 @@ pub fn picked_color(c: Rgba) -> f64 {
 /// The layer `id` anywhere in the layer tree.
 fn find_layer(layers: &[gimp_engine::LayerInfo], id: LayerId) -> Option<&gimp_engine::LayerInfo> {
     layers.iter().find_map(|l| if l.id == id { Some(l) } else { find_layer(&l.children, id) })
+}
+
+#[cfg(test)]
+mod metrics_tests {
+    use super::*;
+
+    #[test]
+    fn interactive_metrics_keep_recent_samples() {
+        let mut samples = Vec::new();
+        for i in 0..20_000 {
+            record_sample(&mut samples, i);
+        }
+        assert_eq!(samples.last(), Some(&19_999));
+        if !verbose_metrics() && std::env::var_os("CANVAS_SCENARIO").is_none() && std::env::var_os("CANVAS_BENCH").is_none() {
+            assert!(samples.len() <= 8192);
+        } else {
+            assert_eq!(samples.len(), 20_000);
+        }
+    }
 }

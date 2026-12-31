@@ -72,7 +72,7 @@ impl Prim {
 fn unit(a: P, b: P) -> Option<P> {
     let (dx, dy) = (b.0 - a.0, b.1 - a.1);
     let len = (dx * dx + dy * dy).sqrt();
-    (len > 1e-6).then(|| (dx / len, dy / len))
+    (len > 1e-6).then_some((dx / len, dy / len))
 }
 
 /// 一條線段:`a`、`b` 之間寬 `2 hw` 的長方形。

@@ -278,7 +278,7 @@ impl Tool for PaintTool {
                 let first = Pen { pressure: e.pressure, tilt: e.tilt, time_ms: 0.0 };
                 let rate = env.options.float("rate").unwrap_or(50.0);
                 let motion_only = matches!(env.options.get("motion-only"), Some(gimp_engine::Value::Bool(true)));
-                let interval = (self.airbrush && rate > 0.0 && !motion_only).then(|| (1000.0 / 60.0) / (rate / 100.0));
+                let interval = (self.airbrush && rate > 0.0 && !motion_only).then_some((1000.0 / 60.0) / (rate / 100.0));
                 self.stroke = Some(Stroke { doc: env.doc, stabilizer, ctx, start_us: e.time_us, last: first, interval, since: None, moved: true });
                 let dynamics = super::options::dynamics(env.options);
                 let (jitter, force) = super::options::jitter_force(env.options);

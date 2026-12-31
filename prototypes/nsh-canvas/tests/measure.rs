@@ -20,7 +20,12 @@ fn the_measure_settings_have_orientation_and_a_straighten_button() {
     app.wait_for("Straighten").unwrap();
     app.press("Orientation").unwrap();
     app.press("Vertical").unwrap();
-    app.press("Straighten").unwrap();
+    // 下拉選單的關閉動畫期間會蓋住按鈕,等它按得到為止。
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+    while let Err(e) = app.press("Straighten") {
+        assert!(std::time::Instant::now() < deadline, "{e}");
+        std::thread::sleep(std::time::Duration::from_millis(100));
+    }
     let orientation = || nsh_canvas::session().model().tool_options.iter().find(|o| o.name == "orientation").map(|o| o.value.clone());
     assert!(matches!(orientation(), Some(app_core::OptionValue::Choice { current, .. }) if current == "vertical"));
     // A dragged line fills the info window (`Distance`, `Angle`, `Width`, `Height`).

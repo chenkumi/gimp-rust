@@ -359,7 +359,7 @@ impl Header {
                     plane[i] as u16
                 }
             };
-            let a = alpha.map_or(if self.deep { u16::MAX } else { 255 }, &read);
+            let a = alpha.map_or(if self.deep { u16::MAX } else { 255 }, read);
             let c = match (&self.colormap, colors.len()) {
                 (Some(map), _) => map.get(colors[0][i] as usize).map_or([0; 3], |c| c.map(u16::from)),
                 (None, 1) => [read(&colors[0]); 3],

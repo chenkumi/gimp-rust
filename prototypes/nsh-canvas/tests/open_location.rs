@@ -14,7 +14,7 @@ fn open_location_opens_a_file_url() {
     app.first_render().unwrap();
     app.press("File").unwrap();
     app.press("Open Location…").unwrap();
-    app.type_text("label:Name", &format!("file:///{}", path.display())).unwrap();
+    app.type_text("label:Name", &format!("file:///{}", path.display().to_string().trim_start_matches('/'))).unwrap();
     app.press("role:button[Open]").unwrap();
     app.wait_for("gimp-rust-open-location").unwrap();
     // 開檔提示不能蓋住之後的引擎錯誤訊息。

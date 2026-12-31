@@ -330,10 +330,12 @@ fn png_roundtrip_is_lossless_and_layer_ops_composite_correctly() {
     // Exact value is 127.5 per channel; the layer alpha is quantised to 8 bits, so 127 or 128 are both correct.
     let px = &flat.data[0..4];
     assert!(px[0].abs_diff(128) <= 1 && px[1] == 0 && px[2].abs_diff(128) <= 1 && px[3] == 255, "50% blue over red (blended directly on sRGB-encoded values), got {px:?}");
-    e.execute(Command::ExportImage { doc, path: a.clone(), format: None, options: vec![] }).unwrap();
+    // tIME 是匯出當下的時間,會讓兩次匯出跨秒時不同,所以關掉。
+    let no_time = || vec![("time".to_owned(), gimp_engine::Value::Bool(false))];
+    e.execute(Command::ExportImage { doc, path: a.clone(), format: None, options: no_time() }).unwrap();
     let doc2 = e.execute(Command::OpenDocument { path: a.clone() }).unwrap().created_docs[0];
     assert_eq!(e.flatten(doc2).unwrap().data, flat.data, "pixels loaded from PNG must equal pixels before export");
-    e.execute(Command::ExportImage { doc: doc2, path: b.clone(), format: None, options: vec![] }).unwrap();
+    e.execute(Command::ExportImage { doc: doc2, path: b.clone(), format: None, options: no_time() }).unwrap();
     assert_eq!(std::fs::read(&a).unwrap(), std::fs::read(&b).unwrap(), "re-exporting must produce identical bytes (deterministic)");
     // 開啟的 PNG 是乾淨的(saved_history = 起點)。
     let d = e.document(doc2).unwrap();

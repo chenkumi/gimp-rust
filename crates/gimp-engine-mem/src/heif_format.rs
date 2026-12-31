@@ -13,7 +13,9 @@ use gimp_engine::{FileFormat, FormatCapabilities, Result};
 
 #[cfg(not(windows))]
 use crate::raster_formats::err;
-use crate::raster_formats::{flattened_rgba8, number, read_all, single_layer};
+use crate::raster_formats::read_all;
+#[cfg(windows)]
+use crate::raster_formats::{flattened_rgba8, number, single_layer};
 
 pub(crate) struct HeicFormat;
 
