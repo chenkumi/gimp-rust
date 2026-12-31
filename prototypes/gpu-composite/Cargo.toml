@@ -8,6 +8,6 @@ publish = false
 [workspace]
 
 [dependencies]
-nsh-gpu = { path = "D:/GitHub/nsh-main/crates/nsh-gpu" }
+nsh-gpu = { path = "../../../nsh-main/crates/nsh-gpu" }
 gimp-engine = { path = "../../crates/gimp-engine" }
 gimp-engine-mem = { path = "../../crates/gimp-engine-mem" }
