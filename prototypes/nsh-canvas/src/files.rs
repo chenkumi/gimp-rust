@@ -684,14 +684,14 @@ pub(super) fn profile_dialog() -> impl IntoElement {
 }
 
 /// File > Open Location (`file_open_location`): http, https and ftp are downloaded with the system's curl into the
-/// temporary folder and opened from there; anything else is taken as a local path (`file://` stripped).
+/// temporary folder and opened from there; anything else is a `file:` URL or a local path.
 pub(super) async fn open_location(url: String) {
     let url = url.trim().to_owned();
     let lower = url.to_ascii_lowercase();
     if !["http://", "https://", "ftp://"].iter().any(|p| lower.starts_with(p)) {
-        let path = url.strip_prefix("file://").map_or(url.as_str(), |p| p.trim_start_matches('/'));
-        if !path.is_empty() {
-            open_paths(vec![path.into()]).await;
+        let path = if url.starts_with("file://") { file_path(&url) } else { Some(url.as_str().into()) };
+        if let Some(path) = path.filter(|p| !p.as_os_str().is_empty()) {
+            open_paths(vec![path]).await;
         }
         return;
     }

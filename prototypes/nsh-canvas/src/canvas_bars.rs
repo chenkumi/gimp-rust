@@ -3,6 +3,8 @@
 use super::*;
 
 pub(super) const RULER: f32 = 22.0;
+/// 垂直尺規上下兩個字元的間距。
+const RULER_DIGIT: f32 = 10.0;
 
 /// One graduation of a ruler: `label` is set on the major ones. `i` counts minor steps from zero.
 #[derive(Clone, PartialEq)]
@@ -58,8 +60,15 @@ pub(super) fn ruler(orientation: gimp_engine::Orientation) -> impl IntoElement {
         let line = if horizontal { line.left(px(t.at)).bottom_0().w(px(1.0)).h(px(length)) } else { line.top(px(t.at)).right_0().h(px(1.0)).w(px(length)) };
         let mut holder = view().absolute().top_0().left_0().right_0().bottom_0().pointer_events(nsh_core::PointerEvents::None).child(line);
         if let Some(label) = t.label {
-            let label = text(move || label.clone()).text_color(rgb(MUTED())).text_xs().absolute();
-            holder = holder.child(if horizontal { label.left(px(t.at + 3.0)).top_0() } else { label.top(px(t.at + 1.0)).left_0() });
+            let digit = |c: String| text(move || c.clone()).text_color(rgb(MUTED())).text_xs().absolute();
+            if horizontal {
+                holder = holder.child(digit(label).left(px(t.at + 3.0)).top_0());
+            } else {
+                // 尺規寬度放不下整個數字:一個字元一行往下排(同 GIMP 的垂直尺規)。
+                for (n, c) in label.chars().enumerate() {
+                    holder = holder.child(digit(c.to_string()).top(px(t.at + 1.0 + n as f32 * RULER_DIGIT)).left(px(2.0)));
+                }
+            }
         }
         holder
     };

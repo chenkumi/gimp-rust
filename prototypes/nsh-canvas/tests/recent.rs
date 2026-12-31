@@ -14,7 +14,8 @@ fn a_recent_file_opens_from_the_list() {
     app.first_render().unwrap();
     app.press("File").unwrap();
     app.press("Open Recent…").unwrap();
-    app.press(&format!("text:{}", std::path::absolute(&path).unwrap().display())).unwrap();
+    // Unix 的絕對路徑以 `/` 開頭,整段當選取器會被解讀成正規表示式,所以用檔名比對。
+    app.press(&format!("text:/gimp-rust-recent-{}\\.png$/", std::process::id())).unwrap();
     app.wait_for(&format!("Opened {}", std::path::absolute(&path).unwrap().display())).unwrap();
     app.press("Edit").unwrap();
     app.press("Keyboard Shortcuts…").unwrap();
