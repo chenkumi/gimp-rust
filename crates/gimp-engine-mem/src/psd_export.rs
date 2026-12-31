@@ -187,6 +187,9 @@ pub(crate) fn plan(st: &State, editable: bool, cmyk: bool, smart_source: &dyn Fn
                     let id = if alone { l.id } else { LayerId(next_id) };
                     let mut own = LayerData { adjustment: true, ..Default::default() };
                     push_block(&mut own.blocks, a.key, &a.data);
+                    if let Some(settings) = &a.settings {
+                        push_block(&mut own.blocks, b"CgEd", settings);
+                    }
                     if let Some(mask) = &effect.mask {
                         own.mask = Rect::new(l.offset.x, l.offset.y, mask.size.w, mask.size.h);
                         masks.insert(id, (**mask).clone());

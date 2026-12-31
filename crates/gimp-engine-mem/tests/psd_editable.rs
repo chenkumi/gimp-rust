@@ -163,3 +163,24 @@ fn an_adjustment_layer_keeps_its_structure() {
     let (again, _) = round_trip(&e, d, "adjustment-layer", 1);
     assert_eq!(shape(&again), before);
 }
+
+#[test]
+fn black_and_white_and_the_new_brightness_contrast_become_adjustment_layers() {
+    let cases: [(&str, Vec<(&str, Value)>, &[u8]); 2] = [
+        ("gimp:psd-black-white", vec![("reds", Value::Float(120.0)), ("tint", Value::Bool(true))], b"blwh"),
+        ("gimp:psd-brightness-contrast", vec![("brightness", Value::Float(60.0)), ("contrast", Value::Float(30.0)), ("legacy", Value::Bool(false))], b"CgEd"),
+    ];
+    for (i, (name, args, key)) in cases.into_iter().enumerate() {
+        let e = MemEngine::new();
+        let (d, layer) = doc(&e);
+        add(&e, d, layer, name, &args);
+        let (info, bytes) = round_trip(&e, d, &format!("new-adjust-{i}"), 1);
+        assert!(has(&bytes, key), "{name}");
+        let reread: Vec<&str> = info.layers.iter().flat_map(procedures).collect();
+        assert_eq!(reread, [name]);
+        let effect = info.layers.iter().flat_map(|l| &l.effects).next().unwrap();
+        for (key, value) in &args {
+            assert_eq!(effect.args.iter().find(|a| a.0 == *key).map(|a| &a.1), Some(value), "{name} {key}");
+        }
+    }
+}

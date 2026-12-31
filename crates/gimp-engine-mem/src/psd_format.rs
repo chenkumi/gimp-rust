@@ -516,6 +516,10 @@ fn record(r: &mut Reader, total: &mut u64, psb: bool) -> Result<Record> {
                     if let (Some(b), Some(c), Some((_, data))) = (value(b"Brghlong"), value(b"Cntrlong"), adjust.as_mut()) {
                         *data = [b, c, [0, 127], [0, 0]].concat();
                     }
+                } else if let (Some(d), Some((_, data))) = (layerdata::versioned(body.data), adjust.as_mut()) {
+                    // 新版:亮度、對比之後加一個標記字組(見 `psd_adjustments`)。
+                    let value = |key: &str| (d.get(key).and_then(layerdata::Data::num).unwrap_or(0.0) as i16).to_be_bytes();
+                    *data = [value("Brgh"), value("Cntr"), [0, 127], [0, 0], [0, 1]].concat();
                 } else {
                     adjust = None;
                 }
@@ -948,7 +952,7 @@ fn crop_mask(adjustment: &LoadedLayer, area: Rect, outside: u8) -> Option<PixelB
 }
 
 /// `psd_adjustments::filter` 會給出的程序。
-const ADJUSTMENTS: [&str; 12] = ["gimp:psd-brightness-contrast", "gimp:psd-exposure", "gimp:colorize", "gimp:levels", "gimp:posterize", "gimp:threshold", "gimp:curves", "gimp:exposure", "gimp:hue-saturation", "gimp:color-balance", "gimp:psd-channel-mixer", "gimp:gradient-map"];
+const ADJUSTMENTS: [&str; 13] = ["gimp:psd-black-white", "gimp:psd-brightness-contrast", "gimp:psd-exposure", "gimp:colorize", "gimp:levels", "gimp:posterize", "gimp:threshold", "gimp:curves", "gimp:exposure", "gimp:hue-saturation", "gimp:color-balance", "gimp:psd-channel-mixer", "gimp:gradient-map"];
 
 /// 只有覆蓋類樣式的一般圖層,在填色不透明度或混合模式讓「先混圖層、再疊覆蓋」和濾鏡的結果不同時拆開。圖樣覆蓋沒有對應的
 /// 濾鏡,只要可以拆就拆(另有陰影也行,陰影留在原圖層)。其他樣式要看原形狀,和剪裁中的圖層一樣維持濾鏡。

@@ -116,6 +116,7 @@ fn adjustment_entries() -> Vec<Entry> {
         ("Posterize", "gimp:posterize"),
         ("Threshold", "gimp:threshold"),
         ("Invert", "gimp:invert"),
+        ("Black and White (Photoshop)", "gimp:psd-black-white"),
     ]
     .into_iter()
     .map(|(label, proc)| {

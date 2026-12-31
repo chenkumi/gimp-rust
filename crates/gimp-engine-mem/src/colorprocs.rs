@@ -208,7 +208,7 @@ impl Procedure for PointProc {
     fn pointwise(&self) -> bool {
         matches!(
             self.info.name.as_str(),
-            "gimp:brightness-contrast" | "gimp:curves" | "gimp:levels" | "gimp:hue-saturation" | "gimp:color-balance" | "gimp:colorize" | "gimp:posterize" | "gimp:threshold" | "gimp:desaturate" | "gimp:psd-brightness-contrast" | "gimp:psd-exposure"
+            "gimp:brightness-contrast" | "gimp:curves" | "gimp:levels" | "gimp:hue-saturation" | "gimp:color-balance" | "gimp:colorize" | "gimp:posterize" | "gimp:threshold" | "gimp:desaturate" | "gimp:psd-brightness-contrast" | "gimp:psd-exposure" | "gimp:psd-black-white"
         )
     }
 
@@ -394,9 +394,26 @@ fn points() -> Vec<PointProc> {
         },
         // Photoshop 的舊版亮度 / 對比與曝光:算法和 GIMP 的不同,在編碼值上算。
         PointProc {
-            info: info("gimp:psd-brightness-contrast", "Brightness-Contrast (Photoshop)", vec![float_param("brightness", "Brightness", 0.0, (-100.0, 100.0)), float_param("contrast", "Contrast", 0.0, (-100.0, 100.0))]),
+            info: info("gimp:psd-brightness-contrast", "Brightness-Contrast (Photoshop)", vec![float_param("brightness", "Brightness", 0.0, (-150.0, 150.0)), float_param("contrast", "Contrast", 0.0, (-100.0, 100.0)), bool_param("legacy", "Use legacy", true)]),
             space: |_| Space::NonLinear,
             build: |a, _, _| psd_brightness_contrast(a),
+        },
+        // GIMP 沒有;預設值是 Photoshop 的。
+        PointProc {
+            info: info("gimp:psd-black-white", "Black and White (Photoshop)", vec![
+                float_param("reds", "Reds", 40.0, (-200.0, 300.0)),
+                float_param("yellows", "Yellows", 60.0, (-200.0, 300.0)),
+                float_param("greens", "Greens", 40.0, (-200.0, 300.0)),
+                float_param("cyans", "Cyans", 60.0, (-200.0, 300.0)),
+                float_param("blues", "Blues", 20.0, (-200.0, 300.0)),
+                float_param("magentas", "Magentas", 80.0, (-200.0, 300.0)),
+                bool_param("tint", "Tint", false),
+                float_param("tint-red", "Tint red", 225.0, (0.0, 255.0)),
+                float_param("tint-green", "Tint green", 211.0, (0.0, 255.0)),
+                float_param("tint-blue", "Tint blue", 179.0, (0.0, 255.0)),
+            ]),
+            space: |_| Space::NonLinear,
+            build: |a, _, _| psd_black_white(a),
         },
         PointProc {
             info: info("gimp:psd-exposure", "Exposure (Photoshop)", vec![
@@ -1665,16 +1682,84 @@ fn psd_channel_mixer(args: &Args) -> PixelFn {
     })
 }
 
-// 以下兩個公式依 psd-tools(MIT)`composite/adjustments.py`,是第三方從 Photoshop 反推的結果。
+// 以下三個公式依 psd-tools(MIT)`composite/adjustments.py`,是第三方從 Photoshop 反推的結果。
 
 /// `_legacy_brightnesscontrast_lut`:亮度是位移(255 分之幾);對比以 127/255 為中心調斜率,正值 `100 / (100 - c)`、
 /// 位移加在調斜率之前,負值 `(100 + c) / 100`、位移加在之後。
 fn psd_brightness_contrast(args: &Args) -> PixelFn {
+    if arg(args, "legacy", 1.0) == 0.0 {
+        return psd_brightness_contrast_curve(args);
+    }
     let shift = arg(args, "brightness", 0.0) as f32 / 255.0;
     let contrast = (arg(args, "contrast", 0.0) as f32).clamp(-100.0, 100.0);
     let (slope, before, after) = if contrast > 0.0 { (100.0 / (100.0 - contrast).max(f32::EPSILON), shift, 0.0) } else { ((100.0 + contrast) / 100.0, 0.0, shift) };
     let map = move |v: f32| ((v + before - 127.0 / 255.0) * slope + 127.0 / 255.0 + after).clamp(0.0, 1.0);
     Box::new(move |p| [map(p[0]), map(p[1]), map(p[2]), p[3]])
+}
+
+/// `apply_brightnesscontrast` 的新版:對比是通過 0、63、191、255 的自然三次樣條(中間兩點各移 25 階 × 對比),亮度是
+/// 一組次方的曲線;兩者轉 45 度合成一張對照表。psd-tools 註明亮度部分是近似。
+fn psd_brightness_contrast_curve(args: &Args) -> PixelFn {
+    const N: usize = 1024;
+    let b = (arg(args, "brightness", 0.0) as f32).clamp(-150.0, 150.0) / 150.0;
+    let c = (arg(args, "contrast", 0.0) as f32).clamp(-100.0, 100.0) / 100.0;
+    let x = [0.0, 63.0 / 255.0, 191.0 / 255.0, 1.0];
+    let y = [0.0, x[1] - c * 25.0 / 255.0, x[2] + c * 25.0 / 255.0, 1.0];
+    // 自然樣條:兩端二階導數為 0,中間兩個解 2×2 方程。
+    let h: [f32; 3] = std::array::from_fn(|i| x[i + 1] - x[i]);
+    let slope: [f32; 3] = std::array::from_fn(|i| (y[i + 1] - y[i]) / h[i]);
+    let (d1, d2) = (2.0 * (h[0] + h[1]), 2.0 * (h[1] + h[2]));
+    let (r1, r2) = (6.0 * (slope[1] - slope[0]), 6.0 * (slope[2] - slope[1]));
+    let det = d1 * d2 - h[1] * h[1];
+    let m = [0.0, (r1 * d2 - h[1] * r2) / det, (d1 * r2 - h[1] * r1) / det, 0.0];
+    let spline = move |t: f32| {
+        let i = if t < x[1] { 0 } else if t < x[2] { 1 } else { 2 };
+        let (a, z) = ((x[i + 1] - t) / h[i], (t - x[i]) / h[i]);
+        a * y[i] + z * y[i + 1] + ((a * a * a - a) * m[i] + (z * z * z - z) * m[i + 1]) * h[i] * h[i] / 6.0
+    };
+    let pol = |a: f32, t: f32, r: f32| a * t.powf(r);
+    let lift = move |t: f32| {
+        let k = b.abs();
+        let sum = k * (pol(1.65, t, 0.35) + pol(-1.0, t, 10.0)) + (1.0 - k) * (pol(1.96, t, 0.4) + pol(1.0, t, 4.0)) + pol(1.0, t, 1.25);
+        b * t * (1.0 - t) * 0.5 * sum
+    };
+    let points: Vec<(f32, f32)> = (0..N).map(|i| i as f32 / (N - 1) as f32).map(|t| (t - lift(t), spline(t) + lift(t))).collect();
+    let map = move |v: f32| {
+        let at = points.partition_point(|p| p.0 < v).clamp(1, N - 1);
+        let ((x0, y0), (x1, y1)) = (points[at - 1], points[at]);
+        let f = if x1 > x0 { ((v - x0) / (x1 - x0)).clamp(0.0, 1.0) } else { 0.0 };
+        (y0 + (y1 - y0) * f).clamp(0.0, 1.0)
+    };
+    Box::new(move |p| [map(p[0]), map(p[1]), map(p[2]), p[3]])
+}
+
+/// `apply_blackandwhite`:灰階 = 最小值 + (最大 - 最小)× 依色相在相鄰兩個滑桿間內插的權重;上色時換成指定顏色、亮度不變
+/// (權重 0.3 / 0.59 / 0.11,超出範圍往亮度收)。
+fn psd_black_white(args: &Args) -> PixelFn {
+    let sliders: [f32; 6] = [("reds", 40.0), ("yellows", 60.0), ("greens", 40.0), ("cyans", 60.0), ("blues", 20.0), ("magentas", 80.0)].map(|(n, d)| arg(args, n, d) as f32 / 100.0);
+    let tint = (arg(args, "tint", 0.0) != 0.0).then(|| [("tint-red", 225.0), ("tint-green", 211.0), ("tint-blue", 179.0)].map(|(n, d)| arg(args, n, d) as f32 / 255.0));
+    let lum = |c: [f32; 3]| 0.3 * c[0] + 0.59 * c[1] + 0.11 * c[2];
+    Box::new(move |p| {
+        let [r, g, b] = [p[0], p[1], p[2]];
+        let (top, bottom) = (r.max(g).max(b), r.min(g).min(b));
+        let span = top - bottom;
+        let safe = if span > 0.0 { span } else { 1.0 };
+        let hue = if top == r { ((g - b) / safe).rem_euclid(6.0) } else if top == g { (b - r) / safe + 2.0 } else { (r - g) / safe + 4.0 };
+        let (i, f) = (hue.floor() as usize % 6, hue - hue.floor());
+        let grey = (bottom + span * (sliders[i] * (1.0 - f) + sliders[(i + 1) % 6] * f)).clamp(0.0, 1.0);
+        let Some(tint) = tint else { return [grey, grey, grey, p[3]] };
+        let shift = grey - lum(tint);
+        let mut c = tint.map(|v| v + shift);
+        let l = lum(c);
+        let (low, high) = (c[0].min(c[1]).min(c[2]), c[0].max(c[1]).max(c[2]));
+        if low < 0.0 {
+            c = c.map(|v| l + (v - l) * l / (l - low + f32::EPSILON));
+        }
+        if high > 1.0 {
+            c = c.map(|v| l + (v - l) * (1.0 - l) / (high - l + f32::EPSILON));
+        }
+        [c[0], c[1], c[2], p[3]]
+    })
 }
 
 /// `apply_exposure`:以純冪次換到線性光(sRGB 用 2.2,灰階文件 1.75),乘 2^曝光、加位移並限制在 0..1,套 gamma 再換回。

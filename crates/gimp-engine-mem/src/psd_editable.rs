@@ -20,6 +20,8 @@ pub(crate) struct Adjustment {
     pub name: &'static str,
     pub key: &'static [u8; 4],
     pub data: Vec<u8>,
+    /// 新版亮度 / 對比的 `CgEd`,接在 `brit` 之後。
+    pub settings: Option<Vec<u8>>,
 }
 
 fn arg<'a>(e: &'a EffectInfo, name: &str) -> Option<&'a Value> {
@@ -47,7 +49,7 @@ fn words(out: &mut Vec<u8>, values: impl IntoIterator<Item = f64>) {
 
 /// 濾鏡換成調整圖層的區塊;參數對應是 `psd_adjustments.rs` 的反向。
 pub(crate) fn adjustment(e: &EffectInfo) -> Option<Adjustment> {
-    let mut data = Vec::new();
+    let (mut data, mut settings) = (Vec::new(), None);
     let (name, key): (&'static str, &'static [u8; 4]) = match e.procedure.as_str() {
         // 可編輯匯出只收非線性整數影像,這時反相就是 255 − v。
         "gimp:invert" => ("Invert", b"nvrt"),
@@ -94,10 +96,20 @@ pub(crate) fn adjustment(e: &EffectInfo) -> Option<Adjustment> {
         }
         "gimp:psd-brightness-contrast" => {
             let (brightness, contrast) = (num(e, "brightness", 0.0).round(), num(e, "contrast", 0.0).round());
-            if [brightness, contrast].iter().any(|v| !(-100.0..=100.0).contains(v)) {
+            let legacy = flag(e, "legacy", true);
+            let limit = if legacy { 100.0 } else { 150.0 };
+            if brightness.abs() > limit || contrast.abs() > 100.0 {
                 return None;
             }
-            words(&mut data, [brightness, contrast, 127.0, 0.0]);
+            if legacy {
+                words(&mut data, [brightness, contrast, 127.0, 0.0]);
+            } else {
+                // 新版的數值在 `CgEd`,`brit` 歸零。
+                words(&mut data, [0.0, 0.0, 127.0, 0.0]);
+                let long = |v: f64| Desc::Long(v as i32);
+                let items = [("Vrsn", Desc::Long(1)), ("Brgh", long(brightness)), ("Cntr", long(contrast)), ("means", Desc::Long(127)), ("Lab ", Desc::Bool(false)), ("useLegacy", Desc::Bool(false)), ("Auto", Desc::Bool(false))];
+                settings = Some(descriptor::block(&[], "null", &items));
+            }
             ("Brightness/Contrast", b"brit")
         }
         "gimp:psd-exposure" => {
@@ -161,9 +173,18 @@ pub(crate) fn adjustment(e: &EffectInfo) -> Option<Adjustment> {
             words(&mut data, [0.0; 5]);
             ("Channel Mixer", b"mixr")
         }
+        "gimp:psd-black-white" => {
+            let mut items: Vec<(&'static str, Desc)> = [("Rd  ", "reds", 40.0), ("Yllw", "yellows", 60.0), ("Grn ", "greens", 40.0), ("Cyn ", "cyans", 60.0), ("Bl  ", "blues", 20.0), ("Mgnt", "magentas", 80.0)]
+                .map(|(key, name, default)| (key, Desc::Long(num(e, name, default).round() as i32)))
+                .into();
+            let color = [("Rd  ", "tint-red", 225.0), ("Grn ", "tint-green", 211.0), ("Bl  ", "tint-blue", 179.0)].map(|(key, name, default)| (key, Desc::Double(num(e, name, default))));
+            items.extend([("useTint", Desc::Bool(flag(e, "tint", false))), ("tintColor", Desc::Obj("RGBC", color.into())), ("bwPresetKind", Desc::Long(1))]);
+            data = descriptor::block(&[], "null", &items);
+            ("Black & White", b"blwh")
+        }
         _ => return None,
     };
-    Some(Adjustment { name, key, data })
+    Some(Adjustment { name, key, data, settings })
 }
 
 /// `curv`:只有控制點形式,所以只收平滑曲線(或恆等),每個色版 2 到 16 點。

@@ -8,7 +8,7 @@ use gimp_engine::command::Value;
 use gimp_engine::extension::Args;
 
 /// 調整圖層的區塊名稱。亮度 / 對比只做舊版(`brit`);新版(`CgEd` 的 `useLegacy` 為否)的曲線沒有公開,不套。
-pub const KEYS: [&[u8; 4]; 12] = [b"hue ", b"nvrt", b"post", b"thrs", b"levl", b"curv", b"expA", b"hue2", b"blnc", b"brit", b"mixr", b"grdm"];
+pub const KEYS: [&[u8; 4]; 13] = [b"blwh", b"hue ", b"nvrt", b"post", b"thrs", b"levl", b"curv", b"expA", b"hue2", b"blnc", b"brit", b"mixr", b"grdm"];
 
 fn word(data: &[u8], at: usize) -> Option<i64> {
     Some(u16::from_be_bytes(data.get(at..at + 2)?.try_into().ok()?) as i64)
@@ -122,6 +122,8 @@ pub fn filter(key: &[u8], data: &[u8]) -> Option<(&'static str, Args)> {
         b"brit" => {
             set("brightness", Value::Float(signed(data, 0)?));
             set("contrast", Value::Float(signed(data, 2)?.clamp(-100.0, 100.0)));
+            // 第 5 個字組由讀取端加上:`CgEd` 是新版公式。
+            set("legacy", Value::Bool(signed(data, 8).unwrap_or(0.0) == 0.0));
             "gimp:psd-brightness-contrast"
         }
         // `hue ` 是 Photoshop 4 的版本:版面同 `hue2`,上色的色相單位是百分之一圈(`load_resource_ladj`)。
@@ -160,6 +162,21 @@ pub fn filter(key: &[u8], data: &[u8]) -> Option<(&'static str, Args)> {
                 set(&format!("{out}-offset"), Value::Float(signed(data, at + 8)? / 100.0));
             }
             "gimp:psd-channel-mixer"
+        }
+        // descriptor 版本加 descriptor。
+        b"blwh" => {
+            let d = crate::psd_layerdata::versioned(data)?;
+            for (name, key) in [("reds", "Rd  "), ("yellows", "Yllw"), ("greens", "Grn "), ("cyans", "Cyn "), ("blues", "Bl  "), ("magentas", "Mgnt")] {
+                set(name, Value::Float(d.get(key)?.num()?));
+            }
+            let tint = d.get("useTint").and_then(crate::psd_layerdata::Data::flag).unwrap_or(false);
+            set("tint", Value::Bool(tint));
+            if let Some(color) = d.get("tintColor") {
+                for (name, key) in [("tint-red", "Rd  "), ("tint-green", "Grn "), ("tint-blue", "Bl  ")] {
+                    set(name, Value::Float(color.get(key)?.num()?));
+                }
+            }
+            "gimp:psd-black-white"
         }
         b"grdm" => {
             set("colors", Value::List(gradient_colors(data)?));

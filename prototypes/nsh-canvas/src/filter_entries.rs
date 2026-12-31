@@ -885,7 +885,8 @@ pub(super) fn colors_entries() -> Vec<Entry> {
         ], vec![]),
         hue_saturation_entry(),
         color_filter("Saturation", "sat", "gegl:saturation", &[("scale", "Scale", 1.0, (0.0, 10.0))], vec![color_choice("sat", "colorspace", "Interpolation color space", 0.0, &[("Native", 0.0), ("CIE Lab", 1.0), ("CIE LCH(ab)", 2.0)])]),
-        color_filter("Brightness-Contrast (Photoshop)", "psd-bc", "gimp:psd-brightness-contrast", &[("brightness", "Brightness", 0.0, (-100.0, 100.0)), ("contrast", "Contrast", 0.0, (-100.0, 100.0))], vec![]),
+        color_filter("Brightness-Contrast (Photoshop)", "psd-bc", "gimp:psd-brightness-contrast", &[("brightness", "Brightness", 0.0, (-150.0, 150.0)), ("contrast", "Contrast", 0.0, (-100.0, 100.0))], vec![color_toggle("psd-bc", "legacy", "Use legacy", true)]),
+        generic_filter("gimp:psd-black-white", &[]),
         color_filter("Exposure (Photoshop)", "psd-exposure", "gimp:psd-exposure", &[("exposure", "Exposure", 0.0, (-20.0, 20.0)), ("offset", "Offset", 0.0, (-0.5, 0.5)), ("gamma", "Gamma", 1.0, (0.01, 9.99))], vec![]),
         color_filter("Exposure", "exposure", "gimp:exposure", &[("black-level", "Black level", 0.0, (-0.1, 0.1)), ("exposure", "Exposure", 0.0, (-10.0, 10.0))], vec![]),
         color_filter("Shadows-Highlights", "shadows", "gimp:shadows-highlights", &[
