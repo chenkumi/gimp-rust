@@ -312,7 +312,7 @@ pub(super) fn export_panel(kind: ExportKind) -> View {
             global::<ExportChoices>().set(ExportChoices { quality, ..global::<ExportChoices>().get_untracked() })
         })
     };
-    let mut p = panel().min_w(px(DIALOG_W)).child(heading(|| "Export Options".into()));
+    let mut p = panel().min_w(px(DIALOG_W)).child(closable_heading(|| "Export Options".into(), || global::<ExportAsk>().set(ExportAsk(None))));
     p = match kind {
         ExportKind::Png => {
             let mut row = radio_row().flex_wrap();

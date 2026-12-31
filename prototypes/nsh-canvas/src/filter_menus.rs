@@ -118,7 +118,7 @@ pub(super) fn print_panel() -> View {
     let flag = |label: &'static str, get: fn(&print::PrintLayout) -> bool, flip: fn(&mut print::PrintLayout)| check_box(move || label.into(), move || get(&global::<PrintChoices>().get().0), move || edit(flip));
     panel()
         .min_w(px(DIALOG_W))
-        .child(heading(|| "Print".into()))
+        .child(closable_heading(|| "Print".into(), || global::<PrintAsk>().set(PrintAsk(false))))
         // 0 keeps the image's own resolution, which is what the field then shows.
         .child(row("X resolution (ppi)", number(|l| if l.xres > 0.0 { l.xres } else { model().resolution.x }, |l, v| l.xres = v)))
         .child(row("Y resolution (ppi)", number(|l| if l.yres > 0.0 { l.yres } else { model().resolution.y }, |l, v| l.yres = v)))

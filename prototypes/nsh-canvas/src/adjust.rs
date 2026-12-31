@@ -289,7 +289,7 @@ pub(super) fn adjust_panel(a: Rc<DialogSpec>) -> View {
         session().preview_procedure(a.label, a.proc, None);
         global::<AdjustOpen>().set(AdjustOpen(None));
     };
-    let mut p = panel().min_w(px(DIALOG_W)).child(heading({ let l = a.label; move || l.to_owned() }));
+    let mut p = panel().min_w(px(DIALOG_W)).child(closable_heading({ let l = a.label; move || l.to_owned() }, { let a = a.clone(); move || close(&a) }));
     // Everything between the title and the buttons; a filter with many options scrolls.
     let mut body = view().flex_col().gap(px(GAP));
     body = body.child(preset_row(a.clone()));
@@ -911,7 +911,7 @@ pub(super) fn curves_dialog() -> impl IntoElement {
                 d.key(key, e.modifiers.shift);
             });
         })
-        .child(heading(|| "Curves".into()))
+        .child(closable_heading(|| "Curves".into(), close))
         .child(channels)
         .child(graph)
         .child(text(move || readout().unwrap_or_default()).text_color(rgb(MUTED())))
@@ -1043,7 +1043,7 @@ pub(super) fn convert_dialog() -> impl IntoElement {
     use gimp_engine::RenderingIntent as I;
     let content = panel()
         .min_w(px(DIALOG_W))
-        .child(heading(|| "Convert Color Profile".into()))
+        .child(closable_heading(|| "Convert Color Profile".into(), || global::<ConvertOpen>().set(ConvertOpen(false))))
         .child(target)
         .child(
             view()

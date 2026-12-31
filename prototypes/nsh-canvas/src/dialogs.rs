@@ -291,7 +291,7 @@ pub(super) fn name_dialog() -> impl IntoElement {
     let title = || global::<NameAsk>().get().0.map_or("", Naming::title);
     let p = panel()
         .min_w(px(DIALOG_W))
-        .child(heading(move || title().to_owned()))
+        .child(closable_heading(move || title().to_owned(), close))
         .child(
             nsh_core::element::input()
                 .label("Name")
@@ -322,7 +322,7 @@ pub(super) fn clear_history_dialog() -> impl IntoElement {
     let close = || global::<ClearAsk>().set(ClearAsk(false));
     let p = panel()
         .min_w(px(DIALOG_W))
-        .child(heading(|| "Clear Undo History".into()))
+        .child(closable_heading(|| "Clear Undo History".into(), close))
         .child(text(|| "Really clear the image's undo history?").text_color(rgb(MUTED())))
         .child(dialog_buttons(close, || "Clear".into(), move || {
             close();
@@ -406,7 +406,7 @@ pub(super) fn turn_dialog() -> impl IntoElement {
     let angle = || global::<TurnAsk>().get().0.unwrap_or(0.0);
     let p = panel()
         .min_w(px(DIALOG_W))
-        .child(heading(|| "Arbitrary Rotation".into()))
+        .child(closable_heading(|| "Arbitrary Rotation".into(), close))
         .child(value_field("Angle", "°", angle, (-180.0, 180.0), 180.0, |v| global::<TurnAsk>().set(TurnAsk(Some(v)))))
         .child(
             dialog_buttons(close, || "Rotate".into(), move || {

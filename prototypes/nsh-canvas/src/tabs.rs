@@ -158,7 +158,7 @@ pub(super) fn mismatch_dialog() -> impl IntoElement {
     let close = || global::<Mismatch>().set(Mismatch(None));
     let content = panel()
         .min_w(px(DIALOG_W))
-        .child(heading(|| "File Extension Mismatch".into()))
+        .child(closable_heading(|| "File Extension Mismatch".into(), close))
         .child(text(move || if saving() { "The given filename cannot be used for saving" } else { "The given filename cannot be used for exporting" }.to_owned()).text_color(rgb(TEXT())))
         .child(text(move || if saving() {
             "You can use this dialog to save to the GIMP XCF format. Use File > Export to export to other file formats."

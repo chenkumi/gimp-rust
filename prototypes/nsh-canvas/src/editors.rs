@@ -349,7 +349,7 @@ fn gfig_panel() -> View {
             .child(named_number_field(Some(label.into()), FIELD_S, move || Some(get(global::<GfigOptions>().get())), Some(range.0), Some(range.1), move |v| gfig_option(|o| set(o, v))))
     };
     panel()
-        .child(heading(|| "Gfig".into()))
+        .child(closable_heading(|| "Gfig".into(), close))
         .child(tools)
         .child(board(1, |phase, at, reach| {
             let o = global::<GfigOptions>().get_untracked();

@@ -90,19 +90,19 @@ pub(super) fn options_dialog() -> impl IntoElement {
             Some(Entry::Item(label, run)) => (&entries[..entries.len() - 1], Some((label.clone(), run.clone()))),
             _ => (&entries[..], None),
         };
-        let footer = match action {
-            Some((label, run)) => dialog_buttons(close, move || label.clone(), move || {
-                close();
-                run();
-            }),
-            None => button_row().child(chip(|| "Close".into(), || false, close)),
-        };
-        view()
+        let footer = action.map(|(label, run)| dialog_buttons(close, move || label.clone(), move || {
+            close();
+            run();
+        }));
+        let mut dialog = view()
             .flex_col()
             .gap(px(GAP))
-            .child(heading(move || title.to_owned()))
-            .child(scroll().max_h(px(DIALOG_BODY_MAX)).child(body(rows)))
-            .child(footer)
+            .child(closable_heading(move || title.to_owned(), close))
+            .child(scroll().max_h(px(DIALOG_BODY_MAX)).child(body(rows)));
+        if let Some(footer) = footer {
+            dialog = dialog.child(footer);
+        }
+        dialog
     };
     let content = panel().min_w(px(DIALOG_W)).child(each(shown, |a: &OptionsAsk| a.0.as_ref().map_or(0, |a| Rc::as_ptr(&a.1) as usize), form));
     overlay(|| global::<OptionsAsk>().get().0.is_some(), "Options", close, content)

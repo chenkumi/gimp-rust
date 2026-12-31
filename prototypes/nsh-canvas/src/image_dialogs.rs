@@ -139,7 +139,7 @@ pub(super) fn close_dialog() -> impl IntoElement {
         .bg(rgb(PANEL()))
         .border_1()
         .border_color(rgb(BORDER()))
-        .child(heading(|| if matches!(global::<CloseTarget>().get(), CloseTarget::Revert(_)) { "Revert Image" } else { "Close Image" }.into()))
+        .child(closable_heading(|| if matches!(global::<CloseTarget>().get(), CloseTarget::Revert(_)) { "Revert Image" } else { "Close Image" }.into(), || global::<CloseOpen>().set(CloseOpen(false))))
         .child(text(|| if matches!(global::<CloseTarget>().get(), CloseTarget::Revert(_)) { "Revert and discard unsaved changes?".to_owned() } else { "Close and discard unsaved changes?".to_owned() }).text_color(rgb(TEXT())))
         .child(
             view()
@@ -190,16 +190,8 @@ pub(super) fn panel() -> View {
     view().flex_col().gap(px(GAP)).p(px(PAD)).bg(rgb(PANEL())).border_1().border_color(rgb(BORDER()))
 }
 
-/// 對話框的標題列(NSH 的 `dialog` 沒有看得見的標題,`label` 只給螢幕閱讀器):每個面板的第一個子元件。
-pub(super) fn heading(title: impl Fn() -> String + 'static) -> View {
-    view()
-        .flex_col()
-        .gap(px(GAP))
-        .child(text(title).text_size(px(TITLE_SIZE)).font_weight(FontWeight::SEMIBOLD).text_color(rgb(TEXT())))
-        .child(hairline())
-}
-
-/// [`heading`] 右端帶關閉鈕的版本。
+/// 對話框的標題列,右端是關閉鈕(NSH 的 `dialog` 沒有看得見的標題,`label` 只給螢幕閱讀器):
+/// 每個面板的第一個子元件。`close` 要與對話框的 `Esc` 是同一個動作。
 pub(super) fn closable_heading(title: impl Fn() -> String + 'static, close: impl Fn() + 'static) -> View {
     view()
         .flex_col()
@@ -350,7 +342,7 @@ pub(super) fn print_size_dialog() -> impl IntoElement {
     };
     let content = panel()
         .min_w(px(DIALOG_W))
-        .child(heading(|| "Print Size".into()))
+        .child(closable_heading(|| "Print Size".into(), close))
         .child(row("Width", side(0)))
         .child(row("Height", side(1)))
         .child(text(|| format!("Unit: {}", print_unit().abbreviation())).text_color(rgb(MUTED())))
@@ -534,7 +526,7 @@ pub(super) fn new_layer_dialog() -> impl IntoElement {
     };
     let p = panel()
         .min_w(px(DIALOG_W))
-        .child(heading(|| "New Layer".into()))
+        .child(closable_heading(|| "New Layer".into(), close))
         .child(form_row("Layer name", comment_input("Layer name", move || draft().name, move |t| edit(&|d| d.name = t.to_owned()))))
         .child(form_row("Mode", native_select("Layer mode", select_trigger(FILL_W, mode_name), mode_entries)))
         .child(value_field("Opacity", "%", move || draft().opacity, (0.0, 100.0), 100.0, move |v| edit(&|d| d.opacity = v)))
@@ -584,7 +576,7 @@ pub(super) fn merge_dialog() -> impl IntoElement {
     };
     let p = panel()
         .min_w(px(DIALOG_W))
-        .child(heading(|| "Merge Layers".into()))
+        .child(closable_heading(|| "Merge Layers".into(), close))
         .child(kinds)
         .child(toggle_chip(|| "Merge within active group only".into(), move || !draft().any_level, move || edit(&|d| d.any_level = !d.any_level)))
         .child(toggle_chip(|| "Discard invisible layers".into(), move || draft().discard_invisible, move || edit(&|d| d.discard_invisible = !d.discard_invisible)))

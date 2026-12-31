@@ -501,7 +501,7 @@ pub(super) fn palette_import_dialog() -> impl IntoElement {
     let close = move || edit(&|p| p.open = false);
     let content = panel()
         .min_w(px(DIALOG_W))
-        .child(heading(|| "Import Palette".into()))
+        .child(closable_heading(|| "Import Palette".into(), close))
         .child(value_field("Number of colors", "", move || now().colors, (2.0, 10000.0), 1024.0, move |v| edit(&|p| p.colors = v.round())))
         .child(value_field("Interval", "", move || now().interval, (1.0, 128.0), 128.0, move |v| edit(&|p| p.interval = v.round())))
         .child(check_box(|| "Selected pixels only".into(), move || now().selection_only, move || edit(&|p| p.selection_only = !p.selection_only)))
