@@ -27,7 +27,7 @@ fn duplicate_merge_visible_and_the_selection_modifiers_work_from_the_menus() {
     app.press("All").unwrap();
     wait(&mut app, "the selection", || nsh_canvas::session().model().selection_bounds.is_some());
     app.press("Select").unwrap();
-    app.press("Border").unwrap();
+    app.press("Border…").unwrap();
     app.press("Border selection").unwrap();
     wait(&mut app, "the border", || nsh_canvas::session().model().undo_label.as_deref() == Some("Border Selection"));
     app.press("Select").unwrap();

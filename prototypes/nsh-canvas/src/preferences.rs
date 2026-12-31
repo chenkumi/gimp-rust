@@ -547,6 +547,15 @@ pub(super) fn pref_switch(label: &'static str, key: &'static str, default: bool)
     check_box(move || label.into(), get, move || set_preference(key, if get() { "false" } else { "true" }))
 }
 
+/// XCF 預設用 zlib;關掉時存 RLE(舊版 GIMP 可讀)。
+fn xcf_compression_switch() -> impl IntoElement {
+    let on = || {
+        let _ = global::<ShortcutGen>().get();
+        prefs::get("xcf-compression").as_deref() != Some("rle")
+    };
+    check_box(|| "Better XCF Compression".into(), on, move || set_preference("xcf-compression", if on() { "zlib" } else { "rle" }))
+}
+
 /// What happens to an image opened from another format than XCF.
 pub(super) fn import_preferences() -> impl IntoElement {
     view()
@@ -558,6 +567,7 @@ pub(super) fn import_preferences() -> impl IntoElement {
         .child(pref_switch("Merge imported paths", "path-import-merge", false))
         .child(pref_switch("Scale imported paths to fit the image", "path-import-scale", false))
         .child(pref_switch("Export Exif data by default", "export-default-exif", true))
+        .child(xcf_compression_switch())
         .child(pref_switch("Export XMP data by default", "export-default-xmp", true))
         .child(pref_switch("Export IPTC data by default", "export-default-iptc", true))
         .child(pref_switch("Export the color profile by default", "export-default-profile", true))

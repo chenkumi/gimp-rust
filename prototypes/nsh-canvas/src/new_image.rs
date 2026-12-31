@@ -21,6 +21,11 @@ pub(super) fn offset_dialog() -> impl IntoElement {
         .child(field("Offset X", false))
         .child(field("Offset Y", true))
         .child(radio_row().child(edge("Wrap around", 0)).child(edge("Fill with background", 1)).child(edge("Make transparent", 2)))
+        // `gimpoffsettool.c`: half of the drawable's width and / or height.
+        .child(view().flex_row().flex_wrap().gap(px(GAP))
+            .child(offset_half("By width/2, height/2", true, true))
+            .child(offset_half("By width/2", true, false))
+            .child(offset_half("By height/2", false, true)))
         .child(view().flex_row().child(chip(|| "Drag on image".into(), || false, || {
             global::<OffsetDrag>().set(OffsetDrag(true));
             preview_offset();
@@ -32,6 +37,17 @@ pub(super) fn offset_dialog() -> impl IntoElement {
             dispatch(Intent::OffsetLayer { x: d.x as i32, y: d.y as i32, edge });
         }));
     preview_overlay(|| global::<OffsetOpen>().get().0.is_some() && !global::<OffsetDrag>().get().0, "Offset Layer", close_offset, content)
+}
+
+fn offset_half(label: &'static str, x: bool, y: bool) -> impl IntoElement {
+    chip(move || label.into(), || false, move || {
+        if let Some(l) = active_layer() {
+            let mut d = global::<OffsetDraft>().get();
+            if x { d.x = f64::from(l.size.w / 2) }
+            if y { d.y = f64::from(l.size.h / 2) }
+            global::<OffsetDraft>().set(d);
+        }
+    })
 }
 
 /// Layer > Mask > Mask from path…: the dialog is showing, with the feather radius in its field.

@@ -132,38 +132,6 @@ fn adjustment_entries() -> Vec<Entry> {
 }
 
 pub(super) fn layer_menu_entries() -> Vec<Entry> {
-    let offset_field = |label: &'static str, y: bool| {
-        Entry::Field(
-            label,
-            Rc::new(move || {
-                let d = global::<OffsetDraft>().get();
-                if y { d.y } else { d.x }
-            }),
-            Rc::new(move |v| {
-                let mut d = global::<OffsetDraft>().get();
-                if y { d.y = v.round() } else { d.x = v.round() }
-                global::<OffsetDraft>().set(d);
-            }),
-            (-262_144.0, 262_144.0),
-        )
-    };
-    let offset_entry = |label: &str, edge: app_core::OffsetEdge| {
-        entry(label, move || {
-            let d = global::<OffsetDraft>().get();
-            dispatch(Intent::OffsetLayer { x: d.x as i32, y: d.y as i32, edge });
-        })
-    };
-    // `gimpoffsettool.c`: half of the drawable's width and / or height.
-    let offset_half = |label: &str, x: bool, y: bool| {
-        entry(label, move || {
-            if let Some(l) = active_layer() {
-                let mut d = global::<OffsetDraft>().get();
-                if x { d.x = f64::from(l.size.w / 2) }
-                if y { d.y = f64::from(l.size.h / 2) }
-                global::<OffsetDraft>().set(d);
-            }
-        })
-    };
     let layer_field = |get: fn(&LayerBoundsDraft) -> f64, set: fn(&mut LayerBoundsDraft, f64)| -> (Rc<dyn Fn() -> f64>, Rc<dyn Fn(f64)>) {
         (
             Rc::new(move || get(&global::<LayerBoundsDraft>().get())),
@@ -184,34 +152,6 @@ pub(super) fn layer_menu_entries() -> Vec<Entry> {
             global::<NewLayerDraft>().set(NewLayerDraft::reopened());
             global::<NewLayerOpen>().set(NewLayerOpen(true));
         }),
-        ask_name(Naming::Layer),
-        Entry::Sub("Layer position".into(), {
-            let axis = |label: &'static str, y: bool| {
-                Entry::Field(
-                    label,
-                    Rc::new(move || active_layer().map_or(0.0, |l| f64::from(if y { l.offset.y } else { l.offset.x }))),
-                    Rc::new(move |v| {
-                        if let Some(l) = active_layer() {
-                            let mut at = l.offset;
-                            if y { at.y = v.round() as i32 } else { at.x = v.round() as i32 }
-                            dispatch(Intent::SetLayerPosition(l.id, at));
-                        }
-                    }),
-                    (-262_144.0, 262_144.0),
-                )
-            };
-            vec![axis("X", false), axis("Y", true)]
-        }),
-        ask_name(Naming::SelectLayers),
-        // 面板的列本來就是攤平的(群組內的圖層也各佔一列);到頂 / 到底就停住。
-        entry("Select previous layer", || select_layer_at(|i, _| i.saturating_sub(1))),
-        entry("Select next layer", || select_layer_at(|i, n| (i + 1).min(n - 1))),
-        ask_name(Naming::LayerSet),
-        entry("Layer sets…", || global::<LayerSets>().set(LayerSets(Some(session().layer_set_names())))),
-        Entry::Sub("Lock and color tag".into(), lock_entries()),
-        Entry::Sub("Composite mode".into(), composite_entries()),
-        Entry::Sub("Blend space".into(), space_entries(false)),
-        Entry::Sub("Composite space".into(), space_entries(true)),
         intent_entry("New from visible", Intent::NewFromVisible),
         intent_entry("New layer group", Intent::AddLayerGroup),
         Entry::Sub("New adjustment layer".into(), adjustment_entries()),
@@ -225,20 +165,29 @@ pub(super) fn layer_menu_entries() -> Vec<Entry> {
                 dispatch(Intent::RemoveLayer(l.id));
             }
         }),
-        entry("Text to Path", || {
-            if let Some(l) = active_layer().filter(|l| l.text.is_some()) {
-                dispatch(Intent::TextToPath(l.id));
-            }
-        }),
-        entry("Text along Path", || {
-            let path = model().paths.iter().find(|p| p.active).map(|p| p.id);
-            if let (Some(l), Some(path)) = (active_layer().filter(|l| l.text.is_some()), path) {
-                dispatch(Intent::TextAlongPath(l.id, path));
-            }
-        }),
+        ask_name(Naming::Layer),
+        Entry::Sep,
         intent_entry("Merge down", Intent::MergeDown),
         intent_entry("Merge layer group", Intent::MergeGroup),
+        intent_entry("Rasterize", Intent::Rasterize),
+        intent_entry("Revert Rasterize", Intent::RevertRasterize),
+        intent_entry("Reload linked layer", Intent::ReloadLinkLayer),
         Entry::Sep,
+        Entry::Sub(
+            "Stack".into(),
+            vec![
+                intent_entry("Raise layer", Intent::RaiseLayer),
+                intent_entry("Lower layer", Intent::LowerLayer),
+                intent_entry("Layer to top", Intent::LayerToTop),
+                intent_entry("Layer to bottom", Intent::LayerToBottom),
+                entry("Reverse layer order", || run_script(Script::ReverseLayerOrder)),
+                Entry::Sep,
+                intent_entry("Select previous layer", Intent::SelectAdjacentLayer(app_core::LayerStep::Previous)),
+                intent_entry("Select next layer", Intent::SelectAdjacentLayer(app_core::LayerStep::Next)),
+                intent_entry("Select top layer", Intent::SelectAdjacentLayer(app_core::LayerStep::Top)),
+                intent_entry("Select bottom layer", Intent::SelectAdjacentLayer(app_core::LayerStep::Bottom)),
+            ],
+        ),
         Entry::Sub(
             "Mask".into(),
             {
@@ -292,34 +241,57 @@ pub(super) fn layer_menu_entries() -> Vec<Entry> {
                 ],
                 rotations(Intent::RotateLayer),
                 // GIMP `tools-rotate-arbitrary`: the Rotate tool on the layer.
-                vec![entry("Arbitrary rotation…", || set_tool(&ToolId::new(app_core::tool::builtin::transform_tool::ROTATE)))],
+                vec![
+                    entry("Arbitrary rotation…", || set_tool(&ToolId::new(app_core::tool::builtin::transform_tool::ROTATE))),
+                    entry("Offset…", || global::<OffsetOpen>().set(OffsetOpen(Some(0)))),
+                ],
             ]
             .concat(),
         ),
-        Entry::Sub(
-            "Stack".into(),
-            vec![
-                intent_entry("Raise layer", Intent::RaiseLayer),
-                intent_entry("Lower layer", Intent::LowerLayer),
-                intent_entry("Layer to top", Intent::LayerToTop),
-                intent_entry("Layer to bottom", Intent::LayerToBottom),
-                entry("Reverse layer order", || run_script(Script::ReverseLayerOrder)),
-                Entry::Sep,
-                intent_entry("Select previous layer", Intent::SelectAdjacentLayer(app_core::LayerStep::Previous)),
-                intent_entry("Select next layer", Intent::SelectAdjacentLayer(app_core::LayerStep::Next)),
-                intent_entry("Select top layer", Intent::SelectAdjacentLayer(app_core::LayerStep::Top)),
-                intent_entry("Select bottom layer", Intent::SelectAdjacentLayer(app_core::LayerStep::Bottom)),
-            ],
-        ),
-        intent_entry("Layer to image size", Intent::LayersToImageSize),
-        intent_entry("Rasterize", Intent::Rasterize),
-        intent_entry("Revert Rasterize", Intent::RevertRasterize),
-        intent_entry("Reload linked layer", Intent::ReloadLinkLayer),
-        intent_entry("Resize layers to selection", Intent::LayersToSelection),
-        intent_entry("Crop to content", Intent::CropLayerToContent),
-        Entry::Sub("Scale layer".into(), layer_scale_entries()),
-        Entry::Sub(
-            "Layer boundary size".into(),
+        Entry::Sub("Attributes".into(), vec![
+        options("Layer Position", {
+            let axis = |label: &'static str, y: bool| {
+                Entry::Field(
+                    label,
+                    Rc::new(move || active_layer().map_or(0.0, |l| f64::from(if y { l.offset.y } else { l.offset.x }))),
+                    Rc::new(move |v| {
+                        if let Some(l) = active_layer() {
+                            let mut at = l.offset;
+                            if y { at.y = v.round() as i32 } else { at.x = v.round() as i32 }
+                            dispatch(Intent::SetLayerPosition(l.id, at));
+                        }
+                    }),
+                    (-262_144.0, 262_144.0),
+                )
+            };
+            vec![axis("X", false), axis("Y", true)]
+        }),
+            Entry::Sub("Lock and color tag".into(), lock_entries()),
+            Entry::Sub("Composite mode".into(), composite_entries()),
+            Entry::Sub("Blend space".into(), space_entries(false)),
+            Entry::Sub("Composite space".into(), space_entries(true)),
+        ]),
+        Entry::Sub("Layer Sets".into(), vec![
+            ask_name(Naming::SelectLayers),
+            ask_name(Naming::LayerSet),
+            entry("Layer sets…", || global::<LayerSets>().set(LayerSets(Some(session().layer_set_names())))),
+        ]),
+        Entry::Sub("Text".into(), vec![
+        entry("Text to Path", || {
+            if let Some(l) = active_layer().filter(|l| l.text.is_some()) {
+                dispatch(Intent::TextToPath(l.id));
+            }
+        }),
+        entry("Text along Path", || {
+            let path = model().paths.iter().find(|p| p.active).map(|p| p.id);
+            if let (Some(l), Some(path)) = (active_layer().filter(|l| l.text.is_some()), path) {
+                dispatch(Intent::TextAlongPath(l.id, path));
+            }
+        }),
+        ]),
+        Entry::Sep,
+        options(
+            "Layer Boundary Size",
             vec![
                 Entry::Field("Layer width", get_lw, set_lw, (1.0, 262_144.0)),
                 Entry::Field("Layer height", get_lh, set_lh, (1.0, 262_144.0)),
@@ -340,16 +312,10 @@ pub(super) fn layer_menu_entries() -> Vec<Entry> {
                 }),
             ],
         ),
-        Entry::Sep,
-        entry("Offset…", || global::<OffsetOpen>().set(OffsetOpen(Some(0)))),
-        offset_field("Offset X", false),
-        offset_field("Offset Y", true),
-        offset_half("By width/2, height/2", true, true),
-        offset_half("By width/2", true, false),
-        offset_half("By height/2", false, true),
-        offset_entry("Offset, wrap around", app_core::OffsetEdge::Wrap),
-        offset_entry("Offset, fill with background", app_core::OffsetEdge::Background),
-        offset_entry("Offset, make transparent", app_core::OffsetEdge::Transparent),
+        intent_entry("Layer to image size", Intent::LayersToImageSize),
+        intent_entry("Resize layers to selection", Intent::LayersToSelection),
+        intent_entry("Crop to content", Intent::CropLayerToContent),
+        options("Scale Layer", layer_scale_entries()),
     ])
 }
 

@@ -2,6 +2,16 @@
 
 use super::*;
 
+fn stroke_active_path() {
+    if let Some(p) = model().paths.iter().find(|p| p.active) {
+        if color_value("stroke", "paint", 0.0) == 1.0 {
+            dispatch(stroke_with_paint(gimp_engine::StrokeSource::Path(p.id)));
+        } else {
+            dispatch(Intent::StrokePath(p.id, color_value("stroke", "width", 6.0) as u32, stroke_style()));
+        }
+    }
+}
+
 /// The menu bar. Entries call the same intents the rest of the UI does.
 /// The menu bar's menus. The bindable actions are read from the same list (`default_bindings`).
 pub(super) fn menus() -> Vec<(&'static str, Vec<Entry>)> {
@@ -60,15 +70,17 @@ pub(super) fn menus() -> Vec<(&'static str, Vec<Entry>)> {
             if percent { (0.0, 100.0) } else { (0.0, 262_144.0) },
         )
     };
-    let guide_entry = |label: &str, orientation: gimp_engine::Orientation, percent: bool| {
-        entry(label, move || {
+    let guide_dialog = |title: &str, label: &'static str, percent: bool| {
+        let add = entry("Add guide", move || {
             let d = global::<GuideDraft>().get();
+            let orientation = if color_value("guide", "vertical", 0.0) > 0.0 { gimp_engine::Orientation::Vertical } else { gimp_engine::Orientation::Horizontal };
             dispatch(if percent {
                 Intent::AddGuidePercent { orientation, percent: d.percent }
             } else {
                 Intent::AddGuide { orientation, position: d.position as i32 }
             });
-        })
+        });
+        options(title, vec![Entry::Sub("Orientation".into(), stroke_choices_for("guide", "vertical", &["Horizontal", "Vertical"])), guide_field(label, percent), add])
     };
     let grid_field = |label: &'static str, set: fn(&mut gimp_engine::Grid, f64), get: fn(&gimp_engine::Grid) -> f64, range: (f64, f64)| {
         // The fields are in the image's unit; the grid itself is in pixels. X follows the horizontal resolution.
@@ -87,64 +99,36 @@ pub(super) fn menus() -> Vec<(&'static str, Vec<Entry>)> {
             range,
         )
     };
-    let grid_colors = |background: bool| {
-        [("Black", 0), ("White", 1), ("Foreground color", 2), ("Background color", 3)].map(|(label, which)| {
-            entry(label, move || {
-                let m = model();
-                let mut g = grid_draft();
-                let chosen = match which {
-                    1 => [255; 3],
-                    2 => m.foreground,
-                    3 => m.background,
-                    _ => [0; 3],
-                };
-                *(if background { &mut g.bgcolor } else { &mut g.color }) = chosen;
-                global::<GridDraft>().set(GridDraft(Some(g)));
+    let grid_colors = |background: bool| -> Vec<Entry> {
+        let value = |which: u8| {
+            let m = model();
+            match which {
+                1 => [255; 3],
+                2 => m.foreground,
+                3 => m.background,
+                _ => [0; 3],
+            }
+        };
+        let current = move || if background { grid_draft().bgcolor } else { grid_draft().color };
+        [("Black", 0), ("White", 1), ("Foreground color", 2), ("Background color", 3)]
+            .map(|(label, which)| {
+                check_entry(label, move || current() == value(which), move || {
+                    let mut g = grid_draft();
+                    *(if background { &mut g.bgcolor } else { &mut g.color }) = value(which);
+                    global::<GridDraft>().set(GridDraft(Some(g)));
+                })
             })
-        }).into_iter().chain([entry("Custom…", move || global::<ColorAsk>().set(ColorAsk(if background { 2 } else { 1 })))]).collect()
+            .into()
     };
+    let custom_grid_color = |label: &str, background: bool| entry(label, move || global::<ColorAsk>().set(ColorAsk(if background { 2 } else { 1 })));
     let grid_style = |label: &str, style: gimp_engine::GridStyle| {
-        entry(label, move || {
+        check_entry(label, move || grid_draft().style == style, move || {
             let mut g = grid_draft();
             g.style = style;
             global::<GridDraft>().set(GridDraft(Some(g)));
         })
     };
-    let image_menu = vec![
-        Entry::Sub(
-            "Transform".into(),
-            [
-                vec![
-                    intent_entry("Flip horizontally", Intent::FlipImage { horizontal: true }),
-                    intent_entry("Flip vertically", Intent::FlipImage { horizontal: false }),
-                    Entry::Sep,
-                ],
-                rotations(Intent::RotateImage),
-                vec![entry("Arbitrary rotation…", || global::<TurnAsk>().set(TurnAsk(Some(0.0))))],
-            ]
-            .concat(),
-        ),
-        entry("Duplicate", duplicate_image),
-        Entry::Sub("Scale image".into(), image_scale_entries()),
-        intent_entry("Crop to selection", Intent::CropToSelection),
-        intent_entry("Fit canvas to layers", Intent::FitCanvasToLayers),
-        intent_entry("Fit canvas to selection", Intent::FitCanvasToSelection),
-        entry("Merge visible layers…", || global::<MergeDraft>().set(MergeDraft { open: true, ..global::<MergeDraft>().get_untracked() })),
-        intent_entry("Flatten image", Intent::FlattenImage),
-        intent_entry("Crop to content", Intent::CropImageToContent),
-        entry("Zealous crop", || run_script(Script::ZealousCrop)),
-        align_visible_entry(),
-        Entry::Sub("Mode".into(), mode_entries()),
-        Entry::Sub("Precision".into(), precision_entries()),
-        Entry::Sub("Encoding".into(), encoding_entries()),
-        entry("Print Size…", || {
-            global::<LayoutDraft>().set(LayoutDraft::default());
-            global::<PrintSizeOpen>().set(PrintSizeOpen(true));
-        }),
-        entry("Image Properties…", || global::<PropertiesOpen>().set(PropertiesOpen(true))),
-        entry("View Metadata…", view_metadata),
-        entry("Edit Metadata…", edit_metadata),
-        Entry::Sep,
+    let canvas_size_entries = vec![
         Entry::Field("Canvas width", get_w, set_w, (0.001, 262_144.0)),
         Entry::Field("Canvas height", get_h, set_h, (0.001, 262_144.0)),
         Entry::Sub("Canvas unit".into(), size_unit_entries(|| global::<CanvasDraft>().get().unit, |unit| {
@@ -193,34 +177,38 @@ pub(super) fn menus() -> Vec<(&'static str, Vec<Entry>)> {
             });
             global::<CanvasDraft>().set(CanvasDraft::reopened());
         }),
-        Entry::Sep,
-        guide_field("Guide position", false),
-        guide_entry("New horizontal guide", gimp_engine::Orientation::Horizontal, false),
-        guide_entry("New vertical guide", gimp_engine::Orientation::Vertical, false),
-        guide_field("Guide position (%)", true),
-        guide_entry("New horizontal guide (%)", gimp_engine::Orientation::Horizontal, true),
-        guide_entry("New vertical guide (%)", gimp_engine::Orientation::Vertical, true),
-        intent_entry("Guides from selection", Intent::GuidesFromSelection),
-        intent_entry("Remove all guides", Intent::RemoveAllGuides),
+    ];
+    let guides = vec![
+        guide_dialog("New Guide", "Guide position", false),
+        guide_dialog("New Guide by Percent", "Guide position (%)", true),
         Entry::Sub("New guides from rule".into(), ["Center lines", "Rule of thirds", "Rule of fifths", "Golden sections"].into_iter().enumerate().map(|(i, name)| entry(name, move || run_script(Script::GuidesFromRule(i as u32)))).collect()),
+        intent_entry("Guides from selection", Intent::GuidesFromSelection),
         entry("Slice using guides", || run_script(Script::SliceUsingGuides)),
         Entry::Sep,
+        intent_entry("Remove all guides", Intent::RemoveAllGuides),
+    ];
+    let grid_entries = vec![
         grid_field("Grid spacing X", |g, v| g.xspacing = v, |g| g.xspacing, (0.0, gimp_engine::model::MAX_GRID)),
         grid_field("Grid spacing Y", |g, v| g.yspacing = v, |g| g.yspacing, (0.0, gimp_engine::model::MAX_GRID)),
         grid_field("Grid offset X", |g, v| g.xoffset = v.round(), |g| g.xoffset, (-gimp_engine::model::MAX_GRID, gimp_engine::model::MAX_GRID)),
         grid_field("Grid offset Y", |g, v| g.yoffset = v.round(), |g| g.yoffset, (-gimp_engine::model::MAX_GRID, gimp_engine::model::MAX_GRID)),
-        grid_style("Grid style: intersections", gimp_engine::GridStyle::Intersections),
-        grid_style("Grid style: dots", gimp_engine::GridStyle::Dots),
-        grid_style("Grid style: dashes", gimp_engine::GridStyle::OnOffDash),
-        grid_style("Grid style: double dashes", gimp_engine::GridStyle::DoubleDash),
-        grid_style("Grid style: solid", gimp_engine::GridStyle::Solid),
+        Entry::Sub("Grid style".into(), vec![
+            grid_style("Intersections", gimp_engine::GridStyle::Intersections),
+            grid_style("Dots", gimp_engine::GridStyle::Dots),
+            grid_style("Dashes", gimp_engine::GridStyle::OnOffDash),
+            grid_style("Double dashes", gimp_engine::GridStyle::DoubleDash),
+            grid_style("Solid", gimp_engine::GridStyle::Solid),
+        ]),
         Entry::Sub("Grid color".into(), grid_colors(false)),
+        custom_grid_color("Custom grid color…", false),
         Entry::Sub("Grid background color".into(), grid_colors(true)),
+        custom_grid_color("Custom grid background color…", true),
         entry("Apply grid", || {
             dispatch(Intent::SetGrid(grid_draft()));
             global::<GridDraft>().set(GridDraft(None));
         }),
-        Entry::Sep,
+    ];
+    let color_management = vec![
         entry("Assign color profile…", || pick_profile("Assign color profile", |_, p| dispatch(Intent::AssignProfile(Some(p))))),
         entry("Convert color profile…", || {
             global::<ConvertDraft>().set(ConvertDraft::reopened());
@@ -230,17 +218,76 @@ pub(super) fn menus() -> Vec<(&'static str, Vec<Entry>)> {
         check_entry("Use sRGB Profile", || model().profile_name.is_empty(), || dispatch(Intent::UseSrgbProfile(!model().profile_name.is_empty()))),
         entry("Save color profile to file…", save_color_profile),
     ];
-    vec![
-        ("File", vec![
-                entry("New…", open_new_image),
-                entry("Open…", open_files),
-                ask_name(Naming::Location),
-                entry("Screenshot…", screenshot_form),
-                Entry::Sub("Contact Sheet".into(), app_core::contact_sheet::SHEETS.iter().enumerate().map(|(i, &label)| entry(label, move || contact_sheet(i))).collect()),
-                entry("Open Recent…", || global::<RecentOpen>().set(RecentOpen(Some(app_core::recent::files())))),
+    let image_menu = vec![
+        entry("Duplicate", duplicate_image),
+        Entry::Sep,
+        Entry::Sub("Mode".into(), mode_entries()),
+        Entry::Sub("Precision".into(), precision_entries()),
+        Entry::Sub("Encoding".into(), encoding_entries()),
+        Entry::Sub("Color Management".into(), color_management),
+        Entry::Sep,
+        Entry::Sub(
+            "Transform".into(),
+            [
+                vec![
+                    intent_entry("Flip horizontally", Intent::FlipImage { horizontal: true }),
+                    intent_entry("Flip vertically", Intent::FlipImage { horizontal: false }),
+                    Entry::Sep,
+                ],
+                rotations(Intent::RotateImage),
+                vec![entry("Arbitrary rotation…", || global::<TurnAsk>().set(TurnAsk(Some(0.0))))],
             ]
+            .concat(),
+        ),
+        options("Canvas Size", canvas_size_entries),
+        intent_entry("Fit canvas to layers", Intent::FitCanvasToLayers),
+        intent_entry("Fit canvas to selection", Intent::FitCanvasToSelection),
+        entry("Print Size…", || {
+            global::<LayoutDraft>().set(LayoutDraft::default());
+            global::<PrintSizeOpen>().set(PrintSizeOpen(true));
+        }),
+        options("Scale Image", image_scale_entries()),
+        Entry::Sep,
+        intent_entry("Crop to selection", Intent::CropToSelection),
+        intent_entry("Crop to content", Intent::CropImageToContent),
+        entry("Zealous crop", || run_script(Script::ZealousCrop)),
+        Entry::Sep,
+        entry("Merge visible layers…", || global::<MergeDraft>().set(MergeDraft { open: true, ..global::<MergeDraft>().get_untracked() })),
+        intent_entry("Flatten image", Intent::FlattenImage),
+        align_visible_entry(),
+        Entry::Sep,
+        Entry::Sub("Guides".into(), guides),
+        options("Configure Grid", grid_entries),
+        Entry::Sep,
+        entry("Image Properties…", || global::<PropertiesOpen>().set(PropertiesOpen(true))),
+        Entry::Sub("Metadata".into(), vec![entry("View Metadata…", view_metadata), entry("Edit Metadata…", edit_metadata)]),
+    ];
+    let active_path = || model().paths.iter().find(|p| p.active).map(|p| p.id);
+    let file_head = vec![
+        entry("New…", open_new_image),
+        Entry::Sub("Create".into(), vec![
+            entry("Screenshot…", screenshot_form),
+            Entry::Sub("Contact Sheet".into(), app_core::contact_sheet::SHEETS.iter().enumerate().map(|(i, &label)| entry(label, move || contact_sheet(i))).collect()),
+        ]),
+        entry("Open…", open_files),
+        ask_name(Naming::Location),
+        entry("Open Recent…", || global::<RecentOpen>().set(RecentOpen(Some(app_core::recent::files())))),
+    ];
+    let radius_dialog = |title: &str, run: &str, intent: Intent| options(title, vec![radius.clone(), intent_entry(run, intent)]);
+    let border = {
+        use gimp_engine::command::BorderStyle;
+        let style = |label: &str, v: BorderStyle| check_entry(label, move || model().border_style == v, move || dispatch(Intent::SetBorderStyle(v)));
+        options("Border", vec![
+            radius.clone(),
+            Entry::Sub("Style".into(), vec![style("Hard", BorderStyle::Hard), style("Smooth", BorderStyle::Smooth), style("Feathered", BorderStyle::Feathered)]),
+            check_entry("Edge lock", || model().border_edge_lock, || dispatch(Intent::SetBorderEdgeLock(!model().border_edge_lock))),
+            intent_entry("Border selection", Intent::BorderSelection),
+        ])
+    };
+    vec![
+        ("File", file_head
             .into_iter()
-            .chain(needs_doc(vec![entry("Open as layers…", open_as_layers), entry("Open as link layer…", open_as_link_layer), Entry::Sep, entry("Save", save_xcf), entry("Save As…", save_xcf_as), entry("Save a Copy…", save_copy), check_entry("Better XCF Compression", || prefs::get("xcf-compression").as_deref() != Some("rle"), || prefs::set("xcf-compression", (prefs::get("xcf-compression").as_deref() != Some("rle")).then_some("rle"))), entry("Export As…", export_image), entry("Overwrite", overwrite_source), entry("Revert", ask_revert), Entry::Sep, entry("Page Setup…", page_setup), entry("Print…", print_image), Entry::Sep, ask_name(Naming::Template), entry("Copy Image Location", copy_image_location), entry("Show in File Manager", show_in_file_manager), Entry::Sep, entry("Close view", || close_tab(global::<Tabs>().get().1)), entry("Close all", close_all_tabs)]))
+            .chain(needs_doc(vec![entry("Open as layers…", open_as_layers), entry("Open as link layer…", open_as_link_layer), Entry::Sep, entry("Save", save_xcf), entry("Save As…", save_xcf_as), entry("Save a Copy…", save_copy), entry("Export As…", export_image), entry("Overwrite", overwrite_source), entry("Revert", ask_revert), Entry::Sep, entry("Page Setup…", page_setup), entry("Print…", print_image), Entry::Sep, ask_name(Naming::Template), entry("Copy Image Location", copy_image_location), entry("Show in File Manager", show_in_file_manager), Entry::Sep, entry("Close view", || close_tab(global::<Tabs>().get().1)), entry("Close all", close_all_tabs)]))
             .chain([Entry::Sep, entry("Quit", request_close)])
             .collect()),
         ("Edit", needs_doc(vec![
@@ -259,8 +306,15 @@ pub(super) fn menus() -> Vec<(&'static str, Vec<Entry>)> {
                 intent_entry("Copy Visible", Intent::CopyVisible),
                 intent_entry("Paste", Intent::Paste { floating: true, in_place: false }),
                 intent_entry("Paste In Place", Intent::Paste { floating: true, in_place: true }),
-                intent_entry("Paste Into Selection", Intent::PasteInto),
-                intent_entry("Paste Into Selection In Place", Intent::PasteIntoInPlace),
+                Entry::Sub("Paste as".into(), vec![
+                    intent_entry("Paste as New Layer", Intent::Paste { floating: false, in_place: false }),
+                    entry("Paste as New Image", paste_as_new_image),
+                    ask_name(Naming::Brush),
+                    ask_name(Naming::Pattern),
+                    Entry::Sep,
+                    intent_entry("Paste Into Selection", Intent::PasteInto),
+                    intent_entry("Paste Into Selection In Place", Intent::PasteIntoInPlace),
+                ]),
                 Entry::Sub(
                     "Buffer".into(),
                     vec![
@@ -270,33 +324,20 @@ pub(super) fn menus() -> Vec<(&'static str, Vec<Entry>)> {
                         entry("Paste Named…", || global::<BuffersOpen>().set(BuffersOpen(Some(app_core::buffer_names())))),
                     ],
                 ),
-                intent_entry("Paste as New Layer", Intent::Paste { floating: false, in_place: false }),
-                entry("Paste as New Image", paste_as_new_image),
-                ask_name(Naming::Brush),
-                ask_name(Naming::Pattern),
                 Entry::Sep,
                 intent_entry("Clear", Intent::Clear),
-                intent_entry("Fill with foreground color", Intent::FillWithColor { foreground: true }),
-                intent_entry("Fill with background color", Intent::FillWithColor { foreground: false }),
-                intent_entry("Fill with pattern", Intent::FillWithPattern),
-                Entry::Sub("Stroke Selection".into(), stroke_entries(stroke_selection)),
-                entry("Fill Path", || {
-                    if let Some(p) = model().paths.iter().find(|p| p.active) {
-                        dispatch(Intent::FillPath(p.id));
+                Entry::Sub("Fill".into(), vec![
+                    intent_entry("Fill with foreground color", Intent::FillWithColor { foreground: true }),
+                    intent_entry("Fill with background color", Intent::FillWithColor { foreground: false }),
+                    intent_entry("Fill with pattern", Intent::FillWithPattern),
+                ]),
+                options("Stroke Selection", stroke_entries(stroke_selection)),
+                entry("Fill Path", move || {
+                    if let Some(id) = active_path() {
+                        dispatch(Intent::FillPath(id));
                     }
                 }),
-                Entry::Sub(
-                    "Stroke Path".into(),
-                    stroke_entries(|| {
-                        if let Some(p) = model().paths.iter().find(|p| p.active) {
-                            if color_value("stroke", "paint", 0.0) == 1.0 {
-                                dispatch(stroke_with_paint(gimp_engine::StrokeSource::Path(p.id)));
-                            } else {
-                                dispatch(Intent::StrokePath(p.id, color_value("stroke", "width", 6.0) as u32, stroke_style()));
-                            }
-                        }
-                    }),
-                ),
+                options("Stroke Path", stroke_entries(stroke_active_path)),
                 Entry::Sep,
             ])
             .into_iter()
@@ -317,29 +358,27 @@ pub(super) fn menus() -> Vec<(&'static str, Vec<Entry>)> {
                 intent_entry("All", Intent::SelectAll),
                 intent_entry("None", Intent::SelectNone),
                 intent_entry("Invert", Intent::SelectInvert),
+                Entry::Sub("Float".into(), vec![
+                    intent_entry("Float", Intent::FloatSelection),
+                    intent_entry("Copy and Float", Intent::CopyFloatSelection),
+                    intent_entry("Anchor floating selection", Intent::AnchorFloating),
+                    intent_entry("Cancel floating selection", Intent::CancelFloating),
+                    intent_entry("Floating selection to layer", Intent::FloatingToLayer),
+                ]),
                 Entry::Sep,
-                radius,
-                intent_entry("Feather", Intent::FeatherSelection),
-                intent_entry("Grow", Intent::GrowSelection),
-                intent_entry("Shrink", Intent::ShrinkSelection),
-                Entry::Sub(
-                    "Border".into(),
-                    {
-                        use gimp_engine::command::BorderStyle;
-                        let style = |label: &str, v: BorderStyle| check_entry(label, move || model().border_style == v, move || dispatch(Intent::SetBorderStyle(v)));
-                        vec![
-                            style("Hard", BorderStyle::Hard),
-                            style("Smooth", BorderStyle::Smooth),
-                            style("Feathered", BorderStyle::Feathered),
-                            Entry::Sep,
-                            check_entry("Edge lock", || model().border_edge_lock, || dispatch(Intent::SetBorderEdgeLock(!model().border_edge_lock))),
-                            Entry::Sep,
-                            intent_entry("Border selection", Intent::BorderSelection),
-                        ]
-                    },
-                ),
+                radius_dialog("Feather", "Feather", Intent::FeatherSelection),
                 intent_entry("Sharpen", Intent::SharpenSelection),
+                radius_dialog("Shrink", "Shrink", Intent::ShrinkSelection),
+                radius_dialog("Grow", "Grow", Intent::GrowSelection),
+                border,
                 intent_entry("Remove holes", Intent::RemoveHoles),
+                options("Rounded Rectangle", vec![
+                    menu_number("round", "radius", "Radius (%)", 50.0, (0.0, 100.0)),
+                    menu_toggle("round", "concave", "Concave"),
+                    entry("Round selection", || run_script(Script::RoundedSelection { radius: color_value("round", "radius", 50.0) as f32, concave: color_value("round", "concave", 0.0) > 0.0 })),
+                ]),
+                options("Distort", distort_entries()),
+                Entry::Sep,
                 Entry::Sub(
                     "Fill selection outline".into(),
                     vec![
@@ -350,22 +389,10 @@ pub(super) fn menus() -> Vec<(&'static str, Vec<Entry>)> {
                 ),
                 entry("Fill selection outline with last values", || fill_outline(color_value("fill-outline", "source", 0.0))),
                 entry("Stroke selection with last values", stroke_selection),
-                Entry::Sub("Rounded Rectangle".into(), vec![
-                    menu_number("round", "radius", "Radius (%)", 50.0, (0.0, 100.0)),
-                    menu_toggle("round", "concave", "Concave"),
-                    entry("Round selection", || run_script(Script::RoundedSelection { radius: color_value("round", "radius", 50.0) as f32, concave: color_value("round", "concave", 0.0) > 0.0 })),
-                ]),
-                Entry::Sub("Distort".into(), distort_entries()),
-                Entry::Sep,
-                intent_entry("Float", Intent::FloatSelection),
-                intent_entry("Copy and Float", Intent::CopyFloatSelection),
-                intent_entry("Anchor floating selection", Intent::AnchorFloating),
-                intent_entry("Cancel floating selection", Intent::CancelFloating),
-                intent_entry("Floating selection to layer", Intent::FloatingToLayer),
                 Entry::Sep,
                 intent_entry("Save to Channel", Intent::SaveToChannel),
                 entry("To Path", || dispatch(Intent::SelectionToPath(trace_options()))),
-                Entry::Sub("To Path Options".into(), trace_entries()),
+                options("To Path Options", trace_entries()),
                 entry("From Path", || {
                     if let Some(p) = model().paths.iter().find(|p| p.active) {
                         dispatch(Intent::PathToSelection(p.id, app_core::SelectionOp::Replace));
@@ -383,11 +410,12 @@ pub(super) fn menus() -> Vec<(&'static str, Vec<Entry>)> {
                             let [r, g, b] = model().foreground.map(|v| v as f32 / 255.0);
                             dispatch(Intent::SetQuickMaskColor(gimp_engine::Rgba { r, g, b, a: quick_mask_color().a }));
                         }),
-                        Entry::Field("Opacity %", Rc::new(|| (quick_mask_color().a * 100.0).round() as f64), Rc::new(|v| dispatch(Intent::SetQuickMaskColor(gimp_engine::Rgba { a: v as f32 / 100.0, ..quick_mask_color() }))), (0.0, 100.0)),
+                        options("Quick Mask Opacity", vec![Entry::Field("Opacity %", Rc::new(|| (quick_mask_color().a * 100.0).round() as f64), Rc::new(|v| dispatch(Intent::SetQuickMaskColor(gimp_engine::Rgba { a: v as f32 / 100.0, ..quick_mask_color() }))), (0.0, 100.0))]),
                     ],
                 ),
             ])),
-        ("View", view_menu_entries().into_iter().chain(needs_doc(vec![
+        ("View", needs_doc(view_menu_entries(
+            vec![
                 view_action("Zoom in", ViewAction::Step { out: false }),
                 view_action("Zoom out", ViewAction::Step { out: true }),
                 view_action("Fit image", ViewAction::FitImage),
@@ -395,15 +423,6 @@ pub(super) fn menus() -> Vec<(&'static str, Vec<Entry>)> {
                 entry("Revert zoom", revert_zoom),
                 view_action("Center image", ViewAction::Center),
                 view_action("Zoom 100%", ViewAction::ActualSize),
-                Entry::Sub(
-                    "Zoom".into(),
-                    [(16.0, "16:1 (1600%)"), (8.0, "8:1 (800%)"), (4.0, "4:1 (400%)"), (2.0, "2:1 (200%)"), (0.5, "1:2 (50%)"), (0.25, "1:4 (25%)"), (0.125, "1:8 (12.5%)"), (0.0625, "1:16 (6.25%)")]
-                        .map(|(zoom, label)| view_action(label, ViewAction::ZoomTo(zoom)))
-                        .into_iter()
-                        // GIMP 的「Othe_r...」:直接輸入百分比(1:256 到 256:1)。
-                        .chain([Entry::Sep, Entry::Field("Zoom %", Rc::new(|| (effective_vp().zoom / view_unit() * 100.0) as f64), Rc::new(|v| apply_view_action(ViewAction::ZoomTo(v as f32 / 100.0))), (0.390625, 25600.0))])
-                        .collect(),
-                ),
                 entry("Zoom to selection", || {
                     // `view_zoom_selection`: the selection's bounds (the whole image without one) fill the view.
                     let (iw, ih) = session().image_size();
@@ -411,21 +430,55 @@ pub(super) fn menus() -> Vec<(&'static str, Vec<Entry>)> {
                     apply_view_action(ViewAction::ZoomToRect { from: (r.x as f32, r.y as f32), to: ((r.x + r.w as i32) as f32, (r.y + r.h as i32) as f32), out: false });
                 }),
                 Entry::Sep,
+            ]
+            .into_iter()
+            .chain(
+                    [(16.0, "16:1 (1600%)"), (8.0, "8:1 (800%)"), (4.0, "4:1 (400%)"), (2.0, "2:1 (200%)"), (0.5, "1:2 (50%)"), (0.25, "1:4 (25%)"), (0.125, "1:8 (12.5%)"), (0.0625, "1:16 (6.25%)")]
+                        .map(|(zoom, label)| view_action(label, ViewAction::ZoomTo(zoom)))
+                        .into_iter()
+                        // GIMP 的「Othe_r...」:直接輸入百分比(1:256 到 256:1)。
+            )
+            .chain([Entry::Sep, options("Custom Zoom", vec![Entry::Field("Zoom %", Rc::new(|| (effective_vp().zoom / view_unit() * 100.0) as f64), Rc::new(|v| apply_view_action(ViewAction::ZoomTo(v as f32 / 100.0))), (0.390625, 25600.0))])])
+            .collect(),
+            vec![
                 check_entry("Show selection", || model().show_selection, || dispatch(Intent::ShowSelection(!model().show_selection))),
                 check_entry("Show rulers", || global::<Chrome>().get().rulers, || global::<Chrome>().set(Chrome { rulers: !global::<Chrome>().get().rulers, ..global::<Chrome>().get() })),
                 check_entry("Show menubar", || global::<Chrome>().get().menubar, || set_chrome(|c| c.menubar = !c.menubar)),
                 check_entry("Show scrollbars", || global::<Chrome>().get().scrollbars, || set_chrome(|c| c.scrollbars = !c.scrollbars)),
                 check_entry("Show statusbar", || global::<Chrome>().get().statusbar, || global::<Chrome>().set(Chrome { statusbar: !global::<Chrome>().get().statusbar, ..global::<Chrome>().get() })),
-                Entry::Sep,
                 check_entry("Show guides", || !model().hide_guides, || dispatch(Intent::ShowGuides(model().hide_guides))),
                 check_entry("Show all", || model().show_all, || dispatch(Intent::ShowAll(!model().show_all))),
                 check_entry("Show grid", || model().show_grid, || dispatch(Intent::ShowGrid(!model().show_grid))),
+            ],
+            vec![
                 check_entry("Snap to grid", || model().snap_to_grid, || dispatch(Intent::SnapToGrid(!model().snap_to_grid))),
                 check_entry("Snap to canvas edges", || model().snap_to_canvas, || dispatch(Intent::SnapToCanvas(!model().snap_to_canvas))),
                 check_entry("Snap to active path", || model().snap_to_path, || dispatch(Intent::SnapToPath(!model().snap_to_path))),
                 check_entry("Snap to bounding boxes", || model().snap_to_bbox, || dispatch(Intent::SnapToBbox(!model().snap_to_bbox))),
                 check_entry("Snap to equidistance", || model().snap_to_equidistance, || dispatch(Intent::SnapToEquidistance(!model().snap_to_equidistance))),
                 check_entry("Snap to guides", || model().snap_to_guides, || dispatch(Intent::SnapToGuides(!model().snap_to_guides))),
+            ],
+            vec![
+                entry("Monitor profile…", || pick_profile("Monitor profile", |_, p| set_display(|d| (d.monitor, d.system_monitor) = (Some(p), false)))),
+                check_entry("Use the system monitor profile", || display_pref(|d| d.system_monitor), || set_display(|d| d.system_monitor = !d.system_monitor)),
+                check_entry("Monitor profile: built-in sRGB", || display_pref(|d| d.monitor.is_none() && !d.system_monitor), || set_display(|d| (d.monitor, d.system_monitor) = (None, false))),
+                entry("Soft-proof profile…", || {
+                    pick_profile("Soft-proof profile", |_, p| match Session::check_simulation_profile(&p) {
+                        Ok(()) => {
+                            let sim = model().simulation;
+                            dispatch(Intent::SetSimulation { profile: Some(p), intent: sim.intent, black_point_compensation: sim.black_point_compensation });
+                            set_display(|d| d.soft_proof = true);
+                        }
+                        Err(e) => global::<FileStatus>().set(FileStatus(format!("Soft-proof profile: {e}"))),
+                    })
+                }),
+                check_entry("Color-manage this view", || !display_pref(|d| d.unmanaged), || set_display(|d| d.unmanaged = !d.unmanaged)),
+                check_entry("Soft-proofing", || display_pref(|d| d.soft_proof), || set_display(|d| d.soft_proof = !d.soft_proof)),
+                check_entry("Mark out of gamut colors", || display_pref(|d| d.gamut_check), || set_display(|d| d.gamut_check = !d.gamut_check)),
+                check_entry("Clip warning", || display_pref(|d| d.clip_warning), || set_display(|d| d.clip_warning = !d.clip_warning)),
+                entry("Display intents…", || global::<DisplayOpen>().set(DisplayOpen(true))),
+            ],
+            vec![
                 Entry::Sub("Theme".into(), vec![
                     check_entry("Light", || theme::mode() == theme::ThemeMode::Light, || set_theme(theme::ThemeMode::Light)),
                     check_entry("Dark", || theme::mode() == theme::ThemeMode::Dark, || set_theme(theme::ThemeMode::Dark)),
@@ -449,30 +502,8 @@ pub(super) fn menus() -> Vec<(&'static str, Vec<Entry>)> {
                         .chain(sizes.iter().enumerate().map(|(i, s)| check_entry(s, move || global::<Checks>().get().1 == i, move || global::<Checks>().set(Checks(global::<Checks>().get().0, i)))))
                         .collect()
                 }),
-            ])
-            .into_iter()
-            .chain([
-                Entry::Sep,
-                entry("Monitor profile…", || pick_profile("Monitor profile", |_, p| set_display(|d| (d.monitor, d.system_monitor) = (Some(p), false)))),
-                check_entry("Use the system monitor profile", || display_pref(|d| d.system_monitor), || set_display(|d| d.system_monitor = !d.system_monitor)),
-                check_entry("Monitor profile: built-in sRGB", || display_pref(|d| d.monitor.is_none() && !d.system_monitor), || set_display(|d| (d.monitor, d.system_monitor) = (None, false))),
-                entry("Soft-proof profile…", || {
-                    pick_profile("Soft-proof profile", |_, p| match Session::check_simulation_profile(&p) {
-                        Ok(()) => {
-                            let sim = model().simulation;
-                            dispatch(Intent::SetSimulation { profile: Some(p), intent: sim.intent, black_point_compensation: sim.black_point_compensation });
-                            set_display(|d| d.soft_proof = true);
-                        }
-                        Err(e) => global::<FileStatus>().set(FileStatus(format!("Soft-proof profile: {e}"))),
-                    })
-                }),
-                check_entry("Color-manage this view", || !display_pref(|d| d.unmanaged), || set_display(|d| d.unmanaged = !d.unmanaged)),
-                check_entry("Soft-proofing", || display_pref(|d| d.soft_proof), || set_display(|d| d.soft_proof = !d.soft_proof)),
-                check_entry("Mark out of gamut colors", || display_pref(|d| d.gamut_check), || set_display(|d| d.gamut_check = !d.gamut_check)),
-                check_entry("Clip warning", || display_pref(|d| d.clip_warning), || set_display(|d| d.clip_warning = !d.clip_warning)),
-                entry("Display intents…", || global::<DisplayOpen>().set(DisplayOpen(true))),
-            ]))
-            .collect()),
+            ],
+        ))),
         ("Image", needs_doc(image_menu)),
         ("Layer", layer_menu_entries()),
         ("Colors", needs_doc(colors_entries())),

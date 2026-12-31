@@ -22,6 +22,7 @@ fn the_out_of_gamut_colour_applies_while_typing() {
     assert_eq!(nsh_canvas::display_alarm(), [255, 0, 255], "magenta by default, as GIMP's out-of-gamut-color");
 
     app.press("View").unwrap();
+    app.press("Color Management").unwrap();
     app.press("Display intents…").unwrap();
     app.wait_for("Out of gamut color (R, G, B)").unwrap();
     // 數字欄的順序:對話框是 modal 層,只算它自己的欄位,依序是 R、G、B(第 1、2、3 個,從 0 起算為 0、1、2)。

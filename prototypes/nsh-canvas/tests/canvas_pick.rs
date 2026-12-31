@@ -31,6 +31,7 @@ fn a_tap_on_the_canvas_picks_a_color_and_a_point_for_the_open_filter() {
 
     // 無視窗下畫布尺寸是 0,「符合視窗」的比例沒有意義;先設成 100%,點選座標才落在影像內。
     app.press("View").unwrap();
+    app.press("role:menuitem[Zoom]").unwrap();
     app.press("Zoom 100%").unwrap();
     app.press("Colors").unwrap();
     app.press("Color to Alpha…").unwrap();

@@ -30,6 +30,7 @@ fn the_chosen_soft_proof_profile_goes_to_the_current_image() {
 
     app.on_open_dialog(vec![profile.clone()]).unwrap();
     app.press("View").unwrap();
+    app.press("Color Management").unwrap();
     app.press("Soft-proof profile…").unwrap();
     let deadline = Instant::now() + Duration::from_secs(5);
     while nsh_canvas::session().model().simulation.profile.is_none() && Instant::now() < deadline {

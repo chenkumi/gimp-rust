@@ -16,7 +16,7 @@ fn script_menus_run_and_paste_as_brush_adds_a_brush() {
 
     app.press("Filters").unwrap();
     app.press("Decor").unwrap();
-    app.press("Add Border").unwrap();
+    app.press("Add Border…").unwrap();
     app.press("Add").unwrap();
     app.wait_for("Layers").unwrap();
     assert_eq!(nsh_canvas::session().model().layers.len(), 2);
@@ -29,6 +29,7 @@ fn script_menus_run_and_paste_as_brush_adds_a_brush() {
     app.press("Edit").unwrap();
     app.press("Copy").unwrap();
     app.press("Edit").unwrap();
+    app.press("Paste as").unwrap();
     app.press("Paste as New Brush…").unwrap();
     app.press("Create").unwrap();
     app.wait_for("Layers").unwrap();

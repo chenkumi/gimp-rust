@@ -23,10 +23,12 @@ fn edit_menu_copies_and_pastes() {
     app.press("Edit").unwrap();
     app.press("Copy").unwrap();
     app.press("Edit").unwrap();
+    app.press("Paste as").unwrap();
     app.press("Paste as New Layer").unwrap();
     app.wait_until("pasted layer", Duration::from_secs(5), |_| layers() == 2).unwrap();
 
     app.press("Edit").unwrap();
+    app.press("Paste as").unwrap();
     app.press("Paste as New Image").unwrap();
     app.wait_until("new tab", Duration::from_secs(5), |_| nsh_canvas::workspace().active_index() == 1).unwrap();
 }

@@ -371,7 +371,7 @@ pub(super) fn menu_switch(owner: &'static str, key: &'static str, label: &str, d
 pub(super) fn align_visible_entry() -> Entry {
     use app_core::scripts::{AlignBase, AlignOptions, AlignStyle};
     let choice = |title: &str, key: &'static str, labels: &[&str]| Entry::Sub(title.into(), stroke_choices_for("align", key, labels));
-    Entry::Sub("Align visible layers".into(), vec![
+    options("Align visible layers", vec![
         choice("Horizontal style", "h", &["None", "Collect", "Fill (left to right)", "Fill (right to left)", "Snap to grid"]),
         choice("Horizontal base", "h-base", &["Left edge", "Center", "Right edge"]),
         choice("Vertical style", "v", &["None", "Collect", "Fill (top to bottom)", "Fill (bottom to top)", "Snap to grid"]),
@@ -408,7 +408,7 @@ pub(super) fn decor_color(owner: &'static str, own: gimp_engine::Rgba) -> gimp_e
 
 /// Filters > Light and Shadow > Perspective(`script-fu-perspective-shadow`,預設值照腳本的註冊)。
 pub(super) fn perspective_shadow_entry() -> Entry {
-    Entry::Sub("Perspective".into(), vec![
+    options("Perspective", vec![
         menu_number("perspective-shadow", "angle", "Angle", 45.0, (0.0, 180.0)),
         menu_number("perspective-shadow", "distance", "Relative distance of horizon", 5.0, (0.1, 24.1)),
         menu_number("perspective-shadow", "length", "Relative length of shadow", 1.0, (0.1, 24.0)),
@@ -428,7 +428,7 @@ pub(super) fn perspective_shadow_entry() -> Entry {
 pub(super) fn decor_entries() -> Vec<Entry> {
     let color = |owner: &'static str, own: &str| Entry::Sub("Color".into(), stroke_choices_for(owner, "color", &[own, "Foreground", "Background"]));
     vec![
-        Entry::Sub("Add Border".into(), vec![
+        options("Add Border", vec![
             menu_number("add-border", "x", "Border X size", 12.0, (1.0, 250.0)),
             menu_number("add-border", "y", "Border Y size", 12.0, (1.0, 250.0)),
             color("add-border", "Blue"),
@@ -440,7 +440,7 @@ pub(super) fn decor_entries() -> Vec<Entry> {
                 run_script(Script::AddBorder { x: v("x", 12.0) as u32, y: v("y", 12.0) as u32, color: decor_color("add-border", own), delta: v("delta", 25.0) as i32, allow_resize: v("resize", 1.0) > 0.0 })
             }),
         ]),
-        Entry::Sub("Add Bevel".into(), vec![
+        options("Add Bevel", vec![
             menu_number("bevel", "thickness", "Thickness", 5.0, (0.0, 30.0)),
             menu_switch("bevel", "copy", "Work on copy", true),
             menu_switch("bevel", "keep", "Keep bump layer", false),
@@ -449,7 +449,7 @@ pub(super) fn decor_entries() -> Vec<Entry> {
                 run_script(Script::AddBevel { thickness: v("thickness", 5.0) as u32, copy: v("copy", 1.0) > 0.0, keep_bump: v("keep", 0.0) > 0.0 })
             }),
         ]),
-        Entry::Sub("Round Corners".into(), vec![
+        options("Round Corners", vec![
             menu_number("corners", "radius", "Edge radius", 15.0, (0.0, 4096.0)),
             menu_switch("corners", "shadow", "Add drop-shadow", true),
             menu_number("corners", "x", "Shadow X offset", 8.0, (-4096.0, 4096.0)),
@@ -463,7 +463,7 @@ pub(super) fn decor_entries() -> Vec<Entry> {
             }),
         ]),
         entry("Old Photo…", old_photo_form),
-        Entry::Sub("Fuzzy Border".into(), vec![
+        options("Fuzzy Border", vec![
             color("fuzzy", "White"),
             menu_number("fuzzy", "size", "Border size", 16.0, (1.0, 300.0)),
             menu_switch("fuzzy", "blur", "Blur border", true),
@@ -515,7 +515,7 @@ pub(super) fn grouped_filter(owner: &'static str, proc: &'static str, title: &'s
         let args = params().iter().filter_map(|p| Some((intern(&p.name), *drafts.get(&*format!("{owner}.{}", p.name))?))).collect();
         dispatch(Intent::ApplyProcedure { label: title, name: proc, args });
     }));
-    Entry::Sub(title.into(), list)
+    options(title, list)
 }
 
 /// Filters > Render > Pattern > CML Explorer (`cml-explorer.c`).
@@ -548,7 +548,7 @@ pub(super) fn sphere_designer_entry() -> Entry {
 pub(super) fn spyrogimp_entry() -> Entry {
     let choice = |title: &str, key: &'static str, labels: &[&str]| Entry::Sub(title.into(), stroke_choices_for("spyro", key, labels));
     let number = |key: &'static str, label: &'static str, default: f64, range: (f64, f64)| menu_number("spyro", key, label, default, range);
-    Entry::Sub("Spyrogimp".into(), vec![
+    options("Spyrogimp", vec![
         choice("Curve type", "curve", &["Spyrograph", "Epitrochoid", "Sine", "Lissajous"]),
         choice("Fixed gear", "shape", &["Circle", "Polygon-Star", "Sine", "Bumps"]),
         number("outer", "Fixed gear teeth", 96.0, (1.0, 1000.0)),
@@ -584,7 +584,7 @@ pub(super) fn spyrogimp_entry() -> Entry {
 /// Filters > Distorts > Curve Bend (`curve-bend.c`).
 pub(super) fn curve_bend_entry() -> Entry {
     let height = |key: &'static str, label: &'static str| menu_number("curvebend", key, label, 0.5, (0.0, 1.0));
-    Entry::Sub("Curve bend".into(), vec![
+    options("Curve bend", vec![
         height("upper-left", "Upper curve, left"),
         height("upper-middle", "Upper curve, middle"),
         height("upper-right", "Upper curve, right"),
@@ -612,7 +612,7 @@ pub(super) fn curve_bend_entry() -> Entry {
 /// Filters > Distorts > Page Curl (`pagecurl.c`).
 pub(super) fn page_curl_entry() -> Entry {
     let choice = |title: &str, key: &'static str, labels: &[&str]| Entry::Sub(title.into(), stroke_choices_for("pagecurl", key, labels));
-    Entry::Sub("Page curl".into(), vec![
+    options("Page curl", vec![
         choice("Location", "edge", &["Lower right", "Lower left", "Upper left", "Upper right"]),
         choice("Orientation", "orientation", &["Vertical", "Horizontal"]),
         choice("Colors", "colors", &["Foreground / background", "Current gradient", "Current gradient (reversed)"]),
@@ -627,7 +627,7 @@ pub(super) fn page_curl_entry() -> Entry {
 
 /// Filters > Map > Tile; a size of 0 means the current image size.
 pub(super) fn tile_entry() -> Entry {
-    Entry::Sub("Tile".into(), vec![
+    options("Tile", vec![
         menu_number("tile", "width", "New width", 0.0, (0.0, 262_144.0)),
         menu_number("tile", "height", "New height", 0.0, (0.0, 262_144.0)),
         menu_switch("tile", "new-image", "Create new image", true),
@@ -653,7 +653,7 @@ pub(super) fn menu_toggle(owner: &'static str, key: &'static str, label: &str) -
 
 /// Colors > Info > Border Average.
 pub(super) fn border_average_entry() -> Entry {
-    Entry::Sub("Border Average".into(), vec![
+    options("Border Average", vec![
         menu_number("border", "thickness", "Border size", 3.0, (0.0, 4096.0)),
         menu_number("border", "exponent", "Bucket size (bits)", 4.0, (0.0, 8.0)),
         entry("Set foreground color", || {
@@ -664,7 +664,7 @@ pub(super) fn border_average_entry() -> Entry {
 
 /// Filters > Render > Difference Clouds.
 pub(super) fn difference_clouds_entry() -> Entry {
-    Entry::Sub("Difference Clouds".into(), vec![
+    options("Difference Clouds", vec![
         menu_number("clouds", "seed", "Random seed", 0.0, (0.0, 1024.0)),
         menu_number("clouds", "detail", "Levels", 1.0, (0.0, 15.0)),
         menu_toggle("clouds", "tileable", "Tileable"),
@@ -689,6 +689,7 @@ pub(super) fn mode_entries() -> Vec<Entry> {
         intent_entry("RGB", Intent::ConvertToRgb),
         intent_entry("Grayscale", Intent::ConvertToGrayscale),
         Entry::Sep,
+        options("Convert to Indexed", vec![
         Entry::Sub("Palette".into(), stroke_choices_for("indexed", "palette", &["Generate optimum palette", "Web-optimized", "Black and white (1-bit)", "Current palette"])),
         Entry::Field("Maximum colors", Rc::new(|| color_value("indexed", "colors", 256.0)), Rc::new(|v| set_color_value("indexed", "colors", v)), (2.0, 256.0)),
         Entry::Sub("Color dithering".into(), stroke_choices_for("indexed", "dither", &["None", "Floyd-Steinberg (normal)", "Floyd-Steinberg (reduced color bleeding)", "Positioned"])),
@@ -706,6 +707,7 @@ pub(super) fn mode_entries() -> Vec<Entry> {
                 [(color_value("indexed", "dither", 0.0) as usize).min(3)];
             dispatch(Intent::ConvertToIndexed { palette, dither, dither_alpha: on("alpha", 0.0), dither_text: on("text", 0.0), remove_unused: on("unused", 1.0) });
         }),
+        ]),
     ]
 }
 

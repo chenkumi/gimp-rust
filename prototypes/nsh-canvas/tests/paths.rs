@@ -57,7 +57,7 @@ fn a_selection_becomes_a_path_listed_in_the_panel_and_is_filled_and_stroked() {
     app.press("Fill Path").unwrap();
     wait(&mut app, "filled", || model().undo_label.as_deref() == Some("Fill Path"));
     app.press("Edit").unwrap();
-    app.press("Stroke Path").unwrap();
+    app.press("Stroke Path…").unwrap();
     app.press("Stroke").unwrap();
     wait(&mut app, "stroked", || model().undo_label.as_deref() == Some("Stroke Path"));
 

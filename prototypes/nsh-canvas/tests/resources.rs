@@ -42,6 +42,7 @@ fn the_resource_panels_choose_the_gradient_palette_pattern_and_font() {
     // Edit > Fill with pattern 在 Undo 歷史留下一步。
     app.press_key("Escape").unwrap();
     app.press("Edit").unwrap();
+    app.press("Fill").unwrap();
     app.press("Fill with pattern").unwrap();
     wait(&mut app, "pattern filled", || model().undo_label.as_deref() == Some("Fill with Pattern"));
 }

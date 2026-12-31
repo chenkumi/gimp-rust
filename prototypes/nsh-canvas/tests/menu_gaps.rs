@@ -23,5 +23,6 @@ fn print_size_histogram_and_view_entries() {
     app.press("Histogram").unwrap();
     app.wait_for("Logarithmic").unwrap();
     app.press("View").unwrap();
+    app.press("Show").unwrap();
     app.wait_for("Show sample points").unwrap();
 }

@@ -291,19 +291,8 @@ pub(super) fn menu_rows(entries: Vec<Entry>) -> Vec<AnyElement> {
                 .child(text(move || label.clone()).text_color(color))
                 .into_element(),
                 Entry::Sep => nsh_base::menu_separator().my(px(4.0)).h(px(1.0)).bg(rgb(BORDER())).into_element(),
-                Entry::Field(label, get, set, range) => {
-                    // Not a menu item: a number field needs the keys a menu item would take for itself.
-                    view()
-                        .flex_row()
-                        .items_center()
-                        .justify_between()
-                        .gap(px(GAP))
-                        .px(px(MENU_ITEM_PX))
-                        .py(px(4.0))
-                        .child(text(move || label).text_color(rgb(MUTED())))
-                        .child(number_field(FIELD_L, { let get = get.clone(); move || Some(get()) }, Some(range.0), Some(range.1), move |v| set(v)))
-                        .into_element()
-                }
+                // Numbers belong to a dialog (`options`), never to the menu bar.
+                Entry::Field(..) => return None,
                 Entry::Sub(label, entries) => {
                     // A document menu's submenu works on a document too.
                     let entries = if gated { needs_doc(entries) } else { entries };

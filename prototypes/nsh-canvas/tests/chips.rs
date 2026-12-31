@@ -19,6 +19,7 @@ fn intents_are_one_choice_and_black_point_compensation_is_a_check_box() {
     app.press("Open…").unwrap();
     app.wait_for("nsh-canvas-chips-test").unwrap();
     app.press("View").unwrap();
+    app.press("Color Management").unwrap();
     app.press("Display intents…").unwrap();
     app.wait_for("Out of gamut color (R, G, B)").unwrap();
 

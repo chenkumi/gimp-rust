@@ -44,12 +44,14 @@ mod consoles;
 mod filter_entries;
 mod filter_menus;
 mod menus;
+mod options;
 pub use drafts::*;
 use chrome::*;
 use toolbox::*;
 use tabs::*;
 use view::*;
 pub use sync::*;
+pub use shortcuts::migrate_shortcuts;
 use input::*;
 use color::*;
 use tool_panel::*;
@@ -70,6 +72,7 @@ use consoles::*;
 use filter_entries::*;
 use filter_menus::*;
 use menus::*;
+use options::*;
 // 兩個 glob(NSH 的 prelude 與子模組)都有 `overlay`,指定用自家的那個。
 use image_dialogs::overlay;
 
@@ -865,6 +868,8 @@ pub fn App() -> impl IntoElement {
             .child(print_size_dialog())
             .child(editors::dialogs())
             .child(preferences_dialog())
+            // 在顏色、命名等對話框之前,它們才蓋得住它。
+            .child(options_dialog())
             .child(custom_color_dialog())
             .child(command_search_dialog())
             .child(recent_dialog())

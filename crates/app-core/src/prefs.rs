@@ -115,6 +115,20 @@ pub fn bind(defaults: Vec<Binding>, id: &str, combo: Option<&str>) {
     }
 }
 
+/// 動作改了識別碼時,把使用者改過的按鍵搬到新的識別碼(新的已經有設定就保留新的)。`old` 底下的 `old/…` 一起搬。
+pub fn rename_binding(old: &str, new: &str) {
+    for (rest, v) in with_prefix(&key_of(old)) {
+        if !(rest.is_empty() || rest.starts_with('/')) {
+            continue;
+        }
+        let to = format!("{}{rest}", key_of(new));
+        if get(&to).is_none() {
+            set(&to, Some(&v));
+        }
+        set(&format!("{}{rest}", key_of(old)), None);
+    }
+}
+
 /// 全部快速鍵回到預設。
 pub fn reset_keys() {
     let keys: Vec<String> = PREFS.lock().unwrap().values.keys().filter(|k| k.starts_with("key.")).cloned().collect();

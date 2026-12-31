@@ -30,6 +30,7 @@ fn main() -> impl std::process::Termination {
         }
     }
     app_core::apply_thread_preference();
+    nsh_canvas::migrate_shortcuts();
     nsh_canvas::session();
     nsh_canvas::startup_mark("workspace ready");
     platform::run_app(

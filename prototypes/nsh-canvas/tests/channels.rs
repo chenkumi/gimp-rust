@@ -33,7 +33,7 @@ fn a_selection_is_saved_to_a_channel_listed_in_the_panel_and_stroked() {
 
     // 描邊:整張選取的邊界,走 Edit 選單的欄位與按鈕。
     app.press("Edit").unwrap();
-    app.press("Stroke Selection").unwrap();
+    app.press("Stroke Selection…").unwrap();
     app.press("Stroke").unwrap();
     wait(&mut app, "stroke applied", || model().undo_label.is_some_and(|l| l.contains("Stroke Selection")));
     app.wait_for_gone("Stroke", gone).unwrap();

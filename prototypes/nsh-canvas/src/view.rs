@@ -106,10 +106,18 @@ pub(super) fn toggle_fullscreen() {
     nsh_core::element::desktop::current_window().set_mode(if on { nsh_core::desktop::WindowMode::FullScreen } else { nsh_core::desktop::WindowMode::Normal });
 }
 
-pub(super) fn view_menu_entries() -> Vec<Entry> {
+/// The View menu from its groups: `zoom`, `show`, `snap`, `color` (management) and the last `appearance` rows.
+pub(super) fn view_menu_entries(zoom: Vec<Entry>, mut show: Vec<Entry>, snap: Vec<Entry>, color: Vec<Entry>, appearance: Vec<Entry>) -> Vec<Entry> {
     let rotate = |label: &str, degrees: f32| entry(label, move || global::<Turn>().update(|t| t.0.rotate(degrees)));
     let padding = |label: &str, mode: u8| check_entry(label, move || global::<ViewShow>().get().padding_mode == mode, move || set_padding(mode));
-    needs_doc(vec![
+    show.extend([
+        check_entry("Shade unpaintable area", || global::<ViewShow>().get().mute, || global::<ViewShow>().update(|v| v.mute = !v.mute)),
+        check_entry("Show layer boundary", || global::<ViewShow>().get().layer_boundary, || global::<ViewShow>().update(|v| v.layer_boundary = !v.layer_boundary)),
+        check_entry("Show canvas boundary", || global::<ViewShow>().get().canvas_boundary, || global::<ViewShow>().update(|v| v.canvas_boundary = !v.canvas_boundary)),
+        check_entry("Show sample points", || global::<ViewShow>().get().sample_points, || global::<ViewShow>().update(|v| v.sample_points = !v.sample_points)),
+    ]);
+    let mut all = vec![
+        Entry::Sub("Zoom".into(), zoom),
         Entry::Sub(
             "Flip and Rotate".into(),
             vec![
@@ -122,21 +130,23 @@ pub(super) fn view_menu_entries() -> Vec<Entry> {
                 rotate("Rotate 90° counter-clockwise", -90.0),
                 rotate("Rotate 180°", 180.0),
                 Entry::Sep,
-                Entry::Field("Rotation angle", Rc::new(|| global::<Turn>().get().0.angle as f64), Rc::new(|v| global::<Turn>().update(|t| t.0.angle = (v as f32).rem_euclid(360.0))), (-360.0, 360.0)),
+                options("Rotation Angle", vec![Entry::Field("Rotation angle", Rc::new(|| global::<Turn>().get().0.angle as f64), Rc::new(|v| global::<Turn>().update(|t| t.0.angle = (v as f32).rem_euclid(360.0))), (-360.0, 360.0))]),
                 entry("Reset flip and rotate", || global::<Turn>().set(Turn::default())),
             ],
         ),
-        entry("Shrink wrap", shrink_wrap),
-        check_entry("Shade unpaintable area", || global::<ViewShow>().get().mute, || global::<ViewShow>().update(|v| v.mute = !v.mute)),
-        check_entry("Show layer boundary", || global::<ViewShow>().get().layer_boundary, || global::<ViewShow>().update(|v| v.layer_boundary = !v.layer_boundary)),
-        check_entry("Show canvas boundary", || global::<ViewShow>().get().canvas_boundary, || global::<ViewShow>().update(|v| v.canvas_boundary = !v.canvas_boundary)),
-        check_entry("Show sample points", || global::<ViewShow>().get().sample_points, || global::<ViewShow>().update(|v| v.sample_points = !v.sample_points)),
-        Entry::Sub("Padding Color".into(), vec![padding("From theme", 0), padding("Light check color", 1), padding("Dark check color", 2), padding("Foreground color", 3), entry("Custom…", || global::<ColorAsk>().set(ColorAsk(3)))]),
-        check_entry("Fullscreen", || global::<ViewShow>().get().fullscreen, toggle_fullscreen),
+        Entry::Sub("Show".into(), show),
+        Entry::Sub("Snap".into(), snap),
+        Entry::Sub("Color Management".into(), color),
         Entry::Sub("Display Filters".into(), display_filter_entries()),
-        check_entry("Dot for dot", || !global::<ViewShow>().get().physical_size, toggle_dot_for_dot),
         Entry::Sep,
-    ])
+        entry("Shrink wrap", shrink_wrap),
+        check_entry("Dot for dot", || !global::<ViewShow>().get().physical_size, toggle_dot_for_dot),
+        check_entry("Fullscreen", || global::<ViewShow>().get().fullscreen, toggle_fullscreen),
+        Entry::Sep,
+        Entry::Sub("Padding Color".into(), vec![padding("From theme", 0), padding("Light check color", 1), padding("Dark check color", 2), padding("Foreground color", 3), entry("Custom…", || global::<ColorAsk>().set(ColorAsk(3)))]),
+    ];
+    all.extend(appearance);
+    all
 }
 
 /// The stack of filters as a list, first applied first.
@@ -171,9 +181,11 @@ pub(super) fn display_filter_entries() -> Vec<Entry> {
         kind("High contrast", 5),
         kind("ACES RRT", 6),
         Entry::Sep,
+        options("Filter Settings", vec![
         Entry::Field("Gamma value", Rc::new(|| global::<ViewShow>().get().gamma as f64), Rc::new(|x| global::<ViewShow>().update(|v| v.gamma = x as f32)), (0.01, 10.0)),
         Entry::Field("Contrast cycles", Rc::new(|| global::<ViewShow>().get().contrast as f64), Rc::new(|x| global::<ViewShow>().update(|v| v.contrast = x as f32)), (0.01, 10.0)),
         Entry::Field("ACES exposure", Rc::new(|| global::<ViewShow>().get().exposure as f64), Rc::new(|x| global::<ViewShow>().update(|v| v.exposure = x as f32)), (-10.0, 10.0)),
+        ]),
     ]
 }
 

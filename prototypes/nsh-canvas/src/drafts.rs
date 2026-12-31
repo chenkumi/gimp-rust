@@ -721,13 +721,13 @@ pub(super) fn scale_entries(
         })),
         Entry::Sep,
     ];
-    for (name, kind) in [("None", I::None), ("Linear", I::Linear), ("Cubic", I::Cubic), ("NoHalo", I::NoHalo), ("LoHalo", I::LoHalo)] {
-        entries.push(check_entry(&format!("Interpolation: {name}"), move || draft().interpolation.unwrap_or(I::Cubic) == kind, move || {
+    let interpolations = [("None", I::None), ("Linear", I::Linear), ("Cubic", I::Cubic), ("NoHalo", I::NoHalo), ("LoHalo", I::LoHalo)]
+        .map(|(name, kind)| check_entry(name, move || draft().interpolation.unwrap_or(I::Cubic) == kind, move || {
             let mut d = draft();
             d.interpolation = Some(kind);
             set_draft(d);
         }));
-    }
+    entries.push(Entry::Sub("Interpolation".into(), interpolations.into()));
     entries.push(Entry::Sep);
     entries.push(entry(label, move || {
         let d = draft();

@@ -54,6 +54,7 @@ fn clear_and_fill_change_the_alpha_and_close_all_closes_every_tab() {
     app.idle(Duration::from_millis(300)).unwrap();
     assert!(!selected(), "a cleared layer has no alpha to select");
     app.press("Edit").unwrap();
+    app.press("Fill").unwrap();
     app.press("Fill with foreground color").unwrap();
     alpha_to_selection(&mut app);
     // 填色之後再選,選到整張。
@@ -62,6 +63,7 @@ fn clear_and_fill_change_the_alpha_and_close_all_closes_every_tab() {
     // View › Show selection:關掉只影響顯示,選取還在。
     assert!(nsh_canvas::session().model().show_selection);
     app.press("View").unwrap();
+    app.press("Show").unwrap();
     app.press("Show selection").unwrap();
     wait(&mut app, "the ants to hide", || !nsh_canvas::session().model().show_selection);
     assert!(selected());
