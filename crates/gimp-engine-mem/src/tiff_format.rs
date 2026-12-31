@@ -115,7 +115,7 @@ impl Ifd<'_> {
             return None;
         }
         let (n, d) = (self.number(f.data.get(..4)?), self.number(f.data.get(4..8)?));
-        (d != 0).then(|| n as f64 / d as f64)
+        (d != 0).then_some(n as f64 / d as f64)
     }
 
     fn text(&self, t: u16) -> Option<String> {

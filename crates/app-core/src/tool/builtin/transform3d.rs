@@ -150,7 +150,7 @@ impl Three {
             let a = self.project(p, pivot, size)?;
             let (x, y) = ((a.0 - o.0) as f64, (a.1 - o.1) as f64);
             let n = x.hypot(y);
-            (n > 1e-9).then(|| (x / n, y / n))
+            (n > 1e-9).then_some((x / n, y / n))
         };
         let (u, v) = (axis((pivot.0 + 1.0, pivot.1))?, axis((pivot.0, pivot.1 + 1.0))?);
         let det = u.0 * v.1 - v.0 * u.1;

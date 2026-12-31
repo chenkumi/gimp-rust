@@ -373,7 +373,7 @@ fn inside(quad: [P; 4], p: P) -> bool {
 /// `p = α u + β v`.
 fn in_basis(u: P, v: P, p: P) -> Option<P> {
     let det = u.0 * v.1 - u.1 * v.0;
-    (det.abs() > 1e-6).then(|| ((p.0 * v.1 - p.1 * v.0) / det, (u.0 * p.1 - u.1 * p.0) / det))
+    (det.abs() > 1e-6).then_some(((p.0 * v.1 - p.1 * v.0) / det, (u.0 * p.1 - u.1 * p.0) / det))
 }
 
 /// Every point scaled by `(fx, fy)` along the axes `u`, `v` through `origin`.
@@ -574,7 +574,7 @@ fn invert_point(m: Projective, p: P) -> Option<P> {
     // 解 (a − x g) X + (c − x h) Y = x − tx 與 (b − y g) X + (d − y h) Y = y − ty。
     let (m00, m01, m10, m11) = (a - x * g, c - x * h, b - y * g, d - y * h);
     let det = m00 * m11 - m01 * m10;
-    (det.abs() > 1e-12).then(|| ((((x - tx) * m11 - m01 * (y - ty)) / det) as f32, ((m00 * (y - ty) - (x - tx) * m10) / det) as f32))
+    (det.abs() > 1e-12).then_some(((((x - tx) * m11 - m01 * (y - ty)) / det) as f32, ((m00 * (y - ty) - (x - tx) * m10) / det) as f32))
 }
 
 #[derive(Clone, Copy, Debug)]

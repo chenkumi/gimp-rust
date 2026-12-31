@@ -218,7 +218,7 @@ fn average(c: &CustomDynamics, output: usize, m: &Motion, kind: Kind) -> Option<
         total += v;
         count += 1;
     }
-    (count > 0).then(|| sign * total / count as f32)
+    (count > 0).then_some(sign * total / count as f32)
 }
 
 pub(crate) fn factors(dynamics: Dynamics, m: &Motion) -> Factors {

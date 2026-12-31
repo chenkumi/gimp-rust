@@ -209,25 +209,6 @@ pub(super) fn wheel_action((dx, dy): (f32, f32), precise: bool, control: bool, s
     WheelAction::Pan(-x * unit(page.0), -y * unit(page.1))
 }
 
-#[cfg(test)]
-mod wheel_tests {
-    use super::{WheelAction, wheel_action};
-
-    #[test]
-    fn the_wheel_scrolls_and_control_zooms_like_gimp() {
-        let page = (1000.0, 512.0);
-        // One notch down (3 lines): the view goes down, so the image moves up by 512^(2/3) = 64.
-        let WheelAction::Pan(x, y) = wheel_action((0.0, 3.0), false, false, false, false, page) else { panic!("not a pan") };
-        assert!(x == 0.0 && (y + 64.0).abs() < 0.01, "{x} {y}");
-        let WheelAction::Pan(x, y) = wheel_action((0.0, 3.0), false, false, true, false, page) else { panic!("not a pan") };
-        assert!((x + 100.0).abs() < 0.01 && y == 0.0, "shift scrolls sideways: {x} {y}");
-        assert_eq!(wheel_action((10.0, -20.0), true, false, false, false, page), WheelAction::Pan(-10.0, 20.0));
-        assert_eq!(wheel_action((0.0, -3.0), false, true, false, false, page), WheelAction::Zoom(1.1));
-        assert_eq!(wheel_action((0.0, -3.0), false, true, false, true, page), WheelAction::Size(1.0));
-        assert_eq!(wheel_action((0.0, 3.0), false, false, false, true, page), WheelAction::Opacity(-0.01));
-    }
-}
-
 /// Window menu: the dockable panels (only the ones this front end has) and "Hide Docks". GIMP also lists the open images here;
 /// menus are static, so that list is the Images panel.
 pub(super) fn window_entries() -> Vec<Entry> {
@@ -295,5 +276,24 @@ pub(super) struct GuideDraft {
 impl Default for GuideDraft {
     fn default() -> Self {
         Self { position: 0.0, percent: 50.0 }
+    }
+}
+
+#[cfg(test)]
+mod wheel_tests {
+    use super::{WheelAction, wheel_action};
+
+    #[test]
+    fn the_wheel_scrolls_and_control_zooms_like_gimp() {
+        let page = (1000.0, 512.0);
+        // One notch down (3 lines): the view goes down, so the image moves up by 512^(2/3) = 64.
+        let WheelAction::Pan(x, y) = wheel_action((0.0, 3.0), false, false, false, false, page) else { panic!("not a pan") };
+        assert!(x == 0.0 && (y + 64.0).abs() < 0.01, "{x} {y}");
+        let WheelAction::Pan(x, y) = wheel_action((0.0, 3.0), false, false, true, false, page) else { panic!("not a pan") };
+        assert!((x + 100.0).abs() < 0.01 && y == 0.0, "shift scrolls sideways: {x} {y}");
+        assert_eq!(wheel_action((10.0, -20.0), true, false, false, false, page), WheelAction::Pan(-10.0, 20.0));
+        assert_eq!(wheel_action((0.0, -3.0), false, true, false, false, page), WheelAction::Zoom(1.1));
+        assert_eq!(wheel_action((0.0, -3.0), false, true, false, true, page), WheelAction::Size(1.0));
+        assert_eq!(wheel_action((0.0, 3.0), false, false, false, true, page), WheelAction::Opacity(-0.01));
     }
 }

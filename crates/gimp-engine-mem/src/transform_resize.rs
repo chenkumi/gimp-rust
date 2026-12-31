@@ -81,7 +81,7 @@ fn intersect(a: P, b: P, c: P, d: P) -> Option<P> {
     let (a2, b2) = (d.1 - c.1, c.0 - d.0);
     let c2 = a2 * c.0 + b2 * c.1;
     let det = a1 * b2 - a2 * b1;
-    (det != 0.0).then(|| ((b2 * c1 - b1 * c2) / det, (a1 * c2 - a2 * c1) / det))
+    (det != 0.0).then_some(((b2 * c1 - b1 * c2) / det, (a1 * c2 - a2 * c1) / det))
 }
 
 /// 直線 a-b 與通過 c 的鉛直線 / 水平線的交點。
