@@ -1,6 +1,6 @@
 # 前端控制項改用 nsh-ui 的替換計畫
 
-狀態:階段 0、2 完成(分支 `nsh-ui`);階段 1 取消,決定採用 nsh-ui 原始樣式(2027-01-01)。盤點基準:nsh-ui 0.2.0(`D:\GitHub\nsh-ui` 的 `e09d48a`)、NSH 0.11.1、`master` 的 `51c9c92`。
+狀態:階段 0、2、3 完成(分支 `nsh-ui`);階段 1 取消,決定採用 nsh-ui 原始樣式(2027-01-01)。盤點基準:nsh-ui 0.2.0(`D:\GitHub\nsh-ui` 的 `e09d48a`)、NSH 0.11.1、`master` 的 `51c9c92`。
 
 ## 原則
 
@@ -38,7 +38,7 @@
 | 0. 接上 | 加相依 `nsh-ui = "0.2"`;用 `[patch.crates-io]` 把 `nsh-core`、`nsh-base` 指到 `../../../nsh-main` | `cargo tree -d` 只有一份 `nsh-core`;能編譯;記下建置時間與執行檔大小的變化 |
 | ~~1. 主題~~ | 取消:用原始樣式 | — |
 | 2. 試做(完成) | 只換「New Image」一個對話框(下拉、數值欄、勾選、按鈕都有) | 已目視比較,決定繼續。尺寸欄用 `Input`,因為 `NumberInput` 不能輸入算式 |
-| 3. 按鈕 | `Button`、`Toggle`、`Tooltip` | 呼叫量最大、行為最單純 |
+| 3. 按鈕 | `Button`、`Toggle`、`Tooltip` | 完成。元件不接受 `.tooltip()`,圖示按鈕要包一層 view;停用的圖示按鈕改為按不下去。`control!` 自製觸發鈕與單選鈕留到階段 4 |
 | 4. 表單 | `Checkbox`、`ToggleGroup`、`Select`、`NumberInput`、`Input`、`Field` | 數值欄打字時不失焦;下拉在 macOS 會蓋在按鈕上,測試選取器可能要改 |
 | 5. 對話框外框 | `Dialog`、`AlertDialog` | 濾鏡預覽的靠邊對話框要能操作畫布;`X` 與 `Esc` 同一動作;`?` 說明鈕位置 |
 | 6. 個別元件 | `Slider`、`Popover`、`Tabs`、`Command` | 滑桿拖曳只套用最新值、窄面板不爆版;文件分頁保留關閉鈕與拖曳排序 |

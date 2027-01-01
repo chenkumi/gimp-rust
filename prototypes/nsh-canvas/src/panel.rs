@@ -217,23 +217,16 @@ pub(crate) fn number_row(label: &'static str, unit: &'static str, value: impl Fn
         .child(stepper(label, unit, move || Some(value()), range, button_step(range), set))
 }
 
-/// 一排圖示按鈕裡的一顆:平分寬度,名稱放在提示與無障礙標籤。
 pub(crate) fn icon_toggle(glyph: &'static str, name: &'static str, active: impl Fn() -> bool + Clone + 'static, press: impl Fn() + 'static) -> impl IntoElement {
-    let (bg, fg) = (active.clone(), active);
-    nsh_base::button()
-        .accessibility_label(tr(name))
-        .tooltip(crate::ui::hint(move || name.into()))
-        .flex_1()
-        .h(px(PANEL_H))
-        .flex_row()
-        .items_center()
-        .justify_center()
-        .border_1()
-        .border_color(rgb(BORDER()))
-        .bg(move || rgb(if bg() { BTN_ON() } else { BTN() }))
-        .focus_visible(|s| s.border_color(rgb(TEXT())))
-        .on_press(press)
-        .child(crate::ui::icon_fg(glyph, 16.0, fg))
+    view().flex_1().flex_col().tooltip(crate::ui::hint(move || name.into())).child(
+        nsh_ui::toggle()
+            .variant(nsh_ui::ToggleVariant::Outline)
+            .size(nsh_ui::Size::Sm)
+            .accessibility_label(tr(name))
+            .pressed(active)
+            .on_change(move |_: &bool| press())
+            .child(icon(glyph, 16.0)),
+    )
 }
 
 /// 一組連在一起的圖示按鈕,幾個裡選一個:(圖示, 名稱, 是否選中, 按下)。
@@ -273,20 +266,13 @@ pub(crate) fn dock_bar() -> View {
     view().flex_row().flex_wrap().justify_end().gap(px(PANEL_TIGHT)).p(px(PANEL_TIGHT)).border_t_1().border_color(rgb(BORDER()))
 }
 
-/// 面板裡的文字按鈕(`PANEL_H`)。
+/// 面板裡的文字按鈕(高 `PANEL_H`)。
 pub(crate) fn panel_chip(label: impl Fn() -> String + 'static, active: impl Fn() -> bool + Clone + 'static, press: impl Fn() + 'static) -> impl IntoElement {
-    let on = active.clone();
-    nsh_base::button()
-        .h(px(PANEL_H))
-        .px_2()
-        .flex_row()
-        .items_center()
-        .justify_center()
-        .rounded(px(RADIUS))
-        .bg(move || rgb(if active() { BTN_ON() } else { BTN() }))
-        .focus_visible(|s| s.border_color(rgb(TEXT())))
-        .on_press(press)
-        .child(text(move || label()).text_color(move || rgb(fg_on(on()))))
+    nsh_ui::button()
+        .variant(move || if active() { nsh_ui::ButtonVariant::Default } else { nsh_ui::ButtonVariant::Outline })
+        .size(nsh_ui::Size::Sm)
+        .on_press(move |_: &_| press())
+        .child(text(move || label()))
 }
 
 /// 清單的一列:按下去動作,作用中用淡底色。

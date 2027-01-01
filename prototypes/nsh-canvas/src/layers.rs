@@ -977,21 +977,14 @@ pub(super) fn layers_panel() -> impl IntoElement {
 
 /// A 28 px icon button without a frame, for the layers panel.
 pub(super) fn flat_button(glyph: &'static str, name: &'static str, enabled: impl Fn() -> bool + Clone + 'static, press: impl Fn() + 'static) -> impl IntoElement {
-    let on = enabled.clone();
-    button()
-        .accessibility_label(tr(name))
-        .tooltip(hint(move || name.into()))
-        .flex_row()
-        .flex_none()
-        .items_center()
-        .justify_center()
-        .w(px(PANEL_H))
-        .h(px(PANEL_H))
-        .hover(|s| s.bg(rgb(HOVER())))
-        .on_press(move || {
-            if enabled() {
-                press()
-            }
-        })
-        .child(view().text_color(move || rgb(if on() { TEXT() } else { MUTED() })).child(icon(glyph, 16.0)))
+    view().flex_none().tooltip(hint(move || name.into())).child(
+        nsh_ui::button()
+            .variant(nsh_ui::ButtonVariant::Ghost)
+            .size(nsh_ui::Size::Sm)
+            .icon_only(true)
+            .accessibility_label(tr(name))
+            .disabled(move || !enabled())
+            .on_press(move |_: &_| press())
+            .child(icon(glyph, 16.0)),
+    )
 }

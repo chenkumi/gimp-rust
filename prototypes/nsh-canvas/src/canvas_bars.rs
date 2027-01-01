@@ -65,8 +65,16 @@ pub(super) fn ruler(orientation: gimp_engine::Orientation) -> impl IntoElement {
                 holder = holder.child(digit(label).left(px(t.at + 3.0)).top_0());
             } else {
                 // 尺規寬度放不下整個數字:一個字元一行往下排(同 GIMP 的垂直尺規)。
-                for (n, c) in label.chars().enumerate() {
-                    holder = holder.child(digit(c.to_string()).top(px(t.at + 1.0 + n as f32 * RULER_DIGIT)).left(px(2.0)));
+                // 小數點和它後面的數字同一行(`.2`),單獨一行會變成貼在下一個數字上的小點。
+                let mut lines: Vec<String> = Vec::new();
+                for c in label.chars() {
+                    match lines.last_mut() {
+                        Some(last) if last.as_str() == "." => last.push(c),
+                        _ => lines.push(c.to_string()),
+                    }
+                }
+                for (n, line) in lines.into_iter().enumerate() {
+                    holder = holder.child(digit(line).top(px(t.at + 1.0 + n as f32 * RULER_DIGIT)).left(px(2.0)));
                 }
             }
         }

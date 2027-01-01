@@ -3,9 +3,9 @@
 
 use crate::icons::{icon, icon_rgb};
 use crate::theme::*;
-use nsh_base::button;
 use nsh_core::element::{IntoReactive, Reactive};
 use nsh_core::prelude::*;
+use nsh_ui::{ButtonVariant, Size, ToggleVariant};
 
 /// 翻成介面語言(見 `app_core::i18n`)。
 pub(crate) fn tr(s: impl AsRef<str>) -> String {
@@ -59,9 +59,10 @@ macro_rules! control {
 pub(crate) use control;
 pub(crate) use control_look;
 
-/// The bubble of an element's tooltip (NSH's `tooltip` on the element): `label` is read when it shows, so it can follow state.
-pub(crate) fn hint(label: impl Fn() -> String + 'static) -> View {
-    view().px(px(MENU_ITEM_PX)).py(px(CTL_PY)).rounded(px(RADIUS)).bg(rgb(PANEL())).border_1().border_color(rgb(BORDER())).child(text(move || label()).text_color(rgb(TEXT())))
+/// The bubble of an element's tooltip (`nsh-ui`'s, on a plain view's `tooltip`): `label` is read when it shows, so it
+/// can follow state.
+pub(crate) fn hint(label: impl Fn() -> String + 'static) -> nsh_ui::TooltipElement {
+    nsh_ui::tooltip().child(text(move || label()))
 }
 
 /// The text colour on a fill that is selected (`BTN_ON`, white on the accent) or not.
@@ -83,20 +84,23 @@ pub(crate) fn on_off(on: impl Fn() -> bool + Clone + 'static) -> impl Fn() -> u3
     move || if on() { BTN_ON() } else { BTN() }
 }
 
-/// A small text button; `active` highlights it.
+/// A text button; `active` fills it with the primary colour.
 pub(crate) fn chip(label: impl Fn() -> String + 'static, active: impl Fn() -> bool + Clone + 'static, press: impl Fn() + 'static) -> impl IntoElement {
-    let on = active.clone();
-    control!(button(), on_off(active))
-        .on_press(press)
-        .child(text(move || label()).text_color(move || rgb(fg_on(on()))))
+    nsh_ui::button()
+        .variant(move || if active() { ButtonVariant::Default } else { ButtonVariant::Outline })
+        .on_press(move |_: &_| press())
+        .child(text(move || label()))
 }
 
-/// A chip that is on or off (NSH's `toggle`: pressed state for screen readers, Space/Return). Looks like [`chip`].
+/// A button that is on or off (`nsh-ui`'s `toggle`: pressed state for screen readers, Space/Return).
 pub(crate) fn toggle_chip(label: impl Fn() -> String + 'static, active: impl Fn() -> bool + Clone + 'static, press: impl Fn() + 'static) -> impl IntoElement {
-    let on = active.clone();
-    let fg = active.clone();
-    control!(nsh_base::toggle().pressed(active).on_change(move |_: &bool| press()).self_start(), on_off(on))
-        .child(text(move || label()).text_color(move || rgb(fg_on(fg()))))
+    nsh_ui::toggle()
+        .variant(ToggleVariant::Outline)
+        .size(Size::Sm)
+        .pressed(active)
+        .on_change(move |_: &bool| press())
+        .app_class(Some("self-start".into()))
+        .child(text(move || label()))
 }
 
 /// An on / off option of a dialog (NSH's `checkbox`: checked state for screen readers, Space/Return). The tool panel
@@ -157,14 +161,13 @@ pub(crate) fn radio_row() -> nsh_base::RadioGroupElement {
 
 /// A square button with an icon; `enabled` false dims it and ignores presses.
 pub(crate) fn icon_button(name: &'static str, enabled: impl Fn() -> bool + Clone + 'static, press: impl Fn() + 'static) -> impl IntoElement {
-    let on = enabled.clone();
-    control_look!(button().w(px(HIT)).h(px(HIT)).flex_row().items_center().justify_center(), || BTN())
-        .on_press(move || {
-            if enabled() {
-                press()
-            }
-        })
-        .child(view().text_color(move || rgb(if on() { TEXT() } else { MUTED() })).child(icon(name, ICON)))
+    nsh_ui::button()
+        .variant(ButtonVariant::Ghost)
+        .size(Size::Lg)
+        .icon_only(true)
+        .disabled(move || !enabled())
+        .on_press(move |_: &_| press())
+        .child(icon(name, ICON))
 }
 
 /// Every `ui` control in each of its states, one row per kind (opened from Window > UI Gallery, which only shows up when
