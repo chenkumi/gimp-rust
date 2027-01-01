@@ -1006,16 +1006,6 @@ pub(super) fn intent_name(i: gimp_engine::RenderingIntent) -> &'static str {
     }
 }
 
-/// File > New: the rendering intent of the soft-proofing profile.
-pub(super) fn sim_intent_dropdown() -> impl IntoElement {
-    use gimp_engine::RenderingIntent as I;
-    let entries = [I::Perceptual, I::RelativeColorimetric, I::Saturation, I::AbsoluteColorimetric]
-        .into_iter()
-        .map(|intent| entry(intent_name(intent), move || edit_new(|d| d.sim_intent = intent)))
-        .collect();
-    native_select("Rendering intent", select_trigger(FILL_W, || intent_name(draft().sim_intent).to_owned()), entries)
-}
-
 pub(super) fn convert_dialog() -> impl IntoElement {
     let edit = |f: fn(&mut ConvertDraft)| {
         let mut d = global::<ConvertDraft>().get();

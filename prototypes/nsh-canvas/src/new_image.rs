@@ -84,38 +84,37 @@ pub(super) fn new_dialog() -> impl IntoElement {
         (unit.from_pixels(px_, res) * k).round() / k
     };
     let per_inch = move |y: bool| move || { let d = draft(); let res = if y { d.yres } else { d.xres }; d.unit.from_pixels(res, res) };
-    let width = size_field("Width", per_inch(false), move || { let d = draft(); Some(shown(d.w, d.xres, d.unit)) }, 0.0, 524_288.0, move |v| {
+    let width = kit::size("Width", per_inch(false), move || { let d = draft(); Some(shown(d.w, d.xres, d.unit)) }, 0.0, 524_288.0, move |v| {
         edit_new(|d| d.w = d.unit.to_pixels(v, d.xres).round().clamp(1.0, 524_288.0));
     });
-    let height = size_field("Height", per_inch(true), move || { let d = draft(); Some(shown(d.h, d.yres, d.unit)) }, 0.0, 524_288.0, move |v| {
+    let height = kit::size("Height", per_inch(true), move || { let d = draft(); Some(shown(d.h, d.yres, d.unit)) }, 0.0, 524_288.0, move |v| {
         edit_new(|d| d.h = d.unit.to_pixels(v, d.yres).round().clamp(1.0, 524_288.0));
     });
     let units = gimp_engine::Unit::ALL
         .into_iter()
         .map(|u| entry(u.abbreviation(), move || edit_new(|d| d.unit = u)))
         .collect();
-    let unit = native_select("Unit", select_trigger(FIELD_S, || draft().unit.abbreviation().to_owned()), units);
+    let unit = kit::select("Unit", FILL_W / 3.0, || draft().unit.abbreviation().to_owned(), units);
     // Landscape / portrait swap the size and the resolutions (nothing to do for a square).
-    let orientation = |name: &'static str, landscape: bool| {
-        radio_chip(
-            move || name.into(),
-            move || { let d = draft(); if landscape { d.w > d.h } else { d.h > d.w } },
-            move || {
-                let d = draft();
-                if (d.w > d.h) != landscape && d.w != d.h {
-                    edit_new(|d| {
-                        std::mem::swap(&mut d.w, &mut d.h);
-                        std::mem::swap(&mut d.xres, &mut d.yres);
-                    });
-                }
-            },
-        )
-    };
+    let orientation = kit::segmented(
+        "Orientation",
+        ["Landscape", "Portrait"],
+        || { let d = draft(); (d.w != d.h).then_some(usize::from(d.h > d.w)) },
+        |i| {
+            let d = draft();
+            if d.w != d.h && usize::from(d.h > d.w) != i {
+                edit_new(|d| {
+                    std::mem::swap(&mut d.w, &mut d.h);
+                    std::mem::swap(&mut d.xres, &mut d.yres);
+                });
+            }
+        },
+    );
     let size_rows = view()
         .flex_col()
         .gap(px(GAP))
         .child(form_row("Width", view().flex_row().items_center().gap(px(GAP)).child(width).child(unit)))
-        .child(form_row("Height", view().flex_row().items_center().gap(px(GAP)).child(height).child(radio_row().child(orientation("Landscape", true)).child(orientation("Portrait", false)))));
+        .child(form_row("Height", view().flex_row().items_center().gap(px(GAP)).child(height).child(orientation)));
     let summary = text(|| {
         let d = draft();
         let (w, h) = (d.w as u64, d.h as u64);
@@ -128,18 +127,18 @@ pub(super) fn new_dialog() -> impl IntoElement {
         .into_iter()
         .map(|f| entry(f.label(), move || edit_new(|d| d.fill = f)))
         .collect();
-    let fill = native_select("Fill with", select_trigger(FILL_W, || draft().fill.label().to_owned()), fills);
+    let fill = kit::select("Fill with", FILL_W, || draft().fill.label().to_owned(), fills);
     let advanced = view()
         .flex_col()
         .gap(px(GAP))
         .child(
-            button()
-                .flex_row()
-                .items_center()
-                .gap(px(GAP))
-                .on_press(|| edit_new(|d| d.advanced = !d.advanced))
-                .child(view().text_color(rgb(MUTED())).child(when(|| !draft().advanced, || icon("chevron-right", 16.0))).child(when(|| draft().advanced, || icon("chevron", 16.0))))
-                .child(text(|| "Advanced Options").text_color(rgb(TEXT()))),
+            nsh_ui::button()
+                .variant(nsh_ui::ButtonVariant::Ghost)
+                .icon(move || Some(if draft().advanced { nsh_ui::IconName::ChevronDown } else { nsh_ui::IconName::ChevronRight }))
+                .expandable(true)
+                .expanded(move || draft().advanced)
+                .on_press(|_: &_| edit_new(|d| d.advanced = !d.advanced))
+                .child(text(|| "Advanced Options")),
         )
         .child(when(
             || draft().advanced,
@@ -147,14 +146,15 @@ pub(super) fn new_dialog() -> impl IntoElement {
                 // The fields count pixels per `res_unit`; the draft keeps ppi.
                 let per_unit = |d: &NewDraft| d.res_unit.inches().unwrap_or(1.0);
                 let res = move |x: bool| {
-                    number_field(
-                        FIELD_L,
+                    kit::number(
+                        if x { "X resolution" } else { "Y resolution" },
+                        FILL_W / 2.0,
                         move || {
                             let d = draft();
                             Some(((if x { d.xres } else { d.yres }) * per_unit(&d) * 1000.0).round() / 1000.0)
                         },
-                        Some(0.0),
-                        None,
+                        0.0,
+                        f64::MAX,
                         move |v| {
                             edit_new(|d| {
                                 let ppi = (v / per_unit(d)).clamp(gimp_engine::model::MIN_RESOLUTION, gimp_engine::model::MAX_RESOLUTION);
@@ -171,17 +171,17 @@ pub(super) fn new_dialog() -> impl IntoElement {
                     .filter(|u| *u != gimp_engine::Unit::Pixel)
                     .map(|u| entry(&res_unit_name(u), move || edit_new(|d| d.res_unit = u)))
                     .collect();
-                let res_unit = native_select("Resolution unit", select_trigger(96.0, || res_unit_name(draft().res_unit)), res_units);
+                let res_unit = kit::select("Resolution unit", 96.0, || res_unit_name(draft().res_unit), res_units);
                 let spaces = [("RGB color", false), ("Grayscale", true)].map(|(name, gray)| entry(name, move || edit_new(|d| (d.gray, d.profile) = (gray, None)))).into();
-                let space = native_select("Color space", select_trigger(FILL_W, || if draft().gray { "Grayscale" } else { "RGB color" }.to_owned()), spaces);
+                let space = kit::select("Color space", FILL_W, || if draft().gray { "Grayscale" } else { "RGB color" }.to_owned(), spaces);
                 let depths = [Depth::U8, Depth::U16, Depth::U32, Depth::F16, Depth::F32, Depth::F64].map(|depth| entry(depth.name(), move || edit_new(|d| {
                     d.depth = depth;
                     // GIMP: floating point images default to linear light (the gamma can still be changed).
                     d.linear = d.linear || matches!(depth, Depth::F16 | Depth::F32 | Depth::F64);
                 }))).into();
-                let depth = native_select("Precision", select_trigger(FILL_W, || draft().depth.name().to_owned()), depths);
+                let depth = kit::select("Precision", FILL_W, || draft().depth.name().to_owned(), depths);
                 let gammas = [("Perceptual (sRGB)", false), ("Linear light", true)].map(|(name, linear)| entry(name, move || edit_new(|d| d.linear = linear))).into();
-                let gamma = native_select("Blending gamma", select_trigger(FILL_W, || if draft().linear { "Linear light" } else { "Perceptual (sRGB)" }.to_owned()), gammas);
+                let gamma = kit::select("Blending gamma", FILL_W, || if draft().linear { "Linear light" } else { "Perceptual (sRGB)" }.to_owned(), gammas);
                 let profiles = vec![
                     entry("Built-in", || edit_new(|d| d.profile = None)),
                     entry("Choose a file…", || {
@@ -192,7 +192,7 @@ pub(super) fn new_dialog() -> impl IntoElement {
                         })
                     }),
                 ];
-                let profile = native_select("Profile", select_trigger(FILL_W, || draft().profile.map_or_else(|| if draft().gray { "Built-in grayscale" } else { "Built-in sRGB" }.to_owned(), |(name, _)| name)), profiles);
+                let profile = kit::select("Profile", FILL_W, || draft().profile.map_or_else(|| "Built-in".to_owned(), |(name, _)| name), profiles);
                 let simulations = vec![
                     entry("None", || edit_new(|d| d.simulation = None)),
                     entry("Choose a file…", || {
@@ -202,7 +202,7 @@ pub(super) fn new_dialog() -> impl IntoElement {
                         })
                     }),
                 ];
-                let simulation = native_select("Simulation profile", select_trigger(FILL_W, || draft().simulation.map_or_else(|| "None".to_owned(), |(name, _)| name)), simulations);
+                let simulation = kit::select("Simulation profile", FILL_W, || draft().simulation.map_or_else(|| "None".to_owned(), |(name, _)| name), simulations);
                 view()
                     .flex_col()
                     .gap(px(GAP))
@@ -215,15 +215,21 @@ pub(super) fn new_dialog() -> impl IntoElement {
                         view()
                             .flex_col()
                             .gap(px(GAP))
-                            .child(form_row("Rendering intent", sim_intent_dropdown()))
-                            .child(form_row("", check_box(|| "Black point compensation".into(), || draft().sim_bpc, || edit_new(|d| d.sim_bpc = !d.sim_bpc))))
+                            .child(form_row("Rendering intent", kit::select("Rendering intent", FILL_W, || intent_name(draft().sim_intent).to_owned(), {
+                                use gimp_engine::RenderingIntent as I;
+                                [I::Perceptual, I::RelativeColorimetric, I::Saturation, I::AbsoluteColorimetric]
+                                    .into_iter()
+                                    .map(|intent| entry(intent_name(intent), move || edit_new(|d| d.sim_intent = intent)))
+                                    .collect()
+                            })))
+                            .child(form_row("", kit::checkbox("Black point compensation", || draft().sim_bpc, || edit_new(|d| d.sim_bpc = !d.sim_bpc))))
                     }))
-                    .child(form_row("Comment", comment_input("Comment", || draft().comment, |t| edit_new(|d| d.comment = t.to_owned()))))
+                    .child(form_row("Comment", kit::line("Comment", || draft().comment, |t| edit_new(|d| d.comment = t.to_owned()))))
                     .child(form_row("X resolution", view().flex_row().items_center().gap(px(GAP)).child(res(true)).child(res_unit)))
                     .child(form_row(
                         "Y resolution",
-                        view().flex_row().items_center().gap(px(GAP)).child(res(false)).child(check_box(
-                            || "Link".into(),
+                        view().flex_row().items_center().gap(px(GAP)).child(res(false)).child(kit::checkbox(
+                            "Link",
                             || draft().linked,
                             || edit_new(|d| {
                                 d.linked = !d.linked;
@@ -240,7 +246,7 @@ pub(super) fn new_dialog() -> impl IntoElement {
         .child(closable_heading(|| if global::<TemplateEdit>().get().0.is_some() { "Edit Template" } else { "Create a New Image" }.into(), close_new))
         .child(when(
             || global::<TemplateEdit>().get().0.is_some(),
-            || form_row("Name", comment_input("Template name", || global::<TemplateEdit>().get().0.map_or_else(String::new, |e| e.1), |name| {
+            || form_row("Name", kit::line("Template name", || global::<TemplateEdit>().get().0.map_or_else(String::new, |e| e.1), |name| {
                 let old = global::<TemplateEdit>().get().0.map(|e| e.0);
                 global::<TemplateEdit>().set(TemplateEdit(old.map(|old| (old, name.to_owned()))));
             })),
@@ -252,7 +258,7 @@ pub(super) fn new_dialog() -> impl IntoElement {
         .child(advanced)
         .child(when(|| draft().confirm, || text(|| format!("The image needs about {}.", memory_text({ let d = draft(); d.w as u64 * d.h as u64 * d.bytes_per_pixel() }))).text_color(rgb(MUTED()))))
         .child(
-            dialog_buttons(close_new, || if global::<TemplateEdit>().get().0.is_some() { "Save Template".into() } else if draft().confirm { "Create anyway".into() } else { "Create".into() }, || {
+            kit::dialog_buttons(close_new, || if global::<TemplateEdit>().get().0.is_some() { "Save Template".into() } else if draft().confirm { "Create anyway".into() } else { "Create".into() }, || {
                 if global::<TemplateEdit>().get().0.is_some() { save_template() } else { create_new() }
             }),
         );

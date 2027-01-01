@@ -45,6 +45,7 @@ mod filter_entries;
 mod filter_menus;
 mod menus;
 mod options;
+mod kit;
 pub use drafts::*;
 use chrome::*;
 use toolbox::*;
