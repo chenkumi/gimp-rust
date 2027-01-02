@@ -324,20 +324,18 @@ thread_local! {
     pub(super) static ROW_MODS: std::cell::Cell<(bool, bool)> = const { std::cell::Cell::new((false, false)) };
 }
 
-pub(super) fn layer_row(node: ReadSignal<TreeNode>) -> impl IntoElement {
-    let item = nsh_core::element::reactive::computed(move || node.get().layer);
-    let TreeNode { guides, expandable, .. } = node.get_untracked();
-    let now = item.get_untracked();
+pub(super) fn layer_row(now: LayerRow) -> impl IntoElement {
+    let (id, first) = (now.id, now.clone());
+    let item = nsh_core::element::reactive::computed(move || model().layers.into_iter().find(|l| l.id == id).unwrap_or_else(|| first.clone()));
     let (_, tw, th) = if now.group { (ImageSrc::rgba(1, 1, vec![0; 4]), 0.0, 0.0) } else { thumbnail(&now) };
     // Inside the frame there is a 1 px edge: the picture is that much smaller.
     let (tw, th) = (tw.min(thumb_size() - 2.0), th.min(thumb_size() - 2.0));
     let (_, mw, mh) = if now.has_mask { mask_thumbnail(&now) } else { (ImageSrc::rgba(1, 1, vec![0; 4]), 0.0, 0.0) };
     let (mw, mh) = (mw.min(thumb_size() - 2.0), mh.min(thumb_size() - 2.0));
     let height = layer_row_h();
-    let id = now.id;
     // The insertion line above or below the row, or the frame around a group, while a layer is dragged over it.
     let hinted = move |place: DropPlace| global::<DropHint>().get().0 == Some((id.0, place));
-    let row = view()
+    view()
         .drag_value(nsh_core::DragValue::new(id))
         .can_drop(|v: &nsh_core::DragValue| v.downcast_ref::<gimp_engine::LayerId>().is_some())
         .on_drag_over(move |e: &nsh_core::DragEvent| {
@@ -357,26 +355,17 @@ pub(super) fn layer_row(node: ReadSignal<TreeNode>) -> impl IntoElement {
                 dispatch(Intent::DropLayer { layer, target: id, place: drop_place(e, item.get_untracked().group) });
             }
         })
+        // 按在內容上不交給 `Tree` 的列(那會收合群組);選圖層由下面的名稱按鈕處理。
+        .on_press(|_: &nsh_core::PressEvent| {})
         .relative()
         .flex_row()
         .items_center()
+        .w_full()
         .h(px(height))
-        .border_t_1()
-        .border_color(rgb(BORDER()))
-        .bg(move || rgb(if item.get().selected { SELECTED() } else { PANEL() }))
+        // 作用中那一列的底色由 `Tree` 畫;多選的其他列在這裡畫。
+        .bg(move || if item.get().selected && !item.get().active { rgb(SELECTED()) } else { rgba(0) })
         .text_color(rgb(TEXT()))
-        .child(eye_cell(move || item.get().visible, height, move |shift| {
-            let id = item.get_untracked().id;
-            dispatch(if shift { Intent::ShowOnlyLayer(id) } else { Intent::ToggleVisible(id) })
-        }))
-        // The colour tag sits between the eye column and the tree.
-        .child(view().w(px(4.0)).h(px(height - 8.0)).flex_none().bg(move || rgb(if item.get().flags.color_tag != 0 { color_tag(item.get().flags.color_tag) } else if item.get().selected { SELECTED() } else { PANEL() })))
-        .child(tree_guides(&guides, height))
-        .child(if expandable {
-            fold_button(id.0, now.group).into_element()
-        } else {
-            view().w(px(TREE_INDENT)).flex_none().into_element()
-        })
+        .child(view().w(px(4.0)).h(px(height - 8.0)).flex_none().bg(move || if item.get().flags.color_tag != 0 { rgb(color_tag(item.get().flags.color_tag)) } else { rgba(0) }))
         .child(if now.group {
             view().flex_none().text_color(rgb(MUTED())).child(icon(if now.adjustment { "adjustment" } else { "folder" }, 20.0)).into_element()
         } else {
@@ -431,23 +420,15 @@ pub(super) fn layer_row(node: ReadSignal<TreeNode>) -> impl IntoElement {
         .child(when(move || is_locked(&item.get()), || view().px(px(PANEL_TIGHT)).text_color(rgb(MUTED())).child(icon("lock", 16.0))))
         // Folded filters still show how many there are.
         .child(when(move || !item.get().effects.is_empty() && global::<Collapsed>().get().0.contains(&id.0), move || view().px(px(PANEL_TIGHT)).child(raw_text(move || format!("fx {}", item.get().effects.len())).italic().text_color(rgb(MUTED())))))
-        .child(view().w(px(PANEL_TIGHT)).flex_none())
+        // 眼睛欄在列尾:`Tree` 的縮排與收合箭頭固定在最前面,放前面會隨深度錯開。
+        .child(eye_cell(move || item.get().visible, height, move |shift| {
+            let id = item.get_untracked().id;
+            dispatch(if shift { Intent::ShowOnlyLayer(id) } else { Intent::ToggleVisible(id) })
+        }))
         // 拖曳中的插入線:落在這一列的上方或下方。
         .child(when(move || hinted(DropPlace::Above), || view().absolute().left(px(0.0)).right(px(0.0)).top(px(0.0)).h(px(2.0)).bg(rgb(BTN_ON()))))
         .child(when(move || hinted(DropPlace::Below), || view().absolute().left(px(0.0)).right(px(0.0)).bottom(px(0.0)).h(px(2.0)).bg(rgb(BTN_ON()))))
-        .child(when(move || hinted(DropPlace::Into), || view().absolute().top_0().left_0().right_0().bottom_0().border_2().border_color(rgb(TEXT())).pointer_events(nsh_core::PointerEvents::None)));
-    // A secondary click: the row's layer becomes the active one and the Layer menu opens there (GIMP's layers popup).
-    nsh_base::context_menu()
-        .popup_style(|s| s.bg(rgb(PANEL())).p(px(MENU_PAD)).border_1().border_color(rgb(BORDER())).min_w(px(200.0)))
-        .on_open_change(move |e: &nsh_base::ContextMenuEvents| {
-            if let nsh_base::ContextMenuEvents::OpenChange(true, _) = e
-                && !item.get_untracked().active
-            {
-                dispatch(Intent::SelectLayer(id));
-            }
-        })
-        .trigger(row)
-        .children(menu_rows(layer_menu_entries()))
+        .child(when(move || hinted(DropPlace::Into), || view().absolute().top_0().left_0().right_0().bottom_0().border_2().border_color(rgb(TEXT())).pointer_events(nsh_core::PointerEvents::None)))
 }
 
 /// A square thumbnail; the accent frame around it says it is what gets edited.
@@ -563,138 +544,121 @@ pub(super) fn move_effect(layer: gimp_engine::LayerId, effect: gimp_engine::Effe
     }
 }
 
-/// One row of the layers tree: a layer, one of its filters, or the controls of the picked filter.
-#[derive(Clone, PartialEq)]
-pub(super) struct TreeNode {
-    pub(super) layer: LayerRow,
-    /// The tree lines in front of the row, outermost first.
-    pub(super) guides: Vec<Guide>,
-    /// The layer has child layers or filters to fold.
-    pub(super) expandable: bool,
-    pub(super) kind: NodeKind,
-}
-
-#[derive(Clone, PartialEq)]
-pub(super) enum NodeKind {
-    Layer,
-    Effect(gimp_engine::EffectInfo),
-    Controls(gimp_engine::EffectId),
-}
-
-#[derive(Clone, Copy, PartialEq, Eq, Hash)]
-pub(super) enum Guide {
-    Blank,
-    /// An ancestor has more siblings below: the line passes through.
-    Pipe,
-    /// This row, with more siblings below.
-    Tee,
-    /// This row, the last of its siblings.
-    Last,
-}
-
-impl Guide {
-    /// What the rows below it (its own children) show in this column.
-    pub(super) fn below(self) -> Guide {
-        match self {
-            Guide::Pipe | Guide::Tee => Guide::Pipe,
-            Guide::Blank | Guide::Last => Guide::Blank,
-        }
-    }
-}
-
 /// The filter whose mode, opacity and order are shown under it (layer id, filter id).
 #[derive(Clone, Default, PartialEq)]
 pub(super) struct PickedEffect(pub(super) Option<(u64, gimp_engine::EffectId)>);
 
-/// The rows the layers panel shows: a layer, then its filters (the one applied last on top), then its child layers.
-pub(super) fn tree_nodes() -> Vec<TreeNode> {
-    let collapsed = global::<Collapsed>().get().0;
-    let picked = global::<PickedEffect>().get().0;
-    let rows = visible_layer_rows();
-    // Whether a later row is a sibling: same depth, before the tree goes back up.
-    let has_next = |i: usize| rows[i + 1..].iter().find(|r| r.depth <= rows[i].depth).is_some_and(|r| r.depth == rows[i].depth);
-    let mut open: Vec<bool> = Vec::new();
+/// 圖層面板的樹(`nsh-ui` 的 `Tree`):圖層之下先放它的濾鏡(最後套用的在上),再放子圖層。
+/// 列的鍵是 `L{圖層}` 與 `E{圖層}:{濾鏡}`。
+fn layer_items(rows: &[LayerRow], labels: &impl Fn(&str) -> String) -> Vec<nsh_ui::TreeItem> {
     let mut out = Vec::new();
-    for (i, row) in rows.iter().enumerate() {
-        let depth = row.depth as usize;
-        open.truncate(depth);
-        open.resize(depth, false);
-        open.push(has_next(i));
-        let guides: Vec<Guide> = (1..=depth)
-            .map(|k| match (k == depth, open[k]) {
-                (true, true) => Guide::Tee,
-                (true, false) => Guide::Last,
-                (false, true) => Guide::Pipe,
-                (false, false) => Guide::Blank,
-            })
-            .collect();
-        let folded = collapsed.contains(&row.id.0);
-        let children = row.group && (rows.get(i + 1).is_some_and(|r| r.depth > row.depth) || folded);
-        out.push(TreeNode { layer: row.clone(), guides: guides.clone(), expandable: children || !row.effects.is_empty(), kind: NodeKind::Layer });
-        if folded {
-            continue;
+    let mut i = 0;
+    while i < rows.len() {
+        let row = &rows[i];
+        let end = i + 1 + rows[i + 1..].iter().take_while(|r| r.depth > row.depth).count();
+        let mut item = nsh_ui::TreeItem::new(format!("L{}", row.id.0), row.name.clone());
+        for effect in row.effects.iter().rev() {
+            item = item.child(nsh_ui::TreeItem::new(format!("E{}:{}", row.id.0, effect.id.0), labels(&effect.procedure.to_string())));
         }
-        for (n, effect) in row.effects.iter().rev().enumerate() {
-            let last = n + 1 == row.effects.len();
-            let mut lines: Vec<Guide> = guides.iter().map(|g| g.below()).collect();
-            // The column under the fold button carries the line to the child layers past the filters.
-            lines.push(if children { Guide::Pipe } else { Guide::Blank });
-            lines.push(if last { Guide::Last } else { Guide::Tee });
-            out.push(TreeNode { layer: row.clone(), guides: lines.clone(), expandable: false, kind: NodeKind::Effect(effect.clone()) });
-            if picked == Some((row.id.0, effect.id)) {
-                let lines = lines.iter().map(|g| g.below()).collect();
-                out.push(TreeNode { layer: row.clone(), guides: lines, expandable: false, kind: NodeKind::Controls(effect.id) });
-            }
+        for child in layer_items(&rows[i + 1..end], labels) {
+            item = item.child(child);
         }
+        out.push(item);
+        i = end;
     }
     out
 }
 
-/// A row is rebuilt when what it was built from changes; names, states and pictures update in place.
-pub(super) fn tree_key(n: &TreeNode) -> (u64, u64, Vec<Guide>, bool, bool, bool) {
-    let part = match &n.kind {
-        NodeKind::Layer => 0,
-        NodeKind::Effect(e) => e.id.0 * 2 + 1,
-        NodeKind::Controls(e) => e.0 * 2 + 2,
-    };
-    (n.layer.id.0, part, n.guides.clone(), n.expandable, n.layer.has_mask, n.layer.group)
+/// 一列的內容。建立時不追蹤任何 signal:列會沿用,裡面各自跟著狀態更新。
+fn tree_content(key: &str) -> AnyElement {
+    let rows = model().layers;
+    let find = |id: &str| id.parse::<u64>().ok().and_then(|id| rows.iter().find(|l| l.id.0 == id));
+    if let Some(row) = key.strip_prefix('L').and_then(find) {
+        let row = row.clone();
+        // 右鍵:該列的圖層成為作用中,再開 Layer 選單(GIMP 的圖層彈出選單)。
+        let id = row.id;
+        let menu = nsh_ui::context_menu()
+            .content_style(|s| s.min_w(px(MENU_MIN_W)))
+            .on_open_change(move |e: &nsh_ui::ContextMenuEvents| {
+                if let nsh_ui::ContextMenuEvents::OpenChange(true, _) = e
+                    && !model().layers.iter().any(|l| l.id == id && l.active)
+                {
+                    dispatch(Intent::SelectLayer(id));
+                }
+            })
+            .trigger(layer_row(row))
+            .children(menu_rows(layer_menu_entries()));
+        return view().flex_1().min_w(px(0.0)).flex_col().child(menu).into_element();
+    }
+    if let Some((layer, effect)) = key.strip_prefix('E').and_then(|k| k.split_once(':'))
+        && let Some(row) = find(layer)
+        && let Some(info) = row.effects.iter().find(|e| e.id.0.to_string() == effect)
+    {
+        return view().flex_1().min_w(px(0.0)).flex_col().child(effect_row(row.id, info.clone(), row.group)).into_element();
+    }
+    view().into_element()
 }
 
-pub(super) fn tree_row(node: ReadSignal<TreeNode>, _index: ReadSignal<usize>) -> AnyElement {
-    match node.get_untracked().kind {
-        NodeKind::Layer => layer_row(node).into_element(),
-        NodeKind::Effect(_) => effect_row(node).into_element(),
-        NodeKind::Controls(effect) => effect_controls(node, effect).into_element(),
+thread_local! {
+    /// 剛被 `Tree` 選到的列。按收合箭頭時 `Tree` 先報選取、再報展開,後者把它清掉:箭頭不改作用中圖層。
+    static ROW_PICKED: std::cell::RefCell<Option<SharedString>> = const { std::cell::RefCell::new(None) };
+}
+
+/// 輔助工具啟動一列(指標按下由列內容處理):圖層列成為作用中。
+fn pick_row() {
+    let Some(key) = ROW_PICKED.take() else { return };
+    if let Some(l) = key.strip_prefix('L').and_then(|id| model().layers.into_iter().find(|l| l.id.0.to_string() == id && !l.active)) {
+        dispatch(Intent::SelectLayer(l.id));
     }
+}
+
+pub(super) fn layer_tree() -> impl IntoElement {
+    use gimp_engine::Engine;
+    let items = move || {
+        if no_document() {
+            return Vec::new();
+        }
+        let procedures = session().engine().procedures();
+        layer_items(&model().layers, &|name| procedures.iter().find(|p| p.name == name).map_or_else(|| name.to_owned(), |p| p.label.clone()))
+    };
+    let folds = |l: &LayerRow| l.group || !l.effects.is_empty();
+    nsh_ui::tree()
+        .size(nsh_ui::Size::Sm)
+        .app_class(Some("flex-1 min-h-11".into()))
+        // 列高跟著內容(圖層列高、展開的濾鏡設定)。
+        .item_class(Some("h-auto".into()))
+        .accessibility_label(tr("Layers"))
+        .items(items)
+        .expanded(move || {
+            let collapsed = global::<Collapsed>().get().0;
+            Some(model().layers.iter().filter(|l| folds(l) && !collapsed.contains(&l.id.0)).map(|l| SharedString::from(format!("L{}", l.id.0))).collect())
+        })
+        .on_expanded_change(move |open: &Vec<SharedString>| {
+            ROW_PICKED.take();
+            let closed = model().layers.iter().filter(|l| folds(l) && !open.iter().any(|k| **k == *format!("L{}", l.id.0))).map(|l| l.id.0).collect();
+            global::<Collapsed>().set(Collapsed(closed));
+        })
+        // 底色跟著作用中圖層。
+        .selected(|| active_layer().map(|l| SharedString::from(format!("L{}", l.id.0))))
+        .on_selected_change(|key: &SharedString| {
+            ROW_PICKED.set(Some(key.clone()));
+            spawn_detached(async { pick_row() });
+        })
+        .render_item(|entry: &nsh_ui::TreeEntry| nsh_core::element::reactive::untracked(|| tree_content(&entry.id)))
 }
 
 pub(super) fn layer_row_h() -> f32 {
     (thumb_size() + 12.0).max(LAYER_ROW_H)
 }
 
-pub(super) fn tree_guides(guides: &[Guide], height: f32) -> impl IntoElement {
-    let mut out = view().flex_row().flex_none();
-    for &g in guides {
-        let mut column = view().relative().w(px(TREE_INDENT)).h(px(height)).flex_none();
-        let line = |h: f32| view().absolute().left(px(TREE_INDENT / 2.0)).top(px(0.0)).w(px(1.0)).h(px(h)).bg(rgb(HOVER_EDGE()));
-        if g != Guide::Blank {
-            column = column.child(line(if g == Guide::Last { height / 2.0 } else { height }));
-        }
-        if matches!(g, Guide::Tee | Guide::Last) {
-            column = column.child(view().absolute().left(px(TREE_INDENT / 2.0)).top(px(height / 2.0)).w(px(TREE_INDENT / 2.0)).h(px(1.0)).bg(rgb(HOVER_EDGE())));
-        }
-        out = out.child(column);
-    }
-    out
-}
-
-/// The eye column, fixed at the left edge whatever the depth.
+/// The eye column, fixed at the right edge whatever the depth.
 pub(super) fn eye_cell(shown: impl Fn() -> bool + Clone + 'static, height: f32, press: impl Fn(bool) + 'static) -> impl IntoElement {
     let off = shown.clone();
     view()
         .flex_row()
         .flex_none()
         .h(px(height))
+        .child(view().w(px(1.0)).h(px(height)).bg(rgb(BORDER())))
         .child(
             // A plain view: the base button does not pass the press's modifier keys on.
             view()
@@ -711,43 +675,14 @@ pub(super) fn eye_cell(shown: impl Fn() -> bool + Clone + 'static, height: f32, 
                 .child(when(move || shown(), || icon("eye", 18.0)))
                 .child(when(move || !off(), || icon("eye-off", 18.0))),
         )
-        .child(view().w(px(1.0)).h(px(height)).bg(rgb(BORDER())))
-}
-
-pub(super) fn fold_button(id: u64, group: bool) -> impl IntoElement {
-    let label = if group { "Expand or collapse the layer group" } else { "Expand or collapse the filters" };
-    let folded = move || global::<Collapsed>().get().0.contains(&id);
-    button()
-        .accessibility_label(tr(label))
-        .tooltip(hint(move || label.into()))
-        .flex_row()
-        .flex_none()
-        .items_center()
-        .justify_center()
-        .w(px(TREE_INDENT))
-        .h(px(PANEL_H))
-        .text_color(rgb(TEXT()))
-        .on_press(move || {
-            let mut c = global::<Collapsed>().get().0;
-            match c.iter().position(|&x| x == id) {
-                Some(i) => {
-                    c.remove(i);
-                }
-                None => c.push(id),
-            }
-            global::<Collapsed>().set(Collapsed(c));
-        })
-        .child(when(folded, || icon("chevron-right", 14.0)))
-        .child(when(move || !folded(), || icon("chevron", 14.0)))
 }
 
 /// A non-destructive filter under its layer: eye, name (press for mode, opacity and order), edit, delete.
-pub(super) fn effect_row(node: ReadSignal<TreeNode>) -> impl IntoElement {
+pub(super) fn effect_row(layer: gimp_engine::LayerId, effect: gimp_engine::EffectInfo, group: bool) -> impl IntoElement {
     use gimp_engine::Engine;
-    let TreeNode { layer, guides, kind, .. } = node.get_untracked();
-    let NodeKind::Effect(effect) = kind else { unreachable!("an effect row") };
-    let (layer, id) = (layer.id, effect.id);
-    let enabled = move || matches!(node.get().kind, NodeKind::Effect(e) if e.enabled);
+    let id = effect.id;
+    let now = nsh_core::element::reactive::computed(move || model().layers.into_iter().find(|l| l.id == layer).and_then(|l| l.effects.into_iter().find(|e| e.id == id)));
+    let enabled = move || now.get().is_some_and(|e| e.enabled);
     let procedure = effect.procedure.to_string();
     let (editable, proc): (bool, Rc<str>) = (editable_effect(&procedure), Rc::from(&*procedure));
     let label = session().engine().procedures().into_iter().find(|p| p.name == procedure).map_or(procedure, |p| p.label);
@@ -769,12 +704,8 @@ pub(super) fn effect_row(node: ReadSignal<TreeNode>) -> impl IntoElement {
     let mut row = view()
         .flex_row()
         .items_center()
+        .w_full()
         .h(px(PANEL_H))
-        .child(eye_cell(enabled, PANEL_H, move |_| {
-            dispatch(Intent::ShowEffect(layer, id, !enabled()));
-        }))
-        .child(view().w(px(4.0)).flex_none())
-        .child(tree_guides(&guides, PANEL_H))
         .child(view().flex_none().px(px(PANEL_TIGHT)).child(raw_text(|| "fx".to_owned()).italic().text_color(rgb(MUTED()))))
         .child(
             button()
@@ -798,20 +729,24 @@ pub(super) fn effect_row(node: ReadSignal<TreeNode>) -> impl IntoElement {
     if editable {
         row = row.child(small("Edit filter", "pencil", Box::new(move || edit_effect(layer, id, &proc))));
     }
-    row.child(small("Delete filter", "trash", Box::new(move || dispatch(Intent::RemoveEffect(layer, id)))))
-        .child(view().w(px(PANEL_TIGHT)).flex_none())
+    let row = row.child(small("Delete filter", "trash", Box::new(move || dispatch(Intent::RemoveEffect(layer, id))))).child(eye_cell(enabled, PANEL_H, move |_| {
+        dispatch(Intent::ShowEffect(layer, id, !enabled()));
+    }));
+    view()
+        .on_press(|_: &nsh_core::PressEvent| {})
+        .flex_col()
+        .w_full()
+        .child(row)
+        .child(when(move || global::<PickedEffect>().get().0 == Some((layer.0, id)), move || effect_controls(layer, group, id)))
 }
 
 /// Order, mode, opacity and merging, under the picked filter.
-pub(super) fn effect_controls(node: ReadSignal<TreeNode>, effect: gimp_engine::EffectId) -> impl IntoElement {
-    let TreeNode { layer, .. } = node.get_untracked();
-    let (layer, group) = (layer.id, layer.group);
+pub(super) fn effect_controls(layer: gimp_engine::LayerId, group: bool, effect: gimp_engine::EffectId) -> impl IntoElement {
     view()
         .flex_col()
         .gap(px(PANEL_TIGHT))
         .py(px(PANEL_TIGHT))
-        .pl(px(PANEL_H + 4.0 + TREE_INDENT))
-        .pr(px(PANEL_PAD))
+        .px(px(PANEL_PAD))
         .child(effect_blend(layer, effect))
         .child(view().flex_row().justify_end().child(if group {
             view().into_element()
@@ -827,42 +762,34 @@ pub(super) fn effect_blend(layer: gimp_engine::LayerId, effect: gimp_engine::Eff
     };
     let modes = move || std::iter::once((None, "Replace")).chain(gimp_engine::BlendMode::LIST.into_iter().map(|(m, n)| (Some(m), n)));
     let entries = modes().map(|(mode, name)| entry(name, move || dispatch(Intent::SetEffectBlend(layer, effect, current().0, mode)))).collect();
-    let select = native_select(
-        "Filter mode",
-        view()
-            .flex_row()
-            .items_center()
-            .justify_between()
-            .gap(px(GAP))
-            .h(px(PANEL_H))
-            .px_2()
-            .bg(rgb(BTN()))
-            .border_1()
-            .border_color(rgb(BORDER()))
-            .text_color(rgb(TEXT()))
-            // Long mode names are cut off instead of pushing the chevron out of the box.
-            .child(view().flex_1().min_w(px(0.0)).overflow_hidden().whitespace_nowrap().child(text(move || modes().find(|(m, _)| *m == current().1).map_or("Replace", |(_, n)| n).to_owned()).text_color(rgb(TEXT()))))
-            .child(icon("chevron", 16.0)),
-        entries,
-    );
-    view()
+    let mode_name = move || modes().find(|(m, _)| *m == current().1).map_or("Replace", |(_, n)| n).to_owned();
+    let select = native_select("Filter mode", SelectWidth::Fill, mode_name, entries);
+    // 兩行:一行放不下(模式下拉會只剩一個字)。
+    let order_and_mode = view()
         .flex_row()
         .items_center()
         .gap(px(GAP))
         // 堆疊由下往上套用,清單由上往下顯示:「上移」= 往後套用。
         .child(flat_button("chevron-up", "Move filter up", || true, move || move_effect(layer, effect, 1)))
         .child(flat_button("chevron", "Move filter down", || true, move || move_effect(layer, effect, -1)))
-        .child(view().flex_1().min_w(px(0.0)).flex_col().child(select))
+        .child(view().flex_1().min_w(px(0.0)).flex_col().child(select));
+    let opacity = view()
+        .flex_row()
+        .items_center()
+        .justify_end()
+        .gap(px(GAP))
+        .child(text(|| "Opacity").text_color(rgb(MUTED())))
         .child(named_number_field_h(
-        None,
-        FIELD_S,
-        PANEL_H,
-        move || Some((current().0 as f64 * 100.0).round()),
-        Some(0.0),
-        Some(100.0),
-        move |v| dispatch(Intent::SetEffectBlend(layer, effect, (v / 100.0) as f32, current().1)),
-    ))
-    .child(text(|| "%").text_color(rgb(MUTED())))
+            None,
+            FIELD_S,
+            PANEL_H,
+            move || Some((current().0 as f64 * 100.0).round()),
+            Some(0.0),
+            Some(100.0),
+            move |v| dispatch(Intent::SetEffectBlend(layer, effect, (v / 100.0) as f32, current().1)),
+        ))
+        .child(text(|| "%").text_color(rgb(MUTED())));
+    view().flex_col().gap(px(GAP)).child(order_and_mode).child(opacity)
 }
 
 /// Every layer mode. "Pass through" only works on a layer group (the engine refuses it for anything else).
@@ -906,23 +833,16 @@ pub(super) fn layers_panel() -> impl IntoElement {
                 .collect(),
         )])
         .collect();
+    // 有 Legacy 子選單,`select` 做不到,所以是按鈕開選單。
     let blend = native_dropdown(
-        button()
+        nsh_ui::button()
+            .variant(nsh_ui::ButtonVariant::Outline)
+            .size(nsh_ui::Size::Sm)
+            .icon_end(nsh_ui::IconName::ChevronDown)
             .accessibility_label("Layer mode")
-            .flex_row()
-            .items_center()
-            .justify_between()
-            .gap(px(GAP))
-            .w_full()
-            .h(px(PANEL_H))
-            .px_2()
-            .bg(rgb(BTN()))
-            .border_1()
-            .border_color(rgb(BORDER()))
-            .text_color(rgb(TEXT()))
+            .app_class(Some("w-full justify-between".into()))
             // "… (legacy)" names are longer than the box.
-            .child(view().flex_1().min_w(px(0.0)).overflow_hidden().whitespace_nowrap().child(text(move || blend_name()).text_color(rgb(TEXT()))))
-            .child(icon("chevron", 16.0)),
+            .child(view().flex_1().min_w(px(0.0)).overflow_hidden().whitespace_nowrap().child(text(move || blend_name()))),
         entries,
     );
     let opacity = view()
@@ -944,7 +864,7 @@ pub(super) fn layers_panel() -> impl IntoElement {
         .min_h(px(0.0))
         .child(view().flex_row().flex_wrap().items_center().gap(px(PANEL_GAP)).px(px(PANEL_PAD)).py(px(PANEL_GAP)).border_b_1().border_color(rgb(BORDER())).child(view().flex_1().min_w(px(BLEND_MIN_W)).flex_col().child(blend)).child(opacity))
         // One layer row stays visible however little room the panel has.
-        .child(scroll().flex_1().min_h(px(LAYER_ROW_MIN)).child(each(move || if no_document() { Vec::new() } else { tree_nodes() }, tree_key, tree_row)))
+        .child(layer_tree())
         .child(
             view()
                 .flex_row()

@@ -118,19 +118,24 @@ pub(super) fn quick_align() -> impl IntoElement {
 }
 
 pub(super) fn quick_font() -> impl IntoElement {
-    let entries = session()
-        .fonts()
-        .map(<[String]>::to_vec)
-        .unwrap_or_default()
-        .into_iter()
-        .map(|name| {
-            entry(name.clone().as_str(), move || {
-                dispatch(Intent::SelectFont(name.clone()));
+    // 字型清單在背景載入:跟著 model 重取。
+    let items = move || {
+        model();
+        session().fonts().map(<[String]>::to_vec).unwrap_or_default().into_iter().map(|name| nsh_ui::SelectItem::new(name.clone(), name)).collect::<Vec<_>>()
+    };
+    // 字型清單很長:用可打字搜尋的 `combobox`。
+    nsh_ui::combobox()
+        .size(nsh_ui::Size::Sm)
+        .app_class(Some("w-[160px]".into()))
+        .accessibility_label(tr("Text font"))
+        .items(items)
+        .value(|| Some(vec![SharedString::from(model().font)]))
+        .on_change(|v: &Vec<SharedString>| {
+            if let Some(name) = v.first() {
+                dispatch(Intent::SelectFont(name.to_string()));
                 focus_text_field(None);
-            })
+            }
         })
-        .collect();
-    native_select("Text font", select_trigger(160.0, || model().font).h(px(PANEL_H)), entries)
 }
 
 pub(super) fn text_style_row() -> impl IntoElement {
@@ -499,31 +504,18 @@ pub(super) fn is_user_name((label, value): &(String, String)) -> bool {
 
 /// The panel of the active tool: Color and Settings tabs for a tool that paints, else just its settings.
 pub(super) fn tool_panel(labels: Rc<HashMap<String, String>>) -> impl IntoElement {
-    // NSH's `tabs` / `tab`: the selected state and the arrow keys are the component's; the underline slides like the
-    // document tabs'.
-    let tab = |label: &'static str, settings: bool| {
-        let on = move || global::<ShowSettings>().get().0 == settings;
-        nsh_base::tab()
-            .selected(on)
-            .flex_1()
-            .h(px(FIELD_H))
-            .flex_row()
-            .items_center()
-            .justify_center()
-            .hover(|s| s.bg(rgb(HOVER())))
-            .active(|s| s.bg(rgb(PRESSED())))
-            .focus_visible(|s| s.bg(rgb(HOVER())))
-            .on_press(move |_: &()| global::<ShowSettings>().set(ShowSettings(settings)))
-            .child(text(move || label).text_color(move || rgb(if on() { TEXT() } else { MUTED() })))
-    };
     let tabs = move || {
-        nsh_base::tabs()
-            .orientation(Axis::Horizontal)
-            .accessibility_label("Tool panel")
-            .flex_row()
-            .indicator_style(|s| s.bottom_0().h(px(UNDERLINE)).bg(rgb(BTN_ON())))
-            .child(tab("Color", false))
-            .child(tab("Settings", true))
+        nsh_ui::tabs()
+            .value(|| Some(SharedString::from(if global::<ShowSettings>().get().0 { "settings" } else { "color" })))
+            .on_change(|v: &SharedString| global::<ShowSettings>().set(ShowSettings(&**v == "settings")))
+            .child(
+                nsh_ui::tabs_list()
+                    .variant(nsh_ui::TabsVariant::Line)
+                    .accessibility_label(tr("Tool panel"))
+                    .app_class(Some("w-full".into()))
+                    .child(nsh_ui::tabs_trigger().value("color").app_class(Some("flex-1".into())).child(text(|| "Color")))
+                    .child(nsh_ui::tabs_trigger().value("settings").app_class(Some("flex-1".into())).child(text(|| "Settings"))),
+            )
     };
     let settings_shown = || !uses_color() || global::<ShowSettings>().get().0;
     view()

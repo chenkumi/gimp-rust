@@ -520,13 +520,10 @@ pub(super) fn gradient_tools() -> impl IntoElement {
             .items_center()
             .gap(px(PANEL_GAP))
             .child(
-                panel::field_look(nsh_core::element::input()
-                    .label("Gradient name")
-                    .value(|| app_core::i18n::tr(&model().gradient).into_owned())
-                    .on_change(|t: &str| global::<GradientName>().set(GradientName(t.to_owned())))
-                    .on_focus(|| global::<ChooserOpen>().set(ChooserOpen(true)))
-                    .on_blur(|| global::<ChooserOpen>().set(ChooserOpen(false))))
-                    .flex_1(),
+                view().flex_1().min_w(px(0.0)).child(kit::field("Gradient name")
+                    .size(nsh_ui::Size::Sm)
+                    .value(|| Some(SharedString::from(app_core::i18n::tr(&model().gradient).into_owned())))
+                    .on_change(|t: &String| global::<GradientName>().set(GradientName(t.clone())))),
             )
             .child(flat_button("pencil", "Rename", || true, || {
                 let GradientName(name) = global::<GradientName>().get();
@@ -773,11 +770,10 @@ pub(super) fn palettes_section() -> impl IntoElement {
                     .items_center()
                     .gap(px(PANEL_GAP))
                     .child(
-                        panel::field_look(nsh_core::element::input()
-                            .label("Palette name")
-                            .value(|| app_core::i18n::tr(&model().palette).into_owned())
-                            .on_change(|t: &str| global::<PaletteName>().set(PaletteName(t.to_owned())))
-                            .flex_1()),
+                        view().flex_1().min_w(px(0.0)).child(kit::field("Palette name")
+                            .size(nsh_ui::Size::Sm)
+                            .value(|| Some(SharedString::from(app_core::i18n::tr(&model().palette).into_owned())))
+                            .on_change(|t: &String| global::<PaletteName>().set(PaletteName(t.clone())))),
                     )
                     .child(flat_button("pencil", "Rename", || true, || {
                         let PaletteName(name) = global::<PaletteName>().get();
@@ -793,17 +789,14 @@ pub(super) fn palettes_section() -> impl IntoElement {
                     .items_center()
                     .gap(px(PANEL_GAP))
                     .child(
-                        panel::field_look(nsh_core::element::input()
-                            .label("Color name")
+                        view().flex_1().min_w(px(0.0)).child(kit::field("Color name")
+                            .size(nsh_ui::Size::Sm)
                             .placeholder(tr("Color name"))
                             .value(|| {
                                 let _ = model().palette_serial;
-                                app_core::resources::palette(&model().palette).and_then(|p| Some(p.colors.get(model().palette_color?)?.name.clone())).unwrap_or_default()
+                                Some(SharedString::from(app_core::resources::palette(&model().palette).and_then(|p| Some(p.colors.get(model().palette_color?)?.name.clone())).unwrap_or_default()))
                             })
-                            .on_submit(|t: &str| dispatch(Intent::RenamePaletteColor(t.to_owned())))
-                            .on_focus(|| global::<ChooserOpen>().set(ChooserOpen(true)))
-                            .on_blur(|| global::<ChooserOpen>().set(ChooserOpen(false)))
-                            .flex_1()),
+                            .on_submit(|t: &String| dispatch(Intent::RenamePaletteColor(t.clone())))),
                     )
                     .child(text(|| "Columns").text_color(rgb(MUTED())))
                     .child(named_number_field_h(
@@ -883,12 +876,10 @@ pub(super) fn patterns_section() -> impl IntoElement {
             view()
                 .flex_col()
                 .child(panel::dock_body()
-                    .child(panel::field_look(nsh_core::element::input()
-                        .label("Pattern name")
-                        .value(|| model().pattern)
-                        .on_submit(|t: &str| dispatch(Intent::RenamePattern(t.to_owned())))
-                        .on_focus(|| global::<ChooserOpen>().set(ChooserOpen(true)))
-                        .on_blur(|| global::<ChooserOpen>().set(ChooserOpen(false)))))
+                    .child(kit::field("Pattern name")
+                        .size(nsh_ui::Size::Sm)
+                        .value(|| Some(SharedString::from(model().pattern)))
+                        .on_submit(|t: &String| dispatch(Intent::RenamePattern(t.clone()))))
                     .child(view().flex_row().flex_wrap().gap(px(PANEL_TIGHT)).child(each(names, |n: &String| n.clone(), tile))))
                 .child(panel::dock_bar()
                     .child(flat_button("duplicate", "Duplicate", || true, || dispatch(Intent::DuplicatePattern)))
@@ -1686,23 +1677,15 @@ pub(super) fn channel_row(item: ReadSignal<app_core::ChannelRow>, _index: ReadSi
                 .child(when(move || !item.get().visible, move || icon("eye-off", 16.0))),
         )
         .child(
-            nsh_core::element::input()
-                .value(move || item.get().name)
+            view().flex_1().min_w(px(0.0)).child(kit::field("Channel name")
+                .size(nsh_ui::Size::Sm)
+                .value(move || Some(SharedString::from(item.get().name)))
                 .placeholder(tr("Channel name"))
-                .on_submit(move |name: &str| dispatch(Intent::RenameChannel(id, name.to_owned())))
+                .on_submit(move |name: &String| dispatch(Intent::RenameChannel(id, name.clone())))
                 .on_focus(move || {
                     global::<ChooserOpen>().set(ChooserOpen(true));
                     dispatch(Intent::SelectChannel(Some(id)));
-                })
-                .on_blur(|| global::<ChooserOpen>().set(ChooserOpen(false)))
-                .flex_1()
-                .h(px(PANEL_H))
-                .px_2()
-                .rounded(px(RADIUS))
-                .bg(rgb(BTN()))
-                .border_1()
-                .border_color(rgb(BORDER()))
-                .text_color(rgb(TEXT())),
+                })),
         )
         .child(native_dropdown(
             button().accessibility_label("Channel menu").tooltip(hint(|| "Channel menu".into())).w(px(HIT)).h(px(PANEL_H)).flex_row().items_center().justify_center().bg(rgb(BTN())).child(icon("chevron", 16.0)),
@@ -1777,23 +1760,15 @@ pub(super) fn path_row(item: ReadSignal<app_core::PathRow>, _index: ReadSignal<u
                 .child(when(move || !item.get().visible, move || icon("eye-off", 16.0))),
         )
         .child(
-            nsh_core::element::input()
-                .value(move || item.get().name)
+            view().flex_1().min_w(px(0.0)).child(kit::field("Path name")
+                .size(nsh_ui::Size::Sm)
+                .value(move || Some(SharedString::from(item.get().name)))
                 .placeholder(tr("Path name"))
-                .on_submit(move |name: &str| dispatch(Intent::RenamePath(id, name.to_owned())))
+                .on_submit(move |name: &String| dispatch(Intent::RenamePath(id, name.clone())))
                 .on_focus(move || {
                     global::<ChooserOpen>().set(ChooserOpen(true));
                     dispatch(Intent::SelectPath(Some(id)));
-                })
-                .on_blur(|| global::<ChooserOpen>().set(ChooserOpen(false)))
-                .flex_1()
-                .h(px(PANEL_H))
-                .px_2()
-                .rounded(px(RADIUS))
-                .bg(rgb(BTN()))
-                .border_1()
-                .border_color(rgb(BORDER()))
-                .text_color(rgb(TEXT())),
+                })),
         )
         .child(native_dropdown(
             button().accessibility_label("Path menu").tooltip(hint(|| "Path menu".into())).w(px(HIT)).h(px(PANEL_H)).flex_row().items_center().justify_center().bg(rgb(BTN())).child(icon("chevron", 16.0)),

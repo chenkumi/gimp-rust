@@ -6,6 +6,13 @@ use nsh_core::{Size, prelude::*};
 use nsh_engine::EngineConfig;
 use nsh_testing::Headless;
 
+/// 群組列最左邊的收合箭頭(`Tree` 畫的,沒有自己的名稱)。
+fn chevron(app: &mut Headless) {
+    let row = "role:treeitem[Layer Group 1]";
+    let height = app.screen().layout(row).unwrap().unwrap().bounds.size.height.0;
+    app.press_at(row, nsh_core::geometry::Point { x: px(14.0), y: px(height / 2.0) }).unwrap();
+}
+
 #[test]
 fn a_layer_group_holds_new_layers_and_collapses_in_the_panel() {
     let config = EngineConfig { viewport: Size::new(px(1280.0), px(800.0)), ..EngineConfig::new(nsh_testing::windowed_root::<nsh_canvas::App>()) };
@@ -31,9 +38,9 @@ fn a_layer_group_holds_new_layers_and_collapses_in_the_panel() {
     assert_eq!(rows, vec![("Layer Group 1".into(), 0), ("Layer 3".into(), 1), ("Background".into(), 0)]);
 
     // 收合:子層從面板消失,再展開又回來。
-    app.press("label:Expand or collapse the layer group").unwrap();
+    chevron(&mut app);
     app.wait_for_gone("Layer 3", gone).unwrap();
     app.wait_for("Background").unwrap();
-    app.press("label:Expand or collapse the layer group").unwrap();
+    chevron(&mut app);
     app.wait_for("Layer 3").unwrap();
 }

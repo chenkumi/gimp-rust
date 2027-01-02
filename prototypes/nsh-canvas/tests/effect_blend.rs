@@ -6,7 +6,7 @@ use nsh_testing::Headless;
 
 #[test]
 fn filter_row_has_mode_and_opacity() {
-    let config = EngineConfig { viewport: Size::new(px(1280.0), px(800.0)), ..EngineConfig::new(nsh_testing::windowed_root::<nsh_canvas::App>()) };
+    let config = EngineConfig { viewport: Size::new(px(1280.0), px(1600.0)), ..EngineConfig::new(nsh_testing::windowed_root::<nsh_canvas::App>()) };
     let mut app = Headless::start(config).unwrap();
     app.first_render().unwrap();
     app.press("File").unwrap();
@@ -22,7 +22,7 @@ fn filter_row_has_mode_and_opacity() {
     // 模式與不透明度在點了濾鏡列之後才展開。
     // 背景工作的進度也顯示濾鏡名稱,所以要等可按的圖層列出現。
     app.wait_for("role:button[Convolution Matrix]").unwrap();
-    app.press("Convolution Matrix").unwrap();
+    app.press("role:button[Convolution Matrix]").unwrap();
     app.wait_for("Merge filters").unwrap();
     app.wait_for("Replace").unwrap();
 }

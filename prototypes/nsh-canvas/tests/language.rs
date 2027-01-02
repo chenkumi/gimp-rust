@@ -19,6 +19,6 @@ fn menus_and_dialogs_show_in_traditional_chinese() {
     app.wait_for("背景").unwrap();
     app.press("說明").unwrap();
     app.press("搜尋並執行命令…").unwrap();
-    app.type_text("id:Command", "向下合併").unwrap();
+    app.type_text("label:指令", "向下合併").unwrap();
     app.wait_for("圖層 \u{203a} 向下合併").unwrap();
 }

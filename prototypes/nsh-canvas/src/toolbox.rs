@@ -291,17 +291,3 @@ pub(super) struct Folded(pub(super) u32);
 #[derive(Clone, Default, PartialEq)]
 pub(super) struct Collapsed(pub(super) Vec<u64>);
 
-/// The layer rows the panel lists: all rows except those inside a collapsed group.
-pub(super) fn visible_layer_rows() -> Vec<LayerRow> {
-    let collapsed = global::<Collapsed>().get().0;
-    let mut hide_below: Option<u32> = None;
-    let mut out = Vec::new();
-    for row in model().layers {
-        if hide_below.is_some_and(|d| row.depth > d) {
-            continue;
-        }
-        hide_below = if row.group && collapsed.contains(&row.id.0) { Some(row.depth) } else { None };
-        out.push(row);
-    }
-    out
-}

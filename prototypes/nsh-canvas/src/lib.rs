@@ -46,6 +46,7 @@ mod filter_menus;
 mod menus;
 mod options;
 mod kit;
+use kit::size_field;
 pub use drafts::*;
 use chrome::*;
 use toolbox::*;
@@ -93,7 +94,7 @@ use app_core::tool::builtin::{align_tool, bucket_fill, cage_tool, clone_tool, co
 use app_core::tool::{ToolId, ViewAction};
 use app_core::{DropPlace, Intent, LayerLock, LayerRow, Model, Scenario, Session, StabilizerKind, Tab, Viewport, Workspace, image_size_from_env};
 use icons::icon;
-use nsh_base::{ColorChannel, ColorPickerEvent, ColorSpace, SliderValue, button, color_area, color_field, color_picker as color_picker_widget, color_slider, number_input, popover, slider};
+use nsh_base::{ColorChannel, ColorPickerEvent, ColorSpace, button, color_area, color_field, color_picker as color_picker_widget, color_slider};
 use theme::*;
 use ui::*;
 // 兩個 glob(NSH 的 prelude 與 `ui`)都有 `text`,指定用會翻譯的那個。
@@ -420,6 +421,7 @@ pub fn App() -> impl IntoElement {
     collect_messages();
     // NSH's own parts (menus, pop-ups) follow the app's theme (light by default, `CANVAS_THEME=dark`, see `theme::is_light`).
     apply_color_scheme();
+    kit::apply_tokens();
     load_extra_folders();
     apply_preferences();
     seed_dialog_drafts();
@@ -828,11 +830,10 @@ pub fn App() -> impl IntoElement {
                         .child(scroll().w(|| px(rail_width())).h_full().bg(rgb(PANEL())).child(view().child(each(|| vec![(global::<ToolboxRev>().get().0, two_columns())], |r| *r, move |_: ReadSignal<(u64, bool)>, _: ReadSignal<usize>| rail())))).child(view().w(px(1.0)).bg(rgb(BORDER()))) } }))
                     // The right-hand column is NSH's `resizable`: its handle is the hairline and is dragged to widen it.
                     .child(
-                        nsh_base::h_resizable()
+                        nsh_ui::resizable_panel_group()
                             .handle_accessibility_label("Side column width")
-                            .flex_1()
-                            .handle_style(|s| s.bg(rgb(BORDER())))
-                            .child(nsh_base::resizable_panel().child(
+                            .app_class(Some("flex-1".into()))
+                            .child(nsh_ui::resizable_panel().child(
                                 view()
                                     .size_full()
                                     .flex_col()
@@ -845,9 +846,10 @@ pub fn App() -> impl IntoElement {
                             .child(when(
                                 || docks_shown() && { let c = global::<Chrome>().get(); c.tool_options || c.layers || c.histogram || c.undo_history || c.navigation || c.images || c.pointer || c.sample_points || c.selection_editor || c.colormap || c.brushes || c.channels || c.paths || c.gradients || c.palettes || c.patterns || c.fonts || c.presets || c.dynamics || c.mypaint_brushes || c.document_history || c.buffers || c.templates || c.error_console || c.dashboard || c.device_status },
                                 move || {
-                                    nsh_base::resizable_panel()
-                                        .size(px(global::<SideWidth>().get_untracked().0))
-                                        .size_range(px(SIDE_MIN_W)..px(SIDE_MAX_W))
+                                    nsh_ui::resizable_panel()
+                                        .preferred_size(Some(px(global::<SideWidth>().get_untracked().0)))
+                                        .min_size(px(SIDE_MIN_W))
+                                        .max_size(Some(px(SIDE_MAX_W)))
                                         .on_resize(|w: &Points| {
                                             SIDE_WIDTH_SEEN.store(w.0.to_bits(), std::sync::atomic::Ordering::Relaxed);
                                             global::<SideWidth>().set(SideWidth(w.0))

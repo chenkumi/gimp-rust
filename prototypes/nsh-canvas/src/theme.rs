@@ -202,7 +202,6 @@ pub const BLEND_MIN_W: f32 = 96.0;
 /// 標題欄寬:中文 / 英文介面。
 pub const PANEL_LABEL_W: f32 = 44.0;
 pub const PANEL_LABEL_W_LATIN: f32 = 64.0;
-pub const STEP_W: f32 = 22.0;
 /// 數值框寬,單位畫在框內。
 pub const PANEL_NUM_W: f32 = 60.0;
 /// 核取方塊兩欄時每格的最小寬度。
@@ -222,7 +221,6 @@ pub const CTL_PX: f32 = 10.0;
 pub const CTL_PY: f32 = 4.0;
 /// 選單項目的內距。
 pub const MENU_ITEM_PX: f32 = 12.0;
-pub const MENU_ITEM_PY: f32 = 6.0;
 
 /// 分頁選中時底線的粗細。
 pub const UNDERLINE: f32 = 2.0;
@@ -233,7 +231,8 @@ pub const MOTION_FAST: f32 = 120.0;
 /// 「符合視窗」時影像四周的留邊。
 pub const FIT_MARGIN: f32 = 16.0;
 pub const LAYER_ROW_H: f32 = 44.0;
-pub const TREE_INDENT: f32 = 16.0;
 /// 圖層與遮罩縮圖、工具與圖層面板之間的分隔條高。
 pub const THUMB: f32 = 32.0;
 pub const SPLIT_H: f32 = 9.0;
+/// 下拉與右鍵選單的最小寬度。
+pub const MENU_MIN_W: f32 = 200.0;

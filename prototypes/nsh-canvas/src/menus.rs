@@ -562,12 +562,10 @@ pub(super) fn status_bar() -> impl IntoElement {
                     .items_center()
                     .gap(px(GAP))
                     .child(
-                        nsh_base::progress()
+                        nsh_ui::progress()
                             .accessibility_label("Opening")
                             .indeterminate(|| true)
-                            .w(px(120.0))
-                            .track_style(|s| s.h(px(4.0)).bg(rgb(BTN())))
-                            .indicator_style(|s| s.h(px(4.0)).bg(rgb(BTN_ON()))),
+                            .app_class(Some("w-[120px]".into())),
                     )
                     .child(chip(|| "Cancel".into(), || false, || {
                         let l = global::<Loading>().get_untracked();
@@ -578,13 +576,11 @@ pub(super) fn status_bar() -> impl IntoElement {
         .child(when(
             move || model().task.is_some(),
             || {
-                nsh_base::progress()
+                nsh_ui::progress()
                     .accessibility_label("Background task")
                     .value(|| model().task.map_or(0.0, |t| t.fraction.max(0.0) * 100.0))
                     .indeterminate(|| model().task.is_some_and(|t| t.fraction < 0.0))
-                    .w(px(120.0))
-                    .track_style(|s| s.h(px(4.0)).bg(rgb(BTN())))
-                    .indicator_style(|s| s.h(px(4.0)).bg(rgb(BTN_ON())))
+                    .app_class(Some("w-[120px]".into()))
             },
         ))
         .child(when(move || model().task.is_some(), || chip(|| "Cancel".into(), || false, || dispatch(Intent::CancelTask))))

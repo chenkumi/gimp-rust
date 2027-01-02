@@ -84,17 +84,17 @@ pub(super) fn new_dialog() -> impl IntoElement {
         (unit.from_pixels(px_, res) * k).round() / k
     };
     let per_inch = move |y: bool| move || { let d = draft(); let res = if y { d.yres } else { d.xres }; d.unit.from_pixels(res, res) };
-    let width = kit::size("Width", per_inch(false), move || { let d = draft(); Some(shown(d.w, d.xres, d.unit)) }, 0.0, 524_288.0, move |v| {
+    let width = size_field("Width", per_inch(false), move || { let d = draft(); Some(shown(d.w, d.xres, d.unit)) }, 0.0, 524_288.0, move |v| {
         edit_new(|d| d.w = d.unit.to_pixels(v, d.xres).round().clamp(1.0, 524_288.0));
     });
-    let height = kit::size("Height", per_inch(true), move || { let d = draft(); Some(shown(d.h, d.yres, d.unit)) }, 0.0, 524_288.0, move |v| {
+    let height = size_field("Height", per_inch(true), move || { let d = draft(); Some(shown(d.h, d.yres, d.unit)) }, 0.0, 524_288.0, move |v| {
         edit_new(|d| d.h = d.unit.to_pixels(v, d.yres).round().clamp(1.0, 524_288.0));
     });
     let units = gimp_engine::Unit::ALL
         .into_iter()
         .map(|u| entry(u.abbreviation(), move || edit_new(|d| d.unit = u)))
         .collect();
-    let unit = kit::select("Unit", FILL_W / 3.0, || draft().unit.abbreviation().to_owned(), units);
+    let unit = native_select("Unit", SelectWidth::Dialog(FILL_W / 3.0), || draft().unit.abbreviation().to_owned(), units);
     // Landscape / portrait swap the size and the resolutions (nothing to do for a square).
     let orientation = kit::segmented(
         "Orientation",
@@ -127,7 +127,7 @@ pub(super) fn new_dialog() -> impl IntoElement {
         .into_iter()
         .map(|f| entry(f.label(), move || edit_new(|d| d.fill = f)))
         .collect();
-    let fill = kit::select("Fill with", FILL_W, || draft().fill.label().to_owned(), fills);
+    let fill = native_select("Fill with", SelectWidth::Dialog(FILL_W), || draft().fill.label().to_owned(), fills);
     let advanced = view()
         .flex_col()
         .gap(px(GAP))
@@ -146,15 +146,15 @@ pub(super) fn new_dialog() -> impl IntoElement {
                 // The fields count pixels per `res_unit`; the draft keeps ppi.
                 let per_unit = |d: &NewDraft| d.res_unit.inches().unwrap_or(1.0);
                 let res = move |x: bool| {
-                    kit::number(
-                        if x { "X resolution" } else { "Y resolution" },
-                        FILL_W / 2.0,
+                    named_number_field(
+                        Some(tr(if x { "X resolution" } else { "Y resolution" }).into()),
+                        FIELD_L,
                         move || {
                             let d = draft();
                             Some(((if x { d.xres } else { d.yres }) * per_unit(&d) * 1000.0).round() / 1000.0)
                         },
-                        0.0,
-                        f64::MAX,
+                        Some(0.0),
+                        None,
                         move |v| {
                             edit_new(|d| {
                                 let ppi = (v / per_unit(d)).clamp(gimp_engine::model::MIN_RESOLUTION, gimp_engine::model::MAX_RESOLUTION);
@@ -171,17 +171,17 @@ pub(super) fn new_dialog() -> impl IntoElement {
                     .filter(|u| *u != gimp_engine::Unit::Pixel)
                     .map(|u| entry(&res_unit_name(u), move || edit_new(|d| d.res_unit = u)))
                     .collect();
-                let res_unit = kit::select("Resolution unit", 96.0, || res_unit_name(draft().res_unit), res_units);
+                let res_unit = native_select("Resolution unit", SelectWidth::Dialog(96.0), || res_unit_name(draft().res_unit), res_units);
                 let spaces = [("RGB color", false), ("Grayscale", true)].map(|(name, gray)| entry(name, move || edit_new(|d| (d.gray, d.profile) = (gray, None)))).into();
-                let space = kit::select("Color space", FILL_W, || if draft().gray { "Grayscale" } else { "RGB color" }.to_owned(), spaces);
+                let space = native_select("Color space", SelectWidth::Dialog(FILL_W), || if draft().gray { "Grayscale" } else { "RGB color" }.to_owned(), spaces);
                 let depths = [Depth::U8, Depth::U16, Depth::U32, Depth::F16, Depth::F32, Depth::F64].map(|depth| entry(depth.name(), move || edit_new(|d| {
                     d.depth = depth;
                     // GIMP: floating point images default to linear light (the gamma can still be changed).
                     d.linear = d.linear || matches!(depth, Depth::F16 | Depth::F32 | Depth::F64);
                 }))).into();
-                let depth = kit::select("Precision", FILL_W, || draft().depth.name().to_owned(), depths);
+                let depth = native_select("Precision", SelectWidth::Dialog(FILL_W), || draft().depth.name().to_owned(), depths);
                 let gammas = [("Perceptual (sRGB)", false), ("Linear light", true)].map(|(name, linear)| entry(name, move || edit_new(|d| d.linear = linear))).into();
-                let gamma = kit::select("Blending gamma", FILL_W, || if draft().linear { "Linear light" } else { "Perceptual (sRGB)" }.to_owned(), gammas);
+                let gamma = native_select("Blending gamma", SelectWidth::Dialog(FILL_W), || if draft().linear { "Linear light" } else { "Perceptual (sRGB)" }.to_owned(), gammas);
                 let profiles = vec![
                     entry("Built-in", || edit_new(|d| d.profile = None)),
                     entry("Choose a file…", || {
@@ -192,7 +192,7 @@ pub(super) fn new_dialog() -> impl IntoElement {
                         })
                     }),
                 ];
-                let profile = kit::select("Profile", FILL_W, || draft().profile.map_or_else(|| "Built-in".to_owned(), |(name, _)| name), profiles);
+                let profile = native_select("Profile", SelectWidth::Dialog(FILL_W), || draft().profile.map_or_else(|| "Built-in".to_owned(), |(name, _)| name), profiles);
                 let simulations = vec![
                     entry("None", || edit_new(|d| d.simulation = None)),
                     entry("Choose a file…", || {
@@ -202,7 +202,7 @@ pub(super) fn new_dialog() -> impl IntoElement {
                         })
                     }),
                 ];
-                let simulation = kit::select("Simulation profile", FILL_W, || draft().simulation.map_or_else(|| "None".to_owned(), |(name, _)| name), simulations);
+                let simulation = native_select("Simulation profile", SelectWidth::Dialog(FILL_W), || draft().simulation.map_or_else(|| "None".to_owned(), |(name, _)| name), simulations);
                 view()
                     .flex_col()
                     .gap(px(GAP))
@@ -215,21 +215,21 @@ pub(super) fn new_dialog() -> impl IntoElement {
                         view()
                             .flex_col()
                             .gap(px(GAP))
-                            .child(form_row("Rendering intent", kit::select("Rendering intent", FILL_W, || intent_name(draft().sim_intent).to_owned(), {
+                            .child(form_row("Rendering intent", native_select("Rendering intent", SelectWidth::Dialog(FILL_W), || intent_name(draft().sim_intent).to_owned(), {
                                 use gimp_engine::RenderingIntent as I;
                                 [I::Perceptual, I::RelativeColorimetric, I::Saturation, I::AbsoluteColorimetric]
                                     .into_iter()
                                     .map(|intent| entry(intent_name(intent), move || edit_new(|d| d.sim_intent = intent)))
                                     .collect()
                             })))
-                            .child(form_row("", kit::checkbox("Black point compensation", || draft().sim_bpc, || edit_new(|d| d.sim_bpc = !d.sim_bpc))))
+                            .child(form_row("", check_box(|| "Black point compensation".into(), || draft().sim_bpc, || edit_new(|d| d.sim_bpc = !d.sim_bpc))))
                     }))
-                    .child(form_row("Comment", kit::line("Comment", || draft().comment, |t| edit_new(|d| d.comment = t.to_owned()))))
+                    .child(form_row("Comment", comment_input("Comment", || draft().comment, |t| edit_new(|d| d.comment = t.to_owned()))))
                     .child(form_row("X resolution", view().flex_row().items_center().gap(px(GAP)).child(res(true)).child(res_unit)))
                     .child(form_row(
                         "Y resolution",
-                        view().flex_row().items_center().gap(px(GAP)).child(res(false)).child(kit::checkbox(
-                            "Link",
+                        view().flex_row().items_center().gap(px(GAP)).child(res(false)).child(check_box(
+                            || "Link".into(),
                             || draft().linked,
                             || edit_new(|d| {
                                 d.linked = !d.linked;
@@ -246,7 +246,7 @@ pub(super) fn new_dialog() -> impl IntoElement {
         .child(closable_heading(|| if global::<TemplateEdit>().get().0.is_some() { "Edit Template" } else { "Create a New Image" }.into(), close_new))
         .child(when(
             || global::<TemplateEdit>().get().0.is_some(),
-            || form_row("Name", kit::line("Template name", || global::<TemplateEdit>().get().0.map_or_else(String::new, |e| e.1), |name| {
+            || form_row("Name", comment_input("Template name", || global::<TemplateEdit>().get().0.map_or_else(String::new, |e| e.1), |name| {
                 let old = global::<TemplateEdit>().get().0.map(|e| e.0);
                 global::<TemplateEdit>().set(TemplateEdit(old.map(|old| (old, name.to_owned()))));
             })),
@@ -258,7 +258,7 @@ pub(super) fn new_dialog() -> impl IntoElement {
         .child(advanced)
         .child(when(|| draft().confirm, || text(|| format!("The image needs about {}.", memory_text({ let d = draft(); d.w as u64 * d.h as u64 * d.bytes_per_pixel() }))).text_color(rgb(MUTED()))))
         .child(
-            kit::dialog_buttons(close_new, || if global::<TemplateEdit>().get().0.is_some() { "Save Template".into() } else if draft().confirm { "Create anyway".into() } else { "Create".into() }, || {
+            dialog_buttons(close_new, || if global::<TemplateEdit>().get().0.is_some() { "Save Template".into() } else if draft().confirm { "Create anyway".into() } else { "Create".into() }, || {
                 if global::<TemplateEdit>().get().0.is_some() { save_template() } else { create_new() }
             }),
         );
@@ -358,43 +358,35 @@ pub(super) fn translated_path(path: &str) -> String {
 
 pub(super) fn command_search_dialog() -> impl IntoElement {
     let close = || global::<CommandSearch>().set(CommandSearch(None));
-    let row = |item: ReadSignal<String>, _index: ReadSignal<usize>| {
-        chip(
-            move || translated_path(&item.get()),
-            || false,
-            move || {
-                let path = item.get_untracked();
-                global::<CommandSearch>().set(CommandSearch(None));
-                remember_command(&path);
-                run_action(&format!("menu:{path}"));
-            },
-        )
-    };
-    let p = panel()
-        .min_w(px(DIALOG_W))
-        .child(closable_heading(|| "Search and Run a Command".into(), close))
-        .child(view().flex_row().child(comment_input("Command", || global::<CommandSearch>().get().0.unwrap_or_default(), |t| global::<CommandSearch>().set(CommandSearch(Some(t.to_owned()))))))
-        .child(view().flex_col().gap(px(GAP)).child(each(matching_commands, |p: &String| p.clone(), row)));
+    // 比對、排序與最近用過的指令由 `matching_commands` 決定,元件不再過濾(`filterable(false)`)。
+    let list = nsh_ui::command()
+        .items(move || matching_commands().into_iter().map(|path| nsh_ui::CommandItem::new(path.clone(), translated_path(&path))).collect::<Vec<_>>())
+        .filterable(false)
+        .auto_focus(true)
+        .search_accessibility_label(tr("Command"))
+        .placeholder(tr("Search"))
+        .empty(text(|| "No matching commands."))
+        .query(|| Some(SharedString::from(global::<CommandSearch>().get().0.unwrap_or_default())))
+        .on_query_change(|q: &SharedString| global::<CommandSearch>().set(CommandSearch(Some(q.to_string()))))
+        .on_select(move |path: &SharedString| {
+            close();
+            remember_command(path);
+            run_action(&format!("menu:{path}"));
+        });
+    let p = panel().min_w(px(DIALOG_W)).child(closable_heading(|| "Search and Run a Command".into(), close)).child(list);
     overlay(|| global::<CommandSearch>().get().0.is_some(), "Search and Run a Command", close, p)
 }
 
+/// 一行文字欄,占滿剩下的寬度。
 pub(super) fn comment_input(label: &'static str, value: impl Fn() -> String + 'static, set: impl Fn(&str) + 'static) -> impl IntoElement {
-    nsh_core::element::input()
-        .test_id(label)
-        .label(label)
-        .value(value)
-        .on_change(set)
-        .flex_1()
-        .h(px(FIELD_H))
-        .px_2()
-        .bg(rgb(BTN()))
-        .border_1()
-        .border_color(rgb(BORDER()))
-        .text_color(rgb(TEXT()))
+    kit::line(label, value, set)
 }
 
 pub(super) fn form_row(label: &'static str, field: impl IntoElement + 'static) -> impl IntoElement {
-    view().flex_row().items_center().gap(px(GAP)).child(view().w(px(84.0)).child(text(move || label).text_color(rgb(MUTED())))).child(field)
+    nsh_ui::field()
+        .orientation(nsh_ui::FieldOrientation::Horizontal)
+        .child(view().w(px(84.0)).flex_none().child(nsh_ui::field_label().child(text(move || label))))
+        .child(field)
 }
 
 /// The draft after `f`; any edit takes the confirmation question back (and a changed size leaves the template).
@@ -421,22 +413,13 @@ pub(super) fn memory_text(bytes: u64) -> String {
     if unit == "B" { format!("{bytes} B") } else { format!("{v:.1} {unit}") }
 }
 
-/// A field-looking button face for a menu (same height, border and colours as the input fields).
-pub(super) fn select_trigger(width: f32, label: impl Fn() -> String + 'static) -> View {
-    view()
-        .flex_row()
-        .items_center()
-        .justify_between()
-        .gap(px(GAP))
-        .w(px(width))
-        .h(px(FIELD_H))
-        .px_2()
-        .bg(rgb(BTN()))
-        .border_1()
-        .border_color(rgb(BORDER()))
-        .text_color(rgb(TEXT()))
-        .child(text(move || label()).text_color(rgb(TEXT())))
-        .child(icon("chevron", 16.0))
+/// 開啟自製彈出視窗的按鈕,外觀同下拉。
+pub(super) fn select_trigger(width: f32, label: impl Fn() -> String + 'static) -> impl IntoElement {
+    nsh_ui::button()
+        .variant(nsh_ui::ButtonVariant::Outline)
+        .icon_end(nsh_ui::IconName::ChevronDown)
+        .app_class(Some(format!("w-[{width}px] justify-between").into()))
+        .child(text(move || label()))
 }
 
 /// The template menu in two levels: the categories on the left, the templates of the pressed category on the right.

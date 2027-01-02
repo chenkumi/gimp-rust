@@ -293,20 +293,9 @@ pub(super) fn name_dialog() -> impl IntoElement {
         .min_w(px(DIALOG_W))
         .child(closable_heading(move || title().to_owned(), close))
         .child(
-            nsh_core::element::input()
-                .label("Name")
-                .value(|| global::<NameAsk>().get().1)
-                .on_change(|t: &str| global::<NameAsk>().update(|a| a.1 = t.to_owned()))
-                .on_focus(|| global::<ChooserOpen>().set(ChooserOpen(true)))
-                .on_blur(|| global::<ChooserOpen>().set(ChooserOpen(false)))
-                .w_full()
-                .h(px(FIELD_H))
-                .px_2()
-                .rounded(px(RADIUS))
-                .bg(rgb(BTN()))
-                .border_1()
-                .border_color(rgb(BORDER()))
-                .text_color(rgb(TEXT())),
+            kit::field("Name")
+                .value(|| Some(SharedString::from(global::<NameAsk>().get().1)))
+                .on_change(|t: &String| global::<NameAsk>().update(|a| a.1 = t.clone())),
         )
         .child(
             dialog_buttons(close, || global::<NameAsk>().get().0.map_or("", Naming::verb).into(), name_given),

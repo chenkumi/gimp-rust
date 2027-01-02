@@ -572,8 +572,8 @@ pub(super) fn adjust_panel(a: Rc<DialogSpec>) -> View {
             body = body.child(blending_options(a.clone()));
         }
     }
-    let long = a.params.len() + a.extras.len() >= 10;
-    p = if long { p.child(scroll().max_h(px(DIALOG_BODY_MAX)).child(body)) } else { p.child(body) };
+    // 本體一律可捲動:按鈕列在任何控制項數目下都要留在視窗內。
+    p = p.child(scroll().max_h(px(DIALOG_BODY_MAX)).child(body));
     let merge = a.clone();
     p = p.child(merge_toggle(move || merge.preview()));
     let (reset, cancel, apply) = (a.clone(), a.clone(), a.clone());
@@ -657,25 +657,27 @@ pub(super) fn preset_row(a: Rc<DialogSpec>) -> impl IntoElement {
         app_core::filter_presets::list(proc).into_iter().map(|p| p.name).collect::<Vec<_>>()
     };
     let apply = a.clone();
+    // 清單會增減,直接用 `radio_group`(`radio_row` 的選項是固定的)。
     let list = each(names, |n: &String| n.clone(), move |item: ReadSignal<String>, _| {
-        let (spec, name) = (apply.clone(), item);
-        radio_chip(
-            move || name.get(),
-            move || global::<PresetState>().get().selected.as_deref() == Some(name.get().as_str()),
-            move || {
-                let chosen = name.get_untracked();
-                let Some(preset) = app_core::filter_presets::list(spec.proc).into_iter().find(|p| p.name == chosen) else { return };
-                let keys: Vec<_> = spec.keys().into_iter().map(|(k, _)| k).chain(["filter-opacity", "filter-mode"]).collect();
-                for (k, v) in &preset.args {
-                    if let Some(key) = keys.iter().find(|key| **key == k) {
-                        set_color_value(spec.filter, key, *v);
-                    }
-                }
-                global::<PresetState>().update(|s| s.selected = Some(chosen));
-                spec.preview();
-            },
-        )
+        let name = item;
+        nsh_ui::radio_group_item().value(name.get_untracked()).child(text(move || name.get()))
     });
+    let group = nsh_ui::radio_group()
+        .app_class(Some("flex-row flex-wrap gap-x-4 gap-y-2".into()))
+        .value(|| global::<PresetState>().get().selected.map(SharedString::from))
+        .on_change(move |chosen: &SharedString| {
+            let chosen = chosen.to_string();
+            let Some(preset) = app_core::filter_presets::list(apply.proc).into_iter().find(|p| p.name == chosen) else { return };
+            let keys: Vec<_> = apply.keys().into_iter().map(|(k, _)| k).chain(["filter-opacity", "filter-mode"]).collect();
+            for (k, v) in &preset.args {
+                if let Some(key) = keys.iter().find(|key| **key == k) {
+                    set_color_value(apply.filter, key, *v);
+                }
+            }
+            global::<PresetState>().update(|s| s.selected = Some(chosen));
+            apply.preview();
+        })
+        .child(list);
     let buttons = view()
         .flex_row()
         .flex_wrap()
@@ -689,7 +691,7 @@ pub(super) fn preset_row(a: Rc<DialogSpec>) -> impl IntoElement {
         }))
         .child(chip(|| "Import…".into(), || false, move || preset_file(proc, false)))
         .child(chip(|| "Export…".into(), || false, move || preset_file(proc, true)));
-    view().flex_col().gap(px(GAP)).child(text(|| "Presets").text_color(rgb(MUTED()))).child(radio_row().child(list)).child(buttons)
+    view().flex_col().gap(px(GAP)).child(text(|| "Presets").text_color(rgb(MUTED()))).child(group).child(buttons)
 }
 
 pub(super) fn filter_presets_changed() {
@@ -759,7 +761,7 @@ pub(super) fn blending_options(a: Rc<DialogSpec>) -> impl IntoElement {
         .flex_col()
         .gap(px(GAP))
         .child(text(|| "Blending options").text_color(rgb(MUTED())))
-        .child(native_select("Filter mode", select_trigger(FILL_W, mode_name), entries))
+        .child(native_select("Filter mode", SelectWidth::Dialog(FILL_W), mode_name, entries))
         .child(value_field_step("Filter opacity", "%", move || color_value(filter, "filter-opacity", 100.0), (0.0, 100.0), 100.0, 1.0, move |v| opacity.set("filter-opacity", v)))
         .child(check_box(|| "Clip filter to layer".into(), move || color_value(filter, "filter-clip", clip_default(proc)) != 0.0, move || {
             clip.set("filter-clip", if color_value(filter, "filter-clip", clip_default(proc)) != 0.0 { 0.0 } else { 1.0 });

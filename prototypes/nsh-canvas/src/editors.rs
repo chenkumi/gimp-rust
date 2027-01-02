@@ -222,23 +222,14 @@ fn board(which: u8, on: impl Fn(nsh_core::TouchPhase, (i32, i32), f32) + 'static
 fn text_field(label: &'static str, value: impl Fn() -> String + 'static, set: impl Fn(&str) + 'static) -> impl IntoElement {
     form_row(
         label,
-        nsh_core::element::input()
-            .label(label)
-            .value(move || {
-                let _ = global::<EditorRev>().get();
-                value()
-            })
-            .on_change(move |t: &str| set(t))
-            .on_focus(|| global::<ChooserOpen>().set(ChooserOpen(true)))
-            .on_blur(|| global::<ChooserOpen>().set(ChooserOpen(false)))
-            .w(px(280.0))
-            .h(px(FIELD_H))
-            .px_2()
-            .rounded(px(RADIUS))
-            .bg(rgb(BTN()))
-            .border_1()
-            .border_color(rgb(BORDER()))
-            .text_color(rgb(TEXT())),
+        view().w(px(280.0)).child(
+            kit::field(label)
+                .value(move || {
+                    let _ = global::<EditorRev>().get();
+                    Some(SharedString::from(value()))
+                })
+                .on_change(move |t: &String| set(t)),
+        ),
     )
 }
 
@@ -515,10 +506,7 @@ fn map_panel() -> View {
 
 pub(super) fn dialogs() -> impl IntoElement {
     let dialog = |which: u8, label: &'static str, content: Rc<dyn Fn() -> View>| {
-        when(move || global::<EditorOpen>().get().0 == which, move || {
-            let frame = view().absolute().top_0().left_0().right_0().bottom_0().flex_col().items_center().justify_center();
-            nsh_base::dialog().label(label).animation(nsh_core::ModalAnimation::None).on_cancel(close).child(frame.child(content()))
-        })
+        when(move || global::<EditorOpen>().get().0 == which, move || dialog_frame(false, label, close, content()))
     };
     view().child(dialog(1, "Gfig", Rc::new(gfig_panel))).child(dialog(2, "Image Map", Rc::new(map_panel)))
 }

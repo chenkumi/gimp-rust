@@ -15,7 +15,7 @@ fn a_secondary_click_on_a_layer_row_opens_the_layer_menu() {
     app.press("New…").unwrap();
     app.press("Create").unwrap();
     app.wait_for("Background").unwrap();
-    app.right_click("Background").unwrap();
+    app.right_click("role:button[Background]").unwrap();
     app.press("Duplicate layer").unwrap();
     app.wait_for("Background copy").unwrap();
 }

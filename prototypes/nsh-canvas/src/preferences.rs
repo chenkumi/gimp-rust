@@ -242,7 +242,8 @@ pub(super) fn dialog_preferences() -> impl IntoElement {
         .child(choice("default-layer-fill", &LAYER_FILLS))
         .child(form_row("Mode", native_select(
             "Default layer mode",
-            select_trigger(FILL_W, move || default_layer_mode().1.to_owned()),
+            SelectWidth::Dialog(FILL_W),
+            move || default_layer_mode().1.to_owned(),
             blends().filter(|m| m.0 != gimp_engine::BlendMode::PassThrough).map(|(_, name)| entry(name, move || set_dialog_default("default-layer-mode", name))).collect(),
         )))
         .child(title("Add layer mask"))
@@ -450,21 +451,7 @@ pub(super) fn preferences_dialog() -> impl IntoElement {
                 view().flex_col().gap(px(GAP)).child(custom("check-color1", "Checks color 1", 0)).child(custom("check-color2", "Checks color 2", 1))
             }))
     };
-    // NSH 的 `tabs` 直向排列:上下鍵切換,螢幕閱讀器聽到的是一份分頁清單。
-    let tab = |i: u8, label: &'static str| {
-        let on = move || global::<PrefsTab>().get().0 == i;
-        nsh_base::tab()
-            .selected(on)
-            .flex_row()
-            .items_center()
-            .h(px(FIELD_H))
-            .px_2()
-            .rounded(px(RADIUS))
-            .bg(move || rgb(if on() { BTN_ON() } else { PANEL() }))
-            .focus_visible(|s| s.border_1().border_color(rgb(BORDER())))
-            .on_press(move |_: &()| global::<PrefsTab>().set(PrefsTab(i)))
-            .child(text(move || label).text_color(move || rgb(fg_on(on()))))
-    };
+    let tab = |i: u8, label: &'static str| nsh_ui::tabs_trigger().value(i.to_string()).app_class(Some("justify-start".into())).child(text(move || label));
     let page = |i: u8| move || global::<PrefsTab>().get().0 == i;
     let p = panel()
         .child(closable_heading(|| "Preferences".into(), close))
@@ -474,11 +461,13 @@ pub(super) fn preferences_dialog() -> impl IntoElement {
                 .gap(px(GAP))
                 .h(px(PREFS_H))
                 .child(scroll().w(px(PREFS_NAV_W)).h_full().child(
-                        nsh_base::tabs()
+                        nsh_ui::tabs()
                             .orientation(Axis::Vertical)
-                            .accessibility_label("Preferences")
-                            .flex_col()
-                            .w(px(PREFS_NAV_W))
+                            .value(|| Some(SharedString::from(global::<PrefsTab>().get().0.to_string())))
+                            .on_change(|v: &SharedString| global::<PrefsTab>().set(PrefsTab(v.parse().unwrap_or(0))))
+                            .child(nsh_ui::tabs_list()
+                            .accessibility_label(tr("Preferences"))
+                            .app_class(Some(format!("w-[{PREFS_NAV_W}px]").into()))
                             .child(tab(0, "Interface"))
                             .child(tab(1, "New Image"))
                             .child(tab(2, "Image Grid"))
@@ -493,7 +482,7 @@ pub(super) fn preferences_dialog() -> impl IntoElement {
                             .child(tab(11, "Display"))
                             .child(tab(12, "Dialog Defaults"))
                             .child(tab(13, "Help"))
-                            .child(tab(14, "Plug-ins")),
+                            .child(tab(14, "Plug-ins"))),
                 ))
                 .child(view().w(px(1.0)).bg(rgb(BORDER())))
                 .child(scroll().w(px(DIALOG_WIDE)).h_full().child(

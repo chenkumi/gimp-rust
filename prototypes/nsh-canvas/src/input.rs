@@ -913,12 +913,12 @@ pub(super) fn field_widget(item: ReadSignal<app_core::tool::ToolField>, _index: 
 pub(super) fn pivot_selector() -> impl IntoElement {
     let row = |first: u8| {
         let cell = move |n: u8, label: &'static str| {
-            control!(button(), || BTN())
-                .on_press(move || {
+            nsh_ui::button().variant(nsh_ui::ButtonVariant::Outline).size(nsh_ui::Size::Sm)
+                .on_press(move |_: &nsh_ui::PressEvent| {
                     session().set_tool_field("pivot", f64::from(first + n));
                     refresh_model();
                 })
-                .child(text(label).text_color(rgb(TEXT())))
+                .child(text(label))
         };
         const MARKS: [[&str; 3]; 3] = [["↖", "↑", "↗"], ["←", "•", "→"], ["↙", "↓", "↘"]];
         let marks = MARKS[usize::from(first / 3)];
@@ -938,17 +938,14 @@ pub(super) struct Unclosed(pub(super) Option<bool>);
 /// Cancel / Apply, floating at the bottom of the canvas while an operation waits; the same as Escape / Enter.
 pub(super) fn pending_bar() -> impl IntoElement {
     let action = |label: &'static str, key: app_core::tool::Key| {
-        control!(button(), || BTN())
-            .h(px(PANEL_H))
-            .flex_row()
-            .items_center()
-            .on_press(move || {
+        nsh_ui::button().variant(nsh_ui::ButtonVariant::Outline).size(nsh_ui::Size::Sm)
+            .on_press(move |_: &nsh_ui::PressEvent| {
                 use app_core::tool::{KeyEvent, Mods};
                 global::<ChooserOpen>().set(ChooserOpen(false));
                 session().tool_key(&KeyEvent { key, mods: Mods::default(), pressed: true });
                 refresh_model();
             })
-            .child(text(move || label.to_string()).text_color(rgb(TEXT())))
+            .child(text(move || label.to_string()))
     };
     when(
         || !no_document() && !global::<Hand>().get().0 && global::<Pending>().get().0,
@@ -966,11 +963,8 @@ pub(super) fn pending_bar() -> impl IntoElement {
                     .child(when(
                         || global::<Unclosed>().get().0.is_some(),
                         || {
-                            control!(button(), || BTN())
-                                .h(px(PANEL_H))
-                                .flex_row()
-                                .items_center()
-                                .on_press(|| {
+                            nsh_ui::button().variant(nsh_ui::ButtonVariant::Outline).size(nsh_ui::Size::Sm)
+                                .on_press(|_: &nsh_ui::PressEvent| {
                                     session().close_shape();
                                     refresh_model();
                                 })
@@ -992,12 +986,12 @@ pub(super) fn pending_fields() -> impl IntoElement {
         .child(when(
             || model().tool_id.as_ref().is_some_and(|t| t.0 == "gimp:rect-select" || t.0 == "gimp:ellipse-select"),
             || {
-                control!(button(), || BTN())
-                    .on_press(|| {
+                nsh_ui::button().variant(nsh_ui::ButtonVariant::Outline).size(nsh_ui::Size::Sm)
+                    .on_press(|_: &nsh_ui::PressEvent| {
                         session().set_tool_field("auto-shrink", 0.0);
                         refresh_model();
                     })
-                    .child(text("Auto shrink").text_color(rgb(TEXT())))
+                    .child(text("Auto shrink"))
             },
         ))
 }
@@ -1016,28 +1010,20 @@ pub(super) fn option_widget(item: ReadSignal<app_core::OptionRow>, _index: ReadS
         .flex_row()
         .items_center()
         .gap(px(GAP))
-        .child(text(move || item.get().label).text_color(rgb(TEXT())))
+        .child(text(move || item.get().label))
         .child(
-            nsh_core::element::input()
-                .label(move || item.get().label)
-                .value(move || match item.get().value {
-                    OptionValue::Text(t) => t,
-                    _ => String::new(),
-                })
-                .on_change(move |t: &str| {
-                    session().set_tool_option(&item.get_untracked().name, gimp_engine::Value::String(t.to_owned()));
-                    refresh_model();
-                })
-                .on_focus(|| global::<ChooserOpen>().set(ChooserOpen(true)))
-                .on_blur(|| global::<ChooserOpen>().set(ChooserOpen(false)))
-                .flex_1()
-                .h(px(PANEL_H))
-                .px_2()
-                .rounded(px(RADIUS))
-                .bg(rgb(BTN()))
-                .border_1()
-                .border_color(rgb(BORDER()))
-                .text_color(rgb(TEXT())),
+            view().flex_1().min_w(px(0.0)).child(
+                kit::field(item.get_untracked().label)
+                    .size(nsh_ui::Size::Sm)
+                    .value(move || Some(SharedString::from(match item.get().value {
+                        OptionValue::Text(t) => t,
+                        _ => String::new(),
+                    })))
+                    .on_change(move |t: &String| {
+                        session().set_tool_option(&item.get_untracked().name, gimp_engine::Value::String(t.clone()));
+                        refresh_model();
+                    }),
+            ),
         );
     // A response curve is edited on a graph, not typed.
     let is_curve = move || item.get().name.ends_with("-curve");

@@ -79,11 +79,6 @@ pub(crate) fn icon_fg(name: &'static str, size: f32, selected: impl Fn() -> bool
         .child(when(move || !selected(), move || icon_rgb(name, size, TEXT())))
 }
 
-/// The fill of a control that is selected or not.
-pub(crate) fn on_off(on: impl Fn() -> bool + Clone + 'static) -> impl Fn() -> u32 + Clone + 'static {
-    move || if on() { BTN_ON() } else { BTN() }
-}
-
 /// A text button; `active` fills it with the primary colour.
 pub(crate) fn chip(label: impl Fn() -> String + 'static, active: impl Fn() -> bool + Clone + 'static, press: impl Fn() + 'static) -> impl IntoElement {
     nsh_ui::button()
@@ -103,33 +98,9 @@ pub(crate) fn toggle_chip(label: impl Fn() -> String + 'static, active: impl Fn(
         .child(text(move || label()))
 }
 
-/// An on / off option of a dialog (NSH's `checkbox`: checked state for screen readers, Space/Return). The tool panel
-/// keeps the compact [`toggle_chip`].
+/// An on / off option (`nsh-ui`'s `checkbox`).
 pub(crate) fn check_box(label: impl Fn() -> String + 'static, checked: impl Fn() -> bool + Clone + 'static, press: impl Fn() + 'static) -> impl IntoElement {
-    let on = checked.clone();
-    let shown = checked.clone();
-    let mark = view()
-        .w(px(CHECK))
-        .h(px(CHECK))
-        .flex_row()
-        .items_center()
-        .justify_center()
-        .rounded(px(RADIUS))
-        .border_1()
-        .border_color(move || rgb(if on() { BTN_ON() } else { BORDER() }))
-        .bg(move || rgb(if shown() { BTN_ON() } else { BTN() }))
-        .text_color(rgb(ON_ACCENT()))
-        .child(when(checked.clone(), || icon("check", CHECK - 4.0)));
-    nsh_base::checkbox()
-        .checked(checked)
-        .on_change(move |_: &bool| press())
-        .self_start()
-        .flex_row()
-        .items_center()
-        .gap(px(GAP))
-        .focus_visible(|s| s.bg(rgb(BTN())))
-        .child(mark)
-        .child(text(move || label()).text_color(rgb(TEXT())))
+    nsh_ui::checkbox().checked(checked).on_change(move |_: &bool| press()).app_class(Some("self-start".into())).child(text(move || label()))
 }
 
 /// The buttons at the foot of a dialog: at the right, extra ones first, then cancel, then the action.
@@ -146,17 +117,67 @@ pub(crate) fn dialog_buttons(cancel: impl Fn() + 'static, confirm: impl Fn() -> 
     button_row().child(chip(|| "Cancel".into(), || false, cancel)).child(primary_chip(confirm, action))
 }
 
-/// One choice of a [`radio_row`] (NSH's `radio`: the arrow keys move between the choices and choose). Looks like [`chip`].
-pub(crate) fn radio_chip(label: impl Fn() -> String + 'static, active: impl Fn() -> bool + Clone + 'static, press: impl Fn() + 'static) -> impl IntoElement {
-    let on = active.clone();
-    let fg = active.clone();
-    control!(nsh_base::radio().checked(active).on_change(move |_: &bool| press()).self_start(), on_off(on))
-        .child(text(move || label()).text_color(move || rgb(fg_on(fg()))))
+/// One choice of a [`radio_row`].
+pub(crate) struct Choice {
+    label: Box<dyn Fn() -> String>,
+    active: std::rc::Rc<dyn Fn() -> bool>,
+    press: Box<dyn Fn()>,
 }
 
-/// The row that holds [`radio_chip`]s: they are one set, one stop of the keyboard focus.
-pub(crate) fn radio_row() -> nsh_base::RadioGroupElement {
-    nsh_base::radio_group().flex_row().flex_wrap().gap(px(GAP))
+pub(crate) fn radio_chip(label: impl Fn() -> String + 'static, active: impl Fn() -> bool + Clone + 'static, press: impl Fn() + 'static) -> Choice {
+    Choice { label: Box::new(label), active: std::rc::Rc::new(active), press: Box::new(press) }
+}
+
+/// The row that holds [`radio_chip`]s: one set (`nsh-ui`'s `radio_group`), built when it becomes an element.
+pub(crate) fn radio_row() -> Choices {
+    Choices { choices: Vec::new(), column: false }
+}
+
+pub(crate) struct Choices {
+    choices: Vec<Choice>,
+    column: bool,
+}
+
+impl Choices {
+    pub(crate) fn child(mut self, choice: Choice) -> Self {
+        self.choices.push(choice);
+        self
+    }
+
+    /// One choice under the other.
+    pub(crate) fn flex_col(mut self) -> Self {
+        self.column = true;
+        self
+    }
+
+    /// A row always wraps; kept so that call sites read as before.
+    pub(crate) fn flex_wrap(self) -> Self {
+        self
+    }
+}
+
+impl IntoElement for Choices {
+    fn into_element(self) -> AnyElement {
+        let active: Vec<_> = self.choices.iter().map(|c| c.active.clone()).collect();
+        let (mut items, mut runs) = (Vec::new(), Vec::new());
+        for (i, c) in self.choices.into_iter().enumerate() {
+            let label = c.label;
+            items.push(nsh_ui::radio_group_item().value(i.to_string()).child(text(move || label())));
+            runs.push(c.press);
+        }
+        let mut group = nsh_ui::radio_group()
+            .app_class(Some(if self.column { "flex-col gap-2" } else { "flex-row flex-wrap gap-x-4 gap-y-2" }.into()))
+            .value(move || active.iter().position(|a| a()).map(|i| SharedString::from(i.to_string())))
+            .on_change(move |v: &SharedString| {
+                if let Some(run) = v.parse::<usize>().ok().and_then(|i| runs.get(i)) {
+                    run();
+                }
+            });
+        for item in items {
+            group = group.child(item);
+        }
+        group.into_element()
+    }
 }
 
 /// A square button with an icon; `enabled` false dims it and ignores presses.

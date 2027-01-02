@@ -132,13 +132,7 @@ pub(super) fn about_dialog() -> impl IntoElement {
 
 pub(super) fn close_dialog() -> impl IntoElement {
     let open = || global::<CloseOpen>().get().0;
-    let panel = view()
-        .flex_col()
-        .gap(px(GAP))
-        .p(px(PAD))
-        .bg(rgb(PANEL()))
-        .border_1()
-        .border_color(rgb(BORDER()))
+    let content = panel()
         .child(closable_heading(|| if matches!(global::<CloseTarget>().get(), CloseTarget::Revert(_)) { "Revert Image" } else { "Close Image" }.into(), || global::<CloseOpen>().set(CloseOpen(false))))
         .child(text(|| if matches!(global::<CloseTarget>().get(), CloseTarget::Revert(_)) { "Revert and discard unsaved changes?".to_owned() } else { "Close and discard unsaved changes?".to_owned() }).text_color(rgb(TEXT())))
         .child(
@@ -150,7 +144,17 @@ pub(super) fn close_dialog() -> impl IntoElement {
                 .child(when(|| matches!(global::<CloseTarget>().get(), CloseTarget::Tab(_)), || primary_chip(|| "Save and close".into(), save_and_close)))
                 .child(chip(|| if matches!(global::<CloseTarget>().get(), CloseTarget::Revert(_)) { "Revert".into() } else { "Discard and close".into() }, || false, confirm_close)),
         );
-    overlay(open, "Close Image", || global::<CloseOpen>().set(CloseOpen(false)), panel)
+    // 放棄未存檔的內容要使用者明確回答:`alert_dialog`(螢幕閱讀器聽到的是警示,按背景不關閉)。
+    when(open, move || {
+        nsh_ui::alert_dialog()
+            .open(Some(true))
+            .on_open_change(|e: &nsh_ui::AlertDialogEvent| {
+                if let nsh_ui::AlertDialogEvent::OpenChange(false, _) = e {
+                    global::<CloseOpen>().set(CloseOpen(false));
+                }
+            })
+            .child(nsh_ui::alert_dialog_content().style(|s| s.w(Length::Auto).max_w(px(f32::MAX)).p(px(PAD)).gap(px(GAP))).child(content.clone()))
+    })
 }
 
 /// A modal dialog (NSH's `dialog`: keyboard focus stays inside, screen readers hear `label`, Escape reports `close`)
@@ -174,20 +178,37 @@ pub(super) fn placed_overlay(aside: bool, open: impl Fn() -> bool + 'static, lab
             global::<ChooserOpen>().set(ChooserOpen(false));
         }
     });
-    when(move || open(), move || {
-        let close = close.clone();
-        let frame = view().absolute().top_0().left_0().right_0().bottom_0().flex_col();
-        let frame = if aside { frame.items_end().justify_start().p(px(PAD)) } else { frame.items_center().justify_center() };
-        nsh_base::dialog()
-            .label(label)
-            .animation(nsh_core::ModalAnimation::None)
-            .on_cancel(move || close())
-            .child(frame.child(help::with_help_button(panel.clone())))
-    })
+    when(move || open(), move || dialog_frame(aside, label, close.clone(), help::with_help_button(panel.clone())))
 }
 
+/// 對話框外框(`nsh-ui` 的 `dialog`):焦點、`Esc`、面板外觀由元件處理,內部間距照版面原則(16 / 8)。
+/// `aside` 的對話框要在畫布上預覽:靠右上角,而且不壓暗背景,顏色才不失真。按背景不關閉。
+pub(super) fn dialog_frame(aside: bool, label: &'static str, close: impl Fn() + 'static, child: impl IntoElement + 'static) -> impl IntoElement {
+    // 元件的面板上限是 512 px、內距 24;類別蓋不掉,用行內樣式。
+    let content = nsh_ui::dialog_content()
+        .close_button(false)
+        .style(move |s| {
+            let s = s.w(Length::Auto).max_w(px(f32::MAX)).p(px(PAD)).gap(px(GAP));
+            if aside { s.self_end().mb(Length::Auto) } else { s }
+        })
+        .child(child);
+    let content = if aside { content.overlay_style(|s| s.bg(nsh_core::color::transparent_black())) } else { content };
+    nsh_ui::dialog()
+        .open(Some(true))
+        .accessibility_label(tr(label))
+        .close_on_backdrop_press(false)
+        .toasts(false)
+        .on_open_change(move |e: &nsh_ui::DialogEvent| {
+            if let nsh_ui::DialogEvent::OpenChange(false, _) = e {
+                close();
+            }
+        })
+        .child(content)
+}
+
+/// 對話框內容的排法;外框(底色、邊、內距)由 [`dialog_frame`] 畫。
 pub(super) fn panel() -> View {
-    view().flex_col().gap(px(GAP)).p(px(PAD)).bg(rgb(PANEL())).border_1().border_color(rgb(BORDER()))
+    view().flex_col().gap(px(GAP))
 }
 
 /// 對話框的標題列,右端是關閉鈕(NSH 的 `dialog` 沒有看得見的標題,`label` 只給螢幕閱讀器):
@@ -203,18 +224,11 @@ pub(super) fn closable_heading(title: impl Fn() -> String + 'static, close: impl
                 .gap(px(GAP))
                 .child(view().flex_1().child(text(title).text_size(px(TITLE_SIZE)).font_weight(FontWeight::SEMIBOLD).text_color(rgb(TEXT()))))
                 .child(
-                    button()
-                        .accessibility_label("Close")
-                        .w(px(FIELD_H))
-                        .h(px(FIELD_H))
-                        .flex_row()
-                        .items_center()
-                        .justify_center()
-                        .rounded(px(RADIUS))
-                        .text_color(rgb(TEXT()))
-                        .hover(|s| s.bg(rgb(HOVER())))
-                        .focus_visible(|s| s.bg(rgb(HOVER())))
-                        .on_press(close)
+                    nsh_ui::button()
+                        .variant(nsh_ui::ButtonVariant::Ghost)
+                        .icon_only(true)
+                        .accessibility_label(tr("Close"))
+                        .on_press(move |_: &_| close())
                         .child(icon("close", 16.0)),
                 )
                 // 開了說明鈕時,右上角留給它(`help::with_help_button` 疊在面板上)。
@@ -262,26 +276,18 @@ pub(super) fn labelled_hex_field(label_w: f32, label: &'static str, value: impl 
         .gap(px(GAP))
         .child(view().w(px(label_w)).child(text(move || label).text_color(rgb(MUTED()))))
         .child(
-            nsh_core::element::input()
-                .label(label)
-                .value(move || format!("#{:06x}", value()))
-                .on_change(move |t: &str| {
-                    let h = t.trim().trim_start_matches('#');
-                    if h.len() == 6
-                        && let Ok(c) = u32::from_str_radix(h, 16) {
+            view().flex_1().child(
+                kit::field(label)
+                    .value(move || Some(SharedString::from(format!("#{:06x}", value()))))
+                    .on_change(move |t: &String| {
+                        let h = t.trim().trim_start_matches('#');
+                        if h.len() == 6
+                            && let Ok(c) = u32::from_str_radix(h, 16)
+                        {
                             set(c);
                         }
-                })
-                .on_focus(|| global::<ChooserOpen>().set(ChooserOpen(true)))
-                .on_blur(|| global::<ChooserOpen>().set(ChooserOpen(false)))
-                .flex_1()
-                .h(px(FIELD_H))
-                .px_2()
-                .rounded(px(RADIUS))
-                .bg(rgb(BTN()))
-                .border_1()
-                .border_color(rgb(BORDER()))
-                .text_color(rgb(TEXT())),
+                    }),
+            ),
         )
 }
 
@@ -528,7 +534,7 @@ pub(super) fn new_layer_dialog() -> impl IntoElement {
         .min_w(px(DIALOG_W))
         .child(closable_heading(|| "New Layer".into(), close))
         .child(form_row("Layer name", comment_input("Layer name", move || draft().name, move |t| edit(&|d| d.name = t.to_owned()))))
-        .child(form_row("Mode", native_select("Layer mode", select_trigger(FILL_W, mode_name), mode_entries)))
+        .child(form_row("Mode", native_select("Layer mode", SelectWidth::Dialog(FILL_W), mode_name, mode_entries)))
         .child(value_field("Opacity", "%", move || draft().opacity, (0.0, 100.0), 100.0, move |v| edit(&|d| d.opacity = v)))
         .child(view().flex_row().gap(px(GAP)).child(side("Width", false)).child(side("Height", true)))
         .child(view().flex_row().gap(px(GAP)).child(offset("Offset X", false)).child(offset("Offset Y", true)))

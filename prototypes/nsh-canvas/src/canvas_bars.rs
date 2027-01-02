@@ -370,20 +370,12 @@ pub(super) fn straighten_button() -> impl IntoElement {
 
 /// A fixed colour typed as `#rrggbb` for one of the gradient editor's colour commands (GIMP opens its colour chooser).
 pub(super) fn hex_command_input(label: &'static str, name: &'static str) -> impl IntoElement {
-    nsh_core::element::input()
-        .label(label)
-        .placeholder(tr(label))
-        .on_submit(move |t: &str| session().tool_command(&format!("{name} {}", t.trim())))
-        .on_focus(|| global::<ChooserOpen>().set(ChooserOpen(true)))
-        .on_blur(|| global::<ChooserOpen>().set(ChooserOpen(false)))
-        .w(px(120.0))
-        .h(px(PANEL_H))
-        .px_2()
-        .rounded(px(RADIUS))
-        .bg(rgb(BTN()))
-        .border_1()
-        .border_color(rgb(BORDER()))
-        .text_color(rgb(TEXT()))
+    view().w(px(120.0)).child(
+        kit::field(label)
+            .size(nsh_ui::Size::Sm)
+            .placeholder(tr(label))
+            .on_submit(move |t: &String| session().tool_command(&format!("{name} {}", t.trim()))),
+    )
 }
 
 /// A colour chosen in a popup and applied once, with OK (a drag in the picker would otherwise be many undo steps).
@@ -394,7 +386,7 @@ pub(super) fn color_command_picker(label: &'static str, name: &'static str) -> i
         let c = chosen.get();
         ((c.r * 255.0).round() as u32) << 16 | ((c.g * 255.0).round() as u32) << 8 | (c.b * 255.0).round() as u32
     };
-    let trigger = control!(button(), || BTN()).on_press(move || {
+    let trigger = nsh_ui::button().variant(nsh_ui::ButtonVariant::Outline).size(nsh_ui::Size::Sm).on_press(move |_: &nsh_ui::PressEvent| {
         let fg = session().host().foreground();
         chosen.set(fg);
     });
@@ -436,7 +428,7 @@ pub(super) fn color_command_picker(label: &'static str, name: &'static str) -> i
             open.set(false);
             refresh_model();
         }));
-    popup(label, open, trigger.child(text(label).text_color(rgb(TEXT()))), content)
+    popup(label, open, trigger.child(text(label)), content)
 }
 
 /// The gradient editor's commands (`gimpgradienttool-editor.c`): the stop colour and saving; with a midpoint selected, its
@@ -506,7 +498,7 @@ pub(super) fn stop_color_button() -> impl IntoElement {
 /// 漸層編輯的份數指令(`replicate-3`、`split-uniform-3`)。
 pub(super) fn count_dropdown(label: &'static str, command: &'static str) -> impl IntoElement {
     let entries = [2usize, 3, 4, 5, 10].into_iter().map(|n| entry(&format!("{n} parts"), move || session().tool_command(&format!("{command}-{n}")))).collect::<Vec<_>>();
-    native_dropdown(control!(button(), || BTN()).child(text(move || label.to_string()).text_color(rgb(TEXT()))), entries)
+    native_dropdown(nsh_ui::button().variant(nsh_ui::ButtonVariant::Outline).size(nsh_ui::Size::Sm).child(text(move || label.to_string())), entries)
 }
 
 /// Where an end of the range takes its colour from; the range then blends from end to end.
@@ -515,13 +507,13 @@ pub(super) fn load_color_dropdown(label: &'static str, side: &'static str) -> im
     let other = if side == "left" { "Right endpoint" } else { "Left endpoint" };
     let named = [(neighbor, "neighbor"), (other, "other"), ("Foreground", "fg"), ("Background", "bg")].into_iter().map(|(name, source)| entry(name, move || session().tool_command(&format!("load-{side}-{source}"))));
     let saved = (0..10).map(|i| entry(&format!("Color {}", i + 1), move || session().tool_command(&format!("load-{side}-{i}"))));
-    native_dropdown(control!(button(), || BTN()).child(text(move || label.to_string()).text_color(rgb(TEXT()))), named.chain(saved).collect::<Vec<_>>())
+    native_dropdown(nsh_ui::button().variant(nsh_ui::ButtonVariant::Outline).size(nsh_ui::Size::Sm).child(text(move || label.to_string())), named.chain(saved).collect::<Vec<_>>())
 }
 
 /// Keeps an end's colour in one of the ten saved colours.
 pub(super) fn save_color_dropdown(label: &'static str, side: &'static str) -> impl IntoElement {
     let entries = (0..10).map(|i| entry(&format!("Color {}", i + 1), move || session().tool_command(&format!("save-{side}-{i}")))).collect::<Vec<_>>();
-    native_dropdown(control!(button(), || BTN()).child(text(move || label.to_string()).text_color(rgb(TEXT()))), entries)
+    native_dropdown(nsh_ui::button().variant(nsh_ui::ButtonVariant::Outline).size(nsh_ui::Size::Sm).child(text(move || label.to_string())), entries)
 }
 
 /// A gradient stop's colour type, for both sides or one of them.
@@ -531,7 +523,7 @@ pub(super) fn color_type_dropdown(label: &'static str, side: &'static str) -> im
         .into_iter()
         .map(|(name, kind)| entry(name, move || session().tool_command(&format!("type-{side}-{kind}"))))
         .collect::<Vec<_>>();
-    native_dropdown(control!(button(), || BTN()).child(text(move || label.to_string()).text_color(rgb(TEXT()))), entries)
+    native_dropdown(nsh_ui::button().variant(nsh_ui::ButtonVariant::Outline).size(nsh_ui::Size::Sm).child(text(move || label.to_string())), entries)
 }
 
 pub(super) fn zoom_controls() -> impl IntoElement {

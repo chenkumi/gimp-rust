@@ -369,7 +369,7 @@ pub(super) fn layer_switch_popup() -> impl IntoElement {
                     view().px(px(PAD)).h(px(FIELD_H)).flex_row().items_center().bg(move || rgb(if item.get().active { HOVER() } else { PANEL() })).child(raw_text(move || item.get().name).text_color(rgb(TEXT())))
                 },
             );
-            view().absolute().top(px(80.0)).left(px(80.0)).child(panel().min_w(px(240.0)).child(rows))
+            view().absolute().top(px(80.0)).left(px(80.0)).child(panel().p(px(PAD)).bg(rgb(PANEL())).border_1().border_color(rgb(BORDER())).min_w(px(240.0)).child(rows))
         },
     )
 }
@@ -740,15 +740,9 @@ pub(super) fn shortcuts_dialog() -> impl IntoElement {
             }))
     };
     let list = view().flex_col().gap(px(GAP)).min_w(px(520.0)).child(each(shown, |r: &(String, String, Vec<String>)| r.clone(), row));
-    let search = nsh_core::element::input()
-        .label("Search shortcuts")
-        .value(|| global::<ShortcutFilter>().get().0)
-        .on_change(|t: &str| global::<ShortcutFilter>().set(ShortcutFilter(t.to_owned())))
-        .h(px(FIELD_H))
-        .px_2()
-        .bg(rgb(BTN()))
-        .border_1()
-        .border_color(rgb(BORDER()));
+    let search = kit::field("Search shortcuts")
+        .value(|| Some(SharedString::from(global::<ShortcutFilter>().get().0)))
+        .on_change(|t: &String| global::<ShortcutFilter>().set(ShortcutFilter(t.clone())));
     let p = panel()
         .element_ref(&me)
         .focusable(true)

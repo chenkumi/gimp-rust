@@ -18,6 +18,8 @@ fn layer_list_keeps_its_height_under_many_panels() {
         app.press("Window").unwrap();
         app.press(panel).unwrap();
     }
+    // 選單有收合動畫:等它消失,否則面板標題和選單項目同名。
+    app.wait_for_gone("Error Console", std::time::Duration::from_secs(5)).unwrap();
     let top = |app: &Headless, s: &str| app.screen().layout(s).unwrap().unwrap().bounds.origin.y.0;
     let layers = top(&app, "text:Navigation") - top(&app, "text:Layers");
     assert!(layers >= 280.0, "the layers section keeps room for three rows, got {layers}");

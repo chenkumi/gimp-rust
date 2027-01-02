@@ -17,10 +17,10 @@ fn choosing_in_a_form_select_sets_the_draft() {
     app.press("label:Fill with").unwrap();
     app.press("Middle gray (CIELAB)").unwrap();
     app.wait_for("Middle gray (CIELAB)").unwrap();
-    app.press("Middle gray (CIELAB)").unwrap();
+    app.press("label:Fill with").unwrap();
     app.press("White").unwrap();
     app.wait_for("White").unwrap();
-    app.press("White").unwrap();
+    app.press("label:Fill with").unwrap();
     app.press("Middle gray (CIELAB)").unwrap();
     app.wait_for("Middle gray (CIELAB)").unwrap();
 }
