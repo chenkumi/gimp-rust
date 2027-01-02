@@ -958,6 +958,7 @@ pub(super) fn pending_bar() -> impl IntoElement {
                     .bg(rgb(PANEL()))
                     .border_1()
                     .border_color(rgb(BORDER()))
+                    .rounded_xl()
                     .child(action("Cancel", app_core::tool::Key::Escape))
                     .child(when(|| global::<Unclosed>().get().0.is_none(), move || action("Apply", app_core::tool::Key::Enter)))
                     .child(when(

@@ -626,7 +626,8 @@ pub(super) fn layer_tree() -> impl IntoElement {
         .size(nsh_ui::Size::Sm)
         .app_class(Some("flex-1 min-h-11".into()))
         // 列高跟著內容(圖層列高、展開的濾鏡設定)。
-        .item_class(Some("h-auto".into()))
+        // 列貼齊面板兩側、彼此相接,底色不用圓角。
+        .item_class(Some("h-auto rounded-none".into()))
         .accessibility_label(tr("Layers"))
         .items(items)
         .expanded(move || {
