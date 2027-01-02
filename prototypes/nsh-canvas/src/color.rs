@@ -348,17 +348,14 @@ pub(super) fn color_panel() -> impl IntoElement {
                         .child(
                             color_field().accessibility_label("Hex colour").flex_1().h(px(PANEL_H)).px_2().rounded(px(RADIUS)).bg(rgb(BTN())).border_1().border_color(rgb(BORDER())).text_color(rgb(TEXT())),
                         )
-                        .child(button()
-                            .w(px(PANEL_H))
-                            .h(px(PANEL_H))
-                            .flex_row()
-                            .items_center()
-                            .justify_center()
-                            .bg(move || rgb(if model().tool_id.as_ref().is_some_and(|t| t.0 == color_picker::COLOR_PICKER) { BTN_ON() } else { BTN() }))
-                            .text_color(move || rgb(fg_on(model().tool_id.as_ref().is_some_and(|t| t.0 == color_picker::COLOR_PICKER))))
-                            .on_press(|| set_tool(&ToolId::new(color_picker::COLOR_PICKER)))
-                            .tooltip(hint(|| "Color Picker".into()))
-                            .child(icon_fg("picker", 20.0, || model().tool_id.as_ref().is_some_and(|t| t.0 == color_picker::COLOR_PICKER)))),
+                        .child(view().flex_none().tooltip(hint(|| "Color Picker".into())).child(
+                            nsh_ui::toggle()
+                                .size(nsh_ui::Size::Sm)
+                                .accessibility_label(tr("Color Picker"))
+                                .pressed(|| model().tool_id.as_ref().is_some_and(|t| t.0 == color_picker::COLOR_PICKER))
+                                .on_change(|_: &bool| set_tool(&ToolId::new(color_picker::COLOR_PICKER)))
+                                .child(icon_fg("picker", 20.0, || model().tool_id.as_ref().is_some_and(|t| t.0 == color_picker::COLOR_PICKER))),
+                        )),
                 )
                 .child(scale_sliders())
                 .child(panel::slider_row("Alpha", "%", move || (alpha() * 100.0).round() as f64, (0.0, 100.0), 100.0, 1.0, move |v| {

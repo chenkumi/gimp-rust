@@ -428,15 +428,7 @@ pub(super) fn template_picker() -> impl IntoElement {
     let (open, category) = (signal(false), signal(0usize));
     let mut categories = view().flex_col().min_w(px(170.0));
     for (i, name) in CATEGORIES.iter().enumerate() {
-        categories = categories.child(
-            button()
-                .flex_row()
-                .px(px(MENU_ITEM_PX))
-                .py(px(6.0))
-                .bg(move || rgb(if category.get() == i { BTN() } else { PANEL() }))
-                .on_press(move || category.set(i))
-                .child(text(move || *name).text_color(rgb(TEXT()))),
-        );
+        categories = categories.child(view().flex_row().child(panel::list_row(move || (*name).to_owned(), move || category.get() == i, move || category.set(i))));
     }
     let mut templates = view().flex_col().min_w(px(280.0));
     for (i, t) in TEMPLATES.iter().enumerate() {
@@ -444,15 +436,10 @@ pub(super) fn template_picker() -> impl IntoElement {
         templates = templates.child(when(
             move || category.get() == in_category,
             move || {
-                button()
-                    .flex_row()
-                    .px(px(MENU_ITEM_PX))
-                    .py(px(6.0))
-                    .on_press(move || {
-                        apply_template(i);
-                        open.set(false);
-                    })
-                    .child(text(move || t.name).text_color(rgb(TEXT())))
+                view().flex_row().child(panel::list_row(move || t.name.to_owned(), || false, move || {
+                    apply_template(i);
+                    open.set(false);
+                }))
             },
         ));
     }
@@ -465,15 +452,7 @@ pub(super) fn template_picker() -> impl IntoElement {
     };
     categories = categories.child(when(
         move || !user().is_empty(),
-        move || {
-            button()
-                .flex_row()
-                .px(px(MENU_ITEM_PX))
-                .py(px(6.0))
-                .bg(move || rgb(if category.get() == mine { BTN() } else { PANEL() }))
-                .on_press(move || category.set(mine))
-                .child(text(|| "User").text_color(rgb(TEXT())))
-        },
+        move || view().flex_row().child(panel::list_row(|| "User".to_owned(), move || category.get() == mine, move || category.set(mine))),
     ));
     templates = templates.child(when(
         move || category.get() == mine,
@@ -482,26 +461,18 @@ pub(super) fn template_picker() -> impl IntoElement {
                 user,
                 |t: &app_core::templates::UserTemplate| t.name.clone(),
                 move |item: ReadSignal<app_core::templates::UserTemplate>, _: ReadSignal<usize>| {
-                    let pick = button()
-                        .flex_1()
-                        .flex_row()
-                        .px(px(MENU_ITEM_PX))
-                        .py(px(6.0))
-                        .on_press(move || {
+                    let pick = panel::list_row(
+                        move || item.get().name,
+                        || false,
+                        move || {
                             apply_user_template(&item.get_untracked());
                             open.set(false);
-                        })
-                        .child(text(move || item.get().name).text_color(rgb(TEXT())));
-                    let delete = button()
-                        .flex_row()
-                        .items_center()
-                        .px(px(GAP))
-                        .tooltip(hint(|| "Delete template".into()))
-                        .on_press(move || {
-                            app_core::templates::remove(&item.get_untracked().name);
-                            templates_changed();
-                        })
-                        .child(icon("close", 16.0));
+                        },
+                    );
+                    let delete = flat_button("close", "Delete template", || true, move || {
+                        app_core::templates::remove(&item.get_untracked().name);
+                        templates_changed();
+                    });
                     view().flex_row().items_center().child(pick).child(delete)
                 },
             ))

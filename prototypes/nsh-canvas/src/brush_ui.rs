@@ -19,20 +19,7 @@ pub(super) fn brush_panel(labels: Rc<HashMap<String, String>>, float_controls: i
                 .items_center()
                 .justify_between()
                 .child(tool_switcher(labels))
-                .child(
-                    button()
-                        .accessibility_label(tr("Reset"))
-                        .tooltip(hint(|| "Reset".into()))
-                        .w(px(PANEL_H))
-                        .h(px(PANEL_H))
-                        .flex_row()
-                        .items_center()
-                        .justify_center()
-                        .text_color(rgb(MUTED()))
-                        .hover(|s| s.bg(rgb(HOVER())))
-                        .on_press(move || reset(false))
-                        .child(icon("undo", 16.0)),
-                ),
+                .child(flat_button("undo", "Reset", || true, move || reset(false))),
         )
         .child(brush_picker())
         .child(brush_numbers())

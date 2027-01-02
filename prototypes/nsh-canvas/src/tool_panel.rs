@@ -224,21 +224,10 @@ pub(super) fn panel_title(labels: Rc<HashMap<String, String>>) -> impl IntoEleme
 }
 
 pub(super) fn reset_button() -> impl IntoElement {
-    button()
-        .accessibility_label(tr("Reset"))
-        .tooltip(hint(|| "Reset".into()))
-        .w(px(PANEL_H))
-        .h(px(PANEL_H))
-        .flex_row()
-        .items_center()
-        .justify_center()
-        .text_color(rgb(MUTED()))
-        .hover(|s| s.bg(rgb(HOVER())))
-        .on_press(move || {
-            session().reset_tool_options(false);
-            refresh_model();
-        })
-        .child(icon("undo", 16.0))
+    flat_button("undo", "Reset", || true, || {
+        session().reset_tool_options(false);
+        refresh_model();
+    })
 }
 
 /// 動作列:工具自己的按鈕,最後是全部重設。漸層的停駐點指令很多,按了才展開。

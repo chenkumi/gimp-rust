@@ -784,16 +784,14 @@ pub fn App() -> impl IntoElement {
                 || global::<Chrome>().get().rulers,
                 || {
                     // The corner holds the Quick Mask toggle (GIMP puts it at the bottom left; Shift+Q does the same).
-                    let toggle = button()
-                        .accessibility_label("Quick Mask").tooltip(hint(|| "Quick Mask".into()))
-                        .w(px(RULER))
-                        .h(px(RULER))
-                        .flex_row()
-                        .items_center()
-                        .justify_center()
-                        .bg(move || rgb(if model().quick_mask { BTN_ON() } else { PANEL() }))
-                        .on_press(|| dispatch(Intent::ToggleQuickMask))
-                        .child(icon_fg("quickmask", 14.0, || model().quick_mask));
+                    let toggle = view().flex_none().tooltip(hint(|| "Quick Mask".into())).child(
+                        nsh_ui::toggle()
+                            .accessibility_label(tr("Quick Mask"))
+                            .app_class(Some(format!("w-[{RULER}px] h-[{RULER}px] min-w-0 px-0").into()))
+                            .pressed(|| model().quick_mask)
+                            .on_change(|_: &bool| dispatch(Intent::ToggleQuickMask))
+                            .child(icon_fg("quickmask", 14.0, || model().quick_mask)),
+                    );
                     view().flex_row().child(toggle).child(ruler(gimp_engine::Orientation::Horizontal))
                 },
             ))

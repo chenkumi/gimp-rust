@@ -596,10 +596,7 @@ pub(super) fn dock_delete(key: impl Fn() -> String + Clone + 'static, run: impl 
 
 /// 不常用的指令收在「更多」選單。
 pub(super) fn dock_more(entries: Vec<Entry>) -> impl IntoElement {
-    native_dropdown(
-        button().accessibility_label(tr("More actions")).tooltip(hint(|| "More actions".into())).w(px(PANEL_H)).h(px(PANEL_H)).flex_row().items_center().justify_center().text_color(rgb(TEXT())).child(icon("more", 16.0)),
-        entries,
-    )
+    icon_dropdown("more", "More actions", entries)
 }
 
 
@@ -761,7 +758,7 @@ pub(super) fn palettes_section() -> impl IntoElement {
             };
             view().flex_col().child(panel::dock_body().child(view().child(each(names, |n: &String| n.clone(), move |_: ReadSignal<String>, _: ReadSignal<usize>| {
                 native_dropdown(
-                    button().accessibility_label("Palette").h(px(PANEL_H)).px_2().flex_row().items_center().bg(rgb(BTN())).child(text(|| model().palette).text_color(rgb(TEXT()))),
+                    nsh_ui::button().variant(nsh_ui::ButtonVariant::Outline).size(nsh_ui::Size::Sm).accessibility_label(tr("Palette")).child(text(|| model().palette)),
                     entries(),
                 )
             }))).child(
@@ -1170,7 +1167,7 @@ pub(super) fn pointer_section() -> impl IntoElement {
                     format!("{}   #{:02X}{:02X}{:02X}", app_core::pick_text(pointer_mode(), c), byte(c.r), byte(c.g), byte(c.b))
                 }).text_color(rgb(MUTED())))
                 .child(view().child(native_dropdown(
-                    button().accessibility_label("Pointer color mode").h(px(PANEL_H)).px_2().flex_row().items_center().bg(rgb(BTN())).child(text(|| pick_mode_name(pointer_mode())).text_color(rgb(TEXT()))),
+                    nsh_ui::button().variant(nsh_ui::ButtonVariant::Outline).size(nsh_ui::Size::Sm).accessibility_label(tr("Pointer color mode")).child(text(|| pick_mode_name(pointer_mode()))),
                     PICK_MODES.iter().map(|&(label, mode)| check_entry(label, move || pointer_mode() == mode, move || set_color_value("pointer", "mode", mode.index() as f64))).collect(),
                 )))
         }))
@@ -1214,21 +1211,8 @@ pub(super) fn sample_point_row(item: ReadSignal<app_core::SamplePointRow>, index
                 .items_center()
                 .gap(px(GAP))
                 .child(text(move || format!("{}   {}, {} px", index.get() + 1, item.get().x, item.get().y)).text_color(rgb(TEXT())).flex_1())
-                .child(native_dropdown(
-                    button().accessibility_label("Sample point mode").tooltip(hint(|| "Sample point mode".into())).w(px(HIT)).h(px(FIELD_H)).flex_row().items_center().justify_center().bg(rgb(BTN())).child(icon("chevron", 16.0)),
-                    entries,
-                ))
-                .child(
-                    button()
-                        .accessibility_label("Remove sample point").tooltip(hint(|| "Remove sample point".into()))
-                        .w(px(HIT))
-                        .h(px(FIELD_H))
-                        .flex_row()
-                        .items_center()
-                        .justify_center()
-                        .on_press(move || dispatch(Intent::RemoveSamplePoint(id)))
-                        .child(icon("trash", 16.0)),
-                ),
+                .child(icon_dropdown("chevron", "Sample point mode", entries))
+                .child(flat_button("trash", "Remove sample point", || true, move || dispatch(Intent::RemoveSamplePoint(id)))),
         )
         .child(text(move || {
             let (p, _) = (item.get(), model().revision);
@@ -1270,17 +1254,7 @@ pub(super) fn images_section() -> impl IntoElement {
                 .text_color(rgb(TEXT()))
                 .flex_1(),
             )
-            .child(
-                button()
-                    .accessibility_label("Close image").tooltip(hint(|| "Close image".into()))
-                    .w(px(24.0))
-                    .h(px(24.0))
-                    .flex_row()
-                    .items_center()
-                    .justify_center()
-                    .on_press(move || close_tab(item.get_untracked().0))
-                    .child(icon("close", 16.0)),
-            )
+            .child(flat_button("close", "Close image", || true, move || close_tab(item.get_untracked().0)))
     };
     view().flex_col().child(hairline()).child(section_header("Images", 16384)).child(when(
         || !folded(16384),
@@ -1664,17 +1638,12 @@ pub(super) fn channel_row(item: ReadSignal<app_core::ChannelRow>, _index: ReadSi
         .bg(move || rgb(if item.get().active { SELECTED() } else { PANEL() }))
         .child(when(move || item.get().color_tag != 0, move || view().w(px(4.0)).h(px(36.0)).bg(move || rgb(color_tag(item.get().color_tag)))))
         .child(
-            button()
-                .accessibility_label("Channel visibility").tooltip(hint(|| "Channel visibility".into()))
-                .text_color(rgb(TEXT()))
-                .w(px(HIT))
-                .h(px(PANEL_H))
-                .flex_row()
-                .items_center()
-                .justify_center()
-                .on_press(move || dispatch(Intent::SetChannelProps { channel: id, visible: Some(!item.get().visible), color: None, show_masked: None }))
-                .child(when(move || item.get().visible, move || icon("eye", 16.0)))
-                .child(when(move || !item.get().visible, move || icon("eye-off", 16.0))),
+            view().flex_none().tooltip(hint(|| "Channel visibility".into())).child(
+                ghost_icon("Channel visibility")
+                    .on_press(move |_: &_| dispatch(Intent::SetChannelProps { channel: id, visible: Some(!item.get().visible), color: None, show_masked: None }))
+                    .child(when(move || item.get().visible, move || icon("eye", 16.0)))
+                    .child(when(move || !item.get().visible, move || icon("eye-off", 16.0))),
+            ),
         )
         .child(
             view().flex_1().min_w(px(0.0)).child(kit::field("Channel name")
@@ -1687,10 +1656,7 @@ pub(super) fn channel_row(item: ReadSignal<app_core::ChannelRow>, _index: ReadSi
                     dispatch(Intent::SelectChannel(Some(id)));
                 })),
         )
-        .child(native_dropdown(
-            button().accessibility_label("Channel menu").tooltip(hint(|| "Channel menu".into())).w(px(HIT)).h(px(PANEL_H)).flex_row().items_center().justify_center().bg(rgb(BTN())).child(icon("chevron", 16.0)),
-            entries,
-        ))
+        .child(icon_dropdown("chevron", "Channel menu", entries))
 }
 
 /// One path: the eye, its name (focusing it makes it the path the Paths tool edits; edit the name and press Enter to
@@ -1747,17 +1713,12 @@ pub(super) fn path_row(item: ReadSignal<app_core::PathRow>, _index: ReadSignal<u
         .bg(move || rgb(if item.get().active { SELECTED() } else { PANEL() }))
         .child(when(move || item.get().color_tag != 0, move || view().w(px(4.0)).h(px(36.0)).bg(move || rgb(color_tag(item.get().color_tag)))))
         .child(
-            button()
-                .accessibility_label("Path visibility").tooltip(hint(|| "Path visibility".into()))
-                .text_color(rgb(TEXT()))
-                .w(px(HIT))
-                .h(px(PANEL_H))
-                .flex_row()
-                .items_center()
-                .justify_center()
-                .on_press(move || dispatch(Intent::SetPathVisible(id, !item.get().visible)))
-                .child(when(move || item.get().visible, move || icon("eye", 16.0)))
-                .child(when(move || !item.get().visible, move || icon("eye-off", 16.0))),
+            view().flex_none().tooltip(hint(|| "Path visibility".into())).child(
+                ghost_icon("Path visibility")
+                    .on_press(move |_: &_| dispatch(Intent::SetPathVisible(id, !item.get().visible)))
+                    .child(when(move || item.get().visible, move || icon("eye", 16.0)))
+                    .child(when(move || !item.get().visible, move || icon("eye-off", 16.0))),
+            ),
         )
         .child(
             view().flex_1().min_w(px(0.0)).child(kit::field("Path name")
@@ -1770,10 +1731,7 @@ pub(super) fn path_row(item: ReadSignal<app_core::PathRow>, _index: ReadSignal<u
                     dispatch(Intent::SelectPath(Some(id)));
                 })),
         )
-        .child(native_dropdown(
-            button().accessibility_label("Path menu").tooltip(hint(|| "Path menu".into())).w(px(HIT)).h(px(PANEL_H)).flex_row().items_center().justify_center().bg(rgb(BTN())).child(icon("chevron", 16.0)),
-            entries,
-        ))
+        .child(icon_dropdown("chevron", "Path menu", entries))
 }
 
 /// The Paths section: shown while the document has paths, or when ticked in the Window menu.

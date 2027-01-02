@@ -687,21 +687,6 @@ pub(super) fn effect_row(layer: gimp_engine::LayerId, effect: gimp_engine::Effec
     let procedure = effect.procedure.to_string();
     let (editable, proc): (bool, Rc<str>) = (editable_effect(&procedure), Rc::from(&*procedure));
     let label = session().engine().procedures().into_iter().find(|p| p.name == procedure).map_or(procedure, |p| p.label);
-    let small = |name: &'static str, glyph: &'static str, press: Box<dyn Fn()>| {
-        button()
-            .accessibility_label(name)
-            .tooltip(hint(move || name.into()))
-            .flex_row()
-            .flex_none()
-            .items_center()
-            .justify_center()
-            .w(px(PANEL_H))
-            .h(px(PANEL_H))
-            .text_color(rgb(MUTED()))
-            .hover(|s| s.bg(rgb(HOVER())))
-            .on_press(move || press())
-            .child(icon(glyph, 16.0))
-    };
     let mut row = view()
         .flex_row()
         .items_center()
@@ -728,9 +713,9 @@ pub(super) fn effect_row(layer: gimp_engine::LayerId, effect: gimp_engine::Effec
                 .child(text(move || label.clone()).text_color(move || rgb(if enabled() { TEXT() } else { MUTED() }))),
         );
     if editable {
-        row = row.child(small("Edit filter", "pencil", Box::new(move || edit_effect(layer, id, &proc))));
+        row = row.child(flat_button("pencil", "Edit filter", || true, move || edit_effect(layer, id, &proc)));
     }
-    let row = row.child(small("Delete filter", "trash", Box::new(move || dispatch(Intent::RemoveEffect(layer, id))))).child(eye_cell(enabled, PANEL_H, move |_| {
+    let row = row.child(flat_button("trash", "Delete filter", || true, move || dispatch(Intent::RemoveEffect(layer, id)))).child(eye_cell(enabled, PANEL_H, move |_| {
         dispatch(Intent::ShowEffect(layer, id, !enabled()));
     }));
     view()
@@ -878,10 +863,7 @@ pub(super) fn layers_panel() -> impl IntoElement {
                 .border_color(rgb(BORDER()))
                 .child(flat_button("plus", "Add a layer", || true, || dispatch(Intent::AddLayer)))
                 .child(flat_button("folder", "Add a layer group", || true, || dispatch(Intent::AddLayerGroup)))
-                .child(native_dropdown(
-                    button().accessibility_label("Lock and color tag").tooltip(hint(|| "Lock and color tag".into())).w(px(PANEL_H)).h(px(PANEL_H)).flex_row().items_center().justify_center().text_color(rgb(TEXT())).hover(|s| s.bg(rgb(HOVER()))).child(icon("lock", 16.0)),
-                    needs_doc(lock_entries()),
-                ))
+                .child(icon_dropdown("lock", "Lock and color tag", needs_doc(lock_entries())))
                 .child(flat_button("pencil", "Rename the layer", has_layer, || open_name(Naming::Layer)))
                 .child(flat_button("duplicate", "Duplicate the layer", has_layer, || {
                     if let Some(l) = active_layer() {
@@ -899,13 +881,16 @@ pub(super) fn layers_panel() -> impl IntoElement {
 /// A 28 px icon button without a frame, for the layers panel.
 pub(super) fn flat_button(glyph: &'static str, name: &'static str, enabled: impl Fn() -> bool + Clone + 'static, press: impl Fn() + 'static) -> impl IntoElement {
     view().flex_none().tooltip(hint(move || name.into())).child(
-        nsh_ui::button()
-            .variant(nsh_ui::ButtonVariant::Ghost)
-            .size(nsh_ui::Size::Sm)
-            .icon_only(true)
-            .accessibility_label(tr(name))
-            .disabled(move || !enabled())
-            .on_press(move |_: &_| press())
-            .child(icon(glyph, 16.0)),
+        ghost_icon(name).disabled(move || !enabled()).on_press(move |_: &_| press()).child(icon(glyph, 16.0)),
     )
+}
+
+/// `flat_button` 的按鈕本體;圖示跟著狀態換、或按下去開選單的呼叫處自己接內容。
+pub(super) fn ghost_icon(name: &'static str) -> nsh_ui::ButtonElement {
+    nsh_ui::button().variant(nsh_ui::ButtonVariant::Ghost).size(nsh_ui::Size::Sm).icon_only(true).accessibility_label(tr(name))
+}
+
+/// 圖示按鈕按下去開選單。
+pub(super) fn icon_dropdown(glyph: &'static str, name: &'static str, entries: Vec<Entry>) -> impl IntoElement {
+    view().flex_none().tooltip(hint(move || name.into())).child(native_dropdown(ghost_icon(name).child(icon(glyph, 16.0)), entries))
 }
