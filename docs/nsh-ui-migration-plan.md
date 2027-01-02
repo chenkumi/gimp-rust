@@ -21,7 +21,7 @@
 | `comment_input`、`text_field`(20) | `new_image.rs`、`editors.rs` | `Input` / `Textarea` |
 | `form_row`(26) | `new_image.rs` | `Field` |
 | `hint`(25) | `ui.rs` | `Tooltip` |
-| `placed_overlay` 一族、`closable_heading`、`dialog_buttons`(約 44 個對話框) | `image_dialogs.rs`、`ui.rs` | `Dialog`、`AlertDialog`(放棄未存檔內容的確認) |
+| `placed_overlay` 一族、`dialog_heading`、`dialog_buttons`(約 44 個對話框) | `image_dialogs.rs`、`ui.rs` | `Dialog`、`AlertDialog`(放棄未存檔內容的確認) |
 | `value_field`、`slider_row`(19) | `widgets.rs`、`panel.rs` | `Slider` + `NumberInput` |
 | `popup`(5) | `widgets.rs` | `Popover` |
 | 分頁(文件、偏好設定、顏色 / 設定) | `tabs.rs` 等 | `Tabs` |

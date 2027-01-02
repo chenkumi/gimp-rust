@@ -749,7 +749,7 @@ pub(super) fn shortcuts_dialog() -> impl IntoElement {
         .on_key_down(|e: &nsh_core::KeyEvent| {
             capture_shortcut(e);
         })
-        .child(closable_heading(|| "Keyboard Shortcuts".into(), close))
+        .child(dialog_heading(|| "Keyboard Shortcuts".into()))
         .child(search)
         .child(scroll().h(px(DIALOG_BODY_MAX)).child(list))
         .child(

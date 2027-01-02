@@ -340,7 +340,7 @@ fn gfig_panel() -> View {
             .child(named_number_field(Some(label.into()), FIELD_S, move || Some(get(global::<GfigOptions>().get())), Some(range.0), Some(range.1), move |v| gfig_option(|o| set(o, v))))
     };
     panel()
-        .child(closable_heading(|| "Gfig".into(), close))
+        .child(dialog_heading(|| "Gfig".into()))
         .child(tools)
         .child(board(1, |phase, at, reach| {
             let o = global::<GfigOptions>().get_untracked();
@@ -474,7 +474,7 @@ fn map_panel() -> View {
     })
     .text_color(rgb(MUTED()));
     panel()
-        .child(closable_heading(|| "Image Map".into(), close))
+        .child(dialog_heading(|| "Image Map".into()))
         .child(tools.child(count))
         .child(board(2, |phase, at, reach| {
             let tool = global::<MapTool>().get_untracked().0;

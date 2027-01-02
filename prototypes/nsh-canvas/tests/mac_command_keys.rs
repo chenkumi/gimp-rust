@@ -23,6 +23,14 @@ fn command_z_undoes_and_shift_command_z_redoes() {
     app.wait_until("a second layer", Duration::from_secs(5), |_| layers() == 2).unwrap();
     // 對話框關掉後沒有焦點,按一次 Tab 讓按鍵有去處。
     app.press_key("Tab").unwrap();
+    // 對話框開著時,Cmd 鍵不能改到背後的文件。
+    app.press("File").unwrap();
+    app.press("New…").unwrap();
+    app.wait_for("Advanced Options").unwrap();
+    app.press_key("cmd+z").unwrap();
+    assert_eq!(layers(), 2, "Cmd+Z acted behind a dialog");
+    app.press("Close").unwrap();
+    app.press_key("Tab").unwrap();
     app.press_key("cmd+z").unwrap();
     app.wait_until("Cmd+Z undoes", Duration::from_secs(5), |_| layers() == 1).unwrap();
     app.press_key("shift+cmd+z").unwrap();

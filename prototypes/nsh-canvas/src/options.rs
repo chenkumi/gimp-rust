@@ -97,7 +97,7 @@ pub(super) fn options_dialog() -> impl IntoElement {
         let mut dialog = view()
             .flex_col()
             .gap(px(GAP))
-            .child(closable_heading(move || title.to_owned(), close))
+            .child(dialog_heading(move || title.to_owned()))
             .child(scroll().max_h(px(DIALOG_BODY_MAX)).child(body(rows)));
         if let Some(footer) = footer {
             dialog = dialog.child(footer);

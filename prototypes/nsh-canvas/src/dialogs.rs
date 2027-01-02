@@ -44,7 +44,7 @@ pub(super) fn toolbox_dialog() -> impl IntoElement {
         },
     ));
     let p = panel()
-        .child(closable_heading(|| "Customize Toolbox".into(), close))
+        .child(dialog_heading(|| "Customize Toolbox".into()))
         .child(scroll().h(px(420.0)).child(list))
         .child(view().flex_row().justify_end().gap(px(GAP)).child(chip(|| "Reset to defaults".into(), || false, || set_toolbox(None))));
     overlay(|| global::<ToolboxOpen>().get().0, "Customize Toolbox", close, p)
@@ -77,7 +77,7 @@ pub(super) fn layer_sets_dialog() -> impl IntoElement {
     ));
     let p = panel()
         .min_w(px(DIALOG_W))
-        .child(closable_heading(|| "Layer Sets".into(), close))
+        .child(dialog_heading(|| "Layer Sets".into()))
         .child(list);
     overlay(|| global::<LayerSets>().get().0.is_some(), "Layer Sets", close, p)
 }
@@ -89,7 +89,7 @@ pub(super) struct RecentOpen(pub(super) Option<Vec<std::path::PathBuf>>);
 pub(super) fn recent_dialog() -> impl IntoElement {
     let files = || global::<RecentOpen>().get().0.unwrap_or_default();
     let close = || global::<RecentOpen>().set(RecentOpen(None));
-    let mut p = panel().min_w(px(DIALOG_W)).child(closable_heading(|| "Open Recent".into(), close));
+    let mut p = panel().min_w(px(DIALOG_W)).child(dialog_heading(|| "Open Recent".into()));
     // As many rows as the list can hold; the empty ones are not built.
     for i in 0..10 {
         p = p.child(when(
@@ -291,7 +291,7 @@ pub(super) fn name_dialog() -> impl IntoElement {
     let title = || global::<NameAsk>().get().0.map_or("", Naming::title);
     let p = panel()
         .min_w(px(DIALOG_W))
-        .child(closable_heading(move || title().to_owned(), close))
+        .child(dialog_heading(move || title().to_owned()))
         .child(
             kit::field("Name")
                 .value(|| Some(SharedString::from(global::<NameAsk>().get().1)))
@@ -311,7 +311,7 @@ pub(super) fn clear_history_dialog() -> impl IntoElement {
     let close = || global::<ClearAsk>().set(ClearAsk(false));
     let p = panel()
         .min_w(px(DIALOG_W))
-        .child(closable_heading(|| "Clear Undo History".into(), close))
+        .child(dialog_heading(|| "Clear Undo History".into()))
         .child(text(|| "Really clear the image's undo history?").text_color(rgb(MUTED())))
         .child(dialog_buttons(close, || "Clear".into(), move || {
             close();
@@ -332,7 +332,7 @@ pub(super) fn buffers_dialog() -> impl IntoElement {
         close();
         dispatch(Intent::PasteNamed { name: name(i), floating });
     };
-    let mut p = panel().min_w(px(DIALOG_W)).child(closable_heading(|| "Paste Named".into(), close));
+    let mut p = panel().min_w(px(DIALOG_W)).child(dialog_heading(|| "Paste Named".into()));
     // As many rows as a screen holds; the empty ones are not built.
     for i in 0..20 {
         p = p.child(when(
@@ -395,7 +395,7 @@ pub(super) fn turn_dialog() -> impl IntoElement {
     let angle = || global::<TurnAsk>().get().0.unwrap_or(0.0);
     let p = panel()
         .min_w(px(DIALOG_W))
-        .child(closable_heading(|| "Arbitrary Rotation".into(), close))
+        .child(dialog_heading(|| "Arbitrary Rotation".into()))
         .child(value_field("Angle", "°", angle, (-180.0, 180.0), 180.0, |v| global::<TurnAsk>().set(TurnAsk(Some(v)))))
         .child(
             dialog_buttons(close, || "Rotate".into(), move || {

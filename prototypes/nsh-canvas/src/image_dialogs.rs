@@ -111,7 +111,7 @@ pub(super) fn doc_tab() -> impl IntoElement {
 /// The close question, centred over the whole window; it covers the window so nothing underneath takes clicks.
 pub(super) fn gallery_dialog() -> impl IntoElement {
     let close = || global::<GalleryOpen>().set(GalleryOpen(false));
-    let panel = panel().child(closable_heading(|| "UI Gallery".into(), close)).child(gallery());
+    let panel = panel().child(dialog_heading(|| "UI Gallery".into())).child(gallery());
     overlay(|| global::<GalleryOpen>().get().0, "UI Gallery", close, panel)
 }
 
@@ -123,7 +123,7 @@ pub(super) fn about_dialog() -> impl IntoElement {
     let close = || global::<AboutOpen>().set(AboutOpen(false));
     let p = panel()
         .min_w(px(DIALOG_W))
-        .child(closable_heading(|| "About gimp-rust".into(), close))
+        .child(dialog_heading(|| "About gimp-rust".into()))
         .child(text(|| concat!("Version ", env!("CARGO_PKG_VERSION"))).text_color(rgb(MUTED())))
         .child(text(|| "An image editor written in Rust, following GIMP.").text_color(rgb(MUTED())))
         .child(text(|| "License: GPL-3.0-or-later").text_color(rgb(MUTED())));
@@ -133,7 +133,7 @@ pub(super) fn about_dialog() -> impl IntoElement {
 pub(super) fn close_dialog() -> impl IntoElement {
     let open = || global::<CloseOpen>().get().0;
     let content = panel()
-        .child(closable_heading(|| if matches!(global::<CloseTarget>().get(), CloseTarget::Revert(_)) { "Revert Image" } else { "Close Image" }.into(), || global::<CloseOpen>().set(CloseOpen(false))))
+        .child(dialog_heading(|| if matches!(global::<CloseTarget>().get(), CloseTarget::Revert(_)) { "Revert Image" } else { "Close Image" }.into()))
         .child(text(|| if matches!(global::<CloseTarget>().get(), CloseTarget::Revert(_)) { "Revert and discard unsaved changes?".to_owned() } else { "Close and discard unsaved changes?".to_owned() }).text_color(rgb(TEXT())))
         .child(
             view()
@@ -184,6 +184,29 @@ pub(super) fn placed_overlay(aside: bool, open: impl Fn() -> bool + 'static, lab
 /// 對話框外框(`nsh-ui` 的 `dialog`):焦點、`Esc`、面板外觀由元件處理,內部間距照版面原則(16 / 8)。
 /// `aside` 的對話框要在畫布上預覽:靠右上角,而且不壓暗背景,顏色才不失真。按背景不關閉。
 pub(super) fn dialog_frame(aside: bool, label: &'static str, close: impl Fn() + 'static, child: impl IntoElement + 'static) -> impl IntoElement {
+    let close = Rc::new(close);
+    let pressed = close.clone();
+    // 記下開著幾個對話框:macOS 的 Cmd 鍵綁定是全域的,要靠它擋下(`bind_command_keys`)。
+    OPEN_DIALOGS.set(OPEN_DIALOGS.get() + 1);
+    cleanup(|| OPEN_DIALOGS.set(OPEN_DIALOGS.get() - 1));
+    // 關閉鈕放在內容之後:開啟時焦點給第一個控制項(文字欄),而不是它。開了說明鈕時,右上角留給說明鈕。
+    let close_button = move |right: f32| {
+        let close = pressed.clone();
+        view().absolute().top(px(0.0)).right(px(right)).child(
+            nsh_ui::button()
+                .variant(nsh_ui::ButtonVariant::Ghost)
+                .icon_only(true)
+                .accessibility_label(tr("Close"))
+                .on_press(move |_: &_| close())
+                .child(icon("close", 16.0)),
+        )
+    };
+    let beside_help = close_button.clone();
+    let child = view()
+        .relative()
+        .child(child)
+        .child(when(help::buttons_shown, move || beside_help(FIELD_H + GAP)))
+        .child(when(|| !help::buttons_shown(), move || close_button(0.0)));
     // 元件的面板上限是 512 px、內距 24;類別蓋不掉,用行內樣式。
     let content = nsh_ui::dialog_content()
         .close_button(false)
@@ -211,9 +234,9 @@ pub(super) fn panel() -> View {
     view().flex_col().gap(px(GAP))
 }
 
-/// 對話框的標題列,右端是關閉鈕(NSH 的 `dialog` 沒有看得見的標題,`label` 只給螢幕閱讀器):
-/// 每個面板的第一個子元件。`close` 要與對話框的 `Esc` 是同一個動作。
-pub(super) fn closable_heading(title: impl Fn() -> String + 'static, close: impl Fn() + 'static) -> View {
+/// 對話框的標題列(NSH 的 `dialog` 沒有看得見的標題,`label` 只給螢幕閱讀器):每個面板的第一個子元件。
+/// 右端的空位給 [`dialog_frame`] 放關閉鈕。
+pub(super) fn dialog_heading(title: impl Fn() -> String + 'static) -> View {
     view()
         .flex_col()
         .gap(px(GAP))
@@ -222,16 +245,10 @@ pub(super) fn closable_heading(title: impl Fn() -> String + 'static, close: impl
                 .flex_row()
                 .items_center()
                 .gap(px(GAP))
+                .h(px(FIELD_H))
                 .child(view().flex_1().child(text(title).text_size(px(TITLE_SIZE)).font_weight(FontWeight::SEMIBOLD).text_color(rgb(TEXT()))))
-                .child(
-                    nsh_ui::button()
-                        .variant(nsh_ui::ButtonVariant::Ghost)
-                        .icon_only(true)
-                        .accessibility_label(tr("Close"))
-                        .on_press(move |_: &_| close())
-                        .child(icon("close", 16.0)),
-                )
-                // 開了說明鈕時,右上角留給它(`help::with_help_button` 疊在面板上)。
+                .child(view().w(px(FIELD_H)))
+                // 開了說明鈕時再多留一格(`help::with_help_button` 疊在面板上)。
                 .child(when(help::buttons_shown, || view().w(px(FIELD_H)))),
         )
         .child(hairline())
@@ -348,7 +365,7 @@ pub(super) fn print_size_dialog() -> impl IntoElement {
     };
     let content = panel()
         .min_w(px(DIALOG_W))
-        .child(closable_heading(|| "Print Size".into(), close))
+        .child(dialog_heading(|| "Print Size".into()))
         .child(row("Width", side(0)))
         .child(row("Height", side(1)))
         .child(text(|| format!("Unit: {}", print_unit().abbreviation())).text_color(rgb(MUTED())))
@@ -403,7 +420,7 @@ pub(super) fn metadata_dialog() -> impl IntoElement {
     };
     let content = panel()
         .min_w(px(DIALOG_WIDE))
-        .child(closable_heading(move || if editing() { "Edit Metadata" } else { "View Metadata" }.to_owned(), close))
+        .child(dialog_heading(move || if editing() { "Edit Metadata" } else { "View Metadata" }.to_owned()))
         .child(when(editing, fields))
         .child(when(move || !editing(), move || scroll().max_h(px(DIALOG_BODY_MAX)).child(view().flex_col().gap(px(GAP)).child(each(lines, |p: &(usize, String)| p.clone(), line)))))
         .child(button_row()
@@ -532,7 +549,7 @@ pub(super) fn new_layer_dialog() -> impl IntoElement {
     };
     let p = panel()
         .min_w(px(DIALOG_W))
-        .child(closable_heading(|| "New Layer".into(), close))
+        .child(dialog_heading(|| "New Layer".into()))
         .child(form_row("Layer name", comment_input("Layer name", move || draft().name, move |t| edit(&|d| d.name = t.to_owned()))))
         .child(form_row("Mode", native_select("Layer mode", SelectWidth::Dialog(FILL_W), mode_name, mode_entries)))
         .child(value_field("Opacity", "%", move || draft().opacity, (0.0, 100.0), 100.0, move |v| edit(&|d| d.opacity = v)))
@@ -582,7 +599,7 @@ pub(super) fn merge_dialog() -> impl IntoElement {
     };
     let p = panel()
         .min_w(px(DIALOG_W))
-        .child(closable_heading(|| "Merge Layers".into(), close))
+        .child(dialog_heading(|| "Merge Layers".into()))
         .child(kinds)
         .child(toggle_chip(|| "Merge within active group only".into(), move || !draft().any_level, move || edit(&|d| d.any_level = !d.any_level)))
         .child(toggle_chip(|| "Discard invisible layers".into(), move || draft().discard_invisible, move || edit(&|d| d.discard_invisible = !d.discard_invisible)))
@@ -601,7 +618,7 @@ pub(super) fn properties_dialog() -> impl IntoElement {
         }
         global::<PropertiesOpen>().set(PropertiesOpen(false))
     };
-    let mut p = panel().min_w(px(DIALOG_W)).child(closable_heading(|| "Image Properties".into(), close));
+    let mut p = panel().min_w(px(DIALOG_W)).child(dialog_heading(|| "Image Properties".into()));
     for i in 0..image_properties().len() {
         p = p.child(
             view()
@@ -637,7 +654,7 @@ pub(super) fn settings_dialog() -> impl IntoElement {
     let ppi = (gimp_engine::model::MIN_RESOLUTION, gimp_engine::model::MAX_RESOLUTION);
     let content = panel()
         .min_w(px(DIALOG_W))
-        .child(closable_heading(|| "Settings".into(), || global::<SettingsOpen>().set(SettingsOpen(false))))
+        .child(dialog_heading(|| "Settings".into()))
         .child(
             view()
                 .flex_row()

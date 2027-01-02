@@ -297,7 +297,7 @@ pub(super) fn playback_dialog() -> impl IntoElement {
         global::<PlayState>().set(state);
     };
     let content = panel()
-        .child(closable_heading(|| "Animation Playback".into(), close))
+        .child(dialog_heading(|| "Animation Playback".into()))
         .child(when(|| true, move || {
             let waited = Cell::new(0.0);
             set_interval(Duration::from_millis(10), move || {
@@ -571,7 +571,7 @@ pub(super) fn form_dialog() -> impl IntoElement {
     };
     let content = panel()
         .min_w(px(DIALOG_W))
-        .child(closable_heading(|| global::<FormAsk>().get().0.map_or_else(String::new, |f| f.title.to_owned()), close))
+        .child(dialog_heading(|| global::<FormAsk>().get().0.map_or_else(String::new, |f| f.title.to_owned())))
         .child(view().flex_col().gap(px(GAP)).child(each(shape, |p: &(usize, &'static str, Field)| (p.0, p.1), row)))
         .child(dialog_buttons(close, || "OK".into(), move || {
             if let Some(form) = global::<FormAsk>().get_untracked().0 {
@@ -609,7 +609,7 @@ pub(super) fn import_dialog() -> impl IntoElement {
     };
     let content = panel()
         .min_w(px(DIALOG_W))
-        .child(closable_heading(|| "Import Options".into(), || global::<ImportAsk>().set(ImportAsk(None))))
+        .child(dialog_heading(|| "Import Options".into()))
         .child(raw_text(|| global::<ImportAsk>().get().0.map_or_else(String::new, |a| a.path.file_name().map_or_else(String::new, |n| n.to_string_lossy().into_owned()))).text_color(rgb(TEXT())))
         .child(when(has(|a| a.info.rotated), move || check_box(|| "Rotate to upright (EXIF orientation)".into(), has(|a| a.rotate), move || edit(&|a| a.rotate = !a.rotate))))
         .child(when(has(|a| a.info.offset.is_some()), move || {
@@ -677,7 +677,7 @@ pub(super) fn profile_dialog() -> impl IntoElement {
     };
     let content = panel()
         .min_w(px(DIALOG_W))
-        .child(closable_heading(|| "Embedded Color Profile".into(), move || done(false)))
+        .child(dialog_heading(|| "Embedded Color Profile".into()))
         .child(text(|| "The image has an embedded color profile.").text_color(rgb(TEXT())))
         .child(button_row().child(chip(|| "Keep".into(), || false, move || done(false))).child(primary_chip(|| "Convert to sRGB".into(), move || done(true))));
     overlay(|| global::<ProfileAsk>().get().0.is_some(), "Embedded Color Profile", move || done(false), content)

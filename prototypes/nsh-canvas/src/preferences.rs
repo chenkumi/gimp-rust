@@ -45,11 +45,11 @@ pub(super) fn custom_color_dialog() -> impl IntoElement {
         }
     };
     let p = panel()
-        .child(closable_heading(|| match global::<ColorAsk>().get().0 {
+        .child(dialog_heading(|| match global::<ColorAsk>().get().0 {
             1 => "Grid Color",
             2 => "Grid Background",
             _ => "Padding Color",
-        }.into(), close))
+        }.into()))
         .child(hex_field("Color", value, set));
     overlay(|| global::<ColorAsk>().get().0 != 0, "Custom color", close, p)
 }
@@ -454,7 +454,7 @@ pub(super) fn preferences_dialog() -> impl IntoElement {
     let tab = |i: u8, label: &'static str| nsh_ui::tabs_trigger().value(i.to_string()).app_class(Some("justify-start".into())).child(text(move || label));
     let page = |i: u8| move || global::<PrefsTab>().get().0 == i;
     let p = panel()
-        .child(closable_heading(|| "Preferences".into(), close))
+        .child(dialog_heading(|| "Preferences".into()))
         .child(
             view()
                 .flex_row()

@@ -165,7 +165,7 @@ pub(super) fn response_curve_dialog() -> impl IntoElement {
                 c.key(key, e.modifiers.shift);
             });
         })
-        .child(closable_heading(|| global::<ResponseCurve>().get().0.map_or_else(String::new, |c| format!("Response Curve: {}", c.1)), close))
+        .child(dialog_heading(|| global::<ResponseCurve>().get().0.map_or_else(String::new, |c| format!("Response Curve: {}", c.1))))
         .child(graph)
         .child(
             view()
@@ -289,7 +289,7 @@ pub(super) fn adjust_panel(a: Rc<DialogSpec>) -> View {
         session().preview_procedure(a.label, a.proc, None);
         global::<AdjustOpen>().set(AdjustOpen(None));
     };
-    let mut p = panel().min_w(px(DIALOG_W)).child(closable_heading({ let l = a.label; move || l.to_owned() }, { let a = a.clone(); move || close(&a) }));
+    let mut p = panel().min_w(px(DIALOG_W)).child(dialog_heading({ let l = a.label; move || l.to_owned() }));
     // Everything between the title and the buttons; a filter with many options scrolls.
     let mut body = view().flex_col().gap(px(GAP));
     body = body.child(preset_row(a.clone()));
@@ -913,7 +913,7 @@ pub(super) fn curves_dialog() -> impl IntoElement {
                 d.key(key, e.modifiers.shift);
             });
         })
-        .child(closable_heading(|| "Curves".into(), close))
+        .child(dialog_heading(|| "Curves".into()))
         .child(channels)
         .child(graph)
         .child(text(move || readout().unwrap_or_default()).text_color(rgb(MUTED())))
@@ -978,7 +978,7 @@ pub(super) fn display_dialog() -> impl IntoElement {
     };
     let content = panel()
         .min_w(px(DIALOG_W))
-        .child(closable_heading(|| "Display Intents".into(), || global::<DisplayOpen>().set(DisplayOpen(false))))
+        .child(dialog_heading(|| "Display Intents".into()))
         .child(intents(|| display_pref(|d| d.intent), |v| set_display(|d| d.intent = v)))
         .child(check_box(|| "Black point compensation".into(), || display_pref(|d| d.bpc), || set_display(|d| d.bpc = !d.bpc)))
         .child(text(|| "Out of gamut color (R, G, B)").text_color(rgb(MUTED())))
@@ -1035,7 +1035,7 @@ pub(super) fn convert_dialog() -> impl IntoElement {
     use gimp_engine::RenderingIntent as I;
     let content = panel()
         .min_w(px(DIALOG_W))
-        .child(closable_heading(|| "Convert Color Profile".into(), || global::<ConvertOpen>().set(ConvertOpen(false))))
+        .child(dialog_heading(|| "Convert Color Profile".into()))
         .child(target)
         .child(
             view()

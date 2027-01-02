@@ -802,7 +802,7 @@ pub(super) struct RecentFilters(pub(super) Vec<&'static str>);
 pub(super) fn recent_filters_dialog() -> impl IntoElement {
     let labels = || global::<RecentFilters>().get().0;
     let close = || global::<RecentFilters>().set(RecentFilters::default());
-    let mut p = panel().min_w(px(DIALOG_W)).child(closable_heading(|| "Recently Used".into(), close));
+    let mut p = panel().min_w(px(DIALOG_W)).child(dialog_heading(|| "Recently Used".into()));
     for i in 0..10 {
         p = p.child(when(
             move || i < labels().len(),

@@ -477,6 +477,8 @@ pub(super) fn handle_key_up(e: &nsh_core::KeyEvent) {
 }
 
 thread_local! {
+    /// 目前開著的對話框數(`dialog_frame` 增減)。
+    pub(super) static OPEN_DIALOGS: Cell<u32> = const { Cell::new(0) };
     /// The tool to return to when the space bar that switched to Move is released.
     pub(super) static SPACE_TOOL: std::cell::RefCell<Option<ToolId>> = const { std::cell::RefCell::new(None) };
     /// The Text tool's insertion point and selection, with the layer they belong to.
@@ -547,7 +549,8 @@ fn paste_into_text() {
 }
 
 /// macOS 的原生「編輯」選單佔用這些 Cmd 鍵:選單只查 keymap 綁定,查不到就交給 AppKit,`on_key_down` 收不到。
-/// 在這裡綁定,讓它們和 `handle_key` 走同一套快捷鍵;有文字欄位取得焦點時,按鍵仍屬於欄位(`When::Auto`)。
+/// 在這裡綁定,讓它們和 `handle_key` 走同一套快捷鍵;有文字欄位取得焦點時,按鍵仍屬於欄位(`When::Auto`),
+/// 對話框開著時不作用在背後的文件。
 pub(super) fn bind_command_keys() {
     if !cfg!(target_os = "macos") {
         return;
@@ -564,7 +567,8 @@ pub(super) fn bind_command_keys() {
     ] {
         nsh_core::element::on_key_with_handle(stroke, options, move |_| {
             // 與 `handle_key` 相同的前置條件。
-            if global::<ShortcutsOpen>().get_untracked().0
+            if OPEN_DIALOGS.get() > 0
+                || global::<ShortcutsOpen>().get_untracked().0
                 || global::<CurvesOpen>().get_untracked().0
                 || global::<ResponseCurve>().get_untracked().0.is_some()
                 || global::<Hand>().get_untracked().0

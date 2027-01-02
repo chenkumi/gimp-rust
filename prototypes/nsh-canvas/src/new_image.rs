@@ -17,7 +17,7 @@ pub(super) fn offset_dialog() -> impl IntoElement {
     let edge = |label: &'static str, i: u8| radio_chip(move || label.into(), move || global::<OffsetOpen>().get().0 == Some(i), move || global::<OffsetOpen>().set(OffsetOpen(Some(i))));
     let content = panel()
         .min_w(px(DIALOG_W))
-        .child(closable_heading(|| "Offset Layer".into(), close_offset))
+        .child(dialog_heading(|| "Offset Layer".into()))
         .child(field("Offset X", false))
         .child(field("Offset Y", true))
         .child(radio_row().child(edge("Wrap around", 0)).child(edge("Fill with background", 1)).child(edge("Make transparent", 2)))
@@ -60,7 +60,7 @@ pub(super) fn path_mask_dialog() -> impl IntoElement {
     let path = || active_layer().and_then(|l| l.vector_mask.map(|v| v.0)).or_else(|| model().paths.iter().find(|p| p.active).map(|p| p.id));
     let content = panel()
         .min_w(px(DIALOG_W))
-        .child(closable_heading(|| "Mask from Path".into(), close))
+        .child(dialog_heading(|| "Mask from Path".into()))
         .child(value_field("Feather", "px", || global::<PathMaskDraft>().get().0.unwrap_or(0.0), (0.0, 500.0), 100.0, |v| global::<PathMaskDraft>().set(PathMaskDraft(Some(v)))))
         .child(when(move || path().is_none(), || text(|| "The image has no active path".to_owned()).text_color(rgb(MUTED()))))
         .child(dialog_buttons(close, || "Apply".into(), move || {
@@ -243,7 +243,7 @@ pub(super) fn new_dialog() -> impl IntoElement {
         ));
     let content = panel()
         .min_w(px(DIALOG_WIDE))
-        .child(closable_heading(|| if global::<TemplateEdit>().get().0.is_some() { "Edit Template" } else { "Create a New Image" }.into(), close_new))
+        .child(dialog_heading(|| if global::<TemplateEdit>().get().0.is_some() { "Edit Template" } else { "Create a New Image" }.into()))
         .child(when(
             || global::<TemplateEdit>().get().0.is_some(),
             || form_row("Name", comment_input("Template name", || global::<TemplateEdit>().get().0.map_or_else(String::new, |e| e.1), |name| {
@@ -373,7 +373,7 @@ pub(super) fn command_search_dialog() -> impl IntoElement {
             remember_command(path);
             run_action(&format!("menu:{path}"));
         });
-    let p = panel().min_w(px(DIALOG_W)).child(closable_heading(|| "Search and Run a Command".into(), close)).child(list);
+    let p = panel().min_w(px(DIALOG_W)).child(dialog_heading(|| "Search and Run a Command".into())).child(list);
     overlay(|| global::<CommandSearch>().get().0.is_some(), "Search and Run a Command", close, p)
 }
 
